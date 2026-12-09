@@ -49,8 +49,11 @@ type BVH struct {
 	leafTris []bvhTriangle // triangles reordered in leaf-contiguous order for cache-friendly traversal
 	order    []int
 	nodes    []bvhNode
-	// alpha lets rays through alphaTested triangles; nil (bakes) treats every triangle as opaque.
+	// alpha lets rays through alphaTested triangles; nil treats every triangle as opaque.
 	alpha *alphaTester
+	// maps and triData are the per-material textures and per-triangle attributes the tracer reads beyond geometry (see surfaceMaps), kept here so a probe grid baked over this BVH reads them too; maps is nil when no material needs any.
+	maps    []*cameraMaps
+	triData cameraTriData
 }
 
 // buildBVH constructs a deterministic binned-SAH BVH over tris.

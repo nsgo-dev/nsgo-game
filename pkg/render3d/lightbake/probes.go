@@ -32,15 +32,18 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 		materials[i] = scene.Meshes[i].Material
 	}
 	var tris []bvhTriangle
+	var maps []*cameraMaps
+	var triData cameraTriData
 	if bvh != nil {
-		tris = bvh.tris
+		tris, maps, triData = bvh.tris, bvh.maps, bvh.triData
 	}
 	emissives, totalFlux := buildEmissiveTable(tris, materials, false)
 	rt := &rayTracer{
 		bvh:               bvh,
 		tris:              tris,
 		materials:         materials,
-		texs:              decodeMaterialTextures(materials),
+		maps:              maps,
+		triData:           triData,
 		lights:            scene.Lights,
 		sky:               &scene.Sky,
 		emissives:         emissives,
@@ -171,9 +174,9 @@ func (rt *rayTracer) traceProbeRay(orig, dir math3d.Vec3, rng *texelRNG) math3d.
 	if !ok {
 		return rt.sky.eval(dir)
 	}
-	mat := &rt.materials[hit.MatIdx]
-	rad := mat.Emissive
-	albedo := rt.diffuseAlbedo(hit.MatIdx, hit.UV0)
+	tc := rt.hitTexCoord(&hit, &rt.tris[hit.TriIdx])
+	rad := rt.emission(hit.MatIdx, &tc)
+	albedo := rt.bounceAlbedo(&hit)
 	if albedo.X > 1e-4 || albedo.Y > 1e-4 || albedo.Z > 1e-4 {
 		dl, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal)
 		if len(rt.emissives) > 0 {

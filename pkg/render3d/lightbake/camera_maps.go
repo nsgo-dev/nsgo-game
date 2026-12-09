@@ -229,6 +229,90 @@ func appendTriAttr[T any](s []T, n int, v T, has bool) []T {
 	return append(s, v)
 }
 
+// surfaceMaps collects what the tracer reads beyond world geometry, for RenderCamera and bakes alike: each mesh's cameraMaps and its triangles' tangents, vertex colors and object-space corners.
+type surfaceMaps struct {
+	maps              []*cameraMaps
+	td                cameraTriData
+	cache             map[cameraTexKey]*rgbaTexture
+	anyMaps, anyAlpha bool
+}
+
+func newSurfaceMaps(meshes int) *surfaceMaps {
+	return &surfaceMaps{maps: make([]*cameraMaps, meshes), cache: make(map[cameraTexKey]*rgbaTexture)}
+}
+
+// meshAttrs is what addTri reads of one mesh.
+type meshAttrs struct {
+	cm                                        *cameraMaps
+	mesh                                      *render3d.Mesh
+	world                                     math3d.Mat4
+	colored, normalMapped, triplanar, normals bool
+}
+
+// alphaTested reports whether rays may pass through the mesh's triangles.
+func (ma *meshAttrs) alphaTested() bool {
+	return ma.cm != nil && ma.cm.hasAlpha
+}
+
+// addMesh decodes the maps of mesh i, drawn with world, and returns what addTri needs to record its triangles.
+func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttrs {
+	colored := sm.Material.VertexColors && len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
+	cm := newCameraMaps(&sm.Material, colored, world, s.cache)
+	s.maps[i] = cm
+	s.anyMaps = s.anyMaps || cm != nil
+	s.anyAlpha = s.anyAlpha || (cm != nil && cm.hasAlpha)
+	return meshAttrs{
+		cm:           cm,
+		mesh:         &sm.Mesh,
+		world:        world,
+		colored:      colored,
+		normalMapped: cm != nil && cm.normal != nil && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions),
+		triplanar:    cm != nil && cm.triplanar,
+		normals:      len(sm.Mesh.Normals) == len(sm.Mesh.Positions),
+	}
+}
+
+// addTri records the per-corner attributes of triangle n, the mesh's corners idx.
+func (s *surfaceMaps) addTri(ma *meshAttrs, n int, idx [3]uint32) {
+	m := ma.mesh
+	var tan [3]math3d.Vec4
+	if ma.normalMapped {
+		tan = worldTangents(m, ma.world, ma.cm.flipsU, ma.cm.flipsV, idx)
+	}
+	s.td.tangents = appendTriAttr(s.td.tangents, n, tan, ma.normalMapped)
+	var col [3]math3d.Vec4
+	if ma.colored {
+		col = [3]math3d.Vec4{m.LinearColors[idx[0]], m.LinearColors[idx[1]], m.LinearColors[idx[2]]}
+	}
+	s.td.colors = appendTriAttr(s.td.colors, n, col, ma.colored)
+	var loc [3]localCorner
+	if ma.triplanar {
+		// The rasterizer projects the vertex positions and normals the mesh is drawn with, before the world transform.
+		lp := [3]math3d.Vec3{m.Positions[idx[0]], m.Positions[idx[1]], m.Positions[idx[2]]}
+		for k := range 3 {
+			loc[k].pos = lp[k]
+			if ma.normals {
+				loc[k].normal = m.Normals[idx[k]]
+			} else {
+				loc[k].normal = lp[1].Sub(lp[0]).Cross(lp[2].Sub(lp[0]))
+			}
+		}
+	}
+	s.td.locals = appendTriAttr(s.td.locals, n, loc, ma.triplanar)
+}
+
+// attach hands the collected maps to b, with an alpha tester when some material lets rays through.
+func (s *surfaceMaps) attach(b *BVH) {
+	if !s.anyMaps {
+		return
+	}
+	b.maps = s.maps
+	b.triData = s.td
+	if s.anyAlpha {
+		b.alpha = &alphaTester{maps: b.maps, tris: &b.triData}
+	}
+}
+
 // texCoord is where a hit reads its material's maps: UV0 through the UV transform, or the rasterizer's three object-space box projections and their blend weights.
 type texCoord struct {
 	uv            math3d.Vec2
@@ -396,7 +480,7 @@ func (cm *cameraMaps) perturbNormal(n math3d.Vec3, flipped bool, tan math3d.Vec4
 	return p.Norm()
 }
 
-// mapsFor returns material matIdx's camera maps, or nil when it has none or the tracer is baking.
+// mapsFor returns material matIdx's camera maps, or nil when it has none.
 func (rt *rayTracer) mapsFor(matIdx int) *cameraMaps {
 	if matIdx < len(rt.maps) {
 		return rt.maps[matIdx]
@@ -412,6 +496,17 @@ func (rt *rayTracer) emission(matIdx int, tc *texCoord) math3d.Vec3 {
 		e = math3d.Vec3{X: e.X * c.X, Y: e.Y * c.Y, Z: e.Z * c.Z}
 	}
 	return e
+}
+
+// emissionOn returns the radiance emitted at the point of triangle tri with barycentric weights b1 and b2 on its second and third corners.
+func (rt *rayTracer) emissionOn(tri *bvhTriangle, b1, b2 float32) math3d.Vec3 {
+	cm := rt.mapsFor(tri.matIdx)
+	if cm == nil {
+		return rt.materials[tri.matIdx].Emissive
+	}
+	b0 := 1 - b1 - b2
+	tc := cm.texCoordAt(&rt.triData, tri.origIdx, b0, b1, b2, math3d.Vec2{X: tri.uv0.X*b0 + tri.uv1.X*b1 + tri.uv2.X*b2, Y: tri.uv0.Y*b0 + tri.uv1.Y*b1 + tri.uv2.Y*b2})
+	return rt.emission(tri.matIdx, &tc)
 }
 
 // hitTexCoord returns where hit, on triangle tri, reads its material's maps; it is the zero texCoord when the material has none.

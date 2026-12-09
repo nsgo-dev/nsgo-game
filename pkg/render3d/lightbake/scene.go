@@ -58,6 +58,7 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 	partCounters := make(map[string]int)
 	var staticMeshes []StaticMesh
 	staticBounds := math3d.AABBEmpty()
+	ktx2Cache := make(map[*scenemodel.Texture]image.Image)
 
 	for _, d := range built.Drawables {
 		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
@@ -74,11 +75,18 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 			partIdx := partCounters[d.Object]
 			partCounters[d.Object] = partIdx + 1
 			mat := partMaterial(p)
+			if err := decodeKTX2Textures(&mat, p, ktx2Cache); err != nil {
+				return nil, fmt.Errorf("lightbake: object %q part %d: %w", d.Object, partIdx, err)
+			}
+			mesh := p.Mesh
+			if mat.VertexColors && len(p.VertexColors) == len(mesh.Positions) {
+				mesh.LinearColors = p.VertexColors
+			}
 			hasUV2 := len(p.Mesh.UV2s) == len(p.Mesh.Positions) && len(p.Mesh.UV2s) > 0
 			staticMeshes = append(staticMeshes, StaticMesh{
 				Object:     d.Object,
 				Part:       partIdx,
-				Mesh:       p.Mesh,
+				Mesh:       mesh,
 				World:      world,
 				Material:   mat,
 				TexelScale: tScale,

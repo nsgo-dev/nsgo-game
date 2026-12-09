@@ -196,77 +196,38 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	}
 
 	materials := make([]Material, len(scene.Meshes))
-	maps := make([]*cameraMaps, len(scene.Meshes))
-	texCache := make(map[cameraTexKey]*rgbaTexture)
-	anyMaps, anyAlpha := false, false
+	sm := newSurfaceMaps(len(scene.Meshes))
 	var tris []bvhTriangle
-	var td cameraTriData
 	for i := range scene.Meshes {
-		sm := &scene.Meshes[i]
-		if err := sm.Mesh.Validate(); err != nil {
-			return nil, fmt.Errorf("lightbake: object %q part %d invalid mesh: %w", sm.Object, sm.Part, err)
+		mesh := &scene.Meshes[i]
+		if err := mesh.Mesh.Validate(); err != nil {
+			return nil, fmt.Errorf("lightbake: object %q part %d invalid mesh: %w", mesh.Object, mesh.Part, err)
 		}
-		materials[i] = sm.Material
-		world := sm.World
+		materials[i] = mesh.Material
+		world := mesh.World
 		if world == (math3d.Mat4{}) {
 			world = math3d.Mat4Identity()
 		}
-		colored := sm.Material.VertexColors && len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
-		cm := newCameraMaps(&sm.Material, colored, world, texCache)
-		maps[i] = cm
-		anyMaps = anyMaps || cm != nil
-		anyAlpha = anyAlpha || (cm != nil && cm.hasAlpha)
-		normalMapped := cm != nil && cm.normal != nil && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions)
-		triplanar := cm != nil && cm.triplanar
-		hasNormals := len(sm.Mesh.Normals) == len(sm.Mesh.Positions)
-		mirrored := (world.Mat3().Det() < 0) != sm.skinMirrored
-		forEachWorldTriangle(sm.Mesh, world, mirrored, func(_ int, idx [3]uint32, tri bvhTriangle) {
+		ma := sm.addMesh(i, mesh, world)
+		mirrored := (world.Mat3().Det() < 0) != mesh.skinMirrored
+		forEachWorldTriangle(mesh.Mesh, world, mirrored, func(_ int, idx [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
 			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
-			tri.doubleSided = sm.Material.DoubleSided || (sm.Material.Transmission > 0 && !sm.Material.Unlit)
-			tri.alphaTested = cm != nil && cm.hasAlpha
+			tri.doubleSided = mesh.Material.DoubleSided || (mesh.Material.Transmission > 0 && !mesh.Material.Unlit)
+			tri.alphaTested = ma.alphaTested()
 			tri.origIdx = len(tris)
-			n := len(tris)
-			var tan [3]math3d.Vec4
-			if normalMapped {
-				tan = worldTangents(&sm.Mesh, world, cm.flipsU, cm.flipsV, idx)
-			}
-			td.tangents = appendTriAttr(td.tangents, n, tan, normalMapped)
-			var col [3]math3d.Vec4
-			if colored {
-				col = [3]math3d.Vec4{sm.Mesh.LinearColors[idx[0]], sm.Mesh.LinearColors[idx[1]], sm.Mesh.LinearColors[idx[2]]}
-			}
-			td.colors = appendTriAttr(td.colors, n, col, colored)
-			var loc [3]localCorner
-			if triplanar {
-				// The rasterizer projects the vertex positions and normals the mesh is drawn with, before the world transform.
-				lp := [3]math3d.Vec3{sm.Mesh.Positions[idx[0]], sm.Mesh.Positions[idx[1]], sm.Mesh.Positions[idx[2]]}
-				for k := range 3 {
-					loc[k].pos = lp[k]
-					if hasNormals {
-						loc[k].normal = sm.Mesh.Normals[idx[k]]
-					} else {
-						loc[k].normal = lp[1].Sub(lp[0]).Cross(lp[2].Sub(lp[0]))
-					}
-				}
-			}
-			td.locals = appendTriAttr(td.locals, n, loc, triplanar)
+			sm.addTri(&ma, len(tris), idx)
 			tris = append(tris, tri)
 		})
 	}
-	if !anyMaps {
-		maps = nil
-	}
 	emissives, totalEmissiveFlux := buildEmissiveTable(tris, materials, true)
 	bvh := buildBVH(tris)
-	if anyAlpha {
-		bvh.alpha = &alphaTester{maps: maps, tris: &td}
-	}
+	sm.attach(bvh)
 	rt := &rayTracer{
 		bvh:               bvh,
 		tris:              tris,
-		maps:              maps,
-		triData:           td,
+		maps:              bvh.maps,
+		triData:           bvh.triData,
 		materials:         materials,
 		lights:            scene.Lights,
 		sky:               &scene.Sky,
@@ -513,7 +474,6 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, mis bool
 	}
 	if len(rt.emissives) > 0 {
 		et, tri, q, b1, b2 := rt.pickEmissive(rng)
-		mat := &rt.materials[tri.matIdx]
 		delta := q.Sub(pos)
 		distSq := delta.LenSq()
 		if distSq < 1e-6 {
@@ -536,13 +496,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, mis bool
 		lightPdf := pdfA * distSq / cosEmit
 		w := weight(lightPdf, s.pdfReflect(n, v, lDir))
 		k := ndotl * cosEmit / max(distSq, 1e-4) / pdfA * w
-		e := mat.Emissive
-		if cm := rt.mapsFor(tri.matIdx); cm != nil {
-			b0 := 1 - b1 - b2
-			tc := cm.texCoordAt(&rt.triData, tri.origIdx, b0, b1, b2, math3d.Vec2{X: tri.uv0.X*b0 + tri.uv1.X*b1 + tri.uv2.X*b2, Y: tri.uv0.Y*b0 + tri.uv1.Y*b1 + tri.uv2.Y*b2})
-			e = rt.emission(tri.matIdx, &tc)
-		}
-		out = out.Add(clampRadiance(mulVec3(s.evalReflect(n, v, lDir), e.Scale(k))))
+		out = out.Add(clampRadiance(mulVec3(s.evalReflect(n, v, lDir), rt.emissionOn(tri, b1, b2).Scale(k))))
 	}
 	return out
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 )
 
-// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) * BaseColor, and its Emissive factor, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does, and also reads the fields documented as RenderCamera only.
+// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) times the base color, its emission and its alpha, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does, and also reads the fields documented as RenderCamera only.
 type Material struct {
 	// BaseColor is the linear RGB base color multiplier.
 	BaseColor math3d.Vec3
@@ -36,37 +36,32 @@ type Material struct {
 	// NormalTexture is an optional tangent-space normal map, its X and Y scaled by NormalScale (0 ignores the map), applied with the mesh's Tangents; a mesh without a tangent per position draws unperturbed. RenderCamera only.
 	NormalTexture image.Image
 	NormalScale   float32
-	// EmissiveTexture is an optional sRGB image multiplying Emissive. RenderCamera only.
+	// EmissiveTexture is an optional sRGB image multiplying Emissive.
 	EmissiveTexture image.Image
 	// OcclusionTexture is an optional linear ambient occlusion image, occlusion in red, blended in by OcclusionStrength from 0 (none) to 1. As the rasterizer applies it to ambient and image-based light only, RenderCamera applies it to light arriving along directions sampled from the surface (the sky and bounced light), not to lights and emissive surfaces it samples directly. RenderCamera only.
 	OcclusionTexture  image.Image
 	OcclusionStrength float32
-	// AlphaMode is how the base color alpha, Alpha times the base color texture's alpha, is used: render3d.AlphaMask lets rays through where it is below AlphaCutoff, render3d.AlphaBlend with probability 1 - alpha (stochastic transparency), for camera and shadow rays alike. The zero value, render3d.AlphaOpaque, ignores Alpha. RenderCamera only.
+	// AlphaMode is how the base color alpha, Alpha times the base color texture's alpha, is used: render3d.AlphaMask lets rays through where it is below AlphaCutoff, render3d.AlphaBlend with probability 1 - alpha (stochastic transparency), for camera, shadow and bounce rays alike. The zero value, render3d.AlphaOpaque, ignores Alpha.
 	AlphaMode   render3d.AlphaMode
 	Alpha       float32
 	AlphaCutoff float32
-	// UVTransform scales and offsets UV0 before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity. RenderCamera only.
+	// UVTransform scales and offsets UV0 before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity.
 	UVTransform render3d.UVTransform
-	// Samplers are how each texture is filtered and wrapped. RenderCamera only; bakes keep sampling the base color texture nearest with repeat.
+	// Samplers are how each texture is filtered and wrapped.
 	Samplers TextureSamplers
 	// Unlit shows the surface at BaseColor times its texture and vertex color, plus emission, whatever lights it: a ray that hits it ends there, it still blocks shadow rays, and it lights nothing, as the rasterizer draws an unlit material. RenderCamera only.
 	Unlit bool
-	// VertexColors multiplies BaseColor and the base color alpha by the mesh's LinearColors, interpolated at the hit, as the rasterizer does with glTF COLOR_0. RenderCamera only.
+	// VertexColors multiplies BaseColor and the base color alpha by the mesh's LinearColors, interpolated at the hit, as the rasterizer does with glTF COLOR_0.
 	VertexColors bool
 	// TransmissionTexture is an optional linear image whose red channel multiplies Transmission, as glTF's transmissionTexture. RenderCamera only.
 	TransmissionTexture image.Image
-	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do. RenderCamera only.
+	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
 	Triplanar bool
 }
 
 // TextureSamplers are the samplers RenderCamera reads a Material's textures with: bilinear or nearest by MagFilter, and repeat, clamp-to-edge or mirrored repeat by AddressU and AddressV, as the rasterizer's sampler for that texture filters and wraps it (mip selection is not modeled, since many samples per pixel already average a minified footprint). A nil entry samples bilinearly with repeat.
 type TextureSamplers struct {
 	BaseColor, MetallicRoughness, Normal, Emissive, Occlusion, Transmission *render3d.SamplerOptions
-}
-
-type linearTexture struct {
-	w, h int
-	pix  [][3]float32
 }
 
 var (
@@ -82,151 +77,20 @@ func ensureSRGB8LUT() {
 	})
 }
 
-func decodeSRGBImage(img image.Image) *linearTexture {
-	if img == nil {
-		return nil
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return nil
-	}
-	ensureSRGB8LUT()
-	pix := make([][3]float32, w*h)
-	switch src := img.(type) {
-	case *image.RGBA:
-		for y := range h {
-			rowOff := src.PixOffset(b.Min.X, b.Min.Y+y)
-			dstOff := y * w
-			for x := range w {
-				off := rowOff + x*4
-				pix[dstOff+x] = [3]float32{
-					srgb8ToLinearLUT[src.Pix[off+0]],
-					srgb8ToLinearLUT[src.Pix[off+1]],
-					srgb8ToLinearLUT[src.Pix[off+2]],
-				}
-			}
-		}
-	case *image.NRGBA:
-		for y := range h {
-			rowOff := src.PixOffset(b.Min.X, b.Min.Y+y)
-			dstOff := y * w
-			for x := range w {
-				off := rowOff + x*4
-				a := uint32(src.Pix[off+3])
-				if a == 255 {
-					pix[dstOff+x] = [3]float32{
-						srgb8ToLinearLUT[src.Pix[off+0]],
-						srgb8ToLinearLUT[src.Pix[off+1]],
-						srgb8ToLinearLUT[src.Pix[off+2]],
-					}
-				} else {
-					// Match NRGBA.RGBA() premultiplied 16-bit conversion.
-					r16 := (uint32(src.Pix[off+0]) * 0x101 * a) / 0xff
-					g16 := (uint32(src.Pix[off+1]) * 0x101 * a) / 0xff
-					b16 := (uint32(src.Pix[off+2]) * 0x101 * a) / 0xff
-					pix[dstOff+x] = [3]float32{
-						render3d.SRGBToLinearChannel(float32(r16) / 65535.0),
-						render3d.SRGBToLinearChannel(float32(g16) / 65535.0),
-						render3d.SRGBToLinearChannel(float32(b16) / 65535.0),
-					}
-				}
-			}
-		}
-	default:
-		for y := range h {
-			dstOff := y * w
-			for x := range w {
-				r16, g16, b16, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-				pix[dstOff+x] = [3]float32{
-					render3d.SRGBToLinearChannel(float32(r16) / 65535.0),
-					render3d.SRGBToLinearChannel(float32(g16) / 65535.0),
-					render3d.SRGBToLinearChannel(float32(b16) / 65535.0),
-				}
-			}
-		}
-	}
-	return &linearTexture{w: w, h: h, pix: pix}
-}
-
-func (t *linearTexture) sample(uv math3d.Vec2) math3d.Vec3 {
-	u := uv.X - float32(math.Floor(float64(uv.X)))
-	v := uv.Y - float32(math.Floor(float64(uv.Y)))
-	x := min(max(int(u*float32(t.w)), 0), t.w-1)
-	y := min(max(int(v*float32(t.h)), 0), t.h-1)
-	c := t.pix[y*t.w+x]
-	return math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
-}
-
-func decodeMaterialTextures(materials []Material) []*linearTexture {
-	var cache map[image.Image]*linearTexture
-	var out []*linearTexture
-	for i := range materials {
-		img := materials[i].BaseColorTexture
-		if img == nil {
-			continue
-		}
-		if out == nil {
-			out = make([]*linearTexture, len(materials))
-			cache = make(map[image.Image]*linearTexture, 4)
-		}
-		tex, ok := cache[img]
-		if !ok {
-			tex = decodeSRGBImage(img)
-			cache[img] = tex
-		}
-		out[i] = tex
-	}
-	return out
-}
-
-func (rt *rayTracer) diffuseAlbedo(matIdx int, uv0 math3d.Vec2) math3d.Vec3 {
-	m := &rt.materials[matIdx]
+// bounceAlbedo returns the diffuse albedo, (1 - Metallic) times the base color, with which a bake's bounce reflects light at hit: the base color read as RenderCamera reads it (its texture through the material's sampler and UV transform or triplanar projection, with straight alpha, times the vertex color).
+func (rt *rayTracer) bounceAlbedo(hit *Hit) math3d.Vec3 {
+	m := &rt.materials[hit.MatIdx]
 	c := m.BaseColor
-	if matIdx < len(rt.texs) && rt.texs[matIdx] != nil {
-		tex := rt.texs[matIdx].sample(uv0)
-		c = math3d.Vec3{X: c.X * tex.X, Y: c.Y * tex.Y, Z: c.Z * tex.Z}
-	} else if m.BaseColorTexture != nil {
-		tex := sampleSRGBImage(m.BaseColorTexture, uv0)
-		c = math3d.Vec3{X: c.X * tex.X, Y: c.Y * tex.Y, Z: c.Z * tex.Z}
+	if rt.mapsFor(hit.MatIdx) != nil {
+		tri := &rt.tris[hit.TriIdx]
+		tc := rt.hitTexCoord(hit, tri)
+		c = rt.texturedBase(hit, tri, &tc)
 	}
 	kd := 1 - math3d.Clamp(m.Metallic, 0, 1)
 	return math3d.Vec3{
 		X: max(c.X*kd, 0),
 		Y: max(c.Y*kd, 0),
 		Z: max(c.Z*kd, 0),
-	}
-}
-
-func (m *Material) diffuseAlbedo(uv0 math3d.Vec2) math3d.Vec3 {
-	c := m.BaseColor
-	if m.BaseColorTexture != nil {
-		tex := sampleSRGBImage(m.BaseColorTexture, uv0)
-		c = math3d.Vec3{X: c.X * tex.X, Y: c.Y * tex.Y, Z: c.Z * tex.Z}
-	}
-	kd := 1 - math3d.Clamp(m.Metallic, 0, 1)
-	return math3d.Vec3{
-		X: max(c.X*kd, 0),
-		Y: max(c.Y*kd, 0),
-		Z: max(c.Z*kd, 0),
-	}
-}
-
-func sampleSRGBImage(img image.Image, uv math3d.Vec2) math3d.Vec3 {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
-		return math3d.Vec3One()
-	}
-	u := uv.X - float32(math.Floor(float64(uv.X)))
-	v := uv.Y - float32(math.Floor(float64(uv.Y)))
-	x := min(max(int(u*float32(w)), 0), w-1)
-	y := min(max(int(v*float32(h)), 0), h-1)
-	r16, g16, b16, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-	return math3d.Vec3{
-		X: render3d.SRGBToLinearChannel(float32(r16) / 65535.0),
-		Y: render3d.SRGBToLinearChannel(float32(g16) / 65535.0),
-		Z: render3d.SRGBToLinearChannel(float32(b16) / 65535.0),
 	}
 }
 
@@ -536,6 +400,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	var triAtlas []triAtlasInfo
 
 	nextChartID := int32(1)
+	surf := newSurfaceMaps(len(scene.Meshes))
 	for i := range scene.Meshes {
 		sm := &scene.Meshes[i]
 		materials[i] = sm.Material
@@ -543,6 +408,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		if world == (math3d.Mat4{}) {
 			world = math3d.Mat4Identity()
 		}
+		ma := surf.addMesh(i, sm, world)
 
 		// Map triangle index -> chart ID for chart-isolated denoising.
 		m := sm.Mesh
@@ -594,7 +460,9 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 			}
 			tri.matIdx = i
 			tri.doubleSided = sm.Material.DoubleSided
+			tri.alphaTested = ma.alphaTested()
 			tri.origIdx = len(bvhTris)
+			surf.addTri(&ma, len(bvhTris), idx)
 			bvhTris = append(bvhTris, tri)
 			triAtlas = append(triAtlas, triAtlasInfo{
 				atlasIdx: pl.AtlasIndex,
@@ -607,6 +475,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	}
 
 	bvh := buildBVH(bvhTris)
+	surf.attach(bvh)
 	emissives, totalEmissiveFlux := buildEmissiveTable(bvhTris, materials, false)
 
 	// 4. Rasterize static triangles into per-atlas texel G-buffers.
@@ -629,7 +498,8 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		bvh:               bvh,
 		tris:              bvhTris,
 		materials:         materials,
-		texs:              decodeMaterialTextures(materials),
+		maps:              bvh.maps,
+		triData:           bvh.triData,
 		lights:            scene.Lights,
 		sky:               &scene.Sky,
 		emissives:         emissives,
@@ -1006,13 +876,12 @@ type rayTracer struct {
 	bvh               *BVH
 	tris              []bvhTriangle
 	materials         []Material
-	texs              []*linearTexture
 	lights            []StaticLight
 	sky               *Sky
 	emissives         []emissiveTri
 	totalEmissiveFlux float32
 	opts              Options
-	// maps holds RenderCamera's per-material textures and alpha (nil entries and a nil slice for bakes), and triData what its triangles' materials read per corner.
+	// maps holds the per-material textures and alpha (nil entries, or a nil slice, for materials without any), and triData what its triangles' materials read per corner.
 	maps    []*cameraMaps
 	triData cameraTriData
 }
@@ -1150,7 +1019,7 @@ func (rt *rayTracer) traceIndirectPath(orig, dir math3d.Vec3, bounces int, rng *
 			total = total.Add(mulVec3(throughput, skyRad))
 			break
 		}
-		albedo := rt.diffuseAlbedo(hit.MatIdx, hit.UV0)
+		albedo := rt.bounceAlbedo(&hit)
 		throughput = mulVec3(throughput, albedo)
 		if throughput.X < 1e-4 && throughput.Y < 1e-4 && throughput.Z < 1e-4 {
 			break
@@ -1393,8 +1262,7 @@ func (rt *rayTracer) pickEmissive(rng *texelRNG) (et emissiveTri, tri *bvhTriang
 }
 
 func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG) (math3d.Vec3, math3d.Vec3) {
-	et, tri, q, _, _ := rt.pickEmissive(rng)
-	mat := &rt.materials[tri.matIdx]
+	et, tri, q, b1, b2 := rt.pickEmissive(rng)
 
 	delta := q.Sub(pos)
 	distSq := delta.LenSq()
@@ -1424,7 +1292,7 @@ func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG)
 
 	geom := (cosSurf * cosEmit) / max(distSq, 1e-4)
 	weight := geom * invPi / max(et.pdfA, 1e-12)
-	return clampRadiance(mat.Emissive.Scale(weight)), lDir
+	return clampRadiance(rt.emissionOn(tri, b1, b2).Scale(weight)), lDir
 }
 
 func (rt *rayTracer) evalAO(pos, n, fn math3d.Vec3, rng *texelRNG) float32 {
