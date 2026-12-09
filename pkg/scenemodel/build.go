@@ -89,6 +89,35 @@ func (s MaterialShading) String() string {
 	return fmt.Sprintf("MaterialShading(%d)", uint8(s))
 }
 
+// MaterialBlend selects how Renderer mixes a blended part (AlphaMode render3d.AlphaBlend) with what is drawn beneath it.
+type MaterialBlend uint8
+
+const (
+	// MaterialBlendNormal alpha-blends the surface over what is beneath (the zero value).
+	MaterialBlendNormal MaterialBlend = iota
+	// MaterialBlendAdd adds the surface's color, scaled by its alpha, to what is beneath, as a material file's blend: lighter does.
+	MaterialBlendAdd
+	// MaterialBlendMultiply multiplies what is beneath by the surface's color; the surface's alpha does not fade it.
+	MaterialBlendMultiply
+	// MaterialBlendScreen lightens what is beneath by the surface's color (1 - (1 - src)(1 - dst)); the surface's alpha does not fade it.
+	MaterialBlendScreen
+)
+
+// String returns "normal", "add", "multiply" or "screen", or "MaterialBlend(n)" for any other value.
+func (b MaterialBlend) String() string {
+	switch b {
+	case MaterialBlendNormal:
+		return "normal"
+	case MaterialBlendAdd:
+		return "add"
+	case MaterialBlendMultiply:
+		return "multiply"
+	case MaterialBlendScreen:
+		return "screen"
+	}
+	return fmt.Sprintf("MaterialBlend(%d)", uint8(b))
+}
+
 // ToonShading holds the cel-shading controls used when Material.Shading is MaterialToon.
 type ToonShading struct {
 	// Bands is the number of discrete diffuse lighting bands, in [render3d.MinToonBands, render3d.MaxToonBands] (2..8); Renderer draws any other value with render3d.DefaultToonBands (3).
@@ -143,6 +172,8 @@ type Material struct {
 	CullFront bool
 	// DepthWrite says whether the part writes depth; the zero value, DepthWriteAuto, writes it unless AlphaMode is render3d.AlphaBlend.
 	DepthWrite DepthWriteMode
+	// Blend selects how a blended part mixes with what is beneath it; Renderer applies it only when AlphaMode is render3d.AlphaBlend, drawing the part in the transparent pass, back to front with the other blended parts. Transmissive parts and baked-lightmap parts draw with MaterialBlendNormal whatever it says.
+	Blend MaterialBlend
 	// NoDepthTest draws the part without testing depth, over whatever is already drawn; Renderer draws such parts after the other parts of their pass.
 	NoDepthTest bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
@@ -2521,7 +2552,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. Its 2D blend mode does not apply in 3D. It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2557,6 +2588,14 @@ func MaterialFromFile(rm *resource.Material) Material {
 		m.AlphaHash = true
 	case "blend":
 		m.AlphaMode = render3d.AlphaBlend
+	}
+	switch rm.Blend {
+	case "lighter":
+		m.Blend, m.AlphaMode = MaterialBlendAdd, render3d.AlphaBlend
+	case "multiply":
+		m.Blend, m.AlphaMode = MaterialBlendMultiply, render3d.AlphaBlend
+	case "screen":
+		m.Blend, m.AlphaMode = MaterialBlendScreen, render3d.AlphaBlend
 	}
 	m.Triplanar = rm.UV.Triplanar
 	switch rm.Cull {

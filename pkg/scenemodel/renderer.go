@@ -1146,6 +1146,10 @@ type Renderer struct {
 	normalColoredPipes [litPipelineIDs]*gpu.Pipeline
 	normalTexLayout    *gpu.BindGroupLayout
 
+	// blendDescs holds the description of every alpha-blended part pipeline createPartPipeline made, and blendPipes the Material.Blend variants blendPipeline made from them, on the first part drawn with each.
+	blendDescs map[*gpu.Pipeline]gpu.PipelineDesc
+	blendPipes map[blendPipeKey]*gpu.Pipeline
+
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
 
@@ -2983,7 +2987,7 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 			if blend {
 				target.Blend = gpu.BlendAlpha()
 			}
-			pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+			pipe, err := r.createPartPipeline(gpu.PipelineDesc{
 				Label:         fmt.Sprintf("%s.pipeline.%d%s", label, id, suffix),
 				Layouts:       layouts,
 				Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -3143,7 +3147,7 @@ func (r *Renderer) createPipelineGroup(s Shading, g int, colored bool) error {
 			SampleCount:   sampleCount,
 			Retained:      opts.Retained,
 		}
-		pipe, err := r.dev.CreatePipeline(nil, desc)
+		pipe, err := r.createPartPipeline(desc)
 		if err != nil {
 			return fmt.Errorf("scenemodel: %s pipeline %d: %w", s, id, err)
 		}
@@ -3230,7 +3234,7 @@ func (r *Renderer) ensureUnlitPipelineGroups(groups uint16, colored bool) error 
 				SampleCount:   sampleCount,
 				Retained:      opts.Retained,
 			}
-			pipe, err := r.dev.CreatePipeline(nil, desc)
+			pipe, err := r.createPartPipeline(desc)
 			if err != nil {
 				for cid := base + unlitPipeline; cid < id; cid++ {
 					if colored {
@@ -4985,7 +4989,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 			if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.featureNormalColoredPipes[litPipeIndex(id)]; pipe != nil {
-					st.setPipeline(pass, pipe)
+					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -4995,7 +4999,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 			if mat.featureGroup != nil {
 				if pipe := r.featureColoredPipes[litPipeIndex(id)]; pipe != nil {
-					st.setPipeline(pass, pipe)
+					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 					mesh.colored.Draw(pass)
@@ -5005,7 +5009,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 		if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 			if pipe := r.normalColoredPipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, pipe)
+				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -5017,7 +5021,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if toon := r.toonPipes[toonPipeIndex(true)][litPipeIndex(id)]; isToon && toon != nil {
 			pipe = toon
 		}
-		st.setPipeline(pass, pipe)
+		st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 		pass.SetBindGroup(BaseColorGroup, mat.group)
 		mesh.colored.Draw(pass)
@@ -5030,7 +5034,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 		if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.featureNormalPipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, pipe)
+				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -5040,7 +5044,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 		if mat.featureGroup != nil {
 			if pipe := r.featurePipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, pipe)
+				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 				mesh.gpu.Draw(pass)
@@ -5050,7 +5054,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	}
 	if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 		if pipe := r.normalPipes[litPipeIndex(id)]; pipe != nil {
-			st.setPipeline(pass, pipe)
+			st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 			pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 			pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -5062,7 +5066,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if toon := r.toonPipes[toonPipeIndex(false)][litPipeIndex(id)]; isToon && toon != nil {
 		pipe = toon
 	}
-	st.setPipeline(pass, pipe)
+	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 	pass.SetBindGroup(BaseColorGroup, mat.group)
 	mesh.gpu.Draw(pass)
@@ -5707,6 +5711,10 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
+	for _, p := range r.blendPipes {
+		err = errors.Join(err, p.Close())
+	}
+	r.blendPipes, r.blendDescs = nil, nil
 	for _, set := range r.coloredPipes {
 		for _, p := range set {
 			if p != nil {

@@ -308,7 +308,7 @@ func (r *Renderer) createToonPipelineGroup(g int, colored bool) error {
 		if id&2 != 0 {
 			target.Blend = gpu.BlendAlpha()
 		}
-		pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+		pipe, err := r.createPartPipeline(gpu.PipelineDesc{
 			Label:         fmt.Sprintf("%s.pipeline.%d%s", label, id, suffix),
 			Layouts:       layouts,
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},

@@ -1,0 +1,3 @@
+### Added
+
+- `game/pkg/scenemodel`: `Material.Blend` (`MaterialBlendNormal`, `MaterialBlendAdd`, `MaterialBlendMultiply`, `MaterialBlendScreen`) selects how a blended part mixes with what is beneath it; `MaterialFromFile` maps a material file's `blend: lighter`, `multiply` and `screen` to it and draws the part as `alpha.mode: blend`, so `Renderer` draws additive, multiply and screen parts in the transparent pass, back to front with the other blended parts, through pipeline variants made on the first such part. Every other 2D blend mode still draws as alpha blending, and parts without `blend` render byte for byte as before (#3705).
