@@ -350,6 +350,27 @@ func TestLauncherComponentsWorkflowAndFiltering(t *testing.T) {
 	}
 }
 
+func TestEmbeddedComponentPreviewsCoverAllCopyablesAndModules(t *testing.T) {
+	for _, c := range defaultNSGoRegistryComponents() {
+		data, ok := loadComponentArtwork(c.ID, c.Slug)
+		if !ok || len(data) < 2000 {
+			t.Fatalf("missing or tiny embedded preview for copyable component %q (%d bytes)", c.Slug, len(data))
+		}
+	}
+	moduleSlugs := []string{
+		"commitgraph", "datatable", "desktop", "diagram", "diff", "dock",
+		"editor", "flow", "formula", "highlight", "i18n", "lucide",
+		"microphone", "mobile", "nsgo-media", "nsgotest", "plot",
+		"richeditor", "terminal", "textview", "toast", "tsx", "updater", "widget",
+	}
+	for _, slug := range moduleSlugs {
+		data, ok := loadComponentArtwork("module:"+slug, slug)
+		if !ok || len(data) < 2000 {
+			t.Fatalf("missing or tiny embedded preview for module %q (%d bytes)", slug, len(data))
+		}
+	}
+}
+
 func TestComponentsLiveMacOSVisualAcceptance(t *testing.T) {
 	outDir := os.Getenv("COMPONENTS_VISUAL_OUT")
 	if outDir == "" {

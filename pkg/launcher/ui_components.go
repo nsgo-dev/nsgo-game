@@ -80,10 +80,10 @@ func componentsView(l *Launcher) core.Node {
 		},
 	}
 
-	// Unified single-row toolbar: Category segmented tabs + Search input + Surface segmented control.
-	totalInSurface := cs.KindCounts[string(ComponentKindUI)] +
-		cs.KindCounts[string(ComponentKindCopyable)] +
-		cs.KindCounts[string(ComponentKindModule)]
+	// Unified single-row toolbar: Category segmented tabs (Modules default, All last) + Search + Surface filter.
+	totalInSurface := cs.KindCounts[string(ComponentKindModule)] +
+		cs.KindCounts[string(ComponentKindUI)] +
+		cs.KindCounts[string(ComponentKindCopyable)]
 
 	kindSpecs := []struct {
 		key   string
@@ -154,8 +154,8 @@ func componentsView(l *Launcher) core.Node {
 		},
 	}
 
-	// Group filtered items by kind so visually distinct card layouts never collide in the same grid row.
-	var uiItems, copyItems, modItems []NSGoComponent
+	// Group items by kind in tab order: Modules -> UI & Icons -> Copyable Components.
+	var modItems, uiItems, copyItems []NSGoComponent
 	for _, it := range cs.Items {
 		switch it.Kind {
 		case ComponentKindUI:
@@ -214,10 +214,33 @@ func componentsView(l *Launcher) core.Node {
 		showHeaders := cs.Kind == "all"
 		var sections []core.Node
 
+		if len(modItems) > 0 {
+			cards := make([]core.Node, 0, len(modItems))
+			for _, it := range modItems {
+				cards = append(cards, componentShowcaseCard(l, cs, it, lang, zh))
+			}
+			sections = append(sections, componentSection(
+				showHeaders,
+				l.tr("核心与生态模块", "Core & Ecosystem Modules"),
+				fmt.Sprintf("%d", len(modItems)),
+				"github.com/nsgo-dev/nsgo",
+				core.View{
+					TestID: "components-module-grid",
+					Style: core.Style{
+						Display:             core.DisplayGrid,
+						Width:               core.Pct(100),
+						GridTemplateColumns: "repeat(3, 1fr)",
+						Gap:                 16,
+					},
+					Children: cards,
+				},
+			))
+		}
+
 		if len(uiItems) > 0 {
 			cards := make([]core.Node, 0, len(uiItems))
 			for _, it := range uiItems {
-				cards = append(cards, componentUIKitCard(l, cs, it, lang, zh))
+				cards = append(cards, componentShowcaseCard(l, cs, it, lang, zh))
 			}
 			sections = append(sections, componentSection(
 				showHeaders,
@@ -240,7 +263,7 @@ func componentsView(l *Launcher) core.Node {
 		if len(copyItems) > 0 {
 			cards := make([]core.Node, 0, len(copyItems))
 			for _, it := range copyItems {
-				cards = append(cards, componentCopyableCard(l, cs, it, lang, zh))
+				cards = append(cards, componentShowcaseCard(l, cs, it, lang, zh))
 			}
 			sections = append(sections, componentSection(
 				showHeaders,
@@ -252,31 +275,8 @@ func componentsView(l *Launcher) core.Node {
 					Style: core.Style{
 						Display:             core.DisplayGrid,
 						Width:               core.Pct(100),
-						GridTemplateColumns: "repeat(4, 1fr)",
-						Gap:                 12,
-					},
-					Children: cards,
-				},
-			))
-		}
-
-		if len(modItems) > 0 {
-			cards := make([]core.Node, 0, len(modItems))
-			for _, it := range modItems {
-				cards = append(cards, componentModuleCard(l, cs, it, lang, zh))
-			}
-			sections = append(sections, componentSection(
-				showHeaders,
-				l.tr("核心与生态模块", "Core & Ecosystem Modules"),
-				fmt.Sprintf("%d", len(modItems)),
-				"github.com/nsgo-dev/nsgo",
-				core.View{
-					TestID: "components-module-grid",
-					Style: core.Style{
-						Display:             core.DisplayGrid,
-						Width:               core.Pct(100),
 						GridTemplateColumns: "repeat(3, 1fr)",
-						Gap:                 12,
+						Gap:                 16,
 					},
 					Children: cards,
 				},
@@ -383,26 +383,47 @@ func componentIconFor(c NSGoComponent) func() *core.SVG {
 	return lucide.Package
 }
 
-func componentIconTile(c NSGoComponent, size core.Points, tint core.Color) core.Node {
-	iconSize := core.Points(float64(size) * 0.50)
+func componentPreviewBanner(c NSGoComponent) core.Node {
+	var inner core.Node
+	switch {
+	case c.ScreenshotURL != "":
+		inner = core.Image{
+			Source:     core.Src(c.ScreenshotURL),
+			ResizeMode: core.Cover,
+			Style:      core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+		}
+	default:
+		if data, ok := loadComponentArtwork(c.ID, c.Slug); ok {
+			inner = core.Image{
+				Source:     core.ImageSource{Data: data},
+				ResizeMode: core.Cover,
+				Style:      core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+			}
+		} else {
+			inner = core.View{
+				Style: core.Style{
+					Width:          core.Pct(100),
+					Height:         core.Pct(100),
+					Background:     colSidebar,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+				},
+				Children: []core.Node{
+					core.Icon{SVG: componentIconFor(c)(), Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), Color: colMuted}},
+				},
+			}
+		}
+	}
 	return core.View{
 		Style: core.Style{
-			Width:          core.Pt(size),
-			Height:         core.Pt(size),
-			CornerRadius:   7,
-			Background:     colField,
-			BorderWidth:    1,
-			BorderColor:    colCardBorder,
-			AlignItems:     core.AlignCenter,
-			JustifyContent: core.JustifyCenter,
-			FlexShrink:     core.Shrink(0),
+			Width:       core.Pct(100),
+			AspectRatio: 16.0 / 9.0,
+			Background:  colSidebar,
+			Overflow:    core.Hidden,
+			Borders:     core.Edges{Bottom: 1},
+			BorderColor: colCardBorder,
 		},
-		Children: []core.Node{
-			core.Icon{
-				SVG:   componentIconFor(c)(),
-				Style: core.Style{Width: core.Pt(iconSize), Height: core.Pt(iconSize), Color: tint},
-			},
-		},
+		Children: []core.Node{inner},
 	}
 }
 
@@ -433,8 +454,6 @@ func componentIconBtn(testID string, icon func() *core.SVG, side core.Points, on
 
 func componentActionBtn(testID, label string, icon func() *core.SVG, danger bool, onPress func()) core.Node {
 	fg := colText
-	hoverBg := colFieldHover
-	hoverRim := colHoverCardRim
 	if danger {
 		fg = colDanger
 	}
@@ -465,7 +484,7 @@ func componentActionBtn(testID, label string, icon func() *core.SVG, danger bool
 			Cursor:         core.CursorPointer,
 			FlexShrink:     core.Shrink(0),
 			Transition:     trFast,
-			Hover:          &core.Style{Background: hoverBg, BorderColor: hoverRim},
+			Hover:          &core.Style{Background: colFieldHover, BorderColor: colHoverCardRim},
 			Active:         &core.Style{Transform: core.Transform{Scale: 0.97}},
 		},
 		OnPress: func(core.PressEvent) { onPress() },
@@ -484,8 +503,9 @@ func surfaceShortLabel(surface string) string {
 	}
 }
 
-// componentUIKitCard renders a visual showcase card for UI themes and icon packs (16:9 screenshot + restrained metadata).
-func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang Language, zh bool) core.Node {
+// componentShowcaseCard renders a unified 16:9 visual showcase card for modules, UI/icon kits,
+// and copyable `nsgo add` components.
+func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang Language, zh bool) core.Node {
 	comp := c
 	lookupKey := comp.installLookupKey()
 	inst, isInstalled := cs.Installed[lookupKey]
@@ -497,31 +517,12 @@ func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang L
 	copyKey := "comp:" + comp.ID
 	copied := l.CopiedTarget() == copyKey
 
-	var preview core.Node
-	if comp.ScreenshotURL != "" {
-		preview = core.Image{
-			Source:     core.Src(comp.ScreenshotURL),
-			ResizeMode: core.Cover,
-			Style:      core.Style{Width: core.Pct(100), Height: core.Pt(162)},
-		}
-	} else {
-		preview = core.View{
-			Style: core.Style{
-				Width:          core.Pct(100),
-				Height:         core.Pt(162),
-				Background:     colSidebar,
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifyCenter,
-			},
-			Children: []core.Node{componentIconTile(comp, 40, colSecondary)},
-		}
-	}
-
 	summary := comp.localizedSummary(lang)
 	if summary == "" && zh {
 		summary = comp.Summary["en"]
 	}
 
+	// Top-right metadata: installed badge (if present) + quiet surface tag.
 	metaRight := []core.Node{
 		core.Text{
 			Content: surfaceShortLabel(comp.Surface),
@@ -530,23 +531,123 @@ func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang L
 	}
 	if isInstalled {
 		lbl := l.tr("已安装", "Installed")
-		if inst.Version != "" {
+		if inst.Copyable {
+			lbl = l.tr("已复制", "Copied")
+		} else if inst.Version != "" {
 			lbl = inst.Version
 		}
 		metaRight = append([]core.Node{badgePill(lbl, core.RGBA(0x10B981, 0.16), colLive, true)}, metaRight...)
 	}
 
-	authorLine := comp.Author
-	if comp.Stars > 0 {
-		if authorLine != "" {
-			authorLine += fmt.Sprintf(" · ★ %d", comp.Stars)
-		} else {
-			authorLine = fmt.Sprintf("★ %d", comp.Stars)
+	// Footer-left subtle identifier: clickable command for copyable components, package path for modules, author+stars for UI kits.
+	var footerLeft core.Node
+	switch {
+	case comp.Copyable:
+		subLine := "nsgo add " + comp.InstallSpec
+		if isInstalled && inst.RelDir != "" {
+			subLine = inst.RelDir
+		}
+		footerLeft = core.View{
+			TestID: "component-cmd-" + comp.Slug,
+			Style: core.Style{
+				FlexGrow:     1,
+				MinWidth:     core.Pt(0),
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Gap:          5,
+				Padding:      core.Symmetric(3, 6),
+				CornerRadius: 5,
+				Cursor:       core.CursorPointer,
+				Transition:   trFast,
+				Hover:        &core.Style{Background: colFieldHover},
+			},
+			OnPress: func(core.PressEvent) {
+				l.CopySnippet(copyKey, comp.installCommand())
+			},
+			Children: []core.Node{
+				core.Icon{
+					SVG: func() *core.SVG {
+						if copied {
+							return lucide.Check()
+						}
+						return lucide.Copy()
+					}(),
+					Style: core.Style{
+						Width:      core.Pt(11.5),
+						Height:     core.Pt(11.5),
+						Color:      func() core.Color { if copied { return colLive }; return colMuted }(),
+						FlexShrink: core.Shrink(0),
+					},
+				},
+				core.Text{
+					Content:  subLine,
+					MaxLines: 1,
+					Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 11, Color: colMuted},
+				},
+			},
+		}
+	case comp.Kind == ComponentKindUI:
+		authorLine := comp.Author
+		if comp.Stars > 0 {
+			if authorLine != "" {
+				authorLine += fmt.Sprintf(" · ★ %d", comp.Stars)
+			} else {
+				authorLine = fmt.Sprintf("★ %d", comp.Stars)
+			}
+		}
+		footerLeft = core.Text{
+			Content:  authorLine,
+			MaxLines: 1,
+			Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: 11.5, Color: colMuted},
+		}
+	default:
+		pkgLabel := comp.Package
+		if pkgLabel == "" {
+			pkgLabel = strings.TrimPrefix(comp.ModulePath, "github.com/")
+		}
+		footerLeft = core.Text{
+			Content:  pkgLabel,
+			MaxLines: 1,
+			Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 11, Color: colMuted},
 		}
 	}
 
+	// Footer-right actions
 	var footerRight []core.Node
-	if comp.ModulePath != "" {
+	switch {
+	case comp.Copyable:
+		if isInstalled {
+			diffLbl := l.tr("差异", "Diff")
+			if isBusy {
+				diffLbl = "…"
+			}
+			footerRight = append(footerRight,
+				componentActionBtn("comp-diff-"+comp.Slug, diffLbl, lucide.Diff, false, func() {
+					if !anyBusy {
+						l.DiffProjectComponents(comp.InstallSpec)
+					}
+				}),
+				componentIconBtn("comp-reveal-"+comp.Slug, lucide.FolderOpen, 28, func() {
+					l.RevealInstalledComponent(lookupKey)
+				}),
+			)
+		} else {
+			addLbl := l.tr("添加", "Add")
+			if isBusy {
+				addLbl = l.tr("添加中…", "Adding…")
+			}
+			footerRight = append(footerRight, componentActionBtn("comp-add-"+comp.Slug, addLbl, lucide.Plus, false, func() {
+				if !anyBusy {
+					l.AddComponentToProject(comp.ID)
+				}
+			}))
+			if comp.DocsURL != "" {
+				footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
+					l.OpenURL(comp.DocsURL)
+				}))
+			}
+		}
+	case comp.ModulePath != "":
 		if isInstalled {
 			rmLbl := l.tr("移除", "Remove")
 			if isBusy {
@@ -568,7 +669,12 @@ func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang L
 				}
 			}))
 		}
-	} else {
+		if comp.DocsURL != "" {
+			footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
+				l.OpenURL(comp.DocsURL)
+			}))
+		}
+	default:
 		copyLbl := l.tr("复制 import", "Copy")
 		copyIcon := lucide.Copy
 		if copied {
@@ -578,11 +684,11 @@ func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang L
 		footerRight = append(footerRight, componentActionBtn("comp-copy-"+comp.Slug, copyLbl, copyIcon, false, func() {
 			l.CopySnippet(copyKey, comp.ImportPath)
 		}))
-	}
-	if comp.DocsURL != "" {
-		footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
-			l.OpenURL(comp.DocsURL)
-		}))
+		if comp.DocsURL != "" {
+			footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
+				l.OpenURL(comp.DocsURL)
+			}))
+		}
 	}
 
 	return core.View{
@@ -597,17 +703,7 @@ func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang L
 			Hover:        &core.Style{BorderColor: colHoverCardRim},
 		},
 		Children: []core.Node{
-			core.View{
-				Style: core.Style{
-					Width:       core.Pct(100),
-					Height:      core.Pt(162),
-					Background:  colSidebar,
-					Overflow:    core.Hidden,
-					Borders:     core.Edges{Bottom: 1},
-					BorderColor: colCardBorder,
-				},
-				Children: []core.Node{preview},
-			},
+			componentPreviewBanner(comp),
 			core.View{
 				Style: core.Style{Padding: core.Edges{Top: 12, Right: 14, Bottom: 10, Left: 14}, Gap: 6, FlexGrow: 1},
 				Children: []core.Node{
@@ -643,346 +739,10 @@ func componentUIKitCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang L
 					BorderColor:    colRowBorder,
 				},
 				Children: []core.Node{
-					core.Text{
-						Content:  authorLine,
-						MaxLines: 1,
-						Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: 11.5, Color: colMuted},
-					},
+					footerLeft,
 					core.View{
 						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FlexShrink: core.Shrink(0)},
 						Children: footerRight,
-					},
-				},
-			},
-		},
-	}
-}
-
-// componentCopyableCard renders a compact 4-column studio card for official `nsgo add` components.
-func componentCopyableCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang Language, zh bool) core.Node {
-	comp := c
-	lookupKey := comp.installLookupKey()
-	inst, isInstalled := cs.Installed[lookupKey]
-	if lookupKey == "" {
-		isInstalled = false
-	}
-	isBusy := cs.BusyID == comp.ID
-	anyBusy := cs.BusyID != ""
-	copyKey := "comp:" + comp.ID
-	copied := l.CopiedTarget() == copyKey
-
-	summary := comp.localizedSummary(lang)
-	if summary == "" && zh {
-		summary = comp.Summary["en"]
-	}
-
-	subLine := comp.InstallSpec
-	if isInstalled && inst.RelDir != "" {
-		subLine = inst.RelDir
-	}
-
-	var topRight core.Node
-	if isInstalled {
-		topRight = badgePill(l.tr("已复制", "Copied"), core.RGBA(0x10B981, 0.16), colLive, true)
-	} else if comp.Surface == "both" {
-		topRight = core.Text{
-			Content: "Go · TSX",
-			Style:   core.Style{FontFamily: monoFont, FontSize: 10.5, Color: colMuted, FlexShrink: core.Shrink(0)},
-		}
-	}
-
-	var footerRight []core.Node
-	if isInstalled {
-		diffLbl := l.tr("差异", "Diff")
-		if isBusy {
-			diffLbl = "…"
-		}
-		footerRight = append(footerRight,
-			componentActionBtn("comp-diff-"+comp.Slug, diffLbl, lucide.Diff, false, func() {
-				if !anyBusy {
-					l.DiffProjectComponents(comp.InstallSpec)
-				}
-			}),
-			componentIconBtn("comp-reveal-"+comp.Slug, lucide.FolderOpen, 28, func() {
-				l.RevealInstalledComponent(lookupKey)
-			}),
-		)
-	} else {
-		addLbl := l.tr("添加", "Add")
-		if isBusy {
-			addLbl = l.tr("添加中…", "Adding…")
-		}
-		footerRight = append(footerRight, componentActionBtn("comp-add-"+comp.Slug, addLbl, lucide.Plus, false, func() {
-			if !anyBusy {
-				l.AddComponentToProject(comp.ID)
-			}
-		}))
-		if comp.DocsURL != "" {
-			footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
-				l.OpenURL(comp.DocsURL)
-			}))
-		}
-	}
-
-	topKids := []core.Node{
-		componentIconTile(comp, 32, colAccentText),
-		core.View{
-			Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 1},
-			Children: []core.Node{
-				core.Text{
-					Content:  comp.Name,
-					MaxLines: 1,
-					Style:    core.Style{FontSize: 13.5, FontWeight: 600, Color: colText},
-				},
-				core.Text{
-					Content:  comp.Package,
-					MaxLines: 1,
-					Style:    core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted},
-				},
-			},
-		},
-	}
-	if topRight != nil {
-		topKids = append(topKids, topRight)
-	}
-
-	return core.View{
-		TestID: "component-card-" + comp.Slug,
-		Style: core.Style{
-			Background:   colSurface,
-			BorderWidth:  1,
-			BorderColor:  colCardBorder,
-			CornerRadius: 10,
-			Overflow:     core.Hidden,
-			Transition:   trFast,
-			Hover:        &core.Style{BorderColor: colHoverCardRim},
-		},
-		Children: []core.Node{
-			core.View{
-				Style: core.Style{Padding: core.Edges{Top: 12, Right: 12, Bottom: 10, Left: 12}, Gap: 8, FlexGrow: 1},
-				Children: []core.Node{
-					core.View{
-						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
-						Children: topKids,
-					},
-					core.Text{
-						Content:  summary,
-						MaxLines: 2,
-						Style:    core.Style{FontSize: 12.5, Color: colSecondary, LineHeight: 18, MinHeight: core.Pt(36)},
-					},
-				},
-			},
-			core.View{
-				Style: core.Style{
-					Direction:      core.Row,
-					AlignItems:     core.AlignCenter,
-					JustifyContent: core.JustifySpaceBetween,
-					Gap:            6,
-					Padding:        core.Symmetric(8, 12),
-					Borders:        core.Edges{Top: 1},
-					BorderColor:    colRowBorder,
-				},
-				Children: []core.Node{
-					core.View{
-						TestID: "component-cmd-" + comp.Slug,
-						Style: core.Style{
-							FlexGrow:     1,
-							MinWidth:     core.Pt(0),
-							Direction:    core.Row,
-							AlignItems:   core.AlignCenter,
-							Gap:          5,
-							Padding:      core.Symmetric(3, 6),
-							CornerRadius: 5,
-							Cursor:       core.CursorPointer,
-							Transition:   trFast,
-							Hover:        &core.Style{Background: colFieldHover},
-						},
-						OnPress: func(core.PressEvent) {
-							l.CopySnippet(copyKey, comp.installCommand())
-						},
-						Children: []core.Node{
-							core.Icon{
-								SVG: func() *core.SVG {
-									if copied {
-										return lucide.Check()
-									}
-									return lucide.Copy()
-								}(),
-								Style: core.Style{
-									Width:      core.Pt(11.5),
-									Height:     core.Pt(11.5),
-									Color:      func() core.Color { if copied { return colLive }; return colMuted }(),
-									FlexShrink: core.Shrink(0),
-								},
-							},
-							core.Text{
-								Content:  subLine,
-								MaxLines: 1,
-								Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 11, Color: colMuted},
-							},
-						},
-					},
-					core.View{
-						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 5, FlexShrink: core.Shrink(0)},
-						Children: footerRight,
-					},
-				},
-			},
-		},
-	}
-}
-
-// componentModuleCard renders a sleek 3-column catalog card for built-in NSGo packages and ecosystem modules.
-func componentModuleCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang Language, zh bool) core.Node {
-	comp := c
-	lookupKey := comp.installLookupKey()
-	inst, isInstalled := cs.Installed[lookupKey]
-	if lookupKey == "" {
-		isInstalled = false
-	}
-	isBusy := cs.BusyID == comp.ID
-	anyBusy := cs.BusyID != ""
-	copyKey := "comp:" + comp.ID
-	copied := l.CopiedTarget() == copyKey
-
-	summary := comp.localizedSummary(lang)
-	if summary == "" && zh {
-		summary = comp.Summary["en"]
-	}
-
-	pkgSubtitle := comp.Package
-	if pkgSubtitle == "" {
-		pkgSubtitle = strings.TrimPrefix(comp.ModulePath, "github.com/")
-	}
-
-	var topRight []core.Node
-	if isInstalled {
-		lbl := l.tr("已安装", "Installed")
-		if inst.Version != "" {
-			lbl = inst.Version
-		}
-		topRight = append(topRight, badgePill(lbl, core.RGBA(0x10B981, 0.16), colLive, true))
-	} else {
-		topRight = append(topRight, core.Text{
-			Content: surfaceShortLabel(comp.Surface),
-			Style:   core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, FlexShrink: core.Shrink(0)},
-		})
-	}
-
-	var actions []core.Node
-	if comp.ModulePath != "" {
-		if isInstalled {
-			rmLbl := l.tr("移除", "Remove")
-			if isBusy {
-				rmLbl = l.tr("移除中…", "Removing…")
-			}
-			actions = append(actions, componentActionBtn("comp-rm-"+comp.Slug, rmLbl, nil, true, func() {
-				if !anyBusy {
-					l.RemoveComponentFromProject(comp.ID)
-				}
-			}))
-		} else {
-			addLbl := l.tr("添加", "Add")
-			if isBusy {
-				addLbl = l.tr("添加中…", "Adding…")
-			}
-			actions = append(actions, componentActionBtn("comp-add-"+comp.Slug, addLbl, lucide.Plus, false, func() {
-				if !anyBusy {
-					l.AddComponentToProject(comp.ID)
-				}
-			}))
-		}
-	} else {
-		copyLbl := l.tr("复制 import", "Copy")
-		copyIcon := lucide.Copy
-		if copied {
-			copyLbl = l.tr("已复制", "Copied")
-			copyIcon = lucide.Check
-		}
-		actions = append(actions, componentActionBtn("comp-copy-"+comp.Slug, copyLbl, copyIcon, false, func() {
-			l.CopySnippet(copyKey, comp.ImportPath)
-		}))
-	}
-	if comp.DocsURL != "" {
-		actions = append(actions, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
-			l.OpenURL(comp.DocsURL)
-		}))
-	}
-
-	return core.View{
-		TestID: "component-card-" + comp.Slug,
-		Style: core.Style{
-			Background:   colSurface,
-			BorderWidth:  1,
-			BorderColor:  colCardBorder,
-			CornerRadius: 10,
-			Overflow:     core.Hidden,
-			Transition:   trFast,
-			Hover:        &core.Style{BorderColor: colHoverCardRim},
-		},
-		Children: []core.Node{
-			core.View{
-				Style: core.Style{Padding: core.Edges{Top: 12, Right: 14, Bottom: 10, Left: 14}, Gap: 8, FlexGrow: 1},
-				Children: []core.Node{
-					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
-						Children: []core.Node{
-							componentIconTile(comp, 30, colSecondary),
-							core.View{
-								Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 1},
-								Children: []core.Node{
-									core.Text{
-										Content:  comp.Name,
-										MaxLines: 1,
-										Style:    core.Style{FontSize: 13.5, FontWeight: 600, Color: colText},
-									},
-									core.Text{
-										Content:  pkgSubtitle,
-										MaxLines: 1,
-										Style:    core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted},
-									},
-								},
-							},
-							core.View{
-								Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FlexShrink: core.Shrink(0)},
-								Children: topRight,
-							},
-						},
-					},
-					core.Text{
-						Content:  summary,
-						MaxLines: 2,
-						Style:    core.Style{FontSize: 12.5, Color: colSecondary, LineHeight: 18, MinHeight: core.Pt(36)},
-					},
-				},
-			},
-			core.View{
-				Style: core.Style{
-					Direction:      core.Row,
-					AlignItems:     core.AlignCenter,
-					JustifyContent: core.JustifySpaceBetween,
-					Gap:            8,
-					Padding:        core.Symmetric(8, 14),
-					Borders:        core.Edges{Top: 1},
-					BorderColor:    colRowBorder,
-				},
-				Children: []core.Node{
-					core.Text{
-						Content: func() string {
-							if comp.Official {
-								return "nsgo-dev"
-							}
-							if comp.Stars > 0 {
-								return fmt.Sprintf("%s · ★ %d", comp.Author, comp.Stars)
-							}
-							return comp.Author
-						}(),
-						MaxLines: 1,
-						Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: 11.5, Color: colMuted},
-					},
-					core.View{
-						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FlexShrink: core.Shrink(0)},
-						Children: actions,
 					},
 				},
 			},

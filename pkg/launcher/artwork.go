@@ -15,10 +15,45 @@ import (
 //go:embed assets/demos/*.jpg
 var demoArtworkFS embed.FS
 
+//go:embed assets/components/*.jpg
+var componentArtworkFS embed.FS
+
 var (
-	demoArtOnce sync.Once
-	demoArtMap  map[string][]byte
+	demoArtOnce      sync.Once
+	demoArtMap       map[string][]byte
+	componentArtOnce sync.Once
+	componentArtMap  map[string][]byte
 )
+
+func loadComponentArtwork(id, slug string) ([]byte, bool) {
+	componentArtOnce.Do(func() {
+		componentArtMap = make(map[string][]byte, 36)
+		entries, err := componentArtworkFS.ReadDir("assets/components")
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if len(name) <= 4 || name[len(name)-4:] != ".jpg" {
+				continue
+			}
+			data, rerr := componentArtworkFS.ReadFile("assets/components/" + name)
+			if rerr == nil && len(data) > 0 {
+				componentArtMap[name[:len(name)-4]] = data
+			}
+		}
+	})
+	if id == "module:terminal" {
+		if data, ok := componentArtMap["base-terminal"]; ok {
+			return data, true
+		}
+	}
+	data, ok := componentArtMap[slug]
+	return data, ok
+}
 
 func loadDemoArtwork(id string) ([]byte, bool) {
 	demoArtOnce.Do(func() {
