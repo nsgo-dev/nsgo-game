@@ -344,7 +344,7 @@ pass.End()
 
 在 `LinearOutput` 下，`ClearColor` 返回 `sky: color` 的线性颜色，`DrawSky` 再以完整浮点精度重绘它，因此背景和几何体经过同一套调色。场景通道会保存深度，后续通道可以采样 `DepthTexture()`（`SampleCount` 大于 1 时为多重采样纹理）。`RenderPassDesc` 和 `Resolve` 在稳态下不分配内存，`Resize` 随视图尺寸调整。没有调整时，对每种算子、天空和雾效，结果与着色器内色调映射的差异每通道不超过 2/255。编辑器视口和直接使用的 `Renderer` 保留着色器内色调映射。
 
-`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整、LUT 或泛光；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments` 或 `environment.glow` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。自动曝光尚未接入场景文件；`environment.glow`、`environment.ssao`、`environment.ssr` 与相机的景深已经接入（见下文），`environment.lens` 则解析到 `Environment.Lens`，通过 `Environment.LensChain(frame)` 返回 `*postfx.Chain` 与 uniform，供调用方经 `postfx.View`、`postfx.Over`/`postfx.OverScreen` 或 `Chain.Reference` 应用（[scene3d](scene3d.md#场景环境镜头效果)）。
+`Environment.RequiresToneMapPass()` 报告构建后的环境是否带有只有这条路径才会应用的调整、LUT、泛光或自动曝光；渲染循环可以用它决定只在场景需要时才通过 `PostTarget` 绘制。它返回 true 时（即场景设置了 `environment.adjustments`、`environment.glow` 或启用的 `environment.autoExposure` 时）`RenderImage` 走这条路径，设置 `RenderImageOptions.HDR` 时总是走；遇到无光照着色或 HDR 目标无法匹配的 MSAA 采样数时，它返回错误，而不是输出未调色的画面。`environment.glow`、`environment.autoExposure`、`environment.ssao`、`environment.ssr` 与相机的景深也已接入（见下文），`environment.lens` 则解析到 `Environment.Lens`，通过 `Environment.LensChain(frame)` 返回 `*postfx.Chain` 与 uniform，供调用方经 `postfx.View`、`postfx.Over`/`postfx.OverScreen` 或 `Chain.Reference` 应用（[scene3d](scene3d.md#场景环境镜头效果)）。
 
 ### 泛光与辉光
 
@@ -353,6 +353,19 @@ pass.End()
 当 `Built.Environment.HasBloom` 为真且 `RendererOptions.LinearOutput` 为 false 时，`NewRenderer` 会编译线性 HDR 场景和天空管线，并分配内部 `PostTarget`（`render3d.HDRTarget`、带第二张 HDR 纹理的 `render3d.BloomPass` 与 `render3d.ToneMapPass`）。`RecordScene` 将天空、不透明几何体、透明几何体与局部雾体积绘制到 HDR 目标（按线性 `SkyColor` 清屏），在解析后的 HDR 颜色上运行 `BloomPass`，最后用 `Environment.ToneMap` 做一次色调映射写入调用方的颜色附件（多重采样时写入其 `ResolveTarget`）。使用 `RecordScene` 的调用方无需改动 API；视口尺寸变化时可调用 `Renderer.Resize(width, height)`，`Renderer.Close()` 会释放 HDR、泛光与色调映射资源。自行驱动 `PostTarget` 的调用方在 `ResolveTexture(pass, src)` 之前调用 `PostTarget.ApplyBloom(enc, src)`。`RenderImage` 会在其 HDR 路径上、可选 SSR 与景深之后且色调映射之前运行泛光（也在 `environment.screenEffects` 与 `environment.lens` 之前）；辅助着色模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`）和 `ShadingUnlit` 会跳过泛光与色调映射。未设置 `glow` 的场景保持原有单通道着色器内路径不变。
 
 材质文件的 `emissive` 颜色是 sRGB，在线性光下每通道最大为 1.0，因此普通 `emissive` 表面仅在 `threshold <= 1` 时产生泛光。高于 1.0 的 HDR 自发光来自 `emissiveMap.strength > 1` 或 glTF `KHR_materials_emissive_strength`，从而可以用较高的 `threshold`（例如 `1.5`）只让 HDR 发光体泛光而不影响 LDR 表面。
+
+### 自动曝光
+
+`Build` 会把 `environment.autoExposure` 解析到 `Environment.AutoExposure`（`render3d.AutoExposure`：`MinEV`、`MaxEV`、`Speed`、`Scale`）与 `Environment.HasAutoExposure`；当 `preset.AllowAutoExposure()` 为 false（`quality.Low` 默认如此）时，`Environment.ForQuality(preset)` 会将其关闭。启用后 `RequiresToneMapPass` 返回 true，`NewPostTarget` 随之创建 `render3d.AutoExposurePass`。它测量进入色调映射的线性 HDR 颜色（SSR、景深与泛光之后）的对数平均亮度，求出把它带到中灰乘以 `scale` 的目标曝光并限制在 `[minEV, maxEV]` 内，`Resolve` / `ResolveTexture` 在色调映射和调色之前把环境曝光乘以自适应后的值。
+
+自行驱动 `PostTarget` 的调用方在 `ApplyBloom` 之后、显示通道之前，对要解析的颜色录制以下两个调用之一：
+
+- `PostTarget.ApplyAutoExposure(enc, src, dt)` 让自适应曝光在 `dt` 秒内向该帧的目标移动剩余距离的 `1 - exp(-dt * speed)`，与 `render3d.AutoExposure.AdaptEV` 的计算一致。首次调用直接跳到目标。
+- `PostTarget.ConvergeAutoExposure(enc, src)` 是收敛的单帧模式：丢弃历史，把曝光设为该帧完全适应后的目标，因此单帧就能得到稳定的结果。之后的 `ApplyAutoExposure` 从这里继续适应。
+
+`HasAutoExposure` 为 false 时两者都不做任何事。`PostTarget.AutoExposure()` 返回该通道，可用 `ReadStateAsync` 读取自适应后的 EV，或在镜头切换时用 `ResetToEV` 设定起点。
+
+`RenderImage` 与 `ImageRenderer` 的每一帧都使用收敛模式，因此一帧的像素不取决于之前渲染过哪些帧。`Region` 渲染沿用整帧的曝光，为此每帧额外渲染一次整帧来测光，因此分块拼接与未启用自动曝光时一样无缝。`LinearOutput` 为 false 的 `Renderer` 会像处理 `glow` 一样，通过内部 `PostTarget` 渲染启用自动曝光的场景：帧循环每帧用经过的时间调用一次 `Renderer.AdvanceAutoExposure(dt)`，未推进时间的 `RecordScene` 则直接收敛。`RenderLinear` 返回应用曝光之前的颜色。未设置 `autoExposure` 或设置了 `enabled: false` 的场景，渲染结果与之前完全相同。
 
 ### 屏幕空间环境光遮蔽（SSAO）
 

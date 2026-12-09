@@ -26,9 +26,9 @@ type PostTargetOptions struct {
 	Retained bool
 }
 
-// PostTarget renders a Built scene through a linear HDR intermediate, runs render3d.BloomPass when the environment enables glow, and resolves the result to display with render3d.ToneMapPass, applying the environment's tone mapping operator, exposure and color adjustments (brightness, contrast, saturation and the LUT), which the in-shader tone map of a Renderer drawing straight to the screen leaves out.
+// PostTarget renders a Built scene through a linear HDR intermediate, runs render3d.BloomPass when the environment enables glow, meters it with render3d.AutoExposurePass when the environment enables auto exposure, and resolves the result to display with render3d.ToneMapPass, applying the environment's tone mapping operator, exposure and color adjustments (brightness, contrast, saturation and the LUT), which the in-shader tone map of a Renderer drawing straight to the screen leaves out.
 //
-// Create the Renderer with RendererOptions.LinearOutput set, ColorFormat set to ColorFormat and DepthFormat set to DepthFormat, record the scene with Renderer.RecordScene (or DrawSky and Draw) into a pass begun from RenderPassDesc, optionally call ApplyBloom before the display pass when HasBloom is true, then call Resolve (or ResolveTexture with the bloomed texture) inside the pass that draws to the screen. The depth texture is stored by the scene pass, so later passes can sample it. Its GPU resources belong to the scope given to NewPostTarget, or are released by Close.
+// Create the Renderer with RendererOptions.LinearOutput set, ColorFormat set to ColorFormat and DepthFormat set to DepthFormat, record the scene with Renderer.RecordScene (or DrawSky and Draw) into a pass begun from RenderPassDesc, optionally call ApplyBloom before the display pass when HasBloom is true, call ApplyAutoExposure or ConvergeAutoExposure on the color the display pass reads when HasAutoExposure is true, then call Resolve (or ResolveTexture with the bloomed texture) inside the pass that draws to the screen. The depth texture is stored by the scene pass, so later passes can sample it. Its GPU resources belong to the scope given to NewPostTarget, or are released by Close.
 type PostTarget struct {
 	dev      *gpu.Device
 	label    string
@@ -38,13 +38,14 @@ type PostTarget struct {
 	bloomOut *gpu.RenderTarget
 	tonemap  *render3d.ToneMapPass
 	lut      *render3d.GPUTexture
+	autoExp  *render3d.AutoExposurePass
 	opts     render3d.ToneMapOptions
 
 	colors [1]gpu.ColorAttachment
 	depth  gpu.DepthStencilAttachment
 }
 
-// NewPostTarget creates the HDR color and depth target, an optional render3d.BloomPass and HDR bloom output target when built.Environment.HasBloom is set, the tone map pass and, when the environment names a LUT, the uploaded LUT strip for built on dev, scoped to cx (nil for resources Close releases).
+// NewPostTarget creates the HDR color and depth target, an optional render3d.BloomPass and HDR bloom output target when built.Environment.HasBloom is set, a render3d.AutoExposurePass when built.Environment.HasAutoExposure is set, the tone map pass and, when the environment names a LUT, the uploaded LUT strip for built on dev, scoped to cx (nil for resources Close releases).
 func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTargetOptions) (*PostTarget, error) {
 	if dev == nil {
 		return nil, errors.New("scenemodel: post target: nil device")
@@ -100,6 +101,17 @@ func NewPostTarget(cx *core.Scope, dev *gpu.Device, built *Built, opts PostTarge
 			return nil, fmt.Errorf("scenemodel: post target bloom output: %w", err)
 		}
 	}
+	if built.Environment.HasAutoExposure {
+		if p.autoExp, err = render3d.NewAutoExposurePass(nil, dev, render3d.AutoExposurePassOptions{
+			Label:    label + ".autoexp",
+			Retained: opts.Retained,
+			Config:   built.Environment.AutoExposure,
+		}); err != nil {
+			_ = p.Close()
+			return nil, fmt.Errorf("scenemodel: post target auto exposure: %w", err)
+		}
+		p.opts.AutoExposure = p.autoExp
+	}
 	if p.tonemap, err = render3d.NewToneMapPass(nil, dev, render3d.ToneMapPassDesc{
 		Label:        label + ".tonemap",
 		TargetFormat: opts.TargetFormat,
@@ -138,7 +150,7 @@ func (p *PostTarget) HDRTarget() *render3d.HDRTarget { return p.hdr }
 // DepthTexture returns the depth texture the scene pass stores, for passes after it to sample. It is multisampled when SampleCount is above 1.
 func (p *PostTarget) DepthTexture() *gpu.Texture { return p.hdr.DepthTexture() }
 
-// ToneMap returns the options Resolve applies: the environment's operator, exposure and color adjustments, with the uploaded LUT in Adjust.LUT.
+// ToneMap returns the options Resolve applies: the environment's operator, exposure and color adjustments, with the uploaded LUT in Adjust.LUT and, when HasAutoExposure is true, the auto exposure pass in AutoExposure.
 func (p *PostTarget) ToneMap() render3d.ToneMapOptions { return p.opts }
 
 // RenderPassDesc returns the scene pass's descriptor: clear the HDR color to clear (Renderer.ClearColor under LinearOutput gives the linear sky color) and the depth to 1, and store both. The returned slices point into p, so it does not allocate; use the descriptor before the next call.
@@ -177,6 +189,45 @@ func (p *PostTarget) ApplyBloom(rec render3d.RenderPassRecorder, src *gpu.Textur
 		return nil, err
 	}
 	return p.bloomOut.Color, nil
+}
+
+// HasAutoExposure reports whether p owns a render3d.AutoExposurePass for the scene's environment.autoExposure.
+func (p *PostTarget) HasAutoExposure() bool {
+	return p != nil && p.autoExp != nil
+}
+
+// AutoExposure returns the render3d.AutoExposurePass Resolve reads the adapted exposure from, or nil when HasAutoExposure is false. Use it to read the adapted EV (AutoExposurePass.ReadStateAsync) or to seed adaptation (ResetToEV) on a scene cut.
+func (p *PostTarget) AutoExposure() *render3d.AutoExposurePass {
+	if p == nil {
+		return nil
+	}
+	return p.autoExp
+}
+
+// ApplyAutoExposure measures the log-average luminance of src (or HDRTarget().ColorTexture() when src is nil) and moves the adapted exposure toward that frame's target over dt seconds at environment.autoExposure.speed, within its minEV and maxEV. Pass the texture the display pass resolves, after bloom, and the frame's elapsed time; the first call after NewPostTarget (or after ConvergeAutoExposure's reset) snaps to the target instead. Record it before the pass that calls Resolve or ResolveTexture. It does nothing when HasAutoExposure is false, so a frame loop can call it unconditionally.
+func (p *PostTarget) ApplyAutoExposure(rec render3d.RenderPassRecorder, src *gpu.Texture, dt float32) error {
+	if p == nil || p.hdr == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
+	if p.autoExp == nil {
+		return nil
+	}
+	if src == nil {
+		src = p.hdr.ColorTexture()
+	}
+	return p.autoExp.Apply(p.dev, rec, src, dt)
+}
+
+// ConvergeAutoExposure is ApplyAutoExposure without history: it sets the exposure to src's fully adapted target, as though the frame had been on screen long enough for adaptation to finish. A headless or single-frame render calls it so one frame gives a stable result that does not depend on the frames drawn before it; the next ApplyAutoExposure adapts from this exposure.
+func (p *PostTarget) ConvergeAutoExposure(rec render3d.RenderPassRecorder, src *gpu.Texture) error {
+	if p == nil || p.hdr == nil {
+		return errors.New("scenemodel: post target: closed")
+	}
+	if p.autoExp == nil {
+		return nil
+	}
+	p.autoExp.Reset()
+	return p.ApplyAutoExposure(rec, src, 0)
 }
 
 // Resolve tone-maps and grades the HDR color into pass, which must target the format given as PostTargetOptions.TargetFormat and be single-sampled, with no depth attachment.
@@ -258,6 +309,11 @@ func (p *PostTarget) Close() error {
 	if p.lut != nil {
 		err = errors.Join(err, p.lut.Close())
 		p.lut = nil
+	}
+	if p.autoExp != nil {
+		err = errors.Join(err, p.autoExp.Close())
+		p.autoExp = nil
+		p.opts.AutoExposure = nil
 	}
 	if p.bloom != nil {
 		err = errors.Join(err, p.bloom.Close())

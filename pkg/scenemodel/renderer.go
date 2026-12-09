@@ -1092,6 +1092,8 @@ type Renderer struct {
 	bloomPost         *PostTarget
 	uploader          *render3d.Uploader
 	closed            bool
+	// autoExpDT is the time AdvanceAutoExposure accumulated for the next RecordScene to adapt auto exposure over; 0 converges instead.
+	autoExpDT float32
 
 	white          *render3d.GPUTexture
 	defaultSampler *render3d.GPUSampler
@@ -1319,7 +1321,7 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 		}
 	}
 	r.pipelineCache = cache
-	if b.Environment.HasBloom && !opts.LinearOutput {
+	if (b.Environment.HasBloom || b.Environment.HasAutoExposure) && !opts.LinearOutput {
 		label := opts.Label
 		if label == "" {
 			label = "scenemodel"
@@ -3534,7 +3536,7 @@ func (r *Renderer) HasSky() bool {
 	return r != nil && !r.skipSky && r.skyPipe != nil && r.skyGroup != nil
 }
 
-// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
+// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow or environment.autoExposure renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
 func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 	if r != nil && r.shading == ShadingNormal {
 		return core.RGB(0x808080)
@@ -3821,6 +3823,14 @@ func (r *Renderer) ResetLODHistory() {
 	r.queue.ResetLODHistory()
 }
 
+// AdvanceAutoExposure adds dt seconds to the time the next RecordScene adapts environment.autoExposure over, at its speed and within its minEV and maxEV; a frame loop calls it once per frame with the frame's elapsed time. A RecordScene with no time accumulated (no call, or only non-positive or non-finite dt) converges the exposure to that frame instead, so a renderer that never calls it shows each frame fully adapted. It applies only when RecordScene tone-maps through the renderer's internal HDR target (environment.autoExposure enabled, RendererOptions.LinearOutput false, lit shading); a LinearOutput renderer leaves auto exposure to the caller's PostTarget (PostTarget.ApplyAutoExposure).
+func (r *Renderer) AdvanceAutoExposure(dt float32) {
+	if r == nil || !(dt > 0) || math.IsInf(float64(dt), 1) {
+		return
+	}
+	r.autoExpDT += dt
+}
+
 // VisibilityTracker returns the underlying [render3d.VisibilityTracker] used to
 // diff per-object on-screen visibility across frames (#1370).
 func (r *Renderer) VisibilityTracker() *render3d.VisibilityTracker {
@@ -3842,7 +3852,7 @@ func (r *Renderer) SetViewport(width, height float32) {
 	r.viewportW, r.viewportH = 0, 0
 }
 
-// Resize updates the renderer's viewport size in physical pixels and recreates its internal HDR, bloom and tone-map targets when environment.glow is active. Both dimensions must be positive.
+// Resize updates the renderer's viewport size in physical pixels and recreates its internal HDR, bloom and tone-map targets when environment.glow or environment.autoExposure is active. Both dimensions must be positive.
 func (r *Renderer) Resize(width, height int) error {
 	if r == nil || r.closed || r.cam == nil {
 		return errors.New("scenemodel: Resize on a closed renderer")
@@ -5139,7 +5149,7 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 
 // RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder): shadow passes followed by sky, opaque, transmissive and transparent draws targeting desc.
 //
-// When the scene enables environment.glow and RendererOptions.LinearOutput is false (with lit shading), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
+// When the scene enables environment.glow or environment.autoExposure and RendererOptions.LinearOutput is false (with lit shading), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, meters auto exposure on the result (adapting over the time AdvanceAutoExposure accumulated since the last RecordScene, or converging when none was), and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
 //
 // When SetGPUTimer or an armed SetFrameCapture is set, RecordScene splits sky, opaque, and transmissive and transparent into separate passes labeled "sky", "opaque", and "transparent" (preserving color and depth across passes with gpu.LoadLoad after the first pass), in addition to shadow passes from RecordShadows. Otherwise sky, opaque, transmissive and transparent share a single render pass using desc as given.
 //
@@ -5194,6 +5204,18 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 	src, err := r.bloomPost.ApplyBloom(target, nil)
 	if err != nil {
 		return
+	}
+	if r.bloomPost.HasAutoExposure() {
+		dt := r.autoExpDT
+		r.autoExpDT = 0
+		if dt > 0 {
+			err = r.bloomPost.ApplyAutoExposure(target, src, dt)
+		} else {
+			err = r.bloomPost.ConvergeAutoExposure(target, src)
+		}
+		if err != nil {
+			return
+		}
 	}
 	var outColor gpu.ColorAttachment
 	if len(desc.ColorAttachments) > 0 {
