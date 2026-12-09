@@ -82,6 +82,7 @@ func componentsView(l *Launcher) core.Node {
 
 	// Unified single-row toolbar: Category segmented tabs (Modules default, All last) + Search + Surface filter.
 	totalInSurface := cs.KindCounts[string(ComponentKindModule)] +
+		cs.KindCounts[string(ComponentKindBuiltin)] +
 		cs.KindCounts[string(ComponentKindUI)] +
 		cs.KindCounts[string(ComponentKindCopyable)]
 
@@ -91,6 +92,7 @@ func componentsView(l *Launcher) core.Node {
 		count int
 	}{
 		{string(ComponentKindModule), l.tr("模块", "Modules"), cs.KindCounts[string(ComponentKindModule)]},
+		{string(ComponentKindBuiltin), l.tr("基础组件", "UI Controls"), cs.KindCounts[string(ComponentKindBuiltin)]},
 		{string(ComponentKindUI), l.tr("UI & 图标", "UI & Icons"), cs.KindCounts[string(ComponentKindUI)]},
 		{string(ComponentKindCopyable), l.tr("可复制组件", "Copyable"), cs.KindCounts[string(ComponentKindCopyable)]},
 		{"all", l.tr("全部", "All"), totalInSurface},
@@ -154,10 +156,12 @@ func componentsView(l *Launcher) core.Node {
 		},
 	}
 
-	// Group items by kind in tab order: Modules -> UI & Icons -> Copyable Components.
-	var modItems, uiItems, copyItems []NSGoComponent
+	// Group items by kind in tab order: Modules -> Built-in UI Controls -> UI & Icons -> Copyable Components.
+	var modItems, builtinItems, uiItems, copyItems []NSGoComponent
 	for _, it := range cs.Items {
 		switch it.Kind {
+		case ComponentKindBuiltin:
+			builtinItems = append(builtinItems, it)
 		case ComponentKindUI:
 			uiItems = append(uiItems, it)
 		case ComponentKindCopyable:
@@ -226,6 +230,29 @@ func componentsView(l *Launcher) core.Node {
 				"github.com/nsgo-dev/nsgo",
 				core.View{
 					TestID: "components-module-grid",
+					Style: core.Style{
+						Display:             core.DisplayGrid,
+						Width:               core.Pct(100),
+						GridTemplateColumns: "repeat(3, 1fr)",
+						Gap:                 16,
+					},
+					Children: cards,
+				},
+			))
+		}
+
+		if len(builtinItems) > 0 {
+			cards := make([]core.Node, 0, len(builtinItems))
+			for _, it := range builtinItems {
+				cards = append(cards, componentShowcaseCard(l, cs, it, lang, zh))
+			}
+			sections = append(sections, componentSection(
+				showHeaders,
+				l.tr("基础组件", "Built-in UI Controls"),
+				fmt.Sprintf("%d", len(builtinItems)),
+				"github.com/nsgo-dev/nsgo/ui",
+				core.View{
+					TestID: "components-builtin-grid",
 					Style: core.Style{
 						Display:             core.DisplayGrid,
 						Width:               core.Pct(100),

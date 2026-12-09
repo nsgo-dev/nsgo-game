@@ -21,6 +21,8 @@ type ComponentKind string
 const (
 	// ComponentKindCopyable is an official `nsgo add` component copied into the app's source tree.
 	ComponentKindCopyable ComponentKind = "component"
+	// ComponentKindBuiltin is a built-in styled UI control in `github.com/nsgo-dev/nsgo/ui`.
+	ComponentKindBuiltin ComponentKind = "builtin"
 	// ComponentKindUI is an NSGo UI theme or icon library from awesome-nsgo.
 	ComponentKindUI ComponentKind = "ui"
 	// ComponentKindModule is a built-in NSGo package or external ecosystem module.
@@ -330,6 +332,62 @@ func defaultNSGoRegistryComponents() []NSGoComponent {
 	}
 }
 
+// defaultNSGoBuiltinUIComponents returns the 24 core built-in `nsgo/ui` interactive components
+// shipped in `github.com/nsgo-dev/nsgo/ui` (and `nsgo/ui` for TSX apps).
+func defaultNSGoBuiltinUIComponents() []NSGoComponent {
+	mk := func(slug, name, symbol, docPath, zh, en string, tags ...string) NSGoComponent {
+		docsURL := "https://nsgo.dev/gallery/"
+		if docPath != "" {
+			docsURL = "https://nsgo.dev/docs/" + docPath
+		}
+		return NSGoComponent{
+			ID:         "builtin:" + slug,
+			Slug:       slug,
+			Name:       name,
+			Author:     "nsgo-dev",
+			Kind:       ComponentKindBuiltin,
+			Official:   true,
+			Surface:    "both",
+			Package:    symbol,
+			ImportPath: "github.com/nsgo-dev/nsgo/ui",
+			Tags:       tags,
+			Summary: map[string]string{
+				"zh-CN": zh,
+				"en":    en,
+			},
+			DocsURL: docsURL,
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui",
+			Repo:    "nsgo-dev/nsgo",
+		}
+	}
+	return []NSGoComponent{
+		mk("ui-button", "Button & IconButton", "ui.Button", "ui/button/", "主要、次要、轮廓、幽灵与危险按钮，以及图标按钮与加载状态。", "Primary, secondary, outline, ghost, danger, and icon buttons.", "action", "button"),
+		mk("ui-input", "Input & FormField", "ui.Input", "ui/input/", "带标签、辅助说明、校验错误提示与清空按钮的原生文本输入框。", "Text and password inputs with form labels, hints, and validation.", "form", "input"),
+		mk("ui-select", "Select & Combobox", "ui.Select · ui.Combobox", "ui/select/", "下拉单选、可搜索组合框与多选标签选择器，支持完整键盘导航。", "Dropdown select and searchable single/multi-select combobox.", "form", "select"),
+		mk("ui-command", "Command Palette", "ui.Command", "ui/", "支持模糊匹配、分组、快捷键提示的命令面板与 ⌘K 弹窗。", "Fuzzy-searchable command palette and ⌘K modal dialog.", "navigation", "search"),
+		mk("ui-dialog", "Dialog & AlertDialog", "ui.Dialog", "ui/dialog/", "带背景遮罩、焦点陷阱和 ESC 关闭的模态对话框与危险确认弹窗。", "Modal dialog and destructive confirmation alert dialog.", "overlay", "modal"),
+		mk("ui-sheet", "Sheet & Drawer", "ui.Sheet", "ui/dialog/", "从侧边或底部滑出的抽屉面板，适用于属性检查器与移动端操作表。", "Slide-over side and bottom sheet drawers for inspectors and forms.", "overlay", "drawer"),
+		mk("ui-tabs", "Tabs & Segmented", "ui.Tabs", "ui/tabs/", "下划线标签页、分段控件与系统标签栏，带弹性滑动指示器。", "Underline tabs, segmented controls, and animated indicators.", "navigation", "tabs"),
+		mk("ui-accordion", "Accordion & Collapsible", "ui.Accordion", "ui/", "带平滑弹簧展开动画的手风琴折叠分组与可折叠容器。", "Spring-animated collapsible disclosure sections and accordions.", "disclosure", "layout"),
+		mk("ui-calendar", "Calendar & DatePicker", "ui.Calendar · ui.DatePicker", "ui/", "支持单日、日期范围选择与多月并排展示的本地化日历控件。", "Localized single/range month calendar and date picker.", "picker", "date"),
+		mk("ui-timefield", "TimeField", "ui.TimeField", "ui/", "分段键盘编辑的小时、分钟与 12/24 小时制时间输入控件。", "Keyboard-segmented hour, minute, and AM/PM time input.", "picker", "time"),
+		mk("ui-colorpicker", "ColorPicker", "ui.ColorPicker", "ui/", "HSB 色域画布、色相/透明度滑块、吸管取色与 HEX/RGBA 编辑。", "HSB color area, hue/alpha sliders, eyedropper, and RGBA/HEX fields.", "picker", "color"),
+		mk("ui-emojipicker", "EmojiPicker", "ui.EmojiPicker", "ui/", "带分类导航、搜索过滤、肤色切换与最近使用的原生表情选择器。", "Searchable categorized emoji picker with skin tones and recents.", "picker", "emoji"),
+		mk("ui-slider", "Slider & NumberInput", "ui.Slider · ui.NumberInput", "ui/slider/", "单滑块、区间双滑块与带步进微调按钮的数值输入框。", "Single/range slider and stepped numeric input field.", "form", "slider"),
+		mk("ui-controls", "Switch, Checkbox & Radio", "ui.Switch · ui.Checkbox", "ui/switch/", "开关、三态复选框与单选组，内置无障碍语义与键盘操作。", "Switches, tri-state checkboxes, and radio button groups.", "form", "toggle"),
+		mk("ui-otpinput", "OTPInput", "ui.OTPInput", "ui/", "分段格子验证码输入框，支持自动跳格、粘贴拆分与掩码模式。", "Segmented verification code input with paste split and masking.", "form", "otp"),
+		mk("ui-taginput", "TagInput & Rating", "ui.TagInput · ui.Rating", "ui/", "可增删芯片标签输入框与支持键盘/鼠标评分的星级控件。", "Editable chip tag input and interactive star rating control.", "form", "tags"),
+		mk("ui-menu", "Menu & ContextMenu", "ui.Menu · ui.ContextMenu", "ui/menu/", "下拉菜单、右键上下文菜单与多级子菜单，支持图标与快捷键。", "Dropdown menus, context menus, and nested submenus with shortcuts.", "overlay", "menu"),
+		mk("ui-popover", "Popover, HoverCard & Tooltip", "ui.Popover · ui.Tooltip", "ui/", "自动防溢出翻转的锚点浮层、悬停卡片与延迟提示气泡。", "Edge-flipping anchored popovers, rich hover cards, and tooltips.", "overlay", "tooltip"),
+		mk("ui-tree", "Tree View", "ui.Tree", "ui/list/", "虚拟化层级树视图，支持节点展开折叠、多选与键盘方向导航。", "Virtualized hierarchical tree with expand/collapse and keyboard nav.", "collection", "tree"),
+		mk("ui-carousel", "Carousel", "ui.Carousel", "ui/", "支持惯性吸附、循环滚动与指示点的横向轮播容器。", "Smooth horizontal snapping carousel with loop and indicators.", "display", "carousel"),
+		mk("ui-imagecompare", "ImageCompare", "ui.ImageCompare", "ui/", "可拖动分割线的前后画质对比视图，支持横向与纵向模式。", "Draggable before/after split-handle image comparison view.", "display", "media"),
+		mk("ui-avatar-badge", "Avatar, Badge & Breadcrumbs", "ui.AvatarGroup · ui.Badge", "ui/", "头像堆叠组、状态徽章与层级面包屑导航条。", "Avatar stacks, status badges, and hierarchical breadcrumb trails.", "display", "navigation"),
+		mk("ui-progress", "Progress, Ring, Meter & Skeleton", "ui.Progress · ui.Skeleton", "ui/", "线性进度条、环形进度、仪表量表、加载指示器与骨架屏占位。", "Linear/ring progress, meters, spinners, and loading skeletons.", "feedback", "loading"),
+		mk("ui-pagination", "Pagination & Toolbar", "ui.Pagination · ui.Toolbar", "ui/", "页码分页控件、无障碍工具栏与切换按钮组。", "Page navigation controls, accessible toolbars, and toggle groups.", "navigation", "toolbar"),
+	}
+}
+
 func parseAwesomeUIJSON(raw []byte, score *awesomeScoreEntry, siteBase string) (NSGoComponent, error) {
 	var doc awesomeUIFile
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -615,9 +673,24 @@ func (l *Launcher) Components() ComponentsState {
 	if len(baseItems) == 0 {
 		baseItems = defaultNSGoRegistryComponents()
 	}
+	// Always include the 24 built-in `nsgo/ui` components if not already merged.
+	hasBuiltin := false
+	for _, it := range baseItems {
+		if it.Kind == ComponentKindBuiltin {
+			hasBuiltin = true
+			break
+		}
+	}
+	if !hasBuiltin {
+		combined := make([]NSGoComponent, 0, len(baseItems)+24)
+		combined = append(combined, baseItems...)
+		combined = append(combined, defaultNSGoBuiltinUIComponents()...)
+		baseItems = combined
+	}
 
 	kindCounts := map[string]int{
 		string(ComponentKindCopyable): 0,
+		string(ComponentKindBuiltin):  0,
 		string(ComponentKindUI):       0,
 		string(ComponentKindModule):   0,
 	}
@@ -680,15 +753,26 @@ func (l *Launcher) Components() ComponentsState {
 		switch k {
 		case ComponentKindModule:
 			return 0
-		case ComponentKindUI:
+		case ComponentKindBuiltin:
 			return 1
-		default:
+		case ComponentKindUI:
 			return 2
+		default:
+			return 3
 		}
+	}
+	builtinOrder := map[string]int{}
+	for idx, bc := range defaultNSGoBuiltinUIComponents() {
+		builtinOrder[bc.Slug] = idx + 1
 	}
 	slices.SortFunc(filtered, func(a, b NSGoComponent) int {
 		if ra, rb := kindRank(a.Kind), kindRank(b.Kind); ra != rb {
 			return ra - rb
+		}
+		if a.Kind == ComponentKindBuiltin {
+			if oa, ob := builtinOrder[a.Slug], builtinOrder[b.Slug]; oa != ob {
+				return oa - ob
+			}
 		}
 		if a.Kind == ComponentKindUI && a.Stars != b.Stars {
 			return b.Stars - a.Stars

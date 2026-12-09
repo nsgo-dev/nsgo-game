@@ -291,8 +291,8 @@ func TestLauncherComponentsWorkflowAndFiltering(t *testing.T) {
 	l.Navigate(ViewComponents)
 
 	cs := l.Components()
-	if cs.AllCount != 10 {
-		t.Fatalf("expected 10 total components, got %d", cs.AllCount)
+	if cs.AllCount != 34 {
+		t.Fatalf("expected 34 total components (10 + 24 built-in ui), got %d", cs.AllCount)
 	}
 	if cs.Kind != string(ComponentKindModule) {
 		t.Fatalf("expected default kind %q, got %q", ComponentKindModule, cs.Kind)
@@ -305,16 +305,20 @@ func TestLauncherComponentsWorkflowAndFiltering(t *testing.T) {
 	}
 
 	// Filter by kind
+	l.SetComponentKind(string(ComponentKindBuiltin))
+	if got := len(l.Components().Items); got != 24 {
+		t.Fatalf("expected 24 built-in ui components, got %d", got)
+	}
 	l.SetComponentKind(string(ComponentKindCopyable))
 	if got := len(l.Components().Items); got != 8 {
 		t.Fatalf("expected 8 copyable components, got %d", got)
 	}
 	l.SetComponentKind("all")
 
-	// Filter by surface=tsx (chat + datatable have surface="both")
+	// Filter by surface=tsx (chat + datatable + 24 built-in ui have surface="both")
 	l.SetComponentSurface("tsx")
-	if got := len(l.Components().Items); got != 2 {
-		t.Fatalf("expected 2 TSX-compatible items, got %d", got)
+	if got := len(l.Components().Items); got != 26 {
+		t.Fatalf("expected 26 TSX-compatible items, got %d", got)
 	}
 	l.SetComponentSurface("all")
 
@@ -355,6 +359,12 @@ func TestEmbeddedComponentPreviewsCoverAllCopyablesAndModules(t *testing.T) {
 		data, ok := loadComponentArtwork(c.ID, c.Slug)
 		if !ok || len(data) < 2000 {
 			t.Fatalf("missing or tiny embedded preview for copyable component %q (%d bytes)", c.Slug, len(data))
+		}
+	}
+	for _, c := range defaultNSGoBuiltinUIComponents() {
+		data, ok := loadComponentArtwork(c.ID, c.Slug)
+		if !ok || len(data) < 2000 {
+			t.Fatalf("missing or tiny embedded preview for built-in UI component %q (%d bytes)", c.Slug, len(data))
 		}
 	}
 	moduleSlugs := []string{
@@ -405,10 +415,10 @@ func TestComponentsLiveMacOSVisualAcceptance(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	app.Screenshot("02-components-light-copyable")
 
-	l.SetComponentKind(string(ComponentKindModule))
+	l.SetComponentKind(string(ComponentKindBuiltin))
 	app.Settle()
 	time.Sleep(300 * time.Millisecond)
-	app.Screenshot("03-components-light-modules")
+	app.Screenshot("03-components-light-builtin")
 
 	l.SetComponentKind("all")
 	l.SetTheme(ThemeDark)
