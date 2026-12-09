@@ -8,7 +8,7 @@ icon:
   png: ../website/public/icon.png
 
 i18n:
-  dir: locales
+  dir: internal/locales
   source: en
   coverage: off
 
