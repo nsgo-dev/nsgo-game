@@ -121,29 +121,29 @@ func buildObjectSkeleton(
 	}
 	spec, err := resolveSkeletalComponent(bo.ID, raw)
 	if err != nil {
-		return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+		return objectErr(bl.Name, bo.ID, err)
 	}
 	if spec.rig == "" {
 		return nil
 	}
 	if !validFilePath(spec.rig) {
-		return fmt.Errorf("sceneformat: layer %q object %q: skeletal rig %q must be a slash-separated path relative to the project root", bl.Name, bo.ID, spec.rig)
+		return objectErr(bl.Name, bo.ID, fmt.Errorf("skeletal rig %q must be a slash-separated path relative to the project root", spec.rig))
 	}
 	data, err := getSkeleton(spec.rig)
 	if err != nil {
-		return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+		return objectErr(bl.Name, bo.ID, err)
 	}
 	var atlas *sprite.Atlas
 	if spec.atlas != "" {
 		atlas, err = getAtlas(spec.atlas)
 		if err != nil {
-			return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+			return objectErr(bl.Name, bo.ID, err)
 		}
 	}
 	skel := skeletal.NewSkeleton(data, atlas)
 	if spec.skin != "" {
 		if err := skel.SetSkin(spec.skin); err != nil {
-			return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+			return objectErr(bl.Name, bo.ID, err)
 		}
 	}
 	if spec.animation != "" {
@@ -154,7 +154,7 @@ func buildObjectSkeleton(
 			}
 		}
 		if err := skel.Play(spec.animation, loop); err != nil {
-			return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+			return objectErr(bl.Name, bo.ID, err)
 		}
 	}
 	bo.Skeleton = skel
@@ -162,7 +162,7 @@ func buildObjectSkeleton(
 		bo.Atlas = atlas
 	}
 	if !bo.syncSkeleton() {
-		return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, errShearedSprite)
+		return objectErr(bl.Name, bo.ID, errShearedSprite)
 	}
 	return nil
 }

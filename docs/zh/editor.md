@@ -364,6 +364,8 @@ built.Draw(d)
 
 `Parse` 会拒绝未知 YAML 字段、多余的 YAML 文档、不支持的版本号、旧版本场景中的新版本字段（版本 1 中的版本 2 字段、版本 1 和版本 2 中的版本 3 视差/重复字段、版本 1–3 中的版本 4 `environment`/`light`/`camera` 字段）、多个 `current: true` 的 3D 相机、不是从项目根目录起以斜杠分隔的场景引用路径、缺少所修改的 `scene` 或 `inherits` 的覆盖、重复的图层名或对象 ID（包括嵌套的子对象）、深度超过 `MaxObjectDepth` 的对象树、非法坐标系、错误颜色值以及非有限或越界的变换参数、光源/相机/环境参数、视差系数或重复周期。`Encode` 会先校验再输出确定性的 2 空格缩进 YAML，通过 `Parse` 可无损往返还原。
 
+`Build`、实例化场景或 `Spawn` 在图层中某个对象上失败时，错误是 `*sceneformat.ObjectError`，其 `Layer` 和 `Object` 分别是图层名和对象 ID，工具可以用 `errors.As` 找到出错的对象，无需匹配错误消息。它包装了原始原因，因此 `errors.Is` 仍能识别原始错误（例如文件不存在或 `entities.ErrWorldDisposed`），`errors.As` 仍能找到 `*sceneformat.FieldError`；消息格式与之前相同，为 `sceneformat: layer "<layer>" object "<id>": <cause>`。组件 `Spawn` 失败时保留 `sceneformat: layer "<layer>" object "<id>" component "<name>": <cause>` 消息，不是 `ObjectError`。
+
 ### Schema
 
 场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积与 `smokeDomain` 气体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。

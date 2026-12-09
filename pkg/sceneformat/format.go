@@ -2338,7 +2338,7 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 			world, ok = composeObjectWorld(nil, o)
 		}
 		if !ok {
-			return fieldErr(op, "sceneformat: layer %q object %q: %w", layer, o.ID, errShearedSprite)
+			return &FieldError{Path: slices.Clone(op), Err: objectErr(layer, o.ID, errShearedSprite)}
 		}
 		if len(o.Children) > 0 {
 			childInCombiner := o.CSG != nil && o.CSG.Shape == ""

@@ -808,12 +808,12 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		bo.World = parent.World.Mul(bo.World)
 	}
 	if err := bo.computeAppearance(parent, od, built.visTable); err != nil {
-		return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+		return nil, objectErr(bl.Name, od.ID, err)
 	}
 	if od.Material != "" {
 		mat, err := getMaterial(od.Material)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		if od.LocalMaterial {
 			bo.Material = cloneMaterialCopy(mat)
@@ -830,11 +830,11 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	if od.Sprite != nil {
 		atlas, err := getAtlas(od.Sprite.Atlas)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		frame, ok := atlas.Frames[od.Sprite.Frame]
 		if !ok {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: atlas %q has no frame %q", bl.Name, od.ID, od.Sprite.Atlas, od.Sprite.Frame)
+			return nil, objectErr(bl.Name, od.ID, fmt.Errorf("atlas %q has no frame %q", od.Sprite.Atlas, od.Sprite.Frame))
 		}
 		sp := slab.allocSprite()
 		*sp = sprite.NewSprite(frame)
@@ -844,7 +844,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		} else {
 			x, y, rot, sx, sy, ok := decomposeTRS(bo.World)
 			if !ok {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, errShearedSprite)
+				return nil, objectErr(bl.Name, od.ID, errShearedSprite)
 			}
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = x, y, rot, sx, sy
 		}
@@ -864,27 +864,27 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	if od.Particles != nil && od.Particles.Effect != "" {
 		eff, err := getEffect(od.Particles.Effect)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		// Each object gets its own parameter values; the loaded effect is shared by every object that names it.
 		objectEffect := *eff
 		objectEffect.Params = maps.Clone(eff.Params)
 		for _, name := range slices.Sorted(maps.Keys(od.Particles.Params)) {
 			if err := objectEffect.SetParamValue(name, od.Particles.Params[name]); err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: particles params: %w", bl.Name, od.ID, err)
+				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles params: %w", err))
 			}
 		}
 		player, err := particles.NewEffectPlayer(&objectEffect, particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D})
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		if od.Particles.Atlas != "" {
 			atlas, err := getAtlas(od.Particles.Atlas)
 			if err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: particles atlas: %w", bl.Name, od.ID, err)
+				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err))
 			}
 			if err := player.SetAtlas(atlas); err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+				return nil, objectErr(bl.Name, od.ID, err)
 			}
 		}
 		if od.Z != 0 {
@@ -900,16 +900,16 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	} else if od.Particles != nil {
 		cfg, err := getParticles(od.Particles.File)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		em := &particles.Emitter{}
 		if od.Particles.Atlas != "" {
 			atlas, err := getAtlas(od.Particles.Atlas)
 			if err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: particles atlas: %w", bl.Name, od.ID, err)
+				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err))
 			}
 			if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+				return nil, objectErr(bl.Name, od.ID, err)
 			}
 			em.Atlas = atlas
 		}
