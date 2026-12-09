@@ -49,13 +49,13 @@ type ExportReport struct {
 	Skins      int
 	Cameras    int
 	Animations int
-	// Skipped lists textures, material maps, LODs, lightmaps, animation channels, and out-of-scope scene objects (such as lights, terrains, and cameras unless ExportOptions.Cameras is set) that were not written into the GLB, in deterministic order.
+	// Skipped lists textures, material maps, LODs, lightmaps, second UV sets without a first, animation channels, and out-of-scope scene objects (such as lights, terrains, and cameras unless ExportOptions.Cameras is set) that were not written into the GLB, in deterministic order.
 	Skipped []ExportSkipped
 }
 
 // ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "animation_channel", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "texcoord_1", "animation_channel", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -65,7 +65,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written.
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
@@ -1334,6 +1334,9 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 			}
 			e.addSkip("lightmap", d.Object, detail)
 		}
+		if n := len(p.Mesh.Positions); len(p.Mesh.UV2s) == n && len(p.Mesh.UVs) != n {
+			e.addSkip("texcoord_1", d.Object, fmt.Sprintf("part %d has a second UV set (UV2s) but no first one, which glTF requires before TEXCOORD_1", pi))
+		}
 
 		matIdx, err := e.exportMaterial(p)
 		if err != nil {
@@ -1491,6 +1494,22 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin) (exportGeomKey, ex
 		uvBV := e.addBufferView(uvBuf, 34962)
 		attrs["TEXCOORD_0"] = e.addAccessor(exportGLTFAccessor{
 			BufferView:    uvBV,
+			ComponentType: int(gltf.ComponentFloat),
+			Count:         n,
+			Type:          string(gltf.AccessorVec2),
+		})
+	}
+
+	// glTF requires TEXCOORD_n sets to be numbered from 0, so the second UV set is written only beside the first; exportDrawableMesh reports one without it.
+	if len(m.UVs) == n && len(m.UV2s) == n {
+		uv2Buf := make([]byte, n*8)
+		for i, uv := range m.UV2s {
+			binary.LittleEndian.PutUint32(uv2Buf[i*8+0:], math.Float32bits(cleanFloat32(uv.X)))
+			binary.LittleEndian.PutUint32(uv2Buf[i*8+4:], math.Float32bits(cleanFloat32(uv.Y)))
+		}
+		uv2BV := e.addBufferView(uv2Buf, 34962)
+		attrs["TEXCOORD_1"] = e.addAccessor(exportGLTFAccessor{
+			BufferView:    uv2BV,
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec2),

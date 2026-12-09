@@ -3,6 +3,8 @@ package scenemodel_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1894,5 +1896,125 @@ layers:
 	}
 	if got := materialOf("Crate"); got != "Wood" {
 		t.Fatalf("Crate material = %q, want Wood", got)
+	}
+}
+
+// uv2QuadGLTF is a glTF quad whose primitive has TEXCOORD_0 and a distinct TEXCOORD_1, as a model with a lightmap unwrap has.
+func uv2QuadGLTF(uv2 [4][2]float32) string {
+	var bin bytes.Buffer
+	put := func(vs ...float32) {
+		for _, v := range vs {
+			_ = binary.Write(&bin, binary.LittleEndian, math.Float32bits(v))
+		}
+	}
+	corners := [4][2]float32{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}
+	for _, c := range corners {
+		put(c[0], 0, c[1])
+	}
+	for range corners {
+		put(0, 1, 0)
+	}
+	for _, c := range corners {
+		put((c[0]+1)/2, (c[1]+1)/2)
+	}
+	for _, uv := range uv2 {
+		put(uv[0], uv[1])
+	}
+	for _, i := range []uint16{0, 2, 1, 0, 3, 2} {
+		_ = binary.Write(&bin, binary.LittleEndian, i)
+	}
+	buf := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin.Bytes())
+	return fmt.Sprintf(`{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Quad","mesh":0}],
+"meshes":[{"name":"Quad","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,"TEXCOORD_1":3},"indices":4}]}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1,0,-1],"max":[1,0,1]},{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"},{"bufferView":3,"componentType":5126,"count":4,"type":"VEC2"},{"bufferView":4,"componentType":5123,"count":6,"type":"SCALAR"}],
+"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":48},{"buffer":0,"byteOffset":96,"byteLength":32},{"buffer":0,"byteOffset":128,"byteLength":32},{"buffer":0,"byteOffset":160,"byteLength":12}],
+"buffers":[{"byteLength":172,"uri":%q}]}`, buf)
+}
+
+// TestExportGLBWritesTexCoord1 exports a glTF model with TEXCOORD_1, reloads the GLB with gltf.Load and requires the same TexCoords1 within float32 precision, shared by two placements, and a "texcoord_1" skip entry instead of an invalid TEXCOORD_1 when a mesh has UV2s but no UVs (#3763).
+func TestExportGLBWritesTexCoord1(t *testing.T) {
+	uv2 := [4][2]float32{{0.125, 0.0625}, {0.4375, 0.0625}, {0.4375, 0.3}, {0.125, 0.3}}
+	fsys := fstest.MapFS{"models/quad.gltf": {Data: []byte(uv2QuadGLTF(uv2))}}
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: a
+        model: models/quad.gltf
+      - id: b
+        x: 3
+        model: models/quad.gltf
+`
+	build := func() *scenemodel.Built {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return built
+	}
+	built := build()
+	src, err := gltf.Load([]byte(uv2QuadGLTF(uv2)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := src.Meshes[0].Primitives[0].TexCoords1
+	if len(want) != 4 {
+		t.Fatalf("source TexCoords1 = %v, want 4", want)
+	}
+
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
+	if !bytes.Equal(data, exportBytes(t, built, scenemodel.ExportOptions{})) {
+		t.Fatal("ExportGLB is not deterministic")
+	}
+	for _, s := range report.Skipped {
+		if s.Kind == "texcoord_1" {
+			t.Fatalf("unexpected skip %+v", s)
+		}
+	}
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Meshes) != 1 {
+		t.Fatalf("meshes = %d, want the two placements to share one", len(loaded.Meshes))
+	}
+	prim := loaded.Meshes[0].Primitives[0]
+	if len(prim.TexCoords1) != len(want) || len(prim.TexCoords0) != len(want) {
+		t.Fatalf("TexCoords0/1 = %d/%d values, want %d", len(prim.TexCoords0), len(prim.TexCoords1), len(want))
+	}
+	for i := range want {
+		if prim.TexCoords1[i] != want[i] {
+			t.Fatalf("TexCoords1[%d] = %v, want %v", i, prim.TexCoords1[i], want[i])
+		}
+	}
+
+	stripped := build()
+	for _, d := range stripped.Drawables {
+		for pi := range d.Parts {
+			d.Parts[pi].Mesh.UVs = nil
+		}
+	}
+	report = scenemodel.ExportReport{}
+	loaded, err = gltf.Load(exportBytes(t, stripped, scenemodel.ExportOptions{Report: &report}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := loaded.Meshes[0].Primitives[0]; len(p.TexCoords0) != 0 || len(p.TexCoords1) != 0 {
+		t.Fatalf("TexCoords0/1 = %v/%v without UVs, want none", p.TexCoords0, p.TexCoords1)
+	}
+	var skipped []string
+	for _, s := range report.Skipped {
+		if s.Kind == "texcoord_1" {
+			skipped = append(skipped, s.Target)
+		}
+	}
+	if !slices.Equal(skipped, []string{"a", "b"}) {
+		t.Fatalf("texcoord_1 skips = %v (report %+v), want a and b", skipped, report.Skipped)
 	}
 }
