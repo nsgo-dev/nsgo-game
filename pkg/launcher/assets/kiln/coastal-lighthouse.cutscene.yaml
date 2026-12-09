@@ -17,13 +17,13 @@ tracks:
         target: lighthouse_tower
         offset: [0.25, 1.45, 0.15]
         fov: 40
-        radius: 6.8
-        height: 3.35
+        radius: 7.4
+        height: 3.75
         startAngle: 35
         endAngle: 395
   - id: buoy_bob
     name: Marker Buoy Bobbing
-    kind: transform
+    kind: actor
     target: sea_buoy_base
     clips:
       - id: up
@@ -31,12 +31,14 @@ tracks:
         start: 0s
         duration: 1s
         easing: easeInOut
-        from: {y: 0.10}
-        to: {y: 0.20}
+        action: move3d
+        fromPos: [-2.45, 0.08, 1.75]
+        toPos: [-2.45, 0.20, 1.75]
       - id: down
         label: Wave Trough
         start: 1s
         duration: 1s
         easing: easeInOut
-        from: {y: 0.20}
-        to: {y: 0.10}
+        action: move3d
+        fromPos: [-2.45, 0.20, 1.75]
+        toPos: [-2.45, 0.08, 1.75]

@@ -21,22 +21,24 @@ tracks:
         height: 2.35
         startAngle: 35
         endAngle: 395
-  - id: turret_sweep
-    name: Arm Turret Sweep
-    kind: transform
-    target: robot_arm_mesh
+  - id: crate_feed
+    name: Alloy Crate Transfer
+    kind: actor
+    target: alloy_crate_1
     clips:
-      - id: sweep_right
-        label: Sweep To Pallet
+      - id: slide_forward
+        label: Advance Crate
         start: 0s
         duration: 1s
         easing: easeInOut
-        from: {rotY: 0.45}
-        to: {rotY: 1.35}
-      - id: sweep_back
-        label: Return Home
+        action: move3d
+        fromPos: [-0.18, 0.91, 0.22]
+        toPos: [-0.18, 0.91, -0.08]
+      - id: slide_back
+        label: Return Crate
         start: 1s
         duration: 1s
         easing: easeInOut
-        from: {rotY: 1.35}
-        to: {rotY: 0.45}
+        action: move3d
+        fromPos: [-0.18, 0.91, -0.08]
+        toPos: [-0.18, 0.91, 0.22]

@@ -17,26 +17,28 @@ tracks:
         target: arcade_machine
         offset: [0, 1.25, 0]
         fov: 40
-        radius: 3.75
-        height: 1.90
+        radius: 4.25
+        height: 2.05
         startAngle: 30
         endAngle: 390
   - id: laser_fire
     name: CRT Laser Animation
-    kind: transform
+    kind: actor
     target: crt_pixel_laser
     clips:
       - id: shoot_up
-        label: Laser Bolt
+        label: Laser Bolt 1
         start: 0s
         duration: 1s
         easing: linear
-        from: {y: 1.54}
-        to: {y: 1.76}
-      - id: reset
-        label: Laser Reset
+        action: move3d
+        fromPos: [0, 1.54, 0.27]
+        toPos: [0, 1.76, 0.27]
+      - id: shoot_up_2
+        label: Laser Bolt 2
         start: 1s
         duration: 1s
         easing: linear
-        from: {y: 1.54}
-        to: {y: 1.76}
+        action: move3d
+        fromPos: [0, 1.54, 0.27]
+        toPos: [0, 1.76, 0.27]

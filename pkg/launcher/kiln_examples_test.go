@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -110,8 +111,16 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 		if _, err := os.Stat(expandHome(ks.ScenePath)); err != nil {
 			t.Fatalf("materialized scene file %q missing on disk: %v", ks.ScenePath, err)
 		}
-		if cs := findKilnCutsceneForScene(expandHome(ks.ScenePath)); cs == "" {
+		cs := findKilnCutsceneForScene(expandHome(ks.ScenePath))
+		if cs == "" {
 			t.Fatalf("example %q missing companion .cutscene.yaml beside %s", ex.ID, ks.ScenePath)
+		}
+		csRaw, rerr := os.ReadFile(cs)
+		if rerr != nil {
+			t.Fatalf("read cutscene %s: %v", cs, rerr)
+		}
+		if _, perr := cutscene.Parse(csRaw); perr != nil {
+			t.Fatalf("example %q cutscene %s failed cutscene.Parse: %v", ex.ID, cs, perr)
 		}
 		var framesCmd string
 		for _, out := range ks.Outputs {

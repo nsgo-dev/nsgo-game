@@ -23,7 +23,7 @@ tracks:
         endAngle: 330
   - id: flame_pulse
     name: Campfire Core Pulse
-    kind: transform
+    kind: actor
     target: flame_core
     clips:
       - id: rise
@@ -31,12 +31,14 @@ tracks:
         start: 0s
         duration: 1s
         easing: easeInOut
-        from: {y: 0.48, scaleY: 1.0}
-        to: {y: 0.54, scaleY: 1.18}
+        action: move3d
+        fromPos: [0, 0.48, 0]
+        toPos: [0, 0.56, 0]
       - id: fall
         label: Flame Flicker Down
         start: 1s
         duration: 1s
         easing: easeInOut
-        from: {y: 0.54, scaleY: 1.18}
-        to: {y: 0.48, scaleY: 1.0}
+        action: move3d
+        fromPos: [0, 0.56, 0]
+        toPos: [0, 0.48, 0]
