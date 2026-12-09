@@ -46,11 +46,13 @@ type modelNodeIndex struct {
 type sceneObjInfo struct {
 	hasCamera    bool
 	modelCameras map[string]bool
-	model        bool
-	modelNodes   *modelNodeIndex
-	hasPath3D    bool
-	modelPath    string
-	hasRagdoll3D bool
+	// modelCameraIDs maps a glTF node index to the ID suffix scenemodel registers for the camera on that node ("<name>" or "#<index>").
+	modelCameraIDs map[int]string
+	model          bool
+	modelNodes     *modelNodeIndex
+	hasPath3D      bool
+	modelPath      string
+	hasRagdoll3D   bool
 	// parent is the ID of the object's parent object, or "" at the top of a layer.
 	parent string
 	// scale is the object's local scale (scaleX, scaleY, scaleZ, each 1 when unset).
@@ -65,11 +67,14 @@ type sceneCutsceneInfo struct {
 }
 
 type resolvedTarget struct {
-	ok               bool
-	canonical        string
-	parent           string
-	scale            [3]float32
-	isModelNode      bool
+	ok          bool
+	canonical   string
+	parent      string
+	scale       [3]float32
+	isModelNode bool
+	// modelObj and node are the model object ID and glTF node index of a resolved model node.
+	modelObj         string
+	node             int
 	obj              sceneObjInfo
 	hasCamera        bool
 	modelObjID       string
@@ -130,6 +135,8 @@ func (s *sceneCutsceneInfo) resolve(id string) resolvedTarget {
 					parent:      parent,
 					scale:       mn.scale,
 					isModelNode: true,
+					modelObj:    prefix,
+					node:        ni,
 					hasCamera:   mn.hasCamera,
 				}
 			}
@@ -153,6 +160,8 @@ func (s *sceneCutsceneInfo) resolve(id string) resolvedTarget {
 				parent:      parent,
 				scale:       mn.scale,
 				isModelNode: true,
+				modelObj:    prefix,
+				node:        ni,
 				hasCamera:   mn.hasCamera,
 			}
 		}
@@ -530,6 +539,26 @@ func modelReachableNodes(model *gltf.Document, modelNode string) map[int]bool {
 	return seen
 }
 
+// checkUseCameraTarget checks a useCamera clip's target the way the cutscene player looks it up: a scene object with a camera block, or a model camera by the exact ID scenemodel registers ("<object>/<name>" or "<object>/#<index>"). A node path that reaches a camera node under any other spelling does nothing at runtime, so it is reported with the ID to use.
+func (c *checker) checkUseCameraTarget(p string, line int, clipName, target, scene string, sInfo *sceneCutsceneInfo) {
+	if sInfo.hasModelCamera(target) {
+		return
+	}
+	res := sInfo.resolve(target)
+	if !res.ok {
+		c.reportMissingTarget(p, line, "cutscene camera target", target, scene, res)
+		return
+	}
+	if !res.isModelNode && res.hasCamera {
+		return
+	}
+	if id, ok := sInfo.objects[res.modelObj].modelCameraIDs[res.node]; ok && res.isModelNode {
+		c.problem(p, line, "cutscene clip %q: useCamera target %q in scene %q is a node path, not the camera's ID (use %q)", clipName, target, scene, res.modelObj+"/"+id)
+		return
+	}
+	c.problem(p, line, "cutscene clip %q: useCamera target %q in scene %q is not a 3D camera object", clipName, target, scene)
+}
+
 func cutsceneClipName(cl *cutscene.Clip, ci int) string {
 	if cl.ID != "" {
 		return cl.ID
@@ -622,14 +651,11 @@ func (c *checker) checkCutscene(p string) {
 				cIdx := strconv.Itoa(ci)
 				checkClipDim(tIdx, cIdx, cl, ci)
 				if cl.Target != "" && sInfo != nil {
-					res := sInfo.resolve(cl.Target)
-					if !res.ok && cl.Action == cutscene.ActionUseCamera && sInfo.hasModelCamera(cl.Target) {
-						res = resolvedTarget{ok: true, hasCamera: true}
-					}
-					if !res.ok {
-						c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene camera target", cl.Target, doc.Scene, res)
-					} else if cl.Action == cutscene.ActionUseCamera && !res.hasCamera {
-						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: useCamera target %q in scene %q is not a 3D camera object", cutsceneClipName(cl, ci), cl.Target, doc.Scene)
+					targetLine := lineAt("tracks", tIdx, "clips", cIdx, "target")
+					if cl.Action == cutscene.ActionUseCamera {
+						c.checkUseCameraTarget(p, targetLine, cutsceneClipName(cl, ci), cl.Target, doc.Scene, sInfo)
+					} else if res := sInfo.resolve(cl.Target); !res.ok {
+						c.reportMissingTarget(p, targetLine, "cutscene camera target", cl.Target, doc.Scene, res)
 					}
 				}
 				if cl.Path != "" && sInfo != nil {
@@ -1363,6 +1389,7 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 						info.model = true
 						info.modelNodes = buildModelNodeIndex(model, o.ModelNode)
 						info.modelCameras = make(map[string]bool)
+						info.modelCameraIDs = make(map[int]string)
 						allowed := modelReachableNodes(model, o.ModelNode)
 						for ni := range model.Nodes {
 							n := &model.Nodes[ni]
@@ -1380,10 +1407,13 @@ func (c *checker) loadSceneCutsceneInfo(scenePath, proj string) *sceneCutsceneIn
 									}
 									if !duplicate {
 										info.modelCameras[name] = true
+										info.modelCameraIDs[ni] = name
 									}
 								}
 								if !named || duplicate {
-									info.modelCameras[fmt.Sprintf("#%d", ni)] = true
+									id := fmt.Sprintf("#%d", ni)
+									info.modelCameras[id] = true
+									info.modelCameraIDs[ni] = id
 								}
 							}
 						}

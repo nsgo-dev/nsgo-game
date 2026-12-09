@@ -1,6 +1,7 @@
 package assetcheck_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -105,6 +106,72 @@ tracks:
 		`cutscenes/shots.cutscene.yaml:32: cutscene camera target "sub/ShotCam": model of "sub" in scene "scenes/keep.scene.yaml" has no node "ShotCam" (nearest: "Inner")`,
 		`cutscenes/shots.cutscene.yaml:37: cutscene camera target "enemy_1/body/Missing": model of "enemy_1/body" in scene "scenes/keep.scene.yaml" has no node "Missing" (nearest: "Rig", "Inner", "ShotCam")`,
 		`cutscenes/shots.cutscene.yaml:42: cutscene camera target "enemy_1/body/AltCam": model of "enemy_1/body" in scene "scenes/keep.scene.yaml" has no node "AltCam" (nearest: "ShotCam", "Inner", "Rig")`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}
+
+func TestCheckCutsceneUseCameraRequiresModelCameraID(t *testing.T) {
+	// Camera IDs: node 0 "body/ShotCam", node 1 (unnamed) "body/#1", node 2 (named "#5") "body/#2", node 3 (named "a/b") "body/#3", node 5 "body/Five". Node 4 has no camera.
+	const rig = `{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0, 1, 2, 3, 4, 5]}],
+  "nodes": [
+    {"name": "ShotCam", "camera": 0},
+    {"camera": 0},
+    {"name": "#5", "camera": 0},
+    {"name": "a/b", "camera": 0},
+    {"name": "Plain"},
+    {"name": "Five", "camera": 0}
+  ],
+  "cameras": [{"type": "perspective", "perspective": {"yfov": 1, "znear": 0.1, "zfar": 100}}]
+}`
+	const keep = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: body
+        model: models/rig.gltf
+      - id: scene_cam
+        camera:
+          projection: perspective
+`
+	targets := []string{
+		"body/ShotCam", // named camera by its ID
+		"body/#0",      // node path to ShotCam
+		"body/#1",      // unnamed camera by its ID
+		"body/#2",      // camera named "#5" by its ID
+		"body/#5",      // node 5, whose ID is body/Five, not the camera named "#5"
+		"body/a/b",     // node path to the camera named "a/b"
+		"body/#3",      // camera named "a/b" by its ID
+		"body/Plain",   // node without a camera
+		"scene_cam",    // scene camera object
+	}
+	cs := "version: 2\nkind: timeline\nscene: scenes/keep.scene.yaml\nlength: 9s\ntracks:\n  - kind: camera\n    clips:\n"
+	for i, target := range targets {
+		cs += fmt.Sprintf("      - id: c%d\n        start: %ds\n        duration: 1s\n        action: useCamera\n        target: %s\n", i, i, target)
+	}
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                     {Data: []byte("name: test\n")},
+		"models/rig.gltf":               {Data: []byte(rig)},
+		"scenes/keep.scene.yaml":        {Data: []byte(keep)},
+		"cutscenes/shots.cutscene.yaml": {Data: []byte(cs)},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/shots.cutscene.yaml:17: cutscene clip "c1": useCamera target "body/#0" in scene "scenes/keep.scene.yaml" is a node path, not the camera's ID (use "body/ShotCam")`,
+		`cutscenes/shots.cutscene.yaml:32: cutscene clip "c4": useCamera target "body/#5" in scene "scenes/keep.scene.yaml" is a node path, not the camera's ID (use "body/Five")`,
+		`cutscenes/shots.cutscene.yaml:37: cutscene clip "c5": useCamera target "body/a/b" in scene "scenes/keep.scene.yaml" is a node path, not the camera's ID (use "body/#3")`,
+		`cutscenes/shots.cutscene.yaml:47: cutscene clip "c7": useCamera target "body/Plain" in scene "scenes/keep.scene.yaml" is not a 3D camera object`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)

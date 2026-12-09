@@ -11,6 +11,7 @@ Status: implemented
 - `modelCameraID` keeps a camera's name only when it is non-empty, does not start with `#`, has no `/`, and no other camera node of the model has it. Every other camera is `<object>/#<index>`. A kept name never has the index form and kept names are unique, so no two camera nodes of one model share an ID.
 - A camera whose name is kept is still `<object>/<name>`, so existing scenes and cutscenes keep working.
 - `assetcheck` mirrors the rule where it lists a model object's camera IDs for `useCamera` targets (`pkg/tooling/assetcheck/cutscene.go`), so the two lists cannot drift.
+- `assetcheck` accepts a model camera as a `useCamera` target only by that exact ID (`checkUseCameraTarget`), as `TimelinePlayer` looks it up. A node path that reaches a camera node under another spelling (`body/#0` for the camera `body/ShotCam`, or `body/a/b` for the camera `body/#3`) is reported with the ID to use (nsgo-dev/nsgo-game#3659). Scene objects with a `camera` block are still resolved as objects.
 - `docs/en/scenemodel.md` and `docs/zh/scenemodel.md` state the rule where they describe model camera IDs.
 
 ## Alternatives considered
@@ -21,5 +22,5 @@ Status: implemented
 ## Consequences
 
 - A camera whose name starts with `#` or contains `/` now has a `#<index>` ID, which changes when nodes are reordered in the glTF file, as for unnamed and duplicate cameras.
-- `assetcheck` resolves a `useCamera` target through the generic model node-path resolver before it consults the camera ID list, so it still accepts aliases of a camera node (its name with a `/`, or `#<index>` for a named camera) that `TimelinePlayer` does not find, since it looks cameras up by their exact ID. That gap predates this change.
-- Testing: `TestModelCameraIDsNeverCollide` builds a model whose camera names include `#0`, `#5`, `#`, `a/b`, blank and duplicate names and pins every camera's ID, requiring them all to be distinct; `TestModelCameraNamedLikeAnIndex` is the issue's repro. Both fail before this change.
+- A `useCamera` target that worked as a node-path alias of a camera node now fails `game check`; it never played at runtime, and the message names the ID that does.
+- Testing: `TestModelCameraIDsNeverCollide` builds a model whose camera names include `#0`, `#5`, `#`, `a/b`, blank and duplicate names and pins every camera's ID, requiring them all to be distinct; `TestModelCameraNamedLikeAnIndex` is the issue's repro. Both fail before this change. `TestCheckCutsceneUseCameraRequiresModelCameraID` (`pkg/tooling/assetcheck`) checks named, unnamed, `#5`-named and `a/b`-named cameras by ID and by node path, a node without a camera, and a scene camera object.
