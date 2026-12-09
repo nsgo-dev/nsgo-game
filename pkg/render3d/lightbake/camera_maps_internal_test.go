@@ -4,10 +4,12 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
 // halvesImage returns an 8x1 NRGBA image whose left four texels are left and right four are right.
@@ -133,5 +135,19 @@ func TestRenderCameraWithoutMapsKeepsMaterialsUntouched(t *testing.T) {
 	m := Material{UVTransform: render3d.IdentityUVTransform()}
 	if cm := newCameraMaps(&m, false, math3d.Mat4Identity(), maps); cm != nil {
 		t.Fatal("identity UV transform made camera maps")
+	}
+}
+
+// TestDecodeKTX2TexturesNamesTheTexture checks that a KTX2 texture the tracer cannot decode fails with an error naming its slot and texture, instead of rendering untextured.
+func TestDecodeKTX2TexturesNamesTheTexture(t *testing.T) {
+	var p scenemodel.Part
+	p.Material.EmissiveTexture = &scenemodel.Texture{Name: "textures/glow.ktx2", KTX2: &scenemodel.KTX2Data{Bytes: []byte("not a ktx2 file")}}
+	var mat Material
+	err := decodeKTX2Textures(&mat, &p, map[*scenemodel.Texture]image.Image{})
+	if err == nil || !strings.Contains(err.Error(), "emissive texture textures/glow.ktx2") {
+		t.Fatalf("decodeKTX2Textures error = %v, want one naming the emissive texture textures/glow.ktx2", err)
+	}
+	if mat.EmissiveTexture != nil {
+		t.Fatal("an undecodable KTX2 texture left an image")
 	}
 }

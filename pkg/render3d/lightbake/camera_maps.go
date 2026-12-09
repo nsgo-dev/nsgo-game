@@ -7,9 +7,10 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// rgbaTexture is a decoded image RenderCamera samples bilinearly with repeat wrapping: linear channels, or sRGB color channels converted to linear light, with straight (unpremultiplied) alpha.
+// rgbaTexture is a decoded image RenderCamera samples: linear channels, or sRGB color channels converted to linear light, with straight (unpremultiplied) alpha.
 type rgbaTexture struct {
 	w, h int
 	pix  []math3d.Vec4
@@ -49,8 +50,59 @@ func decodeRGBATexture(img image.Image, srgb bool) *rgbaTexture {
 	return &rgbaTexture{w: w, h: h, pix: pix}
 }
 
-// sample returns the bilinear filtered texel at uv, wrapping in both directions, with texel centers at half-integer coordinates as GPU samplers place them.
-func (t *rgbaTexture) sample(uv math3d.Vec2) math3d.Vec4 {
+// cameraTex is a decoded texture and the sampler RenderCamera reads it with: bilinear or nearest by the magnification filter, and repeat, clamp-to-edge or mirrored repeat per axis. Minification needs no mip chain, since the many samples per pixel average the footprint.
+type cameraTex struct {
+	*rgbaTexture
+	nearest      bool
+	wrapU, wrapV gpu.AddressMode
+}
+
+// newCameraTex pairs t with the sampler s describes; a nil s samples bilinearly with repeat, as the rasterizer's default material sampler does.
+func newCameraTex(t *rgbaTexture, s *render3d.SamplerOptions) *cameraTex {
+	if t == nil {
+		return nil
+	}
+	ct := &cameraTex{rgbaTexture: t, wrapU: gpu.AddressRepeat, wrapV: gpu.AddressRepeat}
+	if s != nil {
+		ct.nearest = s.MagFilter == gpu.FilterNearest
+		ct.wrapU, ct.wrapV = s.AddressU, s.AddressV
+	}
+	return ct
+}
+
+// wrapTexel maps texel index i into [0, n) by mode, as a GPU sampler addresses it.
+func wrapTexel(i float64, n int, mode gpu.AddressMode) int {
+	switch mode {
+	case gpu.AddressClampToEdge:
+		return int(min(max(i, 0), float64(n-1)))
+	case gpu.AddressMirrorRepeat:
+		m := int(math.Mod(i, float64(2*n)))
+		if m < 0 {
+			m += 2 * n
+		}
+		if m >= n {
+			m = 2*n - 1 - m
+		}
+		return m
+	default:
+		m := int(math.Mod(i, float64(n)))
+		if m < 0 {
+			m += n
+		}
+		return m
+	}
+}
+
+// sample returns the texel at uv, filtered and wrapped by t's sampler, with texel centers at half-integer coordinates as GPU samplers place them.
+func (t *cameraTex) sample(uv math3d.Vec2) math3d.Vec4 {
+	if t.nearest {
+		fx := math.Floor(float64(uv.X) * float64(t.w))
+		fy := math.Floor(float64(uv.Y) * float64(t.h))
+		if math.IsNaN(fx) || math.IsInf(fx, 0) || math.IsNaN(fy) || math.IsInf(fy, 0) {
+			return t.pix[0]
+		}
+		return t.pix[wrapTexel(fy, t.h, t.wrapV)*t.w+wrapTexel(fx, t.w, t.wrapU)]
+	}
 	fx := float64(uv.X)*float64(t.w) - 0.5
 	fy := float64(uv.Y)*float64(t.h) - 0.5
 	if math.IsNaN(fx) || math.IsInf(fx, 0) || math.IsNaN(fy) || math.IsInf(fy, 0) {
@@ -58,15 +110,8 @@ func (t *rgbaTexture) sample(uv math3d.Vec2) math3d.Vec4 {
 	}
 	x0f, y0f := math.Floor(fx), math.Floor(fy)
 	tx, ty := float32(fx-x0f), float32(fy-y0f)
-	wrap := func(i float64, n int) int {
-		m := int(math.Mod(i, float64(n)))
-		if m < 0 {
-			m += n
-		}
-		return m
-	}
-	x0, y0 := wrap(x0f, t.w), wrap(y0f, t.h)
-	x1, y1 := (x0+1)%t.w, (y0+1)%t.h
+	x0, y0 := wrapTexel(x0f, t.w, t.wrapU), wrapTexel(y0f, t.h, t.wrapV)
+	x1, y1 := wrapTexel(x0f+1, t.w, t.wrapU), wrapTexel(y0f+1, t.h, t.wrapV)
 	c00, c10 := t.pix[y0*t.w+x0], t.pix[y0*t.w+x1]
 	c01, c11 := t.pix[y1*t.w+x0], t.pix[y1*t.w+x1]
 	lerp := func(a, b math3d.Vec4, s float32) math3d.Vec4 {
@@ -78,7 +123,7 @@ func (t *rgbaTexture) sample(uv math3d.Vec2) math3d.Vec4 {
 // cameraMaps are a material's textures beyond the base color as RenderCamera samples them, its alpha handling, and the per-vertex inputs it reads.
 type cameraMaps struct {
 	uv                                         render3d.UVTransform
-	base, mr, normal, emissive, occl, transmit *rgbaTexture
+	base, mr, normal, emissive, occl, transmit *cameraTex
 	normalScale, occlusionStrength             float32
 	alphaMode                                  render3d.AlphaMode
 	alpha, alphaCutoff                         float32
@@ -92,7 +137,7 @@ type cameraMaps struct {
 
 // newCameraMaps decodes m's textures, sharing decoded images through cache, for a mesh drawn with world whose LinearColors the material multiplies in when vertexColors is set. It reports nil when m has neither textures beyond the base color, a UV transform, alpha, vertex colors nor triplanar projection, so such a material renders as it did before they were modeled.
 func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[cameraTexKey]*rgbaTexture) *cameraMaps {
-	decode := func(img image.Image, srgb bool) *rgbaTexture {
+	decode := func(img image.Image, srgb bool, s *render3d.SamplerOptions) *cameraTex {
 		if img == nil {
 			return nil
 		}
@@ -102,13 +147,14 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 			t = decodeRGBATexture(img, srgb)
 			cache[k] = t
 		}
-		return t
+		return newCameraTex(t, s)
 	}
 	uv := m.UVTransform.Normalized()
 	cm := &cameraMaps{
 		uv:                uv,
-		mr:                decode(m.MetallicRoughnessTexture, false),
-		emissive:          decode(m.EmissiveTexture, true),
+		base:              decode(m.BaseColorTexture, true, m.Samplers.BaseColor),
+		mr:                decode(m.MetallicRoughnessTexture, false, m.Samplers.MetallicRoughness),
+		emissive:          decode(m.EmissiveTexture, true, m.Samplers.Emissive),
 		alphaMode:         m.AlphaMode,
 		alpha:             m.Alpha,
 		alphaCutoff:       m.AlphaCutoff,
@@ -118,13 +164,13 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 		flipsV:            uv.Scale[1] < 0,
 	}
 	if m.NormalScale != 0 && isFinite32(m.NormalScale) {
-		cm.normal = decode(m.NormalTexture, false)
+		cm.normal = decode(m.NormalTexture, false, m.Samplers.Normal)
 	}
 	if cm.occlusionStrength > 0 {
-		cm.occl = decode(m.OcclusionTexture, false)
+		cm.occl = decode(m.OcclusionTexture, false, m.Samplers.Occlusion)
 	}
 	if m.Transmission > 0 && !m.Unlit {
-		cm.transmit = decode(m.TransmissionTexture, false)
+		cm.transmit = decode(m.TransmissionTexture, false, m.Samplers.Transmission)
 	}
 	cm.vertexColors = vertexColors
 	cm.triplanar = m.Triplanar
@@ -136,10 +182,7 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 		}
 	}
 	cm.hasAlpha = m.AlphaMode == render3d.AlphaMask || m.AlphaMode == render3d.AlphaBlend
-	if (cm.hasAlpha || cm.triplanar) && m.BaseColorTexture != nil {
-		cm.base = decode(m.BaseColorTexture, true)
-	}
-	cm.hasTextures = cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
+	cm.hasTextures = cm.base != nil || cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
 	if !cm.hasTextures && !cm.hasAlpha {
 		return nil
 	}
@@ -196,7 +239,7 @@ type texCoord struct {
 }
 
 // sample reads t at tc, blending the three projections for triplanar.
-func (tc *texCoord) sample(t *rgbaTexture) math3d.Vec4 {
+func (tc *texCoord) sample(t *cameraTex) math3d.Vec4 {
 	if !tc.triplanar {
 		return t.sample(tc.uv)
 	}
@@ -386,22 +429,15 @@ func (rt *rayTracer) unlitRadiance(hit *Hit, tri *bvhTriangle) math3d.Vec3 {
 	return rt.texturedBase(hit, tri, &tc).Add(rt.emission(hit.MatIdx, &tc))
 }
 
-// texturedBase returns material hit.MatIdx's linear base color at hit: BaseColor times its base color texture at tc and the interpolated vertex color.
+// texturedBase returns material hit.MatIdx's linear base color at hit: BaseColor times its base color texture at tc, straight alpha, and the interpolated vertex color.
 func (rt *rayTracer) texturedBase(hit *Hit, tri *bvhTriangle, tc *texCoord) math3d.Vec3 {
 	cm := rt.mapsFor(hit.MatIdx)
-	var base math3d.Vec3
-	switch {
-	case cm == nil:
-		base = rt.baseColor(hit.MatIdx, hit.UV0)
-	case cm.triplanar:
-		base = rt.materials[hit.MatIdx].BaseColor
-		if cm.base != nil {
-			c := tc.sample(cm.base)
-			base = math3d.Vec3{X: max(base.X*c.X, 0), Y: max(base.Y*c.Y, 0), Z: max(base.Z*c.Z, 0)}
-		}
-	default:
-		base = rt.baseColor(hit.MatIdx, tc.uv)
+	base := rt.materials[hit.MatIdx].BaseColor
+	if cm != nil && cm.base != nil {
+		c := tc.sample(cm.base)
+		base = math3d.Vec3{X: base.X * c.X, Y: base.Y * c.Y, Z: base.Z * c.Z}
 	}
+	base = math3d.Vec3{X: max(base.X, 0), Y: max(base.Y, 0), Z: max(base.Z, 0)}
 	if cm != nil && cm.vertexColors {
 		vc := cm.vertexColor(&rt.triData, tri.origIdx, 1-hit.U-hit.V, hit.U, hit.V)
 		base = math3d.Vec3{X: base.X * max(vc.X, 0), Y: base.Y * max(vc.Y, 0), Z: base.Z * max(vc.Z, 0)}
@@ -425,7 +461,7 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1}
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
-		sp.base = rt.baseColor(hit.MatIdx, hit.UV0)
+		sp.base = rt.texturedBase(hit, tri, &sp.tc)
 		return sp
 	}
 	sp.tc = rt.hitTexCoord(hit, tri)

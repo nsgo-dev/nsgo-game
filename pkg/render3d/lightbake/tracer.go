@@ -47,6 +47,8 @@ type Material struct {
 	AlphaCutoff float32
 	// UVTransform scales and offsets UV0 before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity. RenderCamera only.
 	UVTransform render3d.UVTransform
+	// Samplers are how each texture is filtered and wrapped. RenderCamera only; bakes keep sampling the base color texture nearest with repeat.
+	Samplers TextureSamplers
 	// Unlit shows the surface at BaseColor times its texture and vertex color, plus emission, whatever lights it: a ray that hits it ends there, it still blocks shadow rays, and it lights nothing, as the rasterizer draws an unlit material. RenderCamera only.
 	Unlit bool
 	// VertexColors multiplies BaseColor and the base color alpha by the mesh's LinearColors, interpolated at the hit, as the rasterizer does with glTF COLOR_0. RenderCamera only.
@@ -55,6 +57,11 @@ type Material struct {
 	TransmissionTexture image.Image
 	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do. RenderCamera only.
 	Triplanar bool
+}
+
+// TextureSamplers are the samplers RenderCamera reads a Material's textures with: bilinear or nearest by MagFilter, and repeat, clamp-to-edge or mirrored repeat by AddressU and AddressV, as the rasterizer's sampler for that texture filters and wraps it (mip selection is not modeled, since many samples per pixel already average a minified footprint). A nil entry samples bilinearly with repeat.
+type TextureSamplers struct {
+	BaseColor, MetallicRoughness, Normal, Emissive, Occlusion, Transmission *render3d.SamplerOptions
 }
 
 type linearTexture struct {

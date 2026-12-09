@@ -3,11 +3,13 @@ package lightbake
 import (
 	"bytes"
 	"fmt"
+	"image"
 	"image/png"
 	"math"
 	"path"
 	"strings"
 
+	"github.com/nsgo-dev/game/pkg/ktx2"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -325,22 +327,31 @@ func partMaterial(p *scenemodel.Part) Material {
 		Emissive:           p.Material.Emissive,
 		DoubleSided:        p.Material.DoubleSided,
 	}
-	if p.Material.BaseColorTexture != nil {
-		mat.BaseColorTexture = p.Material.BaseColorTexture.Image
+	sampler := func(t *scenemodel.Texture) *render3d.SamplerOptions {
+		s := t.Sampler
+		return &s
+	}
+	if t := p.Material.BaseColorTexture; t != nil {
+		mat.BaseColorTexture = t.Image
+		mat.Samplers.BaseColor = sampler(t)
 	}
 	if t := p.Material.MetallicRoughnessTexture; t != nil {
 		mat.MetallicRoughnessTexture = t.Image
+		mat.Samplers.MetallicRoughness = sampler(t)
 	}
 	if t := p.Material.NormalTexture; t != nil {
 		mat.NormalTexture = t.Image
 		mat.NormalScale = p.Material.NormalScale
+		mat.Samplers.Normal = sampler(t)
 	}
 	if t := p.Material.EmissiveTexture; t != nil {
 		mat.EmissiveTexture = t.Image
+		mat.Samplers.Emissive = sampler(t)
 	}
 	if t := p.Material.OcclusionTexture; t != nil {
 		mat.OcclusionTexture = t.Image
 		mat.OcclusionStrength = p.Material.OcclusionStrength
+		mat.Samplers.Occlusion = sampler(t)
 	}
 	mat.AlphaMode = p.Material.AlphaMode
 	if p.Material.AlphaHash && mat.AlphaMode == render3d.AlphaOpaque {
@@ -353,11 +364,45 @@ func partMaterial(p *scenemodel.Part) Material {
 	mat.Unlit = p.Material.Unlit
 	if t := p.Material.TransmissionTexture; t != nil {
 		mat.TransmissionTexture = t.Image
+		mat.Samplers.Transmission = sampler(t)
 	}
 	mat.Triplanar = p.Material.Triplanar
 	// Renderer draws COLOR_0 unless the part is transmissive or has a custom shader (scenemodel's drawsVertexColors).
 	mat.VertexColors = len(p.VertexColors) > 0 && !(p.Material.Transmission > 0 && !p.Material.Unlit) && p.Material.Shader == nil
 	return mat
+}
+
+// decodeKTX2Textures fills in the images of mat's textures that p's material holds as KTX2 containers, which have no decoded Image, by decoding each container's base level through cache. It names the texture in its error rather than leave the material untextured.
+func decodeKTX2Textures(mat *Material, p *scenemodel.Part, cache map[*scenemodel.Texture]image.Image) error {
+	slots := []struct {
+		name string
+		tex  *scenemodel.Texture
+		dst  *image.Image
+	}{
+		{"base color", p.Material.BaseColorTexture, &mat.BaseColorTexture},
+		{"metallic-roughness", p.Material.MetallicRoughnessTexture, &mat.MetallicRoughnessTexture},
+		{"normal", p.Material.NormalTexture, &mat.NormalTexture},
+		{"emissive", p.Material.EmissiveTexture, &mat.EmissiveTexture},
+		{"occlusion", p.Material.OcclusionTexture, &mat.OcclusionTexture},
+		{"transmission", p.Material.TransmissionTexture, &mat.TransmissionTexture},
+	}
+	for _, s := range slots {
+		if s.tex == nil || s.tex.Image != nil || s.tex.KTX2 == nil {
+			continue
+		}
+		img, ok := cache[s.tex]
+		if !ok {
+			// The color space follows the slot, as Renderer uploads it: the decoded bytes are sRGB for base color and emissive, linear for the rest.
+			dec, err := ktx2.DecodeRGBA(s.tex.KTX2.Bytes, 0)
+			if err != nil {
+				return fmt.Errorf("%s texture %s: decode KTX2: %w", s.name, s.tex.Name, err)
+			}
+			img = dec
+			cache[s.tex] = img
+		}
+		*s.dst = img
+	}
+	return nil
 }
 
 // staticLightFromScene converts a built light at its node's current world transform into a StaticLight; it reports false for light kinds the tracer does not evaluate.

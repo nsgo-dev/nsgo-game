@@ -16,10 +16,11 @@ type testGLTF struct {
 	uvs                []math3d.Vec2 // optional TEXCOORD_0
 	colors             []math3d.Vec4 // optional COLOR_0 (VEC4 float, linear)
 	indices            []uint16
-	// material is the glTF material object; images lists PNG files that its textures (texture i uses image i, default sampler) reference.
+	// material is the glTF material object; images lists PNG files that its textures (texture i uses image i) reference, all with sampler, or the default sampler when it is nil.
 	material   map[string]any
 	extensions []string
 	images     [][]byte
+	sampler    map[string]any
 }
 
 // gltfJSON encodes g.
@@ -104,9 +105,16 @@ func gltfJSON(t *testing.T, g testGLTF) []byte {
 		var images, textures []any
 		for i, png := range g.images {
 			images = append(images, map[string]any{"uri": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)})
-			textures = append(textures, map[string]any{"source": i})
+			tex := map[string]any{"source": i}
+			if g.sampler != nil {
+				tex["sampler"] = 0
+			}
+			textures = append(textures, tex)
 		}
 		doc["images"], doc["textures"] = images, textures
+		if g.sampler != nil {
+			doc["samplers"] = []any{g.sampler}
+		}
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
