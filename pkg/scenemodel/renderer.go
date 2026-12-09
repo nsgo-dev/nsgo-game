@@ -30,6 +30,8 @@ const (
 	sceneEnvUniformSize     = 48
 	skyboxUniformSize       = 80
 	sceneClusterBaseBinding = 16
+	// sceneCSMBinding is the scene bind group binding of the cascaded shadow map's uniforms, after the four clustered local-light bindings. The cascades' depth atlas and comparison sampler take the directional map's bindings 6 and 7, because a renderer holds either a render3d.DirectionalShadowMap or a render3d.CascadedShadowMap, never both.
+	sceneCSMBinding = sceneClusterBaseBinding + 4
 )
 
 var compiledWGSLCache sync.Map // map[string]*gpu.ShaderModule
@@ -53,6 +55,38 @@ func rebindGroup1(src string, b0, b1, b2 int) string {
 	s = strings.Replace(s, "@group(1) @binding(2)", fmt.Sprintf("@group(1) @binding(%d)", b2), 1)
 	return s
 }
+
+// sceneDirShadowWGSL declares the directional shadow map at scene bindings 5, 6 and 7, render3d's cascaded shadow map helpers with their uniforms at sceneCSMBinding and their atlas and sampler read through bindings 6 and 7, and scene_dir_shadow, the directional visibility every lit scene shader uses.
+func sceneDirShadowWGSL() string {
+	dir := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 5, 6, 7)
+	csm := render3d.CSMWGSLAt(render3d.LightGroup, sceneCSMBinding)
+	for _, decl := range []string{
+		fmt.Sprintf("@group(%d) @binding(%d) var csm_shadow_map: texture_depth_2d;\n", render3d.LightGroup, sceneCSMBinding+1),
+		fmt.Sprintf("@group(%d) @binding(%d) var csm_shadow_sampler: sampler_comparison;\n", render3d.LightGroup, sceneCSMBinding+2),
+	} {
+		if !strings.Contains(csm, decl) {
+			panic("scenemodel: render3d.CSMWGSLAt no longer declares " + decl)
+		}
+		csm = strings.Replace(csm, decl, "", 1)
+	}
+	csm = strings.ReplaceAll(csm, "csm_shadow_map", "shadow_map")
+	csm = strings.ReplaceAll(csm, "csm_shadow_sampler", "shadow_sampler")
+	// scenemodel never draws the cascade debug tint and computes the view depth in scene_dir_shadow; dropping the helpers keeps the shaders under the 64 KiB WGSL source limit (https://github.com/nsgo-dev/nsgo/issues/3308).
+	csm = stripWGSLFunctions(csm, "csm_debug_tint", "csm_cascade_tint", "sample_csm_shadow", "csm_view_depth")
+	return dir + "\n" + csm + sceneDirShadowFnWGSL
+}
+
+// sceneDirShadowFnWGSL is scene_dir_shadow, the directional visibility at world_pos with unit normal n: when scene_env.extra.w, the cascaded shadow strength, is positive, the cascades' visibility blended toward 1 by it; otherwise the single directional map's visibility, which carries its own strength.
+const sceneDirShadowFnWGSL = `
+fn scene_dir_shadow(world_pos: vec3<f32>, n: vec3<f32>) -> f32 {
+	let csm_strength = scene_env.extra.w;
+	if (csm_strength > 0.0) {
+		let view_depth = -(camera.view * vec4<f32>(world_pos, 1.0)).z;
+		return mix(1.0, csm_shadow_factor(world_pos, n, view_depth), csm_strength);
+	}
+	return sample_directional_shadow(world_pos, n);
+}
+`
 
 func rebindProbeIBLDrawGroup(src string) string {
 	g := fmt.Sprintf("@group(%d)", render3d.PBRDrawGroup)
@@ -174,7 +208,7 @@ fn scene_tonemap_srgb(rgb: vec3<f32>, exposure: f32, op: f32) -> vec3<f32> {
 const sceneEnvDeclWGSL = `
 struct SceneEnvUniform {
 	params: vec4<f32>,   // x=exposure, y=tonemap_op, z=has_dir_shadow, w=has_point_shadow
-	extra: vec4<f32>,    // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far, w=0
+	extra: vec4<f32>,    // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far, w=cascaded shadow strength (0 = single directional map)
 	viewport: vec4<f32>, // x=inv_viewport_w, y=inv_viewport_h, z=0, w=0
 }
 
@@ -186,7 +220,7 @@ struct SceneEnvUniform {
 
 func buildShaderPreludeWGSL(fallback, colored bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
-	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 5, 6, 7)
+	dirShadowWGSL := sceneDirShadowWGSL()
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
 	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
@@ -427,7 +461,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
 	if (scene_env.params.z > 0.5) {
-		dir_vis = sample_directional_shadow(in.world_pos, n);
+		dir_vis = scene_dir_shadow(in.world_pos, n);
 	}
 	var pt_vis: f32 = 1.0;
 	if (scene_env.params.w > 0.5) {
@@ -616,6 +650,7 @@ var featureUnusedWGSLFunctions = []string{
 	"cluster_light_radiance_clearcoat_shadowed",
 	"shade_pbr_clustered_clearcoat_layered_spots",
 	"evaluate_probe_ibl_clearcoat",
+	"shade_pbr_clustered_layered_spots_ao",
 }
 
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
@@ -666,7 +701,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
 	if (scene_env.params.z > 0.5) {
-		dir_vis = sample_directional_shadow(in.world_pos, n);
+		dir_vis = scene_dir_shadow(in.world_pos, n);
 	}
 	var pt_vis: f32 = 1.0;
 	if (scene_env.params.w > 0.5) {
@@ -852,14 +887,25 @@ type RendererOptions struct {
 	FogVolumeShadowSamples int
 }
 
-// ShadowMapInfo reports one shadow map's state after the most recent Renderer.Prepare or Renderer.PrepareScene call. Resolution is the width and height in texels of the directional map, of one spot atlas tile, or of one point cube face. TileCount is the number of active spot shadow atlas tiles (0..render3d.MaxShadowedSpotLights) on Spot, 1 when Directional or Point is active, and 0 when inactive. Dropped is the number of visible, enabled shadow-casting lights of that kind that exceeded the shadow budget and were lit without shadows. Extent and TexelSize are populated for an active directional map and are zero for spot and point maps.
+// ShadowMapInfo reports one shadow map's state after the most recent Renderer.Prepare or Renderer.PrepareScene call. Resolution is the width and height in texels of the directional map, of one directional cascade, of one spot atlas tile, or of one point cube face, and AtlasWidth and AtlasHeight are those of the depth texture holding the map's tiles (the cascade atlas when the directional map is cascaded). TileCount is the number of active spot shadow atlas tiles (0..render3d.MaxShadowedSpotLights) on Spot, the cascade count when a cascaded Directional map is active, 1 when a single Directional map or Point is active, and 0 when inactive. Dropped is the number of visible, enabled shadow-casting lights of that kind that exceeded the shadow budget and were lit without shadows. Extent and TexelSize are populated for an active directional map, from its nearest cascade when it is cascaded, and are zero for spot and point maps. Cascades describes the first TileCount cascades of an active cascaded directional map and is zero otherwise.
 type ShadowMapInfo struct {
-	Active     bool
-	Resolution uint32
-	TileCount  int
-	Dropped    int
-	Extent     float32
-	TexelSize  float32
+	Active      bool
+	Resolution  uint32
+	TileCount   int
+	Dropped     int
+	Extent      float32
+	TexelSize   float32
+	AtlasWidth  uint32
+	AtlasHeight uint32
+	Cascades    [render3d.MaxCascades]ShadowCascadeInfo
+}
+
+// ShadowCascadeInfo describes one cascade of a cascaded directional shadow map (LightDoc.Shadow.Cascades) in ShadowMapInfo.Cascades.
+type ShadowCascadeInfo struct {
+	// Near and Far are the camera view depths, in world units, the cascade shadows.
+	Near, Far float32
+	// TexelSize is the world-space width of one of the cascade's shadow map texels.
+	TexelSize float32
 }
 
 // ShadowInfo reports which scene shadow maps were written for the most recent prepared frame. It is a snapshot and remains unchanged until the next Prepare call.
@@ -941,6 +987,7 @@ type Renderer struct {
 	fogBuf                *gpu.Buffer
 	envBuf                *gpu.Buffer
 	dirShadowBuf          *gpu.Buffer
+	csmDummyBuf           *gpu.Buffer // zero CSM uniforms bound at sceneCSMBinding when the renderer has no cascaded shadow map
 	spotShadowBuf         *gpu.Buffer
 	ptShadowBuf           *gpu.Buffer
 	dummyCube             *render3d.GPUCubemap
@@ -971,6 +1018,9 @@ type Renderer struct {
 	cookieAtlasEpoch     uint64
 
 	dirShadow           *render3d.DirectionalShadowMap
+	csm                 *render3d.CascadedShadowMap // replaces dirShadow when the first shadow-casting directional light sets shadow.cascades
+	csmFrame            render3d.CSMFrame           // the cascades fitted by the most recent prepared frame
+	csmStrength         float32                     // scene_env.extra.w: the cascaded shadow's opacity while it is active, else 0
 	spotShadow          *render3d.SpotShadowAtlas
 	pointShadow         *render3d.PointShadowMap
 	dirShadowActive     bool
@@ -2024,6 +2074,9 @@ func (r *Renderer) sceneTextureBytes() uint64 {
 		res := r.dirShadow.Resolution()
 		total += depth32Bytes(res, res)
 	}
+	if r.csm != nil {
+		total += depth32Bytes(r.csm.AtlasWidth(), r.csm.AtlasHeight())
+	}
 	if r.spotShadow != nil {
 		total += depth32Bytes(r.spotShadow.AtlasWidth(), r.spotShadow.AtlasHeight())
 	}
@@ -2082,6 +2135,50 @@ func DirectionalShadowRegion(bounds math3d.AABB, eye math3d.Vec3, maxDistance fl
 		return region, 0, false
 	}
 	return region, bounds.Max.Sub(bounds.Min).Len(), true
+}
+
+// fitSceneCascades fits the cascades of cfg (a render3d.CascadedShadowMap's Config) to cam for a directional light whose rays travel along lightDir, applying the light's shadow settings s: maxDistance caps the shadowed view depth (0 keeps the camera's far plane), and non-zero bias and normalBias replace cfg's. Each cascade's depth range reaches toward the light far enough to hold every caster in bounds, the visible scene (cascadeCasterPadding).
+func fitSceneCascades(cam *scene3d.Camera, lightDir math3d.Vec3, cfg render3d.CSMConfig, s sceneformat.ShadowSettings, bounds math3d.AABB) render3d.CSMFrame {
+	cfg.MaxShadowDistance = s.MaxDistance
+	if s.Bias > 0 {
+		cfg.DepthBias = s.Bias
+	}
+	if s.NormalBias > 0 {
+		cfg.NormalBias = s.NormalBias
+	}
+	cfg.CasterPadding = 0
+	frame := render3d.FitCascadesFromCamera(cam, lightDir, cfg)
+	cfg.CasterPadding = cascadeCasterPadding(&frame, bounds)
+	return render3d.FitCascadesFromCamera(cam, lightDir, cfg)
+}
+
+// cascadeCasterPadding returns the render3d.CSMConfig.CasterPadding that extends every cascade of frame toward the light past the nearest point of bounds, so an occluder outside a cascade's bounding sphere but between it and the light still casts into it. A cascade's depth range starts at least its radius, less one texel of snapping, nearer the light than its center, so the padding is the largest distance bounds reaches beyond that, and 0 when bounds lies inside every range.
+func cascadeCasterPadding(frame *render3d.CSMFrame, bounds math3d.AABB) float32 {
+	if frame.CascadeCount <= 0 || bounds.Empty() {
+		return 0
+	}
+	// Light view space puts points nearer the light at larger Z.
+	view := frame.Cascades[0].LightView
+	nearest := float32(math.Inf(-1))
+	for i := range 8 {
+		corner := bounds.Min
+		if i&1 != 0 {
+			corner.X = bounds.Max.X
+		}
+		if i&2 != 0 {
+			corner.Y = bounds.Max.Y
+		}
+		if i&4 != 0 {
+			corner.Z = bounds.Max.Z
+		}
+		nearest = max(nearest, view.TransformPoint(corner).Z)
+	}
+	var padding float32
+	for i := range frame.CascadeCount {
+		c := &frame.Cascades[i]
+		padding = max(padding, nearest-(view.TransformPoint(c.Center).Z+c.Radius-c.TexelSize))
+	}
+	return padding
 }
 
 // applyDirShadowSettings overrides cfg's bias and strength with a light's non-zero LightDoc.Shadow values; zero values keep cfg's.
@@ -2228,13 +2325,18 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	}
 
 	// Allocate shadow maps only for light kinds that have at least one shadow-casting light in the scene.
+	// The first shadow-casting directional light in document order decides whether the directional map is cascaded, since the atlas's cascade count is fixed when it is created.
 	var wantDirShadow, wantSpotShadow, wantPtShadow bool
+	dirCascades := 0
 	for _, l := range r.built.Lights {
 		if l == nil || !l.Doc.Shadows {
 			continue
 		}
 		switch l.Doc.Kind {
 		case sceneformat.LightDirectional:
+			if !wantDirShadow {
+				dirCascades = l.Doc.Shadow.Cascades
+			}
 			wantDirShadow = true
 		case sceneformat.LightSpot:
 			wantSpotShadow = true
@@ -2255,7 +2357,17 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if pointShadowRes == 0 {
 		pointShadowRes = DefaultPointShadowResolution
 	}
-	if wantDirShadow {
+	if wantDirShadow && dirCascades > 0 {
+		cfg := render3d.DefaultCSMConfig()
+		cfg.Label = label + ".dir_cascades"
+		cfg.CascadeCount = dirCascades
+		cfg.Resolution = int(shadowRes)
+		cfg.MaxCasters = int(maxCasters)
+		cfg.Retained = retained
+		if r.csm, err = render3d.NewCascadedShadowMap(cx, dev, cfg); err != nil {
+			return fmt.Errorf("scenemodel: cascaded directional shadow map: %w", err)
+		}
+	} else if wantDirShadow {
 		smOpts := render3d.DefaultShadowMapOptions()
 		smOpts.Label = label + ".dir_shadow"
 		smOpts.Resolution = shadowRes
@@ -2283,6 +2395,11 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		cfg.Retained = retained
 		if r.pointShadow, err = render3d.NewPointShadowMap(cx, dev, cfg); err != nil {
 			return fmt.Errorf("scenemodel: point shadow map: %w", err)
+		}
+	}
+	if r.csm == nil {
+		if r.csmDummyBuf, err = newBuf("csm.dummy", render3d.CSMUniformSize); err != nil {
+			return fmt.Errorf("scenemodel: cascaded shadow fallback buffer: %w", err)
 		}
 	}
 
@@ -2329,6 +2446,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 		{Binding: 15, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 	}
 	sceneLayoutEntries = r.clustered.AppendLocalLayoutEntries(sceneLayoutEntries, sceneClusterBaseBinding)
+	sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: sceneCSMBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform})
 	if r.sceneLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label:   label + ".scene",
 		Entries: sceneLayoutEntries,
@@ -2348,9 +2466,12 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 }
 
 func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.Texture) (*gpu.BindGroup, error) {
-	dirTex := r.dummyDepth
+	dirTex, csmBuf := r.dummyDepth, r.csmDummyBuf
 	if r.dirShadow != nil {
 		dirTex = r.dirShadow.DepthTexture()
+	}
+	if r.csm != nil {
+		dirTex, csmBuf = r.csm.DepthTexture(), r.csm.UniformBuffer()
 	}
 	spotTex, spotSamp := r.dummyDepth, r.shadowSampler
 	if r.spotShadow != nil {
@@ -2382,6 +2503,7 @@ func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.
 		{Binding: 15, Sampler: r.ssaoSampler},
 	}
 	sceneGroupEntries = r.clustered.AppendLocalBindGroupEntries(sceneGroupEntries, sceneClusterBaseBinding)
+	sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: sceneCSMBinding, Buffer: csmBuf, Size: render3d.CSMUniformSize})
 	return r.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:   label,
 		Layout:  r.sceneLayout,
@@ -2588,7 +2710,7 @@ func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool, depthNe
 	put(16, ss)
 	put(20, depthNear)
 	put(24, depthFar)
-	put(28, 0)
+	put(28, r.csmStrength)
 	put(32, invW)
 	put(36, invH)
 	put(40, 0)
@@ -3800,15 +3922,30 @@ func (r *Renderer) ShadowInfo() ShadowInfo {
 	}
 	if r.dirShadow != nil {
 		info.Directional.Resolution = r.dirShadow.Resolution()
+		info.Directional.AtlasWidth, info.Directional.AtlasHeight = info.Directional.Resolution, info.Directional.Resolution
 		if info.Directional.Resolution > 0 {
 			info.Directional.TexelSize = r.dirShadowExtent / float32(info.Directional.Resolution)
 		}
 	}
+	if r.csm != nil {
+		info.Directional.Resolution = uint32(r.csm.Config().Resolution)
+		info.Directional.AtlasWidth, info.Directional.AtlasHeight = r.csm.AtlasWidth(), r.csm.AtlasHeight()
+		if r.dirShadowActive {
+			info.Directional.TileCount = r.csmFrame.CascadeCount
+			info.Directional.TexelSize = r.csmFrame.Cascades[0].TexelSize
+			for i := range r.csmFrame.CascadeCount {
+				c := &r.csmFrame.Cascades[i]
+				info.Directional.Cascades[i] = ShadowCascadeInfo{Near: c.Near, Far: c.Far, TexelSize: c.TexelSize}
+			}
+		}
+	}
 	if r.spotShadow != nil {
 		info.Spot.Resolution = r.spotShadow.Config().Resolution
+		info.Spot.AtlasWidth, info.Spot.AtlasHeight = r.spotShadow.AtlasWidth(), r.spotShadow.AtlasHeight()
 	}
 	if r.pointShadow != nil {
 		info.Point.Resolution = r.pointShadow.Config().FaceResolution
+		info.Point.AtlasWidth, info.Point.AtlasHeight = r.pointShadow.AtlasWidth(), r.pointShadow.AtlasHeight()
 	}
 	return info
 }
@@ -3889,6 +4026,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	r.spotShadowTileCount = 0
 	r.dirShadowDropped, r.ptShadowDropped, r.spotShadowDropped = 0, 0, 0
 	r.dirShadowExtent = 0
+	r.csmStrength = 0
 	r.dirShadowMask, r.ptShadowMask = 0, 0
 	r.spotShadowMasks = [render3d.MaxShadowedSpotLights]uint32{}
 	if useSceneShadows && r.shading == ShadingLit {
@@ -3896,6 +4034,25 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		r.dirShadowDropped = shadowSettings.dirDropped
 		r.ptShadowDropped = shadowSettings.pointDropped
 		r.spotShadowDropped = shadowSettings.spotDropped
+		if hasDir && r.csm != nil {
+			if bounds, ok := r.worldBounds(); ok {
+				frame := fitSceneCascades(cam, dirL.Direction, r.csm.Config(), shadowSettings.dir, bounds)
+				uploaded := true
+				if writeGPU {
+					uploaded = r.csm.Update(r.dev, frame) == nil
+				}
+				if uploaded {
+					r.csmFrame = frame
+					r.csmStrength = 1
+					if shadowSettings.dir.Opacity > 0 {
+						r.csmStrength = shadowSettings.dir.Opacity
+					}
+					r.dirShadowExtent = frame.Cascades[0].TexelSize * float32(frame.Config.Resolution)
+					r.dirShadowActive = true
+					r.dirShadowMask = dirL.ShadowMask
+				}
+			}
+		}
 		if hasDir && r.dirShadow != nil {
 			if bounds, padding, ok := r.dirShadowRegion(cam.Pos, shadowSettings.dir.MaxDistance); ok {
 				cfg := render3d.DefaultDirectionalShadowConfig()
@@ -4403,6 +4560,51 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}
 			}
 			r.recordFurShadows(pass, r.dirShadowMask, r.dirShadow.DrawCasterWithMode)
+			pass.End()
+			if fc != nil {
+				fc.EndPass()
+			}
+		}
+		popDebugGroup(target)
+	}
+	if r.dirShadowActive && r.csm != nil {
+		pushDebugGroup(target, "render3d.shadow.cascades")
+		drawCaster := func(pass *gpu.RenderPass, mesh *render3d.GPUMesh, model math3d.Mat4, mode render3d.ShadowMode) bool {
+			// The cascades' depth pipeline culls no faces, so a caster's winding and double-sidedness need no pipeline of their own.
+			return mode.CastsShadow() && r.csm.DrawCaster(pass, mesh, model)
+		}
+		for cascade := range r.csm.CascadeCount() {
+			pass := r.csm.BeginCascadePass(passTarget, cascade)
+			if pass == nil {
+				continue
+			}
+			if fc != nil {
+				fc.BeginPass(fmt.Sprintf("shadows.cascade%d", cascade), "shadow", render3d.CapturedTarget{
+					Label:       fmt.Sprintf("shadows.cascade%d", cascade),
+					Width:       int(r.csm.AtlasWidth()),
+					Height:      int(r.csm.AtlasHeight()),
+					DepthFormat: gpu.FormatDepth32Float.String(),
+					SampleCount: 1,
+					LoadDepth:   loadOpName(cascade == 0),
+				}, r.csm.DepthTexture(), true)
+			}
+			for i := range r.items {
+				gm := casterMesh(&r.items[i])
+				if gm == nil || !render3d.ShouldCastShadow(r.items[i], r.dirShadowMask) {
+					continue
+				}
+				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade))) {
+					continue
+				}
+				drawCaster(pass, gm, r.items[i].Transform, r.items[i].Shadow)
+			}
+			for ti := range r.terrains {
+				gt := &r.terrains[ti]
+				for _, chMesh := range gt.visibleChunks {
+					r.csm.DrawCaster(pass, chMesh, gt.worldMat)
+				}
+			}
+			r.recordFurShadows(pass, r.dirShadowMask, drawCaster)
 			pass.End()
 			if fc != nil {
 				fc.EndPass()
@@ -5171,6 +5373,12 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 			fc.CapturePassTarget(r.dev, passIdx, r.dirShadow.DepthTexture(), true)
 			passIdx++
 		}
+		if r.dirShadowActive && r.csm != nil {
+			for range r.csm.CascadeCount() {
+				fc.CapturePassTarget(r.dev, passIdx, r.csm.DepthTexture(), true)
+				passIdx++
+			}
+		}
 		if r.spotShadowActive && r.spotShadow != nil {
 			for range r.spotShadowTileCount {
 				fc.CapturePassTarget(r.dev, passIdx, r.spotShadow.DepthTexture(), true)
@@ -5559,7 +5767,7 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, l.Close())
 		}
 	}
-	for _, b := range []*gpu.Buffer{r.fogBuf, r.envBuf, r.outlineViewportBuf, r.dirShadowBuf, r.spotShadowBuf, r.ptShadowBuf, r.skyUniform} {
+	for _, b := range []*gpu.Buffer{r.fogBuf, r.envBuf, r.outlineViewportBuf, r.dirShadowBuf, r.csmDummyBuf, r.spotShadowBuf, r.ptShadowBuf, r.skyUniform} {
 		if b != nil {
 			err = errors.Join(err, b.Close())
 		}
@@ -5592,6 +5800,9 @@ func (r *Renderer) Close() error {
 	}
 	if r.dirShadow != nil {
 		err = errors.Join(err, r.dirShadow.Close())
+	}
+	if r.csm != nil {
+		err = errors.Join(err, r.csm.Close())
 	}
 	if r.spotShadow != nil {
 		err = errors.Join(err, r.spotShadow.Close())

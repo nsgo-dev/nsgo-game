@@ -5799,7 +5799,7 @@
       "additionalProperties": false
     },
     "ShadowSettings": {
-      "description": "ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity and MaxDistance; it does not read Softness and Cascades yet. A zero value leaves the field to the renderer.",
+      "description": "ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity, Cascades and MaxDistance; it does not read Softness yet. A zero value leaves the field to the renderer.",
       "type": "object",
       "properties": {
         "bias": {
@@ -5827,13 +5827,13 @@
           "maximum": 3.4028234663852886e+38
         },
         "cascades": {
-          "description": "Cascades is the number of shadow cascades of a directional light, in [0, 4]; 0 leaves it to the renderer. Not read by the renderer yet.",
+          "description": "Cascades is the number of shadow cascades of a directional light, in [0, 4]: each cascade is a shadow map tile fitted to one slice of the camera's view out to MaxDistance (or the camera's far plane when MaxDistance is 0), so shadows near the camera are sharper than one map covering the same distance. 0 keeps one shadow map. The renderer reads it from the first shadow-casting directional light in document order when it is created, and ignores it on other kinds.",
           "type": "integer",
           "minimum": 0,
           "maximum": 4
         },
         "maxDistance": {
-          "description": "MaxDistance is the distance from the camera beyond which a directional light casts no shadow; the renderer fits the light's shadow map to the scene within it. Must be finite and non-negative, and 0 shadows the whole visible scene.",
+          "description": "MaxDistance is the distance from the camera beyond which a directional light casts no shadow; the renderer fits the light's shadow map, or splits its cascades, within it. Must be finite and non-negative, and 0 shadows the whole visible scene.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38

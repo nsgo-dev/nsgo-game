@@ -227,7 +227,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 	var dir_vis: f32 = 1.0;
 	if (scene_env.params.z > 0.5) {
-		dir_vis = sample_directional_shadow(in.world_pos, n);
+		dir_vis = scene_dir_shadow(in.world_pos, n);
 	}
 	var pt_vis: f32 = 1.0;
 	if (scene_env.params.w > 0.5) {

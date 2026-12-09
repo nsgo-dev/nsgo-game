@@ -429,12 +429,15 @@ Each frame the shadow maps follow up to `render3d.MaxShadowedSpotLights` (4) vis
 | `bias` | Depth bias (default `render3d.DefaultShadowDepthBias`) | Depth bias | Depth bias |
 | `normalBias` | Normal offset (default `render3d.DefaultShadowNormalBias`) | Normal offset | Normal offset |
 | `opacity` | Shadow strength in `[0, 1]` (default 1) | Shadow strength in `[0, 1]` (default 1) | Shadow strength in `[0, 1]` (default 1) |
-| `maxDistance` | Fits the map to the visible scene within `maxDistance` of the camera instead of the whole visible scene; nothing farther is shadowed | Not read | Not read |
-| `softness`, `cascades` | Not read yet | Not read yet | Not read yet |
+| `maxDistance` | Fits the map to the visible scene within `maxDistance` of the camera instead of the whole visible scene, or ends the last cascade there; nothing farther is shadowed | Not read | Not read |
+| `cascades` | Splits the map into 1 to 4 cascades over the camera's view (see below) | Not read | Not read |
+| `softness` | Not read yet | Not read yet | Not read yet |
 
 Point and spot lights also apply `light.fade` against the active camera distance. `begin` and `length` use a smoothstep falloff, zero `length` cuts off at `begin`, and `shadow` controls when the local shadow fades while never exceeding the light fade.
 
 Without `maxDistance` the directional map covers the bounds of every visible drawable, so one large object, such as a 100 m ground, makes every shadow texel large. Setting `maxDistance` to the range shadows should reach spends the map's texels on the box of that radius around the camera; the texel size is about `2 * sqrt(3) * maxDistance / ShadowResolution` while the scene fills that box.
+
+`cascades` replaces the single directional map with a `render3d.CascadedShadowMap`: each cascade is a `ShadowResolution` tile of one depth atlas (1x1 for one cascade, 2x1 for two, 2x2 for three or four) fitted to one slice of the camera's view from its near plane out to `maxDistance`, or to the camera's far plane when `maxDistance` is 0, with `render3d.DefaultCSMConfig`'s split, blend and texel snapping, so the nearest slice gets the finest texels and shadow edges do not swim as the camera turns. Each cascade's depth range reaches toward the light far enough to hold every visible caster. The renderer reads `cascades` from the first shadow-casting directional light in document order when `NewRenderer` creates it, since the atlas's layout is fixed then; `bias`, `normalBias`, `opacity` and `maxDistance` still follow the light shadowing each frame. With cascades `ShadowInfo().Directional` reports `TileCount` as the cascade count, `Resolution` as one cascade's size, `AtlasWidth` and `AtlasHeight` as the atlas's, `Extent` and `TexelSize` from the nearest cascade, and each cascade's view depths and texel size in `Cascades`; `RenderStats.TextureBytes` counts the whole atlas. Fog volume light shafts sample only the single map, so they are unshadowed while the light is cascaded.
 
 `scenemodel.DirectionalShadowRegion(bounds, eye, maxDistance)` returns that region and the caster padding without a device or `Prepare`, through the function the renderer itself calls, so a headless tool can report the directional map's width and texel size, the values `ShadowInfo` reports after a frame, from a built scene, a camera position and the shadow-casting directional light's `shadow.maxDistance`:
 

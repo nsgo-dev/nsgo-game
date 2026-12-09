@@ -380,7 +380,7 @@ fn sm_shade_pbr_clustered_trans(
 
 func buildTransmissiveShaderPreludeWGSL(fallback bool) string {
 	probeIBLWGSL := rebindProbeIBLDrawGroup(render3d.ProbeIBLWGSLForGroup(render3d.PBRDrawGroup))
-	dirShadowWGSL := rebindGroup1(render3d.ShadowWGSLForGroup(render3d.LightGroup), 5, 6, 7)
+	dirShadowWGSL := sceneDirShadowWGSL()
 	spotShadowWGSL := rebindGroup1(render3d.SpotShadowAtlasWGSLForGroup(render3d.LightGroup), 8, 9, 10)
 	pointShadowWGSL := rebindGroup1(render3d.PointShadowWGSLForGroup(render3d.LightGroup), 11, 12, 13)
 	localLightsWGSL := render3d.ClusteredLocalBindingsWGSL(render3d.LightGroup, sceneClusterBaseBinding)
@@ -571,7 +571,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let f0_dielectric = sm_dielectric_f0(pbr_draw.trans_params.y);
 	var dir_vis: f32 = 1.0;
 	if (scene_env.params.z > 0.5) {
-		dir_vis = sample_directional_shadow(in.world_pos, n);
+		dir_vis = scene_dir_shadow(in.world_pos, n);
 	}
 	var pt_vis: f32 = 1.0;
 	if (scene_env.params.w > 0.5) {

@@ -25,7 +25,7 @@ The cube around the camera, not the camera frustum, bounds the `maxDistance` reg
 ## Alternatives considered
 
 - Fitting the map to the camera frustum clipped at `maxDistance`, as the issue proposed, gives up to roughly twice the texel density for a forward-looking camera, but its axis-aligned box changes size as the camera turns, so the texel size steps and shadow edges shimmer while looking around. A bounding sphere of the frustum slice (as `render3d.FitCascades` does) would fix that; it is the natural fit once cascades are wired in, and belongs with that change.
-- Reading `cascades` through `render3d.CascadedShadowMap` would resolve the issue's remaining acceptance item, but it needs a second shader path, bind group layout and shadow pass in `scenemodel` and its own golden coverage; it is left for a follow-up so this change stays reviewable. `softness` has no matching render3d control beyond the two PCF kernels and is left unread too; both are documented as not read yet.
+- Reading `cascades` through `render3d.CascadedShadowMap` would resolve the issue's remaining acceptance item, but it needs a second shader path, bind group layout and shadow pass in `scenemodel` and its own golden coverage; it is left for a follow-up so this change stays reviewable, and [scenemodel reads light shadow cascades](2026-12-09-scenemodel-shadow-cascades-3672.md) does it. `softness` has no matching render3d control beyond the two PCF kernels and is left unread too; both are documented as not read yet.
 - Raising the default to `render3d.DefaultShadowResolution` (1024) would sharpen every scene but quadruple shadow memory and change existing renders; the default stays 512 and callers opt in.
 
 ## Consequences

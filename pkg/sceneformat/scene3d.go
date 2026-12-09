@@ -34,7 +34,7 @@ type namedFloat struct {
 	value float32
 }
 
-// ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity and MaxDistance; it does not read Softness and Cascades yet. A zero value leaves the field to the renderer.
+// ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity, Cascades and MaxDistance; it does not read Softness yet. A zero value leaves the field to the renderer.
 type ShadowSettings struct {
 	// Bias is the depth bias that keeps a surface from shadowing itself; must be finite and non-negative, and 0 leaves it to the renderer.
 	Bias float32 `yaml:"bias,omitempty" schema:"minimum=0"`
@@ -44,9 +44,9 @@ type ShadowSettings struct {
 	Opacity float32 `yaml:"opacity,omitempty" schema:"minimum=0,maximum=1"`
 	// Softness blurs the shadow's edge; must be finite and non-negative. Not read by the renderer yet.
 	Softness float32 `yaml:"softness,omitempty" schema:"minimum=0"`
-	// Cascades is the number of shadow cascades of a directional light, in [0, 4]; 0 leaves it to the renderer. Not read by the renderer yet.
+	// Cascades is the number of shadow cascades of a directional light, in [0, 4]: each cascade is a shadow map tile fitted to one slice of the camera's view out to MaxDistance (or the camera's far plane when MaxDistance is 0), so shadows near the camera are sharper than one map covering the same distance. 0 keeps one shadow map. The renderer reads it from the first shadow-casting directional light in document order when it is created, and ignores it on other kinds.
 	Cascades int `yaml:"cascades,omitempty" schema:"minimum=0,maximum=4"`
-	// MaxDistance is the distance from the camera beyond which a directional light casts no shadow; the renderer fits the light's shadow map to the scene within it. Must be finite and non-negative, and 0 shadows the whole visible scene.
+	// MaxDistance is the distance from the camera beyond which a directional light casts no shadow; the renderer fits the light's shadow map, or splits its cascades, within it. Must be finite and non-negative, and 0 shadows the whole visible scene.
 	MaxDistance float32 `yaml:"maxDistance,omitempty" schema:"minimum=0"`
 }
 

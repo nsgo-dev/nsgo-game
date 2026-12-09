@@ -821,7 +821,7 @@ func (r *Renderer) allocMatSlot() uint32 {
 }
 
 func (r *Renderer) needsUncoloredGeometry() bool {
-	return r.dirShadow != nil || r.spotShadow != nil || r.pointShadow != nil || (r.built != nil && r.built.Environment.HasSSR)
+	return r.dirShadow != nil || r.csm != nil || r.spotShadow != nil || r.pointShadow != nil || (r.built != nil && r.built.Environment.HasSSR)
 }
 
 func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights []float32, evalMesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, mat *Material) (uint32, error) {
