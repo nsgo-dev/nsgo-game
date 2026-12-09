@@ -882,7 +882,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 	return dir, hasDir, point, hasPt, spots, spotCount, settings
 }
 
-// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable in b, or false when b has none.
+// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable and terrain in b, or false when b has none. A skinned drawable, whether its Skin comes from a glTF skin or from ObjectDoc.Skin, contributes the bounds of its vertices skinned by the joints' current pose (after its morph targets), computed as Renderer poses them, so the result is the box Renderer culls with and fits the directional shadow to (DirectionalShadowRegion) for the same pose. Posing skinned drawables on the CPU costs time in proportion to their vertex count.
 func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	if b == nil {
 		return math3d.AABB{}, false
@@ -890,14 +890,20 @@ func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	bounds := math3d.AABBEmpty()
 	any := false
 	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
+	var scratch skinScratch
 	for _, d := range b.Drawables {
 		if !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 			continue
 		}
-		if d.Skin != nil && d.Skin.WorldSpace {
-			jointMats := d.Skin.JointMatrices(skinMatBuf[:0], nil)
+		if d.Skin != nil {
+			jointMats := d.Skin.JointMatrices(skinMatBuf[:0], d.Node)
+			world := drawableWorldMatrix(d)
 			for pi := range d.Parts {
-				bounds = bounds.Union(d.Skin.PartWorldBounds(pi, jointMats))
+				_, pb := d.posePart(pi, jointMats, &scratch)
+				if pb.Empty() {
+					continue
+				}
+				bounds = bounds.Union(pb.Transform(world))
 				any = true
 			}
 			continue

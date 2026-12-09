@@ -395,7 +395,7 @@ type Built struct {
 	sceneformat.Nodes3D
 	// Drawables are the nodes that draw geometry, depth first in document order: an object's node, then the nodes made for its model's nodes or grid map instances, then its child objects.
 	Drawables []*Drawable
-	// Skins holds the scene's automatic envelope skins (from ObjectDoc.Skin) in depth-first document order, mapping each skinned drawable's node to its joint nodes, inverse bind matrices and weighted parts.
+	// Skins holds the scene's automatic envelope skins (from ObjectDoc.Skin) in depth-first document order, mapping each skinned drawable's node to its joint nodes, inverse bind matrices and weighted parts. glTF skins are not listed here: each one can be shared by several drawables and is reached through those drawables' Drawable.Skin.
 	Skins []*Skin
 	// Models maps each object ID that named ObjectDoc.Model to its parsed glTF document and glTF node-index-to-scene3d.Node mapping.
 	Models map[string]*Model
@@ -2944,7 +2944,7 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
@@ -2957,10 +2957,15 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 		var world math3d.Mat4
 		var jointMats []math3d.Mat4
 		worldSkin := d.Skin != nil && d.Skin.WorldSpace
-		if worldSkin {
+		gltfSkin := d.Skin != nil && !d.Skin.WorldSpace
+		switch {
+		case worldSkin:
 			world = math3d.Mat4Identity()
 			jointMats = d.Skin.JointMatrices(skinMatBuf[:0], nil)
-		} else {
+		case gltfSkin:
+			world = d.Node.WorldMatrix()
+			jointMats = d.Skin.JointMatrices(skinMatBuf[:0], d.Node)
+		default:
 			world = d.Node.WorldMatrix()
 		}
 		for pi := range d.Parts {
@@ -2970,9 +2975,12 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				tris = uint32(len(p.Mesh.Positions) / 3)
 			}
 			var worldBounds math3d.AABB
-			if worldSkin {
+			switch {
+			case worldSkin:
 				worldBounds = d.Skin.PartWorldBounds(pi, jointMats)
-			} else {
+			case gltfSkin && p.Skin != nil:
+				worldBounds = render3d.SkinnedBounds(p.Mesh.Bounds(), jointMats).Transform(world)
+			default:
 				worldBounds = p.Mesh.Bounds().Transform(world)
 			}
 			dst = append(dst, render3d.DrawItem{

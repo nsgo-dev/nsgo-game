@@ -1,0 +1,289 @@
+package scenemodel
+
+import (
+	"math"
+	"os"
+	"testing"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo/gpu"
+)
+
+const riggedSimpleTestDir = "../gltf/testdata/khronos/RiggedSimple/glTF"
+
+// riggedSimpleBoundsDoc is a shadow-casting sun, a camera and the RiggedSimple cylinder.
+func riggedSimpleBoundsDoc() *sceneformat.SceneDoc {
+	return &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "skinBounds",
+		Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{
+			{ID: "sun", RotX: -0.9, RotY: 0.8, Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional, Shadows: true}},
+			{ID: "cam", PosZ: 30, Camera: &sceneformat.Camera3DDoc{Projection: sceneformat.ProjectionPerspective, Current: true}},
+			{ID: "man", Model: "RiggedSimple.gltf"},
+		}}},
+	}
+}
+
+// bendRiggedSimple turns RiggedSimple's upper bone a quarter turn about its X axis.
+func bendRiggedSimple(t *testing.T, built *Built) {
+	t.Helper()
+	n := built.Objects["man"].FindByName("Bone.001")
+	if n == nil {
+		t.Fatal("RiggedSimple has no Bone.001 node")
+	}
+	local := n.Local
+	local.Rot = local.Rot.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, math.Pi/2))
+	n.SetLocal(local)
+}
+
+const envelopeBoundsScene = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: cam
+        posZ: 6
+        camera: { current: true }
+      - id: sun
+        "y": 3
+        rotX: -0.9
+        light: { kind: directional, shadows: true }
+      - id: hip
+        "y": 1
+        children:
+          - id: knee
+            "y": -0.38
+            children:
+              - id: ankle
+                "y": -0.38
+      - id: leg
+        "y": 0.62
+        scaleX: 0.08
+        scaleY: 0.4
+        scaleZ: 0.08
+        mesh: capsule
+        skin:
+          joints: [hip, knee, ankle]
+`
+
+// skinnedWorldVertices returns the world-space position of every vertex of every skinned drawable in b, skinned on the CPU by its joints' current pose.
+func skinnedWorldVertices(b *Built) []math3d.Vec3 {
+	var out []math3d.Vec3
+	for _, d := range b.Drawables {
+		if d.Skin == nil {
+			continue
+		}
+		joints := d.Skin.JointMatrices(nil, d.Node)
+		world := drawableWorldMatrix(d)
+		for pi := range d.Parts {
+			p := &d.Parts[pi]
+			for vi, pos := range p.Mesh.Positions {
+				sp, _ := render3d.SkinVertex(pos, math3d.Vec3{}, p.Skin.Joints[vi], p.Skin.Weights[vi], joints)
+				out = append(out, world.TransformPoint(sp))
+			}
+		}
+	}
+	return out
+}
+
+func boxContains(b math3d.AABB, p math3d.Vec3, eps float32) bool {
+	return p.X >= b.Min.X-eps && p.X <= b.Max.X+eps && p.Y >= b.Min.Y-eps && p.Y <= b.Max.Y+eps && p.Z >= b.Min.Z-eps && p.Z <= b.Max.Z+eps
+}
+
+// TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer poses a glTF skin and an envelope skin and checks that Built.WorldBounds encloses every CPU-skinned vertex, equals the bounds Renderer fits its directional shadow to, and that DirectionalShadowRegion of it reproduces Renderer.ShadowInfo (#3675).
+func TestWorldBoundsFollowsPosedSkinsAndMatchesRenderer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		build func(t *testing.T) *Built
+		pose  func(t *testing.T, b *Built)
+	}{
+		{
+			name: "gltf",
+			build: func(t *testing.T) *Built {
+				b, err := Build(riggedSimpleBoundsDoc(), scene3d.NewNode("root"), NewAssets(os.DirFS(riggedSimpleTestDir)))
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				return b
+			},
+			pose: bendRiggedSimple,
+		},
+		{
+			name: "envelope",
+			build: func(t *testing.T) *Built {
+				doc, err := sceneformat.Parse([]byte(envelopeBoundsScene))
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+				b, err := Build(doc, scene3d.NewNode("root"), nil)
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				return b
+			},
+			pose: func(t *testing.T, b *Built) {
+				b.Objects["hip"].SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi/2))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built := tc.build(t)
+			rest, ok := built.WorldBounds()
+			if !ok {
+				t.Fatal("WorldBounds at rest: no visible drawable")
+			}
+			tc.pose(t, built)
+
+			bounds, ok := built.WorldBounds()
+			if !ok {
+				t.Fatal("WorldBounds posed: no visible drawable")
+			}
+			verts := skinnedWorldVertices(built)
+			if len(verts) == 0 {
+				t.Fatal("scene has no skinned vertices")
+			}
+			outsideRest := 0
+			for _, v := range verts {
+				if !boxContains(bounds, v, 1e-4) {
+					t.Fatalf("posed vertex %v lies outside WorldBounds %+v", v, bounds)
+				}
+				if !boxContains(rest, v, 1e-3) {
+					outsideRest++
+				}
+			}
+			if outsideRest == 0 {
+				t.Fatal("the pose moves no vertex outside the rest bounds, so it proves nothing")
+			}
+			// A game's own render3d.Queue culls with AppendDrawItems' bounds, which must hold the pose too.
+			items := built.AppendDrawItems(nil)
+			for _, v := range verts {
+				inside := false
+				for _, it := range items {
+					if _, p, ok := built.Part(it.ID); ok && p.Skin != nil && boxContains(it.WorldBounds, v, 1e-4) {
+						inside = true
+						break
+					}
+				}
+				if !inside {
+					t.Fatalf("posed vertex %v lies outside every skinned AppendDrawItems box", v)
+				}
+			}
+
+			cam, ok := built.ActiveCamera(1)
+			if !ok {
+				t.Fatal("no active camera")
+			}
+			sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+			t.Cleanup(sr.Close)
+			r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+			if err != nil {
+				t.Fatalf("NewRenderer: %v", err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			if _, err := r.PrepareScene(cam); err != nil {
+				t.Fatalf("PrepareScene: %v", err)
+			}
+			if rb, _ := r.worldBounds(); rb != bounds {
+				t.Fatalf("Built.WorldBounds %+v, renderer's posed part bounds %+v", bounds, rb)
+			}
+
+			info := r.ShadowInfo().Directional
+			if !info.Active || info.Extent <= 0 {
+				t.Fatalf("ShadowInfo().Directional = %+v, want an active map", info)
+			}
+			region, padding, ok := DirectionalShadowRegion(bounds, cam.Pos, 0)
+			if !ok {
+				t.Fatal("DirectionalShadowRegion: ok = false")
+			}
+			if want, _, _ := r.dirShadowRegion(cam.Pos, 0); region != want {
+				t.Fatalf("region %+v, renderer fits %+v", region, want)
+			}
+			dir, _, _ := built.ShadowLights()
+			cfg := render3d.DefaultDirectionalShadowConfig()
+			cfg.Resolution = info.Resolution
+			cfg.CasterPadding = padding
+			extent, err := cfg.FitExtent(dir.Direction, region)
+			if err != nil {
+				t.Fatalf("FitExtent: %v", err)
+			}
+			if extent != info.Extent {
+				t.Fatalf("extent from DirectionalShadowRegion(Built.WorldBounds) = %v, ShadowInfo reports %v", extent, info.Extent)
+			}
+		})
+	}
+}
+
+// TestUpdateSkinBoundsPicksPosedGLTFLimb bends RiggedSimple and casts a ray at a triangle of the bent limb that lies outside the rest pose: after UpdateSkinBounds, scene3d picking hits the cylinder there, through its LocalBounds and through a mesh collider (#3675).
+func TestUpdateSkinBoundsPicksPosedGLTFLimb(t *testing.T) {
+	for _, pickColliders := range []bool{false, true} {
+		name := "localBounds"
+		if pickColliders {
+			name = "meshCollider"
+		}
+		t.Run(name, func(t *testing.T) {
+			scene := scene3d.NewScene()
+			built, err := BuildWith(riggedSimpleBoundsDoc(), scene.Root(), NewAssets(os.DirFS(riggedSimpleTestDir)), BuildOptions{PickColliders: pickColliders})
+			if err != nil {
+				t.Fatalf("BuildWith: %v", err)
+			}
+			var d *Drawable
+			for _, dd := range built.Drawables {
+				if dd.Skin != nil {
+					d = dd
+				}
+			}
+			if d == nil || d.Skin.WorldSpace {
+				t.Fatal("RiggedSimple has no glTF-skinned drawable")
+			}
+			rest := d.Node.WorldBounds()
+			bendRiggedSimple(t, built)
+
+			// The posed triangle whose centroid lies farthest outside the rest bounds, and its normal.
+			joints := d.Skin.JointMatrices(nil, d.Node)
+			world := d.Node.WorldMatrix()
+			p := &d.Parts[0]
+			posed := make([]math3d.Vec3, len(p.Mesh.Positions))
+			for vi, pos := range p.Mesh.Positions {
+				sp, _ := render3d.SkinVertex(pos, math3d.Vec3{}, p.Skin.Joints[vi], p.Skin.Weights[vi], joints)
+				posed[vi] = world.TransformPoint(sp)
+			}
+			var target, normal math3d.Vec3
+			best := float32(0)
+			for k := 0; k+2 < len(p.Mesh.Indices); k += 3 {
+				a, b, c := posed[p.Mesh.Indices[k]], posed[p.Mesh.Indices[k+1]], posed[p.Mesh.Indices[k+2]]
+				n := b.Sub(a).Cross(c.Sub(a))
+				if n.Len() < 1e-6 {
+					continue
+				}
+				centroid := a.Add(b).Add(c).Scale(1.0 / 3)
+				clamped := math3d.Vec3{X: min(max(centroid.X, rest.Min.X), rest.Max.X), Y: min(max(centroid.Y, rest.Min.Y), rest.Max.Y), Z: min(max(centroid.Z, rest.Min.Z), rest.Max.Z)}
+				if dist := centroid.Sub(clamped).Len(); dist > best {
+					best, target, normal = dist, centroid, n.Norm()
+				}
+			}
+			if best < 0.5 {
+				t.Fatalf("no posed triangle lies clearly outside the rest bounds (farthest %v)", best)
+			}
+			const standoff = 2
+			ray := math3d.Ray{Origin: target.Add(normal.Scale(standoff)), Dir: normal.Scale(-1)}
+			hitsPosed := func() (scene3d.RayHit, bool) {
+				hit, ok := scene.RaycastFirst(ray, scene3d.LayerAll)
+				return hit, ok && hit.Node == d.Node && hit.T <= standoff+1e-3
+			}
+			if _, ok := hitsPosed(); ok {
+				t.Fatal("the ray hits the posed limb before UpdateSkinBounds, so it proves nothing")
+			}
+
+			built.UpdateSkinBounds()
+			hit, ok := hitsPosed()
+			if !ok {
+				t.Fatalf("RaycastFirst toward the posed limb at %v = %+v, want a hit on the cylinder within %v m", target, hit, standoff)
+			}
+			if pickColliders && math.Abs(float64(hit.T-standoff)) > 1e-2 {
+				t.Fatalf("mesh collider hit at T=%v, want the posed triangle at %v", hit.T, standoff)
+			}
+		})
+	}
+}

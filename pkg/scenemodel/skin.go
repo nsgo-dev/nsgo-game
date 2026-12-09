@@ -129,7 +129,7 @@ func (s *Skin) PartSkinnedMesh(partIndex int) render3d.SkinnedMesh {
 	return sm
 }
 
-// PartWorldBounds returns the conservative world-space AABB of part partIndex under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first.
+// PartWorldBounds returns the conservative world-space AABB of part partIndex under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first. It needs s.Drawable, so it returns an empty box for a glTF skin, which several drawables may share; Built.WorldBounds gives their posed bounds.
 func (s *Skin) PartWorldBounds(partIndex int, jointMatrices []math3d.Mat4) math3d.AABB {
 	if s == nil {
 		return math3d.AABBEmpty()
@@ -150,7 +150,7 @@ func (s *Skin) PartWorldBounds(partIndex int, jointMatrices []math3d.Mat4) math3
 	return render3d.SkinnedBounds(bind, jointMatrices)
 }
 
-// WorldBounds returns the conservative world-space AABB enclosing every part of s under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first.
+// WorldBounds returns the conservative world-space AABB enclosing every part of s under jointMatrices via render3d.SkinnedBounds. When jointMatrices is nil, s's current world-space JointMatrices are evaluated first. Like PartWorldBounds, it covers envelope skins only and returns an empty box for a glTF skin.
 func (s *Skin) WorldBounds(jointMatrices []math3d.Mat4) math3d.AABB {
 	if s == nil {
 		return math3d.AABBEmpty()
@@ -271,13 +271,72 @@ func (s *Skin) updateMeshCollider(mc *scene3d.MeshCollider, invW math3d.Mat4, jo
 	return worldBounds
 }
 
-// UpdateSkinBounds updates every skinned node's LocalBounds (and any attached *scene3d.MeshCollider) in b.Skins to follow its joints' current pose, so scene3d picking and raycasts reflect joint motion even without calling Renderer.Prepare.
+// UpdateSkinBounds updates the LocalBounds (and any attached *scene3d.MeshCollider) of every skinned node in b to follow its joints' current pose, so scene3d picking and raycasts reflect joint motion even without calling Renderer.Prepare. It covers the envelope skins in b.Skins and every drawable skinned by a glTF skin (Drawable.Skin), whose node gets the bounds and triangles of its parts posed as Renderer poses them.
 func (b *Built) UpdateSkinBounds() {
 	if b == nil {
 		return
 	}
 	for _, s := range b.Skins {
 		s.SyncNodeBounds(nil)
+	}
+	var matBuf [render3d.MaxSkinJoints]math3d.Mat4
+	var scratch skinScratch
+	for _, d := range b.Drawables {
+		if d == nil || d.Node == nil || d.Skin == nil || d.Skin.WorldSpace {
+			continue
+		}
+		d.syncSkinnedNode(d.Skin.JointMatrices(matBuf[:0], d.Node), &scratch)
+	}
+}
+
+// skinScratch holds the buffers posePart reuses from one part to the next.
+type skinScratch struct {
+	pos, nrm, morphPos, morphNrm []math3d.Vec3
+}
+
+// posePart returns the positions of part pi of d skinned by joints, after its morph targets when it has them, as Renderer.poseSkinnedPart poses them, and their bounds, in d's draw space (its node's space, or world space for a WorldSpace skin). joints are d.Skin.JointMatrices(_, d.Node). The positions live in sc until the next call. A part without a PartSkin, or whose PartSkin does not cover every vertex, gives its rest mesh.
+func (d *Drawable) posePart(pi int, joints []math3d.Mat4, sc *skinScratch) ([]math3d.Vec3, math3d.AABB) {
+	p := &d.Parts[pi]
+	n := len(p.Mesh.Positions)
+	if p.Skin == nil || len(p.Skin.Joints) != n || len(p.Skin.Weights) != n {
+		return p.Mesh.Positions, p.Mesh.Bounds()
+	}
+	src := &p.Mesh
+	if p.morph != nil {
+		sc.morphPos, sc.morphNrm = evalMorphMeshCPU(p.morph, d.morphWeights, sc.morphPos, sc.morphNrm)
+		if len(sc.morphPos) == n {
+			morphed := p.Mesh
+			morphed.Positions = sc.morphPos
+			if len(sc.morphNrm) > 0 {
+				morphed.Normals = sc.morphNrm
+			}
+			src = &morphed
+		}
+	}
+	var bounds math3d.AABB
+	sc.pos, sc.nrm, bounds = skinMesh(sc.pos, sc.nrm, src, p.Skin, joints)
+	return sc.pos, bounds
+}
+
+// syncSkinnedNode sets d.Node's LocalBounds, and refills the triangles of a *scene3d.MeshCollider attached to it, from d's parts posed by joints, the matrices d.Skin.JointMatrices(_, d.Node) returns for a glTF skin, whose vertices draw in the node's space.
+func (d *Drawable) syncSkinnedNode(joints []math3d.Mat4, sc *skinScratch) {
+	mc, hasMeshCol := d.Node.Collider.(*scene3d.MeshCollider)
+	if hasMeshCol {
+		mc.Triangles = mc.Triangles[:0]
+	}
+	bounds := math3d.AABBEmpty()
+	for pi := range d.Parts {
+		pos, pb := d.posePart(pi, joints, sc)
+		bounds = bounds.Union(pb)
+		if hasMeshCol {
+			mc.Triangles = appendTriangles(mc.Triangles, render3d.Mesh{Positions: pos, Indices: d.Parts[pi].Mesh.Indices})
+		}
+	}
+	if hasMeshCol {
+		mc.MarkDirty()
+	}
+	if !bounds.Empty() {
+		d.Node.SetLocalBounds(bounds)
 	}
 }
 
