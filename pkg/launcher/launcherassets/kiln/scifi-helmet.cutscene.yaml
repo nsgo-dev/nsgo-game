@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: scifi-helmet.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Hero Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_hero
+        label: 360 Showcase Orbit
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: scifi_helmet
+        offset: [0, 0.05, 0]
+        fov: 38
+        radius: 3.45
+        height: 1.65
+        startAngle: 20
+        endAngle: 380

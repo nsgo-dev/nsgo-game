@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Oak Timber
+baseColor: '#6e4c30'
+metallic: 0.0
+roughness: 0.75

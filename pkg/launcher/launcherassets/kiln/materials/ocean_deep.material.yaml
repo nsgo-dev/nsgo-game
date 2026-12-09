@@ -1,0 +1,8 @@
+type: material
+version: 1
+name: Deep Ocean
+baseColor: '#123a63'
+metallic: 0.06
+roughness: 0.16
+clearcoat: 0.85
+clearcoatRoughness: 0.08

@@ -20,6 +20,7 @@ use (
 	./examples/starburst
 	./examples/streamworld
 	./examples/tutorial
+	./pkg/launcher/launcherassets
 	./template
 	./template/action3d
 	./template/cards2d

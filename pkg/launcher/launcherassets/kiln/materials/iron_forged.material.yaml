@@ -1,0 +1,6 @@
+type: material
+version: 1
+name: Forged Iron
+baseColor: '#2a2f38'
+metallic: 0.85
+roughness: 0.42

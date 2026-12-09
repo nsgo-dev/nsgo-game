@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: Sci-Fi Helmet
+environment:
+  sky:
+    kind: gradient
+    zenith: '#0f1626'
+    horizon: '#28364f'
+    ground: '#0b0e16'
+  ambientColor: '#6b7e9c'
+  ambientIntensity: 0.42
+  iblIntensity: 0.95
+  tonemapping: aces
+  exposure: 1.18
+layers:
+  - name: lighting
+    objects:
+      - id: main_camera
+        name: Studio Camera
+        x: 1.38
+        "y": 1.74
+        posZ: 3.75
+        rotX: -0.20
+        rotY: 0.35
+        camera:
+          projection: perspective
+          fov: 38
+          near: 0.1
+          far: 60
+          current: true
+      - id: key_light
+        name: Warm Key Light
+        rotX: -0.62
+        rotY: 0.58
+        light:
+          kind: directional
+          color: '#fff1dc'
+          intensity: 3.4
+          shadows: true
+      - id: rim_light
+        name: Cool Cyan Rim
+        x: -2.2
+        "y": 2.0
+        posZ: -1.6
+        light:
+          kind: point
+          color: '#4fc3ff'
+          intensity: 8.5
+          range: 8.0
+      - id: fill_light
+        name: Studio Fill
+        x: 2.0
+        "y": 0.9
+        posZ: 1.8
+        light:
+          kind: point
+          color: '#9db8e0'
+          intensity: 3.2
+          range: 7.0
+  - name: stage
+    objects:
+      - id: turntable_plinth
+        name: Studio Turntable
+        csg:
+          op: union
+        children:
+          - id: plinth_disc
+            csg: {shape: cylinder, radius: 1.55, topRadius: 1.48, height: 0.18, segments: 48}
+            material: materials/gunmetal.material.yaml
+            "y": -0.09
+          - id: plinth_ring
+            csg: {shape: torus, radius: 1.42, tubeRadius: 0.025, segments: 48, rings: 12}
+            material: materials/chrome_steel.material.yaml
+            "y": 0.01
+  - name: hero
+    objects:
+      - id: scifi_helmet
+        name: Sci-Fi Helmet
+        "y": 1.0
+        scaleX: 0.64
+        scaleY: 0.64
+        scaleZ: 0.64
+        rotY: 0.22
+        model: models/scifihelmet/SciFiHelmet.gltf

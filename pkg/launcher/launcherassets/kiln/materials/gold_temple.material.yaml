@@ -1,0 +1,8 @@
+type: material
+version: 1
+name: Temple Gold
+baseColor: '#f0b83a'
+metallic: 0.95
+roughness: 0.22
+clearcoat: 0.4
+clearcoatRoughness: 0.12
