@@ -17,6 +17,8 @@ const (
 	ToonMaterialGroup = 1
 	// ToonSceneGroup is the bind group index [ToonWGSL] and [ToonOutlineWGSL] reserve for the per-draw transform and the key light ([ToonSceneUniform]). Toon shading bands the light of one key light, so it takes that light from a [ToonLight] in this per-draw block rather than binding a whole [LightRig] at [LightGroup].
 	ToonSceneGroup = 2
+	// ToonSkinGroup is the bind group index of the joint palette ([GPUSkinPalette.BindGroup]) in [ToonSkinnedWGSL] and [ToonSkinnedOutlineWGSL] ([ToonPipelineOptions.SkinLayout]), after [CameraGroup], [ToonMaterialGroup] and [ToonSceneGroup]: the last of the four bind groups WebGPU and WebGL 2 guarantee (#3636).
+	ToonSkinGroup = 3
 
 	// ToonUniformSize is the little-endian byte size of the material uniform block [ToonMaterial.AppendUniformData] writes and [ToonWGSL] declares (7 vec4<f32> = 112 bytes).
 	ToonUniformSize = 7 * 16
@@ -41,7 +43,10 @@ const (
 var ErrInvalidToonMaterial = errors.New("render3d: invalid toon material")
 
 // ToonWGSL is the portable cel/toon shading WGSL shader (#262). It uses [CameraWGSL] at @group(0), [GPUToonMaterial] at @group(1), and [ToonSceneUniform] at @group(2), with [MeshVertexLayout] on vertex buffer 0. It uses only standard vertex/fragment stages and arithmetic/pow builtins so it runs identically on WebGPU, Metal, Vulkan, Direct3D 11, OpenGL 3.3, OpenGL ES 3.0, WebGL 2, and NSGo's software renderer.
-const ToonWGSL = CameraWGSL + `
+const ToonWGSL = toonDeclarationsWGSL + toonStaticVertexWGSL + toonFragmentWGSL
+
+// toonDeclarationsWGSL holds [ToonWGSL]'s camera, material and scene bindings, its vertex output and its banding helpers, shared with [ToonSkinnedWGSL].
+const toonDeclarationsWGSL = CameraWGSL + `
 struct ToonMaterialUniform {
 	base_color: vec4<f32>,
 	shadow_bands: vec4<f32>,
@@ -67,12 +72,6 @@ struct ToonSceneUniform {
 @group(1) @binding(4) var ramp_samp: sampler;
 
 @group(2) @binding(0) var<uniform> scene: ToonSceneUniform;
-
-struct ToonVertexIn {
-	@location(0) pos: vec3<f32>,
-	@location(1) normal: vec3<f32>,
-	@location(2) uv: vec2<f32>,
-}
 
 struct ToonVertexOut {
 	@builtin(position) clip: vec4<f32>,
@@ -101,6 +100,16 @@ fn toon_quantize_band(ndl: f32, bands: f32, smoothness: f32) -> f32 {
 	return (k - 1.0 + t) / (n - 1.0);
 }
 
+`
+
+// toonStaticVertexWGSL is [ToonWGSL]'s vertex stage for [MeshVertexLayout] vertices.
+const toonStaticVertexWGSL = `
+struct ToonVertexIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
 @vertex
 fn vs_main(in: ToonVertexIn) -> ToonVertexOut {
 	var out: ToonVertexOut;
@@ -112,7 +121,26 @@ fn vs_main(in: ToonVertexIn) -> ToonVertexOut {
 	return out;
 }
 
-@fragment
+`
+
+// toonSkinnedVertexWGSL is [ToonSkinnedWGSL]'s vertex stage: it skins each [SkinnedVertexLayout] vertex with the joint palette and then applies the per-draw model and normal matrices, as [LitPBRSkinnedWGSL] does.
+const toonSkinnedVertexWGSL = `
+@vertex
+fn vs_main(in: SkinnedVertexIn) -> ToonVertexOut {
+	var out: ToonVertexOut;
+	let skinned = skin_position(in.pos, in.joints, in.weights);
+	let world = scene.model * vec4<f32>(skinned, 1.0);
+	out.clip = camera.view_proj * world;
+	out.world_pos = world.xyz;
+	out.world_normal = (scene.normal_mat * vec4<f32>(skin_normal(in.normal, in.joints, in.weights), 0.0)).xyz;
+	out.uv = in.uv;
+	return out;
+}
+
+`
+
+// toonFragmentWGSL is the cel-shading fragment stage [ToonWGSL] and [ToonSkinnedWGSL] share.
+const toonFragmentWGSL = `@fragment
 fn fs_main(in: ToonVertexOut) -> @location(0) vec4<f32> {
 	let texel = textureSample(base_tex, base_samp, in.uv);
 	let albedo = material.base_color * texel;
@@ -190,8 +218,17 @@ fn fs_main(in: ToonVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
+// ToonSkinnedWGSL is [ToonWGSL] for [GPUSkinnedMesh] vertices ([SkinnedVertexLayout]) (#3636): it binds the joint palette ([GPUSkinPalette]) at [ToonSkinGroup] (group 3) after the camera, material and scene groups, skins each position and normal, and then applies [ToonSceneUniform]'s model and normal matrices before the same banded diffuse, ramp, specular and rim shading. [NewToonPipeline] compiles it when [ToonPipelineOptions.SkinLayout] is set.
+const ToonSkinnedWGSL = toonDeclarationsWGSL + toonSkinPaletteWGSL + skinnedVertexInWGSL + toonSkinnedVertexWGSL + toonFragmentWGSL
+
+// toonSkinPaletteWGSL declares the joint palette at [ToonSkinGroup] and the skinning helpers.
+const toonSkinPaletteWGSL = "\n" + skinPaletteStructWGSL + "@group(3) @binding(0) var<uniform> skin: SkinPalette;\n" + skinFunctionsWGSL
+
 // ToonOutlineWGSL is the inverted-hull outline WGSL shader paired with [ToonWGSL] (#262). Built into a pipeline with [gpu.CullFront] via [NewToonOutlinePipeline], it extrudes each vertex outward along its world-space normal (or projected clip-space normal when [ToonMaterial.OutlineClipSpace] is set) by [ToonMaterial.OutlineWidth] and shades back faces with [ToonMaterial.OutlineColor]. It shares the exact bind group layouts of [ToonWGSL] so the same camera, material, and scene bind groups draw both passes.
-const ToonOutlineWGSL = CameraWGSL + `
+const ToonOutlineWGSL = toonOutlineDeclarationsWGSL + "\n" + toonOutlineStaticVertexWGSL + toonOutlineFragmentWGSL
+
+// toonOutlineDeclarationsWGSL holds [ToonOutlineWGSL]'s bindings, its vertex output and the toon_outline_clip extrusion, shared with [ToonSkinnedOutlineWGSL].
+const toonOutlineDeclarationsWGSL = CameraWGSL + `
 struct ToonMaterialUniform {
 	base_color: vec4<f32>,
 	shadow_bands: vec4<f32>,
@@ -213,22 +250,12 @@ struct ToonSceneUniform {
 @group(1) @binding(0) var<uniform> material: ToonMaterialUniform;
 @group(2) @binding(0) var<uniform> scene: ToonSceneUniform;
 
-struct ToonOutlineIn {
-	@location(0) pos: vec3<f32>,
-	@location(1) normal: vec3<f32>,
-	@location(2) uv: vec2<f32>,
-}
-
 struct ToonOutlineOut {
 	@builtin(position) clip: vec4<f32>,
 	@location(0) color: vec4<f32>,
 }
 
-@vertex
-fn vs_outline(in: ToonOutlineIn) -> ToonOutlineOut {
-	var out: ToonOutlineOut;
-	let world_pos = (scene.model * vec4<f32>(in.pos, 1.0)).xyz;
-	let raw_n = (scene.normal_mat * vec4<f32>(in.normal, 0.0)).xyz;
+fn toon_outline_clip(world_pos: vec3<f32>, raw_n: vec3<f32>) -> vec4<f32> {
 	let n_len = length(raw_n);
 	var world_n = vec3<f32>(0.0, 0.0, 0.0);
 	if (n_len > 0.00001) {
@@ -250,20 +277,58 @@ fn vs_outline(in: ToonOutlineIn) -> ToonOutlineOut {
 			let dir = screen_n / sn_len;
 			offset = vec2<f32>(dir.x / aspect, dir.y) * (width * base_clip.w);
 		}
-		out.clip = vec4<f32>(base_clip.xy + offset, base_clip.z, base_clip.w);
+		return vec4<f32>(base_clip.xy + offset, base_clip.z, base_clip.w);
 	} else {
 		let extruded = world_pos + world_n * width;
-		out.clip = camera.view_proj * vec4<f32>(extruded, 1.0);
+		return camera.view_proj * vec4<f32>(extruded, 1.0);
 	}
+}
+
+
+`
+
+// toonOutlineStaticVertexWGSL is [ToonOutlineWGSL]'s vertex stage for [MeshVertexLayout] vertices.
+const toonOutlineStaticVertexWGSL = `struct ToonOutlineIn {
+	@location(0) pos: vec3<f32>,
+	@location(1) normal: vec3<f32>,
+	@location(2) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_outline(in: ToonOutlineIn) -> ToonOutlineOut {
+	var out: ToonOutlineOut;
+	let world_pos = (scene.model * vec4<f32>(in.pos, 1.0)).xyz;
+	out.clip = toon_outline_clip(world_pos, (scene.normal_mat * vec4<f32>(in.normal, 0.0)).xyz);
 	out.color = material.outline_color;
 	return out;
 }
 
-@fragment
+`
+
+// toonOutlineSkinnedVertexWGSL is [ToonSkinnedOutlineWGSL]'s vertex stage: it skins the position and normal, applies the per-draw model and normal matrices, and extrudes like [ToonOutlineWGSL].
+const toonOutlineSkinnedVertexWGSL = `
+@vertex
+fn vs_outline(in: SkinnedVertexIn) -> ToonOutlineOut {
+	var out: ToonOutlineOut;
+	let skinned = skin_position(in.pos, in.joints, in.weights);
+	let world_pos = (scene.model * vec4<f32>(skinned, 1.0)).xyz;
+	let raw_n = (scene.normal_mat * vec4<f32>(skin_normal(in.normal, in.joints, in.weights), 0.0)).xyz;
+	out.clip = toon_outline_clip(world_pos, raw_n);
+	out.color = material.outline_color;
+	return out;
+}
+
+`
+
+// toonOutlineFragmentWGSL is the flat outline color fragment stage both outline shaders share.
+const toonOutlineFragmentWGSL = `@fragment
 fn fs_outline(in: ToonOutlineOut) -> @location(0) vec4<f32> {
 	return in.color;
 }
 `
+
+// ToonSkinnedOutlineWGSL is [ToonOutlineWGSL] for [GPUSkinnedMesh] vertices ([SkinnedVertexLayout]) (#3636): it binds the joint palette at [ToonSkinGroup] (group 3), skins each position and normal, applies [ToonSceneUniform]'s model and normal matrices, and then extrudes the hull along the skinned normal in world or clip space exactly as [ToonOutlineWGSL] does, so the outline follows the pose. [NewToonOutlinePipeline] compiles it when [ToonPipelineOptions.SkinLayout] is set.
+const ToonSkinnedOutlineWGSL = toonOutlineDeclarationsWGSL + toonSkinPaletteWGSL + skinnedVertexInWGSL + toonOutlineSkinnedVertexWGSL + toonOutlineFragmentWGSL
 
 // ToonMaterial defines cel/toon shading parameters: banded diffuse lighting (or a 1D ramp texture), hard stepped specular highlights, Fresnel rim lighting, and inverted-hull outline styling (#262).
 type ToonMaterial struct {
@@ -1069,16 +1134,28 @@ type ToonPipelineOptions struct {
 	Blend *gpu.BlendState
 	// SampleCount is the MSAA sample count of the render pass the pipeline draws into, such as an [HDRTarget] or [MSAATarget] created with SampleCount 4; it is resolved with [ClampSampleCount], so 0 and 1 draw single-sampled and 2 or more draw 4x on a device with [gpu.Features].MSAA4x (#3687).
 	SampleCount int
+	// SkinLayout, when set, compiles [ToonSkinnedWGSL] (or [ToonSkinnedOutlineWGSL]) with this layout ([GPUSkinPalette.Layout]) at [ToonSkinGroup] and takes [SkinnedVertexLayout] vertices, so a [GPUSkinnedMesh] is cel-shaded and outlined in its pose. The vertex stage skins each vertex with the palette and then applies [ToonSceneUniform]'s model and normal matrices: use an identity model with [SkinJointMatrices] (world-space joints), or the mesh node's world matrix with mesh-local joints such as anim3d's Player.SkinMatricesForNode.
+	SkinLayout *gpu.BindGroupLayout
 	// Retained opts the pipeline into automatic recreation after a GPU device loss.
 	Retained bool
 }
 
-// NewToonPipeline compiles [ToonWGSL] and creates the main cel-shaded render pipeline on dev, scoped to cx.
+// toonPipelineShape returns the WGSL source, the bind group layouts and the vertex layout of a toon pipeline: static, or skinned when opts.SkinLayout is set.
+func toonPipelineShape(opts ToonPipelineOptions, static, skinned string) (string, []*gpu.BindGroupLayout, gpu.VertexBufferLayout) {
+	layouts := []*gpu.BindGroupLayout{opts.CameraLayout, opts.MaterialLayout, opts.SceneLayout}
+	if opts.SkinLayout != nil {
+		return skinned, append(layouts, opts.SkinLayout), SkinnedVertexLayout()
+	}
+	return static, layouts, MeshVertexLayout()
+}
+
+// NewToonPipeline compiles [ToonWGSL] and creates the main cel-shaded render pipeline on dev, scoped to cx. With [ToonPipelineOptions.SkinLayout] set it compiles [ToonSkinnedWGSL] and takes [SkinnedVertexLayout] vertices instead.
 func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) (*gpu.Pipeline, error) {
 	if err := validateToonPipelineOpts(dev, opts); err != nil {
 		return nil, err
 	}
-	mod, err := compileCachedWGSL(ToonWGSL)
+	src, layouts, vertexLayout := toonPipelineShape(opts, ToonWGSL, ToonSkinnedWGSL)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile toon shader: %w", err)
 	}
@@ -1098,8 +1175,8 @@ func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) 
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
-		Layouts:       []*gpu.BindGroupLayout{opts.CameraLayout, opts.MaterialLayout, opts.SceneLayout},
-		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
+		Layouts:       layouts,
+		VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
 		Targets:       []gpu.ColorTargetState{{Format: colorFmt, Blend: opts.Blend, WriteMask: gpu.ColorWriteAll}},
 		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
@@ -1115,12 +1192,13 @@ func NewToonPipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) 
 	return dev.CreatePipeline(cx, desc)
 }
 
-// NewToonOutlinePipeline compiles [ToonOutlineWGSL] and creates the inverted-hull outline render pipeline ([gpu.CullFront]) on dev, scoped to cx.
+// NewToonOutlinePipeline compiles [ToonOutlineWGSL] and creates the inverted-hull outline render pipeline ([gpu.CullFront]) on dev, scoped to cx. With [ToonPipelineOptions.SkinLayout] set it compiles [ToonSkinnedOutlineWGSL] and takes [SkinnedVertexLayout] vertices instead.
 func NewToonOutlinePipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOptions) (*gpu.Pipeline, error) {
 	if err := validateToonPipelineOpts(dev, opts); err != nil {
 		return nil, err
 	}
-	mod, err := compileCachedWGSL(ToonOutlineWGSL)
+	src, layouts, vertexLayout := toonPipelineShape(opts, ToonOutlineWGSL, ToonSkinnedOutlineWGSL)
+	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, fmt.Errorf("render3d: compile toon outline shader: %w", err)
 	}
@@ -1136,8 +1214,8 @@ func NewToonOutlinePipeline(cx *core.Scope, dev *gpu.Device, opts ToonPipelineOp
 		Label:         label,
 		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_outline"},
 		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_outline"},
-		Layouts:       []*gpu.BindGroupLayout{opts.CameraLayout, opts.MaterialLayout, opts.SceneLayout},
-		VertexBuffers: []gpu.VertexBufferLayout{MeshVertexLayout()},
+		Layouts:       layouts,
+		VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
 		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: gpu.CullFront},
 		Targets:       []gpu.ColorTargetState{{Format: colorFmt, Blend: opts.Blend, WriteMask: gpu.ColorWriteAll}},
 		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
@@ -1166,6 +1244,9 @@ func validateToonPipelineOpts(dev *gpu.Device, opts ToonPipelineOptions) error {
 	if opts.SceneLayout == nil || !opts.SceneLayout.Valid() {
 		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid toon scene bind group layout"}
 	}
+	if opts.SkinLayout != nil && !opts.SkinLayout.Valid() {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: invalid toon skin bind group layout"}
+	}
 	return nil
 }
 
@@ -1181,6 +1262,20 @@ type ToonDraw struct {
 	Transform math3d.Mat4
 }
 
+// ToonSkinnedDraw describes one skinned cel-shaded object submitted to [ToonRenderer.DrawSkinned] (#3636).
+type ToonSkinnedDraw struct {
+	// Mesh is the skinned surface geometry drawn in the cel-shaded pass (and in the outline pass when OutlineMesh is nil).
+	Mesh *GPUSkinnedMesh
+	// OutlineMesh is an optional skinned mesh with the same joints, for example one whose normals were smoothed, drawn in the inverted-hull outline pass. When nil, Mesh is used.
+	OutlineMesh *GPUSkinnedMesh
+	// Palette holds the pose's joint matrices and is bound at [ToonSkinGroup] for both passes.
+	Palette *GPUSkinPalette
+	// Material supplies the cel-shading and outline parameters.
+	Material *GPUToonMaterial
+	// Transform is applied after skinning: identity (or zero, which is treated as [math3d.Mat4Identity]) when Palette holds world-space joints from [SkinJointMatrices], or the mesh node's world matrix when it holds mesh-local joints.
+	Transform math3d.Mat4
+}
+
 // ToonRendererOptions configures [NewToonRenderer].
 type ToonRendererOptions struct {
 	// Label prefixes GPU resource labels in capture tools.
@@ -1193,6 +1288,8 @@ type ToonRendererOptions struct {
 	DepthFormat gpu.TextureFormat
 	// DoubleSided disables back-face culling on the main cel-shaded pass.
 	DoubleSided bool
+	// SkinLayout, when set, also builds the skinned toon and outline pipelines ([ToonPipelineOptions.SkinLayout]) so [ToonRenderer.DrawSkinned] can draw [GPUSkinnedMesh] values. Pass the layout of any [GPUSkinPalette] ([GPUSkinPalette.Layout]); every palette has the same layout shape.
+	SkinLayout *gpu.BindGroupLayout
 	// InitialCapacity is the starting number of per-draw transform slots in the dynamic scene uniform buffer (defaults to 32). The buffer grows when the draws of one frame need more slots.
 	InitialCapacity int
 	// Retained opts owned pipelines, layouts, and uniform buffers into automatic restoration across GPU device loss.
@@ -1209,6 +1306,9 @@ type ToonRenderer struct {
 	sceneLayout     *gpu.BindGroupLayout
 	toonPipeline    *gpu.Pipeline
 	outlinePipeline *gpu.Pipeline
+	// skinToonPipeline and skinOutlinePipeline are the skinned variants, built only when [ToonRendererOptions.SkinLayout] is set.
+	skinToonPipeline    *gpu.Pipeline
+	skinOutlinePipeline *gpu.Pipeline
 
 	sceneStride uint32
 	sceneCap    int
@@ -1288,6 +1388,19 @@ func NewToonRenderer(cx *core.Scope, dev *gpu.Device, opts ToonRendererOptions) 
 	if err != nil {
 		return nil, err
 	}
+	if opts.SkinLayout != nil {
+		pipeOpts.SkinLayout = opts.SkinLayout
+		pipeOpts.Label = label + ".skinned"
+		r.skinToonPipeline, err = NewToonPipeline(cx, dev, pipeOpts)
+		if err != nil {
+			return nil, err
+		}
+		pipeOpts.Label = label + ".skinned.outline"
+		r.skinOutlinePipeline, err = NewToonOutlinePipeline(cx, dev, pipeOpts)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	align := dev.Limits().MinUniformBufferAlignment
 	if align == 0 {
@@ -1338,6 +1451,22 @@ func (r *ToonRenderer) OutlinePipeline() *gpu.Pipeline {
 	return r.outlinePipeline
 }
 
+// SkinnedToonPipeline returns the skinned cel-shaded pipeline, or nil when r was created without [ToonRendererOptions.SkinLayout].
+func (r *ToonRenderer) SkinnedToonPipeline() *gpu.Pipeline {
+	if r == nil {
+		return nil
+	}
+	return r.skinToonPipeline
+}
+
+// SkinnedOutlinePipeline returns the skinned inverted-hull outline pipeline, or nil when r was created without [ToonRendererOptions.SkinLayout].
+func (r *ToonRenderer) SkinnedOutlinePipeline() *gpu.Pipeline {
+	if r == nil {
+		return nil
+	}
+	return r.skinOutlinePipeline
+}
+
 // Valid reports whether all GPU resources owned by r are open and belong to a live device.
 func (r *ToonRenderer) Valid() bool {
 	if r == nil {
@@ -1368,6 +1497,67 @@ func (r *ToonRenderer) Begin() {
 
 // Draw writes per-draw transform/light uniforms and records the inverted-hull outline pass followed by the main cel-shaded pass into pass. Draws with invalid meshes or materials are skipped. Draw may run any number of times between two submissions, into one pass or several: each call writes its uniforms to slots no earlier call of the frame uses (see [ToonRenderer.Begin]). It returns a [gpu.Error] when r, dev, pass, or camGroup is nil, closed, or lost, an error wrapping [ErrInvalidLight] when light is invalid, and the error from growing the uniform buffer.
 func (r *ToonRenderer) Draw(dev *gpu.Device, pass *gpu.RenderPass, camGroup *gpu.BindGroup, light ToonLight, draws ...ToonDraw) error {
+	return r.record(dev, pass, camGroup, light, toonDrawBatch{
+		n:         len(draws),
+		valid:     func(i int) bool { return draws[i].Mesh.Valid() && draws[i].Material.Valid() },
+		material:  func(i int) *GPUToonMaterial { return draws[i].Material },
+		transform: func(i int) math3d.Mat4 { return draws[i].Transform },
+		drawOutline: func(pass *gpu.RenderPass, i int) {
+			m := draws[i].OutlineMesh
+			if m == nil {
+				m = draws[i].Mesh
+			}
+			if m.Valid() {
+				m.Draw(pass)
+			}
+		},
+		drawMain: func(pass *gpu.RenderPass, i int) { draws[i].Mesh.Draw(pass) },
+	})
+}
+
+// DrawSkinned is [ToonRenderer.Draw] for skinned meshes (#3636): it records the skinned inverted-hull outline pass and then the skinned cel-shaded pass, binding each draw's [GPUSkinPalette] at [ToonSkinGroup], so the outline and the bands follow the pose. Draws with an invalid mesh, palette or material are skipped. It shares Draw's per-frame uniform slots, so Draw and DrawSkinned can be mixed in one frame. It returns the errors Draw returns, and a [gpu.Error] when r was created without [ToonRendererOptions.SkinLayout].
+func (r *ToonRenderer) DrawSkinned(dev *gpu.Device, pass *gpu.RenderPass, camGroup *gpu.BindGroup, light ToonLight, draws ...ToonSkinnedDraw) error {
+	if r != nil && r.Valid() && (r.skinToonPipeline == nil || !r.skinToonPipeline.Valid() || r.skinOutlinePipeline == nil || !r.skinOutlinePipeline.Valid()) {
+		return gpu.Error{Code: gpu.ErrInvalidDescriptor, Message: "render3d: toon renderer has no skinned pipelines; set ToonRendererOptions.SkinLayout"}
+	}
+	return r.record(dev, pass, camGroup, light, toonDrawBatch{
+		n:       len(draws),
+		skinned: true,
+		valid: func(i int) bool {
+			return draws[i].Mesh.Valid() && draws[i].Material.Valid() && draws[i].Palette.Valid()
+		},
+		material:  func(i int) *GPUToonMaterial { return draws[i].Material },
+		transform: func(i int) math3d.Mat4 { return draws[i].Transform },
+		drawOutline: func(pass *gpu.RenderPass, i int) {
+			m := draws[i].OutlineMesh
+			if m == nil {
+				m = draws[i].Mesh
+			}
+			if m.Valid() {
+				pass.SetBindGroup(ToonSkinGroup, draws[i].Palette.BindGroup())
+				m.Draw(pass)
+			}
+		},
+		drawMain: func(pass *gpu.RenderPass, i int) {
+			pass.SetBindGroup(ToonSkinGroup, draws[i].Palette.BindGroup())
+			draws[i].Mesh.Draw(pass)
+		},
+	})
+}
+
+// toonDrawBatch is one Draw or DrawSkinned call's draws, seen through accessors so [ToonRenderer.record] writes the scene slots and records both passes the same way for static and skinned meshes.
+type toonDrawBatch struct {
+	n           int
+	skinned     bool
+	valid       func(i int) bool
+	material    func(i int) *GPUToonMaterial
+	transform   func(i int) math3d.Mat4
+	drawOutline func(pass *gpu.RenderPass, i int)
+	drawMain    func(pass *gpu.RenderPass, i int)
+}
+
+// record validates the inputs, writes one scene uniform slot per draw after the frame's earlier draws, and records the outline pass followed by the cel-shaded pass.
+func (r *ToonRenderer) record(dev *gpu.Device, pass *gpu.RenderPass, camGroup *gpu.BindGroup, light ToonLight, b toonDrawBatch) error {
 	if r == nil || !r.Valid() {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: toon renderer is closed or its device is lost"}
 	}
@@ -1383,21 +1573,25 @@ func (r *ToonRenderer) Draw(dev *gpu.Device, pass *gpu.RenderPass, camGroup *gpu
 	if err := light.Validate(); err != nil {
 		return err
 	}
-	if len(draws) == 0 {
+	if b.n == 0 {
 		return nil
+	}
+	outlinePipe, mainPipe := r.outlinePipeline, r.toonPipeline
+	if b.skinned {
+		outlinePipe, mainPipe = r.skinOutlinePipeline, r.skinToonPipeline
 	}
 	if r.drawn && dev.FrameIndex() != r.lastFrame {
 		r.Begin()
 	}
 	r.lastFrame = dev.FrameIndex()
 	r.drawn = true
-	if err := r.ensureSceneCapacity(dev, r.cursor+len(draws)); err != nil {
+	if err := r.ensureSceneCapacity(dev, r.cursor+b.n); err != nil {
 		return err
 	}
 	base := r.cursor
 
 	stride := int(r.sceneStride)
-	totalBytes := len(draws) * stride
+	totalBytes := b.n * stride
 	if cap(r.staging) < totalBytes {
 		r.staging = make([]byte, totalBytes)
 	} else {
@@ -1406,16 +1600,16 @@ func (r *ToonRenderer) Draw(dev *gpu.Device, pass *gpu.RenderPass, camGroup *gpu
 
 	anyValid := false
 	anyOutline := false
-	for i, d := range draws {
-		if !d.Mesh.Valid() || !d.Material.Valid() {
+	for i := range b.n {
+		if !b.valid(i) {
 			continue
 		}
 		anyValid = true
-		if d.Material.HasOutline() {
+		if b.material(i).HasOutline() {
 			anyOutline = true
 		}
 		off := i * stride
-		u := NewToonSceneUniform(d.Transform, light)
+		u := NewToonSceneUniform(b.transform(i), light)
 		u.AppendUniformData(r.staging[off:off])
 	}
 	if !anyValid {
@@ -1423,37 +1617,30 @@ func (r *ToonRenderer) Draw(dev *gpu.Device, pass *gpu.RenderPass, camGroup *gpu
 	}
 
 	dev.WriteBuffer(r.sceneBuf, uint64(base)*uint64(r.sceneStride), r.staging)
-	r.cursor = base + len(draws)
+	r.cursor = base + b.n
 
 	if anyOutline {
-		pass.SetPipeline(r.outlinePipeline)
+		pass.SetPipeline(outlinePipe)
 		pass.SetBindGroup(CameraGroup, camGroup)
-		for i, d := range draws {
-			if !d.Mesh.Valid() || !d.Material.Valid() || !d.Material.HasOutline() {
+		for i := range b.n {
+			if !b.valid(i) || !b.material(i).HasOutline() {
 				continue
 			}
-			outlineMesh := d.OutlineMesh
-			if outlineMesh == nil {
-				outlineMesh = d.Mesh
-			}
-			if !outlineMesh.Valid() {
-				continue
-			}
-			d.Material.Bind(pass)
+			b.material(i).Bind(pass)
 			pass.SetBindGroup(ToonSceneGroup, r.sceneGroup, uint32(base+i)*r.sceneStride)
-			outlineMesh.Draw(pass)
+			b.drawOutline(pass, i)
 		}
 	}
 
-	pass.SetPipeline(r.toonPipeline)
+	pass.SetPipeline(mainPipe)
 	pass.SetBindGroup(CameraGroup, camGroup)
-	for i, d := range draws {
-		if !d.Mesh.Valid() || !d.Material.Valid() {
+	for i := range b.n {
+		if !b.valid(i) {
 			continue
 		}
-		d.Material.Bind(pass)
+		b.material(i).Bind(pass)
 		pass.SetBindGroup(ToonSceneGroup, r.sceneGroup, uint32(base+i)*r.sceneStride)
-		d.Mesh.Draw(pass)
+		b.drawMain(pass, i)
 	}
 	return nil
 }
@@ -1479,6 +1666,12 @@ func (r *ToonRenderer) Close() error {
 	}
 	if r.toonPipeline != nil {
 		err = errors.Join(err, r.toonPipeline.Close())
+	}
+	if r.skinOutlinePipeline != nil {
+		err = errors.Join(err, r.skinOutlinePipeline.Close())
+	}
+	if r.skinToonPipeline != nil {
+		err = errors.Join(err, r.skinToonPipeline.Close())
 	}
 	if r.sceneLayout != nil {
 		err = errors.Join(err, r.sceneLayout.Close())
