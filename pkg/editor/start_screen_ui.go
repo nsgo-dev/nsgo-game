@@ -111,27 +111,43 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 			bg = p.Accent.Fill
 			fg = p.TextPrimary
 		}
-		return ui.Button{
-			TestID:  testID,
-			Text:    label,
-			Icon:    icon,
-			Variant: ui.ButtonGhost,
-			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return bg },
-			Tint:    func() core.Color { return fg },
-			TextStyle: core.Style{
+		children := make([]core.Node, 0, 2)
+		if icon != nil {
+			children = append(children, core.Icon{
+				SVG: icon(),
+				Style: core.Style{
+					Width:      core.Pt(14),
+					Height:     core.Pt(14),
+					Color:      fg,
+					FlexShrink: core.NoShrink,
+				},
+			})
+		}
+		children = append(children, core.Text{
+			Content: label,
+			Style: core.Style{
 				FontSize:   13,
 				FontWeight: 500,
 				Color:      fg,
 			},
+		})
+		return core.View{
+			TestID: testID,
+			Role:   core.RoleButton,
+			Label:  label,
 			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyStart,
+				Gap:            8,
 				Width:          core.Pct(100),
 				Height:         core.Pt(32),
-				JustifyContent: core.JustifyStart,
 				Padding:        core.Symmetric(0, 12),
 				CornerRadius:   6,
+				Background:     bg,
 			},
-			OnPress: onPress,
+			OnPress:  func(core.PressEvent) { onPress() },
+			Children: children,
 		}
 	}
 
@@ -229,28 +245,58 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 					rows := make([]core.Node, 0, len(examples))
 					for _, ex := range examples {
 						exCopy := ex
-						rows = append(rows, ui.Button{
-							TestID:  "start-example-" + exCopy.ID,
-							Text:    exCopy.Title,
-							Icon:    lucide.Box,
-							Variant: ui.ButtonGhost,
-							Size:    ui.SizeSmall,
-							Tint:    func() core.Color { return p.TextSecondary },
-							TextStyle: core.Style{
-								FontSize:   12.5,
-								FontWeight: 500,
-								Color:      p.TextSecondary,
+						rowChildren := []core.Node{
+							core.Icon{
+								SVG: lucide.Box(),
+								Style: core.Style{
+									Width:      core.Pt(14),
+									Height:     core.Pt(14),
+									Color:      p.TextMuted,
+									FlexShrink: core.NoShrink,
+								},
 							},
+							core.Text{
+								Content: exCopy.Title,
+								Style: core.Style{
+									FontSize:   12.5,
+									FontWeight: 500,
+									Color:      p.TextSecondary,
+									FlexGrow:   1,
+								},
+							},
+						}
+						if exCopy.Badge != "" {
+							rowChildren = append(rowChildren, core.Text{
+								Content: exCopy.Badge,
+								Style: core.Style{
+									FontSize:     10,
+									FontWeight:   600,
+									Color:        p.TextMuted,
+									Background:   p.Raised,
+									Padding:      core.Symmetric(1, 5),
+									CornerRadius: 4,
+									FlexShrink:   core.NoShrink,
+								},
+							})
+						}
+						rows = append(rows, core.View{
+							TestID: "start-example-" + exCopy.ID,
+							Role:   core.RoleButton,
+							Label:  exCopy.Title,
 							Style: core.Style{
+								Direction:      core.Row,
+								AlignItems:     core.AlignCenter,
+								JustifyContent: core.JustifyStart,
+								Gap:            8,
 								Width:          core.Pct(100),
 								Height:         core.Pt(30),
-								JustifyContent: core.JustifyStart,
 								Padding:        core.Symmetric(0, 12),
 								CornerRadius:   6,
 							},
-							OnPress: func() {
+							OnPress: func(core.PressEvent) {
 								ed.report(ed.OpenStartExample(exCopy.Path))
 							},
+							Children: rowChildren,
 						})
 					}
 					return core.View{

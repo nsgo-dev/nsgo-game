@@ -161,7 +161,7 @@ func environmentPanelBody(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 		_ = rev.Get()
 		return ed.Playing() || ed.Doc == nil
 	}
-	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
 
 	envCopy := func() *sceneformat.EnvironmentDoc {
 		if ed.Doc != nil && ed.Doc.Environment != nil {
@@ -1688,7 +1688,7 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 			},
 		}
 	}
-	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
 	mutate := func(fn func(l *sceneformat.LightDoc)) {
 		o, _ := ed.FindResolvedObject(objID)
 		if o == nil || o.Light == nil {
@@ -2231,7 +2231,7 @@ func camera3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string,
 			},
 		}
 	}
-	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	formatFloat := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
 	mutate := func(fn func(c *sceneformat.Camera3DDoc)) {
 		o, _ := ed.FindResolvedObject(objID)
 		if o == nil || o.Camera == nil {

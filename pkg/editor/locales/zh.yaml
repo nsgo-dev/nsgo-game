@@ -630,11 +630,6 @@ strings:
   assetGenExtra.statusPickedIDWritten: 已选用 {id} · 已写入
   assetGenExtra.statusPickedWritten: 已选用 · 已写入
   assetImport.addPoint: 添加点位
-  assetImport.collisionAlpha: Alpha 轮廓追踪
-  assetImport.collisionBox: 矩形包围盒
-  assetImport.collisionEllipse: 椭圆
-  assetImport.collisionNone: 无
-  assetImport.collisionPolygon: 多边形
   assetImport.addPointBtn: 添加
   assetImport.addPointBtnLabel: 添加命名图像点位
   assetImport.addPointTooltip: 添加命名图像点位（如枪口、手部或脚部）并在预览中拖拽定位
@@ -677,6 +672,9 @@ strings:
   assetImport.buildAssets: 构建资源
   assetImport.buildAssetsLabel: 为整个项目运行 go tool game assets 并重新加载变更的图集与纹理
   assetImport.clearCollision: 清除碰撞设置
+  assetImport.collisionAlpha: Alpha 轮廓追踪
+  assetImport.collisionBox: 矩形包围盒
+  assetImport.collisionEllipse: 椭圆
   assetImport.collisionHeading: 碰撞
   assetImport.collisionMaxVerts: 最大顶点数
   assetImport.collisionMaxVertsLabel: 碰撞最大顶点数
@@ -684,6 +682,8 @@ strings:
   assetImport.collisionMode: 模式
   assetImport.collisionModeLabel: 碰撞模式
   assetImport.collisionModeTooltip: 根据透明通道、矩形、椭圆或显式多边形烘焙到图集元数据中的 2D 碰撞形状
+  assetImport.collisionNone: 无
+  assetImport.collisionPolygon: 多边形
   assetImport.collisionSummaryMany: '{count} 个凸多边形 · {verts} 个顶点'
   assetImport.collisionSummaryOne: 1 个凸多边形 · {verts} 个顶点
   assetImport.collisionTolerance: 容差
@@ -1282,89 +1282,40 @@ strings:
   chromeExtra.terrain: 地形
   chromeExtra.watchingReplay: 正在观看回放 · 步骤 {step} / {total} · 种子 {seed} · {path}
   chromeExtra.watchingRun: 正在观看第 {run} 次运行 · 步骤 {step} / {total} · 种子 {seed} · {path}
-  cmd.addLightProbeGrid.desc: 在当前世界图层上放置一个 3D 光照探针网格
-  cmd.addLightProbeGrid.label: 添加光照探针网格
-  cmd.addReflectionProbe.desc: 在当前世界图层上放置一个 3D 反射探针
-  cmd.addReflectionProbe.label: 添加反射探针
-  cmd.addDirectionalLight.desc: 在当前世界图层放置一个平行方向光
-  cmd.addDirectionalLight.label: 添加方向光
-  cmd.addPointLight.desc: 在当前世界图层放置一个 3D 点光源
-  cmd.addPointLight.label: 添加点光源
-  cmd.addSpotLight.desc: 在当前世界图层放置一个 3D 聚光灯
-  cmd.addSpotLight.label: 添加聚光灯
   cmd.addAreaLight.desc: 在当前世界图层放置一个 3D 矩形面光源
   cmd.addAreaLight.label: 添加面光源
+  cmd.addCSGBox.desc: 在当前世界图层放置一个 CSG 立方体实体
+  cmd.addCSGBox.label: 添加 CSG 立方体
   cmd.addCamera3D.desc: 在当前世界图层放置一个 3D 透视相机
   cmd.addCamera3D.label: 添加 3D 相机
+  cmd.addDecal.desc: 在当前世界图层放置一个 3D 投射贴花
+  cmd.addDecal.label: 添加 3D 贴花
+  cmd.addDirectionalLight.desc: 在当前世界图层放置一个平行方向光
+  cmd.addDirectionalLight.label: 添加方向光
+  cmd.addFogVolume.desc: 在当前世界图层放置一个局部体积雾
+  cmd.addFogVolume.label: 添加体积雾
+  cmd.addLabel3D.desc: 在当前世界图层放置一个 3D 空间文本标签
+  cmd.addLabel3D.label: 添加 3D 文本
+  cmd.addLightProbeGrid.desc: 在当前世界图层上放置一个 3D 光照探针网格
+  cmd.addLightProbeGrid.label: 添加光照探针网格
   cmd.addMeshBox.desc: 在当前世界图层放置一个 3D 立方体网格
   cmd.addMeshBox.label: 添加 3D 立方体
   cmd.addMeshSphere.desc: 在当前世界图层放置一个 3D 球体网格
   cmd.addMeshSphere.label: 添加 3D 球体
-  cmd.addCSGBox.desc: 在当前世界图层放置一个 CSG 立方体实体
-  cmd.addCSGBox.label: 添加 CSG 立方体
-  cmd.addFogVolume.desc: 在当前世界图层放置一个局部体积雾
-  cmd.addFogVolume.label: 添加体积雾
-  cmd.addSmokeDomain.desc: 在当前世界图层放置一个 3D 烟火流体域
-  cmd.addSmokeDomain.label: 添加烟雾模拟域
-  cmd.addDecal.desc: 在当前世界图层放置一个 3D 投射贴花
-  cmd.addDecal.label: 添加 3D 贴花
-  cmd.addLabel3D.desc: 在当前世界图层放置一个 3D 空间文本标签
-  cmd.addLabel3D.label: 添加 3D 文本
   cmd.addPath3D.desc: 在当前世界图层放置一条 3D 样条路径
   cmd.addPath3D.label: 添加 3D 路径
+  cmd.addPointLight.desc: 在当前世界图层放置一个 3D 点光源
+  cmd.addPointLight.label: 添加点光源
+  cmd.addReflectionProbe.desc: 在当前世界图层上放置一个 3D 反射探针
+  cmd.addReflectionProbe.label: 添加反射探针
+  cmd.addSmokeDomain.desc: 在当前世界图层放置一个 3D 烟火流体域
+  cmd.addSmokeDomain.label: 添加烟雾模拟域
   cmd.addSoundEmitter.desc: 在当前世界图层放置一个空间音频发射器
   cmd.addSoundEmitter.label: 添加空间音源
   cmd.addSoundZone.desc: 在当前世界图层放置一个音频混响区域
   cmd.addSoundZone.label: 添加音频区域
-  cmd.view3dIsometric.desc: 将 3D 相机旋转到 3/4 等轴测视角
-  cmd.view3dIsometric.label: 3D 视图：等轴测
-  inspectorExt.section.rendering: 渲染与可见性
-  inspectorExt.section.modifiers: 3D 修改器
-  inspectorExt.section.csg: CSG 实体
-  inspectorExt.section.fogVolume: 局部体积雾
-  inspectorExt.section.smokeDomain: 烟雾模拟域
-  inspectorExt.section.decal: 3D 贴花
-  inspectorExt.section.label3d: 3D 文本
-  inspectorExt.section.sprite3d: 3D 精灵
-  inspectorExt.section.particles3d: 3D 粒子
-  inspectorExt.section.fur: 毛发层
-  inspectorExt.section.path3d: 3D 路径
-  inspectorExt.section.sound: 空间音源
-  inspectorExt.section.soundZone: 音频区域
-  inspectorExt.visible: 可见
-  inspectorExt.modulate: 整体染色
-  inspectorExt.selfModulate: 自身染色
-  inspectorExt.castShadow: 投射阴影
-  inspectorExt.skipOcclusion: 跳过遮挡剔除
-  inspectorExt.lightmapStatic: 静态光照贴图
-  inspectorExt.terrainPath: 地形文件
-  inspectorExt.modelLights: 启用模型灯光
-  inspectorExt.subdivide: 细分级别
-  inspectorExt.arrayCount: 阵列数量
-  inspectorExt.arrayOffsetX: 阵列 X 偏移
-  inspectorExt.csgOp: 布尔运算
-  inspectorExt.csgShape: CSG 形状
-  inspectorExt.csgBevel: 倒角半径
-  inspectorExt.shape: 形状
-  inspectorExt.density: 密度
-  inspectorExt.color: 颜色
-  inspectorExt.anisotropy: 各向异性
-  inspectorExt.resolution: 网格分辨率
-  inspectorExt.buoyancy: 浮力
-  inspectorExt.dissipation: 消散率
-  inspectorExt.text: 文本内容
-  inspectorExt.size: 尺寸
-  inspectorExt.billboard: 朝向相机
-  inspectorExt.file: 资源路径
-  inspectorExt.autostart: 自动播放
-  inspectorExt.count: 毛发数量
-  inspectorExt.length: 毛发长度
-  inspectorExt.closed: 闭合循环
-  inspectorExt.addPoint: 添加路径点
-  inspectorExt.volume: 音量
-  inspectorExt.loop: 循环
-  inspectorExt.bus: 音频总线
-  inspectorExt.reverbSend: 混响发送量
+  cmd.addSpotLight.desc: 在当前世界图层放置一个 3D 聚光灯
+  cmd.addSpotLight.label: 添加聚光灯
   cmd.agentPanel.desc: 在右侧栏的“智能体”与“检视器”面板之间切换
   cmd.agentPanel.label: 智能体面板
   cmd.agentTab.desc: 将右侧面板切换为智能体对话线程
@@ -1385,6 +1336,8 @@ strings:
   cmd.attachReferenceImage.label: 附加参考图
   cmd.audioMixer.desc: 切换音频总线混音器面板
   cmd.audioMixer.label: 音频总线混音器
+  cmd.bakeExport3d.desc: 切换 3D 烘焙、路径追踪渲染与 GLB 导出面板
+  cmd.bakeExport3d.label: 3D 烘焙、渲染与导出
   cmd.bakeNavMesh3d.desc: 从当前场景的静态几何体烘焙 3D 导航网格
   cmd.bakeNavMesh3d.label: 烘焙 3D 导航网格
   cmd.bakeProbes3d.desc: 烘焙场景中的所有反射探针立方体贴图和光照探针网格
@@ -1432,8 +1385,6 @@ strings:
   cmd.duplicate.label: 复制选中对象
   cmd.editorSettings.desc: 配置编辑器语言与外观
   cmd.editorSettings.label: 编辑器设置
-  cmd.bakeExport3d.desc: 切换 3D 烘焙、路径追踪渲染与 GLB 导出面板
-  cmd.bakeExport3d.label: 3D 烘焙、渲染与导出
   cmd.environmentPanel.desc: 切换场景环境设置面板（天空、环境光、雾效、色调映射）
   cmd.environmentPanel.label: 场景环境
   cmd.export.desc: 切换导出与发布构建面板
@@ -1702,6 +1653,8 @@ strings:
   cmd.view3dCamera.label: 3D 视图：场景相机
   cmd.view3dFront.desc: 从前方观察 3D 视口目标
   cmd.view3dFront.label: 3D 视图：前视
+  cmd.view3dIsometric.desc: 将 3D 相机旋转到 3/4 等轴测视角
+  cmd.view3dIsometric.label: 3D 视图：等轴测
   cmd.view3dLeft.desc: 从左侧观察 3D 视口目标
   cmd.view3dLeft.label: 3D 视图：左视
   cmd.view3dOrtho.desc: 在透视投影与正交投影之间切换 3D 视口
@@ -1947,23 +1900,23 @@ strings:
   cutscene.startLater: 开始时间延后 0.1 秒
   cutscene.trackActivation: 激活
   cutscene.trackActor: 角色
+  cutscene.trackAim: 瞄准约束
   cutscene.trackAnimation: 动画
   cutscene.trackCamera: 相机
   cutscene.trackControl: 控制
-  cutscene.trackIK: 逆向运动学 (IK)
-  cutscene.trackAim: 瞄准约束
-  cutscene.trackSplineIK: 样条 IK
-  cutscene.trackRagdoll: 布娃娃物理
   cutscene.trackCopy: 变换复制
-  cutscene.trackDriver: 表达式驱动
-  cutscene.trackParent: 父级约束
-  cutscene.trackSpring: 弹簧骨骼
-  cutscene.trackSimulation: 3D 物理模拟
-  cutscene.trackStretch: 拉伸约束
   cutscene.trackDialogue: 对话
+  cutscene.trackDriver: 表达式驱动
+  cutscene.trackIK: 逆向运动学 (IK)
   cutscene.trackMusic: 音乐
+  cutscene.trackParent: 父级约束
+  cutscene.trackRagdoll: 布娃娃物理
   cutscene.trackSignal: 信号
+  cutscene.trackSimulation: 3D 物理模拟
   cutscene.trackSound: 音效
+  cutscene.trackSplineIK: 样条 IK
+  cutscene.trackSpring: 弹簧骨骼
+  cutscene.trackStretch: 拉伸约束
   cutscene.videoInfoMeta: 适配：{fit} · 可跳过：{skippable}
   cutscene.videoInfoTitle: 视频过场动画 · {source}
   cutscene.videoKind: 视频
@@ -2103,19 +2056,38 @@ strings:
   dtReview.toastReverted: 已还原 {count} 条记录
   dtReview.toastYours: '{count} 处你的编辑'
   dtReview.was: 原为
+  envPanel.adjustments: 色彩调整
+  envPanel.adjustments.brightness: 亮度
+  envPanel.adjustments.contrast: 对比度
+  envPanel.adjustments.lut: LUT 路径
+  envPanel.adjustments.lutStrength: LUT 强度
+  envPanel.adjustments.saturation: 饱和度
   envPanel.ambient: 环境光
   envPanel.ambientColor: 环境光颜色
   envPanel.ambientIntensityLabel: 环境光强度
+  envPanel.antialiasing: 抗锯齿
+  envPanel.autoExposure: 自动曝光
+  envPanel.autoExposure.maxEV: 最大 EV
+  envPanel.autoExposure.minEV: 最小 EV
+  envPanel.autoExposure.scale: 曝光缩放
+  envPanel.autoExposure.speed: 自适应速度
   envPanel.bakeProbes: 烘焙探针
   envPanel.camera.add: 添加 3D 摄像机
   envPanel.camera.current: 当前
   envPanel.camera.currentLabel: 当前摄像机
+  envPanel.camera.dof: 景深 (DOF)
+  envPanel.camera.dofBlur: 最大模糊 (px)
+  envPanel.camera.dofDist: 对焦距离
+  envPanel.camera.dofRange: 清晰范围
   envPanel.camera.far: 远裁剪面
   envPanel.camera.farLabel: 远裁剪面
   envPanel.camera.focalLength: 焦距
   envPanel.camera.focalLengthLabel: 焦距（毫米）
   envPanel.camera.fov: 视场角
   envPanel.camera.fovLabel: 视场角
+  envPanel.camera.lensFOV: 视场角 (FOV)
+  envPanel.camera.lensFocal: 焦距 (mm)
+  envPanel.camera.lensMode: 镜头模式
   envPanel.camera.lookThrough: 从此视角查看
   envPanel.camera.near: 近裁剪面
   envPanel.camera.nearLabel: 近裁剪面
@@ -2125,11 +2097,20 @@ strings:
   envPanel.camera.perspective: 透视
   envPanel.camera.projection: 投影
   envPanel.camera.remove: 移除
+  envPanel.camera.sensorFit: 传感器适配
+  envPanel.camera.sensorHeight: 传感器高 (mm)
+  envPanel.camera.sensorWidth: 传感器宽 (mm)
+  envPanel.camera.shiftX: 镜头移轴 X
+  envPanel.camera.shiftY: 镜头移轴 Y
   envPanel.close: 关闭
   envPanel.exposure: 曝光
   envPanel.fog.exp: 指数
   envPanel.fog.exp2: 指数²
+  envPanel.fog.heightBase: 高度基准
+  envPanel.fog.heightDensity: 高度密度
+  envPanel.fog.heightFalloff: 高度衰减
   envPanel.fog.linear: 线性
+  envPanel.fog.maxOpacity: 最大不透明度
   envPanel.fog.off: 关闭
   envPanel.fogColor: 雾效颜色
   envPanel.fogDensity: 密度
@@ -2140,6 +2121,12 @@ strings:
   envPanel.fogModeLabel: 雾效模式
   envPanel.fogStart: 起始距离
   envPanel.fogStartLabel: 雾效起始距离
+  envPanel.glow: 泛光 / Bloom
+  envPanel.glow.halfRes: 半分辨率
+  envPanel.glow.intensity: 泛光强度
+  envPanel.glow.radius: 模糊半径
+  envPanel.glow.softKnee: 软过渡
+  envPanel.glow.threshold: 泛光阈值
   envPanel.ground: 地面
   envPanel.groundLabel: 天空地面颜色
   envPanel.hdrPath: HDR 路径
@@ -2150,11 +2137,23 @@ strings:
   envPanel.horizonLabel: 天空地平线颜色
   envPanel.ibl: IBL
   envPanel.iblIntensityLabel: IBL 强度
+  envPanel.lens: 镜头与胶片
+  envPanel.lens.ca: 色散
+  envPanel.lens.distortionK1: 畸变 K1
+  envPanel.lens.distortionScale: 畸变缩放
+  envPanel.lens.grain: 胶片颗粒
+  envPanel.lens.grainSize: 颗粒尺寸
+  envPanel.lens.vignette: 暗角强度
+  envPanel.lens.vignetteRadius: 暗角半径
   envPanel.light.add: 添加灯光
   envPanel.light.area: 面光源
+  envPanel.light.bake: 烘焙模式
   envPanel.light.color: 颜色
   envPanel.light.colorLabel: 灯光颜色
   envPanel.light.directional: 方向光
+  envPanel.light.fadeBegin: 淡出起始
+  envPanel.light.fadeLength: 淡出长度
+  envPanel.light.fadeShadow: 阴影淡出
   envPanel.light.height: 高度
   envPanel.light.heightLabel: 面光源高度
   envPanel.light.innerCone: 内锥角
@@ -2163,102 +2162,56 @@ strings:
   envPanel.light.intensityLabel: 灯光强度
   envPanel.light.kind: 类型
   envPanel.light.kindLabel: 灯光类型
+  envPanel.light.lightMask: 光照掩码
   envPanel.light.outerCone: 外锥角
   envPanel.light.outerConeLabel: 外锥角度数
   envPanel.light.point: 点光源
+  envPanel.light.projector: 投影遮罩贴图
   envPanel.light.range: 范围
   envPanel.light.rangeLabel: 灯光范围
   envPanel.light.remove: 移除灯光
+  envPanel.light.shadowBias: 阴影偏移
+  envPanel.light.shadowCascades: 阴影级联数
+  envPanel.light.shadowMask: 阴影掩码
+  envPanel.light.shadowMaxDist: 阴影距离
+  envPanel.light.shadowNormalBias: 法线偏移
+  envPanel.light.shadowOpacity: 阴影不透明度
+  envPanel.light.shadowSoftness: 阴影柔和度
   envPanel.light.shadows: 阴影
   envPanel.light.shadowsLabel: 投射阴影
   envPanel.light.spot: 聚光灯
+  envPanel.light.temperature: 色温 (K)
   envPanel.light.width: 宽度
   envPanel.light.widthLabel: 面光源宽度
   envPanel.none: 无
   envPanel.reset: 重置
   envPanel.section.fog: 雾效
+  envPanel.section.grading: 调色与镜头
+  envPanel.section.postfx: 后期处理
   envPanel.section.skyAmbient: 天空与环境光
   envPanel.section.tonemapping: 色调映射
   envPanel.sky: 天空
   envPanel.sky.color: 纯色
   envPanel.sky.gradient: 渐变
   envPanel.sky.hdr: HDR 等距柱状投影
+  envPanel.sky.horizonCurve: 地平线曲线
   envPanel.sky.physical: 物理大气天空
   envPanel.sky.procedural: 程序化天空
-  envPanel.sky.top: 天顶颜色
-  envPanel.sky.horizonCurve: 地平线曲线
+  envPanel.sky.radianceSize: 辐射贴图尺寸
   envPanel.sky.rotationY: Y 轴旋转（度）
   envPanel.sky.sunDiskScale: 太阳圆盘缩放
-  envPanel.sky.radianceSize: 辐射贴图尺寸
+  envPanel.sky.top: 天顶颜色
   envPanel.sky.update: 更新模式
-  envPanel.fog.maxOpacity: 最大不透明度
-  envPanel.fog.heightBase: 高度基准
-  envPanel.fog.heightFalloff: 高度衰减
-  envPanel.fog.heightDensity: 高度密度
-  envPanel.antialiasing: 抗锯齿
-  envPanel.section.postfx: 后期处理
-  envPanel.glow: 泛光 / Bloom
-  envPanel.glow.intensity: 泛光强度
-  envPanel.glow.threshold: 泛光阈值
-  envPanel.glow.softKnee: 软过渡
-  envPanel.glow.radius: 模糊半径
-  envPanel.glow.halfRes: 半分辨率
-  envPanel.ssao: 环境光遮蔽 (SSAO)
-  envPanel.ssao.radius: AO 半径
-  envPanel.ssao.intensity: AO 强度
-  envPanel.ssao.samples: AO 采样数
-  envPanel.ssr: 屏幕空间反射 (SSR)
-  envPanel.ssr.maxSteps: 最大步数
-  envPanel.ssr.depthTolerance: 深度容差
-  envPanel.ssr.roughnessCutoff: 粗糙度阈值
-  envPanel.autoExposure: 自动曝光
-  envPanel.autoExposure.minEV: 最小 EV
-  envPanel.autoExposure.maxEV: 最大 EV
-  envPanel.autoExposure.speed: 自适应速度
-  envPanel.autoExposure.scale: 曝光缩放
-  envPanel.section.grading: 调色与镜头
-  envPanel.adjustments: 色彩调整
-  envPanel.adjustments.brightness: 亮度
-  envPanel.adjustments.contrast: 对比度
-  envPanel.adjustments.saturation: 饱和度
-  envPanel.adjustments.lut: LUT 路径
-  envPanel.adjustments.lutStrength: LUT 强度
-  envPanel.lens: 镜头与胶片
-  envPanel.lens.ca: 色散
-  envPanel.lens.distortionK1: 畸变 K1
-  envPanel.lens.distortionScale: 畸变缩放
-  envPanel.lens.vignette: 暗角强度
-  envPanel.lens.vignetteRadius: 暗角半径
-  envPanel.lens.grain: 胶片颗粒
-  envPanel.lens.grainSize: 颗粒尺寸
-  envPanel.light.temperature: 色温 (K)
-  envPanel.light.bake: 烘焙模式
-  envPanel.light.projector: 投影遮罩贴图
-  envPanel.light.shadowBias: 阴影偏移
-  envPanel.light.shadowNormalBias: 法线偏移
-  envPanel.light.shadowOpacity: 阴影不透明度
-  envPanel.light.shadowSoftness: 阴影柔和度
-  envPanel.light.shadowCascades: 阴影级联数
-  envPanel.light.shadowMaxDist: 阴影距离
-  envPanel.light.fadeBegin: 淡出起始
-  envPanel.light.fadeLength: 淡出长度
-  envPanel.light.fadeShadow: 阴影淡出
-  envPanel.light.lightMask: 光照掩码
-  envPanel.light.shadowMask: 阴影掩码
-  envPanel.camera.lensMode: 镜头模式
-  envPanel.camera.lensFOV: 视场角 (FOV)
-  envPanel.camera.lensFocal: 焦距 (mm)
-  envPanel.camera.sensorWidth: 传感器宽 (mm)
-  envPanel.camera.sensorHeight: 传感器高 (mm)
-  envPanel.camera.sensorFit: 传感器适配
-  envPanel.camera.shiftX: 镜头移轴 X
-  envPanel.camera.shiftY: 镜头移轴 Y
-  envPanel.camera.dof: 景深 (DOF)
-  envPanel.camera.dofDist: 对焦距离
-  envPanel.camera.dofRange: 清晰范围
-  envPanel.camera.dofBlur: 最大模糊 (px)
   envPanel.skyColor: 天空颜色
   envPanel.skyKindLabel: 天空类型
+  envPanel.ssao: 环境光遮蔽 (SSAO)
+  envPanel.ssao.intensity: AO 强度
+  envPanel.ssao.radius: AO 半径
+  envPanel.ssao.samples: AO 采样数
+  envPanel.ssr: 屏幕空间反射 (SSR)
+  envPanel.ssr.depthTolerance: 深度容差
+  envPanel.ssr.maxSteps: 最大步数
+  envPanel.ssr.roughnessCutoff: 粗糙度阈值
   envPanel.title: 场景环境
   envPanel.tonemap.aces: ACES
   envPanel.tonemap.agx: AgX
@@ -2476,7 +2429,6 @@ strings:
   firstRun.tipGotIt: 知道了
   firstRun.tipNext: 下一条
   firstRun.tipStepOf: 第 {current} / {total} 条
-  firstRun.backToStart: 返回开始页
   firstRun.tryAgain: 重试
   firstRun.whatHappensNext: 接下来会发生什么
   gizmo.rotate: 旋转
@@ -2907,8 +2859,57 @@ strings:
   inspectorEditExtra.origin: 原点
   inspectorEditExtra.particleAtlas: 粒子图集
   inspectorEditExtra.particleEmitterFile: 粒子发射器文件
+  inspectorExt.addPoint: 添加路径点
+  inspectorExt.anisotropy: 各向异性
+  inspectorExt.arrayCount: 阵列数量
+  inspectorExt.arrayOffsetX: 阵列 X 偏移
+  inspectorExt.autostart: 自动播放
+  inspectorExt.billboard: 朝向相机
+  inspectorExt.buoyancy: 浮力
+  inspectorExt.bus: 音频总线
+  inspectorExt.castShadow: 投射阴影
+  inspectorExt.closed: 闭合循环
+  inspectorExt.color: 颜色
+  inspectorExt.count: 毛发数量
+  inspectorExt.csgBevel: 倒角半径
+  inspectorExt.csgOp: 布尔运算
+  inspectorExt.csgShape: CSG 形状
+  inspectorExt.density: 密度
+  inspectorExt.dissipation: 消散率
+  inspectorExt.file: 资源路径
+  inspectorExt.length: 毛发长度
+  inspectorExt.lightmapStatic: 静态光照贴图
+  inspectorExt.loop: 循环
+  inspectorExt.modelLights: 启用模型灯光
+  inspectorExt.modulate: 整体染色
+  inspectorExt.resolution: 网格分辨率
+  inspectorExt.reverbSend: 混响发送量
+  inspectorExt.section.csg: CSG 实体
+  inspectorExt.section.decal: 3D 贴花
+  inspectorExt.section.fogVolume: 局部体积雾
+  inspectorExt.section.fur: 毛发层
+  inspectorExt.section.label3d: 3D 文本
+  inspectorExt.section.modifiers: 3D 修改器
+  inspectorExt.section.particles3d: 3D 粒子
+  inspectorExt.section.path3d: 3D 路径
+  inspectorExt.section.rendering: 渲染与可见性
+  inspectorExt.section.smokeDomain: 烟雾模拟域
+  inspectorExt.section.sound: 空间音源
+  inspectorExt.section.soundZone: 音频区域
+  inspectorExt.section.sprite3d: 3D 精灵
+  inspectorExt.selfModulate: 自身染色
+  inspectorExt.shape: 形状
+  inspectorExt.size: 尺寸
+  inspectorExt.skipOcclusion: 跳过遮挡剔除
+  inspectorExt.subdivide: 细分级别
+  inspectorExt.terrainPath: 地形文件
+  inspectorExt.text: 文本内容
+  inspectorExt.visible: 可见
+  inspectorExt.volume: 音量
   inspectorExtra.activeLOD: 当前 LOD
   inspectorExtra.addVertex: + 添加顶点
+  inspectorExtra.autoscrollX: 自动滚动 X
+  inspectorExtra.autoscrollY: 自动滚动 Y
   inspectorExtra.clearFieldFilter: 清除字段筛选
   inspectorExtra.cmdDeleteProperty: 删除属性 {key}
   inspectorExtra.cmdRevertLayerField: 还原图层 {layer} 的 {field}
@@ -2923,8 +2924,10 @@ strings:
   inspectorExtra.fitToModelBounds: 适配模型边界
   inspectorExtra.gridMap: GridMap
   inspectorExtra.inheritedLayerNote: 继承自基础场景；此处的修改将保存在 layerOverrides 中。
+  inspectorExtra.layerOpacity: 不透明度
   inspectorExtra.layerScreen: 图层 · 屏幕空间
   inspectorExtra.layerSpace: 图层 · {space}
+  inspectorExtra.layerTint: 色调染色
   inspectorExtra.layerWorld: 图层 · 世界空间
   inspectorExtra.lodCulled: 已剔除（{count} 级）
   inspectorExtra.lodLevel: LOD {level} / {count}
@@ -2944,14 +2947,10 @@ strings:
   inspectorExtra.repeatH: 重复高度
   inspectorExtra.repeatHeight: 重复高度
   inspectorExtra.repeatW: 重复宽度
-  inspectorExtra.autoscrollX: 自动滚动 X
-  inspectorExtra.autoscrollY: 自动滚动 Y
-  inspectorExtra.layerOpacity: 不透明度
-  inspectorExtra.layerTint: 色调染色
   inspectorExtra.repeatWidth: 重复宽度
-  inspectorExtra.section.layerAppearance: 外观与自动滚动
   inspectorExtra.screenSpaceNote: 屏幕空间图层会忽略相机视差与平铺重复设置。
   inspectorExtra.section.camera3d: 3D 相机
+  inspectorExtra.section.layerAppearance: 外观与自动滚动
   inspectorExtra.section.light3d: 3D 光源
   inspectorExtra.section.lightProbeGrid: 光照探针网格
   inspectorExtra.section.parallax: 视差
@@ -3115,62 +3114,62 @@ strings:
   mainLayoutExtra.sketchStatus: 草图图层 · 场景 {x}, {y} · 草图 · {tool}
   mainLayoutExtra.stampSuffix: ' | 图章：{w}×{h}'
   material.close: 关闭
+  material.field.alphaCutoff: 透明裁剪阈值
+  material.field.alphaMode: 透明模式
+  material.field.anisotropy: 各向异性
+  material.field.anisotropyRot: 各向异性旋转
+  material.field.backlightColor: 背光颜色
+  material.field.backlightStrength: 背光强度
   material.field.baseColor: 基础颜色
   material.field.blend: 混合模式
+  material.field.clearcoat: 清漆层
+  material.field.clearcoatRoughness: 清漆粗糙度
+  material.field.cull: 面剔除
+  material.field.depthTest: 深度测试
+  material.field.depthWrite: 深度写入
   material.field.doubleSided: 双面渲染
   material.field.emissive: 自发光
   material.field.emissiveLabel: 自发光颜色
+  material.field.emissiveMap: 自发光贴图
+  material.field.emissiveStrength: 自发光强度
+  material.field.filter: 纹理过滤
   material.field.flags: 标志
+  material.field.ior: 折射率 (IOR)
   material.field.metallic: 金属度
+  material.field.metallicMap: 金属度贴图
   material.field.name: 名称
   material.field.nameLabel: 材质名称
   material.field.namePlaceholder: 可选显示名称
-  material.field.opacity: 不透明度
-  material.field.roughness: 粗糙度
-  material.field.texture: 贴图
-  material.field.unlit: 无光照
-  material.field.clearcoat: 清漆层
-  material.field.clearcoatRoughness: 清漆粗糙度
-  material.field.transmission: 透射率
-  material.field.ior: 折射率 (IOR)
-  material.field.anisotropy: 各向异性
-  material.field.anisotropyRot: 各向异性旋转
-  material.field.vertexColors: 顶点色
   material.field.normalMap: 法线贴图
   material.field.normalScale: 法线强度
+  material.field.opacity: 不透明度
   material.field.ormMap: ORM 贴图
-  material.field.metallicMap: 金属度贴图
-  material.field.roughnessMap: 粗糙度贴图
-  material.field.emissiveMap: 自发光贴图
-  material.field.emissiveStrength: 自发光强度
-  material.field.shading: 着色模型
-  material.field.toonBands: 卡通色阶
-  material.field.toonRim: 卡通边缘光
-  material.field.outlineWidth: 描边宽度
   material.field.outlineColor: 描边颜色
   material.field.outlineSpace: 描边空间
+  material.field.outlineWidth: 描边宽度
+  material.field.procedural: 程序化基底
+  material.field.repeat: 纹理重复
   material.field.rimAmount: 边缘光强度
   material.field.rimTint: 边缘光染色
-  material.field.backlightColor: 背光颜色
-  material.field.backlightStrength: 背光强度
-  material.field.alphaMode: 透明模式
-  material.field.alphaCutoff: 透明裁剪阈值
-  material.field.cull: 面剔除
-  material.field.depthWrite: 深度写入
-  material.field.depthTest: 深度测试
-  material.field.uvScale: UV 缩放
-  material.field.uvOffset: UV 偏移
-  material.field.triplanar: 三平面投影
-  material.field.filter: 纹理过滤
-  material.field.repeat: 纹理重复
-  material.field.procedural: 程序化基底
+  material.field.roughness: 粗糙度
+  material.field.roughnessMap: 粗糙度贴图
   material.field.shader: 自定义着色器
-  material.section.pbrAdv: 高级 PBR
-  material.section.maps: 纹理贴图
-  material.section.stylized: 着色与风格化
-  material.section.renderState: 渲染状态与 UV
-  material.section.custom: 程序化与着色器
+  material.field.shading: 着色模型
+  material.field.texture: 贴图
+  material.field.toonBands: 卡通色阶
+  material.field.toonRim: 卡通边缘光
+  material.field.transmission: 透射率
+  material.field.triplanar: 三平面投影
+  material.field.unlit: 无光照
+  material.field.uvOffset: UV 偏移
+  material.field.uvScale: UV 缩放
+  material.field.vertexColors: 顶点色
   material.save: 保存材质
+  material.section.custom: 程序化与着色器
+  material.section.maps: 纹理贴图
+  material.section.pbrAdv: 高级 PBR
+  material.section.renderState: 渲染状态与 UV
+  material.section.stylized: 着色与风格化
   material.shape.cube: 立方体
   material.shape.sphere: 球体
   material.shape.sprite: 精灵
@@ -3187,6 +3186,7 @@ strings:
   menu.askAgent: 向智能体询问选中内容
   menu.askFrozenFrame: 画面看起来不对
   menu.audioMixer: 音频总线混音器
+  menu.bakeExport3d: 3D 烘焙与导出
   menu.buildRelease: 构建与发布…
   menu.changes: 变更与提交
   menu.checkForUpdates: 检查更新…
@@ -3204,7 +3204,6 @@ strings:
   menu.duplicate: 复制
   menu.edit: 编辑
   menu.editorSettings: 编辑器设置…
-  menu.bakeExport3d: 3D 烘焙与导出
   menu.environmentPanel: 场景环境
   menu.eraseTile: 擦除瓦片
   menu.export: 导出与发布…
@@ -4159,6 +4158,9 @@ strings:
   projectSettings.window.appearanceLabel: 窗口外观
   projectSettings.window.appearanceLight: 浅色
   projectSettings.window.appearanceSystem: 跟随系统（默认）
+  projectSettings.window.fullscreen: 全屏启动
+  projectSettings.window.fullscreenHelp: 游戏窗口启动时请求进入全屏模式。
+  projectSettings.window.fullscreenLabel: 全屏启动窗口
   projectSettings.window.heading: 窗口
   projectSettings.window.height: 高度
   projectSettings.window.heightHelp: 逻辑窗口高度（点）
@@ -4177,9 +4179,6 @@ strings:
   projectSettings.window.minWidthLabel: 窗口最小宽度
   projectSettings.window.resizable: 可调整大小
   projectSettings.window.resizableHelp: 允许玩家调整桌面窗口大小
-  projectSettings.window.fullscreen: 全屏启动
-  projectSettings.window.fullscreenHelp: 游戏窗口启动时请求进入全屏模式。
-  projectSettings.window.fullscreenLabel: 全屏启动窗口
   projectSettings.window.resizableLabel: 窗口可调整大小
   projectSettings.window.title: 标题
   projectSettings.window.titleBar: 标题栏
@@ -5039,6 +5038,7 @@ strings:
   startScreen.creatingProjectHeading: 正在创建项目…
   startScreen.creationFailedHeading: 项目创建失败
   startScreen.creationOutputHeading: 项目创建输出
+  startScreen.examplesHeading: 示例项目
   startScreen.filterAll: 全部
   startScreen.filterGenre: 类型
   startScreen.filterGenre.action: 动作
@@ -5091,7 +5091,6 @@ strings:
   startScreen.pickedTemplateDefault: 模板：Starter
   startScreen.projectNameLabel: 项目名称
   startScreen.projectNamePlaceholder: my-game
-  startScreen.examplesHeading: 示例项目
   startScreen.recentHeading: 最近项目
   startScreen.relTime.daysAgo: '{count} 天前'
   startScreen.relTime.hoursAgo: '{count} 小时前'
@@ -5680,9 +5679,9 @@ strings:
   viewport3d.axisLeft: 从 -X（左侧）查看
   viewport3d.axisRight: 从 +X（右侧）查看
   viewport3d.axisTop: 从 +Y（顶部）查看
-  viewport3d.camera: 相机
   viewport3d.bake: 烘焙
   viewport3d.bakeLabel: 切换 3D 烘焙、渲染与导出面板
+  viewport3d.camera: 相机
   viewport3d.env: 环境
   viewport3d.envLabel: 切换场景环境设置
   viewport3d.focus: 聚焦
@@ -5714,6 +5713,16 @@ strings:
   viewport3d.ortho: 正交
   viewport3d.orthographic: 正交
   viewport3d.orthographicKey: 正交（{key}）
+  viewport3d.overlayGrid: 3D 网格
+  viewport3d.overlayGridLabel: 切换 3D 视口地面网格显示
+  viewport3d.overlayLOD: 细节层次 (LOD)
+  viewport3d.overlayLODLabel: 切换 3D 视口中的 LOD 指示器
+  viewport3d.overlayNavMesh: 3D 导航网格
+  viewport3d.overlayNavMeshLabel: 切换 3D 视口中的导航网格叠加层
+  viewport3d.overlayOccluders: 遮挡体
+  viewport3d.overlayOccludersLabel: 切换 3D 视口中的遮挡体可视化
+  viewport3d.overlayStats: 渲染统计
+  viewport3d.overlayStatsLabel: 切换 3D 视口中的渲染统计叠加层
   viewport3d.overlays3d: 3D 叠加层
   viewport3d.persp: 透视
   viewport3d.perspective: 透视
@@ -5726,16 +5735,6 @@ strings:
   viewport3d.placeSnapLabel: 将放置的模型吸附到网格
   viewport3d.projection: 投影
   viewport3d.resetView: 重置视图
-  viewport3d.overlayGrid: 3D 网格
-  viewport3d.overlayGridLabel: 切换 3D 视口地面网格显示
-  viewport3d.overlayLOD: 细节层次 (LOD)
-  viewport3d.overlayLODLabel: 切换 3D 视口中的 LOD 指示器
-  viewport3d.overlayNavMesh: 3D 导航网格
-  viewport3d.overlayNavMeshLabel: 切换 3D 视口中的导航网格叠加层
-  viewport3d.overlayOccluders: 遮挡体
-  viewport3d.overlayOccludersLabel: 切换 3D 视口中的遮挡体可视化
-  viewport3d.overlayStats: 渲染统计
-  viewport3d.overlayStatsLabel: 切换 3D 视口中的渲染统计叠加层
   viewport3d.shadingDepth: 深度
   viewport3d.shadingLit: 光照
   viewport3d.shadingMenuLabel: 3D 着色

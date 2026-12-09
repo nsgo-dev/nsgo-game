@@ -1849,6 +1849,9 @@ func (e *Editor) openYAMLWithLayers(data []byte, file string, layers *sceneforma
 	// Another scene opens at its own camera's view.
 	e.view2DFree = false
 	e.lookThroughCamera3D = false
+	if sceneDocIs3D(doc) {
+		e.ViewMode = ViewMode3D
+	}
 	e.hidden, e.locked, e.layerLocked = nil, nil, nil
 	// The loaded scene did not come from the current path, so a later Save must
 	// not overwrite the previously opened file with unrelated content.

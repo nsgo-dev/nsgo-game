@@ -630,11 +630,6 @@ strings:
   assetGenExtra.statusPickedIDWritten: Picked {id} · written
   assetGenExtra.statusPickedWritten: Picked · written
   assetImport.addPoint: Add Point
-  assetImport.collisionAlpha: Alpha (traced)
-  assetImport.collisionBox: Box
-  assetImport.collisionEllipse: Ellipse
-  assetImport.collisionNone: None
-  assetImport.collisionPolygon: Polygon
   assetImport.addPointBtn: Add
   assetImport.addPointBtnLabel: Add named image point
   assetImport.addPointTooltip: Add a named image point (such as muzzle, hand, or feet) and drag it on the preview
@@ -677,6 +672,9 @@ strings:
   assetImport.buildAssets: Build Assets
   assetImport.buildAssetsLabel: Run go tool game assets for the whole project and reload changed atlases and textures
   assetImport.clearCollision: Clear collision settings
+  assetImport.collisionAlpha: Alpha (traced)
+  assetImport.collisionBox: Box
+  assetImport.collisionEllipse: Ellipse
   assetImport.collisionHeading: COLLISION
   assetImport.collisionMaxVerts: Max Verts
   assetImport.collisionMaxVertsLabel: Collision Max Vertices
@@ -684,6 +682,8 @@ strings:
   assetImport.collisionMode: Mode
   assetImport.collisionModeLabel: Collision Mode
   assetImport.collisionModeTooltip: 2D collision shape baked into atlas metadata from alpha, box, ellipse, or explicit polygon
+  assetImport.collisionNone: None
+  assetImport.collisionPolygon: Polygon
   assetImport.collisionSummaryMany: '{count} convex polygons · {verts} vertices'
   assetImport.collisionSummaryOne: 1 convex polygon · {verts} vertices
   assetImport.collisionTolerance: Tolerance
@@ -1282,89 +1282,40 @@ strings:
   chromeExtra.terrain: Terrain
   chromeExtra.watchingReplay: Watching replay · step {step} / {total} · seed {seed} · {path}
   chromeExtra.watchingRun: Watching run {run} · step {step} / {total} · seed {seed} · {path}
-  cmd.addLightProbeGrid.desc: Place a 3D light probe grid on the active world layer
-  cmd.addLightProbeGrid.label: Add Light Probe Grid
-  cmd.addReflectionProbe.desc: Place a 3D reflection probe on the active world layer
-  cmd.addReflectionProbe.label: Add Reflection Probe
-  cmd.addDirectionalLight.desc: Place a directional sun light on the active world layer
-  cmd.addDirectionalLight.label: Add Directional Light
-  cmd.addPointLight.desc: Place a 3D point light on the active world layer
-  cmd.addPointLight.label: Add Point Light
-  cmd.addSpotLight.desc: Place a 3D spot light on the active world layer
-  cmd.addSpotLight.label: Add Spot Light
   cmd.addAreaLight.desc: Place a 3D rectangular area light on the active world layer
   cmd.addAreaLight.label: Add Area Light
+  cmd.addCSGBox.desc: Place a CSG box primitive on the active world layer
+  cmd.addCSGBox.label: Add CSG Box
   cmd.addCamera3D.desc: Place a 3D perspective camera on the active world layer
   cmd.addCamera3D.label: Add 3D Camera
+  cmd.addDecal.desc: Place a projected 3D decal on the active world layer
+  cmd.addDecal.label: Add 3D Decal
+  cmd.addDirectionalLight.desc: Place a directional sun light on the active world layer
+  cmd.addDirectionalLight.label: Add Directional Light
+  cmd.addFogVolume.desc: Place a local volumetric fog box on the active world layer
+  cmd.addFogVolume.label: Add Fog Volume
+  cmd.addLabel3D.desc: Place a world-space 3D text label on the active world layer
+  cmd.addLabel3D.label: Add 3D Label
+  cmd.addLightProbeGrid.desc: Place a 3D light probe grid on the active world layer
+  cmd.addLightProbeGrid.label: Add Light Probe Grid
   cmd.addMeshBox.desc: Place a 3D box mesh on the active world layer
   cmd.addMeshBox.label: Add 3D Box
   cmd.addMeshSphere.desc: Place a 3D sphere mesh on the active world layer
   cmd.addMeshSphere.label: Add 3D Sphere
-  cmd.addCSGBox.desc: Place a CSG box primitive on the active world layer
-  cmd.addCSGBox.label: Add CSG Box
-  cmd.addFogVolume.desc: Place a local volumetric fog box on the active world layer
-  cmd.addFogVolume.label: Add Fog Volume
-  cmd.addSmokeDomain.desc: Place a 3D smoke/fire simulation domain on the active world layer
-  cmd.addSmokeDomain.label: Add Smoke Domain
-  cmd.addDecal.desc: Place a projected 3D decal on the active world layer
-  cmd.addDecal.label: Add 3D Decal
-  cmd.addLabel3D.desc: Place a world-space 3D text label on the active world layer
-  cmd.addLabel3D.label: Add 3D Label
   cmd.addPath3D.desc: Place a 3D spline path on the active world layer
   cmd.addPath3D.label: Add 3D Path
+  cmd.addPointLight.desc: Place a 3D point light on the active world layer
+  cmd.addPointLight.label: Add Point Light
+  cmd.addReflectionProbe.desc: Place a 3D reflection probe on the active world layer
+  cmd.addReflectionProbe.label: Add Reflection Probe
+  cmd.addSmokeDomain.desc: Place a 3D smoke/fire simulation domain on the active world layer
+  cmd.addSmokeDomain.label: Add Smoke Domain
   cmd.addSoundEmitter.desc: Place a spatial sound emitter on the active world layer
   cmd.addSoundEmitter.label: Add Sound Emitter
   cmd.addSoundZone.desc: Place an audio bus zone volume on the active world layer
   cmd.addSoundZone.label: Add Sound Zone
-  cmd.view3dIsometric.desc: Orbit the 3D camera to a 3/4 isometric angle
-  cmd.view3dIsometric.label: '3D View: Isometric'
-  inspectorExt.section.rendering: RENDERING & VISIBILITY
-  inspectorExt.section.modifiers: 3D MODIFIERS
-  inspectorExt.section.csg: CSG SOLID
-  inspectorExt.section.fogVolume: FOG VOLUME
-  inspectorExt.section.smokeDomain: SMOKE DOMAIN
-  inspectorExt.section.decal: 3D DECAL
-  inspectorExt.section.label3d: 3D LABEL
-  inspectorExt.section.sprite3d: 3D SPRITE
-  inspectorExt.section.particles3d: 3D PARTICLES
-  inspectorExt.section.fur: FUR STRANDS
-  inspectorExt.section.path3d: 3D PATH
-  inspectorExt.section.sound: SOUND EMITTER
-  inspectorExt.section.soundZone: SOUND ZONE
-  inspectorExt.visible: Visible
-  inspectorExt.modulate: Modulate
-  inspectorExt.selfModulate: Self-Modulate
-  inspectorExt.castShadow: Cast Shadow
-  inspectorExt.skipOcclusion: Skip Occlusion
-  inspectorExt.lightmapStatic: Bake Lightmap
-  inspectorExt.terrainPath: Terrain File
-  inspectorExt.modelLights: Model Lights
-  inspectorExt.subdivide: Subdivide Levels
-  inspectorExt.arrayCount: Array Count
-  inspectorExt.arrayOffsetX: Array Offset X
-  inspectorExt.csgOp: Boolean Op
-  inspectorExt.csgShape: CSG Shape
-  inspectorExt.csgBevel: Bevel Radius
-  inspectorExt.shape: Shape
-  inspectorExt.density: Density
-  inspectorExt.color: Color
-  inspectorExt.anisotropy: Anisotropy
-  inspectorExt.resolution: Resolution
-  inspectorExt.buoyancy: Buoyancy
-  inspectorExt.dissipation: Dissipation
-  inspectorExt.text: Text
-  inspectorExt.size: Size
-  inspectorExt.billboard: Billboard
-  inspectorExt.file: Resource File
-  inspectorExt.autostart: Autostart
-  inspectorExt.count: Strand Count
-  inspectorExt.length: Strand Length
-  inspectorExt.closed: Closed Loop
-  inspectorExt.addPoint: Add Waypoint
-  inspectorExt.volume: Volume
-  inspectorExt.loop: Loop
-  inspectorExt.bus: Audio Bus
-  inspectorExt.reverbSend: Reverb Send
+  cmd.addSpotLight.desc: Place a 3D spot light on the active world layer
+  cmd.addSpotLight.label: Add Spot Light
   cmd.agentPanel.desc: Toggle the right sidebar between the Agent panel and the Inspector
   cmd.agentPanel.label: Agent Panel
   cmd.agentTab.desc: Switch the right panel to the Agent thread
@@ -1385,6 +1336,8 @@ strings:
   cmd.attachReferenceImage.label: Attach Reference Image
   cmd.audioMixer.desc: Toggle the Audio Bus Mixer panel
   cmd.audioMixer.label: Audio Bus Mixer
+  cmd.bakeExport3d.desc: Toggle the 3D Bake, Path-Trace Render & GLB Export panel
+  cmd.bakeExport3d.label: 3D Bake, Render & Export
   cmd.bakeNavMesh3d.desc: Bake a 3D navigation mesh from the open scene's static geometry
   cmd.bakeNavMesh3d.label: Bake 3D NavMesh
   cmd.bakeProbes3d.desc: Bake all reflection probe cubemaps and light probe grids in the scene
@@ -1432,8 +1385,6 @@ strings:
   cmd.duplicate.label: Duplicate Selected Object
   cmd.editorSettings.desc: Configure editor language and appearance
   cmd.editorSettings.label: Editor Settings
-  cmd.bakeExport3d.desc: Toggle the 3D Bake, Path-Trace Render & GLB Export panel
-  cmd.bakeExport3d.label: 3D Bake, Render & Export
   cmd.environmentPanel.desc: Toggle the Scene Environment settings panel (sky, ambient, fog, tonemapping)
   cmd.environmentPanel.label: Scene Environment
   cmd.export.desc: Toggle the Export & Release Build panel
@@ -1702,6 +1653,8 @@ strings:
   cmd.view3dCamera.label: '3D View: Scene Camera'
   cmd.view3dFront.desc: Look at the 3D viewport's target from the front
   cmd.view3dFront.label: '3D View: Front'
+  cmd.view3dIsometric.desc: Orbit the 3D camera to a 3/4 isometric angle
+  cmd.view3dIsometric.label: '3D View: Isometric'
   cmd.view3dLeft.desc: Look at the 3D viewport's target from the left
   cmd.view3dLeft.label: '3D View: Left'
   cmd.view3dOrtho.desc: Switch the 3D viewport between perspective and orthographic projection
@@ -1947,23 +1900,23 @@ strings:
   cutscene.startLater: Start 0.1 s later
   cutscene.trackActivation: Activation
   cutscene.trackActor: Actor
+  cutscene.trackAim: Aim
   cutscene.trackAnimation: Animation
   cutscene.trackCamera: Camera
   cutscene.trackControl: Control
-  cutscene.trackIK: IK
-  cutscene.trackAim: Aim
-  cutscene.trackSplineIK: Spline IK
-  cutscene.trackRagdoll: Ragdoll
   cutscene.trackCopy: Copy Transform
-  cutscene.trackDriver: Driver
-  cutscene.trackParent: Parent
-  cutscene.trackSpring: Spring
-  cutscene.trackSimulation: 3D Simulation
-  cutscene.trackStretch: Stretch
   cutscene.trackDialogue: Dialogue
+  cutscene.trackDriver: Driver
+  cutscene.trackIK: IK
   cutscene.trackMusic: Music
+  cutscene.trackParent: Parent
+  cutscene.trackRagdoll: Ragdoll
   cutscene.trackSignal: Signals
+  cutscene.trackSimulation: 3D Simulation
   cutscene.trackSound: Sound
+  cutscene.trackSplineIK: Spline IK
+  cutscene.trackSpring: Spring
+  cutscene.trackStretch: Stretch
   cutscene.videoInfoMeta: 'Fit: {fit} · Skippable: {skippable}'
   cutscene.videoInfoTitle: Video cutscene · {source}
   cutscene.videoKind: video
@@ -2103,19 +2056,38 @@ strings:
   dtReview.toastReverted: Reverted {count} records
   dtReview.toastYours: '{count} of your edits'
   dtReview.was: was
+  envPanel.adjustments: Color Adjustments
+  envPanel.adjustments.brightness: Brightness
+  envPanel.adjustments.contrast: Contrast
+  envPanel.adjustments.lut: LUT Path
+  envPanel.adjustments.lutStrength: LUT Strength
+  envPanel.adjustments.saturation: Saturation
   envPanel.ambient: Ambient
   envPanel.ambientColor: Ambient Color
   envPanel.ambientIntensityLabel: Ambient Intensity
+  envPanel.antialiasing: Antialiasing
+  envPanel.autoExposure: Auto Exposure
+  envPanel.autoExposure.maxEV: Max EV
+  envPanel.autoExposure.minEV: Min EV
+  envPanel.autoExposure.scale: Scale
+  envPanel.autoExposure.speed: Adapt Speed
   envPanel.bakeProbes: Bake Probes
   envPanel.camera.add: Add 3D Camera
   envPanel.camera.current: Current
   envPanel.camera.currentLabel: Current Camera
+  envPanel.camera.dof: Depth of Field
+  envPanel.camera.dofBlur: Max Blur (px)
+  envPanel.camera.dofDist: Focus Distance
+  envPanel.camera.dofRange: Focus Range
   envPanel.camera.far: Far
   envPanel.camera.farLabel: Far Clip
   envPanel.camera.focalLength: Focal
   envPanel.camera.focalLengthLabel: Focal Length (mm)
   envPanel.camera.fov: FOV
   envPanel.camera.fovLabel: Field of View
+  envPanel.camera.lensFOV: Field of View
+  envPanel.camera.lensFocal: Focal Length (mm)
+  envPanel.camera.lensMode: Lens Mode
   envPanel.camera.lookThrough: Look Through
   envPanel.camera.near: Near
   envPanel.camera.nearLabel: Near Clip
@@ -2125,11 +2097,20 @@ strings:
   envPanel.camera.perspective: Perspective
   envPanel.camera.projection: Projection
   envPanel.camera.remove: Remove
+  envPanel.camera.sensorFit: Sensor Fit
+  envPanel.camera.sensorHeight: Sensor Height (mm)
+  envPanel.camera.sensorWidth: Sensor Width (mm)
+  envPanel.camera.shiftX: Lens Shift X
+  envPanel.camera.shiftY: Lens Shift Y
   envPanel.close: Close
   envPanel.exposure: Exposure
   envPanel.fog.exp: Exponential
   envPanel.fog.exp2: Exponential²
+  envPanel.fog.heightBase: Height Base
+  envPanel.fog.heightDensity: Height Density
+  envPanel.fog.heightFalloff: Height Falloff
   envPanel.fog.linear: Linear
+  envPanel.fog.maxOpacity: Max Opacity
   envPanel.fog.off: "Off"
   envPanel.fogColor: Fog Color
   envPanel.fogDensity: Density
@@ -2140,6 +2121,12 @@ strings:
   envPanel.fogModeLabel: Fog Mode
   envPanel.fogStart: Start
   envPanel.fogStartLabel: Fog Start
+  envPanel.glow: Bloom / Glow
+  envPanel.glow.halfRes: Half-Res
+  envPanel.glow.intensity: Bloom Intensity
+  envPanel.glow.radius: Radius
+  envPanel.glow.softKnee: Soft Knee
+  envPanel.glow.threshold: Threshold
   envPanel.ground: Ground
   envPanel.groundLabel: Sky Ground Color
   envPanel.hdrPath: HDR Path
@@ -2150,11 +2137,23 @@ strings:
   envPanel.horizonLabel: Sky Horizon Color
   envPanel.ibl: IBL
   envPanel.iblIntensityLabel: IBL Intensity
+  envPanel.lens: Lens & Film
+  envPanel.lens.ca: Chromatic Aberration
+  envPanel.lens.distortionK1: Distortion K1
+  envPanel.lens.distortionScale: Distortion Scale
+  envPanel.lens.grain: Film Grain
+  envPanel.lens.grainSize: Grain Size
+  envPanel.lens.vignette: Vignette Strength
+  envPanel.lens.vignetteRadius: Vignette Radius
   envPanel.light.add: Add Light
   envPanel.light.area: Area
+  envPanel.light.bake: Bake Mode
   envPanel.light.color: Color
   envPanel.light.colorLabel: Light Color
   envPanel.light.directional: Directional
+  envPanel.light.fadeBegin: Fade Begin
+  envPanel.light.fadeLength: Fade Length
+  envPanel.light.fadeShadow: Shadow Fade
   envPanel.light.height: Height
   envPanel.light.heightLabel: Area Light Height
   envPanel.light.innerCone: Inner Cone
@@ -2163,102 +2162,56 @@ strings:
   envPanel.light.intensityLabel: Light Intensity
   envPanel.light.kind: Kind
   envPanel.light.kindLabel: Light Kind
+  envPanel.light.lightMask: Light Mask
   envPanel.light.outerCone: Outer Cone
   envPanel.light.outerConeLabel: Outer Cone Degrees
   envPanel.light.point: Point
+  envPanel.light.projector: Projector Cookie
   envPanel.light.range: Range
   envPanel.light.rangeLabel: Light Range
   envPanel.light.remove: Remove Light
+  envPanel.light.shadowBias: Shadow Bias
+  envPanel.light.shadowCascades: Shadow Cascades
+  envPanel.light.shadowMask: Shadow Mask
+  envPanel.light.shadowMaxDist: Shadow Distance
+  envPanel.light.shadowNormalBias: Normal Bias
+  envPanel.light.shadowOpacity: Shadow Opacity
+  envPanel.light.shadowSoftness: Shadow Softness
   envPanel.light.shadows: Shadows
   envPanel.light.shadowsLabel: Cast Shadows
   envPanel.light.spot: Spot
+  envPanel.light.temperature: Temperature (K)
   envPanel.light.width: Width
   envPanel.light.widthLabel: Area Light Width
   envPanel.none: None
   envPanel.reset: Reset
   envPanel.section.fog: FOG
+  envPanel.section.grading: COLOR GRADING & LENS
+  envPanel.section.postfx: POST-PROCESSING
   envPanel.section.skyAmbient: SKY & AMBIENT
   envPanel.section.tonemapping: TONEMAPPING
   envPanel.sky: Sky
   envPanel.sky.color: Solid Color
   envPanel.sky.gradient: Gradient
   envPanel.sky.hdr: HDR Equirectangular
+  envPanel.sky.horizonCurve: Horizon Curve
   envPanel.sky.physical: Physical Atmosphere
   envPanel.sky.procedural: Procedural Sky
-  envPanel.sky.top: Top Color
-  envPanel.sky.horizonCurve: Horizon Curve
+  envPanel.sky.radianceSize: Radiance Size
   envPanel.sky.rotationY: Rotation Y (deg)
   envPanel.sky.sunDiskScale: Sun Disk Scale
-  envPanel.sky.radianceSize: Radiance Size
+  envPanel.sky.top: Top Color
   envPanel.sky.update: Update Mode
-  envPanel.fog.maxOpacity: Max Opacity
-  envPanel.fog.heightBase: Height Base
-  envPanel.fog.heightFalloff: Height Falloff
-  envPanel.fog.heightDensity: Height Density
-  envPanel.antialiasing: Antialiasing
-  envPanel.section.postfx: POST-PROCESSING
-  envPanel.glow: Bloom / Glow
-  envPanel.glow.intensity: Bloom Intensity
-  envPanel.glow.threshold: Threshold
-  envPanel.glow.softKnee: Soft Knee
-  envPanel.glow.radius: Radius
-  envPanel.glow.halfRes: Half-Res
-  envPanel.ssao: SSAO
-  envPanel.ssao.radius: AO Radius
-  envPanel.ssao.intensity: AO Intensity
-  envPanel.ssao.samples: AO Samples
-  envPanel.ssr: SSR
-  envPanel.ssr.maxSteps: Max Steps
-  envPanel.ssr.depthTolerance: Depth Tolerance
-  envPanel.ssr.roughnessCutoff: Roughness Cutoff
-  envPanel.autoExposure: Auto Exposure
-  envPanel.autoExposure.minEV: Min EV
-  envPanel.autoExposure.maxEV: Max EV
-  envPanel.autoExposure.speed: Adapt Speed
-  envPanel.autoExposure.scale: Scale
-  envPanel.section.grading: COLOR GRADING & LENS
-  envPanel.adjustments: Color Adjustments
-  envPanel.adjustments.brightness: Brightness
-  envPanel.adjustments.contrast: Contrast
-  envPanel.adjustments.saturation: Saturation
-  envPanel.adjustments.lut: LUT Path
-  envPanel.adjustments.lutStrength: LUT Strength
-  envPanel.lens: Lens & Film
-  envPanel.lens.ca: Chromatic Aberration
-  envPanel.lens.distortionK1: Distortion K1
-  envPanel.lens.distortionScale: Distortion Scale
-  envPanel.lens.vignette: Vignette Strength
-  envPanel.lens.vignetteRadius: Vignette Radius
-  envPanel.lens.grain: Film Grain
-  envPanel.lens.grainSize: Grain Size
-  envPanel.light.temperature: Temperature (K)
-  envPanel.light.bake: Bake Mode
-  envPanel.light.projector: Projector Cookie
-  envPanel.light.shadowBias: Shadow Bias
-  envPanel.light.shadowNormalBias: Normal Bias
-  envPanel.light.shadowOpacity: Shadow Opacity
-  envPanel.light.shadowSoftness: Shadow Softness
-  envPanel.light.shadowCascades: Shadow Cascades
-  envPanel.light.shadowMaxDist: Shadow Distance
-  envPanel.light.fadeBegin: Fade Begin
-  envPanel.light.fadeLength: Fade Length
-  envPanel.light.fadeShadow: Shadow Fade
-  envPanel.light.lightMask: Light Mask
-  envPanel.light.shadowMask: Shadow Mask
-  envPanel.camera.lensMode: Lens Mode
-  envPanel.camera.lensFOV: Field of View
-  envPanel.camera.lensFocal: Focal Length (mm)
-  envPanel.camera.sensorWidth: Sensor Width (mm)
-  envPanel.camera.sensorHeight: Sensor Height (mm)
-  envPanel.camera.sensorFit: Sensor Fit
-  envPanel.camera.shiftX: Lens Shift X
-  envPanel.camera.shiftY: Lens Shift Y
-  envPanel.camera.dof: Depth of Field
-  envPanel.camera.dofDist: Focus Distance
-  envPanel.camera.dofRange: Focus Range
-  envPanel.camera.dofBlur: Max Blur (px)
   envPanel.skyColor: Sky Color
   envPanel.skyKindLabel: Sky Kind
+  envPanel.ssao: SSAO
+  envPanel.ssao.intensity: AO Intensity
+  envPanel.ssao.radius: AO Radius
+  envPanel.ssao.samples: AO Samples
+  envPanel.ssr: SSR
+  envPanel.ssr.depthTolerance: Depth Tolerance
+  envPanel.ssr.maxSteps: Max Steps
+  envPanel.ssr.roughnessCutoff: Roughness Cutoff
   envPanel.title: Scene Environment
   envPanel.tonemap.aces: ACES
   envPanel.tonemap.agx: AgX
@@ -2476,7 +2429,6 @@ strings:
   firstRun.tipGotIt: Got it
   firstRun.tipNext: Next
   firstRun.tipStepOf: '{current} of {total}'
-  firstRun.backToStart: Back to Start
   firstRun.tryAgain: Try again
   firstRun.whatHappensNext: WHAT HAPPENS NEXT
   gizmo.rotate: Rotate
@@ -2907,8 +2859,57 @@ strings:
   inspectorEditExtra.origin: Origin
   inspectorEditExtra.particleAtlas: Particle Atlas
   inspectorEditExtra.particleEmitterFile: Particle Emitter File
+  inspectorExt.addPoint: Add Waypoint
+  inspectorExt.anisotropy: Anisotropy
+  inspectorExt.arrayCount: Array Count
+  inspectorExt.arrayOffsetX: Array Offset X
+  inspectorExt.autostart: Autostart
+  inspectorExt.billboard: Billboard
+  inspectorExt.buoyancy: Buoyancy
+  inspectorExt.bus: Audio Bus
+  inspectorExt.castShadow: Cast Shadow
+  inspectorExt.closed: Closed Loop
+  inspectorExt.color: Color
+  inspectorExt.count: Strand Count
+  inspectorExt.csgBevel: Bevel Radius
+  inspectorExt.csgOp: Boolean Op
+  inspectorExt.csgShape: CSG Shape
+  inspectorExt.density: Density
+  inspectorExt.dissipation: Dissipation
+  inspectorExt.file: Resource File
+  inspectorExt.length: Strand Length
+  inspectorExt.lightmapStatic: Bake Lightmap
+  inspectorExt.loop: Loop
+  inspectorExt.modelLights: Model Lights
+  inspectorExt.modulate: Modulate
+  inspectorExt.resolution: Resolution
+  inspectorExt.reverbSend: Reverb Send
+  inspectorExt.section.csg: CSG SOLID
+  inspectorExt.section.decal: 3D DECAL
+  inspectorExt.section.fogVolume: FOG VOLUME
+  inspectorExt.section.fur: FUR STRANDS
+  inspectorExt.section.label3d: 3D LABEL
+  inspectorExt.section.modifiers: 3D MODIFIERS
+  inspectorExt.section.particles3d: 3D PARTICLES
+  inspectorExt.section.path3d: 3D PATH
+  inspectorExt.section.rendering: RENDERING & VISIBILITY
+  inspectorExt.section.smokeDomain: SMOKE DOMAIN
+  inspectorExt.section.sound: SOUND EMITTER
+  inspectorExt.section.soundZone: SOUND ZONE
+  inspectorExt.section.sprite3d: 3D SPRITE
+  inspectorExt.selfModulate: Self-Modulate
+  inspectorExt.shape: Shape
+  inspectorExt.size: Size
+  inspectorExt.skipOcclusion: Skip Occlusion
+  inspectorExt.subdivide: Subdivide Levels
+  inspectorExt.terrainPath: Terrain File
+  inspectorExt.text: Text
+  inspectorExt.visible: Visible
+  inspectorExt.volume: Volume
   inspectorExtra.activeLOD: Active LOD
   inspectorExtra.addVertex: + Vertex
+  inspectorExtra.autoscrollX: Autoscroll X
+  inspectorExtra.autoscrollY: Autoscroll Y
   inspectorExtra.clearFieldFilter: Clear field filter
   inspectorExtra.cmdDeleteProperty: Delete property {key}
   inspectorExtra.cmdRevertLayerField: Revert {field} on layer {layer}
@@ -2923,8 +2924,10 @@ strings:
   inspectorExtra.fitToModelBounds: Fit to Model Bounds
   inspectorExtra.gridMap: GridMap
   inspectorExtra.inheritedLayerNote: Inherited from base scene; edits here are saved under layerOverrides.
+  inspectorExtra.layerOpacity: Opacity
   inspectorExtra.layerScreen: layer · screen
   inspectorExtra.layerSpace: layer · {space}
+  inspectorExtra.layerTint: Tint
   inspectorExtra.layerWorld: layer · world
   inspectorExtra.lodCulled: Culled ({count} levels)
   inspectorExtra.lodLevel: LOD {level} / {count}
@@ -2944,14 +2947,10 @@ strings:
   inspectorExtra.repeatH: Repeat H
   inspectorExtra.repeatHeight: Repeat Height
   inspectorExtra.repeatW: Repeat W
-  inspectorExtra.autoscrollX: Autoscroll X
-  inspectorExtra.autoscrollY: Autoscroll Y
-  inspectorExtra.layerOpacity: Opacity
-  inspectorExtra.layerTint: Tint
   inspectorExtra.repeatWidth: Repeat Width
-  inspectorExtra.section.layerAppearance: APPEARANCE & AUTOSCROLL
   inspectorExtra.screenSpaceNote: Screen-space layers ignore camera parallax and repeat.
   inspectorExtra.section.camera3d: CAMERA 3D
+  inspectorExtra.section.layerAppearance: APPEARANCE & AUTOSCROLL
   inspectorExtra.section.light3d: LIGHT 3D
   inspectorExtra.section.lightProbeGrid: LIGHT PROBE GRID
   inspectorExtra.section.parallax: PARALLAX
@@ -3115,62 +3114,62 @@ strings:
   mainLayoutExtra.sketchStatus: Sketch layer · scene {x}, {y} · Sketch · {tool}
   mainLayoutExtra.stampSuffix: ' | Stamp: {w}x{h}'
   material.close: Close
+  material.field.alphaCutoff: Alpha Cutoff
+  material.field.alphaMode: Alpha Mode
+  material.field.anisotropy: Anisotropy
+  material.field.anisotropyRot: Anisotropy Rotation
+  material.field.backlightColor: Backlight Color
+  material.field.backlightStrength: Backlight Strength
   material.field.baseColor: Base Color
   material.field.blend: Blend
+  material.field.clearcoat: Clearcoat
+  material.field.clearcoatRoughness: Clearcoat Roughness
+  material.field.cull: Face Culling
+  material.field.depthTest: Depth Test
+  material.field.depthWrite: Depth Write
   material.field.doubleSided: Double-sided
   material.field.emissive: Emissive
   material.field.emissiveLabel: Emissive Color
+  material.field.emissiveMap: Emissive Map
+  material.field.emissiveStrength: Emissive Strength
+  material.field.filter: Texture Filter
   material.field.flags: Flags
+  material.field.ior: IOR
   material.field.metallic: Metallic
+  material.field.metallicMap: Metallic Map
   material.field.name: Name
   material.field.nameLabel: Material Name
   material.field.namePlaceholder: Optional display name
-  material.field.opacity: Opacity
-  material.field.roughness: Roughness
-  material.field.texture: Texture
-  material.field.unlit: Unlit
-  material.field.clearcoat: Clearcoat
-  material.field.clearcoatRoughness: Clearcoat Roughness
-  material.field.transmission: Transmission
-  material.field.ior: IOR
-  material.field.anisotropy: Anisotropy
-  material.field.anisotropyRot: Anisotropy Rotation
-  material.field.vertexColors: Vertex Colors
   material.field.normalMap: Normal Map
   material.field.normalScale: Normal Scale
+  material.field.opacity: Opacity
   material.field.ormMap: ORM Map
-  material.field.metallicMap: Metallic Map
-  material.field.roughnessMap: Roughness Map
-  material.field.emissiveMap: Emissive Map
-  material.field.emissiveStrength: Emissive Strength
-  material.field.shading: Shading Model
-  material.field.toonBands: Toon Bands
-  material.field.toonRim: Toon Rim
-  material.field.outlineWidth: Outline Width
   material.field.outlineColor: Outline Color
   material.field.outlineSpace: Outline Space
+  material.field.outlineWidth: Outline Width
+  material.field.procedural: Procedural Base
+  material.field.repeat: Texture Repeat
   material.field.rimAmount: Rim Amount
   material.field.rimTint: Rim Tint
-  material.field.backlightColor: Backlight Color
-  material.field.backlightStrength: Backlight Strength
-  material.field.alphaMode: Alpha Mode
-  material.field.alphaCutoff: Alpha Cutoff
-  material.field.cull: Face Culling
-  material.field.depthWrite: Depth Write
-  material.field.depthTest: Depth Test
-  material.field.uvScale: UV Scale
-  material.field.uvOffset: UV Offset
-  material.field.triplanar: Triplanar UV
-  material.field.filter: Texture Filter
-  material.field.repeat: Texture Repeat
-  material.field.procedural: Procedural Base
+  material.field.roughness: Roughness
+  material.field.roughnessMap: Roughness Map
   material.field.shader: Custom Shader
-  material.section.pbrAdv: ADVANCED PBR
-  material.section.maps: TEXTURE MAPS
-  material.section.stylized: SHADING & STYLIZED
-  material.section.renderState: RENDER STATE & UV
-  material.section.custom: PROCEDURAL & SHADER
+  material.field.shading: Shading Model
+  material.field.texture: Texture
+  material.field.toonBands: Toon Bands
+  material.field.toonRim: Toon Rim
+  material.field.transmission: Transmission
+  material.field.triplanar: Triplanar UV
+  material.field.unlit: Unlit
+  material.field.uvOffset: UV Offset
+  material.field.uvScale: UV Scale
+  material.field.vertexColors: Vertex Colors
   material.save: Save Material
+  material.section.custom: PROCEDURAL & SHADER
+  material.section.maps: TEXTURE MAPS
+  material.section.pbrAdv: ADVANCED PBR
+  material.section.renderState: RENDER STATE & UV
+  material.section.stylized: SHADING & STYLIZED
   material.shape.cube: Cube
   material.shape.sphere: Sphere
   material.shape.sprite: Sprite
@@ -3187,6 +3186,7 @@ strings:
   menu.askAgent: Ask the Agent About Selection
   menu.askFrozenFrame: Something Looks Wrong
   menu.audioMixer: Audio Bus Mixer
+  menu.bakeExport3d: 3D Bake & Export
   menu.buildRelease: Build & Release...
   menu.changes: Changes & Commit
   menu.checkForUpdates: Check for Updates...
@@ -3204,7 +3204,6 @@ strings:
   menu.duplicate: Duplicate
   menu.edit: Edit
   menu.editorSettings: Editor Settings...
-  menu.bakeExport3d: 3D Bake & Export
   menu.environmentPanel: Scene Environment
   menu.eraseTile: Erase Tile
   menu.export: Export & Release...
@@ -4159,6 +4158,9 @@ strings:
   projectSettings.window.appearanceLabel: Window Appearance
   projectSettings.window.appearanceLight: Light
   projectSettings.window.appearanceSystem: System (default)
+  projectSettings.window.fullscreen: Fullscreen
+  projectSettings.window.fullscreenHelp: Request fullscreen mode when the game window starts.
+  projectSettings.window.fullscreenLabel: Start in fullscreen
   projectSettings.window.heading: WINDOW
   projectSettings.window.height: Height
   projectSettings.window.heightHelp: Logical window height in points
@@ -4177,9 +4179,6 @@ strings:
   projectSettings.window.minWidthLabel: Window Min Width
   projectSettings.window.resizable: Resizable
   projectSettings.window.resizableHelp: Allow players to resize the desktop window
-  projectSettings.window.fullscreen: Fullscreen
-  projectSettings.window.fullscreenHelp: Request fullscreen mode when the game window starts.
-  projectSettings.window.fullscreenLabel: Start in fullscreen
   projectSettings.window.resizableLabel: Window Resizable
   projectSettings.window.title: Title
   projectSettings.window.titleBar: Title bar
@@ -5039,6 +5038,7 @@ strings:
   startScreen.creatingProjectHeading: CREATING PROJECT…
   startScreen.creationFailedHeading: PROJECT CREATION FAILED
   startScreen.creationOutputHeading: PROJECT CREATION OUTPUT
+  startScreen.examplesHeading: EXAMPLES
   startScreen.filterAll: All
   startScreen.filterGenre: Genre
   startScreen.filterGenre.action: Action
@@ -5091,7 +5091,6 @@ strings:
   startScreen.pickedTemplateDefault: 'Template: Starter'
   startScreen.projectNameLabel: Project name
   startScreen.projectNamePlaceholder: my-game
-  startScreen.examplesHeading: EXAMPLES
   startScreen.recentHeading: RECENT
   startScreen.relTime.daysAgo: '{count} days ago'
   startScreen.relTime.hoursAgo: '{count} hours ago'
@@ -5680,9 +5679,9 @@ strings:
   viewport3d.axisLeft: View from -X (left)
   viewport3d.axisRight: View from +X (right)
   viewport3d.axisTop: View from +Y (top)
-  viewport3d.camera: Camera
   viewport3d.bake: Bake
   viewport3d.bakeLabel: Toggle 3D Bake, Render & Export panel
+  viewport3d.camera: Camera
   viewport3d.env: Env
   viewport3d.envLabel: Toggle Scene Environment settings
   viewport3d.focus: Focus
@@ -5714,6 +5713,16 @@ strings:
   viewport3d.ortho: Ortho
   viewport3d.orthographic: Orthographic
   viewport3d.orthographicKey: Orthographic ({key})
+  viewport3d.overlayGrid: 3D Grid
+  viewport3d.overlayGridLabel: Toggle 3D ground grid in the viewport
+  viewport3d.overlayLOD: LOD
+  viewport3d.overlayLODLabel: Toggle active LOD indicators in the 3D viewport
+  viewport3d.overlayNavMesh: 3D NavMesh
+  viewport3d.overlayNavMeshLabel: Toggle the 3D navigation mesh overlay in the viewport
+  viewport3d.overlayOccluders: Occluders
+  viewport3d.overlayOccludersLabel: Toggle occluder volume visualization in the 3D viewport
+  viewport3d.overlayStats: Render Stats
+  viewport3d.overlayStatsLabel: Toggle RenderStats overlay in the 3D viewport
   viewport3d.overlays3d: 3D Overlays
   viewport3d.persp: Persp
   viewport3d.perspective: Perspective
@@ -5726,16 +5735,6 @@ strings:
   viewport3d.placeSnapLabel: Snap placed models to the grid
   viewport3d.projection: Projection
   viewport3d.resetView: Reset view
-  viewport3d.overlayGrid: 3D Grid
-  viewport3d.overlayGridLabel: Toggle 3D ground grid in the viewport
-  viewport3d.overlayLOD: LOD
-  viewport3d.overlayLODLabel: Toggle active LOD indicators in the 3D viewport
-  viewport3d.overlayNavMesh: 3D NavMesh
-  viewport3d.overlayNavMeshLabel: Toggle the 3D navigation mesh overlay in the viewport
-  viewport3d.overlayOccluders: Occluders
-  viewport3d.overlayOccludersLabel: Toggle occluder volume visualization in the 3D viewport
-  viewport3d.overlayStats: Render Stats
-  viewport3d.overlayStatsLabel: Toggle RenderStats overlay in the 3D viewport
   viewport3d.shadingDepth: Depth
   viewport3d.shadingLit: Lit
   viewport3d.shadingMenuLabel: 3D Shading

@@ -344,7 +344,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 							Min:      0,
 							Max:      1,
 							Step:     0.05,
-							Format:   func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) },
+							Format:   func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) },
 							Disabled: disabled,
 							Style:    core.Style{Width: core.Pct(100)},
 							Value: func() float64 {
@@ -490,7 +490,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			},
 		}
 	}
-	formatNum := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	formatNum := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
 	editMat := func(label string, fn func(*resource.Material)) {
 		ed.report(ed.EditMaterial(label, func(m *resource.Material) error {
 			fn(m)

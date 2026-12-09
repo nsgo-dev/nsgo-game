@@ -3410,8 +3410,13 @@ func (e *Editor) AddCutsceneClip(trackIdx int) error {
 		case cutscene.TrackCamera:
 			if e.cutscene.scene3D != nil {
 				cl.Action = cutscene.ActionShot
+				cl.Pos = &[3]float32{0, 2, 5}
+				cl.LookAt = &[3]float32{0, 0, 0}
 			} else {
 				cl.Action = cutscene.ActionHold
+				var zero float32
+				cl.ToX = &zero
+				cl.ToY = &zero
 			}
 		case cutscene.TrackActor:
 			if e.cutscene.scene3D != nil {

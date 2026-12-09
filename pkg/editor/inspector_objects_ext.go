@@ -100,7 +100,7 @@ func inspectorExtendedObjectSections(
 	editDisabled := func() bool {
 		return disabled() || localObj == nil
 	}
-	fmtF := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	fmtF := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
 	fmtI := func(v float64) string { return strconv.Itoa(int(math.Round(v))) }
 
 	var sections []core.Node
