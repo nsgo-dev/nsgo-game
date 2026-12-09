@@ -567,8 +567,12 @@ type Hooks struct {
 	CheckCompatibility func(projectDir, engineVersion string, logf func(LogLevel, string)) (CompatLevel, string, error)
 	// RunDoctor runs `go tool nsgo doctor` and writes output lines to logf.
 	RunDoctor func(logf func(LogLevel, string)) error
-	// RunKiln runs a `kiln` command (or `game render` fallback) and writes output lines to logf.
+	// RunKiln runs a `kiln` command (or built-in `game` fallback) and writes output lines to logf.
 	RunKiln func(args []string, logf func(LogLevel, string)) error
+	// FindKiln resolves an installed `kiln` CLI binary path on this host, or returns "".
+	FindKiln func() string
+	// InstallKiln installs the `kiln` CLI (via local sibling checkout or `go install`) and returns its binary path.
+	InstallKiln func(repoDir string, logf func(LogLevel, string)) (string, error)
 	// RunCommand runs an external CLI command in dir and streams output to logf (used by plugins such as git, butler, blender).
 	RunCommand func(dir, name string, args []string, logf func(LogLevel, string)) error
 	// RunGameTool runs a `game` subcommand (such as `steam`, `size`, `check`) in dir and streams output to logf.

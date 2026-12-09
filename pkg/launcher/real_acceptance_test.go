@@ -161,27 +161,39 @@ layers:
 	app.Settle()
 	app.Screenshot("acceptance/08-real-git-workbench")
 
-	// 7. Real Kiln view: empty state first, then loaded real scene.v2 file!
+	// 7. Real Kiln view: empty state first (with CLI banner if kiln is absent), then real `RunKilnInit` + open log + long toast, then loaded scene.v2!
 	l.Navigate(launcher.ViewKiln)
 	app.Settle()
 	app.Screenshot("acceptance/09-real-kiln-empty")
+
+	// Actually click "New Asset -> character" in real mode and verify it scaffolds and loads a real scene!
+	l.RunKilnInit("character")
+	app.Settle()
+	if !l.Kiln().HasScene {
+		t.Fatal("expected RunKilnInit(character) to create and load a real scene.yaml in real mode")
+	}
+	l.Flash("这是一条用于验收测试的超长错误提示信息：用于验证 Toast 在打开构建日志抽屉时自动换行且不会超出右侧窗口边界")
+	app.Settle()
+	app.Screenshot("acceptance/10-real-kiln-init-and-toast")
+	l.ToggleLog() // close log drawer
+	l.ClearToast()
 
 	if err := l.OpenKilnScene(sceneFile); err != nil {
 		t.Fatalf("OpenKilnScene: %v", err)
 	}
 	app.Settle()
-	app.Screenshot("acceptance/10-real-kiln-loaded")
+	app.Screenshot("acceptance/11-real-kiln-loaded")
 
 	// 8. Real Library (shows real workspace game), Settings Account & About
 	l.Navigate(launcher.ViewLibrary)
 	app.Settle()
-	app.Screenshot("acceptance/11-real-library")
+	app.Screenshot("acceptance/12-real-library")
 
 	l.OpenAccountSettings()
 	app.Settle()
-	app.Screenshot("acceptance/12-real-settings-account")
+	app.Screenshot("acceptance/13-real-settings-account")
 
 	l.SetSettingsSection("about")
 	app.Settle()
-	app.Screenshot("acceptance/13-real-settings-about")
+	app.Screenshot("acceptance/14-real-settings-about")
 }

@@ -59,8 +59,8 @@ func kilnView(l *Launcher) core.Node {
 				core.View{
 					Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: 2, Background: groupDot(node.Group), FlexShrink: core.Shrink(0)},
 				},
-				core.Text{Content: node.Label, Style: core.Style{FlexGrow: 1, FontFamily: monoFont, FontSize: 12, Color: fg}},
-				core.Text{Content: node.Kind, Style: core.Style{FontSize: 11, Color: colMuted}},
+				core.Text{Content: node.Label, Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 12, Color: fg, TextOverflow: core.EllipsizeTail}},
+				core.Text{Content: node.Kind, Style: core.Style{FontSize: 11, Color: colMuted, FlexShrink: core.Shrink(0)}},
 			},
 		})
 	}
@@ -460,14 +460,34 @@ func kilnView(l *Launcher) core.Node {
 	}
 
 	// Bottom: 6 Kiln output pipeline cards
+	hasKilnCLI := l.IsSeeded() || ks.KilnCLIPath != ""
 	outCards := make([]core.Node, 0, len(ks.Outputs))
 	for _, o := range ks.Outputs {
 		out := o
+		builtinFallback := out.ID == "bake" || out.ID == "export"
+		needsKiln := !hasKilnCLI && !builtinFallback
+		cmdLabel := out.Command
+		if !hasKilnCLI {
+			switch out.ID {
+			case "bake":
+				cmdLabel = "game bake lightmaps"
+			case "export":
+				cmdLabel = "game export glb -o " + out.DoneNote
+			}
+		}
 		noteTxt := l.tr("还没有运行", "Not run yet")
 		noteCol := colMuted
 		btnTxt := l.tr("运行", "Run")
 		btnBg := colAccent
-		if out.Done {
+		btnFg := colWhite
+		btnRim := colBtnRim
+		if needsKiln {
+			noteTxt = l.tr("需要安装 kiln CLI", "Requires kiln CLI")
+			btnTxt = l.tr("安装 kiln", "Install")
+			btnBg = colBtn
+			btnFg = colBody
+			btnRim = colFieldRim
+		} else if out.Done {
 			noteTxt = out.DoneNote
 			noteCol = colLive
 			btnTxt = l.tr("重新运行", "Re-run")
@@ -503,10 +523,14 @@ func kilnView(l *Launcher) core.Node {
 							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
 							Children: []core.Node{
 								core.Text{Content: out.Label, Style: core.Style{FontSize: 13, Color: colText}},
-								core.Text{Content: out.Command, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+								core.Text{Content: cmdLabel, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail}},
 							},
 						},
-						studioBtn("kiln-out-run-"+out.ID, btnTxt, nil, btnBg, colWhite, colBtnRim, 28, 10, 12, 500, func() {
+						studioBtn("kiln-out-run-"+out.ID, btnTxt, nil, btnBg, btnFg, btnRim, 28, 10, 12, 500, func() {
+							if needsKiln {
+								l.InstallKilnCLI()
+								return
+							}
 							l.RunKilnOutput(out.ID)
 						}),
 					},
@@ -631,18 +655,66 @@ func kilnView(l *Launcher) core.Node {
 		}
 	}
 
+	// Real-mode Kiln CLI status banner (when kiln is not installed yet).
+	var kilnStatusBanner core.Node
+	if !l.IsSeeded() && ks.KilnCLIPath == "" {
+		instLbl := l.tr("安装 Kiln CLI", "Install Kiln CLI")
+		if ks.KilnInstalling {
+			instLbl = l.tr("安装中...", "Installing...")
+		}
+		kilnStatusBanner = core.View{
+			TestID: "kiln-cli-banner",
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(12, 16),
+				Gap:            12,
+				Background:     core.RGBA(0xFFC14D, 0.08),
+				BorderWidth:    1,
+				BorderColor:    core.RGBA(0xFFC14D, 0.35),
+				CornerRadius:   8,
+			},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
+					Children: []core.Node{
+						core.Text{
+							Content: l.tr("未检测到 kiln CLI（内置新建场景、烘焙光照、glTF 导出已可直接运行）", "kiln CLI not detected (built-in scene init, lightmap bake, and glTF export work out of the box)"),
+							Style:   core.Style{FontSize: 13, FontWeight: 500, Color: colWarn},
+						},
+						core.Text{
+							Content: l.tr("安装 kiln 后即可直接运行动画 GIF、多视角、转台、8 方向精灵表与模型导入。", "Install kiln to enable animated GIF, multi-view sheets, turntables, 8-direction sprites, and model import."),
+							Style:   core.Style{FontSize: 12, Color: colSecondary},
+						},
+					},
+				},
+				primaryBtn("kiln-install-btn", instLbl, nil, 32, func() {
+					l.InstallKilnCLI()
+				}),
+			},
+		}
+	}
+
+	headerTitleKids := []core.Node{
+		core.Text{Content: l.tr("建模", "Modeling"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
+		core.Text{Content: "Kiln", Style: core.Style{FontSize: 13, Color: colMuted, FlexShrink: core.Shrink(0)}},
+	}
+	if !l.IsSeeded() && ks.KilnCLIPath != "" {
+		headerTitleKids = append(headerTitleKids, badgePill(l.tr("kiln 已就绪", "kiln ready"), core.RGBA(0x3DDC84, 0.14), colLive, true))
+	}
+	if ks.ScenePath != "" {
+		headerTitleKids = append(headerTitleKids, core.Text{Content: ks.ScenePath, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}})
+	}
+
 	pageKids := []core.Node{
 		// Header
 		core.View{
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
 			Children: []core.Node{
 				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 10, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-					Children: []core.Node{
-						core.Text{Content: l.tr("建模", "Modeling"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
-						core.Text{Content: "Kiln", Style: core.Style{FontSize: 13, Color: colMuted, FlexShrink: core.Shrink(0)}},
-						core.Text{Content: ks.ScenePath, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
-					},
+					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+					Children: headerTitleKids,
 				},
 				core.View{
 					Style: core.Style{Direction: core.Row, Gap: 8, FlexShrink: core.Shrink(0)},
@@ -679,6 +751,9 @@ func kilnView(l *Launcher) core.Node {
 				}
 			},
 		},
+	}
+	if kilnStatusBanner != nil {
+		pageKids = append(pageKids, kilnStatusBanner)
 	}
 	if realSceneBar != nil {
 		pageKids = append(pageKids, realSceneBar)

@@ -64,11 +64,7 @@ func pluginsView(l *Launcher) core.Node {
 							l.RescanPluginsDir()
 						}),
 						outlineBtn("plugins-open-dir-btn", l.tr("插件目录", "Plugins Folder"), colBody, colFieldRim, 32, func() {
-							dir := l.Config().PluginsDir
-							if dir == "" {
-								dir = "~/sdk/nsgo/plugins"
-							}
-							l.RevealPath(dir)
+							l.OpenPluginsDir()
 						}),
 						primaryBtn("plugins-install-local-btn", l.tr("安装本地插件", "Install Local"), lucide.Plus, 32, func() {
 							l.OpenInstallPlugin()

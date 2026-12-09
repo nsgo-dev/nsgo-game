@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -13,6 +14,7 @@ import (
 // It subscribes to l's state revisions and installs desktop keyboard shortcuts
 // (Ctrl+K / Cmd+K for the command palette, Ctrl+N / Cmd+N for New Project, and Escape to dismiss overlays).
 func LauncherView(cx *core.Scope, l *Launcher) core.Node {
+	desktop.SetTitle(cx, "NSGo Game Launcher")
 	rev := core.NewSignal(cx, l.Revision())
 	unsub := l.Subscribe(func() {
 		cx.Post(func() {

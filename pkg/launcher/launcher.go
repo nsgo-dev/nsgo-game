@@ -107,6 +107,8 @@ type Launcher struct {
 	kilnSceneInput  string
 	kilnLocalScenes []string
 	kilnCheckIssues []string
+	kilnBinPath     string
+	kilnInstalling  bool
 	kilnNodes       []KilnNode
 	kilnMaterials   []KilnMaterial
 	kilnOutputs     []KilnOutput
@@ -245,6 +247,12 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.RunKiln != nil {
 		hooks.RunKiln = opts.Hooks.RunKiln
+	}
+	if opts.Hooks.FindKiln != nil {
+		hooks.FindKiln = opts.Hooks.FindKiln
+	}
+	if opts.Hooks.InstallKiln != nil {
+		hooks.InstallKiln = opts.Hooks.InstallKiln
 	}
 	if opts.Hooks.RunCommand != nil {
 		hooks.RunCommand = opts.Hooks.RunCommand
@@ -604,10 +612,13 @@ func New(opts Options) *Launcher {
 		l.pubVer = l.projects[0].Version
 	}
 
-	// In real (non-seeded) mode, discover locally playable games and local `.scene.yaml` assets.
+	// In real (non-seeded) mode, discover locally playable games, local `.scene.yaml` assets, and installed `kiln` CLI.
 	if !opts.SeedDefaults {
 		l.games, l.gamesUsedBytes = DiscoverLocalGames(cfg.GamesDir, l.projects)
 		l.kilnLocalScenes = DiscoverLocalScenes(opts.RepoDir, l.projects)
+		if l.hooks.FindKiln != nil {
+			l.kilnBinPath = l.hooks.FindKiln()
+		}
 		for i := range l.kilnOutputs {
 			if l.kilnOutputs[i].ID == "export" {
 				l.kilnOutputs[i].Command = "kiln export -o scene.glb"
@@ -3002,26 +3013,28 @@ func (l *Launcher) SetEngineDir(dir string) {
 
 // KilnState summarizes the active Kiln viewport and inspector state.
 type KilnState struct {
-	ScenePath    string
-	HasScene     bool
-	Nodes        []KilnNode
-	SelectedNode KilnNode
-	IsolateKey   string
-	Shading      string
-	Camera       string
-	Azimuth      int
-	Skeleton     bool
-	Frame        int
-	Playing      bool
-	Materials    []KilnMaterial
-	SelectedMat  KilnMaterial
-	CheckFixed   bool
-	CheckIssues  []string
-	Outputs      []KilnOutput
-	InitMenuOpen bool
-	OverlayText  string
-	CommandText  string
-	TimelineOff  bool
+	ScenePath      string
+	HasScene       bool
+	KilnCLIPath    string
+	KilnInstalling bool
+	Nodes          []KilnNode
+	SelectedNode   KilnNode
+	IsolateKey     string
+	Shading        string
+	Camera         string
+	Azimuth        int
+	Skeleton       bool
+	Frame          int
+	Playing        bool
+	Materials      []KilnMaterial
+	SelectedMat    KilnMaterial
+	CheckFixed     bool
+	CheckIssues    []string
+	Outputs        []KilnOutput
+	InitMenuOpen   bool
+	OverlayText    string
+	CommandText    string
+	TimelineOff    bool
 }
 
 // Kiln returns a snapshot of the Kiln 3D workspace state.
@@ -3089,26 +3102,28 @@ func (l *Launcher) Kiln() KilnState {
 	issues := make([]string, len(l.kilnCheckIssues))
 	copy(issues, l.kilnCheckIssues)
 	return KilnState{
-		ScenePath:    l.kilnScenePath,
-		HasScene:     len(l.kilnNodes) > 0,
-		Nodes:        nodes,
-		SelectedNode: sel,
-		IsolateKey:   isoKey,
-		Shading:      l.kilnShading,
-		Camera:       l.kilnCamera,
-		Azimuth:      l.kilnAzimuth,
-		Skeleton:     l.kilnSkeleton,
-		Frame:        l.kilnFrame,
-		Playing:      l.kilnPlaying,
-		Materials:    mats,
-		SelectedMat:  mat,
-		CheckFixed:   l.kilnFixed,
-		CheckIssues:  issues,
-		Outputs:      outs,
-		InitMenuOpen: l.kInitOpen,
-		OverlayText:  overlay,
-		CommandText:  cmd,
-		TimelineOff:  staticMode,
+		ScenePath:      l.kilnScenePath,
+		HasScene:       len(l.kilnNodes) > 0,
+		KilnCLIPath:    l.kilnBinPath,
+		KilnInstalling: l.kilnInstalling,
+		Nodes:          nodes,
+		SelectedNode:   sel,
+		IsolateKey:     isoKey,
+		Shading:        l.kilnShading,
+		Camera:         l.kilnCamera,
+		Azimuth:        l.kilnAzimuth,
+		Skeleton:       l.kilnSkeleton,
+		Frame:          l.kilnFrame,
+		Playing:        l.kilnPlaying,
+		Materials:      mats,
+		SelectedMat:    mat,
+		CheckFixed:     l.kilnFixed,
+		CheckIssues:    issues,
+		Outputs:        outs,
+		InitMenuOpen:   l.kInitOpen,
+		OverlayText:    overlay,
+		CommandText:    cmd,
+		TimelineOff:    staticMode,
 	}
 }
 
@@ -3287,12 +3302,28 @@ func (l *Launcher) ToggleKilnInitMenu() {
 	l.notify(subs)
 }
 
-// RunKilnInit runs `kiln init <kind>` via Hooks.RunKiln and logs the result.
+// RunKilnInit runs `kiln init <kind>` via Hooks.RunKiln (or creates a real scene.v2 scaffold
+// when `kiln` CLI is not installed yet), logs the result, and loads the created scene.
 func (l *Launcher) RunKilnInit(kind string) {
 	l.mu.Lock()
 	l.kInitOpen = false
 	l.showLog = true
 	kilnFn := l.hooks.RunKiln
+	seeded := l.seeded
+	baseDir := ""
+	if !seeded {
+		if p := l.findProjectLocked(l.openProjID); p != nil && strings.TrimSpace(p.Path) != "" {
+			baseDir = expandHome(p.Path)
+		} else if len(l.projects) > 0 && strings.TrimSpace(l.projects[0].Path) != "" {
+			baseDir = expandHome(l.projects[0].Path)
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			baseDir = filepath.Join(home, "code", "kiln-assets")
+		}
+	}
+	targetDir := filepath.Join("assets", kind)
+	if baseDir != "" {
+		targetDir = filepath.Join(baseDir, "assets", kind)
+	}
 	l.logs = append(l.logs, LogEntry{
 		Text:  fmt.Sprintf("%s     $ kiln init %s", l.nowHM(), kind),
 		Level: LogInfo,
@@ -3303,7 +3334,11 @@ func (l *Launcher) RunKilnInit(kind string) {
 
 	l.runAsync(func() {
 		if kilnFn != nil {
-			if err := kilnFn([]string{"init", kind}, l.AppendLog); err != nil {
+			args := []string{"init", kind}
+			if !seeded && targetDir != "" {
+				args = append(args, targetDir)
+			}
+			if err := kilnFn(args, l.AppendLog); err != nil {
 				l.mu.Lock()
 				l.logs = append(l.logs, LogEntry{
 					Text:  fmt.Sprintf(l.trLocked("%s     kiln init %s 失败：%v", "%s     kiln init %s failed: %v"), l.nowHM(), kind, err),
@@ -3316,16 +3351,100 @@ func (l *Launcher) RunKilnInit(kind string) {
 				return
 			}
 		}
+		// If a real `.scene.yaml` was created inside targetDir, load it right away into Kiln!
+		createdScene := ""
+		if !seeded && targetDir != "" {
+			if entries, err := os.ReadDir(targetDir); err == nil {
+				for _, ent := range entries {
+					if !ent.IsDir() && strings.HasSuffix(strings.ToLower(ent.Name()), ".scene.yaml") {
+						createdScene = filepath.Join(targetDir, ent.Name())
+						break
+					}
+				}
+			}
+		}
 		l.mu.Lock()
 		l.logs = append(l.logs, LogEntry{
-			Text:  fmt.Sprintf("%s     $ kiln init %s → assets/%s/", l.nowHM(), kind, kind),
+			Text:  fmt.Sprintf("%s     $ kiln init %s → %s", l.nowHM(), kind, shortenHome(targetDir)),
 			Level: LogSuccess,
 		})
-		l.toast = fmt.Sprintf(l.trLocked("kiln init %s：已创建 assets/%s/", "kiln init %s: created assets/%s/"), kind, kind)
+		if !l.seeded {
+			l.kilnLocalScenes = DiscoverLocalScenes(l.repoDir, l.projects)
+		}
+		l.toast = fmt.Sprintf(l.trLocked("已创建 %s 资产：%s", "Created %s asset: %s"), kind, shortenHome(targetDir))
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+		if createdScene != "" {
+			_ = l.OpenKilnScene(createdScene)
+		}
+	})
+}
+
+// InstallKilnCLI installs the `kiln` CLI via Hooks.InstallKiln and updates Kiln availability.
+func (l *Launcher) InstallKilnCLI() {
+	l.mu.Lock()
+	if l.kilnInstalling {
+		l.mu.Unlock()
+		return
+	}
+	installFn := l.hooks.InstallKiln
+	repoDir := l.repoDir
+	if installFn == nil {
+		l.toast = l.trLocked("当前平台不支持自动安装 kiln CLI", "Automatic kiln CLI install unavailable on this platform")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	l.kilnInstalling = true
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{
+		Text:  l.nowHM() + "     正在安装 kiln CLI...",
+		Level: LogAccent,
+	})
+	l.toast = l.trLocked("正在后台安装 Kiln CLI，可在下方构建日志查看进度", "Installing Kiln CLI; check Build Log for progress")
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	l.runAsync(func() {
+		bin, err := installFn(repoDir, l.AppendLog)
+		l.mu.Lock()
+		l.kilnInstalling = false
+		if err != nil {
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s     安装 kiln CLI 失败：%v", l.nowHM(), err),
+				Level: LogError,
+			})
+			l.toast = l.trLocked("安装 Kiln CLI 失败：", "Kiln CLI install failed: ") + err.Error()
+		} else {
+			l.kilnBinPath = bin
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s     kiln CLI 已就绪：%s", l.nowHM(), shortenHome(bin)),
+				Level: LogSuccess,
+			})
+			l.toast = l.trLocked("Kiln CLI 安装完成，全部建模渲染管线已可用", "Kiln CLI installed; all modeling pipelines are ready")
+		}
 		s := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(s)
 	})
+}
+
+// OpenPluginsDir ensures the configured local plugins directory exists on disk and opens it in the file manager.
+func (l *Launcher) OpenPluginsDir() {
+	l.mu.Lock()
+	dir := strings.TrimSpace(l.cfg.PluginsDir)
+	if dir == "" {
+		dir = "~/sdk/nsgo/plugins"
+	}
+	l.mu.Unlock()
+	exp := expandHome(dir)
+	if exp != "" {
+		_ = os.MkdirAll(exp, 0o755)
+	}
+	l.RevealPath(dir)
 }
 
 // RunKilnOutput runs one of the six Kiln output pipelines via Hooks.RunKiln and logs the result.
@@ -3340,6 +3459,13 @@ func (l *Launcher) RunKilnOutput(id string) {
 	}
 	if idx < 0 {
 		l.mu.Unlock()
+		return
+	}
+	if !l.seeded && strings.TrimSpace(l.kilnScenePath) == "" {
+		l.toast = l.trLocked("请先在上方打开一个 .scene.yaml 场景文件，或点右上角「新建资产」", "Open a .scene.yaml file above or click New Asset first")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
 		return
 	}
 	out := &l.kilnOutputs[idx]

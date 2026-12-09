@@ -32,5 +32,5 @@ func ShowSize(l *Launcher, width, height core.Points) {
 	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		return LauncherView(cx, l)
-	}, nsgo.WindowSize(width, height))
+	}, nsgo.WindowSize(width, height), nsgo.Appearance(core.AppearanceDark))
 }

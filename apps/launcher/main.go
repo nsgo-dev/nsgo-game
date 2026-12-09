@@ -29,7 +29,7 @@ func launcherArgs(args []string) []string {
 	}
 	if len(filtered) > 0 {
 		switch filtered[0] {
-		case "editor", "release", "render", "dev", "check", "new", "launcher", "steam", "size", "pack", "assets":
+		case "editor", "release", "render", "bake", "export", "sprite", "dev", "check", "new", "launcher", "steam", "size", "pack", "assets":
 			return filtered
 		}
 	}

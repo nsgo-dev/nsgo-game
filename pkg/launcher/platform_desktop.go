@@ -49,6 +49,8 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		SwitchEngine:       switchEngineDesktop,
 		CheckCompatibility: checkCompatibilityDesktop,
 		RunKiln:            func(args []string, logf func(LogLevel, string)) error { return runKilnDesktop(gameBin, args, logf) },
+		FindKiln:           findKilnBinary,
+		InstallKiln:        installKilnDesktop,
 		RunCommand:         runCommandDesktop,
 		RunGameTool: func(dir string, args []string, logf func(LogLevel, string)) error {
 			return runGameToolDesktop(gameBin, dir, args, logf)
@@ -121,8 +123,69 @@ func copyClipboardDesktop(text string) error {
 }
 
 func runDoctorDesktop(logf func(LogLevel, string)) error {
-	cmd := exec.Command("go", "tool", "nsgo", "doctor")
+	if hasNSGoToolInGoMod(".") {
+		cmd := exec.Command("go", "tool", "nsgo", "doctor")
+		return streamCommand(cmd, logf)
+	}
+	if bin := findGoToolBinary("nsgo"); bin != "" {
+		cmd := exec.Command(bin, "doctor")
+		return streamCommand(cmd, logf)
+	}
+	cmd := exec.Command("go", "run", "github.com/nsgo-dev/nsgo/cmd/nsgo@v0.5.0", "doctor")
 	return streamCommand(cmd, logf)
+}
+
+func hasNSGoToolInGoMod(dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for cur := abs; ; cur = filepath.Dir(cur) {
+		if data, err := os.ReadFile(filepath.Join(cur, "go.mod")); err == nil {
+			return strings.Contains(string(data), "github.com/nsgo-dev/nsgo/cmd/nsgo")
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+	}
+}
+
+func findGoToolBinary(name string) string {
+	exeName := name
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	if bin, err := exec.LookPath(exeName); err == nil {
+		return bin
+	}
+	var dirs []string
+	if gobin := strings.TrimSpace(os.Getenv("GOBIN")); gobin != "" {
+		dirs = append(dirs, gobin)
+	}
+	if gopath := strings.TrimSpace(os.Getenv("GOPATH")); gopath != "" {
+		for _, gp := range filepath.SplitList(gopath) {
+			if gp != "" {
+				dirs = append(dirs, filepath.Join(gp, "bin"))
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs,
+			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, ".local", "bin"),
+		)
+	}
+	if runtime.GOOS == "darwin" {
+		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+	}
+	for _, d := range dirs {
+		cand := filepath.Join(d, exeName)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	return ""
 }
 
 func buildProjectDesktop(req BuildRequest, logf func(LogLevel, string)) error {
@@ -243,31 +306,168 @@ func launchDemoDesktop(pm *processManager, id, demoDir string, logf func(LogLeve
 	return pm.Start("demo:"+id, cmd, logf, onExit)
 }
 
+func findKilnBinary() string {
+	return findGoToolBinary("kiln")
+}
+
+func installKilnDesktop(repoDir string, logf func(LogLevel, string)) (string, error) {
+	// Prefer a local sibling kiln-app checkout when present (for example in an nsgo-dev workspace).
+	var localKilnDir string
+	if exp := expandHome(strings.TrimSpace(repoDir)); exp != "" {
+		cur := exp
+		for i := 0; i < 4; i++ {
+			cand := filepath.Join(filepath.Dir(cur), "kiln-app", "apps", "kiln")
+			if _, err := os.Stat(filepath.Join(cand, "cmd", "kiln")); err == nil {
+				localKilnDir = cand
+				break
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var cmd *exec.Cmd
+	if localKilnDir != "" {
+		if logf != nil {
+			logf(LogInfo, fmt.Sprintf("$ (cd %s && go install ./cmd/kiln)", shortenHome(localKilnDir)))
+		}
+		cmd = exec.CommandContext(ctx, "go", "install", "./cmd/kiln")
+		cmd.Dir = localKilnDir
+	} else {
+		const modTarget = "github.com/nsgo-dev/kiln-app/apps/kiln/cmd/kiln@latest"
+		if logf != nil {
+			logf(LogInfo, "$ go install "+modTarget)
+		}
+		cmd = exec.CommandContext(ctx, "go", "install", modTarget)
+	}
+	if err := streamCommand(cmd, logf); err != nil {
+		return "", fmt.Errorf("install kiln: %w", err)
+	}
+	bin := findKilnBinary()
+	if bin == "" {
+		return "", fmt.Errorf("kiln installed, but binary not found in PATH or GOPATH/bin")
+	}
+	if logf != nil {
+		logf(LogSuccess, "kiln installed at "+shortenHome(bin))
+	}
+	return bin, nil
+}
+
 func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) error {
-	if bin, err := exec.LookPath("kiln"); err == nil {
+	scenePath := ""
+	for _, a := range args {
+		if strings.HasSuffix(a, ".yaml") || strings.HasSuffix(a, ".yml") {
+			if _, err := os.Stat(expandHome(a)); err == nil {
+				scenePath = expandHome(a)
+				break
+			}
+		}
+	}
+	if bin := findKilnBinary(); bin != "" {
 		cmd := exec.Command(bin, args...)
+		if scenePath != "" {
+			cmd.Dir = filepath.Dir(scenePath)
+		}
 		return streamCommand(cmd, logf)
 	}
-	// If `kiln` is not installed, fall back to `game render` when a real scene YAML file is present on disk.
-	if len(args) >= 2 && args[0] == "render" {
-		scenePath := ""
-		for _, a := range args[1:] {
-			if strings.HasSuffix(a, ".yaml") || strings.HasSuffix(a, ".yml") {
-				if _, err := os.Stat(expandHome(a)); err == nil {
-					scenePath = expandHome(a)
+	if len(args) == 0 {
+		return fmt.Errorf("未安装 kiln CLI，请点击上方「安装 Kiln CLI」")
+	}
+	// Built-in `game` CLI fallbacks that work out of the box without installing external `kiln`:
+	// render, bake (lightmaps), export (glb), and init (real scene.v2 YAML scaffold).
+	switch args[0] {
+	case "render":
+		if scenePath != "" {
+			outPNG := strings.TrimSuffix(scenePath, filepath.Ext(scenePath)) + ".png"
+			if logf != nil {
+				logf(LogInfo, "使用内置 game render 渲染 "+filepath.Base(scenePath))
+			}
+			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "render", "-out", outPNG, scenePath)
+			return streamCommand(cmd, logf)
+		}
+	case "bake":
+		if scenePath != "" {
+			if logf != nil {
+				logf(LogInfo, "使用内置 game bake lightmaps 烘焙 "+filepath.Base(scenePath))
+			}
+			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "bake", "lightmaps", scenePath)
+			return streamCommand(cmd, logf)
+		}
+	case "export":
+		if scenePath != "" {
+			outGLB := strings.TrimSuffix(strings.TrimSuffix(scenePath, ".scene.yaml"), ".yaml") + ".glb"
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "-o" || args[i] == "-out" {
+					outGLB = args[i+1]
+					if !filepath.IsAbs(outGLB) {
+						outGLB = filepath.Join(filepath.Dir(scenePath), outGLB)
+					}
 					break
 				}
 			}
-		}
-		if scenePath != "" {
 			if logf != nil {
-				logf(LogInfo, "kiln not found in PATH; running game render "+scenePath)
+				logf(LogInfo, "使用内置 game export glb 导出 "+filepath.Base(outGLB))
 			}
-			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "render", scenePath)
+			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "export", "glb", "-o", outGLB, scenePath)
 			return streamCommand(cmd, logf)
 		}
+	case "init":
+		kind := "scene"
+		if len(args) >= 2 && strings.TrimSpace(args[1]) != "" {
+			kind = strings.TrimSpace(args[1])
+		}
+		targetDir := filepath.Join("assets", kind)
+		if len(args) >= 3 && strings.TrimSpace(args[2]) != "" {
+			targetDir = expandHome(strings.TrimSpace(args[2]))
+		}
+		created, err := scaffoldKilnSceneAsset(targetDir, kind)
+		if err != nil {
+			return err
+		}
+		if logf != nil {
+			logf(LogSuccess, "已生成真实场景文件 "+shortenHome(created))
+		}
+		return nil
 	}
-	return fmt.Errorf("kiln CLI not found in PATH (install kiln or open a local .scene.yaml file)")
+	return fmt.Errorf("未安装 kiln CLI，请先点击页面上方「安装 Kiln CLI」后再执行 %s", args[0])
+}
+
+func scaffoldKilnSceneAsset(dir, kind string) (string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create asset dir: %w", err)
+	}
+	slug := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(kind), " ", "-"))
+	if slug == "" {
+		slug = "scene"
+	}
+	scenePath := filepath.Join(dir, slug+".scene.yaml")
+	title := strings.ToUpper(slug[:1]) + slug[1:]
+	content := fmt.Sprintf(`# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+name: %s Asset
+layers:
+  - name: studio
+    space: world
+    objects:
+      - id: main_camera
+        name: Main Camera
+        kind: camera
+      - id: key_light
+        name: Key Light
+        kind: light
+      - id: %s_root
+        name: %s Root
+        kind: mesh
+`, title, slug, title)
+	if err := os.WriteFile(scenePath, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return scenePath, nil
 }
 
 // --- Real Engine Discovery, Releases, Install, Remove, Switch & Compatibility ---

@@ -50,27 +50,39 @@ func overlaysView(l *Launcher) []core.Node {
 }
 
 func toastPill(l *Launcher, msg string) core.Node {
+	st := core.Style{
+		Position:     core.Absolute,
+		Right:        core.Pt(24),
+		ZIndex:       70,
+		MaxWidth:     core.Pt(420),
+		Direction:    core.Row,
+		AlignItems:   core.AlignStart,
+		Gap:          10,
+		Padding:      core.Symmetric(10, 14),
+		Background:   colBtn,
+		BorderWidth:  1,
+		BorderColor:  colBtnRim,
+		CornerRadius: 8,
+		Overflow:     core.Hidden,
+	}
+	if l.ShowLog() {
+		st.Top = core.Pt(70)
+	} else {
+		st.Bottom = core.Pt(52)
+	}
 	return core.View{
-		TestID: "launcher-toast",
-		Style: core.Style{
-			Position:     core.Absolute,
-			Right:        core.Pt(24),
-			Bottom:       core.Pt(52),
-			ZIndex:       70,
-			MaxWidth:     core.Pt(440),
-			Direction:    core.Row,
-			AlignItems:   core.AlignCenter,
-			Gap:          10,
-			Padding:      core.Symmetric(10, 14),
-			Background:   colBtn,
-			BorderWidth:  1,
-			BorderColor:  colBtnRim,
-			CornerRadius: 8,
-		},
+		TestID:  "launcher-toast",
+		Style:   st,
 		OnPress: func(core.PressEvent) { l.ClearToast() },
 		Children: []core.Node{
-			statusDot(colAccentText, 6),
-			core.Text{Content: msg, Style: core.Style{FontSize: 13, Color: colText}},
+			core.View{
+				Style:    core.Style{Padding: core.Edges{Top: 6}, FlexShrink: core.Shrink(0)},
+				Children: []core.Node{statusDot(colAccentText, 6)},
+			},
+			core.Text{
+				Content: msg,
+				Style:   core.Style{FontSize: 13, LineHeight: 19, Color: colText, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+			},
 		},
 	}
 }
