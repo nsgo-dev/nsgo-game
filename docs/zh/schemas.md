@@ -194,6 +194,6 @@ data, err := s.Marshal()
 - `sourcedocs.PackageDocs(dir)`（位于 `github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs`）把一个包的文档注释读入 `Options.Docs`，每个属性都以对应字段的注释作说明，同时避免将 `go/parser` 链接进运行时游戏构建。
 - `schemadocs.Docs(pkg)`（位于 `github.com/nsgo-dev/game/pkg/jsonschema/schemadocs`）返回每个已发布 Schema 的包（如 `"cutscene"` 或 `"sceneformat"`）的同一份文档注释，取自构建时嵌入的副本，因此不带源码树发布的程序也能像已发布的 Schema 一样描述字段。`gameschema` 负责写出这份副本，副本过期时其 `-check` 会失败；从不调用 `Docs` 的程序不会链接它。
 - `cutscene.Schema(version, opts)` 构建 `cutscene.v1.json` 或 `cutscene.v2.json`，包含 Go 类型无法表达的规则，`opts` 为零值时逐字节一致。`sceneformat.SceneSchema` 通过 `schemadocs` 描述字段，与 `scene.v4.json` 相同。
-- `resource.Schema(opts)` 构建 `resource.v1.json`，即每种内置类型一个分支的 `oneOf`；`resource.KindSchema(kind, opts)` 单独构建其中一个分支，作为带自身 `definitions` 的根 Schema，供已知文件类型的工具使用，这样错误的键会针对该类型报告，而不是报告与所有分支都不匹配。插件类型没有 Schema。
+- `resource.Schema(opts)` 构建 `resource.v1.json`，即每种内置类型一个分支的 `oneOf`；`resource.KindSchema(kind, opts)` 单独构建其中一个分支，作为带自身 `definitions` 的根 Schema，供已知文件类型的工具使用，这样错误的键会针对该类型报告，而不是报告与所有分支都不匹配。`opts.Docs` 为 nil 时，两者都用 `schemadocs` 描述字段。插件类型没有 Schema。
 - `Schema.Marshal()` 以固定的键顺序写出缩进的 JSON，相同的类型总是得到相同的字节。
 - `Schema.Validate(v)` 和 `Schema.ValidateYAML(data)` 按 `Reflect` 写出的关键字检查值，返回 `*ValidationError`，列出每个问题及其 JSON Pointer 路径，例如 `/layers/0/objects/1/alpha: 1.5 is greater than the maximum 1`，或 `/layers/0/nmae: unknown key "nmae" (known keys: name, space, …)`。`ValidateYAML` 按语言服务器的方式读取 YAML：键是字符串，时间戳是字符串，合并键会被合并，同一映射中重复的键会报错，别名会在上限内展开。

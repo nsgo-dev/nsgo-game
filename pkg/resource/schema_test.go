@@ -152,3 +152,29 @@ func resolveRefs(t *testing.T, s *jsonschema.Schema, defs map[string]*jsonschema
 	c.Definitions = nil
 	return &c
 }
+
+// TestSchemaMatchesPublished checks that Schema, describing fields from schemadocs rather than the package sources, builds the published resource.v1.json byte for byte, and that KindSchema describes fields too.
+func TestSchemaMatchesPublished(t *testing.T) {
+	s, err := resource.Schema(jsonschema.Options{ID: resource.SchemaURL, Title: "NSGo game resource (version 1)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join("..", "..", "apps", "website", "public", "schemas", "resource.v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Error("Schema differs from the published resource.v1.json; run go run ./tools/gameschema")
+	}
+	m, err := resource.KindSchema(resource.KindMaterial, jsonschema.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Property("roughness").Description == "" {
+		t.Error("KindSchema(material) has no description for roughness")
+	}
+}

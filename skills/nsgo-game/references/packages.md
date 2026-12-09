@@ -277,6 +277,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/datatable/datatablewatch` | Experimental | Hot reload of `datatable.Table` through a `tooling/hotreload` watcher |
 | `game/pkg/importsettings` | Experimental | `<asset>.import.yaml` sidecar parser and encoder |
 | `game/pkg/jsonschema` | Experimental | JSON Schema builder and validator with JSON Pointer error paths |
+| `game/pkg/jsonschema/schemadocs` | Experimental | Embedded doc comments of the packages with published schemas, for describing schemas without the source tree |
 | `game/pkg/jsonschema/sourcedocs` | Experimental | Go source doc-comment extractor for `jsonschema.Options.Docs` (kept out of runtime builds) |
 | `game/pkg/ktx2` | Experimental | KTX2 texture encoder (BC1, BC3, ETC2, RGBA8, mipmaps, sRGB) |
 | `game/pkg/tooling/assetbuild` | Experimental | Incremental asset pipeline driven by `game.yaml` |

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"
 )
 
 // SchemaURL is where the JSON Schema of version 1 resource files is published. Encode names it in a yaml-language-server comment on a file's first line, so editors and AI tools validate and complete resource files as they are written.
@@ -32,10 +34,11 @@ var schemaKinds = []struct {
 	{KindLabelStyle, reflect.TypeFor[LabelStyle]()},
 }
 
-// Schema returns the draft-07 JSON Schema of version 1 resource files, for an editor or AI tool to validate and complete them while they are written.
+// Schema returns the draft-07 JSON Schema of version 1 resource files, for an editor or AI tool to validate and complete them while they are written. A nil opts.Docs takes this package's doc comments from schemadocs and a nil opts.Types the published duration form, so with the published ID and title it is resource.v1.json.
 //
 // A resource file is one of the built-in kinds, so the schema is a oneOf over one schema per kind, each the one KindSchema returns for it: each names its `type` and `version` as the only allowed values, and refuses keys its kind does not define, as Parse does. A plugin kind registered with RegisterKind has fields this schema cannot know, so no arm covers it.
 func Schema(opts jsonschema.Options) (*jsonschema.Schema, error) {
+	opts = withDefaults(opts)
 	root := &jsonschema.Schema{
 		Schema:      jsonschema.Draft07,
 		ID:          opts.ID,
@@ -74,10 +77,11 @@ func Schema(opts jsonschema.Options) (*jsonschema.Schema, error) {
 	return root, nil
 }
 
-// KindSchema returns the draft-07 JSON Schema of version 1 resource files of the built-in kind kind, as a root schema with its own definitions, for a tool that knows a file's kind and wants errors about that kind's fields instead of a mismatch against every arm of Schema's oneOf. It is the arm Schema has for kind, with opts' ID and Title, and opts' Description when it is set.
+// KindSchema returns the draft-07 JSON Schema of version 1 resource files of the built-in kind kind, as a root schema with its own definitions, for a tool that knows a file's kind and wants errors about that kind's fields instead of a mismatch against every arm of Schema's oneOf. It is the arm Schema has for kind, with opts' ID and Title, and opts' Description when it is set; nil opts.Docs and opts.Types take the published ones, as in Schema.
 //
 // It returns an error for a kind that is not built in, including a plugin kind registered with RegisterKind, whose fields belong to the plugin.
 func KindSchema(kind Kind, opts jsonschema.Options) (*jsonschema.Schema, error) {
+	opts = withDefaults(opts)
 	for _, sk := range schemaKinds {
 		if sk.kind != kind {
 			continue
@@ -93,6 +97,19 @@ func KindSchema(kind Kind, opts jsonschema.Options) (*jsonschema.Schema, error) 
 		return s, nil
 	}
 	return nil, fmt.Errorf("resource: no schema for kind %q: KindSchema covers the built-in kinds only", kind)
+}
+
+// withDefaults returns opts with what resource.v1.json is built with where opts leaves it unset: this package's doc comments from schemadocs as Docs, so a program built without the source tree describes the fields too, and a time.Duration written as a Go duration string or integer nanoseconds as Types.
+func withDefaults(opts jsonschema.Options) jsonschema.Options {
+	if opts.Docs == nil {
+		opts.Docs = schemadocs.Docs("resource")
+	}
+	if opts.Types == nil {
+		opts.Types = map[reflect.Type]*jsonschema.Schema{
+			reflect.TypeFor[time.Duration](): {Types: []jsonschema.Type{jsonschema.TypeString, jsonschema.TypeInteger}},
+		}
+	}
+	return opts
 }
 
 // kindArm returns the schema of kind, whose files Parse decodes into typ, without the root keywords $schema, $id and title, and with the definitions its $refs point at.
