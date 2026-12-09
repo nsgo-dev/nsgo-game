@@ -91,9 +91,6 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 			t.Fatalf("example %q missing clay clone for Clay shading", ex.ID)
 		}
 		t.Logf("example %q: cold=%v tris=%d meshes=%d", ex.ID, coldDur, s3d.triCount, s3d.meshCount)
-		if ex.ID == "mech-drone" && s3d.triCount > 20000 {
-			t.Fatalf("mech-drone triangle count %d regressed above 20000 (excessive CSG union?)", s3d.triCount)
-		}
 		if ex.ID == "lantern-shrine" {
 			for _, dr := range s3d.built.Drawables {
 				for _, p := range dr.Parts {
@@ -166,17 +163,17 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	clear(kilnSceneCache)
 	kilnSceneCacheMu.Unlock()
 	l.CloseKilnScene()
-	l.OpenKilnExampleAsync("mech-drone")
+	l.OpenKilnExampleAsync("boombox")
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		ks := l.Kiln()
-		if ks.HasScene && !ks.Loading && ks.ExampleID == "mech-drone" && l.KilnScene3D() != nil {
+		if ks.HasScene && !ks.Loading && ks.ExampleID == "boombox" && l.KilnScene3D() != nil {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	ksAsync := l.Kiln()
-	if !ksAsync.HasScene || ksAsync.Loading || ksAsync.ExampleID != "mech-drone" {
+	if !ksAsync.HasScene || ksAsync.Loading || ksAsync.ExampleID != "boombox" {
 		t.Fatalf("OpenKilnExampleAsync did not finish cleanly: %+v", ksAsync)
 	}
 
@@ -212,7 +209,7 @@ func TestKilnOutputProgressGuardPreviewAndOpen(t *testing.T) {
 				<-release
 				// Write fake output GIF + contact PNG beside the scene so artifact resolution finds them.
 				scene := args[len(args)-1]
-				outDir := filepath.Join(filepath.Dir(scene), "out", "knight-keep-frames")
+				outDir := filepath.Join(filepath.Dir(scene), "out", "vintage-lantern-frames")
 				_ = os.MkdirAll(outDir, 0o755)
 				_ = os.WriteFile(filepath.Join(outDir, "anim.gif"), []byte("GIF89a"), 0o644)
 				_ = os.WriteFile(filepath.Join(outDir, "contact.png"), []byte{0x89, 'P', 'N', 'G'}, 0o644)
@@ -222,7 +219,7 @@ func TestKilnOutputProgressGuardPreviewAndOpen(t *testing.T) {
 	})
 	defer l.Close()
 
-	if err := l.OpenKilnExample("knight-keep"); err != nil {
+	if err := l.OpenKilnExample("vintage-lantern"); err != nil {
 		t.Fatal(err)
 	}
 	l.RunKilnOutput("frames")
@@ -308,16 +305,16 @@ func TestKilnReal3DViewportVisualAcceptance(t *testing.T) {
 	}
 	capture("02-lantern-shrine-lit")
 
-	if err := l.OpenKilnExample("mech-drone"); err != nil {
+	if err := l.OpenKilnExample("boombox"); err != nil {
 		t.Fatal(err)
 	}
-	capture("03-mech-drone-lit")
+	capture("03-boombox-lit")
 
 	l.SetKilnShading("clay")
-	capture("04-mech-drone-clay")
+	capture("04-boombox-clay")
 
 	l.SetKilnShading("normal")
-	capture("05-mech-drone-normal")
+	capture("05-boombox-normal")
 
 	if err := l.OpenKilnExample("battle-helmet"); err != nil {
 		t.Fatal(err)

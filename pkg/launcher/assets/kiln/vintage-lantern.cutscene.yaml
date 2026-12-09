@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: vintage-lantern.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Lantern Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_lantern
+        label: Lantern 360 Orbit
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: vintage_lantern_model
+        offset: [0.35, 1.45, 0]
+        fov: 40
+        radius: 4.2
+        height: 1.95
+        startAngle: 20
+        endAngle: 380

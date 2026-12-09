@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: antique-camera.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Camera Orbit
+    kind: camera
+    clips:
+      - id: orbit_camera
+        label: Vintage Camera Turntable
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: antique_camera_model
+        offset: [0, 1.35, 0]
+        fov: 40
+        radius: 3.95
+        height: 2.05
+        startAngle: 30
+        endAngle: 390

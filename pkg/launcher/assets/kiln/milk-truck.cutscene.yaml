@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
+version: 2
+kind: timeline
+scene: milk-truck.scene.yaml
+length: 2s
+tracks:
+  - id: camera
+    name: Vehicle Orbit Camera
+    kind: camera
+    clips:
+      - id: orbit_truck
+        label: Vehicle 360 Turntable
+        start: 0s
+        duration: 2s
+        easing: linear
+        action: orbit
+        target: milk_truck_model
+        offset: [0, 0.65, 0]
+        fov: 38
+        radius: 4.1
+        height: 1.70
+        startAngle: 40
+        endAngle: 400

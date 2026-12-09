@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: Vintage Milk Truck
+environment:
+  sky:
+    kind: gradient
+    zenith: '#284a7a'
+    horizon: '#8fb4dc'
+    ground: '#222b38'
+  ambientColor: '#9ab2cf'
+  ambientIntensity: 0.56
+  iblIntensity: 0.85
+  tonemapping: aces
+  exposure: 1.12
+layers:
+  - name: lighting
+    objects:
+      - id: main_camera
+        name: Vehicle Camera
+        x: 2.55
+        "y": 1.68
+        posZ: 3.15
+        rotX: -0.22
+        rotY: 0.68
+        camera:
+          projection: perspective
+          fov: 38
+          near: 0.1
+          far: 80
+          current: true
+      - id: sunlight_key
+        name: Daylight Sun Key
+        rotX: -0.68
+        rotY: 0.58
+        light:
+          kind: directional
+          color: '#fff6e3'
+          intensity: 3.3
+          shadows: true
+      - id: sky_fill
+        name: Sky Bounce Fill
+        x: -2.6
+        "y": 2.2
+        posZ: -1.8
+        light:
+          kind: point
+          color: '#9ec5ff'
+          intensity: 5.0
+          range: 9.0
+  - name: stage
+    objects:
+      - id: road_plinth
+        name: Studio Tarmac Pad
+        children:
+          - id: asphalt_disc
+            csg: {shape: cylinder, radius: 2.25, topRadius: 2.18, height: 0.16, segments: 48}
+            material: materials/stone_dark.material.yaml
+            "y": -0.08
+          - id: road_stripe_1
+            csg: {shape: box, size: [0.14, 0.02, 0.85]}
+            material: materials/hazard_yellow.material.yaml
+            "y": 0.01
+            posZ: -1.15
+          - id: road_stripe_2
+            csg: {shape: box, size: [0.14, 0.02, 0.85]}
+            material: materials/hazard_yellow.material.yaml
+            "y": 0.01
+            posZ: 1.15
+  - name: hero
+    objects:
+      - id: milk_truck_model
+        name: Cesium Vintage Milk Truck
+        "y": 0.04
+        scaleX: 0.55
+        scaleY: 0.55
+        scaleZ: 0.55
+        rotY: 0.18
+        model: models/milktruck/CesiumMilkTruck.gltf
