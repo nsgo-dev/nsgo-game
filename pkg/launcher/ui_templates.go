@@ -80,7 +80,7 @@ func templatesView(l *Launcher) core.Node {
 					Style: core.Style{
 						Position:    core.Relative,
 						Width:       core.Pct(100),
-						Height:      core.Pt(132),
+						Height:      core.Pt(168),
 						Borders:     core.Edges{Bottom: 1},
 						BorderColor: colCardBorder,
 						Overflow:    core.Hidden,

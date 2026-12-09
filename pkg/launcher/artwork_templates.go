@@ -1,14 +1,57 @@
 package launcher
 
 import (
+	"embed"
 	"math"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// templatePreviewCanvas draws a schematic visual preview for each of the 34 official
-// NSGo Game and NSGo App starter templates.
+//go:embed assets/templates/*.jpg
+var templateArtworkFS embed.FS
+
+var (
+	templateArtOnce sync.Once
+	templateArtMap  map[string][]byte
+)
+
+func loadTemplateArtwork(id string) ([]byte, bool) {
+	templateArtOnce.Do(func() {
+		templateArtMap = make(map[string][]byte, 36)
+		entries, err := templateArtworkFS.ReadDir("assets/templates")
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if len(name) <= 4 || name[len(name)-4:] != ".jpg" {
+				continue
+			}
+			data, rerr := templateArtworkFS.ReadFile("assets/templates/" + name)
+			if rerr == nil && len(data) > 0 {
+				templateArtMap[name[:len(name)-4]] = data
+			}
+		}
+	})
+	data, ok := templateArtMap[id]
+	return data, ok
+}
+
+// templatePreviewCanvas renders the embedded art-directed 16:9 preview image for
+// all 34 official NSGo Game and NSGo App starter templates, falling back to a
+// procedural schematic canvas for dynamic plugin-contributed templates.
 func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
+	if data, ok := loadTemplateArtwork(tpl.ID); ok {
+		return core.Image{
+			Source:     core.ImageSource{Data: data},
+			ResizeMode: core.Cover,
+			Style:      style,
+		}
+	}
 	id := tpl.ID
 	isApp := tpl.Kind == ProjectKindApp
 	return core.Canvas{
