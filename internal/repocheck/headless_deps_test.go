@@ -125,3 +125,20 @@ func TestAssetsDoesNotImportNetHTTP(t *testing.T) {
 		})
 	}
 }
+
+// TestRuntimePackagesDoNotLinkTesting fails when random, or sceneformat through it, links package testing into a game again; random's test helpers live in random/randomtest (#3666).
+func TestRuntimePackagesDoNotLinkTesting(t *testing.T) {
+	for _, pattern := range []string{"./pkg/random", "./pkg/sceneformat"} {
+		cmd := exec.Command("go", "list", "-deps", pattern)
+		cmd.Env = append(os.Environ(), "GOFLAGS=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps %s: %v\n%s", pattern, err, out)
+		}
+		for line := range strings.Lines(string(out)) {
+			if dep := strings.TrimSpace(line); dep == "testing" || strings.HasPrefix(dep, "testing/") {
+				t.Errorf("%s links %s; keep test helpers in a separate package such as random/randomtest", pattern, dep)
+			}
+		}
+	}
+}

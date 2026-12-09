@@ -1,9 +1,6 @@
 package random
 
-import (
-	"reflect"
-	"testing"
-)
+import "reflect"
 
 const defaultStepRuns = 4
 
@@ -39,17 +36,6 @@ func CompareRuns[S any](runs int, run func() S, equal func(a, b S) bool) (Mismat
 		}
 	}
 	return Mismatch[S]{}, true
-}
-
-// AssertDeterministic runs run runs times from scratch and fails t with both
-// diverging states if any run produces a different result from the first.
-//
-// Deprecated: Use randomtest.AssertDeterministic, which does the same check from package randomtest; it will be removed from random in the next minor release so that random no longer imports testing (#3666).
-func AssertDeterministic[S any](t testing.TB, runs int, run func() S) {
-	t.Helper()
-	if m, ok := CompareRuns(runs, run, nil); !ok {
-		t.Fatalf("non-deterministic result on run %d:\nrun 0: %#v\nrun %d: %#v", m.Run, m.First, m.Run, m.Other)
-	}
 }
 
 // CheckSteps creates a fresh simulation with makeSim and runs it for steps steps
@@ -108,17 +94,6 @@ func CheckStepsRuns[S any](runs, steps int, makeSim func() func(step int) S, equ
 		return bestStep, bestA, bestB, false
 	}
 	return -1, zero, zero, true
-}
-
-// AssertDeterministicSteps fails t if independent runs of makeSim diverge on
-// any of the first steps steps, reporting the first divergent step and both states.
-//
-// Deprecated: Use randomtest.AssertDeterministicSteps, which does the same check from package randomtest; it will be removed from random in the next minor release so that random no longer imports testing (#3666).
-func AssertDeterministicSteps[S any](t testing.TB, steps int, makeSim func() func(step int) S, equal func(a, b S) bool) {
-	t.Helper()
-	if step, a, b, ok := CheckSteps(steps, makeSim, equal); !ok {
-		t.Fatalf("simulation diverged at step %d:\nrun A: %#v\nrun B: %#v", step, a, b)
-	}
 }
 
 func defaultEqual[S any](a, b S) bool {
