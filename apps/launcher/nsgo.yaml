@@ -7,6 +7,15 @@ copyright: "© 2026 NSGo authors"
 icon:
   png: ../website/public/icon.png
 
+i18n:
+  dir: locales
+  source: en
+  coverage: off
+
+apple:
+  info:
+    LSHasLocalizedDisplayName: true
+
 updates:
   key: 8+lMn9ixDn7sbqoWxwRKQDGiZ6wwtfjRXos/4GQNURk=
 

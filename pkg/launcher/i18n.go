@@ -5,6 +5,23 @@ import "strings"
 // tr returns the localized string for key based on the launcher's active language.
 // Simplified Chinese is the default matching the launcher design specification;
 // English provides a full translation for international users.
+func (l *Launcher) appBrandSuffix() string {
+	switch l.Language() {
+	case LanguageEN:
+		return "Launcher"
+	case LanguageZHTW:
+		return "啟動器"
+	case LanguageJA:
+		return "ランチャー"
+	default:
+		return "启动器"
+	}
+}
+
+func (l *Launcher) appDisplayName() string {
+	return "NSGo " + l.appBrandSuffix()
+}
+
 func (l *Launcher) tr(zh, en string) string {
 	if l.Language() == LanguageEN {
 		return en

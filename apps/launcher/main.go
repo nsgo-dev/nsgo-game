@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	_ "github.com/nsgo-dev/game/apps/launcher/locales"
 	"github.com/nsgo-dev/game/internal/gamecli"
 )
 
