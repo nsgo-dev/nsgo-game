@@ -11,8 +11,8 @@ import (
 )
 
 // BakeExport3DPanelView renders the docked 3D Bake, Path-Trace Render & GLB Export panel
-// exposing real lightbake.BakeScene, scenemodel.BakeCSG, scenemodel.EncodeGLB, and
-// lightbake.RenderCameraImage / scenemodel.RenderImage directly inside the editor.
+// exposing async lightbake.BakeScene, scenemodel.BakeCSG, scenemodel.ExportGLB, and
+// lightbake.RenderCameraImage / scenemodel.NewImageRenderer directly inside the editor.
 func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	colors := ui.ColorsOf(cx)
 	open := func() bool {
@@ -23,6 +23,11 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 		When: open,
 		Then: func(cx *core.Scope) core.Node {
 			fmtI := func(v float64) string { return strconv.Itoa(int(math.Round(v))) }
+			fmtF := func(v float64) string { return strconv.FormatFloat(v, 'g', 6, 32) }
+			isBusy := func() bool {
+				_ = rev.Get()
+				return ed.BakeExport3DBusy()
+			}
 			row := func(label string, ctrl core.Node) core.Node {
 				return core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
@@ -36,7 +41,7 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 				return core.Text{Content: t, Style: core.Style{FontSize: 11, FontWeight: 700, LetterSpacing: 0.6, Color: colors.Muted()}}
 			}
 
-			colStyle := core.Style{FlexGrow: 1, MinWidth: core.Pt(230), Gap: 6}
+			colStyle := core.Style{FlexGrow: 1, MinWidth: core.Pt(240), Gap: 6}
 
 			// Column 1: Lightmap & CSG Baking
 			bakeCol := core.View{
@@ -44,8 +49,9 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 				Children: []core.Node{
 					secHdr(ed.T("bake3d.section.bake")),
 					row(ed.T("bake3d.lmResolution"), ui.Select[string]{
-						TestID: "bake3d-lm-res",
-						Label:  ed.T("bake3d.lmResolution"),
+						TestID:   "bake3d-lm-res",
+						Label:    ed.T("bake3d.lmResolution"),
+						Disabled: isBusy,
 						Options: []ui.Option[string]{
 							{Value: "256", Label: "256"},
 							{Value: "512", Label: "512"},
@@ -63,13 +69,33 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 							}
 						},
 					}),
+					row(ed.T("bake3d.texelsPerUnit"), ui.NumberInput{
+						TestID:   "bake3d-lm-tpu",
+						Label:    ed.T("bake3d.texelsPerUnit"),
+						Min:      1,
+						Max:      64,
+						Step:     1,
+						Format:   fmtF,
+						Disabled: isBusy,
+						Value: func() float64 {
+							_ = rev.Get()
+							return float64(ed.bakeExport3D.lmTexelsPerUnit)
+						},
+						OnChange: func(v float64) {
+							if v >= 1 {
+								ed.bakeExport3D.lmTexelsPerUnit = float32(v)
+								ed.notify()
+							}
+						},
+					}),
 					row(ed.T("bake3d.samples"), ui.NumberInput{
-						TestID: "bake3d-lm-samples",
-						Label:  ed.T("bake3d.samples"),
-						Min:    1,
-						Max:    256,
-						Step:   8,
-						Format: fmtI,
+						TestID:   "bake3d-lm-samples",
+						Label:    ed.T("bake3d.samples"),
+						Min:      1,
+						Max:      256,
+						Step:     8,
+						Format:   fmtI,
+						Disabled: isBusy,
 						Value: func() float64 {
 							_ = rev.Get()
 							return float64(ed.bakeExport3D.lmSamples)
@@ -80,18 +106,66 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 						},
 					}),
 					row(ed.T("bake3d.bounces"), ui.NumberInput{
-						TestID: "bake3d-lm-bounces",
-						Label:  ed.T("bake3d.bounces"),
-						Min:    0,
-						Max:    8,
-						Step:   1,
-						Format: fmtI,
+						TestID:   "bake3d-lm-bounces",
+						Label:    ed.T("bake3d.bounces"),
+						Min:      0,
+						Max:      8,
+						Step:     1,
+						Format:   fmtI,
+						Disabled: isBusy,
 						Value: func() float64 {
 							_ = rev.Get()
 							return float64(ed.bakeExport3D.lmBounces)
 						},
 						OnChange: func(v float64) {
 							ed.bakeExport3D.lmBounces = max(0, int(math.Round(v)))
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.denoise"), ui.Select[string]{
+						TestID:   "bake3d-lm-denoise",
+						Label:    ed.T("bake3d.denoise"),
+						Disabled: isBusy,
+						Options: []ui.Option[string]{
+							{Value: string(lightbake.DenoiseATrous), Label: ed.T("bake3d.denoiseATrous")},
+							{Value: string(lightbake.DenoiseBilateral), Label: ed.T("bake3d.denoiseBilateral")},
+							{Value: string(lightbake.DenoiseNone), Label: ed.T("bake3d.denoiseNone")},
+						},
+						Value: func() string {
+							_ = rev.Get()
+							if ed.bakeExport3D.lmDenoise == "" {
+								return string(lightbake.DenoiseATrous)
+							}
+							return string(ed.bakeExport3D.lmDenoise)
+						},
+						OnChange: func(v string) {
+							ed.bakeExport3D.lmDenoise = lightbake.DenoiseMode(v)
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.directional"), SpecSwitch{
+						TestID:   "bake3d-lm-directional",
+						Label:    ed.T("bake3d.directional"),
+						Disabled: isBusy,
+						Checked: func() bool {
+							_ = rev.Get()
+							return ed.bakeExport3D.lmDirectional
+						},
+						OnChange: func(on bool) {
+							ed.bakeExport3D.lmDirectional = on
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.directOnly"), SpecSwitch{
+						TestID:   "bake3d-lm-direct-only",
+						Label:    ed.T("bake3d.directOnly"),
+						Disabled: isBusy,
+						Checked: func() bool {
+							_ = rev.Get()
+							return ed.bakeExport3D.lmDirectOnly
+						},
+						OnChange: func(on bool) {
+							ed.bakeExport3D.lmDirectOnly = on
 							ed.notify()
 						},
 					}),
@@ -105,15 +179,10 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 								Variant: ui.ButtonPrimary,
 								Disabled: func() bool {
 									_ = rev.Get()
-									return ed.Project == nil
+									return ed.Project == nil || ed.BakeExport3DBusy()
 								},
 								OnPress: func() {
-									_, err := ed.BakeLightmaps3D(lightbake.Options{
-										Resolution: ed.bakeExport3D.lmRes,
-										Samples:    ed.bakeExport3D.lmSamples,
-										Bounces:    ed.bakeExport3D.lmBounces,
-									})
-									ed.report(err)
+									ed.startBakeLightmaps3DAsync(cx)
 								},
 							},
 							ui.Button{
@@ -123,12 +192,11 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 								Variant: ui.ButtonOutline,
 								Disabled: func() bool {
 									_ = rev.Get()
-									obj, _, _ := ed.FindObject(ed.SelectedID)
-									return ed.Project == nil || obj == nil || obj.CSG == nil
+									obj, _ := ed.FindResolvedObject(ed.SelectedID)
+									return ed.Project == nil || obj == nil || obj.CSG == nil || ed.BakeExport3DBusy()
 								},
 								OnPress: func() {
-									_, _, err := ed.BakeSelectedCSG3D()
-									ed.report(err)
+									ed.startBakeSelectedCSG3DAsync(cx)
 								},
 							},
 						},
@@ -142,8 +210,9 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 				Children: []core.Node{
 					secHdr(ed.T("bake3d.section.render")),
 					row(ed.T("bake3d.renderer"), ui.Select[string]{
-						TestID: "bake3d-renderer",
-						Label:  ed.T("bake3d.renderer"),
+						TestID:   "bake3d-renderer",
+						Label:    ed.T("bake3d.renderer"),
+						Disabled: isBusy,
 						Options: []ui.Option[string]{
 							{Value: "raster", Label: ed.T("bake3d.rendererRaster")},
 							{Value: "pathtrace", Label: ed.T("bake3d.rendererPathTrace")},
@@ -160,13 +229,53 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 							ed.notify()
 						},
 					}),
+					row(ed.T("bake3d.renderSize"), ui.HStack{
+						Gap: 6,
+						Children: []core.Node{
+							ui.NumberInput{
+								TestID:   "bake3d-render-w",
+								Label:    ed.T("bake3d.renderWidth"),
+								Min:      64,
+								Max:      2048,
+								Step:     64,
+								Format:   fmtI,
+								Disabled: isBusy,
+								Value: func() float64 {
+									_ = rev.Get()
+									return float64(ed.bakeExport3D.renderW)
+								},
+								OnChange: func(v float64) {
+									ed.bakeExport3D.renderW = max(64, int(math.Round(v)))
+									ed.notify()
+								},
+							},
+							ui.NumberInput{
+								TestID:   "bake3d-render-h",
+								Label:    ed.T("bake3d.renderHeight"),
+								Min:      64,
+								Max:      2048,
+								Step:     64,
+								Format:   fmtI,
+								Disabled: isBusy,
+								Value: func() float64 {
+									_ = rev.Get()
+									return float64(ed.bakeExport3D.renderH)
+								},
+								OnChange: func(v float64) {
+									ed.bakeExport3D.renderH = max(64, int(math.Round(v)))
+									ed.notify()
+								},
+							},
+						},
+					}),
 					row(ed.T("bake3d.samples"), ui.NumberInput{
-						TestID: "bake3d-render-spp",
-						Label:  ed.T("bake3d.samples"),
-						Min:    1,
-						Max:    256,
-						Step:   8,
-						Format: fmtI,
+						TestID:   "bake3d-render-spp",
+						Label:    ed.T("bake3d.samples"),
+						Min:      1,
+						Max:      256,
+						Step:     8,
+						Format:   fmtI,
+						Disabled: isBusy,
 						Value: func() float64 {
 							_ = rev.Get()
 							return float64(ed.bakeExport3D.spp)
@@ -176,20 +285,31 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 							ed.notify()
 						},
 					}),
+					row(ed.T("bake3d.bounces"), ui.NumberInput{
+						TestID:   "bake3d-render-bounces",
+						Label:    ed.T("bake3d.bounces"),
+						Min:      0,
+						Max:      16,
+						Step:     1,
+						Format:   fmtI,
+						Disabled: isBusy,
+						Value: func() float64 {
+							_ = rev.Get()
+							return float64(ed.bakeExport3D.bounces)
+						},
+						OnChange: func(v float64) {
+							ed.bakeExport3D.bounces = max(0, int(math.Round(v)))
+							ed.notify()
+						},
+					}),
 					ui.Button{
-						TestID:  "bake3d-run-render",
-						Text:    ed.T("bake3d.renderStill"),
-						Size:    ui.SizeSmall,
-						Variant: ui.ButtonPrimary,
+						TestID:   "bake3d-run-render",
+						Text:     ed.T("bake3d.renderStill"),
+						Size:     ui.SizeSmall,
+						Variant:  ui.ButtonPrimary,
+						Disabled: isBusy,
 						OnPress: func() {
-							_, _, err := ed.RenderStill3D(
-								ed.bakeExport3D.pathtrace,
-								ed.bakeExport3D.renderW,
-								ed.bakeExport3D.renderH,
-								ed.bakeExport3D.spp,
-								ed.bakeExport3D.bounces,
-							)
-							ed.report(err)
+							ed.startRenderStill3DAsync(cx)
 						},
 					},
 				},
@@ -203,7 +323,8 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 					row(ed.T("bake3d.glbOutput"), ui.Input{
 						TestID:      "bake3d-glb-out",
 						Label:       ed.T("bake3d.glbOutput"),
-						Placeholder: "exports/scene.glb",
+						Placeholder: ed.T("bake3d.glbPlaceholder"),
+						Disabled:    isBusy,
 						Value: func() string {
 							_ = rev.Get()
 							return ed.bakeExport3D.glbOut
@@ -214,14 +335,71 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 						},
 					}),
 					row(ed.T("bake3d.includeCutscene"), SpecSwitch{
-						TestID: "bake3d-glb-cutscene",
-						Label:  ed.T("bake3d.includeCutscene"),
+						TestID:   "bake3d-glb-cutscene",
+						Label:    ed.T("bake3d.includeCutscene"),
+						Disabled: isBusy,
 						Checked: func() bool {
 							_ = rev.Get()
 							return ed.bakeExport3D.glbWithCut
 						},
 						OnChange: func(on bool) {
 							ed.bakeExport3D.glbWithCut = on
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.glbFPS"), ui.NumberInput{
+						TestID:   "bake3d-glb-fps",
+						Label:    ed.T("bake3d.glbFPS"),
+						Min:      1,
+						Max:      120,
+						Step:     1,
+						Format:   fmtI,
+						Disabled: isBusy,
+						Value: func() float64 {
+							_ = rev.Get()
+							return float64(ed.bakeExport3D.glbFPS)
+						},
+						OnChange: func(v float64) {
+							ed.bakeExport3D.glbFPS = max(1, int(math.Round(v)))
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.glbCameras"), SpecSwitch{
+						TestID:   "bake3d-glb-cameras",
+						Label:    ed.T("bake3d.glbCameras"),
+						Disabled: isBusy,
+						Checked: func() bool {
+							_ = rev.Get()
+							return ed.bakeExport3D.glbCameras
+						},
+						OnChange: func(on bool) {
+							ed.bakeExport3D.glbCameras = on
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.glbIncludeHidden"), SpecSwitch{
+						TestID:   "bake3d-glb-hidden",
+						Label:    ed.T("bake3d.glbIncludeHidden"),
+						Disabled: isBusy,
+						Checked: func() bool {
+							_ = rev.Get()
+							return ed.bakeExport3D.glbIncludeHidden
+						},
+						OnChange: func(on bool) {
+							ed.bakeExport3D.glbIncludeHidden = on
+							ed.notify()
+						},
+					}),
+					row(ed.T("bake3d.glbFlatten"), SpecSwitch{
+						TestID:   "bake3d-glb-flatten",
+						Label:    ed.T("bake3d.glbFlatten"),
+						Disabled: isBusy,
+						Checked: func() bool {
+							_ = rev.Get()
+							return ed.bakeExport3D.glbFlatten
+						},
+						OnChange: func(on bool) {
+							ed.bakeExport3D.glbFlatten = on
 							ed.notify()
 						},
 					}),
@@ -232,11 +410,10 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 						Variant: ui.ButtonPrimary,
 						Disabled: func() bool {
 							_ = rev.Get()
-							return ed.Project == nil
+							return ed.Project == nil || ed.BakeExport3DBusy()
 						},
 						OnPress: func() {
-							_, err := ed.ExportSceneGLB3D(ed.bakeExport3D.glbOut, ed.bakeExport3D.glbWithCut, ed.bakeExport3D.glbFPS)
-							ed.report(err)
+							ed.startExportSceneGLB3DAsync(cx)
 						},
 					},
 				},
@@ -280,7 +457,7 @@ func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64])
 			return core.View{
 				TestID: "bake-export-3d-panel",
 				Style: dockedStyle(cx, core.Style{
-					Height:      core.Pt(236),
+					Height:      core.Pt(268),
 					Background:  colors.Inset(),
 					Borders:     core.Edges{Top: 1},
 					BorderColor: colors.Line(),

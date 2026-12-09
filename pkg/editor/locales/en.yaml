@@ -948,18 +948,34 @@ strings:
   bake3d.bakeCSG: Bake Selected CSG
   bake3d.bakeLightmaps: Bake Lightmaps
   bake3d.bounces: Bounces
+  bake3d.denoise: Denoise
+  bake3d.denoiseATrous: A-Trous
+  bake3d.denoiseBilateral: Bilateral
+  bake3d.denoiseNone: None
+  bake3d.directOnly: Direct Only
+  bake3d.directional: Directional SH
   bake3d.exportGLB: Export GLB
+  bake3d.glbCameras: Export Cameras
+  bake3d.glbFPS: FPS
+  bake3d.glbFlatten: Flatten Nodes
+  bake3d.glbIncludeHidden: Include Hidden
   bake3d.glbOutput: Output Path
+  bake3d.glbPlaceholder: exports/scene.glb
   bake3d.includeCutscene: Include Cutscene
   bake3d.lmResolution: Atlas Size
+  bake3d.renderHeight: Render Height
+  bake3d.renderSize: Size (W x H)
   bake3d.renderStill: Render Preview
+  bake3d.renderWidth: Render Width
   bake3d.renderer: Renderer
   bake3d.rendererPathTrace: Path Tracer (CPU)
   bake3d.rendererRaster: Software Raster
+  bake3d.running: Running…
   bake3d.samples: Samples
   bake3d.section.bake: Lightmap & CSG Bake
   bake3d.section.exportGLB: Export glTF / GLB
   bake3d.section.render: Offline Render
+  bake3d.texelsPerUnit: Texels / Unit
   bake3d.title: 3D Bake, Render & Export
   buildRelease.actionBuild: Build
   buildRelease.actionResume: Resume

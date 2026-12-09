@@ -948,18 +948,34 @@ strings:
   bake3d.bakeCSG: 烘焙所选布尔几何
   bake3d.bakeLightmaps: 烘焙光照贴图
   bake3d.bounces: 反弹次数
+  bake3d.denoise: 降噪模式
+  bake3d.denoiseATrous: 小波降噪
+  bake3d.denoiseBilateral: 双边滤波
+  bake3d.denoiseNone: 关闭
+  bake3d.directOnly: 仅直接光照
+  bake3d.directional: 方向性贴图
   bake3d.exportGLB: 导出 GLB
+  bake3d.glbCameras: 导出相机
+  bake3d.glbFPS: 采样帧率
+  bake3d.glbFlatten: 展平节点层级
+  bake3d.glbIncludeHidden: 包含隐藏对象
   bake3d.glbOutput: 输出路径
+  bake3d.glbPlaceholder: exports/scene.glb
   bake3d.includeCutscene: 包含过场动画
   bake3d.lmResolution: 图集尺寸
+  bake3d.renderHeight: 渲染高度
+  bake3d.renderSize: 尺寸（宽×高）
   bake3d.renderStill: 渲染预览
+  bake3d.renderWidth: 渲染宽度
   bake3d.renderer: 渲染器
   bake3d.rendererPathTrace: 路径追踪（CPU）
   bake3d.rendererRaster: 软件光栅
+  bake3d.running: 正在后台执行…
   bake3d.samples: 采样数
   bake3d.section.bake: 光照贴图与布尔几何烘焙
   bake3d.section.exportGLB: 导出 glTF / GLB
   bake3d.section.render: 离线渲染
+  bake3d.texelsPerUnit: 单位纹素密度
   bake3d.title: 3D 烘焙、渲染与导出
   buildRelease.actionBuild: 构建
   buildRelease.actionResume: 继续
