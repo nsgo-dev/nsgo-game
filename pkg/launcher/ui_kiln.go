@@ -53,6 +53,10 @@ func kilnView(l *Launcher) core.Node {
 				Gap:          8,
 				CornerRadius: 4,
 				Background:   bg,
+				Cursor:       core.CursorPointer,
+				Transition:   trFast,
+				Hover:        &core.Style{Background: colNavHover},
+				Active:       rowPressStyle(),
 			},
 			OnPress: func(core.PressEvent) { l.SelectKilnNode(node.ID) },
 			Children: []core.Node{
@@ -393,6 +397,11 @@ func kilnView(l *Launcher) core.Node {
 				BorderWidth:  2,
 				BorderColor:  rim,
 				Overflow:     core.Hidden,
+				Cursor:       core.CursorPointer,
+				Transform:    core.Transform{Scale: 1},
+				Transition:   trFast,
+				Hover:        &core.Style{BorderColor: colHoverCardRim, Transform: core.Transform{Scale: 1.10}},
+				Active:       &core.Style{Transform: core.Transform{Scale: 0.94}},
 			},
 			OnPress: func(core.PressEvent) { l.SelectKilnMaterial(mat.ID) },
 			Children: []core.Node{
@@ -502,6 +511,9 @@ func kilnView(l *Launcher) core.Node {
 				BorderColor:  colCardBorder,
 				CornerRadius: 8,
 				Overflow:     core.Hidden,
+				Transform:    core.Transform{TranslateY: 0},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(2),
 			},
 			Children: []core.Node{
 				core.View{
@@ -550,8 +562,16 @@ func kilnView(l *Launcher) core.Node {
 	for _, it := range initSpecs {
 		kind, name, desc := it[0], it[1], it[2]
 		initMenuItems = append(initMenuItems, core.View{
-			TestID:  "kiln-init-" + kind,
-			Style:   core.Style{Padding: core.Symmetric(8, 10), CornerRadius: 6, Gap: 2},
+			TestID: "kiln-init-" + kind,
+			Style: core.Style{
+				Padding:      core.Symmetric(8, 10),
+				CornerRadius: 6,
+				Gap:          2,
+				Cursor:       core.CursorPointer,
+				Transition:   trFast,
+				Hover:        &core.Style{Background: colNavHover},
+				Active:       rowPressStyle(),
+			},
 			OnPress: func(core.PressEvent) { l.RunKilnInit(kind) },
 			Children: []core.Node{
 				core.View{

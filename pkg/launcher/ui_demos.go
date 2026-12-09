@@ -45,6 +45,9 @@ func demosGridView(l *Launcher) core.Node {
 				BorderColor:  colCardBorder,
 				CornerRadius: 8,
 				Overflow:     core.Hidden,
+				Transform:    core.Transform{TranslateY: 0},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(2),
 			},
 			Children: []core.Node{
 				core.View{
@@ -255,6 +258,10 @@ func demoDetailView(l *Launcher, demo Demo, seg int, paused, full bool) core.Nod
 				Gap:          10,
 				CornerRadius: 8,
 				Background:   rowBg,
+				Cursor:       core.CursorPointer,
+				Transition:   trFast,
+				Hover:        &core.Style{Background: colNavHover},
+				Active:       rowPressStyle(),
 			},
 			OnPress: func(core.PressEvent) { l.SetDemoSegment(idx) },
 			Children: []core.Node{

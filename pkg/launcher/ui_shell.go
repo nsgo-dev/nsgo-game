@@ -13,10 +13,68 @@ import (
 // LauncherView renders the complete interactive NSGo Game Launcher UI.
 // It subscribes to l's state revisions and installs desktop keyboard shortcuts
 // (Ctrl+K / Cmd+K for the command palette, Ctrl+N / Cmd+N for New Project, and Escape to dismiss overlays).
+func pageRouteKey(l *Launcher) string {
+	switch l.View() {
+	case ViewProject:
+		return "project:" + l.SelectedProject().ID
+	case ViewDemos:
+		if demo, _, _, _, ok := l.OpenDemoDetail(); ok {
+			return "demo:" + demo.ID
+		}
+		return "demos"
+	case ViewLibrary:
+		if game, ok := l.SelectedGame(); ok {
+			return "game:" + game.ID
+		}
+		return "library"
+	case ViewPluginHost:
+		if pv, ok := l.ActivePluginView(); ok {
+			return "plugin-host:" + pv.ID
+		}
+		return "plugin-host"
+	default:
+		return string(l.View())
+	}
+}
+
 func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 	rev := core.NewSignal(cx, l.Revision())
+	routeKeySig := core.NewSignal(cx, pageRouteKey(l))
+	showNavSig := core.NewSignal(cx, l.View() != ViewSettings)
+	showLogSig := core.NewSignal(cx, l.ShowLog())
+	popoverKeySig := core.NewSignal(cx, activePopoverKey(l))
+	modalKeySig := core.NewSignal(cx, activeModalKey(l))
+	toastSig := core.NewSignal(cx, l.Toast() != "")
+
+	lastExpandedPlugin := l.ExpandedPluginID()
+	lastSourcesOpen := l.Marketplace().SourcesOpen
+	_, _, _, lastDemoFull, _ := l.OpenDemoDetail()
+
 	unsub := l.Subscribe(func() {
 		cx.Post(func() {
+			nextShowNav := l.View() != ViewSettings
+			nextShowLog := l.ShowLog()
+			nextExpandedPlugin := l.ExpandedPluginID()
+			nextSourcesOpen := l.Marketplace().SourcesOpen
+			_, _, _, nextDemoFull, _ := l.OpenDemoDetail()
+
+			if nextShowNav != showNavSig.GetUntracked() ||
+				nextShowLog != showLogSig.GetUntracked() ||
+				nextExpandedPlugin != lastExpandedPlugin ||
+				nextSourcesOpen != lastSourcesOpen ||
+				nextDemoFull != lastDemoFull {
+				cx.AnimateLayout(layoutSpring)
+			}
+			lastExpandedPlugin = nextExpandedPlugin
+			lastSourcesOpen = nextSourcesOpen
+			lastDemoFull = nextDemoFull
+
+			routeKeySig.Set(pageRouteKey(l))
+			showNavSig.Set(nextShowNav)
+			showLogSig.Set(nextShowLog)
+			popoverKeySig.Set(activePopoverKey(l))
+			modalKeySig.Set(activeModalKey(l))
+			toastSig.Set(l.Toast() != "")
 			rev.Set(l.Revision())
 		})
 	})
@@ -55,15 +113,29 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 		}
 	}()
 
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		_ = rev.Get()
-		desktop.SetTitle(cx, l.appDisplayName())
-		cx.SetAppearance(themeAppearance(l.Theme()))
-		applyPalette(cx.Env().Dark())
-		v := l.View()
-		showNav := v != ViewSettings
+	syncTheme := func(scope *core.Scope) {
+		desktop.SetTitle(scope, l.appDisplayName())
+		scope.SetAppearance(themeAppearance(l.Theme()))
+		applyPalette(scope.Env().Dark())
+	}
+	syncTheme(cx)
 
-		rootChildren := []core.Node{
+	return core.View{
+		TestID: "launcher-root",
+		StyleFunc: func() core.Style {
+			_ = rev.Get()
+			syncTheme(cx)
+			return core.Style{
+				Position:   core.Relative,
+				Width:      core.Pct(100),
+				Height:     core.Pct(100),
+				Direction:  core.Column,
+				Background: colBg,
+				Overflow:   core.Hidden,
+				Transition: trTheme,
+			}
+		},
+		Children: []core.Node{
 			// Main horizontal split: Left Sidebar + Main Scroll Area
 			core.View{
 				Style: core.Style{
@@ -74,30 +146,82 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 				},
 				Children: []core.Node{
 					core.Show{
-						When: func() bool { return showNav },
-						Then: func(cx *core.Scope) core.Node { return sidebarView(l) },
+						When: showNavSig.Get,
+						Then: func(cx *core.Scope) core.Node {
+							return core.Dynamic(func(cx *core.Scope) core.Node {
+								_ = rev.Get()
+								applyPalette(cx.Env().Dark())
+								return sidebarView(l)
+							})
+						},
 					},
-					mainAreaView(cx, l),
+					ui.ScrollView{
+						TestID: "launcher-main",
+						Style: core.Style{
+							FlexGrow:  1,
+							FlexBasis: core.Pt(0),
+							MinWidth:  core.Pt(0),
+							Height:    core.Pct(100),
+						},
+						ContentStyle: core.Style{
+							Padding: core.Edges{Top: 24, Right: 40, Bottom: 48, Left: 40},
+							Gap:     28,
+						},
+						Children: []core.Node{
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								_ = rev.Get()
+								applyPalette(cx.Env().Dark())
+								return topHeaderBar(cx, l)
+							}),
+							core.PresenceOf[string]{
+								Key: routeKeySig.Get,
+								Content: func(cx *core.Scope, route string) core.Node {
+									enter := pageEnterSpec()
+									m := core.NewMotion(cx, &enter)
+									return core.View{
+										Style: core.Style{
+											Width:    core.Pct(100),
+											Animated: m.Style(),
+										},
+										Children: []core.Node{
+											core.Dynamic(func(cx *core.Scope) core.Node {
+												_ = rev.Get()
+												applyPalette(cx.Env().Dark())
+												return pageView(cx, l)
+											}),
+										},
+									}
+								},
+							},
+						},
+					},
 				},
 			},
 			// Bottom Status Bar + Expandable Build Log Drawer
-			statusBarView(l),
-		}
-		rootChildren = append(rootChildren, overlaysView(l)...)
-
-		return core.View{
-			TestID: "launcher-root",
-			Style: core.Style{
-				Position:   core.Relative,
-				Width:      core.Pct(100),
-				Height:     core.Pct(100),
-				Direction:  core.Column,
-				Background: colBg,
-				Overflow:   core.Hidden,
+			statusBarShell(rev, showLogSig, l),
+			// Animated Popovers, Modals, and Toast
+			core.PresenceOf[string]{
+				Key:        popoverKeySig.Get,
+				MaxLeaving: 1,
+				Content: func(cx *core.Scope, key string) core.Node {
+					return animatedPopoverView(cx, key, rev, l)
+				},
 			},
-			Children: rootChildren,
-		}
-	})
+			core.PresenceOf[string]{
+				Key:        modalKeySig.Get,
+				MaxLeaving: 1,
+				Content: func(cx *core.Scope, key string) core.Node {
+					return animatedModalView(cx, key, rev, l)
+				},
+			},
+			core.Presence{
+				When: toastSig.Get,
+				Then: func(cx *core.Scope) core.Node {
+					return animatedToastView(cx, rev, l)
+				},
+			},
+		},
+	}
 }
 
 func sidebarView(l *Launcher) core.Node {
@@ -134,6 +258,10 @@ func sidebarView(l *Launcher) core.Node {
 			bg = colNavActive
 			fg = colActiveText
 		}
+		hoverBg := colNavHover
+		if active {
+			hoverBg = colNavActive
+		}
 		pinnedNodes = append(pinnedNodes, core.View{
 			TestID: "nav-pin-" + proj.ID,
 			Style: core.Style{
@@ -144,6 +272,12 @@ func sidebarView(l *Launcher) core.Node {
 				Padding:      core.Symmetric(0, 12),
 				CornerRadius: 8,
 				Background:   bg,
+				Cursor:       core.CursorPointer,
+				Opacity:      core.Alpha(1),
+				Transform:    core.Transform{Scale: 1},
+				Transition:   trFast,
+				Hover:        &core.Style{Background: hoverBg},
+				Active:       &core.Style{Transform: core.Transform{Scale: 0.985}, Opacity: core.Alpha(0.90)},
 			},
 			OnPress: func(core.PressEvent) { l.OpenProjectDetail(proj.ID) },
 			Children: []core.Node{
@@ -209,16 +343,24 @@ func sidebarView(l *Launcher) core.Node {
 			Padding:     core.Edges{Top: 22, Right: 14, Bottom: 20, Left: 14},
 			Gap:         18,
 			FlexShrink:  core.Shrink(0),
+			Transition:  trTheme,
 		},
 		Children: []core.Node{
 			// Brand logo header
 			core.View{
 				TestID: "nav-brand",
 				Style: core.Style{
-					Direction:  core.Row,
-					AlignItems: core.AlignCenter,
-					Gap:        10,
-					Padding:    core.Symmetric(0, 8),
+					Direction:    core.Row,
+					AlignItems:   core.AlignCenter,
+					Gap:          10,
+					Padding:      core.Symmetric(4, 8),
+					CornerRadius: 8,
+					Cursor:       core.CursorPointer,
+					Opacity:      core.Alpha(1),
+					Transform:    core.Transform{Scale: 1},
+					Transition:   trFast,
+					Hover:        &core.Style{Background: colNavHover},
+					Active:       &core.Style{Transform: core.Transform{Scale: 0.98}, Opacity: core.Alpha(0.90)},
 				},
 				OnPress: func(core.PressEvent) { l.Navigate(ViewHome) },
 				Children: []core.Node{
@@ -269,6 +411,12 @@ func sidebarView(l *Launcher) core.Node {
 							Padding:      core.Symmetric(6, 12),
 							CornerRadius: 6,
 							Background:   profileBg,
+							Cursor:       core.CursorPointer,
+							Opacity:      core.Alpha(1),
+							Transform:    core.Transform{Scale: 1},
+							Transition:   trFast,
+							Hover:        &core.Style{Background: colNavHover},
+							Active:       &core.Style{Transform: core.Transform{Scale: 0.985}, Opacity: core.Alpha(0.90)},
 						},
 						OnPress: func(core.PressEvent) { l.Navigate(ViewProfile) },
 						Children: []core.Node{
@@ -301,53 +449,34 @@ func sidebarView(l *Launcher) core.Node {
 	}
 }
 
-func mainAreaView(cx *core.Scope, l *Launcher) core.Node {
-	var page core.Node
+func pageView(cx *core.Scope, l *Launcher) core.Node {
 	switch l.View() {
 	case ViewHome:
-		page = homeView(l)
+		return homeView(l)
 	case ViewProject:
-		page = projectDetailView(l)
+		return projectDetailView(l)
 	case ViewEngine:
-		page = engineView(l)
+		return engineView(l)
 	case ViewKiln:
-		page = kilnView(l)
+		return kilnView(l)
 	case ViewDemos:
-		page = demosView(l)
+		return demosView(l)
 	case ViewTemplates:
-		page = templatesView(l)
+		return templatesView(l)
 	case ViewDocs:
-		page = docsView(l)
+		return docsView(l)
 	case ViewLibrary:
-		page = libraryView(l)
+		return libraryView(l)
 	case ViewProfile:
-		page = profileView(l)
+		return profileView(l)
 	case ViewPlugins:
-		page = pluginsView(l)
+		return pluginsView(l)
 	case ViewPluginHost:
-		page = pluginHostView(cx, l)
+		return pluginHostView(cx, l)
 	case ViewSettings:
-		page = settingsView(l)
+		return settingsView(l)
 	default:
-		page = homeView(l)
-	}
-
-	return ui.ScrollView{
-		TestID: "launcher-main",
-		Style: core.Style{
-			FlexGrow:  1,
-			FlexBasis: core.Pt(0),
-			MinWidth:  core.Pt(0),
-			Height:    core.Pct(100),
-		},
-		ContentStyle: core.Style{
-			Padding: core.Edges{Top: 24, Right: 40, Bottom: 48, Left: 40},
-			Gap:     28,
-		},
-		Children: []core.Node{
-			topHeaderBar(cx, l),
-			page,
-		},
+		return homeView(l)
 	}
 }
 
@@ -383,6 +512,11 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 					BorderWidth:  1,
 					BorderColor:  colFieldRim,
 					CornerRadius: 6,
+					Cursor:       core.CursorPointer,
+					Transform:    core.Transform{Scale: 1},
+					Transition:   trFast,
+					Hover:        &core.Style{Background: colFieldHover, BorderColor: colHoverCardRim},
+					Active:       &core.Style{Transform: core.Transform{Scale: 0.992}},
 				},
 				OnPress: func(core.PressEvent) { l.OpenCommandPalette() },
 				Children: []core.Node{
@@ -429,6 +563,11 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 								CornerRadius: 6,
 								BorderWidth:  1,
 								BorderColor:  colFieldRim,
+								Cursor:       core.CursorPointer,
+								Transform:    core.Transform{Scale: 1},
+								Transition:   trFast,
+								Hover:        &core.Style{Background: colFieldHover, BorderColor: colHoverCardRim},
+								Active:       &core.Style{Transform: core.Transform{Scale: 0.94}},
 							},
 							OnPress: func() { l.ToggleTheme(isDark) },
 						}
@@ -446,6 +585,11 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 							CornerRadius: 6,
 							BorderWidth:  1,
 							BorderColor:  colFieldRim,
+							Cursor:       core.CursorPointer,
+							Transform:    core.Transform{Scale: 1},
+							Transition:   trFast,
+							Hover:        &core.Style{Background: colFieldHover, BorderColor: colHoverCardRim},
+							Active:       &core.Style{Transform: core.Transform{Scale: 0.94}},
 						},
 						OnPress: func() { l.ToggleNotifications() },
 					},
@@ -460,6 +604,11 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 							BorderColor:    colAvatarRim,
 							AlignItems:     core.AlignCenter,
 							JustifyContent: core.JustifyCenter,
+							Cursor:         core.CursorPointer,
+							Transform:      core.Transform{Scale: 1},
+							Transition:     trFast,
+							Hover:          &core.Style{BorderColor: colAccent, Transform: core.Transform{Scale: 1.06}},
+							Active:         &core.Style{Transform: core.Transform{Scale: 0.94}},
 						},
 						OnPress: func(core.PressEvent) { l.ToggleUserMenu() },
 						Children: []core.Node{
@@ -472,10 +621,91 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 	}
 }
 
-func statusBarView(l *Launcher) core.Node {
+func statusBarShell(rev *core.Signal[uint64], showLogSig *core.Signal[bool], l *Launcher) core.Node {
+	return core.View{
+		StyleFunc: func() core.Style {
+			_ = rev.Get()
+			return core.Style{
+				Background:  colStatusBar,
+				Borders:     core.Edges{Top: 1},
+				BorderColor: colBorder,
+				FlexShrink:  core.Shrink(0),
+				Transition:  trTheme,
+			}
+		},
+		Children: []core.Node{
+			core.Presence{
+				When: showLogSig.Get,
+				Then: func(cx *core.Scope) core.Node {
+					enter := drawerEnterSpec()
+					m := core.NewMotion(cx, &enter)
+					m.Exit(drawerExitSpec())
+					var cached core.Node
+					return core.View{
+						Style: core.Style{
+							Animated: m.Style(),
+						},
+						Children: []core.Node{
+							core.Dynamic(func(cx *core.Scope) core.Node {
+								_ = rev.Get()
+								applyPalette(cx.Env().Dark())
+								if (!cx.Present() || !l.ShowLog()) && cached != nil {
+									return cached
+								}
+								cached = buildLogDrawerView(l)
+								return cached
+							}),
+						},
+					}
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				_ = rev.Get()
+				applyPalette(cx.Env().Dark())
+				return statusBarStrip(l)
+			}),
+		},
+	}
+}
+
+func buildLogDrawerView(l *Launcher) core.Node {
+	entries := l.Logs()
+	logNodes := make([]core.Node, 0, len(entries))
+	for _, entry := range entries {
+		fg := colSecondary
+		switch entry.Level {
+		case LogSuccess:
+			fg = colLive
+		case LogAccent:
+			fg = colAccentText
+		case LogError:
+			fg = colDanger
+		}
+		logNodes = append(logNodes, core.Text{
+			Content: entry.Text,
+			Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: fg, LineHeight: 19},
+		})
+	}
+	return ui.ScrollView{
+		TestID: "status-log-drawer",
+		Style: core.Style{
+			MaxHeight:   core.Pt(180),
+			Borders:     core.Edges{Bottom: 1},
+			BorderColor: colBorder,
+		},
+		ContentStyle: core.Style{
+			Padding: core.Symmetric(12, 20),
+			Gap:     4,
+		},
+		Children: logNodes,
+	}
+}
+
+func statusBarStrip(l *Launcher) core.Node {
 	activeDl, _, dlStatus := l.ActiveDownloads()
 	dlDot := colIdleDot
-	if len(activeDl) > 0 {
+	dlActive := len(activeDl) > 0
+	if dlActive {
 		dlDot = colAccent
 	}
 	lastText, lastLvl := l.LastBuildSummary()
@@ -485,11 +715,15 @@ func statusBarView(l *Launcher) core.Node {
 	} else if lastLvl == LogError {
 		lastCol = colDanger
 	}
+	devRunning := false
+	devDotCol := colAccent
 	for _, p := range l.Projects() {
 		if p.DevRunning {
+			devRunning = true
 			if p.DevReady {
 				lastText = fmt.Sprintf("%s · %s", p.Name, l.tr("运行中", "Running"))
 				lastCol = colLive
+				devDotCol = colLive
 			} else if p.DevStage != "" {
 				lastText = fmt.Sprintf("%s · %s", p.Name, p.DevStage)
 				lastCol = colAccentText
@@ -505,57 +739,56 @@ func statusBarView(l *Launcher) core.Node {
 		logBtnLabel = l.tr("收起日志", "Hide Log")
 	}
 
-	children := make([]core.Node, 0, 2)
-	if l.ShowLog() {
-		entries := l.Logs()
-		logNodes := make([]core.Node, 0, len(entries))
-		for _, entry := range entries {
-			fg := colSecondary
-			switch entry.Level {
-			case LogSuccess:
-				fg = colLive
-			case LogAccent:
-				fg = colAccentText
-			case LogError:
-				fg = colDanger
-			}
-			logNodes = append(logNodes, core.Text{
-				Content: entry.Text,
-				Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: fg, LineHeight: 19},
-			})
-		}
-		children = append(children, ui.ScrollView{
-			TestID: "status-log-drawer",
-			Style: core.Style{
-				MaxHeight:   core.Pt(180),
-				Borders:     core.Edges{Bottom: 1},
-				BorderColor: colBorder,
-			},
-			ContentStyle: core.Style{
-				Padding: core.Symmetric(12, 20),
-				Gap:     4,
-			},
-			Children: logNodes,
-		})
+	dlIndicator := statusDot(dlDot, 7)
+	if dlActive {
+		dlIndicator = pulsingStatusDot(dlDot, 7)
 	}
 
-	children = append(children, core.View{
+	statusBtnStyle := core.Style{
+		Direction:    core.Row,
+		AlignItems:   core.AlignCenter,
+		Gap:          6,
+		Padding:      core.Symmetric(3, 6),
+		CornerRadius: 4,
+		Cursor:       core.CursorPointer,
+		Opacity:      core.Alpha(1),
+		Transition:   trFast,
+		Hover:        &core.Style{Background: colNavHover},
+		Active:       &core.Style{Opacity: core.Alpha(0.75)},
+	}
+
+	lastBuildNode := core.Node(core.Text{
+		TestID:  "status-last-build",
+		Content: lastText,
+		Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: lastCol},
+	})
+	if devRunning {
+		lastBuildNode = core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+			Children: []core.Node{
+				pulsingStatusDot(devDotCol, 7),
+				lastBuildNode,
+			},
+		}
+	}
+
+	return core.View{
 		TestID: "launcher-status-bar",
 		Style: core.Style{
 			Direction:      core.Row,
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifySpaceBetween,
 			MinHeight:      core.Pt(36),
-			Padding:        core.Symmetric(0, 20),
+			Padding:        core.Symmetric(0, 14),
 			Gap:            16,
 		},
 		Children: []core.Node{
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 20},
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{
 					core.View{
 						TestID: "status-engine-btn",
-						Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+						Style:  statusBtnStyle,
 						OnPress: func(core.PressEvent) {
 							l.Navigate(ViewEngine)
 						},
@@ -569,40 +802,26 @@ func statusBarView(l *Launcher) core.Node {
 					},
 					core.View{
 						TestID: "status-dl-btn",
-						Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+						Style:  statusBtnStyle,
 						OnPress: func(core.PressEvent) {
 							l.ToggleDownloads()
 						},
 						Children: []core.Node{
-							statusDot(dlDot, 7),
+							dlIndicator,
 							core.Text{
 								Content: dlStatus,
 								Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colSecondary},
 							},
 						},
 					},
-					core.Text{
-						TestID:  "status-last-build",
-						Content: lastText,
-						Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: lastCol},
-					},
+					lastBuildNode,
 				},
 			},
 			core.View{
-				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16},
+				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: statusRightChildren(l, logBtnLabel),
 			},
 		},
-	})
-
-	return core.View{
-		Style: core.Style{
-			Background:  colStatusBar,
-			Borders:     core.Edges{Top: 1},
-			BorderColor: colBorder,
-			FlexShrink:  core.Shrink(0),
-		},
-		Children: children,
 	}
 }
 
@@ -631,9 +850,22 @@ func statusRightChildren(l *Launcher, logBtnLabel string) []core.Node {
 			fn := item.OnPress
 			press = func(core.PressEvent) { fn(l) }
 		}
+		st := core.Style{
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Gap:          6,
+			Padding:      core.Symmetric(3, 6),
+			CornerRadius: 4,
+			Transition:   trFast,
+		}
+		if press != nil {
+			st.Cursor = core.CursorPointer
+			st.Hover = &core.Style{Background: colNavHover}
+			st.Active = &core.Style{Opacity: core.Alpha(0.75)}
+		}
 		out = append(out, core.View{
 			TestID:  "status-plugin-" + item.ID,
-			Style:   core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+			Style:   st,
 			OnPress: press,
 			Children: []core.Node{
 				statusDot(dot, 6),
@@ -651,7 +883,15 @@ func statusRightChildren(l *Launcher, logBtnLabel string) []core.Node {
 	}
 	out = append(out,
 		core.View{
-			TestID:  "status-docs-btn",
+			TestID: "status-docs-btn",
+			Style: core.Style{
+				Padding:      core.Symmetric(3, 6),
+				CornerRadius: 4,
+				Cursor:       core.CursorPointer,
+				Transition:   trFast,
+				Hover:        &core.Style{Background: colNavHover},
+				Active:       &core.Style{Opacity: core.Alpha(0.75)},
+			},
 			OnPress: func(core.PressEvent) { l.Navigate(ViewDocs) },
 			Children: []core.Node{
 				core.Text{

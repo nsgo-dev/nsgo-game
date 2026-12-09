@@ -81,6 +81,11 @@ func profileView(l *Launcher) core.Node {
 				BorderWidth:  1,
 				BorderColor:  colCardBorder,
 				CornerRadius: 8,
+				Cursor:       core.CursorPointer,
+				Transform:    core.Transform{TranslateY: 0, Scale: 1},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(2),
+				Active:       cardPressStyle(),
 			},
 			OnPress: func(core.PressEvent) { s.run() },
 			Children: []core.Node{
@@ -111,6 +116,10 @@ func profileView(l *Launcher) core.Node {
 				JustifyContent: core.JustifyCenter,
 				Borders:        core.Edges{Bottom: 2},
 				BorderColor:    bar,
+				Cursor:         core.CursorPointer,
+				Transition:     trFast,
+				Hover:          &core.Style{Background: colNavHover},
+				Active:         rowPressStyle(),
 			},
 			OnPress: func(core.PressEvent) { l.SetProfileTab(id) },
 			Children: []core.Node{
@@ -178,7 +187,17 @@ func profileView(l *Launcher) core.Node {
 					Style:  core.Style{MinWidth: core.Pt(0), Gap: 8},
 					Children: []core.Node{
 						core.View{
-							Style:   core.Style{Width: core.Pct(100), Height: core.Pt(230), CornerRadius: 6, Overflow: core.Hidden},
+							Style: core.Style{
+								Width:        core.Pct(100),
+								Height:       core.Pt(230),
+								CornerRadius: 6,
+								Overflow:     core.Hidden,
+								Cursor:       core.CursorPointer,
+								Transform:    core.Transform{Scale: 1, TranslateY: 0},
+								Transition:   trCard,
+								Hover:        &core.Style{Transform: core.Transform{Scale: 1.02, TranslateY: -2}},
+								Active:       &core.Style{Transform: core.Transform{Scale: 0.98}},
+							},
 							OnPress: func(core.PressEvent) { l.OpenGameDetail(game.Title) },
 							Children: []core.Node{
 								coverArtCanvas(game.ID, game.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
@@ -226,6 +245,9 @@ func profileView(l *Launcher) core.Node {
 						BorderColor:  colCardBorder,
 						CornerRadius: 8,
 						Overflow:     core.Hidden,
+						Transform:    core.Transform{TranslateY: 0},
+						Transition:   trCard,
+						Hover:        cardHoverStyle(2),
 					},
 					Children: []core.Node{
 						coverArtCanvas(proj.ID, proj.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(165)}),

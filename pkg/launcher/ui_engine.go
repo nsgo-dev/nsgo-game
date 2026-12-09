@@ -126,18 +126,26 @@ func engineToolchainStrip(l *Launcher) core.Node {
 		if seeded {
 			press = func(core.PressEvent) { l.ToggleEngineTarget(pl.ID) }
 		}
+		chipStyle := core.Style{
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Gap:          6,
+			Padding:      core.Symmetric(4, 9),
+			Background:   colField,
+			BorderWidth:  1,
+			BorderColor:  colFieldRim,
+			CornerRadius: 5,
+			Transform:    core.Transform{Scale: 1},
+			Transition:   trFast,
+		}
+		if press != nil {
+			chipStyle.Cursor = core.CursorPointer
+			chipStyle.Hover = &core.Style{Background: colFieldHover, BorderColor: colHoverCardRim}
+			chipStyle.Active = &core.Style{Transform: core.Transform{Scale: 0.96}}
+		}
 		chips = append(chips, core.View{
-			TestID: "engine-target-" + string(pl.ID),
-			Style: core.Style{
-				Direction:    core.Row,
-				AlignItems:   core.AlignCenter,
-				Gap:          6,
-				Padding:      core.Symmetric(4, 9),
-				Background:   colField,
-				BorderWidth:  1,
-				BorderColor:  colFieldRim,
-				CornerRadius: 5,
-			},
+			TestID:  "engine-target-" + string(pl.ID),
+			Style:   chipStyle,
 			OnPress: press,
 			Children: []core.Node{
 				statusDot(dotCol, 6),
@@ -230,6 +238,8 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			AlignItems: core.AlignCenter,
 			Padding:    core.Symmetric(14, 18),
 			Gap:        14,
+			Transition: trRow,
+			Hover:      rowHoverStyle(),
 		}
 		if !isLast {
 			rowStyle.Borders = core.Edges{Bottom: 1}
@@ -351,6 +361,8 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 				JustifyContent: core.JustifySpaceBetween,
 				Padding:        core.Symmetric(12, 18),
 				Gap:            12,
+				Transition:     trRow,
+				Hover:          rowHoverStyle(),
 			}
 			if !isLast {
 				rowStyle.Borders = core.Edges{Bottom: 1}

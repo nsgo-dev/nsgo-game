@@ -82,6 +82,11 @@ func libraryGridView(l *Launcher) core.Node {
 					CornerRadius: 6,
 					Overflow:     core.Hidden,
 					Background:   colBg,
+					Cursor:       core.CursorPointer,
+					Transform:    core.Transform{Scale: 1, TranslateY: 0},
+					Transition:   trCard,
+					Hover:        &core.Style{Transform: core.Transform{Scale: 1.02, TranslateY: -2}},
+					Active:       &core.Style{Transform: core.Transform{Scale: 0.98}},
 				},
 				OnPress:  func(core.PressEvent) { l.OpenGameDetail(game.Title) },
 				Children: coverKids,
@@ -90,6 +95,7 @@ func libraryGridView(l *Launcher) core.Node {
 				Style: core.Style{Gap: 2},
 				Children: []core.Node{
 					core.View{
+						Style:   linkInteractiveStyle(),
 						OnPress: func(core.PressEvent) { l.OpenGameDetail(game.Title) },
 						Children: []core.Node{
 							core.Text{Content: game.Title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
@@ -123,6 +129,11 @@ func libraryGridView(l *Launcher) core.Node {
 				CornerRadius: 8,
 				BorderWidth:  1,
 				BorderColor:  btnBorder,
+				Cursor:       core.CursorPointer,
+				Transform:    core.Transform{Scale: 1},
+				Transition:   trFast,
+				Hover:        &core.Style{Background: hoverFillFor(btnBg), BorderColor: colHoverCardRim},
+				Active:       &core.Style{Transform: core.Transform{Scale: 0.97}, Opacity: core.Alpha(0.90)},
 			},
 			OnPress: func() { l.TriggerGameAction(game.Title) },
 		})
@@ -270,8 +281,16 @@ func gameDetailView(l *Launcher, game LibraryGame) core.Node {
 		og := other
 		oSt, oCol, _, _, _, _ := gameActionSpec(l, og)
 		moreCards = append(moreCards, core.View{
-			TestID:  "game-more-" + og.ID,
-			Style:   core.Style{MinWidth: core.Pt(0), Gap: 6},
+			TestID: "game-more-" + og.ID,
+			Style: core.Style{
+				MinWidth:   core.Pt(0),
+				Gap:        6,
+				Cursor:     core.CursorPointer,
+				Transform:  core.Transform{TranslateY: 0, Scale: 1},
+				Transition: trCard,
+				Hover:      &core.Style{Transform: core.Transform{TranslateY: -2}},
+				Active:     cardPressStyle(),
+			},
 			OnPress: func(core.PressEvent) { l.OpenGameDetail(og.Title) },
 			Children: []core.Node{
 				coverArtCanvas(og.ID, og.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(118), CornerRadius: 6}),

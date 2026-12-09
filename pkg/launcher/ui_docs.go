@@ -89,6 +89,11 @@ func docsView(l *Launcher) core.Node {
 						BorderWidth:  1,
 						BorderColor:  colCardBorder,
 						CornerRadius: 6,
+						Cursor:       core.CursorPointer,
+						Transform:    core.Transform{TranslateY: 0, Scale: 1},
+						Transition:   trCard,
+						Hover:        cardHoverStyle(2),
+						Active:       cardPressStyle(),
 					},
 					OnPress: func(core.PressEvent) { l.OpenDemo("caverun", 0) },
 					Children: []core.Node{
@@ -142,9 +147,14 @@ func docsView(l *Launcher) core.Node {
 			tocNodes = append(tocNodes, core.View{
 				TestID: "doc-toc-" + id,
 				Style: core.Style{
-					Padding:     core.Edges{Top: 4, Bottom: 4, Left: 12},
-					Borders:     core.Edges{Left: 2},
-					BorderColor: bar,
+					Padding:      core.Edges{Top: 4, Bottom: 4, Left: 12, Right: 8},
+					Borders:      core.Edges{Left: 2},
+					BorderColor:  bar,
+					CornerRadius: 4,
+					Cursor:       core.CursorPointer,
+					Transition:   trFast,
+					Hover:        &core.Style{Background: colNavHover},
+					Active:       rowPressStyle(),
 				},
 				OnPress: func(core.PressEvent) { l.SetDocTOC(id) },
 				Children: []core.Node{

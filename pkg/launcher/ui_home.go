@@ -156,6 +156,8 @@ func homeView(l *Launcher) core.Node {
 				Background:  colSurface,
 				Borders:     core.Edges{Bottom: 1},
 				BorderColor: colRowBorder,
+				Transition:  trRow,
+				Hover:       rowHoverStyle(),
 			},
 			Children: []core.Node{
 				// Project icon + clickable name + path
@@ -167,8 +169,17 @@ func homeView(l *Launcher) core.Node {
 							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
 							Children: []core.Node{
 								core.View{
-									TestID:   "home-project-detail-" + proj.ID,
-									Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+									TestID: "home-project-detail-" + proj.ID,
+									Style: core.Style{
+										Direction:  core.Row,
+										AlignItems: core.AlignCenter,
+										Gap:        8,
+										Cursor:     core.CursorPointer,
+										Opacity:    core.Alpha(1),
+										Transition: trFast,
+										Hover:      &core.Style{Opacity: core.Alpha(0.75)},
+										Active:     &core.Style{Opacity: core.Alpha(0.55)},
+									},
 									OnPress:  func(core.PressEvent) { l.OpenProjectDetail(proj.ID) },
 									Children: titleKids,
 								},
@@ -211,13 +222,17 @@ func homeView(l *Launcher) core.Node {
 							stSub = "go tool nsgo dev"
 						}
 					}
+					dotNode := statusDot(stDot, 6)
+					if proj.DevRunning || proj.BuildStatus == BuildRunning {
+						dotNode = pulsingStatusDot(stDot, 6)
+					}
 					return core.View{
 						Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 								Children: []core.Node{
-									statusDot(stDot, 6),
+									dotNode,
 									core.Text{Content: stTitle, Style: core.Style{FontSize: 13, Color: colText, TextOverflow: core.EllipsizeTail}},
 								},
 							},
@@ -282,6 +297,7 @@ func homeView(l *Launcher) core.Node {
 									core.Text{Content: l.tr("NSGo v0.5.0 是最新稳定版，沙晷和余烬守望可以升级。", "NSGo v0.5.0 is the latest stable release; Sandial and Ember Vigil can upgrade."), Style: core.Style{FontSize: 13, Color: colSecondary}},
 									core.View{
 										TestID:  "home-hint-compat",
+										Style:   linkInteractiveStyle(),
 										OnPress: func(core.PressEvent) { l.SetEngineTab("compat"); l.Navigate(ViewEngine) },
 										Children: []core.Node{
 											core.Text{Content: l.tr("查看兼容性", "Check compatibility"), Style: core.Style{FontSize: 13, Color: colAccentText}},
@@ -295,6 +311,7 @@ func homeView(l *Launcher) core.Node {
 									core.Text{Content: l.tr("CryptQuest 源码导读看到第 2/4 段。", "CryptQuest walkthrough is at step 2/4."), Style: core.Style{FontSize: 13, Color: colSecondary}},
 									core.View{
 										TestID:  "home-hint-demo",
+										Style:   linkInteractiveStyle(),
 										OnPress: func(core.PressEvent) { l.OpenDemo("cryptquest", 1) },
 										Children: []core.Node{
 											core.Text{Content: l.tr("继续", "Continue"), Style: core.Style{FontSize: 13, Color: colAccentText}},
@@ -314,6 +331,7 @@ func homeView(l *Launcher) core.Node {
 								core.Text{Content: fmt.Sprintf(l.tr("本机检测到 %d 个 NSGo 引擎版本。", "Detected %d local NSGo engine versions."), len(l.Engines())), Style: core.Style{FontSize: 13, Color: colSecondary}},
 								core.View{
 									TestID:  "home-hint-compat",
+									Style:   linkInteractiveStyle(),
 									OnPress: func(core.PressEvent) { l.Navigate(ViewEngine) },
 									Children: []core.Node{
 										core.Text{Content: l.tr("管理引擎", "Manage engines"), Style: core.Style{FontSize: 13, Color: colAccentText}},
@@ -327,6 +345,7 @@ func homeView(l *Launcher) core.Node {
 								core.Text{Content: l.tr("需要排查本机工具链环境？", "Need to inspect your local toolchain?"), Style: core.Style{FontSize: 13, Color: colSecondary}},
 								core.View{
 									TestID:  "home-hint-doctor",
+									Style:   linkInteractiveStyle(),
 									OnPress: func(core.PressEvent) { l.RunDoctor() },
 									Children: []core.Node{
 										core.Text{Content: l.tr("运行 nsgo doctor", "Run nsgo doctor"), Style: core.Style{FontSize: 13, Color: colAccentText}},
@@ -380,6 +399,8 @@ func projectDetailView(l *Launcher) core.Node {
 				Gap:         16,
 				Borders:     core.Edges{Bottom: 1},
 				BorderColor: colRowBorder,
+				Transition:  trRow,
+				Hover:       rowHoverStyle(),
 			},
 			Children: []core.Node{
 				core.View{

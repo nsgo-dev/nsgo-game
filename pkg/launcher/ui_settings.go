@@ -393,6 +393,8 @@ func settingsRow(title, desc string, control core.Node) core.Node {
 			Gap:            24,
 			Borders:        core.Edges{Bottom: 1},
 			BorderColor:    colRowBorder,
+			Transition:     trRow,
+			Hover:          rowHoverStyle(),
 		},
 		Children: []core.Node{
 			core.View{Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2}, Children: left},

@@ -10,55 +10,173 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-func overlaysView(l *Launcher) []core.Node {
-	var kids []core.Node
-
-	if l.ShowDownloads() {
-		kids = append(kids, downloadsPopover(l))
+func activePopoverKey(l *Launcher) string {
+	switch {
+	case l.ShowNotifications():
+		return "notifications"
+	case l.ShowUserMenu():
+		return "user-menu"
+	case l.ShowDownloads():
+		return "downloads"
+	default:
+		return ""
 	}
-	if l.ShowUserMenu() {
-		kids = append(kids, userMenuPopover(l))
-	}
-	if l.ShowNotifications() {
-		kids = append(kids, notificationsPopover(l))
-	}
-	if l.ShowCommandPalette() {
-		kids = append(kids, commandPaletteModal(l))
-	}
-	if l.ShowImport() {
-		kids = append(kids, importProjectModal(l))
-	}
-	if show, _, _, _ := l.AddLocalEngineModalState(); show {
-		kids = append(kids, addLocalEngineModal(l))
-	}
-	if show, _, _, _ := l.InstallPluginModalState(); show {
-		kids = append(kids, installPluginModal(l))
-	}
-	if l.NewPluginModal().Open {
-		kids = append(kids, newPluginModal(l))
-	}
-	if l.ShowPublish() {
-		kids = append(kids, publishModal(l))
-	}
-	if l.ShowNewProject() {
-		kids = append(kids, newProjectModal(l))
-	}
-	if l.ConfirmingRemoveEngineID() != "" {
-		kids = append(kids, confirmRemoveEngineModal(l))
-	}
-	if l.ConfirmUninstallPluginID() != "" {
-		kids = append(kids, confirmUninstallPluginModal(l))
-	}
-	if !l.SignedIn() {
-		kids = append(kids, signInOverlay(l))
-	}
-	if msg := l.Toast(); msg != "" {
-		kids = append(kids, toastPill(l, msg))
-	}
-	return kids
 }
 
-func toastPill(l *Launcher, msg string) core.Node {
+func activeModalKey(l *Launcher) string {
+	switch {
+	case !l.SignedIn():
+		return "sign-in"
+	case l.ConfirmUninstallPluginID() != "":
+		return "confirm-uninstall-plugin"
+	case l.ConfirmingRemoveEngineID() != "":
+		return "confirm-remove-engine"
+	case l.ShowNewProject():
+		return "new-project"
+	case l.ShowPublish():
+		return "publish"
+	case l.NewPluginModal().Open:
+		return "new-plugin"
+	case func() bool { show, _, _, _ := l.InstallPluginModalState(); return show }():
+		return "install-plugin"
+	case func() bool { show, _, _, _ := l.AddLocalEngineModalState(); return show }():
+		return "add-local-engine"
+	case l.ShowImport():
+		return "import"
+	case l.ShowCommandPalette():
+		return "command-palette"
+	default:
+		return ""
+	}
+}
+
+func animatedPopoverView(cx *core.Scope, key string, rev *core.Signal[uint64], l *Launcher) core.Node {
+	if key == "" {
+		return nil
+	}
+	enter := popoverDownEnterSpec()
+	exit := popoverDownExitSpec()
+	if key == "downloads" {
+		enter = popoverUpEnterSpec()
+		exit = popoverUpExitSpec()
+	}
+	m := core.NewMotion(cx, &enter)
+	m.Exit(exit)
+	var cached core.Node
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = rev.Get()
+		applyPalette(cx.Env().Dark())
+		if (!cx.Present() || activePopoverKey(l) != key) && cached != nil {
+			return cached
+		}
+		switch key {
+		case "downloads":
+			cached = downloadsPopover(l, m.Style())
+		case "user-menu":
+			cached = userMenuPopover(l, m.Style())
+		case "notifications":
+			cached = notificationsPopover(l, m.Style())
+		default:
+			return nil
+		}
+		return cached
+	})
+}
+
+func animatedModalView(cx *core.Scope, key string, rev *core.Signal[uint64], l *Launcher) core.Node {
+	if key == "" {
+		return nil
+	}
+	bgEnter := modalBackdropEnterSpec()
+	bgM := core.NewMotion(cx, &bgEnter)
+	bgM.Exit(modalBackdropExitSpec())
+
+	dlgEnter := modalDialogEnterSpec()
+	dlgM := core.NewMotion(cx, &dlgEnter)
+	dlgM.Exit(modalDialogExitSpec())
+
+	var cached core.Node
+	return core.View{
+		StyleFunc: func() core.Style {
+			pe := core.PointerEventsAuto
+			if !cx.Present() {
+				pe = core.PointerEventsNone
+			}
+			z := 30
+			if key == "sign-in" {
+				z = 60
+			} else if key == "install-plugin" {
+				z = 40
+			}
+			return core.Style{
+				Position:      core.Absolute,
+				Top:           core.Pt(0),
+				Right:         core.Pt(0),
+				Bottom:        core.Pt(0),
+				Left:          core.Pt(0),
+				ZIndex:        z,
+				PointerEvents: pe,
+				Animated:      bgM.Style(),
+			}
+		},
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				_ = rev.Get()
+				applyPalette(cx.Env().Dark())
+				if (!cx.Present() || activeModalKey(l) != key) && cached != nil {
+					return cached
+				}
+				switch key {
+				case "command-palette":
+					cached = commandPaletteModal(l, dlgM.Style())
+				case "import":
+					cached = importProjectModal(l, dlgM.Style())
+				case "add-local-engine":
+					cached = addLocalEngineModal(l, dlgM.Style())
+				case "install-plugin":
+					cached = installPluginModal(l, dlgM.Style())
+				case "new-plugin":
+					cached = newPluginModal(l, dlgM.Style())
+				case "publish":
+					cached = publishModal(l, dlgM.Style())
+				case "new-project":
+					cached = newProjectModal(l, dlgM.Style())
+				case "confirm-remove-engine":
+					cached = confirmRemoveEngineModal(l, dlgM.Style())
+				case "confirm-uninstall-plugin":
+					cached = confirmUninstallPluginModal(l, dlgM.Style())
+				case "sign-in":
+					cached = signInOverlay(l, dlgM.Style())
+				default:
+					return nil
+				}
+				return cached
+			}),
+		},
+	}
+}
+
+func animatedToastView(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
+	enter := toastEnterSpec()
+	m := core.NewMotion(cx, &enter)
+	m.Exit(toastExitSpec())
+	var cached core.Node
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = rev.Get()
+		applyPalette(cx.Env().Dark())
+		msg := l.Toast()
+		if (!cx.Present() || msg == "") && cached != nil {
+			return cached
+		}
+		if msg == "" {
+			return nil
+		}
+		cached = toastPill(l, msg, m.Style())
+		return cached
+	})
+}
+
+func toastPill(l *Launcher, msg string, anim *core.AnimatedStyle) core.Node {
 	st := core.Style{
 		Position:     core.Absolute,
 		Right:        core.Pt(24),
@@ -73,6 +191,11 @@ func toastPill(l *Launcher, msg string) core.Node {
 		BorderColor:  colBtnRim,
 		CornerRadius: 8,
 		Overflow:     core.Hidden,
+		Cursor:       core.CursorPointer,
+		Transition:   trFast,
+		Hover:        &core.Style{Background: colBtnHover, BorderColor: colHoverCardRim},
+		Active:       &core.Style{Opacity: core.Alpha(0.85)},
+		Animated:     anim,
 	}
 	if l.ShowLog() {
 		st.Bottom = core.Pt(226)
@@ -96,7 +219,7 @@ func toastPill(l *Launcher, msg string) core.Node {
 	}
 }
 
-func userMenuPopover(l *Launcher) core.Node {
+func userMenuPopover(l *Launcher, anim *core.AnimatedStyle) core.Node {
 	cfg := l.Config()
 	initial := profileInitial(cfg.ProfileName)
 	signLbl := l.tr("退出登录", "Sign Out")
@@ -116,6 +239,7 @@ func userMenuPopover(l *Launcher) core.Node {
 			BorderWidth:  1,
 			BorderColor:  colBtnRim,
 			CornerRadius: 8,
+			Animated:     anim,
 		},
 		Children: []core.Node{
 			core.View{
@@ -155,7 +279,7 @@ func menuActionRow(testID, label string, fg core.Color, onPress func()) core.Nod
 	return studioBtn(testID, label, nil, colClear, fg, colClear, 32, 10, 13, 500, onPress)
 }
 
-func notificationsPopover(l *Launcher) core.Node {
+func notificationsPopover(l *Launcher, anim *core.AnimatedStyle) core.Node {
 	notifs := l.Notifications()
 	rows := []core.Node{
 		core.View{
@@ -202,6 +326,10 @@ func notificationsPopover(l *Launcher) core.Node {
 				Padding:     core.Symmetric(12, 14),
 				Borders:     core.Edges{Bottom: 1},
 				BorderColor: colRowBorder,
+				Cursor:      core.CursorPointer,
+				Transition:  trRow,
+				Hover:       rowHoverStyle(),
+				Active:      rowPressStyle(),
 			},
 			OnPress: func(core.PressEvent) {
 				if item.Action != nil {
@@ -233,12 +361,13 @@ func notificationsPopover(l *Launcher) core.Node {
 			BorderColor:  colBtnRim,
 			CornerRadius: 8,
 			Overflow:     core.Hidden,
+			Animated:     anim,
 		},
 		Children: rows,
 	}
 }
 
-func downloadsPopover(l *Launcher) core.Node {
+func downloadsPopover(l *Launcher, anim *core.AnimatedStyle) core.Node {
 	active, done, _ := l.ActiveDownloads()
 	rows := []core.Node{
 		core.View{
@@ -356,12 +485,13 @@ func downloadsPopover(l *Launcher) core.Node {
 			BorderColor:  colBtnRim,
 			CornerRadius: 8,
 			Overflow:     core.Hidden,
+			Animated:     anim,
 		},
 		Children: rows,
 	}
 }
 
-func commandPaletteModal(l *Launcher) core.Node {
+func commandPaletteModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	items := l.CommandItems()
 	listNodes := make([]core.Node, 0, len(items)*2)
 	lastGroup := ""
@@ -388,6 +518,10 @@ func commandPaletteModal(l *Launcher) core.Node {
 				Padding:        core.Symmetric(0, 10),
 				CornerRadius:   6,
 				Background:     bg,
+				Cursor:         core.CursorPointer,
+				Transition:     trFast,
+				Hover:          &core.Style{Background: colBtnHover},
+				Active:         rowPressStyle(),
 			},
 			OnPress: func(core.PressEvent) {
 				if item.Run != nil {
@@ -408,7 +542,7 @@ func commandPaletteModal(l *Launcher) core.Node {
 		})
 	}
 
-	return modalBackdrop("modal-command-palette", 88, core.View{
+	return modalBackdrop("modal-command-palette", 88, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(640),
@@ -456,7 +590,7 @@ func commandPaletteModal(l *Launcher) core.Node {
 	})
 }
 
-func importProjectModal(l *Launcher) core.Node {
+func importProjectModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	impPath, insp, impErr := l.ImportState()
 
 	var preview core.Node
@@ -496,7 +630,7 @@ func importProjectModal(l *Launcher) core.Node {
 		}
 	}
 
-	return modalBackdrop("modal-import-project", 110, core.View{
+	return modalBackdrop("modal-import-project", 110, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(560),
@@ -555,10 +689,10 @@ func importProjectModal(l *Launcher) core.Node {
 	})
 }
 
-func publishModal(l *Launcher) core.Node {
+func publishModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	proj, ver, notes := l.PublishState()
 
-	return modalBackdrop("modal-publish", 72, core.View{
+	return modalBackdrop("modal-publish", 72, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(640),
@@ -765,7 +899,7 @@ func artifactRow(name, status string, statusCol core.Color, borderBottom bool) c
 	}
 }
 
-func newProjectModal(l *Launcher) core.Node {
+func newProjectModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	tplID, npName, npPath, npEng, npTargets, npGit := l.NewProjectState()
 	npKind := l.NewProjectKind()
 	npAppID := l.NewProjectAppID()
@@ -823,6 +957,11 @@ func newProjectModal(l *Launcher) core.Node {
 				Background:   bg,
 				BorderWidth:  1,
 				BorderColor:  rim,
+				Cursor:       core.CursorPointer,
+				Transform:    core.Transform{Scale: 1},
+				Transition:   trFast,
+				Hover:        &core.Style{Background: colBtnHover, BorderColor: colHoverCardRim},
+				Active:       &core.Style{Transform: core.Transform{Scale: 0.985}},
 			},
 			OnPress: func(core.PressEvent) { l.SetNewProjectTemplate(cur.ID) },
 			Children: []core.Node{
@@ -898,6 +1037,11 @@ func newProjectModal(l *Launcher) core.Node {
 				BorderWidth:  1,
 				BorderColor:  rim,
 				CornerRadius: 4,
+				Cursor:       core.CursorPointer,
+				Transform:    core.Transform{Scale: 1},
+				Transition:   trFast,
+				Hover:        &core.Style{BorderColor: colHoverCardRim},
+				Active:       &core.Style{Transform: core.Transform{Scale: 0.97}},
 			},
 			OnPress: func(core.PressEvent) { l.ToggleNewProjectTarget(pl.ID) },
 			Children: []core.Node{
@@ -984,7 +1128,7 @@ func newProjectModal(l *Launcher) core.Node {
 		},
 	)
 
-	return modalBackdrop("modal-new-project", 60, core.View{
+	return modalBackdrop("modal-new-project", 60, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(920),
@@ -1076,16 +1220,12 @@ func newProjectModal(l *Launcher) core.Node {
 	})
 }
 
-func signInOverlay(l *Launcher) core.Node {
+func signInOverlay(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	return core.View{
 		TestID: "overlay-signin",
 		Style: core.Style{
-			Position:       core.Absolute,
-			Top:            core.Pt(0),
-			Right:          core.Pt(0),
-			Bottom:         core.Pt(0),
-			Left:           core.Pt(0),
-			ZIndex:         60,
+			Width:          core.Pct(100),
+			Height:         core.Pct(100),
 			Background:     colBg,
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifyCenter,
@@ -1093,7 +1233,7 @@ func signInOverlay(l *Launcher) core.Node {
 		},
 		Children: []core.Node{
 			core.View{
-				Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(360), Gap: 16},
+				Style: core.Style{Width: core.Pct(100), MaxWidth: core.Pt(360), Gap: 16, Animated: dlgAnim},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{AlignItems: core.AlignCenter, Gap: 14, Margin: core.Edges{Bottom: 8}},
@@ -1132,7 +1272,7 @@ func signInOverlay(l *Launcher) core.Node {
 	}
 }
 
-func addLocalEngineModal(l *Launcher) core.Node {
+func addLocalEngineModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	_, _, insp, errMsg := l.AddLocalEngineModalState()
 	bodyKids := []core.Node{
 		core.Text{
@@ -1183,7 +1323,7 @@ func addLocalEngineModal(l *Launcher) core.Node {
 		})
 	}
 
-	return modalBackdrop("modal-add-local-engine", 100, core.View{
+	return modalBackdrop("modal-add-local-engine", 100, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(520),
@@ -1240,7 +1380,7 @@ func addLocalEngineModal(l *Launcher) core.Node {
 	})
 }
 
-func confirmRemoveEngineModal(l *Launcher) core.Node {
+func confirmRemoveEngineModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	engID := l.ConfirmingRemoveEngineID()
 	var eng *EngineInstall
 	for _, e := range l.Engines() {
@@ -1298,7 +1438,7 @@ func confirmRemoveEngineModal(l *Launcher) core.Node {
 		})
 	}
 
-	return modalBackdrop("modal-confirm-remove-engine", 140, core.View{
+	return modalBackdrop("modal-confirm-remove-engine", 140, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(460),
@@ -1352,7 +1492,7 @@ func confirmRemoveEngineModal(l *Launcher) core.Node {
 	})
 }
 
-func confirmUninstallPluginModal(l *Launcher) core.Node {
+func confirmUninstallPluginModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	pid := l.ConfirmUninstallPluginID()
 	var pl *PluginRecord
 	for _, p := range l.Plugins() {
@@ -1370,7 +1510,7 @@ func confirmUninstallPluginModal(l *Launcher) core.Node {
 	if pl.Path != "" {
 		desc = l.tr("仅从启动器移除该本地插件注册记录，本地插件目录保留在磁盘上。", "Unregisters this local plugin from the launcher while keeping its directory on disk.")
 	}
-	return modalBackdrop("modal-confirm-uninstall-plugin", 140, core.View{
+	return modalBackdrop("modal-confirm-uninstall-plugin", 140, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(440),
@@ -1438,21 +1578,26 @@ func confirmUninstallPluginModal(l *Launcher) core.Node {
 	})
 }
 
-func modalBackdrop(testID string, topPad core.Points, dialog core.Node) core.Node {
+func modalBackdrop(testID string, topPad core.Points, dlgAnim *core.AnimatedStyle, dialog core.Node) core.Node {
 	return core.View{
 		TestID: testID,
 		Style: core.Style{
-			Position:       core.Absolute,
-			Top:            core.Pt(0),
-			Right:          core.Pt(0),
-			Bottom:         core.Pt(0),
-			Left:           core.Pt(0),
-			ZIndex:         30,
+			Width:          core.Pct(100),
+			Height:         core.Pct(100),
 			Background:     colScrim,
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifyStart,
 			Padding:        core.Edges{Top: topPad, Right: 24, Bottom: 24, Left: 24},
 		},
-		Children: []core.Node{dialog},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Width:      core.Pct(100),
+					AlignItems: core.AlignCenter,
+					Animated:   dlgAnim,
+				},
+				Children: []core.Node{dialog},
+			},
+		},
 	}
 }

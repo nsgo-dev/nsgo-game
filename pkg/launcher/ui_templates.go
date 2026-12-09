@@ -60,6 +60,9 @@ func templatesView(l *Launcher) core.Node {
 				BorderColor:  colCardBorder,
 				CornerRadius: 8,
 				Overflow:     core.Hidden,
+				Transform:    core.Transform{TranslateY: 0},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(2),
 			},
 			Children: []core.Node{
 				// Schematic preview banner

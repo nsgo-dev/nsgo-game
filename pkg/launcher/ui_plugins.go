@@ -237,7 +237,14 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 
 		rowChildren := []core.Node{
 			core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(16, 20), Gap: 16},
+				Style: core.Style{
+					Direction:  core.Row,
+					AlignItems: core.AlignCenter,
+					Padding:    core.Symmetric(16, 20),
+					Gap:        16,
+					Transition: trRow,
+					Hover:      rowHoverStyle(),
+				},
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{
@@ -389,6 +396,9 @@ func pluginsCatalogSection(l *Launcher, q string) core.Node {
 				BorderWidth:  1,
 				BorderColor:  colCardBorder,
 				CornerRadius: 8,
+				Transform:    core.Transform{TranslateY: 0},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(2),
 			},
 			Children: []core.Node{
 				core.View{
@@ -873,6 +883,9 @@ func marketplaceSection(l *Launcher, q string) core.Node {
 				BorderWidth:  1,
 				BorderColor:  colCardBorder,
 				CornerRadius: 8,
+				Transform:    core.Transform{TranslateY: 0},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(2),
 			},
 			Children: cardKids,
 		})
@@ -939,7 +952,7 @@ func shortDigestStr(h string) string {
 	return h
 }
 
-func newPluginModal(l *Launcher) core.Node {
+func newPluginModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	st := l.NewPluginModal()
 	kindSpecs := [][2]string{
 		{"launcher", l.tr("启动器插件 (YAML)", "Launcher (YAML)")},
@@ -1025,7 +1038,7 @@ func newPluginModal(l *Launcher) core.Node {
 		submitLbl = l.tr("创建中...", "Creating...")
 	}
 
-	return modalBackdrop("modal-new-plugin", 90, core.View{
+	return modalBackdrop("modal-new-plugin", 90, dlgAnim, core.View{
 		Style: core.Style{
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(580),
@@ -1229,7 +1242,7 @@ func renderGitWorkbenchView(l *Launcher) core.Node {
 	}
 }
 
-func installPluginModal(l *Launcher) core.Node {
+func installPluginModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 	_, dir, insp, errMsg := l.InstallPluginModalState()
 	body := []core.Node{
 		core.View{
@@ -1290,12 +1303,8 @@ func installPluginModal(l *Launcher) core.Node {
 	return core.View{
 		TestID: "modal-install-plugin",
 		Style: core.Style{
-			Position:       core.Absolute,
-			Top:            core.Pt(0),
-			Left:           core.Pt(0),
-			Right:          core.Pt(0),
-			Bottom:         core.Pt(0),
-			ZIndex:         40,
+			Width:          core.Pct(100),
+			Height:         core.Pct(100),
 			Background:     colScrim,
 			AlignItems:     core.AlignCenter,
 			JustifyContent: core.JustifyCenter,
@@ -1309,6 +1318,7 @@ func installPluginModal(l *Launcher) core.Node {
 					BorderColor:  colBtnRim,
 					CornerRadius: 10,
 					Overflow:     core.Hidden,
+					Animated:     dlgAnim,
 				},
 				Children: []core.Node{
 					core.View{

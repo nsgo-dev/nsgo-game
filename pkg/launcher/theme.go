@@ -17,26 +17,33 @@ var (
 	colStatusBar  = core.RGB(0x08090D)
 	colSurface    = core.RGB(0x10131A)
 	colField      = core.RGB(0x141925)
+	colFieldHover = core.RGB(0x1B2233)
 	colBtn        = core.RGB(0x1A1F2B)
+	colBtnHover   = core.RGB(0x252C3D)
 	colNavActive  = core.RGB(0x1C212C)
+	colNavHover   = core.RGB(0x151A24)
+	colRowHover   = core.RGB(0x151923)
 	colTabActive  = core.RGB(0x1F2738)
 	colAvatarBg   = core.RGB(0x232A3A)
 	colAvatarRim  = core.RGB(0x34507A)
 	colBorder     = core.RGB(0x1C212C)
 	colCardBorder = core.RGB(0x1F2430)
+	colHoverCardRim = core.RGB(0x364156)
 	colRowBorder  = core.RGB(0x1A1F2B)
 	colFieldRim   = core.RGB(0x262C39)
 	colBtnRim     = core.RGB(0x2E3647)
 
-	colAccent     = core.RGB(0x2563EB)
-	colAccentText = core.RGB(0x7DB9FF)
-	colLive       = core.RGB(0x3DDC84)
-	colWarn       = core.RGB(0xFFD27F)
-	colWarnDot    = core.RGB(0xFFC14D)
-	colDanger     = core.RGB(0xFF5C7A)
-	colDangerText = core.RGB(0xFF8BA0)
-	colDangerFill = core.RGB(0xC4314B)
-	colIdleDot    = core.RGB(0x4A5263)
+	colAccent      = core.RGB(0x2563EB)
+	colAccentHover = core.RGB(0x3B82F6)
+	colAccentText  = core.RGB(0x7DB9FF)
+	colLive        = core.RGB(0x3DDC84)
+	colWarn        = core.RGB(0xFFD27F)
+	colWarnDot     = core.RGB(0xFFC14D)
+	colDanger      = core.RGB(0xFF5C7A)
+	colDangerText  = core.RGB(0xFF8BA0)
+	colDangerFill  = core.RGB(0xC4314B)
+	colDangerHover = core.RGB(0xDC3A56)
+	colIdleDot     = core.RGB(0x4A5263)
 
 	colWhite      = core.RGB(0xFFFFFF)
 	colActiveText = core.RGB(0xFFFFFF)
@@ -71,18 +78,24 @@ func applyPalette(dark bool) {
 		colStatusBar = core.RGB(0x08090D)
 		colSurface = core.RGB(0x10131A)
 		colField = core.RGB(0x141925)
+		colFieldHover = core.RGB(0x1B2233)
 		colBtn = core.RGB(0x1A1F2B)
+		colBtnHover = core.RGB(0x252C3D)
 		colNavActive = core.RGB(0x1C212C)
+		colNavHover = core.RGB(0x151A24)
+		colRowHover = core.RGB(0x151923)
 		colTabActive = core.RGB(0x1F2738)
 		colAvatarBg = core.RGB(0x232A3A)
 		colAvatarRim = core.RGB(0x34507A)
 		colBorder = core.RGB(0x1C212C)
 		colCardBorder = core.RGB(0x1F2430)
+		colHoverCardRim = core.RGB(0x364156)
 		colRowBorder = core.RGB(0x1A1F2B)
 		colFieldRim = core.RGB(0x262C39)
 		colBtnRim = core.RGB(0x2E3647)
 
 		colAccent = core.RGB(0x2563EB)
+		colAccentHover = core.RGB(0x3B82F6)
 		colAccentText = core.RGB(0x7DB9FF)
 		colLive = core.RGB(0x3DDC84)
 		colWarn = core.RGB(0xFFD27F)
@@ -90,6 +103,7 @@ func applyPalette(dark bool) {
 		colDanger = core.RGB(0xFF5C7A)
 		colDangerText = core.RGB(0xFF8BA0)
 		colDangerFill = core.RGB(0xC4314B)
+		colDangerHover = core.RGB(0xDC3A56)
 		colIdleDot = core.RGB(0x4A5263)
 
 		colActiveText = core.RGB(0xFFFFFF)
@@ -108,18 +122,24 @@ func applyPalette(dark bool) {
 	colStatusBar = core.RGB(0xE9EDF3)
 	colSurface = core.RGB(0xFFFFFF)
 	colField = core.RGB(0xF1F4F8)
+	colFieldHover = core.RGB(0xE6ECF4)
 	colBtn = core.RGB(0xE8EDF4)
+	colBtnHover = core.RGB(0xDCE3EE)
 	colNavActive = core.RGB(0xE1E7F0)
+	colNavHover = core.RGB(0xE6ECF4)
+	colRowHover = core.RGB(0xF8FAFC)
 	colTabActive = core.RGB(0xE2E8F0)
 	colAvatarBg = core.RGB(0xDBEAFE)
 	colAvatarRim = core.RGB(0x93C5FD)
 	colBorder = core.RGB(0xDCE2EC)
 	colCardBorder = core.RGB(0xD8DFE9)
+	colHoverCardRim = core.RGB(0x94A3B8)
 	colRowBorder = core.RGB(0xE6EBF2)
 	colFieldRim = core.RGB(0xCBD5E1)
 	colBtnRim = core.RGB(0xC2CDDC)
 
 	colAccent = core.RGB(0x2563EB)
+	colAccentHover = core.RGB(0x1D4ED8)
 	colAccentText = core.RGB(0x1D4ED8)
 	colLive = core.RGB(0x15803D)
 	colWarn = core.RGB(0xB45309)
@@ -127,6 +147,7 @@ func applyPalette(dark bool) {
 	colDanger = core.RGB(0xDC2626)
 	colDangerText = core.RGB(0xB91C1C)
 	colDangerFill = core.RGB(0xDC2626)
+	colDangerHover = core.RGB(0xB91C1C)
 	colIdleDot = core.RGB(0x94A3B8)
 
 	colActiveText = core.RGB(0x0F172A)
@@ -208,10 +229,32 @@ func studioBtn(testID, text string, icon func() *core.SVG, bg, fg, rim core.Colo
 		CornerRadius:   6,
 		Background:     bg,
 		FlexShrink:     core.Shrink(0),
+		Cursor:         core.CursorPointer,
+		Opacity:        core.Alpha(1),
+		Transform:      core.Transform{Scale: 1},
+		Transition:     trFast,
 	}
 	if rim != colClear {
 		st.BorderWidth = 1
 		st.BorderColor = rim
+	}
+	if onPress != nil {
+		hoverBg := hoverFillFor(bg)
+		hoverSt := &core.Style{
+			Background: hoverBg,
+		}
+		if rim == colBtnRim || rim == colFieldRim {
+			hoverSt.BorderColor = colHoverCardRim
+		} else if bg == colClear && rim == colClear {
+			hoverSt.Background = colNavHover
+		} else if hoverBg == bg {
+			hoverSt.Opacity = core.Alpha(0.88)
+		}
+		st.Hover = hoverSt
+		st.Active = &core.Style{
+			Transform: core.Transform{Scale: 0.97},
+			Opacity:   core.Alpha(0.90),
+		}
 	}
 	var press func(core.PressEvent)
 	if onPress != nil {
@@ -254,6 +297,10 @@ func navItemBtn(testID, text string, icon func() *core.SVG, active bool, h core.
 	if onPress != nil {
 		press = func(core.PressEvent) { onPress() }
 	}
+	hoverBg := colNavHover
+	if active {
+		hoverBg = colNavActive
+	}
 	return base.Button{
 		TestID: testID,
 		Label:  text,
@@ -267,6 +314,12 @@ func navItemBtn(testID, text string, icon func() *core.SVG, active bool, h core.
 			Padding:        core.Symmetric(0, 10),
 			CornerRadius:   6,
 			Background:     bg,
+			Cursor:         core.CursorPointer,
+			Opacity:        core.Alpha(1),
+			Transform:      core.Transform{Scale: 1},
+			Transition:     trFast,
+			Hover:          &core.Style{Background: hoverBg},
+			Active:         &core.Style{Transform: core.Transform{Scale: 0.985}, Opacity: core.Alpha(0.90)},
 		},
 		OnPress:  press,
 		Children: kids,
@@ -297,6 +350,7 @@ func cardBox(children ...core.Node) core.Node {
 			BorderColor:  colCardBorder,
 			CornerRadius: 8,
 			Overflow:     core.Hidden,
+			Transition:   trTheme,
 		},
 		Children: children,
 	}
@@ -312,6 +366,9 @@ func textInputField(testID string, value func() string, placeholder string, mono
 		CornerRadius: 6,
 		Padding:      core.Symmetric(0, 12),
 		FontSize:     13,
+		Transition:   trFast,
+		Hover:        &core.Style{BorderColor: colHoverCardRim},
+		Focus:        &core.Style{BorderColor: colAccent},
 	}
 	if mono {
 		st.FontFamily = monoFont
