@@ -152,7 +152,8 @@ func (d *exampleDial) Measure(gameui.MeasureContext) core.Size {
 	return core.Size{Width: 64, Height: 64}
 }
 
-func (d *exampleDial) Draw(_ *core.Drawing, _ core.Bounds, _ gameui.WidgetState, _ *gameui.Theme) {}
+func (d *exampleDial) Draw(_ *core.Drawing, _ core.Bounds, _ gameui.WidgetState, _ *gameui.Theme) {
+}
 
 func (d *exampleDial) OnPointer(ev gameui.PointerEvent) bool {
 	if ev.Kind == gameui.PointerDown {

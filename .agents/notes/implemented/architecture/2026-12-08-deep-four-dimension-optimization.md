@@ -34,7 +34,7 @@ Optimize 27 packages while keeping zero breaking public API changes, preserving 
    - `pkg/cues/format.go`, `pkg/tooling/assetcheck/scene.go`, `pkg/tooling/refs/scan.go`: replace `regexp.MustCompile` globals with zero-alloc ASCII scanners and remove the `"regexp"` import from all three packages.
    - `pkg/editor/internal/qrcode/qrcode.go` & `internal/repocheck/privacy.go`: defer GF(256) table generation and privacy regex compilation behind `sync.Once`.
    - `pkg/sceneformat/rules.go`: replace the eager `objectSettableFields` map with a static switch `lookupObjectSettableField`.
-   - `pkg/gameui/textinput.go`, `pkg/anim3d/bonemap.go`, `pkg/online/social/sqlstore/groups.go`: hoist per-call `strings.NewReplacer` instances to package-level vars with fast-skip guards.
+   - `pkg/gameui/gamewidget/textinput.go`, `pkg/anim3d/bonemap.go`, `pkg/online/social/sqlstore/groups.go`: hoist per-call `strings.NewReplacer` instances to package-level vars with fast-skip guards.
 
 ## Verification
 

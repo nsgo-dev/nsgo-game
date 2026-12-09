@@ -1063,7 +1063,7 @@ layers:
 
 Optional `camera.follow` configures a `tilemap.CameraRig` (`offsetX`, `offsetY`, `deadZone` with view-fraction `left`/`right`/`top`/`bottom` margins where `left+right <= 1` and `top+bottom <= 1`, `lookAheadX`/`lookAheadY`, `maxLookAhead`, `positionSpeed`, `rotationSpeed`, `zoomSpeed`, `limitSpeed`, `followRotation`), and optional `camera.shake` configures trauma shake (`maxOffset`, `maxRoll`, `frequency`, `decay`, `seed`); both are omitted when unset and instantiated by `BuiltScene.NewCamera` and `BuiltScene.NewCameraRig`.
 
-<!-- format: gameui -->
+<!-- format: gameui/gamewidget -->
 ### Game UI screen
 
 | Files | Version | Read and written by | Fields |
@@ -1250,7 +1250,7 @@ nodes:
         textKey: mail.claimed
 ```
 
-<!-- format: gameui#credits -->
+<!-- format: gameui/gamewidget#credits -->
 ### Credits
 
 | Files | Version | Read and written by | Fields |

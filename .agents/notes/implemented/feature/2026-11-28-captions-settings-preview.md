@@ -38,5 +38,5 @@ Extend the unified `save.AccessibilitySettings` model ([Unify Accessibility Pref
 ## Consequences
 
 - **Benefits**: Players can customize caption backdrop color, opacity (0–100%), text color, speaker colors, size preset, and per-kind toggles (dialogue, chatter, sounds) and preview readability over light and dark backgrounds before saving. Captions now conform to XAG 104's 40-char / two-line guidance and avoid noisy repeated speaker prefixes.
-- **Costs**: `SettingsTabAccessibility` grows from 12 to 19 focusable controls, requiring gamepad-traversal tests (`pkg/gameui/settings_menu_test.go`, `examples/caverun/settings_test.go`) to step through the new rows, and `a11y.CaptionsView` now defaults to `MaxLines: 2` (callers wanting more simultaneous lines set `CaptionStyle.MaxLines`).
+- **Costs**: `SettingsTabAccessibility` grows from 12 to 19 focusable controls, requiring gamepad-traversal tests (`pkg/gameui/gamewidget/settings_menu_test.go`, `examples/caverun/settings_test.go`) to step through the new rows, and `a11y.CaptionsView` now defaults to `MaxLines: 2` (callers wanting more simultaneous lines set `CaptionStyle.MaxLines`).
 - **Deferred dependency**: Platform caption preference fallback in `EffectiveCaptions(env)` waits on `nsgo-dev/nsgo#2677` adding the signal to `core.Env`; first-launch caption prompt is tracked separately in `nsgo-dev/game#1783`.

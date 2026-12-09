@@ -734,7 +734,7 @@ jobs:
               pkg/world3d FuzzParseGridMap
               pkg/world3d FuzzParseTerrain
               pkg/world3d FuzzParseFoliage
-              pkg/gameui FuzzParseScreen
+              pkg/gameui/gamewidget FuzzParseScreen
               pkg/save FuzzStoreLoad
           - leg: 4/4
             targets: |

@@ -32,7 +32,7 @@ Core `pkg/assets` must never transitively import `net/http`, `crypto/tls`, or `n
 
 - Per-purpose player privacy consent (`Consent`, `Purpose`, `Regime`, `ConsentChoice`, `ConsentRecord`, `PurposeSpec`, `ConsentStorage`, `ConsentOptions`) lives in `github.com/nsgo-dev/game/pkg/online/liveops/consent`, mirroring `pkg/online/liveops/crashreport`.
 - `pkg/online/liveops/consent.go` re-exports every type via Go type aliases (`type Consent = consent.Consent`, etc.) and forwards constructors, preserving 100% API compatibility for both `pkg/online/liveops` and `pkg/gameui`.
-- `pkg/gameui/consent.go` imports `pkg/online/liveops/consent` instead of `pkg/online/liveops`, breaking the `assets -> resource/sceneformat -> gameui -> liveops -> net/http` chain on both native and `js/wasm`.
+- `pkg/gameui/gamewidget/consent.go` imports `pkg/online/liveops/consent` instead of `pkg/online/liveops`, breaking the `assets -> resource/sceneformat -> gameui -> liveops -> net/http` chain on both native and `js/wasm`.
 
 ### 4. CI import gate
 

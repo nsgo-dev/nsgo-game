@@ -1,7 +1,7 @@
 package resource
 
 import (
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
@@ -116,7 +116,7 @@ func (s *LabelStyle) Effects() text.TextEffects {
 
 // ApplyLabel applies s's font, size, color, and text effects onto l.
 // Fields left unset in s preserve l's existing values.
-func (s *LabelStyle) ApplyLabel(l *gameui.Label) {
+func (s *LabelStyle) ApplyLabel(l *gamewidget.Label) {
 	if s == nil || l == nil {
 		return
 	}

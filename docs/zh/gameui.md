@@ -10,6 +10,10 @@ import (
 )
 ```
 
+## 无窗口程序
+
+`gameui` 中除桌面集成以外的全部内容位于 `game/pkg/gameui/gamewidget`，它既不导入 NSGo 的 `desktop` 包，也不导入 `ui` 包。`gameui` 以相同名称重新导出 `gamewidget` 的每个标识符，因此 `gameui.Theme` 与 `gamewidget.Theme` 是同一个类型，游戏照常导入 `gameui` 即可。只有 `GuardQuit`、`QuitConfirmation` 和 `TitleBarDragRegion` 需要窗口，留在 `gameui` 中。`resource`、`animclip`、`sceneformat` 和 `scenemodel` 构建在 `gamewidget` 之上，所以不开窗口就渲染场景或读取主题与界面文件的程序（例如命令行渲染器）不会链接窗口相关的包；这类程序自己也应导入 `gamewidget`。
+
 ## 布局容器、控件与 `Root`
 
 用布局容器（`Panel`、`VBox`、`HBox`、`Grid`、`Flow`、`AspectBox`、`Scroll`、`Tabs`）和控件（`Label`、`Button`、`Toggle`、`Slider`、`List`、`ProgressBar`、`ImageProgress`、`Spacer`）组装控件树，再用 `Root` 包装：

@@ -10,6 +10,10 @@ import (
 )
 ```
 
+## Headless programs
+
+Everything in `gameui` except its desktop integrations lives in `game/pkg/gameui/gamewidget`, which imports neither NSGo's `desktop` nor its `ui` package. `gameui` re-exports every `gamewidget` identifier under the same name, so `gameui.Theme` and `gamewidget.Theme` are one type and games keep importing `gameui`. Only `GuardQuit`, `QuitConfirmation` and `TitleBarDragRegion` need a window and stay in `gameui`. `resource`, `animclip`, `sceneformat` and `scenemodel` build on `gamewidget`, so a program that renders scenes or reads themes and screens without a window, such as a command-line renderer, does not link the windowing packages; import `gamewidget` yourself in such a program.
+
 ## Layout containers, widgets, and `Root`
 
 Compose a widget tree from layout containers (`Panel`, `VBox`, `HBox`, `Grid`, `Flow`, `AspectBox`, `Scroll`, `Tabs`) and widgets (`Label`, `Button`, `Toggle`, `Slider`, `List`, `ProgressBar`, `ImageProgress`, `Spacer`), then wrap it in a `Root`:

@@ -8,7 +8,7 @@ A `gameui.Root` draws and routes input for a single widget tree. Games stacking 
 
 ## Decision
 
-Add `gameui.Layers` (`pkg/gameui/layers.go`) as a bottom-to-top stack of `Layer` handles built over an optional non-closable base `*Root` (`NewLayers(base)`), complementing [canvas quit confirmation](2026-12-01-canvas-quit-confirmation.md) and [dropdown and popup menu model](2026-11-29-dropdown-menus-1414.md).
+Add `gameui.Layers` (`pkg/gameui/gamewidget/layers.go`) as a bottom-to-top stack of `Layer` handles built over an optional non-closable base `*Root` (`NewLayers(base)`), complementing [canvas quit confirmation](2026-12-01-canvas-quit-confirmation.md) and [dropdown and popup menu model](2026-11-29-dropdown-menus-1414.md).
 
 - **Stack and entry points:** `Push(*Root, LayerOptions)` adds any root, `PushScreen(*BuiltScreen, LayerOptions)` reuses `BuiltScreen.Navigator` (preserving `focusOrder` overrides), and `PushSettings(*SettingsMenu, LayerOptions)` delegates tab switching, cycle handlers, full-screen sync, and control-rebinding capture to `SettingsMenu` without modifying `SettingsMenu`'s public API.
 - **Modal input blocking and non-modal fall-through:** pointer (`OnPointerMove`, `OnPointerDown`, `OnPointerUp`, `OnPress`), touch (`OnTouch`), keyboard (`OnKeyDown`), action (`HandleAction`, `StepActions`), and gamepad (`OnGamepadButton`, `StepGamepad`, `SyncGamepad`) routing stops at the topmost modal layer and returns `true` so neither lower layers nor gameplay behind the dialog act on blocked input. Non-modal layers (`Modal: false`, such as toasts and tooltips) do not steal focus and let unhandled input fall through.

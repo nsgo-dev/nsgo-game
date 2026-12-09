@@ -8,7 +8,7 @@ Games built with `game/gameui` had primitives (`Panel`, `VBox`, `HBox`, `Button`
 
 ## Decision
 
-`game/gameui` provides `SettingsMenu` (`pkg/gameui/settings_menu.go` and `pkg/gameui/settings_bindings.go`), a ready-to-use five-tab settings screen wired directly to `save.Settings`, `save.DefaultSettingsStore`, and `screen.Video`, and integrated into `examples/caverun` (`examples/caverun/settings.go`).
+`game/gameui` provides `SettingsMenu` (`pkg/gameui/gamewidget/settings_menu.go` and `pkg/gameui/gamewidget/settings_bindings.go`), a ready-to-use five-tab settings screen wired directly to `save.Settings`, `save.DefaultSettingsStore`, and `screen.Video`, and integrated into `examples/caverun` (`examples/caverun/settings.go`).
 
 ### Structure and persistence contract
 

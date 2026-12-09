@@ -63,7 +63,7 @@ func TestScreenIdentAndFileName(t *testing.T) {
 }
 
 func TestGenerateHUDScreenAndDeterminism(t *testing.T) {
-	doc, err := gameui.LoadScreenFS(os.DirFS("../../pkg/gameui/testdata"), "hud.screen.yaml")
+	doc, err := gameui.LoadScreenFS(os.DirFS("../../pkg/gameui/gamewidget/testdata"), "hud.screen.yaml")
 	if err != nil {
 		t.Fatalf("LoadScreenFS: %v", err)
 	}
@@ -181,9 +181,9 @@ func TestGenerateAllNodeTypesMatchBuildScreenRuntimeTypes(t *testing.T) {
 		t.Fatalf("controller_reconnect should not be emitted as a canvas widget field:\n%s", code)
 	}
 
-	// Verify every runtime widget type built by BuildScreen matches the type asserted in generated code.
+	// Verify every runtime widget type built by BuildScreen matches the type asserted in generated code. The widgets are defined in gamewidget, which gameui re-exports under the same names, and generated code names them through gameui.
 	for id, w := range built.Nodes {
-		wantAssert := fmt.Sprintf("built.Widget(%q).(%T)", id, w)
+		wantAssert := fmt.Sprintf("built.Widget(%q).(%s)", id, strings.Replace(fmt.Sprintf("%T", w), "gamewidget.", "gameui.", 1))
 		if !strings.Contains(code, wantAssert) {
 			t.Errorf("missing runtime-matched assertion %q in generated code:\n%s", wantAssert, code)
 		}

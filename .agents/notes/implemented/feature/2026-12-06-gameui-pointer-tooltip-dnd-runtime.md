@@ -12,9 +12,9 @@ Earlier work in `.agents/notes/implemented/feature/2026-11-29-gameui-pointer-fil
 
 ## Decision
 
-`PointerFilter` adds `PointerDefault` as the zero value ahead of `PointerStop`, `PointerPass`, and `PointerIgnore`, eliminating hidden boolean flags so `&gameui.Panel{PointerFilter: gameui.PointerStop}` always stops propagation explicitly while zero-value panels preserve existing behavior unless they draw an explicit background or frame (`EffectivePointerFilter`). Every widget type exposes `PointerFilter`, `Tooltip`, `TooltipText`, `Drag`, and `Drop`, inspected centrally via `widgetInteractionOf` in `pkg/gameui/pointer.go`.
+`PointerFilter` adds `PointerDefault` as the zero value ahead of `PointerStop`, `PointerPass`, and `PointerIgnore`, eliminating hidden boolean flags so `&gameui.Panel{PointerFilter: gameui.PointerStop}` always stops propagation explicitly while zero-value panels preserve existing behavior unless they draw an explicit background or frame (`EffectivePointerFilter`). Every widget type exposes `PointerFilter`, `Tooltip`, `TooltipText`, `Drag`, and `Drop`, inspected centrally via `widgetInteractionOf` in `pkg/gameui/gamewidget/pointer.go`.
 
-`Root` and `Layers` run tooltip and drag-and-drop controllers directly (implemented in `pkg/gameui/root_interaction.go`):
+`Root` and `Layers` run tooltip and drag-and-drop controllers directly (implemented in `pkg/gameui/gamewidget/root_interaction.go`):
 
 - Tooltips open after `DefaultTooltipDelay` (500ms) on mouse hover and gamepad/keyboard focus, and on touch long press when no context menu claims the press. `PlaceTooltip` flips and clamps tooltips inside `Root.SafeArea` / `SafeInsets` (or `ScreenCanvas.SafeArea`). When `Root` belongs to a `Layers` stack, open tooltips render on a dedicated non-modal `Layer` (`Layers.TooltipLayer`) that never steals focus or blocks input underneath.
 - Drag and drop starts after `DragSource.Slop` on pointer/touch or immediately on `NavConfirm` with a gamepad, updates `WidgetState.DropHover` on accepting targets, draws floating previews on top of layers, and plays an eased return animation (`DefaultDragReturnDuration`, 180ms) on Back/Escape, outside release, or rejected drop. `NavBack` / Escape cancels an active drag before closing a `CloseOnBack` layer.

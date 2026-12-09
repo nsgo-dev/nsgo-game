@@ -76,6 +76,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/physics` | Stable | `Box`/`Circle` overlaps, `MoveAndSlide` tile resolution, `World`, `CharacterBody`, `RigidWorld` |
 | `game/pkg/sound` | Stable | `Mixer`, sound effects, music playback, bus routing, live 2D/3D pan, Doppler, distance low-pass, sound zones and pause-with-game |
 | `game/pkg/gameui` | Experimental | In-canvas box/grid/flow/aspect-ratio/scroll/tabs containers, virtualized `ScrollList`, measured multi-line `Label`/`Button` (`Wrap`, `Overrun`, `MaxLines`), virtual-resolution scaling, spatial focus nav, custom widgets and containers, YAML `*.screen.yaml` screens, world-anchored views |
+| `game/pkg/gameui/gamewidget` | Experimental | Every `gameui` type and function except the desktop integrations (`GuardQuit`, `QuitConfirmation`, `TitleBarDragRegion`), without importing NSGo `desktop` or `ui`; `gameui` re-exports it |
 | `game/pkg/a11y` | Experimental | Live captions, color-blind palettes, CVD simulation, assist options, accessible menus |
 | `game/pkg/l10n` | Experimental | JSON string tables with CLDR plurals, script `FontSet`, RTL ordering, localized asset catalogs |
 | `game/pkg/quality` | Experimental | Low/medium/high quality presets from device class and measured frame times |

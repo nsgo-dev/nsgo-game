@@ -21,7 +21,7 @@ Add mono voice panning and stereo left/right balance end-to-end across `pkg/soun
   - Adds `Mono *bool` (`json:"mono,omitempty"`, `nil` by default for follow-system, matching the tri-state pattern in `pkg/project` and #1771) and `Balance float64` (`json:"balance,omitempty"`, clamped to `[-1, 1]` by `Settings.Validate`, `NaN` reset to `0`), plus `AudioSettings.ResolveMono(systemMono bool) bool`.
   - `AudioSettings.UnmarshalJSON` preserves omitted defaults, treats explicit JSON `null` as `nil` (follow-system), and decodes `true`/`false` into distinct pointers; `cloneSettings` deep-copies `Mono` to prevent caller pointer aliasing.
   - `save.Apply` wires `Audio.Mono` (`SetMono(*m)` when non-nil, `FollowSystemMono()` when nil) and `Audio.Balance` (`SetBalance`) to `SettingsTargets.Sound`.
-- **`gameui.SettingsMenu` (`pkg/gameui/settings_menu.go`)**:
+- **`gameui.SettingsMenu` (`pkg/gameui/gamewidget/settings_menu.go`)**:
   - Adds **Mono Audio** (three-state cycle button: `System Default` -> `On` -> `Off`) and **Balance** (`Slider` over `[-1, 1]` with `0.1` step and localized `L` / `Center` / `R` readout) rows to `SettingsTabAudio` with corresponding `SettingsText` fields. See [Ready Settings Menu in game/gameui](2026-11-24-gameui-settings-menu.md).
 
 ## Alternatives considered
@@ -36,7 +36,7 @@ Rejected because #1781 specifies that every voice gets pan `0` under mono and a 
 
 Strongest argument: a plain `bool` avoids pointer handling, while a string enum matches `DisplaySettings.Quality`.
 
-Rejected: a plain `bool` cannot distinguish "unset (follow platform switch)" from "explicitly off" as required by #1781 and #1771, and `*bool` with `omitempty` is the repository's established tri-state boolean convention (`pkg/project`, `pkg/sceneformat`, `pkg/gameui/screen_format.go`) with native JSON `true` / `false` / `null` values.
+Rejected: a plain `bool` cannot distinguish "unset (follow platform switch)" from "explicitly off" as required by #1781 and #1771, and `*bool` with `omitempty` is the repository's established tri-state boolean convention (`pkg/project`, `pkg/sceneformat`, `pkg/gameui/gamewidget/screen_format.go`) with native JSON `true` / `false` / `null` values.
 
 ### Down-mixing stereo PCM WAV assets inside `Mixer.ProcessSource`
 

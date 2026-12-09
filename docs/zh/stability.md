@@ -132,6 +132,7 @@
 | `game/pkg/gametest` | 实验性 | [gametest](gametest.md) |
 | `game/pkg/gametime` | 实验性 | [gametime](gametime.md) |
 | `game/pkg/gameui` | 实验性 | [gameui](gameui.md) |
+| `game/pkg/gameui/gamewidget` | 实验性 | [gameui](gameui.md) |
 | `game/pkg/gltf` | 实验性 | [3D Models from Blender](3d-models-blender.md) |
 | `game/pkg/hostbridge` | 实验性 | [shipping](shipping.md) |
 | `game/pkg/idle` | 实验性 | [idle](idle.md) |

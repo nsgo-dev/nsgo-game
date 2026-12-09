@@ -1,7 +1,7 @@
 package resource
 
 import (
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -101,7 +101,7 @@ var fontWeights = map[string]core.FontWeight{
 }
 
 // fields lists the color fields with their YAML names and gameui.Theme destinations, in declaration order.
-func (c *ThemeColors) fields(t *gameui.Theme) []struct {
+func (c *ThemeColors) fields(t *gamewidget.Theme) []struct {
 	name string
 	src  string
 	dst  *core.Color
@@ -112,7 +112,7 @@ func (c *ThemeColors) fields(t *gameui.Theme) []struct {
 		dst  *core.Color
 	}
 	if t == nil {
-		t = &gameui.Theme{}
+		t = &gamewidget.Theme{}
 	}
 	return []f{
 		{"panelBackground", c.PanelBackground, &t.PanelBackground},
@@ -210,23 +210,23 @@ func validateThemeFont(path string, f *ThemeFont) error {
 }
 
 // ScreenThemes returns a loader for gameui.ScreenBuildOptions.Themes that loads the theme a screen file names from l and applies it over base with ApplyWithImages, loading image style boxes through images (nil leaves them out). A nil base is the theme screens draw with when they name none: gameui.DefaultTheme at gameui.DefaultScreenFontSize. The returned theme watches l.Revision and re-applies itself automatically whenever l reloads a file, so an already built screen or Panel.Theme restyles without rebuilding.
-func ScreenThemes(l *Library, base *gameui.Theme, images func(path string) (gameui.NineSlice, bool)) func(path string) (*gameui.Theme, error) {
-	return func(path string) (*gameui.Theme, error) {
+func ScreenThemes(l *Library, base *gamewidget.Theme, images func(path string) (gamewidget.NineSlice, bool)) func(path string) (*gamewidget.Theme, error) {
+	return func(path string) (*gamewidget.Theme, error) {
 		t, err := l.Theme(path)
 		if err != nil {
 			return nil, err
 		}
-		var b gameui.Theme
+		var b gamewidget.Theme
 		if base != nil {
 			b = *base
 		} else {
-			b = gameui.DefaultTheme()
-			b.Font.Size = core.Points(gameui.DefaultScreenFontSize)
+			b = gamewidget.DefaultTheme()
+			b.Font.Size = core.Points(gamewidget.DefaultScreenFontSize)
 		}
-		th := t.ApplyWithImages(b, images).WithReload(l.Revision, func() (gameui.Theme, bool) {
+		th := t.ApplyWithImages(b, images).WithReload(l.Revision, func() (gamewidget.Theme, bool) {
 			reloaded, err := l.Theme(path)
 			if err != nil {
-				return gameui.Theme{}, false
+				return gamewidget.Theme{}, false
 			}
 			return reloaded.ApplyWithImages(b, images), true
 		})
@@ -235,12 +235,12 @@ func ScreenThemes(l *Library, base *gameui.Theme, images func(path string) (game
 }
 
 // Apply returns base with every field the theme sets replaced, as ApplyWithImages does without an image loader, so image style boxes are left out.
-func (t *Theme) Apply(base gameui.Theme) gameui.Theme {
+func (t *Theme) Apply(base gamewidget.Theme) gamewidget.Theme {
 	return t.ApplyWithImages(base, nil)
 }
 
 // ApplyWithImages returns base with every field the theme sets replaced. Fields the file leaves out keep base's values, as do gameui.Theme fields a file cannot hold, such as frame drawers. Each entry of types and variations replaces base's Styles entry of the same name. images loads an image style box's nine-slice frame from its project-relative path, with the insets of the image's import sidecar; a box it cannot load, or every image box when images is nil, is left out, so states that name it fall back as if it were unset.
-func (t *Theme) ApplyWithImages(base gameui.Theme, images func(path string) (gameui.NineSlice, bool)) gameui.Theme {
+func (t *Theme) ApplyWithImages(base gamewidget.Theme, images func(path string) (gamewidget.NineSlice, bool)) gamewidget.Theme {
 	if t == nil {
 		return base
 	}

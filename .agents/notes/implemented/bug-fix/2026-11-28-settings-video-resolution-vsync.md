@@ -21,7 +21,7 @@ Wire Resolution end-to-end through `screen.Video` on desktop windowed targets, h
   - Deduplication mirrors `applyFullScreen`: `ApplyResolution` skips sending a frame when the target equals the window's current size on the first request or equals the last size requested; `stop()` resets the deduplication flag so a subsequent `Run` compares afresh.
   - While in full screen, the requested resolution is retained and applied if the window later returns to windowed mode; full-screen render-size scaling waits on canvas resolution scaling (#1622).
   - `OSIOS`, `OSAndroid`, `OSWeb`, and `Simulated()` environments never emit `SetWindowFrame`.
-- **`gameui.SettingsMenu` (`pkg/gameui/settings_menu.go`)**:
+- **`gameui.SettingsMenu` (`pkg/gameui/gamewidget/settings_menu.go`)**:
   - Adds `ParseSettingsResolution(id string) (width, height int, ok bool)` and `ApplySettingsResolution(v *screen.Video, s save.Settings, resolutions ...SettingsResolution)` to bridge `save.Settings.Custom["resolution"]` to `screen.Video` without altering `pkg/save`'s `Stable` schema.
   - Adds `SettingsMenuConfig.Env`, `SettingsMenuConfig.Video`, `SettingsMenuConfig.HideResolution`, and `SettingsMenuConfig.ShowVSync`.
   - `ShowVSync` defaults to `false`, omitting the VSync toggle from `VBox.Children` and `TabControls(SettingsTabVideo)` while leaving `save.DisplaySettings.VSync` intact for forward compatibility.

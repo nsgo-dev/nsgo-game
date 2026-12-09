@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`gameui.ImageProgress` (in `pkg/gameui/widgets.go`, `layout.go`, `draw.go`) holds up to three `NineSlice` layers. The under layer draws in full first, the over layer last, and the progress layer is clipped to the revealed area in between. `FillMode` (`left_to_right`, `right_to_left`, `top_to_bottom`, `bottom_to_top`, `center_h`, `center_v`, `clockwise`, `counter_clockwise`) selects the reveal direction; radial fills sweep `Span` degrees (0 defaults to 360) from `StartAngle` (0 points right, positive is clockwise) around the center, with the radius reaching the corners so the pie covers the rectangle.
+`gameui.ImageProgress` (in `pkg/gameui/gamewidget/widgets.go`, `layout.go`, `draw.go`) holds up to three `NineSlice` layers. The under layer draws in full first, the over layer last, and the progress layer is clipped to the revealed area in between. `FillMode` (`left_to_right`, `right_to_left`, `top_to_bottom`, `bottom_to_top`, `center_h`, `center_v`, `clockwise`, `counter_clockwise`) selects the reveal direction; radial fills sweep `Span` degrees (0 defaults to 360) from `StartAngle` (0 points right, positive is clockwise) around the center, with the radius reaching the corners so the pie covers the rectangle.
 
 ### Why clip the destination instead of scaling the source
 
@@ -31,6 +31,6 @@ The `image_progress` node type joins the `*.screen.yaml` schema (version unchang
 
 ## Proof
 
-- Fill geometry is verified op-exact in `pkg/gameui/image_progress_test.go`: the recorded clip rectangle per mode at 0.5, the pie path's center/ray/arc angles for both radial directions at 0.25, and deterministic, mutually distinct op digests at fractions 0, 0.25, 0.5, and 1.
+- Fill geometry is verified op-exact in `pkg/gameui/gamewidget/image_progress_test.go`: the recorded clip rectangle per mode at 0.5, the pie path's center/ray/arc angles for both radial directions at 0.25, and deterministic, mutually distinct op digests at fractions 0, 0.25, 0.5, and 1.
 - Cap preservation is verified by comparing the under and progress layers' nine destination tuples under a 0.5 clip: identical, with 12 pt corners kept.
 - Screen round trip, node validation (bad `fill`, `span > 360`, invalid layer path) and `BuildScreen` layer resolution are tested in `TestImageProgressScreenNode`; the missing-layer `game check` report in `pkg/tooling/assetcheck/screen_test.go`.

@@ -6,7 +6,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
 )
 
 var screenProperties = []Property{
@@ -31,7 +31,7 @@ func ScreenProperties() []Property {
 
 // BindScreen returns a Binder that drives nodes in screen by node ID.
 // Every track must name a canvas node ID present in screen and a property from ScreenProperties.
-func BindScreen(screen *gameui.BuiltScreen) Binder {
+func BindScreen(screen *gamewidget.BuiltScreen) Binder {
 	return func(target string, p Property) (func(float64), error) {
 		if screen == nil {
 			return nil, errors.New("nil screen")
@@ -48,7 +48,7 @@ func BindScreen(screen *gameui.BuiltScreen) Binder {
 				screen.SetHidden(target, v < 0.5)
 			}, nil
 		}
-		tr := gameui.WidgetTransform(w)
+		tr := gamewidget.WidgetTransform(w)
 		if tr == nil {
 			return nil, fmt.Errorf("screen node %q does not support transforms", target)
 		}
@@ -74,9 +74,9 @@ func BindScreen(screen *gameui.BuiltScreen) Binder {
 // ScreenAnimations returns a loader callback for gameui.ScreenBuildOptions.Animations that resolves
 // *.animation.yaml clips from clips (such as a *resource.Library or animclip.ClipMap) and binds
 // them to the screen with ScreenProperties and BindScreen.
-func ScreenAnimations(clips ClipResolver) func(screen *gameui.BuiltScreen, name, path string) (gameui.ScreenClip, error) {
+func ScreenAnimations(clips ClipResolver) func(screen *gamewidget.BuiltScreen, name, path string) (gamewidget.ScreenClip, error) {
 	props := ScreenProperties()
-	return func(screen *gameui.BuiltScreen, _, path string) (gameui.ScreenClip, error) {
+	return func(screen *gamewidget.BuiltScreen, _, path string) (gamewidget.ScreenClip, error) {
 		if clips == nil {
 			return nil, errors.New("animclip: nil clip resolver")
 		}
@@ -91,7 +91,7 @@ func ScreenAnimations(clips ClipResolver) func(screen *gameui.BuiltScreen, name,
 // BindScreenAnimations loads every clip declared in screen.Doc.Animations from clips, validates
 // and binds each against ScreenProperties and BindScreen, and registers them on screen so
 // screen.Play(name) plays them and delivers clip events to screen.OnEvent.
-func BindScreenAnimations(screen *gameui.BuiltScreen, clips ClipResolver) error {
+func BindScreenAnimations(screen *gamewidget.BuiltScreen, clips ClipResolver) error {
 	if screen == nil || screen.Doc == nil {
 		return errors.New("animclip: nil screen")
 	}

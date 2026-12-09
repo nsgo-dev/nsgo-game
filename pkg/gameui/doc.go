@@ -14,4 +14,6 @@
 //   - Drop in SettingsMenu for a ready-to-use Audio, Video, Controls (rebinding), Language, and Accessibility screen persisted through save.DefaultSettingsStore and playable with mouse, touch, keyboard, and gamepad alone.
 //   - Mount ControllerReconnectPanel as a focusable alert while the game's controller-loss policy waits for input to recover.
 //   - Mount AnchorOverlay over your game Canvas and call Sync(proj) each frame to pin native NSGo views (name tags, speech bubbles, text inputs) to 2D world positions with automatic off-screen hiding.
+//
+// The widgets, themes, screens and layers live in package [gamewidget], which imports neither NSGo's desktop nor its ui package, so a headless program that only reads screens or themes does not link windowing code; this package re-exports every identifier of gamewidget under the same name and adds the integrations that need those packages: GuardQuit, QuitConfirmation and TitleBarDragRegion.
 package gameui

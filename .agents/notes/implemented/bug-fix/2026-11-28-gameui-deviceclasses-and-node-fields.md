@@ -11,7 +11,7 @@ Two silent-misbehavior defects existed in `pkg/gameui`'s `*.screen.yaml` loader 
 
 ## Decision
 
-1. **Explicit `deviceClassFilter` (`restricted bool`, `allowed []DeviceClass`):** Replace bare `[]DeviceClass` propagation in `pkg/gameui/screen_build.go`, `pkg/gameui/screen_check.go`, and `pkg/gameui/screen_format.go` with `deviceClassFilter`. An unrestricted node has `restricted == false` (matches every device class); a restricted node with `len(allowed) == 0` represents a disjoint intersection and `matches` always returns `false` (including for empty `DeviceClass` and every `SetDeviceClass` update), hiding the node and its entire subtree.
+1. **Explicit `deviceClassFilter` (`restricted bool`, `allowed []DeviceClass`):** Replace bare `[]DeviceClass` propagation in `pkg/gameui/gamewidget/screen_build.go`, `pkg/gameui/gamewidget/screen_check.go`, and `pkg/gameui/gamewidget/screen_format.go` with `deviceClassFilter`. An unrestricted node has `restricted == false` (matches every device class); a restricted node with `len(allowed) == 0` represents a disjoint intersection and `matches` always returns `false` (including for empty `DeviceClass` and every `SetDeviceClass` update), hiding the node and its entire subtree.
 2. **Reject disjoint nested `deviceClasses` at validation time:** `validateScreenNode` threads the parent's `deviceClassFilter` down the tree and returns a `*loaderr.Error` at `deviceClasses` with a fix hint whenever `effClasses.isEmpty()`.
 3. **Strict per-node-type field validation:** `validateScreenNode` validates every type-specific field against the exact set of node types that `BuildScreen` reads:
    - Common on all 10 node types: `id`, `type`, `anchor`, `offset`, `safeArea`, `width`, `height`, `deviceClasses`.

@@ -132,6 +132,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/gametest` | Experimental | [gametest](gametest.md) |
 | `game/pkg/gametime` | Experimental | [gametime](gametime.md) |
 | `game/pkg/gameui` | Experimental | [gameui](gameui.md) |
+| `game/pkg/gameui/gamewidget` | Experimental | [gameui](gameui.md) |
 | `game/pkg/gltf` | Experimental | [3D Models from Blender](3d-models-blender.md) |
 | `game/pkg/hostbridge` | Experimental | [shipping](shipping.md) |
 | `game/pkg/idle` | Experimental | [idle](idle.md) |

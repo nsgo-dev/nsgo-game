@@ -1120,7 +1120,7 @@ func TestScreenSchemaShapeAndValidation(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"hud.screen.yaml", "pause.screen.yaml", "reconnect.screen.yaml"} {
-		data, err := os.ReadFile(filepath.Join(root, "pkg", "gameui", "testdata", name))
+		data, err := os.ReadFile(filepath.Join(root, "pkg", "gameui", "gamewidget", "testdata", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1177,7 +1177,7 @@ func TestScreenSchemaShapeAndValidation(t *testing.T) {
 			}
 		}
 	}
-	fragData, err := os.ReadFile(filepath.Join(root, "pkg", "gameui", "testdata", "menu_fragment.screen.yaml"))
+	fragData, err := os.ReadFile(filepath.Join(root, "pkg", "gameui", "gamewidget", "testdata", "menu_fragment.screen.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1571,7 +1571,7 @@ func TestAuthoredFormatSchemasValidateFixtures(t *testing.T) {
 		{placement.SchemaURL, "pkg/placement/testdata/farm.yaml"},
 		{placement.SchemaURL, "pkg/placement/testdata/hex.yaml"},
 		{rhythm.SchemaURL, "pkg/rhythm/testdata/opening.beatmap.yaml"},
-		{gameui.CreditsSchemaURL, "pkg/gameui/testdata/caverun.credits.yaml"},
+		{gameui.CreditsSchemaURL, "pkg/gameui/gamewidget/testdata/caverun.credits.yaml"},
 	}
 	for _, c := range cases {
 		t.Run(filepath.Base(c.file), func(t *testing.T) {
@@ -1590,23 +1590,23 @@ func TestAuthoredFormatSchemasValidateFixtures(t *testing.T) {
 // TestAuthoredSchemaDocsExamplesValidate checks that every YAML example in the File Formats entry of each format this change published validates against its schema, so the pages never show a file the schema would flag.
 func TestAuthoredSchemaDocsExamplesValidate(t *testing.T) {
 	entries := map[string]string{
-		"modding#workshop":      modding.WorkshopSchemaURL,
-		"modding#modkit":        modding.SurfaceSchemaURL,
-		"modding/modtest":       modtest.SchemaURL,
-		"tooling/hotreload":     hotreload.MaterialSchemaURL,
-		"resource":              resource.SchemaURL,
-		"skeletal":              skeletal.SchemaURL,
-		"tooling/library":       library.SchemaURL,
-		"tooling/library#index": library.IndexSchemaURLV2,
-		"datatable":             datatable.SchemaURL,
-		"stats":                 stats.SchemaURLV2,
-		"inventory":             inventory.SchemaURLV2,
-		"quest":                 quest.SchemaURLV2,
-		"loot":                  loot.SchemaURL,
-		"placement":             placement.SchemaURL,
-		"rhythm":                rhythm.SchemaURL,
-		"gameui#credits":        gameui.CreditsSchemaURL,
-		"assets#groups":         assets.GroupsSchemaURL,
+		"modding#workshop":          modding.WorkshopSchemaURL,
+		"modding#modkit":            modding.SurfaceSchemaURL,
+		"modding/modtest":           modtest.SchemaURL,
+		"tooling/hotreload":         hotreload.MaterialSchemaURL,
+		"resource":                  resource.SchemaURL,
+		"skeletal":                  skeletal.SchemaURL,
+		"tooling/library":           library.SchemaURL,
+		"tooling/library#index":     library.IndexSchemaURLV2,
+		"datatable":                 datatable.SchemaURL,
+		"stats":                     stats.SchemaURLV2,
+		"inventory":                 inventory.SchemaURLV2,
+		"quest":                     quest.SchemaURLV2,
+		"loot":                      loot.SchemaURL,
+		"placement":                 placement.SchemaURL,
+		"rhythm":                    rhythm.SchemaURL,
+		"gameui/gamewidget#credits": gameui.CreditsSchemaURL,
+		"assets#groups":             assets.GroupsSchemaURL,
 	}
 	for _, lang := range []string{"en", "zh"} {
 		data, err := os.ReadFile(filepath.Join(root, "docs", lang, "formats.md"))

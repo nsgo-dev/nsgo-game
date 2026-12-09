@@ -4,11 +4,11 @@ Status: implemented
 
 ## Problem
 
-`gameui.CheckScreen` measured localized text templates verbatim, including raw `{placeholder}` names (`pkg/gameui/screen_check.go`). This broke overflow checks in both directions (#2937): a short placeholder such as `"{name} · {score}"` hid overflow once a 20-character player name was substituted at runtime, while a long placeholder identifier such as `"{extremely_long_placeholder_identifier_for_score}"` or styled token such as `"{gold, number, 2 latin}"` triggered a false `text_overflow`. `widestPluralForm` also picked the widest raw plural template before substitution, which could select the wrong branch when a shorter raw branch carried a wide placeholder.
+`gameui.CheckScreen` measured localized text templates verbatim, including raw `{placeholder}` names (`pkg/gameui/gamewidget/screen_check.go`). This broke overflow checks in both directions (#2937): a short placeholder such as `"{name} · {score}"` hid overflow once a 20-character player name was substituted at runtime, while a long placeholder identifier such as `"{extremely_long_placeholder_identifier_for_score}"` or styled token such as `"{gold, number, 2 latin}"` triggered a false `text_overflow`. `widestPluralForm` also picked the widest raw plural template before substitution, which could select the wrong branch when a shorter raw branch carried a wide placeholder.
 
 ## Decision
 
-`CheckScreen` expands localization templates once per `(locale, key)` through `templateExpander` (`pkg/gameui/screen_check_template.go`) before both `BuildScreen` layout and `MeasureScreenText` overflow checks, and `widestPluralForm` expands every non-empty CLDR plural form before choosing the widest one.
+`CheckScreen` expands localization templates once per `(locale, key)` through `templateExpander` (`pkg/gameui/gamewidget/screen_check_template.go`) before both `BuildScreen` layout and `MeasureScreenText` overflow checks, and `widestPluralForm` expands every non-empty CLDR plural form before choosing the widest one.
 
 - **Sample lookup contract:** `ScreenCheckOptions.Samples` supplies sample text with explicit precedence for placeholder `name` inside localization key `key`:
   1. `Samples[key + "." + name]` (per-key placeholder override, preserving localized surrounding text in every locale);

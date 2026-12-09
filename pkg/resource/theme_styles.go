@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -104,10 +104,10 @@ type ThemeVariation struct {
 	WidgetStyle `yaml:",inline"`
 }
 
-var styleBoxKinds = map[string]gameui.StyleBoxKind{
-	"flat":  gameui.StyleBoxFlat,
-	"image": gameui.StyleBoxImage,
-	"line":  gameui.StyleBoxLine,
+var styleBoxKinds = map[string]gamewidget.StyleBoxKind{
+	"flat":  gamewidget.StyleBoxFlat,
+	"image": gamewidget.StyleBoxImage,
+	"line":  gamewidget.StyleBoxLine,
 }
 
 const colorHint = "set the color to a valid CSS color such as #1a1d24 or rgba(26, 29, 36, 1)"
@@ -129,7 +129,7 @@ func (t *Theme) validateStyles() error {
 			return err
 		}
 	}
-	types := gameui.StyleTypes()
+	types := gamewidget.StyleTypes()
 	for _, name := range slices.Sorted(maps.Keys(t.Types)) {
 		path := "types." + name
 		if !slices.Contains(types, name) {
@@ -312,13 +312,13 @@ func orRadius(corner *float32, radius float32) float32 {
 }
 
 // gameuiBox converts b, loading an image box's frame through images, and reports whether it could.
-func (b StyleBox) gameuiBox(images func(string) (gameui.NineSlice, bool)) (*gameui.StyleBox, bool) {
-	out := &gameui.StyleBox{Kind: styleBoxKinds[b.Kind]}
+func (b StyleBox) gameuiBox(images func(string) (gamewidget.NineSlice, bool)) (*gamewidget.StyleBox, bool) {
+	out := &gamewidget.StyleBox{Kind: styleBoxKinds[b.Kind]}
 	if e := b.Expand; e != nil {
 		out.Expand = core.Edges{Top: core.Points(e.Top), Right: core.Points(e.Right), Bottom: core.Points(e.Bottom), Left: core.Points(e.Left)}
 	}
 	switch out.Kind {
-	case gameui.StyleBoxImage:
+	case gamewidget.StyleBoxImage:
 		if images == nil {
 			return nil, false
 		}
@@ -327,7 +327,7 @@ func (b StyleBox) gameuiBox(images func(string) (gameui.NineSlice, bool)) (*game
 			return nil, false
 		}
 		out.Image = ns
-	case gameui.StyleBoxLine:
+	case gamewidget.StyleBoxLine:
 		out.Color = parsedColor(b.Color)
 		out.Thickness = b.Thickness
 		out.Vertical = b.Vertical
@@ -337,12 +337,12 @@ func (b StyleBox) gameuiBox(images func(string) (gameui.NineSlice, bool)) (*game
 			out.BorderColor = parsedColor(br.Color)
 			out.BorderWidth = core.Edges{Top: orWidth(br.Top, br.Width), Right: orWidth(br.Right, br.Width), Bottom: orWidth(br.Bottom, br.Width), Left: orWidth(br.Left, br.Width)}
 		}
-		out.Radius = gameui.UniformCorners(b.Radius)
+		out.Radius = gamewidget.UniformCorners(b.Radius)
 		if c := b.Corners; c != nil {
-			out.Radius = gameui.CornerRadii{TopLeft: orRadius(c.TopLeft, b.Radius), TopRight: orRadius(c.TopRight, b.Radius), BottomRight: orRadius(c.BottomRight, b.Radius), BottomLeft: orRadius(c.BottomLeft, b.Radius)}
+			out.Radius = gamewidget.CornerRadii{TopLeft: orRadius(c.TopLeft, b.Radius), TopRight: orRadius(c.TopRight, b.Radius), BottomRight: orRadius(c.BottomRight, b.Radius), BottomLeft: orRadius(c.BottomLeft, b.Radius)}
 		}
 		if s := b.Shadow; s != nil {
-			out.Shadow = gameui.BoxShadow{Color: parsedColor(s.Color), Size: s.Size}
+			out.Shadow = gamewidget.BoxShadow{Color: parsedColor(s.Color), Size: s.Size}
 			if s.Offset != nil {
 				out.Shadow.Offset = core.Point{X: core.Points(s.Offset.X), Y: core.Points(s.Offset.Y)}
 			}
@@ -363,8 +363,8 @@ func gameuiFont(f *ThemeFont) core.Font {
 	return out
 }
 
-func gameuiStateStyle(s *ThemeStateStyle, boxes map[string]*gameui.StyleBox) gameui.StateStyle {
-	var out gameui.StateStyle
+func gameuiStateStyle(s *ThemeStateStyle, boxes map[string]*gamewidget.StyleBox) gamewidget.StateStyle {
+	var out gamewidget.StateStyle
 	if s == nil {
 		return out
 	}
@@ -376,8 +376,8 @@ func gameuiStateStyle(s *ThemeStateStyle, boxes map[string]*gameui.StyleBox) gam
 	return out
 }
 
-func gameuiWidgetStyle(base string, ws WidgetStyle, boxes map[string]*gameui.StyleBox) gameui.WidgetStyle {
-	return gameui.WidgetStyle{
+func gameuiWidgetStyle(base string, ws WidgetStyle, boxes map[string]*gamewidget.StyleBox) gamewidget.WidgetStyle {
+	return gamewidget.WidgetStyle{
 		Base:     base,
 		Normal:   gameuiStateStyle(ws.Normal, boxes),
 		Hover:    gameuiStateStyle(ws.Hover, boxes),
@@ -389,17 +389,17 @@ func gameuiWidgetStyle(base string, ws WidgetStyle, boxes map[string]*gameui.Sty
 }
 
 // applyStyles writes the theme's types and variations onto out.Styles, copying out's map first so base's stays unchanged.
-func (t *Theme) applyStyles(out *gameui.Theme, images func(string) (gameui.NineSlice, bool)) {
+func (t *Theme) applyStyles(out *gamewidget.Theme, images func(string) (gamewidget.NineSlice, bool)) {
 	if len(t.Types) == 0 && len(t.Variations) == 0 {
 		return
 	}
-	boxes := make(map[string]*gameui.StyleBox, len(t.StyleBoxes))
+	boxes := make(map[string]*gamewidget.StyleBox, len(t.StyleBoxes))
 	for name, b := range t.StyleBoxes {
 		if gb, ok := b.gameuiBox(images); ok {
 			boxes[name] = gb
 		}
 	}
-	styles := make(map[string]gameui.WidgetStyle, len(out.Styles)+len(t.Types)+len(t.Variations))
+	styles := make(map[string]gamewidget.WidgetStyle, len(out.Styles)+len(t.Types)+len(t.Variations))
 	maps.Copy(styles, out.Styles)
 	for name, ws := range t.Types {
 		styles[name] = gameuiWidgetStyle("", ws, boxes)
