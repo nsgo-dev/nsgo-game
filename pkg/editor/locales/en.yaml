@@ -2071,6 +2071,80 @@ strings:
   envPanel.sky.color: Solid Color
   envPanel.sky.gradient: Gradient
   envPanel.sky.hdr: HDR Equirectangular
+  envPanel.sky.physical: Physical Atmosphere
+  envPanel.sky.procedural: Procedural Sky
+  envPanel.sky.top: Top Color
+  envPanel.sky.horizonCurve: Horizon Curve
+  envPanel.sky.rotationY: Rotation Y (deg)
+  envPanel.sky.sunDiskScale: Sun Disk Scale
+  envPanel.sky.radianceSize: Radiance Size
+  envPanel.sky.update: Update Mode
+  envPanel.fog.maxOpacity: Max Opacity
+  envPanel.fog.heightBase: Height Base
+  envPanel.fog.heightFalloff: Height Falloff
+  envPanel.fog.heightDensity: Height Density
+  envPanel.antialiasing: Antialiasing
+  envPanel.section.postfx: POST-PROCESSING
+  envPanel.glow: Bloom / Glow
+  envPanel.glow.intensity: Bloom Intensity
+  envPanel.glow.threshold: Threshold
+  envPanel.glow.softKnee: Soft Knee
+  envPanel.glow.radius: Radius
+  envPanel.glow.halfRes: Half-Res
+  envPanel.ssao: SSAO
+  envPanel.ssao.radius: AO Radius
+  envPanel.ssao.intensity: AO Intensity
+  envPanel.ssao.samples: AO Samples
+  envPanel.ssr: SSR
+  envPanel.ssr.maxSteps: Max Steps
+  envPanel.ssr.depthTolerance: Depth Tolerance
+  envPanel.ssr.roughnessCutoff: Roughness Cutoff
+  envPanel.autoExposure: Auto Exposure
+  envPanel.autoExposure.minEV: Min EV
+  envPanel.autoExposure.maxEV: Max EV
+  envPanel.autoExposure.speed: Adapt Speed
+  envPanel.autoExposure.scale: Scale
+  envPanel.section.grading: COLOR GRADING & LENS
+  envPanel.adjustments: Color Adjustments
+  envPanel.adjustments.brightness: Brightness
+  envPanel.adjustments.contrast: Contrast
+  envPanel.adjustments.saturation: Saturation
+  envPanel.adjustments.lut: LUT Path
+  envPanel.adjustments.lutStrength: LUT Strength
+  envPanel.lens: Lens & Film
+  envPanel.lens.ca: Chromatic Aberration
+  envPanel.lens.distortionK1: Distortion K1
+  envPanel.lens.distortionScale: Distortion Scale
+  envPanel.lens.vignette: Vignette Strength
+  envPanel.lens.vignetteRadius: Vignette Radius
+  envPanel.lens.grain: Film Grain
+  envPanel.lens.grainSize: Grain Size
+  envPanel.light.temperature: Temperature (K)
+  envPanel.light.bake: Bake Mode
+  envPanel.light.projector: Projector Cookie
+  envPanel.light.shadowBias: Shadow Bias
+  envPanel.light.shadowNormalBias: Normal Bias
+  envPanel.light.shadowOpacity: Shadow Opacity
+  envPanel.light.shadowSoftness: Shadow Softness
+  envPanel.light.shadowCascades: Shadow Cascades
+  envPanel.light.shadowMaxDist: Shadow Distance
+  envPanel.light.fadeBegin: Fade Begin
+  envPanel.light.fadeLength: Fade Length
+  envPanel.light.fadeShadow: Shadow Fade
+  envPanel.light.lightMask: Light Mask
+  envPanel.light.shadowMask: Shadow Mask
+  envPanel.camera.lensMode: Lens Mode
+  envPanel.camera.lensFOV: Field of View
+  envPanel.camera.lensFocal: Focal Length (mm)
+  envPanel.camera.sensorWidth: Sensor Width (mm)
+  envPanel.camera.sensorHeight: Sensor Height (mm)
+  envPanel.camera.sensorFit: Sensor Fit
+  envPanel.camera.shiftX: Lens Shift X
+  envPanel.camera.shiftY: Lens Shift Y
+  envPanel.camera.dof: Depth of Field
+  envPanel.camera.dofDist: Focus Distance
+  envPanel.camera.dofRange: Focus Range
+  envPanel.camera.dofBlur: Max Blur (px)
   envPanel.skyColor: Sky Color
   envPanel.skyKindLabel: Sky Kind
   envPanel.title: Scene Environment
@@ -2937,6 +3011,47 @@ strings:
   material.field.roughness: Roughness
   material.field.texture: Texture
   material.field.unlit: Unlit
+  material.field.clearcoat: Clearcoat
+  material.field.clearcoatRoughness: Clearcoat Roughness
+  material.field.transmission: Transmission
+  material.field.ior: IOR
+  material.field.anisotropy: Anisotropy
+  material.field.anisotropyRot: Anisotropy Rotation
+  material.field.vertexColors: Vertex Colors
+  material.field.normalMap: Normal Map
+  material.field.normalScale: Normal Scale
+  material.field.ormMap: ORM Map
+  material.field.metallicMap: Metallic Map
+  material.field.roughnessMap: Roughness Map
+  material.field.emissiveMap: Emissive Map
+  material.field.emissiveStrength: Emissive Strength
+  material.field.shading: Shading Model
+  material.field.toonBands: Toon Bands
+  material.field.toonRim: Toon Rim
+  material.field.outlineWidth: Outline Width
+  material.field.outlineColor: Outline Color
+  material.field.outlineSpace: Outline Space
+  material.field.rimAmount: Rim Amount
+  material.field.rimTint: Rim Tint
+  material.field.backlightColor: Backlight Color
+  material.field.backlightStrength: Backlight Strength
+  material.field.alphaMode: Alpha Mode
+  material.field.alphaCutoff: Alpha Cutoff
+  material.field.cull: Face Culling
+  material.field.depthWrite: Depth Write
+  material.field.depthTest: Depth Test
+  material.field.uvScale: UV Scale
+  material.field.uvOffset: UV Offset
+  material.field.triplanar: Triplanar UV
+  material.field.filter: Texture Filter
+  material.field.repeat: Texture Repeat
+  material.field.procedural: Procedural Base
+  material.field.shader: Custom Shader
+  material.section.pbrAdv: ADVANCED PBR
+  material.section.maps: TEXTURE MAPS
+  material.section.stylized: SHADING & STYLIZED
+  material.section.renderState: RENDER STATE & UV
+  material.section.custom: PROCEDURAL & SHADER
   material.save: Save Material
   material.shape.cube: Cube
   material.shape.sphere: Sphere

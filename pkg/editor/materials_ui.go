@@ -478,14 +478,478 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 		},
 	}
 
+	sectionHdr := func(title string) core.Node {
+		return core.Text{
+			Content: title,
+			Style: core.Style{
+				FontSize:      10.5,
+				FontWeight:    700,
+				LetterSpacing: 0.6,
+				Color:         colors.Muted(),
+				Padding:       core.Edges{Top: 6, Bottom: 2},
+			},
+		}
+	}
+	formatNum := func(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
+	editMat := func(label string, fn func(*resource.Material)) {
+		ed.report(ed.EditMaterial(label, func(m *resource.Material) error {
+			fn(m)
+			return nil
+		}))
+	}
+
+	pbrAdvSection := core.View{
+		Style: core.Style{Gap: 6},
+		Children: []core.Node{
+			sectionHdr(ed.T("material.section.pbrAdv")),
+			unitSliderRow("material-clearcoat", ed.T("material.field.clearcoat"), func() float32 { return currentMat().Clearcoat }, func(v float32) error {
+				return ed.EditMaterial("Set material clearcoat", func(m *resource.Material) error { m.Clearcoat = v; return nil })
+			}),
+			unitSliderRow("material-clearcoat-roughness", ed.T("material.field.clearcoatRoughness"), func() float32 { return currentMat().ClearcoatRoughness }, func(v float32) error {
+				return ed.EditMaterial("Set material clearcoat roughness", func(m *resource.Material) error { m.ClearcoatRoughness = v; return nil })
+			}),
+			unitSliderRow("material-transmission", ed.T("material.field.transmission"), func() float32 { return currentMat().Transmission }, func(v float32) error {
+				return ed.EditMaterial("Set material transmission", func(m *resource.Material) error { m.Transmission = v; return nil })
+			}),
+			fieldRow(ed.T("material.field.ior"), ui.NumberInput{
+				TestID:   "material-ior",
+				Label:    ed.T("material.field.ior"),
+				Min:      1.0,
+				Max:      3.0,
+				Step:     0.05,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if v := currentMat().IOR; v > 0 {
+						return float64(v)
+					}
+					return 1.5
+				},
+				OnChange: func(v float64) {
+					if v < 1.0 {
+						v = 1.0
+					}
+					editMat("Set material IOR", func(m *resource.Material) { m.IOR = float32(v) })
+				},
+			}),
+			fieldRow(ed.T("material.field.anisotropy"), ui.NumberInput{
+				TestID:   "material-anisotropy",
+				Label:    ed.T("material.field.anisotropy"),
+				Min:      -1,
+				Max:      1,
+				Step:     0.05,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if a := currentMat().Anisotropy; a != nil {
+						return float64(a.Strength)
+					}
+					return 0
+				},
+				OnChange: func(v float64) {
+					editMat("Set material anisotropy", func(m *resource.Material) {
+						if v == 0 {
+							m.Anisotropy = nil
+							return
+						}
+						if m.Anisotropy == nil {
+							m.Anisotropy = &resource.AnisotropySettings{}
+						}
+						m.Anisotropy.Strength = float32(v)
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.vertexColors"), ui.Checkbox{
+				TestID:   "material-vertex-colors",
+				Text:     ed.T("material.field.vertexColors"),
+				Label:    ed.T("material.field.vertexColors"),
+				Disabled: disabled,
+				Checked:  func() bool { return currentMat().VertexColors },
+				OnChange: func(on bool) {
+					editMat("Set material vertex colors", func(m *resource.Material) { m.VertexColors = on })
+				},
+			}),
+		},
+	}
+
+	mapsSection := core.View{
+		Style: core.Style{Gap: 6},
+		Children: []core.Node{
+			sectionHdr(ed.T("material.section.maps")),
+			fieldRow(ed.T("material.field.normalMap"), ui.Input{
+				TestID:      "material-normal-map",
+				Label:       ed.T("material.field.normalMap"),
+				Placeholder: "textures/normal.png",
+				Disabled:    disabled,
+				Value: func() string {
+					if nm := currentMat().NormalMap; nm != nil {
+						return nm.Texture
+					}
+					return ""
+				},
+				OnSubmit: func(v string) {
+					v = strings.TrimSpace(v)
+					editMat("Set material normal map", func(m *resource.Material) {
+						if v == "" {
+							m.NormalMap = nil
+							return
+						}
+						if m.NormalMap == nil {
+							m.NormalMap = &resource.TextureMap{}
+						}
+						m.NormalMap.Texture = v
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.ormMap"), ui.Input{
+				TestID:      "material-orm-map",
+				Label:       ed.T("material.field.ormMap"),
+				Placeholder: "textures/orm.png",
+				Disabled:    disabled,
+				Value:       func() string { return currentMat().ORMMap },
+				OnSubmit: func(v string) {
+					editMat("Set material ORM map", func(m *resource.Material) { m.ORMMap = strings.TrimSpace(v) })
+				},
+			}),
+			fieldRow(ed.T("material.field.metallicMap"), ui.Input{
+				TestID:      "material-metallic-map",
+				Label:       ed.T("material.field.metallicMap"),
+				Placeholder: "textures/metallic.png",
+				Disabled:    disabled,
+				Value:       func() string { return currentMat().MetallicMap },
+				OnSubmit: func(v string) {
+					editMat("Set material metallic map", func(m *resource.Material) { m.MetallicMap = strings.TrimSpace(v) })
+				},
+			}),
+			fieldRow(ed.T("material.field.roughnessMap"), ui.Input{
+				TestID:      "material-roughness-map",
+				Label:       ed.T("material.field.roughnessMap"),
+				Placeholder: "textures/roughness.png",
+				Disabled:    disabled,
+				Value:       func() string { return currentMat().RoughnessMap },
+				OnSubmit: func(v string) {
+					editMat("Set material roughness map", func(m *resource.Material) { m.RoughnessMap = strings.TrimSpace(v) })
+				},
+			}),
+			fieldRow(ed.T("material.field.emissiveMap"), ui.Input{
+				TestID:      "material-emissive-map",
+				Label:       ed.T("material.field.emissiveMap"),
+				Placeholder: "textures/emissive.png",
+				Disabled:    disabled,
+				Value: func() string {
+					if em := currentMat().EmissiveMap; em != nil {
+						return em.Texture
+					}
+					return ""
+				},
+				OnSubmit: func(v string) {
+					v = strings.TrimSpace(v)
+					editMat("Set material emissive map", func(m *resource.Material) {
+						if v == "" {
+							m.EmissiveMap = nil
+							return
+						}
+						if m.EmissiveMap == nil {
+							m.EmissiveMap = &resource.TextureMap{}
+						}
+						m.EmissiveMap.Texture = v
+					})
+				},
+			}),
+		},
+	}
+
+	stylizedSection := core.View{
+		Style: core.Style{Gap: 6},
+		Children: []core.Node{
+			sectionHdr(ed.T("material.section.stylized")),
+			fieldRow(ed.T("material.field.shading"), ui.Select[string]{
+				TestID:   "material-shading",
+				Label:    ed.T("material.field.shading"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "", Label: "pbr"},
+					{Value: "unlit", Label: "unlit"},
+					{Value: "toon", Label: "toon"},
+				},
+				Value: func() string { return currentMat().Shading },
+				OnChange: func(v string) {
+					editMat("Set material shading", func(m *resource.Material) {
+						m.Shading = v
+						if v == "toon" && m.Toon.Bands == 0 {
+							m.Toon.Bands = 3
+						}
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.toonBands"), ui.NumberInput{
+				TestID:   "material-toon-bands",
+				Label:    ed.T("material.field.toonBands"),
+				Min:      0,
+				Max:      16,
+				Step:     1,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value:    func() float64 { return float64(currentMat().Toon.Bands) },
+				OnChange: func(v float64) {
+					if v < 0 {
+						v = 0
+					}
+					editMat("Set material toon bands", func(m *resource.Material) { m.Toon.Bands = float32(v) })
+				},
+			}),
+			fieldRow(ed.T("material.field.outlineWidth"), ui.NumberInput{
+				TestID:   "material-outline-width",
+				Label:    ed.T("material.field.outlineWidth"),
+				Min:      0,
+				Step:     0.5,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if o := currentMat().Outline; o != nil {
+						return float64(o.Width)
+					}
+					return 0
+				},
+				OnChange: func(v float64) {
+					editMat("Set material outline", func(m *resource.Material) {
+						if v <= 0 {
+							m.Outline = nil
+							return
+						}
+						if m.Outline == nil {
+							m.Outline = &resource.OutlineSettings{Color: "#000000", Space: "screen"}
+						}
+						m.Outline.Width = float32(v)
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.rimAmount"), ui.NumberInput{
+				TestID:   "material-rim-amount",
+				Label:    ed.T("material.field.rimAmount"),
+				Min:      0,
+				Max:      1,
+				Step:     0.05,
+				Format:   formatNum,
+				Disabled: disabled,
+				Value: func() float64 {
+					if r := currentMat().Rim; r != nil {
+						return float64(r.Amount)
+					}
+					return 0
+				},
+				OnChange: func(v float64) {
+					if v < 0 {
+						v = 0
+					}
+					if v > 1 {
+						v = 1
+					}
+					editMat("Set material rim", func(m *resource.Material) {
+						if v == 0 {
+							m.Rim = nil
+							return
+						}
+						if m.Rim == nil {
+							m.Rim = &resource.RimSettings{}
+						}
+						m.Rim.Amount = float32(v)
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.backlightColor"), ui.Input{
+				TestID:      "material-backlight-color",
+				Label:       ed.T("material.field.backlightColor"),
+				Placeholder: "#ffaa66",
+				Disabled:    disabled,
+				Value: func() string {
+					if bl := currentMat().Backlight; bl != nil {
+						return bl.Color
+					}
+					return ""
+				},
+				OnSubmit: func(v string) {
+					v = strings.TrimSpace(v)
+					editMat("Set material backlight", func(m *resource.Material) {
+						if v == "" {
+							m.Backlight = nil
+							return
+						}
+						if m.Backlight == nil {
+							m.Backlight = &resource.BacklightSettings{}
+						}
+						m.Backlight.Color = v
+					})
+				},
+			}),
+		},
+	}
+
+	renderStateSection := core.View{
+		Style: core.Style{Gap: 6},
+		Children: []core.Node{
+			sectionHdr(ed.T("material.section.renderState")),
+			fieldRow(ed.T("material.field.alphaMode"), ui.Select[string]{
+				TestID:   "material-alpha-mode",
+				Label:    ed.T("material.field.alphaMode"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "", Label: "auto"},
+					{Value: "opaque", Label: "opaque"},
+					{Value: "cutout", Label: "cutout"},
+					{Value: "hash", Label: "hash"},
+					{Value: "blend", Label: "blend"},
+				},
+				Value: func() string { return currentMat().Alpha.Mode },
+				OnChange: func(v string) {
+					editMat("Set material alpha mode", func(m *resource.Material) { m.Alpha.Mode = v })
+				},
+			}),
+			fieldRow(ed.T("material.field.cull"), ui.Select[string]{
+				TestID:   "material-cull",
+				Label:    ed.T("material.field.cull"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "", Label: "back (default)"},
+					{Value: "back", Label: "back"},
+					{Value: "front", Label: "front"},
+					{Value: "none", Label: "none"},
+				},
+				Value: func() string { return currentMat().Cull },
+				OnChange: func(v string) {
+					editMat("Set material cull", func(m *resource.Material) { m.Cull = v })
+				},
+			}),
+			fieldRow(ed.T("material.field.depthWrite"), ui.Select[string]{
+				TestID:   "material-depth-write",
+				Label:    ed.T("material.field.depthWrite"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "", Label: "auto"},
+					{Value: "on", Label: "on"},
+					{Value: "off", Label: "off"},
+				},
+				Value: func() string { return currentMat().Depth.Write },
+				OnChange: func(v string) {
+					editMat("Set material depth write", func(m *resource.Material) { m.Depth.Write = v })
+				},
+			}),
+			fieldRow(ed.T("material.field.filter"), ui.Select[string]{
+				TestID:   "material-filter",
+				Label:    ed.T("material.field.filter"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "", Label: "default"},
+					{Value: "nearest", Label: "nearest"},
+					{Value: "linear", Label: "linear"},
+					{Value: "nearestMipmap", Label: "nearestMipmap"},
+					{Value: "linearMipmap", Label: "linearMipmap"},
+				},
+				Value: func() string { return currentMat().Filter },
+				OnChange: func(v string) {
+					editMat("Set material filter", func(m *resource.Material) { m.Filter = v })
+				},
+			}),
+			fieldRow(ed.T("material.field.triplanar"), ui.Checkbox{
+				TestID:   "material-triplanar",
+				Text:     ed.T("material.field.triplanar"),
+				Label:    ed.T("material.field.triplanar"),
+				Disabled: disabled,
+				Checked:  func() bool { return currentMat().UV.Triplanar },
+				OnChange: func(on bool) {
+					editMat("Set material triplanar UV", func(m *resource.Material) { m.UV.Triplanar = on })
+				},
+			}),
+			sectionHdr(ed.T("material.section.custom")),
+			fieldRow(ed.T("material.field.procedural"), ui.Select[string]{
+				TestID:   "material-procedural",
+				Label:    ed.T("material.field.procedural"),
+				Disabled: disabled,
+				Style:    core.Style{Width: core.Pct(100)},
+				Options: []ui.Option[string]{
+					{Value: "", Label: ed.T("envPanel.none")},
+					{Value: "checker", Label: "checker"},
+					{Value: "gradient", Label: "gradient"},
+					{Value: "noise", Label: "noise"},
+				},
+				Value: func() string {
+					if p := currentMat().Procedural; p != nil {
+						return p.Kind
+					}
+					return ""
+				},
+				OnChange: func(v string) {
+					editMat("Set material procedural", func(m *resource.Material) {
+						if v == "" {
+							m.Procedural = nil
+							return
+						}
+						m.Texture = ""
+						m.Shader = ""
+						m.Procedural = &resource.ProceduralTexture{
+							Kind:   v,
+							Size:   256,
+							Colors: []string{"#3b4252", "#88c0d0"},
+						}
+					})
+				},
+			}),
+			fieldRow(ed.T("material.field.shader"), ui.Input{
+				TestID:      "material-shader",
+				Label:       ed.T("material.field.shader"),
+				Placeholder: "shaders/custom.wgsl",
+				Disabled:    disabled,
+				Value:       func() string { return currentMat().Shader },
+				OnSubmit: func(v string) {
+					v = strings.TrimSpace(v)
+					editMat("Set material shader", func(m *resource.Material) {
+						m.Shader = v
+						if v != "" {
+							// Custom shader materials disallow built-in PBR fields per resource.Material.Validate.
+							m.Texture = ""
+							m.Procedural = nil
+							m.Metallic = 0
+							m.Clearcoat = 0
+							m.ClearcoatRoughness = 0
+							m.Roughness = nil
+							m.Transmission = 0
+							m.IOR = 0
+							m.Emissive = ""
+							m.Unlit = false
+							m.NormalMap = nil
+							m.ORMMap = ""
+							m.MetallicMap = ""
+							m.RoughnessMap = ""
+							m.EmissiveMap = nil
+							m.Shading = ""
+							m.Toon = resource.ToonSettings{}
+							m.Outline = nil
+							m.Rim = nil
+							m.Backlight = nil
+							m.Anisotropy = nil
+							m.VertexColors = false
+						}
+					})
+				},
+			}),
+		},
+	}
+
 	fieldsArea := ui.ScrollView{
-		TestID: "material-fields-scroll",
+		TestID:    "material-fields-scroll",
+		EdgeColor: colors.Raised,
 		Style: core.Style{
 			FlexGrow:  1,
 			FlexBasis: core.Pt(0),
 		},
 		ContentStyle: core.Style{
 			Padding: core.Edges{Right: 6},
+			Gap:     10,
 		},
 		Children: []core.Node{
 			core.View{
@@ -496,6 +960,16 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 				Children: []core.Node{
 					leftCol,
 					rightCol,
+				},
+			},
+			core.View{
+				Style: core.Style{
+					Direction: core.Row,
+					Gap:       14,
+				},
+				Children: []core.Node{
+					core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 8}, Children: []core.Node{pbrAdvSection, mapsSection}},
+					core.View{Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), Gap: 8}, Children: []core.Node{stylizedSection, renderStateSection}},
 				},
 			},
 		},

@@ -1167,6 +1167,14 @@ func (a materialPreviewAssets) Image(path string) (image.Image, error) {
 	return a.assets.Image(path)
 }
 
+func (a materialPreviewAssets) KTX2(path string) ([]byte, error) {
+	return a.assets.KTX2(path)
+}
+
+func (a materialPreviewAssets) Shader(path string) ([]byte, error) {
+	return a.assets.Shader(path)
+}
+
 // MaterialPreviewImage renders the open material's live 3D preview (sphere or cube) with render3d on a software GPU into a square RGBA image of size pixels, caching the image until the material, shape, size, lighting, or project assets change. Returns (nil, nil) when no material is open or the preview shape is MaterialPreviewSprite.
 func (e *Editor) MaterialPreviewImage(size int) (*image.RGBA, error) {
 	if e == nil || e.material == nil {
@@ -1270,6 +1278,9 @@ func (e *Editor) renderMaterialPreview3D(mat resource.Material, shape MaterialPr
 		return nil, fmt.Errorf("editor: material preview: %w", err)
 	}
 	enc := dev.BeginEncoder()
+	if err := r.RecordTransmissionBackground(enc, core.Color(0), noSky); err != nil {
+		return nil, fmt.Errorf("editor: material preview transmission: %w", err)
+	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 		Label:            "editor.material.preview",
 		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.Color(0)}},

@@ -2071,6 +2071,80 @@ strings:
   envPanel.sky.color: 纯色
   envPanel.sky.gradient: 渐变
   envPanel.sky.hdr: HDR 等距柱状投影
+  envPanel.sky.physical: 物理大气天空
+  envPanel.sky.procedural: 程序化天空
+  envPanel.sky.top: 天顶颜色
+  envPanel.sky.horizonCurve: 地平线曲线
+  envPanel.sky.rotationY: Y 轴旋转（度）
+  envPanel.sky.sunDiskScale: 太阳圆盘缩放
+  envPanel.sky.radianceSize: 辐射贴图尺寸
+  envPanel.sky.update: 更新模式
+  envPanel.fog.maxOpacity: 最大不透明度
+  envPanel.fog.heightBase: 高度基准
+  envPanel.fog.heightFalloff: 高度衰减
+  envPanel.fog.heightDensity: 高度密度
+  envPanel.antialiasing: 抗锯齿
+  envPanel.section.postfx: 后期处理
+  envPanel.glow: 泛光 / Bloom
+  envPanel.glow.intensity: 泛光强度
+  envPanel.glow.threshold: 泛光阈值
+  envPanel.glow.softKnee: 软过渡
+  envPanel.glow.radius: 模糊半径
+  envPanel.glow.halfRes: 半分辨率
+  envPanel.ssao: 环境光遮蔽 (SSAO)
+  envPanel.ssao.radius: AO 半径
+  envPanel.ssao.intensity: AO 强度
+  envPanel.ssao.samples: AO 采样数
+  envPanel.ssr: 屏幕空间反射 (SSR)
+  envPanel.ssr.maxSteps: 最大步数
+  envPanel.ssr.depthTolerance: 深度容差
+  envPanel.ssr.roughnessCutoff: 粗糙度阈值
+  envPanel.autoExposure: 自动曝光
+  envPanel.autoExposure.minEV: 最小 EV
+  envPanel.autoExposure.maxEV: 最大 EV
+  envPanel.autoExposure.speed: 自适应速度
+  envPanel.autoExposure.scale: 曝光缩放
+  envPanel.section.grading: 调色与镜头
+  envPanel.adjustments: 色彩调整
+  envPanel.adjustments.brightness: 亮度
+  envPanel.adjustments.contrast: 对比度
+  envPanel.adjustments.saturation: 饱和度
+  envPanel.adjustments.lut: LUT 路径
+  envPanel.adjustments.lutStrength: LUT 强度
+  envPanel.lens: 镜头与胶片
+  envPanel.lens.ca: 色散
+  envPanel.lens.distortionK1: 畸变 K1
+  envPanel.lens.distortionScale: 畸变缩放
+  envPanel.lens.vignette: 暗角强度
+  envPanel.lens.vignetteRadius: 暗角半径
+  envPanel.lens.grain: 胶片颗粒
+  envPanel.lens.grainSize: 颗粒尺寸
+  envPanel.light.temperature: 色温 (K)
+  envPanel.light.bake: 烘焙模式
+  envPanel.light.projector: 投影遮罩贴图
+  envPanel.light.shadowBias: 阴影偏移
+  envPanel.light.shadowNormalBias: 法线偏移
+  envPanel.light.shadowOpacity: 阴影不透明度
+  envPanel.light.shadowSoftness: 阴影柔和度
+  envPanel.light.shadowCascades: 阴影级联数
+  envPanel.light.shadowMaxDist: 阴影距离
+  envPanel.light.fadeBegin: 淡出起始
+  envPanel.light.fadeLength: 淡出长度
+  envPanel.light.fadeShadow: 阴影淡出
+  envPanel.light.lightMask: 光照掩码
+  envPanel.light.shadowMask: 阴影掩码
+  envPanel.camera.lensMode: 镜头模式
+  envPanel.camera.lensFOV: 视场角 (FOV)
+  envPanel.camera.lensFocal: 焦距 (mm)
+  envPanel.camera.sensorWidth: 传感器宽 (mm)
+  envPanel.camera.sensorHeight: 传感器高 (mm)
+  envPanel.camera.sensorFit: 传感器适配
+  envPanel.camera.shiftX: 镜头移轴 X
+  envPanel.camera.shiftY: 镜头移轴 Y
+  envPanel.camera.dof: 景深 (DOF)
+  envPanel.camera.dofDist: 对焦距离
+  envPanel.camera.dofRange: 清晰范围
+  envPanel.camera.dofBlur: 最大模糊 (px)
   envPanel.skyColor: 天空颜色
   envPanel.skyKindLabel: 天空类型
   envPanel.title: 场景环境
@@ -2937,6 +3011,47 @@ strings:
   material.field.roughness: 粗糙度
   material.field.texture: 贴图
   material.field.unlit: 无光照
+  material.field.clearcoat: 清漆层
+  material.field.clearcoatRoughness: 清漆粗糙度
+  material.field.transmission: 透射率
+  material.field.ior: 折射率 (IOR)
+  material.field.anisotropy: 各向异性
+  material.field.anisotropyRot: 各向异性旋转
+  material.field.vertexColors: 顶点色
+  material.field.normalMap: 法线贴图
+  material.field.normalScale: 法线强度
+  material.field.ormMap: ORM 贴图
+  material.field.metallicMap: 金属度贴图
+  material.field.roughnessMap: 粗糙度贴图
+  material.field.emissiveMap: 自发光贴图
+  material.field.emissiveStrength: 自发光强度
+  material.field.shading: 着色模型
+  material.field.toonBands: 卡通色阶
+  material.field.toonRim: 卡通边缘光
+  material.field.outlineWidth: 描边宽度
+  material.field.outlineColor: 描边颜色
+  material.field.outlineSpace: 描边空间
+  material.field.rimAmount: 边缘光强度
+  material.field.rimTint: 边缘光染色
+  material.field.backlightColor: 背光颜色
+  material.field.backlightStrength: 背光强度
+  material.field.alphaMode: 透明模式
+  material.field.alphaCutoff: 透明裁剪阈值
+  material.field.cull: 面剔除
+  material.field.depthWrite: 深度写入
+  material.field.depthTest: 深度测试
+  material.field.uvScale: UV 缩放
+  material.field.uvOffset: UV 偏移
+  material.field.triplanar: 三平面投影
+  material.field.filter: 纹理过滤
+  material.field.repeat: 纹理重复
+  material.field.procedural: 程序化基底
+  material.field.shader: 自定义着色器
+  material.section.pbrAdv: 高级 PBR
+  material.section.maps: 纹理贴图
+  material.section.stylized: 着色与风格化
+  material.section.renderState: 渲染状态与 UV
+  material.section.custom: 程序化与着色器
   material.save: 保存材质
   material.shape.cube: 立方体
   material.shape.sphere: 球体

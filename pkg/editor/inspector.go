@@ -523,12 +523,21 @@ func inspectorSchemaKey(ed *Editor) string {
 	if obj.Light != nil {
 		b.WriteString("|L:")
 		b.WriteString(string(obj.Light.Kind))
+		if obj.Light.Shadows {
+			b.WriteString(":S")
+		}
 	} else {
 		b.WriteString("|L:none")
 	}
 	if obj.Camera != nil {
 		b.WriteString("|C3:")
 		b.WriteString(string(obj.Camera.EffectiveProjection()))
+		if obj.Camera.FocalLength != nil {
+			b.WriteString(":F")
+		}
+		if obj.Camera.DOF != nil {
+			b.WriteString(":D")
+		}
 	} else {
 		b.WriteString("|C3:none")
 	}
