@@ -1,8 +1,11 @@
 package project_test
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -403,5 +406,56 @@ func TestTheAtlasRulesGameCheckShares(t *testing.T) {
 		if got := project.IsAtlasJSON([]byte(data)); got != want {
 			t.Errorf("IsAtlasJSON(%s) = %t, want %t", data, got, want)
 		}
+	}
+}
+
+func TestResolverAtlasNotFoundMatchesErrAtlasNotFound(t *testing.T) {
+	fsys := fstest.MapFS{
+		"a/tiles.json":   file(atlasJSON("1", "tiles.png")),
+		"a/tiles.png":    file("a"),
+		"b/tiles.json":   file(atlasJSON("1", "tiles.png")),
+		"b/tiles.png":    file("b"),
+		"noimage.json":   file(atlasJSON("1", "missing.png")),
+		"badframes.json": file(`{"frames": {"x": "not a frame"}, "meta": {}}`),
+	}
+	r := project.NewResolver(fsys)
+	cases := []struct {
+		name     string
+		notFound bool
+	}{
+		{"missing", true},
+		{"art/missing", true},
+		{"tiles", false},     // ambiguous
+		{"noimage", false},   // the image does not load
+		{"badframes", false}, // the JSON does not load
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := r.Atlas(tc.name)
+			if err == nil {
+				t.Fatalf("Atlas(%s) succeeded", tc.name)
+			}
+			if got := errors.Is(err, project.ErrAtlasNotFound); got != tc.notFound {
+				t.Fatalf("errors.Is(%v, ErrAtlasNotFound) = %v, want %v", err, got, tc.notFound)
+			}
+			if tc.notFound && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("errors.Is(%v, fs.ErrNotExist) = false, want true", err)
+			}
+			doc := &sceneformat.SceneDoc{Version: 1, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{
+				{ID: "hero", Sprite: &sceneformat.SpriteRef{Atlas: tc.name, Frame: "1"}},
+			}}}}
+			_, berr := sceneformat.Build(doc, r)
+			fe, ok := errors.AsType[*sceneformat.FieldError](berr)
+			if !ok || !slices.Equal(fe.Path, []string{"layers", "0", "objects", "0", "sprite", "atlas"}) {
+				t.Fatalf("Build error = %v, want a FieldError at the object's sprite.atlas", berr)
+			}
+			if got := errors.Is(berr, project.ErrAtlasNotFound); got != tc.notFound {
+				t.Fatalf("errors.Is(Build error %v, ErrAtlasNotFound) = %v, want %v", berr, got, tc.notFound)
+			}
+		})
+	}
+	_, err := r.Atlas("art/missing")
+	if want := `project: atlas "art/missing" not found: no atlas JSON named missing.json in the project`; err.Error() != want {
+		t.Fatalf("error text = %q, want %q", err.Error(), want)
 	}
 }
