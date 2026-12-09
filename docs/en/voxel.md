@@ -81,9 +81,11 @@ if err := w.InsertPreparedChunks(prepared); err != nil {
 w.RemoveChunks(oldColumnCoords...)
 ```
 
-- `SetChunk` / `SetChunks` and `PrepareChunks` accept dense `ChunkSize^3` `[]BlockID` grids in `(y, z, x)` order (`index = (y*N + z)*N + x`); a `nil` or empty slice represents all `Air` (removing any existing chunk at that coordinate without allocating an empty chunk).
+- `SetChunk` / `SetChunks` and `PrepareChunks` accept dense `ChunkSize^3` `[]BlockID` grids in `(y, z, x)` order (`index = (y*N + z)*N + x`); a `nil` or empty slice represents all `Air` (removing any existing chunk at that coordinate without allocating an empty chunk, exactly like `RemoveChunks`).
 - `InsertPreparedChunks` takes ownership of `PreparedChunks` buffers with no extra copy and stitches sky and block light only across boundaries with existing chunks, producing lighting identical to loading the same chunks at once through `FromDoc`.
 - `RemoveChunk` / `RemoveChunks` deletes the chunks from the world, releases their block and light slices (and cleans up dependent air-light caches), updates neighbor lighting, marks affected neighbor chunks dirty, and wakes sleeping `physics3d` bodies attached through `w.Collider()`.
+- A removed coordinate stays dirty, so the next `RemeshDirty` returns an `Empty()` mesh for it and a mesh cache kept only from `RemeshDirty` output releases it, the same as when `SetBlock` empties a chunk.
+- A `*Chunk` obtained from `w.Chunk(cc)` is detached once `SetChunks` replaces or removes `cc` or `RemoveChunks` unloads it: `Size()` becomes 0, `Empty()` reports true, and its accessors return `Air` and zero light. Call `w.Chunk(cc)` again after a batch rather than keeping the old pointer.
 
 ## Greedy meshing
 

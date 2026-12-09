@@ -52,8 +52,8 @@ func TestRemoveChunksFreesAirLightAndBuffers(t *testing.T) {
 	if removed := w.RemoveChunks(ChunkCoord{X: 0, Y: 2, Z: 0}); removed != 1 {
 		t.Fatalf("RemoveChunks = %d, want 1", removed)
 	}
-	if islandCh.blocks != nil || islandCh.light != nil {
-		t.Fatal("expected removed chunk's block and light slices to be released")
+	if islandCh.blocks != nil || islandCh.light != nil || islandCh.size != 0 || islandCh.nonAir != 0 {
+		t.Fatal("expected removed chunk's block and light slices to be released and the chunk detached")
 	}
 	if len(w.airLight) != 0 {
 		t.Fatalf("airLight count after removing floating island = %d, want 0", len(w.airLight))
@@ -63,9 +63,18 @@ func TestRemoveChunksFreesAirLightAndBuffers(t *testing.T) {
 	if !w.RemoveChunk(ChunkCoord{X: 0, Y: 0, Z: 0}) {
 		t.Fatal("expected RemoveChunk(ground) == true")
 	}
-	if w.ChunkCount() != 0 || len(w.airLight) != 0 || w.DirtyCount() != 0 || w.hasMinChunkY {
-		t.Fatalf("world not fully cleared: chunks=%d airLight=%d dirty=%d hasMinChunkY=%v",
-			w.ChunkCount(), len(w.airLight), w.DirtyCount(), w.hasMinChunkY)
+	if w.ChunkCount() != 0 || len(w.airLight) != 0 || w.hasMinChunkY {
+		t.Fatalf("world not fully cleared: chunks=%d airLight=%d hasMinChunkY=%v",
+			w.ChunkCount(), len(w.airLight), w.hasMinChunkY)
+	}
+	// Only the removed coordinates stay dirty, and remeshing reports them empty.
+	for _, cm := range w.RemeshDirty(MeshOptions{}) {
+		if !cm.Empty() {
+			t.Fatalf("RemeshDirty after removing every chunk returned non-empty mesh for %+v", cm.Coord)
+		}
+	}
+	if w.DirtyCount() != 0 {
+		t.Fatalf("DirtyCount after RemeshDirty = %d, want 0", w.DirtyCount())
 	}
 
 	// Streaming walk: load columns 0..5, unload 0..4, verify airLight stays bounded

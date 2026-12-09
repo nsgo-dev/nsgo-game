@@ -19,7 +19,9 @@
 // [World.RemoveChunks] insert or unload chunks incrementally, and
 // [PrepareChunks] + [World.InsertPreparedChunks] pre-lights chunk batches off
 // the world (for example on a worker goroutine) so insertion only stitches
-// seams. Call [Mesher.RemeshDirty] (or [World.RemeshDirty]) each frame to
-// rebuild only affected chunks into [render3d.Mesh] (or [ChunkMesh.ColoredMesh]
-// for vertex-shaded [render3d.ColoredMesh]) buffers.
+// seams; removed coordinates come back from the next remesh as Empty() meshes,
+// and a *[Chunk] held for a replaced or removed coordinate is detached. Call
+// [Mesher.RemeshDirty] (or [World.RemeshDirty]) each frame to rebuild only
+// affected chunks into [render3d.Mesh] (or [ChunkMesh.ColoredMesh] for
+// vertex-shaded [render3d.ColoredMesh]) buffers.
 package voxel

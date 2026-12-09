@@ -487,7 +487,13 @@ func (w *World) SetChunk(cc ChunkCoord, blocks []BlockID) error {
 // Passing a full vertical column of chunks in one call avoids redundant
 // vertical sky-light relighting compared to inserting chunks one at a time.
 // An all-[Air] entry removes any existing chunk at that coordinate without
-// allocating an empty chunk.
+// allocating an empty chunk; that coordinate stays dirty, so the next
+// [Mesher.RemeshDirty] reports it as an Empty() mesh.
+//
+// A *[Chunk] previously returned by [World.Chunk] for a replaced or removed
+// coordinate is detached from the world: its Size is 0, it reports Empty, and
+// its accessors return [Air] and zero light. Call [World.Chunk] again to get
+// the replacement.
 func (w *World) SetChunks(chunks ...ChunkData) error {
 	if w == nil {
 		return fmt.Errorf("voxel: cannot insert chunks into nil world")
@@ -581,16 +587,20 @@ func (w *World) InsertPreparedChunks(p *PreparedChunks) error {
 
 // RemoveChunk removes the chunk at cc, releasing its block and light data
 // (including cached air light), updating lighting on neighboring chunks, and
-// marking affected neighbors dirty so border faces remesh. It returns whether
-// an allocated chunk was removed.
+// marking affected neighbors dirty so border faces remesh. The removed
+// coordinate stays dirty so the next [Mesher.RemeshDirty] reports it as an
+// Empty() mesh. It returns whether an allocated chunk was removed.
 func (w *World) RemoveChunk(cc ChunkCoord) bool {
 	return w.RemoveChunks(cc) > 0
 }
 
 // RemoveChunks removes the chunks at coords, releasing their block and light
 // data (including cached air light), updating lighting on neighboring chunks,
-// and marking affected neighbors dirty. Duplicate or absent coordinates are
-// ignored. It returns the number of allocated chunks removed.
+// and marking affected neighbors dirty. Each removed coordinate stays dirty so
+// the next [Mesher.RemeshDirty] reports it as an Empty() mesh, and any
+// *[Chunk] previously returned by [World.Chunk] for it is detached (Size 0,
+// Empty, Air and zero light). Duplicate or absent coordinates are ignored. It
+// returns the number of allocated chunks removed.
 func (w *World) RemoveChunks(coords ...ChunkCoord) int {
 	if w == nil || len(coords) == 0 {
 		return 0
@@ -638,7 +648,9 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 			}
 		} else {
 			delete(w.chunks, cc)
-			delete(w.dirty, cc)
+			// Keep the removed coordinate dirty so the next RemeshDirty reports it
+			// as an Empty() mesh and mesh caches built from RemeshDirty drop it.
+			w.dirty[cc] = struct{}{}
 			if entry.oldCh != nil && entry.oldCh.nonAir > 0 && hadMinChunkY && cc.Y == oldMinChunkY {
 				removedAtMin = true
 			}
@@ -723,7 +735,10 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 		w.markNeighborsDirtyForLightBorderDiff(cc, entry.oldLight, cur, batch)
 	}
 
-	// 7. Release replaced/removed chunk buffers immediately.
+	// 7. Release replaced/removed chunk buffers immediately. A caller may still
+	// hold the old *Chunk from World.Chunk, so leave it in a defined detached
+	// state (size 0, no blocks) whose accessors report Air, zero light and
+	// Empty() instead of indexing the released slices.
 	for _, entry := range batch {
 		if entry.oldLight != nil {
 			releaseLightSnap(entry.oldLight)
@@ -732,6 +747,9 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 		if entry.oldCh != nil {
 			entry.oldCh.blocks = nil
 			entry.oldCh.light = nil
+			entry.oldCh.size = 0
+			entry.oldCh.nonAir = 0
+			entry.oldCh.dirty = false
 			entry.oldCh = nil
 		}
 	}
@@ -877,16 +895,20 @@ func (w *World) stitchSkyLightForBatch(batch map[ChunkCoord]*batchEntry, hadExis
 	w.adjustBatchSkyForOverheadOcclusion(batch, minY, hadExistingWorld)
 
 	// Phase 2: remove external sky light that depended on old higher sky light
-	// inside newly inserted chunks (e.g., caves that previously received side
-	// sky=15 from an unloaded slot, or columns below a newly inserted overhang).
+	// inside batch slots (e.g., caves that previously received side sky=15 from
+	// an unloaded slot, or columns below a newly inserted overhang). A removed
+	// slot loses sky light only where the overhead pass shadowed it under an
+	// occluder; that shadow must continue into the existing chunks around it.
 	for cc, entry := range batch {
-		if entry.newCh == nil {
-			// Removing blocks can only increase sky light externally (monotonic).
-			continue
-		}
 		origin := w.ChunkOrigin(cc)
 		oldLight := entry.oldLight
-		newLight := entry.newCh.light
+		var newLight []uint8
+		if entry.newCh != nil {
+			newLight = entry.newCh.light
+		} else if newLight = w.chunkLightSlice(cc); newLight == nil {
+			// The removed slot is all default sky=15, so no voxel lost light.
+			continue
+		}
 		for dir, step := range faceSteps {
 			ncc := cc.Add(ChunkCoord{X: step.X, Y: step.Y, Z: step.Z})
 			if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
@@ -986,157 +1008,171 @@ func (w *World) stitchSkyLightForBatch(batch map[ChunkCoord]*batchEntry, hadExis
 }
 
 // adjustBatchSkyForOverheadOcclusion fixes columns in batch that sit underneath
-// occluding chunks:
-//   - Pass A (inserted chunks under pre-existing occluders): clears false
+// occluding chunks. Every batch column is processed top-down across both
+// inserted and removed entries, so each entry reads the already-adjusted light
+// of the slot directly above it, whether that slot is a pre-existing chunk, a
+// chunk inserted in this batch, or a slot removed in this batch:
+//   - Inserted chunks under an occluder outside the inserted set: clears false
 //     pre-lit sky=15 columns (and their in-batch diffused light) down until the
 //     first non-15 voxel.
-//   - Pass B (removed chunks under any occluder, pre-existing or newly inserted):
-//     clears implicit default sky=15 to sky=0 top-down so Phase 3 fills them
-//     with accurate diffused sky light instead of direct sunlight.
+//   - Removed chunks under any occluder: clears implicit default sky=15 to sky=0
+//     so Phase 3 fills them with accurate diffused sky light instead of direct
+//     sunlight.
 func (w *World) adjustBatchSkyForOverheadOcclusion(batch map[ChunkCoord]*batchEntry, minY int, hadExistingWorld bool) {
-	n := w.chunkSize
-
-	// Pass A: inserted chunks whose immediate upper neighbor is outside the
-	// inserted set (only possible when existing chunks could be above).
-	if hadExistingWorld {
-		for cc, entry := range batch {
-			if entry.newCh == nil {
-				continue
-			}
-			origin := w.ChunkOrigin(cc)
-			if origin.Y+n-1 < minY {
-				continue
-			}
-			upCC := ChunkCoord{X: cc.X, Y: cc.Y + 1, Z: cc.Z}
-			if upEntry, ok := batch[upCC]; ok && upEntry.newCh != nil {
-				continue
-			}
-			upLight := w.chunkLightSlice(upCC)
-			if upLight == nil {
-				continue
-			}
-			for lz := range n {
-				for lx := range n {
-					if unpackSky(upLight[lz*n+lx]) == MaxLightLevel {
-						continue
-					}
-					wx := origin.X + lx
-					wz := origin.Z + lz
-					for curCY := cc.Y; ; curCY-- {
-						curEntry, ok := batch[ChunkCoord{X: cc.X, Y: curCY, Z: cc.Z}]
-						if !ok || curEntry.newCh == nil {
-							break
-						}
-						curBaseY := curCY << w.shift
-						stopped := false
-						for ly := n - 1; ly >= 0; ly-- {
-							wy := curBaseY + ly
-							if wy < minY {
-								stopped = true
-								break
-							}
-							idx := (ly*n+lz)*n + lx
-							if unpackSky(curEntry.newCh.light[idx]) != MaxLightLevel {
-								stopped = true
-								break
-							}
-							curEntry.newCh.light[idx] &= 0x0F
-							w.lightRemQ = append(w.lightRemQ, lightRemNode{
-								pos: BlockCoord{X: wx, Y: wy, Z: wz},
-								val: MaxLightLevel,
-							})
-						}
-						if stopped {
-							break
-						}
-					}
-				}
-			}
-		}
-		if len(w.lightRemQ) > 0 {
-			w.runSkyRemBFSInInserted(batch, minY)
-		}
-	}
-
-	// Pass B: removed/emptied chunks processed top-down per column.
-	var removedCols map[chunkColumn][]ChunkCoord
-	for cc, entry := range batch {
-		if entry.newCh != nil {
-			continue
-		}
-		if removedCols == nil {
-			removedCols = make(map[chunkColumn][]ChunkCoord)
-		}
+	cols := make(map[chunkColumn][]ChunkCoord)
+	for cc := range batch {
 		col := chunkColumn{x: cc.X, z: cc.Z}
-		removedCols[col] = append(removedCols[col], cc)
+		cols[col] = append(cols[col], cc)
 	}
-	for _, coords := range removedCols {
+	for _, coords := range cols {
 		if len(coords) > 1 {
 			slices.SortFunc(coords, func(a, b ChunkCoord) int {
 				return cmp.Compare(b.Y, a.Y)
 			})
 		}
 		for _, cc := range coords {
-			origin := w.ChunkOrigin(cc)
-			if origin.Y+n-1 < minY {
+			entry := batch[cc]
+			if entry.newCh != nil {
+				// Without pre-existing chunks every occluder is in the batch, and
+				// PrepareChunks already traced the column through it.
+				if hadExistingWorld {
+					w.clearInsertedSkyUnderOccluder(batch, cc, minY)
+				}
+			} else {
+				w.clearRemovedSkyUnderOccluder(cc, minY)
+			}
+		}
+	}
+	if len(w.lightRemQ) > 0 {
+		w.runSkyRemBFSInInserted(batch, minY)
+	}
+}
+
+// clearInsertedSkyUnderOccluder handles an inserted chunk whose upper neighbor
+// is not itself inserted in this batch: wherever the slot above does not pass
+// direct sunlight down, it clears the pre-lit sky=15 run down through cc and
+// any contiguous inserted chunks below, queueing removal nodes for
+// runSkyRemBFSInInserted.
+func (w *World) clearInsertedSkyUnderOccluder(batch map[ChunkCoord]*batchEntry, cc ChunkCoord, minY int) {
+	n := w.chunkSize
+	origin := w.ChunkOrigin(cc)
+	if origin.Y+n-1 < minY {
+		return
+	}
+	upCC := ChunkCoord{X: cc.X, Y: cc.Y + 1, Z: cc.Z}
+	if upEntry, ok := batch[upCC]; ok && upEntry.newCh != nil {
+		return
+	}
+	// A removed slot above has already been adjusted (columns are processed
+	// top-down), so its air light reflects any occluder further up.
+	upLight := w.chunkLightSlice(upCC)
+	if upLight == nil {
+		return
+	}
+	for lz := range n {
+		for lx := range n {
+			if unpackSky(upLight[lz*n+lx]) == MaxLightLevel {
 				continue
 			}
-			upCC := ChunkCoord{X: cc.X, Y: cc.Y + 1, Z: cc.Z}
-			upLight := w.chunkLightSlice(upCC)
-			if upLight == nil {
+			wx := origin.X + lx
+			wz := origin.Z + lz
+			for curCY := cc.Y; ; curCY-- {
+				curEntry, ok := batch[ChunkCoord{X: cc.X, Y: curCY, Z: cc.Z}]
+				if !ok || curEntry.newCh == nil {
+					break
+				}
+				curBaseY := curCY << w.shift
+				stopped := false
+				for ly := n - 1; ly >= 0; ly-- {
+					wy := curBaseY + ly
+					if wy < minY {
+						stopped = true
+						break
+					}
+					idx := (ly*n+lz)*n + lx
+					if unpackSky(curEntry.newCh.light[idx]) != MaxLightLevel {
+						stopped = true
+						break
+					}
+					curEntry.newCh.light[idx] &= 0x0F
+					w.lightRemQ = append(w.lightRemQ, lightRemNode{
+						pos: BlockCoord{X: wx, Y: wy, Z: wz},
+						val: MaxLightLevel,
+					})
+				}
+				if stopped {
+					break
+				}
+			}
+		}
+	}
+}
+
+// clearRemovedSkyUnderOccluder zeroes the sky light of every column in the
+// removed slot cc whose slot above does not pass direct sunlight down, and
+// seeds in-slot horizontal transitions from the still-lit columns. Phase 2 of
+// stitchSkyLightForBatch carries the new shadow on into existing chunks.
+func (w *World) clearRemovedSkyUnderOccluder(cc ChunkCoord, minY int) {
+	n := w.chunkSize
+	origin := w.ChunkOrigin(cc)
+	if origin.Y+n-1 < minY {
+		return
+	}
+	upCC := ChunkCoord{X: cc.X, Y: cc.Y + 1, Z: cc.Z}
+	upLight := w.chunkLightSlice(upCC)
+	if upLight == nil {
+		return
+	}
+	var colShadowed [MaxChunkSize * MaxChunkSize]bool
+	shadowed := colShadowed[:n*n]
+	anyShadowed := false
+	anyLit := false
+	for lz := range n {
+		wz := origin.Z + lz
+		for lx := range n {
+			if unpackSky(upLight[lz*n+lx]) == MaxLightLevel {
+				anyLit = true
 				continue
 			}
-			var colShadowed [MaxChunkSize * MaxChunkSize]bool
-			shadowed := colShadowed[:n*n]
-			anyShadowed := false
-			anyLit := false
-			for lz := range n {
-				wz := origin.Z + lz
-				for lx := range n {
-					if unpackSky(upLight[lz*n+lx]) == MaxLightLevel {
-						anyLit = true
-						continue
-					}
-					shadowed[lz*n+lx] = true
-					anyShadowed = true
-					wx := origin.X + lx
-					for ly := n - 1; ly >= 0; ly-- {
-						wy := origin.Y + ly
-						if wy < minY {
-							break
-						}
-						pos := BlockCoord{X: wx, Y: wy, Z: wz}
-						old := w.lightByteRaw(pos)
-						w.setLightByteRaw(pos, old&0x0F)
-					}
+			shadowed[lz*n+lx] = true
+			anyShadowed = true
+			wx := origin.X + lx
+			for ly := n - 1; ly >= 0; ly-- {
+				wy := origin.Y + ly
+				if wy < minY {
+					break
 				}
+				pos := BlockCoord{X: wx, Y: wy, Z: wz}
+				old := w.lightByteRaw(pos)
+				w.setLightByteRaw(pos, old&0x0F)
 			}
-			// Seed in-chunk horizontal transitions from unoccluded (sky=15) columns
-			// into newly zeroed shadowed columns of the same removed chunk.
-			if anyShadowed && anyLit {
-				for lz := range n {
-					wz := origin.Z + lz
-					for lx := range n {
-						if shadowed[lz*n+lx] {
-							continue
-						}
-						touchesShadow := (lx > 0 && shadowed[lz*n+lx-1]) ||
-							(lx < n-1 && shadowed[lz*n+lx+1]) ||
-							(lz > 0 && shadowed[(lz-1)*n+lx]) ||
-							(lz < n-1 && shadowed[(lz+1)*n+lx])
-						if !touchesShadow {
-							continue
-						}
-						wx := origin.X + lx
-						for ly := n - 1; ly >= 0; ly-- {
-							wy := origin.Y + ly
-							if wy < minY {
-								break
-							}
-							w.lightAddQ = append(w.lightAddQ, BlockCoord{X: wx, Y: wy, Z: wz})
-						}
-					}
+		}
+	}
+	// Seed in-chunk horizontal transitions from unoccluded (sky=15) columns
+	// into newly zeroed shadowed columns of the same removed chunk.
+	if !anyShadowed || !anyLit {
+		return
+	}
+	for lz := range n {
+		wz := origin.Z + lz
+		for lx := range n {
+			if shadowed[lz*n+lx] {
+				continue
+			}
+			touchesShadow := (lx > 0 && shadowed[lz*n+lx-1]) ||
+				(lx < n-1 && shadowed[lz*n+lx+1]) ||
+				(lz > 0 && shadowed[(lz-1)*n+lx]) ||
+				(lz < n-1 && shadowed[(lz+1)*n+lx])
+			if !touchesShadow {
+				continue
+			}
+			wx := origin.X + lx
+			for ly := n - 1; ly >= 0; ly-- {
+				wy := origin.Y + ly
+				if wy < minY {
+					break
 				}
+				w.lightAddQ = append(w.lightAddQ, BlockCoord{X: wx, Y: wy, Z: wz})
 			}
 		}
 	}

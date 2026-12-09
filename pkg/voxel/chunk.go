@@ -622,7 +622,10 @@ func (w *World) maybeDirtyEdgeNeighbor(ncc ChunkCoord, nlx, nly, nlz, freeAxis i
 	}
 }
 
-// Chunk returns the allocated chunk at cc, or nil if none exists.
+// Chunk returns the allocated chunk at cc, or nil if none exists. The returned
+// *Chunk is detached once [World.SetChunks] replaces or removes cc or
+// [World.RemoveChunks] unloads it: it then has Size 0, reports Empty, and its
+// accessors return [Air] and zero light.
 func (w *World) Chunk(cc ChunkCoord) *Chunk {
 	if w == nil {
 		return nil

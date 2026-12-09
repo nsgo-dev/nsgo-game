@@ -269,27 +269,38 @@ func TestStreamColumnsMatchFromDocAndParallelPrepare(t *testing.T) {
 	for cy := range numY {
 		removeCoords[cy] = voxel.ChunkCoord{X: 0, Y: cy, Z: 0}
 	}
+	existed := make(map[voxel.ChunkCoord]bool, numY)
+	for _, cc := range removeCoords {
+		existed[cc] = wAsync.Chunk(cc) != nil
+	}
 	removed := wAsync.RemoveChunks(removeCoords...)
 	if removed == 0 || wAsync.ChunkCount() != beforeCount-removed {
 		t.Fatalf("RemoveChunks removed=%d, ChunkCount %d -> %d", removed, beforeCount, wAsync.ChunkCount())
 	}
-	// None of the removed chunks should be present or dirty.
+	// None of the removed chunks should be present, and each one that existed
+	// stays dirty so RemeshDirty reports it as an empty mesh.
 	for _, cc := range removeCoords {
-		if wAsync.Chunk(cc) != nil || wAsync.IsDirty(cc) {
-			t.Fatalf("removed chunk %+v still allocated or dirty", cc)
+		if wAsync.Chunk(cc) != nil || wAsync.IsDirty(cc) != existed[cc] {
+			t.Fatalf("removed chunk %+v still allocated or not dirty", cc)
 		}
 	}
 
 	// Apply dirty remeshes on top of cached meshes and verify against fresh FromDoc.
-	for _, cc := range removeCoords {
-		delete(asyncMeshes, cc)
-	}
 	rebuilt := mesher.RemeshDirty(wAsync, opts)
-	if len(rebuilt) == 0 {
+	if len(rebuilt) <= removed {
 		t.Fatal("expected neighboring chunks to be marked dirty after RemoveChunks")
 	}
 	for _, cm := range rebuilt {
-		asyncMeshes[cm.Coord] = cm
+		if cm.Empty() {
+			delete(asyncMeshes, cm.Coord)
+		} else {
+			asyncMeshes[cm.Coord] = cm
+		}
+	}
+	for _, cc := range removeCoords {
+		if _, ok := asyncMeshes[cc]; ok {
+			t.Fatalf("RemeshDirty did not report removed chunk %+v as empty", cc)
+		}
 	}
 
 	refAfterRemove := cloneAndRecompute(t, wAsync)
@@ -380,6 +391,247 @@ func TestStreamCaveSealingAndOverheadOcclusion(t *testing.T) {
 	}
 	assertLightsEqualBox(t, "after removing chunk under roof", w, cloneAndRecompute(t, w),
 		voxel.BlockCoord{X: -4, Y: 0, Z: -4}, voxel.BlockCoord{X: 15, Y: 23, Z: 11})
+}
+
+// TestStreamAllAirEntryMixedWithInsertionInColumn covers SetChunks batches that
+// remove one chunk (all-Air entry) and insert another in the same column, so
+// overhead occlusion has to flow through the removed slot in both directions.
+func TestStreamAllAirEntryMixedWithInsertionInColumn(t *testing.T) {
+	reg, stone, _, _, _, _, _, _, _ := lightingTestRegistry(t)
+	const n = 8
+	vol := n * n * n
+	full := func() []voxel.BlockID {
+		b := make([]voxel.BlockID, vol)
+		for i := range b {
+			b[i] = stone
+		}
+		return b
+	}
+	oneStone := func() []voxel.BlockID {
+		b := make([]voxel.BlockID, vol)
+		b[(1*n+6)*n+6] = stone
+		return b
+	}
+	// A stone floor at world Y=-3 keeps minChunkY fixed at -1 so the batch
+	// goes through incremental stitching rather than a full recompute.
+	floor := make([]voxel.BlockID, vol)
+	for z := range n {
+		for x := range n {
+			floor[(5*n+z)*n+x] = stone
+		}
+	}
+	minP := voxel.BlockCoord{X: -n - 1, Y: -n, Z: -n - 1}
+	maxP := voxel.BlockCoord{X: 2 * n, Y: 5*n - 1, Z: 2 * n}
+
+	t.Run("insert under removed slot under existing roof", func(t *testing.T) {
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: n, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.SetChunks(
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: -1}, Blocks: floor},
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 1}, Blocks: oneStone()},
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 2}, Blocks: full()},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.SetChunks(
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 1}},
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 0}, Blocks: oneStone()},
+		); err != nil {
+			t.Fatal(err)
+		}
+		ref := cloneAndRecompute(t, w)
+		pos := voxel.BlockCoord{X: 3, Y: 3, Z: 3}
+		if got, want := w.SkyLight(pos), ref.SkyLight(pos); got != want {
+			t.Fatalf("SkyLight(%+v) under removed slot = %d, want %d", pos, got, want)
+		}
+		assertLightsEqualBox(t, "insert under removed slot", w, ref, minP, maxP)
+	})
+
+	t.Run("new roof above removed slot over existing chunk", func(t *testing.T) {
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: n, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.SetChunks(
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: -1}, Blocks: floor},
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 1}, Blocks: oneStone()},
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 2}, Blocks: oneStone()},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.SetChunks(
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 2}},
+			voxel.ChunkData{Coord: voxel.ChunkCoord{Y: 3}, Blocks: full()},
+		); err != nil {
+			t.Fatal(err)
+		}
+		ref := cloneAndRecompute(t, w)
+		pos := voxel.BlockCoord{X: 3, Y: 11, Z: 3}
+		if got, want := w.SkyLight(pos), ref.SkyLight(pos); got != want {
+			t.Fatalf("SkyLight(%+v) under new roof = %d, want %d", pos, got, want)
+		}
+		assertLightsEqualBox(t, "new roof above removed slot", w, ref, minP, maxP)
+	})
+}
+
+// TestStreamRandomizedAllAirColumnBatches mixes all-Air entries with
+// insertions and removals in a narrow 2x4 chunk area across many seeds, where
+// batches often stack removed and inserted chunks in the same column.
+func TestStreamRandomizedAllAirColumnBatches(t *testing.T) {
+	reg, stone, glass, water, leaves, _, torch, _, _ := lightingTestRegistry(t)
+	palette := []voxel.BlockID{voxel.Air, voxel.Air, voxel.Air, voxel.Air, stone, stone, glass, water, leaves, torch}
+	const n = 4
+	vol := n * n * n
+	minP := voxel.BlockCoord{X: -n - 1, Y: -n - 1, Z: -n - 1}
+	maxP := voxel.BlockCoord{X: 2*n + n, Y: 4*n + n, Z: n + n}
+
+	for seed := range 40 {
+		rng := rand.New(rand.NewSource(int64(seed)))
+		w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: n, Registry: reg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		randCoord := func() voxel.ChunkCoord {
+			return voxel.ChunkCoord{X: rng.Intn(2), Y: rng.Intn(4) - 1}
+		}
+		randBlocks := func() []voxel.BlockID {
+			if rng.Intn(3) == 0 {
+				return nil
+			}
+			b := make([]voxel.BlockID, vol)
+			if rng.Intn(3) == 0 {
+				for i := range b {
+					b[i] = stone
+				}
+				return b
+			}
+			for i := range b {
+				b[i] = palette[rng.Intn(len(palette))]
+			}
+			return b
+		}
+		for step := range 12 {
+			if rng.Intn(4) == 0 {
+				w.RemoveChunks(randCoord(), randCoord())
+			} else {
+				count := 1 + rng.Intn(4)
+				used := make(map[voxel.ChunkCoord]struct{}, count)
+				var batch []voxel.ChunkData
+				for len(batch) < count {
+					cc := randCoord()
+					if _, ok := used[cc]; ok {
+						continue
+					}
+					used[cc] = struct{}{}
+					batch = append(batch, voxel.ChunkData{Coord: cc, Blocks: randBlocks()})
+				}
+				if err := w.SetChunks(batch...); err != nil {
+					t.Fatalf("seed %d step %d SetChunks: %v", seed, step, err)
+				}
+			}
+			assertLightsEqualBox(t, fmt.Sprintf("all-Air column batches seed=%d step=%d", seed, step), w, cloneAndRecompute(t, w), minP, maxP)
+		}
+	}
+}
+
+// TestStreamDetachedChunkHandle checks that a *Chunk held across SetChunks or
+// RemoveChunks reads as an empty detached chunk instead of panicking.
+func TestStreamDetachedChunkHandle(t *testing.T) {
+	reg, stone, _, _, _, _, _, _, _ := lightingTestRegistry(t)
+	const n = 8
+	w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: n, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := make([]voxel.BlockID, n*n*n)
+	blocks[0] = stone
+	a := voxel.ChunkCoord{X: 0}
+	b := voxel.ChunkCoord{X: 1}
+	if err := w.SetChunks(voxel.ChunkData{Coord: a, Blocks: blocks}, voxel.ChunkData{Coord: b, Blocks: blocks}); err != nil {
+		t.Fatal(err)
+	}
+	checkDetached := func(name string, ch *voxel.Chunk) {
+		t.Helper()
+		if ch.Size() != 0 || !ch.Empty() || ch.NonAirCount() != 0 || ch.Dirty() {
+			t.Fatalf("%s: size=%d empty=%v nonAir=%d dirty=%v, want detached", name, ch.Size(), ch.Empty(), ch.NonAirCount(), ch.Dirty())
+		}
+		if got := ch.Get(0, 0, 0); got != voxel.Air {
+			t.Fatalf("%s: Get = %d, want Air", name, got)
+		}
+		if sky, blk := ch.Light(0, 0, 0); sky != 0 || blk != 0 || ch.SkyLight(1, 1, 1) != 0 || ch.BlockLight(1, 1, 1) != 0 {
+			t.Fatalf("%s: light = (%d, %d), want zero", name, sky, blk)
+		}
+	}
+
+	removed := w.Chunk(a)
+	if !w.RemoveChunk(a) {
+		t.Fatal("RemoveChunk = false, want true")
+	}
+	checkDetached("after RemoveChunk", removed)
+
+	replaced := w.Chunk(b)
+	if err := w.SetChunks(voxel.ChunkData{Coord: b, Blocks: blocks}); err != nil {
+		t.Fatal(err)
+	}
+	checkDetached("after SetChunks replacement", replaced)
+	if cur := w.Chunk(b); cur == replaced || cur.Get(0, 0, 0) != stone {
+		t.Fatal("World.Chunk after replacement must return the new chunk")
+	}
+}
+
+// TestStreamRemovedChunkRemeshesEmpty checks that a mesh cache built only from
+// RemeshDirty output drops coordinates removed by an all-Air SetChunks entry
+// or RemoveChunks, as it does when SetBlock empties a chunk.
+func TestStreamRemovedChunkRemeshesEmpty(t *testing.T) {
+	reg, stone, _, _, _, _, _, _, _ := lightingTestRegistry(t)
+	const n = 8
+	w, err := voxel.NewWorld(voxel.WorldConfig{ChunkSize: n, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := make([]voxel.BlockID, n*n*n)
+	for i := range n * n {
+		blocks[i] = stone
+	}
+	a := voxel.ChunkCoord{X: 0}
+	b := voxel.ChunkCoord{X: 3}
+	if err := w.SetChunks(voxel.ChunkData{Coord: a, Blocks: blocks}, voxel.ChunkData{Coord: b, Blocks: blocks}); err != nil {
+		t.Fatal(err)
+	}
+	mesher := voxel.NewMesher()
+	cache := make(map[voxel.ChunkCoord]voxel.ChunkMesh)
+	apply := func() {
+		for _, cm := range mesher.RemeshDirty(w, voxel.MeshOptions{}) {
+			if cm.Empty() {
+				delete(cache, cm.Coord)
+			} else {
+				cache[cm.Coord] = cm
+			}
+		}
+	}
+	apply()
+	if len(cache) != 2 {
+		t.Fatalf("initial cached meshes = %d, want 2", len(cache))
+	}
+
+	if err := w.SetChunks(voxel.ChunkData{Coord: a}); err != nil {
+		t.Fatal(err)
+	}
+	apply()
+	if _, ok := cache[a]; ok {
+		t.Fatal("mesh for chunk replaced by all-Air SetChunks entry was not reported empty")
+	}
+
+	w.RemoveChunks(b)
+	apply()
+	if _, ok := cache[b]; ok {
+		t.Fatal("mesh for chunk removed by RemoveChunks was not reported empty")
+	}
+	if w.DirtyCount() != 0 {
+		t.Fatalf("DirtyCount after RemeshDirty = %d, want 0", w.DirtyCount())
+	}
 }
 
 func TestStreamMinChunkYShiftsAndDisjointVerticalBatch(t *testing.T) {
@@ -569,17 +821,18 @@ func TestStreamRandomizedMatchesFromDocAndDirtyMeshes(t *testing.T) {
 			w.SetBlock(pos, palette[rng.Intn(len(palette))])
 		}
 
-		// Update cached meshes incrementally from RemeshDirty only.
-		for cc := range cachedMeshes {
-			if w.Chunk(cc) == nil {
-				delete(cachedMeshes, cc)
-			}
-		}
+		// Update cached meshes incrementally from RemeshDirty only: removed
+		// coordinates must come back as Empty() meshes.
 		for _, cm := range mesher.RemeshDirty(w, opts) {
 			if cm.Empty() {
 				delete(cachedMeshes, cm.Coord)
 			} else {
 				cachedMeshes[cm.Coord] = cm
+			}
+		}
+		for cc := range cachedMeshes {
+			if w.Chunk(cc) == nil {
+				t.Fatalf("step %d: stale cached mesh for removed chunk %+v", step, cc)
 			}
 		}
 
