@@ -1,12 +1,12 @@
 module github.com/nsgo-dev/game/examples/netarena
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
 	github.com/nsgo-dev/game v0.0.0
-	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb
+	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76
 )
 
 require (

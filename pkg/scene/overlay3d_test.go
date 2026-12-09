@@ -219,11 +219,16 @@ func compositeCanvasOpsOver3D(base *image.RGBA, d *core.Drawing) *image.RGBA {
 		case core.DrawAtlas:
 			if img := d.Image(&op); img != nil && img.Pixels != nil {
 				for _, sp := range d.AtlasSprites(&op) {
-					w := float32(sp.Rect.Size.Width) * sp.Transform.SCos
-					h := float32(sp.Rect.Size.Height) * sp.Transform.SCos
+					w := float32(sp.Rect.Size.Width) * sp.Transform.A
+					h := float32(sp.Rect.Size.Height) * sp.Transform.D
+					// The zero Color is opaque white.
+					alpha := float32(1)
+					if sp.Color != 0 {
+						alpha = float32(sp.Color&0xff) / 255
+					}
 					drawTransformedPixels(img.Pixels,
 						float32(sp.Rect.Origin.X), float32(sp.Rect.Origin.Y), float32(sp.Rect.Size.Width), float32(sp.Rect.Size.Height),
-						sp.Transform.TX, sp.Transform.TY, w, h, sp.Alpha)
+						sp.Transform.TX, sp.Transform.TY, w, h, alpha)
 				}
 			}
 		}

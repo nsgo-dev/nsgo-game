@@ -50,7 +50,10 @@ func TestABatchDrawsWhatHandWrittenCallsDraw(t *testing.T) {
 				d.Translate(5, 5)
 				// Twice the size about its center at 50, 50, and a quarter turn about its center at 100, 100, in one DrawAtlas.
 				hero := core.Bounds{Size: core.Size{Width: 16, Height: 16}}
-				d.DrawAtlas(img, []core.Bounds{hero, hero}, []core.RSXform{{SCos: 2, TX: 34, TY: 34}, {SSin: 1, TX: 108, TY: 92}}, nil)
+				d.DrawAtlas(img, []core.AtlasSprite{
+					{Rect: hero, Transform: core.AtlasTransform{A: 2, D: 2, TX: 34, TY: 34}},
+					{Rect: hero, Transform: core.AtlasTransform{B: 1, C: -1, TX: 108, TY: 92}},
+				})
 				// Mirrored in its 16-point box at 200, 0: the trimmed part's left edge, 4 in, goes to 212.
 				d.Save().Transform(-1, 0, 0, 1, 216, 0).DrawImageFrom(img, 16, 0, 8, 10, 4, 3, 8, 10).Restore()
 				d.Save().SetAlpha(0.5).DrawImageFrom(img, 16, 0, 8, 10, 304, 43, 8, 10).Restore()
@@ -95,8 +98,9 @@ func sameOps(t *testing.T, gotD, wantD *core.Drawing) {
 			}
 			for j := range wa {
 				a, b := ga[j], wa[j]
-				if a.Rect != b.Rect || !near(a.Transform.SCos, b.Transform.SCos) || !near(a.Transform.SSin, b.Transform.SSin) ||
-					!near(a.Transform.TX, b.Transform.TX) || !near(a.Transform.TY, b.Transform.TY) || !near(a.Alpha, b.Alpha) {
+				at, bt := a.Transform, b.Transform
+				if a.Rect != b.Rect || !near(at.A, bt.A) || !near(at.B, bt.B) || !near(at.C, bt.C) || !near(at.D, bt.D) ||
+					!near(at.TX, bt.TX) || !near(at.TY, bt.TY) || a.Color != b.Color {
 					t.Fatalf("op %d sprite %d is %+v, want %+v", i, j, a, b)
 				}
 			}
@@ -150,9 +154,10 @@ func TestNewSpriteUsesTheFramesPivotAsItsOrigin(t *testing.T) {
 			core.Canvas{TestID: "batch", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) { b.Draw(d) }},
 			core.Canvas{TestID: "hand", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) {
 				// coin's untrimmed box sits at 20, 30 (30-10, 40-10) and its trimmed part 4, 3 inside it; flag's sits at 46, 40 (50-4, 60-20) and its trimmed part 2, 1 inside it.
-				d.DrawAtlas(atlas.Image,
-					[]core.Bounds{{Origin: core.Point{X: 22, Y: 1}, Size: core.Size{Width: 12, Height: 14}}, {Origin: core.Point{X: 35, Y: 1}, Size: core.Size{Width: 10, Height: 18}}},
-					[]core.RSXform{{SCos: 1, TX: 24, TY: 33}, {SCos: 1, TX: 48, TY: 41}}, nil)
+				d.DrawAtlas(atlas.Image, []core.AtlasSprite{
+					{Rect: core.Bounds{Origin: core.Point{X: 22, Y: 1}, Size: core.Size{Width: 12, Height: 14}}, Transform: core.AtlasTransform{A: 1, D: 1, TX: 24, TY: 33}},
+					{Rect: core.Bounds{Origin: core.Point{X: 35, Y: 1}, Size: core.Size{Width: 10, Height: 18}}, Transform: core.AtlasTransform{A: 1, D: 1, TX: 48, TY: 41}},
+				})
 			}},
 		}}
 	})
@@ -384,7 +389,11 @@ func TestTintedSpritesTintOnlyTheirOwnPixels(t *testing.T) {
 				d.Save().Transform(-1, 0, 0, 1, 116, 0).DrawTintedImageFrom(img, red, 16, 0, 8, 10, 4, 3, 8, 10).Restore()
 				// The untinted sprites, consecutive and only moved, draw as one atlas run.
 				hero := core.Bounds{Size: core.Size{Width: 16, Height: 16}}
-				d.DrawAtlas(img, []core.Bounds{hero, hero, hero}, []core.RSXform{{SCos: 1, TX: 120}, {SCos: 1, TX: 140}, {SCos: 1, TX: 180}}, nil)
+				d.DrawAtlas(img, []core.AtlasSprite{
+					{Rect: hero, Transform: core.AtlasTransform{A: 1, D: 1, TX: 120}},
+					{Rect: hero, Transform: core.AtlasTransform{A: 1, D: 1, TX: 140}},
+					{Rect: hero, Transform: core.AtlasTransform{A: 1, D: 1, TX: 180}},
+				})
 				d.Save().BeginPath().Rect(12, 62, 8, 8).Clip().BeginPath().DrawTintedImageFrom(img, red, 0, 0, 16, 16, 10, 60, 16, 16).Restore()
 				d.Save().BeginPath().Arc(150, 60, 10, 0, 2*math.Pi, false).Clip().BeginPath().DrawTintedImageFrom(img, red, 0, 0, 16, 16, 140, 50, 16, 16).Restore()
 			}},

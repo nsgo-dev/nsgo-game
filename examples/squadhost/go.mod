@@ -1,6 +1,6 @@
 module github.com/nsgo-dev/game/examples/squadhost
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
@@ -16,7 +16,7 @@ require (
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licenseclassifier/v2 v2.0.0 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.9.0 // indirect
-	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb // indirect
+	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/quic-go/webtransport-go v0.13.0 // indirect
@@ -27,6 +27,7 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect

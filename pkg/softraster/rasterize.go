@@ -400,18 +400,22 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 				continue
 			}
 			for _, s := range d.AtlasSprites(&op) {
-				alpha := cur.alpha * float64(s.Alpha)
-				if alpha <= 0 {
+				// A sprite's zero Color is opaque white; any other Color multiplies the tile as DrawTintedImageFrom's does.
+				c := s.Color
+				if c == 0 {
+					c = core.RGB(0xffffff)
+				}
+				if c&0xff == 0 {
 					continue
 				}
 				t := s.Transform
 				m := cur.m.mul(affine2D{
-					a: float64(t.SCos), b: float64(t.SSin),
-					c: -float64(t.SSin), d: float64(t.SCos),
+					a: float64(t.A), b: float64(t.B),
+					c: float64(t.C), d: float64(t.D),
 					e: float64(t.TX), f: float64(t.TY),
 				})
 				sw, sh := float64(s.Rect.Size.Width), float64(s.Rect.Size.Height)
-				drawTransformedImage2D(dst, cur.clip, m, ri.img, float64(s.Rect.Origin.X)*ri.ppx, float64(s.Rect.Origin.Y)*ri.ppy, sw*ri.ppx, sh*ri.ppy, 0, 0, sw, sh, alpha, false, 0)
+				drawTransformedImage2D(dst, cur.clip, m, ri.img, float64(s.Rect.Origin.X)*ri.ppx, float64(s.Rect.Origin.Y)*ri.ppy, sw*ri.ppx, sh*ri.ppy, 0, 0, sw, sh, cur.alpha, true, c)
 			}
 		}
 	}

@@ -5,3 +5,5 @@ version: 0.1.0
 # The console is served by an admin listener under /admin/ (package console).
 web:
   base: /admin/
+  # The console's handler sends the module gzip-encoded itself, so the build needs no client-decoded copy.
+  compress: off

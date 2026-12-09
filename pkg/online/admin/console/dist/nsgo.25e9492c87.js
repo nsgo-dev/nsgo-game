@@ -232,13 +232,15 @@ async function runApp(element, at, config, options, hostModule, report, shown) {
     element.dataset.nsgoMount = key;
     go.env.NSGO_MOUNT = `[data-nsgo-mount="${key}"]`;
   }
+  const timings = { fetchStart: 0, responseEnd: 0, compileEnd: 0, mainStart: 0 };
   const [wasm, realm] = await Promise.all([
     options.module
-      ? Promise.resolve(options.module).then(async (module) => ({
-          module,
-          instance: await WebAssembly.instantiate(module, go.importObject),
-        }))
-      : instantiateWasm(at(config.wasm), config.wasmSize, go.importObject, report),
+      ? Promise.resolve(options.module).then(async (module) => {
+          const instance = await WebAssembly.instantiate(module, go.importObject);
+          timings.compileEnd = markTime("nsgo:wasm-compile-end");
+          return { module, instance };
+        })
+      : instantiateWasm(config, at, go.importObject, report, timings),
     config.scripts?.length && openRealm(config.scripts.map(at), config.realm && at(config.realm)),
   ]);
   // The realm's scripts load before instantiation, but the global is set
@@ -248,6 +250,7 @@ async function runApp(element, at, config, options, hostModule, report, shown) {
     globalThis[name] = realm;
     go.env.NSGO_REALM = name;
   }
+  timings.mainStart = markTime("nsgo:main-start");
   // The app's loader object holds values the environment cannot carry,
   // as well as config and resource names that can exceed its 8 KiB limit.
   const wasmKey = `nsgoWasm${++apps}`;
@@ -257,6 +260,7 @@ async function runApp(element, at, config, options, hostModule, report, shown) {
     worker: config.worker ? at(config.worker) : "",
     config: config.release ? JSON.stringify(config) : "",
     resources: config.resources ?? null,
+    timings,
     ...wasmHelpers,
     // shown is called once the app's first frame is in the page.
     shown,
@@ -290,32 +294,210 @@ function loadProgress(element, report, launch) {
   };
 }
 
-async function instantiateWasm(url, size, imports, report) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url} could not be loaded (HTTP ${response.status})`);
-  // The stream is decoded by fetch. A compressed response's Content-Length
-  // counts the encoded bytes, so use the module's size from its build.
+const wasmHeader = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+function markTime(name) {
+  if (typeof performance === "undefined") return 0;
+  try {
+    const entry = performance.mark?.(name);
+    if (entry && typeof entry.startTime === "number") return entry.startTime;
+  } catch {
+    // Fall through to performance.now.
+  }
+  return typeof performance.now === "function" ? performance.now() : 0;
+}
+
+function isWasmBytes(bytes) {
+  if (bytes.byteLength < wasmHeader.length) return false;
+  for (let i = 0; i < wasmHeader.length; i++) {
+    if (bytes[i] !== wasmHeader[i]) return false;
+  }
+  return true;
+}
+
+function isGzipBytes(bytes) {
+  return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+function supportsDecompression(format) {
+  if (typeof DecompressionStream !== "function") return false;
+  try {
+    new DecompressionStream(format);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function wasmCandidates(config, at) {
+  const candidates = [];
+  if (config.wasmBrotli && supportsDecompression("br")) {
+    candidates.push({ url: at(config.wasmBrotli), encoding: "br" });
+  }
+  if (config.wasmGzip && supportsDecompression("gzip")) {
+    candidates.push({ url: at(config.wasmGzip), encoding: "gzip" });
+  }
+  candidates.push({ url: at(config.wasm), encoding: "" });
+  return candidates;
+}
+
+// peekStream reads up to minBytes from stream without buffering the rest, and
+// returns those bytes beside a stream that replays them followed by the tail.
+async function peekStream(stream, minBytes, onEnd) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let len = 0;
+  let done = false;
+  let ended = false;
+  const finish = () => {
+    if (!ended) {
+      ended = true;
+      onEnd?.();
+    }
+  };
+  while (len < minBytes) {
+    const res = await reader.read();
+    if (res.done) {
+      done = true;
+      finish();
+      break;
+    }
+    if (res.value && res.value.byteLength > 0) {
+      chunks.push(res.value);
+      len += res.value.byteLength;
+    }
+  }
+  const head = new Uint8Array(Math.min(len, minBytes));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const take = Math.min(chunk.byteLength, head.byteLength - offset);
+    head.set(chunk.subarray(0, take), offset);
+    offset += take;
+    if (offset >= head.byteLength) break;
+  }
+  let idx = 0;
+  const replayed = new ReadableStream({
+    async pull(controller) {
+      if (idx < chunks.length) {
+        controller.enqueue(chunks[idx++]);
+        return;
+      }
+      if (done) {
+        controller.close();
+        return;
+      }
+      const res = await reader.read();
+      if (res.done) {
+        done = true;
+        finish();
+        controller.close();
+      } else if (res.value) {
+        controller.enqueue(res.value);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return { head, stream: replayed };
+}
+
+async function instantiateWasm(config, at, imports, report, timings) {
+  const candidates = wasmCandidates(config, at);
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      return await loadWasmCandidate(candidates[i], config.wasmSize, imports, report, timings);
+    } catch (err) {
+      if (i === candidates.length - 1) throw err;
+    }
+  }
+}
+
+async function loadWasmCandidate(candidate, size, imports, report, timings) {
+  timings.fetchStart = markTime("nsgo:wasm-fetch-start");
+  timings.responseEnd = 0;
+  timings.compileEnd = 0;
+  const response = await fetch(candidate.url);
+  if (!response.ok) throw new Error(`${candidate.url} could not be loaded (HTTP ${response.status})`);
+  // The stream is decoded by fetch (or by DecompressionStream below). A
+  // compressed response's Content-Length counts the encoded bytes, so use the
+  // uncompressed module's size from its build.
   const encoding = response.headers.get("Content-Encoding");
   const length = Number(response.headers.get("Content-Length"));
   const validSize = (n) => Number.isSafeInteger(n) && n > 0;
-  const total = validSize(size) ? size : (!encoding || encoding === "identity") && validSize(length) ? length : null;
+  const total = validSize(size)
+    ? size
+    : !candidate.encoding && (!encoding || encoding === "identity") && validSize(length)
+      ? length
+      : null;
   let loaded = 0;
-  report({ loaded, total });
-  const body = response.body?.pipeThrough(new TransformStream({
-    transform(chunk, controller) {
-      loaded += chunk.byteLength;
-      report({ loaded, total });
-      controller.enqueue(chunk);
-    },
-  }));
-  const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
-  if (body && type === "application/wasm" && typeof WebAssembly.instantiateStreaming === "function") {
-    return await WebAssembly.instantiateStreaming(
-      new Response(body, { headers: { "Content-Type": type } }), imports,
-    );
+  report?.({ loaded, total });
+  const markResponseEnd = () => {
+    if (!timings.responseEnd) timings.responseEnd = markTime("nsgo:wasm-response-end");
+  };
+
+  let wasmStream = null;
+  let decodeInJS = false;
+  if (response.body) {
+    if (candidate.encoding) {
+      const peeked = await peekStream(response.body, wasmHeader.length, markResponseEnd);
+      if (isWasmBytes(peeked.head)) {
+        // Already decoded by a negotiating host (e.g. Content-Encoding: gzip).
+        wasmStream = peeked.stream;
+      } else if (candidate.encoding === "gzip" && !isGzipBytes(peeked.head)) {
+        await peeked.stream.cancel();
+        throw new Error(`${candidate.url} is neither WebAssembly nor gzip`);
+      } else {
+        decodeInJS = true;
+        wasmStream = peeked.stream.pipeThrough(new DecompressionStream(candidate.encoding));
+      }
+    } else {
+      wasmStream = response.body.pipeThrough(new TransformStream({
+        flush() { markResponseEnd(); },
+      }));
+    }
   }
-  const bytes = await (body ? new Response(body) : response).arrayBuffer();
-  return await WebAssembly.instantiate(bytes, imports);
+
+  let result;
+  if (wasmStream) {
+    const tracked = wasmStream.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        loaded += chunk.byteLength;
+        report?.({ loaded, total });
+        controller.enqueue(chunk);
+      },
+      flush() { markResponseEnd(); },
+    }));
+    const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+    const canStream = typeof WebAssembly.instantiateStreaming === "function" &&
+      (decodeInJS || candidate.encoding !== "" || type === "application/wasm");
+    if (canStream) {
+      result = await WebAssembly.instantiateStreaming(
+        new Response(tracked, { headers: { "Content-Type": "application/wasm" } }), imports,
+      );
+    } else {
+      const bytes = await new Response(tracked).arrayBuffer();
+      markResponseEnd();
+      result = await WebAssembly.instantiate(bytes, imports);
+    }
+  } else {
+    let bytes = await response.arrayBuffer();
+    markResponseEnd();
+    const view = new Uint8Array(bytes);
+    if (candidate.encoding && !isWasmBytes(view)) {
+      if (candidate.encoding === "gzip" && !isGzipBytes(view)) {
+        throw new Error(`${candidate.url} is neither WebAssembly nor gzip`);
+      }
+      const decoded = new Response(bytes).body.pipeThrough(new DecompressionStream(candidate.encoding));
+      bytes = await new Response(decoded).arrayBuffer();
+    }
+    loaded = bytes.byteLength;
+    report?.({ loaded, total });
+    result = await WebAssembly.instantiate(bytes, imports);
+  }
+  markResponseEnd();
+  timings.compileEnd = markTime("nsgo:wasm-compile-end");
+  return result;
 }
 
 // openRealm makes the hidden iframe an app runs in, and loads into it the
@@ -368,23 +550,28 @@ function loadScript(url, win) {
   return loading;
 }
 
-// Shared with the mini-program host. Each sprite occupies nine little-endian
-// float32s, as packed by internal/platform/canvas2d/atlas.go.
-function drawAtlas(ctx, img, bytes, density) {
+// Shared with the mini-program host. Each sprite occupies eleven little-endian
+// float32s followed by one uint32 image index, as packed by
+// internal/platform/canvas2d/atlas.go.
+function drawAtlas(ctx, img, bytes, density, tints) {
   const sprites = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const alpha = ctx.globalAlpha;
-  for (let i = 0; i < bytes.byteLength; i += 36) {
+  for (let i = 0; i < bytes.byteLength; i += 48) {
     const sx = sprites.getFloat32(i, true) * density, sy = sprites.getFloat32(i + 4, true) * density;
     const w = sprites.getFloat32(i + 8, true), h = sprites.getFloat32(i + 12, true);
-    const c = sprites.getFloat32(i + 16, true), s = sprites.getFloat32(i + 20, true);
-    const x = sprites.getFloat32(i + 24, true), y = sprites.getFloat32(i + 28, true);
-    ctx.globalAlpha = alpha * sprites.getFloat32(i + 32, true);
-    if (s === 0 && c > 0) {
-      ctx.drawImage(img, sx, sy, w * density, h * density, x, y, w * c, h * c);
+    const a = sprites.getFloat32(i + 16, true), b = sprites.getFloat32(i + 20, true);
+    const c = sprites.getFloat32(i + 24, true), d = sprites.getFloat32(i + 28, true);
+    const x = sprites.getFloat32(i + 32, true), y = sprites.getFloat32(i + 36, true);
+    const spriteAlpha = sprites.getFloat32(i + 40, true);
+    const idx = sprites.getUint32(i + 44, true);
+    const src = idx === 0 ? img : tints[idx - 1];
+    ctx.globalAlpha = alpha * spriteAlpha;
+    if (b === 0 && c === 0 && a > 0 && d > 0) {
+      ctx.drawImage(src, sx, sy, w * density, h * density, x, y, w * a, h * d);
     } else {
       ctx.save();
-      ctx.transform(c, s, -s, c, x, y);
-      ctx.drawImage(img, sx, sy, w * density, h * density, 0, 0, w, h);
+      ctx.transform(a, b, c, d, x, y);
+      ctx.drawImage(src, sx, sy, w * density, h * density, 0, 0, w, h);
       ctx.restore();
     }
   }

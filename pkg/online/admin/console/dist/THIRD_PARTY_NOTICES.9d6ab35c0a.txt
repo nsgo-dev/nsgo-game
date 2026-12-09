@@ -2,7 +2,7 @@ Third-party license notices
 The Go license below covers wasm_exec.js.
 NSGo's license covers its bundled JavaScript runtime.
 
-Go runtime and standard library (go1.27.4)
+Go runtime and standard library (go1.27.5)
 ------------------------------------------
 
 LICENSE
@@ -448,7 +448,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb
+github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76
 ------------------------------------------------------------------------------
 
 LICENSE
@@ -707,8 +707,22 @@ cmd/nsgo/dsstore.go, which lays out disk images' Finder windows, comes from
 MyGo, https://github.com/egoist/mygo, Copyright (c) 2026 MyGo contributors,
 licensed under the MIT License. cmd/nsgo/install follows NSH's install scripts.
 
-The Google Play staged rollout workflow in cmd/nsgo/publish_play.go follows
-GPC, https://github.com/yasserstudio/gpc, under the MIT License:
+The Google Play staged rollout, native debug symbols upload, track promotion,
+vitals reporting and watch workflows in cmd/nsgo/publish_play.go,
+cmd/nsgo/publish_play_promote.go and cmd/nsgo/publish_vitals.go, the store
+publish exit codes and JSON output contract in cmd/nsgo/publish_output.go, the
+Google Play Games Configuration API workflow in cmd/nsgo/publish_gameservices.go,
+the Google Play track status reader in cmd/nsgo/publish_status.go, the Google
+Play one-time products, subscriptions and regional pricing sync in
+cmd/nsgo/publish_play_iap.go, the Google Play customer review listing,
+filtering, pagination and reply rules in cmd/nsgo/publish_reviews.go, the Google
+Play Cloud Storage reports workflow in cmd/nsgo/publish_reports.go, the Google
+Play listing media validation and incremental image sync in
+cmd/nsgo/listings_media.go and cmd/nsgo/listings_play.go, the diff and
+validate-only Google Play release workflow in cmd/nsgo/publish_release.go, and the
+Google Play App Bundle preflight checks in cmd/nsgo/playpreflight and
+cmd/nsgo/publish_preflight.go follow GPC, https://github.com/yasserstudio/gpc,
+under the MIT License:
 
 MIT License
 
@@ -732,10 +746,68 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The App Store Connect Game Center workflow in cmd/nsgo/publish_gameservices.go,
+the version release and phased release workflows in cmd/nsgo/publish_appstore.go,
+the release status dashboard and -until wait semantics in cmd/nsgo/publish_status.go,
+the App Store review submission, readiness checks, review details and
+cancellation workflow in cmd/nsgo/publish_appstore_review.go, the App Clip
+default and advanced experience workflows in cmd/nsgo/publish_appstore_appclip.go,
+the age rating, content rights, encryption declaration and EULA workflows in
+cmd/nsgo/publish_appstore_declarations.go, the territory availability, price
+schedule and pre-order workflows in cmd/nsgo/publish_appstore_pricing.go, the
+TestFlight distribution workflow, preflight checks and HTTP 422 diagnostics in
+cmd/nsgo/publish_testflight.go, the customer review listing, territory
+normalization and response workflows in cmd/nsgo/publish_reviews.go, the
+performance metrics, diagnostic signatures, TestFlight feedback/crash summaries
+and phased release pause workflow in cmd/nsgo/publish_vitals.go, the App Store
+Connect in-app purchase, subscription, pricing, review screenshot and submission
+workflows in cmd/nsgo/publish_appstore_iap.go, the sales, finance and analytics
+reports workflows in cmd/nsgo/publish_reports.go, the Apple web session flow
+(SRP, two-factor authentication, session cache, provider selection and Developer
+Portal session bootstrap) in cmd/nsgo/apple_web_session.go, the App Store App
+Privacy publishing flow in cmd/nsgo/publish_appstore_privacy.go, the screenshot
+dimension catalog, PNG alpha validation and incremental media set sync and
+reordering in cmd/nsgo/listings_media.go and cmd/nsgo/listings_appstore.go, the
+planned resumable release and metadata diff workflow in
+cmd/nsgo/publish_release.go, the Apple web-session agreements workflow in
+cmd/nsgo/publish_appstore_agreements.go, the App Store Connect app-record
+creation flow in cmd/nsgo/publish_appstore_create.go, the Developer Portal
+App Groups, iCloud containers, Services IDs and Bundle ID capability assignment
+flows in cmd/nsgo/apple_portal_ids.go, the App Store sandbox tester management
+flows in cmd/nsgo/publish_sandbox.go, and the App Store Connect API key
+management and role lookup flows in cmd/nsgo/apple_apikeys.go follow App Store
+Connect CLI, https://github.com/rorkai/App-Store-Connect-CLI, under the MIT
+License:
+
+MIT License
+
+Copyright (c) 2026 Rudrank Riyam
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 The nsgo tool identifies license text with Google's licenseclassifier,
 https://github.com/google/licenseclassifier, licensed under Apache-2.0.
 Its Go dependencies include go-diff (MIT, https://github.com/sergi/go-diff)
 and go-spew (ISC, https://github.com/davecgh/go-spew).
+
+cmd/nsgo/publish_output.go also follows App Store Connect CLI,
+https://github.com/rorkai/App-Store-Connect-CLI, Copyright (c) 2026 Rudrank
+Riyam, licensed under the MIT License, for App Store Connect JSON output.
 
 base/terminal/internal/vt, base/terminal/internal/pty and
 base/terminal/mirror.go and mirror_images.go come from
@@ -805,6 +877,32 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The App Store Connect signing workflow in cmd/nsgo/signing_asc.go follows
+App-Store-Connect-CLI, https://github.com/rorkai/App-Store-Connect-CLI,
+under the MIT License:
+
+MIT License
+
+Copyright (c) 2026 Rudrank Riyam
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 base/internal/emoji/LICENSE
 
