@@ -2137,7 +2137,10 @@ func DirectionalShadowRegion(bounds math3d.AABB, eye math3d.Vec3, maxDistance fl
 	return region, bounds.Max.Sub(bounds.Min).Len(), true
 }
 
-// fitSceneCascades fits the cascades of cfg (a render3d.CascadedShadowMap's Config) to cam for a directional light whose rays travel along lightDir, applying the light's shadow settings s: maxDistance caps the shadowed view depth (0 keeps the camera's far plane), and non-zero bias and normalBias replace cfg's. Each cascade's depth range reaches toward the light far enough to hold every caster in bounds, the visible scene (cascadeCasterPadding).
+// cascadeNormalBiasTexels is the default normal bias of a cascaded shadow map in texels of its nearest cascade, when that is more than render3d.DefaultCSMNormalBias. The cascades' depth pipeline has no slope-scaled raster bias, unlike the single directional map's, so a fixed world-space offset leaves acne on receivers that face away from the light once a cascade's texels grow past it.
+const cascadeNormalBiasTexels = 1.5
+
+// fitSceneCascades fits the cascades of cfg (a render3d.CascadedShadowMap's Config) to cam for a directional light whose rays travel along lightDir, applying the light's shadow settings s: maxDistance caps the shadowed view depth (0 keeps the camera's far plane), non-zero bias and normalBias replace cfg's (otherwise the normal bias is at least cascadeNormalBiasTexels of the nearest cascade), and softness spaces the PCF taps and scales both biases (shadowPCFSpacing, shadowBiasScale). Each cascade's depth range reaches toward the light far enough to hold every caster in bounds, the visible scene (cascadeCasterPadding).
 func fitSceneCascades(cam *scene3d.Camera, lightDir math3d.Vec3, cfg render3d.CSMConfig, s sceneformat.ShadowSettings, bounds math3d.AABB) render3d.CSMFrame {
 	cfg.MaxShadowDistance = s.MaxDistance
 	if s.Bias > 0 {
@@ -2146,9 +2149,16 @@ func fitSceneCascades(cam *scene3d.Camera, lightDir math3d.Vec3, cfg render3d.CS
 	if s.NormalBias > 0 {
 		cfg.NormalBias = s.NormalBias
 	}
+	cfg.PCFSpacing = shadowPCFSpacing(s)
 	cfg.CasterPadding = 0
 	frame := render3d.FitCascadesFromCamera(cam, lightDir, cfg)
 	cfg.CasterPadding = cascadeCasterPadding(&frame, bounds)
+	if s.NormalBias <= 0 {
+		cfg.NormalBias = max(cfg.NormalBias, cascadeNormalBiasTexels*frame.Cascades[0].TexelSize)
+	}
+	scale := shadowBiasScale(s)
+	cfg.DepthBias *= scale
+	cfg.NormalBias *= scale
 	return render3d.FitCascadesFromCamera(cam, lightDir, cfg)
 }
 
@@ -2192,6 +2202,19 @@ func applyDirShadowSettings(cfg *render3d.DirectionalShadowConfig, s sceneformat
 	if s.Opacity > 0 {
 		cfg.Strength = s.Opacity
 	}
+}
+
+// shadowPCFSpacing returns the spacing in shadow map texels between the taps of the 3x3 PCF kernel for a light's LightDoc.Shadow: its Softness, or 1 (adjacent texels, the renderer's default) when Softness is 0. Every shadow map scenemodel draws filters with 3x3 PCF, whose tap step in UV is the texel size the map's uniforms carry (render3d.ShadowUniforms.TexelSize, the spot tiles' and point faces' inverse resolution, or render3d.CSMConfig.PCFSpacing), so the renderer scales that step.
+func shadowPCFSpacing(s sceneformat.ShadowSettings) float32 {
+	if s.Softness > 0 {
+		return s.Softness
+	}
+	return 1
+}
+
+// shadowBiasScale returns the factor a light's Softness scales its shadow map's depth and normal bias by: Softness when it is above 1, else 1. Taps spaced further apart compare the receiver with texels further from it, which on a receiver sloped toward the light lie nearer the light by as much more, so the bias grows with the spacing to keep the surface from shadowing itself.
+func shadowBiasScale(s sceneformat.ShadowSettings) float32 {
+	return max(shadowPCFSpacing(s), 1)
 }
 
 // localShadowBias returns a spot or point light's depth and normal bias: the light's non-zero LightDoc.Shadow values, or depth and normal.
@@ -4064,6 +4087,14 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 					if extent, extentErr := cfg.FitExtent(cfg.Direction, bounds); extentErr == nil {
 						r.dirShadowExtent = extent
 					}
+					spacing := shadowPCFSpacing(shadowSettings.dir)
+					u.TexelSize *= spacing
+					u.DepthBias *= shadowBiasScale(shadowSettings.dir)
+					u.NormalBias *= shadowBiasScale(shadowSettings.dir)
+					if spacing > 1 {
+						// The map's slope-scaled raster bias keeps a receiver clear of the adjacent texels the default taps read; taps spaced further out need the receiver lifted by the extra spacing, in world units.
+						u.NormalBias += (spacing - 1) * r.dirShadowExtent / float32(cfg.Resolution)
+					}
 					r.dirShadowScratch = render3d.AppendShadowUniforms(r.dirShadowScratch[:0], u)
 					if writeGPU {
 						r.dev.WriteBuffer(r.dirShadowBuf, 0, r.dirShadowScratch)
@@ -4093,6 +4124,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				u := r.spotShadow.Uniforms()
 				for i := range spotCount {
 					u.Tiles[i].DepthBias, u.Tiles[i].NormalBias = localShadowBias(u.Tiles[i].DepthBias, u.Tiles[i].NormalBias, spotLs[i].settings)
+					u.Tiles[i].InvResolution *= shadowPCFSpacing(spotLs[i].settings)
+					u.Tiles[i].DepthBias *= shadowBiasScale(spotLs[i].settings)
+					u.Tiles[i].NormalBias *= shadowBiasScale(spotLs[i].settings)
 					u.Tiles[i].Strength = spotLs[i].fade
 					if spotLs[i].settings.Opacity > 0 {
 						u.Tiles[i].Strength *= spotLs[i].settings.Opacity
@@ -4111,6 +4145,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			if err := r.pointShadow.Update(writeDev, ptL); err == nil {
 				u := r.pointShadow.Uniforms()
 				u.DepthBias, u.NormalBias = localShadowBias(u.DepthBias, u.NormalBias, shadowSettings.point)
+				u.InvFaceResolution *= shadowPCFSpacing(shadowSettings.point)
+				u.DepthBias *= shadowBiasScale(shadowSettings.point)
+				u.NormalBias *= shadowBiasScale(shadowSettings.point)
 				u.Strength = shadowSettings.pointFade
 				if shadowSettings.point.Opacity > 0 {
 					u.Strength *= shadowSettings.point.Opacity

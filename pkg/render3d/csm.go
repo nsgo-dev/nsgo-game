@@ -74,6 +74,8 @@ type CSMConfig struct {
 	TexelSnap bool
 	// Filter selects hard 1-tap shadows ([ShadowFilterHard]) or 3x3 PCF ([ShadowFilterPCF3x3]).
 	Filter ShadowFilter
+	// PCFSpacing is the distance in texels between neighboring taps of the 3x3 PCF kernel, so a shadow edge blurs over about 2*PCFSpacing+1 texels of each cascade; above 2 the nine taps show as steps. Zero means 1, the adjacent texels. It also widens the margin that keeps taps inside a cascade's tile. Must be finite and >= 0, and may change from frame to frame.
+	PCFSpacing float32
 	// CasterPadding extends each cascade's orthographic near plane backward along -lightDir by this many world units so tall or off-frustum casters behind the camera still cast shadows into view. Must be >= 0.
 	CasterPadding float32
 	// DebugCascades tints lit surfaces by active cascade (0=red, 1=green, 2=blue, 3=yellow) in [LitPBRCSMWGSL] for inspecting cascade boundaries; [CSMFrame.DebugTint] is its CPU reference.
@@ -129,6 +131,9 @@ func (c CSMConfig) Validate() error {
 	if !finite(c.CasterPadding) || c.CasterPadding < 0 {
 		return fmt.Errorf("%w: CasterPadding %v must be finite and >= 0", ErrInvalidCSM, c.CasterPadding)
 	}
+	if !finite(c.PCFSpacing) || c.PCFSpacing < 0 {
+		return fmt.Errorf("%w: PCFSpacing %v must be finite and >= 0", ErrInvalidCSM, c.PCFSpacing)
+	}
 	if c.MaxCasters < 0 {
 		return fmt.Errorf("%w: MaxCasters %d must be non-negative", ErrInvalidCSM, c.MaxCasters)
 	}
@@ -168,10 +173,21 @@ func (c CSMConfig) normalize() CSMConfig {
 	if !finite(out.CasterPadding) || out.CasterPadding < 0 {
 		out.CasterPadding = 0
 	}
+	if !finite(out.PCFSpacing) || out.PCFSpacing < 0 {
+		out.PCFSpacing = 0
+	}
 	if out.MaxCasters <= 0 {
 		out.MaxCasters = DefaultCSMMaxCasters
 	}
 	return out
+}
+
+// pcfSpacing returns the PCF tap spacing in texels c describes: PCFSpacing, or 1 when it is zero, negative or not finite.
+func (c CSMConfig) pcfSpacing() float32 {
+	if !finite(c.PCFSpacing) || c.PCFSpacing <= 0 {
+		return 1
+	}
+	return c.PCFSpacing
 }
 
 func csmAtlasGrid(count int) (cols, rows int) {
@@ -601,14 +617,15 @@ func (f *CSMFrame) EncodeUniforms(dst []byte) []byte {
 	put(f.Config.NormalBias)
 	put(f.Config.CascadeBlendRange)
 	put(float32(count))
-	// atlas_params (x = 1/atlasW, y = 1/atlasH, z = filter_mode, w = debug_mode, 16 bytes)
+	// atlas_params (x = spacing/atlasW, y = spacing/atlasH: one PCF tap step in UV, z = filter_mode, w = debug_mode, 16 bytes)
+	spacing := f.Config.pcfSpacing()
 	invW := float32(0)
 	invH := float32(0)
 	if f.AtlasWidth > 0 {
-		invW = 1.0 / float32(f.AtlasWidth)
+		invW = spacing / float32(f.AtlasWidth)
 	}
 	if f.AtlasHeight > 0 {
-		invH = 1.0 / float32(f.AtlasHeight)
+		invH = spacing / float32(f.AtlasHeight)
 	}
 	filterF := float32(0)
 	if f.Config.Filter == ShadowFilterPCF3x3 {
@@ -984,8 +1001,9 @@ func evaluateCSMCascade(frame *CSMFrame, atlas CSMDepthAtlas, idx int, worldPos,
 	bias := frame.Config.DepthBias * (2.0 - ndotl)
 	cmpDepth := math3d.Clamp(ndcZ-bias, 0, 1)
 
-	texelU := float32(1.0) / float32(max(int(frame.AtlasWidth), 1))
-	texelV := float32(1.0) / float32(max(int(frame.AtlasHeight), 1))
+	spacing := frame.Config.pcfSpacing()
+	texelU := spacing / float32(max(int(frame.AtlasWidth), 1))
+	texelV := spacing / float32(max(int(frame.AtlasHeight), 1))
 	rect := c.AtlasRect
 	uvMinU := rect.X + texelU*0.501
 	uvMinV := rect.Y + texelV*0.501

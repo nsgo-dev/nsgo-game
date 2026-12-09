@@ -34,7 +34,7 @@ type namedFloat struct {
 	value float32
 }
 
-// ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity, Cascades and MaxDistance; it does not read Softness yet. A zero value leaves the field to the renderer.
+// ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads every field. A zero value leaves the field to the renderer.
 type ShadowSettings struct {
 	// Bias is the depth bias that keeps a surface from shadowing itself; must be finite and non-negative, and 0 leaves it to the renderer.
 	Bias float32 `yaml:"bias,omitempty" schema:"minimum=0"`
@@ -42,7 +42,7 @@ type ShadowSettings struct {
 	NormalBias float32 `yaml:"normalBias,omitempty" schema:"minimum=0"`
 	// Opacity is how dark the shadow is, in [0, 1]; 0 leaves it to the renderer.
 	Opacity float32 `yaml:"opacity,omitempty" schema:"minimum=0,maximum=1"`
-	// Softness blurs the shadow's edge; must be finite and non-negative. Not read by the renderer yet.
+	// Softness widens the shadow's edge: it is the spacing, in shadow map texels, between the taps of the renderer's 3x3 PCF filter, so the edge blurs over about 2*Softness+1 texels. 0 keeps adjacent taps (1), a value below 1 sharpens the edge, and a value above 1 also scales the depth and normal bias by Softness so the wider taps do not shadow the surface itself; above 2 the nine taps can show as steps. The renderer reads it on directional (one map or cascades), spot and point lights. Must be finite and non-negative.
 	Softness float32 `yaml:"softness,omitempty" schema:"minimum=0"`
 	// Cascades is the number of shadow cascades of a directional light, in [0, 4]: each cascade is a shadow map tile fitted to one slice of the camera's view out to MaxDistance (or the camera's far plane when MaxDistance is 0), so shadows near the camera are sharper than one map covering the same distance. 0 keeps one shadow map. The renderer reads it from the first shadow-casting directional light in document order when it is created, and ignores it on other kinds.
 	Cascades int `yaml:"cascades,omitempty" schema:"minimum=0,maximum=4"`

@@ -425,13 +425,15 @@ pass.End()
 | `opacity` | 阴影强度，取值 `[0, 1]`（默认 1） | 阴影强度，取值 `[0, 1]`（默认 1） | 阴影强度，取值 `[0, 1]`（默认 1） |
 | `maxDistance` | 把贴图适配到距相机 `maxDistance` 以内的可见场景，而不是整个可见场景，或让最后一级级联止于此处；更远处不产生阴影 | 不读取 | 不读取 |
 | `cascades` | 把贴图沿相机视野拆成 1 到 4 级级联（见下文） | 不读取 | 不读取 |
-| `softness` | 尚未读取 | 尚未读取 | 尚未读取 |
+| `softness` | 3x3 PCF 采样点之间的间距（单位为纹素），用于加宽半影（默认 1，见下文） | 同左，单位为聚光瓦片纹素 | 同左，单位为立方体面纹素 |
 
 点光和聚光会根据活动相机距离应用 `light.fade`。`begin` 与 `length` 使用 smoothstep 淡出，`length` 为零时在 `begin` 处关闭，`shadow` 控制局部阴影淡出且不会超过光源淡出程度。
 
 未设置 `maxDistance` 时，方向光贴图覆盖所有可见绘制对象的包围盒，因此一个大物体（例如 100 米的地面）会让每个阴影纹素都很大。把 `maxDistance` 设为阴影需要覆盖的距离后，贴图的纹素集中在以相机为中心、该距离为半径的立方体内；当场景填满该立方体时，纹素尺寸约为 `2 * sqrt(3) * maxDistance / ShadowResolution`。
 
-`cascades` 用 `render3d.CascadedShadowMap` 取代单张方向光贴图：每级级联是同一张深度图集中边长为 `ShadowResolution` 的一个瓦片（一级为 1x1，两级为 2x1，三或四级为 2x2），适配到相机视野从近平面到 `maxDistance`（`maxDistance` 为 0 时到相机远平面）之间的一段，划分、混合与纹素对齐沿用 `render3d.DefaultCSMConfig`，因此最近的一段纹素最细，相机转动时阴影边缘也不会游移。每级级联的深度范围会朝光源方向延伸，足以容纳所有可见的投射体。渲染器在 `NewRenderer` 创建时从文档顺序中第一盏投射阴影的方向光读取 `cascades`，因为图集布局在那时就已确定；`bias`、`normalBias`、`opacity` 与 `maxDistance` 仍逐帧跟随当前投射阴影的那盏光。启用级联时，`ShadowInfo().Directional` 的 `TileCount` 为级联数，`Resolution` 为单级级联的尺寸，`AtlasWidth` 与 `AtlasHeight` 为图集的尺寸，`Extent` 与 `TexelSize` 取自最近的一级，`Cascades` 给出每级级联的视深范围与纹素大小；`RenderStats.TextureBytes` 计入整张图集。体积雾光束只采样单张贴图，因此光源启用级联时光束不带阴影。
+`cascades` 用 `render3d.CascadedShadowMap` 取代单张方向光贴图：每级级联是同一张深度图集中边长为 `ShadowResolution` 的一个瓦片（一级为 1x1，两级为 2x1，三或四级为 2x2），适配到相机视野从近平面到 `maxDistance`（`maxDistance` 为 0 时到相机远平面）之间的一段，划分、混合与纹素对齐沿用 `render3d.DefaultCSMConfig`，因此最近的一段纹素最细，相机转动时阴影边缘也不会游移。每级级联的深度范围会朝光源方向延伸，足以容纳所有可见的投射体。渲染器在 `NewRenderer` 创建时从文档顺序中第一盏投射阴影的方向光读取 `cascades`，因为图集布局在那时就已确定；`bias`、`normalBias`、`opacity` 与 `maxDistance` 仍逐帧跟随当前投射阴影的那盏光。启用级联时，`ShadowInfo().Directional` 的 `TileCount` 为级联数，`Resolution` 为单级级联的尺寸，`AtlasWidth` 与 `AtlasHeight` 为图集的尺寸，`Extent` 与 `TexelSize` 取自最近的一级，`Cascades` 给出每级级联的视深范围与纹素大小；`RenderStats.TextureBytes` 计入整张图集。体积雾光束只采样单张贴图，因此光源启用级联时光束不带阴影。未设置 `normalBias` 时，级联光源的法线偏移至少为最近一级级联的 1.5 个纹素，因为级联的深度通道没有斜率缩放偏移。
+
+`softness` 让每张阴影贴图 3x3 PCF 滤波的九个采样点彼此相隔 `softness` 个纹素，而不是 1 个（级联使用 `render3d.CSMConfig.PCFSpacing`），因此阴影边缘会在贴图上约 `2 * softness + 1` 个纹素内过渡：同样的值在较粗的贴图或较远的级联上会得到更宽的半影。小于 1 的值会让边缘更锐利。大于 1 时，光源的深度偏移与法线偏移都会乘以 `softness`，单张方向光贴图的法线偏移还会按多出的间距增大，以免更宽的采样点让表面给自己投下阴影。超过约 2 时，九个采样点可能显出阶梯。
 
 `scenemodel.DirectionalShadowRegion(bounds, eye, maxDistance)` 无需设备、也无需 `Prepare`，就能返回这个区域和投射体填充距离；渲染器自己调用的也是这个函数，因此无头工具可以根据已构建的场景、相机位置和投射阴影的方向光的 `shadow.maxDistance`，报告方向光贴图的宽度与纹素大小，即一帧之后 `ShadowInfo` 报告的值：
 

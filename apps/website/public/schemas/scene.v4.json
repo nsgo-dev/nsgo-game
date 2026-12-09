@@ -5799,7 +5799,7 @@
       "additionalProperties": false
     },
     "ShadowSettings": {
-      "description": "ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads Bias, NormalBias, Opacity, Cascades and MaxDistance; it does not read Softness yet. A zero value leaves the field to the renderer.",
+      "description": "ShadowSettings configures per-light shadow quality and bias (LightDoc.Shadow). scenemodel.Renderer reads every field. A zero value leaves the field to the renderer.",
       "type": "object",
       "properties": {
         "bias": {
@@ -5821,7 +5821,7 @@
           "maximum": 1
         },
         "softness": {
-          "description": "Softness blurs the shadow's edge; must be finite and non-negative. Not read by the renderer yet.",
+          "description": "Softness widens the shadow's edge: it is the spacing, in shadow map texels, between the taps of the renderer's 3x3 PCF filter, so the edge blurs over about 2*Softness+1 texels. 0 keeps adjacent taps (1), a value below 1 sharpens the edge, and a value above 1 also scales the depth and normal bias by Softness so the wider taps do not shadow the surface itself; above 2 the nine taps can show as steps. The renderer reads it on directional (one map or cascades), spot and point lights. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
