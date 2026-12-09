@@ -86,26 +86,26 @@ type Launcher struct {
 	pubNotes  string
 
 	// Engines
-	engines         []EngineInstall
-	available       map[ReleaseChannel][]AvailableRelease
+	engines          []EngineInstall
+	available        map[ReleaseChannel][]AvailableRelease
 	engTab           string // "versions", "compat"
 	engChannel       ReleaseChannel
 	engInstalling    map[string]bool
 	engExpandedLists map[string]bool // "installed", "game", "nsgo"
 	engTargets       map[TargetPlatform]bool
-	engineUsedBytes int64
-	cacheBytes      int64
-	releasesLoading bool
-	releasesErr     string
-	localEnginePath string
-	localEngineInsp *EngineInstall
-	localEngineErr  string
-	confirmRemoveID string
-	localAdded      bool
-	rechecking      bool
-	rechecked       bool
-	betaWatch       bool
-	cachePresent    bool
+	engineUsedBytes  int64
+	cacheBytes       int64
+	releasesLoading  bool
+	releasesErr      string
+	localEnginePath  string
+	localEngineInsp  *EngineInstall
+	localEngineErr   string
+	confirmRemoveID  string
+	localAdded       bool
+	rechecking       bool
+	rechecked        bool
+	betaWatch        bool
+	cachePresent     bool
 
 	// NSGo Game Editors (standalone /Applications & managed versions + built-in)
 	editors               []EditorInstall
@@ -130,28 +130,28 @@ type Launcher struct {
 	kilnLoadSeq      uint64
 	kiln3D           *kilnScene3D
 	kiln3DGen        uint64
-	kilnOrbitYaw    float32
-	kilnOrbitPitch  float32
-	kilnOrbitDist   float32
-	kilnOrbitCustom bool
-	kilnLocalScenes []string
-	kilnCheckIssues []string
-	kilnBinPath     string
-	kilnInstalling  bool
-	kilnNodes       []KilnNode
-	kilnMaterials   []KilnMaterial
-	kilnOutputs     []KilnOutput
-	kilnSel         string
-	kilnIsolate     bool
-	kilnShading     string // "lit", "clay", "normal", "wire"
-	kilnCamera      string // "scene", "orbit"
-	kilnAzimuth     int    // 0..330 in 30-degree steps
-	kilnSkeleton    bool
-	kilnFrame       int // 1..24
-	kilnPlaying     bool
-	kilnMatSel      string
-	kilnFixed       bool
-	kilnFixing      bool
+	kilnOrbitYaw     float32
+	kilnOrbitPitch   float32
+	kilnOrbitDist    float32
+	kilnOrbitCustom  bool
+	kilnLocalScenes  []string
+	kilnCheckIssues  []string
+	kilnBinPath      string
+	kilnInstalling   bool
+	kilnNodes        []KilnNode
+	kilnMaterials    []KilnMaterial
+	kilnOutputs      []KilnOutput
+	kilnSel          string
+	kilnIsolate      bool
+	kilnShading      string // "lit", "clay", "normal", "wire"
+	kilnCamera       string // "scene", "orbit"
+	kilnAzimuth      int    // 0..330 in 30-degree steps
+	kilnSkeleton     bool
+	kilnFrame        int // 1..24
+	kilnPlaying      bool
+	kilnMatSel       string
+	kilnFixed        bool
+	kilnFixing       bool
 
 	// Demos
 	demos         []Demo
@@ -194,12 +194,12 @@ type Launcher struct {
 	communityCloning    string
 	communityReleases   map[string]CommunityRelease
 	communitySystemApps map[string]string // slug -> OS-installed app path (e.g. /Applications/Kando.app)
-	communityProbing  map[string]bool
-	communityDlSlug   string
-	communityDlPct    int
-	communityDlStage  string
-	communityDlBytes  int64
-	communityDlTotal  int64
+	communityProbing    map[string]bool
+	communityDlSlug     string
+	communityDlPct      int
+	communityDlStage    string
+	communityDlBytes    int64
+	communityDlTotal    int64
 
 	// NSGo Components (nsgo add + awesome-nsgo ui/plugins)
 	components            []NSGoComponent
@@ -569,75 +569,75 @@ func New(opts Options) *Launcher {
 	}
 
 	l := &Launcher{
-		configPath:      opts.ConfigPath,
-		docsDir:         opts.DocsDir,
-		repoDir:         opts.RepoDir,
-		gameBin:         opts.GameBinary,
-		asyncHooks:      opts.AsyncHooks,
-		seeded:          opts.SeedDefaults,
-		procs:           pm,
-		hooks:           hooks,
-		cfg:             cfg,
-		view:            startView,
-		prevView:        ViewHome,
-		signedIn:        true,
-		projects:        initProjects,
-		workspaceFilter: "all",
-		openProjID:      initOpenProj,
-		importPath:      initImportPath,
-		npKind:          ProjectKindGame,
-		npTemplate:      templates[0].ID,
-		npName:          "mygame",
-		npAppID:         "dev.example.myapp",
-		npPath:          "~/code",
-		npTargets:       targetsToMap(cfg.DefaultTargets),
-		npGit:           true,
-		pubProjID:       initPubProj,
-		pubVer:          "0.1.0",
-		engines:         initEngines,
-		available:       initAvail,
-		engChannel:      ChannelStable,
-		engInstalling:   map[string]bool{},
-		engTargets:      initTargets,
-		engineUsedBytes: initUsedBytes,
-		cacheBytes:      initCacheBytes,
-		cachePresent:    initCachePresent,
-		kilnScenePath:   initKilnScenePath,
-		kilnNodes:       initKilnNodes,
-		kilnMaterials:   initKilnMats,
-		kilnOutputs:     defaultKilnOutputs(),
-		kilnSel:         "scene",
-		kilnShading:     "lit",
-		kilnCamera:      "scene",
-		kilnAzimuth:     60,
-		kilnFrame:       7,
-		kilnMatSel:      initKilnMatSel,
-		demos:           defaultDemos(),
-		demoCat:         "全部",
-		templates:       templates,
-		appTemplates:    DefaultAppTemplates(),
-		tplCat:          "all",
-		docs:            defaultDocArticles(),
-		docVer:          "NSGo " + cfg.DefaultEngine,
-		curDocID:        "快速开始",
-		docTOCSec:       "s1",
-		games:           initGames,
-		gamesUsedBytes:  initGamesUsedBytes,
-		libTab:          "all",
-		openGameTitle:   "",
-		profileTab:      "works",
-		profileDraft:    cfg.ProfileName,
-		githubUser:      initGitHubUser,
-		activity:        initActivity,
-		setSection:      "general",
-		updStatus:       "idle",
+		configPath:        opts.ConfigPath,
+		docsDir:           opts.DocsDir,
+		repoDir:           opts.RepoDir,
+		gameBin:           opts.GameBinary,
+		asyncHooks:        opts.AsyncHooks,
+		seeded:            opts.SeedDefaults,
+		procs:             pm,
+		hooks:             hooks,
+		cfg:               cfg,
+		view:              startView,
+		prevView:          ViewHome,
+		signedIn:          true,
+		projects:          initProjects,
+		workspaceFilter:   "all",
+		openProjID:        initOpenProj,
+		importPath:        initImportPath,
+		npKind:            ProjectKindGame,
+		npTemplate:        templates[0].ID,
+		npName:            "mygame",
+		npAppID:           "dev.example.myapp",
+		npPath:            "~/code",
+		npTargets:         targetsToMap(cfg.DefaultTargets),
+		npGit:             true,
+		pubProjID:         initPubProj,
+		pubVer:            "0.1.0",
+		engines:           initEngines,
+		available:         initAvail,
+		engChannel:        ChannelStable,
+		engInstalling:     map[string]bool{},
+		engTargets:        initTargets,
+		engineUsedBytes:   initUsedBytes,
+		cacheBytes:        initCacheBytes,
+		cachePresent:      initCachePresent,
+		kilnScenePath:     initKilnScenePath,
+		kilnNodes:         initKilnNodes,
+		kilnMaterials:     initKilnMats,
+		kilnOutputs:       defaultKilnOutputs(),
+		kilnSel:           "scene",
+		kilnShading:       "lit",
+		kilnCamera:        "scene",
+		kilnAzimuth:       60,
+		kilnFrame:         7,
+		kilnMatSel:        initKilnMatSel,
+		demos:             defaultDemos(),
+		demoCat:           "全部",
+		templates:         templates,
+		appTemplates:      DefaultAppTemplates(),
+		tplCat:            "all",
+		docs:              defaultDocArticles(),
+		docVer:            "NSGo " + cfg.DefaultEngine,
+		curDocID:          "快速开始",
+		docTOCSec:         "s1",
+		games:             initGames,
+		gamesUsedBytes:    initGamesUsedBytes,
+		libTab:            "all",
+		openGameTitle:     "",
+		profileTab:        "works",
+		profileDraft:      cfg.ProfileName,
+		githubUser:        initGitHubUser,
+		activity:          initActivity,
+		setSection:        "general",
+		updStatus:         "idle",
 		logs:              initLogs,
 		gitStatuses:       map[string]GitRepoStatus{},
 		communityReleases: map[string]CommunityRelease{},
 		communityProbing:  map[string]bool{},
 		pluginsByID:       map[string]*registeredPlugin{},
-		catalogPlugins:  defaultCatalogPlugins(),
-		pluginsTab:      "installed",
+		catalogPlugins:    defaultCatalogPlugins(),
+		pluginsTab:        "installed",
 	}
 
 	for _, e := range l.engines {
@@ -910,15 +910,17 @@ func (l *Launcher) SetAsyncHooks(async bool) {
 	l.mu.Unlock()
 }
 
-func (l *Launcher) runAsync(fn func()) {
+// runAsync runs fn on a new goroutine when async hooks are on and inline otherwise, and reports which it did so a caller knows whether fn has finished when runAsync returns.
+func (l *Launcher) runAsync(fn func()) (async bool) {
 	l.mu.Lock()
-	async := l.asyncHooks
+	async = l.asyncHooks
 	l.mu.Unlock()
 	if async {
 		go fn()
-		return
+		return true
 	}
 	fn()
+	return false
 }
 
 func mergeDefaultConfig(in *Config) *Config {
@@ -1333,8 +1335,7 @@ func (l *Launcher) Mode() WorkspaceMode {
 	return l.cfg.Mode.Effective()
 }
 
-// SetMode switches between pure NSGo App mode and NSGo Game studio mode,
-// redirecting away from views or tabs that do not belong to the target mode.
+// SetMode switches between pure NSGo App mode and NSGo Game studio mode, redirecting away from views or tabs that do not belong to the target mode.
 func (l *Launcher) SetMode(m WorkspaceMode) {
 	if !m.Valid() {
 		return
@@ -1434,8 +1435,7 @@ func (l *Launcher) ModePinnedProjects() []Project {
 	return out
 }
 
-// OpenProjectDetail navigates to the Project Detail page for id, aligning the
-// active WorkspaceMode with the opened project's kind.
+// OpenProjectDetail navigates to the Project Detail page for id, aligning the active WorkspaceMode with the opened project's kind.
 func (l *Launcher) OpenProjectDetail(id string) {
 	l.mu.Lock()
 	if p := l.findProjectLocked(id); p != nil {
@@ -2078,8 +2078,7 @@ func (l *Launcher) LogsText() string {
 	return b.String()
 }
 
-// CopyLogs copies all build log lines to the clipboard via Hooks.CopyClipboard.
-// Returns the copied text, or empty string when no logs are present.
+// CopyLogs copies all build log lines to the clipboard via Hooks.CopyClipboard. Returns the copied text, or empty string when no logs are present.
 func (l *Launcher) CopyLogs() string {
 	text := l.LogsText()
 	if text == "" {
@@ -2166,8 +2165,7 @@ func (l *Launcher) RunDoctor() {
 
 // --- New Project Modal ---
 
-// OpenNewProject opens the New Project dialog pre-selecting tplID (or the default template
-// for the active workspace mode when tplID is empty).
+// OpenNewProject opens the New Project dialog pre-selecting tplID (or the default template for the active workspace mode when tplID is empty).
 // If tplID names an NSGo App template, the dialog automatically switches to NSGo App mode.
 func (l *Launcher) OpenNewProject(tplID string) {
 	l.mu.Lock()
@@ -3560,8 +3558,7 @@ func (l *Launcher) BetaWatched() bool {
 	return l.betaWatch
 }
 
-// EnginesForChannel returns installed engines allowed by the current UpdateChannel
-// (falling back to all installed engines if none match the channel).
+// EnginesForChannel returns installed engines allowed by the current UpdateChannel (falling back to all installed engines if none match the channel).
 func (l *Launcher) EnginesForChannel() []EngineInstall {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -3569,9 +3566,7 @@ func (l *Launcher) EnginesForChannel() []EngineInstall {
 }
 
 // SetUpdateChannel updates the launcher's minimum release notification channel.
-// If the current default engine is from a less-stable channel (e.g. Nightly when
-// switching to Stable) and a matching engine is installed, DefaultEngine switches
-// to the highest-priority engine within ch.
+// If the current default engine is from a less-stable channel (e.g. Nightly when switching to Stable) and a matching engine is installed, DefaultEngine switches to the highest-priority engine within ch.
 func (l *Launcher) SetUpdateChannel(ch ReleaseChannel) {
 	if !ch.Valid() {
 		return
@@ -3817,9 +3812,7 @@ func (l *Launcher) StepKilnOrbit(deltaDeg int) {
 	l.notify(subs)
 }
 
-// OrbitKilnDrag interactively orbits the 3D Kiln viewport camera by pointer delta (dx, dy) in points.
-// It only triggers a full-app UI notification when camera mode transitions from "scene" to "orbit";
-// continuous drag updates are consumed directly by the GPU render loop and local viewport signal.
+// OrbitKilnDrag interactively orbits the 3D Kiln viewport camera by pointer delta (dx, dy) in points. It only triggers a full-app UI notification when camera mode transitions from "scene" to "orbit"; continuous drag updates are consumed directly by the GPU render loop and local viewport signal.
 func (l *Launcher) OrbitKilnDrag(dx, dy float32) {
 	l.mu.Lock()
 	if l.kiln3D == nil {
@@ -3860,8 +3853,7 @@ func (l *Launcher) OrbitKilnDrag(dx, dy float32) {
 	}
 }
 
-// ZoomKiln adjusts the 3D Kiln viewport orbit distance from scroll wheel input without triggering
-// full-application UI rebuilds.
+// ZoomKiln adjusts the 3D Kiln viewport orbit distance from scroll wheel input without triggering full-application UI rebuilds.
 func (l *Launcher) ZoomKiln(deltaY float32) {
 	l.mu.Lock()
 	if l.kiln3D == nil {
@@ -3894,8 +3886,7 @@ func (l *Launcher) ZoomKiln(deltaY float32) {
 	l.mu.Unlock()
 }
 
-// kilnViewportSnap returns a zero-allocation snapshot of the camera, shading, and active 3D scene
-// for the 60fps GPU render loop.
+// kilnViewportSnap returns a zero-allocation snapshot of the camera, shading, and active 3D scene for the 60fps GPU render loop.
 func (l *Launcher) kilnViewportSnap() kilnViewportSnap {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -4301,8 +4292,7 @@ func (l *Launcher) RunKilnOutput(id string) {
 		if kilnFn != nil {
 			kilnLogf := func(lvl LogLevel, line string) {
 				trimmed := strings.TrimSpace(line)
-				// kiln writes normal frame-by-frame progress to stderr; keep genuine errors red
-				// while logging normal progress as LogInfo and driving the card progress bar.
+				// kiln writes normal frame-by-frame progress to stderr; keep genuine errors red while logging normal progress as LogInfo and driving the card progress bar.
 				if lvl == LogError && strings.HasPrefix(trimmed, "kiln ") {
 					low := strings.ToLower(trimmed)
 					if !strings.Contains(low, "error") && !strings.Contains(low, "fail") && !strings.Contains(low, "needs ") && !strings.Contains(low, "usage:") {
@@ -5798,9 +5788,7 @@ func kilnSceneBaseName(scenePath string) string {
 	return base
 }
 
-// findKilnCutsceneForScene returns the absolute path to a companion `.cutscene.yaml` file beside
-// `absScenePath` (matching `<base>.cutscene.yaml` first, or any sibling cutscene whose `scene:`
-// references the scene filename). Returns empty string when none is found.
+// findKilnCutsceneForScene returns the absolute path to a companion `.cutscene.yaml` file beside `absScenePath` (matching `<base>.cutscene.yaml` first, or any sibling cutscene whose `scene:` references the scene filename). Returns empty string when none is found.
 func findKilnCutsceneForScene(absScenePath string) string {
 	if absScenePath == "" {
 		return ""
@@ -5932,8 +5920,7 @@ func (l *Launcher) OpenKilnScene(path string) error {
 	return l.openKilnSceneWithExample(path, "")
 }
 
-// OpenKilnSceneAsync loads a local `.scene.yaml` file without blocking the UI thread.
-// When the scene is already cached in memory it applies immediately without flashing a loading state.
+// OpenKilnSceneAsync loads a local `.scene.yaml` file without blocking the UI thread. When the scene is already cached in memory it applies immediately without flashing a loading state.
 func (l *Launcher) OpenKilnSceneAsync(path string) {
 	if strings.TrimSpace(path) == "" {
 		return
@@ -5994,9 +5981,7 @@ func (l *Launcher) OpenKilnExample(id string) error {
 	return l.openKilnSceneWithExample(scenePath, id)
 }
 
-// OpenKilnExampleAsync opens a built-in `.scene.yaml` example without blocking the UI thread.
-// Cache hits apply immediately; cold loads transition to the workspace immediately with a loading indicator
-// so GPU initialization and CPU scene compilation run concurrently.
+// OpenKilnExampleAsync opens a built-in `.scene.yaml` example without blocking the UI thread. Cache hits apply immediately; cold loads transition to the workspace immediately with a loading indicator so GPU initialization and CPU scene compilation run concurrently.
 func (l *Launcher) OpenKilnExampleAsync(id string) {
 	ex, ok := findKilnExample(id)
 	if !ok {
@@ -6623,8 +6608,7 @@ func (l *Launcher) SetCommandQuery(q string) {
 	l.notify(subs)
 }
 
-// CommandItems returns all command palette entries matching the current query,
-// scoped to the active WorkspaceMode with quick mode-switching commands.
+// CommandItems returns all command palette entries matching the current query, scoped to the active WorkspaceMode with quick mode-switching commands.
 func (l *Launcher) CommandItems() []CommandItem {
 	l.mu.Lock()
 	q := strings.ToLower(strings.TrimSpace(l.cmdQuery))

@@ -448,3 +448,43 @@ func TestLauncherMarketplaceNativeVisualAcceptance(t *testing.T) {
 	app.Settle()
 	app.Screenshot("marketplace/05-new-plugin-modal")
 }
+
+func TestInstallMarketplaceItemAsyncReturnsWithoutWaiting(t *testing.T) {
+	projDir := createTestGameProject(t, "Async Demo")
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	l := launcher.New(launcher.Options{
+		ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+		SeedDefaults: false,
+		Hooks: launcher.Hooks{
+			InstallMarketplacePack: func(string, launcher.MarketplaceItem, func(launcher.LogLevel, string)) error {
+				defer close(finished)
+				<-release
+				return os.ErrPermission
+			},
+		},
+	})
+	defer l.Close()
+	l.OpenImport()
+	l.SetImportPath(projDir)
+	l.ConfirmImport()
+	if len(l.Projects()) != 1 {
+		t.Fatalf("expected 1 imported project, got %d", len(l.Projects()))
+	}
+	l.SetAsyncHooks(true)
+
+	// In async mode the install is still running when the call returns, so the call reports nil and the outcome arrives through the toast; run with -race to check that the caller never reads the goroutine's error.
+	item := launcher.MarketplaceItem{ID: "pack:async", Name: "async", Kind: "asset", Version: "1.0.0"}
+	if err := l.InstallMarketplaceItem(item, l.Projects()[0].ID); err != nil {
+		t.Fatalf("async InstallMarketplaceItem returned %v, want nil", err)
+	}
+	close(release)
+	<-finished
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(l.Toast(), "async") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(l.Toast(), "async") {
+		t.Fatalf("expected the failure to be reported through the toast, got %q", l.Toast())
+	}
+}

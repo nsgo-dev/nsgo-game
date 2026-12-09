@@ -102,8 +102,7 @@ type NewPluginModalState struct {
 	Error  string
 }
 
-// Marketplace returns a snapshot of all discovered library index sources, entries, and
-// installation statuses relative to the selected target game project.
+// Marketplace returns a snapshot of all discovered library index sources, entries, and installation statuses relative to the selected target game project.
 func (l *Launcher) Marketplace() MarketplaceSnapshot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -222,8 +221,7 @@ func (l *Launcher) PickMarketplaceSourceFolder() {
 	})
 }
 
-// AddMarketplaceSource validates and persists a custom library index source (HTTPS, loopback HTTP, or local path)
-// in launcher.yaml and immediately refreshes the marketplace catalog.
+// AddMarketplaceSource validates and persists a custom library index source (HTTPS, loopback HTTP, or local path) in launcher.yaml and immediately refreshes the marketplace catalog.
 func (l *Launcher) AddMarketplaceSource(raw string) error {
 	src := strings.TrimSpace(raw)
 	if src == "" {
@@ -271,8 +269,7 @@ func (l *Launcher) RemoveMarketplaceSource(loc string) {
 	l.RefreshMarketplace()
 }
 
-// RefreshMarketplace loads every configured library index source (official, custom, and target project libraries)
-// via Hooks.LoadMarketplace without blocking the UI thread.
+// RefreshMarketplace loads every configured library index source (official, custom, and target project libraries) via Hooks.LoadMarketplace without blocking the UI thread.
 func (l *Launcher) RefreshMarketplace() {
 	l.mu.Lock()
 	loadFn := l.hooks.LoadMarketplace
@@ -315,8 +312,7 @@ func (l *Launcher) collectMarketplaceSourceInputsLocked() []MarketplaceSourceInp
 		out = append(out, in)
 	}
 
-	// 1. Official shared library: prefer local repo checkout library/index.yaml when available,
-	// otherwise let the desktop loader query the official upstream index URL.
+	// 1. Official shared library: prefer local repo checkout library/index.yaml when available, otherwise let the desktop loader query the official upstream index URL.
 	officialLoc := ""
 	if l.repoDir != "" {
 		cand := filepath.Join(expandHome(l.repoDir), "library", "index.yaml")
@@ -368,8 +364,7 @@ func (l *Launcher) collectMarketplaceSourceInputsLocked() []MarketplaceSourceInp
 	return out
 }
 
-// InstallMarketplaceItem installs or updates a library pack (via verified atomic library.PlanInstall)
-// or a Go plugin (via `game plugin add`) into projectID (or the active target game project).
+// InstallMarketplaceItem installs or updates a library pack (via verified atomic library.PlanInstall) or a Go plugin (via `game plugin add`) into projectID (or the active target game project).
 func (l *Launcher) InstallMarketplaceItem(item MarketplaceItem, projectID string) error {
 	l.mu.Lock()
 	proj := l.resolveMarketplaceGameProjectLocked(projectID)
@@ -401,9 +396,7 @@ func (l *Launcher) InstallMarketplaceItem(item MarketplaceItem, projectID string
 	l.notify(subs)
 
 	var runErr error
-	done := make(chan struct{})
-	l.runAsync(func() {
-		defer close(done)
+	async := l.runAsync(func() {
 		if item.Kind == MarketKindPlugin {
 			if gameToolFn == nil {
 				runErr = fmt.Errorf("game plugin CLI unavailable on this platform")
@@ -444,8 +437,9 @@ func (l *Launcher) InstallMarketplaceItem(item MarketplaceItem, projectID string
 		l.mu.Unlock()
 		l.notify(s)
 	})
-	if !l.asyncHooks {
-		<-done
+	if async {
+		// The work is still running; its outcome reaches the user through the toast and the log, and runErr belongs to that goroutine.
+		return nil
 	}
 	return runErr
 }
@@ -470,9 +464,7 @@ func (l *Launcher) RemoveProjectPack(projectID, packName string) error {
 	l.notify(subs)
 
 	var runErr error
-	done := make(chan struct{})
-	l.runAsync(func() {
-		defer close(done)
+	async := l.runAsync(func() {
 		if rmFn == nil {
 			runErr = fmt.Errorf("marketplace pack removal unavailable on this platform")
 		} else {
@@ -496,8 +488,9 @@ func (l *Launcher) RemoveProjectPack(projectID, packName string) error {
 		l.mu.Unlock()
 		l.notify(s)
 	})
-	if !l.asyncHooks {
-		<-done
+	if async {
+		// The work is still running; its outcome reaches the user through the toast and the log, and runErr belongs to that goroutine.
+		return nil
 	}
 	return runErr
 }
@@ -522,9 +515,7 @@ func (l *Launcher) RemoveProjectGoPlugin(projectID, pluginName string) error {
 	l.notify(subs)
 
 	var runErr error
-	done := make(chan struct{})
-	l.runAsync(func() {
-		defer close(done)
+	async := l.runAsync(func() {
 		if gameToolFn == nil {
 			runErr = fmt.Errorf("game plugin CLI unavailable on this platform")
 		} else {
@@ -542,8 +533,9 @@ func (l *Launcher) RemoveProjectGoPlugin(projectID, pluginName string) error {
 		l.mu.Unlock()
 		l.notify(s)
 	})
-	if !l.asyncHooks {
-		<-done
+	if async {
+		// The work is still running; its outcome reaches the user through the toast and the log, and runErr belongs to that goroutine.
+		return nil
 	}
 	return runErr
 }
@@ -729,8 +721,7 @@ func (l *Launcher) PickNewPluginDir() {
 	})
 }
 
-// SubmitNewPlugin scaffolds either a real declarative `launcher-plugin.yaml` extension
-// (immediately registered in the launcher) or a real NSGo Game Go/script plugin module via `game plugin new`.
+// SubmitNewPlugin scaffolds either a real declarative `launcher-plugin.yaml` extension (immediately registered in the launcher) or a real NSGo Game Go/script plugin module via `game plugin new`.
 func (l *Launcher) SubmitNewPlugin() error {
 	l.mu.Lock()
 	name := strings.TrimSpace(l.newPluginName)
@@ -811,9 +802,7 @@ func (l *Launcher) SubmitNewPlugin() error {
 	l.notify(subs)
 
 	var runErr error
-	done := make(chan struct{})
-	l.runAsync(func() {
-		defer close(done)
+	async := l.runAsync(func() {
 		runErr = gameToolFn("", args, l.AppendLog)
 		l.mu.Lock()
 		l.newPluginBusy = false
@@ -830,8 +819,9 @@ func (l *Launcher) SubmitNewPlugin() error {
 		l.mu.Unlock()
 		l.notify(s)
 	})
-	if !l.asyncHooks {
-		<-done
+	if async {
+		// The work is still running; its outcome reaches the user through the toast and the log, and runErr belongs to that goroutine.
+		return nil
 	}
 	return runErr
 }
