@@ -285,8 +285,8 @@ func TestEnginesKilnDemosTemplatesDocsLibraryProfileSettings(t *testing.T) {
 
 	// Demos
 	l.SetDemoCategory("3D")
-	if got := l.FilteredDemos(); len(got) != 1 || got[0].ID != "lantern3d" {
-		t.Fatalf("expected 1 3D demo (lantern3d), got %+v", got)
+	if got := l.FilteredDemos(); len(got) != 2 || got[0].ID != "lantern3d" || got[1].ID != "showcase3d" {
+		t.Fatalf("expected 2 3D demos (lantern3d, showcase3d), got %+v", got)
 	}
 	l.OpenDemo("cryptquest", 1)
 	l.ToggleDemoPause()

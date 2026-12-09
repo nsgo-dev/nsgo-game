@@ -196,6 +196,18 @@ func coverArtCanvas(id string, accent uint32, style core.Style) core.Node {
 				strokeBox(d, cx-r*0.7, cy-r, r*2, r*1.4)
 				d.SetFillColor(core.RGB(0xFDE047))
 				fillCircle(d, cx, cy, r*0.28)
+			case "showcase3d":
+				// A setting sun over a gabled roof, with two lanterns lit beside it.
+				cx, cy := w*0.5, h*0.5
+				r := min(w, h) * 0.22
+				d.SetFillColor(core.RGB(0xFB923C))
+				fillCircle(d, cx, cy-r*0.35, r*0.55)
+				d.SetStrokeColor(core.RGB(0xFDE68A))
+				d.SetLineWidth(2)
+				strokeBox(d, cx-r, cy, r*2, r*0.9)
+				d.SetFillColor(core.RGB(0xFDE047))
+				fillCircle(d, cx-r*1.35, cy+r*0.2, r*0.12)
+				fillCircle(d, cx+r*1.35, cy+r*0.2, r*0.12)
 			case "fountain":
 				for i := 0; i < 4; i++ {
 					fx := w * (0.2 + float32(i)*0.2)

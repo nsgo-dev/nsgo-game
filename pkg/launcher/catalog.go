@@ -310,6 +310,28 @@ return &Board{
 			AccentColor: 0xF59E0B,
 		},
 		{
+			ID:          "showcase3d",
+			Title:       "Showcase 3D",
+			Category:    "3D",
+			Description: "用 Kenney 的 CC0 模型搭出的小镇广场：骑士在黄昏里走动，太阳落下，灯笼亮起，萤火虫飞出来。",
+			Packages:    "scenemodel · anim3d · render3d · particles",
+			TemplateID:  "action3d",
+			Segments:    []string{"glTF 角色动画", "物理天空与时间", "阴影与雾", "GPU 粒子", "演示模式"},
+			SourceFile:  "examples/showcase3d/town.go:379",
+			SourceCode: `func (t *town) setHour(hour float64) {
+	d := daylightAt(t.Hour)
+	t.sun.Node.SetRotation(math3d.LookRotation(d.KeyDirection, up))
+	t.sun.Doc.Color = hexColor(d.KeyColor)
+	t.sun.Doc.Intensity = &key
+
+	env := &t.Level.Environment
+	env.Ambient = d.Ambient
+	env.IBLIntensity = d.IBL
+	t.applyFlicker()
+}`,
+			AccentColor: 0xFB923C,
+		},
+		{
 			ID:          "fountain",
 			Title:       "Fountain",
 			Category:    "性能",
