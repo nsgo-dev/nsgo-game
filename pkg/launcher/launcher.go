@@ -106,11 +106,14 @@ type Launcher struct {
 	cachePresent    bool
 
 	// Kiln 3D workspace
-	kilnScenePath   string
-	kilnExampleID   string
-	kilnSceneInput  string
-	kiln3D          *kilnScene3D
-	kiln3DGen       uint64
+	kilnScenePath    string
+	kilnExampleID    string
+	kilnSceneInput   string
+	kilnLoading      bool
+	kilnLoadingLabel string
+	kilnLoadSeq      uint64
+	kiln3D           *kilnScene3D
+	kiln3DGen        uint64
 	kilnOrbitYaw    float32
 	kilnOrbitPitch  float32
 	kilnOrbitDist   float32
@@ -3400,6 +3403,8 @@ type KilnState struct {
 	ScenePath      string
 	ExampleID      string
 	HasScene       bool
+	Loading        bool
+	LoadingLabel   string
 	KilnCLIPath    string
 	KilnInstalling bool
 	Nodes          []KilnNode
@@ -3497,6 +3502,8 @@ func (l *Launcher) Kiln() KilnState {
 		ScenePath:      l.kilnScenePath,
 		ExampleID:      l.kilnExampleID,
 		HasScene:       len(l.kilnNodes) > 0,
+		Loading:        l.kilnLoading,
+		LoadingLabel:   l.kilnLoadingLabel,
 		KilnCLIPath:    l.kilnBinPath,
 		KilnInstalling: l.kilnInstalling,
 		Nodes:          nodes,
@@ -3595,6 +3602,8 @@ func (l *Launcher) StepKilnOrbit(deltaDeg int) {
 }
 
 // OrbitKilnDrag interactively orbits the 3D Kiln viewport camera by pointer delta (dx, dy) in points.
+// It only triggers a full-app UI notification when camera mode transitions from "scene" to "orbit";
+// continuous drag updates are consumed directly by the GPU render loop and local viewport signal.
 func (l *Launcher) OrbitKilnDrag(dx, dy float32) {
 	l.mu.Lock()
 	if l.kiln3D == nil {
@@ -3623,13 +3632,20 @@ func (l *Launcher) OrbitKilnDrag(dx, dy float32) {
 		deg += 360
 	}
 	l.kilnAzimuth = deg
+	modeChanged := l.kilnCamera != "orbit"
 	l.kilnCamera = "orbit"
-	subs := l.bumpLocked()
+	var subs []func()
+	if modeChanged {
+		subs = l.bumpLocked()
+	}
 	l.mu.Unlock()
-	l.notify(subs)
+	if len(subs) > 0 {
+		l.notify(subs)
+	}
 }
 
-// ZoomKiln adjusts the 3D Kiln viewport orbit distance from scroll wheel input.
+// ZoomKiln adjusts the 3D Kiln viewport orbit distance from scroll wheel input without triggering
+// full-application UI rebuilds.
 func (l *Launcher) ZoomKiln(deltaY float32) {
 	l.mu.Lock()
 	if l.kiln3D == nil {
@@ -3659,9 +3675,37 @@ func (l *Launcher) ZoomKiln(deltaY float32) {
 		dist = maxD
 	}
 	l.kilnOrbitDist = dist
-	subs := l.bumpLocked()
 	l.mu.Unlock()
-	l.notify(subs)
+}
+
+// kilnViewportSnap returns a zero-allocation snapshot of the camera, shading, and active 3D scene
+// for the 60fps GPU render loop.
+func (l *Launcher) kilnViewportSnap() kilnViewportSnap {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	isoKey := ""
+	if l.kilnIsolate {
+		for _, n := range l.kilnNodes {
+			if n.ID == l.kilnSel {
+				isoKey = n.Isolate
+				break
+			}
+		}
+	}
+	return kilnViewportSnap{
+		s3d:         l.kiln3D,
+		exampleID:   l.kilnExampleID,
+		shading:     l.kilnShading,
+		camera:      l.kilnCamera,
+		azimuth:     l.kilnAzimuth,
+		orbitYaw:    l.kilnOrbitYaw,
+		orbitPitch:  l.kilnOrbitPitch,
+		orbitDist:   l.kilnOrbitDist,
+		orbitCustom: l.kilnOrbitCustom,
+		isolateKey:  isoKey,
+		frame:       l.kilnFrame,
+		loading:     l.kilnLoading,
+	}
 }
 
 // KilnScene3D returns the compiled 3D scene currently loaded in Kiln, or nil when none is loaded.
@@ -5281,43 +5325,31 @@ func (l *Launcher) PickGamesDir() {
 	})
 }
 
-// OpenKilnScene loads a real local `.scene.yaml` file on disk into the Kiln outliner and material inspector.
-func (l *Launcher) OpenKilnScene(path string) error {
-	nodes, mats, issues, err := loadKilnSceneWithChecks(path)
-	if err != nil {
-		l.Flash(l.tr("加载场景失败：", "Failed to load scene: ") + err.Error())
-		return err
-	}
-	l.mu.Lock()
-	nextGen := l.kiln3DGen + 1
-	l.mu.Unlock()
-	s3d, _ := loadKilnScene3D(path, nextGen)
-	if s3d != nil && s3d.built != nil && len(mats) == 1 && mats[0].ID == "default" {
-		if extracted := extractKilnMaterialsFromBuilt(s3d.built); len(extracted) > 0 {
-			mats = extracted
-		}
-	}
-	l.mu.Lock()
-	l.kilnExampleID = ""
+func (l *Launcher) applyKilnSceneBundleLocked(path, exampleID string, b *kilnSceneBundle) {
+	l.kilnLoading = false
+	l.kilnLoadingLabel = ""
+	l.kilnExampleID = exampleID
 	l.kilnScenePath = shortenHome(expandHome(path))
 	l.kilnSceneInput = l.kilnScenePath
-	l.kiln3D = s3d
-	l.kiln3DGen = nextGen
+	l.kiln3D = b.s3d
+	if b.s3d != nil {
+		l.kiln3DGen = b.s3d.gen
+		l.kilnOrbitYaw = b.s3d.defaultYaw
+		l.kilnOrbitPitch = b.s3d.defaultPitch
+		l.kilnOrbitDist = b.s3d.defaultDist
+	} else {
+		l.kiln3DGen++
+	}
 	l.kilnOrbitCustom = false
 	l.kilnAzimuth = 0
 	l.kilnFrame = 1
 	l.kilnPlaying = false
 	l.kilnCamera = "scene"
 	l.kilnShading = "lit"
-	if s3d != nil {
-		l.kilnOrbitYaw = s3d.defaultYaw
-		l.kilnOrbitPitch = s3d.defaultPitch
-		l.kilnOrbitDist = s3d.defaultDist
-	}
-	l.kilnNodes = nodes
-	l.kilnMaterials = mats
-	l.kilnCheckIssues = issues
-	l.kilnFixed = len(issues) == 0
+	l.kilnNodes = b.nodes
+	l.kilnMaterials = b.mats
+	l.kilnCheckIssues = b.issues
+	l.kilnFixed = len(b.issues) == 0
 	if !l.seeded {
 		base := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), ".scene.yaml"), ".yaml")
 		if base == "" {
@@ -5330,18 +5362,85 @@ func (l *Launcher) OpenKilnScene(path string) error {
 			}
 		}
 	}
-	if len(nodes) > 0 {
-		l.kilnSel = nodes[0].ID
+	if len(b.nodes) > 0 {
+		l.kilnSel = b.nodes[0].ID
+	} else {
+		l.kilnSel = ""
 	}
-	if len(mats) > 0 {
-		l.kilnMatSel = mats[0].ID
+	if len(b.mats) > 0 {
+		l.kilnMatSel = b.mats[0].ID
+	} else {
+		l.kilnMatSel = ""
 	}
 	l.kilnIsolate = false
 	l.toast = l.trLocked("已加载场景：", "Loaded scene: ") + filepath.Base(path)
+}
+
+func (l *Launcher) openKilnSceneWithExample(path, exampleID string) error {
+	b, err := loadKilnSceneBundle(path)
+	if err != nil {
+		l.Flash(l.tr("加载场景失败：", "Failed to load scene: ") + err.Error())
+		return err
+	}
+	l.mu.Lock()
+	l.kilnLoadSeq++
+	l.applyKilnSceneBundleLocked(path, exampleID, b)
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
 	return nil
+}
+
+// OpenKilnScene loads a real local `.scene.yaml` file on disk into the Kiln outliner and material inspector.
+func (l *Launcher) OpenKilnScene(path string) error {
+	return l.openKilnSceneWithExample(path, "")
+}
+
+// OpenKilnSceneAsync loads a local `.scene.yaml` file without blocking the UI thread.
+// When the scene is already cached in memory it applies immediately without flashing a loading state.
+func (l *Launcher) OpenKilnSceneAsync(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	if b, ok := lookupKilnSceneBundleCache(path); ok {
+		l.mu.Lock()
+		l.kilnLoadSeq++
+		l.applyKilnSceneBundleLocked(path, "", b)
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	l.mu.Lock()
+	l.kilnLoadSeq++
+	seq := l.kilnLoadSeq
+	l.kilnLoading = true
+	l.kilnLoadingLabel = filepath.Base(path)
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	go func() {
+		b, err := loadKilnSceneBundle(path)
+		l.mu.Lock()
+		if l.kilnLoadSeq != seq {
+			l.mu.Unlock()
+			return
+		}
+		if err != nil {
+			l.kilnLoading = false
+			l.kilnLoadingLabel = ""
+			l.toast = l.trLocked("加载场景失败：", "Failed to load scene: ") + err.Error()
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+		l.applyKilnSceneBundleLocked(path, "", b)
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}()
 }
 
 // KilnExamples returns the curated built-in 3D example scenes shipped with the launcher.
@@ -5356,20 +5455,73 @@ func (l *Launcher) OpenKilnExample(id string) error {
 		l.Flash(l.tr("加载示例场景失败：", "Failed to load example scene: ") + err.Error())
 		return err
 	}
-	if err := l.OpenKilnScene(scenePath); err != nil {
-		return err
+	return l.openKilnSceneWithExample(scenePath, id)
+}
+
+// OpenKilnExampleAsync opens a built-in `.scene.yaml` example without blocking the UI thread.
+// Cache hits apply immediately; cold loads transition to the workspace immediately with a loading indicator
+// so GPU initialization and CPU scene compilation run concurrently.
+func (l *Launcher) OpenKilnExampleAsync(id string) {
+	ex, ok := findKilnExample(id)
+	if !ok {
+		l.Flash(l.tr("加载示例场景失败：", "Failed to load example scene: ") + "unknown example " + id)
+		return
 	}
+	// Fast path: if already materialized and cached in memory, apply instantaneously.
+	expectedPath := filepath.Join(kilnExamplesCacheDir(), ex.FileName)
+	if b, cached := lookupKilnSceneBundleCache(expectedPath); cached {
+		l.mu.Lock()
+		l.kilnLoadSeq++
+		l.applyKilnSceneBundleLocked(expectedPath, id, b)
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+
 	l.mu.Lock()
+	l.kilnLoadSeq++
+	seq := l.kilnLoadSeq
 	l.kilnExampleID = id
+	l.kilnLoading = true
+	l.kilnLoadingLabel = l.trLocked(ex.NameZH, ex.NameEN)
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
-	return nil
+
+	go func() {
+		scenePath, err := materializeKilnExample(id)
+		var b *kilnSceneBundle
+		if err == nil {
+			b, err = loadKilnSceneBundle(scenePath)
+		}
+		l.mu.Lock()
+		if l.kilnLoadSeq != seq {
+			l.mu.Unlock()
+			return
+		}
+		if err != nil {
+			l.kilnLoading = false
+			l.kilnLoadingLabel = ""
+			l.toast = l.trLocked("加载示例场景失败：", "Failed to load example scene: ") + err.Error()
+			subs := l.bumpLocked()
+			l.mu.Unlock()
+			l.notify(subs)
+			return
+		}
+		l.applyKilnSceneBundleLocked(scenePath, id, b)
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}()
 }
 
 // CloseKilnScene closes the active scene in real mode and returns to the built-in Kiln example gallery.
 func (l *Launcher) CloseKilnScene() {
 	l.mu.Lock()
+	l.kilnLoadSeq++
+	l.kilnLoading = false
+	l.kilnLoadingLabel = ""
 	l.kilnExampleID = ""
 	l.kilnScenePath = ""
 	l.kilnSceneInput = ""

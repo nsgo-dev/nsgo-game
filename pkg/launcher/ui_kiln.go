@@ -16,7 +16,7 @@ func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.N
 	hasSceneSig := core.NewSignal(cx, false)
 	syncHasScene := func() {
 		ks := l.Kiln()
-		v := ks.HasScene || l.IsSeeded()
+		v := ks.HasScene || ks.Loading || l.IsSeeded()
 		if hasSceneSig.Get() != v {
 			hasSceneSig.Set(v)
 		}
@@ -771,10 +771,10 @@ func kilnTopChrome(l *Launcher) core.Node {
 				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 			}
 			exampleChips = append(exampleChips, studioBtn("kiln-example-chip-"+example.ID, l.tr(example.NameZH, example.NameEN), nil, bg, fg, rim, 28, 10, 12, 500, func() {
-				_ = l.OpenKilnExample(example.ID)
+				l.OpenKilnExampleAsync(example.ID)
 			}))
 		}
-		if ks.HasScene {
+		if ks.HasScene || ks.Loading {
 			exampleChips = append(exampleChips, outlineBtn("kiln-back-gallery-btn", l.tr("示例画廊", "Example Gallery"), colSecondary, colFieldRim, 28, func() {
 				l.CloseKilnScene()
 			}))
@@ -790,7 +790,7 @@ func kilnTopChrome(l *Launcher) core.Node {
 				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 			}
 			quickChips = append(quickChips, studioBtn(fmt.Sprintf("kiln-quick-scene-%d", i), filepath.Base(scenePath), nil, bg, fg, rim, 28, 10, 12, 500, func() {
-				_ = l.OpenKilnScene(scenePath)
+				l.OpenKilnSceneAsync(scenePath)
 			}))
 		}
 		barKids := []core.Node{
@@ -806,7 +806,7 @@ func kilnTopChrome(l *Launcher) core.Node {
 						},
 					},
 					primaryBtn("kiln-load-scene-btn", l.tr("打开场景", "Open Scene"), nil, 36, func() {
-						_ = l.OpenKilnScene(l.KilnSceneInput())
+						l.OpenKilnSceneAsync(l.KilnSceneInput())
 					}),
 				},
 			},
@@ -977,7 +977,7 @@ func kilnExampleGallery(l *Launcher) core.Node {
 				Active:       cardPressStyle(),
 			},
 			OnPress: func(core.PressEvent) {
-				_ = l.OpenKilnExample(example.ID)
+				l.OpenKilnExampleAsync(example.ID)
 			},
 			Children: []core.Node{
 				core.View{
@@ -1030,7 +1030,7 @@ func kilnExampleGallery(l *Launcher) core.Node {
 									Style:   core.Style{FontSize: 11, Color: colMuted},
 								},
 								primaryBtn("kiln-open-example-"+example.ID, l.tr("打开示例", "Open Example"), nil, 30, func() {
-									_ = l.OpenKilnExample(example.ID)
+									l.OpenKilnExampleAsync(example.ID)
 								}),
 							},
 						},

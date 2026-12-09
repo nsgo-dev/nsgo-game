@@ -54,9 +54,11 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 			t.Fatalf("example %q preview image is not valid JPEG", ex.ID)
 		}
 
+		start := time.Now()
 		if err := l.OpenKilnExample(ex.ID); err != nil {
 			t.Fatalf("OpenKilnExample(%q) failed: %v", ex.ID, err)
 		}
+		coldDur := time.Since(start)
 		ks := l.Kiln()
 		if !ks.HasScene {
 			t.Fatalf("example %q did not load into Kiln workspace", ex.ID)
@@ -80,6 +82,10 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 		if s3d.clayBuilt == nil {
 			t.Fatalf("example %q missing clay clone for Clay shading", ex.ID)
 		}
+		t.Logf("example %q: cold=%v tris=%d meshes=%d", ex.ID, coldDur, s3d.triCount, s3d.meshCount)
+		if ex.ID == "mech-drone" && s3d.triCount > 20000 {
+			t.Fatalf("mech-drone triangle count %d regressed above 20000 (excessive CSG union?)", s3d.triCount)
+		}
 		if ex.ID == "lantern-shrine" {
 			for _, dr := range s3d.built.Drawables {
 				for _, p := range dr.Parts {
@@ -97,11 +103,57 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 		if _, err := os.Stat(expandHome(ks.ScenePath)); err != nil {
 			t.Fatalf("materialized scene file %q missing on disk: %v", ks.ScenePath, err)
 		}
+
+		// Re-opening must hit the in-memory scene cache and reuse the same gen.
+		warmStart := time.Now()
+		if err := l.OpenKilnExample(ex.ID); err != nil {
+			t.Fatalf("cached OpenKilnExample(%q) failed: %v", ex.ID, err)
+		}
+		warmDur := time.Since(warmStart)
+		if s3d2 := l.KilnScene3D(); s3d2 != s3d || s3d2.gen != s3d.gen {
+			t.Fatalf("example %q did not reuse cached kilnScene3D", ex.ID)
+		}
+		t.Logf("example %q: warm=%v", ex.ID, warmDur)
+	}
+
+	// Verify continuous orbit drag & wheel zoom do not fire global UI notifications after mode switch.
+	notifies := 0
+	unsub := l.Subscribe(func() { notifies++ })
+	defer unsub()
+	l.OrbitKilnDrag(12, -4) // transitions camera "scene" -> "orbit" (1 notify)
+	if notifies != 1 {
+		t.Fatalf("expected 1 global notify on initial orbit mode transition, got %d", notifies)
+	}
+	l.OrbitKilnDrag(18, 6)
+	l.OrbitKilnDrag(-9, 3)
+	l.ZoomKiln(120)
+	l.ZoomKiln(-80)
+	if notifies != 1 {
+		t.Fatalf("expected continuous OrbitKilnDrag/ZoomKiln to avoid global notifies, got %d", notifies)
+	}
+
+	// Verify async open completes cleanly (both cold after clearing cache and warm).
+	kilnSceneCacheMu.Lock()
+	clear(kilnSceneCache)
+	kilnSceneCacheMu.Unlock()
+	l.CloseKilnScene()
+	l.OpenKilnExampleAsync("mech-drone")
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		ks := l.Kiln()
+		if ks.HasScene && !ks.Loading && ks.ExampleID == "mech-drone" && l.KilnScene3D() != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	ksAsync := l.Kiln()
+	if !ksAsync.HasScene || ksAsync.Loading || ksAsync.ExampleID != "mech-drone" {
+		t.Fatalf("OpenKilnExampleAsync did not finish cleanly: %+v", ksAsync)
 	}
 
 	l.CloseKilnScene()
 	after := l.Kiln()
-	if after.HasScene || after.ExampleID != "" || after.ScenePath != "" {
+	if after.HasScene || after.Loading || after.ExampleID != "" || after.ScenePath != "" {
 		t.Fatalf("CloseKilnScene did not clear active scene: %+v", after)
 	}
 }

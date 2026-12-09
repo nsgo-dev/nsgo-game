@@ -61,8 +61,6 @@ layers:
     objects:
       - id: courtyard_plinth
         name: Courtyard Plinth
-        csg:
-          op: union
         children:
           - id: plinth_base
             csg: {shape: box, size: [6.4, 0.36, 6.4], bevel: 0.06, bevelSegments: 3}
@@ -76,38 +74,41 @@ layers:
         name: Keep Fortress Tower
         "y": 0.22
         posZ: -0.45
-        csg:
-          op: union
         children:
-          - id: tower_body
-            csg: {shape: box, size: [2.7, 3.0, 2.5], bevel: 0.08, bevelSegments: 3}
-            material: materials/stone_warm.material.yaml
-            "y": 1.5
-          - id: tower_hollow
-            csg: {shape: box, size: [2.1, 2.5, 1.9], op: subtract}
-            material: materials/stone_dark.material.yaml
-            "y": 1.3
-          - id: gate_cutout
-            csg: {shape: box, size: [1.05, 1.35, 1.0], op: subtract}
-            material: materials/stone_dark.material.yaml
-            "y": 0.68
-            posZ: 1.15
-          - id: gate_arch_cut
-            csg: {shape: cylinder, radius: 0.525, height: 1.0, segments: 20, op: subtract}
-            material: materials/stone_dark.material.yaml
-            "y": 1.35
-            posZ: 1.15
-            rotX: 1.5708
-          - id: window_front
-            csg: {shape: box, size: [0.36, 0.72, 0.8], op: subtract}
-            material: materials/stone_dark.material.yaml
-            "y": 2.35
-            posZ: 1.15
-          - id: window_side
-            csg: {shape: box, size: [0.8, 0.72, 0.36], op: subtract}
-            material: materials/stone_dark.material.yaml
-            x: 1.25
-            "y": 2.15
+          - id: tower_walls
+            name: Tower Walls
+            csg:
+              op: union
+            children:
+              - id: tower_body
+                csg: {shape: box, size: [2.7, 3.0, 2.5], bevel: 0.08, bevelSegments: 3}
+                material: materials/stone_warm.material.yaml
+                "y": 1.5
+              - id: tower_hollow
+                csg: {shape: box, size: [2.1, 2.5, 1.9], op: subtract}
+                material: materials/stone_dark.material.yaml
+                "y": 1.3
+              - id: gate_cutout
+                csg: {shape: box, size: [1.05, 1.35, 1.0], op: subtract}
+                material: materials/stone_dark.material.yaml
+                "y": 0.68
+                posZ: 1.15
+              - id: gate_arch_cut
+                csg: {shape: cylinder, radius: 0.525, height: 1.0, segments: 20, op: subtract}
+                material: materials/stone_dark.material.yaml
+                "y": 1.35
+                posZ: 1.15
+                rotX: 1.5708
+              - id: window_front
+                csg: {shape: box, size: [0.36, 0.72, 0.8], op: subtract}
+                material: materials/stone_dark.material.yaml
+                "y": 2.35
+                posZ: 1.15
+              - id: window_side
+                csg: {shape: box, size: [0.8, 0.72, 0.36], op: subtract}
+                material: materials/stone_dark.material.yaml
+                x: 1.25
+                "y": 2.15
           - id: parapet_ledge
             csg: {shape: box, size: [3.05, 0.22, 2.85], bevel: 0.04, bevelSegments: 2}
             material: materials/stone_dark.material.yaml
@@ -145,8 +146,6 @@ layers:
         name: Key Altar Pedestal
         "y": 0.22
         posZ: 1.85
-        csg:
-          op: union
         children:
           - id: altar_step
             csg: {shape: cylinder, radius: 0.72, topRadius: 0.62, height: 0.24, segments: 8}
@@ -168,8 +167,6 @@ layers:
         posZ: 1.85
         rotZ: 0.35
         rotY: 0.45
-        csg:
-          op: union
         children:
           - id: key_ring
             csg: {shape: torus, radius: 0.22, tubeRadius: 0.055, segments: 24, rings: 12}
@@ -195,8 +192,6 @@ layers:
         x: -1.55
         "y": 0.22
         posZ: 1.75
-        csg:
-          op: union
         children:
           - id: brazier_l_stand
             csg: {shape: cylinder, radius: 0.22, topRadius: 0.12, height: 0.72, segments: 12}
@@ -215,8 +210,6 @@ layers:
         x: 1.55
         "y": 0.22
         posZ: 1.75
-        csg:
-          op: union
         children:
           - id: brazier_r_stand
             csg: {shape: cylinder, radius: 0.22, topRadius: 0.12, height: 0.72, segments: 12}
@@ -235,8 +228,6 @@ layers:
         x: 1.75
         "y": 0.22
         posZ: 0.25
-        csg:
-          op: union
         children:
           - id: banner_pole
             csg: {shape: cylinder, radius: 0.045, height: 2.8, segments: 12}

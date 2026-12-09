@@ -145,30 +145,60 @@ func renderKilnExampleImage(id string, w, h int) (*image.RGBA, error) {
 	})
 }
 
-// materializeKilnExample writes the embedded real `.scene.yaml` and all supporting `.material.yaml`
-// and `.glb` assets into the user cache directory so Kiln GPU viewport, inspection, `kiln check`,
-// lightmap baking, and glTF export all operate on genuine files on disk.
-func materializeKilnExample(id string) (string, error) {
-	var target *KilnExample
-	for _, ex := range DefaultKilnExamples() {
-		if ex.ID == id {
-			cp := ex
-			target = &cp
-			break
-		}
-	}
-	if target == nil {
-		return "", fmt.Errorf("unknown kiln example %q", id)
-	}
+var (
+	kilnMaterializeMu   sync.Mutex
+	kilnMaterializedDir = map[string]bool{}
+)
+
+func kilnExamplesCacheDir() string {
 	baseDir, err := os.UserCacheDir()
 	if err != nil || baseDir == "" {
 		baseDir = os.TempDir()
 	}
-	dir := filepath.Join(baseDir, "nsgo-launcher", "kiln-examples")
+	return filepath.Join(baseDir, "nsgo-launcher", "kiln-examples")
+}
+
+func findKilnExample(id string) (KilnExample, bool) {
+	for _, ex := range DefaultKilnExamples() {
+		if ex.ID == id {
+			return ex, true
+		}
+	}
+	return KilnExample{}, false
+}
+
+// materializeKilnExample writes the embedded real `.scene.yaml` and all supporting `.material.yaml`
+// and `.glb` assets into the user cache directory so Kiln GPU viewport, inspection, `kiln check`,
+// lightmap baking, and glTF export all operate on genuine files on disk.
+func materializeKilnExample(id string) (string, error) {
+	target, ok := findKilnExample(id)
+	if !ok {
+		return "", fmt.Errorf("unknown kiln example %q", id)
+	}
+	dir := kilnExamplesCacheDir()
+	dstScene := filepath.Join(dir, target.FileName)
+
+	kilnMaterializeMu.Lock()
+	alreadySynced := kilnMaterializedDir[dir]
+	kilnMaterializeMu.Unlock()
+	if alreadySynced {
+		if _, err := os.Stat(dstScene); err == nil {
+			return dstScene, nil
+		}
+	}
+
+	kilnMaterializeMu.Lock()
+	defer kilnMaterializeMu.Unlock()
+	if kilnMaterializedDir[dir] {
+		if _, err := os.Stat(dstScene); err == nil {
+			return dstScene, nil
+		}
+	}
+
 	sub := kilnExamplesAssetFS()
 
-	// Sync all supporting materials, models, and the requested scene file.
-	err = fs.WalkDir(sub, ".", func(rel string, d fs.DirEntry, walkErr error) error {
+	// Sync all supporting materials, models, and the requested scene file once per process.
+	err := fs.WalkDir(sub, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -198,5 +228,6 @@ func materializeKilnExample(id string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("materialize kiln examples: %w", err)
 	}
-	return filepath.Join(dir, target.FileName), nil
+	kilnMaterializedDir[dir] = true
+	return dstScene, nil
 }

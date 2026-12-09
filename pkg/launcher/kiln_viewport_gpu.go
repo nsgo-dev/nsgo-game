@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/ktx2"
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -184,6 +185,117 @@ func resolveKilnAssetRoot(scenePath string) string {
 	return dir
 }
 
+// cloneKilnClayBuilt creates a lightweight matte-clay view of `src` by copying Drawables/Parts
+// metadata and replacing PBR surface materials while sharing the already-built triangle meshes
+// and scene graph, avoiding a redundant second `scenemodel.Build` pass.
+func cloneKilnClayBuilt(src *scenemodel.Built) *scenemodel.Built {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	clayColor := math3d.Vec4{X: 0.72, Y: 0.74, Z: 0.78, W: 1}
+	cp.Drawables = make([]*scenemodel.Drawable, len(src.Drawables))
+	for i, dr := range src.Drawables {
+		if dr == nil {
+			continue
+		}
+		dcp := *dr
+		dcp.Parts = make([]scenemodel.Part, len(dr.Parts))
+		for j, p := range dr.Parts {
+			m := &p.Material
+			m.BaseColor = clayColor
+			m.BaseColorTexture = nil
+			m.Metallic = 0
+			m.Roughness = 0.86
+			m.Emissive = math3d.Vec3{}
+			m.EmissiveTexture = nil
+			m.Clearcoat = 0
+			m.Unlit = false
+			m.MetallicRoughnessTexture = nil
+			m.RoughnessTexture = nil
+			m.NormalTexture = nil
+			m.OcclusionTexture = nil
+			m.Transmission = 0
+			m.TransmissionTexture = nil
+			p.VertexColors = nil
+			dcp.Parts[j] = p
+		}
+		cp.Drawables[i] = &dcp
+	}
+	return &cp
+}
+
+type kilnSceneBundle struct {
+	absPath string
+	modTime int64
+	size    int64
+	nodes   []KilnNode
+	mats    []KilnMaterial
+	issues  []string
+	s3d     *kilnScene3D
+}
+
+var (
+	kilnSceneCacheMu  sync.Mutex
+	kilnSceneCache    = map[string]*kilnSceneBundle{}
+	kilnSceneCacheGen uint64
+)
+
+func lookupKilnSceneBundleCache(scenePath string) (*kilnSceneBundle, bool) {
+	absPath := expandHome(scenePath)
+	st, err := os.Stat(absPath)
+	if err != nil {
+		return nil, false
+	}
+	kilnSceneCacheMu.Lock()
+	defer kilnSceneCacheMu.Unlock()
+	if b, ok := kilnSceneCache[absPath]; ok && b.size == st.Size() && b.modTime == st.ModTime().UnixNano() {
+		return b, true
+	}
+	return nil, false
+}
+
+func loadKilnSceneBundle(scenePath string) (*kilnSceneBundle, error) {
+	if b, ok := lookupKilnSceneBundleCache(scenePath); ok {
+		return b, nil
+	}
+	absPath := expandHome(scenePath)
+	st, _ := os.Stat(absPath)
+	nodes, mats, issues, err := loadKilnSceneWithChecks(absPath)
+	if err != nil {
+		return nil, err
+	}
+	kilnSceneCacheMu.Lock()
+	kilnSceneCacheGen++
+	gen := kilnSceneCacheGen
+	kilnSceneCacheMu.Unlock()
+
+	s3d, _ := loadKilnScene3D(absPath, gen)
+	if s3d != nil && s3d.built != nil && len(mats) == 1 && mats[0].ID == "default" {
+		if extracted := extractKilnMaterialsFromBuilt(s3d.built); len(extracted) > 0 {
+			mats = extracted
+		}
+	}
+	b := &kilnSceneBundle{
+		absPath: absPath,
+		nodes:   nodes,
+		mats:    mats,
+		issues:  issues,
+		s3d:     s3d,
+	}
+	if st != nil {
+		b.size = st.Size()
+		b.modTime = st.ModTime().UnixNano()
+		kilnSceneCacheMu.Lock()
+		if len(kilnSceneCache) >= 12 {
+			clear(kilnSceneCache)
+		}
+		kilnSceneCache[absPath] = b
+		kilnSceneCacheMu.Unlock()
+	}
+	return b, nil
+}
+
 // loadKilnScene3D parses and builds a real 3D scene from a `.scene.yaml` file on disk using
 // `sceneformat.LoadFile` and `scenemodel.Build`. Returns nil (without error) when the scene
 // has no 3D drawables (e.g. a 2D-only scene), so the caller can fall back cleanly.
@@ -212,40 +324,16 @@ func loadKilnScene3D(scenePath string, gen uint64) (*kilnScene3D, error) {
 	// displays glTF embedded KTX2 textures with the exact same fidelity as scenemodel.RenderImage.
 	decodeKilnKTX2Textures(built)
 
-	// Build a second matte-clay instance for true Blender-style Clay shading with real shadows.
-	clayWorld := scene3d.NewScene()
-	clayBuilt, clayErr := scenemodel.Build(doc, clayWorld.Root(), assets)
-	if clayErr == nil && clayBuilt != nil {
-		clayColor := math3d.Vec4{X: 0.72, Y: 0.74, Z: 0.78, W: 1}
-		for _, d := range clayBuilt.Drawables {
-			for i := range d.Parts {
-				m := &d.Parts[i].Material
-				m.BaseColor = clayColor
-				m.BaseColorTexture = nil
-				m.Metallic = 0
-				m.Roughness = 0.86
-				m.Emissive = math3d.Vec3{}
-				m.EmissiveTexture = nil
-				m.Clearcoat = 0
-				m.Unlit = false
-				m.MetallicRoughnessTexture = nil
-				m.RoughnessTexture = nil
-				d.Parts[i].VertexColors = nil
-			}
-		}
-	}
-
+	// Clone drawables with matte clay materials in memory instead of running a second full CSG/glTF build.
+	clayBuilt := cloneKilnClayBuilt(built)
 	world.UpdateTransforms()
-	if clayWorld != nil {
-		clayWorld.UpdateTransforms()
-	}
 
 	s3d := &kilnScene3D{
 		gen:        gen,
 		scenePath:  absPath,
 		world:      world,
 		built:      built,
-		clayWorld:  clayWorld,
+		clayWorld:  world,
 		clayBuilt:  clayBuilt,
 		defaultFOV: math3d.DegToRad(42),
 	}
@@ -440,15 +528,48 @@ func applyKilnFramePose(s3d *kilnScene3D, built *scenemodel.Built, frame int) {
 	}
 }
 
+// kilnViewportSnap is a zero-allocation snapshot of the Kiln camera and shading state
+// read on every GPU frame without copying outliner nodes, materials, or output slices.
+type kilnViewportSnap struct {
+	s3d         *kilnScene3D
+	exampleID   string
+	shading     string
+	camera      string
+	azimuth     int
+	orbitYaw    float32
+	orbitPitch  float32
+	orbitDist   float32
+	orbitCustom bool
+	isolateKey  string
+	frame       int
+	loading     bool
+}
+
 // kilnCameraFor builds the active `scene3d.Camera` for the current viewport size and Kiln state.
 func (s3d *kilnScene3D) cameraFor(ks KilnState, w, h float32) *scene3d.Camera {
+	return s3d.cameraForSnap(kilnViewportSnap{
+		s3d:         s3d,
+		exampleID:   ks.ExampleID,
+		shading:     ks.Shading,
+		camera:      ks.Camera,
+		azimuth:     ks.Azimuth,
+		orbitYaw:    ks.OrbitYaw,
+		orbitPitch:  ks.OrbitPitch,
+		orbitDist:   ks.OrbitDist,
+		orbitCustom: ks.OrbitCustom,
+		isolateKey:  ks.IsolateKey,
+		frame:       ks.Frame,
+	}, w, h)
+}
+
+func (s3d *kilnScene3D) cameraForSnap(ks kilnViewportSnap, w, h float32) *scene3d.Camera {
 	aspect := float32(16.0 / 9.0)
 	if w > 0 && h > 0 {
 		aspect = w / h
 	}
 	// When using Scene Cam with no isolate, no custom drag, and frame 1, prefer the authored
 	// camera directly so the viewport matches the rendered thumbnail pixel-for-pixel.
-	if ks.Camera == "scene" && ks.IsolateKey == "" && !ks.OrbitCustom && ks.Frame <= 1 && s3d.built != nil {
+	if ks.camera == "scene" && ks.isolateKey == "" && !ks.orbitCustom && ks.frame <= 1 && s3d.built != nil {
 		if camObj, ok := s3d.built.ActiveCameraObject(); ok && camObj != nil {
 			return camObj.SceneCamera(aspect)
 		}
@@ -459,22 +580,22 @@ func (s3d *kilnScene3D) cameraFor(ks KilnState, w, h float32) *scene3d.Camera {
 	yaw := s3d.defaultYaw
 	pitch := s3d.defaultPitch
 
-	if ks.OrbitCustom {
-		yaw = ks.OrbitYaw
-		pitch = ks.OrbitPitch
-		if ks.OrbitDist > 0 {
-			dist = ks.OrbitDist
+	if ks.orbitCustom {
+		yaw = ks.orbitYaw
+		pitch = ks.orbitPitch
+		if ks.orbitDist > 0 {
+			dist = ks.orbitDist
 		}
-	} else if ks.Camera == "orbit" {
-		yaw = s3d.defaultYaw + float32(ks.Azimuth)*math.Pi/180.0
-	} else if ks.Frame > 1 && ks.ExampleID != "pelican" {
+	} else if ks.camera == "orbit" {
+		yaw = s3d.defaultYaw + float32(ks.azimuth)*math.Pi/180.0
+	} else if ks.frame > 1 && ks.exampleID != "pelican" {
 		// Gentle 360-degree turntable playback on timeline scrub/play.
-		yaw = s3d.defaultYaw + float32(ks.Frame-1)/24.0*2.0*math.Pi
+		yaw = s3d.defaultYaw + float32(ks.frame-1)/24.0*2.0*math.Pi
 	}
 
 	// Auto-frame onto the isolated object when isolation is active.
-	if ks.IsolateKey != "" && ks.IsolateKey != "scene" {
-		if minB, maxB, ok := kilnBuiltWorldBounds(s3d.built, ks.IsolateKey); ok {
+	if ks.isolateKey != "" && ks.isolateKey != "scene" {
+		if minB, maxB, ok := kilnBuiltWorldBounds(s3d.built, ks.isolateKey); ok {
 			target = math3d.Vec3{
 				X: (minB.X + maxB.X) * 0.5,
 				Y: (minB.Y + maxB.Y) * 0.5,
@@ -489,7 +610,7 @@ func (s3d *kilnScene3D) cameraFor(ks KilnState, w, h float32) *scene3d.Camera {
 			if rad < 0.25 {
 				rad = 0.5
 			}
-			if !ks.OrbitCustom {
+			if !ks.orbitCustom {
 				dist = rad * 2.5
 				if dist < 1.6 {
 					dist = 1.6
@@ -543,22 +664,44 @@ type kilnGPUFrameKey struct {
 	w, h      int
 }
 
+type kilnGPUScenePair struct {
+	lit  *scenemodel.Renderer
+	clay *scenemodel.Renderer
+	used uint64
+}
+
+func (p *kilnGPUScenePair) close() {
+	if p == nil {
+		return
+	}
+	if p.lit != nil {
+		_ = p.lit.Close()
+		p.lit = nil
+	}
+	if p.clay != nil {
+		_ = p.clay.Close()
+		p.clay = nil
+	}
+}
+
 type kilnGPURenderer struct {
 	dev      *gpu.Device
 	sky      *render3d.SkyboxPipeline
 	skyCube  *render3d.GPUCubemap
 	skyGroup *gpu.BindGroup
 
-	litScene  *scenemodel.Renderer
-	clayScene *scenemodel.Renderer
-	gen       uint64
+	scenes map[uint64]*kilnGPUScenePair
+	useSeq uint64
 
 	lastKey  kilnGPUFrameKey
 	hasDrawn bool
 }
 
 func newKilnGPURenderer(dev *gpu.Device) (*kilnGPURenderer, error) {
-	r := &kilnGPURenderer{dev: dev}
+	r := &kilnGPURenderer{
+		dev:    dev,
+		scenes: make(map[uint64]*kilnGPUScenePair, 6),
+	}
 	var err error
 	if r.sky, err = render3d.NewSkyboxPipeline(nil, dev, render3d.SkyboxPipelineDesc{
 		Label:       "launcher.kiln.sky",
@@ -586,15 +729,40 @@ func newKilnGPURenderer(dev *gpu.Device) (*kilnGPURenderer, error) {
 }
 
 func (r *kilnGPURenderer) closeScenes() {
-	if r.litScene != nil {
-		_ = r.litScene.Close()
-		r.litScene = nil
-	}
-	if r.clayScene != nil {
-		_ = r.clayScene.Close()
-		r.clayScene = nil
+	for id, pair := range r.scenes {
+		pair.close()
+		delete(r.scenes, id)
 	}
 	r.hasDrawn = false
+}
+
+func (r *kilnGPURenderer) scenePair(gen uint64) *kilnGPUScenePair {
+	r.useSeq++
+	if p, ok := r.scenes[gen]; ok {
+		p.used = r.useSeq
+		return p
+	}
+	// Keep up to 6 uploaded GPU scenes cached so switching between built-in examples is instant.
+	const maxCachedGPUScenes = 6
+	if len(r.scenes) >= maxCachedGPUScenes {
+		var oldestID uint64
+		var oldestSeq uint64
+		first := true
+		for id, p := range r.scenes {
+			if first || p.used < oldestSeq {
+				oldestID = id
+				oldestSeq = p.used
+				first = false
+			}
+		}
+		if !first {
+			r.scenes[oldestID].close()
+			delete(r.scenes, oldestID)
+		}
+	}
+	p := &kilnGPUScenePair{used: r.useSeq}
+	r.scenes[gen] = p
+	return p
 }
 
 func (r *kilnGPURenderer) close() {
@@ -616,7 +784,7 @@ func (r *kilnGPURenderer) close() {
 	}
 }
 
-func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnState) {
+func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, ks kilnViewportSnap) {
 	if r == nil || f == nil {
 		return
 	}
@@ -624,21 +792,22 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 	if w <= 0 || h <= 0 {
 		return
 	}
+	s3d := ks.s3d
 	var gen uint64
 	if s3d != nil {
 		gen = s3d.gen
 	}
 	key := kilnGPUFrameKey{
 		gen:       gen,
-		shading:   ks.Shading,
-		camera:    ks.Camera,
-		azimuth:   ks.Azimuth,
-		orbitCust: ks.OrbitCustom,
-		yawQ:      int32(math.Round(float64(ks.OrbitYaw) * 1000)),
-		pitchQ:    int32(math.Round(float64(ks.OrbitPitch) * 1000)),
-		distQ:     int32(math.Round(float64(ks.OrbitDist) * 1000)),
-		isolate:   ks.IsolateKey,
-		frame:     ks.Frame,
+		shading:   ks.shading,
+		camera:    ks.camera,
+		azimuth:   ks.azimuth,
+		orbitCust: ks.orbitCustom,
+		yawQ:      int32(math.Round(float64(ks.orbitYaw) * 1000)),
+		pitchQ:    int32(math.Round(float64(ks.orbitPitch) * 1000)),
+		distQ:     int32(math.Round(float64(ks.orbitDist) * 1000)),
+		isolate:   ks.isolateKey,
+		frame:     ks.frame,
 		w:         w,
 		h:         h,
 	}
@@ -646,9 +815,8 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 		return
 	}
 
-	// Wireframe mode is drawn crisply on the transparent DebugDraw canvas overlay;
-	// clear the GPU surface to dark viewport tone.
-	if s3d == nil || s3d.built == nil || ks.Shading == "wire" {
+	// Wireframe mode or loading placeholder clears the GPU surface to dark viewport tone.
+	if s3d == nil || s3d.built == nil || ks.shading == "wire" {
 		pass := f.BeginRenderPass(gpu.RenderPassDesc{
 			Label:            "launcher.kiln.clear",
 			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x0B0F18)}},
@@ -661,12 +829,7 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 		return
 	}
 
-	if r.gen != s3d.gen {
-		r.closeScenes()
-		r.gen = s3d.gen
-	}
-
-	useClay := ks.Shading == "clay" && s3d.clayBuilt != nil
+	useClay := ks.shading == "clay" && s3d.clayBuilt != nil
 	activeBuilt := s3d.built
 	activeWorld := s3d.world
 	if useClay {
@@ -674,15 +837,16 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 		activeWorld = s3d.clayWorld
 	}
 
-	applyKilnIsolation(activeBuilt, ks.IsolateKey)
-	applyKilnFramePose(s3d, activeBuilt, ks.Frame)
+	applyKilnIsolation(activeBuilt, ks.isolateKey)
+	applyKilnFramePose(s3d, activeBuilt, ks.frame)
 	if activeWorld != nil {
 		activeWorld.UpdateTransforms()
 	}
 
+	pair := r.scenePair(s3d.gen)
 	var activeRenderer *scenemodel.Renderer
 	if useClay {
-		if r.clayScene == nil {
+		if pair.clay == nil {
 			sr, err := scenemodel.NewRenderer(nil, r.dev, s3d.clayBuilt, scenemodel.RendererOptions{
 				Label:       "launcher.kiln.clay",
 				DepthFormat: kilnViewportDepthFormat,
@@ -690,11 +854,11 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 			if err != nil {
 				return
 			}
-			r.clayScene = sr
+			pair.clay = sr
 		}
-		activeRenderer = r.clayScene
+		activeRenderer = pair.clay
 	} else {
-		if r.litScene == nil {
+		if pair.lit == nil {
 			sr, err := scenemodel.NewRenderer(nil, r.dev, s3d.built, scenemodel.RendererOptions{
 				Label:       "launcher.kiln.lit",
 				DepthFormat: kilnViewportDepthFormat,
@@ -702,13 +866,13 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 			if err != nil {
 				return
 			}
-			r.litScene = sr
+			pair.lit = sr
 		}
-		activeRenderer = r.litScene
+		activeRenderer = pair.lit
 	}
 
 	shading := scenemodel.ShadingLit
-	if ks.Shading == "normal" {
+	if ks.shading == "normal" {
 		shading = scenemodel.ShadingNormal
 	}
 	if err := activeRenderer.SetShading(shading); err != nil {
@@ -716,7 +880,7 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 	}
 	activeRenderer.SetViewport(float32(w), float32(h))
 
-	cam := s3d.cameraFor(ks, float32(w), float32(h))
+	cam := s3d.cameraForSnap(ks, float32(w), float32(h))
 	useSceneLights := activeBuilt.HasSceneLighting() && !useClay
 	if useSceneLights {
 		if _, err := activeRenderer.PrepareScene(cam); err != nil {
@@ -730,7 +894,7 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 	}
 
 	clearCol := core.RGB(0x141822)
-	if ks.Shading == "normal" {
+	if ks.shading == "normal" {
 		clearCol = core.RGB(0x808080)
 	} else if useSceneLights {
 		clearCol = activeRenderer.ClearColor(clearCol)
@@ -746,7 +910,7 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 	if pass == nil {
 		return
 	}
-	if ks.Shading != "normal" {
+	if ks.shading != "normal" {
 		if useSceneLights {
 			activeRenderer.DrawSky(pass)
 		} else if !useClay {
@@ -766,6 +930,9 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, s3d *kilnScene3D, ks KilnSta
 func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	var r *kilnGPURenderer
 	gpuActive := core.NewSignal(cx, false)
+	// orbitRev updates only the viewport HUD and debug canvas during mouse drag / wheel zoom,
+	// avoiding full-application UI tree rebuilds on every pointer-move event.
+	orbitRev := core.NewSignal(cx, uint64(0))
 	drop := func() {
 		if r != nil {
 			r.close()
@@ -785,6 +952,8 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 			Height: core.Pt(420),
 		},
 		Draw: func(d *core.Drawing, s core.Size) {
+			_ = rev.Get()
+			_ = orbitRev.Get()
 			ks := l.Kiln()
 			s3d := l.KilnScene3D()
 			w, h := float32(s.Width), float32(s.Height)
@@ -794,7 +963,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 
 			// Fallback when scene has no 3D geometry (2D-only scene) or seeded prototype mode.
 			if s3d == nil || s3d.built == nil {
-				if l.IsSeeded() {
+				if l.IsSeeded() || ks.Loading {
 					return
 				}
 				drawKilnRealSceneSchematic(d, ks, w, h)
@@ -912,6 +1081,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 			lastX, lastY = float64(ev.Position.X), float64(ev.Position.Y)
 			if dx != 0 || dy != 0 {
 				l.OrbitKilnDrag(dx, dy)
+				orbitRev.Set(orbitRev.Get() + 1)
 			}
 		},
 		OnMouseUp: func(ev core.MouseButtonEvent) {
@@ -920,18 +1090,21 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 		OnWheel: func(ev core.WheelEvent) {
 			if ev.Delta.Y != 0 {
 				l.ZoomKiln(float32(ev.Delta.Y))
+				orbitRev.Set(orbitRev.Get() + 1)
 			}
 		},
 		Children: []core.Node{
 			overlayCanvas,
-			// HUD badges (dynamic on rev)
+			// HUD badges (dynamic on rev and local orbitRev)
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				_ = rev.Get()
+				_ = orbitRev.Get()
 				applyPalette(cx.Env().Dark())
 				ks := l.Kiln()
 				s3d := l.KilnScene3D()
-				hudKids := []core.Node{
-					core.View{
+				hudKids := []core.Node{}
+				if ks.OverlayText != "" {
+					hudKids = append(hudKids, core.View{
 						Style: core.Style{
 							Position:     core.Absolute,
 							Top:          core.Pt(10),
@@ -943,7 +1116,40 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 						Children: []core.Node{
 							core.Text{TestID: "kiln-overlay-badge", Content: ks.OverlayText, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colWhite}},
 						},
-					},
+					})
+				}
+				if ks.Loading {
+					loadText := l.tr("正在加载 3D 场景...", "Loading 3D scene...")
+					if ks.LoadingLabel != "" {
+						loadText = l.tr("正在加载 ", "Loading ") + ks.LoadingLabel + "..."
+					}
+					hudKids = append(hudKids, core.View{
+						Style: core.Style{
+							Position:       core.Absolute,
+							Top:            core.Pt(0),
+							Left:           core.Pt(0),
+							Right:          core.Pt(0),
+							Bottom:         core.Pt(0),
+							AlignItems:     core.AlignCenter,
+							JustifyContent: core.JustifyCenter,
+							Background:     core.RGBA(0x0B0F18, 0.52),
+						},
+						Children: []core.Node{
+							core.View{
+								TestID: "kiln-loading-badge",
+								Style: core.Style{
+									Padding:      core.Symmetric(8, 16),
+									CornerRadius: 8,
+									Background:   core.RGBA(0x0F172A, 0.92),
+									BorderWidth:  1,
+									BorderColor:  core.RGBA(0x94A3B8, 0.25),
+								},
+								Children: []core.Node{
+									core.Text{Content: loadText, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colWhite}},
+								},
+							},
+						},
+					})
 				}
 				if s3d != nil && s3d.triCount > 0 {
 					meta := fmt.Sprintf("%s · %d tris", l.tr("拖拽旋转 · 滚轮缩放", "Drag to orbit · Scroll to zoom"), s3d.triCount)
@@ -1022,9 +1228,7 @@ func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core
 			if r == nil {
 				return
 			}
-			ks := l.Kiln()
-			s3d := l.KilnScene3D()
-			r.renderFrame(f, s3d, ks)
+			r.renderFrame(f, l.kilnViewportSnap())
 		},
 		OnDeviceLost: func(gpu.DeviceLostEvent) { drop() },
 		OnError: func(err gpu.Error) {

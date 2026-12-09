@@ -71,8 +71,6 @@ layers:
     objects:
       - id: landing_pad
         name: Hex Landing Pad
-        csg:
-          op: union
         children:
           - id: pad_base
             csg: {shape: cylinder, radius: 2.35, topRadius: 2.20, height: 0.22, segments: 6}
@@ -91,17 +89,20 @@ layers:
       - id: drone_hull
         name: Ceramic Main Hull
         "y": 1.50
-        csg:
-          op: union
         children:
-          - id: chassis_core
-            csg: {shape: box, size: [1.55, 0.95, 1.35], bevel: 0.22, bevelSegments: 4}
-            material: materials/ceramic_white.material.yaml
-          - id: visor_recess
-            csg: {shape: cylinder, radius: 0.34, height: 0.38, segments: 28, op: subtract}
-            material: materials/gunmetal.material.yaml
-            posZ: 0.62
-            rotX: 1.5708
+          - id: chassis_body
+            name: Chassis Core
+            csg:
+              op: union
+            children:
+              - id: chassis_core
+                csg: {shape: box, size: [1.55, 0.95, 1.35], bevel: 0.22, bevelSegments: 4}
+                material: materials/ceramic_white.material.yaml
+              - id: visor_recess
+                csg: {shape: cylinder, radius: 0.34, height: 0.38, segments: 28, op: subtract}
+                material: materials/gunmetal.material.yaml
+                posZ: 0.62
+                rotX: 1.5708
           - id: top_shell
             csg: {shape: box, size: [1.22, 0.26, 1.05], bevel: 0.08, bevelSegments: 3}
             material: materials/cobalt_armor.material.yaml
@@ -140,8 +141,6 @@ layers:
         name: Port Ion Thruster
         x: -1.32
         "y": 1.38
-        csg:
-          op: union
         children:
           - id: arm_l
             csg: {shape: box, size: [0.58, 0.18, 0.22], bevel: 0.04}
@@ -167,8 +166,6 @@ layers:
         name: Starboard Ion Thruster
         x: 1.32
         "y": 1.38
-        csg:
-          op: union
         children:
           - id: arm_r
             csg: {shape: box, size: [0.58, 0.18, 0.22], bevel: 0.04}
