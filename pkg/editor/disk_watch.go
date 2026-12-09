@@ -31,6 +31,8 @@ const (
 	DiskFileClip        DiskFileKind = "clip"
 	DiskFilePermissions DiskFileKind = "permissions"
 	DiskFilePlacement   DiskFileKind = "placement"
+	DiskFileMaterial    DiskFileKind = "material"
+	DiskFileCutscene    DiskFileKind = "cutscene"
 )
 
 // ErrDiskConflict is returned by Save, SaveFile, SaveProject, and SaveClipFile when the target file on disk changed since the editor opened or last saved it, refusing to overwrite external changes until the user confirms.
@@ -1311,11 +1313,47 @@ func (e *Editor) PollDiskChanges() DiskPollResult {
 		res.Reloaded = append(res.Reloaded, DiskFilePlacement)
 	}
 
+	// 7. Check open *.material.yaml for clean external edits.
+	if e.checkMaterialDiskChanges() {
+		res.Reloaded = append(res.Reloaded, DiskFileMaterial)
+	}
+
+	// 8. Check open *.cutscene.yaml for clean external edits.
+	if e.checkCutsceneDiskChanges() {
+		res.Reloaded = append(res.Reloaded, DiskFileCutscene)
+	}
+
 	if res.TreeChanged || len(res.Reloaded) > 0 || hadConflictUpdate {
 		e.syncDiskWatchTargets()
 		e.notify()
 	}
 	return res
+}
+
+func (e *Editor) checkMaterialDiskChanges() bool {
+	if e == nil || e.material == nil || e.material.path == "" || e.MaterialDirty() {
+		return false
+	}
+	raw, err := os.ReadFile(e.material.path)
+	if err != nil || string(raw) == string(e.material.saved) {
+		return false
+	}
+	if err := e.OpenMaterialFile(e.material.path); err != nil {
+		return false
+	}
+	e.assetsRev++
+	return true
+}
+
+func (e *Editor) checkCutsceneDiskChanges() bool {
+	if e == nil || e.cutscene.doc == nil || e.cutscene.meta.path == "" || e.CutsceneDirty() {
+		return false
+	}
+	raw, err := os.ReadFile(e.cutscene.meta.path)
+	if err != nil || string(raw) == string(e.cutscene.saved) {
+		return false
+	}
+	return e.OpenCutsceneFile(e.cutscene.meta.path) == nil
 }
 
 func (e *Editor) setReloadNotice(n DiskReloadNotice) {

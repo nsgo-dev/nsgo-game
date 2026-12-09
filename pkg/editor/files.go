@@ -281,7 +281,7 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 									if ed.Playing() || p == "" || slices.ContainsFunc(files.Get().files, func(f ProjectFile) bool { return f.Path == p && f.Dir }) {
 										return true
 									}
-									if isMaterialFile(p) || isStatesFile(p) || isCutsceneFile(p) || isTilesetFile(p) || isParticleFilePath(p) || isRoomsFile(p) || isRigFile(p) || isGridMapFile(p) || isScreenFile(p) || isPlaytestReportFile(p) {
+									if isMaterialFile(p) || isStatesFile(p) || isCutsceneFile(p) || isTilesetFile(p) || isParticleFilePath(p) || isRoomsFile(p) || isRigFile(p) || isGridMapFile(p) || isTerrainFile(p) || isDataTableFile(p) || isAnimationFile(p) || isScreenFile(p) || isPlaytestReportFile(p) {
 										return false
 									}
 									return p == ed.ScenePath || !isProjectScene(ed.Project, p)
@@ -305,6 +305,12 @@ func FilesView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 											ed.report(ed.OpenRigProjectFile(p, ""))
 										case isGridMapFile(p):
 											ed.report(ed.OpenGridMapProjectFile(p))
+										case isTerrainFile(p):
+											ed.report(ed.OpenTerrainProjectFile(p))
+										case isDataTableFile(p):
+											ed.report(ed.OpenDataTableProjectFile(p))
+										case isAnimationFile(p):
+											ed.report(ed.OpenClipProjectFile(p))
 										case isScreenFile(p):
 											ed.report(ed.OpenHUDScreen(p))
 										case isPlaytestReportFile(p):

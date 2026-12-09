@@ -238,11 +238,24 @@ func (r *createProjectRun) runPendingFinish() {
 	})
 }
 
+// StartExample describes one curated example project or scene that can be opened directly from the Start Screen.
+type StartExample struct {
+	// ID uniquely identifies the example.
+	ID string
+	// Title is the human-readable example title.
+	Title string
+	// Badge is an optional short tag such as "3D" or "2D".
+	Badge string
+	// Path is the project directory, game.yaml, or scene YAML file to open.
+	Path string
+}
+
 type startScreenState struct {
 	mu                 sync.Mutex
 	open               bool
 	hasEnteredEditor   bool
 	templates          []ProjectTemplate
+	examples           []StartExample
 	filter             string // dimension filter: "all", "2d", "3d"
 	genreFilter        string // "all" or a genre such as "puzzle", "co-op"
 	orientationFilter  string // "all", "landscape", "portrait", "any"
@@ -455,6 +468,70 @@ func (e *Editor) SetProjectTemplates(tmpls []ProjectTemplate) {
 		return
 	}
 	e.notify()
+}
+
+// StartExamples returns the curated example projects/scenes shown in the Start Screen sidebar.
+func (e *Editor) StartExamples() []StartExample {
+	if e == nil {
+		return nil
+	}
+	e.startScreen.mu.Lock()
+	defer e.startScreen.mu.Unlock()
+	return slices.Clone(e.startScreen.examples)
+}
+
+// SetStartExamples configures the curated example projects/scenes shown in the Start Screen sidebar.
+func (e *Editor) SetStartExamples(examples []StartExample) {
+	if e == nil {
+		return
+	}
+	e.ensureStartScreenInit()
+	e.startScreen.mu.Lock()
+	e.startScreen.examples = slices.Clone(examples)
+	e.startScreen.mu.Unlock()
+	e.notify()
+}
+
+// OpenStartExample opens a curated example target (project directory, game.yaml, or a scene YAML file inside a project).
+func (e *Editor) OpenStartExample(target string) error {
+	if e == nil || strings.TrimSpace(target) == "" {
+		return nil
+	}
+	clean := filepath.Clean(target)
+	info, err := os.Stat(clean)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() || filepath.Base(clean) == "game.yaml" {
+		return e.RequestOpenProject(clean)
+	}
+	// Scene file: find enclosing game.yaml so assets/models/materials resolve against the project root.
+	dir := filepath.Dir(clean)
+	for cur := dir; ; {
+		if _, err := os.Stat(filepath.Join(cur, "game.yaml")); err == nil {
+			if err := e.OpenProject(cur); err != nil {
+				return err
+			}
+			rel, relErr := filepath.Rel(cur, clean)
+			if relErr == nil {
+				if err := e.OpenScene(filepath.ToSlash(rel)); err != nil {
+					return err
+				}
+			}
+			e.SetStartScreenOpen(false)
+			return nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if err := e.OpenFile(clean); err != nil {
+		return err
+	}
+	e.SetStartScreenOpen(false)
+	return nil
 }
 
 // residueTemplates converts the configured project templates into the form internal/templateresidue expects.

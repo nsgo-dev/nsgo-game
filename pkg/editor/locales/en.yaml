@@ -630,6 +630,11 @@ strings:
   assetGenExtra.statusPickedIDWritten: Picked {id} · written
   assetGenExtra.statusPickedWritten: Picked · written
   assetImport.addPoint: Add Point
+  assetImport.collisionAlpha: Alpha (traced)
+  assetImport.collisionBox: Box
+  assetImport.collisionEllipse: Ellipse
+  assetImport.collisionNone: None
+  assetImport.collisionPolygon: Polygon
   assetImport.addPointBtn: Add
   assetImport.addPointBtnLabel: Add named image point
   assetImport.addPointTooltip: Add a named image point (such as muzzle, hand, or feet) and drag it on the preview
@@ -2471,6 +2476,7 @@ strings:
   firstRun.tipGotIt: Got it
   firstRun.tipNext: Next
   firstRun.tipStepOf: '{current} of {total}'
+  firstRun.backToStart: Back to Start
   firstRun.tryAgain: Try again
   firstRun.whatHappensNext: WHAT HAPPENS NEXT
   gizmo.rotate: Rotate
@@ -2938,7 +2944,12 @@ strings:
   inspectorExtra.repeatH: Repeat H
   inspectorExtra.repeatHeight: Repeat Height
   inspectorExtra.repeatW: Repeat W
+  inspectorExtra.autoscrollX: Autoscroll X
+  inspectorExtra.autoscrollY: Autoscroll Y
+  inspectorExtra.layerOpacity: Opacity
+  inspectorExtra.layerTint: Tint
   inspectorExtra.repeatWidth: Repeat Width
+  inspectorExtra.section.layerAppearance: APPEARANCE & AUTOSCROLL
   inspectorExtra.screenSpaceNote: Screen-space layers ignore camera parallax and repeat.
   inspectorExtra.section.camera3d: CAMERA 3D
   inspectorExtra.section.light3d: LIGHT 3D
@@ -3478,6 +3489,29 @@ strings:
   palette.pluginToolDesc: Plugin tool ({plugin})
   palette.projectFile: Project file
   palette.searchLabel: Search commands, nodes, and files
+  panel.animation: Animation
+  panel.assets: Assets
+  panel.bakeExport3d: 3D Bake & Export
+  panel.dataTable: Data Table
+  panel.environment: Scene Environment
+  panel.files: Files
+  panel.inspector: Inspector
+  panel.layers: Layers
+  panel.library: Library
+  panel.localization: Localization
+  panel.material: Material
+  panel.navMesh: 3D NavMesh
+  panel.output: Output
+  panel.particles: Particles
+  panel.problems: Problems
+  panel.profiler: Profiler
+  panel.rig: 2D Rig
+  panel.sceneTree: Scene
+  panel.search: Search
+  panel.states: States
+  panel.terrain: Terrain
+  panel.tileset: Tileset
+  panel.viewport: Viewport
   parameters.boundChip: Bound to parameter {name}; editing updates its default
   parameters.inheritedSection: BASE PARAMETERS
   parameters.promote: Promote to parameter
@@ -4143,6 +4177,9 @@ strings:
   projectSettings.window.minWidthLabel: Window Min Width
   projectSettings.window.resizable: Resizable
   projectSettings.window.resizableHelp: Allow players to resize the desktop window
+  projectSettings.window.fullscreen: Fullscreen
+  projectSettings.window.fullscreenHelp: Request fullscreen mode when the game window starts.
+  projectSettings.window.fullscreenLabel: Start in fullscreen
   projectSettings.window.resizableLabel: Window Resizable
   projectSettings.window.title: Title
   projectSettings.window.titleBar: Title bar
@@ -4456,6 +4493,7 @@ strings:
   saveStatus.saving: Saving…
   scene.untitled: Untitled
   scene.untitledScene: Untitled Scene
+  sceneFile.closeWindow: Close window
   sceneTree.active: active
   sceneTree.addEmptyObject: Add Empty Object
   sceneTree.addLayer: Add Layer
@@ -5053,6 +5091,7 @@ strings:
   startScreen.pickedTemplateDefault: 'Template: Starter'
   startScreen.projectNameLabel: Project name
   startScreen.projectNamePlaceholder: my-game
+  startScreen.examplesHeading: EXAMPLES
   startScreen.recentHeading: RECENT
   startScreen.relTime.daysAgo: '{count} days ago'
   startScreen.relTime.hoursAgo: '{count} hours ago'

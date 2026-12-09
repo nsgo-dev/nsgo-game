@@ -48,7 +48,7 @@ func AssetImportKindFor(relPath string) AssetImportKind {
 		return AssetImportAudio
 	case ".ttf", ".otf":
 		return AssetImportFont
-	case ".gltf", ".glb":
+	case ".gltf", ".glb", ".obj", ".stl":
 		return AssetImportModel
 	default:
 		return AssetImportNone

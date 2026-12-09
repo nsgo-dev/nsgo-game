@@ -995,11 +995,11 @@ func imageImportFields(
 		},
 	}
 	collisionModeOpts := []ui.Option[string]{
-		{Value: "", Label: "None"},
-		{Value: "alpha", Label: "Alpha (traced)"},
-		{Value: "box", Label: "Box"},
-		{Value: "ellipse", Label: "Ellipse"},
-		{Value: "polygon", Label: "Polygon"},
+		{Value: "", Label: ed.T("assetImport.collisionNone")},
+		{Value: "alpha", Label: ed.T("assetImport.collisionAlpha")},
+		{Value: "box", Label: ed.T("assetImport.collisionBox")},
+		{Value: "ellipse", Label: ed.T("assetImport.collisionEllipse")},
+		{Value: "polygon", Label: ed.T("assetImport.collisionPolygon")},
 	}
 
 	activeCollisionCell := func() int {

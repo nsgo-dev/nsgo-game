@@ -151,6 +151,7 @@ type PanelInfo struct {
 type builtinPanelSpec struct {
 	key         string
 	title       string
+	titleKey    string
 	defaultDock Dock
 	// persistent panels stay shown whenever available unless listed in hidden.
 	// non-persistent panels (toggleable / document-contextual) follow their own open flag on Editor.
@@ -159,30 +160,30 @@ type builtinPanelSpec struct {
 }
 
 var builtinPanelSpecs = []builtinPanelSpec{
-	{key: PanelViewport, title: "Viewport", defaultDock: DockLeft, persistent: true, closable: false},
-	{key: PanelSceneTree, title: "Scene", defaultDock: DockLeft, persistent: true, closable: true},
-	{key: PanelLayers, title: "Layers", defaultDock: DockLeft, persistent: false, closable: true},
-	{key: PanelAssets, title: "Assets", defaultDock: DockLeft, persistent: false, closable: true},
-	{key: PanelFiles, title: "Files", defaultDock: DockLeft, persistent: false, closable: true},
-	{key: PanelLibrary, title: "Library", defaultDock: DockLeft, persistent: false, closable: true},
-	{key: PanelInspector, title: "Inspector", defaultDock: DockRight, persistent: true, closable: true},
-	{key: PanelProblems, title: "Problems", defaultDock: DockBottom, persistent: true, closable: true},
-	{key: PanelOutput, title: "Output", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelProfiler, title: "Profiler", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelVisualLog, title: "Visual Log", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelSearch, title: "Search", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelAnimation, title: "Animation", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelStates, title: "States", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelTileset, title: "Tileset", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelTerrain, title: "Terrain", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelRig, title: "2D Rig", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelParticles, title: "Particles", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelMaterial, title: "Material", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelEnvironment, title: "Scene Environment", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelBakeExport3D, title: "3D Bake & Export", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelDataTable, title: "Data Table", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelNavMesh, title: "3D NavMesh", defaultDock: DockBottom, persistent: false, closable: true},
-	{key: PanelLocalization, title: "Localization", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelViewport, title: "Viewport", titleKey: "panel.viewport", defaultDock: DockLeft, persistent: true, closable: false},
+	{key: PanelSceneTree, title: "Scene", titleKey: "panel.sceneTree", defaultDock: DockLeft, persistent: true, closable: true},
+	{key: PanelLayers, title: "Layers", titleKey: "panel.layers", defaultDock: DockLeft, persistent: false, closable: true},
+	{key: PanelAssets, title: "Assets", titleKey: "panel.assets", defaultDock: DockLeft, persistent: false, closable: true},
+	{key: PanelFiles, title: "Files", titleKey: "panel.files", defaultDock: DockLeft, persistent: false, closable: true},
+	{key: PanelLibrary, title: "Library", titleKey: "panel.library", defaultDock: DockLeft, persistent: false, closable: true},
+	{key: PanelInspector, title: "Inspector", titleKey: "panel.inspector", defaultDock: DockRight, persistent: true, closable: true},
+	{key: PanelProblems, title: "Problems", titleKey: "panel.problems", defaultDock: DockBottom, persistent: true, closable: true},
+	{key: PanelOutput, title: "Output", titleKey: "panel.output", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelProfiler, title: "Profiler", titleKey: "panel.profiler", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelVisualLog, title: "Visual Log", titleKey: "visualLog.title", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelSearch, title: "Search", titleKey: "panel.search", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelAnimation, title: "Animation", titleKey: "panel.animation", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelStates, title: "States", titleKey: "panel.states", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelTileset, title: "Tileset", titleKey: "panel.tileset", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelTerrain, title: "Terrain", titleKey: "panel.terrain", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelRig, title: "2D Rig", titleKey: "panel.rig", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelParticles, title: "Particles", titleKey: "panel.particles", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelMaterial, title: "Material", titleKey: "panel.material", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelEnvironment, title: "Scene Environment", titleKey: "panel.environment", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelBakeExport3D, title: "3D Bake & Export", titleKey: "panel.bakeExport3d", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelDataTable, title: "Data Table", titleKey: "panel.dataTable", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelNavMesh, title: "3D NavMesh", titleKey: "panel.navMesh", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelLocalization, title: "Localization", titleKey: "panel.localization", defaultDock: DockBottom, persistent: false, closable: true},
 }
 
 func builtinSpec(key string) (builtinPanelSpec, bool) {
@@ -1565,7 +1566,7 @@ func (e *Editor) Panels() []PanelInfo {
 		}
 		out = append(out, PanelInfo{
 			Key:         spec.key,
-			Title:       spec.title,
+			Title:       e.panelTitle(spec.key),
 			DefaultDock: spec.defaultDock,
 			Visible:     e.panelVisibleInActive(spec.key),
 			Available:   e.canTogglePanel(spec.key),
@@ -1749,10 +1750,12 @@ func (e *Editor) activePluginPanel(key string) (*Plugin, *Panel, bool) {
 }
 
 func (e *Editor) panelTitle(key string) string {
-	if key == PanelVisualLog {
-		return e.T("visualLog.title")
-	}
 	if spec, ok := builtinSpec(key); ok {
+		if spec.titleKey != "" {
+			if t := e.T(spec.titleKey); t != "" && t != spec.titleKey {
+				return t
+			}
+		}
 		return spec.title
 	}
 	if p, pn, ok := e.registeredPluginPanel(key); ok {
@@ -1832,7 +1835,7 @@ func (e *Editor) dockSyncKey() string {
 	if e.BakeExport3DOpen() && e.Doc != nil {
 		mask |= 1 << 21
 	}
-	fmt.Fprintf(&b, "%d:%x:%d", e.dock.rev, mask, int(e.preferredInspectorWidth()))
+	fmt.Fprintf(&b, "%d:%x:%d:%s", e.dock.rev, mask, int(e.preferredInspectorWidth()), e.ResolvedLanguage())
 	for _, p := range e.activePlugins() {
 		for _, pn := range p.Panels {
 			b.WriteByte('|')

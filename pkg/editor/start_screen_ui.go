@@ -36,6 +36,17 @@ func templateSwatchColor(p theme.Palette, name string) core.Color {
 		"idle":           swatch(p.Added.Fg, 0.16),
 		"visualnovel":    swatch(p.Agent.Fg, 0.24),
 		"rhythm":         swatch(p.Accent.Fg, 0.18),
+		"coop2d":         swatch(p.Added.Fg, 0.24),
+		"farm2d":         swatch(p.Warning.Fg, 0.22),
+		"league2d":       swatch(p.Accent.Fg, 0.22),
+		"match3":         swatch(p.Removed.Fg, 0.20),
+		"merge2d":        swatch(p.Changed.Fg, 0.20),
+		"metroidvania2d": swatch(p.Agent.Fg, 0.20),
+		"physics2d":      swatch(p.Accent.Fg, 0.16),
+		"shell2d":        swatch(p.Changed.Fg, 0.18),
+		"survivors2d":    swatch(p.Removed.Fg, 0.24),
+		"tap2d":          swatch(p.Warning.Fg, 0.16),
+		"versus2d":       swatch(p.Changed.Fg, 0.22),
 	}
 	if col, ok := swatches[strings.ToLower(name)]; ok {
 		return col
@@ -205,6 +216,61 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 					navBtn("start-open-demo", ed.T("startScreen.openDemo"), false, lucide.Play, func() {
 						ed.report(ed.RequestOpenDemo())
 					}),
+				},
+			},
+			// EXAMPLES section appears when curated examples are registered (e.g., showcase3d, lantern3d).
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					return len(ed.StartExamples()) > 0
+				},
+				Then: func(cx *core.Scope) core.Node {
+					examples := ed.StartExamples()
+					rows := make([]core.Node, 0, len(examples))
+					for _, ex := range examples {
+						exCopy := ex
+						rows = append(rows, ui.Button{
+							TestID:  "start-example-" + exCopy.ID,
+							Text:    exCopy.Title,
+							Icon:    lucide.Box,
+							Variant: ui.ButtonGhost,
+							Size:    ui.SizeSmall,
+							Tint:    func() core.Color { return p.TextSecondary },
+							TextStyle: core.Style{
+								FontSize:   12.5,
+								FontWeight: 500,
+								Color:      p.TextSecondary,
+							},
+							Style: core.Style{
+								Width:          core.Pct(100),
+								Height:         core.Pt(30),
+								JustifyContent: core.JustifyStart,
+								Padding:        core.Symmetric(0, 12),
+								CornerRadius:   6,
+							},
+							OnPress: func() {
+								ed.report(ed.OpenStartExample(exCopy.Path))
+							},
+						})
+					}
+					return core.View{
+						TestID: "start-examples-section",
+						Style:  core.Style{Gap: 8},
+						Children: []core.Node{
+							core.View{Style: core.Style{Height: core.Pt(1), Background: p.Line}},
+							core.Text{
+								TestID:  "start-examples-heading",
+								Content: ed.T("startScreen.examplesHeading"),
+								Style: core.Style{
+									FontSize:      11,
+									FontWeight:    600,
+									LetterSpacing: 0.7,
+									Color:         p.TextMuted,
+								},
+							},
+							core.View{Style: core.Style{Gap: 2}, Children: rows},
+						},
+					}
 				},
 			},
 			// RECENT section appears only once there are recent projects (matching FirstRun.dc.html / Start.dc.html).

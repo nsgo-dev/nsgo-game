@@ -184,7 +184,7 @@ func bindSceneFileHooks(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], di
 			ed.saveViewStateQuietly()
 			if ed.HasPendingAgentTurn() {
 				c.Cancel()
-				ed.askPendingTurn("Close window", func() {
+				ed.askPendingTurn(ed.T("sceneFile.closeWindow"), func() {
 					if !ed.HasUnsavedChanges() {
 						cx.Post(w.Close)
 						return

@@ -102,6 +102,9 @@ const gameEditorTag = "gameeditor"
 func configureEditorStartScreen(ed *editor.Editor, a *app) {
 	ed.SetMinGoVersion(templateMinGoVersion())
 	ed.SetProjectTemplates(editorTemplatesFromRegistry())
+	if examples := discoverStartExamples(); len(examples) > 0 {
+		ed.SetStartExamples(examples)
+	}
 	ed.CreateProject = func(_ context.Context, req editor.CreateProjectRequest, stdout, stderr io.Writer) error {
 		return createProject(createProjectOptions{
 			dir:      req.TargetDir(),
@@ -257,4 +260,62 @@ func runGoIn(dir string, args []string, stdout, stderr io.Writer) error {
 // newDemoEditor returns an editor on the built-in demo room, also used to open a scene outside any project with the demo's atlases and physics components.
 func newDemoEditor() (*editor.Editor, error) {
 	return editor.NewDemo()
+}
+
+// discoverStartExamples locates curated repository examples (such as showcase3d and lantern3d)
+// when the editor is launched from inside a checkout of nsgo-dev/game.
+func discoverStartExamples() []editor.StartExample {
+	roots := []string{}
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		roots = append(roots, cwd)
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		roots = append(roots, filepath.Dir(exe))
+	}
+	var examplesDir string
+	for _, start := range roots {
+		for cur := start; ; {
+			cand := filepath.Join(cur, "examples")
+			if info, err := os.Stat(cand); err == nil && info.IsDir() {
+				if _, err := os.Stat(filepath.Join(cand, "showcase3d", "assets", "square.scene.yaml")); err == nil {
+					examplesDir = cand
+					break
+				}
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+		if examplesDir != "" {
+			break
+		}
+	}
+	if examplesDir == "" {
+		return nil
+	}
+	candidates := []struct {
+		id    string
+		title string
+		badge string
+		rel   string
+	}{
+		{"showcase3d", "Showcase 3D", "3D", filepath.Join("showcase3d", "assets", "square.scene.yaml")},
+		{"lantern3d", "Lantern Shrine 3D", "3D", filepath.Join("lantern3d", "assets", "shrine.scene.yaml")},
+		{"fieldmedic", "Field Medic", "2D", "fieldmedic"},
+	}
+	var out []editor.StartExample
+	for _, c := range candidates {
+		full := filepath.Join(examplesDir, c.rel)
+		if _, err := os.Stat(full); err == nil {
+			out = append(out, editor.StartExample{
+				ID:    c.id,
+				Title: c.title,
+				Badge: c.badge,
+				Path:  full,
+			})
+		}
+	}
+	return out
 }

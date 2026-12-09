@@ -1273,6 +1273,90 @@ func layerInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], la
 				}
 			},
 		}),
+
+		sectionHeader(ed.T("inspectorExtra.section.layerAppearance")),
+		layerFieldRow("tint", ed.T("inspectorExtra.layerTint"), ui.Input{
+			TestID:      "inspector-layer-tint",
+			Label:       ed.T("inspectorExtra.layerTint"),
+			Placeholder: "#ffffff",
+			Disabled:    disabled,
+			Value: func() string {
+				if l := layer(); l != nil {
+					return l.Tint
+				}
+				return ""
+			},
+			OnChange: func(v string) {
+				if l := layer(); l != nil {
+					op := float32(1)
+					if l.Opacity != nil {
+						op = *l.Opacity
+					}
+					ed.report(ed.SetLayerAppearance(layerName, strings.TrimSpace(v), op))
+				}
+			},
+		}),
+		layerFieldRow("opacity", ed.T("inspectorExtra.layerOpacity"), ui.NumberInput{
+			TestID:   "inspector-layer-opacity",
+			Label:    ed.T("inspectorExtra.layerOpacity"),
+			Min:      0,
+			Max:      1,
+			Step:     0.05,
+			Format:   formatFloat,
+			Disabled: disabled,
+			Value: func() float64 {
+				if l := layer(); l != nil && l.Opacity != nil {
+					return float64(*l.Opacity)
+				}
+				return 1
+			},
+			OnChange: func(v float64) {
+				if v < 0 {
+					v = 0
+				} else if v > 1 {
+					v = 1
+				}
+				if l := layer(); l != nil {
+					ed.report(ed.SetLayerAppearance(layerName, l.Tint, float32(v)))
+				}
+			},
+		}),
+		layerFieldRow("autoscrollX", ed.T("inspectorExtra.autoscrollX"), ui.NumberInput{
+			TestID:   "inspector-layer-autoscroll-x",
+			Label:    ed.T("inspectorExtra.autoscrollX"),
+			Step:     5,
+			Format:   formatFloat,
+			Disabled: disabled,
+			Value: func() float64 {
+				if l := layer(); l != nil {
+					return float64(l.AutoscrollX)
+				}
+				return 0
+			},
+			OnChange: func(v float64) {
+				if l := layer(); l != nil {
+					ed.report(ed.SetLayerAutoscroll(layerName, float32(v), l.AutoscrollY))
+				}
+			},
+		}),
+		layerFieldRow("autoscrollY", ed.T("inspectorExtra.autoscrollY"), ui.NumberInput{
+			TestID:   "inspector-layer-autoscroll-y",
+			Label:    ed.T("inspectorExtra.autoscrollY"),
+			Step:     5,
+			Format:   formatFloat,
+			Disabled: disabled,
+			Value: func() float64 {
+				if l := layer(); l != nil {
+					return float64(l.AutoscrollY)
+				}
+				return 0
+			},
+			OnChange: func(v float64) {
+				if l := layer(); l != nil {
+					ed.report(ed.SetLayerAutoscroll(layerName, l.AutoscrollX, float32(v)))
+				}
+			},
+		}),
 	)
 
 	nodes = append(nodes, layerTilemapSection(cx, ed, rev, layerName, layer, tilemapDisabled, sectionHeader, fieldRow)...)

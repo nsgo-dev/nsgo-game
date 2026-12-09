@@ -190,3 +190,158 @@ func (c *layerRepeatCmd) Undo() {
 	l.RepeatHeight = c.oldRH
 	c.ed.Doc.Version = c.prevVersion
 }
+
+// SetLayerAppearance sets the optional hex tint and opacity ([0, 1]) of layerName (or ActiveLayer when empty) as an undoable command.
+func (e *Editor) SetLayerAppearance(layerName, tint string, opacity float32) error {
+	if e.playing {
+		return ErrPlaying
+	}
+	if !isFiniteFloat32(opacity) || opacity < 0 || opacity > 1 {
+		return fmt.Errorf("editor: layer opacity %v must be in [0, 1]", opacity)
+	}
+	if layerName == "" {
+		layerName = e.ActiveLayer
+	}
+	if e.inheritedLayers()[layerName] {
+		e.endTileStrokeForChange()
+		return e.editLayerOverride(layerName, "Set appearance of "+layerName, 0, func(lo *sceneformat.LayerOverride, eff, _ *sceneformat.LayerDoc) error {
+			if tint != eff.Tint {
+				t := tint
+				lo.Tint = &t
+			}
+			curOp := float32(1)
+			if eff.Opacity != nil {
+				curOp = *eff.Opacity
+			}
+			if opacity != curOp {
+				lo.Opacity = sceneformat.Float32(opacity)
+			}
+			return nil
+		})
+	}
+	li, err := e.resolveLayerIndex(layerName)
+	if err != nil {
+		return err
+	}
+	l := &e.Doc.Layers[li]
+	var newOp *float32
+	if l.Opacity != nil || opacity != 1 {
+		newOp = sceneformat.Float32(opacity)
+	}
+	if l.Tint == tint && equalFloat32Ptr(l.Opacity, newOp) {
+		return nil
+	}
+	e.endTileStrokeForChange()
+	e.History.Execute(&layerAppearanceCmd{
+		ed:        e,
+		layerName: l.Name,
+		oldTint:   l.Tint,
+		oldOp:     cloneFloat32Ptr(l.Opacity),
+		newTint:   tint,
+		newOp:     newOp,
+	})
+	return nil
+}
+
+// SetLayerAutoscroll sets the horizontal and vertical autoscroll speeds (points/sec) of layerName (or ActiveLayer when empty) as an undoable command.
+func (e *Editor) SetLayerAutoscroll(layerName string, autoscrollX, autoscrollY float32) error {
+	if e.playing {
+		return ErrPlaying
+	}
+	if !isFiniteFloat32(autoscrollX) || !isFiniteFloat32(autoscrollY) {
+		return errors.New("editor: layer autoscroll must be finite")
+	}
+	if layerName == "" {
+		layerName = e.ActiveLayer
+	}
+	if e.inheritedLayers()[layerName] {
+		e.endTileStrokeForChange()
+		return e.editLayerOverride(layerName, "Set autoscroll of "+layerName, 0, func(lo *sceneformat.LayerOverride, eff, _ *sceneformat.LayerDoc) error {
+			if autoscrollX != eff.AutoscrollX {
+				lo.AutoscrollX = sceneformat.Float32(autoscrollX)
+			}
+			if autoscrollY != eff.AutoscrollY {
+				lo.AutoscrollY = sceneformat.Float32(autoscrollY)
+			}
+			return nil
+		})
+	}
+	li, err := e.resolveLayerIndex(layerName)
+	if err != nil {
+		return err
+	}
+	l := &e.Doc.Layers[li]
+	if l.AutoscrollX == autoscrollX && l.AutoscrollY == autoscrollY {
+		return nil
+	}
+	e.endTileStrokeForChange()
+	e.History.Execute(&layerAutoscrollCmd{
+		ed:        e,
+		layerName: l.Name,
+		oldAX:     l.AutoscrollX,
+		oldAY:     l.AutoscrollY,
+		newAX:     autoscrollX,
+		newAY:     autoscrollY,
+	})
+	return nil
+}
+
+type layerAppearanceCmd struct {
+	ed        *Editor
+	layerName string
+	oldTint   string
+	oldOp     *float32
+	newTint   string
+	newOp     *float32
+}
+
+func (c *layerAppearanceCmd) Label() string { return "Set appearance of " + c.layerName }
+func (c *layerAppearanceCmd) Do() {
+	li := c.ed.layerIndex(c.layerName)
+	if li < 0 {
+		return
+	}
+	l := &c.ed.Doc.Layers[li]
+	l.Tint = c.newTint
+	l.Opacity = cloneFloat32Ptr(c.newOp)
+	c.ed.Status = "Updated appearance of " + c.layerName
+}
+func (c *layerAppearanceCmd) Undo() {
+	li := c.ed.layerIndex(c.layerName)
+	if li < 0 {
+		return
+	}
+	l := &c.ed.Doc.Layers[li]
+	l.Tint = c.oldTint
+	l.Opacity = cloneFloat32Ptr(c.oldOp)
+}
+
+type layerAutoscrollCmd struct {
+	ed        *Editor
+	layerName string
+	oldAX     float32
+	oldAY     float32
+	newAX     float32
+	newAY     float32
+}
+
+func (c *layerAutoscrollCmd) Label() string { return "Set autoscroll of " + c.layerName }
+func (c *layerAutoscrollCmd) Do() {
+	li := c.ed.layerIndex(c.layerName)
+	if li < 0 {
+		return
+	}
+	l := &c.ed.Doc.Layers[li]
+	l.AutoscrollX = c.newAX
+	l.AutoscrollY = c.newAY
+	c.ed.Status = "Updated autoscroll of " + c.layerName
+}
+func (c *layerAutoscrollCmd) Undo() {
+	li := c.ed.layerIndex(c.layerName)
+	if li < 0 {
+		return
+	}
+	l := &c.ed.Doc.Layers[li]
+	l.AutoscrollX = c.oldAX
+	l.AutoscrollY = c.oldAY
+}

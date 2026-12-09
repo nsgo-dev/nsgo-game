@@ -261,6 +261,27 @@ func (e *Editor) SetProjectWindowResizable(resizable bool) error {
 	})
 }
 
+// SetProjectWindowFullscreen updates game.yaml's window.fullscreen through EditProject (validated and undoable).
+func (e *Editor) SetProjectWindowFullscreen(fullscreen bool) error {
+	if e.playing {
+		return ErrPlaying
+	}
+	if e.Project == nil {
+		return ErrNoProject
+	}
+	cur := e.Project.Window.Fullscreen != nil && *e.Project.Window.Fullscreen
+	if cur == fullscreen {
+		return nil
+	}
+	return e.EditProject("Set Window Fullscreen", func(f *project.File) {
+		if fullscreen {
+			f.Window.Fullscreen = project.Bool(true)
+		} else {
+			f.Window.Fullscreen = nil
+		}
+	})
+}
+
 // SetProjectWindowAppearance updates game.yaml's window.appearance through EditProject (validated and undoable).
 func (e *Editor) SetProjectWindowAppearance(appearance string) error {
 	if e.playing {
@@ -1527,6 +1548,16 @@ func psWindowSection(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], disab
 					return ed.Project.Window.Resizable == nil || *ed.Project.Window.Resizable
 				},
 				ed.SetProjectWindowResizable,
+			),
+			psSwitchField(cx, ed, rev,
+				"project-settings-window-fullscreen", ed.T("projectSettings.window.fullscreen"), ed.T("projectSettings.window.fullscreenHelp"), ed.T("projectSettings.window.fullscreenLabel"), policyAgentMayChange, disabled,
+				func() bool {
+					if ed.Project == nil || ed.Project.Window.Fullscreen == nil {
+						return false
+					}
+					return *ed.Project.Window.Fullscreen
+				},
+				ed.SetProjectWindowFullscreen,
 			),
 			psSelectField(cx, ed, rev,
 				"project-settings-window-appearance", ed.T("projectSettings.window.appearance"), ed.T("projectSettings.window.appearanceHelp"), ed.T("projectSettings.window.appearanceLabel"), appearanceOpts, nil, policyAgentMayChange, disabled,

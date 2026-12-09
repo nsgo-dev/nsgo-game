@@ -630,6 +630,11 @@ strings:
   assetGenExtra.statusPickedIDWritten: 已选用 {id} · 已写入
   assetGenExtra.statusPickedWritten: 已选用 · 已写入
   assetImport.addPoint: 添加点位
+  assetImport.collisionAlpha: Alpha 轮廓追踪
+  assetImport.collisionBox: 矩形包围盒
+  assetImport.collisionEllipse: 椭圆
+  assetImport.collisionNone: 无
+  assetImport.collisionPolygon: 多边形
   assetImport.addPointBtn: 添加
   assetImport.addPointBtnLabel: 添加命名图像点位
   assetImport.addPointTooltip: 添加命名图像点位（如枪口、手部或脚部）并在预览中拖拽定位
@@ -2471,6 +2476,7 @@ strings:
   firstRun.tipGotIt: 知道了
   firstRun.tipNext: 下一条
   firstRun.tipStepOf: 第 {current} / {total} 条
+  firstRun.backToStart: 返回开始页
   firstRun.tryAgain: 重试
   firstRun.whatHappensNext: 接下来会发生什么
   gizmo.rotate: 旋转
@@ -2938,7 +2944,12 @@ strings:
   inspectorExtra.repeatH: 重复高度
   inspectorExtra.repeatHeight: 重复高度
   inspectorExtra.repeatW: 重复宽度
+  inspectorExtra.autoscrollX: 自动滚动 X
+  inspectorExtra.autoscrollY: 自动滚动 Y
+  inspectorExtra.layerOpacity: 不透明度
+  inspectorExtra.layerTint: 色调染色
   inspectorExtra.repeatWidth: 重复宽度
+  inspectorExtra.section.layerAppearance: 外观与自动滚动
   inspectorExtra.screenSpaceNote: 屏幕空间图层会忽略相机视差与平铺重复设置。
   inspectorExtra.section.camera3d: 3D 相机
   inspectorExtra.section.light3d: 3D 光源
@@ -3478,6 +3489,29 @@ strings:
   palette.pluginToolDesc: 插件工具（{plugin}）
   palette.projectFile: 项目文件
   palette.searchLabel: 搜索命令、节点与文件
+  panel.animation: 动画
+  panel.assets: 资源
+  panel.bakeExport3d: 3D 烘焙与导出
+  panel.dataTable: 数据表
+  panel.environment: 场景环境
+  panel.files: 文件
+  panel.inspector: 检查器
+  panel.layers: 图层
+  panel.library: 资源库
+  panel.localization: 本地化
+  panel.material: 材质
+  panel.navMesh: 3D 导航网格
+  panel.output: 输出
+  panel.particles: 粒子
+  panel.problems: 问题
+  panel.profiler: 性能分析
+  panel.rig: 2D 骨骼
+  panel.sceneTree: 场景
+  panel.search: 搜索
+  panel.states: 状态机
+  panel.terrain: 地形
+  panel.tileset: 瓦片集
+  panel.viewport: 视口
   parameters.boundChip: 已绑定到参数 {name}；编辑将更新其默认值
   parameters.inheritedSection: 基础场景参数
   parameters.promote: 提升为参数
@@ -4143,6 +4177,9 @@ strings:
   projectSettings.window.minWidthLabel: 窗口最小宽度
   projectSettings.window.resizable: 可调整大小
   projectSettings.window.resizableHelp: 允许玩家调整桌面窗口大小
+  projectSettings.window.fullscreen: 全屏启动
+  projectSettings.window.fullscreenHelp: 游戏窗口启动时请求进入全屏模式。
+  projectSettings.window.fullscreenLabel: 全屏启动窗口
   projectSettings.window.resizableLabel: 窗口可调整大小
   projectSettings.window.title: 标题
   projectSettings.window.titleBar: 标题栏
@@ -4456,6 +4493,7 @@ strings:
   saveStatus.saving: 正在保存…
   scene.untitled: 未命名
   scene.untitledScene: 未命名场景
+  sceneFile.closeWindow: 关闭窗口
   sceneTree.active: 当前
   sceneTree.addEmptyObject: 添加空对象
   sceneTree.addLayer: 添加图层
@@ -5053,6 +5091,7 @@ strings:
   startScreen.pickedTemplateDefault: 模板：Starter
   startScreen.projectNameLabel: 项目名称
   startScreen.projectNamePlaceholder: my-game
+  startScreen.examplesHeading: 示例项目
   startScreen.recentHeading: 最近项目
   startScreen.relTime.daysAgo: '{count} 天前'
   startScreen.relTime.hoursAgo: '{count} 小时前'

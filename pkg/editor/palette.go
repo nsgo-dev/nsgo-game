@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -184,6 +185,78 @@ func (e *Editor) OpenProjectFile(relPath string) error {
 		e.notify()
 		return nil
 	}
+	if isTilesetFile(relPath) {
+		if err := e.OpenTilesetProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isParticleFilePath(relPath) {
+		if err := e.OpenParticleEmitterProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isRoomsFile(relPath) {
+		if err := e.OpenRoomsProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isRigFile(relPath) {
+		if err := e.OpenRigProjectFile(relPath, ""); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isGridMapFile(relPath) {
+		if err := e.OpenGridMapProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isTerrainFile(relPath) {
+		if err := e.OpenTerrainProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isDataTableFile(relPath) {
+		if err := e.OpenDataTableProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isAnimationFile(relPath) {
+		if err := e.OpenClipProjectFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
+	if isPlaytestReportFile(relPath) {
+		if err := e.OpenPlaytestReportFile(relPath); err != nil {
+			return err
+		}
+		e.Status = "Opened " + relPath
+		e.notify()
+		return nil
+	}
 	if relPath == project.FileName {
 		e.SetProjectSettingsOpen(true)
 		e.Status = "Opened " + relPath
@@ -193,6 +266,40 @@ func (e *Editor) OpenProjectFile(relPath string) error {
 	e.Status = "Selected " + relPath
 	e.notify()
 	return nil
+}
+
+func isDataTableFile(relPath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(relPath))
+	return strings.HasSuffix(lower, ".table.yaml") || strings.HasSuffix(lower, ".table.yml") ||
+		strings.HasSuffix(lower, ".datatable.yaml") || strings.HasSuffix(lower, ".datatable.yml")
+}
+
+func isAnimationFile(relPath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(relPath))
+	return strings.HasSuffix(lower, ".animation.yaml") || strings.HasSuffix(lower, ".animation.yml")
+}
+
+// OpenClipProjectFile opens a project-relative *.animation.yaml file on the selected object
+// (or the first object in the open scene when nothing is selected).
+func (e *Editor) OpenClipProjectFile(relPath string) error {
+	if e == nil || e.Project == nil || e.ProjectPath == "" {
+		return ErrNoProject
+	}
+	cleanRel := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "/") || cleanRel == ".." || strings.HasPrefix(cleanRel, "../") {
+		return fmt.Errorf("editor: invalid project path %q", relPath)
+	}
+	full := filepath.Join(filepath.Dir(e.ProjectPath), filepath.FromSlash(cleanRel))
+	target := e.SelectedID
+	if target == "" && e.Doc != nil {
+		for i := range e.Doc.Layers {
+			if len(e.Doc.Layers[i].Objects) > 0 {
+				target = e.Doc.Layers[i].Objects[0].ID
+				break
+			}
+		}
+	}
+	return e.OpenClipFile(full, target)
 }
 
 // PaletteItems returns all items shown in the Command Palette:

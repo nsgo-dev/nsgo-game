@@ -833,7 +833,7 @@ func firstRunPlanView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 							}),
 							specPanelButton(p, specPanelButtonSpec{
 								TestID:  "first-run-plan-error-back",
-								Text:    "Back to Start",
+								Text:    ed.T("firstRun.backToStart"),
 								Variant: specBtnGhost,
 								OnPress: func() {
 									ed.BackToStartFromPlan()
