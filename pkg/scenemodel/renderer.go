@@ -1991,7 +1991,7 @@ func (r *Renderer) syncLightmapMaterial(id uint64, pr *partRecord) error {
 	if pr.lmMatOwn {
 		return pr.lmMat.Update(r.dev, next)
 	}
-	hSlot, pIdx := int(id>>32), int(uint32(id))
+	hSlot, pIdx := splitDrawItemID(id)
 	lmMat, err := render3d.NewGPUMaterial(nil, r.dev, r.lmMatDefaults, next, render3d.MaterialUpload{
 		Label:    fmt.Sprintf("%s.lm.mat.part.%d.%d", r.label, hSlot, pIdx),
 		Retained: r.opts.Retained,
@@ -4080,7 +4080,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 				}
 			}
 			r.items = append(r.items, render3d.DrawItem{
-				ID:              uint64(hSlot)<<32 | uint64(uint32(pi)),
+				ID:              DrawItemID(int(hSlot), pi),
 				MeshID:          pr.meshSlot,
 				MaterialID:      pr.matSlot,
 				PipelineID:      pipeline,
@@ -4344,8 +4344,8 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		if it.PipelineID == fogVolumePipelineID {
 			return nil
 		}
-		hSlot, pIdx := int(it.ID>>32), int(uint32(it.ID))
-		if hSlot >= len(r.handles) {
+		hSlot, pIdx := splitDrawItemID(it.ID)
+		if hSlot < 0 || hSlot >= len(r.handles) {
 			return nil
 		}
 		he := &r.handles[hSlot]
@@ -4631,10 +4631,10 @@ func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
 	pass.Draw(3, 0)
 }
 
-// partRecordFor returns the part record of the live, ready handle a DrawItem or ResolvedDraw ID names (the handle slot in the high 32 bits, the part index in the low 32 bits), or nil.
+// partRecordFor returns the part record of the live, ready handle a DrawItem or ResolvedDraw ID names (DrawItemID of the handle slot and part index), or nil.
 func (r *Renderer) partRecordFor(id uint64) *partRecord {
-	hSlot, pIdx := int(id>>32), int(uint32(id))
-	if hSlot >= len(r.handles) {
+	hSlot, pIdx := splitDrawItemID(id)
+	if hSlot < 0 || hSlot >= len(r.handles) {
 		return nil
 	}
 	he := &r.handles[hSlot]

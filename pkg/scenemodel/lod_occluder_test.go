@@ -499,3 +499,112 @@ func TestSidecarGeneratedLODOverridesSiblingLODs(t *testing.T) {
 		t.Fatalf("Build with lods[0].ratio err = %v, want lod 0 ratio refusal", err)
 	}
 }
+
+// TestOnlyModelKeepsLODHysteresisAndVisibility verifies that a scene whose only model has two LODs gets a non-zero draw item ID, so render3d.Queue and scenemodel.Renderer hold its LOD inside the hysteresis deadband and Queue.Visible reports it (#3665).
+func TestOnlyModelKeepsLODHysteresisAndVisibility(t *testing.T) {
+	const threshold, hysteresis = 0.30, 0.2
+	modelDoc, _, _ := twoLODModelDoc(t, "Statue")
+	resolver := &mapModelResolver{
+		models: map[string]*gltf.Document{"models/statue.glb": modelDoc},
+		sidecars: map[string]*importsettings.File{
+			"models/statue.glb": {
+				Version: importsettings.CurrentVersion,
+				Model: &importsettings.Model{
+					LODHysteresis: hysteresis,
+					LODs:          []importsettings.ModelLOD{{MinScreenRatio: threshold}, {MinScreenRatio: 0}},
+				},
+			},
+		},
+	}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Objects: []sceneformat.ObjectDoc{{ID: "statue", Model: "models/statue.glb"}},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	items := built.AppendDrawItems(nil)
+	if len(items) != 1 || len(items[0].LODs) != 2 {
+		t.Fatalf("AppendDrawItems = %+v, want one item with 2 LODs", items)
+	}
+	if items[0].ID == 0 {
+		t.Error("the only draw item has ID 0, which render3d.Queue treats as no ID")
+	}
+	if d, p, ok := built.Part(items[0].ID); !ok || d != built.Drawables[0] || p != &built.Drawables[0].Parts[0] {
+		t.Fatalf("Built.Part(%#x) = (%p, %p, %v), want drawable 0 part 0", items[0].ID, d, p, ok)
+	}
+
+	camAt := func(z float32) *scene3d.Camera {
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: z}, math3d.DegToRad(45), 160.0/120.0, 0.1, 100)
+		cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+		return cam
+	}
+	ratioAt := func(z float32) float32 { return render3d.ProjectScreenRatio(items[0].WorldBounds, camAt(z).ViewProj()) }
+	// camForRatio finds the camera distance whose screen ratio is want; the ratio falls as the camera backs away.
+	camForRatio := func(want float32) *scene3d.Camera {
+		lo, hi := float32(1.5), float32(60)
+		for range 60 {
+			mid := (lo + hi) / 2
+			if ratioAt(mid) > want {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+		if got := ratioAt(lo); got < want-0.005 || got > want+0.005 {
+			t.Fatalf("test setup: no camera distance gives screen ratio %v (got %v)", want, got)
+		}
+		return camAt(lo)
+	}
+	// Outside the deadband [threshold*(1-h), threshold*(1+h)] = [0.24, 0.36] the raw choice wins; inside it the previous LOD holds.
+	steps := []struct {
+		name  string
+		ratio float32
+		want  int
+	}{
+		{"far", 0.15, 1},
+		{"deadband above threshold", 0.33, 1},
+		{"near", 0.50, 0},
+		{"deadband below threshold", 0.27, 0},
+	}
+
+	t.Run("queue", func(t *testing.T) {
+		q := render3d.Queue{LODHysteresis: hysteresis}
+		for _, s := range steps {
+			cam := camForRatio(s.ratio)
+			plan := q.Build(cam.ViewProj(), cam.Pos, items)
+			if len(plan.Opaque) != 1 || plan.Opaque[0].LODIndex != s.want {
+				t.Fatalf("%s: plan.Opaque = %+v, want LODIndex %d", s.name, plan.Opaque, s.want)
+			}
+			if !q.Visible(items[0].ID) {
+				t.Fatalf("%s: Queue.Visible(%#x) = false, want true", s.name, items[0].ID)
+			}
+		}
+	})
+
+	t.Run("renderer", func(t *testing.T) {
+		sr := gpu.NewSoftwareRenderer(160, 120, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "lod-hysteresis"})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		for _, s := range steps {
+			if _, err := r.Prepare(camForRatio(s.ratio), levelLights); err != nil {
+				t.Fatalf("%s: Prepare: %v", s.name, err)
+			}
+			plan := r.Plan()
+			if len(plan.Opaque) != 1 || plan.Opaque[0].LODIndex != s.want {
+				t.Fatalf("%s: Renderer plan.Opaque = %+v, want LODIndex %d", s.name, plan.Opaque, s.want)
+			}
+			if !r.Visible("statue") {
+				t.Fatalf("%s: Renderer.Visible(statue) = false, want true", s.name)
+			}
+		}
+	})
+}

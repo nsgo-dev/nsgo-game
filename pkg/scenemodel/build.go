@@ -2917,7 +2917,7 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables in its high 32 bits and the part's index in its low 32 bits (DrawItemID); its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
@@ -2970,16 +2970,21 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	return dst
 }
 
-// DrawItemID returns the render3d.DrawItem ID AppendDrawItems gives part pi of drawable di.
-func DrawItemID(di, pi int) uint64 { return uint64(di)<<32 | uint64(uint32(pi)) }
+// DrawItemID returns the render3d.DrawItem ID AppendDrawItems gives part pi of drawable di. It is never 0: the high 32 bits hold di+1, because render3d.Queue keeps no LOD, visibility-range or Queue.Visible history for ID 0.
+func DrawItemID(di, pi int) uint64 { return uint64(di+1)<<32 | uint64(uint32(pi)) }
+
+// splitDrawItemID returns the slot and part indices a DrawItemID-encoded ID names; slot is -1 for an ID whose high 32 bits are 0, which DrawItemID never makes.
+func splitDrawItemID(id uint64) (slot, part int) {
+	return int(id>>32) - 1, int(uint32(id))
+}
 
 // Part returns the drawable and part a render3d.DrawItem ID from AppendDrawItems names, and false when it names none.
 func (b *Built) Part(id uint64) (*Drawable, *Part, bool) {
 	if b == nil {
 		return nil, nil, false
 	}
-	di, pi := int(id>>32), int(uint32(id))
-	if di >= len(b.Drawables) || pi >= len(b.Drawables[di].Parts) {
+	di, pi := splitDrawItemID(id)
+	if di < 0 || di >= len(b.Drawables) || pi >= len(b.Drawables[di].Parts) {
 		return nil, nil, false
 	}
 	d := b.Drawables[di]
