@@ -29,18 +29,21 @@ const (
 // sample to Length). For every scene3d.Node reached from b.Layers whose local transform
 // changes at any sample, it emits LINEAR glTF channels for the paths that change:
 // translation (VEC3), rotation (VEC4 unit quaternion with hemisphere continuity so
-// consecutive keyframes have a non-negative dot product), and scale (VEC3).
+// consecutive keyframes have a non-negative dot product), and scale (VEC3). For every
+// drawable in b.Drawables whose morph target weights change, such as through morph.*
+// animation tracks, it emits a weights channel on the drawable's node holding
+// Drawable.MorphWeights at each sample.
 //
 // When the cutscene contains camera clips, SampleGLTFAnimation also records the evaluated
 // TimelinePlayer.Camera3D() pose at each sample on an extra CameraNode named
 // "cutscene_camera" with translation and rotation channels.
 //
-// After sampling, p.Reset() is called and all sampled Built node transforms are restored
-// to their values before sampling.
+// After sampling, p.Reset() is called and all sampled Built node transforms and morph
+// weights are restored to their values before sampling.
 //
-// Only node translation, rotation and scale and the cutscene camera's pose are exported.
-// Timeline properties that core glTF 2.0 node channels do not represent are dropped:
-// material.*, alpha, light.*, morph.*, camera.* lens keys and other component properties
+// Only node translation, rotation and scale, morph weights and the cutscene camera's pose
+// are exported. Timeline properties that core glTF 2.0 channels do not represent are
+// dropped: material.*, alpha, light.*, camera.* lens keys and other component properties
 // on animation and driver tracks, activation (visibility) tracks, animated FOV or
 // projection, actor anim3d states, dialogue, sound, music, signals, particles and custom
 // clips. GLBAnimation.Skipped lists each dropped track of the cutscene and of its nested
@@ -68,10 +71,22 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		origRotNorm[i] = normalizeQuat(n.Local.Rot)
 	}
 
+	var morphs []*scenemodel.Drawable
+	var origWeights [][]float32
+	for _, d := range b.Drawables {
+		if w := d.MorphWeights(); len(w) > 0 {
+			morphs = append(morphs, d)
+			origWeights = append(origWeights, w)
+		}
+	}
+
 	defer func() {
 		p.Reset()
 		for i, n := range nodes {
 			n.Local = origLocal[i]
+		}
+		for i, d := range morphs {
+			_ = d.SetMorphWeights(origWeights[i])
 		}
 	}()
 
@@ -97,6 +112,11 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 	posChanged := make([]bool, len(nodes))
 	rotChanged := make([]bool, len(nodes))
 	scaleChanged := make([]bool, len(nodes))
+	weightSamples := make([][][]float32, len(morphs))
+	weightsChanged := make([]bool, len(morphs))
+	for i := range morphs {
+		weightSamples[i] = make([][]float32, numSamples)
+	}
 
 	var camPos []math3d.Vec3
 	var camRot []math3d.Quat
@@ -138,6 +158,18 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 					scaleChanged[i] = true
 				}
 			}
+		}
+
+		for i, d := range morphs {
+			w := d.MorphWeights()
+			ref := origWeights[i]
+			if s > 0 {
+				ref = weightSamples[i][0]
+			}
+			if !weightsChanged[i] && weightsDiffer(w, ref) {
+				weightsChanged[i] = true
+			}
+			weightSamples[i][s] = w
 		}
 
 		if hasCamClips {
@@ -196,6 +228,16 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 		}
 	}
 
+	for i, d := range morphs {
+		if weightsChanged[i] && d.Node != nil {
+			anim.Channels = append(anim.Channels, scenemodel.GLBChannel{
+				Node:    d.Node,
+				Path:    scenemodel.GLBPathWeights,
+				Weights: weightSamples[i],
+			})
+		}
+	}
+
 	if hasCamClips && gotCam {
 		anim.CameraNode = &scenemodel.GLBCameraNode{
 			Name:        CutsceneCameraNodeName,
@@ -250,7 +292,7 @@ func (p *TimelinePlayer) unexportedGLTFTracks(prefix string) []scenemodel.Export
 				}
 				for ai := range ac.anim.Tracks {
 					atr := &ac.anim.Tracks[ai]
-					if animNodeChannel(atr.Property) != 0 {
+					if animNodeChannel(atr.Property) != 0 || strings.HasPrefix(atr.Property, animclip.PropertyMorphPrefix) {
 						continue
 					}
 					objID := atr.Target
@@ -315,8 +357,6 @@ func unexportedPropertyReason(property string) string {
 		return "alpha fades are not exported"
 	case strings.HasPrefix(property, "light."):
 		return "light animation is not exported"
-	case strings.HasPrefix(property, animclip.PropertyMorphPrefix):
-		return "morph target weights are not exported"
 	case strings.HasPrefix(property, "camera."):
 		return "camera lens animation is not exported"
 	}
@@ -444,6 +484,15 @@ func normalizeQuat(q math3d.Quat) math3d.Quat {
 	}
 	inv := float32(1.0 / math.Sqrt(float64(lenSq)))
 	return math3d.Quat{X: q.X * inv, Y: q.Y * inv, Z: q.Z * inv, W: q.W * inv}
+}
+
+func weightsDiffer(a, b []float32) bool {
+	for i := range a {
+		if math.Abs(float64(a[i]-b[i])) > 1e-6 {
+			return true
+		}
+	}
+	return false
 }
 
 func vec3Differs(a, b math3d.Vec3) bool {

@@ -686,3 +686,87 @@ tracks:
 		t.Fatal("GLBAnimation.Skipped changes the exported bytes")
 	}
 }
+
+// TestSampleGLTFAnimationMorphWeights samples a cutscene keying morph.thin on the AnimatedMorphCube and requires a weights channel on the cube's node whose values match TimelinePlayer.Seek at every key within 1e-6, restored weights after sampling, no skip entry for the morph track, and an ExportGLB round trip that plays the same weights from the exported mesh's targets (#3762).
+func TestSampleGLTFAnimationMorphWeights(t *testing.T) {
+	anim := newLinearAnim(2, linearTrack("cube", "morph.thin", 2, 0, 1))
+	f, err := newMorphFixture(t, morphSceneYAML, morphCutsceneYAML, anim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cube := f.cubeDrawable(t)
+	before := cube.MorphWeights()
+
+	const fps = 10
+	clip, err := cutscene.SampleGLTFAnimation(f.tl, f.built, fps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cube.MorphWeights(); !slices.Equal(got, before) {
+		t.Fatalf("weights after sampling = %v, want %v restored", got, before)
+	}
+	if len(clip.Skipped) != 0 {
+		t.Fatalf("Skipped = %+v, want none for a morph track", clip.Skipped)
+	}
+	var weights *scenemodel.GLBChannel
+	for i := range clip.Channels {
+		if clip.Channels[i].Path == scenemodel.GLBPathWeights {
+			if weights != nil {
+				t.Fatal("more than one weights channel")
+			}
+			weights = &clip.Channels[i]
+		}
+	}
+	if weights == nil || weights.Node != cube.Node {
+		t.Fatalf("channels = %+v, want a weights channel on the cube's node", clip.Channels)
+	}
+	if len(weights.Weights) != len(clip.Times) {
+		t.Fatalf("%d weight keys for %d times", len(weights.Weights), len(clip.Times))
+	}
+	for k, tm := range clip.Times {
+		f.tl.Seek(time.Duration(math.Round(float64(tm) * float64(time.Second))))
+		want := cube.MorphWeights()
+		for wi := range want {
+			if d := math.Abs(float64(weights.Weights[k][wi] - want[wi])); d > 1e-6 {
+				t.Fatalf("key %d (%gs) weight %d = %v, Seek gives %v", k, tm, wi, weights.Weights[k][wi], want[wi])
+			}
+		}
+	}
+	f.tl.Reset()
+
+	var buf bytes.Buffer
+	var report scenemodel.ExportReport
+	if err := scenemodel.ExportGLB(f.built, &buf, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{clip}, Report: &report}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range report.Skipped {
+		if s.Kind == "animation_channel" || s.Kind == "morph_targets" {
+			t.Fatalf("unexpected skip %+v", s)
+		}
+	}
+	loaded, err := gltf.Load(buf.Bytes(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ch *gltf.AnimationChannel
+	for i := range loaded.Animations[0].Channels {
+		if c := &loaded.Animations[0].Channels[i]; c.Path == gltf.PathWeights {
+			ch = c
+		}
+	}
+	if ch == nil {
+		t.Fatal("exported animation has no weights channel")
+	}
+	m := loaded.Nodes[ch.TargetNode].Mesh
+	if m < 0 || len(loaded.Meshes[m].Primitives[0].Targets) != 2 || !slices.Equal(loaded.Meshes[m].Weights, before) {
+		t.Fatalf("weights channel node %d mesh %d does not carry the cube's two targets with weights %v", ch.TargetNode, m, before)
+	}
+	for k, tm := range clip.Times {
+		got := ch.Sample(tm).Weights
+		for wi := range got {
+			if d := math.Abs(float64(got[wi] - weights.Weights[k][wi])); d > 1e-6 {
+				t.Fatalf("exported key %d weight %d = %v, want %v", k, wi, got[wi], weights.Weights[k][wi])
+			}
+		}
+	}
+}

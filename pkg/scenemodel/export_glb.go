@@ -33,7 +33,7 @@ type ExportOptions struct {
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
 	Report *ExportReport
-	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation and scale channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. Animations cannot be combined with Flatten, because their channels hold local transforms.
+	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation, scale and morph weights channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. Animations cannot be combined with Flatten, because their channels hold local transforms.
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
@@ -55,7 +55,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "texcoord_1", "animation_channel", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "animation_channel", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -66,6 +66,8 @@ type ExportSkipped struct {
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
 // Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written.
+//
+// A drawable with morph targets (Drawable.MorphWeights) writes its base geometry with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
@@ -212,15 +214,22 @@ type exportGLTFMaterial struct {
 }
 
 type exportGLTFPrimitive struct {
-	Attributes map[string]int `json:"attributes"`
-	Indices    *int           `json:"indices,omitempty"`
-	Material   int            `json:"material"`
-	Mode       int            `json:"mode"`
+	Attributes map[string]int   `json:"attributes"`
+	Indices    *int             `json:"indices,omitempty"`
+	Material   int              `json:"material"`
+	Mode       int              `json:"mode"`
+	Targets    []map[string]int `json:"targets,omitempty"`
+}
+
+type exportGLTFMeshExtras struct {
+	TargetNames []string `json:"targetNames"`
 }
 
 type exportGLTFMesh struct {
 	Name       string                `json:"name,omitempty"`
 	Primitives []exportGLTFPrimitive `json:"primitives"`
+	Weights    []float32             `json:"weights,omitempty"`
+	Extras     *exportGLTFMeshExtras `json:"extras,omitempty"`
 }
 
 type exportGLTFSkin struct {
@@ -267,6 +276,7 @@ type exportGLTFRoot struct {
 
 type exportGeomKey struct {
 	meshID    uint32
+	morph     bool
 	hasColor0 bool
 	colorHash [32]byte
 	hasSkin   bool
@@ -282,6 +292,8 @@ type pendingNodeSkin struct {
 type exportGeomAccessors struct {
 	attrs   map[string]int
 	indices *int
+	// targets holds the POSITION and NORMAL delta accessors of each morph target, nil without targets.
+	targets []map[string]int
 }
 
 type exportSamplerKey struct {
@@ -338,6 +350,8 @@ type glbExporter struct {
 	animatedNames     map[string]bool
 	nodeIndex         map[*scene3d.Node]int
 	pendingNodeSkins  []pendingNodeSkin
+	// meshNodeOf maps the index of a node that keeps a split skinned drawable's transform to the index of the root node carrying its mesh, so a weights channel on it animates that mesh.
+	meshNodeOf map[int]int
 	// skinnedMeshRoots collects the identity root nodes holding skinned meshes split off or moved out of the hierarchy while one export root is visited.
 	skinnedMeshRoots []int
 	// splitTransformNodes maps the source name of each glTF-sourced skinned node split into a mesh root and a transform node to the transform node's index, so a channel naming it targets the transform node.
@@ -376,6 +390,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		animatedNames:       make(map[string]bool),
 		splitTransformNodes: make(map[string]int),
 		nodeIndex:           make(map[*scene3d.Node]int),
+		meshNodeOf:          make(map[int]int),
 	}
 }
 
@@ -901,6 +916,19 @@ func (e *glbExporter) exportAnimations() error {
 			default:
 				return fmt.Errorf("scenemodel: animation %d (%q) channel %d has no target node", ai, anim.Name, ci)
 			}
+			if ch.Path == GLBPathWeights {
+				if mi, ok := e.meshNodeOf[target]; ok {
+					target = mi
+				}
+				count := e.nodeMorphTargetCount(target)
+				if count == 0 {
+					e.addSkip("animation_channel", e.nodes[target].Name, fmt.Sprintf("animation %q weights channel targets a node without exported morph targets", anim.Name))
+					continue
+				}
+				if len(ch.Weights) > 0 && len(ch.Weights[0]) != count {
+					return fmt.Errorf("scenemodel: animation %d (%q) channel %d has %d weights per key for %d morph targets", ai, anim.Name, ci, len(ch.Weights[0]), count)
+				}
+			}
 			key := channelKey{node: target, path: ch.Path}
 			if seen[key] {
 				return fmt.Errorf("scenemodel: animation %d (%q) has duplicate channel for node %d path %q", ai, anim.Name, target, ch.Path)
@@ -925,7 +953,12 @@ func (e *glbExporter) exportAnimations() error {
 		for _, ch := range channels {
 			var vals []float32
 			typ := gltf.AccessorVec3
+			count := len(times)
 			switch ch.Path {
+			case GLBPathWeights:
+				typ = gltf.AccessorScalar
+				count = len(times) * len(ch.Weights[0])
+				vals = slices.Concat(ch.Weights...)
 			case GLBPathTranslation:
 				vals = flattenVec3s(ch.Translations)
 			case GLBPathScale:
@@ -941,7 +974,7 @@ func (e *glbExporter) exportAnimations() error {
 			ga.Samplers = append(ga.Samplers, exportGLTFAnimSampler{
 				Input:         input,
 				Interpolation: "LINEAR",
-				Output:        e.addFloatAccessor(vals, len(times), typ, nil, nil),
+				Output:        e.addFloatAccessor(vals, count, typ, nil, nil),
 			})
 		}
 		e.animations = append(e.animations, ga)
@@ -968,6 +1001,14 @@ func (e *glbExporter) channelNameIndex() map[string]int {
 		}
 	}
 	return byName
+}
+
+// nodeMorphTargetCount returns the number of morph targets of the mesh on exported node idx, 0 when it has no mesh or targets.
+func (e *glbExporter) nodeMorphTargetCount(idx int) int {
+	if m := e.nodes[idx].Mesh; m != nil {
+		return len(e.meshes[*m].Weights)
+	}
+	return 0
 }
 
 // exportAnimationCameraNode writes cn once per name (default "cutscene_camera") as an extra root node carrying a glTF camera, recording its index in byName.
@@ -1187,6 +1228,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	}
 	if splitMesh {
 		meshNodeIdx := len(e.nodes)
+		e.meshNodeOf[idx] = meshNodeIdx
 		e.nodes = append(e.nodes, exportGLTFNode{Name: meshName, Mesh: &meshIdx})
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: meshNodeIdx, skin: drawable.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, meshNodeIdx)
@@ -1322,6 +1364,7 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 	if drawableHasSkin(d) {
 		skin = d.Skin
 	}
+	morph := e.drawableMorphExportable(d)
 	for pi := range d.Parts {
 		p := &d.Parts[pi]
 		if len(p.LODs) > 1 {
@@ -1342,7 +1385,7 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
-		geomKey, acc, err := e.exportPartGeometry(p, skin)
+		geomKey, acc, err := e.exportPartGeometry(p, skin, morph)
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
@@ -1374,7 +1417,26 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 			Indices:    acc.indices,
 			Material:   matIdx,
 			Mode:       int(gltf.ModeTriangles),
+			Targets:    acc.targets,
 		})
+	}
+
+	var weights []float32
+	var extras *exportGLTFMeshExtras
+	if morph {
+		weights = make([]float32, len(d.morphWeights))
+		for i, w := range d.morphWeights {
+			weights[i] = cleanFloat32(w)
+		}
+		// Meshes with targets are shared only by drawables with the same weights, since glTF keeps the default weights on the mesh.
+		sig.WriteString(":w")
+		for _, w := range weights {
+			sig.WriteByte(',')
+			sig.WriteString(strconv.FormatUint(uint64(math.Float32bits(w)), 16))
+		}
+		if slices.ContainsFunc(d.morphRawNames, func(n string) bool { return n != "" }) {
+			extras = &exportGLTFMeshExtras{TargetNames: d.MorphTargetNames()}
+		}
 	}
 
 	key := sig.String()
@@ -1395,15 +1457,24 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 	e.meshes = append(e.meshes, exportGLTFMesh{
 		Name:       name,
 		Primitives: prims,
+		Weights:    weights,
+		Extras:     extras,
 	})
 	e.meshCache[key] = meshIdx
 	return meshIdx, nil
 }
 
-func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin) (exportGeomKey, exportGeomAccessors, error) {
+// exportPartGeometry writes p's vertex attributes and indices, shared by parts with the same key. With morph set, p.morph's base positions and normals replace the evaluated ones and each target's deltas are written beside them.
+func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (exportGeomKey, exportGeomAccessors, error) {
 	m := p.Mesh
 	if err := m.Validate(); err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
+	}
+	if morph {
+		m.Positions = p.morph.Base.Positions
+		if len(p.morph.Base.Normals) == len(m.Positions) {
+			m.Normals = p.morph.Base.Normals
+		}
 	}
 	colors, err := partColor0(p)
 	if err != nil {
@@ -1413,6 +1484,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin) (exportGeomKey, ex
 	var skinWeights []math3d.Vec4
 	key := exportGeomKey{
 		meshID:    p.MeshID,
+		morph:     morph,
 		hasColor0: len(colors) > 0,
 	}
 	if key.hasColor0 {
@@ -1628,8 +1700,80 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin) (exportGeomKey, ex
 	}
 
 	acc := exportGeomAccessors{attrs: attrs, indices: idxAccPtr}
+	if morph {
+		acc.targets = e.exportMorphTargets(p.morph, n)
+	}
 	e.geomCache[key] = acc
 	return key, acc, nil
+}
+
+// drawableMorphExportable reports whether d's morph targets can be written as glTF primitive targets: every part has a render3d.MorphMesh with the drawable's target count and its base still matches the part's vertices. A drawable with morph targets that cannot be written is recorded as "morph_targets" and exported at its evaluated shape.
+func (e *glbExporter) drawableMorphExportable(d *Drawable) bool {
+	n := len(d.morphWeights)
+	if n == 0 {
+		return false
+	}
+	for pi := range d.Parts {
+		p := &d.Parts[pi]
+		reason := ""
+		switch {
+		case p.morph == nil:
+			reason = fmt.Sprintf("part %d has no morph targets, but glTF gives every primitive of a mesh the same targets", pi)
+		case len(p.morph.Targets) != n:
+			reason = fmt.Sprintf("part %d has %d morph targets, want %d", pi, len(p.morph.Targets), n)
+		case len(p.morph.Base.Positions) != len(p.Mesh.Positions):
+			reason = fmt.Sprintf("part %d has %d vertices but its morph base has %d (expanded after build)", pi, len(p.Mesh.Positions), len(p.morph.Base.Positions))
+		}
+		if reason != "" {
+			e.addSkip("morph_targets", d.Object, reason)
+			return false
+		}
+	}
+	return true
+}
+
+// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires) and NORMAL delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute.
+func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[string]int {
+	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
+		buf := make([]byte, n*12)
+		var minV, maxV []float32
+		for i, v := range vs {
+			x, y, z := cleanFloat32(v.X), cleanFloat32(v.Y), cleanFloat32(v.Z)
+			if bounds {
+				if i == 0 {
+					minV, maxV = []float32{x, y, z}, []float32{x, y, z}
+				}
+				minV[0], minV[1], minV[2] = min(minV[0], x), min(minV[1], y), min(minV[2], z)
+				maxV[0], maxV[1], maxV[2] = max(maxV[0], x), max(maxV[1], y), max(maxV[2], z)
+			}
+			binary.LittleEndian.PutUint32(buf[i*12+0:], math.Float32bits(x))
+			binary.LittleEndian.PutUint32(buf[i*12+4:], math.Float32bits(y))
+			binary.LittleEndian.PutUint32(buf[i*12+8:], math.Float32bits(z))
+		}
+		return e.addAccessor(exportGLTFAccessor{
+			BufferView:    e.addBufferView(buf, 34962),
+			ComponentType: int(gltf.ComponentFloat),
+			Count:         n,
+			Type:          string(gltf.AccessorVec3),
+			Min:           minV,
+			Max:           maxV,
+		})
+	}
+	targets := make([]map[string]int, len(mm.Targets))
+	for ti, t := range mm.Targets {
+		attrs := make(map[string]int, 2)
+		if len(t.Positions) == n {
+			attrs["POSITION"] = vec3Accessor(t.Positions, true)
+		}
+		if len(t.Normals) == n {
+			attrs["NORMAL"] = vec3Accessor(t.Normals, false)
+		}
+		if len(attrs) == 0 {
+			attrs["POSITION"] = vec3Accessor(make([]math3d.Vec3, n), true)
+		}
+		targets[ti] = attrs
+	}
+	return targets
 }
 
 func preparePartSkinData(ps *PartSkin) ([][4]uint16, []math3d.Vec4) {

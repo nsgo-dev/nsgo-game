@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -2016,5 +2017,187 @@ layers:
 	}
 	if !slices.Equal(skipped, []string{"a", "b"}) {
 		t.Fatalf("texcoord_1 skips = %v (report %+v), want a and b", skipped, report.Skipped)
+	}
+}
+
+// TestExportGLBMorphTargetsRoundTrip places the Khronos AnimatedMorphCube (two targets) twice with different weights, exports it, and reloads the GLB with gltf.Load: the same target count, POSITION and NORMAL deltas and base positions within float32 precision, the target names, each drawable's weights on its own mesh, and a weights channel that samples back to its keys (#3762).
+func TestExportGLBMorphTargetsRoundTrip(t *testing.T) {
+	dir := filepath.Join("..", "gltf", "testdata", "khronos", "AnimatedMorphCube", "glTF")
+	src, err := gltf.LoadFS(os.DirFS(dir), "AnimatedMorphCube.gltf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: cube
+        model: AnimatedMorphCube.gltf
+      - id: bent
+        x: 3
+        model: AnimatedMorphCube.gltf
+        morphWeights: {angle: 0.5}
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(os.DirFS(dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cube, bent *scenemodel.Drawable
+	for _, d := range built.Drawables {
+		switch d.Object {
+		case "cube":
+			cube = d
+		case "bent":
+			bent = d
+		}
+	}
+	if cube == nil || bent == nil {
+		t.Fatal("missing morph drawables")
+	}
+	if err := cube.SetMorphWeights([]float32{0.25, 0}); err != nil {
+		t.Fatal(err)
+	}
+	times := []float32{0, 0.5, 1}
+	keys := [][]float32{{0, 0}, {0.5, 0.25}, {1, 0}}
+	anim := scenemodel.GLBAnimation{Name: "morph", Times: times, Channels: []scenemodel.GLBChannel{{Node: cube.Node, Path: scenemodel.GLBPathWeights, Weights: keys}}}
+
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{anim}, Report: &report})
+	if !bytes.Equal(data, exportBytes(t, built, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{anim}})) {
+		t.Fatal("ExportGLB is not deterministic")
+	}
+	for _, s := range report.Skipped {
+		if s.Kind == "morph_targets" || s.Kind == "animation_channel" {
+			t.Fatalf("unexpected skip %+v", s)
+		}
+	}
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcMesh := &src.Meshes[0]
+	srcPrim := &srcMesh.Primitives[0]
+	meshOf := func(name string) int {
+		t.Helper()
+		for _, n := range loaded.Nodes {
+			if n.Name == name && n.Mesh >= 0 {
+				return n.Mesh
+			}
+		}
+		t.Fatalf("no exported mesh node %q", name)
+		return -1
+	}
+	cubeMesh := meshOf("AnimatedMorphCube")
+	if len(loaded.Meshes) != 2 {
+		t.Fatalf("meshes = %d, want one per drawable since their weights differ", len(loaded.Meshes))
+	}
+	wantWeights := map[int][]float32{cubeMesh: {0.25, 0}, 1 - cubeMesh: {0, 0.5}}
+	for mi, want := range wantWeights {
+		m := &loaded.Meshes[mi]
+		if !slices.Equal(m.Weights, want) {
+			t.Fatalf("mesh %d weights = %v, want %v", mi, m.Weights, want)
+		}
+		if got, want := m.TargetNames(), []string{"thin", "angle"}; !slices.Equal(got, want) {
+			t.Fatalf("mesh %d targetNames = %q, want %q", mi, got, want)
+		}
+		if len(m.Primitives) != 1 {
+			t.Fatalf("mesh %d primitives = %d, want 1", mi, len(m.Primitives))
+		}
+		p := &m.Primitives[0]
+		if len(p.Targets) != len(srcPrim.Targets) {
+			t.Fatalf("mesh %d targets = %d, want %d", mi, len(p.Targets), len(srcPrim.Targets))
+		}
+		if len(p.Positions) != len(srcPrim.Positions) {
+			t.Fatalf("mesh %d vertices = %d, want %d", mi, len(p.Positions), len(srcPrim.Positions))
+		}
+		for v := range srcPrim.Positions {
+			assertExportVec3Near(t, fmt.Sprintf("mesh %d base position %d", mi, v), p.Positions[v], srcPrim.Positions[v], 1e-6)
+		}
+		for ti := range srcPrim.Targets {
+			st, gt := &srcPrim.Targets[ti], &p.Targets[ti]
+			if len(gt.Positions) != len(st.Positions) || len(gt.Normals) != len(st.Normals) {
+				t.Fatalf("mesh %d target %d has %d/%d position/normal deltas, want %d/%d", mi, ti, len(gt.Positions), len(gt.Normals), len(st.Positions), len(st.Normals))
+			}
+			for v := range st.Positions {
+				assertExportVec3Near(t, fmt.Sprintf("mesh %d target %d position delta %d", mi, ti, v), gt.Positions[v], st.Positions[v], 1e-6)
+			}
+			for v := range st.Normals {
+				assertExportVec3Near(t, fmt.Sprintf("mesh %d target %d normal delta %d", mi, ti, v), gt.Normals[v], st.Normals[v], 1e-6)
+			}
+		}
+	}
+	if len(loaded.Animations) != 1 || len(loaded.Animations[0].Channels) != 1 {
+		t.Fatalf("animations = %+v, want one weights channel", loaded.Animations)
+	}
+	ch := &loaded.Animations[0].Channels[0]
+	if ch.Path != gltf.PathWeights || loaded.Nodes[ch.TargetNode].Mesh != cubeMesh {
+		t.Fatalf("channel targets node %d path %s, want the cube's mesh node and weights", ch.TargetNode, ch.Path)
+	}
+	for k, tm := range times {
+		if got := ch.Sample(tm).Weights; !slices.Equal(got, keys[k]) {
+			t.Fatalf("weights at %gs = %v, want %v", tm, got, keys[k])
+		}
+	}
+}
+
+// TestExportGLBMorphWeightsChannelErrors checks that a weights channel with the wrong count per key is an error, one on a node without morph targets is reported and left out, and EncodeGLB, which writes no morph targets, leaves weights channels out (#3762).
+func TestExportGLBMorphWeightsChannelErrors(t *testing.T) {
+	dir := filepath.Join("..", "gltf", "testdata", "khronos", "AnimatedMorphCube", "glTF")
+	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: cube\n        model: AnimatedMorphCube.gltf\n      - id: box\n        x: 3\n        mesh: box\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(os.DirFS(dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cube *scenemodel.Drawable
+	for _, d := range built.Drawables {
+		if d.Object == "cube" {
+			cube = d
+		}
+	}
+	times := []float32{0, 1}
+	bad := scenemodel.GLBAnimation{Name: "bad", Times: times, Channels: []scenemodel.GLBChannel{{Node: cube.Node, Path: scenemodel.GLBPathWeights, Weights: [][]float32{{0}, {1}}}}}
+	if err := scenemodel.ExportGLB(built, io.Discard, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{bad}}); err == nil || !strings.Contains(err.Error(), "1 weights per key for 2 morph targets") {
+		t.Fatalf("ExportGLB(wrong weight count) error = %v", err)
+	}
+	ragged := scenemodel.GLBAnimation{Name: "ragged", Times: times, Channels: []scenemodel.GLBChannel{{Node: cube.Node, Path: scenemodel.GLBPathWeights, Weights: [][]float32{{0, 1}, {1}}}}}
+	if err := scenemodel.ExportGLB(built, io.Discard, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{ragged}}); err == nil {
+		t.Fatal("ExportGLB accepted a weights channel with a different count per key")
+	}
+	onBox := scenemodel.GLBAnimation{Name: "box", Times: times, Channels: []scenemodel.GLBChannel{
+		{Node: built.Objects["box"], Path: scenemodel.GLBPathWeights, Weights: [][]float32{{0, 1}, {1, 0}}},
+		{Node: built.Objects["box"], Path: scenemodel.GLBPathTranslation, Translations: []math3d.Vec3{{}, {Y: 1}}},
+	}}
+	var report scenemodel.ExportReport
+	loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{onBox}, Report: &report}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Animations) != 1 || len(loaded.Animations[0].Channels) != 1 || loaded.Animations[0].Channels[0].Path != gltf.PathTranslation {
+		t.Fatalf("animations = %+v, want only the translation channel", loaded.Animations)
+	}
+	if !slices.ContainsFunc(report.Skipped, func(s scenemodel.ExportSkipped) bool {
+		return s.Kind == "animation_channel" && s.Target == "box" && strings.Contains(s.Detail, "weights")
+	}) {
+		t.Fatalf("report = %+v, want the weights channel on box recorded", report.Skipped)
+	}
+
+	weightsOnly := scenemodel.GLBAnimation{Name: "w", Times: times, Channels: []scenemodel.GLBChannel{{Node: cube.Node, Path: scenemodel.GLBPathWeights, Weights: [][]float32{{0, 1}, {1, 0}}}}}
+	plain, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withWeights, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{weightsOnly}})
+	if err != nil {
+		t.Fatalf("EncodeGLB with a weights channel: %v", err)
+	}
+	if !bytes.Equal(plain, withWeights) {
+		t.Fatal("EncodeGLB wrote something for an animation with only a weights channel")
 	}
 }

@@ -776,9 +776,10 @@ glbBytes, err := scenemodel.EncodeGLB(built3D, scenemodel.GLBExportOptions{
 
 - **固定帧率 LINEAR 采样模型**：`SampleGLTFAnimation` 对 `k = 0..ceil(Length*fps)` 依次将播放器 `Seek` 到 `k/fps`（最后一帧钳制到 `Length`），并写出一条共用的 `float32` 关键帧时间轨道。由于直接采样 `TimelinePlayer.Seek`，任何驱动 `scene3d.Node.Local` 的轨道——`move3d` 角色片段、3D `animation` 轨道（`x`/`y`/`posZ`/`rotX..Z`/`scaleX..Z`）、`aim`、`ik` 与 `splineik` 轨道以及嵌套的 `control` 过场动画——都能无需针对轨道类型编写专用逻辑而确定性导出。
 - **逐节点 TRS 通道**：对 `Built.Layers` 下所有在过场动画中局部变换发生变化的节点，仅为发生变化的路径写出 `LINEAR` 通道（`VEC3` 的 `translation`、单位四元数 `VEC4` 的 `rotation`、`VEC3` 的 `scale`）。相邻旋转关键帧点积为负时自动翻转符号，确保 `LINEAR` 球面插值跨越四元数双覆盖时始终沿最短弧过渡；未发生变化的节点不写出通道。
+- **变形权重**：对每个在过场动画中 `Drawable.MorphWeights` 发生变化的绘制对象（例如通过 `morph.<目标>` 动画轨道），在其节点上写出一条保存采样权重的 `weights` 通道，`ExportGLB` 会把它与网格的变形目标一起写出。
 - **相机片段（`cutscene_camera`）**：当过场动画包含相机片段时，每次采样求值得到的 `TimelinePlayer.Camera3D()` 姿态会导出为一个名为 `cutscene_camera` 的附加根节点，挂载透视或正交 glTF 相机（与 `scene3d.Camera` 一致朝向 `-Z`），并附带 `translation` 和 `rotation` 通道。
 - **无损采样**：采样结束后会调用 `TimelinePlayer.Reset()`，并将 `Built` 中所有节点的 `Local` 变换恢复为采样前的值。
-- **不导出的轨道与属性**：glTF 节点通道只承载平移、旋转与缩放，因此以下内容不会导出到动画中：`animation` 与 `driver` 轨道上的 `material.*`、`alpha`、`light.*`、`morph.*`、`camera.*` 镜头键以及其他组件属性；激活/可见性（`kind: activation`）；动态相机 FOV 或投影；角色片段播放的 `anim3d` 状态；对白、音效、音乐与信号轨道；以及粒子与自定义 `control` 片段。`GLBAnimation.Skipped` 以 `animation_channel` 条目列出每条被丢弃的轨道（包括嵌套过场动画中的轨道），每个对象与属性或轨道类型各一条，`ExportGLB` 会把它们加入 `ExportReport.Skipped`，工具因此可以提示导出的剪辑与过场动画不同。
+- **不导出的轨道与属性**：glTF 节点通道只承载平移、旋转、缩放与变形权重，因此以下内容不会导出到动画中：`animation` 与 `driver` 轨道上的 `material.*`、`alpha`、`light.*`、`camera.*` 镜头键以及其他组件属性；激活/可见性（`kind: activation`）；动态相机 FOV 或投影；角色片段播放的 `anim3d` 状态；对白、音效、音乐与信号轨道；以及粒子与自定义 `control` 片段。`GLBAnimation.Skipped` 以 `animation_channel` 条目列出每条被丢弃的轨道（包括嵌套过场动画中的轨道），每个对象与属性或轨道类型各一条，`ExportGLB` 会把它们加入 `ExportReport.Skipped`，工具因此可以提示导出的剪辑与过场动画不同。
 - **命令行**：可运行 `go tool game export glb <scene.yaml> --cutscene <file.cutscene.yaml> --fps 30 -o <out.glb>` 直接将场景与采样后的时间轴过场动画写入 `.glb`（见[命令行](cli.md#export)）。
 
 ## 对话字幕

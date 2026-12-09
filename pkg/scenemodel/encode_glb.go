@@ -19,7 +19,7 @@ import (
 
 const defaultGLBGenerator = "nsgo-dev/game scenemodel"
 
-// GLBPath identifies which local transform property a GLBChannel animates.
+// GLBPath identifies which node property a GLBChannel animates: a local transform property or the morph target weights of the node's mesh.
 type GLBPath string
 
 const (
@@ -29,13 +29,15 @@ const (
 	GLBPathRotation GLBPath = "rotation"
 	// GLBPathScale targets a glTF node's local scale (VEC3).
 	GLBPathScale GLBPath = "scale"
+	// GLBPathWeights targets the morph target weights of the mesh on a glTF node (SCALAR, one per target per key). ExportGLB writes it; EncodeGLB, which writes no morph targets, leaves it out.
+	GLBPathWeights GLBPath = "weights"
 )
 
 // GLBChannel is one sampled LINEAR glTF 2.0 animation track targeting a single node property.
 // Node identifies a scene3d.Node inside the exported Built scene; when Node is nil, NodeName
 // selects a synthetic node (such as "cutscene_camera") or a built node by its exported name.
-// Exactly one of Translations, Rotations, or Scales must match Path and have length equal to
-// len(GLBAnimation.Times).
+// Exactly one of Translations, Rotations, Scales, or Weights must match Path and have length
+// equal to len(GLBAnimation.Times).
 type GLBChannel struct {
 	Node         *scene3d.Node
 	NodeName     string
@@ -43,6 +45,8 @@ type GLBChannel struct {
 	Translations []math3d.Vec3
 	Rotations    []math3d.Quat
 	Scales       []math3d.Vec3
+	// Weights holds, for a GLBPathWeights channel, one slice of morph target weights per key, each as long as the node's mesh has targets.
+	Weights [][]float32
 }
 
 // GLBCameraNode describes an extra root camera node emitted alongside the scene's own nodes,
@@ -87,7 +91,8 @@ type GLBExportOptions struct {
 // per distinct Part.MaterialID, one glTF camera per b.Cameras entry on its node, and any
 // sampled animations supplied in opts.Animations.
 //
-// Textures are not embedded by EncodeGLB; materials carry their base color, metallic,
+// Textures, skins and morph targets are not embedded by EncodeGLB, so it leaves out GLBPathWeights
+// channels and an animation that has only those; materials carry their base color, metallic,
 // roughness, emissive (with KHR_materials_emissive_strength when above 1), alpha mode,
 // alpha cutoff, and double-sidedness.
 func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
@@ -568,7 +573,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			}
 		}
 
-		if len(anim.Channels) == 0 {
+		if !slices.ContainsFunc(anim.Channels, func(ch GLBChannel) bool { return ch.Path != GLBPathWeights }) {
 			continue
 		}
 		if err := validateGLBAnimationTimes(ai, &anim); err != nil {
@@ -586,6 +591,10 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		seenTargets := make(map[chanKey]bool, len(anim.Channels))
 
 		for ci, ch := range anim.Channels {
+			if ch.Path == GLBPathWeights {
+				// EncodeGLB writes no morph targets, so a weights channel has nothing to animate.
+				continue
+			}
 			targetIdx := -1
 			if ch.Node != nil {
 				idx, ok := nodeIndex[ch.Node]
@@ -1050,6 +1059,20 @@ func validateGLBChannel(ai int, anim *GLBAnimation, ci int, ch *GLBChannel) erro
 		for k, v := range ch.Scales {
 			if err := encodeFiniteVec3("scale", v); err != nil {
 				return fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d: %w", ai, anim.Name, ci, k, err)
+			}
+		}
+	case GLBPathWeights:
+		if len(ch.Weights) != len(anim.Times) {
+			return fmt.Errorf("scenemodel: animation %d (%q) channel %d weights count %d != %d times", ai, anim.Name, ci, len(ch.Weights), len(anim.Times))
+		}
+		for k, ws := range ch.Weights {
+			if len(ws) == 0 || len(ws) != len(ch.Weights[0]) {
+				return fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d has %d weights, want the same non-zero count at every key", ai, anim.Name, ci, k, len(ws))
+			}
+			for wi, w := range ws {
+				if err := encodeFiniteFloat32("weight", w); err != nil {
+					return fmt.Errorf("scenemodel: animation %d (%q) channel %d sample %d weight %d: %w", ai, anim.Name, ci, k, wi, err)
+				}
 			}
 		}
 	default:
