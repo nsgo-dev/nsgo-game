@@ -389,7 +389,7 @@ func pluginsCatalogSection(l *Launcher, q string) core.Node {
 		cards = append(cards, core.View{
 			TestID: "plugin-catalog-card-" + item.ID,
 			Style: core.Style{
-				Width:        core.Pt(330),
+				MinWidth:     core.Pt(0),
 				Padding:      core.All(18),
 				Gap:          10,
 				Background:   colSurface,
@@ -423,7 +423,7 @@ func pluginsCatalogSection(l *Launcher, q string) core.Node {
 	}
 	return core.View{
 		TestID:   "plugins-catalog-grid",
-		Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16},
+		Style:    core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", Gap: 16},
 		Children: cards,
 	}
 }
@@ -873,7 +873,7 @@ func marketplaceSection(l *Launcher, q string) core.Node {
 		cards = append(cards, core.View{
 			TestID: "market-card-" + item.Name,
 			Style: core.Style{
-				Width:        core.Pt(350),
+				MinWidth:     core.Pt(0),
 				Padding:      core.All(18),
 				Gap:          8,
 				Background:   colSurface,
@@ -903,7 +903,7 @@ func marketplaceSection(l *Launcher, q string) core.Node {
 	} else {
 		sectionKids = append(sectionKids, core.View{
 			TestID:   "market-items-grid",
-			Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16},
+			Style:    core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", Gap: 16},
 			Children: cards,
 		})
 	}

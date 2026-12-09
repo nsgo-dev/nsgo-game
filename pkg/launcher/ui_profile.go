@@ -168,7 +168,7 @@ func profileView(l *Launcher) core.Node {
 				game := g
 				cards = append(cards, core.View{
 					TestID: "profile-fav-" + game.ID,
-					Style:  core.Style{Width: core.Pt(186), Gap: 8},
+					Style:  core.Style{MinWidth: core.Pt(0), Gap: 8},
 					Children: []core.Node{
 						core.View{
 							Style:   core.Style{Width: core.Pct(100), Height: core.Pt(230), CornerRadius: 6, Overflow: core.Hidden},
@@ -189,7 +189,7 @@ func profileView(l *Launcher) core.Node {
 					},
 				})
 			}
-			tabContent = core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16}, Children: cards}
+			tabContent = core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", Gap: 16}, Children: cards}
 		}
 	default:
 		if len(projects) == 0 {
@@ -213,7 +213,7 @@ func profileView(l *Launcher) core.Node {
 				cards = append(cards, core.View{
 					TestID: "profile-work-" + proj.ID,
 					Style: core.Style{
-						Width:        core.Pt(320),
+						MinWidth:     core.Pt(0),
 						Background:   colSurface,
 						BorderWidth:  1,
 						BorderColor:  colCardBorder,
@@ -264,7 +264,7 @@ func profileView(l *Launcher) core.Node {
 					},
 				})
 			}
-			tabContent = core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 16}, Children: cards}
+			tabContent = core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", Gap: 16}, Children: cards}
 		}
 	}
 

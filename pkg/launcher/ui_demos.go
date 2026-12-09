@@ -39,7 +39,7 @@ func demosGridView(l *Launcher) core.Node {
 		cards = append(cards, core.View{
 			TestID: "demo-card-" + demo.ID,
 			Style: core.Style{
-				Width:        core.Pt(320),
+				MinWidth:     core.Pt(0),
 				Background:   colSurface,
 				BorderWidth:  1,
 				BorderColor:  colCardBorder,
@@ -111,7 +111,7 @@ func demosGridView(l *Launcher) core.Node {
 				},
 			},
 			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 8}, Children: catNodes},
-			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 20}, Children: cards},
+			core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", Gap: 20}, Children: cards},
 		},
 	}
 }

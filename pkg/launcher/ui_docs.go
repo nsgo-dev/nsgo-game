@@ -54,7 +54,7 @@ func docsView(l *Launcher) core.Node {
 
 		article = core.View{
 			TestID: "doc-article-quickstart",
-			Style:  core.Style{FlexGrow: 4, FlexBasis: core.Pt(480), MaxWidth: core.Pt(720), MinWidth: core.Pt(0), Padding: core.Edges{Top: 8, Right: 24, Bottom: 32, Left: 24}, Gap: 18},
+			Style:  core.Style{FlexGrow: 4, FlexBasis: core.Pt(480), MinWidth: core.Pt(0), Padding: core.Edges{Top: 8, Right: 24, Bottom: 32, Left: 24}, Gap: 18},
 			Children: []core.Node{
 				core.Text{Content: "入门 / 快速开始", Style: core.Style{FontSize: 13, Color: colMuted}},
 				core.Text{Content: "快速开始", Style: core.Style{FontSize: 26, FontWeight: 600, Color: colText}},
@@ -118,7 +118,7 @@ func docsView(l *Launcher) core.Node {
 		body = append(body, core.Text{Content: "nsgo-game/docs/en/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
 		article = core.View{
 			TestID:   "doc-article-other",
-			Style:    core.Style{FlexGrow: 4, FlexBasis: core.Pt(480), MaxWidth: core.Pt(720), MinWidth: core.Pt(0), Padding: core.Edges{Top: 8, Right: 24, Bottom: 32, Left: 24}, Gap: 18},
+			Style:    core.Style{FlexGrow: 4, FlexBasis: core.Pt(480), MinWidth: core.Pt(0), Padding: core.Edges{Top: 8, Right: 24, Bottom: 32, Left: 24}, Gap: 18},
 			Children: body,
 		}
 	}

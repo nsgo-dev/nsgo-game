@@ -54,7 +54,7 @@ func templatesView(l *Launcher) core.Node {
 		cards = append(cards, core.View{
 			TestID: "tpl-card-" + tpl.ID,
 			Style: core.Style{
-				Width:        core.Pt(320),
+				MinWidth:     core.Pt(0),
 				Padding:      core.Edges{Top: 18, Right: 18, Bottom: 16, Left: 18},
 				Gap:          8,
 				Background:   colSurface,
@@ -125,7 +125,7 @@ func templatesView(l *Launcher) core.Node {
 					},
 				},
 			},
-			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 12}, Children: cards},
+			core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", Gap: 12}, Children: cards},
 		},
 	}
 }

@@ -496,7 +496,7 @@ func kilnView(l *Launcher) core.Node {
 		outCards = append(outCards, core.View{
 			TestID: "kiln-out-" + out.ID,
 			Style: core.Style{
-				Width:        core.Pt(250),
+				MinWidth:     core.Pt(0),
 				Background:   colSurface,
 				BorderWidth:  1,
 				BorderColor:  colCardBorder,
@@ -765,7 +765,7 @@ func kilnView(l *Launcher) core.Node {
 			Style: core.Style{Gap: 10},
 			Children: []core.Node{
 				core.Text{Content: l.tr("输出", "Outputs"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10}, Children: outCards},
+				core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", Gap: 10}, Children: outCards},
 			},
 		},
 	)

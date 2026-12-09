@@ -129,7 +129,7 @@ func libraryGridView(l *Launcher) core.Node {
 
 		cards = append(cards, core.View{
 			TestID:   "lib-card-" + game.ID,
-			Style:    core.Style{Width: core.Pt(204), Gap: 10},
+			Style:    core.Style{MinWidth: core.Pt(0), Gap: 10},
 			Children: cardKids,
 		})
 	}
@@ -183,7 +183,7 @@ func libraryGridView(l *Launcher) core.Node {
 			},
 		}))
 	} else {
-		children = append(children, core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 24}, Children: cards})
+		children = append(children, core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", Gap: 24}, Children: cards})
 	}
 
 	return core.View{
@@ -271,7 +271,7 @@ func gameDetailView(l *Launcher, game LibraryGame) core.Node {
 		oSt, oCol, _, _, _, _ := gameActionSpec(l, og)
 		moreCards = append(moreCards, core.View{
 			TestID:  "game-more-" + og.ID,
-			Style:   core.Style{Width: core.Pt(210), Gap: 6},
+			Style:   core.Style{MinWidth: core.Pt(0), Gap: 6},
 			OnPress: func(core.PressEvent) { l.OpenGameDetail(og.Title) },
 			Children: []core.Node{
 				coverArtCanvas(og.ID, og.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(118), CornerRadius: 6}),
@@ -318,7 +318,7 @@ func gameDetailView(l *Launcher, game LibraryGame) core.Node {
 				Style: core.Style{Gap: 14},
 				Children: []core.Node{
 					core.Text{Content: l.tr("库里的其他游戏", "More in Library"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-					core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 18}, Children: moreCards},
+					core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", Gap: 18}, Children: moreCards},
 				},
 			},
 		},
