@@ -404,7 +404,7 @@ func buildObjectMesh2D(bl *BuiltLayer, bo *BuiltObject, resolver AssetResolver) 
 	if _, hasLine := bo.Doc.Components[Line2DComponentName]; hasLine {
 		l, ok, err := ExtractLine2D(bo.Doc, ir)
 		if err != nil {
-			return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+			return objectErr(bl.Name, bo.ID, err)
 		}
 		if ok {
 			bo.Line = l
@@ -413,7 +413,7 @@ func buildObjectMesh2D(bl *BuiltLayer, bo *BuiltObject, resolver AssetResolver) 
 	if _, hasPoly := bo.Doc.Components[Polygon2DComponentName]; hasPoly {
 		p, ok, err := ExtractPolygon2D(bo.Doc, ir)
 		if err != nil {
-			return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, bo.ID, err)
+			return objectErr(bl.Name, bo.ID, err)
 		}
 		if ok {
 			bo.Polygon = p

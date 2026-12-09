@@ -21,11 +21,11 @@ type RenderImageOptions struct {
 	Shading       Shading
 	// MSAA is the number of samples per pixel. 0 takes the count from Antialiasing (4 for render3d.AAMSAA2x and render3d.AAMSAA4x, 1 otherwise); any other count overrides it.
 	MSAA int
-	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies environment.glow bloom, color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass, including environment.adjustments and environment.glow) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
+	// HDR renders the scene into a linear HDR target and resolves it with a PostTarget, which applies environment.glow bloom, environment.autoExposure, color adjustments and LUT. RenderImage and NewImageRenderer take this path by themselves when the scene's environment needs a tone map pass (Environment.RequiresToneMapPass, including environment.adjustments, environment.glow and environment.autoExposure) or declares fog volumes / smoke domains; without one it stays within 2/255 per channel of the default in-shader tone map. It needs ShadingLit.
 	HDR bool
 	// Time optionally seeks any simulated smoke domains in the scene to this timeline time before rendering.
 	Time time.Duration
-	// Region renders only this rectangle of the Width x Height frame, in its pixels, like Blender's render region with "Crop to Render Region". The returned image has bounds image.Rect(0, 0, Region.Dx(), Region.Dy()) and its pixels match the same rectangle of the full render: the camera keeps the full frame's aspect, level of detail and shadows are chosen for the full frame, and only the region's pixels are rasterized. The zero value renders the whole frame; any other rectangle must be non-empty and lie inside the frame.
+	// Region renders only this rectangle of the Width x Height frame, in its pixels, like Blender's render region with "Crop to Render Region". The returned image has bounds image.Rect(0, 0, Region.Dx(), Region.Dy()) and its pixels match the same rectangle of the full render: the camera keeps the full frame's aspect, level of detail and shadows are chosen for the full frame, and only the region's pixels are rasterized. With environment.autoExposure, the region takes the exposure of the full frame, which costs one full-frame render per region frame to meter it. The zero value renders the whole frame; any other rectangle must be non-empty and lie inside the frame.
 	Region image.Rectangle
 	// TransparentBackground clears the frame to transparent black {0, 0, 0, 0} instead of the sky color and does not draw the sky, like Blender's Film > Transparent, so pixels no geometry covers have alpha 0 and opaque geometry has alpha 1. Alpha is kept through the tone map, depth of field, FXAA and the screen effects, and colors are premultiplied by alpha, as image.RGBA defines; bloom can still add glow to pixels whose alpha is 0. It applies in every Shading, replacing the fixed backgrounds of ShadingNormal, ShadingDepth and ShadingObjectID too.
 	TransparentBackground bool
@@ -110,6 +110,11 @@ type ImageRenderer struct {
 	fxaa bool
 	// stats is a pointer so ImageRenderer stays comparable: render3d.RenderStats holds a slice.
 	stats *render3d.RenderStats
+	// meter renders the full frame to meter auto exposure for a Region render, created by the first such frame.
+	meter *ImageRenderer
+	// seedEV, when hasSeedEV is set, is the full frame's converged EV that the next recordHDR applies instead of metering its own region.
+	seedEV    float32
+	hasSeedEV bool
 }
 
 // NewImageRenderer creates a reusable software renderer for built. It takes the HDR path when opts.HDR is set or when the scene's environment needs a tone map pass or declares fog volumes / smoke domains and opts.Shading is ShadingLit, as RenderImage does. The caller must Close it.
@@ -239,6 +244,10 @@ func (ir *ImageRenderer) Close() {
 		ir.post.Close()
 		ir.post = nil
 	}
+	if ir.meter != nil {
+		ir.meter.Close()
+		ir.meter = nil
+	}
 	if ir.sr != nil {
 		ir.sr.Close()
 		ir.sr = nil
@@ -290,7 +299,7 @@ func (ir *ImageRenderer) RenderSceneCameraLinear() (*LinearImage, error) {
 	return lin, err
 }
 
-// RenderLinear draws the frame Render draws from cam and reads back the linear HDR color the tone map would resolve, after screen-space reflections, depth of field and bloom and before the tone map, color adjustments, LUT, FXAA and screen effects, at the HDR target's precision (16-bit half floats on the software device). Passing it through the scene's tone map (render3d.ApplyToneMap with Built.Environment.ToneMap) gives the frame Render returns, to within rounding, for a scene without a LUT, FXAA or screen effects. It needs the HDR path: set RenderImageOptions.HDR, or use a scene whose environment takes it; on the direct path, which draws display colors straight into an 8-bit target, it returns an error.
+// RenderLinear draws the frame Render draws from cam and reads back the linear HDR color the tone map would resolve, after screen-space reflections, depth of field and bloom and before the tone map, color adjustments, LUT, FXAA and screen effects, at the HDR target's precision (16-bit half floats on the software device). Passing it through the scene's tone map (render3d.ApplyToneMap with Built.Environment.ToneMap) gives the frame Render returns, to within rounding, for a scene without a LUT, auto exposure, FXAA or screen effects. It needs the HDR path: set RenderImageOptions.HDR, or use a scene whose environment takes it; on the direct path, which draws display colors straight into an 8-bit target, it returns an error.
 func (ir *ImageRenderer) RenderLinear(cam *scene3d.Camera) (*LinearImage, error) {
 	if ir == nil || ir.r == nil {
 		return nil, errors.New("scenemodel: image renderer is closed")
@@ -331,6 +340,14 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 		return nil, nil, errors.New("scenemodel: depth of field requires MSAA 1")
 	}
 	if frame := image.Rect(0, 0, ir.opts.Width, ir.opts.Height); ir.opts.Region != frame {
+		// Auto exposure metered on the region alone would differ from tile to tile, so a region takes the exposure of the full frame.
+		if ir.post.HasAutoExposure() {
+			ev, err := ir.meterFullFrame(cam, dof, hasDOF)
+			if err != nil {
+				return nil, nil, err
+			}
+			ir.seedEV, ir.hasSeedEV = ev, true
+		}
 		w, h := float32(ir.opts.Width), float32(ir.opts.Height)
 		regional := *cam
 		regional.Projection.Region = scene3d.ProjectionRegion{
@@ -384,6 +401,47 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 	}
 	out, err = ir.applyScreenEffects(out)
 	return out, nil, err
+}
+
+// meterFullFrame renders the whole frame from cam through a full-frame ImageRenderer that shares ir's scene and options and returns its converged auto exposure EV, so a Region render uses the exposure the full render has.
+func (ir *ImageRenderer) meterFullFrame(cam *scene3d.Camera, dof render3d.DepthOfFieldConfig, hasDOF bool) (float32, error) {
+	if ir.meter == nil {
+		opts := ir.opts
+		opts.Region = image.Rectangle{}
+		// The scene was already sought to opts.Time when ir was created.
+		opts.Time = 0
+		opts.HDR = true
+		meter, err := NewImageRenderer(ir.built, opts)
+		if err != nil {
+			return 0, fmt.Errorf("scenemodel: auto exposure full-frame meter: %w", err)
+		}
+		ir.meter = meter
+	}
+	m := ir.meter
+	if _, err := m.r.PrepareScene(cam); err != nil {
+		return 0, err
+	}
+	dev := m.sr.Device()
+	enc := dev.BeginEncoder()
+	closers, _, err := m.recordHDR(enc, dof, hasDOF)
+	defer func() {
+		for _, c := range closers {
+			_ = c()
+		}
+	}()
+	if err != nil {
+		return 0, err
+	}
+	dev.Submit(enc.Finish())
+	m.sr.WaitIdle()
+	if err := m.sr.LastError(); err != nil {
+		return 0, err
+	}
+	st, err := m.post.AutoExposure().ReadState(dev)
+	if err != nil {
+		return 0, err
+	}
+	return st.EV, nil
 }
 
 // readLinear reads tex, the HDR path's color before the tone map, back from the submitted frame into a LinearImage.
@@ -560,7 +618,7 @@ func (ir *ImageRenderer) recordDirect(enc *gpu.Encoder, dof render3d.DepthOfFiel
 	return closers, nil
 }
 
-// recordHDR records a frame into the PostTarget's linear HDR target, runs SSR, depth of field and/or bloom there, then tone-maps and grades it into the RGBA8 software swapchain. It returns the linear color the tone map reads.
+// recordHDR records a frame into the PostTarget's linear HDR target, runs SSR, depth of field and/or bloom there, meters converged auto exposure on the result, then tone-maps and grades it into the RGBA8 software swapchain. It returns the linear color the tone map reads.
 func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldConfig, hasDOF bool) (closers []func() error, color *gpu.Texture, err error) {
 	r, post, dev := ir.r, ir.post, ir.sr.Device()
 	if err := r.RecordDepthPrepass(enc); err != nil {
@@ -601,6 +659,17 @@ func (ir *ImageRenderer) recordHDR(enc *gpu.Encoder, dof render3d.DepthOfFieldCo
 		if err != nil {
 			return closers, nil, err
 		}
+	}
+	// Each frame is metered on its own, so a frame's exposure does not depend on which frames were rendered before it or in what order. A region applies the full frame's EV: with zero elapsed time, adaptation seeded by ResetToEV stays at that EV.
+	if ir.hasSeedEV {
+		ir.hasSeedEV = false
+		post.AutoExposure().ResetToEV(ir.seedEV)
+		err = post.ApplyAutoExposure(enc, color, 0)
+	} else {
+		err = post.ConvergeAutoExposure(enc, color)
+	}
+	if err != nil {
+		return closers, nil, err
 	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
 	if pass == nil {

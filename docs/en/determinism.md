@@ -137,7 +137,7 @@ func (s *MatchSim) Checksum() uint64 { return s.world.Checksum() }
 
 ## 7. Verify determinism in tests under `nsgotest`
 
-The `random/randomtest` package has test helpers that run a simulation several times from scratch and fail if any run diverges. They are built on `random.CompareRuns` and `random.CheckSteps`, and replace `random.AssertDeterministic` and `random.AssertDeterministicSteps`, which are deprecated and leave `random` in the next minor release so that a game importing `random` no longer links package `testing`.
+The `random/randomtest` package has test helpers that run a simulation several times from scratch and fail if any run diverges. They are built on `random.CompareRuns` and `random.CheckSteps`, and replace `random.AssertDeterministic` and `random.AssertDeterministicSteps`, which v0.5.0 deprecated and v0.6.0 removes, so that a game importing `random` does not link package `testing`.
 
 Use `randomtest.AssertDeterministic` to check a full run, including a real `gameloop.Loop` driven by `nsgotest`:
 

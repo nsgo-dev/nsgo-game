@@ -723,13 +723,13 @@ func BuildSoundEmitters3D(doc *SceneDoc, nodes *Nodes3D, resolver SoundResolver)
 			node := nodes.Objects[o.ID]
 			spec, hasEmitter, err := ExtractSoundEmitter(o)
 			if err != nil {
-				walkErr = fmt.Errorf("sceneformat: layer %q object %q: %w", l.Name, o.ID, err)
+				walkErr = objectErr(l.Name, o.ID, err)
 				return false
 			}
 			if hasEmitter && node != nil {
 				asset, rerr := resolve(spec.Sound)
 				if rerr != nil {
-					walkErr = fmt.Errorf("sceneformat: layer %q object %q: %w", l.Name, o.ID, rerr)
+					walkErr = objectErr(l.Name, o.ID, rerr)
 					return false
 				}
 				em := &SoundEmitter3D{
@@ -971,12 +971,12 @@ func extractSubtreeSoundEmitters2D(layerName string, objs []*BuiltObject, resolv
 		for _, bo := range list {
 			spec, has, err := ExtractSoundEmitter(bo.Doc)
 			if err != nil {
-				return fmt.Errorf("sceneformat: layer %q object %q: %w", layerName, bo.ID, err)
+				return objectErr(layerName, bo.ID, err)
 			}
 			if has {
 				asset, err := resolve(spec.Sound)
 				if err != nil {
-					return fmt.Errorf("sceneformat: layer %q object %q: %w", layerName, bo.ID, err)
+					return objectErr(layerName, bo.ID, err)
 				}
 				em := newSoundEmitter2D(bo, spec, asset)
 				if attach {

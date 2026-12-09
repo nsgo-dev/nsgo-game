@@ -24,15 +24,15 @@ func TestImageDrawsReadsDrawImageAndDrawAtlasAlike(t *testing.T) {
 
 	var atlas core.Drawing
 	atlas.Translate(5, 5)
-	atlas.DrawAtlas(img, []core.Bounds{tile}, []core.RSXform{{SCos: 2, TX: 20, TY: 30}}, nil)
-	atlas.Save().SetAlpha(1).SetComposite(core.CompositeLighter).DrawAtlas(img, []core.Bounds{tile}, []core.RSXform{{SSin: 1, TX: 100}}, []float32{0.5}).Restore()
+	atlas.DrawAtlas(img, []core.AtlasSprite{{Rect: tile, Transform: core.AtlasTransform{A: 2, D: 2, TX: 20, TY: 30}}})
+	atlas.Save().SetAlpha(1).SetComposite(core.CompositeLighter).DrawAtlas(img, []core.AtlasSprite{{Rect: tile, Transform: core.AtlasTransform{B: 1, C: -1, TX: 100}, Color: core.RGBA(0xffffff, 0.5)}}).Restore()
 
 	gametest.AssertSameImages(t, &atlas, &each)
 
 	got := gametest.ImageDraws(&atlas)
 	want := []gametest.ImageDraw{
 		{Image: img, SX: 16, SW: 8, SH: 10, Corners: [4]core.Point{{X: 25, Y: 35}, {X: 41, Y: 35}, {X: 41, Y: 55}, {X: 25, Y: 55}}, Alpha: 1},
-		{Image: img, SX: 16, SW: 8, SH: 10, Corners: [4]core.Point{{X: 105, Y: 5}, {X: 105, Y: 13}, {X: 95, Y: 13}, {X: 95, Y: 5}}, Alpha: 0.5, Composite: core.CompositeLighter},
+		{Image: img, SX: 16, SW: 8, SH: 10, Corners: [4]core.Point{{X: 105, Y: 5}, {X: 105, Y: 13}, {X: 95, Y: 13}, {X: 95, Y: 5}}, Alpha: 128.0 / 255, Composite: core.CompositeLighter},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%d image draws, want %d: %+v", len(got), len(want), got)
@@ -68,7 +68,11 @@ func TestRenderOpsDrawsAnAtlasAsItsSeparateImages(t *testing.T) {
 	each.Save().SetAlpha(0.5).Transform(0, 1, -1, 0, 40, 4).DrawImageFrom(src, 0, 0, 8, 8, 0, 0, 8, 8).Restore()
 
 	var atlas core.Drawing
-	atlas.DrawAtlas(src, []core.Bounds{left, right, left}, []core.RSXform{{SCos: 1, TX: 2, TY: 2}, {SCos: 2, TX: 12, TY: 2}, {SSin: 1, TX: 40, TY: 4}}, []float32{1, 1, 0.5})
+	atlas.DrawAtlas(src, []core.AtlasSprite{
+		{Rect: left, Transform: core.AtlasTransform{A: 1, D: 1, TX: 2, TY: 2}},
+		{Rect: right, Transform: core.AtlasTransform{A: 2, D: 2, TX: 12, TY: 2}},
+		{Rect: left, Transform: core.AtlasTransform{B: 1, C: -1, TX: 40, TY: 4}, Color: core.RGBA(0xffffff, 0.5)},
+	})
 
 	got, want := gametest.RenderOps(48, 24, &atlas), gametest.RenderOps(48, 24, &each)
 	if _, n := gametest.DiffImage(got, want); n != 0 {
@@ -176,15 +180,10 @@ func TestRenderOpsOffscreenImage(t *testing.T) {
 			Draw: func(d *core.Drawing, _ core.Size) {
 				d.DrawImage(off1x.Source(), 0, 0)
 				d.DrawAtlas(off2x.Source(),
-					[]core.Bounds{
-						{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 8, Height: 8}},
-						{Origin: core.Point{X: 8, Y: 0}, Size: core.Size{Width: 8, Height: 8}},
+					[]core.AtlasSprite{
+						{Rect: core.Bounds{Origin: core.Point{X: 0, Y: 0}, Size: core.Size{Width: 8, Height: 8}}, Transform: core.AtlasTransform{A: 1, D: 1, TX: 0, TY: 8}},
+						{Rect: core.Bounds{Origin: core.Point{X: 8, Y: 0}, Size: core.Size{Width: 8, Height: 8}}, Transform: core.AtlasTransform{A: 1, D: 1, TX: 8, TY: 8}},
 					},
-					[]core.RSXform{
-						{SCos: 1, TX: 0, TY: 8},
-						{SCos: 1, TX: 8, TY: 8},
-					},
-					nil,
 				)
 			},
 		}

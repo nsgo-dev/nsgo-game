@@ -302,7 +302,7 @@ func FormatShortcut(shortcut string, targetOS core.OS) string {
 		return ""
 	}
 	apple := targetOS == core.OSMacOS || targetOS == core.OSIOS
-	return core.KeyLabel(norm, targetOS, apple)
+	return core.KeyLabel(norm, targetOS, apple, "")
 }
 
 // shortcutCollisionKeys returns the platform-resolved shortcut strings that a canonical

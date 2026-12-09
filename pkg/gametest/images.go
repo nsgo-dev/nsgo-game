@@ -17,11 +17,11 @@ type ImageDraw struct {
 	SX, SY, SW, SH float32
 	// Corners are where the drawn rectangle's top left, top right, bottom right and bottom left land on the canvas, after the drawing's transform. An image drawn at its natural size (DrawImage, DrawTintedImage) takes the size of its source rectangle, or of the whole image when the source sets Size or Pixels; with neither, its size is unknown and all four corners are its top left.
 	Corners [4]core.Point
-	// Alpha is the opacity it draws with: the drawing's alpha, times the sprite's own for a DrawAtlas sprite.
+	// Alpha is the opacity it draws with: the drawing's alpha, times the alpha of a DrawAtlas sprite's white Color.
 	Alpha float32
 	// Composite is how it mixes with what is under it.
 	Composite core.CompositeOp
-	// Tinted reports whether the image's channels are multiplied by Tint, as DrawTintedImage records; a DrawAtlas sprite is never tinted.
+	// Tinted reports whether the image's channels are multiplied by Tint, as DrawTintedImage records; a DrawAtlas sprite is tinted when its Color is not white.
 	Tinted bool
 	// Tint is the color a tinted image is multiplied by.
 	Tint core.Color
@@ -56,7 +56,7 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 	var stack []state
 	var path []ClipStep
 	var out []ImageDraw
-	add := func(op core.DrawOp, src core.ImageSource, m affine, sx, sy, sw, sh, w, h, alpha float64) {
+	add := func(op core.DrawOp, src core.ImageSource, m affine, sx, sy, sw, sh, w, h, alpha float64, tinted bool, tintColor core.Color) {
 		corner := func(x, y float64) core.Point {
 			px, py := m.apply(x, y)
 			return core.Point{X: core.Points(px), Y: core.Points(py)}
@@ -67,8 +67,8 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 			Corners:   [4]core.Point{corner(0, 0), corner(w, 0), corner(w, h), corner(0, h)},
 			Alpha:     float32(alpha),
 			Composite: cur.composite,
-			Tinted:    op.Tinted,
-			Tint:      tint(op),
+			Tinted:    tinted,
+			Tint:      tintColor,
 			Sampling:  op.Sampling,
 			Clip:      cur.clip,
 		})
@@ -123,7 +123,7 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 			}
 			// The destination rectangle, in the drawing's coordinates, is the drawn rectangle's local space.
 			add(op, *src, cur.m.mul(affine{a: 1, d: 1, e: float64(op.X), f: float64(op.Y)}),
-				float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2), w, h, cur.alpha)
+				float64(op.X1), float64(op.Y1), float64(op.X2), float64(op.Y2), w, h, cur.alpha, op.Tinted, tint(op))
 		case core.DrawAtlas:
 			src := d.Image(&op)
 			if src == nil {
@@ -131,10 +131,19 @@ func ImageDraws(d *core.Drawing) []ImageDraw {
 			}
 			for _, s := range d.AtlasSprites(&op) {
 				t := s.Transform
-				m := cur.m.mul(affine{a: float64(t.SCos), b: float64(t.SSin), c: -float64(t.SSin), d: float64(t.SCos), e: float64(t.TX), f: float64(t.TY)})
+				m := cur.m.mul(affine{a: float64(t.A), b: float64(t.B), c: float64(t.C), d: float64(t.D), e: float64(t.TX), f: float64(t.TY)})
 				r := s.Rect
+				// A white Color (the zero Color is opaque white) only fades the sprite, so its alpha joins Alpha; any other Color tints it, as DrawTintedImageFrom records.
+				alpha, tinted, tintColor := cur.alpha, false, core.Color(0)
+				switch c := s.Color; {
+				case c == 0:
+				case c|0xff == 0xffffffff:
+					alpha *= float64(c&0xff) / 255
+				default:
+					tinted, tintColor = true, c
+				}
 				add(op, *src, m, float64(r.Origin.X), float64(r.Origin.Y), float64(r.Size.Width), float64(r.Size.Height),
-					float64(r.Size.Width), float64(r.Size.Height), cur.alpha*float64(s.Alpha))
+					float64(r.Size.Width), float64(r.Size.Height), alpha, tinted, tintColor)
 			}
 		}
 	}
@@ -161,7 +170,7 @@ func naturalSize(img core.ImageSource) (w, h float64) {
 	return 0, 0
 }
 
-// AssertSameImages fails t unless got and want draw the same image rectangles, in the same order, to the same places with the same alpha, composite, tint, sampling and clip, their numbers within 1e-3.
+// AssertSameImages fails t unless got and want draw the same image rectangles, in the same order, to the same places with the same alpha, composite, tint, sampling and clip, their numbers within 1e-3 and their alphas within half a step of 255, since a DrawAtlas sprite carries its alpha in an 8-bit Color.
 //
 // Unlike comparing the operations themselves, it holds however the images were recorded, such as one DrawImageFrom per sprite against one DrawAtlas. It compares only images, as ImageDraws reads them: a test whose recordings also fill, stroke or write text checks those on its own.
 func AssertSameImages(t testing.TB, got, want *core.Drawing) {
@@ -182,9 +191,14 @@ func near(a, b float32) bool {
 	return math.Abs(float64(a-b)) <= 1e-3*max(1, math.Abs(float64(a)), math.Abs(float64(b)))
 }
 
+// nearAlpha reports whether alphas a and b are within half a step of an 8-bit alpha.
+func nearAlpha(a, b float32) bool {
+	return math.Abs(float64(a-b)) <= 0.5/255+1e-6
+}
+
 func sameImageDraw(a, b ImageDraw) bool {
 	same := reflect.DeepEqual(a.Image, b.Image) && a.Composite == b.Composite && a.Tinted == b.Tinted && a.Tint == b.Tint && a.Sampling == b.Sampling &&
-		near(a.SX, b.SX) && near(a.SY, b.SY) && near(a.SW, b.SW) && near(a.SH, b.SH) && near(a.Alpha, b.Alpha) && len(a.Clip) == len(b.Clip)
+		near(a.SX, b.SX) && near(a.SY, b.SY) && near(a.SW, b.SW) && near(a.SH, b.SH) && nearAlpha(a.Alpha, b.Alpha) && len(a.Clip) == len(b.Clip)
 	for j := range a.Corners {
 		same = same && near(float32(a.Corners[j].X), float32(b.Corners[j].X)) && near(float32(a.Corners[j].Y), float32(b.Corners[j].Y))
 	}

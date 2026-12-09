@@ -137,7 +137,7 @@ func (s *MatchSim) Checksum() uint64 { return s.world.Checksum() }
 
 ## 7. 在 `nsgotest` 测试中验证确定性
 
-`random/randomtest` 包提供确定性校验的测试辅助函数，会从头多次运行模拟，并在任意一次运行出现分叉时报错。它们基于 `random.CompareRuns` 和 `random.CheckSteps`，用来取代已弃用的 `random.AssertDeterministic` 和 `random.AssertDeterministicSteps`。这两个函数会在下一个次版本中从 `random` 移除，届时导入 `random` 的游戏不再链接 `testing` 包。
+`random/randomtest` 包提供确定性校验的测试辅助函数，会从头多次运行模拟，并在任意一次运行出现分叉时报错。它们基于 `random.CompareRuns` 和 `random.CheckSteps`，用来取代 `random.AssertDeterministic` 和 `random.AssertDeterministicSteps`。这两个函数在 v0.5.0 弃用、v0.6.0 移除，因此导入 `random` 的游戏不会链接 `testing` 包。
 
 用 `randomtest.AssertDeterministic` 检查完整运行，包括在 `nsgotest` 下驱动真实的 `gameloop.Loop`：
 

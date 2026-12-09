@@ -364,6 +364,14 @@ built.Draw(d)
 
 `Parse` 会拒绝未知 YAML 字段、多余的 YAML 文档、不支持的版本号、旧版本场景中的新版本字段（版本 1 中的版本 2 字段、版本 1 和版本 2 中的版本 3 视差/重复字段、版本 1–3 中的版本 4 `environment`/`light`/`camera` 字段）、多个 `current: true` 的 3D 相机、不是从项目根目录起以斜杠分隔的场景引用路径、缺少所修改的 `scene` 或 `inherits` 的覆盖、重复的图层名或对象 ID（包括嵌套的子对象）、深度超过 `MaxObjectDepth` 的对象树、非法坐标系、错误颜色值以及非有限或越界的变换参数、光源/相机/环境参数、视差系数或重复周期。`Encode` 会先校验再输出确定性的 2 空格缩进 YAML，通过 `Parse` 可无损往返还原。
 
+`Build`、实例化场景或 `Spawn` 在图层中某个对象上失败时，错误是 `*sceneformat.ObjectError`，其 `Layer` 和 `Object` 分别是图层名和对象 ID，工具可以用 `errors.As` 找到出错的对象，无需匹配错误消息。它包装了原始原因，因此 `errors.Is` 仍能识别原始错误（例如文件不存在或 `entities.ErrWorldDisposed`），`errors.As` 仍能找到 `*sceneformat.FieldError`；消息格式与之前相同，为 `sceneformat: layer "<layer>" object "<id>": <cause>`。组件 `Spawn` 失败时保留 `sceneformat: layer "<layer>" object "<id>" component "<name>": <cause>` 消息，不是 `ObjectError`。
+
+精灵所引用的图集中没有对象给出的帧名，或图集无法加载时，`Build`、`Instantiate` 或 `NewInstancePool` 返回的 `ObjectError` 包装一个 `*sceneformat.FieldError`，其 `Path` 止于该对象的 `sprite.frame` 或 `sprite.atlas`，例如 `layers`、`1`、`objects`、`0`、`sprite`、`frame`，按场景列出的对象计数（实例化或继承其他场景文件的场景按解析后的场景计数）。缺少帧时可用 `errors.Is` 匹配 `sceneformat.ErrMissingFrame`；图集无法加载时仍包装解析器返回的错误。错误消息保持不变。
+
+其他图集失败也以同样方式指出字段。粒子发射器的图集无法加载，或缺少其粒子文件或特效文件所用的帧时，在对象的 `particles.atlas` 处失败。单网格瓦片地图的图块集图集无法加载时，在该瓦片地图的 `tileset` 处失败（不带 `ObjectError`）；图集中没有某个图块 ID 对应的帧时，在该格的 `data` 条目处失败，例如 `layers`、`1`、`tilemap`、`data`、`3`，图层通过 `ref` 引用的瓦片地图则在 `tilemaps`、`<name>` 之下。`Build` 时被数据层置为未加载的对象，会在 `SetDataLayer` 或 `ApplyDataLayerStates` 加载它时构建，此时的失败带有与 `Build` 相同的、指向场景中该字段的 `FieldError` 路径。
+
+骨骼组件的失败在 `components`、`skeletal` 之下指出字段：骨骼文件不是项目路径或无法加载时在 `rig` 处，图集无法加载时在 `atlas` 处，骨骼中没有的皮肤或动画在 `skin` 或 `animation` 处。瓦片地图的 YAML 图块集（`tilesetFile`）无法读取或解析，或图块集自己引用的图集无法加载时，在该瓦片地图的 `tilesetFile` 处失败；解析错误仍包装带有图块集文件行号的 `*loaderr.Error`。分层网格某一行放置了图块集中没有的图块时，在该行处失败，例如 `tileLayers`、`1`、`rows`、`0`；单网格则在其 `data` 条目处失败。Tiled 或 LDtk 地图的所有失败（无论由 `Build` 读取，还是由 `TilemapResolver` 返回），以及 `TilemapResolver` 加载的网格的失败，都在该瓦片地图的 `source` 处，因为加载的地图不属于场景；但 LDtk 项目中没有的 `level` 例外，它在该 `level` 处失败（`ref` 则在 `tilemaps`、`<name>`、`level` 处），并可用 `errors.Is` 匹配 `tilemap.ErrLevelNotFound`。`sceneformat.Streamer` 将单元的每个失败报告为 `*sceneformat.CellError`，其中给出单元（`Key`）及其片段文件（`File`），无论是传给 `StreamerConfig.OnError` 还是由 `SetDataLayer` 返回；它未能构建的对象的 `FieldError`，其 `Path` 指向 `PartitionScene` 写出的该片段文件。这些错误消息同样保持不变。
+
 ### Schema
 
 场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积与 `smokeDomain` 气体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。

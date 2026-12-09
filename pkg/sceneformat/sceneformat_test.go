@@ -111,9 +111,14 @@ func TestCaveRoomDrawsExpectedOps(t *testing.T) {
 				tilesImg := caveTilesAtlas.Image
 				t1 := core.Bounds{Size: core.Size{Width: 16, Height: 16}}
 				t2 := core.Bounds{Origin: core.Point{X: 16}, Size: core.Size{Width: 16, Height: 16}}
-				d.DrawAtlas(tilesImg, []core.Bounds{t1, t2, t2, t1, t1, t1}, []core.RSXform{
-					{SCos: 1}, {SCos: 1, TX: 16}, {SCos: 1, TX: 32}, {SCos: 1, TX: 48}, {SCos: 1, TY: 16}, {SCos: 1, TX: 48, TY: 16},
-				}, nil)
+				d.DrawAtlas(tilesImg, []core.AtlasSprite{
+					{Rect: t1, Transform: core.AtlasTransform{A: 1, D: 1}},
+					{Rect: t2, Transform: core.AtlasTransform{A: 1, D: 1, TX: 16}},
+					{Rect: t2, Transform: core.AtlasTransform{A: 1, D: 1, TX: 32}},
+					{Rect: t1, Transform: core.AtlasTransform{A: 1, D: 1, TX: 48}},
+					{Rect: t1, Transform: core.AtlasTransform{A: 1, D: 1, TY: 16}},
+					{Rect: t1, Transform: core.AtlasTransform{A: 1, D: 1, TX: 48, TY: 16}},
+				})
 				// Layer "actors" (order 10, world):
 				// torch (z: 1, flipX: true, alpha: 0.75, trimmed 8x12 at offset 4,2 in 16x16 box, x: 96, y: 32)
 				// draws before hero (z: 5, x: 48, y: 40, origin 8,8 -> top-left at 40, 32).
@@ -371,9 +376,10 @@ layers:
 			}},
 			core.Canvas{TestID: "hand", Style: core.Style{Width: core.Pt(64), Height: core.Pt(32)}, Draw: func(d *core.Drawing, _ core.Size) {
 				// Both tiles draw in one DrawAtlas.
-				d.DrawAtlas(caveTilesAtlas.Image,
-					[]core.Bounds{{Origin: core.Point{X: 16}, Size: core.Size{Width: 16, Height: 16}}, {Size: core.Size{Width: 16, Height: 16}}},
-					[]core.RSXform{{SCos: 1}, {SCos: 1, TX: 16}}, nil)
+				d.DrawAtlas(caveTilesAtlas.Image, []core.AtlasSprite{
+					{Rect: core.Bounds{Origin: core.Point{X: 16}, Size: core.Size{Width: 16, Height: 16}}, Transform: core.AtlasTransform{A: 1, D: 1}},
+					{Rect: core.Bounds{Size: core.Size{Width: 16, Height: 16}}, Transform: core.AtlasTransform{A: 1, D: 1, TX: 16}},
+				})
 			}},
 		}}
 	})

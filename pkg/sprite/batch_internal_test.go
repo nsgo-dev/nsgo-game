@@ -102,11 +102,19 @@ func stamps(t testing.TB, d *core.Drawing) []stamp {
 		case core.DrawAtlas:
 			for _, s := range d.AtlasSprites(&op) {
 				x := s.Transform
+				// sprite.Batch only fades atlas sprites, with a white Color whose alpha is the sprite's (the zero Color is opaque white).
+				alpha := 1.0
+				if s.Color != 0 {
+					if s.Color|0xff != 0xffffffff {
+						t.Fatalf("atlas sprite tinted %#x, which a sprite batch does not record", s.Color)
+					}
+					alpha = f(float32(s.Color&0xff) / 255)
+				}
 				out = append(out, stamp{
 					image:     *d.Image(&op),
 					src:       [4]float64{f(float32(s.Rect.Origin.X)), f(float32(s.Rect.Origin.Y)), f(float32(s.Rect.Size.Width)), f(float32(s.Rect.Size.Height))},
-					m:         mul(cur.m, [6]float64{f(x.SCos), f(x.SSin), -f(x.SSin), f(x.SCos), f(x.TX), f(x.TY)}),
-					alpha:     cur.alpha * f(s.Alpha),
+					m:         mul(cur.m, [6]float64{f(x.A), f(x.B), f(x.C), f(x.D), f(x.TX), f(x.TY)}),
+					alpha:     cur.alpha * alpha,
 					composite: cur.composite,
 					clip:      cur.clip,
 					sampling:  op.Sampling,
@@ -130,9 +138,11 @@ func samePicture(t testing.TB, got, want *core.Drawing) {
 		t.Fatalf("%d stamps, want %d:\n%+v\nwant:\n%+v", len(g), len(w), g, w)
 	}
 	near := func(a, b float64) bool { return math.Abs(a-b) <= 1e-3*max(1, math.Abs(a), math.Abs(b)) }
+	// A DrawAtlas sprite carries its alpha in an 8-bit Color, so it is within half a step of 255 of the Alpha that DrawImageFrom draws with.
+	nearAlpha := func(a, b float64) bool { return math.Abs(a-b) <= 0.5/255+1e-6 }
 	for i := range w {
 		a, b := g[i], w[i]
-		same := reflect.DeepEqual(a.image, b.image) && a.composite == b.composite && a.clip == b.clip && a.sampling == b.sampling && near(a.alpha, b.alpha)
+		same := reflect.DeepEqual(a.image, b.image) && a.composite == b.composite && a.clip == b.clip && a.sampling == b.sampling && nearAlpha(a.alpha, b.alpha)
 		for j := range a.src {
 			same = same && near(a.src[j], b.src[j])
 		}
@@ -224,7 +234,7 @@ func TestABatchDrawsTheSamePictureAsOneDrawPerSprite(t *testing.T) {
 				got := record(alpha, b.Draw)
 				samePicture(t, got, record(alpha, func(d *core.Drawing) { drawEach(b, d) }))
 				// The batch's state is cleared for the next frame.
-				if len(b.rects) != 0 || b.lone != nil || slices.ContainsFunc(b.order, func(s *Sprite) bool { return s != nil }) {
+				if len(b.sprites) != 0 || b.lone != nil || slices.ContainsFunc(b.order, func(s *Sprite) bool { return s != nil }) {
 					t.Fatal("Draw kept sprites between frames")
 				}
 			})
@@ -319,10 +329,13 @@ func TestAFadedRunDrawsItsAlphasInPlaceOfTheDrawings(t *testing.T) {
 		t.Fatalf("recorded %v, want %v with the alpha set to 1", kinds, want)
 	}
 	sprites := d.AtlasSprites(&d.Ops[2])
-	if got := sprites; got[0].Alpha != 0.5 || got[1].Alpha != 0.25 {
-		t.Fatalf("faded run's alphas are %v, %v, want 0.5, 0.25", got[0].Alpha, got[1].Alpha)
+	if got := sprites; got[0].Color != core.RGBA(0xffffff, 0.5) || got[1].Color != core.RGBA(0xffffff, 0.25) {
+		t.Fatalf("faded run's colors are %#x, %#x, want white at alpha 0.5 and 0.25", got[0].Color, got[1].Color)
 	}
-	if got := sprites; got[0].Rect != (core.Bounds{Origin: core.Point{X: 16}, Size: core.Size{Width: 8, Height: 10}}) || got[0].Transform != (core.RSXform{SCos: 1, TX: 4, TY: 3}) {
+	if got := d.AtlasSprites(&d.Ops[4]); got[0].Color != 0 || got[1].Color != 0 {
+		t.Fatalf("opaque run's colors are %#x, %#x, want the zero Color", got[0].Color, got[1].Color)
+	}
+	if got := sprites; got[0].Rect != (core.Bounds{Origin: core.Point{X: 16}, Size: core.Size{Width: 8, Height: 10}}) || got[0].Transform != (core.AtlasTransform{A: 1, D: 1, TX: 4, TY: 3}) {
 		t.Fatalf("first coin is %+v, want its trimmed rectangle at 4, 3", got[0])
 	}
 }

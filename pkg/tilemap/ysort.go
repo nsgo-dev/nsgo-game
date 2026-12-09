@@ -254,13 +254,12 @@ type YSortDrawer struct {
 	ts      *Tileset
 	opacity float32
 	lone    YSortTile
-	rects   []core.Bounds
-	xforms  []core.RSXform
+	sprites []core.AtlasSprite
 }
 
 // pushPlain queues an unflipped, untinted, full-opacity tile from a non-TileImages tileset directly.
 func (dr *YSortDrawer) pushPlain(d *core.Drawing, ts *Tileset, sx, sy, sw, sh, dstX, dstY float32) {
-	if len(dr.rects) > 0 {
+	if len(dr.sprites) > 0 {
 		if dr.ts != ts {
 			dr.recordBreak(sprite.BreakImageChange)
 			dr.Flush(d)
@@ -269,7 +268,7 @@ func (dr *YSortDrawer) pushPlain(d *core.Drawing, ts *Tileset, sx, sy, sw, sh, d
 			dr.Flush(d)
 		}
 	}
-	if len(dr.rects) == 0 {
+	if len(dr.sprites) == 0 {
 		dr.ts = ts
 		dr.opacity = 1
 		dr.lone = YSortTile{
@@ -285,15 +284,12 @@ func (dr *YSortDrawer) pushPlain(d *core.Drawing, ts *Tileset, sx, sy, sw, sh, d
 			opacity: 1,
 		}
 	}
-	dr.rects = append(dr.rects, core.Bounds{
-		Origin: core.Point{X: core.Points(sx), Y: core.Points(sy)},
-		Size:   core.Size{Width: core.Points(sw), Height: core.Points(sh)},
-	})
-	dr.xforms = append(dr.xforms, core.RSXform{
-		SCos: 1,
-		SSin: 0,
-		TX:   dstX,
-		TY:   dstY,
+	dr.sprites = append(dr.sprites, core.AtlasSprite{
+		Rect: core.Bounds{
+			Origin: core.Point{X: core.Points(sx), Y: core.Points(sy)},
+			Size:   core.Size{Width: core.Points(sw), Height: core.Points(sh)},
+		},
+		Transform: core.AtlasTransform{A: 1, D: 1, TX: dstX, TY: dstY},
 	})
 }
 
@@ -308,7 +304,7 @@ func (dr *YSortDrawer) Push(d *core.Drawing, t *YSortTile) {
 		t.Draw(d)
 		return
 	}
-	if len(dr.rects) > 0 {
+	if len(dr.sprites) > 0 {
 		if dr.ts != t.ts || (len(t.ts.TileImages) > 0 && dr.lone.frameLocalID != t.frameLocalID) {
 			dr.recordBreak(sprite.BreakImageChange)
 			dr.Flush(d)
@@ -317,43 +313,39 @@ func (dr *YSortDrawer) Push(d *core.Drawing, t *YSortTile) {
 			dr.Flush(d)
 		}
 	}
-	if len(dr.rects) == 0 {
+	if len(dr.sprites) == 0 {
 		dr.ts = t.ts
 		dr.opacity = t.opacity
 		dr.lone = *t
 	}
-	dr.rects = append(dr.rects, core.Bounds{
-		Origin: core.Point{X: core.Points(t.sx), Y: core.Points(t.sy)},
-		Size:   core.Size{Width: core.Points(t.sw), Height: core.Points(t.sh)},
-	})
-	dr.xforms = append(dr.xforms, core.RSXform{
-		SCos: 1,
-		SSin: 0,
-		TX:   t.dstX + t.ox,
-		TY:   t.dstY + t.oy,
+	dr.sprites = append(dr.sprites, core.AtlasSprite{
+		Rect: core.Bounds{
+			Origin: core.Point{X: core.Points(t.sx), Y: core.Points(t.sy)},
+			Size:   core.Size{Width: core.Points(t.sw), Height: core.Points(t.sh)},
+		},
+		Transform: core.AtlasTransform{A: 1, D: 1, TX: t.dstX + t.ox, TY: t.dstY + t.oy},
 	})
 }
 
 // Flush emits any queued tiles into d and resets the run state while preserving slice capacity.
 func (dr *YSortDrawer) Flush(d *core.Drawing) {
 	switch {
-	case len(dr.rects) == 1:
+	case len(dr.sprites) == 1:
 		dr.recordLone()
 		dr.lone.Draw(d)
-	case len(dr.rects) > 1:
-		dr.recordAtlas(len(dr.rects))
+	case len(dr.sprites) > 1:
+		dr.recordAtlas(len(dr.sprites))
 		img := dr.lone.imageSource()
 		if dr.opacity < 1 {
-			d.Save().SetAlpha(dr.opacity).DrawAtlas(img, dr.rects, dr.xforms, nil).Restore()
+			d.Save().SetAlpha(dr.opacity).DrawAtlas(img, dr.sprites).Restore()
 		} else {
-			d.DrawAtlas(img, dr.rects, dr.xforms, nil)
+			d.DrawAtlas(img, dr.sprites)
 		}
 	}
 	dr.ts = nil
 	dr.opacity = 0
 	dr.lone = YSortTile{}
-	dr.rects = dr.rects[:0]
-	dr.xforms = dr.xforms[:0]
+	dr.sprites = dr.sprites[:0]
 }
 
 // SetLayerYSort enables or disables per-tile Y-sorting on m.Layers[layerIndex].

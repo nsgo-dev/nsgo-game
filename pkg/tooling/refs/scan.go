@@ -54,6 +54,8 @@ const (
 	KindAtlas FileKind = "atlas"
 	// KindGLTF is a glTF 2.0 model in JSON form (.gltf), whose buffers and images may be separate files.
 	KindGLTF FileKind = "gltf"
+	// KindSDFFont is a signed-distance-field font a label3d names (.fnt BMFont in text or XML, or .json from msdf-atlas-gen or in BMFont's JSON form), whose page images are separate files.
+	KindSDFFont FileKind = "sdf_font"
 	// KindCutscene is a cutscene file (*.cutscene.yaml or *.cutscene.yml).
 	KindCutscene FileKind = "cutscene"
 	// KindGridMap is a world3d GridMap YAML file (*.gridmap.yaml or *.gridmap.yml), which references a glTF mesh library.
@@ -91,6 +93,9 @@ const (
 	FieldReflectionProbe     = "reflection probe cubemap"
 	FieldLightProbeGrid      = "light probe grid"
 	FieldCSGFont             = "csg text font"
+	FieldLabel3DFont         = "label3d font"
+	FieldSprite3DTexture     = "sprite3d texture"
+	FieldFontPage            = "font page"
 	FieldTilemapSource       = "tilemap source"
 	FieldTilesetFile         = "tileset file"
 	// FieldSceneTile is a scene file path referenced by a YAML tileset's scenes[*].scene entry.
@@ -275,6 +280,8 @@ type Ref struct {
 	span span
 	// uri reports whether Value is a percent-encoded URI reference, as glTF writes its buffers' and images' uri, so a rewrite encodes the new path the same way.
 	uri bool
+	// implied reports a page an SDF font reads without naming it (impliedFontPage), which is not written in the file and so cannot be rewritten.
+	implied bool
 }
 
 // File is one file Scan read references or a uid from.
@@ -287,6 +294,8 @@ type File struct {
 	UID string
 	// Root is the project root the file's root-relative paths start from, "." for the scanned directory itself.
 	Root string
+	// SceneShaped reports, for a KindPrefab file, that it is shaped like a scene document (sceneShaped), so Scan recorded its references as a scene's and game check checks it as a scene.
+	SceneShaped bool
 
 	data   []byte
 	starts []int
@@ -519,6 +528,8 @@ func ScanWith(fsys fs.FS, opts ScanOptions) (*Project, error) {
 			}
 		}
 	}
+	// A .fnt or .json file a label3d names is an SDF font, whose pages are references.
+	p.readSDFFonts()
 	// Classify .tsx files before scanning data tables so Project.IsAsset distinguishes Tiled XML tilesets from TSX mod scripts.
 	for _, name := range tmxs {
 		p.readTMXTilesets(name)
@@ -758,7 +769,12 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 	case isPrefabName(name):
 		f.Kind = KindPrefab
 		p.add(f)
-		p.prefabRefs(f, doc)
+		// A prefab file shaped like a scene loads as one when an object instances it with scene:, so its scene-level fields are references too.
+		if f.SceneShaped = sceneShaped(doc); f.SceneShaped {
+			p.sceneRefs(f, doc)
+		} else {
+			p.prefabRefs(f, doc)
+		}
 		return true
 	case asScene || isSceneName(name):
 		f.Kind = KindScene
@@ -965,6 +981,22 @@ func (p *Project) isPrefabFileRef(root string, n *yaml.Node) bool {
 	return p.exists[path.Join(root, n.Value)]
 }
 
+// sceneOnlyFields are the top-level fields of a sceneformat.SceneDoc that a scene object (sceneformat.ObjectDoc) does not have.
+var sceneOnlyFields = []string{"navMesh", "lightmaps", "virtualWidth", "virtualHeight", "backgroundColor", "ambientColor", "environment", "tilemaps", "layerOverrides", "parameterValues", "partition", "connections"}
+
+// sceneShaped reports whether the prefab document doc is shaped like a scene: its layers are a sequence (an object's layers is a bit mask), or it sets a field only a scene has.
+func sceneShaped(doc *yaml.Node) bool {
+	if l := field(doc, "layers"); l != nil && l.Kind == yaml.SequenceNode {
+		return true
+	}
+	for _, k := range sceneOnlyFields {
+		if field(doc, k) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // prefabRefs records the references of a *.prefab.yaml document: the prefab it inherits, any scene/prefab/material/model/gridMap/particle/animator/skeletal references, and nested layers if the prefab is scene-shaped.
 func (p *Project) prefabRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(doc, "inherits"), FieldInherits)
@@ -981,6 +1013,8 @@ func (p *Project) prefabRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(field(doc, "particles"), "effect"), FieldParticles)
 	p.ref(f, field(field(doc, "particles3d"), "file"), FieldParticles3D)
 	p.ref(f, field(field(doc, "csg"), "font"), FieldCSGFont)
+	p.ref(f, field(field(doc, "label3d"), "font"), FieldLabel3DFont)
+	p.ref(f, field(field(doc, "sprite3d"), "texture"), FieldSprite3DTexture)
 	p.skeletalComponentRef(f, doc)
 	p.soundEmitterRefs(f, doc)
 	p.componentFieldRefs(f, field(doc, "components"))
@@ -1575,6 +1609,8 @@ func (p *Project) sceneRefs(f *File, doc *yaml.Node) {
 		p.ref(f, field(field(kv[1], "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 		p.ref(f, field(field(kv[1], "lightProbeGrid"), "data"), FieldLightProbeGrid)
 		p.ref(f, field(field(kv[1], "csg"), "font"), FieldCSGFont)
+		p.ref(f, field(field(kv[1], "label3d"), "font"), FieldLabel3DFont)
+		p.ref(f, field(field(kv[1], "sprite3d"), "texture"), FieldSprite3DTexture)
 		p.skeletalComponentRef(f, kv[1])
 		p.soundEmitterRefs(f, kv[1])
 		p.componentFieldRefs(f, field(kv[1], "components"))
@@ -1655,6 +1691,8 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 		p.ref(f, field(field(o, "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 		p.ref(f, field(field(o, "lightProbeGrid"), "data"), FieldLightProbeGrid)
 		p.ref(f, field(field(o, "csg"), "font"), FieldCSGFont)
+		p.ref(f, field(field(o, "label3d"), "font"), FieldLabel3DFont)
+		p.ref(f, field(field(o, "sprite3d"), "texture"), FieldSprite3DTexture)
 		p.skeletalComponentRef(f, o)
 		p.soundEmitterRefs(f, o)
 		p.componentFieldRefs(f, field(o, "components"))
@@ -1673,6 +1711,8 @@ func (p *Project) objectRefs(f *File, objs *yaml.Node, depth int) {
 			p.ref(f, field(field(kv[1], "reflectionProbe"), "cubemap"), FieldReflectionProbe)
 			p.ref(f, field(field(kv[1], "lightProbeGrid"), "data"), FieldLightProbeGrid)
 			p.ref(f, field(field(kv[1], "csg"), "font"), FieldCSGFont)
+			p.ref(f, field(field(kv[1], "label3d"), "font"), FieldLabel3DFont)
+			p.ref(f, field(field(kv[1], "sprite3d"), "texture"), FieldSprite3DTexture)
 			p.skeletalComponentRef(f, kv[1])
 			p.soundEmitterRefs(f, kv[1])
 			p.componentFieldRefs(f, field(kv[1], "components"))
@@ -2290,7 +2330,7 @@ func (p *Project) Found(r Ref) bool {
 
 // MovedHint returns what to tell a person about r when its target is gone and Moved finds it, such as `it moved to "materials/rock.material.yaml"; run game index to update the reference`, or "" when Moved does not find it.
 func (p *Project) MovedHint(r Ref) string {
-	if r.Target == "" || r.Dir {
+	if r.Target == "" || r.Dir || r.implied {
 		return ""
 	}
 	to, ok := p.Moved(r.Target)

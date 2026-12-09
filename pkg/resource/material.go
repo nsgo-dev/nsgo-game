@@ -266,7 +266,7 @@ type Material struct {
 	Procedural *ProceduralTexture `yaml:"procedural,omitempty"`
 	// Opacity multiplies the alpha of everything drawn with the material, from 0 to 1; nil is 1.
 	Opacity *float32 `yaml:"opacity,omitempty"`
-	// Blend is how the surface mixes with what is beneath (see BlendModes); empty is "sourceOver".
+	// Blend is how the surface mixes with what is beneath (see BlendModes); empty is "sourceOver". 2D sprites draw every mode; in 3D, scenemodel draws "lighter", "multiply" and "screen" in the transparent pass and every other mode as alpha blending.
 	Blend string `yaml:"blend,omitempty"`
 	// Metallic is the PBR metalness from 0 to 1.
 	Metallic float32 `yaml:"metallic,omitempty"`

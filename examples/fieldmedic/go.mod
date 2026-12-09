@@ -1,13 +1,13 @@
 module github.com/nsgo-dev/game/examples/fieldmedic
 
-go 1.27.4
+go 1.27.5
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nsgo-dev/game v0.0.0
-	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb
+	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76
 	go.yaml.in/yaml/v3 v3.0.6
 )
 
@@ -32,7 +32,7 @@ require (
 	github.com/hschendel/stl v1.0.5 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
-	github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d // indirect
+	github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
 	github.com/quic-go/webtransport-go v0.13.0 // indirect

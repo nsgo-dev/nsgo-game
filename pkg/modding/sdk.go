@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/nsgo-tsx"
-	"github.com/nsgo-dev/nsgo-tsx/bundler"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/bundler"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/tsx"
 )
 
 // RenderGameAPIDTS generates a deterministic TypeScript declaration file

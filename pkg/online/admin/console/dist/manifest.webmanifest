@@ -2,6 +2,7 @@
   "id": "dev.nsgo.game.console",
   "name": "Operator Console",
   "short_name": "Operator Console",
+  "lang": "en",
   "start_url": ".",
   "display": "standalone"
 }

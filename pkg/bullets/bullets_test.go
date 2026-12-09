@@ -406,7 +406,10 @@ func TestDraw(t *testing.T) {
 
 	var want core.Drawing
 	rect := core.Bounds{Size: core.Size{Width: 8, Height: 8}}
-	want.DrawAtlas(atlas.Image, []core.Bounds{rect, rect}, []core.RSXform{{SCos: 1, TX: 36, TY: 46}, {SCos: 1, TX: 16, TY: 26}}, nil)
+	want.DrawAtlas(atlas.Image, []core.AtlasSprite{
+		{Rect: rect, Transform: core.AtlasTransform{A: 1, D: 1, TX: 36, TY: 46}},
+		{Rect: rect, Transform: core.AtlasTransform{A: 1, D: 1, TX: 16, TY: 26}},
+	})
 	if !reflect.DeepEqual(d.Ops, want.Ops) {
 		t.Fatalf("ops = %#v\nwant %#v", d.Ops, want.Ops)
 	}

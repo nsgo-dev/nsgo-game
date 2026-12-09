@@ -542,7 +542,7 @@ func TestDebugDrawAlignsWithSpritesAtEveryZoom(t *testing.T) {
 				case core.DrawAtlas:
 					for _, s := range view.Drawing.Sprites[op.SpriteStart : op.SpriteStart+op.SpriteLen] {
 						x := s.Transform
-						m := cur.then(affine2D{float64(x.SCos), float64(x.SSin), -float64(x.SSin), float64(x.SCos), float64(x.TX), float64(x.TY)})
+						m := cur.then(affine2D{float64(x.A), float64(x.B), float64(x.C), float64(x.D), float64(x.TX), float64(x.TY)})
 						spriteRects = append(spriteRects, rectCorners(m, 0, 0, float32(s.Rect.Size.Width), float32(s.Rect.Size.Height)))
 					}
 				case core.DrawRect:

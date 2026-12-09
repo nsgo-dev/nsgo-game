@@ -176,12 +176,10 @@ type Batch struct {
 	ReduceFlashes func() bool
 
 	order []*Sprite
-	// rects, xforms and alphas are the arguments of the DrawAtlas that Draw is collecting, lone is its first sprite and faded whether its sprites have an Alpha below 1.
-	rects  []core.Bounds
-	xforms []core.RSXform
-	alphas []float32
-	lone   *Sprite
-	faded  bool
+	// sprites is the run of DrawAtlas sprites that Draw is collecting, lone is its first sprite and faded whether its sprites have an Alpha below 1.
+	sprites []core.AtlasSprite
+	lone    *Sprite
+	faded   bool
 	// fxPool holds reusable per-slot pixel buffers for sprites drawn with an active Effect.
 	fxPool []effectSlot
 }
@@ -226,20 +224,27 @@ func (b *Batch) Draw(d *core.Drawing) {
 				continue
 			}
 			faded := s.Alpha < 1
-			if len(b.rects) > 0 && faded != b.faded {
+			if len(b.sprites) > 0 && faded != b.faded {
 				b.recordAlphaChange()
 				b.flush(d, img)
 			}
-			if len(b.rects) == 0 {
+			if len(b.sprites) == 0 {
 				b.lone, b.faded = s, faded
 			}
 			f := s.Frame
-			b.rects = append(b.rects, core.Bounds{
-				Origin: core.Point{X: core.Points(f.X), Y: core.Points(f.Y)},
-				Size:   core.Size{Width: core.Points(f.W), Height: core.Points(f.H)},
+			// The zero Color is opaque white, which leaves a sprite at full opacity; a faded run carries each sprite's Alpha in its Color's alpha.
+			var c core.Color
+			if faded {
+				c = core.RGBA(0xffffff, s.Alpha)
+			}
+			b.sprites = append(b.sprites, core.AtlasSprite{
+				Rect: core.Bounds{
+					Origin: core.Point{X: core.Points(f.X), Y: core.Points(f.Y)},
+					Size:   core.Size{Width: core.Points(f.W), Height: core.Points(f.H)},
+				},
+				Transform: t,
+				Color:     c,
 			})
-			b.xforms = append(b.xforms, t)
-			b.alphas = append(b.alphas, s.Alpha)
 		}
 		b.flush(d, img)
 		b.trimEffectPool(fxIdx)
@@ -260,17 +265,17 @@ var untinted = core.RGB(0xffffff)
 // flush draws the run Draw has collected and empties it.
 func (b *Batch) flush(d *core.Drawing, img core.ImageSource) {
 	switch {
-	case len(b.rects) == 1:
+	case len(b.sprites) == 1:
 		b.recordLone()
 		b.lone.drawVisible(d, img)
-	case len(b.rects) > 1 && b.faded:
-		b.recordAtlas(len(b.rects))
-		d.Save().SetAlpha(1).DrawAtlas(img, b.rects, b.xforms, b.alphas).Restore()
-	case len(b.rects) > 1:
-		b.recordAtlas(len(b.rects))
-		d.DrawAtlas(img, b.rects, b.xforms, nil)
+	case len(b.sprites) > 1 && b.faded:
+		b.recordAtlas(len(b.sprites))
+		d.Save().SetAlpha(1).DrawAtlas(img, b.sprites).Restore()
+	case len(b.sprites) > 1:
+		b.recordAtlas(len(b.sprites))
+		d.DrawAtlas(img, b.sprites)
 	}
-	b.rects, b.xforms, b.alphas, b.lone = b.rects[:0], b.xforms[:0], b.alphas[:0], nil
+	b.sprites, b.lone = b.sprites[:0], nil
 }
 
 // tinted reports whether the sprite's Tint changes its picture: the zero color and opaque white leave it unchanged, so they draw untinted, and the zero color, though transparent black, is the one alpha-0 tint that still draws.
@@ -308,34 +313,34 @@ func finite(v float32) bool {
 	return (math.Float32bits(v) & 0x7f800000) != 0x7f800000
 }
 
-// atlasForm returns the transform that places the sprite's trimmed rectangle for Drawing.DrawAtlas, and false when the sprite cannot draw there: DrawAtlas only moves, turns and scales evenly, and has no tint, blend, clip or effect of a tile's own.
-func (s *Sprite) atlasForm() (core.RSXform, bool) {
+// atlasForm returns the transform that places the sprite's trimmed rectangle for Drawing.DrawAtlas, and false when the sprite draws on its own: a batch run only moves, turns and scales evenly, and has no tint, blend, clip or effect of a tile's own.
+func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
 	if s.tinted() || s.Blend != core.CompositeSourceOver || (s.Mask != nil && s.Mask.state() == maskActive) || s.effectActive() {
-		return core.RSXform{}, false
+		return core.AtlasTransform{}, false
 	}
 	if s.Rotation == 0 && !s.FlipX && !s.FlipY {
 		if s.ScaleX != s.ScaleY {
-			return core.RSXform{}, false
+			return core.AtlasTransform{}, false
 		}
 		sc := s.ScaleX
 		f := s.Frame
 		if s.OriginX == 0 && s.OriginY == 0 && f.OffsetX == 0 && f.OffsetY == 0 {
-			return core.RSXform{SCos: sc, SSin: 0, TX: s.X, TY: s.Y}, true
+			return core.AtlasTransform{A: sc, D: sc, TX: s.X, TY: s.Y}, true
 		}
-		return core.RSXform{
-			SCos: sc,
-			SSin: 0,
-			TX:   (sc*(-s.OriginX) + s.X) + sc*f.OffsetX,
-			TY:   (sc*(-s.OriginY) + s.Y) + sc*f.OffsetY,
+		return core.AtlasTransform{
+			A:  sc,
+			D:  sc,
+			TX: (sc*(-s.OriginX) + s.X) + sc*f.OffsetX,
+			TY: (sc*(-s.OriginY) + s.Y) + sc*f.OffsetY,
 		}, true
 	}
 	m := s.Transform()
 	// An even scale and a turn, unmirrored, is the matrix [c -s; s c].
 	if m.A != m.D || m.B != -m.C {
-		return core.RSXform{}, false
+		return core.AtlasTransform{}, false
 	}
 	f := s.Frame
-	return core.RSXform{SCos: m.A, SSin: m.B, TX: m.Tx + m.A*f.OffsetX + m.C*f.OffsetY, TY: m.Ty + m.B*f.OffsetX + m.D*f.OffsetY}, true
+	return core.AtlasTransform{A: m.A, B: m.B, C: -m.B, D: m.A, TX: m.Tx + m.A*f.OffsetX + m.C*f.OffsetY, TY: m.Ty + m.B*f.OffsetX + m.D*f.OffsetY}, true
 }
 
 func (s *Sprite) draw(d *core.Drawing, img core.ImageSource) {

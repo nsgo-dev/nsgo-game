@@ -17,6 +17,8 @@ type GLBMaterial struct {
 	Roughness   float32
 	Emissive    math3d.Vec3
 	DoubleSided bool
+	// VertexColors writes the vertex colors of this material's faces as COLOR_0 (float VEC4, linear RGBA) when the result carries LinearColors, as a scene material's vertexColors: true draws them. glTF viewers multiply COLOR_0 into the base color whether or not a material asks for it, so colors are written only for the materials that set this.
+	VertexColors bool
 }
 
 // GLBCollider records optional extras.collider metadata on the baked GLB node
@@ -39,9 +41,7 @@ type GLBOptions struct {
 	Collider GLBCollider
 }
 
-// EncodeGLB encodes res into a deterministic binary glTF 2.0 (.glb) document
-// with one primitive per distinct material ID, POSITION/NORMAL/TEXCOORD_0
-// attributes, and optional extras.collider metadata.
+// EncodeGLB encodes res into a deterministic binary glTF 2.0 (.glb) document with one primitive per distinct material ID, POSITION/NORMAL/TEXCOORD_0 attributes, COLOR_0 on the primitives of materials that set GLBMaterial.VertexColors when res has LinearColors, and optional extras.collider metadata. A result without LinearColors, or materials without VertexColors, encode exactly as they did before COLOR_0 was written.
 func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 	submeshes := res.SubMeshes()
 	if len(submeshes) == 0 {
@@ -134,6 +134,7 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 			mat.Roughness = src.Roughness
 			mat.Emissive = src.Emissive
 			mat.DoubleSided = src.DoubleSided
+			mat.VertexColors = src.VertexColors
 		}
 		gm := gltfMaterial{
 			Name: mat.Name,
@@ -155,6 +156,9 @@ func EncodeGLB(res Result, opts GLBOptions) ([]byte, error) {
 		}
 		if len(m.UVs) == len(m.Positions) {
 			attrs["TEXCOORD_0"] = bb.AddVec2(m.UVs, glb.TargetArrayBuffer)
+		}
+		if mat.VertexColors && len(m.LinearColors) == len(m.Positions) {
+			attrs["COLOR_0"] = bb.AddVec4(m.LinearColors, glb.TargetArrayBuffer)
 		}
 		idxAcc := bb.AddIndicesCompact(m.Indices, len(m.Positions))
 

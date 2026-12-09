@@ -453,6 +453,8 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 	maxSlots := r.fogVols.activeCount()
 	trans := r.blended
 	foliageDrawn, overlaysDrawn := false, false
+	// nextBillboard is the first prepared label or sprite not yet drawn: each transparent run draws the ones farther than its parts, and the last run the rest.
+	nextBillboard := 0
 	for i := 0; i < len(trans); {
 		if trans[i].PipelineID == fogVolumePipelineID {
 			j := i
@@ -480,7 +482,7 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		moreAfter := j < len(trans)
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, moreAfter)); pass != nil {
-			r.drawList(pass, trans[i:j], false)
+			nextBillboard = r.drawBlended(pass, trans[i:j], nextBillboard, !moreAfter)
 			if !moreAfter {
 				if !foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles()) {
 					r.drawFoliage(pass, true)
@@ -495,8 +497,9 @@ func (r *Renderer) recordSceneWithFogVolumes(target render3d.ShadowPassTarget, d
 		}
 		i = j
 	}
-	if (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles())) || (!overlaysDrawn && slices.ContainsFunc(trans, isOverlay)) {
+	if (!foliageDrawn && (r.hasTransparentFoliage() || r.hasParticles())) || (!overlaysDrawn && slices.ContainsFunc(trans, isOverlay)) || nextBillboard < len(r.billboardDraws) {
 		if pass := target.BeginRenderPass(makeDesc("transparent", preserve, true, false)); pass != nil {
+			r.drawBlended(pass, nil, nextBillboard, true)
 			if !foliageDrawn {
 				r.drawFoliage(pass, true)
 				r.drawParticles(pass)

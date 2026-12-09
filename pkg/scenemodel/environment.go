@@ -205,9 +205,9 @@ type Environment struct {
 	ScreenEffectUniforms []core.Uniforms
 }
 
-// RequiresToneMapPass reports whether this environment carries color adjustments, a LUT or bloom, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
+// RequiresToneMapPass reports whether this environment carries color adjustments, a LUT, bloom or auto exposure, which only a PostTarget applies: the in-shader tone map of a Renderer drawing straight to the screen leaves them out. RenderImage uses it to choose its HDR path, and a render loop can use it the same way to decide whether to draw through a PostTarget.
 func (e Environment) RequiresToneMapPass() bool {
-	return e.ColorAdjust.Enabled || e.LUTImage != nil || e.HasBloom
+	return e.ColorAdjust.Enabled || e.LUTImage != nil || e.HasBloom || e.HasAutoExposure
 }
 
 // ForQuality returns a copy of e adjusted for preset: when preset disables bloom, SSR, SSAO or auto exposure (such as quality.DefaultPreset(quality.Low)), HasBloom, HasSSR, HasSSAO (following preset.Effects) and HasAutoExposure / AutoExposure.Enabled are turned off while color adjustments and tone mapping stay intact.

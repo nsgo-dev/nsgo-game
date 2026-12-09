@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/nsgo-tsx"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/tsx"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

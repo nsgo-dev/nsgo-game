@@ -1,4 +1,4 @@
-go 1.27.4
+go 1.27.5
 
 use (
 	.
@@ -31,7 +31,6 @@ use (
 	./template/match3
 	./template/merge2d
 	./template/metroidvania2d
-	./template/tap2d
 	./template/physics2d
 	./template/platformer2d
 	./template/puzzle2d
@@ -43,6 +42,7 @@ use (
 	./template/shell2d
 	./template/shmup2d
 	./template/survivors2d
+	./template/tap2d
 	./template/towerdefense2d
 	./template/versus2d
 	./template/visualnovel
