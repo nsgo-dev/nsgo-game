@@ -931,6 +931,8 @@ type Renderer struct {
 	built         *Built
 	dev           *gpu.Device
 	pipelineCache *gpu.PipelineCache
+	// hideSky makes DrawSky draw nothing, for ImageRenderer's transparent background.
+	hideSky bool
 
 	cam                   *render3d.CameraBuffer
 	clustered             *render3d.ClusteredLightSystem
@@ -4612,7 +4614,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 
 // DrawSky draws the scene's gradient, procedural, HDR or physical skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
-	if r == nil || pass == nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
+	if r == nil || pass == nil || r.hideSky || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	if fc := r.activeCapture(); fc != nil {
