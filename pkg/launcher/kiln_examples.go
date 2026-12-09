@@ -165,8 +165,7 @@ func kilnExampleImage(id string) ([]byte, bool) {
 	return data, ok
 }
 
-// kilnExamplesAssetFS returns a sub-FS rooted at assets/kiln so scene paths like
-// `models/lantern_shrine.glb` and `materials/stone_warm.material.yaml` resolve directly.
+// kilnExamplesAssetFS returns a sub-FS rooted at assets/kiln so scene paths like `models/lantern_shrine.glb` and `materials/stone_warm.material.yaml` resolve directly.
 func kilnExamplesAssetFS() fs.FS {
 	sub, err := fs.Sub(kilnExamplesFS, "assets/kiln")
 	if err != nil {
@@ -175,8 +174,7 @@ func kilnExamplesAssetFS() fs.FS {
 	return sub
 }
 
-// renderKilnExampleImage renders an embedded example `.scene.yaml` via NSGo's real `scenemodel.RenderImage`
-// so thumbnails are pixel-accurate renders of the exact 3D scene opened in the Kiln viewport.
+// renderKilnExampleImage renders an embedded example `.scene.yaml` via NSGo's real `scenemodel.RenderImage` so thumbnails are pixel-accurate renders of the exact 3D scene opened in the Kiln viewport.
 func renderKilnExampleImage(id string, w, h int) (*image.RGBA, error) {
 	var fileName string
 	for _, ex := range DefaultKilnExamples() {
@@ -209,9 +207,14 @@ func renderKilnExampleImage(id string, w, h int) (*image.RGBA, error) {
 var (
 	kilnMaterializeMu   sync.Mutex
 	kilnMaterializedDir = map[string]bool{}
+	// kilnExamplesCacheBase replaces the user cache directory as the parent of the materialized examples when set; tests point it at a temporary directory.
+	kilnExamplesCacheBase string
 )
 
 func kilnExamplesCacheDir() string {
+	if kilnExamplesCacheBase != "" {
+		return filepath.Join(kilnExamplesCacheBase, "nsgo-launcher", "kiln-examples")
+	}
 	baseDir, err := os.UserCacheDir()
 	if err != nil || baseDir == "" {
 		baseDir = os.TempDir()
@@ -228,9 +231,7 @@ func findKilnExample(id string) (KilnExample, bool) {
 	return KilnExample{}, false
 }
 
-// materializeKilnExample writes the embedded real `.scene.yaml` and all supporting `.material.yaml`
-// and `.glb` assets into the user cache directory so Kiln GPU viewport, inspection, `kiln check`,
-// lightmap baking, and glTF export all operate on genuine files on disk.
+// materializeKilnExample writes the embedded real `.scene.yaml` and all supporting `.material.yaml` and `.glb` assets into the user cache directory so Kiln GPU viewport, inspection, `kiln check`, lightmap baking, and glTF export all operate on genuine files on disk.
 func materializeKilnExample(id string) (string, error) {
 	target, ok := findKilnExample(id)
 	if !ok {
@@ -269,8 +270,7 @@ func materializeKilnExample(id string) (string, error) {
 			}
 			return os.MkdirAll(filepath.Join(dir, rel), 0o755)
 		}
-		// Skip top-level gallery preview JPEGs; keep model textures (e.g. models/helmet/*.jpg),
-		// .scene.yaml, .material.yaml, .gltf, .bin, and .glb files.
+		// Skip top-level gallery preview JPEGs; keep model textures (e.g. models/helmet/*.jpg), .scene.yaml, .material.yaml, .gltf, .bin, and .glb files.
 		if filepath.Dir(rel) == "." && filepath.Ext(rel) == ".jpg" {
 			return nil
 		}

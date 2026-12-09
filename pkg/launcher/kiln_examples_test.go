@@ -13,7 +13,22 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+// useTempKilnCache materializes Kiln examples under a per-test temporary directory instead of the real user cache, and forgets which directories were already synced.
+func useTempKilnCache(t *testing.T) {
+	t.Helper()
+	kilnMaterializeMu.Lock()
+	prevBase, prevSynced := kilnExamplesCacheBase, kilnMaterializedDir
+	kilnExamplesCacheBase, kilnMaterializedDir = t.TempDir(), map[string]bool{}
+	kilnMaterializeMu.Unlock()
+	t.Cleanup(func() {
+		kilnMaterializeMu.Lock()
+		kilnExamplesCacheBase, kilnMaterializedDir = prevBase, prevSynced
+		kilnMaterializeMu.Unlock()
+	})
+}
+
 func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
+	useTempKilnCache(t)
 	examples := DefaultKilnExamples()
 	if len(examples) != 9 {
 		t.Fatalf("expected 9 built-in Kiln examples, got %d", len(examples))
@@ -185,6 +200,7 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 }
 
 func TestKilnOutputProgressGuardPreviewAndOpen(t *testing.T) {
+	useTempKilnCache(t)
 	if cur, total, ok := parseKilnFrameProgress("kiln frames: frame-000007.png (7/24) 14 ms"); !ok || cur != 7 || total != 24 {
 		t.Fatalf("parseKilnFrameProgress failed: got (%d, %d, %v)", cur, total, ok)
 	}
@@ -278,6 +294,7 @@ func TestKilnReal3DViewportVisualAcceptance(t *testing.T) {
 	if outDir == "" {
 		t.Skip("set KILN_VISUAL_OUT to capture macOS Metal 3D viewport screenshots")
 	}
+	useTempKilnCache(t)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
