@@ -351,7 +351,7 @@ func communityCardActionKey(l *Launcher, proj CommunityProject, dark bool) strin
 	}
 	if proj.supportsHostPC() {
 		rel, probed := cs.Releases[proj.Repo]
-		if !probed {
+		if !probed || rel.Error != "" {
 			return fmt.Sprintf("pc-unprobed:%v:%s", dark, l.Language())
 		}
 		if rel.HostAsset != nil {
@@ -400,9 +400,9 @@ func communityDetailShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher)
 			dlBytes = cs.DownloadBytes
 			dlTotal = cs.DownloadTotal
 		}
-		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%d|%v|%s|%d|%d|%d|%s|%s",
+		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%s|%d|%v|%s|%d|%d|%d|%s|%s",
 			cx.Env().Dark(), l.Theme(), l.Language(),
-			instState, probed, rel.Tag, assetSize,
+			instState, probed, rel.Tag, rel.Error, assetSize,
 			dlMatch, dlStage, dlPct, dlBytes, dlTotal,
 			cs.CloningSlug, l.CopiedTarget(),
 		)
@@ -585,55 +585,59 @@ func communityProjectCardWithAction(l *Launcher, p CommunityProject, lang Langua
 			BorderColor:  colCardBorder,
 			CornerRadius: 10,
 			Overflow:     core.Hidden,
-			Cursor:       core.CursorPointer,
 			Transition:   trCard,
 			Hover:        cardHoverStyle(2),
-			Active:       cardPressStyle(),
-		},
-		OnPress: func(core.PressEvent) {
-			l.OpenCommunityDetail(proj.Slug)
 		},
 		Children: []core.Node{
 			core.View{
-				Style: core.Style{
-					Position:    core.Relative,
-					Width:       core.Pct(100),
-					Height:      core.Pt(156),
-					Background:  colSidebar,
-					Overflow:    core.Hidden,
-					Borders:     core.Edges{Bottom: 1},
-					BorderColor: colCardBorder,
+				TestID: "community-card-open-" + proj.Slug,
+				Style:  core.Style{Cursor: core.CursorPointer},
+				OnPress: func(core.PressEvent) {
+					l.OpenCommunityDetail(proj.Slug)
 				},
-				Children: overlayKids,
-			},
-			core.View{
-				Style: core.Style{Padding: core.Symmetric(12, 14), Gap: 8},
 				Children: []core.Node{
 					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
+						Style: core.Style{
+							Position:    core.Relative,
+							Width:       core.Pct(100),
+							Height:      core.Pt(156),
+							Background:  colSidebar,
+							Overflow:    core.Hidden,
+							Borders:     core.Edges{Bottom: 1},
+							BorderColor: colCardBorder,
+						},
+						Children: overlayKids,
+					},
+					core.View{
+						Style: core.Style{Padding: core.Edges{Top: 12, Right: 14, Bottom: 8, Left: 14}, Gap: 8},
 						Children: []core.Node{
-							communityAvatarTile(proj, 30),
 							core.View{
-								Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 								Children: []core.Node{
-									core.Text{Content: proj.Name, MaxLines: 1, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText, TextOverflow: core.EllipsizeTail}},
-									core.Text{Content: "@" + proj.Author + " · " + communityGroupLabel(proj.Group, zh), MaxLines: 1, Style: core.Style{FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+									communityAvatarTile(proj, 30),
+									core.View{
+										Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
+										Children: []core.Node{
+											core.Text{Content: proj.Name, MaxLines: 1, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText, TextOverflow: core.EllipsizeTail}},
+											core.Text{Content: "@" + proj.Author + " · " + communityGroupLabel(proj.Group, zh), MaxLines: 1, Style: core.Style{FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+										},
+									},
 								},
+							},
+							core.Text{
+								Content:  proj.localizedSummary(lang),
+								MaxLines: 2,
+								Style:    core.Style{FontSize: 12, Color: colSecondary, LineHeight: 18, Height: core.Pt(36), TextOverflow: core.EllipsizeTail},
 							},
 						},
 					},
-					core.Text{
-						Content:  proj.localizedSummary(lang),
-						MaxLines: 2,
-						Style:    core.Style{FontSize: 12, Color: colSecondary, LineHeight: 18, Height: core.Pt(36), TextOverflow: core.EllipsizeTail},
-					},
-					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Padding: core.Edges{Top: 2}},
-						Children: []core.Node{
-							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: platTags},
-							actionNode,
-						},
-					},
+				},
+			},
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Padding: core.Edges{Top: 2, Right: 14, Bottom: 12, Left: 14}},
+				Children: []core.Node{
+					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: platTags},
+					actionNode,
 				},
 			},
 		},
@@ -663,7 +667,7 @@ func communityCardAction(l *Launcher, cs CommunityState, proj CommunityProject) 
 	}
 	if proj.supportsHostPC() {
 		rel, probed := cs.Releases[proj.Repo]
-		if !probed || rel.HostAsset != nil {
+		if !probed || rel.HostAsset != nil || rel.Error != "" {
 			lbl := l.tr("下载 PC 版", "Download")
 			if probed && rel.HostAsset != nil && rel.HostAsset.Size > 0 {
 				lbl = l.tr("下载 · ", "Download · ") + formatByteSize(rel.HostAsset.Size)
@@ -688,18 +692,28 @@ func communityDetailActionsAndProgress(l *Launcher, cs CommunityState, p Communi
 	actions := make([]core.Node, 0, 5)
 	hasPrimary := false
 	if isInstalled {
-		playLbl := l.tr("启动游戏", "Play Now")
+		playLbl := l.tr("启动应用", "Launch App")
+		if l.Mode() == ModeGame {
+			playLbl = l.tr("启动游戏", "Play Now")
+		}
 		if inst.State == GameRunning {
 			playLbl = l.tr("停止运行", "Stop")
 		}
 		actions = append(actions, primaryBtn("community-detail-play", playLbl, lucide.Play, 34, func() {
 			l.TriggerGameAction(inst.Title)
 		}))
-		actions = append(actions, outlineBtn("community-detail-library", l.tr("在游戏库查看", "View in Library"), colText, colFieldRim, 34, func() {
-			l.Navigate(ViewLibrary)
-		}))
+		if l.Mode() == ModeGame {
+			actions = append(actions, outlineBtn("community-detail-library", l.tr("在游戏库查看", "View in Library"), colText, colFieldRim, 34, func() {
+				l.Navigate(ViewLibrary)
+			}))
+		} else if inst.Path != "" {
+			instPath := inst.Path
+			actions = append(actions, outlineBtn("community-detail-reveal", l.tr("在访达中显示", "Reveal in Finder"), colText, colFieldRim, 34, func() {
+				l.RevealPath(instPath)
+			}))
+		}
 		hasPrimary = true
-	} else if p.supportsHostPC() && (!probed || rel.HostAsset != nil) {
+	} else if p.supportsHostPC() && (!probed || rel.HostAsset != nil || rel.Error != "") {
 		dlLbl := fmt.Sprintf(l.tr("直接下载 %s 版", "Download for %s"), hostPlatformDisplayName())
 		if probed && rel.HostAsset != nil {
 			parts := []string{}
@@ -790,7 +804,7 @@ func communityDetailActionsAndProgress(l *Launcher, cs CommunityState, p Communi
 				},
 			},
 		})
-	} else if !isInstalled && p.supportsHostPC() && probed && rel.HostAsset == nil {
+	} else if !isInstalled && p.supportsHostPC() && probed && rel.Error == "" && rel.HostAsset == nil {
 		hint := fmt.Sprintf(l.tr("该仓库暂未发布 %s 预编译 PC 安装包，可点击「克隆并导入工作台」直接本地运行。", "No prebuilt %s package published yet; use Clone & Import to run locally."), hostPlatformDisplayName())
 		kids = append(kids, core.View{
 			Style: core.Style{

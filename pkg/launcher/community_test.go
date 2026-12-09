@@ -401,10 +401,26 @@ func TestCommunityDownloadDoesNotRemountCardsOrImages(t *testing.T) {
 	if err := SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
+	var dlTriggered string
 	l := New(Options{
 		ConfigPath:   cfgPath,
 		SeedDefaults: false,
 		Hooks: Hooks{
+			FetchCommunityRelease: func(repo string) (CommunityRelease, error) {
+				return CommunityRelease{
+					Repo: repo,
+					Tag:  "v1.0.0",
+					HostAsset: &CommunityReleaseAsset{
+						Name:        "govault-1.0.0-macos-arm64.dmg",
+						Size:        1024,
+						DownloadURL: "https://example.invalid/govault.dmg",
+					},
+				}, nil
+			},
+			DownloadCommunityProject: func(project CommunityProject, release CommunityRelease, gamesDir string, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error) {
+				dlTriggered = project.Slug
+				return CommunityInstallResult{}, os.ErrPermission
+			},
 			FetchCommunityProjects: func(cachedOnly bool) (CommunityCatalog, error) {
 				if cachedOnly {
 					return CommunityCatalog{}, os.ErrNotExist
@@ -458,6 +474,17 @@ func TestCommunityDownloadDoesNotRemountCardsOrImages(t *testing.T) {
 		t.Fatalf("expected both community cards mounted before download")
 	}
 	buildsBefore := communityGridBuilds.Load()
+
+	// Verify pressing the Download PC button inside the memoized action slot actually triggers download
+	// without opening the detail view!
+	app.Press("id:community-download-govault")
+	app.Settle()
+	if dlTriggered != "govault" {
+		t.Fatalf("expected pressing id:community-download-govault to trigger DownloadCommunityProject, got %q (detail=%v)", dlTriggered, l.Community().HasSelected)
+	}
+	if l.Community().HasSelected {
+		t.Fatalf("pressing download button on card should not open detail view")
+	}
 
 	// Simulate rapid download progress ticks (1% -> 6% -> 42% -> 99%).
 	for _, pct := range []int{1, 6, 42, 99} {
@@ -605,4 +632,11 @@ func TestCommunityLiveMacOSVisualAcceptance(t *testing.T) {
 	app.Settle()
 	time.Sleep(500 * time.Millisecond)
 	app.Screenshot(filepath.Join(outDir, "02-community-detail"))
+
+	l.CloseCommunityDetail()
+	l.SetMode(ModeApp)
+	l.Navigate(ViewCommunity)
+	app.Settle()
+	time.Sleep(800 * time.Millisecond)
+	app.Screenshot(filepath.Join(outDir, "03-community-app-grid"))
 }

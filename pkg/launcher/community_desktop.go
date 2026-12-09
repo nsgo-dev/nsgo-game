@@ -226,13 +226,29 @@ func fetchCommunityReleaseDesktop(repo string) (CommunityRelease, error) {
 	return fetchGitHubRelease(ctx, "https://api.github.com", repo, runtime.GOOS, runtime.GOARCH)
 }
 
+var (
+	ghTokenOnce   sync.Once
+	ghTokenCached string
+)
+
 func githubAuthToken() string {
 	for _, k := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
 		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
 			return v
 		}
 	}
-	return ""
+	ghTokenOnce.Do(func() {
+		ghBin := findGoToolBinary("gh")
+		if ghBin == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(ctx, ghBin, "auth", "token").Output(); err == nil {
+			ghTokenCached = strings.TrimSpace(string(out))
+		}
+	})
+	return ghTokenCached
 }
 
 func fetchGitHubRelease(ctx context.Context, apiBase, repo, goos, goarch string) (CommunityRelease, error) {
@@ -387,9 +403,6 @@ func downloadCommunityProjectDesktop(
 		return CommunityInstallResult{}, err
 	}
 	req.Header.Set("User-Agent", "NSGo-Launcher/0.1")
-	if tok := githubAuthToken(); tok != "" && strings.Contains(asset.DownloadURL, "github.com") {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
 	client := &http.Client{Timeout: 0} // context controls total timeout
 	resp, err := client.Do(req)
 	if err != nil {
