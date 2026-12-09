@@ -886,7 +886,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
   - 3D 相机：视锥线框、垂直视场角/正交高度手柄（`Handle3DCameraFOV`）与远裁剪面手柄（`Handle3DCameraFar`）。
   拖拽期间就地更新 GPU 视口且不重建网格，松手时作为单个可撤销步骤提交到 `Editor.History`。
 - **场景环境面板（`EnvironmentPanelView`）**：通过 3D 视图栏的 **Env** 按钮、`View > Scene Environment` 或 `CmdEnvironmentPanel`（`EnvironmentPanelOpen` / `SetEnvironmentPanelOpen`）开关，以经过校验且可撤销的 `SetEnvironment` 编辑天空（`none`、`color`、`gradient`、`hdr`）、环境光颜色与强度、IBL 强度、距离雾与高度雾、色调映射（`none`、`reinhard`、`aces`、`neutral`、`agx`）及曝光（对低于版本 4 的场景会自动升级到版本 4，撤销时恢复原版本）。
-- **检查器与创建辅助**：在 3D 视图下（或选中任何带光源/3D 相机的对象时），检查器显示 `LIGHT 3D`（`SetObjectLight`）与 `CAMERA 3D`（`SetObjectCamera3D`，切换 `current` 时在同一步撤销中原子清除其他相机的 `current`）。在 Go 中，`AddLight3D(kind)` 与 `AddCamera3D(proj)` 在当前世界空间图层放置预配置的光源和 3D 相机，`ProjectHDRs()` 列出当前打开项目中的 `.hdr`/`.pic` 天空文件。
+- **检查器与创建辅助**：在 3D 视图下（或选中任何带光源/3D 相机的对象时），检查器显示 `LIGHT 3D`（`SetObjectLight`）与 `CAMERA 3D`（`SetObjectCamera3D`，切换 `current` 时在同一步撤销中原子清除其他相机的 `current`）。在 Go 中，`AddLight3D(kind)` 与 `AddCamera3D(proj)` 在当前世界空间图层放置预配置的光源和 3D 相机，`ProjectHDRs()` 列出当前打开项目中的 `.hdr`/`.pic`/`.exr` 天空文件。
 - **透过场景相机观看**：按 `0`、点击 3D 视图栏的 **Camera** 按钮或执行 `CmdView3DCamera`（`SetLookThroughCamera3D` / `ToggleLookThroughCamera3D`）即可透过场景当前的 3D 相机（`ActiveSceneCamera3D`）观察 3D 视口，与游戏第一帧逐像素一致。环绕、平移、缩放、飞行或切换轴向视图会自动退出相机预览模式。
 
 ### 反射探针与光照探针网格（#903）

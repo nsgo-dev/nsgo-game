@@ -433,13 +433,16 @@ func remainingReaderBytes(r io.Reader, br *bufio.Reader) (int64, bool) {
 	return 0, false
 }
 
-// DecodeHDR decodes a Radiance RGBE (.hdr / .pic) image stream into linear floating-point RGB radiance values. It supports standard adaptive RLE, old-style RLE, and uncompressed scanlines, as well as the standard Radiance EXPOSURE header and +/-Y +/-X scanline orientations. Malformed or truncated streams return an error wrapping [ErrInvalidCubemap] without pre-allocating the full declared resolution.
+// DecodeHDR decodes a Radiance RGBE (.hdr / .pic) image stream, or an OpenEXR stream recognized by its magic number and handed to [DecodeEXR], into linear floating-point RGB radiance values. It supports standard adaptive RLE, old-style RLE, and uncompressed scanlines, as well as the standard Radiance EXPOSURE header and +/-Y +/-X scanline orientations. Malformed or truncated streams return an error wrapping [ErrInvalidCubemap] without pre-allocating the full declared resolution.
 func DecodeHDR(r io.Reader) (*HDRImage, error) {
 	if r == nil {
 		return nil, fmt.Errorf("%w: nil HDR reader", ErrInvalidCubemap)
 	}
 	cr := &hdrCountingReader{r: r}
 	br := bufio.NewReader(cr)
+	if magic, _ := br.Peek(len(exrMagic)); isEXR(magic) {
+		return DecodeEXR(br)
+	}
 	headerRem := maxHDRHeaderBytes
 
 	firstLine, err := readHDRLine(br, &headerRem)

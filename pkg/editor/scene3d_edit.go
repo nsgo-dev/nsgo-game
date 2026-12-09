@@ -520,8 +520,7 @@ func (e *Editor) EffectiveCamera3D(w, h float32) *scene3d.Camera {
 	return e.Camera3D.SceneCamera(w, h)
 }
 
-// ProjectHDRs lists the slash-separated paths of Radiance HDR (.hdr, .pic) environment files in
-// the open project, sorted alphabetically.
+// ProjectHDRs lists the slash-separated paths of the sky panoramas (Radiance .hdr and .pic, OpenEXR .exr) in the open project, sorted alphabetically.
 func (e *Editor) ProjectHDRs() []string {
 	if e == nil || e.ProjectPath == "" {
 		return nil
@@ -539,7 +538,7 @@ func (e *Editor) ProjectHDRs() []string {
 			}
 			return nil
 		}
-		if !sceneformat.IsHDRPath(name) {
+		if !sceneformat.IsSkyHDRPath(name) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)

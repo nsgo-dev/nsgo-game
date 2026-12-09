@@ -434,7 +434,7 @@ const (
 	SkyColor SkyKind = "color"
 	// SkyGradient draws a procedural three-band gradient sky from Zenith through Horizon to Ground.
 	SkyGradient SkyKind = "gradient"
-	// SkyHDR loads an equirectangular Radiance .hdr panorama from SkyDoc.HDR into an HDR cubemap for both skybox rendering and image-based lighting.
+	// SkyHDR loads an equirectangular Radiance .hdr or OpenEXR .exr panorama from SkyDoc.HDR into an HDR cubemap for both skybox rendering and image-based lighting.
 	SkyHDR SkyKind = "hdr"
 	// SkyProcedural draws a baked linear HDR procedural sky blending from Horizon toward Top and Ground along HorizonCurve, optionally rotated by Rotation, with an additive sun disk aligned to the scene's first visible directional light (scaled by SunDiskScale).
 	SkyProcedural SkyKind = "procedural"
@@ -454,7 +454,7 @@ type SkyDoc struct {
 	Horizon string `yaml:"horizon,omitempty"`
 	// Ground is the lower-hemisphere CSS color of a SkyGradient or SkyProcedural sky; empty defaults to "#2b2b2e". Refused on other sky kinds.
 	Ground string `yaml:"ground,omitempty"`
-	// HDR is the slash-separated path from the project root to an equirectangular Radiance .hdr or .pic panorama for a SkyHDR sky, such as "env/studio.hdr". Required for SkyHDR and refused on other sky kinds.
+	// HDR is the slash-separated path from the project root to an equirectangular Radiance .hdr or .pic, or scanline OpenEXR .exr, panorama for a SkyHDR sky, such as "env/studio.hdr". Required for SkyHDR and refused on other sky kinds.
 	HDR string `yaml:"hdr,omitempty"`
 	// Top is the zenith CSS color of a SkyProcedural sky; empty defaults to "#3d6194". Accepted on SkyProcedural and SkyPhysical (the physical sky bake ignores it) and refused on other sky kinds.
 	Top string `yaml:"top,omitempty"`
@@ -527,12 +527,17 @@ func (s *SkyDoc) Clone() *SkyDoc {
 	return &out
 }
 
-// hdrExtensions are the file extensions SkyDoc.HDR accepts, compared without case.
+// hdrExtensions are the Radiance HDR file extensions, compared without case.
 var hdrExtensions = []string{".hdr", ".pic"}
 
-// IsHDRPath reports whether p names a Radiance HDR image by its extension, .hdr or .pic in any case, as SkyDoc.HDR requires.
+// IsHDRPath reports whether p names a Radiance HDR image by its extension, .hdr or .pic in any case, as ReflectionProbeDoc.Cubemap requires.
 func IsHDRPath(p string) bool {
 	return slices.Contains(hdrExtensions, strings.ToLower(path.Ext(p)))
+}
+
+// IsSkyHDRPath reports whether p names a panorama SkyDoc.HDR accepts by its extension, in any case: a Radiance .hdr or .pic image or an OpenEXR .exr image.
+func IsSkyHDRPath(p string) bool {
+	return IsHDRPath(p) || strings.EqualFold(path.Ext(p), ".exr")
 }
 
 // FogMode selects how 3D distance fog attenuates visibility (FogDoc.Mode).
@@ -1317,8 +1322,8 @@ func validateSky(p []string, s *SkyDoc) error {
 		if !validFilePath(s.HDR) {
 			return fieldErr(at(p, "hdr"), "sceneformat: environment sky hdr %q must be a slash-separated path relative to the project root", s.HDR)
 		}
-		if !IsHDRPath(s.HDR) {
-			return fieldErr(at(p, "hdr"), "sceneformat: environment sky hdr %q must be a Radiance HDR image ending in .hdr or .pic", s.HDR)
+		if !IsSkyHDRPath(s.HDR) {
+			return fieldErr(at(p, "hdr"), "sceneformat: environment sky hdr %q must be a Radiance HDR or OpenEXR image ending in .hdr, .pic or .exr", s.HDR)
 		}
 	} else if s.HDR != "" {
 		return fieldErr(at(p, "hdr"), "sceneformat: environment sky hdr is only valid for kind %q, not %q", SkyHDR, s.Kind)

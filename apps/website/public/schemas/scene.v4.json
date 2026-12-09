@@ -5963,7 +5963,7 @@
           "type": "string"
         },
         "hdr": {
-          "description": "HDR is the slash-separated path from the project root to an equirectangular Radiance .hdr or .pic panorama for a SkyHDR sky, such as \"env/studio.hdr\". Required for SkyHDR and refused on other sky kinds.",
+          "description": "HDR is the slash-separated path from the project root to an equirectangular Radiance .hdr or .pic, or scanline OpenEXR .exr, panorama for a SkyHDR sky, such as \"env/studio.hdr\". Required for SkyHDR and refused on other sky kinds.",
           "type": "string"
         },
         "top": {

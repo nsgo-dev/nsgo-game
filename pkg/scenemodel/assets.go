@@ -474,7 +474,7 @@ func (a *Assets) ImportSettings(modelPath string) (*importsettings.File, error) 
 	return f, nil
 }
 
-// HDR decodes the Radiance .hdr panorama at path on first use and returns the same image after that.
+// HDR decodes the Radiance .hdr or OpenEXR .exr panorama at path on first use, telling them apart by content, and returns the same image after that.
 func (a *Assets) HDR(path string) (*render3d.HDRImage, error) {
 	if err := a.check(path); err != nil {
 		return nil, err

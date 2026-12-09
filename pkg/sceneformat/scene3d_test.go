@@ -161,7 +161,7 @@ func TestSceneV4ValidationErrors(t *testing.T) {
 		{"sky_color_on_gradient", "version: 4\nenvironment:\n  sky:\n    kind: gradient\n    color: \"#000000\"\n", "sky color is only valid"},
 		{"sky_zenith_on_color", "version: 4\nenvironment:\n  sky:\n    kind: color\n    zenith: \"#000000\"\n", "sky zenith is only valid"},
 		{"sky_hdr_missing_path", "version: 4\nenvironment:\n  sky:\n    kind: hdr\n", "requires hdr path"},
-		{"sky_hdr_bad_ext", "version: 4\nenvironment:\n  sky:\n    kind: hdr\n    hdr: env/sky.png\n", "ending in .hdr or .pic"},
+		{"sky_hdr_bad_ext", "version: 4\nenvironment:\n  sky:\n    kind: hdr\n    hdr: env/sky.png\n", "ending in .hdr, .pic or .exr"},
 		{"sky_hdr_abs_path", "version: 4\nenvironment:\n  sky:\n    kind: hdr\n    hdr: /env/sky.hdr\n", "relative to the project root"},
 		{"sky_hdr_on_color", "version: 4\nenvironment:\n  sky:\n    kind: color\n    hdr: env/sky.hdr\n", "sky hdr is only valid"},
 		{"bad_fog_mode", "version: 4\nenvironment:\n  fog:\n    mode: volumetric\n", "fog mode"},
