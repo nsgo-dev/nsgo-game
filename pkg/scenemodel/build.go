@@ -393,7 +393,7 @@ type Built struct {
 	sceneformat.Nodes3D
 	// Drawables are the nodes that draw geometry, depth first in document order: an object's node, then the nodes made for its model's nodes or grid map instances, then its child objects.
 	Drawables []*Drawable
-	// Skins holds the scene's automatic envelope skins (from ObjectDoc.Skin) in depth-first document order, mapping each skinned drawable's node to its joint nodes, inverse bind matrices and weighted parts.
+	// Skins holds the scene's automatic envelope skins (from ObjectDoc.Skin) in depth-first document order, mapping each skinned drawable's node to its joint nodes, inverse bind matrices and weighted parts. Skins from glTF models are not listed here, because drawables of one model share them: reach one through Drawable.Skin of the drawables in Drawables.
 	Skins []*Skin
 	// Models maps each object ID that named ObjectDoc.Model to its parsed glTF document and glTF node-index-to-scene3d.Node mapping.
 	Models map[string]*Model

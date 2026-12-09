@@ -22,6 +22,12 @@ func (b *Built) AttachMeshColliders() {
 			d.Skin.SyncNodeBounds(nil)
 			continue
 		}
+		if d.Skin != nil {
+			// A glTF-skinned node gets triangles of its own, posed now and re-posed by UpdateSkinBounds.
+			d.Node.SetCollider(&scene3d.MeshCollider{})
+			syncPosedNode(d)
+			continue
+		}
 		d.Node.SetCollider(&scene3d.MeshCollider{Triangles: drawableTriangles(d, soups)})
 	}
 }

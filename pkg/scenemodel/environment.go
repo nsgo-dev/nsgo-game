@@ -882,24 +882,22 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 	return dir, hasDir, point, hasPt, spots, spotCount, settings
 }
 
-// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable in b, or false when b has none.
+// WorldBounds returns the union of the world-space AABBs of every visible, enabled drawable in b, or false when b has none. A skinned drawable, whether its skin comes from a glTF model or from ObjectDoc.Skin, counts with its parts posed by its joints' current pose, as Renderer culls it and fits the directional shadow map to it, so DirectionalShadowRegion(b.WorldBounds(), ...) matches Renderer.ShadowInfo.
 func (b *Built) WorldBounds() (math3d.AABB, bool) {
 	if b == nil {
 		return math3d.AABB{}, false
 	}
 	bounds := math3d.AABBEmpty()
 	any := false
-	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
 	for _, d := range b.Drawables {
 		if !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 			continue
 		}
-		if d.Skin != nil && d.Skin.WorldSpace {
-			jointMats := d.Skin.JointMatrices(skinMatBuf[:0], nil)
-			for pi := range d.Parts {
-				bounds = bounds.Union(d.Skin.PartWorldBounds(pi, jointMats))
-				any = true
+		if d.Skin != nil {
+			if pb := posedBounds(d); !pb.Empty() {
+				bounds = bounds.Union(pb.Transform(drawableWorldMatrix(d)))
 			}
+			any = any || len(d.Parts) > 0
 			continue
 		}
 		world := d.Node.WorldMatrix()

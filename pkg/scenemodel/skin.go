@@ -271,13 +271,18 @@ func (s *Skin) updateMeshCollider(mc *scene3d.MeshCollider, invW math3d.Mat4, jo
 	return worldBounds
 }
 
-// UpdateSkinBounds updates every skinned node's LocalBounds (and any attached *scene3d.MeshCollider) in b.Skins to follow its joints' current pose, so scene3d picking and raycasts reflect joint motion even without calling Renderer.Prepare.
+// UpdateSkinBounds updates the LocalBounds (and any attached *scene3d.MeshCollider) of every skinned node to follow its joints' current pose, so scene3d picking and raycasts reflect joint motion even without calling Renderer.Prepare. It covers the envelope skins in b.Skins and every drawable of b.Drawables skinned by a glTF skin.
 func (b *Built) UpdateSkinBounds() {
 	if b == nil {
 		return
 	}
 	for _, s := range b.Skins {
 		s.SyncNodeBounds(nil)
+	}
+	for _, d := range b.Drawables {
+		if d != nil && d.Node != nil && d.Skin != nil && !d.Skin.WorldSpace && len(d.Parts) > 0 {
+			syncPosedNode(d)
+		}
 	}
 }
 
