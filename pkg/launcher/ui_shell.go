@@ -28,6 +28,11 @@ func pageRouteKey(l *Launcher) string {
 			return prefix + "game:" + game.ID
 		}
 		return prefix + "library"
+	case ViewCommunity:
+		if cs := l.Community(); cs.HasSelected {
+			return prefix + "community:" + cs.SelectedSlug
+		}
+		return prefix + "community"
 	case ViewPluginHost:
 		if pv, ok := l.ActivePluginView(); ok {
 			return prefix + "plugin-host:" + pv.ID
@@ -337,6 +342,7 @@ func sidebarView(l *Launcher) core.Node {
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
 			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
 			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
+			navButton("nav-community", l.tr("社区项目", "Community"), lucide.Compass, ViewCommunity),
 		}
 	} else {
 		navChildren = []core.Node{
@@ -348,6 +354,7 @@ func sidebarView(l *Launcher) core.Node {
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
 			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
 			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
+			navButton("nav-community", l.tr("社区项目", "Community"), lucide.Compass, ViewCommunity),
 		}
 	}
 	if len(pluginViews) > 0 {
@@ -553,6 +560,8 @@ func pageView(cx *core.Scope, l *Launcher) core.Node {
 		return profileView(l)
 	case ViewPlugins:
 		return pluginsView(l)
+	case ViewCommunity:
+		return communityView(l)
 	case ViewPluginHost:
 		return pluginHostView(cx, l)
 	case ViewSettings:

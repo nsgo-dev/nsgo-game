@@ -59,6 +59,8 @@ func (l *Launcher) viewTitle(v View) string {
 		return l.tr("个人中心", "Profile")
 	case ViewPlugins:
 		return l.tr("插件", "Plugins")
+	case ViewCommunity:
+		return l.tr("社区项目", "Community")
 	case ViewPluginHost:
 		if pv, ok := l.ActivePluginView(); ok {
 			return l.loc(pv.Title, pv.TitleEN)

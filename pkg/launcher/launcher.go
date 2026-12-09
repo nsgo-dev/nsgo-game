@@ -161,6 +161,21 @@ type Launcher struct {
 	docTOCSec    string
 	copiedTarget string
 
+	// Community Showcase (awesome-nsgo)
+	communityProjects []CommunityProject
+	communityGroup    string // "all" or awesome-nsgo group
+	communityKind     string // "all", "go", "tsx"
+	communitySort     string // "stars", "newest", "name"
+	communityQuery    string
+	communitySel      string
+	communityLoading  bool
+	communityLoaded   bool
+	communityErr      string
+	communityAsOf     string
+	communitySource   string
+	communityFetched  time.Time
+	communityCloning  string
+
 	// Library
 	games          []LibraryGame
 	gamesUsedBytes int64
@@ -325,6 +340,9 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.LaunchGame != nil {
 		hooks.LaunchGame = opts.Hooks.LaunchGame
+	}
+	if opts.Hooks.FetchCommunityProjects != nil {
+		hooks.FetchCommunityProjects = opts.Hooks.FetchCommunityProjects
 	}
 	if opts.Hooks.ClearCache != nil {
 		hooks.ClearCache = opts.Hooks.ClearCache
@@ -1024,6 +1042,9 @@ func (l *Launcher) Navigate(v View) {
 	if v != ViewPluginHost {
 		l.activePluginViewID = ""
 	}
+	if v != ViewCommunity {
+		l.communitySel = ""
+	}
 	if v == ViewPlugins {
 		needMarket := !l.marketLoaded && !l.marketLoading && l.pluginsTab == "marketplace"
 		subs := l.bumpLocked()
@@ -1033,6 +1054,14 @@ func (l *Launcher) Navigate(v View) {
 		if needMarket {
 			l.RefreshMarketplace()
 		}
+		return
+	}
+	if v == ViewCommunity {
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		l.emitEvent(Event{Kind: EventViewChanged, View: v})
+		l.RefreshCommunityProjects(false)
 		return
 	}
 	subs := l.bumpLocked()
@@ -6467,6 +6496,7 @@ func (l *Launcher) CommandItems() []CommandItem {
 			CommandItem{Group: "操作", Label: "切换到 NSGo Game 模式", Hint: "游戏工作区", Run: func() { l.SetMode(ModeGame) }},
 			CommandItem{Group: "操作", Label: "管理 NSGo SDK", Hint: "SDK", Run: func() { l.Navigate(ViewEngine) }},
 			CommandItem{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
+			CommandItem{Group: "操作", Label: "浏览社区项目 (awesome-nsgo)", Hint: "社区项目", Run: func() { l.Navigate(ViewCommunity) }},
 			CommandItem{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
 		)
 	} else {
@@ -6476,6 +6506,7 @@ func (l *Launcher) CommandItems() []CommandItem {
 			CommandItem{Group: "操作", Label: "切换默认引擎", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
 			CommandItem{Group: "操作", Label: "检查项目兼容性", Hint: "引擎", Run: func() { l.SetEngineTab("compat"); l.Navigate(ViewEngine) }},
 			CommandItem{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
+			CommandItem{Group: "操作", Label: "浏览社区项目 (awesome-nsgo)", Hint: "社区项目", Run: func() { l.Navigate(ViewCommunity) }},
 			CommandItem{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
 		)
 	}

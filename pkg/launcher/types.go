@@ -35,6 +35,8 @@ const (
 	ViewProfile View = "profile"
 	// ViewPlugins shows the launcher plugin manager, marketplace catalog, and project plugins.
 	ViewPlugins View = "plugins"
+	// ViewCommunity shows community NSGo apps and games fetched live from awesome-nsgo.
+	ViewCommunity View = "community"
 	// ViewPluginHost renders a custom view contributed by an enabled plugin.
 	ViewPluginHost View = "plugin-view"
 	// ViewSettings shows the sectioned launcher settings page.
@@ -45,7 +47,7 @@ const (
 func (v View) Valid() bool {
 	switch v {
 	case ViewHome, ViewProject, ViewEngine, ViewKiln, ViewDemos,
-		ViewTemplates, ViewDocs, ViewLibrary, ViewProfile, ViewPlugins, ViewPluginHost, ViewSettings:
+		ViewTemplates, ViewDocs, ViewLibrary, ViewProfile, ViewPlugins, ViewCommunity, ViewPluginHost, ViewSettings:
 		return true
 	default:
 		return false
@@ -676,6 +678,9 @@ type Hooks struct {
 	LaunchDemo func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error
 	// LaunchGame runs a library game (local executable, `nsgo dev`, or web URL) and invokes onExit when a local process exits.
 	LaunchGame func(game LibraryGame, logf func(LogLevel, string), onExit func(error)) error
+	// FetchCommunityProjects fetches community NSGo projects from the awesome-nsgo catalog.
+	// When cachedOnly is true, returns cached entries on disk if present without network I/O.
+	FetchCommunityProjects func(cachedOnly bool) (CommunityCatalog, error)
 	// ClearCache cleans downloaded build/module caches and returns freed bytes.
 	ClearCache func(logf func(LogLevel, string)) (int64, error)
 	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).
