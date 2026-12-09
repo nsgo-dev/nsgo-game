@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+name: Lantern Shrine
+layers:
+  - name: lighting
+    space: world
+    objects:
+      - id: cam_main
+        name: Diorama Camera
+        kind: camera
+        tag: isometric
+        x: "4.20"
+        y: "3.60"
+      - id: sun_golden
+        name: Golden Hour Sun
+        kind: light
+        tag: directional
+        x: "6.00"
+        y: "7.50"
+      - id: lantern_glow
+        name: Lantern Point Light
+        kind: light
+        tag: point-warm
+        x: "0.00"
+        y: "1.80"
+  - name: courtyard
+    space: world
+    objects:
+      - id: shrine_gate
+        name: Vermilion Torii Gate
+        kind: mesh
+        material: vermilion
+        x: "0.00"
+        y: "2.40"
+      - id: stone_steps
+        name: Mossy Stone Steps
+        kind: mesh
+        material: moss_stone
+        x: "0.00"
+        y: "0.35"
+      - id: lantern_left
+        name: Stone Lantern Left
+        kind: mesh
+        material: lantern_paper
+        x: "-1.65"
+        y: "1.10"
+      - id: lantern_right
+        name: Stone Lantern Right
+        kind: mesh
+        material: lantern_paper
+        x: "1.65"
+        y: "1.10"
+      - id: offering_altar
+        name: Cedar Offering Box
+        kind: mesh
+        material: cedar_wood
+        x: "0.00"
+        y: "1.45"
+  - name: foliage
+    space: world
+    objects:
+      - id: maple_tree
+        name: Autumn Maple Tree
+        kind: group
+        material: maple_leaf
+        x: "2.30"
+        y: "2.80"
+      - id: moss_boulders
+        name: Garden Boulders
+        kind: mesh
+        material: moss_stone
+        x: "-2.10"
+        y: "0.55"
+materials:
+  vermilion:
+    baseColor: "#D63A2F"
+    roughness: "0.42"
+    metallic: "0.05"
+  cedar_wood:
+    baseColor: "#7C4F32"
+    roughness: "0.78"
+    metallic: "0.0"
+  moss_stone:
+    baseColor: "#6B7B6E"
+    roughness: "0.92"
+    metallic: "0.0"
+  lantern_paper:
+    baseColor: "#FFD98A"
+    roughness: "0.65"
+    metallic: "0.0"
+  gold_trim:
+    baseColor: "#E5B44B"
+    roughness: "0.25"
+    metallic: "0.90"
+  maple_leaf:
+    baseColor: "#E0523C"
+    roughness: "0.72"
+    metallic: "0.0"

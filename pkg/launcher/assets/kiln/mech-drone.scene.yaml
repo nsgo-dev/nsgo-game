@@ -1,0 +1,86 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+name: Orbital Patrol Drone
+layers:
+  - name: chassis
+    space: world
+    objects:
+      - id: core_hull
+        name: Spherical Core Hull
+        kind: mesh
+        material: ceramic_white
+        x: "0.00"
+        y: "1.20"
+      - id: armor_left
+        name: Port Armor Shell
+        kind: mesh
+        material: cobalt_alloy
+        x: "-0.65"
+        y: "1.25"
+      - id: armor_right
+        name: Starboard Armor Shell
+        kind: mesh
+        material: cobalt_alloy
+        x: "0.65"
+        y: "1.25"
+      - id: optic_visor
+        name: Crimson Optic Sensor
+        kind: mesh
+        material: optic_crimson
+        x: "0.00"
+        y: "1.22"
+  - name: propulsion
+    space: world
+    objects:
+      - id: thruster_left
+        name: Left Ion Thruster
+        kind: group
+        material: chrome_joint
+        x: "-0.88"
+        y: "1.05"
+      - id: thruster_right
+        name: Right Ion Thruster
+        kind: group
+        material: chrome_joint
+        x: "0.88"
+        y: "1.05"
+      - id: stabilizer_fin
+        name: Dorsal Stabilizer
+        kind: mesh
+        material: dark_carbon
+        x: "0.00"
+        y: "1.82"
+  - name: fx
+    space: world
+    objects:
+      - id: plasma_exhaust
+        name: Plasma Thruster Glow
+        kind: light
+        material: cyan_plasma
+        x: "0.00"
+        y: "0.65"
+materials:
+  ceramic_white:
+    baseColor: "#E8EDF4"
+    roughness: "0.28"
+    metallic: "0.10"
+  cobalt_alloy:
+    baseColor: "#2563EB"
+    roughness: "0.34"
+    metallic: "0.75"
+  dark_carbon:
+    baseColor: "#1F2430"
+    roughness: "0.52"
+    metallic: "0.45"
+  optic_crimson:
+    baseColor: "#F43F5E"
+    roughness: "0.15"
+    metallic: "0.20"
+  cyan_plasma:
+    baseColor: "#38BDF8"
+    roughness: "0.10"
+    metallic: "0.0"
+  chrome_joint:
+    baseColor: "#CBD5E1"
+    roughness: "0.18"
+    metallic: "0.96"

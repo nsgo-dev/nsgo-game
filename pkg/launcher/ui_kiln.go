@@ -145,7 +145,21 @@ func kilnView(l *Launcher) core.Node {
 
 	viewportCanvas := kilnViewportCanvas(ks)
 	if !l.IsSeeded() {
-		viewportCanvas = kilnRealSceneCanvas(ks)
+		if ks.ExampleID == "pelican" {
+			viewportCanvas = kilnViewportCanvas(ks)
+		} else if ks.ExampleID != "" && ks.Shading == "lit" && !ks.Skeleton && ks.IsolateKey == "" && ks.Camera == "scene" {
+			if img, ok := kilnExampleImage(ks.ExampleID); ok {
+				viewportCanvas = core.Image{
+					Source:     core.ImageSource{Data: img},
+					ResizeMode: core.Cover,
+					Style:      core.Style{Width: core.Pct(100), Height: core.Pt(312)},
+				}
+			} else {
+				viewportCanvas = kilnRealSceneCanvas(ks)
+			}
+		} else {
+			viewportCanvas = kilnRealSceneCanvas(ks)
+		}
 	}
 	viewportOverlays := []core.Node{
 		viewportCanvas,
@@ -586,14 +600,33 @@ func kilnView(l *Launcher) core.Node {
 		})
 	}
 
-	// Real-mode scene picker bar + clean empty state when no scene is loaded.
+	// Real-mode scene picker bar + curated example gallery when no scene is loaded.
+	kilnExamples := l.KilnExamples()
 	var realSceneBar core.Node
 	if !l.IsSeeded() {
+		exampleChips := make([]core.Node, 0, len(kilnExamples)+1)
+		for _, ex := range kilnExamples {
+			example := ex
+			active := ks.ExampleID == example.ID
+			bg, fg, rim := colField, colBody, colFieldRim
+			if active {
+				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
+			}
+			exampleChips = append(exampleChips, studioBtn("kiln-example-chip-"+example.ID, l.tr(example.NameZH, example.NameEN), nil, bg, fg, rim, 28, 10, 12, 500, func() {
+				_ = l.OpenKilnExample(example.ID)
+			}))
+		}
+		if ks.HasScene {
+			exampleChips = append(exampleChips, outlineBtn("kiln-back-gallery-btn", l.tr("示例画廊", "Example Gallery"), colSecondary, colFieldRim, 28, func() {
+				l.CloseKilnScene()
+			}))
+		}
+
 		localScenes := l.KilnLocalScenes()
 		quickChips := make([]core.Node, 0, len(localScenes))
 		for i, sp := range localScenes {
 			scenePath := sp
-			active := ks.ScenePath == scenePath
+			active := ks.ScenePath == scenePath && ks.ExampleID == ""
 			bg, fg, rim := colField, colBody, colFieldRim
 			if active {
 				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
@@ -618,6 +651,12 @@ func kilnView(l *Launcher) core.Node {
 						_ = l.OpenKilnScene(l.KilnSceneInput())
 					}),
 				},
+			},
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+				Children: append([]core.Node{
+					core.Text{Content: l.tr("示例场景：", "Examples:"), Style: core.Style{FontSize: 12, Color: colMuted}},
+				}, exampleChips...),
 			},
 		}
 		if len(quickChips) > 0 {
@@ -644,26 +683,128 @@ func kilnView(l *Launcher) core.Node {
 
 	var workspaceBody core.Node
 	if !ks.HasScene && !l.IsSeeded() {
-		workspaceBody = cardBox(core.View{
+		exampleCards := make([]core.Node, 0, len(kilnExamples))
+		for _, ex := range kilnExamples {
+			example := ex
+			var previewNode core.Node
+			if img, ok := kilnExampleImage(example.ID); ok {
+				previewNode = core.Image{
+					Source:     core.ImageSource{Data: img},
+					ResizeMode: core.Cover,
+					Style:      core.Style{Width: core.Pct(100), Height: core.Pt(168)},
+				}
+			} else {
+				previewNode = core.View{
+					Style: core.Style{Width: core.Pct(100), Height: core.Pt(168), Background: colSidebar},
+				}
+			}
+			card := core.View{
+				TestID: "kiln-example-card-" + example.ID,
+				Style: core.Style{
+					Background:   colSurface,
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					CornerRadius: 10,
+					Overflow:     core.Hidden,
+					Cursor:       core.CursorPointer,
+					Transition:   trCard,
+					Hover:        cardHoverStyle(2),
+					Active:       cardPressStyle(),
+				},
+				OnPress: func(core.PressEvent) {
+					_ = l.OpenKilnExample(example.ID)
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Position: core.Relative, Width: core.Pct(100), Height: core.Pt(168), Background: colSidebar, Overflow: core.Hidden},
+						Children: []core.Node{
+							previewNode,
+							core.View{
+								Style: core.Style{
+									Position:     core.Absolute,
+									Bottom:       core.Pt(10),
+									Left:         core.Pt(10),
+									Padding:      core.Symmetric(3, 8),
+									CornerRadius: 5,
+									Background:   core.RGBA(0x0B0D12, 0.78),
+								},
+								Children: []core.Node{
+									core.Text{
+										Content: l.tr(example.TagZH, example.TagEN),
+										Style:   core.Style{FontSize: 11, FontWeight: 500, Color: colWhite},
+									},
+								},
+							},
+						},
+					},
+					core.View{
+						Style: core.Style{Padding: core.Symmetric(14, 16), Gap: 8},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+								Children: []core.Node{
+									core.Text{
+										Content: l.tr(example.NameZH, example.NameEN),
+										Style:   core.Style{FontSize: 15, FontWeight: 600, Color: colText},
+									},
+									core.Text{
+										Content: example.FileName,
+										Style:   core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted},
+									},
+								},
+							},
+							core.Text{
+								Content: l.tr(example.DescZH, example.DescEN),
+								Style:   core.Style{FontSize: 12, Color: colSecondary, LineHeight: 1.45},
+							},
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Edges{Top: 4}},
+								Children: []core.Node{
+									core.Text{
+										Content: l.tr(example.MetaZH, example.MetaEN),
+										Style:   core.Style{FontSize: 11, Color: colMuted},
+									},
+									primaryBtn("kiln-open-example-"+example.ID, l.tr("打开示例", "Open Example"), nil, 30, func() {
+										_ = l.OpenKilnExample(example.ID)
+									}),
+								},
+							},
+						},
+					},
+				},
+			}
+			exampleCards = append(exampleCards, card)
+		}
+
+		workspaceBody = core.View{
 			TestID: "kiln-empty-state",
-			Style: core.Style{
-				Padding:        core.Symmetric(48, 24),
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifyCenter,
-				Gap:            10,
-				Background:     colSurface,
-			},
+			Style:  core.Style{Gap: 12},
 			Children: []core.Node{
-				core.Text{
-					Content: l.tr("尚未打开场景文件", "No scene file loaded"),
-					Style:   core.Style{FontSize: 16, FontWeight: 600, Color: colText},
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+					Children: []core.Node{
+						core.Text{
+							Content: l.tr("内置 3D 示例场景", "Built-in 3D Example Scenes"),
+							Style:   core.Style{FontSize: 15, FontWeight: 600, Color: colText},
+						},
+						core.Text{
+							Content: l.tr("点击任意示例立即加载真实 .scene.yaml，查看大纲、材质与渲染输出", "Click any example to load a real .scene.yaml with outliner, materials, and outputs"),
+							Style:   core.Style{FontSize: 12, Color: colMuted},
+						},
+					},
 				},
-				core.Text{
-					Content: l.tr("在上方选择检测到的 .scene.yaml，或输入本地场景路径以查看大纲、属性检查和渲染输出。", "Choose a detected .scene.yaml above or enter a local scene path to inspect its outliner, checks, and render outputs."),
-					Style:   core.Style{FontSize: 13, Color: colMuted, TextAlign: core.TextAlignCenter},
+				core.View{
+					TestID: "kiln-examples-gallery",
+					Style: core.Style{
+						Display:             core.DisplayGrid,
+						Width:               core.Pct(100),
+						GridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))",
+						Gap:                 14,
+					},
+					Children: exampleCards,
 				},
 			},
-		})
+		}
 	} else {
 		workspaceBody = core.View{
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 12},

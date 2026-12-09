@@ -106,6 +106,7 @@ type Launcher struct {
 
 	// Kiln 3D workspace
 	kilnScenePath   string
+	kilnExampleID   string
 	kilnSceneInput  string
 	kilnLocalScenes []string
 	kilnCheckIssues []string
@@ -3390,6 +3391,7 @@ func (l *Launcher) SetEngineDir(dir string) {
 // KilnState summarizes the active Kiln viewport and inspector state.
 type KilnState struct {
 	ScenePath      string
+	ExampleID      string
 	HasScene       bool
 	KilnCLIPath    string
 	KilnInstalling bool
@@ -3447,7 +3449,7 @@ func (l *Launcher) Kiln() KilnState {
 		overlay = "cam · 线框 · 第 7 帧"
 		cmd = "kiln render -wireframe"
 	default:
-		if !l.seeded && l.kilnScenePath != "" {
+		if !l.seeded && l.kilnScenePath != "" && l.kilnExampleID != "pelican" {
 			overlay = filepath.Base(l.kilnScenePath)
 			cmd = "game render " + filepath.Base(l.kilnScenePath)
 		} else {
@@ -3479,6 +3481,7 @@ func (l *Launcher) Kiln() KilnState {
 	copy(issues, l.kilnCheckIssues)
 	return KilnState{
 		ScenePath:      l.kilnScenePath,
+		ExampleID:      l.kilnExampleID,
 		HasScene:       len(l.kilnNodes) > 0,
 		KilnCLIPath:    l.kilnBinPath,
 		KilnInstalling: l.kilnInstalling,
@@ -5180,6 +5183,7 @@ func (l *Launcher) OpenKilnScene(path string) error {
 		return err
 	}
 	l.mu.Lock()
+	l.kilnExampleID = ""
 	l.kilnScenePath = shortenHome(expandHome(path))
 	l.kilnSceneInput = l.kilnScenePath
 	l.kilnNodes = nodes
@@ -5210,6 +5214,50 @@ func (l *Launcher) OpenKilnScene(path string) error {
 	l.mu.Unlock()
 	l.notify(subs)
 	return nil
+}
+
+// KilnExamples returns the curated built-in 3D example scenes shipped with the launcher.
+func (l *Launcher) KilnExamples() []KilnExample {
+	return DefaultKilnExamples()
+}
+
+// OpenKilnExample materializes one built-in `.scene.yaml` example to disk and opens it in the Kiln workspace.
+func (l *Launcher) OpenKilnExample(id string) error {
+	scenePath, err := materializeKilnExample(id)
+	if err != nil {
+		l.Flash(l.tr("加载示例场景失败：", "Failed to load example scene: ") + err.Error())
+		return err
+	}
+	if err := l.OpenKilnScene(scenePath); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	l.kilnExampleID = id
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+	return nil
+}
+
+// CloseKilnScene closes the active scene in real mode and returns to the built-in Kiln example gallery.
+func (l *Launcher) CloseKilnScene() {
+	l.mu.Lock()
+	l.kilnExampleID = ""
+	l.kilnScenePath = ""
+	l.kilnSceneInput = ""
+	l.kilnNodes = nil
+	l.kilnMaterials = nil
+	l.kilnCheckIssues = nil
+	l.kilnSel = ""
+	l.kilnMatSel = ""
+	l.kilnIsolate = false
+	l.kilnSkeleton = false
+	l.kilnPlaying = false
+	l.kilnCamera = "scene"
+	l.kilnShading = "lit"
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
 }
 
 // KilnSceneInput returns the current path text entered in the Kiln scene loader input.

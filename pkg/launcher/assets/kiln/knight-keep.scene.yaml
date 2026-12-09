@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+name: Knight Keep Props
+layers:
+  - name: hero
+    space: world
+    objects:
+      - id: knight_armor
+        name: Miniature Knight
+        kind: group
+        material: steel_armor
+        x: "0.00"
+        y: "0.95"
+      - id: cobalt_cape
+        name: Flowing Cape
+        kind: mesh
+        material: cobalt_cloth
+        x: "-0.22"
+        y: "1.10"
+      - id: rune_sword
+        name: Glowing Rune Blade
+        kind: mesh
+        material: ember_glow
+        x: "0.48"
+        y: "0.85"
+      - id: oak_shield
+        name: Heraldic Shield
+        kind: mesh
+        material: oak_wood
+        x: "-0.36"
+        y: "0.82"
+  - name: architecture
+    space: world
+    objects:
+      - id: gate_arch
+        name: Carved Keep Arch
+        kind: mesh
+        material: carved_stone
+        x: "-1.40"
+        y: "1.90"
+      - id: key_pedestal
+        name: Mossy Key Pedestal
+        kind: mesh
+        material: carved_stone
+        x: "1.55"
+        y: "0.65"
+      - id: golden_key
+        name: Temple Key
+        kind: mesh
+        material: gold_key
+        x: "1.55"
+        y: "1.28"
+  - name: props
+    space: world
+    objects:
+      - id: iron_brazier
+        name: Courtyard Brazier
+        kind: light
+        material: ember_glow
+        x: "-0.95"
+        y: "0.75"
+      - id: wooden_crate
+        name: Supply Crates
+        kind: mesh
+        material: oak_wood
+        x: "0.85"
+        y: "0.40"
+materials:
+  steel_armor:
+    baseColor: "#B7C1CE"
+    roughness: "0.30"
+    metallic: "0.88"
+  cobalt_cloth:
+    baseColor: "#2563EB"
+    roughness: "0.80"
+    metallic: "0.0"
+  gold_key:
+    baseColor: "#F5B82E"
+    roughness: "0.22"
+    metallic: "0.95"
+  carved_stone:
+    baseColor: "#8E877A"
+    roughness: "0.90"
+    metallic: "0.0"
+  oak_wood:
+    baseColor: "#8C5A36"
+    roughness: "0.76"
+    metallic: "0.0"
+  ember_glow:
+    baseColor: "#38BDF8"
+    roughness: "0.20"
+    metallic: "0.10"

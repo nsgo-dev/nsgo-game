@@ -1,0 +1,109 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
+version: 2
+name: Pelican on Bicycle
+layers:
+  - name: stage
+    space: world
+    objects:
+      - id: cam
+        name: Main Camera
+        kind: camera
+        tag: camera
+        x: "1.35"
+        y: "1.20"
+      - id: sun
+        name: Key Sun Light
+        kind: light
+        tag: directional
+        x: "3.50"
+        y: "5.00"
+      - id: ground
+        name: Studio Ground
+        kind: mesh
+        material: ground
+  - name: bicycle
+    space: world
+    objects:
+      - id: bike_frame
+        name: Bicycle Frame
+        kind: mesh
+        material: frame
+        tag: csg-union
+      - id: wheel_front
+        name: Front Wheel
+        kind: mesh
+        material: tire
+        x: "0.52"
+        y: "0.34"
+      - id: wheel_rear
+        name: Rear Wheel
+        kind: mesh
+        material: tire
+        x: "-0.52"
+        y: "0.34"
+      - id: crank_set
+        name: Crank & Pedals
+        kind: group
+        material: steel
+        x: "-0.06"
+        y: "0.30"
+  - name: rig_pelican
+    space: world
+    objects:
+      - id: pelican_body
+        name: Pelican Torso
+        kind: mesh
+        material: feather
+        x: "-0.24"
+        y: "0.90"
+      - id: pelican_head
+        name: Head & Beak
+        kind: bone
+        material: beak
+        x: "0.02"
+        y: "1.52"
+      - id: pelican_pouch
+        name: Throat Pouch
+        kind: mesh
+        material: pouch
+        x: "0.08"
+        y: "1.42"
+      - id: pelican_legs
+        name: IK Pedal Legs
+        kind: bone
+        material: leg
+        x: "-0.10"
+        y: "0.62"
+materials:
+  feather:
+    baseColor: "#F4F1EA"
+    roughness: "0.75"
+    metallic: "0.0"
+  beak:
+    baseColor: "#F2A93A"
+    roughness: "0.45"
+    metallic: "0.0"
+  pouch:
+    baseColor: "#EE8A4A"
+    roughness: "0.55"
+    metallic: "0.0"
+  leg:
+    baseColor: "#E07A3A"
+    roughness: "0.60"
+    metallic: "0.0"
+  frame:
+    baseColor: "#C8323C"
+    roughness: "0.35"
+    metallic: "0.2"
+  steel:
+    baseColor: "#C4C8CF"
+    roughness: "0.28"
+    metallic: "0.85"
+  tire:
+    baseColor: "#23252C"
+    roughness: "0.88"
+    metallic: "0.0"
+  ground:
+    baseColor: "#93A37A"
+    roughness: "0.95"
+    metallic: "0.0"
