@@ -2060,6 +2060,7 @@ strings:
   envPanel.adjustments.brightness: Brightness
   envPanel.adjustments.contrast: Contrast
   envPanel.adjustments.lut: LUT Path
+  envPanel.adjustments.lutPlaceholder: luts/filmic.cube
   envPanel.adjustments.lutStrength: LUT Strength
   envPanel.adjustments.saturation: Saturation
   envPanel.ambient: Ambient
@@ -2901,6 +2902,7 @@ strings:
   inspectorExt.shape: Shape
   inspectorExt.size: Size
   inspectorExt.skipOcclusion: Skip Occlusion
+  inspectorExt.soundZoneBusPlaceholder: sfx
   inspectorExt.subdivide: Subdivide Levels
   inspectorExt.terrainPath: Terrain File
   inspectorExt.text: Text
@@ -3170,6 +3172,7 @@ strings:
   material.section.pbrAdv: ADVANCED PBR
   material.section.renderState: RENDER STATE & UV
   material.section.stylized: SHADING & STYLIZED
+  material.shaderPlaceholder: shaders/custom.wgsl
   material.shape.cube: Cube
   material.shape.sphere: Sphere
   material.shape.sprite: Sprite

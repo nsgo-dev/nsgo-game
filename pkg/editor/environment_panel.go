@@ -1516,7 +1516,7 @@ func environmentPanelBody(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 			row(ed.T("envPanel.adjustments.lut"), ui.Input{
 				TestID:      "env-adj-lut",
 				Label:       ed.T("envPanel.adjustments.lut"),
-				Placeholder: "luts/filmic.cube",
+				Placeholder: ed.T("envPanel.adjustments.lutPlaceholder"),
 				Disabled:    disabled,
 				Value: func() string {
 					_ = rev.Get()

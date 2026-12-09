@@ -902,7 +902,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 			fieldRow(ed.T("material.field.shader"), ui.Input{
 				TestID:      "material-shader",
 				Label:       ed.T("material.field.shader"),
-				Placeholder: "shaders/custom.wgsl",
+				Placeholder: ed.T("material.shaderPlaceholder"),
 				Disabled:    disabled,
 				Value:       func() string { return currentMat().Shader },
 				OnSubmit: func(v string) {

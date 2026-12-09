@@ -3331,7 +3331,7 @@ func (e *Editor) cutscenePreview3DImage() (*image.RGBA, uint64) {
 	_ = r.RecordDepthPrepass(enc)
 	r.RecordScene(enc, gpu.RenderPassDesc{
 		Label:            "editor.cutscene.preview3d",
-		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x141824))}},
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(e.background3D())}},
 		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 	})
 	dev.Submit(enc.Finish())

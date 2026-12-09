@@ -3253,7 +3253,7 @@ func sceneDocIs3D(doc *sceneformat.SceneDoc) bool {
 				c.FogVolume != nil || c.SmokeDomain != nil ||
 				c.Decal != nil || c.Fur != nil || c.Particles3D != nil ||
 				c.Label3D != nil || c.Sprite3D != nil || c.Path3D != nil ||
-				c.PosZ != 0 || c.RotX != 0 || c.RotY != 0 || c.Depth > 0 {
+				c.PosZ != 0 || c.RotX != 0 || c.RotY != 0 {
 				has3D = true
 			}
 			return true

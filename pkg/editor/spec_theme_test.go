@@ -537,7 +537,7 @@ func allowedColorStringInContext(relPath string, stack []ast.Node) bool {
 		switch relPath {
 		case "demo.go", "first_run.go", "state.go":
 			return key == "BackgroundColor" && structType == "sceneformat.SceneDoc"
-		case "animation_ui.go", "inspector_room.go", "inspector_scene.go":
+		case "animation_ui.go", "inspector.go", "inspector_objects_ext.go", "inspector_room.go", "inspector_scene.go":
 			return key == "Placeholder" && structType == "ui.Input"
 		case "environment_panel.go":
 			if key == "Placeholder" && structType == "ui.Input" {
@@ -545,20 +545,37 @@ func allowedColorStringInContext(relPath string, stack []ast.Node) bool {
 			}
 			switch structType {
 			case "sceneformat.SkyDoc":
-				return key == "Color" || key == "Zenith" || key == "Horizon" || key == "Ground"
+				return key == "Color" || key == "Top" || key == "Zenith" || key == "Horizon" || key == "Ground"
 			case "sceneformat.FogDoc", "sceneformat.LightDoc":
 				return key == "Color"
 			}
+		case "materials_ui.go":
+			if key == "Placeholder" && structType == "ui.Input" {
+				return true
+			}
+			if key == "Color" && structType == "resource.OutlineSettings" {
+				return true
+			}
 		case "scene3d_edit.go":
-			return key == "Color" && structType == "sceneformat.LightDoc"
+			return key == "Color" && (structType == "sceneformat.LightDoc" || structType == "sceneformat.FogVolumeDoc")
 		}
 		return false
 	}
-	// materials_ui.go passes "#ffffff" / "#000000" as the placeholder argument to colorControl(...).
+	// materials_ui.go passes "#ffffff" / "#000000" as the placeholder argument to colorControl(...),
+	// and initializes resource.ProceduralTexture.Colors with default palette hex values.
 	if relPath == "materials_ui.go" {
 		if call, ok := parent.(*ast.CallExpr); ok {
 			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "colorControl" {
 				return true
+			}
+		}
+		if _, ok := parent.(*ast.CompositeLit); ok && len(stack) >= 4 {
+			if kv, ok := stack[len(stack)-3].(*ast.KeyValueExpr); ok {
+				if keyIdent, ok := kv.Key.(*ast.Ident); ok && keyIdent.Name == "Colors" {
+					if cl, ok := stack[len(stack)-4].(*ast.CompositeLit); ok && exprTypeName(cl.Type) == "resource.ProceduralTexture" {
+						return true
+					}
+				}
 			}
 		}
 	}

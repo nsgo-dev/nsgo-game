@@ -945,7 +945,7 @@ strings:
   audioMixer.statusStopped: 已停止试听
   audioMixer.stop: 停止
   audioMixer.up: 上移
-  bake3d.bakeCSG: 烘焙所选 CSG
+  bake3d.bakeCSG: 烘焙所选布尔几何
   bake3d.bakeLightmaps: 烘焙光照贴图
   bake3d.bounces: 反弹次数
   bake3d.exportGLB: 导出 GLB
@@ -957,7 +957,7 @@ strings:
   bake3d.rendererPathTrace: 路径追踪（CPU）
   bake3d.rendererRaster: 软件光栅
   bake3d.samples: 采样数
-  bake3d.section.bake: 光照贴图与 CSG 烘焙
+  bake3d.section.bake: 光照贴图与布尔几何烘焙
   bake3d.section.exportGLB: 导出 glTF / GLB
   bake3d.section.render: 离线渲染
   bake3d.title: 3D 烘焙、渲染与导出
@@ -1284,8 +1284,8 @@ strings:
   chromeExtra.watchingRun: 正在观看第 {run} 次运行 · 步骤 {step} / {total} · 种子 {seed} · {path}
   cmd.addAreaLight.desc: 在当前世界图层放置一个 3D 矩形面光源
   cmd.addAreaLight.label: 添加面光源
-  cmd.addCSGBox.desc: 在当前世界图层放置一个 CSG 立方体实体
-  cmd.addCSGBox.label: 添加 CSG 立方体
+  cmd.addCSGBox.desc: 在当前世界图层放置一个布尔几何立方体实体
+  cmd.addCSGBox.label: 添加布尔几何立方体
   cmd.addCamera3D.desc: 在当前世界图层放置一个 3D 透视相机
   cmd.addCamera3D.label: 添加 3D 相机
   cmd.addDecal.desc: 在当前世界图层放置一个 3D 投射贴花
@@ -2060,6 +2060,7 @@ strings:
   envPanel.adjustments.brightness: 亮度
   envPanel.adjustments.contrast: 对比度
   envPanel.adjustments.lut: LUT 路径
+  envPanel.adjustments.lutPlaceholder: luts/filmic.cube
   envPanel.adjustments.lutStrength: LUT 强度
   envPanel.adjustments.saturation: 饱和度
   envPanel.ambient: 环境光
@@ -2873,7 +2874,7 @@ strings:
   inspectorExt.count: 毛发数量
   inspectorExt.csgBevel: 倒角半径
   inspectorExt.csgOp: 布尔运算
-  inspectorExt.csgShape: CSG 形状
+  inspectorExt.csgShape: 布尔形状
   inspectorExt.density: 密度
   inspectorExt.dissipation: 消散率
   inspectorExt.file: 资源路径
@@ -2884,7 +2885,7 @@ strings:
   inspectorExt.modulate: 整体染色
   inspectorExt.resolution: 网格分辨率
   inspectorExt.reverbSend: 混响发送量
-  inspectorExt.section.csg: CSG 实体
+  inspectorExt.section.csg: 布尔几何实体
   inspectorExt.section.decal: 3D 贴花
   inspectorExt.section.fogVolume: 局部体积雾
   inspectorExt.section.fur: 毛发层
@@ -2901,6 +2902,7 @@ strings:
   inspectorExt.shape: 形状
   inspectorExt.size: 尺寸
   inspectorExt.skipOcclusion: 跳过遮挡剔除
+  inspectorExt.soundZoneBusPlaceholder: sfx
   inspectorExt.subdivide: 细分级别
   inspectorExt.terrainPath: 地形文件
   inspectorExt.text: 文本内容
@@ -3170,6 +3172,7 @@ strings:
   material.section.pbrAdv: 高级 PBR
   material.section.renderState: 渲染状态与 UV
   material.section.stylized: 着色与风格化
+  material.shaderPlaceholder: shaders/custom.wgsl
   material.shape.cube: 立方体
   material.shape.sphere: 球体
   material.shape.sprite: 精灵

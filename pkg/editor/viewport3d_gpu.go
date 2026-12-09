@@ -13,7 +13,7 @@ import (
 )
 
 // viewport3DDepthFormat is the depth buffer of the 3D viewport's GPU view, which its passes draw the scene's geometry and the sky against.
-const viewport3DDepthFormat = gpu.FormatDepth24Plus
+const viewport3DDepthFormat = gpu.FormatDepth32Float
 
 // The gradient sky drawn behind the scene when the editor has no Lights3D, as display colors: a blue zenith, a pale horizon and a dark ground.
 var (
@@ -292,7 +292,7 @@ func (r *viewport3DRenderer) ensureSSRTarget(w, h int) error {
 		Width:       uint32(w),
 		Height:      uint32(h),
 		ColorFormat: colorFmt,
-		DepthFormat: gpu.FormatDepth32Float,
+		DepthFormat: viewport3DDepthFormat,
 	})
 	if err != nil {
 		return fmt.Errorf("ssr target: %w", err)

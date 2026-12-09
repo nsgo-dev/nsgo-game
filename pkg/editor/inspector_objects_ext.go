@@ -1093,7 +1093,7 @@ func inspectorExtendedObjectSections(
 				fieldRow(ed.T("inspectorExt.bus"), ui.Input{
 					TestID:      "inspector-soundzone-bus",
 					Label:       ed.T("inspectorExt.bus"),
-					Placeholder: "sfx",
+					Placeholder: ed.T("inspectorExt.soundZoneBusPlaceholder"),
 					Disabled:    editDisabled,
 					Value: func() string {
 						_ = rev.Get()
