@@ -24,7 +24,9 @@ func ShowSize(l *Launcher, width, height core.Points) {
 	if height <= 0 {
 		height = DefaultWindowHeight
 	}
+	initAppearance := core.AppearanceDark
 	if l != nil {
+		initAppearance = themeAppearance(l.Theme())
 		l.SetAsyncHooks(true)
 		l.RefreshReleases()
 		l.RefreshMarketplace()
@@ -32,5 +34,5 @@ func ShowSize(l *Launcher, width, height core.Points) {
 	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		return LauncherView(cx, l)
-	}, nsgo.WindowSize(width, height), nsgo.WindowMaximized(), nsgo.Appearance(core.AppearanceDark))
+	}, nsgo.WindowSize(width, height), nsgo.WindowMaximized(), nsgo.Appearance(initAppearance))
 }

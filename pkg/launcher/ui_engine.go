@@ -34,7 +34,7 @@ func engineView(l *Launcher) core.Node {
 		on := activeTab == id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		tabNodes = append(tabNodes, studioBtn("engine-tab-"+id, lbl, nil, bg, fg, colClear, 30, 14, 13, 500, func() {
 			l.SetEngineTab(id)
@@ -293,7 +293,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		on := activeCh == c.id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		chTabNodes = append(chTabNodes, studioBtn("engine-ch-"+string(c.id), c.label, nil, bg, fg, colClear, 28, 12, 12, 500, func() {
 			l.SetEngineChannel(c.id)

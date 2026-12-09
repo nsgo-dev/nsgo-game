@@ -51,7 +51,7 @@ func libraryGridView(l *Launcher) core.Node {
 		on := activeTab == id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		tabNodes = append(tabNodes, studioBtn("lib-tab-"+id, lbl, nil, bg, fg, colClear, 34, 16, 13, 500, func() {
 			l.SetLibraryTab(id)

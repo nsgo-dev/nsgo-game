@@ -6,11 +6,18 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-var nsgoLogoSVG = core.MustParseSVG([]byte(`<svg viewBox="-16.51 -2.63 129.26 129.26" xmlns="http://www.w3.org/2000/svg"><g transform="skewX(-10)" fill="#7cc0ff"><rect x="12.5" y="40.5" width="26" height="11" rx="5.5"/><rect x="2.5" y="56.5" width="36" height="11" rx="5.5"/><rect x="16.5" y="72.5" width="22" height="11" rx="5.5"/></g><g transform="skewX(-10)"><path d="M68 23H88A25 25 0 0 1 113 48V76A25 25 0 0 1 88 101H68A25 25 0 0 1 43 76V48A25 25 0 0 1 68 23ZM68 37A11 11 0 0 0 57 48V76A11 11 0 0 0 68 87H88A11 11 0 0 0 99 76V48A11 11 0 0 0 88 37Z" fill="#60AEFF"/></g></svg>`))
+var (
+	nsgoLogoDarkSVG  = core.MustParseSVG([]byte(`<svg viewBox="-16.51 -2.63 129.26 129.26" xmlns="http://www.w3.org/2000/svg"><g transform="skewX(-10)" fill="#7cc0ff"><rect x="12.5" y="40.5" width="26" height="11" rx="5.5"/><rect x="2.5" y="56.5" width="36" height="11" rx="5.5"/><rect x="16.5" y="72.5" width="22" height="11" rx="5.5"/></g><g transform="skewX(-10)"><path d="M68 23H88A25 25 0 0 1 113 48V76A25 25 0 0 1 88 101H68A25 25 0 0 1 43 76V48A25 25 0 0 1 68 23ZM68 37A11 11 0 0 0 57 48V76A11 11 0 0 0 68 87H88A11 11 0 0 0 99 76V48A11 11 0 0 0 88 37Z" fill="#60AEFF"/></g></svg>`))
+	nsgoLogoLightSVG = core.MustParseSVG([]byte(`<svg viewBox="-16.51 -2.63 129.26 129.26" xmlns="http://www.w3.org/2000/svg"><g transform="skewX(-10)" fill="#3b82f6"><rect x="12.5" y="40.5" width="26" height="11" rx="5.5"/><rect x="2.5" y="56.5" width="36" height="11" rx="5.5"/><rect x="16.5" y="72.5" width="22" height="11" rx="5.5"/></g><g transform="skewX(-10)"><path d="M68 23H88A25 25 0 0 1 113 48V76A25 25 0 0 1 88 101H68A25 25 0 0 1 43 76V48A25 25 0 0 1 68 23ZM68 37A11 11 0 0 0 57 48V76A11 11 0 0 0 68 87H88A11 11 0 0 0 99 76V48A11 11 0 0 0 88 37Z" fill="#2563eb"/></g></svg>`))
+)
 
 func nsgoBrandLogo(size core.Points) core.Node {
+	svg := nsgoLogoDarkSVG
+	if !paletteDark {
+		svg = nsgoLogoLightSVG
+	}
 	return core.Icon{
-		SVG: nsgoLogoSVG,
+		SVG: svg,
 		Style: core.Style{
 			Width:      core.Pt(size),
 			Height:     core.Pt(size),

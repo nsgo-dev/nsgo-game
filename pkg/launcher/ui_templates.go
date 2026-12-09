@@ -25,7 +25,7 @@ func templatesView(l *Launcher) core.Node {
 		on := activeCat == id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		tabNodes = append(tabNodes, studioBtn("tpl-tab-"+id, lbl, nil, bg, fg, colClear, 30, 12, 13, 500, func() {
 			l.SetTemplateCategory(id)

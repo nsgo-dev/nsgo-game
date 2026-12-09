@@ -101,7 +101,7 @@ func profileView(l *Launcher) core.Node {
 		on := activeTab == id
 		bar, fg := colClear, colSecondary
 		if on {
-			bar, fg = colAccent, colWhite
+			bar, fg = colAccent, colActiveText
 		}
 		tabNodes = append(tabNodes, core.View{
 			TestID: "profile-tab-" + id,

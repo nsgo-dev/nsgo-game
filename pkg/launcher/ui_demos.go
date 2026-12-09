@@ -61,7 +61,7 @@ func demosGridView(l *Launcher) core.Node {
 								Background:   core.RGBA(0x0B0D12, 0.78),
 							},
 							Children: []core.Node{
-								core.Text{Content: demo.Category, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colText}},
+								core.Text{Content: demo.Category, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colWhite}},
 							},
 						},
 					},
@@ -239,7 +239,7 @@ func demoDetailView(l *Launcher, demo Demo, seg int, paused, full bool) core.Nod
 		rowBg, rowFg := colClear, colBody
 		dotBg, dotFg := colBtn, colSecondary
 		if on {
-			rowBg, rowFg = colBtn, colWhite
+			rowBg, rowFg = colBtn, colActiveText
 			dotBg, dotFg = colAccent, colWhite
 		} else if read {
 			rowFg = colSecondary

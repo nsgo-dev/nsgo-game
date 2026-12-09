@@ -28,6 +28,8 @@ type Config struct {
 	Version int `yaml:"version"`
 	// Language is the active UI language ("zh-CN", "zh-TW", "en", "ja").
 	Language Language `yaml:"language,omitempty"`
+	// Theme is the active color appearance ("system", "dark", "light"; defaults to "dark").
+	Theme ThemeMode `yaml:"theme,omitempty"`
 	// StartPage controls which view opens on startup ("home", "last", "library").
 	StartPage string `yaml:"startPage,omitempty"`
 	// AutoStart launches the launcher in the background on login.
@@ -229,6 +231,9 @@ func ValidateConfig(cfg *Config) error {
 	}
 	if cfg.Language != "" && !cfg.Language.Valid() {
 		return loaderr.Errorf("language", "set language to one of zh-CN, zh-TW, en, or ja", "launcher: config: unsupported language %q", cfg.Language)
+	}
+	if cfg.Theme != "" && !cfg.Theme.Valid() {
+		return loaderr.Errorf("theme", "set theme to system, dark, or light", "launcher: config: unsupported theme %q", cfg.Theme)
 	}
 	if cfg.StartPage != "" {
 		switch cfg.StartPage {

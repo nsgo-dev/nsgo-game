@@ -41,7 +41,7 @@ func kilnView(l *Launcher) core.Node {
 		}
 		if sel {
 			bg = colTabActive
-			fg = colWhite
+			fg = colActiveText
 		}
 		treeNodes = append(treeNodes, core.View{
 			TestID: "kiln-node-" + node.ID,
@@ -99,7 +99,7 @@ func kilnView(l *Launcher) core.Node {
 		on := ks.Shading == mode && ks.IsolateKey == "" && !ks.Skeleton && ks.Camera == "scene"
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		shadingTabs = append(shadingTabs, studioBtn("kiln-shade-"+mode, lbl, nil, bg, fg, colClear, 26, 10, 12, 500, func() {
 			l.SetKilnShading(mode)
@@ -116,7 +116,7 @@ func kilnView(l *Launcher) core.Node {
 		on := ks.Camera == mode && ks.IsolateKey == "" && !ks.Skeleton
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		camTabs = append(camTabs, studioBtn("kiln-cam-"+mode, lbl, nil, bg, fg, colClear, 26, 10, 12, 500, func() {
 			l.SetKilnCamera(mode)
@@ -155,7 +155,7 @@ func kilnView(l *Launcher) core.Node {
 				Background:   core.RGBA(0x0B0D12, 0.80),
 			},
 			Children: []core.Node{
-				core.Text{TestID: "kiln-overlay-badge", Content: ks.OverlayText, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colBody}},
+				core.Text{TestID: "kiln-overlay-badge", Content: ks.OverlayText, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colWhite}},
 			},
 		},
 	}
@@ -184,7 +184,7 @@ func kilnView(l *Launcher) core.Node {
 			},
 			Children: []core.Node{
 				secondaryBtn("kiln-orbit-left", "−30°", nil, 24, func() { l.StepKilnOrbit(-30) }),
-				core.Text{Content: fmt.Sprintf("%s %d°", l.tr("环绕视角", "Orbit"), ks.Azimuth), Style: core.Style{FontSize: 12, Color: colSecondary}},
+				core.Text{Content: fmt.Sprintf("%s %d°", l.tr("环绕视角", "Orbit"), ks.Azimuth), Style: core.Style{FontSize: 12, Color: colWhite}},
 				secondaryBtn("kiln-orbit-right", "+30°", nil, 24, func() { l.StepKilnOrbit(30) }),
 			},
 		})
@@ -576,7 +576,7 @@ func kilnView(l *Launcher) core.Node {
 			active := ks.ScenePath == scenePath
 			bg, fg, rim := colField, colBody, colFieldRim
 			if active {
-				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colWhite, colAccent
+				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 			}
 			quickChips = append(quickChips, studioBtn(fmt.Sprintf("kiln-quick-scene-%d", i), filepath.Base(scenePath), nil, bg, fg, rim, 28, 10, 12, 500, func() {
 				_ = l.OpenKilnScene(scenePath)

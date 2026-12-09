@@ -76,6 +76,36 @@ func (l Language) Valid() bool {
 	}
 }
 
+// ThemeMode identifies the launcher's color appearance preference.
+type ThemeMode string
+
+const (
+	// ThemeSystem follows the operating system's light or dark appearance.
+	ThemeSystem ThemeMode = "system"
+	// ThemeDark forces the dark studio palette.
+	ThemeDark ThemeMode = "dark"
+	// ThemeLight forces the light studio palette.
+	ThemeLight ThemeMode = "light"
+)
+
+// Valid reports whether m is a supported theme mode.
+func (m ThemeMode) Valid() bool {
+	switch m {
+	case ThemeSystem, ThemeDark, ThemeLight:
+		return true
+	default:
+		return false
+	}
+}
+
+// Effective returns m when valid, or ThemeDark when unset.
+func (m ThemeMode) Effective() ThemeMode {
+	if m.Valid() {
+		return m
+	}
+	return ThemeDark
+}
+
 // ReleaseChannel identifies an NSGo release channel.
 type ReleaseChannel string
 

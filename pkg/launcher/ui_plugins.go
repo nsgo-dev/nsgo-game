@@ -35,7 +35,7 @@ func pluginsView(l *Launcher) core.Node {
 		on := tab == id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		tabNodes = append(tabNodes, studioBtn("plugins-tab-"+id, lbl, nil, bg, fg, colClear, 30, 14, 13, 500, func() {
 			l.SetPluginsTab(id)
@@ -300,7 +300,7 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 						sel := curVal == o
 						bg, fg, rim := colField, colSecondary, colFieldRim
 						if sel {
-							bg, fg, rim = core.RGBA(0x2563EB, 0.16), colWhite, colAccent
+							bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 						}
 						chips = append(chips, studioBtn("plugin-set-"+pl.ID+"-"+field.Key+"-"+o, o, nil, bg, fg, rim, 28, 10, 12, 500, func() {
 							_ = l.SetPluginSetting(pl.ID, field.Key, o)
@@ -634,7 +634,7 @@ func marketplaceSection(l *Launcher, q string) core.Node {
 		on := ms.KindFilter == id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		kindNodes = append(kindNodes, studioBtn("market-kind-"+id, lbl, nil, bg, fg, colClear, 28, 10, 12, 500, func() {
 			l.SetMarketplaceKindFilter(id)
@@ -961,7 +961,7 @@ func newPluginModal(l *Launcher) core.Node {
 		on := st.Kind == id
 		bg, fg, rim := colField, colSecondary, colFieldRim
 		if on {
-			bg, fg, rim = core.RGBA(0x2563EB, 0.16), colWhite, colAccent
+			bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 		}
 		kindBtns = append(kindBtns, studioBtn("new-plugin-kind-"+id, lbl, nil, bg, fg, rim, 30, 10, 12, 500, func() {
 			l.SetNewPluginKind(id)

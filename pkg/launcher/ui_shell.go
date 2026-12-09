@@ -58,6 +58,8 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		_ = rev.Get()
+		cx.SetAppearance(themeAppearance(l.Theme()))
+		applyPalette(cx.Env().Dark())
 		v := l.View()
 		showNav := v != ViewSettings
 
@@ -130,7 +132,7 @@ func sidebarView(l *Launcher) core.Node {
 		fg := colSecondary
 		if active {
 			bg = colNavActive
-			fg = colWhite
+			fg = colActiveText
 		}
 		pinnedNodes = append(pinnedNodes, core.View{
 			TestID: "nav-pin-" + proj.ID,
@@ -402,10 +404,35 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 					},
 				},
 			},
-			// Right utility actions: Notifications + User Avatar
+			// Right utility actions: Theme toggle + Notifications + User Avatar
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
+					func() core.Node {
+						isDark := cx.Env().Dark()
+						icon := lucide.Sun
+						lbl := l.tr("切换为浅色主题", "Switch to light theme")
+						if !isDark {
+							icon = lucide.Moon
+							lbl = l.tr("切换为深色主题", "Switch to dark theme")
+						}
+						return ui.Button{
+							TestID:   "header-theme-btn",
+							Icon:     icon,
+							Label:    lbl,
+							Variant:  ui.ButtonGhost,
+							Color:    func() core.Color { return colField },
+							Tint:     func() core.Color { return colBody },
+							Side:     36,
+							IconSize: 18,
+							Style: core.Style{
+								CornerRadius: 6,
+								BorderWidth:  1,
+								BorderColor:  colFieldRim,
+							},
+							OnPress: func() { l.ToggleTheme(isDark) },
+						}
+					}(),
 					ui.Button{
 						TestID:   "header-notif-btn",
 						Icon:     lucide.Bell,

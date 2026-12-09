@@ -607,6 +607,35 @@ func selectPriorityEngines(engines []EngineInstall, defID string, limit int) []E
 	return out
 }
 
+func classifyVersionChannel(ver string) ReleaseChannel {
+	low := strings.ToLower(ver)
+	switch {
+	case strings.Contains(low, "nightly") || strings.Contains(low, "-0.20") || strings.HasPrefix(low, "v0.0.0-"):
+		return ChannelNightly
+	case strings.Contains(low, "-rc"):
+		return ChannelRC
+	case strings.Contains(low, "-beta") || strings.Contains(low, "-alpha"):
+		return ChannelBeta
+	default:
+		return ChannelStable
+	}
+}
+
+func channelDisplayName(ch ReleaseChannel) string {
+	switch ch {
+	case ChannelStable:
+		return "Stable"
+	case ChannelRC:
+		return "RC"
+	case ChannelBeta:
+		return "Beta"
+	case ChannelNightly:
+		return "Nightly"
+	default:
+		return "Stable"
+	}
+}
+
 func releaseChannelRank(ch ReleaseChannel) int {
 	switch ch {
 	case ChannelRC:

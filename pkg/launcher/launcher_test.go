@@ -534,3 +534,33 @@ func TestEnginesForChannelAndUpdateChannelSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestThemeModePersistenceAndValidation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), launcher.ConfigFileName)
+	l := launcher.New(launcher.Options{ConfigPath: cfgPath, SeedDefaults: true})
+	if got := l.Theme(); got != launcher.ThemeDark {
+		t.Fatalf("default theme = %q, want %q", got, launcher.ThemeDark)
+	}
+	l.SetTheme(launcher.ThemeLight)
+	if got := l.Theme(); got != launcher.ThemeLight {
+		t.Fatalf("after SetTheme(light) = %q, want light", got)
+	}
+	reloaded, err := launcher.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if reloaded.Theme != launcher.ThemeLight {
+		t.Fatalf("persisted theme = %q, want light", reloaded.Theme)
+	}
+	l.SetTheme(launcher.ThemeSystem)
+	if got := l.Theme(); got != launcher.ThemeSystem {
+		t.Fatalf("after SetTheme(system) = %q, want system", got)
+	}
+	l.ToggleTheme(false)
+	if got := l.Theme(); got != launcher.ThemeDark {
+		t.Fatalf("after ToggleTheme(false) = %q, want dark", got)
+	}
+	if _, err := launcher.ParseConfig([]byte("version: 1\ntheme: neon\n")); err == nil {
+		t.Fatal("expected ParseConfig to reject unsupported theme")
+	}
+}

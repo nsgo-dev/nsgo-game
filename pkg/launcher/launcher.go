@@ -1058,6 +1058,35 @@ func (l *Launcher) SetLanguage(lang Language) {
 	l.notify(subs)
 }
 
+// Theme returns the effective UI theme mode ("dark", "light", or "system").
+func (l *Launcher) Theme() ThemeMode {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cfg.Theme.Effective()
+}
+
+// SetTheme updates the UI theme mode and persists launcher.yaml.
+func (l *Launcher) SetTheme(mode ThemeMode) {
+	if !mode.Valid() {
+		return
+	}
+	l.mu.Lock()
+	l.cfg.Theme = mode
+	l.persistLocked()
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// ToggleTheme switches between light and dark based on the currently rendered appearance.
+func (l *Launcher) ToggleTheme(currentlyDark bool) {
+	if currentlyDark {
+		l.SetTheme(ThemeLight)
+	} else {
+		l.SetTheme(ThemeDark)
+	}
+}
+
 // Projects returns a snapshot of all workspace projects.
 func (l *Launcher) Projects() []Project {
 	l.mu.Lock()

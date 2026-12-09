@@ -35,7 +35,7 @@ func homeView(l *Launcher) core.Node {
 		on := activeFilter == f.id
 		bg, fg := colClear, colSecondary
 		if on {
-			bg, fg = colTabActive, colWhite
+			bg, fg = colTabActive, colActiveText
 		}
 		filterNodes = append(filterNodes, studioBtn("home-filter-"+f.id, f.lbl, nil, bg, fg, colClear, 28, 12, 12, 500, func() {
 			l.SetWorkspaceFilter(f.id)
@@ -521,7 +521,7 @@ func projectDetailView(l *Launcher) core.Node {
 			sel := devTgt == t
 			bg, fg, rim := colField, colSecondary, colFieldRim
 			if sel {
-				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colWhite, colAccent
+				bg, fg, rim = core.RGBA(0x2563EB, 0.16), colActiveText, colAccent
 			}
 			devChips = append(devChips, studioBtn("proj-dev-tgt-"+t, t, nil, bg, fg, rim, 26, 8, 11, 500, func() {
 				l.SetProjectDevTarget(proj.ID, t)

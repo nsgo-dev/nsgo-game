@@ -256,3 +256,44 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	}
 	saveShot(t, app, "15-log-and-downloads")
 }
+
+func TestLauncherLightThemeVisualAcceptance(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
+	l := launcher.New(launcher.Options{
+		SeedDefaults: true,
+		Hooks:        launcher.Hooks{Now: func() time.Time { return fixedNow }},
+	})
+	l.SetTheme(launcher.ThemeLight)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return launcher.LauncherView(cx, l)
+	}, nsgotest.Size(1440, 900))
+	app.Settle()
+
+	if !app.Exists("id:header-theme-btn") {
+		t.Fatal("expected header theme toggle button")
+	}
+	saveShot(t, app, "light-01-home")
+
+	app.Press("id:nav-engine")
+	app.Settle()
+	saveShot(t, app, "light-02-engine")
+
+	app.Press("id:nav-templates")
+	app.Settle()
+	saveShot(t, app, "light-03-templates")
+
+	app.Press("id:nav-settings")
+	app.Settle()
+	if !app.Exists("id:settings-theme-light") || !app.Exists("id:settings-theme-dark") || !app.Exists("id:settings-theme-system") {
+		t.Fatal("expected light/dark/system theme buttons in general settings")
+	}
+	saveShot(t, app, "light-04-settings")
+
+	// Toggle back to dark via header button and verify state flips.
+	app.Press("id:header-theme-btn")
+	app.Settle()
+	if l.Theme() != launcher.ThemeDark {
+		t.Fatalf("expected header theme toggle to switch light -> dark, got %q", l.Theme())
+	}
+}

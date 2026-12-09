@@ -906,9 +906,9 @@ func newProjectModal(l *Launcher) core.Node {
 	kindGameBg, kindGameFg := colClear, colSecondary
 	kindAppBg, kindAppFg := colClear, colSecondary
 	if npKind == ProjectKindApp {
-		kindAppBg, kindAppFg = colTabActive, colWhite
+		kindAppBg, kindAppFg = colTabActive, colActiveText
 	} else {
-		kindGameBg, kindGameFg = colTabActive, colWhite
+		kindGameBg, kindGameFg = colTabActive, colActiveText
 	}
 
 	formFields := []core.Node{

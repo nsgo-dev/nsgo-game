@@ -74,7 +74,7 @@ func settingsView(l *Launcher) core.Node {
 			on := cfg.UpdateChannel == c.id
 			bg, fg := colClear, colSecondary
 			if on {
-				bg, fg = colTabActive, colWhite
+				bg, fg = colTabActive, colActiveText
 			}
 			segNodes = append(segNodes, studioBtn("settings-sub-"+string(c.id), c.lbl, nil, bg, fg, colClear, 26, 10, 12, 500, func() {
 				l.SetUpdateChannel(c.id)
@@ -305,7 +305,33 @@ func settingsView(l *Launcher) core.Node {
 		)
 
 	default:
+		curTheme := cfg.Theme.Effective()
+		themeSpecs := []struct {
+			id  ThemeMode
+			lbl string
+		}{
+			{ThemeLight, l.tr("浅色", "Light")},
+			{ThemeDark, l.tr("深色", "Dark")},
+			{ThemeSystem, l.tr("跟随系统", "System")},
+		}
+		themeBtns := make([]core.Node, 0, len(themeSpecs))
+		for _, ts := range themeSpecs {
+			t := ts
+			on := curTheme == t.id
+			bg, fg := colClear, colSecondary
+			if on {
+				bg, fg = colTabActive, colActiveText
+			}
+			themeBtns = append(themeBtns, studioBtn("settings-theme-"+string(t.id), t.lbl, nil, bg, fg, colClear, 26, 12, 12, 500, func() {
+				l.SetTheme(t.id)
+			}))
+		}
 		pane = settingsSectionCard(l.tr("通用", "General"),
+			settingsRow(l.tr("外观主题", "Appearance"), l.tr("切换深色、浅色或跟随系统外观", "Switch between light, dark, or system appearance"),
+				core.View{
+					Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colBg, BorderWidth: 1, BorderColor: colFieldRim, CornerRadius: 6},
+					Children: themeBtns,
+				}),
 			settingsRow(l.tr("语言", "Language"), "",
 				ui.Select[Language]{
 					TestID: "settings-lang",
