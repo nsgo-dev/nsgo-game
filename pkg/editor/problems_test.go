@@ -632,10 +632,7 @@ func TestProblemRowOpensAnotherSceneInATab(t *testing.T) {
 	}
 }
 
-// TestProblemsPanelSyncNSGoQuickFix verifies that the Problems panel offers a
-// one-click Sync Config action for nsgo.yaml/game.yaml discrepancies, importing
-// build settings from nsgo.yaml when game.yaml omits export and syncing
-// nsgo.yaml from game.yaml otherwise.
+// TestProblemsPanelSyncNSGoQuickFix verifies that the Problems panel offers a one-click Sync Config action for nsgo.yaml/game.yaml discrepancies, importing build settings from nsgo.yaml when game.yaml omits export and syncing nsgo.yaml from game.yaml otherwise.
 func TestProblemsPanelSyncNSGoQuickFix(t *testing.T) {
 	dir := t.TempDir()
 	gameYAML := `version: 2

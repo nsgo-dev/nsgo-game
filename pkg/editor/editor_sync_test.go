@@ -1,10 +1,14 @@
 package editor_test
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/editor"
@@ -46,8 +50,16 @@ func TestEditorSyncDemoAtlasesAndProjectSwitchClearsDemoComponents(t *testing.T)
 	if err := ed.OpenProject(dir); err != nil {
 		t.Fatalf("OpenProject from Demo failed: %v", err)
 	}
-	if ed.SelectedID == "" && (ed.Doc == nil || len(ed.Doc.Layers) == 0) {
-		t.Fatalf("expected opened project scene to be loaded")
+	npc, _, _ := ed.FindObject("npc")
+	if npc == nil {
+		t.Fatal("opened project scene has no npc object")
+	}
+	quest, ok := npc.Components["customQuest"].(map[string]any)
+	if !ok {
+		t.Fatalf("npc components = %#v, want customQuest kept", npc.Components)
+	}
+	if stage, ok := quest["stage"].(int); !ok || stage != 2 {
+		t.Fatalf("customQuest.stage = %#v, want 2", quest["stage"])
 	}
 }
 
@@ -96,11 +108,6 @@ layers:
 			t.Fatalf("Shading3D = %v, want %v", ed.Shading3D, m)
 		}
 	}
-	ed.HideGrid3D = true
-	if !ed.HideGrid3D {
-		t.Fatal("HideGrid3D did not toggle on")
-	}
-	ed.HideGrid3D = false
 	if err := ed.ExecuteCommand(editor.CmdView3DIsometric); err != nil {
 		t.Fatalf("CmdView3DIsometric: %v", err)
 	}
@@ -119,8 +126,9 @@ layers:
 	if _, err := ed.AddSmokeDomain3D(); err != nil {
 		t.Fatalf("AddSmokeDomain3D: %v", err)
 	}
-	if _, err := ed.AddDecal3D(); err != nil {
-		t.Fatalf("AddDecal3D: %v", err)
+	// The Demo Room has no project images, so a decal would have no texture to resolve.
+	if _, err := ed.AddDecal3D(); err == nil {
+		t.Fatal("AddDecal3D without a project image succeeded, want an error")
 	}
 	if _, err := ed.AddLabel3D(); err != nil {
 		t.Fatalf("AddLabel3D: %v", err)
@@ -154,6 +162,21 @@ layers:
 	obj, _, _ = ed.FindObject(csgID)
 	if obj == nil || obj.Modulate != "#ff8844" {
 		t.Fatalf("Modulate after Redo = %q, want #ff8844", obj.Modulate)
+	}
+
+	// An invalid color is refused and leaves the object and the history as they were.
+	undoBefore := ed.History.Len()
+	if err := ed.EditObjectDoc(csgID, "Set CSG modulate", func(o *sceneformat.ObjectDoc) {
+		o.Modulate = "red"
+	}); err == nil {
+		t.Fatal("EditObjectDoc with modulate \"red\" succeeded, want a validation error")
+	}
+	obj, _, _ = ed.FindObject(csgID)
+	if obj == nil || obj.Modulate != "#ff8844" {
+		t.Fatalf("Modulate after refused edit = %q, want #ff8844", obj.Modulate)
+	}
+	if got := ed.History.Len(); got != undoBefore {
+		t.Fatalf("undo depth after refused edit = %d, want %d", got, undoBefore)
 	}
 }
 
@@ -271,7 +294,13 @@ layers:
 	if tris <= 0 || !strings.HasSuffix(bakedRel, ".glb") {
 		t.Fatalf("unexpected CSG bake output: rel=%q tris=%d", bakedRel, tris)
 	}
+	if p, _, _ := ed.FindObject("pillar"); p == nil || p.CSG != nil || p.Model != bakedRel {
+		t.Fatalf("pillar after CSG bake = %+v, want model %q and no csg", p, bakedRel)
+	}
 	ed.Undo()
+	if p, _, _ := ed.FindObject("pillar"); p == nil || p.CSG == nil || p.Model != "" {
+		t.Fatalf("pillar after undoing CSG bake = %+v, want its csg back and no model", p)
+	}
 
 	// 4. Real lightmap bake writing *.lightmaps.yaml sidecar + atlas PNG.
 	lmRes, err := ed.BakeLightmaps3D(lightbake.Options{Resolution: 64, Samples: 2, Bounces: 1})
@@ -287,24 +316,85 @@ layers:
 	if err := ed.OpenCutsceneYAML([]byte(cutYAML)); err != nil {
 		t.Fatalf("OpenCutsceneYAML: %v", err)
 	}
-	if err := ed.AddCutsceneTrack(cutscene.TrackIK, "pillar"); err != nil {
-		t.Fatalf("AddCutsceneTrack(ik): %v", err)
+	// An ik track names its chain with upper, lower and end, never target, so this one is refused and nothing changes.
+	if err := ed.AddCutsceneTrack(cutscene.TrackIK, "pillar"); err == nil {
+		t.Fatal("AddCutsceneTrack(ik, target) succeeded, want a validation error")
+	}
+	if n := len(ed.Cutscene().Tracks); n != 1 {
+		t.Fatalf("tracks after refused ik track = %d, want 1", n)
+	}
+	if err := ed.AddCutsceneTrack(cutscene.TrackStretch, "pillar"); err != nil {
+		t.Fatalf("AddCutsceneTrack(stretch): %v", err)
+	}
+	if tr := ed.Cutscene().Tracks[1]; tr.Kind != cutscene.TrackStretch || tr.Object != "pillar" || tr.Target != "" {
+		t.Fatalf("added track = %+v, want stretch on object pillar", tr)
 	}
 	if err := ed.AddCutsceneClip(1); err != nil {
 		t.Fatalf("AddCutsceneClip: %v", err)
 	}
+	if n := len(ed.Cutscene().Tracks[1].Clips); n != 1 {
+		t.Fatalf("stretch clips = %d, want 1", n)
+	}
+	if _, err := ed.SaveCutsceneYAML(); err != nil {
+		t.Fatalf("SaveCutsceneYAML after AddCutsceneClip: %v", err)
+	}
 	if err := ed.DeleteCutsceneClip(1, 0); err != nil {
 		t.Fatalf("DeleteCutsceneClip: %v", err)
+	}
+	if n := len(ed.Cutscene().Tracks[1].Clips); n != 0 {
+		t.Fatalf("stretch clips after delete = %d, want 0", n)
+	}
+	ed.Undo()
+	if n := len(ed.Cutscene().Tracks[1].Clips); n != 1 {
+		t.Fatalf("stretch clips after undoing delete = %d, want 1", n)
+	}
+	ed.Redo()
+	if n := len(ed.Cutscene().Tracks[1].Clips); n != 0 {
+		t.Fatalf("stretch clips after redoing delete = %d, want 0", n)
+	}
+	if _, err := ed.SaveCutsceneYAML(); err != nil {
+		t.Fatalf("SaveCutsceneYAML after DeleteCutsceneClip: %v", err)
 	}
 	ed.CloseCutscene()
 
 	// 6. Layer appearance/autoscroll + Project Window Fullscreen + Material/Cutscene disk watch + Localized panel titles.
+	worldLayer := func() *sceneformat.LayerDoc {
+		for i := range ed.Doc.Layers {
+			if ed.Doc.Layers[i].Name == "world" {
+				return &ed.Doc.Layers[i]
+			}
+		}
+		t.Fatal("scene has no world layer")
+		return nil
+	}
 	if err := ed.SetLayerAppearance("world", "#ffeedd", 0.85); err != nil {
 		t.Fatalf("SetLayerAppearance: %v", err)
+	}
+	if l := worldLayer(); l.Tint != "#ffeedd" || l.Opacity == nil || *l.Opacity != 0.85 {
+		t.Fatalf("world layer after SetLayerAppearance: tint=%q opacity=%v", l.Tint, l.Opacity)
+	}
+	ed.Undo()
+	if l := worldLayer(); l.Tint != "" || l.Opacity != nil {
+		t.Fatalf("world layer after undoing SetLayerAppearance: tint=%q opacity=%v", l.Tint, l.Opacity)
+	}
+	ed.Redo()
+	if err := ed.SetLayerAppearance("world", "orange", 0.85); err == nil {
+		t.Fatal("SetLayerAppearance with tint \"orange\" succeeded, want a validation error")
+	}
+	if l := worldLayer(); l.Tint != "#ffeedd" {
+		t.Fatalf("world layer tint after refused edit = %q, want #ffeedd", l.Tint)
 	}
 	if err := ed.SetLayerAutoscroll("world", 12, -4); err != nil {
 		t.Fatalf("SetLayerAutoscroll: %v", err)
 	}
+	if l := worldLayer(); l.AutoscrollX != 12 || l.AutoscrollY != -4 {
+		t.Fatalf("world layer autoscroll = (%v, %v), want (12, -4)", l.AutoscrollX, l.AutoscrollY)
+	}
+	ed.Undo()
+	if l := worldLayer(); l.AutoscrollX != 0 || l.AutoscrollY != 0 {
+		t.Fatalf("world layer autoscroll after undo = (%v, %v), want (0, 0)", l.AutoscrollX, l.AutoscrollY)
+	}
+	ed.Redo()
 	if err := ed.SetProjectWindowFullscreen(true); err != nil {
 		t.Fatalf("SetProjectWindowFullscreen: %v", err)
 	}
@@ -354,6 +444,167 @@ layers:
 	if !foundMatReload {
 		t.Fatalf("expected PollDiskChanges to reload modified material, got %+v", poll)
 	}
+
+	// A hand-written file that differs from the canonical encoding only in comments or layout is not a change, so idle polls neither reload it nor push undo steps.
+	if err := os.WriteFile(matPath, []byte("# hand-written\nversion: 1\ntype: material\nroughness: 0.25\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenMaterialProjectFile("materials/stone.material.yaml"); err != nil {
+		t.Fatalf("OpenMaterialProjectFile(commented): %v", err)
+	}
+	cutPath := filepath.Join(dir, "cutscenes", "intro.cutscene.yaml")
+	if err := os.MkdirAll(filepath.Dir(cutPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cutPath, []byte("# hand-written\n"+cutYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenCutsceneProjectFile("cutscenes/intro.cutscene.yaml"); err != nil {
+		t.Fatalf("OpenCutsceneProjectFile: %v", err)
+	}
+	historyLen := ed.History.Len()
+	for i := range 3 {
+		if poll := ed.PollDiskChanges(); len(poll.Reloaded) != 0 {
+			t.Fatalf("idle poll %d reloaded %v from unchanged hand-written files", i, poll.Reloaded)
+		}
+	}
+	if got := ed.History.Len(); got != historyLen {
+		t.Fatalf("history length after idle polls = %d, want %d", got, historyLen)
+	}
+
+	// A real external edit to the clean cutscene reloads it.
+	if err := os.WriteFile(cutPath, []byte(strings.Replace(cutYAML, "length: 4s", "length: 6s", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	poll = ed.PollDiskChanges()
+	foundCutReload := false
+	for _, k := range poll.Reloaded {
+		if k == editor.DiskFileCutscene {
+			foundCutReload = true
+		}
+	}
+	if !foundCutReload {
+		t.Fatalf("expected PollDiskChanges to reload modified cutscene, got %+v", poll)
+	}
+	if got := time.Duration(ed.Cutscene().Length); got != 6*time.Second {
+		t.Fatalf("cutscene length after reload = %v, want 6s", got)
+	}
+	if poll := ed.PollDiskChanges(); len(poll.Reloaded) != 0 {
+		t.Fatalf("poll after reload reloaded %v again", poll.Reloaded)
+	}
+}
+
+// writeSyncProject writes a minimal 3D project with one scene to dir and returns the scene's absolute path.
+func writeSyncProject(t *testing.T, dir string) string {
+	t.Helper()
+	gameYAML := "version: 2\nname: Sync Game\nid: dev.example.sync\nappVersion: 0.1.0\nwindow:\n  width: 960\n  height: 540\nautoload:\n  mainScene: main\n  scenes:\n    - name: main\n      path: scenes/main.scene.yaml\n"
+	sceneYAML := "version: 4\nname: Main\nvirtualWidth: 960\nvirtualHeight: 540\nlayers:\n  - name: world\n    objects:\n      - id: box\n        name: Box\n        mesh: box\n"
+	if err := os.MkdirAll(filepath.Join(dir, "scenes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scenePath := filepath.Join(dir, "scenes", "main.scene.yaml")
+	if err := os.WriteFile(scenePath, []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return scenePath
+}
+
+func TestEditorSyncAddDecal3DUsesProjectImage(t *testing.T) {
+	dir := t.TempDir()
+	writeSyncProject(t, dir)
+	if err := os.MkdirAll(filepath.Join(dir, "art"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "art", "splat.png"), pngBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ed, err := editor.NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	id, err := ed.AddDecal3D()
+	if err != nil {
+		t.Fatalf("AddDecal3D: %v", err)
+	}
+	obj, _, _ := ed.FindObject(id)
+	if obj == nil || obj.Decal == nil || obj.Decal.Texture != "art/splat.png" {
+		t.Fatalf("decal object = %+v, want texture art/splat.png", obj)
+	}
+}
+
+func TestEditorSyncOpenStartExampleAsksBeforeDiscardingEdits(t *testing.T) {
+	current := t.TempDir()
+	writeSyncProject(t, current)
+	example := t.TempDir()
+	exampleScene := writeSyncProject(t, example)
+
+	ed, err := editor.NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(current); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if _, err := ed.AddMesh3D(sceneformat.MeshBox); err != nil {
+		t.Fatalf("AddMesh3D: %v", err)
+	}
+	if !ed.HasUnsavedChanges() {
+		t.Fatal("expected unsaved edits after AddMesh3D")
+	}
+	projectBefore := ed.ProjectPath
+	if err := ed.OpenStartExample(exampleScene); err != nil {
+		t.Fatalf("OpenStartExample with unsaved edits: %v", err)
+	}
+	if !ed.UnsavedPromptOpen() {
+		t.Fatal("OpenStartExample replaced a project with unsaved edits without asking")
+	}
+	if ed.ProjectPath != projectBefore {
+		t.Fatalf("ProjectPath = %q, want %q kept until the prompt is answered", ed.ProjectPath, projectBefore)
+	}
+
+	clean, err := editor.NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clean.OpenProject(current); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+	if err := clean.OpenStartExample(exampleScene); err != nil {
+		t.Fatalf("OpenStartExample: %v", err)
+	}
+	if clean.UnsavedPromptOpen() {
+		t.Fatal("OpenStartExample asked although nothing was unsaved")
+	}
+	if got := filepath.Dir(clean.ProjectPath); !sameDir(t, got, example) {
+		t.Fatalf("ProjectPath = %q, want the example project in %q", clean.ProjectPath, example)
+	}
+	if clean.ScenePath != "scenes/main.scene.yaml" {
+		t.Fatalf("ScenePath = %q, want scenes/main.scene.yaml", clean.ScenePath)
+	}
+}
+
+// sameDir reports whether a and b name the same directory once symlinks such as macOS's /var -> /private/var are resolved.
+func sameDir(t *testing.T, a, b string) bool {
+	t.Helper()
+	ra, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ra == rb
 }
 
 func TestEditorSyncPhase2PlayOverridesExportGLBCutsceneUI(t *testing.T) {
@@ -399,6 +650,14 @@ layers:
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "models", "part.stl"), []byte("solid p\nendsolid p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// AddDecal3D textures the decal with a project image, so the project needs one.
+	var decalPNG bytes.Buffer
+	if err := png.Encode(&decalPNG, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "models", "decal.png"), decalPNG.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -457,17 +716,22 @@ layers:
 	}
 
 	// 4. Cutscene EditCutsceneTrackClip sets IK PoleTarget with undo/redo.
-	cutYAML := "version: 2\nscene: scenes/main.scene.yaml\nlength: 3s\ntracks:\n  - kind: camera\n    clips:\n      - start: 0s\n        duration: 1s\n        action: shot\n        pos: [0, 2, 5]\n        lookAt: [0, 0, 0]\n"
+	cutYAML := "version: 2\nscene: scenes/main.scene.yaml\nlength: 3s\ntracks:\n  - kind: camera\n    clips:\n      - start: 0s\n        duration: 1s\n        action: shot\n        pos: [0, 2, 5]\n        lookAt: [0, 0, 0]\n  - kind: ik\n    upper: arm\n    lower: forearm\n    end: hand\n"
 	if err := ed.OpenCutsceneYAML([]byte(cutYAML)); err != nil {
 		t.Fatalf("OpenCutsceneYAML: %v", err)
 	}
-	if err := ed.AddCutsceneTrack(cutscene.TrackIK, "crate"); err != nil {
-		t.Fatalf("AddCutsceneTrack: %v", err)
+	// An ik track names its chain with upper, lower and end, so one given only a target is refused.
+	if err := ed.AddCutsceneTrack(cutscene.TrackIK, "crate"); err == nil {
+		t.Fatal("AddCutsceneTrack(ik, crate) succeeded, want a validation error")
 	}
 	if err := ed.AddCutsceneClip(1); err != nil {
 		t.Fatalf("AddCutsceneClip: %v", err)
 	}
+	if _, err := ed.SaveCutsceneYAML(); err != nil {
+		t.Fatalf("SaveCutsceneYAML after AddCutsceneClip: %v", err)
+	}
 	if err := ed.EditCutsceneTrackClip(1, 0, "Set IK poleTarget", func(_ *cutscene.Track, c *cutscene.Clip) {
+		c.Pole = nil
 		c.PoleTarget = "sun"
 	}); err != nil {
 		t.Fatalf("EditCutsceneTrackClip: %v", err)

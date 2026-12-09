@@ -515,3 +515,23 @@ createDone:
 		t.Fatal("restarted Start Screen did not render recent project row")
 	}
 }
+
+func TestDiscoverStartExamplesFindsCuratedRepositoryExamples(t *testing.T) {
+	// The test runs inside the repository, so the walk up from the working directory reaches examples/.
+	got := discoverStartExamples()
+	wantIDs := []string{"showcase3d", "lantern3d", "fieldmedic"}
+	if len(got) != len(wantIDs) {
+		t.Fatalf("discoverStartExamples() = %+v, want %v", got, wantIDs)
+	}
+	for i, ex := range got {
+		if ex.ID != wantIDs[i] {
+			t.Errorf("example %d ID = %q, want %q", i, ex.ID, wantIDs[i])
+		}
+		if _, err := os.Stat(ex.Path); err != nil {
+			t.Errorf("example %q path %q: %v", ex.ID, ex.Path, err)
+		}
+	}
+	if !strings.HasSuffix(filepath.ToSlash(got[0].Path), "examples/showcase3d/assets/square.scene.yaml") {
+		t.Errorf("showcase3d path = %q, want its square.scene.yaml", got[0].Path)
+	}
+}

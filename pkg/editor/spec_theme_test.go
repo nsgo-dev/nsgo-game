@@ -561,8 +561,7 @@ func allowedColorStringInContext(relPath string, stack []ast.Node) bool {
 		}
 		return false
 	}
-	// materials_ui.go passes "#ffffff" / "#000000" as the placeholder argument to colorControl(...),
-	// and initializes resource.ProceduralTexture.Colors with default palette hex values.
+	// materials_ui.go passes "#ffffff" / "#000000" as the placeholder argument to colorControl(...), and initializes resource.ProceduralTexture.Colors with default palette hex values.
 	if relPath == "materials_ui.go" {
 		if call, ok := parent.(*ast.CallExpr); ok {
 			if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "colorControl" {
