@@ -1,0 +1,83 @@
+# The stable IDs of this project's files, kept by game index, game mv and the editor. Keep it in version control.
+version: 1
+files:
+  - path: assets/castle/flag.glb
+    sha256: 263fc3c7bedcfcd2b30f1aca6feb76c8f249f8f79dc9a694f47ec63b77b180d6
+  - path: assets/castle/ground-hills.glb
+    sha256: 2593ba3265f3ecdf2ee0a73580986ae6d9b76a536497356cdf093bb2735ecd6e
+  - path: assets/castle/tower-hexagon-base.glb
+    sha256: 1185110eb885e70652558465bfabd07b80bb09afaa7b4be0a2e309fd685982b9
+  - path: assets/castle/tower-hexagon-mid.glb
+    sha256: 131045c750296bc84e8f6192918270a4424217484b03627a73e9f584ac4f4888
+  - path: assets/castle/tower-hexagon-roof.glb
+    sha256: 6bd3fb7fd8069419787e806990c9cf3869396e766a1b8cd16c2b3a1414961a0a
+  - path: assets/castle/tower-square-base.glb
+    sha256: 996887e98957eeea2ba7b5d14f0d17877c91e4e99e1c5b8ee57d87b7f7c9d5e8
+  - path: assets/castle/tower-square-mid-windows.glb
+    sha256: 68c186f978135ba77969cdbee502a1c0d9d8f40bd01e8aa33b7cc6859a2ba766
+  - path: assets/castle/tower-square-top-roof-high.glb
+    sha256: b9345255366bc88744eea5469dddb4dedf2c70f33075b0fde53144ca251e25ea
+  - path: assets/characters/character-female-b.glb
+    sha256: 3a0e6c3e431ae9d2016c2c9a91ec3abe8bb45243016a5cae80cbde0b61f8f2a9
+  - path: assets/characters/character-knight.glb
+    sha256: c596aef8085dc839f244e9500a2ec15f5f40d258bf74cdeabf2f6b2119f8035b
+  - path: assets/characters/character-male-e.glb
+    sha256: 7b67dbd3b1873a8182e78b1764db008496e4c3b871db59f45ed224852c238fd4
+  - path: assets/graveyard/bench.glb
+    sha256: 2fd1ed7a06e8b2a9a6e81896eb96f08103ba6d9d705f6643504ea82d8280d213
+  - path: assets/graveyard/fire-basket.glb
+    sha256: f72e5a3f69711b30055219961d16824fe6d1ac5a8240d456d7f1a1a2cb7d5433
+  - path: assets/graveyard/pine-crooked.glb
+    sha256: 3080ca745df311d59cbe445a31da6cadfd7aa5f14e4846015f310746a6c23fe1
+  - path: assets/graveyard/pine.glb
+    sha256: 0bd5e72e2aa430e74625b3a11bd809c669c7cc58a300b028ff06814d45c2d213
+  - path: assets/materials/cobble.material.yaml
+    uid: hcadpyp92bq41
+  - path: assets/materials/grass.material.yaml
+    uid: f7237httms67j
+  - path: assets/square.scene.yaml
+    uid: cnxh3agmzmc7m
+  - path: assets/town/cart.glb
+    sha256: 63503cd0a7398310e01aabc8e3663f711a7517394d23d179d0695157fee99d40
+  - path: assets/town/chimney.glb
+    sha256: a15cdbd13860092f6d793e5b785043eb90a49cdaa725bb71df9fd154ca68dac6
+  - path: assets/town/fountain-round-detail.glb
+    sha256: 05cdd740e3175c2d3208d4cb6630a279a9b4cbc48393b28c92e3e40cca2a5d6b
+  - path: assets/town/hedge-large.glb
+    sha256: f3aafd7064fcb53a1783cb04997d2f676038a55e0941bada74f39bcc7c86afd3
+  - path: assets/town/lantern.glb
+    sha256: f270637e3083d6e84a30626ee05df2b09597a642985a7f5c3e4ab5bb1c7a8d55
+  - path: assets/town/rock-large.glb
+    sha256: 425bea0dd3c8d9198a067a2faad1df8860c5b9eb53560ce5c67347a79852b9d1
+  - path: assets/town/rock-wide.glb
+    sha256: 236082a8c9dec4cef61f00f7f77e4a2050d1083852af65d27dd3c16a53c54b64
+  - path: assets/town/roof-gable-end.glb
+    sha256: 2ee635e8550180bb7840f7fdfff0b0835a34a425ffb903f19657cde65c261704
+  - path: assets/town/roof-gable.glb
+    sha256: 4bb6bdbcadbb8ebeb69d720e29f6c2e57c99d98966baa41fd86914d3c13d6039
+  - path: assets/town/stall-bench.glb
+    sha256: 5a4b379488241394916991c4b482ec4863c05bb548ca8751f5c3935f1f6e5b9c
+  - path: assets/town/stall-green.glb
+    sha256: 2da2f7b31cde5d943d7c08c457bbb39797ef0a607921fde0b8455f338ce40205
+  - path: assets/town/stall-red.glb
+    sha256: aa20a630f417032c46aaefbc779fd2b3355b451bf05d31acc36fd664146866b1
+  - path: assets/town/tree-high-round.glb
+    sha256: 7f372e338cbf5514a41e8d2afda81acd67277a4c5ad4e6e35a9acfa4a6e3bc4b
+  - path: assets/town/tree-high.glb
+    sha256: 2dbb718a81d9c3697c069495f58840f6c2002c8cdd13388be560c2199f6d03e7
+  - path: assets/town/tree.glb
+    sha256: e8d81b97297de62699b92559cee7b247da84b1815df2515e42fd5a318a30b8d7
+  - path: assets/town/wall-door.glb
+    sha256: 79b2d40db110ca96a6e77d4261da665fdf8c68f4c20c2afef5bce1c28ad72857
+  - path: assets/town/wall-window-shutters.glb
+    sha256: 58a641a03fc4a5a225663969cc257fcf4f2fc63c199b4aca16b612142ff9eed0
+  - path: assets/town/wall-wood-door.glb
+    sha256: 2aa4e982fcb6434be4e6051fcee7972799ff5350a3f36ca8bf71530b84608123
+  - path: assets/town/wall-wood-window-shutters.glb
+    sha256: c45a63690760cd5de3842ffbe222092e8cd483524679c4ba92fef4d1e52f7248
+  - path: assets/town/wall-wood.glb
+    sha256: 8699614fdbc99f565942709c0977c964e2c12f3b3c60098a6e2c397c973f08db
+  - path: assets/town/wall.glb
+    sha256: cab1dff37610e2a214237cc62ec0b1506e8fd76bb66c29f6c585b4b643b569c4
+  - path: assets/town/windmill.glb
+    sha256: 72562df164f5fd36670521462da8f4161cf2c4c1c889799443f0fb44532ad5db

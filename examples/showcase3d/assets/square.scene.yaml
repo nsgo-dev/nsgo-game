@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
 version: 4
+uid: cnxh3agmzmc7m
 name: Lantern Square
 environment:
   sky:

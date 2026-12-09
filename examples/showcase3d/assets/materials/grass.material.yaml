@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
 type: material
 version: 1
+uid: f7237httms67j
 name: Meadow grass
 baseColor: '#6fa84a'
 roughness: 0.95
