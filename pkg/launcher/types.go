@@ -27,6 +27,8 @@ const (
 	ViewDemos View = "demos"
 	// ViewTemplates shows the filterable project template catalog.
 	ViewTemplates View = "templates"
+	// ViewComponents shows official NSGo copyable components (`nsgo add`), UI/icon kits, and ecosystem modules.
+	ViewComponents View = "components"
 	// ViewDocs shows the offline documentation reader.
 	ViewDocs View = "docs"
 	// ViewLibrary shows the playable game library and game detail view.
@@ -47,7 +49,7 @@ const (
 func (v View) Valid() bool {
 	switch v {
 	case ViewHome, ViewProject, ViewEngine, ViewKiln, ViewDemos,
-		ViewTemplates, ViewDocs, ViewLibrary, ViewProfile, ViewPlugins, ViewCommunity, ViewPluginHost, ViewSettings:
+		ViewTemplates, ViewComponents, ViewDocs, ViewLibrary, ViewProfile, ViewPlugins, ViewCommunity, ViewPluginHost, ViewSettings:
 		return true
 	default:
 		return false
@@ -686,6 +688,13 @@ type Hooks struct {
 	FetchCommunityRelease func(repo string) (CommunityRelease, error)
 	// DownloadCommunityProject downloads and installs the matched PC release of a community project into gamesDir.
 	DownloadCommunityProject func(project CommunityProject, release CommunityRelease, gamesDir string, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error)
+	// FetchNSGoComponents fetches official `nsgo add` components, UI/icon kits, and ecosystem modules.
+	// When cachedOnly is true, returns cached entries on disk if present without network I/O.
+	FetchNSGoComponents func(cachedOnly bool) (ComponentsCatalog, error)
+	// InspectProjectComponents scans a local project directory for `nsgo-copy.yaml` copied components and `go.mod` module requires.
+	InspectProjectComponents func(projectDir string) map[string]InstalledComponentInfo
+	// RunNSGoComponentOp executes `nsgo add`, `nsgo remove`, or `nsgo diff` in projectDir and streams output to logf.
+	RunNSGoComponentOp func(projectDir, op, spec string, logf func(LogLevel, string)) error
 	// ClearCache cleans downloaded build/module caches and returns freed bytes.
 	ClearCache func(logf func(LogLevel, string)) (int64, error)
 	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).

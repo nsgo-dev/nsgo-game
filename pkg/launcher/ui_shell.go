@@ -345,6 +345,7 @@ func sidebarView(l *Launcher) core.Node {
 			navButton("nav-home", l.tr("应用", "Apps"), lucide.AppWindow, ViewHome),
 			navButton("nav-engine", "SDK", lucide.Box, ViewEngine),
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
+			navButton("nav-components", l.tr("组件", "Components"), lucide.Blocks, ViewComponents),
 			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
 			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
 			navButton("nav-community", l.tr("社区应用", "Community"), lucide.Compass, ViewCommunity),
@@ -357,6 +358,7 @@ func sidebarView(l *Launcher) core.Node {
 			navButton("nav-kiln", l.tr("建模", "Modeling"), lucide.Globe, ViewKiln),
 			navButton("nav-demos", l.tr("示例", "Examples"), lucide.LayoutGrid, ViewDemos),
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),
+			navButton("nav-components", l.tr("组件", "Components"), lucide.Blocks, ViewComponents),
 			navButton("nav-docs", l.tr("文档", "Docs"), lucide.BookOpen, ViewDocs),
 			navButton("nav-plugins", l.tr("插件", "Plugins"), lucide.Puzzle, ViewPlugins),
 			navButton("nav-community", l.tr("社区游戏", "Community"), lucide.Compass, ViewCommunity),
@@ -558,6 +560,8 @@ func pageView(cx *core.Scope, l *Launcher) core.Node {
 		return demosView(l)
 	case ViewTemplates:
 		return templatesView(l)
+	case ViewComponents:
+		return componentsView(l)
 	case ViewDocs:
 		return docsView(l)
 	case ViewLibrary:
@@ -621,7 +625,7 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 					core.Text{
 						Content: func() string {
 							if l.Mode() == ModeApp {
-								return l.tr("搜索或输入命令：应用、模板、SDK、文档…", "Search or run a command: apps, templates, SDK, docs…")
+								return l.tr("搜索或输入命令：应用、模板、组件、SDK、文档…", "Search or run a command: apps, templates, components, SDK, docs…")
 							}
 							return l.tr("搜索或输入命令：项目、Demo、文档、API…", "Search or run a command: projects, demos, docs, API…")
 						}(),

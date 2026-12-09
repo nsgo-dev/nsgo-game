@@ -184,6 +184,21 @@ type Launcher struct {
 	communityDlBytes  int64
 	communityDlTotal  int64
 
+	// NSGo Components (nsgo add + awesome-nsgo ui/plugins)
+	components            []NSGoComponent
+	componentKind         string // "all", "component", "ui", "module"
+	componentSurface      string // "all", "go", "tsx"
+	componentQuery        string
+	componentTargetProjID string
+	componentInstalled    map[string]InstalledComponentInfo
+	componentsLoading     bool
+	componentsLoaded      bool
+	componentBusyID       string
+	componentsErr         string
+	componentsAsOf        string
+	componentsSource      string
+	componentsFetched     time.Time
+
 	// Library
 	games          []LibraryGame
 	gamesUsedBytes int64
@@ -357,6 +372,15 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.DownloadCommunityProject != nil {
 		hooks.DownloadCommunityProject = opts.Hooks.DownloadCommunityProject
+	}
+	if opts.Hooks.FetchNSGoComponents != nil {
+		hooks.FetchNSGoComponents = opts.Hooks.FetchNSGoComponents
+	}
+	if opts.Hooks.InspectProjectComponents != nil {
+		hooks.InspectProjectComponents = opts.Hooks.InspectProjectComponents
+	}
+	if opts.Hooks.RunNSGoComponentOp != nil {
+		hooks.RunNSGoComponentOp = opts.Hooks.RunNSGoComponentOp
 	}
 	if opts.Hooks.ClearCache != nil {
 		hooks.ClearCache = opts.Hooks.ClearCache
@@ -1081,6 +1105,15 @@ func (l *Launcher) Navigate(v View) {
 		l.ProbeVisibleCommunityGames()
 		return
 	}
+	if v == ViewComponents {
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		l.emitEvent(Event{Kind: EventViewChanged, View: v})
+		l.RefreshComponents(false)
+		l.RefreshTargetProjectComponents()
+		return
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -1283,6 +1316,12 @@ func (l *Launcher) SetMode(m WorkspaceMode) {
 		l.showDl = false
 		l.kInitOpen = false
 	} else {
+		if l.view == ViewComponents {
+			l.view = ViewHome
+		}
+		if l.prevView == ViewComponents {
+			l.prevView = ViewHome
+		}
 		if l.view == ViewProject {
 			if p := l.findProjectLocked(l.openProjID); p == nil || p.Kind.Effective() != ProjectKindGame {
 				l.view = ViewHome
@@ -6519,6 +6558,7 @@ func (l *Launcher) CommandItems() []CommandItem {
 			CommandItem{Group: "操作", Label: "新建 NSGo App", Hint: "Ctrl N · nsgo init", Run: func() { l.OpenNewApp("nsgo-go") }},
 			CommandItem{Group: "操作", Label: "切换到 NSGo Game 模式", Hint: "游戏工作区", Run: func() { l.SetMode(ModeGame) }},
 			CommandItem{Group: "操作", Label: "管理 NSGo SDK", Hint: "SDK", Run: func() { l.Navigate(ViewEngine) }},
+			CommandItem{Group: "操作", Label: "浏览 NSGo 组件 (nsgo add)", Hint: "组件库", Run: func() { l.Navigate(ViewComponents) }},
 			CommandItem{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
 			CommandItem{Group: "操作", Label: "浏览社区项目 (awesome-nsgo)", Hint: "社区项目", Run: func() { l.Navigate(ViewCommunity) }},
 			CommandItem{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
@@ -6529,6 +6569,7 @@ func (l *Launcher) CommandItems() []CommandItem {
 			CommandItem{Group: "操作", Label: "切换到 NSGo App 模式", Hint: "应用工作区", Run: func() { l.SetMode(ModeApp) }},
 			CommandItem{Group: "操作", Label: "切换默认引擎", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
 			CommandItem{Group: "操作", Label: "检查项目兼容性", Hint: "引擎", Run: func() { l.SetEngineTab("compat"); l.Navigate(ViewEngine) }},
+			CommandItem{Group: "操作", Label: "浏览 NSGo 组件 (nsgo add)", Hint: "应用组件库", Run: func() { l.SetMode(ModeApp); l.Navigate(ViewComponents) }},
 			CommandItem{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
 			CommandItem{Group: "操作", Label: "浏览社区项目 (awesome-nsgo)", Hint: "社区项目", Run: func() { l.Navigate(ViewCommunity) }},
 			CommandItem{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},

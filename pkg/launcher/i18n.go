@@ -51,6 +51,8 @@ func (l *Launcher) viewTitle(v View) string {
 		return l.tr("示例", "Examples")
 	case ViewTemplates:
 		return l.tr("模板", "Templates")
+	case ViewComponents:
+		return l.tr("组件", "Components")
 	case ViewDocs:
 		return l.tr("文档", "Docs")
 	case ViewLibrary:

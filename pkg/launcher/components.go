@@ -1,0 +1,1121 @@
+package launcher
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const (
+	nsgoDocsBaseURL     = "https://nsgo.dev/docs/"
+	awesomeNSGoUIAPIBase = "https://api.github.com/repos/yldm-tech/awesome-nsgo/contents/packages/catalog/data/ui"
+	awesomeNSGoPlugAPIBase = "https://api.github.com/repos/yldm-tech/awesome-nsgo/contents/packages/catalog/data/plugins"
+)
+
+// ComponentKind categorizes an NSGo component catalog entry.
+type ComponentKind string
+
+const (
+	// ComponentKindCopyable is an official `nsgo add` component copied into the app's source tree.
+	ComponentKindCopyable ComponentKind = "component"
+	// ComponentKindUI is an NSGo UI theme or icon library from awesome-nsgo.
+	ComponentKindUI ComponentKind = "ui"
+	// ComponentKindModule is a built-in NSGo package or external ecosystem module.
+	ComponentKindModule ComponentKind = "module"
+)
+
+// NSGoComponent describes one NSGo copyable component, UI/icon kit, or module.
+type NSGoComponent struct {
+	ID            string            `json:"id"`
+	Slug          string            `json:"slug"`
+	Name          string            `json:"name"`
+	Mark          string            `json:"mark,omitempty"`
+	Author        string            `json:"author,omitempty"`
+	Kind          ComponentKind     `json:"kind"`              // "component", "ui", "module"
+	Official      bool              `json:"official"`
+	Surface       string            `json:"surface"`           // "go", "tsx", "both"
+	Package       string            `json:"package,omitempty"` // relative package inside github.com/nsgo-dev/nsgo (e.g. "ui/chat", "base/datatable")
+	ModulePath    string            `json:"modulePath,omitempty"` // external Go module path (e.g. "github.com/oneo-me/nsgo-media")
+	ImportPath    string            `json:"importPath,omitempty"` // full Go import path
+	InstallSpec   string            `json:"installSpec,omitempty"` // argument to `nsgo add -y <spec>` (bare name for copyable or module path for external)
+	Copyable      bool              `json:"copyable,omitempty"` // true for `nsgo add` copied components (tracked via nsgo-copy.yaml)
+	Tags          []string          `json:"tags,omitempty"`
+	Summary       map[string]string `json:"summary,omitempty"`
+	DocsURL       string            `json:"docsURL,omitempty"`
+	RepoURL       string            `json:"repoURL,omitempty"`
+	Repo          string            `json:"repo,omitempty"`
+	ScreenshotURL string            `json:"screenshotURL,omitempty"`
+	Stars         int               `json:"stars,omitempty"`
+	Added         string            `json:"added,omitempty"`
+}
+
+// ComponentsCatalog is a snapshot of NSGo components, UI kits, and modules.
+type ComponentsCatalog struct {
+	Source    string          `json:"source"`
+	AsOf      string          `json:"asOf,omitempty"`
+	FetchedAt time.Time       `json:"fetchedAt,omitempty"`
+	Items     []NSGoComponent `json:"items"`
+}
+
+// InstalledComponentInfo records a component or module detected inside a local project directory.
+type InstalledComponentInfo struct {
+	Key        string `json:"key"`        // component name (nsgo-copy.yaml) or Go module path (go.mod)
+	Copyable   bool   `json:"copyable"`   // true when backed by nsgo-copy.yaml
+	Version    string `json:"version"`    // module_version or go.mod version
+	RelDir     string `json:"relDir"`     // relative directory inside project for copied components
+	AbsDir     string `json:"absDir"`     // absolute directory for copied components
+	FileCount  int    `json:"fileCount"`  // number of files recorded in nsgo-copy.yaml
+}
+
+// ComponentsState summarizes the active ViewComponents filters, target project, and items.
+type ComponentsState struct {
+	Items             []NSGoComponent
+	AllCount          int
+	KindCounts        map[string]int
+	Kind              string // "all", "component", "ui", "module"
+	Surface           string // "all", "go", "tsx"
+	Query             string
+	TargetProjectID   string
+	TargetProjectName string
+	TargetProjectDir  string
+	TargetProjects    []Project
+	Installed         map[string]InstalledComponentInfo
+	Loading           bool
+	Loaded            bool
+	BusyID            string // component ID currently running add/remove/diff, or "_diff_all"
+	Error             string
+	AsOf              string
+	Source            string
+}
+
+// localizedSummary returns the best localized summary for lang.
+func (c NSGoComponent) localizedSummary(lang Language) string {
+	return pickAwesomeText(c.Summary, lang)
+}
+
+// installCommand returns the CLI command shown and copied for this component.
+func (c NSGoComponent) installCommand() string {
+	if c.InstallSpec != "" {
+		return "go tool nsgo add " + c.InstallSpec
+	}
+	if c.ImportPath != "" {
+		return `import "` + c.ImportPath + `"`
+	}
+	return ""
+}
+
+// installLookupKey returns the key used to check InstalledComponentInfo for this entry.
+func (c NSGoComponent) installLookupKey() string {
+	if c.Copyable && c.InstallSpec != "" {
+		return c.InstallSpec
+	}
+	if c.ModulePath != "" {
+		return c.ModulePath
+	}
+	return ""
+}
+
+type awesomeUIFile struct {
+	Slug       string            `json:"slug"`
+	Name       string            `json:"name"`
+	Author     string            `json:"author"`
+	Tag        string            `json:"tag"`
+	Surface    string            `json:"surface"`
+	Summary    map[string]string `json:"summary"`
+	Repo       string            `json:"repo"`
+	URL        string            `json:"url"`
+	Homepage   string            `json:"homepage"`
+	Screenshot string            `json:"screenshot"`
+	Added      string            `json:"added"`
+}
+
+type awesomePluginFile struct {
+	Slug     string            `json:"slug"`
+	Name     string            `json:"name"`
+	Mark     string            `json:"mark"`
+	Official bool              `json:"official"`
+	Surface  string            `json:"surface"`
+	Package  string            `json:"package"`
+	Import   string            `json:"import"`
+	Tags     []string          `json:"tags"`
+	Doc      string            `json:"doc"`
+	Docs     string            `json:"docs"`
+	Summary  map[string]string `json:"summary"`
+	Added    string            `json:"added"`
+}
+
+// defaultNSGoRegistryComponents returns the 8 official copyable components from
+// NSGo's built-in `cmd/nsgo/registry.yaml`, available immediately even offline.
+func defaultNSGoRegistryComponents() []NSGoComponent {
+	return []NSGoComponent{
+		{
+			ID:          "component:chat",
+			Slug:        "chat",
+			Name:        "Chat",
+			Mark:        "Ch",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "both",
+			Package:     "ui/chat",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/chat",
+			InstallSpec: "chat",
+			Copyable:    true,
+			Tags:        []string{"ai", "chat", "composer"},
+			Summary: map[string]string{
+				"zh-CN": "AI 对话视图组件：包含消息轮次、工具调用步骤、底部输入框、轮次操作与页内查找栏。",
+				"en":    "Conversation view, composer, turn actions, tool-step activities, and find bar.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/chat",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:code-editor",
+			Slug:        "code-editor",
+			Name:        "Code Editor",
+			Mark:        "Ed",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/editor",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/editor",
+			InstallSpec: "code-editor",
+			Copyable:    true,
+			Tags:        []string{"editor", "code", "syntax"},
+			Summary: map[string]string{
+				"zh-CN": "NSGo UI 风格的代码编辑器，基于 base/editor，支持行号、语法高亮与选区编辑。",
+				"en":    "Code editor in NSGo UI's look, styled over base/editor with syntax highlighting.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/editor",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:commit-graph",
+			Slug:        "commit-graph",
+			Name:        "Commit Graph",
+			Mark:        "Cg",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/commitgraph",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/commitgraph",
+			InstallSpec: "commit-graph",
+			Copyable:    true,
+			Tags:        []string{"git", "graph", "history"},
+			Summary: map[string]string{
+				"zh-CN": "Git 提交历史与分支拓扑图组件，基于 base/commitgraph，适合版本控制客户端。",
+				"en":    "Commit list beside a revision graph, styled over base/commitgraph.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/commitgraph",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:diff-view",
+			Slug:        "diff-view",
+			Name:        "Diff View",
+			Mark:        "Df",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/diff",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/diff",
+			InstallSpec: "diff-view",
+			Copyable:    true,
+			Tags:        []string{"diff", "git", "review"},
+			Summary: map[string]string{
+				"zh-CN": "代码差异对比视图，基于 base/diff，支持并排与统一 Diff 浏览。",
+				"en":    "Diff view in NSGo UI's look, styled over base/diff for code review.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/diff",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:file-picker",
+			Slug:        "file-picker",
+			Name:        "File Picker",
+			Mark:        "Fp",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/filepicker",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/filepicker",
+			InstallSpec: "file-picker",
+			Copyable:    true,
+			Tags:        []string{"files", "dialog", "browser"},
+			Summary: map[string]string{
+				"zh-CN": "模态文件与文件夹选择器，自带侧边栏、面包屑导航与筛选列表。",
+				"en":    "Modal file and folder picker with sidebar, breadcrumbs, and filters.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/filepicker",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:flow-diagram",
+			Slug:        "flow-diagram",
+			Name:        "Flow Diagram",
+			Mark:        "Fl",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/flow",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/flow",
+			InstallSpec: "flow-diagram",
+			Copyable:    true,
+			Tags:        []string{"flow", "canvas", "nodes"},
+			Summary: map[string]string{
+				"zh-CN": "有向流程图与节点卡片画布，基于 base/flow，适合工作流与节点编排。",
+				"en":    "Directed flow diagram and node cards, styled over base/flow.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/flow",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:rich-editor",
+			Slug:        "rich-editor",
+			Name:        "Rich Editor",
+			Mark:        "Re",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/richeditor",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/richeditor",
+			InstallSpec: "rich-editor",
+			Copyable:    true,
+			Tags:        []string{"markdown", "editor", "document"},
+			Summary: map[string]string{
+				"zh-CN": "富文本与文档编辑器，基于 base/richeditor，适配 NSGo UI 主题。",
+				"en":    "Rich text editor in NSGo UI's look, styled over base/richeditor.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/richeditor",
+			Repo:    "nsgo-dev/nsgo",
+		},
+		{
+			ID:          "component:terminal",
+			Slug:        "terminal",
+			Name:        "Terminal",
+			Mark:        "Tm",
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     "ui/terminal",
+			ImportPath:  "github.com/nsgo-dev/nsgo/ui/terminal",
+			InstallSpec: "terminal",
+			Copyable:    true,
+			Tags:        []string{"terminal", "pty", "shell"},
+			Summary: map[string]string{
+				"zh-CN": "嵌入式终端模拟器视图，基于 base/terminal，支持 ANSI 色彩与滚动缓冲。",
+				"en":    "Terminal emulator view in NSGo UI's look, built on base/terminal.",
+			},
+			DocsURL: "https://nsgo.dev/docs/ui/",
+			RepoURL: "https://github.com/nsgo-dev/nsgo/tree/main/ui/terminal",
+			Repo:    "nsgo-dev/nsgo",
+		},
+	}
+}
+
+func parseAwesomeUIJSON(raw []byte, score *awesomeScoreEntry, siteBase string) (NSGoComponent, error) {
+	var doc awesomeUIFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return NSGoComponent{}, err
+	}
+	if doc.Slug == "" || doc.Name == "" {
+		return NSGoComponent{}, fmt.Errorf("missing slug or name")
+	}
+	base := strings.TrimRight(siteBase, "/")
+	if base == "" {
+		base = awesomeNSGoSiteURL
+	}
+	surface := strings.TrimSpace(doc.Surface)
+	if surface == "" {
+		surface = "go"
+	}
+	isCoreNSGo := strings.EqualFold(strings.TrimSpace(doc.Repo), "nsgo-dev/nsgo")
+	official := isCoreNSGo || strings.HasPrefix(strings.ToLower(strings.TrimSpace(doc.Repo)), "nsgo-dev/")
+
+	comp := NSGoComponent{
+		ID:       "ui:" + doc.Slug,
+		Slug:     doc.Slug,
+		Name:     doc.Name,
+		Mark:     componentMarkFromName(doc.Name),
+		Author:   doc.Author,
+		Kind:     ComponentKindUI,
+		Official: official,
+		Surface:  surface,
+		Summary:  doc.Summary,
+		DocsURL:  strings.TrimSpace(doc.Homepage),
+		RepoURL:  strings.TrimSpace(doc.URL),
+		Repo:     strings.TrimSpace(doc.Repo),
+		Added:    doc.Added,
+	}
+	if doc.Tag != "" {
+		comp.Tags = []string{doc.Tag}
+	}
+	if doc.Screenshot != "" {
+		comp.ScreenshotURL = base + "/shots/" + doc.Screenshot
+	}
+	if isCoreNSGo {
+		comp.Package = "ui"
+		comp.ImportPath = "github.com/nsgo-dev/nsgo/ui"
+	} else if comp.Repo != "" && strings.Contains(comp.Repo, "/") {
+		comp.ModulePath = "github.com/" + comp.Repo
+		comp.ImportPath = comp.ModulePath
+		comp.InstallSpec = comp.ModulePath
+	}
+	if comp.DocsURL == "" {
+		comp.DocsURL = comp.RepoURL
+	}
+	if score != nil {
+		comp.Stars = score.Stars
+	}
+	return comp, nil
+}
+
+func parseAwesomePluginJSON(raw []byte, score *awesomeScoreEntry) (NSGoComponent, error) {
+	var doc awesomePluginFile
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return NSGoComponent{}, err
+	}
+	if doc.Slug == "" || doc.Name == "" {
+		return NSGoComponent{}, fmt.Errorf("missing slug or name")
+	}
+	surface := strings.TrimSpace(doc.Surface)
+	if surface == "" {
+		surface = "go"
+	}
+	mark := strings.TrimSpace(doc.Mark)
+	if mark == "" {
+		mark = componentMarkFromName(doc.Name)
+	}
+	comp := NSGoComponent{
+		ID:       "module:" + doc.Slug,
+		Slug:     doc.Slug,
+		Name:     doc.Name,
+		Mark:     mark,
+		Kind:     ComponentKindModule,
+		Official: doc.Official,
+		Surface:  surface,
+		Package:  strings.TrimSpace(doc.Package),
+		Tags:     doc.Tags,
+		Summary:  doc.Summary,
+		Added:    doc.Added,
+	}
+	if doc.Official {
+		comp.Author = "nsgo-dev"
+	}
+	if imp := strings.TrimSpace(doc.Import); imp != "" {
+		comp.ModulePath = imp
+		comp.ImportPath = imp
+		comp.InstallSpec = imp
+		if strings.HasPrefix(imp, "github.com/") {
+			parts := strings.Split(strings.TrimPrefix(imp, "github.com/"), "/")
+			if len(parts) >= 2 {
+				comp.Repo = parts[0] + "/" + parts[1]
+				comp.RepoURL = "https://github.com/" + comp.Repo
+				if comp.Author == "" {
+					comp.Author = parts[0]
+				}
+			}
+		}
+	} else if comp.Package != "" {
+		comp.ImportPath = "github.com/nsgo-dev/nsgo/" + strings.TrimLeft(comp.Package, "/")
+		comp.Repo = "nsgo-dev/nsgo"
+		comp.RepoURL = "https://github.com/nsgo-dev/nsgo/tree/main/" + strings.TrimLeft(comp.Package, "/")
+	}
+	switch {
+	case strings.TrimSpace(doc.Docs) != "":
+		comp.DocsURL = strings.TrimSpace(doc.Docs)
+	case strings.TrimSpace(doc.Doc) != "":
+		comp.DocsURL = nsgoDocsBaseURL + strings.TrimLeft(strings.TrimSpace(doc.Doc), "/")
+	default:
+		comp.DocsURL = comp.RepoURL
+	}
+	if score != nil {
+		comp.Stars = score.Stars
+	}
+	return comp, nil
+}
+
+func componentMarkFromName(name string) string {
+	words := strings.Fields(name)
+	if len(words) >= 2 {
+		r1 := []rune(words[0])
+		r2 := []rune(words[1])
+		if len(r1) > 0 && len(r2) > 0 {
+			return strings.ToUpper(string(r1[0])) + strings.ToLower(string(r2[0]))
+		}
+	}
+	r := []rune(strings.TrimSpace(name))
+	if len(r) >= 2 {
+		return strings.ToUpper(string(r[0])) + strings.ToLower(string(r[1]))
+	}
+	if len(r) == 1 {
+		return strings.ToUpper(string(r[0]))
+	}
+	return "NS"
+}
+
+// mergeNSGoComponents merges copyable registry components, awesome-nsgo UI kits,
+// and awesome-nsgo modules, enriching copyable components with any matching
+// awesome-nsgo metadata instead of duplicating them.
+func mergeNSGoComponents(copyables, uiKits, modules []NSGoComponent) []NSGoComponent {
+	out := make([]NSGoComponent, 0, len(copyables)+len(uiKits)+len(modules))
+	byPkg := make(map[string]int, len(copyables))
+	byID := make(map[string]bool, len(copyables)+len(uiKits)+len(modules))
+
+	for _, c := range copyables {
+		if byID[c.ID] {
+			continue
+		}
+		byID[c.ID] = true
+		if c.Package != "" {
+			byPkg[c.Package] = len(out)
+		}
+		out = append(out, c)
+	}
+	for _, u := range uiKits {
+		if byID[u.ID] {
+			continue
+		}
+		byID[u.ID] = true
+		out = append(out, u)
+	}
+	for _, m := range modules {
+		if m.Package != "" {
+			if idx, dup := byPkg[m.Package]; dup {
+				// Enrich the copyable component with richer awesome-nsgo metadata.
+				existing := out[idx]
+				if len(m.Summary) > len(existing.Summary) {
+					existing.Summary = m.Summary
+				}
+				if len(m.Tags) > 0 {
+					existing.Tags = m.Tags
+				}
+				if m.Surface == "both" {
+					existing.Surface = "both"
+				}
+				if m.DocsURL != "" && existing.DocsURL == "https://nsgo.dev/docs/ui/" {
+					existing.DocsURL = m.DocsURL
+				}
+				out[idx] = existing
+				continue
+			}
+		}
+		if byID[m.ID] {
+			continue
+		}
+		byID[m.ID] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// parseNSGoAddListOutput parses `go tool nsgo add -list` lines into extra copyable components.
+func parseNSGoAddListOutput(output string) []NSGoComponent {
+	var out []NSGoComponent
+	inComponents := false
+	for _, rawLine := range strings.Split(output, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		if strings.HasPrefix(lower, "components:") {
+			inComponents = true
+			continue
+		}
+		if strings.HasSuffix(lower, ":") && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			inComponents = false
+			continue
+		}
+		if !inComponents {
+			continue
+		}
+		// Format: "  chat          ui/chat         Conversation view, composer..."
+		fields := strings.Fields(trimmed)
+		if len(fields) < 2 {
+			continue
+		}
+		name := fields[0]
+		pkg := fields[1]
+		desc := ""
+		if len(fields) >= 3 {
+			// Preserve original spacing of the description after the second token.
+			idx := strings.Index(trimmed, pkg)
+			if idx >= 0 {
+				desc = strings.TrimSpace(trimmed[idx+len(pkg):])
+			}
+		}
+		out = append(out, NSGoComponent{
+			ID:          "component:" + name,
+			Slug:        name,
+			Name:        titleFromSlug(name),
+			Mark:        componentMarkFromName(titleFromSlug(name)),
+			Author:      "nsgo-dev",
+			Kind:        ComponentKindCopyable,
+			Official:    true,
+			Surface:     "go",
+			Package:     pkg,
+			ImportPath:  "github.com/nsgo-dev/nsgo/" + strings.TrimLeft(pkg, "/"),
+			InstallSpec: name,
+			Copyable:    true,
+			Summary:     map[string]string{"en": desc},
+			DocsURL:     "https://nsgo.dev/docs/ui/",
+			RepoURL:     "https://github.com/nsgo-dev/nsgo/tree/main/" + strings.TrimLeft(pkg, "/"),
+			Repo:        "nsgo-dev/nsgo",
+		})
+	}
+	return out
+}
+
+func titleFromSlug(slug string) string {
+	parts := strings.Split(slug, "-")
+	for i, p := range parts {
+		if len(p) > 0 {
+			r := []rune(p)
+			parts[i] = strings.ToUpper(string(r[0])) + string(r[1:])
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// Components returns the filtered NSGo components view state, including target project info and installed map.
+func (l *Launcher) Components() ComponentsState {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	kind := l.componentKind
+	if kind == "" {
+		kind = "all"
+	}
+	surface := l.componentSurface
+	if surface == "" {
+		surface = "all"
+	}
+	q := strings.ToLower(strings.TrimSpace(l.componentQuery))
+
+	baseItems := l.components
+	if len(baseItems) == 0 {
+		baseItems = defaultNSGoRegistryComponents()
+	}
+
+	kindCounts := map[string]int{
+		string(ComponentKindCopyable): 0,
+		string(ComponentKindUI):       0,
+		string(ComponentKindModule):   0,
+	}
+
+	var filtered []NSGoComponent
+	for _, c := range baseItems {
+		if surface != "all" {
+			if c.Surface != "both" && c.Surface != surface {
+				continue
+			}
+		}
+		kindCounts[string(c.Kind)]++
+		if kind != "all" && string(c.Kind) != kind {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(strings.Join([]string{
+				c.Name, c.Slug, c.Author, c.Package, c.ModulePath, c.ImportPath, c.InstallSpec,
+				strings.Join(c.Tags, " "),
+				c.Summary["zh-CN"], c.Summary["en"],
+			}, " "))
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		filtered = append(filtered, c)
+	}
+
+	// Deterministic display order: official copyable components -> UI kits (by stars) -> modules (official first, then name).
+	kindRank := func(k ComponentKind) int {
+		switch k {
+		case ComponentKindCopyable:
+			return 0
+		case ComponentKindUI:
+			return 1
+		default:
+			return 2
+		}
+	}
+	slices.SortFunc(filtered, func(a, b NSGoComponent) int {
+		if ra, rb := kindRank(a.Kind), kindRank(b.Kind); ra != rb {
+			return ra - rb
+		}
+		if a.Kind == ComponentKindUI && a.Stars != b.Stars {
+			return b.Stars - a.Stars
+		}
+		if a.Official != b.Official {
+			if a.Official {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	// Build target projects list (App projects first, then Game projects).
+	targets := make([]Project, 0, len(l.projects))
+	for _, p := range l.projects {
+		if strings.TrimSpace(p.Path) != "" && p.Kind.Effective() == ProjectKindApp {
+			targets = append(targets, p)
+		}
+	}
+	for _, p := range l.projects {
+		if strings.TrimSpace(p.Path) != "" && p.Kind.Effective() != ProjectKindApp {
+			targets = append(targets, p)
+		}
+	}
+
+	targetID := l.componentTargetProjID
+	var targetName, targetDir string
+	foundTarget := false
+	for _, p := range targets {
+		if p.ID == targetID {
+			targetName = p.Name
+			targetDir = p.Path
+			foundTarget = true
+			break
+		}
+	}
+	if !foundTarget && len(targets) > 0 {
+		targetID = targets[0].ID
+		targetName = targets[0].Name
+		targetDir = targets[0].Path
+	}
+
+	installedCopy := make(map[string]InstalledComponentInfo, len(l.componentInstalled))
+	for k, v := range l.componentInstalled {
+		installedCopy[k] = v
+	}
+
+	return ComponentsState{
+		Items:             filtered,
+		AllCount:          len(baseItems),
+		KindCounts:        kindCounts,
+		Kind:              kind,
+		Surface:           surface,
+		Query:             l.componentQuery,
+		TargetProjectID:   targetID,
+		TargetProjectName: targetName,
+		TargetProjectDir:  targetDir,
+		TargetProjects:    targets,
+		Installed:         installedCopy,
+		Loading:           l.componentsLoading,
+		Loaded:            l.componentsLoaded,
+		BusyID:            l.componentBusyID,
+		Error:             l.componentsErr,
+		AsOf:              l.componentsAsOf,
+		Source:            l.componentsSource,
+	}
+}
+
+// RefreshComponents loads NSGo components from disk cache immediately and refreshes
+// live from `nsgo add -list` and awesome-nsgo (`ui/` and `plugins/`).
+func (l *Launcher) RefreshComponents(force bool) {
+	l.mu.Lock()
+	fn := l.hooks.FetchNSGoComponents
+	async := l.asyncHooks
+	alreadyLoaded := l.componentsLoaded
+	if l.componentsLoading {
+		l.mu.Unlock()
+		return
+	}
+	if !force && alreadyLoaded && time.Since(l.componentsFetched) < 10*time.Minute {
+		l.mu.Unlock()
+		return
+	}
+	if fn == nil {
+		if len(l.components) == 0 {
+			l.components = defaultNSGoRegistryComponents()
+		}
+		l.componentsLoaded = true
+		l.componentsSource = "builtin-registry"
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	if !alreadyLoaded {
+		if cached, err := fn(true); err == nil && len(cached.Items) > 0 {
+			l.components = cached.Items
+			l.componentsAsOf = cached.AsOf
+			l.componentsSource = cached.Source
+			l.componentsLoaded = true
+		} else if len(l.components) == 0 {
+			l.components = defaultNSGoRegistryComponents()
+		}
+	}
+	l.componentsLoading = true
+	l.componentsErr = ""
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	run := func() {
+		cat, err := fn(false)
+		l.mu.Lock()
+		l.componentsLoading = false
+		if err != nil {
+			l.componentsErr = err.Error()
+			if len(l.components) == 0 {
+				l.components = defaultNSGoRegistryComponents()
+			}
+		} else {
+			if len(cat.Items) > 0 {
+				l.components = cat.Items
+			}
+			l.componentsAsOf = cat.AsOf
+			l.componentsSource = cat.Source
+			l.componentsFetched = time.Now()
+			l.componentsLoaded = true
+			l.componentsErr = ""
+		}
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}
+	if async {
+		go run()
+	} else {
+		run()
+	}
+}
+
+// RefreshTargetProjectComponents scans the active target project on disk for
+// installed copied components (`nsgo-copy.yaml`) and Go module requires (`go.mod`).
+func (l *Launcher) RefreshTargetProjectComponents() {
+	l.mu.Lock()
+	inspectFn := l.hooks.InspectProjectComponents
+	async := l.asyncHooks
+	targetID := l.componentTargetProjID
+	var targetDir string
+	if targetID != "" {
+		if p := l.findProjectLocked(targetID); p != nil && strings.TrimSpace(p.Path) != "" {
+			targetDir = p.Path
+		}
+	}
+	if targetDir == "" {
+		for _, p := range l.projects {
+			if strings.TrimSpace(p.Path) != "" && p.Kind.Effective() == ProjectKindApp {
+				l.componentTargetProjID = p.ID
+				targetID = p.ID
+				targetDir = p.Path
+				break
+			}
+		}
+	}
+	if targetDir == "" {
+		for _, p := range l.projects {
+			if strings.TrimSpace(p.Path) != "" {
+				l.componentTargetProjID = p.ID
+				targetID = p.ID
+				targetDir = p.Path
+				break
+			}
+		}
+	}
+	if inspectFn == nil || targetDir == "" {
+		l.componentInstalled = nil
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	l.mu.Unlock()
+
+	run := func() {
+		found := inspectFn(targetDir)
+		l.mu.Lock()
+		if l.componentTargetProjID == targetID {
+			l.componentInstalled = found
+		}
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}
+	if async {
+		go run()
+	} else {
+		run()
+	}
+}
+
+// SetComponentKind selects the active category filter ("all", "component", "ui", "module").
+func (l *Launcher) SetComponentKind(kind string) {
+	l.mu.Lock()
+	l.componentKind = kind
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// SetComponentSurface selects the surface filter ("all", "go", "tsx").
+func (l *Launcher) SetComponentSurface(surface string) {
+	l.mu.Lock()
+	l.componentSurface = surface
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// SetComponentQuery updates the search query in ViewComponents.
+func (l *Launcher) SetComponentQuery(q string) {
+	l.mu.Lock()
+	l.componentQuery = q
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
+// SetComponentTargetProject chooses which workspace project receives `nsgo add` / `remove` / `diff`.
+func (l *Launcher) SetComponentTargetProject(projectID string) {
+	l.mu.Lock()
+	l.componentTargetProjID = projectID
+	l.componentInstalled = nil
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+	l.RefreshTargetProjectComponents()
+}
+
+func (l *Launcher) resolveComponentAndTargetLocked(id string) (NSGoComponent, Project, bool, bool) {
+	var comp NSGoComponent
+	foundComp := false
+	list := l.components
+	if len(list) == 0 {
+		list = defaultNSGoRegistryComponents()
+	}
+	for _, c := range list {
+		if c.ID == id || c.Slug == id {
+			comp = c
+			foundComp = true
+			break
+		}
+	}
+	var proj Project
+	foundProj := false
+	if l.componentTargetProjID != "" {
+		if p := l.findProjectLocked(l.componentTargetProjID); p != nil && strings.TrimSpace(p.Path) != "" {
+			proj = *p
+			foundProj = true
+		}
+	}
+	if !foundProj {
+		for _, p := range l.projects {
+			if strings.TrimSpace(p.Path) != "" && p.Kind.Effective() == ProjectKindApp {
+				proj = p
+				l.componentTargetProjID = p.ID
+				foundProj = true
+				break
+			}
+		}
+	}
+	if !foundProj {
+		for _, p := range l.projects {
+			if strings.TrimSpace(p.Path) != "" {
+				proj = p
+				l.componentTargetProjID = p.ID
+				foundProj = true
+				break
+			}
+		}
+	}
+	return comp, proj, foundComp, foundProj
+}
+
+// AddComponentToProject executes `go tool nsgo add -y <spec>` for component id in the selected target project.
+func (l *Launcher) AddComponentToProject(id string) {
+	l.mu.Lock()
+	if l.componentBusyID != "" {
+		l.mu.Unlock()
+		return
+	}
+	comp, proj, okComp, okProj := l.resolveComponentAndTargetLocked(id)
+	runFn := l.hooks.RunNSGoComponentOp
+	async := l.asyncHooks
+	if !okComp {
+		l.mu.Unlock()
+		return
+	}
+	if comp.InstallSpec == "" {
+		l.mu.Unlock()
+		l.CopySnippet("comp:"+comp.ID, comp.ImportPath)
+		return
+	}
+	if !okProj {
+		l.toast = l.trLocked("请先新建或导入一个 NSGo 项目", "Create or import an NSGo project first")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	if runFn == nil {
+		l.toast = l.trLocked("当前平台不支持执行 nsgo add", "nsgo add is unavailable on this platform")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	l.componentBusyID = comp.ID
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{Level: LogAccent, Text: fmt.Sprintf("$ go tool nsgo add -y %s  (%s)", comp.InstallSpec, proj.Name)})
+	l.toast = fmt.Sprintf(l.trLocked("正在向 %s 添加 %s…", "Adding %s to %s…"), proj.Name, comp.Name)
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	run := func() {
+		err := runFn(proj.Path, "add", comp.InstallSpec, l.AppendLog)
+		l.mu.Lock()
+		l.componentBusyID = ""
+		if err != nil {
+			l.logs = append(l.logs, LogEntry{Level: LogError, Text: fmt.Sprintf("nsgo add %s failed: %v", comp.InstallSpec, err)})
+			l.toast = fmt.Sprintf(l.trLocked("添加 %s 失败", "Failed to add %s"), comp.Name)
+		} else {
+			l.logs = append(l.logs, LogEntry{Level: LogSuccess, Text: fmt.Sprintf("added %s to %s", comp.InstallSpec, proj.Name)})
+			l.toast = fmt.Sprintf(l.trLocked("已将 %s 添加到 %s", "Added %s to %s"), comp.Name, proj.Name)
+		}
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		l.RefreshTargetProjectComponents()
+	}
+	if async {
+		go run()
+	} else {
+		run()
+	}
+}
+
+// RemoveComponentFromProject executes `go tool nsgo remove -y <module>` for an external Go module in the target project.
+func (l *Launcher) RemoveComponentFromProject(id string) {
+	l.mu.Lock()
+	if l.componentBusyID != "" {
+		l.mu.Unlock()
+		return
+	}
+	comp, proj, okComp, okProj := l.resolveComponentAndTargetLocked(id)
+	runFn := l.hooks.RunNSGoComponentOp
+	async := l.asyncHooks
+	if !okComp || !okProj || comp.Copyable || comp.ModulePath == "" || runFn == nil {
+		l.mu.Unlock()
+		return
+	}
+	l.componentBusyID = comp.ID
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{Level: LogAccent, Text: fmt.Sprintf("$ go tool nsgo remove -y %s  (%s)", comp.ModulePath, proj.Name)})
+	l.toast = fmt.Sprintf(l.trLocked("正在从 %s 移除 %s…", "Removing %s from %s…"), proj.Name, comp.Name)
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	run := func() {
+		err := runFn(proj.Path, "remove", comp.ModulePath, l.AppendLog)
+		l.mu.Lock()
+		l.componentBusyID = ""
+		if err != nil {
+			l.logs = append(l.logs, LogEntry{Level: LogError, Text: fmt.Sprintf("nsgo remove %s failed: %v", comp.ModulePath, err)})
+			l.toast = fmt.Sprintf(l.trLocked("移除 %s 失败（可能仍被代码引用）", "Failed to remove %s (may still be imported)"), comp.Name)
+		} else {
+			l.logs = append(l.logs, LogEntry{Level: LogSuccess, Text: fmt.Sprintf("removed %s from %s", comp.ModulePath, proj.Name)})
+			l.toast = fmt.Sprintf(l.trLocked("已从 %s 移除 %s", "Removed %s from %s"), comp.Name, proj.Name)
+		}
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		l.RefreshTargetProjectComponents()
+	}
+	if async {
+		go run()
+	} else {
+		run()
+	}
+}
+
+// DiffProjectComponents executes `go tool nsgo diff [spec]` in the target project and shows the diff in Build Log.
+func (l *Launcher) DiffProjectComponents(spec string) {
+	l.mu.Lock()
+	if l.componentBusyID != "" {
+		l.mu.Unlock()
+		return
+	}
+	_, proj, _, okProj := l.resolveComponentAndTargetLocked("")
+	runFn := l.hooks.RunNSGoComponentOp
+	async := l.asyncHooks
+	if !okProj {
+		l.toast = l.trLocked("请先选择一个目标项目", "Select a target project first")
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		return
+	}
+	if runFn == nil {
+		l.mu.Unlock()
+		return
+	}
+	busyKey := "_diff_all"
+	cmdText := fmt.Sprintf("$ go tool nsgo diff  (%s)", proj.Name)
+	if spec != "" {
+		busyKey = "component:" + spec
+		cmdText = fmt.Sprintf("$ go tool nsgo diff %s  (%s)", spec, proj.Name)
+	}
+	l.componentBusyID = busyKey
+	l.showLog = true
+	l.logs = append(l.logs, LogEntry{Level: LogAccent, Text: cmdText})
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	run := func() {
+		err := runFn(proj.Path, "diff", spec, l.AppendLog)
+		l.mu.Lock()
+		l.componentBusyID = ""
+		if err != nil {
+			l.logs = append(l.logs, LogEntry{Level: LogError, Text: fmt.Sprintf("nsgo diff failed: %v", err)})
+			l.toast = l.trLocked("检查组件差异失败", "Component diff failed")
+		} else {
+			l.logs = append(l.logs, LogEntry{Level: LogSuccess, Text: "nsgo diff completed"})
+			l.toast = l.trLocked("差异检查已输出到构建日志", "Component diff written to Build Log")
+		}
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}
+	if async {
+		go run()
+	} else {
+		run()
+	}
+}
+
+// RevealInstalledComponent opens the copied component directory in the OS file manager.
+func (l *Launcher) RevealInstalledComponent(key string) {
+	l.mu.Lock()
+	info, ok := l.componentInstalled[key]
+	reveal := l.hooks.RevealPath
+	l.mu.Unlock()
+	if !ok || info.AbsDir == "" || reveal == nil {
+		return
+	}
+	_ = reveal(filepath.Clean(info.AbsDir))
+}

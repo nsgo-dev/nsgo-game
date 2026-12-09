@@ -296,19 +296,19 @@ func TestEnginesKilnDemosTemplatesDocsLibraryProfileSettings(t *testing.T) {
 		t.Fatalf("unexpected demo detail state: ok=%v id=%s seg=%d paused=%v full=%v", ok, demo.ID, seg, paused, full)
 	}
 
-	// Templates (27 game templates + 7 NSGo App templates)
+	// Templates (27 game templates + 11 NSGo App templates)
 	if len(l.GameTemplates()) != 27 {
 		t.Fatalf("GameTemplates = %d, want 27", len(l.GameTemplates()))
 	}
-	if len(l.AppTemplates()) != 7 {
-		t.Fatalf("AppTemplates = %d, want 7", len(l.AppTemplates()))
+	if len(l.AppTemplates()) != 11 {
+		t.Fatalf("AppTemplates = %d, want 11", len(l.AppTemplates()))
 	}
-	if len(l.AllTemplates()) != 34 {
-		t.Fatalf("AllTemplates = %d, want 34", len(l.AllTemplates()))
+	if len(l.AllTemplates()) != 38 {
+		t.Fatalf("AllTemplates = %d, want 38", len(l.AllTemplates()))
 	}
 	l.SetTemplateCategory("app")
-	if got := l.FilteredTemplates(); len(got) != 7 {
-		t.Fatalf("NSGo App templates = %d, want 7", len(got))
+	if got := l.FilteredTemplates(); len(got) != 11 {
+		t.Fatalf("NSGo App templates = %d, want 11", len(got))
 	}
 	l.SetTemplateCategory("3d")
 	if got := l.FilteredTemplates(); len(got) != 3 {
