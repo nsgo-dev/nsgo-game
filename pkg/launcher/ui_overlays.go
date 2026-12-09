@@ -582,6 +582,7 @@ func commandPaletteModal(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 				},
 			},
 			ui.ScrollView{
+				EdgeColor:    func() core.Color { return colSurface },
 				Style:        core.Style{MaxHeight: core.Pt(420)},
 				ContentStyle: core.Style{Padding: core.All(8), Gap: 2},
 				Children:     listNodes,

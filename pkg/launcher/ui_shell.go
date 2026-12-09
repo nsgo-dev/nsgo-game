@@ -179,6 +179,11 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 					},
 					ui.ScrollView{
 						TestID: "launcher-main",
+						EdgeColor: func() core.Color {
+							_ = rev.Get()
+							syncTheme(cx)
+							return colBg
+						},
 						Style: core.Style{
 							FlexGrow:  1,
 							FlexBasis: core.Pt(0),
@@ -467,6 +472,7 @@ func sidebarView(l *Launcher) core.Node {
 			modeSwitcher,
 			// Scrollable navigation body
 			ui.ScrollView{
+				EdgeColor:    func() core.Color { return colSidebar },
 				Style:        core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
 				ContentStyle: core.Style{Gap: 18},
 				Children: []core.Node{
@@ -836,6 +842,7 @@ func buildLogDrawerView(cx *core.Scope, l *Launcher) core.Node {
 				},
 			},
 			ui.ScrollView{
+				EdgeColor: func() core.Color { return colStatusBar },
 				Style: core.Style{
 					MaxHeight: core.Pt(180),
 				},

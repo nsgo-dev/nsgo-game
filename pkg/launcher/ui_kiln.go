@@ -269,6 +269,7 @@ func kilnOutlinerCard(l *Launcher) core.Node {
 				},
 			},
 			ui.ScrollView{
+				EdgeColor:    func() core.Color { return colSurface },
 				Style:        core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
 				ContentStyle: core.Style{Padding: core.All(6), Gap: 2},
 				Children:     treeNodes,
@@ -620,7 +621,8 @@ func kilnInspectorColumn(l *Launcher) core.Node {
 				},
 			},
 			ui.ScrollView{
-				Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
+				EdgeColor: func() core.Color { return colSurface },
+				Style:     core.Style{FlexGrow: 1, MinHeight: core.Pt(0)},
 				Children: []core.Node{
 					// Section 1: Selected Node Properties
 					core.View{
