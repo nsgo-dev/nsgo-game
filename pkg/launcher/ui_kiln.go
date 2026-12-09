@@ -646,69 +646,68 @@ func kilnOutputsSection(l *Launcher) core.Node {
 				cmdLabel = "game export glb -o " + out.DoneNote
 			}
 		}
-		noteTxt := l.tr("还没有运行", "Not run yet")
-		noteCol := colMuted
+		var statusBadge core.Node
 		btnTxt := l.tr("运行", "Run")
 		btnBg := colAccent
 		btnFg := colWhite
 		btnRim := colBtnRim
+		subtitle := cmdLabel
+		subtitleCol := colMuted
 		if needsKiln {
-			noteTxt = l.tr("需要安装 kiln CLI", "Requires kiln CLI")
+			statusBadge = badgePill(l.tr("需安装 kiln", "Needs kiln"), core.RGBA(0xFFC14D, 0.14), colWarn, false)
 			btnTxt = l.tr("安装 kiln", "Install")
 			btnBg = colBtn
 			btnFg = colBody
 			btnRim = colFieldRim
 		} else if out.Done {
-			noteTxt = out.DoneNote
-			noteCol = colLive
+			statusBadge = badgePill(l.tr("已完成", "Done"), core.RGBA(0x3DDC84, 0.16), colLive, true)
+			subtitle = out.DoneNote
+			subtitleCol = colLive
 			btnTxt = l.tr("重新运行", "Re-run")
 			btnBg = colBtn
+			btnFg = colText
+		}
+		titleRowKids := []core.Node{
+			core.Text{Content: out.Label, MaxLines: 1, Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText, TextOverflow: core.EllipsizeTail}},
+		}
+		if statusBadge != nil {
+			titleRowKids = append(titleRowKids, statusBadge)
 		}
 		outCards = append(outCards, core.View{
 			TestID: "kiln-out-" + out.ID,
 			Style: core.Style{
-				MinWidth:     core.Pt(0),
-				Background:   colSurface,
-				BorderWidth:  1,
-				BorderColor:  colCardBorder,
-				CornerRadius: 8,
-				Overflow:     core.Hidden,
-				Transform:    core.Transform{TranslateY: 0},
-				Transition:   trCard,
-				Hover:        cardHoverStyle(2),
+				MinWidth:       core.Pt(0),
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(12, 14),
+				Gap:            12,
+				Background:     colSurface,
+				BorderWidth:    1,
+				BorderColor:    colCardBorder,
+				CornerRadius:   8,
+				Transform:      core.Transform{TranslateY: 0},
+				Transition:     trCard,
+				Hover:          cardHoverStyle(1),
 			},
 			Children: []core.Node{
 				core.View{
-					Style: core.Style{
-						Height:         core.Pt(72),
-						Background:     colBg,
-						AlignItems:     core.AlignCenter,
-						JustifyContent: core.JustifyCenter,
-						Padding:        core.Symmetric(0, 14),
-					},
-					Children: []core.Node{
-						core.Text{Content: noteTxt, Style: core.Style{FontSize: 12, Color: noteCol, TextAlign: core.TextAlignCenter}},
-					},
-				},
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(8, 10), Gap: 8},
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4},
 					Children: []core.Node{
 						core.View{
-							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
-							Children: []core.Node{
-								core.Text{Content: out.Label, Style: core.Style{FontSize: 13, Color: colText}},
-								core.Text{Content: cmdLabel, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail}},
-							},
+							Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+							Children: titleRowKids,
 						},
-						studioBtn("kiln-out-run-"+out.ID, btnTxt, nil, btnBg, btnFg, btnRim, 28, 10, 12, 500, func() {
-							if needsKiln {
-								l.InstallKilnCLI()
-								return
-							}
-							l.RunKilnOutput(out.ID)
-						}),
+						core.Text{Content: subtitle, MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: subtitleCol, TextOverflow: core.EllipsizeTail}},
 					},
 				},
+				studioBtn("kiln-out-run-"+out.ID, btnTxt, nil, btnBg, btnFg, btnRim, 28, 12, 12, 500, func() {
+					if needsKiln {
+						l.InstallKilnCLI()
+						return
+					}
+					l.RunKilnOutput(out.ID)
+				}),
 			},
 		})
 	}
@@ -717,7 +716,7 @@ func kilnOutputsSection(l *Launcher) core.Node {
 		Style: core.Style{Gap: 10},
 		Children: []core.Node{
 			core.Text{Content: l.tr("输出", "Outputs"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-			core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", Gap: 10}, Children: outCards},
+			core.View{Style: core.Style{Display: core.DisplayGrid, Width: core.Pct(100), GridTemplateColumns: "repeat(3, 1fr)", Gap: 12}, Children: outCards},
 		},
 	}
 }

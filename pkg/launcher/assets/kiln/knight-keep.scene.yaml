@@ -4,14 +4,14 @@ name: Knight Keep Tower
 environment:
   sky:
     kind: gradient
-    zenith: '#2c4c7e'
-    horizon: '#c9b39c'
-    ground: '#2b2c32'
-  ambientColor: '#7a8ba8'
-  ambientIntensity: 0.42
-  iblIntensity: 0.35
+    zenith: '#162442'
+    horizon: '#4a556e'
+    ground: '#161820'
+  ambientColor: '#6d7e9e'
+  ambientIntensity: 0.36
+  iblIntensity: 0.42
   tonemapping: aces
-  exposure: 1.1
+  exposure: 1.15
 layers:
   - name: lighting
     objects:

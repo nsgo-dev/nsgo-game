@@ -3463,7 +3463,7 @@ func (l *Launcher) Kiln() KilnState {
 		overlay = "cam · 线框 · 第 7 帧"
 		cmd = "kiln render -wireframe"
 	default:
-		if !l.seeded && l.kilnScenePath != "" && l.kilnExampleID != "pelican" {
+		if !l.seeded && l.kilnScenePath != "" {
 			overlay = filepath.Base(l.kilnScenePath)
 			cmd = "game render " + filepath.Base(l.kilnScenePath)
 		} else {

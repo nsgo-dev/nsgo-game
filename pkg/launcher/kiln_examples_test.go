@@ -149,8 +149,8 @@ func TestKilnReal3DViewportVisualAcceptance(t *testing.T) {
 	l.SetKilnShading("normal")
 	capture("05-mech-drone-normal")
 
-	if err := l.OpenKilnExample("pelican"); err != nil {
+	if err := l.OpenKilnExample("battle-helmet"); err != nil {
 		t.Fatal(err)
 	}
-	capture("06-pelican-lit")
+	capture("06-battle-helmet-lit")
 }

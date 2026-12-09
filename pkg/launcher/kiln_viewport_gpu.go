@@ -425,6 +425,9 @@ func applyKilnFramePose(s3d *kilnScene3D, built *scenemodel.Built, frame int) {
 			n.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{X: 0, Y: 0, Z: 1}, -angle))
 		}
 	}
+	if helmet := built.Objects["damaged_helmet"]; helmet != nil {
+		helmet.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{X: 0, Y: 1, Z: 0}, 0.22+angle))
+	}
 	if diorama := built.Objects["shrine_diorama"]; diorama != nil {
 		if coreNode := diorama.FindByName("ShrineCore"); coreNode != nil {
 			coreNode.SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{X: 0, Y: 1, Z: 0}, angle))

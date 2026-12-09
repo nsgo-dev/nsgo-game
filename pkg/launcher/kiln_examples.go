@@ -14,7 +14,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
-//go:embed assets/kiln/*.scene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb
+//go:embed assets/kiln/*.scene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb assets/kiln/models/helmet/*
 var kilnExamplesFS embed.FS
 
 // KilnExample describes one built-in real `.scene.yaml` 3D example embedded for the Kiln modeling workspace.
@@ -35,28 +35,28 @@ type KilnExample struct {
 func DefaultKilnExamples() []KilnExample {
 	return []KilnExample{
 		{
+			ID:       "battle-helmet",
+			NameZH:   "战损科幻头盔",
+			NameEN:   "Battle-Damaged Helmet",
+			TagZH:    "glTF 2.0 · 全套 PBR 贴图",
+			TagEN:    "glTF 2.0 · Full PBR Maps",
+			DescZH:   "工业级高模战损头盔，含法线、金属粗糙度、环境光遮蔽与自发光面罩贴图，搭配暗调三点布光转台。",
+			DescEN:   "Production-grade scuffed sci-fi helmet with normal, metallic-roughness, AO, and emissive HUD visor maps on a studio turntable.",
+			MetaZH:   "15,452 面 · 5 张 PBR 贴图",
+			MetaEN:   "15,452 tris · 5 PBR maps",
+			FileName: "battle-helmet.scene.yaml",
+		},
+		{
 			ID:       "lantern-shrine",
 			NameZH:   "灯笼神殿庭院",
 			NameEN:   "Lantern Shrine",
-			TagZH:    "glTF 2.0 · KTX2 · PBR",
-			TagEN:    "glTF 2.0 · KTX2 · PBR",
-			DescZH:   "真实 glTF 2.0 3D 神殿微缩场景，含 KTX2 纹理、月光阴影、水晶核心点光与实时环绕视口。",
-			DescEN:   "Real glTF 2.0 3D shrine diorama with KTX2 textures, moonlight shadows, crystal glow, and live orbit viewport.",
-			MetaZH:   "glTF 模型 · 4 灯光 · PBR",
-			MetaEN:   "glTF model · 4 lights · PBR",
+			TagZH:    "glTF 2.0 · KTX2 · 场景",
+			TagEN:    "glTF 2.0 · KTX2 · Diorama",
+			DescZH:   "带 KTX2 贴图的 3D 神殿微缩庭院，含月光平行阴影、水晶核心暖光与灵火点光。",
+			DescEN:   "Textured glTF 2.0 3D shrine courtyard with moonlight shadows, glowing crystal core, and spirit wisp point light.",
+			MetaZH:   "glTF 场景 · 4 灯光 · KTX2",
+			MetaEN:   "glTF diorama · 4 lights · KTX2",
 			FileName: "lantern-shrine.scene.yaml",
-		},
-		{
-			ID:       "knight-keep",
-			NameZH:   "骑士堡垒塔楼",
-			NameEN:   "Knight Keep Tower",
-			TagZH:    "CSG 布尔 · 建筑 · 阴影",
-			TagEN:    "CSG Boolean · Architecture",
-			DescZH:   "纯 YAML CSG 布尔建模的石砌堡垒塔楼，含倒角城垛、拱门镂空、双火盆暖光与金色神殿钥匙。",
-			DescEN:   "CSG-carved stone keep tower with beveled battlements, arched doorway, twin braziers, banner, and golden key.",
-			MetaZH:   "3 图层 · CSG 建模 · 8 材质",
-			MetaEN:   "3 layers · CSG meshes · 8 materials",
-			FileName: "knight-keep.scene.yaml",
 		},
 		{
 			ID:       "mech-drone",
@@ -71,16 +71,16 @@ func DefaultKilnExamples() []KilnExample {
 			FileName: "mech-drone.scene.yaml",
 		},
 		{
-			ID:       "pelican",
-			NameZH:   "骑车鹈鹕",
-			NameEN:   "Pelican on Bicycle",
-			TagZH:    "角色 · 机械 · 实时 3D",
-			TagEN:    "Character · Mechanical · 3D",
-			DescZH:   "3D 辐条车轮、红色清漆钢管车架与风格化鹈鹕角色组成的经典场景，支持时间轴播放与多着色模式。",
-			DescEN:   "Sculpted 3D pelican on a spoked crimson bicycle with clearcoat frame, sunlit plaza, and timeline turntable.",
-			MetaZH:   "4 图层 · 3D 组合资产 · 8 材质",
-			MetaEN:   "4 layers · 3D assembly · 8 materials",
-			FileName: "pelican.scene.yaml",
+			ID:       "knight-keep",
+			NameZH:   "骑士堡垒塔楼",
+			NameEN:   "Knight Keep Tower",
+			TagZH:    "CSG 布尔 · 建筑 · 阴影",
+			TagEN:    "CSG Boolean · Architecture",
+			DescZH:   "纯 YAML CSG 布尔建模的夜色堡垒塔楼，含倒角城垛、拱门镂空、双火盆暖光与金色神殿钥匙。",
+			DescEN:   "CSG-carved stone keep tower with beveled battlements, arched doorway, twin braziers, banner, and golden key.",
+			MetaZH:   "3 图层 · CSG 建模 · 8 材质",
+			MetaEN:   "3 layers · CSG meshes · 8 materials",
+			FileName: "knight-keep.scene.yaml",
 		},
 	}
 }
@@ -178,8 +178,9 @@ func materializeKilnExample(id string) (string, error) {
 			}
 			return os.MkdirAll(filepath.Join(dir, rel), 0o755)
 		}
-		// Skip gallery JPEGs; materialize .scene.yaml, .material.yaml, and .glb files.
-		if filepath.Ext(rel) == ".jpg" {
+		// Skip top-level gallery preview JPEGs; keep model textures (e.g. models/helmet/*.jpg),
+		// .scene.yaml, .material.yaml, .gltf, .bin, and .glb files.
+		if filepath.Dir(rel) == "." && filepath.Ext(rel) == ".jpg" {
 			return nil
 		}
 		raw, rerr := fs.ReadFile(sub, rel)

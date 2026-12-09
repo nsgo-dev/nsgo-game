@@ -1,8 +1,0 @@
-type: material
-version: 1
-name: Golden Beak
-baseColor: '#f2a32c'
-metallic: 0.05
-roughness: 0.42
-clearcoat: 0.35
-clearcoatRoughness: 0.12
