@@ -294,6 +294,12 @@ func TestLauncherComponentsWorkflowAndFiltering(t *testing.T) {
 	if cs.AllCount != 10 {
 		t.Fatalf("expected 10 total components, got %d", cs.AllCount)
 	}
+	if cs.Kind != string(ComponentKindModule) {
+		t.Fatalf("expected default kind %q, got %q", ComponentKindModule, cs.Kind)
+	}
+	if len(cs.Items) != 1 || cs.Items[0].Slug != "datatable" {
+		t.Fatalf("expected default module filter to return datatable, got %+v", cs.Items)
+	}
 	if cs.TargetProjectID != "app-demo" {
 		t.Fatalf("expected default target project app-demo, got %q", cs.TargetProjectID)
 	}

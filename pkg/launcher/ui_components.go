@@ -90,10 +90,10 @@ func componentsView(l *Launcher) core.Node {
 		label string
 		count int
 	}{
-		{"all", l.tr("全部", "All"), totalInSurface},
+		{string(ComponentKindModule), l.tr("模块", "Modules"), cs.KindCounts[string(ComponentKindModule)]},
 		{string(ComponentKindUI), l.tr("UI & 图标", "UI & Icons"), cs.KindCounts[string(ComponentKindUI)]},
 		{string(ComponentKindCopyable), l.tr("可复制组件", "Copyable"), cs.KindCounts[string(ComponentKindCopyable)]},
-		{string(ComponentKindModule), l.tr("模块", "Modules"), cs.KindCounts[string(ComponentKindModule)]},
+		{"all", l.tr("全部", "All"), totalInSurface},
 	}
 	kindBtns := make([]core.Node, 0, len(kindSpecs))
 	for _, ks := range kindSpecs {
@@ -168,7 +168,26 @@ func componentsView(l *Launcher) core.Node {
 	}
 
 	var body core.Node
-	if len(cs.Items) == 0 {
+	if cs.Loading && len(cs.Items) == 0 {
+		body = core.View{
+			TestID: "components-loading",
+			Style: core.Style{
+				Width:          core.Pct(100),
+				Padding:        core.Symmetric(48, 24),
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifyCenter,
+				Gap:            6,
+				Background:     colSurface,
+				BorderWidth:    1,
+				BorderColor:    colCardBorder,
+				CornerRadius:   10,
+			},
+			Children: []core.Node{
+				core.Text{Content: l.tr("正在同步 NSGo 组件目录…", "Syncing NSGo components…"), Style: core.Style{FontSize: 13.5, FontWeight: 500, Color: colText}},
+				core.Text{Content: "awesomensgo.dev", Style: core.Style{FontFamily: monoFont, FontSize: 11.5, Color: colMuted}},
+			},
+		}
+	} else if len(cs.Items) == 0 {
 		body = core.View{
 			TestID: "components-empty",
 			Style: core.Style{

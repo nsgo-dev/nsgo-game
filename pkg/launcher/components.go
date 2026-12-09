@@ -603,7 +603,7 @@ func (l *Launcher) Components() ComponentsState {
 
 	kind := l.componentKind
 	if kind == "" {
-		kind = "all"
+		kind = string(ComponentKindModule)
 	}
 	surface := l.componentSurface
 	if surface == "" {
