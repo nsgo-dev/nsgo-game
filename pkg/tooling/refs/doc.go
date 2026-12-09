@@ -18,6 +18,7 @@
 //   - resource files (resource), YAML files whose header has a resource type: a material's texture and a theme's image style boxes (FieldThemeImage);
 //   - Tiled maps (.tmj) and tilesets (.tsj, and .json files a map names as its external tileset): external tilesets, tileset and tile images and image layers;
 //   - sprite atlases, JSON files with top-level frames and meta objects: the page image in meta.image;
+//   - signed-distance-field fonts (KindSDFFont), the .fnt and .json files a label3d names in font: each BMFont page file in the text, XML or JSON form, relative to the font, and the page an msdf-atlas-gen font or an empty page file implies, the font's name with .png, which cannot be rewritten, so the font and that page move only together (FieldFontPage);
 //   - LDtk projects (.ldtk): tileset images, level backgrounds and levels saved in separate files;
 //   - glTF models in JSON form (.gltf): buffers and images kept in separate files rather than in data URIs or a .glb.
 //

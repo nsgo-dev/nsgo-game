@@ -174,6 +174,13 @@ func newPlanner(p *Project, mapPath func(string) string) *planner {
 
 // rewrite plans setting the reference r, in the file now at file, to name target.
 func (pl *planner) rewrite(r Ref, file, target string) error {
+	if r.implied {
+		// No file names an implied page, so the font and its page stay together under matching names or the font breaks.
+		if target == impliedFontPage(file) {
+			return nil
+		}
+		return fmt.Errorf("%s: %s %q is not named in the font but follows from the font's name, so the font and %s must move together, keeping the page named after the font with .png", r.File, r.Field, r.Value, r.Target)
+	}
 	v := pl.p.valueFor(r, file, target)
 	if v == r.Value {
 		return nil
@@ -547,7 +554,8 @@ func PlanIndex(fsys fs.FS, opts IndexOptions) (*Plan, error) {
 	}
 	pl := newPlanner(p, func(s string) string { return s })
 	for _, r := range p.Refs {
-		if r.Target == "" || r.Dir || r.Output || p.exists[r.Target] {
+		// An implied font page is not written anywhere, so there is nothing to point at where it went; game check reports it.
+		if r.Target == "" || r.Dir || r.Output || r.implied || p.exists[r.Target] {
 			continue
 		}
 		if to, ok := p.Moved(r.Target); ok {

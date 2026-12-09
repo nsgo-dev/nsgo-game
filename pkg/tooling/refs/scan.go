@@ -54,6 +54,8 @@ const (
 	KindAtlas FileKind = "atlas"
 	// KindGLTF is a glTF 2.0 model in JSON form (.gltf), whose buffers and images may be separate files.
 	KindGLTF FileKind = "gltf"
+	// KindSDFFont is a signed-distance-field font a label3d names (.fnt BMFont in text or XML, or .json from msdf-atlas-gen or in BMFont's JSON form), whose page images are separate files.
+	KindSDFFont FileKind = "sdf_font"
 	// KindCutscene is a cutscene file (*.cutscene.yaml or *.cutscene.yml).
 	KindCutscene FileKind = "cutscene"
 	// KindGridMap is a world3d GridMap YAML file (*.gridmap.yaml or *.gridmap.yml), which references a glTF mesh library.
@@ -93,6 +95,7 @@ const (
 	FieldCSGFont             = "csg text font"
 	FieldLabel3DFont         = "label3d font"
 	FieldSprite3DTexture     = "sprite3d texture"
+	FieldFontPage            = "font page"
 	FieldTilemapSource       = "tilemap source"
 	FieldTilesetFile         = "tileset file"
 	// FieldSceneTile is a scene file path referenced by a YAML tileset's scenes[*].scene entry.
@@ -277,6 +280,8 @@ type Ref struct {
 	span span
 	// uri reports whether Value is a percent-encoded URI reference, as glTF writes its buffers' and images' uri, so a rewrite encodes the new path the same way.
 	uri bool
+	// implied reports a page an SDF font reads without naming it (impliedFontPage), which is not written in the file and so cannot be rewritten.
+	implied bool
 }
 
 // File is one file Scan read references or a uid from.
@@ -523,6 +528,8 @@ func ScanWith(fsys fs.FS, opts ScanOptions) (*Project, error) {
 			}
 		}
 	}
+	// A .fnt or .json file a label3d names is an SDF font, whose pages are references.
+	p.readSDFFonts()
 	// Classify .tsx files before scanning data tables so Project.IsAsset distinguishes Tiled XML tilesets from TSX mod scripts.
 	for _, name := range tmxs {
 		p.readTMXTilesets(name)
@@ -2323,7 +2330,7 @@ func (p *Project) Found(r Ref) bool {
 
 // MovedHint returns what to tell a person about r when its target is gone and Moved finds it, such as `it moved to "materials/rock.material.yaml"; run game index to update the reference`, or "" when Moved does not find it.
 func (p *Project) MovedHint(r Ref) string {
-	if r.Target == "" || r.Dir {
+	if r.Target == "" || r.Dir || r.implied {
 		return ""
 	}
 	to, ok := p.Moved(r.Target)
