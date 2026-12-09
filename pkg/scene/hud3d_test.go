@@ -615,3 +615,58 @@ func TestHUD3DNoGPUFallbackAndNilSafety(t *testing.T) {
 		t.Fatalf("NoGPU fallback: hudClicks=%d bgPresses=%d, want 1, 1", hudClicks, bgPresses)
 	}
 }
+
+// TestHUD3DAnchoredSlotAbsorbsTouch is #3679: a viewport that orbits its camera from OnTouch holds the HUD layer, so a touch on an anchored HUD button bubbles up to it unless the slot stops it. The button must still take the tap, a pass-through slot and open space must still reach the viewport, and a touch on the button must not reach it in any phase.
+func TestHUD3DAnchoredSlotAbsorbsTouch(t *testing.T) {
+	var (
+		jumpClicks   int
+		sceneTouches []core.TouchPhase
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		hud := scene.NewHUD3D(cx)
+		hud.AddPassThrough(scene.HUDCenter, core.View{
+			TestID: "crosshair",
+			Style:  core.Style{Width: core.Pt(16), Height: core.Pt(16)},
+		})
+		hud.AddAt(scene.HUDBottomRight, ui.Button{
+			TestID:  "jump-btn",
+			Text:    "Jump",
+			OnPress: func() { jumpClicks++ },
+		})
+		return core.View{
+			TestID: "orbit",
+			Style:  core.Style{Width: core.Pt(400), Height: core.Pt(300)},
+			OnTouch: func(ev core.TouchEvent) {
+				sceneTouches = append(sceneTouches, ev.Phase)
+			},
+			Children: []core.Node{hud.View(cx, gpu.ViewProps{
+				TestID:      "gpu3d",
+				DepthFormat: gpu.FormatDepth24Plus,
+				Style:       core.Style{Width: core.Pt(400), Height: core.Pt(300)},
+			})},
+		}
+	}, nsgotest.Size(400, 300))
+
+	jumpPos := viewCenter(app.Find("id:jump-btn"))
+	f := app.Touch("id:orbit", jumpPos)
+	f.Move(core.Point{X: jumpPos.X - 2, Y: jumpPos.Y})
+	f.Lift()
+	if len(sceneTouches) != 0 {
+		t.Fatalf("touch on an anchored HUD button reached the viewport's OnTouch: %v", sceneTouches)
+	}
+	if jumpClicks != 1 {
+		t.Fatalf("jumpClicks = %d, want 1", jumpClicks)
+	}
+
+	cf := app.Touch("id:orbit", viewCenter(app.Find("id:crosshair")))
+	cf.Lift()
+	if len(sceneTouches) < 2 {
+		t.Fatalf("touch on a pass-through HUD slot did not reach the viewport: %v", sceneTouches)
+	}
+	n := len(sceneTouches)
+	of := app.Touch("id:orbit", core.Point{X: 60, Y: 60})
+	of.Lift()
+	if len(sceneTouches) < n+2 {
+		t.Fatalf("touch on open space did not reach the viewport: %v", sceneTouches[n:])
+	}
+}

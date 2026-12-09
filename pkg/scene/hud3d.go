@@ -162,7 +162,10 @@ func (h *HUD3D) Add(nodes ...core.Node) {
 	}
 }
 
-// AddAt appends node anchored at anchor inside the safe-area HUD frame.
+// AddAt appends node anchored at anchor inside the safe-area HUD frame. The
+// slot takes the mouse buttons and touches that land on node: they do not
+// reach a viewport's OnMouseDown, OnMouseUp or OnTouch beneath or around the
+// HUD layer, while node's own controls still handle them.
 func (h *HUD3D) AddAt(anchor HUDAnchor, node core.Node) {
 	if h == nil || node == nil {
 		return
@@ -175,7 +178,9 @@ func (h *HUD3D) AddAt(anchor HUDAnchor, node core.Node) {
 
 // AddPassThrough appends a non-interactive decorative node anchored at anchor
 // with core.PointerEventsNone so all mouse and touch input passes straight
-// through it to the 3D view underneath.
+// through it to the 3D view underneath. core.PointerEventsNone also removes
+// every view inside node from hit testing, so a button or switch placed here
+// never receives a click or tap: add interactive HUD controls with AddAt.
 func (h *HUD3D) AddPassThrough(anchor HUDAnchor, node core.Node) {
 	if h == nil || node == nil {
 		return
@@ -404,6 +409,9 @@ func (h *HUD3D) Wrap(cx *core.Scope, view3D core.Node) core.Node {
 
 func absorbMouseButton(core.MouseButtonEvent) {}
 
+// absorbTouch ends a touch's OnTouch round at an anchored HUD slot, so the views that hold the HUD layer do not hear it.
+func absorbTouch(ev core.TouchEvent) { ev.StopPropagation() }
+
 func buildHUDSlot(slot HUDSlot) core.Node {
 	pe := core.PointerEventsBoxNone
 	if slot.PassThrough {
@@ -419,9 +427,14 @@ func buildHUDSlot(slot HUDSlot) core.Node {
 		// separately from OnPress) so clicking a HUD button never starts a 3D
 		// camera drag on an underlying viewport's OnMouseDown handler.
 		// OnMouseDown does not add a keyboard Tab focus stop.
+		// Touches bubble through OnTouch to every ancestor on the finger's
+		// path, so the box also stops them there: a viewport holding the
+		// HUD layer that orbits or picks from OnTouch never hears a touch on
+		// a HUD control (#3679). The controls inside still take the tap.
 		content = core.View{
 			OnMouseDown: absorbMouseButton,
 			OnMouseUp:   absorbMouseButton,
+			OnTouch:     absorbTouch,
 			Children:    []core.Node{slot.Node},
 		}
 	}
