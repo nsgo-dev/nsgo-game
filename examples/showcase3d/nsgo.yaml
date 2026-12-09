@@ -1,0 +1,11 @@
+name: Showcase 3D
+id: dev.nsgo.game.examples.showcase3d
+version: 0.1.0
+appearance: dark
+
+dev:
+  target: native
+
+build:
+  output: dist
+  targets: [macos, windows, linux, android, web, ios]

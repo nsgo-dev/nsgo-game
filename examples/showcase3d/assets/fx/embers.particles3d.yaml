@@ -1,0 +1,44 @@
+simulation: gpu
+fallbackMaxParticles: 256
+version: 1
+direction:
+  y: 1
+space: world
+shape:
+  kind: cone
+  radius: 0.18
+  angle: 0.25
+billboard: spherical
+blend: additive
+rate: 38
+maxParticles: 512
+lifetimeMin: 900ms
+lifetimeMax: 1.8s
+speedMin: 0.8
+speedMax: 1.9
+spread: 0.35
+drag: 0.6
+gravity:
+  y: 0.6
+sizeMin: 0.04
+sizeMax: 0.09
+sizeCurve:
+  - t: 0
+    value: 1
+  - t: 1
+    value: 0.2
+alphaCurve:
+  - t: 0
+    value: 1
+  - t: 0.7
+    value: 0.8
+  - t: 1
+    value: 0
+colorCurve:
+  - t: 0
+    color: "#fff1b0ff"
+  - t: 0.3
+    color: "#ffb03bff"
+  - t: 1
+    color: "#ff4a1cff"
+seed: 1720

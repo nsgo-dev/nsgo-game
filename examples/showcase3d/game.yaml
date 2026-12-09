@@ -1,0 +1,17 @@
+version: 2
+name: Showcase 3D
+id: dev.nsgo.game.examples.showcase3d
+appVersion: 0.1.0
+window:
+  width: 1280
+  height: 720
+  appearance: dark
+export:
+  output: dist
+  presets:
+    - platform: macos
+    - platform: windows
+    - platform: linux
+    - platform: android
+    - platform: web
+    - platform: ios

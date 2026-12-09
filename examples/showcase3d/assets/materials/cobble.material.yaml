@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
+type: material
+version: 1
+name: Plaza cobbles
+baseColor: '#b9ab96'
+roughness: 0.7

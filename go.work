@@ -14,6 +14,7 @@ use (
 	./examples/lantern3d
 	./examples/netarena
 	./examples/observatory
+	./examples/showcase3d
 	./examples/slidegem
 	./examples/squadhost
 	./examples/starburst

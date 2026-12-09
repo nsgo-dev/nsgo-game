@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/touchlayout.v1.json
+version: 1
+reference: {width: 844, height: 390}
+maxScale: 1.5
+idleAfter: 4s
+idleAlpha: 0.45
+controls:
+  - id: move
+    kind: stick
+    anchor: bottomLeft
+    offset: {x: 16, "y": 16}
+    size: {width: 300, height: 240}
+    label: Move
+    axisX: move_x
+    axisY: move_y
+    deadZone: 0.12
+    floating: true
+    radius: 52
+  - id: look
+    kind: stick
+    anchor: bottomRight
+    offset: {x: 16, "y": 16}
+    size: {width: 300, height: 240}
+    label: Camera
+    axisX: look_x
+    axisY: look_y
+    deadZone: 0.12
+    floating: true
+    radius: 48

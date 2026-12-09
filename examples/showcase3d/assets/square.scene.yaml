@@ -1,0 +1,1313 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
+name: Lantern Square
+environment:
+  sky:
+    kind: physical
+    rotation:
+      - 0
+      - 0
+      - 0
+    sunDiskScale: 1.5
+  ambientColor: '#9fb4d8'
+  ambientIntensity: 0.25
+  iblIntensity: 0.6
+  fog:
+    mode: linear
+    color: '#c9a8a0'
+    start: 22
+    end: 110
+    maxOpacity: 0.95
+  tonemapping: agx
+  exposure: 1.1
+  glow:
+    intensity: 0.55
+    threshold: 1.1
+    softKnee: 0.5
+layers:
+  - name: rig
+    objects:
+      - id: sun
+        rotX: -0.2443
+        rotY: -1.15
+        light:
+          kind: directional
+          color: '#ffd9a8'
+          intensity: 3.2
+          shadows: true
+          shadow:
+            softness: 1.5
+            cascades: 3
+            maxDistance: 40
+      - id: camera
+        x: 7.5
+        "y": 3.2
+        posZ: 10
+        rotX: -0.22
+        rotY: 0.6
+        camera:
+          projection: perspective
+          fov: 45
+          near: 0.1
+          far: 200
+          current: true
+  - name: ground
+    objects:
+      - id: ground
+        scaleX: 500
+        scaleZ: 500
+        mesh: plane
+        material: assets/materials/grass.material.yaml
+      - id: plaza
+        "y": -0.04
+        scaleX: 12
+        scaleY: 0.1
+        scaleZ: 12
+        mesh: box
+        material: assets/materials/cobble.material.yaml
+      - id: road_south
+        "y": -0.045
+        posZ: 13
+        scaleX: 3
+        scaleY: 0.1
+        scaleZ: 14
+        mesh: box
+        material: assets/materials/cobble.material.yaml
+      - id: road_east
+        x: 13
+        "y": -0.045
+        scaleX: 14
+        scaleY: 0.1
+        scaleZ: 3
+        mesh: box
+        material: assets/materials/cobble.material.yaml
+  - name: solid
+    objects:
+      - id: fountain
+        scaleX: 1.7
+        scaleY: 1.7
+        scaleZ: 1.7
+        model: assets/town/fountain-round-detail.glb
+      - id: bakery_f0_0
+        x: -4.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-window-shutters.glb
+      - id: bakery_b0_0
+        x: -4.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: bakery_f0_1
+        x: -3.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-door.glb
+      - id: bakery_b0_1
+        x: -3.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: bakery_f0_2
+        x: -2.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-window-shutters.glb
+      - id: bakery_b0_2
+        x: -2.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: bakery_l0
+        x: -4.5
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall.glb
+      - id: bakery_r0
+        x: -2.5
+        posZ: -7
+        model: assets/town/wall.glb
+      - id: bakery_f1_0
+        x: -4.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: bakery_b1_0
+        x: -4.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: bakery_f1_1
+        x: -3.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: bakery_b1_1
+        x: -3.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: bakery_f1_2
+        x: -2.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: bakery_b1_2
+        x: -2.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: bakery_l1
+        x: -4.5
+        "y": 1
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall-wood.glb
+      - id: bakery_r1
+        x: -2.5
+        "y": 1
+        posZ: -7
+        model: assets/town/wall-wood.glb
+      - id: bakery_roof0
+        x: -4.5
+        "y": 2
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/roof-gable-end.glb
+      - id: bakery_roof1
+        x: -3.5
+        "y": 2
+        posZ: -7
+        model: assets/town/roof-gable.glb
+      - id: bakery_roof2
+        x: -2.5
+        "y": 2
+        posZ: -7
+        model: assets/town/roof-gable-end.glb
+      - id: bakery_chimney
+        x: -2.6
+        "y": 2
+        posZ: -7.25
+        model: assets/town/chimney.glb
+      - id: inn_f0_0
+        x: -0.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-window-shutters.glb
+      - id: inn_b0_0
+        x: -0.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: inn_f0_1
+        x: 0.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-door.glb
+      - id: inn_b0_1
+        x: 0.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: inn_f0_2
+        x: 1.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-window-shutters.glb
+      - id: inn_b0_2
+        x: 1.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: inn_f0_3
+        x: 2.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall.glb
+      - id: inn_b0_3
+        x: 2.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: inn_l0
+        x: -0.5
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall.glb
+      - id: inn_r0
+        x: 2.5
+        posZ: -7
+        model: assets/town/wall.glb
+      - id: inn_f1_0
+        x: -0.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: inn_b1_0
+        x: -0.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: inn_f1_1
+        x: 0.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: inn_b1_1
+        x: 0.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: inn_f1_2
+        x: 1.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: inn_b1_2
+        x: 1.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: inn_f1_3
+        x: 2.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: inn_b1_3
+        x: 2.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: inn_l1
+        x: -0.5
+        "y": 1
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall-wood.glb
+      - id: inn_r1
+        x: 2.5
+        "y": 1
+        posZ: -7
+        model: assets/town/wall-wood.glb
+      - id: inn_roof0
+        x: -0.5
+        "y": 2
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/roof-gable-end.glb
+      - id: inn_roof1
+        x: 0.5
+        "y": 2
+        posZ: -7
+        model: assets/town/roof-gable.glb
+      - id: inn_roof2
+        x: 1.5
+        "y": 2
+        posZ: -7
+        model: assets/town/roof-gable.glb
+      - id: inn_roof3
+        x: 2.5
+        "y": 2
+        posZ: -7
+        model: assets/town/roof-gable-end.glb
+      - id: inn_chimney
+        x: 2.4
+        "y": 2
+        posZ: -7.25
+        model: assets/town/chimney.glb
+      - id: tower_house_f0_0
+        x: 4.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-window-shutters.glb
+      - id: tower_house_b0_0
+        x: 4.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: tower_house_f0_1
+        x: 5.5
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-door.glb
+      - id: tower_house_b0_1
+        x: 5.5
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall.glb
+      - id: tower_house_l0
+        x: 4.5
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall.glb
+      - id: tower_house_r0
+        x: 5.5
+        posZ: -7
+        model: assets/town/wall.glb
+      - id: tower_house_f1_0
+        x: 4.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: tower_house_b1_0
+        x: 4.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: tower_house_f1_1
+        x: 5.5
+        "y": 1
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: tower_house_b1_1
+        x: 5.5
+        "y": 1
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: tower_house_l1
+        x: 4.5
+        "y": 1
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall-wood.glb
+      - id: tower_house_r1
+        x: 5.5
+        "y": 1
+        posZ: -7
+        model: assets/town/wall-wood.glb
+      - id: tower_house_f2_0
+        x: 4.5
+        "y": 2
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: tower_house_b2_0
+        x: 4.5
+        "y": 2
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: tower_house_f2_1
+        x: 5.5
+        "y": 2
+        posZ: -7
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: tower_house_b2_1
+        x: 5.5
+        "y": 2
+        posZ: -7
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: tower_house_l2
+        x: 4.5
+        "y": 2
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/wall-wood.glb
+      - id: tower_house_r2
+        x: 5.5
+        "y": 2
+        posZ: -7
+        model: assets/town/wall-wood.glb
+      - id: tower_house_roof0
+        x: 4.5
+        "y": 3
+        posZ: -7
+        rotY: 3.1416
+        model: assets/town/roof-gable-end.glb
+      - id: tower_house_roof1
+        x: 5.5
+        "y": 3
+        posZ: -7
+        model: assets/town/roof-gable-end.glb
+      - id: tower_house_chimney
+        x: 5.4
+        "y": 3
+        posZ: -7.25
+        model: assets/town/chimney.glb
+      - id: smithy_f0_0
+        x: -8
+        posZ: -2.5
+        rotY: -1.5708
+        model: assets/town/wall-wood-window-shutters.glb
+      - id: smithy_b0_0
+        x: -8
+        posZ: -2.5
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: smithy_f0_1
+        x: -7
+        posZ: -2.5
+        rotY: -1.5708
+        model: assets/town/wall-wood-door.glb
+      - id: smithy_b0_1
+        x: -7
+        posZ: -2.5
+        rotY: 1.5708
+        model: assets/town/wall-wood.glb
+      - id: smithy_l0
+        x: -8
+        posZ: -2.5
+        rotY: 3.1416
+        model: assets/town/wall-wood.glb
+      - id: smithy_r0
+        x: -7
+        posZ: -2.5
+        model: assets/town/wall-wood.glb
+      - id: smithy_roof0
+        x: -8
+        "y": 1
+        posZ: -2.5
+        rotY: 3.1416
+        model: assets/town/roof-gable-end.glb
+      - id: smithy_roof1
+        x: -7
+        "y": 1
+        posZ: -2.5
+        model: assets/town/roof-gable-end.glb
+      - id: smithy_chimney
+        x: -7.1
+        "y": 1
+        posZ: -2.75
+        model: assets/town/chimney.glb
+      - id: stall_0
+        x: -5
+        posZ: -1.2
+        rotY: 1.5708
+        scaleX: 1.3
+        scaleY: 1.3
+        scaleZ: 1.3
+        model: assets/town/stall-red.glb
+      - id: stall_1
+        x: -5
+        posZ: 0.6
+        rotY: 1.5708
+        scaleX: 1.3
+        scaleY: 1.3
+        scaleZ: 1.3
+        model: assets/town/stall-green.glb
+      - id: stall_2
+        x: -5
+        posZ: 2.4
+        rotY: 1.5708
+        scaleX: 1.3
+        scaleY: 1.3
+        scaleZ: 1.3
+        model: assets/town/stall-red.glb
+      - id: cart
+        x: -5.6
+        posZ: 4.6
+        rotY: 0.4
+        scaleX: 1.2
+        scaleY: 1.2
+        scaleZ: 1.2
+        model: assets/town/cart.glb
+      - id: stall_bench
+        x: -3.8
+        posZ: -0.3
+        rotY: 1.5708
+        model: assets/town/stall-bench.glb
+      - id: bench_0
+        x: 3.6
+        posZ: 1.5
+        rotY: -1.5708
+        scaleX: 1.2
+        scaleY: 1.2
+        scaleZ: 1.2
+        model: assets/graveyard/bench.glb
+      - id: bench_1
+        x: 3.6
+        posZ: -1.5
+        rotY: -1.5708
+        scaleX: 1.2
+        scaleY: 1.2
+        scaleZ: 1.2
+        model: assets/graveyard/bench.glb
+      - id: hedge_e0
+        x: 6
+        posZ: 3.2
+        model: assets/town/hedge-large.glb
+      - id: hedge_e1
+        x: 6
+        posZ: -3.2
+        model: assets/town/hedge-large.glb
+      - id: lantern_0
+        x: -5.6
+        posZ: -5.6
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_1
+        x: 5.6
+        posZ: -5.6
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_2
+        x: -5.6
+        posZ: 5.6
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_3
+        x: 5.6
+        posZ: 5.6
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_4
+        x: -1.8
+        posZ: 9.5
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_5
+        x: 1.8
+        posZ: 9.5
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_6
+        x: -1.8
+        posZ: 14
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_7
+        x: 1.8
+        posZ: 14
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_8
+        x: 9.5
+        posZ: -1.8
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: lantern_9
+        x: 9.5
+        posZ: 1.8
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/town/lantern.glb
+      - id: fire_basket
+        x: -6.5
+        posZ: -0.6
+        scaleX: 1.4
+        scaleY: 1.4
+        scaleZ: 1.4
+        model: assets/graveyard/fire-basket.glb
+      - id: tree_0
+        x: -13.8284
+        posZ: -4.6987
+        rotY: 3.8164
+        scaleX: 2.5063
+        scaleY: 2.5063
+        scaleZ: 2.5063
+        model: assets/graveyard/pine.glb
+      - id: tree_1
+        x: -12.3581
+        posZ: -9.2343
+        rotY: 4.0091
+        scaleX: 1.7403
+        scaleY: 1.7403
+        scaleZ: 1.7403
+        model: assets/town/tree.glb
+      - id: tree_2
+        x: -6.2049
+        posZ: -15.7172
+        rotY: 1.8045
+        scaleX: 2.0805
+        scaleY: 2.0805
+        scaleZ: 2.0805
+        model: assets/graveyard/pine.glb
+      - id: tree_3
+        x: 10.6199
+        posZ: 8.4594
+        rotY: 5.0039
+        scaleX: 2.5342
+        scaleY: 2.5342
+        scaleZ: 2.5342
+        model: assets/town/tree-high-round.glb
+      - id: tree_4
+        x: -18.8971
+        posZ: 18.3685
+        rotY: 3.5599
+        scaleX: 2.5986
+        scaleY: 2.5986
+        scaleZ: 2.5986
+        model: assets/graveyard/pine-crooked.glb
+      - id: tree_5
+        x: -26.1389
+        posZ: 5.6367
+        rotY: 1.1502
+        scaleX: 1.7951
+        scaleY: 1.7951
+        scaleZ: 1.7951
+        model: assets/town/tree-high-round.glb
+      - id: tree_6
+        x: -11.9044
+        posZ: 7.104
+        rotY: 5.1496
+        scaleX: 1.8881
+        scaleY: 1.8881
+        scaleZ: 1.8881
+        model: assets/graveyard/pine.glb
+      - id: tree_7
+        x: -16.0385
+        posZ: -10.9854
+        rotY: 1.2819
+        scaleX: 2.1311
+        scaleY: 2.1311
+        scaleZ: 2.1311
+        model: assets/town/tree-high.glb
+      - id: tree_8
+        x: -19.9354
+        posZ: -11.0964
+        rotY: 5.718
+        scaleX: 2.1369
+        scaleY: 2.1369
+        scaleZ: 2.1369
+        model: assets/town/tree.glb
+      - id: tree_9
+        x: -4.0786
+        posZ: 14.5217
+        rotY: 2.5584
+        scaleX: 2.1326
+        scaleY: 2.1326
+        scaleZ: 2.1326
+        model: assets/graveyard/pine-crooked.glb
+      - id: tree_10
+        x: -20.247
+        posZ: 6.6415
+        rotY: 3.4364
+        scaleX: 2.1201
+        scaleY: 2.1201
+        scaleZ: 2.1201
+        model: assets/town/tree-high-round.glb
+      - id: tree_11
+        x: -9.111
+        posZ: 23.6039
+        rotY: 2.9108
+        scaleX: 2.195
+        scaleY: 2.195
+        scaleZ: 2.195
+        model: assets/graveyard/pine.glb
+      - id: tree_12
+        x: 5.9179
+        posZ: 14.272
+        rotY: 5.2505
+        scaleX: 2.3912
+        scaleY: 2.3912
+        scaleZ: 2.3912
+        model: assets/town/tree-high.glb
+      - id: tree_13
+        x: 0.8998
+        posZ: -16.3524
+        rotY: 5.5383
+        scaleX: 2.0849
+        scaleY: 2.0849
+        scaleZ: 2.0849
+        model: assets/town/tree.glb
+      - id: tree_15
+        x: 15.5054
+        posZ: -20.5703
+        rotY: 0.5466
+        scaleX: 2.5508
+        scaleY: 2.5508
+        scaleZ: 2.5508
+        model: assets/graveyard/pine.glb
+      - id: tree_16
+        x: -26.5565
+        posZ: 5.767
+        rotY: 1.7799
+        scaleX: 2.4573
+        scaleY: 2.4573
+        scaleZ: 2.4573
+        model: assets/graveyard/pine.glb
+      - id: tree_17
+        x: 17.525
+        posZ: 17.4648
+        rotY: 2.1401
+        scaleX: 1.8534
+        scaleY: 1.8534
+        scaleZ: 1.8534
+        model: assets/town/tree.glb
+      - id: tree_18
+        x: -11.0134
+        posZ: 13.6509
+        rotY: 0.3872
+        scaleX: 1.6912
+        scaleY: 1.6912
+        scaleZ: 1.6912
+        model: assets/town/tree.glb
+      - id: tree_19
+        x: -27.8303
+        posZ: -10.8891
+        rotY: 0.9388
+        scaleX: 1.633
+        scaleY: 1.633
+        scaleZ: 1.633
+        model: assets/town/tree-high-round.glb
+      - id: tree_20
+        x: -3.8553
+        posZ: 17.7908
+        rotY: 5.8396
+        scaleX: 1.7359
+        scaleY: 1.7359
+        scaleZ: 1.7359
+        model: assets/town/tree-high-round.glb
+      - id: tree_22
+        x: 17.5009
+        posZ: -10.2792
+        rotY: 2.5725
+        scaleX: 1.6042
+        scaleY: 1.6042
+        scaleZ: 1.6042
+        model: assets/graveyard/pine.glb
+      - id: tree_23
+        x: -12.9208
+        posZ: 6.1834
+        rotY: 1.5985
+        scaleX: 2.2065
+        scaleY: 2.2065
+        scaleZ: 2.2065
+        model: assets/graveyard/pine.glb
+      - id: tree_25
+        x: -2.1075
+        posZ: -18.3038
+        rotY: 0.3298
+        scaleX: 2.5061
+        scaleY: 2.5061
+        scaleZ: 2.5061
+        model: assets/town/tree-high-round.glb
+      - id: tree_26
+        x: -7.2699
+        posZ: 17.8191
+        rotY: 0.9629
+        scaleX: 2.4405
+        scaleY: 2.4405
+        scaleZ: 2.4405
+        model: assets/graveyard/pine.glb
+      - id: tree_27
+        x: -10.1204
+        posZ: -25.241
+        rotY: 4.1036
+        scaleX: 2.3836
+        scaleY: 2.3836
+        scaleZ: 2.3836
+        model: assets/town/tree.glb
+      - id: tree_28
+        x: -7.6511
+        posZ: 12.1839
+        rotY: 2.7151
+        scaleX: 2.3997
+        scaleY: 2.3997
+        scaleZ: 2.3997
+        model: assets/town/tree-high.glb
+      - id: tree_30
+        x: -9.9905
+        posZ: 13.035
+        rotY: 1.5068
+        scaleX: 1.8389
+        scaleY: 1.8389
+        scaleZ: 1.8389
+        model: assets/town/tree.glb
+      - id: tree_31
+        x: 11.9398
+        posZ: 26.149
+        rotY: 3.2253
+        scaleX: 1.887
+        scaleY: 1.887
+        scaleZ: 1.887
+        model: assets/graveyard/pine.glb
+      - id: tree_32
+        x: -6.7988
+        posZ: -20.5771
+        rotY: 0.8237
+        scaleX: 1.6772
+        scaleY: 1.6772
+        scaleZ: 1.6772
+        model: assets/graveyard/pine-crooked.glb
+      - id: tree_33
+        x: -16.5837
+        posZ: 0.3181
+        rotY: 5.5961
+        scaleX: 2.4022
+        scaleY: 2.4022
+        scaleZ: 2.4022
+        model: assets/graveyard/pine.glb
+      - id: tree_34
+        x: -14.9639
+        posZ: -7.4582
+        rotY: 0.6441
+        scaleX: 2.505
+        scaleY: 2.505
+        scaleZ: 2.505
+        model: assets/town/tree-high.glb
+      - id: tree_35
+        x: 11.2689
+        posZ: -23.2829
+        rotY: 3.69
+        scaleX: 2.5214
+        scaleY: 2.5214
+        scaleZ: 2.5214
+        model: assets/graveyard/pine.glb
+      - id: tree_36
+        x: -6.9355
+        posZ: -16.0204
+        rotY: 3.924
+        scaleX: 1.7938
+        scaleY: 1.7938
+        scaleZ: 1.7938
+        model: assets/town/tree-high.glb
+      - id: tree_37
+        x: 6.9027
+        posZ: 15.2513
+        rotY: 2.644
+        scaleX: 1.6436
+        scaleY: 1.6436
+        scaleZ: 1.6436
+        model: assets/town/tree-high.glb
+      - id: tree_38
+        x: -9.5841
+        posZ: 25.1143
+        rotY: 2.9468
+        scaleX: 1.7577
+        scaleY: 1.7577
+        scaleZ: 1.7577
+        model: assets/graveyard/pine.glb
+      - id: tree_39
+        x: 17.2011
+        posZ: -20.7746
+        rotY: 0.7524
+        scaleX: 1.8853
+        scaleY: 1.8853
+        scaleZ: 1.8853
+        model: assets/graveyard/pine.glb
+      - id: tree_40
+        x: 24.117
+        posZ: -16.204
+        rotY: 1.5648
+        scaleX: 2.1119
+        scaleY: 2.1119
+        scaleZ: 2.1119
+        model: assets/graveyard/pine.glb
+      - id: tree_41
+        x: 6.1899
+        posZ: -12.2691
+        rotY: 4.529
+        scaleX: 2.4775
+        scaleY: 2.4775
+        scaleZ: 2.4775
+        model: assets/graveyard/pine.glb
+      - id: tree_42
+        x: -22.4405
+        posZ: 17.8568
+        rotY: 5.0981
+        scaleX: 1.632
+        scaleY: 1.632
+        scaleZ: 1.632
+        model: assets/town/tree.glb
+      - id: tree_43
+        x: -2.6554
+        posZ: -23.3666
+        rotY: 0.0648
+        scaleX: 2.4865
+        scaleY: 2.4865
+        scaleZ: 2.4865
+        model: assets/town/tree-high.glb
+      - id: tree_44
+        x: -14.1212
+        posZ: 19.0149
+        rotY: 2.3801
+        scaleX: 2.0389
+        scaleY: 2.0389
+        scaleZ: 2.0389
+        model: assets/town/tree.glb
+      - id: tree_45
+        x: 21.7331
+        posZ: 15.9793
+        rotY: 2.5453
+        scaleX: 2.3764
+        scaleY: 2.3764
+        scaleZ: 2.3764
+        model: assets/town/tree-high-round.glb
+      - id: rock_1
+        x: -3.1125
+        posZ: -9.3696
+        rotY: 1.8352
+        scaleX: 0.8604
+        scaleY: 0.8604
+        scaleZ: 0.8604
+        model: assets/town/rock-large.glb
+      - id: rock_2
+        x: 8.6116
+        posZ: -7.9033
+        rotY: 4.7963
+        scaleX: 0.9839
+        scaleY: 0.9839
+        scaleZ: 0.9839
+        model: assets/town/rock-wide.glb
+      - id: rock_3
+        x: -2.7987
+        posZ: 16.386
+        rotY: 0.6246
+        scaleX: 1.1094
+        scaleY: 1.1094
+        scaleZ: 1.1094
+        model: assets/town/rock-wide.glb
+      - id: rock_4
+        x: -5.3174
+        posZ: -10.6911
+        rotY: 1.0878
+        scaleX: 1.4303
+        scaleY: 1.4303
+        scaleZ: 1.4303
+        model: assets/town/rock-wide.glb
+      - id: rock_5
+        x: 17.3938
+        posZ: -4.2539
+        rotY: 2.3635
+        scaleX: 0.8462
+        scaleY: 0.8462
+        scaleZ: 0.8462
+        model: assets/town/rock-large.glb
+      - id: rock_6
+        x: -12.847
+        posZ: 13.0446
+        rotY: 3.9756
+        scaleX: 1.0556
+        scaleY: 1.0556
+        scaleZ: 1.0556
+        model: assets/town/rock-large.glb
+      - id: rock_7
+        x: 12.1652
+        posZ: 9.9777
+        rotY: 1.3491
+        scaleX: 1.1358
+        scaleY: 1.1358
+        scaleZ: 1.1358
+        model: assets/town/rock-wide.glb
+      - id: rock_8
+        x: 10.2862
+        posZ: 6.8508
+        rotY: 4.7435
+        scaleX: 0.8446
+        scaleY: 0.8446
+        scaleZ: 0.8446
+        model: assets/town/rock-wide.glb
+      - id: rock_9
+        x: -7.0298
+        posZ: 12.237
+        rotY: 3.1617
+        scaleX: 0.9526
+        scaleY: 0.9526
+        scaleZ: 0.9526
+        model: assets/town/rock-wide.glb
+      - id: hill_0
+        x: 40.1241
+        posZ: 12.4118
+        rotY: 0.3
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_1
+        x: 25.1656
+        posZ: 33.6258
+        rotY: 0.9283
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_2
+        x: 0.5947
+        posZ: 41.9958
+        rotY: 1.5566
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_3
+        x: -24.2034
+        posZ: 34.3248
+        rotY: 2.185
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_4
+        x: -39.7566
+        posZ: 13.543
+        rotY: 2.8133
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_5
+        x: -40.1241
+        posZ: -12.4118
+        rotY: 3.4416
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_6
+        x: -25.1656
+        posZ: -33.6258
+        rotY: 4.0699
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_7
+        x: -0.5947
+        posZ: -41.9958
+        rotY: 4.6982
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_8
+        x: 24.2034
+        posZ: -34.3248
+        rotY: 5.3265
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: hill_9
+        x: 39.7566
+        posZ: -13.543
+        rotY: 5.9549
+        scaleX: 18
+        scaleY: 6
+        scaleZ: 18
+        model: assets/castle/ground-hills.glb
+        tint: '#9cc47a'
+      - id: keep_base
+        x: 10
+        posZ: -28
+        scaleX: 3.5
+        scaleY: 3.5
+        scaleZ: 3.5
+        model: assets/castle/tower-square-base.glb
+      - id: keep_mid
+        x: 10
+        "y": 3.535
+        posZ: -28
+        scaleX: 3.5
+        scaleY: 3.5
+        scaleZ: 3.5
+        model: assets/castle/tower-square-mid-windows.glb
+      - id: keep_top
+        x: 10
+        "y": 7.07
+        posZ: -28
+        scaleX: 3.5
+        scaleY: 3.5
+        scaleZ: 3.5
+        model: assets/castle/tower-square-top-roof-high.glb
+      - id: keep_flag
+        x: 10
+        "y": 11.725
+        posZ: -28
+        scaleX: 3.5
+        scaleY: 3.5
+        scaleZ: 3.5
+        model: assets/castle/flag.glb
+      - id: mill_base
+        x: -16
+        posZ: -10
+        scaleX: 2.4
+        scaleY: 2.4
+        scaleZ: 2.4
+        model: assets/castle/tower-hexagon-base.glb
+      - id: mill_mid
+        x: -16
+        "y": 3.144
+        posZ: -10
+        scaleX: 2.4
+        scaleY: 2.4
+        scaleZ: 2.4
+        model: assets/castle/tower-hexagon-mid.glb
+      - id: mill_roof
+        x: -16
+        "y": 4.248
+        posZ: -10
+        scaleX: 2.4
+        scaleY: 2.4
+        scaleZ: 2.4
+        model: assets/castle/tower-hexagon-roof.glb
+      - id: mill_blades
+        x: -14.512
+        "y": 3.72
+        posZ: -10
+        scaleX: 2.16
+        scaleY: 2.16
+        scaleZ: 2.16
+        model: assets/town/windmill.glb
+  - name: lamps
+    objects:
+      - id: lantern_0_light
+        x: -5.6
+        "y": 1.9
+        posZ: -5.6
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_1_light
+        x: 5.6
+        "y": 1.9
+        posZ: -5.6
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_2_light
+        x: -5.6
+        "y": 1.9
+        posZ: 5.6
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_3_light
+        x: 5.6
+        "y": 1.9
+        posZ: 5.6
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_4_light
+        x: -1.8
+        "y": 1.9
+        posZ: 9.5
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_5_light
+        x: 1.8
+        "y": 1.9
+        posZ: 9.5
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_6_light
+        x: -1.8
+        "y": 1.9
+        posZ: 14
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_7_light
+        x: 1.8
+        "y": 1.9
+        posZ: 14
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_8_light
+        x: 9.5
+        "y": 1.9
+        posZ: -1.8
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: lantern_9_light
+        x: 9.5
+        "y": 1.9
+        posZ: 1.8
+        light:
+          kind: point
+          color: '#ffb45c'
+          intensity: 0
+          range: 7
+      - id: fire_light
+        x: -6.5
+        "y": 1.2
+        posZ: -0.6
+        light:
+          kind: point
+          color: '#ff7a2e'
+          intensity: 0
+          range: 6
+  - name: people
+    objects:
+      - id: hero
+        posZ: 3.2
+        scaleX: 1.25
+        scaleY: 1.25
+        scaleZ: 1.25
+        model: assets/characters/character-knight.glb
+      - id: villager_walk
+        x: 3.25
+        rotY: 3.1416
+        scaleX: 1.25
+        scaleY: 1.25
+        scaleZ: 1.25
+        model: assets/characters/character-female-b.glb
+      - id: villager_stall
+        x: -5.9
+        posZ: 0.6
+        rotY: 1.5708
+        scaleX: 1.25
+        scaleY: 1.25
+        scaleZ: 1.25
+        model: assets/characters/character-male-e.glb
