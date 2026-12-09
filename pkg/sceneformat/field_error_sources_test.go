@@ -16,6 +16,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/tilemap"
 )
 
 // wantFieldError checks that err carries a *FieldError at path, that its message is msg, and, when object is not empty, that the FieldError sits directly inside the *ObjectError for that object.
@@ -390,4 +391,42 @@ func objectAt(doc *sceneformat.SceneDoc, p []string) string {
 		o = &o.Children[ci]
 	}
 	return o.ID
+}
+
+func TestLDtkLevelFieldErrors(t *testing.T) {
+	fsAssets := sceneformat.FSAssets{FS: fstest.MapFS{
+		"maps/caves.ldtk": &fstest.MapFile{Data: []byte(caveLDtk)},
+		"maps/bad.ldtk":   &fstest.MapFile{Data: []byte(`{"levels": [{"identifier": "Level_0", "pxWid": 32, "pxHei": 16}]}`)},
+	}}
+	layer := func(src, level string) *sceneformat.SceneDoc {
+		return &sceneformat.SceneDoc{Version: 2, Layers: []sceneformat.LayerDoc{{Name: "bg"}, {Name: "ground", Tilemap: &sceneformat.TilemapDoc{Source: src, Level: level}}}}
+	}
+	ref := &sceneformat.SceneDoc{Version: 2, Tilemaps: map[string]*sceneformat.TilemapDoc{"cave": {Source: "maps/caves.ldtk", Level: "Level_9"}}, Layers: []sceneformat.LayerDoc{{Name: "ground", Tilemap: &sceneformat.TilemapDoc{Ref: "cave"}}}}
+	lp := []string{"layers", "1", "tilemap"}
+	missing := `sceneformat: layer "ground" tilemap source "maps/caves.ldtk": maps/caves.ldtk:7:2: levels: level "Level_9" not found; fix: pass the identifier of a level in the project, or an empty one for the first level`
+	cases := []struct {
+		name     string
+		doc      *sceneformat.SceneDoc
+		path     []string
+		msg      string
+		notFound bool
+	}{
+		{"missing level", layer("maps/caves.ldtk", "Level_9"), at(lp, "level"), missing, true},
+		{"ref missing level", ref, []string{"tilemaps", "cave", "level"}, missing, true},
+		{"level that does not build", layer("maps/bad.ldtk", "Level_0"), at(lp, "source"), "", false},
+		{"missing source", layer("maps/gone.ldtk", "Level_9"), at(lp, "source"), `sceneformat: layer "ground" tilemap source "maps/gone.ldtk": read "maps/gone.ldtk": open maps/gone.ldtk: file does not exist`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := sceneformat.Build(tc.doc, fsAssets)
+			msg := tc.msg
+			if msg == "" && err != nil {
+				msg = err.Error()
+			}
+			wantFieldError(t, err, "", tc.path, msg)
+			if got := errors.Is(err, tilemap.ErrLevelNotFound); got != tc.notFound {
+				t.Fatalf("errors.Is(%v, tilemap.ErrLevelNotFound) = %v, want %v", err, got, tc.notFound)
+			}
+		})
+	}
 }

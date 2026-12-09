@@ -2,6 +2,7 @@ package sceneformat
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -1015,7 +1016,7 @@ type tilemapBuilder struct {
 	tilesets map[string]*tilemap.TilesetDoc
 }
 
-// build builds layer bl's tilemap tm, found at path in the document, into bl.Tilemap or bl.Map and returns the tilemap's pixel width and height. Its failures are *FieldError values at the field of the tilemap at fault, or at its source for a map loaded from one.
+// build builds layer bl's tilemap tm, found at path in the document, into bl.Tilemap or bl.Map and returns the tilemap's pixel width and height. Its failures are *FieldError values at the field of the tilemap at fault, or at its source for a map loaded from one, except an LDtk level the source does not hold (tilemap.ErrLevelNotFound), which is at its level.
 func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc, path []string) (float32, float32, error) {
 	resolved := tm
 	if resolved.IsRef() {
@@ -1048,6 +1049,10 @@ func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc, path []string) (f
 			resolved = loaded
 		} else {
 			m, err := b.external(where, resolved)
+			if errors.Is(err, tilemap.ErrLevelNotFound) {
+				// The source loaded, but it holds no level of that name, so the level field is the one at fault.
+				return 0, 0, &FieldError{Path: at(loc.path, "level"), Err: err}
+			}
 			if err != nil {
 				return 0, 0, loc.err(err)
 			}
@@ -1273,7 +1278,7 @@ func buildTilemapBatch(layerName string, resolved *TilemapDoc, getAtlas func(str
 	return &sprite.Batch{Atlas: atlas, Sprites: sprites}, float32(resolved.Width) * float32(resolved.TileWidth), float32(resolved.Height) * float32(resolved.TileHeight), nil
 }
 
-// tilemapLoc locates the fields of a layer's tilemap in the document: path is the tilemap's own document path (layers.<n>.tilemap, or tilemaps.<name> for a ref), and source marks a map loaded from its source, whose failures are all located at that source field because the loaded map is not part of the document.
+// tilemapLoc locates the fields of a layer's tilemap in the document: path is the tilemap's own document path (layers.<n>.tilemap, or tilemaps.<name> for a ref), and source marks a map loaded from its source, whose failures are all located at that source field because the loaded map is not part of the document (build puts an LDtk level the source lacks at the level field instead).
 type tilemapLoc struct {
 	path   []string
 	source bool

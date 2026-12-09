@@ -2,6 +2,7 @@ package tilemap
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -16,6 +17,9 @@ const (
 	// maxLDtkTotalTiles caps the total dense tile cells allocated across one LoadLDtk or LoadLDtkAll call (64 Mi cells, 256 MiB of uint32 GIDs).
 	maxLDtkTotalTiles = 64 << 20
 )
+
+// ErrLevelNotFound is the error, matched with errors.Is, that LoadLDtk and LoadLDtkWith return when the project has levels but none whose identifier is the one asked for. It sits under the *loaderr.Error that locates the problem, whose message is unchanged: level "<identifier>" not found.
+var ErrLevelNotFound = errors.New("tilemap: level not found")
 
 // LevelNeighbour describes one adjacent or overlapping level in a multi-level world (such as an LDtk project).
 type LevelNeighbour struct {
@@ -83,7 +87,7 @@ func loadLDtk(data []byte, levelIdentifier string, opts LDtkOptions) (*Tilemap, 
 				}
 			}
 			if index < 0 {
-				return nil, loaderr.Errorf("levels", "pass the identifier of a level in the project, or an empty one for the first level", "level %q not found", levelIdentifier)
+				return nil, levelNotFound("levels", levelIdentifier)
 			}
 		}
 		var totalTiles int
@@ -100,10 +104,15 @@ func loadLDtk(data []byte, levelIdentifier string, opts LDtkOptions) (*Tilemap, 
 			}
 		}
 		if levelIdentifier != "" {
-			return nil, loaderr.Errorf("worlds", "pass the identifier of a level in the project, or an empty one for the first level", "level %q not found", levelIdentifier)
+			return nil, levelNotFound("worlds", levelIdentifier)
 		}
 	}
 	return nil, loaderr.Errorf("levels", "add a level to the project in LDtk", "project contains no levels")
+}
+
+// levelNotFound is the error for a level identifier that the project at field does not hold, wrapping ErrLevelNotFound.
+func levelNotFound(field, identifier string) *loaderr.Error {
+	return &loaderr.Error{Field: field, Problem: fmt.Sprintf("level %q not found", identifier), Fix: "pass the identifier of a level in the project, or an empty one for the first level", Err: ErrLevelNotFound}
 }
 
 // LoadLDtkAll parses an LDtk JSON project and builds a Tilemap for every level, keyed by level identifier.
