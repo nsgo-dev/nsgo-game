@@ -205,8 +205,10 @@ type CellError struct {
 	Err  error
 }
 
+// Error returns Err's message.
 func (e *CellError) Error() string { return e.Err.Error() }
 
+// Unwrap returns Err, so errors.Is and errors.As reach the underlying failure.
 func (e *CellError) Unwrap() error { return e.Err }
 
 // cellFile returns the path inside StreamerConfig.FS of the cell fragment the manifest names as relFile: relFile joined to the manifest's directory, which is empty for StreamerConfig.Result.
