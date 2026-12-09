@@ -344,7 +344,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extTextureBasisU,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual,
-			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider:
+			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
 				if _, err := doc.SpringBone(); err != nil {
@@ -1006,6 +1006,11 @@ func (d *Document) loadMaterials(raws []rawMaterial) (err error) {
 		}
 		if err := d.parseMaterialExtensions(&mat, i, rm.Extensions); err != nil {
 			return err
+		}
+		if raw, ok := rm.Extensions[ExtMaterialsPBRSpecularGlossiness]; ok && rm.PBRMetallicRoughness == nil {
+			if err := d.convertSpecularGlossiness(&mat, raw); err != nil {
+				return fmt.Errorf("gltf: material %d %w", i, err)
+			}
 		}
 		d.Materials[i] = mat
 	}

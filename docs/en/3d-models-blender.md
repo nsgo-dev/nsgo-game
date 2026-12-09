@@ -239,12 +239,13 @@ Both decoders charge their output and working memory to the same per-load budget
 
 ## Material extensions
 
-`game/gltf` accepts four material extensions in `extensionsUsed` and `extensionsRequired`:
+`game/gltf` accepts five material extensions in `extensionsUsed` and `extensionsRequired`:
 
 - **`KHR_materials_unlit`**: sets `Material.Unlit`.
 - **`KHR_materials_emissive_strength`**: `Material.EmissiveStrength()` returns the multiplier for `EmissiveFactor`, 1 when the extension or its `emissiveStrength` is omitted, and an error when the payload is not an object or the value is not a finite number >= 0.
 - **`KHR_materials_clearcoat`**: populates `Material.Clearcoat` (`*Clearcoat`) with `Factor`, `RoughnessFactor`, `Texture`, `RoughnessTexture`, and `NormalTexture` (including `Scale`, `TexCoord`, and `KHR_texture_transform`), rejecting out-of-range factors or invalid texture references at load time.
 - **`KHR_materials_transmission`**: populates `Material.Transmission` (`*Transmission`) with `Factor` and `Texture` (including `TexCoord` and `KHR_texture_transform`), rejecting out-of-range factors or invalid texture references at load time.
+- **`KHR_materials_pbrSpecularGlossiness`** (archived, common in pre-2021 exports): a material without `pbrMetallicRoughness` is converted to metallic-roughness at load time with the Babylon.js approximation: `diffuseTexture` becomes `BaseColorTexture`, roughness is `1 - glossiness`, and metallic and base colour are solved from the diffuse and specular colours. A `specularGlossinessTexture` contributes its average specular and glossiness to those factors rather than a texture. `Material.ConvertedFrom` names the extension so tools can report the conversion.
 
 ## Baked lightmaps
 

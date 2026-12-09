@@ -192,7 +192,9 @@ type Material struct {
 	Unlit                    bool          // KHR_materials_unlit
 	Clearcoat                *Clearcoat    // KHR_materials_clearcoat
 	Transmission             *Transmission // KHR_materials_transmission
-	Extras                   json.RawMessage
+	// ConvertedFrom names the material model Load converted the metallic-roughness fields from, such as [ExtMaterialsPBRSpecularGlossiness] for a material that had no pbrMetallicRoughness, and is empty when the file supplied them directly.
+	ConvertedFrom string
+	Extras        json.RawMessage
 	// Extensions keeps unsupported optional extension payloads by name.
 	Extensions map[string]json.RawMessage
 }

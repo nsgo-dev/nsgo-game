@@ -239,12 +239,13 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 
 ## 材质扩展
 
-`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的四个材质扩展：
+`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的五个材质扩展：
 
 - **`KHR_materials_unlit`**：设置 `Material.Unlit`。
 - **`KHR_materials_emissive_strength`**：`Material.EmissiveStrength()` 返回 `EmissiveFactor` 的倍率；扩展或其 `emissiveStrength` 省略时为 1，载荷不是对象或数值不是 >= 0 的有限数时返回错误。
 - **`KHR_materials_clearcoat`**：解析到 `Material.Clearcoat`（`*Clearcoat`），包含 `Factor`、`RoughnessFactor`、`Texture`、`RoughnessTexture` 与 `NormalTexture`（完整支持 `Scale`、`TexCoord` 与 `KHR_texture_transform`），加载时拒绝越界因子或无效贴图引用。
 - **`KHR_materials_transmission`**：解析到 `Material.Transmission`（`*Transmission`），包含 `Factor` 与 `Texture`（完整支持 `TexCoord` 与 `KHR_texture_transform`），加载时拒绝越界因子或无效贴图引用。
+- **`KHR_materials_pbrSpecularGlossiness`**（已归档，常见于 2021 年以前导出的模型）：没有 `pbrMetallicRoughness` 的材质在加载时按 Babylon.js 的近似转换为金属度-粗糙度：`diffuseTexture` 成为 `BaseColorTexture`，粗糙度为 `1 - glossiness`，金属度与基础色由漫反射色和镜面色求解。`specularGlossinessTexture` 以其平均镜面色和光泽度计入这些因子，而不是作为贴图使用。`Material.ConvertedFrom` 记录该扩展名，供工具报告这次转换。
 
 ## 烘焙光照贴图
 
