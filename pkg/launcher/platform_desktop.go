@@ -68,8 +68,10 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		LaunchGame: func(game LibraryGame, logf func(LogLevel, string), onExit func(error)) error {
 			return launchGameDesktop(pm, game, logf, onExit)
 		},
-		FetchCommunityProjects: fetchCommunityProjectsDesktop,
-		ClearCache:             clearCacheDesktop,
+		FetchCommunityProjects:   fetchCommunityProjectsDesktop,
+		FetchCommunityRelease:    fetchCommunityReleaseDesktop,
+		DownloadCommunityProject: downloadCommunityProjectDesktop,
+		ClearCache:               clearCacheDesktop,
 	}
 }
 

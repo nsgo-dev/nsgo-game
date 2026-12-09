@@ -176,6 +176,13 @@ type Launcher struct {
 	communitySource   string
 	communityFetched  time.Time
 	communityCloning  string
+	communityReleases map[string]CommunityRelease
+	communityProbing  map[string]bool
+	communityDlSlug   string
+	communityDlPct    int
+	communityDlStage  string
+	communityDlBytes  int64
+	communityDlTotal  int64
 
 	// Library
 	games          []LibraryGame
@@ -344,6 +351,12 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.FetchCommunityProjects != nil {
 		hooks.FetchCommunityProjects = opts.Hooks.FetchCommunityProjects
+	}
+	if opts.Hooks.FetchCommunityRelease != nil {
+		hooks.FetchCommunityRelease = opts.Hooks.FetchCommunityRelease
+	}
+	if opts.Hooks.DownloadCommunityProject != nil {
+		hooks.DownloadCommunityProject = opts.Hooks.DownloadCommunityProject
 	}
 	if opts.Hooks.ClearCache != nil {
 		hooks.ClearCache = opts.Hooks.ClearCache
@@ -550,9 +563,11 @@ func New(opts Options) *Launcher {
 		activity:        initActivity,
 		setSection:      "general",
 		updStatus:       "idle",
-		logs:            initLogs,
-		gitStatuses:     map[string]GitRepoStatus{},
-		pluginsByID:     map[string]*registeredPlugin{},
+		logs:              initLogs,
+		gitStatuses:       map[string]GitRepoStatus{},
+		communityReleases: map[string]CommunityRelease{},
+		communityProbing:  map[string]bool{},
+		pluginsByID:       map[string]*registeredPlugin{},
 		catalogPlugins:  defaultCatalogPlugins(),
 		pluginsTab:      "installed",
 	}
@@ -1063,6 +1078,7 @@ func (l *Launcher) Navigate(v View) {
 		l.notify(subs)
 		l.emitEvent(Event{Kind: EventViewChanged, View: v})
 		l.RefreshCommunityProjects(false)
+		l.ProbeVisibleCommunityGames()
 		return
 	}
 	subs := l.bumpLocked()

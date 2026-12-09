@@ -12,7 +12,7 @@ import (
 func communityView(l *Launcher) core.Node {
 	cs := l.Community()
 	if cs.HasSelected {
-		return communityDetailView(l, cs.Selected, cs.CloningSlug)
+		return communityDetailView(l, cs, cs.Selected)
 	}
 	zh := l.Language() != LanguageEN
 	lang := l.Language()
@@ -257,7 +257,7 @@ func communityView(l *Launcher) core.Node {
 	default:
 		cards := make([]core.Node, 0, len(cs.Projects))
 		for _, p := range cs.Projects {
-			cards = append(cards, communityProjectCard(l, p, lang, zh))
+			cards = append(cards, communityProjectCard(l, cs, p, lang, zh))
 		}
 		body = core.View{
 			TestID: "community-grid",
@@ -333,7 +333,7 @@ func communityAvatarTile(p CommunityProject, size core.Points) core.Node {
 	}
 }
 
-func communityProjectCard(l *Launcher, p CommunityProject, lang Language, zh bool) core.Node {
+func communityProjectCard(l *Launcher, cs CommunityState, p CommunityProject, lang Language, zh bool) core.Node {
 	proj := p
 	var shotNode core.Node
 	if proj.ScreenshotURL != "" {
@@ -463,11 +463,7 @@ func communityProjectCard(l *Launcher, p CommunityProject, lang Language, zh boo
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Padding: core.Edges{Top: 2}},
 						Children: []core.Node{
 							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: platTags},
-							ghostBtn("community-open-url-"+proj.Slug, l.tr("访问", "Visit"), colAccentText, 24, func() {
-								if proj.URL != "" {
-									l.OpenURL(proj.URL)
-								}
-							}),
+							communityCardAction(l, cs, proj),
 						},
 					},
 				},
@@ -476,9 +472,52 @@ func communityProjectCard(l *Launcher, p CommunityProject, lang Language, zh boo
 	}
 }
 
-func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) core.Node {
+func communityCardAction(l *Launcher, cs CommunityState, proj CommunityProject) core.Node {
+	if inst, ok := cs.InstalledBySlug[proj.Slug]; ok {
+		lbl := l.tr("启动", "Play")
+		bg, fg := core.RGBA(0x10B981, 0.14), colLive
+		if inst.State == GameRunning {
+			lbl = l.tr("停止", "Stop")
+			bg, fg = colField, colText
+		}
+		return studioBtn("community-play-"+proj.Slug, lbl, lucide.Play, bg, fg, core.RGBA(0x10B981, 0.35), 26, 9, 11, 600, func() {
+			l.TriggerGameAction(inst.Title)
+		})
+	}
+	if cs.DownloadingSlug == proj.Slug {
+		lbl := fmt.Sprintf(l.tr("下载 %d%%", "%d%%"), cs.DownloadPercent)
+		if cs.DownloadStage == "resolving" {
+			lbl = l.tr("解析中...", "Resolving...")
+		} else if cs.DownloadStage == "installing" {
+			lbl = l.tr("安装中...", "Installing...")
+		}
+		return badgePill(lbl, core.RGBA(0x2563EB, 0.14), colAccentText, true)
+	}
+	if proj.supportsHostPC() {
+		rel, probed := cs.Releases[proj.Repo]
+		if !probed || rel.HostAsset != nil {
+			lbl := l.tr("下载 PC 版", "Download")
+			if probed && rel.HostAsset != nil && rel.HostAsset.Size > 0 {
+				lbl = l.tr("下载 · ", "Download · ") + formatByteSize(rel.HostAsset.Size)
+			}
+			return studioBtn("community-download-"+proj.Slug, lbl, lucide.Download, colAccent, colWhite, colClear, 26, 9, 11, 600, func() {
+				l.DownloadCommunityProject(proj.Slug)
+			})
+		}
+	}
+	return ghostBtn("community-open-url-"+proj.Slug, l.tr("访问", "Visit"), colAccentText, 24, func() {
+		if proj.URL != "" {
+			l.OpenURL(proj.URL)
+		}
+	})
+}
+
+func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) core.Node {
 	zh := l.Language() != LanguageEN
 	lang := l.Language()
+	rel, probed := cs.Releases[p.Repo]
+	inst, isInstalled := cs.InstalledBySlug[p.Slug]
+	isDownloading := cs.DownloadingSlug == p.Slug
 
 	metaBadges := []core.Node{
 		badgePill(communityGroupLabel(p.Group, zh), colField, colBody, false),
@@ -488,6 +527,9 @@ func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) co
 	}
 	if p.Stars > 0 {
 		metaBadges = append(metaBadges, badgePill(fmt.Sprintf("★ %d", p.Stars), core.RGBA(0xF59E0B, 0.14), colWarn, true))
+	}
+	if rel.Tag != "" {
+		metaBadges = append(metaBadges, badgePill(rel.Tag, core.RGBA(0x10B981, 0.14), colLive, true))
 	}
 	if p.License != "" {
 		metaBadges = append(metaBadges, badgePill(p.License, colField, colSecondary, true))
@@ -501,11 +543,57 @@ func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) co
 		platNodes = append(platNodes, badgePill(communityPlatformLabel(pl), colField, colBody, false))
 	}
 
-	actions := make([]core.Node, 0, 4)
-	if p.URL != "" {
-		actions = append(actions, primaryBtn("community-detail-homepage", l.tr("打开项目主页", "Open Homepage"), lucide.ExternalLink, 34, func() {
-			l.OpenURL(p.URL)
+	actions := make([]core.Node, 0, 5)
+	hasPrimary := false
+	if isInstalled {
+		playLbl := l.tr("启动游戏", "Play Now")
+		if inst.State == GameRunning {
+			playLbl = l.tr("停止运行", "Stop")
+		}
+		actions = append(actions, primaryBtn("community-detail-play", playLbl, lucide.Play, 34, func() {
+			l.TriggerGameAction(inst.Title)
 		}))
+		actions = append(actions, outlineBtn("community-detail-library", l.tr("在游戏库查看", "View in Library"), colText, colFieldRim, 34, func() {
+			l.Navigate(ViewLibrary)
+		}))
+		hasPrimary = true
+	} else if p.supportsHostPC() && (!probed || rel.HostAsset != nil) {
+		dlLbl := fmt.Sprintf(l.tr("直接下载 %s 版", "Download for %s"), hostPlatformDisplayName())
+		if probed && rel.HostAsset != nil {
+			parts := []string{}
+			if rel.Tag != "" {
+				parts = append(parts, rel.Tag)
+			}
+			if rel.HostAsset.Size > 0 {
+				parts = append(parts, formatByteSize(rel.HostAsset.Size))
+			}
+			if len(parts) > 0 {
+				dlLbl = fmt.Sprintf("%s (%s)", dlLbl, strings.Join(parts, " · "))
+			}
+		}
+		if isDownloading {
+			dlLbl = fmt.Sprintf(l.tr("下载中 %d%%...", "Downloading %d%%..."), cs.DownloadPercent)
+			if cs.DownloadStage == "resolving" {
+				dlLbl = l.tr("正在查询发行版...", "Resolving release...")
+			} else if cs.DownloadStage == "installing" {
+				dlLbl = l.tr("正在安装到游戏库...", "Installing...")
+			}
+		}
+		actions = append(actions, primaryBtn("community-detail-download", dlLbl, lucide.Download, 34, func() {
+			l.DownloadCommunityProject(p.Slug)
+		}))
+		hasPrimary = true
+	}
+	if p.URL != "" {
+		if !hasPrimary {
+			actions = append(actions, primaryBtn("community-detail-homepage", l.tr("打开项目主页", "Open Homepage"), lucide.ExternalLink, 34, func() {
+				l.OpenURL(p.URL)
+			}))
+		} else {
+			actions = append(actions, outlineBtn("community-detail-homepage", l.tr("打开项目主页", "Open Homepage"), colText, colFieldRim, 34, func() {
+				l.OpenURL(p.URL)
+			}))
+		}
 	}
 	if p.Repo != "" {
 		repoURL := "https://github.com/" + p.Repo
@@ -513,10 +601,10 @@ func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) co
 			l.OpenURL(repoURL)
 		}))
 		cloneLbl := l.tr("克隆并导入工作台", "Clone & Import")
-		if cloningSlug == p.Slug {
+		if cs.CloningSlug == p.Slug {
 			cloneLbl = l.tr("克隆中...", "Cloning...")
 		}
-		actions = append(actions, studioBtn("community-detail-clone", cloneLbl, lucide.Download, colBtn, colText, colBtnRim, 34, 12, 13, 500, func() {
+		actions = append(actions, studioBtn("community-detail-clone", cloneLbl, lucide.GitBranch, colBtn, colText, colBtnRim, 34, 12, 13, 500, func() {
 			l.CloneCommunityProject(p.Slug)
 		}))
 		copyLbl := l.tr("复制仓库地址", "Copy Repo")
@@ -526,6 +614,55 @@ func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) co
 		actions = append(actions, outlineBtn("community-detail-copy", copyLbl, colSecondary, colFieldRim, 34, func() {
 			l.CopySnippet("community-repo-"+p.Slug, repoURL)
 		}))
+	}
+
+	var downloadPanel core.Node
+	if isDownloading {
+		pct := float32(cs.DownloadPercent)
+		stageTxt := fmt.Sprintf(l.tr("正在下载 %s PC 发行版 · %d%%", "Downloading %s PC release · %d%%"), hostPlatformDisplayName(), cs.DownloadPercent)
+		if cs.DownloadTotal > 0 {
+			stageTxt = fmt.Sprintf(l.tr("正在下载 · %d%% (%s / %s)", "Downloading · %d%% (%s / %s)"), cs.DownloadPercent, formatByteSize(cs.DownloadBytes), formatByteSize(cs.DownloadTotal))
+		}
+		if cs.DownloadStage == "resolving" {
+			stageTxt = l.tr("正在查询最新 GitHub 发行版...", "Resolving latest GitHub release...")
+		} else if cs.DownloadStage == "installing" {
+			stageTxt = l.tr("下载完成，正在安装到本地游戏库...", "Download complete, installing to Game Library...")
+		}
+		downloadPanel = core.View{
+			TestID: "community-detail-download-progress",
+			Style: core.Style{
+				Width:        core.Pct(100),
+				Padding:      core.Symmetric(10, 14),
+				Gap:          8,
+				Background:   core.RGBA(0x2563EB, 0.08),
+				BorderWidth:  1,
+				BorderColor:  core.RGBA(0x2563EB, 0.30),
+				CornerRadius: 8,
+			},
+			Children: []core.Node{
+				core.Text{Content: stageTxt, Style: core.Style{FontSize: 12, FontWeight: 500, Color: colAccentText}},
+				ui.Progress{
+					Value: func() float32 { return pct },
+					Label: l.tr("下载进度", "Download progress"),
+					Style: core.Style{Width: core.Pct(100)},
+				},
+			},
+		}
+	} else if !isInstalled && p.supportsHostPC() && probed && rel.HostAsset == nil {
+		hint := fmt.Sprintf(l.tr("该仓库暂未发布 %s 预编译 PC 安装包，可点击「克隆并导入工作台」直接本地运行。", "No prebuilt %s package published yet; use Clone & Import to run locally."), hostPlatformDisplayName())
+		downloadPanel = core.View{
+			Style: core.Style{
+				Width:        core.Pct(100),
+				Padding:      core.Symmetric(8, 12),
+				Background:   colField,
+				BorderWidth:  1,
+				BorderColor:  colCardBorder,
+				CornerRadius: 6,
+			},
+			Children: []core.Node{
+				core.Text{Content: hint, Style: core.Style{FontSize: 12, Color: colSecondary}},
+			},
+		}
 	}
 
 	var heroShot core.Node
@@ -550,6 +687,45 @@ func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) co
 		}
 	}
 
+	detailCardKids := []core.Node{
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 14},
+			Children: []core.Node{
+				communityAvatarTile(p, 52),
+				core.View{
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 6},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Wrap: core.Wrap, Gap: 10},
+							Children: []core.Node{
+								core.Text{Content: p.Name, Style: core.Style{FontSize: 22, FontWeight: 700, Color: colText}},
+								core.Text{Content: "@" + p.Author, Style: core.Style{FontSize: 13, Color: colMuted}},
+							},
+						},
+						core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: metaBadges},
+					},
+				},
+			},
+		},
+		core.Text{
+			Content: p.localizedDescription(lang),
+			Style:   core.Style{FontSize: 14, Color: colBody, LineHeight: 22},
+		},
+		core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
+			Children: append([]core.Node{
+				core.Text{Content: l.tr("支持平台：", "Platforms:"), Style: core.Style{FontSize: 12, Color: colMuted}},
+			}, platNodes...),
+		},
+	}
+	if downloadPanel != nil {
+		detailCardKids = append(detailCardKids, downloadPanel)
+	}
+	detailCardKids = append(detailCardKids, core.View{
+		Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10, Padding: core.Edges{Top: 4}},
+		Children: actions,
+	})
+
 	contentKids := []core.Node{
 		core.View{
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
@@ -572,41 +748,7 @@ func communityDetailView(l *Launcher, p CommunityProject, cloningSlug string) co
 				BorderColor:  colCardBorder,
 				CornerRadius: 10,
 			},
-			Children: []core.Node{
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 14},
-					Children: []core.Node{
-						communityAvatarTile(p, 52),
-						core.View{
-							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 6},
-							Children: []core.Node{
-								core.View{
-									Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Wrap: core.Wrap, Gap: 10},
-									Children: []core.Node{
-										core.Text{Content: p.Name, Style: core.Style{FontSize: 22, FontWeight: 700, Color: colText}},
-										core.Text{Content: "@" + p.Author, Style: core.Style{FontSize: 13, Color: colMuted}},
-									},
-								},
-								core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: metaBadges},
-							},
-						},
-					},
-				},
-				core.Text{
-					Content: p.localizedDescription(lang),
-					Style:   core.Style{FontSize: 14, Color: colBody, LineHeight: 22},
-				},
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8},
-					Children: append([]core.Node{
-						core.Text{Content: l.tr("支持平台：", "Platforms:"), Style: core.Style{FontSize: 12, Color: colMuted}},
-					}, platNodes...),
-				},
-				core.View{
-					Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10, Padding: core.Edges{Top: 4}},
-					Children: actions,
-				},
-			},
+			Children: detailCardKids,
 		},
 	}
 	if heroShot != nil {

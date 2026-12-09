@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1032,48 +1033,132 @@ func parseHexColorOrDefault(s string, fallback uint32) uint32 {
 	return out
 }
 
+// installedLibraryManifest is the plain-text YAML metadata written to <gamesDir>/.nsgo-library/<slug>.yaml
+// when a community PC release is downloaded and installed.
+type installedLibraryManifest struct {
+	Version     int    `yaml:"version"`
+	Slug        string `yaml:"slug"`
+	Title       string `yaml:"title"`
+	Description string `yaml:"description,omitempty"`
+	Developer   string `yaml:"developer,omitempty"`
+	Repo        string `yaml:"repo,omitempty"`
+	VersionTag  string `yaml:"versionTag,omitempty"`
+	Path        string `yaml:"path"`
+	Platforms   string `yaml:"platforms,omitempty"`
+	CoverURL    string `yaml:"coverURL,omitempty"`
+	WebURL      string `yaml:"webURL,omitempty"`
+}
+
+func parseInstalledLibraryManifest(raw []byte) (installedLibraryManifest, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	var m installedLibraryManifest
+	if err := dec.Decode(&m); err != nil {
+		return installedLibraryManifest{}, err
+	}
+	if m.Version != 1 || strings.TrimSpace(m.Slug) == "" || strings.TrimSpace(m.Path) == "" {
+		return installedLibraryManifest{}, fmt.Errorf("invalid installed library manifest")
+	}
+	return m, nil
+}
+
 // DiscoverLocalGames scans gamesDir (and optional workspace projects) for locally playable games.
 func DiscoverLocalGames(gamesDir string, projects []Project) ([]LibraryGame, int64) {
 	var out []LibraryGame
 	seen := map[string]bool{}
+	seenPaths := map[string]bool{}
 	var totalBytes int64
 
-	// 1. Scan gamesDir for installed game folders / .app bundles.
+	// 1. Read installed community PC game manifests from <gamesDir>/.nsgo-library/*.yaml.
 	if exp := expandHome(strings.TrimSpace(gamesDir)); exp != "" {
+		metaDir := filepath.Join(exp, ".nsgo-library")
+		if metaEntries, err := os.ReadDir(metaDir); err == nil {
+			for _, ent := range metaEntries {
+				if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".yaml") {
+					continue
+				}
+				raw, rerr := os.ReadFile(filepath.Join(metaDir, ent.Name()))
+				if rerr != nil {
+					continue
+				}
+				m, perr := parseInstalledLibraryManifest(raw)
+				if perr != nil {
+					continue
+				}
+				resolvedPath := expandHome(m.Path)
+				if _, serr := os.Stat(resolvedPath); serr != nil {
+					continue
+				}
+				cleanPath := filepath.Clean(resolvedPath)
+				if seen[m.Slug] || seenPaths[cleanPath] {
+					continue
+				}
+				seen[m.Slug] = true
+				seenPaths[cleanPath] = true
+				desc := m.Description
+				if desc == "" {
+					desc = "从社区下载安装的本地 PC 游戏。"
+				}
+				out = append(out, LibraryGame{
+					ID:          m.Slug,
+					Title:       m.Title,
+					Description: desc,
+					Developer:   m.Developer,
+					Repo:        m.Repo,
+					Path:        m.Path,
+					Platforms:   m.Platforms,
+					Version:     m.VersionTag,
+					CoverURL:    m.CoverURL,
+					WebURL:      m.WebURL,
+					State:       GameInstalled,
+					AccentColor: 0x2563EB,
+				})
+			}
+		}
+
+		// 2. Scan gamesDir for installed game folders / .app bundles.
 		if entries, err := os.ReadDir(exp); err == nil {
 			for _, ent := range entries {
+				if strings.HasPrefix(ent.Name(), ".") {
+					continue
+				}
 				full := filepath.Join(exp, ent.Name())
+				cleanFull := filepath.Clean(full)
 				if ent.IsDir() {
-					if strings.HasSuffix(strings.ToLower(ent.Name()), ".app") {
-						title := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
-						id := strings.ToLower(strings.ReplaceAll(title, " ", "-"))
-						if !seen[id] {
-							seen[id] = true
-							out = append(out, LibraryGame{
-								ID:          id,
-								Title:       title,
-								Description: "本地已安装的应用程序包。",
-								Path:        shortenHome(full),
-								Platforms:   "macOS",
-								State:       GameInstalled,
-								AccentColor: 0x3B82F6,
-							})
-						}
-					} else if insp, err := InspectProjectDir(full); err == nil && (insp.HasGameYAML || insp.HasNSGoYAML) {
-						id := strings.ToLower(strings.ReplaceAll(insp.Name, " ", "-"))
-						if !seen[id] {
-							seen[id] = true
-							out = append(out, LibraryGame{
-								ID:          id,
-								Title:       insp.Name,
-								Description: "本地目录中的 NSGo 游戏项目。",
-								Repo:        filepath.Base(full),
-								Path:        shortenHome(full),
-								Engine:      "NSGo " + insp.EngineVer,
-								Version:     insp.Version,
-								State:       GameInstalled,
-								AccentColor: 0x10B981,
-							})
+					if !seenPaths[cleanFull] {
+						if strings.HasSuffix(strings.ToLower(ent.Name()), ".app") {
+							title := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+							id := strings.ToLower(strings.ReplaceAll(title, " ", "-"))
+							if !seen[id] {
+								seen[id] = true
+								seenPaths[cleanFull] = true
+								out = append(out, LibraryGame{
+									ID:          id,
+									Title:       title,
+									Description: "本地已安装的应用程序包。",
+									Path:        shortenHome(full),
+									Platforms:   "macOS",
+									State:       GameInstalled,
+									AccentColor: 0x3B82F6,
+								})
+							}
+						} else if insp, err := InspectProjectDir(full); err == nil && (insp.HasGameYAML || insp.HasNSGoYAML) {
+							id := strings.ToLower(strings.ReplaceAll(insp.Name, " ", "-"))
+							if !seen[id] {
+								seen[id] = true
+								seenPaths[cleanFull] = true
+								out = append(out, LibraryGame{
+									ID:          id,
+									Title:       insp.Name,
+									Description: "本地目录中的 NSGo 游戏项目。",
+									Repo:        filepath.Base(full),
+									Path:        shortenHome(full),
+									Engine:      "NSGo " + insp.EngineVer,
+									Version:     insp.Version,
+									State:       GameInstalled,
+									AccentColor: 0x10B981,
+								})
+							}
 						}
 					}
 					totalBytes += dirSizeBytesPortable(full)
@@ -1082,7 +1167,7 @@ func DiscoverLocalGames(gamesDir string, projects []Project) ([]LibraryGame, int
 		}
 	}
 
-	// 2. Include local game projects from the workspace that exist on disk.
+	// 3. Include local game projects from the workspace that exist on disk.
 	for _, p := range projects {
 		if p.Kind.Effective() != ProjectKindGame {
 			continue

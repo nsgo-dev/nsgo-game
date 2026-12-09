@@ -406,6 +406,7 @@ type LibraryGame struct {
 	Packages    string
 	DemoID      string
 	WebURL      string
+	CoverURL    string
 	Mine        bool
 	Favorite    bool
 	State       GameState
@@ -681,6 +682,10 @@ type Hooks struct {
 	// FetchCommunityProjects fetches community NSGo projects from the awesome-nsgo catalog.
 	// When cachedOnly is true, returns cached entries on disk if present without network I/O.
 	FetchCommunityProjects func(cachedOnly bool) (CommunityCatalog, error)
+	// FetchCommunityRelease resolves the latest GitHub Release and matching PC binary for repo ("owner/name").
+	FetchCommunityRelease func(repo string) (CommunityRelease, error)
+	// DownloadCommunityProject downloads and installs the matched PC release of a community project into gamesDir.
+	DownloadCommunityProject func(project CommunityProject, release CommunityRelease, gamesDir string, onProgress func(CommunityDownloadProgress), logf func(LogLevel, string)) (CommunityInstallResult, error)
 	// ClearCache cleans downloaded build/module caches and returns freed bytes.
 	ClearCache func(logf func(LogLevel, string)) (int64, error)
 	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).

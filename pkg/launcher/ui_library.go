@@ -8,6 +8,17 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
+func libraryGameCover(game LibraryGame, style core.Style) core.Node {
+	if game.CoverURL != "" {
+		return core.Image{
+			Source:     core.Src(game.CoverURL),
+			ResizeMode: core.Cover,
+			Style:      style,
+		}
+	}
+	return coverArtCanvas(game.ID, game.AccentColor, style)
+}
+
 func libraryView(l *Launcher) core.Node {
 	if game, ok := l.SelectedGame(); ok {
 		return gameDetailView(l, game)
@@ -63,7 +74,7 @@ func libraryGridView(l *Launcher) core.Node {
 		game := g
 		stTxt, stCol, actTxt, btnBg, btnFg, btnBorder := gameActionSpec(l, game)
 		coverKids := []core.Node{
-			coverArtCanvas(game.ID, game.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
+			libraryGameCover(game, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
 		}
 		if game.Mine {
 			coverKids = append(coverKids, core.View{
@@ -187,10 +198,21 @@ func libraryGridView(l *Launcher) core.Node {
 	if len(cards) == 0 {
 		children = append(children, cardBox(core.View{
 			TestID: "lib-empty-state",
-			Style:  core.Style{Padding: core.Symmetric(36, 20), AlignItems: core.AlignCenter, Gap: 8},
+			Style:  core.Style{Padding: core.Symmetric(36, 20), AlignItems: core.AlignCenter, Gap: 12},
 			Children: []core.Node{
-				core.Text{Content: l.tr("本地游戏库为空", "Local Game Library is empty"), Style: core.Style{FontSize: 15, FontWeight: 500, Color: colText}},
-				core.Text{Content: l.tr("在工作台创建、导入或发布项目后，本地可玩游戏会显示在这里。", "Create, import, or publish a local project in Workspace to launch it here."), Style: core.Style{FontSize: 13, Color: colMuted}},
+				core.Text{Content: l.tr("本地游戏库为空", "Local Game Library is empty"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+				core.Text{Content: l.tr("从社区游戏直接下载 PC 版，或在工作台新建/导入游戏项目后，会显示在这里。", "Download PC games from Community Games, or create/import a game project in Workspace."), Style: core.Style{FontSize: 13, Color: colMuted}},
+				core.View{
+					Style: core.Style{Direction: core.Row, Gap: 10, Padding: core.Edges{Top: 4}},
+					Children: []core.Node{
+						primaryBtn("lib-empty-community", l.tr("浏览社区游戏", "Browse Community Games"), lucide.Compass, 34, func() {
+							l.Navigate(ViewCommunity)
+						}),
+						outlineBtn("lib-empty-new-game", l.tr("新建游戏", "New Game"), colText, colFieldRim, 34, func() {
+							l.OpenNewProject("")
+						}),
+					},
+				},
 			},
 		}))
 	} else {
@@ -293,7 +315,7 @@ func gameDetailView(l *Launcher, game LibraryGame) core.Node {
 			},
 			OnPress: func(core.PressEvent) { l.OpenGameDetail(og.Title) },
 			Children: []core.Node{
-				coverArtCanvas(og.ID, og.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pt(118), CornerRadius: 6}),
+				libraryGameCover(og, core.Style{Width: core.Pct(100), Height: core.Pt(118), CornerRadius: 6}),
 				core.Text{Content: og.Title, Style: core.Style{FontSize: 14, FontWeight: 500, Color: colText}},
 				core.Text{Content: oSt, Style: core.Style{FontSize: 12, Color: oCol}},
 			},
@@ -320,7 +342,7 @@ func gameDetailView(l *Launcher, game LibraryGame) core.Node {
 			core.View{
 				Style: core.Style{Width: core.Pct(100), Height: core.Pt(280), CornerRadius: 8, Overflow: core.Hidden, BorderWidth: 1, BorderColor: colCardBorder},
 				Children: []core.Node{
-					coverArtCanvas(game.ID, game.AccentColor, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
+					libraryGameCover(game, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
 				},
 			},
 			core.View{

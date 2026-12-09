@@ -3,11 +3,14 @@
 package launcher
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +127,9 @@ func TestFetchAwesomeNSGoCatalogAndCache(t *testing.T) {
 				}
 				return cat, nil
 			},
+			FetchCommunityRelease: func(repo string) (CommunityRelease, error) {
+				return CommunityRelease{Repo: repo, NotFound: true}, nil
+			},
 			RunCommand: func(dir, name string, args []string, logf func(LogLevel, string)) error {
 				clonedArgs = append([]string{name}, args...)
 				dest := args[len(args)-1]
@@ -208,6 +214,180 @@ func TestFetchAwesomeNSGoCatalogAndCache(t *testing.T) {
 	l.CloseCommunityDetail()
 	if l.Community().HasSelected {
 		t.Fatalf("expected CloseCommunityDetail to clear selection")
+	}
+}
+
+func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
+	// 1. Verify platform/arch selection matches real NSGo GitHub Release naming.
+	assets := []CommunityReleaseAsset{
+		{Name: "appcast-macos_arm64.xml", DownloadURL: "https://example.invalid/appcast.xml"},
+		{Name: "ember-vigil-0.1.0-macos-arm64.dmg.sha256", DownloadURL: "https://example.invalid/mac.sha256"},
+		{Name: "ember-vigil-0.1.0-macos-arm64.dmg", Size: 19_000_000, DownloadURL: "https://example.invalid/mac-arm64.dmg"},
+		{Name: "ember-vigil-0.1.0-macos-x64.dmg", Size: 19_100_000, DownloadURL: "https://example.invalid/mac-x64.dmg"},
+		{Name: "ember-vigil-0.1.0-windows-x64-setup.exe", Size: 18_500_000, DownloadURL: "https://example.invalid/win-x64.exe"},
+		{Name: "ember-vigil-0.1.0-windows-arm64-setup.exe", Size: 18_200_000, DownloadURL: "https://example.invalid/win-arm64.exe"},
+		{Name: "ember-vigil-0.1.0-linux-x64.AppImage", Size: 18_900_000, DownloadURL: "https://example.invalid/linux-x64.AppImage"},
+		{Name: "ember-vigil-0.1.0-linux-arm64.AppImage", Size: 18_100_000, DownloadURL: "https://example.invalid/linux-arm64.AppImage"},
+		{Name: "ember-vigil-0.1.0-linux-arm64.deb", Size: 17_200_000, DownloadURL: "https://example.invalid/linux-arm64.deb"},
+		{Name: "install.sh", DownloadURL: "https://example.invalid/install.sh"},
+	}
+	cases := []struct {
+		goos, goarch, want string
+	}{
+		{"darwin", "arm64", "ember-vigil-0.1.0-macos-arm64.dmg"},
+		{"darwin", "amd64", "ember-vigil-0.1.0-macos-x64.dmg"},
+		{"windows", "amd64", "ember-vigil-0.1.0-windows-x64-setup.exe"},
+		{"windows", "arm64", "ember-vigil-0.1.0-windows-arm64-setup.exe"},
+		{"linux", "amd64", "ember-vigil-0.1.0-linux-x64.AppImage"},
+		{"linux", "arm64", "ember-vigil-0.1.0-linux-arm64.AppImage"},
+	}
+	for _, tc := range cases {
+		got, ok := selectPCReleaseAsset(assets, tc.goos, tc.goarch)
+		if !ok || got.Name != tc.want {
+			t.Fatalf("selectPCReleaseAsset(%s/%s) = (%q, %v), want %q", tc.goos, tc.goarch, got.Name, ok, tc.want)
+		}
+	}
+
+	// 2. Verify macOS hdiutil -plist mount point parser.
+	samplePlist := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>system-entities</key><array>
+<dict><key>dev-entry</key><string>/dev/disk4s1</string><key>mount-point</key><string>/Volumes/Ember Vigil 0.1.0</string></dict>
+</array></dict></plist>`)
+	if mp := parseHdiutilMountPoint(samplePlist); mp != "/Volumes/Ember Vigil 0.1.0" {
+		t.Fatalf("parseHdiutilMountPoint = %q", mp)
+	}
+
+	// 3. Build a real zip release artifact and test fetchGitHubRelease + download + library discovery end-to-end.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	var innerEntry string
+	switch runtime.GOOS {
+	case "darwin":
+		innerEntry = "Ember Vigil.app/Contents/MacOS/ember-vigil"
+	case "windows":
+		innerEntry = "ember-vigil.exe"
+	default:
+		innerEntry = "ember-vigil"
+	}
+	hdr := &zip.FileHeader{Name: innerEntry, Method: zip.Deflate}
+	hdr.SetMode(0o755)
+	fw, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("#!/bin/sh\necho ember-vigil\n"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipBytes := zipBuf.Bytes()
+
+	var assetName string
+	switch runtime.GOOS {
+	case "darwin":
+		assetName = "ember-vigil-0.1.0-macos-" + runtime.GOARCH + ".zip"
+	case "windows":
+		assetName = "ember-vigil-0.1.0-windows-" + runtime.GOARCH + ".zip"
+	default:
+		assetName = "ember-vigil-0.1.0-linux-" + runtime.GOARCH + ".zip"
+	}
+
+	mux := http.NewServeMux()
+	var srvURL string
+	mux.HandleFunc("/repos/nsgo-dev/game-ember-vigil/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"tag_name": "v0.1.0",
+			"html_url": "https://github.com/nsgo-dev/game-ember-vigil/releases/tag/v0.1.0",
+			"published_at": "2026-12-01T00:00:00Z",
+			"assets": [
+				{"name": "` + assetName + `.sha256", "size": 64, "browser_download_url": "` + srvURL + `/dl/sha"},
+				{"name": "` + assetName + `", "size": 1024, "browser_download_url": "` + srvURL + `/dl/pkg.zip"}
+			]
+		}`))
+	})
+	mux.HandleFunc("/dl/pkg.zip", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	})
+	mux.HandleFunc("/repos/nsgo-dev/no-release/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	mux.HandleFunc("/repos/nsgo-dev/no-release/releases", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[]`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	srvURL = srv.URL
+
+	// 404 repo returns NotFound=true cleanly without error.
+	noRel, err := fetchGitHubRelease(context.Background(), srv.URL, "nsgo-dev/no-release", runtime.GOOS, runtime.GOARCH)
+	if err != nil || !noRel.NotFound || noRel.HostAsset != nil {
+		t.Fatalf("expected NotFound release for repo without releases, got rel=%+v err=%v", noRel, err)
+	}
+
+	// Valid repo resolves matching host asset.
+	rel, err := fetchGitHubRelease(context.Background(), srv.URL, "nsgo-dev/game-ember-vigil", runtime.GOOS, runtime.GOARCH)
+	if err != nil || rel.HostAsset == nil || rel.Tag != "v0.1.0" {
+		t.Fatalf("fetchGitHubRelease failed: rel=%+v err=%v", rel, err)
+	}
+
+	// End-to-end Launcher.DownloadCommunityProject -> installs into gamesDir -> visible in Game Library & Community InstalledBySlug.
+	gamesDir := t.TempDir()
+	l := New(Options{
+		ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+		SeedDefaults: false,
+		Hooks: Hooks{
+			FetchCommunityProjects: func(cachedOnly bool) (CommunityCatalog, error) {
+				if cachedOnly {
+					return CommunityCatalog{}, os.ErrNotExist
+				}
+				return CommunityCatalog{
+					Source: "test",
+					Projects: []CommunityProject{{
+						Slug:          "ember-vigil",
+						Name:          "Ember Vigil",
+						Author:        "nsgo-dev",
+						Kind:          "go",
+						Group:         "game",
+						Platforms:     []string{"mac", "win", "linux", "web"},
+						Repo:          "nsgo-dev/game-ember-vigil",
+						URL:           "https://nsgo-dev.github.io/game-ember-vigil/",
+						ScreenshotURL: "https://awesomensgo.dev/shots/ember-vigil.webp",
+						Summary:       map[string]string{"zh-CN": "余烬守望", "en": "Ember Vigil"},
+					}},
+				}, nil
+			},
+			FetchCommunityRelease: func(repo string) (CommunityRelease, error) {
+				return fetchGitHubRelease(context.Background(), srv.URL, repo, runtime.GOOS, runtime.GOARCH)
+			},
+			DownloadCommunityProject: downloadCommunityProjectDesktop,
+		},
+	})
+	defer l.Close()
+	l.SetGamesDir(gamesDir)
+	l.SetMode(ModeGame)
+	l.Navigate(ViewCommunity)
+
+	l.DownloadCommunityProject("ember-vigil")
+
+	cs := l.Community()
+	inst, ok := cs.InstalledBySlug["ember-vigil"]
+	if !ok {
+		t.Fatalf("expected ember-vigil in Community().InstalledBySlug after download; games=%+v toast=%q", l.FilteredGames(), l.Toast())
+	}
+	if inst.Version != "v0.1.0" || inst.CoverURL != "https://awesomensgo.dev/shots/ember-vigil.webp" {
+		t.Fatalf("unexpected installed LibraryGame metadata: %+v", inst)
+	}
+	if _, err := os.Stat(expandHome(inst.Path)); err != nil {
+		t.Fatalf("installed game path %q missing on disk: %v", inst.Path, err)
+	}
+	// Verify plain-text YAML manifest exists and DiscoverLocalGames does not duplicate the .app entry.
+	manifestPath := filepath.Join(gamesDir, ".nsgo-library", "ember-vigil.yaml")
+	if _, err := os.Stat(manifestPath); err != nil {
+		t.Fatalf("expected plain-text library manifest %s: %v", manifestPath, err)
+	}
+	discovered, _ := DiscoverLocalGames(gamesDir, nil)
+	if len(discovered) != 1 {
+		t.Fatalf("expected exactly 1 deduplicated game from DiscoverLocalGames, got %d: %+v", len(discovered), discovered)
 	}
 }
 
