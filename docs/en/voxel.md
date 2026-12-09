@@ -54,6 +54,37 @@ w.SetBlock(voxel.BlockCoord{X: 8, Y: 4, Z: 8}, grass)
 
 Call `w.PruneEmptyChunks()` after remeshing if you want to release chunks that have been emptied back to all `Air` (non-default light passing through a pruned chunk is preserved).
 
+## Streaming chunks in and out
+
+For endless or chunk-streamed worlds (for example paired with `world3d.ChunkStreamer`), insert generated chunks in bulk rather than block-by-block through `SetBlock`, and remove out-of-range chunks to release their memory:
+
+```go
+// Synchronous bulk insert (pass a full vertical column in one call so vertical
+// sky light is traced once across the column):
+if err := w.SetChunks(columnChunks...); err != nil {
+	return err
+}
+
+// Off-world pre-lighting on a worker goroutine (safe concurrently as long as
+// reg is not modified concurrently), followed by seam-only stitching on the
+// main thread:
+prepared, err := voxel.PrepareChunks(w.ChunkSize(), reg, columnChunks...)
+if err != nil {
+	return err
+}
+if err := w.InsertPreparedChunks(prepared); err != nil {
+	return err
+}
+
+// Unload a column beyond the view distance, freeing block and light buffers
+// (including cached air light) and marking neighbors dirty to remesh borders:
+w.RemoveChunks(oldColumnCoords...)
+```
+
+- `SetChunk` / `SetChunks` and `PrepareChunks` accept dense `ChunkSize^3` `[]BlockID` grids in `(y, z, x)` order (`index = (y*N + z)*N + x`); a `nil` or empty slice represents all `Air` (removing any existing chunk at that coordinate without allocating an empty chunk).
+- `InsertPreparedChunks` takes ownership of `PreparedChunks` buffers with no extra copy and stitches sky and block light only across boundaries with existing chunks, producing lighting identical to loading the same chunks at once through `FromDoc`.
+- `RemoveChunk` / `RemoveChunks` deletes the chunks from the world, releases their block and light slices (and cleans up dependent air-light caches), updates neighbor lighting, marks affected neighbor chunks dirty, and wakes sleeping `physics3d` bodies attached through `w.Collider()`.
+
 ## Greedy meshing
 
 Keep a reusable `Mesher` to avoid temporary buffer allocations across frames. `RemeshDirty` meshes only dirty chunks in deterministic `CompareChunkCoords` order and clears their dirty flags:

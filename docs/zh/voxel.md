@@ -54,6 +54,35 @@ w.SetBlock(voxel.BlockCoord{X: 8, Y: 4, Z: 8}, grass)
 
 重建网格后，可调用 `w.PruneEmptyChunks()` 释放已经完全变回 `Air` 的空区块（穿过已释放区块的非默认光照会被自动保留）。
 
+## 流式加载与卸载区块
+
+对于无限地图或按距离流式加载的世界（例如搭配 `world3d.ChunkStreamer`），应批量插入生成好的区块而不是逐方块调用 `SetBlock`，并在区块超出视距后移除以释放内存：
+
+```go
+// 同步批量插入（一次传入整列垂直区块，使垂直天空光整列只需追踪一次）：
+if err := w.SetChunks(columnChunks...); err != nil {
+	return err
+}
+
+// 在后台工作协程离线预光照（只要 reg 不再被并发修改即可安全并发调用），
+// 再在主线程仅缝合跨区块边界：
+prepared, err := voxel.PrepareChunks(w.ChunkSize(), reg, columnChunks...)
+if err != nil {
+	return err
+}
+if err := w.InsertPreparedChunks(prepared); err != nil {
+	return err
+}
+
+// 卸载超出视距的整列区块，释放方块与光照缓冲（含空气光缓存），
+// 并标记相邻区块为脏以重建边界网格：
+w.RemoveChunks(oldColumnCoords...)
+```
+
+- `SetChunk` / `SetChunks` 与 `PrepareChunks` 接受按 `(y, z, x)` 顺序排列的长度为 `ChunkSize^3` 的 `[]BlockID` 数组（`index = (y*N + z)*N + x`）；`nil` 或空切片表示全 `Air`（若该坐标已有区块则移除它，且不会分配空区块）。
+- `InsertPreparedChunks` 直接接管 `PreparedChunks` 内部缓冲而无需二次拷贝，仅在批次与已有世界的交界处缝合天空光与方块光，结果与通过 `FromDoc` 一次性加载完全一致。
+- `RemoveChunk` / `RemoveChunks` 从世界中删除指定区块、释放其方块与光照切片（并清理不再被依赖的空气光缓存）、更新邻接区块光照、标记受影响的邻居为脏，同时唤醒通过 `w.Collider()` 挂载的休眠 `physics3d` 刚体。
+
 ## 贪婪网格合并
 
 复用一个 `Mesher` 实例可避免每帧重建时的临时缓冲分配。`RemeshDirty` 按确定性的 `CompareChunkCoords` 顺序只重建脏区块，并清除其脏标记：

@@ -963,18 +963,77 @@ func (w *World) runBlockRemBFS() {
 	w.lightRemQ = w.lightRemQ[:0]
 }
 
+func (w *World) setAirLightByteAt(cc ChunkCoord, al *airLightChunk, idx int, val uint8) {
+	if al == nil {
+		if val == defaultLightByte {
+			return
+		}
+		al = &airLightChunk{
+			light: newLightSlice(w.chunkSize),
+		}
+		w.airLight[cc] = al
+		if w.lightCacheOK && w.lightCacheCC == cc {
+			w.lightCacheAl = al
+		}
+	}
+	old := al.light[idx]
+	if old == val {
+		return
+	}
+	if old == defaultLightByte {
+		al.nonDefault++
+	} else if val == defaultLightByte {
+		al.nonDefault--
+	}
+	al.light[idx] = val
+	if al.nonDefault == 0 {
+		delete(w.airLight, cc)
+		releaseLightSnap(al.light)
+		al.light = nil
+		if w.lightCacheOK && w.lightCacheCC == cc {
+			w.lightCacheAl = nil
+		}
+	}
+}
+
 func (w *World) runBlockAddBFS(tracked bool) {
+	n := w.chunkSize
+	shift := w.shift
+	mask := w.mask
+	reg := w.registry
+
 	for head := 0; head < len(w.lightAddQ); head++ {
 		u := w.lightAddQ[head]
-		lu := w.blockLightRaw(u)
+		ucc := ChunkCoord{X: u.X >> shift, Y: u.Y >> shift, Z: u.Z >> shift}
+		uch, ual := w.lookupLightChunk(ucc)
+		var lu uint8
+		uidx := ((u.Y&mask)*n+(u.Z&mask))*n + (u.X & mask)
+		if uch != nil {
+			lu = uch.light[uidx] & 0x0F
+		} else if ual != nil {
+			lu = ual.light[uidx] & 0x0F
+		}
 		if lu <= 1 {
 			continue
 		}
 		for _, step := range faceSteps {
 			v := u.Add(step)
-			op := w.blockOpacityAt(v)
-			if op >= MaxLightLevel {
-				continue
+			vcc := ChunkCoord{X: v.X >> shift, Y: v.Y >> shift, Z: v.Z >> shift}
+			vch, val := w.lookupLightChunk(vcc)
+			vidx := ((v.Y&mask)*n+(v.Z&mask))*n + (v.X & mask)
+			var op uint8
+			var oldByte uint8 = defaultLightByte
+			if vch != nil {
+				id := vch.blocks[vidx]
+				if id != Air {
+					op = reg.LightOpacity(id)
+					if op >= MaxLightLevel {
+						continue
+					}
+				}
+				oldByte = vch.light[vidx]
+			} else if val != nil {
+				oldByte = val.light[vidx]
 			}
 			c := op
 			if c < 1 {
@@ -984,12 +1043,15 @@ func (w *World) runBlockAddBFS(tracked bool) {
 				continue
 			}
 			cand := lu - c
-			if cand > w.blockLightRaw(v) {
+			if cand > oldByte&0x0F {
+				nw := (oldByte & 0xF0) | cand
 				if tracked {
-					w.setBlockLightTracked(v, cand)
+					w.recordChunkSnap(vcc, vch, val)
+				}
+				if vch != nil {
+					vch.light[vidx] = nw
 				} else {
-					old := w.lightByteRaw(v)
-					w.setLightByteRaw(v, (old&0xF0)|cand)
+					w.setAirLightByteAt(vcc, val, vidx, nw)
 				}
 				w.lightAddQ = append(w.lightAddQ, v)
 			}
@@ -1075,9 +1137,22 @@ func (w *World) runSkyRemBFS(minY int) {
 }
 
 func (w *World) runSkyAddBFS(minY int, tracked bool) {
+	n := w.chunkSize
+	shift := w.shift
+	mask := w.mask
+	reg := w.registry
+
 	for head := 0; head < len(w.lightAddQ); head++ {
 		u := w.lightAddQ[head]
-		lu := w.skyLightRaw(u)
+		ucc := ChunkCoord{X: u.X >> shift, Y: u.Y >> shift, Z: u.Z >> shift}
+		uch, ual := w.lookupLightChunk(ucc)
+		uidx := ((u.Y&mask)*n+(u.Z&mask))*n + (u.X & mask)
+		var lu uint8 = MaxLightLevel
+		if uch != nil {
+			lu = uch.light[uidx] >> 4
+		} else if ual != nil {
+			lu = ual.light[uidx] >> 4
+		}
 		if lu <= 1 {
 			continue
 		}
@@ -1086,9 +1161,22 @@ func (w *World) runSkyAddBFS(minY int, tracked bool) {
 			if v.Y < minY {
 				continue
 			}
-			op := w.blockOpacityAt(v)
-			if op >= MaxLightLevel {
-				continue
+			vcc := ChunkCoord{X: v.X >> shift, Y: v.Y >> shift, Z: v.Z >> shift}
+			vch, val := w.lookupLightChunk(vcc)
+			vidx := ((v.Y&mask)*n+(v.Z&mask))*n + (v.X & mask)
+			var op uint8
+			var oldByte uint8 = defaultLightByte
+			if vch != nil {
+				id := vch.blocks[vidx]
+				if id != Air {
+					op = reg.LightOpacity(id)
+					if op >= MaxLightLevel {
+						continue
+					}
+				}
+				oldByte = vch.light[vidx]
+			} else if val != nil {
+				oldByte = val.light[vidx]
 			}
 			var cand uint8
 			if Face(dir) == FaceNegY && lu == MaxLightLevel && op == 0 {
@@ -1103,12 +1191,15 @@ func (w *World) runSkyAddBFS(minY int, tracked bool) {
 				}
 				cand = lu - c
 			}
-			if cand > w.skyLightRaw(v) {
+			if cand > oldByte>>4 {
+				nw := (cand << 4) | (oldByte & 0x0F)
 				if tracked {
-					w.setSkyTracked(v, cand)
+					w.recordChunkSnap(vcc, vch, val)
+				}
+				if vch != nil {
+					vch.light[vidx] = nw
 				} else {
-					old := w.lightByteRaw(v)
-					w.setLightByteRaw(v, packLight(cand, unpackBlock(old)))
+					w.setAirLightByteAt(vcc, val, vidx, nw)
 				}
 				w.lightAddQ = append(w.lightAddQ, v)
 			}

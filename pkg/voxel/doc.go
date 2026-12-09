@@ -14,8 +14,12 @@
 // Editing a block with [World.SetBlock] updates sky and block light (0..15
 // each) incrementally across chunk boundaries, marks the edited chunk dirty,
 // and marks adjacent existing chunks dirty only when face visibility, ambient
-// occlusion, or lighting changes across their boundaries. Call
-// [Mesher.RemeshDirty] (or [World.RemeshDirty]) each frame to rebuild only
-// affected chunks into [render3d.Mesh] (or [ChunkMesh.ColoredMesh] for
-// vertex-shaded [render3d.ColoredMesh]) buffers.
+// occlusion, or lighting changes across their boundaries. For streaming worlds,
+// [World.SetChunk] / [World.SetChunks] and [World.RemoveChunk] /
+// [World.RemoveChunks] insert or unload chunks incrementally, and
+// [PrepareChunks] + [World.InsertPreparedChunks] pre-lights chunk batches off
+// the world (for example on a worker goroutine) so insertion only stitches
+// seams. Call [Mesher.RemeshDirty] (or [World.RemeshDirty]) each frame to
+// rebuild only affected chunks into [render3d.Mesh] (or [ChunkMesh.ColoredMesh]
+// for vertex-shaded [render3d.ColoredMesh]) buffers.
 package voxel
