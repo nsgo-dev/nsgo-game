@@ -569,7 +569,7 @@ func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "kaji")
 	appDir := filepath.Join(root, "apps", "kaji")
 	cliDir := filepath.Join(root, "apps", "cli")
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(appDir, "assets"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(cliDir, 0o755); err != nil {
@@ -578,7 +578,11 @@ func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.27.4\n\nuse (\n\t./apps/cli\n\t./apps/kaji\n)\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(appDir, "nsgo.yaml"), []byte("name: Kaji\nid: dev.yldm.kaji\nversion: 0.1.0\ndev:\n  target: native\nbuild:\n  targets: [macos_arm64, web]\n"), 0o644); err != nil {
+	iconFile := filepath.Join(appDir, "assets", "Icon.png")
+	if err := os.WriteFile(iconFile, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "nsgo.yaml"), []byte("name: Kaji\nid: dev.yldm.kaji\nversion: 0.1.0\nicon:\n  png: assets/Icon.png\ndev:\n  target: native\nbuild:\n  targets: [macos_arm64, web]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(appDir, "go.mod"), []byte("module example.com/kaji/apps/kaji\n\ngo 1.27.4\n\nrequire github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261205101539-b8165d74ba68\n"), 0o644); err != nil {
@@ -591,6 +595,9 @@ func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
 	}
 	if insp.Dir != appDir {
 		t.Fatalf("resolved Dir = %q, want %q", insp.Dir, appDir)
+	}
+	if insp.IconPath != iconFile {
+		t.Fatalf("IconPath = %q, want %q", insp.IconPath, iconFile)
 	}
 	if insp.Kind != launcher.ProjectKindApp || !insp.HasNSGoYAML {
 		t.Fatalf("expected NSGo App, got kind=%q hasNSGo=%v", insp.Kind, insp.HasNSGoYAML)

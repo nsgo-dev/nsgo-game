@@ -162,7 +162,7 @@ func homeView(l *Launcher) core.Node {
 				core.View{
 					Style: core.Style{FlexGrow: 2, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
 					Children: []core.Node{
-						projectIcon(proj.ID, proj.Name, proj.AccentColor, 32, 7),
+						projectIconFor(proj, 32, 7),
 						core.View{
 							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
 							Children: []core.Node{
@@ -605,7 +605,7 @@ func projectDetailView(l *Launcher) core.Node {
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 18},
 				Children: []core.Node{
-					projectIcon(proj.ID, proj.Name, proj.AccentColor, 56, 12),
+					projectIconFor(proj, 56, 12),
 					core.View{
 						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4},
 						Children: []core.Node{

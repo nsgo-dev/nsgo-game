@@ -272,6 +272,7 @@ type Project struct {
 	DevRunning    bool
 	DevReady      bool
 	DevStage      string
+	IconPath      string // resolved absolute path to project icon on disk (nsgo.yaml / game.yaml / assets)
 	TemplateName  string
 	UpgradeKind   string // "ok", "risk", "nightly", "none"
 	UpgradeNote   string
@@ -508,6 +509,7 @@ type ProjectInspection struct {
 	EngineVer   string
 	SDKVer      string
 	EngineFrom  string // "go.mod", "go.work", or ""
+	IconPath    string
 	Targets     []TargetPlatform
 	Plugins     []ProjectPluginSummary
 	Packs       []ProjectPackSummary

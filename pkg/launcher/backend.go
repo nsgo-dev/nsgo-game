@@ -103,9 +103,10 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 	if data, err := os.ReadFile(filepath.Join(expanded, project.NSGoFileName)); err == nil {
 		res.HasNSGoYAML = true
 		var nsgoDoc struct {
-			Name    string `yaml:"name"`
-			ID      string `yaml:"id"`
-			Version string `yaml:"version"`
+			Name    string    `yaml:"name"`
+			ID      string    `yaml:"id"`
+			Version string    `yaml:"version"`
+			Icon    yaml.Node `yaml:"icon"`
 			Dev     struct {
 				Target string `yaml:"target"`
 			} `yaml:"dev"`
@@ -127,7 +128,13 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 				res.DevTarget = nsgoDoc.Dev.Target
 			}
 			nsgoTargets = mapNSGoBuildTargets(nsgoDoc.Build.Targets)
+			if p := resolveManifestIconPath(expanded, &nsgoDoc.Icon); p != "" {
+				res.IconPath = p
+			}
 		}
+	}
+	if res.IconPath == "" {
+		res.IconPath = discoverConventionalProjectIcon(expanded)
 	}
 
 	if res.HasGameYAML {
@@ -181,6 +188,79 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 		res.Targets = []TargetPlatform{TargetMacOS, TargetWindows, TargetLinux, TargetWeb, TargetAndroid, TargetIOS}
 	}
 	return res, nil
+}
+
+func supportedIconFile(p string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".svg":
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir() && info.Size() > 0
+	default:
+		return false
+	}
+}
+
+func resolveIconCandidate(projectDir, rel string) string {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return ""
+	}
+	cand := rel
+	if !filepath.IsAbs(cand) {
+		cand = filepath.Join(projectDir, cand)
+	}
+	cand = filepath.Clean(cand)
+	if supportedIconFile(cand) {
+		return cand
+	}
+	return ""
+}
+
+// resolveManifestIconPath extracts a raster/SVG icon path from an nsgo.yaml `icon` node
+// (supporting both scalar string and structured {png, android.foreground, apple} forms).
+func resolveManifestIconPath(projectDir string, node *yaml.Node) string {
+	if node == nil || node.Kind == 0 {
+		return ""
+	}
+	if node.Kind == yaml.ScalarNode {
+		return resolveIconCandidate(projectDir, node.Value)
+	}
+	if node.Kind == yaml.MappingNode {
+		var spec struct {
+			PNG     string `yaml:"png"`
+			Apple   string `yaml:"apple"`
+			Windows string `yaml:"windows"`
+			Android struct {
+				Foreground string `yaml:"foreground"`
+			} `yaml:"android"`
+		}
+		if node.Decode(&spec) == nil {
+			for _, rel := range []string{spec.PNG, spec.Android.Foreground, spec.Apple, spec.Windows} {
+				if resolved := resolveIconCandidate(projectDir, rel); resolved != "" {
+					return resolved
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func discoverConventionalProjectIcon(projectDir string) string {
+	for _, rel := range []string{
+		"assets/Icon.png",
+		"assets/icon.png",
+		"assets/app-icon.png",
+		"assets/AppIcon.png",
+		"icon.png",
+		"Icon.png",
+		"assets/icon.svg",
+	} {
+		if resolved := resolveIconCandidate(projectDir, rel); resolved != "" {
+			return resolved
+		}
+	}
+	return ""
 }
 
 func hasManifestFile(dir string) bool {

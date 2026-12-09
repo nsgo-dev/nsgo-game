@@ -147,7 +147,7 @@ func sidebarView(l *Launcher) core.Node {
 			},
 			OnPress: func(core.PressEvent) { l.OpenProjectDetail(proj.ID) },
 			Children: []core.Node{
-				projectIcon(proj.ID, proj.Name, proj.AccentColor, 18, 4),
+				projectIconFor(proj, 18, 4),
 				core.Text{
 					Content: proj.Name,
 					Style:   core.Style{FontSize: 13, Color: fg},

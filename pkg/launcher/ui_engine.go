@@ -544,7 +544,7 @@ func engineCompatibilityPane(l *Launcher, projects []Project, engines []EngineIn
 			core.View{
 				Style: core.Style{Width: core.Pt(180), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 				Children: []core.Node{
-					projectIcon(p.ID, p.Name, p.AccentColor, 20, 5),
+					projectIconFor(p, 20, 5),
 					core.Text{Content: p.Name, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
 				},
 			},

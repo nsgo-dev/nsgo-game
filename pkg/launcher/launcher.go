@@ -553,8 +553,10 @@ func New(opts Options) *Launcher {
 			devTgt := sp.DevTarget
 			projPath := sp.Path
 			projName := sp.Name
+			iconPath := ""
 			if insp, err := InspectProjectDir(sp.Path); err == nil {
 				kind = insp.Kind.Effective()
+				iconPath = insp.IconPath
 				if (insp.HasGameYAML || insp.HasNSGoYAML) && insp.Dir != "" {
 					resolved := shortenHome(insp.Dir)
 					if resolved != "" && resolved != projPath {
@@ -606,6 +608,7 @@ func New(opts Options) *Launcher {
 				SDK:         sdk,
 				Version:     ver,
 				DevTarget:   devTgt,
+				IconPath:    iconPath,
 				Pinned:      pinnedSet[sp.ID],
 				UpgradeKind: "none",
 				BuildStatus: BuildNone,
@@ -651,6 +654,7 @@ func New(opts Options) *Launcher {
 					SDK:         insp.SDKVer,
 					Version:     insp.Version,
 					DevTarget:   insp.DevTarget,
+					IconPath:    insp.IconPath,
 					UpgradeKind: "none",
 					BuildStatus: BuildNone,
 					BuildText:   l.trLocked("尚未构建", "Not built"),
@@ -2306,6 +2310,7 @@ func (l *Launcher) ConfirmImport() {
 		SDK:         insp.SDKVer,
 		Version:     insp.Version,
 		DevTarget:   insp.DevTarget,
+		IconPath:    insp.IconPath,
 		UpgradeKind: "none",
 		BuildStatus: BuildNone,
 		BuildText:   l.trLocked("尚未构建", "Not built"),

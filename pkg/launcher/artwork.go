@@ -2,6 +2,11 @@ package launcher
 
 import (
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -55,6 +60,104 @@ func strokeBox(d *core.Drawing, x, y, w, h float32) {
 	d.BeginPath()
 	d.Rect(x, y, w, h)
 	d.Stroke()
+}
+
+type cachedProjectIcon struct {
+	modTime time.Time
+	size    int64
+	svg     *core.SVG
+	data    []byte
+}
+
+var (
+	projectIconCacheMu sync.Mutex
+	projectIconCache   = map[string]cachedProjectIcon{}
+)
+
+const maxProjectIconBytes = 4 * 1024 * 1024
+
+func loadProjectIconAsset(iconPath string) (core.ImageSource, *core.SVG, bool) {
+	p := strings.TrimSpace(iconPath)
+	if p == "" {
+		return core.ImageSource{}, nil, false
+	}
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxProjectIconBytes {
+		return core.ImageSource{}, nil, false
+	}
+	projectIconCacheMu.Lock()
+	if cached, ok := projectIconCache[p]; ok && cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
+		projectIconCacheMu.Unlock()
+		if cached.svg != nil {
+			return core.ImageSource{}, cached.svg, true
+		}
+		if len(cached.data) > 0 {
+			return core.ImageSource{Data: cached.data}, nil, true
+		}
+		return core.ImageSource{}, nil, false
+	}
+	projectIconCacheMu.Unlock()
+
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) == 0 {
+		return core.ImageSource{}, nil, false
+	}
+	entry := cachedProjectIcon{modTime: info.ModTime(), size: info.Size()}
+	if strings.EqualFold(filepath.Ext(p), ".svg") {
+		svg, serr := core.ParseSVG(raw)
+		if serr != nil {
+			return core.ImageSource{}, nil, false
+		}
+		entry.svg = svg
+	} else {
+		entry.data = raw
+	}
+	projectIconCacheMu.Lock()
+	projectIconCache[p] = entry
+	projectIconCacheMu.Unlock()
+	if entry.svg != nil {
+		return core.ImageSource{}, entry.svg, true
+	}
+	return core.ImageSource{Data: entry.data}, nil, true
+}
+
+// projectIconFor renders the project's real icon file from disk (nsgo.yaml / game.yaml / assets)
+// when available, falling back to the procedural projectIcon artwork.
+func projectIconFor(p Project, size core.Points, radius core.Points) core.Node {
+	return projectIconWithPath(p.IconPath, p.ID, p.Name, p.AccentColor, size, radius)
+}
+
+func projectIconWithPath(iconPath, id, initial string, accent uint32, size core.Points, radius core.Points) core.Node {
+	if src, svg, ok := loadProjectIconAsset(iconPath); ok {
+		if svg != nil {
+			return core.View{
+				Style: core.Style{
+					Width:          core.Pt(size),
+					Height:         core.Pt(size),
+					CornerRadius:   radius,
+					Overflow:       core.Hidden,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+					FlexShrink:     core.Shrink(0),
+				},
+				Children: []core.Node{
+					core.Icon{SVG: svg, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size)}},
+				},
+			}
+		}
+		return core.Image{
+			Source:     src,
+			ResizeMode: core.Contain,
+			Style: core.Style{
+				Width:        core.Pt(size),
+				Height:       core.Pt(size),
+				CornerRadius: radius,
+				Overflow:     core.Hidden,
+				FlexShrink:   core.Shrink(0),
+			},
+		}
+	}
+	return projectIcon(id, initial, accent, size, radius)
 }
 
 // projectIcon renders a stylized rounded app icon for a project using procedural vector drawing.

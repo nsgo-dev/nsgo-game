@@ -142,7 +142,14 @@ func profileView(l *Launcher) core.Node {
 						BorderColor: colRowBorder,
 					},
 					Children: []core.Node{
-						projectIcon(a.ProjectID, a.ProjectID, 0x2563EB, 28, 6),
+						func() core.Node {
+							for _, pr := range projects {
+								if pr.ID == a.ProjectID {
+									return projectIconFor(pr, 28, 6)
+								}
+							}
+							return projectIcon(a.ProjectID, a.ProjectID, 0x2563EB, 28, 6)
+						}(),
 						core.View{
 							Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 2},
 							Children: []core.Node{
@@ -228,7 +235,7 @@ func profileView(l *Launcher) core.Node {
 								core.View{
 									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 									Children: []core.Node{
-										projectIcon(proj.ID, proj.Name, proj.AccentColor, 20, 5),
+										projectIconFor(proj, 20, 5),
 										core.Text{Content: proj.Name, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
 									},
 								},
