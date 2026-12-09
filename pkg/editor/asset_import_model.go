@@ -404,7 +404,7 @@ func (e *Editor) loadModelPreview(relPath string) error {
 	p.rendered = nil
 	p.renderErr = nil
 
-	doc, err := gltf.LoadFS(confinedDirFS{rootDir: rootDir, fsys: os.DirFS(rootDir)}, clean)
+	doc, err := gltf.LoadModelFS(confinedDirFS{rootDir: rootDir, fsys: os.DirFS(rootDir)}, clean)
 	if err != nil {
 		p.setLoadError(clean, e.ProjectPath, stat, e.assetsRev, e.importRev, effectiveScale, err)
 		return err

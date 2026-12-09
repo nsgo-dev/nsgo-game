@@ -2255,8 +2255,7 @@ func (e *Editor) DrawViewport3D(d *core.Drawing, size core.Size) {
 		d.Save().SetFillColor(e.background3D()).FillRect(0, 0, w, h).Restore()
 	}
 
-	// During 3D Play mode, hide edit-mode grid, axes, wireframes, gizmos, and icons so the live
-	// 3D viewport renders cleanly (while still falling back to wireframe boxes when GPU is off).
+	// During 3D Play mode, hide edit-mode grid, axes, wireframes, gizmos, and icons so the live 3D viewport renders cleanly (while still falling back to wireframe boxes when GPU is off).
 	if e.playing {
 		if !overlay {
 			e.ensureViewport3DPlan(w, h)

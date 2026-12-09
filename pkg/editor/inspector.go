@@ -1286,7 +1286,7 @@ func layerInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], la
 				}
 				return ""
 			},
-			OnChange: func(v string) {
+			OnSubmit: func(v string) {
 				if l := layer(); l != nil {
 					op := float32(1)
 					if l.Opacity != nil {

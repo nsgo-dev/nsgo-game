@@ -719,16 +719,13 @@ func (e *Editor) OpenProblem(p assetcheck.Problem) error {
 	return nil
 }
 
-// isNSGoMismatchProblem reports whether p is a project.Check discrepancy between
-// nsgo.yaml and game.yaml that FixNSGoMismatch can resolve automatically.
+// isNSGoMismatchProblem reports whether p is a project.Check discrepancy between nsgo.yaml and game.yaml that FixNSGoMismatch can resolve automatically.
 func isNSGoMismatchProblem(p assetcheck.Problem) bool {
 	return p.File == project.NSGoFileName &&
 		strings.HasPrefix(p.Message, "project: "+project.NSGoFileName+" disagrees with "+project.FileName)
 }
 
-// importNSGoBuildIntoExport converts build.output and build.targets from an
-// existing nsgo.yaml into a valid project.Export block so syncing does not
-// discard build settings when game.yaml omits export.
+// importNSGoBuildIntoExport converts build.output and build.targets from an existing nsgo.yaml into a valid project.Export block so syncing does not discard build settings when game.yaml omits export.
 func importNSGoBuildIntoExport(nsgoYAML []byte) (*project.Export, bool) {
 	var parsed struct {
 		Build struct {
@@ -772,11 +769,7 @@ func importNSGoBuildIntoExport(nsgoYAML []byte) (*project.Export, bool) {
 	return exp, true
 }
 
-// FixNSGoMismatch resolves a discrepancy between nsgo.yaml and game.yaml.
-// When game.yaml has no export section yet while nsgo.yaml declares build.output
-// or build.targets, those build settings are imported into game.yaml's export
-// section before syncing so no build targets are lost; otherwise nsgo.yaml is
-// synced from game.yaml directly.
+// FixNSGoMismatch resolves a discrepancy between nsgo.yaml and game.yaml. When game.yaml has no export section yet while nsgo.yaml declares build.output or build.targets, those build settings are imported into game.yaml's export section before syncing so no build targets are lost; otherwise nsgo.yaml is synced from game.yaml directly.
 func (e *Editor) FixNSGoMismatch() error {
 	if err := e.problemActionBlockedErr("syncing project config"); err != nil {
 		return err

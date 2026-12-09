@@ -10,9 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// BakeExport3DPanelView renders the docked 3D Bake, Path-Trace Render & GLB Export panel
-// exposing async lightbake.BakeScene, scenemodel.BakeCSG, scenemodel.ExportGLB, and
-// lightbake.RenderCameraImage / scenemodel.NewImageRenderer directly inside the editor.
+// BakeExport3DPanelView renders the docked 3D Bake, Path-Trace Render & GLB Export panel exposing async lightbake.BakeScene, scenemodel.BakeCSG, scenemodel.ExportGLB, and lightbake.RenderCameraImage / scenemodel.NewImageRenderer directly inside the editor.
 func BakeExport3DPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	colors := ui.ColorsOf(cx)
 	open := func() bool {

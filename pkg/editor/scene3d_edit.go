@@ -509,7 +509,7 @@ func (e *Editor) AddSmokeDomain3D() (string, error) {
 	})
 }
 
-// AddDecal3D places a 3D projected decal box on the active world layer.
+// AddDecal3D places a 3D projected decal box on the active world layer, textured with the first PNG or JPEG image of the open project. A decal whose texture does not resolve fails the whole 3D build, so it refuses to place one when the project has no image.
 func (e *Editor) AddDecal3D() (string, error) {
 	if e == nil {
 		return "", errors.New("editor: nil editor")
@@ -517,14 +517,42 @@ func (e *Editor) AddDecal3D() (string, error) {
 	if e.playing {
 		return "", ErrPlaying
 	}
+	texture, err := e.firstProjectImage()
+	if err != nil {
+		return "", err
+	}
 	return e.PlaceObject(e.worldLayerName(), sceneformat.ObjectDoc{
 		Name: "Decal 3D",
 		Y:    0.5,
 		Decal: &sceneformat.DecalDoc{
-			Texture: "textures/decal.png",
+			Texture: texture,
 			Size:    [3]float32{2, 2, 1},
 		},
 	})
+}
+
+// errNoDecalImage is returned by AddDecal3D when the open project has no image to texture the decal with.
+var errNoDecalImage = errors.New("editor: a 3D decal needs a PNG or JPEG image in the project for its texture")
+
+// firstProjectImage returns the project-relative path of the first PNG or JPEG file ProjectFiles lists.
+func (e *Editor) firstProjectImage() (string, error) {
+	files, err := e.ProjectFiles()
+	if err != nil {
+		if errors.Is(err, ErrNoProject) {
+			return "", errNoDecalImage
+		}
+		return "", err
+	}
+	for _, f := range files {
+		if f.Dir {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(f.Path)) {
+		case ".png", ".jpg", ".jpeg":
+			return f.Path, nil
+		}
+	}
+	return "", errNoDecalImage
 }
 
 // AddLabel3D places a world-space 3D SDF text label on the active world layer.

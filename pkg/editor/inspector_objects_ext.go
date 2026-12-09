@@ -14,10 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// EditObjectDoc applies fn to a clone of object id's SceneDoc entry (or records a typed
-// sceneformat.ObjectOverride when id is inherited/instanced) as a single undoable History
-// command, auto-upgrading Doc.Version to sceneformat.CurrentVersion when the updated object
-// introduces version 4 features.
+// EditObjectDoc applies fn to a clone of object id's SceneDoc entry (or records a typed sceneformat.ObjectOverride when id is inherited/instanced) as a single undoable History command, auto-upgrading Doc.Version to sceneformat.CurrentVersion when the updated object introduces version 4 features. It refuses an edit that leaves the scene invalid, so free-form inspector input cannot make the scene unsaveable.
 func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)) error {
 	if e == nil || e.Doc == nil {
 		return errors.New("editor: no scene open")
@@ -54,6 +51,14 @@ func (e *Editor) EditObjectDoc(id, label string, fn func(*sceneformat.ObjectDoc)
 	nextVersion := prevVersion
 	if nextVersion < sceneformat.CurrentVersion && (usesScene3DFeatures(&after) || hasFur(&after) || hasParticles(&after) || drawsModel(&after) || hasOccluder(&after)) {
 		nextVersion = sceneformat.CurrentVersion
+	}
+	candidate := e.Doc.Clone()
+	if loc := locateObject(candidate, id); loc.obj != nil {
+		*loc.obj = after.Clone()
+	}
+	candidate.Version = nextVersion
+	if _, err := e.checkCandidateScene(candidate); err != nil {
+		return fmt.Errorf("editor: %s: %w", label, err)
 	}
 	cmd := &editObjectDocCmd{
 		ed:          e,
@@ -189,9 +194,7 @@ func (c *editObjectDocCmd) Undo() {
 	}
 }
 
-// inspectorExtendedObjectSections returns collapsible inspector sections covering
-// sceneformat v4 object rendering, visibility, 3D modifiers, volumes, decals, fur,
-// 3D particles/labels/sprites/paths, and spatial audio.
+// inspectorExtendedObjectSections returns collapsible inspector sections covering sceneformat v4 object rendering, visibility, 3D modifiers, volumes, decals, fur, 3D particles/labels/sprites/paths, and spatial audio.
 func inspectorExtendedObjectSections(
 	cx *core.Scope,
 	ed *Editor,

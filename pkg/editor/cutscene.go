@@ -2684,17 +2684,18 @@ func trackIdentity(tracks []cutscene.Track, idx int) string {
 	if tr.Kind == cutscene.TrackActivation && tr.Target != "" {
 		return "activation:" + tr.Target
 	}
-	if tr.Target != "" {
-		return string(tr.Kind) + ":" + tr.Target
-	}
-	if tr.Kind == cutscene.TrackIK && tr.End != "" {
-		return "ik:" + tr.End
-	}
-	if tr.Kind == cutscene.TrackSpring && tr.Root != "" {
-		return "spring:" + tr.Root
-	}
-	if tr.Kind == cutscene.TrackStretch && tr.Object != "" {
-		return "stretch:" + tr.Object
+	// Only actor, activation and ragdoll tracks are unique per target, so other kinds that name the same object count their earlier ID-less occurrences to keep each key distinct.
+	if base := trackObjectKey(tr); base != "" {
+		occ := 0
+		for i := range idx {
+			if tracks[i].ID == "" && trackObjectKey(tracks[i]) == base {
+				occ++
+			}
+		}
+		if occ == 0 {
+			return base
+		}
+		return fmt.Sprintf("%s:%d", base, occ)
 	}
 	occ := 0
 	for i := range idx {
@@ -2706,6 +2707,21 @@ func trackIdentity(tracks []cutscene.Track, idx int) string {
 		return "kind:" + string(tr.Kind)
 	}
 	return fmt.Sprintf("kind:%s:%d", tr.Kind, occ)
+}
+
+// trackObjectKey names tr by its kind and the scene object it drives, or returns "" when it names none.
+func trackObjectKey(tr cutscene.Track) string {
+	switch {
+	case tr.Target != "":
+		return string(tr.Kind) + ":" + tr.Target
+	case tr.Kind == cutscene.TrackIK && tr.End != "":
+		return "ik:" + tr.End
+	case tr.Kind == cutscene.TrackSpring && tr.Root != "":
+		return "spring:" + tr.Root
+	case tr.Kind == cutscene.TrackStretch && tr.Object != "":
+		return "stretch:" + tr.Object
+	}
+	return ""
 }
 
 func clipIdentity(tr cutscene.Track, cl cutscene.Clip, idx int) string {
@@ -3289,8 +3305,7 @@ func (c *cutsceneCommitCmd) undo() error {
 	return nil
 }
 
-// cutscenePreview3DImage renders the currently posed 3D cutscene scene via software GPU
-// into a cached 480x270 RGBA frame whenever the playhead time or document revision changes.
+// cutscenePreview3DImage renders the currently posed 3D cutscene scene via software GPU into a cached 480x270 RGBA frame whenever the playhead time or document revision changes.
 func (e *Editor) cutscenePreview3DImage() (*image.RGBA, uint64) {
 	if e == nil || e.cutscene.scene3D == nil || e.cutscene.player == nil {
 		return nil, 0
@@ -3360,9 +3375,22 @@ func (e *Editor) AddCutsceneTrack(kind cutscene.TrackKind, target string) error 
 	}
 	before := cloneCutscene(e.cutscene.doc)
 	after := cloneCutscene(e.cutscene.doc)
-	tr := cutscene.Track{Kind: kind, Target: strings.TrimSpace(target)}
+	target = strings.TrimSpace(target)
+	tr := cutscene.Track{Kind: kind}
+	// Each kind names the object it drives in its own field, and some name none; ik, splineik and spring tracks need a whole chain, so they are refused below until one is set.
+	switch kind {
+	case cutscene.TrackCamera, cutscene.TrackDialogue, cutscene.TrackSound, cutscene.TrackMusic, cutscene.TrackSignal, cutscene.TrackSimulation:
+	case cutscene.TrackStretch:
+		tr.Object = target
+	case cutscene.TrackDriver:
+		tr.Target, tr.Property = target, "x"
+	default:
+		tr.Target = target
+	}
 	after.Tracks = append(after.Tracks, tr)
-	e.applyCutsceneDocMutation("Add cutscene track", before, after)
+	if err := e.applyCutsceneDocMutation("Add cutscene track", before, after); err != nil {
+		return err
+	}
 	e.cutscene.selTrack = len(after.Tracks) - 1
 	e.cutscene.selClip = -1
 	e.notify()
@@ -3383,8 +3411,7 @@ func (e *Editor) DeleteCutsceneTrack(trackIdx int) error {
 	before := cloneCutscene(e.cutscene.doc)
 	after := cloneCutscene(e.cutscene.doc)
 	after.Tracks = append(after.Tracks[:trackIdx], after.Tracks[trackIdx+1:]...)
-	e.applyCutsceneDocMutation("Delete cutscene track", before, after)
-	return nil
+	return e.applyCutsceneDocMutation("Delete cutscene track", before, after)
 }
 
 // AddCutsceneClip appends a default 1s clip at the current playhead on trackIdx as an undoable edit.
@@ -3443,7 +3470,13 @@ func (e *Editor) AddCutsceneClip(trackIdx int) error {
 			} else {
 				cl.Particles = "particles/sparks.particles.yaml"
 			}
-		case cutscene.TrackIK, cutscene.TrackAim, cutscene.TrackCopy, cutscene.TrackStretch:
+		case cutscene.TrackIK, cutscene.TrackAim, cutscene.TrackStretch:
+			// These clips need exactly one goal; the world origin is a valid one to start editing from, and an ik clip also bends its middle joint towards a pole, here straight ahead.
+			cl.TargetPos = &[3]float32{}
+			if tr.Kind == cutscene.TrackIK {
+				cl.Pole = &[3]float32{0, 0, 1}
+			}
+		case cutscene.TrackCopy:
 			cl.Target = tr.Target
 		case cutscene.TrackSplineIK:
 			cl.Path = tr.Target
@@ -3451,10 +3484,14 @@ func (e *Editor) AddCutsceneClip(trackIdx int) error {
 			cl.Parent = tr.Target
 		}
 		tr.Clips = append(tr.Clips, cl)
+	}
+	if err := e.applyCutsceneDocMutation("Add cutscene clip", before, after); err != nil {
+		return err
+	}
+	if tr.Kind != cutscene.TrackSignal {
 		e.cutscene.selTrack = trackIdx
 		e.cutscene.selClip = len(tr.Clips) - 1
 	}
-	e.applyCutsceneDocMutation("Add cutscene clip", before, after)
 	return nil
 }
 
@@ -3483,8 +3520,7 @@ func (e *Editor) EditCutsceneTrackClip(trackIdx, clipIdx int, label string, fn f
 		cl = &tr.Clips[clipIdx]
 	}
 	fn(tr, cl)
-	e.applyCutsceneDocMutation(label, before, after)
-	return nil
+	return e.applyCutsceneDocMutation(label, before, after)
 }
 
 // DeleteCutsceneClip removes clipIdx from trackIdx as an undoable edit.
@@ -3505,12 +3541,16 @@ func (e *Editor) DeleteCutsceneClip(trackIdx, clipIdx int) error {
 	before := cloneCutscene(e.cutscene.doc)
 	after := cloneCutscene(e.cutscene.doc)
 	after.Tracks[trackIdx].Clips = append(after.Tracks[trackIdx].Clips[:clipIdx], after.Tracks[trackIdx].Clips[clipIdx+1:]...)
-	e.applyCutsceneDocMutation("Delete cutscene clip", before, after)
-	return nil
+	return e.applyCutsceneDocMutation("Delete cutscene clip", before, after)
 }
 
-func (e *Editor) applyCutsceneDocMutation(label string, before, after *cutscene.Cutscene) {
+// applyCutsceneDocMutation commits after as an undoable edit, refusing a cutscene that does not validate so the document stays saveable.
+func (e *Editor) applyCutsceneDocMutation(label string, before, after *cutscene.Cutscene) error {
+	if err := cutscene.Validate(*after); err != nil {
+		return err
+	}
 	e.History.Execute(&cutsceneDocEditCmd{ed: e, label: label, before: before, after: after})
+	return nil
 }
 
 type cutsceneDocEditCmd struct {

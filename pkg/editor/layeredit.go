@@ -231,6 +231,12 @@ func (e *Editor) SetLayerAppearance(layerName, tint string, opacity float32) err
 	if l.Tint == tint && equalFloat32Ptr(l.Opacity, newOp) {
 		return nil
 	}
+	candidate := e.Doc.Clone()
+	candidate.Layers[li].Tint = tint
+	candidate.Layers[li].Opacity = cloneFloat32Ptr(newOp)
+	if _, err := e.checkCandidateScene(candidate); err != nil {
+		return err
+	}
 	e.endTileStrokeForChange()
 	e.History.Execute(&layerAppearanceCmd{
 		ed:        e,

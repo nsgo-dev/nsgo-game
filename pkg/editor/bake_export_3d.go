@@ -138,9 +138,7 @@ func (e *Editor) currentBakeSceneSnapshot() *sceneformat.SceneDoc {
 	return resolved.Clone()
 }
 
-// BakeLightmaps3D bakes static lightmaps for the open 3D scene via lightbake.BakeScene,
-// writes the *.lightmaps.yaml sidecar and atlas images to the project, and links
-// Doc.Lightmaps to the written sidecar as an undoable edit.
+// BakeLightmaps3D bakes static lightmaps for the open 3D scene via lightbake.BakeScene, writes the *.lightmaps.yaml sidecar and atlas images to the project, and links Doc.Lightmaps to the written sidecar as an undoable edit.
 func (e *Editor) BakeLightmaps3D(opts lightbake.Options) (*lightbake.BakeResult, error) {
 	if e == nil || e.Doc == nil {
 		return nil, errors.New("editor: no scene open")
@@ -263,8 +261,7 @@ func (c *setSceneLightmapsCmd) Undo() {
 	c.ed.s3d.stale = true
 }
 
-// BakeSelectedCSG3D bakes the currently selected CSG object to a .glb model file beside
-// the scene via scenemodel.BakeCSG and replaces its CSG block with a Model reference.
+// BakeSelectedCSG3D bakes the currently selected CSG object to a .glb model file beside the scene via scenemodel.BakeCSG and replaces its CSG block with a Model reference.
 func (e *Editor) BakeSelectedCSG3D() (string, int, error) {
 	if e == nil || e.Doc == nil {
 		return "", 0, errors.New("editor: no scene open")
@@ -384,9 +381,7 @@ func (e *Editor) startBakeSelectedCSG3DAsync(cx *core.Scope) {
 	}()
 }
 
-// ExportSceneGLB3D exports the open 3D scene (and optionally the open 3D timeline cutscene)
-// to a standard glTF 2.0 binary (.glb) file inside the project via scenemodel.ExportGLB,
-// preserving morph targets, cameras/visibility options, and recording any skipped items.
+// ExportSceneGLB3D exports the open 3D scene (and optionally the open 3D timeline cutscene) to a standard glTF 2.0 binary (.glb) file inside the project via scenemodel.ExportGLB, preserving morph targets, cameras/visibility options, and recording any skipped items.
 func (e *Editor) ExportSceneGLB3D(relOut string, withCutscene bool, fps int) (string, error) {
 	if e == nil || e.Doc == nil {
 		return "", errors.New("editor: no scene open")
@@ -540,9 +535,7 @@ func (e *Editor) startExportSceneGLB3DAsync(cx *core.Scope) {
 	}()
 }
 
-// RenderStill3D renders the open 3D scene through the current camera using either the CPU
-// path tracer (lightbake.RenderCameraImage) or the software GPU rasterizer (scenemodel.NewImageRenderer),
-// stores the preview image on Editor, and writes a PNG to renders/ when a project is open.
+// RenderStill3D renders the open 3D scene through the current camera using either the CPU path tracer (lightbake.RenderCameraImage) or the software GPU rasterizer (scenemodel.NewImageRenderer), stores the preview image on Editor, and writes a PNG to renders/ when a project is open.
 func (e *Editor) RenderStill3D(pathtrace bool, width, height, samples, bounces int) (*image.RGBA, string, error) {
 	if e == nil || e.Doc == nil {
 		return nil, "", errors.New("editor: no scene open")

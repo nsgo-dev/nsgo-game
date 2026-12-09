@@ -3232,8 +3232,7 @@ func usesScene3DFeatures(o *sceneformat.ObjectDoc) bool {
 	return found
 }
 
-// sceneDocIs3D reports whether doc is primarily a 3D scene (carries 3D environment, lightmaps,
-// or 3D objects without 2D tilemaps or sprites) so opening it can default to ViewMode3D.
+// sceneDocIs3D reports whether doc is primarily a 3D scene (carries 3D environment, lightmaps, or 3D objects without 2D tilemaps or sprites) so opening it can default to ViewMode3D.
 func sceneDocIs3D(doc *sceneformat.SceneDoc) bool {
 	if doc == nil {
 		return false

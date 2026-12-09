@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/project"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -1335,7 +1337,16 @@ func (e *Editor) checkMaterialDiskChanges() bool {
 		return false
 	}
 	raw, err := os.ReadFile(e.material.path)
-	if err != nil || string(raw) == string(e.material.saved) {
+	if err != nil {
+		return false
+	}
+	// saved holds the canonical encoding, so compare the file's canonical form: a hand-written file with comments, another key order or CRLF line endings must not count as changed on every poll.
+	m, err := resource.ParseAs[*resource.Material](raw)
+	if err != nil {
+		return false
+	}
+	canonical, err := resource.Encode(m)
+	if err != nil || bytes.Equal(canonical, e.material.saved) {
 		return false
 	}
 	if err := e.OpenMaterialFile(e.material.path); err != nil {
@@ -1350,7 +1361,16 @@ func (e *Editor) checkCutsceneDiskChanges() bool {
 		return false
 	}
 	raw, err := os.ReadFile(e.cutscene.meta.path)
-	if err != nil || string(raw) == string(e.cutscene.saved) {
+	if err != nil {
+		return false
+	}
+	// saved holds the canonical encoding, so compare the file's canonical form (see checkMaterialDiskChanges).
+	doc, err := cutscene.Parse(raw)
+	if err != nil {
+		return false
+	}
+	canonical, err := cutscene.Encode(doc)
+	if err != nil || bytes.Equal(canonical, e.cutscene.saved) {
 		return false
 	}
 	return e.OpenCutsceneFile(e.cutscene.meta.path) == nil

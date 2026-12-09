@@ -279,8 +279,7 @@ func isAnimationFile(relPath string) bool {
 	return strings.HasSuffix(lower, ".animation.yaml") || strings.HasSuffix(lower, ".animation.yml")
 }
 
-// OpenClipProjectFile opens a project-relative *.animation.yaml file on the selected object
-// (or the first object in the open scene when nothing is selected).
+// OpenClipProjectFile opens a project-relative *.animation.yaml file on the selected object (or the first object in the open scene when nothing is selected).
 func (e *Editor) OpenClipProjectFile(relPath string) error {
 	if e == nil || e.Project == nil || e.ProjectPath == "" {
 		return ErrNoProject

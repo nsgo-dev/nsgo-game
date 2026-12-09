@@ -267,8 +267,7 @@ func newDemoEditor() (*editor.Editor, error) {
 	return editor.NewDemo()
 }
 
-// discoverStartExamples locates curated repository examples (such as showcase3d and lantern3d)
-// when the editor is launched from inside a checkout of nsgo-dev/game.
+// discoverStartExamples locates curated repository examples (such as showcase3d and lantern3d) when the editor is launched from inside a checkout of nsgo-dev/game.
 func discoverStartExamples() []editor.StartExample {
 	roots := []string{}
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {

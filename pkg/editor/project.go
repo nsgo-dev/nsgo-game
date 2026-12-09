@@ -61,9 +61,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	var openedPath string
 	opened := false
 	conflictedScene := ""
-	// When transitioning out of the built-in Demo Room into a real project, drop the
-	// demo-only physics registry so project scenes with custom or non-physics built-in
-	// components open cleanly without failing with "unknown component type".
+	// When transitioning out of the built-in Demo Room into a real project, drop the demo-only physics registry so project scenes with custom or non-physics built-in components open cleanly without failing with "unknown component type".
 	parseComponents := e.components
 	if e.demoComponents {
 		parseComponents = nil
