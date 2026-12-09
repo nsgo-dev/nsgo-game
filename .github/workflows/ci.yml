@@ -1,6 +1,6 @@
 name: CI
 
-# The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests, a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+# The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests, a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
 # The organization's twenty concurrent jobs (five on macOS) are shared by every repository, so a job here is a whole system's work rather than one check: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md.
 on:
@@ -615,7 +615,7 @@ jobs:
           path: ${{ steps.go.outputs.path }}
           key: ${{ steps.go.outputs.key }}
 
-  # The scarce macOS runners do only what needs a Mac: vetting iOS, which needs cgo against Xcode's SDKs, the examples on macOS and iOS, and versus2d's simulation on arm64. The whole suite on macOS runs each night in nightly.yml.
+  # The scarce macOS runners do only what needs a Mac: vetting iOS, which needs cgo against Xcode's SDKs, the examples on macOS and iOS, versus2d's simulation and the floating-point determinism checks on arm64. The whole suite on macOS runs each night in nightly.yml.
   macos:
     name: Test (macOS)
     needs: scope
@@ -647,6 +647,13 @@ jobs:
           rm "$dir/go.mod.tmpl"
           cd "$dir"
           go tool nsgo test -run "$TESTS" .
+      # Go's arm64 compiler fuses a multiply and an add into one instruction where amd64 rounds twice, so the fused multiply-add disassembly check in internal/detmath, and rts2d's pinned skirmish state and playthroughs, run here against this checkout's packages through go.work; Test (Linux) checks the same pinned state on amd64.
+      - name: Check arm64 floating-point determinism
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          go tool nsgo test ./internal/detmath
+          go tool nsgo test ./template/rts2d/template -- -run '^(TestSkirmishStateIsTheSameOnEveryArchitecture|TestSkirmishIsDeterministic|TestPlaythroughWin|TestPlaythroughLoss)$'
       # Cave Run and every chapter of the tutorial are tested on macOS as well; every selected example's iOS targets are checked.
       - name: Test and check the selected examples on macOS and iOS
         if: ${{ !cancelled() && needs.scope.outputs.examples != '[]' }}
