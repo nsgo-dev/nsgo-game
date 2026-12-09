@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"image"
 	"io/fs"
 	"math"
 	"os"
@@ -17,8 +18,11 @@ import (
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/gameloop"
 	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // ErrNoCutscene is returned by cutscene timeline edits when no cutscene document is open.
@@ -159,6 +163,12 @@ type cutsceneEditorState struct {
 	playing         bool
 	stop            func()
 	scene           *sceneformat.BuiltScene
+	scene3D         *scenemodel.Built
+	scene3DWorld    *scene3d.Scene
+	preview3DImg    *image.RGBA
+	preview3DTime   time.Duration
+	preview3DRev    uint64
+	preview3DVer    uint64
 	player          *cutscene.TimelinePlayer
 	err             error
 	selTrack        int
@@ -1947,11 +1957,30 @@ func (e *Editor) refreshCutscenePreview() {
 		e.stopCutsceneLoop()
 		return
 	}
+	var built3D *scenemodel.Built
+	var world3D *scene3d.Scene
+	var target3D *cutscene.Scene3DTarget
+	if sceneDocIs3D(parsedScene) {
+		world3D = scene3d.NewScene()
+		assets := scene3DAssets{models: e.ModelResolver, resolver: e.Resolver}
+		if e.ProjectPath != "" {
+			assets.files = scenemodel.NewAssets(newConfinedProjectDirFS(filepath.Dir(e.ProjectPath)))
+		}
+		if b3, err3 := scenemodel.Build(parsedScene, world3D.Root(), assets); err3 == nil {
+			built3D = b3
+			target3D = &cutscene.Scene3DTarget{
+				Built:  built3D,
+				Doc:    parsedScene,
+				Aspect: 16.0 / 9.0,
+			}
+		}
+	}
 	cat := e.effectiveCutsceneCatalog()
 	projFS := e.cutsceneProjectFS()
 	relPath := e.cutsceneRelPath()
 	player, err := cutscene.NewTimelinePlayer(*doc, cutscene.TimelineTarget{
 		Scene:        built,
+		Scene3D:      target3D,
 		Catalog:      cat,
 		Locale:       "en",
 		FS:           projFS,
@@ -1964,6 +1993,9 @@ func (e *Editor) refreshCutscenePreview() {
 	}
 	player.Seek(e.cutscene.time)
 	e.cutscene.scene = built
+	e.cutscene.scene3D = built3D
+	e.cutscene.scene3DWorld = world3D
+	e.cutscene.preview3DImg = nil
 	e.cutscene.player = player
 
 	// Sample 24 thumbnail poses cleanly on a separate SceneDoc copy without touching the live preview BuiltScene.
@@ -2651,6 +2683,18 @@ func trackIdentity(tracks []cutscene.Track, idx int) string {
 	if tr.Kind == cutscene.TrackActivation && tr.Target != "" {
 		return "activation:" + tr.Target
 	}
+	if tr.Target != "" {
+		return string(tr.Kind) + ":" + tr.Target
+	}
+	if tr.Kind == cutscene.TrackIK && tr.End != "" {
+		return "ik:" + tr.End
+	}
+	if tr.Kind == cutscene.TrackSpring && tr.Root != "" {
+		return "spring:" + tr.Root
+	}
+	if tr.Kind == cutscene.TrackStretch && tr.Object != "" {
+		return "stretch:" + tr.Object
+	}
 	occ := 0
 	for i := range idx {
 		if tracks[i].ID == "" && tracks[i].Kind == tr.Kind {
@@ -2680,6 +2724,9 @@ func clipIdentity(tr cutscene.Track, cl cutscene.Clip, idx int) string {
 	case cutscene.TrackControl:
 		if cl.Cutscene != "" {
 			return fmt.Sprintf("cutscene:%s:%d", cl.Cutscene, idx)
+		}
+		if cl.Particles3D != "" {
+			return fmt.Sprintf("particles3d:%s:%d", cl.Particles3D, idx)
 		}
 		return fmt.Sprintf("particles:%s:%d", cl.Particles, idx)
 	default:
@@ -2713,6 +2760,26 @@ func trackDisplayName(tr cutscene.Track) string {
 		return "Animation"
 	case cutscene.TrackControl:
 		return "Control"
+	case cutscene.TrackIK:
+		return "IK"
+	case cutscene.TrackAim:
+		return "Aim"
+	case cutscene.TrackSplineIK:
+		return "Spline IK"
+	case cutscene.TrackRagdoll:
+		return "Ragdoll"
+	case cutscene.TrackCopy:
+		return "Copy Transform"
+	case cutscene.TrackDriver:
+		return "Driver"
+	case cutscene.TrackParent:
+		return "Parent"
+	case cutscene.TrackSpring:
+		return "Spring"
+	case cutscene.TrackSimulation:
+		return "3D Simulation"
+	case cutscene.TrackStretch:
+		return "Stretch"
 	default:
 		if spec, ok := cutscene.LookupTrackKind(tr.Kind); ok && spec.Label != "" {
 			return spec.Label
@@ -2747,6 +2814,26 @@ func localizedTrackDisplayName(ed *Editor, tr cutscene.Track) string {
 		return ed.T("cutscene.trackAnimation")
 	case cutscene.TrackControl:
 		return ed.T("cutscene.trackControl")
+	case cutscene.TrackIK:
+		return ed.T("cutscene.trackIK")
+	case cutscene.TrackAim:
+		return ed.T("cutscene.trackAim")
+	case cutscene.TrackSplineIK:
+		return ed.T("cutscene.trackSplineIK")
+	case cutscene.TrackRagdoll:
+		return ed.T("cutscene.trackRagdoll")
+	case cutscene.TrackCopy:
+		return ed.T("cutscene.trackCopy")
+	case cutscene.TrackDriver:
+		return ed.T("cutscene.trackDriver")
+	case cutscene.TrackParent:
+		return ed.T("cutscene.trackParent")
+	case cutscene.TrackSpring:
+		return ed.T("cutscene.trackSpring")
+	case cutscene.TrackSimulation:
+		return ed.T("cutscene.trackSimulation")
+	case cutscene.TrackStretch:
+		return ed.T("cutscene.trackStretch")
 	default:
 		if spec, ok := cutscene.LookupTrackKind(tr.Kind); ok && spec.Label != "" {
 			return spec.Label
@@ -2811,6 +2898,8 @@ func cutsceneClipDisplayLabel(kind cutscene.TrackKind, cl cutscene.Clip) string 
 				return "Camera · " + cl.Target
 			}
 			return "Use Camera"
+		case cutscene.ActionShake:
+			return "Shake"
 		}
 	case cutscene.TrackActor:
 		switch cl.Action {
@@ -2860,7 +2949,38 @@ func cutsceneClipDisplayLabel(kind cutscene.TrackKind, cl cutscene.Clip) string 
 		if cl.Cutscene != "" {
 			return strings.TrimSuffix(path.Base(cl.Cutscene), path.Ext(cl.Cutscene))
 		}
+		if cl.Particles3D != "" {
+			return strings.TrimSuffix(path.Base(cl.Particles3D), path.Ext(cl.Particles3D))
+		}
 		return strings.TrimSuffix(path.Base(cl.Particles), path.Ext(cl.Particles))
+	case cutscene.TrackIK, cutscene.TrackAim, cutscene.TrackStretch:
+		if cl.Target != "" {
+			return string(kind) + " · " + cl.Target
+		}
+		return string(kind)
+	case cutscene.TrackSplineIK:
+		if cl.Path != "" {
+			return "Spline IK · " + cl.Path
+		}
+		return "Spline IK"
+	case cutscene.TrackCopy:
+		if cl.Target != "" {
+			return "Copy · " + cl.Target
+		}
+		return "Copy"
+	case cutscene.TrackParent:
+		if cl.Parent != "" {
+			return "Parent · " + cl.Parent
+		}
+		return "Parent"
+	case cutscene.TrackRagdoll:
+		return "Ragdoll"
+	case cutscene.TrackSimulation:
+		return "Simulate 3D"
+	case cutscene.TrackSpring:
+		return "Spring"
+	case cutscene.TrackDriver:
+		return "Driver"
 	default:
 		if cl.ID != "" {
 			return cl.ID
@@ -3166,4 +3286,195 @@ func (c *cutsceneCommitCmd) undo() error {
 		e.CheckProblems()
 	}
 	return nil
+}
+
+// cutscenePreview3DImage renders the currently posed 3D cutscene scene via software GPU
+// into a cached 480x270 RGBA frame whenever the playhead time or document revision changes.
+func (e *Editor) cutscenePreview3DImage() (*image.RGBA, uint64) {
+	if e == nil || e.cutscene.scene3D == nil || e.cutscene.player == nil {
+		return nil, 0
+	}
+	if e.cutscene.preview3DImg != nil && e.cutscene.preview3DTime == e.cutscene.time && e.cutscene.preview3DRev == e.cutscene.structRev {
+		return e.cutscene.preview3DImg, e.cutscene.preview3DVer
+	}
+	const pw, ph = 480, 270
+	built := e.cutscene.scene3D
+	sr := gpu.NewSoftwareRenderer(pw, ph, viewport3DDepthFormat)
+	defer sr.Close()
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+		Label:       "editor.cutscene.preview3d",
+		DepthFormat: viewport3DDepthFormat,
+	})
+	if err != nil {
+		return nil, 0
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(pw, ph)
+	var cam *scene3d.Camera
+	if c3, ok := e.cutscene.player.Camera3D(); ok {
+		cc := c3
+		cam = &cc
+	} else {
+		cam = e.EffectiveCamera3D(pw, ph)
+	}
+	if built.HasSceneLighting() {
+		if _, err := r.PrepareScene(cam); err != nil {
+			return nil, 0
+		}
+	} else {
+		if _, err := r.Prepare(cam, DefaultLights3D()); err != nil {
+			return nil, 0
+		}
+	}
+	enc := dev.BeginEncoder()
+	_ = r.RecordDepthPrepass(enc)
+	r.RecordScene(enc, gpu.RenderPassDesc{
+		Label:            "editor.cutscene.preview3d",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x141824))}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if sr.LastError() != nil {
+		return nil, 0
+	}
+	src := sr.Image()
+	out := image.NewRGBA(src.Bounds())
+	copy(out.Pix, src.Pix)
+	e.cutscene.preview3DImg = out
+	e.cutscene.preview3DTime = e.cutscene.time
+	e.cutscene.preview3DRev = e.cutscene.structRev
+	e.cutscene.preview3DVer++
+	return out, e.cutscene.preview3DVer
+}
+
+// AddCutsceneTrack appends a new track of kind to the open timeline cutscene as an undoable edit.
+func (e *Editor) AddCutsceneTrack(kind cutscene.TrackKind, target string) error {
+	if e == nil || e.cutscene.doc == nil {
+		return ErrNoCutscene
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	before := cloneCutscene(e.cutscene.doc)
+	after := cloneCutscene(e.cutscene.doc)
+	tr := cutscene.Track{Kind: kind, Target: strings.TrimSpace(target)}
+	after.Tracks = append(after.Tracks, tr)
+	e.applyCutsceneDocMutation("Add cutscene track", before, after)
+	e.cutscene.selTrack = len(after.Tracks) - 1
+	e.cutscene.selClip = -1
+	e.notify()
+	return nil
+}
+
+// DeleteCutsceneTrack removes trackIdx from the open timeline cutscene as an undoable edit.
+func (e *Editor) DeleteCutsceneTrack(trackIdx int) error {
+	if e == nil || e.cutscene.doc == nil {
+		return ErrNoCutscene
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if trackIdx < 0 || trackIdx >= len(e.cutscene.doc.Tracks) {
+		return fmt.Errorf("editor: cutscene track index %d out of range", trackIdx)
+	}
+	before := cloneCutscene(e.cutscene.doc)
+	after := cloneCutscene(e.cutscene.doc)
+	after.Tracks = append(after.Tracks[:trackIdx], after.Tracks[trackIdx+1:]...)
+	e.applyCutsceneDocMutation("Delete cutscene track", before, after)
+	return nil
+}
+
+// AddCutsceneClip appends a default 1s clip at the current playhead on trackIdx as an undoable edit.
+func (e *Editor) AddCutsceneClip(trackIdx int) error {
+	if e == nil || e.cutscene.doc == nil {
+		return ErrNoCutscene
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if trackIdx < 0 || trackIdx >= len(e.cutscene.doc.Tracks) {
+		return fmt.Errorf("editor: cutscene track index %d out of range", trackIdx)
+	}
+	before := cloneCutscene(e.cutscene.doc)
+	after := cloneCutscene(e.cutscene.doc)
+	tr := &after.Tracks[trackIdx]
+	start := cutscene.Duration(e.cutscene.time)
+	dur := cutscene.Duration(time.Second)
+	if tr.Kind == cutscene.TrackSignal {
+		tr.Markers = append(tr.Markers, cutscene.Marker{At: start, Name: "cue"})
+	} else {
+		cl := cutscene.Clip{Start: start, Duration: dur, Easing: cutscene.EaseInOut}
+		switch tr.Kind {
+		case cutscene.TrackCamera:
+			if e.cutscene.scene3D != nil {
+				cl.Action = cutscene.ActionShot
+			} else {
+				cl.Action = cutscene.ActionHold
+			}
+		case cutscene.TrackActor:
+			if e.cutscene.scene3D != nil {
+				cl.Action = cutscene.ActionMove3D
+			} else {
+				cl.Action = cutscene.ActionWalk
+			}
+		}
+		tr.Clips = append(tr.Clips, cl)
+	}
+	e.applyCutsceneDocMutation("Add cutscene clip", before, after)
+	return nil
+}
+
+// DeleteCutsceneClip removes clipIdx from trackIdx as an undoable edit.
+func (e *Editor) DeleteCutsceneClip(trackIdx, clipIdx int) error {
+	if e == nil || e.cutscene.doc == nil {
+		return ErrNoCutscene
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if trackIdx < 0 || trackIdx >= len(e.cutscene.doc.Tracks) {
+		return fmt.Errorf("editor: cutscene track index %d out of range", trackIdx)
+	}
+	tr := e.cutscene.doc.Tracks[trackIdx]
+	if clipIdx < 0 || clipIdx >= len(tr.Clips) {
+		return fmt.Errorf("editor: cutscene clip index %d out of range", clipIdx)
+	}
+	before := cloneCutscene(e.cutscene.doc)
+	after := cloneCutscene(e.cutscene.doc)
+	after.Tracks[trackIdx].Clips = append(after.Tracks[trackIdx].Clips[:clipIdx], after.Tracks[trackIdx].Clips[clipIdx+1:]...)
+	e.applyCutsceneDocMutation("Delete cutscene clip", before, after)
+	return nil
+}
+
+func (e *Editor) applyCutsceneDocMutation(label string, before, after *cutscene.Cutscene) {
+	e.History.Execute(&cutsceneDocEditCmd{ed: e, label: label, before: before, after: after})
+}
+
+type cutsceneDocEditCmd struct {
+	ed     *Editor
+	label  string
+	before *cutscene.Cutscene
+	after  *cutscene.Cutscene
+}
+
+func (c *cutsceneDocEditCmd) Label() string { return c.label }
+
+func (c *cutsceneDocEditCmd) Do() {
+	c.ed.cutscene.doc = cloneCutscene(c.after)
+	c.ed.cutscene.structRev++
+	c.ed.keepCutsceneSelectionValid(c.ed.cutscene.doc)
+	c.ed.updateCutsceneDirty()
+	c.ed.refreshCutscenePreview()
+	c.ed.Status = c.label
+}
+
+func (c *cutsceneDocEditCmd) Undo() {
+	c.ed.cutscene.doc = cloneCutscene(c.before)
+	c.ed.cutscene.structRev++
+	c.ed.keepCutsceneSelectionValid(c.ed.cutscene.doc)
+	c.ed.updateCutsceneDirty()
+	c.ed.refreshCutscenePreview()
+	c.ed.Status = "Undo " + c.label
 }

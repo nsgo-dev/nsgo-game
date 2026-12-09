@@ -940,6 +940,22 @@ strings:
   audioMixer.statusStopped: Stopped audition
   audioMixer.stop: Stop
   audioMixer.up: Up
+  bake3d.bakeCSG: Bake Selected CSG
+  bake3d.bakeLightmaps: Bake Lightmaps
+  bake3d.bounces: Bounces
+  bake3d.exportGLB: Export GLB
+  bake3d.glbOutput: Output Path
+  bake3d.includeCutscene: Include Cutscene
+  bake3d.lmResolution: Atlas Size
+  bake3d.renderStill: Render Preview
+  bake3d.renderer: Renderer
+  bake3d.rendererPathTrace: Path Tracer (CPU)
+  bake3d.rendererRaster: Software Raster
+  bake3d.samples: Samples
+  bake3d.section.bake: Lightmap & CSG Bake
+  bake3d.section.exportGLB: Export glTF / GLB
+  bake3d.section.render: Offline Render
+  bake3d.title: 3D Bake, Render & Export
   buildRelease.actionBuild: Build
   buildRelease.actionResume: Resume
   buildRelease.actionStop: Stop
@@ -1411,6 +1427,8 @@ strings:
   cmd.duplicate.label: Duplicate Selected Object
   cmd.editorSettings.desc: Configure editor language and appearance
   cmd.editorSettings.label: Editor Settings
+  cmd.bakeExport3d.desc: Toggle the 3D Bake, Path-Trace Render & GLB Export panel
+  cmd.bakeExport3d.label: 3D Bake, Render & Export
   cmd.environmentPanel.desc: Toggle the Scene Environment settings panel (sky, ambient, fog, tonemapping)
   cmd.environmentPanel.label: Scene Environment
   cmd.export.desc: Toggle the Export & Release Build panel
@@ -1927,6 +1945,16 @@ strings:
   cutscene.trackAnimation: Animation
   cutscene.trackCamera: Camera
   cutscene.trackControl: Control
+  cutscene.trackIK: IK
+  cutscene.trackAim: Aim
+  cutscene.trackSplineIK: Spline IK
+  cutscene.trackRagdoll: Ragdoll
+  cutscene.trackCopy: Copy Transform
+  cutscene.trackDriver: Driver
+  cutscene.trackParent: Parent
+  cutscene.trackSpring: Spring
+  cutscene.trackSimulation: 3D Simulation
+  cutscene.trackStretch: Stretch
   cutscene.trackDialogue: Dialogue
   cutscene.trackMusic: Music
   cutscene.trackSignal: Signals
@@ -3165,6 +3193,7 @@ strings:
   menu.duplicate: Duplicate
   menu.edit: Edit
   menu.editorSettings: Editor Settings...
+  menu.bakeExport3d: 3D Bake & Export
   menu.environmentPanel: Scene Environment
   menu.eraseTile: Erase Tile
   menu.export: Export & Release...
@@ -5613,6 +5642,8 @@ strings:
   viewport3d.axisRight: View from +X (right)
   viewport3d.axisTop: View from +Y (top)
   viewport3d.camera: Camera
+  viewport3d.bake: Bake
+  viewport3d.bakeLabel: Toggle 3D Bake, Render & Export panel
   viewport3d.env: Env
   viewport3d.envLabel: Toggle Scene Environment settings
   viewport3d.focus: Focus

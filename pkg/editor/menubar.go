@@ -272,6 +272,7 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 			cmdItem(CmdView3D, e.T("menu.view3d"), true),
 			cmdItem(CmdView3DCamera, e.T("menu.view3dCamera"), false),
 			cmdItem(CmdEnvironmentPanel, e.T("menu.environmentPanel"), false),
+			cmdItem(CmdBakeExport3D, e.T("menu.bakeExport3d"), false),
 			cmdItem(CmdFrameSelection, e.T("menu.frameSelection"), false),
 			cmdItem(CmdToggleLightingPreview, e.T("menu.lightingPreview"), false),
 			cmdItem(CmdToggleNavMesh2D, e.T("menu.navMesh2dOverlay"), false),
@@ -499,6 +500,7 @@ func (e *Editor) bindApplicationMenu(cx *core.Scope, rev *core.Signal[uint64]) {
 			e.TerrainOpen(),
 			e.RigOpen(),
 		)
+		fmt.Fprintf(&b, "|%v", e.BakeExport3DOpen())
 		for _, info := range e.Panels() {
 			b.WriteByte('|')
 			b.WriteString(info.Key)

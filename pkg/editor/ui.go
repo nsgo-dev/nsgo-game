@@ -357,7 +357,15 @@ func EditorView(cx *core.Scope, ed *Editor) core.Node {
 																														Height: core.Pct(100),
 																													},
 																													Children: []core.Node{
-																														mainHeaderView(cx, ed, rev, dirty, pathMode, pathTarget),
+																														core.Show{
+																															When: func() bool {
+																																_ = rev.Get()
+																																return !(ed.CutsceneOpen() && !ed.Playing())
+																															},
+																															Then: func(cx *core.Scope) core.Node {
+																																return mainHeaderView(cx, ed, rev, dirty, pathMode, pathTarget)
+																															},
+																														},
 																														remotePlayBarView(cx, ed, rev),
 																														playModeBarView(cx, ed, rev),
 																														mergeDriverBannerView(cx, ed, rev),

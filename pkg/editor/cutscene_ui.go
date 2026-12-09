@@ -1597,7 +1597,20 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 							if !ok {
 								return false
 							}
-							return tr.Kind == cutscene.TrackActivation || tr.Kind == cutscene.TrackAnimation || tr.Kind == cutscene.TrackControl || !cutscene.IsBuiltinTrackKind(tr.Kind)
+							return tr.Kind == cutscene.TrackActivation ||
+								tr.Kind == cutscene.TrackAnimation ||
+								tr.Kind == cutscene.TrackControl ||
+								tr.Kind == cutscene.TrackIK ||
+								tr.Kind == cutscene.TrackAim ||
+								tr.Kind == cutscene.TrackSplineIK ||
+								tr.Kind == cutscene.TrackRagdoll ||
+								tr.Kind == cutscene.TrackCopy ||
+								tr.Kind == cutscene.TrackDriver ||
+								tr.Kind == cutscene.TrackParent ||
+								tr.Kind == cutscene.TrackSpring ||
+								tr.Kind == cutscene.TrackSimulation ||
+								tr.Kind == cutscene.TrackStretch ||
+								!cutscene.IsBuiltinTrackKind(tr.Kind)
 						},
 						Then: func(cx *core.Scope) core.Node {
 							return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -1617,6 +1630,15 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 										animRef = cl.GLTFClip
 									}
 									lines = append(lines, ed.T("cutscene.animationFile", l10n.Param("path", animRef)))
+									if cl.Blend != "" {
+										lines = append(lines, fmt.Sprintf("Blend: %s", cl.Blend))
+									}
+									if cl.Speed != nil && *cl.Speed != 1 {
+										lines = append(lines, fmt.Sprintf("Speed: %.2fx", *cl.Speed))
+									}
+									if cl.Loop {
+										lines = append(lines, "Loop: true")
+									}
 									if cl.EaseIn > 0 || cl.EaseOut > 0 {
 										lines = append(lines, ed.T("cutscene.blendRamps",
 											l10n.Param("easeIn", formatCutsceneSecCompact(time.Duration(cl.EaseIn))),
@@ -1635,6 +1657,9 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 									if cl.Particles != "" {
 										lines = append(lines, ed.T("cutscene.controlParticles", l10n.Param("path", cl.Particles)))
 									}
+									if cl.Particles3D != "" {
+										lines = append(lines, ed.T("cutscene.controlParticles", l10n.Param("path", cl.Particles3D)))
+									}
 									effTarget := cl.Target
 									if effTarget == "" {
 										effTarget = tr.Target
@@ -1642,6 +1667,42 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 									if effTarget != "" {
 										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", effTarget)))
 									}
+								case cutscene.TrackIK:
+									if tr.Upper != "" {
+										lines = append(lines, fmt.Sprintf("Chain: %s → %s → %s", tr.Upper, tr.Lower, tr.End))
+									} else if len(tr.Chain) > 0 {
+										lines = append(lines, fmt.Sprintf("Chain (%s): %s", tr.Solver, strings.Join(tr.Chain, " → ")))
+									}
+									if cl.Target != "" {
+										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", cl.Target)))
+									}
+								case cutscene.TrackSplineIK:
+									if cl.Path != "" {
+										lines = append(lines, "Path: "+cl.Path)
+									}
+									if len(tr.Chain) > 0 {
+										lines = append(lines, "Chain: "+strings.Join(tr.Chain, " → "))
+									}
+								case cutscene.TrackAim, cutscene.TrackCopy, cutscene.TrackRagdoll, cutscene.TrackParent:
+									if tr.Target != "" {
+										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
+									}
+									if cl.Target != "" {
+										lines = append(lines, "Source/Goal: "+cl.Target)
+									}
+									if cl.Parent != "" {
+										lines = append(lines, "Parent: "+cl.Parent)
+									}
+								case cutscene.TrackDriver:
+									if tr.Target != "" {
+										lines = append(lines, fmt.Sprintf("%s.%s = %s", tr.Target, tr.Property, tr.Expr))
+									}
+								case cutscene.TrackSpring:
+									lines = append(lines, fmt.Sprintf("Spring: %s → %s", tr.Root, tr.Tip))
+								case cutscene.TrackStretch:
+									lines = append(lines, fmt.Sprintf("Stretch: %s → %s", tr.Object, cl.Target))
+								case cutscene.TrackSimulation:
+									lines = append(lines, "3D Rigid-Body Physics Simulation (60 Hz)")
 								default:
 									lines = append(lines, ed.T("cutscene.customKind", l10n.Param("kind", string(tr.Kind))))
 									if tr.Target != "" {
@@ -2027,6 +2088,17 @@ func drawCutscenePreview(d *core.Drawing, size core.Size, p theme.Palette, ed *E
 		return
 	}
 	d.SetFillColor(p.Panel).FillRect(0, 0, w, h)
+	if img3D, ver := ed.cutscenePreview3DImage(); img3D != nil {
+		b := img3D.Bounds()
+		iw, ih := float32(b.Dx()), float32(b.Dy())
+		if iw > 0 && ih > 0 {
+			scale := min(w/iw, h/ih)
+			dw, dh := iw*scale, ih*scale
+			ox, oy := (w-dw)/2, (h-dh)/2
+			d.DrawImageFrom(core.ImageSource{Pixels: img3D, Size: core.Size{Width: core.Points(iw), Height: core.Points(ih)}, Version: ver}, 0, 0, iw, ih, ox, oy, dw, dh)
+			return
+		}
+	}
 	scene := ed.CutscenePreviewScene()
 	if scene == nil {
 		// Subtle floor silhouette when no scene preview is built (e.g. video cutscene).
@@ -2168,6 +2240,12 @@ func drawCutsceneClipBox(d *core.Drawing, size core.Size, p theme.Palette, kind 
 		fill = ui.Alpha(p.Changed.Fg, 0.14)
 	case cutscene.TrackControl:
 		fill = ui.Alpha(p.Accent.Fg, 0.15)
+	case cutscene.TrackIK, cutscene.TrackAim, cutscene.TrackSplineIK, cutscene.TrackStretch:
+		fill = ui.Alpha(p.Changed.Fg, 0.14)
+	case cutscene.TrackRagdoll, cutscene.TrackSimulation, cutscene.TrackSpring:
+		fill = ui.Alpha(p.Warning.Fg, 0.15)
+	case cutscene.TrackCopy, cutscene.TrackDriver, cutscene.TrackParent:
+		fill = ui.Alpha(p.Agent.Fg, 0.14)
 	default:
 		if !cutscene.IsBuiltinTrackKind(kind) {
 			fill = ui.Alpha(p.Accent.Fg, 0.08)

@@ -1132,6 +1132,12 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 						}, nil, func() {
 							ed.SetEnvironmentPanelOpen(!ed.EnvironmentPanelOpen())
 						}),
+						segBtn("view3d-bake", staticText(ed.T("viewport3d.bake")), ed.T("viewport3d.bakeLabel"), func() bool {
+							_ = rev.Get()
+							return ed.BakeExport3DOpen()
+						}, nil, func() {
+							ed.SetBakeExport3DOpen(!ed.BakeExport3DOpen())
+						}),
 					},
 				},
 				core.Dynamic(func(cx *core.Scope) core.Node {

@@ -276,6 +276,7 @@ func (e *Editor) OpenDemo() error {
 	e.material = nil
 	e.lookThroughCamera3D = false
 	e.envPanelOpen = false
+	e.bakeExport3D = bakeExport3DState{}
 	e.merge = mergeConflictState{}
 	e.resetChangesState()
 	e.selectFile("")

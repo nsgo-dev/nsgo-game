@@ -940,6 +940,22 @@ strings:
   audioMixer.statusStopped: 已停止试听
   audioMixer.stop: 停止
   audioMixer.up: 上移
+  bake3d.bakeCSG: 烘焙所选 CSG
+  bake3d.bakeLightmaps: 烘焙光照贴图
+  bake3d.bounces: 反弹次数
+  bake3d.exportGLB: 导出 GLB
+  bake3d.glbOutput: 输出路径
+  bake3d.includeCutscene: 包含过场动画
+  bake3d.lmResolution: 图集尺寸
+  bake3d.renderStill: 渲染预览
+  bake3d.renderer: 渲染器
+  bake3d.rendererPathTrace: 路径追踪（CPU）
+  bake3d.rendererRaster: 软件光栅
+  bake3d.samples: 采样数
+  bake3d.section.bake: 光照贴图与 CSG 烘焙
+  bake3d.section.exportGLB: 导出 glTF / GLB
+  bake3d.section.render: 离线渲染
+  bake3d.title: 3D 烘焙、渲染与导出
   buildRelease.actionBuild: 构建
   buildRelease.actionResume: 继续
   buildRelease.actionStop: 停止
@@ -1411,6 +1427,8 @@ strings:
   cmd.duplicate.label: 复制选中对象
   cmd.editorSettings.desc: 配置编辑器语言与外观
   cmd.editorSettings.label: 编辑器设置
+  cmd.bakeExport3d.desc: 切换 3D 烘焙、路径追踪渲染与 GLB 导出面板
+  cmd.bakeExport3d.label: 3D 烘焙、渲染与导出
   cmd.environmentPanel.desc: 切换场景环境设置面板（天空、环境光、雾效、色调映射）
   cmd.environmentPanel.label: 场景环境
   cmd.export.desc: 切换导出与发布构建面板
@@ -1927,6 +1945,16 @@ strings:
   cutscene.trackAnimation: 动画
   cutscene.trackCamera: 相机
   cutscene.trackControl: 控制
+  cutscene.trackIK: 逆向运动学 (IK)
+  cutscene.trackAim: 瞄准约束
+  cutscene.trackSplineIK: 样条 IK
+  cutscene.trackRagdoll: 布娃娃物理
+  cutscene.trackCopy: 变换复制
+  cutscene.trackDriver: 表达式驱动
+  cutscene.trackParent: 父级约束
+  cutscene.trackSpring: 弹簧骨骼
+  cutscene.trackSimulation: 3D 物理模拟
+  cutscene.trackStretch: 拉伸约束
   cutscene.trackDialogue: 对话
   cutscene.trackMusic: 音乐
   cutscene.trackSignal: 信号
@@ -3165,6 +3193,7 @@ strings:
   menu.duplicate: 复制
   menu.edit: 编辑
   menu.editorSettings: 编辑器设置…
+  menu.bakeExport3d: 3D 烘焙与导出
   menu.environmentPanel: 场景环境
   menu.eraseTile: 擦除瓦片
   menu.export: 导出与发布…
@@ -5613,6 +5642,8 @@ strings:
   viewport3d.axisRight: 从 +X（右侧）查看
   viewport3d.axisTop: 从 +Y（顶部）查看
   viewport3d.camera: 相机
+  viewport3d.bake: 烘焙
+  viewport3d.bakeLabel: 切换 3D 烘焙、渲染与导出面板
   viewport3d.env: 环境
   viewport3d.envLabel: 切换场景环境设置
   viewport3d.focus: 聚焦

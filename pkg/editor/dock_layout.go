@@ -58,6 +58,7 @@ const (
 	PanelParticles    = "particles"
 	PanelMaterial     = "material"
 	PanelEnvironment  = "environment"
+	PanelBakeExport3D = "bake3d"
 	PanelDataTable    = "datatable"
 	PanelNavMesh      = "navmesh"
 	PanelLocalization = "localization"
@@ -80,7 +81,7 @@ func preferredBottomHeight(key string) core.Points {
 		return 404
 	case PanelProfiler, PanelVisualLog, PanelNavMesh, PanelRig:
 		return 324
-	case PanelAnimation, PanelTileset, PanelDataTable, PanelLocalization, PanelParticles, PanelMaterial, PanelEnvironment:
+	case PanelAnimation, PanelTileset, PanelDataTable, PanelLocalization, PanelParticles, PanelMaterial, PanelEnvironment, PanelBakeExport3D:
 		return 284
 	case PanelTerrain:
 		return 240
@@ -178,6 +179,7 @@ var builtinPanelSpecs = []builtinPanelSpec{
 	{key: PanelParticles, title: "Particles", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelMaterial, title: "Material", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelEnvironment, title: "Scene Environment", defaultDock: DockBottom, persistent: false, closable: true},
+	{key: PanelBakeExport3D, title: "3D Bake & Export", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelDataTable, title: "Data Table", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelNavMesh, title: "3D NavMesh", defaultDock: DockBottom, persistent: false, closable: true},
 	{key: PanelLocalization, title: "Localization", defaultDock: DockBottom, persistent: false, closable: true},
@@ -1621,6 +1623,8 @@ func (e *Editor) setToggleablePanelOpen(key string, open bool) {
 		e.SetNavMeshPanelOpen(open)
 	case PanelEnvironment:
 		e.SetEnvironmentPanelOpen(open)
+	case PanelBakeExport3D:
+		e.SetBakeExport3DOpen(open)
 	case PanelLocalization:
 		if open {
 			e.report(e.openDefaultLocalizations())
@@ -1697,7 +1701,7 @@ func (e *Editor) canTogglePanel(key string) bool {
 		return e.RigOpen()
 	case PanelParticles, PanelMaterial:
 		return !e.Playing()
-	case PanelEnvironment:
+	case PanelEnvironment, PanelBakeExport3D:
 		return e.Doc != nil
 	case PanelDataTable:
 		return e.table != nil
@@ -1825,6 +1829,9 @@ func (e *Editor) dockSyncKey() string {
 	if e.VisualLogOpen() {
 		mask |= 1 << 20
 	}
+	if e.BakeExport3DOpen() && e.Doc != nil {
+		mask |= 1 << 21
+	}
 	fmt.Fprintf(&b, "%d:%x:%d", e.dock.rev, mask, int(e.preferredInspectorWidth()))
 	for _, p := range e.activePlugins() {
 		for _, pn := range p.Panels {
@@ -1894,6 +1901,9 @@ func (e *Editor) availablePanels() map[string]bool {
 	}
 	if e.EnvironmentPanelOpen() && e.Doc != nil {
 		avail[PanelEnvironment] = true
+	}
+	if e.BakeExport3DOpen() && e.Doc != nil {
+		avail[PanelBakeExport3D] = true
 	}
 	if e.table != nil {
 		avail[PanelDataTable] = true

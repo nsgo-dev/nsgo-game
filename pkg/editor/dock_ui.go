@@ -443,6 +443,8 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 		return MaterialEditorPanelView(cx, ed, rev)
 	case PanelEnvironment:
 		return EnvironmentPanelView(cx, ed, rev)
+	case PanelBakeExport3D:
+		return BakeExport3DPanelView(cx, ed, rev)
 	case PanelDataTable:
 		return DataTablePanelView(cx, ed, rev)
 	case PanelNavMesh:

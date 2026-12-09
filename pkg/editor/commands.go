@@ -154,7 +154,8 @@ const (
 	CmdView3DOrthographic = "view.3d.orthographic"
 	CmdView3DCamera       = "view.3d.camera"
 	CmdGizmoSpace3D       = "gizmo.3d.space"
-	CmdEnvironmentPanel   = "scene.environment"
+	CmdEnvironmentPanel    = "scene.environment"
+	CmdBakeExport3D        = "scene.bakeExport3d"
 	CmdAddReflectionProbe = "scene.addReflectionProbe"
 	CmdAddLightProbeGrid  = "scene.addLightProbeGrid"
 	CmdAddDirectionalLight = "scene.addDirectionalLight"
@@ -1512,6 +1513,19 @@ func (e *Editor) initBuiltinCommands() {
 			Checked:     func() bool { return e.EnvironmentPanelOpen() },
 			Run: func() error {
 				e.SetEnvironmentPanelOpen(!e.EnvironmentPanelOpen())
+				return nil
+			},
+		},
+		{
+			ID:          CmdBakeExport3D,
+			Label:       "3D Bake, Render & Export",
+			Description: "Toggle the 3D Bake, Path-Trace Render & GLB Export panel (lightmaps, CSG bake, path tracer, glTF GLB)",
+			Category:    "View",
+			Keywords:    []string{"bake", "lightmap", "csg", "pathtrace", "render", "glb", "gltf", "export", "3d"},
+			Enabled:     func() bool { return e.Doc != nil },
+			Checked:     func() bool { return e.BakeExport3DOpen() },
+			Run: func() error {
+				e.SetBakeExport3DOpen(!e.BakeExport3DOpen())
 				return nil
 			},
 		},
@@ -3215,6 +3229,7 @@ var builtinCommandKeys = map[string][3]string{
 	CmdToggleSnapRotation:        {"cmd.toggleSnapRotation.label", "cmd.toggleSnapRotation.desc", "cmd.category.view"},
 	CmdToggleSnapScale:           {"cmd.toggleSnapScale.label", "cmd.toggleSnapScale.desc", "cmd.category.view"},
 	CmdEnvironmentPanel:          {"cmd.environmentPanel.label", "cmd.environmentPanel.desc", "cmd.category.view"},
+	CmdBakeExport3D:              {"cmd.bakeExport3d.label", "cmd.bakeExport3d.desc", "cmd.category.view"},
 	CmdViewportOverlays:          {"cmd.viewportOverlays.label", "cmd.viewportOverlays.desc", "cmd.category.view"},
 	CmdAddReflectionProbe:        {"cmd.addReflectionProbe.label", "cmd.addReflectionProbe.desc", "cmd.category.edit"},
 	CmdAddLightProbeGrid:         {"cmd.addLightProbeGrid.label", "cmd.addLightProbeGrid.desc", "cmd.category.edit"},

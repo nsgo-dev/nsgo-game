@@ -195,6 +195,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	e.material = nil
 	e.lookThroughCamera3D = false
 	e.envPanelOpen = false
+	e.bakeExport3D = bakeExport3DState{}
 	if e.ProjectAssets {
 		// The scene opened next is read against the project's own assets; syncScenePath then finds them nearest it.
 		e.Resolver = project.NewResolver(os.DirFS(filepath.Dir(path)))

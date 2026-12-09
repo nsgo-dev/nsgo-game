@@ -1043,6 +1043,8 @@ type Editor struct {
 	lookThroughCamera3D bool
 	// envPanelOpen controls whether the Scene Environment panel is shown.
 	envPanelOpen bool
+	// bakeExport3D holds state for the in-editor 3D Bake, Path-Trace Render & GLB Export panel.
+	bakeExport3D bakeExport3DState
 	// merge holds the object-by-object Scene Merge Conflict resolution screen state.
 	merge mergeConflictState
 	// mergeDriver tracks whether the open Git repository needs one-click nsgo-scene merge driver setup.
