@@ -35,7 +35,7 @@ func BakeLightProbeGrid(bvh *BVH, scene *Scene, bounds math3d.AABB, counts [3]in
 	if bvh != nil {
 		tris = bvh.tris
 	}
-	emissives, totalFlux := buildEmissiveTable(tris, materials)
+	emissives, totalFlux := buildEmissiveTable(tris, materials, false)
 	rt := &rayTracer{
 		bvh:               bvh,
 		tris:              tris,

@@ -75,18 +75,23 @@ func (t *rgbaTexture) sample(uv math3d.Vec2) math3d.Vec4 {
 	return lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), ty)
 }
 
-// cameraMaps are a material's textures beyond the base color as RenderCamera samples them, and its alpha handling.
+// cameraMaps are a material's textures beyond the base color as RenderCamera samples them, its alpha handling, and the per-vertex inputs it reads.
 type cameraMaps struct {
-	uv                                    render3d.UVTransform
-	base, mr, normal, emissive, occl      *rgbaTexture
-	normalScale, occlusionStrength        float32
-	alphaMode                             render3d.AlphaMode
-	alpha, alphaCutoff                    float32
-	hasTextures, hasAlpha, flipsU, flipsV bool
+	uv                                         render3d.UVTransform
+	base, mr, normal, emissive, occl, transmit *rgbaTexture
+	normalScale, occlusionStrength             float32
+	alphaMode                                  render3d.AlphaMode
+	alpha, alphaCutoff                         float32
+	hasTextures, hasAlpha, flipsU, flipsV      bool
+	// vertexColors multiplies the base color and alpha by the mesh's interpolated LinearColors.
+	vertexColors bool
+	// triplanar samples every map by object-space box projection instead of UV0; normalMatrix takes its blended object-space normal to world space.
+	triplanar    bool
+	normalMatrix [9]float32
 }
 
-// newCameraMaps decodes m's textures, sharing decoded images through cache, and reports nil when m has neither textures beyond the base color, a UV transform nor alpha, so such a material renders as it did before they were modeled.
-func newCameraMaps(m *Material, cache map[cameraTexKey]*rgbaTexture) *cameraMaps {
+// newCameraMaps decodes m's textures, sharing decoded images through cache, for a mesh drawn with world whose LinearColors the material multiplies in when vertexColors is set. It reports nil when m has neither textures beyond the base color, a UV transform, alpha, vertex colors nor triplanar projection, so such a material renders as it did before they were modeled.
+func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[cameraTexKey]*rgbaTexture) *cameraMaps {
 	decode := func(img image.Image, srgb bool) *rgbaTexture {
 		if img == nil {
 			return nil
@@ -118,11 +123,23 @@ func newCameraMaps(m *Material, cache map[cameraTexKey]*rgbaTexture) *cameraMaps
 	if cm.occlusionStrength > 0 {
 		cm.occl = decode(m.OcclusionTexture, false)
 	}
+	if m.Transmission > 0 && !m.Unlit {
+		cm.transmit = decode(m.TransmissionTexture, false)
+	}
+	cm.vertexColors = vertexColors
+	cm.triplanar = m.Triplanar
+	if cm.triplanar {
+		if nm, ok := math3d.NormalMatrix(world); ok {
+			cm.normalMatrix = nm
+		} else {
+			cm.normalMatrix = [9]float32{1, 0, 0, 0, 1, 0, 0, 0, 1}
+		}
+	}
 	cm.hasAlpha = m.AlphaMode == render3d.AlphaMask || m.AlphaMode == render3d.AlphaBlend
-	if cm.hasAlpha && m.BaseColorTexture != nil {
+	if (cm.hasAlpha || cm.triplanar) && m.BaseColorTexture != nil {
 		cm.base = decode(m.BaseColorTexture, true)
 	}
-	cm.hasTextures = cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || uv != render3d.IdentityUVTransform()
+	cm.hasTextures = cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
 	if !cm.hasTextures && !cm.hasAlpha {
 		return nil
 	}
@@ -139,18 +156,120 @@ func (cm *cameraMaps) texUV(uv0 math3d.Vec2) math3d.Vec2 {
 	return math3d.Vec2{X: uv0.X*cm.uv.Scale[0] + cm.uv.Offset[0], Y: uv0.Y*cm.uv.Scale[1] + cm.uv.Offset[1]}
 }
 
-// opacity returns the base color alpha at uv0 (already transformed by texUV).
-func (cm *cameraMaps) opacity(uv math3d.Vec2) float32 {
-	a := cm.alpha
+// localCorner is a triangle corner's object-space position and normal, as the rasterizer's vertex stage passes them to triplanar projection.
+type localCorner struct {
+	pos, normal math3d.Vec3
+}
+
+// cameraTriData is what RenderCamera reads per triangle beyond its world geometry, indexed by the triangle's origIdx; each slice is nil when no material needs it.
+type cameraTriData struct {
+	// tangents are the corners' world tangents of normal-mapped triangles.
+	tangents [][3]math3d.Vec4
+	// colors are the corners' linear RGBA vertex colors of triangles whose material multiplies them in.
+	colors [][3]math3d.Vec4
+	// locals are the corners' object-space positions and normals of triplanar triangles.
+	locals [][3]localCorner
+}
+
+// appendTriAttr appends v, or the zero value when has is false, to s for triangle n, allocating s (zero-filled for the n triangles before it) only once some triangle has the attribute.
+func appendTriAttr[T any](s []T, n int, v T, has bool) []T {
+	if !has {
+		if s == nil {
+			return nil
+		}
+		var zero T
+		return append(s, zero)
+	}
+	if s == nil {
+		s = make([]T, n, n+1)
+	}
+	return append(s, v)
+}
+
+// texCoord is where a hit reads its material's maps: UV0 through the UV transform, or the rasterizer's three object-space box projections and their blend weights.
+type texCoord struct {
+	uv            math3d.Vec2
+	triplanar     bool
+	uvX, uvY, uvZ math3d.Vec2
+	weights       math3d.Vec3
+	localNormal   math3d.Vec3 // normalized object-space normal, for triplanar normal maps
+}
+
+// sample reads t at tc, blending the three projections for triplanar.
+func (tc *texCoord) sample(t *rgbaTexture) math3d.Vec4 {
+	if !tc.triplanar {
+		return t.sample(tc.uv)
+	}
+	x, y, z := t.sample(tc.uvX), t.sample(tc.uvY), t.sample(tc.uvZ)
+	w := tc.weights
+	return math3d.Vec4{
+		X: x.X*w.X + y.X*w.Y + z.X*w.Z,
+		Y: x.Y*w.X + y.Y*w.Y + z.Y*w.Z,
+		Z: x.Z*w.X + y.Z*w.Y + z.Z*w.Z,
+		W: x.W*w.X + y.W*w.Y + z.W*w.Z,
+	}
+}
+
+// texCoordAt returns where triangle tri, at barycentrics (w, u, v) and interpolated UV0 uv0, reads cm's maps.
+func (cm *cameraMaps) texCoordAt(td *cameraTriData, tri int, w, u, v float32, uv0 math3d.Vec2) texCoord {
+	if !cm.triplanar || tri >= len(td.locals) {
+		return texCoord{uv: cm.texUV(uv0)}
+	}
+	lc := &td.locals[tri]
+	p := lc[0].pos.Scale(w).Add(lc[1].pos.Scale(u)).Add(lc[2].pos.Scale(v))
+	n := lc[0].normal.Scale(w).Add(lc[1].normal.Scale(u)).Add(lc[2].normal.Scale(v))
+	return cm.triplanarCoord(p, n)
+}
+
+// triplanarCoord returns the rasterizer's triplanar projection at object-space position p with normal n (renderer.go's triplanar_sample): planes YZ, XZ and XY scaled and offset by the UV transform, weighted by |n|^4 normalized.
+func (cm *cameraMaps) triplanarCoord(p, n math3d.Vec3) texCoord {
+	ln := math3d.Vec3{Y: 1}
+	if l2 := n.LenSq(); l2 > 1e-12 && l2 < 1e30 {
+		ln = n.Scale(1 / float32(math.Sqrt(float64(l2))))
+	}
+	pw := func(c float32) float32 {
+		a := max(float32(math.Abs(float64(c))), 1e-4)
+		a *= a
+		return a * a
+	}
+	wt := math3d.Vec3{X: pw(ln.X), Y: pw(ln.Y), Z: pw(ln.Z)}
+	wt = wt.Scale(1 / max(wt.X+wt.Y+wt.Z, 1e-6))
+	return texCoord{
+		triplanar:   true,
+		uvX:         cm.texUV(math3d.Vec2{X: p.Z, Y: -p.Y}),
+		uvY:         cm.texUV(math3d.Vec2{X: p.X, Y: p.Z}),
+		uvZ:         cm.texUV(math3d.Vec2{X: p.X, Y: -p.Y}),
+		weights:     wt,
+		localNormal: ln,
+	}
+}
+
+// vertexColor returns triangle tri's interpolated vertex color at barycentrics (w, u, v), or opaque white when cm does not multiply vertex colors in.
+func (cm *cameraMaps) vertexColor(td *cameraTriData, tri int, w, u, v float32) math3d.Vec4 {
+	if cm == nil || !cm.vertexColors || tri >= len(td.colors) {
+		return math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
+	}
+	c := &td.colors[tri]
+	return math3d.Vec4{
+		X: c[0].X*w + c[1].X*u + c[2].X*v,
+		Y: c[0].Y*w + c[1].Y*u + c[2].Y*v,
+		Z: c[0].Z*w + c[1].Z*u + c[2].Z*v,
+		W: c[0].W*w + c[1].W*u + c[2].W*v,
+	}
+}
+
+// opacity returns the base color alpha at tc times the vertex alpha va.
+func (cm *cameraMaps) opacity(tc *texCoord, va float32) float32 {
+	a := cm.alpha * va
 	if cm.base != nil {
-		a *= cm.base.sample(uv).W
+		a *= tc.sample(cm.base).W
 	}
 	return a
 }
 
-// passes reports whether a ray crosses a surface of this material at uv0 without hitting it: below the cutoff for a masked material, or with probability 1 - alpha, decided by hash, for a blended one.
-func (cm *cameraMaps) passes(uv0 math3d.Vec2, hash float32) bool {
-	a := cm.opacity(cm.texUV(uv0))
+// passes reports whether a ray crosses a surface of this material at tc, with vertex alpha va, without hitting it: below the cutoff for a masked material, or with probability 1 - alpha, decided by hash, for a blended one.
+func (cm *cameraMaps) passes(tc *texCoord, va, hash float32) bool {
+	a := cm.opacity(tc, va)
 	if cm.alphaMode == render3d.AlphaMask {
 		return a < cm.alphaCutoff
 	}
@@ -160,6 +279,7 @@ func (cm *cameraMaps) passes(uv0 math3d.Vec2, hash float32) bool {
 // alphaTester decides for the BVH whether a ray passes through an alpha-masked or blended triangle at a hit.
 type alphaTester struct {
 	maps []*cameraMaps // per material; nil entries are opaque
+	tris *cameraTriData
 }
 
 // passes reports whether ray goes through triangle t at barycentrics (u, v).
@@ -167,7 +287,8 @@ func (at *alphaTester) passes(t *bvhTriangle, ray Ray, u, v float32) bool {
 	cm := at.maps[t.matIdx]
 	w := 1 - u - v
 	uv0 := math3d.Vec2{X: t.uv0.X*w + t.uv1.X*u + t.uv2.X*v, Y: t.uv0.Y*w + t.uv1.Y*u + t.uv2.Y*v}
-	return cm.passes(uv0, rayTriangleHash(ray, t.origIdx))
+	tc := cm.texCoordAt(at.tris, t.origIdx, w, u, v, uv0)
+	return cm.passes(&tc, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, rayTriangleHash(ray, t.origIdx))
 }
 
 // rayTriangleHash returns a uniform number in [0, 1) that depends only on ray and the triangle index, so stochastic transparency draws nothing from the path's random sequence and is the same for any worker count, while each triangle along a ray gets an independent draw.
@@ -202,8 +323,8 @@ func worldTangents(m *render3d.Mesh, world math3d.Mat4, flipU, flipV bool, tri [
 	return out
 }
 
-// perturbNormal returns the shading normal n bent by the normal map at uv (already transformed by texUV) with the interpolated world tangent tan, as the rasterizer's normal-mapped shader does: the tangent made orthogonal to the unflipped normal, the bitangent cross(n, t) times tan.W, and for a back face hit of a double-sided surface (flipped) all three negated. It returns n unchanged when the tangent is degenerate.
-func (cm *cameraMaps) perturbNormal(n math3d.Vec3, flipped bool, tan math3d.Vec4, uv math3d.Vec2) math3d.Vec3 {
+// perturbNormal returns the shading normal n bent by the normal map at tc with the interpolated world tangent tan, as the rasterizer's normal-mapped shader does: the tangent made orthogonal to the unflipped normal, the bitangent cross(n, t) times tan.W, and for a back face hit of a double-sided surface (flipped) all three negated. It returns n unchanged when the tangent is degenerate.
+func (cm *cameraMaps) perturbNormal(n math3d.Vec3, flipped bool, tan math3d.Vec4, tc *texCoord) math3d.Vec3 {
 	n0 := n
 	if flipped {
 		n0 = n.Scale(-1)
@@ -221,7 +342,7 @@ func (cm *cameraMaps) perturbNormal(n math3d.Vec3, flipped bool, tan math3d.Vec4
 	if flipped {
 		t, b = t.Scale(-1), b.Scale(-1)
 	}
-	s := cm.normal.sample(uv)
+	s := tc.sample(cm.normal)
 	x := (s.X*2 - 1) * cm.normalScale
 	y := (s.Y*2 - 1) * cm.normalScale
 	z := s.Z*2 - 1
@@ -240,14 +361,52 @@ func (rt *rayTracer) mapsFor(matIdx int) *cameraMaps {
 	return nil
 }
 
-// emission returns material matIdx's emitted radiance at uv0: Emissive times its emissive texture.
-func (rt *rayTracer) emission(matIdx int, uv0 math3d.Vec2) math3d.Vec3 {
+// emission returns material matIdx's emitted radiance at tc: Emissive times its emissive texture. tc is unused when the material has no maps.
+func (rt *rayTracer) emission(matIdx int, tc *texCoord) math3d.Vec3 {
 	e := rt.materials[matIdx].Emissive
 	if cm := rt.mapsFor(matIdx); cm != nil && cm.emissive != nil {
-		c := cm.emissive.sample(cm.texUV(uv0))
+		c := tc.sample(cm.emissive)
 		e = math3d.Vec3{X: e.X * c.X, Y: e.Y * c.Y, Z: e.Z * c.Z}
 	}
 	return e
+}
+
+// hitTexCoord returns where hit, on triangle tri, reads its material's maps; it is the zero texCoord when the material has none.
+func (rt *rayTracer) hitTexCoord(hit *Hit, tri *bvhTriangle) texCoord {
+	cm := rt.mapsFor(hit.MatIdx)
+	if cm == nil {
+		return texCoord{}
+	}
+	return cm.texCoordAt(&rt.triData, tri.origIdx, 1-hit.U-hit.V, hit.U, hit.V, hit.UV0)
+}
+
+// unlitRadiance returns what an unlit surface shows at hit, as the rasterizer's unlit shader draws it: base color times its texture and vertex color, plus emission.
+func (rt *rayTracer) unlitRadiance(hit *Hit, tri *bvhTriangle) math3d.Vec3 {
+	tc := rt.hitTexCoord(hit, tri)
+	return rt.texturedBase(hit, tri, &tc).Add(rt.emission(hit.MatIdx, &tc))
+}
+
+// texturedBase returns material hit.MatIdx's linear base color at hit: BaseColor times its base color texture at tc and the interpolated vertex color.
+func (rt *rayTracer) texturedBase(hit *Hit, tri *bvhTriangle, tc *texCoord) math3d.Vec3 {
+	cm := rt.mapsFor(hit.MatIdx)
+	var base math3d.Vec3
+	switch {
+	case cm == nil:
+		base = rt.baseColor(hit.MatIdx, hit.UV0)
+	case cm.triplanar:
+		base = rt.materials[hit.MatIdx].BaseColor
+		if cm.base != nil {
+			c := tc.sample(cm.base)
+			base = math3d.Vec3{X: max(base.X*c.X, 0), Y: max(base.Y*c.Y, 0), Z: max(base.Z*c.Z, 0)}
+		}
+	default:
+		base = rt.baseColor(hit.MatIdx, tc.uv)
+	}
+	if cm != nil && cm.vertexColors {
+		vc := cm.vertexColor(&rt.triData, tri.origIdx, 1-hit.U-hit.V, hit.U, hit.V)
+		base = math3d.Vec3{X: base.X * max(vc.X, 0), Y: base.Y * max(vc.Y, 0), Z: base.Z * max(vc.Z, 0)}
+	}
+	return base
 }
 
 // shadingPoint is what a camera path vertex reads from its material's textures.
@@ -255,41 +414,89 @@ type shadingPoint struct {
 	n                   math3d.Vec3 // shading normal, normal map applied
 	base                math3d.Vec3
 	metallic, roughness float32
+	transmission        float32
 	occlusion           float32
+	tc                  texCoord
 }
 
 // shade returns the textured shading inputs of hit, whose interpolated normal facing the viewer is n, on the triangle tri the ray r reached.
 func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) shadingPoint {
 	mat := &rt.materials[hit.MatIdx]
-	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, occlusion: 1}
+	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1}
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
 		sp.base = rt.baseColor(hit.MatIdx, hit.UV0)
 		return sp
 	}
-	uv := cm.texUV(hit.UV0)
-	sp.base = rt.baseColor(hit.MatIdx, uv)
+	sp.tc = rt.hitTexCoord(hit, tri)
+	tc := &sp.tc
+	sp.base = rt.texturedBase(hit, tri, tc)
 	if cm.mr != nil {
-		s := cm.mr.sample(uv)
+		s := tc.sample(cm.mr)
 		sp.roughness *= s.Y
 		sp.metallic *= s.Z
 	}
 	if cm.occl != nil {
-		sp.occlusion = 1 + cm.occlusionStrength*(cm.occl.sample(uv).X-1)
+		sp.occlusion = 1 + cm.occlusionStrength*(tc.sample(cm.occl).X-1)
 	}
-	if cm.normal != nil && hit.TriIdx < len(rt.tangents) {
-		ts := &rt.tangents[hit.TriIdx]
-		w := 1 - hit.U - hit.V
-		tan := math3d.Vec4{
-			X: ts[0].X*w + ts[1].X*hit.U + ts[2].X*hit.V,
-			Y: ts[0].Y*w + ts[1].Y*hit.U + ts[2].Y*hit.V,
-			Z: ts[0].Z*w + ts[1].Z*hit.U + ts[2].Z*hit.V,
-			W: ts[0].W,
-		}
+	if cm.transmit != nil {
+		sp.transmission *= tc.sample(cm.transmit).X
+	}
+	if cm.normal != nil && hit.TriIdx < len(rt.triData.tangents) {
 		flipped := tri.doubleSided && tri.faceNormal.Dot(r.Dir) > 0
-		if p := cm.perturbNormal(hit.Normal, flipped, tan, uv); p.Dot(r.Dir) < 0 {
+		var p math3d.Vec3
+		if tc.triplanar {
+			p = cm.triplanarNormal(hit.Normal, flipped, tc)
+		} else {
+			ts := &rt.triData.tangents[hit.TriIdx]
+			w := 1 - hit.U - hit.V
+			tan := math3d.Vec4{
+				X: ts[0].X*w + ts[1].X*hit.U + ts[2].X*hit.V,
+				Y: ts[0].Y*w + ts[1].Y*hit.U + ts[2].Y*hit.V,
+				Z: ts[0].Z*w + ts[1].Z*hit.U + ts[2].Z*hit.V,
+				W: ts[0].W,
+			}
+			p = cm.perturbNormal(hit.Normal, flipped, tan, tc)
+		}
+		if p.Dot(r.Dir) < 0 {
 			sp.n = p
 		}
 	}
 	return sp
+}
+
+// triplanarNormal returns the shading normal for a triplanar normal map at tc, as the rasterizer's normal-mapped shader builds it: each projection's tangent-space normal Whiteout-blended with the object-space normal, the blend weighted like the color projections and taken to world space, and negated for a back face hit of a double-sided surface (flipped). n is the world normal the hit reports, returned when the result is degenerate.
+func (cm *cameraMaps) triplanarNormal(n math3d.Vec3, flipped bool, tc *texCoord) math3d.Vec3 {
+	ln := tc.localNormal
+	uSign, vSign := float32(1), float32(1)
+	if cm.flipsU {
+		uSign = -1
+	}
+	if cm.flipsV {
+		vSign = -1
+	}
+	tangentNormal := func(uv math3d.Vec2) math3d.Vec3 {
+		s := cm.normal.sample(uv)
+		return math3d.Vec3{X: (s.X*2 - 1) * cm.normalScale, Y: (s.Y*2 - 1) * cm.normalScale, Z: s.Z*2 - 1}
+	}
+	tx, ty, tz := tangentNormal(tc.uvX), tangentNormal(tc.uvY), tangentNormal(tc.uvZ)
+	nx := math3d.Vec3{X: tx.Z * ln.X, Y: ln.Y + tx.Y*vSign, Z: ln.Z + tx.X*uSign}
+	ny := math3d.Vec3{X: ln.X + ty.X*uSign, Y: ty.Z * ln.Y, Z: ln.Z - ty.Y*vSign}
+	nz := math3d.Vec3{X: ln.X + tz.X*uSign, Y: ln.Y + tz.Y*vSign, Z: tz.Z * ln.Z}
+	w := tc.weights
+	o := nx.Scale(w.X).Add(ny.Scale(w.Y)).Add(nz.Scale(w.Z))
+	nm := &cm.normalMatrix
+	wn := math3d.Vec3{
+		X: nm[0]*o.X + nm[3]*o.Y + nm[6]*o.Z,
+		Y: nm[1]*o.X + nm[4]*o.Y + nm[7]*o.Z,
+		Z: nm[2]*o.X + nm[5]*o.Y + nm[8]*o.Z,
+	}
+	if wn.LenSq() <= 1e-12 {
+		return n
+	}
+	wn = wn.Norm()
+	if flipped {
+		wn = wn.Scale(-1)
+	}
+	return wn
 }

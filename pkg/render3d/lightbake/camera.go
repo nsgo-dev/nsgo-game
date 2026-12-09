@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive, occlusion and transmission textures are sampled at UV0 through the material's UV transform, or by its triplanar projection, the base color and alpha are multiplied by the vertex colors the rasterizer draws, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. An unlit surface shows its textured, vertex-colored base color plus emission to the rays that see it directly or by specular reflection or refraction, and lights nothing. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -149,12 +149,16 @@ func cameraScene(built *scenemodel.Built) (*Scene, error) {
 			partCounters[d.Object] = partIdx + 1
 			// The pose the rasterizer draws: morph weights and skin joints as they are now.
 			mesh, world := d.PosedMesh(pi)
+			mat := partMaterial(p)
+			if mat.VertexColors && len(p.VertexColors) == len(mesh.Positions) {
+				mesh.LinearColors = p.VertexColors
+			}
 			scene.Meshes = append(scene.Meshes, StaticMesh{
 				Object:   d.Object,
 				Part:     partIdx,
 				Mesh:     mesh,
 				World:    world,
-				Material: partMaterial(p),
+				Material: mat,
 				// A skin whose joints mirror the part puts the mirror in the posed vertices, where world's determinant cannot see it.
 				skinMirrored: d.PartMirrored(pi) != (world.Mat3().Det() < 0),
 			})
@@ -192,53 +196,73 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	texCache := make(map[cameraTexKey]*rgbaTexture)
 	anyMaps, anyAlpha := false, false
 	var tris []bvhTriangle
-	var tangents [][3]math3d.Vec4
+	var td cameraTriData
 	for i := range scene.Meshes {
 		sm := &scene.Meshes[i]
 		if err := sm.Mesh.Validate(); err != nil {
 			return nil, fmt.Errorf("lightbake: object %q part %d invalid mesh: %w", sm.Object, sm.Part, err)
 		}
 		materials[i] = sm.Material
-		cm := newCameraMaps(&sm.Material, texCache)
-		maps[i] = cm
-		anyMaps = anyMaps || cm != nil
-		anyAlpha = anyAlpha || (cm != nil && cm.hasAlpha)
 		world := sm.World
 		if world == (math3d.Mat4{}) {
 			world = math3d.Mat4Identity()
 		}
+		colored := sm.Material.VertexColors && len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
+		cm := newCameraMaps(&sm.Material, colored, world, texCache)
+		maps[i] = cm
+		anyMaps = anyMaps || cm != nil
+		anyAlpha = anyAlpha || (cm != nil && cm.hasAlpha)
 		normalMapped := cm != nil && cm.normal != nil && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions)
+		triplanar := cm != nil && cm.triplanar
+		hasNormals := len(sm.Mesh.Normals) == len(sm.Mesh.Positions)
 		mirrored := (world.Mat3().Det() < 0) != sm.skinMirrored
 		forEachWorldTriangle(sm.Mesh, world, mirrored, func(_ int, idx [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
 			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
-			tri.doubleSided = sm.Material.DoubleSided || sm.Material.Transmission > 0
+			tri.doubleSided = sm.Material.DoubleSided || (sm.Material.Transmission > 0 && !sm.Material.Unlit)
 			tri.alphaTested = cm != nil && cm.hasAlpha
 			tri.origIdx = len(tris)
+			n := len(tris)
+			var tan [3]math3d.Vec4
 			if normalMapped {
-				if tangents == nil {
-					tangents = make([][3]math3d.Vec4, len(tris), len(tris)+1)
-				}
-				tangents = append(tangents, worldTangents(&sm.Mesh, world, cm.flipsU, cm.flipsV, idx))
-			} else if tangents != nil {
-				tangents = append(tangents, [3]math3d.Vec4{})
+				tan = worldTangents(&sm.Mesh, world, cm.flipsU, cm.flipsV, idx)
 			}
+			td.tangents = appendTriAttr(td.tangents, n, tan, normalMapped)
+			var col [3]math3d.Vec4
+			if colored {
+				col = [3]math3d.Vec4{sm.Mesh.LinearColors[idx[0]], sm.Mesh.LinearColors[idx[1]], sm.Mesh.LinearColors[idx[2]]}
+			}
+			td.colors = appendTriAttr(td.colors, n, col, colored)
+			var loc [3]localCorner
+			if triplanar {
+				// The rasterizer projects the vertex positions and normals the mesh is drawn with, before the world transform.
+				lp := [3]math3d.Vec3{sm.Mesh.Positions[idx[0]], sm.Mesh.Positions[idx[1]], sm.Mesh.Positions[idx[2]]}
+				for k := range 3 {
+					loc[k].pos = lp[k]
+					if hasNormals {
+						loc[k].normal = sm.Mesh.Normals[idx[k]]
+					} else {
+						loc[k].normal = lp[1].Sub(lp[0]).Cross(lp[2].Sub(lp[0]))
+					}
+				}
+			}
+			td.locals = appendTriAttr(td.locals, n, loc, triplanar)
 			tris = append(tris, tri)
 		})
 	}
 	if !anyMaps {
 		maps = nil
 	}
-	emissives, totalEmissiveFlux := buildEmissiveTable(tris, materials)
+	emissives, totalEmissiveFlux := buildEmissiveTable(tris, materials, true)
 	bvh := buildBVH(tris)
 	if anyAlpha {
-		bvh.alpha = &alphaTester{maps: maps}
+		bvh.alpha = &alphaTester{maps: maps, tris: &td}
 	}
 	rt := &rayTracer{
 		bvh:               bvh,
 		tris:              tris,
 		maps:              maps,
-		tangents:          tangents,
+		triData:           td,
 		materials:         materials,
 		texs:              decodeMaterialTextures(materials),
 		lights:            scene.Lights,
@@ -337,9 +361,17 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 		}
 		mat := &rt.materials[hit.MatIdx]
 		tri := &rt.tris[hit.TriIdx]
+		if mat.Unlit {
+			// An unlit surface shows its color whatever lights it and ends the path. It lights nothing, as in the rasterizer: it is left out of the emissive table, and a path that has scattered diffusely gathers nothing from it.
+			if !diffused {
+				add(rt.unlitRadiance(&hit, tri))
+			}
+			break
+		}
 		backFace := tri.faceNormal.Dot(r.Dir) > 0
 		if mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
-			e := rt.emission(hit.MatIdx, hit.UV0)
+			tc := rt.hitTexCoord(&hit, tri)
+			e := rt.emission(hit.MatIdx, &tc)
 			if depth == 0 || bsdfPdf == 0 {
 				add(e)
 			} else {
@@ -382,9 +414,9 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 		sp := rt.shade(&hit, tri, r, n)
 		n = sp.n
 		sm := mat
-		if sp.metallic != mat.Metallic || sp.roughness != mat.Roughness {
+		if sp.metallic != mat.Metallic || sp.roughness != mat.Roughness || sp.transmission != mat.Transmission {
 			textured := *mat
-			textured.Metallic, textured.Roughness = sp.metallic, sp.roughness
+			textured.Metallic, textured.Roughness, textured.Transmission = sp.metallic, sp.roughness, sp.transmission
 			sm = &textured
 		}
 		s := newSurface(sm, sp.base, n.Dot(v))
@@ -511,9 +543,10 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, mis bool
 		w := weight(lightPdf, s.pdfReflect(n, v, lDir))
 		k := ndotl * cosEmit / max(distSq, 1e-4) / pdfA * w
 		e := mat.Emissive
-		if rt.mapsFor(tri.matIdx) != nil {
+		if cm := rt.mapsFor(tri.matIdx); cm != nil {
 			b0 := 1 - b1 - b2
-			e = rt.emission(tri.matIdx, math3d.Vec2{X: tri.uv0.X*b0 + tri.uv1.X*b1 + tri.uv2.X*b2, Y: tri.uv0.Y*b0 + tri.uv1.Y*b1 + tri.uv2.Y*b2})
+			tc := cm.texCoordAt(&rt.triData, tri.origIdx, b0, b1, b2, math3d.Vec2{X: tri.uv0.X*b0 + tri.uv1.X*b1 + tri.uv2.X*b2, Y: tri.uv0.Y*b0 + tri.uv1.Y*b1 + tri.uv2.Y*b2})
+			e = rt.emission(tri.matIdx, &tc)
 		}
 		out = out.Add(clampRadiance(mulVec3(s.evalReflect(n, v, lDir), e.Scale(k))))
 	}

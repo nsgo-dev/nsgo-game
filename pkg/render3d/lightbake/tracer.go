@@ -47,6 +47,14 @@ type Material struct {
 	AlphaCutoff float32
 	// UVTransform scales and offsets UV0 before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity. RenderCamera only.
 	UVTransform render3d.UVTransform
+	// Unlit shows the surface at BaseColor times its texture and vertex color, plus emission, whatever lights it: a ray that hits it ends there, it still blocks shadow rays, and it lights nothing, as the rasterizer draws an unlit material. RenderCamera only.
+	Unlit bool
+	// VertexColors multiplies BaseColor and the base color alpha by the mesh's LinearColors, interpolated at the hit, as the rasterizer does with glTF COLOR_0. RenderCamera only.
+	VertexColors bool
+	// TransmissionTexture is an optional linear image whose red channel multiplies Transmission, as glTF's transmissionTexture. RenderCamera only.
+	TransmissionTexture image.Image
+	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do. RenderCamera only.
+	Triplanar bool
 }
 
 type linearTexture struct {
@@ -592,7 +600,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	}
 
 	bvh := buildBVH(bvhTris)
-	emissives, totalEmissiveFlux := buildEmissiveTable(bvhTris, materials)
+	emissives, totalEmissiveFlux := buildEmissiveTable(bvhTris, materials, false)
 
 	// 4. Rasterize static triangles into per-atlas texel G-buffers.
 	res := opts.Resolution
@@ -805,10 +813,14 @@ func meshWorldArea(m render3d.Mesh, world math3d.Mat4) float32 {
 	return max(sum, 1e-4)
 }
 
-func buildEmissiveTable(tris []bvhTriangle, mats []Material) ([]emissiveTri, float32) {
+// buildEmissiveTable returns the flux-weighted CDF of tris' emissive triangles and their total flux, leaving out unlit materials when skipUnlit is set (RenderCamera: an unlit surface lights nothing).
+func buildEmissiveTable(tris []bvhTriangle, mats []Material, skipUnlit bool) ([]emissiveTri, float32) {
 	var list []emissiveTri
 	var totalFlux float64
 	for i := range tris {
+		if skipUnlit && mats[tris[i].matIdx].Unlit {
+			continue
+		}
 		em := mats[tris[i].matIdx].Emissive
 		lum := luminance(em)
 		if !(lum > 1e-6) || math.IsInf(float64(lum), 0) || !(tris[i].area > 1e-8) || math.IsInf(float64(tris[i].area), 0) {
@@ -993,9 +1005,9 @@ type rayTracer struct {
 	emissives         []emissiveTri
 	totalEmissiveFlux float32
 	opts              Options
-	// maps holds RenderCamera's per-material textures and alpha (nil entries and a nil slice for bakes), and tangents each triangle's corner world tangents when a normal-mapped material needs them.
-	maps     []*cameraMaps
-	tangents [][3]math3d.Vec4
+	// maps holds RenderCamera's per-material textures and alpha (nil entries and a nil slice for bakes), and triData what its triangles' materials read per corner.
+	maps    []*cameraMaps
+	triData cameraTriData
 }
 
 const (

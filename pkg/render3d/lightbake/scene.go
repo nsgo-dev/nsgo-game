@@ -350,6 +350,13 @@ func partMaterial(p *scenemodel.Part) Material {
 	mat.Alpha = p.Material.BaseColor.W
 	mat.AlphaCutoff = p.Material.AlphaCutoff
 	mat.UVTransform = p.Material.UVTransform
+	mat.Unlit = p.Material.Unlit
+	if t := p.Material.TransmissionTexture; t != nil {
+		mat.TransmissionTexture = t.Image
+	}
+	mat.Triplanar = p.Material.Triplanar
+	// Renderer draws COLOR_0 unless the part is transmissive or has a custom shader (scenemodel's drawsVertexColors).
+	mat.VertexColors = len(p.VertexColors) > 0 && !(p.Material.Transmission > 0 && !p.Material.Unlit) && p.Material.Shader == nil
 	return mat
 }
 

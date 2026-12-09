@@ -125,13 +125,13 @@ func TestRenderCameraWithoutMapsKeepsMaterialsUntouched(t *testing.T) {
 	scene := cornerScene()
 	maps := make(map[cameraTexKey]*rgbaTexture)
 	for i := range scene.Meshes {
-		if cm := newCameraMaps(&scene.Meshes[i].Material, maps); cm != nil {
+		if cm := newCameraMaps(&scene.Meshes[i].Material, false, math3d.Mat4Identity(), maps); cm != nil {
 			t.Fatalf("mesh %q: camera maps %+v for a material with no textures beyond the base color and no alpha", scene.Meshes[i].Object, cm)
 		}
 	}
 	// The identity transform written out is still the identity.
 	m := Material{UVTransform: render3d.IdentityUVTransform()}
-	if cm := newCameraMaps(&m, maps); cm != nil {
+	if cm := newCameraMaps(&m, false, math3d.Mat4Identity(), maps); cm != nil {
 		t.Fatal("identity UV transform made camera maps")
 	}
 }
