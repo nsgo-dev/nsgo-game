@@ -9,6 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestFetchAwesomeNSGoComponentsCatalogAndCache(t *testing.T) {
@@ -338,4 +342,50 @@ func TestLauncherComponentsWorkflowAndFiltering(t *testing.T) {
 	if l.View() != ViewHome {
 		t.Fatalf("expected ModeGame switch to redirect ViewComponents to ViewHome, got %q", l.View())
 	}
+}
+
+func TestComponentsLiveMacOSVisualAcceptance(t *testing.T) {
+	outDir := os.Getenv("COMPONENTS_VISUAL_OUT")
+	if outDir == "" {
+		t.Skip("set COMPONENTS_VISUAL_OUT to capture live NSGo Components macOS screenshots")
+	}
+	l := New(Options{
+		ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+		SeedDefaults: true,
+		AsyncHooks:   true,
+	})
+	defer l.Close()
+	l.SetMode(ModeApp)
+	l.SetTheme(ThemeLight)
+	l.Navigate(ViewComponents)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return LauncherView(cx, l)
+	}, nsgotest.Size(1440, 900))
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if l.Components().AllCount > 15 && !l.Components().Loading {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	app.Settle()
+	time.Sleep(800 * time.Millisecond)
+	app.Screenshot("01-components-light-all")
+
+	l.SetComponentKind(string(ComponentKindCopyable))
+	app.Settle()
+	time.Sleep(300 * time.Millisecond)
+	app.Screenshot("02-components-light-copyable")
+
+	l.SetComponentKind(string(ComponentKindModule))
+	app.Settle()
+	time.Sleep(300 * time.Millisecond)
+	app.Screenshot("03-components-light-modules")
+
+	l.SetComponentKind("all")
+	l.SetTheme(ThemeDark)
+	app.Settle()
+	time.Sleep(400 * time.Millisecond)
+	app.Screenshot("04-components-dark-all")
 }
