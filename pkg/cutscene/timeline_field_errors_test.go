@@ -289,6 +289,20 @@ func TestNewTimelinePlayerRefusalsCarryFieldPaths(t *testing.T) {
 			msg:    `cutscene: track 0 clip 0 (reach): ik target "ankle" is part of the chain it poses (at or below upper "hip")`,
 		},
 		{
+			name:   "ik missing poleTarget",
+			c:      mustParseCutscene(t, ikCutsceneYAML("hip", "knee", "ankle", "{start: 0s, duration: 1s, target: goal, poleTarget: nowhere}")),
+			target: cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: buildIKRig(t)}},
+			field:  "tracks[0].clips[0].poleTarget",
+			msg:    `cutscene: track 0 clip 0 (#0): 3D scene has no ik poleTarget "nowhere"`,
+		},
+		{
+			name:   "ik poleTarget in its own chain",
+			c:      mustParseCutscene(t, ikCutsceneYAML("hip", "knee", "ankle", "{id: reach, start: 0s, duration: 1s, target: goal, poleTarget: knee}")),
+			target: cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: buildIKRig(t)}},
+			field:  "tracks[0].clips[0].poleTarget",
+			msg:    `cutscene: track 0 clip 0 (reach): ik poleTarget "knee" is part of the chain it poses (at or below upper "hip")`,
+		},
+		{
 			name:   "ik in a 2D scene",
 			c:      mustParseCutscene(t, ikCutsceneYAML("hip", "knee", "ankle", targetPos)),
 			target: cutscene.TimelineTarget{Scene: floor1Scene(t)},

@@ -146,7 +146,7 @@ tracks:
 | `activation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 仅包含时间字段（`start`、`duration`）；目标对象仅在片段期间可见（3D 场景中即目标的 `scene3d.Node.Visible`）。 |
 | `animation` | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | `animation`（`resource.Animation` 文件路径），可选 `speed`、`clipOffset`、`loop`、`easeIn`、`easeOut`、`easing`、`blend`（默认为 `replace`，也可为 `add`）与 `hold`（为 `false` 时在片段结束后恢复原值）。`speed` 表示每秒时间轴时间推进的资源秒数，`clipOffset` 选择片段开始时的资源时间，`loop` 包装映射后的时间。`add` 片段把数值作为当前姿态的偏移（包括 `light.intensity`、`light.range`、`light.innerCone`、`light.outerCone` 与 `morph.<target>`），缩放以 `1` 作为不变值。帧、颜色（包括 `light.color`）、翻转和布尔轨道不能用于 additive 片段。3D 场景中，`x`、`y`、`posZ`、`rotX`、`rotY`、`rotZ`、`scaleX`、`scaleY` 与 `scaleZ` 同时驱动目标的 `scene3d.Node`，`light.intensity`、`light.range`、`light.innerCone`、`light.outerCone` 与 `light.color` 驱动其灯光，`morph.<targetName>`（或 `morph.<index>`）驱动其模型的变形目标权重；在 3D 相机对象上，`camera.fov`、`camera.orthoHeight`、`camera.near` 与 `camera.far` 驱动其镜头参数，相机轨道片段的 `fov` 会在该片段的姿态中覆盖它们。支持采样数值 `keys`、离散 `frames`（`sprite.frame`）以及 RGBA `colors`（`tint`、`FieldColor` 组件、`light.color`、`material.baseColor`、`material.emissive`）；在 3D 场景中，`alpha`、`material.baseColor`、`material.opacity`、`material.metallic`、`material.roughness`、`material.emissive` 与 `material.emissiveStrength` 驱动目标构建出的 `scenemodel.Part.Material`。 |
 | `control` | `id`、`name`、`kind`，可选 `target`、`clips` | 在 `cutscene`（嵌套时间轴过场动画路径，防循环且上限为 `MaxNestingDepth`）、`particles`（2D 粒子定义路径，可选片段 `target`、`offsetX`、`offsetY`）与 `particles3d`（仅限 3D 时间轴：版本 1 的 3D 粒子发射器定义路径，可选片段 `target` 与局部空间 `offset: [x, y, z]`；拒绝 `offsetX`/`offsetY`）中三选一。 |
-| `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点，使用 `upper`、`lower`、`end` 时必填，使用 `chain` 时可选），可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
+| `ik`（3D，场景 v4+） | `id`、`name`、`kind`、`upper`、`lower`、`end` 或 `chain`（场景对象 ID，每个都是前一个的子对象），可选 `limits`（仅限 `upper`、`lower`、`end` 形式）、`solver`、`iterations`、`tolerance`（仅限 `chain` 形式），`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，`pole`（`[x, y, z]` 世界坐标点）或 `poleTarget`（场景对象 ID），使用 `upper`、`lower`、`end` 时必须设置其一，使用 `chain` 时至多设置一个，可选 `easeIn`、`easeOut`、`easing`。`chain` 默认使用 FABRIK，也可用 `solver: ccd`，`iterations` 为 1..64，`tolerance` 为非负世界距离。见下文“两段骨骼 IK 轨道（3D）”与 IK 链。 |
 | `stretch`（3D，场景 v4+） | `id`、`name`、`kind`、`object`（场景对象 ID）、可选 `axis`（`x`、默认 `y`、`z`、`-x`、`-y`、`-z`）、`volume`（默认 `xz`、`x`、`z`、`none`）、`restLength`、`clips` | 在 `target`（场景对象 ID）与 `targetPos`（`[x, y, z]` 世界坐标点）中二选一，可选 `bulge`（默认 `1`）、`easeIn`、`easeOut`、`easing`。见下文“拉伸轨道（3D）”。 |
 | `driver` | `id`、`name`、`kind`、`target`（场景对象 ID）、`property`、`expr`，可选 `vars`、`clips` | 仅包含时间字段的片段，可选 `easeIn`、`easeOut`、`easing` 与 `hold`。每一帧由表达式设置目标通道，并按片段的缓入缓出权重与未驱动的值混合。 |
 | `aim`（3D，场景 v4+） | `id`、`name`、`kind`、`target`（场景对象 ID）、`clips` | 在 `target` 与 `targetPos` 中二选一，可选 `offset`、`axis: full|yaw`、`easeIn`、`easeOut`、`easing`。使对象的 -Z 轴朝向目标。 |
@@ -230,7 +230,7 @@ tracks:
 
 ### IK 链
 
-`chain` 形式把 IK 轨道扩展为三个或更多从根到末端的直接子对象，不能与 `upper`、`lower`、`end` 同时使用。末端保持自身局部旋转并被放到目标上，其他关节在根关节父对象的空间中旋转，与两段骨骼形式的求解方式相同。默认使用 FABRIK，`solver: ccd` 选择 CCD；`iterations` 默认为 10，`tolerance` 是求解器提前停止的世界距离，默认为 0.0001（祖先对象非均匀缩放时，按其缩放最大的轴计量）。除最后两个关节外，每个关节的三个轴缩放必须相同，因为旋转非均匀缩放关节下方的关节会使骨段产生错切；根关节的祖先可以有任意缩放。链片段的 `pole` 可省略：设置后，求解完成后每个内部关节会绕其两个相邻关节的连线转向极点，使链弯向极点一侧；不设置时链按初始姿态的弯曲方向弯曲。每帧求解前，除末端外的每个链关节都会恢复到 `NewTimelinePlayer` 时的旋转，`easeIn`、`easeOut` 与 `easing` 使每个关节从该旋转球面插值到求解结果，因此 Seek 与逐帧播放得到相同姿态。`NewTimelinePlayer` 与 `game check` 会拒绝缺失的链对象、不是前一个对象直接子对象的关节、不允许的非均匀缩放，以及位于根关节或其下方的片段 `target`，并给出 `tracks[i].chain[k]` 字段路径，目标问题则给出 `tracks[i].clips[c].target`。`limits` 只适用于两段骨骼形式，`cutscene.Parse` 会在 `tracks[i].limits` 拒绝链轨道上的 `limits`。`splineik` 轨道同样用 `chain` 列出关节，但把它们沿路径排布而不是伸向目标，见下文“3D 样条 IK 轨道”。
+`chain` 形式把 IK 轨道扩展为三个或更多从根到末端的直接子对象，不能与 `upper`、`lower`、`end` 同时使用。末端保持自身局部旋转并被放到目标上，其他关节在根关节父对象的空间中旋转，与两段骨骼形式的求解方式相同。默认使用 FABRIK，`solver: ccd` 选择 CCD；`iterations` 默认为 10，`tolerance` 是求解器提前停止的世界距离，默认为 0.0001（祖先对象非均匀缩放时，按其缩放最大的轴计量）。除最后两个关节外，每个关节的三个轴缩放必须相同，因为旋转非均匀缩放关节下方的关节会使骨段产生错切；根关节的祖先可以有任意缩放。链片段的 `pole` 或 `poleTarget` 可省略：设置后，求解完成后每个内部关节会绕其两个相邻关节的连线转向极点，使链弯向极点一侧；不设置时链按初始姿态的弯曲方向弯曲。每帧求解前，除末端外的每个链关节都会恢复到 `NewTimelinePlayer` 时的旋转，`easeIn`、`easeOut` 与 `easing` 使每个关节从该旋转球面插值到求解结果，因此 Seek 与逐帧播放得到相同姿态。`NewTimelinePlayer` 与 `game check` 会拒绝缺失的链对象、不是前一个对象直接子对象的关节、不允许的非均匀缩放，以及位于根关节或其下方的片段 `target` 或 `poleTarget`，并给出 `tracks[i].chain[k]` 字段路径，片段对象的问题则给出 `tracks[i].clips[c].target` 或 `tracks[i].clips[c].poleTarget`。`limits` 只适用于两段骨骼形式，`cutscene.Parse` 会在 `tracks[i].limits` 拒绝链轨道上的 `limits`。`splineik` 轨道同样用 `chain` 列出关节，但把它们沿路径排布而不是伸向目标，见下文“3D 样条 IK 轨道”。
 
 ```yaml
 - id: tail
@@ -311,17 +311,18 @@ tracks:
       duration: 2s
       target: pedal_r_foot      # 场景对象 ID，或者
       # targetPos: [x, y, z]    # 世界坐标点
-      pole: [0.6, 0.8, 0.1]     # 膝盖弯向的世界坐标点
+      pole: [0.6, 0.8, 0.1]     # 膝盖弯向的世界坐标点，或
+      # poleTarget: knee_r_pole # 场景对象 ID，每帧读取
       easeIn: 200ms             # 可选的混合，与 animation 片段相同
       easeOut: 200ms
 ```
 
-- 每个片段恰好指定一个目标：`target`（取该场景对象当前的世界坐标）或 `targetPos`（世界坐标点），以及 `pole`，即中间关节弯向的世界坐标点。`easeIn`、`easeOut` 与 `easing` 把求解出的旋转混合到关节原本的旋转上，与 animation 片段相同；不接受 `hold`。
+- 每个片段恰好指定一个目标：`target`（取该场景对象当前的世界坐标）或 `targetPos`（世界坐标点），以及恰好一个中间关节弯向的极点：`pole`（固定的世界坐标点）或 `poleTarget`（场景对象，每帧读取其当前世界坐标，与 `target` 相同）。固定极点只适用于停留在编写位置附近的角色；角色走过极点后膝盖会翻到另一侧，因此移动的角色应把极点对象挂在髋部或根对象下，并在 `poleTarget` 中引用它。`easeIn`、`easeOut` 与 `easing` 把求解出的旋转混合到关节原本的旋转上，与 animation 片段相同；不接受 `hold`。
 - 每次 `Update` 与 `Seek` 时，该轨道在 actor、animation 与 activation 轨道之后求解，因此它从这些轨道留下的姿态出发转动 `upper` 与 `lower`，并在同一帧内跟随这些轨道移动的目标或链条祖先。多条 `ik` 轨道按文件顺序求解，且都在相机轨道之前。
 - 求解只写入 `upper` 与 `lower` 的局部旋转（同时写到它们的 `scene3d.Node` 与场景对象上）；`end` 保留自身的旋转。在整个过场动画期间（不只是片段内），每一帧开始时、其他轨道与求解运行之前，`upper` 与 `lower` 的局部旋转都会重置为 `NewTimelinePlayer` 时的值，因此游戏在播放期间给它们设置的旋转会被覆盖；它们的位置与缩放不受影响。片段之间与片段之外，关节保持其他轨道给出的旋转。每一帧都从该姿态开始求解，因此 `Seek(t)` 与逐步推进到 `t` 得到相同姿态，`Reset` 会还原关节。在嵌套过场动画（`control` 片段）中，嵌套播放器只在父过场动画处于该片段的时间窗口内时才设置姿态，因此在窗口之前与之后，`Seek` 与逐步推进可能留下不同的姿态，与嵌套过场动画的其他轨道相同。
 - 轨道级的可选 `limits` 列表约束 `upper` 与 `lower`，每个关节至多一项，均相对该关节在 `NewTimelinePlayer` 时的局部旋转计算。带 `axis` 的项是铰链：`{joint: knee, axis: [1, 0, 0], min: 0, max: 150}` 把绕非零局部 `axis` 的旋转限制在 `min` 到 `max` 度之间（`-180 <= min <= max <= 180`，`min` 默认为 -180），并去掉偏离该轴的旋转。不带 `axis` 的项是摆动锥：`{joint: hip, max: 100}` 把关节的总旋转限制在 `max` 度以内（`0 < max <= 180`），不接受 `min`。当轨道声明了 `limits` 时，求解器会先夹紧解析两段骨骼结果，再对 `lower` 与 `upper` 运行固定次数的确定性受限 CCD 细化扫描（每一步都经由 `anim3d.ClampJointLimit` 夹紧），之后再按 `easeIn` 与 `easeOut` 混合。限制范围内可够到的目标会被准确够到（若片段的 `pole` 位于禁止侧，则会回退到镜像极点或铰链内部种子），不可够到的目标也会在保持骨骼长度不变的前提下比仅夹紧解析解更接近目标。未设置 `limits` 的轨道保持原有解析求解不变。
 - 目标在够得着的范围内时，`end` 在绘制出的场景中落在目标上；够不着时链条在任何 `limits` 约束内尽量伸向目标。骨骼长度始终不变。链条在 `upper` 父对象的空间中、用场景绘制所用的矩阵求解，因此祖先可以有任意缩放（包括非均匀缩放），`lower` 与 `end` 也可以；`upper` 自身的各轴缩放必须相同。播放期间由 actor 或 animation 轨道把 `upper` 缩放为非均匀时不会被检查出来，`end` 会偏离目标。
-- `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、缺少 `pole` 或含非有限坐标的片段；还拒绝 `joint` 不是该轨道的 `upper` 或 `lower`、或与另一项重复的限制，为零或非有限的 `axis`，缺少或非有限的 `max`，超出上述范围的铰链角度，带 `min` 的摆动锥，以及其他类型轨道上的 `limits`。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target`。
+- `ik` 轨道与 `move3d` 一样只用于 3D。`Parse` 拒绝缺少 `upper`、`lower` 或 `end`、关节重复或带有轨道级 `target` 的轨道，也拒绝没有恰好一个 `target` 或 `targetPos`、没有恰好一个 `pole` 或 `poleTarget`（`chain` 轨道上至多一个）或含非有限坐标的片段；还拒绝 `joint` 不是该轨道的 `upper` 或 `lower`、或与另一项重复的限制，为零或非有限的 `axis`，缺少或非有限的 `max`，超出上述范围的铰链角度，带 `min` 的摆动锥，以及其他类型轨道上的 `limits`。`NewTimelinePlayer` 与 `game check` 拒绝场景中不存在的对象、关节并非依次为前一个子对象的链条、缩放非均匀的 `upper`，以及属于该链条或位于其下方的 `target` 或 `poleTarget`。
 
 ### 3D 样条 IK 轨道
 

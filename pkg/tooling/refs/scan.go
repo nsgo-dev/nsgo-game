@@ -128,6 +128,8 @@ const (
 	FieldCutsceneIKEnd = "cutscene ik end"
 	// FieldCutsceneIKLimit is the scene object ID an ik track names in limits[].joint.
 	FieldCutsceneIKLimit = "cutscene ik limit"
+	// FieldCutsceneIKPoleTarget is the scene object ID an ik track clip names in poleTarget.
+	FieldCutsceneIKPoleTarget = "cutscene ik poleTarget"
 	// FieldCutsceneIKChain is a scene object ID an ik track names in chain (CutsceneObjectRef).
 	FieldCutsceneIKChain = "cutscene ik chain"
 	// FieldCutsceneSplineIKChain is a scene object ID a splineik track names in chain (CutsceneObjectRef).
@@ -236,7 +238,7 @@ type CutsceneObjectRef struct {
 	Line, Column int
 	// Scene is the cutscene's scene path as File writes it, or "" when it names none.
 	Scene string
-	// Field says what the ID is: FieldCutsceneTarget, FieldCutscenePath, FieldCutsceneIKUpper, FieldCutsceneIKLower, FieldCutsceneIKEnd, FieldCutsceneIKLimit, FieldCutsceneIKChain, FieldCutsceneSplineIKChain, FieldCutsceneParent, FieldCutsceneSpringRoot, FieldCutsceneSpringTip, FieldCutsceneSpringCollider or FieldCutsceneStretchObject.
+	// Field says what the ID is: FieldCutsceneTarget, FieldCutscenePath, FieldCutsceneIKUpper, FieldCutsceneIKLower, FieldCutsceneIKEnd, FieldCutsceneIKLimit, FieldCutsceneIKPoleTarget, FieldCutsceneIKChain, FieldCutsceneSplineIKChain, FieldCutsceneParent, FieldCutsceneSpringRoot, FieldCutsceneSpringTip, FieldCutsceneSpringCollider or FieldCutsceneStretchObject.
 	Field string
 	// Object is the scene object ID.
 	Object string
@@ -1408,6 +1410,7 @@ func (p *Project) cutsceneRefs(f *File, doc *yaml.Node) {
 		object(field(tr, "object"), FieldCutsceneStretchObject)
 		for _, cl := range items(field(tr, "clips")) {
 			object(field(cl, "target"), FieldCutsceneTarget)
+			object(field(cl, "poleTarget"), FieldCutsceneIKPoleTarget)
 			object(field(cl, "path"), FieldCutscenePath)
 			object(field(cl, "parent"), FieldCutsceneParent)
 		}

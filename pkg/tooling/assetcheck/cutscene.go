@@ -927,7 +927,7 @@ func (c *checker) checkAimTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *c
 	}
 }
 
-// checkIKTrack checks an ik track against its cutscene's scene: the scene is a version 4+ 3D scene, the named joints exist and form a direct-child chain, and every clip's target exists and is not part of the chain or below it.
+// checkIKTrack checks an ik track against its cutscene's scene: the scene is a version 4+ 3D scene, the named joints exist and form a direct-child chain, and every clip's target and poleTarget exist and are not part of the chain or below it.
 func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cutscene.Track, tIdx string, lineAt func(...string) int) {
 	if sInfo.version < 4 {
 		c.problem(p, lineAt("tracks", tIdx, "kind"), "cutscene ik track: ik tracks require a version 4+ 3D scene, but %q is version %d", scene, sInfo.version)
@@ -988,25 +988,24 @@ func (c *checker) checkIKTrack(p, scene string, sInfo *sceneCutsceneInfo, tr *cu
 			}
 		}
 	}
+	rootField := "upper"
+	if len(tr.Chain) > 0 {
+		rootField = "root"
+	}
 	for ci := range tr.Clips {
 		cl := &tr.Clips[ci]
-		if cl.Target == "" {
-			continue
-		}
 		cIdx := strconv.Itoa(ci)
-		goalRes := sInfo.resolve(cl.Target)
-		if !goalRes.ok {
-			c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene ik target", cl.Target, scene, goalRes)
-			continue
-		}
-		if !chainOK {
-			continue
-		}
-		if sInfo.isSelfOrDescendant(goalRes.canonical, resolved[0].canonical) {
-			if len(tr.Chain) == 0 {
-				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below upper %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
-			} else {
-				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "target"), "cutscene clip %q: ik target %q is part of the chain it poses (at or below root %q)", cutsceneClipName(cl, ci), cl.Target, chain[0])
+		for _, ref := range [...]struct{ field, label, id string }{{"target", "target", cl.Target}, {"poleTarget", "poleTarget", cl.PoleTarget}} {
+			if ref.id == "" {
+				continue
+			}
+			res := sInfo.resolve(ref.id)
+			if !res.ok {
+				c.reportMissingTarget(p, lineAt("tracks", tIdx, "clips", cIdx, ref.field), "cutscene ik "+ref.label, ref.id, scene, res)
+				continue
+			}
+			if chainOK && sInfo.isSelfOrDescendant(res.canonical, resolved[0].canonical) {
+				c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, ref.field), "cutscene clip %q: ik %s %q is part of the chain it poses (at or below %s %q)", cutsceneClipName(cl, ci), ref.label, ref.id, rootField, chain[0])
 			}
 		}
 	}

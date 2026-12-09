@@ -1006,6 +1006,13 @@ tracks:
         offset: [0, 1.5, 0]
         influence: 0.8
         easeIn: 500ms
+  - kind: ik
+    upper: hip
+    lower: knee
+    end: ankle
+    clips:
+      - {start: 0s, duration: 1s, target: footGoal, poleTarget: kneePole}
+      - {start: 1s, duration: 1s, target: footGoal, pole: [0, 0.5, 1]}
 `
 	if err := s2.ValidateYAML([]byte(extendedV2)); err != nil {
 		t.Fatalf("v2 schema refused extended cutscene YAML: %v", err)
@@ -1024,6 +1031,7 @@ tracks:
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        influence: 0\n",
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: copy\n    target: lamp\n    clips:\n      - start: 0s\n        duration: 1s\n        target: cart\n        location: x\n        influence: 1.5\n",
 		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: ragdoll\n    target: hips\n    clips:\n      - start: 0s\n        duration: 1s\n        velocity: fast\n",
+		"version: 2\nkind: timeline\nlength: 5s\ntracks:\n  - kind: ik\n    upper: hip\n    lower: knee\n    end: ankle\n    clips:\n      - {start: 0s, duration: 1s, target: footGoal, pole: [0, 0.5, 1], poleTarget: kneePole}\n",
 	} {
 		if err := s2.ValidateYAML([]byte(bad)); err == nil {
 			t.Fatalf("v2 cutscene schema accepted invalid YAML:\n%s", bad)

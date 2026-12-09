@@ -611,13 +611,17 @@
           ]
         },
         "pole": {
-          "description": "Pole is the optional world point [x, y, z] an \"ik\" chain bends towards. It is required on the two-bone form.",
+          "description": "Pole is the world point [x, y, z] an \"ik\" chain bends towards. The two-bone form requires exactly one of Pole or PoleTarget; the chain form takes at most one.",
           "type": "array",
           "items": {
             "type": "number",
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
           }
+        },
+        "poleTarget": {
+          "description": "PoleTarget is the scene object ID whose current world position an \"ik\" chain bends towards, read every frame as Target is for the goal, so a pole parented under the character moves with it. It is mutually exclusive with Pole and must not be at or below the chain's first joint.",
+          "type": "string"
         },
         "distance": {
           "description": "Distance is the arc length along a \"splineik\" clip's path, in scene units, at which the chain's root sits (default 0). Before the start or past the end of an open path the chain continues along the path's tangent there; a closed path wraps.",
@@ -659,7 +663,16 @@
         "start",
         "duration"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "oneOf": [
+        {},
+        {
+          "required": [
+            "pole",
+            "poleTarget"
+          ]
+        }
+      ]
     },
     "IKLimit": {
       "description": "IKLimit constrains one joint of an \"ik\" track relative to its local rotation at NewTimelinePlayer, enforced by the two-bone solver. With Axis it is a hinge; without it, a swing cone.",

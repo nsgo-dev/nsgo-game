@@ -61,7 +61,7 @@ func applyIKLimit(local, rest math3d.Quat, lim *IKLimit) math3d.Quat {
 	return anim3d.ClampJointLimit(local, rest, anim3d.JointLimit{Axis: axis, MinAngle: min * degToRad, MaxAngle: max * degToRad})
 }
 
-// initIKTrack checks ik track ti against the scene when there is one (every object exists, upper, lower and end form a parent chain, upper scales every axis alike, and no clip's target is part of the chain or below it) and records it for evalIK in file order.
+// initIKTrack checks ik track ti against the scene when there is one (every object exists, upper, lower and end form a parent chain, upper scales every axis alike, and no clip's target or poleTarget is part of the chain or below it) and records it for evalIK in file order.
 func (p *TimelinePlayer) initIKTrack(ti int, tr *Track, hasScene3D bool) error {
 	if len(tr.Chain) > 0 {
 		return p.initChainIKTrack(ti, tr, hasScene3D)
@@ -103,11 +103,14 @@ func (p *TimelinePlayer) initIKTrack(ti int, tr *Track, hasScene3D bool) error {
 			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "target"), fmt.Sprintf("cutscene: track %d clip %d (%s): ik target %q is part of the chain it poses (at or below upper %q)", ti, ci, clipLabelForErr(cl, ci), cl.Target, tr.Upper))
 		}
 	}
+	if err := p.checkIKPoleTargets(ti, tr, tr.Upper, "upper", hasScene3D, &resolved); err != nil {
+		return err
+	}
 	p.ikTracks = append(p.ikTracks, ikTrackRuntime{track: tr, resolved: resolved})
 	return nil
 }
 
-// initChainIKTrack is initIKTrack for the chain form: when there is a scene, every chain object exists and is the direct child of the one before, every joint but the last two scales its axes alike, and no clip's target is at or below the root.
+// initChainIKTrack is initIKTrack for the chain form: when there is a scene, every chain object exists and is the direct child of the one before, every joint but the last two scales its axes alike, and no clip's target or poleTarget is at or below the root.
 func (p *TimelinePlayer) initChainIKTrack(ti int, tr *Track, hasScene3D bool) error {
 	resolved := true
 	for i, id := range tr.Chain {
@@ -145,8 +148,44 @@ func (p *TimelinePlayer) initChainIKTrack(ti int, tr *Track, hasScene3D bool) er
 			return timelineFieldError(loaderr.Path("tracks", ti, "clips", ci, "target"), fmt.Sprintf("cutscene: track %d clip %d (%s): ik target %q is part of the chain it poses (at or below root %q)", ti, ci, clipLabelForErr(cl, ci), cl.Target, tr.Chain[0]))
 		}
 	}
+	if err := p.checkIKPoleTargets(ti, tr, tr.Chain[0], "root", hasScene3D, &resolved); err != nil {
+		return err
+	}
 	p.ikTracks = append(p.ikTracks, ikTrackRuntime{track: tr, resolved: resolved, chain: append([]string(nil), tr.Chain...)})
 	return nil
+}
+
+// checkIKPoleTargets checks every clip's poleTarget of ik track ti as initIKTrack checks its target: the object exists when there is a scene, and it is not at or below the chain's first joint root (named rootField in errors). A poleTarget missing without a scene clears resolved, as a missing target does.
+func (p *TimelinePlayer) checkIKPoleTargets(ti int, tr *Track, root, rootField string, hasScene3D bool, resolved *bool) error {
+	for ci := range tr.Clips {
+		cl := &tr.Clips[ci]
+		if cl.PoleTarget == "" {
+			continue
+		}
+		path := loaderr.Path("tracks", ti, "clips", ci, "poleTarget")
+		if !p.hasTransform3D(cl.PoleTarget) {
+			if hasScene3D {
+				return timelineFieldError(path, fmt.Sprintf("cutscene: track %d clip %d (%s): 3D scene has no ik poleTarget %q", ti, ci, clipLabelForErr(cl, ci), cl.PoleTarget))
+			}
+			*resolved = false
+			continue
+		}
+		if *resolved && p.isSelfOrDescendant3D(cl.PoleTarget, root) {
+			return timelineFieldError(path, fmt.Sprintf("cutscene: track %d clip %d (%s): ik poleTarget %q is part of the chain it poses (at or below %s %q)", ti, ci, clipLabelForErr(cl, ci), cl.PoleTarget, rootField, root))
+		}
+	}
+	return nil
+}
+
+// ikPole returns the world point cl's chain bends towards, its pole or its poleTarget's current world position, and false when it has neither.
+func (p *TimelinePlayer) ikPole(cl *Clip) (math3d.Vec3, bool) {
+	switch {
+	case cl.Pole != nil:
+		return vec3FromArr(*cl.Pole), true
+	case cl.PoleTarget != "":
+		return p.worldMatrix3D(cl.PoleTarget).TransformPoint(math3d.Vec3{}), true
+	}
+	return math3d.Vec3{}, false
 }
 
 // hasTransform3D reports whether id has a scene3d node or a scene object whose transform an ik track can read and write.
@@ -335,8 +374,8 @@ func (p *TimelinePlayer) solveChainIK(ids []string, tr *Track, cl *Clip, weight 
 	} else {
 		solved = anim3d.SolveFABRIK(points, goal, tr.Iterations, tolerance)
 	}
-	if cl.Pole != nil {
-		applyChainPole(solved, parentInv.TransformPoint(vec3FromArr(*cl.Pole)))
+	if poleW, ok := p.ikPole(cl); ok {
+		applyChainPole(solved, parentInv.TransformPoint(poleW))
 	}
 	rotations := anim3d.SolveChainRotations(local, solved)
 	for i := 0; i < len(ids)-1 && i < len(rotations); i++ {
@@ -396,7 +435,8 @@ func (p *TimelinePlayer) solveIK(tr *Track, cl *Clip, weight float64) {
 		goalW = p.worldMatrix3D(cl.Target).TransformPoint(math3d.Vec3{})
 	}
 	goal := parentInv.TransformPoint(goalW)
-	pole := parentInv.TransformPoint(vec3Opt(cl.Pole))
+	poleW, _ := p.ikPole(cl)
+	pole := parentInv.TransformPoint(poleW)
 
 	upperL := p.localTransform3D(tr.Upper)
 	lowerL := p.localTransform3D(tr.Lower)

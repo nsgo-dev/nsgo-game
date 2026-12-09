@@ -236,7 +236,7 @@ tracks:
 }
 
 func TestCutsceneChainIKObjectIDs(t *testing.T) {
-	const cut = "version: 2\nkind: timeline\nscene: scenes/rig.scene.yaml\nlength: 1s\ntracks:\n  - kind: ik\n    chain: [hip, knee, ankle, toe]\n    clips:\n      - {start: 0s, duration: 1s, target: pedal}\n"
+	const cut = "version: 2\nkind: timeline\nscene: scenes/rig.scene.yaml\nlength: 1s\ntracks:\n  - kind: ik\n    chain: [hip, knee, ankle, toe]\n    clips:\n      - {start: 0s, duration: 1s, target: pedal, poleTarget: knee_pole}\n"
 	fsys := fstest.MapFS{
 		"game.yaml":                     {Data: []byte(gameHead)},
 		"scenes/rig.scene.yaml":         {Data: []byte("version: 4\nuid: rig0000000001\n")},
@@ -253,6 +253,7 @@ func TestCutsceneChainIKObjectIDs(t *testing.T) {
 		"cutscenes/chain.cutscene.yaml:7:24 cutscene ik chain \"ankle\" in scenes/rig.scene.yaml",
 		"cutscenes/chain.cutscene.yaml:7:31 cutscene ik chain \"toe\" in scenes/rig.scene.yaml",
 		"cutscenes/chain.cutscene.yaml:9:43 cutscene target \"pedal\" in scenes/rig.scene.yaml",
+		"cutscenes/chain.cutscene.yaml:9:62 cutscene ik poleTarget \"knee_pole\" in scenes/rig.scene.yaml",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("cutscene objects:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

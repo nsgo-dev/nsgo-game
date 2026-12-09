@@ -609,7 +609,7 @@ tracks:
     end: ankle
     clips:
       - {start: 0s, duration: 1s, target: pedal, pole: [0, 0.5, 2]}
-      - {start: 1s, duration: 1s, targetPos: [0, 0.2, 0.3], pole: [0, 0.5, 2]}
+      - {start: 1s, duration: 1s, targetPos: [0, 0.2, 0.3], poleTarget: pedal}
 `
 	const broken = `version: 2
 kind: timeline
@@ -634,6 +634,13 @@ tracks:
     end: ankle
     clips:
       - {id: own, start: 0s, duration: 1s, target: ankle, pole: [0, 0.5, 2]}
+  - kind: ik
+    upper: hip
+    lower: knee
+    end: ankle
+    clips:
+      - {id: lost, start: 0s, duration: 1s, target: pedal, poleTarget: nowhere}
+      - {id: bent, start: 1s, duration: 1s, target: pedal, poleTarget: knee}
 `
 	const in2D = `version: 2
 kind: timeline
@@ -689,11 +696,13 @@ tracks:
 		got = append(got, p.String())
 	}
 	want := []string{
-		`cutscenes/bad_clip.cutscene.yaml:11: tracks[0].clips[0].pole: cutscene: track 0 clip 0 (ik): requires pole`,
+		`cutscenes/bad_clip.cutscene.yaml:11: tracks[0].clips[0].pole: cutscene: track 0 clip 0 (ik): requires pole or poleTarget`,
 		`cutscenes/broken.cutscene.yaml:8: cutscene ik lower "shin": scene "scenes/rig.scene.yaml" has no object "shin"`,
 		`cutscenes/broken.cutscene.yaml:11: cutscene ik target "gone": scene "scenes/rig.scene.yaml" has no object "gone"`,
 		`cutscenes/broken.cutscene.yaml:14: cutscene ik lower "knee": in scene "scenes/rig.scene.yaml" it is not a child of upper "pelvis"`,
 		`cutscenes/broken.cutscene.yaml:23: cutscene clip "own": ik target "ankle" is part of the chain it poses (at or below upper "hip")`,
+		`cutscenes/broken.cutscene.yaml:29: cutscene ik poleTarget "nowhere": scene "scenes/rig.scene.yaml" has no object "nowhere"`,
+		`cutscenes/broken.cutscene.yaml:30: cutscene clip "bent": ik poleTarget "knee" is part of the chain it poses (at or below upper "hip")`,
 		`cutscenes/in_2d.cutscene.yaml:6: cutscene ik track: ik tracks require a version 4+ 3D scene, but "scenes/level_01.scene.yaml" is version 2`,
 		`cutscenes/scaled.cutscene.yaml:7: cutscene ik upper "wide_hip": in scene "scenes/rig.scene.yaml" it has non-uniform scale [2, 1, 1]; an ik chain's upper joint must scale every axis alike`,
 	}

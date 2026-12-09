@@ -518,8 +518,10 @@ type Clip struct {
 	TargetPos *[3]float32 `yaml:"targetPos,omitempty,flow"`
 	// Axis selects full 3D aiming or yaw-only aiming. Empty means full.
 	Axis string `yaml:"axis,omitempty" schema:"enum=full|yaw"`
-	// Pole is the optional world point [x, y, z] an "ik" chain bends towards. It is required on the two-bone form.
+	// Pole is the world point [x, y, z] an "ik" chain bends towards. The two-bone form requires exactly one of Pole or PoleTarget; the chain form takes at most one.
 	Pole *[3]float32 `yaml:"pole,omitempty,flow"`
+	// PoleTarget is the scene object ID whose current world position an "ik" chain bends towards, read every frame as Target is for the goal, so a pole parented under the character moves with it. It is mutually exclusive with Pole and must not be at or below the chain's first joint.
+	PoleTarget string `yaml:"poleTarget,omitempty"`
 	// Distance is the arc length along a "splineik" clip's path, in scene units, at which the chain's root sits (default 0). Before the start or past the end of an open path the chain continues along the path's tangent there; a closed path wraps.
 	Distance *float32 `yaml:"distance,omitempty"`
 	// ToDistance is the arc length the root of a "splineik" clip's chain reaches at the end of the clip, interpolated from Distance with Easing; omitted, the chain stays at Distance.
@@ -1254,6 +1256,12 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 	if err := checkObjectIDPath(loaderr.Join(cPath, "target"), prefix, "target", cl.Target); err != nil {
 		return err
 	}
+	if cl.PoleTarget != "" && strings.TrimSpace(cl.PoleTarget) == "" {
+		return loaderr.Errorf(loaderr.Join(cPath, "poleTarget"), "set poleTarget to a non-blank scene object id or omit it", "%s: poleTarget cannot be blank", prefix)
+	}
+	if err := checkObjectIDPath(loaderr.Join(cPath, "poleTarget"), prefix, "poleTarget", cl.PoleTarget); err != nil {
+		return err
+	}
 	if cl.Path != "" && strings.TrimSpace(cl.Path) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "path"), "set path to a non-blank Path3D scene object id or omit it", "%s: path cannot be blank", prefix)
 	}
@@ -1428,7 +1436,7 @@ func hasParentClipFields(cl *Clip) bool {
 
 // hasIKClipFields reports whether cl sets a field only ik, aim, splineik or stretch clips use.
 func hasIKClipFields(cl *Clip) bool {
-	return cl.TargetPos != nil || cl.Pole != nil || cl.Bulge != nil || hasSplineIKClipFields(cl)
+	return cl.TargetPos != nil || cl.Pole != nil || cl.PoleTarget != "" || cl.Bulge != nil || hasSplineIKClipFields(cl)
 }
 
 // hasSplineIKClipFields reports whether cl sets a field only splineik clips use.
@@ -1462,7 +1470,7 @@ func hasAimOther3DFields(cl *Clip) bool {
 }
 
 func checkAimClip(cPath, prefix string, cl *Clip) error {
-	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || hasShakeFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || cl.Pole != nil || cl.Bulge != nil || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAimOther3DFields(cl) || hasShakeFields(cl) || has3DActorFields(cl) || cl.State != "" || cl.Crossfade != 0 || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || cl.Pole != nil || cl.PoleTarget != "" || cl.Bulge != nil || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, offset, axis, easeIn, easeOut and easing on an aim clip", "%s (aim): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""
@@ -2297,17 +2305,21 @@ func checkSplineIKTrack(ti int, tr *Track, seen2D, seen3D *bool) error {
 	return nil
 }
 
-// checkIKClip checks an ik clip: exactly one of target or targetPos, a pole, optional easeIn and easeOut, and no field of another track kind.
+// checkIKClip checks an ik clip: exactly one of target or targetPos, exactly one of pole or poleTarget on the two-bone form and at most one on the chain form, optional easeIn and easeOut, and no field of another track kind.
 func checkIKClip(cPath, prefix string, tr *Track, cl *Clip) error {
 	if cl.Action != "" || cl.Axis != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || cl.Bulge != nil || hasSplineIKClipFields(cl) || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
-		return loaderr.Errorf(cPath, "keep only target or targetPos, pole, easeIn, easeOut and easing on an ik clip", "%s (ik): uses fields belonging to another track kind", prefix)
+		return loaderr.Errorf(cPath, "keep only target or targetPos, pole or poleTarget, easeIn, easeOut and easing on an ik clip", "%s (ik): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""
 	if hasTarget == (cl.TargetPos != nil) {
 		return loaderr.Errorf(cPath, "set exactly one of target (a scene object id) or targetPos ([x, y, z]) on the ik clip", "%s (ik): requires exactly one of target or targetPos", prefix)
 	}
-	if cl.Pole == nil && len(tr.Chain) == 0 {
-		return loaderr.Errorf(loaderr.Join(cPath, "pole"), "set pole to the world point [x, y, z] the middle joint bends towards", "%s (ik): requires pole", prefix)
+	hasPoleTarget := strings.TrimSpace(cl.PoleTarget) != ""
+	if cl.Pole != nil && hasPoleTarget {
+		return loaderr.Errorf(loaderr.Join(cPath, "poleTarget"), "keep only one of pole (a world point) or poleTarget (a scene object id)", "%s (ik): pole and poleTarget are mutually exclusive", prefix)
+	}
+	if cl.Pole == nil && !hasPoleTarget && len(tr.Chain) == 0 {
+		return loaderr.Errorf(loaderr.Join(cPath, "pole"), "set pole to the world point [x, y, z] the middle joint bends towards, or poleTarget to a scene object id whose position it bends towards", "%s (ik): requires pole or poleTarget", prefix)
 	}
 	return checkEaseBlend(cPath, prefix, "ik", cl)
 }
@@ -2316,7 +2328,7 @@ func checkIKClip(cPath, prefix string, tr *Track, cl *Clip) error {
 func checkSplineIKClip(cPath, prefix string, cl *Clip) error {
 	other3D := *cl
 	other3D.Path = ""
-	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.Axis != "" || cl.Bulge != nil || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
+	if cl.Action != "" || cl.Target != "" || cl.TargetPos != nil || cl.Pole != nil || cl.PoleTarget != "" || cl.Axis != "" || cl.Bulge != nil || has2DCameraFields(cl) || hasAny3DFields(&other3D) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Hold != nil || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || len(cl.Custom) > 0 || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
 		return loaderr.Errorf(cPath, "keep only path, distance, toDistance, easeIn, easeOut and easing on a splineik clip", "%s (splineik): uses fields belonging to another track kind", prefix)
 	}
 	if strings.TrimSpace(cl.Path) == "" {
@@ -2429,7 +2441,7 @@ func checkStretchClip(cPath, prefix string, cl *Clip) error {
 	if cl.Hold != nil {
 		return loaderr.Errorf(loaderr.Join(cPath, "hold"), "remove hold from stretch clips", "%s (stretch): hold is not valid on stretch clips", prefix)
 	}
-	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || cl.Pole != nil || cl.Axis != "" || hasSplineIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) || len(cl.Custom) > 0 {
+	if cl.Action != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Speed != nil || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Loop || cl.Animation != "" || cl.GLTFClip != "" || cl.ClipOffset != 0 || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || cl.Pole != nil || cl.PoleTarget != "" || cl.Axis != "" || hasSplineIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) || len(cl.Custom) > 0 {
 		return loaderr.Errorf(cPath, "keep only target or targetPos, bulge, easeIn, easeOut and easing on a stretch clip", "%s (stretch): uses fields belonging to another track kind", prefix)
 	}
 	hasTarget := strings.TrimSpace(cl.Target) != ""

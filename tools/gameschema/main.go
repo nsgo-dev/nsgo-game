@@ -1329,6 +1329,8 @@ func generate(root string) ([]schemaFile, error) {
 						prop.Pattern = copyAxesPattern
 					}
 				}
+				// An ik clip takes pole or poleTarget, never both. The schema has no "not", so the rule is written as exactly one of an empty schema, which every clip matches, and one requiring both fields, which only a clip with both also matches.
+				clip.OneOf = []*jsonschema.Schema{{}, {Required: []string{"pole", "poleTarget"}}}
 			}
 		}
 		if f.url == modding.SchemaURL {
