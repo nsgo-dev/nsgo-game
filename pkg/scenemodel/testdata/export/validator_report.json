@@ -12,6 +12,12 @@
       "byteLength": 42800,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "morph_targets.glb": {
+      "sha256": "b2b217fd15bf6740bad574f5d26a21ccffb62b11ddc6b3719bdc9f31dd100021",
+      "byteLength": 5404,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }

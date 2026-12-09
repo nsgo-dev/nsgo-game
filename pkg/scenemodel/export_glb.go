@@ -282,6 +282,8 @@ type exportGeomKey struct {
 	hasSkin   bool
 	jointsU16 bool
 	skinHash  [32]byte
+	// morphHash tells apart parts that share a MeshID but carry different morph targets, as code-built parts given targets by Drawable.SetMorphTargets can.
+	morphHash [32]byte
 }
 
 type pendingNodeSkin struct {
@@ -1396,6 +1398,10 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 		sig.WriteString(strconv.FormatUint(uint64(geomKey.meshID), 10))
 		sig.WriteByte(':')
 		sig.WriteString(strconv.Itoa(matIdx))
+		if geomKey.morph {
+			sig.WriteString(":m")
+			sig.WriteString(hex.EncodeToString(geomKey.morphHash[:]))
+		}
 		if geomKey.hasColor0 {
 			sig.WriteByte(':')
 			sig.WriteString(hex.EncodeToString(geomKey.colorHash[:]))
@@ -1486,6 +1492,9 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		meshID:    p.MeshID,
 		morph:     morph,
 		hasColor0: len(colors) > 0,
+	}
+	if morph {
+		key.morphHash = hashMorphMesh(p.morph)
 	}
 	if key.hasColor0 {
 		key.colorHash = hashVec4Slice(colors)
@@ -1862,6 +1871,32 @@ func partColor0(p *Part) ([]math3d.Vec4, error) {
 		return out, nil
 	}
 	return nil, nil
+}
+
+// hashMorphMesh hashes the base positions and normals and the target deltas of mm, the geometry ExportGLB writes for a part with morph targets.
+func hashMorphMesh(mm *render3d.MorphMesh) [32]byte {
+	h := sha256.New()
+	var buf [12]byte
+	vec3s := func(tag byte, vs []math3d.Vec3) {
+		_, _ = h.Write([]byte{tag})
+		binary.LittleEndian.PutUint32(buf[0:4], uint32(len(vs)))
+		_, _ = h.Write(buf[:4])
+		for _, v := range vs {
+			binary.LittleEndian.PutUint32(buf[0:4], math.Float32bits(cleanFloat32(v.X)))
+			binary.LittleEndian.PutUint32(buf[4:8], math.Float32bits(cleanFloat32(v.Y)))
+			binary.LittleEndian.PutUint32(buf[8:12], math.Float32bits(cleanFloat32(v.Z)))
+			_, _ = h.Write(buf[:])
+		}
+	}
+	vec3s('p', mm.Base.Positions)
+	vec3s('n', mm.Base.Normals)
+	for _, t := range mm.Targets {
+		vec3s('P', t.Positions)
+		vec3s('N', t.Normals)
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
 }
 
 func hashVec4Slice(vs []math3d.Vec4) [32]byte {

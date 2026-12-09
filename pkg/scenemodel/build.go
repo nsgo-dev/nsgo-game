@@ -414,6 +414,77 @@ func (d *Drawable) SetMorphWeights(weights []float32) error {
 	return nil
 }
 
+// MorphTarget is a named shape key for Drawable.SetMorphTargets: per-vertex deltas added to a part's Mesh, scaled by the target's weight.
+type MorphTarget struct {
+	// Name is what MorphTargetNames returns, MorphTargetIndex and cutscene morph.<name> tracks resolve, and ExportGLB writes to mesh.extras.targetNames. An empty name falls back to the target's decimal index; non-empty names must be unique.
+	Name string
+	// Positions holds one position delta per vertex of the part's Mesh.
+	Positions []math3d.Vec3
+	// Normals optionally holds one normal delta per vertex of the part's Mesh; nil leaves the normals unchanged.
+	Normals []math3d.Vec3
+}
+
+// SetMorphTargets gives part pi of d the morph targets targets, with the part's Mesh as the base shape, so the part renders, poses through SetMorphWeights and cutscene morph tracks, and exports through ExportGLB like a part built from a glTF model with targets. Every part of d that has targets must use the same names in the same order; a nil or empty targets removes part pi's targets. Each call resets d's weights to 0. Call it before a Renderer prepares d: a Renderer that already holds d keeps the geometry it uploaded. It returns an error, leaving d unchanged, when pi is out of range, a target's delta count differs from the part's vertex count, a delta is not finite, two targets share a non-empty name, or the names differ from another part's.
+func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
+	if d == nil {
+		return errors.New("scenemodel: nil drawable")
+	}
+	if pi < 0 || pi >= len(d.Parts) {
+		return fmt.Errorf("scenemodel: object %q: part %d out of range [0, %d)", d.Object, pi, len(d.Parts))
+	}
+	p := &d.Parts[pi]
+	var (
+		names []string
+		mm    *render3d.MorphMesh
+	)
+	if len(targets) > 0 {
+		n := len(p.Mesh.Positions)
+		names = make([]string, len(targets))
+		mm = &render3d.MorphMesh{Base: p.Mesh, Targets: make([]render3d.MorphTarget, len(targets)), Weights: make([]float32, len(targets))}
+		for ti, t := range targets {
+			if len(t.Positions) != n {
+				return fmt.Errorf("%w: object %q part %d: morph target %d (%q) has %d position deltas for %d vertices", render3d.ErrInvalidMesh, d.Object, pi, ti, t.Name, len(t.Positions), n)
+			}
+			if len(t.Normals) != 0 && len(t.Normals) != n {
+				return fmt.Errorf("%w: object %q part %d: morph target %d (%q) has %d normal deltas for %d vertices", render3d.ErrInvalidMesh, d.Object, pi, ti, t.Name, len(t.Normals), n)
+			}
+			if t.Name != "" && slices.Contains(names[:ti], t.Name) {
+				return fmt.Errorf("%w: object %q part %d: morph target name %q is used twice", render3d.ErrInvalidMesh, d.Object, pi, t.Name)
+			}
+			names[ti] = t.Name
+			mm.Targets[ti] = render3d.MorphTarget{Positions: slices.Clone(t.Positions)}
+			if len(t.Normals) != 0 {
+				mm.Targets[ti].Normals = slices.Clone(t.Normals)
+			}
+		}
+		if err := mm.Validate(); err != nil {
+			return fmt.Errorf("object %q part %d: %w", d.Object, pi, err)
+		}
+	}
+	// The other parts with targets fix the drawable's names.
+	var others []string
+	for i := range d.Parts {
+		if i != pi && d.Parts[i].morph != nil {
+			others = d.Parts[i].morphRawNames
+			break
+		}
+	}
+	if others != nil && names != nil && !slices.Equal(others, names) {
+		return fmt.Errorf("%w: object %q part %d: morph target names %q differ from the drawable's %q", render3d.ErrInvalidMesh, d.Object, pi, names, others)
+	}
+	p.morph, p.morphRawNames = mm, names
+	if names == nil {
+		names = others
+	}
+	if names == nil {
+		d.morphRawNames, d.morphWeights = nil, nil
+	} else {
+		d.morphRawNames, d.morphWeights = slices.Clone(names), make([]float32, len(names))
+	}
+	d.morphGen++
+	return nil
+}
+
 // Model records the parsed glTF document and the scene3d nodes Build created for one scene object that named ObjectDoc.Model.
 type Model struct {
 	// Doc is the parsed glTF document loaded for the object.
