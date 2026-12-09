@@ -1,0 +1,3 @@
+### Fixed
+
+- `game/pkg/scenemodel`: `ExportGLB` writes an envelope-skinned object (`ObjectDoc.Skin`) that has a parent, exported children, a camera or animation channels as two nodes: the object's own node keeps its transform, children, camera and channels without the mesh, and the mesh and skin go on an extra root node `<object>_mesh` with no transform. Viewers that apply a skinned mesh node's transform now place the mesh where the engine draws it, and the Khronos validator no longer reports `NODE_SKINNED_MESH_NON_ROOT` or `NODE_SKINNED_MESH_LOCAL_TRANSFORMS` for it. A skinned object that is a root without any of these exports as before (#3722).

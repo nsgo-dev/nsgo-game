@@ -65,7 +65,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. Only LOD level 0 is written.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. Only LOD level 0 is written.
 //
 // Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
@@ -332,8 +332,12 @@ type glbExporter struct {
 	requiredNodes     map[*scene3d.Node]bool
 	requiredAncestors map[*scene3d.Node]bool
 	cameraNodes       map[*scene3d.Node]*Camera
+	animatedNodes     map[*scene3d.Node]bool
+	animatedNames     map[string]bool
 	nodeIndex         map[*scene3d.Node]int
 	pendingNodeSkins  []pendingNodeSkin
+	// skinnedMeshRoots collects the identity root nodes holding WorldSpace skinned meshes split off their object's node while one export root is visited.
+	skinnedMeshRoots []int
 
 	report ExportReport
 }
@@ -363,6 +367,8 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		requiredNodes:     make(map[*scene3d.Node]bool),
 		requiredAncestors: make(map[*scene3d.Node]bool),
 		cameraNodes:       make(map[*scene3d.Node]*Camera),
+		animatedNodes:     make(map[*scene3d.Node]bool),
+		animatedNames:     make(map[string]bool),
 		nodeIndex:         make(map[*scene3d.Node]int),
 	}
 }
@@ -383,13 +389,15 @@ func (e *glbExporter) build() error {
 		}
 	} else {
 		for _, r := range roots {
-			idx, ok, err := e.visitHierarchical(r)
+			e.skinnedMeshRoots = e.skinnedMeshRoots[:0]
+			idx, ok, err := e.visitHierarchical(r, true)
 			if err != nil {
 				return err
 			}
 			if ok {
 				e.rootNodes = append(e.rootNodes, idx)
 			}
+			e.rootNodes = append(e.rootNodes, e.skinnedMeshRoots...)
 		}
 	}
 
@@ -619,6 +627,15 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 	}
 	for ai := range e.opts.Animations {
 		for _, ch := range e.opts.Animations[ai].Channels {
+			switch {
+			case ch.Node != nil:
+				e.animatedNodes[ch.Node] = true
+			case ch.NodeName != "":
+				if on := e.built.Objects[ch.NodeName]; on != nil {
+					e.animatedNodes[on] = true
+				}
+				e.animatedNames[ch.NodeName] = true
+			}
 			if ch.Node != nil && e.nodeIncluded(ch.Node) && !e.requiredNodes[ch.Node] {
 				e.requiredNodes[ch.Node] = true
 				required = append(required, ch.Node)
@@ -1014,7 +1031,10 @@ func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 	return e.subtreeHasDrawable(n)
 }
 
-func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
+// visitHierarchical exports n and its needed descendants with their local transforms and returns n's node index; root reports that n is a scene root of the export.
+//
+// A WorldSpace skin (ObjectDoc.Skin) draws its world-space vertices with an identity model matrix, which glTF matches because it ignores a skinned mesh node's transform. For viewers that apply that transform anyway, and to satisfy the Khronos validator, the skinned mesh must sit on a root node without a transform. A skinned node that is a root without exported children, camera, animation channels or joint role is written in place with an identity transform; any other one keeps its transform, children, camera and channels without the mesh, and its mesh and skin go on a new identity root node named after it with a "_mesh" suffix, listed in the scene right after the export root it came from.
+func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, error) {
 	if !e.subtreeNeeded(n) {
 		return -1, false, nil
 	}
@@ -1035,8 +1055,13 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
 	}
 
 	localTransform := n.Local
-	if hasSkin && drawable.Skin.WorldSpace && !e.requiredJoints[n] && !hasExportedChild {
-		localTransform = math3d.TransformIdentity()
+	splitMesh := false
+	if hasSkin && drawable.Skin.WorldSpace {
+		if root && !hasExportedChild && !e.requiredJoints[n] && e.cameraNodes[n] == nil && !e.animatedNodes[n] && !e.animatedNames[n.Name] {
+			localTransform = math3d.TransformIdentity()
+		} else {
+			splitMesh = true
+		}
 	}
 
 	gn, err := makeGLTFNode(n.Name, localTransform)
@@ -1046,25 +1071,28 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
 	if err := e.attachCamera(&gn, n); err != nil {
 		return -1, false, err
 	}
+	meshIdx := -1
 	if drawable != nil {
-		meshIdx, err := e.exportDrawableMesh(drawable)
+		meshIdx, err = e.exportDrawableMesh(drawable)
 		if err != nil {
 			return -1, false, err
 		}
-		gn.Mesh = &meshIdx
+		if !splitMesh {
+			gn.Mesh = &meshIdx
+		}
 	}
 
 	// Reserve this node's index in pre-order (document order) before visiting children.
 	idx := len(e.nodes)
 	e.nodes = append(e.nodes, gn)
 	e.nodeIndex[n] = idx
-	if hasSkin {
+	if hasSkin && !splitMesh {
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: drawable.Skin})
 	}
 
 	var childIndices []int
 	for _, c := range n.Children() {
-		ci, ok, err := e.visitHierarchical(c)
+		ci, ok, err := e.visitHierarchical(c, false)
 		if err != nil {
 			return -1, false, err
 		}
@@ -1074,6 +1102,16 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
 	}
 	if len(childIndices) > 0 {
 		e.nodes[idx].Children = childIndices
+	}
+	if splitMesh {
+		name := n.Name
+		if name != "" {
+			name += "_mesh"
+		}
+		meshNodeIdx := len(e.nodes)
+		e.nodes = append(e.nodes, exportGLTFNode{Name: name, Mesh: &meshIdx})
+		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: meshNodeIdx, skin: drawable.Skin})
+		e.skinnedMeshRoots = append(e.skinnedMeshRoots, meshNodeIdx)
 	}
 	return idx, true, nil
 }
