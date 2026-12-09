@@ -1018,7 +1018,7 @@ func (l *Launcher) LeaveSettings() {
 // CloseOverlays dismisses any open modal, popover, or command palette (e.g. on Escape).
 func (l *Launcher) CloseOverlays() bool {
 	l.mu.Lock()
-	changed := l.showCmd || l.showNew || l.showImport || l.showAddLocalEngine || l.showInstallPlugin || l.showNewPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
+	changed := l.showCmd || l.showNew || l.showImport || l.showAddLocalEngine || l.showInstallPlugin || l.showNewPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen || l.confirmRemoveID != "" || l.confirmUninstallPlugin != ""
 	l.showCmd = false
 	l.showNew = false
 	l.showImport = false
@@ -1030,6 +1030,8 @@ func (l *Launcher) CloseOverlays() bool {
 	l.showUserMenu = false
 	l.showDl = false
 	l.kInitOpen = false
+	l.confirmRemoveID = ""
+	l.confirmUninstallPlugin = ""
 	if !changed {
 		l.mu.Unlock()
 		return false
@@ -2660,11 +2662,24 @@ func (l *Launcher) RemoveEngine(engineID string) {
 	l.notify(subs)
 }
 
-// ConfirmingRemoveEngineID returns the engine ID awaiting second-click uninstall confirmation.
+// ConfirmingRemoveEngineID returns the engine ID awaiting uninstall confirmation in the modal dialog.
 func (l *Launcher) ConfirmingRemoveEngineID() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.confirmRemoveID
+}
+
+// CancelRemoveEngine closes the engine uninstall confirmation modal without removing anything.
+func (l *Launcher) CancelRemoveEngine() {
+	l.mu.Lock()
+	if l.confirmRemoveID == "" {
+		l.mu.Unlock()
+		return
+	}
+	l.confirmRemoveID = ""
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
 }
 
 // RefreshEngines rescans local Go module caches, engineDir, local source checkouts, and host build targets.

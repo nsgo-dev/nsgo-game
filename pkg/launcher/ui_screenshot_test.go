@@ -85,19 +85,29 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	}
 	saveShot(t, app, "02-project-detail")
 
-	// 3. Engines view + compatibility recheck + channel switch
+	// 3. Engines view + channel dropdown + uninstall confirmation modal
 	app.Press("id:nav-engine")
 	app.Settle()
-	if !app.Exists("id:view-engine") {
-		t.Fatal("expected engine management view")
+	if !app.Exists("id:view-engine") || !app.Exists("id:engine-channel-select") {
+		t.Fatal("expected engine management view with channel select")
 	}
-	app.Press("id:engine-ch-beta")
+	l.SetEngineChannel(launcher.ChannelBeta)
 	app.Settle()
 	if !app.Exists("id:engine-beta-empty") {
 		t.Fatal("expected beta empty state")
 	}
-	app.Press("id:engine-ch-stable")
+	l.SetEngineChannel(launcher.ChannelStable)
 	app.Settle()
+	app.Press("id:engine-remove-n1207")
+	app.Settle()
+	if !app.Exists("id:modal-confirm-remove-engine") {
+		t.Fatal("expected engine uninstall confirmation modal")
+	}
+	app.Press("id:engine-remove-cancel")
+	app.Settle()
+	if app.Exists("id:modal-confirm-remove-engine") {
+		t.Fatal("expected engine uninstall modal to close on cancel")
+	}
 	saveShot(t, app, "03-engine")
 
 	// 4. Kiln 3D Modeling workspace (lit, skeleton, isolate, shadow fix)

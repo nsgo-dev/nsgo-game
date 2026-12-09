@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 func engineView(l *Launcher) core.Node {
@@ -152,7 +153,6 @@ func engineToolchainStrip(l *Launcher) core.Node {
 }
 
 func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core.Node {
-	confirmID := l.ConfirmingRemoveEngineID()
 	activeCh := l.EngineChannel()
 	avail := l.AvailableReleases(activeCh)
 	cfg := l.Config()
@@ -174,7 +174,6 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		eng := e
 		isLast := i == len(engines)-1
 		isDef := eng.ID == defID
-		confirming := confirmID == eng.ID
 		users := l.EngineUsers(eng.Version)
 		usage := l.tr("未被使用", "Unused")
 		if isDef {
@@ -212,16 +211,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			if eng.IsLocal {
 				rmWord = l.tr("移除", "Remove")
 			}
-			rmBg := colClear
-			rmFg := colDangerText
-			rmRim := core.RGBA(0xFF5C7A, 0.35)
-			if confirming {
-				rmWord = l.tr("确认", "Confirm ") + rmWord
-				rmBg = colDangerFill
-				rmFg = colWhite
-				rmRim = colDangerFill
-			}
-			actions = append(actions, studioBtn("engine-remove-"+eng.ID, rmWord, nil, rmBg, rmFg, rmRim, 32, 12, 12, 500, func() {
+			actions = append(actions, studioBtn("engine-remove-"+eng.ID, rmWord, nil, colClear, colDangerText, core.RGBA(0xFF5C7A, 0.35), 32, 12, 12, 500, func() {
 				l.RemoveEngine(eng.ID)
 			}))
 		}
@@ -277,27 +267,12 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		})
 	}
 
-	// Channel tabs for Available Releases
-	chSpecs := []struct {
-		id    ReleaseChannel
-		label string
-	}{
-		{ChannelStable, "Stable"},
-		{ChannelRC, "RC"},
-		{ChannelBeta, "Beta"},
-		{ChannelNightly, "Nightly"},
-	}
-	chTabNodes := make([]core.Node, 0, len(chSpecs))
-	for _, ch := range chSpecs {
-		c := ch
-		on := activeCh == c.id
-		bg, fg := colClear, colSecondary
-		if on {
-			bg, fg = colTabActive, colActiveText
-		}
-		chTabNodes = append(chTabNodes, studioBtn("engine-ch-"+string(c.id), c.label, nil, bg, fg, colClear, 28, 12, 12, 500, func() {
-			l.SetEngineChannel(c.id)
-		}))
+	// Channel dropdown options for Available Releases
+	chOptions := []ui.Option[ReleaseChannel]{
+		{Value: ChannelStable, Label: l.tr("Stable · 正式版", "Stable")},
+		{Value: ChannelRC, Label: l.tr("RC · 发布候选", "RC")},
+		{Value: ChannelBeta, Label: l.tr("Beta · 测试版", "Beta")},
+		{Value: ChannelNightly, Label: l.tr("Nightly · 每日构建", "Nightly")},
 	}
 
 	availRows := make([]core.Node, 0, len(avail)+1)
@@ -439,17 +414,12 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12},
 						Children: []core.Node{
 							core.Text{Content: l.tr("可安装版本", "Available Versions"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-							core.View{
-								Style: core.Style{
-									Direction:    core.Row,
-									Gap:          4,
-									Padding:      core.All(3),
-									Background:   colSurface,
-									BorderWidth:  1,
-									BorderColor:  colCardBorder,
-									CornerRadius: 6,
-								},
-								Children: chTabNodes,
+							ui.Select[ReleaseChannel]{
+								TestID:   "engine-channel-select",
+								Value:    func() ReleaseChannel { return activeCh },
+								Options:  chOptions,
+								OnChange: func(ch ReleaseChannel) { l.SetEngineChannel(ch) },
+								Style:    core.Style{Width: core.Pt(190), Height: core.Pt(32), Background: colField, BorderColor: colFieldRim, CornerRadius: 6},
 							},
 						},
 					},

@@ -1180,6 +1180,19 @@ func (l *Launcher) RequestUninstallPlugin(id string) {
 	_ = l.UninstallPlugin(id)
 }
 
+// CancelUninstallPlugin dismisses the plugin uninstall confirmation modal.
+func (l *Launcher) CancelUninstallPlugin() {
+	l.mu.Lock()
+	if l.confirmUninstallPlugin == "" {
+		l.mu.Unlock()
+		return
+	}
+	l.confirmUninstallPlugin = ""
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
 // OpenInstallPlugin opens the Install Local Plugin modal dialog.
 func (l *Launcher) OpenInstallPlugin() {
 	l.mu.Lock()

@@ -43,6 +43,12 @@ func overlaysView(l *Launcher) []core.Node {
 	if l.ShowNewProject() {
 		kids = append(kids, newProjectModal(l))
 	}
+	if l.ConfirmingRemoveEngineID() != "" {
+		kids = append(kids, confirmRemoveEngineModal(l))
+	}
+	if l.ConfirmUninstallPluginID() != "" {
+		kids = append(kids, confirmUninstallPluginModal(l))
+	}
 	if !l.SignedIn() {
 		kids = append(kids, signInOverlay(l))
 	}
@@ -1228,6 +1234,204 @@ func addLocalEngineModal(l *Launcher) core.Node {
 				Children: []core.Node{
 					outlineBtn("local-engine-cancel-btn", l.tr("取消", "Cancel"), colText, colBtnRim, 34, func() { l.CloseAddLocalEngine() }),
 					primaryBtn("local-engine-confirm-btn", l.tr("添加到引擎列表", "Add Engine"), nil, 34, func() { _ = l.ConfirmAddLocalEngine() }),
+				},
+			},
+		},
+	})
+}
+
+func confirmRemoveEngineModal(l *Launcher) core.Node {
+	engID := l.ConfirmingRemoveEngineID()
+	var eng *EngineInstall
+	for _, e := range l.Engines() {
+		if e.ID == engID {
+			cp := e
+			eng = &cp
+			break
+		}
+	}
+	if eng == nil {
+		return core.View{}
+	}
+	ver := shortEngineVersion(eng.Version)
+	users := l.EngineUsers(eng.Version)
+
+	title := l.tr("卸载引擎", "Uninstall Engine") + " " + ver
+	confirmLbl := l.tr("确认卸载", "Uninstall")
+	desc := l.tr("将从本机缓存中删除该版本引擎文件，删除后若需要可随时重新安装。", "This deletes the cached engine files from disk. You can reinstall this version at any time.")
+	if eng.IsLocal {
+		title = l.tr("移除本地源码引擎", "Remove Local Engine") + " " + ver
+		confirmLbl = l.tr("确认移除", "Remove")
+		desc = l.tr("仅从启动器列表中移除记录，不会删除磁盘上的本地源码目录。", "Removes this entry from the launcher list without deleting your local source checkout on disk.")
+	}
+
+	bodyKids := []core.Node{
+		core.Text{Content: desc, Style: core.Style{FontSize: 13, LineHeight: 20, Color: colSecondary}},
+		core.View{
+			Style: core.Style{
+				Padding:      core.Symmetric(8, 12),
+				Background:   colField,
+				BorderWidth:  1,
+				BorderColor:  colFieldRim,
+				CornerRadius: 6,
+			},
+			Children: []core.Node{
+				core.Text{Content: eng.Path, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colBody, TextOverflow: core.EllipsizeTail}},
+			},
+		},
+	}
+	if len(users) > 0 {
+		bodyKids = append(bodyKids, core.View{
+			Style: core.Style{
+				Padding:      core.Symmetric(10, 12),
+				Background:   core.RGBA(0xFFC14D, 0.10),
+				BorderWidth:  1,
+				BorderColor:  core.RGBA(0xFFC14D, 0.40),
+				CornerRadius: 6,
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: fmt.Sprintf("%s %s", strings.Join(users, "、"), l.tr("锁定了这个版本，卸载后打开这些项目时需要重新下载。", "lock this version and will need to re-download it when opened.")),
+					Style:   core.Style{FontSize: 12, LineHeight: 18, Color: colWarn},
+				},
+			},
+		})
+	}
+
+	return modalBackdrop("modal-confirm-remove-engine", 140, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(460),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 10,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(16, 20),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					core.Text{Content: title, Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
+					ui.Button{
+						TestID:  "engine-remove-close",
+						Text:    "×",
+						Variant: ui.ButtonGhost,
+						Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 6},
+						OnPress: func() { l.CancelRemoveEngine() },
+					},
+				},
+			},
+			core.View{
+				Style:    core.Style{Padding: core.All(20), Gap: 12},
+				Children: bodyKids,
+			},
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					JustifyContent: core.JustifyEnd,
+					Gap:            10,
+					Padding:        core.Symmetric(14, 20),
+					Background:     colSidebar,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					outlineBtn("engine-remove-cancel", l.tr("取消", "Cancel"), colText, colBtnRim, 34, func() { l.CancelRemoveEngine() }),
+					studioBtn("engine-remove-confirm", confirmLbl, nil, colDangerFill, colWhite, colDangerFill, 34, 16, 13, 600, func() { l.RemoveEngine(engID) }),
+				},
+			},
+		},
+	})
+}
+
+func confirmUninstallPluginModal(l *Launcher) core.Node {
+	pid := l.ConfirmUninstallPluginID()
+	var pl *PluginRecord
+	for _, p := range l.Plugins() {
+		if p.ID == pid {
+			cp := p
+			pl = &cp
+			break
+		}
+	}
+	if pl == nil {
+		return core.View{}
+	}
+	title := l.tr("卸载插件", "Uninstall Plugin") + " " + pl.Name
+	desc := l.tr("将停用并从启动器移除该插件记录，不会删除你的项目文件。", "Disables and removes this plugin from the launcher without deleting your project files.")
+	if pl.Path != "" {
+		desc = l.tr("仅从启动器移除该本地插件注册记录，本地插件目录保留在磁盘上。", "Unregisters this local plugin from the launcher while keeping its directory on disk.")
+	}
+	return modalBackdrop("modal-confirm-uninstall-plugin", 140, core.View{
+		Style: core.Style{
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(440),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colBtnRim,
+			CornerRadius: 10,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(16, 20),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					core.Text{Content: title, Style: core.Style{FontSize: 16, FontWeight: 600, Color: colText}},
+					ui.Button{
+						TestID:  "plugin-uninstall-close",
+						Text:    "×",
+						Variant: ui.ButtonGhost,
+						Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 6},
+						OnPress: func() { l.CancelUninstallPlugin() },
+					},
+				},
+			},
+			core.View{
+				Style: core.Style{Padding: core.All(20), Gap: 10},
+				Children: []core.Node{
+					core.Text{Content: desc, Style: core.Style{FontSize: 13, LineHeight: 20, Color: colSecondary}},
+					core.View{
+						Style: core.Style{
+							Padding:      core.Symmetric(8, 12),
+							Background:   colField,
+							BorderWidth:  1,
+							BorderColor:  colFieldRim,
+							CornerRadius: 6,
+						},
+						Children: []core.Node{
+							core.Text{Content: pl.ID + " · v" + pl.Version, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colBody}},
+						},
+					},
+				},
+			},
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					JustifyContent: core.JustifyEnd,
+					Gap:            10,
+					Padding:        core.Symmetric(14, 20),
+					Background:     colSidebar,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colCardBorder,
+				},
+				Children: []core.Node{
+					outlineBtn("plugin-uninstall-cancel", l.tr("取消", "Cancel"), colText, colBtnRim, 34, func() { l.CancelUninstallPlugin() }),
+					studioBtn("plugin-uninstall-confirm", l.tr("确认卸载", "Uninstall"), nil, colDangerFill, colWhite, colDangerFill, 34, 16, 13, 600, func() { l.RequestUninstallPlugin(pid) }),
 				},
 			},
 		},

@@ -64,21 +64,11 @@ func settingsView(l *Launcher) core.Node {
 			ChannelBeta:    l.tr("提醒正式版、RC 和测试版", "Stable, RC, and beta builds"),
 			ChannelNightly: l.tr("每天的夜间构建都会提醒", "Daily nightly builds"),
 		}
-		segChs := []struct {
-			id  ReleaseChannel
-			lbl string
-		}{{ChannelStable, "Stable"}, {ChannelRC, "RC"}, {ChannelBeta, "Beta"}, {ChannelNightly, "Nightly"}}
-		segNodes := make([]core.Node, 0, len(segChs))
-		for _, ch := range segChs {
-			c := ch
-			on := cfg.UpdateChannel == c.id
-			bg, fg := colClear, colSecondary
-			if on {
-				bg, fg = colTabActive, colActiveText
-			}
-			segNodes = append(segNodes, studioBtn("settings-sub-"+string(c.id), c.lbl, nil, bg, fg, colClear, 26, 10, 12, 500, func() {
-				l.SetUpdateChannel(c.id)
-			}))
+		chOpts := []ui.Option[ReleaseChannel]{
+			{Value: ChannelStable, Label: l.tr("Stable · 正式版", "Stable")},
+			{Value: ChannelRC, Label: l.tr("RC · 发布候选", "RC")},
+			{Value: ChannelBeta, Label: l.tr("Beta · 测试版", "Beta")},
+			{Value: ChannelNightly, Label: l.tr("Nightly · 每日构建", "Nightly")},
 		}
 		pane = settingsSectionCard(l.tr("引擎与 SDK", "Engine & SDK"),
 			settingsRow(l.tr("新项目默认引擎", "Default engine for new projects"), l.tr("已有项目继续使用各自 go.mod 里锁定的版本", "Existing projects keep their go.mod version"),
@@ -90,9 +80,12 @@ func settingsView(l *Launcher) core.Node {
 					Style:    core.Style{Width: core.Pt(240), Height: core.Pt(32), Background: colField, BorderColor: colFieldRim, CornerRadius: 6},
 				}),
 			settingsRow(l.tr("更新渠道", "Update channel"), subDescs[cfg.UpdateChannel],
-				core.View{
-					Style:    core.Style{Direction: core.Row, Gap: 2, Padding: core.All(3), Background: colBg, BorderWidth: 1, BorderColor: colFieldRim, CornerRadius: 6},
-					Children: segNodes,
+				ui.Select[ReleaseChannel]{
+					TestID:   "settings-update-channel",
+					Value:    func() ReleaseChannel { return cfg.UpdateChannel },
+					Options:  chOpts,
+					OnChange: func(ch ReleaseChannel) { l.SetUpdateChannel(ch) },
+					Style:    core.Style{Width: core.Pt(240), Height: core.Pt(32), Background: colField, BorderColor: colFieldRim, CornerRadius: 6},
 				}),
 			settingsRow(l.tr("自动安装引擎更新", "Auto-install engine updates"), l.tr("只在没有项目正在构建时安装，不会改动项目锁定的版本", "Installs when idle without changing locked project versions"),
 				ui.Switch{TestID: "settings-sw-autoupdate", Checked: func() bool { return cfg.AutoUpdateEngine }, OnChange: func(bool) { l.ToggleSettingSwitch("autoupdate") }}),

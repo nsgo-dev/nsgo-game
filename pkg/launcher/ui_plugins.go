@@ -143,7 +143,6 @@ func pluginsView(l *Launcher) core.Node {
 
 func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Node {
 	expandedID := l.ExpandedPluginID()
-	confirmID := l.ConfirmUninstallPluginID()
 
 	rows := make([]core.Node, 0, len(all))
 	for _, rec := range all {
@@ -205,13 +204,7 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 			}))
 		}
 		if pl.Source != PluginSourceBuiltin {
-			rmLbl := l.tr("卸载", "Uninstall")
-			rmBg, rmFg, rmRim := colClear, colDangerText, core.RGBA(0xFF5C7A, 0.35)
-			if confirmID == pl.ID {
-				rmLbl = l.tr("确认卸载", "Confirm")
-				rmBg, rmFg, rmRim = colDangerFill, colWhite, colDangerFill
-			}
-			actions = append(actions, studioBtn("plugin-uninstall-"+pl.ID, rmLbl, nil, rmBg, rmFg, rmRim, 30, 12, 12, 500, func() {
+			actions = append(actions, studioBtn("plugin-uninstall-"+pl.ID, l.tr("卸载", "Uninstall"), nil, colClear, colDangerText, core.RGBA(0xFF5C7A, 0.35), 30, 12, 12, 500, func() {
 				l.RequestUninstallPlugin(pl.ID)
 			}))
 		}
