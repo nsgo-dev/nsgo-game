@@ -151,3 +151,38 @@ func TestDecodeKTX2TexturesNamesTheTexture(t *testing.T) {
 		t.Fatal("an undecodable KTX2 texture left an image")
 	}
 }
+
+// TestEnsureValidReflection checks the shading-normal correction over many view directions and tilted normals: a normal whose mirror reflection already clears the surface is returned bit for bit, and any other comes back unit length, between it and the geometric normal, with the reflection at least min(0.9 v·ng, 0.01) above the surface.
+func TestEnsureValidReflection(t *testing.T) {
+	ng := math3d.Vec3{Y: 1}
+	rng := newTexelRNG(3, 1, 0, 0)
+	corrected := 0
+	for range 20000 {
+		v := sampleCosineHemisphere(ng, rng.float32(), rng.float32())
+		n := sampleCosineHemisphere(ng, rng.float32(), rng.float32())
+		if v.Dot(ng) < 1e-3 || n.Dot(v) <= 0 {
+			continue
+		}
+		got := ensureValidReflection(ng, v, n)
+		threshold := min(0.9*v.Dot(ng), 0.01)
+		if n.Scale(2*n.Dot(v)).Sub(v).Dot(ng) >= threshold {
+			if got != n {
+				t.Fatalf("v %v, n %v: valid normal changed to %v", v, n, got)
+			}
+			continue
+		}
+		corrected++
+		if l := got.Len(); math.Abs(float64(l-1)) > 1e-4 {
+			t.Fatalf("v %v, n %v: corrected normal %v has length %v", v, n, got, l)
+		}
+		if r := got.Scale(2 * got.Dot(v)).Sub(v).Dot(ng); r < threshold-1e-4 {
+			t.Fatalf("v %v, n %v: corrected normal %v reflects to height %v, want at least %v", v, n, got, r, threshold)
+		}
+		if got.Cross(n).Dot(ng.Cross(n)) < -1e-5 || got.Dot(ng) < n.Dot(ng)-1e-5 {
+			t.Fatalf("v %v, n %v: corrected normal %v is not bent toward ng", v, n, got)
+		}
+	}
+	if corrected < 100 {
+		t.Fatalf("only %d of the sampled normals needed correction", corrected)
+	}
+}

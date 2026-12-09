@@ -536,3 +536,41 @@ func (cm *cameraMaps) triplanarNormal(n math3d.Vec3, flipped bool, tc *texCoord)
 	}
 	return wn
 }
+
+// ensureValidReflection bends the shading normal n toward the geometric normal ng, in the plane they span, just enough that the mirror reflection of the view direction v about it leaves the surface at least as steeply as min(0.9 v·ng, 0.01), so a normal map cannot reflect the path below the triangle. It is Cycles' ensure_valid_reflection; n is returned unchanged when its reflection already clears the surface, and ng when no bent normal can, or when v does not see the front of ng.
+func ensureValidReflection(ng, v, n math3d.Vec3) math3d.Vec3 {
+	iz := v.Dot(ng)
+	if iz <= 0 {
+		return n
+	}
+	threshold := min(0.9*iz, 0.01)
+	if r := n.Scale(2 * n.Dot(v)).Sub(v); r.Dot(ng) >= threshold {
+		return n
+	}
+	// In a basis with ng as z and x along n's component orthogonal to ng, solve for the unit normal (nx, nz) whose reflection of v has z equal to threshold: a quadratic in nz².
+	x := n.Sub(ng.Scale(n.Dot(ng)))
+	xl := x.Len()
+	if xl < 1e-7 {
+		return ng
+	}
+	x = x.Scale(1 / xl)
+	ix := v.Dot(x)
+	a := ix*ix + iz*iz
+	b := float32(math.Sqrt(math.Max(float64(ix*ix*(a-threshold*threshold)), 0)))
+	c := iz*threshold + a
+	// Squaring admits a spurious root; keep the one whose reflection lands at the threshold. Cycles keeps the shallower of two upward reflections instead, which can pick the spurious root when v is nearly in the plane orthogonal to x.
+	nx, nz, best := float32(0), float32(0), float32(math.Inf(1))
+	for _, z := range [2]float32{0.5 * (c + b) / a, 0.5 * (c - b) / a} {
+		if !(z > 1e-5 && z <= 1+1e-5) {
+			continue
+		}
+		cx, cz := float32(math.Sqrt(math.Max(float64(1-z), 0))), float32(math.Sqrt(float64(z)))
+		if d := float32(math.Abs(float64(2*(cx*ix+cz*iz)*cz - iz - threshold))); d < best {
+			nx, nz, best = cx, cz, d
+		}
+	}
+	if math.IsInf(float64(best), 1) {
+		return ng
+	}
+	return x.Scale(nx).Add(ng.Scale(nz))
+}
