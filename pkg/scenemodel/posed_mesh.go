@@ -46,3 +46,20 @@ func (d *Drawable) PosedMesh(pi int) (render3d.Mesh, math3d.Mat4) {
 	}
 	return m, world
 }
+
+// PartMirrored reports whether part pi of d, as [Drawable.PosedMesh] returns it and its matrix places it, has its triangle winding reversed, so that its counter-clockwise faces point inward: exactly one of the matrix and, for a skinned part, the joints carrying most of its skin weight has a negative determinant. Renderer draws such a part with clockwise front faces; a CPU consumer that culls back faces by winding should swap two corners of each triangle. It reports false for an out-of-range part.
+func (d *Drawable) PartMirrored(pi int) bool {
+	if d == nil || pi < 0 || pi >= len(d.Parts) {
+		return false
+	}
+	worldMirrored := false
+	if d.Node != nil {
+		worldMirrored = drawableWorldMatrix(d).Mat3().Det() < 0
+	}
+	p := &d.Parts[pi]
+	n := len(p.Mesh.Positions)
+	if d.Skin == nil || p.Skin == nil || len(p.Skin.Joints) != n || len(p.Skin.Weights) != n {
+		return worldMirrored
+	}
+	return jointsMirror(skinWeightPerJoint(p.Skin), d.Skin.JointMatrices(nil, d.Node)) != worldMirrored
+}

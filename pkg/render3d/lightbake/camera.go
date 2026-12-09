@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. A part mirrored by a negative scale or by its skin's joints (see [scenemodel.Drawable.PartMirrored]) keeps its outside as the front face, as the rasterizer draws it. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -155,6 +155,8 @@ func cameraScene(built *scenemodel.Built) (*Scene, error) {
 				Mesh:     mesh,
 				World:    world,
 				Material: partMaterial(p),
+				// A skin whose joints mirror the part puts the mirror in the posed vertices, where world's determinant cannot see it.
+				skinMirrored: d.PartMirrored(pi) != (world.Mat3().Det() < 0),
 			})
 		}
 	}
@@ -206,7 +208,8 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 			world = math3d.Mat4Identity()
 		}
 		normalMapped := cm != nil && cm.normal != nil && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions)
-		forEachWorldTriangle(sm.Mesh, world, func(_ int, idx [3]uint32, tri bvhTriangle) {
+		mirrored := (world.Mat3().Det() < 0) != sm.skinMirrored
+		forEachWorldTriangle(sm.Mesh, world, mirrored, func(_ int, idx [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
 			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
 			tri.doubleSided = sm.Material.DoubleSided || sm.Material.Transmission > 0

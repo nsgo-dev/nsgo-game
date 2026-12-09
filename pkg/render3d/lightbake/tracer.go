@@ -371,6 +371,8 @@ type StaticMesh struct {
 	TexelScale float32
 	// HasUV2 indicates Mesh.UV2s already holds authored non-overlapping UV2 coordinates (e.g. glTF TEXCOORD_1).
 	HasUV2 bool
+	// skinMirrored marks posed vertices that a skin's joints already mirror, which reverses their winding on top of whatever World does (RenderCamera only).
+	skinMirrored bool
 }
 
 // Scene holds the static geometry, static lights, and sky baked by [Bake].
@@ -555,12 +557,18 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 		uv2Data := objUV2s[i]
 		perCorner := objPerCorner[i]
 		pl := placements[i]
-		forEachWorldTriangle(m, world, func(t int, idx [3]uint32, tri bvhTriangle) {
+		mirrored := world.Mat3().Det() < 0
+		forEachWorldTriangle(m, world, mirrored, func(t int, idx [3]uint32, tri bvhTriangle) {
 			var luv [3]math3d.Vec2
 			for k := range 3 {
 				var raw math3d.Vec2
 				if perCorner {
-					raw = uv2Data[t*3+k]
+					// Per-corner UV2 follows the mesh's corner order, which a mirrored triangle swaps.
+					c := k
+					if mirrored && k > 0 {
+						c = 3 - k
+					}
+					raw = uv2Data[t*3+c]
 				} else if int(idx[k]) < len(uv2Data) {
 					raw = uv2Data[idx[k]]
 				}
@@ -702,8 +710,8 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 	}, nil
 }
 
-// forEachWorldTriangle transforms every triangle of m by world and calls emit, in triangle order, with the mesh-local triangle index, its vertex indices and its world-space geometry; degenerate triangles are skipped. emit sets matIdx, doubleSided and origIdx.
-func forEachWorldTriangle(m render3d.Mesh, world math3d.Mat4, emit func(t int, idx [3]uint32, tri bvhTriangle)) {
+// forEachWorldTriangle transforms every triangle of m by world and calls emit, in triangle order, with the mesh-local triangle index, its vertex indices and its world-space geometry; degenerate triangles are skipped. When mirrored is set, because world or the mesh's own pose reverses its winding, every triangle's second and third corners swap (idx included), so its face normal points out of the surface as the interpolated normals do and single-sided culling keeps the outside, as the rasterizer's clockwise front faces do. emit sets matIdx, doubleSided and origIdx.
+func forEachWorldTriangle(m render3d.Mesh, world math3d.Mat4, mirrored bool, emit func(t int, idx [3]uint32, tri bvhTriangle)) {
 	nm3, okNM := math3d.NormalMatrix(world)
 	transformNormal := func(n math3d.Vec3) math3d.Vec3 {
 		if !okNM {
@@ -731,6 +739,9 @@ func forEachWorldTriangle(m render3d.Mesh, world math3d.Mat4, emit func(t int, i
 			idx[0], idx[1], idx[2] = m.Indices[t*3], m.Indices[t*3+1], m.Indices[t*3+2]
 		} else {
 			idx[0], idx[1], idx[2] = uint32(t*3), uint32(t*3+1), uint32(t*3+2)
+		}
+		if mirrored {
+			idx[1], idx[2] = idx[2], idx[1]
 		}
 		p0 := world.TransformPoint(m.Positions[idx[0]])
 		p1 := world.TransformPoint(m.Positions[idx[1]])

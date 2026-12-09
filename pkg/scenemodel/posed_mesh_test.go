@@ -90,3 +90,32 @@ func TestDrawablePosedMeshAppliesMorphWeights(t *testing.T) {
 		t.Fatal("weight 1 on the first target moved no vertex")
 	}
 }
+
+// TestDrawablePartMirrored checks that PartMirrored answers for the node's scale and the skin's joints together: a mirrored node or a mirrored root joint reverses the winding, both together restore it.
+func TestDrawablePartMirrored(t *testing.T) {
+	built := buildSkinned(t)
+	d := skinnedDrawable(t, built, "man", "Cylinder")
+	mirror := func(n *scene3d.Node) {
+		local := n.Local
+		local.Scale.X = -local.Scale.X
+		n.SetLocal(local)
+	}
+	if d.PartMirrored(0) {
+		t.Fatal("the unmirrored skinned part reports mirrored")
+	}
+	mirror(joint(t, built, "man", "Bone"))
+	if !d.PartMirrored(0) {
+		t.Fatal("a mirrored root joint does not mirror the skinned part")
+	}
+	mirror(built.Objects["man"])
+	if d.PartMirrored(0) {
+		t.Fatal("a mirrored node and root joint together still report mirrored")
+	}
+	mirror(joint(t, built, "man", "Bone"))
+	if !d.PartMirrored(0) {
+		t.Fatal("a mirrored node does not mirror the skinned part")
+	}
+	if d.PartMirrored(len(d.Parts)) {
+		t.Fatal("an out-of-range part reports mirrored")
+	}
+}

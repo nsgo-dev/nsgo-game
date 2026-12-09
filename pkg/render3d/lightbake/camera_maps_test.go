@@ -77,54 +77,69 @@ func renderBoth(t *testing.T, sceneYAML string, mfs fstest.MapFS, w, h int) (tra
 	}
 }
 
-// TestRenderCameraNormalMapMatchesRasterizer lights a plane whose normal map carries ridges running along Z with a grazing light from +X, and checks that the path-traced relief, the luminance profile across the ridges, matches the rasterizer's, as does the mean luminance.
-func TestRenderCameraNormalMapMatchesRasterizer(t *testing.T) {
-	const n, ridges = 64, 4
+// ridgesNormalMap returns an n x n tangent-space normal map of ridges running along V, ridges periods across U, with slopes reaching about 0.6.
+func ridgesNormalMap(n, ridges int) *image.NRGBA {
 	nm := image.NewNRGBA(image.Rect(0, 0, n, n))
 	for x := range n {
 		// Height sin(2 pi ridges x / n) at amplitude 0.35 texel widths per ridge period, so slopes reach about 0.6.
-		slope := 0.6 * math.Cos(2*math.Pi*ridges*(float64(x)+0.5)/n)
+		slope := 0.6 * math.Cos(2*math.Pi*float64(ridges)*(float64(x)+0.5)/float64(n))
 		v := math3d.Vec3{X: float32(-slope), Z: 1}.Norm()
 		c := color.NRGBA{R: uint8(math.Round(float64(v.X*0.5+0.5) * 255)), G: 128, B: uint8(math.Round(float64(v.Z*0.5+0.5) * 255)), A: 255}
 		for y := range n {
 			nm.SetNRGBA(x, y, c)
 		}
 	}
+	return nm
+}
+
+// columnProfile returns the mean of at over each of a w x h image's columns.
+func columnProfile(at func(x, y int) float32, w, h int) []float64 {
+	p := make([]float64, w)
+	for x := range w {
+		for y := range h {
+			p[x] += float64(at(x, y)) / float64(h)
+		}
+	}
+	return p
+}
+
+func meanStd(p []float64) (mean, std float64) {
+	for _, v := range p {
+		mean += v
+	}
+	mean /= float64(len(p))
+	for _, v := range p {
+		std += (v - mean) * (v - mean)
+	}
+	return mean, math.Sqrt(std / float64(len(p)))
+}
+
+// correlation returns the Pearson correlation of a and b.
+func correlation(a, b []float64) float64 {
+	am, as := meanStd(a)
+	bm, bs := meanStd(b)
+	var cov float64
+	for i := range a {
+		cov += (a[i] - am) * (b[i] - bm)
+	}
+	return cov / float64(len(a)) / (as * bs)
+}
+
+// TestRenderCameraNormalMapMatchesRasterizer lights a plane whose normal map carries ridges running along Z with a grazing light from +X, and checks that the path-traced relief, the luminance profile across the ridges, matches the rasterizer's, as does the mean luminance.
+func TestRenderCameraNormalMapMatchesRasterizer(t *testing.T) {
+	const n, ridges = 64, 4
 	mfs := fstest.MapFS{
 		"materials/plane.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#c0c0c0'\nroughness: 0.8\nnormalMap:\n  texture: textures/ridges.png\n")},
-		"textures/ridges.png":           {Data: encodePNG(t, nm)},
+		"textures/ridges.png":           {Data: encodePNG(t, ridgesNormalMap(n, ridges))},
 	}
 	const w, h = 128, 128
 	// The light travels toward -X, 20 degrees above the horizon.
 	scene := fmt.Sprintf(texturedPlaneSceneYAML, "", -0.349, 1.5708)
 	traced, raster := renderBoth(t, scene, mfs, w, h)
-	profile := func(at func(x, y int) float32) []float64 {
-		p := make([]float64, w)
-		for x := range w {
-			for y := range h {
-				p[x] += float64(at(x, y)) / h
-			}
-		}
-		return p
-	}
-	tp, rp := profile(traced), profile(raster)
-	stats := func(p []float64) (mean, std float64) {
-		for _, v := range p {
-			mean += v
-		}
-		mean /= float64(len(p))
-		for _, v := range p {
-			std += (v - mean) * (v - mean)
-		}
-		return mean, math.Sqrt(std / float64(len(p)))
-	}
-	tm, ts := stats(tp)
-	rm, rs := stats(rp)
-	var cov float64
-	for i := range tp {
-		cov += (tp[i] - tm) * (rp[i] - rm)
-	}
-	corr := cov / float64(len(tp)) / (ts * rs)
+	tp, rp := columnProfile(traced, w, h), columnProfile(raster, w, h)
+	tm, ts := meanStd(tp)
+	rm, rs := meanStd(rp)
+	corr := correlation(tp, rp)
 	t.Logf("mean luminance: pathtrace %.4f, raster %.4f (%+.1f%%); relief (std/mean): pathtrace %.3f, raster %.3f; profile correlation %.4f", tm, rm, 100*(tm/rm-1), ts/tm, rs/rm, corr)
 	if !(rs/rm > 0.2) {
 		t.Fatalf("raster relief %.3f: the normal map does not show", rs/rm)
