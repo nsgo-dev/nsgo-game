@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -4043,6 +4044,10 @@ func (l *Launcher) RunKilnOutput(id string) {
 		return
 	}
 	out := &l.kilnOutputs[idx]
+	if out.Running {
+		l.mu.Unlock()
+		return
+	}
 	cmdStr := out.Command
 	label := out.Label
 	doneNote := out.DoneNote
@@ -4103,7 +4108,10 @@ func (l *Launcher) RunKilnOutput(id string) {
 	}
 	out.Running = true
 	out.Done = false
-	out.Progress = 25
+	out.Progress = 8
+	out.Stage = l.trLocked("准备中...", "Preparing...")
+	out.OutputPath = ""
+	out.PreviewData = nil
 	kilnFn := l.hooks.RunKiln
 	l.showLog = true
 	logCmd := cmdStr
@@ -4120,13 +4128,47 @@ func (l *Launcher) RunKilnOutput(id string) {
 
 	l.runAsync(func() {
 		if kilnFn != nil {
-			if err := kilnFn(args, l.AppendLog); err != nil {
+			kilnLogf := func(lvl LogLevel, line string) {
+				trimmed := strings.TrimSpace(line)
+				// kiln writes normal frame-by-frame progress to stderr; keep genuine errors red
+				// while logging normal progress as LogInfo and driving the card progress bar.
+				if lvl == LogError && strings.HasPrefix(trimmed, "kiln ") {
+					low := strings.ToLower(trimmed)
+					if !strings.Contains(low, "error") && !strings.Contains(low, "fail") && !strings.Contains(low, "needs ") && !strings.Contains(low, "usage:") {
+						lvl = LogInfo
+					}
+				}
+				cur, total, hasProg := parseKilnFrameProgress(trimmed)
+				l.mu.Lock()
+				l.logs = append(l.logs, LogEntry{Text: line, Level: lvl})
+				if l.copiedTarget == "build-log" {
+					l.copiedTarget = ""
+				}
+				if hasProg && total > 0 {
+					pct := 10 + (cur*86)/total
+					if pct > 96 {
+						pct = 96
+					}
+					for i := range l.kilnOutputs {
+						if l.kilnOutputs[i].ID == id && l.kilnOutputs[i].Running {
+							l.kilnOutputs[i].Progress = pct
+							l.kilnOutputs[i].Stage = fmt.Sprintf("%d/%d", cur, total)
+							break
+						}
+					}
+				}
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+			}
+			if err := kilnFn(args, kilnLogf); err != nil {
 				l.mu.Lock()
 				for i := range l.kilnOutputs {
 					if l.kilnOutputs[i].ID == id {
 						l.kilnOutputs[i].Running = false
 						l.kilnOutputs[i].Done = false
 						l.kilnOutputs[i].Progress = 0
+						l.kilnOutputs[i].Stage = ""
 						break
 					}
 				}
@@ -4142,12 +4184,17 @@ func (l *Launcher) RunKilnOutput(id string) {
 			}
 		}
 
+		outPath, previewData := resolveKilnOutputArtifacts(id, absScene, doneNote)
+
 		l.mu.Lock()
 		for i := range l.kilnOutputs {
 			if l.kilnOutputs[i].ID == id {
 				l.kilnOutputs[i].Running = false
 				l.kilnOutputs[i].Done = true
 				l.kilnOutputs[i].Progress = 100
+				l.kilnOutputs[i].Stage = ""
+				l.kilnOutputs[i].OutputPath = outPath
+				l.kilnOutputs[i].PreviewData = previewData
 				break
 			}
 		}
@@ -4155,11 +4202,159 @@ func (l *Launcher) RunKilnOutput(id string) {
 			Text:  fmt.Sprintf("%s     $ %s → %s", l.nowHM(), cmdStr, doneNote),
 			Level: LogSuccess,
 		})
-		l.toast = label + l.trLocked(" 完成：", " finished: ") + doneNote
+		l.toast = label + l.trLocked(" 完成：", " complete: ") + doneNote
 		s := l.bumpLocked()
 		l.mu.Unlock()
 		l.notify(s)
 	})
+}
+
+// OpenKilnOutput opens or reveals the generated artifact for one completed Kiln output card.
+func (l *Launcher) OpenKilnOutput(id string) {
+	l.mu.Lock()
+	var outPath, doneNote, scenePath string
+	for _, o := range l.kilnOutputs {
+		if o.ID == id {
+			outPath = o.OutputPath
+			doneNote = o.DoneNote
+			break
+		}
+	}
+	scenePath = l.kilnScenePath
+	revealFn := l.hooks.RevealPath
+	l.mu.Unlock()
+
+	target := outPath
+	if target == "" && scenePath != "" && doneNote != "" {
+		cand := filepath.Join(filepath.Dir(expandHome(scenePath)), doneNote)
+		if _, err := os.Stat(cand); err == nil {
+			target = cand
+		}
+	}
+	if target == "" && scenePath != "" {
+		target = filepath.Dir(expandHome(scenePath))
+	}
+	if target == "" {
+		l.Flash(l.tr("未找到生成的输出文件", "Generated output file not found"))
+		return
+	}
+	if revealFn != nil {
+		if err := revealFn(target); err != nil {
+			l.Flash(l.tr("打开输出文件失败：", "Failed to open output: ") + err.Error())
+			return
+		}
+	}
+	l.Flash(l.tr("已打开：", "Opened: ") + filepath.Base(target))
+}
+
+func parseKilnFrameProgress(line string) (int, int, bool) {
+	// Matches "(5/24)" in lines such as "kiln frames: frame-000005.png (5/24) 14 ms".
+	open := strings.IndexByte(line, '(')
+	if open < 0 {
+		return 0, 0, false
+	}
+	closeIdx := strings.IndexByte(line[open+1:], ')')
+	if closeIdx <= 0 {
+		return 0, 0, false
+	}
+	inner := line[open+1 : open+1+closeIdx]
+	slash := strings.IndexByte(inner, '/')
+	if slash <= 0 || slash >= len(inner)-1 {
+		return 0, 0, false
+	}
+	cur, err1 := strconv.Atoi(strings.TrimSpace(inner[:slash]))
+	total, err2 := strconv.Atoi(strings.TrimSpace(inner[slash+1:]))
+	if err1 != nil || err2 != nil || cur < 0 || total <= 0 || cur > total {
+		return 0, 0, false
+	}
+	return cur, total, true
+}
+
+func resolveKilnOutputArtifacts(id, absScene, doneNote string) (string, []byte) {
+	if absScene == "" {
+		return "", nil
+	}
+	dir := filepath.Dir(absScene)
+	base := kilnSceneBaseName(absScene)
+	primary := ""
+	if doneNote != "" && !strings.Contains(doneNote, " ") {
+		cand := filepath.Join(dir, doneNote)
+		if _, err := os.Stat(cand); err == nil {
+			primary = cand
+		}
+	}
+	var previewCandidates []string
+	switch id {
+	case "frames":
+		outDir := filepath.Join(dir, "out", base+"-frames")
+		if primary == "" {
+			for _, f := range []string{"anim.gif", "contact.png", "frame-000001.png"} {
+				if _, err := os.Stat(filepath.Join(outDir, f)); err == nil {
+					primary = filepath.Join(outDir, f)
+					break
+				}
+			}
+		}
+		previewCandidates = []string{
+			filepath.Join(outDir, "contact.png"),
+			filepath.Join(outDir, "frame-000001.png"),
+		}
+	case "turntable":
+		outDir := filepath.Join(dir, "out", base+"-turntable")
+		if primary == "" {
+			for _, f := range []string{"anim.gif", "contact.png", "frame-000001.png"} {
+				if _, err := os.Stat(filepath.Join(outDir, f)); err == nil {
+					primary = filepath.Join(outDir, f)
+					break
+				}
+			}
+		}
+		previewCandidates = []string{
+			filepath.Join(outDir, "contact.png"),
+			filepath.Join(outDir, "frame-000001.png"),
+		}
+	case "views":
+		p := filepath.Join(dir, "out", base+"-views.png")
+		if primary == "" {
+			if _, err := os.Stat(p); err == nil {
+				primary = p
+			}
+		}
+		previewCandidates = []string{p}
+	case "sprite":
+		p := filepath.Join(dir, "out", base+"-sprite.png")
+		if primary == "" {
+			if _, err := os.Stat(p); err == nil {
+				primary = p
+			}
+		}
+		previewCandidates = []string{p}
+	case "bake":
+		for _, f := range []string{base + ".scene.lightmaps.yaml", base + ".lightmaps.yaml"} {
+			p := filepath.Join(dir, f)
+			if _, err := os.Stat(p); err == nil {
+				primary = p
+				break
+			}
+		}
+	case "export":
+		p := filepath.Join(dir, base+".glb")
+		if primary == "" {
+			if _, err := os.Stat(p); err == nil {
+				primary = p
+			}
+		}
+	}
+	var previewData []byte
+	for _, cand := range previewCandidates {
+		if info, err := os.Stat(cand); err == nil && info.Size() > 0 && info.Size() <= 4<<20 {
+			if raw, rerr := os.ReadFile(cand); rerr == nil && len(raw) > 0 {
+				previewData = raw
+				break
+			}
+		}
+	}
+	return primary, previewData
 }
 
 // --- Demos View ---
@@ -5498,20 +5693,23 @@ func (l *Launcher) applyKilnSceneBundleLocked(path, exampleID string, b *kilnSce
 			l.kilnOutputs[i].Done = false
 			l.kilnOutputs[i].Running = false
 			l.kilnOutputs[i].Progress = 0
+			l.kilnOutputs[i].Stage = ""
+			l.kilnOutputs[i].OutputPath = ""
+			l.kilnOutputs[i].PreviewData = nil
 			switch l.kilnOutputs[i].ID {
 			case "frames":
 				if cutscene != "" {
-					l.kilnOutputs[i].Command = fmt.Sprintf("kiln frames -anim %s -gif -size 640x360 -o out/%s-frames", filepath.Base(cutscene), base)
+					l.kilnOutputs[i].Command = fmt.Sprintf("kiln frames -fast -anim %s -gif -size 640x360 -o out/%s-frames", filepath.Base(cutscene), base)
 					l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-frames/anim.gif", base)
 				} else {
-					l.kilnOutputs[i].Command = fmt.Sprintf("kiln frames -anim %s.cutscene.yaml -gif -size 640x360", base)
+					l.kilnOutputs[i].Command = fmt.Sprintf("kiln frames -fast -anim %s.cutscene.yaml -gif -size 640x360", base)
 					l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-frames/anim.gif", base)
 				}
 			case "views":
-				l.kilnOutputs[i].Command = fmt.Sprintf("kiln views -o out/%s-views.png", base)
+				l.kilnOutputs[i].Command = fmt.Sprintf("kiln views -fast -o out/%s-views.png", base)
 				l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-views.png", base)
 			case "turntable":
-				l.kilnOutputs[i].Command = fmt.Sprintf("kiln turntable -gif -size 640x360 -o out/%s-turntable", base)
+				l.kilnOutputs[i].Command = fmt.Sprintf("kiln turntable -gif -frames 12 -size 480x270 -o out/%s-turntable", base)
 				l.kilnOutputs[i].DoneNote = fmt.Sprintf("out/%s-turntable/anim.gif", base)
 			case "sprite":
 				l.kilnOutputs[i].Command = fmt.Sprintf("kiln sprite -dirs 8 -size 128x128 -o out/%s-sprite.png", base)

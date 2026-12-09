@@ -659,11 +659,22 @@ func kilnOutputsSection(l *Launcher) core.Node {
 			btnBg = colBtn
 			btnFg = colBody
 			btnRim = colFieldRim
+		} else if out.Running {
+			runBadge := l.tr("运行中", "Running")
+			if out.Stage != "" {
+				runBadge += " · " + out.Stage
+			}
+			statusBadge = badgePill(runBadge, core.RGBA(0x2563EB, 0.16), colAccentText, true)
+			subtitleCol = colAccentText
+			btnTxt = l.tr("运行中...", "Running...")
+			btnBg = colBtn
+			btnFg = colMuted
+			btnRim = colFieldRim
 		} else if out.Done {
 			statusBadge = badgePill(l.tr("已完成", "Done"), core.RGBA(0x3DDC84, 0.16), colLive, true)
 			subtitle = out.DoneNote
 			subtitleCol = colLive
-			btnTxt = l.tr("重新运行", "Re-run")
+			btnTxt = l.tr("重跑", "Re-run")
 			btnBg = colBtn
 			btnFg = colText
 		}
@@ -673,42 +684,117 @@ func kilnOutputsSection(l *Launcher) core.Node {
 		if statusBadge != nil {
 			titleRowKids = append(titleRowKids, statusBadge)
 		}
+		actionBtns := make([]core.Node, 0, 2)
+		if out.Done && !needsKiln {
+			actionBtns = append(actionBtns, studioBtn("kiln-out-open-"+out.ID, l.tr("打开", "Open"), lucide.ExternalLink, colAccent, colWhite, colClear, 28, 10, 12, 500, func() {
+				l.OpenKilnOutput(out.ID)
+			}))
+		}
+		actionBtns = append(actionBtns, studioBtn("kiln-out-run-"+out.ID, btnTxt, nil, btnBg, btnFg, btnRim, 28, 12, 12, 500, func() {
+			if out.Running {
+				return
+			}
+			if needsKiln {
+				l.InstallKilnCLI()
+				return
+			}
+			l.RunKilnOutput(out.ID)
+		}))
+
+		cardKids := []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Gap:            10,
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4},
+						Children: []core.Node{
+							core.View{
+								Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+								Children: titleRowKids,
+							},
+							core.Text{Content: subtitle, MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: subtitleCol, TextOverflow: core.EllipsizeTail}},
+						},
+					},
+					core.View{
+						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FlexShrink: core.Shrink(0)},
+						Children: actionBtns,
+					},
+				},
+			},
+		}
+		if out.Running {
+			pct := float32(out.Progress)
+			if pct < 6 {
+				pct = 6
+			}
+			if pct > 100 {
+				pct = 100
+			}
+			cardKids = append(cardKids, core.View{
+				Style: core.Style{
+					Width:        core.Pct(100),
+					Height:       core.Pt(3),
+					CornerRadius: 2,
+					Background:   colField,
+					Overflow:     core.Hidden,
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{
+							Width:        core.Pct(pct),
+							Height:       core.Pt(3),
+							CornerRadius: 2,
+							Background:   colAccent,
+						},
+					},
+				},
+			})
+		} else if out.Done && len(out.PreviewData) > 0 {
+			cardKids = append(cardKids, core.View{
+				TestID: "kiln-out-preview-" + out.ID,
+				Style: core.Style{
+					Width:        core.Pct(100),
+					Height:       core.Pt(118),
+					CornerRadius: 6,
+					Background:   core.RGB(0x0B0F18),
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					Overflow:     core.Hidden,
+					Cursor:       core.CursorPointer,
+				},
+				OnPress: func(core.PressEvent) {
+					l.OpenKilnOutput(out.ID)
+				},
+				Children: []core.Node{
+					core.Image{
+						Source:     core.ImageSource{Data: out.PreviewData},
+						ResizeMode: core.Contain,
+						Style:      core.Style{Width: core.Pct(100), Height: core.Pt(118)},
+					},
+				},
+			})
+		}
+
 		outCards = append(outCards, core.View{
 			TestID: "kiln-out-" + out.ID,
 			Style: core.Style{
-				MinWidth:       core.Pt(0),
-				Direction:      core.Row,
-				AlignItems:     core.AlignCenter,
-				JustifyContent: core.JustifySpaceBetween,
-				Padding:        core.Symmetric(12, 14),
-				Gap:            12,
-				Background:     colSurface,
-				BorderWidth:    1,
-				BorderColor:    colCardBorder,
-				CornerRadius:   8,
-				Transform:      core.Transform{TranslateY: 0},
-				Transition:     trCard,
-				Hover:          cardHoverStyle(1),
+				MinWidth:     core.Pt(0),
+				Padding:      core.Symmetric(12, 14),
+				Gap:          10,
+				Background:   colSurface,
+				BorderWidth:  1,
+				BorderColor:  colCardBorder,
+				CornerRadius: 8,
+				Transform:    core.Transform{TranslateY: 0},
+				Transition:   trCard,
+				Hover:        cardHoverStyle(1),
 			},
-			Children: []core.Node{
-				core.View{
-					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 4},
-					Children: []core.Node{
-						core.View{
-							Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-							Children: titleRowKids,
-						},
-						core.Text{Content: subtitle, MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: subtitleCol, TextOverflow: core.EllipsizeTail}},
-					},
-				},
-				studioBtn("kiln-out-run-"+out.ID, btnTxt, nil, btnBg, btnFg, btnRim, 28, 12, 12, 500, func() {
-					if needsKiln {
-						l.InstallKilnCLI()
-						return
-					}
-					l.RunKilnOutput(out.ID)
-				}),
-			},
+			Children: cardKids,
 		})
 	}
 

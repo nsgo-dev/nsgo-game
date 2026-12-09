@@ -171,6 +171,95 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	}
 }
 
+func TestKilnOutputProgressGuardPreviewAndOpen(t *testing.T) {
+	if cur, total, ok := parseKilnFrameProgress("kiln frames: frame-000007.png (7/24) 14 ms"); !ok || cur != 7 || total != 24 {
+		t.Fatalf("parseKilnFrameProgress failed: got (%d, %d, %v)", cur, total, ok)
+	}
+
+	var revealed string
+	var runs int
+	started := make(chan struct{})
+	release := make(chan struct{})
+	l := New(Options{
+		ConfigPath:   filepath.Join(t.TempDir(), "launcher.yaml"),
+		SeedDefaults: false,
+		AsyncHooks:   true,
+		Hooks: Hooks{
+			RevealPath: func(p string) error {
+				revealed = p
+				return nil
+			},
+			RunKiln: func(args []string, logf func(LogLevel, string)) error {
+				runs++
+				close(started)
+				logf(LogError, "kiln frames: frame-000012.png (12/24) 10 ms")
+				<-release
+				// Write fake output GIF + contact PNG beside the scene so artifact resolution finds them.
+				scene := args[len(args)-1]
+				outDir := filepath.Join(filepath.Dir(scene), "out", "knight-keep-frames")
+				_ = os.MkdirAll(outDir, 0o755)
+				_ = os.WriteFile(filepath.Join(outDir, "anim.gif"), []byte("GIF89a"), 0o644)
+				_ = os.WriteFile(filepath.Join(outDir, "contact.png"), []byte{0x89, 'P', 'N', 'G'}, 0o644)
+				return nil
+			},
+		},
+	})
+	defer l.Close()
+
+	if err := l.OpenKilnExample("knight-keep"); err != nil {
+		t.Fatal(err)
+	}
+	l.RunKilnOutput("frames")
+	<-started
+	// Second click while running must be ignored (no duplicate spawn).
+	l.RunKilnOutput("frames")
+	if runs != 1 {
+		t.Fatalf("expected duplicate RunKilnOutput click to be ignored, got %d runs", runs)
+	}
+
+	// Wait briefly for progress log to be recorded while running.
+	deadline := time.Now().Add(2 * time.Second)
+	var sawStage string
+	for time.Now().Before(deadline) {
+		for _, o := range l.Kiln().Outputs {
+			if o.ID == "frames" && o.Stage == "12/24" {
+				sawStage = o.Stage
+				break
+			}
+		}
+		if sawStage != "" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if sawStage != "12/24" {
+		t.Fatalf("expected live progress stage 12/24 while running, got %q", sawStage)
+	}
+
+	close(release)
+	deadline = time.Now().Add(2 * time.Second)
+	var doneOut KilnOutput
+	for time.Now().Before(deadline) {
+		for _, o := range l.Kiln().Outputs {
+			if o.ID == "frames" && o.Done {
+				doneOut = o
+				break
+			}
+		}
+		if doneOut.Done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !doneOut.Done || doneOut.OutputPath == "" || len(doneOut.PreviewData) == 0 {
+		t.Fatalf("expected completed KilnOutput with OutputPath and PreviewData, got %+v", doneOut)
+	}
+	l.OpenKilnOutput("frames")
+	if revealed != doneOut.OutputPath {
+		t.Fatalf("OpenKilnOutput expected RevealPath(%q), got %q", doneOut.OutputPath, revealed)
+	}
+}
+
 func TestKilnReal3DViewportVisualAcceptance(t *testing.T) {
 	outDir := os.Getenv("KILN_VISUAL_OUT")
 	if outDir == "" {

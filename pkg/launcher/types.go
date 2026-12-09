@@ -478,13 +478,16 @@ type KilnMaterial struct {
 
 // KilnOutput represents one render/export pipeline card in the Kiln workspace.
 type KilnOutput struct {
-	ID       string
-	Label    string
-	Command  string
-	DoneNote string
-	Progress int // 0..100
-	Running  bool
-	Done     bool
+	ID          string
+	Label       string
+	Command     string
+	DoneNote    string
+	Stage       string
+	OutputPath  string
+	PreviewData []byte
+	Progress    int // 0..100
+	Running     bool
+	Done        bool
 }
 
 // CommandItem represents one entry in the Ctrl+K command palette.
