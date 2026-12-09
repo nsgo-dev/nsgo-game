@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -138,6 +139,64 @@ func TestCSGRebuildsWhenMeshColorsChange(t *testing.T) {
 	}
 	if n := count(after, green); n == 0 {
 		t.Fatal("after repainting the mesh green, the CSG part still draws the old colors")
+	}
+}
+
+// TestCSGRebuildsWhenMeshNormalsOrUVsChange checks that rebuilding a scene after only the NORMAL or only the TEXCOORD_0 values of its csg.mesh file change gives the new normals or UVs instead of the cached result's (#3719).
+func TestCSGRebuildsWhenMeshNormalsOrUVsChange(t *testing.T) {
+	const scene = `version: 4
+layers:
+  - name: level
+    objects:
+      - id: body
+        csg: {shape: mesh, mesh: models/box.gltf}
+`
+	up := math3d.Vec3{Y: 1}
+	quarter := math3d.Vec2{X: 0.25, Y: 0.75}
+	for _, tc := range []struct {
+		name  string
+		edit  func(*vcGLTFSpec)
+		holds func(render3d.Mesh, int) bool
+	}{
+		{"normals", func(s *vcGLTFSpec) {
+			s.normals = make([]math3d.Vec3, len(s.positions))
+			for i := range s.normals {
+				s.normals[i] = up
+			}
+		}, func(m render3d.Mesh, i int) bool { return m.Normals[i].Sub(up).Len() < 1e-5 }},
+		{"uvs", func(s *vcGLTFSpec) {
+			s.uvs = make([]math3d.Vec2, len(s.positions))
+			for i := range s.uvs {
+				s.uvs[i] = quarter
+			}
+		}, func(m render3d.Mesh, i int) bool { return m.UVs[i] == quarter }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scenemodel.ClearCSGCache()
+			spec := vcBoxSpec(t, vcRedToBlue)
+			spec.colors = nil
+			fsys := fstest.MapFS{"models/box.gltf": {Data: buildVCGLTF(t, spec)}}
+			count := func(b *scenemodel.Built) (n, total int) {
+				if len(b.Drawables) != 1 || len(b.Drawables[0].Parts) != 1 {
+					t.Fatalf("got %d drawables, want one with one part", len(b.Drawables))
+				}
+				m := b.Drawables[0].Parts[0].Mesh
+				for i := range m.Positions {
+					if tc.holds(m, i) {
+						n++
+					}
+				}
+				return n, len(m.Positions)
+			}
+			if n, total := count(buildUVScene(t, scene, fsys)); n == total {
+				t.Fatalf("the unit box already has %s on all %d vertices", tc.name, total)
+			}
+			tc.edit(&spec)
+			fsys["models/box.gltf"] = &fstest.MapFile{Data: buildVCGLTF(t, spec)}
+			if n, total := count(buildUVScene(t, scene, fsys)); n != total {
+				t.Fatalf("after editing only the mesh's %s, %d of %d vertices carry them; the CSG part still draws the cached result", tc.name, n, total)
+			}
+		})
 	}
 }
 

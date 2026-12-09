@@ -11,17 +11,10 @@ import (
 	"github.com/nsgo-dev/game/pkg/world3d/csg"
 )
 
-// TestCSGMeshKeyWithoutColorsIsUnchanged pins the cache key of a CSG subtree whose csg.mesh operand has no COLOR_0, as it was before colors were hashed (#3714), so existing cache entries keep their keys.
-func TestCSGMeshKeyWithoutColorsIsUnchanged(t *testing.T) {
+// csgMeshKey builds a union of a csg.mesh operand at models/box.glb, holding glb, and a subtracted slot, and returns the hex CSG cache key of that subtree.
+func csgMeshKey(t *testing.T, glb []byte) string {
+	t.Helper()
 	ClearCSGCache()
-	box, err := csg.Box(math3d.Vec3{X: 1, Y: 1, Z: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	glb, err := csg.EncodeGLB(box.ToMesh(), csg.GLBOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	doc, err := sceneformat.Parse([]byte(`version: 4
 layers:
   - name: level
@@ -46,8 +39,24 @@ layers:
 		t.Fatalf("%d cache entries, want 1", len(csgCache.entries))
 	}
 	for key := range csgCache.entries {
-		if got, want := hex.EncodeToString(key[:]), "c48d899c49f46734e28e300244926339961ef4567591e110c19f6cb2c4d20b24"; got != want {
-			t.Fatalf("cache key = %s, want %s", got, want)
-		}
+		return hex.EncodeToString(key[:])
+	}
+	return ""
+}
+
+// TestCSGMeshKeyWithoutAttributesIsUnchanged pins the cache key of a CSG subtree whose csg.mesh operand has no NORMAL, TEXCOORD_0 or COLOR_0, as it was before colors (#3714), normals and UVs (#3719) were hashed, so the entries of such meshes keep their keys.
+func TestCSGMeshKeyWithoutAttributesIsUnchanged(t *testing.T) {
+	box, err := csg.Box(math3d.Vec3{X: 1, Y: 1, Z: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := box.ToMesh()
+	res.Mesh.Normals, res.Mesh.UVs = nil, nil
+	glb, err := csg.EncodeGLB(res, csg.GLBOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := csgMeshKey(t, glb), "c48d899c49f46734e28e300244926339961ef4567591e110c19f6cb2c4d20b24"; got != want {
+		t.Fatalf("cache key = %s, want %s", got, want)
 	}
 }

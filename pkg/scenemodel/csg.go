@@ -546,6 +546,24 @@ func (b *builder) hashCSGSubtree(h interface{ Write([]byte) (int, error) }, o *s
 				writeFloat32Hash(h, c.W)
 			}
 		}
+		// NORMAL and TEXCOORD_0 travel through the booleans too, so editing them must rebuild. loadCSGMesh fills a missing attribute with zeros, so all-zero data writes nothing: it gives the same result as a missing attribute, and a mesh without normals or UVs keeps the key it had before they were hashed.
+		if slices.ContainsFunc(m.Normals, func(n math3d.Vec3) bool { return n != math3d.Vec3{} }) {
+			writeStringHash(h, "normals")
+			writeUint32Hash(h, uint32(len(m.Normals)))
+			for _, n := range m.Normals {
+				writeFloat32Hash(h, n.X)
+				writeFloat32Hash(h, n.Y)
+				writeFloat32Hash(h, n.Z)
+			}
+		}
+		if slices.ContainsFunc(m.UVs, func(uv math3d.Vec2) bool { return uv != math3d.Vec2{} }) {
+			writeStringHash(h, "uvs")
+			writeUint32Hash(h, uint32(len(m.UVs)))
+			for _, uv := range m.UVs {
+				writeFloat32Hash(h, uv.X)
+				writeFloat32Hash(h, uv.Y)
+			}
+		}
 	}
 
 	// Load and hash a text shape's font file, so editing the file rebuilds the text; the built-in font is fixed and its path, empty, is already in the hash.
