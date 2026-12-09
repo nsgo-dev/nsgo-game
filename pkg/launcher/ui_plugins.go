@@ -100,7 +100,7 @@ func pluginsView(l *Launcher) core.Node {
 	if len(problems) > 0 {
 		probLines := make([]core.Node, 0, len(problems)+1)
 		probLines = append(probLines, core.Text{
-			Content: fmt.Sprintf("%s（%d）", l.tr("插件状态提示", "Plugin notices"), len(problems)),
+			Content: fmt.Sprintf(l.tr("插件状态提示（%d）", "Plugin notices (%d)"), len(problems)),
 			Style:   core.Style{FontSize: 13, FontWeight: 600, Color: colWarn},
 		})
 		for _, pr := range problems {
@@ -146,8 +146,9 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 	rows := make([]core.Node, 0, len(all))
 	for _, rec := range all {
 		pl := rec
+		name, desc := l.loc(pl.Name, pl.NameEN), l.loc(pl.Description, pl.DescriptionEN)
 		if q != "" {
-			hay := strings.ToLower(pl.ID + " " + pl.Name + " " + pl.Description + " " + pl.Author)
+			hay := strings.ToLower(pl.ID + " " + pl.Name + " " + pl.NameEN + " " + pl.Description + " " + pl.DescriptionEN + " " + pl.Author)
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -155,7 +156,7 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 
 		srcLbl, srcBg, srcFg := pluginSourceBadge(l, pl.Source)
 		titleRow := []core.Node{
-			core.Text{Content: pl.Name, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+			core.Text{Content: name, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
 			core.Text{Content: pl.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
 		}
 		if pl.Version != "" {
@@ -230,7 +231,7 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 
 		bodyKids := []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8}, Children: titleRow},
-			core.Text{Content: pl.Description, Style: core.Style{FontSize: 13, LineHeight: 19, Color: colSecondary}},
+			core.Text{Content: desc, Style: core.Style{FontSize: 13, LineHeight: 19, Color: colSecondary}},
 		}
 		if pl.LastError != "" {
 			bodyKids = append(bodyKids, core.Text{Content: l.tr("错误：", "Error: ") + pl.LastError, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colDangerText}})
@@ -320,8 +321,8 @@ func installedPluginsSection(l *Launcher, all []PluginRecord, q string) core.Nod
 						core.View{
 							Style: core.Style{Gap: 2},
 							Children: []core.Node{
-								core.Text{Content: field.Label, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
-								core.Text{Content: field.Description, Style: core.Style{FontSize: 12, Color: colMuted}},
+								core.Text{Content: l.loc(field.Label, field.LabelEN), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+								core.Text{Content: l.loc(field.Description, field.DescriptionEN), Style: core.Style{FontSize: 12, Color: colMuted}},
 							},
 						},
 						ctrl,
@@ -366,7 +367,7 @@ func pluginsCatalogSection(l *Launcher, q string) core.Node {
 	for _, cp := range catalog {
 		item := cp
 		if q != "" {
-			hay := strings.ToLower(item.ID + " " + item.Name + " " + item.Description + " " + item.Category)
+			hay := strings.ToLower(item.ID + " " + item.Name + " " + item.NameEN + " " + item.Description + " " + item.DescriptionEN + " " + item.Category + " " + item.CategoryEN)
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -398,12 +399,12 @@ func pluginsCatalogSection(l *Launcher, q string) core.Node {
 				core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8},
 					Children: []core.Node{
-						core.Text{Content: item.Name, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-						badgePill(item.Category, colField, colAccentText, false),
+						core.Text{Content: l.loc(item.Name, item.NameEN), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+						badgePill(l.loc(item.Category, item.CategoryEN), colField, colAccentText, false),
 					},
 				},
 				core.Text{Content: fmt.Sprintf("%s · v%s · %s", item.ID, item.Version, item.Author), Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
-				core.Text{Content: item.Description, Style: core.Style{FlexGrow: 1, FontSize: 13, LineHeight: 19, Color: colSecondary}},
+				core.Text{Content: l.loc(item.Description, item.DescriptionEN), Style: core.Style{FlexGrow: 1, FontSize: 13, LineHeight: 19, Color: colSecondary}},
 				core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: perms},
 				core.View{
 					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyEnd, Padding: core.Edges{Top: 4}},
@@ -516,7 +517,7 @@ func pluginHostView(cx *core.Scope, l *Launcher) core.Node {
 						l.Navigate(ViewPlugins)
 					}),
 					core.Text{Content: "/", Style: core.Style{FontSize: 13, Color: colFaint}},
-					core.Text{Content: pv.Title, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+					core.Text{Content: l.loc(pv.Title, pv.TitleEN), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
 					badgePill(pv.PluginID, colField, colMuted, true),
 				},
 			},
@@ -664,12 +665,12 @@ func installPluginModal(l *Launcher) core.Node {
 				core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 					Children: []core.Node{
-						core.Text{Content: insp.Name, Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+						core.Text{Content: l.loc(insp.Name, insp.NameEN), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
 						badgePill(insp.ID, colField, colAccentText, true),
 						badgePill(insp.Kind, core.RGBA(0x3DDC84, 0.14), colLive, true),
 					},
 				},
-				core.Text{Content: insp.Description, Style: core.Style{FontSize: 12, Color: colSecondary}},
+				core.Text{Content: l.loc(insp.Description, insp.DescriptionEN), Style: core.Style{FontSize: 12, Color: colSecondary}},
 			},
 		})
 	}

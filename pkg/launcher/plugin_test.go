@@ -17,7 +17,7 @@ func TestPluginManifestFormatConformance(t *testing.T) {
 	formattest.Run(t, formattest.Format[*launcher.PluginManifest]{
 		Decode:       launcher.ParsePluginManifest,
 		Encode:       launcher.MarshalPluginManifest,
-		Files:        []string{"testdata/launcher-plugin.yaml"},
+		Files:        []string{"testdata/launcher-plugin.yaml", "testdata/launcher-plugin-en.yaml"},
 		Doc:          "launcher#plugin",
 		VersionField: "manifestVersion",
 	})

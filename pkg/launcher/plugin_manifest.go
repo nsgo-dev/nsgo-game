@@ -32,8 +32,12 @@ type PluginManifest struct {
 	ID string `yaml:"id"`
 	// Name is the human-readable display title of the plugin.
 	Name string `yaml:"name"`
+	// NameEN is the optional English display title, shown instead of Name when the launcher is in English.
+	NameEN string `yaml:"nameEN,omitempty"`
 	// Description summarizes what the plugin provides.
 	Description string `yaml:"description,omitempty"`
+	// DescriptionEN is the optional English summary, shown instead of Description when the launcher is in English.
+	DescriptionEN string `yaml:"descriptionEN,omitempty"`
 	// Version is the semantic version string of the local plugin.
 	Version string `yaml:"version,omitempty"`
 	// Author names the plugin author or organization.
@@ -62,8 +66,12 @@ type ManifestCommand struct {
 	ID string `yaml:"id"`
 	// Title is the display label in the command palette.
 	Title string `yaml:"title"`
+	// TitleEN is the optional English label, shown instead of Title when the launcher is in English.
+	TitleEN string `yaml:"titleEN,omitempty"`
 	// Subtitle is an optional secondary hint shown on the right.
 	Subtitle string `yaml:"subtitle,omitempty"`
+	// SubtitleEN is the optional English hint, shown instead of Subtitle when the launcher is in English.
+	SubtitleEN string `yaml:"subtitleEN,omitempty"`
 	// Action is the built-in launcher action or message template triggered by the command.
 	Action string `yaml:"action,omitempty"`
 }
@@ -74,6 +82,8 @@ type ManifestProjectAction struct {
 	ID string `yaml:"id"`
 	// Label is the button text shown in Project Detail.
 	Label string `yaml:"label"`
+	// LabelEN is the optional English button text, shown instead of Label when the launcher is in English.
+	LabelEN string `yaml:"labelEN,omitempty"`
 	// Command is the informational CLI command logged when triggered.
 	Command string `yaml:"command,omitempty"`
 }
@@ -84,8 +94,12 @@ type ManifestSetting struct {
 	Key string `yaml:"key"`
 	// Label is the human-readable label displayed in the Plugins UI.
 	Label string `yaml:"label"`
+	// LabelEN is the optional English label, shown instead of Label when the launcher is in English.
+	LabelEN string `yaml:"labelEN,omitempty"`
 	// Description explains what the setting controls.
 	Description string `yaml:"description,omitempty"`
+	// DescriptionEN is the optional English explanation, shown instead of Description when the launcher is in English.
+	DescriptionEN string `yaml:"descriptionEN,omitempty"`
 	// Type is "string", "bool", or "select".
 	Type PluginSettingType `yaml:"type"`
 	// Default is the initial value when no user override exists.
@@ -104,8 +118,12 @@ type PluginInspection struct {
 	ID string
 	// Name is the display name.
 	Name string
+	// NameEN is the optional English display name.
+	NameEN string
 	// Description summarizes the plugin.
 	Description string
+	// DescriptionEN is the optional English summary.
+	DescriptionEN string
 	// Version is the plugin version or "(local)".
 	Version string
 	// Author is the author or organization name.
@@ -322,16 +340,18 @@ func InspectPluginDir(dir string) (*PluginInspection, error) {
 			ver = "0.1.0"
 		}
 		return &PluginInspection{
-			Dir:         expanded,
-			Kind:        "launcher",
-			ID:          m.ID,
-			Name:        m.Name,
-			Description: m.Description,
-			Version:     ver,
-			Author:      m.Author,
-			Module:      m.Module,
-			Permissions: slices.Clone(m.Permissions),
-			Manifest:    m,
+			Dir:           expanded,
+			Kind:          "launcher",
+			ID:            m.ID,
+			Name:          m.Name,
+			NameEN:        m.NameEN,
+			Description:   m.Description,
+			DescriptionEN: m.DescriptionEN,
+			Version:       ver,
+			Author:        m.Author,
+			Module:        m.Module,
+			Permissions:   slices.Clone(m.Permissions),
+			Manifest:      m,
 		}, nil
 	}
 

@@ -42,7 +42,7 @@ func (l *Launcher) viewTitle(v View) string {
 		return l.tr("插件", "Plugins")
 	case ViewPluginHost:
 		if pv, ok := l.ActivePluginView(); ok {
-			return pv.Title
+			return l.loc(pv.Title, pv.TitleEN)
 		}
 		return l.tr("插件视图", "Plugin View")
 	case ViewSettings:
@@ -52,22 +52,27 @@ func (l *Launcher) viewTitle(v View) string {
 	}
 }
 
+// localized returns textEN when en is set and textEN is not empty, and text otherwise. Plugin contributions and templates carry an optional English variant next to their default text, and this is how every view picks between the two.
+func localized(en bool, text, textEN string) string {
+	if en && textEN != "" {
+		return textEN
+	}
+	return text
+}
+
+// loc returns text, or its English variant textEN when the launcher is in English and textEN is set.
+func (l *Launcher) loc(text, textEN string) string {
+	return localized(l.Language() == LanguageEN, text, textEN)
+}
+
+// locLocked is loc for callers that already hold l.mu.
+func (l *Launcher) locLocked(text, textEN string) string {
+	return localized(l.cfg != nil && l.cfg.Language == LanguageEN, text, textEN)
+}
+
 // localizedTemplate returns the title, summary and tags of t in English when en is set, falling back to the Chinese fields when an English one is empty.
 func localizedTemplate(t Template, en bool) (title, summary, tags string) {
-	title, summary, tags = t.Name, t.Description, t.Tags
-	if !en {
-		return title, summary, tags
-	}
-	if t.TitleEN != "" {
-		title = t.TitleEN
-	}
-	if t.SummaryEN != "" {
-		summary = t.SummaryEN
-	}
-	if t.TagsEN != "" {
-		tags = t.TagsEN
-	}
-	return title, summary, tags
+	return localized(en, t.Name, t.TitleEN), localized(en, t.Description, t.SummaryEN), localized(en, t.Tags, t.TagsEN)
 }
 
 // templateTitle returns the title of t in the launcher's active language, the label every view shows for a template.

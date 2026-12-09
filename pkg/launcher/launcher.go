@@ -4858,30 +4858,31 @@ func (l *Launcher) CommandItems() []CommandItem {
 	copy(projs, l.projects)
 	l.mu.Unlock()
 
+	actions, plugins, templates, modeling, docs := l.tr("操作", "Actions"), l.tr("插件", "Plugins"), l.tr("模板", "Templates"), l.tr("建模", "Modeling"), l.tr("文档", "Docs")
 	all := []CommandItem{
-		{Group: "操作", Label: "新建项目", Hint: "Ctrl N", Run: func() { l.OpenNewProject("starter") }},
-		{Group: "操作", Label: "新建 NSGo App", Hint: "nsgo init", Run: func() { l.OpenNewApp("nsgo-go") }},
-		{Group: "操作", Label: "切换默认引擎", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
-		{Group: "操作", Label: "检查项目兼容性", Hint: "引擎", Run: func() { l.Navigate(ViewEngine) }},
-		{Group: "操作", Label: "管理插件", Hint: "插件", Run: func() { l.Navigate(ViewPlugins) }},
-		{Group: "操作", Label: "运行 nsgo doctor", Hint: "检查工具链", Run: func() { l.RunDoctor() }},
+		{Group: actions, Label: l.tr("新建项目", "New Project"), Hint: "Ctrl N", Run: func() { l.OpenNewProject("starter") }},
+		{Group: actions, Label: l.tr("新建 NSGo App", "New NSGo App"), Hint: "nsgo init", Run: func() { l.OpenNewApp("nsgo-go") }},
+		{Group: actions, Label: l.tr("切换默认引擎", "Switch Default Engine"), Hint: l.tr("引擎", "Engines"), Run: func() { l.Navigate(ViewEngine) }},
+		{Group: actions, Label: l.tr("检查项目兼容性", "Check Project Compatibility"), Hint: l.tr("引擎", "Engines"), Run: func() { l.Navigate(ViewEngine) }},
+		{Group: actions, Label: l.tr("管理插件", "Manage Plugins"), Hint: plugins, Run: func() { l.Navigate(ViewPlugins) }},
+		{Group: actions, Label: l.tr("运行 nsgo doctor", "Run nsgo doctor"), Hint: l.tr("检查工具链", "Check toolchain"), Run: func() { l.RunDoctor() }},
 	}
 	for _, pc := range l.PluginCommands() {
 		cmd := pc
-		hint := cmd.Subtitle
+		hint := l.loc(cmd.Subtitle, cmd.SubtitleEN)
 		if hint == "" {
 			hint = cmd.PluginID
 		}
 		all = append(all, CommandItem{
-			Group: "插件",
-			Label: cmd.Title,
+			Group: plugins,
+			Label: l.loc(cmd.Title, cmd.TitleEN),
 			Hint:  hint,
 			Run:   func() { cmd.Run(l) },
 		})
 	}
 	for _, p := range projs {
 		pid := p.ID
-		grp := "项目"
+		grp := l.tr("项目", "Projects")
 		hint := p.Repo
 		if p.Kind == ProjectKindApp {
 			grp = "NSGo App"
@@ -4892,18 +4893,18 @@ func (l *Launcher) CommandItems() []CommandItem {
 		all = append(all, CommandItem{Group: grp, Label: p.Name, Hint: hint, Run: func() { l.OpenProjectDetail(pid) }})
 	}
 	all = append(all,
-		CommandItem{Group: "Demo", Label: "CryptQuest", Hint: "A* 寻路", Run: func() { l.OpenDemo("cryptquest", 0) }},
+		CommandItem{Group: "Demo", Label: "CryptQuest", Hint: l.tr("A* 寻路", "A* pathfinding"), Run: func() { l.OpenDemo("cryptquest", 0) }},
 		CommandItem{Group: "Demo", Label: "Starburst", Hint: "sprite.Batch", Run: func() { l.OpenDemo("starburst", 0) }},
-		CommandItem{Group: "模板", Label: "platformer2d 平台跳跃", Hint: "新建", Run: func() { l.OpenNewProject("platformer2d") }},
-		CommandItem{Group: "模板", Label: "survivors2d 类幸存者", Hint: "新建", Run: func() { l.OpenNewProject("survivors2d") }},
-		CommandItem{Group: "建模", Label: "kiln render 渲染当前帧", Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
-		CommandItem{Group: "建模", Label: "kiln views 多视角", Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
-		CommandItem{Group: "文档", Label: "快速开始", Hint: "入门", Run: func() { l.SelectDoc("快速开始") }},
-		CommandItem{Group: "文档", Label: "从 Unity 迁移", Hint: "迁移指南", Run: func() { l.SelectDoc("从 Unity 迁移") }},
+		CommandItem{Group: templates, Label: l.tr("platformer2d 平台跳跃", "platformer2d Platformer"), Hint: l.tr("新建", "New"), Run: func() { l.OpenNewProject("platformer2d") }},
+		CommandItem{Group: templates, Label: l.tr("survivors2d 类幸存者", "survivors2d Survivors-like"), Hint: l.tr("新建", "New"), Run: func() { l.OpenNewProject("survivors2d") }},
+		CommandItem{Group: modeling, Label: l.tr("kiln render 渲染当前帧", "kiln render: render the current frame"), Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
+		CommandItem{Group: modeling, Label: l.tr("kiln views 多视角", "kiln views: multiple angles"), Hint: "pelican.scene.yaml", Run: func() { l.Navigate(ViewKiln) }},
+		CommandItem{Group: docs, Label: l.tr("快速开始", "Quick Start"), Hint: l.tr("入门", "Getting started"), Run: func() { l.SelectDoc("快速开始") }},
+		CommandItem{Group: docs, Label: l.tr("从 Unity 迁移", "Migrating from Unity"), Hint: l.tr("迁移指南", "Migration guide"), Run: func() { l.SelectDoc("从 Unity 迁移") }},
 		CommandItem{Group: "API", Label: "pathfind.AStar", Hint: "pkg/pathfind", Run: func() { l.SelectDoc("寻路") }},
 		CommandItem{Group: "API", Label: "sprite.Batch", Hint: "pkg/sprite", Run: func() { l.SelectDoc("精灵与图集") }},
 		CommandItem{Group: "API", Label: "particles.Emitter", Hint: "pkg/particles", Run: func() { l.SelectDoc("粒子") }},
-		CommandItem{Group: "游戏", Label: "星环学院 网页版", Hint: "orbit-academy.nsgo.games", Run: func() { l.OpenGameDetail("星环学院") }},
+		CommandItem{Group: l.tr("游戏", "Games"), Label: l.tr("星环学院 网页版", "Orbit Academy (Web)"), Hint: "orbit-academy.nsgo.games", Run: func() { l.OpenGameDetail("星环学院") }},
 	)
 	if q == "" {
 		return all

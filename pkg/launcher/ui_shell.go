@@ -188,7 +188,7 @@ func sidebarView(l *Launcher) core.Node {
 				iconFn = lucide.Puzzle
 			}
 			active := cur == ViewPluginHost && hasActivePV && activePV.ID == view.ID
-			navChildren = append(navChildren, navItemBtn("nav-plugin-view-"+view.ID, view.Title, iconFn, active, 34, func() {
+			navChildren = append(navChildren, navItemBtn("nav-plugin-view-"+view.ID, l.loc(view.Title, view.TitleEN), iconFn, active, 34, func() {
 				l.OpenPluginView(view.ID)
 			}))
 		}

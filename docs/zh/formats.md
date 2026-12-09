@@ -6102,6 +6102,50 @@ settings:
       - stable
 ```
 
+显示文本可以带可选的英文版本：插件上的 `nameEN` 与 `descriptionEN`，命令上的 `titleEN` 与 `subtitleEN`，项目操作上的 `labelEN`，配置项上的 `labelEN` 与 `descriptionEN`。启动器切换到英文时，每个英文版本替换对应的默认文本；没有英文版本的字段显示默认文本，所以不写这些字段的清单显示方式不变。它们是版本 1 的可选新增字段。
+
+```yaml
+manifestVersion: 1
+id: custom-deploy
+name: 自定义部署
+nameEN: Custom Deploy
+description: 把游戏构建部署到自定义的预发布服务器
+descriptionEN: Deploy game builds to a custom staging server
+version: 1.0.0
+author: Studio Team
+api: 1
+permissions:
+  - projects.read
+  - ui.commands
+commands:
+  - id: upload
+    title: 上传预发布构建
+    titleEN: Upload Staging Build
+    subtitle: 插件 · custom-deploy
+    subtitleEN: Plugin · custom-deploy
+    action: staging upload
+projectActions:
+  - id: deploy
+    label: 部署到预发布
+    labelEN: Deploy Staging
+    command: nsgo-deploy --staging
+settings:
+  - key: endpoint
+    label: 上传地址
+    labelEN: Endpoint URL
+    description: 预发布服务器的上传地址
+    descriptionEN: Staging upload endpoint
+    type: string
+    default: https://staging.example.com
+  - key: channel
+    label: 发布渠道
+    type: select
+    default: beta
+    options:
+      - beta
+      - stable
+```
+
 ### 环境屏幕效果
 
 `environment.screenEffects` 是按顺序执行的色调映射后效果列表。`vignette` 效果接受数值 `strength`、`radius`、`softness` 和 CSS `color` uniform。

@@ -620,7 +620,7 @@ func projectDetailHeaderActions(l *Launcher, proj Project, openLabel string) []c
 	var acts []core.Node
 	for _, pa := range l.PluginProjectActions() {
 		a := pa
-		acts = append(acts, outlineBtn("proj-plugin-act-"+a.ID, a.Label, colBody, colFieldRim, 36, func() {
+		acts = append(acts, outlineBtn("proj-plugin-act-"+a.ID, l.loc(a.Label, a.LabelEN), colBody, colFieldRim, 36, func() {
 			a.Run(l, proj)
 		}))
 	}

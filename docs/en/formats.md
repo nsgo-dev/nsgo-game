@@ -6101,6 +6101,50 @@ settings:
       - stable
 ```
 
+The display text has optional English variants: `nameEN` and `descriptionEN` on the plugin, `titleEN` and `subtitleEN` on a command, `labelEN` on a project action, and `labelEN` and `descriptionEN` on a setting. With the launcher in English each variant replaces its default text, and a field without one shows the default text, so a manifest without any of them reads as before. They are optional additions to version 1.
+
+```yaml
+manifestVersion: 1
+id: custom-deploy
+name: 自定义部署
+nameEN: Custom Deploy
+description: 把游戏构建部署到自定义的预发布服务器
+descriptionEN: Deploy game builds to a custom staging server
+version: 1.0.0
+author: Studio Team
+api: 1
+permissions:
+  - projects.read
+  - ui.commands
+commands:
+  - id: upload
+    title: 上传预发布构建
+    titleEN: Upload Staging Build
+    subtitle: 插件 · custom-deploy
+    subtitleEN: Plugin · custom-deploy
+    action: staging upload
+projectActions:
+  - id: deploy
+    label: 部署到预发布
+    labelEN: Deploy Staging
+    command: nsgo-deploy --staging
+settings:
+  - key: endpoint
+    label: 上传地址
+    labelEN: Endpoint URL
+    description: 预发布服务器的上传地址
+    descriptionEN: Staging upload endpoint
+    type: string
+    default: https://staging.example.com
+  - key: channel
+    label: 发布渠道
+    type: select
+    default: beta
+    options:
+      - beta
+      - stable
+```
+
 ### Environment screen effects
 
 `environment.screenEffects` is an ordered list of post-tone-map effects. The `vignette` effect accepts numeric `strength`, `radius`, `softness` and a CSS `color` uniform.

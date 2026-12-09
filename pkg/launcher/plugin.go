@@ -158,6 +158,8 @@ type PluginView struct {
 	PluginID string
 	// Title is the sidebar navigation label.
 	Title string
+	// TitleEN optionally replaces Title when the launcher is in English.
+	TitleEN string
 	// Icon optionally returns the SVG glyph shown in the sidebar.
 	Icon func() *core.SVG
 	// Render builds the native NSGo UI tree for this view.
@@ -172,8 +174,12 @@ type PluginCommand struct {
 	PluginID string
 	// Title is the primary label displayed in the command palette.
 	Title string
+	// TitleEN optionally replaces Title when the launcher is in English.
+	TitleEN string
 	// Subtitle is the secondary hint shown on the right side of the row.
 	Subtitle string
+	// SubtitleEN optionally replaces Subtitle when the launcher is in English.
+	SubtitleEN string
 	// Run executes the command when selected.
 	Run func(l *Launcher)
 }
@@ -186,6 +192,8 @@ type PluginProjectAction struct {
 	PluginID string
 	// Label is the button caption.
 	Label string
+	// LabelEN optionally replaces Label when the launcher is in English.
+	LabelEN string
 	// Run executes the action for the selected project.
 	Run func(l *Launcher, proj Project)
 }
@@ -210,8 +218,12 @@ type PluginSettingField struct {
 	Key string
 	// Label is the display title in the Plugins settings drawer.
 	Label string
+	// LabelEN optionally replaces Label when the launcher is in English.
+	LabelEN string
 	// Description explains what the setting does.
 	Description string
+	// DescriptionEN optionally replaces Description when the launcher is in English.
+	DescriptionEN string
 	// Type is SettingString, SettingBool, or SettingSelect.
 	Type PluginSettingType
 	// Default is used when no override is saved in launcher.yaml.
@@ -227,8 +239,12 @@ type Plugin struct {
 	ID string
 	// Name is the human-readable plugin title.
 	Name string
+	// NameEN optionally replaces Name when the launcher is in English.
+	NameEN string
 	// Description summarizes what the plugin adds.
 	Description string
+	// DescriptionEN optionally replaces Description when the launcher is in English.
+	DescriptionEN string
 	// Version is the display version string (for example "1.0.0").
 	Version string
 	// Author names the plugin author or publisher.
@@ -299,7 +315,9 @@ type PluginProblem struct {
 type PluginRecord struct {
 	ID              string
 	Name            string
+	NameEN          string
 	Description     string
+	DescriptionEN   string
 	Version         string
 	Author          string
 	Module          string
@@ -323,15 +341,18 @@ type PluginRecord struct {
 
 // CatalogPlugin describes an installable plugin available in the Launcher catalog.
 type CatalogPlugin struct {
-	ID          string
-	Name        string
-	Description string
-	Version     string
-	Author      string
-	Category    string
-	Permissions []PluginPermission
-	Installed   bool
-	build       func() Plugin
+	ID            string
+	Name          string
+	NameEN        string
+	Description   string
+	DescriptionEN string
+	Version       string
+	Author        string
+	Category      string
+	CategoryEN    string
+	Permissions   []PluginPermission
+	Installed     bool
+	build         func() Plugin
 }
 
 // ProjectPluginEntry describes one plugin listed in a project's game.yaml or local plugin.yaml.
@@ -587,7 +608,7 @@ func (l *Launcher) SetPluginEnabled(id string, enabled bool) error {
 			}
 		}
 	}
-	name := slot.plugin.Name
+	name := l.locLocked(slot.plugin.Name, slot.plugin.NameEN)
 	l.syncConfigPluginsLocked()
 	l.persistLocked()
 	subs := l.bumpLocked()
@@ -608,7 +629,7 @@ func (l *Launcher) SetPluginEnabled(id string, enabled bool) error {
 			} else {
 				l.mu.Unlock()
 			}
-			l.Flash(fmt.Sprintf("%s：%v", l.tr("启用插件失败", "Failed to enable plugin"), err))
+			l.Flash(fmt.Sprintf(l.tr("启用插件失败：%v", "Failed to enable plugin: %v"), err))
 			return err
 		}
 	}
@@ -724,7 +745,9 @@ func snapshotPlugin(slot *registeredPlugin) PluginRecord {
 	return PluginRecord{
 		ID:              p.ID,
 		Name:            p.Name,
+		NameEN:          p.NameEN,
 		Description:     p.Description,
+		DescriptionEN:   p.DescriptionEN,
 		Version:         p.Version,
 		Author:          p.Author,
 		Module:          p.Module,
@@ -955,7 +978,7 @@ func (l *Launcher) InstallLocalPlugin(dir string) (*PluginRecord, error) {
 	l.mu.Unlock()
 	l.notify(subs)
 	l.AppendLog(LogSuccess, fmt.Sprintf("plugin install %s (%s) from %s", p.ID, insp.Kind, insp.Dir))
-	l.Flash(l.tr("已安装本地插件 ", "Installed local plugin ") + p.Name)
+	l.Flash(l.tr("已安装本地插件 ", "Installed local plugin ") + l.loc(p.Name, p.NameEN))
 	rec, _ := l.PluginByID(p.ID)
 	return &rec, nil
 }
@@ -986,7 +1009,7 @@ func (l *Launcher) InstallCatalogPlugin(id string) (*PluginRecord, error) {
 	l.mu.Unlock()
 	l.notify(subs)
 	l.AppendLog(LogSuccess, fmt.Sprintf("plugin install %s@%s (catalog)", p.ID, p.Version))
-	l.Flash(l.tr("已安装并启用插件 ", "Installed & enabled plugin ") + p.Name)
+	l.Flash(l.tr("已安装并启用插件 ", "Installed & enabled plugin ") + l.loc(p.Name, p.NameEN))
 	rec, _ := l.PluginByID(p.ID)
 	return &rec, nil
 }
@@ -1003,7 +1026,7 @@ func (l *Launcher) UninstallPlugin(id string) error {
 		l.mu.Unlock()
 		return fmt.Errorf("launcher: builtin plugin %q cannot be uninstalled (disable it instead)", id)
 	}
-	name := slot.plugin.Name
+	name := l.locLocked(slot.plugin.Name, slot.plugin.NameEN)
 	l.mu.Unlock()
 	if err := l.UnregisterPlugin(id); err != nil {
 		return err
@@ -1289,7 +1312,9 @@ func pluginFromInspection(insp *PluginInspection) Plugin {
 	p := Plugin{
 		ID:             insp.ID,
 		Name:           insp.Name,
+		NameEN:         insp.NameEN,
 		Description:    insp.Description,
+		DescriptionEN:  insp.DescriptionEN,
 		Version:        insp.Version,
 		Author:         insp.Author,
 		Module:         insp.Module,
@@ -1306,16 +1331,18 @@ func pluginFromInspection(insp *PluginInspection) Plugin {
 		for _, mc := range insp.Manifest.Commands {
 			cmd := mc
 			p.Commands = append(p.Commands, PluginCommand{
-				ID:       p.ID + "." + cmd.ID,
-				Title:    cmd.Title,
-				Subtitle: cmd.Subtitle,
+				ID:         p.ID + "." + cmd.ID,
+				Title:      cmd.Title,
+				TitleEN:    cmd.TitleEN,
+				Subtitle:   cmd.Subtitle,
+				SubtitleEN: cmd.SubtitleEN,
 				Run: func(l *Launcher) {
 					msg := cmd.Action
 					if msg == "" {
-						msg = cmd.Title
+						msg = l.loc(cmd.Title, cmd.TitleEN)
 					}
 					l.AppendLog(LogInfo, fmt.Sprintf("[plugin:%s] %s", p.ID, msg))
-					l.Flash(fmt.Sprintf("%s：%s", p.Name, msg))
+					l.Flash(fmt.Sprintf(l.tr("%s：%s", "%s: %s"), l.loc(p.Name, p.NameEN), msg))
 				},
 			})
 		}
@@ -1323,35 +1350,39 @@ func pluginFromInspection(insp *PluginInspection) Plugin {
 			act := ma
 			hasShell := slices.Contains(p.Permissions, PermShell)
 			p.ProjectActions = append(p.ProjectActions, PluginProjectAction{
-				ID:    p.ID + "." + act.ID,
-				Label: act.Label,
+				ID:      p.ID + "." + act.ID,
+				Label:   act.Label,
+				LabelEN: act.LabelEN,
 				Run: func(l *Launcher, proj Project) {
+					label := l.loc(act.Label, act.LabelEN)
 					cmdLine := strings.TrimSpace(act.Command)
 					if cmdLine == "" {
-						l.AppendLog(LogInfo, fmt.Sprintf("[plugin:%s] (%s) %s", p.ID, proj.Name, act.Label))
-						l.Flash(fmt.Sprintf("%s · %s", proj.Name, act.Label))
+						l.AppendLog(LogInfo, fmt.Sprintf("[plugin:%s] (%s) %s", p.ID, proj.Name, label))
+						l.Flash(fmt.Sprintf("%s · %s", proj.Name, label))
 						return
 					}
 					if hasShell {
 						fields := strings.Fields(cmdLine)
 						if len(fields) > 0 {
-							l.RunPluginCommand(p.ID, proj.Path, fields[0], fields[1:], proj.Name+" · "+act.Label)
+							l.RunPluginCommand(p.ID, proj.Path, fields[0], fields[1:], proj.Name+" · "+label)
 							return
 						}
 					}
 					l.AppendLog(LogInfo, fmt.Sprintf("[plugin:%s] (%s) %s", p.ID, proj.Name, cmdLine))
-					l.Flash(fmt.Sprintf("%s · %s", proj.Name, act.Label))
+					l.Flash(fmt.Sprintf("%s · %s", proj.Name, label))
 				},
 			})
 		}
 		for _, ms := range insp.Manifest.Settings {
 			p.Settings = append(p.Settings, PluginSettingField{
-				Key:         ms.Key,
-				Label:       ms.Label,
-				Description: ms.Description,
-				Type:        ms.Type,
-				Default:     ms.Default,
-				Options:     slices.Clone(ms.Options),
+				Key:           ms.Key,
+				Label:         ms.Label,
+				LabelEN:       ms.LabelEN,
+				Description:   ms.Description,
+				DescriptionEN: ms.DescriptionEN,
+				Type:          ms.Type,
+				Default:       ms.Default,
+				Options:       slices.Clone(ms.Options),
 			})
 		}
 	} else if insp.GameManifest != nil {
@@ -1361,6 +1392,7 @@ func pluginFromInspection(insp *PluginInspection) Plugin {
 		p.Commands = append(p.Commands, PluginCommand{
 			ID:       p.ID + ".inspect",
 			Title:    "检查插件 " + gm.Name,
+			TitleEN:  "Inspect plugin " + gm.Name,
 			Subtitle: gm.Module,
 			Run: func(l *Launcher) {
 				l.AppendLog(LogInfo, fmt.Sprintf("[gameplugin:%s] module=%s engine=%s", gm.Name, gm.Module, gm.Engine))
@@ -1377,7 +1409,9 @@ func DefaultBuiltinPlugins() []Plugin {
 		{
 			ID:             "git-workbench",
 			Name:           "Git 工作流助手",
+			NameEN:         "Git Workbench",
 			Description:    "在侧栏提供多项目 Git 分支总览视图，并在项目详情和命令面板加入快速拉取与状态检查。",
+			DescriptionEN:  "Adds a sidebar overview of every project's Git branch, plus quick fetch and status checks in Project Detail and the command palette.",
 			Version:        "1.0.0",
 			Author:         "NSGo Team",
 			Module:         "github.com/nsgo-dev/game/pkg/launcher",
@@ -1388,25 +1422,30 @@ func DefaultBuiltinPlugins() []Plugin {
 			Permissions:    []PluginPermission{PermProjectsRead, PermUINav, PermUICommands, PermUIStatusBar},
 			Settings: []PluginSettingField{
 				{
-					Key:         "remote",
-					Label:       "默认远端名称",
-					Description: "执行拉取与状态检查时使用的 Git remote",
-					Type:        SettingString,
-					Default:     "origin",
+					Key:           "remote",
+					Label:         "默认远端名称",
+					LabelEN:       "Default remote",
+					Description:   "执行拉取与状态检查时使用的 Git remote",
+					DescriptionEN: "Git remote used by fetch and status checks",
+					Type:          SettingString,
+					Default:       "origin",
 				},
 				{
-					Key:         "autoFetch",
-					Label:       "打开项目时自动 fetch",
-					Description: "切入项目详情页时在日志记录远端分支状态",
-					Type:        SettingBool,
-					Default:     "true",
+					Key:           "autoFetch",
+					Label:         "打开项目时自动 fetch",
+					LabelEN:       "Fetch when opening a project",
+					Description:   "切入项目详情页时在日志记录远端分支状态",
+					DescriptionEN: "Logs the remote branch status when Project Detail opens",
+					Type:          SettingBool,
+					Default:       "true",
 				},
 			},
 			Views: []PluginView{
 				{
-					ID:    "git-workbench.overview",
-					Title: "Git 总览",
-					Icon:  lucide.GitBranch,
+					ID:      "git-workbench.overview",
+					Title:   "Git 总览",
+					TitleEN: "Git Overview",
+					Icon:    lucide.GitBranch,
 					Render: func(cx *core.Scope, l *Launcher) core.Node {
 						return renderGitWorkbenchView(l)
 					},
@@ -1414,9 +1453,11 @@ func DefaultBuiltinPlugins() []Plugin {
 			},
 			Commands: []PluginCommand{
 				{
-					ID:       "git-workbench.fetch-all",
-					Title:    "Git：拉取全部工作台项目",
-					Subtitle: "插件 · git-workbench",
+					ID:         "git-workbench.fetch-all",
+					Title:      "Git：拉取全部工作台项目",
+					TitleEN:    "Git: Fetch all workspace projects",
+					Subtitle:   "插件 · git-workbench",
+					SubtitleEN: "Plugin · git-workbench",
 					Run: func(l *Launcher) {
 						remote := l.PluginSetting("git-workbench", "remote")
 						if remote == "" {
@@ -1428,10 +1469,11 @@ func DefaultBuiltinPlugins() []Plugin {
 			},
 			ProjectActions: []PluginProjectAction{
 				{
-					ID:    "git-workbench.status",
-					Label: "Git 状态",
+					ID:      "git-workbench.status",
+					Label:   "Git 状态",
+					LabelEN: "Git Status",
 					Run: func(l *Launcher, proj Project) {
-						l.RunPluginCommand("git-workbench", proj.Path, "git", []string{"status", "-sb"}, proj.Name+" · Git 状态")
+						l.RunPluginCommand("git-workbench", proj.Path, "git", []string{"status", "-sb"}, proj.Name+" · "+l.tr("Git 状态", "Git status"))
 					},
 				},
 			},
@@ -1451,7 +1493,9 @@ func DefaultBuiltinPlugins() []Plugin {
 		{
 			ID:             "steam-packager",
 			Name:           "Steam 发布助手",
+			NameEN:         "Steam Packager",
 			Description:    "为项目生成 Steam Input VDF 与 Depot 构建清单，并检查 AppID 和 Steamworks 配置。",
+			DescriptionEN:  "Generates Steam Input VDF and depot build manifests for a project, and checks its AppID and Steamworks setup.",
 			Version:        "0.9.0",
 			Author:         "NSGo Team",
 			Module:         "github.com/nsgo-dev/game/pkg/online/steam",
@@ -1462,18 +1506,21 @@ func DefaultBuiltinPlugins() []Plugin {
 			Permissions:    []PluginPermission{PermProjectsRead, PermBuildsRun, PermUICommands},
 			Settings: []PluginSettingField{
 				{
-					Key:         "branch",
-					Label:       "默认 Steam 分支",
-					Description: "上传 Depot 时默认设置的分支名",
-					Type:        SettingSelect,
-					Default:     "beta",
-					Options:     []string{"default", "beta", "staging"},
+					Key:           "branch",
+					Label:         "默认 Steam 分支",
+					LabelEN:       "Default Steam branch",
+					Description:   "上传 Depot 时默认设置的分支名",
+					DescriptionEN: "Branch set by default when uploading a depot",
+					Type:          SettingSelect,
+					Default:       "beta",
+					Options:       []string{"default", "beta", "staging"},
 				},
 			},
 			Commands: []PluginCommand{
 				{
 					ID:       "steam-packager.vdf",
 					Title:    "Steam：生成输入动作 VDF",
+					TitleEN:  "Steam: Generate input action VDF",
 					Subtitle: "game steam actions",
 					Run: func(l *Launcher) {
 						proj := l.SelectedProject()
@@ -1483,10 +1530,11 @@ func DefaultBuiltinPlugins() []Plugin {
 			},
 			ProjectActions: []PluginProjectAction{
 				{
-					ID:    "steam-packager.check",
-					Label: "Steam 打包检查",
+					ID:      "steam-packager.check",
+					Label:   "Steam 打包检查",
+					LabelEN: "Steam Package Check",
 					Run: func(l *Launcher, proj Project) {
-						l.RunPluginGameTool("steam-packager", proj.Path, []string{"check"}, proj.Name+" · Steam 打包检查")
+						l.RunPluginGameTool("steam-packager", proj.Path, []string{"check"}, proj.Name+" · "+l.tr("Steam 打包检查", "Steam package check"))
 					},
 				},
 			},
@@ -1494,34 +1542,53 @@ func DefaultBuiltinPlugins() []Plugin {
 	}
 }
 
+// The English names and descriptions of the catalog plugins, shared by each catalog entry and the plugin it installs.
+const (
+	itchButlerNameEN             = "itch.io Butler Publisher"
+	itchButlerDescriptionEN      = "Pushes Web, Windows and macOS builds to itch.io channels with butler in one step."
+	arcadeTemplatesNameEN        = "Arcade Template Pack"
+	arcadeTemplatesDescriptionEN = "Adds pinball (pinball2d) and brick-breaker (breakout2d) starter templates to the template catalog and the new-project wizard."
+	kilnBlenderNameEN            = "Kiln ↔ Blender Bridge"
+	kilnBlenderDescriptionEN     = "Adds shortcuts in the modeling workspace and the command palette that export Blender .blend files to glTF and run kiln check."
+	perfProfilerNameEN           = "Size & Frame Rate Profiler"
+	perfProfilerDescriptionEN    = "Adds the game size budget check and a 60 fps frame-time monitor to the command palette and the status bar."
+)
+
 func defaultCatalogPlugins() []CatalogPlugin {
 	return []CatalogPlugin{
 		{
-			ID:          "itch-butler",
-			Name:        "itch.io Butler 发布器",
-			Description: "通过 butler 一键推送 Web / Windows / macOS 构建产物到 itch.io 渠道。",
-			Version:     "1.2.0",
-			Author:      "nsgo-community",
-			Category:    "发布",
-			Permissions: []PluginPermission{PermProjectsRead, PermBuildsRun, PermNetwork, PermUICommands},
+			ID:            "itch-butler",
+			Name:          "itch.io Butler 发布器",
+			NameEN:        itchButlerNameEN,
+			Description:   "通过 butler 一键推送 Web / Windows / macOS 构建产物到 itch.io 渠道。",
+			DescriptionEN: itchButlerDescriptionEN,
+			Version:       "1.2.0",
+			Author:        "nsgo-community",
+			Category:      "发布",
+			CategoryEN:    "Publishing",
+			Permissions:   []PluginPermission{PermProjectsRead, PermBuildsRun, PermNetwork, PermUICommands},
 			build: func() Plugin {
 				return Plugin{
-					ID:          "itch-butler",
-					Name:        "itch.io Butler 发布器",
-					Description: "通过 butler 一键推送 Web / Windows / macOS 构建产物到 itch.io 渠道。",
-					Version:     "1.2.0",
-					Author:      "nsgo-community",
-					API:         PluginAPIVersion,
-					Source:      PluginSourceCatalog,
-					Permissions: []PluginPermission{PermProjectsRead, PermBuildsRun, PermNetwork, PermUICommands},
+					ID:            "itch-butler",
+					Name:          "itch.io Butler 发布器",
+					NameEN:        itchButlerNameEN,
+					Description:   "通过 butler 一键推送 Web / Windows / macOS 构建产物到 itch.io 渠道。",
+					DescriptionEN: itchButlerDescriptionEN,
+					Version:       "1.2.0",
+					Author:        "nsgo-community",
+					API:           PluginAPIVersion,
+					Source:        PluginSourceCatalog,
+					Permissions:   []PluginPermission{PermProjectsRead, PermBuildsRun, PermNetwork, PermUICommands},
 					Settings: []PluginSettingField{
-						{Key: "channel", Label: "默认渠道", Description: "butler push 的目标渠道后缀", Type: SettingSelect, Default: "html5", Options: []string{"html5", "win-x64", "osx-arm64"}},
+						{Key: "channel", Label: "默认渠道", LabelEN: "Default channel", Description: "butler push 的目标渠道后缀", DescriptionEN: "Channel suffix butler push uploads to", Type: SettingSelect, Default: "html5", Options: []string{"html5", "win-x64", "osx-arm64"}},
 					},
 					Commands: []PluginCommand{
 						{
-							ID:       "itch-butler.push",
-							Title:    "itch.io：推送当前项目到 Butler",
-							Subtitle: "插件 · itch-butler",
+							ID:         "itch-butler.push",
+							Title:      "itch.io：推送当前项目到 Butler",
+							TitleEN:    "itch.io: Push the current project with Butler",
+							Subtitle:   "插件 · itch-butler",
+							SubtitleEN: "Plugin · itch-butler",
 							Run: func(l *Launcher) {
 								proj := l.SelectedProject()
 								ch := l.PluginSetting("itch-butler", "channel")
@@ -1531,8 +1598,9 @@ func defaultCatalogPlugins() []CatalogPlugin {
 					},
 					ProjectActions: []PluginProjectAction{
 						{
-							ID:    "itch-butler.deploy",
-							Label: "推送 itch.io",
+							ID:      "itch-butler.deploy",
+							Label:   "推送 itch.io",
+							LabelEN: "Push to itch.io",
 							Run: func(l *Launcher, proj Project) {
 								ch := l.PluginSetting("itch-butler", "channel")
 								l.RunPluginCommand("itch-butler", proj.Path, "butler", []string{"push", "dist", proj.Repo + ":" + ch}, proj.Name+" → itch.io")
@@ -1543,23 +1611,28 @@ func defaultCatalogPlugins() []CatalogPlugin {
 			},
 		},
 		{
-			ID:          "arcade-templates",
-			Name:        "街机模板扩展包",
-			Description: "为模板目录和新建项目向导额外增加弹珠台（pinball2d）与打砖块（breakout2d）起始模板。",
-			Version:     "1.0.1",
-			Author:      "nsgo-community",
-			Category:    "模板",
-			Permissions: []PluginPermission{PermProjectsWrite},
+			ID:            "arcade-templates",
+			Name:          "街机模板扩展包",
+			NameEN:        arcadeTemplatesNameEN,
+			Description:   "为模板目录和新建项目向导额外增加弹珠台（pinball2d）与打砖块（breakout2d）起始模板。",
+			DescriptionEN: arcadeTemplatesDescriptionEN,
+			Version:       "1.0.1",
+			Author:        "nsgo-community",
+			Category:      "模板",
+			CategoryEN:    "Templates",
+			Permissions:   []PluginPermission{PermProjectsWrite},
 			build: func() Plugin {
 				return Plugin{
-					ID:          "arcade-templates",
-					Name:        "街机模板扩展包",
-					Description: "为模板目录和新建项目向导额外增加弹珠台（pinball2d）与打砖块（breakout2d）起始模板。",
-					Version:     "1.0.1",
-					Author:      "nsgo-community",
-					API:         PluginAPIVersion,
-					Source:      PluginSourceCatalog,
-					Permissions: []PluginPermission{PermProjectsWrite},
+					ID:            "arcade-templates",
+					Name:          "街机模板扩展包",
+					NameEN:        arcadeTemplatesNameEN,
+					Description:   "为模板目录和新建项目向导额外增加弹珠台（pinball2d）与打砖块（breakout2d）起始模板。",
+					DescriptionEN: arcadeTemplatesDescriptionEN,
+					Version:       "1.0.1",
+					Author:        "nsgo-community",
+					API:           PluginAPIVersion,
+					Source:        PluginSourceCatalog,
+					Permissions:   []PluginPermission{PermProjectsWrite},
 					Templates: []Template{
 						{
 							ID:          "pinball2d",
@@ -1588,38 +1661,45 @@ func defaultCatalogPlugins() []CatalogPlugin {
 			},
 		},
 		{
-			ID:          "kiln-blender-sync",
-			Name:        "Kiln ↔ Blender 桥接",
-			Description: "在建模工作区和命令面板提供 Blender .blend 自动导出 glTF 并触发 kiln check 的快捷入口。",
-			Version:     "0.8.2",
-			Author:      "nsgo-community",
-			Category:    "建模",
-			Permissions: []PluginPermission{PermProjectsRead, PermShell, PermUICommands},
+			ID:            "kiln-blender-sync",
+			Name:          "Kiln ↔ Blender 桥接",
+			NameEN:        kilnBlenderNameEN,
+			Description:   "在建模工作区和命令面板提供 Blender .blend 自动导出 glTF 并触发 kiln check 的快捷入口。",
+			DescriptionEN: kilnBlenderDescriptionEN,
+			Version:       "0.8.2",
+			Author:        "nsgo-community",
+			Category:      "建模",
+			CategoryEN:    "Modeling",
+			Permissions:   []PluginPermission{PermProjectsRead, PermShell, PermUICommands},
 			build: func() Plugin {
 				return Plugin{
-					ID:          "kiln-blender-sync",
-					Name:        "Kiln ↔ Blender 桥接",
-					Description: "在建模工作区和命令面板提供 Blender .blend 自动导出 glTF 并触发 kiln check 的快捷入口。",
-					Version:     "0.8.2",
-					Author:      "nsgo-community",
-					API:         PluginAPIVersion,
-					Source:      PluginSourceCatalog,
-					Permissions: []PluginPermission{PermProjectsRead, PermShell, PermUICommands},
+					ID:            "kiln-blender-sync",
+					Name:          "Kiln ↔ Blender 桥接",
+					NameEN:        kilnBlenderNameEN,
+					Description:   "在建模工作区和命令面板提供 Blender .blend 自动导出 glTF 并触发 kiln check 的快捷入口。",
+					DescriptionEN: kilnBlenderDescriptionEN,
+					Version:       "0.8.2",
+					Author:        "nsgo-community",
+					API:           PluginAPIVersion,
+					Source:        PluginSourceCatalog,
+					Permissions:   []PluginPermission{PermProjectsRead, PermShell, PermUICommands},
 					Settings: []PluginSettingField{
-						{Key: "blenderBin", Label: "Blender 可执行路径", Description: "用于无头导出 .glb 的 Blender 命令", Type: SettingString, Default: "blender"},
+						{Key: "blenderBin", Label: "Blender 可执行路径", LabelEN: "Blender executable", Description: "用于无头导出 .glb 的 Blender 命令", DescriptionEN: "Blender command used for headless .glb export", Type: SettingString, Default: "blender"},
 					},
 					Commands: []PluginCommand{
 						{
-							ID:       "kiln-blender-sync.export",
-							Title:    "Kiln：检测 Blender 并校验当前场景",
-							Subtitle: "插件 · kiln-blender-sync",
+							ID:         "kiln-blender-sync.export",
+							Title:      "Kiln：检测 Blender 并校验当前场景",
+							TitleEN:    "Kiln: Detect Blender and check the current scene",
+							Subtitle:   "插件 · kiln-blender-sync",
+							SubtitleEN: "Plugin · kiln-blender-sync",
 							Run: func(l *Launcher) {
 								bin := l.PluginSetting("kiln-blender-sync", "blenderBin")
 								if bin == "" {
 									bin = "blender"
 								}
 								proj := l.SelectedProject()
-								l.RunPluginCommand("kiln-blender-sync", proj.Path, bin, []string{"--version"}, "Blender 桥接检查")
+								l.RunPluginCommand("kiln-blender-sync", proj.Path, bin, []string{"--version"}, l.tr("Blender 桥接检查", "Blender bridge check"))
 							},
 						},
 					},
@@ -1627,28 +1707,35 @@ func defaultCatalogPlugins() []CatalogPlugin {
 			},
 		},
 		{
-			ID:          "perf-profiler",
-			Name:        "包体与帧率分析器",
-			Description: "在命令面板和状态栏展示 game size 预算检查与 60 fps 帧时间监控入口。",
-			Version:     "1.1.0",
-			Author:      "NSGo Team",
-			Category:    "性能",
-			Permissions: []PluginPermission{PermProjectsRead, PermBuildsRun, PermUICommands, PermUIStatusBar},
+			ID:            "perf-profiler",
+			Name:          "包体与帧率分析器",
+			NameEN:        perfProfilerNameEN,
+			Description:   "在命令面板和状态栏展示 game size 预算检查与 60 fps 帧时间监控入口。",
+			DescriptionEN: perfProfilerDescriptionEN,
+			Version:       "1.1.0",
+			Author:        "NSGo Team",
+			Category:      "性能",
+			CategoryEN:    "Performance",
+			Permissions:   []PluginPermission{PermProjectsRead, PermBuildsRun, PermUICommands, PermUIStatusBar},
 			build: func() Plugin {
 				return Plugin{
-					ID:          "perf-profiler",
-					Name:        "包体与帧率分析器",
-					Description: "在命令面板和状态栏展示 game size 预算检查与 60 fps 帧时间监控入口。",
-					Version:     "1.1.0",
-					Author:      "NSGo Team",
-					API:         PluginAPIVersion,
-					Source:      PluginSourceCatalog,
-					Permissions: []PluginPermission{PermProjectsRead, PermBuildsRun, PermUICommands, PermUIStatusBar},
+					ID:            "perf-profiler",
+					Name:          "包体与帧率分析器",
+					NameEN:        perfProfilerNameEN,
+					Description:   "在命令面板和状态栏展示 game size 预算检查与 60 fps 帧时间监控入口。",
+					DescriptionEN: perfProfilerDescriptionEN,
+					Version:       "1.1.0",
+					Author:        "NSGo Team",
+					API:           PluginAPIVersion,
+					Source:        PluginSourceCatalog,
+					Permissions:   []PluginPermission{PermProjectsRead, PermBuildsRun, PermUICommands, PermUIStatusBar},
 					Commands: []PluginCommand{
 						{
-							ID:       "perf-profiler.size-check",
-							Title:    "性能：运行 game size 包体预算检查",
-							Subtitle: "插件 · perf-profiler",
+							ID:         "perf-profiler.size-check",
+							Title:      "性能：运行 game size 包体预算检查",
+							TitleEN:    "Performance: Run the game size budget check",
+							Subtitle:   "插件 · perf-profiler",
+							SubtitleEN: "Plugin · perf-profiler",
 							Run: func(l *Launcher) {
 								proj := l.SelectedProject()
 								l.RunPluginGameTool("perf-profiler", proj.Path, []string{"size"}, proj.Name+" · game size")

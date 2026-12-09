@@ -18,8 +18,16 @@
       "description": "Name is the human-readable display title of the plugin.",
       "type": "string"
     },
+    "nameEN": {
+      "description": "NameEN is the optional English display title, shown instead of Name when the launcher is in English.",
+      "type": "string"
+    },
     "description": {
       "description": "Description summarizes what the plugin provides.",
+      "type": "string"
+    },
+    "descriptionEN": {
+      "description": "DescriptionEN is the optional English summary, shown instead of Description when the launcher is in English.",
       "type": "string"
     },
     "version": {
@@ -91,8 +99,16 @@
           "description": "Title is the display label in the command palette.",
           "type": "string"
         },
+        "titleEN": {
+          "description": "TitleEN is the optional English label, shown instead of Title when the launcher is in English.",
+          "type": "string"
+        },
         "subtitle": {
           "description": "Subtitle is an optional secondary hint shown on the right.",
+          "type": "string"
+        },
+        "subtitleEN": {
+          "description": "SubtitleEN is the optional English hint, shown instead of Subtitle when the launcher is in English.",
           "type": "string"
         },
         "action": {
@@ -114,6 +130,10 @@
           "description": "Label is the button text shown in Project Detail.",
           "type": "string"
         },
+        "labelEN": {
+          "description": "LabelEN is the optional English button text, shown instead of Label when the launcher is in English.",
+          "type": "string"
+        },
         "command": {
           "description": "Command is the informational CLI command logged when triggered.",
           "type": "string"
@@ -133,8 +153,16 @@
           "description": "Label is the human-readable label displayed in the Plugins UI.",
           "type": "string"
         },
+        "labelEN": {
+          "description": "LabelEN is the optional English label, shown instead of Label when the launcher is in English.",
+          "type": "string"
+        },
         "description": {
           "description": "Description explains what the setting controls.",
+          "type": "string"
+        },
+        "descriptionEN": {
+          "description": "DescriptionEN is the optional English explanation, shown instead of Description when the launcher is in English.",
           "type": "string"
         },
         "type": {
