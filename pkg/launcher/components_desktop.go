@@ -464,3 +464,78 @@ func runNSGoComponentOpDesktop(projectDir, op, spec string, logf func(LogLevel, 
 	cmd.Dir = dir
 	return streamCommand(cmd, logf)
 }
+
+func componentReadmeCachePath(slug string) string {
+	base, err := os.UserCacheDir()
+	if err != nil || base == "" {
+		base = os.TempDir()
+	}
+	safe := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, slug)
+	if safe == "" {
+		safe = "component"
+	}
+	return filepath.Join(base, "nsgo-launcher", "component-readmes", safe+".md")
+}
+
+// fetchGitHubReadme downloads a repository's README.md from rawBase (trying main then master).
+func fetchGitHubReadme(ctx context.Context, rawBase, repo string) (string, error) {
+	repo = strings.Trim(strings.TrimSpace(repo), "/")
+	if repo == "" || !strings.Contains(repo, "/") {
+		return "", fmt.Errorf("invalid github repo %q", repo)
+	}
+	rawBase = strings.TrimRight(rawBase, "/")
+	client := &http.Client{Timeout: 8 * time.Second}
+	branches := []string{"main", "master"}
+	var lastErr error
+	for _, br := range branches {
+		u := fmt.Sprintf("%s/%s/%s/README.md", rawBase, repo, br)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "NSGo-Launcher/0.1")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK && rerr == nil && len(strings.TrimSpace(string(body))) > 20 {
+			return string(body), nil
+		}
+		lastErr = fmt.Errorf("HTTP %d for %s", resp.StatusCode, u)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("README.md not found for %s", repo)
+	}
+	return "", lastErr
+}
+
+// fetchComponentReadmeDesktop returns a Markdown README for comp.
+// External GitHub repositories fetch their live README.md (with plain-text disk cache fallback),
+// while official NSGo SDK components return their curated bilingual README immediately.
+func fetchComponentReadmeDesktop(comp NSGoComponent, lang Language) (string, string, error) {
+	repo := strings.TrimSpace(comp.Repo)
+	if repo != "" && !strings.EqualFold(repo, "nsgo-dev/nsgo") {
+		cacheFile := componentReadmeCachePath(comp.Slug)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if md, err := fetchGitHubReadme(ctx, "https://raw.githubusercontent.com", repo); err == nil {
+			if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err == nil {
+				_ = os.WriteFile(cacheFile, []byte(md), 0o644)
+			}
+			return md, "github.com/" + repo + "/README.md", nil
+		}
+		if cached, err := os.ReadFile(cacheFile); err == nil && len(strings.TrimSpace(string(cached))) > 20 {
+			return string(cached), "github.com/" + repo + "/README.md", nil
+		}
+	}
+	return componentDefaultReadme(comp, lang), "NSGo SDK · README.md", nil
+}

@@ -74,6 +74,7 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		FetchNSGoComponents:      fetchNSGoComponentsDesktop,
 		InspectProjectComponents: inspectProjectComponentsDesktop,
 		RunNSGoComponentOp:       runNSGoComponentOpDesktop,
+		FetchComponentReadme:     fetchComponentReadmeDesktop,
 		ClearCache:               clearCacheDesktop,
 	}
 }

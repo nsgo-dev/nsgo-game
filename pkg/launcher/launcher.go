@@ -186,9 +186,11 @@ type Launcher struct {
 
 	// NSGo Components (nsgo add + awesome-nsgo ui/plugins)
 	components            []NSGoComponent
-	componentKind         string // "all", "component", "ui", "module"
+	componentKind         string // "all", "component", "builtin", "ui", "module"
 	componentSurface      string // "all", "go", "tsx"
 	componentQuery        string
+	componentSelID        string
+	componentReadmes      map[string]componentReadmeEntry
 	componentTargetProjID string
 	componentInstalled    map[string]InstalledComponentInfo
 	componentsLoading     bool
@@ -381,6 +383,9 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.RunNSGoComponentOp != nil {
 		hooks.RunNSGoComponentOp = opts.Hooks.RunNSGoComponentOp
+	}
+	if opts.Hooks.FetchComponentReadme != nil {
+		hooks.FetchComponentReadme = opts.Hooks.FetchComponentReadme
 	}
 	if opts.Hooks.ClearCache != nil {
 		hooks.ClearCache = opts.Hooks.ClearCache
@@ -1085,6 +1090,9 @@ func (l *Launcher) Navigate(v View) {
 	if v != ViewCommunity {
 		l.communitySel = ""
 	}
+	if v != ViewComponents {
+		l.componentSelID = ""
+	}
 	if v == ViewPlugins {
 		needMarket := !l.marketLoaded && !l.marketLoading && l.pluginsTab == "marketplace"
 		subs := l.bumpLocked()
@@ -1288,6 +1296,7 @@ func (l *Launcher) SetMode(m WorkspaceMode) {
 	l.communityGroup = "all"
 	l.communityPlatform = "all"
 	l.communitySel = ""
+	l.componentSelID = ""
 	l.showUserMenu = false
 	l.showNotif = false
 	l.showCmd = false

@@ -695,6 +695,8 @@ type Hooks struct {
 	InspectProjectComponents func(projectDir string) map[string]InstalledComponentInfo
 	// RunNSGoComponentOp executes `nsgo add`, `nsgo remove`, or `nsgo diff` in projectDir and streams output to logf.
 	RunNSGoComponentOp func(projectDir, op, spec string, logf func(LogLevel, string)) error
+	// FetchComponentReadme loads the real README.md (from GitHub or local NSGo SDK docs) for a component.
+	FetchComponentReadme func(comp NSGoComponent, lang Language) (markdown string, source string, err error)
 	// ClearCache cleans downloaded build/module caches and returns freed bytes.
 	ClearCache func(logf func(LogLevel, string)) (int64, error)
 	// RevealPath opens a directory in the OS file manager (Finder / Explorer / xdg-open).

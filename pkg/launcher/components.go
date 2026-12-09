@@ -77,9 +77,15 @@ type ComponentsState struct {
 	Items             []NSGoComponent
 	AllCount          int
 	KindCounts        map[string]int
-	Kind              string // "all", "component", "ui", "module"
+	Kind              string // "all", "component", "builtin", "ui", "module"
 	Surface           string // "all", "go", "tsx"
 	Query             string
+	SelectedID        string
+	Selected          NSGoComponent
+	HasSelected       bool
+	Readme            string
+	ReadmeSource      string
+	ReadmeLoading     bool
 	TargetProjectID   string
 	TargetProjectName string
 	TargetProjectDir  string
@@ -654,6 +660,27 @@ func titleFromSlug(slug string) string {
 	return strings.Join(parts, " ")
 }
 
+func (l *Launcher) allComponentsLocked() []NSGoComponent {
+	baseItems := l.components
+	if len(baseItems) == 0 {
+		baseItems = defaultNSGoRegistryComponents()
+	}
+	hasBuiltin := false
+	for _, it := range baseItems {
+		if it.Kind == ComponentKindBuiltin {
+			hasBuiltin = true
+			break
+		}
+	}
+	if !hasBuiltin {
+		combined := make([]NSGoComponent, 0, len(baseItems)+24)
+		combined = append(combined, baseItems...)
+		combined = append(combined, defaultNSGoBuiltinUIComponents()...)
+		baseItems = combined
+	}
+	return baseItems
+}
+
 // Components returns the filtered NSGo components view state, including target project info and installed map.
 func (l *Launcher) Components() ComponentsState {
 	l.mu.Lock()
@@ -669,24 +696,7 @@ func (l *Launcher) Components() ComponentsState {
 	}
 	q := strings.ToLower(strings.TrimSpace(l.componentQuery))
 
-	baseItems := l.components
-	if len(baseItems) == 0 {
-		baseItems = defaultNSGoRegistryComponents()
-	}
-	// Always include the 24 built-in `nsgo/ui` components if not already merged.
-	hasBuiltin := false
-	for _, it := range baseItems {
-		if it.Kind == ComponentKindBuiltin {
-			hasBuiltin = true
-			break
-		}
-	}
-	if !hasBuiltin {
-		combined := make([]NSGoComponent, 0, len(baseItems)+24)
-		combined = append(combined, baseItems...)
-		combined = append(combined, defaultNSGoBuiltinUIComponents()...)
-		baseItems = combined
-	}
+	baseItems := l.allComponentsLocked()
 
 	kindCounts := map[string]int{
 		string(ComponentKindCopyable): 0,
@@ -834,6 +844,41 @@ func (l *Launcher) Components() ComponentsState {
 		installedCopy[k] = v
 	}
 
+	var (
+		selComp       NSGoComponent
+		hasSel        bool
+		readmeText    string
+		readmeSource  string
+		readmeLoading bool
+	)
+	if l.componentSelID != "" {
+		for _, c := range baseItems {
+			if c.ID == l.componentSelID || c.Slug == l.componentSelID {
+				selComp = c
+				hasSel = true
+				break
+			}
+		}
+		if hasSel {
+			cacheKey := selComp.ID + ":" + string(l.cfg.Language)
+			if ent, ok := l.componentReadmes[cacheKey]; ok {
+				readmeText = ent.Markdown
+				readmeSource = ent.Source
+				readmeLoading = ent.Loading
+			}
+			if strings.TrimSpace(readmeText) == "" {
+				readmeText = componentDefaultReadme(selComp, l.cfg.Language)
+			}
+			if readmeSource == "" {
+				if selComp.Repo != "" && !strings.EqualFold(selComp.Repo, "nsgo-dev/nsgo") {
+					readmeSource = "github.com/" + selComp.Repo
+				} else {
+					readmeSource = "NSGo SDK · README.md"
+				}
+			}
+		}
+	}
+
 	return ComponentsState{
 		Items:             filtered,
 		AllCount:          len(baseItems),
@@ -841,6 +886,12 @@ func (l *Launcher) Components() ComponentsState {
 		Kind:              kind,
 		Surface:           surface,
 		Query:             l.componentQuery,
+		SelectedID:        selComp.ID,
+		Selected:          selComp,
+		HasSelected:       hasSel,
+		Readme:            readmeText,
+		ReadmeSource:      readmeSource,
+		ReadmeLoading:     readmeLoading,
 		TargetProjectID:   targetID,
 		TargetProjectName: targetName,
 		TargetProjectDir:  targetDir,
@@ -1024,13 +1075,94 @@ func (l *Launcher) SetComponentTargetProject(projectID string) {
 	l.RefreshTargetProjectComponents()
 }
 
+// OpenComponentDetail opens the detail & README view for a component ID or slug.
+func (l *Launcher) OpenComponentDetail(id string) {
+	l.mu.Lock()
+	var comp NSGoComponent
+	found := false
+	for _, c := range l.allComponentsLocked() {
+		if c.ID == id || c.Slug == id {
+			comp = c
+			found = true
+			break
+		}
+	}
+	if !found {
+		l.mu.Unlock()
+		return
+	}
+	l.componentSelID = comp.ID
+	lang := l.cfg.Language
+	cacheKey := comp.ID + ":" + string(lang)
+	if l.componentReadmes == nil {
+		l.componentReadmes = make(map[string]componentReadmeEntry)
+	}
+	ent, hasEntry := l.componentReadmes[cacheKey]
+	if !hasEntry || strings.TrimSpace(ent.Markdown) == "" {
+		ent.Markdown = componentDefaultReadme(comp, lang)
+		if comp.Repo != "" && !strings.EqualFold(comp.Repo, "nsgo-dev/nsgo") {
+			ent.Source = "github.com/" + comp.Repo
+		} else {
+			ent.Source = "NSGo SDK · README.md"
+		}
+	}
+	fetchFn := l.hooks.FetchComponentReadme
+	async := l.asyncHooks
+	needFetch := fetchFn != nil && !hasEntry
+	if needFetch {
+		ent.Loading = true
+	}
+	l.componentReadmes[cacheKey] = ent
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+
+	if !needFetch {
+		return
+	}
+	run := func() {
+		md, src, err := fetchFn(comp, lang)
+		l.mu.Lock()
+		if l.componentReadmes == nil {
+			l.componentReadmes = make(map[string]componentReadmeEntry)
+		}
+		cur := l.componentReadmes[cacheKey]
+		cur.Loading = false
+		if err == nil && strings.TrimSpace(md) != "" {
+			cur.Markdown = md
+			if src != "" {
+				cur.Source = src
+			}
+		}
+		l.componentReadmes[cacheKey] = cur
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+	}
+	if async {
+		go run()
+	} else {
+		run()
+	}
+}
+
+// CloseComponentDetail returns from the component README detail view to the grid.
+func (l *Launcher) CloseComponentDetail() {
+	l.mu.Lock()
+	if l.componentSelID == "" {
+		l.mu.Unlock()
+		return
+	}
+	l.componentSelID = ""
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
+}
+
 func (l *Launcher) resolveComponentAndTargetLocked(id string) (NSGoComponent, Project, bool, bool) {
 	var comp NSGoComponent
 	foundComp := false
-	list := l.components
-	if len(list) == 0 {
-		list = defaultNSGoRegistryComponents()
-	}
+	list := l.allComponentsLocked()
 	for _, c := range list {
 		if c.ID == id || c.Slug == id {
 			comp = c

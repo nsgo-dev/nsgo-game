@@ -33,6 +33,11 @@ func pageRouteKey(l *Launcher) string {
 			return prefix + "community:" + cs.SelectedSlug
 		}
 		return prefix + "community"
+	case ViewComponents:
+		if cs := l.Components(); cs.HasSelected {
+			return prefix + "component:" + cs.SelectedID
+		}
+		return prefix + "components"
 	case ViewPluginHost:
 		if pv, ok := l.ActivePluginView(); ok {
 			return prefix + "plugin-host:" + pv.ID

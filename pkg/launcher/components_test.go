@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -381,6 +382,146 @@ func TestEmbeddedComponentPreviewsCoverAllCopyablesAndModules(t *testing.T) {
 	}
 }
 
+func TestComponentDefaultReadmeCoversAll62Components(t *testing.T) {
+	all := make([]NSGoComponent, 0, 62)
+	all = append(all, defaultNSGoRegistryComponents()...)
+	all = append(all, defaultNSGoBuiltinUIComponents()...)
+	for _, slug := range knownAwesomeUISlugs {
+		all = append(all, NSGoComponent{
+			ID:          "ui:" + slug,
+			Slug:        slug,
+			Name:        titleFromSlug(slug),
+			Kind:        ComponentKindUI,
+			ModulePath:  "github.com/example/" + slug,
+			ImportPath:  "github.com/example/" + slug,
+			InstallSpec: "github.com/example/" + slug,
+			Summary:     map[string]string{"zh-CN": "摘要", "en": "Summary"},
+		})
+	}
+	for _, slug := range knownAwesomePluginSlugs {
+		if slug == "ui-chat" || slug == "filepicker" {
+			continue
+		}
+		all = append(all, NSGoComponent{
+			ID:         "module:" + slug,
+			Slug:       slug,
+			Name:       titleFromSlug(slug),
+			Kind:       ComponentKindModule,
+			Package:    "base/" + slug,
+			ImportPath: "github.com/nsgo-dev/nsgo/base/" + slug,
+			Summary:    map[string]string{"zh-CN": "模块摘要", "en": "Module summary"},
+		})
+	}
+	if len(all) != 62 {
+		t.Fatalf("expected 62 components in readme coverage test, got %d", len(all))
+	}
+
+	for _, c := range all {
+		for _, lang := range []Language{LanguageZH, LanguageEN} {
+			md := componentDefaultReadme(c, lang)
+			if !strings.Contains(md, "# "+c.Name) {
+				t.Fatalf("readme for %s (%s) missing title heading", c.ID, lang)
+			}
+			if !strings.Contains(md, "## ") {
+				t.Fatalf("readme for %s (%s) missing section heading", c.ID, lang)
+			}
+			if !strings.Contains(md, "```") {
+				t.Fatalf("readme for %s (%s) missing fenced code block", c.ID, lang)
+			}
+			blocks := parseMarkdownBlocks(md)
+			hasCode := false
+			hasList := false
+			for _, b := range blocks {
+				if b.Kind == mdCode && strings.TrimSpace(b.Text) != "" {
+					hasCode = true
+				}
+				if b.Kind == mdList && len(b.Items) > 0 {
+					hasList = true
+				}
+			}
+			if !hasCode || !hasList {
+				t.Fatalf("readme for %s (%s) missing parsed code (%v) or features list (%v)", c.ID, lang, hasCode, hasList)
+			}
+		}
+	}
+
+	// Verify parser handles frontmatter, blockquotes, tables, and rules cleanly.
+	sample := `---
+title: Demo
+---
+
+# Demo Kit
+
+> Official note line.
+
+| Option | Default |
+| --- | --- |
+| Theme | Light |
+
+---
+
+` + "```go\nfmt.Println(\"ok\")\n```\n"
+	blocks := parseMarkdownBlocks(sample)
+	kinds := map[mdBlockKind]bool{}
+	for _, b := range blocks {
+		kinds[b.Kind] = true
+	}
+	for _, want := range []mdBlockKind{mdHeading, mdQuote, mdTable, mdRule, mdCode} {
+		if !kinds[want] {
+			t.Fatalf("parseMarkdownBlocks missing expected block kind %d", want)
+		}
+	}
+}
+
+func TestFetchGitHubReadmeAndOpenComponentDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oneo-me/nsgo-media/master/README.md":
+			_, _ = w.Write([]byte("# NSGo Media\n\nLive GitHub README content for media playback.\n\n```go\nimport \"github.com/oneo-me/nsgo-media\"\n```\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Verifies main -> master fallback.
+	md, err := fetchGitHubReadme(context.Background(), srv.URL, "oneo-me/nsgo-media")
+	if err != nil {
+		t.Fatalf("fetchGitHubReadme failed: %v", err)
+	}
+	if !strings.Contains(md, "Live GitHub README content") {
+		t.Fatalf("unexpected fetched readme: %q", md)
+	}
+
+	l := New(Options{
+		SeedDefaults: true,
+		Hooks: Hooks{
+			FetchComponentReadme: func(comp NSGoComponent, lang Language) (string, string, error) {
+				if comp.Slug == "ui-button" {
+					return "# Button Live\n\nCustom fetched README body.\n\n```go\nui.Button{Text: \"Hi\"}\n```\n", "test://button/README.md", nil
+				}
+				return componentDefaultReadme(comp, lang), "NSGo SDK · README.md", nil
+			},
+		},
+	})
+	l.SetMode(ModeApp)
+	l.Navigate(ViewComponents)
+	l.OpenComponentDetail("builtin:ui-button")
+
+	cs := l.Components()
+	if !cs.HasSelected || cs.Selected.ID != "builtin:ui-button" {
+		t.Fatalf("expected builtin:ui-button selected, got %+v", cs)
+	}
+	if !strings.Contains(cs.Readme, "Custom fetched README body") || cs.ReadmeSource != "test://button/README.md" {
+		t.Fatalf("expected fetched readme & source, got %q / %q", cs.Readme, cs.ReadmeSource)
+	}
+
+	l.CloseComponentDetail()
+	if l.Components().HasSelected {
+		t.Fatalf("expected CloseComponentDetail to clear selection")
+	}
+}
+
 func TestComponentsLiveMacOSVisualAcceptance(t *testing.T) {
 	outDir := os.Getenv("COMPONENTS_VISUAL_OUT")
 	if outDir == "" {
@@ -425,4 +566,16 @@ func TestComponentsLiveMacOSVisualAcceptance(t *testing.T) {
 	app.Settle()
 	time.Sleep(400 * time.Millisecond)
 	app.Screenshot("04-components-dark-all")
+
+	l.SetTheme(ThemeLight)
+	l.OpenComponentDetail("module:datatable")
+	app.Settle()
+	time.Sleep(500 * time.Millisecond)
+	app.Screenshot("05-components-light-readme")
+
+	l.SetTheme(ThemeDark)
+	l.OpenComponentDetail("builtin:ui-button")
+	app.Settle()
+	time.Sleep(500 * time.Millisecond)
+	app.Screenshot("06-components-dark-readme")
 }

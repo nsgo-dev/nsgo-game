@@ -14,6 +14,10 @@ func componentsView(l *Launcher) core.Node {
 	lang := l.Language()
 	zh := lang != LanguageEN
 
+	if cs.HasSelected {
+		return componentDetailView(l, cs, cs.Selected, lang, zh)
+	}
+
 	// Header: Title + quiet count on left, compact target project + Diff + Refresh on right.
 	titleKids := []core.Node{
 		core.Text{Content: l.tr("组件", "Components"), Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
@@ -410,7 +414,7 @@ func componentIconFor(c NSGoComponent) func() *core.SVG {
 	return lucide.Package
 }
 
-func componentPreviewBanner(c NSGoComponent) core.Node {
+func componentPreviewBanner(c NSGoComponent, bottomBorder bool) core.Node {
 	var inner core.Node
 	switch {
 	case c.ScreenshotURL != "":
@@ -441,15 +445,18 @@ func componentPreviewBanner(c NSGoComponent) core.Node {
 			}
 		}
 	}
+	st := core.Style{
+		Width:       core.Pct(100),
+		AspectRatio: 16.0 / 9.0,
+		Background:  colSidebar,
+		Overflow:    core.Hidden,
+	}
+	if bottomBorder {
+		st.Borders = core.Edges{Bottom: 1}
+		st.BorderColor = colCardBorder
+	}
 	return core.View{
-		Style: core.Style{
-			Width:       core.Pct(100),
-			AspectRatio: 16.0 / 9.0,
-			Background:  colSidebar,
-			Overflow:    core.Hidden,
-			Borders:     core.Edges{Bottom: 1},
-			BorderColor: colCardBorder,
-		},
+		Style:    st,
 		Children: []core.Node{inner},
 	}
 }
@@ -668,12 +675,10 @@ func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lan
 					l.AddComponentToProject(comp.ID)
 				}
 			}))
-			if comp.DocsURL != "" {
-				footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
-					l.OpenURL(comp.DocsURL)
-				}))
-			}
 		}
+		footerRight = append(footerRight, componentIconBtn("comp-readme-"+comp.Slug, lucide.BookOpen, 28, func() {
+			l.OpenComponentDetail(comp.ID)
+		}))
 	case comp.ModulePath != "":
 		if isInstalled {
 			rmLbl := l.tr("移除", "Remove")
@@ -696,11 +701,9 @@ func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lan
 				}
 			}))
 		}
-		if comp.DocsURL != "" {
-			footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
-				l.OpenURL(comp.DocsURL)
-			}))
-		}
+		footerRight = append(footerRight, componentIconBtn("comp-readme-"+comp.Slug, lucide.BookOpen, 28, func() {
+			l.OpenComponentDetail(comp.ID)
+		}))
 	default:
 		copyLbl := l.tr("复制 import", "Copy")
 		copyIcon := lucide.Copy
@@ -711,11 +714,9 @@ func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lan
 		footerRight = append(footerRight, componentActionBtn("comp-copy-"+comp.Slug, copyLbl, copyIcon, false, func() {
 			l.CopySnippet(copyKey, comp.ImportPath)
 		}))
-		if comp.DocsURL != "" {
-			footerRight = append(footerRight, componentIconBtn("comp-docs-"+comp.Slug, lucide.ExternalLink, 28, func() {
-				l.OpenURL(comp.DocsURL)
-			}))
-		}
+		footerRight = append(footerRight, componentIconBtn("comp-readme-"+comp.Slug, lucide.BookOpen, 28, func() {
+			l.OpenComponentDetail(comp.ID)
+		}))
 	}
 
 	return core.View{
@@ -730,28 +731,37 @@ func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lan
 			Hover:        &core.Style{BorderColor: colHoverCardRim},
 		},
 		Children: []core.Node{
-			componentPreviewBanner(comp),
 			core.View{
-				Style: core.Style{Padding: core.Edges{Top: 12, Right: 14, Bottom: 10, Left: 14}, Gap: 6, FlexGrow: 1},
+				TestID: "component-open-" + comp.Slug,
+				Style:  core.Style{Cursor: core.CursorPointer, FlexGrow: 1},
+				OnPress: func(core.PressEvent) {
+					l.OpenComponentDetail(comp.ID)
+				},
 				Children: []core.Node{
+					componentPreviewBanner(comp, true),
 					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+						Style: core.Style{Padding: core.Edges{Top: 12, Right: 14, Bottom: 10, Left: 14}, Gap: 6, FlexGrow: 1},
 						Children: []core.Node{
-							core.Text{
-								Content:  comp.Name,
-								MaxLines: 1,
-								Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: 14.5, FontWeight: 600, Color: colText},
-							},
 							core.View{
-								Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FlexShrink: core.Shrink(0)},
-								Children: metaRight,
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+								Children: []core.Node{
+									core.Text{
+										Content:  comp.Name,
+										MaxLines: 1,
+										Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: 14.5, FontWeight: 600, Color: colText},
+									},
+									core.View{
+										Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, FlexShrink: core.Shrink(0)},
+										Children: metaRight,
+									},
+								},
+							},
+							core.Text{
+								Content:  summary,
+								MaxLines: 2,
+								Style:    core.Style{FontSize: 12.5, Color: colSecondary, LineHeight: 18, MinHeight: core.Pt(36)},
 							},
 						},
-					},
-					core.Text{
-						Content:  summary,
-						MaxLines: 2,
-						Style:    core.Style{FontSize: 12.5, Color: colSecondary, LineHeight: 18, MinHeight: core.Pt(36)},
 					},
 				},
 			},
@@ -775,4 +785,524 @@ func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lan
 			},
 		},
 	}
+}
+
+func componentKindBadgeLabel(k ComponentKind, zh bool) string {
+	switch k {
+	case ComponentKindBuiltin:
+		if zh {
+			return "基础组件"
+		}
+		return "UI Control"
+	case ComponentKindUI:
+		if zh {
+			return "UI & 图标"
+		}
+		return "UI & Icons"
+	case ComponentKindCopyable:
+		if zh {
+			return "可复制组件"
+		}
+		return "Copyable"
+	default:
+		if zh {
+			return "模块"
+		}
+		return "Module"
+	}
+}
+
+func componentDetailView(l *Launcher, cs ComponentsState, c NSGoComponent, lang Language, zh bool) core.Node {
+	comp := c
+	lookupKey := comp.installLookupKey()
+	inst, isInstalled := cs.Installed[lookupKey]
+	if lookupKey == "" {
+		isInstalled = false
+	}
+	isBusy := cs.BusyID == comp.ID
+	anyBusy := cs.BusyID != ""
+	copyKey := "comp-detail:" + comp.ID
+	copied := l.CopiedTarget() == copyKey
+
+	summary := comp.localizedSummary(lang)
+	if summary == "" && zh {
+		summary = comp.Summary["en"]
+	}
+
+	// Back bar (left-aligned row so studioBtn never stretches full width)
+	backBar := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter},
+		Children: []core.Node{
+			studioBtn("component-detail-back", l.tr("组件", "Components"), lucide.ChevronLeft, colClear, colSecondary, colClear, 28, 6, 13, 500, func() {
+				l.CloseComponentDetail()
+			}),
+		},
+	}
+
+	// Badges next to title
+	badges := []core.Node{
+		badgePill(componentKindBadgeLabel(comp.Kind, zh), colField, colBody, false),
+		badgePill(surfaceShortLabel(comp.Surface), core.RGBA(0x2563EB, 0.14), colAccentText, true),
+	}
+	if comp.Official {
+		badges = append(badges, badgePill(l.tr("官方", "Official"), colField, colSecondary, false))
+	}
+	if comp.Stars > 0 {
+		badges = append(badges, badgePill(fmt.Sprintf("★ %d", comp.Stars), core.RGBA(0xF59E0B, 0.14), colWarn, true))
+	}
+	if isInstalled {
+		lbl := l.tr("已安装", "Installed")
+		if inst.Copyable {
+			lbl = l.tr("已复制", "Copied")
+		} else if inst.Version != "" {
+			lbl = l.tr("已安装 ", "Installed ") + inst.Version
+		}
+		badges = append(badges, badgePill(lbl, core.RGBA(0x10B981, 0.16), colLive, true))
+	}
+
+	// Header action buttons
+	var actions []core.Node
+	switch {
+	case comp.Copyable:
+		if isInstalled {
+			diffLbl := l.tr("检查差异", "Diff")
+			if isBusy {
+				diffLbl = l.tr("检查中…", "Diffing…")
+			}
+			actions = append(actions,
+				studioBtn("comp-detail-diff", diffLbl, lucide.Diff, colSurface, colText, colCardBorder, 32, 12, 12.5, 500, func() {
+					if !anyBusy {
+						l.DiffProjectComponents(comp.InstallSpec)
+					}
+				}),
+				studioBtn("comp-detail-reveal", l.tr("打开目录", "Open Folder"), lucide.FolderOpen, colSurface, colBody, colCardBorder, 32, 12, 12.5, 500, func() {
+					l.RevealInstalledComponent(lookupKey)
+				}),
+			)
+		} else {
+			addLbl := l.tr("添加到项目", "Add to Project")
+			if isBusy {
+				addLbl = l.tr("添加中…", "Adding…")
+			}
+			actions = append(actions, primaryBtn("comp-detail-add", addLbl, lucide.Plus, 32, func() {
+				if !anyBusy {
+					l.AddComponentToProject(comp.ID)
+				}
+			}))
+		}
+	case comp.ModulePath != "":
+		if isInstalled {
+			rmLbl := l.tr("从项目移除", "Remove")
+			if isBusy {
+				rmLbl = l.tr("移除中…", "Removing…")
+			}
+			actions = append(actions, outlineBtn("comp-detail-remove", rmLbl, colDanger, colCardBorder, 32, func() {
+				if !anyBusy {
+					l.RemoveComponentFromProject(comp.ID)
+				}
+			}))
+		} else {
+			addLbl := l.tr("添加到项目", "Add to Project")
+			if isBusy {
+				addLbl = l.tr("添加中…", "Adding…")
+			}
+			actions = append(actions, primaryBtn("comp-detail-add", addLbl, lucide.Plus, 32, func() {
+				if !anyBusy {
+					l.AddComponentToProject(comp.ID)
+				}
+			}))
+		}
+	default:
+		copyLbl := l.tr("复制 import", "Copy Import")
+		copyIcon := lucide.Copy
+		if copied {
+			copyLbl = l.tr("已复制", "Copied")
+			copyIcon = lucide.Check
+		}
+		actions = append(actions, primaryBtn("comp-detail-copy-import", copyLbl, copyIcon, 32, func() {
+			l.CopySnippet(copyKey, comp.ImportPath)
+		}))
+	}
+
+	if comp.DocsURL != "" {
+		actions = append(actions, studioBtn("comp-detail-docs", l.tr("官方文档", "Docs"), lucide.ExternalLink, colSurface, colBody, colCardBorder, 32, 12, 12.5, 500, func() {
+			l.OpenURL(comp.DocsURL)
+		}))
+	}
+	if comp.RepoURL != "" && comp.RepoURL != comp.DocsURL {
+		actions = append(actions, studioBtn("comp-detail-repo", "GitHub", lucide.Code, colSurface, colBody, colCardBorder, 32, 12, 12.5, 500, func() {
+			l.OpenURL(comp.RepoURL)
+		}))
+	}
+
+	header := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Wrap: core.Wrap, Gap: 12},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Gap: 8, MinWidth: core.Pt(0), FlexGrow: 1},
+				Children: []core.Node{
+					core.Text{Content: comp.Name, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
+					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 6}, Children: badges},
+				},
+			},
+			core.View{
+				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8, FlexShrink: core.Shrink(0)},
+				Children: actions,
+			},
+		},
+	}
+
+	// Metadata card on the right of hero preview
+	metaRows := []core.Node{}
+	if summary != "" {
+		metaRows = append(metaRows, core.Text{
+			Content: summary,
+			Style:   core.Style{FontSize: 13, LineHeight: 20, Color: colSecondary},
+		})
+	}
+	metaRows = append(metaRows, core.View{Style: core.Style{Height: core.Pt(1), Background: colRowBorder}})
+
+	addKV := func(k, v string, mono bool) {
+		if strings.TrimSpace(v) == "" {
+			return
+		}
+		vStyle := core.Style{FontSize: 12, Color: colText, FlexGrow: 1, MinWidth: core.Pt(0)}
+		if mono {
+			vStyle.FontFamily = monoFont
+			vStyle.FontSize = 11.5
+		}
+		metaRows = append(metaRows, core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 10},
+			Children: []core.Node{
+				core.Text{Content: k, Style: core.Style{Width: core.Pt(68), FlexShrink: core.Shrink(0), FontSize: 12, LineHeight: 18, Color: colMuted}},
+				core.Text{Content: v, MaxLines: 2, Style: vStyle},
+			},
+		})
+	}
+	if comp.ImportPath != "" {
+		addKV(l.tr("导入路径", "Import"), comp.ImportPath, true)
+	}
+	if comp.Package != "" && comp.Package != comp.ImportPath {
+		addKV(l.tr("包 / 符号", "Package"), comp.Package, true)
+	}
+	if comp.Author != "" {
+		addKV(l.tr("维护者", "Author"), comp.Author, false)
+	}
+	if comp.Repo != "" {
+		addKV(l.tr("仓库", "Repo"), comp.Repo, true)
+	}
+
+	if cmdStr := comp.installCommand(); cmdStr != "" {
+		cmdCopyKey := "comp-detail-cmd:" + comp.ID
+		cmdCopied := l.CopiedTarget() == cmdCopyKey
+		metaRows = append(metaRows, core.View{
+			TestID: "comp-detail-copy-cmd",
+			Style: core.Style{
+				Direction:    core.Row,
+				AlignItems:   core.AlignCenter,
+				Gap:          8,
+				Padding:      core.Symmetric(8, 10),
+				Background:   colSidebar,
+				BorderWidth:  1,
+				BorderColor:  colCardBorder,
+				CornerRadius: 6,
+				Cursor:       core.CursorPointer,
+				Transition:   trFast,
+				Hover:        &core.Style{BorderColor: colHoverCardRim},
+			},
+			OnPress: func(core.PressEvent) {
+				l.CopySnippet(cmdCopyKey, cmdStr)
+			},
+			Children: []core.Node{
+				core.Text{
+					Content:  cmdStr,
+					MaxLines: 1,
+					Style:    core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontFamily: monoFont, FontSize: 11.5, Color: colBody},
+				},
+				core.Icon{
+					SVG: func() *core.SVG {
+						if cmdCopied {
+							return lucide.Check()
+						}
+						return lucide.Copy()
+					}(),
+					Style: core.Style{
+						Width:      core.Pt(13),
+						Height:     core.Pt(13),
+						Color:      func() core.Color { if cmdCopied { return colLive }; return colMuted }(),
+						FlexShrink: core.Shrink(0),
+					},
+				},
+			},
+		})
+	}
+
+	if len(cs.TargetProjects) > 0 && (comp.Copyable || comp.ModulePath != "") {
+		opts := make([]ui.Option[string], 0, len(cs.TargetProjects))
+		for _, p := range cs.TargetProjects {
+			lbl := p.Name
+			if p.Kind.Effective() == ProjectKindGame {
+				lbl += " · Game"
+			}
+			opts = append(opts, ui.Option[string]{Value: p.ID, Label: lbl})
+		}
+		metaRows = append(metaRows,
+			core.View{Style: core.Style{Height: core.Pt(1), Background: colRowBorder}},
+			core.View{
+				Style: core.Style{Gap: 6},
+				Children: []core.Node{
+					core.Text{Content: l.tr("目标项目", "Target Project"), Style: core.Style{FontSize: 11.5, Color: colMuted}},
+					ui.Select[string]{
+						TestID:   "comp-detail-target-project",
+						Value:    func() string { return l.Components().TargetProjectID },
+						Options:  opts,
+						OnChange: func(v string) { l.SetComponentTargetProject(v) },
+						Style: core.Style{
+							Width:        core.Pct(100),
+							Height:       core.Pt(32),
+							Background:   colField,
+							BorderWidth:  1,
+							BorderColor:  colCardBorder,
+							CornerRadius: 6,
+							Color:        colText,
+							FontSize:     12,
+						},
+					},
+				},
+			},
+		)
+	}
+
+	hero := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignStretch, Gap: 20},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Width:        core.Pt(440),
+					FlexShrink:   core.Shrink(0),
+					CornerRadius: 10,
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					Overflow:     core.Hidden,
+					Background:   colSidebar,
+				},
+				Children: []core.Node{componentPreviewBanner(comp, false)},
+			},
+			core.View{
+				Style: core.Style{
+					FlexGrow:     1,
+					MinWidth:     core.Pt(0),
+					Background:   colSurface,
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					CornerRadius: 10,
+					Padding:      core.All(18),
+					Gap:          10,
+				},
+				Children: metaRows,
+			},
+		},
+	}
+
+	// README card
+	readmeCopyKey := "comp-readme:" + comp.ID
+	readmeCopyLbl := l.tr("复制 README", "Copy README")
+	if l.CopiedTarget() == readmeCopyKey {
+		readmeCopyLbl = l.tr("已复制", "Copied")
+	}
+
+	readmeHeaderLeft := []core.Node{
+		core.Icon{SVG: lucide.BookOpen(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), Color: colSecondary}},
+		core.Text{Content: "README.md", Style: core.Style{FontSize: 13.5, FontWeight: 600, Color: colText}},
+	}
+	if cs.ReadmeSource != "" {
+		readmeHeaderLeft = append(readmeHeaderLeft, core.Text{
+			Content: cs.ReadmeSource,
+			Style:   core.Style{FontFamily: monoFont, FontSize: 11.5, Color: colMuted},
+		})
+	}
+	if cs.ReadmeLoading {
+		readmeHeaderLeft = append(readmeHeaderLeft, core.Text{
+			Content: l.tr("正在同步上游 README…", "Syncing upstream README…"),
+			Style:   core.Style{FontSize: 11.5, Color: colAccentText},
+		})
+	}
+
+	readmeCard := core.View{
+		TestID: "component-readme-card",
+		Style: core.Style{
+			Width:        core.Pct(100),
+			Background:   colSurface,
+			BorderWidth:  1,
+			BorderColor:  colCardBorder,
+			CornerRadius: 10,
+			Overflow:     core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(10, 18),
+					Background:     colSidebar,
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colCardBorder,
+					Gap:            12,
+				},
+				Children: []core.Node{
+					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: readmeHeaderLeft},
+					outlineBtn("component-readme-copy", readmeCopyLbl, colBody, colFieldRim, 26, func() {
+						l.CopySnippet(readmeCopyKey, cs.Readme)
+					}),
+				},
+			},
+			core.View{
+				TestID:   "component-readme-body",
+				Style:    core.Style{Padding: core.Symmetric(20, 24), Gap: 12},
+				Children: renderReadmeBlocks(l, comp.ID, cs.Readme),
+			},
+		},
+	}
+
+	return core.View{
+		TestID:   "view-component-detail",
+		Style:    core.Style{Gap: 16},
+		Children: []core.Node{backBar, header, hero, readmeCard},
+	}
+}
+
+func renderReadmeBlocks(l *Launcher, compID, markdown string) []core.Node {
+	blocks := parseMarkdownBlocks(markdown)
+	if len(blocks) == 0 {
+		return []core.Node{
+			core.Text{
+				Content: l.tr("暂无 README 内容。", "No README content available."),
+				Style:   core.Style{FontSize: 13.5, Color: colMuted},
+			},
+		}
+	}
+	nodes := make([]core.Node, 0, len(blocks))
+	for i, blk := range blocks {
+		switch blk.Kind {
+		case mdHeading:
+			switch blk.Level {
+			case 1:
+				nodes = append(nodes, core.View{
+					Style: core.Style{
+						Padding:     core.Edges{Bottom: 8},
+						Borders:     core.Edges{Bottom: 1},
+						BorderColor: colRowBorder,
+					},
+					Children: []core.Node{
+						core.Text{Content: blk.Text, Style: core.Style{FontSize: 19, FontWeight: 600, Color: colText}},
+					},
+				})
+			case 2:
+				nodes = append(nodes, core.Text{
+					Content: blk.Text,
+					Style:   core.Style{FontSize: 16, FontWeight: 600, Color: colText, Margin: core.Edges{Top: 6}},
+				})
+			default:
+				nodes = append(nodes, core.Text{
+					Content: blk.Text,
+					Style:   core.Style{FontSize: 14, FontWeight: 600, Color: colText, Margin: core.Edges{Top: 4}},
+				})
+			}
+		case mdParagraph:
+			nodes = append(nodes, core.Text{
+				Content: blk.Text,
+				Style:   core.Style{FontSize: 13.5, LineHeight: 22, Color: colBody},
+			})
+		case mdCode:
+			langLbl := blk.Lang
+			if langLbl == "" {
+				langLbl = "code"
+			}
+			codeKey := fmt.Sprintf("readme-code:%s:%d", compID, i)
+			copyLbl := l.tr("复制", "Copy")
+			if l.CopiedTarget() == codeKey {
+				copyLbl = l.tr("已复制", "Copied")
+			}
+			codeText := blk.Text
+			nodes = append(nodes, docCodeBlock(
+				fmt.Sprintf("readme-copy-%d", i),
+				langLbl,
+				codeText,
+				copyLbl,
+				func() { l.CopySnippet(codeKey, codeText) },
+			))
+		case mdList:
+			items := make([]core.Node, 0, len(blk.Items))
+			for _, it := range blk.Items {
+				items = append(items, core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 8},
+					Children: []core.Node{
+						core.Text{Content: "•", Style: core.Style{FontSize: 14, FontWeight: 600, Color: colAccent, LineHeight: 21, FlexShrink: core.Shrink(0)}},
+						core.Text{Content: it, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), FontSize: 13.5, LineHeight: 21, Color: colBody}},
+					},
+				})
+			}
+			nodes = append(nodes, core.View{Style: core.Style{Gap: 5, Padding: core.Edges{Left: 4}}, Children: items})
+		case mdQuote:
+			nodes = append(nodes, core.View{
+				Style: core.Style{
+					Padding:      core.Symmetric(8, 14),
+					Background:   colField,
+					Borders:      core.Edges{Left: 3},
+					BorderColor:  colAccent,
+					CornerRadius: 4,
+				},
+				Children: []core.Node{
+					core.Text{Content: blk.Text, Style: core.Style{FontSize: 13, LineHeight: 20, Color: colSecondary}},
+				},
+			})
+		case mdTable:
+			rowNodes := make([]core.Node, 0, len(blk.Rows))
+			for rIdx, row := range blk.Rows {
+				bg := colSurface
+				fw := core.FontWeight(400)
+				fg := colBody
+				if rIdx == 0 {
+					bg = colSidebar
+					fw = 600
+					fg = colText
+				}
+				cells := make([]core.Node, 0, len(row))
+				for _, cell := range row {
+					cells = append(cells, core.Text{
+						Content: cell,
+						Style:   core.Style{FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), FontSize: 12.5, FontWeight: fw, LineHeight: 19, Color: fg},
+					})
+				}
+				rowBorder := core.Edges{}
+				if rIdx > 0 {
+					rowBorder = core.Edges{Top: 1}
+				}
+				rowNodes = append(rowNodes, core.View{
+					Style: core.Style{
+						Direction:   core.Row,
+						Gap:         12,
+						Padding:     core.Symmetric(8, 12),
+						Background:  bg,
+						Borders:     rowBorder,
+						BorderColor: colRowBorder,
+					},
+					Children: cells,
+				})
+			}
+			nodes = append(nodes, core.View{
+				Style: core.Style{
+					BorderWidth:  1,
+					BorderColor:  colCardBorder,
+					CornerRadius: 6,
+					Overflow:     core.Hidden,
+				},
+				Children: rowNodes,
+			})
+		case mdRule:
+			nodes = append(nodes, core.View{Style: core.Style{Height: core.Pt(1), Background: colRowBorder}})
+		}
+	}
+	return nodes
 }
