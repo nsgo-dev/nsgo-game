@@ -2,10 +2,24 @@ package scenemodel
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 )
+
+// ObjectError reports the object Build was building when it failed, so a caller can find the failing layer and object with errors.As instead of parsing the message. Err is the underlying failure; it often wraps a *sceneformat.FieldError with the field's document path.
+type ObjectError struct {
+	Layer  string // the layer's name
+	Object string // the object's ID
+	Err    error
+}
+
+func (e *ObjectError) Error() string {
+	return fmt.Sprintf("scenemodel: layer %q object %q: %v", e.Layer, e.Object, e.Err)
+}
+
+func (e *ObjectError) Unwrap() error { return e.Err }
 
 // objectFieldError records the object field responsible for a build failure.
 // Build attaches the object's document path before returning the error.

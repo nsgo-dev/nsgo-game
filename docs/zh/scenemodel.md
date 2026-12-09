@@ -156,6 +156,8 @@ if err != nil {
 
 对象的 `model`、`modelNode`、`modelMesh`、`morphWeights` 或 `material` 构建失败时，`Build` 返回 `*sceneformat.FieldError`，其 `Path` 以指出缺失或无效资源的字段（或 `morphWeights` 下的目标键）结尾，工具无需解析错误消息就能定位 YAML 字段。CSG 子对象继承的材质会指向声明 `material` 的祖先对象。原始原因仍在错误链中，因此 `errors.Is` 仍能识别文件不存在。
 
+图层中某个对象（包括其包络 `skin`）构建失败时，错误是 `*scenemodel.ObjectError`，其 `Layer` 和 `Object` 分别是图层名和对象 ID，工具可以用 `errors.As` 找到出错的对象，无需匹配错误消息。它包装了原始原因，因此 `errors.As` 仍能找到 `*sceneformat.FieldError`，`errors.Is` 仍能识别原始错误；消息格式为 `scenemodel: layer "<layer>" object "<id>": <cause>`。
+
 若要在运行时复用同一个 `Assets` 缓存构建单个对象或预制体子树：
 
 - `BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelResolver) (*Built, error)` 将单个对象（及其 `Children`，当 `models` 实现 `sceneformat.SceneResolver` 时自动解析 `ObjectDoc.Scene`）直接挂接到 `parent` 下，不额外包裹图层节点。

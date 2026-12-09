@@ -228,7 +228,7 @@ func (b *builder) finalizeEnvelopeSkins() error {
 				err = locateBuildError(err, ps.docPath)
 			}
 			if ps.layer != "" {
-				return fmt.Errorf("scenemodel: layer %q object %q: %w", ps.layer, ps.obj.ID, err)
+				return &ObjectError{Layer: ps.layer, Object: ps.obj.ID, Err: err}
 			}
 			return fmt.Errorf("scenemodel: object %q: %w", ps.obj.ID, err)
 		}

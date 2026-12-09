@@ -490,7 +490,7 @@ func BuildWith(doc *sceneformat.SceneDoc, parent *scene3d.Node, models ModelReso
 			path := objectDocPath(basePath, l.Objects, o)
 			if err := b.object(o, parentObj, nodes.Objects[o.ID], l.Name, path); err != nil {
 				err = locateBuildError(err, path)
-				objErr = fmt.Errorf("scenemodel: layer %q object %q: %w", l.Name, o.ID, err)
+				objErr = &ObjectError{Layer: l.Name, Object: o.ID, Err: err}
 				return false
 			}
 			return true

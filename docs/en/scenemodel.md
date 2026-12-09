@@ -156,6 +156,8 @@ if err != nil {
 
 Build failures for an object's `model`, `modelNode`, `modelMesh`, `morphWeights`, or `material` are `*sceneformat.FieldError` values. Their `Path` ends at the field (or target key under `morphWeights`) that names the missing or invalid resource, so tools can locate the YAML field without parsing the message. A material inherited by a CSG child points to the ancestor that declares `material`. The original cause remains wrapped, so `errors.Is` still recognizes missing files.
 
+An error from one object of a layer, including its envelope `skin`, is a `*scenemodel.ObjectError` whose `Layer` and `Object` name the layer and the object's ID, so a tool can find the failing object with `errors.As` instead of matching the message. It wraps the cause, so `errors.As` still finds the `*sceneformat.FieldError` and `errors.Is` the original error, and its message reads `scenemodel: layer "<layer>" object "<id>": <cause>`.
+
 To build one object or prefab subtree at run time while reusing the same `Assets` caches:
 
 - `BuildObject(o *sceneformat.ObjectDoc, parent *scene3d.Node, models ModelResolver) (*Built, error)` builds one object (and any `Children`, automatically resolving `ObjectDoc.Scene` when `models` implements `sceneformat.SceneResolver`) directly under `parent` with no wrapper layer node.

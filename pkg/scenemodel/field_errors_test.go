@@ -2,6 +2,7 @@ package scenemodel_test
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"slices"
@@ -69,5 +70,50 @@ layers:
 	want := []string{"layers", "0", "objects", "0", "material"}
 	if !slices.Equal(fe.Path, want) {
 		t.Fatalf("FieldError.Path = %q, want %q", fe.Path, want)
+	}
+}
+
+func TestBuildErrorsAreObjectErrors(t *testing.T) {
+	zero := float32(0)
+	cases := []struct {
+		name   string
+		layer  sceneformat.LayerDoc
+		models scenemodel.ModelResolver
+		object string
+		path   []string
+	}{
+		{
+			name:   "missing material",
+			layer:  sceneformat.LayerDoc{Name: `lay"er`, Objects: []sceneformat.ObjectDoc{{ID: "ok", Mesh: "box"}, {ID: `b"ad`, Mesh: "box", Material: "materials/gone.material.yaml"}}},
+			models: scenemodel.NewAssets(os.DirFS(projectDir)),
+			object: `b"ad`,
+			path:   []string{"layers", "0", "objects", "1", "material"},
+		},
+		{
+			name:   "envelope skin",
+			layer:  sceneformat.LayerDoc{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "bad_joint", ScaleX: &zero}, {ID: "leg", Mesh: "capsule", Skin: &sceneformat.SkinDoc{Joints: []string{"bad_joint"}}}}},
+			object: "leg",
+			path:   []string{"layers", "0", "objects", "1", "skin", "joints", "0"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{tc.layer}}
+			_, err := scenemodel.Build(doc, scene3d.NewNode("root"), tc.models)
+			var oe *scenemodel.ObjectError
+			if !errors.As(err, &oe) {
+				t.Fatalf("Build error = %v, want ObjectError", err)
+			}
+			if oe.Layer != tc.layer.Name || oe.Object != tc.object {
+				t.Fatalf("ObjectError = {Layer: %q, Object: %q}, want {%q, %q}", oe.Layer, oe.Object, tc.layer.Name, tc.object)
+			}
+			var fe *sceneformat.FieldError
+			if !errors.As(err, &fe) || !slices.Equal(fe.Path, tc.path) {
+				t.Fatalf("Build error = %v, want FieldError at %q", err, tc.path)
+			}
+			if want := fmt.Errorf("scenemodel: layer %q object %q: %w", tc.layer.Name, tc.object, oe.Err).Error(); err.Error() != want {
+				t.Fatalf("Build error text = %q, want the fmt.Errorf form %q", err.Error(), want)
+			}
+		})
 	}
 }
