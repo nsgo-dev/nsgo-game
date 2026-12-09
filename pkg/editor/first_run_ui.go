@@ -75,23 +75,26 @@ func FirstRunScreenView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 	})
 }
 
-// startWhatHappensNextView renders the 3-step WHAT HAPPENS NEXT strip on Step 1 of the Start Screen.
+// startWhatHappensNextView renders the 3-step WHAT HAPPENS NEXT strip on Step 1 of the Start Screen
+// as a compact horizontal stepper bar so the template gallery stays above the fold.
 func startWhatHappensNextView(p theme.Palette, ed *Editor) core.Node {
-	stepRow := func(num, title, note string) core.Node {
+	stepItem := func(num, title, note string) core.Node {
 		return core.View{
 			Style: core.Style{
-				MinHeight:  core.Pt(28),
 				Direction:  core.Row,
 				AlignItems: core.AlignCenter,
-				Gap:        12,
+				Gap:        6,
+				FlexShrink: core.Shrink(1),
 			},
 			Children: []core.Node{
 				core.View{
 					Style: core.Style{
-						Width:          core.Pt(20),
-						Height:         core.Pt(20),
-						CornerRadius:   10,
-						Background:     p.LineRaised,
+						Width:          core.Pt(18),
+						Height:         core.Pt(18),
+						CornerRadius:   9,
+						Background:     p.Panel,
+						BorderWidth:    1,
+						BorderColor:    p.LineRaised,
 						AlignItems:     core.AlignCenter,
 						JustifyContent: core.JustifyCenter,
 						FlexShrink:     core.NoShrink,
@@ -100,7 +103,7 @@ func startWhatHappensNextView(p theme.Palette, ed *Editor) core.Node {
 						core.Text{
 							Content: num,
 							Style: core.Style{
-								FontSize:   11,
+								FontSize:   10.5,
 								FontWeight: core.FontWeightSemibold,
 								Color:      p.TextSecondary,
 							},
@@ -110,17 +113,16 @@ func startWhatHappensNextView(p theme.Palette, ed *Editor) core.Node {
 				core.Text{
 					Content: title,
 					Style: core.Style{
-						Width:      core.Pt(176),
-						FontSize:   12.5,
+						FontSize:   12,
 						FontWeight: core.FontWeightMedium,
 						Color:      p.TextPrimary,
 						FlexShrink: core.NoShrink,
 					},
 				},
 				core.Text{
-					Content: note,
+					Content: "· " + note,
 					Style: core.Style{
-						FontSize: 12.5,
+						FontSize: 11.5,
 						Color:    p.TextMuted,
 					},
 				},
@@ -131,16 +133,19 @@ func startWhatHappensNextView(p theme.Palette, ed *Editor) core.Node {
 	return core.View{
 		TestID: "start-what-happens-next",
 		Style: core.Style{
-			Borders:     core.Edges{Top: 1},
+			Direction:  core.Row,
+			Wrap:       core.Wrap,
+			AlignItems: core.AlignCenter,
+			Borders:    core.Edges{Top: 1},
 			BorderColor: p.Line,
-			Padding:     core.Edges{Top: 12},
-			Gap:         6,
+			Padding:    core.Edges{Top: 10},
+			Gap:        14,
 		},
 		Children: []core.Node{
 			specSectionLabel(p, ed.T("firstRun.whatHappensNext")),
-			stepRow("1", ed.T("firstRun.step1Title"), ed.T("firstRun.step1Note")),
-			stepRow("2", ed.T("firstRun.step2Title"), ed.T("firstRun.step2Note")),
-			stepRow("3", ed.T("firstRun.step3Title"), ed.T("firstRun.step3Note")),
+			stepItem("1", ed.T("firstRun.step1Title"), ed.T("firstRun.step1Note")),
+			stepItem("2", ed.T("firstRun.step2Title"), ed.T("firstRun.step2Note")),
+			stepItem("3", ed.T("firstRun.step3Title"), ed.T("firstRun.step3Note")),
 		},
 	}
 }

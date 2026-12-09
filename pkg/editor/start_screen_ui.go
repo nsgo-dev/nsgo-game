@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/game/pkg/editor/theme"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -107,18 +108,24 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 	navBtn := func(testID, label string, active bool, icon func() *core.SVG, onPress func()) core.Node {
 		var bg core.Color
 		fg := p.TextSecondary
+		iconColor := p.TextMuted
+		weight := core.FontWeightMedium
+		hoverBg := p.Raised
 		if active {
 			bg = p.Accent.Fill
 			fg = p.TextPrimary
+			iconColor = p.Accent.Fg
+			weight = core.FontWeightSemibold
+			hoverBg = p.Accent.Fill
 		}
 		children := make([]core.Node, 0, 2)
 		if icon != nil {
 			children = append(children, core.Icon{
 				SVG: icon(),
 				Style: core.Style{
-					Width:      core.Pt(14),
-					Height:     core.Pt(14),
-					Color:      fg,
+					Width:      core.Pt(15),
+					Height:     core.Pt(15),
+					Color:      iconColor,
 					FlexShrink: core.NoShrink,
 				},
 			})
@@ -127,7 +134,7 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 			Content: label,
 			Style: core.Style{
 				FontSize:   13,
-				FontWeight: 500,
+				FontWeight: weight,
 				Color:      fg,
 			},
 		})
@@ -139,12 +146,13 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 				Direction:      core.Row,
 				AlignItems:     core.AlignCenter,
 				JustifyContent: core.JustifyStart,
-				Gap:            8,
+				Gap:            9,
 				Width:          core.Pct(100),
-				Height:         core.Pt(32),
-				Padding:        core.Symmetric(0, 12),
-				CornerRadius:   6,
+				Height:         core.Pt(34),
+				Padding:        core.Symmetric(0, 10),
+				CornerRadius:   8,
 				Background:     bg,
+				Hover:          &core.Style{Background: hoverBg},
 			},
 			OnPress:  func(core.PressEvent) { onPress() },
 			Children: children,
@@ -164,12 +172,12 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 	return core.View{
 		TestID: "start-sidebar",
 		Style: core.Style{
-			Width:       core.Pt(280),
+			Width:       core.Pt(256),
 			Height:      core.Pct(100),
 			Background:  p.Panel,
 			Borders:     core.Edges{Right: 1},
 			BorderColor: p.Line,
-			Padding:     core.All(24),
+			Padding:     core.All(18),
 			Gap:         16,
 		},
 		Children: []core.Node{
@@ -179,15 +187,46 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 					AlignItems:     core.AlignCenter,
 					JustifyContent: core.JustifySpaceBetween,
 					Gap:            8,
+					Padding:        core.Symmetric(2, 2),
 				},
 				Children: []core.Node{
-					core.Text{
-						TestID:  "start-title",
-						Content: ed.T("startScreen.title"),
+					core.View{
 						Style: core.Style{
-							FontSize:   18,
-							FontWeight: 600,
-							Color:      p.TextPrimary,
+							Direction:  core.Row,
+							AlignItems: core.AlignCenter,
+							Gap:        10,
+						},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{
+									Width:          core.Pt(26),
+									Height:         core.Pt(26),
+									CornerRadius:   7,
+									Background:     p.Accent.Fg,
+									AlignItems:     core.AlignCenter,
+									JustifyContent: core.JustifyCenter,
+									FlexShrink:     core.NoShrink,
+								},
+								Children: []core.Node{
+									core.Icon{
+										SVG: mainIconBrandMark(),
+										Style: core.Style{
+											Width:  core.Pt(14),
+											Height: core.Pt(14),
+											Color:  p.Accent.OnFill,
+										},
+									},
+								},
+							},
+							core.Text{
+								TestID:  "start-title",
+								Content: ed.T("startScreen.title"),
+								Style: core.Style{
+									FontSize:   16,
+									FontWeight: 700,
+									Color:      p.TextPrimary,
+								},
+							},
 						},
 					},
 					core.Show{
@@ -289,9 +328,10 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 								JustifyContent: core.JustifyStart,
 								Gap:            8,
 								Width:          core.Pct(100),
-								Height:         core.Pt(30),
-								Padding:        core.Symmetric(0, 12),
-								CornerRadius:   6,
+								Height:         core.Pt(32),
+								Padding:        core.Symmetric(0, 10),
+								CornerRadius:   7,
+								Hover:          &core.Style{Background: p.Raised},
 							},
 							OnPress: func(core.PressEvent) {
 								ed.report(ed.OpenStartExample(exCopy.Path))
@@ -387,6 +427,10 @@ func startRecentRow(p theme.Palette, ed *Editor, index int, entry RecentProjectE
 	}
 	entryPath := entry.Path
 	entryMissing := entry.Missing
+	monogram := "N"
+	if r, _ := utf8.DecodeRuneInString(strings.TrimSpace(entry.Name)); r != utf8.RuneError && r != 0 {
+		monogram = strings.ToUpper(string(r))
+	}
 
 	return core.View{
 		Style: core.Style{
@@ -402,9 +446,12 @@ func startRecentRow(p theme.Palette, ed *Editor, index int, entry RecentProjectE
 				Style: core.Style{
 					FlexGrow:     1,
 					FlexBasis:    core.Pt(0),
-					Padding:      core.Symmetric(8, 12),
-					CornerRadius: 6,
-					Gap:          2,
+					Direction:    core.Row,
+					AlignItems:   core.AlignCenter,
+					Padding:      core.Symmetric(8, 10),
+					CornerRadius: 8,
+					Gap:          10,
+					Hover:        &core.Style{Background: p.Raised},
 				},
 				OnPress: func(core.PressEvent) {
 					if entryMissing {
@@ -416,51 +463,85 @@ func startRecentRow(p theme.Palette, ed *Editor, index int, entry RecentProjectE
 				Children: []core.Node{
 					core.View{
 						Style: core.Style{
-							Direction:  core.Row,
-							AlignItems: core.AlignCenter,
-							Gap:        6,
+							Width:          core.Pt(30),
+							Height:         core.Pt(30),
+							CornerRadius:   7,
+							Background:     p.Raised,
+							BorderWidth:    1,
+							BorderColor:    p.LineRaised,
+							AlignItems:     core.AlignCenter,
+							JustifyContent: core.JustifyCenter,
+							FlexShrink:     core.NoShrink,
 						},
 						Children: []core.Node{
 							core.Text{
-								Content: entry.Name,
+								Content: monogram,
 								Style: core.Style{
-									FontSize:   13,
-									FontWeight: 500,
-									Color:      nameColor,
-								},
-							},
-							core.Show{
-								When: func() bool { return entryMissing },
-								Then: func(cx *core.Scope) core.Node {
-									return core.View{
-										TestID: fmt.Sprintf("start-recent-missing-%d", index),
-										Style: core.Style{
-											Background:   p.Warning.Fill,
-											BorderWidth:  1,
-											BorderColor:  p.Warning.Edge,
-											CornerRadius: 4,
-											Padding:      core.Symmetric(1, 6),
-										},
-										Children: []core.Node{
-											core.Text{
-												Content: ed.T("startScreen.missingBadge"),
-												Style: core.Style{
-													FontSize:   10,
-													FontWeight: 600,
-													Color:      p.Warning.Fg,
-												},
-											},
-										},
-									}
+									FontSize:   12.5,
+									FontWeight: 700,
+									Color:      p.Accent.Fg,
 								},
 							},
 						},
 					},
-					core.Text{
-						Content: meta,
+					core.View{
 						Style: core.Style{
-							FontSize: 11,
-							Color:    p.TextMuted,
+							FlexGrow:  1,
+							FlexBasis: core.Pt(0),
+							Gap:       2,
+						},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{
+									Direction:  core.Row,
+									AlignItems: core.AlignCenter,
+									Gap:        6,
+								},
+								Children: []core.Node{
+									core.Text{
+										Content:  entry.Name,
+										MaxLines: 1,
+										Style: core.Style{
+											FontSize:   13,
+											FontWeight: 600,
+											Color:      nameColor,
+										},
+									},
+									core.Show{
+										When: func() bool { return entryMissing },
+										Then: func(cx *core.Scope) core.Node {
+											return core.View{
+												TestID: fmt.Sprintf("start-recent-missing-%d", index),
+												Style: core.Style{
+													Background:   p.Warning.Fill,
+													BorderWidth:  1,
+													BorderColor:  p.Warning.Edge,
+													CornerRadius: 4,
+													Padding:      core.Symmetric(1, 6),
+												},
+												Children: []core.Node{
+													core.Text{
+														Content: ed.T("startScreen.missingBadge"),
+														Style: core.Style{
+															FontSize:   10,
+															FontWeight: 600,
+															Color:      p.Warning.Fg,
+														},
+													},
+												},
+											}
+										},
+									},
+								},
+							},
+							core.Text{
+								Content:  meta,
+								MaxLines: 1,
+								Style: core.Style{
+									FontSize: 11,
+									Color:    p.TextMuted,
+								},
+							},
 						},
 					},
 				},
@@ -488,19 +569,13 @@ func startRecentRow(p theme.Palette, ed *Editor, index int, entry RecentProjectE
 
 func startMainPaneView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	p := ed.Palette(cx)
-	return ui.ScrollView{
-		TestID: "start-main-scroll",
+	return core.View{
 		Style: core.Style{
 			FlexGrow:   1,
 			FlexBasis:  core.Pt(0),
 			Height:     core.Pct(100),
 			Background: p.Bg,
 		},
-		ContentStyle: core.Style{
-			Padding: core.Symmetric(24, 32),
-			Gap:     20,
-		},
-		EdgeColor: func() core.Color { return p.Bg },
 		Children: []core.Node{
 			core.Show{
 				When: func() bool {
@@ -508,17 +583,57 @@ func startMainPaneView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 					return ed.FirstRunStage() == FirstRunStageConnect
 				},
 				Then: func(cx *core.Scope) core.Node {
-					return firstRunConnectInPlaceView(cx, ed, rev)
+					return ui.ScrollView{
+						TestID: "start-main-scroll",
+						Style: core.Style{
+							FlexGrow:   1,
+							FlexBasis:  core.Pt(0),
+							Background: p.Bg,
+						},
+						ContentStyle: core.Style{
+							Padding: core.Symmetric(20, 28),
+							Gap:     18,
+						},
+						EdgeColor: func() core.Color { return p.Bg },
+						Children: []core.Node{
+							firstRunConnectInPlaceView(cx, ed, rev),
+						},
+					}
 				},
 				Else: func(cx *core.Scope) core.Node {
 					return core.View{
-						Style: core.Style{Gap: 20},
+						Style: core.Style{
+							FlexGrow:   1,
+							FlexBasis:  core.Pt(0),
+							Height:     core.Pct(100),
+							Background: p.Bg,
+						},
 						Children: []core.Node{
-							startGoToolchainNoticeView(cx, ed, rev),
-							startIdeaSectionView(cx, ed, rev),
-							startTemplatesSectionView(cx, ed, rev),
+							ui.ScrollView{
+								TestID: "start-main-scroll",
+								Style: core.Style{
+									FlexGrow:   1,
+									FlexBasis:  core.Pt(0),
+									Background: p.Bg,
+								},
+								ContentStyle: core.Style{
+									Padding: core.Symmetric(20, 28),
+									Gap:     18,
+								},
+								EdgeColor: func() core.Color { return p.Bg },
+								Children: []core.Node{
+									core.View{
+										Style: core.Style{Gap: 18},
+										Children: []core.Node{
+											startGoToolchainNoticeView(cx, ed, rev),
+											startIdeaSectionView(cx, ed, rev),
+											startTemplatesSectionView(cx, ed, rev),
+											startCreateOutputView(cx, ed, rev),
+										},
+									},
+								},
+							},
 							startCreateFormView(cx, ed, rev),
-							startCreateOutputView(cx, ed, rev),
 						},
 					}
 				},
@@ -688,24 +803,80 @@ func startIdeaSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 	p := ed.Palette(cx)
 	return core.View{
 		TestID: "start-idea-section",
-		Style:  core.Style{Gap: 12},
+		Style: core.Style{
+			Background:   p.Raised,
+			BorderWidth:  1,
+			BorderColor:  p.LineRaised,
+			CornerRadius: 12,
+			Padding:      core.Symmetric(14, 16),
+			Gap:          10,
+		},
 		Children: []core.Node{
-			core.Text{
-				Content: ed.T("startScreen.ideaHeading"),
+			core.View{
 				Style: core.Style{
-					FontSize:   20,
-					FontWeight: 600,
-					Color:      p.TextPrimary,
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Gap:            12,
+				},
+				Children: []core.Node{
+					core.Text{
+						Content: ed.T("startScreen.ideaHeading"),
+						Style: core.Style{
+							FontSize:   16,
+							FontWeight: 700,
+							Color:      p.TextPrimary,
+						},
+					},
+					core.Dynamic(func(cx *core.Scope) core.Node {
+						_ = rev.Get()
+						dotColor := p.TextFaint
+						status := ed.T("startScreen.noAgentConnected")
+						if ed.FirstRunAgentConnected() {
+							_, name, _ := ed.FirstRunConnectedAgent()
+							dotColor = p.Added.Fg
+							status = ed.T("startScreen.agentConnected", l10n.Param("name", name))
+						}
+						return core.View{
+							TestID: "start-agent-status",
+							Style: core.Style{
+								Direction:    core.Row,
+								AlignItems:   core.AlignCenter,
+								Gap:          6,
+								Background:   p.Panel,
+								BorderWidth:  1,
+								BorderColor:  p.Line,
+								CornerRadius: 999,
+								Padding:      core.Symmetric(3, 10),
+								FlexShrink:   core.NoShrink,
+							},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{
+										Width:        core.Pt(7),
+										Height:       core.Pt(7),
+										CornerRadius: 4,
+										Background:   dotColor,
+										FlexShrink:   core.NoShrink,
+									},
+								},
+								core.Text{
+									Content: status,
+									Style: core.Style{
+										FontSize: 11.5,
+										Color:    p.TextSecondary,
+									},
+								},
+							},
+						}
+					}),
 				},
 			},
 			core.View{
 				Style: core.Style{
-					Background:   p.Raised,
-					BorderWidth:  1,
-					BorderColor:  p.LineRaised,
-					CornerRadius: 12,
-					Padding:      core.All(16),
-					Gap:          12,
+					Direction:  core.Row,
+					AlignItems: core.AlignCenter,
+					Gap:        10,
 				},
 				Children: []core.Node{
 					specInputField(cx, ed, ui.Input{
@@ -721,86 +892,71 @@ func startIdeaSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 							ed.SetStartProjectIdea(v)
 						},
 						Style: core.Style{
-							Width:        core.Pct(100),
+							FlexGrow:     1,
+							FlexBasis:    core.Pt(0),
+							Height:       core.Pt(46),
 							Background:   p.Panel,
 							BorderWidth:  1,
 							BorderColor:  p.LineRaised,
-							CornerRadius: 6,
+							CornerRadius: 8,
 							Color:        p.TextPrimary,
 							FontSize:     13,
 						},
 					}),
-					core.View{
+					specPanelButton(p, specPanelButtonSpec{
+						TestID:  "start-ai-btn",
+						Text:    ed.T("startScreen.startWithAI"),
+						Icon:    lucide.Sparkles,
+						Variant: specBtnAccent,
 						Style: core.Style{
-							Direction:      core.Row,
-							AlignItems:     core.AlignCenter,
-							JustifyContent: core.JustifySpaceBetween,
-							Gap:            12,
+							Height:       core.Pt(46),
+							CornerRadius: 8,
+							Padding:      core.Symmetric(0, 16),
+							FlexShrink:   core.NoShrink,
 						},
-						Children: []core.Node{
-							core.Dynamic(func(cx *core.Scope) core.Node {
-								_ = rev.Get()
-								dotColor := p.TextFaint
-								status := ed.T("startScreen.noAgentConnected")
-								if ed.FirstRunAgentConnected() {
-									_, name, _ := ed.FirstRunConnectedAgent()
-									dotColor = p.Added.Fg
-									status = ed.T("startScreen.agentConnected", l10n.Param("name", name))
-								}
-								return core.View{
-									TestID: "start-agent-status",
-									Style: core.Style{
-										Direction:  core.Row,
-										AlignItems: core.AlignCenter,
-										Gap:        6,
-										FlexGrow:   1,
-										FlexBasis:  core.Pt(0),
-									},
-									Children: []core.Node{
-										core.View{
-											Style: core.Style{
-												Width:        core.Pt(7),
-												Height:       core.Pt(7),
-												CornerRadius: 4,
-												Background:   dotColor,
-												FlexShrink:   core.NoShrink,
-											},
-										},
-										core.Text{
-											Content: status,
-											Style: core.Style{
-												FontSize: 12,
-												Color:    p.TextMuted,
-											},
-										},
-									},
-								}
-							}),
-							// Quiet/accent styling paired with Start screen Create button (Spec tokens, Dark & Light).
-							specPanelButton(p, specPanelButtonSpec{
-								TestID:  "start-ai-btn",
-								Text:    ed.T("startScreen.startWithAI"),
-								Icon:    lucide.Sparkles,
-								Variant: specBtnAccent,
-								Disabled: func() bool {
-									_ = rev.Get()
-									return ed.CreatingProject() || !ed.StartNameStatus().OK || !ed.GoToolchainOK()
-								},
-								OnPress: func() {
-									ed.report(ed.StartWithAI())
-								},
-							}),
+						Disabled: func() bool {
+							_ = rev.Get()
+							return ed.CreatingProject() || !ed.StartNameStatus().OK || !ed.GoToolchainOK()
 						},
-					},
-					startWhatHappensNextView(p, ed),
+						OnPress: func() {
+							ed.report(ed.StartWithAI())
+						},
+					}),
 				},
 			},
+			startWhatHappensNextView(p, ed),
 		},
 	}
 }
 
 func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	p := ed.Palette(cx)
+	dimButton := func(id, label string) core.Node {
+		return ui.Button{
+			TestID:  "start-filter-" + id,
+			Text:    label,
+			Variant: ui.ButtonGhost,
+			Size:    ui.SizeSmall,
+			Color: func() core.Color {
+				_ = rev.Get()
+				if ed.StartTemplateFilter() == id {
+					return p.Raised
+				}
+				return core.Color(0)
+			},
+			TextStyle: core.Style{
+				FontSize:   12,
+				FontWeight: 600,
+				Color:      p.TextPrimary,
+			},
+			Style: core.Style{
+				Height:       core.Pt(26),
+				CornerRadius: 6,
+				Padding:      core.Symmetric(0, 12),
+			},
+			OnPress: func() { ed.SetStartTemplateFilter(id) },
+		}
+	}
 	chipButton := func(testID, label string, active func() bool, onPress func()) core.Node {
 		return ui.Button{
 			TestID:  testID,
@@ -812,30 +968,20 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 				if active() {
 					return p.Accent.Fill
 				}
-				return p.Raised
+				return core.Color(0)
 			},
 			TextStyle: core.Style{
-				FontSize:   12,
+				FontSize:   11.5,
 				FontWeight: 500,
-				Color:      p.TextPrimary,
+				Color:      p.TextSecondary,
 			},
 			Style: core.Style{
-				Height:       core.Pt(26),
-				CornerRadius: 6,
-				Padding:      core.Symmetric(0, 10),
-				BorderWidth:  1,
-				BorderColor:  p.LineRaised,
+				Height:       core.Pt(24),
+				CornerRadius: 999,
+				Padding:      core.Symmetric(0, 9),
 			},
 			OnPress: onPress,
 		}
-	}
-	filterChip := func(id, label string) core.Node {
-		return chipButton(
-			"start-filter-"+id,
-			label,
-			func() bool { return ed.StartTemplateFilter() == id },
-			func() { ed.SetStartTemplateFilter(id) },
-		)
 	}
 	filterGroupRow := func(testID, heading string, chips []core.Node) core.Node {
 		return core.View{
@@ -844,16 +990,16 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 				Direction:  core.Row,
 				Wrap:       core.Wrap,
 				AlignItems: core.AlignCenter,
-				Gap:        6,
+				Gap:        4,
 			},
 			Children: append([]core.Node{
 				core.Text{
 					Content: heading,
 					Style: core.Style{
-						FontSize:   11.5,
-						FontWeight: 500,
-						Color:      p.TextMuted,
-						MinWidth:   core.Pt(68),
+						FontSize:   11,
+						FontWeight: 600,
+						Color:      p.TextFaint,
+						MinWidth:   core.Pt(34),
 					},
 				},
 			}, chips...),
@@ -874,37 +1020,51 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 			core.View{
 				Style: core.Style{
 					Direction:      core.Row,
-					AlignItems:     core.AlignEnd,
+					AlignItems:     core.AlignCenter,
 					JustifyContent: core.JustifySpaceBetween,
 					Gap:            12,
 				},
 				Children: []core.Node{
 					core.View{
-						Style: core.Style{Gap: 4},
+						Style: core.Style{
+							Direction:  core.Row,
+							AlignItems: core.AlignCenter,
+							Gap:        10,
+						},
 						Children: []core.Node{
 							core.Text{
 								Content: ed.T("startScreen.templatesHeading"),
 								Style: core.Style{
-									FontSize:   14,
-									FontWeight: 600,
+									FontSize:   15,
+									FontWeight: 700,
 									Color:      p.TextPrimary,
 								},
 							},
 							core.Text{
 								Content: ed.T("startScreen.templatesSubtitle"),
 								Style: core.Style{
-									FontSize: 12.5,
+									FontSize: 12,
 									Color:    p.TextMuted,
 								},
 							},
 						},
 					},
 					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 6},
+						Style: core.Style{
+							Direction:    core.Row,
+							AlignItems:   core.AlignCenter,
+							Gap:          2,
+							Background:   p.Panel,
+							BorderWidth:  1,
+							BorderColor:  p.Line,
+							CornerRadius: 8,
+							Padding:      core.All(2),
+							FlexShrink:   core.NoShrink,
+						},
 						Children: []core.Node{
-							filterChip("all", ed.T("startScreen.filterAll")),
-							filterChip("2d", "2D"),
-							filterChip("3d", "3D"),
+							dimButton("all", ed.T("startScreen.filterAll")),
+							dimButton("2d", "2D"),
+							dimButton("3d", "3D"),
 						},
 					},
 				},
@@ -943,6 +1103,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					}
 					rows = append(rows, filterGroupRow("start-filter-genres", ed.T("startScreen.filterGenre"), chips))
 				}
+				var secondaryRow []core.Node
 				if len(orientations) > 0 {
 					chips := make([]core.Node, 0, len(orientations)+1)
 					chips = append(chips, chipButton(
@@ -966,9 +1127,19 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 						))
 					}
-					rows = append(rows, filterGroupRow("start-filter-orientations", ed.T("startScreen.filterOrientation"), chips))
+					secondaryRow = append(secondaryRow, filterGroupRow("start-filter-orientations", ed.T("startScreen.filterOrientation"), chips))
 				}
 				if len(inputs) > 0 {
+					if len(secondaryRow) > 0 {
+						secondaryRow = append(secondaryRow, core.View{
+							Style: core.Style{
+								Width:      core.Pt(1),
+								Height:     core.Pt(14),
+								Background: p.Line,
+								FlexShrink: core.NoShrink,
+							},
+						})
+					}
 					chips := make([]core.Node, 0, len(inputs)+1)
 					chips = append(chips, chipButton(
 						"start-filter-input-all",
@@ -991,11 +1162,29 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 						))
 					}
-					rows = append(rows, filterGroupRow("start-filter-inputs", ed.T("startScreen.filterInput"), chips))
+					secondaryRow = append(secondaryRow, filterGroupRow("start-filter-inputs", ed.T("startScreen.filterInput"), chips))
+				}
+				if len(secondaryRow) > 0 {
+					rows = append(rows, core.View{
+						Style: core.Style{
+							Direction:  core.Row,
+							Wrap:       core.Wrap,
+							AlignItems: core.AlignCenter,
+							Gap:        12,
+						},
+						Children: secondaryRow,
+					})
 				}
 				return core.View{
-					TestID:   "start-filter-facets",
-					Style:    core.Style{Gap: 8},
+					TestID: "start-filter-facets",
+					Style: core.Style{
+						Background:   p.Panel,
+						BorderWidth:  1,
+						BorderColor:  p.Line,
+						CornerRadius: 10,
+						Padding:      core.Symmetric(8, 12),
+						Gap:          6,
+					},
 					Children: rows,
 				}
 			}),
@@ -1054,23 +1243,57 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					title := tmpl.DisplayTitleFor(lang)
 					summary := tmpl.SummaryFor(lang)
 					isSelected := tmpl.Name == selected
+					cardBg := p.Raised
 					borderColor := p.LineRaised
 					borderWidth := core.Points(1)
 					if isSelected {
 						borderColor = p.Accent.Edge
 						borderWidth = 2
+						cardBg = theme.CompositeOver(ui.Alpha(p.Accent.Fg, 0.05), p.Raised)
+					}
+					titleRowChildren := []core.Node{
+						core.Text{
+							TestID:   "start-template-title-" + tmpl.Name,
+							Content:  title,
+							MaxLines: 1,
+							Style: core.Style{
+								FontSize:   13.5,
+								FontWeight: 600,
+								Color:      p.TextPrimary,
+								FlexGrow:   1,
+								FlexBasis:  core.Pt(0),
+							},
+						},
+					}
+					if tmpl.Genre != "" {
+						titleRowChildren = append(titleRowChildren, core.Text{
+							Content: filterOptionLabel("startScreen.filterGenre", tmpl.Genre),
+							Style: core.Style{
+								FontSize:     10.5,
+								FontWeight:   500,
+								Color:        p.TextMuted,
+								Background:   p.Panel,
+								CornerRadius: 4,
+								Padding:      core.Symmetric(1, 6),
+								FlexShrink:   core.NoShrink,
+							},
+						})
 					}
 					cards = append(cards, core.View{
 						TestID: "start-template-" + tmpl.Name,
 						Role:   core.RoleButton,
 						Label:  ed.T("startScreen.selectTemplateLabel", l10n.Param("title", title)),
 						Style: core.Style{
-							Width:        core.Pt(220),
-							Background:   p.Raised,
+							FlexGrow:     1,
+							FlexBasis:    core.Pt(268),
+							MinWidth:     core.Pt(240),
+							MaxWidth:     core.Pt(360),
+							Background:   cardBg,
 							BorderWidth:  borderWidth,
 							BorderColor:  borderColor,
 							CornerRadius: 12,
 							Overflow:     core.Hidden,
+							Hover:        &core.Style{BorderColor: p.Accent.Edge},
 						},
 						OnPress: func(core.PressEvent) {
 							ed.SelectProjectTemplate(tmpl.Name)
@@ -1078,29 +1301,29 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{
-									Height:         core.Pt(56),
+									Height:         core.Pt(132),
 									Background:     templateSwatchColor(p, tmpl.Name),
 									Padding:        core.All(8),
-									JustifyContent: core.JustifyEnd,
-									AlignItems:     core.AlignStart,
+									JustifyContent: core.JustifyStart,
+									AlignItems:     core.AlignEnd,
 									Overflow:       core.Hidden,
 								},
 								Children: append(startTemplateCoverNodes(tmpl),
 									core.View{
 										Style: core.Style{
-											Background:   p.Panel,
+											Background:   ui.Alpha(p.Panel, 0.90),
 											BorderWidth:  1,
 											BorderColor:  p.LineRaised,
-											CornerRadius: 4,
-											Padding:      core.Symmetric(2, 6),
+											CornerRadius: 5,
+											Padding:      core.Symmetric(2, 7),
 										},
 										Children: []core.Node{
 											core.Text{
 												Content: strings.ToUpper(tmpl.EffectiveDimension()),
 												Style: core.Style{
 													FontSize:   10,
-													FontWeight: 600,
-													Color:      p.TextSecondary,
+													FontWeight: 700,
+													Color:      p.TextPrimary,
 												},
 											},
 										},
@@ -1109,22 +1332,22 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 							core.View{
 								Style: core.Style{
-									Padding: core.All(12),
-									Gap:     4,
+									Padding: core.Symmetric(11, 13),
+									Gap:     5,
 								},
 								Children: []core.Node{
-									core.Text{
-										TestID:  "start-template-title-" + tmpl.Name,
-										Content: title,
+									core.View{
 										Style: core.Style{
-											FontSize:   13,
-											FontWeight: 600,
-											Color:      p.TextPrimary,
+											Direction:  core.Row,
+											AlignItems: core.AlignCenter,
+											Gap:        8,
 										},
+										Children: titleRowChildren,
 									},
 									core.Text{
-										TestID:  "start-template-summary-" + tmpl.Name,
-										Content: summary,
+										TestID:   "start-template-summary-" + tmpl.Name,
+										Content:  summary,
+										MaxLines: 2,
 										Style: core.Style{
 											FontSize: 12,
 											Color:    p.TextMuted,
@@ -1141,7 +1364,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					Style: core.Style{
 						Direction: core.Row,
 						Wrap:      core.Wrap,
-						Gap:       12,
+						Gap:       14,
 					},
 					Children: cards,
 				}
@@ -1174,10 +1397,12 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 	return core.View{
 		TestID: "start-create-form",
 		Style: core.Style{
+			Background:  p.Panel,
 			Borders:     core.Edges{Top: 1},
 			BorderColor: p.Line,
-			Padding:     core.Edges{Top: 16},
-			Gap:         12,
+			Padding:     core.Symmetric(12, 28),
+			Gap:         10,
+			FlexShrink:  core.NoShrink,
 		},
 		Children: []core.Node{
 			// Row 1: Name, Folder (+ Browse), Module path
@@ -1395,6 +1620,9 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 								Wrap:       core.Wrap,
 								AlignItems: core.AlignCenter,
 								Gap:        8,
+								FlexShrink: core.Shrink(1),
+								MinWidth:   core.Pt(0),
+								MaxWidth:   core.Pct(100),
 							},
 							Children: children,
 						}
