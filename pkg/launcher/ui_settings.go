@@ -298,7 +298,7 @@ func settingsView(l *Launcher) core.Node {
 			aboutSub += " · " + l.tr("最新 NSGo Game ", "Latest NSGo Game ") + latest
 		}
 		pane = settingsSectionCard(l.tr("关于", "About"),
-			settingsRow(l.tr("NSGo Game 启动器", "NSGo Game Launcher"), aboutSub,
+			settingsRow(l.tr("NSGo 启动器", "NSGo Launcher"), aboutSub,
 				secondaryBtn("settings-check-upd", updBtn, nil, 32, func() { l.CheckLauncherUpdate() })),
 			settingsRow(l.tr("文档与反馈", "Docs & Feedback"), "github.com/nsgo-dev/nsgo-game",
 				secondaryBtn("settings-open-docs", l.tr("打开文档", "Open Docs"), nil, 32, func() { l.Navigate(ViewDocs) })),

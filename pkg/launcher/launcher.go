@@ -3571,14 +3571,16 @@ func (l *Launcher) RunKilnInit(kind string) {
 		// If a real `.scene.yaml` was created inside targetDir, load it right away into Kiln!
 		createdScene := ""
 		if !seeded && targetDir != "" {
-			if entries, err := os.ReadDir(targetDir); err == nil {
-				for _, ent := range entries {
-					if !ent.IsDir() && strings.HasSuffix(strings.ToLower(ent.Name()), ".scene.yaml") {
-						createdScene = filepath.Join(targetDir, ent.Name())
-						break
-					}
+			_ = filepath.WalkDir(targetDir, func(path string, d os.DirEntry, err error) error {
+				if err != nil || d.IsDir() || createdScene != "" {
+					return nil
 				}
-			}
+				if strings.HasSuffix(strings.ToLower(d.Name()), ".scene.yaml") {
+					createdScene = path
+					return filepath.SkipAll
+				}
+				return nil
+			})
 		}
 		l.mu.Lock()
 		l.logs = append(l.logs, LogEntry{

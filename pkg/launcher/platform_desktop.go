@@ -438,8 +438,31 @@ func runKilnWith(bin, gameBin string, args []string, logf func(LogLevel, string)
 			return streamCommand(cmd, logf)
 		}
 	case "init":
-		kind, targetDir := parseKilnInitArgs(args[1:])
-		created, err := scaffoldKilnSceneAsset(expandHome(targetDir), kind)
+		kind := "scene"
+		targetDir := ""
+		for i := 1; i < len(args); i++ {
+			a := strings.TrimSpace(args[i])
+			if a == "" {
+				continue
+			}
+			if (a == "-template" || a == "--template") && i+1 < len(args) {
+				kind = strings.TrimSpace(args[i+1])
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			if kind == "scene" && i == 1 && len(args) >= 3 && !strings.HasPrefix(args[1], "-") {
+				kind = a
+				continue
+			}
+			targetDir = expandHome(a)
+		}
+		if targetDir == "" {
+			targetDir = filepath.Join("assets", kind)
+		}
+		created, err := scaffoldKilnSceneAsset(targetDir, kind)
 		if err != nil {
 			return err
 		}

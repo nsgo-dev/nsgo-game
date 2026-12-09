@@ -14,7 +14,7 @@ import (
 // It subscribes to l's state revisions and installs desktop keyboard shortcuts
 // (Ctrl+K / Cmd+K for the command palette, Ctrl+N / Cmd+N for New Project, and Escape to dismiss overlays).
 func LauncherView(cx *core.Scope, l *Launcher) core.Node {
-	desktop.SetTitle(cx, "NSGo Game Launcher")
+	desktop.SetTitle(cx, "NSGo Launcher")
 	rev := core.NewSignal(cx, l.Revision())
 	unsub := l.Subscribe(func() {
 		cx.Post(func() {
@@ -227,7 +227,7 @@ func sidebarView(l *Launcher) core.Node {
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 4},
 						Children: []core.Node{
 							core.Text{Content: "NSGo", Style: core.Style{FontSize: 18, FontWeight: 700, Color: colText}},
-							core.Text{Content: "Game", Style: core.Style{FontSize: 18, FontWeight: 500, Color: colMuted}},
+							core.Text{Content: "Launcher", Style: core.Style{FontSize: 18, FontWeight: 500, Color: colMuted}},
 						},
 					},
 				},
