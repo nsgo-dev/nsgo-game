@@ -455,11 +455,11 @@ nodes:
       "y": 0.5
 ```
 
-Load and bind the screen's clips with `animclip.ScreenAnimations(lib)` (or manually with `animclip.NewPlayerProps(clip, animclip.ScreenProperties(), animclip.BindScreen(screen))`), play them with `screen.Play("reward_in")`, advance playing clips on each fixed step with `screen.Update(dt)`, and handle sound or gameplay cues in `screen.OnEvent`:
+Load and bind the screen's clips with `uiassets.ScreenAnimations(lib)` (or manually with `animclip.NewPlayerProps(clip, animclip.ScreenProperties(), uiassets.BindScreen(screen))`), play them with `screen.Play("reward_in")`, advance playing clips on each fixed step with `screen.Update(dt)`, and handle sound or gameplay cues in `screen.OnEvent`:
 
 ```go
 screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
-	Animations: animclip.ScreenAnimations(lib),
+	Animations: uiassets.ScreenAnimations(lib),
 	OnEvent: func(name string) {
 		if name == "fanfare" {
 			mixer.Play(fanfareSound)
@@ -587,7 +587,7 @@ nodes:
     variation: danger_button
 ```
 
-`BuildScreen` loads the theme through `ScreenBuildOptions.Themes`, and the theme it returns replaces `ScreenBuildOptions.Theme`; `resource.ScreenThemes(lib, nil, images)` loads it from a `resource.Library` over `DefaultTheme` at `DefaultScreenFontSize` and wires `Theme.WithReload`, so both newly built and already built screens restyle automatically whenever `lib.Reload` advances `lib.Revision()` (call `BuiltScreen.ReloadTheme()` to re-run a custom `Themes` loader manually). Without `Themes` the field is not loaded. Instanced fragments and list items draw with the theme of the screen that instances them. A node's own `textColor` and `background` still win over its style, as they do for widgets built in Go.
+`BuildScreen` loads the theme through `ScreenBuildOptions.Themes`, and the theme it returns replaces `ScreenBuildOptions.Theme`; `uiassets.ScreenThemes(lib, nil, images)` loads it from a `resource.Library` over `DefaultTheme` at `DefaultScreenFontSize` and wires `Theme.WithReload`, so both newly built and already built screens restyle automatically whenever `lib.Reload` advances `lib.Revision()` (call `BuiltScreen.ReloadTheme()` to re-run a custom `Themes` loader manually). Without `Themes` the field is not loaded. Instanced fragments and list items draw with the theme of the screen that instances them. A node's own `textColor` and `background` still win over its style, as they do for widgets built in Go.
 
 ### Validation (`game check`) and safe refactoring (`tooling/refs`, `game mv`)
 

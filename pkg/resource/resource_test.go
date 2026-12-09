@@ -2,6 +2,7 @@ package resource_test
 
 import (
 	"bytes"
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"math"
 	"os"
 	"path/filepath"
@@ -378,7 +379,7 @@ func TestThemeApplyOverridesOnlySetFields(t *testing.T) {
 	}
 	base := gameui.DefaultTheme()
 	base.Font.Italic = true
-	got := th.Apply(base)
+	got := uiassets.ApplyTheme(th, base, nil)
 	if got.PanelBackground != core.RGB(0x10141c) || got.Accent != core.RGB(0xf97316) || got.Text != core.RGB(0xfafafa) {
 		t.Fatal("Apply did not set the theme's colors")
 	}

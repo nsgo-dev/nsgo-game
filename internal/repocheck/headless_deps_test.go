@@ -125,3 +125,25 @@ func TestAssetsDoesNotImportNetHTTP(t *testing.T) {
 		})
 	}
 }
+
+// TestScenePackagesDoNotLinkWindowing fails when a package a headless scene renderer such as Kiln uses links NSGo's windowing and UI packages or gameui, which import them (#3670). gameui glue for these packages lives in pkg/gameui/uiassets.
+func TestScenePackagesDoNotLinkWindowing(t *testing.T) {
+	forbidden := []string{"github.com/nsgo-dev/nsgo/desktop", "github.com/nsgo-dev/nsgo/ui", "github.com/nsgo-dev/game/pkg/gameui"}
+	for _, pattern := range []string{"./pkg/resource", "./pkg/animclip", "./pkg/sceneformat", "./pkg/scenemodel"} {
+		cmd := exec.Command("go", "list", "-deps", pattern)
+		cmd.Env = append(os.Environ(), "GOFLAGS=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps %s: %v\n%s", pattern, err, out)
+		}
+		var deps []string
+		for line := range strings.Lines(string(out)) {
+			if dep := strings.TrimSpace(line); slices.Contains(forbidden, dep) {
+				deps = append(deps, dep)
+			}
+		}
+		if len(deps) > 0 {
+			t.Errorf("%s must not link windowing or UI packages, but pulls in: %s", pattern, strings.Join(deps, ", "))
+		}
+	}
+}

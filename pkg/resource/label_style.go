@@ -1,7 +1,6 @@
 package resource
 
 import (
-	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
@@ -112,53 +111,6 @@ func (s *LabelStyle) Effects() text.TextEffects {
 		}
 	}
 	return fx
-}
-
-// ApplyLabel applies s's font, size, color, and text effects onto l.
-// Fields left unset in s preserve l's existing values.
-func (s *LabelStyle) ApplyLabel(l *gameui.Label) {
-	if s == nil || l == nil {
-		return
-	}
-	if s.Font != "" {
-		l.Font.Family = s.Font
-	}
-	if s.Size > 0 {
-		l.Font.Size = core.Points(s.Size)
-	}
-	if w, ok := fontWeights[s.Weight]; ok {
-		l.Font.Weight = w
-	}
-	if s.Italic {
-		l.Font.Italic = true
-	}
-	if s.Color != "" {
-		if c, err := core.ParseColor(s.Color); err == nil {
-			l.Color = c
-		}
-	}
-	fx := s.Effects()
-	if fx.Outline > 0 {
-		l.Effects.Outline = fx.Outline
-	}
-	if fx.OutlineColor != 0 {
-		l.Effects.OutlineColor = fx.OutlineColor
-	}
-	if fx.Shadow != (core.Point{}) {
-		l.Effects.Shadow = fx.Shadow
-	}
-	if fx.ShadowColor != 0 {
-		l.Effects.ShadowColor = fx.ShadowColor
-	}
-	if fx.ShadowBlur > 0 {
-		l.Effects.ShadowBlur = fx.ShadowBlur
-	}
-	if fx.Underline {
-		l.Effects.Underline = true
-	}
-	if fx.Strike {
-		l.Effects.Strike = true
-	}
 }
 
 // PlatformStyle returns base with every field s sets applied.

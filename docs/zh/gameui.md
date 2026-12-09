@@ -455,11 +455,11 @@ nodes:
       "y": 0.5
 ```
 
-使用 `animclip.ScreenAnimations(lib)` 加载并绑定屏幕片段（或通过 `animclip.NewPlayerProps(clip, animclip.ScreenProperties(), animclip.BindScreen(screen))` 手动绑定），调用 `screen.Play("reward_in")` 播放、在每个固定步长调用 `screen.Update(dt)` 推进，并在 `screen.OnEvent` 中处理音效或玩法事件：
+使用 `uiassets.ScreenAnimations(lib)` 加载并绑定屏幕片段（或通过 `animclip.NewPlayerProps(clip, animclip.ScreenProperties(), uiassets.BindScreen(screen))` 手动绑定），调用 `screen.Play("reward_in")` 播放、在每个固定步长调用 `screen.Update(dt)` 推进，并在 `screen.OnEvent` 中处理音效或玩法事件：
 
 ```go
 screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
-	Animations: animclip.ScreenAnimations(lib),
+	Animations: uiassets.ScreenAnimations(lib),
 	OnEvent: func(name string) {
 		if name == "fanfare" {
 			mixer.Play(fanfareSound)
@@ -587,7 +587,7 @@ nodes:
     variation: danger_button
 ```
 
-`BuildScreen` 通过 `ScreenBuildOptions.Themes` 加载主题，返回的主题取代 `ScreenBuildOptions.Theme`；`resource.ScreenThemes(lib, nil, images)` 从 `resource.Library` 加载主题，叠加在 `DefaultScreenFontSize` 字号的 `DefaultTheme` 之上，并接入 `Theme.WithReload`，因此新构建的屏幕和已构建的屏幕都会在 `lib.Reload` 推进 `lib.Revision()` 时自动切换新外观（自定义 `Themes` 加载器也可调用 `BuiltScreen.ReloadTheme()` 手动刷新）。未设置 `Themes` 时不加载该字段。实例化的片段和列表项使用实例化它们的屏幕的主题。与 Go 中构建的控件一样，节点自己的 `textColor` 和 `background` 仍优先于样式。
+`BuildScreen` 通过 `ScreenBuildOptions.Themes` 加载主题，返回的主题取代 `ScreenBuildOptions.Theme`；`uiassets.ScreenThemes(lib, nil, images)` 从 `resource.Library` 加载主题，叠加在 `DefaultScreenFontSize` 字号的 `DefaultTheme` 之上，并接入 `Theme.WithReload`，因此新构建的屏幕和已构建的屏幕都会在 `lib.Reload` 推进 `lib.Revision()` 时自动切换新外观（自定义 `Themes` 加载器也可调用 `BuiltScreen.ReloadTheme()` 手动刷新）。未设置 `Themes` 时不加载该字段。实例化的片段和列表项使用实例化它们的屏幕的主题。与 Go 中构建的控件一样，节点自己的 `textColor` 和 `background` 仍优先于样式。
 
 ### 静态检查（`game check`）与安全重构（`tooling/refs`、`game mv`）
 

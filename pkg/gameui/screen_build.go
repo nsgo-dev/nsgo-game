@@ -278,7 +278,7 @@ type ScreenBuildOptions struct {
 	Locale string
 	// Theme optionally overrides the built Root's theme; nil uses DefaultTheme tuned for DefaultScreenFontSize and screen text measurement.
 	Theme *Theme
-	// Themes optionally loads the theme a screen file names in ScreenDoc.Theme, called with its project-relative path; the theme it returns replaces Theme. When nil, a screen's theme field is not loaded and Theme applies. Pass resource.ScreenThemes to load *.theme.yaml files through a resource.Library.
+	// Themes optionally loads the theme a screen file names in ScreenDoc.Theme, called with its project-relative path; the theme it returns replaces Theme. When nil, a screen's theme field is not loaded and Theme applies. Pass uiassets.ScreenThemes to load *.theme.yaml files through a resource.Library.
 	Themes func(path string) (*Theme, error)
 	// OnClick optionally binds click callbacks by node ID for button and touch_button nodes.
 	// BuildScreen returns a *loaderr.Error if a key names no node or a node that does not accept clicks, unless IgnoreUnknownCallbacks is true.
@@ -318,7 +318,7 @@ type ScreenBuildOptions struct {
 	PromptSprites func(icon string) (core.ImageSource, core.Bounds, bool)
 	// Animations optionally loads and binds each animation declared in ScreenDoc.Animations
 	// (called with the built screen, animation name, and project-relative animation path).
-	// Pass animclip.ScreenAnimations(clips) to load *.animation.yaml files through a resource.Library or animclip.ClipMap.
+	// Pass uiassets.ScreenAnimations(clips) to load *.animation.yaml files through a resource.Library or animclip.ClipMap.
 	Animations func(screen *BuiltScreen, name, path string) (ScreenClip, error)
 	// OnEvent optionally handles named cue events emitted by playing screen animations.
 	OnEvent func(name string)

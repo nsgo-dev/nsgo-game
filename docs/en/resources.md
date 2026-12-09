@@ -145,7 +145,7 @@ clips:
 
 ### theme
 
-A `gameui` theme. Every field is optional, and `Theme.Apply(base)` replaces only the fields the file sets, so a file can restyle a few colors of `gameui.DefaultTheme()`.
+A `gameui` theme. Every field is optional, and `uiassets.ApplyTheme(theme, base, nil)` replaces only the fields the file sets, so a file can restyle a few colors of `gameui.DefaultTheme()`. `uiassets` is `game/gameui/uiassets`, the bridge between `resource` and `gameui`, so `resource` itself never links gameui or the windowing packages and headless programs can load themes.
 
 ```yaml
 type: theme
@@ -184,9 +184,9 @@ variations:
   title: {base: label, font: {size: 32, weight: bold}}
 ```
 
-A `flat` box takes `fill`, `border` (`width` and `color`, with `top`, `right`, `bottom` or `left` overriding the width of one side), `radius`, `corners` (`topLeft`, `topRight`, `bottomRight`, `bottomLeft` overriding the radius of one corner) and `shadow` (`color`, `size`, `offset`); an `image` box takes `image`, a project-relative path whose import sidecar gives the nine-slice insets; a `line` box takes `color`, `thickness` and `vertical`. Every kind takes `expand` (`top`, `right`, `bottom`, `left`). Loading refuses a field another kind takes, a `box` that names no style box, a type outside `gameui.StyleTypes()`, a variation named after a type, and a variation whose bases do not end at a type. `Theme.ApplyWithImages(base, images)` loads image boxes through `images`, which returns the image's `gameui.NineSlice`; `Theme.Apply` leaves them out. Each type and variation replaces the `base` theme's `Styles` entry of the same name.
+A `flat` box takes `fill`, `border` (`width` and `color`, with `top`, `right`, `bottom` or `left` overriding the width of one side), `radius`, `corners` (`topLeft`, `topRight`, `bottomRight`, `bottomLeft` overriding the radius of one corner) and `shadow` (`color`, `size`, `offset`); an `image` box takes `image`, a project-relative path whose import sidecar gives the nine-slice insets; a `line` box takes `color`, `thickness` and `vertical`. Every kind takes `expand` (`top`, `right`, `bottom`, `left`). Loading refuses a field another kind takes, a `box` that names no style box, a type outside `gameui.StyleTypes()`, a variation named after a type, and a variation whose bases do not end at a type. `uiassets.ApplyTheme(theme, base, images)` loads image boxes through `images`, which returns the image's `gameui.NineSlice`; a nil `images` leaves them out. Each type and variation replaces the `base` theme's `Styles` entry of the same name.
 
-A screen file names its theme in `theme` and a node's variation in `variation` ([gameui](gameui.md#themes-and-variations)). `Library.Theme(path)` loads a theme, and `resource.ScreenThemes(lib, base, images)` returns the `gameui.ScreenBuildOptions.Themes` loader that applies it over `base` (or over the screens' default theme when `base` is nil) and watches `lib.Revision()` through `Theme.WithReload`, so already built screens and `Panel.Theme` subtrees restyle automatically on hot reload.
+A screen file names its theme in `theme` and a node's variation in `variation` ([gameui](gameui.md#themes-and-variations)). `Library.Theme(path)` loads a theme, and `uiassets.ScreenThemes(lib, base, images)` returns the `gameui.ScreenBuildOptions.Themes` loader that applies it over `base` (or over the screens' default theme when `base` is nil) and watches `lib.Revision()` through `Theme.WithReload`, so already built screens and `Panel.Theme` subtrees restyle automatically on hot reload.
 
 ### labelStyle
 
@@ -210,7 +210,7 @@ shadowBlur: 1
 underline: true
 ```
 
-`LabelStyle.Effects()` returns a `text.TextEffects`, `LabelStyle.ApplyLabel(label)` applies the style's set fields to a `*gameui.Label`, and `LabelStyle.PlatformStyle(base)` merges them onto a `text.PlatformStyle`. `Library.LabelStyle(path)` loads and shares one `*LabelStyle` per path so hot-reloading updates every holder in place.
+`LabelStyle.Effects()` returns a `text.TextEffects`, `uiassets.ApplyLabelStyle(style, label)` applies the style's set fields to a `*gameui.Label`, and `LabelStyle.PlatformStyle(base)` merges them onto a `text.PlatformStyle`. `Library.LabelStyle(path)` loads and shares one `*LabelStyle` per path so hot-reloading updates every holder in place.
 
 ### busLayout
 

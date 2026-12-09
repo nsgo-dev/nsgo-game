@@ -1,12 +1,11 @@
 package resource
 
 import (
-	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Theme is a UI theme for gameui: colors, spacing and font. Every field is optional; Apply overrides only the fields a file sets, so a theme file can restyle a few colors of gameui.DefaultTheme.
+// Theme is a UI theme for gameui: colors, spacing and font. Every field is optional; uiassets.ApplyTheme overrides only the fields a file sets, so a theme file can restyle a few colors of gameui.DefaultTheme. This package holds only the file's data, so it does not import gameui.
 type Theme struct {
 	Header `yaml:",inline"`
 	// Name is an optional human-readable name.
@@ -100,36 +99,36 @@ var fontWeights = map[string]core.FontWeight{
 	"bold":     core.FontWeightBold,
 }
 
-// fields lists the color fields with their YAML names and gameui.Theme destinations, in declaration order.
-func (c *ThemeColors) fields(t *gameui.Theme) []struct {
-	name string
-	src  string
-	dst  *core.Color
-} {
-	type f = struct {
-		name string
-		src  string
-		dst  *core.Color
-	}
-	if t == nil {
-		t = &gameui.Theme{}
-	}
-	return []f{
-		{"panelBackground", c.PanelBackground, &t.PanelBackground},
-		{"panelBorder", c.PanelBorder, &t.PanelBorder},
-		{"background", c.Background, &t.Background},
-		{"hover", c.Hover, &t.Hover},
-		{"active", c.Active, &t.Active},
-		{"focusedBorder", c.FocusedBorder, &t.FocusedBorder},
-		{"disabled", c.Disabled, &t.Disabled},
-		{"border", c.Border, &t.Border},
-		{"text", c.Text, &t.Text},
-		{"disabledText", c.DisabledText, &t.DisabledText},
-		{"mutedText", c.MutedText, &t.MutedText},
-		{"accent", c.Accent, &t.Accent},
-		{"accentHover", c.AccentHover, &t.AccentHover},
-		{"accentActive", c.AccentActive, &t.AccentActive},
-		{"track", c.Track, &t.Track},
+// FontWeight returns the weight a theme or label style file names: light, normal, medium, semibold or bold.
+func FontWeight(name string) (core.FontWeight, bool) {
+	w, ok := fontWeights[name]
+	return w, ok
+}
+
+// ThemeColor is one of a Theme's colors: its YAML name, which matches the gameui.Theme field of the same name in lower camel case, and the CSS color the file sets, empty when unset.
+type ThemeColor struct {
+	Name  string
+	Value string
+}
+
+// List returns the colors in declaration order, set or not.
+func (c *ThemeColors) List() []ThemeColor {
+	return []ThemeColor{
+		{"panelBackground", c.PanelBackground},
+		{"panelBorder", c.PanelBorder},
+		{"background", c.Background},
+		{"hover", c.Hover},
+		{"active", c.Active},
+		{"focusedBorder", c.FocusedBorder},
+		{"disabled", c.Disabled},
+		{"border", c.Border},
+		{"text", c.Text},
+		{"disabledText", c.DisabledText},
+		{"mutedText", c.MutedText},
+		{"accent", c.Accent},
+		{"accentHover", c.AccentHover},
+		{"accentActive", c.AccentActive},
+		{"track", c.Track},
 	}
 }
 
@@ -144,12 +143,12 @@ func (t *Theme) Validate() error {
 	if err := t.Header.validate(KindTheme); err != nil {
 		return err
 	}
-	for _, f := range t.Colors.fields(nil) {
-		if f.src == "" {
+	for _, f := range t.Colors.List() {
+		if f.Value == "" {
 			continue
 		}
-		if _, err := core.ParseColor(f.src); err != nil {
-			return loaderr.Errorf("colors."+f.name, "set the color to a valid CSS color such as #1a1d24 or rgba(26, 29, 36, 1)", "resource: theme color %s %q: %w", f.name, f.src, err)
+		if _, err := core.ParseColor(f.Value); err != nil {
+			return loaderr.Errorf("colors."+f.Name, "set the color to a valid CSS color such as #1a1d24 or rgba(26, 29, 36, 1)", "resource: theme color %s %q: %w", f.Name, f.Value, err)
 		}
 	}
 	for _, s := range []struct {
@@ -207,103 +206,4 @@ func validateThemeFont(path string, f *ThemeFont) error {
 		}
 	}
 	return nil
-}
-
-// ScreenThemes returns a loader for gameui.ScreenBuildOptions.Themes that loads the theme a screen file names from l and applies it over base with ApplyWithImages, loading image style boxes through images (nil leaves them out). A nil base is the theme screens draw with when they name none: gameui.DefaultTheme at gameui.DefaultScreenFontSize. The returned theme watches l.Revision and re-applies itself automatically whenever l reloads a file, so an already built screen or Panel.Theme restyles without rebuilding.
-func ScreenThemes(l *Library, base *gameui.Theme, images func(path string) (gameui.NineSlice, bool)) func(path string) (*gameui.Theme, error) {
-	return func(path string) (*gameui.Theme, error) {
-		t, err := l.Theme(path)
-		if err != nil {
-			return nil, err
-		}
-		var b gameui.Theme
-		if base != nil {
-			b = *base
-		} else {
-			b = gameui.DefaultTheme()
-			b.Font.Size = core.Points(gameui.DefaultScreenFontSize)
-		}
-		th := t.ApplyWithImages(b, images).WithReload(l.Revision, func() (gameui.Theme, bool) {
-			reloaded, err := l.Theme(path)
-			if err != nil {
-				return gameui.Theme{}, false
-			}
-			return reloaded.ApplyWithImages(b, images), true
-		})
-		return &th, nil
-	}
-}
-
-// Apply returns base with every field the theme sets replaced, as ApplyWithImages does without an image loader, so image style boxes are left out.
-func (t *Theme) Apply(base gameui.Theme) gameui.Theme {
-	return t.ApplyWithImages(base, nil)
-}
-
-// ApplyWithImages returns base with every field the theme sets replaced. Fields the file leaves out keep base's values, as do gameui.Theme fields a file cannot hold, such as frame drawers. Each entry of types and variations replaces base's Styles entry of the same name. images loads an image style box's nine-slice frame from its project-relative path, with the insets of the image's import sidecar; a box it cannot load, or every image box when images is nil, is left out, so states that name it fall back as if it were unset.
-func (t *Theme) ApplyWithImages(base gameui.Theme, images func(path string) (gameui.NineSlice, bool)) gameui.Theme {
-	if t == nil {
-		return base
-	}
-	out := base
-	for _, f := range t.Colors.fields(&out) {
-		if f.src == "" {
-			continue
-		}
-		if c, err := core.ParseColor(f.src); err == nil {
-			*f.dst = c
-		}
-	}
-	if t.Padding != nil {
-		out.Padding = *t.Padding
-	}
-	if t.CornerRadius != nil {
-		out.CornerRadius = *t.CornerRadius
-	}
-	if t.BorderWidth != nil {
-		out.BorderWidth = *t.BorderWidth
-	}
-	if t.FocusWidth != nil {
-		out.FocusWidth = *t.FocusWidth
-	}
-	if f := t.Font; f != nil {
-		if f.Family != "" {
-			out.Font.Family = f.Family
-		}
-		if f.Size > 0 {
-			out.Font.Size = core.Points(f.Size)
-		}
-		if w, ok := fontWeights[f.Weight]; ok {
-			out.Font.Weight = w
-		}
-		if f.Italic != nil {
-			out.Font.Italic = *f.Italic
-		}
-	}
-	if t.Outline != nil {
-		out.TextEffects.Outline = *t.Outline
-	}
-	if t.OutlineColor != "" {
-		if c, err := core.ParseColor(t.OutlineColor); err == nil {
-			out.TextEffects.OutlineColor = core.SetColor(c)
-		}
-	}
-	if t.Shadow != nil {
-		out.TextEffects.Shadow = core.Point{X: core.Points(t.Shadow.X), Y: core.Points(t.Shadow.Y)}
-	}
-	if t.ShadowColor != "" {
-		if c, err := core.ParseColor(t.ShadowColor); err == nil {
-			out.TextEffects.ShadowColor = core.SetColor(c)
-		}
-	}
-	if t.ShadowBlur != nil {
-		out.TextEffects.ShadowBlur = *t.ShadowBlur
-	}
-	if t.Underline != nil {
-		out.TextEffects.Underline = *t.Underline
-	}
-	if t.Strike != nil {
-		out.TextEffects.Strike = *t.Strike
-	}
-	t.applyStyles(&out, images)
-	return out
 }

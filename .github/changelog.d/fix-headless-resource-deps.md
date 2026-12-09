@@ -1,0 +1,3 @@
+### Changed
+
+- `game/resource`, `game/animclip`: no longer import `gameui`, so programs that load scenes or resources (such as headless renderers) stop linking `nsgo/desktop` and `nsgo/ui`. The gameui glue moved to the new `game/gameui/uiassets` package: `Theme.Apply(base)` and `Theme.ApplyWithImages(base, images)` become `uiassets.ApplyTheme(theme, base, images)`, `LabelStyle.ApplyLabel(label)` becomes `uiassets.ApplyLabelStyle(style, label)`, and `resource.ScreenThemes`, `animclip.BindScreen`, `animclip.ScreenAnimations` and `animclip.BindScreenAnimations` become `uiassets.ScreenThemes`, `uiassets.BindScreen`, `uiassets.ScreenAnimations` and `uiassets.BindScreenAnimations` (#3670).

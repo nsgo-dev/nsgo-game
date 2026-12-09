@@ -1,6 +1,7 @@
 package resource_test
 
 import (
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"image"
 	"image/color"
 	"io/fs"
@@ -32,7 +33,7 @@ func renderPause(t *testing.T, fsys fs.FS, themePath string) (*gameui.BuiltScree
 	doc.Theme = themePath
 	built, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
 		Text:   func(key string) string { return pauseText[key] },
-		Themes: resource.ScreenThemes(resource.NewLibrary(fsys), nil, nil),
+		Themes: uiassets.ScreenThemes(resource.NewLibrary(fsys), nil, nil),
 	})
 	if err != nil {
 		t.Fatalf("BuildScreen(%s): %v", themePath, err)
@@ -85,7 +86,7 @@ func TestScreenThemesPauseInTwoThemes(t *testing.T) {
 		}
 		base := gameui.DefaultTheme()
 		base.Font.Size = core.Points(gameui.DefaultScreenFontSize)
-		applied := th.Apply(base)
+		applied := uiassets.ApplyTheme(th, base, nil)
 		for _, is := range gameui.CheckScreen(doc, gameui.ScreenCheckOptions{Theme: &applied}) {
 			if is.Code == gameui.IssueLowContrast || is.Code == gameui.IssueUnknownVariation {
 				t.Errorf("%s: %s", path, is.Message)
@@ -96,7 +97,7 @@ func TestScreenThemesPauseInTwoThemes(t *testing.T) {
 
 func TestScreenThemesErrors(t *testing.T) {
 	fsys := os.DirFS("testdata")
-	load := resource.ScreenThemes(resource.NewLibrary(fsys), nil, nil)
+	load := uiassets.ScreenThemes(resource.NewLibrary(fsys), nil, nil)
 	if _, err := load("stone.material.yaml"); err == nil || !strings.Contains(err.Error(), "want theme") {
 		t.Fatalf("loading a material as a theme: err = %v, want a kind mismatch", err)
 	}
@@ -105,7 +106,7 @@ func TestScreenThemesErrors(t *testing.T) {
 	}
 	base := gameui.DefaultTheme()
 	base.Accent = core.RGB(0x123456)
-	th, err := resource.ScreenThemes(resource.NewLibrary(fsys), &base, nil)("menu.theme.yaml")
+	th, err := uiassets.ScreenThemes(resource.NewLibrary(fsys), &base, nil)("menu.theme.yaml")
 	if err != nil {
 		t.Fatalf("load menu.theme.yaml: %v", err)
 	}
@@ -123,7 +124,7 @@ func TestScreenThemesHotReloadRestylesBuiltScreenAndPanel(t *testing.T) {
 	}
 	built, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
 		Text:   func(key string) string { return pauseText[key] },
-		Themes: resource.ScreenThemes(lib, nil, nil),
+		Themes: uiassets.ScreenThemes(lib, nil, nil),
 	})
 	if err != nil {
 		t.Fatalf("BuildScreen: %v", err)
@@ -172,7 +173,7 @@ func TestScreenThemesHotReloadRestylesBuiltScreenAndPanel(t *testing.T) {
 
 	// Panel.Theme loaded from ScreenThemes also hot-reloads in place.
 	subLib := resource.NewLibrary(fsys)
-	subTheme, err := resource.ScreenThemes(subLib, nil, nil)("themes/forest.theme.yaml")
+	subTheme, err := uiassets.ScreenThemes(subLib, nil, nil)("themes/forest.theme.yaml")
 	if err != nil {
 		t.Fatalf("ScreenThemes for Panel.Theme: %v", err)
 	}

@@ -1,6 +1,7 @@
 package resource_test
 
 import (
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"reflect"
 	"testing"
 
@@ -120,12 +121,12 @@ func TestThemeStylesApply(t *testing.T) {
 	base.Styles = map[string]gameui.WidgetStyle{"kept": keep}
 	dialog := gameui.NineSlice{Src: core.Bounds{Size: core.Size{Width: 48, Height: 48}}, Left: 12, Top: 12, Right: 12, Bottom: 12}
 	var loaded []string
-	got := th.ApplyWithImages(base, func(path string) (gameui.NineSlice, bool) {
+	got := uiassets.ApplyTheme(th, base, func(path string) (gameui.NineSlice, bool) {
 		loaded = append(loaded, path)
 		return dialog, path == "ui/dialog.png"
 	})
 	if len(base.Styles) != 1 {
-		t.Fatalf("ApplyWithImages changed base's Styles: %v", base.Styles)
+		t.Fatalf("ApplyTheme changed base's Styles: %v", base.Styles)
 	}
 	if !reflect.DeepEqual(got.Styles["kept"], keep) {
 		t.Fatalf("base style not kept: %+v", got.Styles["kept"])
@@ -170,7 +171,7 @@ func TestThemeStylesApply(t *testing.T) {
 	}
 
 	// Without an image loader the image box is left out and the panel keeps the theme's flat look.
-	if p := th.Apply(gameui.DefaultTheme()).Styles["panel"].Normal.Box; p != nil {
+	if p := uiassets.ApplyTheme(th, gameui.DefaultTheme(), nil).Styles["panel"].Normal.Box; p != nil {
 		t.Fatalf("Apply kept an image box it cannot load: %+v", p)
 	}
 }
@@ -181,7 +182,7 @@ func TestThemeWithoutStylesLeavesStylesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := gameui.DefaultTheme()
-	if got := th.Apply(base); got.Styles != nil {
+	if got := uiassets.ApplyTheme(th, base, nil); got.Styles != nil {
 		t.Fatalf("Styles = %v, want nil", got.Styles)
 	}
 }
@@ -280,7 +281,7 @@ variations:
 	if string(encoded) != string(encoded2) {
 		t.Fatalf("round trip changed output:\n%s\n---\n%s", encoded, encoded2)
 	}
-	applied := th.Apply(gameui.DefaultTheme())
+	applied := uiassets.ApplyTheme(th, gameui.DefaultTheme(), nil)
 	for _, typ := range gameui.StyleTypes() {
 		if _, ok := applied.Styles[typ]; !ok {
 			t.Errorf("Apply missing style type %q", typ)

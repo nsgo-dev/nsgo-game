@@ -1,6 +1,7 @@
 package animclip_test
 
 import (
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"math"
 	"slices"
 	"strings"
@@ -186,7 +187,7 @@ events:
 
 	var events []string
 	screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
-		Animations: animclip.ScreenAnimations(animclip.ClipMap{
+		Animations: uiassets.ScreenAnimations(animclip.ClipMap{
 			"anims/reward_in.animation.yaml": clip,
 		}),
 		OnEvent: func(name string) {
@@ -283,7 +284,7 @@ nodes:
 		Length: 1,
 		Tracks: []resource.Track{{Target: "title", Property: "flipX", Keys: []resource.Key{{Time: 0, Value: 1}}}},
 	}
-	if _, err := animclip.NewPlayerProps(badProp, props, animclip.BindScreen(screen)); err == nil || !strings.Contains(err.Error(), "flipX") {
+	if _, err := animclip.NewPlayerProps(badProp, props, uiassets.BindScreen(screen)); err == nil || !strings.Contains(err.Error(), "flipX") {
 		t.Fatalf("expected unknown property error, got %v", err)
 	}
 
@@ -293,7 +294,7 @@ nodes:
 		Length: 1,
 		Tracks: []resource.Track{{Target: "nope", Property: "alpha", Keys: []resource.Key{{Time: 0, Value: 1}}}},
 	}
-	if _, err := animclip.NewPlayerProps(badTarget, props, animclip.BindScreen(screen)); err == nil || !strings.Contains(err.Error(), `no node "nope"`) {
+	if _, err := animclip.NewPlayerProps(badTarget, props, uiassets.BindScreen(screen)); err == nil || !strings.Contains(err.Error(), `no node "nope"`) {
 		t.Fatalf("expected unknown target error, got %v", err)
 	}
 
@@ -303,7 +304,7 @@ nodes:
 		Length: 1,
 		Tracks: []resource.Track{{Property: "alpha", Keys: []resource.Key{{Time: 0, Value: 1}}}},
 	}
-	if _, err := animclip.NewPlayerProps(emptyTarget, props, animclip.BindScreen(screen)); err == nil || !strings.Contains(err.Error(), "target node id") {
+	if _, err := animclip.NewPlayerProps(emptyTarget, props, uiassets.BindScreen(screen)); err == nil || !strings.Contains(err.Error(), "target node id") {
 		t.Fatalf("expected empty target error, got %v", err)
 	}
 

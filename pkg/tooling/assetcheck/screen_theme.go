@@ -1,6 +1,7 @@
 package assetcheck
 
 import (
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"maps"
 	"slices"
 
@@ -42,7 +43,7 @@ func (c *checker) screenTheme(p, proj string) *gameui.Theme {
 	base := gameui.DefaultTheme()
 	base.Font.Size = core.Points(gameui.DefaultScreenFontSize)
 	// Image boxes stay in the theme, with no picture, so states resolve to them as they do in a game; the contrast check skips them.
-	th := t.ApplyWithImages(base, func(string) (gameui.NineSlice, bool) { return gameui.NineSlice{}, true })
+	th := uiassets.ApplyTheme(t, base, func(string) (gameui.NineSlice, bool) { return gameui.NineSlice{}, true })
 	c.screenThemes[p] = &th
 	return &th
 }

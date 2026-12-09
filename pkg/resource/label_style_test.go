@@ -2,6 +2,7 @@ package resource_test
 
 import (
 	"bytes"
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"math"
 	"testing"
 	"testing/fstest"
@@ -39,7 +40,7 @@ strike: false
 	}
 
 	base := gameui.DefaultTheme()
-	applied := th.Apply(base)
+	applied := uiassets.ApplyTheme(th, base, nil)
 	if applied.TextEffects.Outline != 2 || applied.TextEffects.OutlineColor != core.RGB(0x000000) ||
 		applied.TextEffects.Shadow != (core.Point{X: 1, Y: 2}) || applied.TextEffects.ShadowColor != core.Color(0x00000088) ||
 		applied.TextEffects.ShadowBlur != 1.5 || !applied.TextEffects.Underline || applied.TextEffects.Strike {
@@ -51,7 +52,7 @@ strike: false
 	if err != nil {
 		t.Fatalf("ParseAs partial Theme: %v", err)
 	}
-	kept := partial.Apply(applied)
+	kept := uiassets.ApplyTheme(partial, applied, nil)
 	if kept.TextEffects != applied.TextEffects {
 		t.Fatalf("partial Theme.Apply overwrote TextEffects: got %+v, want %+v", kept.TextEffects, applied.TextEffects)
 	}
@@ -87,7 +88,7 @@ func TestLabelStyleRoundTripApplyAndValidation(t *testing.T) {
 	}
 
 	lbl := &gameui.Label{Text: "Score"}
-	ls.ApplyLabel(lbl)
+	uiassets.ApplyLabelStyle(ls, lbl)
 	if lbl.Font.Family != "Inter" || lbl.Font.Size != 20 || lbl.Font.Weight != core.FontWeightBold ||
 		lbl.Color != core.RGB(0xffffff) || lbl.Effects != fx {
 		t.Fatalf("ApplyLabel mismatch: font=%+v color=%#08x effects=%+v", lbl.Font, uint32(lbl.Color), lbl.Effects)

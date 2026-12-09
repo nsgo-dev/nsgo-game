@@ -2,6 +2,7 @@ package gameui_test
 
 import (
 	"bytes"
+	"github.com/nsgo-dev/game/pkg/gameui/uiassets"
 	"math"
 	"testing"
 	"time"
@@ -449,7 +450,7 @@ tracks:
 	}
 	screen, err := gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
 		Text: func(k string) string { return texts[k] },
-		Animations: animclip.ScreenAnimations(animclip.ClipMap{
+		Animations: uiassets.ScreenAnimations(animclip.ClipMap{
 			"anims/reward_in.animation.yaml": clip,
 		}),
 	})
@@ -557,7 +558,7 @@ nodes:
 
 	var screen *gameui.BuiltScreen
 	screen, err = gameui.BuildScreen(doc, gameui.ScreenBuildOptions{
-		Animations: animclip.ScreenAnimations(animclip.ClipMap{
+		Animations: uiassets.ScreenAnimations(animclip.ClipMap{
 			"anims/a_intro.animation.yaml": makeClip("a_intro", "x", 100, "switch"),
 			"anims/b_next.animation.yaml":  makeClip("b_next", "y", 200, ""),
 			"anims/c_other.animation.yaml": makeClip("c_other", "rotation", 1, ""),
