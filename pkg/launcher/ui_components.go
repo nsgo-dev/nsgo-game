@@ -9,9 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// componentsPageShell memoizes the Components view against unrelated global state bumps
-// (such as background downloads, build log appends, or toast updates) so remote UI kit
-// screenshots and embedded artwork previews never flash or remount unnecessarily.
+// componentsPageShell memoizes the Components view against unrelated global state bumps (such as background downloads, build log appends, or toast updates) so remote UI kit screenshots and embedded artwork previews never flash or remount unnecessarily.
 func componentsPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	viewKey := core.NewMemo(cx, func() string {
 		_ = rev.Get()
@@ -546,7 +544,7 @@ func componentActionBtn(testID, label string, icon func() *core.SVG, danger bool
 			Hover:          &core.Style{Background: colFieldHover, BorderColor: colHoverCardRim},
 			Active:         &core.Style{Transform: core.Transform{Scale: 0.97}},
 		},
-		OnPress: func(core.PressEvent) { onPress() },
+		OnPress:  func(core.PressEvent) { onPress() },
 		Children: kids,
 	}
 }
@@ -562,8 +560,7 @@ func surfaceShortLabel(surface string) string {
 	}
 }
 
-// componentShowcaseCard renders a unified 16:9 visual showcase card for modules, UI/icon kits,
-// and copyable `nsgo add` components.
+// componentShowcaseCard renders a unified 16:9 visual showcase card for modules, UI/icon kits, and copyable `nsgo add` components.
 func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lang Language, zh bool) core.Node {
 	comp := c
 	lookupKey := comp.installLookupKey()
@@ -632,9 +629,14 @@ func componentShowcaseCard(l *Launcher, cs ComponentsState, c NSGoComponent, lan
 						return lucide.Copy()
 					}(),
 					Style: core.Style{
-						Width:      core.Pt(11.5),
-						Height:     core.Pt(11.5),
-						Color:      func() core.Color { if copied { return colLive }; return colMuted }(),
+						Width:  core.Pt(11.5),
+						Height: core.Pt(11.5),
+						Color: func() core.Color {
+							if copied {
+								return colLive
+							}
+							return colMuted
+						}(),
 						FlexShrink: core.Shrink(0),
 					},
 				},
@@ -1052,9 +1054,14 @@ func componentDetailView(l *Launcher, cs ComponentsState, c NSGoComponent, lang 
 						return lucide.Copy()
 					}(),
 					Style: core.Style{
-						Width:      core.Pt(13),
-						Height:     core.Pt(13),
-						Color:      func() core.Color { if cmdCopied { return colLive }; return colMuted }(),
+						Width:  core.Pt(13),
+						Height: core.Pt(13),
+						Color: func() core.Color {
+							if cmdCopied {
+								return colLive
+							}
+							return colMuted
+						}(),
 						FlexShrink: core.Shrink(0),
 					},
 				},

@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// EditorInstall describes one installed NSGo Game Editor binary or macOS app bundle
-// discovered or managed by the launcher.
+// EditorInstall describes one installed NSGo Game Editor binary or macOS app bundle discovered or managed by the launcher.
 type EditorInstall struct {
 	ID         string `json:"id"`                   // "builtin", "system:<path>", or "managed:<tag>"
 	Version    string `json:"version"`              // e.g. "v0.3.0" or "builtin"
@@ -76,8 +75,7 @@ func (e EditorInstall) DisplayName(lang Language) string {
 	}
 }
 
-// Editors returns a snapshot of installed NSGo Game Editors, available GitHub releases,
-// active default editor, and running editor instances.
+// Editors returns a snapshot of installed NSGo Game Editors, available GitHub releases, active default editor, and running editor instances.
 func (l *Launcher) Editors() EditorsState {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -386,8 +384,7 @@ func (l *Launcher) RemoveEditor(id string) {
 	l.RefreshEditors()
 }
 
-// LaunchStandaloneEditor opens a specific installed Editor (or the active default when editorID is "")
-// on its Start Screen with no project argument.
+// LaunchStandaloneEditor opens a specific installed Editor (or the active default when editorID is "") on its Start Screen with no project argument.
 func (l *Launcher) LaunchStandaloneEditor(editorID string) {
 	l.mu.Lock()
 	installed := l.editorsLocked()

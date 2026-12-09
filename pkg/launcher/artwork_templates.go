@@ -41,9 +41,7 @@ func loadTemplateArtwork(id string) ([]byte, bool) {
 	return data, ok
 }
 
-// templatePreviewCanvas renders the embedded art-directed 16:9 preview image for
-// all 34 official NSGo Game and NSGo App starter templates, falling back to a
-// procedural schematic canvas for dynamic plugin-contributed templates.
+// templatePreviewCanvas renders the embedded art-directed 16:9 preview image for all 34 official NSGo Game and NSGo App starter templates, falling back to a procedural schematic canvas for dynamic plugin-contributed templates.
 func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 	if data, ok := loadTemplateArtwork(tpl.ID); ok {
 		return core.Image{
@@ -302,8 +300,8 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				d.SetFillColor(core.RGBA(0x38BDF8, 0.8))
 				for i := 0; i < 6; i++ {
 					t := float32(i) / 5.0
-					px := w*(0.22+t*0.44)
-					py := h*(0.56-0.28*float32(math.Sin(float64(t)*math.Pi)))
+					px := w * (0.22 + t*0.44)
+					py := h * (0.56 - 0.28*float32(math.Sin(float64(t)*math.Pi)))
 					fillCircle(d, px, py, 2.5)
 				}
 				d.SetFillColor(core.RGB(0xEF4444))
@@ -387,8 +385,8 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				fillCircle(d, w*0.84, h*0.22, 9)
 				for r := 0; r < 2; r++ {
 					for c := 0; c < 4; c++ {
-						px := w*(0.14+float32(c)*0.16)
-						py := h*(0.36+float32(r)*0.26)
+						px := w * (0.14 + float32(c)*0.16)
+						py := h * (0.36 + float32(r)*0.26)
 						d.SetFillColor(core.RGB(0x713F12))
 						fillRoundRect(d, px, py, w*0.13, h*0.18, 4)
 						if c < 2 {
@@ -475,7 +473,7 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				}
 				handCols := []uint32{0xEF4444, 0xF8FAFC, 0xEF4444, 0xF8FAFC, 0x38BDF8}
 				for i, hc := range handCols {
-					x := w*(0.20+float32(i)*0.12)
+					x := w * (0.20 + float32(i)*0.12)
 					d.SetFillColor(core.RGB(0xF8FAFC))
 					fillRoundRect(d, x, h*0.52, w*0.13, h*0.36, 4)
 					d.SetFillColor(core.RGB(hc))
@@ -493,7 +491,7 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				// Generator progress bars
 				pcts := []float32{0.82, 0.56, 0.34}
 				for i, p := range pcts {
-					y := h*(0.28+float32(i)*0.20)
+					y := h * (0.28 + float32(i)*0.20)
 					d.SetFillColor(core.RGB(0x1E293B))
 					fillRoundRect(d, w*0.52, y, w*0.38, 10, 4)
 					d.SetFillColor(core.RGB(0xF59E0B))
@@ -504,7 +502,7 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				// 4 note lanes + hit bar + colored notes
 				laneCols := []uint32{0x38BDF8, 0xEC4899, 0xA855F7, 0x22C55E}
 				for i := 0; i < 4; i++ {
-					lx := w*(0.22+float32(i)*0.15)
+					lx := w * (0.22 + float32(i)*0.15)
 					d.SetStrokeColor(core.RGBA(0x94A3B8, 0.28))
 					d.SetLineWidth(1)
 					strokeLine(d, lx, 0, lx, h)
@@ -705,7 +703,7 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				// Client checklist + API arrow + server stack
 				drawMiniWindowFrame(d, w, h, 0.08, 0.16, 0.44, 0.68)
 				for i := 0; i < 3; i++ {
-					y := h*(0.34+float32(i)*0.14)
+					y := h * (0.34 + float32(i)*0.14)
 					d.SetFillColor(core.RGB(0x22C55E))
 					fillRoundRect(d, w*0.13, y, 8, 8, 2)
 					d.SetFillColor(core.RGB(0x94A3B8))
@@ -717,7 +715,7 @@ func templatePreviewCanvas(tpl Template, style core.Style) core.Node {
 				strokeLine(d, w*0.54, h*0.50, w*0.68, h*0.50)
 				// Server stack
 				for i := 0; i < 3; i++ {
-					y := h*(0.28+float32(i)*0.16)
+					y := h * (0.28 + float32(i)*0.16)
 					d.SetFillColor(core.RGB(0x1E293B))
 					fillRoundRect(d, w*0.70, y, w*0.22, 12, 3)
 					d.SetFillColor(core.RGB(0x38BDF8))

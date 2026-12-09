@@ -29,8 +29,7 @@ func newProcessManager() *processManager {
 	return &processManager{procs: map[string]*managedProc{}}
 }
 
-// splitCRorLF splits scanner tokens on either '\n' or '\r' so CLI spinners and
-// in-place progress updates from `nsgo dev` / `nsgo build` stream immediately.
+// splitCRorLF splits scanner tokens on either '\n' or '\r' so CLI spinners and in-place progress updates from `nsgo dev` / `nsgo build` stream immediately.
 func splitCRorLF(data []byte, atEOF bool) (advance int, token []byte, err error) {
 	if atEOF && len(data) == 0 {
 		return 0, nil, nil

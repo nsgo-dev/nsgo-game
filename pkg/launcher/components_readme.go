@@ -1230,8 +1230,7 @@ core.Icon{
 	},
 }
 
-// componentDefaultReadme generates a clean, complete Markdown README for any NSGo component,
-// module, UI kit, or copyable component (used immediately offline and as fallback).
+// componentDefaultReadme generates a clean, complete Markdown README for any NSGo component, module, UI kit, or copyable component (used immediately offline and as fallback).
 func componentDefaultReadme(comp NSGoComponent, lang Language) string {
 	zh := lang != LanguageEN
 	var b strings.Builder
@@ -1323,10 +1322,20 @@ func componentDefaultReadme(comp NSGoComponent, lang Language) string {
 			b.WriteString("## Links\n\n")
 		}
 		if comp.DocsURL != "" {
-			fmt.Fprintf(&b, "- %s: %s\n", func() string { if zh { return "官方文档" }; return "Documentation" }(), comp.DocsURL)
+			fmt.Fprintf(&b, "- %s: %s\n", func() string {
+				if zh {
+					return "官方文档"
+				}
+				return "Documentation"
+			}(), comp.DocsURL)
 		}
 		if comp.RepoURL != "" {
-			fmt.Fprintf(&b, "- %s: %s\n", func() string { if zh { return "源码仓库" }; return "Repository" }(), comp.RepoURL)
+			fmt.Fprintf(&b, "- %s: %s\n", func() string {
+				if zh {
+					return "源码仓库"
+				}
+				return "Repository"
+			}(), comp.RepoURL)
 		}
 	}
 

@@ -345,8 +345,7 @@ type nsgoCopyRecordYAML struct {
 	Generated     []string `yaml:"generated,omitempty"`
 }
 
-// inspectProjectComponentsDesktop scans a project directory for copied NSGo components
-// (`nsgo-copy.yaml`) and external Go module dependencies (`go.mod` require lines).
+// inspectProjectComponentsDesktop scans a project directory for copied NSGo components (`nsgo-copy.yaml`) and external Go module dependencies (`go.mod` require lines).
 func inspectProjectComponentsDesktop(projectDir string) map[string]InstalledComponentInfo {
 	dir := expandHome(projectDir)
 	if dir == "" {
@@ -518,9 +517,7 @@ func fetchGitHubReadme(ctx context.Context, rawBase, repo string) (string, error
 	return "", lastErr
 }
 
-// fetchComponentReadmeDesktop returns a Markdown README for comp.
-// External GitHub repositories fetch their live README.md (with plain-text disk cache fallback),
-// while official NSGo SDK components return their curated bilingual README immediately.
+// fetchComponentReadmeDesktop returns a Markdown README for comp. External GitHub repositories fetch their live README.md (with plain-text disk cache fallback), while official NSGo SDK components return their curated bilingual README immediately.
 func fetchComponentReadmeDesktop(comp NSGoComponent, lang Language) (string, string, error) {
 	repo := strings.TrimSpace(comp.Repo)
 	if repo != "" && !strings.EqualFold(repo, "nsgo-dev/nsgo") {

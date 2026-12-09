@@ -6,8 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// Shared motion curves and durations calibrated for snappy desktop responsiveness
-// while respecting system ReduceMotion settings automatically via NSGo.
+// Shared motion curves and durations calibrated for snappy desktop responsiveness while respecting system ReduceMotion settings automatically via NSGo.
 var (
 	curveSmooth = core.Curve{X1: 0.22, Y1: 1, X2: 0.36, Y2: 1}
 	curveSnappy = core.Curve{X1: 0.16, Y1: 1, X2: 0.3, Y2: 1}

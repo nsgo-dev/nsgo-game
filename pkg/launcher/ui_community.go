@@ -11,13 +11,10 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// communityGridBuilds tracks how many times the community showcase grid body is mounted
-// (observed by tests to ensure download ticks never remount card images).
+// communityGridBuilds tracks how many times the community showcase grid body is mounted (observed by tests to ensure download ticks never remount card images).
 var communityGridBuilds atomic.Int64
 
-// communityPageShell mounts the Community Apps / Games showcase with memoized chrome
-// and grid scopes so download progress ticks, release probes, and toast updates never
-// tear down or flicker card screenshots and icons.
+// communityPageShell mounts the Community Apps / Games showcase with memoized chrome and grid scopes so download progress ticks, release probes, and toast updates never tear down or flicker card screenshots and icons.
 func communityPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	chromeKey := core.NewMemo(cx, func() string {
 		_ = rev.Get()
@@ -184,21 +181,31 @@ func communityChromeView(l *Launcher, cs CommunityState) core.Node {
 		filterKids = append(filterKids, core.View{
 			TestID: "community-native-toggle",
 			Style: core.Style{
-				Direction:    core.Row,
-				AlignItems:   core.AlignCenter,
-				Gap:          8,
-				Height:       core.Pt(34),
-				Padding:      core.Symmetric(0, 10),
-				Background:   colSurface,
-				BorderWidth:  1,
-				BorderColor:  func() core.Color { if cs.NativeOnly { return core.RGBA(0x2563EB, 0.45) }; return colCardBorder }(),
+				Direction:   core.Row,
+				AlignItems:  core.AlignCenter,
+				Gap:         8,
+				Height:      core.Pt(34),
+				Padding:     core.Symmetric(0, 10),
+				Background:  colSurface,
+				BorderWidth: 1,
+				BorderColor: func() core.Color {
+					if cs.NativeOnly {
+						return core.RGBA(0x2563EB, 0.45)
+					}
+					return colCardBorder
+				}(),
 				CornerRadius: 7,
 				FlexShrink:   core.Shrink(0),
 			},
 			Children: []core.Node{
 				core.Text{
 					Content: nativeLbl,
-					Style:   core.Style{FontSize: 12, FontWeight: 500, Color: func() core.Color { if cs.NativeOnly { return colActiveText }; return colSecondary }()},
+					Style: core.Style{FontSize: 12, FontWeight: 500, Color: func() core.Color {
+						if cs.NativeOnly {
+							return colActiveText
+						}
+						return colSecondary
+					}()},
 				},
 				ui.Switch{
 					TestID:   "community-native-switch",
@@ -436,8 +443,7 @@ func communityCardActionKey(l *Launcher, proj CommunityProject, dark bool) strin
 	return fmt.Sprintf("visit:%v:%s", dark, l.Language())
 }
 
-// communityDetailShell mounts the Community detail view with persistent hero screenshot
-// and avatar so download progress updates only re-render the progress panel & action buttons.
+// communityDetailShell mounts the Community detail view with persistent hero screenshot and avatar so download progress updates only re-render the progress panel & action buttons.
 func communityDetailShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	staticKey := core.NewMemo(cx, func() string {
 		_ = rev.Get()

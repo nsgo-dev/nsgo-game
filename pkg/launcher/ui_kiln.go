@@ -9,9 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// kilnPageShell mounts the Kiln 3D Modeling workspace with a persistent GPU 3D viewport scope
-// so orbiting, zooming, shading switches, timeline scrubbing, and outliner selection update
-// live at 60fps without tearing down or recreating the underlying Metal/WebGPU surface.
+// kilnPageShell mounts the Kiln 3D Modeling workspace with a persistent GPU 3D viewport scope so orbiting, zooming, shading switches, timeline scrubbing, and outliner selection update live at 60fps without tearing down or recreating the underlying Metal/WebGPU surface.
 func kilnPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	showPathLoaderSig := core.NewSignal(cx, false)
 	hasScene := func() bool {

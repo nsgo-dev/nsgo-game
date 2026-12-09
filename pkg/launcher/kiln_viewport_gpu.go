@@ -20,8 +20,7 @@ import (
 
 const kilnViewportDepthFormat = gpu.FormatDepth24Plus
 
-// kilnScene3D holds the real compiled `scenemodel.Built` 3D scene loaded from a `.scene.yaml`
-// file on disk, along with a matte-clay clone for Clay shading and default camera framing.
+// kilnScene3D holds the real compiled `scenemodel.Built` 3D scene loaded from a `.scene.yaml` file on disk, along with a matte-clay clone for Clay shading and default camera framing.
 type kilnScene3D struct {
 	gen       uint64
 	scenePath string
@@ -30,7 +29,7 @@ type kilnScene3D struct {
 	clayWorld *scene3d.Scene
 	clayBuilt *scenemodel.Built
 
-	hasSceneCam  bool
+	hasSceneCam   bool
 	defaultTarget math3d.Vec3
 	defaultYaw    float32
 	defaultPitch  float32
@@ -43,8 +42,7 @@ type kilnScene3D struct {
 	meshCount   int
 }
 
-// extractKilnMaterialsFromBuilt extracts real PBR materials (such as those embedded inside a
-// glTF `.glb` model) for display in the Kiln Materials inspector panel.
+// extractKilnMaterialsFromBuilt extracts real PBR materials (such as those embedded inside a glTF `.glb` model) for display in the Kiln Materials inspector panel.
 func extractKilnMaterialsFromBuilt(built *scenemodel.Built) []KilnMaterial {
 	if built == nil {
 		return nil
@@ -111,8 +109,7 @@ func clampByte(v float32) uint8 {
 	return uint8(math.Round(float64(v)))
 }
 
-// decodeKilnKTX2Textures decodes embedded KTX2 textures to RGBA8 images so GPU upload uses
-// uncompressed RGBA8 identically to scenemodel.RenderImage across all GPU backends.
+// decodeKilnKTX2Textures decodes embedded KTX2 textures to RGBA8 images so GPU upload uses uncompressed RGBA8 identically to scenemodel.RenderImage across all GPU backends.
 func decodeKilnKTX2Textures(built *scenemodel.Built) {
 	if built == nil {
 		return
@@ -167,8 +164,7 @@ func decodeKilnKTX2Textures(built *scenemodel.Built) {
 	}
 }
 
-// resolveKilnAssetRoot finds the filesystem root against which `model:` and `material:` paths
-// in scenePath resolve (either scenePath's directory or its parent project directory).
+// resolveKilnAssetRoot finds the filesystem root against which `model:` and `material:` paths in scenePath resolve (either scenePath's directory or its parent project directory).
 func resolveKilnAssetRoot(scenePath string) string {
 	dir := filepath.Dir(scenePath)
 	parent := filepath.Dir(dir)
@@ -185,9 +181,7 @@ func resolveKilnAssetRoot(scenePath string) string {
 	return dir
 }
 
-// cloneKilnClayBuilt creates a lightweight matte-clay view of `src` by copying Drawables/Parts
-// metadata and replacing PBR surface materials while sharing the already-built triangle meshes
-// and scene graph, avoiding a redundant second `scenemodel.Build` pass.
+// cloneKilnClayBuilt creates a lightweight matte-clay view of `src` by copying Drawables/Parts metadata and replacing PBR surface materials while sharing the already-built triangle meshes and scene graph, avoiding a redundant second `scenemodel.Build` pass.
 func cloneKilnClayBuilt(src *scenemodel.Built) *scenemodel.Built {
 	if src == nil {
 		return nil
@@ -296,9 +290,7 @@ func loadKilnSceneBundle(scenePath string) (*kilnSceneBundle, error) {
 	return b, nil
 }
 
-// loadKilnScene3D parses and builds a real 3D scene from a `.scene.yaml` file on disk using
-// `sceneformat.LoadFile` and `scenemodel.Build`. Returns nil (without error) when the scene
-// has no 3D drawables (e.g. a 2D-only scene), so the caller can fall back cleanly.
+// loadKilnScene3D parses and builds a real 3D scene from a `.scene.yaml` file on disk using `sceneformat.LoadFile` and `scenemodel.Build`. Returns nil (without error) when the scene has no 3D drawables (e.g. a 2D-only scene), so the caller can fall back cleanly.
 func loadKilnScene3D(scenePath string, gen uint64) (*kilnScene3D, error) {
 	absPath := expandHome(scenePath)
 	raw, err := os.ReadFile(absPath)
@@ -320,8 +312,7 @@ func loadKilnScene3D(scenePath string, gen uint64) (*kilnScene3D, error) {
 	if len(built.Drawables) == 0 {
 		return nil, nil
 	}
-	// Decode KTX2 textures to RGBA8 on CPU so every GPU backend (including Metal BC7/ASTC paths)
-	// displays glTF embedded KTX2 textures with the exact same fidelity as scenemodel.RenderImage.
+	// Decode KTX2 textures to RGBA8 on CPU so every GPU backend (including Metal BC7/ASTC paths) displays glTF embedded KTX2 textures with the exact same fidelity as scenemodel.RenderImage.
 	decodeKilnKTX2Textures(built)
 
 	// Clone drawables with matte clay materials in memory instead of running a second full CSG/glTF build.
@@ -379,8 +370,7 @@ func loadKilnScene3D(scenePath string, gen uint64) (*kilnScene3D, error) {
 		s3d.defaultDist = 2.8
 	}
 
-	// If the scene authors an active 3D camera, derive initial yaw/pitch/distance from it so
-	// Scene Cam matches the rendered thumbnail pixel-for-pixel and Orbit drags smoothly from it.
+	// If the scene authors an active 3D camera, derive initial yaw/pitch/distance from it so Scene Cam matches the rendered thumbnail pixel-for-pixel and Orbit drags smoothly from it.
 	if camObj, ok := built.ActiveCameraObject(); ok && camObj != nil && camObj.Node != nil {
 		pos := camObj.Node.WorldTransform().Pos
 		toCam := pos.Sub(s3d.sceneCenter)
@@ -400,8 +390,7 @@ func loadKilnScene3D(scenePath string, gen uint64) (*kilnScene3D, error) {
 	return s3d, nil
 }
 
-// kilnBuiltWorldBounds computes the world-space AABB of all drawables (or only those belonging
-// to objectID and its descendants when objectID is non-empty).
+// kilnBuiltWorldBounds computes the world-space AABB of all drawables (or only those belonging to objectID and its descendants when objectID is non-empty).
 func kilnBuiltWorldBounds(built *scenemodel.Built, objectID string) (math3d.Vec3, math3d.Vec3, bool) {
 	if built == nil {
 		return math3d.Vec3{}, math3d.Vec3{}, false
@@ -477,8 +466,7 @@ func applyKilnIsolation(built *scenemodel.Built, isolateID string) {
 	if isolateID != "" && isolateID != "scene" {
 		targetNode = built.Objects[isolateID]
 	}
-	// If isolateID matches at least one drawable, hide all non-matching drawables;
-	// otherwise (e.g. a light or camera node selected) keep the scene visible.
+	// If isolateID matches at least one drawable, hide all non-matching drawables; otherwise (e.g. a light or camera node selected) keep the scene visible.
 	matchedAny := false
 	if isolateID != "" && isolateID != "scene" {
 		for _, d := range built.Drawables {
@@ -500,8 +488,7 @@ func applyKilnIsolation(built *scenemodel.Built, isolateID string) {
 	}
 }
 
-// applyKilnFramePose applies subtle 3D animation for timeline frames (1..24) on known dynamic nodes
-// (pelican wheels, shrine core, drone thrusters) so pressing Play brings the 3D scene to life.
+// applyKilnFramePose applies subtle 3D animation for timeline frames (1..24) on known dynamic nodes (pelican wheels, shrine core, drone thrusters) so pressing Play brings the 3D scene to life.
 func applyKilnFramePose(s3d *kilnScene3D, built *scenemodel.Built, frame int) {
 	if s3d == nil || built == nil {
 		return
@@ -528,8 +515,7 @@ func applyKilnFramePose(s3d *kilnScene3D, built *scenemodel.Built, frame int) {
 	}
 }
 
-// kilnViewportSnap is a zero-allocation snapshot of the Kiln camera and shading state
-// read on every GPU frame without copying outliner nodes, materials, or output slices.
+// kilnViewportSnap is a zero-allocation snapshot of the Kiln camera and shading state read on every GPU frame without copying outliner nodes, materials, or output slices.
 type kilnViewportSnap struct {
 	s3d         *kilnScene3D
 	exampleID   string
@@ -567,8 +553,7 @@ func (s3d *kilnScene3D) cameraForSnap(ks kilnViewportSnap, w, h float32) *scene3
 	if w > 0 && h > 0 {
 		aspect = w / h
 	}
-	// When using Scene Cam with no isolate, no custom drag, and frame 1, prefer the authored
-	// camera directly so the viewport matches the rendered thumbnail pixel-for-pixel.
+	// When using Scene Cam with no isolate, no custom drag, and frame 1, prefer the authored camera directly so the viewport matches the rendered thumbnail pixel-for-pixel.
 	if ks.camera == "scene" && ks.isolateKey == "" && !ks.orbitCustom && ks.frame <= 1 && s3d.built != nil {
 		if camObj, ok := s3d.built.ActiveCameraObject(); ok && camObj != nil {
 			return camObj.SceneCamera(aspect)
@@ -924,14 +909,11 @@ func (r *kilnGPURenderer) renderFrame(f *gpu.Frame, ks kilnViewportSnap) {
 	r.lastKey, r.hasDrawn = key, true
 }
 
-// kilnGPUViewport mounts a persistent hardware-accelerated 3D `gpu.View` with interactive
-// mouse-drag orbit, wheel zoom, and a transparent `render3d.DebugDraw` overlay for wireframe,
-// perspective grid, world axes, and selected-object bounding boxes.
+// kilnGPUViewport mounts a persistent hardware-accelerated 3D `gpu.View` with interactive mouse-drag orbit, wheel zoom, and a transparent `render3d.DebugDraw` overlay for wireframe, perspective grid, world axes, and selected-object bounding boxes.
 func kilnGPUViewport(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	var r *kilnGPURenderer
 	gpuActive := core.NewSignal(cx, false)
-	// orbitRev updates only the viewport HUD and debug canvas during mouse drag / wheel zoom,
-	// avoiding full-application UI tree rebuilds on every pointer-move event.
+	// orbitRev updates only the viewport HUD and debug canvas during mouse drag / wheel zoom, avoiding full-application UI tree rebuilds on every pointer-move event.
 	orbitRev := core.NewSignal(cx, uint64(0))
 	drop := func() {
 		if r != nil {

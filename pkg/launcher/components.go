@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	nsgoDocsBaseURL     = "https://nsgo.dev/docs/"
-	awesomeNSGoUIAPIBase = "https://api.github.com/repos/yldm-tech/awesome-nsgo/contents/packages/catalog/data/ui"
+	nsgoDocsBaseURL        = "https://nsgo.dev/docs/"
+	awesomeNSGoUIAPIBase   = "https://api.github.com/repos/yldm-tech/awesome-nsgo/contents/packages/catalog/data/ui"
 	awesomeNSGoPlugAPIBase = "https://api.github.com/repos/yldm-tech/awesome-nsgo/contents/packages/catalog/data/plugins"
 )
 
@@ -36,14 +36,14 @@ type NSGoComponent struct {
 	Name          string            `json:"name"`
 	Mark          string            `json:"mark,omitempty"`
 	Author        string            `json:"author,omitempty"`
-	Kind          ComponentKind     `json:"kind"`              // "component", "ui", "module"
+	Kind          ComponentKind     `json:"kind"` // "component", "ui", "module"
 	Official      bool              `json:"official"`
-	Surface       string            `json:"surface"`           // "go", "tsx", "both"
-	Package       string            `json:"package,omitempty"` // relative package inside github.com/nsgo-dev/nsgo (e.g. "ui/chat", "base/datatable")
-	ModulePath    string            `json:"modulePath,omitempty"` // external Go module path (e.g. "github.com/oneo-me/nsgo-media")
-	ImportPath    string            `json:"importPath,omitempty"` // full Go import path
+	Surface       string            `json:"surface"`               // "go", "tsx", "both"
+	Package       string            `json:"package,omitempty"`     // relative package inside github.com/nsgo-dev/nsgo (e.g. "ui/chat", "base/datatable")
+	ModulePath    string            `json:"modulePath,omitempty"`  // external Go module path (e.g. "github.com/oneo-me/nsgo-media")
+	ImportPath    string            `json:"importPath,omitempty"`  // full Go import path
 	InstallSpec   string            `json:"installSpec,omitempty"` // argument to `nsgo add -y <spec>` (bare name for copyable or module path for external)
-	Copyable      bool              `json:"copyable,omitempty"` // true for `nsgo add` copied components (tracked via nsgo-copy.yaml)
+	Copyable      bool              `json:"copyable,omitempty"`    // true for `nsgo add` copied components (tracked via nsgo-copy.yaml)
 	Tags          []string          `json:"tags,omitempty"`
 	Summary       map[string]string `json:"summary,omitempty"`
 	DocsURL       string            `json:"docsURL,omitempty"`
@@ -64,12 +64,12 @@ type ComponentsCatalog struct {
 
 // InstalledComponentInfo records a component or module detected inside a local project directory.
 type InstalledComponentInfo struct {
-	Key        string `json:"key"`        // component name (nsgo-copy.yaml) or Go module path (go.mod)
-	Copyable   bool   `json:"copyable"`   // true when backed by nsgo-copy.yaml
-	Version    string `json:"version"`    // module_version or go.mod version
-	RelDir     string `json:"relDir"`     // relative directory inside project for copied components
-	AbsDir     string `json:"absDir"`     // absolute directory for copied components
-	FileCount  int    `json:"fileCount"`  // number of files recorded in nsgo-copy.yaml
+	Key       string `json:"key"`       // component name (nsgo-copy.yaml) or Go module path (go.mod)
+	Copyable  bool   `json:"copyable"`  // true when backed by nsgo-copy.yaml
+	Version   string `json:"version"`   // module_version or go.mod version
+	RelDir    string `json:"relDir"`    // relative directory inside project for copied components
+	AbsDir    string `json:"absDir"`    // absolute directory for copied components
+	FileCount int    `json:"fileCount"` // number of files recorded in nsgo-copy.yaml
 }
 
 // ComponentsState summarizes the active ViewComponents filters, target project, and items.
@@ -155,8 +155,7 @@ type awesomePluginFile struct {
 	Added    string            `json:"added"`
 }
 
-// defaultNSGoRegistryComponents returns the 8 official copyable components from
-// NSGo's built-in `cmd/nsgo/registry.yaml`, available immediately even offline.
+// defaultNSGoRegistryComponents returns the 8 official copyable components from NSGo's built-in `cmd/nsgo/registry.yaml`, available immediately even offline.
 func defaultNSGoRegistryComponents() []NSGoComponent {
 	return []NSGoComponent{
 		{
@@ -338,8 +337,7 @@ func defaultNSGoRegistryComponents() []NSGoComponent {
 	}
 }
 
-// defaultNSGoBuiltinUIComponents returns the 24 core built-in `nsgo/ui` interactive components
-// shipped in `github.com/nsgo-dev/nsgo/ui` (and `nsgo/ui` for TSX apps).
+// defaultNSGoBuiltinUIComponents returns the 24 core built-in `nsgo/ui` interactive components shipped in `github.com/nsgo-dev/nsgo/ui` (and `nsgo/ui` for TSX apps).
 func defaultNSGoBuiltinUIComponents() []NSGoComponent {
 	mk := func(slug, name, symbol, docPath, zh, en string, tags ...string) NSGoComponent {
 		docsURL := "https://nsgo.dev/gallery/"
@@ -535,9 +533,7 @@ func componentMarkFromName(name string) string {
 	return "NS"
 }
 
-// mergeNSGoComponents merges copyable registry components, awesome-nsgo UI kits,
-// and awesome-nsgo modules, enriching copyable components with any matching
-// awesome-nsgo metadata instead of duplicating them.
+// mergeNSGoComponents merges copyable registry components, awesome-nsgo UI kits, and awesome-nsgo modules, enriching copyable components with any matching awesome-nsgo metadata instead of duplicating them.
 func mergeNSGoComponents(copyables, uiKits, modules []NSGoComponent) []NSGoComponent {
 	out := make([]NSGoComponent, 0, len(copyables)+len(uiKits)+len(modules))
 	byPkg := make(map[string]int, len(copyables))
@@ -906,8 +902,7 @@ func (l *Launcher) Components() ComponentsState {
 	}
 }
 
-// RefreshComponents loads NSGo components from disk cache immediately and refreshes
-// live from `nsgo add -list` and awesome-nsgo (`ui/` and `plugins/`).
+// RefreshComponents loads NSGo components from disk cache immediately and refreshes live from `nsgo add -list` and awesome-nsgo (`ui/` and `plugins/`).
 func (l *Launcher) RefreshComponents(force bool) {
 	l.mu.Lock()
 	fn := l.hooks.FetchNSGoComponents
@@ -978,8 +973,7 @@ func (l *Launcher) RefreshComponents(force bool) {
 	}
 }
 
-// RefreshTargetProjectComponents scans the active target project on disk for
-// installed copied components (`nsgo-copy.yaml`) and Go module requires (`go.mod`).
+// RefreshTargetProjectComponents scans the active target project on disk for installed copied components (`nsgo-copy.yaml`) and Go module requires (`go.mod`).
 func (l *Launcher) RefreshTargetProjectComponents() {
 	l.mu.Lock()
 	inspectFn := l.hooks.InspectProjectComponents

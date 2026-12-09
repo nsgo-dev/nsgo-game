@@ -20,9 +20,7 @@ func libraryGameCover(game LibraryGame, style core.Style) core.Node {
 	return coverArtCanvas(game.ID, game.AccentColor, style)
 }
 
-// libraryPageShell mounts the Game Library grid with memoized card covers so live download
-// progress ticks only update the downloading card's status, progress bar, and button without
-// flickering or remounting cover images.
+// libraryPageShell mounts the Game Library grid with memoized card covers so live download progress ticks only update the downloading card's status, progress bar, and button without flickering or remounting cover images.
 func libraryPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	gridKey := core.NewMemo(cx, func() string {
 		_ = rev.Get()

@@ -494,8 +494,7 @@ func TestNSGoAppInspectionWorkspaceAndLifecycle(t *testing.T) {
 func TestEnginesForChannelAndUpdateChannelSwitch(t *testing.T) {
 	l := launcher.New(launcher.Options{SeedDefaults: true})
 
-	// Seeded defaults include Stable (v0.5.0, v0.3.4) and Nightly (n1207, n1202),
-	// with UpdateChannel=stable by default.
+	// Seeded defaults include Stable (v0.5.0, v0.3.4) and Nightly (n1207, n1202), with UpdateChannel=stable by default.
 	stableOnly := l.EnginesForChannel()
 	if len(stableOnly) == 0 {
 		t.Fatal("expected stable engines")

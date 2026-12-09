@@ -190,8 +190,7 @@ func loadProjectIconAsset(iconPath string) (core.ImageSource, *core.SVG, bool) {
 	return core.ImageSource{Data: entry.data}, nil, true
 }
 
-// projectIconFor renders the project's real icon file from disk (nsgo.yaml / game.yaml / assets)
-// when available, falling back to the procedural projectIcon artwork.
+// projectIconFor renders the project's real icon file from disk (nsgo.yaml / game.yaml / assets) when available, falling back to the procedural projectIcon artwork.
 func projectIconFor(p Project, size core.Points, radius core.Points) core.Node {
 	return projectIconWithPath(p.IconPath, p.ID, p.Name, p.AccentColor, size, radius)
 }
@@ -293,8 +292,7 @@ func projectIcon(id string, initial string, accent uint32, size core.Points, rad
 	}
 }
 
-// coverArtCanvas renders embedded 16:9 key art for official demos when present,
-// falling back to procedural atmospheric artwork for dynamic game covers.
+// coverArtCanvas renders embedded 16:9 key art for official demos when present, falling back to procedural atmospheric artwork for dynamic game covers.
 func coverArtCanvas(id string, accent uint32, style core.Style) core.Node {
 	if data, ok := loadDemoArtwork(id); ok {
 		return core.Image{
@@ -618,107 +616,107 @@ func kilnRealSceneCanvas(ks KilnState) core.Node {
 }
 
 func drawKilnRealSceneSchematic(d *core.Drawing, ks KilnState, w, h float32) {
-			bg := core.RGB(0x0D111A)
-			switch ks.Shading {
-			case "clay":
-				bg = core.RGB(0x161922)
-			case "normal":
-				bg = core.RGB(0x12132A)
-			case "wire":
-				bg = core.RGB(0x090C12)
-			}
-			d.SetFillColor(bg)
-			d.FillRect(0, 0, w, h)
+	bg := core.RGB(0x0D111A)
+	switch ks.Shading {
+	case "clay":
+		bg = core.RGB(0x161922)
+	case "normal":
+		bg = core.RGB(0x12132A)
+	case "wire":
+		bg = core.RGB(0x090C12)
+	}
+	d.SetFillColor(bg)
+	d.FillRect(0, 0, w, h)
 
-			// Perspective / orthographic grid
-			d.SetStrokeColor(core.RGBA(0x7DB9FF, 0.11))
-			d.SetLineWidth(1)
-			const cols, rows = 12, 8
-			for i := 1; i < cols; i++ {
-				x := w * float32(i) / cols
-				strokeLine(d, x, 0, x, h)
-			}
-			for j := 1; j < rows; j++ {
-				y := h * float32(j) / rows
-				strokeLine(d, 0, y, w, y)
-			}
-			// Axes crosshairs
-			d.SetStrokeColor(core.RGBA(0x3DDC84, 0.28))
-			strokeLine(d, w*0.5, 16, w*0.5, h-16)
-			d.SetStrokeColor(core.RGBA(0xFF5C7A, 0.28))
-			strokeLine(d, 16, h*0.55, w-16, h*0.55)
+	// Perspective / orthographic grid
+	d.SetStrokeColor(core.RGBA(0x7DB9FF, 0.11))
+	d.SetLineWidth(1)
+	const cols, rows = 12, 8
+	for i := 1; i < cols; i++ {
+		x := w * float32(i) / cols
+		strokeLine(d, x, 0, x, h)
+	}
+	for j := 1; j < rows; j++ {
+		y := h * float32(j) / rows
+		strokeLine(d, 0, y, w, y)
+	}
+	// Axes crosshairs
+	d.SetStrokeColor(core.RGBA(0x3DDC84, 0.28))
+	strokeLine(d, w*0.5, 16, w*0.5, h-16)
+	d.SetStrokeColor(core.RGBA(0xFF5C7A, 0.28))
+	strokeLine(d, 16, h*0.55, w-16, h*0.55)
 
-			// Collect renderable scene object nodes (depth >= 1, excluding layer headers unless only layers exist).
-			var objs []KilnNode
-			for _, n := range ks.Nodes {
-				if n.Depth >= 2 || (n.Depth == 1 && n.Kind != "layer") {
-					objs = append(objs, n)
-				}
-			}
-			if len(objs) == 0 {
-				// Draw centered wireframe bounding box representing an empty/layer-only scene.
-				d.SetStrokeColor(core.RGBA(0x7DB9FF, 0.50))
-				d.SetLineWidth(1.5)
-				strokeBox(d, w*0.35, h*0.32, w*0.30, h*0.36)
-				return
-			}
+	// Collect renderable scene object nodes (depth >= 1, excluding layer headers unless only layers exist).
+	var objs []KilnNode
+	for _, n := range ks.Nodes {
+		if n.Depth >= 2 || (n.Depth == 1 && n.Kind != "layer") {
+			objs = append(objs, n)
+		}
+	}
+	if len(objs) == 0 {
+		// Draw centered wireframe bounding box representing an empty/layer-only scene.
+		d.SetStrokeColor(core.RGBA(0x7DB9FF, 0.50))
+		d.SetLineWidth(1.5)
+		strokeBox(d, w*0.35, h*0.32, w*0.30, h*0.36)
+		return
+	}
 
-			// Lay out real scene objects cleanly across the viewport, highlighting selected/isolated object.
-			n := len(objs)
-			az := float64(ks.Azimuth) * math.Pi / 180.0
-			for i, obj := range objs {
-				if ks.IsolateKey != "" && obj.ID != ks.IsolateKey {
-					continue
-				}
-				selected := obj.ID == ks.SelectedNode.ID
-				t := float32(i+1) / float32(n+1)
-				px := w*(0.16+0.68*t) + float32(math.Sin(az+float64(i)))*14
-				py := h*0.52 + float32(math.Cos(float64(i)*1.3))*h*0.14
-				if ks.IsolateKey != "" {
-					px, py = w*0.5, h*0.50
-				}
-				boxW, boxH := float32(54), float32(42)
-				if obj.Kind == "mesh" {
-					boxW, boxH = 74, 58
-				}
-				if selected {
-					d.SetFillColor(core.RGBA(0x2563EB, 0.26))
-					fillRoundRect(d, px-boxW*0.5-6, py-boxH*0.5-6, boxW+12, boxH+12, 8)
-				}
-				fillCol := core.RGBA(0x60A5FA, 0.22)
-				strokeCol := core.RGB(0x7DB9FF)
-				switch ks.Shading {
-				case "clay":
-					fillCol = core.RGBA(0xCBD5E1, 0.28)
-					strokeCol = core.RGB(0xE2E8F0)
-				case "normal":
-					fillCol = core.RGBA(0xA78BFA, 0.30)
-					strokeCol = core.RGB(0xC084FC)
-				case "wire":
-					fillCol = core.RGBA(0x000000, 0)
-					strokeCol = core.RGB(0x3DDC84)
-				}
-				if selected {
-					strokeCol = core.RGB(0x38BDF8)
-				}
-				d.SetFillColor(fillCol)
-				if ks.Shading != "wire" {
-					fillRoundRect(d, px-boxW*0.5, py-boxH*0.5, boxW, boxH, 6)
-				}
-				d.SetStrokeColor(strokeCol)
-				d.SetLineWidth(1.8)
-				strokeBox(d, px-boxW*0.5, py-boxH*0.5, boxW, boxH)
-				if obj.Kind == "mesh" {
-					// Draw isometric depth offset box for 3D glTF/mesh objects.
-					strokeBox(d, px-boxW*0.5+10, py-boxH*0.5-10, boxW, boxH)
-					strokeLine(d, px-boxW*0.5, py-boxH*0.5, px-boxW*0.5+10, py-boxH*0.5-10)
-					strokeLine(d, px+boxW*0.5, py-boxH*0.5, px+boxW*0.5+10, py-boxH*0.5-10)
-					strokeLine(d, px+boxW*0.5, py+boxH*0.5, px+boxW*0.5+10, py+boxH*0.5-10)
-				}
-				// Pivot marker
-				d.SetFillColor(core.RGB(0xF59E0B))
-				fillCircle(d, px, py, 3.2)
-			}
+	// Lay out real scene objects cleanly across the viewport, highlighting selected/isolated object.
+	n := len(objs)
+	az := float64(ks.Azimuth) * math.Pi / 180.0
+	for i, obj := range objs {
+		if ks.IsolateKey != "" && obj.ID != ks.IsolateKey {
+			continue
+		}
+		selected := obj.ID == ks.SelectedNode.ID
+		t := float32(i+1) / float32(n+1)
+		px := w*(0.16+0.68*t) + float32(math.Sin(az+float64(i)))*14
+		py := h*0.52 + float32(math.Cos(float64(i)*1.3))*h*0.14
+		if ks.IsolateKey != "" {
+			px, py = w*0.5, h*0.50
+		}
+		boxW, boxH := float32(54), float32(42)
+		if obj.Kind == "mesh" {
+			boxW, boxH = 74, 58
+		}
+		if selected {
+			d.SetFillColor(core.RGBA(0x2563EB, 0.26))
+			fillRoundRect(d, px-boxW*0.5-6, py-boxH*0.5-6, boxW+12, boxH+12, 8)
+		}
+		fillCol := core.RGBA(0x60A5FA, 0.22)
+		strokeCol := core.RGB(0x7DB9FF)
+		switch ks.Shading {
+		case "clay":
+			fillCol = core.RGBA(0xCBD5E1, 0.28)
+			strokeCol = core.RGB(0xE2E8F0)
+		case "normal":
+			fillCol = core.RGBA(0xA78BFA, 0.30)
+			strokeCol = core.RGB(0xC084FC)
+		case "wire":
+			fillCol = core.RGBA(0x000000, 0)
+			strokeCol = core.RGB(0x3DDC84)
+		}
+		if selected {
+			strokeCol = core.RGB(0x38BDF8)
+		}
+		d.SetFillColor(fillCol)
+		if ks.Shading != "wire" {
+			fillRoundRect(d, px-boxW*0.5, py-boxH*0.5, boxW, boxH, 6)
+		}
+		d.SetStrokeColor(strokeCol)
+		d.SetLineWidth(1.8)
+		strokeBox(d, px-boxW*0.5, py-boxH*0.5, boxW, boxH)
+		if obj.Kind == "mesh" {
+			// Draw isometric depth offset box for 3D glTF/mesh objects.
+			strokeBox(d, px-boxW*0.5+10, py-boxH*0.5-10, boxW, boxH)
+			strokeLine(d, px-boxW*0.5, py-boxH*0.5, px-boxW*0.5+10, py-boxH*0.5-10)
+			strokeLine(d, px+boxW*0.5, py-boxH*0.5, px+boxW*0.5+10, py-boxH*0.5-10)
+			strokeLine(d, px+boxW*0.5, py+boxH*0.5, px+boxW*0.5+10, py+boxH*0.5-10)
+		}
+		// Pivot marker
+		d.SetFillColor(core.RGB(0xF59E0B))
+		fillCircle(d, px, py, 3.2)
+	}
 }
 
 func materialSphereCanvas(colorHex uint32, metallic string, size core.Points) core.Node {

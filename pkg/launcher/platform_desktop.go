@@ -1039,7 +1039,6 @@ func clearCacheDesktop(logf func(LogLevel, string)) (int64, error) {
 	return freed, nil
 }
 
-
 func canonicalSemver(ver string) string {
 	v := strings.TrimSpace(ver)
 	if v == "" {

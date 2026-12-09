@@ -469,8 +469,7 @@ func launchEditorExecutableDesktop(pm *processManager, id, execPath, projectDir 
 		return fmt.Errorf("editor binary not found (%s): %w", shortenHome(bin), err)
 	}
 	var args []string
-	// If execPath is the Launcher itself (not a standalone NSGo Game Editor binary),
-	// pass the "editor" subcommand first.
+	// If execPath is the Launcher itself (not a standalone NSGo Game Editor binary), pass the "editor" subcommand first.
 	isStandaloneEditor := strings.Contains(strings.ToLower(filepath.Base(bin)), "editor")
 	if !isStandaloneEditor {
 		args = append(args, "editor")
