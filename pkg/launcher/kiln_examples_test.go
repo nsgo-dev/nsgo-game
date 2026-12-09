@@ -3,12 +3,14 @@ package launcher
 import (
 	"bytes"
 	"image/jpeg"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/game/pkg/launcher/launcherassets"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -36,7 +38,7 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 
 	if mode := os.Getenv("UPDATE_KILN_THUMBS"); mode != "" {
 		for _, ex := range examples {
-			dst := filepath.Join("assets", "kiln", ex.ID+".jpg")
+			dst := filepath.Join("launcherassets", "kiln", ex.ID+".jpg")
 			if mode == "missing" {
 				if _, err := os.Stat(dst); err == nil {
 					continue
@@ -199,6 +201,31 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	}
 }
 
+// TestKilnExampleModelsAreCredited keeps every bundled third-party model shipped with its license: each model directory carries the upstream LICENSE.md, and CREDITS.md names every model directory and file.
+func TestKilnExampleModelsAreCredited(t *testing.T) {
+	assets := launcherassets.FS()
+	credits, err := fs.ReadFile(assets, "CREDITS.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := fs.ReadDir(assets, "kiln/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		name := "kiln/models/" + e.Name()
+		if !bytes.Contains(credits, []byte("`"+name+"`")) {
+			t.Errorf("CREDITS.md does not credit %s", name)
+		}
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := fs.Stat(assets, name+"/LICENSE.md"); err != nil {
+			t.Errorf("%s has no upstream LICENSE.md: %v", name, err)
+		}
+	}
+}
+
 func TestKilnOutputProgressGuardPreviewAndOpen(t *testing.T) {
 	useTempKilnCache(t)
 	if cur, total, ok := parseKilnFrameProgress("kiln frames: frame-000007.png (7/24) 14 ms"); !ok || cur != 7 || total != 24 {
@@ -333,8 +360,8 @@ func TestKilnReal3DViewportVisualAcceptance(t *testing.T) {
 	l.SetKilnShading("normal")
 	capture("05-boombox-normal")
 
-	if err := l.OpenKilnExample("battle-helmet"); err != nil {
+	if err := l.OpenKilnExample("scifi-helmet"); err != nil {
 		t.Fatal(err)
 	}
-	capture("06-battle-helmet-lit")
+	capture("06-scifi-helmet-lit")
 }

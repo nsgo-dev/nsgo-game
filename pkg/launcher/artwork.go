@@ -1,7 +1,7 @@
 package launcher
 
 import (
-	"embed"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -9,14 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/launcher/launcherassets"
 	"github.com/nsgo-dev/nsgo/core"
 )
-
-//go:embed assets/demos/*.jpg
-var demoArtworkFS embed.FS
-
-//go:embed assets/components/*.jpg
-var componentArtworkFS embed.FS
 
 var (
 	demoArtOnce      sync.Once
@@ -28,7 +23,7 @@ var (
 func loadComponentArtwork(id, slug string) ([]byte, bool) {
 	componentArtOnce.Do(func() {
 		componentArtMap = make(map[string][]byte, 36)
-		entries, err := componentArtworkFS.ReadDir("assets/components")
+		entries, err := fs.ReadDir(launcherassets.FS(), "components")
 		if err != nil {
 			return
 		}
@@ -40,7 +35,7 @@ func loadComponentArtwork(id, slug string) ([]byte, bool) {
 			if len(name) <= 4 || name[len(name)-4:] != ".jpg" {
 				continue
 			}
-			data, rerr := componentArtworkFS.ReadFile("assets/components/" + name)
+			data, rerr := fs.ReadFile(launcherassets.FS(), "components/"+name)
 			if rerr == nil && len(data) > 0 {
 				componentArtMap[name[:len(name)-4]] = data
 			}
@@ -58,7 +53,7 @@ func loadComponentArtwork(id, slug string) ([]byte, bool) {
 func loadDemoArtwork(id string) ([]byte, bool) {
 	demoArtOnce.Do(func() {
 		demoArtMap = make(map[string][]byte, 8)
-		entries, err := demoArtworkFS.ReadDir("assets/demos")
+		entries, err := fs.ReadDir(launcherassets.FS(), "demos")
 		if err != nil {
 			return
 		}
@@ -70,7 +65,7 @@ func loadDemoArtwork(id string) ([]byte, bool) {
 			if len(name) <= 4 || name[len(name)-4:] != ".jpg" {
 				continue
 			}
-			data, rerr := demoArtworkFS.ReadFile("assets/demos/" + name)
+			data, rerr := fs.ReadFile(launcherassets.FS(), "demos/"+name)
 			if rerr == nil && len(data) > 0 {
 				demoArtMap[name[:len(name)-4]] = data
 			}

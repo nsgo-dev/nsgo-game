@@ -1,8 +1,0 @@
-type: material
-version: 1
-name: Cobalt Alloy
-baseColor: '#2558b8'
-metallic: 0.78
-roughness: 0.28
-clearcoat: 0.6
-clearcoatRoughness: 0.12

@@ -32,6 +32,7 @@ require (
 	github.com/hschendel/stl v1.0.5 // indirect
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
+	github.com/nsgo-dev/game/pkg/launcher/launcherassets v0.0.0-20261209232507-3ba4ed21c954 // indirect
 	github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect

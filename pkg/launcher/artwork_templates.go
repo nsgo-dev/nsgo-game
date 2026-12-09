@@ -1,15 +1,13 @@
 package launcher
 
 import (
-	"embed"
+	"io/fs"
 	"math"
 	"sync"
 
+	"github.com/nsgo-dev/game/pkg/launcher/launcherassets"
 	"github.com/nsgo-dev/nsgo/core"
 )
-
-//go:embed assets/templates/*.jpg
-var templateArtworkFS embed.FS
 
 var (
 	templateArtOnce sync.Once
@@ -19,7 +17,7 @@ var (
 func loadTemplateArtwork(id string) ([]byte, bool) {
 	templateArtOnce.Do(func() {
 		templateArtMap = make(map[string][]byte, 36)
-		entries, err := templateArtworkFS.ReadDir("assets/templates")
+		entries, err := fs.ReadDir(launcherassets.FS(), "templates")
 		if err != nil {
 			return
 		}
@@ -31,7 +29,7 @@ func loadTemplateArtwork(id string) ([]byte, bool) {
 			if len(name) <= 4 || name[len(name)-4:] != ".jpg" {
 				continue
 			}
-			data, rerr := templateArtworkFS.ReadFile("assets/templates/" + name)
+			data, rerr := fs.ReadFile(launcherassets.FS(), "templates/"+name)
 			if rerr == nil && len(data) > 0 {
 				templateArtMap[name[:len(name)-4]] = data
 			}

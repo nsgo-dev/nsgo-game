@@ -89,6 +89,8 @@ github.com/modelcontextprotocol/go-sdk v1.9.0 h1:XVjBrIMg82x7ff2bqwSPgRThLp4TC1l
 github.com/modelcontextprotocol/go-sdk v1.9.0/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL47Hk=
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
+github.com/nsgo-dev/game/pkg/launcher/launcherassets v0.0.0-20261209232507-3ba4ed21c954 h1:aQ8pFGDtzxmpMl2oGuaWzIq5iwziyhU2HBegSj2oYow=
+github.com/nsgo-dev/game/pkg/launcher/launcherassets v0.0.0-20261209232507-3ba4ed21c954/go.mod h1:xrYaSu2hZ85FpofzlpNAv9piEG/IyGhDMhF9dRF7Yp0=
 github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76 h1:fVf8tqeHhASDp1Kn+6rwpu7kvibgq//oxM3Pi9XjIyo=
 github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76/go.mod h1:UjrZlVCNQITmBbplBdn3MW2hMjW5Ye43NNdP6ZXR4m8=
 github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950 h1:tR0nxSYCD1Gc1rFyNH+QPKG/88Dee80TSLRzqgxDE0k=

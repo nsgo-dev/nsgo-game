@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"bytes"
-	"embed"
 	"fmt"
 	"image"
 	"io/fs"
@@ -10,12 +9,10 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/nsgo-dev/game/pkg/launcher/launcherassets"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
-
-//go:embed assets/kiln/*.scene.yaml assets/kiln/*.cutscene.yaml assets/kiln/*.jpg assets/kiln/materials/*.material.yaml assets/kiln/models/*.glb assets/kiln/models/*/*
-var kilnExamplesFS embed.FS
 
 // KilnExample describes one built-in real `.scene.yaml` 3D example embedded for the Kiln modeling workspace.
 type KilnExample struct {
@@ -35,16 +32,16 @@ type KilnExample struct {
 func DefaultKilnExamples() []KilnExample {
 	return []KilnExample{
 		{
-			ID:       "battle-helmet",
-			NameZH:   "战损科幻头盔",
-			NameEN:   "Battle-Damaged Helmet",
+			ID:       "scifi-helmet",
+			NameZH:   "科幻头盔",
+			NameEN:   "Sci-Fi Helmet",
 			TagZH:    "glTF 2.0 · 全套 PBR 贴图",
 			TagEN:    "glTF 2.0 · Full PBR Maps",
-			DescZH:   "工业级高模战损头盔，含法线、金属粗糙度、环境光遮蔽与自发光面罩贴图，搭配暗调三点布光转台。",
-			DescEN:   "Production-grade scuffed sci-fi helmet with normal, metallic-roughness, AO, and emissive HUD visor maps on a studio turntable.",
-			MetaZH:   "15,452 面 · 5 张 PBR 贴图",
-			MetaEN:   "15,452 tris · 5 PBR maps",
-			FileName: "battle-helmet.scene.yaml",
+			DescZH:   "2.3 万面硬表面科幻头盔，含法线、金属粗糙度与环境光遮蔽贴图，搭配暗调三点布光转台。",
+			DescEN:   "23k-triangle hard-surface sci-fi helmet with normal, metallic-roughness, and AO maps on a studio turntable.",
+			MetaZH:   "23,358 面 · 4 张 PBR 贴图",
+			MetaEN:   "23,358 tris · 4 PBR maps",
+			FileName: "scifi-helmet.scene.yaml",
 		},
 		{
 			ID:       "lantern-shrine",
@@ -155,7 +152,7 @@ func kilnExampleImage(id string) ([]byte, bool) {
 		examples := DefaultKilnExamples()
 		kilnImgMap = make(map[string][]byte, len(examples))
 		for _, ex := range examples {
-			data, err := kilnExamplesFS.ReadFile("assets/kiln/" + ex.ID + ".jpg")
+			data, err := fs.ReadFile(launcherassets.FS(), "kiln/"+ex.ID+".jpg")
 			if err == nil && len(data) > 0 {
 				kilnImgMap[ex.ID] = data
 			}
@@ -165,11 +162,11 @@ func kilnExampleImage(id string) ([]byte, bool) {
 	return data, ok
 }
 
-// kilnExamplesAssetFS returns a sub-FS rooted at assets/kiln so scene paths like `models/lantern_shrine.glb` and `materials/stone_warm.material.yaml` resolve directly.
+// kilnExamplesAssetFS returns a sub-FS rooted at launcherassets' kiln directory so scene paths like `models/lantern_shrine.glb` and `materials/stone_warm.material.yaml` resolve directly.
 func kilnExamplesAssetFS() fs.FS {
-	sub, err := fs.Sub(kilnExamplesFS, "assets/kiln")
+	sub, err := fs.Sub(launcherassets.FS(), "kiln")
 	if err != nil {
-		return kilnExamplesFS
+		panic(err) // "kiln" is a valid path, the only thing fs.Sub checks
 	}
 	return sub
 }
@@ -270,7 +267,7 @@ func materializeKilnExample(id string) (string, error) {
 			}
 			return os.MkdirAll(filepath.Join(dir, rel), 0o755)
 		}
-		// Skip top-level gallery preview JPEGs; keep model textures (e.g. models/helmet/*.jpg), .scene.yaml, .material.yaml, .gltf, .bin, and .glb files.
+		// Skip top-level gallery preview JPEGs; keep model textures (e.g. models/scifihelmet/*.jpg), .scene.yaml, .material.yaml, .gltf, .bin, and .glb files.
 		if filepath.Dir(rel) == "." && filepath.Ext(rel) == ".jpg" {
 			return nil
 		}

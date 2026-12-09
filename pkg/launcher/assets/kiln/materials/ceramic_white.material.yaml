@@ -1,8 +1,0 @@
-type: material
-version: 1
-name: White Ceramic
-baseColor: '#e6eaf0'
-metallic: 0.08
-roughness: 0.28
-clearcoat: 0.75
-clearcoatRoughness: 0.12

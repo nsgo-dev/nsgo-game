@@ -16,6 +16,7 @@ require (
 	github.com/huin/goupnp v1.3.1
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/nsgo-dev/game/pkg/launcher/launcherassets v0.0.0-20261209232507-3ba4ed21c954
 	github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76
 	github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950
 	github.com/pb33f/libopenapi v0.44.0
