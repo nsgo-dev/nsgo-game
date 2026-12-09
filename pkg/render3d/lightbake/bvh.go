@@ -32,6 +32,8 @@ type bvhTriangle struct {
 	area        float32
 	matIdx      int
 	doubleSided bool
+	// alphaTested marks a triangle whose material is alpha masked or blended, which rays pass through where BVH.alpha says so.
+	alphaTested bool
 	origIdx     int
 }
 
@@ -47,6 +49,8 @@ type BVH struct {
 	leafTris []bvhTriangle // triangles reordered in leaf-contiguous order for cache-friendly traversal
 	order    []int
 	nodes    []bvhNode
+	// alpha lets rays through alphaTested triangles; nil (bakes) treats every triangle as opaque.
+	alpha *alphaTester
 }
 
 // buildBVH constructs a deterministic binned-SAH BVH over tris.
@@ -311,6 +315,9 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
 				if d, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, bestT); ok {
+					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {
+						continue
+					}
 					bestT = d
 					bestTri = int(i)
 					bestU = u
@@ -394,7 +401,10 @@ func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 		if n.triCount > 0 {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
-				if _, _, _, ok := intersectTriangle(&b.leafTris[i], ray, tMin, tMax); ok {
+				if _, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, tMax); ok {
+					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {
+						continue
+					}
 					return true
 				}
 			}

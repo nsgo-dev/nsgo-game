@@ -1,0 +1,137 @@
+package lightbake
+
+import (
+	"image"
+	"image/color"
+	"math"
+	"testing"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+)
+
+// halvesImage returns an 8x1 NRGBA image whose left four texels are left and right four are right.
+func halvesImage(left, right color.NRGBA) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, 8, 1))
+	for x := range 8 {
+		c := left
+		if x >= 4 {
+			c = right
+		}
+		img.SetNRGBA(x, 0, c)
+	}
+	return img
+}
+
+// pixelAtU returns the radiance of the middle-row pixel of a frontCamera render of cameraQuad(1), which fills the view with U along +X, at texture coordinate u.
+func pixelAtU(img *CameraImage, u float32) math3d.Vec3 {
+	x := int(u * float32(img.Width))
+	return img.At(min(x, img.Width-1), img.Height/2)
+}
+
+func TestRenderCameraSamplesEmissiveTextureWithUVTransform(t *testing.T) {
+	tex := halvesImage(color.NRGBA{R: 255, G: 255, B: 255, A: 255}, color.NRGBA{R: 188, G: 0, B: 0, A: 255})
+	mat := Material{Emissive: math3d.Vec3{X: 2, Y: 2, Z: 2}, EmissiveTexture: tex}
+	render := func(m Material) *CameraImage {
+		t.Helper()
+		// cameraQuad(1) fills frontCamera's 2 m view exactly, U running along +X.
+		scene := &Scene{Meshes: []StaticMesh{{Object: "panel", Mesh: cameraQuad(1), World: math3d.Mat4Identity(), Material: m}}}
+		img, err := renderSceneCamera(scene, frontCamera(), CameraRenderOptions{Width: 16, Height: 16, Samples: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	img := render(mat)
+	red := render3d.SRGBToLinearChannel(188.0 / 255)
+	if got := pixelAtU(img, 0.15); relErr(got.X, 2) > 1e-3 || relErr(got.Y, 2) > 1e-3 {
+		t.Errorf("white half = %v, want the emissive factor (2, 2, 2)", got)
+	}
+	if got := pixelAtU(img, 0.85); relErr(got.X, 2*red) > 1e-3 || got.Y != 0 {
+		t.Errorf("red half = %v, want (%v, 0, 0)", got, 2*red)
+	}
+	// Offsetting U by half a repeat swaps the halves.
+	mat.UVTransform = render3d.UVTransform{Scale: [2]float32{1, 1}, Offset: [2]float32{0.5, 0}}
+	img = render(mat)
+	if got := pixelAtU(img, 0.15); relErr(got.X, 2*red) > 1e-3 || got.Y != 0 {
+		t.Errorf("with uv offset 0.5, left half = %v, want the red texel", got)
+	}
+}
+
+func TestRenderCameraOcclusionTextureDimsSkyLightOnly(t *testing.T) {
+	occ := halvesImage(color.NRGBA{R: 255, A: 255}, color.NRGBA{R: 64, A: 255})
+	sky := Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}, Intensity: 1}
+	render := func(lights []StaticLight, strength float32) *CameraImage {
+		t.Helper()
+		scene := &Scene{
+			Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(1), World: math3d.Mat4Identity(), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1, OcclusionTexture: occ, OcclusionStrength: strength}}},
+			Lights: lights,
+			Sky:    sky,
+		}
+		img, err := renderSceneCamera(scene, frontCamera(), CameraRenderOptions{Width: 16, Height: 16, Samples: 256, Bounces: 1, Seed: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	img := render(nil, 1)
+	open, occluded := pixelAtU(img, 0.15), pixelAtU(img, 0.85)
+	want := float32(64.0/255) * open.Y
+	t.Logf("sky-lit plane: unoccluded %.4f, occlusion 64/255 %.4f", open.Y, occluded.Y)
+	if relErr(occluded.Y, want) > 0.06 {
+		t.Errorf("sky light under occlusion 64/255 = %.4f, want %.4f", occluded.Y, want)
+	}
+	half := pixelAtU(render(nil, 0.5), 0.85)
+	if want := (1 + 0.5*(64.0/255-1)) * open.Y; relErr(half.Y, want) > 0.06 {
+		t.Errorf("occlusionStrength 0.5: sky light %.4f, want %.4f", half.Y, want)
+	}
+	// A directional light is direct light, which occlusion never dims.
+	sky.Enabled = false
+	sun := []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3One(), Intensity: 2}}
+	lit := render(sun, 1)
+	if a, b := pixelAtU(lit, 0.15), pixelAtU(lit, 0.85); relErr(b.Y, a.Y) > 1e-4 {
+		t.Errorf("directional light: unoccluded %.4f, occluded %.4f, want equal", a.Y, b.Y)
+	}
+}
+
+func TestRenderCameraAlphaBlendLetsLightThroughByAlpha(t *testing.T) {
+	// A blended quad at z = 1 over a lit floor at z = 0, both facing the camera and the light: the floor's shadow keeps 1 - alpha of the light, and the camera sees alpha of the quad over the rest.
+	floor := Material{BaseColor: math3d.Vec3One(), Roughness: 1, IOR: 1}
+	for _, alpha := range []float32{0.25, 0.7} {
+		cover := Material{BaseColor: math3d.Vec3{}, Roughness: 1, IOR: 1, AlphaMode: render3d.AlphaBlend, Alpha: alpha, DoubleSided: true}
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{Object: "floor", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: floor},
+				{Object: "cover", Mesh: cameraQuad(0.5), World: math3d.Translate(math3d.Vec3{Z: 1}), Material: cover},
+			},
+			Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3One(), Intensity: math.Pi}},
+		}
+		img, err := renderSceneCamera(scene, frontCamera(), CameraRenderOptions{Width: 16, Height: 16, Samples: 1024, DirectOnly: true, Seed: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bare := img.At(1, 1).Y // outside the cover: lit floor, albedo 1 under irradiance pi
+		center := img.At(8, 8).Y
+		// The black cover hides alpha of the floor, and the floor behind it gets 1 - alpha of the light.
+		want := (1 - alpha) * (1 - alpha) * bare
+		t.Logf("alpha %.2f: bare floor %.4f, through the cover %.4f (want %.4f)", alpha, bare, center, want)
+		if math.Abs(float64(center-want)) > 0.03 {
+			t.Errorf("alpha %.2f: floor through the cover %.4f, want %.4f", alpha, center, want)
+		}
+	}
+}
+
+func TestRenderCameraWithoutMapsKeepsMaterialsUntouched(t *testing.T) {
+	scene := cornerScene()
+	maps := make(map[cameraTexKey]*rgbaTexture)
+	for i := range scene.Meshes {
+		if cm := newCameraMaps(&scene.Meshes[i].Material, maps); cm != nil {
+			t.Fatalf("mesh %q: camera maps %+v for a material with no textures beyond the base color and no alpha", scene.Meshes[i].Object, cm)
+		}
+	}
+	// The identity transform written out is still the identity.
+	m := Material{UVTransform: render3d.IdentityUVTransform()}
+	if cm := newCameraMaps(&m, maps); cm != nil {
+		t.Fatal("identity UV transform made camera maps")
+	}
+}

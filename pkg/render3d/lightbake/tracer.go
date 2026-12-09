@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 )
 
-// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) * BaseColor, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does.
+// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) * BaseColor, and its Emissive factor, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does, and also reads the fields documented as RenderCamera only.
 type Material struct {
 	// BaseColor is the linear RGB base color multiplier.
 	BaseColor math3d.Vec3
@@ -30,6 +30,23 @@ type Material struct {
 	BaseColorTexture image.Image
 	// DoubleSided allows rays to intersect both sides of triangles with this material.
 	DoubleSided bool
+
+	// MetallicRoughnessTexture is an optional linear image whose green channel multiplies Roughness and blue channel Metallic, as glTF's metallicRoughnessTexture. RenderCamera only.
+	MetallicRoughnessTexture image.Image
+	// NormalTexture is an optional tangent-space normal map, its X and Y scaled by NormalScale (0 ignores the map), applied with the mesh's Tangents; a mesh without a tangent per position draws unperturbed. RenderCamera only.
+	NormalTexture image.Image
+	NormalScale   float32
+	// EmissiveTexture is an optional sRGB image multiplying Emissive. RenderCamera only.
+	EmissiveTexture image.Image
+	// OcclusionTexture is an optional linear ambient occlusion image, occlusion in red, blended in by OcclusionStrength from 0 (none) to 1. As the rasterizer applies it to ambient and image-based light only, RenderCamera applies it to light arriving along directions sampled from the surface (the sky and bounced light), not to lights and emissive surfaces it samples directly. RenderCamera only.
+	OcclusionTexture  image.Image
+	OcclusionStrength float32
+	// AlphaMode is how the base color alpha, Alpha times the base color texture's alpha, is used: render3d.AlphaMask lets rays through where it is below AlphaCutoff, render3d.AlphaBlend with probability 1 - alpha (stochastic transparency), for camera and shadow rays alike. The zero value, render3d.AlphaOpaque, ignores Alpha. RenderCamera only.
+	AlphaMode   render3d.AlphaMode
+	Alpha       float32
+	AlphaCutoff float32
+	// UVTransform scales and offsets UV0 before every texture lookup, as the rasterizer applies a material's uv block; the zero value is the identity. RenderCamera only.
+	UVTransform render3d.UVTransform
 }
 
 type linearTexture struct {
@@ -965,6 +982,9 @@ type rayTracer struct {
 	emissives         []emissiveTri
 	totalEmissiveFlux float32
 	opts              Options
+	// maps holds RenderCamera's per-material textures and alpha (nil entries and a nil slice for bakes), and tangents each triangle's corner world tangents when a normal-mapped material needs them.
+	maps     []*cameraMaps
+	tangents [][3]math3d.Vec4
 }
 
 const (
@@ -1317,8 +1337,8 @@ func areaLightAxes(dir, right math3d.Vec3) (unitDir, unitRight math3d.Vec3) {
 	return unitDir, perp.Norm()
 }
 
-// pickEmissive draws three random numbers and picks a point q on an emissive triangle, choosing the triangle in proportion to its emitted flux.
-func (rt *rayTracer) pickEmissive(rng *texelRNG) (et emissiveTri, tri *bvhTriangle, q math3d.Vec3) {
+// pickEmissive draws three random numbers and picks a point q on an emissive triangle, choosing the triangle in proportion to its emitted flux; b1 and b2 are q's barycentric weights of the triangle's second and third corners.
+func (rt *rayTracer) pickEmissive(rng *texelRNG) (et emissiveTri, tri *bvhTriangle, q math3d.Vec3, b1, b2 float32) {
 	u := rng.float32()
 	// Binary search CDF.
 	lo, hi := 0, len(rt.emissives)-1
@@ -1336,13 +1356,14 @@ func (rt *rayTracer) pickEmissive(rng *texelRNG) (et emissiveTri, tri *bvhTriang
 	// Uniform point on emissive triangle.
 	su0 := float32(math.Sqrt(float64(rng.float32())))
 	b0 := 1 - su0
-	b1 := rng.float32() * su0
-	q = tri.v0.Add(tri.e1.Scale(b1)).Add(tri.e2.Scale(1 - b0 - b1))
-	return et, tri, q
+	b1 = rng.float32() * su0
+	b2 = 1 - b0 - b1
+	q = tri.v0.Add(tri.e1.Scale(b1)).Add(tri.e2.Scale(b2))
+	return et, tri, q, b1, b2
 }
 
 func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG) (math3d.Vec3, math3d.Vec3) {
-	et, tri, q := rt.pickEmissive(rng)
+	et, tri, q, _, _ := rt.pickEmissive(rng)
 	mat := &rt.materials[tri.matIdx]
 
 	delta := q.Sub(pos)

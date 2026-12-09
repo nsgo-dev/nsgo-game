@@ -328,6 +328,28 @@ func partMaterial(p *scenemodel.Part) Material {
 	if p.Material.BaseColorTexture != nil {
 		mat.BaseColorTexture = p.Material.BaseColorTexture.Image
 	}
+	if t := p.Material.MetallicRoughnessTexture; t != nil {
+		mat.MetallicRoughnessTexture = t.Image
+	}
+	if t := p.Material.NormalTexture; t != nil {
+		mat.NormalTexture = t.Image
+		mat.NormalScale = p.Material.NormalScale
+	}
+	if t := p.Material.EmissiveTexture; t != nil {
+		mat.EmissiveTexture = t.Image
+	}
+	if t := p.Material.OcclusionTexture; t != nil {
+		mat.OcclusionTexture = t.Image
+		mat.OcclusionStrength = p.Material.OcclusionStrength
+	}
+	mat.AlphaMode = p.Material.AlphaMode
+	if p.Material.AlphaHash && mat.AlphaMode == render3d.AlphaOpaque {
+		// Alpha hashing is a screen-space dither of the same coverage stochastic transparency integrates.
+		mat.AlphaMode = render3d.AlphaBlend
+	}
+	mat.Alpha = p.Material.BaseColor.W
+	mat.AlphaCutoff = p.Material.AlphaCutoff
+	mat.UVTransform = p.Material.UVTransform
 	return mat
 }
 

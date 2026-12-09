@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Textures other than the base color, anisotropy, rim and backlight, alpha, volume absorption, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -185,29 +185,56 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	}
 
 	materials := make([]Material, len(scene.Meshes))
+	maps := make([]*cameraMaps, len(scene.Meshes))
+	texCache := make(map[cameraTexKey]*rgbaTexture)
+	anyMaps, anyAlpha := false, false
 	var tris []bvhTriangle
+	var tangents [][3]math3d.Vec4
 	for i := range scene.Meshes {
 		sm := &scene.Meshes[i]
 		if err := sm.Mesh.Validate(); err != nil {
 			return nil, fmt.Errorf("lightbake: object %q part %d invalid mesh: %w", sm.Object, sm.Part, err)
 		}
 		materials[i] = sm.Material
+		cm := newCameraMaps(&sm.Material, texCache)
+		maps[i] = cm
+		anyMaps = anyMaps || cm != nil
+		anyAlpha = anyAlpha || (cm != nil && cm.hasAlpha)
 		world := sm.World
 		if world == (math3d.Mat4{}) {
 			world = math3d.Mat4Identity()
 		}
-		forEachWorldTriangle(sm.Mesh, world, func(_ int, _ [3]uint32, tri bvhTriangle) {
+		normalMapped := cm != nil && cm.normal != nil && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions)
+		forEachWorldTriangle(sm.Mesh, world, func(_ int, idx [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
 			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
 			tri.doubleSided = sm.Material.DoubleSided || sm.Material.Transmission > 0
+			tri.alphaTested = cm != nil && cm.hasAlpha
 			tri.origIdx = len(tris)
+			if normalMapped {
+				if tangents == nil {
+					tangents = make([][3]math3d.Vec4, len(tris), len(tris)+1)
+				}
+				tangents = append(tangents, worldTangents(&sm.Mesh, world, cm.flipsU, cm.flipsV, idx))
+			} else if tangents != nil {
+				tangents = append(tangents, [3]math3d.Vec4{})
+			}
 			tris = append(tris, tri)
 		})
 	}
+	if !anyMaps {
+		maps = nil
+	}
 	emissives, totalEmissiveFlux := buildEmissiveTable(tris, materials)
+	bvh := buildBVH(tris)
+	if anyAlpha {
+		bvh.alpha = &alphaTester{maps: maps}
+	}
 	rt := &rayTracer{
-		bvh:               buildBVH(tris),
+		bvh:               bvh,
 		tris:              tris,
+		maps:              maps,
+		tangents:          tangents,
 		materials:         materials,
 		texs:              decodeMaterialTextures(materials),
 		lights:            scene.Lights,
@@ -308,10 +335,11 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 		tri := &rt.tris[hit.TriIdx]
 		backFace := tri.faceNormal.Dot(r.Dir) > 0
 		if mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
+			e := rt.emission(hit.MatIdx, hit.UV0)
 			if depth == 0 || bsdfPdf == 0 {
-				add(mat.Emissive)
+				add(e)
 			} else {
-				add(mat.Emissive.Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T))))
+				add(e.Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T))))
 			}
 		}
 		v := r.Dir.Scale(-1)
@@ -347,8 +375,15 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 			continue
 		}
 
-		base := rt.baseColor(hit.MatIdx, hit.UV0)
-		s := newSurface(mat, base, n.Dot(v))
+		sp := rt.shade(&hit, tri, r, n)
+		n = sp.n
+		sm := mat
+		if sp.metallic != mat.Metallic || sp.roughness != mat.Roughness {
+			textured := *mat
+			textured.Metallic, textured.Roughness = sp.metallic, sp.roughness
+			sm = &textured
+		}
+		s := newSurface(sm, sp.base, n.Dot(v))
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate.
 		add(rt.directLight(hit.Pos, n, fn, v, &s, depth < bounces, rng))
 		if depth >= bounces {
@@ -377,7 +412,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Ve
 			if !(pdf > 0) {
 				break
 			}
-			throughput = mulVec3(throughput, s.evalReflect(n, v, l).Scale(ndotl/pdf))
+			throughput = mulVec3(throughput, s.evalReflect(n, v, l).Scale(ndotl/pdf*sp.occlusion))
 			r = Ray{Origin: hit.Pos.Add(fn.Scale(rayNormalBias)), Dir: l}
 			bsdfPdf = pdf
 			diffused = diffused || diffuse
@@ -447,7 +482,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, mis bool
 		out = out.Add(mulVec3(s.evalReflect(n, v, toLight), l.Color.Scale(l.Intensity*atten*ndotl)))
 	}
 	if len(rt.emissives) > 0 {
-		et, tri, q := rt.pickEmissive(rng)
+		et, tri, q, b1, b2 := rt.pickEmissive(rng)
 		mat := &rt.materials[tri.matIdx]
 		delta := q.Sub(pos)
 		distSq := delta.LenSq()
@@ -471,7 +506,12 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, mis bool
 		lightPdf := pdfA * distSq / cosEmit
 		w := weight(lightPdf, s.pdfReflect(n, v, lDir))
 		k := ndotl * cosEmit / max(distSq, 1e-4) / pdfA * w
-		out = out.Add(clampRadiance(mulVec3(s.evalReflect(n, v, lDir), mat.Emissive.Scale(k))))
+		e := mat.Emissive
+		if rt.mapsFor(tri.matIdx) != nil {
+			b0 := 1 - b1 - b2
+			e = rt.emission(tri.matIdx, math3d.Vec2{X: tri.uv0.X*b0 + tri.uv1.X*b1 + tri.uv2.X*b2, Y: tri.uv0.Y*b0 + tri.uv1.Y*b1 + tri.uv2.Y*b2})
+		}
+		out = out.Add(clampRadiance(mulVec3(s.evalReflect(n, v, lDir), e.Scale(k))))
 	}
 	return out
 }
