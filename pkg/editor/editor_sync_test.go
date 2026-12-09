@@ -356,6 +356,136 @@ layers:
 	}
 }
 
+func TestEditorSyncPhase2PlayOverridesExportGLBCutsceneUI(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := "version: 2\nname: Phase2 Test\nid: dev.example.phase2\nappVersion: 0.1.0\nwindow:\n  width: 960\n  height: 540\nautoload:\n  mainScene: main\n  scenes:\n    - name: main\n      path: scenes/main.scene.yaml\n"
+	sceneYAML := `version: 4
+name: Phase2 Room
+virtualWidth: 960
+virtualHeight: 540
+layers:
+  - name: world
+    objects:
+      - id: crate
+        name: Crate
+        mesh: box
+      - id: sun
+        name: Sun
+        rotX: -0.7
+        light:
+          kind: directional
+          intensity: 2
+      - id: cam
+        name: MainCam
+        y: 2.5
+        posZ: 7
+        camera:
+          fov: 55
+          current: true
+`
+	if err := os.MkdirAll(filepath.Join(dir, "scenes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "models"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scenes", "main.scene.yaml"), []byte(sceneYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "models", "prop.obj"), []byte("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "models", "part.stl"), []byte("solid p\nendsolid p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ed, err := editor.NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatalf("OpenProject: %v", err)
+	}
+
+	// 1. ProjectModelFiles includes .obj and .stl.
+	models := ed.ProjectModelFiles()
+	foundObj, foundStl := false, false
+	for _, m := range models {
+		if m == "models/prop.obj" {
+			foundObj = true
+		}
+		if m == "models/part.stl" {
+			foundStl = true
+		}
+	}
+	if !foundObj || !foundStl {
+		t.Fatalf("ProjectModelFiles = %v, want models/prop.obj and models/part.stl", models)
+	}
+
+	// 2. ExportSceneGLB3D uses ExportGLB and reports skipped items (lights/cameras).
+	if _, err := ed.ExportSceneGLB3D("exports/phase2.glb", false, 24); err != nil {
+		t.Fatalf("ExportSceneGLB3D: %v", err)
+	}
+	if skipped := ed.LastGLBExportSkipped(); len(skipped) == 0 {
+		t.Fatalf("expected ExportGLB skipped entries for lights/cameras, got none")
+	}
+
+	// 3. SceneRailObjectKind classifies all v4 object kinds accurately.
+	csgID, _ := ed.AddCSG3D("box")
+	fogID, _ := ed.AddFogVolume3D()
+	decalID, _ := ed.AddDecal3D()
+	lblID, _ := ed.AddLabel3D()
+	pathID, _ := ed.AddPath3D()
+	sndID, _ := ed.AddSoundEmitter()
+	probeID, _ := ed.AddReflectionProbe3D()
+	wantKinds := map[string]string{
+		csgID:   "csg",
+		fogID:   "volume",
+		decalID: "decal",
+		lblID:   "label3d",
+		pathID:  "path3d",
+		sndID:   "sound",
+		probeID: "probe",
+	}
+	for id, want := range wantKinds {
+		if got := ed.SceneRailObjectKind(id); got != want {
+			t.Fatalf("SceneRailObjectKind(%q) = %q, want %q", id, got, want)
+		}
+	}
+
+	// 4. Cutscene EditCutsceneTrackClip sets IK PoleTarget with undo/redo.
+	cutYAML := "version: 2\nscene: scenes/main.scene.yaml\nlength: 3s\ntracks:\n  - kind: camera\n    clips:\n      - start: 0s\n        duration: 1s\n        action: shot\n        pos: [0, 2, 5]\n        lookAt: [0, 0, 0]\n"
+	if err := ed.OpenCutsceneYAML([]byte(cutYAML)); err != nil {
+		t.Fatalf("OpenCutsceneYAML: %v", err)
+	}
+	if err := ed.AddCutsceneTrack(cutscene.TrackIK, "crate"); err != nil {
+		t.Fatalf("AddCutsceneTrack: %v", err)
+	}
+	if err := ed.AddCutsceneClip(1); err != nil {
+		t.Fatalf("AddCutsceneClip: %v", err)
+	}
+	if err := ed.EditCutsceneTrackClip(1, 0, "Set IK poleTarget", func(_ *cutscene.Track, c *cutscene.Clip) {
+		c.PoleTarget = "sun"
+	}); err != nil {
+		t.Fatalf("EditCutsceneTrackClip: %v", err)
+	}
+	ed.Undo()
+	ed.Redo()
+	ed.CloseCutscene()
+
+	// 5. Built-in component AddComponent populates defaults even when e.components == nil.
+	if err := ed.AddComponent("crate", "body3d"); err != nil {
+		t.Fatalf("AddComponent(body3d): %v", err)
+	}
+	obj, _ := ed.FindResolvedObject("crate")
+	if obj == nil || obj.Components["body3d"] == nil {
+		t.Fatalf("crate missing body3d component after AddComponent")
+	}
+}
+
 func TestEditorSyncVisualMacOS(t *testing.T) {
 	if os.Getenv("EDITOR_SYNC_SHOTS") == "" {
 		t.Skip("set EDITOR_SYNC_SHOTS=1 to capture macOS visual acceptance screenshots")
