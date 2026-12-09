@@ -977,6 +977,8 @@ type Renderer struct {
 	built         *Built
 	dev           *gpu.Device
 	pipelineCache *gpu.PipelineCache
+	// skipSky makes DrawSky draw nothing and HasSky report false, for an ImageRenderer with RenderImageOptions.TransparentBackground.
+	skipSky bool
 
 	cam                   *render3d.CameraBuffer
 	clustered             *render3d.ClusteredLightSystem
@@ -3529,7 +3531,7 @@ func (r *Renderer) Shading() Shading {
 
 // HasSky reports whether DrawSky draws anything: the built scene has a gradient, procedural, HDR or physical skybox cubemap, or a `sky: color` sky under RendererOptions.LinearOutput.
 func (r *Renderer) HasSky() bool {
-	return r != nil && r.skyPipe != nil && r.skyGroup != nil
+	return r != nil && !r.skipSky && r.skyPipe != nil && r.skyGroup != nil
 }
 
 // ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
@@ -4851,7 +4853,7 @@ func (r *Renderer) capturedSceneDraw(rd render3d.ResolvedDraw) render3d.Captured
 
 // DrawSky draws the scene's gradient, procedural, HDR or physical skybox cubemap into pass using the scene's exposure and tone mapping operator, or under RendererOptions.LinearOutput as linear radiance, where it also draws a `sky: color` sky. Call it before Draw inside the render pass; it does nothing when HasSky is false or in ShadingDepth, ShadingNormal and ShadingObjectID.
 func (r *Renderer) DrawSky(pass *gpu.RenderPass) {
-	if r == nil || pass == nil || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
+	if r == nil || pass == nil || r.skipSky || r.shading.auxiliary() || r.skyPipe == nil || r.skyGroup == nil || (r.bloomPost != nil && r.shading != ShadingLit) {
 		return
 	}
 	if fc := r.activeCapture(); fc != nil {

@@ -193,7 +193,7 @@ type Environment struct {
 	Bloom render3d.BloomConfig
 	// HasBloom reports whether bloom/glow is enabled for this environment (Doc.Glow is set with positive intensity).
 	HasBloom bool
-	// Antialiasing is the anti-aliasing mode Doc.Antialiasing asks for, render3d.AANone when it is empty or "none". Renderer does not apply it by itself, because the caller owns the render target: for an MSAA mode, create the target with Antialiasing.SampleCount() (render3d.NewMSAATarget) and pass the same count as RendererOptions.SampleCount; for render3d.AAFXAA, draw into a single-sampled texture and run render3d.FXAAPass over it.
+	// Antialiasing is the anti-aliasing mode Doc.Antialiasing asks for, render3d.AANone when it is empty or "none". Renderer does not apply it by itself, because the caller owns the render target (RenderImage and ImageRenderer, which own theirs, apply it; see RenderImageOptions.Antialiasing): for an MSAA mode, create the target with Antialiasing.SampleCount() (render3d.NewMSAATarget) and pass the same count as RendererOptions.SampleCount; for render3d.AAFXAA, draw into a single-sampled texture and run render3d.FXAAPass over it.
 	Antialiasing render3d.AAMode
 	// Lens holds the resolved camera lens and film-response post-processing settings from Doc.Lens.
 	Lens Lens

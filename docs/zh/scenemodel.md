@@ -225,7 +225,7 @@ pass.End()
 
 负缩放会镜像对象：`scaleX: -1` 的基本体 `mesh`、CSG 对象、glTF `model` 或它的某个 `modelNode` 绘制成未镜像对象的镜像，剔除的面、光照（包括双面表面）、烘焙光照贴图以及方向光、聚光灯和点光源阴影都与未镜像时一致。世界矩阵的行列式为负（翻转一个或三个轴）时，每个三角形在屏幕上的绕序都会反过来，所以 `Renderer` 用把顺时针三角形当作正面的管线变体绘制这样的部件，阴影贴图也同样处理；翻转两个轴相当于旋转，仍用普通管线。蒙皮部件经由模型矩阵乘以关节矩阵到达屏幕，因此两者中恰有一个镜像时部件才算镜像：在一个轴上缩放为 `-1` 的 glTF 关节会像节点的负缩放一样镜像它带动的部件，而同样的关节放在 `scaleX: -1` 的对象下则相互抵消。一次绘制只有一种正面，所以蒙皮权重同时落在镜像与未镜像关节上的部件，采用承载其一半以上权重的关节的绕序，主要由其他关节带动的三角形会内外颠倒。这项判断在每次 `Prepare` 时进行，因此运行时或过场动画改变的缩放会在下一帧生效。这些变体在第一个镜像部件被准备时才创建，没有镜像部件的场景不会创建它们。
 
-渲染器绘制的每个通道，其附件的每像素采样数都必须等于 `RendererOptions.SampleCount`：0 和 1 表示单采样，2 及以上经 `render3d.ClampSampleCount` 处理（设备支持 `Features.MSAA4x` 时为 4，否则为 1），与 `render3d.NewMSAATarget` 一致；`Renderer.SampleCount()` 返回处理后的采样数。NSGo 会跳过管线与通道不匹配的绘制，所以渲染器在采样数不同的通道里什么也画不出来。`Built.Environment.Antialiasing` 是场景 `environment.antialiasing` 要求的 `render3d.AAMode`；渲染目标归调用方所有，渲染器不会自行应用它。`msaa2x` 与 `msaa4x` 时，用 `Antialiasing.SampleCount()` 创建 `render3d.MSAATarget`（或交换链），并把同一个采样数传给 `RendererOptions.SampleCount`；`fxaa` 时以单采样绘制，再对结果运行 `render3d.FXAAPass`（[抗锯齿](render3d.md#抗锯齿msaatargetfxaapass)）。带局部雾体积的 `Built` 需要单采样的渲染器，因为雾体积通道要采样场景深度；否则 `NewRenderer` 返回错误。
+渲染器绘制的每个通道，其附件的每像素采样数都必须等于 `RendererOptions.SampleCount`：0 和 1 表示单采样，2 及以上经 `render3d.ClampSampleCount` 处理（设备支持 `Features.MSAA4x` 时为 4，否则为 1），与 `render3d.NewMSAATarget` 一致；`Renderer.SampleCount()` 返回处理后的采样数。NSGo 会跳过管线与通道不匹配的绘制，所以渲染器在采样数不同的通道里什么也画不出来。`Built.Environment.Antialiasing` 是场景 `environment.antialiasing` 要求的 `render3d.AAMode`；渲染目标归调用方所有，渲染器不会自行应用它（拥有自己目标的 `RenderImage` 与 `ImageRenderer` 会应用，见下文）。`msaa2x` 与 `msaa4x` 时，用 `Antialiasing.SampleCount()` 创建 `render3d.MSAATarget`（或交换链），并把同一个采样数传给 `RendererOptions.SampleCount`；`fxaa` 时以单采样绘制，再对结果运行 `render3d.FXAAPass`（[抗锯齿](render3d.md#抗锯齿msaatargetfxaapass)）。带局部雾体积的 `Built` 需要单采样的渲染器，因为雾体积通道要采样场景深度；否则 `NewRenderer` 返回错误。
 
 `SetGPUTimer(timer)` 为渲染器挂接 [`*render3d.GPUTimer`](render3d.md#渲染统计gpu-计时与-gpu-预算)：`PrepareScene` / `Prepare` 会推进计时器并用最近完成的 GPU 帧填充 `RenderStats.GPUMs` 与 `RenderStats.Passes`，`RecordShadows` 将阴影通道标注为 `"shadows"`，而 `RecordScene(frame, desc)` 会依次录制阴影及 `"sky"`、`"opaque"`、`"transparent"` 通道（未挂接计时器时则保持单主通道）。若需自行管理渲染通道边界，也可分别调用 `DrawOpaque` 与 `DrawTransparent`。
 
@@ -409,6 +409,12 @@ pass.End()
 ```
 
 `RenderImageOptions.Region` 只渲染 `Width x Height` 画面中的一个矩形，单位是该画面的像素。`RenderImage` 按完整画面的宽高比构建相机，把 `Projection.Region` 设为该矩形除以画面尺寸，并按区域尺寸分配软件渲染目标，因此只光栅化区域内的像素；返回图像的边界是 `image.Rect(0, 0, Region.Dx(), Region.Dy())`。边界是整像素，所以每个采样点的位置都与完整画面一致，LOD 级别和阴影也按完整画面选择，因此无论是否开启 MSAA，区域与完整渲染中同一矩形的差异每通道不超过 1，分块渲染拼接后没有接缝。零值矩形渲染完整画面；其他矩形必须非空且位于画面之内，否则 `RenderImage` 返回错误，不进行渲染。
+
+`RenderImageOptions.TransparentBackground` 把画面清为透明黑色而不是天空色，并且不绘制天空，相当于 Blender 的 Film > Transparent：没有几何体覆盖的像素 alpha 为 0，不透明几何体 alpha 为 1、颜色与不透明渲染相同，部分覆盖的像素颜色按 `image.RGBA` 的定义预乘 alpha。直接路径和 HDR 路径都会把 alpha 保留到色调映射、景深、FXAA 与 `environment.screenEffects` 之后；泛光仍可能给 alpha 为 0 的像素加上辉光。它对所有 `Shading` 生效，深度、法线与对象 ID 通道也不再使用固定背景。
+
+`RenderImage` 与 `ImageRenderer` 会应用场景的 `environment.antialiasing`，`RenderImageOptions.Antialiasing` 不为 nil 时覆盖它。`fxaa` 在色调映射后、屏幕效果前用 `render3d.DefaultFXAAOptions()` 对画面运行 `render3d.ApplyFXAA`，因此结果等于对 `none` 渲染结果运行 `ApplyFXAA`；深度、法线与对象 ID 通道跳过它，FXAA 不改变 alpha，设置 `Region` 时它在区域边缘钳制采样，所以区域最外圈的像素可能与完整渲染不同。`msaa2x` 与 `msaa4x` 在 `RenderImageOptions.MSAA` 为 0 时以每像素 4 个采样渲染，场景需要单采样目标时（`environment.ssr`、雾体积、烟雾域或带景深的相机）则以 1 个采样渲染；显式设置的 `MSAA` 优先。没有 `antialiasing` 或设为 `none` 的场景渲染结果与以前完全相同。
+
+`ImageRenderer.LastStats()` 返回上一帧 `Renderer.PrepareScene` 给出的 `render3d.RenderStats`：被剔除与可见的项目、绘制调用、三角形和顶点数。`ImageRenderer.RenderLinear(cam)` 与 `RenderSceneCameraLinear()` 绘制与 `Render`、`RenderSceneCamera` 相同的一帧，返回 HDR 路径线性颜色的 `*LinearImage`：在 SSR、景深与泛光之后、色调映射、颜色调整、LUT、FXAA 与屏幕效果之前读回，精度与 HDR 目标相同（软件设备上为 16 位半精度浮点）。对没有 LUT、FXAA 和屏幕效果的场景，把像素用 `Built.Environment.ToneMap` 传给 `render3d.ApplyToneMap`，得到的结果与 RGBA8 画面相差不超过 1/255。直接路径把显示颜色绘制到 8 位目标中，没有线性帧，这些方法在该路径上返回错误；设置 `RenderImageOptions.HDR` 即走 HDR 路径。
 
 `Environment.SSAO` 与 `HasSSAO` 解析 `environment.ssao`：写出 `ssao` 块即开启 SSAO，以 `render3d.DefaultSSAOConfig` 为起点，`radius`、`intensity`、`samples` 非零时覆盖默认值（0 或省略的字段保留默认值；要关闭 SSAO 请省略整个块）。关闭特效的质量预设会禁用它。渲染器深度预通道集成仍是后续工作。
 
