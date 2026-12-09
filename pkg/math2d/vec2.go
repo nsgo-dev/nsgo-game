@@ -64,12 +64,12 @@ func (v Vec2) Sub(o Vec2) Vec2 {
 
 // Scale returns v multiplied by scalar s.
 func (v Vec2) Scale(s float32) Vec2 {
-	return Vec2{X: v.X * s, Y: v.Y * s}
+	return Vec2{X: float32(v.X * s), Y: float32(v.Y * s)}
 }
 
 // Mul returns the component-wise product of v and o.
 func (v Vec2) Mul(o Vec2) Vec2 {
-	return Vec2{X: v.X * o.X, Y: v.Y * o.Y}
+	return Vec2{X: float32(v.X * o.X), Y: float32(v.Y * o.Y)}
 }
 
 // Div returns the component-wise quotient of v divided by o.
@@ -84,23 +84,23 @@ func (v Vec2) Neg() Vec2 {
 
 // Dot returns the dot product of v and o.
 func (v Vec2) Dot(o Vec2) float32 {
-	return v.X*o.X + v.Y*o.Y
+	return float32(v.X*o.X) + float32(v.Y*o.Y)
 }
 
 // Cross returns the 2D scalar cross product (v.X*o.Y - v.Y*o.X).
 func (v Vec2) Cross(o Vec2) float32 {
-	return v.X*o.Y - v.Y*o.X
+	return float32(v.X*o.Y) - float32(v.Y*o.X)
 }
 
 // Len returns the Euclidean length of v.
 func (v Vec2) Len() float32 {
 	x, y := float64(v.X), float64(v.Y)
-	return float32(math.Sqrt(x*x + y*y))
+	return float32(math.Sqrt(float64(x*x) + float64(y*y)))
 }
 
 // LenSq returns the squared length of v.
 func (v Vec2) LenSq() float32 {
-	return v.X*v.X + v.Y*v.Y
+	return float32(v.X*v.X) + float32(v.Y*v.Y)
 }
 
 // Dist returns the Euclidean distance between v and o.
@@ -117,7 +117,7 @@ func (v Vec2) DistSq(o Vec2) float32 {
 // If v has zero length, NaN, or infinite length, it returns the zero vector.
 func (v Vec2) Normalize() Vec2 {
 	x, y := float64(v.X), float64(v.Y)
-	l := math.Sqrt(x*x + y*y)
+	l := math.Sqrt(float64(x*x) + float64(y*y))
 	if l == 0 || math.IsNaN(l) || math.IsInf(l, 0) {
 		return Vec2{}
 	}
@@ -131,7 +131,7 @@ func (v Vec2) ClampLen(maxLen float32) Vec2 {
 		return Vec2{}
 	}
 	x, y := float64(v.X), float64(v.Y)
-	l := math.Sqrt(x*x + y*y)
+	l := math.Sqrt(float64(x*x) + float64(y*y))
 	if math.IsNaN(l) || math.IsInf(l, 0) {
 		return Vec2{}
 	}
@@ -145,8 +145,8 @@ func (v Vec2) ClampLen(maxLen float32) Vec2 {
 // Lerp linearly interpolates between v (at t=0) and o (at t=1).
 func (v Vec2) Lerp(o Vec2, t float32) Vec2 {
 	return Vec2{
-		X: v.X + (o.X-v.X)*t,
-		Y: v.Y + (o.Y-v.Y)*t,
+		X: v.X + float32((o.X-v.X)*t),
+		Y: v.Y + float32((o.Y-v.Y)*t),
 	}
 }
 
@@ -158,7 +158,7 @@ func (v Vec2) MoveTowards(target Vec2, maxDelta float32) Vec2 {
 	}
 	dx := float64(target.X) - float64(v.X)
 	dy := float64(target.Y) - float64(v.Y)
-	dist := math.Sqrt(dx*dx + dy*dy)
+	dist := math.Sqrt(float64(dx*dx) + float64(dy*dy))
 	if math.IsNaN(dist) {
 		return v
 	}
@@ -170,8 +170,8 @@ func (v Vec2) MoveTowards(target Vec2, maxDelta float32) Vec2 {
 	}
 	s := float64(maxDelta) / dist
 	return Vec2{
-		X: float32(float64(v.X) + dx*s),
-		Y: float32(float64(v.Y) + dy*s),
+		X: float32(float64(v.X) + float64(dx*s)),
+		Y: float32(float64(v.Y) + float64(dy*s)),
 	}
 }
 
@@ -188,8 +188,8 @@ func (v Vec2) Rotate(rad float32) Vec2 {
 	sn, cs := math.Sincos(float64(rad))
 	x, y := float64(v.X), float64(v.Y)
 	return Vec2{
-		X: float32(x*cs - y*sn),
-		Y: float32(x*sn + y*cs),
+		X: float32(float64(x*cs) - float64(y*sn)),
+		Y: float32(float64(x*sn) + float64(y*cs)),
 	}
 }
 
@@ -201,18 +201,18 @@ func (v Vec2) Perp() Vec2 {
 // Reflect returns v reflected across a surface with unit normal n.
 func (v Vec2) Reflect(normal Vec2) Vec2 {
 	d := 2 * v.Dot(normal)
-	return Vec2{X: v.X - d*normal.X, Y: v.Y - d*normal.Y}
+	return Vec2{X: v.X - float32(d*normal.X), Y: v.Y - float32(d*normal.Y)}
 }
 
 // Project returns the orthogonal projection of v onto onto.
 // If onto has zero length, NaN, or infinite length, it returns the zero vector.
 func (v Vec2) Project(onto Vec2) Vec2 {
 	ox, oy := float64(onto.X), float64(onto.Y)
-	denom := ox*ox + oy*oy
+	denom := float64(ox*ox) + float64(oy*oy)
 	if denom == 0 || math.IsNaN(denom) || math.IsInf(denom, 0) {
 		return Vec2{}
 	}
-	s := (float64(v.X)*ox + float64(v.Y)*oy) / denom
+	s := (float64(float64(v.X)*ox) + float64(float64(v.Y)*oy)) / denom
 	if math.IsNaN(s) || math.IsInf(s, 0) {
 		return Vec2{}
 	}

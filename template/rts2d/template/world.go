@@ -301,7 +301,7 @@ func (w *world) spawn(t team, u *unitRules, from *entity) *entity {
 	pos := w.doorOf(from)
 	// Spread units that spawn together so the crowd does not have to pull them apart from one point.
 	n := w.countUnits(t, nil)
-	pos = pos.Add(math2d.V2(float32(n%3-1)*u.Radius, float32(n%2)*u.Radius))
+	pos = pos.Add(math2d.V2(float32(float32(n%3-1)*u.Radius), float32(float32(n%2)*u.Radius)))
 	w.nextID++
 	e := &entity{id: w.nextID, team: t, unit: u, maxHP: u.HP, hp: u.HP, node: -1, dest: pos}
 	e.body = w.crowd.Add(rts.UnitSpec{Pos: pos, Radius: u.Radius, MaxSpeed: u.Speed, Kind: int(t)*len(w.r.Units) + slices.IndexFunc(w.r.Units, func(r unitRules) bool { return r.Name == u.Name })})
@@ -563,7 +563,7 @@ func (w *world) arrived(e *entity) bool {
 
 // nearestEnemy returns the closest living enemy e sees within its sight, or nil.
 func (w *world) nearestEnemy(e *entity) *entity {
-	limit := float32(e.unit.Sight)*w.cell + e.unit.Radius
+	limit := float32(float32(e.unit.Sight)*w.cell) + e.unit.Radius
 	w.rebuildTargets()
 	accept := func(o *entity) bool {
 		return o.team != e.team && o.alive() && w.fog.VisibleAt(fog.Team(e.team), w.pos(o).Point())
@@ -711,7 +711,7 @@ func (w *world) gap(e, o *entity) float32 {
 }
 
 // reach is how close to the edge of a crystal cell or a headquarters a worker's center must stand to work there.
-func (w *world) reach(e *entity) float32 { return e.unit.Radius + w.cell*0.75 }
+func (w *world) reach(e *entity) float32 { return e.unit.Radius + float32(w.cell*0.75) }
 
 // rectDist returns the distance from p to the nearest point of r, 0 inside it.
 func (w *world) rectDist(p math2d.Vec2, r math2d.Rect) float32 {
@@ -726,16 +726,16 @@ func (w *world) cellAt(p math2d.Vec2) placement.Cell {
 }
 
 func (w *world) cellCenter(c pathfind.Cell) math2d.Vec2 {
-	return math2d.V2((float32(c.Col)+0.5)*w.cell, (float32(c.Row)+0.5)*w.cell)
+	return math2d.V2(float32((float32(c.Col)+0.5)*w.cell), float32((float32(c.Row)+0.5)*w.cell))
 }
 
 func (w *world) cellRect(c pathfind.Cell) math2d.Rect {
-	return math2d.Rect{X: float32(c.Col) * w.cell, Y: float32(c.Row) * w.cell, W: w.cell, H: w.cell}
+	return math2d.Rect{X: float32(float32(c.Col) * w.cell), Y: float32(float32(c.Row) * w.cell), W: w.cell, H: w.cell}
 }
 
 func (w *world) buildingRect(b *entity) math2d.Rect {
-	s := float32(b.building.Size) * w.cell
-	return math2d.Rect{X: float32(b.cell.Col) * w.cell, Y: float32(b.cell.Row) * w.cell, W: s, H: s}
+	s := float32(float32(b.building.Size) * w.cell)
+	return math2d.Rect{X: float32(float32(b.cell.Col) * w.cell), Y: float32(float32(b.cell.Row) * w.cell), W: s, H: s}
 }
 
 func (w *world) buildingCenter(b *entity) math2d.Vec2 { return w.buildingRect(b).Center() }

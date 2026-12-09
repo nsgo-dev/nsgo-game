@@ -57,8 +57,8 @@ func RotateAround(rad, cx, cy float32) Affine {
 		B:  float32(sn),
 		C:  float32(-sn),
 		D:  float32(cs),
-		Tx: float32(x - cs*x + sn*y),
-		Ty: float32(y - sn*x - cs*y),
+		Tx: float32(x - float64(cs*x) + float64(sn*y)),
+		Ty: float32(y - float64(sn*x) - float64(cs*y)),
 	}
 }
 
@@ -109,12 +109,12 @@ func (m Affine) ToCore() core.Matrix3D {
 // Mul returns the matrix product m * other (other applied first, then m).
 func (m Affine) Mul(other Affine) Affine {
 	return Affine{
-		A:  m.A*other.A + m.C*other.B,
-		B:  m.B*other.A + m.D*other.B,
-		C:  m.A*other.C + m.C*other.D,
-		D:  m.B*other.C + m.D*other.D,
-		Tx: m.A*other.Tx + m.C*other.Ty + m.Tx,
-		Ty: m.B*other.Tx + m.D*other.Ty + m.Ty,
+		A:  float32(m.A*other.A) + float32(m.C*other.B),
+		B:  float32(m.B*other.A) + float32(m.D*other.B),
+		C:  float32(m.A*other.C) + float32(m.C*other.D),
+		D:  float32(m.B*other.C) + float32(m.D*other.D),
+		Tx: float32(m.A*other.Tx) + float32(m.C*other.Ty) + m.Tx,
+		Ty: float32(m.B*other.Tx) + float32(m.D*other.Ty) + m.Ty,
 	}
 }
 
@@ -124,7 +124,7 @@ func (m Affine) Invert() (Affine, bool) {
 	a, b := float64(m.A), float64(m.B)
 	c, d := float64(m.C), float64(m.D)
 	tx, ty := float64(m.Tx), float64(m.Ty)
-	det := a*d - b*c
+	det := float64(a*d) - float64(b*c)
 	if det == 0 || math.IsNaN(det) || math.IsInf(det, 0) {
 		return Affine{}, false
 	}
@@ -134,8 +134,8 @@ func (m Affine) Invert() (Affine, bool) {
 		B:  float32(-b * invDet),
 		C:  float32(-c * invDet),
 		D:  float32(a * invDet),
-		Tx: float32((c*ty - d*tx) * invDet),
-		Ty: float32((b*tx - a*ty) * invDet),
+		Tx: float32((float64(c*ty) - float64(d*tx)) * invDet),
+		Ty: float32((float64(b*tx) - float64(a*ty)) * invDet),
 	}
 	if !isFinite32(inv.A) || !isFinite32(inv.B) ||
 		!isFinite32(inv.C) || !isFinite32(inv.D) ||
@@ -148,16 +148,16 @@ func (m Affine) Invert() (Affine, bool) {
 // TransformPoint applies m (including translation) to point p.
 func (m Affine) TransformPoint(p Vec2) Vec2 {
 	return Vec2{
-		X: m.A*p.X + m.C*p.Y + m.Tx,
-		Y: m.B*p.X + m.D*p.Y + m.Ty,
+		X: float32(m.A*p.X) + float32(m.C*p.Y) + m.Tx,
+		Y: float32(m.B*p.X) + float32(m.D*p.Y) + m.Ty,
 	}
 }
 
 // TransformVector applies only the linear part of m (ignoring translation) to vector v.
 func (m Affine) TransformVector(v Vec2) Vec2 {
 	return Vec2{
-		X: m.A*v.X + m.C*v.Y,
-		Y: m.B*v.X + m.D*v.Y,
+		X: float32(m.A*v.X) + float32(m.C*v.Y),
+		Y: float32(m.B*v.X) + float32(m.D*v.Y),
 	}
 }
 

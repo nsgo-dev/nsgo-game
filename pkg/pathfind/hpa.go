@@ -718,7 +718,7 @@ func (h *HPA) heuristic(c1, r1, c2, r2 int) float64 {
 	if !h.diagonal {
 		return float64(dx + dy)
 	}
-	return float64(max(dx, dy)) + (math.Sqrt2-1)*float64(min(dx, dy))
+	return float64(max(dx, dy)) + float64((math.Sqrt2-1)*float64(min(dx, dy)))
 }
 
 // --- Border and entrance management ---

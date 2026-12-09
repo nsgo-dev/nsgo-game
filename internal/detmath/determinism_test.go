@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,10 +139,7 @@ var fmaInstruction = regexp.MustCompile(`\sFN?M(ADD|SUB)[DS]\s`)
 var objdumpHeader = regexp.MustCompile(`^TEXT (.+)\(SB\) (.+\.go)$`)
 var objdumpLine = regexp.MustCompile(`^\s+\S+\.go:\d+\s`)
 
-// TestNoFusedMultiplyAddOnArm64 disassembles the gameplay helper packages and
-// internal/detmath on arm64, where the compiler may contract multiply-add
-// expressions into FMADD/FMSUB instructions, and fails on any contraction in
-// non-test code or in this golden driver.
+// TestNoFusedMultiplyAddOnArm64 disassembles the gameplay helper packages, the 2D vector math, RTS crowd and fog of war packages, and internal/detmath on arm64, where the compiler may contract multiply-add expressions into FMADD/FMSUB instructions, and fails on any contraction in non-test code or in this golden driver. A check's drawOnly files hold drawing code that never feeds simulation state, so they are not checked.
 func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 	if runtime.GOARCH != "arm64" {
 		t.Skipf("FMA contraction is checked on arm64, not %s", runtime.GOARCH)
@@ -161,13 +159,17 @@ func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 		pkg      string
 		symbols  string
 		sentinel string
+		drawOnly []string
 	}{
-		{"internal/detmath", `^github\.com/nsgo-dev/game/internal/detmath(_test)?\.`, "detmath.Sincos(SB)"},
-		{"pkg/random", `^github\.com/nsgo-dev/game/pkg/random\.`, "random.(*Stream).Range(SB)"},
-		{"pkg/spawn", `^github\.com/nsgo-dev/game/pkg/spawn\.`, "spawn.RingPosition(SB)"},
-		{"pkg/loot", `^github\.com/nsgo-dev/game/pkg/loot\.`, "loot.(*Roller).pick(SB)"},
-		{"pkg/spatial", `^github\.com/nsgo-dev/game/pkg/spatial\.`, "spatial.circleIntersectsBounds(SB)"},
-		{"pkg/spatial/index", `^github\.com/nsgo-dev/game/pkg/spatial/index\.`, "index.circleIntersectsBounds(SB)"},
+		{"internal/detmath", `^github\.com/nsgo-dev/game/internal/detmath(_test)?\.`, "detmath.Sincos(SB)", nil},
+		{"pkg/random", `^github\.com/nsgo-dev/game/pkg/random\.`, "random.(*Stream).Range(SB)", nil},
+		{"pkg/spawn", `^github\.com/nsgo-dev/game/pkg/spawn\.`, "spawn.RingPosition(SB)", nil},
+		{"pkg/loot", `^github\.com/nsgo-dev/game/pkg/loot\.`, "loot.(*Roller).pick(SB)", nil},
+		{"pkg/spatial", `^github\.com/nsgo-dev/game/pkg/spatial\.`, "spatial.circleIntersectsBounds(SB)", nil},
+		{"pkg/spatial/index", `^github\.com/nsgo-dev/game/pkg/spatial/index\.`, "index.circleIntersectsBounds(SB)", nil},
+		{"pkg/math2d", `^github\.com/nsgo-dev/game/pkg/math2d\.`, "math2d.Affine.Invert(SB)", nil},
+		{"pkg/rts", `^github\.com/nsgo-dev/game/pkg/rts\.`, "rts.(*Crowd).steer(SB)", []string{"draw.go"}},
+		{"pkg/fog", `^github\.com/nsgo-dev/game/pkg/fog\.`, "fog.(*Fog).cellAt(SB)", []string{"draw.go"}},
 	}
 	for _, check := range checks {
 		pkg := check.pkg
@@ -196,7 +198,7 @@ func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 			if m := objdumpHeader.FindStringSubmatch(line); m != nil {
 				fn = m[1]
 				file := filepath.Base(m[2])
-				checked = !strings.HasSuffix(file, "_test.go") || file == "determinism_test.go"
+				checked = (!strings.HasSuffix(file, "_test.go") || file == "determinism_test.go") && !slices.Contains(check.drawOnly, file)
 				continue
 			}
 			if !objdumpLine.MatchString(line) {

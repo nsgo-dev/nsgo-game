@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"hash/fnv"
+	"math"
 	"testing"
 	"time"
 
@@ -333,6 +334,28 @@ func TestSkirmishIsDeterministic(t *testing.T) {
 	}
 	if a, b := play(), play(); a != b {
 		t.Fatalf("two runs of the same skirmish differ: %s and %s", a, b)
+	}
+}
+
+// TestSkirmishStateIsTheSameOnEveryArchitecture plays a 90-second skirmish, the player's army attacking from the 30th second, and compares a hash of every entity's exact position, health and order and both sides' crystals with a pinned value. A float multiply-add that the compiler fuses on arm64 but not on amd64 changes a position by one bit within a few steps, so CI's Linux amd64 and macOS arm64 jobs both fail here if the simulation stops being architecture-independent (#3662).
+func TestSkirmishStateIsTheSameOnEveryArchitecture(t *testing.T) {
+	g := newSkirmish(mustLoadGameData(), nil, gameViewport())
+	for i := range 90 * stepRate {
+		if i == 30*stepRate {
+			g.selectArmy()
+			g.w.command(player, g.sel.IDs(), g.w.buildingCenter(g.w.sides[opponent].hq))
+		}
+		g.update(step)
+	}
+	h := fnv.New64a()
+	for _, e := range g.w.ents {
+		p := g.w.pos(e)
+		fmt.Fprintf(h, "%d %d %d %08x %08x %d|", e.id, e.team, e.hp, math.Float32bits(p.X), math.Float32bits(p.Y), e.order)
+	}
+	fmt.Fprintf(h, "%d %d %d", g.w.steps, g.w.sides[player].crystals, g.w.sides[opponent].crystals)
+	const want = uint64(0x69901b36d4ee4286)
+	if got := h.Sum64(); got != want {
+		t.Fatalf("state hash after 90 seconds = %#016x, want %#016x", got, want)
 	}
 }
 

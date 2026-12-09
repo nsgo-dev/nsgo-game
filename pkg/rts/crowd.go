@@ -418,7 +418,7 @@ func (c *Crowd) stepORCA(dt time.Duration, secs float32) {
 		c.orcaAgents = make([]ai.ORCAAgent, n)
 	}
 	c.orcaAgents = c.orcaAgents[:n]
-	halfGap := 0.5 * c.opts.Gap
+	halfGap := float32(0.5 * c.opts.Gap)
 	for i := range c.units {
 		u := &c.units[i]
 		pref := c.desired(u)
@@ -496,7 +496,7 @@ func (c *Crowd) steer(i int) math2d.Vec2 {
 		}
 		push = push.Add(dir.Scale(weight))
 	})
-	acc = acc.Add(push.Scale(c.opts.Separation * u.MaxAccel * 2))
+	acc = acc.Add(push.Scale(float32(c.opts.Separation*u.MaxAccel) * 2))
 	return acc.ClampLen(u.MaxAccel)
 }
 
@@ -665,8 +665,8 @@ func (c *Crowd) pushOut(p math2d.Vec2, r float32, vel *math2d.Vec2) math2d.Vec2 
 	cs := c.opts.CellSize
 	o := c.opts.Origin
 	edge := min(r, cs*0.5)
-	p.X = min(max(p.X, o.X+edge), o.X+float32(cols)*cs-edge)
-	p.Y = min(max(p.Y, o.Y+edge), o.Y+float32(rows)*cs-edge)
+	p.X = min(max(p.X, o.X+edge), o.X+float32(float32(cols)*cs)-edge)
+	p.Y = min(max(p.Y, o.Y+edge), o.Y+float32(float32(rows)*cs)-edge)
 
 	cell, _ := c.cellAt(p)
 	if !c.walkable(cell.Col, cell.Row) {
@@ -683,7 +683,7 @@ func (c *Crowd) pushOut(p math2d.Vec2, r float32, vel *math2d.Vec2) math2d.Vec2 
 			if c.walkable(col, row) {
 				continue
 			}
-			box := math2d.Rect{X: o.X + float32(col)*cs, Y: o.Y + float32(row)*cs, W: cs, H: cs}
+			box := math2d.Rect{X: o.X + float32(float32(col)*cs), Y: o.Y + float32(float32(row)*cs), W: cs, H: cs}
 			d := p.Sub(box.ClampPoint(p))
 			dist2 := d.LenSq()
 			if dist2 >= r*r || dist2 < 1e-12 {
@@ -714,7 +714,7 @@ func (c *Crowd) escape(p math2d.Vec2, cell pathfind.Cell, radius float32) (math2
 			continue
 		}
 		inset := min(radius, cs*0.5)
-		box := math2d.Rect{X: o.X + float32(col)*cs + inset, Y: o.Y + float32(row)*cs + inset, W: cs - 2*inset, H: cs - 2*inset}
+		box := math2d.Rect{X: o.X + float32(float32(col)*cs) + inset, Y: o.Y + float32(float32(row)*cs) + inset, W: cs - float32(2*inset), H: cs - float32(2*inset)}
 		q := box.ClampPoint(p)
 		if d := q.DistSq(p); d < bestDist {
 			best, bestDist = q, d

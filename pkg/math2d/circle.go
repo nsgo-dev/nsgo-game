@@ -16,7 +16,7 @@ func (c Circle) Contains(p Vec2) bool {
 	dx := float64(p.X) - float64(c.Center.X)
 	dy := float64(p.Y) - float64(c.Center.Y)
 	r := float64(c.Radius)
-	return dx*dx+dy*dy <= r*r
+	return float64(dx*dx)+float64(dy*dy) <= r*r
 }
 
 // Overlaps reports whether c and o intersect (including tangent contact).
@@ -27,7 +27,7 @@ func (c Circle) Overlaps(o Circle) bool {
 	dx := float64(c.Center.X) - float64(o.Center.X)
 	dy := float64(c.Center.Y) - float64(o.Center.Y)
 	sum := float64(c.Radius) + float64(o.Radius)
-	return dx*dx+dy*dy <= sum*sum
+	return float64(dx*dx)+float64(dy*dy) <= sum*sum
 }
 
 // OverlapsRect reports whether c and non-empty rectangle r intersect
@@ -40,7 +40,7 @@ func (c Circle) OverlapsRect(r Rect) bool {
 	dx := float64(c.Center.X) - float64(closest.X)
 	dy := float64(c.Center.Y) - float64(closest.Y)
 	rad := float64(c.Radius)
-	return dx*dx+dy*dy <= rad*rad
+	return float64(dx*dx)+float64(dy*dy) <= rad*rad
 }
 
 // Bounds returns the axis-aligned bounding Rect of c, or the zero Rect if Radius < 0

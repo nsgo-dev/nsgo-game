@@ -579,7 +579,7 @@ func (v *jpsGridView) jumpDiag(x, y, dx, dy int) (int, int, bool) {
 func octileDistance(c1, r1, c2, r2 int) float64 {
 	dx := absInt(c1 - c2)
 	dy := absInt(r1 - r2)
-	return float64(max(dx, dy)) + (math.Sqrt2-1)*float64(min(dx, dy))
+	return float64(max(dx, dy)) + float64((math.Sqrt2-1)*float64(min(dx, dy)))
 }
 
 func signInt(v int) int {

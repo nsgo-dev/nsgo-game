@@ -530,9 +530,9 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				var h float64
 				if diag {
 					if dx > dy {
-						h = float64(dx) + diagExtra*float64(dy)
+						h = float64(dx) + float64(diagExtra*float64(dy))
 					} else {
-						h = float64(dy) + diagExtra*float64(dx)
+						h = float64(dy) + float64(diagExtra*float64(dx))
 					}
 				} else {
 					h = float64(dx + dy)
@@ -552,9 +552,9 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				var h float64
 				if diag {
 					if dx > dy {
-						h = float64(dx) + diagExtra*float64(dy)
+						h = float64(dx) + float64(diagExtra*float64(dy))
 					} else {
-						h = float64(dy) + diagExtra*float64(dx)
+						h = float64(dy) + float64(diagExtra*float64(dx))
 					}
 				} else {
 					h = float64(dx + dy)
@@ -759,7 +759,7 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 					tileCost = tc
 				}
 			}
-			ng := curG + st.dist*tileCost
+			ng := curG + float64(st.dist*tileCost)
 			nParent := cur.id
 
 			if r.anyAngle && curParent != -1 {

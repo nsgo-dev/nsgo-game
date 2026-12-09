@@ -104,7 +104,7 @@ func (c *Crowd) Move(ids []UnitID, o MoveOrder) int {
 			f.Shape = ShapeBox
 		}
 		if !(f.Spacing > 0) || !finite(f.Spacing) {
-			f.Spacing = 2*maxRadius + c.opts.Gap + 0.1*c.opts.CellSize
+			f.Spacing = float32(2*maxRadius) + c.opts.Gap + float32(0.1*c.opts.CellSize)
 		}
 	}
 	facing := o.Facing

@@ -327,7 +327,7 @@ func (t GridTopology) distance(c1, r1, c2, r2 int, diagonal bool) float64 {
 		if !diagonal {
 			return float64(du + dv)
 		}
-		return float64(max(du, dv)) + (math.Sqrt2-1)*float64(min(du, dv))
+		return float64(max(du, dv)) + float64((math.Sqrt2-1)*float64(min(du, dv)))
 
 	case TopologySquare4:
 		diagonal = false
@@ -346,7 +346,7 @@ func (t GridTopology) distance(c1, r1, c2, r2 int, diagonal bool) float64 {
 	if !diagonal {
 		return float64(dx + dy)
 	}
-	return float64(max(dx, dy)) + (math.Sqrt2-1)*float64(min(dx, dy))
+	return float64(max(dx, dy)) + float64((math.Sqrt2-1)*float64(min(dx, dy)))
 }
 
 // Neighbors returns the adjacent cells of c under t in deterministic order.
@@ -483,7 +483,7 @@ func (a *AStar) MovementRangeWithCost(dst []ReachableCell, g Grid, start Cell, b
 				stepMul = 1
 			}
 
-			ng := curG + st.dist*stepMul
+			ng := curG + float64(st.dist*stepMul)
 			if ng > budget {
 				continue
 			}

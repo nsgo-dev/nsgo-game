@@ -327,7 +327,7 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 				radix.push(int32(lID), cardNext)
 			}
 			if diag {
-				diagNext := curCost + sqrt2*step
+				diagNext := curCost + float32(sqrt2*step)
 				if okU && okR {
 					nid := uID + 1
 					if enter[nid] != unreach && diagNext < cost[nid] {
@@ -366,7 +366,7 @@ func (f *FlowField) Build(g pathfind.Grid, goals ...pathfind.Cell) bool {
 				continue
 			}
 			nid := nr*cols + nc
-			if next := curCost + st.dist*step; next < cost[nid] {
+			if next := curCost + float32(st.dist*step); next < cost[nid] {
 				cost[nid] = next
 				radix.push(int32(nid), next)
 			}
@@ -487,7 +487,7 @@ func (f *FlowField) buildDirectionsRows(n int, enter []float32, rowStart, rowEnd
 						nid := uID + 1
 						if ne := enter[nid]; ne != unreach {
 							if v := cost[nid]; v < c {
-								if tv := v + sqrt2*ne; tv < best {
+								if tv := v + float32(sqrt2*ne); tv < best {
 									best, bestStep = tv, 4
 								}
 							}
@@ -497,7 +497,7 @@ func (f *FlowField) buildDirectionsRows(n int, enter []float32, rowStart, rowEnd
 						nid := dID + 1
 						if ne := enter[nid]; ne != unreach {
 							if v := cost[nid]; v < c {
-								if tv := v + sqrt2*ne; tv < best {
+								if tv := v + float32(sqrt2*ne); tv < best {
 									best, bestStep = tv, 5
 								}
 							}
@@ -507,7 +507,7 @@ func (f *FlowField) buildDirectionsRows(n int, enter []float32, rowStart, rowEnd
 						nid := dID - 1
 						if ne := enter[nid]; ne != unreach {
 							if v := cost[nid]; v < c {
-								if tv := v + sqrt2*ne; tv < best {
+								if tv := v + float32(sqrt2*ne); tv < best {
 									best, bestStep = tv, 6
 								}
 							}
@@ -517,7 +517,7 @@ func (f *FlowField) buildDirectionsRows(n int, enter []float32, rowStart, rowEnd
 						nid := uID - 1
 						if ne := enter[nid]; ne != unreach {
 							if v := cost[nid]; v < c {
-								if tv := v + sqrt2*ne; tv < best {
+								if tv := v + float32(sqrt2*ne); tv < best {
 									best, bestStep = tv, 7
 								}
 							}
@@ -535,7 +535,7 @@ func (f *FlowField) buildDirectionsRows(n int, enter []float32, rowStart, rowEnd
 					if v == unreach || v >= c {
 						continue
 					}
-					if v += st.dist * enter[nid]; v < best {
+					if v += float32(st.dist * enter[nid]); v < best {
 						best = v
 						bestStep = i
 					}
@@ -670,7 +670,7 @@ func cellAt(p, origin math2d.Vec2, size float32, cols, rows int) (pathfind.Cell,
 }
 
 func cellCenter(c pathfind.Cell, origin math2d.Vec2, size float32) math2d.Vec2 {
-	return math2d.Vec2{X: origin.X + (float32(c.Col)+0.5)*size, Y: origin.Y + (float32(c.Row)+0.5)*size}
+	return math2d.Vec2{X: origin.X + float32((float32(c.Col)+0.5)*size), Y: origin.Y + float32((float32(c.Row)+0.5)*size)}
 }
 
 // Sample returns the direction a unit at world position p moves along, blended bilinearly from the four cells around p so that units turn smoothly instead of in 45-degree steps. Only reachable cells take part in the blend, so a unit beside a wall is not pulled into it. ok is false when p is outside the grid or no reachable cell is near it; on a goal cell the direction is the zero vector and ok is true.

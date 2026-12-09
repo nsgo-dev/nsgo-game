@@ -111,7 +111,7 @@ func (c ResponseCurve) Eval(x float64) float64 {
 		}
 		return x
 	case CurveLinear:
-		return clamp01(c.Slope*(x-c.ShiftX) + c.ShiftY)
+		return clamp01(float64(c.Slope*(x-c.ShiftX)) + c.ShiftY)
 	case CurvePolynomial:
 		d := x - c.ShiftX
 		var p float64
@@ -131,7 +131,7 @@ func (c ResponseCurve) Eval(x float64) float64 {
 		default:
 			p = math.Pow(d, c.Exponent)
 		}
-		return clamp01(c.Slope*p + c.ShiftY)
+		return clamp01(float64(c.Slope*p) + c.ShiftY)
 	case CurveLogistic:
 		y := c.Slope/(1+math.Exp(-c.Exponent*(x-c.ShiftX))) + c.ShiftY
 		return clamp01(y)
@@ -152,7 +152,7 @@ func (c ResponseCurve) Eval(x float64) float64 {
 			}
 			return 0
 		}
-		return clamp01(c.Slope*math.Log(u/(1-u)) + c.ShiftY)
+		return clamp01(float64(c.Slope*math.Log(u/(1-u))) + c.ShiftY)
 	case CurveStep:
 		if x < c.ShiftX {
 			return clamp01(c.ShiftY)
@@ -249,9 +249,9 @@ func (a *UtilityAction[C]) Score(ctx C, momentumBonus float64) float64 {
 	if n > 1 {
 		modFactor := 1.0 - 1.0/float64(n)
 		makeUp := (1.0 - score) * modFactor
-		score += makeUp * score
+		score += float64(makeUp * score)
 	}
-	score *= weight
+	score = float64(score * weight)
 	if score <= 0 {
 		return 0
 	}

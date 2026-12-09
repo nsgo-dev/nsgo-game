@@ -23,8 +23,8 @@ func FromBounds(b core.Bounds) Rect {
 // FromCenter returns a Rect centered at center with the given size.
 func FromCenter(center, size Vec2) Rect {
 	return Rect{
-		X: center.X - size.X*0.5,
-		Y: center.Y - size.Y*0.5,
+		X: center.X - float32(size.X*0.5),
+		Y: center.Y - float32(size.Y*0.5),
 		W: size.X,
 		H: size.Y,
 	}
@@ -57,7 +57,7 @@ func (r Rect) Min() Vec2 { return Vec2{X: r.X, Y: r.Y} }
 func (r Rect) Max() Vec2 { return Vec2{X: r.X + r.W, Y: r.Y + r.H} }
 
 // Center returns the midpoint of r.
-func (r Rect) Center() Vec2 { return Vec2{X: r.X + r.W*0.5, Y: r.Y + r.H*0.5} }
+func (r Rect) Center() Vec2 { return Vec2{X: r.X + float32(r.W*0.5), Y: r.Y + float32(r.H*0.5)} }
 
 // Size returns the dimensions (W, H) of r.
 func (r Rect) Size() Vec2 { return Vec2{X: r.W, Y: r.H} }
@@ -147,8 +147,8 @@ func (r Rect) Expand(margin float32) Rect {
 	return Rect{
 		X: r.X - margin,
 		Y: r.Y - margin,
-		W: r.W + 2*margin,
-		H: r.H + 2*margin,
+		W: r.W + float32(2*margin),
+		H: r.H + float32(2*margin),
 	}
 }
 

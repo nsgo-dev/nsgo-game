@@ -96,6 +96,7 @@ IEEE-754 浮点加法和乘法不满足结合律：`(a + b) + c` 与 `a + (b + c
 - 在要求跨 amd64 与 arm64 比特完全一致的自定义模拟代码中，用显式类型转换包裹乘积（`float32(a*b) + c` 或 `float64(a*b) + c`）——Go 规范保证显式转换会禁止 FMA 收缩——并避免在步进路径中直接调用在 arm64 上会生成 FMA 的标准库超越函数（`math.Sin`、`math.Cos`、`math.Atan2`、`math.Hypot`），以及 `math.Pow`、`math.Exp` 和 `math.Log`——它们在两种架构上走不同的实现（`math.Exp` 在 amd64 与 arm64 上各有一份汇编，`math.Log` 只在 amd64 上是汇编），舍入结果不同。
 - `pkg/physics`、`pkg/physics3d` 和 `pkg/vehicle3d` 已在步进模拟路径中全面消除 arm64 FMA 指令，并在 CI 中同时于 Ubuntu amd64 与 macOS arm64 上验证跨架构黄金轨迹哈希。在 `pkg/physics` 中，这覆盖刚体世界、XPBD `SoftWorld`、角色控制器与瓦片碰撞；在 arm64 上，它的测试还会用 `go tool objdump` 反汇编整个包，只要调试绘制代码之外出现任何 `FMADD`、`FMSUB`、`FNMADD` 或 `FNMSUB` 就会失败。
 - `pkg/random`、`pkg/spawn`、`pkg/loot`、`pkg/spatial` 和 `pkg/spatial/index` 也遵循同一规则：`random.Range`/`Range32`/`Normal`、`spawn.RingPosition`、loot 软保底权重以及 spatial 的圆查询、最近邻、四叉树和精灵包围盒计算都通过 `internal/detmath` 消除 arm64 FMA 与架构相关的超越函数。它们的固定种子黄金哈希在 Ubuntu amd64 与 macOS arm64 CI 上共同校验；在 arm64 上，`internal/detmath` 的测试还会用 `go tool objdump` 反汇编这五个包，只要出现任何 `FMADD`、`FMSUB`、`FNMADD` 或 `FNMSUB` 就会失败。
+- `pkg/math2d`、`pkg/rts` 和 `pkg/fog`（绘制代码除外）同样不含融合乘加，arm64 上同一个 `internal/detmath` 测试也会反汇编它们。`pkg/ai` 的效用评分以及 `pkg/pathfind` 的 A*、HPA* 和跳点搜索代价也都对乘积做了显式转换。由于 `Vec2.Add`、`Rect.Center` 等 `math2d` 方法会内联到调用处，传给它们的乘积仍可能与其中的加法融合：应写成 `pos.Add(math2d.V2(float32(dx*s), float32(dy*s)))`，而不是 `math2d.V2(dx*s, dy*s)`。`rts2d` 模板的模拟代码处处如此，并固定了一局 90 秒对战结束时状态的哈希，由 CI 在两种架构上校验。
 - 避免在不同路径中混用 `float32` 和 `float64`。
 - 计数器、计时器、网格坐标和资源数量优先使用整数或定点表示。
 

@@ -234,7 +234,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 				f.radix.push(int32(id-1), cardNext)
 			}
 			if diag {
-				diagNext := curCost + sqrt2*step
+				diagNext := curCost + float32(sqrt2*step)
 				if okU && okR {
 					ns := uSlot + 1
 					if enter[ns] != unreach && diagNext < cost[ns] {
@@ -272,7 +272,7 @@ func (f *SectorFlowField) BuildSectors(g pathfind.Grid, sectorSize int, sectors 
 			if !ok {
 				continue
 			}
-			if next := curCost + st.dist*step; next < cost[nslot] {
+			if next := curCost + float32(st.dist*step); next < cost[nslot] {
 				cost[nslot] = next
 				f.radix.push(int32((r+st.dr)*cols+(c+st.dc)), next)
 			}
@@ -415,7 +415,7 @@ func (f *SectorFlowField) buildDirections(n int) {
 							ns := uS + 1
 							if ne := enter[ns]; ne != unreach {
 								if v := cost[ns]; v < curCost {
-									if tv := v + sqrt2*ne; tv < best {
+									if tv := v + float32(sqrt2*ne); tv < best {
 										best, bestStep = tv, 4
 									}
 								}
@@ -425,7 +425,7 @@ func (f *SectorFlowField) buildDirections(n int) {
 							ns := dS + 1
 							if ne := enter[ns]; ne != unreach {
 								if v := cost[ns]; v < curCost {
-									if tv := v + sqrt2*ne; tv < best {
+									if tv := v + float32(sqrt2*ne); tv < best {
 										best, bestStep = tv, 5
 									}
 								}
@@ -435,7 +435,7 @@ func (f *SectorFlowField) buildDirections(n int) {
 							ns := dS - 1
 							if ne := enter[ns]; ne != unreach {
 								if v := cost[ns]; v < curCost {
-									if tv := v + sqrt2*ne; tv < best {
+									if tv := v + float32(sqrt2*ne); tv < best {
 										best, bestStep = tv, 6
 									}
 								}
@@ -445,7 +445,7 @@ func (f *SectorFlowField) buildDirections(n int) {
 							ns := uS - 1
 							if ne := enter[ns]; ne != unreach {
 								if v := cost[ns]; v < curCost {
-									if tv := v + sqrt2*ne; tv < best {
+									if tv := v + float32(sqrt2*ne); tv < best {
 										best, bestStep = tv, 7
 									}
 								}
@@ -463,7 +463,7 @@ func (f *SectorFlowField) buildDirections(n int) {
 						if v == unreach || v >= curCost {
 							continue
 						}
-						if v += st.dist * enter[nslot]; v < best {
+						if v += float32(st.dist * enter[nslot]); v < best {
 							best = v
 							bestStep = i
 						}

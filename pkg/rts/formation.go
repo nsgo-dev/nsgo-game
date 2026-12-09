@@ -55,11 +55,11 @@ func (f Formation) Layout(dst []Slot, n int) []Slot {
 	widths := rowWidths(f.Shape, f.Width, n)
 	rows := len(widths)
 	for r, w := range widths {
-		y := (float32(rows-1)*0.5 - float32(r)) * spacing
+		y := (float32(float32(rows-1)*0.5) - float32(r)) * spacing
 		// Each row, a partial last one included, is centered across the facing direction.
-		start := -float32(w-1) * 0.5 * spacing
+		start := float32(-float32(w-1) * 0.5 * spacing)
 		for i := range w {
-			dst = append(dst, Slot{Offset: math2d.Vec2{X: start + float32(i)*spacing, Y: y}, Row: r})
+			dst = append(dst, Slot{Offset: math2d.Vec2{X: start + float32(float32(i)*spacing), Y: y}, Row: r})
 		}
 	}
 	return dst

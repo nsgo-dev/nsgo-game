@@ -447,7 +447,7 @@ func (f *Fog) cellAt(p core.Point) (col, row int) {
 		}
 		return int(x), int(y)
 	}
-	maxCoord := float64(f.width+f.height+2) * float64(max(f.TileWidth, f.TileHeight)) * 2
+	maxCoord := float64(float64(f.width+f.height+2)*float64(max(f.TileWidth, f.TileHeight))) * 2
 	if math.Abs(lx) > maxCoord || math.Abs(ly) > maxCoord {
 		return -1, -1
 	}
