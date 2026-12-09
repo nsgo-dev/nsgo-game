@@ -7,7 +7,7 @@
 
 What it shows:
 
-- **A scene file of real glTF models.** [`assets/square.scene.yaml`](assets/square.scene.yaml) places about 180 models from four Kenney kits (houses built from wall and roof pieces, a fountain, market stalls, lanterns, a windmill, a castle keep, forest and hills) and `scenemodel.Build` turns it into `scene3d` nodes.
+- **A scene file of real glTF models.** [`assets/square.scene.yaml`](assets/square.scene.yaml) places about 170 models from four Kenney kits (houses built from wall and roof pieces, a fountain, market stalls, lanterns, a windmill, a castle keep, forest and hills) and `scenemodel.Build` turns it into `scene3d` nodes.
 - **Skinned, animated characters.** A knight you control and two villagers are skinned glTF characters; `anim3d.Player` plays and crossfades their `idle`, `walk` and `sprint` clips.
 - **A physical sky with a time of day.** The sun crosses the sky; [`daylight.go`](daylight.go) moves the shadow-casting sun (or the moon at night), its color and intensity, the ambient and image light, and [`render.go`](render.go) bakes `render3d.PhysicalSkyHDRCubemap` again in the background as the clock moves and draws it through `render3d.SkyboxPipeline`. The distance fog takes the sky's color at the horizon.
 - **Shadows, fog and bloom.** Cascaded sun shadows, linear distance fog and bloom from the scene's `environment`, rendered by `scenemodel.Renderer` into a linear HDR `scenemodel.PostTarget` and tone-mapped with AgX.
