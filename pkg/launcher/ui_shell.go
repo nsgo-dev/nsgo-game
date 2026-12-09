@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -154,10 +153,7 @@ func sidebarView(l *Launcher) core.Node {
 	}
 
 	cfg := l.Config()
-	initial := "H"
-	if len(cfg.ProfileName) > 0 {
-		initial = strings.ToUpper(string([]rune(cfg.ProfileName)[0]))
-	}
+	initial := profileInitial(cfg.ProfileName)
 	profileBg := colClear
 	if cur == ViewProfile {
 		profileBg = colNavActive
@@ -289,7 +285,7 @@ func sidebarView(l *Launcher) core.Node {
 							core.View{
 								Style: core.Style{Gap: 1},
 								Children: []core.Node{
-									core.Text{Content: cfg.ProfileName, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+									core.Text{Content: l.profileDisplayName(cfg.ProfileName), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
 									core.Text{Content: l.tr("在线", "Online"), Style: core.Style{FontSize: 12, Color: colMuted}},
 								},
 							},
@@ -357,10 +353,7 @@ func topHeaderBar(cx *core.Scope, l *Launcher) core.Node {
 		shortcut = "⌘ K"
 	}
 	cfg := l.Config()
-	initial := "H"
-	if len(cfg.ProfileName) > 0 {
-		initial = strings.ToUpper(string([]rune(cfg.ProfileName)[0]))
-	}
+	initial := profileInitial(cfg.ProfileName)
 
 	return core.View{
 		TestID: "launcher-header",

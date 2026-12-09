@@ -6035,8 +6035,8 @@ kilnAntialias: MSAA 4
 kilnAutoCheck: true
 bandwidthLimit: unlimited
 gamesDir: ~/Games/NSGo
-profileName: Haduki
-profileEmail: suzukaze.haduki@gmail.com
+profileName: Alex Chen
+profileEmail: alex@example.com
 pinnedProjects:
   - orbit
   - sandial

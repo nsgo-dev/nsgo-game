@@ -2,7 +2,6 @@ package launcher
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -15,10 +14,7 @@ func profileView(l *Launcher) core.Node {
 	engines := l.Engines()
 	activeTab := l.ProfileTab()
 
-	initial := "H"
-	if len(cfg.ProfileName) > 0 {
-		initial = strings.ToUpper(string([]rune(cfg.ProfileName)[0]))
-	}
+	initial := profileInitial(cfg.ProfileName)
 	wizTxt := l.tr("Wiz Games 未连接", "Wiz Games not connected")
 	if cfg.WizConnected {
 		wizTxt = l.tr("Wiz Games 已连接", "Wiz Games connected")
@@ -44,7 +40,7 @@ func profileView(l *Launcher) core.Node {
 	} else {
 		nameBlock = core.Text{
 			TestID:  "profile-display-name",
-			Content: cfg.ProfileName,
+			Content: l.profileDisplayName(cfg.ProfileName),
 			Style:   core.Style{FontSize: 24, FontWeight: 600, Color: colText},
 		}
 	}

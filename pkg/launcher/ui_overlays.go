@@ -77,10 +77,7 @@ func toastPill(l *Launcher, msg string) core.Node {
 
 func userMenuPopover(l *Launcher) core.Node {
 	cfg := l.Config()
-	initial := "H"
-	if len(cfg.ProfileName) > 0 {
-		initial = strings.ToUpper(string([]rune(cfg.ProfileName)[0]))
-	}
+	initial := profileInitial(cfg.ProfileName)
 	signLbl := l.tr("退出登录", "Sign Out")
 	if !l.SignedIn() {
 		signLbl = l.tr("登录", "Sign In")
@@ -120,7 +117,7 @@ func userMenuPopover(l *Launcher) core.Node {
 					core.View{
 						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 1},
 						Children: []core.Node{
-							core.Text{Content: cfg.ProfileName, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+							core.Text{Content: l.profileDisplayName(cfg.ProfileName), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
 							core.Text{Content: cfg.ProfileEmail, Style: core.Style{FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
 						},
 					},

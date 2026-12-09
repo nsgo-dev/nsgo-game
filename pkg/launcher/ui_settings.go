@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -182,10 +181,7 @@ func settingsView(l *Launcher) core.Node {
 		)
 
 	case "account":
-		initial := "H"
-		if len(cfg.ProfileName) > 0 {
-			initial = strings.ToUpper(string([]rune(cfg.ProfileName)[0]))
-		}
+		initial := profileInitial(cfg.ProfileName)
 		signBtn := l.tr("退出登录", "Sign Out")
 		if !l.SignedIn() {
 			signBtn = l.tr("登录", "Sign In")
@@ -230,7 +226,7 @@ func settingsView(l *Launcher) core.Node {
 							core.View{
 								Style: core.Style{Gap: 1},
 								Children: []core.Node{
-									core.Text{Content: cfg.ProfileName, Style: core.Style{FontSize: 14, Color: colText}},
+									core.Text{Content: l.profileDisplayName(cfg.ProfileName), Style: core.Style{FontSize: 14, Color: colText}},
 									core.Text{Content: cfg.ProfileEmail, Style: core.Style{FontSize: 12, Color: colMuted}},
 								},
 							},

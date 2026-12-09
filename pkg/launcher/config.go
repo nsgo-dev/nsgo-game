@@ -143,8 +143,6 @@ func DefaultConfig() *Config {
 		KilnAutoCheck:    true,
 		BandwidthLimit:   "unlimited",
 		GamesDir:         "~/Games/NSGo",
-		ProfileName:      "Haduki",
-		ProfileEmail:     "suzukaze.haduki@gmail.com",
 		PinnedProjects:   []string{"orbit", "sandial"},
 		FavoriteGames:    []string{"星环学院", "余烬守望", "CryptQuest"},
 	}
@@ -442,4 +440,20 @@ func checkDuplicateKeys(n *yaml.Node) error {
 		}
 	}
 	return nil
+}
+
+// The profile name and email that earlier launcher versions wrote as defaults into every new launcher.yaml. They belong to one person, so a config that still carries them is treated as having no profile and is filled from the detected Git identity instead (nsgo-dev/game#3748).
+const (
+	legacyDefaultProfileName  = "Haduki"
+	legacyDefaultProfileEmail = "suzukaze.haduki@gmail.com"
+)
+
+// forgetLegacyDefaultProfile clears a profile name or email that is still the legacy built-in default.
+func forgetLegacyDefaultProfile(cfg *Config) {
+	if cfg.ProfileName == legacyDefaultProfileName {
+		cfg.ProfileName = ""
+	}
+	if cfg.ProfileEmail == legacyDefaultProfileEmail {
+		cfg.ProfileEmail = ""
+	}
 }

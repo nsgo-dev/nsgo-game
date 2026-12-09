@@ -385,12 +385,13 @@ func New(opts Options) *Launcher {
 				cfg.DefaultEngine = initEngines[0].ID
 			}
 		}
+		forgetLegacyDefaultProfile(cfg)
 		if hooks.DetectIdentity != nil {
 			ident := hooks.DetectIdentity()
-			if ident.Name != "" && cfg.ProfileName == "Haduki" {
+			if ident.Name != "" && cfg.ProfileName == "" {
 				cfg.ProfileName = ident.Name
 			}
-			if ident.Email != "" && cfg.ProfileEmail == "suzukaze.haduki@gmail.com" {
+			if ident.Email != "" && cfg.ProfileEmail == "" {
 				cfg.ProfileEmail = ident.Email
 			}
 			initGitHubUser = ident.GitHubUser
@@ -4087,11 +4088,7 @@ func (l *Launcher) SetProfileDraft(name string) {
 // SaveProfile saves the edited profile display name and persists launcher.yaml.
 func (l *Launcher) SaveProfile() {
 	l.mu.Lock()
-	name := strings.TrimSpace(l.profileDraft)
-	if name == "" {
-		name = "Haduki"
-	}
-	l.cfg.ProfileName = name
+	l.cfg.ProfileName = strings.TrimSpace(l.profileDraft)
 	l.profileEditing = false
 	l.toast = l.trLocked("资料已保存", "Profile saved")
 	l.persistLocked()

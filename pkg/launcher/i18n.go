@@ -1,5 +1,7 @@
 package launcher
 
+import "strings"
+
 // tr returns the localized string for key based on the launcher's active language.
 // Simplified Chinese is the default matching the launcher design specification;
 // English provides a full translation for international users.
@@ -85,4 +87,21 @@ func (l *Launcher) templateTitle(t Template) string {
 func (l *Launcher) templateTitleLocked(t Template) string {
 	title, _, _ := localizedTemplate(t, l.cfg != nil && l.cfg.Language == LanguageEN)
 	return title
+}
+
+// profileDisplayName returns the profile name to show, or a neutral localized label when the developer has not set one.
+func (l *Launcher) profileDisplayName(name string) string {
+	if strings.TrimSpace(name) == "" {
+		return l.tr("未设置名称", "No name set")
+	}
+	return name
+}
+
+// profileInitial returns the avatar letter for a profile name, or "" when the profile has no name, so the avatar stays blank rather than showing a letter that belongs to nobody.
+func profileInitial(name string) string {
+	r := []rune(strings.TrimSpace(name))
+	if len(r) == 0 {
+		return ""
+	}
+	return strings.ToUpper(string(r[0]))
 }
