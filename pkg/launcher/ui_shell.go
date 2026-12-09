@@ -50,6 +50,9 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 	lastMode := l.Mode()
 	lastExpandedPlugin := l.ExpandedPluginID()
 	lastSourcesOpen := l.Marketplace().SourcesOpen
+	lastEngExpInstalled := l.EngineListExpanded("installed")
+	lastEngExpGame := l.EngineListExpanded("game")
+	lastEngExpNSGo := l.EngineListExpanded("nsgo")
 	_, _, _, lastDemoFull, _ := l.OpenDemoDetail()
 
 	unsub := l.Subscribe(func() {
@@ -59,6 +62,9 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 			nextShowLog := l.ShowLog()
 			nextExpandedPlugin := l.ExpandedPluginID()
 			nextSourcesOpen := l.Marketplace().SourcesOpen
+			nextEngExpInstalled := l.EngineListExpanded("installed")
+			nextEngExpGame := l.EngineListExpanded("game")
+			nextEngExpNSGo := l.EngineListExpanded("nsgo")
 			_, _, _, nextDemoFull, _ := l.OpenDemoDetail()
 
 			if nextMode != lastMode ||
@@ -66,12 +72,18 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 				nextShowLog != showLogSig.GetUntracked() ||
 				nextExpandedPlugin != lastExpandedPlugin ||
 				nextSourcesOpen != lastSourcesOpen ||
+				nextEngExpInstalled != lastEngExpInstalled ||
+				nextEngExpGame != lastEngExpGame ||
+				nextEngExpNSGo != lastEngExpNSGo ||
 				nextDemoFull != lastDemoFull {
 				cx.AnimateLayout(layoutSpring)
 			}
 			lastMode = nextMode
 			lastExpandedPlugin = nextExpandedPlugin
 			lastSourcesOpen = nextSourcesOpen
+			lastEngExpInstalled = nextEngExpInstalled
+			lastEngExpGame = nextEngExpGame
+			lastEngExpNSGo = nextEngExpNSGo
 			lastDemoFull = nextDemoFull
 
 			routeKeySig.Set(pageRouteKey(l))

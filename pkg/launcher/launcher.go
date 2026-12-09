@@ -85,10 +85,11 @@ type Launcher struct {
 	// Engines
 	engines         []EngineInstall
 	available       map[ReleaseChannel][]AvailableRelease
-	engTab          string // "versions", "compat"
-	engChannel      ReleaseChannel
-	engInstalling   map[string]bool
-	engTargets      map[TargetPlatform]bool
+	engTab           string // "versions", "compat"
+	engChannel       ReleaseChannel
+	engInstalling    map[string]bool
+	engExpandedLists map[string]bool // "installed", "game", "nsgo"
+	engTargets       map[TargetPlatform]bool
 	engineUsedBytes int64
 	cacheBytes      int64
 	releasesLoading bool
@@ -4166,6 +4167,25 @@ func (l *Launcher) AppTemplates() []Template {
 		}
 	}
 	return out
+}
+
+// EngineListExpanded reports whether an engine version list ("installed", "game", "nsgo") shows all history rows.
+func (l *Launcher) EngineListExpanded(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.engExpandedLists[key]
+}
+
+// ToggleEngineListExpanded toggles showing all versions for an engine list ("installed", "game", "nsgo").
+func (l *Launcher) ToggleEngineListExpanded(key string) {
+	l.mu.Lock()
+	if l.engExpandedLists == nil {
+		l.engExpandedLists = map[string]bool{}
+	}
+	l.engExpandedLists[key] = !l.engExpandedLists[key]
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	l.notify(subs)
 }
 
 // AvailableReleasesFor returns releases on ch matching component ("NSGo" or "NSGo Game").

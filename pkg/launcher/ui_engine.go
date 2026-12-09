@@ -183,8 +183,17 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 	}
 	cfg := l.Config()
 
-	// Installed engines list
-	instRows := make([]core.Node, 0, len(engines)+1)
+	// Installed engines list (show first 4 by default when many versions are cached, with smooth expand toggle)
+	const installedCollapseLimit = 4
+	instExpanded := l.EngineListExpanded("installed")
+	visibleEngines := engines
+	hiddenInstalled := 0
+	if !instExpanded && len(engines) > installedCollapseLimit {
+		visibleEngines = engines[:installedCollapseLimit]
+		hiddenInstalled = len(engines) - installedCollapseLimit
+	}
+
+	instRows := make([]core.Node, 0, len(visibleEngines)+2)
 	if len(engines) == 0 {
 		instRows = append(instRows, core.View{
 			Style: core.Style{Padding: core.Symmetric(20, 20)},
@@ -196,9 +205,9 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			},
 		})
 	}
-	for i, e := range engines {
+	for i, e := range visibleEngines {
 		eng := e
-		isLast := i == len(engines)-1
+		isLast := i == len(visibleEngines)-1 && hiddenInstalled == 0 && !instExpanded
 		isDef := eng.ID == defID
 		users := l.EngineUsers(eng.Version)
 		usage := l.tr("未被使用", "Unused")
@@ -294,6 +303,27 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			},
 		})
 	}
+	if len(engines) > installedCollapseLimit {
+		toggleLbl := fmt.Sprintf(l.tr("展开其余 %d 个已安装版本", "Show %d more installed versions"), hiddenInstalled)
+		if instExpanded {
+			toggleLbl = l.tr("收起已安装列表", "Show fewer installed versions")
+		}
+		instRows = append(instRows, core.View{
+			Style: core.Style{
+				Direction:      core.Row,
+				JustifyContent: core.JustifyCenter,
+				Padding:        core.Symmetric(8, 16),
+				Background:     colSidebar,
+				Borders:        core.Edges{Top: 1},
+				BorderColor:    colCardBorder,
+			},
+			Children: []core.Node{
+				ghostBtn("engine-installed-toggle", toggleLbl, colAccentText, 26, func() {
+					l.ToggleEngineListExpanded("installed")
+				}),
+			},
+		})
+	}
 
 	// Channel dropdown options for Available Releases
 	chOptions := []ui.Option[ReleaseChannel]{
@@ -303,68 +333,147 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		{Value: ChannelNightly, Label: l.tr("Nightly · 每日构建", "Nightly")},
 	}
 
-	buildReleaseRow := func(rel AvailableRelease, isLast bool) core.Node {
-		done := l.IsEngineInstalled(rel.Version)
-		busy := l.EngineInstalling(rel.Version)
-		note := rel.Note
-		btnTxt := l.tr("安装", "Install")
-		if busy {
-			btnTxt = l.tr("安装中...", "Installing...")
-		} else if done {
-			btnTxt = l.tr("已安装", "Installed")
+	const availCollapseLimit = 3
+	buildComponentCard := func(listKey, title, modPath string, rels []AvailableRelease) core.Node {
+		expanded := l.EngineListExpanded(listKey)
+		visible := rels
+		hidden := 0
+		if !expanded && len(rels) > availCollapseLimit {
+			visible = rels[:availCollapseLimit]
+			hidden = len(rels) - availCollapseLimit
 		}
-
-		leftKids := []core.Node{
-			core.Text{Content: shortEngineVersion(rel.Version), Style: core.Style{FontFamily: monoFont, FontSize: 13, FontWeight: 500, Color: colText}},
-			badgePill(rel.Component, colField, colSecondary, true),
-		}
-		if note != "" {
-			leftKids = append(leftKids, badgePill(note, core.RGBA(0x2563EB, 0.14), colAccentText, false))
-		}
-
-		rowStyle := core.Style{
-			Direction:      core.Row,
-			AlignItems:     core.AlignCenter,
-			JustifyContent: core.JustifySpaceBetween,
-			Padding:        core.Symmetric(12, 18),
-			Gap:            12,
-			Transition:     trRow,
-			Hover:          rowHoverStyle(),
-		}
-		if !isLast {
-			rowStyle.Borders = core.Edges{Bottom: 1}
-			rowStyle.BorderColor = colCardBorder
-		}
-
-		return core.View{
-			Style: rowStyle,
+		cardRows := make([]core.Node, 0, len(visible)+2)
+		// Card header: component name + module path + count
+		cardRows = append(cardRows, core.View{
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(11, 16),
+				Background:     colSidebar,
+				Borders:        core.Edges{Bottom: 1},
+				BorderColor:    colCardBorder,
+				Gap:            8,
+			},
 			Children: []core.Node{
 				core.View{
-					Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, MinWidth: core.Pt(0)},
-					Children: leftKids,
-				},
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexShrink: core.Shrink(0)},
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 8, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 					Children: []core.Node{
-						ghostBtn("engine-changelog-"+rel.Version, l.tr("更新日志", "Changelog"), colAccentText, 28, func() {
-							l.OpenReleaseChangelog(rel)
-						}),
-						secondaryBtn("engine-install-"+rel.Version, btnTxt, nil, 30, func() {
-							l.InstallRelease(rel)
-						}),
+						core.Text{Content: title, Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText, FlexShrink: core.Shrink(0)}},
+						core.Text{Content: modPath, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted, TextOverflow: core.EllipsizeTail, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
 					},
 				},
+				core.Text{
+					Content: fmt.Sprintf("%d %s", len(rels), l.tr("个版本", "releases")),
+					Style:   core.Style{FontSize: 11, Color: colMuted, FlexShrink: core.Shrink(0)},
+				},
 			},
+		})
+		for i, rel := range visible {
+			r := rel
+			done := l.IsEngineInstalled(r.Version)
+			busy := l.EngineInstalling(r.Version)
+			btnTxt := l.tr("安装", "Install")
+			if busy {
+				btnTxt = l.tr("安装中...", "Installing...")
+			} else if done {
+				btnTxt = l.tr("已安装", "Installed")
+			}
+
+			leftKids := []core.Node{
+				core.Text{
+					Content: shortEngineVersion(r.Version),
+					Style: core.Style{
+						FontFamily: monoFont,
+						FontSize:   13,
+						FontWeight: func() core.FontWeight {
+							if i == 0 {
+								return 600
+							}
+							return 500
+						}(),
+						Color: colText,
+					},
+				},
+			}
+			if r.Note != "" {
+				leftKids = append(leftKids, badgePill(r.Note, core.RGBA(0x2563EB, 0.14), colAccentText, false))
+			}
+
+			isLastRow := i == len(visible)-1 && len(rels) <= availCollapseLimit
+			rowStyle := core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(11, 16),
+				Gap:            10,
+				Transition:     trRow,
+				Hover:          rowHoverStyle(),
+			}
+			if !isLastRow {
+				rowStyle.Borders = core.Edges{Bottom: 1}
+				rowStyle.BorderColor = colRowBorder
+			}
+
+			var actionBtn core.Node
+			if i == 0 && !done && !busy {
+				actionBtn = primaryBtn("engine-install-"+r.Version, btnTxt, nil, 28, func() {
+					l.InstallRelease(r)
+				})
+			} else {
+				actionBtn = secondaryBtn("engine-install-"+r.Version, btnTxt, nil, 28, func() {
+					l.InstallRelease(r)
+				})
+			}
+
+			cardRows = append(cardRows, core.View{
+				Style: rowStyle,
+				Children: []core.Node{
+					core.View{
+						Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, MinWidth: core.Pt(0)},
+						Children: leftKids,
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.Shrink(0)},
+						Children: []core.Node{
+							ghostBtn("engine-changelog-"+r.Version, l.tr("更新日志", "Changelog"), colAccentText, 26, func() {
+								l.OpenReleaseChangelog(r)
+							}),
+							actionBtn,
+						},
+					},
+				},
+			})
 		}
+		if len(rels) > availCollapseLimit {
+			toggleLbl := fmt.Sprintf(l.tr("查看其余 %d 个历史版本", "Show %d older versions"), hidden)
+			if expanded {
+				toggleLbl = l.tr("收起历史版本", "Show fewer")
+			}
+			cardRows = append(cardRows, core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					JustifyContent: core.JustifyCenter,
+					Padding:        core.Symmetric(8, 16),
+					Background:     colSidebar,
+				},
+				Children: []core.Node{
+					ghostBtn("engine-avail-more-"+listKey, toggleLbl, colAccentText, 26, func() {
+						l.ToggleEngineListExpanded(listKey)
+					}),
+				},
+			})
+		}
+		return cardBox(cardRows...)
 	}
 
-	availRows := make([]core.Node, 0, len(avail)+3)
+	var availContent core.Node
 	if l.ReleasesLoading() && len(avail) == 0 {
 		loadingMsg := l.tr("正在从 Go 模块代理查询最新 NSGo 与 NSGo Game 版本...", "Fetching available NSGo and NSGo Game releases via Go module proxy...")
 		if isAppMode {
 			loadingMsg = l.tr("正在从 Go 模块代理查询最新 NSGo SDK 版本...", "Fetching available NSGo SDK releases via Go module proxy...")
 		}
-		availRows = append(availRows, core.View{
+		availContent = cardBox(core.View{
 			Style: core.Style{Padding: core.Symmetric(18, 20)},
 			Children: []core.Node{
 				core.Text{
@@ -374,7 +483,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			},
 		})
 	} else if relErr := l.ReleasesError(); relErr != "" && len(avail) == 0 {
-		availRows = append(availRows, core.View{
+		availContent = cardBox(core.View{
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Symmetric(18, 20), Gap: 12},
 			Children: []core.Node{
 				core.Text{
@@ -395,7 +504,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 		if isAppMode {
 			emptyDesc = l.tr("当前渠道暂无可安装的 NSGo SDK 版本。NSGo SDK 目前提供 Stable 与 Nightly 渠道。", "No NSGo SDK releases on this channel yet. NSGo SDK publishes on Stable and Nightly.")
 		}
-		availRows = append(availRows, core.View{
+		availContent = cardBox(core.View{
 			TestID: "engine-beta-empty",
 			Style: core.Style{
 				Direction:      core.Row,
@@ -415,38 +524,27 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			},
 		})
 	} else if isAppMode {
-		for i, rel := range nsgoAvail {
-			availRows = append(availRows, buildReleaseRow(rel, i == len(nsgoAvail)-1))
-		}
+		availContent = buildComponentCard("nsgo", "NSGo SDK", "github.com/nsgo-dev/nsgo", nsgoAvail)
 	} else {
-		// In Game mode, keep NSGo SDK (foundation) and NSGo Game (engine layer) clearly grouped.
-		groupHeader := func(title, sub string) core.Node {
-			return core.View{
-				Style: core.Style{
-					Direction:   core.Row,
-					AlignItems:  core.AlignCenter,
-					Gap:         8,
-					Padding:     core.Symmetric(8, 18),
-					Background:  colSidebar,
-					Borders:     core.Edges{Bottom: 1},
-					BorderColor: colCardBorder,
-				},
-				Children: []core.Node{
-					core.Text{Content: title, Style: core.Style{FontSize: 12, FontWeight: 600, Color: colBody}},
-					core.Text{Content: sub, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
-				},
-			}
-		}
+		var cards []core.Node
 		if len(gameAvail) > 0 {
-			availRows = append(availRows, groupHeader(l.tr("NSGo Game（游戏引擎层）", "NSGo Game (Game Layer)"), "github.com/nsgo-dev/game"))
-			for i, rel := range gameAvail {
-				availRows = append(availRows, buildReleaseRow(rel, i == len(gameAvail)-1 && len(nsgoAvail) == 0))
-			}
+			cards = append(cards, buildComponentCard("game", l.tr("NSGo Game（游戏引擎层）", "NSGo Game"), "github.com/nsgo-dev/game", gameAvail))
 		}
 		if len(nsgoAvail) > 0 {
-			availRows = append(availRows, groupHeader(l.tr("NSGo SDK（底层框架）", "NSGo SDK (Core Framework)"), "github.com/nsgo-dev/nsgo"))
-			for i, rel := range nsgoAvail {
-				availRows = append(availRows, buildReleaseRow(rel, i == len(nsgoAvail)-1))
+			cards = append(cards, buildComponentCard("nsgo", l.tr("NSGo SDK（底层框架）", "NSGo SDK"), "github.com/nsgo-dev/nsgo", nsgoAvail))
+		}
+		if len(cards) == 1 {
+			availContent = cards[0]
+		} else {
+			availContent = core.View{
+				Style: core.Style{
+					Display:             core.DisplayGrid,
+					Width:               core.Pct(100),
+					GridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))",
+					AlignItems:          core.AlignStart,
+					Gap:                 16,
+				},
+				Children: cards,
 			}
 		}
 	}
@@ -494,7 +592,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 							},
 						},
 					},
-					cardBox(availRows...),
+					availContent,
 					core.Text{Content: channelNotes[activeCh], Style: core.Style{FontSize: 12, Color: colMuted}},
 				},
 			},
