@@ -15,7 +15,7 @@ Issue #3706 described the atlas failure as returned with no object. That was tru
   - `Build` finds the object by ID in its layer of the document as it stood before data layers dropped unloaded objects (after `Resolve`, for a scene that instances or inherits others), so the indices count the objects the scene lists.
   - `Instantiate` strips the instance prefix from the ID and finds the object in the instanced document (resolved, when it refers to other scenes).
   - `NewInstancePool` finds the object in the layer of the pooled document it was compiling.
-  - An object a data layer loads after `Build` is located through its blueprint's document path, and an object the streamer loads from a cell has none, so its `ObjectError` carries the plain error ([#3721](2026-12-09-sceneformat-atlas-field-errors-3721.md)).
+  - An object a data layer loads after `Build` is located through its blueprint's document path, ([#3721](2026-12-09-sceneformat-atlas-field-errors-3721.md)), and an object the streamer loads from a cell through the cell fragment, inside a `*CellError` naming the fragment ([#3727](2026-12-09-sceneformat-source-field-errors-3727.md)).
 - `FieldError.Error()` is `Err`'s message, so `ObjectError`'s message is unchanged, and the atlas `FieldError` wraps the getter's error, which still wraps the resolver's.
 
 ## Alternatives considered
@@ -27,7 +27,7 @@ Issue #3706 described the atlas failure as returned with no object. That was tru
 ## Consequences
 
 - **Benefits**: tools locate a missing frame or an unloadable atlas at the object's `sprite.frame` or `sprite.atlas` with `errors.As`, and test for a missing frame with `errors.Is(err, sceneformat.ErrMissingFrame)`; messages are unchanged.
-- **Costs and known limits**: the path is into the document the call built, which for a scene that instances or inherits other files is the resolved document, as for `scenemodel`. An atlas failing first at a skeletal component's atlas is reported there, without a `FieldError`; particle and tilemap atlases and data-layer objects carry one since [#3721](2026-12-09-sceneformat-atlas-field-errors-3721.md). A streamed object's failure has no `FieldError`.
+- **Costs and known limits**: the path is into the document the call built, which for a scene that instances or inherits other files is the resolved document, as for `scenemodel`. An atlas failing first at a particle, tilemap or skeletal component is reported there, with that field's `FieldError` ([#3721](2026-12-09-sceneformat-atlas-field-errors-3721.md), [#3727](2026-12-09-sceneformat-source-field-errors-3727.md)).
 
 ## Verification
 

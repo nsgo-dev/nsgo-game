@@ -13,8 +13,8 @@ Since #3706 a sprite's atlas and frame failures carry a `*FieldError` at `sprite
 ## Decision
 
 - Particle sites use `objectFieldErr(..., "particles", "atlas")` for all three failures, so the entry points (`Build`, `Instantiate`) put the `FieldError` at the object's `particles.atlas`. The missing frame is named in the particles or effect file, but the scene's field is the atlas, and the message names the atlas.
-- A tilemap is not an object, so `tilemapBuilder.build` receives the tilemap's document path (`layers.<n>.tilemap`, or `tilemaps.<name>` for a `ref`) and `buildTilemapBatch` returns `&FieldError{Path: path + "tileset"}` for an atlas that does not load and `path + "data", "<row*width+col>"` for a tile ID with no frame. A grid a `TilemapResolver` loads from a source file is not in the document, so its path is nil and its errors stay plain (`tilemapFieldErr`).
-- Each `dataLayerBlueprint` records its object's document path while `Build` prepares data layers (`prepareLayerDataLayerObjects`, `recordDescendantDataLayerBlueprints`), and `objectPath` looks an ID up in the blueprint's original subtree, counting children as the scene lists them even when some stay unloaded. `stageUnprefixedObject` and `insertUnprefixedObject` take that lookup; the streamer passes nil.
+- A tilemap is not an object, so `tilemapBuilder.build` receives the tilemap's document path (`layers.<n>.tilemap`, or `tilemaps.<name>` for a `ref`) and `buildTilemapBatch` returns `&FieldError{Path: path + "tileset"}` for an atlas that does not load and `path + "data", "<row*width+col>"` for a tile ID with no frame. A grid a `TilemapResolver` loads from a source file is not in the document, so its failures are located at the tilemap's `source` since [#3727](2026-12-09-sceneformat-source-field-errors-3727.md).
+- Each `dataLayerBlueprint` records its object's document path while `Build` prepares data layers (`prepareLayerDataLayerObjects`, `recordDescendantDataLayerBlueprints`), and `objectPath` looks an ID up in the blueprint's original subtree, counting children as the scene lists them even when some stay unloaded. `stageUnprefixedObject` and `insertUnprefixedObject` take that lookup; the streamer passes one into the cell fragment ([#3727](2026-12-09-sceneformat-source-field-errors-3727.md)).
 - Messages are unchanged: `FieldError.Error()` is its `Err`'s message.
 
 ## Alternatives considered
@@ -26,7 +26,7 @@ Since #3706 a sprite's atlas and frame failures carry a `*FieldError` at `sprite
 ## Consequences
 
 - **Benefits**: `game check`, editors and kiln can place these failures on the offending line with `errors.As`.
-- **Costs and known limits**: paths are into the document `Build` was given after `Resolve`, as for sprites. A skeletal component's atlas, a layered grid's or YAML tileset file's atlas and a Tiled or LDtk source still fail without a `FieldError`, as do objects a `Streamer` loads from its cells, whose documents are the cell files.
+- **Costs and known limits**: paths are into the document `Build` was given after `Resolve`, as for sprites. Skeletal components, YAML tileset files, Tiled and LDtk sources and streamed cells carry a `FieldError` since [#3727](2026-12-09-sceneformat-source-field-errors-3727.md).
 
 ## Verification
 

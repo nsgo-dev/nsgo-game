@@ -127,23 +127,23 @@ func buildObjectSkeleton(
 		return nil
 	}
 	if !validFilePath(spec.rig) {
-		return objectErr(bl.Name, bo.ID, fmt.Errorf("skeletal rig %q must be a slash-separated path relative to the project root", spec.rig))
+		return objectFieldErr(bl.Name, bo.ID, fmt.Errorf("skeletal rig %q must be a slash-separated path relative to the project root", spec.rig), "components", SkeletalComponentName, "rig")
 	}
 	data, err := getSkeleton(spec.rig)
 	if err != nil {
-		return objectErr(bl.Name, bo.ID, err)
+		return objectFieldErr(bl.Name, bo.ID, err, "components", SkeletalComponentName, "rig")
 	}
 	var atlas *sprite.Atlas
 	if spec.atlas != "" {
 		atlas, err = getAtlas(spec.atlas)
 		if err != nil {
-			return objectErr(bl.Name, bo.ID, err)
+			return objectFieldErr(bl.Name, bo.ID, err, "components", SkeletalComponentName, "atlas")
 		}
 	}
 	skel := skeletal.NewSkeleton(data, atlas)
 	if spec.skin != "" {
 		if err := skel.SetSkin(spec.skin); err != nil {
-			return objectErr(bl.Name, bo.ID, err)
+			return objectFieldErr(bl.Name, bo.ID, err, "components", SkeletalComponentName, "skin")
 		}
 	}
 	if spec.animation != "" {
@@ -154,7 +154,7 @@ func buildObjectSkeleton(
 			}
 		}
 		if err := skel.Play(spec.animation, loop); err != nil {
-			return objectErr(bl.Name, bo.ID, err)
+			return objectFieldErr(bl.Name, bo.ID, err, "components", SkeletalComponentName, "animation")
 		}
 	}
 	bo.Skeleton = skel

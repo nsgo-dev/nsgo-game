@@ -193,8 +193,33 @@ type StreamerConfig struct {
 }
 
 type cellLoadPayload struct {
-	key CellKey
-	doc *SceneDoc
+	key  CellKey
+	file string
+	doc  *SceneDoc
+}
+
+// CellError reports a failure of a Streamer on one cell: reading its fragment, building one of its objects, or adding them to BuiltScene. Key is the cell and File its fragment's slash-separated path, inside StreamerConfig.FS as the Streamer reads it, or as the manifest names it when the cells come from StreamerConfig.Result. Every error StreamerConfig.OnError receives is a *CellError, and so is an error SetDataLayer returns for an object of a loaded cell. A *FieldError it wraps, such as the one an object's *ObjectError carries for a sprite frame its atlas lacks, has a Path into the fragment File, which PartitionScene wrote, not into the scene it partitioned. Its message is Err's.
+type CellError struct {
+	Key  CellKey
+	File string
+	Err  error
+}
+
+func (e *CellError) Error() string { return e.Err.Error() }
+
+func (e *CellError) Unwrap() error { return e.Err }
+
+// cellFile returns the path inside StreamerConfig.FS of the cell fragment the manifest names as relFile: relFile joined to the manifest's directory, which is empty for StreamerConfig.Result.
+func (s *Streamer) cellFile(relFile string) string {
+	if s.baseDir != "" {
+		return path.Join(s.baseDir, relFile)
+	}
+	return relFile
+}
+
+// cellObjectPath returns a lookup of an object's document path in the cell fragment doc, so an object's build failure carries a *FieldError into the fragment.
+func cellObjectPath(doc *SceneDoc) func(id string) []string {
+	return func(id string) []string { return docObjectPath(doc, -1, id) }
 }
 
 type stagingCellObject struct {
@@ -205,6 +230,7 @@ type stagingCellObject struct {
 
 type stagingCell struct {
 	key          CellKey
+	file         string
 	doc          *SceneDoc
 	pendingObjs  []stagingCellObject
 	nextIdx      int
@@ -215,6 +241,7 @@ type stagingCell struct {
 
 type committedCell struct {
 	key          CellKey
+	file         string
 	doc          *SceneDoc
 	origByID     map[string]*ObjectDoc
 	parentByID   map[string]string
@@ -488,7 +515,7 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 				if err != nil {
 					return nil, err
 				}
-				return &cellLoadPayload{key: ck, doc: doc}, nil
+				return &cellLoadPayload{key: ck, file: st.cellFile(gFiles[ck.Coord]), doc: doc}, nil
 			},
 			OnLoad: func(_ world3d.ChunkCoord, payload *cellLoadPayload) {
 				if payload != nil {
@@ -503,7 +530,7 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 				ck := CellKey{Grid: gridName, Coord: CellCoord{X: int(coord.X), Y: int(coord.Z)}}
 				st.failed[ck] = struct{}{}
 				if st.cfg.OnError != nil {
-					st.cfg.OnError(ck, err)
+					st.cfg.OnError(ck, &CellError{Key: ck, File: st.cellFile(gFiles[ck.Coord]), Err: err})
 				}
 			},
 		})
@@ -852,10 +879,7 @@ func (s *Streamer) readCellDoc(ctx context.Context, key CellKey, relFile string)
 		}
 		return doc.Clone(), nil
 	}
-	full := relFile
-	if s.baseDir != "" {
-		full = path.Join(s.baseDir, relFile)
-	}
+	full := s.cellFile(relFile)
 	data, err := fs.ReadFile(s.cfg.FS, full)
 	if err != nil {
 		return nil, fmt.Errorf("sceneformat: read cell %q: %w", full, err)
@@ -886,13 +910,14 @@ func (s *Streamer) enqueueStaging(payload *cellLoadPayload) {
 		return
 	}
 	delete(s.failed, key)
-	s.staging[key] = s.buildStagingCell(key, payload.doc)
+	s.staging[key] = s.buildStagingCell(key, payload.file, payload.doc)
 }
 
-func (s *Streamer) buildStagingCell(key CellKey, doc *SceneDoc) *stagingCell {
+func (s *Streamer) buildStagingCell(key CellKey, file string, doc *SceneDoc) *stagingCell {
 	getters := makeAssetGetters(s.cfg.Resolver)
 	sc := &stagingCell{
 		key:          key,
+		file:         file,
 		doc:          doc,
 		expectedLive: make(map[string]struct{}),
 		getters:      &getters,
@@ -963,14 +988,14 @@ func (s *Streamer) stepStaging(sources []StreamingSource) {
 					s.world,
 					s.compReg,
 					sc.getters,
-					nil,
+					cellObjectPath(sc.doc),
 				)
 				if err != nil {
 					failed = true
 					delete(s.staging, key)
 					s.failed[key] = struct{}{}
 					if s.cfg.OnError != nil {
-						s.cfg.OnError(key, err)
+						s.cfg.OnError(key, &CellError{Key: key, File: sc.file, Err: err})
 					}
 					break
 				}
@@ -1025,13 +1050,14 @@ func (s *Streamer) commitCell(sc *stagingCell) {
 	if err != nil {
 		s.failed[sc.key] = struct{}{}
 		if s.cfg.OnError != nil {
-			s.cfg.OnError(sc.key, err)
+			s.cfg.OnError(sc.key, &CellError{Key: sc.key, File: sc.file, Err: err})
 		}
 		return
 	}
 
 	cc := &committedCell{
 		key:          sc.key,
+		file:         sc.file,
 		doc:          sc.doc,
 		origByID:     make(map[string]*ObjectDoc),
 		parentByID:   make(map[string]string),
@@ -1182,7 +1208,7 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 	// Reset any in-progress staging cells so they do not commit stale unloaded/inactive objects.
 	for _, key := range s.StagingCells() {
 		if sc := s.staging[key]; sc != nil {
-			s.staging[key] = s.buildStagingCell(key, sc.doc)
+			s.staging[key] = s.buildStagingCell(key, sc.file, sc.doc)
 		}
 	}
 
@@ -1269,10 +1295,10 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 				s.world,
 				s.compReg,
 				&getters,
-				nil,
+				cellObjectPath(cc.doc),
 			)
 			if err != nil {
-				return err
+				return &CellError{Key: key, File: cc.file, Err: err}
 			}
 			toStage = append(toStage, stagedObj)
 			WalkObjects([]ObjectDoc{objDoc}, func(o, _ *ObjectDoc) bool {
@@ -1310,7 +1336,7 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 			}
 			committedIDs, err := s.scene.commitStagedObjects(toStage, conns, s.cfg.Resolver, s.world, s.signals)
 			if err != nil {
-				return err
+				return &CellError{Key: key, File: cc.file, Err: err}
 			}
 			for _, id := range committedIDs {
 				cc.liveIDs[id] = struct{}{}
