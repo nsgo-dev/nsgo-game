@@ -22,13 +22,14 @@ func saveShot(t *testing.T, app *nsgotest.App, name string) {
 // and keyboard shortcut of the NSGo Game Launcher at the 1440x900 desktop viewport.
 func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
+	var copiedText string
 	l := launcher.New(launcher.Options{
 		SeedDefaults: true,
 		Hooks: launcher.Hooks{
 			Now:            func() time.Time { return fixedNow },
 			RevealPath:     func(string) error { return nil },
 			OpenURL:        func(string) error { return nil },
-			CopyClipboard:  func(string) error { return nil },
+			CopyClipboard:  func(text string) error { copiedText = text; return nil },
 			OpenEditor:     func(string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
 			RunAppDev:      func(string, string, string, func(launcher.LogLevel, string), func(error)) error { return nil },
 			StopProcess:    func(string) error { return nil },
@@ -272,6 +273,14 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	app.Settle()
 	if !app.Exists("id:status-log-drawer") || !app.Exists("id:popover-downloads") {
 		t.Fatal("expected build log drawer and downloads popover")
+	}
+	if !app.Exists("id:status-log-copy") {
+		t.Fatal("expected copy button in build log drawer")
+	}
+	app.Press("id:status-log-copy")
+	app.Settle()
+	if copiedText == "" || copiedText != l.LogsText() {
+		t.Fatalf("expected build log copy button to copy full logs (%q), got %q", l.LogsText(), copiedText)
 	}
 	saveShot(t, app, "15-log-and-downloads")
 }

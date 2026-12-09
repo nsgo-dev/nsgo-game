@@ -739,7 +739,7 @@ func statusBarShell(rev *core.Signal[uint64], showLogSig *core.Signal[bool], l *
 								if (!cx.Present() || !l.ShowLog()) && cached != nil {
 									return cached
 								}
-								cached = buildLogDrawerView(l)
+								cached = buildLogDrawerView(cx, l)
 								return cached
 							}),
 						},
@@ -755,36 +755,88 @@ func statusBarShell(rev *core.Signal[uint64], showLogSig *core.Signal[bool], l *
 	}
 }
 
-func buildLogDrawerView(l *Launcher) core.Node {
+func buildLogDrawerView(cx *core.Scope, l *Launcher) core.Node {
 	entries := l.Logs()
-	logNodes := make([]core.Node, 0, len(entries))
-	for _, entry := range entries {
-		fg := colSecondary
-		switch entry.Level {
-		case LogSuccess:
-			fg = colLive
-		case LogAccent:
-			fg = colAccentText
-		case LogError:
-			fg = colDanger
-		}
+	logNodes := make([]core.Node, 0, len(entries)+1)
+	if len(entries) == 0 {
 		logNodes = append(logNodes, core.Text{
-			Content: entry.Text,
-			Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: fg, LineHeight: 19},
+			Content: l.tr("暂无构建日志", "No build logs yet"),
+			Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted, LineHeight: 19},
 		})
+	} else {
+		for _, entry := range entries {
+			fg := colSecondary
+			switch entry.Level {
+			case LogSuccess:
+				fg = colLive
+			case LogAccent:
+				fg = colAccentText
+			case LogError:
+				fg = colDanger
+			}
+			logNodes = append(logNodes, core.Text{
+				Content: entry.Text,
+				Style:   core.Style{FontFamily: monoFont, FontSize: 12, Color: fg, LineHeight: 19},
+			})
+		}
 	}
-	return ui.ScrollView{
+	copied := l.CopiedTarget() == "build-log"
+	copyIcon := lucide.Copy
+	copyLabel := l.tr("复制", "Copy")
+	copyFg := colBody
+	if copied {
+		copyIcon = lucide.Check
+		copyLabel = l.tr("已复制", "Copied")
+		copyFg = colLive
+	}
+	return core.View{
 		TestID: "status-log-drawer",
 		Style: core.Style{
-			MaxHeight:   core.Pt(180),
 			Borders:     core.Edges{Bottom: 1},
 			BorderColor: colBorder,
 		},
-		ContentStyle: core.Style{
-			Padding: core.Symmetric(12, 20),
-			Gap:     4,
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(6, 20),
+					Borders:        core.Edges{Bottom: 1},
+					BorderColor:    colBorder,
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+						Children: []core.Node{
+							core.Text{
+								Content: l.tr("构建日志", "Build Log"),
+								Style:   core.Style{FontSize: 12, FontWeight: 600, Color: colSecondary},
+							},
+							core.Text{
+								Content: fmt.Sprintf(l.tr("%d 行", "%d lines"), len(entries)),
+								Style:   core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted},
+							},
+						},
+					},
+					studioBtn("status-log-copy", copyLabel, copyIcon, colBtn, copyFg, colBtnRim, 24, 10, 12, 500, func() {
+						if text := l.CopyLogs(); text != "" {
+							cx.SetClipboard(text)
+						}
+					}),
+				},
+			},
+			ui.ScrollView{
+				Style: core.Style{
+					MaxHeight: core.Pt(180),
+				},
+				ContentStyle: core.Style{
+					Padding: core.Symmetric(10, 20),
+					Gap:     4,
+				},
+				Children: logNodes,
+			},
 		},
-		Children: logNodes,
 	}
 }
 

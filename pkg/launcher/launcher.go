@@ -1876,6 +1876,9 @@ func (l *Launcher) StartBuild(projectID string, target TargetPlatform) {
 func (l *Launcher) AppendLog(level LogLevel, text string) {
 	l.mu.Lock()
 	l.logs = append(l.logs, LogEntry{Text: text, Level: level})
+	if l.copiedTarget == "build-log" {
+		l.copiedTarget = ""
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -1890,6 +1893,44 @@ func (l *Launcher) Logs() []LogEntry {
 	return out
 }
 
+// LogsText returns all build log lines joined by newlines for clipboard copying.
+func (l *Launcher) LogsText() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.logs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, entry := range l.logs {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(entry.Text)
+	}
+	return b.String()
+}
+
+// CopyLogs copies all build log lines to the clipboard via Hooks.CopyClipboard.
+// Returns the copied text, or empty string when no logs are present.
+func (l *Launcher) CopyLogs() string {
+	text := l.LogsText()
+	if text == "" {
+		l.Flash(l.tr("暂无日志可复制", "No logs to copy"))
+		return ""
+	}
+	l.mu.Lock()
+	l.copiedTarget = "build-log"
+	l.toast = l.trLocked("已复制日志到剪贴板", "Copied logs to clipboard")
+	copyFn := l.hooks.CopyClipboard
+	subs := l.bumpLocked()
+	l.mu.Unlock()
+	if copyFn != nil {
+		_ = copyFn(text)
+	}
+	l.notify(subs)
+	return text
+}
+
 // ShowLog reports whether the bottom build log drawer is expanded.
 func (l *Launcher) ShowLog() bool {
 	l.mu.Lock()
@@ -1901,6 +1942,9 @@ func (l *Launcher) ShowLog() bool {
 func (l *Launcher) ToggleLog() {
 	l.mu.Lock()
 	l.showLog = !l.showLog
+	if !l.showLog && l.copiedTarget == "build-log" {
+		l.copiedTarget = ""
+	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
