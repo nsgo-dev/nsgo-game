@@ -189,6 +189,26 @@ type Launcher struct {
 	installPluginPath      string
 	installPluginInsp      *PluginInspection
 	installPluginErr       string
+
+	// Real Library & Plugin Marketplace (`pkg/tooling/library`)
+	marketSources      []MarketplaceSourceStatus
+	marketItems        []MarketplaceItem
+	marketLoading      bool
+	marketLoaded       bool
+	marketTargetProjID string
+	marketKindFilter   string // "all", "go-plugin", "asset", "plugin", "template"
+	marketBusyItemID   string
+	marketSourceDraft  string
+	marketSourcesOpen  bool
+
+	// New Plugin scaffold modal
+	showNewPlugin   bool
+	newPluginKind   string
+	newPluginName   string
+	newPluginModule string
+	newPluginDir    string
+	newPluginBusy   bool
+	newPluginErr    string
 }
 
 // New creates a Launcher initialized with opts, loading persisted YAML config when
@@ -262,6 +282,15 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.RunGameTool != nil {
 		hooks.RunGameTool = opts.Hooks.RunGameTool
+	}
+	if opts.Hooks.LoadMarketplace != nil {
+		hooks.LoadMarketplace = opts.Hooks.LoadMarketplace
+	}
+	if opts.Hooks.InstallMarketplacePack != nil {
+		hooks.InstallMarketplacePack = opts.Hooks.InstallMarketplacePack
+	}
+	if opts.Hooks.RemoveMarketplacePack != nil {
+		hooks.RemoveMarketplacePack = opts.Hooks.RemoveMarketplacePack
 	}
 	if opts.Hooks.InspectGit != nil {
 		hooks.InspectGit = opts.Hooks.InspectGit
@@ -683,9 +712,14 @@ func New(opts Options) *Launcher {
 		_ = l.DiscoverPlugins(cfg.PluginsDir)
 	}
 
-	// In real async desktop mode, fetch upstream available releases in the background without blocking startup.
-	if !opts.SeedDefaults && opts.AsyncHooks && l.hooks.FetchReleases != nil {
-		l.RefreshReleases()
+	// In real async desktop mode, fetch upstream available releases and marketplace indexes in the background.
+	if !opts.SeedDefaults && opts.AsyncHooks {
+		if l.hooks.FetchReleases != nil {
+			l.RefreshReleases()
+		}
+		if l.hooks.LoadMarketplace != nil {
+			l.RefreshMarketplace()
+		}
 	}
 	return l
 }
@@ -906,6 +940,7 @@ func (l *Launcher) Navigate(v View) {
 	l.showImport = false
 	l.showAddLocalEngine = false
 	l.showInstallPlugin = false
+	l.showNewPlugin = false
 	l.showCmd = false
 	l.showPublish = false
 	l.showNotif = false
@@ -921,6 +956,17 @@ func (l *Launcher) Navigate(v View) {
 	}
 	if v != ViewPluginHost {
 		l.activePluginViewID = ""
+	}
+	if v == ViewPlugins {
+		needMarket := !l.marketLoaded && !l.marketLoading && l.pluginsTab == "marketplace"
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		l.emitEvent(Event{Kind: EventViewChanged, View: v})
+		if needMarket {
+			l.RefreshMarketplace()
+		}
+		return
 	}
 	subs := l.bumpLocked()
 	l.mu.Unlock()
@@ -944,12 +990,13 @@ func (l *Launcher) LeaveSettings() {
 // CloseOverlays dismisses any open modal, popover, or command palette (e.g. on Escape).
 func (l *Launcher) CloseOverlays() bool {
 	l.mu.Lock()
-	changed := l.showCmd || l.showNew || l.showImport || l.showAddLocalEngine || l.showInstallPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
+	changed := l.showCmd || l.showNew || l.showImport || l.showAddLocalEngine || l.showInstallPlugin || l.showNewPlugin || l.showPublish || l.showNotif || l.showUserMenu || l.showDl || l.kInitOpen
 	l.showCmd = false
 	l.showNew = false
 	l.showImport = false
 	l.showAddLocalEngine = false
 	l.showInstallPlugin = false
+	l.showNewPlugin = false
 	l.showPublish = false
 	l.showNotif = false
 	l.showUserMenu = false
@@ -2628,6 +2675,7 @@ func (l *Launcher) OpenAddLocalEngine() {
 	l.showNew = false
 	l.showImport = false
 	l.showInstallPlugin = false
+	l.showNewPlugin = false
 	l.showCmd = false
 	l.showPublish = false
 	path := l.localEnginePath

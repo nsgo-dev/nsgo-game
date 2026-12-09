@@ -57,10 +57,13 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		RunGameTool: func(dir string, args []string, logf func(LogLevel, string)) error {
 			return runGameToolDesktop(gameBin, dir, args, logf)
 		},
-		InspectGit:     inspectGitDesktop,
-		DetectIdentity: detectIdentityDesktop,
-		CheckUpdate:    checkUpdateDesktop,
-		PickFolder:     pickFolderDesktop,
+		LoadMarketplace:        loadMarketplaceDesktop,
+		InstallMarketplacePack: installMarketplacePackDesktop,
+		RemoveMarketplacePack:  removeMarketplacePackDesktop,
+		InspectGit:             inspectGitDesktop,
+		DetectIdentity:         detectIdentityDesktop,
+		CheckUpdate:            checkUpdateDesktop,
+		PickFolder:             pickFolderDesktop,
 		LaunchDemo: func(id, demoDir string, logf func(LogLevel, string), onExit func(error)) error {
 			return launchDemoDesktop(pm, id, demoDir, logf, onExit)
 		},

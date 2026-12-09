@@ -54,6 +54,16 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 					Enabled: true,
 				})
 			}
+			for _, pk := range cfg.Packs {
+				res.Packs = append(res.Packs, ProjectPackSummary{
+					Name:    pk.Name,
+					Kind:    pk.Kind,
+					Version: pk.PackVersion,
+					Dir:     pk.Dir,
+					SHA256:  pk.SHA256,
+				})
+			}
+			res.Libraries = append(res.Libraries, cfg.Libraries...)
 		} else {
 			// Fall back to reading top-level name/appVersion/plugins for partial game.yaml files.
 			var partial struct {

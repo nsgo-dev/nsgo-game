@@ -27,6 +27,7 @@ func ShowSize(l *Launcher, width, height core.Points) {
 	if l != nil {
 		l.SetAsyncHooks(true)
 		l.RefreshReleases()
+		l.RefreshMarketplace()
 		defer l.Close()
 	}
 	nsgo.Run(func(cx *core.Scope) core.Node {

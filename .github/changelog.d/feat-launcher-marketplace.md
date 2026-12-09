@@ -1,0 +1,3 @@
+### Added
+
+- `game/pkg/launcher`, `game/apps/launcher`: wire a real decentralized Plugin & Asset Marketplace directly to `pkg/tooling/library` (`library.v1`/`library.v2` YAML indexes over HTTPS, loopback HTTP, or local directories), supporting multi-source index management persisted under `librarySources` in `launcher.yaml`, Ed25519 signature and SHA-256 verification via `VerifyInProject` and `Fetch`, atomic pack installation/update/removal (`PlanInstall`/`PlanRemove` with rollback) into workspace game projects, Go plugin installation/removal/sync via `game plugin add`/`remove`/`sync`, project packs visibility under Project Plugins & Packs, and a New Plugin scaffold dialog for both declarative `launcher-plugin.yaml` extensions and `game plugin new` Go/script modules.

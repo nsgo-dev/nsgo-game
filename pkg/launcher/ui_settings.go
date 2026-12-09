@@ -260,6 +260,14 @@ func settingsView(l *Launcher) core.Node {
 						}),
 					},
 				}),
+			settingsRow(l.tr("插件市场索引源", "Marketplace index sources"), fmt.Sprintf("%s %d %s", l.tr("官方共享库 +", "Official library +"), len(cfg.LibrarySources), l.tr("个自定义索引源", "custom sources")),
+				secondaryBtn("settings-open-marketplace", l.tr("管理索引源", "Manage Sources"), nil, 32, func() {
+					l.SetPluginsTab("marketplace")
+					if !l.Marketplace().SourcesOpen {
+						l.ToggleMarketplaceSources()
+					}
+					l.Navigate(ViewPlugins)
+				})),
 			settingsRow(l.tr("插件管理与扩展", "Manage plugins & extensions"), fmt.Sprintf("%s %d %s", l.tr("当前已注册", "Currently registered"), len(l.Plugins()), l.tr("个插件", "plugins")),
 				secondaryBtn("settings-open-plugins", l.tr("打开插件中心", "Open Plugins"), nil, 32, func() { l.Navigate(ViewPlugins) })),
 		)

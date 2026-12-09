@@ -1108,14 +1108,18 @@ func (l *Launcher) PluginsTab() string {
 	return l.pluginsTab
 }
 
-// SetPluginsTab switches the active tab on the Plugins page.
+// SetPluginsTab switches the active tab on the Plugins page ("marketplace", "installed", "catalog", "project").
 func (l *Launcher) SetPluginsTab(tab string) {
 	l.mu.Lock()
 	l.pluginsTab = tab
 	l.confirmUninstallPlugin = ""
+	needLoad := tab == "marketplace" && !l.marketLoaded && !l.marketLoading && l.hooks.LoadMarketplace != nil
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+	if needLoad {
+		l.RefreshMarketplace()
+	}
 }
 
 // PluginsQuery returns the current search query on the Plugins page.

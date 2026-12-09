@@ -449,6 +449,20 @@ type ProjectPluginSummary struct {
 	Enabled bool
 }
 
+// ProjectPackSummary summarizes one installed asset/editor/template pack declared in game.yaml.
+type ProjectPackSummary struct {
+	// Name is the pack name declared in game.yaml.
+	Name string
+	// Kind is the pack kind ("asset", "plugin", or "template").
+	Kind string
+	// Version is the installed packVersion string.
+	Version string
+	// Dir is the project-relative directory where the pack's files live.
+	Dir string
+	// SHA256 is the verified SHA-256 digest of the installed pack.
+	SHA256 string
+}
+
 // ProjectInspection describes a local directory checked during project import.
 type ProjectInspection struct {
 	Dir         string
@@ -464,6 +478,8 @@ type ProjectInspection struct {
 	EngineFrom  string // "go.mod", "go.work", or ""
 	Targets     []TargetPlatform
 	Plugins     []ProjectPluginSummary
+	Packs       []ProjectPackSummary
+	Libraries   []string
 }
 
 // CreateProjectRequest carries the parameters for creating a new game project or NSGo App.
@@ -579,8 +595,14 @@ type Hooks struct {
 	InstallKiln func(repoDir string, logf func(LogLevel, string)) (string, error)
 	// RunCommand runs an external CLI command in dir and streams output to logf (used by plugins such as git, butler, blender).
 	RunCommand func(dir, name string, args []string, logf func(LogLevel, string)) error
-	// RunGameTool runs a `game` subcommand (such as `steam`, `size`, `check`) in dir and streams output to logf.
+	// RunGameTool runs a `game` subcommand (such as `steam`, `size`, `check`, `plugin`, `library`) in dir and streams output to logf.
 	RunGameTool func(dir string, args []string, logf func(LogLevel, string)) error
+	// LoadMarketplace opens library.v1/v2 index sources (HTTPS or local) and returns per-source statuses and discovered entries.
+	LoadMarketplace func(sources []MarketplaceSourceInput) ([]MarketplaceSourceStatus, []MarketplaceItem)
+	// InstallMarketplacePack verifies, fetches, and atomically installs a library pack into projectDir.
+	InstallMarketplacePack func(projectDir string, item MarketplaceItem, logf func(LogLevel, string)) error
+	// RemoveMarketplacePack atomically removes an installed library pack from projectDir.
+	RemoveMarketplacePack func(projectDir, packName string, logf func(LogLevel, string)) error
 	// InspectGit reads the real Git branch and dirty count of a project directory.
 	InspectGit func(dir string) GitRepoStatus
 	// DetectIdentity reads local developer identity from git config and gh CLI auth status.

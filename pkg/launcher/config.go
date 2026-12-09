@@ -76,6 +76,8 @@ type Config struct {
 	Projects []SavedProject `yaml:"projects,omitempty"`
 	// PluginsDir is the local directory scanned for launcher plugins.
 	PluginsDir string `yaml:"pluginsDir,omitempty"`
+	// LibrarySources lists user-configured custom library index URLs (https or loopback http) or local paths.
+	LibrarySources []string `yaml:"librarySources,omitempty"`
 	// Plugins lists persisted enablement, permission consent, and settings for registered plugins.
 	Plugins []SavedPlugin `yaml:"plugins,omitempty"`
 }
@@ -275,6 +277,16 @@ func ValidateConfig(cfg *Config) error {
 		if err := validatePlainText("localEngines", le); err != nil {
 			return loaderr.Errorf(fmt.Sprintf("localEngines[%d]", i), "set a non-empty local NSGo engine path", "launcher: config: localEngines[%d]: %w", i, err)
 		}
+	}
+	seenLibSrc := map[string]bool{}
+	for i, src := range cfg.LibrarySources {
+		if err := validatePlainText("librarySources", src); err != nil {
+			return loaderr.Errorf(fmt.Sprintf("librarySources[%d]", i), "set a non-empty library index URL or local path", "launcher: config: librarySources[%d]: %w", i, err)
+		}
+		if seenLibSrc[src] {
+			return loaderr.Errorf(fmt.Sprintf("librarySources[%d]", i), "remove the duplicate library source entry", "launcher: config: duplicate librarySources entry %q", src)
+		}
+		seenLibSrc[src] = true
 	}
 	seenID := make(map[string]bool, len(cfg.Projects))
 	for i, p := range cfg.Projects {

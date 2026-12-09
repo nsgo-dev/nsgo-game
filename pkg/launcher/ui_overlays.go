@@ -34,6 +34,9 @@ func overlaysView(l *Launcher) []core.Node {
 	if show, _, _, _ := l.InstallPluginModalState(); show {
 		kids = append(kids, installPluginModal(l))
 	}
+	if l.NewPluginModal().Open {
+		kids = append(kids, newPluginModal(l))
+	}
 	if l.ShowPublish() {
 		kids = append(kids, publishModal(l))
 	}
@@ -66,7 +69,7 @@ func toastPill(l *Launcher, msg string) core.Node {
 		Overflow:     core.Hidden,
 	}
 	if l.ShowLog() {
-		st.Top = core.Pt(70)
+		st.Bottom = core.Pt(226)
 	} else {
 		st.Bottom = core.Pt(52)
 	}
