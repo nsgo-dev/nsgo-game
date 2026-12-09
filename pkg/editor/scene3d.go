@@ -213,6 +213,62 @@ func (a scene3DAssets) Particles3D(path string) (particles.Emitter3DConfig, erro
 	return a.files.Particles3D(path)
 }
 
+// LUT loads a color lookup table (.cube or 2D strip) at path through ModelResolver or Resolver when it is a scenemodel.LUTResolver, and from the project's files otherwise.
+func (a scene3DAssets) LUT(path string) (*image.NRGBA, error) {
+	if r, ok := a.models.(scenemodel.LUTResolver); ok {
+		return r.LUT(path)
+	}
+	if r, ok := a.resolver.(scenemodel.LUTResolver); ok {
+		return r.LUT(path)
+	}
+	if a.files == nil {
+		return nil, errNoProjectFiles
+	}
+	return a.files.LUT(path)
+}
+
+// LightmapSidecar loads a baked *.lightmaps.yaml sidecar at path through ModelResolver or Resolver when it is a scenemodel.LightmapSidecarResolver, and from the project's files otherwise.
+func (a scene3DAssets) LightmapSidecar(path string) (*render3d.LightmapSidecarDoc, error) {
+	if r, ok := a.models.(scenemodel.LightmapSidecarResolver); ok {
+		return r.LightmapSidecar(path)
+	}
+	if r, ok := a.resolver.(scenemodel.LightmapSidecarResolver); ok {
+		return r.LightmapSidecar(path)
+	}
+	if a.files == nil {
+		return nil, errNoProjectFiles
+	}
+	return a.files.LightmapSidecar(path)
+}
+
+// Shader loads custom .wgsl or .kage shader source bytes at path through ModelResolver or Resolver when it is a scenemodel.ShaderResolver, and from the project's files otherwise.
+func (a scene3DAssets) Shader(path string) ([]byte, error) {
+	if r, ok := a.models.(scenemodel.ShaderResolver); ok {
+		return r.Shader(path)
+	}
+	if r, ok := a.resolver.(scenemodel.ShaderResolver); ok {
+		return r.Shader(path)
+	}
+	if a.files == nil {
+		return nil, errNoProjectFiles
+	}
+	return a.files.Shader(path)
+}
+
+// Bytes reads raw binary asset bytes (such as UV2 .bin buffers or CSG/Label3D fonts) at path through ModelResolver or Resolver when it is a scenemodel.BytesResolver, and from the project's files otherwise.
+func (a scene3DAssets) Bytes(path string) ([]byte, error) {
+	if r, ok := a.models.(scenemodel.BytesResolver); ok {
+		return r.Bytes(path)
+	}
+	if r, ok := a.resolver.(scenemodel.BytesResolver); ok {
+		return r.Bytes(path)
+	}
+	if a.files == nil {
+		return nil, errNoProjectFiles
+	}
+	return a.files.Bytes(path)
+}
+
 // Scene3D returns the open scene built in 3D by scenemodel.Build, the geometry and materials the 3D viewport draws and picks by, with its nodes posed as the viewport shows them: by the open animation clip at the playhead, by the running game while playing, and with the objects hidden in the editor (SetObjectHidden) and screen-space layers invisible. It returns nil and the error when the scene does not build, such as when a model it names does not load.
 //
 // Models, material files and images load through the editor's Resolver when it implements scenemodel.ModelResolver, sceneformat.MaterialResolver or scenemodel.ImageResolver, and from the open project's files otherwise. A scene that instances or inherits other scene files is resolved first (sceneformat.Resolve), with the Resolver as its sceneformat.SceneResolver. The scene is built again only when what it looks like changes, not when an object moves, so the result stays the same between such edits and its nodes move in place.
@@ -606,6 +662,8 @@ func lookKey3D(doc *sceneformat.SceneDoc) (key uint64, comparable bool) {
 		h.Write([]byte(s))
 	}
 	str(doc.Inherits)
+	str(doc.Lightmaps)
+	str(doc.Modulate)
 	// JSON orders map keys and follows pointers, so equal overrides and environments hash equally.
 	writeJSON(doc.Environment)
 	writeJSON(doc.Overrides)
@@ -621,21 +679,56 @@ func lookKey3D(doc *sceneformat.SceneDoc) (key uint64, comparable bool) {
 				o := &objs[oi]
 				str(o.ID)
 				str(o.Mesh)
+				writeJSON(o.Subdivide)
 				str(o.Model)
 				str(o.ModelNode)
 				str(o.ModelMesh)
+				writeJSON(o.Array)
+				writeJSON(o.MorphWeights)
+				writeJSON(o.ModelLights)
+				writeJSON(o.ModelLightIntensity)
 				str(o.GridMap)
 				str(o.Terrain)
 				str(o.Material)
+				writeJSON(o.LocalMaterial)
 				writeJSON(o.Occluder)
+				str(string(o.CastShadow))
+				writeJSON(o.Layers)
+				writeJSON(o.VisibilityRange)
+				writeJSON(o.SkipOcclusion)
+				writeJSON(o.Deform)
+				writeJSON(o.ExtraCullMargin)
+				writeJSON(o.FlipX)
+				writeJSON(o.FlipY)
+				writeJSON(o.Alpha)
+				str(o.Modulate)
+				str(o.SelfModulate)
+				writeJSON(o.Visible)
+				str(o.Tint)
+				writeJSON(o.CSG)
+				writeJSON(o.Skin)
+				writeJSON(o.FogVolume)
+				writeJSON(o.SmokeDomain)
+				writeJSON(o.Decal)
+				writeJSON(o.Fur)
+				writeJSON(o.Particles3D)
+				writeJSON(o.Label3D)
+				writeJSON(o.Sprite3D)
+				writeJSON(o.Path3D)
+				writeJSON(o.Lightmap)
 				str(o.Scene)
-				// Light presence, kind and shadow flag decide shadow map allocation in scenemodel.Renderer;
+				// Light presence, kind, shadow settings, projector, masks and bake mode decide GPU allocations in scenemodel.Renderer;
 				// intensity, color, range and cone angles sync in place via sync3D.
 				if o.Light != nil {
 					str("light:" + string(o.Light.Kind))
 					if o.Light.Shadows {
 						str("shadows")
 					}
+					str(o.Light.Projector)
+					str(string(o.Light.Bake))
+					writeJSON(o.Light.LightMask)
+					writeJSON(o.Light.ShadowMask)
+					writeJSON(o.Light.Shadow)
 				}
 				if o.Camera != nil {
 					str("camera3d")
@@ -648,6 +741,9 @@ func lookKey3D(doc *sceneformat.SceneDoc) (key uint64, comparable bool) {
 				if o.LightProbeGrid != nil {
 					str("lightprobegrid")
 					str(o.LightProbeGrid.Data)
+				}
+				if cloth, ok := o.Components[sceneformat.Cloth3DComponentName]; ok {
+					writeJSON(cloth)
 				}
 				writeJSON(o.Overrides)
 				walk(o.Children)

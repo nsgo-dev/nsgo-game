@@ -1305,9 +1305,9 @@ func mainHeaderView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], dirty 
 						},
 						OnPress: func(core.PressEvent) {
 							if ed.Playing() {
-								_ = ed.Stop()
+								ed.report(ed.Stop())
 							} else {
-								_ = ed.Play()
+								ed.report(ed.Play())
 							}
 						},
 						Children: []core.Node{

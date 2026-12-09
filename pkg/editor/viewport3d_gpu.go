@@ -184,8 +184,15 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 	}
 	if r.scene != nil {
 		shading := scenemodel.ShadingLit
-		if ed.Shading3D == Shading3DUnlit {
+		switch ed.Shading3D {
+		case Shading3DUnlit:
 			shading = scenemodel.ShadingUnlit
+		case Shading3DNormal:
+			shading = scenemodel.ShadingNormal
+		case Shading3DDepth:
+			shading = scenemodel.ShadingDepth
+		case Shading3DObjectID:
+			shading = scenemodel.ShadingObjectID
 		}
 		if err := r.scene.SetShading(shading); err != nil {
 			return fail(err)
@@ -197,7 +204,9 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 			if stats, err = r.scene.PrepareScene(cam); err != nil {
 				return fail(err)
 			}
-			r.scene.RecordShadows(enc)
+			if err := r.scene.RecordDepthPrepass(enc); err != nil {
+				return fail(err)
+			}
 		} else {
 			if stats, err = r.scene.Prepare(cam, lights); err != nil {
 				return fail(err)
@@ -211,56 +220,56 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 		ed.vp3d.gpuStatsValid = false
 		ed.vp3d.gpuStats = render3d.RenderStats{}
 	}
-	if defaultSky {
+	auxiliaryShading := ed.Shading3D == Shading3DNormal || ed.Shading3D == Shading3DDepth || ed.Shading3D == Shading3DObjectID
+	if defaultSky && !auxiliaryShading {
 		r.sky.WriteCamera(cam)
 	}
 	clearColor := ed.background3D()
-	if useSceneLighting && r.scene != nil {
+	if r.scene != nil && (useSceneLighting || auxiliaryShading) {
 		clearColor = r.scene.ClearColor(clearColor)
 	}
-	// Transmissive parts show what the sky and opaque parts drew behind them, recorded into the renderer's own target before the pass that draws them.
-	drawSky := noSky
-	if defaultSky {
-		drawSky = func(pass *gpu.RenderPass) { r.sky.Draw(pass, r.skyGroup) }
-	} else if useSceneLighting {
-		drawSky = nil
-	}
-	if r.scene != nil {
-		if err := r.scene.RecordTransmissionBackground(enc, clearColor, drawSky); err != nil {
-			return fail(err)
-		}
-	}
-	if useSceneLighting && r.scene != nil && r.scene.HasSSR() && w > 0 && h > 0 {
-		if err := r.ensureSSRTarget(w, h); err != nil {
-			return fail(err)
-		}
-		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
-			Label:            "editor.viewport3d.ssr.scene",
-			ColorAttachments: []gpu.ColorAttachment{{Texture: r.ssrRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
-			DepthStencil:     &gpu.DepthStencilAttachment{Texture: r.ssrRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
-		})
-		if pass == nil {
-			return fail(errors.New("failed to begin SSR scene pass"))
-		}
-		r.scene.DrawSky(pass)
-		r.scene.Draw(pass)
-		pass.End()
-		if err := r.scene.RecordPost(enc, r.ssrRT.Color, r.ssrRT.Depth, nil); err != nil {
-			return fail(err)
+	if useSceneLighting && r.scene != nil {
+		if r.scene.HasSSR() && !auxiliaryShading && ed.Shading3D != Shading3DUnlit && w > 0 && h > 0 {
+			if err := r.ensureSSRTarget(w, h); err != nil {
+				return fail(err)
+			}
+			r.scene.RecordScene(enc, gpu.RenderPassDesc{
+				Label:            "editor.viewport3d.ssr.scene",
+				ColorAttachments: []gpu.ColorAttachment{{Texture: r.ssrRT.Color, LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
+				DepthStencil:     &gpu.DepthStencilAttachment{Texture: r.ssrRT.Depth, DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
+			})
+			if err := r.scene.RecordPost(enc, r.ssrRT.Color, r.ssrRT.Depth, nil); err != nil {
+				return fail(err)
+			}
+		} else {
+			r.scene.RecordScene(enc, gpu.RenderPassDesc{
+				Label:            "editor.viewport3d",
+				ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
+				DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+			})
 		}
 	} else {
+		// Default editor lighting path (scene has no scene lighting/environment).
+		drawSky := noSky
+		if defaultSky && !auxiliaryShading {
+			drawSky = func(pass *gpu.RenderPass) { r.sky.Draw(pass, r.skyGroup) }
+		}
+		if r.scene != nil && !auxiliaryShading {
+			if err := r.scene.RecordTransmissionBackground(enc, clearColor, drawSky); err != nil {
+				return fail(err)
+			}
+		}
 		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
 			Label:            "editor.viewport3d",
 			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: clearColor}},
 			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 		})
-		// The sky goes first: it writes no depth, so the geometry drawn after it, blended surfaces included, covers it.
-		if defaultSky {
+		if defaultSky && !auxiliaryShading {
 			r.sky.Draw(pass, r.skyGroup)
-		} else if useSceneLighting && r.scene != nil {
-			r.scene.DrawSky(pass)
 		}
-		r.scene.Draw(pass)
+		if r.scene != nil {
+			r.scene.Draw(pass)
+		}
 		pass.End()
 	}
 	r.drawn, r.hasDrawn = frame, true
@@ -283,7 +292,7 @@ func (r *viewport3DRenderer) ensureSSRTarget(w, h int) error {
 		Width:       uint32(w),
 		Height:      uint32(h),
 		ColorFormat: colorFmt,
-		DepthFormat: viewport3DDepthFormat,
+		DepthFormat: gpu.FormatDepth32Float,
 	})
 	if err != nil {
 		return fmt.Errorf("ssr target: %w", err)

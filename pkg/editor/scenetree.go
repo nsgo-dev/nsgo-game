@@ -81,8 +81,25 @@ func (e *Editor) AddSceneRailObject(kind string) (string, error) {
 	switch kind {
 	case "trigger":
 		obj.Name = e.T("sceneTreeExtra.defaultTriggerName")
-		obj.Components = map[string]any{
-			"trigger": map[string]any{},
+		if e.ViewMode == ViewMode3D {
+			obj.Components = map[string]any{
+				sceneformat.Trigger3DComponentName: map[string]any{
+					"version": sceneformat.PhysicsComponentVersion,
+					"shape":   "box",
+					"width":   2.0,
+					"height":  2.0,
+					"depth":   2.0,
+				},
+			}
+		} else {
+			obj.Components = map[string]any{
+				sceneformat.Trigger2DComponentName: map[string]any{
+					"version": sceneformat.PhysicsComponentVersion,
+					"shape":   "box",
+					"width":   32.0,
+					"height":  32.0,
+				},
+			}
 		}
 	case "light":
 		obj.Name = e.T("sceneTreeExtra.defaultLightName")

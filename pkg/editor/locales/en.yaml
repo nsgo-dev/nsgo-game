@@ -5462,8 +5462,21 @@ strings:
   viewport3d.placeSnapLabel: Snap placed models to the grid
   viewport3d.projection: Projection
   viewport3d.resetView: Reset view
+  viewport3d.overlayGrid: 3D Grid
+  viewport3d.overlayGridLabel: Toggle 3D ground grid in the viewport
+  viewport3d.overlayLOD: LOD
+  viewport3d.overlayLODLabel: Toggle active LOD indicators in the 3D viewport
+  viewport3d.overlayNavMesh: 3D NavMesh
+  viewport3d.overlayNavMeshLabel: Toggle the 3D navigation mesh overlay in the viewport
+  viewport3d.overlayOccluders: Occluders
+  viewport3d.overlayOccludersLabel: Toggle occluder volume visualization in the 3D viewport
+  viewport3d.overlayStats: Render Stats
+  viewport3d.overlayStatsLabel: Toggle RenderStats overlay in the 3D viewport
+  viewport3d.shadingDepth: Depth
   viewport3d.shadingLit: Lit
   viewport3d.shadingMenuLabel: 3D Shading
+  viewport3d.shadingNormal: Normal
+  viewport3d.shadingObjectID: Object ID
   viewport3d.shadingUnlit: Unlit
   viewport3d.shadingWireframe: Wireframe
   viewport3d.transformSpace: Transform space

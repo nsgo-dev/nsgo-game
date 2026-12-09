@@ -668,7 +668,7 @@ func ComponentCategoryOf(name string) ComponentCategory {
 	switch n {
 	case "body2d", "collider2d", "trigger2d", "joint2d",
 		"body3d", "collider3d", "trigger3d", "joint3d",
-		"ragdoll3d", "ragdollbone3d",
+		"cloth3d", "ragdoll3d", "ragdollbone3d",
 		"physics", "body", "area", "collider", "trigger", "rigidbody", "character":
 		return ComponentCategoryPhysics
 	case "light2d", "occluder2d", "animator", "skeletal",

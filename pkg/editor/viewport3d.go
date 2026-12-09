@@ -2381,6 +2381,9 @@ func (e *Editor) gridStep3D() (step float32, halfLines int) {
 }
 
 func (e *Editor) drawGrid3D(d *core.Drawing, w, h float32) {
+	if e == nil || e.HideGrid3D {
+		return
+	}
 	step, half := e.gridStep3D()
 	extent := step * float32(half)
 	vc := e.activeView3DCam(w, h)

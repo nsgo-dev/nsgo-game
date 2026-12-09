@@ -202,13 +202,16 @@ func (e *Editor) WindowTitle() string {
 
 // windowTitle is WindowTitle for a scene or project whose unsaved state is unsaved, which EditorView has already worked out.
 func (e *Editor) windowTitle(unsaved bool) string {
-	label := e.SceneLabel()
-	if unsaved {
-		label += "*"
-	}
 	name := e.AppName
 	if name == "" {
 		name = e.T("app.defaultName")
+	}
+	if e.StartScreenOpen() {
+		return name
+	}
+	label := e.SceneLabel()
+	if unsaved {
+		label += "*"
 	}
 	return label + " - " + name
 }

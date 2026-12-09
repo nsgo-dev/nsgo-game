@@ -262,8 +262,8 @@ func firstObjectID(doc *sceneformat.SceneDoc) string {
 
 // Default window size, in points, Show opens the editor at.
 const (
-	DefaultWindowWidth  = 1120
-	DefaultWindowHeight = 680
+	DefaultWindowWidth  = 1440
+	DefaultWindowHeight = 900
 )
 
 // Show shows ed in the scene editor's window, DefaultWindowWidth by DefaultWindowHeight, serving its MCP server for go tool game mcp (Serve), and returns once it closes.
@@ -285,12 +285,20 @@ func show(ed *editor.Editor, width, height core.Points) {
 			fmt.Fprintf(os.Stderr, "editor layout: %v\n", err)
 		}
 	}
+	if ed != nil && ed.RecentProjectsPath == "" {
+		if p, err := editor.DefaultRecentProjectsPath(); err == nil {
+			_ = ed.SetRecentProjectsPath(p)
+		}
+	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		Serve(cx, ed, os.Stderr)
 		AttachScriptPlugins(cx, ed, os.Stderr)
 		// EditorView titles the window after the open scene.
 		return editor.EditorView(cx, ed)
-	}, nsgo.WindowSize(width, height))
+	}, nsgo.WindowSize(width, height), nsgo.WindowConstraints(core.WindowConstraints{
+		MinWidth:  1024,
+		MinHeight: 640,
+	}), nsgo.WindowMaximized())
 }
 
 // AttachScriptPlugins loads and watches the open project's TSX script plugins under editor/plugins/ (and follows project switches) with per-user capability consent enforced, until cx is cleaned up. Load and reload errors are reported on stderr while the editor keeps running.

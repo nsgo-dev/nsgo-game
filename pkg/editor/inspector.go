@@ -406,6 +406,15 @@ var builtinEditorComponents = func() *sceneformat.ComponentRegistry {
 	if err := sceneformat.RegisterMapEventComponent(reg); err != nil {
 		panic(err)
 	}
+	if err := sceneformat.RegisterNavLink(reg); err != nil {
+		panic(err)
+	}
+	if err := sceneformat.RegisterCoverPoint(reg); err != nil {
+		panic(err)
+	}
+	if err := sceneformat.RegisterSoundComponent(reg); err != nil {
+		panic(err)
+	}
 	return reg
 }()
 

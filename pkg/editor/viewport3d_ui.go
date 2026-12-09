@@ -707,6 +707,12 @@ func localizedShading3D(ed *Editor, m Shading3D) string {
 		return ed.T("viewport3d.shadingUnlit")
 	case Shading3DWireframe:
 		return ed.T("viewport3d.shadingWireframe")
+	case Shading3DNormal:
+		return ed.T("viewport3d.shadingNormal")
+	case Shading3DDepth:
+		return ed.T("viewport3d.shadingDepth")
+	case Shading3DObjectID:
+		return ed.T("viewport3d.shadingObjectID")
 	default:
 		return ed.T("viewport3d.shadingLit")
 	}
@@ -866,6 +872,21 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 				Text:     localizedShading3D(ed, Shading3DWireframe),
 				OnSelect: func() { ed.SetShading3D(Shading3DWireframe) },
 			},
+			ui.MenuItem{
+				TestID:   "view3d-shading-normal",
+				Text:     localizedShading3D(ed, Shading3DNormal),
+				OnSelect: func() { ed.SetShading3D(Shading3DNormal) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-shading-depth",
+				Text:     localizedShading3D(ed, Shading3DDepth),
+				OnSelect: func() { ed.SetShading3D(Shading3DDepth) },
+			},
+			ui.MenuItem{
+				TestID:   "view3d-shading-objectid",
+				Text:     localizedShading3D(ed, Shading3DObjectID),
+				OnSelect: func() { ed.SetShading3D(Shading3DObjectID) },
+			},
 		},
 	}
 
@@ -942,19 +963,26 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 					Padding:       core.Edges{Left: 6, Right: 6, Top: 2, Bottom: 4},
 				},
 			},
-			overlayRow3D("viewport3d-toggle-lod", "LOD", "Toggle active LOD indicators in the 3D viewport", func() bool {
+			overlayRow3D("viewport3d-toggle-grid", ed.T("viewport3d.overlayGrid"), ed.T("viewport3d.overlayGridLabel"), func() bool {
+				_ = rev.Get()
+				return !ed.HideGrid3D
+			}, func(show bool) {
+				ed.HideGrid3D = !show
+				ed.notify()
+			}),
+			overlayRow3D("viewport3d-toggle-lod", ed.T("viewport3d.overlayLOD"), ed.T("viewport3d.overlayLODLabel"), func() bool {
 				_ = rev.Get()
 				return ed.ShowLODOverlay
 			}, ed.SetShowLODOverlay),
-			overlayRow3D("viewport3d-toggle-occluders", "Occluders", "Toggle occluder volume visualization in the 3D viewport", func() bool {
+			overlayRow3D("viewport3d-toggle-occluders", ed.T("viewport3d.overlayOccluders"), ed.T("viewport3d.overlayOccludersLabel"), func() bool {
 				_ = rev.Get()
 				return ed.ShowOccluders
 			}, ed.SetShowOccluders),
-			overlayRow3D("viewport3d-toggle-stats", "Render Stats", "Toggle RenderStats overlay in the 3D viewport", func() bool {
+			overlayRow3D("viewport3d-toggle-stats", ed.T("viewport3d.overlayStats"), ed.T("viewport3d.overlayStatsLabel"), func() bool {
 				_ = rev.Get()
 				return ed.ShowRenderStats
 			}, ed.SetShowRenderStats),
-			overlayRow3D("viewport3d-toggle-navmesh", "3D NavMesh", "Toggle the 3D navigation mesh overlay in the viewport", func() bool {
+			overlayRow3D("viewport3d-toggle-navmesh", ed.T("viewport3d.overlayNavMesh"), ed.T("viewport3d.overlayNavMeshLabel"), func() bool {
 				_ = rev.Get()
 				return ed.ShowNavMesh3D
 			}, ed.SetShowNavMesh3D),

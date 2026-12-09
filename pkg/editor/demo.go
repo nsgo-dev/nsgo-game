@@ -1,7 +1,10 @@
 package editor
 
 import (
+	"image"
+	"image/color"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -9,18 +12,77 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
+var (
+	demoArtOnce    sync.Once
+	demoTilesRGBA  *image.RGBA
+	demoActorsRGBA *image.RGBA
+)
+
+func initDemoArt() {
+	demoArtOnce.Do(func() {
+		// 32x16 tileset: frame "1" (stone wall) at [0..16), frame "2" (slate floor) at [16..32).
+		tiles := image.NewRGBA(image.Rect(0, 0, 32, 16))
+		fill := func(img *image.RGBA, x0, y0, w, h int, c color.RGBA) {
+			for y := y0; y < y0+h; y++ {
+				for x := x0; x < x0+w; x++ {
+					img.SetRGBA(x, y, c)
+				}
+			}
+		}
+		// Tile 1: beveled stone wall
+		fill(tiles, 0, 0, 16, 16, color.RGBA{0x3a, 0x45, 0x5d, 0xff})
+		fill(tiles, 0, 0, 16, 2, color.RGBA{0x55, 0x65, 0x86, 0xff})
+		fill(tiles, 0, 14, 16, 2, color.RGBA{0x22, 0x29, 0x3a, 0xff})
+		fill(tiles, 0, 7, 16, 1, color.RGBA{0x27, 0x30, 0x44, 0xff})
+		fill(tiles, 7, 0, 1, 8, color.RGBA{0x27, 0x30, 0x44, 0xff})
+		fill(tiles, 13, 8, 1, 8, color.RGBA{0x27, 0x30, 0x44, 0xff})
+		// Tile 2: clean dungeon flagstone floor
+		fill(tiles, 16, 0, 16, 16, color.RGBA{0x26, 0x2e, 0x42, 0xff})
+		fill(tiles, 17, 1, 14, 14, color.RGBA{0x2c, 0x36, 0x4d, 0xff})
+		fill(tiles, 18, 2, 5, 5, color.RGBA{0x31, 0x3d, 0x56, 0xff})
+		fill(tiles, 25, 9, 5, 5, color.RGBA{0x31, 0x3d, 0x56, 0xff})
+		demoTilesRGBA = tiles
+
+		// 32x16 actors: frame "hero" at [0..16), frame "torch" at [16..32).
+		actors := image.NewRGBA(image.Rect(0, 0, 32, 16))
+		// Hero: cobalt cloak, gold trim, warm visor
+		fill(actors, 5, 2, 6, 5, color.RGBA{0x60, 0xa5, 0xfa, 0xff})  // helm
+		fill(actors, 6, 4, 4, 2, color.RGBA{0xfd, 0xe6, 0x8a, 0xff})  // visor
+		fill(actors, 4, 7, 8, 6, color.RGBA{0x25, 0x63, 0xeb, 0xff})  // tunic
+		fill(actors, 5, 10, 6, 1, color.RGBA{0xf5, 0x9e, 0x0b, 0xff}) // belt
+		fill(actors, 5, 13, 2, 3, color.RGBA{0x1e, 0x29, 0x3b, 0xff}) // left boot
+		fill(actors, 9, 13, 2, 3, color.RGBA{0x1e, 0x29, 0x3b, 0xff}) // right boot
+		// Torch: wooden handle + glowing flame
+		fill(actors, 23, 8, 2, 7, color.RGBA{0x92, 0x56, 0x2a, 0xff})
+		fill(actors, 22, 7, 4, 2, color.RGBA{0x64, 0x74, 0x8b, 0xff})
+		fill(actors, 21, 3, 6, 4, color.RGBA{0xf9, 0x73, 0x16, 0xff})
+		fill(actors, 22, 2, 4, 4, color.RGBA{0xfb, 0xbf, 0x24, 0xff})
+		fill(actors, 23, 3, 2, 2, color.RGBA{0xfe, 0xf3, 0xc7, 0xff})
+		demoActorsRGBA = actors
+	})
+}
+
 // DemoAtlasMap returns the sprite atlases used by the editor's built-in Demo Room scene.
 func DemoAtlasMap() sceneformat.AtlasMap {
+	initDemoArt()
 	return sceneformat.AtlasMap{
 		"tiles": {
-			Image: core.ImageSource{URI: "asset:tiles.png"},
+			Image: core.ImageSource{
+				URI:    "asset:tiles.png",
+				Pixels: demoTilesRGBA,
+				Size:   core.Size{Width: 32, Height: 16},
+			},
 			Frames: map[string]sprite.Frame{
 				"1": {Name: "1", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
 				"2": {Name: "2", X: 16, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
 			},
 		},
 		"actors": {
-			Image: core.ImageSource{URI: "asset:actors.png"},
+			Image: core.ImageSource{
+				URI:    "asset:actors.png",
+				Pixels: demoActorsRGBA,
+				Size:   core.Size{Width: 32, Height: 16},
+			},
 			Frames: map[string]sprite.Frame{
 				"hero":  {Name: "hero", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
 				"torch": {Name: "torch", X: 16, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
@@ -112,6 +174,8 @@ func NewDemo() (*Editor, error) {
 	if err := ed.SetComponentRegistry(DemoComponentRegistry()); err != nil {
 		return nil, err
 	}
+	ed.demoComponents = true
+	ed.WireDefaultAgentDrafters()
 	ed.SetActiveLayer("actors")
 	ed.SelectObject("hero")
 	ed.attachDemoPlayUpdate()
@@ -251,6 +315,7 @@ func (e *Editor) OpenDemo() error {
 	e.assetsScene = ""
 	e.assetsRev++
 	e.components = DemoComponentRegistry()
+	e.demoComponents = true
 	e.FilePath = ""
 	e.ScenePath = ""
 	e.OnSave = nil

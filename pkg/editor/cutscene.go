@@ -2896,8 +2896,48 @@ func cloneCutscene(c *cutscene.Cutscene) *cutscene.Cutscene {
 	return &cp
 }
 
+func cloneVec3Ptr(v *[3]float32) *[3]float32 {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
 func cloneCutsceneTrack(tr cutscene.Track) cutscene.Track {
 	cp := tr
+	if tr.Vars != nil {
+		cp.Vars = make(map[string]string, len(tr.Vars))
+		for k, v := range tr.Vars {
+			cp.Vars[k] = v
+		}
+	}
+	if tr.Limits != nil {
+		cp.Limits = make([]cutscene.IKLimit, len(tr.Limits))
+		for i, lim := range tr.Limits {
+			lim.Axis = cloneVec3Ptr(lim.Axis)
+			lim.Min = cloneFloat32Ptr(lim.Min)
+			lim.Max = cloneFloat32Ptr(lim.Max)
+			cp.Limits[i] = lim
+		}
+	}
+	if tr.Chain != nil {
+		cp.Chain = slices.Clone(tr.Chain)
+	}
+	if tr.Spring != nil {
+		sp := *tr.Spring
+		sp.Gravity = cloneVec3Ptr(tr.Spring.Gravity)
+		sp.Wind = cloneVec3Ptr(tr.Spring.Wind)
+		if tr.Spring.Colliders != nil {
+			sp.Colliders = make([]cutscene.SpringCollider, len(tr.Spring.Colliders))
+			for i, col := range tr.Spring.Colliders {
+				col.Offset = cloneVec3Ptr(col.Offset)
+				sp.Colliders[i] = col
+			}
+		}
+		cp.Spring = &sp
+	}
+	cp.RestLength = cloneFloat32Ptr(tr.RestLength)
 	if tr.Clips != nil {
 		cp.Clips = make([]cutscene.Clip, len(tr.Clips))
 		for i := range tr.Clips {
@@ -2923,17 +2963,53 @@ func cloneCutsceneMarker(m cutscene.Marker) cutscene.Marker {
 
 func cloneCutsceneClip(cl cutscene.Clip) cutscene.Clip {
 	cp := cl
+	cp.Influence = cloneFloat32Ptr(cl.Influence)
 	cp.FromX = cloneFloat32Ptr(cl.FromX)
 	cp.FromY = cloneFloat32Ptr(cl.FromY)
 	cp.ToX = cloneFloat32Ptr(cl.ToX)
 	cp.ToY = cloneFloat32Ptr(cl.ToY)
 	cp.Zoom = cloneFloat32Ptr(cl.Zoom)
+	cp.Pos = cloneVec3Ptr(cl.Pos)
+	cp.LookAt = cloneVec3Ptr(cl.LookAt)
+	cp.Euler = cloneVec3Ptr(cl.Euler)
+	cp.FromPos = cloneVec3Ptr(cl.FromPos)
+	cp.ToPos = cloneVec3Ptr(cl.ToPos)
+	cp.FromLookAt = cloneVec3Ptr(cl.FromLookAt)
+	cp.ToLookAt = cloneVec3Ptr(cl.ToLookAt)
+	cp.FromEuler = cloneVec3Ptr(cl.FromEuler)
+	cp.ToEuler = cloneVec3Ptr(cl.ToEuler)
+	cp.Offset = cloneVec3Ptr(cl.Offset)
+	cp.ShakePosAmplitude = cloneVec3Ptr(cl.ShakePosAmplitude)
+	cp.ShakeRotAmplitude = cloneVec3Ptr(cl.ShakeRotAmplitude)
+	cp.ShakeFrequency = cloneFloat32Ptr(cl.ShakeFrequency)
+	cp.ShakeDecay = cloneFloat32Ptr(cl.ShakeDecay)
+	cp.ShakeStrength = cloneFloat32Ptr(cl.ShakeStrength)
+	cp.FOV = cloneFloat32Ptr(cl.FOV)
+	cp.FromFOV = cloneFloat32Ptr(cl.FromFOV)
+	cp.FocalLength = cloneFloat32Ptr(cl.FocalLength)
+	cp.FromFocalLength = cloneFloat32Ptr(cl.FromFocalLength)
+	cp.SensorWidth = cloneFloat32Ptr(cl.SensorWidth)
+	cp.SensorHeight = cloneFloat32Ptr(cl.SensorHeight)
+	cp.Radius = cloneFloat32Ptr(cl.Radius)
+	cp.Height = cloneFloat32Ptr(cl.Height)
+	cp.StartAngle = cloneFloat32Ptr(cl.StartAngle)
+	cp.EndAngle = cloneFloat32Ptr(cl.EndAngle)
+	cp.FromYaw = cloneFloat32Ptr(cl.FromYaw)
+	cp.ToYaw = cloneFloat32Ptr(cl.ToYaw)
+	cp.FromRot = cloneVec3Ptr(cl.FromRot)
+	cp.ToRot = cloneVec3Ptr(cl.ToRot)
+	cp.FromScale = cloneVec3Ptr(cl.FromScale)
+	cp.ToScale = cloneVec3Ptr(cl.ToScale)
 	cp.Speed = cloneFloat32Ptr(cl.Speed)
 	cp.Volume = cloneFloat32Ptr(cl.Volume)
-	if cl.Hold != nil {
-		v := *cl.Hold
-		cp.Hold = &v
-	}
+	cp.Hold = clonePtr(cl.Hold)
+	cp.Velocity = cloneVec3Ptr(cl.Velocity)
+	cp.KeepWorld = clonePtr(cl.KeepWorld)
+	cp.TargetPos = cloneVec3Ptr(cl.TargetPos)
+	cp.Pole = cloneVec3Ptr(cl.Pole)
+	cp.Distance = cloneFloat32Ptr(cl.Distance)
+	cp.ToDistance = cloneFloat32Ptr(cl.ToDistance)
+	cp.Bulge = cloneFloat32Ptr(cl.Bulge)
 	if cl.Custom != nil {
 		cp.Custom = cloneCutsceneAnyMap(cl.Custom)
 	}

@@ -30,6 +30,7 @@ func SettingsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		open   bool
 		dark   bool
 		uiSize InterfaceSize
+		lang   string
 	}
 	key := core.NewMemo(cx, func() settingsViewKey {
 		_ = rev.Get()
@@ -37,6 +38,7 @@ func SettingsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 			open:   ed.SettingsOpen() && !ed.Playing(),
 			dark:   cx.Dark(),
 			uiSize: ed.InterfaceSize(),
+			lang:   ed.ResolvedLanguage(),
 		}
 	})
 	bindViewFocusRestore(cx, ed, func() bool {

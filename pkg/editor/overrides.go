@@ -2327,15 +2327,26 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.ScaleX == nil &&
 		ov.ScaleY == nil &&
 		ov.ScaleZ == nil &&
+		len(ov.Limits) == 0 &&
 		ov.Depth == nil &&
 		ov.Mesh == nil &&
+		ov.Subdivide == nil &&
 		ov.Model == nil &&
 		ov.ModelNode == nil &&
 		ov.ModelMesh == nil &&
+		ov.Array == nil &&
+		ov.MorphWeights == nil &&
 		ov.ModelLights == nil &&
 		ov.ModelLightIntensity == nil &&
 		ov.GridMap == nil &&
+		ov.Terrain == nil &&
 		ov.Occluder == nil &&
+		ov.CastShadow == nil &&
+		ov.Layers == nil &&
+		ov.VisibilityRange == nil &&
+		ov.SkipOcclusion == nil &&
+		ov.Deform == nil &&
+		ov.ExtraCullMargin == nil &&
 		ov.FlipX == nil &&
 		ov.FlipY == nil &&
 		ov.Alpha == nil &&
@@ -2343,15 +2354,36 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.SelfModulate == nil &&
 		ov.Visible == nil &&
 		ov.VisibilityLayers == nil &&
+		ov.Tint == nil &&
 		ov.LightMask == nil &&
 		ov.Z == nil &&
 		ov.Sprite == nil &&
 		ov.Material == nil &&
+		ov.LocalMaterial == nil &&
 		ov.Particles == nil &&
 		ov.Light == nil &&
 		ov.Camera == nil &&
+		ov.ReflectionProbe == nil &&
+		ov.LightProbeGrid == nil &&
+		ov.FogVolume == nil &&
+		ov.SmokeDomain == nil &&
+		ov.CSG == nil &&
+		ov.Skin == nil &&
+		ov.Sound == nil &&
+		ov.SoundZone == nil &&
+		ov.Lightmap == nil &&
+		ov.Decal == nil &&
+		ov.Fur == nil &&
+		ov.Particles3D == nil &&
+		ov.Label3D == nil &&
+		ov.Sprite3D == nil &&
+		ov.Path3D == nil &&
 		len(ov.Components) == 0 &&
-		len(ov.Properties) == 0
+		len(ov.Properties) == 0 &&
+		len(ov.Parameters) == 0 &&
+		ov.AlwaysLoaded == nil &&
+		ov.Grid == nil &&
+		ov.DataLayers == nil
 }
 
 func isEmptyLayerOverride(lo sceneformat.LayerOverride) bool {
@@ -2376,53 +2408,10 @@ func isEmptyLayerOverride(lo sceneformat.LayerOverride) bool {
 }
 
 func cloneResolvedObjectOverride(ov sceneformat.ObjectOverride) sceneformat.ObjectOverride {
-	c := ov
-	c.Name = clonePtr(ov.Name)
-	c.Prefab = clonePtr(ov.Prefab)
-	if ov.Groups != nil {
-		c.Groups = sceneformat.Strings(*ov.Groups...)
-	}
-	c.X = cloneFloat32Ptr(ov.X)
-	c.Y = cloneFloat32Ptr(ov.Y)
-	c.PosZ = cloneFloat32Ptr(ov.PosZ)
-	c.OriginX = cloneFloat32Ptr(ov.OriginX)
-	c.OriginY = cloneFloat32Ptr(ov.OriginY)
-	c.Rotation = cloneFloat32Ptr(ov.Rotation)
-	c.RotX = cloneFloat32Ptr(ov.RotX)
-	c.RotY = cloneFloat32Ptr(ov.RotY)
-	c.RotZ = cloneFloat32Ptr(ov.RotZ)
-	c.ScaleX = cloneFloat32Ptr(ov.ScaleX)
-	c.ScaleY = cloneFloat32Ptr(ov.ScaleY)
-	c.ScaleZ = cloneFloat32Ptr(ov.ScaleZ)
-	c.Depth = cloneFloat32Ptr(ov.Depth)
-	c.Mesh = clonePtr(ov.Mesh)
-	c.Model = clonePtr(ov.Model)
-	c.ModelNode = clonePtr(ov.ModelNode)
-	c.ModelMesh = clonePtr(ov.ModelMesh)
-	c.ModelLights = clonePtr(ov.ModelLights)
-	c.ModelLightIntensity = cloneFloat32Ptr(ov.ModelLightIntensity)
-	c.GridMap = clonePtr(ov.GridMap)
-	c.Occluder = cloneOccluderDoc(ov.Occluder)
-	c.FlipX = clonePtr(ov.FlipX)
-	c.FlipY = clonePtr(ov.FlipY)
-	c.Alpha = cloneFloat32Ptr(ov.Alpha)
-	c.Modulate = clonePtr(ov.Modulate)
-	c.SelfModulate = clonePtr(ov.SelfModulate)
-	c.Visible = clonePtr(ov.Visible)
-	if ov.VisibilityLayers != nil {
-		vl := slices.Clone(*ov.VisibilityLayers)
-		c.VisibilityLayers = &vl
-	}
-	c.LightMask = clonePtr(ov.LightMask)
-	c.Z = clonePtr(ov.Z)
-	c.Sprite = cloneSprite(ov.Sprite)
-	c.Material = clonePtr(ov.Material)
-	c.Particles = cloneParticlesRef(ov.Particles)
-	c.Light = ov.Light.Clone()
-	c.Camera = ov.Camera.Clone()
-	c.Components = cloneMap(ov.Components)
-	c.Properties = cloneMap(ov.Properties)
-	return c
+	tmp := (&sceneformat.ObjectDoc{
+		Overrides: map[string]sceneformat.ObjectOverride{"_": ov},
+	}).Clone()
+	return tmp.Overrides["_"]
 }
 
 func cloneResolvedObjectOverridesMap(ovs map[string]sceneformat.ObjectOverride) map[string]sceneformat.ObjectOverride {

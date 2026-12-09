@@ -190,6 +190,12 @@ const (
 	Shading3DUnlit
 	// Shading3DWireframe lights the geometry as Shading3DLit does and draws the edges of its triangles over it.
 	Shading3DWireframe
+	// Shading3DNormal renders world-space surface normals via scenemodel.ShadingNormal.
+	Shading3DNormal
+	// Shading3DDepth renders linearized depth values via scenemodel.ShadingDepth.
+	Shading3DDepth
+	// Shading3DObjectID renders flat per-object ID colors via scenemodel.ShadingObjectID.
+	Shading3DObjectID
 )
 
 // String returns a human-readable label for the shading mode.
@@ -201,6 +207,12 @@ func (s Shading3D) String() string {
 		return "Unlit"
 	case Shading3DWireframe:
 		return "Wireframe"
+	case Shading3DNormal:
+		return "Normal"
+	case Shading3DDepth:
+		return "Depth"
+	case Shading3DObjectID:
+		return "Object ID"
 	default:
 		return "Unknown"
 	}
@@ -414,6 +426,8 @@ type Editor struct {
 	ScaleSnapStep float32
 	// ShowGrid draws an optional 2D grid overlay at the active snap step in the 2D edit viewport.
 	ShowGrid bool
+	// HideGrid3D hides the 3D XZ ground grid overlay when true (visible by default).
+	HideGrid3D bool
 	// PlayRate is the fixed update rate in Hz during Play mode and clip playback (defaults to 60 when <= 0).
 	PlayRate int
 	// OnSaveClip is invoked by the animation panel's Save button with the encoded clip YAML; when nil the button writes to ClipPath.
@@ -780,8 +794,9 @@ type Editor struct {
 	material    *materialEditorState
 	materialRev uint64
 	// l10n holds the open localization string tables edited by the Localization panel, or nil when closed.
-	l10n       *localizationState
-	components *sceneformat.ComponentRegistry
+	l10n           *localizationState
+	components     *sceneformat.ComponentRegistry
+	demoComponents bool
 	// plugins are the registered plugins in registration order, and pluginTool the plugin tool chosen while Tool is ToolPlugin.
 	plugins                []*Plugin
 	pluginRegProblems      map[string]PluginProblem
@@ -1553,7 +1568,7 @@ func (e *Editor) SetViewMode(mode ViewMode) {
 
 // SetShading3D switches how the 3D viewport shades the scene's geometry on the GPU. It is a view setting, not an edit, so it is not undoable and is not saved with the scene; an unknown mode is ignored.
 func (e *Editor) SetShading3D(mode Shading3D) {
-	if e.Shading3D == mode || mode < Shading3DLit || mode > Shading3DWireframe {
+	if e.Shading3D == mode || mode < Shading3DLit || mode > Shading3DObjectID {
 		return
 	}
 	e.Shading3D = mode
@@ -1700,6 +1715,7 @@ func (e *Editor) SetComponentRegistry(reg *sceneformat.ComponentRegistry) error 
 		return nil
 	}
 	e.components = reg
+	e.demoComponents = false
 	e.clearDrawerProblems()
 	for i, t := range e.tabs {
 		if i != e.activeTab && t.history != nil {
@@ -3171,14 +3187,74 @@ func (c *placeObjectCmd) Undo() {
 	c.ed.setSelectionQuiet(c.prevSelectedIDs, c.prevSelected)
 }
 
-// usesScene3DFeatures reports whether o or any of its descendants carries a 3D light, 3D camera, reflection probe, light probe grid, or terrain, which needs a version 4 scene.
+// usesScene3DFeatures reports whether o or any of its descendants carries any version 4 scene feature.
 func usesScene3DFeatures(o *sceneformat.ObjectDoc) bool {
 	found := false
 	sceneformat.WalkObjects([]sceneformat.ObjectDoc{*o}, func(c, _ *sceneformat.ObjectDoc) bool {
-		found = c.Light != nil || c.Camera != nil || c.ReflectionProbe != nil || c.LightProbeGrid != nil || c.Terrain != ""
+		found = c.Light != nil ||
+			c.Camera != nil ||
+			c.ReflectionProbe != nil ||
+			c.LightProbeGrid != nil ||
+			c.Terrain != "" ||
+			c.FogVolume != nil ||
+			c.SmokeDomain != nil ||
+			c.Subdivide != nil ||
+			c.Skin != nil ||
+			c.Array != nil ||
+			len(c.MorphWeights) > 0 ||
+			c.ModelLights ||
+			c.ModelLightIntensity != nil ||
+			len(c.Deform) > 0 ||
+			c.CastShadow != "" ||
+			c.Layers != 0 ||
+			c.LightMask != nil ||
+			c.VisibilityRange != nil ||
+			c.SkipOcclusion ||
+			c.ExtraCullMargin > 0 ||
+			c.CSG != nil ||
+			c.Decal != nil ||
+			c.Particles3D != nil ||
+			c.Label3D != nil ||
+			c.Sprite3D != nil ||
+			c.Path3D != nil ||
+			c.Sound != nil ||
+			c.SoundZone != nil ||
+			c.Lightmap != nil
 		return !found
 	})
 	return found
+}
+
+// sceneDocIs3D reports whether doc is primarily a 3D scene (carries 3D environment, lightmaps,
+// or 3D objects without 2D tilemaps or sprites) so opening it can default to ViewMode3D.
+func sceneDocIs3D(doc *sceneformat.SceneDoc) bool {
+	if doc == nil {
+		return false
+	}
+	has3D := doc.Environment != nil || doc.Lightmaps != ""
+	has2D := false
+	for i := range doc.Layers {
+		l := &doc.Layers[i]
+		if l.Tilemap != nil {
+			has2D = true
+		}
+		sceneformat.WalkObjects(l.Objects, func(c, _ *sceneformat.ObjectDoc) bool {
+			if c.Sprite != nil || c.Particles != nil {
+				has2D = true
+			}
+			if c.Model != "" || c.Mesh != "" || c.GridMap != "" || c.Terrain != "" ||
+				c.CSG != nil || c.Light != nil || c.Camera != nil ||
+				c.ReflectionProbe != nil || c.LightProbeGrid != nil ||
+				c.FogVolume != nil || c.SmokeDomain != nil ||
+				c.Decal != nil || c.Fur != nil || c.Particles3D != nil ||
+				c.Label3D != nil || c.Sprite3D != nil || c.Path3D != nil ||
+				c.PosZ != 0 || c.RotX != 0 || c.RotY != 0 || c.Depth > 0 {
+				has3D = true
+			}
+			return true
+		})
+	}
+	return has3D && !has2D
 }
 
 // drawsModel reports whether o or any of its descendants names a glTF model or GridMap, which needs a version 2 scene.

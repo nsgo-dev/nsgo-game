@@ -5462,8 +5462,21 @@ strings:
   viewport3d.placeSnapLabel: 将放置的模型吸附到网格
   viewport3d.projection: 投影
   viewport3d.resetView: 重置视图
+  viewport3d.overlayGrid: 3D 网格
+  viewport3d.overlayGridLabel: 切换 3D 视口地面网格显示
+  viewport3d.overlayLOD: 细节层次 (LOD)
+  viewport3d.overlayLODLabel: 切换 3D 视口中的 LOD 指示器
+  viewport3d.overlayNavMesh: 3D 导航网格
+  viewport3d.overlayNavMeshLabel: 切换 3D 视口中的导航网格叠加层
+  viewport3d.overlayOccluders: 遮挡体
+  viewport3d.overlayOccludersLabel: 切换 3D 视口中的遮挡体可视化
+  viewport3d.overlayStats: 渲染统计
+  viewport3d.overlayStatsLabel: 切换 3D 视口中的渲染统计叠加层
+  viewport3d.shadingDepth: 深度
   viewport3d.shadingLit: 光照
   viewport3d.shadingMenuLabel: 3D 着色
+  viewport3d.shadingNormal: 法线
+  viewport3d.shadingObjectID: 对象 ID
   viewport3d.shadingUnlit: 无光照
   viewport3d.shadingWireframe: 线框
   viewport3d.transformSpace: 变换空间

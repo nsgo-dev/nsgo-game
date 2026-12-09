@@ -962,6 +962,9 @@ func (e *Editor) activateNewTab(doc *sceneformat.SceneDoc, saved []byte, filePat
 		e.activeTab = len(e.tabs) - 1
 	}
 	e.loadActiveTab()
+	if sceneDocIs3D(doc) {
+		e.ViewMode = ViewMode3D
+	}
 	e.inspectAssetFile = false
 	e.baseLayers = baseLayerCache{}
 	e.baseScenes = baseSceneCache{}

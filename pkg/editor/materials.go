@@ -180,15 +180,82 @@ func cloneLightRig(r *render3d.LightRig) *render3d.LightRig {
 	return &cp
 }
 
+func cloneTextureMap(tm *resource.TextureMap) *resource.TextureMap {
+	if tm == nil {
+		return nil
+	}
+	cp := *tm
+	cp.Scale = cloneFloat32Ptr(tm.Scale)
+	cp.Strength = cloneFloat32Ptr(tm.Strength)
+	return &cp
+}
+
 func cloneMaterial(m resource.Material) resource.Material {
 	out := m
-	if m.Opacity != nil {
-		v := *m.Opacity
-		out.Opacity = &v
+	out.Opacity = cloneFloat32Ptr(m.Opacity)
+	out.Roughness = cloneFloat32Ptr(m.Roughness)
+	if m.Procedural != nil {
+		cp := *m.Procedural
+		cp.Colors = slices.Clone(m.Procedural.Colors)
+		out.Procedural = &cp
 	}
-	if m.Roughness != nil {
-		v := *m.Roughness
-		out.Roughness = &v
+	if m.Params.Scalars != nil {
+		out.Params.Scalars = make(map[string]float32, len(m.Params.Scalars))
+		for k, v := range m.Params.Scalars {
+			out.Params.Scalars[k] = v
+		}
+	}
+	if m.Params.Vec2 != nil {
+		out.Params.Vec2 = make(map[string][2]float32, len(m.Params.Vec2))
+		for k, v := range m.Params.Vec2 {
+			out.Params.Vec2[k] = v
+		}
+	}
+	if m.Params.Vec3 != nil {
+		out.Params.Vec3 = make(map[string][3]float32, len(m.Params.Vec3))
+		for k, v := range m.Params.Vec3 {
+			out.Params.Vec3[k] = v
+		}
+	}
+	if m.Params.Vec4 != nil {
+		out.Params.Vec4 = make(map[string][4]float32, len(m.Params.Vec4))
+		for k, v := range m.Params.Vec4 {
+			out.Params.Vec4[k] = v
+		}
+	}
+	if m.Params.Colors != nil {
+		out.Params.Colors = make(map[string]string, len(m.Params.Colors))
+		for k, v := range m.Params.Colors {
+			out.Params.Colors[k] = v
+		}
+	}
+	if m.Params.Textures != nil {
+		out.Params.Textures = make(map[string]string, len(m.Params.Textures))
+		for k, v := range m.Params.Textures {
+			out.Params.Textures[k] = v
+		}
+	}
+	out.NormalMap = cloneTextureMap(m.NormalMap)
+	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
+	out.Alpha.Cutoff = cloneFloat32Ptr(m.Alpha.Cutoff)
+	out.Depth.Test = clonePtr(m.Depth.Test)
+	out.Repeat = clonePtr(m.Repeat)
+	if m.Outline != nil {
+		cp := *m.Outline
+		out.Outline = &cp
+	}
+	if m.Rim != nil {
+		cp := *m.Rim
+		out.Rim = &cp
+	}
+	if m.Backlight != nil {
+		cp := *m.Backlight
+		cp.Strength = cloneFloat32Ptr(m.Backlight.Strength)
+		out.Backlight = &cp
+	}
+	if m.Anisotropy != nil {
+		cp := *m.Anisotropy
+		out.Anisotropy = &cp
 	}
 	return out
 }

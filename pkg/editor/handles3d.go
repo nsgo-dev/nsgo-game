@@ -1564,6 +1564,128 @@ func (e *Editor) drawSceneHandles3D(d *core.Drawing, w, h float32) {
 			}
 		}
 	}
+
+	// Additional 3D volume, decal, path, and audio gizmos for selected object.
+	if obj.Decal != nil || obj.FogVolume != nil || obj.SmokeDomain != nil || obj.Path3D != nil || obj.Sound != nil || obj.SoundZone != nil {
+		posed := e.posed3D(obj)
+		world := e.parentWorld3D(obj.ID).mul(local3(posed))
+		boxEdges := [12][2]int{
+			{0, 1}, {1, 2}, {2, 3}, {3, 0},
+			{4, 5}, {5, 6}, {6, 7}, {7, 4},
+			{0, 4}, {1, 5}, {2, 6}, {3, 7},
+		}
+		drawLocalBox := func(size [3]float64, col core.Color, lw float32) {
+			var corners [8][3]float32
+			for i, s := range boxSigns3D {
+				p := [3]float64{s[0] * size[0] * 0.5, s[1] * size[1] * 0.5, s[2] * size[2] * 0.5}
+				corners[i] = vec32(world.point(p))
+			}
+			d.Save().SetStrokeColor(col).SetLineWidth(lw).BeginPath()
+			hasSeg := false
+			for _, edge := range boxEdges {
+				if x0, y0, x1, y1, vis := vc.projectSegment(corners[edge[0]], corners[edge[1]], w, h); vis {
+					d.MoveTo(x0, y0).LineTo(x1, y1)
+					hasSeg = true
+				}
+			}
+			if hasSeg {
+				d.Stroke()
+			}
+			d.Restore()
+		}
+		if obj.Decal != nil {
+			sz := [3]float64{float64(obj.Decal.Size[0]), float64(obj.Decal.Size[1]), float64(obj.Decal.Size[2])}
+			for i := range sz {
+				if sz[i] <= 0 {
+					sz[i] = 1
+				}
+			}
+			drawLocalBox(sz, ui.Alpha(spec.Changed.Fg, 0.9), 1.5)
+		}
+		if obj.FogVolume != nil {
+			drawLocalBox([3]float64{2, 2, 2}, ui.Alpha(spec.Accent.Fg, 0.75), 1.4)
+		}
+		if obj.SmokeDomain != nil {
+			drawLocalBox([3]float64{2, 2, 2}, ui.Alpha(spec.Warning.Fg, 0.85), 1.5)
+		}
+		if obj.SoundZone != nil {
+			if obj.SoundZone.Radius > 0 {
+				r := float64(obj.SoundZone.Radius)
+				drawLocalBox([3]float64{r * 2, r * 2, r * 2}, ui.Alpha(spec.Agent.Fg, 0.65), 1.2)
+			} else {
+				sz := [3]float64{float64(obj.SoundZone.Size[0]), float64(obj.SoundZone.Size[1]), float64(obj.SoundZone.Size[2])}
+				for i := range sz {
+					if sz[i] <= 0 {
+						sz[i] = 1
+					}
+				}
+				drawLocalBox(sz, ui.Alpha(spec.Agent.Fg, 0.75), 1.4)
+			}
+		}
+		if obj.Sound != nil && (obj.Sound.Near > 0 || obj.Sound.Far > 0) {
+			drawRing := func(rad float64, col core.Color) {
+				const segs = 32
+				for _, plane := range [3][2]int{{0, 2}, {0, 1}, {1, 2}} {
+					d.Save().SetStrokeColor(col).SetLineWidth(1.1).BeginPath()
+					hasSeg := false
+					for i := 0; i < segs; i++ {
+						a0 := float64(i) * (2 * math.Pi / segs)
+						a1 := float64(i+1) * (2 * math.Pi / segs)
+						var p0, p1 [3]float64
+						p0[plane[0]] = math.Cos(a0) * rad
+						p0[plane[1]] = math.Sin(a0) * rad
+						p1[plane[0]] = math.Cos(a1) * rad
+						p1[plane[1]] = math.Sin(a1) * rad
+						w0 := vec32(world.point(p0))
+						w1 := vec32(world.point(p1))
+						if x0, y0, x1, y1, vis := vc.projectSegment(w0, w1, w, h); vis {
+							d.MoveTo(x0, y0).LineTo(x1, y1)
+							hasSeg = true
+						}
+					}
+					if hasSeg {
+						d.Stroke()
+					}
+					d.Restore()
+				}
+			}
+			if obj.Sound.Near > 0 {
+				drawRing(float64(obj.Sound.Near), ui.Alpha(spec.Accent.Fg, 0.85))
+			}
+			if obj.Sound.Far > 0 {
+				drawRing(float64(obj.Sound.Far), ui.Alpha(spec.Accent.Fg, 0.4))
+			}
+		}
+		if obj.Path3D != nil && len(obj.Path3D.Points) >= 2 {
+			pts := obj.Path3D.Points
+			d.Save().SetStrokeColor(ui.Alpha(spec.Accent.Fg, 0.95)).SetLineWidth(1.8).BeginPath()
+			hasSeg := false
+			nSeg := len(pts) - 1
+			if obj.Path3D.Closed {
+				nSeg = len(pts)
+			}
+			for i := 0; i < nSeg; i++ {
+				a := pts[i].P
+				b := pts[(i+1)%len(pts)].P
+				w0 := vec32(world.point([3]float64{float64(a[0]), float64(a[1]), float64(a[2])}))
+				w1 := vec32(world.point([3]float64{float64(b[0]), float64(b[1]), float64(b[2])}))
+				if x0, y0, x1, y1, vis := vc.projectSegment(w0, w1, w, h); vis {
+					d.MoveTo(x0, y0).LineTo(x1, y1)
+					hasSeg = true
+				}
+			}
+			if hasSeg {
+				d.Stroke()
+			}
+			d.Restore()
+			for _, pt := range pts {
+				wp := vec32(world.point([3]float64{float64(pt.P[0]), float64(pt.P[1]), float64(pt.P[2])}))
+				if sx, sy, _, vis := vc.project(wp, w, h); vis {
+					d.Save().SetFillColor(spec.Warning.Fg).BeginPath().Arc(sx, sy, 3.2, 0, float32(2*math.Pi), false).Fill().Restore()
+				}
+			}
+		}
+	}
 }
 
 // cameraViewName3D returns the ViewName3D string when looking through the scene's active 3D camera.

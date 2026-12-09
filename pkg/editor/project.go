@@ -61,6 +61,13 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	var openedPath string
 	opened := false
 	conflictedScene := ""
+	// When transitioning out of the built-in Demo Room into a real project, drop the
+	// demo-only physics registry so project scenes with custom or non-physics built-in
+	// components open cleanly without failing with "unknown component type".
+	parseComponents := e.components
+	if e.demoComponents {
+		parseComponents = nil
+	}
 	switch a := f.Autoload; {
 	case withScene:
 		raw, err := os.ReadFile(scene)
@@ -71,7 +78,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 		}
 		doc, err := sceneformat.ParseWith(raw, sceneformat.ParseOptions{
 			File:          scene,
-			Components:    e.components,
+			Components:    parseComponents,
 			PhysicsLayers: f.PhysicsLayerTable(),
 		})
 		if err != nil {
@@ -103,7 +110,7 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 				}
 				doc, err := sceneformat.ParseWith(raw, sceneformat.ParseOptions{
 					File:          sceneFile,
-					Components:    e.components,
+					Components:    parseComponents,
 					PhysicsLayers: f.PhysicsLayerTable(),
 				})
 				if err != nil {
@@ -193,6 +200,10 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 		e.Resolver = project.NewResolver(os.DirFS(filepath.Dir(path)))
 		e.assetsScene, e.assetsResolverRev = "", e.assetsRev
 	}
+	if e.demoComponents {
+		e.components = nil
+		e.demoComponents = false
+	}
 	e.disableAllPlugins()
 	e.suppressPluginSync = true
 	defer func() { e.suppressPluginSync = false }()
@@ -262,6 +273,9 @@ func (e *Editor) openProject(path, scene string, withScene bool) error {
 	e.syncScenePath()
 	e.restoreProjectSnapState()
 	if opened {
+		if sceneDocIs3D(openedDoc) {
+			e.ViewMode = ViewMode3D
+		}
 		e.navMesh3D.config.OutputPath = e.derivedNavMeshPath()
 		e.tryAutoloadNavMesh3D()
 		e.restoreViewState()

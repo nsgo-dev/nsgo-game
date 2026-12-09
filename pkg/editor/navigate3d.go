@@ -114,6 +114,8 @@ const (
 	View3DTop
 	// View3DBottom looks straight up from -Y, with +Z at the top of the view.
 	View3DBottom
+	// View3DIsometric looks from a classic 3/4 isometric angle (+X, +Y, +Z toward the target).
+	View3DIsometric
 )
 
 // views3D are the axis views in the order View3D numbers them.
@@ -134,6 +136,8 @@ func (v View3D) String() string {
 		return "Top"
 	case View3DBottom:
 		return "Bottom"
+	case View3DIsometric:
+		return "Isometric"
 	default:
 		return "Unknown"
 	}
@@ -154,6 +158,8 @@ func (v View3D) angles() (yaw, pitch float32, ok bool) {
 		return 0, math.Pi / 2, true
 	case View3DBottom:
 		return 0, -math.Pi / 2, true
+	case View3DIsometric:
+		return math.Pi / 4, 0.6154797, true
 	default:
 		return 0, 0, false
 	}
