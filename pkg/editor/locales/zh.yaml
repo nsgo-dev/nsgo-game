@@ -1855,6 +1855,9 @@ strings:
   contextMenu.topLevelNote: 顶层
   contextMenu.unlock: 解锁
   cutscene.activationTarget: 目标：{target}
+  cutscene.addClip: + 片段
+  cutscene.addTrack: + 轨道
+  cutscene.addTrackKind: 新增轨道类型
   cutscene.after: 修改后
   cutscene.animationFile: 动画：{path}
   cutscene.animationHold: 保持最终姿态
@@ -1870,6 +1873,8 @@ strings:
   cutscene.controlParticles: 粒子：{path}
   cutscene.customKind: 轨道类型：{kind}
   cutscene.defaultProject: 项目
+  cutscene.deleteClip: 删除片段
+  cutscene.deleteTrack: 删除轨道
   cutscene.duration: 时长
   cutscene.durationLonger: 延长 0.1 秒
   cutscene.durationShorter: 缩短 0.1 秒
@@ -1882,6 +1887,21 @@ strings:
   cutscene.easeOut: 缓出
   cutscene.easing: 缓动
   cutscene.emptyInspector: 在时间轴上选择一个片段以查看其时间与缓动参数。
+  cutscene.ext.animation: 动画文件
+  cutscene.ext.cutscene: 子过场
+  cutscene.ext.expr: 表达式
+  cutscene.ext.gltfClip: 模型动画片段
+  cutscene.ext.goal: 目标节点
+  cutscene.ext.object: 对象
+  cutscene.ext.parent: 父节点
+  cutscene.ext.particles3d: 3D 粒子
+  cutscene.ext.path: 3D 路径
+  cutscene.ext.poleTarget: 极向量目标
+  cutscene.ext.property: 属性名
+  cutscene.ext.root: 根骨骼
+  cutscene.ext.simulationInfo: 3D 刚体物理仿真（60 赫兹）
+  cutscene.ext.target: 目标
+  cutscene.ext.tip: 末端骨骼
   cutscene.keepCount: 保留 {kept}/{total}
   cutscene.legendAdded: 新增
   cutscene.legendChanged: 已修改

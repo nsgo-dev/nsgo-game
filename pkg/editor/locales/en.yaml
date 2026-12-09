@@ -1855,6 +1855,9 @@ strings:
   contextMenu.topLevelNote: top level
   contextMenu.unlock: Unlock
   cutscene.activationTarget: 'Target: {target}'
+  cutscene.addClip: + Clip
+  cutscene.addTrack: + Track
+  cutscene.addTrackKind: New track kind
   cutscene.after: After
   cutscene.animationFile: 'Animation: {path}'
   cutscene.animationHold: Hold final pose
@@ -1870,6 +1873,8 @@ strings:
   cutscene.controlParticles: 'Particles: {path}'
   cutscene.customKind: 'Track kind: {kind}'
   cutscene.defaultProject: project
+  cutscene.deleteClip: Delete Clip
+  cutscene.deleteTrack: Delete Track
   cutscene.duration: Duration
   cutscene.durationLonger: 0.1 s longer
   cutscene.durationShorter: 0.1 s shorter
@@ -1882,6 +1887,21 @@ strings:
   cutscene.easeOut: Out
   cutscene.easing: Easing
   cutscene.emptyInspector: Select a clip on the timeline to inspect its timing and easing.
+  cutscene.ext.animation: Animation
+  cutscene.ext.cutscene: Cutscene
+  cutscene.ext.expr: Expression
+  cutscene.ext.gltfClip: glTF Clip
+  cutscene.ext.goal: Goal
+  cutscene.ext.object: Object
+  cutscene.ext.parent: Parent
+  cutscene.ext.particles3d: 3D Particles
+  cutscene.ext.path: Path 3D
+  cutscene.ext.poleTarget: Pole Target
+  cutscene.ext.property: Property
+  cutscene.ext.root: Root Bone
+  cutscene.ext.simulationInfo: 3D Rigid-Body Physics Simulation (60 Hz)
+  cutscene.ext.target: Target
+  cutscene.ext.tip: Tip Bone
   cutscene.keepCount: Keep {kept} of {total}
   cutscene.legendAdded: added
   cutscene.legendChanged: changed

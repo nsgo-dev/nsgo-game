@@ -174,6 +174,7 @@ type cutsceneEditorState struct {
 	selTrack        int
 	selClip         int
 	selMarker       int
+	newTrackKind    cutscene.TrackKind
 	thumbs          []CutsceneThumbSample
 	review          *cutsceneReviewState
 	locEnPath       string
@@ -3424,10 +3425,65 @@ func (e *Editor) AddCutsceneClip(trackIdx int) error {
 			} else {
 				cl.Action = cutscene.ActionWalk
 			}
+		case cutscene.TrackDialogue:
+			cl.Line = "line.id"
+		case cutscene.TrackSound:
+			cl.Source = "audio/sfx.wav"
+		case cutscene.TrackMusic:
+			cl.Source = "audio/bgm.ogg"
+		case cutscene.TrackAnimation:
+			if e.cutscene.scene3D != nil {
+				cl.GLTFClip = "Idle"
+			} else {
+				cl.Animation = "anims/idle.animation.yaml"
+			}
+		case cutscene.TrackControl:
+			if e.cutscene.scene3D != nil {
+				cl.Particles3D = "particles/sparks.particles3d.yaml"
+			} else {
+				cl.Particles = "particles/sparks.particles.yaml"
+			}
+		case cutscene.TrackIK, cutscene.TrackAim, cutscene.TrackCopy, cutscene.TrackStretch:
+			cl.Target = tr.Target
+		case cutscene.TrackSplineIK:
+			cl.Path = tr.Target
+		case cutscene.TrackParent:
+			cl.Parent = tr.Target
 		}
 		tr.Clips = append(tr.Clips, cl)
+		e.cutscene.selTrack = trackIdx
+		e.cutscene.selClip = len(tr.Clips) - 1
 	}
 	e.applyCutsceneDocMutation("Add cutscene clip", before, after)
+	return nil
+}
+
+// EditCutsceneTrackClip applies fn to a clone of trackIdx (and clipIdx when >= 0) as an undoable History edit.
+func (e *Editor) EditCutsceneTrackClip(trackIdx, clipIdx int, label string, fn func(*cutscene.Track, *cutscene.Clip)) error {
+	if e == nil || e.cutscene.doc == nil {
+		return ErrNoCutscene
+	}
+	if e.playing {
+		return ErrPlaying
+	}
+	if fn == nil {
+		return nil
+	}
+	if trackIdx < 0 || trackIdx >= len(e.cutscene.doc.Tracks) {
+		return fmt.Errorf("editor: cutscene track index %d out of range", trackIdx)
+	}
+	before := cloneCutscene(e.cutscene.doc)
+	after := cloneCutscene(e.cutscene.doc)
+	tr := &after.Tracks[trackIdx]
+	var cl *cutscene.Clip
+	if clipIdx >= 0 {
+		if clipIdx >= len(tr.Clips) {
+			return fmt.Errorf("editor: cutscene clip index %d out of range", clipIdx)
+		}
+		cl = &tr.Clips[clipIdx]
+	}
+	fn(tr, cl)
+	e.applyCutsceneDocMutation(label, before, after)
 	return nil
 }
 

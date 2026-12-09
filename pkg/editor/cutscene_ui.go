@@ -784,6 +784,91 @@ func cutsceneTimelineDrawer(cx *core.Scope, p theme.Palette, ed *Editor, rev *co
 					},
 				},
 			},
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					d := ed.effectiveCutsceneDoc()
+					return d != nil && d.EffectiveKind() == cutscene.KindTimeline && !ed.CutsceneReviewOpen()
+				},
+				Then: func(cx *core.Scope) core.Node {
+					kindOpts := []ui.Option[string]{
+						{Value: string(cutscene.TrackCamera), Label: ed.T("cutscene.trackCamera")},
+						{Value: string(cutscene.TrackActor), Label: ed.T("cutscene.trackActor")},
+						{Value: string(cutscene.TrackDialogue), Label: ed.T("cutscene.trackDialogue")},
+						{Value: string(cutscene.TrackSound), Label: ed.T("cutscene.trackSound")},
+						{Value: string(cutscene.TrackMusic), Label: ed.T("cutscene.trackMusic")},
+						{Value: string(cutscene.TrackSignal), Label: ed.T("cutscene.trackSignal")},
+						{Value: string(cutscene.TrackAnimation), Label: ed.T("cutscene.trackAnimation")},
+						{Value: string(cutscene.TrackActivation), Label: ed.T("cutscene.trackActivation")},
+						{Value: string(cutscene.TrackControl), Label: ed.T("cutscene.trackControl")},
+						{Value: string(cutscene.TrackIK), Label: ed.T("cutscene.trackIK")},
+						{Value: string(cutscene.TrackAim), Label: ed.T("cutscene.trackAim")},
+						{Value: string(cutscene.TrackSplineIK), Label: ed.T("cutscene.trackSplineIK")},
+						{Value: string(cutscene.TrackRagdoll), Label: ed.T("cutscene.trackRagdoll")},
+						{Value: string(cutscene.TrackCopy), Label: ed.T("cutscene.trackCopy")},
+						{Value: string(cutscene.TrackDriver), Label: ed.T("cutscene.trackDriver")},
+						{Value: string(cutscene.TrackParent), Label: ed.T("cutscene.trackParent")},
+						{Value: string(cutscene.TrackSpring), Label: ed.T("cutscene.trackSpring")},
+						{Value: string(cutscene.TrackSimulation), Label: ed.T("cutscene.trackSimulation")},
+						{Value: string(cutscene.TrackStretch), Label: ed.T("cutscene.trackStretch")},
+					}
+					return ui.HStack{
+						Gap: 6,
+						Children: []core.Node{
+							ui.Select[string]{
+								TestID:  "cutscene-add-track-kind",
+								Label:   ed.T("cutscene.addTrackKind"),
+								Options: kindOpts,
+								Value: func() string {
+									_ = rev.Get()
+									if ed.cutscene.newTrackKind == "" {
+										return string(cutscene.TrackActor)
+									}
+									return string(ed.cutscene.newTrackKind)
+								},
+								OnChange: func(v string) {
+									ed.cutscene.newTrackKind = cutscene.TrackKind(v)
+									ed.notify()
+								},
+							},
+							cutsceneActionButton(p, "cutscene-add-track", func() string { return ed.T("cutscene.addTrack") }, false, func() bool {
+								_ = rev.Get()
+								return ed.Playing()
+							}, func() {
+								k := ed.cutscene.newTrackKind
+								if k == "" {
+									k = cutscene.TrackActor
+								}
+								ed.report(ed.AddCutsceneTrack(k, ed.SelectedID))
+							}),
+							cutsceneActionButton(p, "cutscene-add-clip", func() string { return ed.T("cutscene.addClip") }, false, func() bool {
+								_ = rev.Get()
+								return ed.Playing() || ed.cutscene.selTrack < 0
+							}, func() {
+								if ti := ed.cutscene.selTrack; ti >= 0 {
+									ed.report(ed.AddCutsceneClip(ti))
+								}
+							}),
+							cutsceneActionButton(p, "cutscene-delete-clip", func() string { return ed.T("cutscene.deleteClip") }, false, func() bool {
+								_ = rev.Get()
+								return ed.Playing() || ed.cutscene.selTrack < 0 || ed.cutscene.selClip < 0
+							}, func() {
+								if ti, ci := ed.cutscene.selTrack, ed.cutscene.selClip; ti >= 0 && ci >= 0 {
+									ed.report(ed.DeleteCutsceneClip(ti, ci))
+								}
+							}),
+							cutsceneActionButton(p, "cutscene-delete-track", func() string { return ed.T("cutscene.deleteTrack") }, false, func() bool {
+								_ = rev.Get()
+								return ed.Playing() || ed.cutscene.selTrack < 0
+							}, func() {
+								if ti := ed.cutscene.selTrack; ti >= 0 {
+									ed.report(ed.DeleteCutsceneTrack(ti))
+								}
+							}),
+						},
+					}
+				},
+			},
 			core.Text{
 				Content: ed.T("cutscene.scrubHint"),
 				Style:   core.Style{FontSize: 11.5, Color: p.TextFaint},
@@ -1615,115 +1700,192 @@ func cutsceneClipInspector(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 						Then: func(cx *core.Scope) core.Node {
 							return core.Dynamic(func(cx *core.Scope) core.Node {
 								_ = rev.Get()
-								_, _, cl, tr, ok := ed.SelectedCutsceneClip()
+								tIdx, cIdx, cl, tr, ok := ed.SelectedCutsceneClip()
 								if !ok {
 									return nil
 								}
-								var lines []string
-								switch tr.Kind {
-								case cutscene.TrackActivation:
-									lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
-								case cutscene.TrackAnimation:
-									lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
-									animRef := cl.Animation
-									if animRef == "" {
-										animRef = cl.GLTFClip
-									}
-									lines = append(lines, ed.T("cutscene.animationFile", l10n.Param("path", animRef)))
-									if cl.Blend != "" {
-										lines = append(lines, fmt.Sprintf("Blend: %s", cl.Blend))
-									}
-									if cl.Speed != nil && *cl.Speed != 1 {
-										lines = append(lines, fmt.Sprintf("Speed: %.2fx", *cl.Speed))
-									}
-									if cl.Loop {
-										lines = append(lines, "Loop: true")
-									}
-									if cl.EaseIn > 0 || cl.EaseOut > 0 {
-										lines = append(lines, ed.T("cutscene.blendRamps",
-											l10n.Param("easeIn", formatCutsceneSecCompact(time.Duration(cl.EaseIn))),
-											l10n.Param("easeOut", formatCutsceneSecCompact(time.Duration(cl.EaseOut))),
-										))
-									}
-									if cl.Hold != nil && *cl.Hold {
-										lines = append(lines, ed.T("cutscene.animationHold"))
-									} else {
-										lines = append(lines, ed.T("cutscene.animationRestore"))
-									}
-								case cutscene.TrackControl:
-									if cl.Cutscene != "" {
-										lines = append(lines, ed.T("cutscene.controlCutscene", l10n.Param("path", cl.Cutscene)))
-									}
-									if cl.Particles != "" {
-										lines = append(lines, ed.T("cutscene.controlParticles", l10n.Param("path", cl.Particles)))
-									}
-									if cl.Particles3D != "" {
-										lines = append(lines, ed.T("cutscene.controlParticles", l10n.Param("path", cl.Particles3D)))
-									}
-									effTarget := cl.Target
-									if effTarget == "" {
-										effTarget = tr.Target
-									}
-									if effTarget != "" {
-										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", effTarget)))
-									}
-								case cutscene.TrackIK:
-									if tr.Upper != "" {
-										lines = append(lines, fmt.Sprintf("Chain: %s → %s → %s", tr.Upper, tr.Lower, tr.End))
-									} else if len(tr.Chain) > 0 {
-										lines = append(lines, fmt.Sprintf("Chain (%s): %s", tr.Solver, strings.Join(tr.Chain, " → ")))
-									}
-									if cl.Target != "" {
-										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", cl.Target)))
-									}
-								case cutscene.TrackSplineIK:
-									if cl.Path != "" {
-										lines = append(lines, "Path: "+cl.Path)
-									}
-									if len(tr.Chain) > 0 {
-										lines = append(lines, "Chain: "+strings.Join(tr.Chain, " → "))
-									}
-								case cutscene.TrackAim, cutscene.TrackCopy, cutscene.TrackRagdoll, cutscene.TrackParent:
-									if tr.Target != "" {
-										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
-									}
-									if cl.Target != "" {
-										lines = append(lines, "Source/Goal: "+cl.Target)
-									}
-									if cl.Parent != "" {
-										lines = append(lines, "Parent: "+cl.Parent)
-									}
-								case cutscene.TrackDriver:
-									if tr.Target != "" {
-										lines = append(lines, fmt.Sprintf("%s.%s = %s", tr.Target, tr.Property, tr.Expr))
-									}
-								case cutscene.TrackSpring:
-									lines = append(lines, fmt.Sprintf("Spring: %s → %s", tr.Root, tr.Tip))
-								case cutscene.TrackStretch:
-									lines = append(lines, fmt.Sprintf("Stretch: %s → %s", tr.Object, cl.Target))
-								case cutscene.TrackSimulation:
-									lines = append(lines, "3D Rigid-Body Physics Simulation (60 Hz)")
-								default:
-									lines = append(lines, ed.T("cutscene.customKind", l10n.Param("kind", string(tr.Kind))))
-									if tr.Target != "" {
-										lines = append(lines, ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target)))
-									}
-									for _, k := range slices.Sorted(maps.Keys(cl.Custom)) {
-										lines = append(lines, fmt.Sprintf("%s: %v", k, cl.Custom[k]))
+								var nodes []core.Node
+								extRow := func(label string, ctrl core.Node) core.Node {
+									return core.View{
+										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+										Children: []core.Node{
+											core.Text{Content: label, Style: core.Style{Width: core.Pt(76), FontSize: 11, Color: p.TextMuted, FlexShrink: core.NoShrink}},
+											core.View{Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0)}, Children: []core.Node{ctrl}},
+										},
 									}
 								}
-								nodes := make([]core.Node, 0, len(lines))
-								for _, l := range lines {
-									nodes = append(nodes, core.Text{
-										Content: l,
-										Style:   core.Style{FontSize: 11.5, Color: p.TextSecondary},
+								infoLine := func(s string) core.Node {
+									return core.Text{Content: s, Style: core.Style{FontSize: 11.5, Color: p.TextSecondary}}
+								}
+								canEdit := func() bool {
+									_ = rev.Get()
+									return ed.Playing() || ed.CutsceneReviewShowingBefore()
+								}
+								editTextRow := func(testID, label string, get func(*cutscene.Track, *cutscene.Clip) string, set func(*cutscene.Track, *cutscene.Clip, string)) core.Node {
+									return extRow(label, ui.Input{
+										TestID:   testID,
+										Label:    label,
+										Disabled: canEdit,
+										Value: func() string {
+											_ = rev.Get()
+											d := ed.effectiveCutsceneDoc()
+											if d == nil || tIdx < 0 || tIdx >= len(d.Tracks) || cIdx < 0 || cIdx >= len(d.Tracks[tIdx].Clips) {
+												return ""
+											}
+											return get(&d.Tracks[tIdx], &d.Tracks[tIdx].Clips[cIdx])
+										},
+										OnSubmit: func(v string) {
+											ed.report(ed.EditCutsceneTrackClip(tIdx, cIdx, label, func(t *cutscene.Track, c *cutscene.Clip) {
+												set(t, c, strings.TrimSpace(v))
+											}))
+										},
 									})
+								}
+								switch tr.Kind {
+								case cutscene.TrackActivation:
+									nodes = append(nodes, editTextRow("cutscene-ext-target", ed.T("cutscene.ext.target"),
+										func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Target },
+										func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Target = v }))
+								case cutscene.TrackAnimation:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-target", ed.T("cutscene.ext.target"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Target },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Target = v }),
+										editTextRow("cutscene-ext-anim", ed.T("cutscene.ext.animation"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Animation },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) {
+												c.Animation = v
+												if v != "" {
+													c.GLTFClip = ""
+												}
+											}),
+										editTextRow("cutscene-ext-gltfclip", ed.T("cutscene.ext.gltfClip"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.GLTFClip },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) {
+												c.GLTFClip = v
+												if v != "" {
+													c.Animation = ""
+												}
+											}),
+									)
+									if cl.EaseIn > 0 || cl.EaseOut > 0 {
+										nodes = append(nodes, infoLine(ed.T("cutscene.blendRamps",
+											l10n.Param("easeIn", formatCutsceneSecCompact(time.Duration(cl.EaseIn))),
+											l10n.Param("easeOut", formatCutsceneSecCompact(time.Duration(cl.EaseOut))),
+										)))
+									}
+									if cl.Hold != nil && *cl.Hold {
+										nodes = append(nodes, infoLine(ed.T("cutscene.animationHold")))
+									} else {
+										nodes = append(nodes, infoLine(ed.T("cutscene.animationRestore")))
+									}
+								case cutscene.TrackControl:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-ctrl-cutscene", ed.T("cutscene.ext.cutscene"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Cutscene },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Cutscene = v }),
+										editTextRow("cutscene-ext-ctrl-p3d", ed.T("cutscene.ext.particles3d"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Particles3D },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Particles3D = v }),
+										editTextRow("cutscene-ext-ctrl-target", ed.T("cutscene.ext.target"),
+											func(t *cutscene.Track, c *cutscene.Clip) string {
+												if c.Target != "" {
+													return c.Target
+												}
+												return t.Target
+											},
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Target = v }),
+									)
+								case cutscene.TrackIK:
+									if tr.Upper != "" {
+										nodes = append(nodes, infoLine(fmt.Sprintf("%s → %s → %s", tr.Upper, tr.Lower, tr.End)))
+									} else if len(tr.Chain) > 0 {
+										nodes = append(nodes, infoLine(strings.Join(tr.Chain, " → ")))
+									}
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-ik-target", ed.T("cutscene.ext.target"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Target },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Target = v }),
+										editTextRow("cutscene-ext-ik-poletarget", ed.T("cutscene.ext.poleTarget"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.PoleTarget },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) {
+												c.PoleTarget = v
+												if v != "" {
+													c.Pole = nil
+												}
+											}),
+									)
+								case cutscene.TrackSplineIK:
+									if len(tr.Chain) > 0 {
+										nodes = append(nodes, infoLine(strings.Join(tr.Chain, " → ")))
+									}
+									nodes = append(nodes, editTextRow("cutscene-ext-spline-path", ed.T("cutscene.ext.path"),
+										func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Path },
+										func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Path = v }))
+								case cutscene.TrackAim, cutscene.TrackCopy, cutscene.TrackRagdoll:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-track-target", ed.T("cutscene.ext.target"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Target },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Target = v }),
+										editTextRow("cutscene-ext-clip-goal", ed.T("cutscene.ext.goal"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Target },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Target = v }),
+									)
+								case cutscene.TrackParent:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-track-target", ed.T("cutscene.ext.target"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Target },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Target = v }),
+										editTextRow("cutscene-ext-clip-parent", ed.T("cutscene.ext.parent"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Parent },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Parent = v }),
+									)
+								case cutscene.TrackDriver:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-driver-target", ed.T("cutscene.ext.target"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Target },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Target = v }),
+										editTextRow("cutscene-ext-driver-prop", ed.T("cutscene.ext.property"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Property },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Property = v }),
+										editTextRow("cutscene-ext-driver-expr", ed.T("cutscene.ext.expr"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Expr },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Expr = v }),
+									)
+								case cutscene.TrackSpring:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-spring-root", ed.T("cutscene.ext.root"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Root },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Root = v }),
+										editTextRow("cutscene-ext-spring-tip", ed.T("cutscene.ext.tip"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Tip },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Tip = v }),
+									)
+								case cutscene.TrackStretch:
+									nodes = append(nodes,
+										editTextRow("cutscene-ext-stretch-obj", ed.T("cutscene.ext.object"),
+											func(t *cutscene.Track, _ *cutscene.Clip) string { return t.Object },
+											func(t *cutscene.Track, _ *cutscene.Clip, v string) { t.Object = v }),
+										editTextRow("cutscene-ext-stretch-goal", ed.T("cutscene.ext.goal"),
+											func(_ *cutscene.Track, c *cutscene.Clip) string { return c.Target },
+											func(_ *cutscene.Track, c *cutscene.Clip, v string) { c.Target = v }),
+									)
+								case cutscene.TrackSimulation:
+									nodes = append(nodes, infoLine(ed.T("cutscene.ext.simulationInfo")))
+								default:
+									nodes = append(nodes, infoLine(ed.T("cutscene.customKind", l10n.Param("kind", string(tr.Kind)))))
+									if tr.Target != "" {
+										nodes = append(nodes, infoLine(ed.T("cutscene.activationTarget", l10n.Param("target", tr.Target))))
+									}
+									for _, k := range slices.Sorted(maps.Keys(cl.Custom)) {
+										nodes = append(nodes, infoLine(fmt.Sprintf("%s: %v", k, cl.Custom[k])))
+									}
 								}
 								return core.View{
 									TestID: "cutscene-ext-card",
 									Style: core.Style{
 										Padding:      core.All(12),
-										Gap:          5,
+										Gap:          6,
 										CornerRadius: 12,
 										Background:   p.Raised,
 										BorderWidth:  1,
