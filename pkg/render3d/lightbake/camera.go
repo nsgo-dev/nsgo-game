@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off"; the sky and emissive surfaces light the scene too. Surfaces are Lambertian: a pixel's radiance is the surface's emission plus its diffuse albedo times the irradiance / pi from lights, emissive surfaces and Bounces diffuse bounces, matching the diffuse term of the rasterizer's PBR shading. A primary ray that hits nothing returns the sky without the environment's ambient term. Specular and metallic reflection, transmission and alpha, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off"; emissive surfaces light the scene too, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are Lambertian: a pixel's radiance is the surface's emission plus its diffuse albedo times the irradiance / pi from lights, emissive surfaces and Bounces diffuse bounces, matching the diffuse term of the rasterizer's PBR shading. A primary ray that hits nothing returns the sky without the environment's ambient term. Specular and metallic reflection, transmission and alpha, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -131,6 +131,9 @@ func RenderCameraImage(built *scenemodel.Built, cam *scene3d.Camera, opts Camera
 // cameraScene collects every visible, enabled drawable and every visible, enabled light whose bake mode is not "off", without the lightmap filters BakeScene applies.
 func cameraScene(built *scenemodel.Built) *Scene {
 	scene := &Scene{Sky: buildBakeSky(&built.Environment)}
+	// The rasterizer lights with the sky only through image-based lighting, scaled by Environment.IBLIntensity (0 for color, gradient and procedural skies unless iblIntensity is set), so the sky lights the render by the same factor while its background stays visible.
+	skyLighting := built.Environment.IBLIntensity
+	scene.Sky.Lighting = &skyLighting
 	partCounters := make(map[string]int)
 	for _, d := range built.Drawables {
 		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {

@@ -209,3 +209,100 @@ layers:
 		t.Fatalf("upside-down gradient sky at +Y = %v, want red ground color", skyPx)
 	}
 }
+
+// skyShadowSceneYAML is a floor under a floating slab that shadows it from a directional sun, lit by a gradient sky and dim ambient light (issue #3756). %s is spliced into the environment.
+const skyShadowSceneYAML = `version: 4
+environment:
+  sky:
+    kind: gradient
+  ambientIntensity: 0.15
+%s
+layers:
+  - name: world
+    objects:
+      - id: floor
+        mesh: box
+        "y": -0.1
+        scaleX: 20
+        scaleY: 0.2
+        scaleZ: 20
+      - id: slab
+        mesh: box
+        "y": 3
+        scaleX: 1.5
+        scaleY: 0.2
+        scaleZ: 1.5
+      - id: sun
+        rotX: -1.2
+        light:
+          kind: directional
+          intensity: 3
+          shadows: true
+`
+
+// TestRenderCameraSkyLightingMatchesRasterizer checks that the path tracer lights a gradient-sky scene as the rasterizer does: the sky adds light only through iblIntensity, so the ratio of the floor's luminance in the slab's shadow to its luminance in the sun agrees between the two renderers, with and without image-based lighting.
+func TestRenderCameraSkyLightingMatchesRasterizer(t *testing.T) {
+	const w, h = 48, 48
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 12, Z: -1}, math3d.DegToRad(40), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{Z: -1}, math3d.Vec3{Z: -1})
+	// The sun travels along (0, -sin 1.2, -cos 1.2), so the slab's shadow is centered about 1.13 m toward -Z from the origin.
+	shadowPt := math3d.Vec3{Z: -1.13}
+	litPt := math3d.Vec3{X: 3, Z: -1.13}
+	pixel := func(p math3d.Vec3) (int, int) {
+		s, _, ok := cam.WorldToScreen(p, w, h)
+		if !ok {
+			t.Fatalf("%v is off screen", p)
+		}
+		return int(s.X), int(s.Y)
+	}
+	luminance := func(c math3d.Vec3) float32 { return 0.2126*c.X + 0.7152*c.Y + 0.0722*c.Z }
+	// patch averages the 3x3 pixels around p.
+	patch := func(p math3d.Vec3, at func(x, y int) math3d.Vec3) float32 {
+		cx, cy := pixel(p)
+		var sum float32
+		for y := cy - 1; y <= cy+1; y++ {
+			for x := cx - 1; x <= cx+1; x++ {
+				sum += luminance(at(x, y))
+			}
+		}
+		return sum / 9
+	}
+	for _, tc := range []struct {
+		name, env string
+	}{
+		{"no IBL", ""},
+		{"iblIntensity 0.6", "  iblIntensity: 0.6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built := buildCornerScene(t, fmt.Sprintf(skyShadowSceneYAML, tc.env))
+			traced, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 256, Bounces: 1, Seed: 7})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tracedRatio := patch(shadowPt, traced.At) / patch(litPt, traced.At)
+
+			ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ir.Close()
+			raster, err := ir.RenderLinear(cam)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rasterAt := func(x, y int) math3d.Vec3 {
+				c := raster.At(x, y)
+				return math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+			}
+			rasterRatio := patch(shadowPt, rasterAt) / patch(litPt, rasterAt)
+
+			t.Logf("shadow/lit luminance: pathtrace %.3f, raster %.3f", tracedRatio, rasterRatio)
+			if !(rasterRatio > 0 && rasterRatio < 0.9) {
+				t.Fatalf("raster shadow/lit ratio %.3f: the sun's shadow is missing", rasterRatio)
+			}
+			if d := tracedRatio - rasterRatio; d > 0.05 || d < -0.05 {
+				t.Fatalf("pathtrace shadow/lit ratio %.3f, raster %.3f: want within 0.05", tracedRatio, rasterRatio)
+			}
+		})
+	}
+}

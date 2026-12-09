@@ -230,16 +230,25 @@ type Sky struct {
 	Cubemap *render3d.HDRCubemap
 	// Intensity scales sky radiance (0 defaults to 1 when Enabled is true).
 	Intensity float32
+	// Lighting, when non-nil, replaces Intensity as the scale of the sky radiance that lights surfaces (escaped bounce and probe rays), while rays seen directly keep Intensity; 0 means the sky lights nothing and escaped rays return only Ambient. It lets a sky show in the background without lighting the scene, as the rasterizer does for skies whose image-based lighting is off. Nil lights with Intensity.
+	Lighting *float32
 	// Ambient is a uniform fallback ambient irradiance (linear RGB) added when no sky is active or scaled alongside sky.
 	Ambient math3d.Vec3
 }
 
+// eval returns the radiance an escaped lighting ray gathers along dir: Ambient plus the sky scaled by Lighting, or by Intensity when Lighting is nil.
 func (s *Sky) eval(dir math3d.Vec3) math3d.Vec3 {
 	if s == nil {
 		return math3d.Vec3Zero()
 	}
 	if !s.Enabled {
 		return s.Ambient
+	}
+	if s.Lighting != nil {
+		if *s.Lighting == 0 {
+			return s.Ambient
+		}
+		return s.Ambient.Add(s.radiance(dir).Scale(*s.Lighting))
 	}
 	return s.Ambient.Add(s.background(dir))
 }
@@ -253,6 +262,11 @@ func (s *Sky) background(dir math3d.Vec3) math3d.Vec3 {
 	if scale == 0 {
 		scale = 1
 	}
+	return s.radiance(dir).Scale(scale)
+}
+
+// radiance returns the unscaled sky color along dir.
+func (s *Sky) radiance(dir math3d.Vec3) math3d.Vec3 {
 	var skyCol math3d.Vec3
 	switch {
 	case s.Cubemap != nil:
@@ -273,7 +287,7 @@ func (s *Sky) background(dir math3d.Vec3) math3d.Vec3 {
 	default:
 		skyCol = s.SolidColor
 	}
-	return skyCol.Scale(scale)
+	return skyCol
 }
 
 func sampleHDRCubemapDir(cm *render3d.HDRCubemap, dir math3d.Vec3) [3]float32 {

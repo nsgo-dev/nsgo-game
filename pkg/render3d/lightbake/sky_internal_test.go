@@ -162,3 +162,23 @@ func BenchmarkDilateAtlas(b *testing.B) {
 		dilateAtlas(irr, dBuf, cBuf, valid, 256, 256, 6)
 	}
 }
+
+// TestSkyLightingScalesOnlyLightingRays checks that Sky.Lighting scales the sky on lighting rays while the visible background keeps Intensity, and that nil keeps the bake's Intensity for both.
+func TestSkyLightingScalesOnlyLightingRays(t *testing.T) {
+	up := math3d.Vec3{Y: 1}
+	ambient := math3d.Vec3{X: 0.1, Y: 0.1, Z: 0.1}
+	sky := Sky{Enabled: true, SolidColor: math3d.Vec3{X: 0.5, Y: 0.4, Z: 0.3}, Intensity: 2, Ambient: ambient}
+	if got, want := sky.eval(up), ambient.Add(sky.SolidColor.Scale(2)); got != want {
+		t.Fatalf("nil Lighting eval = %v, want %v", got, want)
+	}
+	for _, lighting := range []float32{0, 0.5} {
+		s := sky
+		s.Lighting = &lighting
+		if got, want := s.eval(up), ambient.Add(sky.SolidColor.Scale(lighting)); got != want {
+			t.Fatalf("Lighting %v: eval = %v, want %v", lighting, got, want)
+		}
+		if got, want := s.background(up), sky.SolidColor.Scale(2); got != want {
+			t.Fatalf("Lighting %v: background = %v, want %v", lighting, got, want)
+		}
+	}
+}
