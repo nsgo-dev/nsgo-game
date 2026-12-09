@@ -6,12 +6,14 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"os"
 	"testing"
 	"testing/fstest"
 
 	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
@@ -148,4 +150,43 @@ func TestOBJObjectWithSeveralMaterialsIsOneNode(t *testing.T) {
 	if a, b := parts[0].Material.BaseColor, parts[1].Material.BaseColor; a.X != 1 || a.Z != 0 || b.X != 0 || b.Z != 1 {
 		t.Fatalf("part colors = %+v, %+v; want red then blue", a, b)
 	}
+}
+
+// TestOBJPBRMaterialRendersLikeBlenderGLB draws a cube Blender exported twice from one material (metallic 1, roughness 0.35, a normal map), once as OBJ with its PBR MTL extensions (Pr, Pm, map_Bump -bm) and once as .glb, and requires the two images to match, so the importer's metallic, roughness and normal map reach the renderer as a glTF exporter writes them. It also compares the OBJ image with testdata/golden/obj_mtl_pbr.png. UPDATE_GOLDEN=1 rewrites the reference.
+func TestOBJPBRMaterialRendersLikeBlenderGLB(t *testing.T) {
+	fsys := os.DirFS("testdata/blender_steel")
+	scene := "version: 2\nlayers:\n  - name: level\n    objects:\n      - id: cube\n        model: steel.%s\n        rotY: 30\n"
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 2.5, Y: 3, Z: 4.5}, math3d.DegToRad(45), float32(renderWidth)/renderHeight, 0.1, 40)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	build := func(ext string) *scenemodel.Built {
+		doc, err := sceneformat.Parse(fmt.Appendf(nil, scene, ext))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), scenemodel.NewAssets(fsys))
+		if err != nil {
+			t.Fatalf("Build %s: %v", ext, err)
+		}
+		return built
+	}
+	objBuilt := build("obj")
+	part := objBuilt.Drawables[0].Parts[0]
+	if m := part.Material; m.NormalTexture == nil || m.Metallic != 1 || math.Abs(float64(m.Roughness-0.35)) > 1e-6 {
+		t.Fatalf("OBJ material: normal map %v, metallic %v, roughness %v; want a normal map, 1 and 0.35", m.NormalTexture != nil, m.Metallic, m.Roughness)
+	}
+	obj := renderUVScene(t, objBuilt, cam, scenemodel.ShadingLit)
+	glb := renderUVScene(t, build("glb"), cam, scenemodel.ShadingLit)
+	off := 0
+	for i := 0; i < len(obj.Pix); i += 4 {
+		for k := range 3 {
+			if d := int(obj.Pix[i+k]) - int(glb.Pix[i+k]); d > 3 || d < -3 {
+				off++
+				break
+			}
+		}
+	}
+	if limit := len(obj.Pix) / 4 / 200; off > limit {
+		t.Fatalf("%d pixels differ by more than 3 between the OBJ and the .glb (limit %d)", off, limit)
+	}
+	assertReference(t, gametest.GoldenPath("", "obj_mtl_pbr"), obj)
 }

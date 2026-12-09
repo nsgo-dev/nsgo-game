@@ -158,6 +158,110 @@ func TestLoadModelFSMTLTexture(t *testing.T) {
 	}
 }
 
+func TestLoadModelFSMTLPBRFactors(t *testing.T) {
+	fsys := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl steel\nf 1 2 3\nusemtl plain\nf 1 3 2\nusemtl over\nf 2 1 3\n")},
+		"m.mtl": {Data: []byte("newmtl steel\nKd 0.8 0.8 0.8\nPr 0.2\nPm 1.0\nnewmtl plain\nKd 1 1 1\nnewmtl over\nPr 3\nPm -1\n")},
+	}
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]float32{"steel": {0.2, 1}, "plain": {1, 0}, "over": {1, 0}}
+	for _, m := range doc.Materials {
+		w := want[m.Name]
+		if m.RoughnessFactor != w[0] || m.MetallicFactor != w[1] {
+			t.Errorf("%s roughness, metallic = %v, %v; want %v, %v", m.Name, m.RoughnessFactor, m.MetallicFactor, w[0], w[1])
+		}
+	}
+}
+
+func TestLoadModelFSMTLNormalMap(t *testing.T) {
+	var pngData bytes.Buffer
+	if err := encodePNG(&pngData); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		stmt  string
+		scale float32
+	}{
+		{"map_Bump -bm 0.5 n.png", 0.5},
+		{"bump n.png", 1},
+		{"norm n.png", 1},
+		{"map_Bump -bm 1.000000 n.png", 1},
+	} {
+		t.Run(tc.stmt, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl a\nf 1/1 2/2 3/3\n")},
+				"m.mtl": {Data: []byte("newmtl a\n" + tc.stmt + "\n")},
+				"n.png": {Data: pngData.Bytes()},
+			}
+			doc, err := LoadModelFS(fsys, "m.obj")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := doc.Materials[0].NormalTexture
+			if ref == nil {
+				t.Fatal("no normalTexture")
+			}
+			if ref.Scale != tc.scale {
+				t.Fatalf("normalTexture.scale = %v, want %v", ref.Scale, tc.scale)
+			}
+			data, err := doc.ImageBytes(doc.Textures[ref.TextureIndex].Source)
+			if err != nil || !bytes.Equal(data, pngData.Bytes()) {
+				t.Fatalf("normal map = %d bytes, %v; want the PNG", len(data), err)
+			}
+		})
+	}
+}
+
+// map_Pr and map_Pm are packed into one metallicRoughnessTexture: roughness in green, metallic in blue, white where a map is absent.
+func TestLoadModelFSMTLMetallicRoughnessMaps(t *testing.T) {
+	grey := func(levels ...uint8) []byte {
+		img := image.NewGray(image.Rect(0, 0, 2, 1))
+		img.Pix[0], img.Pix[1] = levels[0], levels[1]
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	fsys := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl both\nf 1/1 2/2 3/3\nusemtl rough\nf 1/1 3/3 2/2\n")},
+		"m.mtl": {Data: []byte("newmtl both\nPr 0.5\nmap_Pr r.png\nmap_Pm m.png\nnewmtl rough\nmap_Pr r.png\n")},
+		"r.png": {Data: grey(10, 200)},
+		"m.png": {Data: grey(0, 255)},
+	}
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2][4]uint8{"both": {{255, 10, 0, 255}, {255, 200, 255, 255}}, "rough": {{255, 10, 255, 255}, {255, 200, 255, 255}}}
+	for _, m := range doc.Materials {
+		ref := m.MetallicRoughnessTexture
+		if ref == nil {
+			t.Fatalf("%s has no metallicRoughnessTexture", m.Name)
+		}
+		data, err := doc.ImageBytes(doc.Textures[ref.TextureIndex].Source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for x, w := range want[m.Name] {
+			c := color.NRGBAModel.Convert(img.At(x, 0)).(color.NRGBA)
+			if got := [4]uint8{c.R, c.G, c.B, c.A}; got != w {
+				t.Errorf("%s pixel %d = %v, want %v", m.Name, x, got, w)
+			}
+		}
+	}
+	if m := doc.Materials[0]; m.RoughnessFactor != 0.5 || m.MetallicFactor != 0 {
+		t.Fatalf("both factors = %v, %v; want Pr 0.5 and the default metallic 0", m.RoughnessFactor, m.MetallicFactor)
+	}
+}
+
 func TestLoadModelFSSTLASCII(t *testing.T) {
 	data := []byte("solid tri\n facet normal 0 0 0\n  outer loop\n   vertex 0 0 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid tri\n")
 	doc, err := LoadModelFS(fstest.MapFS{"tri.stl": {Data: data}}, "tri.stl")
@@ -200,6 +304,12 @@ func TestLoadModelFSErrors(t *testing.T) {
 		{"missing MTL", fstest.MapFS{"m.obj": {Data: []byte("mtllib gone.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")}}, "m.obj", "mtllib gone.mtl"},
 		{"bad MTL color", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nKd 1 x 0\n")}}, "m.obj", "line 2: Kd"},
 		{"missing texture", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nmap_Kd gone.png\n")}}, "m.obj", "m.mtl line 2: map_Kd gone.png"},
+		{"missing normal map", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nKd 1 1 1\nmap_Bump -bm 0.5 gone.png\n")}}, "m.obj", "m.mtl line 3: map_Bump gone.png"},
+		{"missing norm", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nnorm gone.png\n")}}, "m.obj", "m.mtl line 2: norm gone.png"},
+		{"unsupported bump option", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nbump -clamp on n.png\n")}}, "m.obj", "line 2: bump option -clamp"},
+		{"bad bump scale", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nmap_Bump -bm x n.png\n")}}, "m.obj", "line 2: map_Bump -bm"},
+		{"bad Pm", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nPm high\n")}}, "m.obj", "line 2: Pm"},
+		{"missing map_Pm", fstest.MapFS{"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl a\nf 1 2 3\n")}, "m.mtl": {Data: []byte("newmtl a\nmap_Pm gone.png\n")}}, "m.obj", "m.mtl line 2: map_Pm gone.png"},
 		{"truncated binary STL", fstest.MapFS{"p.stl": {Data: full[:len(full)-10]}}, "p.stl", "triangle 1 at byte 134"},
 		{"bad ASCII STL", fstest.MapFS{"p.stl": {Data: []byte("solid p\n facet normal 0 0 1\n  outer loop\n   vertex 0 x 0\n   vertex 1 0 0\n   vertex 0 1 0\n  endloop\n endfacet\nendsolid p\n")}}, "p.stl", "line 4: Unable to parse float"},
 		{"truncated ASCII STL", fstest.MapFS{"p.stl": {Data: []byte("solid p\n facet normal 0 0 1\n  outer loop\n   vertex 0 0\n")}}, "p.stl", "truncated"},
