@@ -174,7 +174,8 @@ layers:
 	l.CloseNewProject()
 	app.Settle()
 
-	// 6. Real Git Workbench custom plugin view (with real Git repos)
+	// 6. Real Git Workbench custom plugin view (enabled on demand)
+	_ = l.SetPluginEnabled("git-workbench", true)
 	l.RefreshGitStatuses()
 	l.OpenPluginView("git-workbench.overview")
 	app.Settle()

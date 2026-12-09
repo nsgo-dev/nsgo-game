@@ -85,13 +85,19 @@ func TestPluginRegistrationLifecycleConsentAndPersistence(t *testing.T) {
 		},
 	})
 
-	// Built-in plugins are registered; git-workbench is enabled by default.
+	// Built-in plugins are registered and opt-in (disabled by default so the sidebar stays clean).
 	rec, ok := l.PluginByID("git-workbench")
-	if !ok || !rec.Enabled {
-		t.Fatalf("expected built-in git-workbench plugin enabled by default, got ok=%v enabled=%v", ok, rec.Enabled)
+	if !ok || rec.Enabled {
+		t.Fatalf("expected built-in git-workbench plugin disabled by default, got ok=%v enabled=%v", ok, rec.Enabled)
+	}
+	if len(l.PluginViews()) != 0 {
+		t.Fatalf("expected no sidebar extension views before enabling plugins, got %d", len(l.PluginViews()))
+	}
+	if err := l.SetPluginEnabled("git-workbench", true); err != nil {
+		t.Fatalf("SetPluginEnabled(git-workbench, true) failed: %v", err)
 	}
 	if len(l.PluginViews()) == 0 || len(l.PluginStatusItems()) == 0 || len(l.PluginProjectActions()) == 0 {
-		t.Fatalf("expected active git-workbench contributions (views=%d status=%d actions=%d)",
+		t.Fatalf("expected active git-workbench contributions after enabling (views=%d status=%d actions=%d)",
 			len(l.PluginViews()), len(l.PluginStatusItems()), len(l.PluginProjectActions()))
 	}
 

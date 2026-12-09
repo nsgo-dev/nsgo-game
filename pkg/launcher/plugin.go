@@ -1435,7 +1435,7 @@ func DefaultBuiltinPlugins() []Plugin {
 			Engine:         ">=0.4.0",
 			API:            PluginAPIVersion,
 			Source:         PluginSourceBuiltin,
-			DefaultEnabled: true,
+			DefaultEnabled: false,
 			Permissions:    []PluginPermission{PermProjectsRead, PermUINav, PermUICommands, PermUIStatusBar},
 			Settings: []PluginSettingField{
 				{

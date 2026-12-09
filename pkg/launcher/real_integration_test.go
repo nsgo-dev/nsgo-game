@@ -357,7 +357,10 @@ func TestRealGitWorkbenchInspectsActualRepoAndDirtyFiles(t *testing.T) {
 		t.Fatalf("expected real git status branch=feature-real dirty=1, got %+v", st)
 	}
 
-	// Running the git-workbench.status project action executes real `git status -sb`.
+	// Enable git-workbench and verify its project action executes real `git status -sb`.
+	if err := l.SetPluginEnabled("git-workbench", true); err != nil {
+		t.Fatalf("enable git-workbench: %v", err)
+	}
 	for _, act := range l.PluginProjectActions() {
 		if act.ID == "git-workbench.status" {
 			act.Run(l, proj)

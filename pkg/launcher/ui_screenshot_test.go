@@ -208,6 +208,10 @@ func TestLauncherUIAllViewsAndOverlays(t *testing.T) {
 	}
 	saveShot(t, app, "17-plugins-catalog")
 
+	if err := l.SetPluginEnabled("git-workbench", true); err != nil {
+		t.Fatalf("enable git-workbench: %v", err)
+	}
+	app.Settle()
 	app.Press("id:nav-plugin-view-git-workbench.overview")
 	app.Settle()
 	if !app.Exists("id:view-plugin-host") || !app.Exists("id:plugin-view-git-workbench") {
