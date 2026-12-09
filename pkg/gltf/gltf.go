@@ -246,11 +246,20 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		if err != nil {
 			return nil, nil, err
 		}
+	} else if isTruncatedMagic(data) {
+		return nil, nil, truncatedGLBError(data)
 	} else {
 		jsonData = data
 		// Strip UTF-8 BOM if present.
 		if len(jsonData) >= 3 && jsonData[0] == 0xEF && jsonData[1] == 0xBB && jsonData[2] == 0xBF {
 			jsonData = jsonData[3:]
+		}
+		// glTF JSON is an object, so data that does not open one is some other file, not JSON with a syntax error to correct.
+		if trimmed := bytes.TrimLeft(jsonData, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
+			if err := lfs.ContentError(data); err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, loaderr.Errorf("", "pass the contents of a .gltf file (a JSON object) or a .glb file (starting with the bytes \"glTF\")", "gltf: neither a GLB container nor glTF JSON")
 		}
 	}
 
@@ -398,6 +407,11 @@ func LoadFSWithOptions(fsys fs.FS, path string, opts LoadOptions) (*Document, er
 	data, err := fs.ReadFile(fsys, cleanPath)
 	if err != nil {
 		return nil, loaderr.Locate(err, path, nil, "check that the model exists at this path and can be read")
+	}
+	if strings.EqualFold(pathpkg.Ext(cleanPath), ".glb") {
+		if err := glbFileError(data); err != nil {
+			return nil, loaderr.Locate(err, path, nil, fixNotGLB)
+		}
 	}
 	limit := opts.decodedLimit()
 	baseDir := pathpkg.Dir(cleanPath)

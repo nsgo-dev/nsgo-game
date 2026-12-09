@@ -1,9 +1,13 @@
 package gltf
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+
+	"github.com/nsgo-dev/game/pkg/lfs"
+	"github.com/nsgo-dev/game/pkg/loaderr"
 )
 
 const (
@@ -20,11 +24,40 @@ func isGLB(data []byte) bool {
 	return len(data) >= 4 && binary.LittleEndian.Uint32(data[:4]) == glbMagic
 }
 
+// fixNotGLB is the fix for a file that should be a GLB container and is not one.
+const fixNotGLB = "re-export or re-download the model as binary glTF (.glb), or rename it to .gltf if it is glTF JSON"
+
+// isTruncatedMagic reports whether data is non-empty and shorter than the GLB magic, of which it is a prefix: the start of a GLB file cut short before its header.
+func isTruncatedMagic(data []byte) bool {
+	return len(data) > 0 && len(data) < 4 && bytes.HasPrefix([]byte("glTF"), data)
+}
+
+// truncatedGLBError returns the error for data that begins like a GLB file but is shorter than the 12-byte GLB header.
+func truncatedGLBError(data []byte) *loaderr.Error {
+	return loaderr.Errorf("", fixNotGLB, "gltf: not a complete GLB file: it is %d bytes long, shorter than the %d-byte GLB header", len(data), glbHeaderLen)
+}
+
+// glbFileError returns the error for the contents of a file whose name says it is a GLB container, and nil when data begins with the GLB magic. An empty file, a header cut short and an unfetched Git LFS pointer each get their own error; anything else, such as an HTML page saved in place of the model, is reported as not being binary glTF rather than as a JSON syntax error.
+func glbFileError(data []byte) error {
+	switch {
+	case isGLB(data):
+		return nil
+	case len(data) == 0:
+		return loaderr.Errorf("", fixNotGLB, "gltf: not a complete GLB file: it is empty")
+	case isTruncatedMagic(data):
+		return truncatedGLBError(data)
+	}
+	if err := lfs.ContentError(data); err != nil {
+		return err
+	}
+	return loaderr.Errorf("", fixNotGLB, `gltf: not a binary glTF file: the first 4 bytes are not "glTF"`)
+}
+
 // parseGLB parses a binary glTF 2.0 (.glb) container into its JSON chunk and
 // optional BIN buffer chunk. Unknown trailing chunks are skipped per spec.
 func parseGLB(data []byte) (jsonChunk []byte, binChunk []byte, err error) {
 	if len(data) < glbHeaderLen {
-		return nil, nil, errors.New("gltf: truncated GLB header")
+		return nil, nil, truncatedGLBError(data)
 	}
 
 	magic := binary.LittleEndian.Uint32(data[0:4])
