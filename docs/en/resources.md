@@ -210,6 +210,8 @@ shadowBlur: 1
 underline: true
 ```
 
+`font` is a font family name, as a theme's is: a system family, or the family of a font file the app registers with `nsgo.Fonts` or `Scope.RegisterFont`. It is not a file path; a path names no family, so the label draws the default font, and `game check` warns when `font` looks like one (it holds a `/` or `\`, or ends in a font file extension such as `.ttf`). `game check` also reports a `*.labelstyle.yaml` file that does not load.
+
 `LabelStyle.Effects()` returns a `text.TextEffects`, `LabelStyle.ApplyLabel(label)` applies the style's set fields to a `*gameui.Label`, and `LabelStyle.PlatformStyle(base)` merges them onto a `text.PlatformStyle`. `Library.LabelStyle(path)` loads and shares one `*LabelStyle` per path so hot-reloading updates every holder in place.
 
 ### busLayout

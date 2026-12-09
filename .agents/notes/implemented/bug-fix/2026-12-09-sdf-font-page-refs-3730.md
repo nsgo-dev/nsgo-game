@@ -19,7 +19,7 @@ A `label3d.font` may name a `.json` (msdf-atlas-gen) or `.fnt` (BMFont with a `d
 
 - **Report an implied page at each `label3d.font` line**: the issue's acceptance suggests this, but the page belongs to the font, so a font that several scenes name would give the same problem once per label. It is reported once, against the font file.
 - **Move an implied page along with its font in `game mv`**: convenient, but `game mv` moves exactly what it is asked to and refuses anything that would break a reference, so a refusal matches the rest of the tool.
-- **Track `label_style.font` in `pkg/resource` as well**: its doc comment says it may be a project-relative font path, but `ApplyLabel` and `PlatformStyle` only copy it into `core.Font.Family`, a family name the platform resolves among registered fonts, and nothing loads it as a file, so it is not a file reference.
+- **Track `label_style.font` in `pkg/resource` as well**: its doc comment said it may be a project-relative font path (corrected in [#3739](2026-12-09-label-style-font-family-3739.md)), but `ApplyLabel` and `PlatformStyle` only copy it into `core.Font.Family`, a family name the platform resolves among registered fonts, and nothing loads it as a file, so it is not a file reference.
 
 ## Consequences
 

@@ -14,7 +14,7 @@ type LabelStyle struct {
 	Header `yaml:",inline"`
 	// Name is an optional human-readable name.
 	Name string `yaml:"name,omitempty"`
-	// Font is a font family name or project-relative font asset path.
+	// Font is a font family name, copied into core.Font.Family: a system family, or one whose font file the app registers with nsgo.Fonts or Scope.RegisterFont. It is not a file path; a path names no family and draws the default font, and game check warns about one.
 	Font string `yaml:"font,omitempty"`
 	// Size is the font size in points; 0 keeps the caller's default size.
 	Size float32 `yaml:"size,omitempty"`

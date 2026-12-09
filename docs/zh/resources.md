@@ -210,6 +210,8 @@ shadowBlur: 1
 underline: true
 ```
 
+`font` 是字体族名称，与主题中的相同：系统字体族，或应用通过 `nsgo.Fonts` 或 `Scope.RegisterFont` 注册的字体文件的字体族。它不是文件路径；路径不对应任何字体族，标签会使用默认字体，因此当 `font` 看起来像路径时（含有 `/` 或 `\`，或以 `.ttf` 等字体文件扩展名结尾），`game check` 会给出警告。`game check` 也会报告无法加载的 `*.labelstyle.yaml` 文件。
+
 `LabelStyle.Effects()` 返回 `text.TextEffects`，`LabelStyle.ApplyLabel(label)` 将已设置的字段应用到 `*gameui.Label`，`LabelStyle.PlatformStyle(base)` 将其合并到 `text.PlatformStyle`。`Library.LabelStyle(path)` 按路径加载并共享单个 `*LabelStyle`，热重载时原地更新所有持有者。
 
 ### busLayout
