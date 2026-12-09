@@ -64,8 +64,8 @@ func isGameModulePkg(importPath string) bool {
 	return importPath == "github.com/nsgo-dev/game" || strings.HasPrefix(importPath, "github.com/nsgo-dev/game/")
 }
 
-// TestRuntimePackagesDoNotLinkModuleGoParser ensures pkg/jsonschema and
-// pkg/postfx do not pull go/parser, go/ast, go/scanner, or go/token from this
+// TestRuntimePackagesDoNotLinkModuleGoParser ensures pkg/jsonschema,
+// pkg/jsonschema/schemadocs and pkg/postfx do not pull go/parser, go/ast, go/scanner, or go/token from this
 // module into native or WebAssembly builds (issue #2915).
 func TestRuntimePackagesDoNotLinkModuleGoParser(t *testing.T) {
 	for _, target := range runtimeParserTargets {
@@ -77,6 +77,27 @@ func TestRuntimePackagesDoNotLinkModuleGoParser(t *testing.T) {
 				}
 			}
 		})
+
+		// Packages that build published schemas at run time read field descriptions from schemadocs' embedded copy, which links no parser, rather than from sources through sourcedocs (#3790).
+		t.Run("schemadocs/"+target.name, func(t *testing.T) {
+			deps := runGoListDeps(t, "", target.env, "./pkg/jsonschema/schemadocs")
+			for pkg := range deps {
+				if forbiddenRuntimeParserPkgs[pkg] {
+					t.Errorf("./pkg/jsonschema/schemadocs (%s) must not transitively depend on %s", target.name, pkg)
+				}
+			}
+		})
+		for _, dir := range []string{"./pkg/cutscene", "./pkg/sceneformat"} {
+			t.Run(strings.TrimPrefix(dir, "./pkg/")+"/"+target.name, func(t *testing.T) {
+				deps := runGoListDeps(t, "", target.env, dir)
+				if _, ok := deps["github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"]; !ok {
+					t.Fatalf("%s (%s) no longer depends on schemadocs; update this test", dir, target.name)
+				}
+				if _, ok := deps["github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs"]; ok {
+					t.Errorf("%s (%s) must not depend on sourcedocs", dir, target.name)
+				}
+			})
+		}
 
 		t.Run("postfx/"+target.name, func(t *testing.T) {
 			// pkg/postfx depends on github.com/nsgo-dev/nsgo/core, whose shader front

@@ -2803,7 +2803,7 @@
           "maximum": 4294967295
         },
         "bake": {
-          "description": "Bake selects how lightmap baking treats this light: \"static\" bakes it, \"dynamic\" leaves it real-time, \"off\" excludes it from bakes; empty leaves the renderer default. \"static\" is refused on area lights until area baking is supported.",
+          "description": "Bake selects how lightmap baking treats this light: \"static\" bakes it, \"dynamic\" leaves it real-time, \"off\" excludes it from bakes; empty leaves the renderer default.",
           "type": "string",
           "enum": [
             "static",

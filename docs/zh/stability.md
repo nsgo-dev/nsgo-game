@@ -140,6 +140,7 @@
 | `game/pkg/input` | 稳定 | [input](input.md) |
 | `game/pkg/inventory` | 实验性 | [inventory](inventory.md) |
 | `game/pkg/jsonschema` | 实验性 | [YAML 文件的 Schema](schemas.md) |
+| `game/pkg/jsonschema/schemadocs` | 实验性 | [YAML 文件的 Schema](schemas.md) |
 | `game/pkg/jsonschema/sourcedocs` | 实验性 | [YAML 文件的 Schema](schemas.md) |
 | `game/pkg/ktx2` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/l10n` | 实验性 | [l10n](l10n.md) |

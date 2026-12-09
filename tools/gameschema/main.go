@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -168,17 +169,6 @@ func sceneV2Field(f reflect.StructField) jsonschema.Field {
 // sceneV3Field maps a scene document field as jsonschema.YAMLField does, skipping the fields version 4 added.
 func sceneV3Field(f reflect.StructField) jsonschema.Field {
 	if isSceneV4Field(f) {
-		return jsonschema.Field{Skip: true}
-	}
-	return jsonschema.YAMLField(f)
-}
-
-// cutsceneV2Fields names the Go fields of Cutscene that version 2 added; the version 1 schema leaves them out, since Validate refuses them in a version 1 document.
-var cutsceneV2Fields = map[string]bool{"Kind": true, "Scene": true, "Length": true, "BlendOut": true, "Tracks": true}
-
-// cutsceneV1Field maps a Cutscene field as jsonschema.YAMLField does, skipping the timeline fields version 2 added.
-func cutsceneV1Field(f reflect.StructField) jsonschema.Field {
-	if cutsceneV2Fields[f.Name] {
 		return jsonschema.Field{Skip: true}
 	}
 	return jsonschema.YAMLField(f)
@@ -465,19 +455,20 @@ var formats = []format{
 		version: ai.StateTreeFormatVersion,
 	},
 	{
-		url:       cutscene.SchemaURL,
-		title:     "NSGo game cutscene (version 1)",
-		typ:       reflect.TypeFor[cutscene.Cutscene](),
-		pkg:       "cutscene",
-		version:   cutscene.MinVersion,
-		fieldName: cutsceneV1Field,
+		url:   cutscene.SchemaURL,
+		title: "NSGo game cutscene (version 1)",
+		build: func(opts jsonschema.Options) (*jsonschema.Schema, error) {
+			return cutscene.Schema(cutscene.MinVersion, opts)
+		},
+		pkg: "cutscene",
 	},
 	{
-		url:     cutscene.SchemaURLV2,
-		title:   "NSGo game cutscene (version 2)",
-		typ:     reflect.TypeFor[cutscene.Cutscene](),
-		pkg:     "cutscene",
-		version: cutscene.CurrentVersion,
+		url:   cutscene.SchemaURLV2,
+		title: "NSGo game cutscene (version 2)",
+		build: func(opts jsonschema.Options) (*jsonschema.Schema, error) {
+			return cutscene.Schema(cutscene.CurrentVersion, opts)
+		},
+		pkg: "cutscene",
 	},
 	{
 		url:     playtest.SchemaURL,
@@ -1293,11 +1284,6 @@ func generate(root string) ([]schemaFile, error) {
 				p.AdditionalProperties = scalar
 			}
 		}
-		if f.url == cutscene.SchemaURL {
-			if !slices.Contains(s.Required, "source") {
-				s.Required = append(s.Required, "source")
-			}
-		}
 		if f.url == liveops.AdsSchemaURL {
 			placement := s.Definitions["AdPlacement"]
 			if placement == nil {
@@ -1310,27 +1296,6 @@ func generate(root string) ([]schemaFile, error) {
 			if units := placement.Property("units"); units != nil && units.AdditionalProperties != nil {
 				minLen := 1
 				units.AdditionalProperties.MinLength = &minLen
-			}
-		}
-		if f.url == cutscene.SchemaURLV2 {
-			if marker := s.Definitions["Marker"]; marker != nil {
-				if args := marker.Property("args"); args != nil {
-					// Args is a map[string]any, which Reflect allows any value in, but cutscene.Validate accepts only scalars.
-					args.AdditionalProperties = &jsonschema.Schema{
-						Types: []jsonschema.Type{jsonschema.TypeBoolean, jsonschema.TypeNumber, jsonschema.TypeString},
-					}
-				}
-			}
-			if clip := s.Definitions["Clip"]; clip != nil {
-				// Copy clip axis masks accept empty or any combination of distinct lowercase x, y, z letters.
-				const copyAxesPattern = "^(|x|y|z|xy|xz|yx|yz|zx|zy|xyz|xzy|yxz|yzx|zxy|zyx)$"
-				for _, name := range []string{"location", "rotation", "scale"} {
-					if prop := clip.Property(name); prop != nil {
-						prop.Pattern = copyAxesPattern
-					}
-				}
-				// An ik clip takes pole or poleTarget, never both. The schema has no "not", so the rule is written as exactly one of an empty schema, which every clip matches, and one requiring both fields, which only a clip with both also matches.
-				clip.OneOf = []*jsonschema.Schema{{}, {Required: []string{"pole", "poleTarget"}}}
 			}
 		}
 		if f.url == modding.SchemaURL {
@@ -1512,12 +1477,36 @@ func generate(root string) ([]schemaFile, error) {
 	return files, nil
 }
 
+// generateDocs returns docs.json for pkg/jsonschema/schemadocs: the doc comments of every package a format reads them from, keyed by its path under pkg/, so a program built without the source tree describes the schemas as the published ones do.
+func generateDocs(root string) ([]byte, error) {
+	all := map[string]map[string]string{}
+	for _, f := range formats {
+		if _, ok := all[f.pkg]; ok {
+			continue
+		}
+		docs, err := sourcedocs.PackageDocs(filepath.Join(root, "pkg", filepath.FromSlash(f.pkg)))
+		if err != nil {
+			return nil, err
+		}
+		all[f.pkg] = docs
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "\t")
+	if err := enc.Encode(all); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
 func run(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("gameschema", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", ".", "the repository root directory, whose pkg/ sources describe the schemas")
 	out := fs.String("out", filepath.Join("apps", "website", "public", "schemas"), "directory the schemas are written to")
-	check := fs.Bool("check", false, "verify that -out holds exactly the generated schemas without modifying it")
+	docsOut := fs.String("docs", "", "file the doc comments the schemas are described with are written to, for package schemadocs to embed (default pkg/jsonschema/schemadocs/docs.json under -root)")
+	check := fs.Bool("check", false, "verify that -out holds exactly the generated schemas, and -docs the generated doc comments, without modifying them")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -1528,9 +1517,25 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if *check {
-		return checkDir(*out, files)
+	docs, err := generateDocs(*root)
+	if err != nil {
+		return err
 	}
+	if *docsOut == "" {
+		*docsOut = filepath.Join(*root, "pkg", "jsonschema", "schemadocs", "docs.json")
+	}
+	if *check {
+		schemasErr := checkDir(*out, files)
+		var docsErr error
+		if got, err := os.ReadFile(*docsOut); err != nil || !bytes.Equal(got, docs) {
+			docsErr = fmt.Errorf("%s is out of date (run go run ./tools/gameschema from the repository root)", *docsOut)
+		}
+		return errors.Join(schemasErr, docsErr)
+	}
+	if err := os.WriteFile(*docsOut, docs, 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, *docsOut)
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}

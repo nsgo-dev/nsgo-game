@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"
 )
 
 // ComponentTypeSchema returns a draft-07 JSON Schema for a single component mapping of type t. Every FieldKind is mapped to its JSON Schema representation, along with each field's description, default (when set), numeric bounds and string enum. Unknown field keys are refused.
@@ -50,6 +51,7 @@ func (r *ComponentRegistry) JSONSchema() *jsonschema.Schema {
 func SceneSchema(reg *ComponentRegistry) (*jsonschema.Schema, error) {
 	s, err := jsonschema.Reflect(reflect.TypeFor[SceneDoc](), jsonschema.Options{
 		Title: "NSGo game scene",
+		Docs:  schemadocs.Docs("sceneformat"),
 		Types: map[reflect.Type]*jsonschema.Schema{
 			reflect.TypeFor[time.Duration](): {Types: []jsonschema.Type{jsonschema.TypeString, jsonschema.TypeInteger}},
 		},
@@ -90,7 +92,12 @@ func SceneSchema(reg *ComponentRegistry) (*jsonschema.Schema, error) {
 	for _, defName := range []string{"ObjectDoc", "ObjectOverride"} {
 		if def := s.Definitions[defName]; def != nil {
 			if comps := def.Property("components"); comps != nil {
-				*comps = jsonschema.Schema{Ref: "#/definitions/Components"}
+				ref := jsonschema.Schema{Ref: "#/definitions/Components"}
+				if comps.Description != "" {
+					// A $ref ignores its sibling keywords, so the field's description goes beside it in an allOf, as Reflect writes a described $ref.
+					ref = jsonschema.Schema{Description: comps.Description, AllOf: []*jsonschema.Schema{{Ref: ref.Ref}}}
+				}
+				*comps = ref
 			}
 			if lims := def.Property("limits"); lims != nil {
 				*lims = *TransformLimitsSchema(lims.Description, "#/definitions/TransformLimit")

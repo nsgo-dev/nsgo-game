@@ -83,6 +83,7 @@ var notJSONFormats = map[string]string{
 	"tooling/refs":                       "scans other formats' JSON documents for file references",
 	"tooling/genparams":                  "decodes a generator tool's JSON Schema from the MCP tools/list response, which is data on the wire",
 	"internal/gamecli":                   "decodes project settings JSON and command payloads, not a standalone file format",
+	"jsonschema/schemadocs":              "decodes the doc comments tools/gameschema embeds in the package at build time, not a file a game or tool reads",
 	"editor/internal/acp":                "decodes the JSON-RPC messages of the Agent Client Protocol exchanged with a coding agent over stdio, which are RPC messages on the wire",
 	"online/accounts/identity":           "decodes the claims of signed identity tokens and the provider key sets it fetches, which are data on the wire",
 	"online/internal/ngio":               "decodes JSON responses of the Newgrounds.io v3 HTTP gateway, which is data on the wire",

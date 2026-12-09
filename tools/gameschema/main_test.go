@@ -95,18 +95,26 @@ func TestPublishedSchemasMatchGoTypes(t *testing.T) {
 
 func TestWriteAndCheck(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "schemas")
+	docs := filepath.Join(t.TempDir(), "docs.json")
 	var stdout, stderr bytes.Buffer
-	if err := run([]string{"-root", root, "-out", out, "-check"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "scene.v1.json is missing") {
+	if err := run([]string{"-root", root, "-out", out, "-docs", docs, "-check"}, &stdout, &stderr); err == nil || !strings.Contains(err.Error(), "scene.v1.json is missing") || !strings.Contains(err.Error(), "docs.json is out of date") {
 		t.Fatalf("-check of an empty directory: %v", err)
 	}
-	if err := run([]string{"-root", root, "-out", out}, &stdout, &stderr); err != nil {
+	if err := run([]string{"-root", root, "-out", out, "-docs", docs}, &stdout, &stderr); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "scene.v1.json") {
+	if !strings.Contains(stdout.String(), "scene.v1.json") || !strings.Contains(stdout.String(), docs) {
 		t.Fatalf("write printed %q", stdout.String())
 	}
-	if err := run([]string{"-root", root, "-out", out, "-check"}, &stdout, &stderr); err != nil {
+	if err := run([]string{"-root", root, "-out", out, "-docs", docs, "-check"}, &stdout, &stderr); err != nil {
 		t.Fatalf("-check after write: %v", err)
+	}
+	committed, err := os.ReadFile(filepath.Join(root, "pkg", "jsonschema", "schemadocs", "docs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written, err := os.ReadFile(docs); err != nil || !bytes.Equal(written, committed) {
+		t.Fatalf("written docs.json differs from the committed one (%v)", err)
 	}
 	scene := filepath.Join(out, "scene.v1.json")
 	data, err := os.ReadFile(scene)
@@ -119,14 +127,14 @@ func TestWriteAndCheck(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(out, "old.v0.json"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err = run([]string{"-root", root, "-out", out, "-check"}, &stdout, &stderr)
+	err = run([]string{"-root", root, "-out", out, "-docs", docs, "-check"}, &stdout, &stderr)
 	if err == nil || !strings.Contains(err.Error(), "scene.v1.json differs") || !strings.Contains(err.Error(), "old.v0.json is not generated") {
 		t.Fatalf("-check of edited schemas: %v", err)
 	}
 	if err := run([]string{"-out", out, "extra"}, &stdout, &stderr); err == nil {
 		t.Fatal("run accepted a positional argument")
 	}
-	if err := run([]string{"-root", t.TempDir()}, &stdout, &stderr); err == nil {
+	if err := run([]string{"-root", t.TempDir(), "-docs", docs}, &stdout, &stderr); err == nil {
 		t.Fatal("run succeeded without the package sources")
 	}
 }
