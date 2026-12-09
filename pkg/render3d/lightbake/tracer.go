@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 )
 
-// Material describes the surface reflectance and emission of a static mesh during baking.
+// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) * BaseColor, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does.
 type Material struct {
 	// BaseColor is the linear RGB base color multiplier.
 	BaseColor math3d.Vec3
@@ -18,6 +18,12 @@ type Material struct {
 	Metallic float32
 	// Roughness is the perceptual roughness in [0, 1].
 	Roughness float32
+	// Clearcoat and ClearcoatRoughness are the coat layer's intensity and perceptual roughness in [0, 1]; zero Clearcoat disables the coat.
+	Clearcoat, ClearcoatRoughness float32
+	// Transmission is the share of the non-metallic base that refracts through the surface instead of scattering diffusely, in [0, 1]. A transmissive mesh is the boundary of a solid: RenderCamera refracts into it and out through its back faces.
+	Transmission float32
+	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5).
+	IOR float32
 	// Emissive is the linear RGB emitted radiance of the surface.
 	Emissive math3d.Vec3
 	// BaseColorTexture is an optional sRGB albedo image sampled at UV0.
@@ -1131,58 +1137,11 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 	}
 	origin := pos.Add(fn.Scale(rayNormalBias))
 	for i := range rt.lights {
+		toLight, atten, maxT, ok := punctualLight(&rt.lights[i], pos)
+		if !ok {
+			continue
+		}
 		l := &rt.lights[i]
-		if l.Intensity <= 0 {
-			continue
-		}
-		var toLight math3d.Vec3
-		var maxT float32
-		var atten float32 = 1
-
-		switch l.Kind {
-		case LightDirectional:
-			toLight = l.Direction.Scale(-1)
-			if lenL := toLight.Len(); lenL > 1e-8 {
-				toLight = toLight.Scale(1 / lenL)
-			} else {
-				continue
-			}
-			maxT = float32(math.Inf(1))
-		case LightPoint:
-			delta := l.Position.Sub(pos)
-			distSq := delta.LenSq()
-			if distSq <= 1e-12 {
-				continue
-			}
-			dist := float32(math.Sqrt(float64(distSq)))
-			toLight = delta.Scale(1 / dist)
-			atten = render3d.PointLightAttenuation(distSq, l.Range)
-			if atten <= 0 {
-				continue
-			}
-			maxT = max(dist-rayNormalBias, shadowTMin)
-		case LightSpot:
-			delta := l.Position.Sub(pos)
-			distSq := delta.LenSq()
-			if distSq <= 1e-12 {
-				continue
-			}
-			dist := float32(math.Sqrt(float64(distSq)))
-			toLight = delta.Scale(1 / dist)
-			spotDir := l.Direction
-			if sl := spotDir.Len(); sl > 1e-8 {
-				spotDir = spotDir.Scale(1 / sl)
-			}
-			atten = render3d.PointLightAttenuation(distSq, l.Range) * render3d.SpotConeAttenuation(spotDir, toLight, l.InnerConeAngle, l.OuterConeAngle)
-			if atten <= 0 {
-				continue
-			}
-			maxT = max(dist-rayNormalBias, shadowTMin)
-		default:
-			// Area lights are sampled per path by sampleAreaLights.
-			continue
-		}
-
 		ndotl := n.Dot(toLight)
 		if ndotl <= 0 {
 			continue
@@ -1202,6 +1161,58 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 	return rad, dirSum, lumSum
 }
 
+// punctualLight returns the unit direction from pos toward a directional, point or spot light, its distance and cone attenuation, and the shadow ray length; it reports false for an area light, a light with no intensity, or a pos the light does not reach.
+func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten, maxT float32, ok bool) {
+	if l.Intensity <= 0 {
+		return toLight, 0, 0, false
+	}
+	atten = 1
+	switch l.Kind {
+	case LightDirectional:
+		toLight = l.Direction.Scale(-1)
+		if lenL := toLight.Len(); lenL > 1e-8 {
+			toLight = toLight.Scale(1 / lenL)
+		} else {
+			return toLight, 0, 0, false
+		}
+		maxT = float32(math.Inf(1))
+	case LightPoint:
+		delta := l.Position.Sub(pos)
+		distSq := delta.LenSq()
+		if distSq <= 1e-12 {
+			return toLight, 0, 0, false
+		}
+		dist := float32(math.Sqrt(float64(distSq)))
+		toLight = delta.Scale(1 / dist)
+		atten = render3d.PointLightAttenuation(distSq, l.Range)
+		if atten <= 0 {
+			return toLight, 0, 0, false
+		}
+		maxT = max(dist-rayNormalBias, shadowTMin)
+	case LightSpot:
+		delta := l.Position.Sub(pos)
+		distSq := delta.LenSq()
+		if distSq <= 1e-12 {
+			return toLight, 0, 0, false
+		}
+		dist := float32(math.Sqrt(float64(distSq)))
+		toLight = delta.Scale(1 / dist)
+		spotDir := l.Direction
+		if sl := spotDir.Len(); sl > 1e-8 {
+			spotDir = spotDir.Scale(1 / sl)
+		}
+		atten = render3d.PointLightAttenuation(distSq, l.Range) * render3d.SpotConeAttenuation(spotDir, toLight, l.InnerConeAngle, l.OuterConeAngle)
+		if atten <= 0 {
+			return toLight, 0, 0, false
+		}
+		maxT = max(dist-rayNormalBias, shadowTMin)
+	default:
+		// Area lights are sampled per path by sampleAreaLights.
+		return toLight, 0, 0, false
+	}
+	return toLight, atten, maxT, true
+}
+
 // sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each rectangle and a shadow ray to it, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and none when the scene has no area light, so renders without one keep their random sequence.
 //
 // With the point chosen at density 1 / area and the rectangle's radiance Intensity / area, the estimate is Color * Intensity * cos(surface) * cos(emitter) / d^2 / pi, the inverse-square law of a point light of the same intensity at that point, times the emitter's cosine; like the rasterizer's area light, the smooth Range window is evaluated at the rectangle's closest point.
@@ -1211,57 +1222,77 @@ func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (ra
 		if l.Kind != LightArea {
 			continue
 		}
-		u := 2*rng.float32() - 1
-		v := 2*rng.float32() - 1
-		if l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) {
+		as, ok := sampleAreaLight(l, pos, rng)
+		if !ok {
 			continue
 		}
-		dir, right := areaLightAxes(l.Direction, l.Right)
-		up := right.Cross(dir)
-		halfW, halfH := 0.5*l.Width, 0.5*l.Height
-		rel := pos.Sub(l.Position)
-		// One-sided: only points in front of the emitting face are lit.
-		if rel.Dot(dir) <= 0 {
+		cosSurf := n.Dot(as.toLight)
+		if cosSurf <= 0 {
 			continue
 		}
-		window := float32(1)
-		if l.Range > 0 {
-			cu := math3d.Clamp(rel.Dot(right), -halfW, halfW)
-			cv := math3d.Clamp(rel.Dot(up), -halfH, halfH)
-			closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
-			ratio := closest.Sub(pos).Len() / l.Range
-			ratio2 := ratio * ratio
-			w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
-			window = w * w
-			if window <= 0 {
-				continue
-			}
-		}
-		q := l.Position.Add(right.Scale(u * halfW)).Add(up.Scale(v * halfH))
-		delta := q.Sub(pos)
-		distSq := delta.LenSq()
-		if distSq <= 1e-12 {
+		if rt.bvh.Occluded(Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: as.toLight}, shadowTMin, max(as.dist-rayNormalBias, shadowTMin)) {
 			continue
 		}
-		dist := float32(math.Sqrt(float64(distSq)))
-		toLight := delta.Scale(1 / dist)
-		cosSurf := n.Dot(toLight)
-		cosEmit := -dir.Dot(toLight)
-		if cosSurf <= 0 || cosEmit <= 0 {
-			continue
-		}
-		if rt.bvh.Occluded(Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: toLight}, shadowTMin, max(dist-rayNormalBias, shadowTMin)) {
-			continue
-		}
-		c := l.Color.Scale(l.Intensity * window * cosSurf * cosEmit / max(distSq, 1e-4) * invPi)
+		c := l.Color.Scale(l.Intensity * as.window * cosSurf * as.cosEmit / max(as.distSq, 1e-4) * invPi)
 		rad = rad.Add(c)
 		if rt.opts.Directional {
 			cl := luminance(c)
-			dirSum = dirSum.Add(toLight.Scale(cl))
+			dirSum = dirSum.Add(as.toLight.Scale(cl))
 			lumSum += cl
 		}
 	}
 	return rad, dirSum, lumSum
+}
+
+// areaSample is a point sampleAreaLight chose on an area light, seen from a shaded position.
+type areaSample struct {
+	toLight      math3d.Vec3 // unit direction to the point
+	dist, distSq float32
+	cosEmit      float32 // cosine between the light's emitting direction and the direction from the point
+	window       float32 // the light's Range window at its closest point
+}
+
+// sampleAreaLight draws two random numbers and picks a uniform point on area light l as seen from pos; it reports false when l emits nothing toward pos or the point is behind its emitting face.
+func sampleAreaLight(l *StaticLight, pos math3d.Vec3, rng *texelRNG) (areaSample, bool) {
+	u := 2*rng.float32() - 1
+	v := 2*rng.float32() - 1
+	if l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) {
+		return areaSample{}, false
+	}
+	dir, right := areaLightAxes(l.Direction, l.Right)
+	up := right.Cross(dir)
+	halfW, halfH := 0.5*l.Width, 0.5*l.Height
+	rel := pos.Sub(l.Position)
+	// One-sided: only points in front of the emitting face are lit.
+	if rel.Dot(dir) <= 0 {
+		return areaSample{}, false
+	}
+	window := float32(1)
+	if l.Range > 0 {
+		cu := math3d.Clamp(rel.Dot(right), -halfW, halfW)
+		cv := math3d.Clamp(rel.Dot(up), -halfH, halfH)
+		closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
+		ratio := closest.Sub(pos).Len() / l.Range
+		ratio2 := ratio * ratio
+		w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
+		window = w * w
+		if window <= 0 {
+			return areaSample{}, false
+		}
+	}
+	q := l.Position.Add(right.Scale(u * halfW)).Add(up.Scale(v * halfH))
+	delta := q.Sub(pos)
+	distSq := delta.LenSq()
+	if distSq <= 1e-12 {
+		return areaSample{}, false
+	}
+	dist := float32(math.Sqrt(float64(distSq)))
+	toLight := delta.Scale(1 / dist)
+	cosEmit := -dir.Dot(toLight)
+	if cosEmit <= 0 {
+		return areaSample{}, false
+	}
+	return areaSample{toLight: toLight, dist: dist, distSq: distSq, cosEmit: cosEmit, window: window}, true
 }
 
 // areaLightAxes returns an area light's unit emitting direction and its unit width axis made orthogonal to it, falling back to a fixed perpendicular axis when right is zero or parallel to dir, as render3d's area lights do.
@@ -1286,7 +1317,8 @@ func areaLightAxes(dir, right math3d.Vec3) (unitDir, unitRight math3d.Vec3) {
 	return unitDir, perp.Norm()
 }
 
-func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG) (math3d.Vec3, math3d.Vec3) {
+// pickEmissive draws three random numbers and picks a point q on an emissive triangle, choosing the triangle in proportion to its emitted flux.
+func (rt *rayTracer) pickEmissive(rng *texelRNG) (et emissiveTri, tri *bvhTriangle, q math3d.Vec3) {
 	u := rng.float32()
 	// Binary search CDF.
 	lo, hi := 0, len(rt.emissives)-1
@@ -1298,15 +1330,20 @@ func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG)
 			hi = mid
 		}
 	}
-	et := rt.emissives[lo]
-	tri := &rt.tris[et.triIdx]
-	mat := &rt.materials[tri.matIdx]
+	et = rt.emissives[lo]
+	tri = &rt.tris[et.triIdx]
 
 	// Uniform point on emissive triangle.
 	su0 := float32(math.Sqrt(float64(rng.float32())))
 	b0 := 1 - su0
 	b1 := rng.float32() * su0
-	q := tri.v0.Add(tri.e1.Scale(b1)).Add(tri.e2.Scale(1 - b0 - b1))
+	q = tri.v0.Add(tri.e1.Scale(b1)).Add(tri.e2.Scale(1 - b0 - b1))
+	return et, tri, q
+}
+
+func (rt *rayTracer) sampleDirectEmissive(pos, n, fn math3d.Vec3, rng *texelRNG) (math3d.Vec3, math3d.Vec3) {
+	et, tri, q := rt.pickEmissive(rng)
+	mat := &rt.materials[tri.matIdx]
 
 	delta := q.Sub(pos)
 	distSq := delta.LenSq()

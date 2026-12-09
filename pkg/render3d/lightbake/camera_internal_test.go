@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
 // cameraQuad returns a single-sided quad of half-size h in the plane z = 0 facing +Z.
@@ -67,48 +68,46 @@ func TestRenderCameraMissReturnsSkyWithoutAmbient(t *testing.T) {
 	}
 }
 
-// TestRenderCameraDirectLightMatchesLambert checks a diffuse plane under one directional light against the analytic albedo * intensity * cos(theta) / pi, the Lambertian term of the rasterizer's PBR shading.
-func TestRenderCameraDirectLightMatchesLambert(t *testing.T) {
-	albedo := math3d.Vec3{X: 0.8, Y: 0.5, Z: 0.25}
+// TestRenderCameraDirectLightMatchesEvaluatePBR checks a plane under one directional light, seen by an orthographic camera at an angle so every pixel has the same view direction, against render3d.EvaluatePBR times intensity times cos(theta): the rasterizer's shading of the same material and light, for a rough dielectric, a metal, a clearcoated plastic and a half-transmissive glass.
+func TestRenderCameraDirectLightMatchesEvaluatePBR(t *testing.T) {
 	const intensity, theta = 3, 0.6
-	scene := &Scene{
-		Meshes: []StaticMesh{{
-			Object:   "plane",
-			Mesh:     cameraQuad(10),
-			World:    math3d.Mat4Identity(),
-			Material: Material{BaseColor: albedo, Roughness: 1},
-		}},
-		Lights: []StaticLight{{
-			Kind:      LightDirectional,
-			Direction: math3d.Vec3{X: float32(math.Sin(theta)), Z: -float32(math.Cos(theta))},
-			Color:     math3d.Vec3One(),
-			Intensity: intensity,
-		}},
-	}
-	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(40), 1, 0.1, 100)
-	img, err := renderSceneCamera(scene, cam, CameraRenderOptions{Width: 4, Height: 4, Samples: 4, DirectOnly: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	k := float32(intensity * math.Cos(theta) / math.Pi)
-	want := albedo.Scale(k)
-	// With IOR 1 (F0 = 0) and v == l (V·H = 1), GGX specular and Fresnel vanish in render3d.EvaluatePBR, leaving only its Lambertian diffuse term.
 	toLight := math3d.Vec3{X: -float32(math.Sin(theta)), Z: float32(math.Cos(theta))}
-	pbrDiffuse := render3d.EvaluatePBR(math3d.Vec3{Z: 1}, toLight, toLight, render3d.PBRMaterial{BaseColor: albedo, Roughness: 1, IOR: 1}).Scale(float32(intensity * math.Cos(theta)))
-	const tol = 1e-5
-	if math.Abs(float64(pbrDiffuse.X-want.X)) > tol || math.Abs(float64(pbrDiffuse.Y-want.Y)) > tol || math.Abs(float64(pbrDiffuse.Z-want.Z)) > tol {
-		t.Fatalf("EvaluatePBR diffuse term = %v, want analytic %v within %g", pbrDiffuse, want, tol)
-	}
-	for i, c := range img.Pix {
-		if math.Abs(float64(c.X-want.X)) > tol || math.Abs(float64(c.Y-want.Y)) > tol || math.Abs(float64(c.Z-want.Z)) > tol {
-			t.Fatalf("pixel %d = %v, want %v within %g", i, c, want, tol)
-		}
+	view := math3d.Vec3{X: 0.5, Y: 0.3, Z: 1}.Norm()
+	cam := scene3d.NewOrthographicCamera(view.Scale(5), 1, 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	for name, mat := range map[string]Material{
+		"rough dielectric": {BaseColor: math3d.Vec3{X: 0.8, Y: 0.5, Z: 0.25}, Roughness: 1},
+		"gold":             {BaseColor: math3d.Vec3{X: 1, Y: 0.77, Z: 0.34}, Metallic: 1, Roughness: 0.3},
+		"clearcoat":        {BaseColor: math3d.Vec3{X: 0.6, Y: 0.05, Z: 0.05}, Roughness: 0.6, Clearcoat: 1, ClearcoatRoughness: 0.2},
+		"glass":            {BaseColor: math3d.Vec3One(), Roughness: 0.4, Transmission: 0.5, IOR: 1.5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scene := &Scene{
+				Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: mat}},
+				Lights: []StaticLight{{Kind: LightDirectional, Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}},
+			}
+			img, err := renderSceneCamera(scene, cam, CameraRenderOptions{Width: 4, Height: 4, Samples: 4, DirectOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pbr := render3d.PBRMaterial{BaseColor: mat.BaseColor, Metallic: mat.Metallic, Roughness: mat.Roughness, Clearcoat: mat.Clearcoat, ClearcoatRoughness: mat.ClearcoatRoughness, Transmission: mat.Transmission, IOR: mat.IOR}
+			want := render3d.EvaluatePBR(math3d.Vec3{Z: 1}, view, toLight, pbr).Scale(float32(intensity * math.Cos(theta)))
+			for i, c := range img.Pix {
+				if relErr(c.X, want.X) > 1e-4 || relErr(c.Y, want.Y) > 1e-4 || relErr(c.Z, want.Z) > 1e-4 {
+					t.Fatalf("pixel %d = %v, want EvaluatePBR's %v", i, c, want)
+				}
+			}
+		})
 	}
 }
 
-// cornerScene is a floor, a red wall, an emissive panel and an area light under a gradient sky, so every lighting path contributes noise.
+// cornerScene is a floor, a red wall, an emissive panel, a gold and a glass sphere and an area light under a gradient sky, so every lighting path and lobe contributes noise.
 func cornerScene() *Scene {
 	floor := cameraQuad(2)
+	sphere, err := scenemodel.PrimitiveMesh("sphere")
+	if err != nil {
+		panic(err)
+	}
 	rotX := math3d.RotateX(-math.Pi / 2)
 	rotY := math3d.RotateY(math.Pi / 2)
 	return &Scene{
@@ -116,6 +115,8 @@ func cornerScene() *Scene {
 			{Object: "floor", Mesh: floor, World: rotX, Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}}},
 			{Object: "wall", Mesh: floor, World: math3d.Translate(math3d.Vec3{X: -1}).Mul(rotY), Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.1, Z: 0.1}}},
 			{Object: "lamp", Mesh: cameraQuad(0.3), World: math3d.Translate(math3d.Vec3{Y: 1.5}).Mul(math3d.RotateX(math.Pi / 2)), Material: Material{Emissive: math3d.Vec3{X: 4, Y: 4, Z: 3}, DoubleSided: true}},
+			{Object: "gold", Mesh: sphere, World: math3d.Translate(math3d.Vec3{X: 0.2, Y: 0.3, Z: 0.4}).Mul(math3d.Scale(math3d.Vec3{X: 0.6, Y: 0.6, Z: 0.6})), Material: Material{BaseColor: math3d.Vec3{X: 1, Y: 0.77, Z: 0.34}, Metallic: 1, Roughness: 0.2, Clearcoat: 0.5}},
+			{Object: "glass", Mesh: sphere, World: math3d.Translate(math3d.Vec3{X: -0.4, Y: 0.3, Z: 0.6}).Mul(math3d.Scale(math3d.Vec3{X: 0.6, Y: 0.6, Z: 0.6})), Material: Material{BaseColor: math3d.Vec3One(), Roughness: 0.1, Transmission: 1, IOR: 1.5}},
 		},
 		Lights: []StaticLight{
 			{Kind: LightPoint, Position: math3d.Vec3{X: 1, Y: 1, Z: 1}, Color: math3d.Vec3One(), Intensity: 4},

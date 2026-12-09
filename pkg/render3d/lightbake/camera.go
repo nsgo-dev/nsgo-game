@@ -32,7 +32,7 @@ type CameraRenderOptions struct {
 	Width, Height int
 	// Samples is the number of jittered primary rays per pixel (default 64, at most MaxCameraSamples).
 	Samples int
-	// Bounces is the number of indirect diffuse bounces after the first hit (default 3, at most MaxCameraBounces). Set DirectOnly to trace no indirect light.
+	// Bounces is the number of directions sampled after the first hit (default 3, at most MaxCameraBounces); seeing through a glass sphere takes two. Set DirectOnly to trace no indirect light.
 	Bounces int
 	// DirectOnly skips indirect bounces: each hit is lit by lights and emissive surfaces only.
 	DirectOnly bool
@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are Lambertian: a pixel's radiance is the surface's emission plus its diffuse albedo times the irradiance / pi from lights, emissive surfaces and Bounces diffuse bounces, matching the diffuse term of the rasterizer's PBR shading. A primary ray that hits nothing returns the sky without the environment's ambient term. Specular and metallic reflection, transmission and alpha, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Textures other than the base color, anisotropy, rim and backlight, alpha, volume absorption, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -198,7 +198,8 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		}
 		forEachWorldTriangle(sm.Mesh, world, func(_ int, _ [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
-			tri.doubleSided = sm.Material.DoubleSided
+			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
+			tri.doubleSided = sm.Material.DoubleSided || sm.Material.Transmission > 0
 			tri.origIdx = len(tris)
 			tris = append(tris, tri)
 		})
@@ -268,27 +269,268 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 	return sum.Scale(1 / float32(opts.Samples))
 }
 
-// cameraRadiance returns the outgoing radiance toward the camera along primary ray r: emission plus diffuse albedo times irradiance / pi, which evalDirectLights, sampleDirectEmissive and traceIndirectPath already estimate.
+// cameraRadiance returns the radiance arriving at the camera along primary ray r. At each of up to bounces+1 surface hits it adds the surface's emission and next-event estimates of the lights and emissive surfaces through the reflection lobes render3d.EvaluatePBR shades, then samples the next direction from those lobes or, on a transmissive surface, refracts. Emitters a sampled direction reaches are weighted against light sampling by the power heuristic, the sky ends the path, and contributions after a diffuse bounce are clamped like bakes.
 func (rt *rayTracer) cameraRadiance(r Ray, bounces int, rng *texelRNG) math3d.Vec3 {
-	hit, ok := rt.bvh.Intersect(r, 0, float32(math.Inf(1)))
-	if !ok {
-		return rt.sky.background(r.Dir)
-	}
-	mat := &rt.materials[hit.MatIdx]
-	irr, _, _ := rt.evalDirectLights(hit.Pos, hit.Normal, hit.FaceNormal)
-	if len(rt.emissives) > 0 {
-		ec, _ := rt.sampleDirectEmissive(hit.Pos, hit.Normal, hit.FaceNormal, rng)
-		irr = irr.Add(ec)
-	}
-	ac, _, _ := rt.sampleAreaLights(hit.Pos, hit.Normal, hit.FaceNormal, rng)
-	irr = irr.Add(ac)
-	if bounces > 0 {
-		dir := sampleCosineHemisphere(hit.Normal, rng.float32(), rng.float32())
-		if dir.Dot(hit.FaceNormal) <= 0 {
-			dir = sampleCosineHemisphere(hit.FaceNormal, rng.float32(), rng.float32())
+	var radiance math3d.Vec3
+	throughput := math3d.Vec3One()
+	// bsdfPdf is the solid-angle density of the direction r was sampled in, for weighting emitters it reaches; 0 means light sampling could not have produced it (a camera ray or a refraction), so they count in full.
+	var bsdfPdf float32
+	diffused := false
+	add := func(c math3d.Vec3) {
+		c = mulVec3(throughput, c)
+		if diffused {
+			c = clampRadianceMax(c, maxIndirectClamp)
 		}
-		ind := rt.traceIndirectPath(hit.Pos.Add(hit.FaceNormal.Scale(rayNormalBias)), dir, bounces, rng)
-		irr = irr.Add(clampRadianceMax(ind, maxIndirectClamp))
+		radiance = radiance.Add(c)
 	}
-	return mat.Emissive.Add(mulVec3(rt.diffuseAlbedo(hit.MatIdx, hit.UV0), irr))
+	for depth := 0; ; depth++ {
+		tMin := float32(shadowTMin)
+		if depth == 0 {
+			tMin = 0
+		}
+		hit, ok := rt.bvh.Intersect(r, tMin, float32(math.Inf(1)))
+		// Area lights are invisible to camera rays, as in the rasterizer, but show in reflections and refractions.
+		if depth > 0 {
+			tMax := float32(math.Inf(1))
+			if ok {
+				tMax = hit.T
+			}
+			add(rt.areaLightsAlong(r, tMax, bsdfPdf))
+		}
+		if !ok {
+			if depth == 0 {
+				return rt.sky.background(r.Dir)
+			}
+			add(rt.sky.eval(r.Dir))
+			break
+		}
+		mat := &rt.materials[hit.MatIdx]
+		tri := &rt.tris[hit.TriIdx]
+		backFace := tri.faceNormal.Dot(r.Dir) > 0
+		if mat.Emissive != (math3d.Vec3{}) && (!backFace || mat.DoubleSided) {
+			if depth == 0 || bsdfPdf == 0 {
+				add(mat.Emissive)
+			} else {
+				add(mat.Emissive.Scale(powerHeuristic(bsdfPdf, rt.emissiveHitPdf(tri, mat, r.Dir, hit.T))))
+			}
+		}
+		v := r.Dir.Scale(-1)
+		n, fn := hit.Normal, hit.FaceNormal
+		if n.Dot(v) <= 0 {
+			n = fn
+		}
+		if mat.Transmission > 0 && backFace && !mat.DoubleSided {
+			// Inside a transmissive solid: a smooth or rough dielectric boundary back out, reflecting by exact Fresnel (all of it under total internal reflection).
+			if depth >= bounces {
+				break
+			}
+			alpha := ggxAlpha(mat.Roughness)
+			h := sampleGGXVisibleNormal(n, v, alpha, rng.float32(), rng.float32())
+			ior := effectiveIOR(mat.IOR)
+			var l math3d.Vec3
+			if rng.float32() < fresnelDielectric(v.Dot(h), 1/ior) {
+				l = reflectDir(v, h)
+				if l.Dot(fn) <= 0 {
+					break
+				}
+				r = Ray{Origin: hit.Pos.Add(fn.Scale(rayNormalBias)), Dir: l}
+			} else {
+				t, ok := refractDir(v, h, ior)
+				if !ok || t.Dot(fn) >= 0 {
+					break
+				}
+				l = t
+				r = Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: l}
+			}
+			throughput = throughput.Scale(smithG1(float32(math.Abs(float64(n.Dot(l)))), alpha))
+			bsdfPdf = 0
+			continue
+		}
+
+		base := rt.baseColor(hit.MatIdx, hit.UV0)
+		s := newSurface(mat, base, n.Dot(v))
+		// The last vertex samples no further direction, so light sampling there carries the whole estimate.
+		add(rt.directLight(hit.Pos, n, fn, v, &s, depth < bounces, rng))
+		if depth >= bounces {
+			break
+		}
+		u := rng.float32()
+		u1, u2 := rng.float32(), rng.float32()
+		if u < s.pTrans {
+			// Refract into the surface through a GGX microfacet normal seen from v.
+			h := sampleGGXVisibleNormal(n, v, s.alpha, u1, u2)
+			t, ok := refractDir(v, h, 1/effectiveIOR(mat.IOR))
+			if !ok || t.Dot(fn) >= 0 {
+				break
+			}
+			w := s.transmissionWeight(v, h).Scale(smithG1(-n.Dot(t), s.alpha) / s.pTrans)
+			throughput = mulVec3(throughput, w)
+			r = Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: t}
+			bsdfPdf = 0
+		} else {
+			l, diffuse := s.sampleReflect(n, v, u-s.pTrans, u1, u2)
+			ndotl := n.Dot(l)
+			if ndotl <= 0 || l.Dot(fn) <= 0 {
+				break
+			}
+			pdf := s.pdfReflect(n, v, l)
+			if !(pdf > 0) {
+				break
+			}
+			throughput = mulVec3(throughput, s.evalReflect(n, v, l).Scale(ndotl/pdf))
+			r = Ray{Origin: hit.Pos.Add(fn.Scale(rayNormalBias)), Dir: l}
+			bsdfPdf = pdf
+			diffused = diffused || diffuse
+		}
+		if throughput.X < 1e-4 && throughput.Y < 1e-4 && throughput.Z < 1e-4 {
+			break
+		}
+	}
+	return radiance
+}
+
+// baseColor returns material matIdx's linear base color times its base color texture at uv0.
+func (rt *rayTracer) baseColor(matIdx int, uv0 math3d.Vec2) math3d.Vec3 {
+	m := &rt.materials[matIdx]
+	c := m.BaseColor
+	if matIdx < len(rt.texs) && rt.texs[matIdx] != nil {
+		c = mulVec3(c, rt.texs[matIdx].sample(uv0))
+	} else if m.BaseColorTexture != nil {
+		c = mulVec3(c, sampleSRGBImage(m.BaseColorTexture, uv0))
+	}
+	return math3d.Vec3{X: max(c.X, 0), Y: max(c.Y, 0), Z: max(c.Z, 0)}
+}
+
+// directLight returns the radiance toward v that the lights and emissive surfaces reflect at pos through s's reflection lobes: punctual lights exactly, and one sample of each area light and of the emissive surfaces, weighted against BSDF sampling by the power heuristic when mis is set (the path goes on from pos).
+func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, mis bool, rng *texelRNG) math3d.Vec3 {
+	weight := func(lightPdf, bsdfPdf float32) float32 {
+		if !mis {
+			return 1
+		}
+		return powerHeuristic(lightPdf, bsdfPdf)
+	}
+	var out math3d.Vec3
+	origin := pos.Add(fn.Scale(rayNormalBias))
+	for i := range rt.lights {
+		l := &rt.lights[i]
+		if l.Kind == LightArea {
+			as, ok := sampleAreaLight(l, pos, rng)
+			if !ok {
+				continue
+			}
+			ndotl := n.Dot(as.toLight)
+			if ndotl <= 0 || as.toLight.Dot(fn) <= 0 {
+				continue
+			}
+			if rt.bvh.Occluded(Ray{Origin: origin, Dir: as.toLight}, shadowTMin, max(as.dist-rayNormalBias, shadowTMin)) {
+				continue
+			}
+			// Point density 1 / area turns into solid angle as d^2 / (area * cos(emitter)), and radiance is Intensity / area, so area cancels.
+			lightPdf := as.distSq / (l.Width * l.Height * as.cosEmit)
+			w := weight(lightPdf, s.pdfReflect(n, v, as.toLight))
+			f := s.evalReflect(n, v, as.toLight)
+			k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * w
+			out = out.Add(mulVec3(f, l.Color.Scale(k)))
+			continue
+		}
+		toLight, atten, maxT, ok := punctualLight(l, pos)
+		if !ok {
+			continue
+		}
+		ndotl := n.Dot(toLight)
+		if ndotl <= 0 || toLight.Dot(fn) <= 0 {
+			continue
+		}
+		if rt.bvh.Occluded(Ray{Origin: origin, Dir: toLight}, shadowTMin, maxT) {
+			continue
+		}
+		out = out.Add(mulVec3(s.evalReflect(n, v, toLight), l.Color.Scale(l.Intensity*atten*ndotl)))
+	}
+	if len(rt.emissives) > 0 {
+		et, tri, q := rt.pickEmissive(rng)
+		mat := &rt.materials[tri.matIdx]
+		delta := q.Sub(pos)
+		distSq := delta.LenSq()
+		if distSq < 1e-6 {
+			return out
+		}
+		dist := float32(math.Sqrt(float64(distSq)))
+		lDir := delta.Scale(1 / dist)
+		ndotl := n.Dot(lDir)
+		cosEmit := -tri.faceNormal.Dot(lDir)
+		if tri.doubleSided {
+			cosEmit = float32(math.Abs(float64(cosEmit)))
+		}
+		if ndotl <= 0 || lDir.Dot(fn) <= 0 || cosEmit <= 0 {
+			return out
+		}
+		if maxT := dist - rayNormalBias*2; maxT > shadowTMin && rt.bvh.Occluded(Ray{Origin: origin, Dir: lDir}, shadowTMin, maxT) {
+			return out
+		}
+		pdfA := max(et.pdfA, 1e-12)
+		lightPdf := pdfA * distSq / cosEmit
+		w := weight(lightPdf, s.pdfReflect(n, v, lDir))
+		k := ndotl * cosEmit / max(distSq, 1e-4) / pdfA * w
+		out = out.Add(clampRadiance(mulVec3(s.evalReflect(n, v, lDir), mat.Emissive.Scale(k))))
+	}
+	return out
+}
+
+// emissiveHitPdf returns the solid-angle density with which directLight would have sampled the point at distance t along dir on emissive triangle tri.
+func (rt *rayTracer) emissiveHitPdf(tri *bvhTriangle, mat *Material, dir math3d.Vec3, t float32) float32 {
+	if rt.totalEmissiveFlux <= 0 {
+		return 0
+	}
+	lum := luminance(mat.Emissive)
+	if !(lum > 1e-6) || !(tri.area > 1e-8) {
+		return 0
+	}
+	cosEmit := float32(math.Abs(float64(tri.faceNormal.Dot(dir))))
+	if cosEmit <= 1e-6 {
+		return 0
+	}
+	return lum / rt.totalEmissiveFlux * t * t / cosEmit
+}
+
+// areaLightsAlong returns the radiance of the area lights whose emitting face ray r reaches before tMax, weighted against directLight's sampling of them by the power heuristic when bsdfPdf is the density r was sampled with.
+func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32) math3d.Vec3 {
+	var out math3d.Vec3
+	for i := range rt.lights {
+		l := &rt.lights[i]
+		if l.Kind != LightArea || l.Intensity <= 0 || !(l.Width > 0) || !(l.Height > 0) {
+			continue
+		}
+		dir, right := areaLightAxes(l.Direction, l.Right)
+		cosEmit := -dir.Dot(r.Dir)
+		if cosEmit <= 1e-6 {
+			continue
+		}
+		t := l.Position.Sub(r.Origin).Dot(dir) / dir.Dot(r.Dir)
+		if !(t > shadowTMin) || t >= tMax {
+			continue
+		}
+		p := r.Origin.Add(r.Dir.Scale(t))
+		rel := p.Sub(l.Position)
+		halfW, halfH := 0.5*l.Width, 0.5*l.Height
+		if float32(math.Abs(float64(rel.Dot(right)))) > halfW || float32(math.Abs(float64(rel.Dot(right.Cross(dir))))) > halfH {
+			continue
+		}
+		window := float32(1)
+		if l.Range > 0 {
+			// The rasterizer's window at the closest point of the rectangle to the shaded point, which is where the ray started.
+			o := r.Origin.Sub(l.Position)
+			up := right.Cross(dir)
+			closest := l.Position.Add(right.Scale(math3d.Clamp(o.Dot(right), -halfW, halfW))).Add(up.Scale(math3d.Clamp(o.Dot(up), -halfH, halfH)))
+			ratio := closest.Sub(r.Origin).Len() / l.Range
+			ratio2 := ratio * ratio
+			w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
+			window = w * w
+		}
+		w := float32(1)
+		if bsdfPdf > 0 {
+			w = powerHeuristic(bsdfPdf, t*t/(l.Width*l.Height*cosEmit))
+		}
+		out = out.Add(l.Color.Scale(l.Intensity / (l.Width * l.Height) * window * w))
+	}
+	return out
 }

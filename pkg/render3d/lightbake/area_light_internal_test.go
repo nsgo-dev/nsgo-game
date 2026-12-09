@@ -8,11 +8,11 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 )
 
-// renderPlaneCenter path-traces the middle of a diffuse plane at z = 0 facing +Z, lit only by lights, through a 1x1 orthographic camera 0.02 m wide, and returns the pixel's radiance.
+// renderPlaneCenter path-traces the middle of a diffuse plane at z = 0 facing +Z, lit only by lights, through a 1x1 orthographic camera 0.02 m wide, and returns the pixel's radiance. With IOR 1 (F0 = 0) and lights near the view direction, Fresnel and GGX specular vanish, leaving the Lambertian term.
 func renderPlaneCenter(t *testing.T, albedo math3d.Vec3, lights []StaticLight, samples int) math3d.Vec3 {
 	t.Helper()
 	scene := &Scene{
-		Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: Material{BaseColor: albedo, Roughness: 1}}},
+		Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(10), World: math3d.Mat4Identity(), Material: Material{BaseColor: albedo, Roughness: 1, IOR: 1}}},
 		Lights: lights,
 	}
 	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 0.5}, 0.02, 1, 0.1, 100)

@@ -1,0 +1,3 @@
+### Added
+
+- `lightbake`: `RenderCamera` and `game render -renderer pathtrace` shade the rasterizer's metallic-roughness BSDF instead of Lambertian surfaces, so metals reflect instead of rendering black, `clearcoat` adds its coat highlight, and `transmission` with `ior` refracts through glass instead of rendering an opaque white surface; lights are shaded through `render3d.EvaluatePBR`, further directions are importance-sampled from the diffuse, GGX specular, clearcoat and transmission lobes with multiple importance sampling against the lights, the new `Material.Clearcoat`, `ClearcoatRoughness`, `Transmission` and `IOR` carry the material, and lightmap bakes stay diffuse and unchanged (#3759).

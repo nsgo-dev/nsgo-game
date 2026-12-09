@@ -312,14 +312,18 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 	}, nil
 }
 
-// partMaterial converts a built part's material into the tracer's Lambertian Material.
+// partMaterial converts a built part's material into the tracer's Material.
 func partMaterial(p *scenemodel.Part) Material {
 	mat := Material{
-		BaseColor:   p.Material.BaseColor.XYZ(),
-		Metallic:    p.Material.Metallic,
-		Roughness:   p.Material.Roughness,
-		Emissive:    p.Material.Emissive,
-		DoubleSided: p.Material.DoubleSided,
+		BaseColor:          p.Material.BaseColor.XYZ(),
+		Metallic:           p.Material.Metallic,
+		Roughness:          p.Material.Roughness,
+		Clearcoat:          p.Material.Clearcoat,
+		ClearcoatRoughness: p.Material.ClearcoatRoughness,
+		Transmission:       p.Material.Transmission,
+		IOR:                p.Material.IOR,
+		Emissive:           p.Material.Emissive,
+		DoubleSided:        p.Material.DoubleSided,
 	}
 	if p.Material.BaseColorTexture != nil {
 		mat.BaseColorTexture = p.Material.BaseColorTexture.Image

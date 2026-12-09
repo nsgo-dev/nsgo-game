@@ -381,7 +381,7 @@ func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
 		t.Fatalf("penumbra samples %d (size 0.4) and %d (size 2.4): want the larger light's penumbra over three times as wide", ps, pl)
 	}
 
-	// The rasterizer shades area lights without shadows, so compare where the cube does not shadow the floor, averaging 3x3 pixels. Its diffuse term is weighted by 1 - F (F0 = 0.04) and it adds GGX specular, which the Lambertian tracer lacks; those account for up to about 5% here.
+	// The rasterizer shades area lights without shadows, so compare where the cube does not shadow the floor, averaging 3x3 pixels. Its specular term is Karis' representative-point approximation, which accounts for the few percent left.
 	traced := render(2.4, 60, true)
 	built := buildCornerScene(t, fmt.Sprintf(areaShadowSceneYAML, 2.4, 2.4, 60.0))
 	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
@@ -404,8 +404,8 @@ func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
 			}
 		}
 		t.Logf("floor at %v: pathtrace %.4f, raster %.4f", p, tr/9, r/9)
-		if d := tr/r - 1; d > 0.07 || d < -0.07 {
-			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 7%%", p, tr/9, r/9)
+		if d := tr/r - 1; d > 0.04 || d < -0.04 {
+			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 4%%", p, tr/9, r/9)
 		}
 	}
 }
@@ -418,5 +418,123 @@ func TestRenderCameraReportsUnsupportedLightKinds(t *testing.T) {
 	_, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: 1, Height: 1})
 	if err == nil || !strings.Contains(err.Error(), `"panel"`) || !strings.Contains(err.Error(), `"laser"`) {
 		t.Fatalf("err = %v, want an error naming the light and its kind", err)
+	}
+}
+
+// materialSphereSceneYAML is a sphere with materials/ball.material.yaml in front of a backdrop wall, lit by one directional light from the upper left that throws the sphere's shadow off the part of the wall seen through or around it (issue #3759).
+const materialSphereSceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: wall
+        mesh: box
+        posZ: -3.1
+        scaleX: 14
+        scaleY: 14
+        scaleZ: 0.2
+        material: materials/wall.material.yaml
+      - id: ball
+        mesh: sphere
+        material: materials/ball.material.yaml
+      - id: sun
+        rotX: -0.45
+        rotY: -0.9
+        light:
+          kind: directional
+          intensity: 3
+`
+
+// TestRenderCameraMaterialsMatchRasterizer renders a metal, a plastic, a clearcoated and a glass sphere under one directional light with RenderCamera and the rasterizer, and checks that the sphere's mean luminance relative to the lit wall beside it, and its red-to-green balance, agree between the two. Metal, plastic and clearcoat render direct light only, since the rasterizer adds no indirect light without an environment; glass traces 4 bounces to refract through the sphere to the wall.
+func TestRenderCameraMaterialsMatchRasterizer(t *testing.T) {
+	const w, h = 96, 96
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(28), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	luminance := func(c math3d.Vec3) float32 { return 0.2126*c.X + 0.7152*c.Y + 0.0722*c.Z }
+	// The sphere's disk on screen, shrunk to 80% of its radius so silhouette pixels, which the renderers antialias differently, stay out.
+	center, _, _ := cam.WorldToScreen(math3d.Vec3{}, w, h)
+	edge, _, _ := cam.WorldToScreen(math3d.Vec3{X: 0.5}, w, h)
+	radius := 0.8 * (edge.X - center.X)
+	type stats struct {
+		ball math3d.Vec3
+		wall float32
+	}
+	measure := func(at func(x, y int) math3d.Vec3) stats {
+		var s stats
+		var n float32
+		for y := range h {
+			for x := range w {
+				dx, dy := float32(x)+0.5-center.X, float32(y)+0.5-center.Y
+				if dx*dx+dy*dy < radius*radius {
+					s.ball = s.ball.Add(at(x, y))
+					n++
+				}
+			}
+		}
+		s.ball = s.ball.Scale(1 / n)
+		// A 5x5 patch of wall to the sphere's upper left, out of its shadow.
+		wx, wy := int(center.X-1.6*radius), int(center.Y-1.6*radius)
+		for y := wy - 2; y <= wy+2; y++ {
+			for x := wx - 2; x <= wx+2; x++ {
+				s.wall += luminance(at(x, y)) / 25
+			}
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		name, material string
+		bounces        int
+	}{
+		{"gold", "baseColor: '#ffc356'\nmetallic: 1\nroughness: 0.35\n", 0},
+		{"plastic", "baseColor: '#c0201a'\nroughness: 0.4\n", 0},
+		{"clearcoat", "baseColor: '#1a40c0'\nroughness: 0.7\nclearcoat: 1\nclearcoatRoughness: 0.15\n", 0},
+		{"glass", "baseColor: '#ffffff'\nroughness: 0.05\ntransmission: 1\nior: 1.5\n", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mfs := fstest.MapFS{
+				"materials/wall.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#b0b0b0'\nroughness: 1\n")},
+				"materials/ball.material.yaml": {Data: []byte("type: material\nversion: 1\n" + tc.material)},
+			}
+			doc, err := sceneformat.Parse([]byte(materialSphereSceneYAML))
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err := scenemodel.Build(doc, scene3d.NewNode(""), scenemodel.NewAssets(mfs))
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 16, DirectOnly: true, Seed: 9}
+			if tc.bounces > 0 {
+				opts = lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 128, Bounces: tc.bounces, Seed: 9}
+			}
+			traced, err := lightbake.RenderCamera(built, cam, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ir.Close()
+			raster, err := ir.RenderLinear(cam)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ts := measure(traced.At)
+			rs := measure(func(x, y int) math3d.Vec3 {
+				c := raster.At(x, y)
+				return math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}
+			})
+			tracedRatio, rasterRatio := luminance(ts.ball)/ts.wall, luminance(rs.ball)/rs.wall
+			t.Logf("sphere/wall luminance: pathtrace %.3f, raster %.3f (%+.1f%%); sphere red/green: pathtrace %.3f, raster %.3f", tracedRatio, rasterRatio, 100*(tracedRatio/rasterRatio-1), ts.ball.X/ts.ball.Y, rs.ball.X/rs.ball.Y)
+			if !(tracedRatio > 0.05) {
+				t.Fatalf("pathtraced sphere/wall luminance %.3f: the sphere renders black", tracedRatio)
+			}
+			if d := tracedRatio/rasterRatio - 1; d > 0.05 || d < -0.05 {
+				t.Errorf("sphere/wall luminance: pathtrace %.3f, raster %.3f, want within 5%%", tracedRatio, rasterRatio)
+			}
+			if d := (ts.ball.X/ts.ball.Y)/(rs.ball.X/rs.ball.Y) - 1; d > 0.05 || d < -0.05 {
+				t.Errorf("sphere red/green: pathtrace %.3f, raster %.3f, want within 5%%", ts.ball.X/ts.ball.Y, rs.ball.X/rs.ball.Y)
+			}
+		})
 	}
 }
