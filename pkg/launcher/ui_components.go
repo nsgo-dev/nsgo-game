@@ -9,6 +9,31 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
+// componentsPageShell memoizes the Components view against unrelated global state bumps
+// (such as background downloads, build log appends, or toast updates) so remote UI kit
+// screenshots and embedded artwork previews never flash or remount unnecessarily.
+func componentsPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
+	viewKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		cs := l.Components()
+		copied := l.CopiedTarget()
+		if !strings.HasPrefix(copied, "comp") && !strings.HasPrefix(copied, "readme") {
+			copied = ""
+		}
+		return fmt.Sprintf("%v|%s|%s|%s|%s|%s|%s|%v|%s|%s|%d|%d|%s|%d",
+			cx.Env().Dark(), l.Theme(), l.Language(),
+			cs.Kind, cs.Surface, cs.Query, cs.SelectedID,
+			cs.Loading, cs.BusyID, cs.TargetProjectID,
+			cs.AllCount, len(cs.Installed), copied, len(cs.Items),
+		)
+	})
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = viewKey.Get()
+		applyPalette(cx.Env().Dark())
+		return componentsView(l)
+	})
+}
+
 func componentsView(l *Launcher) core.Node {
 	cs := l.Components()
 	lang := l.Language()

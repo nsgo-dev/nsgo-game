@@ -220,6 +220,18 @@ func LauncherView(cx *core.Scope, l *Launcher) core.Node {
 												if strings.HasSuffix(route, ":"+string(ViewKiln)) {
 													return kilnPageShell(cx, rev, l)
 												}
+												if strings.HasSuffix(route, ":"+string(ViewCommunity)) {
+													return communityPageShell(cx, rev, l)
+												}
+												if strings.Contains(route, ":community:") {
+													return communityDetailShell(cx, rev, l)
+												}
+												if strings.HasSuffix(route, ":"+string(ViewComponents)) {
+													return componentsPageShell(cx, rev, l)
+												}
+												if strings.HasSuffix(route, ":"+string(ViewLibrary)) {
+													return libraryPageShell(cx, rev, l)
+												}
 												return core.Dynamic(func(cx *core.Scope) core.Node {
 													_ = rev.Get()
 													applyPalette(cx.Env().Dark())

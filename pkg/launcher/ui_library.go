@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -17,6 +18,32 @@ func libraryGameCover(game LibraryGame, style core.Style) core.Node {
 		}
 	}
 	return coverArtCanvas(game.ID, game.AccentColor, style)
+}
+
+// libraryPageShell mounts the Game Library grid with memoized card covers so live download
+// progress ticks only update the downloading card's status, progress bar, and button without
+// flickering or remounting cover images.
+func libraryPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
+	gridKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		games := l.FilteredGames()
+		var b strings.Builder
+		fmt.Fprintf(&b, "%v|%s|%s|%s|%s|%d|",
+			cx.Env().Dark(), l.Theme(), l.Language(), l.LibraryTab(), l.JustPublished(), len(games),
+		)
+		for _, g := range games {
+			b.WriteString(g.ID)
+			b.WriteByte(':')
+			b.WriteString(g.CoverURL)
+			b.WriteByte(',')
+		}
+		return b.String()
+	})
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = gridKey.Get()
+		applyPalette(cx.Env().Dark())
+		return libraryGridViewLive(cx, rev, l)
+	})
 }
 
 func libraryView(l *Launcher) core.Node {
@@ -46,6 +73,10 @@ func gameActionSpec(l *Launcher, g LibraryGame) (stateTxt string, stateCol core.
 }
 
 func libraryGridView(l *Launcher) core.Node {
+	return libraryGridViewLive(nil, nil, l)
+}
+
+func libraryGridViewLive(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
 	activeTab := l.LibraryTab()
 	games := l.FilteredGames()
 	justPub := l.JustPublished()
@@ -72,7 +103,6 @@ func libraryGridView(l *Launcher) core.Node {
 	cards := make([]core.Node, 0, len(games))
 	for _, g := range games {
 		game := g
-		stTxt, stCol, actTxt, btnBg, btnFg, btnBorder := gameActionSpec(l, game)
 		coverKids := []core.Node{
 			libraryGameCover(game, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
 		}
@@ -83,76 +113,108 @@ func libraryGridView(l *Launcher) core.Node {
 			})
 		}
 
-		cardKids := []core.Node{
-			core.View{
-				TestID: "lib-cover-" + game.ID,
-				Style: core.Style{
-					Position:     core.Relative,
-					Width:        core.Pct(100),
-					Height:       core.Pt(250),
-					CornerRadius: 6,
-					Overflow:     core.Hidden,
-					Background:   colBg,
-					Cursor:       core.CursorPointer,
-					Transform:    core.Transform{Scale: 1, TranslateY: 0},
-					Transition:   trCard,
-					Hover:        &core.Style{Transform: core.Transform{Scale: 1.02, TranslateY: -2}},
-					Active:       &core.Style{Transform: core.Transform{Scale: 0.98}},
-				},
-				OnPress:  func(core.PressEvent) { l.OpenGameDetail(game.Title) },
-				Children: coverKids,
-			},
-			core.View{
-				Style: core.Style{Gap: 2},
-				Children: []core.Node{
-					core.View{
-						Style:   linkInteractiveStyle(),
-						OnPress: func(core.PressEvent) { l.OpenGameDetail(game.Title) },
-						Children: []core.Node{
-							core.Text{Content: game.Title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+		renderFooter := func(cur LibraryGame) core.Node {
+			stTxt, stCol, actTxt, btnBg, btnFg, btnBorder := gameActionSpec(l, cur)
+			kids := []core.Node{
+				core.View{
+					Style: core.Style{Gap: 2},
+					Children: []core.Node{
+						core.View{
+							Style:   linkInteractiveStyle(),
+							OnPress: func(core.PressEvent) { l.OpenGameDetail(cur.Title) },
+							Children: []core.Node{
+								core.Text{Content: cur.Title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+							},
 						},
+						core.Text{TestID: "lib-state-" + cur.ID, Content: stTxt, Style: core.Style{FontSize: 13, Color: stCol}},
 					},
-					core.Text{TestID: "lib-state-" + game.ID, Content: stTxt, Style: core.Style{FontSize: 13, Color: stCol}},
 				},
-			},
-		}
-		if game.State == GameDownloading || game.State == GamePaused {
-			pct := float32(game.Progress)
-			cardKids = append(cardKids, ui.Progress{
-				Value: func() float32 { return pct },
-				Label: l.tr("下载进度", "Download progress"),
-				Style: core.Style{Width: core.Pct(100)},
+			}
+			if cur.State == GameDownloading || cur.State == GamePaused {
+				pct := float32(cur.Progress)
+				kids = append(kids, ui.Progress{
+					Value: func() float32 { return pct },
+					Label: l.tr("下载进度", "Download progress"),
+					Style: core.Style{Width: core.Pct(100)},
+				})
+			}
+			kids = append(kids, ui.Button{
+				TestID:  "lib-action-" + cur.ID,
+				Text:    actTxt,
+				Variant: ui.ButtonGhost,
+				Color:   func() core.Color { return btnBg },
+				TextStyle: core.Style{
+					FontSize:   14,
+					FontWeight: 600,
+					Color:      btnFg,
+				},
+				Style: core.Style{
+					Width:        core.Pct(100),
+					Height:       core.Pt(38),
+					CornerRadius: 8,
+					BorderWidth:  1,
+					BorderColor:  btnBorder,
+					Cursor:       core.CursorPointer,
+					Transform:    core.Transform{Scale: 1},
+					Transition:   trFast,
+					Hover:        &core.Style{Background: hoverFillFor(btnBg), BorderColor: colHoverCardRim},
+					Active:       &core.Style{Transform: core.Transform{Scale: 0.97}, Opacity: core.Alpha(0.90)},
+				},
+				OnPress: func() { l.TriggerGameAction(cur.Title) },
 			})
+			return core.View{Style: core.Style{Gap: 10}, Children: kids}
 		}
-		cardKids = append(cardKids, ui.Button{
-			TestID:  "lib-action-" + game.ID,
-			Text:    actTxt,
-			Variant: ui.ButtonGhost,
-			Color:   func() core.Color { return btnBg },
-			TextStyle: core.Style{
-				FontSize:   14,
-				FontWeight: 600,
-				Color:      btnFg,
-			},
-			Style: core.Style{
-				Width:        core.Pct(100),
-				Height:       core.Pt(38),
-				CornerRadius: 8,
-				BorderWidth:  1,
-				BorderColor:  btnBorder,
-				Cursor:       core.CursorPointer,
-				Transform:    core.Transform{Scale: 1},
-				Transition:   trFast,
-				Hover:        &core.Style{Background: hoverFillFor(btnBg), BorderColor: colHoverCardRim},
-				Active:       &core.Style{Transform: core.Transform{Scale: 0.97}, Opacity: core.Alpha(0.90)},
-			},
-			OnPress: func() { l.TriggerGameAction(game.Title) },
-		})
+
+		var footerNode core.Node
+		if cx != nil && rev != nil {
+			gameID := game.ID
+			footerKey := core.NewMemo(cx, func() string {
+				_ = rev.Get()
+				for _, cur := range l.FilteredGames() {
+					if cur.ID == gameID {
+						return fmt.Sprintf("%v|%s|%v|%d", cx.Env().Dark(), l.Language(), cur.State, cur.Progress)
+					}
+				}
+				return ""
+			})
+			footerNode = core.Dynamic(func(cx *core.Scope) core.Node {
+				_ = footerKey.Get()
+				applyPalette(cx.Env().Dark())
+				for _, cur := range l.FilteredGames() {
+					if cur.ID == gameID {
+						return renderFooter(cur)
+					}
+				}
+				return renderFooter(game)
+			})
+		} else {
+			footerNode = renderFooter(game)
+		}
 
 		cards = append(cards, core.View{
-			TestID:   "lib-card-" + game.ID,
-			Style:    core.Style{MinWidth: core.Pt(0), Gap: 10},
-			Children: cardKids,
+			TestID: "lib-card-" + game.ID,
+			Style:  core.Style{MinWidth: core.Pt(0), Gap: 10},
+			Children: []core.Node{
+				core.View{
+					TestID: "lib-cover-" + game.ID,
+					Style: core.Style{
+						Position:     core.Relative,
+						Width:        core.Pct(100),
+						Height:       core.Pt(250),
+						CornerRadius: 6,
+						Overflow:     core.Hidden,
+						Background:   colBg,
+						Cursor:       core.CursorPointer,
+						Transform:    core.Transform{Scale: 1, TranslateY: 0},
+						Transition:   trCard,
+						Hover:        &core.Style{Transform: core.Transform{Scale: 1.02, TranslateY: -2}},
+						Active:       &core.Style{Transform: core.Transform{Scale: 0.98}},
+					},
+					OnPress:  func(core.PressEvent) { l.OpenGameDetail(game.Title) },
+					Children: coverKids,
+				},
+				footerNode,
+			},
 		})
 	}
 

@@ -3,19 +3,70 @@ package launcher
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-func communityView(l *Launcher) core.Node {
-	cs := l.Community()
-	if cs.HasSelected {
-		return communityDetailView(l, cs, cs.Selected)
+// communityGridBuilds tracks how many times the community showcase grid body is mounted
+// (observed by tests to ensure download ticks never remount card images).
+var communityGridBuilds atomic.Int64
+
+// communityPageShell mounts the Community Apps / Games showcase with memoized chrome
+// and grid scopes so download progress ticks, release probes, and toast updates never
+// tear down or flicker card screenshots and icons.
+func communityPageShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
+	chromeKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		cs := l.Community()
+		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%d|%s|%s|%s|%s",
+			cx.Env().Dark(), l.Theme(), l.Language(), l.Mode(),
+			cs.Loading, cs.AsOf, cs.AllCount,
+			cs.Kind, cs.Group, cs.Platform, cs.Sort,
+		)
+	})
+
+	gridKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		cs := l.Community()
+		var b strings.Builder
+		fmt.Fprintf(&b, "%v|%s|%s|%s|%v|%s|%d|",
+			cx.Env().Dark(), l.Theme(), l.Language(), l.Mode(),
+			cs.Loading, cs.Error, len(cs.Projects),
+		)
+		for _, p := range cs.Projects {
+			b.WriteString(p.Slug)
+			b.WriteByte(':')
+			fmt.Fprintf(&b, "%d,", p.Stars)
+		}
+		return b.String()
+	})
+
+	return core.View{
+		TestID: "view-community",
+		Style:  core.Style{Gap: 14},
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				_ = chromeKey.Get()
+				applyPalette(cx.Env().Dark())
+				return communityChromeView(l, l.Community())
+			}),
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				_ = gridKey.Get()
+				applyPalette(cx.Env().Dark())
+				cs := l.Community()
+				lang := l.Language()
+				zh := lang != LanguageEN
+				return communityGridBody(cx, rev, l, cs, lang, zh)
+			}),
+		},
 	}
+}
+
+func communityChromeView(l *Launcher, cs CommunityState) core.Node {
 	zh := l.Language() != LanguageEN
-	lang := l.Language()
 	isGameMode := l.Mode() == ModeGame
 
 	pageTitle := l.tr("社区应用", "Community Apps")
@@ -29,7 +80,6 @@ func communityView(l *Launcher) core.Node {
 		searchPlaceholder = l.tr("搜索社区游戏名称、作者、仓库或描述...", "Search community games, authors, repos...")
 	}
 
-	// Header
 	titleKids := []core.Node{
 		core.Text{Content: pageTitle, Style: core.Style{FontSize: 22, FontWeight: 600, Color: colText}},
 	}
@@ -66,7 +116,6 @@ func communityView(l *Launcher) core.Node {
 		},
 	}
 
-	// Filter bar: Search + Language segmented control + Sort select
 	kindSpecs := [][2]string{
 		{"all", l.tr("全部", "All")},
 		{"go", "Go"},
@@ -123,7 +172,6 @@ func communityView(l *Launcher) core.Node {
 		},
 	}
 
-	// Mode-specific filter chips: Platform chips in Game mode, App category chips in App mode.
 	totalInKind := 0
 	for _, n := range cs.GroupCounts {
 		totalInKind += n
@@ -186,11 +234,17 @@ func communityView(l *Launcher) core.Node {
 		Children: chipNodes,
 	}
 
-	// Body: Loading / Error / Empty / 3-column Showcase Grid
-	var body core.Node
+	return core.View{
+		Style:    core.Style{Gap: 14},
+		Children: []core.Node{header, filterRow, groupBar},
+	}
+}
+
+func communityGridBody(cx *core.Scope, rev *core.Signal[uint64], l *Launcher, cs CommunityState, lang Language, zh bool) core.Node {
+	communityGridBuilds.Add(1)
 	switch {
 	case cs.Loading && cs.AllCount == 0:
-		body = core.View{
+		return core.View{
 			TestID: "community-loading",
 			Style: core.Style{
 				Width:          core.Pct(100),
@@ -209,7 +263,7 @@ func communityView(l *Launcher) core.Node {
 			},
 		}
 	case cs.Error != "" && cs.AllCount == 0:
-		body = core.View{
+		return core.View{
 			TestID: "community-error",
 			Style: core.Style{
 				Width:          core.Pct(100),
@@ -231,7 +285,7 @@ func communityView(l *Launcher) core.Node {
 			},
 		}
 	case len(cs.Projects) == 0:
-		body = core.View{
+		return core.View{
 			TestID: "community-empty",
 			Style: core.Style{
 				Width:          core.Pct(100),
@@ -257,9 +311,24 @@ func communityView(l *Launcher) core.Node {
 	default:
 		cards := make([]core.Node, 0, len(cs.Projects))
 		for _, p := range cs.Projects {
-			cards = append(cards, communityProjectCard(l, cs, p, lang, zh))
+			var actionNode core.Node
+			if cx != nil && rev != nil {
+				proj := p
+				actionKey := core.NewMemo(cx, func() string {
+					_ = rev.Get()
+					return communityCardActionKey(l, proj, cx.Env().Dark())
+				})
+				actionNode = core.Dynamic(func(cx *core.Scope) core.Node {
+					_ = actionKey.Get()
+					applyPalette(cx.Env().Dark())
+					return communityCardAction(l, l.Community(), proj)
+				})
+			} else {
+				actionNode = communityCardAction(l, cs, p)
+			}
+			cards = append(cards, communityProjectCardWithAction(l, p, lang, zh, actionNode))
 		}
-		body = core.View{
+		return core.View{
 			TestID: "community-grid",
 			Style: core.Style{
 				Display:             core.DisplayGrid,
@@ -270,11 +339,110 @@ func communityView(l *Launcher) core.Node {
 			Children: cards,
 		}
 	}
+}
 
+func communityCardActionKey(l *Launcher, proj CommunityProject, dark bool) string {
+	cs := l.Community()
+	if inst, ok := cs.InstalledBySlug[proj.Slug]; ok {
+		return fmt.Sprintf("inst:%v:%s:%v", dark, l.Language(), inst.State)
+	}
+	if cs.DownloadingSlug == proj.Slug {
+		return fmt.Sprintf("dl:%v:%s:%s:%d", dark, l.Language(), cs.DownloadStage, cs.DownloadPercent)
+	}
+	if proj.supportsHostPC() {
+		rel, probed := cs.Releases[proj.Repo]
+		if !probed {
+			return fmt.Sprintf("pc-unprobed:%v:%s", dark, l.Language())
+		}
+		if rel.HostAsset != nil {
+			return fmt.Sprintf("pc-asset:%v:%s:%d", dark, l.Language(), rel.HostAsset.Size)
+		}
+	}
+	return fmt.Sprintf("visit:%v:%s", dark, l.Language())
+}
+
+// communityDetailShell mounts the Community detail view with persistent hero screenshot
+// and avatar so download progress updates only re-render the progress panel & action buttons.
+func communityDetailShell(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) core.Node {
+	staticKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		cs := l.Community()
+		tag := ""
+		if cs.HasSelected {
+			if rel, ok := cs.Releases[cs.Selected.Repo]; ok {
+				tag = rel.Tag
+			}
+		}
+		return fmt.Sprintf("%v|%s|%s|%s|%s",
+			cx.Env().Dark(), l.Theme(), l.Language(), cs.SelectedSlug, tag,
+		)
+	})
+
+	actionKey := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		cs := l.Community()
+		p := cs.Selected
+		instState := ""
+		if inst, ok := cs.InstalledBySlug[p.Slug]; ok {
+			instState = string(inst.State)
+		}
+		rel, probed := cs.Releases[p.Repo]
+		var assetSize int64
+		if rel.HostAsset != nil {
+			assetSize = rel.HostAsset.Size
+		}
+		dlMatch := cs.DownloadingSlug == p.Slug
+		dlPct, dlStage := 0, ""
+		var dlBytes, dlTotal int64
+		if dlMatch {
+			dlPct = cs.DownloadPercent
+			dlStage = cs.DownloadStage
+			dlBytes = cs.DownloadBytes
+			dlTotal = cs.DownloadTotal
+		}
+		return fmt.Sprintf("%v|%s|%s|%s|%v|%s|%d|%v|%s|%d|%d|%d|%s|%s",
+			cx.Env().Dark(), l.Theme(), l.Language(),
+			instState, probed, rel.Tag, assetSize,
+			dlMatch, dlStage, dlPct, dlBytes, dlTotal,
+			cs.CloningSlug, l.CopiedTarget(),
+		)
+	})
+
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = staticKey.Get()
+		applyPalette(cx.Env().Dark())
+		cs := l.Community()
+		if !cs.HasSelected {
+			return communityPageShell(cx, rev, l)
+		}
+		p := cs.Selected
+		dynamicSection := core.Dynamic(func(cx *core.Scope) core.Node {
+			_ = actionKey.Get()
+			applyPalette(cx.Env().Dark())
+			cur := l.Community()
+			if !cur.HasSelected {
+				return core.View{}
+			}
+			return communityDetailActionsAndProgress(l, cur, cur.Selected)
+		})
+		return communityDetailViewWithDynamic(l, cs, p, dynamicSection)
+	})
+}
+
+func communityView(l *Launcher) core.Node {
+	cs := l.Community()
+	if cs.HasSelected {
+		return communityDetailView(l, cs, cs.Selected)
+	}
+	lang := l.Language()
+	zh := lang != LanguageEN
 	return core.View{
-		TestID:   "view-community",
-		Style:    core.Style{Gap: 14},
-		Children: []core.Node{header, filterRow, groupBar, body},
+		TestID: "view-community",
+		Style:  core.Style{Gap: 14},
+		Children: []core.Node{
+			communityChromeView(l, cs),
+			communityGridBody(nil, nil, l, cs, lang, zh),
+		},
 	}
 }
 
@@ -333,7 +501,7 @@ func communityAvatarTile(p CommunityProject, size core.Points) core.Node {
 	}
 }
 
-func communityProjectCard(l *Launcher, cs CommunityState, p CommunityProject, lang Language, zh bool) core.Node {
+func communityProjectCardWithAction(l *Launcher, p CommunityProject, lang Language, zh bool, actionNode core.Node) core.Node {
 	proj := p
 	var shotNode core.Node
 	if proj.ScreenshotURL != "" {
@@ -463,7 +631,7 @@ func communityProjectCard(l *Launcher, cs CommunityState, p CommunityProject, la
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Padding: core.Edges{Top: 2}},
 						Children: []core.Node{
 							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: platTags},
-							communityCardAction(l, cs, proj),
+							actionNode,
 						},
 					},
 				},
@@ -512,36 +680,10 @@ func communityCardAction(l *Launcher, cs CommunityState, proj CommunityProject) 
 	})
 }
 
-func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) core.Node {
-	zh := l.Language() != LanguageEN
-	lang := l.Language()
+func communityDetailActionsAndProgress(l *Launcher, cs CommunityState, p CommunityProject) core.Node {
 	rel, probed := cs.Releases[p.Repo]
 	inst, isInstalled := cs.InstalledBySlug[p.Slug]
 	isDownloading := cs.DownloadingSlug == p.Slug
-
-	metaBadges := []core.Node{
-		badgePill(communityGroupLabel(p.Group, zh), colField, colBody, false),
-	}
-	if p.Kind != "" {
-		metaBadges = append(metaBadges, badgePill(strings.ToUpper(p.Kind), core.RGBA(0x2563EB, 0.14), colAccentText, true))
-	}
-	if p.Stars > 0 {
-		metaBadges = append(metaBadges, badgePill(fmt.Sprintf("★ %d", p.Stars), core.RGBA(0xF59E0B, 0.14), colWarn, true))
-	}
-	if rel.Tag != "" {
-		metaBadges = append(metaBadges, badgePill(rel.Tag, core.RGBA(0x10B981, 0.14), colLive, true))
-	}
-	if p.License != "" {
-		metaBadges = append(metaBadges, badgePill(p.License, colField, colSecondary, true))
-	}
-	if p.Released != "" {
-		metaBadges = append(metaBadges, badgePill(l.tr("更新于 ", "Updated ")+p.Released, colField, colMuted, true))
-	}
-
-	platNodes := make([]core.Node, 0, len(p.Platforms))
-	for _, pl := range p.Platforms {
-		platNodes = append(platNodes, badgePill(communityPlatformLabel(pl), colField, colBody, false))
-	}
 
 	actions := make([]core.Node, 0, 5)
 	hasPrimary := false
@@ -616,7 +758,7 @@ func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) cor
 		}))
 	}
 
-	var downloadPanel core.Node
+	var kids []core.Node
 	if isDownloading {
 		pct := float32(cs.DownloadPercent)
 		stageTxt := fmt.Sprintf(l.tr("正在下载 %s PC 发行版 · %d%%", "Downloading %s PC release · %d%%"), hostPlatformDisplayName(), cs.DownloadPercent)
@@ -628,7 +770,7 @@ func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) cor
 		} else if cs.DownloadStage == "installing" {
 			stageTxt = l.tr("下载完成，正在安装到本地游戏库...", "Download complete, installing to Game Library...")
 		}
-		downloadPanel = core.View{
+		kids = append(kids, core.View{
 			TestID: "community-detail-download-progress",
 			Style: core.Style{
 				Width:        core.Pct(100),
@@ -647,10 +789,10 @@ func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) cor
 					Style: core.Style{Width: core.Pct(100)},
 				},
 			},
-		}
+		})
 	} else if !isInstalled && p.supportsHostPC() && probed && rel.HostAsset == nil {
 		hint := fmt.Sprintf(l.tr("该仓库暂未发布 %s 预编译 PC 安装包，可点击「克隆并导入工作台」直接本地运行。", "No prebuilt %s package published yet; use Clone & Import to run locally."), hostPlatformDisplayName())
-		downloadPanel = core.View{
+		kids = append(kids, core.View{
 			Style: core.Style{
 				Width:        core.Pct(100),
 				Padding:      core.Symmetric(8, 12),
@@ -662,7 +804,46 @@ func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) cor
 			Children: []core.Node{
 				core.Text{Content: hint, Style: core.Style{FontSize: 12, Color: colSecondary}},
 			},
-		}
+		})
+	}
+	kids = append(kids, core.View{
+		Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10, Padding: core.Edges{Top: 4}},
+		Children: actions,
+	})
+	return core.View{Style: core.Style{Gap: 12}, Children: kids}
+}
+
+func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) core.Node {
+	return communityDetailViewWithDynamic(l, cs, p, communityDetailActionsAndProgress(l, cs, p))
+}
+
+func communityDetailViewWithDynamic(l *Launcher, cs CommunityState, p CommunityProject, dynamicSection core.Node) core.Node {
+	zh := l.Language() != LanguageEN
+	lang := l.Language()
+	rel := cs.Releases[p.Repo]
+
+	metaBadges := []core.Node{
+		badgePill(communityGroupLabel(p.Group, zh), colField, colBody, false),
+	}
+	if p.Kind != "" {
+		metaBadges = append(metaBadges, badgePill(strings.ToUpper(p.Kind), core.RGBA(0x2563EB, 0.14), colAccentText, true))
+	}
+	if p.Stars > 0 {
+		metaBadges = append(metaBadges, badgePill(fmt.Sprintf("★ %d", p.Stars), core.RGBA(0xF59E0B, 0.14), colWarn, true))
+	}
+	if rel.Tag != "" {
+		metaBadges = append(metaBadges, badgePill(rel.Tag, core.RGBA(0x10B981, 0.14), colLive, true))
+	}
+	if p.License != "" {
+		metaBadges = append(metaBadges, badgePill(p.License, colField, colSecondary, true))
+	}
+	if p.Released != "" {
+		metaBadges = append(metaBadges, badgePill(l.tr("更新于 ", "Updated ")+p.Released, colField, colMuted, true))
+	}
+
+	platNodes := make([]core.Node, 0, len(p.Platforms))
+	for _, pl := range p.Platforms {
+		platNodes = append(platNodes, badgePill(communityPlatformLabel(pl), colField, colBody, false))
 	}
 
 	var heroShot core.Node
@@ -717,14 +898,8 @@ func communityDetailView(l *Launcher, cs CommunityState, p CommunityProject) cor
 				core.Text{Content: l.tr("支持平台：", "Platforms:"), Style: core.Style{FontSize: 12, Color: colMuted}},
 			}, platNodes...),
 		},
+		dynamicSection,
 	}
-	if downloadPanel != nil {
-		detailCardKids = append(detailCardKids, downloadPanel)
-	}
-	detailCardKids = append(detailCardKids, core.View{
-		Style:    core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 10, Padding: core.Edges{Top: 4}},
-		Children: actions,
-	})
 
 	contentKids := []core.Node{
 		core.View{

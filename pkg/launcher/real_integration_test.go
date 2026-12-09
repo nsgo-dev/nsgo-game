@@ -411,7 +411,13 @@ materials:
 }
 
 func TestRealNonSeededNoFakeNotificationsActivityLibraryOrWiz(t *testing.T) {
-	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "launcher.yaml")
+	cfg := launcher.DefaultConfig()
+	cfg.GamesDir = filepath.Join(tmp, "games")
+	if err := launcher.SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
 	l := launcher.New(launcher.Options{
 		ConfigPath:   cfgPath,
 		SeedDefaults: false,

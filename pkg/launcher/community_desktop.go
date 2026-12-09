@@ -3,8 +3,10 @@
 package launcher
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -428,9 +430,10 @@ func downloadCommunityProjectDesktop(
 					pct = 99
 				}
 			}
-			if onProgress != nil && (pct != lastPct || time.Since(lastReport) >= 150*time.Millisecond) {
+			now := time.Now()
+			if onProgress != nil && (lastPct < 0 || (pct != lastPct && (now.Sub(lastReport) >= 150*time.Millisecond || pct >= 99)) || now.Sub(lastReport) >= 300*time.Millisecond) {
 				lastPct = pct
-				lastReport = time.Now()
+				lastReport = now
 				onProgress(CommunityDownloadProgress{
 					Slug:       project.Slug,
 					AssetName:  safeName,
@@ -515,29 +518,9 @@ func installDownloadedPCArtifact(artifactPath, gamesDir, slug, goos string) (str
 		_ = os.Remove(artifactPath)
 		return appPath, nil
 	case strings.HasSuffix(low, ".zip"):
-		destDir := filepath.Join(gamesDir, slug)
-		if err := os.RemoveAll(destDir); err != nil {
-			return "", err
-		}
-		if err := extractZipSafe(artifactPath, destDir); err != nil {
-			return "", err
-		}
-		_ = os.Remove(artifactPath)
-		if goos == "darwin" {
-			if appPath := findFirstAppBundle(destDir); appPath != "" {
-				finalApp := filepath.Join(gamesDir, filepath.Base(appPath))
-				_ = os.RemoveAll(finalApp)
-				if err := os.Rename(appPath, finalApp); err == nil {
-					_ = os.RemoveAll(destDir)
-					return finalApp, nil
-				}
-				return appPath, nil
-			}
-		}
-		if exe := findFirstExecutable(destDir, goos); exe != "" {
-			return exe, nil
-		}
-		return destDir, nil
+		return installExtractedArchive(artifactPath, gamesDir, slug, goos, extractZipSafe)
+	case strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz"):
+		return installExtractedArchive(artifactPath, gamesDir, slug, goos, extractTarGzSafe)
 	case goos == "linux" && strings.HasSuffix(low, ".appimage"):
 		destDir := filepath.Join(gamesDir, slug)
 		if err := os.MkdirAll(destDir, 0o755); err != nil {
@@ -551,6 +534,12 @@ func installDownloadedPCArtifact(artifactPath, gamesDir, slug, goos string) (str
 		_ = os.Chmod(dst, 0o755)
 		return dst, nil
 	default:
+		for _, unsupported := range []string{".tar", ".tar.xz", ".tar.bz2", ".txz", ".tbz2", ".7z", ".rar", ".pkg", ".deb", ".rpm"} {
+			if strings.HasSuffix(low, unsupported) {
+				_ = os.Remove(artifactPath)
+				return "", fmt.Errorf("unsupported package format %s for direct installation", filepath.Base(artifactPath))
+			}
+		}
 		destDir := filepath.Join(gamesDir, slug)
 		if err := os.MkdirAll(destDir, 0o755); err != nil {
 			return "", err
@@ -565,6 +554,37 @@ func installDownloadedPCArtifact(artifactPath, gamesDir, slug, goos string) (str
 		}
 		return dst, nil
 	}
+}
+
+func installExtractedArchive(artifactPath, gamesDir, slug, goos string, extract func(src, dst string) error) (string, error) {
+	destDir := filepath.Join(gamesDir, slug)
+	if err := os.RemoveAll(destDir); err != nil {
+		return "", err
+	}
+	if err := extract(artifactPath, destDir); err != nil {
+		_ = os.RemoveAll(destDir)
+		return "", err
+	}
+	_ = os.Remove(artifactPath)
+	if goos == "darwin" {
+		if appPath := findFirstAppBundle(destDir); appPath != "" {
+			finalApp := filepath.Join(gamesDir, filepath.Base(appPath))
+			_ = os.RemoveAll(finalApp)
+			if err := os.Rename(appPath, finalApp); err == nil {
+				_ = os.RemoveAll(destDir)
+				return finalApp, nil
+			}
+			return appPath, nil
+		}
+	}
+	if exe := findFirstExecutable(destDir, goos); exe != "" {
+		if goos != "windows" {
+			_ = os.Chmod(exe, 0o755)
+		}
+		return exe, nil
+	}
+	_ = os.RemoveAll(destDir)
+	return "", fmt.Errorf("no runnable application or executable found inside %s", filepath.Base(artifactPath))
 }
 
 func installMacOSDMG(dmgPath, gamesDir string) (string, error) {
@@ -657,25 +677,154 @@ func findFirstAppBundle(dir string) string {
 }
 
 func findFirstExecutable(dir, goos string) string {
-	var found string
+	var found, fallback string
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || found != "" {
 			return nil
 		}
-		low := strings.ToLower(d.Name())
-		if goos == "windows" && strings.HasSuffix(low, ".exe") {
-			found = p
-			return filepath.SkipAll
+		name := d.Name()
+		if strings.HasPrefix(name, ".") {
+			return nil
 		}
-		if goos == "linux" {
-			if info, ierr := d.Info(); ierr == nil && info.Mode()&0o111 != 0 {
+		low := strings.ToLower(name)
+		if goos == "windows" {
+			if strings.HasSuffix(low, ".exe") {
 				found = p
 				return filepath.SkipAll
 			}
+			return nil
+		}
+		// Skip obvious docs/text files on Unix even if archive marked them +x.
+		for _, skipExt := range []string{".md", ".txt", ".json", ".yaml", ".yml", ".license", ".html", ".css", ".js", ".png", ".jpg", ".svg", ".ico"} {
+			if strings.HasSuffix(low, skipExt) {
+				return nil
+			}
+		}
+		if low == "license" || low == "readme" || low == "notice" || low == "copying" {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+			return nil
+		}
+		if looksLikeNativeBinary(p, goos) {
+			found = p
+			return filepath.SkipAll
+		}
+		if fallback == "" {
+			fallback = p
 		}
 		return nil
 	})
-	return found
+	if found != "" {
+		return found
+	}
+	return fallback
+}
+
+func looksLikeNativeBinary(path, goos string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [4]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	switch goos {
+	case "darwin":
+		// Mach-O 32/64 (big/little endian) or Universal fat binary.
+		return hdr == [4]byte{0xcf, 0xfa, 0xed, 0xfe} ||
+			hdr == [4]byte{0xfe, 0xed, 0xfa, 0xcf} ||
+			hdr == [4]byte{0xce, 0xfa, 0xed, 0xfe} ||
+			hdr == [4]byte{0xfe, 0xed, 0xfa, 0xce} ||
+			hdr == [4]byte{0xca, 0xfe, 0xba, 0xbe}
+	case "linux":
+		return hdr == [4]byte{0x7f, 'E', 'L', 'F'}
+	default:
+		return false
+	}
+}
+
+func extractTarGzSafe(tarGzPath, destDir string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("open gzip %s: %w", filepath.Base(tarGzPath), err)
+	}
+	defer gz.Close()
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return err
+	}
+	cleanDest := filepath.Clean(destDir) + string(os.PathSeparator)
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read tar %s: %w", filepath.Base(tarGzPath), err)
+		}
+		name := strings.TrimPrefix(filepath.Clean(hdr.Name), "./")
+		if name == "" || name == "." {
+			continue
+		}
+		target := filepath.Join(destDir, name)
+		cleanTarget := filepath.Clean(target)
+		if !strings.HasPrefix(cleanTarget+string(os.PathSeparator), cleanDest) && cleanTarget != filepath.Clean(destDir) {
+			return fmt.Errorf("unsafe tar entry path %q", hdr.Name)
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(cleanTarget, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg, tar.TypeRegA:
+			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
+				return err
+			}
+			mode := os.FileMode(hdr.Mode) & 0o777
+			if mode == 0 {
+				mode = 0o644
+			}
+			out, err := os.OpenFile(cleanTarget, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, io.LimitReader(tr, 1<<30))
+			closeErr := out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		case tar.TypeSymlink:
+			// Allow relative symlinks only if they stay inside destDir (needed by macOS .app frameworks).
+			linkTarget := hdr.Linkname
+			if filepath.IsAbs(linkTarget) {
+				continue
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(cleanTarget), linkTarget))
+			if !strings.HasPrefix(resolved+string(os.PathSeparator), cleanDest) && resolved != filepath.Clean(destDir) {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(cleanTarget)
+			if err := os.Symlink(linkTarget, cleanTarget); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func extractZipSafe(zipPath, destDir string) error {

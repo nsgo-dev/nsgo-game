@@ -3,8 +3,10 @@
 package launcher
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -388,6 +390,183 @@ func TestCommunityPCReleaseSelectDownloadAndInstall(t *testing.T) {
 	discovered, _ := DiscoverLocalGames(gamesDir, nil)
 	if len(discovered) != 1 {
 		t.Fatalf("expected exactly 1 deduplicated game from DiscoverLocalGames, got %d: %+v", len(discovered), discovered)
+	}
+}
+
+func TestCommunityDownloadDoesNotRemountCardsOrImages(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "launcher.yaml")
+	cfg := DefaultConfig()
+	cfg.GamesDir = filepath.Join(tmp, "games")
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	l := New(Options{
+		ConfigPath:   cfgPath,
+		SeedDefaults: false,
+		Hooks: Hooks{
+			FetchCommunityProjects: func(cachedOnly bool) (CommunityCatalog, error) {
+				if cachedOnly {
+					return CommunityCatalog{}, os.ErrNotExist
+				}
+				return CommunityCatalog{
+					Source: "test",
+					AsOf:   "2026-12-09",
+					Projects: []CommunityProject{
+						{
+							Slug:          "gallery",
+							Name:          "Gallery",
+							Author:        "oneo-me",
+							Kind:          "go",
+							Group:         "dev",
+							Platforms:     []string{"mac", "win", "linux"},
+							Repo:          "nsgo-dev/nsgo",
+							ScreenshotURL: "https://awesomensgo.dev/shots/gallery.webp",
+							IconURL:       "https://awesomensgo.dev/icons/gallery.png",
+							Stars:         995,
+							Summary:       map[string]string{"zh-CN": "NSGo 官方组件画廊"},
+						},
+						{
+							Slug:          "govault",
+							Name:          "GoVault",
+							Author:        "txchen",
+							Kind:          "go",
+							Group:         "system",
+							Platforms:     []string{"mac", "win", "linux"},
+							Repo:          "txchen/govault",
+							ScreenshotURL: "https://awesomensgo.dev/shots/govault.webp",
+							IconURL:       "https://awesomensgo.dev/icons/govault.png",
+							Stars:         357,
+							Summary:       map[string]string{"zh-CN": "桌面密码客户端"},
+						},
+					},
+				}, nil
+			},
+		},
+	})
+	defer l.Close()
+	l.SetMode(ModeApp)
+	l.Navigate(ViewCommunity)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return LauncherView(cx, l)
+	}, nsgotest.Size(1440, 900))
+	app.Settle()
+
+	// Verify both cards mounted and record the grid mount count before downloading.
+	if !app.Exists("id:community-card-gallery") || !app.Exists("id:community-card-govault") {
+		t.Fatalf("expected both community cards mounted before download")
+	}
+	buildsBefore := communityGridBuilds.Load()
+
+	// Simulate rapid download progress ticks (1% -> 6% -> 42% -> 99%).
+	for _, pct := range []int{1, 6, 42, 99} {
+		l.mu.Lock()
+		l.communityDlSlug = "gallery"
+		l.communityDlStage = "downloading"
+		l.communityDlPct = pct
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		app.Settle()
+	}
+
+	// Grid must NOT have rebuilt/remounted any card or core.Image during progress updates!
+	if buildsAfter := communityGridBuilds.Load(); buildsAfter != buildsBefore {
+		t.Fatalf("community grid remounted %d times during download progress ticks (would flicker all card images)", buildsAfter-buildsBefore)
+	}
+	if !app.Exists("id:community-card-gallery") || !app.Exists("id:community-card-govault") {
+		t.Fatalf("expected community cards to remain mounted during download")
+	}
+	if !app.Exists("下载 99%") {
+		t.Fatalf("expected downloading card action pill to reflect live progress 99%%")
+	}
+}
+
+func TestInstallDownloadedTarGzArtifactAndMonorepoGuard(t *testing.T) {
+	// 1. Monorepo CLI repo (nsgo-dev/nsgo) must not be offered as a standalone PC app download.
+	gallery := CommunityProject{
+		Slug:      "nsgo-gallery",
+		Name:      "Gallery",
+		Repo:      "nsgo-dev/nsgo",
+		Platforms: []string{"mac", "win", "linux", "web"},
+	}
+	if gallery.supportsHostPC() {
+		t.Fatalf("expected nsgo-dev/nsgo monorepo entry to not offer direct PC CLI tarball download")
+	}
+
+	// 2. Real .tar.gz containing a macOS .app bundle extracts to gamesDir/<Name>.app instead of leaving .tar.gz.
+	tmp := t.TempDir()
+	gamesDir := filepath.Join(tmp, "games")
+	if err := os.MkdirAll(gamesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tgzApp := filepath.Join(tmp, "demo_darwin_arm64.tar.gz")
+	writeTestTarGz(t, tgzApp, map[string]struct {
+		mode int64
+		body []byte
+	}{
+		"DemoApp.app/Contents/Info.plist":    {mode: 0o644, body: []byte("<plist></plist>")},
+		"DemoApp.app/Contents/MacOS/DemoApp": {mode: 0o755, body: []byte{0xcf, 0xfa, 0xed, 0xfe, 0x00}},
+	})
+	installedApp, err := installDownloadedPCArtifact(tgzApp, gamesDir, "demo-app", "darwin")
+	if err != nil {
+		t.Fatalf("installDownloadedPCArtifact(.tar.gz .app) failed: %v", err)
+	}
+	if filepath.Base(installedApp) != "DemoApp.app" {
+		t.Fatalf("expected extracted DemoApp.app, got %q", installedApp)
+	}
+	if _, err := os.Stat(filepath.Join(installedApp, "Contents", "MacOS", "DemoApp")); err != nil {
+		t.Fatalf("expected extracted executable inside .app: %v", err)
+	}
+
+	// 3. Real .tar.gz containing a standalone binary extracts the binary (not the .tar.gz archive).
+	tgzBin := filepath.Join(tmp, "tool_darwin_arm64.tar.gz")
+	writeTestTarGz(t, tgzBin, map[string]struct {
+		mode int64
+		body []byte
+	}{
+		"README.md": {mode: 0o755, body: []byte("# Readme")},
+		"mytool":    {mode: 0o755, body: []byte{0xcf, 0xfa, 0xed, 0xfe, 0x01}},
+	})
+	installedBin, err := installDownloadedPCArtifact(tgzBin, gamesDir, "mytool", "darwin")
+	if err != nil {
+		t.Fatalf("installDownloadedPCArtifact(.tar.gz bin) failed: %v", err)
+	}
+	if filepath.Base(installedBin) != "mytool" {
+		t.Fatalf("expected extracted native binary mytool, got %q", installedBin)
+	}
+}
+
+func writeTestTarGz(t *testing.T, dst string, files map[string]struct {
+	mode int64
+	body []byte
+}) {
+	t.Helper()
+	f, err := os.Create(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for name, spec := range files {
+		if err := tw.WriteHeader(&tar.Header{
+			Name: name,
+			Mode: spec.mode,
+			Size: int64(len(spec.body)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(spec.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

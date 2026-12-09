@@ -361,7 +361,13 @@ func hostPlatformDisplayName() string {
 
 func (p CommunityProject) supportsHostPC() bool {
 	hp := hostCommunityPlatform()
-	if hp == "" || strings.TrimSpace(p.Repo) == "" {
+	repo := strings.TrimSpace(p.Repo)
+	if hp == "" || repo == "" {
+		return false
+	}
+	// The NSGo SDK monorepo releases ship the `nsgo` CLI binary tarball, not standalone GUI
+	// bundles for sub-apps like Gallery.
+	if strings.EqualFold(repo, "nsgo-dev/nsgo") {
 		return false
 	}
 	return slices.Contains(p.Platforms, hp)

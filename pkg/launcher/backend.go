@@ -1089,6 +1089,13 @@ func DiscoverLocalGames(gamesDir string, projects []Project) ([]LibraryGame, int
 				if _, serr := os.Stat(resolvedPath); serr != nil {
 					continue
 				}
+				// Skip stale manifests pointing at unextracted archive/installer files.
+				lowPath := strings.ToLower(resolvedPath)
+				if strings.HasSuffix(lowPath, ".tar.gz") || strings.HasSuffix(lowPath, ".tgz") ||
+					strings.HasSuffix(lowPath, ".zip") || strings.HasSuffix(lowPath, ".dmg") ||
+					strings.HasSuffix(lowPath, ".pkg") {
+					continue
+				}
 				cleanPath := filepath.Clean(resolvedPath)
 				if seen[m.Slug] || seenPaths[cleanPath] {
 					continue
