@@ -1049,31 +1049,31 @@ type Particles3DRef struct {
 	Autostart bool `yaml:"autostart,omitempty"`
 }
 
-// Label3DDoc places world-space text (ObjectDoc.Label3D). The scene format records it; Build does not create a label from it yet.
+// Label3DDoc places world-space text (ObjectDoc.Label3D) at the object's node. Package scenemodel builds it into a scenemodel.Label3D that Renderer draws as signed-distance-field text, centered on the node, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.
 type Label3DDoc struct {
 	// Text is the text the label draws.
 	Text string `yaml:"text"`
-	// Font is the slash-separated path from the project root to the font; empty uses the default font.
+	// Font is the slash-separated path from the project root to a .ttf or .otf font, rasterized into a distance field for the text's characters, or to a .json (msdf-atlas-gen) or .fnt (BMFont with a distanceField record) signed-distance-field font whose pages are found next to it; empty uses Go Regular, which ships with the engine.
 	Font string `yaml:"font,omitempty"`
-	// Size is the text's height in world units; must be finite and non-negative, and 0 leaves it to the renderer.
+	// Size is the text's em height in world units, scaled by the node's world Y scale; must be finite and non-negative, and 0 uses 0.25.
 	Size float32 `yaml:"size,omitempty" schema:"minimum=0"`
-	// Billboard turns the text to face the camera.
+	// Billboard turns the text to face the camera; otherwise it lies in the node's XY plane, read from +Z (and mirrored from behind).
 	Billboard bool `yaml:"billboard,omitempty"`
-	// Outline is an optional CSS color for the text's outline; empty draws none.
+	// Outline is an optional CSS color for an outline 0.1 em wide around the text; empty draws none.
 	Outline string `yaml:"outline,omitempty"`
 }
 
-// Sprite3DDoc places a billboard sprite sheet (ObjectDoc.Sprite3D). The scene format records it; Build does not create a sprite from it yet.
+// Sprite3DDoc places a billboard sprite sheet (ObjectDoc.Sprite3D) at the object's node. Package scenemodel builds it into a scenemodel.Sprite3D that Renderer draws as a textured quad centered on the node, scaled by its world X and Y scale, mirrored by the object's flipX and flipY, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.
 type Sprite3DDoc struct {
 	// Texture is the slash-separated path from the project root to the sprite sheet. Required.
 	Texture string `yaml:"texture" schema:"required,minLength=1"`
 	// Frames is the sheet's grid as columns and rows; both are 0 for a single image, or both positive.
 	Frames [2]int `yaml:"frames,omitempty"`
-	// FPS is the animation rate in frames per second; must be finite and non-negative.
+	// FPS is the animation rate in frames per second through the grid's cells, left to right and top to bottom, looping; 0 shows the first cell. Must be finite and non-negative.
 	FPS float32 `yaml:"fps,omitempty" schema:"minimum=0"`
-	// PixelSize is the world size of one texture pixel; must be finite and non-negative, and 0 leaves it to the renderer.
+	// PixelSize is the world size of one texture pixel; must be finite and non-negative, and 0 uses 0.01.
 	PixelSize float32 `yaml:"pixelSize,omitempty" schema:"minimum=0"`
-	// Billboard selects "enabled" (faces the camera), "axial" (turns about its Y axis) or "fixed" (keeps the object's rotation); empty leaves it to the renderer.
+	// Billboard selects "enabled" (faces the camera), "axial" (turns about its Y axis) or "fixed" (keeps the object's rotation); empty is "enabled".
 	Billboard string `yaml:"billboard,omitempty" schema:"enum=enabled|axial|fixed"`
 }
 

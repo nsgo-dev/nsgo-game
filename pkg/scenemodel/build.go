@@ -433,6 +433,10 @@ type Built struct {
 	Decals []*Decal
 	// Emitters3D are the scene's CPU-simulated 3D particle emitters in depth-first document order.
 	Emitters3D []*Emitter3D
+	// Labels3D are the world-space text labels built from objects that set ObjectDoc.Label3D, in depth-first document order.
+	Labels3D []*Label3D
+	// Sprites3D are the textured quads built from objects that set ObjectDoc.Sprite3D, in depth-first document order.
+	Sprites3D []*Sprite3D
 	// Furs are the static fur/hair strand sets built from objects that set ObjectDoc.Fur, in depth-first document order.
 	Furs []*Fur
 	// Environment holds the resolved sky, ambient/IBL lighting, fog, tone mapping and exposure from SceneDoc.Environment.
@@ -852,6 +856,16 @@ type builder struct {
 func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, layer string, docPath []string) error {
 	if o.Particles3D != nil {
 		if err := b.particles3D(o, n); err != nil {
+			return err
+		}
+	}
+	if o.Label3D != nil {
+		if err := b.label3D(o, n); err != nil {
+			return err
+		}
+	}
+	if o.Sprite3D != nil {
+		if err := b.sprite3D(o, n); err != nil {
 			return err
 		}
 	}

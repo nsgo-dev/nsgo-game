@@ -242,6 +242,13 @@ pass.End()
 - `ResetVisibility()` 清除 `Visible`、`EnteredObjects` 与 `ExitedObjects` 背后的在屏可见性历史（下一次 `Prepare` 会把所有可见对象报告为进入），以及 `visibilityRange` 的距离滞回状态。
 - `ResetLODHistory()` 清除每个对象上一帧绘制所用的 LOD 级别。LOD 滞回（`RendererOptions.LODHysteresis`，或经由 `Built.LODHysteresis` 的附属文件 `lodHysteresis`）依靠它让处于滞回区间内的对象保持原级别。重置后，下一次 `Prepare` 只根据当前相机选择级别，绘制出的像素与新建的 `Renderer` 相同。
 
+### 场景标签与精灵
+
+`Build` 把对象的 `label3d` 记录构建为 `Built.Labels3D` 上的 `*Label3D`，把 `sprite3d` 记录构建为 `Built.Sprites3D` 上的 `*Sprite3D`，均按文档顺序排列并跟随对象的节点。`Renderer` 在透明阶段（`DrawTransparent`、`Draw`、`RecordScene`、`CaptureFrame` 以及无头的 `RenderImage` / `ImageRenderer`）用 `render3d.Label3D` 与 `render3d.Sprite3D` 绘制它们，不受光照且双面可见：每个都对场景做深度测试但不写入深度，并按节点位置的裁剪空间深度，与 alpha 混合部件一起按从远到近的顺序 alpha 混合，因此前方的几何体会遮住它，前方的透明表面会给它染色。节点被隐藏、禁用，或所在层不在 `Renderer.LayerMask()` 内时不绘制；颜色取对象的 `modulate`（连同祖先的）、`selfModulate`、`tint`（仅 RGB）与 `alpha`，每次 `Prepare` 都从实时文档读取，所以过场动画移动、显示、隐藏或染色该对象时，下一帧的标签或精灵随之改变。深度、法线与对象 ID 着色模式都不绘制它们；每个在 `RenderStats` 中计一次透明绘制调用，每个四边形计两个三角形。
+
+- **标签**：文字以节点为中心，em 高度为 `size`（为 0 时取 0.25）乘以节点的世界 Y 缩放。`billboard: true` 时朝向摄像机；否则位于节点的 XY 平面内，从 +Z 一侧阅读。`outline` 以该颜色绘制 0.1 em 宽的描边。`font` 指向经 `BytesResolver` 读取的 `.ttf` 或 `.otf` 文件（为空时用 Go Regular），以每 em 64 像素光栅化为只含该标签字符的单通道有符号距离场，并带上这些字符之间的字距；`.json`（msdf-atlas-gen）或 `.fnt`（带 `distanceField` 记录的 BMFont）有符号距离场字体按原样加载，其页面图像经 `ImageResolver` 从同一目录读取。字体加载失败时，`Build` 在对象的 `label3d.font` 字段处报错。字体缺少的字符不绘制。文字与字体在 `Build` 运行时读取：修改后需重新构建。
+- **精灵**：纹理按材质文件纹理的方式读取，以 sRGB 解码、线性夹取采样绘制，以节点为中心，每个纹理像素为 `pixelSize`（为 0 时取 0.01）个世界单位乘以节点的世界 X、Y 缩放，并按对象的 `flipX` 与 `flipY` 镜像。`billboard` 为 `enabled`（默认）时朝向摄像机，`axial` 绕节点的 Y 轴旋转，`fixed` 保持节点的旋转、朝向 +Z。`frames: [列, 行]` 把纹理切成网格；`fps` 大于 0 时，`Sprite3D.Frame()` 按 `Sprite3D.Time` 从左到右、从上到下循环播放各格，`Built.SeekTime` 会设置该时间（`RenderImageOptions.Time` 亦然）。
+
 ### 自动包络蒙皮
 
 版本 4 场景中的内置基本体（`mesh`）、glTF 模型（`model`，可选配合 `modelMesh` 或 `modelNode`）或根级 CSG 对象（`csg`）可以通过 `skin` 把顶点绑定到场景中的关节对象：

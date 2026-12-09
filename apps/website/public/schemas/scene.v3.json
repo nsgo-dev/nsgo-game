@@ -1606,7 +1606,7 @@
       "additionalProperties": false
     },
     "Label3DDoc": {
-      "description": "Label3DDoc places world-space text (ObjectDoc.Label3D). The scene format records it; Build does not create a label from it yet.",
+      "description": "Label3DDoc places world-space text (ObjectDoc.Label3D) at the object's node. Package scenemodel builds it into a scenemodel.Label3D that Renderer draws as signed-distance-field text, centered on the node, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.",
       "type": "object",
       "properties": {
         "text": {
@@ -1614,21 +1614,21 @@
           "type": "string"
         },
         "font": {
-          "description": "Font is the slash-separated path from the project root to the font; empty uses the default font.",
+          "description": "Font is the slash-separated path from the project root to a .ttf or .otf font, rasterized into a distance field for the text's characters, or to a .json (msdf-atlas-gen) or .fnt (BMFont with a distanceField record) signed-distance-field font whose pages are found next to it; empty uses Go Regular, which ships with the engine.",
           "type": "string"
         },
         "size": {
-          "description": "Size is the text's height in world units; must be finite and non-negative, and 0 leaves it to the renderer.",
+          "description": "Size is the text's em height in world units, scaled by the node's world Y scale; must be finite and non-negative, and 0 uses 0.25.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "billboard": {
-          "description": "Billboard turns the text to face the camera.",
+          "description": "Billboard turns the text to face the camera; otherwise it lies in the node's XY plane, read from +Z (and mirrored from behind).",
           "type": "boolean"
         },
         "outline": {
-          "description": "Outline is an optional CSS color for the text's outline; empty draws none.",
+          "description": "Outline is an optional CSS color for an outline 0.1 em wide around the text; empty draws none.",
           "type": "string"
         }
       },
@@ -4666,7 +4666,7 @@
       "additionalProperties": false
     },
     "Sprite3DDoc": {
-      "description": "Sprite3DDoc places a billboard sprite sheet (ObjectDoc.Sprite3D). The scene format records it; Build does not create a sprite from it yet.",
+      "description": "Sprite3DDoc places a billboard sprite sheet (ObjectDoc.Sprite3D) at the object's node. Package scenemodel builds it into a scenemodel.Sprite3D that Renderer draws as a textured quad centered on the node, scaled by its world X and Y scale, mirrored by the object's flipX and flipY, depth-tested against the scene and alpha-blended back to front with its transparent parts, in the object's modulate, selfModulate, tint and alpha.",
       "type": "object",
       "properties": {
         "texture": {
@@ -4684,19 +4684,19 @@
           }
         },
         "fps": {
-          "description": "FPS is the animation rate in frames per second; must be finite and non-negative.",
+          "description": "FPS is the animation rate in frames per second through the grid's cells, left to right and top to bottom, looping; 0 shows the first cell. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "pixelSize": {
-          "description": "PixelSize is the world size of one texture pixel; must be finite and non-negative, and 0 leaves it to the renderer.",
+          "description": "PixelSize is the world size of one texture pixel; must be finite and non-negative, and 0 uses 0.01.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
         "billboard": {
-          "description": "Billboard selects \"enabled\" (faces the camera), \"axial\" (turns about its Y axis) or \"fixed\" (keeps the object's rotation); empty leaves it to the renderer.",
+          "description": "Billboard selects \"enabled\" (faces the camera), \"axial\" (turns about its Y axis) or \"fixed\" (keeps the object's rotation); empty is \"enabled\".",
           "type": "string",
           "enum": [
             "enabled",

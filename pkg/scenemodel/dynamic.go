@@ -320,6 +320,9 @@ type handleEntry struct {
 	emitters    []particleEmitterGPU
 	// furs are the GPU ribbon meshes and gradient textures setupHandleFurs made for the handle's static fur strands.
 	furs []gpuFur
+	// labels3D and sprites3D are the GPU resources setupHandleBillboards made for the handle's label3d and sprite3d objects.
+	labels3D  []gpuLabel3D
+	sprites3D []gpuSprite3D
 }
 
 // initSharedResources initializes the fallback white texture, default sampler and
@@ -486,6 +489,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	he.parts = he.parts[:0]
 	r.releaseHandleLightmaps(he)
 	r.releaseHandleParticles(he)
+	r.releaseHandleBillboards(he)
 	r.releaseHandleFurs(he)
 	clear(he.occluders)
 	he.occluders = he.occluders[:0]
@@ -736,6 +740,11 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 	}
 	if len(b.Furs) > 0 {
 		if err := r.setupHandleFurs(slot, b.Furs); err != nil {
+			return rollback(err)
+		}
+	}
+	if len(b.Labels3D) > 0 || len(b.Sprites3D) > 0 {
+		if err := r.setupHandleBillboards(slot, b); err != nil {
 			return rollback(err)
 		}
 	}
