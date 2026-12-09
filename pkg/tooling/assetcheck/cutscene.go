@@ -2,6 +2,7 @@ package assetcheck
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/cutscene"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/l10n"
@@ -708,8 +710,16 @@ func (c *checker) checkCutscene(p string) {
 				cl := &tr.Clips[ci]
 				cIdx := strconv.Itoa(ci)
 				if cl.GLTFClip != "" {
-					if animRes.ok && (animRes.isModelNode || animRes.obj.modelPath == "") {
+					isModel := !animRes.ok || (!animRes.isModelNode && animRes.obj.modelPath != "")
+					if !isModel {
 						c.problem(p, lineAt("tracks", tIdx, "clips", cIdx, "gltfClip"), "cutscene gltfClip %q: target %q in scene %q is not a model object", cl.GLTFClip, tr.Target, doc.Scene)
+					}
+					if cl.GLTFSource != "" {
+						targetModel := ""
+						if animRes.ok && isModel {
+							targetModel = animRes.obj.modelPath
+						}
+						c.checkGLTFSourceClip(p, proj, cl, targetModel, func(field string) int { return lineAt("tracks", tIdx, "clips", cIdx, field) })
 					}
 					continue
 				}
@@ -1548,5 +1558,84 @@ func (c *checker) checkSpringTrack(p, scene string, sInfo *sceneCutsceneInfo, tr
 		if colliderCanon[ci] != "" && slices.Contains(chain, colliderCanon[ci]) {
 			c.problem(p, lineAt("tracks", tIdx, "spring", "colliders", strconv.Itoa(ci), "object"), "cutscene spring collider %q: it is part of the chain from root %q to tip %q", col.Object, tr.Root, tr.Tip)
 		}
+	}
+}
+
+// checkGLTFSourceClip checks a gltfClip clip that plays an animation from another model, as cutscene.NewTimelinePlayer does: gltfSource loads and has the animation gltfClip names, both bone maps exist and decode, and, when the target's model (targetModel, relative to proj, or "" when unknown) loads, anim3d.Retarget accepts the maps for both skeletons. lineOf returns the line of a clip field.
+func (c *checker) checkGLTFSourceClip(p, proj string, cl *cutscene.Clip, targetModel string, lineOf func(field string) int) {
+	var src *gltf.Document
+	if srcPath, ok := c.fileRef(p, lineOf("gltfSource"), proj, cl.GLTFSource, "cutscene gltfSource"); ok {
+		src = c.loadModel(srcPath)
+	}
+	animIdx := -1
+	if src != nil {
+		var names []string
+		for i, a := range src.Animations {
+			if a.Name == cl.GLTFClip && animIdx < 0 {
+				animIdx = i
+			}
+			if a.Name != "" {
+				names = append(names, strconv.Quote(a.Name))
+			}
+		}
+		if animIdx < 0 {
+			c.problem(p, lineOf("gltfClip"), "cutscene gltfClip %q: gltfSource %q has no animation of that name (it has %s)", cl.GLTFClip, cl.GLTFSource, cmp.Or(strings.Join(names, ", "), "none"))
+		}
+	}
+	var maps [2]*anim3d.BoneMap
+	fields := [2]string{"sourceBoneMap", "boneMap"}
+	for i, ref := range [2]string{cl.SourceBoneMap, cl.BoneMap} {
+		mp, ok := c.fileRef(p, lineOf(fields[i]), proj, ref, "cutscene "+fields[i])
+		if !ok {
+			continue
+		}
+		data, err := fs.ReadFile(c.fsys, mp)
+		if err != nil {
+			c.problem(p, lineOf(fields[i]), "cutscene %s %q: %v", fields[i], ref, err)
+			continue
+		}
+		m, err := anim3d.DecodeBoneMap(data)
+		if err != nil {
+			if le, ok := loaderr.As(err); ok {
+				c.problemAt(mp, le.Line, le.Column, "%s", le.Problem)
+			} else {
+				c.problem(mp, 0, "%v", err)
+			}
+			continue
+		}
+		maps[i] = &m
+	}
+	if animIdx < 0 || maps[0] == nil || maps[1] == nil || targetModel == "" {
+		return
+	}
+	dstPath, err := resolve(proj, targetModel)
+	if err != nil {
+		return
+	}
+	dst := c.loadModel(dstPath)
+	if dst == nil {
+		return
+	}
+	clip, err := anim3d.ClipFromGLTF(src, animIdx)
+	if err != nil {
+		c.problem(p, lineOf("gltfClip"), "cutscene gltfClip %q: %v", cl.GLTFClip, err)
+		return
+	}
+	srcRig, err := anim3d.NewRig(src, 0)
+	if err != nil {
+		c.problem(p, lineOf("gltfSource"), "cutscene gltfSource %q: %v", cl.GLTFSource, err)
+		return
+	}
+	dstRig, err := anim3d.NewRig(dst, 0)
+	if err != nil {
+		c.problem(p, lineOf("boneMap"), "cutscene boneMap: target model %q: %v", targetModel, err)
+		return
+	}
+	if _, err := anim3d.Retarget(clip, srcRig, dstRig, maps[0], maps[1], anim3d.RetargetOptions{}); err != nil {
+		field := "boneMap"
+		if errors.Is(err, anim3d.ErrSourceBoneMap) {
+			field = "sourceBoneMap"
+		}
+		c.problem(p, lineOf(field), "cutscene gltfClip %q: %v", cl.GLTFClip, err)
 	}
 }

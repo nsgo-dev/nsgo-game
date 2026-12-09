@@ -1,6 +1,7 @@
 package assetcheck_test
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -1702,6 +1703,49 @@ tracks:
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("problems:\n%v\nwant:\n%v", got, want)
+	}
+}
+
+// TestCheckCutsceneGLTFSource checks gltfClip clips that retarget an animation from another model: a clip that plays passes, and a missing animation, a missing bone map and bone maps that do not fit the rigs are reported on the field at fault.
+func TestCheckCutsceneGLTFSource(t *testing.T) {
+	read := func(name string) []byte {
+		data, err := os.ReadFile("../../cutscene/testdata/retarget/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	const scene = "version: 4\nlayers:\n  - name: main\n    objects:\n      - {id: hero, model: models/mannequin.glb}\n"
+	cut := func(fields string) []byte {
+		return []byte("version: 2\nkind: timeline\nscene: scenes/level.scene.yaml\nlength: 1s\ntracks:\n  - kind: animation\n    target: hero\n    clips:\n      - start: 0s\n        duration: 1s\n" + fields)
+	}
+	fsys := fstest.MapFS{
+		"nsgo.yaml":                    {Data: []byte("name: test\n")},
+		"scenes/level.scene.yaml":      {Data: []byte(scene)},
+		"models/mannequin.glb":         {Data: read("mannequin.glb")},
+		"anims/walker.glb":             {Data: read("walker.glb")},
+		"rigs/walker.bonemap.yaml":     {Data: read("walker.bonemap.yaml")},
+		"rigs/mannequin.bonemap.yaml":  {Data: read("mannequin.bonemap.yaml")},
+		"cutscenes/ok.cutscene.yaml":   {Data: cut("        gltfClip: walk\n        gltfSource: anims/walker.glb\n        sourceBoneMap: rigs/walker.bonemap.yaml\n        boneMap: rigs/mannequin.bonemap.yaml\n")},
+		"cutscenes/run.cutscene.yaml":  {Data: cut("        gltfClip: run\n        gltfSource: anims/walker.glb\n        sourceBoneMap: rigs/walker.bonemap.yaml\n        boneMap: rigs/mannequin.bonemap.yaml\n")},
+		"cutscenes/gone.cutscene.yaml": {Data: cut("        gltfClip: walk\n        gltfSource: anims/walker.glb\n        sourceBoneMap: rigs/walker.bonemap.yaml\n        boneMap: rigs/gone.bonemap.yaml\n")},
+		"cutscenes/swap.cutscene.yaml": {Data: cut("        gltfClip: walk\n        gltfSource: anims/walker.glb\n        sourceBoneMap: rigs/mannequin.bonemap.yaml\n        boneMap: rigs/walker.bonemap.yaml\n")},
+	}
+	rep, err := assetcheck.Check(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range rep.Problems {
+		got = append(got, p.String())
+	}
+	want := []string{
+		`cutscenes/gone.cutscene.yaml:14: cutscene boneMap "rigs/gone.bonemap.yaml": not found`,
+		`cutscenes/run.cutscene.yaml:11: cutscene gltfClip "run": gltfSource "anims/walker.glb" has no animation of that name (it has "walk")`,
+		`cutscenes/swap.cutscene.yaml:13: cutscene gltfClip "walk": anim3d: retarget: source bone map: maps Chest to bone "spine_02", which the source rig does not have`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

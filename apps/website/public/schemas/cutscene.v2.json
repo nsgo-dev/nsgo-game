@@ -549,7 +549,19 @@
           "type": "string"
         },
         "gltfClip": {
-          "description": "GLTFClip names an animation clip stored inside the target scene object's glTF model, mutually exclusive with Animation on an \"animation\" track clip.",
+          "description": "GLTFClip names an animation clip stored inside the target scene object's glTF model, or inside GLTFSource when set, mutually exclusive with Animation on an \"animation\" track clip.",
+          "type": "string"
+        },
+        "gltfSource": {
+          "description": "GLTFSource is the project-relative glTF or GLB file holding GLTFClip when the clip was authored on another skeleton, such as an animation-only clip pack; the clip is retargeted onto the target model's skeleton with anim3d.Retarget through SourceBoneMap and BoneMap.",
+          "type": "string"
+        },
+        "sourceBoneMap": {
+          "description": "SourceBoneMap is the project-relative humanoid bone map (anim3d.BoneMap YAML) naming GLTFSource's bones; required with GLTFSource.",
+          "type": "string"
+        },
+        "boneMap": {
+          "description": "BoneMap is the project-relative humanoid bone map (anim3d.BoneMap YAML) naming the target model's bones; required with GLTFSource.",
           "type": "string"
         },
         "clipOffset": {

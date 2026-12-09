@@ -1,7 +1,9 @@
 package cutscene
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"slices"
 	"strings"
@@ -21,12 +23,14 @@ type gltfRestNode struct {
 }
 
 type gltfClipRuntime struct {
-	trackIdx     int
-	clipIdx      int
-	target       string
-	clip         Clip
-	model        *scenemodel.Model
-	player       *anim3d.Player
+	trackIdx int
+	clipIdx  int
+	target   string
+	clip     Clip
+	model    *scenemodel.Model
+	player   *anim3d.Player
+	// retargeted is the clip a gltfSource clip plays, retargeted onto model's skeleton; player is nil then.
+	retargeted   *anim3d.Clip
 	touchedNodes []int
 }
 
@@ -49,6 +53,9 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 	model := p.target.Scene3D.Built.Models[target]
 	if model == nil || model.Doc == nil {
 		return gltfClipRuntime{}, timelineFieldError(clipPath, fmt.Sprintf("cutscene: track %d clip %d: target %q is not a glTF model object", ti, ci, target))
+	}
+	if cl.GLTFSource != "" {
+		return p.initRetargetedGLTFClip(ti, ci, target, cl, model)
 	}
 	animIdx := -1
 	var available []string
@@ -105,6 +112,20 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 	}
 	slices.Sort(touched)
 
+	p.saveGLTFRest(model, touched)
+	return gltfClipRuntime{
+		trackIdx:     ti,
+		clipIdx:      ci,
+		target:       target,
+		clip:         cl,
+		model:        model,
+		player:       player,
+		touchedNodes: touched,
+	}, nil
+}
+
+// saveGLTFRest records the local transform of every node of model that touched names before any clip moves it, once per node.
+func (p *TimelinePlayer) saveGLTFRest(model *scenemodel.Model, touched []int) {
 	if p.gltfRestByNode == nil {
 		p.gltfRestByNode = make(map[*scene3d.Node]math3d.Transform)
 	}
@@ -115,16 +136,87 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 			p.gltfRestNodes = append(p.gltfRestNodes, gltfRestNode{node: n, rest: n.Local})
 		}
 	}
+}
 
-	return gltfClipRuntime{
-		trackIdx:     ti,
-		clipIdx:      ci,
-		target:       target,
-		clip:         cl,
-		model:        model,
-		player:       player,
-		touchedNodes: touched,
-	}, nil
+// initRetargetedGLTFClip prepares a gltfClip clip with gltfSource: it reads the source glTF and both bone maps from TimelineTarget.FS and retargets the named animation onto the target model's skeleton (its first skin) with anim3d.Retarget, once, so playback only samples the result.
+func (p *TimelinePlayer) initRetargetedGLTFClip(ti, ci int, target string, cl Clip, model *scenemodel.Model) (gltfClipRuntime, error) {
+	field := func(name string) string { return loaderr.Path("tracks", ti, "clips", ci, name) }
+	prefix := fmt.Sprintf("cutscene: track %d clip %d", ti, ci)
+	fsys := p.target.FS
+	if fsys == nil {
+		return gltfClipRuntime{}, timelineFieldError(field("gltfSource"), fmt.Sprintf("%s: gltfSource %q requires TimelineTarget.FS", prefix, cl.GLTFSource))
+	}
+	doc := p.gltfSources[cl.GLTFSource]
+	if doc == nil {
+		var err error
+		if doc, err = gltf.LoadModelFS(fsys, cl.GLTFSource); err != nil {
+			return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfSource"), fmt.Sprintf("%s: gltfSource: %v", prefix, err), err)
+		}
+		if p.gltfSources == nil {
+			p.gltfSources = make(map[string]*gltf.Document)
+		}
+		p.gltfSources[cl.GLTFSource] = doc
+	}
+	animIdx := -1
+	var available []string
+	for i := range doc.Animations {
+		name := doc.Animations[i].Name
+		if name == cl.GLTFClip && animIdx < 0 {
+			animIdx = i
+		}
+		if name != "" && !slices.Contains(available, fmt.Sprintf("%q", name)) {
+			available = append(available, fmt.Sprintf("%q", name))
+		}
+	}
+	if animIdx < 0 {
+		detail := "it has no named animations"
+		if len(available) > 0 {
+			detail = "available: " + strings.Join(available, ", ")
+		}
+		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfClip"), fmt.Sprintf("%s: gltfClip %q not found in gltfSource %q (%s)", prefix, cl.GLTFClip, cl.GLTFSource, detail), anim3d.ErrAnimationNotFound)
+	}
+	src, err := anim3d.ClipFromGLTF(doc, animIdx)
+	if err != nil {
+		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfClip"), fmt.Sprintf("%s: gltfClip %q: %v", prefix, cl.GLTFClip, err), err)
+	}
+	srcRig, err := anim3d.NewRig(doc, 0)
+	if err != nil {
+		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfSource"), fmt.Sprintf("%s: gltfSource %q: %v", prefix, cl.GLTFSource, err), err)
+	}
+	dstRig, err := anim3d.NewRig(model.Doc, 0)
+	if err != nil {
+		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfClip"), fmt.Sprintf("%s: target %q: %v", prefix, target, err), err)
+	}
+	maps := [2]anim3d.BoneMap{}
+	for i, f := range [2]struct{ name, path string }{{"sourceBoneMap", cl.SourceBoneMap}, {"boneMap", cl.BoneMap}} {
+		data, err := fs.ReadFile(fsys, f.path)
+		if err == nil {
+			maps[i], err = anim3d.DecodeBoneMap(data)
+		}
+		if err != nil {
+			return gltfClipRuntime{}, timelineFieldErrorWrap(field(f.name), fmt.Sprintf("%s: %s %s: %v", prefix, f.name, f.path, err), err)
+		}
+	}
+	out, err := anim3d.Retarget(src, srcRig, dstRig, &maps[0], &maps[1], anim3d.RetargetOptions{})
+	if err != nil {
+		name := "boneMap"
+		if errors.Is(err, anim3d.ErrSourceBoneMap) {
+			name = "sourceBoneMap"
+		}
+		return gltfClipRuntime{}, timelineFieldErrorWrap(field(name), fmt.Sprintf("%s: retarget gltfClip %q from %s onto %q: %v", prefix, cl.GLTFClip, cl.GLTFSource, target, err), err)
+	}
+	out.Loop = cl.Loop
+	if off := time.Duration(cl.ClipOffset); off > out.Duration {
+		return gltfClipRuntime{}, timelineFieldError(field("clipOffset"), fmt.Sprintf("%s: clipOffset %v exceeds gltfClip %q duration %v", prefix, off, cl.GLTFClip, out.Duration))
+	}
+	var touched []int
+	for _, tr := range out.Tracks {
+		if ni := tr.JointIndex; ni < len(model.Nodes) && model.Nodes[ni] != nil {
+			touched = append(touched, ni)
+		}
+	}
+	p.saveGLTFRest(model, touched)
+	return gltfClipRuntime{trackIdx: ti, clipIdx: ci, target: target, clip: cl, model: model, retargeted: out, touchedNodes: touched}, nil
 }
 
 func (p *TimelinePlayer) restoreGLTFNodes() {
@@ -195,7 +287,10 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 		if gc == nil || weight <= 0 {
 			continue
 		}
-		gc.player.Seek(gltfClipSampleTime(gc.clip, local))
+		at := gltfClipSampleTime(gc.clip, local)
+		if gc.player != nil {
+			gc.player.Seek(at)
+		}
 		for _, ni := range gc.touchedNodes {
 			n := gc.model.Nodes[ni]
 			if n == nil {
@@ -204,10 +299,13 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 			if _, exists := samples[n]; !exists {
 				nodeOrder = append(nodeOrder, n)
 			}
-			samples[n] = append(samples[n], gltfNodeSample{
-				tr:     gc.player.LocalTransform(ni),
-				weight: weight,
-			})
+			var tr math3d.Transform
+			if gc.retargeted != nil {
+				tr = gc.retargeted.SampleJoint(ni, at)
+			} else {
+				tr = gc.player.LocalTransform(ni)
+			}
+			samples[n] = append(samples[n], gltfNodeSample{tr: tr, weight: weight})
 		}
 	}
 

@@ -380,7 +380,7 @@ glTF 读取器同时接受出现在 `extensionsUsed` 和 `extensionsRequired` �
 
 模型 sidecar 可以通过 `model.clips`、`model.materials` 与 `model.skipNodes` 声明命名动画切片、循环偏好、材质重映射和要跳过的辅助节点（[文件格式](formats.md#导入设置旁注文件)）。目前它们只做记录和校验：`game assets` 尚不会切分动画或跳过节点，`scenemodel` 也尚不会重映射材质，在此之前请在 Go 中设置循环标志。
 
-在名称不同的骨骼之间共享动画时，请将审核后的 `boneMap` YAML 与骨架放在一起。
+要在名称不同的骨架之间共享片段，先用 `anim3d.GuessBoneMap` 为每套骨架生成骨骼映射，审核后作为 `<model>.bonemap.yaml` 放在模型旁边。从 Blender 导出片段包时让骨架处于静止姿态并只选中骨架；目标模型不需要自带动画。过场动画用 `gltfClip`、`gltfSource` 和两份骨骼映射在模型上播放片段包中的片段（[过场动画](cutscene.md)），Go 代码则使用 `anim3d.Retarget` 或 `anim3d.Library`（[3D 动画](anim3d.md)）。
 
 ### 弹簧骨骼（`VRMC_springBone`）
 

@@ -496,8 +496,14 @@ type Clip struct {
 	Loop bool `yaml:"loop,omitempty"`
 	// Animation is the project-relative path to a resource.Animation file played by an "animation" track clip, mutually exclusive with GLTFClip.
 	Animation string `yaml:"animation,omitempty"`
-	// GLTFClip names an animation clip stored inside the target scene object's glTF model, mutually exclusive with Animation on an "animation" track clip.
+	// GLTFClip names an animation clip stored inside the target scene object's glTF model, or inside GLTFSource when set, mutually exclusive with Animation on an "animation" track clip.
 	GLTFClip string `yaml:"gltfClip,omitempty"`
+	// GLTFSource is the project-relative glTF or GLB file holding GLTFClip when the clip was authored on another skeleton, such as an animation-only clip pack; the clip is retargeted onto the target model's skeleton with anim3d.Retarget through SourceBoneMap and BoneMap.
+	GLTFSource string `yaml:"gltfSource,omitempty"`
+	// SourceBoneMap is the project-relative humanoid bone map (anim3d.BoneMap YAML) naming GLTFSource's bones; required with GLTFSource.
+	SourceBoneMap string `yaml:"sourceBoneMap,omitempty"`
+	// BoneMap is the project-relative humanoid bone map (anim3d.BoneMap YAML) naming the target model's bones; required with GLTFSource.
+	BoneMap string `yaml:"boneMap,omitempty"`
 	// ClipOffset is the non-negative resource or glTF clip time sampled at the start of an animation clip.
 	ClipOffset Duration `yaml:"clipOffset,omitempty"`
 	// EaseIn is the blend-in duration at the start of an "animation", "ik", "aim", "splineik", "ragdoll", "copy", "stretch" or custom track clip, as a Go duration string such as "200ms".
@@ -1249,6 +1255,13 @@ func checkClip(ti, ci int, tr *Track, cl *Clip, length time.Duration, clipIDs ma
 	}
 	if cl.Crossfade < 0 {
 		return loaderr.Errorf(loaderr.Join(cPath, "crossfade"), "set crossfade to a non-negative duration such as 200ms", "%s: negative crossfade %v", prefix, time.Duration(cl.Crossfade))
+	}
+	if tr.Kind != TrackAnimation {
+		for _, f := range [...]struct{ name, v string }{{"gltfSource", cl.GLTFSource}, {"sourceBoneMap", cl.SourceBoneMap}, {"boneMap", cl.BoneMap}} {
+			if f.v != "" {
+				return loaderr.Errorf(loaderr.Join(cPath, f.name), "remove "+f.name+"; it belongs on an animation track's gltfClip clip", "%s: %s is only valid on an animation clip", prefix, f.name)
+			}
+		}
 	}
 	if cl.Target != "" && strings.TrimSpace(cl.Target) == "" {
 		return loaderr.Errorf(loaderr.Join(cPath, "target"), "set target to a non-blank scene object id or omit it", "%s: target cannot be blank", prefix)
@@ -2059,6 +2072,35 @@ func checkEaseBlend(cPath, prefix, kindLabel string, cl *Clip) error {
 	return nil
 }
 
+// checkGLTFSource checks an animation clip's gltfSource, sourceBoneMap and boneMap: none of them is blank, gltfSource is set together with gltfClip and both bone maps, and the bone maps only with gltfSource. Whether the files exist and fit the rigs depends on the project, which NewTimelinePlayer and game check check.
+func checkGLTFSource(cPath, prefix string, cl *Clip) error {
+	for _, f := range [...]struct{ name, v string }{{"gltfSource", cl.GLTFSource}, {"sourceBoneMap", cl.SourceBoneMap}, {"boneMap", cl.BoneMap}} {
+		if f.v != "" && strings.TrimSpace(f.v) == "" {
+			return loaderr.Errorf(loaderr.Join(cPath, f.name), "set "+f.name+" to a project-relative path or omit it", "%s (animation): %s cannot be blank", prefix, f.name)
+		}
+	}
+	if cl.GLTFSource == "" {
+		if cl.SourceBoneMap != "" || cl.BoneMap != "" {
+			field := "boneMap"
+			if cl.SourceBoneMap != "" {
+				field = "sourceBoneMap"
+			}
+			return loaderr.Errorf(loaderr.Join(cPath, field), "set gltfSource to the glTF file the clip comes from, or remove sourceBoneMap and boneMap", "%s (animation): %s is only used with gltfSource", prefix, field)
+		}
+		return nil
+	}
+	if strings.TrimSpace(cl.GLTFClip) == "" {
+		return loaderr.Errorf(loaderr.Join(cPath, "gltfClip"), "set gltfClip to the name of the animation in gltfSource", "%s (animation): gltfSource requires gltfClip", prefix)
+	}
+	if cl.SourceBoneMap == "" {
+		return loaderr.Errorf(loaderr.Join(cPath, "sourceBoneMap"), "set sourceBoneMap to the bone map of gltfSource's skeleton", "%s (animation): gltfSource requires sourceBoneMap", prefix)
+	}
+	if cl.BoneMap == "" {
+		return loaderr.Errorf(loaderr.Join(cPath, "boneMap"), "set boneMap to the bone map of the target model's skeleton", "%s (animation): gltfSource requires boneMap", prefix)
+	}
+	return nil
+}
+
 func checkAnimationClip(cPath, prefix string, cl *Clip) error {
 	if cl.Action != "" || cl.Target != "" || has2DCameraFields(cl) || hasAny3DFields(cl) || cl.State != "" || cl.Line != "" || cl.Speaker != "" || cl.Source != "" || cl.Group != "" || cl.Volume != nil || cl.FadeIn != 0 || cl.FadeOut != 0 || cl.Cutscene != "" || cl.Particles != "" || cl.Particles3D != "" || len(cl.Custom) > 0 || hasIKClipFields(cl) || cl.Velocity != nil || hasCopyClipFields(cl) || hasParentClipFields(cl) {
 		return loaderr.Errorf(cPath, "remove fields that do not belong on an animation clip", "%s (animation): uses fields belonging to another track kind", prefix)
@@ -2079,6 +2121,9 @@ func checkAnimationClip(cPath, prefix string, cl *Clip) error {
 	}
 	if !hasAnim && !hasGLTF {
 		return loaderr.Errorf(loaderr.Join(cPath, "animation"), "set animation (a resource path) or gltfClip (a glTF animation name) on the animation clip", "%s (animation): requires animation or gltfClip", prefix)
+	}
+	if err := checkGLTFSource(cPath, prefix, cl); err != nil {
+		return err
 	}
 	if hasGLTF && cl.Blend == BlendAdd {
 		return loaderr.Errorf(loaderr.Join(cPath, "blend"), "remove blend: add from a gltfClip clip; glTF clips always replace the pose", "%s (animation): blend: add is not supported with gltfClip", prefix)

@@ -5660,7 +5660,7 @@ JSON 字符串表与 YAML 字符串表使用相同的模板语法（普通与带
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| 模型旁边的 `.bonemap.yaml` 文件 | `type: boneMap`、`version: 1` | `anim3d.DecodeBoneMap`、`anim3d.EncodeBoneMap`、`anim3d.GuessBoneMap` | [anim3d](anim3d.md) |
+| 模型旁边的 `.bonemap.yaml` 文件 | `type: boneMap`、`version: 1` | `anim3d.DecodeBoneMap`、`anim3d.EncodeBoneMap`、`anim3d.GuessBoneMap`；`anim3d.Retarget` 与过场动画的 `sourceBoneMap` / `boneMap` 使用它 | [anim3d](anim3d.md) |
 
 `bones` 把 `humanoid` 配置（`anim3d.HumanoidBones`）中的每个角色映射到模型里承担该角色的骨骼名，按角色排序。未知字段、空的角色或骨骼名，以及 `boneMap` 以外的类型或 1 以外的版本都会被拒绝。
 

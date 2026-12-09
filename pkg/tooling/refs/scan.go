@@ -116,6 +116,10 @@ const (
 	FieldCutsceneNested      = "cutscene nested"
 	FieldCutsceneParticles   = "cutscene particles"
 	FieldCutsceneParticles3D = "cutscene particles3d"
+	// FieldCutsceneGLTFSource is the glTF file an animation clip's gltfSource names, holding the clip it retargets.
+	FieldCutsceneGLTFSource = "cutscene gltfSource"
+	// FieldCutsceneBoneMap is a bone map file an animation clip names in sourceBoneMap or boneMap.
+	FieldCutsceneBoneMap = "cutscene bone map"
 	// FieldCutsceneTarget is a scene object ID a cutscene names in a track's or a clip's target (CutsceneObjectRef).
 	FieldCutsceneTarget = "cutscene target"
 	// FieldCutscenePath is a Path3D scene object ID a cutscene clip names in path (CutsceneObjectRef).
@@ -1434,6 +1438,14 @@ func (p *Project) cutsceneRefs(f *File, doc *yaml.Node) {
 			for _, cl := range items(field(tr, "clips")) {
 				if anim := field(cl, "animation"); anim != nil {
 					p.ref(f, anim, FieldCutsceneAnimation)
+				}
+				if src := field(cl, "gltfSource"); src != nil {
+					p.ref(f, src, FieldCutsceneGLTFSource)
+				}
+				for _, name := range [...]string{"sourceBoneMap", "boneMap"} {
+					if m := field(cl, name); m != nil {
+						p.ref(f, m, FieldCutsceneBoneMap)
+					}
 				}
 			}
 		case "control":

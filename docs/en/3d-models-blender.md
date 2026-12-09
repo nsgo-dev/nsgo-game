@@ -380,7 +380,7 @@ The glTF loader accepts `KHR_texture_basisu` in both `extensionsUsed` and `exten
 
 Model sidecars can declare named clip slices, loop preferences, material remaps and skipped helper nodes through `model.clips`, `model.materials` and `model.skipNodes` ([File Formats](formats.md#import-settings-sidecar)). They are recorded and checked only for now: `game assets` does not slice the animations or skip the nodes yet, and `scenemodel` does not remap the materials, so set loop flags in Go meanwhile.
 
-Keep reviewed `boneMap` YAML beside rigs when sharing animation clips between differently named skeletons.
+To share clips between differently named skeletons, write a bone map for each rig with `anim3d.GuessBoneMap`, review it and keep it beside the model as `<model>.bonemap.yaml`. Export clip packs from Blender in the rig's rest pose with only the armature selected; the target model needs no animations. A cutscene plays a pack's clip on a model with `gltfClip`, `gltfSource` and both bone maps ([Cutscenes](cutscene.md)), and Go code uses `anim3d.Retarget` or `anim3d.Library` ([3D animation](anim3d.md)).
 
 ### Spring bones (`VRMC_springBone`)
 

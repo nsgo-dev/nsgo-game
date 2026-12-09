@@ -135,6 +135,49 @@ tracks:
 	clean(t, dir)
 }
 
+func TestCutsceneGLTFSourceRefsAndMove(t *testing.T) {
+	const cut = `version: 2
+kind: timeline
+length: 1s
+tracks:
+  - kind: animation
+    target: hero
+    clips:
+      - start: 0s
+        duration: 1s
+        gltfClip: walk
+        gltfSource: anims/pack.glb
+        sourceBoneMap: rigs/pack.bonemap.yaml
+        boneMap: rigs/hero.bonemap.yaml
+`
+	fsys := fstest.MapFS{
+		"game.yaml":                    {Data: []byte(gameHead)},
+		"cutscenes/main.cutscene.yaml": {Data: []byte(cut)},
+		"anims/pack.glb":               {Data: []byte("glTF")},
+		"rigs/pack.bonemap.yaml":       {Data: []byte("type: boneMap\nversion: 1\nprofile: humanoid\n")},
+		"rigs/hero.bonemap.yaml":       {Data: []byte("type: boneMap\nversion: 1\nprofile: humanoid\n")},
+	}
+	p := scan(t, fsys)
+	want := []string{
+		`cutscenes/main.cutscene.yaml:11 cutscene gltfSource "anims/pack.glb" -> anims/pack.glb`,
+		`cutscenes/main.cutscene.yaml:12 cutscene bone map "rigs/pack.bonemap.yaml" -> rigs/pack.bonemap.yaml`,
+		`cutscenes/main.cutscene.yaml:13 cutscene bone map "rigs/hero.bonemap.yaml" -> rigs/hero.bonemap.yaml`,
+	}
+	if got := refList(p); !slices.Equal(got, want) {
+		t.Fatalf("refs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	dir := dirFS(t, fsys)
+	move(t, dir, "anims/pack.glb", "anims/packs/locomotion.glb")
+	move(t, dir, "rigs/hero.bonemap.yaml", "rigs/hero/hero.bonemap.yaml")
+	got := read(t, dir, "cutscenes/main.cutscene.yaml")
+	for _, needle := range []string{"gltfSource: anims/packs/locomotion.glb\n", "boneMap: rigs/hero/hero.bonemap.yaml\n", "sourceBoneMap: rigs/pack.bonemap.yaml\n"} {
+		if !strings.Contains(got, needle) {
+			t.Fatalf("cutscene missing rewritten %q:\n%s", needle, got)
+		}
+	}
+	clean(t, dir)
+}
+
 func TestCutsceneParticles3DRefsAndMove(t *testing.T) {
 	const cut = `# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json
 version: 2
