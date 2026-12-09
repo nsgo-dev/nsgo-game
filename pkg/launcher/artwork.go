@@ -417,8 +417,7 @@ func kilnViewportCanvas(ks KilnState) core.Node {
 	}
 }
 
-// kilnRealSceneCanvas renders a real structural schematic preview of a loaded `.scene.yaml` file
-// (layers, objects, active selection, and shading grid) instead of the seeded pelican showcase.
+// kilnRealSceneCanvas renders a real structural schematic preview of a loaded `.scene.yaml` file (layers, objects, active selection, and shading grid) instead of the seeded pelican showcase.
 func kilnRealSceneCanvas(ks KilnState) core.Node {
 	return core.Canvas{
 		Style: core.Style{

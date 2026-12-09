@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/launcher"
+	"golang.org/x/mod/modfile"
 )
 
 var launcherCommand = &command{
@@ -69,14 +70,6 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 					if err := scaffoldNSGoApp(targetDir, req); err != nil {
 						return "", err
 					}
-					if a.runTool != nil {
-						if err := a.runTool(targetDir, "go", []string{"mod", "tidy"}, &outBuf, &errBuf); err != nil {
-							if msg := strings.TrimSpace(errBuf.String()); msg != "" {
-								return "", fmt.Errorf("go mod tidy: %w: %s", err, msg)
-							}
-							return "", fmt.Errorf("go mod tidy: %w", err)
-						}
-					}
 					if req.InitGit && a.runTool != nil {
 						_ = a.runTool(targetDir, "git", []string{"init"}, &outBuf, &errBuf)
 					}
@@ -107,6 +100,24 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 					_ = a.runTool(targetDir, "git", []string{"init"}, &outBuf, &errBuf)
 				}
 				return targetDir, nil
+			},
+			// PrepareProject resolves a new NSGo App's modules after the launcher has registered it and off its UI thread, because `go mod tidy` needs the network and can take tens of seconds.
+			PrepareProject: func(dir string, req launcher.CreateProjectRequest, logf func(launcher.LogLevel, string)) error {
+				if req.Kind != launcher.ProjectKindApp || a.runTool == nil {
+					return nil
+				}
+				logf(launcher.LogInfo, "$ go mod tidy")
+				var outBuf, errBuf bytes.Buffer
+				err := a.runTool(dir, "go", []string{"mod", "tidy"}, &outBuf, &errBuf)
+				for _, line := range strings.Split(strings.TrimSpace(outBuf.String()+"\n"+errBuf.String()), "\n") {
+					if line = strings.TrimSpace(line); line != "" {
+						logf(launcher.LogInfo, line)
+					}
+				}
+				if err != nil {
+					return fmt.Errorf("go mod tidy: %w", err)
+				}
+				return nil
 			},
 		}
 
@@ -186,9 +197,23 @@ func scaffoldNSGoApp(dir string, req launcher.CreateProjectRequest) error {
 	if appID == "" {
 		appID = "dev.example." + strings.ReplaceAll(slug, "-", "")
 	}
+	// A local engine's label (`main@abc1234`) is not a module version: require the newest released one and point it at the checkout with a replace directive.
 	eng := strings.TrimSpace(req.Engine)
 	if eng == "" || !strings.HasPrefix(eng, "v") {
 		eng = "v0.5.0"
+	}
+	replace := ""
+	if p := strings.TrimSpace(req.EnginePath); p != "" {
+		if strings.HasPrefix(p, "~/") {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("engine path %s: %w", req.EnginePath, err)
+		}
+		replace = fmt.Sprintf("\nreplace github.com/nsgo-dev/nsgo => %s\n", modfile.AutoQuote(filepath.ToSlash(abs)))
 	}
 	var targetCodes []string
 	for _, t := range req.Targets {
@@ -231,7 +256,7 @@ go 1.27
 require github.com/nsgo-dev/nsgo %s
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
-`, slug, eng)
+%s`, slug, eng, replace)
 
 	mainGo := fmt.Sprintf(`package main
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/project"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/module"
 )
 
 var (
@@ -271,7 +272,7 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, nil, nil, fmt.Errorf("launcher: parse scene %s: %w", path, err)
 	}
-	sceneDir := filepath.Dir(exp)
+	projectRoot, inProject := sceneProjectRoot(exp)
 	rootProps := [][2]string{{"file", filepath.Base(exp)}}
 	if name := stringField(doc, "name"); name != "" {
 		rootProps = append(rootProps, [2]string{"name", name})
@@ -351,22 +352,34 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 				}
 				model := stringField(om, "model")
 				if kind == "" {
-					if model != "" {
+					switch {
+					case om["camera"] != nil:
+						kind = "camera"
+					case om["light"] != nil:
+						kind = "light"
+					case model != "" || om["mesh"] != nil:
 						kind = "mesh"
-					} else {
+					default:
 						kind = "object"
 					}
 				}
 				props := [][2]string{{"layer", layerName}}
 				if model != "" {
 					props = append(props, [2]string{"model", model})
-					// Verify model file exists relative to sceneDir or project parent dir.
-					m1 := filepath.Join(sceneDir, model)
-					m2 := filepath.Join(filepath.Dir(sceneDir), model)
-					if _, err1 := os.Stat(m1); err1 != nil {
-						if _, err2 := os.Stat(m2); err2 != nil {
-							issues = append(issues, fmt.Sprintf("missing-model: %s references %s (not found on disk)", id, model))
+					// A model path is relative to the project root, as the engine's loader resolves it. A scene outside any project is checked against its own directory and that directory's parent.
+					candidates := []string{filepath.Join(projectRoot, filepath.FromSlash(model))}
+					if !inProject {
+						candidates = append(candidates, filepath.Join(filepath.Dir(projectRoot), filepath.FromSlash(model)))
+					}
+					exists := false
+					for _, c := range candidates {
+						if _, err := os.Stat(c); err == nil {
+							exists = true
+							break
 						}
+					}
+					if !exists {
+						issues = append(issues, fmt.Sprintf("missing-model: %s references %s (not found on disk)", id, model))
 					}
 				}
 				if x, y := stringField(om, "x"), stringField(om, "y"); x != "" || y != "" {
@@ -485,44 +498,54 @@ func loadKilnSceneWithChecks(path string) ([]KilnNode, []KilnMaterial, []string,
 	return nodes, mats, issues, nil
 }
 
-// shortEngineVersion condenses long Go pseudo-versions (50+ chars) into compact
-// display labels while leaving clean semver tags and local branch@sha strings intact.
-func shortEngineVersion(ver string) string {
-	v := strings.TrimSpace(ver)
-	if len(v) <= 28 {
-		return v
-	}
-	// Example: v0.5.1-nightly.20261208.0.20261208141945-f98798a613eb -> v0.5.1-nightly.20261208 (f98798a)
-	if idx := strings.Index(v, ".0.20"); idx > 0 {
-		prefix := v[:idx]
-		if dash := strings.LastIndex(v, "-"); dash > idx && dash+1 < len(v) {
-			sha := v[dash+1:]
-			if len(sha) > 7 {
-				sha = sha[:7]
+// sceneProjectRoot returns the project root of the scene file at scenePath: the nearest directory at or above it that holds game.yaml, nsgo.yaml or go.mod, the directory scene paths such as `model` are relative to. found is false, and root the scene's own directory, when no ancestor holds one.
+func sceneProjectRoot(scenePath string) (root string, found bool) {
+	sceneDir := filepath.Dir(scenePath)
+	for d := sceneDir; ; {
+		for _, marker := range []string{project.FileName, project.NSGoFileName, "go.mod"} {
+			if _, err := os.Stat(filepath.Join(d, marker)); err == nil {
+				return d, true
 			}
-			return prefix + " (" + sha + ")"
 		}
-		return prefix
-	}
-	// Example: v0.0.0-20261114123456-abcdef123456 -> v0.0.0-20261114 (abcdef1)
-	if dash := strings.LastIndex(v, "-"); dash > 14 && dash+1 < len(v) {
-		sha := v[dash+1:]
-		if len(sha) > 7 {
-			sha = sha[:7]
+		parent := filepath.Dir(d)
+		if parent == d {
+			return sceneDir, false
 		}
-		if len(v) >= 15 {
-			return v[:15] + " (" + sha + ")"
-		}
+		d = parent
 	}
-	if len(v) > 30 {
-		return v[:27] + "…"
-	}
-	return v
 }
 
-// selectPriorityEngines picks up to limit engines for compact UI surfaces (compatibility matrix,
-// new-project picker, project detail) ensuring the default engine, stable releases, and local
-// checkouts are never pushed out by numerous nightly pseudo-versions.
+// shortEngineVersion condenses a long Go pseudo-version into a compact display label (`v0.5.1-nightly.20261208 (f98798a)`, `v0.0.0-20261114 (abcdef1)`) and leaves semver tags and local `branch@sha` labels intact.
+func shortEngineVersion(ver string) string {
+	v := strings.TrimSpace(ver)
+	if len(v) <= 28 || strings.Contains(v, "@") || !module.IsPseudoVersion(v) {
+		return v
+	}
+	pv := v
+	if i := strings.IndexByte(pv, '+'); i >= 0 {
+		pv = pv[:i]
+	}
+	rev, err := module.PseudoVersionRev(pv)
+	if err != nil || len(pv) < len(rev)+1+14 {
+		return v
+	}
+	stamp := pv[len(pv)-len(rev)-1-14 : len(pv)-len(rev)-1]
+	// The base is what precedes the timestamp: `v0.0.0-`, `v0.5.1-0.` or `v0.5.1-nightly.20261208.0.`.
+	base := pv[:len(pv)-len(rev)-1-14]
+	if strings.HasSuffix(base, ".0.") || strings.HasSuffix(base, "-0.") {
+		base = base[:len(base)-3]
+	}
+	base = strings.TrimSuffix(base, "-")
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if !strings.Contains(base, "-") {
+		base += "-" + stamp[:8]
+	}
+	return base + " (" + rev + ")"
+}
+
+// selectPriorityEngines picks up to limit engines for compact UI surfaces (compatibility matrix, new-project picker, project detail) ensuring the default engine, stable releases, and local checkouts are never pushed out by numerous nightly pseudo-versions.
 func selectPriorityEngines(engines []EngineInstall, defID string, limit int) []EngineInstall {
 	if len(engines) == 0 || limit <= 0 {
 		return nil
@@ -574,8 +597,7 @@ func selectPriorityEngines(engines []EngineInstall, defID string, limit int) []E
 	return out
 }
 
-// DiscoverLocalScenes scans workspace projects and an optional repository checkout for real
-// `.scene.yaml` files so the Kiln modeling view offers instant real scene loading.
+// DiscoverLocalScenes scans workspace projects and an optional repository checkout for real `.scene.yaml` files so the Kiln modeling view offers instant real scene loading.
 func DiscoverLocalScenes(repoDir string, projects []Project) []string {
 	var roots []string
 	for _, p := range projects {

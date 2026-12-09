@@ -3,9 +3,11 @@
 package launcher_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/launcher"
@@ -13,9 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// TestLauncherRealModeAcceptance exercises the launcher in real desktop mode
-// (SeedDefaults: false, no mocked discovery/git/scene hooks) and captures
-// native screenshots of every major real-mode view for visual acceptance.
+// TestLauncherRealModeAcceptance exercises the launcher in real desktop mode (SeedDefaults: false, no mocked discovery/git/scene hooks) and captures native screenshots of every major real-mode view for visual acceptance. Only the kiln hooks are stubbed, so the result does not depend on whether the host has the kiln CLI installed; the stub checks the argv RunKilnInit sends against kiln's `init [-template <kind>] [dir]` interface.
 func TestLauncherRealModeAcceptance(t *testing.T) {
 	ws := t.TempDir()
 
@@ -94,9 +94,28 @@ layers:
 	gitInit(appDir)
 
 	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
+	var kilnInitArgs []string
+	fakeKiln := func(args []string, logf func(launcher.LogLevel, string)) error {
+		if len(args) == 0 || args[0] != "init" {
+			return fmt.Errorf("unexpected kiln command %q", args)
+		}
+		kilnInitArgs = append([]string(nil), args...)
+		if len(args) != 4 || args[1] != "-template" {
+			return fmt.Errorf("kiln init takes [-template <kind>] [dir], got %q", args[1:])
+		}
+		dir := args[3]
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, args[2]+".scene.yaml"), []byte("version: 4\nname: Fake\nlayers:\n  - name: studio\n    objects:\n      - id: root\n        mesh: box\n"), 0o644)
+	}
 	l := launcher.New(launcher.Options{
 		ConfigPath:   cfgPath,
 		SeedDefaults: false,
+		Hooks: launcher.Hooks{
+			FindKiln: func() string { return "" },
+			RunKiln:  fakeKiln,
+		},
 	})
 	defer l.Close()
 
@@ -170,7 +189,10 @@ layers:
 	l.RunKilnInit("character")
 	app.Settle()
 	if !l.Kiln().HasScene {
-		t.Fatal("expected RunKilnInit(character) to create and load a real scene.yaml in real mode")
+		t.Fatalf("expected RunKilnInit(character) to create and load a real scene.yaml in real mode (kiln argv %q)", kilnInitArgs)
+	}
+	if len(kilnInitArgs) != 4 || kilnInitArgs[2] != "character" || !filepath.IsAbs(kilnInitArgs[3]) || !strings.HasSuffix(kilnInitArgs[3], filepath.Join("assets", "character")) {
+		t.Fatalf("kiln init argv = %q, want [init -template character <project>/assets/character]", kilnInitArgs)
 	}
 	l.Flash("这是一条用于验收测试的超长错误提示信息：用于验证 Toast 在打开构建日志抽屉时自动换行且不会超出右侧窗口边界")
 	app.Settle()

@@ -474,6 +474,8 @@ type CreateProjectRequest struct {
 	ParentDir  string
 	TemplateID string
 	Engine     string
+	// EnginePath is the local NSGo checkout directory when Engine names a local engine, or "".
+	EnginePath string
 	Targets    []TargetPlatform
 	InitGit    bool
 }
@@ -539,6 +541,8 @@ type Hooks struct {
 	Now func() time.Time
 	// CreateProject scaffolds a new project on disk (for example via gamecli's `game new`).
 	CreateProject func(req CreateProjectRequest) (string, error)
+	// PrepareProject runs slow follow-up steps (such as `go mod tidy` for an NSGo App) on a project CreateProject created in dir, off the UI thread and after the project is registered. Its failure is logged and leaves the project in place.
+	PrepareProject func(dir string, req CreateProjectRequest, logf func(LogLevel, string)) error
 	// OpenEditor launches the scene editor for a project directory and invokes onExit when it closes.
 	OpenEditor func(id, projectDir string, logf func(LogLevel, string), onExit func(error)) error
 	// RunAppDev launches `go tool nsgo dev` for a standalone NSGo App project and invokes onExit when it terminates.

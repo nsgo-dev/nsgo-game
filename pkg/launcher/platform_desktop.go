@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -359,16 +361,29 @@ func installKilnDesktop(repoDir string, logf func(LogLevel, string)) (string, er
 }
 
 func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) error {
+	return runKilnWith(findKilnBinary(), gameBin, args, logf)
+}
+
+// runKilnWith runs a kiln command through the kiln binary bin, or through the built-in `game` fallbacks when bin is empty. The first existing scene argument is replaced by its absolute path, because the command runs in another directory and exec does no `~` expansion.
+func runKilnWith(bin, gameBin string, args []string, logf func(LogLevel, string)) error {
+	args = slices.Clone(args)
 	scenePath := ""
-	for _, a := range args {
-		if strings.HasSuffix(a, ".yaml") || strings.HasSuffix(a, ".yml") {
-			if _, err := os.Stat(expandHome(a)); err == nil {
-				scenePath = expandHome(a)
-				break
-			}
+	for i, a := range args {
+		if !strings.HasSuffix(a, ".yaml") && !strings.HasSuffix(a, ".yml") {
+			continue
 		}
+		exp := expandHome(a)
+		if _, err := os.Stat(exp); err != nil {
+			continue
+		}
+		if abs, err := filepath.Abs(exp); err == nil {
+			exp = abs
+		}
+		scenePath = exp
+		args[i] = exp
+		break
 	}
-	if bin := findKilnBinary(); bin != "" {
+	if bin != "" {
 		cmd := exec.Command(bin, args...)
 		if scenePath != "" {
 			cmd.Dir = filepath.Dir(scenePath)
@@ -378,8 +393,7 @@ func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) 
 	if len(args) == 0 {
 		return fmt.Errorf("未安装 kiln CLI，请点击上方「安装 Kiln CLI」")
 	}
-	// Built-in `game` CLI fallbacks that work out of the box without installing external `kiln`:
-	// render, bake (lightmaps), export (glb), and init (real scene.v2 YAML scaffold).
+	// Built-in `game` CLI fallbacks that work without the external `kiln`: render, bake (lightmaps), export (glb), and init (a scene scaffold). The game commands run in the scene's project root, because a scene's model and material paths are relative to it.
 	switch args[0] {
 	case "render":
 		if scenePath != "" {
@@ -387,7 +401,9 @@ func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) 
 			if logf != nil {
 				logf(LogInfo, "使用内置 game render 渲染 "+filepath.Base(scenePath))
 			}
-			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "render", "-out", outPNG, scenePath)
+			root, _ := sceneProjectRoot(scenePath)
+			cmd := resolveGameSubcommand(gameBin, root, "render", "-out", outPNG, scenePath)
+			cmd.Dir = root
 			return streamCommand(cmd, logf)
 		}
 	case "bake":
@@ -395,7 +411,9 @@ func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) 
 			if logf != nil {
 				logf(LogInfo, "使用内置 game bake lightmaps 烘焙 "+filepath.Base(scenePath))
 			}
-			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "bake", "lightmaps", scenePath)
+			root, _ := sceneProjectRoot(scenePath)
+			cmd := resolveGameSubcommand(gameBin, root, "bake", "lightmaps", scenePath)
+			cmd.Dir = root
 			return streamCommand(cmd, logf)
 		}
 	case "export":
@@ -413,19 +431,14 @@ func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) 
 			if logf != nil {
 				logf(LogInfo, "使用内置 game export glb 导出 "+filepath.Base(outGLB))
 			}
-			cmd := resolveGameSubcommand(gameBin, filepath.Dir(scenePath), "export", "glb", "-o", outGLB, scenePath)
+			root, _ := sceneProjectRoot(scenePath)
+			cmd := resolveGameSubcommand(gameBin, root, "export", "glb", "-o", outGLB, scenePath)
+			cmd.Dir = root
 			return streamCommand(cmd, logf)
 		}
 	case "init":
-		kind := "scene"
-		if len(args) >= 2 && strings.TrimSpace(args[1]) != "" {
-			kind = strings.TrimSpace(args[1])
-		}
-		targetDir := filepath.Join("assets", kind)
-		if len(args) >= 3 && strings.TrimSpace(args[2]) != "" {
-			targetDir = expandHome(strings.TrimSpace(args[2]))
-		}
-		created, err := scaffoldKilnSceneAsset(targetDir, kind)
+		kind, targetDir := parseKilnInitArgs(args[1:])
+		created, err := scaffoldKilnSceneAsset(expandHome(targetDir), kind)
 		if err != nil {
 			return err
 		}
@@ -437,6 +450,36 @@ func runKilnDesktop(gameBin string, args []string, logf func(LogLevel, string)) 
 	return fmt.Errorf("未安装 kiln CLI，请先点击页面上方「安装 Kiln CLI」后再执行 %s", args[0])
 }
 
+// parseKilnInitArgs reads the arguments after `init` in kiln's own form, `[-template <kind>] [dir]`, and returns the template (kiln's default "character" when absent) and the target directory (assets/<kind> when absent).
+func parseKilnInitArgs(args []string) (kind, dir string) {
+	kind = "character"
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		switch {
+		case a == "-template" || a == "--template":
+			if i+1 < len(args) {
+				i++
+				if v := strings.TrimSpace(args[i]); v != "" {
+					kind = v
+				}
+			}
+		case strings.HasPrefix(a, "-template=") || strings.HasPrefix(a, "--template="):
+			if v := strings.TrimSpace(a[strings.Index(a, "=")+1:]); v != "" {
+				kind = v
+			}
+		case strings.HasPrefix(a, "-"):
+			// Other kiln flags (-force, -json) have no meaning for the built-in scaffold.
+		case a != "" && dir == "":
+			dir = a
+		}
+	}
+	if dir == "" {
+		dir = filepath.Join("assets", kind)
+	}
+	return kind, dir
+}
+
+// scaffoldKilnSceneAsset writes <dir>/<kind>.scene.yaml, a scene the engine's sceneformat loader accepts: a current camera, a directional key light and a box root mesh. It refuses to replace an existing file.
 func scaffoldKilnSceneAsset(dir, kind string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("create asset dir: %w", err)
@@ -447,24 +490,46 @@ func scaffoldKilnSceneAsset(dir, kind string) (string, error) {
 	}
 	scenePath := filepath.Join(dir, slug+".scene.yaml")
 	title := strings.ToUpper(slug[:1]) + slug[1:]
-	content := fmt.Sprintf(`# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v2.json
-version: 2
+	content := fmt.Sprintf(`# yaml-language-server: $schema=https://nsgo.games/schemas/scene.v4.json
+version: 4
 name: %s Asset
 layers:
   - name: studio
-    space: world
     objects:
       - id: main_camera
         name: Main Camera
-        kind: camera
+        "y": 2
+        posZ: 6
+        rotX: -0.3
+        camera:
+          projection: perspective
+          fov: 45
+          near: 0.1
+          far: 200
+          current: true
       - id: key_light
         name: Key Light
-        kind: light
+        rotX: -0.8
+        rotY: -0.6
+        light:
+          kind: directional
+          intensity: 3
       - id: %s_root
         name: %s Root
-        kind: mesh
+        mesh: box
 `, title, slug, title)
-	if err := os.WriteFile(scenePath, []byte(content), 0o644); err != nil {
+	f, err := os.OpenFile(scenePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("%s already exists; open it instead of creating a new %s asset", shortenHome(scenePath), slug)
+		}
+		return "", err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
 		return "", err
 	}
 	return scenePath, nil
@@ -552,8 +617,13 @@ func discoverEnginesDesktop(engineDir string, localPaths []string) (EngineDiscov
 		}
 	}
 
-	// Sort Stable, RC, Beta, and Local checkouts ahead of daily Nightly pseudo-versions,
-	// with newest semver first inside each tier.
+	sortEnginesByChannel(engines)
+	disc.Engines = engines
+	return disc, nil
+}
+
+// sortEnginesByChannel orders engines Stable first, then RC and Beta, then local checkouts, then Nightly pseudo-versions, with the newest semver first inside each tier.
+func sortEnginesByChannel(engines []EngineInstall) {
 	channelRank := func(e EngineInstall) int {
 		if e.IsLocal {
 			return 2
@@ -581,8 +651,6 @@ func discoverEnginesDesktop(engineDir string, localPaths []string) (EngineDiscov
 		}
 		return engines[i].Version > engines[j].Version
 	})
-	disc.Engines = engines
-	return disc, nil
 }
 
 func probeHostTargets() map[TargetPlatform]bool {

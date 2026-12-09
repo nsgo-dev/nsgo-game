@@ -11,8 +11,7 @@ const (
 	DefaultWindowHeight core.Points = 900
 )
 
-// Show opens the NSGo Game Launcher desktop window maximized (restoring to DefaultWindowWidth
-// by DefaultWindowHeight) and blocks until the window closes.
+// Show opens the NSGo Game Launcher desktop window maximized (restoring to DefaultWindowWidth by DefaultWindowHeight) and blocks until the window closes.
 func Show(l *Launcher) {
 	ShowSize(l, DefaultWindowWidth, DefaultWindowHeight)
 }

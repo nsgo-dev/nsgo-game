@@ -203,6 +203,9 @@ func New(opts Options) *Launcher {
 	if opts.Hooks.CreateProject != nil {
 		hooks.CreateProject = opts.Hooks.CreateProject
 	}
+	if opts.Hooks.PrepareProject != nil {
+		hooks.PrepareProject = opts.Hooks.PrepareProject
+	}
 	if opts.Hooks.OpenEditor != nil {
 		hooks.OpenEditor = opts.Hooks.OpenEditor
 	}
@@ -1950,6 +1953,13 @@ func (l *Launcher) CreateProject() error {
 		slug := strings.ToLower(strings.ReplaceAll(name, " ", ""))
 		appID = "dev.example." + slug
 	}
+	enginePath := ""
+	for _, e := range l.engines {
+		if e.Version == eng && e.IsLocal && strings.TrimSpace(e.Path) != "" {
+			enginePath = e.Path
+			break
+		}
+	}
 	projPath := parentDir + "/" + name
 	req := CreateProjectRequest{
 		Kind:       kind,
@@ -1958,14 +1968,18 @@ func (l *Launcher) CreateProject() error {
 		ParentDir:  parentDir,
 		TemplateID: tpl.ID,
 		Engine:     eng,
+		EnginePath: enginePath,
 		Targets:    reqTargets,
 		InitGit:    l.npGit,
 	}
 	createFn := l.hooks.CreateProject
+	prepareFn := l.hooks.PrepareProject
 	l.mu.Unlock()
 
+	createdDir := ""
 	if createFn != nil {
-		createdDir, err := createFn(req)
+		var err error
+		createdDir, err = createFn(req)
 		if err != nil {
 			l.Flash(l.tr("创建项目失败：", "Failed to create project: ") + err.Error())
 			return err
@@ -2033,6 +2047,15 @@ func (l *Launcher) CreateProject() error {
 	l.mu.Unlock()
 	l.notify(subs)
 	l.emitEvent(Event{Kind: EventProjectCreated, ProjectID: id})
+	if prepareFn != nil && createdDir != "" {
+		// Slow follow-up steps (such as `go mod tidy`, which needs the network) run off the UI thread, and their failure leaves the created project in place.
+		l.runAsync(func() {
+			if err := prepareFn(createdDir, req, l.AppendLog); err != nil {
+				l.AppendLog(LogError, fmt.Sprintf(l.tr("%s 已创建，但后续准备失败：%v", "%s was created, but preparing it failed: %v"), name, err))
+				l.Flash(fmt.Sprintf(l.tr("%s 已创建，但后续准备失败：%v", "%s was created, but preparing it failed: %v"), name, err))
+			}
+		})
+	}
 	return nil
 }
 
@@ -3302,8 +3325,7 @@ func (l *Launcher) ToggleKilnInitMenu() {
 	l.notify(subs)
 }
 
-// RunKilnInit runs `kiln init <kind>` via Hooks.RunKiln (or creates a real scene.v2 scaffold
-// when `kiln` CLI is not installed yet), logs the result, and loads the created scene.
+// RunKilnInit runs `kiln init -template <kind> [dir]` via Hooks.RunKiln (which writes a built-in scene scaffold when the `kiln` CLI is not installed), logs the result, and loads the created scene.
 func (l *Launcher) RunKilnInit(kind string) {
 	l.mu.Lock()
 	l.kInitOpen = false
@@ -3334,7 +3356,7 @@ func (l *Launcher) RunKilnInit(kind string) {
 
 	l.runAsync(func() {
 		if kilnFn != nil {
-			args := []string{"init", kind}
+			args := []string{"init", "-template", kind}
 			if !seeded && targetDir != "" {
 				args = append(args, targetDir)
 			}
