@@ -564,3 +564,64 @@ func TestThemeModePersistenceAndValidation(t *testing.T) {
 		t.Fatal("expected ParseConfig to reject unsupported theme")
 	}
 }
+
+func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "kaji")
+	appDir := filepath.Join(root, "apps", "kaji")
+	cliDir := filepath.Join(root, "apps", "cli")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.work"), []byte("go 1.27.4\n\nuse (\n\t./apps/cli\n\t./apps/kaji\n)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "nsgo.yaml"), []byte("name: Kaji\nid: dev.yldm.kaji\nversion: 0.1.0\ndev:\n  target: native\nbuild:\n  targets: [macos_arm64, web]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "go.mod"), []byte("module example.com/kaji/apps/kaji\n\ngo 1.27.4\n\nrequire github.com/nsgo-dev/nsgo v0.5.1-nightly.20261204.0.20261205101539-b8165d74ba68\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	insp, err := launcher.InspectProjectDir(root)
+	if err != nil {
+		t.Fatalf("InspectProjectDir(monorepo root): %v", err)
+	}
+	if insp.Dir != appDir {
+		t.Fatalf("resolved Dir = %q, want %q", insp.Dir, appDir)
+	}
+	if insp.Kind != launcher.ProjectKindApp || !insp.HasNSGoYAML {
+		t.Fatalf("expected NSGo App, got kind=%q hasNSGo=%v", insp.Kind, insp.HasNSGoYAML)
+	}
+	if insp.Name != "Kaji" || insp.AppID != "dev.yldm.kaji" {
+		t.Fatalf("unexpected app metadata: name=%q appID=%q", insp.Name, insp.AppID)
+	}
+	if !strings.HasPrefix(insp.EngineVer, "v0.5.1-nightly.20261204") {
+		t.Fatalf("unexpected EngineVer = %q", insp.EngineVer)
+	}
+
+	// Verify previously saved monorepo root in launcher.yaml auto-heals on load.
+	cfgPath := filepath.Join(t.TempDir(), launcher.ConfigFileName)
+	staleCfg := &launcher.Config{
+		Version: launcher.ConfigVersion,
+		Projects: []launcher.SavedProject{
+			{ID: "kaji", Kind: launcher.ProjectKindGame, Name: "kaji", Path: root, Engine: "v0.5.0"},
+		},
+	}
+	if err := launcher.SaveConfig(cfgPath, staleCfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	l := launcher.New(launcher.Options{ConfigPath: cfgPath})
+	projs := l.Projects()
+	if len(projs) != 1 {
+		t.Fatalf("expected 1 project, got %d", len(projs))
+	}
+	if projs[0].Kind != launcher.ProjectKindApp || projs[0].Name != "Kaji" || projs[0].AppID != "dev.yldm.kaji" {
+		t.Fatalf("expected auto-healed NSGo App project, got %+v", projs[0])
+	}
+	if projs[0].Path != appDir {
+		t.Fatalf("expected auto-healed path %q, got %q", appDir, projs[0].Path)
+	}
+}

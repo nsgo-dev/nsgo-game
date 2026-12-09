@@ -14,8 +14,8 @@ import (
 )
 
 var (
-	reModNSGo = regexp.MustCompile(`(?m)^\s*github\.com/nsgo-dev/nsgo\s+(v\S+)`)
-	reModGame = regexp.MustCompile(`(?m)^\s*github\.com/nsgo-dev/game\s+(v\S+)`)
+	reModNSGo = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nsgo-dev/nsgo\s+(v\S+)`)
+	reModGame = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nsgo-dev/game\s+(v\S+)`)
 )
 
 // InspectProjectDir inspects a local directory for game.yaml, nsgo.yaml, go.mod,
@@ -31,6 +31,11 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 	}
 	if !info.IsDir() {
 		return nil, fmt.Errorf("launcher: %s is not a directory", expanded)
+	}
+	if !hasManifestFile(expanded) {
+		if resolved := resolveWorkspaceProjectDir(expanded); resolved != "" {
+			expanded = resolved
+		}
 	}
 	res := &ProjectInspection{
 		Dir:     expanded,
@@ -176,6 +181,118 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 		res.Targets = []TargetPlatform{TargetMacOS, TargetWindows, TargetLinux, TargetWeb, TargetAndroid, TargetIOS}
 	}
 	return res, nil
+}
+
+func hasManifestFile(dir string) bool {
+	if _, err := os.Stat(filepath.Join(dir, project.FileName)); err == nil {
+		return true
+	}
+	if _, err := os.Stat(filepath.Join(dir, project.NSGoFileName)); err == nil {
+		return true
+	}
+	return false
+}
+
+// resolveWorkspaceProjectDir locates the runnable NSGo Game or NSGo App subdirectory when a user
+// points the launcher at a monorepo / go.work root (for example ~/Workspace/yldm/kaji whose
+// nsgo.yaml lives in ./apps/kaji).
+func resolveWorkspaceProjectDir(root string) string {
+	parentBase := strings.ToLower(filepath.Base(root))
+	var candidates []string
+	seen := map[string]bool{}
+	addCandidate := func(p string) {
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			return
+		}
+		seen[clean] = true
+		if info, err := os.Stat(clean); err == nil && info.IsDir() && hasManifestFile(clean) {
+			candidates = append(candidates, clean)
+		}
+	}
+
+	// 1. Prefer modules listed in root/go.work use directives.
+	if workData, err := os.ReadFile(filepath.Join(root, "go.work")); err == nil {
+		for _, rel := range parseGoWorkUseDirs(string(workData)) {
+			addCandidate(filepath.Join(root, rel))
+		}
+	}
+
+	// 2. Scan apps/* and direct subdirectories when go.work didn't yield a match.
+	if len(candidates) == 0 {
+		for _, base := range []string{filepath.Join(root, "apps"), root} {
+			entries, err := os.ReadDir(base)
+			if err != nil {
+				continue
+			}
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					continue
+				}
+				name := ent.Name()
+				if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "dist" || name == "build" {
+					continue
+				}
+				addCandidate(filepath.Join(base, name))
+			}
+		}
+	}
+
+	if len(candidates) == 0 {
+		return ""
+	}
+	// Prefer a candidate whose directory name matches the repo root name (e.g. apps/kaji in kaji).
+	for _, c := range candidates {
+		if strings.ToLower(filepath.Base(c)) == parentBase {
+			return c
+		}
+	}
+	return candidates[0]
+}
+
+// parseGoWorkUseDirs extracts directory paths from `use ./dir` and `use ( ... )` blocks in go.work.
+func parseGoWorkUseDirs(content string) []string {
+	var out []string
+	inBlock := false
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := rawLine
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if inBlock {
+			if strings.HasPrefix(line, ")") {
+				inBlock = false
+				continue
+			}
+			dir := strings.Trim(strings.Fields(line)[0], `"`)
+			if dir != "" {
+				out = append(out, dir)
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "use") {
+			rest := strings.TrimSpace(strings.TrimPrefix(line, "use"))
+			if strings.HasPrefix(rest, "(") {
+				inBlock = true
+				rest = strings.TrimSpace(strings.TrimPrefix(rest, "("))
+				if rest != "" && !strings.HasPrefix(rest, ")") {
+					out = append(out, strings.Trim(strings.Fields(rest)[0], `"`))
+				}
+				if strings.Contains(rest, ")") {
+					inBlock = false
+				}
+				continue
+			}
+			if rest != "" {
+				out = append(out, strings.Trim(strings.Fields(rest)[0], `"`))
+			}
+		}
+	}
+	return out
 }
 
 func mapNSGoBuildTargets(raw []string) []TargetPlatform {

@@ -540,6 +540,7 @@ func New(opts Options) *Launcher {
 		for _, pid := range cfg.PinnedProjects {
 			pinnedSet[pid] = true
 		}
+		healed := false
 		for _, sp := range cfg.Projects {
 			if l.findProjectLocked(sp.ID) != nil {
 				continue
@@ -550,8 +551,20 @@ func New(opts Options) *Launcher {
 			sdk := sp.SDK
 			ver := sp.Version
 			devTgt := sp.DevTarget
+			projPath := sp.Path
+			projName := sp.Name
 			if insp, err := InspectProjectDir(sp.Path); err == nil {
 				kind = insp.Kind.Effective()
+				if (insp.HasGameYAML || insp.HasNSGoYAML) && insp.Dir != "" {
+					resolved := shortenHome(insp.Dir)
+					if resolved != "" && resolved != projPath {
+						projPath = resolved
+						healed = true
+					}
+					if insp.Name != "" && (projName == "" || strings.EqualFold(projName, filepath.Base(expandHome(sp.Path)))) {
+						projName = insp.Name
+					}
+				}
 				if insp.AppID != "" {
 					appID = insp.AppID
 				}
@@ -567,6 +580,9 @@ func New(opts Options) *Launcher {
 				if devTgt == "" {
 					devTgt = insp.DevTarget
 				}
+				if kind != sp.Kind.Effective() || appID != sp.AppID || eng != sp.Engine {
+					healed = true
+				}
 			}
 			tgts := make([]TargetBuildState, 0, len(sp.Targets))
 			for _, t := range sp.Targets {
@@ -575,13 +591,17 @@ func New(opts Options) *Launcher {
 			if len(tgts) == 0 {
 				tgts = []TargetBuildState{{Target: TargetMacOS, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")}, {Target: TargetWeb, Status: BuildNone, Detail: l.trLocked("还没有构建过", "Not built yet")}}
 			}
+			accent := uint32(0x3B82F6)
+			if kind == ProjectKindApp {
+				accent = 0x10B981
+			}
 			l.projects = append(l.projects, Project{
 				ID:          sp.ID,
 				Kind:        kind,
 				AppID:       appID,
-				Name:        sp.Name,
+				Name:        projName,
 				Repo:        sp.Repo,
-				Path:        sp.Path,
+				Path:        projPath,
 				Engine:      eng,
 				SDK:         sdk,
 				Version:     ver,
@@ -589,16 +609,19 @@ func New(opts Options) *Launcher {
 				Pinned:      pinnedSet[sp.ID],
 				UpgradeKind: "none",
 				BuildStatus: BuildNone,
-				BuildText:   l.trLocked("尚未构建", "Not built"),
-				BuildWhen:   l.trLocked("已保存", "Saved"),
-				AccentColor: 0x3B82F6,
+				BuildText:   "尚未构建",
+				BuildWhen:   "已保存",
+				AccentColor: accent,
 				Targets:     tgts,
 			})
 		}
+		if healed {
+			l.persistLocked()
+		}
 	}
 
-	// In real (non-seeded) mode, if RepoDir itself is an NSGo game or app project, register it automatically.
-	if !opts.SeedDefaults && opts.RepoDir != "" {
+	// In real (non-seeded) mode, if RepoDir itself directly contains game.yaml or nsgo.yaml, register it automatically.
+	if !opts.SeedDefaults && opts.RepoDir != "" && hasManifestFile(expandHome(opts.RepoDir)) {
 		if insp, err := InspectProjectDir(opts.RepoDir); err == nil && (insp.HasGameYAML || insp.HasNSGoYAML) {
 			short := shortenHome(insp.Dir)
 			exists := false
@@ -1157,6 +1180,11 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 		l.mu.Unlock()
 		return
 	}
+	if p.Kind.Effective() == ProjectKindApp {
+		l.mu.Unlock()
+		l.ToggleAppDev(id)
+		return
+	}
 	was := p.EditorOpened
 	name := p.Name
 	dir := p.Path
@@ -1183,6 +1211,7 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 				pr.EditorOpened = false
 			}
 			if exitErr != nil {
+				l.showLog = true
 				l.logs = append(l.logs, LogEntry{
 					Text:  fmt.Sprintf("%s  [editor] %s exited: %v", l.nowHM(), name, exitErr),
 					Level: LogError,
@@ -1330,6 +1359,7 @@ func (l *Launcher) ToggleAppDev(id string) {
 				pr.DevRunning = false
 			}
 			if exitErr != nil {
+				l.showLog = true
 				l.logs = append(l.logs, LogEntry{
 					Text:  fmt.Sprintf("%s  [nsgo dev] %s exited: %v", l.nowHM(), name, exitErr),
 					Level: LogError,
