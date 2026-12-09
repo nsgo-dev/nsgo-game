@@ -287,6 +287,9 @@ func TestRealManagedProcessStartAndStop(t *testing.T) {
 		SeedDefaults: false,
 	})
 	defer l.Close()
+	// Select the built-in editor explicitly so this subprocess test exercises
+	// fakeGameBin even on hosts where a standalone NSGo Game Editor app is installed.
+	l.SetDefaultEditor("builtin")
 
 	proj := l.SelectedProject()
 	l.OpenProjectInEditor(proj.ID)

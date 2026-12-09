@@ -40,6 +40,8 @@ type Config struct {
 	MinimizeToTray bool `yaml:"minimizeToTray,omitempty"`
 	// DefaultEngine is the installed engine ID used for new projects.
 	DefaultEngine string `yaml:"defaultEngine,omitempty"`
+	// DefaultEditor is the installed NSGo Game Editor ID ("builtin", "system:...", or "managed:...") used to open game projects.
+	DefaultEditor string `yaml:"defaultEditor,omitempty"`
 	// UpdateChannel is the minimum release channel for update notifications.
 	UpdateChannel ReleaseChannel `yaml:"updateChannel,omitempty"`
 	// AutoUpdateEngine installs engine updates when no build is running.

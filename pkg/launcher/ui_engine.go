@@ -17,12 +17,19 @@ func engineView(l *Launcher) core.Node {
 	activeTab := l.EngineTab()
 
 	defVer := shortEngineVersion(l.DefaultEngineVersion())
+	edState := l.Editors()
 	summary := l.tr(
-		fmt.Sprintf("已安装 %d 个 · 默认 %s", len(engines), defVer),
-		fmt.Sprintf("%d installed · Default %s", len(engines), defVer),
+		fmt.Sprintf("已安装 %d 个引擎 · 编辑器 %s", len(engines), edState.Default.Version),
+		fmt.Sprintf("%d engines · Editor %s", len(engines), edState.Default.Version),
 	)
+	if isAppMode {
+		summary = l.tr(
+			fmt.Sprintf("已安装 %d 个 · 默认 %s", len(engines), defVer),
+			fmt.Sprintf("%d installed · Default %s", len(engines), defVer),
+		)
+	}
 
-	pageTitle := l.tr("引擎与 SDK", "Engines & SDK")
+	pageTitle := l.tr("引擎与编辑器", "Engines & Editor")
 	settingsBtnLbl := l.tr("引擎设置", "Engine Settings")
 	compatLbl := l.tr("项目兼容性", "Compatibility")
 	if isAppMode {
@@ -32,12 +39,29 @@ func engineView(l *Launcher) core.Node {
 	}
 
 	// Top-level tabs matching Plugins/Templates visual language.
-	tabSpecs := [][2]string{
-		{"versions", l.tr("版本管理", "Versions")},
-		{"compat", compatLbl},
-	}
-	if len(projects) > 0 {
-		tabSpecs[1][1] = fmt.Sprintf("%s (%d)", tabSpecs[1][1], len(projects))
+	var tabSpecs [][2]string
+	if isAppMode {
+		tabSpecs = [][2]string{
+			{"versions", l.tr("版本管理", "Versions")},
+			{"compat", compatLbl},
+		}
+		if len(projects) > 0 {
+			tabSpecs[1][1] = fmt.Sprintf("%s (%d)", tabSpecs[1][1], len(projects))
+		}
+	} else {
+		edTabLbl := l.tr("编辑器", "Editor")
+		if len(edState.Installed) > 0 {
+			edTabLbl = fmt.Sprintf("%s (%d)", edTabLbl, len(edState.Installed))
+		}
+		compatTabLbl := compatLbl
+		if len(projects) > 0 {
+			compatTabLbl = fmt.Sprintf("%s (%d)", compatLbl, len(projects))
+		}
+		tabSpecs = [][2]string{
+			{"versions", l.tr("引擎版本", "Engine Versions")},
+			{"editor", edTabLbl},
+			{"compat", compatTabLbl},
+		}
 	}
 	tabNodes := make([]core.Node, 0, len(tabSpecs))
 	for _, ts := range tabSpecs {
@@ -53,10 +77,48 @@ func engineView(l *Launcher) core.Node {
 	}
 
 	var body core.Node
-	if activeTab == "compat" {
+	switch {
+	case activeTab == "compat":
 		body = engineCompatibilityPane(l, projects, engines, defID)
-	} else {
+	case !isAppMode && activeTab == "editor":
+		body = editorManagerPane(l, edState)
+	default:
 		body = engineVersionsPane(l, engines, defID)
+	}
+
+	headerActions := []core.Node{
+		secondaryBtn("engine-refresh", l.tr("刷新", "Refresh"), lucide.RefreshCw, 34, func() {
+			l.RefreshEngines()
+			l.RefreshReleases()
+			if !isAppMode {
+				l.RefreshEditors()
+				l.RefreshEditorReleases(true)
+			}
+		}),
+		secondaryBtn("engine-add-local", l.tr("添加本地构建", "Add Local Build"), lucide.Code, 34, func() {
+			l.AddLocalEngine()
+		}),
+		secondaryBtn("engine-settings-btn", settingsBtnLbl, lucide.Settings, 34, func() {
+			l.SetSettingsSection("engine")
+			l.Navigate(ViewSettings)
+		}),
+	}
+	if !isAppMode {
+		launchLbl := l.tr("启动编辑器", "Launch Editor")
+		if edState.StandaloneOpen {
+			launchLbl = l.tr("停止编辑器", "Stop Editor")
+			headerActions = append([]core.Node{
+				secondaryBtn("editor-stop-standalone", launchLbl, lucide.Square, 34, func() {
+					l.StopStandaloneEditor()
+				}),
+			}, headerActions...)
+		} else {
+			headerActions = append([]core.Node{
+				primaryBtn("editor-launch-default", launchLbl, lucide.Play, 34, func() {
+					l.LaunchStandaloneEditor("")
+				}),
+			}, headerActions...)
+		}
 	}
 
 	return core.View{
@@ -75,20 +137,8 @@ func engineView(l *Launcher) core.Node {
 						},
 					},
 					core.View{
-						Style: core.Style{Direction: core.Row, Gap: 8},
-						Children: []core.Node{
-							secondaryBtn("engine-refresh", l.tr("刷新", "Refresh"), lucide.RefreshCw, 34, func() {
-								l.RefreshEngines()
-								l.RefreshReleases()
-							}),
-							secondaryBtn("engine-add-local", l.tr("添加本地构建", "Add Local Build"), lucide.Code, 34, func() {
-								l.AddLocalEngine()
-							}),
-							secondaryBtn("engine-settings-btn", settingsBtnLbl, lucide.Settings, 34, func() {
-								l.SetSettingsSection("engine")
-								l.Navigate(ViewSettings)
-							}),
-						},
+						Style:    core.Style{Direction: core.Row, Gap: 8},
+						Children: headerActions,
 					},
 				},
 			},
@@ -747,5 +797,386 @@ func legendDot(c core.Color, label string) core.Node {
 			statusDot(c, 8),
 			core.Text{Content: label, Style: core.Style{FontSize: 12, Color: colSecondary}},
 		},
+	}
+}
+
+func editorManagerPane(l *Launcher, st EditorsState) core.Node {
+	lang := l.Language()
+	var sections []core.Node
+
+	// 1. Active running editor instances (if any)
+	if st.StandaloneOpen || len(st.RunningProjects) > 0 {
+		var runRows []core.Node
+		if st.StandaloneOpen {
+			runRows = append(runRows, core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(10, 16),
+					Gap:            12,
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+						Children: []core.Node{
+							statusDot(colLive, 7),
+							core.Text{Content: st.Default.DisplayName(lang) + l.tr("（独立启动）", " (Standalone)"), Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+						},
+					},
+					outlineBtn("editor-running-stop-standalone", l.tr("停止", "Stop"), colDangerText, core.RGBA(0xFF5C7A, 0.35), 28, func() {
+						l.StopStandaloneEditor()
+					}),
+				},
+			})
+		}
+		for _, p := range st.RunningProjects {
+			proj := p
+			runRows = append(runRows, core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Padding:        core.Symmetric(10, 16),
+					Gap:            12,
+					Borders:        core.Edges{Top: 1},
+					BorderColor:    colRowBorder,
+				},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+						Children: []core.Node{
+							statusDot(colLive, 7),
+							core.Text{Content: proj.Name, Style: core.Style{FontSize: 13, FontWeight: 500, Color: colText}},
+							core.Text{Content: proj.Path, Style: core.Style{FontFamily: monoFont, FontSize: 11.5, Color: colMuted}},
+						},
+					},
+					outlineBtn("editor-running-stop-"+proj.ID, l.tr("停止", "Stop"), colDangerText, core.RGBA(0xFF5C7A, 0.35), 28, func() {
+						l.StopProjectEditor(proj.ID)
+					}),
+				},
+			})
+		}
+		sections = append(sections, core.View{
+			TestID: "editor-running-section",
+			Style:  core.Style{Gap: 8},
+			Children: []core.Node{
+				core.Text{Content: l.tr("正在运行的编辑器", "Running Editors"), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+				cardBox(runRows...),
+			},
+		})
+	}
+
+	// 2. Installed Editors
+	instRows := make([]core.Node, 0, len(st.Installed))
+	for i, ed := range st.Installed {
+		item := ed
+		isDef := item.ID == st.DefaultID
+		isLast := i == len(st.Installed)-1
+
+		sourceTag := l.tr("启动器托管", "Managed")
+		switch item.Source {
+		case "system":
+			sourceTag = l.tr("系统已安装", "System App")
+		case "builtin":
+			sourceTag = l.tr("内置", "Built-in")
+		}
+
+		titleKids := []core.Node{
+			core.Text{Content: item.DisplayName(lang), Style: core.Style{FontSize: 14, FontWeight: 600, Color: colText}},
+			badgePill(sourceTag, colField, colSecondary, false),
+		}
+		if isDef {
+			titleKids = append(titleKids, badgePill(l.tr("默认", "Default"), colAccent, colWhite, false))
+		}
+
+		subText := item.Path
+		if item.SizeBytes > 0 {
+			subText += " · " + formatByteSize(item.SizeBytes)
+		}
+
+		var actions []core.Node
+		if item.Source == "managed" && !isDef {
+			actions = append(actions, studioBtnWidth("editor-remove-"+item.ID, l.tr("卸载", "Uninstall"), colClear, colDangerText, core.RGBA(0xFF5C7A, 0.35), 64, 30, 12, 500, func() {
+				l.RemoveEditor(item.ID)
+			}))
+		}
+		if item.Source != "builtin" && item.Path != "" {
+			edPath := item.Path
+			actions = append(actions, outlineBtn("editor-reveal-"+item.ID, l.tr("打开目录", "Reveal"), colBody, colBtnRim, 30, func() {
+				l.RevealPath(edPath)
+			}))
+		}
+		if !isDef {
+			actions = append(actions, studioBtnWidth("editor-default-"+item.ID, l.tr("设为默认", "Set Default"), colBtn, colText, colBtnRim, 86, 30, 12.5, 500, func() {
+				l.SetDefaultEditor(item.ID)
+			}))
+		}
+		launchBg, launchFg, launchRim := colBtn, colText, colBtnRim
+		if isDef {
+			launchBg, launchFg, launchRim = colAccent, colWhite, colClear
+		}
+		actions = append(actions, studioBtn("editor-launch-"+item.ID, l.tr("启动", "Launch"), lucide.Play, launchBg, launchFg, launchRim, 30, 12, 12.5, 600, func() {
+			l.LaunchStandaloneEditor(item.ID)
+		}))
+
+		chipBg, chipFg := colBtn, colBody
+		if isDef {
+			chipBg = core.RGBA(0x2563EB, 0.14)
+			chipFg = colAccentText
+		}
+		rowStyle := core.Style{
+			Direction:  core.Row,
+			AlignItems: core.AlignCenter,
+			Padding:    core.Symmetric(14, 18),
+			Gap:        14,
+			Transition: trRow,
+			Hover:      rowHoverStyle(),
+		}
+		if !isLast {
+			rowStyle.Borders = core.Edges{Bottom: 1}
+			rowStyle.BorderColor = colCardBorder
+		}
+
+		instRows = append(instRows, core.View{
+			TestID: "editor-installed-" + item.ID,
+			Style:  rowStyle,
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{
+						Width:          core.Pt(36),
+						Height:         core.Pt(36),
+						CornerRadius:   6,
+						Background:     chipBg,
+						AlignItems:     core.AlignCenter,
+						JustifyContent: core.JustifyCenter,
+						FlexShrink:     core.Shrink(0),
+					},
+					Children: []core.Node{
+						core.Icon{SVG: lucide.PenTool(), Style: core.Style{Width: core.Pt(18), Height: core.Pt(18), Color: chipFg}},
+					},
+				},
+				core.View{
+					Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 3, Overflow: core.Hidden},
+					Children: []core.Node{
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Wrap: core.Wrap, Gap: 8}, Children: titleKids},
+						core.Text{Content: subText, MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+					},
+				},
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.Shrink(0)}, Children: actions},
+			},
+		})
+	}
+
+	sections = append(sections, core.View{
+		TestID: "editor-installed-section",
+		Style:  core.Style{Gap: 10},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+				Children: []core.Node{
+					core.Text{Content: l.tr("已安装的编辑器", "Installed Editors"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+					core.Text{Content: l.tr("在工作台点击「打开编辑器」时将使用默认版本", "Projects open with the default editor below"), Style: core.Style{FontSize: 12, Color: colMuted}},
+				},
+			},
+			cardBox(instRows...),
+		},
+	})
+
+	// 3. Active download progress bar (if downloading an editor release)
+	if st.DownloadingTag != "" {
+		pct := float32(st.DownloadPercent)
+		stageTxt := fmt.Sprintf(l.tr("正在下载 NSGo Game Editor %s · %d%%", "Downloading NSGo Game Editor %s · %d%%"), st.DownloadingTag, st.DownloadPercent)
+		if st.DownloadTotal > 0 {
+			stageTxt = fmt.Sprintf(l.tr("正在下载 NSGo Game Editor %s · %d%% (%s / %s)", "Downloading NSGo Game Editor %s · %d%% (%s / %s)"), st.DownloadingTag, st.DownloadPercent, formatByteSize(st.DownloadBytes), formatByteSize(st.DownloadTotal))
+		}
+		if st.DownloadStage == "installing" {
+			stageTxt = fmt.Sprintf(l.tr("正在挂载并安装 NSGo Game Editor %s...", "Installing NSGo Game Editor %s..."), st.DownloadingTag)
+		}
+		sections = append(sections, core.View{
+			TestID: "editor-download-progress",
+			Style: core.Style{
+				Width:        core.Pct(100),
+				Padding:      core.Symmetric(12, 16),
+				Gap:          8,
+				Background:   core.RGBA(0x2563EB, 0.08),
+				BorderWidth:  1,
+				BorderColor:  core.RGBA(0x2563EB, 0.30),
+				CornerRadius: 8,
+			},
+			Children: []core.Node{
+				core.Text{Content: stageTxt, Style: core.Style{FontSize: 12.5, FontWeight: 500, Color: colAccentText}},
+				ui.Progress{
+					Value: func() float32 { return pct },
+					Label: l.tr("编辑器下载进度", "Editor download progress"),
+					Style: core.Style{Width: core.Pct(100)},
+				},
+			},
+		})
+	}
+
+	// 4. Downloadable standalone Editor releases from github.com/nsgo-dev/game
+	var relContent core.Node
+	switch {
+	case st.Loading && len(st.Releases) == 0:
+		relContent = cardBox(core.View{
+			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Children: []core.Node{
+				core.Text{Content: l.tr("正在从 GitHub Releases 查询 NSGo Game Editor 版本...", "Fetching NSGo Game Editor releases from GitHub..."), Style: core.Style{FontSize: 13, Color: colSecondary}},
+			},
+		})
+	case st.Error != "" && len(st.Releases) == 0:
+		relContent = cardBox(core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Symmetric(18, 20), Gap: 12},
+			Children: []core.Node{
+				core.Text{Content: l.tr("查询编辑器发行版失败：", "Failed to fetch editor releases: ") + st.Error, Style: core.Style{FlexGrow: 1, FontSize: 13, Color: colDangerText}},
+				outlineBtn("editor-retry-releases", l.tr("重试", "Retry"), colBody, colBtnRim, 30, func() {
+					l.RefreshEditorReleases(true)
+				}),
+			},
+		})
+	case len(st.Releases) == 0:
+		relContent = cardBox(core.View{
+			Style: core.Style{Padding: core.Symmetric(18, 20)},
+			Children: []core.Node{
+				core.Text{Content: l.tr("暂无可下载的独立编辑器发行版。", "No downloadable standalone editor releases found."), Style: core.Style{FontSize: 13, Color: colSecondary}},
+			},
+		})
+	default:
+		relRows := make([]core.Node, 0, len(st.Releases)+1)
+		relRows = append(relRows, core.View{
+			Style: core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(11, 16),
+				Background:     colSidebar,
+				Borders:        core.Edges{Bottom: 1},
+				BorderColor:    colCardBorder,
+			},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 8},
+					Children: []core.Node{
+						core.Text{Content: "NSGo Game Editor", Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
+						core.Text{Content: "github.com/nsgo-dev/game", Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+					},
+				},
+				core.Text{Content: fmt.Sprintf("%d %s", len(st.Releases), l.tr("个版本", "releases")), Style: core.Style{FontSize: 11, Color: colMuted}},
+			},
+		})
+		for i, r := range st.Releases {
+			rel := r
+			isLast := i == len(st.Releases)-1
+			installed := l.IsEditorVersionInstalled(rel.Tag)
+			downloading := st.DownloadingTag == rel.Tag
+
+			leftTop := []core.Node{
+				core.Text{Content: rel.Tag, Style: core.Style{FontFamily: monoFont, FontSize: 13.5, FontWeight: 600, Color: colText}},
+			}
+			if i == 0 {
+				leftTop = append(leftTop, badgePill(l.tr("最新版", "Latest"), core.RGBA(0x2563EB, 0.14), colAccentText, false))
+			}
+			if installed {
+				leftTop = append(leftTop, badgePill(l.tr("已安装", "Installed"), core.RGBA(0x10B981, 0.16), colLive, false))
+			}
+
+			pkgHint := l.tr("当前平台暂无预编译包", "No package for this OS")
+			if rel.Asset != nil {
+				pkgHint = rel.Asset.Name
+				if rel.Asset.Size > 0 {
+					pkgHint += " · " + formatByteSize(rel.Asset.Size)
+				}
+			}
+
+			var btnNode core.Node
+			switch {
+			case downloading:
+				dlLbl := fmt.Sprintf("%d%%", st.DownloadPercent)
+				if st.DownloadStage == "installing" {
+					dlLbl = l.tr("安装中…", "Installing…")
+				}
+				btnNode = badgePill(dlLbl, core.RGBA(0x2563EB, 0.14), colAccentText, true)
+			case rel.Asset == nil:
+				btnNode = outlineBtn("editor-rel-open-"+rel.Tag, l.tr("查看发布页", "View Release"), colBody, colBtnRim, 28, func() {
+					if rel.HTMLURL != "" {
+						l.OpenURL(rel.HTMLURL)
+					}
+				})
+			case installed:
+				btnNode = studioBtnWidth("editor-reinstall-"+rel.Tag, l.tr("重新安装", "Reinstall"), colBtn, colText, colBtnRim, 88, 28, 12, 500, func() {
+					l.InstallEditorRelease(rel.Tag)
+				})
+			default:
+				bg, fg, rim := colBtn, colText, colBtnRim
+				if i == 0 {
+					bg, fg, rim = colAccent, colWhite, colClear
+				}
+				btnNode = studioBtnWidth("editor-install-"+rel.Tag, l.tr("下载安装", "Install"), bg, fg, rim, 88, 28, 12, 600, func() {
+					l.InstallEditorRelease(rel.Tag)
+				})
+			}
+
+			rowStyle := core.Style{
+				Direction:      core.Row,
+				AlignItems:     core.AlignCenter,
+				JustifyContent: core.JustifySpaceBetween,
+				Padding:        core.Symmetric(12, 16),
+				Gap:            12,
+				Transition:     trRow,
+				Hover:          rowHoverStyle(),
+			}
+			if !isLast {
+				rowStyle.Borders = core.Edges{Bottom: 1}
+				rowStyle.BorderColor = colRowBorder
+			}
+
+			relRows = append(relRows, core.View{
+				TestID: "editor-release-" + rel.Tag,
+				Style:  rowStyle,
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(0), Gap: 3},
+						Children: []core.Node{
+							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: leftTop},
+							core.Text{Content: pkgHint, MaxLines: 1, Style: core.Style{FontFamily: monoFont, FontSize: 11.5, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+						},
+					},
+					core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.Shrink(0)},
+						Children: []core.Node{
+							ghostBtn("editor-changelog-"+rel.Tag, l.tr("更新日志", "Changelog"), colAccentText, 26, func() {
+								if rel.HTMLURL != "" {
+									l.OpenURL(rel.HTMLURL)
+								}
+							}),
+							btnNode,
+						},
+					},
+				},
+			})
+		}
+		relContent = cardBox(relRows...)
+	}
+
+	sections = append(sections, core.View{
+		TestID: "editor-releases-section",
+		Style:  core.Style{Gap: 10},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 12},
+				Children: []core.Node{
+					core.Text{Content: l.tr("可下载的编辑器版本", "Available Editor Releases"), Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+					core.Text{Content: hostPlatformDisplayName(), Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}},
+				},
+			},
+			relContent,
+		},
+	})
+
+	return core.View{
+		TestID:   "view-editor-manager",
+		Style:    core.Style{Gap: 24},
+		Children: sections,
 	}
 }

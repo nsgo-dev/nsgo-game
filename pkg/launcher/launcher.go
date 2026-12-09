@@ -28,6 +28,7 @@ type Launcher struct {
 	configPath string
 	docsDir    string
 	repoDir    string
+	gameBin    string
 	asyncHooks bool
 	seeded     bool
 	procs      *processManager
@@ -105,6 +106,20 @@ type Launcher struct {
 	rechecked       bool
 	betaWatch       bool
 	cachePresent    bool
+
+	// NSGo Game Editors (standalone /Applications & managed versions + built-in)
+	editors               []EditorInstall
+	editorReleases        []EditorRelease
+	editorReleasesLoading bool
+	editorReleasesLoaded  bool
+	editorReleasesErr     string
+	editorReleasesFetched time.Time
+	editorDlTag           string
+	editorDlPct           int
+	editorDlStage         string
+	editorDlBytes         int64
+	editorDlTotal         int64
+	editorStandaloneOpen  bool
 
 	// Kiln 3D workspace
 	kilnScenePath    string
@@ -286,6 +301,24 @@ func New(opts Options) *Launcher {
 	}
 	if opts.Hooks.OpenEditor != nil {
 		hooks.OpenEditor = opts.Hooks.OpenEditor
+		if opts.Hooks.LaunchEditorExecutable == nil {
+			hooks.LaunchEditorExecutable = nil
+		}
+	}
+	if opts.Hooks.DiscoverEditors != nil {
+		hooks.DiscoverEditors = opts.Hooks.DiscoverEditors
+	}
+	if opts.Hooks.FetchEditorReleases != nil {
+		hooks.FetchEditorReleases = opts.Hooks.FetchEditorReleases
+	}
+	if opts.Hooks.InstallEditorRelease != nil {
+		hooks.InstallEditorRelease = opts.Hooks.InstallEditorRelease
+	}
+	if opts.Hooks.RemoveEditor != nil {
+		hooks.RemoveEditor = opts.Hooks.RemoveEditor
+	}
+	if opts.Hooks.LaunchEditorExecutable != nil {
+		hooks.LaunchEditorExecutable = opts.Hooks.LaunchEditorExecutable
 	}
 	if opts.Hooks.RunAppDev != nil {
 		hooks.RunAppDev = opts.Hooks.RunAppDev
@@ -539,6 +572,7 @@ func New(opts Options) *Launcher {
 		configPath:      opts.ConfigPath,
 		docsDir:         opts.DocsDir,
 		repoDir:         opts.RepoDir,
+		gameBin:         opts.GameBinary,
 		asyncHooks:      opts.AsyncHooks,
 		seeded:          opts.SeedDefaults,
 		procs:           pm,
@@ -611,6 +645,9 @@ func New(opts Options) *Launcher {
 			l.localAdded = true
 			break
 		}
+	}
+	if !opts.SeedDefaults && hooks.DiscoverEditors != nil {
+		l.editors = hooks.DiscoverEditors(cfg.EngineDir, opts.GameBinary)
 	}
 
 	if opts.PluginsDir != "" {
@@ -1098,6 +1135,17 @@ func (l *Launcher) Navigate(v View) {
 	if v != ViewComponents {
 		l.componentSelID = ""
 	}
+	if v == ViewEngine {
+		subs := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(subs)
+		l.emitEvent(Event{Kind: EventViewChanged, View: v})
+		if l.Mode() == ModeGame {
+			l.RefreshEditors()
+			l.RefreshEditorReleases(false)
+		}
+		return
+	}
 	if v == ViewPlugins {
 		needMarket := !l.marketLoaded && !l.marketLoading && l.pluginsTab == "marketplace"
 		subs := l.bumpLocked()
@@ -1321,6 +1369,9 @@ func (l *Launcher) SetMode(m WorkspaceMode) {
 		if l.pluginsTab == "marketplace" || l.pluginsTab == "project" {
 			l.pluginsTab = "installed"
 		}
+		if l.engTab == "editor" {
+			l.engTab = "versions"
+		}
 		if l.setSection == "kiln" || l.setSection == "download" {
 			l.setSection = "general"
 		}
@@ -1437,6 +1488,9 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 	name := p.Name
 	dir := p.Path
 	openFn := l.hooks.OpenEditor
+	launchExec := l.hooks.LaunchEditorExecutable
+	defEd := l.resolveDefaultEditorLocked(l.editorsLocked())
+	edLabel := defEd.DisplayName(l.cfg.Language)
 	if was {
 		l.toast = name + l.trLocked(" 的编辑器窗口已在运行", " editor is already running")
 		subs := l.bumpLocked()
@@ -1445,57 +1499,67 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 		return
 	}
 	l.showLog = true
+	cmdDisplay := fmt.Sprintf("$ game editor %s", dir)
+	if defEd.Source != "builtin" && defEd.Executable != "" {
+		cmdDisplay = fmt.Sprintf("$ %s %s  (%s)", defEd.Path, dir, defEd.Version)
+	}
 	l.logs = append(l.logs, LogEntry{
-		Text:  fmt.Sprintf("%s  $ game editor %s", l.nowHM(), dir),
+		Text:  fmt.Sprintf("%s  %s", l.nowHM(), cmdDisplay),
 		Level: LogInfo,
 	})
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
 
-	if openFn != nil {
-		onExit := func(exitErr error) {
-			l.mu.Lock()
-			if pr := l.findProjectLocked(id); pr != nil {
-				pr.EditorOpened = false
-			}
-			if exitErr != nil {
-				l.showLog = true
-				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s  [editor] %s exited: %v", l.nowHM(), name, exitErr),
-					Level: LogError,
-				})
-				l.toast = fmt.Sprintf("%s %s: %v", name, l.trLocked("编辑器异常退出", "editor exited"), exitErr)
-			} else {
-				l.logs = append(l.logs, LogEntry{
-					Text:  fmt.Sprintf("%s  [editor] %s closed", l.nowHM(), name),
-					Level: LogInfo,
-				})
-			}
-			s := l.bumpLocked()
-			l.mu.Unlock()
-			l.notify(s)
+	onExit := func(exitErr error) {
+		l.mu.Lock()
+		if pr := l.findProjectLocked(id); pr != nil {
+			pr.EditorOpened = false
 		}
-		if err := openFn(id, dir, l.AppendLog, onExit); err != nil {
-			l.mu.Lock()
+		if exitErr != nil {
 			l.showLog = true
 			l.logs = append(l.logs, LogEntry{
-				Text:  fmt.Sprintf("%s  [editor] failed to launch %s: %v", l.nowHM(), name, err),
+				Text:  fmt.Sprintf("%s  [editor] %s exited: %v", l.nowHM(), name, exitErr),
 				Level: LogError,
 			})
-			l.toast = fmt.Sprintf(l.trLocked("打开编辑器失败 %s：%v", "Failed to open editor %s: %v"), name, err)
-			s := l.bumpLocked()
-			l.mu.Unlock()
-			l.notify(s)
-			return
+			l.toast = fmt.Sprintf("%s %s: %v", name, l.trLocked("编辑器异常退出", "editor exited"), exitErr)
+		} else {
+			l.logs = append(l.logs, LogEntry{
+				Text:  fmt.Sprintf("%s  [editor] %s closed", l.nowHM(), name),
+				Level: LogInfo,
+			})
 		}
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+	}
+
+	var launchErr error
+	switch {
+	case defEd.Source != "builtin" && defEd.Executable != "" && launchExec != nil:
+		launchErr = launchExec(id, defEd.Executable, dir, l.AppendLog, onExit)
+	case openFn != nil:
+		launchErr = openFn(id, dir, l.AppendLog, onExit)
+	}
+	if launchErr != nil {
+		l.mu.Lock()
+		l.showLog = true
+		l.logs = append(l.logs, LogEntry{
+			Text:  fmt.Sprintf("%s  [editor] failed to launch %s: %v", l.nowHM(), name, launchErr),
+			Level: LogError,
+		})
+		l.toast = fmt.Sprintf("%s %s：%v", l.trLocked("打开编辑器失败", "Failed to open editor"), name, launchErr)
+		s := l.bumpLocked()
+		l.mu.Unlock()
+		l.notify(s)
+		return
 	}
 
 	l.mu.Lock()
 	if pr := l.findProjectLocked(id); pr != nil {
 		pr.EditorOpened = true
 	}
-	l.toast = l.trLocked("已用 NSGo Game 编辑器打开 ", "Opened in NSGo Game Editor: ") + name
+	l.toast = fmt.Sprintf(l.trLocked("已用 %s 打开 %s", "Opened %s in %s"), edLabel, name)
 	subs = l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
@@ -3242,9 +3306,9 @@ func (l *Launcher) EngineTab() string {
 	return l.engTab
 }
 
-// SetEngineTab selects the active top-level tab on the Engines page.
+// SetEngineTab selects the active top-level tab on the Engines page ("versions", "editor", or "compat").
 func (l *Launcher) SetEngineTab(tab string) {
-	if tab != "versions" && tab != "compat" {
+	if tab != "versions" && tab != "editor" && tab != "compat" {
 		return
 	}
 	l.mu.Lock()
@@ -3252,6 +3316,10 @@ func (l *Launcher) SetEngineTab(tab string) {
 	subs := l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)
+	if tab == "editor" {
+		l.RefreshEditors()
+		l.RefreshEditorReleases(false)
+	}
 }
 
 // EngineChannel returns the active tab in the Available Releases list.

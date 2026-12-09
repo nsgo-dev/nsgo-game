@@ -319,22 +319,41 @@ func homeView(l *Launcher) core.Node {
 				}
 				return core.View{
 					Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 24},
-					Children: []core.Node{
-						core.View{
-							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
-							Children: []core.Node{
-								core.Text{Content: fmt.Sprintf("%s %d %s。", l.tr("本机检测到", "Detected"), len(l.Engines()), sdkWord), Style: core.Style{FontSize: 13, Color: colSecondary}},
-								core.View{
-									TestID:  "home-hint-compat",
-									Style:   linkInteractiveStyle(),
-									OnPress: func(core.PressEvent) { l.Navigate(ViewEngine) },
-									Children: []core.Node{
-										core.Text{Content: sdkAction, Style: core.Style{FontSize: 13, Color: colAccentText}},
+					Children: func() []core.Node {
+						kids := []core.Node{
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+								Children: []core.Node{
+									core.Text{Content: fmt.Sprintf("%s %d %s。", l.tr("本机检测到", "Detected"), len(l.Engines()), sdkWord), Style: core.Style{FontSize: 13, Color: colSecondary}},
+									core.View{
+										TestID:  "home-hint-compat",
+										Style:   linkInteractiveStyle(),
+										OnPress: func(core.PressEvent) { l.Navigate(ViewEngine) },
+										Children: []core.Node{
+											core.Text{Content: sdkAction, Style: core.Style{FontSize: 13, Color: colAccentText}},
+										},
 									},
 								},
 							},
-						},
-						core.View{
+						}
+						if !isAppMode {
+							ed := l.Editors().Default
+							kids = append(kids, core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+								Children: []core.Node{
+									core.Text{Content: l.tr("默认编辑器：", "Default Editor: ") + ed.DisplayName(l.Language()) + "。", Style: core.Style{FontSize: 13, Color: colSecondary}},
+									core.View{
+										TestID:  "home-hint-editor",
+										Style:   linkInteractiveStyle(),
+										OnPress: func(core.PressEvent) { l.SetEngineTab("editor"); l.Navigate(ViewEngine) },
+										Children: []core.Node{
+											core.Text{Content: l.tr("管理编辑器", "Manage Editor"), Style: core.Style{FontSize: 13, Color: colAccentText}},
+										},
+									},
+								},
+							})
+						}
+						kids = append(kids, core.View{
 							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
 							Children: []core.Node{
 								core.Text{Content: l.tr("需要排查本机工具链环境？", "Need to inspect your local toolchain?"), Style: core.Style{FontSize: 13, Color: colSecondary}},
@@ -347,8 +366,9 @@ func homeView(l *Launcher) core.Node {
 									},
 								},
 							},
-						},
-					},
+						})
+						return kids
+					}(),
 				}
 			}(),
 		},
@@ -574,8 +594,10 @@ func projectDetailView(l *Launcher) core.Node {
 			},
 		})
 	} else {
+		defEd := l.Editors().Default
 		metaRows = append(metaRows,
 			kvRow("SDK", proj.SDK, true),
+			kvRow(l.tr("编辑器", "Editor"), defEd.DisplayName(l.Language()), false),
 			kvRow(l.tr("来源", "Source"), sourceLabel, false),
 		)
 	}

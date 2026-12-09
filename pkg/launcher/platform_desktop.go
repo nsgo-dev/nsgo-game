@@ -36,6 +36,13 @@ func defaultHooks(pm *processManager, gameBin string) Hooks {
 		OpenEditor: func(id, projectDir string, logf func(LogLevel, string), onExit func(error)) error {
 			return openEditorDesktop(pm, gameBin, id, projectDir, logf, onExit)
 		},
+		DiscoverEditors:      discoverEditorsDesktop,
+		FetchEditorReleases:  fetchEditorReleasesDesktop,
+		InstallEditorRelease: installEditorReleaseDesktop,
+		RemoveEditor:         removeEditorDesktop,
+		LaunchEditorExecutable: func(id, execPath, projectDir string, logf func(LogLevel, string), onExit func(error)) error {
+			return launchEditorExecutableDesktop(pm, id, execPath, projectDir, logf, onExit)
+		},
 		RunAppDev: func(id, projectDir, target string, logf func(LogLevel, string), onExit func(error)) error {
 			return runAppDevDesktop(pm, id, projectDir, target, logf, onExit)
 		},

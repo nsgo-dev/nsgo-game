@@ -371,7 +371,7 @@ func sidebarView(l *Launcher) core.Node {
 		navChildren = []core.Node{
 			core.Text{Content: l.tr("游戏创作", "Game Studio"), Style: core.Style{FontSize: 12, FontWeight: 500, Color: colMuted, Padding: core.Edges{Left: 12, Right: 12, Bottom: 4}}},
 			navButton("nav-home", l.tr("工作台", "Workspace"), lucide.Monitor, ViewHome),
-			navButton("nav-engine", l.tr("引擎", "Engines"), lucide.Box, ViewEngine),
+			navButton("nav-engine", l.tr("引擎与编辑器", "Engines & Editor"), lucide.Box, ViewEngine),
 			navButton("nav-kiln", l.tr("建模", "Modeling"), lucide.Globe, ViewKiln),
 			navButton("nav-demos", l.tr("示例", "Examples"), lucide.LayoutGrid, ViewDemos),
 			navButton("nav-templates", l.tr("模板", "Templates"), lucide.LayoutPanelLeft, ViewTemplates),

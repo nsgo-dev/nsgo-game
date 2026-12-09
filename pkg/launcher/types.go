@@ -627,6 +627,16 @@ type Hooks struct {
 	PrepareProject func(dir string, req CreateProjectRequest, logf func(LogLevel, string)) error
 	// OpenEditor launches the scene editor for a project directory and invokes onExit when it closes.
 	OpenEditor func(id, projectDir string, logf func(LogLevel, string), onExit func(error)) error
+	// DiscoverEditors scans managed editor directories and OS app directories for installed NSGo Game Editors.
+	DiscoverEditors func(engineDir, gameBin string) []EditorInstall
+	// FetchEditorReleases queries GitHub Releases of nsgo-dev/game for downloadable standalone Editor installers.
+	FetchEditorReleases func() ([]EditorRelease, error)
+	// InstallEditorRelease downloads and installs a standalone NSGo Game Editor release into engineDir/editors/<tag>.
+	InstallEditorRelease func(rel EditorRelease, engineDir string, onProgress func(EditorDownloadProgress), logf func(LogLevel, string)) (EditorInstall, error)
+	// RemoveEditor removes a Launcher-managed standalone Editor installation from disk.
+	RemoveEditor func(ed EditorInstall, engineDir string) error
+	// LaunchEditorExecutable starts a specific NSGo Game Editor binary (either standalone or on projectDir).
+	LaunchEditorExecutable func(id, execPath, projectDir string, logf func(LogLevel, string), onExit func(error)) error
 	// RunAppDev launches `go tool nsgo dev` for a standalone NSGo App project and invokes onExit when it terminates.
 	RunAppDev func(id, projectDir, target string, logf func(LogLevel, string), onExit func(error)) error
 	// StopProcess stops a managed background process (editor, nsgo dev, demo, or game) by key.
