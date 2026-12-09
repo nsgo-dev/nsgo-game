@@ -55,38 +55,73 @@ func templatesView(l *Launcher) core.Node {
 			TestID: "tpl-card-" + tpl.ID,
 			Style: core.Style{
 				MinWidth:     core.Pt(0),
-				Padding:      core.Edges{Top: 18, Right: 18, Bottom: 16, Left: 18},
-				Gap:          8,
 				Background:   colSurface,
 				BorderWidth:  1,
 				BorderColor:  colCardBorder,
-				CornerRadius: 6,
+				CornerRadius: 8,
+				Overflow:     core.Hidden,
 			},
 			Children: []core.Node{
+				// Schematic preview banner
 				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 12},
-					Children: []core.Node{
-						core.Text{Content: title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
-						core.Text{Content: tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+					Style: core.Style{
+						Position:    core.Relative,
+						Width:       core.Pct(100),
+						Height:      core.Pt(132),
+						Borders:     core.Edges{Bottom: 1},
+						BorderColor: colCardBorder,
+						Overflow:    core.Hidden,
 					},
-				},
-				core.Text{Content: tpl.ID, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: func() core.Color {
-					if tpl.Kind == ProjectKindApp {
-						return colLive
-					}
-					return colAccentText
-				}()}},
-				core.Text{Content: desc, Style: core.Style{FlexGrow: 1, FontSize: 13, LineHeight: 20, Color: colSecondary}},
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Edges{Top: 6}, Gap: 8},
 					Children: []core.Node{
+						templatePreviewCanvas(tpl, core.Style{Width: core.Pct(100), Height: core.Pct(100)}),
 						core.View{
-							Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+							Style: core.Style{
+								Position:     core.Absolute,
+								Left:         core.Pt(10),
+								Bottom:       core.Pt(10),
+								Padding:      core.Symmetric(2, 8),
+								CornerRadius: 4,
+								Background:   core.RGBA(0x0B0D12, 0.78),
+							},
 							Children: []core.Node{
-								core.Text{Content: refTxt, Style: core.Style{FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+								core.Text{Content: tpl.Tags, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colWhite}},
 							},
 						},
-						core.View{Style: core.Style{Direction: core.Row, Gap: 4, FlexShrink: core.Shrink(0)}, Children: btns},
+					},
+				},
+				// Card body
+				core.View{
+					Style: core.Style{
+						FlexGrow: 1,
+						Padding:  core.Edges{Top: 14, Right: 16, Bottom: 14, Left: 16},
+						Gap:      6,
+					},
+					Children: []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, JustifyContent: core.JustifySpaceBetween, Gap: 8},
+							Children: []core.Node{
+								core.Text{Content: title, Style: core.Style{FontSize: 15, FontWeight: 600, Color: colText}},
+								core.Text{Content: tpl.ID, Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: func() core.Color {
+									if tpl.Kind == ProjectKindApp {
+										return colLive
+									}
+									return colAccentText
+								}()}},
+							},
+						},
+						core.Text{Content: desc, Style: core.Style{FlexGrow: 1, FontSize: 13, LineHeight: 19, Color: colSecondary}},
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Padding: core.Edges{Top: 6}, Gap: 8},
+							Children: []core.Node{
+								core.View{
+									Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+									Children: []core.Node{
+										core.Text{Content: refTxt, Style: core.Style{FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
+									},
+								},
+								core.View{Style: core.Style{Direction: core.Row, Gap: 4, FlexShrink: core.Shrink(0)}, Children: btns},
+							},
+						},
 					},
 				},
 			},
