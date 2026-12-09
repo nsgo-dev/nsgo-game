@@ -204,6 +204,20 @@ func ProblemsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 			})
 
 			rowLine := []core.Node{rowBtn}
+			if isNSGoMismatchProblem(item) {
+				rowLine = append(rowLine, specPanelButton(p, specPanelButtonSpec{
+					TestID:  fmt.Sprintf("problems-row-sync-nsgo-%d", i),
+					Text:    ed.T("problems.syncNSGo"),
+					Label:   ed.T("problems.syncNSGoLabel"),
+					Tooltip: ed.T("problems.syncNSGoLabel"),
+					Variant: specBtnPrimary,
+					Compact: true,
+					Style:   core.Style{FlexShrink: core.NoShrink},
+					OnPress: func() {
+						ed.report(ed.FixNSGoMismatch())
+					},
+				}))
+			}
 			if hasFix {
 				rowLine = append(rowLine, specPanelButton(p, specPanelButtonSpec{
 					TestID:  fmt.Sprintf("problems-row-fix-badge-%d", i),

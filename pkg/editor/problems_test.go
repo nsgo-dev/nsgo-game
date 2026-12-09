@@ -631,3 +631,106 @@ func TestProblemRowOpensAnotherSceneInATab(t *testing.T) {
 		t.Fatalf("a problem in the open scene: prompt %v, dirty %v, undo %v, selected %q", app.Exists("id:unsaved-dialog"), ed.SceneDirty(), ed.History.CanUndo(), ed.SelectedFile)
 	}
 }
+
+// TestProblemsPanelSyncNSGoQuickFix verifies that the Problems panel offers a
+// one-click Sync Config action for nsgo.yaml/game.yaml discrepancies, importing
+// build settings from nsgo.yaml when game.yaml omits export and syncing
+// nsgo.yaml from game.yaml otherwise.
+func TestProblemsPanelSyncNSGoQuickFix(t *testing.T) {
+	dir := t.TempDir()
+	gameYAML := `version: 2
+name: Aether
+id: dev.nsgo.aether
+appVersion: 0.2.0
+window:
+  width: 1120
+  height: 680
+`
+	nsgoYAML := `name: Aether
+id: dev.nsgo.aether
+version: 0.2.0
+game: true
+
+build:
+  output: dist
+  open: false
+  targets: [macos, windows_x64, linux_x64, linux_arm64, android_arm64, web]
+`
+	cleanScene := `version: 2
+name: Room
+`
+	writeFixtureFiles(t, dir, map[string]string{
+		project.FileName:         gameYAML,
+		project.NSGoFileName:     nsgoYAML,
+		"scenes/room.scene.yaml": cleanScene,
+	}, nil)
+
+	ed, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ed.WaitForProblems)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1400, 900))
+
+	app.Post(func() {
+		if err := ed.OpenProject(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	app.WaitUntil(10*time.Second, func() bool {
+		return !ed.CheckingProblems() && ed.ProblemCount() == 1
+	})
+	app.Settle()
+
+	if !app.Exists("id:problems-row-sync-nsgo-0") {
+		t.Fatal("expected Sync Config quick-fix button on nsgo.yaml mismatch row")
+	}
+	app.Press("id:problems-row-sync-nsgo-0")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !ed.CheckingProblems() && ed.ProblemCount() == 0
+	})
+	app.Settle()
+
+	saved, err := project.Check(os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("project.Check after quick-fix: %v", err)
+	}
+	if saved.Export == nil || saved.Export.Output != "dist" {
+		t.Fatalf("expected imported export.output=dist, got %+v", saved.Export)
+	}
+	wantTargets := []string{"macos", "windows_x64", "linux_x64", "linux_arm64", "android_arm64", "web"}
+	if !slices.Equal(saved.BuildTargets(), wantTargets) {
+		t.Fatalf("BuildTargets = %v, want %v", saved.BuildTargets(), wantTargets)
+	}
+	syncedNSGo, err := os.ReadFile(filepath.Join(dir, project.NSGoFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(syncedNSGo), "open: false") {
+		t.Fatalf("expected Sync Config to preserve non-owned nsgo.yaml fields:\n%s", syncedNSGo)
+	}
+
+	// Now make nsgo.yaml's name stale while game.yaml owns export, and verify quick-fix syncs nsgo.yaml directly.
+	stale := strings.Replace(string(syncedNSGo), "name: Aether", "name: Old Name", 1)
+	if err := os.WriteFile(filepath.Join(dir, project.NSGoFileName), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.Post(func() {
+		ed.CheckProblems()
+	})
+	app.WaitUntil(10*time.Second, func() bool {
+		return !ed.CheckingProblems() && ed.ProblemCount() == 1
+	})
+	app.Settle()
+
+	app.Press("id:problems-row-sync-nsgo-0")
+	app.WaitUntil(10*time.Second, func() bool {
+		return !ed.CheckingProblems() && ed.ProblemCount() == 0
+	})
+	if _, err := project.Check(os.DirFS(dir)); err != nil {
+		t.Fatalf("project.Check after name sync: %v", err)
+	}
+}

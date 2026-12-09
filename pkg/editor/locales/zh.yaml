@@ -3932,6 +3932,8 @@ strings:
   problems.statusChecking: 问题：检查中…
   problems.statusCount: 问题：{count}
   problems.statusError: 问题：错误
+  problems.syncNSGo: 同步配置
+  problems.syncNSGoLabel: 同步 nsgo.yaml 与 game.yaml 配置
   problems.title: 问题（{count}）
   problems.titleChecking: 问题（检查中…）
   problems.warning: 警告

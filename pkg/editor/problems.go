@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -715,6 +716,106 @@ func (e *Editor) OpenProblem(p assetcheck.Problem) error {
 	}
 	e.Status = "Selected " + loc
 	e.notify()
+	return nil
+}
+
+// isNSGoMismatchProblem reports whether p is a project.Check discrepancy between
+// nsgo.yaml and game.yaml that FixNSGoMismatch can resolve automatically.
+func isNSGoMismatchProblem(p assetcheck.Problem) bool {
+	return p.File == project.NSGoFileName &&
+		strings.HasPrefix(p.Message, "project: "+project.NSGoFileName+" disagrees with "+project.FileName)
+}
+
+// importNSGoBuildIntoExport converts build.output and build.targets from an
+// existing nsgo.yaml into a valid project.Export block so syncing does not
+// discard build settings when game.yaml omits export.
+func importNSGoBuildIntoExport(nsgoYAML []byte) (*project.Export, bool) {
+	var parsed struct {
+		Build struct {
+			Output  string   `yaml:"output"`
+			Targets []string `yaml:"targets"`
+		} `yaml:"build"`
+	}
+	if err := yaml.Unmarshal(nsgoYAML, &parsed); err != nil {
+		return nil, false
+	}
+	exp := &project.Export{}
+	if out := strings.TrimSpace(parsed.Build.Output); out != "" && out != "." && fs.ValidPath(out) && !strings.ContainsAny(out, `\:`) {
+		exp.Output = out
+	}
+	presetIdx := make(map[string]int, len(parsed.Build.Targets))
+	for _, raw := range parsed.Build.Targets {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		platform, _, hasSub := strings.Cut(t, "_")
+		if !slices.Contains(project.Platforms, platform) {
+			continue
+		}
+		if hasSub && !slices.Contains(project.TargetsOf(platform), t) {
+			continue
+		}
+		idx, ok := presetIdx[platform]
+		if !ok {
+			idx = len(exp.Presets)
+			presetIdx[platform] = idx
+			exp.Presets = append(exp.Presets, project.Preset{Platform: platform})
+		}
+		if hasSub && !slices.Contains(exp.Presets[idx].Targets, t) {
+			exp.Presets[idx].Targets = append(exp.Presets[idx].Targets, t)
+		}
+	}
+	if exp.Output == "" && len(exp.Presets) == 0 {
+		return nil, false
+	}
+	return exp, true
+}
+
+// FixNSGoMismatch resolves a discrepancy between nsgo.yaml and game.yaml.
+// When game.yaml has no export section yet while nsgo.yaml declares build.output
+// or build.targets, those build settings are imported into game.yaml's export
+// section before syncing so no build targets are lost; otherwise nsgo.yaml is
+// synced from game.yaml directly.
+func (e *Editor) FixNSGoMismatch() error {
+	if err := e.problemActionBlockedErr("syncing project config"); err != nil {
+		return err
+	}
+	if e.Project == nil || e.ProjectPath == "" {
+		return ErrNoProject
+	}
+	_, nsgoPath, err := resolveProjectFileWithinRoot(filepath.Dir(e.ProjectPath), project.NSGoFileName, true)
+	if err != nil {
+		return err
+	}
+	old, err := os.ReadFile(nsgoPath)
+	if err != nil {
+		return err
+	}
+	if e.Project.Export == nil {
+		if exp, ok := importNSGoBuildIntoExport(old); ok {
+			if err := e.EditProject("Sync export settings from nsgo.yaml", func(f *project.File) {
+				f.Export = exp
+			}); err != nil {
+				return err
+			}
+			return e.SaveProject()
+		}
+	}
+	synced, err := e.Project.SyncNSGo(old)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(synced, old) {
+		if err := e.saveWriter()(nsgoPath, synced); err != nil {
+			return err
+		}
+	}
+	e.filesRev++
+	e.Status = "Synced " + project.NSGoFileName + " with " + project.FileName
+	e.notify()
+	e.CheckProblems()
+	e.NotifyAutomationFileChanged(nsgoPath)
 	return nil
 }
 

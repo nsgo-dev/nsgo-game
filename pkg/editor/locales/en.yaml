@@ -3932,6 +3932,8 @@ strings:
   problems.statusChecking: 'Problems: checking…'
   problems.statusCount: 'Problems: {count}'
   problems.statusError: 'Problems: error'
+  problems.syncNSGo: Sync Config
+  problems.syncNSGoLabel: Sync nsgo.yaml and game.yaml
   problems.title: Problems ({count})
   problems.titleChecking: Problems (checking…)
   problems.warning: Warning
