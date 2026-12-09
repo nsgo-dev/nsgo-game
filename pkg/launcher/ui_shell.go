@@ -485,6 +485,21 @@ func statusBarView(l *Launcher) core.Node {
 	} else if lastLvl == LogError {
 		lastCol = colDanger
 	}
+	for _, p := range l.Projects() {
+		if p.DevRunning {
+			if p.DevReady {
+				lastText = fmt.Sprintf("%s · %s", p.Name, l.tr("运行中", "Running"))
+				lastCol = colLive
+			} else if p.DevStage != "" {
+				lastText = fmt.Sprintf("%s · %s", p.Name, p.DevStage)
+				lastCol = colAccentText
+			} else {
+				lastText = fmt.Sprintf("%s · %s", p.Name, l.tr("编译启动中...", "Building..."))
+				lastCol = colAccentText
+			}
+			break
+		}
+	}
 	logBtnLabel := l.tr("构建日志", "Build Log")
 	if l.ShowLog() {
 		logBtnLabel = l.tr("收起日志", "Hide Log")

@@ -1196,6 +1196,7 @@ func (l *Launcher) OpenProjectInEditor(id string) {
 		l.notify(subs)
 		return
 	}
+	l.showLog = true
 	l.logs = append(l.logs, LogEntry{
 		Text:  fmt.Sprintf("%s  $ game editor %s", l.nowHM(), dir),
 		Level: LogInfo,
@@ -1331,6 +1332,8 @@ func (l *Launcher) ToggleAppDev(id string) {
 	stopFn := l.hooks.StopProcess
 	if wasRunning {
 		p.DevRunning = false
+		p.DevReady = false
+		p.DevStage = ""
 		l.toast = name + l.trLocked(" 开发预览已停止", " dev preview stopped")
 		l.logs = append(l.logs, LogEntry{
 			Text:  fmt.Sprintf("%s  [nsgo dev] stopped %s", l.nowHM(), name),
@@ -1344,6 +1347,9 @@ func (l *Launcher) ToggleAppDev(id string) {
 		l.notify(subs)
 		return
 	}
+	l.showLog = true
+	p.DevStage = l.trLocked("正在编译...", "Building...")
+	p.DevReady = false
 	l.logs = append(l.logs, LogEntry{
 		Text:  fmt.Sprintf("%s  $ go tool nsgo dev -target %s   (%s)", l.nowHM(), target, repo),
 		Level: LogInfo,
@@ -1353,10 +1359,29 @@ func (l *Launcher) ToggleAppDev(id string) {
 	l.notify(subs)
 
 	if devFn != nil {
+		onLog := func(lvl LogLevel, line string) {
+			l.AppendLog(lvl, line)
+			low := strings.ToLower(line)
+			l.mu.Lock()
+			if pr := l.findProjectLocked(id); pr != nil && pr.DevRunning {
+				pr.DevStage = line
+				if strings.HasPrefix(line, "✓") || strings.Contains(low, "running") || strings.Contains(low, "watching") ||
+					strings.Contains(low, "listening") || strings.Contains(low, "http://") || strings.Contains(low, "https://") {
+					pr.DevReady = true
+				}
+				s := l.bumpLocked()
+				l.mu.Unlock()
+				l.notify(s)
+				return
+			}
+			l.mu.Unlock()
+		}
 		onExit := func(exitErr error) {
 			l.mu.Lock()
 			if pr := l.findProjectLocked(id); pr != nil {
 				pr.DevRunning = false
+				pr.DevReady = false
+				pr.DevStage = ""
 			}
 			if exitErr != nil {
 				l.showLog = true
@@ -1370,9 +1395,12 @@ func (l *Launcher) ToggleAppDev(id string) {
 			l.mu.Unlock()
 			l.notify(s)
 		}
-		if err := devFn(id, dir, target, l.AppendLog, onExit); err != nil {
+		if err := devFn(id, dir, target, onLog, onExit); err != nil {
 			l.mu.Lock()
 			l.showLog = true
+			if pr := l.findProjectLocked(id); pr != nil {
+				pr.DevStage = ""
+			}
 			l.logs = append(l.logs, LogEntry{
 				Text:  fmt.Sprintf("%s  [nsgo dev] failed to start %s: %v", l.nowHM(), name, err),
 				Level: LogError,
@@ -1388,8 +1416,11 @@ func (l *Launcher) ToggleAppDev(id string) {
 	l.mu.Lock()
 	if pr := l.findProjectLocked(id); pr != nil {
 		pr.DevRunning = true
+		if pr.DevStage == "" {
+			pr.DevStage = l.trLocked("正在编译并启动...", "Building & launching...")
+		}
 	}
-	l.toast = fmt.Sprintf("%s %s (%s)", l.trLocked("正在运行", "Running"), name, target)
+	l.toast = fmt.Sprintf("%s %s (%s)...", l.trLocked("正在编译并启动", "Building and launching"), name, target)
 	subs = l.bumpLocked()
 	l.mu.Unlock()
 	l.notify(subs)

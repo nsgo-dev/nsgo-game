@@ -3,13 +3,11 @@
 package launcher
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1053,21 +1051,12 @@ func streamCommand(cmd *exec.Cmd, logf func(LogLevel, string)) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	scan := func(r io.Reader, lvl LogLevel) {
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			if logf != nil {
-				logf(lvl, sc.Text())
-			}
-		}
-	}
 	done := make(chan struct{})
 	go func() {
-		scan(stderr, LogError)
+		streamProcessOutput(stderr, LogError, logf)
 		close(done)
 	}()
-	scan(stdout, LogInfo)
+	streamProcessOutput(stdout, LogInfo, logf)
 	<-done
 	return cmd.Wait()
 }

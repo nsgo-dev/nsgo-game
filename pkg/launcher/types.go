@@ -270,6 +270,8 @@ type Project struct {
 	Version       string
 	DevTarget     string // nsgo dev target: "native", "web", "ios_simulator", "android"
 	DevRunning    bool
+	DevReady      bool
+	DevStage      string
 	TemplateName  string
 	UpgradeKind   string // "ok", "risk", "nightly", "none"
 	UpgradeNote   string

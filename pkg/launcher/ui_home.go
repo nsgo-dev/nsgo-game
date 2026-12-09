@@ -188,20 +188,43 @@ func homeView(l *Launcher) core.Node {
 						core.Text{Content: upText, Style: core.Style{FontSize: 12, Color: upCol}},
 					},
 				},
-				// Last build status + timestamp
-				core.View{
-					Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
-					Children: []core.Node{
-						core.View{
-							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
-							Children: []core.Node{
-								statusDot(dotCol, 6),
-								core.Text{Content: proj.BuildText, Style: core.Style{FontSize: 13, Color: colText}},
+				// Last build status + live dev progress
+				func() core.Node {
+					stDot := dotCol
+					stTitle := proj.BuildText
+					stSub := proj.BuildWhen
+					if proj.DevRunning {
+						tgt := proj.DevTarget
+						if tgt == "" {
+							tgt = "native"
+						}
+						if proj.DevReady {
+							stDot = colLive
+							stTitle = fmt.Sprintf("%s · %s", l.tr("运行中", "Running"), tgt)
+						} else {
+							stDot = colAccent
+							stTitle = fmt.Sprintf("%s · %s", l.tr("编译启动中", "Starting"), tgt)
+						}
+						if proj.DevStage != "" {
+							stSub = proj.DevStage
+						} else {
+							stSub = "go tool nsgo dev"
+						}
+					}
+					return core.View{
+						Style: core.Style{FlexGrow: 1.2, FlexBasis: core.Pt(0), MinWidth: core.Pt(0), Gap: 2},
+						Children: []core.Node{
+							core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+								Children: []core.Node{
+									statusDot(stDot, 6),
+									core.Text{Content: stTitle, Style: core.Style{FontSize: 13, Color: colText, TextOverflow: core.EllipsizeTail}},
+								},
 							},
+							core.Text{Content: stSub, Style: core.Style{FontSize: 12, Color: colMuted, TextOverflow: core.EllipsizeTail}},
 						},
-						core.Text{Content: proj.BuildWhen, Style: core.Style{FontSize: 12, Color: colMuted}},
-					},
-				},
+					}
+				}(),
 				// Row action buttons
 				core.View{
 					Style:    core.Style{Width: core.Pt(210), Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 4, FlexShrink: core.Shrink(0)},
