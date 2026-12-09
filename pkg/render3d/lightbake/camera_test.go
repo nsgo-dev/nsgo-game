@@ -2,6 +2,7 @@ package lightbake_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -111,43 +112,65 @@ func TestRenderCameraImageRoomGolden(t *testing.T) {
 	assertGoldenImage(t, gametest.GoldenPath("", "pathtrace_room"), img)
 }
 
-func TestRenderCameraSkipsLightsWithBakeOff(t *testing.T) {
+// TestRenderCameraIncludesLightsWithBakeOff checks that bake: off, which only keeps a light out of lightmap bakes, does not keep it out of a camera render: a plane lit by a bake: off point light path-traces exactly as with bake: dynamic and matches the rasterizer, which renders both alike.
+func TestRenderCameraIncludesLightsWithBakeOff(t *testing.T) {
 	const scene = `version: 4
 layers:
   - name: world
     objects:
       - id: floor
-        mesh: box
-        scaleX: 20
-        scaleY: 0.2
-        scaleZ: 20
-      - id: sun
-        rotX: -1.2
+        mesh: plane
+        scaleX: 8
+        scaleZ: 8
+      - id: bulb
+        "y": 2
         light:
-          kind: directional
-          intensity: 3
+          kind: point
+          intensity: 20
+          range: 20
           bake: %s
 `
-	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 3, Z: 3}, math3d.DegToRad(40), 1, 0.1, 50)
-	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
-	opts := lightbake.CameraRenderOptions{Width: 4, Height: 4, Samples: 1, DirectOnly: true}
-	brightness := func(bake string) float32 {
+	const w, h = 64, 64
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 10}, 6, 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1})
+	opts := lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 4, DirectOnly: true, Seed: 3}
+	luminance := func(c math3d.Vec3) float32 { return 0.2126*c.X + 0.7152*c.Y + 0.0722*c.Z }
+	trace := func(bake string) *lightbake.CameraImage {
 		t.Helper()
 		img, err := lightbake.RenderCamera(buildCornerScene(t, fmt.Sprintf(scene, bake)), cam, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var sum float32
-		for _, c := range img.Pix {
-			sum += c.X + c.Y + c.Z
+		return img
+	}
+	off, dynamic := trace("off"), trace("dynamic")
+	if !slices.Equal(off.Pix, dynamic.Pix) {
+		t.Fatal("bake: off and bake: dynamic lights path-trace differently")
+	}
+	ir, err := scenemodel.NewImageRenderer(buildCornerScene(t, fmt.Sprintf(scene, "off")), scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ir.Close()
+	raster, err := ir.RenderLinear(cam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []math3d.Vec3{{}, {X: 1.5}, {X: -2, Z: 1.5}} {
+		sp, _, ok := cam.WorldToScreen(p, w, h)
+		if !ok {
+			t.Fatalf("%v is off screen", p)
 		}
-		return sum
-	}
-	if lit := brightness("dynamic"); !(lit > 0) {
-		t.Fatalf("bake: dynamic light left the floor black (%v)", lit)
-	}
-	if lit := brightness("off"); lit != 0 {
-		t.Fatalf("bake: off light still lit the floor (%v)", lit)
+		x, y := int(sp.X), int(sp.Y)
+		c := raster.At(x, y)
+		r, tr := luminance(math3d.Vec3{X: c[0], Y: c[1], Z: c[2]}), luminance(off.At(x, y))
+		t.Logf("floor at %v: pathtrace %.4f, raster %.4f", p, tr, r)
+		if !(r > 0.01) {
+			t.Fatalf("floor at %v: raster %.4f, want the bake: off light to light it", p, r)
+		}
+		if d := tr/r - 1; d > 0.04 || d < -0.04 {
+			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 4%%", p, tr, r)
+		}
 	}
 }
 

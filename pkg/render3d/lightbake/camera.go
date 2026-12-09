@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whatever its `bake` mode, which only selects lightmap-baking treatment, area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -132,7 +132,7 @@ func RenderCameraImage(built *scenemodel.Built, cam *scene3d.Camera, opts Camera
 	return img.ToneMap(built.Environment.ToneMap), nil
 }
 
-// cameraScene collects every visible, enabled drawable and every visible, enabled light whose bake mode is not "off", without the lightmap filters BakeScene applies. It fails on a light kind the tracer cannot evaluate rather than render without it.
+// cameraScene collects every visible, enabled drawable and every visible, enabled light whatever its bake mode, without the lightmap filters BakeScene applies. It fails on a light kind the tracer cannot evaluate rather than render without it.
 func cameraScene(built *scenemodel.Built) (*Scene, error) {
 	scene := &Scene{Sky: buildBakeSky(&built.Environment)}
 	// The rasterizer lights with the sky only through image-based lighting, scaled by Environment.IBLIntensity (0 for color, gradient and procedural skies unless iblIntensity is set), so the sky lights the render by the same factor while its background stays visible.
@@ -159,7 +159,7 @@ func cameraScene(built *scenemodel.Built) (*Scene, error) {
 		}
 	}
 	for _, l := range built.Lights {
-		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() || l.Doc.Bake == "off" {
+		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
 			continue
 		}
 		sl, ok := staticLightFromScene(l)
