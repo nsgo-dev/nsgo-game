@@ -640,6 +640,8 @@ if cam, ok := tl.Camera3D(); ok {
 
 A `move3d` clip writes a 3D actor's position, rotation and scale. A path clip defaults to `orient: yaw`, which turns the actor's current rotation around +Y so authored pitch and roll survive. `orient: level` aligns local -Z to the full 3D path tangent with world up and `orient: tangent` follows the path's rotation-minimizing frame and authored point tilt. These orientation modes replace yaw and rotation fields on the clip. `toRot` keys the full rotation instead: it is slerped from `fromRot` (or the actor's current rotation) and the actor keeps it through later clips that key no rotation. `toScale` is interpolated per axis from `fromScale` (or the current scale). Each clip starts from the pose the previous clip on the track ends at, so seeking gives the same transform as stepping. When the scene doc is the target, `rotY` takes the yaw while `rotX` and `rotZ` keep their authored values, and a keyed rotation or scale writes `rotX`/`rotY`/`rotZ` or `scaleX`/`scaleY`/`scaleZ` so `sceneformat.ObjectLocalTransform3D` reproduces it.
 
+A 3D `state` clip, and the `state` of a `move3d` clip, switches the actor's `anim3d.StateMachine`, or its `anim3d.Graph` layer that has the state, when `StateMachine` or `Graph` resolves the actor. `NewTimelinePlayer` refuses a state its machine or graph does not define, and a state for an actor neither resolves unless `OnActorState` plays it, so the clip cannot silently do nothing. Scene-file models get no state machine from `scenemodel`; play their glTF clips with an `animation` track instead.
+
 To wire the same skip keys, press-to-skip, back handling, `CanSkip()`, reactive `Dialogue()` and between-scene transitions (`TimelineScene`) as video cutscenes, play through `Player`:
 
 ```go

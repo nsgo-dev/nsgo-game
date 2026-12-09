@@ -457,6 +457,7 @@ func TestTimeline3DSkipReachesFinalStateAndGuardsEdgeCases(t *testing.T) {
 		Scene3D: &cutscene.Scene3DTarget{
 			Built:          built,
 			GameplayCamera: func() scene3d.Camera { return gameplayCam },
+			StateMachine:   func(string) *anim3d.StateMachine { return makeHeroStateMachine() },
 		},
 		OnDone: func(r cutscene.Result) { results = append(results, r) },
 	})
@@ -541,7 +542,8 @@ func TestTimeline3DEulerShotAndMoveAndReentrantCallbacks(t *testing.T) {
 	var err error
 	tl, err = cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
 		Scene3D: &cutscene.Scene3DTarget{
-			Aspect: 1.5,
+			Aspect:       1.5,
+			StateMachine: func(string) *anim3d.StateMachine { return makeHeroStateMachine() },
 			OnActorPose3D: func(actorID string, pos math3d.Vec3, yaw float32) {
 				// Re-entrantly stop at 1.5s from inside callback; must not panic or double-fire OnDone.
 				if tl != nil && tl.Time() >= 1500*time.Millisecond && tl.Playing() {

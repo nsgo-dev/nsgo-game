@@ -559,6 +559,12 @@ func (sm *StateMachine) shortestTravelPath(from, target string) []travelHop {
 // CurrentState returns the name of the active (or target, while blending) state.
 func (sm *StateMachine) CurrentState() string { return sm.current }
 
+// HasState reports whether name is a registered state, one SetState can switch to.
+func (sm *StateMachine) HasState(name string) bool {
+	_, ok := sm.states[name]
+	return ok
+}
+
 // PreviousState returns the name of the state being blended out of, or "" when
 // not blending.
 func (sm *StateMachine) PreviousState() string {

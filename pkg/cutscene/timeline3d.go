@@ -523,19 +523,21 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 				p.initActors3D[tr.Target] = untrackedActorPose3D()
 				p.curActors3D[tr.Target] = untrackedActorPose3D()
 			}
+			var sm *anim3d.StateMachine
+			var g *anim3d.Graph
 			if s3 != nil {
-				foundSM := false
 				if s3.StateMachine != nil {
-					if sm := s3.StateMachine(tr.Target); sm != nil {
-						p.initAnimStates[tr.Target] = sm.CurrentState()
-						foundSM = true
-					}
+					sm = s3.StateMachine(tr.Target)
 				}
-				if !foundSM && s3.Graph != nil {
-					if g := s3.Graph(tr.Target); g != nil {
-						p.initAnimStates[tr.Target] = g.CurrentState()
-					}
+				if sm == nil && s3.Graph != nil {
+					g = s3.Graph(tr.Target)
 				}
+			}
+			switch {
+			case sm != nil:
+				p.initAnimStates[tr.Target] = sm.CurrentState()
+			case g != nil:
+				p.initAnimStates[tr.Target] = g.CurrentState()
 			}
 			for ci := range tr.Clips {
 				cl := &tr.Clips[ci]
@@ -543,6 +545,9 @@ func (p *TimelinePlayer) init3D(has2D, has3D bool) error {
 					if err := p.ensurePath3D(ti, ci, cl.Path); err != nil {
 						return err
 					}
+				}
+				if err := p.checkActorState3D(ti, ci, tr.Target, cl, sm, g); err != nil {
+					return err
 				}
 			}
 		case TrackCamera:
@@ -1025,6 +1030,30 @@ func (p *TimelinePlayer) writeActor3D(id string, pose actorPose3D) {
 			o.ScaleX, o.ScaleY, o.ScaleZ = initD.scaleX, initD.scaleY, initD.scaleZ
 		}
 	}
+}
+
+// fixActorState3D is the fix for a 3D actor state clip that no state machine or graph can play.
+const fixActorState3D = "pass Scene3DTarget.StateMachine or Scene3DTarget.Graph that resolves this actor, handle the state in TimelineTarget.OnActorState, or play the model's glTF clips with an animation track instead"
+
+// checkActorState3D returns an error for the state an actor "state" clip, or a "move3d" clip's state field, plays when nothing would play it: the actor has no state machine or graph and OnActorState is nil, or its machine or graph has no such state. Without it the clip would do nothing, silently.
+func (p *TimelinePlayer) checkActorState3D(ti, ci int, actor string, cl *Clip, sm *anim3d.StateMachine, g *anim3d.Graph) error {
+	if (cl.Action != ActionState && cl.Action != ActionMove3D) || cl.State == "" {
+		return nil
+	}
+	field := loaderr.Path("tracks", ti, "clips", ci, "state")
+	switch {
+	case sm != nil:
+		if !sm.HasState(cl.State) {
+			return loaderr.Errorf(field, "use a state the actor's state machine defines, or add the state to it", "cutscene: track %d clip %d (%s): the state machine of actor %q has no state %q", ti, ci, clipLabelForErr(cl, ci), actor, cl.State)
+		}
+	case g != nil:
+		if !g.HasState(cl.State) {
+			return loaderr.Errorf(field, "use a state one of the actor's animation graph layers defines, or add the state to it", "cutscene: track %d clip %d (%s): the animation graph of actor %q has no state %q", ti, ci, clipLabelForErr(cl, ci), actor, cl.State)
+		}
+	case p.target.OnActorState == nil:
+		return loaderr.Errorf(field, fixActorState3D, "cutscene: track %d clip %d (%s): state %q of 3D actor %q would not play: no StateMachine or Graph resolves the actor and OnActorState is nil", ti, ci, clipLabelForErr(cl, ci), cl.State, actor)
+	}
+	return nil
 }
 
 func (p *TimelinePlayer) applyActorAnim3D(id, state string, crossfade time.Duration) {

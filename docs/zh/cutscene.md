@@ -640,6 +640,8 @@ if cam, ok := tl.Camera3D(); ok {
 
 `move3d` 片段写入 3D 角色的位置、旋转和缩放。路径片段默认 `orient: yaw`，在角色当前旋转的基础上绕 +Y 转动，因此保留已写入的俯仰和翻滚。`orient: level` 让局部 -Z 对齐完整的 3D 路径切线并使用世界向上，`orient: tangent` 跟随路径的旋转最小框架和点的倾斜角。这些定向模式会替代片段上的偏航和旋转字段。`toRot` 则为完整旋转设置关键帧：从 `fromRot`（或角色当前旋转）做球面插值，之后未设置旋转的片段会保持该旋转。`toScale` 从 `fromScale`（或当前缩放）按轴插值。每个片段都从同一轨道上前一个片段结束时的姿态开始，因此拖动到某一时刻与按步推进得到的变换相同。目标为场景文档时，`rotY` 写入偏航，`rotX` 与 `rotZ` 保持原值；设置了旋转或缩放关键帧时则写入 `rotX`/`rotY`/`rotZ` 或 `scaleX`/`scaleY`/`scaleZ`，使 `sceneformat.ObjectLocalTransform3D` 得到相同的变换。
 
+当 `StateMachine` 或 `Graph` 解析到角色时，3D `state` 片段以及 `move3d` 片段的 `state` 会切换该角色的 `anim3d.StateMachine`，或其 `anim3d.Graph` 中含有该状态的层。`NewTimelinePlayer` 会拒绝状态机或动画图中未定义的状态；对于两者都解析不到的角色，除非由 `OnActorState` 播放，也会拒绝其状态，因此片段不会悄无声息地什么都不做。`scenemodel` 不会为场景文件中的模型构建状态机，请改用 `animation` 轨道播放其 glTF 片段。
+
 如需复用与视频过场动画一致的跳过键、点按跳过、返回拦截、`CanSkip()`、响应式 `Dialogue()` 与场景间切换（`TimelineScene`），通过 `Player` 播放：
 
 ```go

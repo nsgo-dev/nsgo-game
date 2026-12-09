@@ -1344,6 +1344,19 @@ func (g *Graph) TravelLayer(layer, state string) bool {
 	return sm.Travel(state)
 }
 
+// HasState reports whether any machine layer of g has state, so SetState on that layer's Machine or Travel can reach it.
+func (g *Graph) HasState(state string) bool {
+	if g == nil {
+		return false
+	}
+	for _, sm := range g.machines {
+		if sm.HasState(state) {
+			return true
+		}
+	}
+	return false
+}
+
 // CurrentState returns the active state of the first machine layer, or "" when
 // the graph has no machine layers.
 func (g *Graph) CurrentState() string {
