@@ -246,16 +246,18 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 			if eng.IsLocal {
 				rmWord = l.tr("移除", "Remove")
 			}
-			actions = append(actions, studioBtn("engine-remove-"+eng.ID, rmWord, nil, colClear, colDangerText, core.RGBA(0xFF5C7A, 0.35), 32, 12, 12, 500, func() {
+			actions = append(actions, studioBtnWidth("engine-remove-"+eng.ID, rmWord, colClear, colDangerText, core.RGBA(0xFF5C7A, 0.35), 68, 32, 12, 500, func() {
 				l.RemoveEngine(eng.ID)
 			}))
+		} else {
+			actions = append(actions, core.View{Style: core.Style{Width: core.Pt(68), FlexShrink: core.Shrink(0)}})
 		}
 		if isDef {
-			actions = append(actions, secondaryBtn("engine-open-"+eng.ID, l.tr("打开目录", "Open Folder"), nil, 32, func() {
+			actions = append(actions, studioBtnWidth("engine-open-"+eng.ID, l.tr("打开目录", "Open Folder"), colBtn, colText, colBtnRim, 92, 32, 13, 500, func() {
 				l.RevealPath(eng.Path)
 			}))
 		} else {
-			actions = append(actions, secondaryBtn("engine-default-"+eng.ID, l.tr("设为默认", "Set Default"), nil, 32, func() {
+			actions = append(actions, studioBtnWidth("engine-default-"+eng.ID, l.tr("设为默认", "Set Default"), colBtn, colText, colBtnRim, 92, 32, 13, 500, func() {
 				l.SetDefaultEngine(eng.ID)
 			}))
 		}
@@ -417,11 +419,11 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 
 			var actionBtn core.Node
 			if i == 0 && !done && !busy {
-				actionBtn = primaryBtn("engine-install-"+r.Version, btnTxt, nil, 28, func() {
+				actionBtn = studioBtnWidth("engine-install-"+r.Version, btnTxt, colAccent, colWhite, colClear, 84, 28, 12, 600, func() {
 					l.InstallRelease(r)
 				})
 			} else {
-				actionBtn = secondaryBtn("engine-install-"+r.Version, btnTxt, nil, 28, func() {
+				actionBtn = studioBtnWidth("engine-install-"+r.Version, btnTxt, colBtn, colText, colBtnRim, 84, 28, 12, 500, func() {
 					l.InstallRelease(r)
 				})
 			}
@@ -540,7 +542,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 				Style: core.Style{
 					Display:             core.DisplayGrid,
 					Width:               core.Pct(100),
-					GridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))",
+					GridTemplateColumns: "repeat(2, 1fr)",
 					AlignItems:          core.AlignStart,
 					Gap:                 16,
 				},

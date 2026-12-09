@@ -200,6 +200,14 @@ func badgePill(text string, bg, fg core.Color, mono bool) core.Node {
 }
 
 func studioBtn(testID, text string, icon func() *core.SVG, bg, fg, rim core.Color, h core.Points, padH core.Points, fontSize core.Points, weight core.FontWeight, onPress func()) core.Node {
+	return studioBtnSized(testID, text, icon, bg, fg, rim, 0, h, padH, fontSize, weight, onPress)
+}
+
+func studioBtnWidth(testID, text string, bg, fg, rim core.Color, w, h, fontSize core.Points, weight core.FontWeight, onPress func()) core.Node {
+	return studioBtnSized(testID, text, nil, bg, fg, rim, w, h, 8, fontSize, weight, onPress)
+}
+
+func studioBtnSized(testID, text string, icon func() *core.SVG, bg, fg, rim core.Color, w, h, padH, fontSize core.Points, weight core.FontWeight, onPress func()) core.Node {
 	kids := make([]core.Node, 0, 2)
 	if icon != nil {
 		if svg := icon(); svg != nil {
@@ -233,6 +241,9 @@ func studioBtn(testID, text string, icon func() *core.SVG, bg, fg, rim core.Colo
 		Opacity:        core.Alpha(1),
 		Transform:      core.Transform{Scale: 1},
 		Transition:     trFast,
+	}
+	if w > 0 {
+		st.Width = core.Pt(w)
 	}
 	if rim != colClear {
 		st.BorderWidth = 1
@@ -345,6 +356,7 @@ func outlineBtn(testID, text string, fg, border core.Color, h core.Points, onPre
 func cardBox(children ...core.Node) core.Node {
 	return core.View{
 		Style: core.Style{
+			Width:        core.Pct(100),
 			Background:   colSurface,
 			BorderWidth:  1,
 			BorderColor:  colCardBorder,
