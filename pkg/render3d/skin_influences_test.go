@@ -50,8 +50,8 @@ func TestGLTFSkinInfluencesKeepsLargestAcrossSets(t *testing.T) {
 			wantDropped: 0.15,
 		},
 		{
-			name:        "one joint in both sets adds up",
-			joints:      [][4]uint16{{0, 1, 2, 3}, {0, 0, 0, 0}},
+			name:   "one joint in both sets adds up",
+			joints: [][4]uint16{{0, 1, 2, 3}, {0, 0, 0, 0}},
 			// Binary-exact weights, so joint 0's sum ties joint 2 exactly and the tie keeps set order.
 			weights:     []math3d.Vec4{{X: 0.25, Y: 0.125, Z: 0.5, W: 0.125}, {X: 0.25}},
 			wantJoints:  [4]uint16{0, 2, 1, 3},

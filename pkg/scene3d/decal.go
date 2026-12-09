@@ -434,6 +434,8 @@ type DecalVertex struct {
 	// Color holds the linear RGBA tint (R, G, B in [0, 1]) with opacity,
 	// age fade, normal-angle fade, and depth fade folded into W (alpha).
 	Color math3d.Vec4
+	// Tangent is the unit world-space direction in which UV.X grows, the decal's local +X. A normal-mapped decal's tangent frame is Tangent made orthogonal to Normal and Normal x Tangent, along which UV.Y shrinks. [DecalGeometry.AppendVertexData] does not write it; [GPUDecalRenderer] uploads it in a second vertex buffer when a normal map is bound.
+	Tangent math3d.Vec3
 }
 
 // DecalBatch describes a contiguous range of indices in a [DecalGeometry]
@@ -673,6 +675,7 @@ type decalProjection struct {
 	invRot      math3d.Quat
 	invSize     math3d.Vec3 // 1 / (2 * halfExtents)
 	negForward  math3d.Vec3 // unit local +Z in world space
+	tangent     math3d.Vec3 // unit local +X in world space
 	worldBounds math3d.AABB
 	cosStart    float32
 	cosEnd      float32
@@ -710,6 +713,7 @@ func prepareDecalProjection(d Decal) (decalProjection, bool) {
 		invRot:      rot.Conj(),
 		invSize:     math3d.Vec3{X: 1 / (2 * hx), Y: 1 / (2 * hy), Z: 1 / (2 * hz)},
 		negForward:  rot.RotateVec3(math3d.Vec3UnitZ()).Norm(),
+		tangent:     rot.RotateVec3(math3d.Vec3UnitX()).Norm(),
 		worldBounds: wb,
 		cosStart:    cosStart,
 		cosEnd:      cosEnd,
@@ -893,6 +897,7 @@ func (p *decalProjection) projectTriangle(p0, p1, p2, n0, n1, n2 math3d.Vec3, wo
 				Z: p.color.Z,
 				W: alpha,
 			},
+			Tangent: p.tangent,
 		})
 	}
 	if !anyVisible {

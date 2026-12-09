@@ -304,6 +304,9 @@ func customShaderDescFromMaterial(
 	blend := gpu.BlendOpaque()
 	if m.AlphaMode == render3d.AlphaBlend {
 		blend = gpu.BlendAlpha()
+		if s := m.Blend.blendState(); s != nil {
+			blend = s
+		}
 	}
 	return render3d.CustomShaderDesc{
 		Label:          label,
@@ -361,6 +364,10 @@ func customShaderKeyHash(m *Material) [32]byte {
 	writeBool(cs.ManualBindings)
 	writeU32(uint32(m.AlphaMode))
 	writeU32(DrawPipeline(*m))
+	// Written only when set, so materials without a blend mode keep the hash they had before Material.Blend.
+	if m.Blend != MaterialBlendNormal {
+		writeU32(uint32(m.Blend))
+	}
 
 	writeU32(uint32(len(cs.Params)))
 	for _, p := range cs.Params {

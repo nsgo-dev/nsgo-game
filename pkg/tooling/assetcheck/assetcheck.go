@@ -4,7 +4,7 @@
 //
 // Check walks a directory and reads:
 //
-//   - scenes, files named *.scene.yaml or *.scene.yml, parsed and validated by sceneformat, whose tilemap sources (Tiled .tmj and .tmx maps and LDtk .ldtk projects, with the level they name), YAML tilesets, sprite and tileset atlases and materials must exist and load, whose models (.gltf, .glb, .obj or .stl) must exist and load with gltf.LoadModelFS and hold the node or mesh an object names (with a warning for a skinned model whose vertices have more than four joint influences across JOINTS_n / WEIGHTS_n, which keep only their four largest), whose sprite frames and tile IDs must be in their atlases and tilesets, which must resolve with sceneformat.Resolve when they instance or inherit other scenes, and whose connections must name objects of the scene, counting the objects the scenes it instances and inherits bring, and, given the game's component types (Options.Components), events and handlers those objects' components declare;
+//   - scenes, files named *.scene.yaml or *.scene.yml and prefab files (*.prefab.yaml or *.prefab.yml) shaped like a scene (refs.File.SceneShaped), parsed and validated by sceneformat, whose tilemap sources (Tiled .tmj and .tmx maps and LDtk .ldtk projects, with the level they name), YAML tilesets, sprite and tileset atlases and materials must exist and load, whose models (.gltf, .glb, .obj or .stl) must exist and load with gltf.LoadModelFS and hold the node or mesh an object names (with a warning for a skinned model whose vertices have more than four joint influences across JOINTS_n / WEIGHTS_n, which keep only their four largest), whose sprite frames and tile IDs must be in their atlases and tilesets, which must resolve with sceneformat.Resolve when they instance or inherit other scenes, and whose connections must name objects of the scene, counting the objects the scenes it instances and inherits bring, and, given the game's component types (Options.Components), events and handlers those objects' components declare;
 //   - YAML tilesets, files named *.tileset.yaml or *.tileset.yml, parsed and validated by tilemap.ParseTileset, whose grid image must exist and be large enough for their columns and tile count, or whose atlas must exist and hold their frames;
 //   - cutscenes, files named *.cutscene.yaml or *.cutscene.yml, parsed and validated by cutscene, whose video or timeline audio sources and scene file must exist, whose actor and camera target object IDs must exist in the referenced scene, and whose dialogue line IDs must exist in the project's localization YAML string tables;
 //   - 3D animation graphs, files named *.animgraph.yaml or *.animgraph.yml, parsed and validated by resource and anim3d, whose referenced glTF/GLB model must exist and load, whose clip names must exist in the model, whose bone masks must name bones in the model's skin (or node hierarchy when unskinned), and whose transition conditions must compile against declared parameters;
@@ -180,7 +180,7 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 		tagsByRoot:      make(map[string]*projectTags),
 		schedulesByRoot: make(map[string]*projectSchedules),
 	}
-	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, soundFiles, musicFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
+	var scenes, cutscenes, screens, goFiles, nonTestGoFiles, statesFiles, animGraphFiles, animFiles, soundFiles, musicFiles, labelStyleFiles, varsFiles, eventFiles, tagsFiles, cuesFiles, scheduleFiles, wireFiles, spawnFiles, yarnFiles, gridMaps, terrains, foliages, lightmapFiles, tiledMaps, tilesets, yamlTilesets, ldtks, jsons, otherYAMLs, gameYAMLs []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == "." {
@@ -215,6 +215,8 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 			soundFiles = append(soundFiles, p)
 		case strings.HasSuffix(name, ".music.yaml"), strings.HasSuffix(name, ".music.yml"):
 			musicFiles = append(musicFiles, p)
+		case strings.HasSuffix(name, ".labelstyle.yaml"), strings.HasSuffix(name, ".labelstyle.yml"):
+			labelStyleFiles = append(labelStyleFiles, p)
 		case name == "vars.yaml", name == "vars.yml", strings.HasSuffix(name, ".vars.yaml"), strings.HasSuffix(name, ".vars.yml"):
 			varsFiles = append(varsFiles, p)
 		case strings.HasSuffix(name, ".event.yaml"), strings.HasSuffix(name, ".event.yml"):
@@ -267,6 +269,12 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	if c.refs, err = refs.ScanWith(fsys, refs.ScanOptions{Components: opts.Components}); err != nil {
 		return nil, fmt.Errorf("assetcheck: %w", err)
 	}
+	// A prefab file shaped like a scene loads as one when an object instances it, so it is checked as a scene.
+	for _, f := range c.refs.Files {
+		if f.Kind == refs.KindPrefab && f.SceneShaped {
+			scenes = append(scenes, f.Path)
+		}
+	}
 	c.otherYAMLs = otherYAMLs
 
 	// Atlases first, so that scenes and screens find their frames.
@@ -303,6 +311,9 @@ func CheckWith(fsys fs.FS, opts Options) (*Report, error) {
 	}
 	for _, p := range musicFiles {
 		c.checkMusicFile(p)
+	}
+	for _, p := range labelStyleFiles {
+		c.checkLabelStyleFile(p)
 	}
 	for _, p := range varsFiles {
 		c.checkVars(p)

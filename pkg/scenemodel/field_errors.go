@@ -15,10 +15,12 @@ type ObjectError struct {
 	Err    error
 }
 
+// Error returns the message, naming the layer and object before Err's.
 func (e *ObjectError) Error() string {
 	return fmt.Sprintf("scenemodel: layer %q object %q: %v", e.Layer, e.Object, e.Err)
 }
 
+// Unwrap returns Err, so errors.Is and errors.As reach the underlying failure.
 func (e *ObjectError) Unwrap() error { return e.Err }
 
 // objectFieldError records the object field responsible for a build failure.

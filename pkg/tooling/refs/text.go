@@ -26,6 +26,10 @@ const (
 	syntaxDouble
 	syntaxSingle
 	syntaxJSON
+	// syntaxBMFont is a BMFont text page file, written in double quotes without escapes.
+	syntaxBMFont
+	// syntaxXML is an XML attribute value, quotes included.
+	syntaxXML
 )
 
 // span is the bytes of a value in its file's data: the whole token, quotes included.
@@ -138,6 +142,8 @@ const yamlFlowChars = ",[]{}#&*!|>'\"%@`"
 // formatValue returns v written in the syntax s replaces: plain when it reads back as the same string in block and flow context alike, else double-quoted; single-quoted when it has no control characters, else double-quoted; double-quoted; or as a JSON string.
 func formatValue(s syntax, v string) string {
 	switch s {
+	case syntaxBMFont, syntaxXML:
+		return formatFontValue(s, v)
 	case syntaxJSON:
 		var buf bytes.Buffer
 		enc := json.NewEncoder(&buf)

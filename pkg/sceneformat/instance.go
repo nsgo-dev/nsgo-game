@@ -234,7 +234,13 @@ func (s *BuiltScene) Instantiate(doc *SceneDoc, resolver AssetResolver, opts Ins
 
 	rootBO, err := buildSubtreeObject(s.visTable, bl, parent, &rootDoc, resolver, getters, localObjs, &drawables, &emitters, &materialed)
 	if err != nil {
-		return nil, err
+		return nil, locateObjectField(err, func(id string) []string {
+			orig, ok := strings.CutPrefix(id, prefix+"/")
+			if !ok {
+				return nil
+			}
+			return docObjectPath(resolved, -1, orig)
+		})
 	}
 
 	// Validate and pre-extract 2D lights & occluders (visible world-space layers only).
@@ -1499,23 +1505,23 @@ func buildSubtreeObject(
 		bo.World = parent.World.Mul(bo.World)
 	}
 	if err := bo.computeAppearance(parent, od, visTable); err != nil {
-		return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+		return nil, objectErr(bl.Name, od.ID, err)
 	}
 	if od.Material != "" {
 		mat, err := g.getMaterial(od.Material)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		bo.Material = mat
 	}
 	if od.Sprite != nil {
 		atlas, err := g.getAtlas(od.Sprite.Atlas)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectFieldErr(bl.Name, od.ID, err, "sprite", "atlas")
 		}
 		frame, ok := atlas.Frames[od.Sprite.Frame]
 		if !ok {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: atlas %q has no frame %q", bl.Name, od.ID, od.Sprite.Atlas, od.Sprite.Frame)
+			return nil, objectFieldErr(bl.Name, od.ID, &missingFrameError{atlas: od.Sprite.Atlas, frame: od.Sprite.Frame}, "sprite", "frame")
 		}
 		sp := sprite.NewSprite(frame)
 		if parent == nil {
@@ -1525,7 +1531,7 @@ func buildSubtreeObject(
 		} else {
 			x, y, rot, sx, sy, ok := decomposeTRS(bo.World)
 			if !ok {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, errShearedSprite)
+				return nil, objectErr(bl.Name, od.ID, errShearedSprite)
 			}
 			sp.X, sp.Y, sp.Rotation, sp.ScaleX, sp.ScaleY = x, y, rot, sx, sy
 		}
@@ -1545,16 +1551,16 @@ func buildSubtreeObject(
 	if od.Particles != nil {
 		cfg, err := g.getParticles(od.Particles.File)
 		if err != nil {
-			return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+			return nil, objectErr(bl.Name, od.ID, err)
 		}
 		em := &particles.Emitter{}
 		if od.Particles.Atlas != "" {
 			atlas, err := g.getAtlas(od.Particles.Atlas)
 			if err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: particles atlas: %w", bl.Name, od.ID, err)
+				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
 			}
 			if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
 			}
 			em.Atlas = atlas
 		}
@@ -1677,7 +1683,7 @@ func createSubtreeEntities(
 		o := bo.Doc
 		e := w.Spawn()
 		if e == entities.Zero {
-			spawnErr = fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, o.ID, entities.ErrWorldDisposed)
+			spawnErr = objectErr(bl.Name, o.ID, entities.ErrWorldDisposed)
 			return false
 		}
 		spawned[o.ID] = e
@@ -1697,7 +1703,7 @@ func createSubtreeEntities(
 		}
 		if pEnt != entities.Zero {
 			if err := h.SetParent(e, pEnt, false); err != nil {
-				spawnErr = fmt.Errorf("sceneformat: layer %q object %q: parent entity: %w", bl.Name, o.ID, err)
+				spawnErr = objectErr(bl.Name, o.ID, fmt.Errorf("parent entity: %w", err))
 				return false
 			}
 		}
@@ -2045,18 +2051,18 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 		if od.Material != "" {
 			mat, err := getters.getMaterial(od.Material)
 			if err != nil {
-				return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+				return objectErr(bl.Name, od.ID, err)
 			}
 			node.material = mat
 		}
 		if od.Sprite != nil {
 			atlas, err := getters.getAtlas(od.Sprite.Atlas)
 			if err != nil {
-				return fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, od.ID, err)
+				return objectFieldErr(bl.Name, od.ID, err, "sprite", "atlas")
 			}
 			frame, ok := atlas.Frames[od.Sprite.Frame]
 			if !ok {
-				return fmt.Errorf("sceneformat: layer %q object %q: atlas %q has no frame %q", bl.Name, od.ID, od.Sprite.Atlas, od.Sprite.Frame)
+				return objectFieldErr(bl.Name, od.ID, &missingFrameError{atlas: od.Sprite.Atlas, frame: od.Sprite.Frame}, "sprite", "frame")
 			}
 			node.atlas = atlas
 			node.frame = frame
@@ -2138,7 +2144,7 @@ func (s *BuiltScene) NewInstancePool(doc *SceneDoc, resolver AssetResolver, opts
 	for li := range resolved.Layers {
 		for j := range resolved.Layers[li].Objects {
 			if err := compileNode(&resolved.Layers[li].Objects[j], 0); err != nil {
-				return nil, err
+				return nil, locateObjectField(err, func(id string) []string { return docObjectPath(resolved, li, id) })
 			}
 		}
 	}
@@ -2765,7 +2771,7 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 			if e == entities.Zero {
 				p.active++
 				s.freeNow(rootBO.ID)
-				return nil, fmt.Errorf("sceneformat: layer %q object %q: %w", bl.Name, o.ID, entities.ErrWorldDisposed)
+				return nil, objectErr(bl.Name, o.ID, entities.ErrWorldDisposed)
 			}
 			slot.entityVals[i] = e
 			slot.instance.Entities[o.ID] = e
@@ -2794,7 +2800,7 @@ func (p *InstancePool) Spawn(x, y float32) (*Instance, error) {
 				if err := h.SetParent(e, pEnt, false); err != nil {
 					p.active++
 					s.freeNow(rootBO.ID)
-					return nil, fmt.Errorf("sceneformat: layer %q object %q: parent entity: %w", bl.Name, o.ID, err)
+					return nil, objectErr(bl.Name, o.ID, fmt.Errorf("parent entity: %w", err))
 				}
 			}
 		}

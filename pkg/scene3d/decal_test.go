@@ -1,6 +1,7 @@
 package scene3d_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"image"
 	"image/color"
@@ -1095,4 +1096,128 @@ func TestDecalEdgeCasesAndHelpers(t *testing.T) {
 	if !bad.WorldBounds().Empty() {
 		t.Error("NaN decal WorldBounds should be empty")
 	}
+}
+
+func TestDecalVertexTangentFollowsDecalX(t *testing.T) {
+	recv := &scene3d.DecalReceiverMesh{Positions: wallQuadTriangles(2, 2)}
+	d := scene3d.NewDecalOnSurface(math3d.Vec3{}, math3d.Vec3{Z: 1}, math3d.Vec3{X: -1}, math3d.Vec3{X: 1, Y: 1, Z: 0.5})
+	var geom scene3d.DecalGeometry
+	if scene3d.ProjectDecalOntoReceiver(d, recv, math3d.Mat4Identity(), &geom) == 0 {
+		t.Fatal("ProjectDecalOntoReceiver produced no triangles")
+	}
+	want := d.Transform.Rot.RotateVec3(math3d.Vec3UnitX())
+	for i, v := range geom.Vertices {
+		if v.Tangent.Sub(want).Len() > 1e-5 {
+			t.Fatalf("vertex %d Tangent = %v, want the decal's +X %v", i, v.Tangent, want)
+		}
+		// UV.X must grow along Tangent: compare two vertices' UVs against their positions.
+		for _, w := range geom.Vertices {
+			du := w.UV.X - v.UV.X
+			dp := w.Pos.Sub(v.Pos).Dot(v.Tangent) / 2
+			if math.Abs(float64(du-dp)) > 1e-4 {
+				t.Fatalf("UV.X difference %g does not follow Tangent (%g)", du, dp)
+			}
+		}
+	}
+}
+
+// TestGPUDecalNormalMapShadesRelief draws a gray decal whose normal map tilts its left half toward +X and its right half toward -X under a light coming from +X, and checks that the left half brightens, the right half darkens, and that without a normal map or without light the decal draws as before.
+func TestGPUDecalNormalMapShadesRelief(t *testing.T) {
+	const size = 64
+	render := func(t *testing.T, normalMap, lit bool) *image.RGBA {
+		sr := gpu.NewSoftwareRenderer(size, size, gpu.FormatDepth24Plus)
+		t.Cleanup(sr.Close)
+		dev := sr.Device()
+		camBuf, err := render3d.NewCameraBuffer(nil, dev)
+		if err != nil {
+			t.Fatalf("NewCameraBuffer: %v", err)
+		}
+		t.Cleanup(func() { _ = camBuf.Close() })
+		ren, err := scene3d.NewGPUDecalRenderer(nil, dev, scene3d.GPUDecalOptions{DepthFormat: gpu.FormatDepth24Plus, CameraLayout: camBuf.Layout()})
+		if err != nil {
+			t.Fatalf("NewGPUDecalRenderer: %v", err)
+		}
+		t.Cleanup(func() { _ = ren.Close() })
+		solid := newSolidPipeline(t, nil, dev, camBuf.Layout(), gpu.FormatDepth24Plus)
+		t.Cleanup(func() { _ = solid.Close() })
+
+		wall := wallQuadTriangles(3, 3)
+		wallVB, err := dev.CreateBuffer(nil, gpu.BufferDesc{Usage: gpu.UsageVertex, Data: packSolidQuad(wall, math3d.Vec3{Z: 1}, [4]float32{0.2, 0.2, 0.2, 1})})
+		if err != nil {
+			t.Fatalf("CreateBuffer: %v", err)
+		}
+		t.Cleanup(func() { _ = wallVB.Close() })
+
+		if normalMap {
+			const dim = 16
+			pix := make([]byte, dim*dim*4)
+			for y := range dim {
+				for x := range dim {
+					o := (y*dim + x) * 4
+					pix[o], pix[o+1], pix[o+2], pix[o+3] = 191, 128, 238, 255
+					if x >= dim/2 {
+						pix[o] = 64
+					}
+				}
+			}
+			if err := ren.UploadNormalMapRGBA(1, dim, dim, pix); err != nil {
+				t.Fatalf("UploadNormalMapRGBA: %v", err)
+			}
+			if lit {
+				ren.WriteLights(math3d.Vec3{}, []scene3d.DecalLight{{Direction: math3d.Vec3{X: -1, Z: -1}, Radiance: math3d.Vec3{X: 1, Y: 1, Z: 1}}})
+			}
+		}
+
+		d := scene3d.NewDecalOnSurface(math3d.Vec3{}, math3d.Vec3{Z: 1}, math3d.Vec3Up(), math3d.Vec3{X: 1.5, Y: 1.5, Z: 0.5})
+		d.Albedo = core.RGB(0x808080)
+		d.TextureID = 1
+		d.DepthFade = 0
+		var geom scene3d.DecalGeometry
+		if scene3d.ProjectDecalOntoReceiver(d, &scene3d.DecalReceiverMesh{Positions: wall}, math3d.Mat4Identity(), &geom) == 0 {
+			t.Fatal("ProjectDecalOntoReceiver produced no triangles")
+		}
+		if err := ren.Upload(&geom); err != nil {
+			t.Fatalf("Upload: %v", err)
+		}
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 4}, 6, 1, 0.1, 20)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		camBuf.WriteCamera(cam)
+
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreStore, ClearDepth: 1},
+		})
+		pass.SetPipeline(solid)
+		pass.SetBindGroup(render3d.CameraGroup, camBuf.BindGroup())
+		pass.SetVertexBuffer(0, wallVB, 0)
+		pass.Draw(uint32(len(wall)), 0)
+		ren.DrawWithCamera(pass, camBuf.BindGroup())
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer error: %v", err)
+		}
+		return sr.Image()
+	}
+	// World x in [-3, 3] maps to pixels [0, 64); the decal spans x in [-1.5, 1.5].
+	left, right, y := size*9/32, size*23/32, size/2
+	gray := color.RGBA{R: 128, G: 128, B: 128, A: 255}
+
+	flat := render(t, false, false)
+	expectColorNear(t, flat, left, y, gray, 2)
+	expectColorNear(t, flat, right, y, gray, 2)
+
+	unlit := render(t, true, false)
+	if !bytes.Equal(unlit.Pix, flat.Pix) {
+		t.Error("a normal-mapped decal without light differs from the albedo-only decal")
+	}
+
+	// Light from +X and up: flat N.L = 0.707; the left half's normal (0.5, 0, 0.866) gives 0.966 (ratio 1.37, 1.15 in display space), the right half's (-0.5, 0, 0.866) gives 0.259 (ratio 0.37, 0.63 in display space).
+	lit := render(t, true, true)
+	expectColorNear(t, lit, left, y, color.RGBA{R: 147, G: 147, B: 147, A: 255}, 4)
+	expectColorNear(t, lit, right, y, color.RGBA{R: 81, G: 81, B: 81, A: 255}, 4)
+	// Outside the decal the wall is untouched.
+	expectColorNear(t, lit, 2, y, color.RGBA{R: 51, G: 51, B: 51, A: 255}, 2)
 }

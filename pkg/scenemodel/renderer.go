@@ -1092,6 +1092,8 @@ type Renderer struct {
 	bloomPost         *PostTarget
 	uploader          *render3d.Uploader
 	closed            bool
+	// autoExpDT is the time AdvanceAutoExposure accumulated for the next RecordScene to adapt auto exposure over; 0 converges instead.
+	autoExpDT float32
 
 	white          *render3d.GPUTexture
 	defaultSampler *render3d.GPUSampler
@@ -1144,6 +1146,10 @@ type Renderer struct {
 	normalColoredPipes [litPipelineIDs]*gpu.Pipeline
 	normalTexLayout    *gpu.BindGroupLayout
 
+	// blendDescs holds the description of every alpha-blended part pipeline createPartPipeline made, and blendPipes the Material.Blend variants blendPipeline made from them, on the first part drawn with each.
+	blendDescs map[*gpu.Pipeline]gpu.PipelineDesc
+	blendPipes map[blendPipeKey]*gpu.Pipeline
+
 	// fixedTextureBytes is the GPU memory of the sky, IBL and probe cubemaps, shadow maps and lightmap fallback, which residentTextureBytes does not track.
 	fixedTextureBytes uint64
 
@@ -1195,7 +1201,10 @@ type Renderer struct {
 	decalRecvKeys  []decalReceiverKey
 	decalQueueMask uint32
 	decalProjected bool
-	ssr            ssrState
+	// decalRelief is true when a decal has a normal map, so prepare writes the frame's lights for its relief; decalLights is their scratch.
+	decalRelief bool
+	decalLights []scene3d.DecalLight
+	ssr         ssrState
 
 	ssrCamProj    math3d.Mat4
 	ssrCamInvProj math3d.Mat4
@@ -1215,6 +1224,12 @@ type Renderer struct {
 	hasParticleCam     bool
 	particlesDirty     bool
 	particleSyncErr    error
+
+	// billboardPipes, billboardTexLayout and sdfAtlasLayout are the shared pipelines and layouts of the label3d and sprite3d draws; billboardDraws are the ones the last Prepare left to draw, back to front.
+	billboardPipes     map[billboardPipeKey]*gpu.Pipeline
+	billboardTexLayout *gpu.BindGroupLayout
+	sdfAtlasLayout     *gpu.BindGroupLayout
+	billboardDraws     []billboardDraw
 
 	visTracker        render3d.VisibilityTracker
 	objNames          []string
@@ -1319,7 +1334,7 @@ func NewRenderer(cx *core.Scope, dev *gpu.Device, b *Built, opts RendererOptions
 		}
 	}
 	r.pipelineCache = cache
-	if b.Environment.HasBloom && !opts.LinearOutput {
+	if (b.Environment.HasBloom || b.Environment.HasAutoExposure) && !opts.LinearOutput {
 		label := opts.Label
 		if label == "" {
 			label = "scenemodel"
@@ -1470,7 +1485,7 @@ type decalReceiverKey struct {
 	active bool
 }
 
-// setupDecals creates the decal pipeline for the renderer's attachments and uploads each Built.Decals texture once, as a straight-alpha RGBA8 texture whose ID is the decal's index plus one.
+// setupDecals creates the decal pipeline for the renderer's attachments and uploads each Built.Decals texture once, as a straight-alpha RGBA8 texture whose ID is the decal's index plus one, and each decal's normal map under the same ID.
 func (r *Renderer) setupDecals(opts RendererOptions) error {
 	depth := opts.DepthFormat
 	if depth == gpu.FormatUndefined {
@@ -1500,8 +1515,47 @@ func (r *Renderer) setupDecals(opts RendererOptions) error {
 			return fmt.Errorf("scenemodel: decal texture %q: %w", d.Doc.Texture, err)
 		}
 		d.Value.TextureID = id
+		if d.Normal == nil {
+			continue
+		}
+		nb := d.Normal.Bounds()
+		if nb.Dx() <= 0 || nb.Dy() <= 0 {
+			continue
+		}
+		normal := image.NewNRGBA(nb)
+		draw.Draw(normal, nb, d.Normal, nb.Min, draw.Src)
+		if err := decals.UploadNormalMapRGBA(id, uint32(nb.Dx()), uint32(nb.Dy()), normal.Pix); err != nil {
+			return fmt.Errorf("scenemodel: decal normal map %q: %w", d.Doc.Normal, err)
+		}
+		r.decalRelief = true
 	}
 	return nil
+}
+
+// writeDecalLights gives the decal renderer the lights that shade normal-mapped decals' relief: the ambient light and the directional, point, spot and clustered local lights of lights and local, in that order, up to scene3d.MaxDecalLights. Outside ShadingLit it writes no light, so the relief leaves the receivers' color unchanged.
+func (r *Renderer) writeDecalLights(lights render3d.LightRig, local []render3d.ClusterLight) {
+	if !r.decalRelief || r.decalRenderer == nil {
+		return
+	}
+	dl := r.decalLights[:0]
+	var ambient math3d.Vec3
+	if r.shading == ShadingLit {
+		ambient = lights.Ambient.Color.Scale(lights.Ambient.Intensity)
+		for _, l := range lights.Directional {
+			dl = append(dl, scene3d.DecalLight{Direction: l.Direction, Radiance: l.Color.Scale(l.Intensity)})
+		}
+		for _, l := range lights.Point {
+			dl = append(dl, scene3d.DecalLight{Local: true, Position: l.Position, Range: l.Range, Radiance: l.Color.Scale(l.Intensity)})
+		}
+		for _, l := range lights.Spot {
+			dl = append(dl, scene3d.DecalLight{Local: true, Position: l.Position, Range: l.Range, Radiance: l.Color.Scale(l.Intensity)})
+		}
+		for _, l := range local {
+			dl = append(dl, scene3d.DecalLight{Local: true, Position: l.Position, Range: l.Range, Radiance: l.Color.Scale(l.Intensity)})
+		}
+	}
+	r.decalLights = dl
+	r.decalRenderer.WriteLights(ambient, dl)
 }
 
 // prepareDecals projects the base Built's decals onto the parts of every registered Built and uploads the geometry, but only when a decal, a receiver's world matrix, layer or visibility, or the renderer's layer mask changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and the renderer's layer mask, and its world bounds overlap the decal's box.
@@ -2981,7 +3035,7 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 			if blend {
 				target.Blend = gpu.BlendAlpha()
 			}
-			pipe, err := r.dev.CreatePipeline(nil, gpu.PipelineDesc{
+			pipe, err := r.createPartPipeline(gpu.PipelineDesc{
 				Label:         fmt.Sprintf("%s.pipeline.%d%s", label, id, suffix),
 				Layouts:       layouts,
 				Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
@@ -3141,7 +3195,7 @@ func (r *Renderer) createPipelineGroup(s Shading, g int, colored bool) error {
 			SampleCount:   sampleCount,
 			Retained:      opts.Retained,
 		}
-		pipe, err := r.dev.CreatePipeline(nil, desc)
+		pipe, err := r.createPartPipeline(desc)
 		if err != nil {
 			return fmt.Errorf("scenemodel: %s pipeline %d: %w", s, id, err)
 		}
@@ -3228,7 +3282,7 @@ func (r *Renderer) ensureUnlitPipelineGroups(groups uint16, colored bool) error 
 				SampleCount:   sampleCount,
 				Retained:      opts.Retained,
 			}
-			pipe, err := r.dev.CreatePipeline(nil, desc)
+			pipe, err := r.createPartPipeline(desc)
 			if err != nil {
 				for cid := base + unlitPipeline; cid < id; cid++ {
 					if colored {
@@ -3534,7 +3588,7 @@ func (r *Renderer) HasSky() bool {
 	return r != nil && !r.skipSky && r.skyPipe != nil && r.skyGroup != nil
 }
 
-// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
+// ClearColor returns the scene environment's solid sky color when SkyKind is SkyColor, or fallback otherwise. The color is tone-mapped for display, or under RendererOptions.LinearOutput (and lit shading when environment.glow or environment.autoExposure renders through an internal HDR target) the linear sky color, so a PostTarget grades the background like the geometry (DrawSky then redraws it at full float precision).
 func (r *Renderer) ClearColor(fallback core.Color) core.Color {
 	if r != nil && r.shading == ShadingNormal {
 		return core.RGB(0x808080)
@@ -3821,6 +3875,14 @@ func (r *Renderer) ResetLODHistory() {
 	r.queue.ResetLODHistory()
 }
 
+// AdvanceAutoExposure adds dt seconds to the time the next RecordScene adapts environment.autoExposure over, at its speed and within its minEV and maxEV; a frame loop calls it once per frame with the frame's elapsed time. A RecordScene with no time accumulated (no call, or only non-positive or non-finite dt) converges the exposure to that frame instead, so a renderer that never calls it shows each frame fully adapted. It applies only when RecordScene tone-maps through the renderer's internal HDR target (environment.autoExposure enabled, RendererOptions.LinearOutput false, lit shading); a LinearOutput renderer leaves auto exposure to the caller's PostTarget (PostTarget.ApplyAutoExposure).
+func (r *Renderer) AdvanceAutoExposure(dt float32) {
+	if r == nil || !(dt > 0) || math.IsInf(float64(dt), 1) {
+		return
+	}
+	r.autoExpDT += dt
+}
+
 // VisibilityTracker returns the underlying [render3d.VisibilityTracker] used to
 // diff per-object on-screen visibility across frames (#1370).
 func (r *Renderer) VisibilityTracker() *render3d.VisibilityTracker {
@@ -3842,7 +3904,7 @@ func (r *Renderer) SetViewport(width, height float32) {
 	r.viewportW, r.viewportH = 0, 0
 }
 
-// Resize updates the renderer's viewport size in physical pixels and recreates its internal HDR, bloom and tone-map targets when environment.glow is active. Both dimensions must be positive.
+// Resize updates the renderer's viewport size in physical pixels and recreates its internal HDR, bloom and tone-map targets when environment.glow or environment.autoExposure is active. Both dimensions must be positive.
 func (r *Renderer) Resize(width, height int) error {
 	if r == nil || r.closed || r.cam == nil {
 		return errors.New("scenemodel: Resize on a closed renderer")
@@ -4045,6 +4107,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		}
 		r.cam.WriteCamera(cam)
 		r.writeSkyUniform(cam)
+		r.writeDecalLights(lights, localLights)
 	}
 
 	r.dirShadowActive, r.ptShadowActive, r.spotShadowActive = false, false, false
@@ -4511,6 +4574,9 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	if err := r.prepareParticles(cam, writeGPU); err != nil {
 		return render3d.RenderStats{}, errors.Join(particleSyncErr, err)
 	}
+	if err := r.prepareBillboards(cam, writeGPU); err != nil {
+		return render3d.RenderStats{}, errors.Join(particleSyncErr, err)
+	}
 	if r.gpuTimer != nil {
 		r.gpuTimer.BeginFrame()
 		if last := r.gpuTimer.Last(); len(last) > 0 {
@@ -4975,7 +5041,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 			if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 				if pipe := r.featureNormalColoredPipes[litPipeIndex(id)]; pipe != nil {
-					st.setPipeline(pass, pipe)
+					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 					pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -4985,7 +5051,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 			if mat.featureGroup != nil {
 				if pipe := r.featureColoredPipes[litPipeIndex(id)]; pipe != nil {
-					st.setPipeline(pass, pipe)
+					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 					mesh.colored.Draw(pass)
@@ -4995,7 +5061,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 		if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 			if pipe := r.normalColoredPipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, pipe)
+				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -5007,7 +5073,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		if toon := r.toonPipes[toonPipeIndex(true)][litPipeIndex(id)]; isToon && toon != nil {
 			pipe = toon
 		}
-		st.setPipeline(pass, pipe)
+		st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 		pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 		pass.SetBindGroup(BaseColorGroup, mat.group)
 		mesh.colored.Draw(pass)
@@ -5020,7 +5086,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 		if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
 			if pipe := r.featureNormalPipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, pipe)
+				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
 				pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -5030,7 +5096,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		}
 		if mat.featureGroup != nil {
 			if pipe := r.featurePipes[litPipeIndex(id)]; pipe != nil {
-				st.setPipeline(pass, pipe)
+				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
 				mesh.gpu.Draw(pass)
@@ -5040,7 +5106,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	}
 	if isNormal && id&unlitPipeline == 0 && r.shading == ShadingLit && mat.normal != nil && mat.normal.group != nil && mesh.tangents != nil {
 		if pipe := r.normalPipes[litPipeIndex(id)]; pipe != nil {
-			st.setPipeline(pass, pipe)
+			st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 			pass.SetBindGroup(BaseColorGroup, mat.normal.group)
 			pass.SetVertexBuffer(1, mesh.tangents, 0)
@@ -5052,7 +5118,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	if toon := r.toonPipes[toonPipeIndex(false)][litPipeIndex(id)]; isToon && toon != nil {
 		pipe = toon
 	}
-	st.setPipeline(pass, pipe)
+	st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 	pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 	pass.SetBindGroup(BaseColorGroup, mat.group)
 	mesh.gpu.Draw(pass)
@@ -5112,7 +5178,7 @@ func (r *Renderer) DrawTransparent(pass *gpu.RenderPass) {
 	}
 	pass.PushDebugGroup("render3d.transparent")
 	defer pass.PopDebugGroup()
-	r.drawList(pass, r.blended, false)
+	r.drawBlended(pass, r.blended, 0, true)
 	r.drawFoliage(pass, true)
 	r.drawParticles(pass)
 	r.drawList(pass, r.blended, true)
@@ -5132,14 +5198,14 @@ func (r *Renderer) Draw(pass *gpu.RenderPass) {
 	if len(r.transmissive) > 0 {
 		_ = r.DrawTransmissive(pass, nil)
 	}
-	if len(r.blended) > 0 || r.hasTransparentFoliage() || r.hasParticles() {
+	if len(r.blended) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards() {
 		r.DrawTransparent(pass)
 	}
 }
 
 // RecordScene records the complete prepared scene into target (a *gpu.Frame or *gpu.Encoder): shadow passes followed by sky, opaque, transmissive and transparent draws targeting desc.
 //
-// When the scene enables environment.glow and RendererOptions.LinearOutput is false (with lit shading), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
+// When the scene enables environment.glow or environment.autoExposure and RendererOptions.LinearOutput is false (with lit shading), RecordScene renders into its internal linear HDR target (including local fog volumes and MSAA when configured), runs render3d.BloomPass on the resolved HDR color, meters auto exposure on the result (adapting over the time AdvanceAutoExposure accumulated since the last RecordScene, or converging when none was), and tone-maps with Environment.ToneMap through render3d.ToneMapPass into desc's color attachment (its ResolveTarget when multisampled).
 //
 // When SetGPUTimer or an armed SetFrameCapture is set, RecordScene splits sky, opaque, and transmissive and transparent into separate passes labeled "sky", "opaque", and "transparent" (preserving color and depth across passes with gpu.LoadLoad after the first pass), in addition to shadow passes from RecordShadows. Otherwise sky, opaque, transmissive and transparent share a single render pass using desc as given.
 //
@@ -5194,6 +5260,18 @@ func (r *Renderer) recordSceneWithBloom(target render3d.ShadowPassTarget, desc g
 	src, err := r.bloomPost.ApplyBloom(target, nil)
 	if err != nil {
 		return
+	}
+	if r.bloomPost.HasAutoExposure() {
+		dt := r.autoExpDT
+		r.autoExpDT = 0
+		if dt > 0 {
+			err = r.bloomPost.ApplyAutoExposure(target, src, dt)
+		} else {
+			err = r.bloomPost.ConvergeAutoExposure(target, src)
+		}
+		if err != nil {
+			return
+		}
 	}
 	var outColor gpu.ColorAttachment
 	if len(desc.ColorAttachments) > 0 {
@@ -5332,7 +5410,7 @@ func (r *Renderer) recordScenePass(target render3d.ShadowPassTarget, desc gpu.Re
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles()
+	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()
 	if r.HasSky() {
 		if pass := target.BeginRenderPass(makeDesc("sky", preserve, true)); pass != nil {
 			if capturing {
@@ -5506,7 +5584,7 @@ func (r *Renderer) CaptureFrame(desc gpu.RenderPassDesc, width, height int, opts
 	}
 
 	preserve := false
-	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles()
+	hasTransparent := len(r.plan.Transparent) > 0 || r.hasTransparentFoliage() || r.hasParticles() || r.hasBillboards()
 	if r.HasSky() {
 		runPass("sky", "sky", preserve, true, r.DrawSky)
 		preserve = true
@@ -5609,6 +5687,7 @@ func (r *Renderer) Close() error {
 		r.decalRenderer = nil
 	}
 	err = errors.Join(err, r.closeParticles())
+	err = errors.Join(err, r.closeBillboards())
 	for _, sm := range r.materials {
 		if sm != nil {
 			if sm.group != nil {
@@ -5685,6 +5764,10 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
+	for _, p := range r.blendPipes {
+		err = errors.Join(err, p.Close())
+	}
+	r.blendPipes, r.blendDescs = nil, nil
 	for _, set := range r.coloredPipes {
 		for _, p := range set {
 			if p != nil {
