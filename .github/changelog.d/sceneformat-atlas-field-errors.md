@@ -1,3 +1,0 @@
-### Added
-
-- `sceneformat`: more `Build` failures now carry a `*sceneformat.FieldError` naming the field at fault. A particle emitter's atlas that does not load or lacks a frame its particles or effect name fails at the object's `particles.atlas` (also in `Instantiate`); a single-grid tilemap's tileset atlas that does not load fails at the tilemap's `tileset`, and a tile ID the atlas has no frame for at its `data` entry, under `layers.<n>.tilemap` or `tilemaps.<name>`; and an object a data layer leaves unloaded at `Build` that then fails to build in `SetDataLayer` or `ApplyDataLayerStates` carries a `FieldError` at its field in the scene, as it would have in `Build`. The messages are unchanged (#3721).

@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | Derleme hedefleri |
 | --- | --- | --- | --- |
-| `v0.4.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([özellik matrisi](../../docs/en/platforms.md)) |
+| `v0.5.0` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([özellik matrisi](../../docs/en/platforms.md)) |
 
 Özellik desteği ve CI test kapsamı hedefe göre değişir; özellik bazında matris, deneysel hedefler (HarmonyOS, tvOS, watchOS ve mini programlar) ve upstream'deki eksiklerin bağlantıları için [Platform Desteği](../../docs/en/platforms.md) ([中文](../../docs/zh/platforms.md)) sayfasına bakın. Konsollar (Nintendo Switch, PlayStation ve Xbox) kapsam dışıdır: SDK'ları gizlilik sözleşmesine (NDA) tabidir ve C araç zincirleri gerektirir; NSGo ve bu depo ise elle yazılmış C içermeyen saf Go'dur. İmzalama, noter onayı, mağaza paketleme ve hedefler arası `nsgo check` için [Derleme ve Yayınlama](../../docs/en/shipping.md) sayfasına bakın.
 
