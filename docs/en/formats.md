@@ -6017,6 +6017,8 @@ groups:
 ```yaml
 version: 1
 language: zh-CN
+theme: system
+mode: game
 startPage: home
 minimizeToTray: true
 defaultEngine: v0.5.0
@@ -6054,6 +6056,29 @@ projects:
       - web
       - win
       - mac
+librarySources:
+  - https://example.com/library/index.yaml
+```
+
+<!-- format: launcher#library-install -->
+### Launcher library install record
+
+| File | Version | Read and written by | Fields |
+| --- | --- | --- | --- |
+| `<gamesDir>/.nsgo-library/<slug>.yaml` | `version: 1` | the launcher's Community download (written) and Game Library scan (read) | One community PC release the launcher installed: `slug` (the awesome-nsgo project slug, lowercase letters, digits, `.`, `_` and `-`), `title`, `description` (the summary in the UI language at install time), `developer`, `repo`, `versionTag` (the release tag), `path` (the installed executable or `.app`, `~` allowed), `platforms`, `coverURL` and `webURL`. `version`, `slug` and `path` are required and unknown fields are refused; a record that does not load, or whose `path` no longer exists, is left out of the Game Library |
+
+```yaml
+version: 1
+slug: ember-vigil
+title: Ember Vigil
+description: A small survival game about keeping the last fire alive.
+developer: '@nsgo-dev'
+repo: nsgo-dev/game-ember-vigil
+versionTag: v0.1.0
+path: ~/Games/NSGo/Ember Vigil.app
+platforms: macOS
+coverURL: https://awesomensgo.dev/shots/ember-vigil.webp
+webURL: https://nsgo-dev.github.io/game-ember-vigil/
 ```
 
 <!-- format: launcher#plugin -->

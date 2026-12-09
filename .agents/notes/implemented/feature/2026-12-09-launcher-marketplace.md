@@ -23,5 +23,7 @@ Wire a real decentralized Marketplace tab (`marketplace`) in `pkg/launcher` dire
 ## Consequences
 
 - `launcher.yaml` (`version: 1`) gains an optional `librarySources` string list validated for plain text and uniqueness, documented in `docs/{en,zh}/formats.md`.
+- The same change adds two optional `launcher.yaml` fields without a version bump: `theme` (`system`, `dark` or `light`) and `mode` (`app` or `game`, which scopes navigation, templates, releases and docs). `ValidateConfig` refuses other values, and both appear in the formats reference sample.
+- Community release downloads and the `.nsgo-library` install record are covered in [launcher community downloads](./2026-12-09-launcher-community-downloads.md).
 - `apps/launcher` forwards `plugin` and `library` to `gamecli.Run` so packaged launcher builds execute `game plugin add/remove/sync/new` without an external `game` binary in `PATH`.
 - Real non-mock tests (`pkg/launcher/marketplace_test.go`) verify official local `library/index.yaml` installation/removal, loopback HTTP `library.v2` Ed25519-signed installs, SHA-256 tamper refusal, `launcher.yaml` source persistence, and declarative plugin scaffolding.

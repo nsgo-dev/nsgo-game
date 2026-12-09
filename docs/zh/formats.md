@@ -6018,6 +6018,8 @@ groups:
 ```yaml
 version: 1
 language: zh-CN
+theme: system
+mode: game
 startPage: home
 minimizeToTray: true
 defaultEngine: v0.5.0
@@ -6055,6 +6057,29 @@ projects:
       - web
       - win
       - mac
+librarySources:
+  - https://example.com/library/index.yaml
+```
+
+<!-- format: launcher#library-install -->
+### 启动器游戏库安装记录
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `<gamesDir>/.nsgo-library/<slug>.yaml` | `version: 1` | 启动器「社区」下载（写入）与游戏库扫描（读取） | 启动器安装的一个社区 PC 发行版：`slug`（awesome-nsgo 项目标识，仅限小写字母、数字、`.`、`_` 与 `-`）、`title`、`description`（安装时界面语言的简介）、`developer`、`repo`、`versionTag`（发行版标签）、`path`（已安装的可执行文件或 `.app`，可用 `~`）、`platforms`、`coverURL` 与 `webURL`。`version`、`slug` 与 `path` 必填，未知字段会被拒绝；无法加载或 `path` 已不存在的记录不会出现在游戏库中 |
+
+```yaml
+version: 1
+slug: ember-vigil
+title: Ember Vigil
+description: A small survival game about keeping the last fire alive.
+developer: '@nsgo-dev'
+repo: nsgo-dev/game-ember-vigil
+versionTag: v0.1.0
+path: ~/Games/NSGo/Ember Vigil.app
+platforms: macOS
+coverURL: https://awesomensgo.dev/shots/ember-vigil.webp
+webURL: https://nsgo-dev.github.io/game-ember-vigil/
 ```
 
 <!-- format: launcher#plugin -->
