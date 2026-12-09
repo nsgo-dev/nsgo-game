@@ -149,7 +149,7 @@ fn sm_cluster_light_radiance_trans(
 	}
 	// A rectangular area light shades with render3d's area light term; scaling the base color by the share that is not transmitted attenuates its diffuse part the way sm_pbr_brdf_trans does (its specular part keeps the default dielectric F0).
 	if (light.dir_kind.w > 1.5) {
-		return area_light_radiance(light, world_pos, n, v, base_color * (1.0 - transmission * (1.0 - metallic)), metallic, roughness);
+		return area_light_radiance(light, world_pos, n, v, base_color * (1.0 - transmission * (1.0 - metallic)), metallic, roughness) * cluster_light_shadow_vis(light, spot_vis);
 	}
 	let to_light = light.pos_range.xyz - world_pos;
 	let dist_sq = dot(to_light, to_light);
@@ -476,6 +476,19 @@ var transmissiveUnusedWGSLFunctions = []string{
 	"shade_pbr_clustered_clearcoat_layered_spots",
 	"shade_pbr_clustered_clearcoat_layered",
 	"evaluate_probe_ibl_clearcoat",
+}
+
+// stripWGSLCommentLines removes every line of src that holds only a // comment, keeping code lines and their indentation byte for byte so later edits that match them still apply. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
+func stripWGSLCommentLines(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	for line := range strings.SplitAfterSeq(src, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "//") {
+			continue
+		}
+		b.WriteString(line)
+	}
+	return b.String()
 }
 
 // stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.

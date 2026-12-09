@@ -47,6 +47,89 @@ fn spot_shadow_atlas_tile_tap(uv_rect: vec4<f32>, local_uv: vec2<f32>, offset: v
 	return textureSampleCompareLevel(spot_shadow_atlas_map, spot_shadow_atlas_sampler, atlas_uv, ref_depth);
 }
 
+// spot_shadow_atlas_area_grad returns how the receiver plane through biased_pos with unit normal n changes the tile's depth per unit of tile UV, so wide area-light filters compare each tap against the plane where it rises toward the light instead of the center's depth; where the plane falls away they keep the center's depth, which leaves concave corners unshadowed rather than self-shadowed.
+fn spot_shadow_atlas_area_grad(view_proj: mat4x4<f32>, biased_pos: vec3<f32>, n: vec3<f32>, ndc: vec3<f32>, w: f32) -> vec2<f32> {
+	if (dot(n, n) < 0.5) {
+		return vec2<f32>(0.0, 0.0);
+	}
+	var a = vec3<f32>(1.0, 0.0, 0.0);
+	if (abs(n.x) > 0.9) {
+		a = vec3<f32>(0.0, 1.0, 0.0);
+	}
+	let t1 = normalize(cross(n, a));
+	let t2 = cross(n, t1);
+	let e = max(0.01 * w, 0.0001);
+	let c1 = view_proj * vec4<f32>(biased_pos + t1 * e, 1.0);
+	let c2 = view_proj * vec4<f32>(biased_pos + t2 * e, 1.0);
+	if (c1.w <= 0.00001 || c2.w <= 0.00001) {
+		return vec2<f32>(0.0, 0.0);
+	}
+	let p1 = c1.xyz / c1.w;
+	let p2 = c2.xyz / c2.w;
+	let d1 = vec3<f32>((p1.x - ndc.x) * 0.5, (ndc.y - p1.y) * 0.5, p1.z - ndc.z);
+	let d2 = vec3<f32>((p2.x - ndc.x) * 0.5, (ndc.y - p2.y) * 0.5, p2.z - ndc.z);
+	let det = d1.x * d2.y - d2.x * d1.y;
+	if (abs(det) <= 1e-12) {
+		return vec2<f32>(0.0, 0.0);
+	}
+	let g = vec2<f32>((d1.z * d2.y - d2.z * d1.y) / det, (d1.x * d2.z - d2.x * d1.z) / det);
+	let g_len = length(g);
+	if (g_len > 1000.0) {
+		return g * (1000.0 / g_len);
+	}
+	return g;
+}
+
+// spot_shadow_atlas_area is the percentage-closer soft shadow of an area light tile: a 4x4 blocker search at the receiver depth and at 1/2, 2/3 and 4/5 of the receiver's distance from the light estimates how far occluders sit from the receiver, which sizes a 6x6 box filter to the penumbra of a rectangle tile.settings.yz wide at the near plane.
+fn spot_shadow_atlas_area(tile: SpotShadowAtlasTile, local_uv: vec2<f32>, ndc_z: f32, ref_depth: f32, grad: vec2<f32>, pad: f32) -> f32 {
+	let k = max(1.0 - tile.settings.w, 0.000001);
+	let inv_rho_r = max(1.0 - ndc_z * k, 0.000001);
+	let s = tile.settings.yz * inv_rho_r;
+	let search = min(s, vec2<f32>(0.2, 0.2));
+	let z0 = clamp((1.0 - 2.0 * inv_rho_r) / k, 0.0, 1.0);
+	let z1 = clamp((1.0 - 1.5 * inv_rho_r) / k, 0.0, 1.0);
+	let z2 = clamp((1.0 - 1.25 * inv_rho_r) / k, 0.0, 1.0);
+	var lit_r: f32 = 0.0;
+	var lit0: f32 = 0.0;
+	var lit1: f32 = 0.0;
+	var lit2: f32 = 0.0;
+	for (var dy: i32 = 0; dy < 4; dy = dy + 1) {
+		for (var dx: i32 = 0; dx < 4; dx = dx + 1) {
+			let off = (vec2<f32>(f32(dx), f32(dy)) * 0.5 - 0.75) * search;
+			lit_r = lit_r + spot_shadow_atlas_tile_tap(tile.uv_rect, local_uv, off, pad, clamp(ref_depth + min(dot(grad, off), 0.0), 0.0, 1.0));
+			lit0 = lit0 + spot_shadow_atlas_tile_tap(tile.uv_rect, local_uv, off, pad, z0);
+			lit1 = lit1 + spot_shadow_atlas_tile_tap(tile.uv_rect, local_uv, off, pad, z1);
+			lit2 = lit2 + spot_shadow_atlas_tile_tap(tile.uv_rect, local_uv, off, pad, z2);
+		}
+	}
+	let blocked = 1.0 - lit_r / 16.0;
+	if (blocked <= 0.0) {
+		return 1.0;
+	}
+	let b0 = max(1.0 - lit0 / 16.0, 0.0);
+	let b1 = max(1.0 - lit1 / 16.0 - b0, 0.0);
+	let b2 = max(1.0 - lit2 / 16.0 - b0 - b1, 0.0);
+	let b3 = max(blocked - b0 - b1 - b2, 0.0);
+	let total = b0 + b1 + b2 + b3;
+	// Each band's occluders widen the penumbra by (receiver / occluder distance - 1) times the light's size, taken at the band's geometric middle.
+	var spread = 0.1;
+	if (total > 0.0) {
+		spread = (b0 * 1.5 + b1 * 0.707 + b2 * 0.354 + b3 * 0.06) / total;
+	}
+	let half = clamp(s * (0.5 * spread), vec2<f32>(tile.params.z, tile.params.z), vec2<f32>(0.15, 0.15));
+	// Interleaved gradient noise over the receiver's shadow map texel shifts the grid by up to half a step along each axis independently, trading the six-step staircase of a wide penumbra for fine dither.
+	let texel = floor(local_uv / max(tile.params.z, 0.000001));
+	let jitter = vec2<f32>(fract(52.9829189 * fract(dot(texel, vec2<f32>(0.06711056, 0.00583715)))), fract(52.9829189 * fract(dot(texel + vec2<f32>(47.0, 17.0), vec2<f32>(0.06711056, 0.00583715))))) - 0.5;
+	var sum: f32 = 0.0;
+	for (var fy: i32 = 0; fy < 6; fy = fy + 1) {
+		for (var fx: i32 = 0; fx < 6; fx = fx + 1) {
+			let off = ((vec2<f32>(f32(fx), f32(fy)) + 0.5 + jitter) / 3.0 - 1.0) * half;
+			sum = sum + spot_shadow_atlas_tile_tap(tile.uv_rect, local_uv, off, pad, clamp(ref_depth + min(dot(grad, off), 0.0), 0.0, 1.0));
+		}
+	}
+	return sum / 36.0;
+}
+
 fn sample_spot_shadow_tile(tile_idx: i32, world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
 	if (tile_idx < 0 || tile_idx >= 4 || u32(tile_idx) >= spot_shadow_atlas.info.x) {
 		return 1.0;
@@ -83,6 +166,10 @@ fn sample_spot_shadow_tile(tile_idx: i32, world_pos: vec3<f32>, world_normal: ve
 	let ref_depth = clamp(ndc.z - tile.params.x, 0.0, 1.0);
 	let inv_res = tile.params.z;
 	let pad = 0.51 * inv_res;
+	if (tile.settings.y > 0.0 && tile.settings.z > 0.0) {
+		let grad = spot_shadow_atlas_area_grad(tile.view_proj, biased_pos, n, ndc, clip.w);
+		return mix(1.0, spot_shadow_atlas_area(tile, local_uv, ndc.z, ref_depth, grad, pad), strength);
+	}
 	if (tile.params.w < 0.5) {
 		return mix(1.0, spot_shadow_atlas_tile_tap(tile.uv_rect, local_uv, vec2<f32>(0.0, 0.0), pad, ref_depth), strength);
 	}
@@ -203,6 +290,82 @@ type SpotShadowAtlasTileUniform struct {
 	UVRect math3d.Vec4
 	// Strength controls how dark the spot shadow tile is, in [0, 1].
 	Strength float32
+	// AreaSize is non-zero on a tile that shadows an [AreaLight] (see [NewAreaShadowAtlasTile]): the rectangle's width and height measured in tile UV at the projection's near plane. It switches the tile to percentage-closer soft shadows: a blocker search estimates how far occluders are between the light and the receiver, and the filter widens to the penumbra a rectangle of that size casts, so the shadow softens with the light's size and with distance from its occluder.
+	AreaSize math3d.Vec2
+	// NearFar is the projection's near plane divided by its far plane, which an area tile's blocker search uses to turn stored depths into distances. It is ignored when AreaSize is zero.
+	NearFar float32
+}
+
+// Area light soft shadow limits shared by [SpotShadowAtlasWGSL] and [EvaluateSpotShadowTile].
+const (
+	// areaShadowMaxSearch caps the blocker search half-extent, in tile UV.
+	areaShadowMaxSearch = 0.2
+	// areaShadowMaxPenumbra caps the filter half-extent, in tile UV.
+	areaShadowMaxPenumbra = 0.15
+	// areaShadowMaxGradient caps the receiver plane depth gradient, in depth per tile UV, only to keep edge-on receivers finite; taps extrapolate the plane toward the light but never away from it, so a steep gradient can leak light but never casts a false shadow.
+	areaShadowMaxGradient = 1000
+)
+
+// spotShadowAtlasTileRect returns the UV sub-rectangle (u0, v0, uScale, vScale) of tile in the 2x2 atlas.
+func spotShadowAtlasTileRect(tile int) math3d.Vec4 {
+	const (
+		uvScaleX = float32(1.0) / float32(SpotShadowAtlasCols)
+		uvScaleY = float32(1.0) / float32(SpotShadowAtlasRows)
+	)
+	col := float32(tile % SpotShadowAtlasCols)
+	row := float32(tile / SpotShadowAtlasCols)
+	return math3d.Vec4{X: col * uvScaleX, Y: row * uvScaleY, Z: uvScaleX, W: uvScaleY}
+}
+
+// NewSpotShadowAtlasTile returns tile (0..MaxShadowedSpotLights-1) of a [SpotShadowAtlasUniform] shadowing spot light light under cfg, projected as in [NewSpotShadowUniform]. Use it with [NewAreaShadowAtlasTile] to fill an atlas that shadows spot and area lights together, and upload the result with [SpotShadowAtlas.UpdateUniform].
+func NewSpotShadowAtlasTile(light SpotLight, cfg SpotShadowConfig, tile int) (SpotShadowAtlasTileUniform, error) {
+	if tile < 0 || tile >= MaxShadowedSpotLights {
+		return SpotShadowAtlasTileUniform{}, fmt.Errorf("%w: tile %d is outside [0, %d]", ErrInvalidLocalShadow, tile, MaxShadowedSpotLights-1)
+	}
+	u, err := NewSpotShadowUniform(light, cfg)
+	if err != nil {
+		return SpotShadowAtlasTileUniform{}, err
+	}
+	return SpotShadowAtlasTileUniform{
+		ViewProj:      u.ViewProj,
+		DepthBias:     u.DepthBias,
+		NormalBias:    u.NormalBias,
+		InvResolution: u.InvResolution,
+		FilterMode:    u.FilterMode,
+		UVRect:        spotShadowAtlasTileRect(tile),
+		Strength:      u.Strength,
+	}, nil
+}
+
+// NewAreaShadowAtlasTile returns tile (0..MaxShadowedSpotLights-1) of a [SpotShadowAtlasUniform] shadowing area light light under cfg: a perspective map from the rectangle's center ([AreaShadowViewProj]) out to light.Range, or cfg.Far when Range is 0, filtered as percentage-closer soft shadows sized by the rectangle (see [SpotShadowAtlasTileUniform].AreaSize), so a larger light or an occluder farther from its receiver casts a wider penumbra. A light [ClusterLight] shades through the tile when its ShadowTile is tile. Errors wrap [ErrInvalidLight] for an invalid light and [ErrInvalidLocalShadow] for an invalid cfg or tile.
+func NewAreaShadowAtlasTile(light AreaLight, cfg SpotShadowConfig, tile int) (SpotShadowAtlasTileUniform, error) {
+	if tile < 0 || tile >= MaxShadowedSpotLights {
+		return SpotShadowAtlasTileUniform{}, fmt.Errorf("%w: tile %d is outside [0, %d]", ErrInvalidLocalShadow, tile, MaxShadowedSpotLights-1)
+	}
+	if err := light.Validate(); err != nil {
+		return SpotShadowAtlasTileUniform{}, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return SpotShadowAtlasTileUniform{}, err
+	}
+	n := cfg.Normalized()
+	far, err := localShadowFar("area", light.Range, n.Near, n.Far)
+	if err != nil {
+		return SpotShadowAtlasTileUniform{}, err
+	}
+	// The frustum is width 2 * near * tan(cone) at the near plane, the unit of tile UV there.
+	nearWidth := 2 * n.Near * float32(math.Tan(float64(light.areaShadowCone())))
+	return SpotShadowAtlasTileUniform{
+		ViewProj:      AreaShadowViewProj(light, n.Near, far),
+		DepthBias:     n.DepthBias,
+		NormalBias:    n.NormalBias,
+		InvResolution: 1.0 / float32(n.Resolution),
+		FilterMode:    localShadowFilterMode(n.Filter),
+		UVRect:        spotShadowAtlasTileRect(tile),
+		Strength:      1,
+		AreaSize:      math3d.Vec2{X: light.Width / nearWidth, Y: light.Height / nearWidth},
+		NearFar:       n.Near / far,
+	}, nil
 }
 
 // SpotShadowAtlasUniform is the packed uniform data matching the WGSL SpotShadowAtlas block declared by [SpotShadowAtlasWGSL].
@@ -221,26 +384,12 @@ func NewSpotShadowAtlasUniform(lights []SpotLight, cfg SpotShadowConfig) (SpotSh
 		return SpotShadowAtlasUniform{}, fmt.Errorf("%w: %d spot lights exceed MaxShadowedSpotLights (%d)", ErrInvalidLocalShadow, len(lights), MaxShadowedSpotLights)
 	}
 	out := SpotShadowAtlasUniform{TileCount: uint32(len(lights))}
-	const (
-		uvScaleX = float32(1.0) / float32(SpotShadowAtlasCols)
-		uvScaleY = float32(1.0) / float32(SpotShadowAtlasRows)
-	)
 	for i, light := range lights {
-		u, err := NewSpotShadowUniform(light, cfg)
+		t, err := NewSpotShadowAtlasTile(light, cfg, i)
 		if err != nil {
 			return SpotShadowAtlasUniform{}, fmt.Errorf("spot[%d]: %w", i, err)
 		}
-		col := float32(i % SpotShadowAtlasCols)
-		row := float32(i / SpotShadowAtlasCols)
-		out.Tiles[i] = SpotShadowAtlasTileUniform{
-			ViewProj:      u.ViewProj,
-			DepthBias:     u.DepthBias,
-			NormalBias:    u.NormalBias,
-			InvResolution: u.InvResolution,
-			FilterMode:    u.FilterMode,
-			UVRect:        math3d.Vec4{X: col * uvScaleX, Y: row * uvScaleY, Z: uvScaleX, W: uvScaleY},
-			Strength:      u.Strength,
-		}
+		out.Tiles[i] = t
 	}
 	return out, nil
 }
@@ -267,7 +416,11 @@ func (u *SpotShadowAtlasUniform) Encode(dst []byte) []byte {
 		off += 16
 		putVec4(dst[off:], t.UVRect)
 		off += 16
-		putVec4(dst[off:], math3d.Vec4{X: localShadowStrength(t.Strength)})
+		settings := math3d.Vec4{X: localShadowStrength(t.Strength)}
+		if t.AreaSize.X > 0 && t.AreaSize.Y > 0 {
+			settings.Y, settings.Z, settings.W = t.AreaSize.X, t.AreaSize.Y, t.NearFar
+		}
+		putVec4(dst[off:], settings)
 		off += 16
 	}
 	return dst
@@ -611,6 +764,16 @@ func EvaluateSpotShadowTile(u SpotShadowAtlasUniform, atlasDepth []float32, tile
 		av := t.UVRect.Y + cv*t.UVRect.W
 		return localShadowCompareDepth2D(atlasDepth, atlasW, atlasH, au, av, refDepth, linear)
 	}
+	if t.AreaSize.X > 0 && t.AreaSize.Y > 0 {
+		linear := t.FilterMode >= 0.5
+		grad := areaShadowGrad(t.ViewProj, biased, n, math3d.Vec3{X: ndcX, Y: ndcY, Z: ndcZ}, clip.W)
+		at := func(du, dv, ref float32) float32 {
+			cu := localShadowClamp(localU+du, pad, 1-pad)
+			cv := localShadowClamp(localV+dv, pad, 1-pad)
+			return localShadowCompareDepth2D(atlasDepth, atlasW, atlasH, t.UVRect.X+cu*t.UVRect.Z, t.UVRect.Y+cv*t.UVRect.W, ref, linear)
+		}
+		return 1 + (areaShadowPCSS(t, localU, localV, ndcZ, refDepth, grad, invRes, at)-1)*strength
+	}
 	if t.FilterMode < 0.5 {
 		return 1 + (tap(0, 0, false)-1)*strength
 	}
@@ -631,4 +794,87 @@ func EvaluateSpotShadowAtlas(u SpotShadowAtlasUniform, atlasDepth []float32, til
 		out[tile] = EvaluateSpotShadowTile(u, atlasDepth, tileRes, int32(tile), worldPos, worldNormal)
 	}
 	return out
+}
+
+// areaShadowJitter is the interleaved gradient noise spot_shadow_atlas_area shifts its filter grid by, in [-0.5, 0.5), for the receiver's shadow map texel (u, v).
+func areaShadowJitter(u, v float32) float32 {
+	fract := func(x float32) float32 { return x - float32(math.Floor(float64(x))) }
+	return fract(52.9829189*fract(u*0.06711056+v*0.00583715)) - 0.5
+}
+
+// areaShadowGrad is spot_shadow_atlas_area_grad in [SpotShadowAtlasWGSL]: the depth change per unit of tile UV across the receiver plane through biasedPos with unit normal n, whose projection is ndc at clip w.
+func areaShadowGrad(viewProj math3d.Mat4, biasedPos, n, ndc math3d.Vec3, w float32) math3d.Vec2 {
+	if n.LenSq() < 0.5 {
+		return math3d.Vec2{}
+	}
+	a := math3d.Vec3{X: 1}
+	if localShadowAbs(n.X) > 0.9 {
+		a = math3d.Vec3{Y: 1}
+	}
+	t1 := n.Cross(a).Norm()
+	t2 := n.Cross(t1)
+	e := max(0.01*w, 0.0001)
+	c1 := viewProj.MulVec4(biasedPos.Add(t1.Scale(e)).Vec4(1))
+	c2 := viewProj.MulVec4(biasedPos.Add(t2.Scale(e)).Vec4(1))
+	if c1.W <= 1e-5 || c2.W <= 1e-5 {
+		return math3d.Vec2{}
+	}
+	d := func(c math3d.Vec4) math3d.Vec3 {
+		return math3d.Vec3{X: (c.X/c.W - ndc.X) * 0.5, Y: (ndc.Y - c.Y/c.W) * 0.5, Z: c.Z/c.W - ndc.Z}
+	}
+	d1, d2 := d(c1), d(c2)
+	det := d1.X*d2.Y - d2.X*d1.Y
+	if localShadowAbs(det) <= 1e-12 {
+		return math3d.Vec2{}
+	}
+	g := math3d.Vec2{X: (d1.Z*d2.Y - d2.Z*d1.Y) / det, Y: (d1.X*d2.Z - d2.X*d1.Z) / det}
+	if l := float32(math.Sqrt(float64(g.X*g.X + g.Y*g.Y))); l > areaShadowMaxGradient {
+		g = math3d.Vec2{X: g.X * areaShadowMaxGradient / l, Y: g.Y * areaShadowMaxGradient / l}
+	}
+	return g
+}
+
+// areaShadowPCSS is spot_shadow_atlas_area in [SpotShadowAtlasWGSL]: the unweighted visibility of area tile t for a receiver at tile UV (localU, localV) and depth ndcZ, comparing against refDepth plus grad across each tap; tap(du, dv, ref) compares ref with the tile's depth at the receiver's UV offset by (du, dv).
+func areaShadowPCSS(t SpotShadowAtlasTileUniform, localU, localV, ndcZ, refDepth float32, grad math3d.Vec2, invRes float32, tap func(du, dv, ref float32) float32) float32 {
+	texelU := float32(math.Floor(float64(localU / max(t.InvResolution, 1e-6))))
+	texelV := float32(math.Floor(float64(localV / max(t.InvResolution, 1e-6))))
+	k := max(1-t.NearFar, 1e-6)
+	invRhoR := max(1-ndcZ*k, 1e-6)
+	su, sv := t.AreaSize.X*invRhoR, t.AreaSize.Y*invRhoR
+	searchU, searchV := min(su, areaShadowMaxSearch), min(sv, areaShadowMaxSearch)
+	level := func(f float32) float32 { return localShadowClamp((1-f*invRhoR)/k, 0, 1) }
+	z0, z1, z2 := level(2), level(1.5), level(1.25)
+	var litR, lit0, lit1, lit2 float32
+	for dy := range 4 {
+		for dx := range 4 {
+			du, dv := (float32(dx)*0.5-0.75)*searchU, (float32(dy)*0.5-0.75)*searchV
+			litR += tap(du, dv, localShadowClamp(refDepth+min(grad.X*du+grad.Y*dv, 0), 0, 1))
+			lit0 += tap(du, dv, z0)
+			lit1 += tap(du, dv, z1)
+			lit2 += tap(du, dv, z2)
+		}
+	}
+	blocked := 1 - litR/16
+	if blocked <= 0 {
+		return 1
+	}
+	b0 := max(1-lit0/16, 0)
+	b1 := max(1-lit1/16-b0, 0)
+	b2 := max(1-lit2/16-b0-b1, 0)
+	b3 := max(blocked-b0-b1-b2, 0)
+	spread := float32(0.1)
+	if total := b0 + b1 + b2 + b3; total > 0 {
+		spread = (b0*1.5 + b1*0.707 + b2*0.354 + b3*0.06) / total
+	}
+	halfU := localShadowClamp(su*0.5*spread, invRes, areaShadowMaxPenumbra)
+	halfV := localShadowClamp(sv*0.5*spread, invRes, areaShadowMaxPenumbra)
+	jitterU, jitterV := areaShadowJitter(texelU, texelV), areaShadowJitter(texelU+47, texelV+17)
+	var sum float32
+	for fy := range 6 {
+		for fx := range 6 {
+			du, dv := ((float32(fx)+0.5+jitterU)/3-1)*halfU, ((float32(fy)+0.5+jitterV)/3-1)*halfV
+			sum += tap(du, dv, localShadowClamp(refDepth+min(grad.X*du+grad.Y*dv, 0), 0, 1))
+		}
+	}
+	return sum / 36
 }

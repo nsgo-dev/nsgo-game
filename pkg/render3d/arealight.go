@@ -27,6 +27,27 @@ type AreaLight struct {
 	// LightMask selects which object render layers ([DrawItem.Layer], [scene3d.Node.Layer])
 	// this light illuminates. Zero defaults to [scene3d.LayerAll].
 	LightMask uint32
+	// ShadowConeAngle is the half-angle in radians of the frustum a [SpotShadowAtlas] tile shadows this light through (see [NewAreaShadowAtlasTile]); surfaces outside it are lit unshadowed. Zero defaults to [DefaultAreaShadowConeAngle], and values above [MaxSpotShadowConeAngle] are clamped to it.
+	ShadowConeAngle float32
+}
+
+// DefaultAreaShadowConeAngle is the shadow frustum half-angle (60 degrees) of an [AreaLight] whose ShadowConeAngle is zero: wide enough for the bright center of its cosine lobe while keeping shadow map texels small.
+const DefaultAreaShadowConeAngle float32 = math.Pi / 3
+
+// areaShadowCone returns l's shadow frustum half-angle in (0, MaxSpotShadowConeAngle].
+func (l AreaLight) areaShadowCone() float32 {
+	c := l.ShadowConeAngle
+	if !finite(c) || c <= 0 {
+		c = DefaultAreaShadowConeAngle
+	}
+	return min(c, MaxSpotShadowConeAngle)
+}
+
+// AreaShadowViewProj returns the [0, 1]-depth perspective view-projection matrix a [SpotShadowAtlas] tile renders area light light with: from the rectangle's center along its Direction, with a square field of view of twice its shadow cone angle (see [AreaLight.ShadowConeAngle]), from near to far, and tile U along Right and V along the rectangle's height so a [NewAreaShadowAtlasTile] kernel follows the rectangle's sides.
+func AreaShadowViewProj(light AreaLight, near, far float32) math3d.Mat4 {
+	dir, right := areaOrthonormalAxes(light.Direction, light.Right)
+	view := math3d.LookAt(light.Position, light.Position.Add(dir), right.Cross(dir))
+	return math3d.Perspective(2*light.areaShadowCone(), 1.0, near, far).Mul(view)
 }
 
 // EffectiveLightMask returns l.LightMask, defaulting zero to [scene3d.LayerAll].

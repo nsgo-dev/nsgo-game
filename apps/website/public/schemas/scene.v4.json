@@ -2780,7 +2780,7 @@
           "maximum": 90
         },
         "outerCone": {
-          "description": "OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. Refused on non-spot lights.",
+          "description": "OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. On an area light with shadows it is instead the half-angle of the cone its shadow covers (nil defaults to 60), and surfaces outside it are lit unshadowed. Refused on other lights.",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "exclusiveMinimum": 0,

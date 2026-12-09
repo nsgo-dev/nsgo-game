@@ -1362,6 +1362,16 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			lightYAML: "          kind: area\n          size: [1, 1]\n          bake: static\n",
 			wantSize:  [2]float32{1, 1},
 		},
+		{
+			name:      "area_shadows",
+			lightYAML: "          kind: area\n          size: [2, 2]\n          intensity: 30\n          shadows: true\n",
+			wantSize:  [2]float32{2, 2},
+		},
+		{
+			name:      "area_shadow_cone",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          shadows: true\n          outerCone: 75\n          shadow:\n            opacity: 0.8\n",
+			wantSize:  [2]float32{2, 1},
+		},
 	}
 	schema, err := sceneformat.SceneSchema(nil)
 	if err != nil {
@@ -1471,22 +1481,22 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			wantSub:   "area light cannot set innerCone",
 		},
 		{
-			name:      "outer_cone_on_area",
+			name:      "outer_cone_on_unshadowed_area",
 			lightYAML: "          kind: area\n          size: [2, 1]\n          outerCone: 30\n",
 			wantPath:  "layers.0.objects.0.light.outerCone",
-			wantSub:   "area light cannot set outerCone",
+			wantSub:   "area light outerCone only shapes its shadow",
+		},
+		{
+			name:      "outer_cone_on_point",
+			lightYAML: "          kind: point\n          outerCone: 30\n",
+			wantPath:  "layers.0.objects.0.light.outerCone",
+			wantSub:   "point light cannot set outerCone",
 		},
 		{
 			name:      "projector_on_area",
 			lightYAML: "          kind: area\n          size: [2, 1]\n          projector: tex/gobo.png\n",
 			wantPath:  "layers.0.objects.0.light.projector",
 			wantSub:   "area light cannot set projector",
-		},
-		{
-			name:      "shadows_on_area",
-			lightYAML: "          kind: area\n          size: [2, 1]\n          shadows: true\n",
-			wantPath:  "layers.0.objects.0.light.shadows",
-			wantSub:   "not supported yet",
 		},
 	}
 	for _, tc := range invalidCases {

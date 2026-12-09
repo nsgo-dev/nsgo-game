@@ -332,18 +332,18 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 	type rankedSpot struct {
 		light  render3d.SpotLight
 		shadow bool
+		tile   int32
 		order  int
 		distSq float32
 	}
 	var dirShadow, dirOther []render3d.DirectionalLight
 	var ptShadow, ptOther []rankedPoint
 	var spotShadow, spotOther []rankedSpot
+	// shadowTileCount counts the spot and area lights given spot shadow atlas tiles so far, in document order as shadowLights assigns them.
+	shadowTileCount := 0
 
 	for idx, l := range b.Lights {
 		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
-			continue
-		}
-		if skipStatic && l.Doc.Bake == "static" {
 			continue
 		}
 		wt := l.Node.WorldTransform()
@@ -360,6 +360,13 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 		}
 		col := lightLinearColor(&l.Doc)
 		intensity := l.Doc.EffectiveIntensity() * lightFade
+		if skipStatic && l.Doc.Bake == "static" {
+			// A skipped light keeps the spot shadow atlas tile shadowLights gives it, so later lights keep the tiles the renderer draws for them.
+			if shadowTileCount < render3d.MaxShadowedSpotLights && holdsShadowTile(l, wt, dir, col, intensity, shadowFade) {
+				shadowTileCount++
+			}
+			continue
+		}
 
 		switch l.Doc.Kind {
 		case sceneformat.LightDirectional:
@@ -409,11 +416,19 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				Projector:      proj,
 			}
 			castsShadow := l.Doc.Shadows && shadowFade > 0
-			rs := rankedSpot{light: sl, shadow: castsShadow, order: idx, distSq: wt.Pos.Sub(cameraPos).LenSq()}
+			rs := rankedSpot{light: sl, shadow: castsShadow, tile: -1, order: idx, distSq: wt.Pos.Sub(cameraPos).LenSq()}
+			if castsShadow && shadowTileCount < render3d.MaxShadowedSpotLights {
+				rs.tile = int32(shadowTileCount)
+				shadowTileCount++
+			}
 			if castsShadow {
 				spotShadow = append(spotShadow, rs)
 			} else {
 				spotOther = append(spotOther, rs)
+			}
+		case sceneformat.LightArea:
+			if shadowTileCount < render3d.MaxShadowedSpotLights && holdsShadowTile(l, wt, dir, col, intensity, shadowFade) {
+				shadowTileCount++
 			}
 		}
 	}
@@ -453,7 +468,12 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 	}
 
 	spotAll := append(spotShadow, spotOther...)
-	nSpotShadow := min(len(spotShadow), render3d.MaxShadowedSpotLights)
+	nSpotShadow := 0
+	for _, rs := range spotShadow {
+		if rs.tile >= 0 {
+			nSpotShadow++
+		}
+	}
 	if len(spotAll) > render3d.MaxSpotLights {
 		// Keep slots 0..nSpotShadow-1 on the first shadowed spot lights in document order so ShadowedSpotLights() matches rig.Spot[:nSpotShadow].
 		slices.SortFunc(spotAll[nSpotShadow:], func(a, b rankedSpot) int {
@@ -475,11 +495,7 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 		rig.SpotShadowTiles = make([]int32, len(spotAll))
 		for i, rs := range spotAll {
 			rig.Spot[i] = rs.light
-			if i < nSpotShadow {
-				rig.SpotShadowTiles[i] = int32(i)
-			} else {
-				rig.SpotShadowTiles[i] = -1
-			}
+			rig.SpotShadowTiles[i] = rs.tile
 		}
 	}
 	return rig
@@ -533,13 +549,11 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 	}
 	var firstErr error
 	hasShadowPt := false
-	shadowSpotCount := 0
+	// shadowTileCount counts the spot and area lights given spot shadow atlas tiles so far, in document order as shadowLights assigns them.
+	shadowTileCount := 0
 
 	for _, l := range b.Lights {
 		if l == nil || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
-			continue
-		}
-		if skipStatic && l.Doc.Bake == "static" {
 			continue
 		}
 		wt := l.Node.WorldTransform()
@@ -556,6 +570,13 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 		}
 		col := lightLinearColor(&l.Doc)
 		intensity := l.Doc.EffectiveIntensity() * lightFade
+		if skipStatic && l.Doc.Bake == "static" {
+			// A skipped light keeps the spot shadow atlas tile shadowLights gives it, so later lights keep the tiles the renderer draws for them.
+			if shadowTileCount < render3d.MaxShadowedSpotLights && holdsShadowTile(l, wt, dir, col, intensity, shadowFade) {
+				shadowTileCount++
+			}
+			continue
+		}
 
 		switch l.Doc.Kind {
 		case sceneformat.LightDirectional:
@@ -610,10 +631,10 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				ShadowMask:     l.Doc.ShadowMask,
 				Projector:      proj,
 			}
-			if l.Doc.Shadows && shadowFade > 0 && shadowSpotCount < render3d.MaxShadowedSpotLights {
+			if l.Doc.Shadows && shadowFade > 0 && shadowTileCount < render3d.MaxShadowedSpotLights {
 				rig.Spot = append(rig.Spot, sl)
-				rigSpotTiles = append(rigSpotTiles, int32(shadowSpotCount))
-				shadowSpotCount++
+				rigSpotTiles = append(rigSpotTiles, int32(shadowTileCount))
+				shadowTileCount++
 				continue
 			}
 			cl, err := render3d.ClusterLightFromSpot(sl)
@@ -625,25 +646,9 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 			}
 			dst = append(dst, cl)
 		case sceneformat.LightArea:
-			right := wt.Rot.Norm().RotateVec3(math3d.Vec3Right())
-			if right.LenSq() <= 1e-12 {
-				right = math3d.Vec3Right()
-			}
-			scaleX := float32(math.Abs(float64(wt.Scale.X)))
-			scaleY := float32(math.Abs(float64(wt.Scale.Y)))
-			if l.Doc.Size[0] > 0 && l.Doc.Size[1] > 0 && (scaleX == 0 || scaleY == 0) {
+			al, ok := areaLightAt(l, wt, dir, col, intensity)
+			if !ok {
 				continue
-			}
-			al := render3d.AreaLight{
-				Position:  wt.Pos,
-				Direction: dir,
-				Right:     right,
-				Width:     l.Doc.Size[0] * scaleX,
-				Height:    l.Doc.Size[1] * scaleY,
-				Color:     col,
-				Intensity: intensity,
-				Range:     l.Doc.Range,
-				LightMask: l.Doc.LightMask,
 			}
 			cl, err := render3d.ClusterLightFromArea(al)
 			if err != nil {
@@ -651,6 +656,10 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 					firstErr = fmt.Errorf("light %q: %w", l.Object, err)
 				}
 				continue
+			}
+			if l.Doc.Shadows && shadowFade > 0 && shadowTileCount < render3d.MaxShadowedSpotLights {
+				cl.ShadowTile = int32(shadowTileCount)
+				shadowTileCount++
 			}
 			dst = append(dst, cl)
 		}
@@ -682,9 +691,52 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 	return rig, dst, firstErr
 }
 
+// holdsShadowTile reports whether light l, at world transform wt facing dir, takes a spot shadow atlas tile while tiles remain: a spot or valid area light with shadows: true whose shadow has not faded out.
+func holdsShadowTile(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity, shadowFade float32) bool {
+	if !l.Doc.Shadows || shadowFade <= 0 {
+		return false
+	}
+	switch l.Doc.Kind {
+	case sceneformat.LightSpot:
+		return true
+	case sceneformat.LightArea:
+		al, ok := areaLightAt(l, wt, dir, col, intensity)
+		return ok && al.Validate() == nil
+	}
+	return false
+}
+
+// areaLightAt returns area light l at world transform wt facing dir, or false when the transform's scale flattens it to nothing.
+func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity float32) (render3d.AreaLight, bool) {
+	right := wt.Rot.Norm().RotateVec3(math3d.Vec3Right())
+	if right.LenSq() <= 1e-12 {
+		right = math3d.Vec3Right()
+	}
+	scaleX := float32(math.Abs(float64(wt.Scale.X)))
+	scaleY := float32(math.Abs(float64(wt.Scale.Y)))
+	if l.Doc.Size[0] > 0 && l.Doc.Size[1] > 0 && (scaleX == 0 || scaleY == 0) {
+		return render3d.AreaLight{}, false
+	}
+	al := render3d.AreaLight{
+		Position:  wt.Pos,
+		Direction: dir,
+		Right:     right,
+		Width:     l.Doc.Size[0] * scaleX,
+		Height:    l.Doc.Size[1] * scaleY,
+		Color:     col,
+		Intensity: intensity,
+		Range:     l.Doc.Range,
+		LightMask: l.Doc.LightMask,
+	}
+	if l.Doc.OuterCone != nil {
+		al.ShadowConeAngle = math3d.DegToRad(*l.Doc.OuterCone)
+	}
+	return al, true
+}
+
 // ShadowDiagnostic reports visible, enabled shadow-casting lights of one kind that exceed the renderer's shadow budget and are therefore lit without shadows.
 type ShadowDiagnostic struct {
-	// Kind is the light kind whose shadow limit was exceeded.
+	// Kind is the light kind whose shadow limit was exceeded. Spot and area lights share the spot shadow atlas, so a diagnostic about it has Kind spot, or area when any of its lights is an area light.
 	Kind sceneformat.LightKind
 	// Limit is the maximum number of shadow-casting lights of Kind that cast shadows (render3d.MaxShadowedSpotLights for spot, 1 for directional and point).
 	Limit int
@@ -700,18 +752,23 @@ func (d ShadowDiagnostic) String() string {
 	if dropped <= 0 {
 		return ""
 	}
-	if len(d.DroppedObjects) > 0 {
-		return fmt.Sprintf("scene has %d shadow-casting %s lights, exceeding the %d-light shadow limit (%d lit without shadows: %s)", d.Requested, d.Kind, d.Limit, dropped, strings.Join(d.DroppedObjects, ", "))
+	kind := string(d.Kind)
+	if d.Kind == sceneformat.LightArea {
+		kind = "spot and area"
 	}
-	return fmt.Sprintf("scene has %d shadow-casting %s lights, exceeding the %d-light shadow limit (%d lit without shadows)", d.Requested, d.Kind, d.Limit, dropped)
+	if len(d.DroppedObjects) > 0 {
+		return fmt.Sprintf("scene has %d shadow-casting %s lights, exceeding the %d-light shadow limit (%d lit without shadows: %s)", d.Requested, kind, d.Limit, dropped, strings.Join(d.DroppedObjects, ", "))
+	}
+	return fmt.Sprintf("scene has %d shadow-casting %s lights, exceeding the %d-light shadow limit (%d lit without shadows)", d.Requested, kind, d.Limit, dropped)
 }
 
-// ShadowDiagnostics inspects visible, enabled shadow-casting lights in b and returns one ShadowDiagnostic for each light kind whose count exceeds the renderer's shadow limit (render3d.MaxShadowedSpotLights for spot lights, 1 for directional and point lights). It returns nil when every kind fits within its shadow budget.
+// ShadowDiagnostics inspects visible, enabled shadow-casting lights in b and returns one ShadowDiagnostic for each shadow budget exceeded (render3d.MaxShadowedSpotLights for spot and area lights together, 1 for directional and 1 for point lights). It returns nil when every kind fits within its shadow budget.
 func (b *Built) ShadowDiagnostics() []ShadowDiagnostic {
 	if b == nil {
 		return nil
 	}
 	var dirObjs, ptObjs, spotObjs []string
+	hasArea := false
 	for _, l := range b.Lights {
 		if l == nil || !l.Doc.Shadows || l.Node == nil || !l.Node.EffectiveVisible() || !l.Node.EffectiveEnabled() {
 			continue
@@ -723,6 +780,9 @@ func (b *Built) ShadowDiagnostics() []ShadowDiagnostic {
 			ptObjs = append(ptObjs, l.Object)
 		case sceneformat.LightSpot:
 			spotObjs = append(spotObjs, l.Object)
+		case sceneformat.LightArea:
+			spotObjs = append(spotObjs, l.Object)
+			hasArea = true
 		}
 	}
 	var out []ShadowDiagnostic
@@ -743,8 +803,12 @@ func (b *Built) ShadowDiagnostics() []ShadowDiagnostic {
 		})
 	}
 	if len(spotObjs) > render3d.MaxShadowedSpotLights {
+		kind := sceneformat.LightSpot
+		if hasArea {
+			kind = sceneformat.LightArea
+		}
 		out = append(out, ShadowDiagnostic{
-			Kind:           sceneformat.LightSpot,
+			Kind:           kind,
 			Limit:          render3d.MaxShadowedSpotLights,
 			Requested:      len(spotObjs),
 			DroppedObjects: spotObjs[render3d.MaxShadowedSpotLights:],
@@ -753,18 +817,17 @@ func (b *Built) ShadowDiagnostics() []ShadowDiagnostic {
 	return out
 }
 
-// ShadowedSpotLights returns up to render3d.MaxShadowedSpotLights visible, enabled spot lights with shadows: true whose shadows have not faded out relative to the active 3D camera, in document order, matching the tiles of the renderer's spot shadow atlas and the leading slots of LightRig.Spot.
+// ShadowedSpotLights returns the visible, enabled spot lights with shadows: true whose shadows have not faded out relative to the active 3D camera and that hold one of the renderer's render3d.MaxShadowedSpotLights spot shadow atlas tiles, in document order, matching the leading slots of LightRig.Spot. Shadowed area lights take tiles from the same atlas in document order, so with any of them a spot light's tile index can differ from its index here (see LightRig.SpotShadowTiles).
 func (b *Built) ShadowedSpotLights() []render3d.SpotLight {
 	if b == nil {
 		return nil
 	}
 	_, _, _, _, spots, n, _ := b.shadowLights(b.activeCameraPos())
-	if n == 0 {
-		return nil
-	}
-	out := make([]render3d.SpotLight, n)
+	var out []render3d.SpotLight
 	for i := range n {
-		out[i] = spots[i].light
+		if !spots[i].isArea {
+			out = append(out, spots[i].light)
+		}
 	}
 	return out
 }
@@ -781,16 +844,21 @@ func (b *Built) ShadowLights() (dir *render3d.DirectionalLight, point *render3d.
 	if hasPt {
 		point = &p
 	}
-	if n > 0 {
-		s := spots[0].light
-		spot = &s
+	for i := range n {
+		if !spots[i].isArea {
+			s := spots[i].light
+			spot = &s
+			break
+		}
 	}
 	return dir, point, spot
 }
 
-// shadowedSpot pairs one shadow-casting spot light with its LightDoc.Shadow settings and distance shadow fade factor.
+// shadowedSpot pairs one light holding a spot shadow atlas tile, a spot light or, when isArea is set, an area light (whose light then only carries the ShadowMask), with its LightDoc.Shadow settings and distance shadow fade factor.
 type shadowedSpot struct {
 	light    render3d.SpotLight
+	area     render3d.AreaLight
+	isArea   bool
 	settings sceneformat.ShadowSettings
 	fade     float32
 }
@@ -802,7 +870,7 @@ type shadowLightSettings struct {
 	dirDropped, pointDropped, spotDropped int
 }
 
-// shadowLights collects the first visible shadow-casting directional and point lights, up to render3d.MaxShadowedSpotLights shadow-casting spot lights in document order with each light's shadow settings and distance fade, and counts of any extra active shadow-casting lights beyond each kind's limit. It allocates nothing.
+// shadowLights collects the first visible shadow-casting directional and point lights, up to render3d.MaxShadowedSpotLights shadow-casting spot and area lights, which share the spot shadow atlas, in document order with each light's shadow settings and distance fade, and counts of any extra active shadow-casting lights beyond each kind's limit. It allocates nothing.
 func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLight, hasDir bool, point render3d.PointLight, hasPt bool, spots [render3d.MaxShadowedSpotLights]shadowedSpot, spotCount int, settings shadowLightSettings) {
 	if b == nil {
 		return dir, false, point, false, spots, 0, settings
@@ -813,9 +881,9 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 		}
 		wt := l.Node.WorldTransform()
 		lightFade, shadowFade := float32(1), float32(1)
-		if l.Doc.Kind == sceneformat.LightPoint || l.Doc.Kind == sceneformat.LightSpot {
+		if l.Doc.Kind == sceneformat.LightPoint || l.Doc.Kind == sceneformat.LightSpot || l.Doc.Kind == sceneformat.LightArea {
 			lightFade, shadowFade = LightFade(l.Doc.Fade, wt.Pos.Sub(cameraPos).Len())
-			if shadowFade <= 0 {
+			if shadowFade <= 0 || lightFade <= 0 {
 				continue
 			}
 		}
@@ -873,6 +941,17 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 					settings: l.Doc.Shadow,
 					fade:     shadowFade,
 				}
+				spotCount++
+			} else {
+				settings.spotDropped++
+			}
+		case sceneformat.LightArea:
+			al, ok := areaLightAt(l, wt, fwd, col, intensity)
+			if !ok || al.Validate() != nil {
+				continue
+			}
+			if spotCount < render3d.MaxShadowedSpotLights {
+				spots[spotCount] = shadowedSpot{light: render3d.SpotLight{ShadowMask: l.Doc.ShadowMask}, area: al, isArea: true, settings: l.Doc.Shadow, fade: shadowFade}
 				spotCount++
 			} else {
 				settings.spotDropped++

@@ -97,7 +97,7 @@ type ClusterLight struct {
 	// LightMask selects which object render layers ([DrawItem.Layer], [scene3d.Node.Layer])
 	// this local light illuminates. Zero defaults to [scene3d.LayerAll] (#1370).
 	LightMask uint32
-	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot], or -1 for unshadowed. [NewPointClusterLight], [NewSpotClusterLight], [ClusterLightFromPoint] and [ClusterLightFromSpot] initialize it to -1. Ignored for [ClusterLightPoint].
+	// ShadowTile selects which [SpotShadowAtlas] tile (0..MaxShadowedSpotLights-1) shadows this [ClusterLightSpot] or [ClusterLightArea], or -1 for unshadowed; an area light's tile comes from [NewAreaShadowAtlasTile]. The constructors and converters initialize it to -1. Ignored for [ClusterLightPoint].
 	ShadowTile int32
 	// Projector is an optional 2D sRGB cookie texture for [ClusterLightSpot]. Nil leaves the light unprojected; refused on [ClusterLightPoint] and [ClusterLightArea].
 	Projector *GPUTexture
@@ -1064,7 +1064,7 @@ func ShadeClusteredPointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMa
 	return ShadeClusteredPointVisibility(worldPos, normal, viewDir, mat, rig, lights, LightVisibility{Directional0: 1, Point0: 1, Spot0: 1}, layer)
 }
 
-// ShadeClusteredPointVisibility is [ShadeClusteredPointLayered] applying vis to rig and to every [ClusterLightSpot] in lights whose ShadowTile is in [0, MaxShadowedSpotLights-1], matching shade_pbr_clustered_layered_spots in [ClusteredBindingsWGSL] and [ClusteredFallbackBindingsWGSL].
+// ShadeClusteredPointVisibility is [ShadeClusteredPointLayered] applying vis to rig and to every [ClusterLightSpot] and [ClusterLightArea] in lights whose ShadowTile is in [0, MaxShadowedSpotLights-1], matching shade_pbr_clustered_layered_spots in [ClusteredBindingsWGSL] and [ClusteredFallbackBindingsWGSL].
 func ShadeClusteredPointVisibility(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, rig LightRig, lights []ClusterLight, vis LightVisibility, layer uint32) math3d.Vec3 {
 	effLayer := EffectiveLayer(layer)
 	lo := ShadePointLayered(worldPos, normal, viewDir, mat, rig, vis, effLayer)
@@ -1077,7 +1077,7 @@ func ShadeClusteredPointVisibility(worldPos, normal, viewDir math3d.Vec3, mat PB
 			continue
 		}
 		svis := float32(1)
-		if lights[i].Kind == ClusterLightSpot {
+		if lights[i].Kind == ClusterLightSpot || lights[i].Kind == ClusterLightArea {
 			svis = vis.spotVisibility(lights[i].ShadowTile)
 		}
 		lo = lo.Add(clusterLightRadiance(lights[i], worldPos, n, v, mat).Scale(svis))
@@ -1744,6 +1744,18 @@ fn area_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32
 	return (diff_rad + spec_rad) * (light.color_intensity.rgb * (light.color_intensity.w * range_window));
 }
 
+// cluster_light_shadow_vis returns the spot shadow atlas visibility of a spot or area light's tile from spot_vis, or 1 for an unshadowed light. A spot light keeps its tile code in mask_pad.y and an area light, whose mask_pad.y holds its half height, in mask_pad.z.
+fn cluster_light_shadow_vis(light: ClusterLightGPU, spot_vis: vec4<f32>) -> f32 {
+	var code = light.mask_pad.y;
+	if (light.dir_kind.w > 1.5) {
+		code = light.mask_pad.z;
+	}
+	if (code > 0u && code <= 4u) {
+		return spot_vis_for_tile(spot_vis, i32(code - 1u));
+	}
+	return 1.0;
+}
+
 fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
 	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
 		return vec3<f32>(0.0, 0.0, 0.0);
@@ -1753,7 +1765,11 @@ fn cluster_light_radiance_shadowed(light: ClusterLightGPU, world_pos: vec3<f32>,
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	if (light.dir_kind.w > 1.5) {
-		return area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness);
+		let area_vis = cluster_light_shadow_vis(light, spot_vis);
+		if (area_vis <= 0.0) {
+			return vec3<f32>(0.0, 0.0, 0.0);
+		}
+		return area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness) * area_vis;
 	}
 	let to_light = light.pos_range.xyz - world_pos;
 	let dist_sq = dot(to_light, to_light);
@@ -1793,7 +1809,11 @@ fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: 
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	if (light.dir_kind.w > 1.5) {
-		let base_area = area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness);
+		let area_vis = cluster_light_shadow_vis(light, spot_vis);
+		if (area_vis <= 0.0) {
+			return vec3<f32>(0.0, 0.0, 0.0);
+		}
+		let base_area = area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness) * area_vis;
 		let cc = clamp(clearcoat, 0.0, 1.0);
 		let ndotv_cc = dot(nc, v);
 		if (cc <= 0.0 || ndotv_cc <= 0.0) {
@@ -1803,7 +1823,7 @@ fn cluster_light_radiance_clearcoat_shadowed(light: ClusterLightGPU, world_pos: 
 		let tv_cc2 = tv_cc * tv_cc;
 		let f_cc = 0.04 + (1.0 - 0.04) * (tv_cc2 * tv_cc2 * tv_cc);
 		// The coat is a GGX lobe with F0 = 0.04 and no diffuse, which is area_light_radiance for a black dielectric at the coat roughness on the coat normal.
-		return base_area * (1.0 - cc * f_cc) + area_light_radiance(light, world_pos, nc, v, vec3<f32>(0.0, 0.0, 0.0), 0.0, clearcoat_roughness) * cc;
+		return base_area * (1.0 - cc * f_cc) + area_light_radiance(light, world_pos, nc, v, vec3<f32>(0.0, 0.0, 0.0), 0.0, clearcoat_roughness) * (cc * area_vis);
 	}
 	let to_light = light.pos_range.xyz - world_pos;
 	let dist_sq = dot(to_light, to_light);
@@ -2635,10 +2655,14 @@ func encodeClusterLightGPU(dst []byte, l ClusterLight, cookies *spotCookieAtlas)
 		clusterPutFloat32LE(dst[52:], right.Y)
 		clusterPutFloat32LE(dst[56:], right.Z)
 		clusterPutFloat32LE(dst[60:], l.HalfWidth)
-		// vec4 mask_pad: x = light mask, y = float32 bits of half_height
+		// vec4 mask_pad: x = light mask, y = float32 bits of half_height, z = shadow tile + 1 or 0
+		var tileCode uint32
+		if l.ShadowTile >= 0 && l.ShadowTile < MaxShadowedSpotLights {
+			tileCode = uint32(l.ShadowTile) + 1
+		}
 		binary.LittleEndian.PutUint32(dst[64:], l.EffectiveLightMask())
 		binary.LittleEndian.PutUint32(dst[68:], math.Float32bits(l.HalfHeight))
-		binary.LittleEndian.PutUint32(dst[72:], 0)
+		binary.LittleEndian.PutUint32(dst[72:], tileCode)
 		binary.LittleEndian.PutUint32(dst[76:], 0)
 		// Area lights carry no cookie: zero cookie_view_proj and cookie_uv_rect.
 		clear(dst[80:ClusterLightGPUSize])

@@ -1039,7 +1039,7 @@ func (r *sceneFiles) Scene(p string) (*sceneformat.SceneDoc, error) {
 	return doc, err
 }
 
-// sceneLightSummary counts directional, shadowed spot, and unshadowed local (point/spot) lights in visible layers of a scene, matching scenemodel.Built.SceneLights (at most one shadow-casting point light and up to render3d.MaxShadowedSpotLights shadow-casting spot lights live in rig slots, and every other point and spot light goes through render3d.ClusteredLightSystem).
+// sceneLightSummary counts directional, shadowed spot and area, and unshadowed local (point/spot/area) lights in visible layers of a scene, matching scenemodel.Built.SceneLights (at most one shadow-casting point light and up to render3d.MaxShadowedSpotLights shadow-casting spot lights live in rig slots, and every other point and spot light and every area light, shadowed or not, goes through render3d.ClusteredLightSystem).
 type sceneLightSummary struct {
 	directional            int
 	firstExcessDir         []string
@@ -1047,7 +1047,9 @@ type sceneLightSummary struct {
 	local                  int
 	firstExcessLoc         []string
 	firstExcessLocO        string
+	// shadowSpots counts shadowed spot and area lights, which share the spot shadow atlas; shadowAreas counts the area lights among them.
 	shadowSpots            int
+	shadowAreas            int
 	firstExcessShadowSpot  []string
 	firstExcessShadowSpotO string
 }
@@ -1095,6 +1097,14 @@ func countSceneLights(doc *sceneformat.SceneDoc) sceneLightSummary {
 						sum.firstExcessLocO = o.ID
 					}
 				case sceneformat.LightArea:
+					if o.Light.Shadows {
+						sum.shadowSpots++
+						sum.shadowAreas++
+						if sum.shadowSpots == render3d.MaxShadowedSpotLights+1 {
+							sum.firstExcessShadowSpot = append(slices.Clip(op), "light")
+							sum.firstExcessShadowSpotO = o.ID
+						}
+					}
 					sum.local++
 					if sum.local == render3d.DefaultFallbackMaxLights+1 {
 						sum.firstExcessLoc = append(slices.Clip(op), "light")
@@ -1146,7 +1156,11 @@ func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dir
 			line, col = s.pos(spotShadowSteps...)
 		}
 		dropped := sum.shadowSpots - render3d.MaxShadowedSpotLights
-		s.problemOnObject(s.path, line, col, spotShadowObj, "warning: scene has %d shadow-casting spot lights, exceeding the %d-tile spot shadow atlas limit (%d lit without shadows)", sum.shadowSpots, render3d.MaxShadowedSpotLights, dropped)
+		kind := "spot"
+		if sum.shadowAreas > 0 {
+			kind = "spot and area"
+		}
+		s.problemOnObject(s.path, line, col, spotShadowObj, "warning: scene has %d shadow-casting %s lights, exceeding the %d-tile spot shadow atlas limit (%d lit without shadows)", sum.shadowSpots, kind, render3d.MaxShadowedSpotLights, dropped)
 	}
 	return warnedLocal, warnedDir, warnedSpotShadow
 }

@@ -882,3 +882,71 @@ func TestSpotShadowAtlasPerTileStrengthAndAlphaHash(t *testing.T) {
 		})
 	}
 }
+
+// TestAreaShadowAtlasTilePenumbraWidensWithSize ray-casts a ledge 1 m above the floor into an area light tile's depth map and checks that the CPU reference's penumbra on the floor is centered on the ledge's shadow and as wide as a uniform rectangle's, size * 1 m / 3 m (issue #3761).
+func TestAreaShadowAtlasTilePenumbraWidensWithSize(t *testing.T) {
+	const tileRes = 256
+	cfg := render3d.SpotShadowConfig{Resolution: tileRes, Near: 0.2, DepthBias: 0.0005, NormalBias: 0.01, Filter: render3d.LocalShadowFilterPCF3x3}
+	widths := map[float32]float32{}
+	for _, size := range []float32{0.4, 2.4} {
+		light := render3d.AreaLight{Position: math3d.Vec3{Y: 4}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: size, Height: size, Color: math3d.Vec3One(), Intensity: 10, Range: 10}
+		tile, err := render3d.NewAreaShadowAtlasTile(light, cfg, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tile.AreaSize.X != tile.AreaSize.Y || tile.AreaSize.X <= 0 || tile.NearFar != 0.2/10 {
+			t.Fatalf("size %g: AreaSize %v, NearFar %g; want equal positive sides and near / range", size, tile.AreaSize, tile.NearFar)
+		}
+		inv, ok := tile.ViewProj.Inverse()
+		if !ok {
+			t.Fatal("area shadow view-projection is singular")
+		}
+		depth := make([]float32, 4*tileRes*tileRes)
+		for i := range depth {
+			depth[i] = 1
+		}
+		unproject := func(x, y, z float32) math3d.Vec3 {
+			c := inv.MulVec4(math3d.Vec4{X: x, Y: y, Z: z, W: 1})
+			return math3d.Vec3{X: c.X / c.W, Y: c.Y / c.W, Z: c.Z / c.W}
+		}
+		for py := range tileRes {
+			for px := range tileRes {
+				x, y := (float32(px)+0.5)/tileRes*2-1, 1-(float32(py)+0.5)/tileRes*2
+				a, b := unproject(x, y, 0), unproject(x, y, 1)
+				d := b.Sub(a)
+				// The ledge covers y = 1 for x < 0; the floor is y = 0.
+				hit := a.Add(d.Scale((0 - a.Y) / d.Y))
+				if p := a.Add(d.Scale((1 - a.Y) / d.Y)); p.X < 0 {
+					hit = p
+				}
+				c := tile.ViewProj.MulVec4(hit.Vec4(1))
+				depth[(int(tile.UVRect.Y*2*tileRes)+py)*2*tileRes+int(tile.UVRect.X*2*tileRes)+px] = c.Z / c.W
+			}
+		}
+		u := render3d.SpotShadowAtlasUniform{TileCount: 1}
+		u.Tiles[0] = tile
+		var lo, hi float32 = 9, -9
+		for x := float32(-1.5); x <= 1.5; x += 0.01 {
+			v := render3d.EvaluateSpotShadowTile(u, depth, tileRes, 0, math3d.Vec3{X: x}, math3d.Vec3Up())
+			if v > 0.1 && v < 0.9 {
+				lo, hi = min(lo, x), max(hi, x)
+			}
+		}
+		if lo > hi {
+			t.Fatalf("size %g: no penumbra on the floor", size)
+		}
+		if mid := (lo + hi) / 2; mid < -0.15 || mid > 0.15 {
+			t.Errorf("size %g: penumbra spans [%.2f, %.2f], want it centered on x = 0", size, lo, hi)
+		}
+		// A uniform rectangle's penumbra is size / 3 wide with a linear ramp, so its 10-90% span is 0.8 of that.
+		want := size * 0.8 / 3
+		widths[size] = hi - lo
+		t.Logf("size %g: 10-90%% penumbra [%.2f, %.2f], %.2f m wide, want %.2f m", size, lo, hi, hi-lo, want)
+		if r := (hi - lo) / want; r < 0.7 || r > 1.3 {
+			t.Errorf("size %g: penumbra %.2f m wide, want within 30%% of %.2f m", size, hi-lo, want)
+		}
+	}
+	if !(widths[2.4] > 3*widths[0.4]) {
+		t.Fatalf("penumbra widths %.2f m (size 0.4) and %.2f m (size 2.4): want the larger light's over three times as wide", widths[0.4], widths[2.4])
+	}
+}

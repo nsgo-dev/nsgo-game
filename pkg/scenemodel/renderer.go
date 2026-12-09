@@ -643,7 +643,7 @@ func featuresShaderPreludeWGSL(fallback, colored bool) string {
 // ShaderWGSL is the clustered-lighting shader module Renderer draws with in ShadingLit on devices with storage buffers: render3d metallic-roughness PBR lighting with directional/point/spot lights, clustered local lights, optional directional/point/spot shadows, per-object reflection probes and light probe SH irradiance (falling back to scene sky IBL), distance and height fog, exposure, tone mapping, and a base color texture.
 var ShaderWGSL = shaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL
 
-// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
+// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them and the prelude's comment lines keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var featureUnusedWGSLFunctions = []string{
 	"pbr_brdf_clearcoat",
 	"shade_pbr_clearcoat_layered_spots",
@@ -651,12 +651,15 @@ var featureUnusedWGSLFunctions = []string{
 	"shade_pbr_clustered_clearcoat_layered_spots",
 	"evaluate_probe_ibl_clearcoat",
 	"shade_pbr_clustered_layered_spots_ao",
+	"shade_pbr_layered_spots_ao",
+	"cluster_light_radiance_shadowed",
+	"pbr_brdf",
 }
 
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
-	return stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...) +
-		render3d.MaterialFeaturesWGSL + "\n" +
-		render3d.ClusteredFeaturesWGSL(fallback) + "\n" +
+	return stripWGSLCommentLines(stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...)+
+		render3d.MaterialFeaturesWGSL+"\n"+
+		render3d.ClusteredFeaturesWGSL(fallback)+"\n") +
 		`@group(3) @binding(8) var<uniform> mat_features: MaterialFeatureUniform;
 `
 }
@@ -2419,7 +2422,7 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 				dirCascades = l.Doc.Shadow.Cascades
 			}
 			wantDirShadow = true
-		case sceneformat.LightSpot:
+		case sceneformat.LightSpot, sceneformat.LightArea:
 			wantSpotShadow = true
 		case sceneformat.LightPoint:
 			wantPtShadow = true
@@ -4181,23 +4184,42 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			}
 		}
 		if spotCount > 0 && r.spotShadow != nil {
-			var clampedSpots [render3d.MaxShadowedSpotLights]render3d.SpotLight
-			near := r.spotShadow.Config().Near
+			cfg := r.spotShadow.Config()
+			near := cfg.Near
+			u := render3d.SpotShadowAtlasUniform{TileCount: uint32(spotCount)}
+			var tileErr error
 			for i := range spotCount {
-				sl := spotLs[i].light
-				if sl.OuterConeAngle > render3d.MaxSpotShadowConeAngle {
-					sl.OuterConeAngle = render3d.MaxSpotShadowConeAngle
-					if sl.InnerConeAngle >= sl.OuterConeAngle {
-						sl.InnerConeAngle = max(sl.OuterConeAngle-0.01, 0)
+				var t render3d.SpotShadowAtlasTileUniform
+				var err error
+				if spotLs[i].isArea {
+					al := spotLs[i].area
+					if al.Range > 0 && al.Range <= near {
+						al.Range = near + 0.01
 					}
+					t, err = render3d.NewAreaShadowAtlasTile(al, cfg, i)
+				} else {
+					sl := spotLs[i].light
+					if sl.OuterConeAngle > render3d.MaxSpotShadowConeAngle {
+						sl.OuterConeAngle = render3d.MaxSpotShadowConeAngle
+						if sl.InnerConeAngle >= sl.OuterConeAngle {
+							sl.InnerConeAngle = max(sl.OuterConeAngle-0.01, 0)
+						}
+					}
+					if sl.Range > 0 && sl.Range <= near {
+						sl.Range = near + 0.01
+					}
+					t, err = render3d.NewSpotShadowAtlasTile(sl, cfg, i)
 				}
-				if sl.Range > 0 && sl.Range <= near {
-					sl.Range = near + 0.01
+				if err != nil {
+					tileErr = err
+					break
 				}
-				clampedSpots[i] = sl
+				u.Tiles[i] = t
 			}
-			if err := r.spotShadow.Update(writeDev, clampedSpots[:spotCount]); err == nil {
-				u := r.spotShadow.Uniforms()
+			if tileErr == nil {
+				tileErr = r.spotShadow.UpdateUniform(writeDev, u)
+			}
+			if tileErr == nil {
 				for i := range spotCount {
 					u.Tiles[i].DepthBias, u.Tiles[i].NormalBias = localShadowBias(u.Tiles[i].DepthBias, u.Tiles[i].NormalBias, spotLs[i].settings)
 					u.Tiles[i].InvResolution *= shadowPCFSpacing(spotLs[i].settings)

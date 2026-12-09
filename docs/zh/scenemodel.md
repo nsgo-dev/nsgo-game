@@ -446,7 +446,7 @@ pass.End()
 
 `RendererOptions.ShadowResolution` 设定方向光阴影贴图与 2x2 聚光阴影图集中每个瓦片的宽高（单位为纹素，0 表示 `scenemodel.DefaultShadowResolution`，即 512），`RendererOptions.PointShadowResolution` 设定点光阴影贴图六个面中每个面的宽高（0 表示 `scenemodel.DefaultPointShadowResolution`，即 256）。非零值必须是 `[render3d.MinShadowResolution, render3d.MaxShadowResolution]`（16 到 8192）内的 2 的幂，否则 `NewRenderer` 返回错误。`RenderStats.TextureBytes` 按贴图的实际尺寸计入（包括 2x2 聚光阴影图集的全部 4 个瓦片）。
 
-每帧的阴影贴图按文档顺序跟随最多 `render3d.MaxShadowedSpotLights`（4）盏可见且启用的投射阴影聚光灯（`Built.ShadowedSpotLights`），以及第一盏可见且启用的投射阴影方向光与第一盏点光源（`Built.ShadowLights`），并分别读取每盏选中光源自己的 `shadow` 设置。超出上限的投射阴影光源仍正常照亮场景但不投射阴影；`Built.ShadowDiagnostics()` 会返回列出超限对象 ID 的结构化诊断，`Renderer.ShadowInfo()` 会报告各类光源的活跃瓦片数 `TileCount` 与丢弃数 `Dropped`，`assetcheck` 也会在场景中投射阴影的聚光灯超过 `render3d.MaxShadowedSpotLights` 时发出警告。值为零或省略时保留渲染器默认值：
+每帧的阴影贴图按文档顺序跟随最多 `render3d.MaxShadowedSpotLights`（4）盏可见且启用的投射阴影聚光灯与面光源，它们共用聚光阴影图集（`Built.ShadowedSpotLights` 列出其中的聚光灯），以及第一盏可见且启用的投射阴影方向光与第一盏点光源（`Built.ShadowLights`），并分别读取每盏选中光源自己的 `shadow` 设置。超出上限的投射阴影光源仍正常照亮场景但不投射阴影；`Built.ShadowDiagnostics()` 会返回列出超限对象 ID 的结构化诊断，`Renderer.ShadowInfo()` 会报告各类光源的活跃瓦片数 `TileCount` 与丢弃数 `Dropped`，`assetcheck` 也会在场景中投射阴影的聚光灯与面光源合计超过 `render3d.MaxShadowedSpotLights` 时发出警告。值为零或省略时保留渲染器默认值：
 
 | 字段 | 方向光 | 聚光 | 点光 |
 | --- | --- | --- | --- |
@@ -521,7 +521,8 @@ world.Root().RemoveChild(projNode)
 
 - **`size: [width, height]`**：必填、有限且为正，分别表示沿局部 X 的宽度和沿局部 Y 的高度（世界单位），运行时会乘以对象世界缩放 X、Y 的绝对值。`directional`、`point` 与 `spot` 光源禁止设置该字段。
 - **强度约定**：`intensity` 采用与 `point` 光源相同的总光量约定并均匀分布在整个矩形上（`radiance = intensity / area`），因此小面积面光源在远处沿法线观察时与同 `intensity` 的点光源乘以发射面余弦一致。`color`、`temperature`、`range` 和 `lightMask` 的行为与点光源相同。
-- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig` 或阴影槽位），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。当前仅支持矩形形状；在后续支持落地前，面光源拒绝 `innerCone`、`outerCone`、`projector` 和 `shadows: true`。`bake: static` 会像其他静态光源一样把面光源烘焙进光照贴图并移出实时光照，`lightbake.RenderCamera` 也会路径追踪面光源；两者都带柔和阴影（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。
+- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig`），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。当前仅支持矩形形状；面光源拒绝 `innerCone` 和 `projector`。
+- **阴影**：`shadows: true` 把光源的阴影渲染到聚光阴影图集的一个瓦片中，与投射阴影的聚光灯共用同样的 4 个瓦片，并用百分比渐近软阴影（PCSS）过滤，因此半影随 `size` 以及遮挡体到受光面的距离变宽，并与 `lightbake.RenderCamera` 的路径追踪结果一致。瓦片沿光源法线方向覆盖两倍 `outerCone` 的视场（默认 60°，最大略小于 90°），该锥体之外的受光面照常受光而没有阴影；未开启阴影的面光源拒绝 `outerCone`。背向矩形中心但朝向其边缘的表面，以及宽度远小于光源的细长遮挡体，会比路径追踪结果更暗或出现条带。`bake: static` 会像其他静态光源一样把面光源烘焙进光照贴图并移出实时光照，`lightbake.RenderCamera` 也会路径追踪面光源；两者都带柔和阴影（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。
 
 ### 各目标平台光源上限
 

@@ -144,6 +144,19 @@ func TestCheckSceneDirectionalAndHiddenAndInstancedLightCaps(t *testing.T) {
 	if p := rep5Spots.Problems[0]; p.Object != "spot_5" || p.Line <= 0 || !strings.Contains(p.Message, "warning:") || !strings.Contains(p.Message, "1 lit without shadows") {
 		t.Errorf("unexpected 5-shadow-spot problem: %+v", p)
 	}
+
+	// Shadowed area lights take tiles from the same atlas: three spots and two area lights warn at the second area light.
+	mixed := buildSpotShadows(3) + "      - id: area_1\n        light:\n          kind: area\n          size: [1, 1]\n          shadows: true\n      - id: area_2\n        light:\n          kind: area\n          size: [1, 1]\n          shadows: true\n"
+	repMixed, err := assetcheck.Check(fstest.MapFS{"scenes/mixed.scene.yaml": {Data: []byte(mixed)}})
+	if err != nil {
+		t.Fatalf("Check shadowed spots and area lights: %v", err)
+	}
+	if len(repMixed.Problems) != 1 {
+		t.Fatalf("3 shadowed spots and 2 shadowed area lights got %d problems, want 1: %+v", len(repMixed.Problems), repMixed.Problems)
+	}
+	if p := repMixed.Problems[0]; p.Object != "area_2" || !strings.Contains(p.Message, "5 shadow-casting spot and area lights") || !strings.Contains(p.Message, "1 lit without shadows") {
+		t.Errorf("unexpected mixed shadow atlas problem: %+v", p)
+	}
 }
 
 func TestAreaLightReproAcceptedAndCountedAsLocal(t *testing.T) {

@@ -404,7 +404,7 @@ func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
 		t.Fatalf("penumbra samples %d (size 0.4) and %d (size 2.4): want the larger light's penumbra over three times as wide", ps, pl)
 	}
 
-	// The rasterizer shades area lights without shadows, so compare where the cube does not shadow the floor, averaging 3x3 pixels. Its specular term is Karis' representative-point approximation, which accounts for the few percent left.
+	// The scene leaves the light's shadows off, so the rasterizer is compared only where the cube does not shadow the floor, averaging 3x3 pixels. Its specular term is Karis' representative-point approximation, which accounts for the few percent left.
 	traced := render(2.4, 60, true)
 	built := buildCornerScene(t, fmt.Sprintf(areaShadowSceneYAML, 2.4, 2.4, 60.0))
 	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
@@ -430,6 +430,89 @@ func TestRenderCameraAreaLightShadowAndIntensity(t *testing.T) {
 		if d := tr/r - 1; d > 0.04 || d < -0.04 {
 			t.Errorf("floor at %v: pathtrace %.4f, raster %.4f: want within 4%%", p, tr/9, r/9)
 		}
+	}
+}
+
+// TestRasterAreaLightShadowMatchesPathTrace checks that the rasterizer's soft shadow of an area light with shadows: true widens with the light's size and follows the path-traced penumbra across the floor past the cube (issue #3761).
+func TestRasterAreaLightShadowMatchesPathTrace(t *testing.T) {
+	const w, h = 160, 160
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 10}, 8, 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1})
+	luminance := func(c math3d.Vec3) float32 { return 0.2126*c.X + 0.7152*c.Y + 0.0722*c.Z }
+	pixel := func(p math3d.Vec3) (int, int) {
+		s, _, ok := cam.WorldToScreen(p, w, h)
+		if !ok {
+			t.Fatalf("%v is off screen", p)
+		}
+		return int(s.X), int(s.Y)
+	}
+	scene := func(size float32, withCube bool) *scenemodel.Built {
+		t.Helper()
+		yaml := strings.Replace(fmt.Sprintf(areaShadowSceneYAML, size, size, 60.0), "          intensity: 60\n", "          intensity: 60\n          shadows: true\n", 1)
+		built := buildCornerScene(t, yaml)
+		built.Objects["cube"].SetVisible(withCube)
+		return built
+	}
+	raster := func(size float32, withCube bool) func(math3d.Vec3) float32 {
+		t.Helper()
+		ir, err := scenemodel.NewImageRenderer(scene(size, withCube), scenemodel.RenderImageOptions{Width: w, Height: h, HDR: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ir.Close()
+		img, err := ir.RenderLinear(cam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(p math3d.Vec3) float32 {
+			x, y := pixel(p)
+			c := img.At(x, y)
+			return luminance(math3d.Vec3{X: c[0], Y: c[1], Z: c[2]})
+		}
+	}
+	traced := func(size float32, withCube bool) func(math3d.Vec3) float32 {
+		t.Helper()
+		img, err := lightbake.RenderCamera(scene(size, withCube), cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 128, DirectOnly: true, Seed: 11})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func(p math3d.Vec3) float32 {
+			x, y := pixel(p)
+			return luminance(img.At(x, y))
+		}
+	}
+	// profile samples the floor's shadowed / bare ratio every 2.5 cm along +X past the cube's edge, and counts the samples between 10% and 90% as the penumbra.
+	profile := func(render func(float32, bool) func(math3d.Vec3) float32, size float32) ([]float32, int) {
+		shadowed, bare := render(size, true), render(size, false)
+		var ratios []float32
+		n := 0
+		for x := float32(0.55); x <= 2.5; x += 0.025 {
+			p := math3d.Vec3{X: x}
+			v := shadowed(p) / bare(p)
+			ratios = append(ratios, v)
+			if v > 0.1 && v < 0.9 {
+				n++
+			}
+		}
+		return ratios, n
+	}
+	var widths [2]int
+	for i, size := range []float32{0.4, 2.4} {
+		r, rn := profile(raster, size)
+		p, pn := profile(traced, size)
+		var diff float32
+		for j := range r {
+			diff += max(r[j]-p[j], p[j]-r[j])
+		}
+		diff /= float32(len(r))
+		t.Logf("size %g: penumbra samples raster %d, path trace %d; mean |raster - path trace| %.3f", size, rn, pn, diff)
+		if diff > 0.08 {
+			t.Errorf("size %g: the raster shadow profile differs from the path trace by %.3f on average, want at most 0.08", size, diff)
+		}
+		widths[i] = rn
+	}
+	if !(widths[1] > 3*widths[0] && widths[0] > 0) {
+		t.Fatalf("raster penumbra samples %d (size 0.4) and %d (size 2.4): want the larger light's penumbra over three times as wide", widths[0], widths[1])
 	}
 }
 

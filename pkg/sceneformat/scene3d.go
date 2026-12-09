@@ -76,7 +76,7 @@ type LightDoc struct {
 	Size [2]float32 `yaml:"size,omitempty"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
-	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. Refused on non-spot lights.
+	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. On an area light with shadows it is instead the half-angle of the cone its shadow covers (nil defaults to 60), and surfaces outside it are lit unshadowed. Refused on other lights.
 	OuterCone *float32 `yaml:"outerCone,omitempty" schema:"exclusiveMinimum=0,maximum=90"`
 	// Shadows enables shadow casting for this light; refused on area lights until area shadows are supported.
 	Shadows bool `yaml:"shadows,omitempty"`
@@ -1428,9 +1428,6 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		if !isFinite(l.Size[0]) || !isFinite(l.Size[1]) || l.Size[0] <= 0 || l.Size[1] <= 0 {
 			return fieldErr(at(lp, "size"), "sceneformat: %s area light size %v must be finite and positive", where, l.Size)
 		}
-		if l.Shadows {
-			return fieldErr(at(lp, "shadows"), "sceneformat: %s area light shadows are not supported yet", where)
-		}
 	} else if !isFinite(l.Size[0]) || !isFinite(l.Size[1]) || l.Size[0] != 0 || l.Size[1] != 0 {
 		return fieldErr(at(lp, "size"), "sceneformat: %s %s light cannot set size", where, l.Kind)
 	}
@@ -1469,8 +1466,11 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		if l.InnerCone != 0 {
 			return fieldErr(at(lp, "innerCone"), "sceneformat: %s %s light cannot set innerCone", where, l.Kind)
 		}
-		if l.OuterCone != nil {
+		if l.OuterCone != nil && l.Kind != LightArea {
 			return fieldErr(at(lp, "outerCone"), "sceneformat: %s %s light cannot set outerCone", where, l.Kind)
+		}
+		if l.OuterCone != nil && !l.Shadows {
+			return fieldErr(at(lp, "outerCone"), "sceneformat: %s area light outerCone only shapes its shadow; set shadows: true or remove outerCone", where)
 		}
 	} else if l.InnerCone >= l.EffectiveOuterCone() {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s spot light innerCone %v must be less than outerCone %v", where, l.InnerCone, l.EffectiveOuterCone())

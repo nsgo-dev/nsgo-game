@@ -85,6 +85,9 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 			cookie = sample_spot_cookie(world_pos, light.cookie_view_proj, light.cookie_uv_rect);
 		}
 	}
+	if (light.dir_kind.w > 1.5) {
+		svis = cluster_light_shadow_vis(light, spot_vis);
+	}
 	let ndl = clamp(dot(n, l), 0.0, 1.0) * clamp(svis, 0.0, 1.0);
 	if (atten <= 0.0 || ndl <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);

@@ -416,7 +416,7 @@ fn cluster_light_radiance_features_shadowed(
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	if (light.dir_kind.w > 1.5) {
-		return area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness);
+		return area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness) * cluster_light_shadow_vis(light, spot_vis);
 	}
 	let to_light = light.pos_range.xyz - world_pos;
 	let dist_sq = dot(to_light, to_light);
