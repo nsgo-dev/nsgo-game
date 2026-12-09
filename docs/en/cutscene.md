@@ -761,7 +761,7 @@ app.Progress("id:cutscene", 3*time.Second, 3*time.Second) // done gets Finished
 
 ## Exporting a 3D timeline cutscene to GLB
 
-`cutscene.SampleGLTFAnimation(player, built, fps)` samples a 3D `TimelinePlayer` at a fixed frame rate (`fps` in `1..240`) and returns a `scenemodel.GLBAnimation` that `scenemodel.EncodeGLB` embeds into a deterministic `.glb` file:
+`cutscene.SampleGLTFAnimation(player, built, fps)` samples a 3D `TimelinePlayer` at a fixed frame rate (`fps` in `1..240`) and returns a `scenemodel.GLBAnimation` that `scenemodel.ExportGLB` (through `ExportOptions.Animations`, with the scene's skins and textures) or `scenemodel.EncodeGLB` embeds into a deterministic `.glb` file:
 
 ```go
 anim, err := cutscene.SampleGLTFAnimation(tl, built3D, 30)

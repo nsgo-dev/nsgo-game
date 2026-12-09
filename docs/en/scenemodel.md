@@ -513,9 +513,9 @@ A version 4 object `light` with `kind: area` defines a one-sided rectangular emi
 
 ## Exporting to GLB
 
-`pkg/scenemodel` offers two deterministic binary glTF 2.0 (`.glb`) exporters: `ExportGLB` for static or posed drawable scenes with embedded PBR textures, glTF skins, optional flattening and a skip report, and `EncodeGLB` for full scene hierarchies with cameras and sampled `LINEAR` animations (such as timeline cutscenes).
+`pkg/scenemodel` offers two deterministic binary glTF 2.0 (`.glb`) exporters: `ExportGLB` writes an asset with embedded PBR textures, glTF skins, cameras and sampled `LINEAR` animations (such as timeline cutscenes), with optional flattening and a skip report, and `EncodeGLB` writes every node of the scene hierarchy with cameras and sampled animations but without textures or skins.
 
-### Static and posed scenes (`ExportGLB`)
+### Skinned, mapped and animated assets (`ExportGLB`)
 
 `scenemodel.ExportGLB(built, w, opts)` writes a built scene to `w` as a deterministic binary glTF 2.0 (`.glb`) asset using each `scene3d.Node`'s live transform, so exporting after `cutscene.TimelinePlayer.Seek` writes the posed scene rather than the authored defaults:
 
@@ -529,13 +529,28 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 
 - **Nodes and hierarchy**: every visible, enabled node that draws geometry (and any ancestor or joint node needed to carry its transform or skin) is written in document order with its current local `translation`, `rotation` and `scale`. Hidden or disabled nodes (including hidden layers) are skipped by default, matching `Built.AppendDrawItems` (except joint nodes referenced by an exported skinned drawable, which are always retained so skins stay valid); set `ExportOptions.IncludeHidden` to include hidden drawables too. Set `ExportOptions.Flatten` to bake each drawable and joint node's world matrix into a single-level list of root nodes (returning an error wrapping `scene3d.ErrNotDecomposable` when a node has shear that cannot be represented as glTF TRS).
 - **Geometry, skins and instancing**: primitives (`mesh`), CSG results, glTF models (including skinned models with live joint poses and default morph weights), envelope-skinned scene objects (`ObjectDoc.Skin`), and grid map instances are exported as triangle meshes with `POSITION`, `NORMAL`, `TEXCOORD_0`, indices, and optional `TANGENT`, `COLOR_0`, `JOINTS_0` (`UNSIGNED_BYTE` for up to 256 joints, `UNSIGNED_SHORT` above) and `WEIGHTS_0`. Each exported skin writes a glTF `skins` entry with `joints`, `inverseBindMatrices`, and an optional common `skeleton` root, and attaches `skin` to the referencing mesh node. Parts sharing a `MeshID` (and skinning/color attributes) share their binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Only LOD level 0 is written.
-- **Materials and textures**: one glTF material is emitted per `MaterialID` with `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor` (using `KHR_materials_emissive_strength` when any channel exceeds 1), `alphaMode`, `alphaCutoff` (for `render3d.AlphaMask`), and `doubleSided`. Decoded `BaseColorTexture`, `MetallicRoughnessTexture`, `NormalTexture` (with `scale`), `OcclusionTexture` (with `strength`), and `EmissiveTexture` images (PNG or JPEG) are embedded as lossless, deduplicated PNGs (so a shared ORM map is embedded once and referenced by both `metallicRoughnessTexture` and `occlusionTexture`) with their samplers (filter, mipmap and wrap modes) and `KHR_texture_transform` when `Material.UVTransform` is non-identity.
-- **Determinism**: exporting the same `Built` twice produces byte-identical output with 4-byte-aligned GLB chunks and stable ordering.
-- **Reported omissions (`ExportReport.Skipped`)**: when `ExportOptions.Report` is non-nil, `ExportGLB` records counts of exported nodes, meshes, materials, textures and skins alongside every intentionally omitted item in `Skipped`: KTX2-only textures (`ktx2_texture`), standalone `RoughnessTexture` maps without a composed metallic-roughness texture (`roughness_texture`), custom shader materials (`shader_material`), material UV transforms without an exported texture (`uv_transform`), coarser LODs (`lod`), baked lightmaps (`lightmap`), and out-of-scope scene objects (`camera`, `light`, `terrain`, `decal`, `fog_volume`, `particles3d`, `reflection_probe`, `light_probe_grid`).
+- **Materials and textures**: one glTF material is emitted per `MaterialID` with `baseColorFactor`, `metallicFactor`, `roughnessFactor`, `emissiveFactor` (using `KHR_materials_emissive_strength` when any channel exceeds 1), `alphaMode`, `alphaCutoff` (for `render3d.AlphaMask`), `doubleSided`, `KHR_materials_unlit` for an unlit material, and `KHR_materials_transmission` (`transmissionFactor`, always written, and `transmissionTexture`) when `Material.Transmission` is above 0 or `TransmissionTexture` is set. Decoded `BaseColorTexture`, `MetallicRoughnessTexture`, `NormalTexture` (with `scale`), `OcclusionTexture` (with `strength`), `EmissiveTexture` and `TransmissionTexture` images (PNG or JPEG) are embedded as lossless, deduplicated PNGs (so a shared ORM map is embedded once and referenced by both `metallicRoughnessTexture` and `occlusionTexture`) with their samplers (filter, mipmap and wrap modes) and `KHR_texture_transform` when `Material.UVTransform` is non-identity. A `RoughnessTexture` without a `MetallicRoughnessTexture` is composed into a metallic-roughness PNG, its red channel as roughness in green and 255 in blue, so `metallicFactor` alone carries the metalness.
+- **Animations (`ExportOptions.Animations`)**: sampled clips, such as those `cutscene.SampleGLTFAnimation` returns, are written as glTF animations with one shared time input and `LINEAR` `translation`, `rotation` and `scale` channels on the exported nodes. A clip that moves skin joints plays on the exported skin. An animated node is exported with its ancestors even when it draws nothing; a channel on a hidden or disabled node that is not a skin joint is left out and reported as `animation_channel`. A clip's `CameraNode` (such as `cutscene_camera`) is written once per name as an extra root node with its glTF camera, and a channel without a `Node` resolves its `NodeName` against those camera nodes, then `Built.Objects` IDs, then exported node names. Invalid clips (no or unordered times, sample counts that do not match, duplicate channels, unknown names) are errors, as in `EncodeGLB`. Animations cannot be combined with `Flatten`, because their channels hold local transforms.
+- **Cameras (`ExportOptions.Cameras`)**: each visible, enabled entry in `Built.Cameras` is written as a perspective or orthographic glTF camera on its node, which is exported with its ancestors (or, with `Flatten`, as a root node with its world transform). Without the option, cameras are reported as skipped.
+- **Determinism**: exporting the same `Built` and options twice produces byte-identical output with 4-byte-aligned GLB chunks and stable ordering. With `Animations` and `Cameras` unset, the output is the same as without them.
+- **Reported omissions (`ExportReport.Skipped`)**: when `ExportOptions.Report` is non-nil, `ExportGLB` records counts of exported nodes, meshes, materials, textures, skins, cameras and animations alongside every intentionally omitted item in `Skipped`: KTX2-only textures (`ktx2_texture`), custom shader materials (`shader_material`), material UV transforms without an exported texture (`uv_transform`), coarser LODs (`lod`), baked lightmaps (`lightmap`), animation channels on hidden nodes (`animation_channel`), and out-of-scope scene objects (`camera` without `ExportOptions.Cameras`, `light`, `terrain`, `decal`, `fog_volume`, `particles3d`, `reflection_probe`, `light_probe_grid`).
 
-### Animated scenes and cameras (`EncodeGLB`)
+A skinned, normal-mapped character, its camera and a cutscene clip export in one call:
 
-`scenemodel.EncodeGLB(built, opts)` encodes a built 3D scene into a deterministic binary glTF 2.0 (`.glb`) asset with cameras and optional sampled animations:
+```go
+anim, err := cutscene.SampleGLTFAnimation(player, built, 30)
+if err != nil {
+	return err
+}
+err = scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{
+	Animations: []scenemodel.GLBAnimation{anim},
+	Cameras:    true,
+})
+```
+
+### Whole scene hierarchies without textures (`EncodeGLB`)
+
+`scenemodel.EncodeGLB(built, opts)` encodes every node of a built 3D scene into a deterministic binary glTF 2.0 (`.glb`) asset with cameras and optional sampled animations, but no textures or skins; use `ExportGLB` for an asset that needs them:
 
 ```go
 glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{

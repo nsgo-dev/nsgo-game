@@ -513,9 +513,9 @@ world.Root().RemoveChild(projNode)
 
 ## 导出为 GLB
 
-`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 用于导出带内嵌 PBR 纹理、glTF 蒙皮、可选扁平化与未导出项报告的静态或定格绘制场景；`EncodeGLB` 用于导出完整节点层级、相机与采样 `LINEAR` 动画（例如时间轴过场动画）。
+`pkg/scenemodel` 提供两个确定性的二进制 glTF 2.0（`.glb`）导出器：`ExportGLB` 写出带内嵌 PBR 纹理、glTF 蒙皮、相机与采样 `LINEAR` 动画（例如时间轴过场动画）的资源，支持可选扁平化与未导出项报告；`EncodeGLB` 写出场景层级中的每个节点以及相机与采样动画，但不含纹理与蒙皮。
 
-### 静态与定格场景（`ExportGLB`）
+### 蒙皮、贴图与动画资源（`ExportGLB`）
 
 `scenemodel.ExportGLB(built, w, opts)` 将已构建的场景按各 `scene3d.Node` 当前的实时变换写入 `w`，生成确定性的二进制 glTF 2.0（`.glb`）资源；因此在 `cutscene.TimelinePlayer.Seek` 之后导出会写入定格后的姿势，而不是文件里编写的初始变换：
 
@@ -529,13 +529,28 @@ if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Report: &re
 
 - **节点与层级**：按文档顺序为每个可见且启用的绘制节点（以及承载其变换或蒙皮所需的祖先节点与关节节点）写出当前的局部 `translation`、`rotation` 与 `scale`。默认跳过隐藏或禁用的节点（包括隐藏图层），与 `Built.AppendDrawItems` 一致（被已导出蒙皮对象引用的关节节点仍会保留以保证蒙皮有效）；设置 `ExportOptions.IncludeHidden` 可一并导出隐藏的绘制对象。设置 `ExportOptions.Flatten` 可将每个绘制节点与关节节点的世界矩阵烘焙到单层根节点列表中（若节点存在无法表示为 glTF TRS 的切变，则返回包装 `scene3d.ErrNotDecomposable` 的错误）。
 - **几何体、蒙皮与实例化**：基本体（`mesh`）、CSG 结果、glTF 模型（包含带实时关节姿势的蒙皮模型及默认变形权重）、包络蒙皮场景对象（`ObjectDoc.Skin`）和网格地图实例都会导出为三角形网格，包含 `POSITION`、`NORMAL`、`TEXCOORD_0`、索引，以及存在时的 `TANGENT`、`COLOR_0`、`JOINTS_0`（关节数不超过 256 时使用 `UNSIGNED_BYTE`，超过时使用 `UNSIGNED_SHORT`）与 `WEIGHTS_0`。每个导出的蒙皮会写出一条 glTF `skins` 记录（包含 `joints`、`inverseBindMatrices` 及可选的公共 `skeleton` 根节点），并在对应网格节点上关联 `skin`。共用同一 `MeshID`（及蒙皮/顶点色属性）的部件共用二进制顶点与索引访问器，部件和材质完全相同的绘制对象共用一个 glTF 网格。仅导出 LOD 0。
-- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）与 `doubleSided`。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture`、`MetallicRoughnessTexture`、`NormalTexture`（含 `scale`）、`OcclusionTexture`（含 `strength`）与 `EmissiveTexture` 会无损编码为去重后的 PNG 内嵌（共享的 ORM 贴图仅嵌入一次并由 `metallicRoughnessTexture` 与 `occlusionTexture` 共用），保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。
-- **确定性**：对同一 `Built` 重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。
-- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质、纹理与蒙皮数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、未合成到金属粗糙度贴图中的独立 `RoughnessTexture`（`roughness_texture`）、自定义着色器材质（`shader_material`）、缺少已导出纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）以及超出范围的场景对象（`camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
+- **材质与纹理**：每个 `MaterialID` 输出一个 glTF 材质，携带 `baseColorFactor`、`metallicFactor`、`roughnessFactor`、`emissiveFactor`（任一通道大于 1 时附带 `KHR_materials_emissive_strength`）、`alphaMode`、`alphaCutoff`（用于 `render3d.AlphaMask`）、`doubleSided`，无光照材质附带 `KHR_materials_unlit`，`Material.Transmission` 大于 0 或设置了 `TransmissionTexture` 时附带 `KHR_materials_transmission`（始终写出 `transmissionFactor`，以及 `transmissionTexture`）。带有已解码 `Image`（PNG 或 JPEG）的 `BaseColorTexture`、`MetallicRoughnessTexture`、`NormalTexture`（含 `scale`）、`OcclusionTexture`（含 `strength`）、`EmissiveTexture` 与 `TransmissionTexture` 会无损编码为去重后的 PNG 内嵌（共享的 ORM 贴图仅嵌入一次并由 `metallicRoughnessTexture` 与 `occlusionTexture` 共用），保留其采样器（过滤、多级渐远与寻址模式），并在 `Material.UVTransform` 非单位变换时附带 `KHR_texture_transform`。没有 `MetallicRoughnessTexture` 的 `RoughnessTexture` 会合成为一张金属粗糙度 PNG：其红色通道作为粗糙度写入绿色通道，蓝色通道为 255，金属度完全由 `metallicFactor` 表示。
+- **动画（`ExportOptions.Animations`）**：采样剪辑（例如 `cutscene.SampleGLTFAnimation` 的返回值）写为 glTF 动画，共用一条时间输入，在导出的节点上写出 `LINEAR` 的 `translation`、`rotation` 与 `scale` 通道；驱动蒙皮关节的剪辑可直接在导出的蒙皮上播放。被动画驱动的节点即使不绘制任何内容，也会连同其祖先节点一起导出；目标为隐藏或禁用节点（且不是蒙皮关节）的通道不会写出，并记录为 `animation_channel`。剪辑的 `CameraNode`（如 `cutscene_camera`）按名称只写出一次，作为带 glTF 相机的额外根节点；没有 `Node` 的通道依次按这些相机节点、`Built.Objects` 的 ID、已导出节点的名称解析其 `NodeName`。无效剪辑（缺少时间或时间未递增、采样数不匹配、重复通道、未知名称）会返回错误，与 `EncodeGLB` 一致。动画通道记录的是局部变换，因此不能与 `Flatten` 同时使用。
+- **相机（`ExportOptions.Cameras`）**：`Built.Cameras` 中每个可见且启用的相机会作为透视或正交 glTF 相机写到其节点上，该节点连同祖先节点一起导出（使用 `Flatten` 时作为带世界变换的根节点）。不设置此选项时，相机记录为未导出。
+- **确定性**：对同一 `Built` 以相同选项重复导出得到逐字节一致的输出，遵循 4 字节对齐的 GLB 块格式与稳定排序。未设置 `Animations` 与 `Cameras` 时，输出与没有这两个选项时相同。
+- **未导出项报告（`ExportReport.Skipped`）**：当 `ExportOptions.Report` 非 nil 时，`ExportGLB` 会记录导出的节点、网格、材质、纹理、蒙皮、相机与动画数量，并在 `Skipped` 中列出所有有意未导出的项：仅 KTX2 纹理（`ktx2_texture`）、自定义着色器材质（`shader_material`）、缺少已导出纹理时的材质 UV 变换（`uv_transform`）、更粗糙的 LOD 级别（`lod`）、烘焙光照贴图（`lightmap`）、目标为隐藏节点的动画通道（`animation_channel`）以及超出范围的场景对象（未设置 `ExportOptions.Cameras` 时的 `camera`、`light`、`terrain`、`decal`、`fog_volume`、`particles3d`、`reflection_probe`、`light_probe_grid`）。
 
-### 动画场景与相机（`EncodeGLB`）
+一次调用即可导出带蒙皮与法线贴图的角色、其相机以及一段过场动画剪辑：
 
-`scenemodel.EncodeGLB(built, opts)` 将已构建的 3D 场景连同相机与可选采样动画编码为确定性的二进制 glTF 2.0（`.glb`）资源：
+```go
+anim, err := cutscene.SampleGLTFAnimation(player, built, 30)
+if err != nil {
+	return err
+}
+err = scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{
+	Animations: []scenemodel.GLBAnimation{anim},
+	Cameras:    true,
+})
+```
+
+### 不含纹理的完整场景层级（`EncodeGLB`）
+
+`scenemodel.EncodeGLB(built, opts)` 将已构建 3D 场景的每个节点连同相机与可选采样动画编码为确定性的二进制 glTF 2.0（`.glb`）资源，但不含纹理与蒙皮；需要它们的资源请使用 `ExportGLB`：
 
 ```go
 glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{

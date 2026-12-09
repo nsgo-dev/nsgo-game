@@ -1205,9 +1205,9 @@ layers:
 	if len(loaded.Materials) != 4 {
 		t.Fatalf("materials = %d, want 4", len(loaded.Materials))
 	}
-	// Images: albedo, orm (shared for MR+occ), normal, emissive, split MR, occ_only = 6 unique images.
-	if len(loaded.Images) != 6 {
-		t.Fatalf("images = %d, want 6 (ORM shared across MR and occlusion)", len(loaded.Images))
+	// Images: albedo, orm (shared for MR+occ), normal, emissive, split MR, raw_rough composed into MR, occ_only = 7 unique images.
+	if len(loaded.Images) != 7 {
+		t.Fatalf("images = %d, want 7 (ORM shared across MR and occlusion)", len(loaded.Images))
 	}
 	if report.Textures != len(loaded.Textures) {
 		t.Fatalf("report.Textures = %d, want %d", report.Textures, len(loaded.Textures))
@@ -1276,27 +1276,29 @@ layers:
 		t.Fatalf("KtxORM unexpectedly exported textures: %+v", m2)
 	}
 
-	// Verify Material 3 (custom_occ): OcclusionStrength 0.45 and standalone RoughnessTexture skipped.
+	// Verify Material 3 (custom_occ): OcclusionStrength 0.45 and standalone RoughnessTexture composed into a metallic-roughness map (red channel as roughness in green, metalness left to metallicFactor).
 	m3 := loaded.Materials[3]
 	if m3.OcclusionTexture == nil || math.Abs(float64(m3.OcclusionTexture.Strength-0.45)) > 1e-5 {
 		t.Fatalf("custom_occ occlusionTexture = %+v, want strength 0.45", m3.OcclusionTexture)
 	}
 	checkTexPixel("occ_only", m3.OcclusionTexture, occOnlyColor)
+	if m3.MetallicRoughnessTexture == nil {
+		t.Fatal("custom_occ standalone roughness texture was not exported")
+	}
+	checkTexPixel("raw_rough_mr", m3.MetallicRoughnessTexture, color.NRGBA{R: 255, G: occOnlyColor.R, B: 255, A: 255})
 
-	// Verify report.Skipped: exactly one ktx2_texture (for shared KTX2 ORM) and one roughness_texture (for standalone RoughnessTexture).
-	var ktxSkips, roughSkips int
+	// Verify report.Skipped: exactly one ktx2_texture (for shared KTX2 ORM).
+	var ktxSkips int
 	for _, s := range report.Skipped {
 		switch s.Kind {
 		case "ktx2_texture":
 			ktxSkips++
-		case "roughness_texture":
-			roughSkips++
 		default:
 			t.Errorf("unexpected skipped entry: %+v", s)
 		}
 	}
-	if ktxSkips != 1 || roughSkips != 1 {
-		t.Fatalf("skipped counts ktx2=%d roughness=%d, want 1 and 1 (got %+v)", ktxSkips, roughSkips, report.Skipped)
+	if ktxSkips != 1 {
+		t.Fatalf("skipped ktx2 count = %d, want 1 (got %+v)", ktxSkips, report.Skipped)
 	}
 
 	// Verify glTF 2.0 JSON invariants: image bufferViews omit target, bufferViews are 4-byte aligned.

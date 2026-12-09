@@ -33,23 +33,29 @@ type ExportOptions struct {
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
 	Report *ExportReport
+	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation and scale channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. Animations cannot be combined with Flatten, because their channels hold local transforms.
+	Animations []GLBAnimation
+	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
+	Cameras bool
 }
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
 type ExportReport struct {
-	// Nodes, Meshes, Materials, Textures, and Skins count the entities written to the GLB.
-	Nodes     int
-	Meshes    int
-	Materials int
-	Textures  int
-	Skins     int
-	// Skipped lists textures, material maps, LODs, lightmaps, and out-of-scope scene objects (such as cameras, lights, and terrains) that were not written into the GLB, in deterministic order.
+	// Nodes, Meshes, Materials, Textures, Skins, Cameras, and Animations count the entities written to the GLB.
+	Nodes      int
+	Meshes     int
+	Materials  int
+	Textures   int
+	Skins      int
+	Cameras    int
+	Animations int
+	// Skipped lists textures, material maps, LODs, lightmaps, animation channels, and out-of-scope scene objects (such as lights, terrains, and cameras unless ExportOptions.Cameras is set) that were not written into the GLB, in deterministic order.
 	Skipped []ExportSkipped
 }
 
 // ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "roughness_texture", "shader_material", "uv_transform", "lod", "lightmap", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "animation_channel", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -61,7 +67,9 @@ type ExportSkipped struct {
 //
 // Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. Only LOD level 0 is written.
 //
-// Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), and doubleSided. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), and EmissiveTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. KTX2-only textures, standalone RoughnessTexture without a composed metallic-roughness map, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (cameras, lights, terrains, decals, fog volumes, 3D particle emitters, and probes) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+//
+// opts.Animations adds sampled clips as glTF animations and opts.Cameras adds the scene's cameras; with both unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -159,6 +167,33 @@ type exportGLTFPBR struct {
 	MetallicRoughnessTexture *exportGLTFTextureInfo `json:"metallicRoughnessTexture,omitempty"`
 }
 
+type exportGLTFTransmission struct {
+	TransmissionFactor  float32                `json:"transmissionFactor"`
+	TransmissionTexture *exportGLTFTextureInfo `json:"transmissionTexture,omitempty"`
+}
+
+type exportGLTFAnimTarget struct {
+	Node int    `json:"node"`
+	Path string `json:"path"`
+}
+
+type exportGLTFAnimChannel struct {
+	Sampler int                  `json:"sampler"`
+	Target  exportGLTFAnimTarget `json:"target"`
+}
+
+type exportGLTFAnimSampler struct {
+	Input         int    `json:"input"`
+	Interpolation string `json:"interpolation"`
+	Output        int    `json:"output"`
+}
+
+type exportGLTFAnimation struct {
+	Name     string                  `json:"name,omitempty"`
+	Channels []exportGLTFAnimChannel `json:"channels"`
+	Samplers []exportGLTFAnimSampler `json:"samplers"`
+}
+
 type exportGLTFEmissiveStrength struct {
 	EmissiveStrength float32 `json:"emissiveStrength"`
 }
@@ -200,6 +235,7 @@ type exportGLTFNode struct {
 	Children    []int       `json:"children,omitempty"`
 	Skin        *int        `json:"skin,omitempty"`
 	Mesh        *int        `json:"mesh,omitempty"`
+	Camera      *int        `json:"camera,omitempty"`
 	Translation *[3]float32 `json:"translation,omitempty"`
 	Rotation    *[4]float32 `json:"rotation,omitempty"`
 	Scale       *[3]float32 `json:"scale,omitempty"`
@@ -216,12 +252,14 @@ type exportGLTFRoot struct {
 	Scene          int                    `json:"scene"`
 	Scenes         []exportGLTFScene      `json:"scenes"`
 	Nodes          []exportGLTFNode       `json:"nodes,omitempty"`
+	Cameras        []exportGLTFCamera     `json:"cameras,omitempty"`
 	Meshes         []exportGLTFMesh       `json:"meshes,omitempty"`
 	Skins          []exportGLTFSkin       `json:"skins,omitempty"`
 	Materials      []exportGLTFMaterial   `json:"materials,omitempty"`
 	Textures       []exportGLTFTexture    `json:"textures,omitempty"`
 	Samplers       []exportGLTFSampler    `json:"samplers,omitempty"`
 	Images         []exportGLTFImage      `json:"images,omitempty"`
+	Animations     []exportGLTFAnimation  `json:"animations,omitempty"`
 	Accessors      []exportGLTFAccessor   `json:"accessors,omitempty"`
 	BufferViews    []exportGLTFBufferView `json:"bufferViews,omitempty"`
 	Buffers        []exportGLTFBuffer     `json:"buffers,omitempty"`
@@ -273,6 +311,8 @@ type glbExporter struct {
 	materials   []exportGLTFMaterial
 	meshes      []exportGLTFMesh
 	skins       []exportGLTFSkin
+	cameras     []exportGLTFCamera
+	animations  []exportGLTFAnimation
 	nodes       []exportGLTFNode
 	rootNodes   []int
 	extUsed     map[string]bool
@@ -285,10 +325,13 @@ type glbExporter struct {
 	samplerCache map[exportSamplerKey]int
 	texCache     map[exportTexKey]int
 	skinCache    map[*Skin]int
+	roughMRCache map[*Texture]*Texture
 
 	exportedSkins     []*Skin
 	requiredJoints    map[*scene3d.Node]bool
+	requiredNodes     map[*scene3d.Node]bool
 	requiredAncestors map[*scene3d.Node]bool
+	cameraNodes       map[*scene3d.Node]*Camera
 	nodeIndex         map[*scene3d.Node]int
 	pendingNodeSkins  []pendingNodeSkin
 
@@ -315,14 +358,20 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		samplerCache:      make(map[exportSamplerKey]int),
 		texCache:          make(map[exportTexKey]int),
 		skinCache:         make(map[*Skin]int),
+		roughMRCache:      make(map[*Texture]*Texture),
 		requiredJoints:    make(map[*scene3d.Node]bool),
+		requiredNodes:     make(map[*scene3d.Node]bool),
 		requiredAncestors: make(map[*scene3d.Node]bool),
+		cameraNodes:       make(map[*scene3d.Node]*Camera),
 		nodeIndex:         make(map[*scene3d.Node]int),
 	}
 }
 
 func (e *glbExporter) build() error {
-	roots, err := e.prepareSkins(e.orderedExportRoots())
+	if e.opts.Flatten && len(e.opts.Animations) > 0 {
+		return errors.New("scenemodel: ExportOptions.Animations cannot be combined with Flatten, because animation channels hold local transforms")
+	}
+	roots, err := e.prepareRequiredNodes(e.orderedExportRoots())
 	if err != nil {
 		return err
 	}
@@ -347,6 +396,9 @@ func (e *glbExporter) build() error {
 	if err := e.exportSkins(); err != nil {
 		return err
 	}
+	if err := e.exportAnimations(); err != nil {
+		return err
+	}
 
 	e.recordSkippedSceneObjects()
 	e.align4()
@@ -355,6 +407,8 @@ func (e *glbExporter) build() error {
 	e.report.Materials = len(e.materials)
 	e.report.Textures = len(e.textures)
 	e.report.Skins = len(e.skins)
+	e.report.Cameras = len(e.cameras)
+	e.report.Animations = len(e.animations)
 	return nil
 }
 
@@ -375,12 +429,14 @@ func (e *glbExporter) write(w io.Writer) error {
 			Nodes: e.rootNodes,
 		}},
 		Nodes:       e.nodes,
+		Cameras:     e.cameras,
 		Meshes:      e.meshes,
 		Skins:       e.skins,
 		Materials:   e.materials,
 		Textures:    e.textures,
 		Samplers:    e.samplers,
 		Images:      e.images,
+		Animations:  e.animations,
 		Accessors:   e.accessors,
 		BufferViews: e.bufferViews,
 	}
@@ -515,7 +571,8 @@ func drawableHasSkin(d *Drawable) bool {
 	return false
 }
 
-func (e *glbExporter) prepareSkins(roots []*scene3d.Node) ([]*scene3d.Node, error) {
+// prepareRequiredNodes collects the exported skins and marks the nodes that must be exported even when nothing under them draws: skin joints, the nodes of exported cameras, and animated nodes. Each one's ancestors up to an export root are marked too, and a required node outside every root adds its topmost ancestor as a new root.
+func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.Node, error) {
 	seenSkins := make(map[*Skin]bool)
 	var collect func(n *scene3d.Node) error
 	collect = func(n *scene3d.Node) error {
@@ -543,7 +600,32 @@ func (e *glbExporter) prepareSkins(roots []*scene3d.Node) ([]*scene3d.Node, erro
 			return nil, err
 		}
 	}
-	if len(e.exportedSkins) == 0 {
+	var required []*scene3d.Node
+	for _, s := range e.exportedSkins {
+		for _, jn := range s.Joints {
+			e.requiredJoints[jn] = true
+			required = append(required, jn)
+		}
+	}
+	if e.opts.Cameras {
+		for _, c := range e.built.Cameras {
+			if c == nil || !e.nodeIncluded(c.Node) || e.cameraNodes[c.Node] != nil {
+				continue
+			}
+			e.cameraNodes[c.Node] = c
+			e.requiredNodes[c.Node] = true
+			required = append(required, c.Node)
+		}
+	}
+	for ai := range e.opts.Animations {
+		for _, ch := range e.opts.Animations[ai].Channels {
+			if ch.Node != nil && e.nodeIncluded(ch.Node) && !e.requiredNodes[ch.Node] {
+				e.requiredNodes[ch.Node] = true
+				required = append(required, ch.Node)
+			}
+		}
+	}
+	if len(required) == 0 {
 		return roots, nil
 	}
 
@@ -567,38 +649,35 @@ func (e *glbExporter) prepareSkins(roots []*scene3d.Node) ([]*scene3d.Node, erro
 		}
 	}
 
-	for _, s := range e.exportedSkins {
-		for _, jn := range s.Joints {
-			e.requiredJoints[jn] = true
-			path := []*scene3d.Node{jn}
-			cur := jn
-			for {
-				if rootSet[cur] {
-					for _, anc := range path[1:] {
-						e.requiredAncestors[anc] = true
-					}
-					break
+	for _, jn := range required {
+		path := []*scene3d.Node{jn}
+		cur := jn
+		for {
+			if rootSet[cur] {
+				for _, anc := range path[1:] {
+					e.requiredAncestors[anc] = true
 				}
-				p := cur.Parent()
-				if p == nil || rootAncestors[p] {
-					addRoot := cur
-					markEnd := len(path)
-					if isLayerNode[cur] && e.drawableByNode[cur] == nil && isIdentityTransform(cur.Local) && len(path) >= 2 {
-						addRoot = path[len(path)-2]
-						markEnd = len(path) - 1
-					}
-					if !rootSet[addRoot] {
-						roots = append(roots, addRoot)
-						recordRoot(addRoot)
-					}
-					for _, anc := range path[1:markEnd] {
-						e.requiredAncestors[anc] = true
-					}
-					break
-				}
-				cur = p
-				path = append(path, cur)
+				break
 			}
+			p := cur.Parent()
+			if p == nil || rootAncestors[p] {
+				addRoot := cur
+				markEnd := len(path)
+				if isLayerNode[cur] && e.drawableByNode[cur] == nil && isIdentityTransform(cur.Local) && len(path) >= 2 {
+					addRoot = path[len(path)-2]
+					markEnd = len(path) - 1
+				}
+				if !rootSet[addRoot] {
+					roots = append(roots, addRoot)
+					recordRoot(addRoot)
+				}
+				for _, anc := range path[1:markEnd] {
+					e.requiredAncestors[anc] = true
+				}
+				break
+			}
+			cur = p
+			path = append(path, cur)
 		}
 	}
 	return roots, nil
@@ -745,6 +824,171 @@ func (e *glbExporter) skeletonRootIndex(s *Skin) (int, bool) {
 	return idx, ok
 }
 
+// exportAnimations writes opts.Animations after every node has its index: each clip's camera node as an extra root, then one glTF animation per clip with a shared LINEAR time input and one sampler per channel.
+func (e *glbExporter) exportAnimations() error {
+	if len(e.opts.Animations) == 0 {
+		return nil
+	}
+	byName := e.channelNameIndex()
+	cameraNodes := make(map[string]int)
+	for ai := range e.opts.Animations {
+		anim := &e.opts.Animations[ai]
+		if anim.CameraNode != nil {
+			if err := e.exportAnimationCameraNode(ai, anim.CameraNode, cameraNodes); err != nil {
+				return err
+			}
+		}
+		if len(anim.Channels) == 0 {
+			continue
+		}
+		if err := validateGLBAnimationTimes(ai, anim); err != nil {
+			return err
+		}
+
+		type channelKey struct {
+			node int
+			path GLBPath
+		}
+		seen := make(map[channelKey]bool, len(anim.Channels))
+		var ga exportGLTFAnimation
+		var channels []*GLBChannel
+		for ci := range anim.Channels {
+			ch := &anim.Channels[ci]
+			target := -1
+			switch {
+			case ch.Node != nil:
+				idx, ok := e.nodeIndex[ch.Node]
+				if !ok {
+					e.addSkip("animation_channel", ch.Node.Name, fmt.Sprintf("animation %q %s channel targets a hidden or disabled node", anim.Name, ch.Path))
+					continue
+				}
+				target = idx
+			case ch.NodeName != "":
+				if idx, ok := cameraNodes[ch.NodeName]; ok {
+					target = idx
+				} else if idx, ok := byName[ch.NodeName]; ok {
+					target = idx
+				} else {
+					return fmt.Errorf("scenemodel: animation %d (%q) channel %d targets unknown node %q", ai, anim.Name, ci, ch.NodeName)
+				}
+			default:
+				return fmt.Errorf("scenemodel: animation %d (%q) channel %d has no target node", ai, anim.Name, ci)
+			}
+			key := channelKey{node: target, path: ch.Path}
+			if seen[key] {
+				return fmt.Errorf("scenemodel: animation %d (%q) has duplicate channel for node %d path %q", ai, anim.Name, target, ch.Path)
+			}
+			seen[key] = true
+			if err := validateGLBChannel(ai, anim, ci, ch); err != nil {
+				return err
+			}
+			ga.Channels = append(ga.Channels, exportGLTFAnimChannel{
+				Sampler: len(channels),
+				Target:  exportGLTFAnimTarget{Node: target, Path: string(ch.Path)},
+			})
+			channels = append(channels, ch)
+		}
+		if len(channels) == 0 {
+			continue
+		}
+
+		times := anim.Times
+		input := e.addFloatAccessor(times, len(times), gltf.AccessorScalar, []float32{times[0]}, []float32{times[len(times)-1]})
+		ga.Name = anim.Name
+		for _, ch := range channels {
+			var vals []float32
+			typ := gltf.AccessorVec3
+			switch ch.Path {
+			case GLBPathTranslation:
+				vals = flattenVec3s(ch.Translations)
+			case GLBPathScale:
+				vals = flattenVec3s(ch.Scales)
+			case GLBPathRotation:
+				typ = gltf.AccessorVec4
+				vals = make([]float32, 0, 4*len(ch.Rotations))
+				for _, q := range ch.Rotations {
+					q = unitQuatPreserveSign(q)
+					vals = append(vals, q.X, q.Y, q.Z, q.W)
+				}
+			}
+			ga.Samplers = append(ga.Samplers, exportGLTFAnimSampler{
+				Input:         input,
+				Interpolation: "LINEAR",
+				Output:        e.addFloatAccessor(vals, len(times), typ, nil, nil),
+			})
+		}
+		e.animations = append(e.animations, ga)
+	}
+	return nil
+}
+
+// channelNameIndex maps the names an animation channel's NodeName may use to exported node indices: Built.Objects IDs first, in sorted order, then each exported node's name, the first in document order winning.
+func (e *glbExporter) channelNameIndex() map[string]int {
+	byName := make(map[string]int, len(e.nodes))
+	for _, id := range slices.Sorted(maps.Keys(e.built.Objects)) {
+		if idx, ok := e.nodeIndex[e.built.Objects[id]]; ok {
+			byName[id] = idx
+		}
+	}
+	for i, n := range e.nodes {
+		if _, ok := byName[n.Name]; n.Name != "" && !ok {
+			byName[n.Name] = i
+		}
+	}
+	return byName
+}
+
+// exportAnimationCameraNode writes cn once per name (default "cutscene_camera") as an extra root node carrying a glTF camera, recording its index in byName.
+func (e *glbExporter) exportAnimationCameraNode(ai int, cn *GLBCameraNode, byName map[string]int) error {
+	name := cn.Name
+	if name == "" {
+		name = "cutscene_camera"
+	}
+	if _, ok := byName[name]; ok {
+		return nil
+	}
+	gn, err := makeGLTFNode(name, math3d.Transform{Pos: cn.Translation, Rot: cn.Rotation, Scale: math3d.Vec3One()})
+	if err != nil {
+		return fmt.Errorf("%w (animation %d camera)", err, ai)
+	}
+	gc, err := projectionCameraToGLTF(name, cn.Projection)
+	if err != nil {
+		return fmt.Errorf("scenemodel: animation %d camera %q: %w", ai, name, err)
+	}
+	camIdx := len(e.cameras)
+	e.cameras = append(e.cameras, gc)
+	gn.Camera = &camIdx
+	idx := len(e.nodes)
+	e.nodes = append(e.nodes, gn)
+	e.rootNodes = append(e.rootNodes, idx)
+	byName[name] = idx
+	return nil
+}
+
+func flattenVec3s(vs []math3d.Vec3) []float32 {
+	out := make([]float32, 0, 3*len(vs))
+	for _, v := range vs {
+		out = append(out, v.X, v.Y, v.Z)
+	}
+	return out
+}
+
+// addFloatAccessor writes vals as little-endian floats in a bufferView without a target, as animation data requires, and returns a FLOAT accessor of count elements of type typ.
+func (e *glbExporter) addFloatAccessor(vals []float32, count int, typ gltf.AccessorType, minV, maxV []float32) int {
+	buf := make([]byte, 4*len(vals))
+	for i, v := range vals {
+		binary.LittleEndian.PutUint32(buf[4*i:], math.Float32bits(cleanFloat32(v)))
+	}
+	return e.addAccessor(exportGLTFAccessor{
+		BufferView:    e.addBufferView(buf, 0),
+		ComponentType: int(gltf.ComponentFloat),
+		Count:         count,
+		Type:          string(typ),
+		Min:           minV,
+		Max:           maxV,
+	})
+}
+
 func (e *glbExporter) subtreeHasDrawable(n *scene3d.Node) bool {
 	if !e.nodeIncluded(n) {
 		return false
@@ -764,7 +1008,7 @@ func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 	if n == nil {
 		return false
 	}
-	if e.requiredJoints[n] || e.requiredAncestors[n] {
+	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] {
 		return true
 	}
 	return e.subtreeHasDrawable(n)
@@ -797,6 +1041,9 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node) (int, bool, error) {
 
 	gn, err := makeGLTFNode(n.Name, localTransform)
 	if err != nil {
+		return -1, false, err
+	}
+	if err := e.attachCamera(&gn, n); err != nil {
 		return -1, false, err
 	}
 	if drawable != nil {
@@ -846,7 +1093,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		}
 	}
 	hasSkin := drawableHasSkin(drawable)
-	if drawable != nil || e.requiredJoints[n] {
+	if drawable != nil || e.requiredJoints[n] || e.cameraNodes[n] != nil {
 		var world math3d.Transform
 		if hasSkin && !e.requiredJoints[n] {
 			world = math3d.TransformIdentity()
@@ -859,6 +1106,9 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		}
 		gn, err := makeGLTFNode(n.Name, world)
 		if err != nil {
+			return err
+		}
+		if err := e.attachCamera(&gn, n); err != nil {
 			return err
 		}
 		if drawable != nil {
@@ -881,6 +1131,22 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// attachCamera writes n's exported scene camera, if any, as a glTF camera on gn.
+func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
+	cam := e.cameraNodes[n]
+	if cam == nil {
+		return nil
+	}
+	gc, err := sceneCameraToGLTF(cam, n.Name)
+	if err != nil {
+		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
+	}
+	idx := len(e.cameras)
+	e.cameras = append(e.cameras, gc)
+	gn.Camera = &idx
 	return nil
 }
 
@@ -1369,11 +1635,9 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 				cleanFloat32(em[2] / maxComp),
 			}
 			gm.EmissiveFactor = &normEm
-			gm.Extensions = map[string]any{
-				"KHR_materials_emissive_strength": exportGLTFEmissiveStrength{
-					EmissiveStrength: maxComp,
-				},
-			}
+			gm.Extensions = withExtension(gm.Extensions, "KHR_materials_emissive_strength", exportGLTFEmissiveStrength{
+				EmissiveStrength: maxComp,
+			})
 			e.extUsed["KHR_materials_emissive_strength"] = true
 		} else {
 			gm.EmissiveFactor = &em
@@ -1464,11 +1728,20 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		exportedMRTex = true
 	}
 
-	if m.RoughnessTexture != nil && !exportedMRTex {
-		if m.RoughnessTexture.KTX2 != nil {
-			recordKTX2Skip(m.RoughnessTexture, "roughnessTexture")
-		} else {
-			e.addSkip("roughness_texture", name, textureDetail(m.RoughnessTexture, "roughnessTexture"))
+	if rt := m.RoughnessTexture; rt != nil && !exportedMRTex {
+		switch {
+		case rt.Image != nil:
+			texIdx, err := e.exportTexture(e.roughnessAsMetallicRoughness(rt))
+			if err != nil {
+				return -1, fmt.Errorf("material %q roughness texture: %w", name, err)
+			}
+			exportedAnyTex = true
+			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
+				Index:      texIdx,
+				Extensions: makeUVExt(),
+			}
+		case rt.KTX2 != nil:
+			recordKTX2Skip(rt, "roughnessTexture")
 		}
 	}
 
@@ -1507,6 +1780,25 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		}
 	}
 
+	if m.Transmission > 0 || m.TransmissionTexture != nil {
+		// glTF's default transmissionFactor is 0, which would switch a transmission texture off, so the factor is always written.
+		tr := exportGLTFTransmission{TransmissionFactor: cleanFloat32(m.Transmission)}
+		if texIdx, ok, err := exportSlot(m.TransmissionTexture, "transmission texture", "transmissionTexture"); err != nil {
+			return -1, err
+		} else if ok {
+			tr.TransmissionTexture = &exportGLTFTextureInfo{
+				Index:      texIdx,
+				Extensions: makeUVExt(),
+			}
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_transmission", tr)
+		e.extUsed["KHR_materials_transmission"] = true
+	}
+	if m.Unlit {
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_unlit", struct{}{})
+		e.extUsed["KHR_materials_unlit"] = true
+	}
+
 	if hasUVTransform && !exportedAnyTex {
 		e.addSkip("uv_transform", name, "material UV transform without an exported texture")
 	}
@@ -1518,6 +1810,33 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	e.materials = append(e.materials, gm)
 	e.matCache[p.MaterialID] = idx
 	return idx, nil
+}
+
+// withExtension returns exts with name set to v, allocating the map when exts is nil.
+func withExtension(exts map[string]any, name string, v any) map[string]any {
+	if exts == nil {
+		exts = make(map[string]any, 1)
+	}
+	exts[name] = v
+	return exts
+}
+
+// roughnessAsMetallicRoughness returns a texture holding rt's roughness as a glTF metallic-roughness image: rt's red channel in green, as a material file's roughnessMap is composed at build time, and 255 in red, blue and alpha so metallicFactor alone carries the metalness. It is cached per source texture.
+func (e *glbExporter) roughnessAsMetallicRoughness(rt *Texture) *Texture {
+	if t, ok := e.roughMRCache[rt]; ok {
+		return t
+	}
+	b := rt.Image.Bounds()
+	out := image.NewNRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	for i := range out.Pix {
+		out.Pix[i] = 255
+	}
+	for p, v := range redChannel(rt.Image) {
+		out.Pix[4*p+1] = v
+	}
+	t := &Texture{Name: rt.Name, Image: out, Sampler: rt.Sampler, Mipmaps: rt.Mipmaps}
+	e.roughMRCache[rt] = t
+	return t
 }
 
 func materialExportName(p *Part) string {
@@ -1558,6 +1877,9 @@ func validateExportMaterial(m Material, name string) error {
 	}
 	if m.NormalTexture != nil && !isFinite(m.NormalScale) {
 		return fmt.Errorf("material %q normalScale = %v must be finite", name, m.NormalScale)
+	}
+	if !isFinite(m.Transmission) || m.Transmission < 0 || m.Transmission > 1 {
+		return fmt.Errorf("material %q transmission = %v must be finite in [0, 1]", name, m.Transmission)
 	}
 	if m.OcclusionTexture != nil && (!isFinite(m.OcclusionStrength) || m.OcclusionStrength < 0 || m.OcclusionStrength > 1) {
 		return fmt.Errorf("material %q occlusionStrength = %v must be finite in [0, 1]", name, m.OcclusionStrength)
@@ -1695,8 +2017,12 @@ func gltfWrapFromAddress(mode gpu.AddressMode) int {
 
 func (e *glbExporter) recordSkippedSceneObjects() {
 	for _, c := range e.built.Cameras {
-		if c != nil && (c.Node == nil || e.nodeIncluded(c.Node)) {
+		switch {
+		case c == nil || (c.Node != nil && !e.nodeIncluded(c.Node)):
+		case !e.opts.Cameras:
 			e.addSkip("camera", c.Object, "cameras are not exported")
+		case c.Node == nil:
+			e.addSkip("camera", c.Object, "camera has no node")
 		}
 	}
 	for _, l := range e.built.Lights {
