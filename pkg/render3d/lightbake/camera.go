@@ -109,7 +109,7 @@ func unorm8(v float32) uint8 {
 
 // RenderCamera path-traces cam's view of built and returns the linear HDR radiance per pixel. It is experimental.
 //
-// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur, denoising and skinned or morphed meshes are not modeled.
+// Every visible, enabled drawable takes part regardless of `lightmap.static`, and every visible, enabled light whose `bake` is not "off", area lights included (sampled with a shadow ray per sample, so their shadows are soft); a light kind the tracer cannot evaluate is an error. Emissive surfaces light the scene, and so does the sky, scaled by built.Environment.IBLIntensity as the rasterizer's image-based lighting is, so a sky without image-based lighting lights nothing but still shows behind the scene. Surfaces are shaded with the rasterizer's metallic-roughness BSDF: lights through [render3d.EvaluatePBR] (diffuse, GGX specular and clearcoat), and Bounces further directions importance-sampled from those lobes or refracted through transmissive surfaces with their IOR, with multiple importance sampling against the lights. A primary ray that hits nothing returns the sky without the environment's ambient term. Base color, metallic-roughness, normal, emissive and occlusion textures are sampled at UV0 through the material's UV transform, and rays pass through alpha-masked surfaces below the cutoff and through blended ones with probability 1 - alpha. Skinned and morphed meshes are traced in the pose the rasterizer draws now (see [scenemodel.Drawable.PosedMesh]): pose them, for example with [scenemodel.Skin.ApplyPose] and [scenemodel.Drawable.SetMorphWeights], before rendering. Transmission textures, vertex colors, triplanar projection, anisotropy, rim and backlight, volume absorption, the environment's LUT and fog, depth of field, motion blur and denoising are not modeled.
 //
 // cam comes from [scenemodel.Camera.SceneCamera] or [scenemodel.Built.ActiveCamera]; perspective and orthographic projections both work. The output is identical for any opts.Workers.
 func RenderCamera(built *scenemodel.Built, cam *scene3d.Camera, opts CameraRenderOptions) (*CameraImage, error) {
@@ -143,15 +143,16 @@ func cameraScene(built *scenemodel.Built) (*Scene, error) {
 		if d == nil || d.Node == nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 			continue
 		}
-		world := d.Node.WorldMatrix()
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
 			partIdx := partCounters[d.Object]
 			partCounters[d.Object] = partIdx + 1
+			// The pose the rasterizer draws: morph weights and skin joints as they are now.
+			mesh, world := d.PosedMesh(pi)
 			scene.Meshes = append(scene.Meshes, StaticMesh{
 				Object:   d.Object,
 				Part:     partIdx,
-				Mesh:     p.Mesh,
+				Mesh:     mesh,
 				World:    world,
 				Material: partMaterial(p),
 			})
