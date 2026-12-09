@@ -297,6 +297,16 @@ type dataLayerBlueprint struct {
 	layer    string
 	parentID string
 	doc      ObjectDoc
+	// path is the document path of doc in the scene Build was given, such as ["layers", "1", "objects", "0"], so a failure to build it later carries a *FieldError.
+	path []string
+}
+
+// objectPath returns the document path of the object with the given ID in the blueprint's subtree, counting children as the scene lists them, or nil when the subtree has no such object.
+func (bp *dataLayerBlueprint) objectPath(id string) []string {
+	if bp.doc.ID == id {
+		return bp.path
+	}
+	return objectsPath(at(bp.path, "children"), bp.doc.Children, id)
 }
 
 // initDataLayers initializes BuiltScene's declared data layer runtime states
@@ -316,47 +326,52 @@ func (s *BuiltScene) initDataLayers(doc *SceneDoc, resolver AssetResolver) {
 	}
 }
 
-func (s *BuiltScene) prepareLayerDataLayerObjects(layerName, parentID string, objs []ObjectDoc, parentState DataLayerState) []ObjectDoc {
+// prepareLayerDataLayerObjects records a blueprint for each object of objs, found at base in the document, that a data layer manages, and returns objs without the objects whose data layers leave them unloaded.
+func (s *BuiltScene) prepareLayerDataLayerObjects(layerName, parentID string, base []string, objs []ObjectDoc, parentState DataLayerState) []ObjectDoc {
 	if len(objs) == 0 {
 		return objs
 	}
 	kept := make([]ObjectDoc, 0, len(objs))
 	for i := range objs {
 		o := objs[i]
+		p := at(base, smallItoa(i))
 		eff := s.effectiveObjectState(o.DataLayers, parentState)
 		if len(o.DataLayers) > 0 || eff != DataLayerActive {
 			s.dataLayerBlueprints = append(s.dataLayerBlueprints, dataLayerBlueprint{
 				layer:    layerName,
 				parentID: parentID,
 				doc:      o.Clone(),
+				path:     p,
 			})
 		}
 		if eff == DataLayerUnloaded {
 			// Still register descendant blueprints so children with their own dataLayers
 			// can toggle independently once this parent loads later.
-			s.recordDescendantDataLayerBlueprints(layerName, o.ID, o.Children)
+			s.recordDescendantDataLayerBlueprints(layerName, o.ID, at(p, "children"), o.Children)
 			continue
 		}
 		if len(o.Children) > 0 {
-			o.Children = s.prepareLayerDataLayerObjects(layerName, o.ID, o.Children, eff)
+			o.Children = s.prepareLayerDataLayerObjects(layerName, o.ID, at(p, "children"), o.Children, eff)
 		}
 		kept = append(kept, o)
 	}
 	return kept
 }
 
-func (s *BuiltScene) recordDescendantDataLayerBlueprints(layerName, parentID string, objs []ObjectDoc) {
+func (s *BuiltScene) recordDescendantDataLayerBlueprints(layerName, parentID string, base []string, objs []ObjectDoc) {
 	for i := range objs {
 		o := objs[i]
+		p := at(base, smallItoa(i))
 		if len(o.DataLayers) > 0 {
 			s.dataLayerBlueprints = append(s.dataLayerBlueprints, dataLayerBlueprint{
 				layer:    layerName,
 				parentID: parentID,
 				doc:      o.Clone(),
+				path:     p,
 			})
 		}
 		if len(o.Children) > 0 {
-			s.recordDescendantDataLayerBlueprints(layerName, o.ID, o.Children)
+			s.recordDescendantDataLayerBlueprints(layerName, o.ID, at(p, "children"), o.Children)
 		}
 	}
 }
@@ -535,7 +550,7 @@ func (s *BuiltScene) reconcileDataLayers() error {
 			st, ok := s.dataLayerOverrides[id]
 			return st, ok
 		})
-		if _, err := s.insertUnprefixedObject(bp.layer, bp.parentID, objDoc, eff == DataLayerActive, s.resolver, nil, nil, nil); err != nil {
+		if _, err := s.insertUnprefixedObject(bp.layer, bp.parentID, objDoc, eff == DataLayerActive, s.resolver, nil, nil, nil, bp.objectPath); err != nil {
 			return err
 		}
 	}
@@ -734,6 +749,7 @@ func (s *BuiltScene) stageUnprefixedObject(
 	world *entities.World,
 	compReg *ComponentRegistry,
 	getters *assetGetters,
+	objectPath func(id string) []string,
 ) (*stagedObject, error) {
 	bl := s.Layer(layerName)
 	if bl == nil {
@@ -757,8 +773,11 @@ func (s *BuiltScene) stageUnprefixedObject(
 
 	rootBO, err := buildSubtreeObject(s.visTable, bl, parent, &od, resolver, *getters, localObjs, &drawables, &emitters, &materialed)
 	if err != nil {
-		// A data-layer object is built from its blueprint, after Build, with no document path to report.
-		return nil, locateObjectField(err, func(string) []string { return nil })
+		// objectPath locates a data-layer object in the scene Build was given; a Streamer cell's object has no document path to report.
+		if objectPath == nil {
+			objectPath = func(string) []string { return nil }
+		}
+		return nil, locateObjectField(err, objectPath)
 	}
 	// Apply effective data-layer active/inactive flags to every object in the subtree.
 	var markActive func(bo *BuiltObject, parentState DataLayerState)
@@ -1172,8 +1191,9 @@ func (s *BuiltScene) insertUnprefixedObject(
 	world *entities.World,
 	signals *Signals,
 	compReg *ComponentRegistry,
+	objectPath func(id string) []string,
 ) ([]string, error) {
-	st, err := s.stageUnprefixedObject(layerName, parentID, od, active, resolver, world, compReg, nil)
+	st, err := s.stageUnprefixedObject(layerName, parentID, od, active, resolver, world, compReg, nil, objectPath)
 	if err != nil {
 		return nil, err
 	}

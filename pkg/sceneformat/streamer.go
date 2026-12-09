@@ -963,6 +963,7 @@ func (s *Streamer) stepStaging(sources []StreamingSource) {
 					s.world,
 					s.compReg,
 					sc.getters,
+					nil,
 				)
 				if err != nil {
 					failed = true
@@ -1268,6 +1269,7 @@ func (s *Streamer) reconcileCellsDataLayers() error {
 				s.world,
 				s.compReg,
 				&getters,
+				nil,
 			)
 			if err != nil {
 				return err

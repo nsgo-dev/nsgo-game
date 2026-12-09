@@ -451,7 +451,7 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 		built.Doc = doc
 		for i := range doc.Layers {
 			ld := &doc.Layers[i]
-			ld.Objects = built.prepareLayerDataLayerObjects(ld.Name, "", ld.Objects, DataLayerActive)
+			ld.Objects = built.prepareLayerDataLayerObjects(ld.Name, "", []string{"layers", smallItoa(i), "objects"}, ld.Objects, DataLayerActive)
 		}
 	}
 	if doc.BackgroundColor != "" {
@@ -639,7 +639,7 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 		}
 
 		if ld.Tilemap != nil {
-			tmW, tmH, err := tiles.build(bl, ld.Tilemap)
+			tmW, tmH, err := tiles.build(bl, ld.Tilemap, []string{"layers", smallItoa(idx), "tilemap"})
 			if err != nil {
 				return nil, err
 			}
@@ -883,10 +883,10 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		if od.Particles.Atlas != "" {
 			atlas, err := getAtlas(od.Particles.Atlas)
 			if err != nil {
-				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err))
+				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
 			}
 			if err := player.SetAtlas(atlas); err != nil {
-				return nil, objectErr(bl.Name, od.ID, err)
+				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
 			}
 		}
 		if od.Z != 0 {
@@ -908,10 +908,10 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 		if od.Particles.Atlas != "" {
 			atlas, err := getAtlas(od.Particles.Atlas)
 			if err != nil {
-				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err))
+				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
 			}
 			if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
-				return nil, objectErr(bl.Name, od.ID, err)
+				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
 			}
 			em.Atlas = atlas
 		}
@@ -1015,10 +1015,11 @@ type tilemapBuilder struct {
 	tilesets map[string]*tilemap.TilesetDoc
 }
 
-// build builds layer bl's tilemap tm into bl.Tilemap or bl.Map and returns the tilemap's pixel width and height.
-func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc) (float32, float32, error) {
+// build builds layer bl's tilemap tm, found at path in the document, into bl.Tilemap or bl.Map and returns the tilemap's pixel width and height.
+func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc, path []string) (float32, float32, error) {
 	resolved := tm
 	if resolved.IsRef() {
+		path = []string{"tilemaps", resolved.Ref}
 		resolved = b.doc.Tilemaps[resolved.Ref]
 	}
 	if resolved.IsExternal() {
@@ -1043,6 +1044,7 @@ func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc) (float32, float32
 				loaded = &shifted
 			}
 			resolved = loaded
+			path = nil
 		} else {
 			m, err := b.external(where, resolved)
 			if err != nil {
@@ -1068,7 +1070,7 @@ func (b *tilemapBuilder) build(bl *BuiltLayer, tm *TilemapDoc) (float32, float32
 		bl.Map = m
 		return float32(m.Width) * m.TileWidth, float32(m.Height) * m.TileHeight, nil
 	}
-	batch, w, h, err := buildTilemapBatch(bl.Name, resolved, b.getAtlas)
+	batch, w, h, err := buildTilemapBatch(bl.Name, resolved, b.getAtlas, path)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -1243,10 +1245,11 @@ func (b *tilemapBuilder) singleTileset(layerName string, tm *TilemapDoc) (*tilem
 	return m, nil
 }
 
-func buildTilemapBatch(layerName string, resolved *TilemapDoc, getAtlas func(string) (*sprite.Atlas, error)) (*sprite.Batch, float32, float32, error) {
+// buildTilemapBatch builds the single grid resolved of layer layerName into a sprite batch. path is where resolved sits in the document, and an atlas failure is a *FieldError at its tileset or at the data cell that places a missing frame; path is nil for a grid loaded from a source file, whose failures keep no path.
+func buildTilemapBatch(layerName string, resolved *TilemapDoc, getAtlas func(string) (*sprite.Atlas, error), path []string) (*sprite.Batch, float32, float32, error) {
 	atlas, err := getAtlas(resolved.Tileset)
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("sceneformat: layer %q tilemap: %w", layerName, err)
+		return nil, 0, 0, tilemapFieldErr(path, fmt.Errorf("sceneformat: layer %q tilemap: %w", layerName, err), "tileset")
 	}
 	sprites := make([]*sprite.Sprite, 0, len(resolved.Data))
 	for row := 0; row < resolved.Height; row++ {
@@ -1258,7 +1261,7 @@ func buildTilemapBatch(layerName string, resolved *TilemapDoc, getAtlas func(str
 			key := strconv.Itoa(gid)
 			frame, ok := atlas.Frames[key]
 			if !ok {
-				return nil, 0, 0, fmt.Errorf("sceneformat: layer %q tilemap tileset %q has no frame %q", layerName, resolved.Tileset, key)
+				return nil, 0, 0, tilemapFieldErr(path, fmt.Errorf("sceneformat: layer %q tilemap tileset %q has no frame %q", layerName, resolved.Tileset, key), "data", strconv.Itoa(row*resolved.Width+col))
 			}
 			sp := sprite.NewSprite(frame)
 			sp.X = resolved.OffsetX + float32(col)*float32(resolved.TileWidth)
@@ -1267,6 +1270,14 @@ func buildTilemapBatch(layerName string, resolved *TilemapDoc, getAtlas func(str
 		}
 	}
 	return &sprite.Batch{Atlas: atlas, Sprites: sprites}, float32(resolved.Width) * float32(resolved.TileWidth), float32(resolved.Height) * float32(resolved.TileHeight), nil
+}
+
+// tilemapFieldErr wraps err in a *FieldError at the tilemap's field below path, or returns err itself when path is nil.
+func tilemapFieldErr(path []string, err error, steps ...string) error {
+	if path == nil {
+		return err
+	}
+	return &FieldError{Path: at(path, steps...), Err: err}
 }
 
 // groupLayerDrawables sorts drawables stably by Z, groups consecutive sprites sharing an atlas into sprite.Batch values, and returns the sprite batches list, the layer's skeleton, line, and polygon lists, and the interleaved draw items preserving exact Z order.

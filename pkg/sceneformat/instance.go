@@ -1557,10 +1557,10 @@ func buildSubtreeObject(
 		if od.Particles.Atlas != "" {
 			atlas, err := g.getAtlas(od.Particles.Atlas)
 			if err != nil {
-				return nil, objectErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err))
+				return nil, objectFieldErr(bl.Name, od.ID, fmt.Errorf("particles atlas: %w", err), "particles", "atlas")
 			}
 			if err := checkParticleFrames(atlas, od.Particles.Atlas, cfg); err != nil {
-				return nil, objectErr(bl.Name, od.ID, err)
+				return nil, objectFieldErr(bl.Name, od.ID, err, "particles", "atlas")
 			}
 			em.Atlas = atlas
 		}

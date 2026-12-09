@@ -368,6 +368,8 @@ built.Draw(d)
 
 精灵所引用的图集中没有对象给出的帧名，或图集无法加载时，`Build`、`Instantiate` 或 `NewInstancePool` 返回的 `ObjectError` 包装一个 `*sceneformat.FieldError`，其 `Path` 止于该对象的 `sprite.frame` 或 `sprite.atlas`，例如 `layers`、`1`、`objects`、`0`、`sprite`、`frame`，按场景列出的对象计数（实例化或继承其他场景文件的场景按解析后的场景计数）。缺少帧时可用 `errors.Is` 匹配 `sceneformat.ErrMissingFrame`；图集无法加载时仍包装解析器返回的错误。错误消息保持不变。
 
+其他图集失败也以同样方式指出字段。粒子发射器的图集无法加载，或缺少其粒子文件或特效文件所用的帧时，在对象的 `particles.atlas` 处失败。单网格瓦片地图的图块集图集无法加载时，在该瓦片地图的 `tileset` 处失败（不带 `ObjectError`）；图集中没有某个图块 ID 对应的帧时，在该格的 `data` 条目处失败，例如 `layers`、`1`、`tilemap`、`data`、`3`，图层通过 `ref` 引用的瓦片地图则在 `tilemaps`、`<name>` 之下。`Build` 时被数据层置为未加载的对象，会在 `SetDataLayer` 或 `ApplyDataLayerStates` 加载它时构建，此时的失败带有与 `Build` 相同的、指向场景中该字段的 `FieldError` 路径。
+
 ### Schema
 
 场景格式的 JSON Schema 发布在 `https://nsgo.games/schemas/scene.v1.json`（`sceneformat.SchemaURL`）、`https://nsgo.games/schemas/scene.v2.json`（`sceneformat.SchemaURLV2`，用于实例化或继承其他场景文件、引用 glTF 模型、含分层网格或 LDtk 关卡的场景）、`https://nsgo.games/schemas/scene.v3.json`（`sceneformat.SchemaURLV3`，用于支持视差和重复图层的版本 3 场景），以及支持 3D 光源、场景环境、3D 相机、局部雾体积与 `smokeDomain` 气体域的版本 4 Schema `https://nsgo.games/schemas/scene.v4.json`（`sceneformat.SchemaURLV4`）。`Encode` 在每个文件开头写入与其版本对应的 `# yaml-language-server: $schema=…` 这一行（`sceneformat.SchemaCommentFor`），VS Code 的 YAML 扩展以及其他带 YAML 语言服务器的编辑器可借此在编写场景时校验和补全。参见 [YAML 文件的 Schema](schemas.md)。
