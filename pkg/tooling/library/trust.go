@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/project"
-	tsxpkg "github.com/nsgo-dev/nsgo-tsx/pkg"
+	tsxpkg "github.com/nsgo-dev/nsgo-tsx/pkg/nsgopkg"
 )
 
 // The review tiers an index entry's review field takes. Only the official index (DefaultIndex) may mark an entry official or reviewed; Library.Review shows every other index's entries as community.

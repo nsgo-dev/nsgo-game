@@ -57,8 +57,8 @@ github.com/modelcontextprotocol/go-sdk v1.9.0 h1:XVjBrIMg82x7ff2bqwSPgRThLp4TC1l
 github.com/modelcontextprotocol/go-sdk v1.9.0/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
 github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76 h1:fVf8tqeHhASDp1Kn+6rwpu7kvibgq//oxM3Pi9XjIyo=
 github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76/go.mod h1:UjrZlVCNQITmBbplBdn3MW2hMjW5Ye43NNdP6ZXR4m8=
-github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d h1:kfstdVjIjsBtX0gjNTrjJON9LHrkFequDY+KMuuPoHc=
-github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d/go.mod h1:3qonG1dL3AMtfxgAdJd8nWVi+QX+4ffkkLLj6rDGh14=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950 h1:tR0nxSYCD1Gc1rFyNH+QPKG/88Dee80TSLRzqgxDE0k=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950/go.mod h1:rcG+aurIVqodBq4orUZzwVK9kBtc2eGMW1G7VbvHrwE=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=

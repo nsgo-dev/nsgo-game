@@ -15,7 +15,7 @@ import (
 
 	"github.com/nsgo-dev/game/internal/semver"
 	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo-tsx/pkg"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/nsgopkg"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -191,8 +191,8 @@ func capabilityByName(name string) (Capability, bool) {
 
 // pkgCapabilities translates modding capabilities into NSGo's package sandbox capabilities.
 // Network, clipboard, secrets, and other system permissions remain closed by default.
-func (c Capability) pkgCapabilities() pkg.Capabilities {
-	return pkg.Capabilities{
+func (c Capability) pkgCapabilities() nsgopkg.Capabilities {
+	return nsgopkg.Capabilities{
 		Audio: c.Has(CapAudio),
 	}
 }

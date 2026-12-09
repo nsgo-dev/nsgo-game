@@ -91,8 +91,8 @@ github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76 h1:fVf8tqeHhASDp1Kn+6rwpu7kvibgq//oxM3Pi9XjIyo=
 github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76/go.mod h1:UjrZlVCNQITmBbplBdn3MW2hMjW5Ye43NNdP6ZXR4m8=
-github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d h1:kfstdVjIjsBtX0gjNTrjJON9LHrkFequDY+KMuuPoHc=
-github.com/nsgo-dev/nsgo-tsx v0.0.0-20261205090129-81e17f4b736d/go.mod h1:3qonG1dL3AMtfxgAdJd8nWVi+QX+4ffkkLLj6rDGh14=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950 h1:tR0nxSYCD1Gc1rFyNH+QPKG/88Dee80TSLRzqgxDE0k=
+github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950/go.mod h1:rcG+aurIVqodBq4orUZzwVK9kBtc2eGMW1G7VbvHrwE=
 github.com/pb33f/go-yaml v0.2.0 h1:t9fYMVk2BGlBIu6L07gryB+gOWt8rjEJO7e/jdBSqCo=
 github.com/pb33f/go-yaml v0.2.0/go.mod h1:QvWdkHP5VjFYAeHMQUkaPQqREaQnBNOXmWzAjNrnSdo=
 github.com/pb33f/jsonpath v0.8.5 h1:wsbwJbz6MPUTy5fAtiIlOyQb3oblaa5M7qjtdz6orPw=

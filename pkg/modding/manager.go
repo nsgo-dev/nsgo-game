@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo-tsx"
-	"github.com/nsgo-dev/nsgo-tsx/bundler"
-	"github.com/nsgo-dev/nsgo-tsx/pkg"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/bundler"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/nsgopkg"
+	"github.com/nsgo-dev/nsgo-tsx/pkg/tsx"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -160,9 +160,9 @@ type Manager struct {
 	hostModuleOrder  []string
 
 	// Ephemeral package signing state for feeding compiled mod bundles to tsx.Load.
-	trust    *pkg.Trust
+	trust    *nsgopkg.Trust
 	release  ed25519.PrivateKey
-	cert     *pkg.Certificate
+	cert     *nsgopkg.Certificate
 	buildSeq uint64
 
 	// Reusable per-step callback dispatch state to avoid per-hook closure allocations in Step.
@@ -1663,16 +1663,16 @@ func (m *Manager) ensureSigner() error {
 	if m.trust != nil {
 		return nil
 	}
-	root, err := pkg.GenerateKey()
+	root, err := nsgopkg.GenerateKey()
 	if err != nil {
 		return err
 	}
-	release, err := pkg.GenerateKey()
+	release, err := nsgopkg.GenerateKey()
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	cert, err := pkg.Certify(
+	cert, err := nsgopkg.Certify(
 		root,
 		release.Public().(ed25519.PublicKey),
 		[]string{"*"},
@@ -1682,7 +1682,7 @@ func (m *Manager) ensureSigner() error {
 	if err != nil {
 		return err
 	}
-	trust := pkg.NewTrust()
+	trust := nsgopkg.NewTrust()
 	trust.AddRoot(root.Public().(ed25519.PublicKey))
 	m.trust = trust
 	m.release = release
@@ -1690,13 +1690,13 @@ func (m *Manager) ensureSigner() error {
 	return nil
 }
 
-func (m *Manager) buildPackage(manifest ModManifest, source string, caps Capability) (*pkg.Package, error) {
+func (m *Manager) buildPackage(manifest ModManifest, source string, caps Capability) (*nsgopkg.Package, error) {
 	if err := m.ensureSigner(); err != nil {
 		return nil, err
 	}
 	m.buildSeq++
-	data, err := pkg.Build(pkg.Contents{
-		App: pkg.App{
+	data, err := nsgopkg.Build(nsgopkg.Contents{
+		App: nsgopkg.App{
 			ID:      manifest.ID,
 			Name:    manifest.Name,
 			Version: manifest.Version,
