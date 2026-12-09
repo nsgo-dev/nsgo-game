@@ -607,7 +607,62 @@ func selectPriorityEngines(engines []EngineInstall, defID string, limit int) []E
 	return out
 }
 
-// DiscoverLocalScenes scans workspace projects and an optional repository checkout for real `.scene.yaml` files so the Kiln modeling view offers instant real scene loading.
+func releaseChannelRank(ch ReleaseChannel) int {
+	switch ch {
+	case ChannelRC:
+		return 2
+	case ChannelBeta:
+		return 3
+	case ChannelNightly:
+		return 4
+	default:
+		return 1
+	}
+}
+
+func engineInstallChannelRank(e EngineInstall) int {
+	if e.IsLocal || strings.EqualFold(e.Channel, "Local") {
+		return 0
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Channel)) {
+	case "stable":
+		return 1
+	case "rc":
+		return 2
+	case "beta":
+		return 3
+	case "nightly":
+		return 4
+	default:
+		return releaseChannelRank(classifyVersionChannel(e.Version))
+	}
+}
+
+// engineAllowedByChannel reports whether e falls within maxCh (Local checkouts are always allowed).
+func engineAllowedByChannel(e EngineInstall, maxCh ReleaseChannel) bool {
+	return engineInstallChannelRank(e) <= releaseChannelRank(maxCh)
+}
+
+// filterEnginesByChannel filters installed engines to those allowed by maxCh.
+// When no installed engine matches maxCh, it falls back to engines so selectors are never empty.
+func filterEnginesByChannel(engines []EngineInstall, maxCh ReleaseChannel) []EngineInstall {
+	if len(engines) == 0 {
+		return nil
+	}
+	out := make([]EngineInstall, 0, len(engines))
+	for _, e := range engines {
+		if engineAllowedByChannel(e, maxCh) {
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return engines
+	}
+	return out
+}
+
+// DiscoverLocalScenes scans workspace projects and an optional repository checkout for real
+// `.scene.yaml` files so the Kiln modeling view offers instant real scene loading.
 func DiscoverLocalScenes(repoDir string, projects []Project) []string {
 	var roots []string
 	for _, p := range projects {

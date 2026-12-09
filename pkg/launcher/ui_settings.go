@@ -41,9 +41,22 @@ func settingsView(l *Launcher) core.Node {
 	var pane core.Node
 	switch sec {
 	case "engine":
-		engOpts := make([]ui.Option[string], 0, len(engines))
-		for _, e := range engines {
+		chanEngines := filterEnginesByChannel(engines, cfg.UpdateChannel)
+		engOpts := make([]ui.Option[string], 0, len(chanEngines)+1)
+		hasSelected := false
+		for _, e := range chanEngines {
+			if e.ID == cfg.DefaultEngine {
+				hasSelected = true
+			}
 			engOpts = append(engOpts, ui.Option[string]{Value: e.ID, Label: "NSGo " + shortEngineVersion(e.Version) + "（" + e.Channel + "）"})
+		}
+		if !hasSelected {
+			for _, e := range engines {
+				if e.ID == cfg.DefaultEngine {
+					engOpts = append([]ui.Option[string]{{Value: e.ID, Label: "NSGo " + shortEngineVersion(e.Version) + "（" + e.Channel + "）"}}, engOpts...)
+					break
+				}
+			}
 		}
 		subDescs := map[ReleaseChannel]string{
 			ChannelStable:  l.tr("只提醒正式版", "Stable releases only"),

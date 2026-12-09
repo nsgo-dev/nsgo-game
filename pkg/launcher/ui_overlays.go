@@ -850,7 +850,7 @@ func newProjectModal(l *Launcher) core.Node {
 		l.Navigate(ViewTemplates)
 	}))
 
-	pickerEngines := selectPriorityEngines(engines, defID, 5)
+	pickerEngines := selectPriorityEngines(filterEnginesByChannel(engines, l.Config().UpdateChannel), defID, 5)
 	engOpts := make([]core.Node, 0, len(pickerEngines))
 	for _, e := range pickerEngines {
 		eng := e

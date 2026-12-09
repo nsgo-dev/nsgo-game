@@ -3080,13 +3080,42 @@ func (l *Launcher) BetaWatched() bool {
 	return l.betaWatch
 }
 
+// EnginesForChannel returns installed engines allowed by the current UpdateChannel
+// (falling back to all installed engines if none match the channel).
+func (l *Launcher) EnginesForChannel() []EngineInstall {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return filterEnginesByChannel(l.engines, l.cfg.UpdateChannel)
+}
+
 // SetUpdateChannel updates the launcher's minimum release notification channel.
+// If the current default engine is from a less-stable channel (e.g. Nightly when
+// switching to Stable) and a matching engine is installed, DefaultEngine switches
+// to the highest-priority engine within ch.
 func (l *Launcher) SetUpdateChannel(ch ReleaseChannel) {
 	if !ch.Valid() {
 		return
 	}
 	l.mu.Lock()
 	l.cfg.UpdateChannel = ch
+	var cur *EngineInstall
+	for i := range l.engines {
+		if l.engines[i].ID == l.cfg.DefaultEngine || l.engines[i].Version == l.cfg.DefaultEngine {
+			cur = &l.engines[i]
+			break
+		}
+	}
+	if cur != nil && !engineAllowedByChannel(*cur, ch) {
+		var allowed []EngineInstall
+		for _, e := range l.engines {
+			if engineAllowedByChannel(e, ch) {
+				allowed = append(allowed, e)
+			}
+		}
+		if pick := selectPriorityEngines(allowed, "", 1); len(pick) > 0 {
+			l.cfg.DefaultEngine = pick[0].ID
+		}
+	}
 	l.persistLocked()
 	subs := l.bumpLocked()
 	l.mu.Unlock()

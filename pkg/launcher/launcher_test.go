@@ -490,3 +490,47 @@ func TestNSGoAppInspectionWorkspaceAndLifecycle(t *testing.T) {
 		t.Fatalf("expected studio-console persisted as ProjectKindApp in launcher.yaml: %+v", loaded.Projects)
 	}
 }
+
+func TestEnginesForChannelAndUpdateChannelSwitch(t *testing.T) {
+	l := launcher.New(launcher.Options{SeedDefaults: true})
+
+	// Seeded defaults include Stable (v0.5.0, v0.3.4) and Nightly (n1207, n1202),
+	// with UpdateChannel=stable by default.
+	stableOnly := l.EnginesForChannel()
+	if len(stableOnly) == 0 {
+		t.Fatal("expected stable engines")
+	}
+	for _, e := range stableOnly {
+		if e.Channel == "Nightly" {
+			t.Fatalf("stable channel must not list nightly engine %+v", e)
+		}
+	}
+
+	// Switching to Nightly exposes Nightly engines and allows setting one as default.
+	l.SetUpdateChannel(launcher.ChannelNightly)
+	withNightly := l.EnginesForChannel()
+	hasNightly := false
+	for _, e := range withNightly {
+		if e.Channel == "Nightly" {
+			hasNightly = true
+		}
+	}
+	if !hasNightly {
+		t.Fatal("expected nightly engines when UpdateChannel=nightly")
+	}
+	l.SetDefaultEngine("n1207")
+	if l.DefaultEngineID() != "n1207" {
+		t.Fatalf("expected default engine n1207, got %q", l.DefaultEngineID())
+	}
+
+	// Switching back to Stable automatically moves DefaultEngine off Nightly onto Stable.
+	l.SetUpdateChannel(launcher.ChannelStable)
+	if l.DefaultEngineID() == "n1207" {
+		t.Fatal("expected switching UpdateChannel to stable to move default off nightly")
+	}
+	for _, e := range l.EnginesForChannel() {
+		if e.Channel == "Nightly" {
+			t.Fatalf("expected no nightly engines after switching back to stable, got %+v", e)
+		}
+	}
+}
