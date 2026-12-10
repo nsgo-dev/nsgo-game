@@ -7,7 +7,7 @@
 //	go run ./tools/changelog notes [-max N] [-link URL] X.Y.Z
 //	go run ./tools/changelog bump X.Y.Z
 //
-// check validates the fragments; collect moves their bullets to the end of the matching "### Kind" subsections of Unreleased and deletes them; release collects them and turns Unreleased into the version's section above a fresh one. verify-release fails unless a tag of the version would ship everything it records: no fragment left in changelog.d, an empty Unreleased and a non-empty section for the version. notes prints the version's section, as release.yml publishes it, shortened to whole subsections and a link to the full section when it is longer than -max characters. bump rewrites the repository's release version files (README.md, .github/readme/README.*.md, cmd/editor/nsgo.yaml, and template go.mod.tmpl pins) to X.Y.Z. It works on the repository the current directory is in.
+// check validates the fragments; collect moves their bullets to the end of the matching "### Kind" subsections of Unreleased and deletes them; release collects them and turns Unreleased into the version's section above a fresh one. verify-release fails unless a tag of the version would ship everything it records: no fragment left in changelog.d, an empty Unreleased and a non-empty section for the version. notes prints the version's section, as release.yml publishes it, shortened to whole subsections and a link to the full section when it is longer than -max characters. bump rewrites the repository's release version files (README.md, .github/readme/README.*.md, apps/editor/nsgo.yaml, apps/launcher/nsgo.yaml, and template go.mod.tmpl pins) to X.Y.Z. It works on the repository the current directory is in.
 package main
 
 import (
@@ -191,11 +191,13 @@ func replaceVersionFiles(root, version string) (int, error) {
 	// and the website names the latest release from the repository's Git tags (apps/website/plugins/release.ts).
 	entries := []versionRewrite{
 		{path: "README.md", fn: rewriteReadmeVersion(version)},
-		{path: "apps/editor/nsgo.yaml", fn: func(s string) (string, int) {
+	}
+	for _, manifest := range []string{"apps/editor/nsgo.yaml", "apps/launcher/nsgo.yaml"} {
+		entries = append(entries, versionRewrite{path: manifest, fn: func(s string) (string, int) {
 			return replaceMatches(s, manifestVersionRE, func(m string) string {
 				return manifestVersionRE.ReplaceAllString(m, "${1}"+version+"${2}")
 			})
-		}},
+		}})
 	}
 
 	readmeDir := filepath.Join(".github", "readme")
