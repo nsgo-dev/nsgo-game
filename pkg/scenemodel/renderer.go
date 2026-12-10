@@ -1209,7 +1209,16 @@ type Renderer struct {
 	// decalRelief is true when a decal has a normal map, so prepare writes the frame's lights for its relief; decalLights is their scratch.
 	decalRelief bool
 	decalLights []scene3d.DecalLight
-	ssr         ssrState
+	// litDecals is true when the base Built has a lit decal, so the lit part, toon and terrain shaders are compiled with scene_decals (decal_lit.go), the environment uniform carries the decals and the scene group binds decalAtlas. decalSlots holds each Built.Decals entry's atlas rectangles, decalInShader which of them the shaders took this frame, decalLitMode whether the last projection was for ShadingLit with lit decals, and decalUniform, decalUniformPrev and decalUploaded the encoded decals and the last upload.
+	litDecals        bool
+	decalAtlas       *gpu.Texture
+	decalSlots       []sceneDecalSlot
+	decalInShader    []bool
+	decalLitMode     bool
+	decalUniform     []byte
+	decalUniformPrev []byte
+	decalUploaded    bool
+	ssr              ssrState
 
 	ssrCamProj    math3d.Mat4
 	ssrCamInvProj math3d.Mat4
@@ -1488,6 +1497,8 @@ type decalReceiverKey struct {
 	world  math3d.Mat4
 	layer  uint32
 	active bool
+	// inShader is true when the part's shader applies lit decals (litDecalReceiver).
+	inShader bool
 }
 
 // setupDecals creates the decal pipeline for the renderer's attachments and uploads each Built.Decals texture once, as a straight-alpha RGBA8 texture whose ID is the decal's index plus one, and each decal's normal map under the same ID.
@@ -1563,7 +1574,7 @@ func (r *Renderer) writeDecalLights(lights render3d.LightRig, local []render3d.C
 	r.decalRenderer.WriteLights(ambient, dl)
 }
 
-// prepareDecals projects the base Built's decals onto the parts of every registered Built and uploads the geometry, but only when a decal, a receiver's world matrix, layer or visibility, or the renderer's layer mask changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and the renderer's layer mask, and its world bounds overlap the decal's box.
+// prepareDecals uploads the lit decals the shaders apply (writeSceneDecals) and projects the base Built's other decals onto the parts of every registered Built for the unlit overlay, uploading the geometry only when a decal, a receiver's world matrix, layer, visibility or shader, the renderer's layer mask or whether it shades lit decals changed since the last upload. A receiver takes a decal when it is visible and enabled, its layer matches both the decal's LayerMask and the renderer's layer mask, its world bounds overlap the decal's box, and sceneDecalOverlay leaves the decal to the overlay there.
 func (r *Renderer) prepareDecals() error {
 	if r.decalRenderer == nil {
 		return nil
@@ -1593,6 +1604,13 @@ func (r *Renderer) prepareDecals() error {
 		r.decalQueueMask = queueMask
 		changed = true
 	}
+	if litMode := r.litDecals && r.shading == ShadingLit; litMode != r.decalLitMode {
+		r.decalLitMode = litMode
+		changed = true
+	}
+	if r.decalLitMode {
+		r.writeSceneDecals()
+	}
 	n := 0
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
@@ -1603,7 +1621,7 @@ func (r *Renderer) prepareDecals() error {
 				continue
 			}
 			world := drawableWorldMatrix(pr.drawable)
-			key := decalReceiverKey{node: node, part: pr.part, world: world, layer: node.Layer, active: node.EffectiveVisible() && node.EffectiveEnabled()}
+			key := decalReceiverKey{node: node, part: pr.part, world: world, layer: node.Layer, active: node.EffectiveVisible() && node.EffectiveEnabled(), inShader: r.litDecalReceiver(pr)}
 			if n == len(r.decalRecvKeys) {
 				r.decalRecvKeys = append(r.decalRecvKeys, key)
 				changed = true
@@ -1632,7 +1650,7 @@ func (r *Renderer) prepareDecals() error {
 		}
 		for ri := range r.decalRecvKeys {
 			rk := &r.decalRecvKeys[ri]
-			if !rk.active || rk.node == d.Node || rk.layer&d.Value.LayerMask == 0 || rk.layer&queueMask == 0 || !box.Intersects(rk.node.WorldBounds()) {
+			if !rk.active || rk.node == d.Node || rk.layer&d.Value.LayerMask == 0 || rk.layer&queueMask == 0 || !r.sceneDecalOverlay(i, rk.inShader) || !box.Intersects(rk.node.WorldBounds()) {
 				continue
 			}
 			mesh := &rk.part.Mesh
@@ -2342,7 +2360,10 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	if r.fogBuf, err = newBuf("fog", render3d.FogUniformSize); err != nil {
 		return fmt.Errorf("scenemodel: fog buffer: %w", err)
 	}
-	if r.envBuf, err = newBuf("env", sceneEnvUniformSize); err != nil {
+	if err := r.setupLitDecals(label, retained); err != nil {
+		return err
+	}
+	if r.envBuf, err = newBuf("env", r.envUniformSize()); err != nil {
 		return fmt.Errorf("scenemodel: env buffer: %w", err)
 	}
 	if r.dirShadowBuf, err = newBuf("dir_shadow", render3d.ShadowUniformSize); err != nil {
@@ -2531,6 +2552,9 @@ func (r *Renderer) setupSceneResources(cx *core.Scope, label string, opts Render
 	}
 	sceneLayoutEntries = r.clustered.AppendLocalLayoutEntries(sceneLayoutEntries, sceneClusterBaseBinding)
 	sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: sceneCSMBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform})
+	if r.decalAtlas != nil {
+		sceneLayoutEntries = append(sceneLayoutEntries, gpu.BindGroupLayoutEntry{Binding: sceneDecalAtlasBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture})
+	}
 	if r.sceneLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label:   label + ".scene",
 		Entries: sceneLayoutEntries,
@@ -2574,7 +2598,7 @@ func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.
 		{Binding: 1, Texture: r.clustered.CookieAtlasTexture()},
 		{Binding: 2, Sampler: r.clustered.CookieAtlasSampler()},
 		{Binding: 3, Buffer: r.fogBuf, Size: render3d.FogUniformSize},
-		{Binding: 4, Buffer: r.envBuf, Size: sceneEnvUniformSize},
+		{Binding: 4, Buffer: r.envBuf, Size: r.envUniformSize()},
 		{Binding: 5, Buffer: r.dirShadowBuf, Size: render3d.ShadowUniformSize},
 		{Binding: 6, Texture: dirTex},
 		{Binding: 7, Sampler: r.shadowSampler},
@@ -2589,6 +2613,9 @@ func (r *Renderer) buildSceneBindGroup(cx *core.Scope, label string, aoTex *gpu.
 	}
 	sceneGroupEntries = r.clustered.AppendLocalBindGroupEntries(sceneGroupEntries, sceneClusterBaseBinding)
 	sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: sceneCSMBinding, Buffer: csmBuf, Size: render3d.CSMUniformSize})
+	if r.decalAtlas != nil {
+		sceneGroupEntries = append(sceneGroupEntries, gpu.BindGroupEntry{Binding: sceneDecalAtlasBinding, Texture: r.decalAtlas})
+	}
 	return r.dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:   label,
 		Layout:  r.sceneLayout,
@@ -2767,6 +2794,14 @@ func (r *Renderer) setupSkybox(cx *core.Scope, label string, opts RendererOption
 		return fmt.Errorf("scenemodel: sky pipeline: %w", err)
 	}
 	return nil
+}
+
+// envUniformSize is the byte size of the environment uniform: SceneEnvUniform's own fields, followed by the lit decals when the renderer has them.
+func (r *Renderer) envUniformSize() uint64 {
+	if r.litDecals {
+		return sceneEnvUniformSize + sceneDecalsUniformSize
+	}
+	return sceneEnvUniformSize
 }
 
 func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool, depthNear, depthFar, vpW, vpH float32) {
@@ -2998,7 +3033,7 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 		}
 		suffix += ".normalmap"
 	}
-	mod, err := compileCachedWGSL(src)
+	mod, err := r.litShaderModule(src)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile lit feature shader: %w", err)
 	}
@@ -3150,7 +3185,13 @@ func (r *Renderer) createPipelineGroup(s Shading, g int, colored bool) error {
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	litSrc, litSuffix, _, unlitSuffix := sceneShaders(s, fallback, opts.LinearOutput, colored)
-	litMod, err := compileCachedWGSL(litSrc)
+	var litMod *gpu.ShaderModule
+	var err error
+	if s == ShadingLit {
+		litMod, err = r.litShaderModule(litSrc)
+	} else {
+		litMod, err = compileCachedWGSL(litSrc)
+	}
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s shader: %w", s, err)
 	}
@@ -3339,13 +3380,7 @@ func (r *Renderer) ensureNormalPipelineGroups(groups uint16, colored bool) error
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	litSrc, litSuffix, _, _ := sceneShaders(ShadingLit, fallback, opts.LinearOutput, colored)
-	var normalMod *gpu.ShaderModule
-	var err error
-	if colored {
-		normalMod, err = compileColoredNormalMapShader(litSrc)
-	} else {
-		normalMod, err = compileNormalMapShader(litSrc)
-	}
+	normalMod, err := r.compileNormalMapShader(litSrc, colored)
 	if err != nil {
 		return err
 	}
@@ -5794,6 +5829,10 @@ func (r *Renderer) Close() error {
 	if r.decalRenderer != nil {
 		err = errors.Join(err, r.decalRenderer.Close())
 		r.decalRenderer = nil
+	}
+	if r.decalAtlas != nil {
+		err = errors.Join(err, r.decalAtlas.Close())
+		r.decalAtlas = nil
 	}
 	err = errors.Join(err, r.closeParticles())
 	err = errors.Join(err, r.closeBillboards())

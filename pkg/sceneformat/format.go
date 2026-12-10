@@ -956,8 +956,10 @@ func (l *LightmapDoc) EffectiveTexelScale() float32 {
 type DecalDoc struct {
 	// Texture is the slash-separated path from the project root to the projected color texture. Required.
 	Texture string `yaml:"texture" schema:"required,minLength=1"`
-	// Normal is the slash-separated path from the project root to an optional tangent-space normal map in glTF's convention (+X right, +Y up in the image), projected like the texture. The renderer shades lit receivers with its relief, weighted by the decal's alpha.
+	// Normal is the slash-separated path from the project root to an optional tangent-space normal map in glTF's convention (+X right, +Y up in the image), projected like the texture. In lit shading it bends the receiver's normal, weighted by the decal's alpha.
 	Normal string `yaml:"normal,omitempty"`
+	// Unlit draws the decal at its texture's color over the lit receiver, ignoring lights and shadows, as for emissive marks or for low-end targets; false makes the texture the receiver's base color before lighting.
+	Unlit bool `yaml:"unlit,omitempty"`
 	// Size is the projection box's width, height and depth in local units; each must be finite and non-negative, and 0 means 1.
 	Size [3]float32 `yaml:"size,omitempty"`
 	// Near and Far bound the projection along its depth, measured from the box's front (+Z) face; both must be finite and non-negative, and Near less than the depth Far leaves.

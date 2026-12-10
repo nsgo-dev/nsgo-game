@@ -500,6 +500,12 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	src, suffix := terrainShaderWGSLFor(s, fallback, opts.LinearOutput)
+	if s == ShadingLit && r.litDecals {
+		var err error
+		if src, err = withSceneDecalsTerrainWGSL(src); err != nil {
+			return err
+		}
+	}
 	mod, err := gpu.CompileWGSL(src)
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile %s terrain shader: %w", s, err)

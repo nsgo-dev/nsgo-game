@@ -180,6 +180,37 @@ func (d Decal) AngleFade(surfaceNormal math3d.Vec3) float32 {
 	return computeAngleFade(surfaceNormal.Norm().Dot(negForward), cosStart, cosEnd)
 }
 
+// AngleFadeCosines returns the cosines [Decal.AngleFade] compares a unit surface normal's alignment with the opposite projection axis against: full opacity at or above start, none at or below end, and a smoothstep between. A shader that projects decals per pixel uses them to fade as [ProjectDecal] does.
+func (d Decal) AngleFadeCosines() (start, end float32) {
+	return d.effectiveAngleCosines()
+}
+
+// WorldToBox returns the affine matrix taking a world-space point into d's projection box, which spans [-0.5, 0.5] on each axis, and false when d's box is empty or not finite. A point p it maps to the box takes the texture coordinate (p.X + 0.5, 0.5 - p.Y), as [ProjectDecal]'s vertices do.
+func (d Decal) WorldToBox() (math3d.Mat4, bool) {
+	hx, hy, hz, ok := d.effectiveHalfExtents()
+	if !ok || !d.Transform.Pos.IsFinite() {
+		return math3d.Mat4{}, false
+	}
+	rot := d.effectiveRot()
+	var m math3d.Mat4
+	for i, axis := range [3]struct {
+		dir  math3d.Vec3
+		half float32
+	}{
+		{rot.RotateVec3(math3d.Vec3UnitX()), hx},
+		{rot.RotateVec3(math3d.Vec3UnitY()), hy},
+		{rot.RotateVec3(math3d.Vec3UnitZ()), hz},
+	} {
+		row := axis.dir.Scale(1 / (2 * axis.half))
+		m[i], m[4+i], m[8+i], m[12+i] = row.X, row.Y, row.Z, -row.Dot(d.Transform.Pos)
+	}
+	m[15] = 1
+	if !finite32(m[12]) || !finite32(m[13]) || !finite32(m[14]) {
+		return math3d.Mat4{}, false
+	}
+	return m, true
+}
+
 // WorldBounds returns the tight world-space AABB enclosing d's oriented
 // projection box, or [math3d.AABBEmpty] if d has non-finite or non-positive
 // dimensions.

@@ -25,6 +25,6 @@ The decals are drawn at the end of `DrawOpaque`, so every caller of it draws the
 
 - Scene decals render in every `Renderer` path, at any sample count, into display and HDR targets, and the `decal.texture`, `decal.normal` and `decal.near` failures name their field.
 - Projection is CPU work proportional to the triangles of overlapping receivers; it runs only on frames where a decal or receiver changed, but a frame that moves a decal over a dense mesh pays the full projection, and `gpu.Device.WriteBuffer` copies the vertex and index bytes it queues, so such a frame allocates twice.
-- Only the base `Built`'s decals are drawn; decals in a `Built` passed to `Renderer.Add` are not, and terrain chunks never receive decals. Both are documented in `Built.Decals` and `docs/*/scenemodel.md`.
+- Only the base `Built`'s decals are drawn; decals in a `Built` passed to `Renderer.Add` are not, and terrain chunks receive decals only in `ShadingLit`, through [lit decals](../bug-fix/2026-12-10-lit-decals-3829.md). Both are documented in `Built.Decals` and `docs/*/scenemodel.md`.
 - `decal.normal` is resolved and kept on `Decal.Normal` but not sampled, since neither `scene3d.Decal` nor `DecalWGSL` supports normal maps yet.
-- Decals stay unlit: the texel and tint are drawn as authored, not shaded by the scene's lights.
+- Decals stay unlit in this overlay: the texel and tint are drawn as authored. In `ShadingLit`, [lit decals](../bug-fix/2026-12-10-lit-decals-3829.md) moved them into the receivers' shaders, which also lets terrain receive them.

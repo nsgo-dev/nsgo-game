@@ -280,7 +280,7 @@ func toonPipeIndex(colored bool) int {
 func (r *Renderer) createToonPipelineGroup(g int, colored bool) error {
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
-	mod, err := gpu.CompileWGSL(toonShaderWGSL(fallback, opts.LinearOutput, colored))
+	mod, err := r.litShaderModule(toonShaderWGSL(fallback, opts.LinearOutput, colored))
 	if err != nil {
 		return fmt.Errorf("scenemodel: compile toon shader: %w", err)
 	}

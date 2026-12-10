@@ -272,28 +272,18 @@ func (r *Renderer) createNormalMapLayout(label string) error {
 	return nil
 }
 
-// compileNormalMapShader compiles the normal-mapped variant of the lit scene shader src.
-func compileNormalMapShader(src string) (*gpu.ShaderModule, error) {
-	nsrc, err := normalMappedWGSL(src)
+// compileNormalMapShader compiles the normal-mapped variant of the lit scene shader src, vertex-colored when colored is set, as its lit decal variant when the renderer has lit decals.
+func (r *Renderer) compileNormalMapShader(src string, colored bool) (*gpu.ShaderModule, error) {
+	nsrc, err := applyNormalMapWGSLEdits(src, colored)
 	if err != nil {
 		return nil, err
 	}
-	mod, err := compileCachedWGSL(nsrc)
+	mod, err := r.litShaderModule(nsrc)
 	if err != nil {
+		if colored {
+			return nil, fmt.Errorf("scenemodel: compile colored normal-mapped shader: %w", err)
+		}
 		return nil, fmt.Errorf("scenemodel: compile normal-mapped shader: %w", err)
-	}
-	return mod, nil
-}
-
-// compileColoredNormalMapShader compiles the normal-mapped variant of a vertex-colored lit scene shader src.
-func compileColoredNormalMapShader(src string) (*gpu.ShaderModule, error) {
-	nsrc, err := normalMappedColoredWGSL(src)
-	if err != nil {
-		return nil, err
-	}
-	mod, err := compileCachedWGSL(nsrc)
-	if err != nil {
-		return nil, fmt.Errorf("scenemodel: compile colored normal-mapped shader: %w", err)
 	}
 	return mod, nil
 }

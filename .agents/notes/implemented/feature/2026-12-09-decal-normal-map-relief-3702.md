@@ -22,7 +22,7 @@ The decal pass estimates how much the normal map changes the receiver's diffuse 
 ## Consequences
 
 - **Benefits**: normal-mapped decals show relief that follows the scene's lights in the display and HDR paths and on the software GPU; renderers without normal maps compile, upload and draw exactly what they did, and albedo-only scenes render byte-identically.
-- **Costs and known limits**: the relief is an estimate of diffuse light only: shadows, light masks, spot cones, specular, image-based light and the receiver's own normal map are left out, and at most `MaxDecalLights` (16) lights count, directional ones first. Normal maps must be bound before `Upload`. The decal's albedo is still drawn unlit, as before.
+- **Costs and known limits**: the relief is an estimate of diffuse light only: shadows, light masks, spot cones, specular, image-based light and the receiver's own normal map are left out, and at most `MaxDecalLights` (16) lights count, directional ones first. Normal maps must be bound before `Upload`. In `ShadingLit`, decals the receiver's shader takes no longer use this pass: their normal map bends the shading normal inside the lit shaders ([lit decals](../bug-fix/2026-12-10-lit-decals-3829.md)); the relief pass remains for overlay decals (`unlit: true`, past the 64th, or on lightmapped, custom-shader and transmissive receivers).
 
 ## Verification
 
