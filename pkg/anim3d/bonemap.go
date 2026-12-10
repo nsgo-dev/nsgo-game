@@ -95,18 +95,19 @@ func decodeBoneMap(data []byte) (BoneMap, error) {
 	return m, m.Validate()
 }
 
-// GuessBoneMap proposes a humanoid map from bone names such as Mixamo's ("mixamorig:LeftHand") or side-suffixed ones ("hand_l", "Hand.R"), and reports the profile's roles it could not map, sorted. A role is mapped only to a bone on the same side, a bone whose name equals the role is preferred to one that merely contains it, and otherwise the first matching name wins.
+// GuessBoneMap proposes a humanoid map from bone names such as Mixamo's ("mixamorig:LeftHand", "mixamorig:LeftUpLeg"), game-style ones ("pelvis", "thigh_l", "calf_r", "forearm_l") or side-suffixed ones ("hand_l", "Hand.R"), and reports the profile's roles it could not map, sorted. A role is mapped only to a bone on the same side and never to a bone an earlier role in HumanoidBones took. A bone whose name equals the role is preferred, then the first bone whose name contains it, then the first alias in boneRoleAliases that a bone's name equals.
 func GuessBoneMap(names []string) (BoneMap, []string) {
 	m := BoneMap{Type: "boneMap", Version: 1, Profile: "humanoid", Bones: map[string]string{}}
 	parsed := make([]boneName, len(names))
 	for i, n := range names {
 		parsed[i] = parseBoneName(n)
 	}
+	used := make([]bool, len(names))
 	for _, role := range HumanoidBones {
 		want := parseBoneName(role)
 		match := -1
 		for i, b := range parsed {
-			if b.side != want.side || !strings.Contains(b.base, want.base) {
+			if used[i] || b.side != want.side || !strings.Contains(b.base, want.base) {
 				continue
 			}
 			if b.base == want.base {
@@ -117,8 +118,20 @@ func GuessBoneMap(names []string) (BoneMap, []string) {
 				match = i
 			}
 		}
+		for _, alias := range boneRoleAliases[want.base] {
+			if match >= 0 {
+				break
+			}
+			for i, b := range parsed {
+				if !used[i] && b.side == want.side && b.base == alias {
+					match = i
+					break
+				}
+			}
+		}
 		if match >= 0 {
 			m.Bones[role] = names[match]
+			used[match] = true
 		}
 	}
 	var missing []string
@@ -129,6 +142,16 @@ func GuessBoneMap(names []string) (BoneMap, []string) {
 	}
 	sort.Strings(missing)
 	return m, missing
+}
+
+// boneRoleAliases lists, per role base (the role without its side, lower case), the bone bases other rig conventions use for it, most specific first. An alias matches only a bone base equal to it, so "leg" names Mixamo's LeftLeg but never LeftUpLeg, and "arm" names LeftArm but never LeftForeArm. Chest prefers the topmost spine bone, the one the neck and shoulders hang from.
+var boneRoleAliases = map[string][]string{
+	"hips":     {"pelvis", "hip"},
+	"chest":    {"upperchest", "spine2", "spine03", "spine02", "spine1"},
+	"upperarm": {"arm"},
+	"lowerarm": {"forearm", "elbow"},
+	"upperleg": {"upleg", "thigh"},
+	"lowerleg": {"leg", "shin", "calf", "knee"},
 }
 
 // boneName is a bone or role name reduced for matching: its side ("left", "right" or "") and the rest, lower case without a namespace or separators.

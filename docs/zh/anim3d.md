@@ -129,7 +129,7 @@ characterTransform = anim3d.ApplyRootMotion(characterTransform, rm)
 
 跨过循环片段末尾的一步，无论以回绕后的时间（`currTime < prevTime`）还是单调递增的时间传入，都会在每个循环边界处切开，各段旋转按播放顺序组合，因此一大步让角色转过的角度与边界两侧的几个小步依次应用完全一致，同时俯仰和偏航的片段也是如此。`DeltaPos` 以片段根骨骼的父空间度量，各段直接相加。
 
-`anim3d.BoneMap` 在模型旁保存版本化的人形骨骼映射。`GuessBoneMap` 根据常见名称提出映射，例如 Mixamo 的 `mixamorig:LeftHand` 或带侧别后缀的 `hand_l`、`Hand.R`；它不会把角色映射到另一侧的骨骼，优先选择与角色同名的骨骼，并报告无法映射、需要复核的角色。映射通过严格 YAML 往返。
+`anim3d.BoneMap` 在模型旁保存版本化的人形骨骼映射。`GuessBoneMap` 根据常见名称提出映射，例如 Mixamo 的 `mixamorig:LeftHand`、`mixamorig:LeftUpLeg`，游戏常用的 `pelvis`、`thigh_l`、`forearm_r`，或带侧别后缀的 `hand_l`、`Hand.R`；它不会把角色映射到另一侧的骨骼，优先选择与角色同名的骨骼，并报告无法映射、需要复核的角色。映射通过严格 YAML 往返。
 
 `anim3d.Retarget(clip, srcRig, dstRig, srcMap, dstMap, opts)` 借助两份人形骨骼映射，把在一套骨架上制作的片段放到另一套骨架上播放，于是一个片段包（Mixamo 下载的动画、只含动画的 GLB）可以驱动骨骼名称、顺序、静止姿态和比例都不同的角色。每根已映射的骨骼先把自己的静止朝向转到源骨骼静止时所指的方向，再以与源骨骼相同的模型空间旋转离开静止朝向，因此 T 姿态的片段在 A 姿态骨架上仍是 T 姿态；髋部位移按两套骨架静止时的髋部高度之比缩放，这不需要脚部骨骼，因此两套骨架都被视为站在 Y = 0 上。只传递两份映射都包含的角色，没有角色的骨骼保持静止变换；映射到骨架中不存在的骨骼时返回同时包装 `ErrRetarget` 与 `ErrSourceBoneMap` 或 `ErrTargetBoneMap` 的错误。Hips 是可选的：两份映射未同时包含它时，上半身骨架或带手臂链的道具仍会接收其他角色，`RetargetWithReport` 返回的 `RetargetReport` 会说明跳过了根运动，并列出传递的角色和根运动缩放。`RetargetOptions.FrameRate` 以固定帧率重新采样，而不是沿用源关键帧时间；`RetargetOptions.Sampler` 通过 `RetargetSampler`（`RetargetSamplerFunc` 可把函数适配为它）为源骨架摆姿，例如定位到各个时刻的非循环 `Player`，从而让 STEP 与 CUBICSPLINE 片段按精确值重定向，而不是当作线性关键帧。由多个蒙皮网格组装的模型（例如身体与绑定在同一组关节上的服装），可用 `NewRigAllSkins(doc)` 在所有蒙皮的关节上构建一套骨架；两个蒙皮把同一骨骼名给了不同节点时会以 `ErrSkinBoneConflict` 拒绝。
 
