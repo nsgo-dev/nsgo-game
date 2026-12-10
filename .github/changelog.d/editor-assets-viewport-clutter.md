@@ -1,3 +1,7 @@
+### Added
+
+- `pkg/tooling/refs`: scan package-level Go `//go:embed` directives (`FieldGoEmbed`) so assets embedded directly from Go source files are recognized by `Project.UsedBy` and excluded from false-positive `Project.UnreferencedAssets` ("Not used") badges in the editor's Asset Drawer.
+
 ### Fixed
 
 - `pkg/editor`: unified Assets mode inside `editorDockView` (`ui.DockArea`) so toggling between Scene and Assets keeps identical dock chrome, tab bars, panel widths, and segmented-switch coordinates without tearing down the viewport or jumping vertically.

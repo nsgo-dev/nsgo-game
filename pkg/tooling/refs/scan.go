@@ -212,6 +212,8 @@ const (
 	FieldParameterAsset = "parameter asset"
 	// FieldParameterBind is a reusable scene parameter binding to an inner object ID.
 	FieldParameterBind = "parameter bind"
+	// FieldGoEmbed is an asset or directory embedded by a Go //go:embed directive.
+	FieldGoEmbed = "go:embed"
 )
 
 // ParameterBindRef is one binding of a reusable scene parameter to an object field in a scene file.
@@ -428,7 +430,7 @@ func ScanWith(fsys fs.FS, opts ScanOptions) (*Project, error) {
 		xmlTSX:         make(map[string]bool),
 		mapTSX:         make(map[string]bool),
 	}
-	var yamls, jsons, others, indexes, tmxs, tsxs []string
+	var yamls, jsons, others, indexes, tmxs, tsxs, goFiles []string
 	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if name == "." {
@@ -459,6 +461,8 @@ func ScanWith(fsys fs.FS, opts ScanOptions) (*Project, error) {
 			tmxs = append(tmxs, name)
 		case strings.HasSuffix(lower, ".tsx"):
 			tsxs = append(tsxs, name)
+		case strings.HasSuffix(lower, ".go") && !strings.HasSuffix(lower, "_test.go"):
+			goFiles = append(goFiles, name)
 		}
 		return nil
 	})
@@ -559,6 +563,7 @@ func ScanWith(fsys fs.FS, opts ScanOptions) (*Project, error) {
 	p.pending = stillPending
 	p.scanTags(yamls)
 	p.scanSceneParameterValues()
+	p.readGoEmbeds(goFiles)
 	slices.SortFunc(p.Files, func(a, b *File) int { return cmp.Compare(a.Path, b.Path) })
 	slices.SortStableFunc(p.Refs, func(a, b Ref) int { return cmp.Compare(a.File, b.File) })
 	slices.SortStableFunc(p.TextKeys, func(a, b TextKeyRef) int { return cmp.Compare(a.File, b.File) })
@@ -2345,7 +2350,7 @@ func (p *Project) Found(r Ref) bool {
 
 // MovedHint returns what to tell a person about r when its target is gone and Moved finds it, such as `it moved to "materials/rock.material.yaml"; run game index to update the reference`, or "" when Moved does not find it.
 func (p *Project) MovedHint(r Ref) string {
-	if r.Target == "" || r.Dir || r.implied {
+	if r.Target == "" || r.Dir || r.implied || r.Field == FieldGoEmbed {
 		return ""
 	}
 	to, ok := p.Moved(r.Target)
