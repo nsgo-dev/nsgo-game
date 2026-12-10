@@ -121,7 +121,7 @@ bunx skills add nsgo-dev/game
 
 | `game` | Go | NSGo | 建置目標 |
 | --- | --- | --- | --- |
-| `v0.5.1` | `1.27+` | `v0.4.0+` | macOS、iOS、Windows、Linux、Android、Web（[支援矩陣](../../docs/public/zh/platforms.md)） |
+| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS、iOS、Windows、Linux、Android、Web（[支援矩陣](../../docs/public/zh/platforms.md)） |
 
 主機平台（Nintendo Switch、PlayStation、Xbox）因 SDK 受 NDA 限制且依賴 C 工具鏈而不在支援範圍內。實驗性目標見[平台支援](../../docs/public/zh/platforms.md)，簽章與商店打包見[建置與發佈](../../docs/public/zh/shipping.md)。
 

@@ -121,7 +121,7 @@ Execute exemplos com `go tool nsgo dev ./examples/<name>` ou no [Playground](htt
 
 | `game` | Go | NSGo | Destinos de build |
 | --- | --- | --- | --- |
-| `v0.5.1` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz](../../docs/public/en/platforms.md)) |
+| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz](../../docs/public/en/platforms.md)) |
 
 Consoles (Nintendo Switch, PlayStation, Xbox) estão fora de escopo por SDKs sob NDA e toolchains C. Veja [Platform Support](../../docs/public/en/platforms.md) e [Building & Shipping](../../docs/public/en/shipping.md).
 

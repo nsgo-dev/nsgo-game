@@ -121,7 +121,7 @@ Run playable samples locally with `go tool nsgo dev ./examples/<name>` or try th
 
 | `game` | Go | NSGo | Build targets |
 | --- | --- | --- | --- |
-| `v0.5.1` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matrix](docs/public/en/platforms.md)) |
+| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matrix](docs/public/en/platforms.md)) |
 
 Consoles (Nintendo Switch, PlayStation, Xbox) are out of scope because their SDKs are under NDA and require C toolchains. See [Platform Support](docs/public/en/platforms.md) for experimental targets and [Building & Shipping](docs/public/en/shipping.md) for signing and store packaging.
 

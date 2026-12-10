@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## [0.5.2] - 2026-12-10
+
+### Added
+
+- `docs`: an introduction and twelve chapter pages lead from a first project to shipping, each ending with a table of the guides on its subject, in English and Chinese.
+
+### Changed
+
+- `docs`: the guides moved from `docs/en` and `docs/zh` to `docs/public/en` and `docs/public/zh`, with front matter that groups and orders them.
+- `docs`: README translations moved from `.github/readme` to `docs/readme`.
+- `game launcher`: offline docs are read from `docs/public` by default.
+
+### Removed
+
+- `docs`: the website's source is no longer in this repository; nsgo-website publishes the guides.
+
+### Fixed
+
+- `render3d`: a release build of a game that imports `render3d`, directly or through `physics3d`, compiles again; the half-float decoding OpenEXR panoramas need was only in development builds.
+- `game/online/netplay`: a `RollbackSession` no longer fails with `ErrRollbackWindowExceeded` when a peer it stalled on starts sending again; the inputs that peer repeats for ticks already confirmed are taken as duplicates rather than as mispredictions to roll back past `MaxRollback`.
+
 ## [0.5.1] - 2026-12-10
 
 ### Added
