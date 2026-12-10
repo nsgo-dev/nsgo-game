@@ -838,9 +838,10 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 | 向注视点缩放 | 滚轮 | 捏合，或按住 Control 或 Command 滚动 | |
 | 飞行 | 按住右键：移动指针环顾，W、A、S、D 移动，Q 和 E 下降和上升，按住 Shift 加速，滚轮调整速度 | | |
 | 聚焦选中对象 | | | `f` 或底部视图栏的 Focus `F` 按钮，按其边界取景；未选中任何对象时取景整个场景 |
+| 等轴测视图 | | | 命令 `view.3d.isometric`（3D 视图：等轴测），把相机环绕到 3/4 视角 |
 | 轴向视图 | | 点按右上角方向控件上的轴向按钮（`X`、`Y`、`Z` 或负轴端） | `1` 前视、`ctrl+1` 后视、`3` 右视、`ctrl+3` 左视、`7` 顶视、`ctrl+7` 底视，或在方向控件上通过 Tab/Enter 激活 |
 | 透视或正交 | | | `5`，或左上角视图栏中的 Persp 与 Ortho |
-| 着色模式 | | | 左上角视图栏中的着色菜单（`Lit`、`Unlit`、`Wireframe`） |
+| 着色模式 | | | 左上角视图栏中的着色菜单（`Lit`、`Unlit`、`Wireframe`、`Normal`、`Depth`、`Object ID`） |
 | 变换空间（局部 / 全局） | | | `t`、底部视图栏中的 Local / Global 切换，或命令 `gizmo.3d.space` |
 | 回到默认视图 | | | 左上角视图栏的 Reset view 按钮 |
 
@@ -848,10 +849,11 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
   - **默认（`Navigation3DDefault`）**：左键拖动空白处环绕（落在操纵杆或工具上时拖动它们），Shift+左键拖动或中键拖动平移，右键拖动飞行，滚轮推拉缩放。
   - **Blender（`Navigation3DBlender`）**：中键拖动环绕，Shift+中键拖动平移，右键拖动飞行，滚轮推拉缩放，左键拖动保留给选择、工具和操纵杆。
   - **Maya（`Navigation3DMaya`）**：Alt+左键拖动环绕，中键拖动（或 Alt+中键拖动）平移，Alt+右键拖动或滚轮推拉缩放，普通右键拖动飞行，普通左键拖动保留给选择、工具和操纵杆。
-- **视口叠加栏与状态栏**采用编辑器设计规范色板：左上角视图栏包含 Persp/Ortho 分段切换、着色菜单（`Lit`、`Unlit`、`Wireframe`）、当前视图名称（`ViewName3D`：轴向视图名或 `Perspective`，正交时附加 ` · ortho`，偏离坐标轴的正交视图为 `User · ortho`）、Reset view 以及 Camera/Env 切换，正下方显示带键帽的操作提示条（随当前 3D 导航映射实时更新，默认模式下为 `Drag orbit · Middle pan · Right WASD fly · F focus`）。右上角圆形方向控件在“向左/向右环绕 15°”按钮上方提供全部六个轴向端点的可点击、可键盘聚焦按钮。底部栏提供 `Local` / `Global` 变换空间切换（`GizmoSpace3D`、`SetGizmoSpace3D`）、吸附设置弹出框（`view3d-snap-settings`）、3D 叠加层弹出面板（`view3d-overlays`：LOD、Occluders、Render Stats、3D NavMesh）、GridMap 工具（`Paint`、`Erase`、`Pick`、`Box`）与 `Focus F` 按钮。状态栏同时显示以度为单位的偏航角与俯仰角（` · yaw N° · pitch M°`）以及当前操纵杆空间（` · Local` / ` · Global`，中文界面显示 ` · 局部` / ` · 全局`）。
+- **视口叠加栏与状态栏**采用编辑器设计规范色板：左上角视图栏包含 Persp/Ortho 分段切换、着色菜单（`Lit`、`Unlit`、`Wireframe`，以及不做后期处理、不画天空的调试视图 `Normal`、`Depth` 和 `Object ID`）、当前视图名称（`ViewName3D`：轴向视图名或 `Perspective`，正交时附加 ` · ortho`，偏离坐标轴的正交视图为 `User · ortho`）、Reset view 以及 Camera/Env 切换，正下方显示带键帽的操作提示条（随当前 3D 导航映射实时更新，默认模式下为 `Drag orbit · Middle pan · Right WASD fly · F focus`）。右上角圆形方向控件在“向左/向右环绕 15°”按钮上方提供全部六个轴向端点的可点击、可键盘聚焦按钮。底部栏提供 `Local` / `Global` 变换空间切换（`GizmoSpace3D`、`SetGizmoSpace3D`）、吸附设置弹出框（`view3d-snap-settings`）、3D 叠加层弹出面板（`view3d-overlays`：3D 网格、LOD、Occluders、Render Stats、3D NavMesh；关闭 3D 网格即设置 `HideGrid3D`）、GridMap 工具（`Paint`、`Erase`、`Pick`、`Box`）与 `Focus F` 按钮。状态栏同时显示以度为单位的偏航角与俯仰角（` · yaw N° · pitch M°`）以及当前操纵杆空间（` · Local` / ` · Global`，中文界面显示 ` · 局部` / ` · 全局`）。
 - **正交**（`SetOrthographic3D`、`OrbitCamera3D.Orthographic`）以平行投影显示。视图高度为 `OrthoHeight`，即透视视图在注视点处显示的高度，因此切换时位于注视点的物体大小不变，缩放会改变这个高度。`Project`、`ScreenRay`、`SceneCamera`、拾取和变换控件在两种投影下行为一致：正交时每个像素的射线都沿视线方向，因此按下会选中其下方的物体，拖动变换控件时对象沿轴移动的距离等于指针沿该轴移动的距离。正交下的轴向视图就是真正的平面图或立面图。
 - **飞行**（`BeginFly3D`、`FlyLook3D`、`FlyMove3D`、`EndFly3D`）让相机绕视点转动，并让视点和注视点一起移动。飞行期间 W、A、S、D、Q、E（无论是否按住 Shift）移动相机，而不执行它们平时的快捷键（变换控件的 W 和 E、旋转与擦除瓦片的 E）；平台支持时指针会锁定在视口内。飞行以透视方式观察，所以正交视图会切换为透视；既没有转动也没有移动相机的一次右键点击会保持正交。飞行速度 `FlySpeed3D` 以世界单位每秒计，初始为相机到注视点的距离，滚轮每次将其加倍或减半（`AdjustFlySpeed3D`）。
 - **轴向视图**（`SetView3D`，命令 `view.3d.front`、`view.3d.back`、`view.3d.right`、`view.3d.left`、`view.3d.top`、`view.3d.bottom`，以及切换投影的 `view.3d.orthographic`）保持注视点和距离不变。前视沿 -Z 方向看，右视沿 -X 方向看，顶视垂直向下看，视图上方为 -Z。
+- **打开 3D 场景**时，如果场景带有 3D 内容（环境、光照贴图，或 3D 灯光、相机、网格、CSG、模型）且没有 2D 瓦片地图或精灵，编辑器会切换到 3D 视口（`ViewMode3D`）；`OpenProject`、`OpenFile`、`OpenScene` 和 `OpenYAML` 都是如此。设置了场景光照的场景会用自身的深度预通道、后期处理（SSAO、辉光、自动曝光、SSR）以及体积雾和烟雾来绘制。
 - **按场景保存**：项目中的每个场景都会以上次离开时的相机打开。编辑器在打开另一个场景、保存场景和关闭窗口时把视图写入项目中的 `.game/editor.yaml`（`ViewStateFile`，见[文件格式](formats.md)）；以其他方式结束编辑器的应用需先调用 `SaveViewState`。没有保存过视图的场景以 `DefaultOrbitCamera3D` 打开。编辑器创建 `.game` 文件夹时会在其中写入一个忽略整个文件夹的 `.gitignore`，使视图不进入版本控制。较新版本编辑器写出的文件（`version` 更高）既不会被读取，也不会被覆盖。
 
 ### 3D 变换操纵杆（#892）
@@ -888,6 +890,16 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - **场景环境面板（`EnvironmentPanelView`）**：通过 3D 视图栏的 **Env** 按钮、`View > Scene Environment` 或 `CmdEnvironmentPanel`（`EnvironmentPanelOpen` / `SetEnvironmentPanelOpen`）开关，以经过校验且可撤销的 `SetEnvironment` 编辑天空（`none`、`color`、`gradient`、`hdr`）、环境光颜色与强度、IBL 强度、距离雾与高度雾、色调映射（`none`、`reinhard`、`aces`、`neutral`、`agx`）及曝光（对低于版本 4 的场景会自动升级到版本 4，撤销时恢复原版本）。
 - **检查器与创建辅助**：在 3D 视图下（或选中任何带光源/3D 相机的对象时），检查器显示 `LIGHT 3D`（`SetObjectLight`）与 `CAMERA 3D`（`SetObjectCamera3D`，切换 `current` 时在同一步撤销中原子清除其他相机的 `current`）。在 Go 中，`AddLight3D(kind)` 与 `AddCamera3D(proj)` 在当前世界空间图层放置预配置的光源和 3D 相机，`ProjectHDRs()` 列出当前打开项目中的 `.hdr`/`.pic`/`.exr` 天空文件。
 - **透过场景相机观看**：按 `0`、点击 3D 视图栏的 **Camera** 按钮或执行 `CmdView3DCamera`（`SetLookThroughCamera3D` / `ToggleLookThroughCamera3D`）即可透过场景当前的 3D 相机（`ActiveSceneCamera3D`）观察 3D 视口，与游戏第一帧逐像素一致。环绕、平移、缩放、飞行或切换轴向视图会自动退出相机预览模式。
+
+### 3D 烘焙、渲染与导出面板
+
+可停靠的 **3D 烘焙、渲染与导出**面板（`PanelBakeExport3D`，布局键 `bake3d`，`SetBakeExport3DOpen`）作用于项目中打开的 3D 场景：
+
+- **光照贴图与 CSG 烘焙**：**烘焙光照贴图**（`BakeLightmaps3D`）按所选图集尺寸、采样数和反弹次数烘焙场景的静态光照贴图，把 `*.lightmaps.yaml` 附属文件和图集图片写入项目，并在一个可撤销的编辑中通过场景的 `lightmaps` 字段引用它们。**烘焙所选 CSG**（`BakeSelectedCSG3D`）把所选 CSG 对象的网格写成场景旁的 `.glb`，并把它的 `csg` 块换成 `model` 引用，同样可撤销。
+- **离线渲染**：**渲染预览**（`RenderStill3D`）用软件光栅化或 CPU 路径追踪器从当前相机渲染场景，在面板中显示图像，并写入 `renders/<场景>-raster.png` 或 `renders/<场景>-pathtrace.png`。文件写不出来时报告错误，而不是返回一个并未写出的路径。
+- **导出 glTF / GLB**：**导出 GLB**（`ExportSceneGLB3D`）把场景写成项目内输出路径处的二进制 glTF 文件；勾选**包含过场动画**时，打开的 3D 过场动画会被采样为动画一并导出。
+
+面板上的按钮在 UI 线程之外执行每一步，完成后再提交结果（`BakeExport3DBusy` 报告是否有任务在运行）；上面列出的 Go 方法则同步执行。GLB 导出后，状态会给出不得不跳过的项目数量，`LastGLBExportSkipped` 列出这些项目。
 
 ### 反射探针与光照探针网格（#903）
 
@@ -1021,6 +1033,7 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 绑定 UI 作用域后，编辑器会监视当前打开的场景（`FilePath`）、动画片段（`ClipPath`）、`game.yaml`（`ProjectPath`）以及项目目录树（`DiskWatchInterval`，默认 250ms；在 Go 中可调用 `PollDiskChanges` 立即检查）：
 
 - **无未保存修改时自动重载**：当打开的场景、动画片段或 `game.yaml` 在磁盘上被外部修改且编辑器内没有未保存更改时，编辑器会自动以一个可撤销的 `History` 步骤重载（多文件 git 分支切换会合并为一步，如 `Switched branch · main → boss-room · 2 files`），更新已保存快照以保持未修改状态，并显示可关闭的重载提示（`DiskReloadNotice`），场景重载还提供对象级差异详情（**查看差异**）。
+- **材质与过场动画**：材质编辑器中打开的 `*.material.yaml` 和过场动画时间线中打开的 `*.cutscene.yaml` 在没有未保存修改时同样会自动重载。只有内容变化才算修改：与编辑器写出的内容仅在注释、键顺序、缩进或换行符上不同的文件不会重载。
 - **有未保存修改时绝不静默覆盖**：当带有未保存编辑的打开文件在磁盘上被修改时，编辑器保留内存中的编辑，并显示外部更改冲突条（`DiskConflicts`、`PrimaryDiskConflict`），提供**从磁盘重新加载**（`ReloadFromDisk`，把作者原有修改记入 `History` 的 `"Unsaved edits before reload"` 以便撤销找回）、**保留我的版本**（`KeepLocalVersion`，把磁盘版本记入 `History` 的 `"Changed outside the editor"` 并确认当前磁盘快照使后续保存可以通过），以及针对场景的**对比**合并器（`SetDiskCompareOpen`、`SetSceneConflictChoice`、`ApplySceneConflictMerge`），可对双端重叠修改的对象逐个选择**我的**或**磁盘**，仅单端修改的对象自动采纳该端结果。
 - **保存冲突保护**：`Save`、`SaveFile`、`SaveProject` 与 `SaveClipFile` 在写入前都会将当前磁盘内容与打开或上次保存时记录的 SHA-256 快照比对；若文件已在外部变更，则拒绝覆盖并返回 `ErrDiskConflict`（`*DiskConflictError`）。在 `EditorView` 中触发冲突会弹出确认对话框（**取消**、**从磁盘重新加载**，或通过 `ConfirmOverwriteSave` / `ForceSave` 确认**覆盖**）。
 - 在 Windows 上，如果替换文件时出现共享冲突或访问被拒绝，编辑器会短暂重试保存。如果仍无法替换文件，磁盘会保留原内容，编辑器会报告保存错误。
@@ -1036,6 +1049,8 @@ return editorcmd.Options{Components: Components, Plugins: editorPlugins, DataTab
 - **空间**：上下文菜单中的“World Space”和“Screen Space”设置图层的 `space`（`SetLayerSpace(name, space)`）；其对象的坐标保持不变。
 - **可见性**：眼睛按钮通过写入图层的 `visible` 字段来隐藏或显示图层（`SetLayerVisible(name, visible)`）。隐藏时写入 `visible: false`；显示时不设置该字段，即取默认值，因此隐藏再显示一个图层会得到相同的文件。这是场景本身的设置，游戏也会读取，并且是可撤销的编辑。隐藏的图层在两个视口中都不会被拾取，它的对象即使已被选中也不会在视口中被移动（不显示 3D 操纵器，移动工具也不拖动它们），与在场景树中隐藏的对象相同。
 - **锁定**：锁按钮在本次编辑会话中锁定图层，使视口不能操作它（`SetLayerLocked(name, locked)`）：按下操作会越过它的对象，落到下面的对象上；视口中不会移动它的对象（不显示 3D 操纵器，移动工具也不拖动它们）；它是当前图层时，放置、绘制、擦除和填充工具不做任何修改，并在状态栏中说明原因。与场景树中对象的锁一样，它不是编辑，撤销不会影响它，也从不写入场景文件，打开另一个场景时会清除它；各面板和检查器仍可编辑该图层及其对象。
+
+- **外观与自动滚动**：选中图层后，检查器的**外观与自动滚动**分区可设置它的 `tint`（十六进制颜色，按回车提交）、`opacity`（0 到 1）以及以图层点每秒计的 `autoscrollX` / `autoscrollY` 速度（`SetLayerAppearance`、`SetLayerAutoscroll`），每项都是可撤销的编辑。不是十六进制颜色的色调会被拒绝。
 
 在继承另一个场景（`inherits`）的场景中，与基础场景某个图层同名的图层是对该图层的扩展：它的名称和绘制顺序归基础场景所有，因此重命名、移动这类图层，把图层重命名为基础场景图层的名称，以及用这样的名称添加图层都会被拒绝；而隐藏它、修改其空间，或编辑其视差与重复平铺则会以可撤销的方式写入 `layerOverrides`（检查器与图层右键菜单支持单字段还原和全部还原）；移除这类图层只会移除本场景添加到其中的对象。继承本场景并引用其图层名称的其他场景文件不会因重命名而被改写。任何会使场景无法通过校验、或无法与其实例化或继承的场景一起解析的图层编辑，都会在进入历史记录之前被拒绝。
 
@@ -1277,7 +1292,7 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 打开项目后，通过 **Project > Project Settings**、`mod+shift+,` 或命令面板（`CmdProjectSettings`、`ProjectSettingsOpen` / `SetProjectSettingsOpen` 或 `OpenSettingsPage(SettingsPageProject)`）会在 `SettingsView` 中打开 **Project** 页面（`ProjectSettingsPanelView`），完全通过 `EditProject` 编辑 `game.yaml`：每一次修改都经过 `project.Validate` 校验，纳入撤销/重做历史，并在点击 **Save**（`SaveProject`）时同时写回 `game.yaml` 与同步更新的 `nsgo.yaml`：
 
 - **常规（General）**：在概览页直接编辑 `name`、`id`、`window` 宽高、`autoload.mainScene` 与 `appVersion`（`SetProjectName`、`SetProjectID`、`SetProjectWindowSize`、`SetProjectMainScene`、`SetProjectAppVersion`）。
-- **窗口（Window）**：编辑 `window.title`、`width`/`height`、`minWidth`/`minHeight`/`maxWidth`/`maxHeight` 尺寸限制、`resizable` 和 `appearance`（`SetProjectWindowTitle`、`SetProjectWindowSize`、`SetProjectWindowLimits`、`SetProjectWindowResizable`、`SetProjectWindowAppearance`）。
+- **窗口（Window）**：编辑 `window.title`、`width`/`height`、`minWidth`/`minHeight`/`maxWidth`/`maxHeight` 尺寸限制、`resizable`、`fullscreen`（**全屏启动窗口**）和 `appearance`（`SetProjectWindowTitle`、`SetProjectWindowSize`、`SetProjectWindowLimits`、`SetProjectWindowResizable`、`SetProjectWindowFullscreen`、`SetProjectWindowAppearance`）。
 - **显示（Display）**：开关可选的 `display` 小节（`SetProjectDisplayEnabled`），并编辑虚拟分辨率 `width`/`height`、`mode`（`fit`、`fill`、`stretch`、`expand`）、`integerScale`、`pixelSnap` 与 `barColor`（`SetProjectDisplaySize`、`SetProjectDisplayMode`、`SetProjectDisplayIntegerScale`、`SetProjectDisplayPixelSnap`、`SetProjectDisplayBarColor`）。
 - **自动加载（Autoload）**：选择 `autoload.mainScene`（`SetProjectMainScene`），并增改删 `autoload.scenes` 与 `autoload.resources` 条目（`AddProjectAutoloadScene`、`UpdateProjectAutoloadScene`、`RemoveProjectAutoloadScene`、`AddProjectAutoloadResource`、`UpdateProjectAutoloadResource`、`RemoveProjectAutoloadResource`），文件路径可从当前项目文件列表中搜索选择（`ProjectSceneFiles`、`ProjectResourceFiles`）。
 - **物理（Physics）**：编辑 `physics.gravity2D`、`physics.gravity3D`、`physics.solverIterations2D` / `solverIterations3D` 以及具名碰撞层 `physics.layers`（`SetProjectPhysicsGravity2D`、`SetProjectPhysicsGravity3D`、`SetProjectPhysicsSolverIterations`、`AddProjectPhysicsLayer`、`RemoveProjectPhysicsLayer`）。
@@ -1419,12 +1434,13 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 - **CPU 与堆采样分析（#1434）**：点击 **Record CPU (5 s)**（`Editor.RecordProfilerCPU`，调用 `game_profile_cpu`）或 **Heap snapshot**（`Editor.CaptureProfilerHeap`，调用 `game_profile_heap`）会切换到 **采样（Profiles）** 标签页（`ProfilerMetricProfiles`），以可排序表格展示每个函数的自身（Flat）与累计（Cum）耗时或字节数、占比及 `file:line` 源码位置（可通过 `SetProfilerProfileSort` / `ToggleProfilerProfileSort` 按函数名、自身或累计排序）。点击任意函数行会通过 `Editor.OpenCodeReviewInExternalEditor`（`Editor.OpenProfilerFunction`）在外部编辑器中打开对应源文件与行号；在桌面端点击 **在 pprof 中打开**（`Editor.OpenProfilerInPprof`，可通过 `Editor.OnOpenProfilerPprof` 注入测试钩子）会针对保存在 `Config.ProfileDir` 下的 `.pprof` 文件启动 `go tool pprof -http=localhost:0`。在 WebAssembly 目标上，CPU 采样会明确提示不可用，而不会静默失败。
 ## 开始界面（#922）
 
-不带参数运行 `go tool game editor` 时会打开开始界面（`StartScreenView`，可通过 `SetStartScreenOpen` 切换），视觉与交互遵循 `docs/design/editor/Start.dc.html`、`FirstRun.dc.html` 第 1 步以及 `Spec.dc.html` 设计 Token：
+编辑器窗口以最大化方式打开，默认尺寸 1440x900，最小 1024x640。不带参数运行 `go tool game editor` 时会打开开始界面（`StartScreenView`，可通过 `SetStartScreenOpen` 切换），视觉与交互遵循 `docs/design/editor/Start.dc.html`、`FirstRun.dc.html` 第 1 步以及 `Spec.dc.html` 设计 Token：
 
 - **最近项目（`RecentProjects`、`ParseRecentProjects`、`EncodeRecentProjects`）**：打开项目时会把名称、目录路径和 UTC RFC3339 `lastOpened` 时间戳写入位于所有项目之外的每用户严格版本化 YAML 文件（默认通过 `DefaultRecentProjectsPath` 存在 `<UserConfigDir>/nsgo-game/recent-projects.yaml`，或由 `Editor.RecentProjectsPath` 指定）。左侧栏的 **RECENT** 列表仅在存在最近项目后出现，显示相对时间，并对磁盘上已不存在目录或 `game.yaml` 的条目（`Missing`）打上缺失标记并提供移除按钮（`RemoveRecentProject`），重启编辑器后仍然保留。
 - **打开目录（`BrowseAndOpenProject`）**：通过 NSGo 原生目录选择器（`core.Scope.PickDirectories`）或可注入的 `Editor.PickProjectFolder` 钩子选择项目目录并打开。
 - **从模板新建项目（`ProjectTemplates`、`StartCreateProject`）**：模板卡片与 `All` / `2D` / `3D` 筛选标签直接从 `game new` 的模板注册表动态填充，因此新增模板无需修改编辑器代码即可自动出现。项目名称、父目录（默认 `~/games`）和可选模块路径会在输入时实时校验（`ValidateNewProjectInputs`）：检查是否仅含 `a–z`、`0–9` 和 `-`、检查父目录写入权限，以及目标目录是否已存在（已存在时提供 **Open it** 和如 `dungeon-run-2` 的可用名称建议）。点击 **Create** 会在 UI 协程之外运行 `game new`（含 `go get` 和 `go mod tidy`），将标准输出与错误实时展示在界面中，成功后自动打开生成的 `game.yaml`。
 - **打开演示（`OpenDemo`、`NewDemo`）**：无需在磁盘上创建或打开项目，直接进入内置的演示房间场景。
+- **示例项目（`StartExamples`、`SetStartExamples`、`OpenStartExample`）**：编辑器在本仓库的检出目录中运行时，侧栏的**示例项目**列表提供 `examples/` 下的 Showcase 3D、Lantern Shrine 3D 和 Field Medic。选择场景示例会先打开包含它的项目，再打开该场景；与打开任何项目一样，有未保存修改时会先询问。
 - **使用 AI 开始：从一句话到首次审查（#1051、#1505）**：点击 **Start with AI**（`StartWithAI`）由已连接智能体与编辑器 MCP 服务器真实驱动 `docs/design/editor/FirstRun.dc.html` 中的五步流程：
   - **后续步骤与原地连接**：开始界面列出三步（**Connect an agent**、**Approve its plan**、**Review the first scene**）。当尚未连接智能体时，**Start with AI** 会在开始界面原地展开 **Connect an agent**（`FirstRunStageConnect`），同时保留已输入的创意与项目名称（点击 **Edit** 或 **Later** 可完整返回第一步）。它会检测 `PATH` 上的 `claude` 与 `codex`（或通过 `Editor.FirstRunDetectAgents` 注入），通过查询编辑器 MCP 服务器启用的工具数（`Editor.AgentTools`）并经由 `Editor.AgentRunner` / `CLIAgentRunner` 发起就绪探测完成连接（无法应答时明确报错并提供 **Copy diagnostics**，可通过 `Editor.FirstRunConnectAgent` 替换），或向 `BuiltInAgentEndpoint` 发送一次最小请求立即校验粘贴的 API 密钥（绝不写入 YAML，可通过 `Editor.FirstRunValidateAPIKey` 替换）。
   - **首个计划（`FirstRunStagePlan`、`OpenFirstRunPlan`）**：请求已连接智能体通过 `plan_propose`（或结构化 JSON 计划回复，可通过 `Editor.FirstRunPlanner` 替换）针对作者创意提出计划，在只读模板预览视口旁展示澄清问题、编号步骤与紫色虚线幽灵（`FirstRunGhost`），并提供 **Just do it**（`JustDoItFirstRunPlan`）与 **Approve ⌘↵**（`ApproveFirstRunPlan`）。挂载 UI 时计划请求在后台协程执行以避免阻塞 MCP `plan_propose` 回调，失败时展示可重试的错误卡片。在点击 **Approve** 之前不会在磁盘上创建项目目录。
@@ -1538,6 +1554,7 @@ registerContextAction("object", "home", "Move home", (ref) => moveObject(ref.obj
 - **左侧栏（`CUTSCENES` 与 `LINES`）**：列出项目中的所有过场文件（`ProjectCutscenes`），显示时长并标出 `video` 视频类型；下方列出从 `loc/en.yaml` 与 `loc/zh.yaml`（或 `Editor.CutsceneCatalog` / 已打开的本地化工作区）解析出的本地化对白条目（`CutsceneLines`），展示行 ID、英文和中文译文。
 - **实时预览舞台与缩略图拖动条**：使用真实的 `cutscene.TimelinePlayer` 驱动隔离的场景副本（`CutscenePreviewScene`、`SeekCutscene`、`PlayCutscene`、`PauseCutscene`、`StepCutscene`），拖动到任意时间点都与运行时播放器摆出的角色位置、相机与字幕完全一致。界面展示当前相机标签（`CutsceneCameraLabel`）、本地化字幕叠加层（`CutsceneActiveDialogue`）、Play / Pause 播放控制、时间读数以及 24 帧可点击缩略图拖动条（`CutsceneThumbs`）。
 - **轨道泳道与片段检查器**：为 Camera、每个角色、Dialogue、Sound 和 Music 轨道分别显示泳道与片段块。选中片段（`SelectCutsceneClip`、`SelectCutsceneClipByID`）后，可通过 `±0.1 s` 步进按钮调整 **Start** 和 **Duration**（`AdjustCutsceneClipStart`、`AdjustCutsceneClipDuration`、`SetCutsceneClipTiming`），并在相机和角色轨道上切换 **Easing**（`Linear`、`In`、`Out`、`In-out`、`Hold`，以及列出 `back_out` 等具名关键帧插值的 **更多** 菜单，`SetCutsceneClipEasing`）。选中对白片段时会展示行 ID、中英文译文，并提示文本存放在 `loc/en.yaml` 与 `loc/zh.yaml` 中、过场文件只保存 ID。
+- **3D 过场动画**：3D 场景的过场动画在播放头处通过软件渲染器预览，轨道包括 `ik`、`aim`、`splineik`、`ragdoll`、`copy`、`driver`、`parent`、`spring`、`simulation` 和 `stretch` 类型。`AddCutsceneTrack`、`DeleteCutsceneTrack`、`AddCutsceneClip` 和 `DeleteCutsceneClip` 以可撤销编辑的方式增删轨道和片段；新轨道把选中的对象填入该类型读取的字段（`target`；`stretch` 轨道为 `object`；camera、dialogue、sound、music、signal 和 simulation 轨道不填）；`ik`、`aim` 或 `stretch` 片段以世界原点作为初始目标（`targetPos`），`ik` 片段的极向量朝向正前方（`pole: [0, 0, 1]`）；会让过场动画无效的编辑（例如缺少 `upper`、`lower`、`end` 链的 `ik` 轨道）会被拒绝。
 - **智能体变更审查（`OpenCutsceneReview`）**：在不提前改写磁盘文件的前提下对比修改前（`Before`）与智能体提议（`After`）。支持切换 **Before** / **After**（`SetCutsceneReviewViewMode`）或按住 **B** 键快速窥视修改前状态（`SetCutsceneReviewPeekBefore`、`CutsceneHandleKeyEvent`）；使用虚线/实线样式与图例区分新增（绿色虚线）、修改（琥珀色虚线）与选中（蓝色实线）片段；右侧 `N CHANGES` 列表支持逐条 **Revert** / **Restore**（`ToggleCutsceneReviewChange`）及点击跳转定位（`FocusCutsceneReviewChange`）；审查期间用户的手动微调会自动并入本次审查且可用 `⌘Z` 撤销（`"Your edit joins this review · ⌘Z undoes it"`）；点击 **Revert all**（`RevertAllCutsceneReview`）可放弃全部提议，点击 **Keep N of M**（`KeepCutsceneReview`）则将保留的变更与手动微调作为**单个原子撤销步骤**一并写入内存与磁盘。
 
 ## 变更与提交面板（#1057）
