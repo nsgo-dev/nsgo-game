@@ -128,6 +128,8 @@ type ToonShading struct {
 
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
 type Material struct {
+	// Name is the name ExportGLB gives the material, ahead of its material file's path, source glTF material name and the material_<MaterialID> fallback; Build leaves it empty, so it is for parts built in code. Renderer ignores it.
+	Name string
 	// BaseColor is the linear RGBA base color, multiplied by BaseColorTexture's texels.
 	BaseColor math3d.Vec4
 	// Metallic and Roughness are the metalness and perceptual roughness, from 0 to 1.

@@ -1902,6 +1902,34 @@ layers:
 	}
 }
 
+// TestExportGLBNamesCodeBuiltMaterials exports parts built in code and requires each Material.Name back, a repeated name made unique with a ".001" suffix in export order, and an unnamed material still falling back to material_<MaterialID> (#3868).
+func TestExportGLBNamesCodeBuiltMaterials(t *testing.T) {
+	tri := render3d.Mesh{Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}}, Indices: []uint32{0, 1, 2}}
+	part := func(id uint32, name string) scenemodel.Part {
+		return scenemodel.Part{Mesh: tri, MaterialID: id, Material: scenemodel.Material{Name: name, BaseColor: math3d.Vec4{X: float32(id) / 4, W: 1}, Roughness: 1}}
+	}
+	built := &scenemodel.Built{Drawables: []*scenemodel.Drawable{{
+		Node:   scene3d.NewNode("kit"),
+		Object: "kit",
+		Parts:  []scenemodel.Part{part(0, "brass"), part(1, "brass"), part(2, ""), part(3, "leather"), part(1, "ignored")},
+	}}}
+	data := exportBytes(t, built, scenemodel.ExportOptions{})
+	if again := exportBytes(t, built, scenemodel.ExportOptions{}); !bytes.Equal(data, again) {
+		t.Fatal("ExportGLB is not deterministic")
+	}
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, m := range loaded.Materials {
+		names = append(names, m.Name)
+	}
+	if want := []string{"brass", "brass.001", "material_2", "leather"}; !slices.Equal(names, want) {
+		t.Fatalf("material names = %q, want %q", names, want)
+	}
+}
+
 // uv2QuadGLTF is a glTF quad whose primitive has TEXCOORD_0 and a distinct TEXCOORD_1, as a model with a lightmap unwrap has.
 func uv2QuadGLTF(uv2 [4][2]float32) string {
 	var bin bytes.Buffer

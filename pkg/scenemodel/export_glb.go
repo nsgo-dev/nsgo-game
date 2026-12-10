@@ -2153,8 +2153,11 @@ func (e *glbExporter) roughnessAsMetallicRoughness(rt *Texture) *Texture {
 	return t
 }
 
-// materialExportName returns the name p's material is exported under: its material file's path, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials.
+// materialExportName returns the name p's material is exported under: its Material.Name, else its material file's path, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials.
 func materialExportName(p *Part) string {
+	if p.Material.Name != "" {
+		return p.Material.Name
+	}
 	if p.materialKey.file != "" {
 		return p.materialKey.file
 	}
