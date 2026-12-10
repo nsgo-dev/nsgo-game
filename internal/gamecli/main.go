@@ -81,6 +81,9 @@ func (e *usageError) Error() string { return e.msg }
 // errUsageReported is returned when a subcommand already printed its flag parse error and usage and only needs exit code 2.
 var errUsageReported = errors.New("usage reported")
 
+// errReported is returned when a command already printed its failure output (for example a structured JSON error payload) and only needs exit code 1.
+var errReported = errors.New("error reported")
+
 // usagef returns a usageError with a formatted message.
 func usagef(format string, args ...any) error {
 	return &usageError{msg: fmt.Sprintf(format, args...)}
@@ -157,6 +160,9 @@ func run(args []string, a *app) int {
 		}
 		if errors.Is(err, errUsageReported) {
 			return 2
+		}
+		if errors.Is(err, errReported) {
+			return 1
 		}
 		fmt.Fprintf(a.stderr, "game %s: %v\n", c.name, err)
 		if _, ok := errors.AsType[*usageError](err); ok {

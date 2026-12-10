@@ -131,15 +131,19 @@ go tool game tex [flags] [input.png|input.jpg]
 
 ## game editor
 
-Open the scene editor on a project or a YAML scene, and an animation clip on one of its objects, with the project's own editor command when it has one, or on the start screen when none is named.
+Open the scene editor, or inspect and control a running editor over its local socket (status, tools, call, resources, read).
 
 ```sh
-go tool game editor [flags] [project-dir | game.yaml | scene.yaml] [clip.animation.yaml [object-id]]
+go tool game editor [flags] [project-dir | game.yaml | scene.yaml] [clip.animation.yaml [object-id]] | status | tools [filter] | call <tool> [args-json] | resources | read <uri>
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `-file string` |  | for call: read JSON object arguments from this file, or - for stdin |
+| `-json` |  | for status, tools, call, resources and read: write JSON output to stdout |
 | `-library string` |  | show the library panel, which installs packs into the open project, for this library index: an https URL such as https://raw.githubusercontent.com/nsgo-dev/game/main/library/index.yaml, an index file, or a directory holding index.yaml |
+| `-project string` | `.` | for status, tools, call, resources and read: the project directory, a directory inside it, or its game.yaml |
+| `-timeout duration` | `30s` | for status, tools, call, resources and read: timeout for connecting to and calling the running editor (0 disables) |
 
 ## game launcher
 
