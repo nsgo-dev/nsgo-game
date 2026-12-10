@@ -178,7 +178,7 @@ game/
 
 | `game` | Go | NSGo | Plataformas de destino |
 | --- | --- | --- | --- |
-| `v0.5.0` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz de funciones](../../docs/en/platforms.md)) |
+| `v0.5.1` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz de funciones](../../docs/en/platforms.md)) |
 
 La compatibilidad de funciones y la cobertura de pruebas en CI varían según la plataforma; consulta [Plataformas compatibles](../../docs/en/platforms.md) ([中文](../../docs/zh/platforms.md)) para la matriz por función, las plataformas experimentales (HarmonyOS, tvOS, watchOS y miniprogramas) y los enlaces a las carencias pendientes en upstream. Las consolas (Nintendo Switch, PlayStation y Xbox) quedan fuera del alcance: sus SDK están bajo NDA y requieren toolchains de C, mientras que NSGo y este repositorio son Go puro sin C escrito a mano. Consulta [Compilación y publicación](../../docs/en/shipping.md) para la firma, la notarización, el empaquetado para tiendas y `nsgo check` entre plataformas.
 
