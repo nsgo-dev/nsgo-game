@@ -64,7 +64,7 @@ func (p *pizDecoder) decode(in, out []byte, chans []exrChannel, width, lines int
 	length := int64(int32(binary.LittleEndian.Uint32(in)))
 	in = in[4:]
 	if length < 0 || length > int64(len(in)) {
-		return fmt.Errorf("Huffman length %d exceeds the %d bytes left", length, len(in))
+		return fmt.Errorf("huffman length %d exceeds the %d bytes left", length, len(in))
 	}
 	if len(out)%2 != 0 {
 		return errors.New("odd chunk size")
@@ -341,7 +341,7 @@ func hufDecode(hcode *[hufEncSize]uint64, hdec *[hufDecSize]hufDec, in []byte, n
 		}
 	}
 	if o != len(out) {
-		return fmt.Errorf("Huffman stream decoded %d values, want %d", o, len(out))
+		return fmt.Errorf("huffman stream decoded %d values, want %d", o, len(out))
 	}
 	return nil
 }

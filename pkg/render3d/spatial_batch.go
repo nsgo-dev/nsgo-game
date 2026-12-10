@@ -540,7 +540,7 @@ type StaticShadowGrid struct {
 func BuildStaticShadowGrid(cx *core.Scope, dev *gpu.Device, sources []StaticShadowSource, cellSize float32, retained bool) (*StaticShadowGrid, error) {
 	depthSources := make([]StaticDepthSource, len(sources))
 	for i, s := range sources {
-		depthSources[i] = StaticDepthSource{Mesh: s.Mesh, World: s.World}
+		depthSources[i] = StaticDepthSource(s)
 	}
 	depth, err := BuildStaticDepthGrid(cx, dev, depthSources, StaticDepthGridOptions{
 		Label:    "render3d.shadow_cell",

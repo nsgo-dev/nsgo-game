@@ -778,7 +778,7 @@ func (w *World) stitchBlockLightForBatch(batch map[ChunkCoord]*batchEntry) {
 		oldLight := entry.oldLight
 		origin := w.ChunkOrigin(cc)
 		for dir, step := range faceSteps {
-			ncc := cc.Add(ChunkCoord{X: step.X, Y: step.Y, Z: step.Z})
+			ncc := cc.Add(ChunkCoord(step))
 			if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
 				continue
 			}
@@ -822,7 +822,7 @@ func (w *World) stitchBlockLightForBatch(batch map[ChunkCoord]*batchEntry) {
 		origin := w.ChunkOrigin(cc)
 		newCh := entry.newCh
 		for dir, step := range faceSteps {
-			ncc := cc.Add(ChunkCoord{X: step.X, Y: step.Y, Z: step.Z})
+			ncc := cc.Add(ChunkCoord(step))
 			if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
 				continue
 			}
@@ -910,7 +910,7 @@ func (w *World) stitchSkyLightForBatch(batch map[ChunkCoord]*batchEntry, hadExis
 			continue
 		}
 		for dir, step := range faceSteps {
-			ncc := cc.Add(ChunkCoord{X: step.X, Y: step.Y, Z: step.Z})
+			ncc := cc.Add(ChunkCoord(step))
 			if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
 				continue
 			}
@@ -959,7 +959,7 @@ func (w *World) stitchSkyLightForBatch(batch map[ChunkCoord]*batchEntry, hadExis
 		origin := w.ChunkOrigin(cc)
 		newCh := entry.newCh
 		for dir, step := range faceSteps {
-			ncc := cc.Add(ChunkCoord{X: step.X, Y: step.Y, Z: step.Z})
+			ncc := cc.Add(ChunkCoord(step))
 			if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
 				continue
 			}
@@ -1258,7 +1258,7 @@ func (w *World) markBatchGeometryNeighborsDirty(cc ChunkCoord, oldCh, newCh *Chu
 	// 6 face-adjacent external neighbors: dirty if any boundary voxel changed
 	// opacity or transparency state.
 	for dir, step := range faceSteps {
-		ncc := cc.Add(ChunkCoord{X: step.X, Y: step.Y, Z: step.Z})
+		ncc := cc.Add(ChunkCoord(step))
 		if _, inBatch := batch[ncc]; inBatch {
 			continue
 		}

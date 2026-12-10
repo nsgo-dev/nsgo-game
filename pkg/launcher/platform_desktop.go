@@ -278,10 +278,7 @@ func resolveGameSubcommand(gameBin, projectDir string, subArgs ...string) *exec.
 func hasGameToolInGoMod(dir string) bool {
 	for cur := dir; ; cur = filepath.Dir(cur) {
 		if data, err := os.ReadFile(filepath.Join(cur, "go.mod")); err == nil {
-			if strings.Contains(string(data), "github.com/nsgo-dev/game/cmd/game") {
-				return true
-			}
-			return false
+			return strings.Contains(string(data), "github.com/nsgo-dev/game/cmd/game")
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {

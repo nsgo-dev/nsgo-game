@@ -18,7 +18,7 @@ var lightSnapPool = sync.Pool{}
 
 func acquireLightSnap(n int) []uint8 {
 	if v := lightSnapPool.Get(); v != nil {
-		if b := v.([]uint8); cap(b) >= n {
+		if b := *v.(*[]uint8); cap(b) >= n {
 			return b[:n]
 		}
 	}
@@ -27,7 +27,7 @@ func acquireLightSnap(n int) []uint8 {
 
 func releaseLightSnap(b []uint8) {
 	if b != nil {
-		lightSnapPool.Put(b)
+		lightSnapPool.Put(&b)
 	}
 }
 
@@ -755,12 +755,10 @@ func (w *World) flushTrackedLightDirty() {
 
 		changed := false
 		if snap.allDefault {
-			if cur != nil {
-				for _, v := range cur {
-					if v != defaultLightByte {
-						changed = true
-						break
-					}
+			for _, v := range cur {
+				if v != defaultLightByte {
+					changed = true
+					break
 				}
 			}
 		} else if cur == nil {

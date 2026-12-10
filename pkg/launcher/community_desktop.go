@@ -1018,7 +1018,7 @@ func extractTarGzSafe(tarGzPath, destDir string) error {
 			if err := root.MkdirAll(name, 0o755); err != nil {
 				return err
 			}
-		case tar.TypeReg, tar.TypeRegA:
+		case tar.TypeReg:
 			mode := os.FileMode(hdr.Mode) & 0o777
 			if mode == 0 {
 				mode = 0o644

@@ -1217,6 +1217,10 @@ const ScrollbarAuto = gamewidget.ScrollbarAuto
 const ScrollbarNever = gamewidget.ScrollbarNever
 
 // SettingsCustomReduceFlashes is [gamewidget.SettingsCustomReduceFlashes].
+//
+// Deprecated: Use save.AccessibilitySettings.ReduceFlashes directly.
+//
+//lint:ignore SA1019 gameui forwards every gamewidget identifier, deprecated ones included
 const SettingsCustomReduceFlashes = gamewidget.SettingsCustomReduceFlashes
 
 // SettingsCustomResolution is [gamewidget.SettingsCustomResolution].
@@ -1754,6 +1758,8 @@ func SetFirstLaunchComplete(settings *save.Settings, complete bool) {
 }
 
 // SetSettingsReduceFlashes calls [gamewidget.SetSettingsReduceFlashes].
+//
+// Deprecated: Set save.AccessibilitySettings.ReduceFlashes directly.
 func SetSettingsReduceFlashes(s *save.Settings, reduce bool) {
 	gamewidget.SetSettingsReduceFlashes(s, reduce)
 }
@@ -1769,6 +1775,8 @@ func SetWidgetBounds(w gamewidget.Widget, bounds core.Bounds) {
 }
 
 // SettingsReduceFlashesFrom calls [gamewidget.SettingsReduceFlashesFrom].
+//
+// Deprecated: Read save.AccessibilitySettings.ReduceFlashes directly.
 func SettingsReduceFlashesFrom(s save.Settings) bool {
 	return gamewidget.SettingsReduceFlashesFrom(s)
 }
