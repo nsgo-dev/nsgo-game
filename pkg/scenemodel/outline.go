@@ -106,6 +106,9 @@ struct OutlineVertexOut {
 	@location(3) local_normal: vec3<f32>,
 }
 
+// outline_depth_push is how far the hull moves away from the camera, in outline widths: pixels at the vertex depth for a screen outline, world units for a world one.
+const outline_depth_push: f32 = 2.0;
+
 @vertex
 fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 	var out: OutlineVertexOut;
@@ -120,24 +123,41 @@ fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 		world_n = raw_n / n_len;
 	}
 	let width = outline_mat.params.x;
+	// The hull is pushed away from the camera along the view ray by outline_depth_push outline widths, so the back faces of small folds and bumps on a smooth surface, which the extrusion would otherwise slide out from behind the front faces as short dashes, stay hidden; a silhouette has the background or a farther surface behind it and keeps its line.
+	var away = camera.eye.xyz - world_pos;
+	if (camera.eye.w < 0.5) {
+		away = camera.eye.xyz;
+	}
+	let away_len = length(away);
+	var push_dir = vec3<f32>(0.0, 0.0, 0.0);
+	if (away_len > 0.00001) {
+		push_dir = -away / away_len;
+	}
 	if (outline_mat.params.y > 0.5) {
 		let base_clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
-		let clip_n = (camera.view_proj * vec4<f32>(world_n, 0.0)).xy;
 		let vp_w = outline_viewport.x;
 		let vp_h = outline_viewport.y;
+		var pushed = world_pos;
+		let proj_y = abs(camera.proj[1][1]);
+		if (vp_h > 0.0 && proj_y > 0.00001) {
+			// One pixel at the vertex's depth spans 2 * w / (viewport height * proj[1][1]) world units, for perspective and orthographic cameras alike.
+			pushed = world_pos + push_dir * (outline_depth_push * width * 2.0 * base_clip.w / (vp_h * proj_y));
+		}
+		let pushed_clip = camera.view_proj * vec4<f32>(pushed, 1.0);
+		let clip_n = (camera.view_proj * vec4<f32>(world_n, 0.0)).xy;
 		var offset = vec2<f32>(0.0, 0.0);
 		if (vp_w > 0.0 && vp_h > 0.0) {
 			let screen_n = vec2<f32>(clip_n.x * vp_w, clip_n.y * vp_h);
 			let sn_len = length(screen_n);
 			if (sn_len > 0.00001) {
 				let dir = screen_n / sn_len;
-				offset = vec2<f32>(dir.x * (2.0 / vp_w), dir.y * (2.0 / vp_h)) * (width * base_clip.w);
+				offset = vec2<f32>(dir.x * (2.0 / vp_w), dir.y * (2.0 / vp_h)) * (width * pushed_clip.w);
 			}
 		}
-		out.clip = vec4<f32>(base_clip.xy + offset, base_clip.z, base_clip.w);
+		out.clip = vec4<f32>(pushed_clip.xy + offset, pushed_clip.z, pushed_clip.w);
 		out.world_pos = world_pos;
 	} else {
-		let extruded = world_pos + world_n * width;
+		let extruded = world_pos + world_n * width + push_dir * (outline_depth_push * width);
 		out.clip = camera.view_proj * vec4<f32>(extruded, 1.0);
 		out.world_pos = extruded;
 	}
