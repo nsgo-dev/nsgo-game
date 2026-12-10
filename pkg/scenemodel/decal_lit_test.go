@@ -479,3 +479,30 @@ func TestLitDecalOwnerIsExact(t *testing.T) {
 		}
 	}
 }
+
+// TestLitDecalSkipsOwnFur checks that the fur of the object that declares a lit decal does not receive it, as the object's mesh does not: fur draws with the lit pipelines, so its draw uniform carries the owner tag too.
+func TestLitDecalSkipsOwnFur(t *testing.T) {
+	assets := litDecalAssets(t)
+	for _, prof := range aovProfiles {
+		doc := aovDoc(t, "backgroundColor: '#000000'\nenvironment: {ambientIntensity: 0}\n", []string{
+			litDecalCamera, fmt.Sprintf(litDecalSun, 1.0, ""),
+			`      - id: scorch
+        rotX: -1.5708
+        mesh: box
+        fur: {count: 6000, seed: 3, length: 0.3, droop: 0.6, rootWidth: 0.03, tipWidth: 0.02, rootColor: "#ffffff", tipColor: "#ffffff"}
+        decal: {texture: fx/scorch.png, size: [1, 1, 2]}`,
+		})
+		img := renderLitDecal(t, doc, assets, scenemodel.ShadingLit, prof.storage)
+		red := 0
+		for y := litDecalSize/2 - 3; y <= litDecalSize/2+3; y++ {
+			for x := litDecalSize/2 - 3; x <= litDecalSize/2+3; x++ {
+				if isDecalRed(img.RGBAAt(x, y)) {
+					red++
+				}
+			}
+		}
+		if red > 0 {
+			t.Errorf("%s: %d pixels of the furred box inside its own decal are decal red, want none", prof.name, red)
+		}
+	}
+}

@@ -320,6 +320,7 @@ func (r *Renderer) prepareFurs(cam *scene3d.Camera, probeSet render3d.Reflection
 			u.Fade = fade
 			u.ObjectID = objectIDHash(f.Object)
 			drawEncoded := u.Encode(r.drawScratch[:])
+			r.tagDecalOwner(drawEncoded, f.Object, he.isBase)
 			if writeGPU {
 				r.dev.WriteBuffer(gf.draw.drawBuf, 0, drawEncoded)
 			}
