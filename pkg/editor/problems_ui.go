@@ -358,6 +358,17 @@ func ProblemsView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 					},
 					OnPress: ed.CheckProblems,
 				}),
+				specPanelButton(p, specPanelButtonSpec{
+					TestID:  "problems-collapse",
+					Icon:    lucide.ChevronDown,
+					Label:   ed.T("problems.collapsePanel"),
+					Tooltip: ed.T("problems.collapsePanel"),
+					Variant: specBtnQuiet,
+					Compact: true,
+					OnPress: func() {
+						ed.SetPanelVisible(PanelProblems, false)
+					},
+				}),
 			)
 
 			body := ui.ScrollView{

@@ -2956,6 +2956,13 @@ func mainStatusBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 							if ed.Playing() || ed.StartScreenOpen() || ed.MergeConflictOpen() {
 								return
 							}
+							if !ed.PanelVisible(PanelProblems) {
+								ed.SetPanelVisible(PanelProblems, true)
+								if ed.ProblemCount() > 0 {
+									ed.SetProblemAgentPanelOpen(true)
+								}
+								return
+							}
 							ed.SetProblemAgentPanelOpen(!ed.ProblemAgentPanelOpen())
 						},
 						Children: []core.Node{

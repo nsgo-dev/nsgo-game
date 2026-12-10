@@ -3923,6 +3923,7 @@ strings:
   problems.checkLabel: Re-run project and asset checks
   problems.checking: Checking project…
   problems.closeAgentPanel: Close Agent panel
+  problems.collapsePanel: Collapse Problems panel
   problems.empty: No problems
   problems.error: Error
   problems.fixProposed: Fix proposed

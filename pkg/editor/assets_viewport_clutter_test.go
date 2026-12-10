@@ -348,3 +348,47 @@ func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
 		t.Fatal("asset cards did not reappear after expanding asset-drawer")
 	}
 }
+
+func TestProblemsPanelCollapseAndReopenFromStatusBar(t *testing.T) {
+	ed := setupAssetsViewportClutterFixture(t)
+	_ = ed.SetLanguage(editor.LanguageChinese)
+	ed.SetViewMode(editor.ViewMode3D)
+	ed.SetLeftRailMode(editor.LeftRailAssets)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{
+		OS:           core.OSMacOS,
+		Idiom:        core.IdiomDesktop,
+		Dark:         false,
+		ReduceMotion: true,
+	}))
+	app.Settle()
+
+	if !app.Exists("id:problems-panel") || !app.Exists("id:problems-collapse") {
+		t.Fatal("expected problems-panel and problems-collapse button on initial open")
+	}
+	drawerBefore := app.Find("id:asset-drawer").Bounds().Size.Height
+
+	// 1. Click collapse button on Problems panel: hides bottom Problems panel and frees height for workspace.
+	app.Press("id:problems-collapse")
+	app.Settle()
+
+	if ed.PanelVisible(editor.PanelProblems) {
+		t.Fatal("PanelProblems remained visible after pressing problems-collapse")
+	}
+	if app.Exists("id:problems-panel") {
+		t.Fatal("problems-panel remained mounted after pressing problems-collapse")
+	}
+	if drawerAfter := app.Find("id:asset-drawer").Bounds().Size.Height; drawerAfter <= drawerBefore+80 {
+		t.Fatalf("asset-drawer height after collapsing Problems = %.1f, want > %.1f", drawerAfter, drawerBefore+80)
+	}
+
+	// 2. Click status-problems-pill in the bottom status bar: restores Problems panel cleanly.
+	app.Press("id:status-problems-pill")
+	app.Settle()
+
+	if !ed.PanelVisible(editor.PanelProblems) || !app.Exists("id:problems-panel") {
+		t.Fatal("status-problems-pill did not restore collapsed Problems panel")
+	}
+}

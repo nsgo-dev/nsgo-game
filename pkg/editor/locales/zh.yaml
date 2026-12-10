@@ -3923,6 +3923,7 @@ strings:
   problems.checkLabel: 重新运行项目与资源检查
   problems.checking: 正在检查项目…
   problems.closeAgentPanel: 关闭智能体面板
+  problems.collapsePanel: 收起问题面板
   problems.empty: 没有问题
   problems.error: 错误
   problems.fixProposed: 已有修复建议
