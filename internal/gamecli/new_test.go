@@ -859,7 +859,7 @@ func TestNewProjectBuildsAndPassesItsTests(t *testing.T) {
 				}
 				return string(out)
 			}
-			goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, "-tool="+gameTool)
+			goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, replaceLauncherAssets(gameDir), "-tool="+gameTool)
 			// Pointing the generated project at this checkout of game replaces the network go get -tool, so bring over this checkout's go.sum entries and resolve gameTool's indirect requirements with -mod=mod (unlike go mod tidy, go list does not walk unrelated test dependencies of nsgo).
 			mergeGoSum(t, filepath.Join(dir, "go.sum"), filepath.Join(gameDir, "go.sum"))
 			// Resolving gameTool rewrites go.mod, which loads the go.mod of every module the template requires, and a template may require one this checkout's build never loads. Download what the module cache lacks, as go get -tool would have; with a warm cache this reads only the cache.
@@ -880,6 +880,11 @@ func TestNewProjectBuildsAndPassesItsTests(t *testing.T) {
 			goCmd("tool", "nsgo", "test", "./...")
 		})
 	}
+}
+
+// replaceLauncherAssets returns the go mod edit flag pointing the nested launcherassets module at this checkout so offline tests that run `go tool game` do not look it up via GOPROXY.
+func replaceLauncherAssets(gameDir string) string {
+	return "-replace=" + gameModule + "/pkg/launcher/launcherassets=" + filepath.Join(gameDir, "pkg", "launcher", "launcherassets")
 }
 
 // mergeGoSum appends lines from src that are not already in dst so an offline test that replaces github.com/nsgo-dev/game with the local checkout has checksums for dependencies added since the template's pinned release.

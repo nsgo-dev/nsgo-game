@@ -719,7 +719,7 @@ func TestGeneratedProjectCIWorkflowRuns(t *testing.T) {
 			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 	}
-	goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, "-tool="+gameTool)
+	goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, replaceLauncherAssets(gameDir), "-tool="+gameTool)
 	mergeGoSum(t, filepath.Join(dir, "go.sum"), filepath.Join(gameDir, "go.sum"))
 	download := exec.Command("go", "mod", "download")
 	download.Dir, download.Env = dir, append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -mod=mod"))

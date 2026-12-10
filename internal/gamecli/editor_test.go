@@ -489,7 +489,7 @@ createDone:
 				t.Fatalf("go %s in created starter: %v\n%s", strings.Join(args, " "), err, out)
 			}
 		}
-		goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, "-tool="+gameTool)
+		goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, replaceLauncherAssets(gameDir), "-tool="+gameTool)
 		// The starter's go.mod.tmpl pins the released NSGo, which may differ from this checkout's, and resolving the replaced game module loads the go.mod of every module the starter requires. Bring over this checkout's go.sum and download what the module cache lacks, as go get -tool would have, the same way TestNewProjectBuildsAndPassesItsTests does; with a warm cache this reads only the cache.
 		mergeGoSum(t, filepath.Join(createdDir, "go.sum"), filepath.Join(gameDir, "go.sum"))
 		download := exec.Command("go", "mod", "download")
