@@ -432,3 +432,27 @@ func exrUnpredict(t, out []byte) {
 		}
 	}
 }
+
+// float16ToFloat32 widens an IEEE 754 half-precision value; EXR decoding needs it in release builds and frame capture in development builds.
+func float16ToFloat32(h uint16) float32 {
+	sign := uint32(h>>15) & 1
+	exp := uint32(h>>10) & 0x1f
+	mant := uint32(h) & 0x3ff
+	switch exp {
+	case 0:
+		if mant == 0 {
+			return math.Float32frombits(sign << 31)
+		}
+		for mant&0x400 == 0 {
+			mant <<= 1
+			exp--
+		}
+		mant &= 0x3ff
+		exp = 127 - 15 + 1 + exp
+	case 31:
+		exp = 255
+	default:
+		exp = exp + (127 - 15)
+	}
+	return math.Float32frombits((sign << 31) | (exp << 23) | (mant << 13))
+}
