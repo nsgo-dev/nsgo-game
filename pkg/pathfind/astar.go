@@ -213,19 +213,18 @@ type AStar struct {
 }
 
 type astarState struct {
-	gen     uint32
-	seen    []uint32
-	closed  []uint32
-	gScore  []float64
-	parent  []int
-	heapPos []int
-	open    []astarNode
+	gen       uint32
+	cellState []uint32 // gen = open/seen, gen+1 = closed
+	gScore    []float64
+	parent    []int32
+	heapPos   []int32
+	open      []astarNode
 }
 
 type astarNode struct {
-	id int
 	f  float64
 	h  float64
+	id int
 }
 
 // NewAStar returns an AStar searcher with 4-way movement and NoCornerCutting enabled by default.
@@ -446,7 +445,7 @@ func (r *astarRunner) init(state *astarState, diagonal, noCornerCutting, anyAngl
 	state.prepare(cols * rows)
 	r.gen = state.gen
 
-	state.seen[r.startID] = r.gen
+	state.cellState[r.startID] = r.gen
 	state.gScore[r.startID] = 0
 	state.parent[r.startID] = -1
 	h0 := r.heuristic(start.Col, start.Row, goal.Col, goal.Row)
@@ -496,8 +495,8 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 		}
 		noCut := r.noCornerCutting
 		blocked := bg.blocked
-		seen := state.seen
-		closed := state.closed
+		cellState := state.cellState
+		closedGen := gen + 1
 		gScore := state.gScore
 		parent := state.parent
 		heapPos := state.heapPos
@@ -512,13 +511,11 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 		const diagExtra = math.Sqrt2 - 1
 
 		relax := func(curID, nid, nc, nr int, ng float64) {
-			if closed[nid] == gen {
-				return
-			}
-			if seen[nid] != gen {
-				seen[nid] = gen
+			st := cellState[nid]
+			if st != gen {
+				cellState[nid] = gen
 				gScore[nid] = ng
-				parent[nid] = curID
+				parent[nid] = int32(curID)
 				dx := nc - goalCol
 				if dx < 0 {
 					dx = -dx
@@ -540,7 +537,7 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				state.heapPush(astarNode{id: nid, f: ng + h, h: h})
 			} else if ng < gScore[nid] {
 				gScore[nid] = ng
-				parent[nid] = curID
+				parent[nid] = int32(curID)
 				dx := nc - goalCol
 				if dx < 0 {
 					dx = -dx
@@ -559,7 +556,7 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				} else {
 					h = float64(dx + dy)
 				}
-				if pos := heapPos[nid]; pos >= 0 {
+				if pos := int(heapPos[nid]); pos >= 0 {
 					state.open[pos].f = ng + h
 					state.open[pos].h = h
 					state.siftUp(pos)
@@ -579,7 +576,7 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				r.status = SearchComplete
 				return r.status, done
 			}
-			closed[curID] = gen
+			cellState[curID] = closedGen
 			curG := gScore[curID]
 			if allowPartial {
 				if cur.h < r.bestH || (cur.h == r.bestH && (curG < r.bestG || (curG == r.bestG && curID < r.bestID))) {
@@ -601,43 +598,43 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 			if c > 0 && c < maxC && row > 0 && row < maxR {
 				uID := curID - cols
 				okU := !blocked[uID]
-				if okU {
+				if okU && cellState[uID] != closedGen {
 					relax(curID, uID, c, row-1, cardG)
 				}
 				rID := curID + 1
 				okR := !blocked[rID]
-				if okR {
+				if okR && cellState[rID] != closedGen {
 					relax(curID, rID, c+1, row, cardG)
 				}
 				dID := curID + cols
 				okD := !blocked[dID]
-				if okD {
+				if okD && cellState[dID] != closedGen {
 					relax(curID, dID, c, row+1, cardG)
 				}
 				lID := curID - 1
 				okL := !blocked[lID]
-				if okL {
+				if okL && cellState[lID] != closedGen {
 					relax(curID, lID, c-1, row, cardG)
 				}
 				if diag {
 					diagG := curG + sqrt2
 					if !noCut || (okU && okR) {
-						if nid := uID + 1; !blocked[nid] {
+						if nid := uID + 1; !blocked[nid] && cellState[nid] != closedGen {
 							relax(curID, nid, c+1, row-1, diagG)
 						}
 					}
 					if !noCut || (okD && okR) {
-						if nid := dID + 1; !blocked[nid] {
+						if nid := dID + 1; !blocked[nid] && cellState[nid] != closedGen {
 							relax(curID, nid, c+1, row+1, diagG)
 						}
 					}
 					if !noCut || (okD && okL) {
-						if nid := dID - 1; !blocked[nid] {
+						if nid := dID - 1; !blocked[nid] && cellState[nid] != closedGen {
 							relax(curID, nid, c-1, row+1, diagG)
 						}
 					}
 					if !noCut || (okU && okL) {
-						if nid := uID - 1; !blocked[nid] {
+						if nid := uID - 1; !blocked[nid] && cellState[nid] != closedGen {
 							relax(curID, nid, c-1, row-1, diagG)
 						}
 					}
@@ -647,40 +644,40 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 
 			// Border cell fallback (same exact direction order: U, R, D, L, UR, DR, DL, UL).
 			okU := row > 0 && !blocked[curID-cols]
-			if okU {
+			if okU && cellState[curID-cols] != closedGen {
 				relax(curID, curID-cols, c, row-1, cardG)
 			}
 			okR := c < maxC && !blocked[curID+1]
-			if okR {
+			if okR && cellState[curID+1] != closedGen {
 				relax(curID, curID+1, c+1, row, cardG)
 			}
 			okD := row < maxR && !blocked[curID+cols]
-			if okD {
+			if okD && cellState[curID+cols] != closedGen {
 				relax(curID, curID+cols, c, row+1, cardG)
 			}
 			okL := c > 0 && !blocked[curID-1]
-			if okL {
+			if okL && cellState[curID-1] != closedGen {
 				relax(curID, curID-1, c-1, row, cardG)
 			}
 			if diag {
 				diagG := curG + sqrt2
 				if row > 0 && c < maxC && (!noCut || (okU && okR)) {
-					if nid := curID - cols + 1; !blocked[nid] {
+					if nid := curID - cols + 1; !blocked[nid] && cellState[nid] != closedGen {
 						relax(curID, nid, c+1, row-1, diagG)
 					}
 				}
 				if row < maxR && c < maxC && (!noCut || (okD && okR)) {
-					if nid := curID + cols + 1; !blocked[nid] {
+					if nid := curID + cols + 1; !blocked[nid] && cellState[nid] != closedGen {
 						relax(curID, nid, c+1, row+1, diagG)
 					}
 				}
 				if row < maxR && c > 0 && (!noCut || (okD && okL)) {
-					if nid := curID + cols - 1; !blocked[nid] {
+					if nid := curID + cols - 1; !blocked[nid] && cellState[nid] != closedGen {
 						relax(curID, nid, c-1, row+1, diagG)
 					}
 				}
 				if row > 0 && c > 0 && (!noCut || (okU && okL)) {
-					if nid := curID - cols - 1; !blocked[nid] {
+					if nid := curID - cols - 1; !blocked[nid] && cellState[nid] != closedGen {
 						relax(curID, nid, c-1, row-1, diagG)
 					}
 				}
@@ -700,6 +697,7 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 		return r.status, done
 	}
 
+	closedGen := gen + 1
 	for len(state.open) > 0 && (budget < 0 || done < budget) {
 		cur := state.heapPop()
 		done++
@@ -709,10 +707,10 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 			r.status = SearchComplete
 			return r.status, done
 		}
-		state.closed[cur.id] = gen
+		state.cellState[cur.id] = closedGen
 
 		curG := state.gScore[cur.id]
-		curParent := state.parent[cur.id]
+		curParent := int(state.parent[cur.id])
 		if r.allowPartial {
 			if cur.h < r.bestH || (cur.h == r.bestH && (curG < r.bestG || (curG == r.bestG && cur.id < r.bestID))) {
 				r.bestH = cur.h
@@ -732,7 +730,7 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				continue
 			}
 			nid := nr*cols + nc
-			if state.closed[nid] == gen {
+			if state.cellState[nid] == closedGen {
 				continue
 			}
 			if !g.Walkable(nc, nr) {
@@ -774,17 +772,17 @@ func (r *astarRunner) step(state *astarState, stepLimit int) (SearchStatus, int)
 				}
 			}
 
-			if state.seen[nid] != gen {
-				state.seen[nid] = gen
+			if state.cellState[nid] != gen {
+				state.cellState[nid] = gen
 				state.gScore[nid] = ng
-				state.parent[nid] = nParent
+				state.parent[nid] = int32(nParent)
 				h := r.heuristic(nc, nr, goal.Col, goal.Row)
 				state.heapPush(astarNode{id: nid, f: ng + h, h: h})
 			} else if ng < state.gScore[nid] {
 				state.gScore[nid] = ng
-				state.parent[nid] = nParent
+				state.parent[nid] = int32(nParent)
 				h := r.heuristic(nc, nr, goal.Col, goal.Row)
-				if pos := state.heapPos[nid]; pos >= 0 {
+				if pos := int(state.heapPos[nid]); pos >= 0 {
 					state.open[pos].f = ng + h
 					state.open[pos].h = h
 					state.siftUp(pos)
@@ -845,9 +843,9 @@ func (r *astarRunner) resultInto(state *astarState, dst []Cell) GridPathResult {
 	}
 }
 
-func reconstructGridPath(dst []Cell, parent []int, cols, endID int) []Cell {
+func reconstructGridPath(dst []Cell, parent []int32, cols, endID int) []Cell {
 	out := dst[:0]
-	for id := endID; id != -1; id = parent[id] {
+	for id := endID; id != -1; id = int(parent[id]) {
 		out = append(out, Cell{Col: id % cols, Row: id / cols})
 	}
 	slices.Reverse(out)
@@ -866,25 +864,22 @@ func (a *AStar) heuristicFor(c1, r1, c2, r2 int, anyAngle bool) float64 {
 }
 
 func (a *astarState) prepare(n int) {
-	if cap(a.seen) < n {
-		a.seen = make([]uint32, n)
-		a.closed = make([]uint32, n)
+	if cap(a.cellState) < n {
+		a.cellState = make([]uint32, n)
 		a.gScore = make([]float64, n)
-		a.parent = make([]int, n)
-		a.heapPos = make([]int, n)
+		a.parent = make([]int32, n)
+		a.heapPos = make([]int32, n)
 		a.gen = 0
 	} else {
-		a.seen = a.seen[:n]
-		a.closed = a.closed[:n]
+		a.cellState = a.cellState[:n]
 		a.gScore = a.gScore[:n]
 		a.parent = a.parent[:n]
 		a.heapPos = a.heapPos[:n]
 	}
-	a.gen++
-	if a.gen == 0 {
-		clear(a.seen)
-		clear(a.closed)
-		a.gen = 1
+	a.gen += 2
+	if a.gen == 0 || a.gen >= math.MaxUint32-1 {
+		clear(a.cellState)
+		a.gen = 2
 	}
 	a.open = a.open[:0]
 }
@@ -903,7 +898,7 @@ func astarLess(x, y astarNode) bool {
 func (a *astarState) heapPush(node astarNode) {
 	idx := len(a.open)
 	a.open = append(a.open, node)
-	a.heapPos[node.id] = idx
+	a.heapPos[node.id] = int32(idx)
 	a.siftUp(idx)
 }
 
@@ -932,11 +927,11 @@ func (a *astarState) siftUp(i int) {
 			break
 		}
 		open[i] = open[p]
-		heapPos[open[i].id] = i
+		heapPos[open[i].id] = int32(i)
 		i = p
 	}
 	open[i] = node
-	heapPos[node.id] = i
+	heapPos[node.id] = int32(i)
 }
 
 func (a *astarState) siftDown(i int) {
@@ -949,25 +944,41 @@ func (a *astarState) siftDown(i int) {
 		if c >= n {
 			break
 		}
-		best := c
-		bestNode := open[c]
-		end := c + 4
-		if end > n {
-			end = n
-		}
-		for k := c + 1; k < end; k++ {
-			if astarLess(open[k], bestNode) {
-				best = k
-				bestNode = open[k]
+		var best int
+		var bestNode astarNode
+		if c+3 < n {
+			_ = open[c+3]
+			n0, n1, n2, n3 := open[c], open[c+1], open[c+2], open[c+3]
+			b0, b0Node := c, n0
+			if astarLess(n1, n0) {
+				b0, b0Node = c+1, n1
+			}
+			b1, b1Node := c+2, n2
+			if astarLess(n3, n2) {
+				b1, b1Node = c+3, n3
+			}
+			if astarLess(b1Node, b0Node) {
+				best, bestNode = b1, b1Node
+			} else {
+				best, bestNode = b0, b0Node
+			}
+		} else {
+			best = c
+			bestNode = open[c]
+			for k := c + 1; k < n; k++ {
+				if astarLess(open[k], bestNode) {
+					best = k
+					bestNode = open[k]
+				}
 			}
 		}
 		if !astarLess(bestNode, node) {
 			break
 		}
 		open[i] = bestNode
-		heapPos[bestNode.id] = i
+		heapPos[bestNode.id] = int32(i)
 		i = best
 	}
 	open[i] = node
-	heapPos[node.id] = i
+	heapPos[node.id] = int32(i)
 }

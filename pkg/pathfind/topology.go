@@ -410,8 +410,9 @@ func (a *AStar) MovementRangeWithCost(dst []ReachableCell, g Grid, start Cell, b
 
 	startID := start.Row*cols + start.Col
 	gen := a.gen
+	closedGen := gen + 1
 
-	a.seen[startID] = gen
+	a.cellState[startID] = gen
 	a.gScore[startID] = 0
 	a.parent[startID] = -1
 	a.heapPush(astarNode{id: startID, f: 0, h: 0})
@@ -426,7 +427,7 @@ func (a *AStar) MovementRangeWithCost(dst []ReachableCell, g Grid, start Cell, b
 		if cur.f > budget {
 			break
 		}
-		a.closed[cur.id] = gen
+		a.cellState[cur.id] = closedGen
 
 		c := cur.id % cols
 		r := cur.id / cols
@@ -448,7 +449,7 @@ func (a *AStar) MovementRangeWithCost(dst []ReachableCell, g Grid, start Cell, b
 				continue
 			}
 			nid := nr*cols + nc
-			if a.closed[nid] == gen {
+			if a.cellState[nid] == closedGen {
 				continue
 			}
 			if !g.Walkable(nc, nr) {
@@ -488,15 +489,15 @@ func (a *AStar) MovementRangeWithCost(dst []ReachableCell, g Grid, start Cell, b
 				continue
 			}
 
-			if a.seen[nid] != gen {
-				a.seen[nid] = gen
+			if a.cellState[nid] != gen {
+				a.cellState[nid] = gen
 				a.gScore[nid] = ng
-				a.parent[nid] = cur.id
+				a.parent[nid] = int32(cur.id)
 				a.heapPush(astarNode{id: nid, f: ng, h: 0})
 			} else if ng < a.gScore[nid] {
 				a.gScore[nid] = ng
-				a.parent[nid] = cur.id
-				if pos := a.heapPos[nid]; pos >= 0 {
+				a.parent[nid] = int32(cur.id)
+				if pos := int(a.heapPos[nid]); pos >= 0 {
 					a.open[pos].f = ng
 					a.siftUp(pos)
 				} else {
