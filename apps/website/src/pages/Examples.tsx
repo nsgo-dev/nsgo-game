@@ -15,6 +15,7 @@ export const examplesHead = (lang: Lang) => pageHead(lang, 'examples/', `${copie
 export function Examples() {
   const lang = useLang()
   const copy = copies[lang]
+  const shown = FEATURED.filter((example) => site.featured[example.id])
   return (
     <div className="container">
       <header className="page-hero rise">
@@ -23,8 +24,8 @@ export function Examples() {
         <p>{copy.examples.lead}</p>
       </header>
       <div className="showcase-list">
-        {FEATURED.map((example, i) => (
-          <Feature key={example.id} example={example} index={i} lang={lang} />
+        {shown.map((example, i) => (
+          <Feature key={example.id} example={example} packages={site.featured[example.id]!} index={i} count={shown.length} lang={lang} />
         ))}
       </div>
       <section className="more-showcase" aria-labelledby="examples-showcase">
@@ -41,7 +42,7 @@ export function Examples() {
   )
 }
 
-function Feature({ example, index, lang }: { example: FeaturedExample; index: number; lang: Lang }) {
+function Feature({ example, packages, index, count, lang }: { example: FeaturedExample; packages: string[]; index: number; count: number; lang: Lang }) {
   const copy = copies[lang]
   const playable = isPlaygroundId(example.id)
   const media = (
@@ -63,7 +64,7 @@ function Feature({ example, index, lang }: { example: FeaturedExample; index: nu
       <div className="feature__text">
         <div className="feature__kicker">
           <span>
-            {String(index + 1).padStart(2, '0')} / {String(FEATURED.length).padStart(2, '0')}
+            {String(index + 1).padStart(2, '0')} / {String(count).padStart(2, '0')}
           </span>
           <span>{copy.genres[example.id]}</span>
         </div>
@@ -72,7 +73,7 @@ function Feature({ example, index, lang }: { example: FeaturedExample; index: nu
         <div className="feature__block">
           <span className="feature__label">{copy.examples.used}</span>
           <ul className="tags">
-            {site.featured[example.id].map((pkg) => (
+            {packages.map((pkg) => (
               <li key={pkg} className="tag">
                 {pkg === 'game' ? 'game' : pkg.slice('game/'.length)}
               </li>

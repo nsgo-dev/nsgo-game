@@ -1,7 +1,9 @@
 // Tests for the content of the site's own pages, run with `bun test`.
 
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { describe, test } from 'node:test'
 import { FEATURED_IDS } from '../src/content/featured.ts'
 import { category, firstSentence, loadSite, parseIndexTable, parseStability, parseTutorial, plainText, toTraditional } from './site.ts'
@@ -80,6 +82,17 @@ describe('loadSite', () => {
       assert.equal(t.chapters.length, site.tutorial.en.chapters.length, `${lang} chapters`)
       assert.ok(t.parts.length > 0, `${lang} parts`)
     }
-    for (const id of FEATURED_IDS) assert.ok(site.featured[id].includes('game/pkg/gameloop'), `${id} imports game/pkg/gameloop`)
+    for (const id of FEATURED_IDS) assert.ok(site.featured[id]?.includes('game/pkg/gameloop'), `${id} imports game/pkg/gameloop`)
+  })
+
+  test('leaves out the featured examples a release predates', { timeout: 60_000 }, async () => {
+    const examplesDir = await mkdtemp(path.join(tmpdir(), 'site-examples-'))
+    try {
+      await symlink(repo('examples/caverun'), path.join(examplesDir, 'caverun'))
+      const site = await loadSite({ docsDir: repo('docs'), examplesDir, repoDir: repo('.') })
+      assert.deepEqual(Object.keys(site.featured), ['caverun'])
+    } finally {
+      await rm(examplesDir, { recursive: true })
+    }
   })
 })

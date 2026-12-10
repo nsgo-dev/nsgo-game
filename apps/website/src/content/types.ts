@@ -195,8 +195,8 @@ export interface TutorialContent {
 export interface SiteContent {
   packages: CatalogPackage[]
   tutorial: Record<DocsLang, TutorialContent>
-  // featured are the packages each featured example imports, in the catalog's order.
-  featured: Record<import('./featured').FeaturedId, string[]>
+  // featured are the packages each featured example imports, in the catalog's order, for the featured examples the documented version has.
+  featured: Partial<Record<import('./featured').FeaturedId, string[]>>
 }
 
 // The library's index, library/index.yaml, as plugins/library.ts reads and checks it (pkg/tooling/library's Index, whose doc comments say more of each field). A version 1 index has no plugins and none of the optional metadata.

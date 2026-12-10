@@ -224,10 +224,17 @@ export async function loadSite({ docsDir, examplesDir, repoDir }: SiteDirs): Pro
   }
   const zhTutorial = parseTutorial(await read('zh', 'tutorial.md'))
   const tutorial: Record<DocsLang, TutorialContent> = { en: parseTutorial(await read('en', 'tutorial.md')), zh: zhTutorial, 'zh-tw': convertTutorial(zhTutorial) }
-  const featured = {} as Record<FeaturedId, string[]>
+  const featured: Partial<Record<FeaturedId, string[]>> = {}
   const rank = new Map(packages.map((p, i) => [p.path, CATEGORIES.indexOf(p.category) * 1000 + i]))
   for (const id of FEATURED_IDS) {
-    const imported = await importedPackages(path.join(examplesDir, id))
+    let imported: string[]
+    try {
+      imported = await importedPackages(path.join(examplesDir, id))
+    } catch (error) {
+      // A release older than the featured list lacks the examples added since; its site leaves them out.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
     featured[id] = imported.filter((p) => rank.has(p)).sort((a, b) => rank.get(a)! - rank.get(b)!)
   }
   return { packages, tutorial, featured }
