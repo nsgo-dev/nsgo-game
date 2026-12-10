@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -76,6 +77,92 @@ func (s *Sprite3D) Frame() int {
 		return 0
 	}
 	return int(math.Mod(n, float64(cells)))
+}
+
+// Value returns the render3d label Renderer lays out for l now: at its node's world transform, its size scaled by the node's Y scale, in its object's tint, selfModulate, modulate and alpha. It reports false when l has no font or that color leaves it fully transparent.
+func (l *Label3D) Value() (render3d.Label3D, bool) {
+	if l == nil || l.Font == nil {
+		return render3d.Label3D{}, false
+	}
+	cr, cg, cb, ca := billboardColor(l.Node)
+	if !(ca > 0) {
+		return render3d.Label3D{}, false
+	}
+	world := math3d.TransformIdentity()
+	if l.Node != nil {
+		world = l.Node.WorldTransform()
+	}
+	size := l.Doc.Size
+	if size == 0 {
+		size = DefaultLabel3DSize
+	}
+	lab := render3d.Label3D{
+		Font:        l.Font,
+		Text:        l.Doc.Text,
+		Position:    world.Pos,
+		Orientation: world.Rot,
+		Size:        size * absf(world.Scale.Y),
+		AnchorX:     0.5,
+		AnchorY:     0.5,
+		Options:     text.SDFOptions{Color: colorFromFloats(cr, cg, cb, 1), Alpha: min(ca, 1), Align: text.AlignCenter},
+		AlphaMode:   render3d.BillboardBlend,
+		DoubleSided: true,
+	}
+	if !l.Doc.Billboard {
+		lab.Billboard = render3d.BillboardFixed
+	}
+	if l.Doc.Outline != "" {
+		if oc, err := core.ParseColor(l.Doc.Outline); err == nil {
+			lab.Options.Outline = Label3DOutlineWidth
+			lab.Options.OutlineColor = oc
+		}
+	}
+	return lab, true
+}
+
+// Value returns the render3d sprite Renderer draws for s now: at its node's world transform, showing the frame for s.Time, flipped by its object's flipX and flipY, in its object's tint, selfModulate, modulate and alpha. Texture is left nil, with TextureWidth and TextureHeight set from s.Texture instead. It reports false when s has no texture or that color leaves it fully transparent.
+func (s *Sprite3D) Value() (render3d.Sprite3D, bool) {
+	if s == nil || s.Texture == nil {
+		return render3d.Sprite3D{}, false
+	}
+	cr, cg, cb, ca := billboardColor(s.Node)
+	if !(ca > 0) {
+		return render3d.Sprite3D{}, false
+	}
+	world := math3d.TransformIdentity()
+	var flipH, flipV bool
+	if s.Node != nil {
+		world = s.Node.WorldTransform()
+		if o := ownerDoc(s.Node); o != nil {
+			flipH, flipV = o.FlipX, o.FlipY
+		}
+	}
+	spr := render3d.Sprite3D{
+		HFrames:     s.Doc.Frames[0],
+		VFrames:     s.Doc.Frames[1],
+		FrameIndex:  s.Frame(),
+		Position:    world.Pos,
+		Orientation: world.Rot,
+		Scale:       math3d.Vec2{X: world.Scale.X, Y: world.Scale.Y},
+		PixelSize:   s.Doc.PixelSize,
+		FlipH:       flipH,
+		FlipV:       flipV,
+		AlphaMode:   render3d.BillboardBlend,
+		DoubleSided: true,
+		Color:       colorFromFloats(cr, cg, cb, ca),
+	}
+	if img := s.Texture.Image; img != nil {
+		b := img.Bounds()
+		spr.TextureWidth, spr.TextureHeight = b.Dx(), b.Dy()
+	}
+	switch s.Doc.Billboard {
+	case "axial":
+		spr.Billboard = render3d.BillboardAxial
+		spr.Axis = world.Rot.RotateVec3(math3d.Vec3Up())
+	case "fixed":
+		spr.Billboard = render3d.BillboardFixed
+	}
+	return spr, true
 }
 
 // label3D builds o's label3d record on node n.

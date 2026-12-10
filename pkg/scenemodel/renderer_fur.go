@@ -311,7 +311,7 @@ func (r *Renderer) prepareFurs(cam *scene3d.Camera, probeSet render3d.Reflection
 				Roughness: 0.9,
 			})
 			u.BaseColor.W = 1
-			if c, ok := objectColor(f.Node); ok {
+			if c, ok := f.ObjectColor(); ok {
 				u.BaseColor.X *= c.X
 				u.BaseColor.Y *= c.Y
 				u.BaseColor.Z *= c.Z

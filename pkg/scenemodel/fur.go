@@ -41,6 +41,14 @@ type Fur struct {
 	SkipOcclusion bool
 }
 
+// ObjectColor returns the linear color Renderer multiplies the fur's root-to-tip gradient by, from its object as [Drawable.ObjectColor] composes it, and whether that differs from white.
+func (f *Fur) ObjectColor() (math3d.Vec3, bool) {
+	if f == nil {
+		return math3d.Vec3{}, false
+	}
+	return objectColor(f.Node)
+}
+
 type furSurfaceTri struct {
 	a, b, c    math3d.Vec3
 	na, nb, nc math3d.Vec3

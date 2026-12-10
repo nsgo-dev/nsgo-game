@@ -58,6 +58,8 @@ type Material struct {
 	TransmissionTexture image.Image
 	// Blend is how a blended surface (AlphaMode render3d.AlphaBlend) mixes with what lies behind it, as the rasterizer draws a material's blend: scenemodel.MaterialBlendNormal (the zero value) by its alpha as above; MaterialBlendAdd adds the surface's color times its alpha, MaterialBlendMultiply multiplies what lies behind by its color, and MaterialBlendScreen lightens what lies behind by it. RenderCamera composites the three over what the ray reaches beyond the surface; like the rasterizer's blended parts they cast no shadow, and bakes see through them.
 	Blend scenemodel.MaterialBlend
+	// overlay marks a label or sprite: an unlit, double-sided quad that RenderCamera composites over what lies behind it by its alpha, as the rasterizer blends billboards, and that casts no shadow, as the rasterizer's shadow pass leaves billboards out.
+	overlay bool
 	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
 	Triplanar bool
 }

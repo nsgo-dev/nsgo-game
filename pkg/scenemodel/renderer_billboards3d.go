@@ -299,44 +299,15 @@ func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
 			if !r.billboardVisible(l.Node, layerMask) {
 				continue
 			}
-			cr, cg, cb, ca := billboardColor(l.Node)
-			if !(ca > 0) {
+			lab, ok := l.Value()
+			if !ok {
 				continue
-			}
-			world := math3d.TransformIdentity()
-			if l.Node != nil {
-				world = l.Node.WorldTransform()
-			}
-			size := l.Doc.Size
-			if size == 0 {
-				size = DefaultLabel3DSize
-			}
-			lab := render3d.Label3D{
-				Font:        l.Font,
-				Text:        l.Doc.Text,
-				Position:    world.Pos,
-				Orientation: world.Rot,
-				Size:        size * absf(world.Scale.Y),
-				AnchorX:     0.5,
-				AnchorY:     0.5,
-				Options:     text.SDFOptions{Color: colorFromFloats(cr, cg, cb, 1), Alpha: min(ca, 1), Align: text.AlignCenter},
-				AlphaMode:   render3d.BillboardBlend,
-				DoubleSided: true,
-			}
-			if !l.Doc.Billboard {
-				lab.Billboard = render3d.BillboardFixed
-			}
-			if l.Doc.Outline != "" {
-				if oc, err := core.ParseColor(l.Doc.Outline); err == nil {
-					lab.Options.Outline = Label3DOutlineWidth
-					lab.Options.OutlineColor = oc
-				}
 			}
 			gl.quads = lab.AppendQuads(gl.quads[:0], cam)
 			if len(gl.quads) == 0 {
 				continue
 			}
-			depth := billboardSortDepth(viewProj, world.Pos)
+			depth := billboardSortDepth(viewProj, lab.Position)
 			for page, batch := range gl.batches {
 				n := 0
 				for _, q := range gl.quads {
@@ -366,40 +337,13 @@ func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
 			if !r.billboardVisible(s.Node, layerMask) {
 				continue
 			}
-			cr, cg, cb, ca := billboardColor(s.Node)
-			if !(ca > 0) {
+			spr, ok := s.Value()
+			if !ok {
 				continue
 			}
-			world := math3d.TransformIdentity()
-			var flipH, flipV bool
-			if s.Node != nil {
-				world = s.Node.WorldTransform()
-				if o := ownerDoc(s.Node); o != nil {
-					flipH, flipV = o.FlipX, o.FlipY
-				}
-			}
-			spr := render3d.Sprite3D{
-				Texture:     gs.tex,
-				HFrames:     s.Doc.Frames[0],
-				VFrames:     s.Doc.Frames[1],
-				FrameIndex:  s.Frame(),
-				Position:    world.Pos,
-				Orientation: world.Rot,
-				Scale:       math3d.Vec2{X: world.Scale.X, Y: world.Scale.Y},
-				PixelSize:   s.Doc.PixelSize,
-				FlipH:       flipH,
-				FlipV:       flipV,
-				AlphaMode:   render3d.BillboardBlend,
-				DoubleSided: true,
-				Color:       colorFromFloats(cr, cg, cb, ca),
-			}
-			switch s.Doc.Billboard {
-			case "axial":
-				spr.Billboard = render3d.BillboardAxial
-				spr.Axis = world.Rot.RotateVec3(math3d.Vec3Up())
-			case "fixed":
-				spr.Billboard = render3d.BillboardFixed
-			}
+			spr.Texture = gs.tex
+			// The GPU texture's size wins, as it does for a KTX2 sprite sheet, which has no decoded image.
+			spr.TextureWidth, spr.TextureHeight = 0, 0
 			gs.inst = spr.AppendInstance(gs.inst[:0])
 			if len(gs.inst) == 0 {
 				continue
@@ -412,7 +356,7 @@ func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
 				if err := gs.batch.Upload(gs.inst); err != nil {
 					return fmt.Errorf("scenemodel: object %q sprite3d upload: %w", s.Object, err)
 				}
-				r.billboardDraws = append(r.billboardDraws, billboardDraw{name: s.Object, pipe: pipe, group: gs.group, quad: gs.batch, count: 1, depth: billboardSortDepth(viewProj, world.Pos)})
+				r.billboardDraws = append(r.billboardDraws, billboardDraw{name: s.Object, pipe: pipe, group: gs.group, quad: gs.batch, count: 1, depth: billboardSortDepth(viewProj, spr.Position)})
 			}
 			r.countBillboard(1)
 		}

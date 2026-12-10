@@ -392,9 +392,9 @@ func applyObjectColor(mat *Material, d *scenemodel.Drawable) {
 	}
 }
 
-// isEffect reports whether m blends with a lighter, multiply or screen mode.
+// isEffect reports whether m blends with a lighter, multiply or screen mode, or is a label or sprite overlay.
 func (m *Material) isEffect() bool {
-	return m.AlphaMode == render3d.AlphaBlend && m.Blend != scenemodel.MaterialBlendNormal
+	return m.overlay || (m.AlphaMode == render3d.AlphaBlend && m.Blend != scenemodel.MaterialBlendNormal)
 }
 
 // decodeKTX2Textures fills in the images of mat's textures that p's material holds as KTX2 containers, which have no decoded Image, by decoding each container's base level through cache. It names the texture in its error rather than leave the material untextured.
