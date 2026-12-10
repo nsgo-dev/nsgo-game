@@ -979,23 +979,46 @@ func viewportOverlayLegendView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					children = append(children, legendRow(kind))
 				}
 
+				legendStyle := core.Style{
+					Direction:    core.Row,
+					AlignItems:   core.AlignCenter,
+					Wrap:         core.Wrap,
+					Gap:          2,
+					Padding:      core.Symmetric(3, 4),
+					CornerRadius: 8,
+					Background:   p.Raised,
+					BorderWidth:  1,
+					BorderColor:  p.LineRaised,
+				}
+				if k.viewMode == ViewMode3D {
+					return core.View{
+						PointerEvents: core.PointerEventsBoxNone,
+						Style: core.Style{
+							Position:   core.Absolute,
+							Left:       leftPt,
+							Right:      core.Pt(116),
+							Top:        topPt,
+							AlignItems: core.AlignStart,
+						},
+						Children: []core.Node{
+							core.View{
+								TestID:   "viewport-overlay-legend",
+								Role:     core.RoleGroup,
+								Label:    ed.T("overlays.legendTitle"),
+								Style:    legendStyle,
+								Children: children,
+							},
+						},
+					}
+				}
+				legendStyle.Position = core.Absolute
+				legendStyle.Left = leftPt
+				legendStyle.Top = topPt
 				return core.View{
-					TestID: "viewport-overlay-legend",
-					Role:   core.RoleGroup,
-					Label:  ed.T("overlays.legendTitle"),
-					Style: core.Style{
-						Position:     core.Absolute,
-						Left:         leftPt,
-						Top:          topPt,
-						Direction:    core.Row,
-						AlignItems:   core.AlignCenter,
-						Gap:          2,
-						Padding:      core.Symmetric(3, 4),
-						CornerRadius: 8,
-						Background:   p.Raised,
-						BorderWidth:  1,
-						BorderColor:  p.LineRaised,
-					},
+					TestID:   "viewport-overlay-legend",
+					Role:     core.RoleGroup,
+					Label:    ed.T("overlays.legendTitle"),
+					Style:    legendStyle,
 					Children: children,
 				}
 			})

@@ -811,7 +811,8 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 	barStyle := core.Style{
 		Direction:    core.Row,
 		AlignItems:   core.AlignCenter,
-		Gap:          4,
+		Wrap:         core.Wrap,
+		Gap:          3,
 		Padding:      core.All(4),
 		CornerRadius: 8,
 		Background:   p.PillBg,
@@ -1076,11 +1077,13 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 	}
 
 	return []core.Node{
-		// Top-left stack: 3D viewport bar + keycap help line.
+		// Top-left stack: 3D viewport bar + keycap help line, keeping the top-right orientation widget clear.
 		core.View{
+			PointerEvents: core.PointerEventsBoxNone,
 			Style: core.Style{
 				Position:   core.Absolute,
 				Left:       core.Pt(16),
+				Right:      core.Pt(116),
 				Top:        core.Pt(16),
 				AlignItems: core.AlignStart,
 				Gap:        8,
@@ -1107,7 +1110,9 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 						shadingMenu,
 						divider3D(p),
 						core.Text{
-							TestID: "view3d-name",
+							TestID:        "view3d-name",
+							MaxLines:      1,
+							EllipsizeMode: core.EllipsizeTail,
 							ContentFunc: func() string {
 								_ = rev.Get()
 								return localizedViewName3D(ed)
@@ -1115,7 +1120,8 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 							Style: core.Style{
 								FontSize: 12.5,
 								Color:    p.TextMuted,
-								Padding:  core.Symmetric(0, 8),
+								Padding:  core.Symmetric(0, 6),
+								MaxWidth: core.Pt(140),
 							},
 						},
 						iconBtn("view3d-reset", lucide.House, ed.T("viewport3d.resetView"), ed.ResetView3D),
@@ -1165,9 +1171,10 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 						Style: core.Style{
 							Direction:    core.Row,
 							AlignItems:   core.AlignCenter,
-							Gap:          12,
-							Height:       core.Pt(28),
-							Padding:      core.Symmetric(0, 12),
+							Wrap:         core.Wrap,
+							Gap:          10,
+							MinHeight:    core.Pt(28),
+							Padding:      core.Symmetric(4, 10),
 							CornerRadius: 8,
 							Background:   hp.PillBg,
 							BorderWidth:  1,

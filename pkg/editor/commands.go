@@ -3596,14 +3596,24 @@ func (e *Editor) frameAABB3D(bmin, bmax [3]float32) {
 		}
 		dist = float32((radius / sinHalf) * 1.4)
 	}
-	if dist < 60 {
-		dist = 60
+	minDist := minOrbitDistance
+	if radius < 0.01 {
+		minDist = 2
+	}
+	if dist < minDist {
+		dist = minDist
 	}
 	if dist > maxOrbitDistance {
 		dist = maxOrbitDistance
 	}
 	e.Camera3D.Target = center
 	e.Camera3D.Distance = dist
+	if near := clampNear3D(dist); e.Camera3D.Near > near {
+		e.Camera3D.Near = near
+	}
+	if far := dist * 20; far > e.Camera3D.Far {
+		e.Camera3D.Far = far
+	}
 }
 
 // gridMapToolCommand builds a built-in command that toggles a 3D GridMap editing tool, switching into 3D view if needed.

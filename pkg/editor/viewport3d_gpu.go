@@ -364,6 +364,8 @@ func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
 			if r == nil {
 				return
 			}
+			prevStats := ed.vp3d.gpuStats
+			prevStatsValid := ed.vp3d.gpuStatsValid
 			w, h := f.Size()
 			drew, err := r.render(f, w, h)
 			if err != nil {
@@ -378,8 +380,17 @@ func viewport3DView(cx *core.Scope, ed *Editor, overlay core.Node) core.Node {
 			if drew {
 				before := ed.revision
 				ed.setViewport3DGPU(true, nil)
+				if ed.revision == before && ed.ShowRenderStats && (ed.vp3d.gpuStatsValid != prevStatsValid ||
+					ed.vp3d.gpuStats.TotalDrawCalls != prevStats.TotalDrawCalls ||
+					ed.vp3d.gpuStats.VisibleItems != prevStats.VisibleItems ||
+					ed.vp3d.gpuStats.TotalItems != prevStats.TotalItems ||
+					ed.vp3d.gpuStats.Occluded != prevStats.Occluded ||
+					ed.vp3d.gpuStats.Triangles != prevStats.Triangles ||
+					ed.vp3d.gpuStats.Vertices != prevStats.Vertices) {
+					ed.notify()
+				}
 				if ed.revision == before+1 {
-					// Telling the canvas to draw only the overlays changes nothing the frame just drawn shows.
+					// Telling the canvas or stats badge about the frame just drawn changes nothing the GPU pass would draw.
 					r.drawn.rev = ed.revision
 					if ed.vp3d.gpuStatsValid && ed.vp3d.gpuStatsRev == before {
 						ed.vp3d.gpuStatsRev = ed.revision

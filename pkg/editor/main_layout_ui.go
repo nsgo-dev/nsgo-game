@@ -2582,6 +2582,7 @@ func mainStatusBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 					Gap:        specSpace12,
 					FlexShrink: core.Shrink(1),
 					MinWidth:   core.Pt(0),
+					Overflow:   core.Hidden,
 				},
 				Children: []core.Node{
 					base.Button{
@@ -2743,9 +2744,11 @@ func mainStatusBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 						EllipsizeMode: core.EllipsizeTail,
 						StyleFunc: func() core.Style {
 							return core.Style{
-								FontSize: 11.5,
-								Color:    ed.Palette(cx).TextFaint,
-								MaxWidth: core.Pt(240),
+								FontSize:   11.5,
+								Color:      ed.Palette(cx).TextFaint,
+								MaxWidth:   core.Pt(240),
+								FlexShrink: core.Shrink(1),
+								MinWidth:   core.Pt(0),
 							}
 						},
 					},

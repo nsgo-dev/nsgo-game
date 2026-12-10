@@ -2380,6 +2380,15 @@ func (e *Editor) drawWireframe3D(d *core.Drawing, s *scene3DState, w, h float32)
 
 func (e *Editor) gridStep3D() (step float32, halfLines int) {
 	dist, _, _, _ := e.Camera3D.effectiveParams()
+	if e.LookThroughCamera3D() {
+		cw, ch := e.CanvasSize()
+		if cam, _, ok := e.ActiveSceneCamera3D(cw, ch); ok && cam != nil {
+			d := math.Hypot(float64(cam.Pos.X), math.Hypot(float64(cam.Pos.Y), float64(cam.Pos.Z)))
+			if d > 1 {
+				dist = d
+			}
+		}
+	}
 	raw := dist / 10.0
 	pow := math.Pow(2, math.Floor(math.Log2(math.Max(raw, 1))))
 	step = float32(pow)
@@ -2482,6 +2491,18 @@ var boxEdges3D = [12][2]int{
 	{0, 4}, {1, 5}, {2, 6}, {3, 7}, // connecting edges
 }
 
+// isGroupContainer3D reports whether o is a pure transform group with children and no drawable or volume of its own, so the GPU viewport overlay does not draw a placeholder cube over it unless selected.
+func isGroupContainer3D(o *sceneformat.ObjectDoc) bool {
+	if o == nil || len(o.Children) == 0 {
+		return false
+	}
+	return o.Mesh == "" && o.Model == "" && o.Sprite == nil && o.Scene == "" &&
+		o.Terrain == "" && o.GridMap == "" && o.CSG == nil && o.Depth == 0 &&
+		o.Light == nil && o.Camera == nil && o.ReflectionProbe == nil && o.LightProbeGrid == nil &&
+		o.FogVolume == nil && o.SmokeDomain == nil && o.Decal == nil &&
+		o.Particles3D == nil && o.Label3D == nil && o.Sprite3D == nil && o.Path3D == nil
+}
+
 // drawSceneObjects3D strokes the boxes of the visible scene objects, back to front with the selected one last; over the GPU view (overlay) it leaves out the wireframe boxes of the unselected non-occluded objects whose geometry the GPU view draws, while still drawing their LOD badges and occluded dashed indicators.
 func (e *Editor) drawSceneObjects3D(d *core.Drawing, w, h float32, overlay bool) {
 	if e.Doc == nil {
@@ -2528,6 +2549,10 @@ func (e *Editor) drawSceneObjects3D(d *core.Drawing, w, h float32, overlay bool)
 				occluded := e.vp3d.occludedObjects[o.ID]
 				_, hasLOD := e.vp3d.lodByObject[o.ID]
 				selected := e.IsSelected(o.ID)
+				if overlay && !selected && !occluded && !hasLOD && isGroupContainer3D(o) {
+					walk(children, parent.mul(local3(o)))
+					continue
+				}
 				wireframe := !(overlay && geometry && !selected) || occluded
 				if !wireframe && !(e.ShowLODOverlay && hasLOD) {
 					walk(children, parent.mul(local3(o)))

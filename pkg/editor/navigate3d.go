@@ -5,6 +5,9 @@ import (
 	"math"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -283,7 +286,7 @@ func (e *Editor) OrbitView3D(dyaw, dpitch float32) {
 	e.notify()
 }
 
-// ResetView3D puts the 3D viewport's camera back to DefaultOrbitCamera3D, looking at the world origin, keeping the projection. It ends a flight and cancels a gizmo or camera drag.
+// ResetView3D puts the 3D viewport's camera back to the scene's default 3D framing (its active 3D camera or geometry bounds when the scene has 3D content, otherwise DefaultOrbitCamera3D), keeping the projection. It ends a flight and cancels a gizmo or camera drag.
 func (e *Editor) ResetView3D() {
 	if e == nil {
 		return
@@ -291,10 +294,175 @@ func (e *Editor) ResetView3D() {
 	e.endCameraGestures3D()
 	e.lookThroughCamera3D = false
 	ortho := e.Camera3D.Orthographic
-	e.Camera3D = DefaultOrbitCamera3D()
+	e.Camera3D = e.defaultCamera3DForScene()
 	e.Camera3D.Orthographic = ortho
 	e.Status = "View: " + e.ViewName3D()
 	e.notify()
+}
+
+// defaultCamera3DForScene chooses an initial orbit camera matched to the open scene's scale:
+// for a 3D scene with an active scene camera it starts from that camera's viewpoint so authored
+// fog and visibility ranges show the hero shot immediately; for a 3D scene with geometry but no
+// camera it frames the 3D geometry bounds; otherwise it returns DefaultOrbitCamera3D.
+func (e *Editor) defaultCamera3DForScene() OrbitCamera3D {
+	if e == nil || e.Doc == nil || !sceneDocIs3D(e.Doc) {
+		return DefaultOrbitCamera3D()
+	}
+	s := e.scene3D()
+	if s.built == nil {
+		return DefaultOrbitCamera3D()
+	}
+	if sc, ok := s.built.ActiveCameraObject(); ok && sc != nil {
+		w, h := e.CanvasSize()
+		aspect := float32(16.0 / 9.0)
+		if w > 0 && h > 0 {
+			aspect = w / h
+		}
+		if cam := sc.SceneCamera(aspect); cam != nil {
+			return orbitCameraFromSceneCamera3D(cam, s.built)
+		}
+	}
+	if len(s.built.Drawables) == 0 && len(s.built.TerrainList) == 0 {
+		return DefaultOrbitCamera3D()
+	}
+	var bmin, bmax [3]float32
+	hasBounds := false
+	include := func(lo, hi math3d.Vec3) {
+		if !isFiniteFloat32(lo.X) || !isFiniteFloat32(lo.Y) || !isFiniteFloat32(lo.Z) ||
+			!isFiniteFloat32(hi.X) || !isFiniteFloat32(hi.Y) || !isFiniteFloat32(hi.Z) {
+			return
+		}
+		if !hasBounds {
+			bmin = [3]float32{lo.X, lo.Y, lo.Z}
+			bmax = [3]float32{hi.X, hi.Y, hi.Z}
+			hasBounds = true
+			return
+		}
+		bmin[0] = min(bmin[0], lo.X)
+		bmin[1] = min(bmin[1], lo.Y)
+		bmin[2] = min(bmin[2], lo.Z)
+		bmax[0] = max(bmax[0], hi.X)
+		bmax[1] = max(bmax[1], hi.Y)
+		bmax[2] = max(bmax[2], hi.Z)
+	}
+	for _, dr := range s.built.Drawables {
+		if dr == nil || dr.Node == nil || !dr.Node.EffectiveVisible() {
+			continue
+		}
+		wb := dr.Node.WorldBounds()
+		include(wb.Min, wb.Max)
+	}
+	for _, tr := range s.built.TerrainList {
+		if tr == nil || tr.Node == nil || !tr.Node.EffectiveVisible() {
+			continue
+		}
+		wb := tr.Node.WorldBounds()
+		include(wb.Min, wb.Max)
+	}
+	if !hasBounds {
+		return DefaultOrbitCamera3D()
+	}
+	cam := DefaultOrbitCamera3D()
+	center := [3]float32{
+		(bmin[0] + bmax[0]) * 0.5,
+		(bmin[1] + bmax[1]) * 0.5,
+		(bmin[2] + bmax[2]) * 0.5,
+	}
+	dx := float64(bmax[0] - bmin[0])
+	dy := float64(bmax[1] - bmin[1])
+	dz := float64(bmax[2] - bmin[2])
+	radius := 0.5 * math.Sqrt(dx*dx+dy*dy+dz*dz)
+	sinHalf := math.Sin(float64(cam.FOV) * 0.5)
+	dist := float32((radius / sinHalf) * 1.4)
+	if dist < 2.5 {
+		dist = 2.5
+	}
+	if dist > maxOrbitDistance {
+		dist = maxOrbitDistance
+	}
+	cam.Target = center
+	cam.Distance = dist
+	cam.Near = clampNear3D(dist)
+	if far := dist * 20; far > cam.Far {
+		cam.Far = far
+	}
+	return cam
+}
+
+// orbitCameraFromSceneCamera3D converts a scene3d.Camera into an OrbitCamera3D with the same eye,
+// look direction and lens parameters, placing the orbit pivot where the view ray meets y=0 (or at
+// a comfortable distance along the forward ray).
+func orbitCameraFromSceneCamera3D(cam *scene3d.Camera, built *scenemodel.Built) OrbitCamera3D {
+	out := DefaultOrbitCamera3D()
+	fwd := cam.Rot.RotateVec3(math3d.Vec3{Z: -1}).Norm()
+	if fwd.LenSq() < 1e-6 {
+		fwd = math3d.Vec3{Z: -1}
+	}
+	pitch := math.Asin(clamp64(float64(-fwd.Y), -float64(maxOrbitPitch), float64(maxOrbitPitch)))
+	yaw := math.Atan2(float64(-fwd.X), float64(-fwd.Z))
+
+	dist := float64(15)
+	if fwd.Y < -0.05 && cam.Pos.Y > 0.1 {
+		t := float64(-cam.Pos.Y) / float64(fwd.Y)
+		if t >= 2 && t <= 120 {
+			dist = t
+		}
+	} else if built != nil && len(built.Drawables) > 0 {
+		var sum [3]float64
+		var count float64
+		for _, dr := range built.Drawables {
+			if dr == nil || dr.Node == nil || !dr.Node.EffectiveVisible() {
+				continue
+			}
+			p := dr.Node.WorldTransform().Pos
+			sum[0] += float64(p.X)
+			sum[1] += float64(p.Y)
+			sum[2] += float64(p.Z)
+			count++
+		}
+		if count > 0 {
+			cx, cy, cz := sum[0]/count, sum[1]/count, sum[2]/count
+			proj := (cx-float64(cam.Pos.X))*float64(fwd.X) +
+				(cy-float64(cam.Pos.Y))*float64(fwd.Y) +
+				(cz-float64(cam.Pos.Z))*float64(fwd.Z)
+			if proj >= 2 && proj <= 120 {
+				dist = proj
+			}
+		}
+	}
+
+	out.Target = [3]float32{
+		cam.Pos.X + fwd.X*float32(dist),
+		cam.Pos.Y + fwd.Y*float32(dist),
+		cam.Pos.Z + fwd.Z*float32(dist),
+	}
+	out.Yaw = float32(yaw)
+	out.Pitch = float32(pitch)
+	out.Distance = float32(dist)
+	if cam.Projection.FOVY > 0.05 && cam.Projection.FOVY < float32(math.Pi)-0.05 {
+		out.FOV = cam.Projection.FOVY
+	}
+	if cam.Projection.Near > 0 && isFiniteFloat32(cam.Projection.Near) {
+		out.Near = max(cam.Projection.Near, 0.05)
+	} else {
+		out.Near = clampNear3D(out.Distance)
+	}
+	if cam.Projection.Far > out.Near && isFiniteFloat32(cam.Projection.Far) {
+		out.Far = max(cam.Projection.Far, out.Distance*10)
+	}
+	out.Orthographic = cam.Projection.Kind == scene3d.ProjectionOrthographic
+	return out
+}
+
+func clampNear3D(dist float32) float32 {
+	near := dist * 0.01
+	if near < 0.05 {
+		return 0.05
+	}
+	if near > 0.5 {
+		return 0.5
+	}
+	return near
 }
 
 // PanView3D moves the 3D viewport's camera parallel to the view so the scene follows the pointer: dx and dy are how far it moved, in points, right and down, on a viewport h points high. What lies at Target moves by exactly that much, in perspective and in orthographic. A move that is not finite changes nothing.

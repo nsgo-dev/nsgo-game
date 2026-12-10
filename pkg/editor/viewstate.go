@@ -277,6 +277,7 @@ func (e *Editor) restoreViewState() {
 			return
 		}
 	}
+	e.Camera3D = e.defaultCamera3DForScene()
 }
 
 // restoreProjectSnapState loads the open project's snap preferences from ViewStateFile,
