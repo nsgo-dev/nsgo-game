@@ -199,7 +199,8 @@ func TestPlaythroughsPostToBothBoards(t *testing.T) {
 			if len(g.saved.Pending) != 0 {
 				t.Errorf("pending scores = %+v after the server took them", g.saved.Pending)
 			}
-			app.Advance(resultsGuard)
+			// Advance by one extra 60 Hz step: 45 truncated 16.666666ms steps total 749.99997ms, 30ns shy of resultsGuard when waitForBoards returns without ticking an extra frame.
+			app.Advance(resultsGuard + frame)
 			app.Press("id:play-again")
 			if app.Exists("id:results") || g.round.Started {
 				t.Fatal("Play again did not start a new round")
