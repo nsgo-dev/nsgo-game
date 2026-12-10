@@ -145,3 +145,70 @@ func TestPBRLobesSumToEvaluatePBR(t *testing.T) {
 		}
 	}
 }
+
+// TestMicrosurfaceWalkCompletesLightSampling checks that evalCos plus walkEvalCos over one walk estimate the whole microsurface, the glossy paths that reflect downward off the perturbed facet first included: their integral over the hemisphere is the mean weight of every direction sample draws, not only of the ones evalCos covers. evalCos alone falls short by what those paths carry, 2% to 3% for rough metal with a steep normal seen from the side it leans away from, which is what a punctual light, or any light at a path's last vertex, used to lose.
+func TestMicrosurfaceWalkCompletesLightSampling(t *testing.T) {
+	const n = 1 << 18
+	materials := map[string]Material{
+		"metal":     {BaseColor: math3d.Vec3{X: 0.9, Y: 0.7, Z: 0.5}, Metallic: 1, Roughness: 0.4},
+		"plastic":   {BaseColor: math3d.Vec3{X: 0.2, Y: 0.6, Z: 0.8}, Roughness: 0.3},
+		"clearcoat": {BaseColor: math3d.Vec3{X: 0.8, Y: 0.2, Z: 0.2}, Roughness: 0.6, Clearcoat: 1, ClearcoatRoughness: 0.3},
+	}
+	for name, m := range materials {
+		for _, geom := range [][3]float64{{1.05, 1.2, 3.1}, {1.05, 1.4, 2.5}, {0.8, 1.0, 3.0}} {
+			t.Run(fmt.Sprintf("%s/tilt=%.2f,view=%.1f,azimuth=%.1f", name, geom[0], geom[1], geom[2]), func(t *testing.T) {
+				ms := tiltedMicrosurface(t, &m, geom[0], geom[1], geom[2])
+				var buf [maxMicrosurfaceBounces]walkVertex
+				var sampled, single, whole math3d.Vec3
+				for i := range n {
+					rng := newTexelRNG(7, uint64(i), 0, 0)
+					if _, w, _, _, ok := ms.sample(math3d.Vec3{}, ms.ng, 1.5, 1, &rng); ok {
+						sampled = sampled.Add(w)
+					}
+					// Uniform sampling of the hemisphere around ng, density 1 / 2pi.
+					u1, u2 := rng.float32(), rng.float32()
+					rr := float32(math.Sqrt(float64(max(1-u1*u1, 0))))
+					phi := 2 * math.Pi * float64(u2)
+					l := math3d.Vec3{X: rr * float32(math.Cos(phi)), Y: u1, Z: rr * float32(math.Sin(phi))}
+					f := ms.evalCos(l)
+					single = single.Add(f.Scale(2 * math.Pi))
+					whole = whole.Add(f.Add(ms.walkEvalCos(buf[:ms.walk(&rng, &buf)], l)).Scale(2 * math.Pi))
+				}
+				sampled, single, whole = sampled.Scale(1.0/n), single.Scale(1.0/n), whole.Scale(1.0/n)
+				t.Logf("sampled %v, evalCos %v, evalCos + walkEvalCos %v", sampled, single, whole)
+				for _, c := range [][2]float32{{sampled.X, whole.X}, {sampled.Y, whole.Y}, {sampled.Z, whole.Z}} {
+					if math.Abs(float64(c[0]-c[1])) > 0.015*float64(max(c[0], 0.05)) {
+						t.Errorf("sampled weight %v, integral of evalCos + walkEvalCos %v, want within 1.5%%", sampled, whole)
+						break
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestMicrosurfaceDiffuseLitPastInterpolatedTerminator checks that the diffuse lobe is gated as a bent normal's always was, by nd and the face normal, not by the interpolated normal: on a smooth-shaded mesh near the terminator, where the interpolated normal ng already faces away from a light but the face normal does not, a mapped normal leaning toward the light still catches it diffusely, as the rasterizer shades it.
+func TestMicrosurfaceDiffuseLitPastInterpolatedTerminator(t *testing.T) {
+	m := Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 0.6}
+	fn := math3d.Vec3{Y: 1}
+	ng := math3d.Vec3{X: float32(-math.Sin(0.3)), Y: float32(math.Cos(0.3))}
+	wp := math3d.Vec3{X: float32(math.Sin(0.7)), Y: float32(math.Cos(0.7))}
+	v := math3d.Vec3{Y: 1}
+	ms, ok := newMicrosurface(&m, m.BaseColor, ng, fn, wp, v)
+	if !ok {
+		t.Fatal("no microsurface")
+	}
+	l := math3d.Vec3{X: float32(math.Cos(0.1)), Y: float32(math.Sin(0.1))}
+	if !(ms.nd.Dot(l) > 0 && fn.Dot(l) > 0 && ng.Dot(l) <= 0) {
+		t.Fatalf("setup: nd.l %.3f, fn.l %.3f, ng.l %.3f, want the light above nd and fn and below ng", ms.nd.Dot(l), fn.Dot(l), ng.Dot(l))
+	}
+	if c := ms.diffuseCos(l); !(c > 0) {
+		t.Errorf("diffuseCos %g past the interpolated terminator, want nd.l %g", c, ms.nd.Dot(l))
+	}
+	if f := ms.evalCos(l); !(f.Y > 0) {
+		t.Errorf("evalCos %v past the interpolated terminator, want the diffuse term", f)
+	}
+	if p := ms.pdf(l); !(p > 0) {
+		t.Errorf("pdf %g past the interpolated terminator, want the diffuse lobe's density", p)
+	}
+}

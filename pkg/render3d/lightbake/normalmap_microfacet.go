@@ -15,11 +15,11 @@ const minMicrosurfaceCos = 0.02
 
 // microsurface shades a normal-mapped camera path vertex. Its glossy lobes (GGX specular, clearcoat and transmission) go through microfacet-based normal mapping (Schüssler et al. 2017, "Microfacet-based Normal Mapping for Robust Monte Carlo Path Tracing"): the surface under the unperturbed normal ng is a microsurface of two facets, the perturbed facet wp, which carries those lobes, and the tangent facet wt, a perfect mirror standing perpendicular to the surface. The view direction v reaches wp directly with probability lambdaP and by way of wt otherwise. What wp reflects upward leaves the surface or, with probability 1 - G1, reflects off wt once and then leaves; what it reflects downward reflects off wt back onto wp, which scatters it again, a random walk the paper truncates and this one follows. Mirroring in wt keeps a direction's height above the surface, so every direction the microsurface returns lies above ng and no energy is lost below the triangle, as it is with a bent normal whose GGX lobe still straddles it.
 //
-// The diffuse lobe shades with nd, wp bent by ensureValidReflection, as before. On the microsurface the tangent facets mirror onto each perturbed facet the light it does not catch itself, so a diffuse wp sees the same irradiance whichever way it leans and the normal map's relief disappears, or inverts under a grazing light; normal-mapped diffuse shading stays the rasterizer's, and loses little energy below the triangle.
+// The diffuse lobe shades with nd, wp bent by ensureValidReflection, lit from above nd and the face normal fn, as before. On the microsurface the tangent facets mirror onto each perturbed facet the light it does not catch itself, so a diffuse wp sees the same irradiance whichever way it leans and the normal map's relief disappears, or inverts under a grazing light; normal-mapped diffuse shading stays the rasterizer's, and still loses the part of its cosine lobe around nd that falls below the triangle, a few percent of a rough dielectric's brightness where the map tilts steeply.
 //
-// evalCos and pdf cover the diffuse lobe and the glossy paths whose first reflection off wp goes upward, which have closed forms; light sampling estimates only those, weighted against sample's density of them. Glossy paths that reflect downward first reach the lights through sample alone, which marks them with a density of 0 so the emitters they hit count in full, and together the two estimate the whole surface without bias.
+// evalCos and pdf cover the diffuse lobe and the glossy paths whose first reflection off wp goes upward, which have closed forms. The glossy paths that reflect downward first have none: sample follows them as a random walk and marks them with a density of 0, so the emitters they hit count in full, and walk draws the same kind of walk for walkEvalCos, which estimates the light its later vertices reflect from a given direction. Light sampling therefore adds walkEvalCos for the lights a continued path cannot reach, punctual lights always and every light at a path's last vertex, and leaves the rest to sample; weighted that way, the two estimate the whole surface without bias.
 type microsurface struct {
-	ng, wp, wt math3d.Vec3
+	ng, fn, wp, wt math3d.Vec3
 	// tanP is tan of the angle between wp and ng; cosP its cosine.
 	cosP, tanP float32
 	// v is the view direction, and vt v mirrored in the tangent facet's plane: the direction wp is lit from by the path that reaches it by way of wt.
@@ -47,7 +47,7 @@ func newMicrosurface(m *Material, base, ng, fn, wp, v math3d.Vec3) (microsurface
 	if !(sinP > 1e-6) {
 		return microsurface{}, false
 	}
-	ms := microsurface{ng: ng, wp: wp, wt: x.Scale(-1 / sinP), cosP: cosP, tanP: sinP / cosP, v: v, mat: m, base: base}
+	ms := microsurface{ng: ng, fn: fn, wp: wp, wt: x.Scale(-1 / sinP), cosP: cosP, tanP: sinP / cosP, v: v, mat: m, base: base}
 	ms.vt = ms.mirror(v)
 	ms.lambdaP = ms.perturbedShare(v)
 	ms.nd = ensureValidReflection(fn, v, wp)
@@ -89,13 +89,7 @@ func (ms *microsurface) escapes(w math3d.Vec3) float32 {
 
 // paths calls visit for each way the microsurface can send light from l to v after one reflection off wp: the lobes that reflect it (sp or st), the direction wp is lit from (v or vt), the direction wp reflects toward (l, or l mirrored when the light reaches l by way of wt), and the probability of the path's facet choice and escape. A path whose probability is 0 is skipped.
 func (ms *microsurface) paths(l math3d.Vec3, visit func(s *surface, vi, lo math3d.Vec3, p float32)) {
-	esc := ms.escapes(l)
-	var lt math3d.Vec3
-	var trapped float32
-	if l.Dot(ms.wt) > 0 {
-		lt = ms.mirror(l)
-		trapped = 1 - ms.escapes(lt)
-	}
+	esc, lt, trapped := ms.exits(l)
 	for i, share := range [2]float32{ms.lambdaP, 1 - ms.lambdaP} {
 		if !(share > 0) {
 			continue
@@ -113,9 +107,19 @@ func (ms *microsurface) paths(l math3d.Vec3, visit func(s *surface, vi, lo math3
 	}
 }
 
-// diffuseCos returns the diffuse lobe's cosine to nd for l, or 0 when l is below nd or ng.
+// exits returns how light from l reaches wp: directly with probability esc, G1(l, wp), and by way of the tangent facet, from lt, with probability trapped (0 when l does not see wt).
+func (ms *microsurface) exits(l math3d.Vec3) (esc float32, lt math3d.Vec3, trapped float32) {
+	esc = ms.escapes(l)
+	if l.Dot(ms.wt) > 0 {
+		lt = ms.mirror(l)
+		trapped = 1 - ms.escapes(lt)
+	}
+	return esc, lt, trapped
+}
+
+// diffuseCos returns the diffuse lobe's cosine to nd for l, or 0 when l is below nd or the face normal, the test a bent normal's diffuse lobe always had. ng does not enter it, so on a smooth-shaded mesh a mapped normal that leans toward a light past the interpolated normal's terminator still catches it.
 func (ms *microsurface) diffuseCos(l math3d.Vec3) float32 {
-	if c := ms.nd.Dot(l); c > 0 && l.Dot(ms.ng) > 0 {
+	if c := ms.nd.Dot(l); c > 0 && l.Dot(ms.fn) > 0 {
 		return c
 	}
 	return 0
@@ -152,7 +156,7 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 	if rng.float32() < ms.pDiffuse {
 		u1, u2 := rng.float32(), rng.float32()
 		l := sampleCosineHemisphere(ms.nd, u1, u2)
-		if ms.diffuseCos(l) <= 0 || l.Dot(fn) <= 0 {
+		if ms.diffuseCos(l) <= 0 {
 			return fail()
 		}
 		d, _ := pbrLobes(ms.nd, ms.v, l, &ms.sp.pbr)
@@ -222,6 +226,78 @@ func (ms *microsurface) sample(pos, fn math3d.Vec3, ior, occlusion float32, rng 
 		walk = newSurface(ms.mat, ms.base, ms.wp.Dot(vi))
 		s = &walk
 	}
+}
+
+// walkVertex is a vertex of a random walk inside the microsurface after the path's first reflection off wp went down: wp lit again from vi, reached with throughput w.
+type walkVertex struct {
+	vi, w math3d.Vec3
+}
+
+// walk draws one random walk of the glossy paths that reflect downward off wp first, as sample's glossy branch does: it picks the facet v reaches, then reflects off wp and, while the reflection heads down, off wt back onto wp. It stores in buf the vertices where the walk lands on wp again and returns how many. The walk ends where a reflection heads up, since evalCos covers the first such reflection in closed form and walkEvalCos the later ones, and where it picks transmission, which reflects nothing. A vertex's throughput divides by the density its directions were drawn with, not by the probability of picking the glossy lobes, so walkEvalCos estimates the reflected light itself.
+func (ms *microsurface) walk(rng *texelRNG, buf *[maxMicrosurfaceBounces]walkVertex) int {
+	s, vi := &ms.sp, ms.v
+	if rng.float32() >= ms.lambdaP {
+		s, vi = &ms.st, ms.vt
+	}
+	w := math3d.Vec3One()
+	var cur surface
+	n := 0
+	for n+1 < maxMicrosurfaceBounces {
+		g := s.glossyShare()
+		if !(g > 0) {
+			break
+		}
+		u := rng.float32() * g
+		u1, u2 := rng.float32(), rng.float32()
+		if u < s.pTrans {
+			break
+		}
+		l, _ := s.sampleReflect(ms.wp, vi, s.pDiffuse+(u-s.pTrans), u1, u2)
+		c := ms.wp.Dot(l)
+		if c <= 0 || l.Dot(ms.ng) > 0 || l.Dot(ms.wt) >= 0 {
+			break
+		}
+		pdf := s.glossyPdf(ms.wp, vi, l)
+		if !(pdf > 0) {
+			break
+		}
+		_, gl := pbrLobes(ms.wp, vi, l, &s.pbr)
+		w = mulVec3(w, gl.Scale(c/pdf))
+		if w.X < 1e-4 && w.Y < 1e-4 && w.Z < 1e-4 {
+			break
+		}
+		// Off the tangent facet the ray keeps heading down, so it lands on wp again, lit from the mirrored direction.
+		vi = ms.mirror(l).Scale(-1)
+		if !(ms.wp.Dot(vi) > 0) {
+			break
+		}
+		buf[n] = walkVertex{vi: vi, w: w}
+		n++
+		cur = newSurface(ms.mat, ms.base, ms.wp.Dot(vi))
+		s = &cur
+	}
+	return n
+}
+
+// walkEvalCos estimates, from the vertices of one walk, what light arriving from l with unit radiance reflects toward v along the glossy paths that reflect downward off wp first: at each vertex wp reflects it, reached from l directly or by way of wt, toward the vertex's vi, weighted by the walk's throughput there. Added to evalCos it estimates the whole surface's BSDF times l's cosine.
+func (ms *microsurface) walkEvalCos(verts []walkVertex, l math3d.Vec3) math3d.Vec3 {
+	var out math3d.Vec3
+	if len(verts) == 0 {
+		return out
+	}
+	esc, lt, trapped := ms.exits(l)
+	for i := range verts {
+		wv := &verts[i]
+		if c := ms.wp.Dot(l); esc > 0 && c > 0 {
+			_, g := pbrLobes(ms.wp, wv.vi, l, &ms.sp.pbr)
+			out = out.Add(mulVec3(wv.w, g.Scale(c*esc)))
+		}
+		if c := ms.wp.Dot(lt); trapped > 0 && c > 0 {
+			_, g := pbrLobes(ms.wp, wv.vi, lt, &ms.sp.pbr)
+			out = out.Add(mulVec3(wv.w, g.Scale(c*trapped)))
+		}
+	}
+	return out
 }
 
 // glossyShare returns the probability that s samples a lobe other than the diffuse one.
