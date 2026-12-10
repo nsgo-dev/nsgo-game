@@ -847,6 +847,7 @@ func TestRemoteInspectorLiveChangeDoesNotRemountFocusedInput(t *testing.T) {
 	// Start editing jump.jump_speed without committing yet.
 	app.Clear("id:remote-comp-jump-jump_speed")
 	app.Type("id:remote-comp-jump-jump_speed", "46")
+	jumpView := app.Find("id:remote-comp-jump-jump_speed").ID
 
 	// Simulate an in-flight edit on another field completing and adding a live change while jump_speed is mid-edit.
 	if err := ed.SetRemoteComponentField(knightRef, "motion", "speed", 25.0); err != nil {
@@ -855,6 +856,10 @@ func TestRemoteInspectorLiveChangeDoesNotRemountFocusedInput(t *testing.T) {
 	settleRemoteUntil(t, app, "live change row appears", func() bool {
 		return app.Exists("id:remote-change-0")
 	})
+	// nsgotest sends each typed key and Return to the view it resolved when the step began, so a remount between that and the Return drops the edit: on a slow runner the earlier motion.speed change could land mid-Type and jump.jump_speed never reached 460.
+	if got := app.Find("id:remote-comp-jump-jump_speed").ID; got != jumpView {
+		t.Fatalf("recording a live change remounted the jump_speed input (view %v -> %v)", jumpView, got)
+	}
 
 	// Finish typing into the still-focused jump_speed input; remounting would have reset the draft back to 420 and dropped focus.
 	app.Type("id:remote-comp-jump-jump_speed", "0\n")
