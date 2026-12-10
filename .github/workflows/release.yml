@@ -1155,29 +1155,6 @@ jobs:
           cat > "$RUNNER_TEMP/downloads-table.md" <<EOF
           ## Downloads
 
-          ### Quick install (NSGo Game Editor)
-
-          - **macOS / Linux**:
-            \`\`\`sh
-            curl -fsSL ${base}/install.sh | sh
-            \`\`\`
-          - **Windows (PowerShell)**:
-            \`\`\`powershell
-            irm ${base}/install.ps1 | iex
-            \`\`\`
-
-          ### NSGo Game Editor
-
-          | Platform | Architecture | Download | SHA-256 |
-          | --- | --- | --- | --- |
-          | **macOS** *(signed & notarized)* | Apple Silicon (\`arm64\`) | [\`${ed}-macos-arm64.dmg\`](${base}/${ed}-macos-arm64.dmg) | [\`.sha256\`](${base}/${ed}-macos-arm64.dmg.sha256) |
-          | **macOS** *(signed & notarized)* | Intel (\`x64\`) | [\`${ed}-macos-x64.dmg\`](${base}/${ed}-macos-x64.dmg) | [\`.sha256\`](${base}/${ed}-macos-x64.dmg.sha256) |
-          | **Windows** | \`x64\` | [\`${ed}-windows-x64-setup.exe\`](${base}/${ed}-windows-x64-setup.exe) | [\`.sha256\`](${base}/${ed}-windows-x64-setup.exe.sha256) |
-          | **Windows** | \`arm64\` | [\`${ed}-windows-arm64-setup.exe\`](${base}/${ed}-windows-arm64-setup.exe) | [\`.sha256\`](${base}/${ed}-windows-arm64-setup.exe.sha256) |
-          | **Linux** (Debian / Ubuntu) | \`x64\` / \`arm64\` | [\`.deb (x64)\`](${base}/${ed}-linux-x64.deb) · [\`.deb (arm64)\`](${base}/${ed}-linux-arm64.deb) | [\`x64\`](${base}/${ed}-linux-x64.deb.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.deb.sha256) |
-          | **Linux** (Arch) | \`x64\` / \`arm64\` | [\`.pkg.tar.gz (x64)\`](${base}/${ed}-linux-x64.pkg.tar.gz) · [\`.pkg.tar.gz (arm64)\`](${base}/${ed}-linux-arm64.pkg.tar.gz) | [\`x64\`](${base}/${ed}-linux-x64.pkg.tar.gz.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.pkg.tar.gz.sha256) |
-          | **Linux** (AppImage) | \`x64\` / \`arm64\` | [\`.AppImage (x64)\`](${base}/${ed}-linux-x64.AppImage) · [\`.AppImage (arm64)\`](${base}/${ed}-linux-arm64.AppImage) | [\`x64\`](${base}/${ed}-linux-x64.AppImage.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.AppImage.sha256) |
-
           EOF
 
           if [ "$HAS_LAUNCHER" = "true" ]; then
@@ -1207,6 +1184,32 @@ jobs:
 
           EOF
           fi
+
+          cat >> "$RUNNER_TEMP/downloads-table.md" <<EOF
+          ### Quick install (NSGo Game Editor)
+
+          - **macOS / Linux**:
+            \`\`\`sh
+            curl -fsSL ${base}/install.sh | sh
+            \`\`\`
+          - **Windows (PowerShell)**:
+            \`\`\`powershell
+            irm ${base}/install.ps1 | iex
+            \`\`\`
+
+          ### NSGo Game Editor
+
+          | Platform | Architecture | Download | SHA-256 |
+          | --- | --- | --- | --- |
+          | **macOS** *(signed & notarized)* | Apple Silicon (\`arm64\`) | [\`${ed}-macos-arm64.dmg\`](${base}/${ed}-macos-arm64.dmg) | [\`.sha256\`](${base}/${ed}-macos-arm64.dmg.sha256) |
+          | **macOS** *(signed & notarized)* | Intel (\`x64\`) | [\`${ed}-macos-x64.dmg\`](${base}/${ed}-macos-x64.dmg) | [\`.sha256\`](${base}/${ed}-macos-x64.dmg.sha256) |
+          | **Windows** | \`x64\` | [\`${ed}-windows-x64-setup.exe\`](${base}/${ed}-windows-x64-setup.exe) | [\`.sha256\`](${base}/${ed}-windows-x64-setup.exe.sha256) |
+          | **Windows** | \`arm64\` | [\`${ed}-windows-arm64-setup.exe\`](${base}/${ed}-windows-arm64-setup.exe) | [\`.sha256\`](${base}/${ed}-windows-arm64-setup.exe.sha256) |
+          | **Linux** (Debian / Ubuntu) | \`x64\` / \`arm64\` | [\`.deb (x64)\`](${base}/${ed}-linux-x64.deb) · [\`.deb (arm64)\`](${base}/${ed}-linux-arm64.deb) | [\`x64\`](${base}/${ed}-linux-x64.deb.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.deb.sha256) |
+          | **Linux** (Arch) | \`x64\` / \`arm64\` | [\`.pkg.tar.gz (x64)\`](${base}/${ed}-linux-x64.pkg.tar.gz) · [\`.pkg.tar.gz (arm64)\`](${base}/${ed}-linux-arm64.pkg.tar.gz) | [\`x64\`](${base}/${ed}-linux-x64.pkg.tar.gz.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.pkg.tar.gz.sha256) |
+          | **Linux** (AppImage) | \`x64\` / \`arm64\` | [\`.AppImage (x64)\`](${base}/${ed}-linux-x64.AppImage) · [\`.AppImage (arm64)\`](${base}/${ed}-linux-arm64.AppImage) | [\`x64\`](${base}/${ed}-linux-x64.AppImage.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.AppImage.sha256) |
+
+          EOF
 
           cat >> "$RUNNER_TEMP/downloads-table.md" <<EOF
           ### Sample game (Cave Run)
