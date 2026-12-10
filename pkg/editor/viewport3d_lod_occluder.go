@@ -638,23 +638,32 @@ func viewport3DRenderStatsOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[u
 	return core.Show{
 		When: func() bool {
 			_ = rev.Get()
-			return ed.ViewMode == ViewMode3D && ed.ShowRenderStats
+			return ed.ViewMode == ViewMode3D && ed.ShowRenderStats && ed.LeftRailMode() != LeftRailAssets
 		},
 		Then: func(cx *core.Scope) core.Node {
-			p := ed.Palette(cx)
 			return core.View{
 				TestID: "viewport3d-render-stats-panel",
-				Style: core.Style{
-					Position:      core.Absolute,
-					Bottom:        core.Pt(60),
-					Right:         core.Pt(16),
-					ZIndex:        10,
-					PointerEvents: core.PointerEventsNone,
-					Background:    p.PillBg,
-					Borders:       core.All(1),
-					BorderColor:   p.LineRaised,
-					CornerRadius:  8,
-					Padding:       core.Symmetric(5, 8),
+				StyleFunc: func() core.Style {
+					_ = rev.Get()
+					p := ed.Palette(cx)
+					bottom := core.Points(60)
+					if !ed.Playing() && ed.Tool == ToolPlace && ed.GridMapTool() == GridMapToolNone {
+						if cw, _ := ed.CanvasSize(); cw > 0 && cw < 760 {
+							bottom = 104
+						}
+					}
+					return core.Style{
+						Position:      core.Absolute,
+						Bottom:        core.Pt(bottom),
+						Right:         core.Pt(16),
+						ZIndex:        10,
+						PointerEvents: core.PointerEventsNone,
+						Background:    p.PillBg,
+						Borders:       core.All(1),
+						BorderColor:   p.LineRaised,
+						CornerRadius:  8,
+						Padding:       core.Symmetric(5, 8),
+					}
 				},
 				Children: []core.Node{
 					core.Text{
@@ -663,9 +672,12 @@ func viewport3DRenderStatsOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[u
 							_ = rev.Get()
 							return ed.renderStats3DText()
 						},
-						Style: core.Style{
-							FontSize: 11,
-							Color:    p.TextSecondary,
+						StyleFunc: func() core.Style {
+							_ = rev.Get()
+							return core.Style{
+								FontSize: 11,
+								Color:    ed.Palette(cx).TextSecondary,
+							}
 						},
 					},
 				},

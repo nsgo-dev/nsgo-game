@@ -349,14 +349,15 @@ func AssetsLeftRailView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		},
 		StyleFunc: func() core.Style {
 			p := ed.Palette(cx)
-			return core.Style{
+			return dockedStyle(cx, core.Style{
 				Width:       core.Pt(232),
 				FlexShrink:  core.NoShrink,
 				Background:  p.Bg,
 				Borders:     core.Edges{Right: 1},
 				BorderColor: p.Line,
+				MinHeight:   core.Pt(0),
 				Overflow:    core.Hidden,
-			}
+			})
 		},
 		Children: []core.Node{
 			LeftRailSwitchView(cx, ed, rev),
@@ -372,9 +373,9 @@ func AssetsLeftRailView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 					Style: core.Style{
 						Direction:    core.Row,
 						AlignItems:   core.AlignCenter,
-						Gap:          12,
+						Gap:          8,
 						Margin:       core.All(12),
-						Padding:      core.All(12),
+						Padding:      core.Symmetric(10, 10),
 						CornerRadius: 12,
 						BorderWidth:  1,
 						BorderColor:  p.LineRaised,
@@ -395,7 +396,7 @@ func AssetsLeftRailView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 							Style: core.Style{
 								FlexGrow:   1,
 								FlexShrink: core.Shrink(1),
-								FontSize:   12,
+								FontSize:   11.5,
 								Color:      p.TextFaint,
 							},
 						},
@@ -1094,10 +1095,24 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 		thumbChildren = append(thumbChildren, badgeNode)
 	}
 
+	cardMeta := it.Meta
+	if it.Badge != "" && cardMeta == it.Badge {
+		switch {
+		case it.Dims != "":
+			cardMeta = it.Dims
+		case it.KindLabel != "":
+			cardMeta = it.KindLabel
+		}
+	}
+	cardLabel := it.Name
+	if cardMeta != "" {
+		cardLabel = it.Name + ", " + cardMeta
+	}
+
 	cardView := core.View{
 		TestID: cardID,
 		Role:   core.RoleButton,
-		Label:  it.Name + ", " + it.Meta,
+		Label:  cardLabel,
 		Style: core.Style{
 			Width:        core.Pt(126),
 			Gap:          4,
@@ -1132,7 +1147,7 @@ func assetDrawerCard(ed *Editor, it AssetDrawerItem, selected bool, p theme.Pale
 				},
 			},
 			core.Text{
-				Content:  it.Meta,
+				Content:  cardMeta,
 				MaxLines: 1,
 				Style: core.Style{
 					Padding:  core.Symmetric(0, 2),
@@ -1711,14 +1726,15 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		Label:  ed.T("assetDrawer.inspectorLabel"),
 		StyleFunc: func() core.Style {
 			p := ed.Palette(cx)
-			return core.Style{
+			return dockedStyle(cx, core.Style{
 				Width:       core.Pt(380),
 				FlexShrink:  core.NoShrink,
 				Background:  p.Panel,
 				Borders:     core.Edges{Left: 1},
 				BorderColor: p.Line,
+				MinHeight:   core.Pt(0),
 				Overflow:    core.Hidden,
-			}
+			})
 		},
 		Children: []core.Node{content},
 	}
@@ -1903,7 +1919,7 @@ func assetDragViewportOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 		}
 
 		var nodes []core.Node
-		if inAssets {
+		if inAssets && ed.ViewMode == ViewMode2D {
 			vw, vh := ed.ViewportSize()
 			nodes = append(nodes,
 				core.Text{
@@ -1920,15 +1936,27 @@ func assetDragViewportOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 						Color:    p.TextFaint,
 					},
 				},
-				core.Text{
-					TestID:  "assets-viewport-drop-hint",
-					Content: ed.T("assetDrawer.viewportDropHint"),
+				core.View{
+					PointerEvents: core.PointerEventsNone,
 					Style: core.Style{
-						Position: core.Absolute,
-						Right:    core.Pt(16),
-						Bottom:   core.Pt(6),
-						FontSize: 11,
-						Color:    p.TextFaint,
+						Position:     core.Absolute,
+						Right:        core.Pt(16),
+						Top:          core.Pt(6),
+						Padding:      core.Symmetric(3, 8),
+						CornerRadius: 6,
+						Background:   bgOverlay,
+						BorderWidth:  1,
+						BorderColor:  p.LineRaised,
+					},
+					Children: []core.Node{
+						core.Text{
+							TestID:  "assets-viewport-drop-hint",
+							Content: ed.T("assetDrawer.viewportDropHint"),
+							Style: core.Style{
+								FontSize: 11,
+								Color:    p.TextSecondary,
+							},
+						},
 					},
 				},
 			)

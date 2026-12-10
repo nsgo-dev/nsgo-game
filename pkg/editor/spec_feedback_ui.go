@@ -783,7 +783,7 @@ func viewportOverlayLegendView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 	}
 	keyMemo := core.NewMemo(cx, func() legendStateKey {
 		_ = rev.Get()
-		if ed == nil || ed.Playing() || ed.HistoryPreviewActive() || !ed.OverlayLegendOpen() {
+		if ed == nil || ed.Playing() || ed.HistoryPreviewActive() || !ed.OverlayLegendOpen() || ed.LeftRailMode() == LeftRailAssets {
 			return legendStateKey{}
 		}
 		if ed.ViewMode == ViewMode2D && ed.SketchActive() && !ed.sketchBlockedByScreen() {

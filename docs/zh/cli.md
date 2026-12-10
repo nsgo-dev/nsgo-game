@@ -128,9 +128,16 @@ go tool game tex -format bc1 -mipmaps -srgb -out assets/albedo.ktx2 art/albedo.p
 ```sh
 go tool game editor scenes/level1.yaml
 go tool game editor .
+go tool game editor status -project .
+go tool game editor tools -project .
+go tool game editor call scene_read '{}' -project .
+go tool game editor resources -project .
+go tool game editor read editor://scene -project .
 ```
 
 在窗口中用 NSGo 场景编辑器打开指定的场景文件，未指定时打开开始界面（包含最近打开的项目、目录选择、从 `game new` 模板新建项目以及打开演示房间）。指定目录或 `game.yaml` 时打开游戏的[项目文件](project.md)及其主场景；位于某个项目目录中的场景文件会连同该项目一起打开。项目中的场景用项目自己的精灵图集绘制，图集按名称查找，方式与 [`game check`](#check) 相同，资源浏览器列出这些图集，项目的场景文件可以作为实例放置，材质、物理材质、分层瓦片地图的 YAML 图块集以及 Tiled 和 LDtk 源也从项目中加载，并填充瓦片调色板；组件是自由格式的，因为只有游戏的 Go 代码才会注册组件类型。不在任何项目中的场景文件从它自己的目录读取它引用的文件，并用演示房间的图集绘制。打开项目后，编辑器可以从文件浏览器打开项目中的其他场景、新建场景、把场景另存到其他路径，并在退出或打开另一个场景、项目会丢失未保存的修改时先询问（[场景文件与未保存的修改](editor.md#场景标签页场景文件与未保存的修改866873)）。`-library` 会添加一个面板，把该[库](library.md)中的包安装到打开的项目中。它没有内置任何[编辑器插件](editor.md)，也不知道游戏的任何组件类型。项目有自己的编辑器命令时，无论是 [`game generate editor`](#generate) 写出的，还是像 [Field Medic](https://github.com/nsgo-dev/game/tree/main/examples/fieldmedic) 那样导入了 `editorcmd` 的 `cmd/editor` main 包，都会在项目目录中用 `go run` 运行该命令来打开项目，并把同样的参数（其中场景和动画片段路径转换为绝对路径）和 `-library` 传给它；该命令按游戏的组件类型和内置物理组件检查每个组件，并内置游戏的插件。没有导入 `editorcmd` 的 `cmd/editor` 不会被运行；`game editor` 会说明这一点，并自己打开项目。场景格式见[编辑器与场景格式](editor.md)。编辑器，以及基于 `editorcmd` 的游戏自己的编辑器命令，会在本地端点上把打开的项目提供给智能体，`mcp` 通过它连接。
+
+如需在终端或脚本中直接通过同一个本地 Unix socket 端点查看或控制运行中的编辑器，可使用远程子命令（`-project` 默认为 `.`，`-json` 输出结构化 JSON，`-timeout` 限制调用超时）：`status` 检查该项目是否已有运行中的编辑器并输出端点信息；`tools [filter]` 列出当前编辑器暴露的实时工具（可按名称或说明过滤）；`call <tool> [args-json]` 调用任意工具（JSON 对象参数可直接作为位置参数传入，或用 `-file <path>` / `-file -` 从文件或标准输入读取；工具返回错误时以退出码 1 结束）；`resources` 列出实时资源；`read <uri>` 读取 `editor://scene`、`editor://selection` 等实时资源内容。
 
 ### mcp
 

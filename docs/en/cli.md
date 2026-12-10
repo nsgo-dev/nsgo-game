@@ -128,9 +128,16 @@ When an [import settings sidecar](#import-settings-beside-each-asset) sits besid
 ```sh
 go tool game editor scenes/level1.yaml
 go tool game editor .
+go tool game editor status -project .
+go tool game editor tools -project .
+go tool game editor call scene_read '{}' -project .
+go tool game editor resources -project .
+go tool game editor read editor://scene -project .
 ```
 
 Opens the NSGo Scene Editor in a window on the scene file named, or on the start screen when none is (showing recent projects, a folder picker, project creation from `game new`'s templates, and Open Demo). A directory or a `game.yaml` opens the game's [project file](project.md) and its main scene, and a scene file inside a project's directory opens with that project. A project's scenes draw the project's own sprite atlases, found by name as [`game check`](#check) finds them, the asset browser lists those atlases, its scene files place as instances, and its materials, physics materials, the YAML tilesets of layered tilemaps and Tiled and LDtk sources load from it and fill the tile palette; its components are free-form, since only the game's Go code registers their types. A scene file outside any project reads the files it names from its own directory and draws the demo room's atlases. With a project open, the editor opens the project's other scenes from its file browser, makes new ones, saves them under other paths, and asks before quitting or opening another scene or project loses unsaved edits ([Scene files and unsaved changes](editor.md#scene-tabs-scene-files-and-unsaved-changes-866-873)). `-library` adds a panel that installs packs from that [library](library.md) into the open project. It has no [editor plugins](editor.md) built in and knows none of a game's component types. A project with an editor command of its own, which [`game generate editor`](#generate) writes, or a `cmd/editor` main package that imports `editorcmd`, as [Field Medic](https://github.com/nsgo-dev/game/tree/main/examples/fieldmedic)'s does, is opened by running that command with `go run` in the project's directory, passing it the same arguments, with the scene and clip paths made absolute, and `-library`; that command checks every component against the game's types and the built-in physics components and builds in its plugins. A `cmd/editor` that does not import `editorcmd` is not run; `game editor` says so and opens the project itself. The scene format is described in [Editor & Scene Format](editor.md). The editor, and a game's own editor command built on `editorcmd`, serve the open project to agents on a local endpoint, which `mcp` reaches.
+
+To inspect or control a running editor directly from the terminal or scripts over that same local Unix socket endpoint, pass one of the remote subcommands (`-project` defaults to `.`, `-json` emits structured JSON, `-timeout` bounds the call duration): `status` reports whether an editor has the project open and its endpoint; `tools [filter]` lists live editor tools (optionally filtered by name or description); `call <tool> [args-json]` invokes a tool (taking JSON object arguments inline or via `-file <path>`, or `-file -` for stdin, exiting 1 when the tool returns an error); `resources` lists live editor resources; and `read <uri>` prints a resource such as `editor://scene` or `editor://selection`.
 
 ### mcp
 

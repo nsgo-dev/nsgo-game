@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/game/internal/gotoolchain"
 	"github.com/nsgo-dev/game/pkg/editor"
@@ -23,22 +24,50 @@ import (
 	"github.com/nsgo-dev/game/pkg/tooling/library"
 )
 
-// editorCommand opens the scene editor on a game's project, as its directory or its game.yaml, which opens the project and its main scene, or on a YAML scene file, which inside a project opens that project too, or on the Start Screen when nothing is named. A project's scenes draw its own atlases, which the asset browser lists, and its scene files place as instances. A project with an editor command of its own, which `game generate editor` writes, is opened by running that command with go run, so its component types are checked and its plugins built in. With -library it shows the library panel, which installs packs from that library into the open project. A second argument is an animation clip file the animation panel opens on the object named by the third argument, or on the scene's first object.
+// editorCommand opens the scene editor on a game's project, as its directory or its game.yaml, which opens the project and its main scene, or on a YAML scene file, which inside a project opens that project too, or on the Start Screen when nothing is named. It also controls a running editor over its local MCP socket via status, tools, call, resources and read subcommands.
 var editorCommand = &command{
-	name:    "editor",
-	args:    "[project-dir | game.yaml | scene.yaml] [clip.animation.yaml [object-id]]",
-	summary: "Open the scene editor on a project or a YAML scene, and an animation clip on one of its objects, with the project's own editor command when it has one, or on the start screen when none is named",
-	define:  defineEditor,
+	name:        "editor",
+	args:        "[project-dir | game.yaml | scene.yaml] [clip.animation.yaml [object-id]] | status | tools [filter] | call <tool> [args-json] | resources | read <uri>",
+	summary:     "Open the scene editor, or inspect and control a running editor over its local socket (status, tools, call, resources, read)",
+	define:      defineEditor,
+	prepareArgs: hoistFlags(map[string]bool{"library": true, "project": true, "json": false, "file": true, "timeout": true}),
 	complete: map[string]completion{
 		"library": filePaths,
+		"project": filePaths,
+		"file":    filePaths,
 		"":        filePaths,
 	},
 }
 
 func defineEditor(a *app, fs *flag.FlagSet) func() error {
 	lib := fs.String("library", "", "show the library panel, which installs packs into the open project, for this library index: an https URL such as "+library.DefaultIndex+", an index file, or a directory holding index.yaml")
+	proj := fs.String("project", ".", "for status, tools, call, resources and read: the project directory, a directory inside it, or its game.yaml")
+	asJSON := fs.Bool("json", false, "for status, tools, call, resources and read: write JSON output to stdout")
+	argsFile := fs.String("file", "", "for call: read JSON object arguments from this file, or - for stdin")
+	timeout := fs.Duration("timeout", 30*time.Second, "for status, tools, call, resources and read: timeout for connecting to and calling the running editor (0 disables)")
 	return func() error {
 		args := fs.Args()
+		if len(args) > 0 && isEditorRemoteVerb(args[0]) {
+			if *lib != "" {
+				return usagef("-library is only for opening the editor, not `editor %s`", args[0])
+			}
+			return runEditorRemote(a, args[0], args[1:], editorRemoteOptions{
+				project: *proj,
+				asJSON:  *asJSON,
+				file:    *argsFile,
+				timeout: *timeout,
+			})
+		}
+		var remoteOnly []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "project", "json", "file", "timeout":
+				remoteOnly = append(remoteOnly, "-"+f.Name)
+			}
+		})
+		if len(remoteOnly) > 0 {
+			return usagef("%s only apply to editor status, tools, call, resources or read", strings.Join(remoteOnly, ", "))
+		}
 		if len(args) > 3 {
 			return usagef("expected at most a project or scene file, a clip file and an object ID, got %d arguments", len(args))
 		}

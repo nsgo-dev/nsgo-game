@@ -320,8 +320,9 @@ func (pl *planner) indexes(edited map[string][]byte) ([]Write, error) {
 		if t, ok := pl.retarget[refKey{r.File, r.span.start}]; ok {
 			r.Target = t
 		}
-		// A folder has no contents to hash, and what a tool writes changes with every build, so neither is listed.
-		if r.Target == "" || r.Dir || r.Output {
+		// A folder has no contents to hash, a Go //go:embed directive is not rewritten by game index,
+		// and what a tool writes changes with every build, so none of them is listed.
+		if r.Target == "" || r.Dir || r.Output || r.Field == FieldGoEmbed {
 			continue
 		}
 		if !p.exists[r.Target] {
@@ -495,7 +496,7 @@ func PlanMoveWith(fsys fs.FS, from, to string, opts ScanOptions) (*Plan, error) 
 	pl := newPlanner(p, mapPath)
 	pl.plan.Moves = []Move{{From: from, To: to}}
 	for _, r := range p.Refs {
-		if r.Target == "" {
+		if r.Target == "" || r.Field == FieldGoEmbed {
 			continue
 		}
 		file, target := mapPath(r.File), mapPath(r.Target)
@@ -554,8 +555,8 @@ func PlanIndex(fsys fs.FS, opts IndexOptions) (*Plan, error) {
 	}
 	pl := newPlanner(p, func(s string) string { return s })
 	for _, r := range p.Refs {
-		// An implied font page is not written anywhere, so there is nothing to point at where it went; game check reports it.
-		if r.Target == "" || r.Dir || r.Output || r.implied || p.exists[r.Target] {
+		// An implied font page or Go //go:embed directive is not rewritten in place.
+		if r.Target == "" || r.Dir || r.Output || r.implied || r.Field == FieldGoEmbed || p.exists[r.Target] {
 			continue
 		}
 		if to, ok := p.Moved(r.Target); ok {
