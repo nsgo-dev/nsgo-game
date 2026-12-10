@@ -877,12 +877,13 @@ func makeMaterialFeatureKey(m Material) materialFeatureKey {
 	}
 }
 
-// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), a material file by path (and shader/parameter content hash for custom shader materials, plus a per-object local ID when localMaterial is set), or the primitives' default, along with whether it is unlit and its optional shading features.
+// materialKey identifies a material: a glTF material by model path (or document) and index (-1 for the glTF default), with the path of the material file laid over it by materialOverlay, a material file by path (and shader/parameter content hash for custom shader materials, plus a per-object local ID when localMaterial is set), or the primitives' default, along with whether it is unlit and its optional shading features.
 type materialKey struct {
 	modelPath  string
 	doc        *gltf.Document
 	index      int
 	file       string
+	overlay    string
 	unlit      bool
 	local      uint32
 	shaderHash [32]byte
@@ -1473,6 +1474,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		object:              o.ID,
 		override:            o.Material,
 		overrideLocal:       o.LocalMaterial,
+		overlay:             o.MaterialOverlay,
 		sidecarLODs:         sidecarLODs,
 		morphWeights:        o.MorphWeights,
 		matchedMorphKeys:    matchedMorph,
@@ -1624,7 +1626,7 @@ func (b *builder) gridMap(o *sceneformat.ObjectDoc, n *scene3d.Node) error {
 	}
 
 	batches := gm.BuildInstances(nil, nil)
-	g := gltfObject{builder: b, doc: gltfDoc, modelPath: gdoc.MeshLibrary, object: o.ID, override: o.Material, overrideLocal: o.LocalMaterial}
+	g := gltfObject{builder: b, doc: gltfDoc, modelPath: gdoc.MeshLibrary, object: o.ID, override: o.Material, overrideLocal: o.LocalMaterial, overlay: o.MaterialOverlay}
 	for _, batch := range batches {
 		mi := int(batch.MeshID)
 		if mi < 0 || mi >= len(gltfDoc.Meshes) {
@@ -1792,9 +1794,10 @@ type gltfObject struct {
 	doc       *gltf.Document
 	modelPath string
 	object    string
-	// override is the material file that replaces the model's materials, or "".
+	// override is the material file that replaces the model's materials, or, when overlay is set, whose shading is laid over them; or "".
 	override      string
 	overrideLocal bool
+	overlay       bool
 	overrideReady bool
 	overrideMat   Material
 	overrideMatID uint32
@@ -1985,6 +1988,42 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 	return nil
 }
 
+// overrideMaterial returns the material of g's override file, g's own copy of it when overrideLocal is set.
+func (g *gltfObject) overrideMaterial() (Material, uint32, materialKey, error) {
+	if !g.overrideLocal {
+		return g.fileMaterial(g.override)
+	}
+	if !g.overrideReady {
+		var err error
+		if g.overrideMat, g.overrideMatID, g.overrideKey, err = g.fileMaterialLocal(g.override); err != nil {
+			return Material{}, 0, materialKey{}, err
+		}
+		g.overrideReady = true
+	}
+	return g.overrideMat, g.overrideMatID, g.overrideKey, nil
+}
+
+// overlayMaterial returns the glTF material m, whose key is key, with the shading of g's override file laid over it (overlayShading), and the material ID of that combination, one per glTF material and file (and per object with overrideLocal).
+func (g *gltfObject) overlayMaterial(m Material, key materialKey) (Material, uint32, materialKey, error) {
+	over, _, overKey, err := g.overrideMaterial()
+	if err != nil {
+		return Material{}, 0, materialKey{}, err
+	}
+	m = overlayShading(m, over)
+	key.overlay, key.local = g.override, overKey.local
+	key.unlit, key.features = m.Unlit, makeMaterialFeatureKey(m)
+	return m, g.materialID(key), key, nil
+}
+
+// overlayShading returns m with over's shading laid over it, as ObjectDoc.MaterialOverlay does: over's Shading, Toon, outline and Rim replace m's, and m draws unlit when either is unlit; everything else, the base color, textures, alpha and maps included, stays m's.
+func overlayShading(m, over Material) Material {
+	m.Unlit = m.Unlit || over.Unlit
+	m.Shading, m.Toon = over.Shading, over.Toon
+	m.OutlineColor, m.OutlineWidth, m.OutlineScreen = over.OutlineColor, over.OutlineWidth, over.OutlineScreen
+	m.Rim = over.Rim
+	return m
+}
+
 // meshParts returns a part for each triangle primitive of mesh mi, with morph weights, when non-empty, in place of the mesh's own.
 func (g *gltfObject) meshParts(mi int, weights []float32) ([]Part, error) {
 	return g.meshPartsSkinned(mi, weights, nil)
@@ -2019,22 +2058,15 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		var matKey materialKey
 		var matName string
 		var err error
-		if g.override != "" {
-			if g.overrideLocal {
-				if !g.overrideReady {
-					g.overrideMat, g.overrideMatID, g.overrideKey, err = g.fileMaterialLocal(g.override)
-					if err == nil {
-						g.overrideReady = true
-					}
-				}
-				mat, matID, matKey = g.overrideMat, g.overrideMatID, g.overrideKey
-			} else {
-				mat, matID, matKey, err = g.fileMaterial(g.override)
-			}
+		if g.override != "" && !g.overlay {
+			mat, matID, matKey, err = g.overrideMaterial()
 		} else {
 			mat, matID, matKey, err = g.gltfMaterial(prim.Material)
 			if prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
 				matName = g.doc.Materials[prim.Material].Name
+			}
+			if err == nil && g.override != "" {
+				mat, matID, matKey, err = g.overlayMaterial(mat, matKey)
 			}
 		}
 		if err != nil {
@@ -2047,7 +2079,7 @@ func (g *gltfObject) meshPartsSkinned(mi int, weights []float32, skin *gltf.Skin
 		// The base color texture may read another UV set or transform it; a material file's texture reads TEXCOORD_0.
 		var uvRef *gltf.TextureRef
 		uvFrom := -1
-		if g.override == "" && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
+		if (g.override == "" || g.overlay) && prim.Material >= 0 && prim.Material < len(g.doc.Materials) {
 			if ref := g.doc.Materials[prim.Material].BaseColorTexture; ref != nil && (ref.EffectiveTexCoord() != 0 || ref.Transform != nil) {
 				uvRef, uvFrom = ref, prim.Material
 			}

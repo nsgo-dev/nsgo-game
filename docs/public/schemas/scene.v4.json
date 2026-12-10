@@ -3899,11 +3899,15 @@
           ]
         },
         "material": {
-          "description": "Material optionally names a shared material resource file by its slash-separated path from the project root, such as \"materials/stone.material.yaml\". Build resolves it through a MaterialResolver; the sprite draws with the material's opacity and blend mode, so every scene that uses the file changes when it is edited. In 3D it replaces every material of the object's Model, or gives its Mesh primitive its surface (package scenemodel).",
+          "description": "Material optionally names a shared material resource file by its slash-separated path from the project root, such as \"materials/stone.material.yaml\". Build resolves it through a MaterialResolver; the sprite draws with the material's opacity and blend mode, so every scene that uses the file changes when it is edited. In 3D it replaces every material of the object's Model, unless MaterialOverlay lays its shading over them instead, or gives its Mesh primitive its surface (package scenemodel).",
           "type": "string"
         },
         "localMaterial": {
           "description": "LocalMaterial gives this object its own copy of Material (resource.Clone) when Build runs, so changing fields on BuiltObject.Material does not affect other objects using the same file. Hot reload updates any fields on the local copy that the object has not changed. Requires Material.",
+          "type": "boolean"
+        },
+        "materialOverlay": {
+          "description": "MaterialOverlay keeps the materials and textures of the object's Model and lays Material's shading over each of them: its shading (toon, unlit or pbr), toon, outline and rim, so a model keeps its own colors and textures under cel shading and an ink outline. Requires Material and a Model or GridMap. Version 4.",
           "type": "boolean"
         },
         "particles": {
@@ -4718,6 +4722,10 @@
         },
         "localMaterial": {
           "description": "LocalMaterial replaces whether the object clones its material file on Build.",
+          "type": "boolean"
+        },
+        "materialOverlay": {
+          "description": "MaterialOverlay replaces whether the object lays its material file's shading over its model's own materials instead of replacing them. Version 4.",
           "type": "boolean"
         },
         "particles": {

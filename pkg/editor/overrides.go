@@ -2360,6 +2360,7 @@ func isEmptyObjectOverride(ov sceneformat.ObjectOverride) bool {
 		ov.Sprite == nil &&
 		ov.Material == nil &&
 		ov.LocalMaterial == nil &&
+		ov.MaterialOverlay == nil &&
 		ov.Particles == nil &&
 		ov.Light == nil &&
 		ov.Camera == nil &&

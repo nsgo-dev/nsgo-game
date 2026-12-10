@@ -1240,10 +1240,12 @@ type ObjectDoc struct {
 	Z int `yaml:"z,omitempty"`
 	// Sprite optionally binds the object to a frame in a sprite.Atlas.
 	Sprite *SpriteRef `yaml:"sprite,omitempty"`
-	// Material optionally names a shared material resource file by its slash-separated path from the project root, such as "materials/stone.material.yaml". Build resolves it through a MaterialResolver; the sprite draws with the material's opacity and blend mode, so every scene that uses the file changes when it is edited. In 3D it replaces every material of the object's Model, or gives its Mesh primitive its surface (package scenemodel).
+	// Material optionally names a shared material resource file by its slash-separated path from the project root, such as "materials/stone.material.yaml". Build resolves it through a MaterialResolver; the sprite draws with the material's opacity and blend mode, so every scene that uses the file changes when it is edited. In 3D it replaces every material of the object's Model, unless MaterialOverlay lays its shading over them instead, or gives its Mesh primitive its surface (package scenemodel).
 	Material string `yaml:"material,omitempty"`
 	// LocalMaterial gives this object its own copy of Material (resource.Clone) when Build runs, so changing fields on BuiltObject.Material does not affect other objects using the same file. Hot reload updates any fields on the local copy that the object has not changed. Requires Material.
 	LocalMaterial bool `yaml:"localMaterial,omitempty"`
+	// MaterialOverlay keeps the materials and textures of the object's Model and lays Material's shading over each of them: its shading (toon, unlit or pbr), toon, outline and rim, so a model keeps its own colors and textures under cel shading and an ink outline. Requires Material and a Model or GridMap. Version 4.
+	MaterialOverlay bool `yaml:"materialOverlay,omitempty"`
 	// Particles optionally binds the object to a 2D particle emitter YAML file (particles.Config) and optional sprite atlas, so Build constructs a live particles.Emitter that BuiltScene.Update steps and BuiltScene.Draw renders at the object's world transform. Version 2.
 	Particles *ParticlesRef `yaml:"particles,omitempty"`
 	// Light optionally attaches a directional, point or spot 3D light to this object, placed and aimed by its 3D transform (local -Z). Version 4.
@@ -1399,6 +1401,8 @@ type ObjectOverride struct {
 	Material *string `yaml:"material,omitempty"`
 	// LocalMaterial replaces whether the object clones its material file on Build.
 	LocalMaterial *bool `yaml:"localMaterial,omitempty"`
+	// MaterialOverlay replaces whether the object lays its material file's shading over its model's own materials instead of replacing them. Version 4.
+	MaterialOverlay *bool `yaml:"materialOverlay,omitempty"`
 	// Particles replaces the particle emitter file and optional atlas the object runs.
 	Particles *ParticlesRef `yaml:"particles,omitempty"`
 	// Light replaces the 3D light attached to the object. Version 4.
@@ -2199,6 +2203,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 		len(o.VisibilityLayers) > 0 ||
 		o.Material != "" ||
 		o.LocalMaterial ||
+		o.MaterialOverlay ||
 		o.Particles != nil ||
 		o.Mesh != "" ||
 		o.Model != "" ||
@@ -2348,6 +2353,9 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 			}
 			if o.LocalMaterial && o.Material == "" {
 				return fieldErr(at(op, "localMaterial"), "sceneformat: %s localMaterial requires material", where)
+			}
+			if o.MaterialOverlay && (o.Material == "" || o.Model == "" && o.GridMap == "") {
+				return fieldErr(at(op, "materialOverlay"), "sceneformat: %s materialOverlay requires material and a model or gridMap", where)
 			}
 			if err := validateInstance(version, op, layer, o); err != nil {
 				return err
@@ -2687,6 +2695,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	}
 	if version < 4 && o.Subdivide != nil {
 		return fieldErr(at(path, "subdivide"), "sceneformat: %s: subdivide needs version 4, not %d", where, version)
+	}
+	if version < 4 && o.MaterialOverlay {
+		return fieldErr(at(path, "materialOverlay"), "sceneformat: %s: materialOverlay needs version 4, not %d", where, version)
 	}
 	if !isFinite(o.Depth) || o.Depth < 0 {
 		return fieldErr(at(path, "depth"), "sceneformat: %s depth %v must be finite and non-negative", where, o.Depth)

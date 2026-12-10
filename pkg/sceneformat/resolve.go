@@ -608,6 +608,8 @@ func validateOverrides(version int, path []string, where string, ovs map[string]
 				return fieldErr(at(op, "modelLightIntensity"), "sceneformat: %s: modelLightIntensity needs version 4, not %d", owhere, version)
 			case ov.Skin != nil:
 				return fieldErr(at(op, "skin"), "sceneformat: %s: skin needs version 4, not %d", owhere, version)
+			case ov.MaterialOverlay != nil:
+				return fieldErr(at(op, "materialOverlay"), "sceneformat: %s: materialOverlay needs version 4, not %d", owhere, version)
 			}
 		}
 		var probe ObjectDoc
@@ -702,6 +704,7 @@ func (ov *ObjectOverride) applyTo(o *ObjectDoc) {
 	setPointer(&o.Sprite, ov.Sprite)
 	setValue(&o.Material, ov.Material)
 	setValue(&o.LocalMaterial, ov.LocalMaterial)
+	setValue(&o.MaterialOverlay, ov.MaterialOverlay)
 	setPointer(&o.Particles, ov.Particles)
 	if ov.Light != nil {
 		o.Light = ov.Light.Clone()
@@ -1046,6 +1049,7 @@ func cloneOverrides(ovs map[string]ObjectOverride) map[string]ObjectOverride {
 		c.Sprite = clonePtr(ov.Sprite)
 		c.Material = clonePtr(ov.Material)
 		c.LocalMaterial = clonePtr(ov.LocalMaterial)
+		c.MaterialOverlay = clonePtr(ov.MaterialOverlay)
 		c.Particles = clonePtr(ov.Particles)
 		c.Light = ov.Light.Clone()
 		c.Camera = ov.Camera.Clone()

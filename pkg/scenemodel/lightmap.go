@@ -110,7 +110,7 @@ type gltfLightmapKey struct {
 }
 
 func (g *gltfObject) gltfPartLightmap(mi int) (*PartLightmap, *gltf.LightmapRef, error) {
-	if g.override != "" || mi < 0 || mi >= len(g.doc.Materials) {
+	if g.override != "" && !g.overlay || mi < 0 || mi >= len(g.doc.Materials) {
 		return nil, nil, nil
 	}
 	ref, err := g.doc.MaterialLightmap(mi)
