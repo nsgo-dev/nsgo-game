@@ -3,14 +3,16 @@ name: Release
 # Runs the full test and cross-target check suite on release tags, builds signed desktop
 # installers for NSGo Game Editor (macOS signed & notarized with the org's Developer ID,
 # Linux .deb / .pkg.tar.gz / .AppImage + install scripts, Windows -setup.exe installers,
-# plus signed update appcasts via NSGO_UPDATES_KEY) and playable Cave Run sample builds
-# (web .zip, signed Android .apk, Windows, Linux, signed & notarized macOS, and CREDITS.md),
-# then publishes them on the GitHub Release with a platform downloads table and notes
-# extracted from CHANGELOG.md.
+# plus signed update appcasts via NSGO_UPDATES_KEY), NSGo Launcher (macOS signed &
+# notarized, Linux .deb / .pkg.tar.gz / .AppImage + install-launcher scripts, Windows
+# -setup.exe installers), and playable Cave Run sample builds (web .zip, signed Android
+# .apk, Windows, Linux, signed & notarized macOS, and CREDITS.md), then publishes them on
+# the GitHub Release with a platform downloads table and notes extracted from CHANGELOG.md.
 #
-# Pull requests touching apps/editor or this workflow build and sign (when org secrets are
-# available) without publishing. workflow_dispatch with an existing tag (for example v0.1.0)
-# builds and uploads the release assets onto that release without moving the tag.
+# Pull requests touching apps/editor, apps/launcher or this workflow build and sign (when
+# org secrets are available) without publishing. workflow_dispatch with an existing tag
+# (for example v0.1.0) builds and uploads the release assets onto that release without
+# moving the tag.
 on:
   push:
     tags:
@@ -21,6 +23,7 @@ on:
       - ".github/actions/nsgo-downloads/**"
       - ".github/actions/macos-signing/**"
       - "apps/editor/**"
+      - "apps/launcher/**"
   workflow_dispatch:
     inputs:
       tag:
@@ -47,6 +50,7 @@ jobs:
       build: ${{ steps.resolve.outputs.build }}
       ref: ${{ steps.resolve.outputs.ref }}
       sha: ${{ steps.resolve.outputs.sha }}
+      has_launcher: ${{ steps.resolve.outputs.has_launcher }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,10 +70,14 @@ jobs:
           # Every job that builds or tests checks out `ref` (empty means the event's own commit) and verifies HEAD is `sha`.
           ref=""
           sha="$SHA"
+          has_launcher="false"
           if [ "$EVENT" = "push" ]; then
             mode="release"
             tag="$REF_NAME"
             version="${tag#v}"
+            if [ -f apps/launcher/nsgo.yaml ]; then
+              has_launcher="true"
+            fi
           elif [ "$EVENT" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
             mode="upload"
             tag="$INPUT_TAG"
@@ -89,11 +97,17 @@ jobs:
               echo "::error::Tag '$tag' ($sha) has no apps/editor, so the editor cannot be built from it. Release the editor with a later tag instead of building another commit under $tag's version."
               exit 1
             fi
+            if gh api "repos/$GITHUB_REPOSITORY/contents/apps/launcher/nsgo.yaml?ref=$sha" --silent 2>/dev/null; then
+              has_launcher="true"
+            fi
             version="${tag#v}"
           else
             mode="check"
             version=$(sed -nE 's/^version: *"?([0-9.]+)"? *$/\1/p' apps/editor/nsgo.yaml)
             tag="v$version"
+            if [ -f apps/launcher/nsgo.yaml ]; then
+              has_launcher="true"
+            fi
           fi
           # The editor's updater compares the appcast's sparkle:version, the build number, with the running copy's CFBundleVersion, so every release needs a larger one than the last; nsgo.yaml's build_number is fixed, so derive it from the version: X.Y.Z is X*1000000+Y*10000+Z*100+99, and a prerelease X.Y.Z-<name>.N (N 1-98) is X*1000000+Y*10000+Z*100+N, below its release.
           if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z-]+\.([0-9]+))?$ ]]; then
@@ -122,6 +136,7 @@ jobs:
             echo "build=$build"
             echo "ref=$ref"
             echo "sha=$sha"
+            echo "has_launcher=$has_launcher"
           } >> "$GITHUB_OUTPUT"
       - name: Set up Go
         if: steps.resolve.outputs.mode != 'check'
@@ -415,10 +430,10 @@ jobs:
           exit "$status"
 
   editor:
-    name: Build Editor (${{ matrix.name }})
+    name: Build Editor & Launcher (${{ matrix.name }})
     needs: meta
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 60 || 30 }}
+    timeout-minutes: ${{ matrix.name == 'macOS' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -545,12 +560,65 @@ jobs:
             xcrun stapler validate "${dmgs[0]}"
             spctl --assess --type open --context context:primary-signature --verbose=2 "${dmgs[0]}"
           done
-      - name: Collect editor packages
+      - name: Build NSGo Launcher
+        if: needs.meta.outputs.has_launcher == 'true'
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
+          TARGETS: ${{ matrix.targets }}
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+          NOTARY_KEY: ${{ steps.signing.outputs.notary-key }}
+          NOTARY_KEY_ID: ${{ steps.signing.outputs.notary-key != '' && secrets.APPSTORE_API_KEY_ID || '' }}
+          NOTARY_ISSUER: ${{ steps.signing.outputs.notary-key != '' && secrets.APPSTORE_API_ISSUER_ID || '' }}
+        run: |
+          set -euo pipefail
+          sign=()
+          if [ -n "$KEYCHAIN" ]; then
+            sign=(-sign "$MACOS_SIGNING_IDENTITY")
+            export NSGO_NOTARY_KEY="$NOTARY_KEY"
+            export NSGO_NOTARY_KEY_ID="$NOTARY_KEY_ID"
+            export NSGO_NOTARY_ISSUER="$NOTARY_ISSUER"
+          fi
+          # -channel none builds direct installers and install scripts without self-updater appcasts (editor owns appcast-<target>.xml).
+          go tool nsgo build \
+            -open=false \
+            -channel none \
+            -version "$VERSION" \
+            -build-number "$BUILD" \
+            -target "$TARGETS" \
+            -output "$RUNNER_TEMP/launcher-packages" \
+            "${sign[@]}" \
+            ./apps/launcher
+      - name: Verify NSGo Launcher macOS signatures and notarization
+        if: needs.meta.outputs.has_launcher == 'true' && steps.signing.outputs.keychain != ''
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for target in ${TARGETS//,/ }; do
+            apps=("$RUNNER_TEMP"/launcher-packages/*-"$target"/*.app)
+            if [ "${#apps[@]}" -ne 1 ]; then
+              echo "::error::nsgo build made ${#apps[@]} launcher apps for $target, not one"
+              exit 1
+            fi
+            codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+            codesign -dvv "${apps[0]}" 2>&1 | grep -F "Authority=$MACOS_SIGNING_IDENTITY"
+            dmgs=("$RUNNER_TEMP"/launcher-packages/releases/*-"${target/_/-}".dmg)
+            if [ "${#dmgs[@]}" -ne 1 ]; then
+              echo "::error::nsgo build made ${#dmgs[@]} launcher disk images for $target, not one"
+              exit 1
+            fi
+            xcrun stapler validate "${dmgs[0]}"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "${dmgs[0]}"
+          done
+      - name: Collect editor and launcher packages
         env:
           TARGETS: ${{ matrix.targets }}
           INSTALLERS: ${{ matrix.installers }}
           SCRIPTS: ${{ matrix.scripts && 'true' || '' }}
           REQUIRE_APPCAST: ${{ needs.meta.outputs.mode != 'check' }}
+          HAS_LAUNCHER: ${{ needs.meta.outputs.has_launcher }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/packages/releases"
@@ -583,11 +651,45 @@ jobs:
             esac
             cp -- "$file" "$out/"
           done
+          if [ "$HAS_LAUNCHER" = "true" ]; then
+            cd "$RUNNER_TEMP/launcher-packages/releases"
+            for target in ${TARGETS//,/ }; do
+              for suffix in "${suffixes[@]}"; do
+                found=(nsgo-launcher-*-"${target/_/-}${suffix}")
+                if [ "${#found[@]}" -ne 1 ] || [ ! -f "${found[0]}.sha256" ]; then
+                  echo "::error::nsgo build made ${#found[@]} launcher files matching nsgo-launcher-*-${target/_/-}${suffix}, not one with its .sha256"
+                  exit 1
+                fi
+              done
+            done
+            if [ -n "$SCRIPTS" ] && { [ ! -f install.sh ] || [ ! -f install.ps1 ]; }; then
+              echo "::error::nsgo build made no launcher install.sh or install.ps1"
+              exit 1
+            fi
+            for file in *; do
+              [ -f "$file" ] || continue
+              case "$file" in
+                install.sh)
+                  [ -n "$SCRIPTS" ] && cp -- "$file" "$out/install-launcher.sh"
+                  ;;
+                install.ps1)
+                  [ -n "$SCRIPTS" ] && cp -- "$file" "$out/install-launcher.ps1"
+                  ;;
+                appcast-*.xml | appcast-*.xml.sha256)
+                  continue
+                  ;;
+                *)
+                  cp -- "$file" "$out/"
+                  ;;
+              esac
+            done
+          fi
           ls -lh "$out"
       # Scans the packages this runner built before they leave the runner, so a build step that picked up a local credential fails here rather than shipping. The scanner cannot unpack a .dmg, a -setup.exe or an .AppImage, so it also scans the directory nsgo build made each of them from, <output>/<name>-<version>-<target> (packageDir in nsgo's cmd/nsgo/build.go), which holds the .app or the Windows program the installer carries.
       - name: Scan the packages for private data
         env:
           TARGETS: ${{ matrix.targets }}
+          HAS_LAUNCHER: ${{ needs.meta.outputs.has_launcher }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -599,6 +701,14 @@ jobs:
               exit 1
             fi
             staging+=("${found[0]}")
+            if [ "$HAS_LAUNCHER" = "true" ]; then
+              lfound=("$RUNNER_TEMP"/launcher-packages/*-"$target")
+              if [ "${#lfound[@]}" -ne 1 ] || [ ! -d "${lfound[0]}" ]; then
+                echo "::error::nsgo build left ${#lfound[@]} launcher directories matching *-$target, not one"
+                exit 1
+              fi
+              staging+=("${lfound[0]}")
+            fi
           done
           go run ./internal/pkgscan "$RUNNER_TEMP"/out/* "${staging[@]}"
       - name: Upload editor packages
@@ -945,6 +1055,7 @@ jobs:
       - name: Assemble and verify asset checksums
         env:
           VERSION: ${{ needs.meta.outputs.version }}
+          HAS_LAUNCHER: ${{ needs.meta.outputs.has_launcher }}
         run: |
           set -euo pipefail
           assets="$RUNNER_TEMP/assets"
@@ -962,6 +1073,27 @@ jobs:
             done
           done
           cd "$assets"
+          if [ "$HAS_LAUNCHER" = "true" ]; then
+            launcher="nsgo-launcher-${VERSION}"
+            for required in \
+              "${launcher}-macos-arm64.dmg" \
+              "${launcher}-macos-x64.dmg" \
+              "${launcher}-windows-x64-setup.exe" \
+              "${launcher}-windows-arm64-setup.exe" \
+              "${launcher}-linux-x64.deb" \
+              "${launcher}-linux-arm64.deb" \
+              "${launcher}-linux-x64.pkg.tar.gz" \
+              "${launcher}-linux-arm64.pkg.tar.gz" \
+              "${launcher}-linux-x64.AppImage" \
+              "${launcher}-linux-arm64.AppImage" \
+              "install-launcher.sh" \
+              "install-launcher.ps1"; do
+              if [ ! -f "$required" ]; then
+                echo "::error::Missing expected launcher release asset: $required"
+                exit 1
+              fi
+            done
+          fi
           sample="cave-run-${VERSION}"
           for required in \
             "${sample}-web.zip" \
@@ -1006,10 +1138,12 @@ jobs:
         env:
           TAG: ${{ needs.meta.outputs.tag }}
           VERSION: ${{ needs.meta.outputs.version }}
+          HAS_LAUNCHER: ${{ needs.meta.outputs.has_launcher }}
         run: |
           set -euo pipefail
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           ed="nsgo-game-editor-${VERSION}"
+          launcher="nsgo-launcher-${VERSION}"
           sample="cave-run-${VERSION}"
 
           cat > "$RUNNER_TEMP/downloads-table.md" <<EOF
@@ -1038,6 +1172,37 @@ jobs:
           | **Linux** (Arch) | \`x64\` / \`arm64\` | [\`.pkg.tar.gz (x64)\`](${base}/${ed}-linux-x64.pkg.tar.gz) · [\`.pkg.tar.gz (arm64)\`](${base}/${ed}-linux-arm64.pkg.tar.gz) | [\`x64\`](${base}/${ed}-linux-x64.pkg.tar.gz.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.pkg.tar.gz.sha256) |
           | **Linux** (AppImage) | \`x64\` / \`arm64\` | [\`.AppImage (x64)\`](${base}/${ed}-linux-x64.AppImage) · [\`.AppImage (arm64)\`](${base}/${ed}-linux-arm64.AppImage) | [\`x64\`](${base}/${ed}-linux-x64.AppImage.sha256) · [\`arm64\`](${base}/${ed}-linux-arm64.AppImage.sha256) |
 
+          EOF
+
+          if [ "$HAS_LAUNCHER" = "true" ]; then
+            cat >> "$RUNNER_TEMP/downloads-table.md" <<EOF
+          ### Quick install (NSGo Launcher)
+
+          - **macOS / Linux**:
+            \`\`\`sh
+            curl -fsSL ${base}/install-launcher.sh | sh
+            \`\`\`
+          - **Windows (PowerShell)**:
+            \`\`\`powershell
+            irm ${base}/install-launcher.ps1 | iex
+            \`\`\`
+
+          ### NSGo Launcher
+
+          | Platform | Architecture | Download | SHA-256 |
+          | --- | --- | --- | --- |
+          | **macOS** *(signed & notarized)* | Apple Silicon (\`arm64\`) | [\`${launcher}-macos-arm64.dmg\`](${base}/${launcher}-macos-arm64.dmg) | [\`.sha256\`](${base}/${launcher}-macos-arm64.dmg.sha256) |
+          | **macOS** *(signed & notarized)* | Intel (\`x64\`) | [\`${launcher}-macos-x64.dmg\`](${base}/${launcher}-macos-x64.dmg) | [\`.sha256\`](${base}/${launcher}-macos-x64.dmg.sha256) |
+          | **Windows** | \`x64\` | [\`${launcher}-windows-x64-setup.exe\`](${base}/${launcher}-windows-x64-setup.exe) | [\`.sha256\`](${base}/${launcher}-windows-x64-setup.exe.sha256) |
+          | **Windows** | \`arm64\` | [\`${launcher}-windows-arm64-setup.exe\`](${base}/${launcher}-windows-arm64-setup.exe) | [\`.sha256\`](${base}/${launcher}-windows-arm64-setup.exe.sha256) |
+          | **Linux** (Debian / Ubuntu) | \`x64\` / \`arm64\` | [\`.deb (x64)\`](${base}/${launcher}-linux-x64.deb) · [\`.deb (arm64)\`](${base}/${launcher}-linux-arm64.deb) | [\`x64\`](${base}/${launcher}-linux-x64.deb.sha256) · [\`arm64\`](${base}/${launcher}-linux-arm64.deb.sha256) |
+          | **Linux** (Arch) | \`x64\` / \`arm64\` | [\`.pkg.tar.gz (x64)\`](${base}/${launcher}-linux-x64.pkg.tar.gz) · [\`.pkg.tar.gz (arm64)\`](${base}/${launcher}-linux-arm64.pkg.tar.gz) | [\`x64\`](${base}/${launcher}-linux-x64.pkg.tar.gz.sha256) · [\`arm64\`](${base}/${launcher}-linux-arm64.pkg.tar.gz.sha256) |
+          | **Linux** (AppImage) | \`x64\` / \`arm64\` | [\`.AppImage (x64)\`](${base}/${launcher}-linux-x64.AppImage) · [\`.AppImage (arm64)\`](${base}/${launcher}-linux-arm64.AppImage) | [\`x64\`](${base}/${launcher}-linux-x64.AppImage.sha256) · [\`arm64\`](${base}/${launcher}-linux-arm64.AppImage.sha256) |
+
+          EOF
+          fi
+
+          cat >> "$RUNNER_TEMP/downloads-table.md" <<EOF
           ### Sample game (Cave Run)
 
           | Platform | Architecture | Download | SHA-256 |
