@@ -875,3 +875,55 @@ func TestStartScreenFacetFiltersAndLocalizedTitles(t *testing.T) {
 		t.Fatalf("DisplayTitleFor(zh-Hans-CN) = %q, want 解谜", got)
 	}
 }
+
+func TestStartScreenTemplateSelectionDoesNotRemountCovers(t *testing.T) {
+	ed, err := editor.NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := galleryCoverPNG(t)
+	ed.SetProjectTemplates([]editor.ProjectTemplate{
+		{Name: "starter", Title: "Starter", Summary: "Empty scene", Dimension: "2d", Genre: "starter", Cover: cover, Default: true},
+		{Name: "platformer2d", Title: "Platformer", Summary: "Jump and run", Dimension: "2d", Genre: "platformer", Cover: cover},
+		{Name: "racing3d", Title: "Racing", Summary: "3D laps", Dimension: "3d", Genre: "racing", Cover: cover},
+	})
+	ed.SetStartScreenOpen(true)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1280, 800))
+
+	starterCardID := app.Find("id:start-template-starter").ID
+	starterCoverID := app.Find("id:start-template-cover-starter").ID
+	platCoverID := app.Find("id:start-template-cover-platformer2d").ID
+	facetsID := app.Find("id:start-filter-facets").ID
+
+	// Clicking another template must update selection in place without remounting cards, cover images, or filter facets.
+	app.Press("id:start-template-platformer2d")
+	app.Settle()
+	if ed.SelectedProjectTemplate() != "platformer2d" {
+		t.Fatalf("SelectedProjectTemplate = %q, want platformer2d", ed.SelectedProjectTemplate())
+	}
+	if got := app.Find("id:start-template-starter").ID; got != starterCardID {
+		t.Fatalf("starter card remounted on selection change: %v -> %v", starterCardID, got)
+	}
+	if got := app.Find("id:start-template-cover-starter").ID; got != starterCoverID {
+		t.Fatalf("starter cover image remounted on selection change: %v -> %v", starterCoverID, got)
+	}
+	if got := app.Find("id:start-template-cover-platformer2d").ID; got != platCoverID {
+		t.Fatalf("platformer cover image remounted on selection change: %v -> %v", platCoverID, got)
+	}
+	if got := app.Find("id:start-filter-facets").ID; got != facetsID {
+		t.Fatalf("filter facets remounted on selection change: %v -> %v", facetsID, got)
+	}
+
+	// Filtering to 2D keeps starter & platformer mounted in place without reloading their cover images.
+	app.Press("id:start-filter-2d")
+	app.Settle()
+	if got := app.Find("id:start-template-cover-starter").ID; got != starterCoverID {
+		t.Fatalf("starter cover image remounted on 2D filter: %v -> %v", starterCoverID, got)
+	}
+	if got := app.Find("id:start-template-cover-platformer2d").ID; got != platCoverID {
+		t.Fatalf("platformer cover image remounted on 2D filter: %v -> %v", platCoverID, got)
+	}
+}

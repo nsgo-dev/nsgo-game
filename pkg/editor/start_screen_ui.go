@@ -1,7 +1,9 @@
 package editor
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -1085,6 +1087,59 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 		return value
 	}
 
+	type facetsKey struct {
+		genres       []string
+		orientations []string
+		inputs       []string
+	}
+	facetsMemo := core.NewMemoFunc(cx, func() facetsKey {
+		_ = rev.Get()
+		return facetsKey{
+			genres:       ed.availableTemplateGenres(),
+			orientations: ed.availableTemplateOrientations(),
+			inputs:       ed.availableTemplateInputs(),
+		}
+	}, func(a, b facetsKey) bool {
+		return slices.Equal(a.genres, b.genres) &&
+			slices.Equal(a.orientations, b.orientations) &&
+			slices.Equal(a.inputs, b.inputs)
+	})
+
+	filteredMemo := core.NewMemoFunc(cx, func() []ProjectTemplate {
+		_ = rev.Get()
+		return ed.FilteredProjectTemplates()
+	}, func(a, b []ProjectTemplate) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i].Name != b[i].Name ||
+				a[i].Title != b[i].Title ||
+				a[i].Summary != b[i].Summary ||
+				a[i].Dimension != b[i].Dimension ||
+				a[i].Genre != b[i].Genre ||
+				!bytes.Equal(a[i].Cover, b[i].Cover) {
+				return false
+			}
+		}
+		return true
+	})
+
+	selectedMemo := core.NewMemo(cx, func() string {
+		_ = rev.Get()
+		return ed.SelectedProjectTemplate()
+	})
+
+	hasTemplatesMemo := core.NewMemo(cx, func() bool {
+		return len(filteredMemo.Get()) > 0
+	})
+
+	type cardKey struct {
+		name     string
+		hasCover bool
+		coverLen int
+	}
+
 	return core.View{
 		TestID: "start-templates-section",
 		Style:  core.Style{Gap: 12},
@@ -1114,8 +1169,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 							core.Text{
 								ContentFunc: func() string {
-									_ = rev.Get()
-									return fmt.Sprintf("%d", len(ed.FilteredProjectTemplates()))
+									return fmt.Sprintf("%d", len(filteredMemo.Get()))
 								},
 								Style: core.Style{
 									FontSize:     11,
@@ -1151,10 +1205,10 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 				},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				_ = rev.Get()
-				genres := ed.availableTemplateGenres()
-				orientations := ed.availableTemplateOrientations()
-				inputs := ed.availableTemplateInputs()
+				f := facetsMemo.Get()
+				genres := f.genres
+				orientations := f.orientations
+				inputs := f.inputs
 				if len(genres) == 0 && len(orientations) == 0 && len(inputs) == 0 {
 					return core.View{}
 				}
@@ -1269,12 +1323,9 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					Children: rows,
 				}
 			}),
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				_ = rev.Get()
-				lang := ed.ResolvedLanguage()
-				tmpls := ed.FilteredProjectTemplates()
-				selected := ed.SelectedProjectTemplate()
-				if len(tmpls) == 0 {
+			core.Show{
+				When: hasTemplatesMemo.Get,
+				Else: func(cx *core.Scope) core.Node {
 					return core.View{
 						TestID: "start-templates-empty",
 						Style: core.Style{
@@ -1316,146 +1367,157 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 						},
 					}
-				}
-
-				cards := make([]core.Node, 0, len(tmpls))
-				for _, t := range tmpls {
-					tmpl := t
-					title := tmpl.DisplayTitleFor(lang)
-					summary := tmpl.SummaryFor(lang)
-					isSelected := tmpl.Name == selected
-					cardBg := p.Raised
-					borderColor := p.LineRaised
-					borderWidth := core.Points(1)
-					if isSelected {
-						borderColor = p.Accent.Edge
-						borderWidth = 2
-						cardBg = theme.CompositeOver(ui.Alpha(p.Accent.Fg, 0.05), p.Raised)
-					}
-					titleRowChildren := []core.Node{
-						core.Text{
-							TestID:   "start-template-title-" + tmpl.Name,
-							Content:  title,
-							MaxLines: 1,
-							Style: core.Style{
-								FontSize:   13.5,
-								FontWeight: 600,
-								Color:      p.TextPrimary,
-								FlexGrow:   1,
-								FlexBasis:  core.Pt(0),
-							},
-						},
-					}
-					if tmpl.Genre != "" {
-						titleRowChildren = append(titleRowChildren, core.Text{
-							Content: filterOptionLabel("startScreen.filterGenre", tmpl.Genre),
-							Style: core.Style{
-								FontSize:     10.5,
-								FontWeight:   500,
-								Color:        p.TextMuted,
-								Background:   p.Panel,
-								CornerRadius: 4,
-								Padding:      core.Symmetric(1, 6),
-								FlexShrink:   core.NoShrink,
-							},
-						})
-					}
-					cards = append(cards, core.View{
-						TestID: "start-template-" + tmpl.Name,
-						Role:   core.RoleButton,
-						Label:  ed.T("startScreen.selectTemplateLabel", l10n.Param("title", title)),
+				},
+				Then: func(cx *core.Scope) core.Node {
+					lang := ed.ResolvedLanguage()
+					return core.View{
+						TestID: "start-templates-grid",
 						Style: core.Style{
-							MinWidth:     core.Pt(0),
-							Background:   cardBg,
-							BorderWidth:  borderWidth,
-							BorderColor:  borderColor,
-							CornerRadius: 12,
-							Overflow:     core.Hidden,
-							Transform:    core.Transform{TranslateY: 0},
-							Transition:   core.Transition{Duration: 150 * time.Millisecond, Easing: core.EaseOut},
-							Hover: &core.Style{
-								BorderColor: p.Accent.Edge,
-								Transform:   core.Transform{TranslateY: -2},
-							},
-						},
-						OnPress: func(core.PressEvent) {
-							ed.SelectProjectTemplate(tmpl.Name)
+							Display:             core.DisplayGrid,
+							Width:               core.Pct(100),
+							GridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+							Gap:                 14,
 						},
 						Children: []core.Node{
-							core.View{
-								Style: core.Style{
-									Width:          core.Pct(100),
-									Height:         core.Pt(160),
-									Background:     templateSwatchColor(p, tmpl.Name),
-									Borders:        core.Edges{Bottom: 1},
-									BorderColor:    p.Line,
-									Padding:        core.All(8),
-									JustifyContent: core.JustifyStart,
-									AlignItems:     core.AlignEnd,
-									Overflow:       core.Hidden,
+							core.Each(
+								filteredMemo.Get,
+								func(t ProjectTemplate) cardKey {
+									return cardKey{name: t.Name, hasCover: len(t.Cover) > 0, coverLen: len(t.Cover)}
 								},
-								Children: append(startTemplateCoverNodes(tmpl),
-									core.View{
-										Style: core.Style{
-											Background:   ui.Alpha(p.Panel, 0.90),
-											BorderWidth:  1,
-											BorderColor:  p.LineRaised,
-											CornerRadius: 5,
-											Padding:      core.Symmetric(2, 7),
+								func(cx *core.Scope, item func() ProjectTemplate, _ func() int) core.Node {
+									tmpl := item()
+									tmplName := tmpl.Name
+									title := tmpl.DisplayTitleFor(lang)
+									summary := tmpl.SummaryFor(lang)
+									isSelectedMemo := core.NewMemo(cx, func() bool {
+										return selectedMemo.Get() == tmplName
+									})
+									titleRowChildren := []core.Node{
+										core.Text{
+											TestID:   "start-template-title-" + tmplName,
+											Content:  title,
+											MaxLines: 1,
+											Style: core.Style{
+												FontSize:   13.5,
+												FontWeight: 600,
+												Color:      p.TextPrimary,
+												FlexGrow:   1,
+												FlexBasis:  core.Pt(0),
+											},
+										},
+									}
+									if tmpl.Genre != "" {
+										titleRowChildren = append(titleRowChildren, core.Text{
+											Content: filterOptionLabel("startScreen.filterGenre", tmpl.Genre),
+											Style: core.Style{
+												FontSize:     10.5,
+												FontWeight:   500,
+												Color:        p.TextMuted,
+												Background:   p.Panel,
+												CornerRadius: 4,
+												Padding:      core.Symmetric(1, 6),
+												FlexShrink:   core.NoShrink,
+											},
+										})
+									}
+									return core.View{
+										TestID: "start-template-" + tmplName,
+										Role:   core.RoleButton,
+										Label:  ed.T("startScreen.selectTemplateLabel", l10n.Param("title", title)),
+										StyleFunc: func() core.Style {
+											isSelected := isSelectedMemo.Get()
+											cardBg := p.Raised
+											borderColor := p.LineRaised
+											if isSelected {
+												borderColor = p.Accent.Edge
+												cardBg = theme.CompositeOver(ui.Alpha(p.Accent.Fg, 0.05), p.Raised)
+											}
+											return core.Style{
+												MinWidth:     core.Pt(0),
+												Background:   cardBg,
+												BorderWidth:  2,
+												BorderColor:  borderColor,
+												CornerRadius: 12,
+												Overflow:     core.Hidden,
+												Transform:    core.Transform{TranslateY: 0},
+												Transition:   core.Transition{Duration: 150 * time.Millisecond, Easing: core.EaseOut},
+												Hover: &core.Style{
+													BorderColor: p.Accent.Edge,
+													Transform:   core.Transform{TranslateY: -2},
+												},
+											}
+										},
+										OnPress: func(core.PressEvent) {
+											ed.SelectProjectTemplate(tmplName)
 										},
 										Children: []core.Node{
-											core.Text{
-												Content: strings.ToUpper(tmpl.EffectiveDimension()),
+											core.View{
 												Style: core.Style{
-													FontSize:   10,
-													FontWeight: 700,
-													Color:      p.TextPrimary,
+													Width:          core.Pct(100),
+													Height:         core.Pt(160),
+													Background:     templateSwatchColor(p, tmplName),
+													Borders:        core.Edges{Bottom: 1},
+													BorderColor:    p.Line,
+													Padding:        core.All(8),
+													JustifyContent: core.JustifyStart,
+													AlignItems:     core.AlignEnd,
+													Overflow:       core.Hidden,
+												},
+												Children: append(startTemplateCoverNodes(tmpl),
+													core.View{
+														Style: core.Style{
+															Background:   ui.Alpha(p.Panel, 0.90),
+															BorderWidth:  1,
+															BorderColor:  p.LineRaised,
+															CornerRadius: 5,
+															Padding:      core.Symmetric(2, 7),
+														},
+														Children: []core.Node{
+															core.Text{
+																Content: strings.ToUpper(tmpl.EffectiveDimension()),
+																Style: core.Style{
+																	FontSize:   10,
+																	FontWeight: 700,
+																	Color:      p.TextPrimary,
+																},
+															},
+														},
+													},
+												),
+											},
+											core.View{
+												Style: core.Style{
+													Padding: core.Symmetric(11, 13),
+													Gap:     5,
+												},
+												Children: []core.Node{
+													core.View{
+														Style: core.Style{
+															Direction:  core.Row,
+															AlignItems: core.AlignCenter,
+															Gap:        8,
+														},
+														Children: titleRowChildren,
+													},
+													core.Text{
+														TestID:   "start-template-summary-" + tmplName,
+														Content:  summary,
+														MaxLines: 2,
+														Style: core.Style{
+															FontSize: 12,
+															Color:    p.TextMuted,
+														},
+													},
 												},
 											},
 										},
-									},
-								),
-							},
-							core.View{
-								Style: core.Style{
-									Padding: core.Symmetric(11, 13),
-									Gap:     5,
+									}
 								},
-								Children: []core.Node{
-									core.View{
-										Style: core.Style{
-											Direction:  core.Row,
-											AlignItems: core.AlignCenter,
-											Gap:        8,
-										},
-										Children: titleRowChildren,
-									},
-									core.Text{
-										TestID:   "start-template-summary-" + tmpl.Name,
-										Content:  summary,
-										MaxLines: 2,
-										Style: core.Style{
-											FontSize: 12,
-											Color:    p.TextMuted,
-										},
-									},
-								},
-							},
+							),
 						},
-					})
-				}
-
-				return core.View{
-					TestID: "start-templates-grid",
-					Style: core.Style{
-						Display:             core.DisplayGrid,
-						Width:               core.Pct(100),
-						GridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
-						Gap:                 14,
-					},
-					Children: cards,
-				}
-			}),
+					}
+				},
+			},
 		},
 	}
 }
