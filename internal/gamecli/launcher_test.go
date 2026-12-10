@@ -15,6 +15,7 @@ import (
 )
 
 func TestLauncherCommandFlagsAndRegistry(t *testing.T) {
+	stubGo(t, nil)
 	var launched *launcher.Launcher
 	var out, errBuf bytes.Buffer
 	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")

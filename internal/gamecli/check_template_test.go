@@ -213,6 +213,7 @@ func appendFile(t *testing.T, path, text string) {
 }
 
 func TestGameNewTemplateResidueAppearsInEditorMCPGameCheck(t *testing.T) {
+	stubGo(t, nil)
 	dir := filepath.Join(t.TempDir(), "suit-ladders")
 	a, stdout, stderr := newTestApp(t)
 	if code := run([]string{"new", "-template", "cards2d", "-name", "Suit Ladders", dir}, a); code != 0 {
