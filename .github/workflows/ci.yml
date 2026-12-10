@@ -134,7 +134,7 @@ jobs:
         with:
           path: ~/.cache/actionlint
           key: ${{ steps.actionlint.outputs.cache-primary-key }}
-      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
+      # Never pass -short here: TestGeneratedProjectCIWorkflowRuns, which runs the generated project's CI, runs only in this step. internal/gamecli builds and tests a project from every template, which takes it past go test's default 10-minute package timeout; the package alone has needed over 25 minutes on a slow runner, so it gets 40 within the job's 90. REQUIRE_BUN_E2E makes the Go ServerWorld to TypeScript decoder test fail rather than skip without Bun.
       - name: Test
         if: needs.scope.outputs.full == 'true'
         env:
@@ -142,7 +142,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRE_ACTIONLINT: "1"
           REQUIRE_BUN_E2E: "1"
-        run: go tool nsgo test ./... -- -timeout=25m
+        run: go tool nsgo test ./... -- -timeout=40m
       # The tools module (changelog, agenteval, gameschema, gameapi) is its own module, which ./... from the root does not reach; go tool nsgo test takes one directory, so it tests the module root.
       - name: Test the tools module
         if: ${{ !cancelled() && needs.scope.outputs.full == 'true' }}
