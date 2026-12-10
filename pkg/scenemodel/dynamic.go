@@ -2010,8 +2010,13 @@ func (r *Renderer) acquireCustomMaterial(obj string, key materialResKey, mat *Ma
 		label = r.label + ".custom." + cs.Path
 	}
 	desc := customShaderDescFromMaterial(label, mat, r.cam.Layout(), r.drawLayout, gpu.FrontCCW, colorFmt, depthFmt, r.sampleCountFor(ShadingLit), r.opts.Retained)
-	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
+	decalLayout, err := r.customDecalLayoutFor(cs)
 	if err != nil {
+		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
+	}
+	decalLines := withCustomSceneDecals(&desc, cs, decalLayout)
+	cm, err := render3d.NewCustomMaterial(nil, r.dev, desc)
+	if err = customSceneDecalsErr(err, decalLines); err != nil {
 		return 0, false, fmt.Errorf("scenemodel: object %q custom material %q: %w", obj, cs.Path, err)
 	}
 

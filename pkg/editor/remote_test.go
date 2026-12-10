@@ -330,7 +330,7 @@ func TestRemoteSceneTreeInspectorStepAndLiveChanges(t *testing.T) {
 		fg.mu.Lock()
 		m, _ := entities.Get[remoteMotionComp](fg.world, fg.knight)
 		fg.mu.Unlock()
-		return m.Speed == 25
+		return m.Speed == 25 && len(ed.RemoteLiveChanges()) == 1
 	})
 
 	// Also change jump.jump_speed from 420 to 460 for the scene Keep test.
@@ -817,4 +817,51 @@ func TestKeepRemoteLiveChangesInSceneKeyMatching(t *testing.T) {
 	if len(remaining) != 1 || remaining[0].Component != "motion" || remaining[0].Field != "speed" {
 		t.Fatalf("remaining live changes = %+v, want only [knight motion.speed]", remaining)
 	}
+}
+
+// TestRemoteInspectorLiveChangeDoesNotRemountFocusedInput verifies that recording a new live change on another field updates the Live Changes tray without remounting the component inputs or dropping an in-progress edit.
+func TestRemoteInspectorLiveChangeDoesNotRemountFocusedInput(t *testing.T) {
+	fg, doc := newFixtureRemoteGame(t)
+	ed, err := editor.New(doc, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed.RemoteRefreshInterval = 5 * time.Second
+	t.Cleanup(func() { _ = ed.Close() })
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900))
+
+	if err := ed.ConnectRemote(context.Background(), fg.startInMemoryServer(t)); err != nil {
+		t.Fatalf("ConnectRemote: %v", err)
+	}
+	app.Settle()
+
+	knightRef := gamemcp.FormatEntityRef(fg.knight)
+	app.Press("id:remote-entity-label-" + knightRef)
+	settleRemoteUntil(t, app, "select knight", func() bool {
+		return ed.SelectedRemoteEntity() == knightRef && app.Exists("id:remote-comp-jump-jump_speed")
+	})
+
+	// Start editing jump.jump_speed without committing yet.
+	app.Clear("id:remote-comp-jump-jump_speed")
+	app.Type("id:remote-comp-jump-jump_speed", "46")
+
+	// Simulate an in-flight edit on another field completing and adding a live change while jump_speed is mid-edit.
+	if err := ed.SetRemoteComponentField(knightRef, "motion", "speed", 25.0); err != nil {
+		t.Fatalf("SetRemoteComponentField: %v", err)
+	}
+	settleRemoteUntil(t, app, "live change row appears", func() bool {
+		return app.Exists("id:remote-change-0")
+	})
+
+	// Finish typing into the still-focused jump_speed input; remounting would have reset the draft back to 420 and dropped focus.
+	app.Type("id:remote-comp-jump-jump_speed", "0\n")
+	settleRemoteUntil(t, app, "jump.jump_speed = 460", func() bool {
+		fg.mu.Lock()
+		j, _ := entities.Get[remoteJumpComp](fg.world, fg.knight)
+		fg.mu.Unlock()
+		return j.JumpSpeed == 460 && len(ed.RemoteLiveChanges()) == 2
+	})
 }

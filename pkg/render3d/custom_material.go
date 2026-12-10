@@ -329,6 +329,11 @@ type CustomShaderDesc struct {
 	// ExtraLayout, when set, is placed at group 3 for bindings the shader declares itself and the caller binds before drawing, such as a [GPULightBuffer] declared with [LightWGSLForGroup](3) (group 1, where [LightWGSL] puts lights, holds the material) or a [DirectionalShadowMap] declared with [ShadowWGSL]. It requires DrawLayout, since group 2 then needs a layout too.
 	ExtraLayout *gpu.BindGroupLayout
 
+	// Prelude is WGSL placed after the generated declarations and before the shader's own code, for declarations the caller supplies, such as the bindings ExtraLayout describes and functions that read them. A compile error inside it reports no source line.
+	//
+	// The Kage builtin sceneDecals(worldPos, normal, rgb vec3) translates to scene_decals_draw(worldPos, normal, rgb, pbr_draw.visibility), whose result has rgb and n fields, so a Kage shader calling it needs DrawLayout and a Prelude that declares scene_decals_draw, as scenemodel supplies for its scene decals. A helper function the shader names sceneDecals takes precedence over the builtin.
+	Prelude string
+
 	// ManualBindings disables automatic generation of the @group(1) MaterialParams uniform struct and texture/sampler declarations for ShaderWGSL when the shader source declares them explicitly. It does not affect the [CameraWGSL] preamble.
 	ManualBindings bool
 
@@ -1461,6 +1466,7 @@ func prepareWGSLShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 	if !desc.ManualBindings {
 		writeMaterialWGSLBindings(&preamble, layout)
 	}
+	preamble.WriteString(desc.Prelude)
 	preStr := preamble.String()
 	preambleLines := strings.Count(preStr, "\n")
 
@@ -1895,6 +1901,8 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		texOrder:   make([]string, 0, layout.TextureNum),
 		helpers:    funcNames,
 		lines:      make(map[int]int),
+		hasDraw:    desc.DrawLayout != nil,
+		prelude:    desc.Prelude,
 	}
 	for _, p := range params {
 		if p.Kind.IsUniform() {
@@ -1917,6 +1925,7 @@ func prepareKageShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		out.WriteString(customPBRDrawWGSL)
 		out.WriteByte('\n')
 	}
+	out.WriteString(desc.Prelude)
 
 	// Emit package-level consts.
 	for _, cs := range kageConsts {
@@ -2129,6 +2138,8 @@ type kageTranslator struct {
 	helpers    map[string]bool
 	scopes     []map[string]bool
 	lines      map[int]int // generated WGSL line -> Kage source line
+	hasDraw    bool        // the shader has a DrawLayout, so pbr_draw is declared
+	prelude    string      // CustomShaderDesc.Prelude
 }
 
 func (tr *kageTranslator) pushScope() {
@@ -2687,9 +2698,26 @@ func (tr *kageTranslator) callExpr(fn *ast.Ident, rawArgs []ast.Expr) (string, e
 		return fmt.Sprintf("%s(%s)", kageFuncWGSLName(name), strings.Join(args, ", ")), nil
 	}
 
+	// sceneDecals(worldPos, normal, rgb) -> scene_decals_draw(worldPos, normal, rgb, pbr_draw.visibility), which the caller's Prelude declares.
+	if name == "sceneDecals" {
+		if len(args) != 3 {
+			return "", tr.errf(fn.Pos(), "sceneDecals expects 3 arguments (worldPos, normal, rgb)")
+		}
+		if !tr.hasDraw {
+			return "", tr.errf(fn.Pos(), "sceneDecals needs CustomShaderDesc.DrawLayout, whose visibility it passes")
+		}
+		if !kagePreludeDeclaresSceneDecals.MatchString(tr.prelude) {
+			return "", tr.errf(fn.Pos(), "sceneDecals needs a CustomShaderDesc.Prelude that declares scene_decals_draw")
+		}
+		return fmt.Sprintf("scene_decals_draw(%s, pbr_draw.visibility)", strings.Join(args, ", ")), nil
+	}
+
 	wgslName := kageCalleeWGSLName(name)
 	return fmt.Sprintf("%s(%s)", wgslName, strings.Join(args, ", ")), nil
 }
+
+// kagePreludeDeclaresSceneDecals matches the declaration of scene_decals_draw, which the Kage builtin sceneDecals calls, in a CustomShaderDesc.Prelude.
+var kagePreludeDeclaresSceneDecals = regexp.MustCompile(`\bfn\s+scene_decals_draw\s*\(`)
 
 func kageCalleeWGSLName(name string) string {
 	switch name {

@@ -99,6 +99,12 @@ func renderLitDecal(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.MapFS
 // renderLitDecalWith is renderLitDecal building doc with opts.
 func renderLitDecalWith(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.MapFS, opts scenemodel.BuildOptions, shading scenemodel.Shading, storage bool) *image.RGBA {
 	t.Helper()
+	return renderLitDecalFrames(t, doc, assets, opts, storage, shading)
+}
+
+// renderLitDecalFrames is renderLitDecalWith drawing one frame in each of shadings in turn with the same renderer, and returns the last.
+func renderLitDecalFrames(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.MapFS, opts scenemodel.BuildOptions, storage bool, shadings ...scenemodel.Shading) *image.RGBA {
+	t.Helper()
 	built, err := scenemodel.BuildWith(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(assets), opts)
 	if err != nil {
 		t.Fatalf("BuildWith: %v", err)
@@ -125,22 +131,24 @@ func renderLitDecalWith(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.M
 			t.Errorf("Close: %v", err)
 		}
 	}()
-	if err := r.SetShading(shading); err != nil {
-		t.Fatalf("SetShading(%v): %v", shading, err)
-	}
 	r.SetViewport(litDecalSize, litDecalSize)
-	if _, err := r.PrepareScene(cam); err != nil {
-		t.Fatalf("PrepareScene: %v", err)
-	}
-	enc := dev.BeginEncoder()
-	r.RecordScene(enc, gpu.RenderPassDesc{
-		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
-		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
-	})
-	dev.Submit(enc.Finish())
-	sr.WaitIdle()
-	if err := sr.LastError(); err != nil {
-		t.Fatalf("software renderer: %v", err)
+	for _, shading := range shadings {
+		if err := r.SetShading(shading); err != nil {
+			t.Fatalf("SetShading(%v): %v", shading, err)
+		}
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		r.RecordScene(enc, gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: r.ClearColor(core.RGB(0x000000))}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
 	}
 	src := sr.Image()
 	img := image.NewRGBA(src.Bounds())

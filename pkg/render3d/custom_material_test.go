@@ -1706,3 +1706,100 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
 		t.Fatalf("ExtraLayout without DrawLayout: err = %v, want a DrawLayout error", err)
 	}
 }
+
+// TestCustomMaterialKageSceneDecals checks the Kage builtin sceneDecals: it calls the scene_decals_draw the Prelude declares with pbr_draw.visibility, its result's rgb and n are usable, a compile error in translated code keeps its Kage line, and it is refused without DrawLayout, without the Prelude declaration, with the wrong argument count, and not used when the shader names a helper sceneDecals.
+func TestCustomMaterialKageSceneDecals(t *testing.T) {
+	const prelude = `struct DecalSurface {
+	rgb: vec3<f32>,
+	n: vec3<f32>,
+}
+
+fn scene_decals_draw(world_pos: vec3<f32>, n: vec3<f32>, rgb: vec3<f32>, visibility: vec4<u32>) -> DecalSurface {
+	var s: DecalSurface;
+	s.rgb = rgb * f32(visibility.x);
+	s.n = n;
+	return s;
+}
+
+`
+	const calls = `package main
+
+var tint vec4
+
+func Surface(uv vec2, normal vec3, worldPos vec3) vec4 {
+	s := sceneDecals(worldPos, normalize(normal), tint.rgb)
+	return vec4(s.rgb*max(s.n.y, 0.0), 1.0)
+}
+`
+	var layout gpu.BindGroupLayout
+	desc := render3d.CustomShaderDesc{Label: "kage-decals", Language: render3d.ShaderKage, Source: calls, DrawLayout: &layout, Prelude: prelude}
+	src, err := render3d.CustomShaderWGSL(desc)
+	if err != nil {
+		t.Fatalf("CustomShaderWGSL: %v", err)
+	}
+	if !strings.Contains(src, "scene_decals_draw(worldPos, normalize(normal), material.tint.rgb, pbr_draw.visibility)") {
+		t.Fatalf("sceneDecals is not translated to scene_decals_draw with pbr_draw.visibility:\n%s", src)
+	}
+	if p, c := strings.Index(src, prelude), strings.Index(src, "fn _kage_Surface"); p < 0 || p < strings.Index(src, "var<uniform> pbr_draw") || p > c {
+		t.Fatalf("Prelude is not between the draw block and the translated code:\n%s", src)
+	}
+	if err := render3d.CompileCheckDesc(desc); err != nil {
+		t.Fatalf("CompileCheckDesc: %v", err)
+	}
+
+	broken := desc
+	broken.Source = strings.Replace(calls, "s.rgb*", "s.missing*", 1)
+	var cerr *render3d.CustomMaterialError
+	if err := render3d.CompileCheckDesc(broken); !errors.As(err, &cerr) || cerr.Line != 7 {
+		t.Fatalf("error in a line using sceneDecals' result = %v, want a CustomMaterialError on Kage line 7", err)
+	}
+
+	for name, tc := range map[string]struct {
+		edit func(*render3d.CustomShaderDesc)
+		want string
+	}{
+		"no DrawLayout": {func(d *render3d.CustomShaderDesc) { d.DrawLayout = nil }, "DrawLayout"},
+		"no Prelude":    {func(d *render3d.CustomShaderDesc) { d.Prelude = "" }, "Prelude"},
+		"arguments":     {func(d *render3d.CustomShaderDesc) { d.Source = strings.Replace(calls, ", tint.rgb)", ")", 1) }, "3 arguments"},
+	} {
+		d := desc
+		tc.edit(&d)
+		_, err := render3d.CustomShaderWGSL(d)
+		if !errors.As(err, &cerr) || cerr.Line != 6 || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want a CustomMaterialError on line 6 mentioning %q", name, err, tc.want)
+		}
+	}
+
+	helper := render3d.CustomShaderDesc{Label: "kage-helper", Language: render3d.ShaderKage, Source: `package main
+
+func sceneDecals(p vec3, n vec3, rgb vec3) vec3 {
+	return rgb
+}
+
+func Surface(uv vec2, normal vec3, worldPos vec3) vec4 {
+	return vec4(sceneDecals(worldPos, normal, vec3(1.0)), 1.0)
+}
+`}
+	src, err = render3d.CustomShaderWGSL(helper)
+	if err != nil || !strings.Contains(src, "_kage_sceneDecals(worldPos, normal, vec3<f32>(1.0))") {
+		t.Fatalf("helper named sceneDecals: err %v, source:\n%s", err, src)
+	}
+}
+
+// TestCustomMaterialWGSLPrelude checks that a WGSL shader's Prelude goes after the generated bindings and before the source, and that an error in the source keeps its own line.
+func TestCustomMaterialWGSLPrelude(t *testing.T) {
+	const prelude = "fn prelude_gain() -> f32 {\n\treturn 1.0;\n}\n\n"
+	desc := render3d.CustomShaderDesc{Label: "wgsl-prelude", Language: render3d.ShaderWGSL, Source: customMatWGSL3D, Params: customMatWGSLParams(), Prelude: prelude}
+	src, err := render3d.CustomShaderWGSL(desc)
+	if err != nil {
+		t.Fatalf("CustomShaderWGSL: %v", err)
+	}
+	if !strings.HasSuffix(src, prelude+customMatWGSL3D) || !strings.Contains(src[:len(src)-len(prelude+customMatWGSL3D)], "struct MaterialParams") {
+		t.Fatalf("Prelude is not between the generated bindings and the source:\n%s", src)
+	}
+	desc.Source = "fn broken() -> f32 {\n\treturn undefined_name;\n}\n" + customMatWGSL3D
+	var cerr *render3d.CustomMaterialError
+	if err := render3d.CompileCheckDesc(desc); !errors.As(err, &cerr) || cerr.Line != 2 {
+		t.Fatalf("CompileCheckDesc error = %v, want a CustomMaterialError on source line 2", err)
+	}
+}

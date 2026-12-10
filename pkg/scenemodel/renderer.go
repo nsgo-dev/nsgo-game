@@ -1147,6 +1147,11 @@ type Renderer struct {
 	lmColoredPipes [litPipelineIDs]*gpu.Pipeline
 	// lmDecalLayout is lmLayout with the decal bindings, which the lightmap pipelines take instead on a renderer with lit decals (ensureLightmapDecalLayout).
 	lmDecalLayout *gpu.BindGroupLayout
+	// customDecalLayout is the customDecalGroup layout of the custom materials whose shaders call scene_decals on a renderer with lit decals, customDecalGroup binds the decals for ShadingLit, and customDecalOffGroup binds customDecalOffBuf, which holds none, for the other shadings (customDecalLayoutFor).
+	customDecalLayout   *gpu.BindGroupLayout
+	customDecalGroup    *gpu.BindGroup
+	customDecalOffGroup *gpu.BindGroup
+	customDecalOffBuf   *gpu.Buffer
 
 	// normalPipes are the lit pipelines of each lit PipelineID (indexed by litPipeIndex) for parts drawn with their normal map, normalColoredPipes their vertex-colored counterparts, and normalTexLayout their BaseColorGroup layout (#3213).
 	normalPipes        [litPipelineIDs]*gpu.Pipeline
@@ -5154,6 +5159,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 				return
 			}
 			pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
+			r.bindCustomDecals(pass, mat)
 			cm.Draw(pass, mesh.gpu)
 			st.pipe = cm.Pipeline()
 			// CustomMaterial.Draw binds @group(1) (CustomMaterialGroup == LightGroup), so the next PBR draw must rebind r.sceneGroup.
@@ -5902,6 +5908,7 @@ func (r *Renderer) Close() error {
 			err = errors.Join(err, closeErr)
 		}
 	}
+	err = errors.Join(err, r.closeCustomDecals())
 	for _, st := range r.textures {
 		if st != nil {
 			if st.upload != nil {

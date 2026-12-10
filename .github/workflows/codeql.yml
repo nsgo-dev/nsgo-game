@@ -71,11 +71,18 @@ jobs:
         if: matrix.language == 'go'
         run: |
           set -euo pipefail
-          # The binaries go to a scratch directory: template/ builds a command named template, which collides with its own template/ directory when written beside it.
+          # The binaries go to a scratch directory: template/ builds a command named template, which collides with its own template/ directory when written beside it. Library-only modules (such as pkg/launcher/launcherassets) have no main packages, where go build -o <dir>/ fails with "no main packages to build".
           out=$(mktemp -d)
           trap 'rm -rf "$out"' EXIT
           for dir in $(go list -m -f '{{.Dir}}'); do
-            (cd "$dir" && go build -o "$out/" ./...)
+            (
+              cd "$dir"
+              if [ -n "$(go list -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' ./...)" ]; then
+                go build -o "$out/" ./...
+              else
+                go build ./...
+              fi
+            )
           done
       - name: Analyze
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
