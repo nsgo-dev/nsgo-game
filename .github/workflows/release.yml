@@ -90,7 +90,6 @@ jobs:
               echo "::error::Tag '$tag' does not exist in $GITHUB_REPOSITORY; refusing to build release assets for it."
               exit 1
             fi
-            gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null
             ref="refs/tags/$tag"
             sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)
             if ! gh api "repos/$GITHUB_REPOSITORY/contents/apps/editor/nsgo.yaml?ref=$sha" --silent 2>/dev/null; then
@@ -241,7 +240,7 @@ jobs:
           - os: windows-2025
             shard: packages 4/4
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 150 || 75 }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -284,9 +283,9 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          # internal/gamecli builds and tests a project from every template, which takes Windows past go test's default 10-minute package timeout.
+          # internal/gamecli builds and tests a project from every template, which takes Windows past go test's default 10-minute package timeout, and unsharded macOS runs the full suite on one 3-vCPU runner.
           if [ -z "$SHARD" ]; then
-            go tool nsgo test ./... -- -timeout=60m
+            go tool nsgo test ./... -- -timeout=120m
             exit
           fi
           case "$SHARD" in
@@ -1245,7 +1244,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [ "$MODE" = "upload" ]; then
+          if [ "$MODE" = "upload" ] && gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP"/assets/*
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/github-release-notes.md"
             exit 0
@@ -1263,7 +1262,7 @@ jobs:
     needs:
       - meta
       - release
-    if: needs.release.result == 'success' && needs.meta.outputs.mode == 'release' && !contains(needs.meta.outputs.version, '-')
+    if: needs.release.result == 'success' && (needs.meta.outputs.mode == 'release' || needs.meta.outputs.mode == 'upload') && !contains(needs.meta.outputs.version, '-')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -1312,7 +1311,7 @@ jobs:
       - meta
       - release
       - template-list
-    if: needs.release.result == 'success' && needs.meta.outputs.mode == 'release'
+    if: needs.release.result == 'success' && (needs.meta.outputs.mode == 'release' || needs.meta.outputs.mode == 'upload')
     strategy:
       fail-fast: false
       matrix:
