@@ -1284,16 +1284,18 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 						Role:   core.RoleButton,
 						Label:  ed.T("startScreen.selectTemplateLabel", l10n.Param("title", title)),
 						Style: core.Style{
-							FlexGrow:     1,
-							FlexBasis:    core.Pt(268),
-							MinWidth:     core.Pt(240),
-							MaxWidth:     core.Pt(360),
+							MinWidth:     core.Pt(0),
 							Background:   cardBg,
 							BorderWidth:  borderWidth,
 							BorderColor:  borderColor,
 							CornerRadius: 12,
 							Overflow:     core.Hidden,
-							Hover:        &core.Style{BorderColor: p.Accent.Edge},
+							Transform:    core.Transform{TranslateY: 0},
+							Transition:   core.Transition{Duration: 150 * time.Millisecond, Easing: core.EaseOut},
+							Hover: &core.Style{
+								BorderColor: p.Accent.Edge,
+								Transform:   core.Transform{TranslateY: -2},
+							},
 						},
 						OnPress: func(core.PressEvent) {
 							ed.SelectProjectTemplate(tmpl.Name)
@@ -1301,8 +1303,11 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 						Children: []core.Node{
 							core.View{
 								Style: core.Style{
-									Height:         core.Pt(132),
+									Width:          core.Pct(100),
+									Height:         core.Pt(160),
 									Background:     templateSwatchColor(p, tmpl.Name),
+									Borders:        core.Edges{Bottom: 1},
+									BorderColor:    p.Line,
 									Padding:        core.All(8),
 									JustifyContent: core.JustifyStart,
 									AlignItems:     core.AlignEnd,
@@ -1362,9 +1367,10 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 				return core.View{
 					TestID: "start-templates-grid",
 					Style: core.Style{
-						Direction: core.Row,
-						Wrap:      core.Wrap,
-						Gap:       14,
+						Display:             core.DisplayGrid,
+						Width:               core.Pct(100),
+						GridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))",
+						Gap:                 14,
 					},
 					Children: cards,
 				}
@@ -1435,7 +1441,7 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 								Style: core.Style{
 									Width:        core.Pct(100),
 									Height:       core.Pt(32),
-									Background:   p.Panel,
+									Background:   p.Raised,
 									BorderWidth:  1,
 									BorderColor:  p.LineRaised,
 									CornerRadius: 6,
@@ -1469,7 +1475,7 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 											FlexGrow:     1,
 											FlexBasis:    core.Pt(0),
 											Height:       core.Pt(32),
-											Background:   p.Panel,
+											Background:   p.Raised,
 											BorderWidth:  1,
 											BorderColor:  p.LineRaised,
 											CornerRadius: 6,
@@ -1520,7 +1526,7 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 								Style: core.Style{
 									Width:        core.Pct(100),
 									Height:       core.Pt(32),
-									Background:   p.Panel,
+									Background:   p.Raised,
 									BorderWidth:  1,
 									BorderColor:  p.LineRaised,
 									CornerRadius: 6,

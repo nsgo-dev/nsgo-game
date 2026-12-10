@@ -16,6 +16,12 @@ var (
 	templateArtMap  map[string][]byte
 )
 
+// TemplateArtwork returns the embedded art-directed 16:9 cover JPEG for a built-in
+// template identifier (such as "starter" or "action3d"), if present.
+func TemplateArtwork(id string) ([]byte, bool) {
+	return loadTemplateArtwork(id)
+}
+
 func loadTemplateArtwork(id string) ([]byte, bool) {
 	templateArtOnce.Do(func() {
 		templateArtMap = make(map[string][]byte, 36)
