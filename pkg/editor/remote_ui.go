@@ -898,7 +898,7 @@ func shouldShowRemoteInspector(ed *Editor) bool {
 }
 
 // remoteInspectorSchemaKey computes a stable structural signature for the Remote Inspector so editing values does not remount inputs and steal focus.
-func remoteInspectorSchemaKey(ed *Editor, snap *RemoteSnapshot) string {
+func remoteInspectorSchemaKey(snap *RemoteSnapshot) string {
 	var b strings.Builder
 	b.WriteString("remote:")
 	if snap.Connected {
@@ -970,14 +970,24 @@ func remoteInspectorSchemaKey(ed *Editor, snap *RemoteSnapshot) string {
 			b.WriteByte('}')
 		}
 	}
+	return b.String()
+}
+
+// remoteLiveChangesKey tracks the Live Changes tray independently of remoteInspectorSchemaKey so recording or updating a live edit never remounts focused component inputs.
+func remoteLiveChangesKey(ed *Editor) string {
 	changes := ed.RemoteLiveChanges()
-	fmt.Fprintf(&b, "|L:%d", len(changes))
+	var b strings.Builder
+	fmt.Fprintf(&b, "L:%d|", len(changes))
 	for _, c := range changes {
 		b.WriteString(c.EntityRef)
 		b.WriteByte('.')
 		b.WriteString(c.Component)
 		b.WriteByte('.')
 		b.WriteString(c.Field)
+		b.WriteByte('=')
+		b.WriteString(formatRemoteValue(c.From))
+		b.WriteString("->")
+		b.WriteString(formatRemoteValue(c.To))
 		b.WriteByte(',')
 	}
 	return b.String()
@@ -1052,7 +1062,11 @@ func remoteInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 	})
 	schema := core.NewMemo(cx, func() string {
 		_ = remoteTick.Get()
-		return remoteInspectorSchemaKey(ed, snapMemo.Get())
+		return remoteInspectorSchemaKey(snapMemo.Get())
+	})
+	liveChangesKey := core.NewMemo(cx, func() string {
+		_ = remoteTick.Get()
+		return remoteLiveChangesKey(ed)
 	})
 	consoleDraft := core.NewSignal(cx, "")
 
@@ -1074,7 +1088,7 @@ func remoteInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 		Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				_ = schema.Get()
-				return remoteInspectorDynamicBody(cx, ed, snapMemo, dataMemo)
+				return remoteInspectorDynamicBody(cx, ed, snapMemo, dataMemo, liveChangesKey)
 			}),
 			// Console section stays outside the dynamic schema block so typing never loses focus on refresh.
 			core.Show{
@@ -1190,6 +1204,7 @@ func remoteInspectorDynamicBody(
 	ed *Editor,
 	snapMemo *core.Memo[*RemoteSnapshot],
 	dataMemo *core.Memo[*remoteInspectorData],
+	liveChangesKey *core.Memo[string],
 ) core.Node {
 	colors := ui.ColorsOf(cx)
 	snap := ed.remoteSnapshotShared()
@@ -1306,8 +1321,11 @@ func remoteInspectorDynamicBody(
 		}
 	}
 
-	// LIVE CHANGES tray (kept even after stopping/disconnecting so the author can Keep in scene or Discard).
-	nodes = append(nodes, remoteLiveChangesSection(cx, ed))
+	// LIVE CHANGES tray updates independently so recording a live edit never remounts focused component inputs.
+	nodes = append(nodes, core.Dynamic(func(cx *core.Scope) core.Node {
+		_ = liveChangesKey.Get()
+		return remoteLiveChangesSection(cx, ed)
+	}))
 
 	// TUNABLES section.
 	if snap.Connected && len(snap.Tunables) > 0 {
