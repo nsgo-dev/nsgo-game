@@ -156,7 +156,7 @@ func distPtSegSq(x, z, px, pz, qx, qz int32) float32 {
 // simplifyContour reduces the raw outline pts to the corners where the neighbouring region changes plus the wall corners needed to stay within maxError cells of it, then splits wall edges longer than maxEdgeLen cells. Each vertex's reg is that of the edge that starts at it.
 func simplifyContour(pts []contourVert, maxError float32, maxEdgeLen int32) []contourVert {
 	pn := len(pts)
-	var simp []contourVert
+	simp := make([]contourVert, 0, min(pn, 32))
 	hasConnections := false
 	for _, p := range pts {
 		if p.reg != 0 {
@@ -187,11 +187,6 @@ func simplifyContour(pts []contourVert, maxError float32, maxEdgeLen int32) []co
 		a, b := pts[ll], pts[ur]
 		a.raw, b.raw = ll, ur
 		simp = append(simp, a, b)
-	}
-	insert := func(at int, v contourVert) {
-		simp = append(simp, contourVert{})
-		copy(simp[at+1:], simp[at:])
-		simp[at] = v
 	}
 	maxErrSq := maxError * maxError
 	for i := 0; i < len(simp); {
@@ -226,7 +221,10 @@ func simplifyContour(pts []contourVert, maxError float32, maxEdgeLen int32) []co
 		if maxi != -1 && maxd > maxErrSq {
 			v := pts[maxi]
 			v.raw = maxi
-			insert(i+1, v)
+			at := i + 1
+			simp = append(simp, contourVert{})
+			copy(simp[at+1:], simp[at:])
+			simp[at] = v
 		} else {
 			i++
 		}
@@ -257,7 +255,10 @@ func simplifyContour(pts []contourVert, maxError float32, maxEdgeLen int32) []co
 			if maxi != -1 {
 				v := pts[maxi]
 				v.raw = maxi
-				insert(i+1, v)
+				at := i + 1
+				simp = append(simp, contourVert{})
+				copy(simp[at+1:], simp[at:])
+				simp[at] = v
 			} else {
 				i++
 			}

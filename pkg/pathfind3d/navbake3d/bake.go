@@ -312,9 +312,18 @@ func (chf *compactHeightfield) meshFromPolys(pm *polyMesh, s Settings, a AgentTy
 		sampleDst: s.DetailSampleDistance,
 		maxErr:    s.DetailSampleMaxError,
 		maxDy:     a.Height / 2,
-		edges:     make(map[[2]int32][]math3d.Vec3),
+		edges:     make(map[[2]int32][]math3d.Vec3, len(pm.polys)*2),
 	}
-	m := &Mesh{Agent: a}
+	totalPolyVerts := 0
+	for _, poly := range pm.polys {
+		totalPolyVerts += len(poly)
+	}
+	allPolyVerts := make([]int, 0, totalPolyVerts)
+	m := &Mesh{
+		Agent:    a,
+		Vertices: make([]Point, 0, len(verts)),
+		Polygons: make([]Polygon, 0, len(pm.polys)),
+	}
 	remap := make([]int, len(verts))
 	for i := range remap {
 		remap[i] = -1
@@ -324,18 +333,24 @@ func (chf *compactHeightfield) meshFromPolys(pm *polyMesh, s Settings, a AgentTy
 		if len(d.tris) == 0 {
 			continue
 		}
-		p := Polygon{Vertices: make([]int, len(poly))}
-		for i, vi := range poly {
+		vStart := len(allPolyVerts)
+		for _, vi := range poly {
 			if remap[vi] < 0 {
 				remap[vi] = len(m.Vertices)
 				m.Vertices = append(m.Vertices, point(verts[vi]))
 			}
-			p.Vertices[i] = remap[vi]
+			allPolyVerts = append(allPolyVerts, remap[vi])
 		}
-		for _, e := range d.extra {
-			p.Detail = append(p.Detail, point(e))
+		p := Polygon{
+			Vertices:  allPolyVerts[vStart:len(allPolyVerts):len(allPolyVerts)],
+			Triangles: make([]Triangle, len(d.tris)),
 		}
-		p.Triangles = make([]Triangle, len(d.tris))
+		if len(d.extra) > 0 {
+			p.Detail = make([]Point, len(d.extra))
+			for i, e := range d.extra {
+				p.Detail[i] = point(e)
+			}
+		}
 		for i, t := range d.tris {
 			p.Triangles[i] = Triangle{t[0], t[1], t[2]}
 		}

@@ -19,8 +19,16 @@ type detailBuilder struct {
 	sampleDst float32
 	maxErr    float32
 	// maxDy is how far from the height it expects a sample may be found, half the agent's height.
-	maxDy float32
-	edges map[[2]int32][]math3d.Vec3
+	maxDy      float32
+	edges      map[[2]int32][]math3d.Vec3
+	edgePts    []math3d.Vec3
+	edgeKeep   []int
+	localBuf   []math3d.Vec3
+	hullBuf    []int
+	clipBuf    []int
+	trisBuf    [][3]int
+	samplesBuf []math3d.Vec3
+	usedBuf    []bool
 }
 
 // world converts a mesh vertex in grid units to world space.
@@ -96,7 +104,10 @@ func (db *detailBuilder) edgeSamples(a, b, reg int32) []math3d.Vec3 {
 	length := float32(math.Sqrt(float64(float32(dx*dx) + float32(dz*dz))))
 	nn := int(length / db.sampleDst)
 	nn = clampInt(nn, 1, maxEdgeSamples)
-	pts := make([]math3d.Vec3, nn+1)
+	if cap(db.edgePts) < nn+1 {
+		db.edgePts = make([]math3d.Vec3, nn+1)
+	}
+	pts := db.edgePts[:nn+1]
 	for i := 0; i <= nn; i++ {
 		t := float32(i) / float32(nn)
 		p := math3d.Vec3{X: va.X + float32(dx*t), Y: va.Y + float32((vb.Y-va.Y)*t), Z: va.Z + float32(dz*t)}
@@ -112,7 +123,7 @@ func (db *detailBuilder) edgeSamples(a, b, reg int32) []math3d.Vec3 {
 		}
 		pts[i] = p
 	}
-	keep := []int{0, nn}
+	keep := append(db.edgeKeep[:0], 0, nn)
 	for {
 		added := false
 		for j := 0; j+1 < len(keep); j++ {
@@ -137,9 +148,13 @@ func (db *detailBuilder) edgeSamples(a, b, reg int32) []math3d.Vec3 {
 			break
 		}
 	}
+	db.edgeKeep = keep
 	var out []math3d.Vec3
-	for _, i := range keep[1 : len(keep)-1] {
-		out = append(out, pts[i])
+	if extra := len(keep) - 2; extra > 0 {
+		out = make([]math3d.Vec3, extra)
+		for idx, i := range keep[1 : len(keep)-1] {
+			out[idx] = pts[i]
+		}
 	}
 	db.edges[k] = out
 	return out
@@ -151,13 +166,14 @@ func orientXZ(a, b, c math3d.Vec3) float64 {
 }
 
 // build returns the height detail of the mesh polygon whose vertex indices are poly and whose region is reg.
+// The returned slices alias db's internal scratch buffers and remain valid until the next build call.
 func (db *detailBuilder) build(poly []int32, reg int32) detailPoly {
 	n := len(poly)
-	local := make([]math3d.Vec3, 0, n*2)
+	local := db.localBuf[:0]
 	for _, vi := range poly {
 		local = append(local, db.verts[vi])
 	}
-	var hull []int
+	hull := db.hullBuf[:0]
 	for i := range n {
 		hull = append(hull, i)
 		a, b := poly[i], poly[(i+1)%n]
@@ -174,6 +190,8 @@ func (db *detailBuilder) build(poly []int32, reg int32) detailPoly {
 			}
 		}
 	}
+	db.localBuf = local
+	db.hullBuf = hull
 	var area float64
 	for i := range hull {
 		area += orientXZ(local[hull[0]], local[hull[i]], local[hull[(i+1)%len(hull)]])
@@ -186,18 +204,20 @@ func (db *detailBuilder) build(poly []int32, reg int32) detailPoly {
 			hull[i], hull[j] = hull[j], hull[i]
 		}
 	}
-	tris := clipConvexHull(local, hull)
+	tris := db.clipConvexHull(local, hull)
 	if len(tris) == 0 {
 		return detailPoly{}
 	}
 	tris = db.addInteriorSamples(local, hull, tris, reg, &local)
+	db.localBuf = local
+	db.trisBuf = tris
 	return detailPoly{extra: local[n:], tris: tris}
 }
 
 // clipConvexHull triangulates the convex outline hull, which winds counter-clockwise seen from above and may hold collinear points, by cutting the ear with the shortest diagonal among its strictly convex corners.
-func clipConvexHull(v []math3d.Vec3, hull []int) [][3]int {
-	h := append([]int(nil), hull...)
-	var tris [][3]int
+func (db *detailBuilder) clipConvexHull(v []math3d.Vec3, hull []int) [][3]int {
+	h := append(db.clipBuf[:0], hull...)
+	tris := db.trisBuf[:0]
 	for len(h) > 3 {
 		best, bestLen := -1, float32(0)
 		for i := range h {
@@ -210,6 +230,7 @@ func clipConvexHull(v []math3d.Vec3, hull []int) [][3]int {
 			}
 		}
 		if best < 0 {
+			db.clipBuf = h
 			return tris
 		}
 		p, c, nx := h[(best+len(h)-1)%len(h)], h[best], h[(best+1)%len(h)]
@@ -219,6 +240,7 @@ func clipConvexHull(v []math3d.Vec3, hull []int) [][3]int {
 	if orientXZ(v[h[0]], v[h[1]], v[h[2]]) < -1e-9 {
 		tris = append(tris, [3]int{h[0], h[1], h[2]})
 	}
+	db.clipBuf = h
 	return tris
 }
 
@@ -254,7 +276,7 @@ func (db *detailBuilder) addInteriorSamples(local []math3d.Vec3, hull []int, tri
 	}
 	sd := db.sampleDst
 	inset := sd * 0.5
-	var samples []math3d.Vec3
+	samples := db.samplesBuf[:0]
 	x0 := int(math.Ceil(float64(minX / sd)))
 	x1 := int(math.Floor(float64(maxX / sd)))
 	z0 := int(math.Ceil(float64(minZ / sd)))
@@ -276,7 +298,12 @@ func (db *detailBuilder) addInteriorSamples(local []math3d.Vec3, hull []int, tri
 			samples = append(samples, math3d.Vec3{X: x, Y: y, Z: z})
 		}
 	}
-	used := make([]bool, len(samples))
+	db.samplesBuf = samples
+	if cap(db.usedBuf) < len(samples) {
+		db.usedBuf = make([]bool, len(samples))
+	}
+	used := db.usedBuf[:len(samples)]
+	clear(used)
 	for added := 0; added < maxDetailVerts; added++ {
 		maxd, maxi := float32(0), -1
 		for si, s := range samples {
