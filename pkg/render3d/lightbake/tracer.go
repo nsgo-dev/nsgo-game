@@ -266,6 +266,10 @@ type StaticMesh struct {
 	HasUV2 bool
 	// skinMirrored marks posed vertices that a skin's joints already mirror, which reverses their winding on top of whatever World does (RenderCamera only).
 	skinMirrored bool
+	// terrain shades the mesh with a terrain's splat-blended material in place of Material's colors and maps (RenderCamera only).
+	terrain *terrainShading
+	// decals are the decals Renderer projects onto the mesh, in drawing order (RenderCamera only).
+	decals []*cameraDecal
 }
 
 // Scene holds the static geometry, static lights, and sky baked by [Bake].

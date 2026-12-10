@@ -135,6 +135,10 @@ type cameraMaps struct {
 	// triplanar samples every map by object-space box projection instead of UV0; normalMatrix takes its blended object-space normal to world space.
 	triplanar    bool
 	normalMatrix [9]float32
+	// terrain replaces the material's colors and maps with a terrain material's (see StaticMesh.terrain).
+	terrain *terrainShading
+	// decals blend into the shaded surface in order (see StaticMesh.decals).
+	decals []*cameraDecal
 }
 
 // newCameraMaps decodes m's textures, sharing decoded images through cache, for a mesh drawn with world whose LinearColors the material multiplies in when vertexColors is set. It reports nil when m has neither textures beyond the base color, a UV transform, alpha, vertex colors nor triplanar projection, so such a material renders as it did before they were modeled.
@@ -261,6 +265,13 @@ func (ma *meshAttrs) alphaTested() bool {
 func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttrs {
 	colored := sm.Material.VertexColors && len(sm.Mesh.LinearColors) == len(sm.Mesh.Positions) && len(sm.Mesh.LinearColors) > 0
 	cm := newCameraMaps(&sm.Material, colored, world, s.cache)
+	if sm.terrain != nil || len(sm.decals) > 0 {
+		if cm == nil {
+			// The material has nothing else to sample: no maps, alpha, vertex colors or UV transform.
+			cm = &cameraMaps{uv: render3d.IdentityUVTransform()}
+		}
+		cm.terrain, cm.decals, cm.hasTextures = sm.terrain, sm.decals, true
+	}
 	s.maps[i] = cm
 	s.anyMaps = s.anyMaps || cm != nil
 	s.anyAlpha = s.anyAlpha || (cm != nil && cm.hasAlpha)
@@ -565,6 +576,10 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 		sp.base = rt.texturedBase(hit, tri, &sp.tc)
 		return sp
 	}
+	if cm.terrain != nil {
+		cm.terrain.shade(&sp, hit, tri, r)
+		return sp
+	}
 	sp.tc = rt.hitTexCoord(hit, tri)
 	tc := &sp.tc
 	sp.base = rt.texturedBase(hit, tri, tc)
@@ -598,6 +613,9 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 		if p.Dot(r.Dir) < 0 {
 			sp.n = p
 		}
+	}
+	for _, d := range cm.decals {
+		d.apply(&sp, hit, tri)
 	}
 	return sp
 }
