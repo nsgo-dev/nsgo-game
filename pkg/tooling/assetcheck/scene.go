@@ -95,7 +95,7 @@ func (c *checker) checkScene(p string) {
 		s.objects(l.Objects, "layers", li, "objects")
 	}
 	ownLocalWarn, ownDirWarn, ownSpotShadowWarn := s.checkSceneLights(doc)
-	s.checkSceneDecals(doc)
+	ownDecalWarn := s.checkSceneDecals(doc)
 	var varsDoc *flow.VarsDoc
 	if pv := c.varsByRoot[s.project]; pv != nil {
 		varsDoc = pv.doc
@@ -144,7 +144,7 @@ func (c *checker) checkScene(p string) {
 		}
 	}
 	if doc.RefersToScenes() {
-		s.sceneRefs(doc, registry, varsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn)
+		s.sceneRefs(doc, registry, varsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn, ownDecalWarn)
 	} else {
 		s.checkSceneLightmapSidecar(doc)
 	}
@@ -628,7 +628,7 @@ func connectionErrorObject(ce *sceneformat.ConnectionError) string {
 }
 
 // sceneRefs checks doc, a scene that instances or inherits other scenes: that it resolves, that its own connections name objects of the resolved scene and, given component types reg, that the components its overrides change keep their types and that every connection of the resolved scene, its own and those the scenes it instances and inherits bring, names events, handlers and arguments its objects declare. A fault a scene brings unchanged from a file it instances or inherits is reported on that file, which is checked on its own; one this scene's overrides cause is reported at the override, so each fault is reported once.
-func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, varsDoc *flow.VarsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn bool) {
+func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.ComponentRegistry, varsDoc *flow.VarsDoc, ownLocalWarn, ownDirWarn, ownSpotShadowWarn, ownDecalWarn bool) {
 	projectFS := s.fsys
 	if s.project != "." {
 		sub, err := fs.Sub(s.fsys, s.project)
@@ -692,6 +692,9 @@ func (s *sceneCheck) sceneRefs(doc *sceneformat.SceneDoc, reg *sceneformat.Compo
 	s.checkSceneParameterValues(doc, files)
 	if !ownLocalWarn || !ownDirWarn || !ownSpotShadowWarn {
 		s.checkResolvedSceneLights(doc, resolved, ownLocalWarn, ownDirWarn, ownSpotShadowWarn)
+	}
+	if !ownDecalWarn {
+		s.checkResolvedSceneDecals(doc, resolved)
 	}
 	s.checkSceneLightmapSidecar(resolved)
 	missing := false
@@ -1167,11 +1170,87 @@ func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dir
 	return warnedLocal, warnedDir, warnedSpotShadow
 }
 
-// checkSceneDecals warns when the visible objects of a scene's visible layers hold more lit decals (DecalDoc.Unlit false) than scenemodel.MaxLitDecals, the decals a renderer lights in their receivers' shaders, at the first decal past the limit: it and the later ones are drawn unlit.
-func (s *sceneCheck) checkSceneDecals(doc *sceneformat.SceneDoc) {
-	lit := 0
-	var excess []string
-	var excessObj string
+// checkSceneDecals warns when the visible objects of a scene's visible layers hold more lit decals (DecalDoc.Unlit false) than scenemodel.MaxLitDecals, the decals a renderer lights in their receivers' shaders, at the first decal past the limit: it and the later ones are drawn unlit. It reports whether it warned.
+func (s *sceneCheck) checkSceneDecals(doc *sceneformat.SceneDoc) bool {
+	sum := countLitDecals(doc)
+	if sum.lit <= scenemodel.MaxLitDecals {
+		return false
+	}
+	line, col := s.pos(sum.excessSteps...)
+	s.reportLitDecals(line, col, sum)
+	return true
+}
+
+// checkResolvedSceneDecals is checkSceneDecals for doc, a scene that instances or inherits other scenes, counting the decals of resolved, the scene Build makes of it, so that decals its instances and base bring count too. It reports at what in doc brings the first decal past the limit: the override that names it, the decal of doc's own object, the instance whose scene holds it, or the inherits line.
+func (s *sceneCheck) checkResolvedSceneDecals(doc, resolved *sceneformat.SceneDoc) {
+	sum := countLitDecals(resolved)
+	if sum.lit <= scenemodel.MaxLitDecals {
+		return
+	}
+	steps, obj := s.resolvedDecalSteps(doc, sum.excessObj)
+	line, col := 0, 0
+	if len(steps) > 0 {
+		line, col = s.pos(steps...)
+	}
+	s.reportLitDecals(line, col, litDecalSummary{lit: sum.lit, excessObj: obj})
+}
+
+// resolvedDecalSteps returns where in doc, and on which of its objects, to report the resolved object id that holds the first lit decal past the limit.
+func (s *sceneCheck) resolvedDecalSteps(doc *sceneformat.SceneDoc, id string) ([]string, string) {
+	for _, ov := range s.overrides(doc) {
+		if ov.id == id {
+			return ov.steps, id
+		}
+	}
+	var own []string
+	var ownDecal bool
+	var inst []string
+	var instObj string
+	var walk func(objs []sceneformat.ObjectDoc, steps []string)
+	walk = func(objs []sceneformat.ObjectDoc, steps []string) {
+		for j := range objs {
+			o := &objs[j]
+			op := append(slices.Clip(steps), strconv.Itoa(j))
+			if o.ID == id {
+				own, ownDecal = op, o.Decal != nil
+			}
+			// The deepest instance whose ID prefixes id is the one whose scene holds it.
+			if o.Scene != "" && strings.HasPrefix(id, o.ID+"/") && len(o.ID) > len(instObj) {
+				inst, instObj = append(slices.Clip(op), "scene"), o.ID
+			}
+			walk(o.Children, append(slices.Clip(op), "children"))
+		}
+	}
+	for li := range doc.Layers {
+		walk(doc.Layers[li].Objects, []string{"layers", strconv.Itoa(li), "objects"})
+	}
+	switch {
+	case own != nil && ownDecal:
+		return append(slices.Clip(own), "decal"), id
+	case own != nil:
+		return own, id
+	case inst != nil:
+		return inst, instObj
+	case doc.Inherits != "":
+		return []string{"inherits"}, ""
+	}
+	return nil, ""
+}
+
+func (s *sceneCheck) reportLitDecals(line, col int, sum litDecalSummary) {
+	s.problemOnObject(s.path, line, col, sum.excessObj, "warning: scene has %d lit decals, exceeding the %d-decal limit of lit shading (%d drawn unlit; set unlit: true on the decals that may be)", sum.lit, scenemodel.MaxLitDecals, sum.lit-scenemodel.MaxLitDecals)
+}
+
+// litDecalSummary is what countLitDecals finds: the number of lit decals and, past scenemodel.MaxLitDecals, the path to and ID of the object holding the first decal past the limit.
+type litDecalSummary struct {
+	lit         int
+	excessSteps []string
+	excessObj   string
+}
+
+// countLitDecals counts the lit decals of the visible objects of doc's visible layers in document order, the order Build collects them in.
+func countLitDecals(doc *sceneformat.SceneDoc) litDecalSummary {
+	var sum litDecalSummary
 	var walk func(objs []sceneformat.ObjectDoc, steps []string)
 	walk = func(objs []sceneformat.ObjectDoc, steps []string) {
 		for j := range objs {
@@ -1181,10 +1260,10 @@ func (s *sceneCheck) checkSceneDecals(doc *sceneformat.SceneDoc) {
 			}
 			op := append(slices.Clip(steps), strconv.Itoa(j))
 			if o.Decal != nil && !o.Decal.Unlit {
-				lit++
-				if lit == scenemodel.MaxLitDecals+1 {
-					excess = append(slices.Clip(op), "decal")
-					excessObj = o.ID
+				sum.lit++
+				if sum.lit == scenemodel.MaxLitDecals+1 {
+					sum.excessSteps = append(slices.Clip(op), "decal")
+					sum.excessObj = o.ID
 				}
 			}
 			walk(o.Children, append(slices.Clip(op), "children"))
@@ -1197,11 +1276,7 @@ func (s *sceneCheck) checkSceneDecals(doc *sceneformat.SceneDoc) {
 		}
 		walk(l.Objects, []string{"layers", strconv.Itoa(li), "objects"})
 	}
-	if lit <= scenemodel.MaxLitDecals {
-		return
-	}
-	line, col := s.pos(excess...)
-	s.problemOnObject(s.path, line, col, excessObj, "warning: scene has %d lit decals, exceeding the %d-decal limit of lit shading (%d drawn unlit; set unlit: true on the decals that may be)", lit, scenemodel.MaxLitDecals, lit-scenemodel.MaxLitDecals)
+	return sum
 }
 
 func (s *sceneCheck) checkSceneLights(doc *sceneformat.SceneDoc) (warnedLocal, warnedDir, warnedSpotShadow bool) {
