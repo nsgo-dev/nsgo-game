@@ -591,21 +591,28 @@ func TestInstallDownloadedTarGzArtifactAndMonorepoGuard(t *testing.T) {
 		t.Fatalf("expected extracted executable inside .app: %v", err)
 	}
 
-	// 3. Real .tar.gz containing a standalone binary extracts the binary (not the .tar.gz archive).
-	tgzBin := filepath.Join(tmp, "tool_darwin_arm64.tar.gz")
+	// 3. Real .tar.gz containing a standalone binary extracts the binary (not the .tar.gz archive). The launcher installs for the host it runs on, whose file system decides how an executable is recognised: Windows keeps no executable bits, so there the binary is an .exe.
+	tool, toolBody := "mytool", []byte{0xcf, 0xfa, 0xed, 0xfe, 0x01}
+	switch runtime.GOOS {
+	case "windows":
+		tool, toolBody = "mytool.exe", []byte("MZ\x90\x00")
+	case "linux":
+		toolBody = []byte{0x7f, 'E', 'L', 'F', 0x02}
+	}
+	tgzBin := filepath.Join(tmp, "tool_"+runtime.GOOS+"_"+runtime.GOARCH+".tar.gz")
 	writeTestTarGz(t, tgzBin, map[string]struct {
 		mode int64
 		body []byte
 	}{
 		"README.md": {mode: 0o755, body: []byte("# Readme")},
-		"mytool":    {mode: 0o755, body: []byte{0xcf, 0xfa, 0xed, 0xfe, 0x01}},
+		tool:        {mode: 0o755, body: toolBody},
 	})
-	installedBin, err := installDownloadedPCArtifact(tgzBin, gamesDir, "mytool", "darwin")
+	installedBin, err := installDownloadedPCArtifact(tgzBin, gamesDir, "mytool", runtime.GOOS)
 	if err != nil {
 		t.Fatalf("installDownloadedPCArtifact(.tar.gz bin) failed: %v", err)
 	}
-	if filepath.Base(installedBin) != "mytool" {
-		t.Fatalf("expected extracted native binary mytool, got %q", installedBin)
+	if filepath.Base(installedBin) != tool {
+		t.Fatalf("expected extracted native binary %s, got %q", tool, installedBin)
 	}
 
 	// 4. When /releases/latest has no PC assets (e.g. Kando v0.78.x tag-only release), fetchGitHubRelease falls back to /releases?per_page=15 and selects the newest release with a desktop asset.
