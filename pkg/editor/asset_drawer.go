@@ -195,17 +195,27 @@ type AssetDragState struct {
 	PillDetail       string
 }
 
+const (
+	defaultAssetsViewportHeight core.Points = 250
+	minAssetsViewportHeight     core.Points = 110
+	assetsViewportCollapseSnap  core.Points = 64
+	minAssetDrawerHeight        core.Points = 140
+)
+
 // assetDrawerState holds all runtime UI state for the Asset Drawer (issue #1052).
 type assetDrawerState struct {
-	mode         LeftRailMode
-	folder       string
-	status       AssetStatusFilter
-	kind         AssetDrawerKind
-	query        string
-	sort         AssetSortMode
-	selectedPath string
-	proposed     map[string]bool
-	proposedNote string
+	mode            LeftRailMode
+	folder          string
+	status          AssetStatusFilter
+	kind            AssetDrawerKind
+	query           string
+	sort            AssetSortMode
+	selectedPath    string
+	proposed        map[string]bool
+	proposedNote    string
+	viewportHeight  core.Points
+	viewportHidden  bool
+	drawerCollapsed bool
 
 	// Preview playback state (sprite clips frame-by-frame + audio playback).
 	previewPlaying   bool
@@ -417,6 +427,82 @@ func (e *Editor) SetLeftRailMode(mode LeftRailMode) {
 		e.assetDrawer.kind = AssetKindAll
 	}
 	e.assetDrawer.viewRev++
+	e.notify()
+}
+
+// AssetsViewportHeight returns the height (in points) of the viewport preview strip
+// above the Asset Drawer in Assets mode (0 when collapsed shut via dragging).
+func (e *Editor) AssetsViewportHeight() core.Points {
+	if e == nil {
+		return defaultAssetsViewportHeight
+	}
+	if e.assetDrawer.viewportHidden {
+		return 0
+	}
+	if e.assetDrawer.viewportHeight <= 0 {
+		return defaultAssetsViewportHeight
+	}
+	return e.assetDrawer.viewportHeight
+}
+
+// SetAssetsViewportHeight sets the height of the viewport preview strip in Assets mode.
+// A height <= 0 hides the preview strip so the Asset Drawer fills the center pane;
+// any positive height shows both panes and un-collapses the Asset Drawer.
+func (e *Editor) SetAssetsViewportHeight(h core.Points) {
+	if e == nil {
+		return
+	}
+	if h <= 0 {
+		if e.assetDrawer.viewportHidden && !e.assetDrawer.drawerCollapsed {
+			return
+		}
+		e.assetDrawer.viewportHidden = true
+		e.assetDrawer.drawerCollapsed = false
+		e.notify()
+		return
+	}
+	if !e.assetDrawer.viewportHidden && !e.assetDrawer.drawerCollapsed && e.assetDrawer.viewportHeight == h {
+		return
+	}
+	e.assetDrawer.viewportHidden = false
+	e.assetDrawer.drawerCollapsed = false
+	e.assetDrawer.viewportHeight = h
+	e.notify()
+}
+
+// AssetDrawerCollapsed reports whether the Asset Drawer body is collapsed to its header bar.
+func (e *Editor) AssetDrawerCollapsed() bool {
+	return e != nil && e.assetDrawer.drawerCollapsed
+}
+
+// SetAssetDrawerCollapsed collapses or expands the Asset Drawer body in Assets mode.
+// Collapsing the drawer ensures the viewport preview above it is visible.
+func (e *Editor) SetAssetDrawerCollapsed(collapsed bool) {
+	if e == nil {
+		return
+	}
+	changed := e.assetDrawer.drawerCollapsed != collapsed
+	e.assetDrawer.drawerCollapsed = collapsed
+	if collapsed && e.assetDrawer.viewportHidden {
+		e.assetDrawer.viewportHidden = false
+		changed = true
+	}
+	if changed {
+		e.notify()
+	}
+}
+
+// ResetAssetsSplit restores the default viewport/drawer split height in Assets mode.
+func (e *Editor) ResetAssetsSplit() {
+	if e == nil {
+		return
+	}
+	if !e.assetDrawer.viewportHidden && !e.assetDrawer.drawerCollapsed && e.assetDrawer.viewportHeight == defaultAssetsViewportHeight {
+		return
+	}
+	e.assetDrawer.viewportHidden = false
+	e.assetDrawer.drawerCollapsed = false
+	e.assetDrawer.viewportHeight = defaultAssetsViewportHeight
 	e.notify()
 }
 

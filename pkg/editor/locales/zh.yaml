@@ -470,6 +470,7 @@ strings:
   assetDrawer.badgeNotUsed: 未使用
   assetDrawer.clearFilters: 清除筛选
   assetDrawer.clipLabel: 片段 {name}
+  assetDrawer.collapse: 折叠资源抽屉
   assetDrawer.dimsClipsFrames: '{w} × {h} · {clips} 个片段 · {frames} 帧'
   assetDrawer.dimsFontCJKLatin: 字体 · 中文 + 拉丁
   assetDrawer.dimsFontLatin: 字体 · 拉丁
@@ -486,6 +487,7 @@ strings:
   assetDrawer.emptyFolderTitle: '{folder} 为空'
   assetDrawer.emptyMatchHint: 清除筛选条件以查看更多资源。
   assetDrawer.emptyMatchTitle: 没有匹配项
+  assetDrawer.expand: 展开资源抽屉
   assetDrawer.filterGenerated: 已生成
   assetDrawer.filterMissing: 缺失文件
   assetDrawer.filterProposed: 待确认
@@ -540,6 +542,7 @@ strings:
   assetDrawer.projectFallback: 项目
   assetDrawer.proposedBannerSubtitle: · 保留前请检查导入设置
   assetDrawer.replaceWithFile: 替换为文件
+  assetDrawer.resizeLabel: 调整视口与资源抽屉高度
   assetDrawer.revert: 还原
   assetDrawer.searchLabel: 按名称或路径筛选资源
   assetDrawer.searchPlaceholder: 名称或路径

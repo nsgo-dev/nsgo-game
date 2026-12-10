@@ -258,3 +258,93 @@ func TestSceneAndAssetsSwitchShareIdenticalDockChromeGeometry(t *testing.T) {
 		t.Fatalf("editor-region-inspector bounds changed between Scene %+v and Assets %+v", sceneRight, assetsRight)
 	}
 }
+
+func TestAssetsDrawerResizeHandleAndCollapse(t *testing.T) {
+	ed := setupAssetsViewportClutterFixture(t)
+	_ = ed.SetLanguage(editor.LanguageChinese)
+	ed.SetViewMode(editor.ViewMode3D)
+	ed.SetLeftRailMode(editor.LeftRailAssets)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{
+		OS:           core.OSMacOS,
+		Idiom:        core.IdiomDesktop,
+		Dark:         false,
+		ReduceMotion: true,
+	}))
+	app.Settle()
+
+	if !app.Exists("id:assets-drawer-resize-handle") {
+		t.Fatal("expected assets-drawer-resize-handle in Assets mode")
+	}
+	if !app.Exists("id:asset-drawer-collapse") {
+		t.Fatal("expected asset-drawer-collapse button in Assets mode")
+	}
+
+	initialVP := app.Find("id:editor-region-viewport").Bounds().Size.Height
+	initialDrawer := app.Find("id:asset-drawer").Bounds().Size.Height
+	if initialVP != 250 {
+		t.Fatalf("initial viewport height = %.1f, want 250", initialVP)
+	}
+
+	// 1. Drag resize handle down by +80 pt: viewport grows, drawer shrinks.
+	app.Pan("id:assets-drawer-resize-handle", core.Point{Y: 40}, core.Point{Y: 80})
+	app.Settle()
+
+	grownVP := app.Find("id:editor-region-viewport").Bounds().Size.Height
+	shrunkDrawer := app.Find("id:asset-drawer").Bounds().Size.Height
+	if grownVP < initialVP+60 {
+		t.Fatalf("viewport height after dragging down = %.1f, want >= %.1f", grownVP, initialVP+60)
+	}
+	if shrunkDrawer >= initialDrawer {
+		t.Fatalf("drawer height after dragging down = %.1f, want < %.1f", shrunkDrawer, initialDrawer)
+	}
+
+	// 2. Drag resize handle all the way up: viewport snaps shut (0 pt) and drawer fills the center pane.
+	app.Pan("id:assets-drawer-resize-handle", core.Point{Y: -160}, core.Point{Y: -320})
+	app.Settle()
+
+	if got := ed.AssetsViewportHeight(); got != 0 {
+		t.Fatalf("AssetsViewportHeight after dragging up past collapse threshold = %.1f, want 0", got)
+	}
+	if fullDrawer := app.Find("id:asset-drawer").Bounds().Size.Height; fullDrawer <= initialDrawer+200 {
+		t.Fatalf("asset-drawer height when viewport hidden = %.1f, want > %.1f", fullDrawer, initialDrawer+200)
+	}
+
+	// 3. Dragging back down from 0 pt reopens the viewport preview.
+	app.Pan("id:assets-drawer-resize-handle", core.Point{Y: 90}, core.Point{Y: 180})
+	app.Settle()
+
+	if got := ed.AssetsViewportHeight(); got < 110 {
+		t.Fatalf("AssetsViewportHeight after dragging back down = %.1f, want >= 110", got)
+	}
+
+	// 4. Press collapse button: Asset Drawer collapses to 44 pt header, cards hide, viewport expands.
+	app.Press("id:asset-drawer-collapse")
+	app.Settle()
+
+	if !ed.AssetDrawerCollapsed() {
+		t.Fatal("expected AssetDrawerCollapsed() == true after pressing collapse button")
+	}
+	if dh := app.Find("id:asset-drawer").Bounds().Size.Height; dh > 46 {
+		t.Fatalf("collapsed asset-drawer height = %.1f, want <= 46", dh)
+	}
+	if app.Exists("id:asset-card-art-unused-icon-png") {
+		t.Fatal("asset cards should be hidden while asset-drawer is collapsed")
+	}
+	if vh := app.Find("id:editor-region-viewport").Bounds().Size.Height; vh <= grownVP {
+		t.Fatalf("viewport height when drawer collapsed = %.1f, want > %.1f", vh, grownVP)
+	}
+
+	// 5. Press collapse button again: Asset Drawer expands and cards return.
+	app.Press("id:asset-drawer-collapse")
+	app.Settle()
+
+	if ed.AssetDrawerCollapsed() {
+		t.Fatal("expected AssetDrawerCollapsed() == false after pressing expand button")
+	}
+	if !app.Exists("id:asset-card-art-unused-icon-png") {
+		t.Fatal("asset cards did not reappear after expanding asset-drawer")
+	}
+}

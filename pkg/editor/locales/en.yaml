@@ -470,6 +470,7 @@ strings:
   assetDrawer.badgeNotUsed: Not used
   assetDrawer.clearFilters: Clear filters
   assetDrawer.clipLabel: Clip {name}
+  assetDrawer.collapse: Collapse asset drawer
   assetDrawer.dimsClipsFrames: '{w} × {h} · {clips} clips · {frames} frames'
   assetDrawer.dimsFontCJKLatin: font · 中文 + Latin
   assetDrawer.dimsFontLatin: font · Latin
@@ -486,6 +487,7 @@ strings:
   assetDrawer.emptyFolderTitle: '{folder} is empty'
   assetDrawer.emptyMatchHint: Clear a filter to see more assets.
   assetDrawer.emptyMatchTitle: Nothing matches
+  assetDrawer.expand: Expand asset drawer
   assetDrawer.filterGenerated: Generated
   assetDrawer.filterMissing: Missing files
   assetDrawer.filterProposed: Proposed
@@ -540,6 +542,7 @@ strings:
   assetDrawer.projectFallback: project
   assetDrawer.proposedBannerSubtitle: · review import settings before keeping
   assetDrawer.replaceWithFile: Replace with a file
+  assetDrawer.resizeLabel: Resize viewport and asset drawer
   assetDrawer.revert: Revert
   assetDrawer.searchLabel: Filter assets by name or path
   assetDrawer.searchPlaceholder: Name or path

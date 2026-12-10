@@ -630,6 +630,37 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						ed.TriggerAssetGenerate()
 					},
 				},
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					_ = rev.Get()
+					cp := ed.Palette(cx)
+					collapsed := ed.AssetDrawerCollapsed()
+					icon := lucide.ChevronDown
+					label := ed.T("assetDrawer.collapse")
+					if collapsed {
+						icon = lucide.ChevronUp
+						label = ed.T("assetDrawer.expand")
+					}
+					return ui.Button{
+						TestID:  "asset-drawer-collapse",
+						Icon:    icon,
+						Label:   label,
+						Variant: ui.ButtonGhost,
+						Size:    ui.SizeSmall,
+						Color:   func() core.Color { return cp.Raised },
+						Tint:    func() core.Color { return cp.TextMuted },
+						Style: core.Style{
+							Width:        core.Pt(30),
+							Height:       core.Pt(30),
+							CornerRadius: 8,
+							BorderWidth:  1,
+							BorderColor:  cp.LineRaised,
+							FlexShrink:   core.NoShrink,
+						},
+						OnPress: func() {
+							ed.SetAssetDrawerCollapsed(!ed.AssetDrawerCollapsed())
+						},
+					}
+				}),
 			},
 		}
 	})
@@ -752,24 +783,49 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 			ed.report(err)
 		},
 		StyleFunc: func() core.Style {
+			_ = rev.Get()
 			p := ed.Palette(cx)
+			if ed.AssetDrawerCollapsed() {
+				return core.Style{
+					Height:     core.Pt(44),
+					FlexShrink: core.NoShrink,
+					Background: p.Panel,
+					Overflow:   core.Hidden,
+				}
+			}
 			return core.Style{
-				FlexGrow:    1,
-				FlexBasis:   core.Pt(0),
-				Background:  p.Panel,
-				Borders:     core.Edges{Top: 1},
-				BorderColor: p.Line,
-				Overflow:    core.Hidden,
+				FlexGrow:   1,
+				FlexBasis:  core.Pt(0),
+				Background: p.Panel,
+				Overflow:   core.Hidden,
 			}
 		},
 		Children: []core.Node{
 			header,
-			ui.ScrollView{
-				Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
-				EdgeColor: func() core.Color { return ed.Palette(cx).Panel },
-				Children:  []core.Node{gridBody},
+			core.Show{
+				When: func() bool {
+					_ = rev.Get()
+					return !ed.AssetDrawerCollapsed()
+				},
+				Then: func(cx *core.Scope) core.Node {
+					return core.View{
+						Style: core.Style{
+							FlexGrow:  1,
+							FlexBasis: core.Pt(0),
+							MinHeight: core.Pt(0),
+							Overflow:  core.Hidden,
+						},
+						Children: []core.Node{
+							ui.ScrollView{
+								Style:     core.Style{FlexGrow: 1, FlexBasis: core.Pt(0)},
+								EdgeColor: func() core.Color { return ed.Palette(cx).Panel },
+								Children:  []core.Node{gridBody},
+							},
+							footer,
+						},
+					}
+				},
 			},
-			footer,
 		},
 	}
 }

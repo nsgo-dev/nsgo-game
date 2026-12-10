@@ -2,6 +2,7 @@ package editor
 
 import (
 	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/dock"
 	"github.com/nsgo-dev/nsgo/base/dragdrop"
 	"github.com/nsgo-dev/nsgo/core"
@@ -198,6 +199,26 @@ func editorDockView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key string) core.Node {
 	switch key {
 	case PanelViewport:
+		splitStackRef := &core.Ref{}
+		vpRef := ed.focus.ctrl.rootRef(RegionViewport)
+		var assetsDragStartH core.Points
+		var assetsDragMaxH core.Points
+		applyAssetsSplitDrag := func(offset core.Points) {
+			raw := assetsDragStartH + offset
+			if raw < assetsViewportCollapseSnap {
+				ed.SetAssetsViewportHeight(0)
+				return
+			}
+			if assetsDragMaxH > 0 && raw > assetsDragMaxH+40 {
+				ed.SetAssetDrawerCollapsed(true)
+				return
+			}
+			clamped := max(minAssetsViewportHeight, raw)
+			if assetsDragMaxH > 0 {
+				clamped = min(clamped, assetsDragMaxH)
+			}
+			ed.SetAssetsViewportHeight(clamped)
+		}
 		return core.View{
 			TestID: "editor-center-column",
 			Style: core.Style{
@@ -210,6 +231,7 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 			},
 			Children: []core.Node{
 				core.View{
+					Ref: splitStackRef,
 					Style: core.Style{
 						FlexGrow:  1,
 						FlexBasis: core.Pt(0),
@@ -221,7 +243,7 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 						SceneTabsView(cx, ed, rev),
 						playReplayBannerView(ed, rev),
 						core.View{
-							Ref:    ed.focus.ctrl.rootRef(RegionViewport),
+							Ref:    vpRef,
 							TestID: "editor-region-viewport",
 							Role:   core.RoleRegion,
 							Label:  ed.T("region.viewport"),
@@ -240,15 +262,15 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 							},
 							StyleFunc: func() core.Style {
 								_ = rev.Get()
-								var base core.Style
-								if ed.LeftRailMode() == LeftRailAssets {
-									base = core.Style{
-										Height:     core.Pt(250),
+								var baseStyle core.Style
+								if ed.LeftRailMode() == LeftRailAssets && !ed.AssetDrawerCollapsed() {
+									baseStyle = core.Style{
+										Height:     core.Pt(ed.AssetsViewportHeight()),
 										FlexShrink: core.NoShrink,
 										Overflow:   core.Hidden,
 									}
 								} else {
-									base = core.Style{
+									baseStyle = core.Style{
 										FlexGrow:  1,
 										FlexBasis: core.Pt(0),
 										MinHeight: core.Pt(88),
@@ -256,9 +278,9 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 									}
 								}
 								if ed.focus.ctrl == nil {
-									return base
+									return baseStyle
 								}
-								return ed.focus.ctrl.regionOutlineStyle(RegionViewport, base)
+								return ed.focus.ctrl.regionOutlineStyle(RegionViewport, baseStyle)
 							},
 							Children: []core.Node{
 								ViewportView(cx, ed, rev),
@@ -286,6 +308,76 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 										}
 									},
 								},
+							},
+						},
+						core.Show{
+							When: func() bool {
+								_ = rev.Get()
+								return ed.LeftRailMode() == LeftRailAssets
+							},
+							Then: func(cx *core.Scope) core.Node {
+								return core.View{
+									StyleFunc: func() core.Style {
+										p := ed.Palette(cx)
+										return core.Style{
+											Height:         core.Pt(8),
+											FlexShrink:     core.NoShrink,
+											Position:       core.Relative,
+											AlignItems:     core.AlignCenter,
+											JustifyContent: core.JustifyCenter,
+											Background:     p.Panel,
+											Borders:        core.Edges{Top: 1},
+											BorderColor:    p.Line,
+										}
+									},
+									Children: []core.Node{
+										core.View{
+											PointerEvents: core.PointerEventsNone,
+											StyleFunc: func() core.Style {
+												return core.Style{
+													Width:        core.Pt(32),
+													Height:       core.Pt(3),
+													CornerRadius: 1.5,
+													Background:   ed.Palette(cx).LineRaised,
+												}
+											},
+										},
+										ui.ResizeHandle{
+											TestID:    "assets-drawer-resize-handle",
+											Axis:      base.Vertical,
+											Edge:      base.HandleLeading,
+											Thickness: 8,
+											Label:     ed.T("assetDrawer.resizeLabel"),
+											StyleFunc: func() core.Style {
+												p := ed.Palette(cx)
+												return core.Style{
+													Background: core.Transparent,
+													GroupStyle: &core.GroupStyle{
+														Hover:  &core.Style{Background: p.Accent.Edge, Height: core.Pt(2)},
+														Active: &core.Style{Background: p.Accent.Edge, Height: core.Pt(2)},
+													},
+												}
+											},
+											OnDragStart: func() {
+												if b, ok := vpRef.Bounds(); ok && (b.Size.Height > 0 || ed.AssetsViewportHeight() == 0) {
+													assetsDragStartH = b.Size.Height
+												} else {
+													assetsDragStartH = ed.AssetsViewportHeight()
+												}
+												if sb, ok := splitStackRef.Bounds(); ok && sb.Size.Height > 0 {
+													assetsDragMaxH = max(minAssetsViewportHeight, sb.Size.Height-32-minAssetDrawerHeight)
+												} else {
+													assetsDragMaxH = 560
+												}
+											},
+											OnDragMove: applyAssetsSplitDrag,
+											OnDragEnd:  applyAssetsSplitDrag,
+											OnDoublePress: func() {
+												ed.ResetAssetsSplit()
+											},
+										},
+									},
+								}
 							},
 						},
 						core.Show{
