@@ -413,21 +413,53 @@ func (c *Catalog) ApplyStringTable(t *StringTable) error {
 
 func (c *Catalog) applyStringTable(t *StringTable, validated bool) error {
 	if !validated {
-		if err := ValidateStringTable(t); err != nil {
-			return err
+		if t == nil {
+			return errors.New("l10n: nil string table")
+		}
+		switch t.Version {
+		case StringTableVersion:
+		case 0:
+			return loaderr.Errorf("version", fixVersion, "l10n: string table is missing version (want %d)", StringTableVersion)
+		default:
+			return loaderr.Errorf("version", fixVersion, "l10n: unsupported string table version %d (want %d)", t.Version, StringTableVersion)
+		}
+		if err := checkCanonicalLocale(t.Locale); err != nil {
+			return loaderr.Errorf("locale", fixLocale, "l10n: string table locale: %w", err)
 		}
 	}
 	incoming := make(map[string]entry, len(t.Strings)+len(t.Plurals))
 	for k, v := range t.Strings {
+		if !validated {
+			if err := checkStringTableKey(k); err != nil {
+				return ValidateStringTable(t)
+			}
+		}
 		pm, err := parseMessageIfComplex(v)
 		if err != nil {
+			if !validated {
+				return ValidateStringTable(t)
+			}
 			return loaderr.Errorf(loaderr.Path("strings", k), fixMessageTemplate, "l10n: string table strings %q: %w", k, err)
 		}
 		incoming[k] = entry{text: v, parsed: pm}
 	}
 	for k, forms := range t.Plurals {
+		if !validated {
+			if err := checkStringTableKey(k); err != nil {
+				return ValidateStringTable(t)
+			}
+			if _, dup := t.Strings[k]; dup {
+				return ValidateStringTable(t)
+			}
+			if forms == (PluralForms{}) {
+				return ValidateStringTable(t)
+			}
+		}
 		pp, err := parsePluralFormsIfComplex(forms)
 		if err != nil {
+			if !validated {
+				return ValidateStringTable(t)
+			}
 			return loaderr.Errorf(loaderr.Path("plurals", k), fixMessageTemplate, "l10n: string table plural %q: %w", k, err)
 		}
 		incoming[k] = entry{plural: &pluralEntry{forms: forms, parsed: pp}}
@@ -443,10 +475,12 @@ func (c *Catalog) applyStringTable(t *StringTable, validated bool) error {
 	}); err != nil {
 		return err
 	}
-	tbl := c.tableLocked(t.Locale)
-	for k, e := range incoming {
-		tbl[k] = e
+	if c.tables[t.Locale] == nil {
+		c.tables[t.Locale] = incoming
+		return nil
 	}
+	tbl := c.tables[t.Locale]
+	maps.Copy(tbl, incoming)
 	return nil
 }
 

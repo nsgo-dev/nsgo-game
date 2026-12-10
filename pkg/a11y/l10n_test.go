@@ -567,3 +567,13 @@ func TestLoadDefaultCatalogAndOverrides(t *testing.T) {
 		t.Fatalf("expected Han runes in %q", zhText.DefaultLabel)
 	}
 }
+
+func BenchmarkDefaultCatalog(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		cat := a11y.DefaultCatalog()
+		if cat == nil {
+			b.Fatal("nil catalog")
+		}
+	}
+}

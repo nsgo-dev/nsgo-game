@@ -4,12 +4,41 @@ import (
 	"embed"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/l10n"
 )
 
 //go:embed locales/en.yaml locales/zh.yaml
 var embeddedLocalesFS embed.FS
+
+var (
+	defaultA11yTablesOnce sync.Once
+	defaultA11yTables     []*l10n.StringTable
+	defaultA11yTablesErr  error
+)
+
+func loadEmbeddedA11yTables() ([]*l10n.StringTable, error) {
+	defaultA11yTablesOnce.Do(func() {
+		names := []string{"locales/en.yaml", "locales/zh.yaml"}
+		tables := make([]*l10n.StringTable, 0, len(names))
+		for _, name := range names {
+			data, err := embeddedLocalesFS.ReadFile(name)
+			if err != nil {
+				defaultA11yTablesErr = fmt.Errorf("a11y: read %s: %w", name, err)
+				return
+			}
+			tbl, err := l10n.ParseYAML(data)
+			if err != nil {
+				defaultA11yTablesErr = fmt.Errorf("a11y: parse %s: %w", name, err)
+				return
+			}
+			tables = append(tables, tbl)
+		}
+		defaultA11yTables = tables
+	})
+	return defaultA11yTables, defaultA11yTablesErr
+}
 
 // Documented localization keys read by MenuTextFromCatalog,
 // MenuTextFromLocalizer, CaptionStyleFromCatalog, and CaptionStyleFromLocalizer.
@@ -112,13 +141,13 @@ func LoadDefaultCatalog(cat *l10n.Catalog) error {
 	if cat == nil {
 		return fmt.Errorf("a11y: nil catalog")
 	}
-	for _, name := range []string{"locales/en.yaml", "locales/zh.yaml"} {
-		data, err := embeddedLocalesFS.ReadFile(name)
-		if err != nil {
-			return fmt.Errorf("a11y: read %s: %w", name, err)
-		}
-		if err := cat.LoadYAML(data); err != nil {
-			return fmt.Errorf("a11y: parse %s: %w", name, err)
+	tables, err := loadEmbeddedA11yTables()
+	if err != nil {
+		return err
+	}
+	for _, tbl := range tables {
+		if err := cat.ApplyStringTable(tbl); err != nil {
+			return fmt.Errorf("a11y: apply %s: %w", tbl.Locale, err)
 		}
 	}
 	return nil

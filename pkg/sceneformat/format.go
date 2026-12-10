@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nsgo-dev/game/internal/csgpoly"
 	"github.com/nsgo-dev/game/internal/yamlzero"
@@ -1972,16 +1973,36 @@ func (e *FieldError) Error() string { return e.Err.Error() }
 // Unwrap returns Err.
 func (e *FieldError) Unwrap() error { return e.Err }
 
-var smallItoaTable = func() [1024]string {
-	var t [1024]string
-	for i := range t {
-		t[i] = strconv.Itoa(i)
+var (
+	smallItoaOnce  sync.Once
+	smallItoaTable [1024]string
+)
+
+func initSmallItoa() {
+	var buf [3004]byte
+	pos := 0
+	for i := 100; i < len(smallItoaTable); i++ {
+		next := strconv.AppendInt(buf[pos:pos], int64(i), 10)
+		pos += len(next)
 	}
-	return t
-}()
+	all := string(buf[:pos])
+	off := 0
+	for i := 100; i < len(smallItoaTable); i++ {
+		n := 3
+		if i >= 1000 {
+			n = 4
+		}
+		smallItoaTable[i] = all[off : off+n]
+		off += n
+	}
+}
 
 func smallItoa(i int) string {
+	if uint(i) < 100 {
+		return strconv.Itoa(i)
+	}
 	if uint(i) < uint(len(smallItoaTable)) {
+		smallItoaOnce.Do(initSmallItoa)
 		return smallItoaTable[i]
 	}
 	return strconv.Itoa(i)

@@ -16,11 +16,31 @@ var (
 	defaultEditorCatalogOnce sync.Once
 	defaultEditorCatalogVal  *l10n.Catalog
 	defaultEditorZhOnce      sync.Once
+	embeddedTableOnce        [2]sync.Once
+	embeddedTables           [2]*l10n.StringTable
+	embeddedTableErr         [2]error
 )
+
+func loadEmbeddedTable(idx int, name string) (*l10n.StringTable, error) {
+	embeddedTableOnce[idx].Do(func() {
+		data, err := embeddedLocalesFS.ReadFile(name)
+		if err != nil {
+			embeddedTableErr[idx] = fmt.Errorf("read %s: %w", name, err)
+			return
+		}
+		tbl, err := l10n.ParseYAML(data)
+		if err != nil {
+			embeddedTableErr[idx] = fmt.Errorf("parse %s: %w", name, err)
+			return
+		}
+		embeddedTables[idx] = tbl
+	})
+	return embeddedTables[idx], embeddedTableErr[idx]
+}
 
 func getDefaultEditorCatalog() *l10n.Catalog {
 	defaultEditorCatalogOnce.Do(func() {
-		cat, err := loadEmbeddedCatalogLocales("locales/en.yaml")
+		cat, err := loadEmbeddedCatalogLocales(0)
 		if err != nil {
 			panic("editor: load embedded locales: " + err.Error())
 		}
@@ -33,7 +53,7 @@ func ensureDefaultEditorLocale(loc string) *l10n.Catalog {
 	cat := getDefaultEditorCatalog()
 	if loc == "zh" || strings.HasPrefix(loc, "zh-") {
 		defaultEditorZhOnce.Do(func() {
-			if err := loadEmbeddedLocaleInto(cat, "locales/zh.yaml"); err != nil {
+			if err := loadEmbeddedLocaleInto(cat, 1); err != nil {
 				panic("editor: load embedded locales: " + err.Error())
 			}
 		})
@@ -41,21 +61,23 @@ func ensureDefaultEditorLocale(loc string) *l10n.Catalog {
 	return cat
 }
 
-func loadEmbeddedLocaleInto(cat *l10n.Catalog, name string) error {
-	data, err := embeddedLocalesFS.ReadFile(name)
+var embeddedLocaleFiles = [2]string{"locales/en.yaml", "locales/zh.yaml"}
+
+func loadEmbeddedLocaleInto(cat *l10n.Catalog, idx int) error {
+	tbl, err := loadEmbeddedTable(idx, embeddedLocaleFiles[idx])
 	if err != nil {
-		return fmt.Errorf("read %s: %w", name, err)
+		return err
 	}
-	if err := cat.LoadYAML(data); err != nil {
-		return fmt.Errorf("parse %s: %w", name, err)
+	if err := cat.ApplyStringTable(tbl); err != nil {
+		return fmt.Errorf("apply %s: %w", embeddedLocaleFiles[idx], err)
 	}
 	return nil
 }
 
-func loadEmbeddedCatalogLocales(names ...string) (*l10n.Catalog, error) {
+func loadEmbeddedCatalogLocales(indices ...int) (*l10n.Catalog, error) {
 	cat := l10n.NewCatalog("en")
-	for _, name := range names {
-		if err := loadEmbeddedLocaleInto(cat, name); err != nil {
+	for _, idx := range indices {
+		if err := loadEmbeddedLocaleInto(cat, idx); err != nil {
 			return nil, err
 		}
 	}
@@ -63,7 +85,7 @@ func loadEmbeddedCatalogLocales(names ...string) (*l10n.Catalog, error) {
 }
 
 func loadEmbeddedCatalog() (*l10n.Catalog, error) {
-	return loadEmbeddedCatalogLocales("locales/en.yaml", "locales/zh.yaml")
+	return loadEmbeddedCatalogLocales(0, 1)
 }
 
 // DefaultCatalog returns a copy of the editor's built-in localization catalog (English and Simplified Chinese).

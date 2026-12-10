@@ -146,7 +146,11 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 	}
 
 	a := &Atlas{Image: img, PageWidth: file.Meta.Size.W, PageHeight: file.Meta.Size.H, Frames: make(map[string]Frame, len(frames))}
-	ordered := make([]Frame, len(frames))
+	var ordered []Frame
+	needOrdered := len(file.Meta.Slices) > 0 || len(file.Meta.FrameTags) > 0
+	if needOrdered {
+		ordered = make([]Frame, len(frames))
+	}
 	for i, f := range frames {
 		if f.Rotated {
 			return nil, loaderr.Errorf(loaderr.Join(framePath(frames, i, byName), "rotated"), "export the atlas with rotation off", "frame %q is rotated", f.Name)
@@ -193,7 +197,9 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 			}
 		}
 		a.Frames[f.Name] = fr
-		ordered[i] = fr
+		if needOrdered {
+			ordered[i] = fr
+		}
 	}
 
 	// Process Aseprite meta.slices before building Animations so AnimationFrame copies inherit slice pivot points.
@@ -337,7 +343,11 @@ func atlasFrames(raw json.RawMessage) ([]packedFrame, bool, error) {
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return nil, false, loaderr.Errorf("frames", fixFrames, "frames are neither an array nor an object")
 	}
-	var frames []packedFrame
+	est := bytes.Count(raw, []byte(`"frame"`))
+	if est < 4 {
+		est = 4
+	}
+	frames := make([]packedFrame, 0, est)
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
@@ -357,52 +367,68 @@ func atlasFrames(raw json.RawMessage) ([]packedFrame, bool, error) {
 
 // tagOrder returns the frames, from and to included, that an Aseprite tag plays, in order: once round for a tag that loops (repeat 0), or all of it for one that plays repeat times. A ping-pong tag counts each way through as a repeat, as Aseprite does, and never shows the frame it turns at twice in a row.
 func tagOrder(from, to int, direction string, repeat int) ([]int, error) {
-	forward := func(skip int) []int {
-		var s []int
-		for n := from + skip; n <= to; n++ {
-			s = append(s, n)
-		}
-		return s
-	}
-	backward := func(skip int) []int {
-		var s []int
-		for n := to - skip; n >= from; n-- {
-			s = append(s, n)
-		}
-		return s
-	}
-	var passes [2]func(skip int) []int
+	var startDir, secondDir int
 	pingPong := false
 	switch direction {
 	case "", "forward":
-		passes = [2]func(int) []int{forward, forward}
+		startDir, secondDir = 1, 1
 	case "reverse":
-		passes = [2]func(int) []int{backward, backward}
+		startDir, secondDir = -1, -1
 	case "pingpong":
-		passes = [2]func(int) []int{forward, backward}
+		startDir, secondDir = 1, -1
 		pingPong = true
 	case "pingpong_reverse":
-		passes = [2]func(int) []int{backward, forward}
+		startDir, secondDir = -1, 1
 		pingPong = true
 	default:
 		return nil, fmt.Errorf("unknown direction %q", direction)
 	}
+	appendPass := func(dst []int, dir, skip, dropEnd int) []int {
+		if dir > 0 {
+			for n := from + skip; n <= to-dropEnd; n++ {
+				dst = append(dst, n)
+			}
+		} else {
+			for n := to - skip; n >= from+dropEnd; n-- {
+				dst = append(dst, n)
+			}
+		}
+		return dst
+	}
+	span := to - from + 1
 	if repeat == 0 {
 		if !pingPong || from == to {
-			return passes[0](0), nil
+			order := make([]int, 0, span)
+			return appendPass(order, startDir, 0, 0), nil
 		}
 		// The way back leaves out both ends: the loop starts over on the first.
-		back := passes[1](1)
-		return append(passes[0](0), back[:len(back)-1]...), nil
+		order := make([]int, 0, span+max(0, span-2))
+		order = appendPass(order, startDir, 0, 0)
+		return appendPass(order, secondDir, 1, 1), nil
 	}
-	order := passes[0](0)
+	totalCap := span
+	if repeat > 1 {
+		if pingPong {
+			if from < to {
+				totalCap += (repeat - 1) * (span - 1)
+			}
+		} else {
+			totalCap *= repeat
+		}
+	}
+	order := make([]int, 0, totalCap)
+	order = appendPass(order, startDir, 0, 0)
 	for i := 1; i < repeat; i++ {
 		if pingPong {
 			if from < to {
-				order = append(order, passes[i%2](1)...)
+				dir := startDir
+				if i%2 == 1 {
+					dir = secondDir
+				}
+				order = appendPass(order, dir, 1, 0)
 			}
 		} else {
-			order = append(order, passes[0](0)...)
+			order = appendPass(order, startDir, 0, 0)
 		}
 	}
 	return order, nil
@@ -410,11 +436,24 @@ func tagOrder(from, to int, direction string, repeat int) ([]int, error) {
 
 // looseNumber reads a number that an export may write as a JSON number or a string, as meta.scale and a tag's repeat are.
 func looseNumber(raw json.RawMessage) (float64, error) {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
+	b := bytes.TrimSpace(raw)
+	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+		inner := b[1 : len(b)-1]
+		if bytes.IndexByte(inner, '\\') < 0 {
+			return strconv.ParseFloat(string(inner), 64)
+		}
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return 0, err
+		}
 		return strconv.ParseFloat(s, 64)
 	}
+	if len(b) > 0 && (b[0] == '-' || (b[0] >= '0' && b[0] <= '9')) {
+		if n, err := strconv.ParseFloat(string(b), 64); err == nil {
+			return n, nil
+		}
+	}
 	var n float64
-	err := json.Unmarshal(raw, &n)
+	err := json.Unmarshal(b, &n)
 	return n, err
 }

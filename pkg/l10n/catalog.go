@@ -187,10 +187,12 @@ func (c *Catalog) LoadJSON(locale string, data []byte) error {
 	}); err != nil {
 		return loaderr.Locate(err, "", data, fixCyclicReference)
 	}
-	tbl := c.tableLocked(loc)
-	for k, v := range parsed {
-		tbl[k] = v
+	if c.tables[loc] == nil {
+		c.tables[loc] = parsed
+		return nil
 	}
+	tbl := c.tables[loc]
+	maps.Copy(tbl, parsed)
 	return nil
 }
 
