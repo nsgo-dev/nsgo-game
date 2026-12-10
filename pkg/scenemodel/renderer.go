@@ -3676,6 +3676,14 @@ func sanitizeUVTransform(t render3d.UVTransform) render3d.UVTransform {
 	return t
 }
 
+// ObjectColor returns the linear RGB color Renderer multiplies d's parts' base colors by: the modulate of its object and every ancestor object, times the object's selfModulate and tint, read from the live documents. It reports false when the color is white, so the base colors are drawn as they are.
+func (d *Drawable) ObjectColor() (math3d.Vec3, bool) {
+	if d == nil {
+		return math3d.Vec3{}, false
+	}
+	return objectColor(d.Node)
+}
+
 // objectColor returns the linear RGB color that the object owning node n multiplies its parts' base colors by, read from the live documents so an edit or animation shows on the next PrepareScene: the modulate of the owner and every ancestor object, times the owner's selfModulate and tint, composed in sRGB as sceneformat composes a sprite's color and then converted to linear light as MaterialFromFile converts a material file's base color. The owner is the nearest node at or above n whose UserData is a *sceneformat.ObjectDoc, so the nodes made for a model's nodes and a grid map's tiles take their object's color. The alpha channels are ignored. It reports false when the color is white, leaving the base color untouched.
 func objectColor(n *scene3d.Node) (math3d.Vec3, bool) {
 	for n != nil {

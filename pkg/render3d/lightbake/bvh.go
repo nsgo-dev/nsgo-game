@@ -34,7 +34,9 @@ type bvhTriangle struct {
 	doubleSided bool
 	// alphaTested marks a triangle whose material is alpha masked or blended, which rays pass through where BVH.alpha says so.
 	alphaTested bool
-	origIdx     int
+	// effect marks a triangle whose material blends with a lighter, multiply or screen mode: like the rasterizer's blended parts it casts no shadow, RenderCamera composites it over what lies behind it, and bakes see through it.
+	effect  bool
+	origIdx int
 }
 
 type bvhNode struct {
@@ -51,6 +53,8 @@ type BVH struct {
 	nodes    []bvhNode
 	// alpha lets rays through alphaTested triangles; nil treats every triangle as opaque.
 	alpha *alphaTester
+	// seeThroughEffects makes Intersect skip effect triangles, as bakes do; Occluded always skips them.
+	seeThroughEffects bool
 	// maps and triData are the per-material textures and per-triangle attributes the tracer reads beyond geometry (see surfaceMaps), kept here so a probe grid baked over this BVH reads them too; maps is nil when no material needs any.
 	maps    []*cameraMaps
 	triData cameraTriData
@@ -318,6 +322,9 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
 				if d, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, bestT); ok {
+					if b.leafTris[i].effect && b.seeThroughEffects {
+						continue
+					}
 					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {
 						continue
 					}
@@ -405,6 +412,9 @@ func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
 				if _, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, tMax); ok {
+					if b.leafTris[i].effect {
+						continue
+					}
 					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {
 						continue
 					}

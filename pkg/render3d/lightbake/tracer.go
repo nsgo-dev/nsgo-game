@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
 // Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) times the base color, its emission and its alpha, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does, and also reads the fields documented as RenderCamera only.
@@ -55,6 +56,8 @@ type Material struct {
 	VertexColors bool
 	// TransmissionTexture is an optional linear image whose red channel multiplies Transmission, as glTF's transmissionTexture. RenderCamera only.
 	TransmissionTexture image.Image
+	// Blend is how a blended surface (AlphaMode render3d.AlphaBlend) mixes with what lies behind it, as the rasterizer draws a material's blend: scenemodel.MaterialBlendNormal (the zero value) by its alpha as above; MaterialBlendAdd adds the surface's color times its alpha, MaterialBlendMultiply multiplies what lies behind by its color, and MaterialBlendScreen lightens what lies behind by it. RenderCamera composites the three over what the ray reaches beyond the surface; like the rasterizer's blended parts they cast no shadow, and bakes see through them.
+	Blend scenemodel.MaterialBlend
 	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
 	Triplanar bool
 }
@@ -472,6 +475,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 			tri.matIdx = i
 			tri.doubleSided = sm.Material.DoubleSided
 			tri.alphaTested = ma.alphaTested()
+			tri.effect = sm.Material.isEffect()
 			tri.origIdx = len(bvhTris)
 			surf.addTri(&ma, len(bvhTris), idx)
 			bvhTris = append(bvhTris, tri)
@@ -487,6 +491,7 @@ func Bake(scene *Scene, opts Options) (*LowLevelBakeResult, error) {
 
 	bvh := buildBVH(bvhTris)
 	surf.attach(bvh)
+	bvh.seeThroughEffects = true
 	emissives, totalEmissiveFlux := buildEmissiveTable(bvhTris, materials, false)
 
 	// 4. Rasterize static triangles into per-atlas texel G-buffers.

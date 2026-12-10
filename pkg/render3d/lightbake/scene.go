@@ -75,6 +75,7 @@ func BakeScene(doc *sceneformat.SceneDoc, resolver scenemodel.ModelResolver, sce
 			partIdx := partCounters[d.Object]
 			partCounters[d.Object] = partIdx + 1
 			mat := partMaterial(p)
+			applyObjectColor(&mat, d)
 			if err := decodeKTX2Textures(&mat, p, ktx2Cache); err != nil {
 				return nil, fmt.Errorf("lightbake: object %q part %d: %w", d.Object, partIdx, err)
 			}
@@ -375,9 +376,25 @@ func partMaterial(p *scenemodel.Part) Material {
 		mat.Samplers.Transmission = sampler(t)
 	}
 	mat.Triplanar = p.Material.Triplanar
+	// Renderer applies a blend mode to blended parts only, and draws transmissive ones with normal blending whatever it says.
+	if p.Material.AlphaMode == render3d.AlphaBlend && !(p.Material.Transmission > 0 && !p.Material.Unlit) {
+		mat.Blend = p.Material.Blend
+	}
 	// Renderer draws COLOR_0 unless the part is transmissive or has a custom shader (scenemodel's drawsVertexColors).
 	mat.VertexColors = len(p.VertexColors) > 0 && !(p.Material.Transmission > 0 && !p.Material.Unlit) && p.Material.Shader == nil
 	return mat
+}
+
+// applyObjectColor multiplies mat's base color by d's object color (its tint, selfModulate and the modulate of it and its ancestors), as Renderer does.
+func applyObjectColor(mat *Material, d *scenemodel.Drawable) {
+	if c, ok := d.ObjectColor(); ok {
+		mat.BaseColor = math3d.Vec3{X: mat.BaseColor.X * c.X, Y: mat.BaseColor.Y * c.Y, Z: mat.BaseColor.Z * c.Z}
+	}
+}
+
+// isEffect reports whether m blends with a lighter, multiply or screen mode.
+func (m *Material) isEffect() bool {
+	return m.AlphaMode == render3d.AlphaBlend && m.Blend != scenemodel.MaterialBlendNormal
 }
 
 // decodeKTX2Textures fills in the images of mat's textures that p's material holds as KTX2 containers, which have no decoded Image, by decoding each container's base level through cache. It names the texture in its error rather than leave the material untextured.

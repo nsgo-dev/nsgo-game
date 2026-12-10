@@ -128,6 +128,8 @@ type cameraMaps struct {
 	alphaMode                                  render3d.AlphaMode
 	alpha, alphaCutoff                         float32
 	hasTextures, hasAlpha, flipsU, flipsV      bool
+	// effect is set for a lighter, multiply or screen blend (see Material.Blend).
+	effect bool
 	// vertexColors multiplies the base color and alpha by the mesh's interpolated LinearColors.
 	vertexColors bool
 	// triplanar samples every map by object-space box projection instead of UV0; normalMatrix takes its blended object-space normal to world space.
@@ -182,6 +184,7 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 		}
 	}
 	cm.hasAlpha = m.AlphaMode == render3d.AlphaMask || m.AlphaMode == render3d.AlphaBlend
+	cm.effect = m.isEffect()
 	cm.hasTextures = cm.base != nil || cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
 	if !cm.hasTextures && !cm.hasAlpha {
 		return nil
@@ -394,8 +397,11 @@ func (cm *cameraMaps) opacity(tc *texCoord, va float32) float32 {
 	return a
 }
 
-// passes reports whether a ray crosses a surface of this material at tc, with vertex alpha va, without hitting it: below the cutoff for a masked material, or with probability 1 - alpha, decided by hash, for a blended one.
+// passes reports whether a ray crosses a surface of this material at tc, with vertex alpha va, without hitting it: below the cutoff for a masked material, or with probability 1 - alpha, decided by hash, for a blended one. A ray always hits an effect surface, which RenderCamera composites instead.
 func (cm *cameraMaps) passes(tc *texCoord, va, hash float32) bool {
+	if cm.effect {
+		return false
+	}
 	a := cm.opacity(tc, va)
 	if cm.alphaMode == render3d.AlphaMask {
 		return a < cm.alphaCutoff
