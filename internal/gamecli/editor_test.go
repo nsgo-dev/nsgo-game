@@ -490,6 +490,13 @@ createDone:
 			}
 		}
 		goCmd("mod", "edit", "-replace="+gameModule+"="+gameDir, "-tool="+gameTool)
+		// The starter's go.mod.tmpl pins the released NSGo, which may differ from this checkout's, and resolving the replaced game module loads the go.mod of every module the starter requires. Bring over this checkout's go.sum and download what the module cache lacks, as go get -tool would have, the same way TestNewProjectBuildsAndPassesItsTests does; with a warm cache this reads only the cache.
+		mergeGoSum(t, filepath.Join(createdDir, "go.sum"), filepath.Join(gameDir, "go.sum"))
+		download := exec.Command("go", "mod", "download")
+		download.Dir, download.Env = createdDir, append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS="+strings.TrimSpace(os.Getenv("GOFLAGS")+" -mod=mod"))
+		if out, err := download.CombinedOutput(); err != nil {
+			t.Fatalf("go mod download in created starter: %v\n%s", err, out)
+		}
 		goCmd("tool", "nsgo", "test", "./...")
 	}
 
