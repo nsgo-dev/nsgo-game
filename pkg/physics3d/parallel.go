@@ -3,7 +3,8 @@ package physics3d
 import (
 	"math"
 	"runtime"
-	"sync"
+
+	"github.com/nsgo-dev/game/internal/workpool"
 )
 
 type manifoldSpan3D struct {
@@ -46,10 +47,30 @@ type parallelSolverScratch3D struct {
 	spanPool     []manifoldSpan3D
 	jointPool    []int
 	islands      []islandSpan3D
-	wg           *sync.WaitGroup
+	workerRanges []islandRange3D
+	dispatch     worldWorkerDispatch3D
+	velocityPass bool
 	contacts     []solverContact
 	iters        int
 	dtSec        float32
+}
+
+type islandRange3D struct {
+	lo, hi int
+}
+
+type worldWorkerDispatch3D struct {
+	w *World
+}
+
+func (d *worldWorkerDispatch3D) RunTask(wid int) {
+	ps := &d.w.parallel
+	r := ps.workerRanges[wid]
+	if ps.velocityPass {
+		d.w.runVelocityIslandRange(r.lo, r.hi)
+	} else {
+		d.w.runPositionIslandRange(r.lo, r.hi)
+	}
 }
 
 func (w *World) prepareManifoldBlocks(contacts []solverContact) []manifoldSpan3D {
@@ -809,10 +830,7 @@ func (w *World) buildSolverIslands3D(contacts []solverContact) int {
 	return numIslands
 }
 
-func (w *World) runVelocityIslandRange(lo, hi int, done bool) {
-	if done {
-		defer w.parallel.wg.Done()
-	}
+func (w *World) runVelocityIslandRange(lo, hi int) {
 	ps := &w.parallel
 	contacts := ps.contacts
 	blocks := ps.blocks
@@ -837,10 +855,7 @@ func (w *World) runVelocityIslandRange(lo, hi int, done bool) {
 	}
 }
 
-func (w *World) runPositionIslandRange(lo, hi int, done bool) {
-	if done {
-		defer w.parallel.wg.Done()
-	}
+func (w *World) runPositionIslandRange(lo, hi int) {
 	ps := &w.parallel
 	contacts := ps.contacts
 	iters := ps.iters
@@ -862,9 +877,6 @@ func (w *World) runPositionIslandRange(lo, hi int, done bool) {
 
 func (w *World) dispatchIslands3D(numIslands int, velocity bool) {
 	ps := &w.parallel
-	if ps.wg == nil {
-		ps.wg = new(sync.WaitGroup)
-	}
 	maxWorkers := max(64, runtime.GOMAXPROCS(0)*2)
 	numWorkers := min(w.Workers, min(numIslands, maxWorkers))
 	// Partition islands into contiguous balanced ranges so adjacent bodies in
@@ -873,6 +885,11 @@ func (w *World) dispatchIslands3D(numIslands int, velocity bool) {
 	for k := range numIslands {
 		is := &ps.islands[k]
 		totalWeight += max(1, (is.spanEnd-is.spanStart)+(is.jointEnd-is.jointStart))
+	}
+	if cap(ps.workerRanges) < numWorkers {
+		ps.workerRanges = make([]islandRange3D, numWorkers)
+	} else {
+		ps.workerRanges = ps.workerRanges[:numWorkers]
 	}
 	start := 0
 	for wid := range numWorkers {
@@ -889,24 +906,12 @@ func (w *World) dispatchIslands3D(numIslands int, velocity bool) {
 			}
 			totalWeight -= acc
 		}
-		lo, hi := start, end
+		ps.workerRanges[wid] = islandRange3D{lo: start, hi: end}
 		start = end
-		if wid == numWorkers-1 {
-			if velocity {
-				w.runVelocityIslandRange(lo, hi, false)
-			} else {
-				w.runPositionIslandRange(lo, hi, false)
-			}
-		} else {
-			ps.wg.Add(1)
-			if velocity {
-				go w.runVelocityIslandRange(lo, hi, true)
-			} else {
-				go w.runPositionIslandRange(lo, hi, true)
-			}
-		}
 	}
-	ps.wg.Wait()
+	ps.velocityPass = velocity
+	ps.dispatch.w = w
+	workpool.Run(numWorkers, numWorkers, &ps.dispatch)
 }
 
 func (w *World) solveVelocityParallel(numIslands int, contacts []solverContact, iters int, dtSec float32) {

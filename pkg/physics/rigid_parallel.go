@@ -2,7 +2,8 @@ package physics
 
 import (
 	"runtime"
-	"sync"
+
+	"github.com/nsgo-dev/game/internal/workpool"
 )
 
 type rigidWorkerState struct {
@@ -73,8 +74,22 @@ type rigidParallelScratch struct {
 
 	islands      []rigidIslandSpan
 	workerStates []rigidWorkerState
-	wg           *sync.WaitGroup
+	workerRanges []rigidIslandRange
+	dispatch     rigidWorkerDispatch
 	ctx          rigidParallelCtx
+}
+
+type rigidIslandRange struct {
+	lo, hi int
+}
+
+type rigidWorkerDispatch struct {
+	w *RigidWorld
+}
+
+func (d *rigidWorkerDispatch) RunTask(wid int) {
+	r := d.w.scratch.parallel.workerRanges[wid]
+	d.w.runIslandWorkerRange(wid, r.lo, r.hi)
 }
 
 func resetIntSlice(s []int, n, fill int) []int {
@@ -902,11 +917,8 @@ func (w *RigidWorld) solveIslandRelax(sp *rigidIslandSpan, sub int, ws *jointTre
 	}
 }
 
-func (w *RigidWorld) runIslandWorkerRange(wid, lo, hi int, done bool) {
+func (w *RigidWorld) runIslandWorkerRange(wid, lo, hi int) {
 	ps := &w.scratch.parallel
-	if done {
-		defer ps.wg.Done()
-	}
 	ws := &ps.workerStates[wid]
 	switch ps.ctx.mode {
 	case rigidParallelAllSubsteps:
@@ -928,15 +940,17 @@ func (w *RigidWorld) runIslandWorkerRange(wid, lo, hi int, done bool) {
 
 func (w *RigidWorld) dispatchIslands2D(numIslands, numWorkers int, mode rigidParallelMode, sub int) {
 	ps := &w.scratch.parallel
-	if ps.wg == nil {
-		ps.wg = new(sync.WaitGroup)
-	}
 	ps.ctx.mode = mode
 	ps.ctx.sub = sub
 	totalWeight := 0
 	for k := range numIslands {
 		is := &ps.islands[k]
 		totalWeight += max(1, (is.manifoldEnd-is.manifoldStart)+(is.jointEnd-is.jointStart))
+	}
+	if cap(ps.workerRanges) < numWorkers {
+		ps.workerRanges = make([]rigidIslandRange, numWorkers)
+	} else {
+		ps.workerRanges = ps.workerRanges[:numWorkers]
 	}
 	start := 0
 	for wid := range numWorkers {
@@ -953,16 +967,11 @@ func (w *RigidWorld) dispatchIslands2D(numIslands, numWorkers int, mode rigidPar
 			}
 			totalWeight -= acc
 		}
-		lo, hi := start, end
+		ps.workerRanges[wid] = rigidIslandRange{lo: start, hi: end}
 		start = end
-		if wid == numWorkers-1 {
-			w.runIslandWorkerRange(wid, lo, hi, false)
-		} else {
-			ps.wg.Add(1)
-			go w.runIslandWorkerRange(wid, lo, hi, true)
-		}
 	}
-	ps.wg.Wait()
+	ps.dispatch.w = w
+	workpool.Run(numWorkers, numWorkers, &ps.dispatch)
 }
 
 // solveSubstepsParallel solves independent islands in parallel across up to
