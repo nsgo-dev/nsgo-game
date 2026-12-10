@@ -1,6 +1,7 @@
 package lightbake_test
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -41,11 +42,11 @@ layers:
         camera: {fov: 40, current: true}
 `
 
-// TestRenderCameraNormalMapKeepsReflectionsAboveSurface is issue #3801's furnace check: under a uniform grey sky a white, smooth metal floor reflects the sky whatever its normal, so the normal-mapped floor must keep the flat floor's mean with no black pixels where the map bends the reflection below the surface.
+// TestRenderCameraNormalMapKeepsReflectionsAboveSurface is issue #3801's furnace check, extended by #3819 to rough surfaces: under a uniform grey sky a white metal floor reflects the sky whatever its normal, so the normal-mapped floor must keep the flat floor's mean at every roughness, with no black pixels where the map tilts the normal. A bent normal's GGX lobe still straddles the triangle and loses the part below it, 9% at roughness 0.3; the microsurface reflects every direction above it.
 func TestRenderCameraNormalMapKeepsReflectionsAboveSurface(t *testing.T) {
 	const w, h = 48, 27
-	floor := func(bumpy bool) (mean float64, dark int, n int) {
-		material := "type: material\nversion: 1\nbaseColor: '#ffffff'\nmetallic: 1\nroughness: 0.1\nuv: {scale: [8, 8]}\n"
+	floor := func(t *testing.T, roughness float64, bumpy bool) (mean float64, dark int, n int) {
+		material := fmt.Sprintf("type: material\nversion: 1\nbaseColor: '#ffffff'\nmetallic: 1\nroughness: %g\nuv: {scale: [8, 8]}\n", roughness)
 		mfs := fstest.MapFS{"textures/n.png": {Data: encodePNG(t, tiltedNormalMap())}}
 		if bumpy {
 			material += "normalMap:\n  texture: textures/n.png\n"
@@ -74,14 +75,17 @@ func TestRenderCameraNormalMapKeepsReflectionsAboveSurface(t *testing.T) {
 		}
 		return mean / float64(n), dark, n
 	}
-	flat, flatDark, n := floor(false)
-	bumpy, bumpyDark, _ := floor(true)
-	t.Logf("floor mean: flat %.4f (%d/%d below 0.05), normal-mapped %.4f (%d/%d below 0.05)", flat, flatDark, n, bumpy, bumpyDark, n)
-	// The bent normal reflects v just above the surface, so part of the GGX lobe around it still falls below the triangle and is lost (main loses 21%).
-	if d := bumpy/flat - 1; math.Abs(d) > 0.06 {
-		t.Errorf("normal-mapped floor mean %.4f is %+.1f%% off the flat floor's %.4f, want within 6%%", bumpy, 100*d, flat)
-	}
-	if bumpyDark > 0 || flatDark > 0 {
-		t.Errorf("%d normal-mapped and %d flat floor pixels below 0.05, want none", bumpyDark, flatDark)
+	for _, roughness := range []float64{0.02, 0.1, 0.3, 0.6} {
+		t.Run(fmt.Sprintf("roughness=%g", roughness), func(t *testing.T) {
+			flat, flatDark, n := floor(t, roughness, false)
+			bumpy, bumpyDark, _ := floor(t, roughness, true)
+			t.Logf("floor mean: flat %.4f (%d/%d below 0.05), normal-mapped %.4f (%d/%d below 0.05)", flat, flatDark, n, bumpy, bumpyDark, n)
+			if d := bumpy/flat - 1; math.Abs(d) > 0.015 {
+				t.Errorf("normal-mapped floor mean %.4f is %+.1f%% off the flat floor's %.4f, want within 1.5%%", bumpy, 100*d, flat)
+			}
+			if bumpyDark > 0 || flatDark > 0 {
+				t.Errorf("%d normal-mapped and %d flat floor pixels below 0.05, want none", bumpyDark, flatDark)
+			}
+		})
 	}
 }
