@@ -1043,12 +1043,12 @@ func (r *sceneFiles) Scene(p string) (*sceneformat.SceneDoc, error) {
 
 // sceneLightSummary counts directional, shadowed spot and area, and unshadowed local (point/spot/area) lights in visible layers of a scene, matching scenemodel.Built.SceneLights (at most one shadow-casting point light and up to render3d.MaxShadowedSpotLights shadow-casting spot lights live in rig slots, and every other point and spot light and every area light, shadowed or not, goes through render3d.ClusteredLightSystem).
 type sceneLightSummary struct {
-	directional            int
-	firstExcessDir         []string
-	firstExcessDirO        string
-	local                  int
-	firstExcessLoc         []string
-	firstExcessLocO        string
+	directional     int
+	firstExcessDir  []string
+	firstExcessDirO string
+	local           int
+	firstExcessLoc  []string
+	firstExcessLocO string
 	// shadowSpots counts shadowed spot and area lights, which share the spot shadow atlas; shadowAreas counts the area lights among them.
 	shadowSpots            int
 	shadowAreas            int
