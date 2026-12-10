@@ -163,7 +163,7 @@ func TestSchemaMatchesPublished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile(filepath.Join("..", "..", "apps", "website", "public", "schemas", "resource.v1.json"))
+	want, err := os.ReadFile(filepath.Join("..", "..", "docs", "public", "schemas", "resource.v1.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
