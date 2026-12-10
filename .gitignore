@@ -7,6 +7,7 @@ desktop.ini
 .game/
 /examples/*/dist/
 /examples/tutorial/*/dist/
+/examples/showcase3d/showcase3d
 # The operator console's web build is committed: package console embeds it (go generate ./pkg/online/admin/console). The negation keeps it tracked when a contributor's global excludes list dist/.
 !/pkg/online/admin/console/dist/
 !/pkg/online/admin/console/dist/**

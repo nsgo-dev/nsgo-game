@@ -87,7 +87,7 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
-      # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. NSGo renders windowless canvas shaders through libepoxy, which the runners have, on EGL and OpenGL, which they lack: libepoxy aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too. The packages are kept between runs, keyed on the package list, so a run installs them without apt-get update; a runner image whose packages moved on falls back to apt.
+      # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. NSGo renders windowless canvas shaders through libepoxy, which the runners have, on EGL and OpenGL, which they lack: libepoxy aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659). The packages are kept between runs, keyed on the package list, so a run installs them without apt-get update; a runner image whose packages moved on falls back to apt.
       - name: Restore the apt packages
         if: needs.scope.outputs.full == 'true'
         id: apt
