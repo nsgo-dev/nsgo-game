@@ -60,6 +60,10 @@ type Material struct {
 	Blend scenemodel.MaterialBlend
 	// overlay marks a label or sprite: an unlit, double-sided quad that RenderCamera composites over what lies behind it by its alpha, as the rasterizer blends billboards, and that casts no shadow, as the rasterizer's shadow pass leaves billboards out.
 	overlay bool
+	// strand marks fur ribbons, whose normals are their strands' root normals: RenderCamera shades and lights them through that normal whichever side a ray reaches them from and whichever way it faces, never through the ribbon's own face, as the rasterizer draws fur without flipping or replacing the root normal.
+	strand bool
+	// shadow is how the mesh takes part in shadows, as the rasterizer's ShadowMode says (RenderCamera only): render3d.ShadowOff casts none, and render3d.ShadowOnly is seen by shadow rays alone, as the rasterizer draws it into its shadow passes and not its main pass. Only fur sets it.
+	shadow render3d.ShadowMode
 	// Triplanar reads every texture by box projection along the mesh's own axes, blended by its normal, instead of at UV0, with UVTransform as repeats per object-space meter and post-scale offset, as the rasterizer's triplanar materials do.
 	Triplanar bool
 }

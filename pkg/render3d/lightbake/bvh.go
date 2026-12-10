@@ -35,8 +35,12 @@ type bvhTriangle struct {
 	// alphaTested marks a triangle whose material is alpha masked or blended, which rays pass through where BVH.alpha says so.
 	alphaTested bool
 	// effect marks a triangle whose material blends with a lighter, multiply or screen mode: like the rasterizer's blended parts it casts no shadow, RenderCamera composites it over what lies behind it, and bakes see through it.
-	effect  bool
-	origIdx int
+	effect bool
+	// noShadow marks a triangle Occluded passes through: fur whose castShadow is off (RenderCamera only).
+	noShadow bool
+	// shadowOnly marks a triangle only Occluded sees: fur the rasterizer draws into its shadow passes and not its main pass (RenderCamera only).
+	shadowOnly bool
+	origIdx    int
 }
 
 type bvhNode struct {
@@ -299,7 +303,7 @@ func intersectTriangle(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v 
 	return dist, u, v, true
 }
 
-// Intersect finds the closest intersection of ray within [tMin, tMax].
+// Intersect finds the closest intersection of ray within [tMin, tMax], passing through shadow-only triangles.
 func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 	if b == nil || len(b.nodes) == 0 {
 		return Hit{}, false
@@ -322,7 +326,7 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
 				if d, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, bestT); ok {
-					if b.leafTris[i].effect && b.seeThroughEffects {
+					if (b.leafTris[i].effect && b.seeThroughEffects) || b.leafTris[i].shadowOnly {
 						continue
 					}
 					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {
@@ -393,7 +397,7 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 	}, true
 }
 
-// Occluded reports whether any triangle blocks ray within [tMin, tMax].
+// Occluded reports whether any triangle blocks ray within [tMin, tMax], passing through effect triangles and those that cast no shadow.
 func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 	if b == nil || len(b.nodes) == 0 {
 		return false
@@ -412,7 +416,7 @@ func (b *BVH) Occluded(ray Ray, tMin, tMax float32) bool {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
 				if _, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, tMax); ok {
-					if b.leafTris[i].effect {
+					if b.leafTris[i].effect || b.leafTris[i].noShadow {
 						continue
 					}
 					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {

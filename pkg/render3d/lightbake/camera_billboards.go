@@ -17,7 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam.
+// cameraBillboards appends to scene what Renderer draws of built's labels, sprites and fur as cam sees them: each visible label and sprite as an unlit overlay quad turned toward cam, and each visible fur as its strands' ribbons turned toward cam, shadow-only fur included.
 func cameraBillboards(scene *Scene, built *scenemodel.Built, cam *scene3d.Camera) error {
 	if cam == nil {
 		return nil
@@ -363,7 +363,7 @@ func srgbByte(c float32) uint8 {
 	return uint8(math.Round(float64(math3d.Clamp(render3d.LinearToSRGBChannel(math3d.Clamp(c, 0, 1)), 0, 1) * 255)))
 }
 
-// furRibbons returns f's strands as the camera-facing ribbons Renderer draws for cam (render3d.AppendTransformedStrandRibbons), in world space, lit with roughness 0.9 and no metal, shaded with each strand's root normal, colored from f.RootColor at the root to f.TipColor at the tip and multiplied by the object's color, and seen from both sides.
+// furRibbons returns f's strands as the camera-facing ribbons Renderer draws for cam (render3d.AppendTransformedStrandRibbons), in world space, lit with roughness 0.9 and no metal, shaded and lit only through each strand's root normal from either side, colored from f.RootColor at the root to f.TipColor at the tip and multiplied by the object's color, and casting shadows as f.Shadow says: none when off, and seen by shadow rays alone when only, as Renderer draws such fur into its shadow passes and not its main pass.
 func furRibbons(f *scenemodel.Fur, cam *scene3d.Camera) (StaticMesh, bool) {
 	world := f.Node.WorldMatrix()
 	camPos := cam.Pos
@@ -392,7 +392,7 @@ func furRibbons(f *scenemodel.Fur, cam *scene3d.Camera) (StaticMesh, bool) {
 		c := f.RootColor.Add(f.TipColor.Sub(f.RootColor).Scale(t))
 		mesh.LinearColors[i] = math3d.Vec4{X: c.X, Y: c.Y, Z: c.Z, W: 1}
 	}
-	mat := Material{BaseColor: math3d.Vec3One(), Roughness: 0.9, DoubleSided: true, VertexColors: true}
+	mat := Material{BaseColor: math3d.Vec3One(), Roughness: 0.9, DoubleSided: true, VertexColors: true, strand: true, shadow: f.Shadow}
 	if c, ok := f.ObjectColor(); ok {
 		mat.BaseColor = c
 	}

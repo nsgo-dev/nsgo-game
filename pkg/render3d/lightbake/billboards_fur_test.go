@@ -1,6 +1,7 @@
 package lightbake_test
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"testing"
@@ -199,4 +200,138 @@ func absDiff(a, b float32) float32 {
 		return a - b
 	}
 	return b - a
+}
+
+// furShadowSceneYAML is a white floor under a sun shining down and toward -Z, with a black sky, no ambient light and no tone mapping, and a white box 2 m up whose castShadow fills in %s and covers its fur too; furShadowFurYAML, appended, gives the box magenta fur 0.4 m long.
+const furShadowSceneYAML = `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - {id: floor, mesh: plane, scaleX: 16, scaleZ: 16, material: materials/white.material.yaml}
+      - {id: sun, rotX: -0.7, light: {kind: directional, intensity: 2}}
+      - id: box
+        mesh: box
+        "y": 2
+        castShadow: %s
+`
+
+const furShadowFurYAML = `        fur: {count: 3000, seed: 5, length: 0.4, rootWidth: 0.03, tipWidth: 0.015, rootColor: "#ff00ff", tipColor: "#ff00ff", segments: 3}
+`
+
+// TestRenderCameraFurCastShadow checks that fur casts shadows as its castShadow says, as the rasterizer draws it: on, the floor beside the box's shadow is darker under the strands' shadow; off, it is as lit there as without fur; only, the strands still shade it but no camera ray sees them, as the rasterizer draws such fur into its shadow passes and not its main pass.
+func TestRenderCameraFurCastShadow(t *testing.T) {
+	for _, tc := range []struct {
+		mode            string
+		shadow, visible bool
+	}{
+		{"on", true, true},
+		{"off", false, true},
+		{"only", true, false},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			plainBuilt := buildTestScene(t, fmt.Sprintf(furShadowSceneYAML, tc.mode), whiteMatteFS)
+			built := buildTestScene(t, fmt.Sprintf(furShadowSceneYAML, tc.mode)+furShadowFurYAML, whiteMatteFS)
+			if len(built.Furs) != 1 {
+				t.Fatalf("built %d furs, want 1", len(built.Furs))
+			}
+			dir := sunDirection(t, built, "sun")
+			// The box's shadow is centered here, with the camera on its far side from the box, so no strand stands between the camera and the floor around it.
+			center := math3d.Vec3{Y: 2}.Add(dir.Scale(2 / -dir.Y))
+			cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 5, Z: center.Z - 5}, math3d.DegToRad(45), 1.5, 0.1, 100)
+			cam.LookAt(center, math3d.Vec3Up())
+			const w, h = 96, 64
+			opts := lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 16, DirectOnly: true, Seed: 1}
+			plain, err := lightbake.RenderCamera(plainBuilt, cam, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			furred, err := lightbake.RenderCamera(built, cam, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// From the sun's side, looking up at the box, the strands facing the camera are lit magenta, a hue nothing else in the scene has.
+			up := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 1.5, Z: 5}, math3d.DegToRad(50), 1.5, 0.1, 100)
+			up.LookAt(math3d.Vec3{Y: 3}, math3d.Vec3Up())
+			seenUp, err := lightbake.RenderCamera(built, up, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			magenta := 0
+			for y := range h {
+				for x := range w {
+					if c := seenUp.At(x, y); c.X > 0.02 && c.Z > 0.02 && c.Y < 0.25*min(c.X, c.Z) {
+						magenta++
+					}
+				}
+			}
+			t.Logf("%d magenta fur pixels seen from the sun's side", magenta)
+			if seen := magenta > 0; seen != tc.visible {
+				t.Errorf("%d magenta fur pixels seen from the sun's side, want any: %v", magenta, tc.visible)
+			}
+			// Floor points beside the box's shadow, which only the strands' shadow can reach.
+			for _, dx := range []float32{-0.75, 0.75} {
+				p := center.Add(math3d.Vec3{X: dx})
+				f, b := blockMean(t, cam, w, h, 1, p, furred.At).Y, blockMean(t, cam, w, h, 1, p, plain.At).Y
+				t.Logf("floor at %v: %.3f with fur, %.3f without", p, f, b)
+				if shaded := f < 0.9*b; shaded != tc.shadow {
+					t.Errorf("floor at %v: %.3f with fur, %.3f without; want it shaded by the fur: %v", p, f, b, tc.shadow)
+				}
+			}
+		})
+	}
+}
+
+// furBallSceneYAML is a sphere covered in magenta fur under a sun shining along -Z, from the camera's side, with a black sky, no ambient light and no tone mapping.
+const furBallSceneYAML = `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - {id: sun, light: {kind: directional, intensity: 3}}
+      - id: furball
+        mesh: sphere
+        fur: {count: 3000, seed: 5, length: 0.25, rootWidth: 0.01, tipWidth: 0.004, rootColor: "#ff00ff", tipColor: "#ff00ff", segments: 3}
+`
+
+// TestRenderCameraFurLitThroughRootNormal lights a furry ball from the camera: as in the rasterizer, which shades fur through each strand's root normal without flipping or replacing it, a strand sticking out past the silhouette from a root that faces away gets no direct light rather than being lit through its camera-facing ribbon, so the fur past the silhouette reflects about as much light in both renders.
+func TestRenderCameraFurLitThroughRootNormal(t *testing.T) {
+	built := buildTestScene(t, furBallSceneYAML, nil)
+	const w, h = 64, 64
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(30), 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 16, DirectOnly: true, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raster := rasterLinear(t, built, cam, w, h)
+	edge, _, _ := cam.WorldToScreen(math3d.Vec3{X: 0.55}, w, h)
+	center, _, _ := cam.WorldToScreen(math3d.Vec3{}, w, h)
+	r := edge.X - center.X
+	// The light the strands past the silhouette reflect, summed so that the tracer's antialiased strand edges weigh what the rasterizer's hard ones do.
+	beyond := func(at func(x, y int) math3d.Vec3) float32 {
+		var sum float32
+		for y := range h {
+			for x := range w {
+				if dx, dy := float32(x)+0.5-center.X, float32(y)+0.5-center.Y; dx*dx+dy*dy > r*r {
+					sum += at(x, y).X
+				}
+			}
+		}
+		return sum
+	}
+	ts, rs := beyond(img.At), beyond(raster)
+	t.Logf("fur light past the silhouette: pathtrace %.2f, raster %.2f", ts, rs)
+	if rs < 5 {
+		t.Fatalf("rasterizer lit fur past the silhouette with %.2f; the test scene is wrong", rs)
+	}
+	if d := ts/rs - 1; d > 0.2 || d < -0.2 {
+		t.Errorf("fur past the silhouette reflects %.2f path traced, %.2f rasterized, want within 20%%", ts, rs)
+	}
 }
