@@ -16,10 +16,13 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
-// Lit decals are projected per pixel inside the lit part, toon and terrain shaders, which take the decal's color as the surface's base color and its normal map as the surface's normal before lighting, the clustered approach of forward renderers such as Godot 4's. The decals live in an array after the scene environment uniform and their textures in one atlas, so the shaders need a single extra binding. Only a renderer whose base Built has a lit decal compiles these shader variants; every other renderer keeps the shaders, layouts and images it had without decals.
+// MaxLitDecals is how many decals a Renderer lights in its receivers' shaders in ShadingLit: the first MaxLitDecals visible decals without DecalDoc.Unlit, in document order. Later ones are drawn as the unlit overlay, and assetcheck warns about a scene that has more.
+const MaxLitDecals = 64
+
+// Lit decals are projected per pixel inside the lit part, toon, terrain, transmissive and lightmapped shaders, which take the decal's color as the surface's base color and its normal map as the surface's normal before lighting, the clustered approach of forward renderers such as Godot 4's. The decals live in an array after the scene environment uniform and their textures in one atlas, so the shaders need a single extra binding. Only a renderer whose base Built has a lit decal compiles these shader variants; every other renderer keeps the shaders, layouts and images it had without decals.
 const (
-	// maxSceneDecals is how many decals the lit shaders take; later decals in document order fall back to the unlit overlay.
-	maxSceneDecals = 64
+	// maxSceneDecals is how many decals the lit shaders take.
+	maxSceneDecals = MaxLitDecals
 	// sceneDecalStride is the byte size of one SceneDecal in sceneDecalsWGSL.
 	sceneDecalStride = 128
 	// sceneDecalsUniformSize is the byte size of the decal count and array that follow SceneEnvUniform's own fields.
@@ -28,13 +31,21 @@ const (
 	sceneDecalAtlasBinding = sceneCSMBinding + 1
 	// defaultDecalAtlasSide bounds the atlas when the device reports no texture size limit.
 	defaultDecalAtlasSide = 4096
+	// decalOwnerShift is the bit of the draw uniform's visibility.y where the receiver's decal owner tag starts, above the dither fade (bits 0-15), alpha hash (16) and triplanar (17) flags; the tag fills the remaining 14 bits.
+	decalOwnerShift = 18
+	// maxDecalOwnerTag is the largest owner tag, the document index plus one of a decal the shaders take; a decal past it stays in the overlay, which excludes its own node exactly.
+	maxDecalOwnerTag = 1<<(32-decalOwnerShift) - 1
+	// drawVisibilityYOffset is the byte offset of visibility.y in render3d.PBRDrawUniform's encoding.
+	drawVisibilityYOffset = 180
 )
 
-// sceneDecalsWGSL declares the decal atlas and scene_decals, which blends every decal whose box holds world_pos into the base color rgb and the shading normal n, in document order. fade_n is the geometric normal the angle fade compares with the projection axis; layer and owner are the receiver's render layer and objectIDHash, so a decal skips receivers outside its layer mask and the object that declares it. It samples the atlas with ssao_samp, which filters linearly and clamps, at mip level 0 since it runs in non-uniform control flow, and clamps each lookup to its texture's rectangle.
-var sceneDecalsWGSL = fmt.Sprintf(`@group(%d) @binding(%d) var scene_decal_atlas: texture_2d<f32>;
+// sceneDecalsWGSL declares the decal atlas in the scene bind group and the decal functions, sampling with ssao_samp, which filters linearly and clamps.
+var sceneDecalsWGSL = fmt.Sprintf("@group(%d) @binding(%d) var scene_decal_atlas: texture_2d<f32>;\n\n", render3d.LightGroup, sceneDecalAtlasBinding) + sceneDecalFuncsWGSL("ssao_samp")
 
-fn scene_decal_fetch(rect: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) -> vec4<f32> {
-	return textureSampleLevel(scene_decal_atlas, ssao_samp, rect.xy + clamp(uv * rect.zw, half_texel, rect.zw - half_texel), 0.0);
+// sceneDecalFuncsWGSL returns scene_decals, which blends every decal whose box holds world_pos into the base color rgb and the shading normal n, in document order, and its helpers, which sample scene_decal_atlas with sampler. fade_n is the geometric normal the angle fade compares with the projection axis; layer and owner are the receiver's render layer and decal owner tag (the bits of visibility.y from decalOwnerShift), so a decal skips receivers outside its layer mask and the object that declares it. It samples at mip level 0 since it runs in non-uniform control flow, and clamps each lookup to its texture's rectangle.
+func sceneDecalFuncsWGSL(sampler string) string {
+	return fmt.Sprintf(`fn scene_decal_fetch(rect: vec4<f32>, uv: vec2<f32>, half_texel: vec2<f32>) -> vec4<f32> {
+	return textureSampleLevel(scene_decal_atlas, %s, rect.xy + clamp(uv * rect.zw, half_texel, rect.zw - half_texel), 0.0);
 }
 
 fn scene_decal_smooth(x: f32) -> f32 {
@@ -86,7 +97,8 @@ fn scene_decals(world_pos: vec3<f32>, n: vec3<f32>, fade_n: vec3<f32>, rgb: vec3
 	return s;
 }
 
-`, render3d.LightGroup, sceneDecalAtlasBinding, maxSceneDecals)
+`, sampler, maxSceneDecals)
+}
 
 // sceneDecalTypesWGSL declares a decal as scene_decals reads it from SceneEnvUniform, before that struct, since NSGo's WGSL needs a type declared before its use.
 const sceneDecalTypesWGSL = `struct SceneDecal {
@@ -136,7 +148,10 @@ func withSceneDecalEnvWGSL(src string) (string, error) {
 	return src[:i] + sceneDecalTypesWGSL + src[i:end] + sceneDecalEnvFieldsWGSL + src[end:frag] + sceneDecalsWGSL + src[frag:], nil
 }
 
-// withSceneDecalsWGSL turns a lit part or toon shader into its lit decal variant: just before the fragment stage's view direction, scene_decals replaces the base color the stage lights with and its shading normal, fading on geom_n where the stage has one (the normal before normal mapping) and on n otherwise.
+// decalOwnerShiftWGSL is decalOwnerShift as a WGSL u32 literal.
+var decalOwnerShiftWGSL = fmt.Sprintf("%du", decalOwnerShift)
+
+// withSceneDecalsWGSL turns a lit part, toon or transmissive shader into its lit decal variant: just before the fragment stage's view direction, scene_decals replaces the base color the stage lights with and its shading normal, fading on geom_n where the stage has one (the normal before normal mapping) and on n otherwise.
 func withSceneDecalsWGSL(src string) (string, error) {
 	i := strings.Index(src, sceneDecalViewDirWGSL)
 	if i < 0 || strings.Count(src, sceneDecalViewDirWGSL) != 1 {
@@ -150,7 +165,7 @@ func withSceneDecalsWGSL(src string) (string, error) {
 	if strings.Contains(src[frag:i], "geom_n") {
 		fadeN = "geom_n"
 	}
-	call := "\tlet sd = scene_decals(in.world_pos, n, " + fadeN + ", base.rgb, pbr_draw.visibility.x, pbr_draw.visibility.z);\n\tn = sd.n;\n"
+	call := "\tlet sd = scene_decals(in.world_pos, n, " + fadeN + ", base.rgb, pbr_draw.visibility.x, pbr_draw.visibility.y >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
 	rest := src[i:]
 	if !strings.Contains(rest, "base.rgb") {
 		return "", fmt.Errorf("scenemodel: lit decal shader: no base.rgb after %q", sceneDecalViewDirWGSL)
@@ -191,11 +206,18 @@ func (r *Renderer) setupLitDecals(label string, retained bool) error {
 	r.decalSlots = make([]sceneDecalSlot, len(decals))
 	var imgs []image.Image
 	for i, d := range decals {
-		if d == nil || d.Doc.Unlit {
+		if d == nil || d.Doc.Unlit || i >= maxDecalOwnerTag {
 			continue
 		}
 		r.decalSlots[i].lit = true
 		imgs = append(imgs, decalAtlasImage(d.Texture), d.Normal)
+		if r.decalOwners == nil {
+			r.decalOwners = make(map[string]uint32)
+		}
+		// Object IDs are unique within a Built, so the first decal of an object is its only one.
+		if _, ok := r.decalOwners[d.Object]; !ok {
+			r.decalOwners[d.Object] = uint32(i + 1)
+		}
 	}
 	if len(imgs) == 0 {
 		return nil
@@ -321,13 +343,21 @@ func blitDecalTexture(dst *image.NRGBA, r image.Rectangle, s *image.NRGBA) {
 	}
 }
 
-// litDecalReceiver reports whether pr's part draws with a shader that applies lit decals in ShadingLit; a lightmapped, custom-shader, unlit-material or transmissive part receives them through the unlit overlay instead.
+// litDecalReceiver reports whether pr's part draws with a shader that applies lit decals in ShadingLit: every part but a custom-shader or unlit-material one, which receives them through the unlit overlay instead.
 func (r *Renderer) litDecalReceiver(pr *partRecord) bool {
 	m := &pr.part.Material
-	if m.Unlit || m.Shader != nil || pr.trans {
-		return false
+	return !m.Unlit && m.Shader == nil
+}
+
+// tagDecalOwner sets the decal owner tag in the encoded draw uniform dst of a part of object in the base Built, so scene_decals skips the decal that object declares; parts of other Builts and of objects without a lit decal keep visibility.y as it was.
+func (r *Renderer) tagDecalOwner(dst []byte, object string, base bool) {
+	if !base {
+		return
 	}
-	return pr.draw.lm == nil || pr.lmMesh == nil || pr.lmMat == nil
+	if tag := r.decalOwners[object]; tag != 0 {
+		vis := binary.LittleEndian.Uint32(dst[drawVisibilityYOffset:])
+		binary.LittleEndian.PutUint32(dst[drawVisibilityYOffset:], vis|tag<<decalOwnerShift)
+	}
 }
 
 // writeSceneDecals, called in lit shading on a renderer with lit decals, encodes the active lit decals, up to maxSceneDecals in document order, after the environment uniform, writing the buffer only when they changed, and records which decals the shaders take in r.decalInShader.
@@ -368,7 +398,7 @@ func (r *Renderer) writeSceneDecals() {
 		}
 		b = appendF32s(b, cosStart, cosEnd, min(depthFade, 1), 0)
 		b = binary.LittleEndian.AppendUint32(b, v.LayerMask)
-		b = binary.LittleEndian.AppendUint32(b, objectIDHash(d.Object))
+		b = binary.LittleEndian.AppendUint32(b, r.decalOwners[d.Object])
 		b = append(b, make([]byte, 8)...)
 	}
 	binary.LittleEndian.PutUint32(b[0:], uint32(n))
@@ -394,4 +424,191 @@ func (r *Renderer) sceneDecalOverlay(i int, inShader bool) bool {
 		return true
 	}
 	return !r.decalInShader[i] || !inShader
+}
+
+// The lit decal variant of the PBR lightmap shader keeps render3d's bind groups and adds these bindings to its render3d.PBRLightmapGroup, after the lightmap's own three, since the pipeline already uses all four bind groups.
+const (
+	lightmapDecalEnvBinding     = 3
+	lightmapDecalAtlasBinding   = 4
+	lightmapDecalSamplerBinding = 5
+	lightmapDecalDrawBinding    = 6
+)
+
+// lightmapDecalBindingsWGSL declares the bindings the lit decal variant of the PBR lightmap shader adds: the environment uniform for its decals, the decal atlas and its sampler, and the part's draw uniform, whose visibility holds the receiver's render layer and decal owner tag.
+var lightmapDecalBindingsWGSL = fmt.Sprintf(`struct SceneDecalEnvUniform {
+	env_params: vec4<f32>,
+	env_extra: vec4<f32>,
+	env_viewport: vec4<f32>,
+	decal_count: vec4<u32>,
+	decals: array<SceneDecal, %d>,
+}
+
+struct SceneDecalDrawUniform {
+	model: mat4x4<f32>,
+	normal_matrix: mat4x4<f32>,
+	base_color: vec4<f32>,
+	pbr_params: vec4<f32>,
+	emissive: vec4<f32>,
+	visibility: vec4<u32>,
+}
+
+@group(%d) @binding(%d) var<uniform> scene_env: SceneDecalEnvUniform;
+@group(%d) @binding(%d) var scene_decal_atlas: texture_2d<f32>;
+@group(%d) @binding(%d) var scene_decal_samp: sampler;
+@group(%d) @binding(%d) var<uniform> scene_decal_draw: SceneDecalDrawUniform;
+
+`, maxSceneDecals,
+	render3d.PBRLightmapGroup, lightmapDecalEnvBinding,
+	render3d.PBRLightmapGroup, lightmapDecalAtlasBinding,
+	render3d.PBRLightmapGroup, lightmapDecalSamplerBinding,
+	render3d.PBRLightmapGroup, lightmapDecalDrawBinding)
+
+const (
+	// sceneDecalLightmapStagesWGSL starts the PBR lightmap shaders' stages, before which withSceneDecalsLightmapWGSL declares the decals.
+	sceneDecalLightmapStagesWGSL = "\nstruct PBRLightmapVertexIn {"
+	// sceneDecalLightmapIndirectWGSL starts the PBR lightmap fragment stage's lighting, after its final shading normal n, before which withSceneDecalsLightmapWGSL applies the decals.
+	sceneDecalLightmapIndirectWGSL = "\tvar indirect_irradiance = lights.ambient.xyz;\n"
+)
+
+// withSceneDecalsLightmapWGSL turns a render3d PBR lightmap shader into its lit decal variant: before the baked and dynamic light, scene_decals replaces the base color both light and the shading normal, fading on geom_n, so the baked lightmap darkens a decal in a baked shadow as it darkens the surface.
+func withSceneDecalsLightmapWGSL(src string) (string, error) {
+	stages := strings.Index(src, sceneDecalLightmapStagesWGSL)
+	if stages < 0 {
+		return "", fmt.Errorf("scenemodel: lit decal lightmap shader: no %q", sceneDecalLightmapStagesWGSL)
+	}
+	i := strings.Index(src, sceneDecalLightmapIndirectWGSL)
+	if i < stages || strings.Count(src, sceneDecalLightmapIndirectWGSL) != 1 {
+		return "", fmt.Errorf("scenemodel: lit decal lightmap shader: want one %q in the stages", sceneDecalLightmapIndirectWGSL)
+	}
+	rest := src[i:]
+	if !strings.Contains(rest, "base_color.rgb") {
+		return "", fmt.Errorf("scenemodel: lit decal lightmap shader: no base_color.rgb after %q", sceneDecalLightmapIndirectWGSL)
+	}
+	call := "\tlet sd = scene_decals(in.world_pos, n, geom_n, base_color.rgb, scene_decal_draw.visibility.x, scene_decal_draw.visibility.y >> " + decalOwnerShiftWGSL + ");\n\tn = sd.n;\n"
+	stages++
+	return src[:stages] + sceneDecalTypesWGSL + lightmapDecalBindingsWGSL + sceneDecalFuncsWGSL("scene_decal_samp") + src[stages:i] + call + strings.ReplaceAll(rest, "base_color.rgb", "sd.rgb"), nil
+}
+
+// ensureLightmapDecalLayout creates, on a renderer with lit decals, the render3d.PBRLightmapGroup layout of the lit decal lightmap pipelines: render3d.PBRLightmapBindGroupLayout's entries followed by the decal bindings.
+func (r *Renderer) ensureLightmapDecalLayout() error {
+	if !r.litDecals || r.lmDecalLayout != nil {
+		return nil
+	}
+	layout, err := r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label: r.label + ".lm.decals",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: render3d.PBRLightmapUniformBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: render3d.PBRLightmapTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: render3d.PBRLightmapSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: lightmapDecalEnvBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: lightmapDecalAtlasBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: lightmapDecalSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: lightmapDecalDrawBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("scenemodel: lit decal lightmap layout: %w", err)
+	}
+	r.lmDecalLayout = layout
+	return nil
+}
+
+// newLightmapPipeline creates the PBR lightmap pipeline opts describes: render3d.NewPBRLightmapPipeline's, or on a renderer with lit decals the same pipeline compiled from its lit decal variant, with r.lmDecalLayout at render3d.PBRLightmapGroup.
+func (r *Renderer) newLightmapPipeline(opts render3d.PBRLightmapPipelineOptions) (*gpu.Pipeline, error) {
+	if !r.litDecals {
+		return render3d.NewPBRLightmapPipeline(nil, r.dev, r.cam.Layout(), r.lmLightBuf.Layout(), r.lmMatDefaults.Layout(), r.lmLayout, opts)
+	}
+	colorFmt := opts.ColorFormat
+	if colorFmt == gpu.FormatUndefined {
+		colorFmt = r.dev.SurfaceFormat()
+		if colorFmt == gpu.FormatUndefined {
+			colorFmt = gpu.FormatRGBA8Unorm
+		}
+	}
+	linear := opts.LinearOutput || colorFmt.IsSRGB()
+	var src string
+	vertexLayout := render3d.LightmapVertexLayout()
+	switch {
+	case opts.VertexColors && linear:
+		src = render3d.PBRLightmapColoredLinearWGSL()
+		vertexLayout = render3d.ColoredLightmapVertexLayout()
+	case opts.VertexColors:
+		src = render3d.PBRLightmapColoredWGSL()
+		vertexLayout = render3d.ColoredLightmapVertexLayout()
+	case linear:
+		src = render3d.PBRLightmapLinearWGSL()
+	default:
+		src = render3d.PBRLightmapWGSL()
+	}
+	src, err := withSceneDecalsLightmapWGSL(src)
+	if err != nil {
+		return nil, err
+	}
+	mod, err := compileCachedWGSL(src)
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: compile lit decal lightmap shader: %w", err)
+	}
+	target := gpu.ColorTargetState{Format: colorFmt, WriteMask: gpu.ColorWriteAll}
+	if opts.AlphaMode == render3d.AlphaBlend {
+		target.Blend = gpu.BlendAlpha()
+	}
+	cull := gpu.CullBack
+	if opts.CullFront {
+		cull = gpu.CullFront
+	} else if opts.DoubleSided {
+		cull = gpu.CullNone
+	}
+	frontFace := gpu.FrontCCW
+	if opts.Mirrored {
+		frontFace = gpu.FrontCW
+	}
+	desc := gpu.PipelineDesc{
+		Label:         opts.Label + ".decals",
+		Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+		Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+		Layouts:       []*gpu.BindGroupLayout{render3d.CameraGroup: r.cam.Layout(), render3d.LightGroup: r.lmLightBuf.Layout(), render3d.PBRLightmapMaterialGroup: r.lmMatDefaults.Layout(), render3d.PBRLightmapGroup: r.lmDecalLayout},
+		VertexBuffers: []gpu.VertexBufferLayout{vertexLayout},
+		Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
+		Targets:       []gpu.ColorTargetState{target},
+		SampleCount:   max(opts.SampleCount, 1),
+		Retained:      opts.Retained,
+	}
+	if opts.DepthFormat != gpu.FormatUndefined {
+		desc.DepthStencil = &gpu.DepthStencilState{Format: opts.DepthFormat, DepthWrite: opts.AlphaMode != render3d.AlphaBlend, DepthCompare: gpu.CompareLess}
+		if opts.DepthWrite != nil {
+			desc.DepthStencil.DepthWrite = *opts.DepthWrite
+		}
+		if opts.NoDepthTest {
+			desc.DepthStencil.DepthCompare = gpu.CompareAlways
+		}
+	}
+	return r.dev.CreatePipeline(nil, desc)
+}
+
+// newLightmapDecalGroup creates, on a renderer with lit decals, the render3d.PBRLightmapGroup bind group the lit decal lightmap pipelines draw part pd with: lm's uniform buffer, its lightmap texture and sampler (r.lmDefaultSamp when lm has none), then the environment uniform with the decals, the decal atlas, r.lmDefaultSamp, which filters linearly and clamps, and pd's draw uniform. It returns nil without lit decals.
+func (r *Renderer) newLightmapDecalGroup(label string, pd *partDraw, lm render3d.PBRLightmap) (*gpu.BindGroup, error) {
+	if !r.litDecals {
+		return nil, nil
+	}
+	samp := lm.LightmapSampler
+	if samp == nil {
+		samp = r.lmDefaultSamp
+	}
+	group, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+		Label:  label + ".decals",
+		Layout: r.lmDecalLayout,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: render3d.PBRLightmapUniformBinding, Buffer: pd.lm.UniformBuffer(), Size: render3d.PBRLightmapUniformSize},
+			{Binding: render3d.PBRLightmapTextureBinding, Texture: lm.Lightmap.Texture()},
+			{Binding: render3d.PBRLightmapSamplerBinding, Sampler: samp.Sampler()},
+			{Binding: lightmapDecalEnvBinding, Buffer: r.envBuf, Size: r.envUniformSize()},
+			{Binding: lightmapDecalAtlasBinding, Texture: r.decalAtlas},
+			{Binding: lightmapDecalSamplerBinding, Sampler: r.lmDefaultSamp.Sampler()},
+			{Binding: lightmapDecalDrawBinding, Buffer: pd.drawBuf, Size: render3d.PBRDrawUniformSize},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: lit decal lightmap bind group: %w", err)
+	}
+	return group, nil
 }

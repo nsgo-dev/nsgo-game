@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/gametest"
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -91,9 +93,15 @@ func litDecalAssets(t *testing.T) fstest.MapFS {
 // renderLitDecal builds doc and renders it at litDecalSize with shading on a software GPU with or without storage buffers, as renderAOV does.
 func renderLitDecal(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.MapFS, shading scenemodel.Shading, storage bool) *image.RGBA {
 	t.Helper()
-	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(assets))
+	return renderLitDecalWith(t, doc, assets, scenemodel.BuildOptions{}, shading, storage)
+}
+
+// renderLitDecalWith is renderLitDecal building doc with opts.
+func renderLitDecalWith(t *testing.T, doc *sceneformat.SceneDoc, assets fstest.MapFS, opts scenemodel.BuildOptions, shading scenemodel.Shading, storage bool) *image.RGBA {
+	t.Helper()
+	built, err := scenemodel.BuildWith(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(assets), opts)
 	if err != nil {
-		t.Fatalf("Build: %v", err)
+		t.Fatalf("BuildWith: %v", err)
 	}
 	cam, ok := built.ActiveCamera(1)
 	if !ok {
@@ -332,5 +340,134 @@ func TestLitDecalInGPUViewProfiles(t *testing.T) {
 				t.Fatalf("decal %v, want lit red", got)
 			}
 		})
+	}
+}
+
+// TestLitDecalOnTransmissiveReceiver puts #3829's repro on a half-transmissive ground: with the sun off the decal is black, and half in a slab's shadow it matches the ground tinted the decal's color in and out of the shadow and is far darker in it, on the storage-buffer and the fallback device.
+func TestLitDecalOnTransmissiveReceiver(t *testing.T) {
+	assets := litDecalAssets(t)
+	assets["materials/glass.material.yaml"] = &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '#ffffff'\nroughness: 0.5\ntransmission: 0.5\n")}
+	receiver := "\n        material: materials/glass.material.yaml"
+	const x, shadowY, litY = litDecalSize / 2, 29, 17
+	for _, prof := range aovProfiles {
+		dark := renderLitDecal(t, litDecalDoc(t, 0, false, receiver, "-", 1), assets, scenemodel.ShadingLit, prof.storage)
+		if p := dark.RGBAAt(x, x); p.R > 2 || p.G > 2 || p.B > 2 {
+			t.Errorf("%s: decal on a transmissive ground with the sun off is %v, want black", prof.name, p)
+		}
+		img := renderLitDecal(t, litDecalDoc(t, 1, true, receiver, "-", 2, litDecalShadowCaster), assets, scenemodel.ShadingLit, prof.storage)
+		ref := renderLitDecal(t, litDecalDoc(t, 1, true, receiver+"\n        tint: '"+litDecalTint+"'", "", 2, litDecalShadowCaster), assets, scenemodel.ShadingLit, prof.storage)
+		for _, y := range []int{shadowY, litY} {
+			if d := litDecalChannelDiff(img, ref, x, y, 1); d > 3 {
+				t.Errorf("%s: decal at row %d is %v, the tinted transmissive ground %v: they differ by %d", prof.name, y, img.RGBAAt(x, y), ref.RGBAAt(x, y), d)
+			}
+		}
+		// The ground transmits half its light, so the lit red is darker and, with the white specular term, less saturated than on an opaque ground.
+		if in, out := img.RGBAAt(x, shadowY), img.RGBAAt(x, litY); int(in.R)*2 > int(out.R) || out.R < 60 || int(out.R) < 2*int(out.G) || int(out.R) < 2*int(out.B) {
+			t.Errorf("%s: decal on a transmissive ground is %v in the shadow and %v out of it, want lit red far darker in the shadow", prof.name, in, out)
+		}
+	}
+}
+
+// litDecalLightmapAssets adds to assets a baked lightmap for doc's ground, saved as scenes/decal.scene.yaml: an 8x8 atlas whose first four rows hold 5% of the irradiance of the last four, so half the ground lies in a baked shadow. It returns the options that load it.
+func litDecalLightmapAssets(t *testing.T, assets fstest.MapFS, doc *sceneformat.SceneDoc) scenemodel.BuildOptions {
+	t.Helper()
+	const side = 8
+	irr := make([]math3d.Vec3, side*side)
+	for i := range irr {
+		v := float32(1)
+		if i < side*side/2 {
+			v = 0.05
+		}
+		irr[i] = math3d.Vec3{X: v, Y: v, Z: v}
+	}
+	rgbm, err := render3d.EncodeRGBMImage(irr, side, side, 8)
+	if err != nil {
+		t.Fatalf("EncodeRGBMImage: %v", err)
+	}
+	var lm bytes.Buffer
+	if err := png.Encode(&lm, rgbm); err != nil {
+		t.Fatal(err)
+	}
+	plane, err := scenemodel.PrimitiveMesh("plane")
+	if err != nil {
+		t.Fatalf("PrimitiveMesh: %v", err)
+	}
+	uv2, err := render3d.EncodeUV2Buffer(plane.UVs)
+	if err != nil {
+		t.Fatalf("EncodeUV2Buffer: %v", err)
+	}
+	sidecar, err := render3d.EncodeLightmapSidecar(&render3d.LightmapSidecarDoc{
+		Version:   render3d.LightmapSidecarVersion,
+		SceneHash: sceneformat.LightmapSceneHash(doc),
+		Atlases:   []render3d.LightmapAtlasDoc{{ID: "atlas0", Path: "scenes/decal.lightmap_0.png", Width: side, Height: side, Encoding: "rgbm", RGBMMaxRange: 8}},
+		Objects: []render3d.LightmapObjectDoc{{
+			Object:    "ground",
+			Atlas:     "atlas0",
+			Scale:     render3d.LightmapVec2{1, 1},
+			Intensity: 1,
+			UV2:       render3d.LightmapUV2Doc{Source: render3d.LightmapUV2Bin, Buffer: "scenes/decal.uv2.bin", VertexCount: len(plane.UVs)},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("EncodeLightmapSidecar: %v", err)
+	}
+	assets["scenes/decal.lightmaps.yaml"] = &fstest.MapFile{Data: sidecar}
+	assets["scenes/decal.lightmap_0.png"] = &fstest.MapFile{Data: lm.Bytes()}
+	assets["scenes/decal.uv2.bin"] = &fstest.MapFile{Data: uv2}
+	return scenemodel.BuildOptions{ScenePath: "scenes/decal.scene.yaml"}
+}
+
+// TestLitDecalOnLightmappedReceiver puts a 2x2 decal across a lightmapped ground's baked shadow edge, with the sun off so only the lightmap lights it: on both sides it matches the ground whose material has the decal's color, and it is far darker on the shadowed side, on the storage-buffer and the fallback device.
+func TestLitDecalOnLightmappedReceiver(t *testing.T) {
+	// Rows 16 and 32 are 0.77 units either side of the edge, clear of the lightmap's filtering between its texel centers at -0.5 and 0.5, and inside the decal.
+	const x, rowA, rowB = litDecalSize / 2, 16, 32
+	for _, prof := range aovProfiles {
+		render := func(receiver, decal string) *image.RGBA {
+			assets := litDecalAssets(t)
+			assets["materials/red.material.yaml"] = &fstest.MapFile{Data: []byte("type: material\nversion: 1\nbaseColor: '" + litDecalTint + "'\nroughness: 0.5\n")}
+			doc := litDecalDoc(t, 0, false, "\n        lightmap: {static: true}"+receiver, decal, 2)
+			return renderLitDecalWith(t, doc, assets, litDecalLightmapAssets(t, assets, doc), scenemodel.ShadingLit, prof.storage)
+		}
+		img := render("", "-")
+		ref := render("\n        material: materials/red.material.yaml", "")
+		for _, y := range []int{rowA, rowB} {
+			if d := litDecalChannelDiff(img, ref, x, y, 1); d > 3 {
+				t.Errorf("%s: decal at row %d is %v, the red lightmapped ground %v: they differ by %d", prof.name, y, img.RGBAAt(x, y), ref.RGBAAt(x, y), d)
+			}
+		}
+		in, out := img.RGBAAt(x, rowA), img.RGBAAt(x, rowB)
+		if in.R > out.R {
+			in, out = out, in
+		}
+		if int(in.R)*2 > int(out.R) || !isDecalRed(out) {
+			t.Errorf("%s: decal on a lightmapped ground is %v in the baked shadow and %v out of it, want lit red far darker in the shadow", prof.name, in, out)
+		}
+	}
+}
+
+// TestLitDecalOwnerIsExact checks that a lit decal skips exactly the object that declares it: a ground whose ID has the same 24-bit object ID hash as the decal's object receives it, and the box of the object that declares it does not.
+func TestLitDecalOwnerIsExact(t *testing.T) {
+	const ground, mark = "rock6968", "rock34392"
+	if scenemodel.ObjectIDColor(ground) != scenemodel.ObjectIDColor(mark) {
+		t.Fatalf("%s and %s no longer share an object ID color", ground, mark)
+	}
+	assets := litDecalAssets(t)
+	const c = litDecalSize / 2
+	for _, prof := range aovProfiles {
+		doc := aovDoc(t, "backgroundColor: '#000000'\nenvironment: {ambientIntensity: 0}\n", []string{
+			litDecalCamera, fmt.Sprintf(litDecalSun, 1.0, ""),
+			"      - id: " + ground + "\n        scaleX: 8\n        scaleZ: 8\n        mesh: plane",
+			"      - id: " + mark + "\n        \"y\": 0.5\n        rotX: -1.5708\n        decal: {texture: fx/scorch.png, size: [1, 1, 2]}",
+		})
+		if p := renderLitDecal(t, doc, assets, scenemodel.ShadingLit, prof.storage).RGBAAt(c, c); !isDecalRed(p) {
+			t.Errorf("%s: ground %q under the decal of %q is %v, want lit red", prof.name, ground, mark, p)
+		}
+		self := aovDoc(t, "backgroundColor: '#000000'\nenvironment: {ambientIntensity: 0}\n", []string{
+			litDecalCamera, fmt.Sprintf(litDecalSun, 1.0, ""),
+			"      - id: scorch\n        rotX: -1.5708\n        mesh: box\n        decal: {texture: fx/scorch.png, size: [1, 1, 2]}",
+		})
+		if p := renderLitDecal(t, self, assets, scenemodel.ShadingLit, prof.storage).RGBAAt(c, c); isDecalRed(p) || p.R < 40 || p.R != p.G {
+			t.Errorf("%s: the top of a box inside its own decal is %v, want the lit white box", prof.name, p)
+		}
 	}
 }

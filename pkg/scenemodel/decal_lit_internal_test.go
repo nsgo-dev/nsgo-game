@@ -7,25 +7,26 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// TestLitDecalShaderVariantsCompile turns every lit part, normal-mapped, feature, normal-mapped feature, toon and terrain shader into its lit decal variant and compiles it, for both light paths, both outputs and with and without vertex colors.
+// litDecalShaderSizeLimit is NSGo's per-pipeline shader source limit, which every lit decal variant must stay within.
+const litDecalShaderSizeLimit = 256 << 10
+
+// TestLitDecalShaderVariantsCompile turns every lit part, normal-mapped, feature, normal-mapped feature, toon, terrain, transmissive and PBR lightmap shader into its lit decal variant and compiles it, for both light paths, both outputs and with and without vertex colors, within NSGo's shader size limit.
 func TestLitDecalShaderVariantsCompile(t *testing.T) {
-	check := func(name, src string, terrain bool) {
+	check := func(name, src string, edit func(string) (string, error)) {
 		t.Helper()
 		if strings.Contains(src, "scene_decals") {
 			t.Fatalf("%s: the shader without lit decals already calls scene_decals", name)
 		}
-		var out string
-		var err error
-		if terrain {
-			out, err = withSceneDecalsTerrainWGSL(src)
-		} else {
-			out, err = withSceneDecalsWGSL(src)
-		}
+		out, err := edit(src)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
+		}
+		if len(out) > litDecalShaderSizeLimit {
+			t.Errorf("%s: lit decal variant is %d bytes, over NSGo's %d", name, len(out), litDecalShaderSizeLimit)
 		}
 		if _, err := gpu.CompileWGSL(out); err != nil {
 			t.Errorf("%s: lit decal variant (%d bytes) does not compile: %v", name, len(out), err)
@@ -45,23 +46,39 @@ func TestLitDecalShaderVariantsCompile(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				check("lit "+tag, lit, false)
-				check("normal-mapped "+tag, normal, false)
-				check("feature "+tag, feat, false)
-				check("normal-mapped feature "+tag, featNormal, false)
-				check("toon "+tag, toonShaderWGSL(fallback, linear, colored), false)
+				check("lit "+tag, lit, withSceneDecalsWGSL)
+				check("normal-mapped "+tag, normal, withSceneDecalsWGSL)
+				check("feature "+tag, feat, withSceneDecalsWGSL)
+				check("normal-mapped feature "+tag, featNormal, withSceneDecalsWGSL)
+				check("toon "+tag, toonShaderWGSL(fallback, linear, colored), withSceneDecalsWGSL)
 			}
+			tag := fmt.Sprintf("fallback=%v linear=%v", fallback, linear)
 			terrain, _ := terrainShaderWGSLFor(ShadingLit, fallback, linear)
-			check(fmt.Sprintf("terrain fallback=%v linear=%v", fallback, linear), terrain, true)
+			check("terrain "+tag, terrain, withSceneDecalsTerrainWGSL)
+			check("transmissive "+tag, transmissiveShaderWGSLFor(fallback, linear), withSceneDecalsWGSL)
 		}
 	}
-	// The variants fade on the geometric normal: geom_n where the stage has it, n in the toon stage.
+	for name, src := range map[string]string{
+		"lightmap":                render3d.PBRLightmapWGSL(),
+		"linear lightmap":         render3d.PBRLightmapLinearWGSL(),
+		"colored lightmap":        render3d.PBRLightmapColoredWGSL(),
+		"colored linear lightmap": render3d.PBRLightmapColoredLinearWGSL(),
+	} {
+		check(name, src, withSceneDecalsLightmapWGSL)
+	}
+	// The variants fade on the geometric normal: geom_n where the stage has it, n in the toon and transmissive stages.
 	lit, _, _, _ := sceneShaders(ShadingLit, false, false, false)
 	if out, _ := withSceneDecalsWGSL(lit); !strings.Contains(out, "scene_decals(in.world_pos, n, geom_n, base.rgb,") {
 		t.Error("the lit variant does not fade on geom_n")
 	}
 	if out, _ := withSceneDecalsWGSL(toonShaderWGSL(false, false, false)); !strings.Contains(out, "scene_decals(in.world_pos, n, n, base.rgb,") {
 		t.Error("the toon variant does not fade on n")
+	}
+	if out, _ := withSceneDecalsWGSL(transmissiveShaderWGSLFor(false, false)); !strings.Contains(out, "scene_decals(in.world_pos, n, n, base.rgb,") {
+		t.Error("the transmissive variant does not fade on n")
+	}
+	if out, _ := withSceneDecalsLightmapWGSL(render3d.PBRLightmapWGSL()); !strings.Contains(out, "scene_decals(in.world_pos, n, geom_n, base_color.rgb,") {
+		t.Error("the lightmap variant does not fade on geom_n")
 	}
 	if _, err := withSceneDecalsWGSL(unlitFragmentBodyWGSL); err == nil {
 		t.Error("withSceneDecalsWGSL accepted a shader with no lit fragment stage")

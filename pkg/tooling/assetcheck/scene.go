@@ -23,6 +23,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
 	"github.com/nsgo-dev/game/pkg/skeletal"
 	"github.com/nsgo-dev/game/pkg/tilemap"
 	"github.com/nsgo-dev/game/pkg/tooling/refs"
@@ -94,6 +95,7 @@ func (c *checker) checkScene(p string) {
 		s.objects(l.Objects, "layers", li, "objects")
 	}
 	ownLocalWarn, ownDirWarn, ownSpotShadowWarn := s.checkSceneLights(doc)
+	s.checkSceneDecals(doc)
 	var varsDoc *flow.VarsDoc
 	if pv := c.varsByRoot[s.project]; pv != nil {
 		varsDoc = pv.doc
@@ -1163,6 +1165,43 @@ func (s *sceneCheck) reportLightCapWarnings(sum sceneLightSummary, locSteps, dir
 		s.problemOnObject(s.path, line, col, spotShadowObj, "warning: scene has %d shadow-casting %s lights, exceeding the %d-tile spot shadow atlas limit (%d lit without shadows)", sum.shadowSpots, kind, render3d.MaxShadowedSpotLights, dropped)
 	}
 	return warnedLocal, warnedDir, warnedSpotShadow
+}
+
+// checkSceneDecals warns when the visible objects of a scene's visible layers hold more lit decals (DecalDoc.Unlit false) than scenemodel.MaxLitDecals, the decals a renderer lights in their receivers' shaders, at the first decal past the limit: it and the later ones are drawn unlit.
+func (s *sceneCheck) checkSceneDecals(doc *sceneformat.SceneDoc) {
+	lit := 0
+	var excess []string
+	var excessObj string
+	var walk func(objs []sceneformat.ObjectDoc, steps []string)
+	walk = func(objs []sceneformat.ObjectDoc, steps []string) {
+		for j := range objs {
+			o := &objs[j]
+			if o.Visible != nil && !*o.Visible {
+				continue
+			}
+			op := append(slices.Clip(steps), strconv.Itoa(j))
+			if o.Decal != nil && !o.Decal.Unlit {
+				lit++
+				if lit == scenemodel.MaxLitDecals+1 {
+					excess = append(slices.Clip(op), "decal")
+					excessObj = o.ID
+				}
+			}
+			walk(o.Children, append(slices.Clip(op), "children"))
+		}
+	}
+	for li := range doc.Layers {
+		l := &doc.Layers[li]
+		if l.Visible != nil && !*l.Visible {
+			continue
+		}
+		walk(l.Objects, []string{"layers", strconv.Itoa(li), "objects"})
+	}
+	if lit <= scenemodel.MaxLitDecals {
+		return
+	}
+	line, col := s.pos(excess...)
+	s.problemOnObject(s.path, line, col, excessObj, "warning: scene has %d lit decals, exceeding the %d-decal limit of lit shading (%d drawn unlit; set unlit: true on the decals that may be)", lit, scenemodel.MaxLitDecals, lit-scenemodel.MaxLitDecals)
 }
 
 func (s *sceneCheck) checkSceneLights(doc *sceneformat.SceneDoc) (warnedLocal, warnedDir, warnedSpotShadow bool) {

@@ -944,7 +944,7 @@ func inspectorExtendedObjectSections(
 	// 6. Decal section
 	if obj.Decal != nil {
 		t := ed.T("inspectorExt.section.decal")
-		if !filtering || matchesInspectorFilter(q, t, "", "decal", "texture", "normal") {
+		if !filtering || matchesInspectorFilter(q, t, "", "decal", "texture", "normal", "unlit") {
 			decRows := []core.Node{
 				fieldRow(ed.T("material.field.texture"), ui.Input{
 					TestID:      "inspector-decal-texture",
@@ -982,6 +982,23 @@ func inspectorExtendedObjectSections(
 						ed.report(ed.EditObjectDoc(objID, "Set decal normal map", func(o *sceneformat.ObjectDoc) {
 							if o.Decal != nil {
 								o.Decal.Normal = strings.TrimSpace(v)
+							}
+						}))
+					},
+				}),
+				fieldRow(ed.T("material.field.unlit"), SpecSwitch{
+					TestID:   "inspector-decal-unlit",
+					Label:    ed.T("material.field.unlit"),
+					Disabled: editDisabled,
+					Checked: func() bool {
+						_ = rev.Get()
+						o, _ := ed.FindResolvedObject(objID)
+						return o != nil && o.Decal != nil && o.Decal.Unlit
+					},
+					OnChange: func(on bool) {
+						ed.report(ed.EditObjectDoc(objID, "Set decal unlit", func(o *sceneformat.ObjectDoc) {
+							if o.Decal != nil {
+								o.Decal.Unlit = on
 							}
 						}))
 					},

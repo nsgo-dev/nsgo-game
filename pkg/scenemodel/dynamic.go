@@ -650,6 +650,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			if trans {
 				drawData = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
 			}
+			r.tagDecalOwner(drawData, d.Object, r.handles[slot].isBase)
 			drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 				Label:    fmt.Sprintf("%s.draw.%d.%d.%d", r.label, slot, di, pi),
 				Size:     drawUniformSize(trans),
@@ -765,6 +766,10 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 }
 
 func (r *Renderer) releasePart(pr *partRecord) {
+	if pr.draw.lmDecals != nil {
+		_ = pr.draw.lmDecals.Close()
+		pr.draw.lmDecals = nil
+	}
 	if pr.draw.lm != nil {
 		_ = pr.draw.lm.Close()
 		pr.draw.lm = nil

@@ -714,6 +714,11 @@ func (r *Renderer) ensureTransmissionResources() error {
 	if r.transMod == nil {
 		fallback := r.clustered != nil && r.clustered.IsFallback()
 		src := transmissiveShaderWGSLFor(fallback, opts.LinearOutput)
+		if r.litDecals {
+			if src, err = withSceneDecalsWGSL(src); err != nil {
+				return err
+			}
+		}
 		if r.transMod, err = gpu.CompileWGSL(src); err != nil {
 			return fmt.Errorf("scenemodel: compile transmissive shader: %w", err)
 		}

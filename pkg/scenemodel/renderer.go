@@ -967,6 +967,8 @@ type partDraw struct {
 	tex1     *gpu.Texture
 	texSky   *gpu.Texture
 	lm       *render3d.GPUPBRLightmap
+	// lmDecals is the lit decal lightmap pipelines' render3d.PBRLightmapGroup bind group, which they bind instead of lm's (newLightmapDecalGroup).
+	lmDecals *gpu.BindGroup
 	// transGroup is a transmissive part's bind group for the transmissive pipelines, made for the probe textures and material bind group it records.
 	transGroup  *gpu.BindGroup
 	transTex0   *gpu.Texture
@@ -1143,6 +1145,8 @@ type Renderer struct {
 	lmDefaultSamp  *render3d.GPUSampler
 	lmPipes        [litPipelineIDs]*gpu.Pipeline
 	lmColoredPipes [litPipelineIDs]*gpu.Pipeline
+	// lmDecalLayout is lmLayout with the decal bindings, which the lightmap pipelines take instead on a renderer with lit decals (ensureLightmapDecalLayout).
+	lmDecalLayout *gpu.BindGroupLayout
 
 	// normalPipes are the lit pipelines of each lit PipelineID (indexed by litPipeIndex) for parts drawn with their normal map, normalColoredPipes their vertex-colored counterparts, and normalTexLayout their BaseColorGroup layout (#3213).
 	normalPipes        [litPipelineIDs]*gpu.Pipeline
@@ -1209,9 +1213,10 @@ type Renderer struct {
 	// decalRelief is true when a decal has a normal map, so prepare writes the frame's lights for its relief; decalLights is their scratch.
 	decalRelief bool
 	decalLights []scene3d.DecalLight
-	// litDecals is true when the base Built has a lit decal, so the lit part, toon and terrain shaders are compiled with scene_decals (decal_lit.go), the environment uniform carries the decals and the scene group binds decalAtlas. decalSlots holds each Built.Decals entry's atlas rectangles, decalInShader which of them the shaders took this frame, decalLitMode whether the last projection was for ShadingLit with lit decals, and decalUniform, decalUniformPrev and decalUploaded the encoded decals and the last upload.
+	// litDecals is true when the base Built has a lit decal, so the lit part, toon, terrain, transmissive and lightmap shaders are compiled with scene_decals (decal_lit.go), the environment uniform carries the decals and the scene group binds decalAtlas. decalOwners maps the ID of each base Built object declaring a lit decal to its owner tag (tagDecalOwner), decalSlots holds each Built.Decals entry's atlas rectangles, decalInShader which of them the shaders took this frame, decalLitMode whether the last projection was for ShadingLit with lit decals, and decalUniform, decalUniformPrev and decalUploaded the encoded decals and the last upload.
 	litDecals        bool
 	decalAtlas       *gpu.Texture
+	decalOwners      map[string]uint32
 	decalSlots       []sceneDecalSlot
 	decalInShader    []bool
 	decalLitMode     bool
@@ -1705,6 +1710,9 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 			return fmt.Errorf("scenemodel: lightmap layout: %w", err)
 		}
 	}
+	if err := r.ensureLightmapDecalLayout(); err != nil {
+		return err
+	}
 	if r.lmFallbackTex == nil {
 		if r.lmFallbackTex, err = render3d.UploadTexturePixels(nil, dev, render3d.PixelBuffer{
 			Width:  1,
@@ -1749,7 +1757,7 @@ func (r *Renderer) ensureLightmapPipelines(groups uint16) error {
 				alphaMode = render3d.AlphaBlend
 			}
 			cull, depth := pipelineState(id, depthFormat)
-			pipe, err := render3d.NewPBRLightmapPipeline(nil, dev, r.cam.Layout(), r.lmLightBuf.Layout(), r.lmMatDefaults.Layout(), r.lmLayout, render3d.PBRLightmapPipelineOptions{
+			pipe, err := r.newLightmapPipeline(render3d.PBRLightmapPipelineOptions{
 				Label:        fmt.Sprintf("%s.lm.pipeline.%d", label, id),
 				ColorFormat:  colorFormat,
 				DepthFormat:  depthFormat,
@@ -1802,7 +1810,7 @@ func (r *Renderer) ensureColoredLightmapPipelines(groups uint16) error {
 				alphaMode = render3d.AlphaBlend
 			}
 			cull, depth := pipelineState(id, depthFormat)
-			pipe, err := render3d.NewPBRLightmapPipeline(nil, dev, r.cam.Layout(), r.lmLightBuf.Layout(), r.lmMatDefaults.Layout(), r.lmLayout, render3d.PBRLightmapPipelineOptions{
+			pipe, err := r.newLightmapPipeline(render3d.PBRLightmapPipelineOptions{
 				Label:        fmt.Sprintf("%s.lm.colored.pipeline.%d", label, id),
 				ColorFormat:  colorFormat,
 				DepthFormat:  depthFormat,
@@ -2023,6 +2031,9 @@ func (r *Renderer) setupHandleLightmaps(slot uint32) error {
 		pr.draw.lm = gpuLM
 		pr.lmMesh = lmMesh
 		pr.lmMat = lmMat
+		if pr.draw.lmDecals, err = r.newLightmapDecalGroup(fmt.Sprintf("%s.lm.draw.%d.%d", label, slot, i), &pr.draw, cfg); err != nil {
+			return fmt.Errorf("scenemodel: object %q: %w", d.Object, err)
+		}
 	}
 	if coloredLMGroups != 0 {
 		if err := r.ensureColoredLightmapPipelines(r.coloredPipeGroups | coloredLMGroups); err != nil {
@@ -4573,6 +4584,8 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		} else {
 			drawEncoded = encodePartDrawUniform(&u, &p.Material, r.drawScratch[:])
 		}
+		hSlot, _ := splitDrawItemID(rd.ID)
+		r.tagDecalOwner(drawEncoded, d.Object, r.handles[hSlot].isBase)
 		if writeGPU {
 			r.dev.WriteBuffer(pd.drawBuf, 0, drawEncoded)
 			if pd.lm != nil {
@@ -5165,7 +5178,11 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		st.setLightGroup(pass, r.lmLightBuf.BindGroup())
 		st.setPipeline(pass, pipe)
 		pass.SetBindGroup(render3d.PBRLightmapMaterialGroup, pr.lmMat.BindGroup())
-		pr.draw.lm.Bind(pass)
+		if pr.draw.lmDecals != nil {
+			pass.SetBindGroup(render3d.PBRLightmapGroup, pr.draw.lmDecals)
+		} else {
+			pr.draw.lm.Bind(pass)
+		}
 		pr.lmMesh.Draw(pass)
 		return
 	}
@@ -5816,6 +5833,10 @@ func (r *Renderer) Close() error {
 	}
 	if r.lmDefaultSamp != nil {
 		err = errors.Join(err, r.lmDefaultSamp.Close())
+	}
+	if r.lmDecalLayout != nil {
+		err = errors.Join(err, r.lmDecalLayout.Close())
+		r.lmDecalLayout = nil
 	}
 	if r.lmLayout != nil {
 		err = errors.Join(err, r.lmLayout.Close())
