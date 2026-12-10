@@ -296,15 +296,24 @@ pass.End()
 
 `Renderer` 通过 `render3d.NewCustomMaterial`（经过渲染器的 `PipelineCache`）为每个不同的着色器材质编译管线，将渲染器的相机布局作为 `@group(0)`（`CameraLayout`）、逐绘制布局作为 `@group(2)`（`DrawLayout`，即 `render3d.PBRDrawGroup`）传入，因此 Kage `Surface` 着色器会收到世界空间的 `worldPos` 与 `normal`，WGSL 着色器也可以在 `@group(2) @binding(0)` 声明 `PBRDrawUniform`。渲染状态将 `doubleSided` / `cull` 映射到 `Cull`，将 `opacity < 1` 或 `alpha.mode: blend` 映射到透明混合（`gpu.BlendAlpha()` 且关闭深度写入），将 `blend: lighter`、`multiply` 或 `screen` 映射到对应混合模式的状态（`gpu.BlendAdditive()`、`gpu.BlendMultiply()` 或滤色，且关闭深度写入），将 `depth.write` / `depth.test` 映射到深度状态，并匹配渲染器的颜色格式（包括 `LinearOutput`）、深度格式与 `SampleCount`。使用自定义材质的部件仍会参与现有的阴影深度通道。场景光源、曝光与色调映射不会作用于自定义着色器的输出：着色器返回的颜色会原样写入渲染目标。例外是设置了 `environment.glow` 的场景：它的受光照部件绘制到渲染器的线性 HDR 目标中，因此在 `ShadingLit` 下自定义着色器的输出会像其他受光照部件一样经过泛光、曝光与色调映射。`ShadingUnlit` 用各自的着色器把自定义部件绘制到调用方的目标（当它与受光照目标不同时，例如泛光场景，会为它编译一个变体），`ShadingDepth`、`ShadingNormal` 与 `ShadingObjectID` 则像内置部件一样绘制它们，写入深度、法线或 `ObjectIDColor`，而不是着色器的颜色。屏幕空间反射不作用于自定义部件。
 
+`.wgsl` 着色器在自身光照之前调用 `scene_decals_draw`，传入世界位置、世界法线、线性基础色及其 `PBRDrawUniform` 的 `visibility` 字段，再用返回的颜色和法线计算光照，即可接受场景的受光贴花；`scene_decals(world_pos, n, fade_n, rgb, layer, owner)` 另取一个几何法线用于角度淡出。此后贴花随着色器自身的光照而明暗、落入阴影，覆盖层不再在这些部件上绘制它们：
+
+```wgsl
+let sd = scene_decals_draw(in.world_pos, n, base_rgb, pbr_draw.visibility);
+let rgb = sd.rgb * max(dot(sd.n, light_dir), 0.0);
+```
+
+`scenemodel` 只在调用了其中之一的源码中声明这两个函数及其 `SceneDecalSurface` 返回类型，并因此保留 `SceneDecal`、`SceneDecalSurface`、`SceneDecalEnvUniform`、`scene_env` 以及以 `scene_decal` 开头的名称。在有受光贴花的渲染器上，它们从 `@group(3)` 读取贴花，因此这样的着色器不能自己声明 group 3；在 `ShadingUnlit` 下、没有受光贴花的渲染器上以及 `Build` 的编译检查中，它们原样返回颜色和法线。不调用它们的着色器与以前编译结果相同，通过覆盖层接受贴花；Kage 着色器也是如此，目前还没有对应的函数。
+
 引用同一着色器材质文件的两个对象共用同一个 `MaterialID` 和同一个 `render3d.CustomMaterial`；设置了 `localMaterial: true` 或参数不同的对象会获得各自的 `CustomMaterial` 实例。自定义管线、绑定组、uniform 缓冲区与纹理绑定和其他材质一样采用引用计数生命周期，通过 `Renderer.Remove` 移除最后一个使用该着色器材质的句柄时会立即释放它们。
 
 ### 场景贴花
 
 对象的 `decal` 记录会成为 `Built.Decals` 中的 `scenemodel.Decal`：`Build` 通过 `ImageResolver` 解析 `decal.texture` 与 `decal.normal`（找不到图像时返回指明 `decal.texture` 或 `decal.normal` 的字段错误），并构建一个 `scene3d.Decal`，其投影盒为按对象缩放的 `decal.size`（分量为零时视为 1），以对象为中心，沿其局部 `-Z` 投射。`near` 与 `far` 从投影盒前表面起算，裁剪其深度（`far: 0` 保留完整深度，`near` 使深度不剩任何部分时报错）；`layers` 成为 `LayerMask`，0 表示所有图层。
 
-在 `ShadingLit` 下，贴花是其所落表面的一部分：受光部件、卡通、地形、透射与烘焙光照贴图着色器逐像素投射每个贴花，在光照之前把它的颜色当作接收者的基础色、把它的 `normal` 法线贴图当作接收者的法线，与 Godot 4 的分簇贴花做法相同。因此贴花与接收者一样受光照、阴影和雾影响：没有光时为黑色，在阳光下与基础色为贴花颜色的同一接收者一致，在使用光照贴图的接收者上接受烘焙光照，因而在烘焙阴影中变暗。贴花保留接收者的粗糙度、金属度与自发光。法线贴图采用 glTF 约定（+X 沿投影盒局部 +X，+Y 沿其局部 +Y），按贴花的 alpha（纹理 alpha 乘以不透明度、角度淡出与深度淡出）弯折法线；它影响直接光与基于图像的光照，不产生阴影。接收者在以下条件下接受贴花：位于投影盒内，图层匹配贴花的 `LayerMask`，不属于声明该贴花的对象，且几何法线在角度淡出范围内朝向投射方向；地形与光照一样按图层 1 计算，因此地形同样接受贴花，蒙皮部件以及通过 `Add` 添加的 `Built` 的部件也一样。只绘制基础 `Built` 的贴花，着色器中最多 `MaxLitDecals`（64）个，场景超出时 `assetcheck` 会给出警告；`Built` 中没有受光贴花的渲染器所编译的着色器和绘制结果与没有贴花时完全相同。
+在 `ShadingLit` 下，贴花是其所落表面的一部分：受光部件、卡通、地形、透射与烘焙光照贴图着色器，以及调用 `scene_decals` 的自定义着色器（[自定义着色器材质](#自定义着色器材质)），逐像素投射每个贴花，在光照之前把它的颜色当作接收者的基础色、把它的 `normal` 法线贴图当作接收者的法线，与 Godot 4 的分簇贴花做法相同。因此贴花与接收者一样受光照、阴影和雾影响：没有光时为黑色，在阳光下与基础色为贴花颜色的同一接收者一致，在使用光照贴图的接收者上接受烘焙光照，因而在烘焙阴影中变暗。贴花保留接收者的粗糙度、金属度与自发光。法线贴图采用 glTF 约定（+X 沿投影盒局部 +X，+Y 沿其局部 +Y），按贴花的 alpha（纹理 alpha 乘以不透明度、角度淡出与深度淡出）弯折法线；它影响直接光与基于图像的光照，不产生阴影。接收者在以下条件下接受贴花：位于投影盒内，图层匹配贴花的 `LayerMask`，不属于声明该贴花的对象，且几何法线在角度淡出范围内朝向投射方向；地形与光照一样按图层 1 计算，因此地形同样接受贴花，蒙皮部件以及通过 `Add` 添加的 `Built` 的部件也一样。只绘制基础 `Built` 的贴花，着色器中最多 `MaxLitDecals`（64）个，场景超出时 `assetcheck` 会给出警告；`Built` 中没有受光贴花的渲染器所编译的着色器和绘制结果与没有贴花时完全相同。
 
-设置 `unlit: true` 的贴花以覆盖层方式按纹理颜色绘制在受光接收者之上，忽略光照与阴影，适用于自发光痕迹或低端目标；只含不受光贴花的场景保留与没有贴花的场景相同的着色器。覆盖层还会绘制 `ShadingUnlit` 下的所有贴花、第 64 个之后的贴花，以及自定义着色器与不受光材质部件上的贴花，它们的着色器不投射贴花。覆盖层在 `DrawOpaque` 末尾绘制，因此所有绘制不透明几何体的路径（`Draw`、带或不带 GPU 计时器或帧捕获的 `RecordScene`、雾体积、`CaptureFrame`）都会绘制它，并使用渲染器的颜色格式、采样数与 `LinearOutput`。`PrepareScene` 与 `Prepare` 把覆盖层的贴花投射到节点可见且启用、图层同时匹配贴花的 `LayerMask` 与 `SetLayerMask`、且世界包围盒与投影盒重叠的部件上，并且只在贴花、接收者的变换、图层、可见性或着色器、图层掩码或着色模式变化时重新投射。受光着色下，覆盖层用 `scene3d.GPUDecalRenderer` 的凹凸估算为贴花的 `normal` 法线贴图着色；`ShadingUnlit` 下忽略该贴图。每个贴花都跟随其节点的世界变换，游戏代码可通过 `Value.Opacity` 或 `Value.Albedo` 让它淡出。
+设置 `unlit: true` 的贴花以覆盖层方式按纹理颜色绘制在受光接收者之上，忽略光照与阴影，适用于自发光痕迹或低端目标；只含不受光贴花的场景保留与没有贴花的场景相同的着色器。覆盖层还会绘制 `ShadingUnlit` 下的所有贴花、第 64 个之后的贴花，以及不受光材质部件和不调用 `scene_decals` 的自定义着色器部件上的贴花，它们的着色器不投射贴花。覆盖层在 `DrawOpaque` 末尾绘制，因此所有绘制不透明几何体的路径（`Draw`、带或不带 GPU 计时器或帧捕获的 `RecordScene`、雾体积、`CaptureFrame`）都会绘制它，并使用渲染器的颜色格式、采样数与 `LinearOutput`。`PrepareScene` 与 `Prepare` 把覆盖层的贴花投射到节点可见且启用、图层同时匹配贴花的 `LayerMask` 与 `SetLayerMask`、且世界包围盒与投影盒重叠的部件上，并且只在贴花、接收者的变换、图层、可见性或着色器、图层掩码或着色模式变化时重新投射。受光着色下，覆盖层用 `scene3d.GPUDecalRenderer` 的凹凸估算为贴花的 `normal` 法线贴图着色；`ShadingUnlit` 下忽略该贴图。每个贴花都跟随其节点的世界变换，游戏代码可通过 `Value.Opacity` 或 `Value.Albedo` 让它淡出。
 
 ### 布料模拟（`cloth3d`）
 

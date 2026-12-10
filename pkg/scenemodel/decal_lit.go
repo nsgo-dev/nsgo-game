@@ -2,11 +2,13 @@ package scenemodel
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -343,10 +345,13 @@ func blitDecalTexture(dst *image.NRGBA, r image.Rectangle, s *image.NRGBA) {
 	}
 }
 
-// litDecalReceiver reports whether pr's part draws with a shader that applies lit decals in ShadingLit: every part but a custom-shader or unlit-material one, which receives them through the unlit overlay instead.
+// litDecalReceiver reports whether pr's part draws with a shader that applies lit decals in ShadingLit: a custom-shader part whose shader calls scene_decals (bindCustomDecals), and every other part but an unlit-material one. The rest receive them through the unlit overlay instead.
 func (r *Renderer) litDecalReceiver(pr *partRecord) bool {
 	m := &pr.part.Material
-	return !m.Unlit && m.Shader == nil
+	if m.Shader != nil {
+		return int(pr.matSlot) < len(r.materials) && r.materials[pr.matSlot] != nil && r.materials[pr.matSlot].customDesc.ExtraLayout != nil
+	}
+	return !m.Unlit
 }
 
 // tagDecalOwner sets the decal owner tag in the encoded draw uniform dst of a part of object in the base Built, so scene_decals skips the decal that object declares; parts of other Builts and of objects without a lit decal keep visibility.y as it was.
@@ -434,8 +439,8 @@ const (
 	lightmapDecalDrawBinding    = 6
 )
 
-// lightmapDecalBindingsWGSL declares the bindings the lit decal variant of the PBR lightmap shader adds: the environment uniform for its decals, the decal atlas and its sampler, and the part's draw uniform, whose visibility holds the receiver's render layer and decal owner tag.
-var lightmapDecalBindingsWGSL = fmt.Sprintf(`struct SceneDecalEnvUniform {
+// sceneDecalEnvUniformWGSL declares the environment uniform as the shaders outside the scene bind group read it: SceneEnvUniform's own fields, which they skip, then the decals.
+var sceneDecalEnvUniformWGSL = fmt.Sprintf(`struct SceneDecalEnvUniform {
 	env_params: vec4<f32>,
 	env_extra: vec4<f32>,
 	env_viewport: vec4<f32>,
@@ -443,7 +448,10 @@ var lightmapDecalBindingsWGSL = fmt.Sprintf(`struct SceneDecalEnvUniform {
 	decals: array<SceneDecal, %d>,
 }
 
-struct SceneDecalDrawUniform {
+`, maxSceneDecals)
+
+// lightmapDecalBindingsWGSL declares the bindings the lit decal variant of the PBR lightmap shader adds: the environment uniform for its decals, the decal atlas and its sampler, and the part's draw uniform, whose visibility holds the receiver's render layer and decal owner tag.
+var lightmapDecalBindingsWGSL = sceneDecalEnvUniformWGSL + fmt.Sprintf(`struct SceneDecalDrawUniform {
 	model: mat4x4<f32>,
 	normal_matrix: mat4x4<f32>,
 	base_color: vec4<f32>,
@@ -457,8 +465,7 @@ struct SceneDecalDrawUniform {
 @group(%d) @binding(%d) var scene_decal_samp: sampler;
 @group(%d) @binding(%d) var<uniform> scene_decal_draw: SceneDecalDrawUniform;
 
-`, maxSceneDecals,
-	render3d.PBRLightmapGroup, lightmapDecalEnvBinding,
+`, render3d.PBRLightmapGroup, lightmapDecalEnvBinding,
 	render3d.PBRLightmapGroup, lightmapDecalAtlasBinding,
 	render3d.PBRLightmapGroup, lightmapDecalSamplerBinding,
 	render3d.PBRLightmapGroup, lightmapDecalDrawBinding)
@@ -611,4 +618,155 @@ func (r *Renderer) newLightmapDecalGroup(label string, pd *partDraw, lm render3d
 		return nil, fmt.Errorf("scenemodel: lit decal lightmap bind group: %w", err)
 	}
 	return group, nil
+}
+
+// A custom WGSL shader takes lit decals by calling scene_decals, or scene_decals_draw, with its own position, normal and base color before its own lighting. Only a shader whose source calls one of them is changed: on a renderer with lit decals it compiles with the decals bound at customDecalGroup, the group render3d.CustomShaderDesc leaves to the caller (ExtraLayout), and otherwise, as in Build's compile check, with a stub that returns the color and normal unchanged.
+const (
+	customDecalGroup          = 3
+	customDecalEnvBinding     = 0
+	customDecalAtlasBinding   = 1
+	customDecalSamplerBinding = 2
+)
+
+// wgslCallsSceneDecals matches a call of scene_decals or scene_decals_draw in comment-stripped WGSL source.
+var wgslCallsSceneDecals = regexp.MustCompile(`\bscene_decals(_draw)?\s*\(`)
+
+// customShaderCallsSceneDecals reports whether cs is a WGSL shader whose source calls scene_decals or scene_decals_draw outside comments.
+func customShaderCallsSceneDecals(cs *CustomShader) bool {
+	return cs != nil && cs.Language == render3d.ShaderWGSL && wgslCallsSceneDecals.MatchString(stripWGSLComments(cs.Source))
+}
+
+// sceneDecalsDrawWGSL is scene_decals_draw, which takes the receiver's render layer and decal owner tag from visibility, the PBRDrawUniform field a custom shader declares at group 2, and fades on n.
+var sceneDecalsDrawWGSL = `fn scene_decals_draw(world_pos: vec3<f32>, n: vec3<f32>, rgb: vec3<f32>, visibility: vec4<u32>) -> SceneDecalSurface {
+	return scene_decals(world_pos, n, n, rgb, visibility.x, visibility.y >> ` + decalOwnerShiftWGSL + `);
+}
+
+`
+
+// customSceneDecalsWGSL declares, for a custom shader on a renderer with lit decals, the decal types, the environment uniform, the atlas and a sampler at customDecalGroup, scene_decals and scene_decals_draw.
+var customSceneDecalsWGSL = sceneDecalTypesWGSL + sceneDecalEnvUniformWGSL + fmt.Sprintf(`@group(%d) @binding(%d) var<uniform> scene_env: SceneDecalEnvUniform;
+@group(%d) @binding(%d) var scene_decal_atlas: texture_2d<f32>;
+@group(%d) @binding(%d) var scene_decal_samp: sampler;
+
+`, customDecalGroup, customDecalEnvBinding,
+	customDecalGroup, customDecalAtlasBinding,
+	customDecalGroup, customDecalSamplerBinding) + sceneDecalFuncsWGSL("scene_decal_samp") + sceneDecalsDrawWGSL
+
+// customSceneDecalsStubWGSL declares the decal types, scene_decals and scene_decals_draw for a custom shader without lit decals: both return rgb and n unchanged.
+var customSceneDecalsStubWGSL = sceneDecalTypesWGSL + `fn scene_decals(world_pos: vec3<f32>, n: vec3<f32>, fade_n: vec3<f32>, rgb: vec3<f32>, layer: u32, owner: u32) -> SceneDecalSurface {
+	var s: SceneDecalSurface;
+	s.rgb = rgb;
+	s.n = n;
+	return s;
+}
+
+` + sceneDecalsDrawWGSL
+
+// withCustomSceneDecals prepends the decal declarations to desc's source when it is a WGSL shader that calls scene_decals: the real ones reading the decals through layout at customDecalGroup when layout is not nil, the stub otherwise. It returns the number of lines it prepended, which customSceneDecalsErr takes off an error's line; a shader that does not call scene_decals, and every Kage shader, keeps desc unchanged.
+func withCustomSceneDecals(desc *render3d.CustomShaderDesc, cs *CustomShader, layout *gpu.BindGroupLayout) int {
+	if !customShaderCallsSceneDecals(cs) {
+		return 0
+	}
+	prelude := customSceneDecalsStubWGSL
+	if layout != nil {
+		prelude = customSceneDecalsWGSL
+		desc.ExtraLayout = layout
+	}
+	desc.Source = prelude + desc.Source
+	return strings.Count(prelude, "\n")
+}
+
+// customSceneDecalsErr makes err's shader line, when it is a *render3d.CustomMaterialError, a line of the shader's own source rather than of the source withCustomSceneDecals prepended lines to, dropping the position of an error in those lines.
+func customSceneDecalsErr(err error, lines int) error {
+	var ce *render3d.CustomMaterialError
+	if lines == 0 || !errors.As(err, &ce) || ce.Line <= 0 {
+		return err
+	}
+	if ce.Line > lines {
+		ce.Line -= lines
+	} else {
+		ce.Line, ce.Column = 0, 0
+	}
+	return err
+}
+
+// customDecalLayoutFor returns the customDecalGroup layout a custom material compiles with: nil unless the renderer has lit decals and cs calls scene_decals. It creates the layout and its two bind groups the first time: customDecalGroup binds the environment uniform with the decals, and customDecalOffGroup a zeroed buffer of the same size, which holds no decals, for the shadings in which the overlay draws every decal.
+func (r *Renderer) customDecalLayoutFor(cs *CustomShader) (*gpu.BindGroupLayout, error) {
+	if !r.litDecals || !customShaderCallsSceneDecals(cs) {
+		return nil, nil
+	}
+	if r.customDecalLayout != nil {
+		return r.customDecalLayout, nil
+	}
+	layout, err := r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label: r.label + ".custom.decals",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: customDecalEnvBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: customDecalAtlasBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: customDecalSamplerBinding, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingSampler},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: custom shader decal layout: %w", err)
+	}
+	size := r.envUniformSize()
+	off, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{Label: r.label + ".custom.decals.off", Size: size, Usage: gpu.UsageUniform | gpu.UsageCopyDst, Retained: r.opts.Retained})
+	if err != nil {
+		_ = layout.Close()
+		return nil, fmt.Errorf("scenemodel: custom shader decal buffer: %w", err)
+	}
+	r.dev.WriteBuffer(off, 0, make([]byte, size))
+	group := func(label string, buf *gpu.Buffer) (*gpu.BindGroup, error) {
+		return r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
+			Label:  label,
+			Layout: layout,
+			Entries: []gpu.BindGroupEntry{
+				{Binding: customDecalEnvBinding, Buffer: buf, Size: size},
+				{Binding: customDecalAtlasBinding, Texture: r.decalAtlas},
+				{Binding: customDecalSamplerBinding, Sampler: r.ssaoSampler},
+			},
+		})
+	}
+	on, err := group(r.label+".custom.decals", r.envBuf)
+	if err != nil {
+		_ = errors.Join(off.Close(), layout.Close())
+		return nil, fmt.Errorf("scenemodel: custom shader decal group: %w", err)
+	}
+	offGroup, err := group(r.label+".custom.decals.off", off)
+	if err != nil {
+		_ = errors.Join(on.Close(), off.Close(), layout.Close())
+		return nil, fmt.Errorf("scenemodel: custom shader decal group: %w", err)
+	}
+	r.customDecalLayout, r.customDecalGroup, r.customDecalOffGroup, r.customDecalOffBuf = layout, on, offGroup, off
+	return layout, nil
+}
+
+// bindCustomDecals binds, before a custom material of sm draws, the decals at customDecalGroup when sm's shader takes them: the scene's in ShadingLit, where the shaders apply them, and none in the other shadings, where the overlay draws them.
+func (r *Renderer) bindCustomDecals(pass *gpu.RenderPass, sm *sharedMaterial) {
+	if sm.customDesc.ExtraLayout == nil || r.customDecalGroup == nil {
+		return
+	}
+	if r.decalLitMode {
+		pass.SetBindGroup(customDecalGroup, r.customDecalGroup)
+	} else {
+		pass.SetBindGroup(customDecalGroup, r.customDecalOffGroup)
+	}
+}
+
+// closeCustomDecals releases what customDecalLayoutFor created.
+func (r *Renderer) closeCustomDecals() error {
+	var err error
+	for _, g := range []*gpu.BindGroup{r.customDecalGroup, r.customDecalOffGroup} {
+		if g != nil {
+			err = errors.Join(err, g.Close())
+		}
+	}
+	if r.customDecalOffBuf != nil {
+		err = errors.Join(err, r.customDecalOffBuf.Close())
+	}
+	if r.customDecalLayout != nil {
+		err = errors.Join(err, r.customDecalLayout.Close())
+	}
+	r.customDecalLayout, r.customDecalGroup, r.customDecalOffGroup, r.customDecalOffBuf = nil, nil, nil, nil
+	return err
 }

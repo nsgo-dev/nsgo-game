@@ -284,8 +284,17 @@ func (b *builder) customShaderFromFile(rm *resource.Material, m *Material, opts 
 	}
 	m.Shader = cs
 	desc := customShaderDescFromMaterial(cs.Path, m, &compileCheckBindGroupLayout, &compileCheckBindGroupLayout, gpu.FrontCCW, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1, false)
-	if err := render3d.CompileCheckDesc(desc); err != nil {
+	// A shader that calls scene_decals is checked as it compiles without lit decals and, for the shader alone, as it compiles with them, so a name that clashes with the decal declarations fails here rather than in NewRenderer.
+	stub, lit := desc, desc
+	lines := withCustomSceneDecals(&stub, cs, nil)
+	if err := customSceneDecalsErr(render3d.CompileCheckDesc(stub), lines); err != nil {
 		return fmt.Errorf("shader %q: %w", rm.Shader, err)
+	}
+	if lines > 0 {
+		lines = withCustomSceneDecals(&lit, cs, &compileCheckBindGroupLayout)
+		if err := customSceneDecalsErr(render3d.CompileCheckDesc(lit), lines); err != nil {
+			return fmt.Errorf("shader %q: %w", rm.Shader, err)
+		}
 	}
 	return nil
 }
