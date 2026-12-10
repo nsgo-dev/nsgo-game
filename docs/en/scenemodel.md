@@ -303,7 +303,14 @@ let sd = scene_decals_draw(in.world_pos, n, base_rgb, pbr_draw.visibility);
 let rgb = sd.rgb * max(dot(sd.n, light_dir), 0.0);
 ```
 
-`scenemodel` declares both functions, with the `SceneDecalSurface` result, only in a source that calls one of them, which reserves the names `SceneDecal`, `SceneDecalSurface`, `SceneDecalEnvUniform`, `scene_env` and those starting `scene_decal`. On a renderer with lit decals they read the decals at `@group(3)`, so such a shader cannot declare group 3 itself; in `ShadingUnlit`, on a renderer without lit decals and in `Build`'s compile check they return the color and normal unchanged. A shader that does not call them compiles as before and receives decals through the overlay, as do Kage shaders, which have no counterpart yet.
+A `.kage` shader calls the builtin `sceneDecals(worldPos, normal, baseRGB)` instead, which passes its draw's `visibility` itself and returns the same `rgb` and `n`:
+
+```go
+sd := sceneDecals(worldPos, n, baseRGB)
+rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
+```
+
+`scenemodel` declares both functions, with the `SceneDecalSurface` result, only in a source that calls one of them or `sceneDecals`, which reserves the names `SceneDecal`, `SceneDecalSurface`, `SceneDecalEnvUniform`, `scene_env` and those starting `scene_decal`. On a renderer with lit decals they read the decals at `@group(3)`, so such a shader cannot declare group 3 itself; in `ShadingUnlit`, on a renderer without lit decals and in `Build`'s compile check they return the color and normal unchanged. A shader that does not call them, or a Kage shader that defines its own `sceneDecals` function, compiles as before and receives decals through the overlay.
 
 Two objects referencing the same shader material file share one `MaterialID` and one `render3d.CustomMaterial`; objects with `localMaterial: true` or different parameters get separate `CustomMaterial` instances. Custom pipelines, bind groups, uniform buffers and texture bindings follow the same reference-counted lifetime as other materials, so removing the last handle that uses a shader material via `Renderer.Remove` closes them immediately.
 

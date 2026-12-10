@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"path"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -70,15 +71,52 @@ const (
 	customDecalNoCallWGSL = "\t// Does not call scene_decals.\n\tlet rgb = base;"
 )
 
-// customDecalAssets adds to litDecalAssets the custom receiver shaders, shaders/decals.wgsl calling scene_decals_draw and shaders/plain.wgsl not calling it, and for each a material of every tint and sun intensity the tests use, named materials/<shader>-<white|red>-<sun>.material.yaml.
+// customDecalShaderKage is customDecalShaderWGSL as a Kage Surface shader; %s is its base color before lighting, calling the builtin sceneDecals or not.
+const customDecalShaderKage = `package main
+
+var tint vec4
+var sun float
+
+func toLinear(c vec3) vec3 {
+	return mix(c/12.92, pow((c+vec3(0.055))/1.055, vec3(2.4)), step(vec3(0.04045), c))
+}
+
+func Surface(uv vec2, normal vec3, worldPos vec3) vec4 {
+	base := toLinear(tint.rgb)
+	n := normalize(normal)
+%s
+	shadow := 1.0
+	if worldPos.z < 0.0 {
+		shadow = 0.05
+	}
+	return vec4(rgb*max(dot(n, vec3(0.0, 1.0, 0.0)), 0.0)*sun*shadow, 1.0)
+}
+`
+
+const (
+	// customDecalCallKage applies the decals before the Kage shader's lighting.
+	customDecalCallKage = "\tsd := sceneDecals(worldPos, n, base)\n\tn = sd.n\n\trgb := sd.rgb"
+	// customDecalNoCallKage lights the base color, mentioning sceneDecals only in a comment.
+	customDecalNoCallKage = "\t// Does not call sceneDecals(worldPos, n, base).\n\trgb := base"
+)
+
+// customDecalLangs are the material name prefixes of customDecalAssets' WGSL and Kage receivers.
+var customDecalLangs = []string{"", "kage-"}
+
+// customDecalAssets adds to litDecalAssets the custom receiver shaders, shaders/decals.wgsl calling scene_decals_draw and shaders/plain.wgsl not calling it, their Kage counterparts shaders/kage-decals.kage and shaders/kage-plain.kage, and for each a material of every tint and sun intensity the tests use, named materials/<shader>-<white|red>-<sun>.material.yaml.
 func customDecalAssets(t *testing.T) fstest.MapFS {
 	t.Helper()
 	assets := litDecalAssets(t)
-	for shader, body := range map[string]string{"decals": customDecalCallWGSL, "plain": customDecalNoCallWGSL} {
-		assets["shaders/"+shader+".wgsl"] = &fstest.MapFile{Data: fmt.Appendf(nil, customDecalShaderWGSL, body)}
+	for shader, src := range map[string]string{
+		"decals.wgsl":      fmt.Sprintf(customDecalShaderWGSL, customDecalCallWGSL),
+		"plain.wgsl":       fmt.Sprintf(customDecalShaderWGSL, customDecalNoCallWGSL),
+		"kage-decals.kage": fmt.Sprintf(customDecalShaderKage, customDecalCallKage),
+		"kage-plain.kage":  fmt.Sprintf(customDecalShaderKage, customDecalNoCallKage),
+	} {
+		assets["shaders/"+shader] = &fstest.MapFile{Data: []byte(src)}
 		for tint, c := range map[string]string{"white": "#ffffff", "red": litDecalTint} {
 			for _, sun := range []int{0, 1} {
-				assets[fmt.Sprintf("materials/%s-%s-%d.material.yaml", shader, tint, sun)] = &fstest.MapFile{Data: fmt.Appendf(nil, "type: material\nversion: 1\nshader: shaders/%s.wgsl\nparams:\n  color:\n    tint: '%s'\n  float:\n    sun: %d\n", shader, c, sun)}
+				assets[fmt.Sprintf("materials/%s-%s-%d.material.yaml", strings.TrimSuffix(shader, path.Ext(shader)), tint, sun)] = &fstest.MapFile{Data: fmt.Appendf(nil, "type: material\nversion: 1\nshader: shaders/%s\nparams:\n  color:\n    tint: '%s'\n  float:\n    sun: %d\n", shader, c, sun)}
 			}
 		}
 	}
@@ -90,29 +128,31 @@ func customDecalReceiver(material string) string {
 	return "\n        material: materials/" + material + ".material.yaml"
 }
 
-// TestLitDecalOnCustomShaderReceiver puts a 2x2 decal on a ground whose custom shader calls scene_decals_draw and lights itself, half in its own shadow: with its sun off the decal is black, and in and out of the shadow it matches the same ground with the decal's color as its base color within 3 per channel, far darker in the shadow, on the storage-buffer and the fallback device.
+// TestLitDecalOnCustomShaderReceiver puts a 2x2 decal on a ground whose custom shader, WGSL calling scene_decals_draw or Kage calling sceneDecals, lights itself, half in its own shadow: with its sun off the decal is black, and in and out of the shadow it matches the same ground with the decal's color as its base color within 3 per channel, far darker in the shadow, on the storage-buffer and the fallback device.
 func TestLitDecalOnCustomShaderReceiver(t *testing.T) {
 	assets := customDecalAssets(t)
 	const x, shadowY, litY = litDecalSize / 2, 17, 31
-	for _, prof := range aovProfiles {
-		dark := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver("decals-white-0"), "-", 2), assets, scenemodel.ShadingLit, prof.storage)
-		if p := dark.RGBAAt(x, x); p.R > 2 || p.G > 2 || p.B > 2 {
-			t.Errorf("%s: decal on a custom receiver with its sun off is %v, want black", prof.name, p)
-		}
-		img := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver("decals-white-1"), "-", 2), assets, scenemodel.ShadingLit, prof.storage)
-		ref := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver("decals-red-1"), "", 2), assets, scenemodel.ShadingLit, prof.storage)
-		for _, y := range []int{shadowY, litY} {
-			if d := litDecalChannelDiff(img, ref, x, y, 1); d > 3 {
-				t.Errorf("%s: decal at row %d is %v, the custom receiver of the decal's color %v: they differ by %d", prof.name, y, img.RGBAAt(x, y), ref.RGBAAt(x, y), d)
+	for _, lang := range customDecalLangs {
+		for _, prof := range aovProfiles {
+			dark := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver(lang+"decals-white-0"), "-", 2), assets, scenemodel.ShadingLit, prof.storage)
+			if p := dark.RGBAAt(x, x); p.R > 2 || p.G > 2 || p.B > 2 {
+				t.Errorf("%s%s: decal on a custom receiver with its sun off is %v, want black", lang, prof.name, p)
 			}
-		}
-		if in, out := img.RGBAAt(x, shadowY), img.RGBAAt(x, litY); int(in.R)*4 > int(out.R) || out.R < 100 || int(out.R) < 2*int(out.G) {
-			t.Errorf("%s: decal on a custom receiver is %v in its shadow and %v out of it, want lit red far darker in the shadow", prof.name, in, out)
+			img := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver(lang+"decals-white-1"), "-", 2), assets, scenemodel.ShadingLit, prof.storage)
+			ref := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver(lang+"decals-red-1"), "", 2), assets, scenemodel.ShadingLit, prof.storage)
+			for _, y := range []int{shadowY, litY} {
+				if d := litDecalChannelDiff(img, ref, x, y, 1); d > 3 {
+					t.Errorf("%s%s: decal at row %d is %v, the custom receiver of the decal's color %v: they differ by %d", lang, prof.name, y, img.RGBAAt(x, y), ref.RGBAAt(x, y), d)
+				}
+			}
+			if in, out := img.RGBAAt(x, shadowY), img.RGBAAt(x, litY); int(in.R)*4 > int(out.R) || out.R < 100 || int(out.R) < 2*int(out.G) {
+				t.Errorf("%s%s: decal on a custom receiver is %v in its shadow and %v out of it, want lit red far darker in the shadow", lang, prof.name, in, out)
+			}
 		}
 	}
 }
 
-// TestCustomShaderDecalsOffMatchPlain checks the shadings and renderers in which a custom shader that calls scene_decals_draw takes no decals: on a renderer without lit decals (no decal, or only an unlit one) and in ShadingUnlit after a ShadingLit frame has uploaded the decals, it draws exactly as the same shader without the call, the overlay drawing the decals as it does on that shader. The decal is half transparent, so the overlay does not hide a decal the shader applied too.
+// TestCustomShaderDecalsOffMatchPlain checks the shadings and renderers in which a custom shader that calls scene_decals_draw, or the Kage builtin sceneDecals, takes no decals: on a renderer without lit decals (no decal, or only an unlit one) and in ShadingUnlit after a ShadingLit frame has uploaded the decals, it draws exactly as the same shader without the call, the overlay drawing the decals as it does on that shader. The decal is half transparent, so the overlay does not hide a decal the shader applied too.
 func TestCustomShaderDecalsOffMatchPlain(t *testing.T) {
 	assets := customDecalAssets(t)
 	half := image.NewNRGBA(image.Rect(0, 0, 2, 2))
@@ -124,45 +164,54 @@ func TestCustomShaderDecalsOffMatchPlain(t *testing.T) {
 		t.Fatal(err)
 	}
 	assets["fx/scorch.png"] = &fstest.MapFile{Data: b.Bytes()}
-	for _, prof := range aovProfiles {
-		for _, tc := range []struct {
-			name    string
-			decal   string
-			shading scenemodel.Shading
-		}{
-			{"no decal", "", scenemodel.ShadingLit},
-			{"unlit decal", ", unlit: true", scenemodel.ShadingLit},
-			{"ShadingUnlit", "-", scenemodel.ShadingUnlit},
-		} {
-			calls := renderLitDecalFrames(t, litDecalDoc(t, 1, false, customDecalReceiver("decals-white-1"), tc.decal, 2), assets, scenemodel.BuildOptions{}, prof.storage, scenemodel.ShadingLit, tc.shading)
-			plain := renderLitDecalFrames(t, litDecalDoc(t, 1, false, customDecalReceiver("plain-white-1"), tc.decal, 2), assets, scenemodel.BuildOptions{}, prof.storage, scenemodel.ShadingLit, tc.shading)
-			if !bytes.Equal(calls.Pix, plain.Pix) {
-				t.Errorf("%s %s: the shader calling scene_decals_draw draws differently from the one without the call", prof.name, tc.name)
+	for _, lang := range customDecalLangs {
+		for _, prof := range aovProfiles {
+			for _, tc := range []struct {
+				name    string
+				decal   string
+				shading scenemodel.Shading
+			}{
+				{"no decal", "", scenemodel.ShadingLit},
+				{"unlit decal", ", unlit: true", scenemodel.ShadingLit},
+				{"ShadingUnlit", "-", scenemodel.ShadingUnlit},
+			} {
+				calls := renderLitDecalFrames(t, litDecalDoc(t, 1, false, customDecalReceiver(lang+"decals-white-1"), tc.decal, 2), assets, scenemodel.BuildOptions{}, prof.storage, scenemodel.ShadingLit, tc.shading)
+				plain := renderLitDecalFrames(t, litDecalDoc(t, 1, false, customDecalReceiver(lang+"plain-white-1"), tc.decal, 2), assets, scenemodel.BuildOptions{}, prof.storage, scenemodel.ShadingLit, tc.shading)
+				if !bytes.Equal(calls.Pix, plain.Pix) {
+					t.Errorf("%s%s %s: the shader calling scene_decals draws differently from the one without the call", lang, prof.name, tc.name)
+				}
 			}
 		}
 	}
 }
 
-// TestLitDecalOverlayOnPlainCustomShader checks that a custom shader that does not call scene_decals still receives a lit decal through the unlit overlay: with its sun off the decal keeps its texture's color.
+// TestLitDecalOverlayOnPlainCustomShader checks that a custom WGSL or Kage shader that does not call scene_decals or sceneDecals still receives a lit decal through the unlit overlay: with its sun off the decal keeps its texture's color.
 func TestLitDecalOverlayOnPlainCustomShader(t *testing.T) {
-	img := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver("plain-white-0"), "-", 2), customDecalAssets(t), scenemodel.ShadingLit, true)
-	if p := img.RGBAAt(litDecalSize/2, litDecalSize/2); p.R != decalRed.R || p.G != decalRed.G || p.B != decalRed.B {
-		t.Fatalf("decal on a custom receiver without scene_decals is %v, want the overlay's %v", p, decalRed)
+	assets := customDecalAssets(t)
+	for _, lang := range customDecalLangs {
+		img := renderLitDecal(t, litDecalDoc(t, 1, false, customDecalReceiver(lang+"plain-white-0"), "-", 2), assets, scenemodel.ShadingLit, true)
+		if p := img.RGBAAt(litDecalSize/2, litDecalSize/2); p.R != decalRed.R || p.G != decalRed.G || p.B != decalRed.B {
+			t.Errorf("%sdecal on a custom receiver without scene_decals is %v, want the overlay's %v", lang, p, decalRed)
+		}
 	}
 }
 
-// TestCustomShaderDecalsErrorLine checks that a compile error in a shader that calls scene_decals_draw reports the line of the shader's own source, not of the decal declarations placed before it.
+// TestCustomShaderDecalsErrorLine checks that a compile error in a shader that calls scene_decals_draw, or the Kage builtin sceneDecals, reports the line of the shader's own source, not of the decal declarations placed before it.
 func TestCustomShaderDecalsErrorLine(t *testing.T) {
-	assets := customDecalAssets(t)
-	src := fmt.Sprintf(customDecalShaderWGSL, customDecalCallWGSL+"\n\tlet broken = undefined_name;")
-	assets["shaders/decals.wgsl"] = &fstest.MapFile{Data: []byte(src)}
-	want := 1 + strings.Count(src[:strings.Index(src, "undefined_name")], "\n")
-	_, err := scenemodel.BuildWith(litDecalDoc(t, 1, false, customDecalReceiver("decals-white-1"), "-", 2), scene3d.NewScene().Root(), scenemodel.NewAssets(assets), scenemodel.BuildOptions{})
-	var ce *render3d.CustomMaterialError
-	if !errors.As(err, &ce) {
-		t.Fatalf("BuildWith error = %v, want a *render3d.CustomMaterialError", err)
-	}
-	if ce.Line != want {
-		t.Fatalf("error %v is at line %d, want %d", err, ce.Line, want)
+	for shader, src := range map[string]string{
+		"decals.wgsl":      fmt.Sprintf(customDecalShaderWGSL, customDecalCallWGSL+"\n\tlet broken = undefined_name;"),
+		"kage-decals.kage": fmt.Sprintf(customDecalShaderKage, customDecalCallKage+"\n\tbroken := undefined_name"),
+	} {
+		assets := customDecalAssets(t)
+		assets["shaders/"+shader] = &fstest.MapFile{Data: []byte(src)}
+		want := 1 + strings.Count(src[:strings.Index(src, "undefined_name")], "\n")
+		_, err := scenemodel.BuildWith(litDecalDoc(t, 1, false, customDecalReceiver(strings.TrimSuffix(shader, path.Ext(shader))+"-white-1"), "-", 2), scene3d.NewScene().Root(), scenemodel.NewAssets(assets), scenemodel.BuildOptions{})
+		var ce *render3d.CustomMaterialError
+		if !errors.As(err, &ce) {
+			t.Fatalf("%s: BuildWith error = %v, want a *render3d.CustomMaterialError", shader, err)
+		}
+		if ce.Line != want {
+			t.Errorf("%s: error %v is at line %d, want %d", shader, err, ce.Line, want)
+		}
 	}
 }

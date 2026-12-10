@@ -620,7 +620,7 @@ func (r *Renderer) newLightmapDecalGroup(label string, pd *partDraw, lm render3d
 	return group, nil
 }
 
-// A custom WGSL shader takes lit decals by calling scene_decals, or scene_decals_draw, with its own position, normal and base color before its own lighting. Only a shader whose source calls one of them is changed: on a renderer with lit decals it compiles with the decals bound at customDecalGroup, the group render3d.CustomShaderDesc leaves to the caller (ExtraLayout), and otherwise, as in Build's compile check, with a stub that returns the color and normal unchanged.
+// A custom WGSL shader takes lit decals by calling scene_decals, or scene_decals_draw, with its own position, normal and base color before its own lighting, and a Kage shader by calling the builtin sceneDecals, which render3d translates to scene_decals_draw. Only a shader whose source calls one of them is changed: on a renderer with lit decals it compiles with the decals bound at customDecalGroup, the group render3d.CustomShaderDesc leaves to the caller (ExtraLayout), and otherwise, as in Build's compile check, with a stub that returns the color and normal unchanged.
 const (
 	customDecalGroup          = 3
 	customDecalEnvBinding     = 0
@@ -631,9 +631,25 @@ const (
 // wgslCallsSceneDecals matches a call of scene_decals or scene_decals_draw in comment-stripped WGSL source.
 var wgslCallsSceneDecals = regexp.MustCompile(`\bscene_decals(_draw)?\s*\(`)
 
-// customShaderCallsSceneDecals reports whether cs is a WGSL shader whose source calls scene_decals or scene_decals_draw outside comments.
+// kageCallsSceneDecals matches a call of the Kage builtin sceneDecals, and kageDeclaresSceneDecals a helper function of that name, which takes its place, in comment-stripped Kage source.
+var (
+	kageCallsSceneDecals    = regexp.MustCompile(`\bsceneDecals\s*\(`)
+	kageDeclaresSceneDecals = regexp.MustCompile(`\bfunc\s+sceneDecals\s*\(`)
+)
+
+// customShaderCallsSceneDecals reports whether cs is a WGSL shader whose source calls scene_decals or scene_decals_draw outside comments, or a Kage shader whose source calls the builtin sceneDecals outside comments.
 func customShaderCallsSceneDecals(cs *CustomShader) bool {
-	return cs != nil && cs.Language == render3d.ShaderWGSL && wgslCallsSceneDecals.MatchString(stripWGSLComments(cs.Source))
+	if cs == nil {
+		return false
+	}
+	switch cs.Language {
+	case render3d.ShaderWGSL:
+		return wgslCallsSceneDecals.MatchString(stripWGSLComments(cs.Source))
+	case render3d.ShaderKage:
+		src := stripWGSLComments(cs.Source)
+		return kageCallsSceneDecals.MatchString(src) && !kageDeclaresSceneDecals.MatchString(src)
+	}
+	return false
 }
 
 // sceneDecalsDrawWGSL is scene_decals_draw, which takes the receiver's render layer and decal owner tag from visibility, the PBRDrawUniform field a custom shader declares at group 2, and fades on n.
@@ -662,7 +678,7 @@ var customSceneDecalsStubWGSL = sceneDecalTypesWGSL + `fn scene_decals(world_pos
 
 ` + sceneDecalsDrawWGSL
 
-// withCustomSceneDecals prepends the decal declarations to desc's source when it is a WGSL shader that calls scene_decals: the real ones reading the decals through layout at customDecalGroup when layout is not nil, the stub otherwise. It returns the number of lines it prepended, which customSceneDecalsErr takes off an error's line; a shader that does not call scene_decals, and every Kage shader, keeps desc unchanged.
+// withCustomSceneDecals adds the decal declarations to desc when its shader calls scene_decals: the real ones reading the decals through layout at customDecalGroup when layout is not nil, the stub otherwise. A WGSL shader gets them prepended to its source, and withCustomSceneDecals returns the number of lines it prepended, which customSceneDecalsErr takes off an error's line; a Kage shader gets them as its Prelude, after the declarations its translation generates, and render3d reports errors on its own lines. A shader that does not call scene_decals keeps desc unchanged.
 func withCustomSceneDecals(desc *render3d.CustomShaderDesc, cs *CustomShader, layout *gpu.BindGroupLayout) int {
 	if !customShaderCallsSceneDecals(cs) {
 		return 0
@@ -671,6 +687,10 @@ func withCustomSceneDecals(desc *render3d.CustomShaderDesc, cs *CustomShader, la
 	if layout != nil {
 		prelude = customSceneDecalsWGSL
 		desc.ExtraLayout = layout
+	}
+	if cs.Language == render3d.ShaderKage {
+		desc.Prelude = prelude
+		return 0
 	}
 	desc.Source = prelude + desc.Source
 	return strings.Count(prelude, "\n")

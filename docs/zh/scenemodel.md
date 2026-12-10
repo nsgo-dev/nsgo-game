@@ -303,7 +303,14 @@ let sd = scene_decals_draw(in.world_pos, n, base_rgb, pbr_draw.visibility);
 let rgb = sd.rgb * max(dot(sd.n, light_dir), 0.0);
 ```
 
-`scenemodel` 只在调用了其中之一的源码中声明这两个函数及其 `SceneDecalSurface` 返回类型，并因此保留 `SceneDecal`、`SceneDecalSurface`、`SceneDecalEnvUniform`、`scene_env` 以及以 `scene_decal` 开头的名称。在有受光贴花的渲染器上，它们从 `@group(3)` 读取贴花，因此这样的着色器不能自己声明 group 3；在 `ShadingUnlit` 下、没有受光贴花的渲染器上以及 `Build` 的编译检查中，它们原样返回颜色和法线。不调用它们的着色器与以前编译结果相同，通过覆盖层接受贴花；Kage 着色器也是如此，目前还没有对应的函数。
+`.kage` 着色器改为调用内置函数 `sceneDecals(worldPos, normal, baseRGB)`，它自行传入本次绘制的 `visibility`，返回同样的 `rgb` 与 `n`：
+
+```go
+sd := sceneDecals(worldPos, n, baseRGB)
+rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
+```
+
+`scenemodel` 只在调用了其中之一或 `sceneDecals` 的源码中声明这两个函数及其 `SceneDecalSurface` 返回类型，并因此保留 `SceneDecal`、`SceneDecalSurface`、`SceneDecalEnvUniform`、`scene_env` 以及以 `scene_decal` 开头的名称。在有受光贴花的渲染器上，它们从 `@group(3)` 读取贴花，因此这样的着色器不能自己声明 group 3；在 `ShadingUnlit` 下、没有受光贴花的渲染器上以及 `Build` 的编译检查中，它们原样返回颜色和法线。不调用它们的着色器，以及自行定义了 `sceneDecals` 函数的 Kage 着色器，与以前编译结果相同，通过覆盖层接受贴花。
 
 引用同一着色器材质文件的两个对象共用同一个 `MaterialID` 和同一个 `render3d.CustomMaterial`；设置了 `localMaterial: true` 或参数不同的对象会获得各自的 `CustomMaterial` 实例。自定义管线、绑定组、uniform 缓冲区与纹理绑定和其他材质一样采用引用计数生命周期，通过 `Renderer.Remove` 移除最后一个使用该着色器材质的句柄时会立即释放它们。
 

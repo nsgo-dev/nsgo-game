@@ -290,7 +290,7 @@ func (b *builder) customShaderFromFile(rm *resource.Material, m *Material, opts 
 	if err := customSceneDecalsErr(render3d.CompileCheckDesc(stub), lines); err != nil {
 		return fmt.Errorf("shader %q: %w", rm.Shader, err)
 	}
-	if lines > 0 {
+	if customShaderCallsSceneDecals(cs) {
 		lines = withCustomSceneDecals(&lit, cs, &compileCheckBindGroupLayout)
 		if err := customSceneDecalsErr(render3d.CompileCheckDesc(lit), lines); err != nil {
 			return fmt.Errorf("shader %q: %w", rm.Shader, err)

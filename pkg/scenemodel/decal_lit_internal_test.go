@@ -162,16 +162,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 `
 
-// TestCustomShaderDecalVariants checks which custom shaders withCustomSceneDecals changes and what they compile to: a WGSL shader that does not call scene_decals (also one naming it only in a comment) and every Kage shader keep their description, while one that calls it compiles with the stub, and with the decals at group 3 within NSGo's shader size limit.
+// TestCustomShaderDecalVariants checks which custom shaders withCustomSceneDecals changes and what they compile to: a WGSL shader that does not call scene_decals and a Kage shader that does not call the builtin sceneDecals (also ones naming it only in a comment, and a Kage shader with its own sceneDecals helper) keep their description, while one that calls it compiles with the stub, and with the decals at group 3 within NSGo's shader size limit; a Kage caller gets them as its Prelude, its source unchanged.
 func TestCustomShaderDecalVariants(t *testing.T) {
 	desc := func(cs *CustomShader) render3d.CustomShaderDesc {
 		m := &Material{Shader: cs}
 		return customShaderDescFromMaterial("t", m, &compileCheckBindGroupLayout, &compileCheckBindGroupLayout, gpu.FrontCCW, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1, false)
 	}
 	for name, cs := range map[string]*CustomShader{
-		"plain":   {Language: render3d.ShaderWGSL, Source: fmt.Sprintf(customDecalTestWGSL, "")},
-		"comment": {Language: render3d.ShaderWGSL, Source: fmt.Sprintf(customDecalTestWGSL, "\t// rgb = scene_decals_draw(in.world_pos, n, rgb, pbr_draw.visibility).rgb;")},
-		"kage":    {Language: render3d.ShaderKage, Source: "package main\n\nfunc Surface(uv vec2, normal vec3, worldPos vec3) vec4 {\n\treturn scene_decals(worldPos)\n}\n"},
+		"plain":        {Language: render3d.ShaderWGSL, Source: fmt.Sprintf(customDecalTestWGSL, "")},
+		"comment":      {Language: render3d.ShaderWGSL, Source: fmt.Sprintf(customDecalTestWGSL, "\t// rgb = scene_decals_draw(in.world_pos, n, rgb, pbr_draw.visibility).rgb;")},
+		"kage":         {Language: render3d.ShaderKage, Source: "package main\n\nfunc Surface(uv vec2, normal vec3, worldPos vec3) vec4 {\n\treturn scene_decals(worldPos)\n}\n"},
+		"kage comment": {Language: render3d.ShaderKage, Source: "package main\n\nfunc Surface(uv vec2, normal vec3, worldPos vec3) vec4 {\n\t// rgb := sceneDecals(worldPos, normal, vec3(1.0)).rgb\n\treturn vec4(1.0)\n}\n"},
+		"kage helper":  {Language: render3d.ShaderKage, Source: "package main\n\nfunc sceneDecals(p vec3, n vec3, rgb vec3) vec3 {\n\treturn rgb\n}\n\nfunc Surface(uv vec2, normal vec3, worldPos vec3) vec4 {\n\treturn vec4(sceneDecals(worldPos, normal, vec3(1.0)), 1.0)\n}\n"},
 	} {
 		want := desc(cs)
 		for _, layout := range []*gpu.BindGroupLayout{nil, &compileCheckBindGroupLayout} {
@@ -181,28 +183,40 @@ func TestCustomShaderDecalVariants(t *testing.T) {
 			}
 		}
 	}
-	cs := &CustomShader{Language: render3d.ShaderWGSL, Source: fmt.Sprintf(customDecalTestWGSL, "\trgb = scene_decals_draw(in.world_pos, vec3<f32>(0.0, 1.0, 0.0), rgb, pbr_draw.visibility).rgb;")}
-	for _, lit := range []bool{false, true} {
-		d := desc(cs)
-		var layout *gpu.BindGroupLayout
-		if lit {
-			layout = &compileCheckBindGroupLayout
-		}
-		if n := withCustomSceneDecals(&d, cs, layout); n == 0 || !strings.HasSuffix(d.Source, cs.Source) || (d.ExtraLayout != nil) != lit {
-			t.Fatalf("lit=%v: withCustomSceneDecals prepended %d lines, ExtraLayout %v", lit, n, d.ExtraLayout)
-		}
-		src, err := render3d.CustomShaderWGSL(d)
-		if err != nil {
-			t.Fatalf("lit=%v: %v", lit, err)
-		}
-		if len(src) > litDecalShaderSizeLimit {
-			t.Errorf("lit=%v: shader is %d bytes, over NSGo's %d", lit, len(src), litDecalShaderSizeLimit)
-		}
-		if _, err := gpu.CompileWGSL(src); err != nil {
-			t.Errorf("lit=%v: shader does not compile: %v", lit, err)
-		}
-		if got := strings.Contains(src, "@group(3) @binding(0) var<uniform> scene_env"); got != lit {
-			t.Errorf("lit=%v: shader binds the decals at group 3: %v", lit, got)
+	for _, cs := range []*CustomShader{
+		{Language: render3d.ShaderWGSL, Source: fmt.Sprintf(customDecalTestWGSL, "\trgb = scene_decals_draw(in.world_pos, vec3<f32>(0.0, 1.0, 0.0), rgb, pbr_draw.visibility).rgb;")},
+		{Language: render3d.ShaderKage, Source: "package main\n\nfunc Surface(uv vec2, normal vec3, worldPos vec3) vec4 {\n\treturn vec4(sceneDecals(worldPos, vec3(0.0, 1.0, 0.0), vec3(1.0)).rgb, 1.0)\n}\n"},
+	} {
+		for _, lit := range []bool{false, true} {
+			d := desc(cs)
+			var layout *gpu.BindGroupLayout
+			if lit {
+				layout = &compileCheckBindGroupLayout
+			}
+			n := withCustomSceneDecals(&d, cs, layout)
+			if (d.ExtraLayout != nil) != lit {
+				t.Fatalf("%s lit=%v: ExtraLayout %v", cs.Language, lit, d.ExtraLayout)
+			}
+			if cs.Language == render3d.ShaderKage {
+				if n != 0 || d.Source != cs.Source || d.Prelude == "" {
+					t.Fatalf("%s lit=%v: withCustomSceneDecals prepended %d lines, Prelude %d bytes", cs.Language, lit, n, len(d.Prelude))
+				}
+			} else if n == 0 || !strings.HasSuffix(d.Source, cs.Source) || d.Prelude != "" {
+				t.Fatalf("%s lit=%v: withCustomSceneDecals prepended %d lines", cs.Language, lit, n)
+			}
+			src, err := render3d.CustomShaderWGSL(d)
+			if err != nil {
+				t.Fatalf("%s lit=%v: %v", cs.Language, lit, err)
+			}
+			if len(src) > litDecalShaderSizeLimit {
+				t.Errorf("%s lit=%v: shader is %d bytes, over NSGo's %d", cs.Language, lit, len(src), litDecalShaderSizeLimit)
+			}
+			if _, err := gpu.CompileWGSL(src); err != nil {
+				t.Errorf("%s lit=%v: shader does not compile: %v", cs.Language, lit, err)
+			}
+			if got := strings.Contains(src, "@group(3) @binding(0) var<uniform> scene_env"); got != lit {
+				t.Errorf("%s lit=%v: shader binds the decals at group 3: %v", cs.Language, lit, got)
+			}
 		}
 	}
 }
