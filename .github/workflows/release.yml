@@ -272,6 +272,13 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
+      # Same packages as ci.yml's Linux test job: the completion tests drive fish, and NSGo's windowless canvas shaders go through libepoxy, which aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659).
+      - name: Install fish and Mesa's EGL
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fish libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri
       - name: Test
         shell: bash
         env:
