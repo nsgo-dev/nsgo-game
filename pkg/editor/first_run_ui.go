@@ -133,13 +133,13 @@ func startWhatHappensNextView(p theme.Palette, ed *Editor) core.Node {
 	return core.View{
 		TestID: "start-what-happens-next",
 		Style: core.Style{
-			Direction:  core.Row,
-			Wrap:       core.Wrap,
-			AlignItems: core.AlignCenter,
-			Borders:    core.Edges{Top: 1},
+			Direction:   core.Row,
+			Wrap:        core.Wrap,
+			AlignItems:  core.AlignCenter,
+			Borders:     core.Edges{Top: 1},
 			BorderColor: p.Line,
-			Padding:    core.Edges{Top: 10},
-			Gap:        14,
+			Padding:     core.Edges{Top: 10},
+			Gap:         14,
 		},
 		Children: []core.Node{
 			specSectionLabel(p, ed.T("firstRun.whatHappensNext")),
