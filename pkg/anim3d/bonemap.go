@@ -26,7 +26,7 @@ type BoneMap struct {
 	Bones   map[string]string `yaml:"bones"`
 }
 
-// Validate reports an error unless the map has type boneMap and version 1 and every role and bone name is non-empty. Its errors are *loaderr.Error values naming the field at fault.
+// Validate reports an error unless the map has type boneMap and version 1, every role and bone name is non-empty and no two roles name the same bone, which would both drive one joint. Its errors are *loaderr.Error values naming the field at fault.
 func (m BoneMap) Validate() error {
 	if m.Type != "boneMap" {
 		return loaderr.Errorf("type", "set type: boneMap", "anim3d: bone map requires type boneMap and version 1")
@@ -39,10 +39,15 @@ func (m BoneMap) Validate() error {
 		roles = append(roles, k)
 	}
 	sort.Strings(roles)
+	roleOf := make(map[string]string, len(roles))
 	for _, k := range roles {
 		if strings.TrimSpace(k) == "" || strings.TrimSpace(m.Bones[k]) == "" {
 			return loaderr.Errorf(loaderr.Path("bones", k), "name both the role and the model's bone", "anim3d: bone map contains an empty name")
 		}
+		if first, dup := roleOf[m.Bones[k]]; dup {
+			return loaderr.Errorf(loaderr.Path("bones", k), "map each bone to one role", "anim3d: bone map maps both %s and %s to bone %q", first, k, m.Bones[k])
+		}
+		roleOf[m.Bones[k]] = k
 	}
 	return nil
 }

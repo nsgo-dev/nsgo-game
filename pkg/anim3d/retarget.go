@@ -23,6 +23,29 @@ var (
 type RetargetOptions struct {
 	// FrameRate, when positive, samples the source clip at this many frames per second (and at its end) instead of at the union of its keyframe times.
 	FrameRate float32
+	// Sampler, when set, poses the source instead of the clip's tracks. The clip still supplies the name, duration, loop flag, events and keyframe times.
+	Sampler RetargetSampler
+}
+
+// RetargetSampler poses a retarget source: SampleLocal receives local holding the source rig's rest pose and overwrites the joints the source animates at time t. Use one to retarget STEP and CUBICSPLINE glTF clips at their exact values through a Player with looping off, which Seek(t)s and copies its LocalTransforms into local.
+type RetargetSampler interface {
+	SampleLocal(t time.Duration, local []math3d.Transform)
+}
+
+// RetargetSamplerFunc adapts a function to RetargetSampler.
+type RetargetSamplerFunc func(t time.Duration, local []math3d.Transform)
+
+// SampleLocal calls f(t, local).
+func (f RetargetSamplerFunc) SampleLocal(t time.Duration, local []math3d.Transform) { f(t, local) }
+
+// RetargetReport says what RetargetWithReport transferred.
+type RetargetReport struct {
+	// Roles lists the humanoid roles both maps name, in HumanoidBones order; each drives one track of the result.
+	Roles []string
+	// RootMotion reports whether the Hips translation was transferred, which needs Hips in both maps.
+	RootMotion bool
+	// RootScale is the factor the Hips travel is scaled by: the destination's rest hip height over the source's, or 1 when either is not above the origin or RootMotion is false.
+	RootScale float32
 }
 
 // humanoidParent is each humanoid role's parent role, and humanoidAim lists, per role, the roles below it whose joint its bone points at, nearest first. A role with no aim role mapped in both rigs keeps its parent role's rest correction.
@@ -45,27 +68,34 @@ var (
 
 // Retarget maps src, a clip whose joint indices are srcRig's, onto dstRig through two humanoid bone maps, srcMap for srcRig's bone names and dstMap for dstRig's, and returns a new clip whose joint indices are dstRig's.
 //
-// src is read as players read a clip: a tracked joint takes its sampled transform, with an identity component for an empty channel (ClipFromGLTF seeds those from the rest pose), and an untracked joint keeps srcRig's rest transform. Rotations transfer in model space relative to each rig's rest pose: a mapped bone turns from its rest orientation by the same model-space rotation as its source bone turns from the source's rest orientation. Before that, each destination bone's rest orientation is turned so it points where the source bone points at rest (a T-pose clip plays as a T-pose on an A-pose rig), using the joint of the next mapped role down the chain; hands, feet and the head keep their parent role's correction, and Hips keeps its own orientation. The Hips translation moves the destination hips from their rest position by the source hips' offset from theirs, scaled by the ratio of the rigs' rest leg lengths (upper plus lower leg, left side, else right, else 1). Other translations and every scale keep the destination rest values, and destination bones without a role keep their rest local transforms.
+// src is read as players read a clip: a tracked joint takes its sampled transform, with an identity component for an empty channel (ClipFromGLTF seeds those from the rest pose), and an untracked joint keeps srcRig's rest transform. Rotations transfer in model space relative to each rig's rest pose: a mapped bone turns from its rest orientation by the same model-space rotation as its source bone turns from the source's rest orientation. Before that, each destination bone's rest orientation is turned so it points where the source bone points at rest (a T-pose clip plays as a T-pose on an A-pose rig), using the joint of the next mapped role down the chain; hands, feet and the head keep their parent role's correction, and Hips keeps its own orientation. When both maps name Hips, the Hips translation moves the destination hips from their rest position by the source hips' offset from theirs, scaled by the ratio of the rigs' rest hip heights (model-space Y, so both rigs are taken to stand on Y = 0; 1 when either is not above it). Hip height needs only the Hips bone, unlike leg length, which rigs without feet lack. When either map lacks Hips, no root motion is transferred and the other roles still are. Other translations and every scale keep the destination rest values, and destination bones without a role keep their rest local transforms.
 //
-// Only roles both maps name are transferred, and both must name Hips. A map that names no Hips, whose profile is not humanoid, with a role outside HumanoidBones or a bone its rig does not have is an error wrapping ErrRetarget and ErrSourceBoneMap or ErrTargetBoneMap. The result has src's name, duration, loop flag and events, and one track per mapped destination joint, keyed at src's keyframe times or at opts.FrameRate.
+// Only roles both maps name are transferred. A map that fails Validate, whose profile is not humanoid, with a role outside HumanoidBones or a bone its rig does not have is an error wrapping ErrRetarget and ErrSourceBoneMap or ErrTargetBoneMap. The result has src's name, duration, loop flag and events, and one track per mapped destination joint, keyed at src's keyframe times or at opts.FrameRate.
 func Retarget(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts RetargetOptions) (*Clip, error) {
+	out, _, err := RetargetWithReport(src, srcRig, dstRig, srcMap, dstMap, opts)
+	return out, err
+}
+
+// RetargetWithReport is Retarget that also reports the roles it transferred and whether, and by how much, it carried root motion.
+func RetargetWithReport(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts RetargetOptions) (*Clip, RetargetReport, error) {
+	var rep RetargetReport
 	if src == nil || srcRig == nil || dstRig == nil || srcMap == nil || dstMap == nil {
-		return nil, fmt.Errorf("%w: nil clip, rig or bone map", ErrRetarget)
+		return nil, rep, fmt.Errorf("%w: nil clip, rig or bone map", ErrRetarget)
 	}
 	if opts.FrameRate < 0 || math.IsNaN(float64(opts.FrameRate)) || math.IsInf(float64(opts.FrameRate), 0) {
-		return nil, fmt.Errorf("%w: frame rate %v is not a positive finite number", ErrRetarget, opts.FrameRate)
+		return nil, rep, fmt.Errorf("%w: frame rate %v is not a positive finite number", ErrRetarget, opts.FrameRate)
 	}
 	srcBones, err := retargetBones(srcMap, srcRig, ErrSourceBoneMap, "source")
 	if err != nil {
-		return nil, err
+		return nil, rep, err
 	}
 	dstBones, err := retargetBones(dstMap, dstRig, ErrTargetBoneMap, "destination")
 	if err != nil {
-		return nil, err
+		return nil, rep, err
 	}
 	for _, tr := range src.Tracks {
 		if tr.JointIndex < 0 || tr.JointIndex >= srcRig.JointCount() {
-			return nil, fmt.Errorf("%w: clip %q track joint %d is outside the source rig's %d joints", ErrRetarget, src.Name, tr.JointIndex, srcRig.JointCount())
+			return nil, rep, fmt.Errorf("%w: clip %q track joint %d is outside the source rig's %d joints", ErrRetarget, src.Name, tr.JointIndex, srcRig.JointCount())
 		}
 	}
 	var roles []string
@@ -106,19 +136,16 @@ func Retarget(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts Reta
 		}
 		correction[role] = c
 	}
-	legScale := float32(1)
-	for _, side := range [...]string{"Left", "Right"} {
-		up, low, foot := side+"UpperLeg", side+"LowerLeg", side+"Foot"
-		if !slices.Contains(roles, up) || !slices.Contains(roles, low) || !slices.Contains(roles, foot) {
-			continue
+	rep.Roles = roles
+	rep.RootMotion = slices.Contains(roles, "Hips")
+	rep.RootScale = 1
+	var srcHipsRest, dstHipsRest math3d.Vec3
+	if rep.RootMotion {
+		srcHipsRest = pos(srcRestG, srcBones, "Hips")
+		dstHipsRest = pos(dstRestG, dstBones, "Hips")
+		if srcHipsRest.Y > 1e-6 && dstHipsRest.Y > 1e-6 {
+			rep.RootScale = dstHipsRest.Y / srcHipsRest.Y
 		}
-		leg := func(g []math3d.Transform, bones map[string]int) float32 {
-			return pos(g, bones, low).Sub(pos(g, bones, up)).Len() + pos(g, bones, foot).Sub(pos(g, bones, low)).Len()
-		}
-		if s := leg(srcRestG, srcBones); s > 1e-6 {
-			legScale = leg(dstRestG, dstBones) / s
-		}
-		break
 	}
 
 	roleOfDst := make(map[int]string, len(roles))
@@ -141,12 +168,14 @@ func Retarget(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts Reta
 	srcLocal := make([]math3d.Transform, srcRig.JointCount())
 	dstLocal := make([]math3d.Transform, dstRig.JointCount())
 	dstG := make([]math3d.Transform, dstRig.JointCount())
-	srcHipsRest := pos(srcRestG, srcBones, "Hips")
-	dstHipsRest := pos(dstRestG, dstBones, "Hips")
 	for _, t := range times {
 		copy(srcLocal, srcRest.Joints)
-		for _, tr := range src.Tracks {
-			srcLocal[tr.JointIndex] = sampleTrack(tr, t)
+		if opts.Sampler != nil {
+			opts.Sampler.SampleLocal(t, srcLocal)
+		} else {
+			for _, tr := range src.Tracks {
+				srcLocal[tr.JointIndex] = sampleTrack(tr, t)
+			}
 		}
 		srcG := rigGlobals(srcRig, srcLocal)
 		copy(dstLocal, dstRest.Joints)
@@ -161,7 +190,7 @@ func Retarget(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts Reta
 				world := delta.Mul(correction[role]).Mul(dstRestG[j].Rot).Norm()
 				dstLocal[j].Rot = parent.Rot.Inverse().Mul(world).Norm()
 				if role == "Hips" {
-					target := dstHipsRest.Add(srcG[s].Pos.Sub(srcHipsRest).Scale(legScale))
+					target := dstHipsRest.Add(srcG[s].Pos.Sub(srcHipsRest).Scale(rep.RootScale))
 					dstLocal[j].Pos = parent.Inverse().TransformPoint(target)
 				}
 				tr := tracks[j]
@@ -180,7 +209,7 @@ func Retarget(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts Reta
 	for _, j := range slices.Sorted(maps.Keys(tracks)) {
 		out.Tracks = append(out.Tracks, *tracks[j])
 	}
-	return out, nil
+	return out, rep, nil
 }
 
 // retargetBones resolves m's roles to joint indices of rig; its errors wrap ErrRetarget and mapErr, the sentinel naming the map, and which names the rig.
@@ -190,9 +219,6 @@ func retargetBones(m *BoneMap, rig *Rig, mapErr error, which string) (map[string
 	}
 	if m.Profile != "humanoid" {
 		return nil, fmt.Errorf("%w: %w: profile %q is not humanoid", ErrRetarget, mapErr, m.Profile)
-	}
-	if _, ok := m.Bones["Hips"]; !ok {
-		return nil, fmt.Errorf("%w: %w: maps no Hips bone", ErrRetarget, mapErr)
 	}
 	bones := make(map[string]int, len(m.Bones))
 	for _, role := range slices.Sorted(maps.Keys(m.Bones)) {

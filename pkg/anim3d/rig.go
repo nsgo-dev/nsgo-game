@@ -95,6 +95,52 @@ func NewRig(doc *gltf.Document, skinIndex int) (*Rig, error) {
 		}
 	}
 
+	return newDocRig(doc, parents, evalOrder, nameToIndex), nil
+}
+
+// NewRigAllSkins builds a Rig from doc's node hierarchy whose bone-name index holds the joints (and Skeleton roots) of every skin, for a model assembled from several skinned meshes, such as a body and garments bound to the same joint nodes. A document without skins registers every named node, as NewRig(doc, 0) does. Two skins naming different nodes with the same bone name is an ErrInvalidSkin error, since a bone map could then drive only one of them; within one skin the first node wins, as in NewRig.
+func NewRigAllSkins(doc *gltf.Document) (*Rig, error) {
+	if doc == nil {
+		return nil, ErrNilDocument
+	}
+	if len(doc.Skins) == 0 {
+		return NewRig(doc, 0)
+	}
+	parents, evalOrder, err := buildNodeOrder(doc.Nodes)
+	if err != nil {
+		return nil, err
+	}
+	nameToIndex := make(map[string]int)
+	nameSkin := make(map[string]int)
+	for si := range doc.Skins {
+		skin := &doc.Skins[si]
+		nodes := skin.Joints
+		if skin.Skeleton >= 0 {
+			nodes = append([]int{skin.Skeleton}, skin.Joints...)
+		}
+		for _, j := range nodes {
+			if j < 0 || j >= len(doc.Nodes) {
+				return nil, fmt.Errorf("%w: skin %d references out-of-range node %d", ErrInvalidSkin, si, j)
+			}
+			name := doc.Nodes[j].Name
+			if name == "" {
+				continue
+			}
+			prev, exists := nameToIndex[name]
+			switch {
+			case !exists:
+				nameToIndex[name], nameSkin[name] = j, si
+			case prev != j && nameSkin[name] != si:
+				return nil, fmt.Errorf("%w: skins %d and %d name different nodes (%d and %d) %q", ErrInvalidSkin, nameSkin[name], si, prev, j, name)
+			}
+		}
+	}
+	return newDocRig(doc, parents, evalOrder, nameToIndex), nil
+}
+
+// newDocRig completes a Rig over every node of doc with the given hierarchy and bone-name index, taking each node's rest transform from doc.
+func newDocRig(doc *gltf.Document, parents, evalOrder []int, nameToIndex map[string]int) *Rig {
+	n := len(doc.Nodes)
 	names := make([]string, n)
 	restLocal := make([]math3d.Transform, n)
 
@@ -120,7 +166,7 @@ func NewRig(doc *gltf.Document, skinIndex int) (*Rig, error) {
 		names:       names,
 		restLocal:   restLocal,
 		nameToIndex: nameToIndex,
-	}, nil
+	}
 }
 
 // NewRigFromBones builds a Rig from an explicit slice of BoneDesc entries.

@@ -81,6 +81,12 @@ func mixamoTPose(t *testing.T) *anim3d.Rig {
 
 // mannequinAPose is the source rig scaled by k, under an extra root, with clavicles the source does not have, the arms in an A-pose 45 degrees down, other names, another bone order and a rest rotation (roll) on every bone.
 func mannequinAPose(t *testing.T, k float32) *anim3d.Rig {
+	// rigFromModelSpace needs parents before children only for its index; it takes them in any order.
+	return rigFromModelSpace(t, mannequinBones(k))
+}
+
+// mannequinBones lists mannequinAPose's bones.
+func mannequinBones(k float32) []retargetBone {
 	down := float32(math.Sqrt2 / 2)
 	arm := func(side float32, along float32) math3d.Vec3 {
 		return v3(side*(0.2+along*down), 1.45-along*down, 0).Scale(k)
@@ -113,8 +119,7 @@ func mannequinAPose(t *testing.T, k float32) *anim3d.Rig {
 	for i := range bones {
 		bones[i].rot = roll(i)
 	}
-	// rigFromModelSpace needs parents before children only for its index; it takes them in any order.
-	return rigFromModelSpace(t, bones)
+	return bones
 }
 
 var (
@@ -298,7 +303,7 @@ func TestRetargetRefusesBadMaps(t *testing.T) {
 		{"unknown bone", with(func(m *anim3d.BoneMap) { m.Bones["LeftHand"] = "hand_left" }), `maps LeftHand to bone "hand_left", which the destination rig does not have`},
 		{"unknown role", with(func(m *anim3d.BoneMap) { m.Bones["Tail"] = "root" }), `role "Tail" is not a humanoid role`},
 		{"other profile", with(func(m *anim3d.BoneMap) { m.Profile = "quadruped" }), `profile "quadruped" is not humanoid`},
-		{"no hips", with(func(m *anim3d.BoneMap) { delete(m.Bones, "Hips") }), "maps no Hips bone"},
+		{"two roles on one bone", with(func(m *anim3d.BoneMap) { m.Bones["RightHand"] = "hand_l" }), `maps both LeftHand and RightHand to bone "hand_l"`},
 		{"invalid", with(func(m *anim3d.BoneMap) { m.Version = 2 }), "destination bone map"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

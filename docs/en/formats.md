@@ -5662,7 +5662,7 @@ JSON string tables use the same template syntax as YAML string tables (plain and
 | --- | --- | --- | --- |
 | A `.bonemap.yaml` file beside a model | `type: boneMap`, `version: 1` | `anim3d.DecodeBoneMap`, `anim3d.EncodeBoneMap`, `anim3d.GuessBoneMap`; used by `anim3d.Retarget` and cutscene `sourceBoneMap` / `boneMap` | [anim3d](anim3d.md) |
 
-`bones` maps each role of the `humanoid` profile (`anim3d.HumanoidBones`) to the name of the model's bone that plays it, sorted by role. Unknown fields, an empty role or bone name, and any type other than `boneMap` or version other than 1 are refused.
+`bones` maps each role of the `humanoid` profile (`anim3d.HumanoidBones`) to the name of the model's bone that plays it, sorted by role. Unknown fields, an empty role or bone name, two roles naming the same bone, and any type other than `boneMap` or version other than 1 are refused.
 
 ```yaml
 type: boneMap
