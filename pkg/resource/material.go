@@ -177,6 +177,17 @@ type ToonSettings struct {
 	Bands float32 `yaml:"bands,omitempty"`
 	// Rim is the rim light amount from 0 to 1.
 	Rim float32 `yaml:"rim,omitempty"`
+	// Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.
+	Smoothness float32 `yaml:"smoothness,omitempty"`
+	// Threshold is the N·L at which the darkest band ends, from -1 up to but not including 1, the brighter bands sharing the rest of the range evenly; unset spaces every edge evenly, the first at 1/bands. 0 puts it on the terminator, where a light stops reaching the surface.
+	Threshold *float32 `yaml:"threshold,omitempty"`
+	// ShadowColor is a CSS color: the share of each light the darkest band, and a cast shadow, still receives, so shadows take a hue instead of only the ambient light; empty is black, no light.
+	ShadowColor string `yaml:"shadowColor,omitempty"`
+}
+
+// isZero reports whether t sets nothing.
+func (t ToonSettings) isZero() bool {
+	return t.Bands == 0 && t.Rim == 0 && t.Smoothness == 0 && t.Threshold == nil && t.ShadowColor == ""
 }
 
 // OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.
@@ -396,7 +407,7 @@ func (m *Material) Validate() error {
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
-			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", m.Toon != ToonSettings{}}, {"outline", m.Outline != nil},
+			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil},
 		} {
 			if f.set {
@@ -499,6 +510,17 @@ func (m *Material) Validate() error {
 	}
 	if err := checkUnit("toon.rim", "material toon rim", m.Toon.Rim); err != nil {
 		return err
+	}
+	if !isFinite(m.Toon.Smoothness) || m.Toon.Smoothness < 0 || m.Toon.Smoothness > 0.5 {
+		return loaderr.Errorf("toon.smoothness", "set toon.smoothness to a finite number in [0, 0.5]", "resource: material toon smoothness %v must be in [0, 0.5]", m.Toon.Smoothness)
+	}
+	if t := m.Toon.Threshold; t != nil && (!isFinite(*t) || *t < -1 || *t >= 1) {
+		return loaderr.Errorf("toon.threshold", "set toon.threshold to a finite number from -1 up to but not including 1, or remove it", "resource: material toon threshold %v must be in [-1, 1)", *t)
+	}
+	if m.Toon.ShadowColor != "" {
+		if _, err := core.ParseColor(m.Toon.ShadowColor); err != nil {
+			return loaderr.Errorf("toon.shadowColor", "set toon.shadowColor to a valid CSS color such as #6a7fb0", "resource: material toon shadowColor %q: %w", m.Toon.ShadowColor, err)
+		}
 	}
 	if m.Outline != nil {
 		if err := validateOutline(m.Outline); err != nil {

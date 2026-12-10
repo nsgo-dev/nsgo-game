@@ -124,6 +124,12 @@ type ToonShading struct {
 	Bands int
 	// Rim is the Fresnel rim highlight strength, from 0 to 1.
 	Rim float32
+	// Smoothness softens each band edge, and the edge of a cast shadow, as render3d.ToonQuantizeBand's smoothness does: 0 draws hard steps, 0.5 blends across a whole band; the renderer clamps it to [0, 0.5].
+	Smoothness float32
+	// Threshold, when not nil, is the N·L, in [-1, 1), at which the darkest band ends, the other edges spacing the rest of the range evenly; nil puts the edges at N·L = 1/Bands, 2/Bands and so on, as render3d.ToonQuantizeBand does. 0 puts the first edge on the terminator.
+	Threshold *float32
+	// ShadowColor is the linear share of each light that the darkest band and cast shadows still receive, each band blending from it to the full light; zero, black, leaves them only the ambient light.
+	ShadowColor math3d.Vec3
 }
 
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
@@ -2652,7 +2658,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands) and toon.rim as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold and toon.shadowColor (sRGB converted to linear light) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2730,9 +2736,19 @@ func MaterialFromFile(rm *resource.Material) Material {
 	}
 	if rm.Shading == "toon" {
 		m.Shading = MaterialToon
-		m.Toon = ToonShading{Bands: render3d.DefaultToonBands, Rim: rm.Toon.Rim}
+		m.Toon = ToonShading{Bands: render3d.DefaultToonBands, Rim: rm.Toon.Rim, Smoothness: rm.Toon.Smoothness}
 		if rm.Toon.Bands != 0 {
 			m.Toon.Bands = int(rm.Toon.Bands)
+		}
+		if rm.Toon.Threshold != nil {
+			t := *rm.Toon.Threshold
+			m.Toon.Threshold = &t
+		}
+		if rm.Toon.ShadowColor != "" {
+			if c, err := core.ParseColor(rm.Toon.ShadowColor); err == nil {
+				sr, sg, sb, _ := c.Components()
+				m.Toon.ShadowColor = math3d.Vec3{X: srgbToLinear(sr), Y: srgbToLinear(sg), Z: srgbToLinear(sb)}
+			}
 		}
 	}
 	if rm.Rim != nil {

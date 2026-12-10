@@ -133,30 +133,119 @@ func TestDrawsToonAndPartPipeline(t *testing.T) {
 }
 
 func TestToonDrawParams(t *testing.T) {
+	f := func(v float32) *float32 { return &v }
+	edge := func(threshold float32) uint32 { return uint32(math.Round(float64(threshold+1) / 2 * 65535)) }
 	for _, tc := range []struct {
 		in       ToonShading
 		bands    uint32
 		rimUnorm uint32
+		edge     uint32
 	}{
-		{ToonShading{Bands: 4, Rim: 1}, 4, 65535},
-		{ToonShading{Bands: 0, Rim: 0}, render3d.DefaultToonBands, 0},
-		{ToonShading{Bands: -3, Rim: -0.5}, render3d.DefaultToonBands, 0},
-		{ToonShading{Bands: 9, Rim: 0.5}, render3d.DefaultToonBands, 32768},
-		{ToonShading{Bands: 2, Rim: 2}, 2, 65535},
-		{ToonShading{Bands: 3, Rim: float32(math.NaN())}, 3, 0},
-		{ToonShading{Bands: 3, Rim: float32(math.Inf(-1))}, 3, 0},
-		{ToonShading{Bands: 3, Rim: float32(math.Inf(1))}, 3, 65535},
+		{ToonShading{Bands: 4, Rim: 1}, 4, 4095, edge(0.25)},
+		{ToonShading{Bands: 0, Rim: 0}, render3d.DefaultToonBands, 0, edge(1.0 / 3)},
+		{ToonShading{Bands: -3, Rim: -0.5}, render3d.DefaultToonBands, 0, edge(1.0 / 3)},
+		{ToonShading{Bands: 9, Rim: 0.5}, render3d.DefaultToonBands, 2048, edge(1.0 / 3)},
+		{ToonShading{Bands: 2, Rim: 2}, 2, 4095, edge(0.5)},
+		{ToonShading{Bands: 3, Rim: float32(math.NaN())}, 3, 0, edge(1.0 / 3)},
+		{ToonShading{Bands: 3, Rim: float32(math.Inf(-1))}, 3, 0, edge(1.0 / 3)},
+		{ToonShading{Bands: 3, Rim: float32(math.Inf(1))}, 3, 4095, edge(1.0 / 3)},
+		{ToonShading{Bands: 2, Threshold: f(0)}, 2, 0, 32768},
+		{ToonShading{Bands: 2, Threshold: f(-1)}, 2, 0, 0},
+		{ToonShading{Bands: 2, Threshold: f(-4)}, 2, 0, 0},
+		{ToonShading{Bands: 2, Threshold: f(1)}, 2, 0, edge(0.999)},
+		{ToonShading{Bands: 2, Threshold: f(float32(math.NaN()))}, 2, 0, edge(0.5)},
 	} {
 		got := toonDrawParams(tc.in)
-		if got&0xffff != tc.bands || got>>16 != tc.rimUnorm {
-			t.Fatalf("toonDrawParams(%+v) = bands %d rim %d, want %d and %d", tc.in, got&0xffff, got>>16, tc.bands, tc.rimUnorm)
+		if got&15 != tc.bands || got>>4&4095 != tc.rimUnorm || got>>16 != tc.edge {
+			t.Fatalf("toonDrawParams(%+v) = bands %d rim %d edge %d, want %d, %d and %d", tc.in, got&15, got>>4&4095, got>>16, tc.bands, tc.rimUnorm, tc.edge)
 		}
 	}
-	m := &Material{Shading: MaterialToon, Toon: ToonShading{Bands: 5, Rim: 1}}
+	for _, tc := range []struct {
+		in   ToonShading
+		want [4]float32
+	}{
+		{ToonShading{}, [4]float32{}},
+		{ToonShading{Smoothness: 0.2, ShadowColor: math3d.Vec3{X: 0.25, Y: 0.5, Z: 1}}, [4]float32{0.25, 0.5, 1, 0.2}},
+		{ToonShading{Smoothness: 3, ShadowColor: math3d.Vec3{X: -1, Y: float32(math.NaN()), Z: float32(math.Inf(1))}}, [4]float32{0, 0, 0, 0.5}},
+		{ToonShading{Smoothness: float32(math.NaN())}, [4]float32{}},
+	} {
+		if got := toonExtParams(tc.in); got != tc.want {
+			t.Fatalf("toonExtParams(%+v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+	m := &Material{Shading: MaterialToon, Toon: ToonShading{Bands: 5, Rim: 1, Smoothness: 0.1, ShadowColor: math3d.Vec3{X: 0.2, Y: 0.3, Z: 0.4}}}
 	var u render3d.PBRDrawUniform
 	out := encodePartDrawUniform(&u, m, make([]byte, render3d.PBRDrawUniformSize))
 	if got := binary.LittleEndian.Uint32(out[drawOcclusionStrengthOffset:]); got != toonDrawParams(m.Toon) {
 		t.Fatalf("encodePartDrawUniform visibility.w = %#x, want %#x", got, toonDrawParams(m.Toon))
+	}
+	for i, want := range toonExtParams(m.Toon) {
+		if got := math.Float32frombits(binary.LittleEndian.Uint32(out[drawExtParamsOffset+4*i:])); got != want {
+			t.Fatalf("encodePartDrawUniform ext_params[%d] = %v, want %v", i, got, want)
+		}
+	}
+	// A PBR part keeps its clearcoat, transmission and IOR in ext_params.
+	pbr := &Material{Toon: m.Toon}
+	u.Clearcoat = 0.75
+	out = encodePartDrawUniform(&u, pbr, make([]byte, render3d.PBRDrawUniformSize))
+	if got := math.Float32frombits(binary.LittleEndian.Uint32(out[drawExtParamsOffset:])); got != 0.75 {
+		t.Fatalf("PBR part ext_params.x = %v, want its clearcoat 0.75", got)
+	}
+}
+
+// TestToonBand pins the CPU reference of the toon shader's banding: the default edges are render3d.ToonQuantizeBand's, a threshold moves the first edge while 1 stays fully lit, smoothness blends across an edge, and a filtered shadow only ever caps the band, thresholded at half visibility, so shadow-map noise above or below it leaves the band alone.
+func TestToonBand(t *testing.T) {
+	f := func(v float32) *float32 { return &v }
+	near := func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-4 }
+	// Default edges match render3d.ToonQuantizeBand across the range, including N·L below 0.
+	for _, bands := range []int{2, 3, 4, 8} {
+		for i := -10; i <= 100; i++ {
+			ndl := float32(i) / 100
+			want := render3d.ToonQuantizeBand(ndl, bands, 0.1)
+			if got := toonBand(ToonShading{Bands: bands, Smoothness: 0.1}, ndl, 1); !near(got, want) {
+				t.Fatalf("toonBand(bands %d, ndl %v) = %v, want render3d.ToonQuantizeBand's %v", bands, ndl, got, want)
+			}
+		}
+	}
+	two := ToonShading{Bands: 2, Threshold: f(0)}
+	for _, tc := range []struct {
+		ndl, want float32
+	}{{-0.5, 0}, {-0.01, 0}, {0.01, 1}, {0.4, 1}, {1, 1}} {
+		if got := toonBand(two, tc.ndl, 1); got != tc.want {
+			t.Fatalf("toonBand(2 bands, threshold 0, ndl %v) = %v, want %v", tc.ndl, got, tc.want)
+		}
+	}
+	three := ToonShading{Bands: 3, Threshold: f(-0.2)}
+	// The first edge moves to -0.2 and the second sits halfway to 1, at 0.4.
+	for _, tc := range []struct {
+		ndl, want float32
+	}{{-0.25, 0}, {-0.15, 0.5}, {0.35, 0.5}, {0.45, 1}, {1, 1}} {
+		if got := toonBand(three, tc.ndl, 1); got != tc.want {
+			t.Fatalf("toonBand(3 bands, threshold -0.2, ndl %v) = %v, want %v", tc.ndl, got, tc.want)
+		}
+	}
+	// Smoothness blends across the edge instead of stepping.
+	soft := ToonShading{Bands: 2, Threshold: f(0), Smoothness: 0.25}
+	if lo, mid, hi := toonBand(soft, -0.3, 1), toonBand(soft, 0, 1), toonBand(soft, 0.3, 1); lo != 0 || !near(mid, 0.5) || hi != 1 {
+		t.Fatalf("soft edge bands = %v, %v, %v, want 0, 0.5, 1", lo, mid, hi)
+	}
+	// Shadow visibility caps the band: above about 0.6 it is fully lit, below about 0.4 fully shadowed, whatever N·L is.
+	for _, vis := range []float32{0.61, 0.75, 0.9, 1} {
+		if got := toonBand(two, 0.8, vis); got != 1 {
+			t.Fatalf("toonBand(ndl 0.8, shadow %v) = %v, want 1: shadow-map noise must not cut into a lit band", vis, got)
+		}
+	}
+	for _, vis := range []float32{0, 0.2, 0.39} {
+		if got := toonBand(two, 0.8, vis); got != 0 {
+			t.Fatalf("toonBand(ndl 0.8, shadow %v) = %v, want 0", vis, got)
+		}
+	}
+	if got := toonBand(two, -0.5, 1); got != 0 {
+		t.Fatalf("toonBand(ndl -0.5, lit) = %v, want 0: the shadow cannot brighten a band", got)
+	}
+	// Smoothness widens the shadow edge too.
+	if hard, smooth := toonBand(two, 0.8, 0.35), toonBand(soft, 0.8, 0.35); hard != 0 || smooth <= 0.1 {
+		t.Fatalf("shadow edge at visibility 0.35 = %v hard, %v smooth; want 0 and a blend", hard, smooth)
 	}
 }
 

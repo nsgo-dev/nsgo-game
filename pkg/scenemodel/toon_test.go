@@ -534,11 +534,12 @@ func TestToonRimGolden(t *testing.T) {
 	}
 }
 
-// TestToonShadowGolden renders a shadow-casting directional light over a toon floor and caster sphere, compares against testdata/golden/toon_shadow.png, and checks that the cast shadow lands in the darkest band. UPDATE_GOLDEN=1 rewrites the reference.
-func TestToonShadowGolden(t *testing.T) {
+// buildToonShadowScene builds a toon floor under a toon sphere that casts a shadow from a directional light onto it, both materials taking the toon block toon (indented for the block's keys).
+func buildToonShadowScene(t *testing.T, toon string) *scenemodel.Built {
+	t.Helper()
 	fsys := fstest.MapFS{
-		"materials/cel_floor.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: '#3c8ce6'\nshading: toon\ntoon:\n  bands: 3\n  rim: 0\n")},
-		"materials/cel_caster.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#e67e3c'\nshading: toon\ntoon:\n  bands: 3\n  rim: 0\n")},
+		"materials/cel_floor.material.yaml":  {Data: []byte("type: material\nversion: 1\nbaseColor: '#3c8ce6'\nshading: toon\ntoon:\n  " + toon)},
+		"materials/cel_caster.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#e67e3c'\nshading: toon\ntoon:\n  " + toon)},
 	}
 	sceneYAML := `version: 4
 name: ToonShadow
@@ -587,6 +588,12 @@ layers:
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
+	return built
+}
+
+// TestToonShadowGolden renders a shadow-casting directional light over a toon floor and caster sphere, compares against testdata/golden/toon_shadow.png, and checks that the cast shadow lands in the darkest band. UPDATE_GOLDEN=1 rewrites the reference.
+func TestToonShadowGolden(t *testing.T) {
+	built := buildToonShadowScene(t, "bands: 3\n  rim: 0\n")
 	img := renderToonScene(t, built, scenemodel.ShadingLit)
 	assertReference(t, gametest.GoldenPath("", "toon_shadow"), img)
 

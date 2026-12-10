@@ -487,6 +487,22 @@
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
+            },
+            "smoothness": {
+              "description": "Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "threshold": {
+              "description": "Threshold is the N·L at which the darkest band ends, from -1 up to but not including 1, the brighter bands sharing the rest of the range evenly; unset spaces every edge evenly, the first at 1/bands. 0 puts it on the terminator, where a light stops reaching the surface.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "shadowColor": {
+              "description": "ShadowColor is a CSS color: the share of each light the darkest band, and a cast shadow, still receives, so shadows take a hue instead of only the ambient light; empty is black, no light.",
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -5614,6 +5630,22 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
+        },
+        "smoothness": {
+          "description": "Smoothness softens each edge between two bands, and the edge of a cast shadow, from 0 (hard steps) to 0.5 (a blend as wide as a band), measured in bands on each side of the edge.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "threshold": {
+          "description": "Threshold is the N·L at which the darkest band ends, from -1 up to but not including 1, the brighter bands sharing the rest of the range evenly; unset spaces every edge evenly, the first at 1/bands. 0 puts it on the terminator, where a light stops reaching the surface.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "shadowColor": {
+          "description": "ShadowColor is a CSS color: the share of each light the darkest band, and a cast shadow, still receives, so shadows take a hue instead of only the ambient light; empty is black, no light.",
+          "type": "string"
         }
       },
       "additionalProperties": false

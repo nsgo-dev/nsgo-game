@@ -19,44 +19,122 @@ func drawsToon(m *Material) bool {
 	return m.Shading == MaterialToon && !m.Unlit && !drawsTransmission(m) && m.Shader == nil
 }
 
-// toonDrawParams packs m's band count (render3d.DefaultToonBands when outside [render3d.MinToonBands, render3d.MaxToonBands]) into the low 16 bits and its rim strength, clamped to 0..1, as a 16-bit unorm into the high 16 bits of the draw uniform's visibility.w, which the toon shader reads in place of the occlusion strength.
-func toonDrawParams(t ToonShading) uint32 {
-	bands := t.Bands
+// drawExtParamsOffset is the byte offset of ext_params in the PBRDrawUniform block: clearcoat, clearcoat roughness, transmission and IOR for a PBR part, which a toon part draws without, so the toon shader reads its shadow color and smoothness there.
+const drawExtParamsOffset = 208
+
+// toonEdges returns t's band count (render3d.DefaultToonBands when outside [render3d.MinToonBands, render3d.MaxToonBands]) and the N·L of its first band edge: t.Threshold clamped to [-1, 0.999], or 1/bands when it is nil or NaN.
+func toonEdges(t ToonShading) (bands int, threshold float32) {
+	bands = t.Bands
 	if bands < render3d.MinToonBands || bands > render3d.MaxToonBands {
 		bands = render3d.DefaultToonBands
 	}
-	rim := float64(t.Rim)
-	if math.IsNaN(rim) {
-		rim = 0
+	threshold = 1 / float32(bands)
+	if t.Threshold != nil && !math.IsNaN(float64(*t.Threshold)) {
+		threshold = min(max(*t.Threshold, -1), 0.999)
 	}
-	rim = min(max(rim, 0), 1)
-	return uint32(bands) | uint32(math.Round(rim*65535))<<16
+	return bands, threshold
 }
 
-// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w when the part draws with cel shading.
+// toonUnit returns v clamped to [0, 1], NaN as 0.
+func toonUnit(v float32) float32 {
+	if math.IsNaN(float64(v)) {
+		return 0
+	}
+	return min(max(v, 0), 1)
+}
+
+// toonDrawParams packs t's band count (toonEdges) into the low 4 bits of the draw uniform's visibility.w, which the toon shader reads in place of the occlusion strength, its rim strength, clamped to 0..1, as a 12-bit unorm into bits 4-15, and the N·L of its first band edge, mapped from [-1, 1] to a 16-bit unorm, into the high 16 bits.
+func toonDrawParams(t ToonShading) uint32 {
+	bands, threshold := toonEdges(t)
+	rim := uint32(math.Round(float64(toonUnit(t.Rim)) * 4095))
+	edge := uint32(math.Round(float64(threshold+1) / 2 * 65535))
+	return uint32(bands) | rim<<4 | edge<<16
+}
+
+// toonExtParams returns the ext_params the toon shader reads: t's shadow color, each channel finite and at least 0, and its smoothness clamped to [0, 0.5].
+func toonExtParams(t ToonShading) [4]float32 {
+	var out [4]float32
+	for i, c := range [3]float32{t.ShadowColor.X, t.ShadowColor.Y, t.ShadowColor.Z} {
+		if !math.IsNaN(float64(c)) && !math.IsInf(float64(c), 0) && c > 0 {
+			out[i] = c
+		}
+	}
+	out[3] = min(toonUnit(t.Smoothness), 0.5)
+	return out
+}
+
+// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w and toonExtParams in ext_params when the part draws with cel shading.
 func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) []byte {
 	out := encodeDrawUniform(u, m, dst)
 	if drawsToon(m) {
 		binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], toonDrawParams(m.Toon))
+		for i, v := range toonExtParams(m.Toon) {
+			binary.LittleEndian.PutUint32(out[drawExtParamsOffset+4*i:], math.Float32bits(v))
+		}
 	}
 	return out
 }
 
-// toonLightingWGSL quantizes each directional, point and spot light's N·L, times its shadow visibility, into the material's bands as render3d.ToonQuantizeBand does with no smoothing, and adds the ambient light unbanded.
+// toonBand returns the share, in [0, 1], of a light that cel shading with t gives a surface at ndl = N·L (unclamped, -1 to 1) with filtered shadow visibility shadowVis, as Renderer's toon shader computes it: ndl is remapped so the first band edge falls at t's threshold and the last at 1, quantized as render3d.ToonQuantizeBand does with t's smoothness, and capped by the shadow, thresholded at half visibility and softened by the same smoothness (at least 0.1), so partly lit shadow-map texels do not cut stripes into a band. A surface lit at toonBand b receives the light times ShadowColor + (1 - ShadowColor) * b.
+func toonBand(t ToonShading, ndl, shadowVis float32) float32 {
+	bands, threshold := toonEdges(t)
+	smooth := toonExtParams(t)[3]
+	n := float32(bands)
+	c := 1/n + (ndl-threshold)*((n-1)/n)/max(1-threshold, 0.001)
+	band := render3d.ToonQuantizeBand(min(max(c, 0), 1), bands, smooth)
+	return min(band, toonShadowStep(shadowVis, smooth))
+}
+
+// toonShadowStep returns the share of a light a cel-shaded surface keeps at filtered shadow visibility vis with band smoothness smooth: a smoothstep across half visibility, 0.1 + 0.8 * smooth wide on each side.
+func toonShadowStep(vis, smooth float32) float32 {
+	w := 0.1 + 0.8*smooth
+	x := min(max((min(max(vis, 0), 1)-(0.5-w))/(2*w), 0), 1)
+	return x * x * (3 - 2*x)
+}
+
+// toonLightingWGSL bands each directional, point and spot light as toonBand does, from its unclamped N·L and its filtered shadow visibility, tints each light by mix(shadow color, 1, band), and adds the ambient light unbanded.
 const toonLightingWGSL = `
+struct SmToonParams {
+	bands: f32,
+	threshold: f32,
+	smoothness: f32,
+	shadow: vec3<f32>,
+}
+
 fn sm_toon_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 	let t = clamp((x - edge0) / max(edge1 - edge0, 0.00001), 0.0, 1.0);
 	return t * t * (3.0 - 2.0 * t);
 }
 
-fn sm_toon_quantize_band(ndl: f32, bands: f32) -> f32 {
+// sm_toon_quantize_band matches render3d.ToonQuantizeBand.
+fn sm_toon_quantize_band(ndl: f32, bands: f32, smoothness: f32) -> f32 {
 	let c = clamp(ndl, 0.0, 1.0);
 	let n = max(bands, 2.0);
-	return min(floor(c * n), n - 1.0) / (n - 1.0);
+	let x = c * n;
+	if (smoothness <= 0.00001) {
+		return min(floor(x), n - 1.0) / (n - 1.0);
+	}
+	let w = min(smoothness, 0.5);
+	let k = clamp(floor(x + 0.5), 1.0, n - 1.0);
+	return (k - 1.0 + sm_toon_smoothstep(k - w, k + w, x)) / (n - 1.0);
+}
+
+// sm_toon_band matches toonBand: the band of the remapped N·L, capped by the shadow thresholded at half visibility, so a partly lit shadow-map texel never cuts a stripe into a band.
+fn sm_toon_band(ndl: f32, vis: f32, p: SmToonParams) -> f32 {
+	let n = max(p.bands, 2.0);
+	let c = 1.0 / n + (ndl - p.threshold) * ((n - 1.0) / n) / max(1.0 - p.threshold, 0.001);
+	let band = sm_toon_quantize_band(clamp(c, 0.0, 1.0), n, p.smoothness);
+	let w = 0.1 + 0.8 * p.smoothness;
+	return min(band, sm_toon_smoothstep(0.5 - w, 0.5 + w, clamp(vis, 0.0, 1.0)));
+}
+
+// sm_toon_tint is the share of a light's color a surface at band receives.
+fn sm_toon_tint(band: f32, p: SmToonParams) -> vec3<f32> {
+	return mix(p.shadow, vec3<f32>(1.0, 1.0, 1.0), band);
 }
 
 // Area lights (dir_kind.w = 2) are banded as one-sided point lights at their center.
-fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>, bands: f32, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
+fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, draw_layer: u32, spot_vis: vec4<f32>) -> vec3<f32> {
 	if (!light_mask_matches(light.mask_pad.x, draw_layer)) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
@@ -88,14 +166,14 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 	if (light.dir_kind.w > 1.5) {
 		svis = cluster_light_shadow_vis(light, spot_vis);
 	}
-	let ndl = clamp(dot(n, l), 0.0, 1.0) * clamp(svis, 0.0, 1.0);
-	if (atten <= 0.0 || ndl <= 0.0) {
+	if (atten <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	return base_color * (light.color_intensity.rgb * cookie * (intensity * atten * sm_toon_quantize_band(ndl, bands)));
+	let band = sm_toon_band(dot(n, l), svis, p);
+	return base_color * (light.color_intensity.rgb * cookie * intensity * atten * sm_toon_tint(band, p));
 }
 
-fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, bands: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
 	var lo = lights.ambient.xyz * base_color * ao;
 	let dir_count = lights.counts.x;
@@ -111,10 +189,8 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 		if (di == 0u) {
 			vis = shadow_vis;
 		}
-		let ndl = clamp(dot(n, dl.to_light.xyz), 0.0, 1.0) * clamp(vis, 0.0, 1.0);
-		if (ndl > 0.0) {
-			lo = lo + base_color * (dl.color.xyz * sm_toon_quantize_band(ndl, bands));
-		}
+		let band = sm_toon_band(dot(n, dl.to_light.xyz), vis, p);
+		lo = lo + base_color * (dl.color.xyz * sm_toon_tint(band, p));
 	}
 	let pt_count = lights.counts.y;
 	for (var pi_idx: u32 = 0u; pi_idx < 16u; pi_idx = pi_idx + 1u) {
@@ -133,10 +209,8 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 			if (pi_idx == 0u) {
 				pvis = point0_vis;
 			}
-			let ndl = clamp(dot(n, to_light / sqrt(dist_sq)), 0.0, 1.0) * clamp(pvis, 0.0, 1.0);
-			if (ndl > 0.0) {
-				lo = lo + base_color * (pl.color.xyz * (atten * sm_toon_quantize_band(ndl, bands)));
-			}
+			let band = sm_toon_band(dot(n, to_light / sqrt(dist_sq)), pvis, p);
+			lo = lo + base_color * (pl.color.xyz * atten * sm_toon_tint(band, p));
 		}
 	}
 	let spot_count = lights.counts.z;
@@ -153,11 +227,11 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 		if (dist_sq > 1e-12) {
 			let l = to_light / sqrt(dist_sq);
 			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
-			let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
-			let ndl = clamp(dot(n, l), 0.0, 1.0) * clamp(svis, 0.0, 1.0);
-			if (atten > 0.0 && ndl > 0.0) {
+			if (atten > 0.0) {
+				let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
+				let band = sm_toon_band(dot(n, l), svis, p);
 				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
-				lo = lo + base_color * (sl.color_offset.xyz * cookie * (atten * sm_toon_quantize_band(ndl, bands)));
+				lo = lo + base_color * (sl.color_offset.xyz * cookie * atten * sm_toon_tint(band, p));
 			}
 		}
 	}
@@ -167,8 +241,8 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 
 // toonClusteredStorageWGSL adds the clustered local lights of the fragment's cell, read from the storage buffers.
 const toonClusteredStorageWGSL = `
-fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, bands: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
-	var lo = shade_toon_layered(world_pos, normal, base_color, bands, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_toon_layered(world_pos, normal, base_color, p, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
 	let tiles_x = cluster_params.grid_info.x;
 	let tiles_y = cluster_params.grid_info.y;
 	if (tiles_x == 0u || tiles_y == 0u) {
@@ -183,7 +257,7 @@ fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_co
 	let slice_z = cluster_find_slice(-view_pos.z);
 	let cell = cluster_cells[(slice_z * tiles_y + ty) * tiles_x + tx];
 	for (var i: u32 = 0u; i < cell.y; i = i + 1u) {
-		lo = lo + sm_toon_cluster_light_radiance(cluster_lights[cluster_indices[cell.x + i]], world_pos, n, base_color, bands, draw_layer, spot_vis);
+		lo = lo + sm_toon_cluster_light_radiance(cluster_lights[cluster_indices[cell.x + i]], world_pos, n, base_color, p, draw_layer, spot_vis);
 	}
 	return lo;
 }
@@ -191,12 +265,12 @@ fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_co
 
 // toonClusteredFallbackWGSL adds the local lights of the uniform-buffer fallback.
 const toonClusteredFallbackWGSL = `
-fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, bands: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
-	var lo = shade_toon_layered(world_pos, normal, base_color, bands, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
+fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, frag_pos: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+	var lo = shade_toon_layered(world_pos, normal, base_color, p, shadow_vis, point0_vis, spot_vis, draw_layer, ao);
 	let n = normalize(normal);
 	let count = min(fallback_lights.info.x, 16u);
 	for (var i: u32 = 0u; i < count; i = i + 1u) {
-		lo = lo + sm_toon_cluster_light_radiance(fallback_lights.local[i], world_pos, n, base_color, bands, draw_layer, spot_vis);
+		lo = lo + sm_toon_cluster_light_radiance(fallback_lights.local[i], world_pos, n, base_color, p, draw_layer, spot_vis);
 	}
 	return lo;
 }
@@ -240,11 +314,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
 	}
-	// visibility.w holds toonDrawParams: the band count in its low 16 bits and the rim strength as a 16-bit unorm in its high 16 bits.
-	let bands = f32(pbr_draw.visibility.w & 65535u);
-	let rim_strength = f32(pbr_draw.visibility.w >> 16u) / 65535.0;
+	// visibility.w holds toonDrawParams: the band count in its low 4 bits, the rim strength as a 12-bit unorm in bits 4-15 and the first band edge's N·L, mapped from [-1, 1], as a 16-bit unorm in its high 16 bits; ext_params holds toonExtParams: the shadow color and the smoothness.
+	var toon: SmToonParams;
+	toon.bands = f32(pbr_draw.visibility.w & 15u);
+	toon.threshold = f32(pbr_draw.visibility.w >> 16u) / 65535.0 * 2.0 - 1.0;
+	toon.smoothness = pbr_draw.ext_params.w;
+	toon.shadow = pbr_draw.ext_params.xyz;
+	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
-	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, bands, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
+	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + base.rgb * (evaluate_probe_irradiance_sh(n) * (0.31830989 * probe_ibl.params.x * ssao));
 	}

@@ -57,6 +57,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Shading, b.Shading, src.Shading)
 	mergeLocalScalar(&local.Toon.Bands, b.Toon.Bands, src.Toon.Bands)
 	mergeLocalScalar(&local.Toon.Rim, b.Toon.Rim, src.Toon.Rim)
+	mergeLocalScalar(&local.Toon.Smoothness, b.Toon.Smoothness, src.Toon.Smoothness)
+	mergeLocalPtr(&local.Toon.Threshold, b.Toon.Threshold, src.Toon.Threshold)
+	mergeLocalScalar(&local.Toon.ShadowColor, b.Toon.ShadowColor, src.Toon.ShadowColor)
 	mergeLocalOutline(&local.Outline, b.Outline, src.Outline)
 	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
 	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
@@ -86,6 +89,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
+	out.Toon.Threshold = clonePtr(m.Toon.Threshold)
 	out.Outline = clonePtr(m.Outline)
 	out.Rim = clonePtr(m.Rim)
 	out.Backlight = cloneBacklightCopy(m.Backlight)
@@ -310,7 +314,11 @@ func materialsEqual(a, b *resource.Material) bool {
 		ptrEqual(a.Repeat, b.Repeat) &&
 		a.VertexColors == b.VertexColors &&
 		a.Shading == b.Shading &&
-		a.Toon == b.Toon &&
+		a.Toon.Bands == b.Toon.Bands &&
+		a.Toon.Rim == b.Toon.Rim &&
+		a.Toon.Smoothness == b.Toon.Smoothness &&
+		ptrEqual(a.Toon.Threshold, b.Toon.Threshold) &&
+		a.Toon.ShadowColor == b.Toon.ShadowColor &&
 		ptrEqual(a.Outline, b.Outline) &&
 		ptrEqual(a.Rim, b.Rim) &&
 		backlightEqual(a.Backlight, b.Backlight) &&

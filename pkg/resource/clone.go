@@ -103,6 +103,7 @@ func cloneMaterial(m *Material) *Material {
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
+	out.Toon.Threshold = clonePtr(m.Toon.Threshold)
 	out.Outline = clonePtr(m.Outline)
 	out.Rim = clonePtr(m.Rim)
 	out.Backlight = cloneBacklightSettings(m.Backlight)
