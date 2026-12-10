@@ -202,7 +202,7 @@ func TestRestoreRefusesARemovedRoom(t *testing.T) {
 	}
 }
 
-// renameRoom is the save migration docs/en/template-metroidvania2d.md shows for a room folded into another: it moves from to to in a player or map part, keeping the map's lists sorted, without repeats and with no room both visited and revealed. Keep the two the same.
+// renameRoom is the save migration docs/public/en/template-metroidvania2d.md shows for a room folded into another: it moves from to to in a player or map part, keeping the map's lists sorted, without repeats and with no room both visited and revealed. Keep the two the same.
 func renameRoom(from, to string) save.Migration {
 	return func(data json.RawMessage) (json.RawMessage, error) {
 		var v map[string]any

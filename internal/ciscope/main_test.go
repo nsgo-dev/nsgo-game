@@ -30,18 +30,19 @@ func TestClassify(t *testing.T) {
 		{"pkg render", []string{"pkg/render/batch.go"}, nil, true, false},
 		{"pkg render3d", []string{"pkg/render3d/scene.go"}, nil, true, false},
 		{"web smoke script", []string{"tools/startupcheck/smoke-web.mjs"}, nil, true, false},
-		{"docs", []string{"docs/en/editor.md", "docs/zh/editor.md"}, map[string]DocDelta{"docs/en/editor.md": {Before: "old prose", After: "new prose"}}, false, true},
-		{"format reference", []string{"docs/zh/formats.md"}, map[string]DocDelta{"docs/zh/formats.md": {Before: "old prose", After: "new prose"}}, true, false},
+		{"docs", []string{"docs/public/en/editor.md", "docs/public/zh/editor.md"}, map[string]DocDelta{"docs/public/en/editor.md": {Before: "old prose", After: "new prose"}}, false, true},
+		{"format reference", []string{"docs/public/zh/formats.md"}, map[string]DocDelta{"docs/public/zh/formats.md": {Before: "old prose", After: "new prose"}}, true, false},
+		{"published schema", []string{"docs/public/schemas/scene.v4.json"}, nil, true, false},
 		{"changelog", []string{"CHANGELOG.md"}, map[string]DocDelta{"CHANGELOG.md": {Before: "a", After: "b"}}, true, false},
 		{"library pack readme", []string{"library/packs/cc0-adventurers/README.md"}, nil, true, false},
-		{"docs about ios", []string{"docs/en/ios.md"}, nil, false, true},
+		{"docs about ios", []string{"docs/public/en/ios.md"}, nil, false, true},
 		{"root markdown", []string{"README.md", "CONTRIBUTING.md"}, map[string]DocDelta{"README.md": {Before: "a", After: "b"}}, false, true},
-		{"shell block", []string{"docs/en/getting-started.md"}, map[string]DocDelta{"docs/en/getting-started.md": {Before: "```sh\ngame build\n```", After: "```sh\ngame build -target web\n```"}}, true, true},
-		{"prose next to a shell block", []string{"docs/en/getting-started.md"}, map[string]DocDelta{"docs/en/getting-started.md": {Before: "Old.\n\n```sh\ngame build\n```", After: "New.\n\n```sh\ngame build\n```"}}, false, true},
-		{"go block", []string{"docs/en/scenes.md"}, map[string]DocDelta{"docs/en/scenes.md": {Before: "```go\nx := 1\n```", After: "```go\nx := 2\n```"}}, false, true},
+		{"shell block", []string{"docs/public/en/getting-started.md"}, map[string]DocDelta{"docs/public/en/getting-started.md": {Before: "```sh\ngame build\n```", After: "```sh\ngame build -target web\n```"}}, true, true},
+		{"prose next to a shell block", []string{"docs/public/en/getting-started.md"}, map[string]DocDelta{"docs/public/en/getting-started.md": {Before: "Old.\n\n```sh\ngame build\n```", After: "New.\n\n```sh\ngame build\n```"}}, false, true},
+		{"go block", []string{"docs/public/en/scenes.md"}, map[string]DocDelta{"docs/public/en/scenes.md": {Before: "```go\nx := 1\n```", After: "```go\nx := 2\n```"}}, false, true},
 		{"command", []string{"README.md"}, map[string]DocDelta{"README.md": {Before: "Run go tool game new old.", After: "Run go tool game new new."}}, true, true},
-		{"rename", []string{"docs/en/old.md", "docs/en/new.md"}, nil, false, true},
-		{"rename out of code", []string{"pkg/game/README.md", "docs/en/game.md"}, nil, true, true},
+		{"rename", []string{"docs/public/en/old.md", "docs/public/en/new.md"}, nil, false, true},
+		{"rename out of code", []string{"pkg/game/README.md", "docs/public/en/game.md"}, nil, true, true},
 		{"size budget", []string{"tools/benchmarks/ios-ipa-budget.json"}, nil, true, false},
 		{"unknown", []string{"some/new.file"}, nil, true, false},
 		{"empty", nil, nil, true, false},
@@ -114,14 +115,14 @@ func TestScopeReadsTheBaseCopy(t *testing.T) {
 		}
 	}
 	run("init", "-q", "-b", "main")
-	write("docs/en/start.md", "Intro.\n\n```sh\ngame build\n```\n")
+	write("docs/public/en/start.md", "Intro.\n\n```sh\ngame build\n```\n")
 	run("add", ".")
 	run("commit", "-q", "-m", "base")
 	run("checkout", "-q", "-b", "prose")
-	write("docs/en/start.md", "Better intro.\n\n```sh\ngame build\n```\n")
+	write("docs/public/en/start.md", "Better intro.\n\n```sh\ngame build\n```\n")
 	run("commit", "-q", "-am", "prose")
 	run("checkout", "-q", "-b", "command", "main")
-	write("docs/en/start.md", "Intro.\n\n```sh\ngame build -target web\n```\n")
+	write("docs/public/en/start.md", "Intro.\n\n```sh\ngame build -target web\n```\n")
 	run("commit", "-q", "-am", "command")
 
 	t.Chdir(dir)
@@ -145,7 +146,7 @@ func TestSelectExamples(t *testing.T) {
 	names := []string{"caverun", "netarena", "tutorial"}
 	l := layout{
 		goDirs:  map[string]bool{".": true, "pkg/audio": true, "pkg/online/netplay": true, "pkg/render3d": true, "pkg/render3d/testdata/helmet": true, "tools/changelog": true, "template/rpg2d": true, "cmd/game": true},
-		modDirs: map[string]bool{".": true, "tools": true, "template": true, "apps/website": true, "pkg/render3d/testdata/helmet": true},
+		modDirs: map[string]bool{".": true, "tools": true, "template": true, "docs/design": true, "pkg/render3d/testdata/helmet": true},
 		deps: map[string]map[string]bool{
 			"caverun":  {".": true, "pkg/audio": true, "pkg/render3d": true, "cmd/game": true},
 			"netarena": {".": true, "pkg/online/netplay": true},
@@ -158,9 +159,9 @@ func TestSelectExamples(t *testing.T) {
 		want  []string
 		graph bool // whether the selection needs the package graph
 	}{
-		{"docs only", []string{"docs/en/editor.md", "docs/zh/editor.md", ".agents/notes/x.md"}, []string{}, false},
+		{"docs only", []string{"docs/public/en/editor.md", "docs/public/zh/editor.md", ".agents/notes/x.md"}, []string{}, false},
 		{"release", []string{"CHANGELOG.md", ".github/changelog.d/a.md", ".github/changelog.d/b.md"}, []string{}, false},
-		{"format reference", []string{"docs/en/formats.md"}, []string{}, false},
+		{"format reference", []string{"docs/public/en/formats.md"}, []string{}, false},
 		{"docs command", []string{"README.md"}, []string{}, false},
 		{"example code", []string{"examples/netarena/server.go"}, []string{"netarena"}, false},
 		{"example asset", []string{"examples/tutorial/ch01/assets/star.png"}, []string{"tutorial"}, false},
@@ -182,7 +183,7 @@ func TestSelectExamples(t *testing.T) {
 		{"root package file", []string{"loop.go"}, names, true},
 		{"root dotfile", []string{".gitattributes"}, names, true},
 		{"game command", []string{"cmd/game/main.go"}, []string{"caverun"}, true},
-		{"unused module", []string{"tools/changelog/main.go", "tools/go.mod", "apps/website/src/app.ts"}, []string{}, true},
+		{"unused module", []string{"tools/changelog/main.go", "tools/go.mod", "docs/design/go.mod"}, []string{}, true},
 		{"used module", []string{"template/go.sum"}, []string{"tutorial"}, true},
 		{"docs and code", []string{"CHANGELOG.md", "pkg/online/netplay/conn.go"}, []string{"netarena"}, true},
 	}

@@ -43,7 +43,7 @@ func (i gitHubIssue) String() string {
 func findPendingIssueLinks(root string) ([]pendingIssueLink, error) {
 	var links []pendingIssueLink
 	for _, language := range []string{"en", "zh"} {
-		dir := filepath.Join(root, "docs", language)
+		dir := filepath.Join(root, "docs", "public", language)
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
 			continue
 		}
@@ -167,7 +167,7 @@ func fetchGitHubIssueStates(ctx context.Context, client *http.Client, endpoint, 
 
 func TestPendingIssueLinkScan(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "docs", "en")
+	path := filepath.Join(root, "docs", "public", "en")
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestPendingIssueLinkScan(t *testing.T) {
 		links[0].issue: "CLOSED",
 		links[1].issue: "OPEN",
 	})
-	if len(problems) != 1 || !strings.Contains(problems[0], "docs/en/guide.md:2: nsgo-dev/game#13 is closed") {
+	if len(problems) != 1 || !strings.Contains(problems[0], "docs/public/en/guide.md:2: nsgo-dev/game#13 is closed") {
 		t.Fatalf("problems = %v", problems)
 	}
 }
@@ -236,14 +236,14 @@ func TestDocsDoNotDescribeClosedIssuesAsPending(t *testing.T) {
 		t.Fatal("found no pending issue links; the scan is broken")
 	}
 	inputGuides := map[string]bool{
-		"docs/en/getting-started.md": true,
-		"docs/en/from-unity.md":      true,
-		"docs/en/from-godot.md":      true,
-		"docs/en/from-ebitengine.md": true,
-		"docs/zh/getting-started.md": true,
-		"docs/zh/from-unity.md":      true,
-		"docs/zh/from-godot.md":      true,
-		"docs/zh/from-ebitengine.md": true,
+		"docs/public/en/getting-started.md": true,
+		"docs/public/en/from-unity.md":      true,
+		"docs/public/en/from-godot.md":      true,
+		"docs/public/en/from-ebitengine.md": true,
+		"docs/public/zh/getting-started.md": true,
+		"docs/public/zh/from-unity.md":      true,
+		"docs/public/zh/from-godot.md":      true,
+		"docs/public/zh/from-ebitengine.md": true,
 	}
 	for path := range inputGuides {
 		if _, err := os.Stat(path); err != nil {

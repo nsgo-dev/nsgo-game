@@ -122,7 +122,7 @@ func docsView(l *Launcher) core.Node {
 			body = append(body, docCodeBlock("doc-copy-other", curDoc.CodeLabel, code, l.tr("复制", "Copy"), func() { l.CopySnippet("other", code) }))
 		}
 		if !isAppMode {
-			body = append(body, core.Text{Content: "nsgo-game/docs/en/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
+			body = append(body, core.Text{Content: "nsgo-game/docs/public/en/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
 		} else {
 			body = append(body, core.Text{Content: "nsgo/docs/" + curDoc.File, Style: core.Style{FontFamily: monoFont, FontSize: 12, Color: colMuted}})
 		}

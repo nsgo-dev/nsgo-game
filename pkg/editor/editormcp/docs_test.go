@@ -43,7 +43,7 @@ func TestEditorToolReferenceMatchesServer(t *testing.T) {
 
 	for _, language := range []string{"en", "zh"} {
 		t.Run(language, func(t *testing.T) {
-			data, err := os.ReadFile("../../../docs/" + language + "/mcp.md")
+			data, err := os.ReadFile("../../../docs/public/" + language + "/mcp.md")
 			if err != nil {
 				t.Fatal(err)
 			}

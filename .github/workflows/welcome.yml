@@ -43,7 +43,7 @@ jobs:
 
             - Write the title as a Conventional Commit (such as `fix(input): ...`); a squash merge uses it as the commit message.
             - Run `gofmt -l`, `go tool nsgo test ./...` and `go tool nsgo check` from the repository root, and say in the description what you ran and which platforms you could not cover.
-            - A change to `apps/`, `cmd/`, `internal/`, `pkg/`, `examples/` or `template/` adds a fragment under `.github/changelog.d/` ([.github/changelog.d/README.md](https://github.com/nsgo-dev/game/blob/main/.github/changelog.d/README.md)), and a documentation change updates both `docs/en` and `docs/zh`.
+            - A change to `apps/`, `cmd/`, `internal/`, `pkg/`, `examples/` or `template/` adds a fragment under `.github/changelog.d/` ([.github/changelog.d/README.md](https://github.com/nsgo-dev/game/blob/main/.github/changelog.d/README.md)), and a documentation change updates both `docs/public/en` and `docs/public/zh`.
             - The layout and conventions are in [CONTRIBUTING.md](https://github.com/nsgo-dev/game/blob/main/.github/CONTRIBUTING.md).
         run: |
           set -euo pipefail

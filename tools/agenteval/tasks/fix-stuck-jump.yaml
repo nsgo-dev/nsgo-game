@@ -11,11 +11,11 @@ prompt: |
   3. Keep `mcp.Bridge` wired with `Replay`, `Scene`, `World`, `Loop`, and the `player` and `goal` entities.
 min_score: 100
 context_docs:
-  - docs/en/replay.md
-  - docs/en/platformer.md
-  - docs/en/mcp.md
-  - docs/en/physics.md
-  - docs/en/scene.md
+  - docs/public/en/replay.md
+  - docs/public/en/platformer.md
+  - docs/public/en/mcp.md
+  - docs/public/en/physics.md
+  - docs/public/en/scene.md
 starter_dir: tools/agenteval/testdata/fixtures/fix-stuck-jump/starter
 reference_dir: tools/agenteval/testdata/fixtures/fix-stuck-jump/reference
 family: debug

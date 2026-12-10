@@ -165,7 +165,7 @@ func TestSidecars(t *testing.T) {
 	}
 }
 
-// assetsYAML is the assets section the placeholder guide (docs/en/placeholder.md) gives for a project that copies the pack's folder into art/placeholder: an atlas of the sprite sheets, the tileset and the font page as textures, and every sound converted.
+// assetsYAML is the assets section the placeholder guide (docs/public/en/placeholder.md) gives for a project that copies the pack's folder into art/placeholder: an atlas of the sprite sheets, the tileset and the font page as textures, and every sound converted.
 const assetsYAML = `version: 2
 name: Pack
 id: dev.example.pack

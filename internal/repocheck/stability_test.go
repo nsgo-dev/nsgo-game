@@ -136,7 +136,7 @@ var (
 // readStabilityTable parses the package table of docs/<lang>/stability.md.
 func readStabilityTable(t *testing.T, lang string) []stabilityRow {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("docs", lang, "stability.md"))
+	data, err := os.ReadFile(filepath.Join("docs", "public", lang, "stability.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func readStabilityTable(t *testing.T, lang string) []stabilityRow {
 				t.Errorf("docs/%s/stability.md:%d: %s has a guide that is not a link to a page: %q", lang, i+1, m[1], m[3])
 			} else {
 				row.guide = g[1]
-				if _, err := os.Stat(filepath.Join("docs", lang, row.guide)); err != nil {
+				if _, err := os.Stat(filepath.Join("docs", "public", lang, row.guide)); err != nil {
 					t.Errorf("docs/%s/stability.md:%d: %s links to a missing page: %v", lang, i+1, m[1], err)
 				}
 			}
@@ -222,18 +222,18 @@ func modulePackages(t *testing.T) map[string][]string {
 	return pkgs
 }
 
-// TestStabilityTable checks that docs/en/stability.md and docs/zh/stability.md give every package of the module exactly one status, agree with each other, and keep stable packages off experimental ones.
+// TestStabilityTable checks that docs/public/en/stability.md and docs/public/zh/stability.md give every package of the module exactly one status, agree with each other, and keep stable packages off experimental ones.
 func TestStabilityTable(t *testing.T) {
 	en := readStabilityTable(t, "en")
 	zh := readStabilityTable(t, "zh")
 
 	for i := 1; i < len(en); i++ {
 		if en[i-1].pkg >= en[i].pkg {
-			t.Errorf("docs/en/stability.md: %s should come after %s; rows are sorted by package and listed once", en[i-1].pkg, en[i].pkg)
+			t.Errorf("docs/public/en/stability.md: %s should come after %s; rows are sorted by package and listed once", en[i-1].pkg, en[i].pkg)
 		}
 	}
 	if !slices.Equal(en, zh) {
-		t.Errorf("docs/en/stability.md and docs/zh/stability.md list different packages, statuses or guides:\nen: %v\nzh: %v", en, zh)
+		t.Errorf("docs/public/en/stability.md and docs/public/zh/stability.md list different packages, statuses or guides:\nen: %v\nzh: %v", en, zh)
 	}
 
 	pkgs := modulePackages(t)
@@ -242,7 +242,7 @@ func TestStabilityTable(t *testing.T) {
 	for _, row := range en {
 		status[row.pkg] = row.status
 		if _, ok := pkgs[row.pkg]; !ok {
-			t.Errorf("docs/en/stability.md lists %s, which is not a package of the module", row.pkg)
+			t.Errorf("docs/public/en/stability.md lists %s, which is not a package of the module", row.pkg)
 			continue
 		}
 		info := docs[row.pkg]
@@ -258,7 +258,7 @@ func TestStabilityTable(t *testing.T) {
 	}
 	slices.Sort(missing)
 	for _, pkg := range missing {
-		t.Errorf("package %s has no status: add a row to docs/en/stability.md and docs/zh/stability.md", pkg)
+		t.Errorf("package %s has no status: add a row to docs/public/en/stability.md and docs/public/zh/stability.md", pkg)
 	}
 
 	for _, row := range en {

@@ -12,14 +12,8 @@ desktop.ini
 !/pkg/online/admin/console/dist/
 !/pkg/online/admin/console/dist/**
 
-# The website's dependencies and build output
+# The operator console's dependencies
 node_modules/
-/apps/website/dist/
-/apps/website/.output/
-/apps/website/.tanstack/
-/apps/website/src/routeTree.gen.ts
-# The playground's web builds of the examples (bun run --cwd apps/website playground)
-/apps/website/public/play/
 # The agent notes board (bun .agents/skills/write-notes-like-deepseek/scripts/build-board.ts)
 /board.html
 /demo.html

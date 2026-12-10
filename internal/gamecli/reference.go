@@ -10,9 +10,7 @@ import (
 type referenceText struct {
 	// lang is the docs directory the page is written to, such as "en".
 	lang string
-	// title is the page's heading.
-	title string
-	// intro is the paragraph under the heading, which the website shows as the page's description.
+	// intro is the first paragraph.
 	intro string
 	// flag, def and description head the columns of a command's flag table.
 	flag, def, description string
@@ -20,11 +18,10 @@ type referenceText struct {
 	noFlags string
 }
 
-// referenceTexts are the languages the reference is written in, one page each under docs/<lang>/cli-reference.md.
+// referenceTexts are the languages the reference is written in, one page each under docs/public/<lang>/cli-reference.md.
 var referenceTexts = []referenceText{
 	{
 		lang:        "en",
-		title:       "Command Reference",
 		intro:       "Every subcommand of `go tool game` (or `go run github.com/nsgo-dev/game/cmd/game@latest` outside a project), with its usage line and flags, generated from the commands' definitions so it always matches `game help`. [Command Line](cli.md) shows how to add the command as a tool, what each subcommand is for and how to set up shell completion.",
 		flag:        "Flag",
 		def:         "Default",
@@ -33,7 +30,6 @@ var referenceTexts = []referenceText{
 	},
 	{
 		lang:        "zh",
-		title:       "命令参考",
 		intro:       "`go tool game`（或在项目外运行 `go run github.com/nsgo-dev/game/cmd/game@latest`）的每个子命令及其用法行和参数，由命令定义生成，因此始终与 `game help` 的输出一致；说明文字取自命令自身的英文帮助。如何把命令添加为工具、各子命令的用途以及如何设置 shell 补全，见[命令行](cli.md)。",
 		flag:        "参数",
 		def:         "默认值",
@@ -42,13 +38,13 @@ var referenceTexts = []referenceText{
 	},
 }
 
-// referenceHeader follows the title of every generated reference page, telling a reader of the Markdown not to edit it by hand. It comes after the title because the website reads a page's first line as its title.
+// referenceHeader starts the generated part of every reference page, after its front matter, telling a reader of the Markdown not to edit it by hand.
 const referenceHeader = "<!-- Code generated from the game command's definitions by `go tool nsgo test ./internal/gamecli -- -run TestReference -update` from the repository root. DO NOT EDIT. -->\n"
 
 // writeReference writes the Markdown command reference for specs in the wording of t.
 func writeReference(w io.Writer, t referenceText, specs []commandSpec) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n%s\n%s\n", t.title, referenceHeader, t.intro)
+	fmt.Fprintf(&b, "%s\n%s\n", referenceHeader, t.intro)
 	for _, s := range specs {
 		fmt.Fprintf(&b, "\n## game %s\n\n%s.\n\n```sh\ngo tool %s\n```\n\n", s.name, mdEscape(s.summary), s.usage)
 		if len(s.flags) == 0 {

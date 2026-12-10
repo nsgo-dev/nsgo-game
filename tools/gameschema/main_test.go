@@ -46,10 +46,10 @@ import (
 	"github.com/nsgo-dev/game/pkg/world3d"
 )
 
-// root is the repository root, and published the directory the website serves the schemas from, both relative to this package.
+// root is the repository root, and published the directory of the published schemas, both relative to this package.
 var (
 	root      = filepath.Join("..", "..")
-	published = filepath.Join("..", "..", "apps", "website", "public", "schemas")
+	published = filepath.Join("..", "..", "docs", "public", "schemas")
 )
 
 // sceneSchema returns the generated version 1 scene schema.
@@ -1625,7 +1625,7 @@ func TestAuthoredSchemaDocsExamplesValidate(t *testing.T) {
 		"assets#groups":             assets.GroupsSchemaURL,
 	}
 	for _, lang := range []string{"en", "zh"} {
-		data, err := os.ReadFile(filepath.Join(root, "docs", lang, "formats.md"))
+		data, err := os.ReadFile(filepath.Join(root, "docs", "public", lang, "formats.md"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,7 @@ import (
 
 // TestSceneSchemaDescriptionsMatchPublished checks that SceneSchema, built from the doc comments schemadocs embeds rather than from the package sources, describes every type and field the published scene.v4.json describes, with the same text.
 func TestSceneSchemaDescriptionsMatchPublished(t *testing.T) {
-	published, err := os.ReadFile(filepath.Join("..", "..", "apps", "website", "public", "schemas", "scene.v4.json"))
+	published, err := os.ReadFile(filepath.Join("..", "..", "docs", "public", "schemas", "scene.v4.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

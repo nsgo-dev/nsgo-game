@@ -277,7 +277,7 @@ func TestFormatBoundsIntegerDigits(t *testing.T) {
 	}
 }
 
-// TestDocumentedTable checks the notation table in docs/en/idle.md and docs/zh/idle.md.
+// TestDocumentedTable checks the notation table in docs/public/en/idle.md and docs/public/zh/idle.md.
 func TestDocumentedTable(t *testing.T) {
 	formats := []idle.Format{
 		{},

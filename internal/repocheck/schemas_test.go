@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// schemaDocs maps each format's entry on docs/en/formats.md that has a published JSON Schema to the schema URL, or URLs when one format reads several versions. The test checks each file in website/public/schemas and its $id, and TestFormatsPage already checks that the entry exists on both pages, so a schema entry added here names a schema the Check workflow also verifies against the Go types.
+// schemaDocs maps each format's entry on docs/public/en/formats.md that has a published JSON Schema to the schema URL, or URLs when one format reads several versions. The test checks each file in docs/public/schemas and its $id, and TestFormatsPage already checks that the entry exists on both pages, so a schema entry added here names a schema the Check workflow also verifies against the Go types.
 var schemaDocs = map[string][]string{
 	"assets#groups":               {"https://nsgo.games/schemas/assets-groups.v1.json"},
 	"project":                     {"https://nsgo.games/schemas/game.v1.json", "https://nsgo.games/schemas/game.v2.json"},
@@ -174,7 +174,7 @@ var authoredSchemaDebt = []string{
 // programWrittenFile is the reason of a format whose files a program writes for itself, such as a save, a cache or a report.
 const programWrittenFile = "the file is written by a program for itself, not by a person"
 
-// TestEveryFormattestFormatHasASchemaOrAReason fails when a formattest format is in none of schemaDocs, programWrittenDocs and authoredSchemaDebt, so a new format that lands without a published schema fails CI, and when a schema URL is missing from website/public/schemas or names another $id.
+// TestEveryFormattestFormatHasASchemaOrAReason fails when a formattest format is in none of schemaDocs, programWrittenDocs and authoredSchemaDebt, so a new format that lands without a published schema fails CI, and when a schema URL is missing from docs/public/schemas or names another $id.
 func TestEveryFormattestFormatHasASchemaOrAReason(t *testing.T) {
 	docs := conformanceDocs(t)
 	if len(docs) == 0 {
@@ -237,11 +237,11 @@ func TestEveryFormattestFormatHasASchemaOrAReason(t *testing.T) {
 	}
 }
 
-// checkPublishedSchema checks that url names a schema file under website/public/schemas and that the file's $id is url.
+// checkPublishedSchema checks that url names a schema file under docs/public/schemas and that the file's $id is url.
 func checkPublishedSchema(t *testing.T, url string) {
 	t.Helper()
 	name := filepath.Base(url)
-	path := filepath.Join("apps", "website", "public", "schemas", name)
+	path := filepath.Join("docs", "public", "schemas", name)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Errorf("schemaDocs names %s, but %s: %v", url, path, err)

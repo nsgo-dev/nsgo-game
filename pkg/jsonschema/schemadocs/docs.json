@@ -5956,7 +5956,7 @@
 		"Options.AsyncHooks": "AsyncHooks runs long-running CLI hooks (builds, installs, checks, release fetches) on background goroutines. Desktop entrypoints set this true; unit tests leave it false for deterministic synchronous execution.",
 		"Options.ConfigPath": "ConfigPath is the YAML file path for persisted launcher state; empty disables disk load/save.",
 		"Options.DisableBuiltinPlugins": "DisableBuiltinPlugins skips registering the bundled first-party plugins (useful for minimal embeds or tests).",
-		"Options.DocsDir": "DocsDir optionally points to the repository's docs/ directory for reading live Markdown pages.",
+		"Options.DocsDir": "DocsDir optionally points to the repository's docs/public directory for reading live Markdown pages.",
 		"Options.GameBinary": "GameBinary optionally names the `game` (or `launcher`) executable used to spawn `editor`, `release`, and `render` subprocesses.",
 		"Options.Hooks": "Hooks supplies external command/OS callbacks.",
 		"Options.Plugins": "Plugins registers compiled Go plugins with the launcher on startup.",
@@ -6121,7 +6121,7 @@
 		"WorkspaceMode": "WorkspaceMode isolates the unified NSGo Launcher between standalone NSGo App development and NSGo Game studio workflows.",
 		"componentReadmeSpec.FeatEN": "en",
 		"componentReadmeSpec.Features": "zh-CN",
-		"installedLibraryManifest": "installedLibraryManifest is the plain-text YAML record written to <gamesDir>/.nsgo-library/<slug>.yaml when a community PC release is downloaded and installed; docs/en/formats.md documents it as launcher#library-install.",
+		"installedLibraryManifest": "installedLibraryManifest is the plain-text YAML record written to <gamesDir>/.nsgo-library/<slug>.yaml when a community PC release is downloaded and installed; docs/public/en/formats.md documents it as launcher#library-install.",
 		"kilnScene3D": "kilnScene3D holds the real compiled `scenemodel.Built` 3D scene loaded from a `.scene.yaml` file on disk, along with a matte-clay clone for Clay shading and default camera framing.",
 		"kilnViewportSnap": "kilnViewportSnap is a zero-allocation snapshot of the Kiln camera and shading state read on every GPU frame without copying outliner nodes, materials, or output slices.",
 		"registeredPlugin": "registeredPlugin is the internal mutable runtime slot for one plugin."

@@ -14,11 +14,11 @@ prompt: |
   4. Keep `main.go` loading the `world3d` GridMap, populating `scene3d.Scene`, and exposing all `"prop"`-tagged entities over `mcp.Bridge`.
 min_score: 100
 context_docs:
-  - docs/en/world3d.md
-  - docs/en/scene3d.md
-  - docs/en/scene.md
-  - docs/en/editor.md
-  - docs/en/mcp.md
+  - docs/public/en/world3d.md
+  - docs/public/en/scene3d.md
+  - docs/public/en/scene.md
+  - docs/public/en/editor.md
+  - docs/public/en/mcp.md
 starter_dir: tools/agenteval/testdata/fixtures/place-3d-props/starter
 reference_dir: tools/agenteval/testdata/fixtures/place-3d-props/reference
 family: 3d

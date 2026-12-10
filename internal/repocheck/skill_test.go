@@ -127,7 +127,7 @@ func skillToolArguments(cell string) []string {
 	return args
 }
 
-// TestAgentSkillValid verifies that skills/nsgo-game conforms to the Agent Skills layout (installable via `bunx skills add`), has valid relative links, lists every package of the module with the status docs/en/stability.md gives it, and catalogs exactly the tools pkg/mcp registers with arguments their input schemas accept. internal/gamecli's TestAgentSkillDocumentsEveryCommand checks the CLI subcommands.
+// TestAgentSkillValid verifies that skills/nsgo-game conforms to the Agent Skills layout (installable via `bunx skills add`), has valid relative links, lists every package of the module with the status docs/public/en/stability.md gives it, and catalogs exactly the tools pkg/mcp registers with arguments their input schemas accept. internal/gamecli's TestAgentSkillDocumentsEveryCommand checks the CLI subcommands.
 func TestAgentSkillValid(t *testing.T) {
 	skillDir := filepath.Join("skills", "nsgo-game")
 	skillPath := filepath.Join(skillDir, "SKILL.md")
@@ -227,7 +227,7 @@ func TestAgentSkillValid(t *testing.T) {
 	}
 	for _, row := range readStabilityTable(t, "en") {
 		if got, ok := documentedPkgs[row.pkg]; ok && got != row.status {
-			t.Errorf("skills/nsgo-game/references/packages.md gives %s status %q, docs/en/stability.md gives %q", row.pkg, got, row.status)
+			t.Errorf("skills/nsgo-game/references/packages.md gives %s status %q, docs/public/en/stability.md gives %q", row.pkg, got, row.status)
 		}
 	}
 	actualPkgs := modulePackages(t)

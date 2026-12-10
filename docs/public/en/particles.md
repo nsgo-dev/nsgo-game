@@ -1,0 +1,545 @@
+---
+title: particles
+description: Emit deterministic 2D and 3D particles from YAML.
+group: 2D Games
+order: 44
+---
+
+`game/particles` provides deterministic, seeded particle emitters for both 2D (`Emitter`, drawn through `sprite.Batch`) and 3D (`Emitter3D` + `GPUParticles3D`, drawn in a single instanced `gpu.View` draw call).
+
+```go
+import "github.com/nsgo-dev/game/pkg/particles"
+```
+
+Two emitters configured with the same fields and `Seed` and stepped with identical `dt` produce bit-for-bit identical particles and draw operations.
+
+## Configuring an Emitter
+
+Configure an `Emitter` with an `Atlas`, one or more `Frames`, spawn shape, motion parameters, and lifetime curves:
+
+```go
+fire := &particles.Emitter{
+	Atlas:        fxAtlas,
+	Frames:       []sprite.Frame{fxAtlas.Frames["spark_0"], fxAtlas.Frames["spark_1"]},
+	X:            160,
+	Y:            120,
+	Shape:        particles.Circle(6),
+	Rate:         45, // particles per second
+	MaxParticles: 128,
+	LifetimeMin:  300 * time.Millisecond,
+	LifetimeMax:  700 * time.Millisecond,
+	SpeedMin:     20,
+	SpeedMax:     65,
+	AngleMin:     -math.Pi*0.75,
+	AngleMax:     -math.Pi*0.25,
+	GravityY:     -30, // rise upward
+	SizeCurve: particles.FloatCurve{
+		{T: 0, Value: 0.6},
+		{T: 0.3, Value: 1.2},
+		{T: 1, Value: 0},
+	},
+	AlphaCurve: particles.FloatCurve{
+		{T: 0, Value: 1},
+		{T: 1, Value: 0},
+	},
+	Seed: 42,
+	Z:    20,
+}
+```
+
+Step the emitter in `gameloop.Loop.Update` and draw it in `core.Canvas.Draw`:
+
+```go
+// In Loop.Update:
+fire.Update(dt)
+
+// In Canvas.Draw:
+fire.Draw(d)
+```
+
+- `MaxParticles` defaults to `256` when `<= 0`.
+- `LifetimeMin` and `LifetimeMax` default to `1s` when both are `0`.
+- `AngleMin` and `AngleMax` are in radians clockwise from `+X`.
+- `InitialRotationMin`/`Max` and `RotationSpeedMin`/`Max` control starting angle and angular velocity in radians / radians per second.
+
+## Emission shapes
+
+`Emitter.Shape` determines where new particles spawn relative to `(X, Y)`:
+
+| Shape | Spawn distribution |
+| --- | --- |
+| `Point()` | Exactly at `(X, Y)` (the zero value of `Shape`). |
+| `Circle(radius)` | Uniformly over a disk of `radius` centered on `(X, Y)`. |
+| `Ring(radius)` | Uniformly on the circumference of a circle of `radius`. |
+| `Rect(width, height)` | Uniformly inside a `width × height` rectangle centered on `(X, Y)`. |
+
+Inspect an existing `Shape` with `Kind()` (`"point"`, `"circle"`, `"ring"`, `"rect"`), `Radius()`, `Width()`, and `Height()`.
+
+## Lifetime curves
+
+Curves evaluate a particle's normalized age `t = Age / Lifetime` in `[0, 1]` by linear interpolation between stops ordered by `T`:
+
+- **`SizeCurve` (`FloatCurve`)**: uniform sprite scale over life (empty = `1`).
+- **`AlphaCurve` (`FloatCurve`)**: opacity over life (empty = `1`).
+- **`RotationCurve` (`FloatCurve`)**: additive rotation in radians over life (empty = `0`).
+- **`ColorCurve` (`ColorCurve`)**: linear RGBA interpolation stored on `Particle.Color` (empty = opaque white). `Draw` tints each particle's sprite by the color's RGB, and multiplies its alpha channel with `AlphaCurve`.
+
+```go
+glow := particles.ColorCurve{
+	{T: 0, Color: core.RGBA(0xffd166, 1)},
+	{T: 1, Color: core.RGBA(0xef476f, 0)},
+}
+```
+
+## Bursts, inspection, and reset
+
+For one-shot impacts (explosions, coin pickups, dust puffs), leave `Rate: 0` and call `Burst(count)`:
+
+```go
+sparks.X, sparks.Y = hit.X, hit.Y
+sparks.Burst(24) // emits immediately, stopping at MaxParticles
+```
+
+For timed or repeating bursts, configure `Bursts` (`[]Burst`, YAML key `bursts`) with `Time` (delay from start/reset), `Count` (particles per trigger), `Cycles` (`0` or `1` for one-shot, `> 1` for a fixed repeat count, `< 0` to repeat indefinitely), and `Interval` (time between cycles). `Update(dt)` fires due bursts deterministically, `ReloadConfig` updates burst schedules without clearing live particles, and `Clear()` / `Reset()` reset the schedule clock.
+
+For strobe-like emitters, wire `Emitter.ReduceFlashes` (or `Emitter3D.ReduceFlashes`) to `assist.ReduceFlashes`: while it reports true, scheduled and manual bursts are rate-limited to at most `MaxReducedBurstsPerSecond` (3) per rolling simulated second, particle opacity is capped at `ReducedFlashAlpha` (0.25), and saturated-red colors (`R/(R+G+B) >= 0.8`) are desaturated to gray of equal relative luminance. Child sub-emitters inherit `ReduceFlashes` unless they set their own.
+
+Other methods on `*Emitter`:
+
+- `Count()`: number of currently live particles.
+- `Particles()`: live `[]Particle` slice in spawn order (backed by internal storage; copy if retaining a snapshot).
+- `Clear()`: removes live particles and resets the fractional emission accumulator without resetting the PRNG.
+- `Reset()`: clears live particles and re-seeds the PRNG from `Seed` for exact replay.
+
+## Emitter definitions in YAML
+
+An emitter's configuration can live in a YAML file that people and tools edit and review as text. The keys are the `Config` field names in lower camel case, `version: 1` comes first, and fields left at their zero value are omitted. A few are always written even at their default: `space` and `shape`, a sub-emitter's `trigger` and `config` (whose `space` and `shape` are written too), and `collision.mode` when a `collision` block is present:
+
+```yaml
+version: 1
+x: 160
+y: 120
+space: world
+shape:
+  kind: circle
+  radius: 6
+rate: 45
+maxParticles: 128
+lifetimeMin: 300ms
+lifetimeMax: 700ms
+gravityY: -30
+sizeCurve:
+  - t: 0
+    value: 0.6
+  - t: 1
+    value: 0
+colorCurve:
+  - t: 0
+    color: "#ffd166ff"
+  - t: 1
+    color: "#ef476f00"
+seed: 42
+frameNames:
+  - spark_0
+  - spark_1
+subEmitters:
+  - trigger: death
+    burstCount: 6
+    config:
+      space: world
+      shape:
+        kind: ring
+        radius: 8
+      lifetimeMin: 100ms
+      lifetimeMax: 200ms
+```
+
+```go
+cfg, err := particles.LoadConfigFS(assets, "fx/fire.yaml")
+if err != nil {
+	return err
+}
+fire := &particles.Emitter{Atlas: fxAtlas}
+fire.ReloadConfig(cfg) // frameNames resolve against fire.Atlas
+```
+
+- `LoadConfigFile`, `LoadConfigFS` and `UnmarshalConfigYAML` read a definition; `SaveConfigFile` and `MarshalConfigYAML` write one.
+- Saving is deterministic: keys keep a fixed order, indentation is two spaces, and a definition loaded and saved again comes back byte for byte when it is already in that form.
+- Loading refuses a `version` other than `FormatVersion` or one inside a sub-emitter's `config`, unknown keys, duplicate keys, a key with no value, a second YAML document, a fraction in an integer field such as `maxParticles: 12.7`, and a shape size that does not apply to its kind, such as `width` on a `circle`.
+- Durations are strings in Go's `time.Duration` form, such as `500ms` or `1m30s`; a bare number is refused because its unit would be ambiguous.
+- Colors are quoted `"#rrggbb"` (opaque) or `"#rrggbbaa"` strings. Quote them: an unquoted `#` starts a YAML comment, and loading reports the key as having no value.
+- `shape.kind` is `point`, `circle`, `ring` or `rect`; `space` is `world` or `local`; `collision.mode` is `none`, `stop`, `bounce` or `kill`; a sub-emitter's `trigger` is `birth`, `death` or `collision`.
+- In a sub-emitter's `config`, `space: world` spawns child particles directly in world coordinates at the trigger point, while `space: local` anchors each child burst's local frame at its own trigger point so later triggers never drag already-live children, and rotates inherited parent velocity into that local frame.
+- A runtime `Collider` is not part of the file, and a trail texture is saved by its URI (`trail.textureURI`).
+- `MarshalConfigJSON` and `UnmarshalConfigJSON` encode the same schema as JSON for programs that exchange definitions as JSON; files people write are YAML.
+- Its JSON Schema is published at `https://nsgo.games/schemas/particles.v1.json` (`particles.SchemaURL`; see [Schemas for YAML files](schemas.md)). Emitter files (`*.particles.yaml` / `*.emitter.yaml`) can also be authored interactively with live preview in the [Particle emitter editor](editor.md#particle-emitter-editor-883) and placed directly on objects in version 2 scenes (`ObjectDoc.Particles`).
+
+### Hot reload
+
+`HotConfig` keeps a definition and pushes changes to bound emitters without resetting live particles, the PRNG, attachments or runtime colliders. `ReloadBytes` takes the bytes a watcher such as `tooling/hotreload` delivers, and `ReloadHook` suits watchers that pass a path; a definition that fails to load returns an error and leaves the current one in place.
+
+```go
+hot, err := particles.LoadHotConfigFile("fx/fire.yaml")
+if err != nil {
+	return err
+}
+hot.Bind(fire)
+watcher.Watch("fx/fire.yaml", func(data []byte) {
+	if err := hot.ReloadBytes(data); err != nil {
+		log.Printf("fx/fire.yaml: %v", err)
+	}
+})
+```
+
+From a background goroutine, call `StageBytes` and apply the staged definition on the game loop with `Flush`.
+
+## Effect files
+
+An effect file groups several emitters that play as one effect, such as the flash, sparks and smoke of an explosion, and declares the typed parameters the game sets on it. `UnmarshalEffectYAML` reads one into an `Effect` and `MarshalEffectYAML` writes it back, with the same deterministic saving as emitter definitions (parameters sorted by name):
+
+```yaml
+version: 1
+emitters:
+  - config:
+      space: world
+      shape:
+        kind: circle
+        radius: 6
+      rate: 45
+      lifetimeMin: 300ms
+      lifetimeMax: 700ms
+    duration: 200ms
+  - file: fx/sparks.particles.yaml
+    offsetX: 4
+    offsetY: -2
+    delay: 50ms
+    minQuality: medium
+params:
+  speed:
+    type: float
+    float: 1.5
+  tint:
+    type: color
+    color: "#ff8800ff"
+```
+
+- Each emitter has exactly one of `file`, a slash-separated path of an emitter definition relative to the asset root, and `config`, an inline definition in the emitter file schema without its `version`.
+- `offsetX` and `offsetY` move the emitter from the effect's origin, `delay` is when it starts after the effect does, `duration` is how long it emits (zero for as long as the effect plays), and `minQuality` is the lowest quality level it plays at (`low`, `medium` or `high`; omitted for every level). `delay` and `duration` are duration strings and may not be negative.
+- A parameter's `type` is `float`, `int`, `color` or `vec2`, and its default sits under the key of that type: a number, an integer, a quoted `"#rrggbb"` or `"#rrggbbaa"` color, or a list of two numbers. A value under another type's key, a missing value, and a value that is not finite are refused.
+- `Effect.SetParam(name, value)` sets a declared parameter to a `float64` or `float32`, an `int`, a `core.Color`, or a `[2]float32`, and refuses an undeclared name or a value of the wrong type without changing the parameter. `Effect.Validate` reports what `MarshalEffectYAML` would refuse.
+
+### Playing an effect
+
+`particles.NewEffectPlayer` builds the live emitters of an effect from its inline configs and its `file` emitters, which it loads through `particles.EffectFiles` (`Particle2D` for emitter files and `Particle3D` for 3D emitter files). `Play(x, y)` starts it at a world position, `SetTransform` moves and rotates it, `Update` steps it from the game's fixed step, and `Draw` draws its 2D emitters into a `core.Drawing`. Each emitter starts at its `delay`; it stops emitting at `delay + duration`, or when `Stop` is called for a zero duration, and its live particles keep ageing after emission ends. `SetQuality(level)` compares every emitter's `minQuality` against a `quality.Level`; a player starts at `High`, so every emitter plays until the game says otherwise.
+
+`Effect.SetParam` (or `SetParamValue` for a YAML-decoded number, quoted color or list) changes a parameter, and the player applies the change on its next `Update`. Any numeric or color field of an inline config may be written as `{param: name}` or `{param: name, scale: k}`, including the emitter's `offsetX`, `offsetY` (and `offsetZ` in 3D) and fields inside curves, bursts, collision and trail settings:
+
+```yaml
+version: 1
+emitters:
+  - config:
+      rate: {param: rate, scale: 0.5}
+      speedMin: {param: speed}
+      colorCurve:
+        - t: 0
+          color: {param: tint}
+    offsetX: {param: offset}
+params:
+  rate:
+    type: float
+    float: 90
+  speed:
+    type: float
+    float: 40
+  tint:
+    type: color
+    color: "#ff8800ff"
+  offset:
+    type: float
+    float: 6
+```
+
+A binding's parameter must have the field's type: a `float` parameter for a numeric field, an `int` parameter for a whole-number field such as `maxParticles`, and a `color` parameter for a color field. A float or int binding may carry a `scale` that multiplies the value, and an int result is rounded. A binding to an undeclared parameter, or to a field of another type, is refused when the file loads, so `game check` reports it. A binding to a shape size must match the shape kind that declares it: a `circle` or `ring` takes `radius`, a `rect` takes `width` and `height`, and a `point` takes no size, so a size of another kind is refused rather than silently changing the shape.
+
+### Particle events
+
+An emitter can report its particle deaths and collisions to the game. Opt in per emitter and cap the rate per second:
+
+```yaml
+emitters:
+  - config:
+      # ...
+      collision:
+        enabled: true
+        mode: kill
+    events:
+      death: true
+      collision: true
+      maxPerSecond: 30
+```
+
+`EffectPlayer.OnEvent(func(particles.Event))` then receives each permitted event with its `Kind` (`EventDeath` or `EventCollision`), the emitting index in `Emitters` (`Emitter`), the world position `X`, `Y` and velocity `VX`, `VY`. `maxPerSecond` counts per emitter in one-second windows; zero reports every event. A collision under `mode: kill` reports both the collision and the death, as the two things that happened.
+
+### Culling
+
+`EffectPlayer.SetCull(particles.EffectCull{View: cam.VisibleBounds(), Viewer: core.Point{X: cam.X, Y: cam.Y}, MaxDistance: 600})` culls the effect by a camera's world rectangle, by distance from a viewer point, or both. A culled player does not step, so its particles and elapsed time freeze and it resumes where it stopped; `Culled` reports the current decision, and `Draw` skips a culled effect as well.
+
+### 3D emitters and scenes
+
+The file holds 3D emitters in a second list, `emitters3d`, with the same keys: `file` names a 3D emitter definition, `config` is an inline 3D emitter definition without its `version`, and `offsetX`, `offsetY`, `offsetZ`, `delay`, `duration` and `minQuality` behave as in 2D. A player steps them and exposes them through `Emitters3D` for the game to depth-sort, pack and draw with `GPUParticles3D`; 3D emitters report no particle events.
+
+A scene object can play a whole effect and set its parameters per object:
+
+```yaml
+- id: blast
+  x: 120
+  y: 80
+  particles:
+    effect: fx/explosion.effect.yaml
+    atlas: fx
+    params:
+      tint: "#ff8800ff"
+      rate: 120
+```
+
+`sceneformat.Build` builds an `EffectPlayer` for the object, applies its parameters in name order, starts it at the object's world position, and `BuiltScene.Update` steps it while `BuiltScene.Draw` draws it in Z order. An `on_screen` component's `particles` pause entry pauses the whole effect. `BuiltScene.SetParticleQuality(level)` passes the game's quality level to every built player, and `BuiltObject.Sync` keeps the effect at a moving object's transform. `game check` reports an effect file that does not parse, a missing file-backed emitter, a parameter a scene sets that the effect does not declare, and an atlas that misses a frame.
+
+## Performance
+
+Each live particle is one sprite in the emitter's `sprite.Batch`. Untinted particles, those without a `ColorCurve` or with a white one, draw in runs of one `DrawAtlas` call each ([nsgo-dev/game#28](https://github.com/nsgo-dev/game/issues/28)). A particle tinted by a non-white `ColorCurve` keeps its own image draw, which also allocates once inside NSGo's `Drawing`, so tinting thousands of particles costs more than fading them with `AlphaCurve`.
+
+`examples/fountain` is the stress scene for this: four seeded fountains topped up to 5000 live particles after every fixed step, all rotating and fading. Run it with NSGo's performance monitor and read the FPS line at the top right, with the window visible (a covered window pauses `gameloop.Loop`):
+
+```sh
+cd examples/fountain
+go tool nsgo dev -fps
+```
+
+The up and down arrow keys move the particle count by 1000 (from 1000 to 20000) to find where a machine drops below its display rate, and `R` restarts the scene from its seed.
+
+Two benchmarks track the CPU side of a frame, one for each way a particle is drawn:
+
+```sh
+# One Update and one Draw of 5000 tinted particles, one image draw each
+go tool nsgo test ./pkg/particles -- -run '^$' -bench Emitter5000UpdateDraw
+# One step and one draw of the fountain scene's 5000 untinted particles, in DrawAtlas runs
+cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
+```
+
+On an AMD Ryzen 9 3900X (Linux) they take about 1.7 ms with 5000 allocations and 1.8 ms with 25 allocations. That is only the CPU cost of stepping the particles and recording their draw operations: it leaves out the platform drawing about 5000 images per frame, and for tinted particles the garbage collector reclaiming the allocation each draw makes, so it is not evidence that a device holds 60 fps. A 60 fps reading on macOS with `--nsgo-fps` has not been recorded yet ([nsgo-dev/game#85](https://github.com/nsgo-dev/game/issues/85)).
+
+## 3D GPU-friendly particles
+
+`Emitter3D` shares the 2D emitter model (`Rate`, `MaxParticles`, `LifetimeMin`/`Max`, `SpeedMin`/`Max`, `SizeCurve`, `AlphaCurve`, `RotationCurve`, `ColorCurve`, `SimulationSpace`, `Seed`, `Burst`, `Clear`, `Reset`) and adds 3D shapes, 3D gravity, linear drag, spread, billboard orientation modes, back-to-front depth sorting, and packed instanced GPU upload for `gpu.View`.
+
+```go
+sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
+	Position:     math3d.Vec3{Y: 1},
+	Direction:    math3d.Vec3Up(),
+	Shape:        particles.Cone(0.3, 0.4),
+	Billboard:    particles.BillboardStretched,
+	Blend:        particles.BlendAdditive,
+	Rate:         4000,
+	MaxParticles: 10000,
+	LifetimeMin:  600 * time.Millisecond,
+	LifetimeMax:  1400 * time.Millisecond,
+	SpeedMin:     3,
+	SpeedMax:     9,
+	Spread:       0.2,
+	Drag:         0.5,
+	Gravity:      math3d.Vec3{Y: -9.8},
+	SizeMin:      0.05,
+	SizeMax:      0.15,
+	ColorCurve: particles.ColorCurve{
+		{T: 0, Color: core.RGBA(0xffd166, 1)},
+		{T: 1, Color: core.RGBA(0xef476f, 0)},
+	},
+	Seed: 280,
+})
+```
+
+### 3D emission shapes
+
+`Emitter3D.Shape` (`Shape3D`) places spawned particles relative to `Position` in the emitter's `(side, Direction, forward)` frame:
+
+| Shape | Spawn distribution |
+| --- | --- |
+| `Point3D()` | Exactly at `Position` (the zero value of `Shape3D`). |
+| `Sphere(radius)` | Uniformly throughout a sphere of `radius`. |
+| `Hemisphere(radius)` | Uniformly throughout the upper hemisphere along `Direction`. |
+| `Box(width, height, depth)` | Uniformly inside a `width × height × depth` box centered on `Position`. |
+| `Cone(radius, angle)` | Uniformly on a base disk of `radius` perpendicular to `Direction`, firing outward up to half-angle `angle` (radians). |
+| `Ring3D(radius)` | Uniformly on a circle of `radius` perpendicular to `Direction`. |
+| `Points3D(points)` / `PointsWithNormals3D(points, normals)` | Uniformly picks from explicit local positions (and optional emission normals). |
+| `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | Area-weighted uniform sampling across triangle surfaces along outward face normals; empty or degenerate meshes safely fall back to the origin. |
+
+### 3D forces, velocity curves, attractors, and turbulence
+
+- **Velocity-over-life curves (`FloatCurve`)**: `OrbitVelocity` rotates particles around `Direction` via Rodrigues rotation (preserving exact orbit radius), `RadialAccel` accelerates away from (or toward) the emitter origin, `TangentialAccel` accelerates perpendicular to radial direction and `Direction`, and `Damping` reduces speed linearly without reversing.
+- **Attractors (`Attractors []Attractor3D`)**: `SphereAttractor3D`, `BoxAttractor3D`, and `VectorFieldAttractor3D` (grid `VectorField3D` or runtime `VectorFieldFn`) with `Strength` (positive attracts, negative repels), `Attenuation` falloff exponent, and `Directionality` blend toward `Direction` (default `-Z`).
+- **Turbulence (`Turbulence Turbulence3D`)**: deterministic seeded divergence-free 3D curl of quintic value noise (`Strength`, `Scale`, `Speed`, `Seed`).
+
+### 3D collisions and sub-emitters
+
+- **Collisions (`Colliders []Collider3D`, `CollisionRadius`)**: swept collision against `PlaneCollider3D`, `BoxCollider3D` (axis-aligned or rotated), `SphereCollider3D`, `SDFCollider3D` / `SDFGridCollider3D`, `HeightFieldCollider3D` (satisfied directly by `*world3d.Heightmap` or serializable `*HeightGrid3D`), and `RaycastCollider3D` (for `physics3d` raycasts) with `Bounce`, `Friction`, and `Kill`.
+- **Sub-emitters (`SubEmitters []SubEmitterRule3D`)**: spawn child 3D emitters on `SubEmitterAtStart` (`atStart`), `SubEmitterAtEnd` (`atEnd`), `SubEmitterAtCollision` (`atCollision`), or continuously while parent particles live via `SubEmitterConstant` (`constant`, at `Frequency` Hz), with `Amount` and `InheritVelocity`. Recursion is capped at depth 4 and total live particles across the hierarchy are bounded by `MaxTotalParticles` (or a safe default budget). `SpaceLocal` sub-emitters anchor each trigger burst at its own trigger point. `TotalCount()` returns own + recursive child particles, and `AppendInstances` / `AppendFlipbookInstances` / `AppendMeshInstances` / `AppendTrailVertices` include child sub-emitters automatically.
+
+### 3D ribbon & tube trails, flipbook atlases, and mesh particles
+
+- **3D Trails (`Trail *Trail3DConfig`, `AttachTrail3D`, `DetachTrail3D`)**: per-particle bounded-history trails in `Trail3DRibbon` (camera-facing strip) or `Trail3DTube` (parallel-transport cylindrical mesh with `RadialSegments`). Expired particles transfer active trails into a fading list until all trail points expire. Pack all trails into 36-byte `Trail3DVertexStride` vertices (matching `render3d.TrailVertexStride`) via `AppendTrailVertices` and draw in one call with `NewTrail3DPipeline` and `GPUParticleTrails3D`.
+- **Flipbook textures (`Flipbook Flipbook3D`)**: animate grid atlases with `Columns` (HFrames), `Rows` (VFrames), `FPS` (0 stretches all frames over each particle's lifetime), `Offset`, `Loop`, and deterministic `RandomStart`. Enable `Flipbook: true` on `ParticlePipelineOptions` and `GPUParticles3DOptions` (56-byte `ParticleFlipbookInstanceStride` with `ParticleFlipbookTexturedWGSL`).
+- **Mesh particles**: draw each particle as an instanced 3D mesh with `AngularVelocityMin`/`Max` or `AlignToVelocity` orientation. `AppendMeshInstances` writes the 84-byte `ParticleMeshInstanceStride` layout matching `render3d.InstanceStride` byte for byte—use either `particles.NewGPUMeshParticles3D` + `particles.NewMeshParticlePipeline`, or `render3d.UploadParticleInstances(instBuf, emitter)` + `gpuMesh.DrawInstanced(pass, instBuf)`.
+
+### Billboard modes, blending, and depth sorting
+
+- **`BillboardSpherical`** (default): camera-facing quads parallel to the view plane, supporting per-particle roll (`InitialRotationMin`/`Max`, `RotationSpeedMin`/`Max`, `RotationCurve`).
+- **`BillboardCylindrical`**: quads locked to `Emitter3D.Axis` (defaults to `+Y`), rotating only around that axis toward the camera.
+- **`BillboardStretched`**: quads aligned and stretched along each particle's velocity vector (`length = size + speed * StretchFactor`, defaulting `StretchFactor` to `0.05`s).
+- **`BlendAdditive`** (`gpu.BlendAdditive()`): order-independent blending for fire, sparks, and magic; no depth sorting required.
+- **`BlendAlpha`** (`gpu.BlendAlpha()`, default) and **`BlendPremultiplied`** (`gpu.BlendPremultipliedAlpha()`): call `e.SortByDepth(camPos, camForward)` before packing/uploading to order particles back-to-front with a deterministic, zero-allocation 4-pass radix sort.
+
+### Instanced GPU rendering (`GPUParticles3D`)
+
+`GPUParticles3D` owns a 4-vertex unit quad buffer (`StepVertex`) and a growable 40-byte-per-instance buffer (`StepInstance`: `center: vec3<f32>`, `right: vec3<f32>`, `up: vec3<f32>`, `color: unorm8x4`), drawing up to tens of thousands of particles in a single `DrawIndexedInstanced` call. It requires no compute shaders or storage buffers, so it runs identically on WebGL 2 / OpenGL ES 3.0 as well as Metal, Vulkan, D3D11, and WebGPU.
+
+`ParticleWGSL`, `ParticleSoftCircleWGSL`, and `ParticleTexturedWGSL` all bind the standard 3D camera uniform (`view`, `proj`, `view_proj`, `eye`) at `@group(0) @binding(0)`, matching `render3d.CameraBuffer`:
+
+```go
+// In gpu.View OnReady:
+pipe, err := particles.NewParticlePipeline(cx, dev, particles.ParticlePipelineOptions{
+	CameraLayout: camBuf.Layout(),
+	DepthFormat:  gpu.FormatDepth24Plus,
+	Blend:        sparks.Blend,
+	SoftCircle:   true,
+})
+gpuParticles, err := particles.NewGPUParticles3D(cx, dev, particles.GPUParticles3DOptions{
+	Capacity: sparks.MaxParticles,
+})
+
+// In fixed Update:
+sparks.Step(dt)
+
+// In gpu.View OnFrame:
+if sparks.Blend != particles.BlendAdditive {
+	sparks.SortByDepth(cam.Pos, cam.Forward())
+}
+_ = gpuParticles.Upload(sparks, cam.Right(), cam.Up())
+pass.SetPipeline(pipe)
+pass.SetBindGroup(0, camBuf.BindGroup())
+gpuParticles.Draw(pass) // 1 DrawIndexedInstanced call for all live particles
+```
+
+### 3D emitter definitions in YAML
+
+`Emitter3DConfig` uses the same versioned YAML (and JSON) conventions as 2D `Config`: `LoadConfig3DFile`, `LoadConfig3DFS`, `UnmarshalConfig3DYAML`, `SaveConfig3DFile`, `MarshalConfig3DYAML`, `UnmarshalConfig3DJSON`, and `MarshalConfig3DJSON`. Saving is deterministic with fixed key order, and loading refuses unknown fields, missing/wrong `version`, nested `version` keys inside sub-emitters, excessive sub-emitter depth (> 4), null values, non-finite floats, negative counts/radii/FPS, and shape parameters that do not apply to `shape.kind`. Its JSON Schema is published at `https://nsgo.games/schemas/particles3d.v1.json` (`particles.Schema3DURL`; see [Schemas for YAML files](schemas.md)).
+
+### 3D emitters in cutscene timelines
+
+A 3D timeline cutscene's `control` track can reference a version 1 3D emitter definition via `particles3d:` (with optional `target` and local-space `offset: [x, y, z]`; see [Cutscenes](cutscene.md)). Because timeline scrubbing (`Seek`) requires exact, order-independent replay, `cutscene.TimelinePlayer` always builds and steps a CPU `particles.Emitter3D` at fixed 60 Hz steps regardless of the definition's `simulation:` field, promoting seed `0` to `1`. Pass `tl.ActiveParticleEmitters3D()` to `scenemodel.Renderer.SetParticles3D(...)` so `PrepareScene`, `RecordScene`, `CaptureFrame` and `Draw` render them after transparent geometry (depth-tested, no depth write, blend mode from the emitter) and include them in `RenderStats`. External emitters are sorted back-to-front by camera depth together with built-in scene emitters, preserving submission order for equal depths. Emitters set after `PrepareScene` are uploaded by the next draw call; if that upload fails, the emitter whose upload failed and those after it in the list are not drawn (the ones before it still are), `CaptureFrame` returns the error, and otherwise the next `Prepare` or `PrepareScene` returns it.
+
+### 3D 10k particle benchmarks
+
+`Emitter3D` stores particles in dense structure-of-arrays slices with swap-remove expiration and reusable radix-sort scratch buffers:
+
+```sh
+go tool nsgo test ./pkg/particles -- -run '^$' -bench BenchmarkEmitter3D10k
+```
+
+On Apple Silicon (10,000 active particles, `0 B/op`, `0 allocs/op` across every benchmark):
+
+- `BenchmarkEmitter3D10kStepAndPack`: ~0.45 ms/frame (additive / unsorted path).
+- `BenchmarkEmitter3D10kStepSortAndPack`: ~0.58 ms/frame (alpha-blended path with back-to-front radix sort).
+- `BenchmarkEmitter3D10kWithCollision`: ~0.43 ms/frame (plane collision with bounce & friction).
+- `BenchmarkEmitter3D10kWithAttractors`: ~0.29 ms/frame (sphere attractor with attenuation).
+- `BenchmarkEmitter3D10kWithTurbulence`: ~0.48 ms/frame (seeded 3D curl-of-value-noise turbulence).
+- `BenchmarkEmitter3D10kWithVelocityCurves`: ~2.02 ms/frame (orbit, radial, tangential, and damping curves).
+- `BenchmarkEmitter3D10kWithFlipbookAndMesh`: ~1.73 ms/frame (flipbook frames + 84-byte instanced mesh matrices).
+
+Every 10k feature path fits well within a 16.6 ms (60 fps) desktop frame budget with zero steady-state allocations.
+
+### GPU simulation for large 3D effects
+
+A 3D definition with `simulation: gpu` steps and packs its particles in compute shaders, so an effect of hundreds of thousands of particles costs the engine goroutine little more than emitting the new ones. On a device without compute (WebGL 2, OpenGL ES 3.0) the same file runs on the CPU, with `fallbackMaxParticles`, when set, in place of `maxParticles`:
+
+```yaml
+version: 1
+simulation: gpu
+maxParticles: 200000
+fallbackMaxParticles: 8000
+rate: 100000
+lifetimeMin: 1.5s
+lifetimeMax: 2.5s
+shape:
+  kind: box
+  width: 40
+  height: 1
+  depth: 40
+gravity:
+  y: -9.8
+blend: additive
+```
+
+`NewSimulatedEmitter3D` picks the simulator from the definition and the device, so games switch by data:
+
+```go
+// In gpu.View OnReady:
+rain, err := particles.NewSimulatedEmitter3D(cx, dev, cfg, particles.SimulatedEmitter3DOptions{})
+
+// In fixed Update:
+rain.Step(dt)
+
+// In gpu.View OnFrame, before the render pass that draws it:
+var cp *gpu.ComputePass
+if rain.OnGPU() {
+	cp = frame.BeginComputePass()
+}
+_ = rain.Prepare(cp, cam.Pos, cam.Forward(), cam.Right(), cam.Up())
+if cp != nil {
+	cp.End()
+}
+pass.SetPipeline(pipe) // from NewParticlePipeline, as above
+pass.SetBindGroup(0, camBuf.BindGroup())
+rain.Draw(pass)
+```
+
+`Step`, `Advance`, `Burst`, `Count`, `Active`, `Clear` and `Reset` behave on both simulators as on `Emitter3D`. The GPU path, `GPUEmitter3D`:
+
+- Emits on the CPU from the same seeded PCG stream as `Emitter3D`, so a particle's spawn position, velocity, lifetime, size and rotation match the CPU path, and uploads only the new particles; the GPU ages, integrates, expires and packs every slot, and the CPU never reads particle data back.
+- Runs the 3D definition's emission, motion, size, color, alpha and rotation fields, their curves, `space: local`, all billboard modes and `ReduceFlashes`.
+- Has no per-particle reads (`Particle`, `Particles`): `CPU()` returns nil.
+- Sorts alpha-blended and premultiplied effects back to front in compute shaders, a bitonic sort run by `Prepare` from `camPos` along `camForward`, as the CPU path's `SortByDepth` does; additive effects skip sorting and instead compact live slots in slot order with a prefix sum in compute shaders. The sort pads `maxParticles` to a power of two, n, and runs log2(n)·(log2(n)+1)/2 dispatches a frame (171 at 200,000 particles), whereas additive compaction takes only ceil(log2(`maxParticles`)) dispatches (18 at 200,000), so prefer `blend: additive` for the largest effects, where order does not matter.
+- Compacts live instances to the front of the instance buffer and writes the 20-byte `DrawIndexedIndirect` argument buffer on the GPU, then draws only live particles in one `DrawIndexedIndirect` call with no CPU readback.
+- Queues each `Step` until `Prepare` records it, so call `Prepare` every frame the emitter steps, also while it is off screen and `Draw` is skipped.
+- Is visual only: GPU results differ in the last bits between vendors, so keep it out of replay state checks. Cutscene timeline `particles3d:` clips always simulate on the CPU `Emitter3D` regardless of `simulation: gpu` so `Seek` replays deterministically.
+- Refuses, naming the field (`ValidateGPUConfig3D`), instead of falling back: a `maxParticles` the device cannot hold or, for a sorted effect, sort, and the fields only the CPU simulator runs, `maxTotalParticles`, `orbitVelocity`, `radialAccel`, `tangentialAccel`, `damping`, `angularVelocityMin`, `angularVelocityMax`, `alignToVelocity`, `flipbook`, `colliders`, `attractors`, `turbulence`, `trail`, `subEmitters` and `drawPasses`; set `simulation: cpu` for effects that use them.
+
+```sh
+go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
+```
+
+`render3d.ParticleStats(emitters...)` reports what the emitters add to a frame, to combine with a plan's stats through `RenderStats.Add`: live particles in `Particles`, those simulated in compute shaders also in `GPUParticles`, and one transparent draw per emitter that draws, with two triangles and four vertices per live instance drawn (via `DrawIndexedIndirect` on the GPU or `DrawIndexedInstanced` on the CPU). `RenderStats.Summary` prints them as `particles=N (gpu=M)`, and the MCP bridge's `game_perf_readout` as `particles` and `gpu_particles`.
+
+For the 200,000-particle effect above, stepping and packing on the CPU (`BenchmarkEmitter3D200kStepAndPack`) takes about 35 ms a frame on a Ryzen 9 3900X, while the CPU's share of the GPU path (`BenchmarkGPUEmitter3D200kStep`) takes about 0.8 ms, with no allocations.
+
+| Before (CPU simulator / fallback without compute) | After (GPU compute simulator, `simulation: gpu`) |
+| --- | --- |
+| ![3D ember fountain simulated on the CPU path](../../screenshots/particles3d-gpu-sim/before.png) | ![The same 3D ember fountain simulated and depth-sorted in compute shaders](../../screenshots/particles3d-gpu-sim/after.png) |
+
+## Damping, radial and tangential forces
+
+A 2D emitter can damp its particles and push them around its position, as Godot's `CPUParticles2D` does. Each force is a range, from which every particle picks one value at spawn from the emitter's seed, as with `speedMin` and `speedMax`; all are zero by default, which leaves an emitter as it was:
+
+- `dampingMin`, `dampingMax` (`Emitter.DampingMin`, `DampingMax`): how much a particle's speed drops per second, in points per second squared. Damping stops a particle and never turns it back; a negative value does not damp.
+- `radialAccelMin`, `radialAccelMax`: acceleration away from the emitter's position, in points per second squared; negative pulls particles in, for an implosion.
+- `tangentialAccelMin`, `tangentialAccelMax`: acceleration at right angles to that, clockwise on the screen when positive, for swirls and vortices.
+
+The emitter's position is `X`, `Y` in world space and the local origin in local space (`space: local`).
+
+```yaml
+dampingMin: 20
+dampingMax: 40
+radialAccelMin: -60
+radialAccelMax: -30
+tangentialAccelMin: 80
+tangentialAccelMax: 120
+```

@@ -1256,23 +1256,6 @@ jobs:
           fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$title" --notes-file "$RUNNER_TEMP/github-release-notes.md" "${prerelease[@]}" "$RUNNER_TEMP"/assets/*
 
-  # The site's home page names the latest release from the tags at build time, so a release redeploys it. A release published with GITHUB_TOKEN starts no `release` workflow, but a workflow_dispatch does, and it runs on main, the only branch the github-pages environment deploys.
-  website:
-    name: Redeploy the website
-    needs:
-      - meta
-      - release
-    if: needs.release.result == 'success' && (needs.meta.outputs.mode == 'release' || needs.meta.outputs.mode == 'upload') && !contains(needs.meta.outputs.version, '-')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Dispatch the Website workflow
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run website.yml --repo "$GITHUB_REPOSITORY" --ref main
-
   # Lists the template names from the released commit once. Both post-publish jobs use this output, so adding a template needs no release workflow edit.
   template-list:
     name: List release smoke templates

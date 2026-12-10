@@ -33,7 +33,7 @@ func shippingProjectBlock(page, marker string) ([]byte, error) {
 func TestShippingProjectExamples(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
 		t.Run(lang, func(t *testing.T) {
-			name := "docs/" + lang + "/shipping.md"
+			name := "docs/public/" + lang + "/shipping.md"
 			data, err := os.ReadFile(name)
 			if err != nil {
 				t.Fatal(err)

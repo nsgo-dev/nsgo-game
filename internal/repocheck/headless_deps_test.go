@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// headlessPackages are the importable packages a headless build, such as a dedicated server (docs/en/gameserver.md), links. None of them may depend on NSGo, the platform and windowing layer. Add a package here when another package gets the same headless guarantee. The patterns are relative to the repository root, where TestMain runs the tests.
+// headlessPackages are the importable packages a headless build, such as a dedicated server (docs/public/en/gameserver.md), links. None of them may depend on NSGo, the platform and windowing layer. Add a package here when another package gets the same headless guarantee. The patterns are relative to the repository root, where TestMain runs the tests.
 var headlessPackages = []string{
 	"./internal/savefile",
 	"./pkg/online/gameserver/...",

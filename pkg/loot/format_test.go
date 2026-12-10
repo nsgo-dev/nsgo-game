@@ -244,10 +244,10 @@ func TestLibraryIgnoresLaterDocumentEdits(t *testing.T) {
 	}
 }
 
-// TestGuideExamplesParse keeps the YAML in docs/en/loot.md and docs/zh/loot.md valid.
+// TestGuideExamplesParse keeps the YAML in docs/public/en/loot.md and docs/public/zh/loot.md valid.
 func TestGuideExamplesParse(t *testing.T) {
 	for _, lang := range []string{"en", "zh"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "docs", lang, "loot.md"))
+		data, err := os.ReadFile(filepath.Join("..", "..", "docs", "public", lang, "loot.md"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -52,8 +52,8 @@ func TestGettingStartedInputExample(t *testing.T) {
 		path    string
 		heading string
 	}{
-		{"docs/en/getting-started.md", "## Keyboard, controllers and on-screen controls"},
-		{"docs/zh/getting-started.md", "## 键盘、手柄与屏幕控件"},
+		{"docs/public/en/getting-started.md", "## Keyboard, controllers and on-screen controls"},
+		{"docs/public/zh/getting-started.md", "## 键盘、手柄与屏幕控件"},
 	} {
 		t.Run(doc.path, func(t *testing.T) {
 			data, err := os.ReadFile(doc.path)

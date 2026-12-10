@@ -113,7 +113,7 @@ func Game(cx *core.Scope) core.Node {
 func main() { nsgo.Run(Game) }
 ```
 
-Cave Run adds the rest on the same frame: `screen.Viewport` letterboxes the 320×180 game into any window, `scene.Manager` switches between the title, the level and the end screens, the level is a `scene.Scene` holding the Tiled map and the sprite batch under a `tilemap.Camera`, and the HUD is ordinary NSGo views stacked over the `Canvas` (`hud.go`). The [Getting Started](../../docs/en/getting-started.md) guide walks through each piece.
+Cave Run adds the rest on the same frame: `screen.Viewport` letterboxes the 320×180 game into any window, `scene.Manager` switches between the title, the level and the end screens, the level is a `scene.Scene` holding the Tiled map and the sprite batch under a `tilemap.Camera`, and the HUD is ordinary NSGo views stacked over the `Canvas` (`hud.go`). The [Getting Started](../../docs/public/en/getting-started.md) guide walks through each piece.
 
 ## Performance
 

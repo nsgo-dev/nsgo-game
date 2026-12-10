@@ -1,4 +1,4 @@
-# Library indexes that ParseIndex (index_checks_test.go) and the website's loader (apps/website/plugins/library.spec.ts) must both accept, when field is empty, or both refuse at field, so the website's checks of library/index.yaml cannot drift from the Go package's. Each refused index differs from an accepted one in one value, except the cases at the end, whose several faults check that both readers name the one ValidateIndex finds first.
+# Library indexes that ParseIndex (index_checks_test.go) must accept, when field is empty, or refuse at field. Each refused index differs from an accepted one in one value, except the cases at the end, whose several faults check that the error names the one ValidateIndex finds first.
 cases:
   - name: a version 1 pack
     index: |

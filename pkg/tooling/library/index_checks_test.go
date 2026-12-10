@@ -11,7 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// TestParseIndexSharedChecks runs the cases of testdata/index-checks.yaml, which apps/website/plugins/library.spec.ts runs through the website's loader too, so the two readers of library/index.yaml accept and refuse the same indexes.
+// TestParseIndexSharedChecks runs the cases of testdata/index-checks.yaml.
 func TestParseIndexSharedChecks(t *testing.T) {
 	data, err := os.ReadFile("testdata/index-checks.yaml")
 	if err != nil {

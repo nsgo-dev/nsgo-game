@@ -10,8 +10,8 @@ import (
 func TestTutorialChapterOneHasCompleteSource(t *testing.T) {
 	const dir = "examples/tutorial/ch01-empty-project/"
 	pages := []struct{ path, heading, colon string }{
-		{"docs/en/tutorial-01-empty-project.md", "## Complete source files", ":"},
-		{"docs/zh/tutorial-01-empty-project.md", "## 完整源文件", "："},
+		{"docs/public/en/tutorial-01-empty-project.md", "## Complete source files", ":"},
+		{"docs/public/zh/tutorial-01-empty-project.md", "## 完整源文件", "："},
 	}
 	for _, page := range pages {
 		data, err := os.ReadFile(page.path)
@@ -37,8 +37,8 @@ func TestTutorialChapterOneHasCompleteSource(t *testing.T) {
 		}
 	}
 	for path, want := range map[string]string{
-		"docs/en/tutorial.md": "excerpts unless a section says Complete source files",
-		"docs/zh/tutorial.md": "代码块都是摘录，除非某一节标明“完整源文件”",
+		"docs/public/en/tutorial.md": "excerpts unless a section says Complete source files",
+		"docs/public/zh/tutorial.md": "代码块都是摘录，除非某一节标明“完整源文件”",
 	} {
 		data, err := os.ReadFile(path)
 		if err != nil {

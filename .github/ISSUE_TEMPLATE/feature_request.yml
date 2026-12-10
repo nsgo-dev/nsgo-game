@@ -50,7 +50,7 @@ body:
       placeholder: |
         - [ ] Works across all supported targets
         - [ ] Covered by deterministic `nsgotest` tests
-        - [ ] Documented in `docs/en/` and `docs/zh/`
+        - [ ] Documented in `docs/public/en/` and `docs/public/zh/`
     validations:
       required: true
 

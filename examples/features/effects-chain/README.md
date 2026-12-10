@@ -1,6 +1,6 @@
 # Effects chain feature example
 
-This sample composes `postfx` effects into one chain and draws it on the CPU with `Chain.Reference`, which is what a headless test compares with a golden picture. It needs no assets. The [postfx guide](../../../docs/en/postfx.md) describes the chain, its uniforms and drawing it over the game view.
+This sample composes `postfx` effects into one chain and draws it on the CPU with `Chain.Reference`, which is what a headless test compares with a golden picture. It needs no assets. The [postfx guide](../../../docs/public/en/postfx.md) describes the chain, its uniforms and drawing it over the game view.
 
 ```go
 chain := postfx.MustCompile(postfx.VignetteEffect(), postfx.FlashEffect())

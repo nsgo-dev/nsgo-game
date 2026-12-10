@@ -1033,7 +1033,7 @@ func parseHexColorOrDefault(s string, fallback uint32) uint32 {
 // libraryManifestVersion is the schema version of <gamesDir>/.nsgo-library/<slug>.yaml.
 const libraryManifestVersion = 1
 
-// installedLibraryManifest is the plain-text YAML record written to <gamesDir>/.nsgo-library/<slug>.yaml when a community PC release is downloaded and installed; docs/en/formats.md documents it as launcher#library-install.
+// installedLibraryManifest is the plain-text YAML record written to <gamesDir>/.nsgo-library/<slug>.yaml when a community PC release is downloaded and installed; docs/public/en/formats.md documents it as launcher#library-install.
 type installedLibraryManifest struct {
 	Version     int    `yaml:"version"`
 	Slug        string `yaml:"slug"`

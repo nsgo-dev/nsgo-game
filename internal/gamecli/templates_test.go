@@ -1105,7 +1105,7 @@ func workUses(src string) []string {
 func TestTemplatesListedInDocs(t *testing.T) {
 	needRepo(t)
 	for _, lang := range []string{"en", "zh"} {
-		page := filepath.Join(repoRoot, "docs", lang, "templates.md")
+		page := filepath.Join(repoRoot, "docs", "public", lang, "templates.md")
 		src, err := os.ReadFile(page)
 		if err != nil {
 			t.Fatal(err)

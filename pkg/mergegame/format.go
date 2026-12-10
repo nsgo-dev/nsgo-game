@@ -2,7 +2,7 @@
 //
 // Package mergegame holds the data and rules of a merge game: chains of tiers that two equal items merge up, generators that spend energy and charges to drop weighted items, orders that pay coins and XP for items, and a board of cells with locked regions, sell and undo, which saves to YAML after every move.
 //
-// The chain, generator, order and board documents are versioned YAML that refuses unknown fields and saves the same bytes for the same value; docs/en/formats.md describes each one.
+// The chain, generator, order and board documents are versioned YAML that refuses unknown fields and saves the same bytes for the same value; docs/public/en/formats.md describes each one.
 package mergegame
 
 import (

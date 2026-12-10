@@ -70,7 +70,7 @@ title: Bad
 description: Bad
 prompt: Bad
 extra_unknown_field: true
-context_docs: [docs/en/mcp.md]
+context_docs: [docs/public/en/mcp.md]
 starter_dir: a
 reference_dir: b
 checks:
@@ -113,7 +113,7 @@ checks:
 	}
 	for name, mutated := range map[string][]byte{
 		"traversal_starter":   bytes.Replace(validBase, []byte("starter_dir: a"), []byte("starter_dir: ../outside"), 1),
-		"abs_context_doc":     bytes.Replace(validBase, []byte("docs/en/mcp.md"), []byte("/etc/passwd"), 1),
+		"abs_context_doc":     bytes.Replace(validBase, []byte("docs/public/en/mcp.md"), []byte("/etc/passwd"), 1),
 		"traversal_scene":     bytes.Replace(validBase, []byte("scenes/menu.scene.yaml"), []byte("../../escape.scene.yaml"), 1),
 		"unsafe_task_id":      bytes.Replace(validBase, []byte("id: bad"), []byte("id: ../bad"), 1),
 		"moved_without_step":  bytes.Replace(validBase, []byte("min_scenes: 1"), []byte("min_scenes: 1\n    expect_moved_entity: player"), 1),
@@ -286,7 +286,7 @@ func TestCommandModeWithMockAgent(t *testing.T) {
 
 	// The mock agent gets no path into the repository: it checks the prompt, the staged docs, the staged Agent Skill, and the MCP config, copies in the reference solution (whose path only the test knows), and builds it itself, which needs the go.work the runner sets up before the agent runs.
 	ref := filepath.Join(root, "tools", "agenteval", "testdata", "fixtures", "add-menu", "reference")
-	mockCmd := `test -z "$AGENTEVAL_REPO_ROOT" && test -s "$AGENTEVAL_PROMPT_FILE" && test -s "$AGENTEVAL_CONTEXT_DIR/docs/en/mcp.md" && test -s "$AGENTEVAL_SKILL_FILE" && test -s "$AGENTEVAL_SKILL_DIR/references/mcp-tools.md" && test -s "$AGENTEVAL_MCP_CONFIG" && test -n "$GOWORK" && cp -R '` + ref + `/.' . && go tool nsgo check`
+	mockCmd := `test -z "$AGENTEVAL_REPO_ROOT" && test -s "$AGENTEVAL_PROMPT_FILE" && test -s "$AGENTEVAL_CONTEXT_DIR/docs/public/en/mcp.md" && test -s "$AGENTEVAL_SKILL_FILE" && test -s "$AGENTEVAL_SKILL_DIR/references/mcp-tools.md" && test -s "$AGENTEVAL_MCP_CONFIG" && test -n "$GOWORK" && cp -R '` + ref + `/.' . && go tool nsgo check`
 	report, err := RunSuite(ctx, RunOptions{
 		RepoRoot:         root,
 		TasksDir:         tasksDir,

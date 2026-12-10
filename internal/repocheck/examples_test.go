@@ -87,7 +87,7 @@ func packagesWithoutExamples(root string) ([]string, error) {
 	return missing, nil
 }
 
-// TestEveryPackageHasExamples checks that every library package of the root module has a runnable example, as CONTRIBUTING.md and docs/en/packages.md promise, apart from the reasoned exemptions in exampleExemptions.
+// TestEveryPackageHasExamples checks that every library package of the root module has a runnable example, as CONTRIBUTING.md and docs/public/en/packages.md promise, apart from the reasoned exemptions in exampleExemptions.
 func TestEveryPackageHasExamples(t *testing.T) {
 	missing, err := packagesWithoutExamples(".")
 	if err != nil {

@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// The save the game keeps: one slot of a save.Store on the platform's storage, holding a save.Game with one part per piece of progress. Each part has a version of its own; when a part's shape changes, raise its version and register a migration from the old one (docs/en/template-metroidvania2d.md shows one for a renamed room).
+// The save the game keeps: one slot of a save.Store on the platform's storage, holding a save.Game with one part per piece of progress. Each part has a version of its own; when a part's shape changes, raise its version and register a migration from the old one (docs/public/en/template-metroidvania2d.md shows one for a renamed room).
 const (
 	// savePrefix is the storage key prefix of the game's saves.
 	savePrefix = "metroidvania2d"

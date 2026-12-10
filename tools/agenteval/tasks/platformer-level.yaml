@@ -12,13 +12,13 @@ prompt: |
   4. Attach `mcp.Bridge` to the root `core.Scope` exposing the scene, world, entities (`player` and `goal`), `position` component, the input actions, and loop controls.
 min_score: 100
 context_docs:
-  - docs/en/platformer.md
-  - docs/en/scene.md
-  - docs/en/physics.md
-  - docs/en/mcp.md
-  - docs/en/project.md
-  - docs/en/formats.md
-  - docs/en/input.md
+  - docs/public/en/platformer.md
+  - docs/public/en/scene.md
+  - docs/public/en/physics.md
+  - docs/public/en/mcp.md
+  - docs/public/en/project.md
+  - docs/public/en/formats.md
+  - docs/public/en/input.md
 starter_dir: tools/agenteval/testdata/fixtures/platformer-level/starter
 reference_dir: tools/agenteval/testdata/fixtures/platformer-level/reference
 family: create

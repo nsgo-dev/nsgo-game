@@ -223,7 +223,7 @@ func TestAgentModeAnthropicEndToEnd(t *testing.T) {
 		case 1:
 			// Verify initial user prompt includes docs, skill, and MCP verification guidance.
 			userText := string(req.Messages[0].Content)
-			if !strings.Contains(userText, "skills/nsgo-game/SKILL.md") || !strings.Contains(userText, "docs/en/mcp.md") || !strings.Contains(userText, "mcp.json") {
+			if !strings.Contains(userText, "skills/nsgo-game/SKILL.md") || !strings.Contains(userText, "docs/public/en/mcp.md") || !strings.Contains(userText, "mcp.json") {
 				http.Error(w, "user prompt missing docs/skill/mcp context", http.StatusBadRequest)
 				return
 			}

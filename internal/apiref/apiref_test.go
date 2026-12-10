@@ -483,7 +483,7 @@ func TestUnmarshalRefuses(t *testing.T) {
 func TestLoadVersionAndStatus(t *testing.T) {
 	root := writeFixture(t)
 	stability := "# API Stability\n\n| Package | Status | Guide |\n| --- | --- | --- |\n| `m` | Stable | [m](m.md) |\n| `m/sub` | Experimental | [sub](sub.md) |\n"
-	p := filepath.Join(root, "docs", "en", "stability.md")
+	p := filepath.Join(root, "docs", "public", "en", "stability.md")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func TestModuleReference(t *testing.T) {
 	}
 	for _, p := range ref.Packages {
 		if p.Status != apiref.StatusStable && p.Status != apiref.StatusExperimental {
-			t.Errorf("package %s has status %q, want stable or experimental from docs/en/stability.md", p.ImportPath, p.Status)
+			t.Errorf("package %s has status %q, want stable or experimental from docs/public/en/stability.md", p.ImportPath, p.Status)
 		}
 	}
 	if got := findPackage(t, ref, "github.com/nsgo-dev/game/pkg/gameloop").Status; got != apiref.StatusStable {

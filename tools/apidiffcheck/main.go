@@ -121,11 +121,18 @@ func main() {
 			fatal(err)
 		}
 	}
-	basePackages, err := readStability(filepath.Join(baseAbs, "docs", "en", "stability.md"))
+	stabilityPath := func(root string) string {
+		p := filepath.Join(root, "docs", "public", "en", "stability.md")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		return filepath.Join(root, "docs", "en", "stability.md")
+	}
+	basePackages, err := readStability(stabilityPath(baseAbs))
 	if err != nil {
 		fatal(err)
 	}
-	headPackages, err := readStability(filepath.Join(headAbs, "docs", "en", "stability.md"))
+	headPackages, err := readStability(stabilityPath(headAbs))
 	if err != nil {
 		fatal(err)
 	}

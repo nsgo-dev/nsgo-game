@@ -1,0 +1,545 @@
+---
+title: particles
+description: 用 YAML 发射确定性的 2D 和 3D 粒子。
+group: 2D 游戏
+order: 44
+---
+
+`game/particles` 提供由固定种子驱动的确定性 2D 与 3D 粒子发射器：2D `Emitter` 通过可复用的 `sprite.Batch` 绘制，3D `Emitter3D` 与 `GPUParticles3D` 通过单次实例化 `gpu.View` 调用高效绘制。
+
+```go
+import "github.com/nsgo-dev/game/pkg/particles"
+```
+
+两个配置和 `Seed` 完全相同、且按相同 `dt` 步进的发射器，会生成逐比特完全一致的粒子状态与绘制指令。
+
+## 配置 Emitter
+
+为 `Emitter` 指定图集 `Atlas`、帧列表 `Frames`、发射形状、运动参数和生命周期曲线：
+
+```go
+fire := &particles.Emitter{
+	Atlas:        fxAtlas,
+	Frames:       []sprite.Frame{fxAtlas.Frames["spark_0"], fxAtlas.Frames["spark_1"]},
+	X:            160,
+	Y:            120,
+	Shape:        particles.Circle(6),
+	Rate:         45, // 每秒发射粒子数
+	MaxParticles: 128,
+	LifetimeMin:  300 * time.Millisecond,
+	LifetimeMax:  700 * time.Millisecond,
+	SpeedMin:     20,
+	SpeedMax:     65,
+	AngleMin:     -math.Pi * 0.75,
+	AngleMax:     -math.Pi * 0.25,
+	GravityY:     -30, // 向上飘升
+	SizeCurve: particles.FloatCurve{
+		{T: 0, Value: 0.6},
+		{T: 0.3, Value: 1.2},
+		{T: 1, Value: 0},
+	},
+	AlphaCurve: particles.FloatCurve{
+		{T: 0, Value: 1},
+		{T: 1, Value: 0},
+	},
+	Seed: 42,
+	Z:    20,
+}
+```
+
+在 `gameloop.Loop.Update` 中更新，在 `core.Canvas.Draw` 中绘制：
+
+```go
+// 在 Loop.Update 中：
+fire.Update(dt)
+
+// 在 Canvas.Draw 中：
+fire.Draw(d)
+```
+
+- `MaxParticles <= 0` 时默认为 `256`。
+- `LifetimeMin` 和 `LifetimeMax` 均为 `0` 时默认为 1 秒。
+- `AngleMin` 与 `AngleMax` 以 `+X` 为起点顺时针计量（弧度）。
+- `InitialRotationMin`/`Max` 与 `RotationSpeedMin`/`Max` 控制初始角度与角速度（弧度 / 弧度每秒）。
+
+## 发射形状
+
+`Emitter.Shape` 控制新粒子相对于 `(X, Y)` 的出生位置：
+
+| 形状 | 分布方式 |
+| --- | --- |
+| `Point()` | 精确出生在 `(X, Y)`（`Shape` 的零值）。 |
+| `Circle(radius)` | 在以 `(X, Y)` 为圆心、半径为 `radius` 的圆盘内均匀分布。 |
+| `Ring(radius)` | 在半径为 `radius` 的圆周上均匀分布。 |
+| `Rect(width, height)` | 在以 `(X, Y)` 为中心的 `width × height` 矩形内均匀分布。 |
+
+可通过 `Kind()`（`"point"`、`"circle"`、`"ring"`、`"rect"`）、`Radius()`、`Width()` 与 `Height()` 读取已有 `Shape` 的参数。
+
+## 生命周期曲线
+
+曲线按粒子归一化年龄 `t = Age / Lifetime`（`[0, 1]`）在按 `T` 排列的控制点之间线性插值：
+
+- **`SizeCurve`（`FloatCurve`）**：生命周期内的等比缩放（空曲线恒为 `1`）。
+- **`AlphaCurve`（`FloatCurve`）**：生命周期内的不透明度（空曲线恒为 `1`）。
+- **`RotationCurve`（`FloatCurve`）**：生命周期内叠加的旋转弧度（空曲线恒为 `0`）。
+- **`ColorCurve`（`ColorCurve`）**：线性 RGBA 颜色插值并写入 `Particle.Color`（空曲线恒为不透明白色）。`Draw` 用颜色的 RGB 为每个粒子的精灵着色，并将其 alpha 通道与 `AlphaCurve` 相乘。
+
+```go
+glow := particles.ColorCurve{
+	{T: 0, Color: core.RGBA(0xffd166, 1)},
+	{T: 1, Color: core.RGBA(0xef476f, 0)},
+}
+```
+
+## 爆发发射、读取与重置
+
+对于爆炸、拾取金币或落地扬尘等一次性特效，保持 `Rate: 0` 并按需调用 `Burst(count)`：
+
+```go
+sparks.X, sparks.Y = hit.X, hit.Y
+sparks.Burst(24) // 立即发射，最多到 MaxParticles 上限
+```
+
+对于定时或周期性爆发，可配置 `Bursts`（`[]Burst`，YAML 键为 `bursts`），设置 `Time`（从启动或重置起的延迟）、`Count`（每次触发发射的粒子数）、`Cycles`（`0` 或 `1` 表示触发一次，`> 1` 表示固定重复次数，`< 0` 表示无限循环）和 `Interval`（各次循环间隔）。`Update(dt)` 按确定性时序触发到期爆发，`ReloadConfig` 会更新爆发计划而不清除存活粒子，`Clear()` / `Reset()` 会重置爆发计时。
+
+对于频闪式粒子发射器，可将 `assist.ReduceFlashes` 接入 `Emitter.ReduceFlashes`（或 `Emitter3D.ReduceFlashes`）：当其返回 true 时，定时爆发和手动 `Burst` 在任意滚动的一秒模拟时间内最多触发 `MaxReducedBurstsPerSecond`（3）次，粒子透明度限制在 `ReducedFlashAlpha`（0.25）以内，高饱和红色（`R/(R+G+B) >= 0.8`）会去饱和为同等相对亮度的灰色。子发射器未单独设置时会继承父发射器的 `ReduceFlashes`。
+
+`*Emitter` 的其他方法：
+
+- `Count()`：返回当前存活的粒子数。
+- `Particles()`：按生成顺序返回存活粒子 `[]Particle`（复用内部切片，需要保留快照请自行复制）。
+- `Clear()`：清除全部存活粒子并重置发射累加器，但保留当前 PRNG 状态。
+- `Reset()`：清除全部存活粒子并按 `Seed` 重新播种，以便完全复现后续发射。
+
+## 用 YAML 编写发射器定义
+
+发射器的配置可以放在 YAML 文件里，人和工具都能以文本形式编辑和审阅。键名是 `Config` 字段名的小驼峰形式，`version: 1` 写在最前面，取零值的字段省略不写。少数字段即使是默认值也总会写出：`space` 和 `shape`，子发射器的 `trigger` 和 `config`（其中的 `space` 和 `shape` 也会写出），以及存在 `collision` 块时的 `collision.mode`：
+
+```yaml
+version: 1
+x: 160
+y: 120
+space: world
+shape:
+  kind: circle
+  radius: 6
+rate: 45
+maxParticles: 128
+lifetimeMin: 300ms
+lifetimeMax: 700ms
+gravityY: -30
+sizeCurve:
+  - t: 0
+    value: 0.6
+  - t: 1
+    value: 0
+colorCurve:
+  - t: 0
+    color: "#ffd166ff"
+  - t: 1
+    color: "#ef476f00"
+seed: 42
+frameNames:
+  - spark_0
+  - spark_1
+subEmitters:
+  - trigger: death
+    burstCount: 6
+    config:
+      space: world
+      shape:
+        kind: ring
+        radius: 8
+      lifetimeMin: 100ms
+      lifetimeMax: 200ms
+```
+
+```go
+cfg, err := particles.LoadConfigFS(assets, "fx/fire.yaml")
+if err != nil {
+	return err
+}
+fire := &particles.Emitter{Atlas: fxAtlas}
+fire.ReloadConfig(cfg) // frameNames 按 fire.Atlas 解析
+```
+
+- `LoadConfigFile`、`LoadConfigFS` 和 `UnmarshalConfigYAML` 读取定义；`SaveConfigFile` 和 `MarshalConfigYAML` 写出定义。
+- 保存是确定性的：键的顺序固定，缩进为两个空格；已经是这种形式的定义，读入后再保存会逐字节一致。
+- 读取时拒绝 `version` 不等于 `FormatVersion` 或出现在子发射器的 `config` 中、未知的键、重复的键、没有值的键、第二个 YAML 文档、整数字段带小数（例如 `maxParticles: 12.7`），以及不适用于该形状类型的尺寸（例如 `circle` 上的 `width`）。
+- 时长写成 Go `time.Duration` 形式的字符串，例如 `500ms` 或 `1m30s`；不带单位的数字会被拒绝，因为单位有歧义。
+- 颜色写成带引号的 `"#rrggbb"`（不透明）或 `"#rrggbbaa"` 字符串。一定要加引号：不带引号的 `#` 会开始一段 YAML 注释，读取时会报告该键没有值。
+- `shape.kind` 取 `point`、`circle`、`ring` 或 `rect`；`space` 取 `world` 或 `local`；`collision.mode` 取 `none`、`stop`、`bounce` 或 `kill`；子发射器的 `trigger` 取 `birth`、`death` 或 `collision`。
+- 在子发射器的 `config` 中，`space: world` 直接在触发点的世界坐标下生成子粒子；`space: local` 将每次子爆发的局部坐标系锚定在各自的触发点上，后续触发不会拖走先前存活的子粒子，并将继承的父粒子速度旋转到该局部坐标系中。
+- 运行时的 `Collider` 不写入文件，拖尾纹理按 URI 保存（`trail.textureURI`）。
+- `MarshalConfigJSON` 和 `UnmarshalConfigJSON` 以 JSON 编码同一套结构，供以 JSON 交换定义的程序使用；人编写的文件用 YAML。
+- 其 JSON Schema 发布在 `https://nsgo.games/schemas/particles.v1.json`（`particles.SchemaURL`，见 [YAML 文件的 Schema](schemas.md)）。发射器文件（`*.particles.yaml` / `*.emitter.yaml`）也可以在[粒子发射器编辑器](editor.md#粒子发射器编辑器883)中带实时预览交互式编辑，并直接放置到版本 2 场景的对象上（`ObjectDoc.Particles`）。
+
+### 热重载
+
+`HotConfig` 保存一份定义，并把变更推送给绑定的发射器，不会重置存活粒子、PRNG、附着关系或运行时碰撞体。`ReloadBytes` 接收 `tooling/hotreload` 这类监视器交付的字节，`ReloadHook` 适合传递路径的监视器；读取失败的定义会返回错误，并保留当前定义。
+
+```go
+hot, err := particles.LoadHotConfigFile("fx/fire.yaml")
+if err != nil {
+	return err
+}
+hot.Bind(fire)
+watcher.Watch("fx/fire.yaml", func(data []byte) {
+	if err := hot.ReloadBytes(data); err != nil {
+		log.Printf("fx/fire.yaml: %v", err)
+	}
+})
+```
+
+在后台 goroutine 中调用 `StageBytes`，再在游戏循环中用 `Flush` 应用暂存的定义。
+
+## 效果文件
+
+效果文件把作为一个效果一起播放的多个发射器组合在一起，例如爆炸的闪光、火花和烟雾，并声明游戏为它设置的类型化参数。`UnmarshalEffectYAML` 把它读成 `Effect`，`MarshalEffectYAML` 把它写回，保存方式与发射器定义一样是确定性的（参数按名称排序）：
+
+```yaml
+version: 1
+emitters:
+  - config:
+      space: world
+      shape:
+        kind: circle
+        radius: 6
+      rate: 45
+      lifetimeMin: 300ms
+      lifetimeMax: 700ms
+    duration: 200ms
+  - file: fx/sparks.particles.yaml
+    offsetX: 4
+    offsetY: -2
+    delay: 50ms
+    minQuality: medium
+params:
+  speed:
+    type: float
+    float: 1.5
+  tint:
+    type: color
+    color: "#ff8800ff"
+```
+
+- 每个发射器恰好有 `file` 与 `config` 之一：`file` 是相对资源根目录、以斜杠分隔的发射器定义路径，`config` 是按发射器文件 schema 编写、不带 `version` 的内联定义。
+- `offsetX` 和 `offsetY` 让发射器偏离效果原点，`delay` 是效果开始后它多久开始，`duration` 是它发射多久（为零表示效果播放期间一直发射），`minQuality` 是它播放的最低画质等级（`low`、`medium` 或 `high`；省略表示所有等级）。`delay` 和 `duration` 是时长字符串，不能为负。
+- 参数的 `type` 是 `float`、`int`、`color` 或 `vec2`，默认值写在与类型同名的键下：数字、整数、带引号的 `"#rrggbb"` 或 `"#rrggbbaa"` 颜色，或两个数字组成的列表。写在其他类型键下的值、缺少的值以及非有限值都会被拒绝。
+- `Effect.SetParam(name, value)` 把已声明的参数设为 `float64` 或 `float32`、`int`、`core.Color` 或 `[2]float32`，对未声明的名称或类型不符的值返回错误，且不改动该参数。`Effect.Validate` 报告 `MarshalEffectYAML` 会拒绝的问题。
+
+### 播放效果
+
+`particles.NewEffectPlayer` 根据效果的内联配置和 `file` 发射器构建活动发射器，后者通过 `particles.EffectFiles`（`Particle2D` 读取发射器文件、`Particle3D` 读取 3D 发射器文件）加载。`Play(x, y)` 在某个世界位置启动，`SetTransform` 移动和旋转它，`Update` 在游戏的固定步中步进它，`Draw` 把它的 2D 发射器画进 `core.Drawing`。每个发射器在自己的 `delay` 时刻开始；在 `delay + duration` 到达时停止发射（`duration` 为零时一直发射到调用 `Stop`），停止发射后存活粒子继续老化。`SetQuality(level)` 用 `quality.Level` 与每个发射器的 `minQuality` 比较；播放器默认是 `High`，因此所有发射器都会播放，直到游戏另行设置。
+
+`Effect.SetParam`（以及用于 YAML 解码得到的数字、带引号颜色或列表的 `SetParamValue`）修改参数，播放器在下一个 `Update` 应用修改。内联配置中的任何数值或颜色字段都可以写成 `{param: name}` 或 `{param: name, scale: k}`，包括发射器的 `offsetX`、`offsetY`（3D 中还有 `offsetZ`）以及曲线、爆发、碰撞和拖尾设置里的字段：
+
+```yaml
+version: 1
+emitters:
+  - config:
+      rate: {param: rate, scale: 0.5}
+      speedMin: {param: speed}
+      colorCurve:
+        - t: 0
+          color: {param: tint}
+    offsetX: {param: offset}
+params:
+  rate:
+    type: float
+    float: 90
+  speed:
+    type: float
+    float: 40
+  tint:
+    type: color
+    color: "#ff8800ff"
+  offset:
+    type: float
+    float: 6
+```
+
+绑定参数的参数类型必须与字段类型一致：数值字段用 `float` 参数，`maxParticles` 这类整数字段用 `int` 参数，颜色字段用 `color` 参数。float 或 int 绑定可以带 `scale` 乘到值上，int 结果四舍五入。绑定到未声明的参数或类型不符的字段会在加载文件时被拒绝，因此 `game check` 会报告它。绑定形状尺寸时，尺寸必须属于形状自己声明的 kind：`circle`、`ring` 用 `radius`，`rect` 用 `width` 和 `height`，`point` 不接受尺寸；其他 kind 的尺寸会被拒绝，不会悄悄改变形状。
+
+### 粒子事件
+
+发射器可以把粒子的死亡和碰撞报告给游戏。按发射器开启并限制每秒数量：
+
+```yaml
+emitters:
+  - config:
+      # ...
+      collision:
+        enabled: true
+        mode: kill
+    events:
+      death: true
+      collision: true
+      maxPerSecond: 30
+```
+
+随后 `EffectPlayer.OnEvent(func(particles.Event))` 收到每个允许的事件，带有 `Kind`（`EventDeath` 或 `EventCollision`）、发射器在 `Emitters` 中的下标（`Emitter`）、世界位置 `X`、`Y` 和速度 `VX`、`VY`。`maxPerSecond` 按发射器在一秒窗口内计数；为零表示报告每个事件。`mode: kill` 下的碰撞会同时报告碰撞和死亡，因为两件事都发生了。
+
+### 剔除
+
+`EffectPlayer.SetCull(particles.EffectCull{View: cam.VisibleBounds(), Viewer: core.Point{X: cam.X, Y: cam.Y}, MaxDistance: 600})` 按相机的世界矩形、与观察点的距离或两者同时剔除效果。被剔除的播放器不步进，所以粒子和已用时间都会冻结，重新可见时从停下的位置继续；`Culled` 报告当前判定，`Draw` 也会跳过被剔除的效果。
+
+### 3D 发射器与场景
+
+效果文件在第二个列表 `emitters3d` 中存放 3D 发射器，键与 2D 相同：`file` 指定 3D 发射器定义，`config` 是不带 `version` 的内联 3D 发射器定义，`offsetX`、`offsetY`、`offsetZ`、`delay`、`duration` 和 `minQuality` 的行为与 2D 一致。播放器会步进它们，并通过 `Emitters3D` 提供给游戏做深度排序、打包和用 `GPUParticles3D` 绘制；3D 发射器不报告粒子事件。
+
+场景对象可以播放整个效果，并按对象设置参数：
+
+```yaml
+- id: blast
+  x: 120
+  y: 80
+  particles:
+    effect: fx/explosion.effect.yaml
+    atlas: fx
+    params:
+      tint: "#ff8800ff"
+      rate: 120
+```
+
+`sceneformat.Build` 为该对象构建 `EffectPlayer`，按名称顺序应用参数，在对象的世界位置启动它，`BuiltScene.Update` 步进它，`BuiltScene.Draw` 按 Z 顺序绘制它。`on_screen` 组件的 `particles` 暂停项会暂停整个效果。`BuiltScene.SetParticleQuality(level)` 把游戏的画质等级传给每个已构建的播放器，`BuiltObject.Sync` 让效果跟随移动对象的变换。`game check` 会报告无法解析的效果文件、缺失的以文件引用的发射器、场景设置而效果未声明的参数，以及缺少帧的图集。
+
+## 性能
+
+每个存活粒子都是发射器 `sprite.Batch` 中的一个精灵。未着色的粒子（没有 `ColorCurve` 或 `ColorCurve` 为白色）按连续的一段合并为一次 `DrawAtlas` 调用绘制（[nsgo-dev/game#28](https://github.com/nsgo-dev/game/issues/28)）。被非白色 `ColorCurve` 着色的粒子仍各自单独绘制一次图像，并在 NSGo 的 `Drawing` 内部分配一次内存，因此给数千个粒子着色比用 `AlphaCurve` 淡出它们开销更大。
+
+`examples/fountain` 是对应的压力测试场景：四个按种子生成的喷泉在每个固定步之后补足到 5000 个存活粒子，全部带旋转和淡出。用 NSGo 的性能监视器运行它，并在窗口可见时读取右上角的 FPS 一行（窗口被遮挡时 `gameloop.Loop` 会暂停）：
+
+```sh
+cd examples/fountain
+go tool nsgo dev -fps
+```
+
+上下方向键以 1000 为步长调整粒子数（1000 到 20000），用来找出机器跌破显示刷新率的位置；`R` 按种子重新开始场景。
+
+两个基准测试跟踪一帧中 CPU 的部分，分别对应粒子的两种绘制方式：
+
+```sh
+# 5000 个着色粒子执行一次 Update 和一次 Draw，每个粒子单独绘制一次图像
+go tool nsgo test ./pkg/particles -- -run '^$' -bench Emitter5000UpdateDraw
+# 喷泉场景的 5000 个未着色粒子执行一个固定步和一次绘制，按 DrawAtlas 分段绘制
+cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
+```
+
+在 AMD Ryzen 9 3900X（Linux）上它们分别约需 1.7 ms（5000 次内存分配）和 1.8 ms（25 次内存分配）。这只是推进粒子并记录绘制操作的 CPU 开销：不包括平台每帧绘制约 5000 张图像的开销，对着色粒子也不包括垃圾回收器回收每次绘制所分配内存的开销，因此不能据此认为设备能保持 60 fps。macOS 上用 `--nsgo-fps` 测得的 60 fps 读数尚未记录（[nsgo-dev/game#85](https://github.com/nsgo-dev/game/issues/85)）。
+
+## 3D GPU 友好粒子
+
+`Emitter3D` 与 2D 发射器共享同一套核心模型（`Rate`、`MaxParticles`、`LifetimeMin`/`Max`、`SpeedMin`/`Max`、`SizeCurve`、`AlphaCurve`、`RotationCurve`、`ColorCurve`、`SimulationSpace`、`Seed`、`Burst`、`Clear`、`Reset`），并扩展了 3D 发射形状、3D 重力、线性阻力、散射角、多种公告板朝向模式、从远到近深度排序，以及面向 `gpu.View` 的紧凑实例化 GPU 上传管线。
+
+```go
+sparks := particles.NewEmitter3D(particles.Emitter3DConfig{
+	Position:     math3d.Vec3{Y: 1},
+	Direction:    math3d.Vec3Up(),
+	Shape:        particles.Cone(0.3, 0.4),
+	Billboard:    particles.BillboardStretched,
+	Blend:        particles.BlendAdditive,
+	Rate:         4000,
+	MaxParticles: 10000,
+	LifetimeMin:  600 * time.Millisecond,
+	LifetimeMax:  1400 * time.Millisecond,
+	SpeedMin:     3,
+	SpeedMax:     9,
+	Spread:       0.2,
+	Drag:         0.5,
+	Gravity:      math3d.Vec3{Y: -9.8},
+	SizeMin:      0.05,
+	SizeMax:      0.15,
+	ColorCurve: particles.ColorCurve{
+		{T: 0, Color: core.RGBA(0xffd166, 1)},
+		{T: 1, Color: core.RGBA(0xef476f, 0)},
+	},
+	Seed: 280,
+})
+```
+
+### 3D 发射形状
+
+`Emitter3D.Shape`（`Shape3D`）在发射器的 `(side, Direction, forward)` 局部坐标系中相对于 `Position` 生成粒子：
+
+| 形状 | 分布方式 |
+| --- | --- |
+| `Point3D()` | 精确出生在 `Position`（`Shape3D` 的零值）。 |
+| `Sphere(radius)` | 在半径为 `radius` 的球体内部均匀分布。 |
+| `Hemisphere(radius)` | 在沿 `Direction` 方向的上半球内部均匀分布。 |
+| `Box(width, height, depth)` | 在以 `Position` 为中心的 `width × height × depth` 长方体内均匀分布。 |
+| `Cone(radius, angle)` | 在垂直于 `Direction`、半径为 `radius` 的底面圆盘上均匀出生，并在半角 `angle`（弧度）范围内向外发散。 |
+| `Ring3D(radius)` | 在垂直于 `Direction`、半径为 `radius` 的圆周上均匀分布。 |
+| `Points3D(points)` / `PointsWithNormals3D(points, normals)` | 从显式局部点集（及可选发射法线）中均匀选取出生位置。 |
+| `MeshSurface(surf)` / `EmitFromTriangles(pos, idx)` / `render3d.EmitFromMesh(mesh)` | 按三角形面积加权在网格表面均匀采样并沿外法线发射；空网格或退化网格安全回退到原点。 |
+
+### 3D 力场、速度曲线、吸引子与湍流
+
+- **生命周期速度曲线（`FloatCurve`）**：`OrbitVelocity` 使用 Rodrigues 旋转绕 `Direction` 轴公转（严格保持轨道半径），`RadialAccel` 沿发射器原点径向加速，`TangentialAccel` 沿径向与 `Direction` 的垂直切线加速，`Damping` 线性降低速度并在零处停止而不反向。
+- **吸引子（`Attractors []Attractor3D`）**：支持 `SphereAttractor3D`、`BoxAttractor3D` 与 `VectorFieldAttractor3D`（网格 `VectorField3D` 或运行时回调 `VectorFieldFn`），可配置 `Strength`（正吸引、负排斥）、距离衰减指数 `Attenuation` 以及朝向 `Direction`（默认 `-Z`）混合的 `Directionality`。
+- **湍流（`Turbulence Turbulence3D`）**：基于确定性种子的五次值噪声无散度 3D 旋度场（`Strength`、`Scale`、`Speed`、`Seed`）。
+
+### 3D 碰撞与子发射器
+
+- **碰撞（`Colliders []Collider3D`、`CollisionRadius`）**：支持对 `PlaneCollider3D`、`BoxCollider3D`（轴对齐或旋转）、`SphereCollider3D`、`SDFCollider3D` / `SDFGridCollider3D`、`HeightFieldCollider3D`（`*world3d.Heightmap` 和可序列化 `*HeightGrid3D` 均直接满足 `HeightField3D` 接口）以及 `RaycastCollider3D`（用于接入 `physics3d` 射线检测）的扫掠碰撞，支持 `Bounce`、`Friction` 与 `Kill`。
+- **子发射器（`SubEmitters []SubEmitterRule3D`）**：支持 `SubEmitterAtStart`（`atStart`）、`SubEmitterAtEnd`（`atEnd`）、`SubEmitterAtCollision`（`atCollision`）与存活期间按 `Frequency` Hz 持续发射的 `SubEmitterConstant`（`constant`），可配置 `Amount` 与 `InheritVelocity`。递归深度上限为 4 层，整棵发射器树的总存活粒子数受 `MaxTotalParticles`（或安全默认预算）约束。`SpaceLocal` 子发射器会将每次触发生成的子粒子锚定在各自触发点。`TotalCount()` 返回自身及全部递归子粒子数，`AppendInstances` / `AppendFlipbookInstances` / `AppendMeshInstances` / `AppendTrailVertices` 会自动包含子发射器。
+
+### 3D 丝带/管状拖尾、翻页图集与网格粒子
+
+- **3D 拖尾（`Trail *Trail3DConfig`、`AttachTrail3D`、`DetachTrail3D`）**：逐粒子有界点数的 `Trail3DRibbon`（面向相机的丝带）或 `Trail3DTube`（使用平行输运标架、截面边数为 `RadialSegments` 的管状网格）。粒子死亡后拖尾平稳转入淡出队列直至所有顶点过期回收。通过 `AppendTrailVertices` 打包为 36 字节 `Trail3DVertexStride`（与 `render3d.TrailVertexStride` 逐字节兼容），并用 `NewTrail3DPipeline` 与 `GPUParticleTrails3D` 单次绘制。
+- **翻页图集动画（`Flipbook Flipbook3D`）**：通过 `Columns`（水平帧数）、`Rows`（垂直帧数）、`FPS`（为 0 时在粒子生命周期内线性播完所有帧）、`Offset`、`Loop` 与确定性 `RandomStart` 驱动逐实例 UV 子矩形。在 `ParticlePipelineOptions` 与 `GPUParticles3DOptions` 上启用 `Flipbook: true`（56 字节 `ParticleFlipbookInstanceStride` 与 `ParticleFlipbookTexturedWGSL`）。
+- **网格粒子**：将每个粒子作为带独立 3D 朝向（`AngularVelocityMin`/`Max` 或 `AlignToVelocity`）的实例化网格绘制。`AppendMeshInstances` 输出 84 字节 `ParticleMeshInstanceStride`（与 `render3d.InstanceStride` 逐字节一致），既可使用 `particles.NewGPUMeshParticles3D` + `particles.NewMeshParticlePipeline`，也可直接通过 `render3d.UploadParticleInstances(instBuf, emitter)` + `gpuMesh.DrawInstanced(pass, instBuf)` 接入 `render3d` 实例化管线。
+
+### 公告板模式、混合模式与深度排序
+
+- **`BillboardSpherical`**（默认）：与相机视平面平行的全向公告板，支持逐粒子滚转（`InitialRotationMin`/`Max`、`RotationSpeedMin`/`Max`、`RotationCurve`）。
+- **`BillboardCylindrical`**：锁定到 `Emitter3D.Axis`（默认 `+Y`）轴的圆柱公告板，仅绕该轴转向相机。
+- **`BillboardStretched`**：沿粒子速度方向对齐并按速率拉伸的公告板（长度 `size + speed * StretchFactor`，`StretchFactor` 默认 `0.05` 秒）。
+- **`BlendAdditive`**（`gpu.BlendAdditive()`）：顺序无关的加法混合，适用于火焰、火花与光效，无需深度排序。
+- **`BlendAlpha`**（`gpu.BlendAlpha()`，默认）与 **`BlendPremultiplied`**（`gpu.BlendPremultipliedAlpha()`）：在打包上传前调用 `e.SortByDepth(camPos, camForward)`，使用确定性、零分配的 4 趟基数排序按从远到近排列粒子。
+
+### 实例化 GPU 绘制（`GPUParticles3D`）
+
+`GPUParticles3D` 持有共享的 4 顶点单位四边形缓冲（`StepVertex`）以及可自动扩容的 40 字节逐实例缓冲（`StepInstance`：`center: vec3<f32>`、`right: vec3<f32>`、`up: vec3<f32>`、`color: unorm8x4`），只需单次 `DrawIndexedInstanced` 调用即可绘制上万个粒子。它不依赖计算着色器或存储缓冲，因此可在 WebGL 2 / OpenGL ES 3.0、Metal、Vulkan、D3D11 与 WebGPU 上一致运行。
+
+`ParticleWGSL`、`ParticleSoftCircleWGSL` 与 `ParticleTexturedWGSL` 均在 `@group(0) @binding(0)` 绑定标准 3D 相机 uniform（`view`、`proj`、`view_proj`、`eye`），与 `render3d.CameraBuffer` 逐字节兼容：
+
+```go
+// 在 gpu.View 的 OnReady 中：
+pipe, err := particles.NewParticlePipeline(cx, dev, particles.ParticlePipelineOptions{
+	CameraLayout: camBuf.Layout(),
+	DepthFormat:  gpu.FormatDepth24Plus,
+	Blend:        sparks.Blend,
+	SoftCircle:   true,
+})
+gpuParticles, err := particles.NewGPUParticles3D(cx, dev, particles.GPUParticles3DOptions{
+	Capacity: sparks.MaxParticles,
+})
+
+// 在固定步 Update 中：
+sparks.Step(dt)
+
+// 在 gpu.View 的 OnFrame 中：
+if sparks.Blend != particles.BlendAdditive {
+	sparks.SortByDepth(cam.Pos, cam.Forward())
+}
+_ = gpuParticles.Upload(sparks, cam.Right(), cam.Up())
+pass.SetPipeline(pipe)
+pass.SetBindGroup(0, camBuf.BindGroup())
+gpuParticles.Draw(pass) // 单次 DrawIndexedInstanced 绘制全部存活粒子
+```
+
+### 用 YAML 编写 3D 发射器定义
+
+`Emitter3DConfig` 遵循与 2D `Config` 相同的版本化 YAML（及 JSON）约定，提供 `LoadConfig3DFile`、`LoadConfig3DFS`、`UnmarshalConfig3DYAML`、`SaveConfig3DFile`、`MarshalConfig3DYAML`、`UnmarshalConfig3DJSON` 与 `MarshalConfig3DJSON`。保存时按固定键序确定性输出；读取时拒绝未知字段、错误或缺失的 `version`、嵌套子发射器中的 `version` 键、超过 4 层的子发射器递归、空值、非有限浮点数、负的计数/半径/帧率以及与 `shape.kind` 不匹配的形状参数。其 JSON Schema 发布在 `https://nsgo.games/schemas/particles3d.v1.json`（`particles.Schema3DURL`，见 [YAML 文件的 Schema](schemas.md)）。
+
+### 在过场动画时间轴中使用 3D 发射器
+
+3D 时间轴过场动画的 `control` 轨道可通过 `particles3d:` 引用版本 1 的 3D 发射器定义（可配合 `target` 与局部空间 `offset: [x, y, z]`，见 [过场动画](cutscene.md)）。由于时间轴拖动（`Seek`）需要精确且与访问顺序无关的回放，无论定义中是否写了 `simulation:`，`cutscene.TimelinePlayer` 始终构建 CPU 版 `particles.Emitter3D` 并以 60 Hz 固定步长模拟，同时将种子 `0` 提升为 `1`。将 `tl.ActiveParticleEmitters3D()` 传给 `scenemodel.Renderer.SetParticles3D(...)`，`PrepareScene`、`RecordScene`、`CaptureFrame` 与 `Draw` 就会在透明几何之后开启深度测试（不写深度、沿用发射器的混合模式）绘制它们，并将数量计入 `RenderStats`。外部发射器会与场景内置发射器一起按相机深度由远到近稳定排序，等深度时保留提交顺序。在 `PrepareScene` 之后设置的发射器由下一次绘制调用上传；上传失败时，失败的那个发射器及列表中排在它之后的发射器不会被绘制（排在它之前的仍会绘制），`CaptureFrame` 直接返回该错误，否则由下一次 `Prepare` 或 `PrepareScene` 返回。
+
+### 3D 一万粒子性能基准
+
+`Emitter3D` 采用紧凑的数组结构体（SoA）存储、交换删除（swap-remove）过期回收与可复用基数排序缓冲：
+
+```sh
+go tool nsgo test ./pkg/particles -- -run '^$' -bench BenchmarkEmitter3D10k
+```
+
+在 Apple Silicon 上对 10,000 个活跃粒子测得（全部基准均为 `0 B/op`、`0 allocs/op`）：
+
+- `BenchmarkEmitter3D10kStepAndPack`：约 `0.45 ms/帧`（加法混合 / 无需排序路径）。
+- `BenchmarkEmitter3D10kStepSortAndPack`：约 `0.58 ms/帧`（透明混合 + 从远到近基数排序路径）。
+- `BenchmarkEmitter3D10kWithCollision`：约 `0.43 ms/帧`（平面弹性与摩擦碰撞）。
+- `BenchmarkEmitter3D10kWithAttractors`：约 `0.29 ms/帧`（带衰减球形吸引子）。
+- `BenchmarkEmitter3D10kWithTurbulence`：约 `0.48 ms/帧`（确定性 3D 旋度噪声湍流）。
+- `BenchmarkEmitter3D10kWithVelocityCurves`：约 `2.02 ms/帧`（公转、径向、切向与阻尼曲线）。
+- `BenchmarkEmitter3D10kWithFlipbookAndMesh`：约 `1.73 ms/帧`（翻页图集帧 + 84 字节网格实例矩阵）。
+
+全部 10,000 粒子特性路径均稳态零分配并远低于 16.6 ms（60 fps）桌面帧预算。
+
+### 大型 3D 特效的 GPU 模拟
+
+写有 `simulation: gpu` 的 3D 定义在计算着色器中步进并打包粒子，因此数十万粒子的特效在引擎 goroutine 上几乎只剩发射新粒子的开销。在没有计算着色器的设备上（WebGL 2、OpenGL ES 3.0），同一文件改在 CPU 上运行，设置了 `fallbackMaxParticles` 时以它代替 `maxParticles`：
+
+```yaml
+version: 1
+simulation: gpu
+maxParticles: 200000
+fallbackMaxParticles: 8000
+rate: 100000
+lifetimeMin: 1.5s
+lifetimeMax: 2.5s
+shape:
+  kind: box
+  width: 40
+  height: 1
+  depth: 40
+gravity:
+  y: -9.8
+blend: additive
+```
+
+`NewSimulatedEmitter3D` 根据定义与设备选择模拟器，游戏只改数据即可切换：
+
+```go
+// 在 gpu.View 的 OnReady 中：
+rain, err := particles.NewSimulatedEmitter3D(cx, dev, cfg, particles.SimulatedEmitter3DOptions{})
+
+// 在固定步 Update 中：
+rain.Step(dt)
+
+// 在 gpu.View 的 OnFrame 中、绘制它的渲染通道之前：
+var cp *gpu.ComputePass
+if rain.OnGPU() {
+	cp = frame.BeginComputePass()
+}
+_ = rain.Prepare(cp, cam.Pos, cam.Forward(), cam.Right(), cam.Up())
+if cp != nil {
+	cp.End()
+}
+pass.SetPipeline(pipe) // 来自上文的 NewParticlePipeline
+pass.SetBindGroup(0, camBuf.BindGroup())
+rain.Draw(pass)
+```
+
+`Step`、`Advance`、`Burst`、`Count`、`Active`、`Clear` 与 `Reset` 在两种模拟器上的行为都与 `Emitter3D` 相同。GPU 路径 `GPUEmitter3D`：
+
+- 在 CPU 上用与 `Emitter3D` 相同的带种子 PCG 序列发射，粒子的出生位置、速度、寿命、尺寸与旋转都与 CPU 路径一致，且只上传新粒子；GPU 负责每个槽位的老化、积分、过期与打包，CPU 从不回读粒子数据。
+- 支持 3D 定义中发射、运动、大小、颜色、透明度与旋转的字段及其曲线，以及 `space: local`、所有公告板模式与 `ReduceFlashes`。
+- 不提供逐粒子读取（`Particle`、`Particles`）：`CPU()` 返回 nil。
+- 透明混合与预乘混合的特效在计算着色器中由远到近排序：`Prepare` 以 `camPos` 为起点、沿 `camForward` 做双调排序，与 CPU 路径的 `SortByDepth` 一致；加法混合的特效跳过排序，改用计算着色器前缀和按槽位顺序压缩存活粒子。排序把 `maxParticles` 补齐到 2 的幂 n，每帧执行 log2(n)·(log2(n)+1)/2 次调度（20 万粒子时为 171 次），而加法混合压缩只需 ceil(log2(`maxParticles`)) 次调度（20 万粒子时为 18 次），因此最大的特效宜用顺序无关的 `blend: additive`。
+- 在 GPU 上把存活实例压缩到实例缓冲头部并写入 20 字节的 `DrawIndexedIndirect` 参数缓冲，随后用单次 `DrawIndexedIndirect` 调用只绘制存活粒子，CPU 无需回读。
+- 每次 `Step` 都排入队列，直到 `Prepare` 把它录制下来，因此发射器步进的每一帧都要调用 `Prepare`，即使它在屏幕外、跳过了 `Draw`。
+- 仅用于视觉：不同厂商的 GPU 结果末几位不同，不要把它纳入回放状态校验。过场动画时间轴中的 `particles3d:` 片段无论是否设置了 `simulation: gpu`，都始终在 CPU 版 `Emitter3D` 上模拟，以保证 `Seek` 的确定性回放。
+- 以下情况会被拒绝并指出该字段（`ValidateGPUConfig3D`），而不是回退：设备容纳不下（或对需排序的特效而言排不下）的 `maxParticles`，以及只有 CPU 模拟器支持的字段 `maxTotalParticles`、`orbitVelocity`、`radialAccel`、`tangentialAccel`、`damping`、`angularVelocityMin`、`angularVelocityMax`、`alignToVelocity`、`flipbook`、`colliders`、`attractors`、`turbulence`、`trail`、`subEmitters` 与 `drawPasses`；用到这些字段的效果请设 `simulation: cpu`。
+
+```sh
+go tool nsgo test ./pkg/particles -- -run '^$' -bench 200k
+```
+
+`render3d.ParticleStats(emitters...)` 报告这些发射器为一帧增加的统计，可通过 `RenderStats.Add` 与渲染计划的统计合并：存活粒子数记入 `Particles`，其中在计算着色器中模拟的也记入 `GPUParticles`；每个有绘制的发射器记一次透明绘制，每个绘制的存活实例记两个三角形和四个顶点（GPU 路径经 `DrawIndexedIndirect`，CPU 路径经 `DrawIndexedInstanced`）。`RenderStats.Summary` 以 `particles=N (gpu=M)` 输出它们，MCP 桥的 `game_perf_readout` 以 `particles` 与 `gpu_particles` 输出。
+
+对上面的 20 万粒子特效，在 Ryzen 9 3900X 上 CPU 步进与打包（`BenchmarkEmitter3D200kStepAndPack`）每帧约 35 ms，而 GPU 路径中 CPU 承担的部分（`BenchmarkGPUEmitter3D200kStep`）每帧约 0.8 ms，且无内存分配。
+
+| 之前（CPU 模拟器 / 无计算着色器回退路径） | 之后（GPU 计算着色器模拟器，`simulation: gpu`） |
+| --- | --- |
+| ![在 CPU 路径上模拟的 3D 火星喷泉](../../screenshots/particles3d-gpu-sim/before.png) | ![同一份定义在计算着色器中模拟并按深度排序的 3D 火星喷泉](../../screenshots/particles3d-gpu-sim/after.png) |
+
+## 阻尼、径向与切向力
+
+2D 发射器可以像 Godot 的 `CPUParticles2D` 一样给粒子加阻尼，并绕发射器位置推动粒子。每种力都是一个范围，每个粒子在生成时按发射器的种子从中取一个值，与 `speedMin`、`speedMax` 相同；默认全部为零，发射器保持原样：
+
+- `dampingMin`、`dampingMax`（`Emitter.DampingMin`、`DampingMax`）：粒子速度每秒减少多少，单位为点每平方秒。阻尼只会让粒子停下，不会让它反向；负值不产生阻尼。
+- `radialAccelMin`、`radialAccelMax`：远离发射器位置的加速度，单位为点每平方秒；负值把粒子往里拉，用于内爆。
+- `tangentialAccelMin`、`tangentialAccelMax`：与径向垂直的加速度，为正时在屏幕上顺时针，用于漩涡和涡流。
+
+发射器位置在世界空间中是 `X`、`Y`，在局部空间（`space: local`）中是局部原点。
+
+```yaml
+dampingMin: 20
+dampingMax: 40
+radialAccelMin: -60
+radialAccelMax: -30
+tangentialAccelMin: 80
+tangentialAccelMax: 120
+```

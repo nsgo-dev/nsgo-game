@@ -560,7 +560,13 @@ func readLiveDocExcerpt(docsDir string, lang Language, file string) string {
 	if err != nil {
 		return ""
 	}
-	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if rest, ok := strings.CutPrefix(text, "---\n"); ok {
+		if _, body, ok := strings.Cut(rest, "\n---\n"); ok {
+			text = body
+		}
+	}
+	lines := strings.Split(text, "\n")
 	var paras []string
 	var cur []string
 	inCode := false

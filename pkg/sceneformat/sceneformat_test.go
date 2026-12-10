@@ -477,7 +477,7 @@ func TestSceneValidationFixNamesPublishedSchema(t *testing.T) {
 			if !strings.Contains(le.Fix, want) {
 				t.Fatalf("fix = %q, want %q", le.Fix, want)
 			}
-			if strings.Contains(le.Fix, "docs/en/") {
+			if strings.Contains(le.Fix, "docs/public/en/") {
 				t.Fatalf("fix points at repository path: %q", le.Fix)
 			}
 		})
@@ -502,7 +502,7 @@ func TestSceneValidationFixFallsBackToSceneDocs(t *testing.T) {
 			if !strings.Contains(le.Fix, want) {
 				t.Fatalf("fix = %q, want %q", le.Fix, want)
 			}
-			if strings.Contains(le.Fix, "docs/en/") {
+			if strings.Contains(le.Fix, "docs/public/en/") {
 				t.Fatalf("fix points at repository path: %q", le.Fix)
 			}
 		})

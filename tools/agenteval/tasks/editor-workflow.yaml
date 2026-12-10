@@ -11,11 +11,11 @@ prompt: |
   3. Attach `mcp.Bridge` with `Scenes`, `SceneName`, `NamedScenes`, `World`, and `Loop` so `game_scenes_list` reports both `"menu"` and `"gameplay"` and `game_layers_list` shows the screen-space menu layer.
 min_score: 100
 context_docs:
-  - docs/en/scene.md
-  - docs/en/mcp.md
-  - docs/en/project.md
-  - docs/en/flow.md
-  - docs/en/editor.md
+  - docs/public/en/scene.md
+  - docs/public/en/mcp.md
+  - docs/public/en/project.md
+  - docs/public/en/flow.md
+  - docs/public/en/editor.md
 starter_dir: tools/agenteval/testdata/fixtures/add-menu/starter
 reference_dir: tools/agenteval/testdata/fixtures/add-menu/reference
 family: editor

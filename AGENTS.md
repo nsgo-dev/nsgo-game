@@ -1,22 +1,33 @@
 # nsgo-dev/game
 
-A game engine and real-time 3D toolkit for NSGo apps, written in Go: the root module `github.com/nsgo-dev/game` (no Go files at the repository root; standalone apps and service daemons in `apps/` (`apps/editor`, `apps/website`, `apps/accountsd`, `apps/analyticsd`, `apps/cloudsaved`, `apps/economyd`, `apps/leaderboardd`), CLI binaries in `cmd/` (`cmd/game`, `cmd/nsgo-game`), `internal/`, and every library package under `pkg/`, with the fixed-step loop in `pkg/gameloop`, the service and netcode packages grouped in `pkg/online`, and the dev-time tooling in `pkg/tooling`), the project templates under `template` (one Go module each), the repo-only tools module and benchmark baselines under `tools` (`tools/benchmarks`), examples under `examples`, and docs plus editor design artboards under `docs` (`docs/en`, `docs/zh`, `docs/design`). Where new code goes is in `.agents/notes/implemented/architecture/2026-11-27-repository-layout-2.md`. The plan is nsgo-dev/nsgo#1047 and this repository's issues. NSGo's own rules (`AGENTS.md` in nsgo-dev/nsgo) apply here too: Go only, no hand-written C, purego or syscall for system APIs, the nsgo tool for vetting and tests.
+A pure-Go 2D and 3D game engine and real-time 3D toolkit for NSGo apps (`github.com/nsgo-dev/game`). Read [ARCHITECTURE.md](ARCHITECTURE.md) before coding.
 
-## Every file a person writes is text
+## Principles
 
-Every file a game's author creates or edits is plain text that a person and an AI can read, edit and diff in review.
+- Follow NSGo's core rules: Go only, no hand-written C, `purego` or `syscall` for system APIs.
+- Keep every author-created file plain text (YAML for formats defined here): versioned, schema-validated, unknown fields refused, deterministic output, and lossless load/save round-trips.
+- Read external tool exports directly (Tiled, LDtk, Aseprite, TexturePacker, glTF) without requiring binary conversion.
+- Store program-written files (save slots, crash reports, caches) as YAML or JSON, never `encoding/gob` or custom binary layouts.
+- Reserve binary strictly for inherently binary media (images, audio, fonts, mesh buffers, compressed textures) and wire packets.
 
-- Write the formats this repository defines in YAML: scenes, prefabs, materials, animations and rigs, particle and sound definitions, input bindings, localization tables, data tables, project and build settings, mod manifests, and input recordings.
-- Keep them stable for review: a documented schema with a version field, unknown fields refused, deterministic output (fixed key order, no timestamps or random IDs that change on every save), and a round trip through load and save that changes nothing.
-- Read other tools' exports in the form those tools write, such as Tiled's and LDtk's maps, Aseprite's and TexturePacker's atlases and glTF, and never require converting them into a binary form.
-- Files a program writes for itself, such as save slots, crash reports and caches, are text too (YAML or JSON), never `encoding/gob` or a custom binary layout.
-- Binary is only for media that is binary by nature (images, audio, fonts, models' buffers, compressed textures) and for data on the wire, such as multiplayer packets.
+## Working with the user
 
-## Working here
+- Work in a dedicated Git worktree and branch (never the main checkout), use conventional commits, and open one PR per issue.
+- CI shares the organization's 20 concurrent jobs (5 on macOS). Add new checks as steps in `.github/workflows/ci.yml`'s per-OS jobs rather than new jobs or matrix entries.
+- Put slow or heavy checks (race, fuzzing, benchmarks, size budgets, simulators, emulators, browsers, load tests) in `.github/workflows/nightly.yml`.
+- An explicit request to publish a named release authorizes the release commit, tag, and push; requests to prepare a release or edit documents do not.
 
-- Each task in its own Git worktree and branch, never the main checkout; conventional commits; a PR per issue.
-- Vet and test from the repository root with `go tool nsgo check` and `go tool nsgo test`, never `go vet` or `go test` directly.
-- CI shares the organization's twenty concurrent jobs (five on macOS) with every other repository, so a pull request runs `.github/workflows/ci.yml`: one job per system (`Test (Linux)`, `Check and examples (Linux)`, `Test (Windows)`, `Test (macOS)`) after a scope job, with the examples the change can affect. Add a check as a step of the job for its system rather than as a new job or matrix entry, and put a heavy or slow check (race, fuzzing, benchmarks, size budgets, simulators, emulators, browsers, load tests) in `.github/workflows/nightly.yml`.
-- Keep `docs/en` and `docs/zh` equivalent, and update them with the code.
-- Record a user-visible change in a fragment under `.github/changelog.d/`, never in `CHANGELOG.md` directly (`.github/changelog.d/README.md`).
-- Give a non-trivial change (behavior, architecture, a cross-file contract, process and tooling, testing strategy, or an on-disk, wire or configuration format) a note under `.agents/notes`, as the write-notes-like-deepseek skill (`.agents/skills/write-notes-like-deepseek/SKILL.md`) describes, and check it with the three `verify-agent-note-*.ts` / `verify-archived-agent-notes.ts` scripts under `.agents/skills/write-notes-like-deepseek/scripts/`.
+## Verification
+
+- Vet and test from the repository root with `go tool nsgo check` and `go tool nsgo test`, never `go vet` or `go test` directly. See [README.md](README.md#development) and [CONTRIBUTING.md](.github/CONTRIBUTING.md) for commands.
+
+## Documentation
+
+- Update a document only when a fact its reader needs changes; write only what code and comments cannot show (purpose, boundaries, reasons).
+- Avoid secondary labels or descriptions that restate a heading or value; let the layout explain.
+- Keep each document within its budget, trim over-budget files immediately, and repair touched documents on contact.
+- Record completed user-visible changes as one-clause bullets with issue/PR references in a kebab-case fragment under `.github/changelog.d/` (see [.github/changelog.d/README.md](.github/changelog.d/README.md)), never directly in `CHANGELOG.md`.
+- Do not write or maintain roadmap files; track planned work and platform gaps in GitHub Issues.
+- Keep `README.md` and `docs/readme/README.<lang>.md` equivalent, and keep `docs/public/en/` and `docs/public/zh/` equivalent; everything else, including code comments, is English.
+- Give non-trivial changes (behavior, architecture, cross-file contracts, tooling, testing, or formats) a note under `.agents/notes` and verify it with `.agents/skills/write-notes-like-deepseek/scripts/verify-*.ts`.
+- Keep documentation on the code branch and reconcile it during merges.

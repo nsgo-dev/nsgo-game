@@ -17,7 +17,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// uncatalogedGroups are the grouped directories under pkg/ whose packages need no row of their own in README.md and docs/en/index.md, with the reason. Every other group's packages, like pkg/online's, are catalogued one by one.
+// uncatalogedGroups are the grouped directories under pkg/ whose packages need no row of their own in README.md and docs/public/en/package-catalog.md, with the reason. Every other group's packages, like pkg/online's, are catalogued one by one.
 var uncatalogedGroups = map[string]string{
 	"tooling": "build and dev-time tooling, listed on the site's API reference; tooling/library has a row because games use it",
 }
@@ -75,7 +75,7 @@ func subdirs(t *testing.T, dir string) []string {
 	return names
 }
 
-// catalogedPackages returns the packages README.md and docs/en/index.md must each list, by their path under pkg/: every flat package and every package directly under a group not in uncatalogedGroups.
+// catalogedPackages returns the packages README.md and docs/public/en/package-catalog.md must each list, by their path under pkg/: every flat package and every package directly under a group not in uncatalogedGroups.
 func catalogedPackages(t *testing.T) []string {
 	t.Helper()
 	var pkgs []string
@@ -130,10 +130,10 @@ func readmePackages(t *testing.T) map[string]bool {
 	return names
 }
 
-// indexImportPaths returns the import paths of the package table in docs/<lang>/index.md, in order.
+// indexImportPaths returns the import paths of the package table in docs/public/<lang>/package-catalog.md, in order.
 func indexImportPaths(t *testing.T, lang string) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("docs", lang, "index.md"))
+	data, err := os.ReadFile(filepath.Join("docs", "public", lang, "package-catalog.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func indexImportPaths(t *testing.T, lang string) []string {
 		}
 	}
 	if len(paths) == 0 {
-		t.Fatalf("docs/%s/index.md has no package rows", lang)
+		t.Fatalf("docs/public/%s/package-catalog.md has no package rows", lang)
 	}
 	return paths
 }
@@ -177,7 +177,7 @@ func TestLabelerKeepsCoarseAreas(t *testing.T) {
 	}
 }
 
-// TestPackageCatalogsComplete checks that README.md's package table and docs/en/index.md list every catalogued package, and that docs/en/index.md and docs/zh/index.md list the same import paths, each an existing package.
+// TestPackageCatalogsComplete checks that README.md's package table and docs/public/en/package-catalog.md list every catalogued package, and that docs/public/en/package-catalog.md and docs/public/zh/package-catalog.md list the same import paths, each an existing package.
 func TestPackageCatalogsComplete(t *testing.T) {
 	readme := readmePackages(t)
 	en := indexImportPaths(t, "en")
@@ -190,7 +190,7 @@ func TestPackageCatalogsComplete(t *testing.T) {
 			t.Errorf("README.md's package table does not list `%s`", pkg)
 		}
 		if ip := "github.com/nsgo-dev/game/pkg/" + pkg; !inIndex[ip] {
-			t.Errorf("docs/en/index.md has no row for %s: add one to docs/en/index.md and docs/zh/index.md", ip)
+			t.Errorf("docs/public/en/package-catalog.md has no row for %s: add one to docs/public/en/package-catalog.md and docs/public/zh/package-catalog.md", ip)
 		}
 	}
 	for name := range readme {
@@ -204,11 +204,11 @@ func TestPackageCatalogsComplete(t *testing.T) {
 			dir = "."
 		}
 		if !isDir(dir) || !hasGoFiles(t, dir) {
-			t.Errorf("docs/en/index.md lists %s, which is not a package of the module", ip)
+			t.Errorf("docs/public/en/package-catalog.md lists %s, which is not a package of the module", ip)
 		}
 	}
 	if zh := indexImportPaths(t, "zh"); !slices.Equal(en, zh) {
-		t.Errorf("docs/en/index.md and docs/zh/index.md list different packages or orders:\nen: %v\nzh: %v", en, zh)
+		t.Errorf("docs/public/en/package-catalog.md and docs/public/zh/package-catalog.md list different packages or orders:\nen: %v\nzh: %v", en, zh)
 	}
 }
 

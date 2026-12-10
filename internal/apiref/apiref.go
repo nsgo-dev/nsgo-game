@@ -31,7 +31,7 @@ import (
 // Version is the version of the Reference format, in its version field. A change that removes or renames a field, or changes what one holds, raises it.
 const Version = 2
 
-// Status is a package's API stability status from docs/en/stability.md.
+// Status is a package's API stability status from docs/public/en/stability.md.
 type Status string
 
 const (
@@ -78,7 +78,7 @@ type Package struct {
 	Dir string `json:"dir"`
 	// Page is the path of the package's page below the reference's root: Dir, or Name for the module's root package. DocHTML links another package of the module by the path from one page to the other, each page a directory.
 	Page string `json:"page"`
-	// Status is the package's API stability status ("stable" or "experimental"), read from docs/en/stability.md when present.
+	// Status is the package's API stability status ("stable" or "experimental"), read from docs/public/en/stability.md when present.
 	Status Status `json:"status,omitempty"`
 	// Synopsis is the first sentence of Doc.
 	Synopsis string `json:"synopsis"`
@@ -264,10 +264,10 @@ func Unmarshal(data []byte) (*Reference, error) {
 	return &ref, nil
 }
 
-// readStability reads each package's stability status from root/docs/en/stability.md when the file exists.
+// readStability reads each package's stability status from root/docs/public/en/stability.md when the file exists.
 // Paths in the table are relative to the module's parent (e.g. "game/pkg/sprite" for module "github.com/nsgo-dev/game"), or full import paths.
 func readStability(root, module string) (map[string]Status, error) {
-	p := filepath.Join(root, "docs", "en", "stability.md")
+	p := filepath.Join(root, "docs", "public", "en", "stability.md")
 	f, err := os.Open(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

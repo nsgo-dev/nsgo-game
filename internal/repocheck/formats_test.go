@@ -398,41 +398,41 @@ var formatVersions = map[string]string{
 // notFormatVersions are the version constants formatVersions maps to no entry, each with the reason.
 var notFormatVersions = map[string]string{
 	"online/accounts/sqlstore.SchemaVersion":        "the version of a PostgreSQL schema, which lives in the database",
-	"ai.BTSnapshotVersion":                          "the version of in-memory/JSON behavior tree snapshots saved inside game save slots rather than a standalone file format; docs/en/ai.md documents it",
-	"battle.SnapshotVersion":                        "the version of in-memory/JSON battle snapshots saved inside game save slots rather than a standalone file format; docs/en/battle.md documents it",
+	"ai.BTSnapshotVersion":                          "the version of in-memory/JSON behavior tree snapshots saved inside game save slots rather than a standalone file format; docs/public/en/ai.md documents it",
+	"battle.SnapshotVersion":                        "the version of in-memory/JSON battle snapshots saved inside game save slots rather than a standalone file format; docs/public/en/battle.md documents it",
 	"online/cloudsave/sqlstore.SchemaVersion":       "the version of a PostgreSQL schema, which lives in the database",
 	"online/economy/sqlstore.SchemaVersion":         "the version of the economy SQLite or PostgreSQL schema, which lives in the database",
-	"flow.CommandsSnapshotVersion":                  "the version of in-memory/JSON command-list interpreter snapshots saved inside game save slots rather than a standalone file format; docs/en/flow.md documents it",
-	"flow.EventSnapshotVersion":                     "the version of in-memory/JSON map-event runner snapshots saved inside game save slots rather than a standalone file format; docs/en/flow.md documents it",
-	"flow.MachineSnapshotVersion":                   "the version of in-memory/JSON state machine snapshots saved inside game save slots rather than a standalone file format; docs/en/flow.md documents it",
+	"flow.CommandsSnapshotVersion":                  "the version of in-memory/JSON command-list interpreter snapshots saved inside game save slots rather than a standalone file format; docs/public/en/flow.md documents it",
+	"flow.EventSnapshotVersion":                     "the version of in-memory/JSON map-event runner snapshots saved inside game save slots rather than a standalone file format; docs/public/en/flow.md documents it",
+	"flow.MachineSnapshotVersion":                   "the version of in-memory/JSON state machine snapshots saved inside game save slots rather than a standalone file format; docs/public/en/flow.md documents it",
 	"placeholder/internal/samplegltf.GLBVersion":    "the version of the binary glTF container, the gltf entry's format, that the sample models are checked against",
-	"flow.VarsSnapshotVersion":                      "the version of in-memory/JSON variable store snapshots saved inside game save slots rather than a standalone file format; docs/en/flow.md documents it",
-	"gametime.SnapshotVersion":                      "the version of in-memory/JSON/YAML clock snapshots saved inside game save slots rather than a standalone file format; docs/en/gametime.md documents it",
-	"online/netplay.ReplicationVersion":             "the version of the replication protocol on the wire between a ServerWorld and its ClientWorlds, which no file holds; docs/en/netplay.md documents it",
-	"online/netplay/roomstate.ProtocolVersion":      "the version of the binary room state sync wire protocol between roomstate.Server and roomstate.Client, which no file holds; docs/en/netplay.md documents it",
-	"online/netplay/wire.HandshakeHelloVersion":     "the version of the connection handshake hello message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/en/netplay-wire.md documents it",
-	"online/netplay/wire.HandshakeRejectVersion":    "the version of the connection handshake reject message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/en/netplay-wire.md documents it",
-	"online/netplay/wire.HandshakeWelcomeVersion":   "the version of the connection handshake welcome message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/en/netplay-wire.md documents it",
-	"online/netplay/wire.RelayFrameVersion":         "the version of the relay outer frame on the wire, generated from pkg/online/netplay/wire/relay.wire.yaml; docs/en/netplay-wire.md documents it",
-	"online/netplay/wire.ReplicationMessageVersion": "the version of the replication v3 nibble header on the wire, generated from pkg/online/netplay/wire/replication.wire.yaml; docs/en/netplay-wire.md documents it",
-	"physics.SnapshotVersion":                       "the version of in-memory/JSON 2D physics world snapshots used by Save/Restore and rollback netcode rather than a standalone file format; docs/en/physics.md documents it",
-	"physics3d.SnapshotVersion":                     "the version of in-memory/JSON 3D physics world snapshots used by Save/Restore and rollback netcode rather than a standalone file format; docs/en/physics3d.md documents it",
-	"render3d.FrameCaptureVersion":                  "the version of in-memory/JSON 3D frame debugger captures returned by render3d.FrameCapture and game_frame_capture rather than a standalone file format; docs/en/render3d.md and docs/en/gamedebug.md document it",
-	"gameplugin.APIVersion":                         "the Go API contract version of runtime and editor plugins rather than a standalone file format; docs/en/plugins.md documents it",
-	"launcher.PluginAPIVersion":                     "the Go API contract version of launcher plugins rather than a standalone file format; docs/en/launcher.md documents it",
-	"vehicle3d.SnapshotVersion":                     "the version of in-memory/JSON vehicle simulation snapshots used by Save/Restore and rollback netcode rather than a standalone file format; docs/en/determinism.md documents it",
-	"cards/deck.SnapshotVersion":                    "the version of in-memory deck snapshots (piles, energy and random stream) a game stores inside its own save slot rather than a standalone file format; docs/en/cards.md documents it",
-	"match3.SnapshotVersion":                        "the version of in-memory/JSON match-3 board snapshots saved inside game save slots rather than a standalone file format; docs/en/match3.md documents it",
-	"sceneformat.ControllerSnapshotVersion":         "the version of in-memory/YAML/JSON controller snapshots saved inside game save slots rather than a standalone file format; docs/en/scene.md documents it",
-	"sceneformat.PartitionManifestVersion":          "the version of the generated partition.manifest.yaml build output written under .game/partition/ rather than a hand-authored file format; docs/en/scene.md documents it",
-	"sceneformat.StreamStateVersion":                "the version of streamed-scene data-layer and object-override save snapshots written by Streamer.Snapshot rather than a hand-authored file format; docs/en/scene.md documents it",
+	"flow.VarsSnapshotVersion":                      "the version of in-memory/JSON variable store snapshots saved inside game save slots rather than a standalone file format; docs/public/en/flow.md documents it",
+	"gametime.SnapshotVersion":                      "the version of in-memory/JSON/YAML clock snapshots saved inside game save slots rather than a standalone file format; docs/public/en/gametime.md documents it",
+	"online/netplay.ReplicationVersion":             "the version of the replication protocol on the wire between a ServerWorld and its ClientWorlds, which no file holds; docs/public/en/netplay.md documents it",
+	"online/netplay/roomstate.ProtocolVersion":      "the version of the binary room state sync wire protocol between roomstate.Server and roomstate.Client, which no file holds; docs/public/en/netplay.md documents it",
+	"online/netplay/wire.HandshakeHelloVersion":     "the version of the connection handshake hello message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/public/en/netplay-wire.md documents it",
+	"online/netplay/wire.HandshakeRejectVersion":    "the version of the connection handshake reject message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/public/en/netplay-wire.md documents it",
+	"online/netplay/wire.HandshakeWelcomeVersion":   "the version of the connection handshake welcome message on the wire, generated from pkg/online/netplay/wire/handshake.wire.yaml; docs/public/en/netplay-wire.md documents it",
+	"online/netplay/wire.RelayFrameVersion":         "the version of the relay outer frame on the wire, generated from pkg/online/netplay/wire/relay.wire.yaml; docs/public/en/netplay-wire.md documents it",
+	"online/netplay/wire.ReplicationMessageVersion": "the version of the replication v3 nibble header on the wire, generated from pkg/online/netplay/wire/replication.wire.yaml; docs/public/en/netplay-wire.md documents it",
+	"physics.SnapshotVersion":                       "the version of in-memory/JSON 2D physics world snapshots used by Save/Restore and rollback netcode rather than a standalone file format; docs/public/en/physics.md documents it",
+	"physics3d.SnapshotVersion":                     "the version of in-memory/JSON 3D physics world snapshots used by Save/Restore and rollback netcode rather than a standalone file format; docs/public/en/physics3d.md documents it",
+	"render3d.FrameCaptureVersion":                  "the version of in-memory/JSON 3D frame debugger captures returned by render3d.FrameCapture and game_frame_capture rather than a standalone file format; docs/public/en/render3d.md and docs/public/en/gamedebug.md document it",
+	"gameplugin.APIVersion":                         "the Go API contract version of runtime and editor plugins rather than a standalone file format; docs/public/en/plugins.md documents it",
+	"launcher.PluginAPIVersion":                     "the Go API contract version of launcher plugins rather than a standalone file format; docs/public/en/launcher.md documents it",
+	"vehicle3d.SnapshotVersion":                     "the version of in-memory/JSON vehicle simulation snapshots used by Save/Restore and rollback netcode rather than a standalone file format; docs/public/en/determinism.md documents it",
+	"cards/deck.SnapshotVersion":                    "the version of in-memory deck snapshots (piles, energy and random stream) a game stores inside its own save slot rather than a standalone file format; docs/public/en/cards.md documents it",
+	"match3.SnapshotVersion":                        "the version of in-memory/JSON match-3 board snapshots saved inside game save slots rather than a standalone file format; docs/public/en/match3.md documents it",
+	"sceneformat.ControllerSnapshotVersion":         "the version of in-memory/YAML/JSON controller snapshots saved inside game save slots rather than a standalone file format; docs/public/en/scene.md documents it",
+	"sceneformat.PartitionManifestVersion":          "the version of the generated partition.manifest.yaml build output written under .game/partition/ rather than a hand-authored file format; docs/public/en/scene.md documents it",
+	"sceneformat.StreamStateVersion":                "the version of streamed-scene data-layer and object-override save snapshots written by Streamer.Snapshot rather than a hand-authored file format; docs/public/en/scene.md documents it",
 
 	// Store schemas, versioned in the database rather than in a file.
 	"online/leaderboard/selfhost/sqlstore.SchemaVersion":  "the version of the leaderboard's SQLite or PostgreSQL schema, which lives in the database",
 	"online/realtime/sqlstore.SchemaVersion":              "the version of the realtime notification SQLite or PostgreSQL schema, which lives in the database",
 	"online/storeverify/wechatpay/sqlstore.SchemaVersion": "the version of the WeChat payment delivery SQLite or PostgreSQL schema, which lives in the database",
-	"online/liveops/remoteconfig.ServerResponseVersion":   "the version of the GET /v1/config JSON response on the wire rather than a file format; docs/en/liveops.md documents it",
-	"online/realtime.ProtocolVersion":                     "the version of the realtime WebSocket JSON envelope on the wire rather than a file format; docs/en/social.md documents it",
+	"online/liveops/remoteconfig.ServerResponseVersion":   "the version of the GET /v1/config JSON response on the wire rather than a file format; docs/public/en/liveops.md documents it",
+	"online/realtime.ProtocolVersion":                     "the version of the realtime WebSocket JSON envelope on the wire rather than a file format; docs/public/en/social.md documents it",
 	"online/liveops/analytics/pgstore.SchemaVersion":      "the version of the analytics PostgreSQL schema, which lives in the database",
 	"online/social/sqlstore.SchemaVersion":                "the version of the social SQLite or PostgreSQL schema, which lives in the database",
 }
@@ -758,11 +758,11 @@ func readYarn(_ *testing.T, data []byte) error {
 	return err
 }
 
-// readFormatEntries returns the entries docs/<lang>/formats.md marks, in page order, as formattest reads them.
+// readFormatEntries returns the entries docs/public/<lang>/formats.md marks, in page order, as formattest reads them.
 func readFormatEntries(t *testing.T, lang string) []formattest.Entry {
 	t.Helper()
-	name := "docs/" + lang + "/formats.md"
-	data, err := os.ReadFile(filepath.Join("docs", lang, "formats.md"))
+	name := "docs/public/" + lang + "/formats.md"
+	data, err := os.ReadFile(filepath.Join("docs", "public", lang, "formats.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1041,7 +1041,7 @@ func pkgDir(pkg string) string {
 	return p
 }
 
-// TestFormatsPage checks the File Formats page, docs/en/formats.md and docs/zh/formats.md, against the code. Both pages mark the same entries in the same order, and each entry names a package of the module. Each entry is either the Doc of a formattest.Format, whose formattest.Run checks the entry's YAML examples, or in codeFormats, whose declaration the package must still have and whose JSON or Yarn examples the format's reader must load. Every package that decodes JSON has an entry unless notJSONFormats lists it, every exported integer constant named *Version is the version of an entry's format unless notFormatVersions explains it, and every JSON block on the page is well-formed.
+// TestFormatsPage checks the File Formats page, docs/public/en/formats.md and docs/public/zh/formats.md, against the code. Both pages mark the same entries in the same order, and each entry names a package of the module. Each entry is either the Doc of a formattest.Format, whose formattest.Run checks the entry's YAML examples, or in codeFormats, whose declaration the package must still have and whose JSON or Yarn examples the format's reader must load. Every package that decodes JSON has an entry unless notJSONFormats lists it, every exported integer constant named *Version is the version of an entry's format unless notFormatVersions explains it, and every JSON block on the page is well-formed.
 //
 // A format can still be missed when it is not YAML with conformance checks, its package decodes no JSON or already has an entry, and no such constant versions it, so a new format adds its entry to the page in the same change.
 func TestFormatsPage(t *testing.T) {
@@ -1055,7 +1055,7 @@ func TestFormatsPage(t *testing.T) {
 		return out
 	}
 	if !slices.Equal(ids(en), ids(zh)) {
-		t.Errorf("docs/en/formats.md and docs/zh/formats.md mark different entries or order them differently:\nen: %v\nzh: %v", ids(en), ids(zh))
+		t.Errorf("docs/public/en/formats.md and docs/public/zh/formats.md mark different entries or order them differently:\nen: %v\nzh: %v", ids(en), ids(zh))
 	}
 	onPage := map[string]bool{}
 	pkgsOnPage := map[string]bool{}
@@ -1064,7 +1064,7 @@ func TestFormatsPage(t *testing.T) {
 		pkg, _, _ := strings.Cut(e.ID, "#")
 		pkgsOnPage[pkg] = true
 		if goFiles, _ := filepath.Glob(filepath.Join(pkgDir(pkg), "*.go")); len(goFiles) == 0 {
-			t.Errorf("docs/en/formats.md:%d: entry %s names %s, which is not a package of the module", e.Line, e.ID, pkg)
+			t.Errorf("docs/public/en/formats.md:%d: entry %s names %s, which is not a package of the module", e.Line, e.ID, pkg)
 		}
 	}
 	for lang, entries := range map[string][]formattest.Entry{"en": en, "zh": zh} {
@@ -1085,12 +1085,12 @@ func TestFormatsPage(t *testing.T) {
 	for file, list := range docs {
 		for _, doc := range list {
 			if doc == "" {
-				t.Errorf("%s: a formattest.Format has no Doc this test can read; set it to a string literal or a string constant naming the format's entry on docs/en/formats.md", file)
+				t.Errorf("%s: a formattest.Format has no Doc this test can read; set it to a string literal or a string constant naming the format's entry on docs/public/en/formats.md", file)
 				continue
 			}
 			conformance[doc] = true
 			if !onPage[doc] {
-				t.Errorf("%s runs the conformance checks of %s, which docs/en/formats.md has no entry for; add one marked <!-- format: %s --> to both pages", file, doc, doc)
+				t.Errorf("%s runs the conformance checks of %s, which docs/public/en/formats.md has no entry for; add one marked <!-- format: %s --> to both pages", file, doc, doc)
 			}
 		}
 	}
@@ -1103,7 +1103,7 @@ func TestFormatsPage(t *testing.T) {
 		case conformance[e.ID] && listed:
 			t.Errorf("entry %s is the Doc of a formattest.Format and in codeFormats; remove it from codeFormats", e.ID)
 		case !conformance[e.ID] && !listed:
-			t.Errorf("docs/en/formats.md:%d: entry %s is neither the Doc of a formattest.Format nor in codeFormats; remove the entry if its format is gone, or list it", e.Line, e.ID)
+			t.Errorf("docs/public/en/formats.md:%d: entry %s is neither the Doc of a formattest.Format nor in codeFormats; remove the entry if its format is gone, or list it", e.Line, e.ID)
 		}
 		if !listed {
 			continue
@@ -1130,7 +1130,7 @@ func TestFormatsPage(t *testing.T) {
 	}
 	for id := range codeFormats {
 		if !onPage[id] {
-			t.Errorf("codeFormats lists %s, which docs/en/formats.md has no entry for; add the entry or remove it from the list", id)
+			t.Errorf("codeFormats lists %s, which docs/public/en/formats.md has no entry for; add the entry or remove it from the list", id)
 		}
 	}
 
@@ -1147,7 +1147,7 @@ func TestFormatsPage(t *testing.T) {
 		if _, ok := notJSONFormats[pkg]; ok || pkgsOnPage[pkg] {
 			continue
 		}
-		t.Errorf("%s decodes JSON but docs/en/formats.md has no entry for it; add one marked <!-- format: %s --> to both pages, or, if it reads no file format of its own, list it in notJSONFormats with the reason", pkg, pkg)
+		t.Errorf("%s decodes JSON but docs/public/en/formats.md has no entry for it; add one marked <!-- format: %s --> to both pages, or, if it reads no file format of its own, list it in notJSONFormats with the reason", pkg, pkg)
 	}
 
 	versions := versionConstants(t)
@@ -1158,11 +1158,11 @@ func TestFormatsPage(t *testing.T) {
 		id, ok := formatVersions[c]
 		switch {
 		case !ok:
-			t.Errorf("%s looks like the version of a format; map it in formatVersions to the format's entry on docs/en/formats.md, adding the entry to both pages if there is none, or to \"\" with the reason in notFormatVersions", c)
+			t.Errorf("%s looks like the version of a format; map it in formatVersions to the format's entry on docs/public/en/formats.md, adding the entry to both pages if there is none, or to \"\" with the reason in notFormatVersions", c)
 		case id == "" && notFormatVersions[c] == "":
 			t.Errorf("formatVersions maps %s to no entry, but notFormatVersions gives no reason", c)
 		case id != "" && !onPage[id]:
-			t.Errorf("formatVersions maps %s to %s, which docs/en/formats.md has no entry for", c, id)
+			t.Errorf("formatVersions maps %s to %s, which docs/public/en/formats.md has no entry for", c, id)
 		}
 	}
 	for c := range formatVersions {

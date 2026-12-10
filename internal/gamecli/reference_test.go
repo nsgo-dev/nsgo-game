@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-var update = flag.Bool("update", false, "rewrite the command reference pages under docs/<lang>/cli-reference.md")
+var update = flag.Bool("update", false, "rewrite the command reference pages under docs/public/<lang>/cli-reference.md")
 
 // referencePath returns where the reference page in t's language is committed, from this package's directory.
 func referencePath(t referenceText) string {
-	return filepath.Join("..", "..", "docs", t.lang, "cli-reference.md")
+	return filepath.Join("..", "..", "docs", "public", t.lang, "cli-reference.md")
 }
 
 // TestReference keeps the committed reference pages equal to what the commands' definitions generate; run it with -update to rewrite them after changing a command.
@@ -21,17 +21,22 @@ func TestReference(t *testing.T) {
 	for _, text := range referenceTexts {
 		var b strings.Builder
 		writeReference(&b, text, specs)
-		want := b.String()
 		path := referencePath(text)
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The front matter, which places the page on the site, is written by hand; everything after it is generated.
+		front, _, ok := strings.Cut(string(got), referenceHeader)
+		if !ok {
+			t.Fatalf("%s lacks the generated header", path)
+		}
+		want := front + b.String()
 		if *update {
 			if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			continue
-		}
-		got, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("%v (run with -update to generate it)", err)
 		}
 		if string(got) != want {
 			t.Errorf("%s is out of date with the commands' definitions; run go tool nsgo test ./internal/gamecli -run TestReference -update", path)
@@ -45,8 +50,8 @@ func TestReferenceCoversEveryCommandAndFlag(t *testing.T) {
 		var b strings.Builder
 		writeReference(&b, text, specs)
 		page := b.String()
-		if !strings.HasPrefix(page, "# "+text.title+"\n\n"+referenceHeader+"\n") {
-			t.Errorf("%s page does not start with the title and header:\n%s", text.lang, page)
+		if !strings.HasPrefix(page, referenceHeader+"\n") {
+			t.Errorf("%s page does not start with the header:\n%s", text.lang, page)
 		}
 		for _, s := range specs {
 			start := strings.Index(page, "\n## game "+s.name+"\n")

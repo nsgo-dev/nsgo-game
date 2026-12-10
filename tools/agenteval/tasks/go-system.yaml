@@ -14,10 +14,10 @@ prompt: |
   4. Keep `main.go` calling `StepRegen(world, dt.Seconds())` on the 60 Hz `gameloop.Loop` so stepping 60 frames heals `hero` (starting at `40/100` with `Regen{Rate: 20, Max: 80}`) to `60` (`current` in `[59, 80]`).
 min_score: 100
 context_docs:
-  - docs/en/entities.md
-  - docs/en/mcp.md
-  - docs/en/editor.md
-  - docs/en/project.md
+  - docs/public/en/entities.md
+  - docs/public/en/mcp.md
+  - docs/public/en/editor.md
+  - docs/public/en/project.md
 starter_dir: tools/agenteval/testdata/fixtures/go-system/starter
 reference_dir: tools/agenteval/testdata/fixtures/go-system/reference
 family: code

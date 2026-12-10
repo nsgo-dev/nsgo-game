@@ -1,9 +1,9 @@
 version: 1
 entries:
-  - path: docs/en/formats.md
+  - path: docs/public/en/formats.md
     pattern: /Users/alex/
     reason: the recent projects example uses a made-up user name
-  - path: docs/zh/formats.md
+  - path: docs/public/zh/formats.md
     pattern: /Users/alex/
     reason: the recent projects example uses a made-up user name
   - path: internal/repocheck/testdata/privacy-exemptions.yaml

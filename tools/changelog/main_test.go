@@ -179,11 +179,11 @@ func TestBumpRewritesEveryReleaseFileGroup(t *testing.T) {
 			before: "name: NSGo Launcher\nversion: 0.1.0\nbuild_number: 1\n",
 			want:   "name: NSGo Launcher\nversion: 0.2.0\nbuild_number: 1\n",
 		},
-		".github/readme/README.fr.md": {
+		"docs/readme/README.fr.md": {
 			before: "| `v0.1.0` | `1.27+` | `v0.4.0+` | macOS |\n",
 			want:   "| `v0.2.0` | `1.27+` | `v0.4.0+` | macOS |\n",
 		},
-		".github/readme/README.zh-CN.md": {
+		"docs/readme/README.zh-CN.md": {
 			before: "| `v0.1.0` | `1.27+` | `v0.4.0+` | macOS |\n",
 			want:   "| `v0.2.0` | `1.27+` | `v0.4.0+` | macOS |\n",
 		},
@@ -224,11 +224,11 @@ func TestBumpRewritesEveryReleaseFileGroup(t *testing.T) {
 func TestBumpRejectsInvalidAndAlreadyCurrentVersions(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
-		"README.md":                                                "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
-		"apps/editor/nsgo.yaml":                                    "version: 0.1.0\n",
-		"apps/launcher/nsgo.yaml":                                  "version: 0.1.0\n",
-		".github/readme/README.fr.md":                              "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
-		"template/starter/template/go.mod.tmpl":                    "require github.com/nsgo-dev/game v0.1.0\n",
+		"README.md":                             "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
+		"apps/editor/nsgo.yaml":                 "version: 0.1.0\n",
+		"apps/launcher/nsgo.yaml":               "version: 0.1.0\n",
+		"docs/readme/README.fr.md":              "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
+		"template/starter/template/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
 		"internal/gamecli/_templates/projects/starter/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
 	}
 	for name, text := range files {
@@ -253,7 +253,7 @@ func TestBumpLeavesFilesUntouchedOnError(t *testing.T) {
 	write(t, root, "README.md", readmeBefore)
 	write(t, root, "apps/editor/nsgo.yaml", "version: 0.1.0\n")
 	write(t, root, "apps/launcher/nsgo.yaml", "version: 0.1.0\n")
-	write(t, root, ".github/readme/README.fr.md", "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n")
+	write(t, root, "docs/readme/README.fr.md", "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n")
 	write(t, root, "template/starter/template/go.mod.tmpl", "require github.com/nsgo-dev/game v0.1.0\n")
 	write(t, root, "internal/gamecli/_templates/projects/starter/go.mod.tmpl", "module {{.Module}}\n") // missing game pin
 

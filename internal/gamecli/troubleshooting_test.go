@@ -8,7 +8,7 @@ import (
 )
 
 func TestTroubleshootingDocumentsGameErrors(t *testing.T) {
-	docs, err := filepath.Abs("../../docs")
+	docs, err := filepath.Abs("../../docs/public")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestTroubleshootingDocumentsGameErrors(t *testing.T) {
 				}
 				guide := strings.ReplaceAll(string(data), "\r\n", "\n")
 				if !strings.Contains(guide, "\n### `"+message+"`\n") {
-					t.Errorf("docs/%s/troubleshooting.md lacks the exact diagnostic %q", lang, message)
+					t.Errorf("docs/public/%s/troubleshooting.md lacks the exact diagnostic %q", lang, message)
 				}
 			}
 		})

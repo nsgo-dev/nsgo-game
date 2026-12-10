@@ -347,7 +347,7 @@ not: a team
 // docFailures returns the names of the failing doc checks of f on the page data, without the page name, and each failure's message.
 func docFailures(t *testing.T, f Format[team], data string) ([]string, []string) {
 	t.Helper()
-	checks, err := f.docChecks("internal/formattest", []page{{name: "docs/en/formats.md", data: []byte(data)}})
+	checks, err := f.docChecks("internal/formattest", []page{{name: "docs/public/en/formats.md", data: []byte(data)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,12 +367,12 @@ func docFailures(t *testing.T, f Format[team], data string) ([]string, []string)
 func TestDocEntryPasses(t *testing.T) {
 	f := conforming()
 	f.Doc = "internal/formattest"
-	checks, err := f.docChecks("internal/formattest", []page{{name: "docs/en/formats.md", data: []byte(teamPage)}})
+	checks, err := f.docChecks("internal/formattest", []page{{name: "docs/public/en/formats.md", data: []byte(teamPage)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The entry ends at the next marker, so the other format's example is not checked against this one.
-	if len(checks) != 1 || checks[0].name != "docs/en/formats.md/example_1" {
+	if len(checks) != 1 || checks[0].name != "docs/public/en/formats.md/example_1" {
 		t.Fatalf("checks = %v, want one example check", checks)
 	}
 	runChecks(t, checks)
@@ -413,7 +413,7 @@ func TestDocEntryFailures(t *testing.T) {
 			name:  "non-canonical example",
 			page:  strings.Replace(teamPage, "    a: 1", "  a: 1", 1),
 			want:  "example_1",
-			words: []string{"docs/en/formats.md:7:", "changes when loaded and saved", "    a: 1"},
+			words: []string{"docs/public/en/formats.md:7:", "changes when loaded and saved", "    a: 1"},
 		},
 		{
 			name:  "example the format refuses",
@@ -451,7 +451,7 @@ func TestDocCodeBlocksAreSkipped(t *testing.T) {
 
 func TestDocNames(t *testing.T) {
 	f := conforming()
-	pages := []page{{name: "docs/en/formats.md", data: []byte(teamPage)}}
+	pages := []page{{name: "docs/public/en/formats.md", data: []byte(teamPage)}}
 	if _, err := f.docChecks("internal/formattest", pages); err == nil || !strings.Contains(err.Error(), "Format needs Doc") {
 		t.Errorf("docChecks without Doc = %v, want an error asking for it", err)
 	}
@@ -478,8 +478,8 @@ func TestDocPagesFromPackageDir(t *testing.T) {
 	if pkg != "internal/formattest" {
 		t.Errorf("package = %q, want internal/formattest", pkg)
 	}
-	if len(pages) != len(DocPages) || pages[0].name != "docs/en/formats.md" || pages[1].name != "docs/zh/formats.md" {
-		t.Errorf("pages = %d, want docs/en/formats.md and docs/zh/formats.md", len(pages))
+	if len(pages) != len(DocPages) || pages[0].name != "docs/public/en/formats.md" || pages[1].name != "docs/public/zh/formats.md" {
+		t.Errorf("pages = %d, want docs/public/en/formats.md and docs/public/zh/formats.md", len(pages))
 	}
 }
 

@@ -4,14 +4,14 @@ The agent evaluation suite in this directory is contributor tooling with fixed g
 
 ## Tasks
 
-Each task is a plain-text versioned YAML document (`version: 1` or `version: 2`) under `tools/agenteval/tasks/`, with unknown fields refused and deterministic round-trip encoding. Each also declares its workflow `family` and the `mcp_servers` it expects ([catalog](../../docs/en/agent-eval.md)):
+Each task is a plain-text versioned YAML document (`version: 1` or `version: 2`) under `tools/agenteval/tasks/`, with unknown fields refused and deterministic round-trip encoding. Each also declares its workflow `family` and the `mcp_servers` it expects ([catalog](../../docs/public/en/agent-eval.md)):
 
 | Task ID | Family | Goal | What the rubric grades |
 | --- | --- | --- | --- |
 | `platformer-level` | `create` | Build a platformer level | Valid `game.yaml` and `scenes/level1.scene.yaml`, `assetcheck.Check`, platforms from `player_spawn` to `goal` with no horizontal gap above `max_gap` and no vertical step above `max_rise`, `nsgo check`, and live MCP checks that holding the `right` action through `game_input_action` moves the player toward the goal over 60 fixed steps |
 | `add-enemy-type` | `create` | Add an enemy type | Valid `game.yaml` and `scenes/arena.scene.yaml`, `assetcheck.Check`, an enemy object (`prefab: enemy`, an `enemy` component or `tag: enemy`) carrying an `enemy` component, `nsgo check`, and live MCP checks that the `"enemy"`-tagged entity moves across 60 fixed steps |
 | `add-menu` | `create` | Add a menu | Valid `game.yaml`, `scenes/menu.scene.yaml` and `scenes/gameplay.scene.yaml`, `assetcheck.Check`, a visible screen-space layer with at least two buttons (`prefab: button` or a `button` component), `nsgo check`, and live MCP checks of `game_scenes_list` and `game_layers_list`, then a click on Play through `game_input_pointer` that must switch to `gameplay` |
-| `editor-workflow` | `editor` | Build the same menu through the editor workflow | The `add-menu` rubric; `checks.required_tools` declares `game_scenes_list`, `game_layers_list`, `scene_edit` and `game_check` ([catalog](../../docs/en/agent-eval.md)) |
+| `editor-workflow` | `editor` | Build the same menu through the editor workflow | The `add-menu` rubric; `checks.required_tools` declares `game_scenes_list`, `game_layers_list`, `scene_edit` and `game_check` ([catalog](../../docs/public/en/agent-eval.md)) |
 | `fix-stuck-jump` | `debug` | Fix a jump bug from a recorded replay | Valid `game.yaml`, `scenes/gap.scene.yaml` and `replays/stuck_jump.replay.yaml`, `assetcheck.Check`, gap & replay integrity (`replay_fix_valid`), `nsgo check`, and live `game_replay_play` showing the player lands on `platform_far` |
 | `balance-table` | `data` | Balance a weapon data table | Valid `game.yaml`, `scenes/arena.scene.yaml` and `data/weapons.yaml`, `assetcheck.Check`, row balance constraints (`balance_table_valid`), `nsgo check`, and live 60-step combat MCP check defeating `boss` |
 | `place-3d-props` | `3d` | Arrange 3D props in a `world3d` courtyard | Valid `game.yaml`, `scenes/courtyard.scene.yaml` and `levels/courtyard.gridmap.yaml`, `assetcheck.Check`, 3D prop bounds and non-overlap (`props_3d_valid`), `nsgo check`, and live MCP check for at least 4 `"prop"`-tagged entities |
@@ -30,7 +30,7 @@ Every task spreads 100 points across five criteria in `checks.weights`:
 4. **`builds_cleanly`** (15 pts): `go tool nsgo check` succeeds on the workspace against the checkout's root module.
 5. **`mcp_verify_passes`** (30 pts): a generated test boots the game headless under `nsgotest.Start`, calls live `game/mcp` tools through `nsgo/automation.Call`, and must report a pass; a clean exit without it scores nothing.
 
-The documents a task lists in `context_docs` and the repository's [Agent Skill](../../docs/en/agent-skill.md) (`skills/nsgo-game/SKILL.md` and `references/`) are not scored. They are copied next to the workspace for the agent, and a missing or empty doc or skill fails the run.
+The documents a task lists in `context_docs` and the repository's [Agent Skill](../../docs/public/en/agent-skill.md) (`skills/nsgo-game/SKILL.md` and `references/`) are not scored. They are copied next to the workspace for the agent, and a missing or empty doc or skill fails the run.
 
 `min_score` sets a task's passing score; when it is absent the threshold is 100, and an explicit `0` is kept.
 
@@ -56,7 +56,7 @@ Run some tasks or change the passing score:
 go run ./tools/agenteval -task platformer-level,add-menu -min-score 80
 ```
 
-Run every task several times, each in a fresh workspace, gate each task on a minimum pass rate (`-min-pass-rate`, default `1.0` or task `min_pass_rate`), diff against a previous report or `history.jsonl`, and save scrubbed failing-trial transcripts ([Agent Evaluation](../../docs/en/agent-eval.md)):
+Run every task several times, each in a fresh workspace, gate each task on a minimum pass rate (`-min-pass-rate`, default `1.0` or task `min_pass_rate`), diff against a previous report or `history.jsonl`, and save scrubbed failing-trial transcripts ([Agent Evaluation](../../docs/public/en/agent-eval.md)):
 
 ```sh
 go run ./tools/agenteval \
@@ -110,7 +110,7 @@ Environment variables passed to `-agent-cmd` (and `run_command` in `-mode=agent`
 - `AGENTEVAL_TASK_TITLE`: the task title.
 - `AGENTEVAL_PROMPT_FILE`: the Markdown prompt.
 - `AGENTEVAL_WORKSPACE`: the staged starter workspace.
-- `AGENTEVAL_CONTEXT_DIR`: the directory holding the copied context docs and skill at their repository paths, such as `docs/en/mcp.md` and `skills/nsgo-game/SKILL.md`.
+- `AGENTEVAL_CONTEXT_DIR`: the directory holding the copied context docs and skill at their repository paths, such as `docs/public/en/mcp.md` and `skills/nsgo-game/SKILL.md`.
 - `AGENTEVAL_SKILL_DIR`: the staged `skills/nsgo-game` directory.
 - `AGENTEVAL_SKILL_FILE`: the staged `skills/nsgo-game/SKILL.md` file.
 - `AGENTEVAL_MCP_CONFIG`: a ready-to-use `mcp.json` pointing at `go tool nsgo mcp`.

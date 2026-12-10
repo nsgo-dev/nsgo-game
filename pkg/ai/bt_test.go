@@ -325,7 +325,7 @@ func TestBehaviorTreeDecoratorsAndLeaves(t *testing.T) {
 }
 
 func TestBehaviorTreeCooldownDocsExampleSurvivesResetAndAdvancesOffTick(t *testing.T) {
-	// Exact behavior tree from docs/en/ai.md (#1586):
+	// Exact behavior tree from docs/public/en/ai.md (#1586):
 	//   Selector(
 	//     Guard(playerInRange, Sequence(
 	//       Cooldown(1500ms, Action(attackPlayer)),

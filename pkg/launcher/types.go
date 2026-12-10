@@ -722,7 +722,7 @@ type Options struct {
 	StartView View
 	// ConfigPath is the YAML file path for persisted launcher state; empty disables disk load/save.
 	ConfigPath string
-	// DocsDir optionally points to the repository's docs/ directory for reading live Markdown pages.
+	// DocsDir optionally points to the repository's docs/public directory for reading live Markdown pages.
 	DocsDir string
 	// RepoDir optionally points to a local nsgo-game checkout for running examples and discovering workspace projects.
 	RepoDir string

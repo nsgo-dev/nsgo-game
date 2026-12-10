@@ -336,7 +336,7 @@ func BenchmarkMarshalConfigYAML(b *testing.B) {
 	}
 }
 
-// docsYAML is the example in docs/en/particles.md and docs/zh/particles.md, kept here so the documented form stays canonical.
+// docsYAML is the example in docs/public/en/particles.md and docs/public/zh/particles.md, kept here so the documented form stays canonical.
 const docsYAML = `version: 1
 x: 160
 y: 120

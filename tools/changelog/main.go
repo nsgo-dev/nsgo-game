@@ -7,7 +7,7 @@
 //	go run ./tools/changelog notes [-max N] [-link URL] X.Y.Z
 //	go run ./tools/changelog bump X.Y.Z
 //
-// check validates the fragments; collect moves their bullets to the end of the matching "### Kind" subsections of Unreleased and deletes them; release collects them and turns Unreleased into the version's section above a fresh one. verify-release fails unless a tag of the version would ship everything it records: no fragment left in changelog.d, an empty Unreleased and a non-empty section for the version. notes prints the version's section, as release.yml publishes it, shortened to whole subsections and a link to the full section when it is longer than -max characters. bump rewrites the repository's release version files (README.md, .github/readme/README.*.md, apps/editor/nsgo.yaml, apps/launcher/nsgo.yaml, and template go.mod.tmpl pins) to X.Y.Z. It works on the repository the current directory is in.
+// check validates the fragments; collect moves their bullets to the end of the matching "### Kind" subsections of Unreleased and deletes them; release collects them and turns Unreleased into the version's section above a fresh one. verify-release fails unless a tag of the version would ship everything it records: no fragment left in changelog.d, an empty Unreleased and a non-empty section for the version. notes prints the version's section, as release.yml publishes it, shortened to whole subsections and a link to the full section when it is longer than -max characters. bump rewrites the repository's release version files (README.md, docs/readme/README.*.md, apps/editor/nsgo.yaml, apps/launcher/nsgo.yaml, and template go.mod.tmpl pins) to X.Y.Z. It works on the repository the current directory is in.
 package main
 
 import (
@@ -187,8 +187,7 @@ func rewriteReadmeVersion(version string) func(string) (string, int) {
 }
 
 func replaceVersionFiles(root, version string) (int, error) {
-	// docs/en/index.md and docs/zh/index.md follow main without a hardcoded release number (#1557),
-	// and the website names the latest release from the repository's Git tags (apps/website/plugins/release.ts).
+	// docs/public/en/index.md and docs/public/zh/index.md follow main without a hardcoded release number (#1557).
 	entries := []versionRewrite{
 		{path: "README.md", fn: rewriteReadmeVersion(version)},
 	}
@@ -200,7 +199,7 @@ func replaceVersionFiles(root, version string) (int, error) {
 		}})
 	}
 
-	readmeDir := filepath.Join(".github", "readme")
+	readmeDir := filepath.Join("docs", "readme")
 	readmeEntries, err := os.ReadDir(filepath.Join(root, readmeDir))
 	if err != nil {
 		return 0, err

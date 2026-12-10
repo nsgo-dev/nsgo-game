@@ -666,7 +666,7 @@ jobs:
           else
             go tool game size -kind ipa -budget tools/benchmarks/ios-ipa-budget.json -markdown "$ipa" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-      # Exercises the Steam depot build command documented in docs/en/steam.md without uploading to SteamPipe.
+      # Exercises the Steam depot build command documented in docs/public/en/steam.md without uploading to SteamPipe.
       - name: Build Cave Run's Steam desktop depots with game release
         if: ${{ !cancelled() }}
         run: |

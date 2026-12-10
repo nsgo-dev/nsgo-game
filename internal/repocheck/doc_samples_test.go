@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-// docSampleExcerptMarker marks a fenced Go block in docs/en or docs/zh as an
+// docSampleExcerptMarker marks a fenced Go block in docs/public/en or docs/public/zh as an
 // intentional pseudo-code or incomplete excerpt that must not compile under the
 // documentation sample checker.
 const docSampleExcerptMarker = "<!-- go: excerpt -->"
@@ -990,7 +990,7 @@ func checkDocPage(loader *docExportLoader, page string, content []byte) ([]strin
 }
 
 // normalizeGoBlockForParity tokenizes a Go code block without comments or
-// layout whitespace so docs/zh blocks can be compared against docs/en blocks.
+// layout whitespace so docs/public/zh blocks can be compared against docs/public/en blocks.
 // Import path string literals are preserved verbatim; other string literals are
 // normalized to a placeholder so Chinese guides may localize UI labels and log
 // messages while still catching any API, identifier, field, method, argument,
@@ -1049,18 +1049,18 @@ func normalizeGoBlockForParity(code string) string {
 	return strings.Join(toks, " ")
 }
 
-// TestDocGoSamplesTypeCheck extracts the Go code blocks of every docs/en page,
+// TestDocGoSamplesTypeCheck extracts the Go code blocks of every docs/public/en page,
 // assembles each page into one package, and type-checks it with go/types
 // against the current module and NSGo APIs.
 func TestDocGoSamplesTypeCheck(t *testing.T) {
 	loader := getDocExportLoader(t)
 
-	pages, err := filepath.Glob(filepath.Join("docs", "en", "*.md"))
+	pages, err := filepath.Glob(filepath.Join("docs", "public", "en", "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(pages) == 0 {
-		t.Fatal("no documentation pages under docs/en")
+		t.Fatal("no documentation pages under docs/public/en")
 	}
 	slices.Sort(pages)
 
@@ -1105,19 +1105,19 @@ func TestDocGoSamplesTypeCheck(t *testing.T) {
 	}
 }
 
-// TestDocGoSamplesZhMatchEn checks that every docs/zh page has the same Go code
-// blocks as its docs/en counterpart after stripping Go comments (and normalizing
+// TestDocGoSamplesZhMatchEn checks that every docs/public/zh page has the same Go code
+// blocks as its docs/public/en counterpart after stripping Go comments (and normalizing
 // non-import UI strings), so a fix to an English sample cannot leave a broken
 // translation behind.
 func TestDocGoSamplesZhMatchEn(t *testing.T) {
-	enPages, err := filepath.Glob(filepath.Join("docs", "en", "*.md"))
+	enPages, err := filepath.Glob(filepath.Join("docs", "public", "en", "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(enPages)
 	for _, enPath := range enPages {
 		name := filepath.Base(enPath)
-		zhPath := filepath.Join("docs", "zh", name)
+		zhPath := filepath.Join("docs", "public", "zh", name)
 
 		enData, err := os.ReadFile(enPath)
 		if err != nil {
@@ -1172,7 +1172,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 	}{
 		{
 			name: "core.EdgesAll undefined",
-			page: "docs/en/gameui.md",
+			page: "docs/public/en/gameui.md",
 			md: "```go\n" +
 				"menu := &gameui.Panel{Padding: core.EdgesAll(16)}\n" +
 				"```\n",
@@ -1180,7 +1180,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 		},
 		{
 			name: "core.RGB three arguments",
-			page: "docs/en/lights2d.md",
+			page: "docs/public/en/lights2d.md",
 			md: "```go\n" +
 				"torch := lights2d.NewLight(160, 120, 180, core.RGB(255, 196, 120))\n" +
 				"```\n",
@@ -1188,7 +1188,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 		},
 		{
 			name: "core.RGBA four arguments",
-			page: "docs/en/particles.md",
+			page: "docs/public/en/particles.md",
 			md: "```go\n" +
 				"_ = core.RGBA(0xff, 0xd1, 0x66, 0xff)\n" +
 				"```\n",
@@ -1196,7 +1196,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 		},
 		{
 			name: "core.Text called as function",
-			page: "docs/en/gameui.md",
+			page: "docs/public/en/gameui.md",
 			md: "```go\n" +
 				"return core.Text(cx, \"Blacksmith\")\n" +
 				"```\n",
@@ -1204,7 +1204,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 		},
 		{
 			name: "core.Bounds unknown fields",
-			page: "docs/en/input.md",
+			page: "docs/public/en/input.md",
 			md: "```go\n" +
 				"b := core.Bounds{X: 0, Y: 100, Width: 70, Height: 80}\n" +
 				"```\n",
@@ -1212,7 +1212,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 		},
 		{
 			name: "core.Bounds missing field X on typed return",
-			page: "docs/en/screen.md",
+			page: "docs/public/en/screen.md",
 			md: "```go\n" +
 				"vp := screen.Viewport{Width: 320, Height: 180}\n" +
 				"```\n\n" +
@@ -1224,7 +1224,7 @@ func TestDocGoSamplesCatchesIssue1562Errors(t *testing.T) {
 		},
 		{
 			name: "core.FontBold undefined",
-			page: "docs/en/text.md",
+			page: "docs/public/en/text.md",
 			md: "```go\n" +
 				"f := core.Font{Size: 14, Weight: core.FontBold}\n" +
 				"```\n",
@@ -1261,7 +1261,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 			"}\n" +
 			"_ = core.RGB(0x112233)\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1275,7 +1275,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 			"audio := customAudio()\n" +
 			"audio.PlayCustomSound()\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1288,7 +1288,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 		md := "```go\n" +
 			"core.DoesNotExist()\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1302,7 +1302,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 			"root := gameui.NewRoot(&gameui.Panel{})\n" +
 			"root.NoSuchMethod()\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1319,7 +1319,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 			"\tw.respawn()\n" +
 			"}\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1337,7 +1337,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 			"```go\n" +
 			"core.IntentionalPseudoCode()\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1351,7 +1351,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 			"```go\n" +
 			"_ = core.RGB(0x112233)\n" +
 			"```\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1362,7 +1362,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 
 	t.Run("dangling excerpt marker fails", func(t *testing.T) {
 		md := "<!-- go: excerpt -->\n\nSome prose instead of a Go block.\n"
-		failures, err := checkDocPage(loader, "docs/en/sample.md", []byte(md))
+		failures, err := checkDocPage(loader, "docs/public/en/sample.md", []byte(md))
 		if err != nil {
 			t.Fatalf("checkDocPage: %v", err)
 		}
@@ -1373,7 +1373,7 @@ func TestDocGoSamplesFiltering(t *testing.T) {
 }
 
 // TestDocGoSamplesParityNormalization checks comment stripping, localized UI
-// strings, exact import paths, and API drift detection for docs/zh parity.
+// strings, exact import paths, and API drift detection for docs/public/zh parity.
 func TestDocGoSamplesParityNormalization(t *testing.T) {
 	en := `// Draw the paused label
 menu := &gameui.Label{Text: "Paused"}`

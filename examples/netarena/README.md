@@ -2,13 +2,13 @@
 
 [中文文档](README.zh.md)
 
-NetArena is an end-to-end multiplayer example wired with [`gameserver.Host`](../../docs/en/gameserver.md#a-host-that-runs-a-match-per-room) and [`netplay`](../../docs/en/netplay.md). Players join rooms, steer around a 640×400 arena with `WASD` or the arrow keys, and race to collect energy orbs while the server runs one independent fixed-step match per room at run time.
+NetArena is an end-to-end multiplayer example wired with [`gameserver.Host`](../../docs/public/en/gameserver.md#a-host-that-runs-a-match-per-room) and [`netplay`](../../docs/public/en/netplay.md). Players join rooms, steer around a 640×400 arena with `WASD` or the arrow keys, and race to collect energy orbs while the server runs one independent fixed-step match per room at run time.
 
 ## Architecture
 
 - **`arena/`** — pure-Go simulation (`World`), binary wire protocol (`MsgJoin`, `MsgInput`, `MsgWelcome`, `MsgSnapshot`), transport-agnostic `Client`, `LoopbackServerTransport`, and `Server` wired over `gameserver.Host`, `gameserver.Rooms`, `gameserver.Runner`, and `gameserver.Guard`. No NSGo dependency.
 - **`cmd/server/`** — standalone dedicated server binary listening on WebSocket (`netplay.ListenWebSocket`) and/or UDP (`netplay.ListenUDPServer`), one `gameserver.Host` per transport, with optional `-metrics` (`/healthz`, `/readyz`, `/metrics`) and `-token-prefix` flags.
-- **`cmd/loadtest/`** — headless network load-test bot runner built with [`pkg/online/gameserver/loadtest`](../../docs/en/gameserver.md#network-load-testing), accompanied by `loadtest.yaml`, `loadtest-udp.yaml`, and recorded 16-client WebSocket and UDP reports in `reports/`.
+- **`cmd/loadtest/`** — headless network load-test bot runner built with [`pkg/online/gameserver/loadtest`](../../docs/public/en/gameserver.md#network-load-testing), accompanied by `loadtest.yaml`, `loadtest-udp.yaml`, and recorded 16-client WebSocket and UDP reports in `reports/`.
 - **Root package (`.` / `main.go`)** — playable NSGo client (`gameloop.Loop`, `input.Actions`, `core.Canvas`, native HUD) that connects to a server via `-ws` or runs an embedded loopback `gameserver.Host` when `-ws` is omitted.
 
 ## Running locally

@@ -1,0 +1,475 @@
+---
+title: resource
+description: 用 YAML 资源文件共享材质、曲线、渐变、主题等设置。
+group: 核心概念
+order: 27
+---
+
+`game/resource` 读写共享资源文件：多个场景和多处代码共用的数据各自保存在独立的 YAML 文件里，通过路径引用而不是重复书写。材质、曲线、渐变、动画片段、UI 主题、音频总线布局和物理材质都是资源文件。
+
+```go
+import "github.com/nsgo-dev/game/pkg/resource"
+```
+
+## 公共文件头
+
+每个资源文件都是一个 YAML 文档，开头是相同的几个字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `type` | 资源类型：`material`、`curve`、`gradient`、`animation`、`theme`、`busLayout`、`physicsMaterial`、`animgraph`、`sound`、`music`、`labelStyle`，或通过 `resource.RegisterKind` 注册的 `<插件>.<名称>` 插件类型（如 `dialoguekit.graph`）。 |
+| `version` | 模式版本，必须为 `1`。 |
+| `uid` | 可选的稳定 ID，文件改名或移动后保持不变，由 13 个字符组成，取自 `0`-`9` 和去掉 `i`、`l`、`o`、`u` 的 `a`-`z`。由 `go tool game index` 写入，见[稳定引用](project.md#稳定引用)。 |
+
+其后是该类型自己的字段。`Parse` 先读取文件头，遇到未知类型或 `1` 以外的版本时直接给出相应的错误信息，然后把整个文档解码成对应的 Go 类型（`*resource.Material`、`*resource.Curve` 等），并拒绝未知字段、多余的 YAML 文档和越界的值。`Encode` 先写文件头，其余字段按固定顺序写出，省略取默认值的字段，因此它写出的文件读回后再编码得到的字节完全相同，diff 里只会出现真正改动的部分。
+
+文件名不受限制；采用 `<名称>.<类型>.yaml` 的形式（例如 `stone.material.yaml`）能让目录保持清晰。
+
+## 类型
+
+### material
+
+描述表面如何绘制。2D 精灵使用 `opacity` 和 `blend`；3D 渲染器还会读取 PBR 字段。
+
+```yaml
+type: material
+version: 1
+name: Stone
+baseColor: '#8a8f99'
+texture: textures/stone.png
+opacity: 0.75
+blend: multiply
+roughness: 0.9
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `name` | | 可选的显示名称。 |
+| `baseColor` | 白色 | CSS 颜色。 |
+| `texture` | | 从项目根目录起、以斜杠分隔的图片路径。 |
+| `procedural` | | 按规格生成、而不是从图片读取的基础色纹理（见[程序化纹理](#程序化纹理)）。不能与 `texture` 或 `shader` 同时设置。 |
+| `opacity` | `1` | 与使用该材质绘制的内容的 alpha 相乘，取值 `0` 到 `1`。 |
+| `blend` | `sourceOver` | 驼峰形式的画布合成操作，例如 `multiply`、`screen` 或 `lighter`（见 `resource.BlendModes`）。在 3D 中，`scenemodel` 在透明通道中绘制 `lighter`（加法）、`multiply` 与 `screen`，其他模式按透明混合绘制（见 [scenemodel](scenemodel.md)）。 |
+| `metallic` | `0` | PBR 金属度，取值 `0` 到 `1`。 |
+| `clearcoat` | `0` | 清漆层强度（`KHR_materials_clearcoat`），取值 `0` 到 `1`；`0` 关闭清漆层。 |
+| `clearcoatRoughness` | `0` | 清漆层的感知粗糙度，取值 `0` 到 `1`。 |
+| `roughness` | `1` | PBR 粗糙度，取值 `0` 到 `1`。 |
+| `transmission` | `0` | 透过表面的光的比例，取值 `0` 到 `1`（Blender Principled BSDF 的 *Transmission Weight*）。 |
+| `ior` | `0` | 折射率；`0` 表示默认值 `1.5`，其他取值必须是不小于 `1` 的有限数（Blender Principled BSDF 的 *IOR*）。 |
+| `emissive` | | 表面自发光的 CSS 颜色。 |
+| `doubleSided`、`unlit` | `false` | 绘制背面；不受光照影响（在 `scenemodel` 中等价于 `shading: unlit`：以带纹理的基础色加自发光色绘制，保留雾效、曝光与色调映射，并仍按 `castShadow` 投射阴影）。 |
+
+### curve
+
+随时间变化的数值，例如缓动或粒子在生命周期内的大小。关键帧按 `time` 严格递增排列，`interp` 决定从当前关键帧到下一个关键帧的过渡方式：`linear`（默认）、`step`、`smooth`、`bezier`（由可选的 `[dt, dv]` `out` 手柄与下一关键帧的 `in` 手柄控制的三次贝塞尔曲线，要求时间单调），或具名缓动曲线（`sine`、`quad`、`cubic`、`expo`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 组合，例如 `back_out` 或 `expo_out`）。`resource.Interps()` 返回全部支持的值，`Interp.Eval(t)` 在 `[0, 1]` 上求值，`EvalBezierSegment` 负责贝塞尔手柄求值。
+
+```yaml
+type: curve
+version: 1
+name: Jump height
+keys:
+  - time: 0
+    value: 0
+    interp: smooth
+  - time: 0.5
+    value: 1
+  - time: 1
+    value: 0
+```
+
+`Curve.Eval(t)` 返回 `t` 处的值。可将 `extrapolate` 设为 `constant`（默认）、`linear`、`cycle`、`cycleOffset` 或 `pingPong`，让数值关键帧在范围外继续；`cycleOffset` 每次重复累加首尾差值，`pingPong` 交替改变方向。数值动画轨道也支持此字段，帧轨道和颜色轨道保持端点值。它的方法值可以直接用作 `tween.EaseFunc`。
+
+### gradient
+
+按 `0` 到 `1` 的偏移排列的颜色，偏移不递减；同一偏移上的两个色标形成硬边。
+
+```yaml
+type: gradient
+version: 1
+stops:
+  - offset: 0
+    color: '#ffcc66'
+  - offset: 1
+    color: '#331a4d'
+```
+
+`Gradient.At(t)` 混合 `t` 两侧的颜色，`Gradient.CoreStops()` 返回可用于画布渐变的 `core.GradientStop`。
+
+### animation
+
+由属性轨道组成的动画片段，关键帧时间从 `0` 到 `length` 秒。`target` 指定轨道驱动的对象，由 [animclip](animclip.md) 或 [cutscene](cutscene.md) 播放时即场景中对象的 ID（为空时即播放该片段的对象）；每个 target 与 property 的组合只有一条轨道。每条轨道在数值关键帧 `keys`（`time`、`value`、可选 `interp` 及可选贝塞尔 `in`/`out` `[dt, dv]` 手柄）、离散精灵帧 `frames`（`time`、`frame`）或 RGBA 颜色关键帧 `colors`（`time`、CSS `color` 与可选非贝塞尔 `interp`）中三选一；数值轨道可以添加 `noise`，其中 `amplitude` 与 `frequency` 为正数，`seed` 可选，`octaves` 范围为 `0` 到 `8`。噪声是按片段时间计算的带种子分形单纯形噪声并叠加到关键帧值上，`octaves: 0` 表示一层，在 `Seek` 中保持纯函数，循环片段每次循环都会从噪声起点重新开始；`frames` 按时间步进切换图集帧名且不做插值，用于 `sprite.frame` 逐帧动画轨道，`colors` 按通道插值驱动 `tint`、`FieldColor` 组件、`light.color`、`material.baseColor` 与 `material.emissive` 轨道。内置的 3D 材质属性还包括数值轨道 `material.opacity`（`0` 到 `1`）、`material.metallic`（`0` 到 `1`）、`material.roughness`（`0` 到 `1`）与 `material.emissiveStrength`（`>= 0`），以及 `alpha`（`0` 到 `1`）。`events` 是按不递减 `time` 排列的具名提示点，可附带仅含标量值（字符串、数值或布尔）的 `args`；`sounds` 按时间触发项目相对路径的音效资源（`time`、`sound`）；`clips` 按时间在目标上启动嵌套动画片段（`time`、可选 `target`、`clip`）。
+
+3D 相机对象可在动画轨道中使用数值属性 `camera.fov`、`camera.orthoHeight`、`camera.near` 与 `camera.far`。
+
+```yaml
+type: animation
+version: 1
+name: Torch flicker
+length: 1.5
+loop: true
+tracks:
+  - target: flame
+    property: alpha
+    keys:
+      - time: 0
+        value: 1
+      - time: 0.75
+        value: 0.6
+        interp: smooth
+      - time: 1.5
+        value: 1
+  - property: tint
+    colors:
+      - time: 0
+        color: '#ffffff'
+      - time: 0.05
+        color: '#ff4040'
+      - time: 0.2
+        color: '#ffffff'
+  - property: sprite.frame
+    frames:
+      - time: 0
+        frame: torch_0
+      - time: 0.75
+        frame: torch_1
+events:
+  - time: 0.75
+    name: flare
+    args:
+      intensity: 2
+sounds:
+  - time: 0.75
+    sound: sounds/flare.sound.yaml
+clips:
+  - time: 0.75
+    target: embers
+    clip: anims/ember_burst.animation.yaml
+```
+
+`Animation.Sample(t, set)` 先把 `t` 循环或钳制到片段范围内（`ClipTime`），再按每条数值轨道的 `extrapolate` 模式求值，以 target、property 和值调用 `set`；`Animation.SampleFrames(t, set)` 对离散帧轨道做同样处理（`Track.IsFrameTrack`、`Track.EvalFrame`）；`Animation.SampleColors(t, set)` 对颜色轨道做同样处理（`Track.IsColorTrack`、`Track.EvalColor`）。[animclip](animclip.md) 在场景对象上播放片段，并按已注册的组件类型检查其属性；[编辑器的动画面板](editor.md#动画编辑器)用于打关键帧和保存片段。
+
+### theme
+
+`gameui` 主题。所有字段都是可选的，`Theme.Apply(base)` 只替换文件中设置了的字段，因此一个文件可以只改 `gameui.DefaultTheme()` 的几种颜色。
+
+```yaml
+type: theme
+version: 1
+colors:
+  panelBackground: '#10141c'
+  accent: '#f97316'
+padding: 10
+font:
+  family: Inter
+  size: 18
+  weight: semibold
+```
+
+`colors` 中每个键对应 `gameui.Theme` 的一种颜色（`panelBackground`、`panelBorder`、`background`、`hover`、`active`、`focusedBorder`、`disabled`、`border`、`text`、`disabledText`、`mutedText`、`accent`、`accentHover`、`accentActive`、`track`）。尺寸字段是 `padding`、`cornerRadius`、`borderWidth` 和 `focusWidth`，`font.weight` 取 `light`、`normal`、`medium`、`semibold` 或 `bold`。可选的默认文本效果字段包括 `outline`、`outlineColor`、`shadow`（`x`、`y`）、`shadowColor`、`shadowBlur`、`underline` 与 `strike`，`Theme.Apply` 会将它们写入 `gameui.Theme.TextEffects`。
+
+`styleBoxes` 定义具名边框，`types` 为 `button`、`label`、`panel`、`toggle`、`slider`、`list`、`progress_bar` 与 `text_field` 类型提供逐状态外观（`normal`、`hover`、`pressed`、`disabled`，以及只接受 `box` 的 `focus`），`variations` 通过 `base` 定义扩展某个类型或另一个变体的具名样式。它们会转换为 `gameui.Theme.Styles`，按 [gameui](gameui.md#主题样式) 所述规则解析。
+
+```yaml
+styleBoxes:
+  button_normal: {kind: flat, fill: '#2b3a2e', border: {width: 2, color: '#5d7a52', bottom: 4}, radius: 6, shadow: {color: '#00000080', size: 2, offset: {y: 3}}}
+  button_hover: {kind: flat, fill: '#36493a', border: {width: 2, color: '#86a874'}, radius: 6}
+  button_danger: {kind: flat, fill: '#7a2b2b', radius: 6, corners: {bottomLeft: 0}}
+  dialog: {kind: image, image: ui/dialog.png, expand: {top: 4, bottom: 4}}
+  rule: {kind: line, color: '#5d7a52', thickness: 2}
+types:
+  button:
+    normal: {box: button_normal, textColor: '#e8f0e0'}
+    hover: {box: button_hover}
+    pressed: {box: button_hover, offset: {y: 1}}
+    disabled: {textColor: '#7a857a'}
+    font: {family: Forest Sans, size: 18}
+  panel: {normal: {box: dialog}}
+variations:
+  danger_button: {base: button, normal: {box: button_danger}}
+  title: {base: label, font: {size: 32, weight: bold}}
+```
+
+`flat` 边框接受 `fill`、`border`（`width` 与 `color`，`top`、`right`、`bottom`、`left` 可单独覆盖某一边的宽度）、`radius`、`corners`（`topLeft`、`topRight`、`bottomRight`、`bottomLeft` 可单独覆盖某个角的半径）与 `shadow`（`color`、`size`、`offset`）；`image` 边框接受 `image`，即项目相对路径，九宫格边距来自该图像的导入 sidecar；`line` 边框接受 `color`、`thickness` 与 `vertical`。所有类型都接受 `expand`（`top`、`right`、`bottom`、`left`）。加载时会拒绝属于其他类型的字段、指向不存在边框的 `box`、`gameui.StyleTypes()` 以外的类型、与类型同名的变体，以及基础链最终不落到某个类型上的变体。`Theme.ApplyWithImages(base, images)` 通过 `images` 加载图像边框，`images` 返回该图像的 `gameui.NineSlice`；`Theme.Apply` 会略过图像边框。每个类型和变体会替换 `base` 主题 `Styles` 中的同名项。
+
+屏幕文件在 `theme` 中指定主题，在节点的 `variation` 中指定变体（见 [gameui](gameui.md#主题与变体)）。`Library.Theme(path)` 加载主题，`resource.ScreenThemes(lib, base, images)` 返回用于 `gameui.ScreenBuildOptions.Themes` 的加载函数，把主题叠加在 `base`（为 nil 时为屏幕默认主题）之上，并通过 `Theme.WithReload` 监听 `lib.Revision()`，让已构建的屏幕与 `Panel.Theme` 子树在热重载时自动更新外观。
+
+### labelStyle
+
+供多个标签共享的可复用文本外观资源：字体族、字号、字重、斜体、颜色以及文本效果（`outline`、`outlineColor`、`shadow`、`shadowColor`、`shadowBlur`、`underline`、`strike`）。
+
+```yaml
+type: labelStyle
+version: 1
+name: HUD Title
+font: Inter
+size: 20
+weight: bold
+color: '#ffffff'
+outline: 2
+outlineColor: '#000000'
+shadow:
+  x: 1
+  "y": 2
+shadowColor: '#00000088'
+shadowBlur: 1
+underline: true
+```
+
+`font` 是字体族名称，与主题中的相同：系统字体族，或应用通过 `nsgo.Fonts` 或 `Scope.RegisterFont` 注册的字体文件的字体族。它不是文件路径；路径不对应任何字体族，标签会使用默认字体，因此当 `font` 看起来像路径时（含有 `/` 或 `\`，或以 `.ttf` 等字体文件扩展名结尾），`game check` 会给出警告。`game check` 也会报告无法加载的 `*.labelstyle.yaml` 文件。
+
+`LabelStyle.Effects()` 返回 `text.TextEffects`，`LabelStyle.ApplyLabel(label)` 将已设置的字段应用到 `*gameui.Label`，`LabelStyle.PlatformStyle(base)` 将其合并到 `text.PlatformStyle`。`Library.LabelStyle(path)` 按路径加载并共享单个 `*LabelStyle`，热重载时原地更新所有持有者。
+
+### busLayout
+
+`sound.Mixer` 使用的音频总线及每条总线上的效果链。每个效果条目必须且只能设置一个效果：
+
+- 滤波器：`lowPass`、`highPass`（`cutoffHz`、`q`），`bandPass`、`notch`（`hz`、`q`），`peakingEq`、`lowShelf`、`highShelf`（`hz`、`gainDb`、`q`），以及 `eq`（`bands`，每个频带含 `hz`、`gainDb`、可选 `q` 以及可选 `kind`：`peaking`、`lowShelf` 或 `highShelf`）。
+- 动态：`compressor`（`thresholdDb`、大于 1 的 `ratio`、`attackMs`、`releaseMs` 及可选的侧链总线名 `sidechain`，不存在或形成环路时会被拒绝）与 `limiter`（`ceilingDb` 以及启用前瞻真峰值限制器的可选 `releaseMs`）。
+- 失真与摆位：`distortion`（`shape` 取 `clip`、`tanh` 或 `fold`，另有 `driveDb` 与 `mix`），`panner`（`pan` 从 -1 到 1），`stereoWidth`（`width` 从 0 到 4）。
+- 调制与移调：`chorus`（`rateHz`、`depthMs`、`mix`），`phaser`（`rateHz`、`mix`、最高 0.9 的 `feedback`），`pitchShift`（`semitones` 从 -48 到 48）。
+- 实用：`delay`（`seconds`、`feedback`、`wet`）、`reverb`（`roomSize`、`damping`、`wet`）、`gain`（`factor`）与 `bitcrush`（`bits`、`downsample`）。
+- 插件效果：`custom`（`type` 使用经 `sound.RegisterEffect` 注册的 `<插件>.<名称>`，可选自由格式 `params`）。校验阶段会调用已注册的效果工厂，缺失插件或参数非法都会在加载时连同字段路径一起报错；`Encode` 会按字节序排序写出 `params` 键。
+
+```yaml
+type: busLayout
+version: 1
+buses:
+  - name: music
+    effects:
+      - lowPass:
+          cutoffHz: 8000
+  - name: effects
+    effects:
+      - reverb:
+          roomSize: 0.5
+          wet: 0.2
+```
+
+`BusLayout.Apply(mixer)` 用 `SetGroupEffects` 设置每条总线的效果链；没有效果的总线会清空其效果链。`BusLayout.ApplySoftware(softwareMixer)` 将有状态效果链（含侧链压缩器与前瞻限制器）安装到 `sound.SoftwareMixer`。音量仍由玩家自己的设置决定。
+
+### music
+
+自适应音乐曲目（`*.music.yaml`），包含速度（`bpm`）、拍号（`beatsPerBar`）、命名片段 `clips`（单个 `source` 或多条同步 `stems`，可选 `loop` 与 `next`）、切换表 `transitions`（`from` 片段名或 `"*"`、`to`、`at: immediate | beat | bar | clipEnd`、`fadeOut`、`fadeIn` 与可选过门 `via`）以及可选播放列表 `playlist`（`order: linear | sequential | shuffle`、`crossfade`、`seed`）。
+
+```yaml
+type: music
+version: 1
+name: Dungeon
+bpm: 120
+beatsPerBar: 4
+clips:
+  - name: explore
+    source: music/explore.wav
+    loop: true
+  - name: combat
+    stems:
+      - music/drums.wav
+      - music/lead.wav
+    loop: true
+  - name: sting
+    source: music/sting.wav
+    next: combat
+transitions:
+  - from: explore
+    to: combat
+    at: bar
+    fadeOut: 0.5
+    via: sting
+  - from: '*'
+    to: explore
+    at: clipEnd
+    fadeIn: 1
+```
+
+`Library.Music(path)` 按路径加载并共享单个 `*Music`。`*Music` 通过 `Music.MusicPiece()` 实现 `sound.MusicPieceSource`，可直接传给 `sound.Mixer.Interactive`。所有 `source` 与 `stems` 路径都会由 `game check` 检查，并在 `game mv` 和 `game index` 移动音频文件时自动改写。
+
+### physicsMaterial
+
+2D 与 3D 刚体的表面属性：`friction`、`restitution`（`0` 到 `1`）、`linearDamping` 和 `angularDamping`。`PhysicsMaterial.ApplyTo(body)` 把文件中设置的字段写入 `physics.RigidBody`，`PhysicsMaterial.ApplyTo3D(body)` 将其写入 `physics3d.Body`，未设置的字段保持不变。`Library.PhysicsMaterial(path)` 按路径加载并共享单个 `*PhysicsMaterial`，同时实现 `sceneformat.PhysicsMaterialResolver` 供场景物理组件引用。
+
+```yaml
+type: physicsMaterial
+version: 1
+friction: 0.02
+restitution: 0.1
+```
+
+### animgraph
+
+3D 动画图资源（`*.animgraph.yaml`），描述面向 glTF 模型的类型化参数（`float`、`bool`、`trigger`）、有序动画层（`machine`、`oneShot`、`clip`、`blend1d`、`blend2d`、`blend`、`add`）、可选的 `timeScale` / `timeSeek` 时间修改器，以及按骨骼名称配置的遮罩（`branch` 与按骨骼覆写的 `bones`）。使用 `anim3d.LoadGraph(lib, path, doc)` 加载并驱动（参见 [anim3d](anim3d.md)）；`Library.AnimGraph(path)` 加载解析后的 `*AnimGraph`，`Library.Source(path)` 提供原始字节以便报告精确的文件与行号。
+
+```yaml
+type: animgraph
+version: 1
+name: Hero
+model: models/hero.glb
+params:
+  - name: speed
+    type: float
+  - name: airborne
+    type: bool
+  - name: attack
+    type: trigger
+root:
+  layers:
+    - name: base
+      machine:
+        entry: locomotion
+        states:
+          - name: locomotion
+            blend1d:
+              param: speed
+              samples:
+                - at: 0
+                  clip: Idle
+                - at: 2
+                  clip: Walk
+                - at: 6
+                  clip: Run
+          - name: jump
+            clip: Jump
+        transitions:
+          - from: locomotion
+            to: jump
+            when: airborne
+            xfade: 0.12
+    - name: upper
+      oneShot:
+        clip: Slash
+        fire: attack
+        fadeIn: 0.1
+        fadeOut: 0.2
+      mask:
+        branch: Spine
+        weight: 1
+      mode: override
+```
+
+## 用 Library 共享资源
+
+`Library` 按以斜杠分隔的路径（例如 `materials/stone.material.yaml`）从 `fs.FS` 加载资源文件，每个路径只保留一个值：对同一路径的每次 `Load` 都返回同一个指针，因此使用该文件的所有场景和代码持有的是同一个值。
+
+```go
+lib := resource.NewLibrary(os.DirFS("project"))
+
+stone, err := lib.Material("materials/stone.material.yaml")
+jump, err := resource.LoadAs[*resource.Curve](lib, "curves/jump.curve.yaml")
+```
+
+`Library.Reload(path, data)` 解析新内容并原地复制到已加载的值中，所有持有者都能看到修改。无法解析或改变了类型的文件会保留上一个有效值并返回错误。`Library.Revision()` 统计成功重载的次数，供从资源派生值的代码判断何时需要重新派生，例如用 `Theme.Apply` 生成的 `gameui.Theme`。请在读取资源的 goroutine（通常是引擎的 goroutine）上调用 `Reload`。
+
+`Library.Load` 在锁外读取并解析文件，因此不同路径的并发加载可以并行执行，而同一路径的并发加载只会解析一次并共享同一指针。要卸载不再使用的文件，调用 `Library.Release(path)`：它会立刻驱逐直接加载的条目并返回 `true`，下次 `Load` 会重新解析文件，重新加载前 `Reload` 会忽略该路径。资源组（`assets.Group.AddResource`）会在引擎 goroutine 之外读取和解析资源文件，回到引擎 goroutine 后存入 `Library` 并增加引用计数（`Library.Retain`）；`Group.Release` 会调用 `Release`，当不再有任何资源组持有且没有直接 `Load` 占用时，该路径便从缓存中移除。
+
+如果只想为单个对象修改共享资源而不影响其他持有者（例如让单个敌人的材质闪红或调整某个刚体的摩擦系数），调用 `resource.Clone(r)`。`Clone` 返回不共享任何切片、映射或嵌套指针的深拷贝，并保留 `Header.UID`，以便工具仍能识别源文件。
+
+## 场景中的材质
+
+`sceneformat` 的对象通过 `material` 按路径引用材质文件，并可设置 `localMaterial: true`（`ObjectDoc.LocalMaterial`，也可通过 `ObjectOverride.LocalMaterial` 覆写），让 `Build` 为该对象克隆一份独立材质：
+
+```yaml
+objects:
+  - id: wall
+    sprite:
+      atlas: cave_tiles
+      frame: "1"
+    material: materials/stone.material.yaml
+  - id: enemy
+    sprite:
+      atlas: actors
+      frame: slime
+    material: materials/enemy.material.yaml
+    localMaterial: true
+```
+
+`sceneformat.Build` 通过实现了 `sceneformat.MaterialResolver` 的解析器解析它；`Library` 实现了该接口，因此解析器可以把它与图集一起嵌入：
+
+```go
+type resolver struct {
+	sceneformat.AtlasMap
+	*resource.Library
+}
+
+cave, err := sceneformat.Build(caveDoc, resolver{atlases, lib})
+keep, err := sceneformat.Build(keepDoc, resolver{atlases, lib})
+```
+
+对象的精灵以自身 alpha 乘以材质的 opacity 绘制，并使用材质的混合模式。`BuiltScene.Draw` 会先把材质的当前状态复制到精灵上（`SyncMaterials`），因此文件重载后两个场景都会绘制出修改后的效果。对于设置了 `localMaterial: true` 的对象，`SyncMaterials` 会把热重载带来的改动合并到对象尚未修改的字段中，同时保留每个实例自己的改动。
+
+## 编辑时重载
+
+开发期间，`hotreload.Watcher.WatchResources` 监视其目录下的所有 `.yaml` 和 `.yml` 文件，并在引擎 goroutine 上把库已加载且发生变化的文件交给 `Library.Reload`。监视器的目录必须是库的根目录，路径才能对应：
+
+```go
+lib := resource.NewLibrary(os.DirFS(root))
+w := hotreload.NewWatcher(cx, root)
+w.WatchResources(lib, func(path string, err error) {
+	if err != nil {
+		log.Printf("reload %s: %v", path, err)
+	}
+})
+```
+
+在发布构建（`-tags release`）中 `WatchResources` 不做任何事。
+
+### 着色器材质
+
+将 `shader` 设置为项目相对的 `.wgsl` 或 `.kage` 文件，并使用 `params.float`、`params.vec2`、`params.vec3`、`params.vec4`、`params.color` 与 `params.texture` 提供类型化 uniform 值。着色器材质不能设置内置表面字段（`texture`、`procedural`、`metallic`、`clearcoat`、`clearcoatRoughness`、`roughness`、`transmission`、`ior`、`emissive`、`unlit`、各类贴图、`vertexColors`、`shading`、`toon`、`outline`、`rim`、`backlight` 与 `anisotropy`），`params` 也必须与 `shader` 一起使用。每个参数名（即 uniform 名）只能出现在一个映射中，数值必须是有限数，映射按键名排序写出。`scenemodel` 会加载、编译检查并通过 `render3d.CustomMaterial` 绘制着色器材质（见 [scenemodel](scenemodel.md#自定义着色器材质)）。
+
+### 程序化纹理
+
+`procedural` 直接在材质文件里描述材质的基础色纹理，所以棋盘格地面、渐变背景或带噪点的石墙都不需要图片。`scenemodel` 在构建场景时生成它，并像文件纹理一样按材质的 `filter`、`repeat` 与 `uv` 采样。
+
+```yaml
+type: material
+version: 1
+name: Floor
+roughness: 0.8
+procedural:
+  kind: checker
+  scale: 8
+  colors: ['#d8d8d8', '#3a3a3a']
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `kind` | | `checker`、`gradient` 或 `noise`。 |
+| `size` | `256` | 宽和高的像素数，`16` 到 `2048` 之间的 2 的幂。 |
+| `scale` | checker 为 `8`，noise 为 `4` | checker：每边的格子数，必须是能整除 `size` 的整数。noise：整张纹理上的基础频率，大于 `0`。gradient 不接受 scale。 |
+| `colors` | | sRGB 的 CSS 颜色。checker 恰好两个；gradient 和 noise 为两到八个色标，沿色带均匀分布。 |
+| `seed` | `0` | 仅 noise：选择图案。 |
+| `octaves` | `4` | 仅 noise：噪声层数，`1` 到 `8`。 |
+| `direction` | `horizontal` | 仅 gradient：`horizontal`、`vertical` 或 `radial`（从中心向外）。 |
+
+gradient 和 noise 在线性光中混合相邻色标，alpha 按原值混合。noise 是由 `random.NewNoise(seed)` 生成的分形 simplex 噪声，并处理成跨纹理边缘连续重复，所以 `repeat: true` 时看不到接缝。同一规格在所有平台上生成逐字节相同的像素（`proctex.Generate`），填入默认值后规格相同的材质共享同一张纹理。
+
+### 3D 材质贴图与模式
+
+材质资源支持可选的 `normalMap`、`ormMap`（或单独的 `metallicMap` 与 `roughnessMap`）、`emissiveMap`、`alpha`、`cull`、`depth`、`uv`、`filter`、`repeat`、`vertexColors`、`shading`、`toon`、`outline`、`rim`、`backlight` 与 `anisotropy` 字段。纹理路径必须相对于项目根目录，并在 `resource.Parse` 时校验。`rim` 接受取值 `[0, 1]` 的 `amount` 与 `tint`（0 为白色、1 按基础色着色）；`backlight` 接受 CSS `color`（sRGB 转为线性光）和可选的非负 `strength`（默认 1）；`anisotropy` 接受取值 `[-1, 1]` 的 `strength` 和有限弧度值 `rotation`（按 `KHR_materials_anisotropy` 在表面切平面内旋转切线方向）。`outline` 独立于 `shading` 配置反向外壳轮廓线：`color` 为 sRGB CSS 颜色（默认为 `#000000`，alpha 为 0 时关闭轮廓），`width` 为大于 0 的有限数，`space` 取 `screen`（默认，按渲染目标高度计算的像素宽度）或 `world`（世界单位宽度）。`scenemodel` 会把 `clearcoat`、`clearcoatRoughness`、各类贴图、`blend`（`lighter`、`multiply` 与 `screen`）、`alpha.mode`、`alpha.cutoff`、`cull`、`depth`、`filter`、`repeat`、`uv.scale`、`uv.offset`、`uv.triplanar`、`unlit`、`shading: unlit`、`shading: toon`、`toon`、`outline`、`rim`、`backlight` 与 `anisotropy` 映射到它构建并绘制的材质上（见 [scenemodel](scenemodel.md)）：`scenemodel.Renderer` 会采样 `normalMap`（及其 `scale`，在光照着色中通过顶点切线或对象空间三平面混合应用）、`ormMap`、`metallicMap` 与 `roughnessMap`（合成为一张金属度-粗糙度贴图）以及 `emissiveMap`，在受光部件上着色清漆 GGX 层，各种光源（包括面光源）都会照到它（光照贴图和透射部件忽略清漆层；清漆层保持几何法线，`normalMap` 不会扰动它），在光照通道中着色 `rim`、`backlight` 与 `anisotropy`，以卡通着色绘制 `shading: toon`（漫反射分为 `toon.bands` 级色阶，取 2 到 8，0 表示 3，并叠加强度为 `toon.rim` 的菲涅耳边缘光），并以反向外壳通道绘制 `outline`；金属度-粗糙度的值会乘以 `metallic` 与 `roughness`，因此要让 `metallicMap` 或 `ormMap` 生效需设置 `metallic`（通常为 `1`）；`ormMap` 不能与 `metallicMap` 或 `roughnessMap` 同时使用，`resource.Parse` 会拒绝这种组合。`scenemodel.Renderer` 还会在受光照的表面上绘制 `transmission` 与 `ior`，透过表面显示其后的场景（见 [scenemodel](scenemodel.md)）。`vertexColors: true` 让 CSG 对象绘制其 `csg.mesh` 操作数带入的 glTF `COLOR_0`，乘到基础色和 alpha 上（其他面为白色）；glTF 模型的 `COLOR_0` 无论是否设置都会绘制，基本形体没有顶点颜色（见 [scenemodel](scenemodel.md)）。`alpha.mode` 支持 `opaque`（忽略 alpha，即使 `opacity` 小于 1 也按不透明绘制）、`cutout`（在不透明写深管线上丢弃 alpha 低于 `alpha.cutoff` 的像素，默认 `0.5`）、`hash`（在不透明写深管线上按确定性的屏幕空间哈希阈值抖动镂空）和 `blend`（即使 `opacity: 1` 也与背景透明混合，使纹理 alpha 生效）；省略 `alpha.mode` 时，3D 材质默认不透明，仅当 `baseColor` 的 alpha 乘以 `opacity` 小于 1 时启用混合。`alpha.cutoff` 在非 `cutout` 模式下会被忽略。`shading` 支持 `pbr`、`unlit` 和 `toon`。
+
+将 `uv.triplanar` 设为 `true` 时，材质的纹理会在对象空间沿三个坐标平面（YZ、XZ、XY）做盒式投影而不再读取网格 UV，因此对象移动或旋转时纹理会牢牢贴附在表面上，且在 CSG 并集的接缝处保持连续。三个平面的采样使用对象空间法线归一化后的 `pow(abs(n), 4)` 权重混合，与地形三平面投影公式一致（法线贴图在对象空间中采用 Whiteout 混合）。在每个投影平面上，`uv.scale` 表示每米对象空间的重复次数（未设置的 `[0, 0]` 默认为 `[1, 1]`），`uv.offset` 在缩放之后相加。三平面投影适用于 `scenemodel.Renderer` 的光照、线性、无光照、卡通、透射、辅助、SSAO 深度裁切、SSR 与轮廓线着色器（含回退与顶点色变体），但不适用于带烘焙光照贴图的部件（这些部件仍按网格 UV 采样）。
+
+## 插件资源类型
+
+插件可以通过 `resource.RegisterKind`（或声明式地在 `gameplugin.Plugin.ResourceKinds` 中配置并经由 `gameplugin.Install` 安装）注册自定义资源类型。注册的类型必须采用 `<插件>.<名称>` 命名空间格式（如 `dialoguekit.graph`），不可覆盖内置类型，且构造函数返回一个指向内嵌 `resource.Header`（带 `` `yaml:",inline"` `` 标签）结构体的指针：
+
+```go
+type DialogueGraph struct {
+	resource.Header `yaml:",inline"`
+	Entry           string `yaml:"entry"`
+}
+
+func (g *DialogueGraph) Kind() resource.Kind { return "dialoguekit.graph" }
+
+func (g *DialogueGraph) Validate() error {
+	return g.Header.Validate("dialoguekit.graph")
+}
+
+func registerDialogueKind() error {
+	return resource.RegisterKind(resource.KindSpec{
+		Kind: "dialoguekit.graph",
+		New:  func(h resource.Header) resource.Resource { return &DialogueGraph{Header: h} },
+	})
+}
+```
+
+注册完成后，`resource.New`、`resource.Parse`、`resource.ParseAs`、`resource.Encode`、`resource.Clone`、`Library.Load`、`resource.LoadAs`、`Library.Reload`、`Library.Retain`、`Library.Release` 以及 `assets.Group.AddResource` / `assets.GroupResource` 均支持该插件类型，并遵循与内置资源一致的严格 YAML 解码（拒绝未知字段）、`version: 1` 与 `uid` 校验规则。若文件使用的 `<插件>.<名称>` 类型尚未注册，加载错误会同时指出缺失的类型名与插件前缀。

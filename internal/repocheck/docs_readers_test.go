@@ -52,6 +52,7 @@ var docsNonReaders = map[string]string{
 	"pkg/gameui/gamewidget/multiline_label_test.go": "writes German and Japanese dialogue box screenshots under docs/screenshots/text-wrapping when NSGO_WRITE_SCREENSHOTS=1, never reads repository documentation",
 	"pkg/particles/gpusim3d_screenshot_test.go":     "writes before/after CPU vs GPU 3D particle simulation screenshots under docs/screenshots/particles3d-gpu-sim when UPDATE_PARTICLES3D_GPU_SCREENSHOTS=1, never reads repository documentation",
 	"pkg/render3d/lightbake/scene_test.go":          "writes before/after lightmap screenshots under docs/screenshots/render3d-lightmaps when UPDATE_SCREENSHOTS=1, never reads repository documentation",
+	"pkg/sceneformat/schema_docs_test.go":           "reads docs/public/schemas, which internal/ciscope classifies as full",
 	"pkg/sceneformat/sceneformat_test.go":           "checks published schema URLs in diagnostics, never reads repository documentation",
 	"pkg/skeletal/mesh_screenshot_test.go":          "writes before/after bending cape screenshots under docs/screenshots/skeletal-mesh when UPDATE_SKELETAL_MESH_SCREENSHOTS=1, never reads repository documentation",
 	"pkg/tooling/assetbuild/sidecar_test.go":        "a docs folder in a temporary project",

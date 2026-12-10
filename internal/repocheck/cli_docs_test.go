@@ -71,11 +71,11 @@ func templatesPinLegacyNSGo(root string) (bool, []string, error) {
 
 // cliDocNoteSections lists the only markdown sections permitted to mention "nsgo game" in prose (never in fenced code blocks) while templates pin NSGo v0.3.4.
 var cliDocNoteSections = map[string]map[string]bool{
-	"docs/en/cli.md": {
+	"docs/public/en/cli.md": {
 		"## Install":     true,
 		"### completion": true,
 	},
-	"docs/zh/cli.md": {
+	"docs/public/zh/cli.md": {
 		"## 安装":          true,
 		"### completion": true,
 	},
@@ -85,17 +85,16 @@ const newcomerNewCommand = "go run github.com/nsgo-dev/game/cmd/game@latest new"
 
 var newcomerEntryPoints = []string{
 	"README.md",
-	"docs/en/getting-started.md",
-	"docs/zh/getting-started.md",
-	"docs/en/cli.md",
-	"docs/zh/cli.md",
-	"docs/en/templates.md",
-	"docs/zh/templates.md",
+	"docs/public/en/getting-started.md",
+	"docs/public/zh/getting-started.md",
+	"docs/public/en/cli.md",
+	"docs/public/zh/cli.md",
+	"docs/public/en/templates.md",
+	"docs/public/zh/templates.md",
 	"skills/nsgo-game/SKILL.md",
-	"apps/website/src/pages/Home.tsx",
 }
 
-// checkCLIDocs scans README, docs/en, docs/zh, skills/nsgo-game, and website/src for "nsgo game" commands and verifies every newcomer entry point leads with `go run github.com/nsgo-dev/game/cmd/game@latest new`.
+// checkCLIDocs scans README, docs/public/en, docs/public/zh, and skills/nsgo-game for "nsgo game" commands and verifies every newcomer entry point leads with `go run github.com/nsgo-dev/game/cmd/game@latest new`.
 func checkCLIDocs(root string) ([]string, error) {
 	var files []string
 	readme := filepath.Join(root, "README.md")
@@ -106,10 +105,9 @@ func checkCLIDocs(root string) ([]string, error) {
 		dir  string
 		exts []string
 	}{
-		{filepath.Join(root, "docs", "en"), []string{".md"}},
-		{filepath.Join(root, "docs", "zh"), []string{".md"}},
+		{filepath.Join(root, "docs", "public", "en"), []string{".md"}},
+		{filepath.Join(root, "docs", "public", "zh"), []string{".md"}},
 		{filepath.Join(root, "skills", "nsgo-game"), []string{".md"}},
-		{filepath.Join(root, "apps", "website", "src"), []string{".ts", ".tsx"}},
 	}
 	for _, wr := range walkRoots {
 		if _, err := os.Stat(wr.dir); os.IsNotExist(err) {
@@ -194,7 +192,7 @@ func checkCLIDocs(root string) ([]string, error) {
 	return problems, nil
 }
 
-// TestCLIDocsAvoidLegacyNSGoGame checks that while project templates pin NSGo v0.3.4 (whose built-in `nsgo game` hard-codes the pre-migration github.com/nsgo-dev/game/packages/game module), docs, README, website and the agent skill lead with `go run github.com/nsgo-dev/game/cmd/game@latest` and `go tool game` rather than `nsgo game`.
+// TestCLIDocsAvoidLegacyNSGoGame checks that while project templates pin NSGo v0.3.4 (whose built-in `nsgo game` hard-codes the pre-migration github.com/nsgo-dev/game/packages/game module), docs, README and the agent skill lead with `go run github.com/nsgo-dev/game/cmd/game@latest` and `go tool game` rather than `nsgo game`.
 func TestCLIDocsAvoidLegacyNSGoGame(t *testing.T) {
 	legacy, pins, err := templatesPinLegacyNSGo(".")
 	if err != nil {
@@ -247,8 +245,8 @@ func TestCheckCLIDocsDetectsDrift(t *testing.T) {
 		for _, rel := range newcomerEntryPoints {
 			write(dir, rel, newcomerNewCommand+" mygame\n")
 		}
-		write(dir, "docs/en/cli.md", "# CLI\n\n## Install\n\n```sh\n"+newcomerNewCommand+" mygame\n```\n\nRunning as `nsgo game` requires NSGo newer than v0.3.4.\n\n### check\n\n```sh\ngo tool game check\n```\n")
-		write(dir, "docs/zh/cli.md", "# 命令行\n\n## 安装\n\n```sh\n"+newcomerNewCommand+" mygame\n```\n\n以 `nsgo game` 运行需要高于 v0.3.4 的 NSGo。\n")
+		write(dir, "docs/public/en/cli.md", "# CLI\n\n## Install\n\n```sh\n"+newcomerNewCommand+" mygame\n```\n\nRunning as `nsgo game` requires NSGo newer than v0.3.4.\n\n### check\n\n```sh\ngo tool game check\n```\n")
+		write(dir, "docs/public/zh/cli.md", "# 命令行\n\n## 安装\n\n```sh\n"+newcomerNewCommand+" mygame\n```\n\n以 `nsgo game` 运行需要高于 v0.3.4 的 NSGo。\n")
 		return dir
 	}
 
@@ -265,19 +263,19 @@ func TestCheckCLIDocsDetectsDrift(t *testing.T) {
 
 	t.Run("nsgo game in getting-started fails", func(t *testing.T) {
 		dir := makeClean(t)
-		write(dir, "docs/en/getting-started.md", newcomerNewCommand+" mygame\nnsgo game check\n")
+		write(dir, "docs/public/en/getting-started.md", newcomerNewCommand+" mygame\nnsgo game check\n")
 		problems, err := checkCLIDocs(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(problems) != 1 || !strings.Contains(problems[0], "docs/en/getting-started.md:2:") {
+		if len(problems) != 1 || !strings.Contains(problems[0], "docs/public/en/getting-started.md:2:") {
 			t.Fatalf("problems = %v, want getting-started.md:2 error", problems)
 		}
 	})
 
 	t.Run("nsgo game in cli.md Install code block fails", func(t *testing.T) {
 		dir := makeClean(t)
-		write(dir, "docs/en/cli.md", "# CLI\n\n## Install\n\n```sh\n"+newcomerNewCommand+" mygame\nnsgo game help\n```\n")
+		write(dir, "docs/public/en/cli.md", "# CLI\n\n## Install\n\n```sh\n"+newcomerNewCommand+" mygame\nnsgo game help\n```\n")
 		problems, err := checkCLIDocs(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -289,7 +287,7 @@ func TestCheckCLIDocsDetectsDrift(t *testing.T) {
 
 	t.Run("nsgo game in non-note section of cli.md fails", func(t *testing.T) {
 		dir := makeClean(t)
-		write(dir, "docs/en/cli.md", "# CLI\n\n## Install\n\n"+newcomerNewCommand+" mygame\n\n### check\n\nRun `nsgo game check`.\n")
+		write(dir, "docs/public/en/cli.md", "# CLI\n\n## Install\n\n"+newcomerNewCommand+" mygame\n\n### check\n\nRun `nsgo game check`.\n")
 		problems, err := checkCLIDocs(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -299,16 +297,15 @@ func TestCheckCLIDocsDetectsDrift(t *testing.T) {
 		}
 	})
 
-	t.Run("nsgo game in skill or website fails", func(t *testing.T) {
+	t.Run("nsgo game in skill fails", func(t *testing.T) {
 		dir := makeClean(t)
 		write(dir, "skills/nsgo-game/SKILL.md", newcomerNewCommand+" mygame\nnsgo game dev\n")
-		write(dir, "apps/website/src/pages/Home.tsx", "const NEW_GAME = '"+newcomerNewCommand+" mygame'\nconst ALT = 'nsgo game dev'\n")
 		problems, err := checkCLIDocs(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(problems) != 2 {
-			t.Fatalf("got %d problems (%v), want 2", len(problems), problems)
+		if len(problems) != 1 {
+			t.Fatalf("got %d problems (%v), want 1", len(problems), problems)
 		}
 	})
 }

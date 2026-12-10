@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestOpenAPISpecsPublished verifies that each service's embedded OpenAPI 3.1 description is published byte-for-byte under website/public/schemas/ and linked from both the English and Chinese service guides.
+// TestOpenAPISpecsPublished verifies that each service's embedded OpenAPI 3.1 description is published byte-for-byte under docs/public/schemas/ and linked from both the English and Chinese service guides.
 func TestOpenAPISpecsPublished(t *testing.T) {
 	specs := []struct {
 		source    string
@@ -17,27 +17,27 @@ func TestOpenAPISpecsPublished(t *testing.T) {
 	}{
 		{
 			source:    "pkg/online/cloudsave/openapi.yaml",
-			published: "apps/website/public/schemas/cloudsave-openapi.v1.yaml",
+			published: "docs/public/schemas/cloudsave-openapi.v1.yaml",
 			url:       "https://nsgo.games/schemas/cloudsave-openapi.v1.yaml",
-			docs:      []string{"docs/en/cloudsave.md", "docs/zh/cloudsave.md"},
+			docs:      []string{"docs/public/en/cloudsave.md", "docs/public/zh/cloudsave.md"},
 		},
 		{
 			source:    "pkg/online/leaderboard/selfhost/openapi.yaml",
-			published: "apps/website/public/schemas/leaderboard-selfhost-openapi.v1.yaml",
+			published: "docs/public/schemas/leaderboard-selfhost-openapi.v1.yaml",
 			url:       "https://nsgo.games/schemas/leaderboard-selfhost-openapi.v1.yaml",
-			docs:      []string{"docs/en/leaderboard-selfhost.md", "docs/zh/leaderboard-selfhost.md"},
+			docs:      []string{"docs/public/en/leaderboard-selfhost.md", "docs/public/zh/leaderboard-selfhost.md"},
 		},
 		{
 			source:    "pkg/online/accounts/openapi.yaml",
-			published: "apps/website/public/schemas/accounts-openapi.v1.yaml",
+			published: "docs/public/schemas/accounts-openapi.v1.yaml",
 			url:       "https://nsgo.games/schemas/accounts-openapi.v1.yaml",
-			docs:      []string{"docs/en/accounts.md", "docs/zh/accounts.md"},
+			docs:      []string{"docs/public/en/accounts.md", "docs/public/zh/accounts.md"},
 		},
 		{
 			source:    "pkg/online/economy/openapi.yaml",
-			published: "apps/website/public/schemas/economy-openapi.v1.yaml",
+			published: "docs/public/schemas/economy-openapi.v1.yaml",
 			url:       "https://nsgo.games/schemas/economy-openapi.v1.yaml",
-			docs:      []string{"docs/en/economy.md", "docs/zh/economy.md"},
+			docs:      []string{"docs/public/en/economy.md", "docs/public/zh/economy.md"},
 		},
 	}
 

@@ -262,8 +262,8 @@ func extractVDFBlocks(path string) ([]docVDFBlock, error) {
 
 func TestSteamDocsVDFSamples(t *testing.T) {
 	docPaths := []string{
-		"docs/en/steam.md",
-		"docs/zh/steam.md",
+		"docs/public/en/steam.md",
+		"docs/public/zh/steam.md",
 	}
 
 	var blockCounts []int
@@ -375,20 +375,20 @@ func TestSteamDocsVDFSamples(t *testing.T) {
 	}
 
 	if blockCounts[0] != blockCounts[1] {
-		t.Errorf("VDF block count mismatch between docs/en/steam.md (%d) and docs/zh/steam.md (%d)", blockCounts[0], blockCounts[1])
+		t.Errorf("VDF block count mismatch between docs/public/en/steam.md (%d) and docs/public/zh/steam.md (%d)", blockCounts[0], blockCounts[1])
 	}
 }
 
 func TestSteamDocsCrossLinks(t *testing.T) {
 	linkedFrom := []string{
-		"docs/en/shipping.md",
-		"docs/zh/shipping.md",
-		"docs/en/liveops.md",
-		"docs/zh/liveops.md",
-		"docs/en/presence.md",
-		"docs/zh/presence.md",
-		"docs/en/modding.md",
-		"docs/zh/modding.md",
+		"docs/public/en/shipping.md",
+		"docs/public/zh/shipping.md",
+		"docs/public/en/liveops.md",
+		"docs/public/zh/liveops.md",
+		"docs/public/en/presence.md",
+		"docs/public/zh/presence.md",
+		"docs/public/en/modding.md",
+		"docs/public/zh/modding.md",
 	}
 	for _, p := range linkedFrom {
 		data, err := os.ReadFile(p)

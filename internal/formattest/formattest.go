@@ -1,4 +1,4 @@
-// Package formattest checks, in a format package's tests, that a YAML format this repository defines follows the rules in AGENTS.md: it refuses unknown fields and versions it does not support, writes the same bytes every time it saves the same value, and loads and saves each of its testdata files without changing a byte. It also checks that the format has an entry on the File Formats reference page, docs/en/formats.md and docs/zh/formats.md, whose examples load and save to the same bytes.
+// Package formattest checks, in a format package's tests, that a YAML format this repository defines follows the rules in AGENTS.md: it refuses unknown fields and versions it does not support, writes the same bytes every time it saves the same value, and loads and saves each of its testdata files without changing a byte. It also checks that the format has an entry on the File Formats reference page, docs/public/en/formats.md and docs/public/zh/formats.md, whose examples load and save to the same bytes.
 //
 // Every package that defines such a format runs [Run] from a test, and TestFormatPackagesRunConformance in internal/repocheck fails a package that decodes YAML and does not, unless it is listed there as one that reads no format of its own.
 package formattest
@@ -39,12 +39,12 @@ type Format[T any] struct {
 	VersionField string
 	// MaxVersion is the newest schema version the format supports; when set, the future-version check tests max(document version, MaxVersion) + 1 instead of the document's version + 1, so a multi-version format can check older fixtures against an unsupported future version.
 	MaxVersion int
-	// Doc names the format's entry on the reference pages docs/en/formats.md and docs/zh/formats.md: the package's path relative to the module root, such as "quest" or "importsettings", followed by "#" and a name of the format when the package defines more than one, such as "achievements#progress". Each page marks the entry with the line "<!-- format: Doc -->" before its heading, and every YAML code block in the entry must load and save to the same bytes, so the page never shows an example the format refuses or would rewrite. Run requires it.
+	// Doc names the format's entry on the reference pages docs/public/en/formats.md and docs/public/zh/formats.md: the package's path relative to the module root, such as "quest" or "importsettings", followed by "#" and a name of the format when the package defines more than one, such as "achievements#progress". Each page marks the entry with the line "<!-- format: Doc -->" before its heading, and every YAML code block in the entry must load and save to the same bytes, so the page never shows an example the format refuses or would rewrite. Run requires it.
 	Doc string
 }
 
 // DocPages are the reference pages that list every format, relative to the module root. [Run] checks the entry [Format.Doc] names on each.
-var DocPages = []string{"docs/en/formats.md", "docs/zh/formats.md"}
+var DocPages = []string{"docs/public/en/formats.md", "docs/public/zh/formats.md"}
 
 // Marker is how the line that marks a format's entry on a reference page starts; the entry's ID and " -->" follow, as in "<!-- format: quest -->".
 const Marker = "<!-- format: "

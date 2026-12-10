@@ -105,7 +105,7 @@ func listedTemplates(tmpls []projectTemplate) ([]projectTemplate, []error) {
 	return ok, problems
 }
 
-// projectTemplates are the templates game new offers, the default first and the rest in the order game new -list prints them. Adding a template adds its module under template/<name>, its copy under _templates/projects/<name> and one entry here, as docs/en/templates.md describes; CI finds it from its directory.
+// projectTemplates are the templates game new offers, the default first and the rest in the order game new -list prints them. Adding a template adds its module under template/<name>, its copy under _templates/projects/<name> and one entry here, as docs/public/en/templates.md describes; CI finds it from its directory.
 var projectTemplates = []projectTemplate{
 	newProjectTemplate("starter", templateModuleRoot),
 	newProjectTemplate("action3d", templateModuleRoot+"/action3d"),

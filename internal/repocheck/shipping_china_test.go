@@ -119,7 +119,7 @@ func checkShippingChinaDocs(root string, onlinePkgs []string) ([]string, error) 
 	var problems []string
 	parsed := map[string][]onlinePackageRow{}
 	for _, lang := range []string{"en", "zh"} {
-		p := filepath.Join(root, "docs", lang, "shipping-china.md")
+		p := filepath.Join(root, "docs", "public", lang, "shipping-china.md")
 		data, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err
@@ -137,7 +137,7 @@ func checkShippingChinaDocs(root string, onlinePkgs []string) ([]string, error) 
 	// Verify EN and ZH list the exact same packages with the exact same normalized statuses.
 	enRows, zhRows := parsed["en"], parsed["zh"]
 	if len(enRows) != len(zhRows) {
-		problems = append(problems, fmt.Sprintf("docs/en/shipping-china.md lists %d online packages, docs/zh/shipping-china.md lists %d", len(enRows), len(zhRows)))
+		problems = append(problems, fmt.Sprintf("docs/public/en/shipping-china.md lists %d online packages, docs/public/zh/shipping-china.md lists %d", len(enRows), len(zhRows)))
 	} else {
 		for i := range enRows {
 			if enRows[i].pkg != zhRows[i].pkg || enRows[i].status != zhRows[i].status {
@@ -164,7 +164,7 @@ func checkShippingChinaDocs(root string, onlinePkgs []string) ([]string, error) 
 	for _, row := range enRows {
 		documented[row.pkg] = true
 		if !actualSet[row.pkg] {
-			problems = append(problems, fmt.Sprintf("docs/en/shipping-china.md lists %s, which is not a package under pkg/online/", row.pkg))
+			problems = append(problems, fmt.Sprintf("docs/public/en/shipping-china.md lists %s, which is not a package under pkg/online/", row.pkg))
 		}
 	}
 	for _, pkg := range onlinePkgs {
@@ -172,14 +172,14 @@ func checkShippingChinaDocs(root string, onlinePkgs []string) ([]string, error) 
 			continue
 		}
 		if !documented[pkg] {
-			problems = append(problems, fmt.Sprintf("package %s is missing from docs/en/shipping-china.md and docs/zh/shipping-china.md; document its behavior without Google Play Services or classify it in onlineHelperSubpackages", pkg))
+			problems = append(problems, fmt.Sprintf("package %s is missing from docs/public/en/shipping-china.md and docs/public/zh/shipping-china.md; document its behavior without Google Play Services or classify it in onlineHelperSubpackages", pkg))
 		}
 	}
 
 	// Verify shipping.md and liveops.md link to shipping-china.md in both languages.
 	for _, lang := range []string{"en", "zh"} {
 		for _, page := range []string{"shipping.md", "liveops.md"} {
-			rel := filepath.Join("docs", lang, page)
+			rel := filepath.Join("docs", "public", lang, page)
 			data, err := os.ReadFile(filepath.Join(root, rel))
 			if err != nil {
 				return nil, err
@@ -193,7 +193,7 @@ func checkShippingChinaDocs(root string, onlinePkgs []string) ([]string, error) 
 	return problems, nil
 }
 
-// TestShippingChinaOnlinePackages verifies that docs/en/shipping-china.md and docs/zh/shipping-china.md document every pkg/online package's behavior without Google Play Services, agree with each other, and are linked from shipping.md and liveops.md.
+// TestShippingChinaOnlinePackages verifies that docs/public/en/shipping-china.md and docs/public/zh/shipping-china.md document every pkg/online package's behavior without Google Play Services, agree with each other, and are linked from shipping.md and liveops.md.
 func TestShippingChinaOnlinePackages(t *testing.T) {
 	pkgs := modulePackages(t)
 	var onlinePkgs []string
@@ -289,7 +289,7 @@ func TestShippingChinaOnlineTableDetectsDrift(t *testing.T) {
 	makeClean := func(t *testing.T) string {
 		t.Helper()
 		dir := t.TempDir()
-		write(dir, "docs/en/shipping-china.md", strings.Join([]string{
+		write(dir, "docs/public/en/shipping-china.md", strings.Join([]string{
 			"# Releasing in Mainland China",
 			"",
 			"| Package | Without Google services | Behavior |",
@@ -307,7 +307,7 @@ func TestShippingChinaOnlineTableDetectsDrift(t *testing.T) {
 			"| `pkg/online/storeverify/wechatpay` | Works | Server-side. |",
 			"",
 		}, "\n"))
-		write(dir, "docs/zh/shipping-china.md", strings.Join([]string{
+		write(dir, "docs/public/zh/shipping-china.md", strings.Join([]string{
 			"# 在中国大陆发布",
 			"",
 			"| 包 | 无 Google 服务状态 | 行为 |",
@@ -325,10 +325,10 @@ func TestShippingChinaOnlineTableDetectsDrift(t *testing.T) {
 			"| `pkg/online/storeverify/wechatpay` | 可用 | 服务端。 |",
 			"",
 		}, "\n"))
-		write(dir, "docs/en/shipping.md", "See [China](shipping-china.md).\n")
-		write(dir, "docs/zh/shipping.md", "见[中国大陆](shipping-china.md)。\n")
-		write(dir, "docs/en/liveops.md", "See [China](shipping-china.md).\n")
-		write(dir, "docs/zh/liveops.md", "见[中国大陆](shipping-china.md)。\n")
+		write(dir, "docs/public/en/shipping.md", "See [China](shipping-china.md).\n")
+		write(dir, "docs/public/zh/shipping.md", "见[中国大陆](shipping-china.md)。\n")
+		write(dir, "docs/public/en/liveops.md", "See [China](shipping-china.md).\n")
+		write(dir, "docs/public/zh/liveops.md", "见[中国大陆](shipping-china.md)。\n")
 		return dir
 	}
 
@@ -357,7 +357,7 @@ func TestShippingChinaOnlineTableDetectsDrift(t *testing.T) {
 
 	t.Run("en/zh status mismatch fails", func(t *testing.T) {
 		dir := makeClean(t)
-		write(dir, "docs/zh/shipping-china.md", strings.Join([]string{
+		write(dir, "docs/public/zh/shipping-china.md", strings.Join([]string{
 			"# 在中国大陆发布",
 			"",
 			"| `pkg/online/accounts` | 不可用 | 自部署。 |",
@@ -384,13 +384,13 @@ func TestShippingChinaOnlineTableDetectsDrift(t *testing.T) {
 
 	t.Run("missing link from liveops.md fails", func(t *testing.T) {
 		dir := makeClean(t)
-		write(dir, "docs/en/liveops.md", "# Live operations\n")
+		write(dir, "docs/public/en/liveops.md", "# Live operations\n")
 		problems, err := checkShippingChinaDocs(dir, allPkgs)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(problems) != 1 || !strings.Contains(problems[0], "docs/en/liveops.md") {
-			t.Fatalf("problems = %v, want docs/en/liveops.md link error", problems)
+		if len(problems) != 1 || !strings.Contains(problems[0], "docs/public/en/liveops.md") {
+			t.Fatalf("problems = %v, want docs/public/en/liveops.md link error", problems)
 		}
 	})
 }

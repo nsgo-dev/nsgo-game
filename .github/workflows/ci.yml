@@ -367,7 +367,7 @@ jobs:
             done
           done
           exit "$failed"
-      # Compares the exported API of every package in docs/en/stability.md at the base and the head (tools/apidiffcheck, docs/en/stability.md): a stable package's incompatible change fails unless every affected identifier carried a Deprecated: paragraph in the last release tag, an experimental one's (or a removed/moved package) needs a changelog.d bullet naming the package, and breaking pull requests get the breaking label.
+      # Compares the exported API of every package in docs/public/en/stability.md at the base and the head (tools/apidiffcheck, docs/public/en/stability.md): a stable package's incompatible change fails unless every affected identifier carried a Deprecated: paragraph in the last release tag, an experimental one's (or a removed/moved package) needs a changelog.d bullet naming the package, and breaking pull requests get the breaking label.
       - name: Install pinned apidiff
         if: ${{ !cancelled() }}
         env:

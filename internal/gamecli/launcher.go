@@ -45,8 +45,9 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 		}
 		docsDir := strings.TrimSpace(*docsFlag)
 		if docsDir == "" {
-			if info, err := os.Stat("docs"); err == nil && info.IsDir() {
-				docsDir = "docs"
+			dir := filepath.Join("docs", "public")
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				docsDir = dir
 			}
 		}
 		repoDir, _ := os.Getwd()

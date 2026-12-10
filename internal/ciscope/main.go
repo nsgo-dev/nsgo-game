@@ -68,12 +68,15 @@ func classify(paths []string, docs map[string]DocDelta) Result {
 // fullDocs are documentation files that tests outside internal/repocheck read too widely for the light lane to name them: the format reference pages, whose entries every format package's tests load through internal/formattest (formattest.DocPages), and CHANGELOG.md, which the tools module's changelog tests parse. A change to one of them runs the full suite. A page that only a handful of tests read stays light, and the CI workflow's light lane runs those tests (internal/repocheck's TestDocsReadersRunInTheLightLane keeps that list complete).
 var fullDocs = []string{
 	"CHANGELOG.md",
-	"docs/en/formats.md",
-	"docs/zh/formats.md",
+	"docs/public/en/formats.md",
+	"docs/public/zh/formats.md",
 }
 
+// publishedSchemas holds the JSON Schemas tools/gameschema writes from the Go packages. They sit under docs/ to be published with the guides, but the full suite checks them against the code.
+const publishedSchemas = "docs/public/schemas/"
+
 func isDoc(p string) bool {
-	if slices.Contains(fullDocs, p) {
+	if slices.Contains(fullDocs, p) || strings.HasPrefix(p, publishedSchemas) {
 		return false
 	}
 	for _, prefix := range lightPrefixes {

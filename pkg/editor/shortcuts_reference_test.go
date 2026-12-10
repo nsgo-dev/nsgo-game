@@ -126,7 +126,7 @@ func replaceGeneratedBlock(doc, want string) (updated string, current string, ok
 }
 
 // TestShortcutDocsMatchRegistry keeps the shortcut lists and top-level menu bar list
-// in docs/en/editor.md and docs/zh/editor.md synchronized with Editor.Commands and Editor.ApplicationMenu.
+// in docs/public/en/editor.md and docs/public/zh/editor.md synchronized with Editor.Commands and Editor.ApplicationMenu.
 func TestShortcutDocsMatchRegistry(t *testing.T) {
 	ed, err := New(nil, nil)
 	if err != nil {
@@ -138,7 +138,7 @@ func TestShortcutDocsMatchRegistry(t *testing.T) {
 
 	for _, spec := range shortcutDocSpecs {
 		t.Run(spec.lang, func(t *testing.T) {
-			path := filepath.Join("..", "..", "docs", spec.lang, "editor.md")
+			path := filepath.Join("..", "..", "docs", "public", spec.lang, "editor.md")
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read %s: %v", path, err)
