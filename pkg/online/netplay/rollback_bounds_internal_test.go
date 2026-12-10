@@ -240,3 +240,53 @@ func TestRollbackStalledStepReportsBacklog(t *testing.T) {
 		t.Fatalf("next Step = %v, want ErrRollbackStalled", err)
 	}
 }
+
+// TestRollbackResumesAfterStallWithRedundantInputs has peer 2 send, as a real peer does, each input together with its previous ones, fall silent until the session stalls, and then resume. Its first packets repeat ticks the session already confirmed and pruned from its history: they are duplicates, not mispredictions, so the session must take them without rolling back past its window.
+func TestRollbackResumesAfterStallWithRedundantInputs(t *testing.T) {
+	const maxRB = 8
+	tr := &memberTransport{id: 1}
+	sim := &memberSim{}
+	s := NewRollbackSession(RollbackConfig{Transport: tr, Sim: sim, Peers: []PeerID{1, 2}, MaxRollback: maxRB, ChecksumInterval: 4})
+	var next uint32 // peer 2's next tick to send
+	send := func() {
+		var bundle []InputFrame
+		for tick := max(int64(next)-maxRB+1, 0); tick <= int64(next); tick++ {
+			bundle = append(bundle, InputFrame{Tick: uint32(tick), Peer: 2, Bits: 2})
+		}
+		tr.inbox = append(tr.inbox, Packet{From: 2, Payload: encodeInputBundle(bundle)})
+		next++
+	}
+	for i := range 40 {
+		send()
+		if err := s.Step(InputFrame{Bits: 1}); err != nil {
+			t.Fatalf("step %d while peer 2 keeps up: %v", i, err)
+		}
+	}
+	for i := 0; ; i++ {
+		err := s.Step(InputFrame{Bits: 1})
+		if errors.Is(err, ErrRollbackStalled) {
+			break
+		}
+		if err != nil || i > 2*maxRB {
+			t.Fatalf("step %d while peer 2 is silent = %v, want a stall within %d steps", i, err, 2*maxRB)
+		}
+	}
+	stalledTick, stalledConfirmed := s.Tick(), s.ConfirmedTick()
+	for i := range 4 * maxRB {
+		send()
+		err := s.Step(InputFrame{Bits: 1})
+		if err != nil && !errors.Is(err, ErrRollbackStalled) {
+			t.Fatalf("step %d after peer 2 resumes: %v", i, err)
+		}
+	}
+	if s.Tick() <= stalledTick || s.ConfirmedTick() <= stalledConfirmed {
+		t.Fatalf("tick %d, confirmed %d after peer 2 resumes, want past %d and %d", s.Tick(), s.ConfirmedTick(), stalledTick, stalledConfirmed)
+	}
+	ref := &memberSim{}
+	for tick := range s.Tick() {
+		ref.Step([]InputFrame{{Tick: tick, Peer: 1, Bits: 1}, {Tick: tick, Peer: 2, Bits: 2}})
+	}
+	if sim.Checksum() != ref.Checksum() {
+		t.Fatalf("state after resuming = %x, want %x", sim.Checksum(), ref.Checksum())
+	}
+}

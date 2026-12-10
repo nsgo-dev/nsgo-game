@@ -1877,6 +1877,9 @@ func (s *RollbackSession) receiveInput(in InputFrame) (mispredicted bool, tick u
 		return false, 0
 	case !s.accepts(in) || tickDelta(in.Tick, s.currentTick) > maxRollbackLeadTicks:
 		return false, 0
+	case s.isConfirmed(in.Tick):
+		// Every member's input for a confirmed tick is final, so this is a redundant copy a peer repeats with its newer inputs. History before the confirmed tick may be pruned already, where confirmInput could no longer tell it from a misprediction.
+		return false, 0
 	}
 	return s.confirmInput(in)
 }

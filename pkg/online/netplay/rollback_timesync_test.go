@@ -206,7 +206,7 @@ func TestRollbackSuggestedWaitPreventsStallUnderContinuousClockSkew(t *testing.T
 			for acc1 >= stepDur {
 				acc1 -= stepDur
 				if err := s1.Step(netplay.InputFrame{Bits: uint64(ms & 3)}); err != nil {
-					if errors.Is(err, netplay.ErrRollbackWindowExceeded) {
+					if errors.Is(err, netplay.ErrRollbackStalled) {
 						stalled = true
 					} else {
 						t.Fatalf("ms=%d s1.Step: %v", ms, err)
@@ -216,7 +216,7 @@ func TestRollbackSuggestedWaitPreventsStallUnderContinuousClockSkew(t *testing.T
 			for acc2 >= stepDur {
 				acc2 -= stepDur
 				if err := s2.Step(netplay.InputFrame{Bits: uint64((ms + 1) & 3)}); err != nil {
-					if errors.Is(err, netplay.ErrRollbackWindowExceeded) {
+					if errors.Is(err, netplay.ErrRollbackStalled) {
 						stalled = true
 					} else {
 						t.Fatalf("ms=%d s2.Step: %v", ms, err)
