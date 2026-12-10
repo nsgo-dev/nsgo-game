@@ -1939,7 +1939,7 @@ func assetDragViewportOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 					Style: core.Style{
 						Position:     core.Absolute,
 						Right:        core.Pt(16),
-						Bottom:       core.Pt(8),
+						Top:          core.Pt(6),
 						Padding:      core.Symmetric(3, 8),
 						CornerRadius: 6,
 						Background:   bgOverlay,

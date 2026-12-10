@@ -167,6 +167,23 @@ func TestAssetsMode2DCaptionsAndCardMetaDeduplication(t *testing.T) {
 	if !app.Exists("id:assets-viewport-drop-hint") {
 		t.Fatal("expected assets-viewport-drop-hint in 2D Assets mode")
 	}
+	hintBounds := app.Find("id:assets-viewport-drop-hint").Bounds()
+	overlaysBounds := app.Find("id:viewport-overlays-button").Bounds()
+	overlapHintOverlays := hintBounds.Origin.X < overlaysBounds.Origin.X+overlaysBounds.Size.Width &&
+		hintBounds.Origin.X+hintBounds.Size.Width > overlaysBounds.Origin.X &&
+		hintBounds.Origin.Y < overlaysBounds.Origin.Y+overlaysBounds.Size.Height &&
+		hintBounds.Origin.Y+hintBounds.Size.Height > overlaysBounds.Origin.Y
+	if overlapHintOverlays {
+		t.Fatalf("assets-viewport-drop-hint %+v overlaps viewport-overlays-button %+v", hintBounds, overlaysBounds)
+	}
+	camBounds := app.Find("id:assets-viewport-camera-label").Bounds()
+	overlapHintCam := hintBounds.Origin.X < camBounds.Origin.X+camBounds.Size.Width &&
+		hintBounds.Origin.X+hintBounds.Size.Width > camBounds.Origin.X &&
+		hintBounds.Origin.Y < camBounds.Origin.Y+camBounds.Size.Height &&
+		hintBounds.Origin.Y+hintBounds.Size.Height > camBounds.Origin.Y
+	if overlapHintCam {
+		t.Fatalf("assets-viewport-drop-hint %+v overlaps assets-viewport-camera-label %+v", hintBounds, camBounds)
+	}
 	if app.Exists("id:viewport-camera-caption") {
 		t.Fatal("viewport-camera-caption duplicated assets-viewport-camera-label in 2D Assets mode")
 	}
