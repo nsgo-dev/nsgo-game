@@ -56,6 +56,7 @@ var physicsBody3DKinds = []string{"static", "kinematic", "dynamic", "trigger"}
 var physicsShapes2D = []string{"box", "circle", "sprite", "capsule", "segment"}
 var physicsShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex", "trimesh", "heightfield"}
 var physicsTriggerShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex"}
+var physicsCompoundShapes3D = []string{"box", "sphere", "capsule", "cylinder", "convex"}
 var physicsAreaModes = []string{"none", "combine", "replace", "add"}
 var physicsGravityFalloffs = []string{"none", "linear", "inverse", "inverseSquare"}
 
@@ -199,6 +200,7 @@ func Body3DComponent() ComponentType {
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this body interacts with (empty falls back to collider3d.mask or all)."},
 			{Name: "material", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
 			{Name: "physicsMaterial", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
+			{Name: "modelColliders", Kind: FieldBool, Default: true, Doc: "When the object has no collider3d and its model has glTF collider nodes (such as -convcolonly), build the body's shape from those nodes; false keeps the default box."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when kind is trigger and a matching body starts overlapping this body."},
@@ -231,6 +233,7 @@ func Collider3DComponent() ComponentType {
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this collider interacts with (empty matches all)."},
 			{Name: "isTrigger", Kind: FieldBool, Default: false, Doc: "When true, acts as a non-solid trigger sensor instead of blocking movement."},
+			{Name: "shapes", Kind: FieldColliderShapes3D, Doc: "Several box, sphere, capsule, cylinder or convex shapes making one compound collider; when set, shape and its size fields are ignored, and offset and rotation place the whole compound."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when a matching body starts overlapping this trigger."},
@@ -238,6 +241,92 @@ func Collider3DComponent() ComponentType {
 			{Name: "exit", Doc: "Emitted when a matching body stops overlapping this trigger."},
 		},
 	}
+}
+
+// colliderShape3DType is the schema of one entry of collider3d.shapes.
+func colliderShape3DType() ComponentType {
+	return ComponentType{
+		Name: "collider3d shape",
+		Doc:  "One shape of a compound 3D collider: box, sphere, capsule, cylinder or convex, with a local offset and rotation.",
+		Fields: []Field{
+			{Name: "shape", Kind: FieldString, Default: "box", Enum: physicsCompoundShapes3D, Doc: `Shape: "box", "sphere", "capsule", "cylinder", or "convex".`},
+			{Name: "width", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along X."},
+			{Name: "height", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Y, or total capsule or cylinder height."},
+			{Name: "depth", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.25, Doc: "Box extent along Z."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.5, Min: Float64(0), Step: 0.1, Doc: "Sphere, capsule, or cylinder radius."},
+			{Name: "offsetX", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local X center offset."},
+			{Name: "offsetY", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Y center offset."},
+			{Name: "offsetZ", Kind: FieldFloat, Default: 0.0, Step: 0.25, Doc: "Local Z center offset."},
+			{Name: "rotX", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local X rotation in radians."},
+			{Name: "rotY", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local Y rotation in radians."},
+			{Name: "rotZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local Z rotation in radians."},
+			{Name: "node", Kind: FieldString, Default: "", Doc: "For a convex shape, the glTF node of the object's model whose mesh is hulled, where the model places it; empty hulls the whole model or mesh."},
+			{Name: "maxVertices", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(physics3d.MaxHullVertices), Step: 8, Doc: "Maximum vertex count for a convex hull (0 uses physics3d.DefaultHullVertices)."},
+			{Name: "isTrigger", Kind: FieldBool, Default: false, Doc: "When true, this shape is a non-solid sensor that adds no mass."},
+		},
+	}
+}
+
+var (
+	colliderShape3DOnce sync.Once
+	colliderShape3DReg  *ComponentRegistry
+)
+
+// ParseColliderShapes3D checks a raw collider3d.shapes value and returns each shape with every field, defaults filled in.
+func ParseColliderShapes3D(v any) ([]map[string]any, error) {
+	shapes, msg := checkColliderShapes3D(v)
+	if msg != "" {
+		return nil, errors.New("sceneformat: collider3d shapes: " + msg)
+	}
+	return shapes, nil
+}
+
+// checkColliderShapes3D checks a collider3d.shapes value and returns each entry resolved with its defaults.
+func checkColliderShapes3D(v any) ([]map[string]any, string) {
+	if v == nil {
+		return nil, ""
+	}
+	colliderShape3DOnce.Do(func() {
+		colliderShape3DReg = NewComponentRegistry()
+		if err := colliderShape3DReg.Register(colliderShape3DType()); err != nil {
+			panic(err)
+		}
+	})
+	var elems []any
+	switch xs := v.(type) {
+	case []any:
+		elems = xs
+	case []map[string]any:
+		elems = make([]any, len(xs))
+		for i, x := range xs {
+			elems[i] = x
+		}
+	default:
+		return nil, "want a list of shape mappings, got " + describeValue(v)
+	}
+	out := make([]map[string]any, len(elems))
+	for i, elem := range elems {
+		m, ok := elem.(map[string]any)
+		if !ok {
+			return nil, fmt.Sprintf("shape %d must be a mapping, got %s", i, describeValue(elem))
+		}
+		resolved, err := colliderShape3DReg.Resolve("collider3d shape", m)
+		if err != nil {
+			var ce *ComponentError
+			if errors.As(err, &ce) {
+				if ce.Field != "" {
+					return nil, fmt.Sprintf("shape %d field %q: %s", i, ce.Field, ce.Msg)
+				}
+				return nil, fmt.Sprintf("shape %d: %s", i, ce.Msg)
+			}
+			return nil, fmt.Sprintf("shape %d: %v", i, err)
+		}
+		if resolved["node"].(string) != "" && resolved["shape"].(string) != "convex" {
+			return nil, fmt.Sprintf("shape %d field \"node\": only a convex shape hulls a model node", i)
+		}
+		out[i] = resolved
+	}
+	return out, ""
 }
 
 // Trigger3DComponent returns the ComponentType schema for the built-in "trigger3d" component.
@@ -1469,13 +1558,9 @@ func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 	}
 	isTrigger := (hasCol && colResolved["isTrigger"].(bool)) || kind == "trigger"
 
-	shapeKind := colResolved["shape"].(string)
-	if shapeKind == "trimesh" || shapeKind == "heightfield" {
-		if kind != "static" || isTrigger {
-			return fmt.Errorf("sceneformat: object %q component %q: %s collider must be static and non-trigger", o.ID, Collider3DComponentName, shapeKind)
-		}
-		friction := float32(bodyResolved["friction"].(float64))
-		restitution := float32(bodyResolved["restitution"].(float64))
+	staticSurface := func() (friction, restitution float32) {
+		friction = float32(bodyResolved["friction"].(float64))
+		restitution = float32(bodyResolved["restitution"].(float64))
 		if physMat != nil {
 			if !hasKey(rawBodyMap, "friction") && physMat.Friction != nil {
 				friction = *physMat.Friction
@@ -1484,6 +1569,52 @@ func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 				restitution = *physMat.Restitution
 			}
 		}
+		return friction, restitution
+	}
+
+	var shape physics3d.Shape
+	fromModel := false
+	if !hasCol && hasBody && bodyResolved["modelColliders"].(bool) {
+		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, col.assetCache)
+		if err != nil {
+			return err
+		}
+		if ok {
+			fromModel = true
+			if len(ms.ConcaveIndices) > 0 {
+				// Only a static body keeps triangle-mesh nodes concave; they join the world as one TriMeshCollider placed with the object.
+				verts := make([]physics3d.Vec3, len(ms.ConcaveVertices))
+				for i, v := range ms.ConcaveVertices {
+					if !rot.IsIdentity() {
+						v = rot.RotateVec(v)
+					}
+					verts[i] = v.Add(pos)
+				}
+				tm := physics3d.NewTriMeshCollider(verts, ms.ConcaveIndices)
+				if len(tm.Triangles) > 0 {
+					tm.Tag = o.ID
+					tm.Layer = layerMask
+					tm.Mask = maskBits
+					tm.Friction, tm.Restitution = staticSurface()
+					col.triMeshes[o.ID] = col.world.AddTriMesh(tm)
+				}
+			}
+			var hasShape bool
+			if shape, hasShape = ms.Shape(); !hasShape {
+				return nil
+			}
+		}
+	}
+
+	shapeKind := colResolved["shape"].(string)
+	if entries, _ := colResolved["shapes"].([]map[string]any); len(entries) > 0 {
+		shapeKind = "compound"
+	}
+	if !fromModel && (shapeKind == "trimesh" || shapeKind == "heightfield") {
+		if kind != "static" || isTrigger {
+			return fmt.Errorf("sceneformat: object %q component %q: %s collider must be static and non-trigger", o.ID, Collider3DComponentName, shapeKind)
+		}
+		friction, restitution := staticSurface()
 		if shapeKind == "trimesh" {
 			tm, err := buildTriMesh3D(o, Collider3DComponentName, colResolved, world, col.assetCache)
 			if err != nil {
@@ -1510,9 +1641,11 @@ func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 		return nil
 	}
 
-	shape, err := buildShape3D(o, Collider3DComponentName, colResolved, sx, sy, sz, col.assetCache)
-	if err != nil {
-		return err
+	if !fromModel {
+		shape, err = buildShape3D(o, Collider3DComponentName, colResolved, sx, sy, sz, col.assetCache)
+		if err != nil {
+			return err
+		}
 	}
 
 	var b physics3d.Body
@@ -1770,6 +1903,9 @@ func buildShape3D(o *ObjectDoc, compName string, resolved map[string]any, sx, sy
 		Z: float32(resolved["offsetZ"].(float64)) * sz,
 	}
 	qLocal := colliderLocalRot3D(resolved)
+	if entries, _ := resolved["shapes"].([]map[string]any); len(entries) > 0 {
+		return buildCompoundShape3D(o, compName, entries, sx, sy, sz, center, qLocal, cache)
+	}
 	switch shapeKind {
 	case "sphere":
 		r := float32(resolved["radius"].(float64)) * max(sx, max(sy, sz))
@@ -2792,18 +2928,40 @@ func ExtractPhysicsDebug3DAtWithResolver(o *ObjectDoc, world math3d.Transform, r
 	}
 
 	bodyKind := "static"
+	modelColliders := false
 	if rawBody, ok := o.Components[Body3DComponentName]; ok {
 		if res, err := resolvePhysicsComponent(o.ID, Body3DComponentName, rawBody); err == nil {
 			bodyKind = res["kind"].(string)
+			modelColliders = res["modelColliders"].(bool)
 		}
 	}
 
 	cache := newPhysics3DAssetCache(resolver)
 	var out []PhysicsDebugShape3D
+	if _, hasCol := o.Components[Collider3DComponentName]; !hasCol && modelColliders {
+		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, cache); err == nil && ok {
+			if len(ms.ConcaveIndices) > 0 {
+				verts := make([]physics3d.Vec3, len(ms.ConcaveVertices))
+				for i, v := range ms.ConcaveVertices {
+					verts[i] = rot.RotateVec(v).Add(pos)
+				}
+				if tm := physics3d.NewTriMeshCollider(verts, ms.ConcaveIndices); len(tm.Triangles) > 0 {
+					out = append(out, PhysicsDebugShape3D{TriMesh: tm, BodyKind: bodyKind})
+				}
+			}
+			if sh, ok := ms.Shape(); ok {
+				out = append(out, PhysicsDebugShape3D{Shape: sh.Transformed(pos, rot), IsTrigger: bodyKind == "trigger", BodyKind: bodyKind})
+			}
+		}
+	}
 	if rawCol, ok := o.Components[Collider3DComponentName]; ok {
 		if res, err := resolvePhysicsComponent(o.ID, Collider3DComponentName, rawCol); err == nil {
 			isTrig := res["isTrigger"].(bool) || bodyKind == "trigger"
-			switch res["shape"].(string) {
+			shapeKind := res["shape"].(string)
+			if entries, _ := res["shapes"].([]map[string]any); len(entries) > 0 {
+				shapeKind = "compound"
+			}
+			switch shapeKind {
 			case "trimesh":
 				if tm, err := buildTriMesh3D(o, Collider3DComponentName, res, world, cache); err == nil {
 					out = append(out, PhysicsDebugShape3D{

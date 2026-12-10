@@ -208,6 +208,8 @@ type GLTFColliderOptions struct {
 	Mask LayerMask
 	// TagPrefix is optionally prepended to generated collider tags.
 	TagPrefix string
+	// MaxHullVertices caps the vertices of each convex node's hull as NewConvexHull's maxVertices does (<= 0 uses DefaultHullVertices).
+	MaxHullVertices int
 }
 
 // GLTFColliders holds the static primitive bodies and triangle-mesh colliders
@@ -485,6 +487,11 @@ func buildCapsuleColliderBody(nc gltf.NodeCollider, localBounds math3d.AABB, has
 // -boxcolonly, -spherecol, -spherecolonly, -capsulecol, -capsulecolonly,
 // -convcol, -convcolonly) and node extras.collider metadata.
 //
+// Triangle-mesh nodes become TriMeshColliders; box, sphere, capsule and convex
+// nodes become static bodies, a convex node's shape being the ConvexHull of its
+// mesh (or a TriMeshCollider when the mesh spans no volume). Each node is its
+// own body; BuildGLTFBodyShape gathers nodes onto one body instead.
+//
 // Node transforms are read from Node.WorldMatrix (computed automatically by
 // gltf.Load / gltf.LoadFS and refreshed by doc.ComputeWorldMatrices).
 func BuildGLTFColliders(doc *gltf.Document, opts GLTFColliderOptions) (*GLTFColliders, error) {
@@ -524,6 +531,20 @@ func BuildGLTFColliders(doc *gltf.Document, opts GLTFColliderOptions) (*GLTFColl
 		case gltf.ColliderTriMesh, gltf.ColliderConvex:
 			if mesh == nil {
 				continue
+			}
+			if nc.Kind == gltf.ColliderConvex {
+				// A convex node becomes a ConvexHull body; one whose mesh spans no volume keeps the triangle mesh it was before native hulls.
+				if hull, center, err := newGLTFHull(*mesh, effectiveWorldMat4(nc.WorldMatrix), opts.MaxHullVertices); err == nil {
+					b := NewStaticBody(ConvexHullShape(hull), center)
+					b.Tag = tag
+					b.Friction = friction
+					b.Restitution = restitution
+					b.Layer = layer
+					b.Mask = mask
+					b.IsTrigger = nc.IsTrigger
+					out.Bodies = append(out.Bodies, &b)
+					continue
+				}
 			}
 			tm := NewTriMeshFromGLTFMesh(*mesh, nc.WorldMatrix)
 			if len(tm.Triangles) == 0 {
@@ -603,4 +624,157 @@ func (w *World) AddGLTFColliders(doc *gltf.Document, opts GLTFColliderOptions) (
 	}
 	col.AddToWorld(w)
 	return col, nil
+}
+
+// gltfHullPoints returns the vertices mesh's triangles use, transformed by m, each once and in the order the triangles first use them.
+func gltfHullPoints(mesh gltf.Mesh, m math3d.Mat4) []Vec3 {
+	var verts []Vec3
+	var indices []uint32
+	for _, prim := range mesh.Primitives {
+		verts, indices = appendGLTFPrimitiveTriangles(prim, m, false, verts, indices)
+	}
+	used := make([]bool, len(verts))
+	pts := make([]Vec3, 0, len(verts))
+	for _, i := range indices {
+		if !used[i] {
+			used[i] = true
+			pts = append(pts, verts[i])
+		}
+	}
+	return pts
+}
+
+// newGLTFHull returns the convex hull of mesh's triangles transformed by m, with its local origin moved to the middle of its bounds, and that middle point in m's frame, so the hull sits where the mesh does when placed at it.
+func newGLTFHull(mesh gltf.Mesh, m math3d.Mat4, maxVertices int) (ConvexHull, Vec3, error) {
+	pts := gltfHullPoints(mesh, m)
+	if len(pts) == 0 {
+		return ConvexHull{}, Vec3{}, ErrDegenerateHull
+	}
+	lo, hi := pts[0], pts[0]
+	for _, p := range pts[1:] {
+		lo = Vec3{X: min(lo.X, p.X), Y: min(lo.Y, p.Y), Z: min(lo.Z, p.Z)}
+		hi = Vec3{X: max(hi.X, p.X), Y: max(hi.Y, p.Y), Z: max(hi.Z, p.Z)}
+	}
+	center := lo.Add(hi).Scale(0.5)
+	for i := range pts {
+		pts[i] = pts[i].Sub(center)
+	}
+	hull, err := NewConvexHull(pts, maxVertices)
+	if err != nil {
+		return ConvexHull{}, Vec3{}, err
+	}
+	return hull, center, nil
+}
+
+// GLTFBodyShapeOptions configures BuildGLTFBodyShape.
+type GLTFBodyShapeOptions struct {
+	// MaxHullVertices caps the vertices of each convex hull as NewConvexHull's maxVertices does (<= 0 uses DefaultHullVertices).
+	MaxHullVertices int
+	// ConcaveAsHull builds triangle-mesh nodes (-col, -colonly) as convex hulls of their meshes, as a dynamic, kinematic or trigger body needs, instead of returning their triangles in ConcaveVertices and ConcaveIndices.
+	ConcaveAsHull bool
+}
+
+// GLTFBodyShape is the collision of a set of glTF collider nodes gathered onto one body, in the body's frame.
+type GLTFBodyShape struct {
+	// Children holds a child for each box, sphere, capsule and convex node (and each triangle-mesh node with GLTFBodyShapeOptions.ConcaveAsHull), in node order.
+	Children []CompoundChild
+	// ConcaveVertices and ConcaveIndices hold the triangles of the triangle-mesh nodes, for a static TriMeshCollider placed with the body.
+	ConcaveVertices []Vec3
+	ConcaveIndices  []uint32
+}
+
+// Shape returns the body's shape: the only child's shape placed by its offset and rotation when there is one child with no trigger flag, layer or mask of its own, and a ShapeCompound of Children otherwise. ok is false when there are no children.
+func (s GLTFBodyShape) Shape() (shape Shape, ok bool) {
+	switch {
+	case len(s.Children) == 0:
+		return Shape{}, false
+	case len(s.Children) == 1 && !s.Children[0].Trigger && s.Children[0].Layer == 0 && s.Children[0].Mask == 0:
+		return s.Children[0].LocalShape(), true
+	default:
+		return CompoundShape(s.Children...), true
+	}
+}
+
+// BuildGLTFBodyShape builds nodes, collider annotations of doc such as gltf.Document.ColliderNodes returns, as the shape of one body: a model's convex decomposition becomes a compound of hulls that moves as one. Each node's WorldMatrix places it in the body's frame rather than the world, so a caller attaching a model to a body passes the nodes' transforms relative to the model's root, multiplied by any scale the body's object carries.
+//
+// Box, sphere and capsule nodes keep the primitive shapes BuildGLTFColliders makes for them (a box under a sheared transform becomes the hull of its mesh), convex nodes become ConvexHull shapes, and each child keeps its node's trigger flag and layer and mask overrides. Friction and restitution overrides are dropped, since a body has one of each. A node without a mesh where one is needed, or whose mesh spans no volume, is skipped.
+func BuildGLTFBodyShape(doc *gltf.Document, nodes []gltf.NodeCollider, opts GLTFBodyShapeOptions) GLTFBodyShape {
+	var out GLTFBodyShape
+	if doc == nil {
+		return out
+	}
+	for _, nc := range nodes {
+		var mesh *gltf.Mesh
+		var localBounds math3d.AABB
+		hasBounds := false
+		if nc.MeshIndex >= 0 && nc.MeshIndex < len(doc.Meshes) {
+			mesh = &doc.Meshes[nc.MeshIndex]
+			localBounds, hasBounds = gltfMeshLocalBounds(*mesh)
+		}
+		world := effectiveWorldMat4(nc.WorldMatrix)
+		child := CompoundChild{Trigger: nc.IsTrigger}
+		if nc.HasLayer {
+			child.Layer = LayerMask(nc.Layer)
+		}
+		if nc.HasMask {
+			child.Mask = LayerMask(nc.Mask)
+		}
+		hullChild := func() bool {
+			if mesh == nil {
+				return false
+			}
+			hull, center, err := newGLTFHull(*mesh, world, opts.MaxHullVertices)
+			if err != nil {
+				return false
+			}
+			child.Shape = ConvexHullShape(hull)
+			child.Offset = center
+			return true
+		}
+		bodyChild := func(b *Body) bool {
+			if b == nil {
+				return false
+			}
+			child.Shape = b.Shape
+			child.Offset = b.Pos
+			if !b.Rot.IsIdentity() {
+				child.Rot = b.Rot
+			}
+			return true
+		}
+		ok := false
+		switch nc.Kind {
+		case gltf.ColliderTriMesh:
+			if opts.ConcaveAsHull {
+				ok = hullChild()
+				break
+			}
+			if mesh != nil {
+				flip := mat4Det3x3(world) < 0
+				for _, prim := range mesh.Primitives {
+					out.ConcaveVertices, out.ConcaveIndices = appendGLTFPrimitiveTriangles(prim, world, flip, out.ConcaveVertices, out.ConcaveIndices)
+				}
+			}
+		case gltf.ColliderConvex:
+			ok = hullChild()
+		case gltf.ColliderBox:
+			nc.WorldMatrix = world
+			b, tm := buildBoxColliderBody(nc, localBounds, hasBounds, mesh, "", 0, 0, 0, 0)
+			if tm != nil {
+				ok = hullChild()
+			} else {
+				ok = bodyChild(b)
+			}
+		case gltf.ColliderSphere:
+			nc.WorldMatrix = world
+			ok = bodyChild(buildSphereColliderBody(nc, localBounds, hasBounds, "", 0, 0, 0, 0))
+		case gltf.ColliderCapsule:
+			nc.WorldMatrix = world
+			ok = bodyChild(buildCapsuleColliderBody(nc, localBounds, hasBounds, "", 0, 0, 0, 0))
+		}
+		if ok {
+			out.Children = append(out.Children, child)
+		}
+	}
+	return out
 }

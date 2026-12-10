@@ -3972,6 +3972,14 @@ func registeredFieldControlFor(
 			},
 			Style: core.Style{FontSize: 12},
 		}
+	case sceneformat.FieldColliderShapes3D:
+		return core.Text{
+			TestID: testID,
+			ContentFunc: func() string {
+				return formatColliderShapesSummary(get())
+			},
+			Style: core.Style{FontSize: 12},
+		}
 	case sceneformat.FieldVec3:
 		numInput := func(suffix, fieldLabel string, idx int) core.Node {
 			return ui.NumberInput{
@@ -4029,6 +4037,19 @@ func registeredFieldControlFor(
 			OnChange: func(text string) { set(text) },
 		}
 	}
+}
+
+// formatColliderShapesSummary lists the shape kinds of a collider3d.shapes value, such as "convex, convex, box", or "none".
+func formatColliderShapesSummary(v any) string {
+	list, err := sceneformat.ParseColliderShapes3D(v)
+	if err != nil || len(list) == 0 {
+		return "none"
+	}
+	kinds := make([]string, len(list))
+	for i, s := range list {
+		kinds[i], _ = s["shape"].(string)
+	}
+	return strings.Join(kinds, ", ")
 }
 
 func formatJointAxesSummary(v any) string {

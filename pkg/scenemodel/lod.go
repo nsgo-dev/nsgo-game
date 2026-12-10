@@ -412,7 +412,7 @@ func resolveThresholds(count int, sidecarLODs []importsettings.ModelLOD) (ratios
 	return ratios, dists
 }
 
-// firstDrawableNode returns the first node index in doc's default scene (depth-first) that carries a valid mesh, or -1.
+// firstDrawableNode returns the first node index in doc's default scene (depth-first) that carries a valid mesh and is not collision-only (gltf.Node.IsDrawable), or -1.
 func firstDrawableNode(doc *gltf.Document) int {
 	var found = -1
 	visited := make([]bool, len(doc.Nodes))
@@ -422,7 +422,7 @@ func firstDrawableNode(doc *gltf.Document) int {
 			return
 		}
 		visited[ni] = true
-		if doc.Nodes[ni].Mesh >= 0 && doc.Nodes[ni].Mesh < len(doc.Meshes) {
+		if doc.Nodes[ni].Mesh >= 0 && doc.Nodes[ni].Mesh < len(doc.Meshes) && doc.Nodes[ni].IsDrawable() {
 			found = ni
 			return
 		}

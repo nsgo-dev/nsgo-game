@@ -251,6 +251,9 @@ func fieldSchema(f Field) *jsonschema.Schema {
 		fs.MinItems = &three
 		fs.MaxItems = &three
 		fs.Items = &jsonschema.Schema{Types: []jsonschema.Type{jsonschema.TypeNumber}}
+	case FieldColliderShapes3D:
+		fs.Types = []jsonschema.Type{jsonschema.TypeArray}
+		fs.Items = ComponentTypeSchema(colliderShape3DType())
 	}
 	return fs
 }
@@ -339,6 +342,11 @@ func schemaDefault(f Field) any {
 		}
 		return v
 	case []JointAxisDoc:
+		if len(v) == 0 {
+			return nil
+		}
+		return v
+	case []map[string]any:
 		if len(v) == 0 {
 			return nil
 		}

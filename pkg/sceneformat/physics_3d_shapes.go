@@ -46,6 +46,16 @@ func newPhysics3DAssetCacheAny(resolver any) *physics3DAssetCache {
 	return &physics3DAssetCache{resolver: resolver}
 }
 
+// loadsModels reports whether the cache's resolver can load models.
+func (c *physics3DAssetCache) loadsModels() bool {
+	if c == nil || c.resolver == nil {
+		return false
+	}
+	_, mr := c.resolver.(ModelResolver)
+	_, fr := c.resolver.(FileResolver)
+	return mr || fr
+}
+
 func (c *physics3DAssetCache) model(p string) (*gltf.Document, error) {
 	if c == nil || c.resolver == nil {
 		return nil, fmt.Errorf("model %q requires a ModelResolver or FileResolver", p)
@@ -286,6 +296,43 @@ func extractGLTFObjectMesh(doc *gltf.Document, modelPath, modelNode, modelMesh s
 		}
 	}
 
+	visitMeshNode := func(ni int, m math3d.Mat4) {
+		gn := &doc.Nodes[ni]
+		if gn.Mesh >= 0 && gn.Mesh < len(doc.Meshes) {
+			appendMesh(gn.Mesh, gn.Weights, m)
+		}
+	}
+	switch {
+	case modelMesh != "":
+		mi := -1
+		for i := range doc.Meshes {
+			if doc.Meshes[i].Name == modelMesh {
+				mi = i
+				break
+			}
+		}
+		if mi < 0 {
+			return nil, nil, fmt.Errorf("model %q has no mesh %q", modelPath, modelMesh)
+		}
+		appendMesh(mi, nil, math3d.Mat4Identity())
+	case modelNode == "" && len(gltfSceneRoots(doc)) == 0 && len(doc.Nodes) == 0:
+		for mi := range doc.Meshes {
+			appendMesh(mi, nil, math3d.Mat4Identity())
+		}
+	default:
+		if err := walkGLTFObjectNodes(doc, modelPath, modelNode, visitMeshNode); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if len(verts) == 0 || len(indices) < 3 {
+		return nil, nil, fmt.Errorf("model %q contains no triangle geometry", modelPath)
+	}
+	return verts, indices, nil
+}
+
+// walkGLTFObjectNodes calls visit for each node of doc an object drawing the model shows, depth first, with the node's transform in the object's frame, honoring modelNode as scenemodel.Build does: with modelNode, that node (its own transform left out, since the object's node takes its place) and its descendants; without, every node under the model's scene roots.
+func walkGLTFObjectNodes(doc *gltf.Document, modelPath, modelNode string, visit func(ni int, m math3d.Mat4)) error {
 	inStack := make([]bool, len(doc.Nodes))
 	var walkNode func(ni int, parent math3d.Mat4, applySelf bool)
 	walkNode = func(ni int, parent math3d.Mat4, applySelf bool) {
@@ -303,28 +350,12 @@ func extractGLTFObjectMesh(doc *gltf.Document, modelPath, modelNode, modelMesh s
 				cur = parent.Mul(gn.Transform().ToMat4())
 			}
 		}
-		if gn.Mesh >= 0 && gn.Mesh < len(doc.Meshes) {
-			appendMesh(gn.Mesh, gn.Weights, cur)
-		}
+		visit(ni, cur)
 		for _, child := range gn.Children {
 			walkNode(child, cur, true)
 		}
 	}
-
-	switch {
-	case modelMesh != "":
-		mi := -1
-		for i := range doc.Meshes {
-			if doc.Meshes[i].Name == modelMesh {
-				mi = i
-				break
-			}
-		}
-		if mi < 0 {
-			return nil, nil, fmt.Errorf("model %q has no mesh %q", modelPath, modelMesh)
-		}
-		appendMesh(mi, nil, math3d.Mat4Identity())
-	case modelNode != "":
+	if modelNode != "" {
 		ni := -1
 		for i := range doc.Nodes {
 			if doc.Nodes[i].Name == modelNode {
@@ -333,26 +364,42 @@ func extractGLTFObjectMesh(doc *gltf.Document, modelPath, modelNode, modelMesh s
 			}
 		}
 		if ni < 0 {
-			return nil, nil, fmt.Errorf("model %q has no node %q", modelPath, modelNode)
+			return fmt.Errorf("model %q has no node %q", modelPath, modelNode)
 		}
 		walkNode(ni, math3d.Mat4Identity(), false)
-	default:
-		roots := gltfSceneRoots(doc)
-		if len(roots) == 0 && len(doc.Nodes) == 0 {
-			for mi := range doc.Meshes {
-				appendMesh(mi, nil, math3d.Mat4Identity())
-			}
-		} else {
-			for _, root := range roots {
-				walkNode(root, math3d.Mat4Identity(), true)
-			}
-		}
+		return nil
 	}
+	for _, root := range gltfSceneRoots(doc) {
+		walkNode(root, math3d.Mat4Identity(), true)
+	}
+	return nil
+}
 
-	if len(verts) == 0 || len(indices) < 3 {
-		return nil, nil, fmt.Errorf("model %q contains no triangle geometry", modelPath)
+// modelColliderNodes returns the glTF collider nodes (gltf.ParseNodeCollider) among the nodes an object drawing doc shows, in walkGLTFObjectNodes order, each with its WorldMatrix set to its transform in the object's frame.
+func modelColliderNodes(doc *gltf.Document, modelPath, modelNode string) ([]gltf.NodeCollider, error) {
+	var out []gltf.NodeCollider
+	var parseErr error
+	err := walkGLTFObjectNodes(doc, modelPath, modelNode, func(ni int, m math3d.Mat4) {
+		info, ok, err := gltf.ParseNodeCollider(doc.Nodes[ni])
+		if err != nil {
+			if parseErr == nil {
+				parseErr = err
+			}
+			return
+		}
+		if ok {
+			info.NodeIndex = ni
+			info.WorldMatrix = m
+			out = append(out, info)
+		}
+	})
+	if err != nil {
+		return nil, err
 	}
-	return verts, indices, nil
+	if parseErr != nil {
+		return nil, fmt.Errorf("model %q: %w", modelPath, parseErr)
+	}
+	return out, nil
 }
 
 func gltfSceneRoots(doc *gltf.Document) []int {
@@ -518,6 +565,109 @@ func buildConvexHull3D(o *ObjectDoc, compName string, resolved map[string]any, s
 	}
 	hull.Center = center
 	return physics3d.Shape{Kind: physics3d.ShapeConvexHull, Hull: hull, Rot: qLocal}, nil
+}
+
+// buildConvexNodeHull3D builds a convex hull of the mesh of the glTF node named node in o's model, placed where the model places it in o's frame, scaled by sx, sy and sz, then offset by center and turned by qLocal.
+func buildConvexNodeHull3D(o *ObjectDoc, compName, node string, resolved map[string]any, sx, sy, sz float32, center physics3d.Vec3, qLocal physics3d.Quat, cache *physics3DAssetCache) (physics3d.Shape, error) {
+	fail := func(err error) (physics3d.Shape, error) {
+		return physics3d.Shape{}, fmt.Errorf("sceneformat: object %q component %q: convex collider: %w", o.ID, compName, err)
+	}
+	if o.Model == "" || o.ModelMesh != "" {
+		return fail(fmt.Errorf("node %q requires the object to set model without modelMesh", node))
+	}
+	doc, err := cache.model(o.Model)
+	if err != nil {
+		return fail(err)
+	}
+	var rawVerts []math3d.Vec3
+	var rawIndices []uint32
+	found := false
+	scale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: sx, Y: sy, Z: sz})
+	if err := walkGLTFObjectNodes(doc, o.Model, o.ModelNode, func(ni int, m math3d.Mat4) {
+		gn := &doc.Nodes[ni]
+		if found || gn.Name != node || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+			return
+		}
+		found = true
+		m = scale.Mul(m)
+		for _, prim := range doc.Meshes[gn.Mesh].Primitives {
+			base := uint32(len(rawVerts))
+			for _, p := range prim.Positions {
+				rawVerts = append(rawVerts, m.TransformPoint(p))
+			}
+			if len(prim.Indices) == 0 {
+				for i := range prim.Positions {
+					rawIndices = append(rawIndices, base+uint32(i))
+				}
+			}
+			for _, ix := range prim.Indices {
+				rawIndices = append(rawIndices, base+ix)
+			}
+		}
+	}); err != nil {
+		return fail(err)
+	}
+	if !found {
+		return fail(fmt.Errorf("model %q shows no node %q with a mesh", o.Model, node))
+	}
+	maxVerts, _ := resolved["maxVertices"].(int)
+	hull, err := physics3d.ConvexHullFromMesh(rawVerts, rawIndices, maxVerts)
+	if err != nil {
+		return fail(fmt.Errorf("node %q: %w", node, err))
+	}
+	hull.Center = center
+	return physics3d.Shape{Kind: physics3d.ShapeConvexHull, Hull: hull, Rot: qLocal}, nil
+}
+
+// buildCompoundShape3D builds collider3d.shapes as one compound, each entry built as buildShape3D builds a lone collider and the whole placed by the component's own offset (center) and rotation (qLocal).
+func buildCompoundShape3D(o *ObjectDoc, compName string, entries []map[string]any, sx, sy, sz float32, center physics3d.Vec3, qLocal physics3d.Quat, cache *physics3DAssetCache) (physics3d.Shape, error) {
+	children := make([]physics3d.CompoundChild, 0, len(entries))
+	for _, e := range entries {
+		var shape physics3d.Shape
+		var err error
+		if node := e["node"].(string); node != "" {
+			ec := physics3d.Vec3{
+				X: float32(e["offsetX"].(float64)) * sx,
+				Y: float32(e["offsetY"].(float64)) * sy,
+				Z: float32(e["offsetZ"].(float64)) * sz,
+			}
+			shape, err = buildConvexNodeHull3D(o, compName, node, e, sx, sy, sz, ec, colliderLocalRot3D(e), cache)
+		} else {
+			shape, err = buildShape3D(o, compName, e, sx, sy, sz, cache)
+		}
+		if err != nil {
+			return physics3d.Shape{}, err
+		}
+		children = append(children, physics3d.CompoundChild{Shape: shape, Offset: center, Rot: qLocal, Trigger: e["isTrigger"].(bool)})
+	}
+	return physics3d.CompoundShape(children...), nil
+}
+
+// modelBodyShape3D builds the shape of a body whose object names a model with glTF collider nodes and no collider3d: the nodes an object drawing the model shows, in the object's frame and scaled by sx, sy and sz. Triangle-mesh nodes stay concave only for a static body. ok is false, with no error, when the object draws no model nodes (no model, or modelMesh), the resolver cannot load models, or the model has no collider nodes that make a shape.
+func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *physics3DAssetCache) (physics3d.GLTFBodyShape, bool, error) {
+	if o.Model == "" || o.ModelMesh != "" || !cache.loadsModels() {
+		return physics3d.GLTFBodyShape{}, false, nil
+	}
+	doc, err := cache.model(o.Model)
+	if err != nil {
+		return physics3d.GLTFBodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+	}
+	nodes, err := modelColliderNodes(doc, o.Model, o.ModelNode)
+	if err != nil {
+		return physics3d.GLTFBodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+	}
+	if len(nodes) == 0 {
+		return physics3d.GLTFBodyShape{}, false, nil
+	}
+	scale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: sx, Y: sy, Z: sz})
+	for i := range nodes {
+		nodes[i].WorldMatrix = scale.Mul(nodes[i].WorldMatrix)
+	}
+	bs := physics3d.BuildGLTFBodyShape(doc, nodes, physics3d.GLTFBodyShapeOptions{ConcaveAsHull: kind != "static"})
+	if len(bs.Children) == 0 && len(bs.ConcaveIndices) == 0 {
+		return physics3d.GLTFBodyShape{}, false, nil
+	}
+	return bs, true, nil
 }
 
 func buildTriMesh3D(o *ObjectDoc, compName string, resolved map[string]any, world math3d.Transform, cache *physics3DAssetCache) (*physics3d.TriMeshCollider, error) {

@@ -357,7 +357,7 @@ func TestGLTFAllColliderShapesWithTransformsAndExtras(t *testing.T) {
 			"scale":       []float32{1, 4, 1},
 		},
 		{
-			// 4: Convex collider (-convcolonly) -> TriMesh fallback at (10, 0, 0).
+			// 4: Convex collider (-convcolonly) -> ConvexHull body at (10, 0, 0).
 			"name":        "Hull-convcolonly",
 			"mesh":        0,
 			"translation": []float32{8, 0, 0},
@@ -410,8 +410,8 @@ func TestGLTFAllColliderShapesWithTransformsAndExtras(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddGLTFColliders: %v", err)
 	}
-	if len(col.Bodies) != 5 || len(col.TriMeshes) != 1 {
-		t.Fatalf("got %d bodies, %d trimeshes; want 5 bodies, 1 trimesh", len(col.Bodies), len(col.TriMeshes))
+	if len(col.Bodies) != 6 || len(col.TriMeshes) != 0 {
+		t.Fatalf("got %d bodies, %d trimeshes; want 6 bodies, 0 trimeshes", len(col.Bodies), len(col.TriMeshes))
 	}
 
 	// Check 1: OBB rotated 45 deg around Y at (2, 0, 0) with half-extents (2, 0.5, 0.5).
@@ -438,8 +438,11 @@ func TestGLTFAllColliderShapesWithTransformsAndExtras(t *testing.T) {
 	var logBody *physics3d.Body
 	var goalBody *physics3d.Body
 	var hiddenCap *physics3d.Body
+	var hullBody *physics3d.Body
 	for _, b := range col.Bodies {
 		switch b.Tag {
+		case "lvl:Hull":
+			hullBody = b
 		case "lvl:Orb":
 			orb = b
 		case "lvl:Log":
@@ -468,11 +471,11 @@ func TestGLTFAllColliderShapesWithTransformsAndExtras(t *testing.T) {
 		t.Fatalf("Log capsule X endpoints = [%v, %v], want [0.5, 3.5]", minX, maxX)
 	}
 
-	// Check 4: Convex fallback trimesh at (10, 0, 0) with bounds [9..11, -1..1, -1..1].
-	if col.TriMeshes[0].Tag != "lvl:Hull" {
-		t.Fatalf("Hull tag = %q, want %q", col.TriMeshes[0].Tag, "lvl:Hull")
+	// Check 4: Convex hull body at (10, 0, 0) with bounds [9..11, -1..1, -1..1].
+	if hullBody == nil || !hullBody.Static || hullBody.Shape.Kind != physics3d.ShapeConvexHull || !approxVec(hullBody.Pos, physics3d.Vec3{X: 10}, 1e-4) {
+		t.Fatalf("unexpected Hull body: %+v", hullBody)
 	}
-	if h, ok := world.RaycastFirst(physics3d.Vec3{X: 10, Y: 5, Z: 0}, physics3d.Vec3{X: 10, Y: -5, Z: 0}); !ok || h.TriMesh == nil || !approx(h.Point.Y, 1.0, 1e-3) {
+	if h, ok := world.RaycastFirst(physics3d.Vec3{X: 10, Y: 5, Z: 0}, physics3d.Vec3{X: 10, Y: -5, Z: 0}); !ok || h.Body == nil || h.Body.Tag != "lvl:Hull" || !approx(h.Point.Y, 1.0, 1e-3) {
 		t.Fatalf("expected raycast hit on Hull-convcolonly at Y=1, got (%+v, %v)", h, ok)
 	}
 
@@ -553,5 +556,79 @@ func TestMergeBoxesGreedy3D(t *testing.T) {
 	mj := physics3d.MergeBoxes(jitter, 1e-4)
 	if len(mj) != 1 {
 		t.Fatalf("jittered adjacent boxes merged into %d boxes, want 1", len(mj))
+	}
+}
+
+func TestBuildGLTFBodyShapeGathersNodesOntoOneBody(t *testing.T) {
+	nodes := []map[string]any{
+		{"name": "Left-convcolonly", "mesh": 0, "translation": []float32{-1, 0, 0}},
+		{"name": "Right-convcolonly", "mesh": 0, "translation": []float32{1, 0, 0}, "extras": map[string]any{"collider": map[string]any{"trigger": true, "layer": 4}}},
+		{"name": "Lid-boxcolonly", "mesh": 0, "translation": []float32{0, 1, 0}, "scale": []float32{3, 0.2, 1}},
+		{"name": "Ball-spherecolonly", "mesh": 0, "translation": []float32{0, -1, 0}},
+		{"name": "Floor-colonly", "mesh": 0, "translation": []float32{0, -2, 0}},
+	}
+	doc, err := gltf.Load(buildGLTFJSONWithBoxMesh(t, nodes, []int{0, 1, 2, 3, 4}), nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	ncs, err := doc.ColliderNodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	static := physics3d.BuildGLTFBodyShape(doc, ncs, physics3d.GLTFBodyShapeOptions{})
+	if len(static.Children) != 4 || len(static.ConcaveIndices) != 36 {
+		t.Fatalf("static: %d children, %d concave indices; want 4 and 36", len(static.Children), len(static.ConcaveIndices))
+	}
+	wantKinds := []physics3d.ShapeKind{physics3d.ShapeConvexHull, physics3d.ShapeConvexHull, physics3d.ShapeBox, physics3d.ShapeSphere}
+	for i, c := range static.Children {
+		if c.Shape.Kind != wantKinds[i] {
+			t.Fatalf("child %d kind = %v, want %v", i, c.Shape.Kind, wantKinds[i])
+		}
+	}
+	if left := static.Children[0].LocalShape().Bounds(); !approxVec(left.Min(), physics3d.Vec3{X: -1.5, Y: -0.5, Z: -0.5}, 1e-5) || !approxVec(left.Max(), physics3d.Vec3{X: -0.5, Y: 0.5, Z: 0.5}, 1e-5) {
+		t.Fatalf("left hull bounds = %v..%v, want (-1.5,-0.5,-0.5)..(-0.5,0.5,0.5)", left.Min(), left.Max())
+	}
+	if right := static.Children[1]; !right.Trigger || right.Layer != 4 {
+		t.Fatalf("right child = %+v, want a trigger on layer 4", right)
+	}
+	if lid := static.Children[2].LocalShape(); !approxVec(lid.Box.HalfExtents, physics3d.Vec3{X: 1.5, Y: 0.1, Z: 0.5}, 1e-5) || !approxVec(lid.Box.Center, physics3d.Vec3{Y: 1}, 1e-5) {
+		t.Fatalf("lid box = %+v, want half extents (1.5, 0.1, 0.5) at y 1", lid.Box)
+	}
+	if shape, ok := static.Shape(); !ok || shape.Kind != physics3d.ShapeCompound || len(shape.Children) != 4 {
+		t.Fatalf("static Shape() = %+v, %v; want a compound of 4", shape, ok)
+	}
+
+	moving := physics3d.BuildGLTFBodyShape(doc, ncs, physics3d.GLTFBodyShapeOptions{ConcaveAsHull: true})
+	if len(moving.Children) != 5 || len(moving.ConcaveIndices) != 0 || moving.Children[4].Shape.Kind != physics3d.ShapeConvexHull {
+		t.Fatalf("moving: %d children, %d concave indices; want 5 hulls/primitives and no concave triangles", len(moving.Children), len(moving.ConcaveIndices))
+	}
+
+	one := physics3d.BuildGLTFBodyShape(doc, ncs[:1], physics3d.GLTFBodyShapeOptions{})
+	if shape, ok := one.Shape(); !ok || shape.Kind != physics3d.ShapeConvexHull || !approxVec(shape.Hull.Center, physics3d.Vec3{X: -1}, 1e-5) {
+		t.Fatalf("single Shape() = %+v, %v; want the hull itself centered at x -1", shape, ok)
+	}
+	if _, ok := (physics3d.GLTFBodyShape{}).Shape(); ok {
+		t.Fatal("empty GLTFBodyShape reported a shape")
+	}
+
+	// A dynamic body with the compound falls and rests on its lowest child, the sphere, on a floor at y = -3.
+	w := physics3d.NewWorld()
+	w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 10, Y: 0.5, Z: 10}}), physics3d.Vec3{Y: -3.5}))
+	shape, _ := moving.Shape()
+	solid := shape
+	solid.Children = nil
+	for _, c := range shape.Children {
+		if !c.Trigger {
+			solid.Children = append(solid.Children, c)
+		}
+	}
+	body := w.AddBody(physics3d.NewDynamicBody(solid, physics3d.Vec3{Y: 1}, 1))
+	for range 240 {
+		w.Step(time.Second / 60)
+	}
+	// The Floor hull's bottom is at -2.5 below the body origin.
+	if !approx(body.Pos.Y, -0.5, 0.05) {
+		t.Fatalf("compound body rests at y = %v, want -0.5", body.Pos.Y)
 	}
 }

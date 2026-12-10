@@ -291,11 +291,12 @@ gltf.ApplyMorphWeights(prim, weights, &morphed)
 | `-boxcol` / `-boxcolonly` | 定向盒体（`ColliderBox`） | 是 / 否 |
 | `-spherecol` / `-spherecolonly` | 球体（`ColliderSphere`） | 是 / 否 |
 | `-capsulecol` / `-capsulecolonly` | 胶囊体（`ColliderCapsule`） | 是 / 否 |
-| `-convcol` / `-convcolonly` | 凸包（`ColliderConvex`，当前回退为三角网格） | 是 / 否 |
+| `-convcol` / `-convcolonly` | 凸包（`ColliderConvex`） | 是 / 否 |
 
 后缀匹配不区分大小写，并自动兼容 Blender 复制对象时追加的数字后缀（如 `Wall-colonly.001`）。节点也可通过 `extras.collider` 声明碰撞体（支持形状字符串、`true`/`false`，或包含 `shape`/`type`、`draw`/`only`/`visible`、`trigger`、`tag`、`center`、`halfExtents`/`size`、`radius`、`height`、`friction`、`restitution`、`layer`、`mask` 的对象），并支持挂在无网格的空节点上。
 
-- **过滤绘制节点**：调用 `doc.DrawableNodes()`（或 `doc.SceneDrawableNodes(sceneIdx)` / `node.IsDrawable()`）即可排除 `-colonly` 和 `draw: false` 节点。
+- **过滤绘制节点**：`scenemodel.Build` 会自动跳过它们；在其他地方调用 `doc.DrawableNodes()`（或 `doc.SceneDrawableNodes(sceneIdx)` / `node.IsDrawable()`）即可排除 `-colonly` 和 `draw: false` 节点。
+- **在场景中使用**：使用该模型、带 `body3d` 且没有 `collider3d` 的场景对象会由这些节点得到形状，因此凸分解得到的多个 `-convcolonly` 凸包作为一个复合刚体一起运动（[详见](physics3d.md#在场景文件中编写物理)）。
 - **读取元数据或创建物理碰撞体**：调用 `doc.ColliderNodes()` / `gltf.ParseNodeCollider(node)` 读取原始标注，或直接传给 [`physics3d.World.AddGLTFColliders`](physics3d.md#gltfgridmap-与高度图碰撞体)。
 
 ## 往返校验示例模型

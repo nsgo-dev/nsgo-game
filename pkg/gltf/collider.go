@@ -28,8 +28,7 @@ const (
 	// ColliderCapsule builds a capsule collider from explicit extras dimensions
 	// or the node mesh's local bounds.
 	ColliderCapsule ColliderKind = "capsule"
-	// ColliderConvex marks a convex hull collider (falling back to a triangle
-	// mesh collider until native convex hulls are available).
+	// ColliderConvex builds a convex hull collider from the node's mesh.
 	ColliderConvex ColliderKind = "convex"
 )
 

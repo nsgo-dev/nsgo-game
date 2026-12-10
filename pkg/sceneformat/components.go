@@ -57,9 +57,11 @@ const (
 	FieldJointAxes
 	// FieldVec3 holds a 3D [x, y, z] vector of finite numbers and decodes to a Go [3]float64.
 	FieldVec3
+	// FieldColliderShapes3D holds a list of 3D collision shapes [{shape, width, height, depth, radius, offsetX, ...}, ...], each checked like a collider3d shape, and decodes to a Go []map[string]any holding every field of each shape with its default filled in.
+	FieldColliderShapes3D
 )
 
-// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes" or "vec3".
+// String returns the kind's name as written in error messages: "bool", "int", "float", "string", "[]string", "[][2]float64", "point", "rect", "circle", "polygon", "smart_slots", "bezier_points", "event_pages", "color", "object", "scene", "resource", "joint_axes", "vec3" or "collider_shapes3d".
 func (k FieldKind) String() string {
 	switch k {
 	case FieldBool:
@@ -100,6 +102,8 @@ func (k FieldKind) String() string {
 		return "joint_axes"
 	case FieldVec3:
 		return "vec3"
+	case FieldColliderShapes3D:
+		return "collider_shapes3d"
 	default:
 		return "FieldKind(" + strconv.Itoa(int(k)) + ")"
 	}
@@ -261,7 +265,7 @@ func normalizeFields(owner, noun string, fields []Field) ([]Field, error) {
 		}
 		seen[f.Name] = struct{}{}
 		where := fmt.Sprintf("%s %s %q", owner, noun, f.Name)
-		if f.Kind < FieldBool || f.Kind > FieldVec3 {
+		if f.Kind < FieldBool || f.Kind > FieldColliderShapes3D {
 			return nil, fmt.Errorf("sceneformat: %s has unknown kind %v", where, f.Kind)
 		}
 		if len(f.Enum) > 0 && f.Kind != FieldString && f.Kind != FieldStringList {
@@ -758,6 +762,8 @@ func zeroValue(k FieldKind) any {
 		return []JointAxisDoc(nil)
 	case FieldVec3:
 		return [3]float64{}
+	case FieldColliderShapes3D:
+		return []map[string]any(nil)
 	default:
 		return ""
 	}
@@ -937,6 +943,12 @@ func (f Field) check(v any) (any, string) {
 			return nil, msg
 		}
 		return vec, ""
+	case FieldColliderShapes3D:
+		shapes, msg := checkColliderShapes3D(v)
+		if msg != "" {
+			return nil, msg
+		}
+		return shapes, ""
 	default:
 		return nil, fmt.Sprintf("unknown kind %v", f.Kind)
 	}
