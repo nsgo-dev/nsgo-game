@@ -56,17 +56,17 @@ import "embed"
 //go:embed assets/test_only.png
 var testFS embed.FS
 `)},
-		"assets/art/hero.jpg":               {Data: []byte("jpg")},
-		"assets/art/sword.jpg":              {Data: []byte("jpg")},
-		"assets/art/_draft.jpg":             {Data: []byte("jpg")},
-		"assets/models/hero.glb":            {Data: []byte("glb")},
-		"assets/models/my props/chair.glb":  {Data: []byte("glb")},
-		"assets/audio/sfx/hit.wav":          {Data: []byte("wav")},
-		"assets/hidden/_secret.png":         {Data: []byte("png")},
-		"sub/icons/bag.png":                 {Data: []byte("png")},
-		"assets/orphan.png":                 {Data: []byte("png")},
-		"assets/test_only.png":              {Data: []byte("png")},
-		"renders/hub-raster.png":            {Data: []byte("png")},
+		"assets/art/hero.jpg":              {Data: []byte("jpg")},
+		"assets/art/sword.jpg":             {Data: []byte("jpg")},
+		"assets/art/_draft.jpg":            {Data: []byte("jpg")},
+		"assets/models/hero.glb":           {Data: []byte("glb")},
+		"assets/models/my props/chair.glb": {Data: []byte("glb")},
+		"assets/audio/sfx/hit.wav":         {Data: []byte("wav")},
+		"assets/hidden/_secret.png":        {Data: []byte("png")},
+		"sub/icons/bag.png":                {Data: []byte("png")},
+		"assets/orphan.png":                {Data: []byte("png")},
+		"assets/test_only.png":             {Data: []byte("png")},
+		"renders/hub-raster.png":           {Data: []byte("png")},
 	}
 
 	proj, err := refs.Scan(fsys)
