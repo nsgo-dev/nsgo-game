@@ -1,3 +1,5 @@
+//go:build !js || !wasm
+
 package leaderboard
 
 import (
@@ -7,8 +9,39 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/nsgo-dev/game/pkg/online/eos"
 	"github.com/nsgo-dev/game/pkg/online/steamworks"
+	"github.com/nsgo-dev/nsgo/core"
 )
+
+func currentSteamClient() *steamworks.Client { return steamworks.Current() }
+func currentEOSPlatform() *eos.Platform      { return eos.Current() }
+
+func desktopProviderFor(os core.OS, steamClient *steamworks.Client, eosPlatform *eos.Platform, preferEpic bool) Provider {
+	switch os {
+	case core.OSMacOS, core.OSWindows, core.OSLinux:
+		if preferEpic && eosPlatform != nil && !eosPlatform.Closed() {
+			return ProviderEpic
+		}
+		if steamClient != nil && !steamClient.Closed() {
+			return ProviderSteam
+		}
+		if eosPlatform != nil && !eosPlatform.Closed() {
+			return ProviderEpic
+		}
+	}
+	return ProviderNone
+}
+
+func (s *Service) steamAvailable() bool {
+	c := s.steamClient()
+	return c != nil && !c.Closed()
+}
+
+func (s *Service) epicAvailable() bool {
+	p := s.eosPlatform()
+	return p != nil && !p.Closed()
+}
 
 func (s *Service) steamClient() *steamworks.Client {
 	if s.steamClientOpt != nil {

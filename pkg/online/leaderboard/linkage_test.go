@@ -59,24 +59,25 @@ func main() {
 	return string(out)
 }
 
-// TestNewgroundsClientLinkedOnlyWithOption guards the web startup budget: a game that uses leaderboards without WithNewgrounds must not link the Newgrounds.io client, which pulls in net/http and crypto/tls (about 5 MB of WebAssembly for examples/starburst).
+// TestNewgroundsClientLinkedOnlyWithOption guards the web startup budget: a game that uses leaderboards without WithNewgrounds or WithSelfHost must not link the Newgrounds.io or self-hosted HTTP clients, which pull in net/http and crypto/tls.
 func TestNewgroundsClientLinkedOnlyWithOption(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds two programs")
+		t.Skip("builds programs")
 	}
 	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" || runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		t.Skip("requires a desktop host Go toolchain")
 	}
 	const ngClient = "github.com/nsgo-dev/game/pkg/online/internal/ngio.(*Client).PostScore"
+	const selfHostDo = "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client.(*Client).doJSON"
 	const httpDo = "net/http.(*Client).do"
 
 	without := buildLeaderboardProgram(t, `	s, err := leaderboard.New(cx, c)
 	if err != nil {
 		panic(err)
 	}`)
-	for _, sym := range []string{ngClient, httpDo} {
+	for _, sym := range []string{ngClient, selfHostDo, httpDo} {
 		if strings.Contains(without, sym) {
-			t.Errorf("program without WithNewgrounds linked %s", sym)
+			t.Errorf("program without WithNewgrounds/WithSelfHost linked %s", sym)
 		}
 	}
 

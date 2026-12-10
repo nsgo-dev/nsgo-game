@@ -1,15 +1,27 @@
 package leaderboard
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	selfhostclient "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
 )
 
+// selfHostClient is the part of selfhost/client.Client the service calls. Service holds it as an interface, and only WithSelfHost converts *selfhostclient.Client to it, so a game that never calls WithSelfHost does not link selfhost/client, net/http, or crypto/tls into its binary.
+type selfHostClient interface {
+	Boards(ctx context.Context) ([]selfhostclient.Board, error)
+	Submit(ctx context.Context, board string, sub selfhostclient.Submission) (selfhostclient.SubmitResult, error)
+	Top(ctx context.Context, board string, opts selfhostclient.TopOptions) (selfhostclient.Page, error)
+}
+
 // WithSelfHost configures Service to talk to a self-hosted leaderboard service through client (selecting ProviderSelfHost). Boards in the catalog use their selfHost entry as the remote board name. Passing nil leaves the platform provider unchanged.
 func WithSelfHost(c *selfhostclient.Client) Option {
 	return func(cfg *serviceConfig) {
+		if c == nil {
+			cfg.selfHost = nil
+			return
+		}
 		cfg.selfHost = c
 	}
 }

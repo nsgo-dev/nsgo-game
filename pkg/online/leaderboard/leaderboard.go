@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/nsgo-dev/game/pkg/online/eos"
-	selfhostclient "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
 	"github.com/nsgo-dev/game/pkg/online/steamworks"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gameservices"
@@ -99,7 +98,7 @@ func (p Provider) String() string {
 
 // ProviderFor returns the leaderboard provider for env: ProviderMiniGame inside a mini program host (CanSignInMiniProgram), ProviderNone when env is nil or Simulated (such as a web build run with --nsgo-os ios), ProviderSteam on desktop (macOS, Windows, Linux) when a shared steamworks.Client is open, ProviderEpic on desktop when a shared eos.Platform is open, ProviderGameCenter on native macOS and iOS (which covers iPadOS and tvOS), ProviderPlayGames on native Android, and ProviderNone elsewhere.
 func ProviderFor(env *core.Env) Provider {
-	return providerForWithDesktop(env, steamworks.Current(), eos.Current(), false)
+	return providerForWithDesktop(env, currentSteamClient(), currentEOSPlatform(), false)
 }
 
 func providerForWithDesktop(env *core.Env, steamClient *steamworks.Client, eosPlatform *eos.Platform, preferEpic bool) Provider {
@@ -112,17 +111,8 @@ func providerForWithDesktop(env *core.Env, steamClient *steamworks.Client, eosPl
 	if env.Simulated() {
 		return ProviderNone
 	}
-	switch env.OS() {
-	case core.OSMacOS, core.OSWindows, core.OSLinux:
-		if preferEpic && eosPlatform != nil && !eosPlatform.Closed() {
-			return ProviderEpic
-		}
-		if steamClient != nil && !steamClient.Closed() {
-			return ProviderSteam
-		}
-		if eosPlatform != nil && !eosPlatform.Closed() {
-			return ProviderEpic
-		}
+	if p := desktopProviderFor(env.OS(), steamClient, eosPlatform, preferEpic); p != ProviderNone {
+		return p
 	}
 	switch env.OS() {
 	case core.OSMacOS, core.OSIOS:
@@ -151,7 +141,7 @@ type Service struct {
 	catalog  Catalog
 	player   *core.Signal[Player]
 	miniHost MiniGameHost
-	selfHost *selfhostclient.Client
+	selfHost selfHostClient
 
 	bestMu   sync.Mutex
 	miniBest map[string]int64
@@ -254,13 +244,11 @@ func (s *Service) Available() bool {
 	case ProviderMiniGame:
 		return s.miniGameHost() != nil
 	case ProviderSteam:
-		c := s.steamClient()
-		return c != nil && !c.Closed()
+		return s.steamAvailable()
 	case ProviderNewgrounds:
 		return s.ngClient != nil
 	case ProviderEpic:
-		p := s.eosPlatform()
-		return p != nil && !p.Closed()
+		return s.epicAvailable()
 	case ProviderSelfHost:
 		return true
 	default:
