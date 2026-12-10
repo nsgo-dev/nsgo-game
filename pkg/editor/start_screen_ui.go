@@ -932,77 +932,149 @@ func startIdeaSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node {
 	p := ed.Palette(cx)
 	dimButton := func(id, label string) core.Node {
-		return ui.Button{
-			TestID:  "start-filter-" + id,
-			Text:    label,
-			Variant: ui.ButtonGhost,
-			Size:    ui.SizeSmall,
-			Color: func() core.Color {
+		return core.View{
+			TestID:    "start-filter-" + id,
+			Role:      core.RoleButton,
+			Label:     label,
+			Focusable: func() bool { return true },
+			StyleFunc: func() core.Style {
 				_ = rev.Get()
-				if ed.StartTemplateFilter() == id {
-					return p.Raised
+				cur := ed.Palette(cx)
+				active := ed.StartTemplateFilter() == id
+				st := core.Style{
+					Height:         core.Pt(26),
+					Padding:        core.Symmetric(0, 12),
+					CornerRadius:   6,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+					FlexShrink:     core.NoShrink,
+					Hover:          &core.Style{Background: cur.Raised},
 				}
-				return core.Color(0)
+				if active {
+					st.Background = cur.Raised
+					st.BorderWidth = 1
+					st.BorderColor = cur.LineRaised
+				}
+				return st
 			},
-			TextStyle: core.Style{
-				FontSize:   12,
-				FontWeight: 600,
-				Color:      p.TextPrimary,
+			OnPress: func(core.PressEvent) { ed.SetStartTemplateFilter(id) },
+			Children: []core.Node{
+				core.Text{
+					Content: label,
+					StyleFunc: func() core.Style {
+						_ = rev.Get()
+						cur := ed.Palette(cx)
+						active := ed.StartTemplateFilter() == id
+						col := cur.TextSecondary
+						weight := core.FontWeightMedium
+						if active {
+							col = cur.TextPrimary
+							weight = core.FontWeightSemibold
+						}
+						return core.Style{
+							FontSize:   12,
+							FontWeight: weight,
+							Color:      col,
+						}
+					},
+				},
 			},
-			Style: core.Style{
-				Height:       core.Pt(26),
-				CornerRadius: 6,
-				Padding:      core.Symmetric(0, 12),
-			},
-			OnPress: func() { ed.SetStartTemplateFilter(id) },
 		}
 	}
 	chipButton := func(testID, label string, active func() bool, onPress func()) core.Node {
-		return ui.Button{
-			TestID:  testID,
-			Text:    label,
-			Variant: ui.ButtonGhost,
-			Size:    ui.SizeSmall,
-			Color: func() core.Color {
-				_ = rev.Get()
-				if active() {
-					return p.Accent.Fill
-				}
-				return core.Color(0)
-			},
-			TextStyle: core.Style{
-				FontSize:   11.5,
-				FontWeight: 500,
-				Color:      p.TextSecondary,
-			},
-			Style: core.Style{
-				Height:       core.Pt(24),
-				CornerRadius: 999,
-				Padding:      core.Symmetric(0, 9),
-			},
-			OnPress: onPress,
-		}
-	}
-	filterGroupRow := func(testID, heading string, chips []core.Node) core.Node {
 		return core.View{
-			TestID: testID,
-			Style: core.Style{
-				Direction:  core.Row,
-				Wrap:       core.Wrap,
-				AlignItems: core.AlignCenter,
-				Gap:        4,
+			TestID:    testID,
+			Role:      core.RoleButton,
+			Label:     label,
+			Focusable: func() bool { return true },
+			StyleFunc: func() core.Style {
+				_ = rev.Get()
+				cur := ed.Palette(cx)
+				on := active()
+				st := core.Style{
+					Height:         core.Pt(24),
+					Padding:        core.Symmetric(0, 9),
+					CornerRadius:   6,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+					FlexShrink:     core.NoShrink,
+					Hover:          &core.Style{Background: cur.Raised},
+				}
+				if on {
+					st.Background = cur.Accent.Fill
+					st.BorderWidth = 1
+					st.BorderColor = cur.Accent.Edge
+					st.Hover = &core.Style{Background: cur.Accent.Fill}
+				}
+				return st
 			},
-			Children: append([]core.Node{
+			OnPress: func(core.PressEvent) { onPress() },
+			Children: []core.Node{
 				core.Text{
-					Content: heading,
-					Style: core.Style{
-						FontSize:   11,
-						FontWeight: 600,
-						Color:      p.TextFaint,
-						MinWidth:   core.Pt(34),
+					Content: label,
+					StyleFunc: func() core.Style {
+						_ = rev.Get()
+						cur := ed.Palette(cx)
+						col := cur.TextSecondary
+						weight := core.FontWeightMedium
+						if active() {
+							col = cur.Accent.Fg
+							weight = core.FontWeightSemibold
+						}
+						return core.Style{
+							FontSize:   11.5,
+							FontWeight: weight,
+							Color:      col,
+						}
 					},
 				},
-			}, chips...),
+			},
+		}
+	}
+	filterGroupRow := func(testID, heading string, chips []core.Node, expand bool) core.Node {
+		chipsWrapStyle := core.Style{
+			Direction:  core.Row,
+			Wrap:       core.Wrap,
+			AlignItems: core.AlignCenter,
+			Gap:        4,
+		}
+		rowStyle := core.Style{
+			Direction:  core.Row,
+			AlignItems: core.AlignCenter,
+			Gap:        8,
+		}
+		if expand {
+			rowStyle.AlignItems = core.AlignStart
+			chipsWrapStyle.FlexGrow = 1
+			chipsWrapStyle.FlexBasis = core.Pt(0)
+		}
+		return core.View{
+			TestID: testID,
+			Style:  rowStyle,
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{
+						Height:         core.Pt(24),
+						MinWidth:       core.Pt(34),
+						JustifyContent: core.JustifyCenter,
+						FlexShrink:     core.NoShrink,
+					},
+					Children: []core.Node{
+						core.Text{
+							Content: heading,
+							Style: core.Style{
+								FontSize:   11.5,
+								FontWeight: 600,
+								Color:      p.TextMuted,
+							},
+						},
+					},
+				},
+				core.View{
+					Style:    chipsWrapStyle,
+					Children: chips,
+				},
+			},
 		}
 	}
 	filterOptionLabel := func(prefix, value string) string {
@@ -1029,7 +1101,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 						Style: core.Style{
 							Direction:  core.Row,
 							AlignItems: core.AlignCenter,
-							Gap:        10,
+							Gap:        8,
 						},
 						Children: []core.Node{
 							core.Text{
@@ -1041,10 +1113,19 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 								},
 							},
 							core.Text{
-								Content: ed.T("startScreen.templatesSubtitle"),
+								ContentFunc: func() string {
+									_ = rev.Get()
+									return fmt.Sprintf("%d", len(ed.FilteredProjectTemplates()))
+								},
 								Style: core.Style{
-									FontSize: 12,
-									Color:    p.TextMuted,
+									FontSize:     11,
+									FontWeight:   600,
+									Color:        p.TextMuted,
+									Background:   p.Panel,
+									BorderWidth:  1,
+									BorderColor:  p.Line,
+									CornerRadius: 999,
+									Padding:      core.Symmetric(1, 7),
 								},
 							},
 						},
@@ -1101,7 +1182,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 						))
 					}
-					rows = append(rows, filterGroupRow("start-filter-genres", ed.T("startScreen.filterGenre"), chips))
+					rows = append(rows, filterGroupRow("start-filter-genres", ed.T("startScreen.filterGenre"), chips, true))
 				}
 				var secondaryRow []core.Node
 				if len(orientations) > 0 {
@@ -1127,7 +1208,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 						))
 					}
-					secondaryRow = append(secondaryRow, filterGroupRow("start-filter-orientations", ed.T("startScreen.filterOrientation"), chips))
+					secondaryRow = append(secondaryRow, filterGroupRow("start-filter-orientations", ed.T("startScreen.filterOrientation"), chips, false))
 				}
 				if len(inputs) > 0 {
 					if len(secondaryRow) > 0 {
@@ -1162,7 +1243,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							},
 						))
 					}
-					secondaryRow = append(secondaryRow, filterGroupRow("start-filter-inputs", ed.T("startScreen.filterInput"), chips))
+					secondaryRow = append(secondaryRow, filterGroupRow("start-filter-inputs", ed.T("startScreen.filterInput"), chips, false))
 				}
 				if len(secondaryRow) > 0 {
 					rows = append(rows, core.View{
@@ -1170,7 +1251,7 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							Direction:  core.Row,
 							Wrap:       core.Wrap,
 							AlignItems: core.AlignCenter,
-							Gap:        12,
+							Gap:        16,
 						},
 						Children: secondaryRow,
 					})
