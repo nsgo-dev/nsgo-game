@@ -152,6 +152,7 @@ func TestAgentSkillValid(t *testing.T) {
 	}
 
 	for _, ref := range []string{
+		"references/architecture-and-best-practices.md",
 		"references/packages.md",
 		"references/cli-and-formats.md",
 		"references/mcp-tools.md",

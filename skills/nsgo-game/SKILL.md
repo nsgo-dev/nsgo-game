@@ -26,8 +26,18 @@ Published English docs for agents live at <https://nsgo.games/llms.txt> (index) 
 - **Every authored file is plain-text YAML.** Scenes (`*.scene.yaml`), project settings (`game.yaml`), import sidecars (`*.import.yaml`), shared resources, data tables, animations, particles, input recordings, and gameplay configs are versioned YAML with strict unknown-key refusal and deterministic canonical saves. Program-written snapshots and save slots use YAML or JSON, never `encoding/gob` or custom binary layouts.
 - **Keep third-party exports native.** Read Tiled `.tmj`, LDtk `.ldtk`, Aseprite/TexturePacker JSON, BMFont/MSDF fonts, glTF `.gltf`/`.glb`, and Yarn `.yarn` directly without binary conversion steps.
 - **Vet and test with `go tool nsgo`.** Always run `go tool nsgo check` and `go tool nsgo test`, never `go vet` or `go test` directly. Pass all touched targets in one check: `go tool nsgo check -target macos,windows,linux,android,web`.
-- **Respect stability tiers.** The core packages (`game`, `math2d`, `math3d`, `random`, `screen`, `flow`, `dialogue`, `expr`, `tween`, `sprite`, `tilemap`, `scene`, `spatial`, `input`, `physics`, `pathfind`, `sound`, `save`, `ai`, `loaderr`) are **Stable**; newer packages (including `mcp`, `entities`, `sceneformat`, `scene3d`, `render3d`, and genre kits) are **Experimental** — pin versions and check the source.
+- **Respect stability tiers.** The core packages (`game`, `math2d`, `math3d`, `random`, `screen`, `flow`, `dialogue`, `expr`, `tween`, `sprite`, `tilemap`, `scene`, `spatial`, `input`, `physics`, `pathfind`, `sound`, `save`, `ai`, `loaderr`) are **Stable**; newer packages (including `mcp`, `entities`, `sceneformat`, `scenemodel`, `scene3d`, `render3d`, and genre kits) are **Experimental** — pin versions and check the source.
 - **Engine goroutine ownership.** Start `gameloop.Loop`, `mcp.Attach`, and signal writes on the engine goroutine (`*core.Scope`). Use `cx.Post` from background goroutines and `app.Post` + `app.Settle` in `nsgotest`.
+
+## Architecture best practices (scene-first)
+
+Follow these defaults before writing game code (see [references/architecture-and-best-practices.md](references/architecture-and-best-practices.md) for the full layering guide, 3D `scenemodel` example, and anti-patterns):
+
+- **Author scenes in YAML, never hand-build static worlds in raw `render3d`/`gpu`.** Put level geometry, terrain, lighting, sky/environment, cameras, props, prefabs, materials, and cutscenes in `*.scene.yaml` / `*.material.yaml` / `*.cutscene.yaml` and wire `autoload.mainScene` in `game.yaml` so `go tool game editor .` opens directly into a live editable scene (never a blank `Untitled Scene`).
+- **Use `scenemodel` for 3D games and `sceneformat` for 2D games.** Load 3D scenes with `sceneformat.ParseWith` + `scenemodel.Build` + `scenemodel.NewPostTarget` / `scenemodel.NewRenderer` (as in `examples/showcase3d`), and layer dynamic gameplay entities (players, networked actors, swappable equipment, VFX) onto the same `scene3d.Scene` via `built.Node(id)`, sockets, `anim3d`, and `scenemodel.Renderer.Add`/`Remove`. Drop down to raw `render3d`/`gpu` only for custom passes `scenemodel` cannot express.
+- **Start from the closest official template.** Run `go run github.com/nsgo-dev/game/cmd/game@latest new -list` and pick the matching 2D/3D template (`action3d`, `fps3d`, `racing3d`, `platformer2d`, `rpg2d`, etc.) rather than writing project files from scratch.
+- **`game.yaml` owns `nsgo.yaml`.** Declare `name`, `id`, `appVersion`, `window.appearance`, and `export:` (`output` + platform `presets`) in `game.yaml`, then run `go tool game project sync` and `go tool game check` so `nsgo.yaml` stays in sync and `project.Check` reports zero errors.
+- **Keep simulation headless and deterministic.** Decouple fixed-step simulation (`gameloop.Loop`, `entities`, `physics`/`physics3d`, `random.Streams`) from GPU/UI so `go tool nsgo test ./...` runs headlessly everywhere.
 
 ## Quick-start workflow
 
@@ -136,6 +146,7 @@ When testing or debugging a game over `nsgo mcp` (or headlessly via `nsgotest.St
 
 Load on demand for exact APIs, flags, schemas, and tool arguments:
 
+- [references/architecture-and-best-practices.md](references/architecture-and-best-practices.md) — scene-first 2D/3D architecture guide, package layering decision table, `scenemodel` + hybrid dynamic entity pattern, `game.yaml`/`nsgo.yaml` sync contract, and common anti-patterns.
 - [references/packages.md](references/packages.md) — complete catalog of `pkg/*` packages grouped by stage and domain, with import paths and stability status.
 - [references/cli-and-formats.md](references/cli-and-formats.md) — `go tool game` subcommands, companion tools, YAML file format contract, schemas, and external tool formats.
 - [references/mcp-tools.md](references/mcp-tools.md) — full `game/mcp` tool reference, `mcp.Config` wiring, component/prefab/asset registration, and `nsgotest` verification patterns.
