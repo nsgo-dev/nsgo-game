@@ -38,7 +38,7 @@ func frameDebugMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 				Label:  st.host.T("profiler.frame.regionLabel"),
 				Style: core.Style{
 					FlexGrow:       1,
-					FlexBasis:      core.Pt(0),
+					MinHeight:      core.Pt(180),
 					Background:     p.Bg,
 					CornerRadius:   8,
 					BorderWidth:    1,
@@ -426,7 +426,7 @@ func frameDebugMainView(cx *core.Scope, st *State, p theme.Palette, snap *core.M
 			Style: core.Style{
 				Direction: core.Row,
 				FlexGrow:  1,
-				FlexBasis: core.Pt(0),
+				MinHeight: core.Pt(220),
 				Gap:       12,
 				Overflow:  core.Hidden,
 			},

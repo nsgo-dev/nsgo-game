@@ -1261,7 +1261,7 @@ func (e *Editor) applyLoadedLayoutFile(f *LayoutFile) {
 	e.fileBrowserOpen = auxOpen(PanelFiles)
 	e.libraryPanelOpen = auxOpen(PanelLibrary)
 	e.dock.userSizedLeft = pruned.Left != nil && pruned.Left.Size > 0 && pruned.Left.Size != defaultLeftDockSize
-	e.dock.userSizedBottom = pruned.Bottom != nil && pruned.Bottom.Size > 0
+	e.dock.userSizedBottom = pruned.Bottom != nil && pruned.Bottom.Size > 0 && pruned.Bottom.Size != defaultBottomDockSize
 	if sz, ok := inspectorSplitSize(&pruned); ok && sz > 0 && sz != defaultInspectorSize {
 		e.dock.userSizedInspector = true
 	} else {
@@ -1395,9 +1395,13 @@ func (e *Editor) SetDockLayout(l dock.Layout) {
 
 	if oldActive.Left != nil && l.Left != nil && oldActive.Left.Size != l.Left.Size {
 		e.dock.userSizedLeft = true
+	} else if !e.dock.userSizedLeft && nextBlueprint.Left != nil {
+		nextBlueprint.Left.Size = defaultLeftDockSize
 	}
 	if oldActive.Bottom != nil && l.Bottom != nil && oldActive.Bottom.Size != l.Bottom.Size {
 		e.dock.userSizedBottom = true
+	} else if !e.dock.userSizedBottom && nextBlueprint.Bottom != nil {
+		nextBlueprint.Bottom.Size = defaultBottomDockSize
 	}
 	if oldSz, ok1 := inspectorSplitSize(&oldActive); ok1 {
 		if newSz, ok2 := inspectorSplitSize(&l); ok2 && oldSz != newSz {
