@@ -106,6 +106,9 @@ func editorDockView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.N
 						RenderTab: func(cx *core.Scope, tab dock.Tab) core.Node {
 							titleMemo := core.NewMemo(cx, func() string {
 								_ = rev.Get()
+								if tab.Key == PanelSceneTree && ed.LeftRailMode() == LeftRailAssets {
+									return ed.T("assetDrawer.modeAssets")
+								}
 								return ed.panelTitle(tab.Key)
 							})
 							return core.View{
@@ -236,11 +239,21 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 								}
 							},
 							StyleFunc: func() core.Style {
-								base := core.Style{
-									FlexGrow:  1,
-									FlexBasis: core.Pt(0),
-									MinHeight: core.Pt(88),
-									Overflow:  core.Hidden,
+								_ = rev.Get()
+								var base core.Style
+								if ed.LeftRailMode() == LeftRailAssets {
+									base = core.Style{
+										Height:     core.Pt(250),
+										FlexShrink: core.NoShrink,
+										Overflow:   core.Hidden,
+									}
+								} else {
+									base = core.Style{
+										FlexGrow:  1,
+										FlexBasis: core.Pt(0),
+										MinHeight: core.Pt(88),
+										Overflow:  core.Hidden,
+									}
 								}
 								if ed.focus.ctrl == nil {
 									return base
@@ -278,7 +291,16 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 						core.Show{
 							When: func() bool {
 								_ = rev.Get()
-								return ed.ViewMode == ViewMode3D && !ed.Playing()
+								return ed.LeftRailMode() == LeftRailAssets
+							},
+							Then: func(cx *core.Scope) core.Node {
+								return AssetDrawerView(cx, ed, rev)
+							},
+						},
+						core.Show{
+							When: func() bool {
+								_ = rev.Get()
+								return ed.LeftRailMode() != LeftRailAssets && ed.ViewMode == ViewMode3D && !ed.Playing()
 							},
 							Then: func(cx *core.Scope) core.Node {
 								return Viewport3DModelsStripView(cx, ed, rev)
@@ -325,7 +347,18 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 				return ed.focus.ctrl.regionOutlineStyle(RegionSceneTree, base)
 			},
 			Children: []core.Node{
-				leftRailSceneView(cx, ed, rev),
+				core.Show{
+					When: func() bool {
+						_ = rev.Get()
+						return ed.LeftRailMode() == LeftRailAssets
+					},
+					Then: func(cx *core.Scope) core.Node {
+						return AssetsLeftRailView(cx, ed, rev)
+					},
+					Else: func(cx *core.Scope) core.Node {
+						return leftRailSceneView(cx, ed, rev)
+					},
+				},
 			},
 		}
 	case PanelLayers:
@@ -382,31 +415,42 @@ func renderDockedPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], key
 						return core.Show{
 							When: func() bool {
 								_ = rev.Get()
-								return !ed.Playing() && ed.ProblemAgentPanelOpen()
+								return ed.LeftRailMode() == LeftRailAssets
 							},
 							Then: func(cx *core.Scope) core.Node {
-								return ProblemAgentPanelView(cx, ed, rev)
+								return AssetInspectorView(cx, ed, rev)
 							},
 							Else: func(cx *core.Scope) core.Node {
 								return core.Show{
 									When: func() bool {
 										_ = rev.Get()
-										return !ed.Playing() && ed.ViewMode == ViewMode2D && ed.TileReviewOpen()
+										return !ed.Playing() && ed.ProblemAgentPanelOpen()
 									},
 									Then: func(cx *core.Scope) core.Node {
-										return TileReviewPanelView(cx, ed, rev)
+										return ProblemAgentPanelView(cx, ed, rev)
 									},
 									Else: func(cx *core.Scope) core.Node {
 										return core.Show{
 											When: func() bool {
 												_ = rev.Get()
-												return ed.SketchPanelOpen()
+												return !ed.Playing() && ed.ViewMode == ViewMode2D && ed.TileReviewOpen()
 											},
 											Then: func(cx *core.Scope) core.Node {
-												return SketchPanelView(cx, ed, rev)
+												return TileReviewPanelView(cx, ed, rev)
 											},
 											Else: func(cx *core.Scope) core.Node {
-												return RightRailView(cx, ed, rev)
+												return core.Show{
+													When: func() bool {
+														_ = rev.Get()
+														return ed.SketchPanelOpen()
+													},
+													Then: func(cx *core.Scope) core.Node {
+														return SketchPanelView(cx, ed, rev)
+													},
+													Else: func(cx *core.Scope) core.Node {
+														return RightRailView(cx, ed, rev)
+													},
+												}
 											},
 										}
 									},

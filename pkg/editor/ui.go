@@ -5,14 +5,13 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/editor/theme"
 	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/nsgo/base/dragdrop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // EditorView returns the root NSGo UI node for ed, composing:
 //   - Top header bar (mainHeaderView: scene breadcrumb & File menu with unsaved marker, Select/Move/Rotate/Scale/Pan tools, 2D/3D switcher, History, Command Palette, Play)
-//   - Docked workspace (editorDockView) or Assets mode (assetsWorkspaceRow): left Scene / Assets rail, center interactive 2D/3D Viewport with floating viewport controls, Tile / GridMap palette, right Agent / Property Inspector rail, and bottom panels
+//   - Docked workspace (editorDockView): left Scene / Assets rail, center interactive 2D/3D Viewport (with floating controls and bottom Asset Drawer in Assets mode), Tile / GridMap palette, right Agent / Property / Asset Inspector rail, and bottom panels
 //   - Bottom status bar (mainStatusBarView: active layer, pointer/tool readout, save status, tasks, problems pill, Output, Debugger)
 //
 // Mod+S saves (Editor.Save), and the window title follows the open scene and its unsaved marker (Editor.WindowTitle). Opening a scene from the file browser, the Problems panel or the Search and References panel, New Scene, a user's request to quit and closing the window ask first while the scene or project has unsaved edits (Editor.HasUnsavedChanges): Save saves them and goes on, Discard drops them and goes on, and Cancel keeps them.
@@ -401,26 +400,7 @@ func EditorView(cx *core.Scope, ed *Editor) core.Node {
 																																				return core.Style{}
 																																			},
 																																			Children: []core.Node{
-																																				core.Show{
-																																					When: func() bool {
-																																						_ = rev.Get()
-																																						return ed.LeftRailMode() == LeftRailAssets
-																																					},
-																																					Then: func(cx *core.Scope) core.Node {
-																																						return core.View{
-																																							Style: core.Style{
-																																								Direction: core.Row,
-																																								FlexGrow:  1,
-																																								FlexBasis: core.Pt(0),
-																																								Overflow:  core.Hidden,
-																																							},
-																																							Children: []core.Node{dragdrop.Area{Children: assetsWorkspaceRow(cx, ed, rev)}},
-																																						}
-																																					},
-																																					Else: func(cx *core.Scope) core.Node {
-																																						return editorDockView(cx, ed, rev)
-																																					},
-																																				},
+																																				editorDockView(cx, ed, rev),
 																																			},
 																																		},
 																																		SettingsView(cx, ed, rev),
@@ -493,150 +473,6 @@ func EditorView(cx *core.Scope, ed *Editor) core.Node {
 			ConnectAgentDialogView(cx, ed, rev),
 			PluginConsentDialogView(cx, ed, rev),
 			dialogFocusTrapView(ed),
-		},
-	}
-}
-
-// assetsWorkspaceRow renders the dedicated Assets mode workspace: the Assets left rail, the compact viewport over the bottom Asset Drawer, and the selected-asset inspector (or History panel).
-func assetsWorkspaceRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []core.Node {
-	return []core.Node{
-		core.View{
-			Ref:    ed.focus.ctrl.rootRef(RegionSceneTree),
-			TestID: "editor-region-scene-tree",
-			Role:   core.RoleRegion,
-			Label:  ed.T("region.sceneTree"),
-			Focusable: func() bool {
-				return ed.focus.ctrl != nil && ed.focus.ctrl.fallbackRegion.Get() == RegionSceneTree
-			},
-			OnFocusIn: func() {
-				if ed.focus.ctrl != nil {
-					ed.focus.ctrl.onRegionFocusIn(RegionSceneTree)
-				}
-			},
-			OnFocusOut: func() {
-				if ed.focus.ctrl != nil {
-					ed.focus.ctrl.onRegionFocusOut(RegionSceneTree)
-				}
-			},
-			StyleFunc: func() core.Style {
-				base := core.Style{Direction: core.Row, FlexShrink: core.NoShrink}
-				if ed.focus.ctrl == nil {
-					return base
-				}
-				return ed.focus.ctrl.regionOutlineStyle(RegionSceneTree, base)
-			},
-			Children: []core.Node{AssetsLeftRailView(cx, ed, rev)},
-		},
-		core.View{
-			TestID: "editor-center-column",
-			Style: core.Style{
-				FlexGrow:  1,
-				FlexBasis: core.Pt(0),
-				Overflow:  core.Hidden,
-			},
-			Children: []core.Node{
-				SceneTabsView(cx, ed, rev),
-				playReplayBannerView(ed, rev),
-				core.View{
-					Ref:    ed.focus.ctrl.rootRef(RegionViewport),
-					TestID: "editor-region-viewport",
-					Role:   core.RoleRegion,
-					Label:  ed.T("region.viewport"),
-					Focusable: func() bool {
-						return ed.focus.ctrl != nil && ed.focus.ctrl.fallbackRegion.Get() == RegionViewport
-					},
-					OnFocusIn: func() {
-						if ed.focus.ctrl != nil {
-							ed.focus.ctrl.onRegionFocusIn(RegionViewport)
-						}
-					},
-					OnFocusOut: func() {
-						if ed.focus.ctrl != nil {
-							ed.focus.ctrl.onRegionFocusOut(RegionViewport)
-						}
-					},
-					StyleFunc: func() core.Style {
-						base := core.Style{
-							Height:     core.Pt(290),
-							FlexShrink: core.NoShrink,
-							Overflow:   core.Hidden,
-						}
-						if ed.focus.ctrl == nil {
-							return base
-						}
-						return ed.focus.ctrl.regionOutlineStyle(RegionViewport, base)
-					},
-					Children: []core.Node{
-						ViewportView(cx, ed, rev),
-						// Draw the inset F6 region ring over the opaque Canvas child so macOS
-						// layer compositing never obscures the Viewport region indicator.
-						core.Show{
-							When: func() bool {
-								return ed.focus.ctrl != nil && ed.focus.ctrl.activeRegionRing.Get() == RegionViewport
-							},
-							Then: func(cx *core.Scope) core.Node {
-								return core.View{
-									TestID:        "editor-region-viewport-ring",
-									PointerEvents: core.PointerEventsNone,
-									StyleFunc: func() core.Style {
-										return core.Style{
-											Position:    core.Absolute,
-											Top:         core.Pt(0),
-											Right:       core.Pt(0),
-											Bottom:      core.Pt(0),
-											Left:        core.Pt(0),
-											BorderWidth: 2,
-											BorderColor: ed.Palette(cx).Accent.Edge,
-										}
-									},
-								}
-							},
-						},
-					},
-				},
-				AssetDrawerView(cx, ed, rev),
-				ProfilerStripView(cx, ed, rev),
-			},
-		},
-		core.View{
-			Ref:    ed.focus.ctrl.rootRef(RegionInspector),
-			TestID: "editor-region-inspector",
-			Role:   core.RoleRegion,
-			Label:  ed.T("region.inspector"),
-			Focusable: func() bool {
-				return ed.focus.ctrl != nil && ed.focus.ctrl.fallbackRegion.Get() == RegionInspector
-			},
-			OnFocusIn: func() {
-				if ed.focus.ctrl != nil {
-					ed.focus.ctrl.onRegionFocusIn(RegionInspector)
-				}
-			},
-			OnFocusOut: func() {
-				if ed.focus.ctrl != nil {
-					ed.focus.ctrl.onRegionFocusOut(RegionInspector)
-				}
-			},
-			StyleFunc: func() core.Style {
-				base := core.Style{Direction: core.Row, FlexShrink: core.NoShrink}
-				if ed.focus.ctrl == nil {
-					return base
-				}
-				return ed.focus.ctrl.regionOutlineStyle(RegionInspector, base)
-			},
-			Children: []core.Node{
-				core.Show{
-					When: func() bool {
-						_ = rev.Get()
-						return !ed.Playing() && ed.HistoryPanelOpen()
-					},
-					Then: func(cx *core.Scope) core.Node {
-						return HistoryPanelView(cx, ed, rev)
-					},
-					Else: func(cx *core.Scope) core.Node {
-						return AssetInspectorView(cx, ed, rev)
-					},
-				},
-			},
 		},
 	}
 }

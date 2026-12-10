@@ -349,14 +349,15 @@ func AssetsLeftRailView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		},
 		StyleFunc: func() core.Style {
 			p := ed.Palette(cx)
-			return core.Style{
+			return dockedStyle(cx, core.Style{
 				Width:       core.Pt(232),
 				FlexShrink:  core.NoShrink,
 				Background:  p.Bg,
 				Borders:     core.Edges{Right: 1},
 				BorderColor: p.Line,
+				MinHeight:   core.Pt(0),
 				Overflow:    core.Hidden,
-			}
+			})
 		},
 		Children: []core.Node{
 			LeftRailSwitchView(cx, ed, rev),
@@ -1725,14 +1726,15 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		Label:  ed.T("assetDrawer.inspectorLabel"),
 		StyleFunc: func() core.Style {
 			p := ed.Palette(cx)
-			return core.Style{
+			return dockedStyle(cx, core.Style{
 				Width:       core.Pt(380),
 				FlexShrink:  core.NoShrink,
 				Background:  p.Panel,
 				Borders:     core.Edges{Left: 1},
 				BorderColor: p.Line,
+				MinHeight:   core.Pt(0),
 				Overflow:    core.Hidden,
-			}
+			})
 		},
 		Children: []core.Node{content},
 	}

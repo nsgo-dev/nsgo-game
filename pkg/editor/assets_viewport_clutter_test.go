@@ -206,3 +206,55 @@ func TestAssetsMode2DCaptionsAndCardMetaDeduplication(t *testing.T) {
 		t.Fatalf("assets-drop-zone height = %.1f pt (> 44 pt), hint text wrapped unexpectedly", dropZone.Size.Height)
 	}
 }
+
+func TestSceneAndAssetsSwitchShareIdenticalDockChromeGeometry(t *testing.T) {
+	ed := setupAssetsViewportClutterFixture(t)
+	_ = ed.SetLanguage(editor.LanguageChinese)
+	ed.SetViewMode(editor.ViewMode3D)
+	ed.SetLeftRailMode(editor.LeftRailScene)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{
+		OS:           core.OSMacOS,
+		Idiom:        core.IdiomDesktop,
+		Dark:         false,
+		ReduceMotion: true,
+	}))
+	app.Settle()
+
+	sceneSwitch := app.Find("id:left-rail-switch").Bounds()
+	sceneLeft := app.Find("id:editor-region-scene-tree").Bounds()
+	sceneCenter := app.Find("id:editor-center-column").Bounds()
+	sceneRight := app.Find("id:editor-region-inspector").Bounds()
+	if !app.Exists("id:editor-dock-area") {
+		t.Fatal("expected editor-dock-area in Scene mode")
+	}
+
+	app.Press("id:rail-mode-assets")
+	app.Settle()
+
+	if !app.Exists("id:editor-dock-area") {
+		t.Fatal("expected editor-dock-area to stay mounted in Assets mode")
+	}
+	if !app.Exists("id:dock-tab-scene_tree") {
+		t.Fatal("expected dock-tab-scene_tree to stay mounted in Assets mode")
+	}
+	assetsSwitch := app.Find("id:left-rail-switch").Bounds()
+	assetsLeft := app.Find("id:editor-region-scene-tree").Bounds()
+	assetsCenter := app.Find("id:editor-center-column").Bounds()
+	assetsRight := app.Find("id:editor-region-inspector").Bounds()
+
+	if assetsSwitch != sceneSwitch {
+		t.Fatalf("left-rail-switch geometry jumped between Scene %+v and Assets %+v", sceneSwitch, assetsSwitch)
+	}
+	if assetsLeft != sceneLeft {
+		t.Fatalf("editor-region-scene-tree bounds changed between Scene %+v and Assets %+v", sceneLeft, assetsLeft)
+	}
+	if assetsCenter != sceneCenter {
+		t.Fatalf("editor-center-column bounds changed between Scene %+v and Assets %+v", sceneCenter, assetsCenter)
+	}
+	if assetsRight != sceneRight {
+		t.Fatalf("editor-region-inspector bounds changed between Scene %+v and Assets %+v", sceneRight, assetsRight)
+	}
+}
