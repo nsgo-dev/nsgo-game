@@ -2092,7 +2092,7 @@ func viewportCameraCaptionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 	return core.Show{
 		When: func() bool {
 			_ = rev.Get()
-			return ed.ViewMode == ViewMode2D && !ed.Playing() && ed.WorkspaceState() == WorkspaceReady
+			return ed.ViewMode == ViewMode2D && !ed.Playing() && ed.WorkspaceState() == WorkspaceReady && ed.LeftRailMode() != LeftRailAssets
 		},
 		Then: func(cx *core.Scope) core.Node {
 			return core.Text{

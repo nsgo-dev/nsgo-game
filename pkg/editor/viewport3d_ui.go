@@ -1146,48 +1146,56 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 						}),
 					},
 				},
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					fk := focusKeyMemo.Get()
-					hp := theme.PaletteFor(fk.dark)
-					orbitKeys := []string{ed.T("viewport3d.keyDrag")}
-					panKeys := []string{ed.T("viewport3d.keyMiddle")}
-					helpLabel := ed.T("viewport3d.helpDefault")
-					switch fk.nav {
-					case Navigation3DBlender:
-						orbitKeys = []string{ed.T("viewport3d.keyMiddle")}
-						panKeys = []string{"Shift", ed.T("viewport3d.keyMiddle")}
-						helpLabel = ed.T("viewport3d.helpBlender")
-					case Navigation3DMaya:
-						orbitKeys = []string{"Alt", ed.T("viewport3d.keyDrag")}
-						panKeys = []string{ed.T("viewport3d.keyMiddle")}
-						helpLabel = ed.T("viewport3d.helpMaya")
-					}
-					if fk.focusKey != "" {
-						helpLabel += ed.T("viewport3d.helpFocusSuffix", l10n.Param("key", fk.focusKey))
-					}
-					return core.View{
-						TestID: "view3d-help",
-						Label:  helpLabel,
-						Style: core.Style{
-							Direction:    core.Row,
-							AlignItems:   core.AlignCenter,
-							Wrap:         core.Wrap,
-							Gap:          10,
-							MinHeight:    core.Pt(28),
-							Padding:      core.Symmetric(4, 10),
-							CornerRadius: 8,
-							Background:   hp.PillBg,
-							BorderWidth:  1,
-							BorderColor:  hp.LineRaised,
-						},
-						Children: []core.Node{
-							helpGroup3D(hp, orbitKeys, ed.T("viewport3d.helpOrbit")),
-							helpGroup3D(hp, panKeys, ed.T("viewport3d.helpPan")),
-							helpGroup3D(hp, []string{ed.T("viewport3d.keyRight"), "WASD"}, ed.T("viewport3d.helpFly")),
-							helpGroup3D(hp, []string{fk.focusKey}, ed.T("viewport3d.helpFocus")),
-						},
-					}
-				}),
+				core.Show{
+					When: func() bool {
+						_ = rev.Get()
+						return ed.LeftRailMode() != LeftRailAssets
+					},
+					Then: func(cx *core.Scope) core.Node {
+						return core.Dynamic(func(cx *core.Scope) core.Node {
+							fk := focusKeyMemo.Get()
+							hp := theme.PaletteFor(fk.dark)
+							orbitKeys := []string{ed.T("viewport3d.keyDrag")}
+							panKeys := []string{ed.T("viewport3d.keyMiddle")}
+							helpLabel := ed.T("viewport3d.helpDefault")
+							switch fk.nav {
+							case Navigation3DBlender:
+								orbitKeys = []string{ed.T("viewport3d.keyMiddle")}
+								panKeys = []string{"Shift", ed.T("viewport3d.keyMiddle")}
+								helpLabel = ed.T("viewport3d.helpBlender")
+							case Navigation3DMaya:
+								orbitKeys = []string{"Alt", ed.T("viewport3d.keyDrag")}
+								panKeys = []string{ed.T("viewport3d.keyMiddle")}
+								helpLabel = ed.T("viewport3d.helpMaya")
+							}
+							if fk.focusKey != "" {
+								helpLabel += ed.T("viewport3d.helpFocusSuffix", l10n.Param("key", fk.focusKey))
+							}
+							return core.View{
+								TestID: "view3d-help",
+								Label:  helpLabel,
+								Style: core.Style{
+									Direction:    core.Row,
+									AlignItems:   core.AlignCenter,
+									Wrap:         core.Wrap,
+									Gap:          10,
+									MinHeight:    core.Pt(28),
+									Padding:      core.Symmetric(4, 10),
+									CornerRadius: 8,
+									Background:   hp.PillBg,
+									BorderWidth:  1,
+									BorderColor:  hp.LineRaised,
+								},
+								Children: []core.Node{
+									helpGroup3D(hp, orbitKeys, ed.T("viewport3d.helpOrbit")),
+									helpGroup3D(hp, panKeys, ed.T("viewport3d.helpPan")),
+									helpGroup3D(hp, []string{ed.T("viewport3d.keyRight"), "WASD"}, ed.T("viewport3d.helpFly")),
+									helpGroup3D(hp, []string{fk.focusKey}, ed.T("viewport3d.helpFocus")),
+								},
+							}
+						})
+					},
+				},
 			},
 		},
 
@@ -1309,138 +1317,156 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 						}),
 					},
 				},
-				core.View{
-					Style: core.Style{
-						Direction:    core.Row,
-						AlignItems:   core.AlignCenter,
-						Gap:          2,
-						Padding:      core.All(3),
-						CornerRadius: 8,
-						Background:   p.PillBg,
-						BorderWidth:  1,
-						BorderColor:  p.LineRaised,
+				core.Show{
+					When: func() bool {
+						_ = rev.Get()
+						return ed.LeftRailMode() != LeftRailAssets
 					},
-					Children: []core.Node{
-						iconBtn("view3d-orbit-left", lucide.RotateCcw, ed.T("viewport3d.orbitLeft"), func() { ed.OrbitView3D(-orbitStep3D, 0) }),
-						iconBtn("view3d-orbit-right", lucide.RotateCw, ed.T("viewport3d.orbitRight"), func() { ed.OrbitView3D(orbitStep3D, 0) }),
+					Then: func(cx *core.Scope) core.Node {
+						op := ed.Palette(cx)
+						return core.View{
+							Style: core.Style{
+								Direction:    core.Row,
+								AlignItems:   core.AlignCenter,
+								Gap:          2,
+								Padding:      core.All(3),
+								CornerRadius: 8,
+								Background:   op.PillBg,
+								BorderWidth:  1,
+								BorderColor:  op.LineRaised,
+							},
+							Children: []core.Node{
+								iconBtn("view3d-orbit-left", lucide.RotateCcw, ed.T("viewport3d.orbitLeft"), func() { ed.OrbitView3D(-orbitStep3D, 0) }),
+								iconBtn("view3d-orbit-right", lucide.RotateCw, ed.T("viewport3d.orbitRight"), func() { ed.OrbitView3D(orbitStep3D, 0) }),
+							},
+						}
 					},
 				},
 			},
 		},
 
 		// Bottom-center floating pill: Local / Global space, Snap settings, Focus button.
-		core.View{
-			PointerEvents: core.PointerEventsBoxNone,
-			Style: core.Style{
-				Position:       core.Absolute,
-				Left:           core.Pt(0),
-				Right:          core.Pt(0),
-				Bottom:         core.Pt(16),
-				Direction:      core.Row,
-				JustifyContent: core.JustifyCenter,
+		// Hidden in compact Assets preview mode so the 290 pt scene strip stays unobstructed.
+		core.Show{
+			When: func() bool {
+				_ = rev.Get()
+				return ed.LeftRailMode() != LeftRailAssets
 			},
-			Children: []core.Node{
-				core.View{
-					TestID: "view3d-bottom-bar",
-					Style:  barStyle,
+			Then: func(cx *core.Scope) core.Node {
+				return core.View{
+					PointerEvents: core.PointerEventsBoxNone,
+					Style: core.Style{
+						Position:       core.Absolute,
+						Left:           core.Pt(0),
+						Right:          core.Pt(0),
+						Bottom:         core.Pt(16),
+						Direction:      core.Row,
+						JustifyContent: core.JustifyCenter,
+					},
 					Children: []core.Node{
 						core.View{
-							Role:  core.RoleGroup,
-							Label: ed.T("viewport3d.transformSpace"),
-							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
+							TestID: "view3d-bottom-bar",
+							Style:  barStyle,
 							Children: []core.Node{
-								segBtn("view3d-space-local", func() string {
-									_ = rev.Get()
-									return ed.T("gizmo.spaceLocal")
-								}, ed.T("viewport3d.localTransformSpace"), func() bool {
-									_ = rev.Get()
-									return ed.GizmoSpace3D == GizmoSpaceLocal
-								}, playing, func() {
-									ed.SetGizmoSpace3D(GizmoSpaceLocal)
-								}),
-								segBtn("view3d-space-global", func() string {
-									_ = rev.Get()
-									return ed.T("gizmo.spaceGlobal")
-								}, ed.T("viewport3d.globalTransformSpace"), func() bool {
-									_ = rev.Get()
-									return ed.GizmoSpace3D == GizmoSpaceGlobal
-								}, playing, func() {
-									ed.SetGizmoSpace3D(GizmoSpaceGlobal)
+								core.View{
+									Role:  core.RoleGroup,
+									Label: ed.T("viewport3d.transformSpace"),
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
+									Children: []core.Node{
+										segBtn("view3d-space-local", func() string {
+											_ = rev.Get()
+											return ed.T("gizmo.spaceLocal")
+										}, ed.T("viewport3d.localTransformSpace"), func() bool {
+											_ = rev.Get()
+											return ed.GizmoSpace3D == GizmoSpaceLocal
+										}, playing, func() {
+											ed.SetGizmoSpace3D(GizmoSpaceLocal)
+										}),
+										segBtn("view3d-space-global", func() string {
+											_ = rev.Get()
+											return ed.T("gizmo.spaceGlobal")
+										}, ed.T("viewport3d.globalTransformSpace"), func() bool {
+											_ = rev.Get()
+											return ed.GizmoSpace3D == GizmoSpaceGlobal
+										}, playing, func() {
+											ed.SetGizmoSpace3D(GizmoSpaceGlobal)
+										}),
+									},
+								},
+								divider3D(p),
+								snapSettingsPopover(cx, ed, rev, "view3d-snap-settings", playing),
+								overlays3DPopover,
+								divider3D(p),
+								core.View{
+									Role:  core.RoleGroup,
+									Label: ed.T("viewport3d.gridmapGroup"),
+									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
+									Children: []core.Node{
+										gridMapIconBtn("gridmap-tool-paint", lucide.Paintbrush, ed.T("viewport3d.gridmapPaint"), GridMapToolPaint),
+										gridMapIconBtn("gridmap-tool-erase", lucide.Eraser, ed.T("viewport3d.gridmapErase"), GridMapToolErase),
+										gridMapIconBtn("gridmap-tool-pick", lucide.Pipette, ed.T("viewport3d.gridmapPick"), GridMapToolPick),
+										gridMapIconBtn("gridmap-tool-boxfill", lucide.SquareDashed, ed.T("viewport3d.gridmapBoxFill"), GridMapToolBoxFill),
+									},
+								},
+								divider3D(p),
+								core.Dynamic(func(cx *core.Scope) core.Node {
+									fk := focusKeyMemo.Get()
+									fp := theme.PaletteFor(fk.dark)
+									fRing := fp.FocusRing(2)
+									label := ed.T("viewport3d.frameSelection")
+									if fk.focusKey != "" {
+										label = ed.T("viewport3d.frameSelectionKey", l10n.Param("key", fk.focusKey))
+									}
+									btnChildren := []core.Node{
+										core.Icon{
+											SVG: lucide.Focus(),
+											Style: core.Style{
+												Width:  core.Pt(13),
+												Height: core.Pt(13),
+												Color:  fp.TextSecondary,
+											},
+										},
+										core.Text{
+											Content: ed.T("viewport3d.focus"),
+											Style: core.Style{
+												FontSize:   12.5,
+												FontWeight: 500,
+												Color:      fp.TextSecondary,
+											},
+										},
+									}
+									if fk.focusKey != "" {
+										btnChildren = append(btnChildren, keycap3D(fp, fk.focusKey))
+									}
+									return base.Button{
+										TestID:   "view3d-focus",
+										Label:    label,
+										Disabled: playing,
+										StyleFunc: func() core.Style {
+											var opacity core.Opacity
+											if playing() {
+												opacity = core.Alpha(0.45)
+											}
+											return core.Style{
+												Direction:    core.Row,
+												AlignItems:   core.AlignCenter,
+												Gap:          6,
+												Height:       core.Pt(28),
+												Padding:      core.Symmetric(0, 10),
+												CornerRadius: 6,
+												Opacity:      opacity,
+												Hover:        &core.Style{Background: fp.LineRaised},
+												FocusVisible: fRing,
+											}
+										},
+										OnPress:  func(core.PressEvent) { ed.FrameSelection() },
+										Children: btnChildren,
+									}
 								}),
 							},
 						},
-						divider3D(p),
-						snapSettingsPopover(cx, ed, rev, "view3d-snap-settings", playing),
-						overlays3DPopover,
-						divider3D(p),
-						core.View{
-							Role:  core.RoleGroup,
-							Label: ed.T("viewport3d.gridmapGroup"),
-							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2},
-							Children: []core.Node{
-								gridMapIconBtn("gridmap-tool-paint", lucide.Paintbrush, ed.T("viewport3d.gridmapPaint"), GridMapToolPaint),
-								gridMapIconBtn("gridmap-tool-erase", lucide.Eraser, ed.T("viewport3d.gridmapErase"), GridMapToolErase),
-								gridMapIconBtn("gridmap-tool-pick", lucide.Pipette, ed.T("viewport3d.gridmapPick"), GridMapToolPick),
-								gridMapIconBtn("gridmap-tool-boxfill", lucide.SquareDashed, ed.T("viewport3d.gridmapBoxFill"), GridMapToolBoxFill),
-							},
-						},
-						divider3D(p),
-						core.Dynamic(func(cx *core.Scope) core.Node {
-							fk := focusKeyMemo.Get()
-							fp := theme.PaletteFor(fk.dark)
-							fRing := fp.FocusRing(2)
-							label := ed.T("viewport3d.frameSelection")
-							if fk.focusKey != "" {
-								label = ed.T("viewport3d.frameSelectionKey", l10n.Param("key", fk.focusKey))
-							}
-							btnChildren := []core.Node{
-								core.Icon{
-									SVG: lucide.Focus(),
-									Style: core.Style{
-										Width:  core.Pt(13),
-										Height: core.Pt(13),
-										Color:  fp.TextSecondary,
-									},
-								},
-								core.Text{
-									Content: ed.T("viewport3d.focus"),
-									Style: core.Style{
-										FontSize:   12.5,
-										FontWeight: 500,
-										Color:      fp.TextSecondary,
-									},
-								},
-							}
-							if fk.focusKey != "" {
-								btnChildren = append(btnChildren, keycap3D(fp, fk.focusKey))
-							}
-							return base.Button{
-								TestID:   "view3d-focus",
-								Label:    label,
-								Disabled: playing,
-								StyleFunc: func() core.Style {
-									var opacity core.Opacity
-									if playing() {
-										opacity = core.Alpha(0.45)
-									}
-									return core.Style{
-										Direction:    core.Row,
-										AlignItems:   core.AlignCenter,
-										Gap:          6,
-										Height:       core.Pt(28),
-										Padding:      core.Symmetric(0, 10),
-										CornerRadius: 6,
-										Opacity:      opacity,
-										Hover:        &core.Style{Background: fp.LineRaised},
-										FocusVisible: fRing,
-									}
-								},
-								OnPress:  func(core.PressEvent) { ed.FrameSelection() },
-								Children: btnChildren,
-							}
-						}),
 					},
-				},
+				}
 			},
 		},
 
@@ -1448,7 +1474,7 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 		core.Show{
 			When: func() bool {
 				_ = rev.Get()
-				return !ed.Playing() && ed.Tool == ToolPlace && ed.GridMapTool() == GridMapToolNone
+				return !ed.Playing() && ed.LeftRailMode() != LeftRailAssets && ed.Tool == ToolPlace && ed.GridMapTool() == GridMapToolNone
 			},
 			Then: func(cx *core.Scope) core.Node {
 				pp := ed.Palette(cx)
