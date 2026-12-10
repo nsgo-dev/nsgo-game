@@ -59,6 +59,8 @@ type BVH struct {
 	alpha *alphaTester
 	// seeThroughEffects makes Intersect skip effect triangles, as bakes do; Occluded always skips them.
 	seeThroughEffects bool
+	// shadowFlagged reports whether any triangle is noShadow or shadowOnly, where what Intersect and Occluded see differs beyond effect triangles.
+	shadowFlagged bool
 	// maps and triData are the per-material textures and per-triangle attributes the tracer reads beyond geometry (see surfaceMaps), kept here so a probe grid baked over this BVH reads them too; maps is nil when no material needs any.
 	maps    []*cameraMaps
 	triData cameraTriData
@@ -75,6 +77,7 @@ func buildBVH(tris []bvhTriangle) *BVH {
 	}
 	for i := range tris {
 		b.order[i] = i
+		b.shadowFlagged = b.shadowFlagged || tris[i].noShadow || tris[i].shadowOnly
 	}
 	b.nodes = make([]bvhNode, 1, max(1, 2*len(tris)))
 	b.nodes[0] = bvhNode{leftFirst: 0, triCount: uint32(len(tris))}
@@ -305,6 +308,15 @@ func intersectTriangle(t *bvhTriangle, ray Ray, tMin, tMax float32) (dist, u, v 
 
 // Intersect finds the closest intersection of ray within [tMin, tMax], passing through shadow-only triangles.
 func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
+	return b.intersect(ray, tMin, tMax, false)
+}
+
+// intersectShadow finds the closest triangle within [tMin, tMax] that Occluded would see, so the emitters a sampled ray reaches are those light sampling finds unoccluded: it passes through effect and noShadow triangles and stops at shadowOnly ones.
+func (b *BVH) intersectShadow(ray Ray, tMin, tMax float32) (Hit, bool) {
+	return b.intersect(ray, tMin, tMax, true)
+}
+
+func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool) {
 	if b == nil || len(b.nodes) == 0 {
 		return Hit{}, false
 	}
@@ -326,7 +338,12 @@ func (b *BVH) Intersect(ray Ray, tMin, tMax float32) (Hit, bool) {
 			end := n.leftFirst + n.triCount
 			for i := n.leftFirst; i < end; i++ {
 				if d, u, v, ok := intersectTriangle(&b.leafTris[i], ray, tMin, bestT); ok {
-					if (b.leafTris[i].effect && b.seeThroughEffects) || b.leafTris[i].shadowOnly {
+					lt := &b.leafTris[i]
+					if shadowView {
+						if lt.effect || lt.noShadow {
+							continue
+						}
+					} else if (lt.effect && b.seeThroughEffects) || lt.shadowOnly {
 						continue
 					}
 					if b.leafTris[i].alphaTested && b.alpha != nil && b.alpha.passes(&b.leafTris[i], ray, u, v) {

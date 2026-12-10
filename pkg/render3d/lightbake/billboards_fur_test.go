@@ -335,3 +335,56 @@ func TestRenderCameraFurLitThroughRootNormal(t *testing.T) {
 		t.Errorf("fur past the silhouette reflects %.2f path traced, %.2f rasterized, want within 20%%", ts, rs)
 	}
 }
+
+// furAreaShadowSceneYAML is a white floor under an 8 m square area light 3 m up, with a black sky, no ambient light and no tone mapping, and a flat white box 1.2 m up whose castShadow fills in %s and covers its fur too; furAreaShadowFurYAML, appended, gives the box fur 0.4 m long.
+const furAreaShadowSceneYAML = `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - {id: floor, mesh: plane, scaleX: 16, scaleZ: 16, material: materials/white.material.yaml}
+      - {id: panel, "y": 3, rotX: -1.5707963, light: {kind: area, size: [8, 8], intensity: 400}}
+      - id: box
+        mesh: box
+        "y": 1.2
+        scaleY: 0.2
+        castShadow: %s
+`
+
+const furAreaShadowFurYAML = `        fur: {count: 6000, seed: 5, length: 0.4, rootWidth: 0.03, tipWidth: 0.015, segments: 3}
+`
+
+// TestRenderCameraFurCastShadowAreaLightBounces checks fur's castShadow under an area light with bounces, where the light reaches the floor both by light sampling and by the directions the floor's BSDF samples, weighted by multiple importance sampling: both must see the fur as shadow rays do, so fur whose castShadow is only shades the floor as much as fur whose castShadow is on, and fur whose castShadow is off shades it no more than nothing does.
+func TestRenderCameraFurCastShadowAreaLightBounces(t *testing.T) {
+	const w, h = 64, 64
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Y: 10}, 6, 1, 0.1, 50)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1})
+	opts := lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 64, Bounces: 1, Seed: 1}
+	// Floor beside the box, out of the fur's sight from above but inside its shadow.
+	p := math3d.Vec3{X: 1.2}
+	floor := func(mode string, fur bool) float32 {
+		yaml := fmt.Sprintf(furAreaShadowSceneYAML, mode)
+		if fur {
+			yaml += furAreaShadowFurYAML
+		}
+		img, err := lightbake.RenderCamera(buildTestScene(t, yaml, whiteMatteFS), cam, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blockMean(t, cam, w, h, 1, p, img.At).Y
+	}
+	on, only, off, none := floor("on", true), floor("only", true), floor("off", true), floor("off", false)
+	t.Logf("floor at %v: fur on %.3f, only %.3f, off %.3f, no fur %.3f", p, on, only, off, none)
+	if !(on < 0.95*none) {
+		t.Fatalf("floor at %v: %.3f with fur casting shadows, %.3f without fur; the test scene puts it outside the fur's shadow", p, on, none)
+	}
+	if absDiff(only, on) > 0.03*on {
+		t.Errorf("floor at %v: %.3f under shadow-only fur, want the %.3f fur casting shadows gives within 3%%", p, only, on)
+	}
+	if absDiff(off, none) > 0.03*none {
+		t.Errorf("floor at %v: %.3f under fur casting no shadow, want the %.3f without fur within 3%%", p, off, none)
+	}
+}
