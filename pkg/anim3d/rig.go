@@ -98,7 +98,7 @@ func NewRig(doc *gltf.Document, skinIndex int) (*Rig, error) {
 	return newDocRig(doc, parents, evalOrder, nameToIndex), nil
 }
 
-// NewRigAllSkins builds a Rig from doc's node hierarchy whose bone-name index holds the joints (and Skeleton roots) of every skin, for a model assembled from several skinned meshes, such as a body and garments bound to the same joint nodes. A document without skins registers every named node, as NewRig(doc, 0) does. Two skins naming different nodes with the same bone name is an ErrInvalidSkin error, since a bone map could then drive only one of them; within one skin the first node wins, as in NewRig.
+// NewRigAllSkins builds a Rig from doc's node hierarchy whose bone-name index holds the joints (and Skeleton roots) of every skin, for a model assembled from several skinned meshes, such as a body and garments bound to the same joint nodes. A document without skins registers every named node, as NewRig(doc, 0) does. Two skins naming different nodes with the same bone name is an ErrSkinBoneConflict error, since a bone map could then drive only one of them; within one skin the first node wins, as in NewRig.
 func NewRigAllSkins(doc *gltf.Document) (*Rig, error) {
 	if doc == nil {
 		return nil, ErrNilDocument
@@ -131,7 +131,7 @@ func NewRigAllSkins(doc *gltf.Document) (*Rig, error) {
 			case !exists:
 				nameToIndex[name], nameSkin[name] = j, si
 			case prev != j && nameSkin[name] != si:
-				return nil, fmt.Errorf("%w: skins %d and %d name different nodes (%d and %d) %q", ErrInvalidSkin, nameSkin[name], si, prev, j, name)
+				return nil, fmt.Errorf("%w: skins %d and %d both name a bone %q, as nodes %d and %d; rename one so a bone map can drive both", ErrSkinBoneConflict, nameSkin[name], si, name, prev, j)
 			}
 		}
 	}

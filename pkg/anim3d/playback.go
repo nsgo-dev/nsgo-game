@@ -22,6 +22,8 @@ var (
 	ErrAnimationNotFound = errors.New("anim3d: animation not found")
 	// ErrInvalidSkin is returned when a skin index or skinned node is out of range.
 	ErrInvalidSkin = errors.New("anim3d: skin index out of range")
+	// ErrSkinBoneConflict is returned by NewRigAllSkins when two skins give one bone name to different nodes.
+	ErrSkinBoneConflict = errors.New("anim3d: skins give one bone name to different nodes")
 )
 
 // ClipFromGLTF converts doc.Animations[animIndex] into an anim3d.Clip whose

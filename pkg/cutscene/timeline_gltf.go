@@ -1,6 +1,7 @@
 package cutscene
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -138,7 +139,7 @@ func (p *TimelinePlayer) saveGLTFRest(model *scenemodel.Model, touched []int) {
 	}
 }
 
-// initRetargetedGLTFClip prepares a gltfClip clip with gltfSource: it reads the source glTF and both bone maps from TimelineTarget.FS and retargets the named animation onto the target model's skeleton (its first skin) with anim3d.Retarget, once, so playback only samples the result.
+// initRetargetedGLTFClip prepares a gltfClip clip with gltfSource: it reads the source glTF and both bone maps from TimelineTarget.FS and retargets the named animation onto the target model's skeleton (the joints of all its skins) with anim3d.Retarget, once, so playback only samples the result. The source is sampled through an anim3d.Player, so STEP and CUBICSPLINE channels keep their exact values at the times retargetTimes picks.
 func (p *TimelinePlayer) initRetargetedGLTFClip(ti, ci int, target string, cl Clip, model *scenemodel.Model) (gltfClipRuntime, error) {
 	field := func(name string) string { return loaderr.Path("tracks", ti, "clips", ci, name) }
 	prefix := fmt.Sprintf("cutscene: track %d clip %d", ti, ci)
@@ -175,15 +176,19 @@ func (p *TimelinePlayer) initRetargetedGLTFClip(ti, ci int, target string, cl Cl
 		}
 		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfClip"), fmt.Sprintf("%s: gltfClip %q not found in gltfSource %q (%s)", prefix, cl.GLTFClip, cl.GLTFSource, detail), anim3d.ErrAnimationNotFound)
 	}
+	var sampler anim3d.RetargetSampler
 	src, err := anim3d.ClipFromGLTF(doc, animIdx)
 	if err != nil {
 		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfClip"), fmt.Sprintf("%s: gltfClip %q: %v", prefix, cl.GLTFClip, err), err)
 	}
-	srcRig, err := anim3d.NewRig(doc, 0)
+	srcRig, err := anim3d.NewRigAllSkins(doc)
+	if err == nil {
+		sampler, err = retargetSampler(doc, animIdx)
+	}
 	if err != nil {
 		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfSource"), fmt.Sprintf("%s: gltfSource %q: %v", prefix, cl.GLTFSource, err), err)
 	}
-	dstRig, err := anim3d.NewRig(model.Doc, 0)
+	dstRig, err := anim3d.NewRigAllSkins(model.Doc)
 	if err != nil {
 		return gltfClipRuntime{}, timelineFieldErrorWrap(field("gltfClip"), fmt.Sprintf("%s: target %q: %v", prefix, target, err), err)
 	}
@@ -197,7 +202,7 @@ func (p *TimelinePlayer) initRetargetedGLTFClip(ti, ci int, target string, cl Cl
 			return gltfClipRuntime{}, timelineFieldErrorWrap(field(f.name), fmt.Sprintf("%s: %s %s: %v", prefix, f.name, f.path, err), err)
 		}
 	}
-	out, err := anim3d.Retarget(src, srcRig, dstRig, &maps[0], &maps[1], anim3d.RetargetOptions{})
+	out, err := anim3d.Retarget(retargetTimes(doc, animIdx, src), srcRig, dstRig, &maps[0], &maps[1], anim3d.RetargetOptions{Sampler: sampler})
 	if err != nil {
 		name := "boneMap"
 		if errors.Is(err, anim3d.ErrSourceBoneMap) {
@@ -217,6 +222,64 @@ func (p *TimelinePlayer) initRetargetedGLTFClip(ti, ci int, target string, cl Cl
 	}
 	p.saveGLTFRest(model, touched)
 	return gltfClipRuntime{trackIdx: ti, clipIdx: ci, target: target, clip: cl, model: model, retargeted: out, touchedNodes: touched}, nil
+}
+
+// retargetSampler poses doc's animation animIdx through a non-looping anim3d.Player, which evaluates STEP and CUBICSPLINE channels exactly.
+func retargetSampler(doc *gltf.Document, animIdx int) (anim3d.RetargetSampler, error) {
+	player, err := anim3d.NewPlayer(doc)
+	if err == nil {
+		player.SetLoop(false)
+		err = player.Play(animIdx)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return anim3d.RetargetSamplerFunc(func(t time.Duration, local []math3d.Transform) {
+		player.Seek(t)
+		for i := range local {
+			local[i] = player.LocalTransform(i)
+		}
+	}), nil
+}
+
+// retargetCubicRate is how many times per second retargetTimes samples a CUBICSPLINE channel between its keys.
+const retargetCubicRate = 60
+
+// retargetTimes returns src with one more track whose keys only set the times anim3d.Retarget samples the sampler at, since the retargeted clip interpolates linearly between them: every key, the instant before each STEP key so the previous value holds up to it, and retargetCubicRate times a second across a CUBICSPLINE channel's keys so its curve survives. The extra track's values are never read, because the sampler poses the source.
+func retargetTimes(doc *gltf.Document, animIdx int, src *anim3d.Clip) *anim3d.Clip {
+	if len(src.Tracks) == 0 {
+		return src
+	}
+	var times []time.Duration
+	// Rounding up keeps a key time at or after the key, so the Player has already stepped there and the nanosecond before it has not.
+	at := func(sec float64) time.Duration { return time.Duration(math.Ceil(sec * float64(time.Second))) }
+	for _, ch := range doc.Animations[animIdx].Channels {
+		for k, kt := range ch.Times {
+			t := at(float64(kt))
+			times = append(times, t)
+			if k == 0 {
+				continue
+			}
+			switch ch.Interpolation {
+			case gltf.InterpolationStep:
+				times = append(times, t-1)
+			case gltf.InterpolationCubicSpline:
+				prev := float64(ch.Times[k-1])
+				n := int(math.Ceil((float64(kt) - prev) * retargetCubicRate))
+				for i := 1; i < n; i++ {
+					times = append(times, at(prev+(float64(kt)-prev)*float64(i)/float64(n)))
+				}
+			}
+		}
+	}
+	timing := anim3d.JointTrack{JointIndex: src.Tracks[0].JointIndex}
+	for _, t := range times {
+		timing.Rotations = append(timing.Rotations, anim3d.QuatKeyframe{Time: t, Value: math3d.QuatIdentity()})
+	}
+	slices.SortFunc(timing.Rotations, func(a, b anim3d.QuatKeyframe) int { return cmp.Compare(a.Time, b.Time) })
+	out := *src
+	out.Tracks = append(slices.Clone(src.Tracks), timing)
+	return &out
 }
 
 func (p *TimelinePlayer) restoreGLTFNodes() {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,8 +188,8 @@ func TestNewRigAllSkins(t *testing.T) {
 	// A second skin naming another node with a bone name the first skin uses is ambiguous.
 	doc.Nodes = append(doc.Nodes, gltf.Node{Name: "mixamorig:Spine1", Parent: -1, Rotation: math3d.QuatIdentity(), Scale: math3d.Vec3One(), Mesh: -1, Skin: -1, Camera: -1, Light: -1})
 	doc.Skins[1].Joints = append(doc.Skins[1].Joints[1:], len(doc.Nodes)-1)
-	if _, err := anim3d.NewRigAllSkins(doc); !errors.Is(err, anim3d.ErrInvalidSkin) {
-		t.Fatalf("two skins naming different Spine1 nodes: %v, want ErrInvalidSkin", err)
+	if _, err := anim3d.NewRigAllSkins(doc); !errors.Is(err, anim3d.ErrSkinBoneConflict) || errors.Is(err, anim3d.ErrInvalidSkin) || strings.Contains(err.Error(), "out of range") {
+		t.Fatalf("two skins naming different Spine1 nodes: %v, want ErrSkinBoneConflict alone", err)
 	}
 }
 
