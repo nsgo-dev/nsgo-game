@@ -19,13 +19,13 @@ type Sprite struct {
 	Frame Frame
 	// X and Y are where its origin goes in the drawing.
 	X, Y float32
-	// OriginX and OriginY are the point of the untrimmed frame, in its points from its top left, that sits at X, Y and that it turns and scales about.
+	// OriginX and OriginY are the point of the untrimmed frame, in its points from its top left, that sits at X, Y and that it turns and scales about. On a frame with FlipX or FlipY they are a point of the stored picture, which the frame's flip mirrors along with it.
 	OriginX, OriginY float32
 	// Rotation turns it about its origin, in radians, clockwise on the screen.
 	Rotation float32
 	// ScaleX and ScaleY scale it about its origin; a negative one mirrors it there.
 	ScaleX, ScaleY float32
-	// FlipX and FlipY mirror the picture inside its untrimmed frame, left to right and top to bottom, before it is placed, so the origin keeps its place in the frame's box.
+	// FlipX and FlipY mirror the picture inside its untrimmed frame, left to right and top to bottom, before it is placed, so the origin keeps its place in the frame's box. They mirror on top of the frame's own FlipX and FlipY, so either one undoes the other.
 	FlipX, FlipY bool
 	// Alpha is its opacity, from 0, which draws nothing, to 1. It replaces the drawing's alpha for the sprite, as Drawing.SetAlpha does.
 	Alpha float32
@@ -55,54 +55,55 @@ func (s Sprite) Origin() math2d.Vec2 { return math2d.Vec2{X: s.OriginX, Y: s.Ori
 // Scale returns the sprite's scale (ScaleX, ScaleY).
 func (s Sprite) Scale() math2d.Vec2 { return math2d.Vec2{X: s.ScaleX, Y: s.ScaleY} }
 
-// Transform returns the 2D affine transform taking a point of the untrimmed frame to the drawing:
+// Transform returns the 2D affine transform taking a point of the untrimmed frame, as the atlas stores it, to the drawing:
 // mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, turned and moved to (X, Y).
+// A frame's own FlipX and FlipY mirror its origin along with its picture, and the sprite's FlipX and FlipY then mirror the picture alone.
 func (s Sprite) Transform() math2d.Affine {
-	if s.Rotation == 0 {
-		if !s.FlipX && !s.FlipY {
-			if s.OriginX == 0 && s.OriginY == 0 {
-				return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
-			}
-			return math2d.Affine{
-				A:  s.ScaleX,
-				D:  s.ScaleY,
-				Tx: s.ScaleX*(-s.OriginX) + s.X,
-				Ty: s.ScaleY*(-s.OriginY) + s.Y,
-			}
-		}
-		w, h := s.Frame.Width, s.Frame.Height
-		if w == 0 && h == 0 {
-			w, h = s.Frame.W, s.Frame.H
-		}
-		a, tx := s.ScaleX, -s.OriginX
-		if s.FlipX {
-			a, tx = -s.ScaleX, w-s.OriginX
-		}
-		d, ty := s.ScaleY, -s.OriginY
-		if s.FlipY {
-			d, ty = -s.ScaleY, h-s.OriginY
+	if s.Rotation == 0 && !s.mirrored() {
+		if s.OriginX == 0 && s.OriginY == 0 {
+			return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
 		}
 		return math2d.Affine{
-			A:  a,
-			D:  d,
-			Tx: s.ScaleX*tx + s.X,
-			Ty: s.ScaleY*ty + s.Y,
+			A:  s.ScaleX,
+			D:  s.ScaleY,
+			Tx: s.ScaleX*(-s.OriginX) + s.X,
+			Ty: s.ScaleY*(-s.OriginY) + s.Y,
 		}
 	}
 	w, h := s.Frame.Width, s.Frame.Height
 	if w == 0 && h == 0 {
 		w, h = s.Frame.W, s.Frame.H
 	}
+	ox, oy := s.OriginX, s.OriginY
+	if s.Frame.FlipX {
+		ox = w - ox
+	}
+	if s.Frame.FlipY {
+		oy = h - oy
+	}
 	var fx, tx float32 = 1, 0
-	if s.FlipX {
+	if s.FlipX != s.Frame.FlipX {
 		fx, tx = -1, w
 	}
 	var fy, ty float32 = 1, 0
-	if s.FlipY {
+	if s.FlipY != s.Frame.FlipY {
 		fy, ty = -1, h
 	}
-	local := math2d.Affine{A: fx, D: fy, Tx: tx - s.OriginX, Ty: ty - s.OriginY}
+	if s.Rotation == 0 {
+		return math2d.Affine{
+			A:  fx * s.ScaleX,
+			D:  fy * s.ScaleY,
+			Tx: s.ScaleX*(tx-ox) + s.X,
+			Ty: s.ScaleY*(ty-oy) + s.Y,
+		}
+	}
+	local := math2d.Affine{A: fx, D: fy, Tx: tx - ox, Ty: ty - oy}
 	return math2d.TRS(s.Pos(), s.Rotation, s.Scale()).Mul(local)
+}
+
+// mirrored reports whether the sprite or its frame is flipped.
+func (s *Sprite) mirrored() bool {
+	return s.FlipX || s.FlipY || s.Frame.FlipX || s.Frame.FlipY
 }
 
 // PointWorld returns the named image point of s.Frame transformed into world (drawing) coordinates,
@@ -318,7 +319,7 @@ func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
 	if s.tinted() || s.Blend != core.CompositeSourceOver || (s.Mask != nil && s.Mask.state() == maskActive) || s.effectActive() {
 		return core.AtlasTransform{}, false
 	}
-	if s.Rotation == 0 && !s.FlipX && !s.FlipY {
+	if s.Rotation == 0 && !s.mirrored() {
 		if s.ScaleX != s.ScaleY {
 			return core.AtlasTransform{}, false
 		}

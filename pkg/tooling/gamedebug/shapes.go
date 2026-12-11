@@ -92,26 +92,9 @@ func drawSpriteBounds(d *core.Drawing, sp *sprite.Sprite, col core.Color, lw flo
 		fh = f.H
 	}
 
-	// Match sprite.Sprite's placement matrix so the wireframe aligns with the untrimmed frame under every origin, flip, scale and rotation.
-	sx, sy := sp.ScaleX, sp.ScaleY
-	var tx, ty float32
-	if sp.FlipX {
-		sx, tx = -sx, fw
-	}
-	if sp.FlipY {
-		sy, ty = -sy, fh
-	}
-	u0 := sp.ScaleX * (tx - sp.OriginX)
-	v0 := sp.ScaleY * (ty - sp.OriginY)
-	sin, cos := float32(0), float32(1)
-	if sp.Rotation != 0 {
-		sn, cs := math.Sincos(float64(sp.Rotation))
-		sin, cos = float32(sn), float32(cs)
-	}
-	a, b := cos*sx, sin*sx
-	c, dd := -sin*sy, cos*sy
-	e := sp.X + cos*u0 - sin*v0
-	ff := sp.Y + sin*u0 + cos*v0
+	// Use sprite.Sprite's placement matrix so the wireframe aligns with the untrimmed frame under every origin, flip (the sprite's and the frame's), scale and rotation.
+	m := sp.Transform()
+	a, b, c, dd, e, ff := m.A, m.B, m.C, m.D, m.Tx, m.Ty
 
 	// Transform the four untrimmed corners into the active drawing space so stroke widths stay uniform even when ScaleX != ScaleY.
 	x0, y0 := e, ff

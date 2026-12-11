@@ -67,6 +67,7 @@ type Frame struct {
 	PivotX, PivotY   float32                // 未裁剪帧内的锚点，从左上角起算
 	Shapes           [][]math2d.Vec2        // 凸碰撞多边形，在 Y 向下坐标系下按顺时针绕序
 	Points           map[string]math2d.Vec2 // 命名图像点（如 muzzle、hand、feet 等）
+	FlipX, FlipY     bool                   // 镜像绘制存储的画面（见“镜像帧”）
 }
 ```
 
@@ -90,6 +91,16 @@ if muzzle, ok := hero.PointWorld("muzzle"); ok {
 ```
 
 当精灵被镜像翻转（`FlipX`、`FlipY` 或负缩放）时，`ShapesWorld()` 会反转多边形顶点顺序，确保每个多边形在 Y 向下坐标系下保持顺时针绕序。在场景文件中为 `collider2d`（或 `trigger2d`）设置 `shape: sprite`，2D 物理就会直接使用当前帧的 `Shapes`，并在 `PhysicsScene.Step`（或 `PhysicsScene.SyncSpriteColliders`）中自动跟随帧切换、翻转、缩放与旋转。
+
+## 镜像帧
+
+只渲染对称角色一侧（东、东北、东南）并让另一侧复用这些像素的烘焙工具，会把镜像帧写成源帧条目的副本，再加上 `"flipX": true`（或 `"flipY": true`）：
+
+```json
+"walk_W_0": {"frame": {"x": 0, "y": 0, "w": 10, "h": 20}, "pivot": {"x": 0.25, "y": 1}, "flipX": true}
+```
+
+翻转条目的其余字段（`frame`、`spriteSourceSize`、`sourceSize`、`pivot`、`shapes`、`points` 以及切片关键帧）都描述存储的、未镜像的画面，因此两个名字共用同一块矩形。`LoadAtlas` 会设置 `Frame.FlipX` 与 `Frame.FlipY`，精灵绘制这样的帧时会像负缩放那样以原点为轴镜像：画面、轴心、原点、碰撞多边形和命名点都移到另一侧，所以在翻转帧与未翻转帧之间切换的动画能让角色脚底保持不动。`Sprite.FlipX` 与 `Sprite.FlipY` 叠加在帧的翻转之上，因此在翻转帧上再设置它们，会绘制未镜像的存储画面。
 
 ## Animation
 
@@ -166,7 +177,7 @@ hero.X, hero.Y = 120, 200
 | `OriginX`、`OriginY` | 未裁剪帧内的锚点，从左上角起算。 |
 | `Rotation` | 绕原点顺时针旋转的弧度。 |
 | `ScaleX`、`ScaleY` | 绕原点的缩放比例；负值表示绕原点镜像；`0` 不绘制。 |
-| `FlipX`、`FlipY` | 在摆放前将画面在未裁剪画框内左右/上下翻转，原点位置保持不变。 |
+| `FlipX`、`FlipY` | 在摆放前将画面在未裁剪画框内左右/上下翻转，原点位置保持不变，叠加在帧自身的翻转之上。 |
 | `Alpha` | 不透明度，范围 `[0, 1]`；`<= 0` 不绘制。绘制该精灵时会替换当前绘图的透明度。 |
 | `Tint` | 一个 `core.Color`，在合成前与帧的红、绿、蓝和透明度通道相乘；零值和不透明白色按原样绘制，其他透明度为 `0` 的着色不绘制任何内容。要让精灵淡出，请降低 `Alpha`：着色渐变到透明黑色时就等于零值，会按原样绘制帧。 |
 | `Effect` | 可选的 `*Effect`，只对当前精灵自身的像素应用纯色闪白/剪影、透明度描边、溶解、调色板替换或自定义像素钩子。为 `nil` 或未激活时仍走 `DrawAtlas` 快速路径。 |

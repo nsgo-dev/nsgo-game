@@ -67,6 +67,7 @@ type Frame struct {
 	PivotX, PivotY   float32               // pivot in untrimmed frame points from the top left
 	Shapes           [][]math2d.Vec2       // convex collision polygons, wound CW in Y-down space
 	Points           map[string]math2d.Vec2 // named image points (muzzle, hand, feet, ...)
+	FlipX, FlipY     bool                  // draw the stored picture mirrored (see Mirrored frames)
 }
 ```
 
@@ -90,6 +91,16 @@ if muzzle, ok := hero.PointWorld("muzzle"); ok {
 ```
 
 When a sprite is mirrored (`FlipX`, `FlipY`, or negative scale), `ShapesWorld()` reverses polygon vertex order so every polygon retains clockwise winding in Y-down space. In scene files, set `collider2d` (or `trigger2d`) `shape: sprite` so 2D physics takes the current frame's `Shapes` and automatically follows frame changes, flips, scale, and rotation on `PhysicsScene.Step` (or `PhysicsScene.SyncSpriteColliders`).
+
+## Mirrored frames
+
+A baker that renders one side of a symmetric character (east, north-east, south-east) and reuses those pixels for the other side writes the mirrored frames as copies of their sources' entries, with `"flipX": true` (or `"flipY": true`) added:
+
+```json
+"walk_W_0": {"frame": {"x": 0, "y": 0, "w": 10, "h": 20}, "pivot": {"x": 0.25, "y": 1}, "flipX": true}
+```
+
+Every other field of a flipped entry (`frame`, `spriteSourceSize`, `sourceSize`, `pivot`, `shapes`, `points`, and slice keys) describes the stored, unmirrored picture, so the two names share one rectangle. `LoadAtlas` sets `Frame.FlipX` and `Frame.FlipY`, and a sprite draws such a frame mirrored about its origin, as a negative scale would: the picture, pivot, origin, collision polygons and named points all move to the other side, so an animation that switches between flipped and unflipped frames keeps the character's feet in place. `Sprite.FlipX` and `Sprite.FlipY` mirror on top of the frame's flip, so setting one on a flipped frame draws the stored picture unmirrored.
 
 ## Animation
 
@@ -166,7 +177,7 @@ Fields on `Sprite`:
 | `OriginX`, `OriginY` | Pivot point inside the untrimmed frame, from its top left. |
 | `Rotation` | Clockwise rotation about the origin, in radians. |
 | `ScaleX`, `ScaleY` | Scale about the origin; a negative value mirrors about the origin; `0` draws nothing. |
-| `FlipX`, `FlipY` | Mirrors the frame inside its untrimmed box before placement, keeping the origin in place. |
+| `FlipX`, `FlipY` | Mirrors the frame inside its untrimmed box before placement, keeping the origin in place, on top of the frame's own flip. |
 | `Alpha` | Opacity in `[0, 1]`; `<= 0` draws nothing. Replaces the drawing's alpha for this sprite. |
 | `Tint` | A `core.Color` that multiplies the frame's red, green, blue and alpha before the sprite is composited; the zero value and opaque white draw the frame unchanged, and any other tint with alpha `0` draws nothing. To fade a sprite out, lower `Alpha`: a tint that reaches transparent black is the zero value and draws the frame unchanged. |
 | `Effect` | Optional `*Effect` applying per-sprite solid-color flash or silhouette, alpha outline, dissolve, palette swap, or a custom pixel hook to this sprite's pixels alone. A `nil` or inactive `Effect` keeps the sprite on `DrawAtlas`. |

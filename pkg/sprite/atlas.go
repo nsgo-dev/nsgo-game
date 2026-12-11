@@ -66,6 +66,8 @@ type Frame struct {
 	Shapes [][]math2d.Vec2
 	// Points are the frame's named image points (such as "muzzle", "hand", or "feet") in untrimmed frame points from the top left.
 	Points map[string]math2d.Vec2
+	// FlipX and FlipY draw the stored picture mirrored left to right and top to bottom, so a frame can reuse another's pixels, such as a west-facing frame that shares an east-facing one's rectangle. Every other field describes the stored, unmirrored picture: a sprite mirrors the pivot, the shapes, the points and its own origin with the picture, which is the same as mirroring the whole frame about the sprite's origin. A sprite's own FlipX and FlipY mirror on top, so setting one on a flipped frame draws it unmirrored.
+	FlipX, FlipY bool
 }
 
 // Point returns the named image point in untrimmed frame coordinates, or false when the frame has no point with that name.
@@ -94,7 +96,7 @@ func (f Frame) Size() math2d.Vec2 {
 
 // LoadAtlas reads the JSON atlas data that TexturePacker ("JSON (Hash)" and "JSON (Array)") or Aseprite (json-hash and json-array) exports for img, the image it packed.
 //
-// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. Frames a packer rotated are refused: export with rotation off.
+// Its rectangles are in the image's pixels, which it divides by the export's meta.scale, so img measures its points as a 1x image does. TexturePacker's per-frame pivot becomes the frame's PivotX and PivotY, in points of the untrimmed picture, and a frame's flipX and flipY become its FlipX and FlipY. Aseprite's frame tags become Animations, each frame for the duration the export gives it, in the tag's direction, looping unless the tag has a repeat count; nine-slice entries in meta.slices become Slices. Frames a packer rotated are refused: export with rotation off.
 //
 // Its errors are *loaderr.Error values that give the line and field of the problem and how to fix it; a caller that read data from a file names it with loaderr.WithFile.
 func LoadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
@@ -162,6 +164,7 @@ func loadAtlas(img core.ImageSource, data []byte) (*Atlas, error) {
 			Name: f.Name,
 			X:    f.Frame.X / scale, Y: f.Frame.Y / scale, W: f.Frame.W / scale, H: f.Frame.H / scale,
 			Width: f.Frame.W / scale, Height: f.Frame.H / scale,
+			FlipX: f.FlipX, FlipY: f.FlipY,
 		}
 		if f.Trimmed {
 			fr.OffsetX, fr.OffsetY = f.SpriteSourceSize.X/scale, f.SpriteSourceSize.Y/scale
@@ -300,6 +303,9 @@ type packedFrame struct {
 	Shapes [][]point `json:"shapes"`
 	// Points are named image points in untrimmed frame pixels, written by game assets / game pack.
 	Points map[string]point `json:"points"`
+	// FlipX and FlipY say the frame draws its picture mirrored, the rest of the entry describing the stored, unmirrored picture, written by sprite bakers that render one side of a symmetric subject.
+	FlipX bool `json:"flipX"`
+	FlipY bool `json:"flipY"`
 }
 
 // framePath is where frame i of frames is in the export, for errors: "frames[3]" in an array, `frames["hero.png"]` in an object of frames by name.
