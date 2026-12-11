@@ -128,6 +128,18 @@ func TestExportGLBReportsDroppedMaterialProperties(t *testing.T) {
 		{"rim", with(func(m *scenemodel.Material) { m.Rim.Amount = 0.5 }), "rim"},
 		{"backlight", with(func(m *scenemodel.Material) { m.Backlight.Color = [3]float32{0.2, 0.1, 0} }), "backlight"},
 		{"anisotropy", with(func(m *scenemodel.Material) { m.Anisotropy.Strength = 0.8 }), "anisotropy"},
+		{"subsurface", with(func(m *scenemodel.Material) {
+			m.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 0.3, 0.2}, Radius: 0.05}
+		}), "subsurface"},
+		{"thin_subsurface", with(func(m *scenemodel.Material) {
+			m.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 0.3, 0.2}}
+		}), ""},
+		{"toon_subsurface", with(func(m *scenemodel.Material) {
+			m.Shading, m.Subsurface = scenemodel.MaterialToon, render3d.SubsurfaceFeature{Amount: 0.5, Radius: 0.05}
+		}), "shading: toon"},
+		{"sheen", with(func(m *scenemodel.Material) {
+			m.Sheen = render3d.SheenFeature{Color: [3]float32{0.8, 0.7, 0.6}, Roughness: 0.4}
+		}), ""},
 		{"height", with(func(m *scenemodel.Material) {
 			m.HeightTexture = &scenemodel.Texture{Name: "height"}
 			m.Height.Scale = 0.05
@@ -160,6 +172,102 @@ func TestExportGLBReportsDroppedMaterialProperties(t *testing.T) {
 	}
 }
 
+// TestExportGLBSheenAndSubsurfaceRoundTrip exports material files with sheen, a thin subsurface and a solid one, checks that sheen and the thin subsurface are written as KHR_materials_sheen and KHR_materials_diffuse_transmission and rebuild unchanged, and that the solid subsurface is reported as a dropped material property.
+func TestExportGLBSheenAndSubsurfaceRoundTrip(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: velvet
+        mesh: sphere
+        material: materials/velvet.material.yaml
+      - id: leaf
+        mesh: sphere
+        x: 2
+        material: materials/leaf.material.yaml
+      - id: wax
+        mesh: sphere
+        x: 4
+        material: materials/wax.material.yaml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{
+		"materials/velvet.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Velvet\nbaseColor: '#3a1030'\nroughness: 0.8\nsheen: {color: '#ffd0e0', strength: 0.8, roughness: 0.35}\n")},
+		"materials/leaf.material.yaml":   {Data: []byte("type: material\nversion: 1\nname: Leaf\nbaseColor: '#3c8a2a'\nsubsurface: {amount: 0.4, color: '#c8ff60'}\n")},
+		"materials/wax.material.yaml":    {Data: []byte("type: material\nversion: 1\nname: Wax\nbaseColor: '#f0e0c0'\nsubsurface: {amount: 0.6, color: '#ff8050', radius: 0.03}\n")},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
+	want := []scenemodel.ExportSkipped{{Kind: "material_property", Target: "materials/wax.material.yaml", Detail: "subsurface"}}
+	if !slices.Equal(report.Skipped, want) {
+		t.Fatalf("skipped = %+v, want %+v", report.Skipped, want)
+	}
+
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	for _, ext := range []string{"KHR_materials_sheen", "KHR_materials_diffuse_transmission"} {
+		if !slices.Contains(loaded.ExtensionsUsed, ext) {
+			t.Fatalf("extensionsUsed = %v, want %s", loaded.ExtensionsUsed, ext)
+		}
+	}
+	byName := map[string]gltf.Material{}
+	for _, m := range loaded.Materials {
+		byName[m.Name] = m
+	}
+	if m := byName["materials/velvet.material.yaml"]; m.Sheen == nil || m.DiffuseTransmission != nil {
+		t.Fatalf("velvet sheen = %+v, diffuse transmission = %+v, want only sheen", m.Sheen, m.DiffuseTransmission)
+	}
+	if m := byName["materials/leaf.material.yaml"]; m.DiffuseTransmission == nil || m.Sheen != nil {
+		t.Fatalf("leaf diffuse transmission = %+v, sheen = %+v, want only diffuse transmission", m.DiffuseTransmission, m.Sheen)
+	}
+	if m := byName["materials/wax.material.yaml"]; len(m.Extensions) != 0 {
+		t.Fatalf("wax extensions = %v, want none", m.Extensions)
+	}
+
+	rtDoc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "m", Model: "m.glb"}}}}}
+	rt, err := scenemodel.Build(rtDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"m.glb": {Data: data}}))
+	if err != nil {
+		t.Fatalf("Build exported GLB: %v", err)
+	}
+	src := map[string]scenemodel.Material{}
+	for _, d := range built.Drawables {
+		src[d.Object] = d.Parts[0].Material
+	}
+	got := map[string]scenemodel.Material{}
+	for _, d := range rt.Drawables {
+		got[d.Node.Name] = d.Parts[0].Material
+	}
+	near3 := func(a, b [3]float32) bool {
+		for i := range a {
+			if math.Abs(float64(a[i]-b[i])) > 1e-6 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, id := range []string{"velvet", "leaf"} {
+		s, g := src[id], got[id]
+		if !near3(g.Sheen.Color, s.Sheen.Color) || math.Abs(float64(g.Sheen.Roughness-s.Sheen.Roughness)) > 1e-6 {
+			t.Fatalf("%s rebuilt sheen %+v, want %+v", id, g.Sheen, s.Sheen)
+		}
+		if !near3(g.Subsurface.Color, s.Subsurface.Color) || math.Abs(float64(g.Subsurface.Amount-s.Subsurface.Amount)) > 1e-6 || g.Subsurface.Radius != s.Subsurface.Radius {
+			t.Fatalf("%s rebuilt subsurface %+v, want %+v", id, g.Subsurface, s.Subsurface)
+		}
+	}
+	if got["wax"].Subsurface != (render3d.SubsurfaceFeature{}) {
+		t.Fatalf("wax rebuilt subsurface %+v, want none", got["wax"].Subsurface)
+	}
+}
+
 // TestExportGLBRejectsInvalidClearcoatAndIOR checks that ExportGLB refuses clearcoat and IOR values glTF readers would reject.
 func TestExportGLBRejectsInvalidClearcoatAndIOR(t *testing.T) {
 	white := math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}
@@ -170,6 +278,10 @@ func TestExportGLBRejectsInvalidClearcoatAndIOR(t *testing.T) {
 		{scenemodel.Material{BaseColor: white, Clearcoat: 1.5}, "clearcoat"},
 		{scenemodel.Material{BaseColor: white, Clearcoat: 1, ClearcoatRoughness: float32(math.NaN())}, "clearcoatRoughness"},
 		{scenemodel.Material{BaseColor: white, IOR: 0.5}, "ior"},
+		{scenemodel.Material{BaseColor: white, Sheen: render3d.SheenFeature{Color: [3]float32{1.5, 1, 1}}}, "sheen color"},
+		{scenemodel.Material{BaseColor: white, Sheen: render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: 2}}, "sheen roughness"},
+		{scenemodel.Material{BaseColor: white, Subsurface: render3d.SubsurfaceFeature{Amount: 2}}, "subsurface amount"},
+		{scenemodel.Material{BaseColor: white, Subsurface: render3d.SubsurfaceFeature{Amount: 0.5, Radius: -1}}, "subsurface radius"},
 	} {
 		built := singleTriangleScene(t, tt.mat)
 		err := scenemodel.ExportGLB(built, &strings.Builder{}, scenemodel.ExportOptions{})

@@ -14,6 +14,7 @@ Velvet, feathers, fur, skin, wax and fruit read as plastic: material files, `sce
 - **Sheen**: the glTF Charlie distribution with Neubelt (Ashikhmin) visibility, and the base layer scaled by `1 - max(sheenColor) * max(E(N·V), E(N·L))`, with `E` three.js's curve fit of the Charlie albedo. Ambient light gets `E(N·V)` of sheen; probe IBL and area lights add none.
 - **Subsurface**: `amount` of the diffuse is taken from Lambert and returned tinted by `color` per light: through the back of a thin surface (`radius: 0`) as glTF diffuse transmission, or by energy-conserving wrap `max(N·L + w, 0) / (1 + w)^2` with a fixed `w = 0.5` on a solid one. Ambient keeps its energy, tinted by `1 - amount + amount * color`.
 - **glTF import**: sheen color and roughness factors become `Sheen`; diffuse transmission factor and color become `Subsurface`, whose `Radius` is the volume's `attenuationDistance` when the volume has thickness (its `thicknessFactor` when the distance is the unbounded default) and 0 otherwise. The extensions' textures are parsed into `gltf.Material` but not sampled.
+- **glTF export**: `ExportGLB` writes `KHR_materials_sheen` and, for a thin subsurface, `KHR_materials_diffuse_transmission`, both of which import back unchanged. A solid subsurface is reported as the `subsurface` `material_property`: writing it as diffuse transmission would import back thin, and `KHR_materials_volume` alone does not scatter.
 
 ## Alternatives considered
 
@@ -24,7 +25,7 @@ Velvet, feathers, fur, skin, wax and fruit read as plastic: material files, `sce
 ## Consequences
 
 - **Benefits**: the GlamVelvetSofa fabric and any Blender export with sheen or diffuse transmission import their values; a material file can match Blender's sheen weight and subsurface weight directly.
-- **Costs and known limits**: `radius` only switches thin against solid in the raster pass. The path tracer (`lightbake`) ignores both lobes, `ExportGLB` does not write them, and sheen, diffuse transmission and thickness textures are not sampled; those are tracked on #3903.
+- **Costs and known limits**: `radius` only switches thin against solid in the raster pass. The path tracer (`lightbake`) ignores both lobes, and sheen, diffuse transmission and thickness textures are not sampled; those are tracked on #3903.
 
 ## Verification
 
