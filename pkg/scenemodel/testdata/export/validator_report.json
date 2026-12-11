@@ -18,6 +18,12 @@
       "byteLength": 5404,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "morph_sparse.glb": {
+      "sha256": "4868d9468941c42b800aff9e8867021db7df3ee41d7665fa578bc4ab9ffe8555",
+      "byteLength": 33344,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }

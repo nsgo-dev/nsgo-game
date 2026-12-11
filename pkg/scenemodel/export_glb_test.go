@@ -332,7 +332,7 @@ type gltfValidatorFileItem struct {
 	NumWarnings int    `json:"numWarnings"`
 }
 
-// TestExportGLBDeterminismGoldenAndValidatorReport verifies byte-identical deterministic output across repeated exports and fresh builds, checks golden GLB fixtures covering primitives, CSG, glTF model, GridMap and code-built morph targets (#3806), and verifies the committed Khronos glTF-Validator report matches their SHA-256 hashes with zero errors and zero warnings.
+// TestExportGLBDeterminismGoldenAndValidatorReport verifies byte-identical deterministic output across repeated exports and fresh builds, checks golden GLB fixtures covering primitives, CSG, glTF model, GridMap, code-built morph targets (#3806) and sparse morph target accessors (#3886), and verifies the committed Khronos glTF-Validator report matches their SHA-256 hashes with zero errors and zero warnings.
 func TestExportGLBDeterminismGoldenAndValidatorReport(t *testing.T) {
 	reproDoc, err := sceneformat.Parse([]byte(exportReproSceneYAML))
 	if err != nil {
@@ -365,10 +365,13 @@ func TestExportGLBDeterminismGoldenAndValidatorReport(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	sparseBuilt, _ := buildSparseMorphScene(t, render3d.Mesh{})
+
 	fixtures := map[string][]byte{
 		"repro.glb":         reproGLB1,
 		"composite.glb":     compGLB1,
 		"morph_targets.glb": exportBytes(t, morphBuilt, scenemodel.ExportOptions{}),
+		"morph_sparse.glb":  exportBytes(t, sparseBuilt, scenemodel.ExportOptions{}),
 	}
 	exportDir := filepath.Join("testdata", "export")
 	if gametest.ShouldUpdateGolden() {

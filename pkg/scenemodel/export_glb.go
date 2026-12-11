@@ -113,12 +113,37 @@ type exportGLTFBufferView struct {
 }
 
 type exportGLTFAccessor struct {
-	BufferView    int       `json:"bufferView"`
-	ComponentType int       `json:"componentType"`
-	Count         int       `json:"count"`
-	Type          string    `json:"type"`
-	Min           []float32 `json:"min,omitempty"`
-	Max           []float32 `json:"max,omitempty"`
+	// BufferView is -1 for an accessor without one, whose elements are zero but for those Sparse lists.
+	BufferView    int                       `json:"bufferView"`
+	ComponentType int                       `json:"componentType"`
+	Count         int                       `json:"count"`
+	Type          string                    `json:"type"`
+	Min           []float32                 `json:"min,omitempty"`
+	Max           []float32                 `json:"max,omitempty"`
+	Sparse        *exportGLTFAccessorSparse `json:"sparse,omitempty"`
+}
+
+// MarshalJSON leaves bufferView out when BufferView is -1.
+func (a exportGLTFAccessor) MarshalJSON() ([]byte, error) {
+	type plain exportGLTFAccessor
+	if a.BufferView >= 0 {
+		return json.Marshal(plain(a))
+	}
+	return json.Marshal(struct {
+		BufferView *int `json:"bufferView,omitempty"`
+		plain
+	}{plain: plain(a)})
+}
+
+type exportGLTFAccessorSparse struct {
+	Count   int `json:"count"`
+	Indices struct {
+		BufferView    int `json:"bufferView"`
+		ComponentType int `json:"componentType"`
+	} `json:"indices"`
+	Values struct {
+		BufferView int `json:"bufferView"`
+	} `json:"values"`
 }
 
 type exportGLTFSampler struct {
@@ -1758,32 +1783,71 @@ func (e *glbExporter) drawableMorphExportable(d *Drawable) bool {
 	return true
 }
 
-// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires) and NORMAL delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute.
+// exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires) and NORMAL delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small.
 func (e *glbExporter) exportMorphTargets(mm *render3d.MorphMesh, n int) []map[string]int {
 	vec3Accessor := func(vs []math3d.Vec3, bounds bool) int {
-		buf := make([]byte, n*12)
 		var minV, maxV []float32
+		if bounds {
+			minV, maxV = make([]float32, 3), make([]float32, 3)
+		}
+		var moved []int
 		for i, v := range vs {
 			x, y, z := cleanFloat32(v.X), cleanFloat32(v.Y), cleanFloat32(v.Z)
 			if bounds {
 				if i == 0 {
-					minV, maxV = []float32{x, y, z}, []float32{x, y, z}
+					copy(minV, []float32{x, y, z})
+					copy(maxV, []float32{x, y, z})
 				}
 				minV[0], minV[1], minV[2] = min(minV[0], x), min(minV[1], y), min(minV[2], z)
 				maxV[0], maxV[1], maxV[2] = max(maxV[0], x), max(maxV[1], y), max(maxV[2], z)
 			}
-			binary.LittleEndian.PutUint32(buf[i*12+0:], math.Float32bits(x))
-			binary.LittleEndian.PutUint32(buf[i*12+4:], math.Float32bits(y))
-			binary.LittleEndian.PutUint32(buf[i*12+8:], math.Float32bits(z))
+			if x != 0 || y != 0 || z != 0 {
+				moved = append(moved, i)
+			}
 		}
-		return e.addAccessor(exportGLTFAccessor{
-			BufferView:    e.addBufferView(buf, 34962),
+		putVec3 := func(buf []byte, v math3d.Vec3) {
+			binary.LittleEndian.PutUint32(buf[0:], math.Float32bits(cleanFloat32(v.X)))
+			binary.LittleEndian.PutUint32(buf[4:], math.Float32bits(cleanFloat32(v.Y)))
+			binary.LittleEndian.PutUint32(buf[8:], math.Float32bits(cleanFloat32(v.Z)))
+		}
+		acc := exportGLTFAccessor{
+			BufferView:    -1,
 			ComponentType: int(gltf.ComponentFloat),
 			Count:         n,
 			Type:          string(gltf.AccessorVec3),
 			Min:           minV,
 			Max:           maxV,
-		})
+		}
+		switch {
+		case 3*len(moved) >= n:
+			buf := make([]byte, n*12)
+			for i, v := range vs {
+				putVec3(buf[i*12:], v)
+			}
+			acc.BufferView = e.addBufferView(buf, 34962)
+		case len(moved) > 0:
+			// glTF requires a sparse accessor to list at least one element; an all-zero one lists none and has no sparse.
+			idxType, idxSize := gltf.ComponentUnsignedShort, 2
+			if n > math.MaxUint16 {
+				idxType, idxSize = gltf.ComponentUnsignedInt, 4
+			}
+			idx := make([]byte, len(moved)*idxSize)
+			vals := make([]byte, len(moved)*12)
+			for k, i := range moved {
+				if idxSize == 2 {
+					binary.LittleEndian.PutUint16(idx[k*2:], uint16(i))
+				} else {
+					binary.LittleEndian.PutUint32(idx[k*4:], uint32(i))
+				}
+				putVec3(vals[k*12:], vs[i])
+			}
+			sp := &exportGLTFAccessorSparse{Count: len(moved)}
+			sp.Indices.BufferView = e.addBufferView(idx, 0)
+			sp.Indices.ComponentType = int(idxType)
+			sp.Values.BufferView = e.addBufferView(vals, 0)
+			acc.Sparse = sp
+		}
+		return e.addAccessor(acc)
 	}
 	targets := make([]map[string]int, len(mm.Targets))
 	for ti, t := range mm.Targets {
