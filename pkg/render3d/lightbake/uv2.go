@@ -505,11 +505,34 @@ func orthonormalBasis(n math3d.Vec3) (t, b math3d.Vec3) {
 	return t, b
 }
 
-// UnwrapMesh segments m into non-overlapping planar-projected UV2 charts (in world scale using world)
-// and packs them deterministically with at least padding empty texels between every pair of charts
-// and around the grid borders, fitting within maxSize x maxSize texels.
+// UnwrapMesh segments m into non-overlapping planar-projected UV2 charts (in world scale using world) and packs them deterministically with at least padding empty texels between every pair of charts and around the grid borders, fitting within maxSize x maxSize texels.
+//
+// Its tolerances are relative to the mesh's mean edge length, so scaling a mesh and dividing texelsPerUnit by the same factor yields the same charts and layout.
 func UnwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, padding int, maxSize int) (UnwrapResult, error) {
 	return unwrapMesh(m, world, texelsPerUnit, padding, maxSize, true)
+}
+
+// unwrapMaxScaleExp bounds the power of two unwrapUnitScale may scale by, keeping scaled positions and texel densities finite and normal.
+const unwrapMaxScaleExp = 60
+
+// unwrapUnitScale returns the power of two nearest the inverse of the mean edge length of the triangles of pos, or 1 when every edge has zero length.
+func unwrapUnitScale(pos []math3d.Vec3, triCount int, triIdx func(t, k int) uint32) float32 {
+	var sum float64
+	n := 0
+	for t := range triCount {
+		for k := range 3 {
+			a, b := pos[triIdx(t, k)], pos[triIdx(t, (k+1)%3)]
+			dx, dy, dz := float64(b.X)-float64(a.X), float64(b.Y)-float64(a.Y), float64(b.Z)-float64(a.Z)
+			sum += math.Sqrt(dx*dx + dy*dy + dz*dz)
+			n++
+		}
+	}
+	if n == 0 || !(sum > 0) || math.IsInf(sum, 0) {
+		return 1
+	}
+	e := int(math.Round(math.Log2(sum / float64(n))))
+	e = min(max(e, -unwrapMaxScaleExp), unwrapMaxScaleExp)
+	return float32(math.Ldexp(1, -e))
 }
 
 func unwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, padding int, maxSize int, useSpatialHash bool) (UnwrapResult, error) {
@@ -555,6 +578,15 @@ func unwrapMesh(m render3d.Mesh, world math3d.Mat4, texelsPerUnit float32, paddi
 			return UnwrapResult{}, fmt.Errorf("lightbake: unwrap vertex %d transformed to non-finite world position %v", i, wp)
 		}
 		worldPos[i] = wp
+	}
+	// Chart growth, vertex welding and the overlap tests use fixed tolerances, so they run in units of the mesh's own size: positions are scaled by a power of two that brings the mean edge length near 1, and texelsPerUnit by its inverse. Scaling by a power of two is exact, so packing sees the same texel extents, a mesh already near unit size unwraps bit for bit as before, and the same mesh at another scale unwraps the same way (https://github.com/nsgo-dev/nsgo-game/issues/3887).
+	if k := unwrapUnitScale(worldPos, triCount, triIdx); k != 1 && isFinite32(texelsPerUnit/k) {
+		for i := range worldPos {
+			worldPos[i] = worldPos[i].Scale(k)
+		}
+		texelsPerUnit /= k
+	}
+	for i, wp := range worldPos {
 		quantPos[i] = quantizePos(wp)
 	}
 

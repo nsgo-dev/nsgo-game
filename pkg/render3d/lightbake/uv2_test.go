@@ -296,3 +296,52 @@ func BenchmarkUnwrapMeshSmoothChart(b *testing.B) {
 		})
 	}
 }
+
+// TestUV2UnwrapIndependentOfMeshScale checks that a mesh unwraps to the same charts and layout at any unit scale once texelsPerUnit is scaled inversely, so a millimetre-sized part is not cut into a chart per triangle (#3887).
+func TestUV2UnwrapIndependentOfMeshScale(t *testing.T) {
+	sphere, err := scenemodel.PrimitiveMesh("sphere")
+	if err != nil {
+		t.Fatalf("PrimitiveMesh(sphere): %v", err)
+	}
+	meshes := []struct {
+		name   string
+		mesh   render3d.Mesh
+		charts int
+	}{
+		{"grid", makeSmoothSurfaceGrid(32), 1},
+		{"sphere", sphere, 0},
+	}
+	for _, tc := range meshes {
+		t.Run(tc.name, func(t *testing.T) {
+			var want lightbake.UnwrapResult
+			for i, s := range []float32{1, 0.01, 0.001} {
+				world := math3d.Scale(math3d.Vec3{X: s, Y: s, Z: s})
+				got, err := lightbake.UnwrapMesh(tc.mesh, world, 8/s, 2, 512)
+				if err != nil {
+					t.Fatalf("UnwrapMesh at scale %v: %v", s, err)
+				}
+				assertNoChartOverlapAndPadding(t, tc.name, got, 2)
+				if i == 0 {
+					want = got
+					if tc.charts > 0 && len(got.Charts) != tc.charts {
+						t.Fatalf("got %d charts, want %d", len(got.Charts), tc.charts)
+					}
+					continue
+				}
+				if got.Width != want.Width || got.Height != want.Height || got.PerCorner != want.PerCorner || len(got.Charts) != len(want.Charts) {
+					t.Fatalf("scale %v: %dx%d, %d charts, PerCorner %v; scale 1: %dx%d, %d charts, PerCorner %v", s, got.Width, got.Height, len(got.Charts), got.PerCorner, want.Width, want.Height, len(want.Charts), want.PerCorner)
+				}
+				for c := range got.Charts {
+					if got.Charts[c].Rect != want.Charts[c].Rect || !slices.Equal(got.Charts[c].Triangles, want.Charts[c].Triangles) {
+						t.Fatalf("scale %v: chart %d is %+v with %d triangles, at scale 1 %+v with %d", s, c, got.Charts[c].Rect, len(got.Charts[c].Triangles), want.Charts[c].Rect, len(want.Charts[c].Triangles))
+					}
+				}
+				for v := range got.UV2 {
+					if d := got.UV2[v].Sub(want.UV2[v]); math.Abs(float64(d.X)) > 1e-4 || math.Abs(float64(d.Y)) > 1e-4 {
+						t.Fatalf("scale %v: UV2[%d] = %v, at scale 1 %v", s, v, got.UV2[v], want.UV2[v])
+					}
+				}
+			}
+		})
+	}
+}
