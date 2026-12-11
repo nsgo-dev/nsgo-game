@@ -1,0 +1,26 @@
+type: boneMap
+version: 1
+profile: bird
+roles:
+  - name: Body
+  - name: Neck
+    parent: Body
+  - name: Head
+    parent: Neck
+  - name: LeftLeg
+    parent: Body
+  - name: RightLeg
+    parent: Body
+bones:
+  Body: body
+  Head: head
+  LeftLeg: leg.L
+  Neck: neck
+  RightLeg: leg.R
+chains:
+  LeftWing:
+    - wing1.L
+    - wing2.L
+  RightWing:
+    - wing1.R
+    - wing2.R

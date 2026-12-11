@@ -302,7 +302,8 @@ func TestRetargetRefusesBadMaps(t *testing.T) {
 	}{
 		{"unknown bone", with(func(m *anim3d.BoneMap) { m.Bones["LeftHand"] = "hand_left" }), `maps LeftHand to bone "hand_left", which the destination rig does not have`},
 		{"unknown role", with(func(m *anim3d.BoneMap) { m.Bones["Tail"] = "root" }), `role "Tail" is not a humanoid role`},
-		{"other profile", with(func(m *anim3d.BoneMap) { m.Profile = "quadruped" }), `profile "quadruped" is not humanoid`},
+		{"other profile's roles", with(func(m *anim3d.BoneMap) { m.Profile = "quadruped" }), `role "LeftFoot" is not a quadruped role`},
+		{"unknown profile", with(func(m *anim3d.BoneMap) { m.Profile = "spider" }), `profile "spider" is not built in`},
 		{"two roles on one bone", with(func(m *anim3d.BoneMap) { m.Bones["RightHand"] = "hand_l" }), `maps both LeftHand and RightHand to bone "hand_l"`},
 		{"invalid", with(func(m *anim3d.BoneMap) { m.Version = 2 }), "destination bone map"},
 	} {

@@ -242,3 +242,14 @@ func ExamplePlayer() {
 	// Output:
 	// t=250ms y=0.50
 }
+
+// GuessProfileBoneMap maps a quadruped rig's legs and tail from game-style names.
+func ExampleGuessProfileBoneMap() {
+	quad, _ := anim3d.BuiltinBoneProfile(anim3d.ProfileQuadruped)
+	m, missing := anim3d.GuessProfileBoneMap(quad, []string{"pelvis", "spine_01", "spine_02", "neck", "head", "upperarm_l", "forearm_l", "hand_l", "thigh_l", "calf_l", "foot_l", "tail_01", "tail_02"})
+	fmt.Println(m.Bones["FrontLeftFoot"], m.Bones["HindLeftUpperLeg"], m.Chains["Tail"])
+	fmt.Println(len(missing), "roles unmapped")
+	// Output:
+	// hand_l thigh_l [tail_01 tail_02]
+	// 12 roles unmapped
+}

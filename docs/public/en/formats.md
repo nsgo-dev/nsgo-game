@@ -5665,9 +5665,9 @@ JSON string tables use the same template syntax as YAML string tables (plain and
 
 | Files | Version | Read and written by | Fields |
 | --- | --- | --- | --- |
-| A `.bonemap.yaml` file beside a model | `type: boneMap`, `version: 1` | `anim3d.DecodeBoneMap`, `anim3d.EncodeBoneMap`, `anim3d.GuessBoneMap`; used by `anim3d.Retarget` and cutscene `sourceBoneMap` / `boneMap` | [anim3d](anim3d.md) |
+| A `.bonemap.yaml` file beside a model | `type: boneMap`, `version: 1` | `anim3d.DecodeBoneMap`, `anim3d.EncodeBoneMap`, `anim3d.GuessBoneMap`, `anim3d.GuessProfileBoneMap`; used by `anim3d.Retarget` and cutscene `sourceBoneMap` / `boneMap` | [anim3d](anim3d.md) |
 
-`bones` maps each role of the `humanoid` profile (`anim3d.HumanoidBones`) to the name of the model's bone that plays it, sorted by role. Unknown fields, an empty role or bone name, two roles naming the same bone, and any type other than `boneMap` or version other than 1 are refused.
+`profile` is `humanoid` (`anim3d.HumanoidBones`), `quadruped` (`anim3d.QuadrupedBones`) or a custom name whose `roles` list each role and its `parent`, parents first; the first role carries root motion. `bones` maps roles to the model's bone names, sorted by role, and the optional `chains` map chain names (`Tail`, `LeftWing`) to bones from base to tip, which retarget onto the same-named chain whatever its bone count. Unknown fields, empty names, a bone named twice across roles and chains, roles under a built-in profile name, a parent listed after its role, a mapped role a custom profile does not list, and any type other than `boneMap` or version other than 1 are refused.
 
 ```yaml
 type: boneMap
@@ -5679,6 +5679,23 @@ bones:
   LeftHand: mixamorig:LeftHand
   RightHand: mixamorig:RightHand
   Spine: mixamorig:Spine
+```
+
+```yaml
+type: boneMap
+version: 1
+profile: bird
+roles:
+  - name: Body
+  - name: Neck
+    parent: Body
+bones:
+  Body: body
+  Neck: neck
+chains:
+  LeftWing:
+    - wing1.L
+    - wing2.L
 ```
 
 <!-- format: assets/remote -->

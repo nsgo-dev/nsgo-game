@@ -1,0 +1,20 @@
+type: boneMap
+version: 1
+profile: quadruped
+bones:
+  Chest: spine_02
+  FrontLeftFoot: hand_l
+  FrontLeftLowerLeg: forearm_l
+  FrontLeftUpperLeg: upperarm_l
+  Head: head
+  HindLeftFoot: foot_l
+  HindLeftLowerLeg: calf_l
+  HindLeftUpperLeg: thigh_l
+  Hips: pelvis
+  Neck: neck_01
+  Spine: spine_01
+chains:
+  Tail:
+    - tail_01
+    - tail_02
+    - tail_03
