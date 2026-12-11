@@ -419,7 +419,7 @@ func BenchmarkBatchRecord(b *testing.B) {
 				b.ReportAllocs()
 				b.ResetTimer()
 				for range b.N {
-					d.Ops = d.Ops[:0]
+					d.Ops, d.Images, d.Sprites = d.Ops[:0], d.Images[:0], d.Sprites[:0]
 					way.draw(batch, &d)
 				}
 				b.StopTimer()

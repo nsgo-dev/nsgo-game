@@ -450,7 +450,7 @@ func BenchmarkYSortLayer100x100(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		m.DrawLayer(&d, layer, nil)
 	}
 	if len(d.Ops) != 1 {
@@ -467,7 +467,7 @@ func BenchmarkYSortLayer100x100Culled(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		m.Draw(&d, cam)
 	}
 	if len(d.Ops) == 0 {
@@ -484,7 +484,7 @@ func BenchmarkYSortLayer100x100Isometric(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		m.Draw(&d, cam)
 	}
 	if len(d.Ops) == 0 {

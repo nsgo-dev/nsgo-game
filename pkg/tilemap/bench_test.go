@@ -52,7 +52,7 @@ func BenchmarkTilemapDrawVisible1000x1000(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		m.Draw(&d, cam)
 	}
 	b.StopTimer()
@@ -179,7 +179,7 @@ func BenchmarkChunkedWalker10000StreamAndDraw(b *testing.B) {
 		p := posAt(i)
 		stream.Update(p)
 		cam.X, cam.Y = float32(p.X), float32(p.Y)
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		m.Draw(&d, cam)
 		if n := m.Layers[0].ChunkCount(); n > maxChunks {
 			maxChunks = n
@@ -262,7 +262,7 @@ func BenchmarkChunkedWalker10000CachedDraw(b *testing.B) {
 		p := posAt(i)
 		stream.Update(p)
 		cam.X, cam.Y = float32(p.X), float32(p.Y)
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		m.Draw(&d, cam)
 		if n := m.Layers[0].ChunkCount(); n > maxChunks {
 			maxChunks = n
