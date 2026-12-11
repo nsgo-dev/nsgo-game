@@ -71,11 +71,7 @@ type GLBAnimation struct {
 	// CameraNode optionally adds a root camera node to the exported glTF scene so camera
 	// animation channels can target it by name.
 	CameraNode *GLBCameraNode
-	// Events holds the clip's timed events, such as footsteps or hit frames, in seconds from the clip's start. ExportGLB and
-	// EncodeGLB write them, sorted by time, to the glTF animation's extras.nsgo_events in the form anim3d.ClipFromGLTF and
-	// anim3d.LoadEventsFromGLTFExtras read, and leave extras out when Events is empty. A time must be finite and
-	// non-negative and a name non-empty. glTF has no animation without channels, so the events of a clip that writes none
-	// are recorded in ExportOptions.Report.Skipped as "animation_events".
+	// Events holds the clip's timed events, such as footsteps or hit frames, in seconds from the clip's start. ExportGLB and EncodeGLB write them, sorted by time, to the glTF animation's extras.nsgo_events in the form anim3d.ClipFromGLTF and anim3d.LoadEventsFromGLTFExtras read, and leave extras out when Events is empty. A time must be finite and non-negative and a name non-empty. glTF has no animation without channels, so the events of a clip that writes none are recorded in ExportOptions.Report.Skipped as "animation_events".
 	Events []anim3d.ClipEvent
 	// Skipped lists the source animation's tracks that the channels do not carry, such as
 	// those cutscene.SampleGLTFAnimation cannot represent, in deterministic order. ExportGLB

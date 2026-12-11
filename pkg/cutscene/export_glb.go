@@ -42,18 +42,7 @@ const (
 // After sampling, p.Reset() is called and all sampled Built node transforms and morph
 // weights are restored to their values before sampling.
 //
-// Only node translation, rotation and scale, morph weights and the cutscene camera's pose
-// are exported. Timeline properties that core glTF 2.0 channels do not represent are
-// dropped: material.*, alpha, light.*, camera.* lens keys and other component properties
-// on animation and driver tracks, activation (visibility) tracks, animated FOV or
-// projection, actor anim3d states, dialogue, sound, music, particles and custom clips.
-// The markers of signal tracks, nested cutscenes' included, become GLBAnimation.Events at
-// their time from the cutscene's start, with their Args as the event's Data, which
-// ExportGLB writes to the animation's extras.nsgo_events for anim3d.ClipFromGLTF to read;
-// a marker after the end of the cutscene or of its nested clip never fires and is left
-// out. GLBAnimation.Skipped lists each dropped track of the cutscene and of its nested
-// cutscenes, once per object and property or track kind, in track order, and ExportGLB
-// copies it into ExportOptions.Report.Skipped.
+// Only node translation, rotation and scale, morph weights and the cutscene camera's pose are exported. Timeline properties that core glTF 2.0 channels do not represent are dropped: material.*, alpha, light.*, camera.* lens keys and other component properties on animation and driver tracks, activation (visibility) tracks, animated FOV or projection, actor anim3d states, dialogue, sound, music, particles and custom clips. The markers of signal tracks, nested cutscenes' included, become GLBAnimation.Events at their time from the cutscene's start, with their Args as the event's Data, which ExportGLB writes to the animation's extras.nsgo_events for anim3d.ClipFromGLTF to read; a marker after the end of the cutscene or of its nested clip never fires and is left out. GLBAnimation.Skipped lists each dropped track of the cutscene and of its nested cutscenes, once per object and property or track kind, in track order, and ExportGLB copies it into ExportOptions.Report.Skipped.
 func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scenemodel.GLBAnimation, error) {
 	if p == nil {
 		return scenemodel.GLBAnimation{}, errors.New("cutscene: SampleGLTFAnimation requires a non-nil TimelinePlayer")
