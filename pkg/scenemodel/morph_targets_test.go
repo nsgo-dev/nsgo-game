@@ -407,4 +407,245 @@ func TestMorphTargetsEditedMeshDefaultWeights(t *testing.T) {
 	}
 }
 
+// normalMorphDoc is one triangle facing +Z whose glTF mesh has a "turn" target with position and normal deltas at default weight 1, so its built Mesh holds renormalized morphed normals, and a "tint" target with only NORMAL deltas at weight 0.
+func normalMorphDoc() *gltf.Document {
+	return &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Roots: []int{0}}},
+		Nodes:  []gltf.Node{{Name: "Face", Mesh: 0, Parent: -1}},
+		Meshes: []gltf.Mesh{{
+			Name:    "FaceMesh",
+			Weights: []float32{1, 0},
+			Extras:  json.RawMessage(`{"targetNames":["turn","tint"]}`),
+			Primitives: []gltf.Primitive{{
+				Mode:      gltf.ModeTriangles,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: -1}, {X: 1}, {Y: 1}},
+				Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+				Targets: []gltf.MorphTarget{
+					{Positions: []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}}, Normals: []math3d.Vec3{{X: 2}, {X: 2}, {X: 2}}},
+					{Normals: []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}}},
+				},
+			}},
+		}},
+	}
+}
+
+// buildModelDrawable builds a scene with a sun and one object showing models/m.glb from doc and returns it with the drawable whose morph target names are names.
+func buildModelDrawable(t *testing.T, doc *gltf.Document, names []string) (*scenemodel.Built, *scenemodel.Drawable) {
+	t.Helper()
+	sun := sceneformat.ObjectDoc{ID: "sun", RotX: -0.8, RotY: 0.5, Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional}}
+	sd := &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{sun, {ID: "m", Model: "models/m.glb"}}}}}
+	built, err := scenemodel.Build(sd, scene3d.NewNode("root"), mapModels{"models/m.glb": doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range built.Drawables {
+		if slices.Equal(d.MorphTargetNames(), names) {
+			return built, d
+		}
+	}
+	t.Fatalf("no drawable with targets %q", names)
+	return nil, nil
+}
+
+// exportedPrimitive exports built and returns the first primitive of the mesh whose target names are names.
+func exportedPrimitive(t *testing.T, built *scenemodel.Built, names []string) *gltf.Primitive {
+	t.Helper()
+	loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range loaded.Meshes {
+		if slices.Equal(loaded.Meshes[i].TargetNames(), names) {
+			return &loaded.Meshes[i].Primitives[0]
+		}
+	}
+	t.Fatalf("no exported mesh with targets %q", names)
+	return nil
+}
+
+// TestMorphTargetsEditedMeshNormals checks the base normals of a glTF part whose default weights morph its normals: an unedited part and one whose positions alone were edited keep the source normals as the base, which posing at another weight blends from, and edited normals are taken as the base as they are (#3881).
+func TestMorphTargetsEditedMeshNormals(t *testing.T) {
+	names := []string{"turn", "tint"}
+	srcNrm := normalMorphDoc().Meshes[0].Primitives[0].Normals
+	srcPos := normalMorphDoc().Meshes[0].Primitives[0].Positions
+
+	built, _ := buildModelDrawable(t, normalMorphDoc(), names)
+	p := exportedPrimitive(t, built, names)
+	for v := range srcNrm {
+		assertExportVec3Near(t, "unedited base normal", p.Normals[v], srcNrm[v], 1e-6)
+		assertExportVec3Near(t, "unedited base position", p.Positions[v], srcPos[v], 1e-6)
+	}
+
+	built, face := buildModelDrawable(t, normalMorphDoc(), names)
+	mesh := &face.Parts[0].Mesh
+	scaled := make([]math3d.Vec3, len(mesh.Positions))
+	for i, v := range mesh.Positions {
+		scaled[i] = v.Scale(2)
+	}
+	mesh.Positions = scaled
+	p = exportedPrimitive(t, built, names)
+	for v := range srcNrm {
+		assertExportVec3Near(t, "positions-edited base normal", p.Normals[v], srcNrm[v], 1e-6)
+		assertExportVec3Near(t, "positions-edited base position", p.Positions[v], scaled[v].Sub(math3d.Vec3{Y: 1}), 1e-6)
+	}
+	if err := face.SetMorphWeights([]float32{0.5, 0}); err != nil {
+		t.Fatal(err)
+	}
+	posed, _ := face.PosedMesh(0)
+	for v := range srcNrm {
+		assertExportVec3Near(t, "posed normal", posed.Normals[v], math3d.Vec3{X: 1, Z: 1}.Norm(), 1e-5)
+	}
+	// An edit in place, to the slice already posed, is seen too.
+	for i := range scaled {
+		scaled[i] = scaled[i].Scale(2)
+	}
+	p = exportedPrimitive(t, built, names)
+	for v := range scaled {
+		assertExportVec3Near(t, "edited-in-place base position", p.Positions[v], scaled[v].Sub(math3d.Vec3{Y: 1}), 1e-6)
+	}
+
+	built, face = buildModelDrawable(t, normalMorphDoc(), names)
+	edited := []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}}
+	face.Parts[0].Mesh.Normals = edited
+	p = exportedPrimitive(t, built, names)
+	for v := range edited {
+		assertExportVec3Near(t, "normals-edited base normal", p.Normals[v], edited[v], 1e-6)
+	}
+}
+
+// TestMorphTargetsNormalOnlyTargetRoundTrips checks that a glTF target without POSITION reads back with one zero position delta per vertex and its normal deltas, which SetMorphTargets takes.
+func TestMorphTargetsNormalOnlyTargetRoundTrips(t *testing.T) {
+	_, face := buildModelDrawable(t, normalMorphDoc(), []string{"turn", "tint"})
+	got := face.MorphTargets(0)
+	if len(got) != 2 {
+		t.Fatalf("MorphTargets returned %d targets, want 2", len(got))
+	}
+	tint := got[1]
+	if tint.Name != "tint" || len(tint.Positions) != 3 || len(tint.Normals) != 3 {
+		t.Fatalf("tint = %+v, want 3 position and 3 normal deltas", tint)
+	}
+	for v := range tint.Positions {
+		if tint.Positions[v] != (math3d.Vec3{}) || tint.Normals[v] != (math3d.Vec3{Y: 1}) {
+			t.Fatalf("tint vertex %d = %v, %v, want a zero position delta and normal delta (0,1,0)", v, tint.Positions[v], tint.Normals[v])
+		}
+	}
+	if err := face.SetMorphTargets(0, got); err != nil {
+		t.Fatalf("SetMorphTargets(0, MorphTargets(0)): %v", err)
+	}
+	if !reflect.DeepEqual(face.MorphTargets(0), got) {
+		t.Fatal("SetMorphTargets(0, MorphTargets(0)) changed the targets")
+	}
+}
+
+// renderMorphFrame draws built from the front at a small size.
+func renderMorphFrame(t *testing.T, built *scenemodel.Built) []byte {
+	t.Helper()
+	const w, h = 64, 48
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 0.5, Z: 7}, math3d.DegToRad(50), float32(w)/h, 0.1, 50)
+	cam.LookAt(math3d.Vec3{Y: 0.5}, math3d.Vec3Up())
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ir.Close()
+	img, err := ir.Render(cam)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img.Pix
+}
+
+// TestMorphTargetsEditedMeshRenders checks that Renderer draws a same-count Mesh edit made before it uploads a morphed part, here doubling the head box, rather than the shape Build made (#3881).
+func TestMorphTargetsEditedMeshRenders(t *testing.T) {
+	built, _, _ := buildCodeMorphScene(t)
+	before := renderMorphFrame(t, built)
+
+	built, head, _ := buildCodeMorphScene(t)
+	mesh := &head.Parts[0].Mesh
+	scaled := make([]math3d.Vec3, len(mesh.Positions))
+	for i, v := range mesh.Positions {
+		scaled[i] = v.Scale(2)
+	}
+	mesh.Positions = scaled
+	if bytes.Equal(renderMorphFrame(t, built), before) {
+		t.Fatal("the doubled head rendered the same frame as the built one")
+	}
+}
+
+// skinnedMorphQuadDoc is a quad skinned to one joint at the origin with a "grow" target at default weight 0.5.
+func skinnedMorphQuadDoc() *gltf.Document {
+	one := [][4]uint16{{}, {}, {}, {}}
+	w := []math3d.Vec4{{X: 1}, {X: 1}, {X: 1}, {X: 1}}
+	return &gltf.Document{
+		Scene:  0,
+		Scenes: []gltf.Scene{{Roots: []int{0, 1}}},
+		Nodes: []gltf.Node{
+			{Name: "Joint", Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+			{Name: "Quad", Mesh: 0, Skin: 0, Parent: -1, Scale: math3d.Vec3One(), Rotation: math3d.QuatIdentity()},
+		},
+		Skins: []gltf.Skin{{Joints: []int{0}, Skeleton: -1, InverseBindMatrices: []math3d.Mat4{math3d.Mat4Identity()}}},
+		Meshes: []gltf.Mesh{{
+			Name:    "QuadMesh",
+			Weights: []float32{0.5},
+			Extras:  json.RawMessage(`{"targetNames":["grow"]}`),
+			Primitives: []gltf.Primitive{{
+				Mode:      gltf.ModeTriangles,
+				Material:  -1,
+				Positions: []math3d.Vec3{{X: -0.5}, {X: 0.5}, {X: 0.5, Y: 1}, {X: -0.5, Y: 1}},
+				Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}, {Z: 1}},
+				Joints0:   one,
+				Weights0:  w,
+				Indices:   []uint32{0, 1, 2, 0, 2, 3},
+				Targets:   []gltf.MorphTarget{{Positions: []math3d.Vec3{{X: -0.2}, {X: 0.2}, {X: 0.2}, {X: -0.2}}}},
+			}},
+		}},
+	}
+}
+
+// TestMorphTargetsEditedSkinnedMesh checks that a skinned morphed glTF part poses from an edited Mesh, here doubled, in Built.WorldBounds and Renderer, at its default weights and at others (#3881).
+func TestMorphTargetsEditedSkinnedMesh(t *testing.T) {
+	names := []string{"grow"}
+	built, _ := buildModelDrawable(t, skinnedMorphQuadDoc(), names)
+	before := renderMorphFrame(t, built)
+
+	built, quad := buildModelDrawable(t, skinnedMorphQuadDoc(), names)
+	if quad.Skin == nil || quad.Parts[0].Skin == nil {
+		t.Fatal("the quad is not skinned")
+	}
+	mesh := &quad.Parts[0].Mesh
+	scaled := make([]math3d.Vec3, len(mesh.Positions))
+	for i, v := range mesh.Positions {
+		scaled[i] = v.Scale(2)
+	}
+	mesh.Positions = scaled
+	wantBounds := func(pos []math3d.Vec3) math3d.AABB {
+		return render3d.Mesh{Positions: pos}.Bounds().Transform(quad.Node.WorldMatrix())
+	}
+	got, ok := built.WorldBounds()
+	if !ok || got != wantBounds(scaled) {
+		t.Fatalf("WorldBounds = %v, %v, want the doubled quad's %v", got, ok, wantBounds(scaled))
+	}
+	if bytes.Equal(renderMorphFrame(t, built), before) {
+		t.Fatal("the doubled skinned quad rendered the same frame as the built one")
+	}
+
+	if err := quad.SetMorphWeights([]float32{1}); err != nil {
+		t.Fatal(err)
+	}
+	grown := make([]math3d.Vec3, len(scaled))
+	delta := skinnedMorphQuadDoc().Meshes[0].Primitives[0].Targets[0].Positions
+	for i := range scaled {
+		grown[i] = scaled[i].Add(delta[i].Scale(0.5))
+	}
+	got, ok = built.WorldBounds()
+	if !ok {
+		t.Fatal("WorldBounds is empty")
+	}
+	want := wantBounds(grown)
+	assertExportVec3Near(t, "bounds min", got.Min, want.Min, 1e-5)
+	assertExportVec3Near(t, "bounds max", got.Max, want.Max, 1e-5)
+}
+
 func zero32() float32 { return 0 }

@@ -511,8 +511,13 @@ func (d *Drawable) MorphTargets(pi int) []MorphTarget {
 	return out
 }
 
-// partMorph returns p's morph targets over the base shape p.Mesh holds now, so an edit to Mesh that keeps its vertex count, such as a scale or a reshape, is what Renderer draws, PosedMesh poses and ExportGLB writes, with the deltas unchanged. Mesh is the shape at the targets' initial weights: with all of them zero it is the base itself, and otherwise the base is Mesh less the weighted deltas, or p.morph's own base while Mesh still matches it. It returns p.morph as is when p has no targets or Mesh's vertex count differs from the base's.
+// partMorph returns p's morph targets over the base shape p.Mesh holds now, so an edit to Mesh that keeps its vertex count, such as a scale or a reshape, is what Renderer uploads, PosedMesh poses and ExportGLB writes, with the deltas unchanged. Mesh is the shape at the targets' initial weights: with all of them zero it is the base itself, and otherwise the base positions are Mesh's less the weighted deltas, or p.morph's own base while Mesh still matches it. With non-zero initial weights the built Mesh.Normals are the morphed normals renormalized, which subtracting the deltas cannot undo, so the base keeps p.morph's normals while Mesh.Normals are unchanged, and an edit to them is taken as the base normals as they are. It returns p.morph as is when p has no targets or Mesh's vertex count differs from the base's. It never writes p, so readers of a Built stay read-only.
 func partMorph(p *Part) *render3d.MorphMesh {
+	return partMorphCached(p, nil)
+}
+
+// partMorphCached is partMorph reusing, and refreshing, c when it is not nil, so a caller that poses p every frame, such as Renderer.poseSkinnedPart, does not evaluate and invert the targets each time while Mesh is unchanged.
+func partMorphCached(p *Part, c *morphBaseCache) *render3d.MorphMesh {
 	mm := p.morph
 	if mm == nil {
 		return nil
@@ -529,32 +534,56 @@ func partMorph(p *Part) *render3d.MorphMesh {
 		out.Base = p.Mesh
 		return &out
 	}
+	if c == nil {
+		return derivePartMorph(p, mm)
+	}
+	if c.src == mm && slices.Equal(c.positions, p.Mesh.Positions) && slices.Equal(c.normals, p.Mesh.Normals) {
+		return c.out
+	}
+	out := derivePartMorph(p, mm)
+	// The positions and normals are copies, so an edit in place to Mesh is seen.
+	*c = morphBaseCache{src: mm, positions: slices.Clone(p.Mesh.Positions), normals: slices.Clone(p.Mesh.Normals), out: out}
+	return out
+}
+
+// derivePartMorph returns mm over the base p.Mesh holds at mm's non-zero initial weights, as partMorph describes.
+func derivePartMorph(p *Part, mm *render3d.MorphMesh) *render3d.MorphMesh {
+	n := len(p.Mesh.Positions)
 	pos, nrm := evalMorphMeshCPU(mm, mm.Weights, nil, nil)
-	if slices.Equal(pos, p.Mesh.Positions) && (len(p.Mesh.Normals) == 0 || slices.Equal(nrm, p.Mesh.Normals)) {
+	samePos := slices.Equal(pos, p.Mesh.Positions)
+	sameNrm := len(p.Mesh.Normals) == 0 || slices.Equal(nrm, p.Mesh.Normals)
+	if samePos && sameNrm {
 		return mm
 	}
 	base := p.Mesh
-	base.Positions = slices.Clone(p.Mesh.Positions)
-	if len(base.Normals) == n {
-		base.Normals = slices.Clone(p.Mesh.Normals)
+	if sameNrm && len(p.Mesh.Normals) != 0 {
+		base.Normals = mm.Base.Normals
 	}
-	for ti, w := range mm.Weights {
-		if w == 0 || ti >= len(mm.Targets) {
-			continue
-		}
-		t := mm.Targets[ti]
-		for i, dp := range t.Positions {
-			base.Positions[i] = base.Positions[i].Sub(dp.Scale(w))
-		}
-		if len(base.Normals) == n {
-			for i, dn := range t.Normals {
-				base.Normals[i] = base.Normals[i].Sub(dn.Scale(w))
+	if samePos {
+		base.Positions = mm.Base.Positions
+	} else {
+		base.Positions = slices.Clone(p.Mesh.Positions)
+		for ti, w := range mm.Weights {
+			if w == 0 || ti >= len(mm.Targets) {
+				continue
+			}
+			for i, dp := range mm.Targets[ti].Positions {
+				if i < n {
+					base.Positions[i] = base.Positions[i].Sub(dp.Scale(w))
+				}
 			}
 		}
 	}
 	out := *mm
 	out.Base = base
 	return &out
+}
+
+// morphBaseCache records partMorphCached's result for a part whose targets' initial weights are not zero: src is the morph it was derived from, positions and normals are copies of the Mesh it was derived from, and out is the result.
+type morphBaseCache struct {
+	src                *render3d.MorphMesh
+	positions, normals []math3d.Vec3
+	out                *render3d.MorphMesh
 }
 
 // sameVec3s reports whether a and b are the same slice: equal length and, when not empty, the same first element.

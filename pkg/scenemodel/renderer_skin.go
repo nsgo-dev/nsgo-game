@@ -15,6 +15,8 @@ type partSkinState struct {
 	// posed holds the joint matrices pos, nrm and bounds were skinned with; valid reports whether they were.
 	posed []math3d.Mat4
 	valid bool
+	// morphBase caches the part's morph targets over its Mesh (partMorphCached), so posing a morphed part every frame does not derive them again.
+	morphBase morphBaseCache
 	// pos and nrm are the skinned positions and normals in the drawable node's space (or world space when Skin.WorldSpace is true), and bounds their box.
 	pos, nrm []math3d.Vec3
 	bounds   math3d.AABB
@@ -64,7 +66,7 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 	if !s.valid || morphChanged || !slices.Equal(s.joints, s.posed) {
 		srcMesh := &p.Mesh
 		if p.morph != nil {
-			s.morphPos, s.morphNrm = evalMorphMeshCPU(partMorph(p), d.morphWeights, s.morphPos, s.morphNrm)
+			s.morphPos, s.morphNrm = evalMorphMeshCPU(partMorphCached(p, &s.morphBase), d.morphWeights, s.morphPos, s.morphNrm)
 			morphed := p.Mesh
 			morphed.Positions = s.morphPos
 			if len(s.morphNrm) > 0 {

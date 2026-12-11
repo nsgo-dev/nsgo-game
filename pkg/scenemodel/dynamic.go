@@ -286,7 +286,9 @@ type partRecord struct {
 	vertices        uint32
 	morphGen        uint64
 	morphExtraDirty bool
-	draw            partDraw
+	// morph is an unskinned part's morph targets over the base its Mesh held when the part was registered (partMorph), which its GPU morph mesh was built from and its morph aux buffers keep using, so the colored and outline passes draw the shape the shadow and depth passes do. It is nil for a part without targets or with a skin, which is posed from partMorph each time.
+	morph *render3d.MorphMesh
+	draw  partDraw
 	// lmMesh and lmMat are the handle's lightmap mesh and material the part draws with when draw.lm is set. lmMatOwn is true once this part has forked its own GPUMaterial so per-part edits do not leak to siblings sharing MaterialID.
 	lmMesh   *render3d.GPULightmapMesh
 	lmMat    *render3d.GPUMaterial
@@ -568,6 +570,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			var (
 				meshSlot    uint32
 				meshPending int
+				partMM      *render3d.MorphMesh
 			)
 			if skinned {
 				if err := checkPartSkin(d.Skin, p); err != nil {
@@ -576,7 +579,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				}
 				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p}, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
 			} else if p.morph != nil {
-				meshSlot, err = r.acquireMorphMesh(d.Object, *partMorph(p), d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
+				partMM = partMorph(p)
+				meshSlot, err = r.acquireMorphMesh(d.Object, *partMM, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
 			} else {
 				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
 				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
@@ -720,6 +724,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				triangles:  tris,
 				vertices:   uint32(len(p.Mesh.Positions)),
 				morphGen:   d.morphGen,
+				morph:      partMM,
 				draw:       pd,
 				skin:       newPartSkinState(skinned),
 				cloth:      p.cloth,
@@ -2431,7 +2436,7 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 					}
 				}
 				if pr.morphExtraDirty && d != nil {
-					r.updateMorphAuxBuffers(sm, partMorph(pr.part), d.morphWeights, pr.part.VertexColors, &pr.part.Material)
+					r.updateMorphAuxBuffers(sm, pr.morph, d.morphWeights, pr.part.VertexColors, &pr.part.Material)
 					for li, ls := range pr.lodSlots {
 						if ls == pr.meshSlot || int(ls) >= len(r.meshes) || li >= len(pr.part.LODs) {
 							continue
