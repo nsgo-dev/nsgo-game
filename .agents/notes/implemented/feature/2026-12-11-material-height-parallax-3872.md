@@ -21,7 +21,7 @@ Status: implemented
 
 ## Consequences
 
-- **Benefits**: a carved floor with an all-black height map renders identically, pixel for pixel, to the plain floor lowered by its depth, which pins the shift's direction and size (`TestParallaxMatchesSunkenFloor`); `heightMap.scale: 0` draws exactly as no height map, with and without a normal map.
+- **Benefits**: a carved floor with an all-black height map matches the plain floor lowered by its depth within the test's tolerance (no more than 2% of floor pixels off by more than 8 per channel), which pins the shift's direction and size (`TestParallaxMatchesSunkenFloor`); `heightMap.scale: 0` draws exactly as no height map, with and without a normal map.
 - **Costs and known limits**: the silhouette stays flat and there is no self-shadowing. The march samples mip level 0, which aliases on minified distant surfaces. Each normal-mapped material's bind group carries two more entries even without a height map.
 
 ## Verification
