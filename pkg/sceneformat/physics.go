@@ -200,7 +200,7 @@ func Body3DComponent() ComponentType {
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this body interacts with (empty falls back to collider3d.mask or all)."},
 			{Name: "material", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
 			{Name: "physicsMaterial", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
-			{Name: "modelColliders", Kind: FieldBool, Default: true, Doc: "When the object has no collider3d and its model has glTF collider nodes (such as -convcolonly), build the body's shape from those nodes; nodes under a skin joint instead become hitboxes that follow the joint (scenemodel.BuildPhysics). false keeps the default box and makes no hitboxes."},
+			{Name: "modelColliders", Kind: FieldBool, Default: true, Doc: "When the object has no collider3d and its model has glTF collider nodes (such as -convcolonly), build the body's shape from those nodes. Collider nodes under a skin joint instead become hitboxes that follow the joint (scenemodel.BuildPhysics), whether or not the object has a collider3d. false keeps the default box and makes no hitboxes."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when kind is trigger and a matching body starts overlapping this body."},

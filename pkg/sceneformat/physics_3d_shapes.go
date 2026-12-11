@@ -9,6 +9,7 @@ import (
 	"math"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -405,8 +406,13 @@ func modelColliderNodesByJoint(doc *gltf.Document, modelPath, modelNode string, 
 	}
 	walked := make(map[int]math3d.Mat4)
 	group := make(map[int]int)
+	// A modelNode selection's root is drawn on the object's own node, with no node of its own an animation can move apart from the object, so it is never a hitbox joint: the nodes under it and no deeper joint stay on the object's body.
+	root := -1
+	if byJoint && modelNode != "" {
+		root = selectedModelNode(doc, modelNode)
+	}
 	err := walkGLTFObjectNodes(doc, modelPath, modelNode, func(ni int, m math3d.Mat4) {
-		if byJoint {
+		if byJoint && ni != root {
 			walked[ni] = m
 		}
 		info, ok, err := gltf.ParseNodeCollider(doc.Nodes[ni])
@@ -743,7 +749,7 @@ func jointHitboxFrame(scale math3d.Mat4, g jointColliders) (math3d.Transform, bo
 	return math3d.Transform{Pos: pos, Rot: rot, Scale: s}, true
 }
 
-// modelHitboxes3D adds a hitbox for each skin joint of o's model with collider nodes under it, when o has a body3d with modelColliders on: one kinematic trigger body whose shape is those nodes in the joint's frame, scaled as the joint is at rest, placed where the joint rests. The caller moves it with the joint's animated world transform. A hitbox is a trigger so it never pushes the object's own body or anything else; ray casts and overlap queries still report it. Its Tag is "<objectID>/<joint name>", or "<objectID>/#<glTF node index>" for an unnamed joint or a name another joint of the object took, the node path scenemodel.Built.Node resolves.
+// modelHitboxes3D adds a hitbox for each skin joint of o's model with collider nodes under it, when o has a body3d with modelColliders on: one kinematic trigger body whose shape is those nodes in the joint's frame, scaled as the joint is at rest, placed where the joint rests. The caller moves it with the joint's animated world transform. A hitbox is a trigger so it never pushes the object's own body or anything else; ray casts and overlap queries still report it. Its Tag is "<objectID>/" and the joint's reference from hitboxBoneRef, the node path scenemodel.Built.Node resolves. It makes them whether or not o has a collider3d, which only lends them its layer and mask.
 func modelHitboxes3D(col *physics3DCollector, o *ObjectDoc, world math3d.Transform) error {
 	rawBody, hasBody := o.Components[Body3DComponentName]
 	if !hasBody || o.Model == "" || o.ModelMesh != "" || !col.assetCache.loadsModels() {
@@ -785,7 +791,7 @@ func modelHitboxes3D(col *physics3DCollector, o *ObjectDoc, world math3d.Transfo
 	} else {
 		objRot = objRot.Norm()
 	}
-	taken := make(map[string]bool, len(groups))
+	names := drawnModelNodeNames(doc, o.Model, o.ModelNode)
 	for _, g := range groups {
 		frame, ok := jointHitboxFrame(scale, g)
 		if !ok {
@@ -801,11 +807,7 @@ func modelHitboxes3D(col *physics3DCollector, o *ObjectDoc, world math3d.Transfo
 		if !ok {
 			continue
 		}
-		bone := doc.Nodes[g.Joint].Name
-		if bone == "" || taken[bone] {
-			bone = "#" + strconv.Itoa(g.Joint)
-		}
-		taken[bone] = true
+		bone := hitboxBoneRef(doc, g.Joint, names)
 		pos := world.Pos.Add(objRot.RotateVec3(frame.Pos))
 		rot := objRot.Mul(frame.Rot).Norm()
 		b := physics3d.Body{
@@ -821,6 +823,43 @@ func modelHitboxes3D(col *physics3DCollector, o *ObjectDoc, world math3d.Transfo
 		col.onHitbox(Physics3DHitbox{ObjectID: o.ID, Joint: g.Joint, Bone: bone, Body: col.world.AddBody(b)})
 	}
 	return nil
+}
+
+// drawnModelNodeNames counts the trimmed names of the nodes scenemodel.Build makes for an object drawing doc, as walkGLTFObjectNodes visits them less a modelNode selection's root, which is drawn on the object's own node.
+func drawnModelNodeNames(doc *gltf.Document, modelPath, modelNode string) map[string]int {
+	names := make(map[string]int)
+	root := -1
+	if modelNode != "" {
+		root = selectedModelNode(doc, modelNode)
+	}
+	_ = walkGLTFObjectNodes(doc, modelPath, modelNode, func(ni int, _ math3d.Mat4) {
+		if ni == root {
+			return
+		}
+		if name := strings.TrimSpace(doc.Nodes[ni].Name); name != "" {
+			names[name]++
+		}
+	})
+	return names
+}
+
+// hitboxBoneRef returns joint's node reference within its object's model under the rules scenemodel.Model.NodeID follows: its trimmed name when that is not empty, does not start with '#', contains no '/' and names no other node the object draws (names, from drawnModelNodeNames), and "#" with its node index otherwise.
+func hitboxBoneRef(doc *gltf.Document, joint int, names map[string]int) string {
+	name := strings.TrimSpace(doc.Nodes[joint].Name)
+	if name != "" && name[0] != '#' && !strings.Contains(name, "/") && names[name] == 1 {
+		return name
+	}
+	return "#" + strconv.Itoa(joint)
+}
+
+// selectedModelNode returns the index of the first node of doc named modelNode, the node walkGLTFObjectNodes starts a modelNode selection at, or -1 when there is none.
+func selectedModelNode(doc *gltf.Document, modelNode string) int {
+	for i := range doc.Nodes {
+		if doc.Nodes[i].Name == modelNode {
+			return i
+		}
+	}
+	return -1
 }
 
 // absScale3D returns the absolute value of each axis of s, with a zero axis counted as 1, the scale 3D shapes are built with.

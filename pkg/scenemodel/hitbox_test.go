@@ -153,3 +153,174 @@ layers:
 		t.Fatalf("after SyncHitboxes: downward ray hit %v (%v), want the arm's top at y = 1.1", p, ok)
 	}
 }
+
+// skinnedModelGLTF encodes nodes under the single scene root node 0, with a skin whose joints are joints.
+func skinnedModelGLTF(t *testing.T, nodes []any, joints []int) []byte {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(cupModelGLTF(t, nodes), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["scenes"] = []any{map[string]any{"nodes": []int{0}}}
+	doc["skins"] = []any{map[string]any{"joints": joints}}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// buildHitboxScene builds a scene with the one object hero described by objectYAML (indented as an object's fields) drawing models/arm.gltf from model, and its physics.
+func buildHitboxScene(t *testing.T, model []byte, objectYAML string) (*scenemodel.Built, *scenemodel.Physics) {
+	t.Helper()
+	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: level\n    objects:\n      - id: hero\n        model: models/arm.gltf\n" + objectYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"models/arm.gltf": &fstest.MapFile{Data: model}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph, err := scenemodel.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return built, ph
+}
+
+// TestBuildPhysicsHitboxesFollowDynamicBody checks that after Step a dynamic body's hitbox sits where its joint is after the step moved the body, not where it was before.
+func TestBuildPhysicsHitboxesFollowDynamicBody(t *testing.T) {
+	built, ph := buildHitboxScene(t, armModelGLTF(t), "        components:\n          body3d: {version: 1, kind: dynamic}\n")
+	arm := ph.Hitboxes["hero/Arm"]
+	if arm == nil {
+		t.Fatalf("hitboxes = %v, want hero/Arm", ph.Hitboxes)
+	}
+	joint := built.Models["hero"].Nodes[2]
+	for frame := 1; frame <= 30; frame++ {
+		ph.Step(time.Second / 60)
+		want := joint.WorldTransform().Pos
+		if d := (physics3d.Vec3{X: arm.Pos.X - want.X, Y: arm.Pos.Y - want.Y, Z: arm.Pos.Z - want.Z}).Len(); d > 1e-4 {
+			t.Fatalf("frame %d: hitbox at %v, joint at %v after Step", frame, arm.Pos, want)
+		}
+	}
+	if y := ph.Bodies["hero"].Pos.Y; y > -0.1 {
+		t.Fatalf("hero body at y = %v after half a second, want it falling", y)
+	}
+}
+
+// TestBuildPhysicsHitboxesPosedInBeforeStep checks that a skeleton posed only in BeforeStep, as SeekTo replays it, moves the hitbox.
+func TestBuildPhysicsHitboxesPosedInBeforeStep(t *testing.T) {
+	built, ph := buildHitboxScene(t, armModelGLTF(t), "        x: 5\n        components:\n          body3d: {version: 1, kind: kinematic}\n")
+	player, err := anim3d.NewPlayer(built.Models["hero"].Doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := player.Play(0); err != nil {
+		t.Fatal(err)
+	}
+	player.SetLoop(false)
+	nodes := built.Models["hero"].Nodes
+	ph.BeforeStep = func(at time.Duration) {
+		player.Seek(at)
+		player.ApplyToNodes(nodes)
+	}
+	if err := ph.SeekTo(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	h, ok := ph.World.RaycastFirstLayerFilter(physics3d.Vec3{X: 7, Y: 1.6}, physics3d.Vec3{X: 3, Y: 1.6}, physics3d.LayerAll, func(h physics3d.RaycastHit) bool { return h.Body != nil && h.Body.Tag == "hero/Arm" })
+	if !ok || math.Abs(float64(h.Point.X-5.1)) > 0.02 {
+		t.Fatalf("after SeekTo: sideways ray hit %v (%v), want the raised arm's side at x = 5.1", h.Point, ok)
+	}
+}
+
+// TestBuildPhysicsHitboxBoneRefs checks that each hitbox's Tag is the canonical node path of its joint, which Built.Node resolves: "#<index>" for a joint whose trimmed name is empty, starts with '#', or names another drawn node, such as a mesh named like its bone.
+func TestBuildPhysicsHitboxBoneRefs(t *testing.T) {
+	capsule := func(name string) map[string]any {
+		return map[string]any{"name": name, "mesh": 0, "translation": []float64{0.5, 0, 0}, "scale": []float64{1, 0.2, 0.2}}
+	}
+	model := skinnedModelGLTF(t, []any{
+		map[string]any{"name": "Armature", "children": []int{1, 2, 3, 4, 8}},
+		map[string]any{"name": "Head", "translation": []float64{0, 2, 0}, "children": []int{5}},
+		map[string]any{"translation": []float64{0, -1, 0}, "children": []int{6}},
+		map[string]any{"name": " Arm ", "translation": []float64{0, 1, 0}, "children": []int{7}},
+		map[string]any{"name": "Head", "mesh": 0},
+		capsule("Head-capsulecolonly"),
+		capsule("Leg-capsulecolonly"),
+		capsule("Arm-capsulecolonly"),
+		map[string]any{"name": "#1", "translation": []float64{0, 3, 0}, "children": []int{9}},
+		capsule("Tail-capsulecolonly"),
+	}, []int{1, 2, 3, 8})
+	built, ph := buildHitboxScene(t, model, "        components:\n          body3d: {version: 1, kind: kinematic}\n")
+	want := map[string]int{"hero/#1": 1, "hero/#2": 2, "hero/Arm": 3, "hero/#8": 8}
+	if len(ph.Hitboxes) != len(want) {
+		t.Fatalf("hitboxes = %v, want %v", ph.Hitboxes, want)
+	}
+	for tag, joint := range want {
+		b := ph.Hitboxes[tag]
+		if b == nil || b.Tag != tag {
+			t.Fatalf("hitbox %s = %+v, want a body tagged %s", tag, b, tag)
+		}
+		if n := built.Node(tag); n == nil || n != built.Models["hero"].Nodes[joint] {
+			t.Fatalf("Built.Node(%q) = %v, want joint node %d", tag, n, joint)
+		}
+	}
+
+	// sceneformat.BuildPhysics3D names the bones by the same rules.
+	w, err := sceneformat.BuildPhysics3D(&built.Nodes3D, nil, nil, scenemodel.NewAssets(fstest.MapFS{"models/arm.gltf": &fstest.MapFile{Data: model}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.Hitboxes) != len(want) {
+		t.Fatalf("BuildPhysics3D hitboxes = %+v, want %d", w.Hitboxes, len(want))
+	}
+	for _, h := range w.Hitboxes {
+		tag := h.ObjectID + "/" + h.Bone
+		if want[tag] != h.Joint || h.Body.Tag != tag {
+			t.Fatalf("BuildPhysics3D hitbox %+v tagged %q, want joint %d's canonical path", h, h.Body.Tag, h.Joint)
+		}
+	}
+}
+
+// TestBuildPhysicsHitboxesOptions checks when an object gets hitboxes: not with modelColliders off, still with a collider3d beside its body3d, not for a modelNode selection rooted at a joint (whose nodes stay on the object's body, which that root is drawn on), and not for a joint whose rest transform shears (whose nodes stay on the body too).
+func TestBuildPhysicsHitboxesOptions(t *testing.T) {
+	t.Run("modelColliders off", func(t *testing.T) {
+		_, ph := buildHitboxScene(t, armModelGLTF(t), "        components:\n          body3d: {version: 1, kind: kinematic, modelColliders: false}\n")
+		if len(ph.Hitboxes) != 0 {
+			t.Fatalf("hitboxes = %v, want none", ph.Hitboxes)
+		}
+	})
+	t.Run("collider3d", func(t *testing.T) {
+		_, ph := buildHitboxScene(t, armModelGLTF(t), "        components:\n          body3d: {version: 1, kind: kinematic}\n          collider3d: {version: 1, shape: sphere}\n")
+		if ph.Hitboxes["hero/Arm"] == nil || len(ph.Hitboxes) != 1 {
+			t.Fatalf("hitboxes = %v, want hero/Arm", ph.Hitboxes)
+		}
+		if body := ph.Bodies["hero"]; body == nil || body.Shape.Kind != physics3d.ShapeSphere {
+			t.Fatalf("hero body = %+v, want collider3d's sphere", body)
+		}
+	})
+	t.Run("modelNode joint", func(t *testing.T) {
+		_, ph := buildHitboxScene(t, armModelGLTF(t), "        modelNode: Arm\n        components:\n          body3d: {version: 1, kind: kinematic}\n")
+		if len(ph.Hitboxes) != 0 {
+			t.Fatalf("hitboxes = %v, want none", ph.Hitboxes)
+		}
+		if body := ph.Bodies["hero"]; body == nil || body.Shape.Kind != physics3d.ShapeCapsule {
+			t.Fatalf("hero body = %+v, want the arm capsule", body)
+		}
+	})
+	t.Run("shear", func(t *testing.T) {
+		model := skinnedModelGLTF(t, []any{
+			map[string]any{"name": "Armature", "children": []int{1, 4}},
+			map[string]any{"name": "Hips", "scale": []float64{2, 1, 1}, "children": []int{2}},
+			map[string]any{"name": "Arm", "translation": []float64{0, 1, 0}, "rotation": []float64{0, 0, math.Sin(math.Pi / 8), math.Cos(math.Pi / 8)}, "children": []int{3}},
+			map[string]any{"name": "Arm-capsulecolonly", "mesh": 0, "translation": []float64{0.5, 0, 0}, "scale": []float64{1, 0.2, 0.2}},
+			map[string]any{"name": "Pedestal-boxcolonly", "mesh": 0, "translation": []float64{0, -0.5, 0}},
+		}, []int{1, 2})
+		_, ph := buildHitboxScene(t, model, "        components:\n          body3d: {version: 1, kind: kinematic}\n")
+		if len(ph.Hitboxes) != 0 {
+			t.Fatalf("hitboxes = %v, want none for a shearing joint", ph.Hitboxes)
+		}
+		if body := ph.Bodies["hero"]; body == nil || body.Shape.Kind != physics3d.ShapeCompound || len(body.Shape.Children) != 2 {
+			t.Fatalf("hero body = %+v, want the pedestal and the arm's nodes compounded", body)
+		}
+	})
+}

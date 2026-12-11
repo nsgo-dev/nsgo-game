@@ -177,10 +177,12 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 	hitboxes := make(map[string]*physics3d.Body, len(built3D.Hitboxes))
 	var hitboxNodes []physicsHitbox
 	for _, h := range built3D.Hitboxes {
-		hitboxes[h.Body.Tag] = h.Body
 		if m := b.Models[h.ObjectID]; m != nil && h.Joint < len(m.Nodes) && m.Nodes[h.Joint] != nil {
+			// Model.NodeID is the authority on the path Built.Node resolves.
+			h.Body.Tag = m.NodeID(h.ObjectID, h.Joint)
 			hitboxNodes = append(hitboxNodes, physicsHitbox{node: m.Nodes[h.Joint], body: h.Body})
 		}
+		hitboxes[h.Body.Tag] = h.Body
 	}
 
 	p := &Physics{
@@ -297,9 +299,11 @@ func (p *Physics) stepOnce(dt, nextTime time.Duration) {
 	p.World.Step(dt)
 	p.pruneBrokenJoints()
 	p.syncBodiesToNodes()
+	// The step moved the nodes of dynamic and self-moving kinematic bodies, and their joints with them: queries made after Step see the limbs where the bodies now are.
+	p.SyncHitboxes()
 }
 
-// SyncHitboxes moves every body in Hitboxes to its joint's current world transform, so ray casts and overlap queries made after posing the skeleton (with anim3d.Player.ApplyToNodes, Skin.ApplyPose or a cutscene) and before the next Step see the animated limbs. Step and SeekTo do it on every step, after BeforeStep.
+// SyncHitboxes moves every body in Hitboxes to its joint's current world transform, so ray casts and overlap queries made after posing the skeleton (with anim3d.Player.ApplyToNodes, Skin.ApplyPose or a cutscene) and before the next Step see the animated limbs. Step and SeekTo do it on every step, after BeforeStep and again after the step moves the bodies' nodes.
 func (p *Physics) SyncHitboxes() {
 	if p == nil || p.World == nil || len(p.hitboxes) == 0 {
 		return

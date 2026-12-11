@@ -56,7 +56,7 @@ type Physics3DHitbox struct {
 	ObjectID string
 	// Joint is the joint's glTF node index in the object's model.
 	Joint int
-	// Bone is the joint's node name, or "#" and its node index when it has none or another joint of the object took the name. The body's Tag is ObjectID + "/" + Bone, the model node path scenemodel.Built.Node resolves.
+	// Bone is the joint's reference within the model under the rules scenemodel.Model.NodeID follows: its trimmed node name, or "#" and its node index when the name is empty, starts with '#', contains '/' or names another node the object draws. The body's Tag is ObjectID + "/" + Bone, the model node path scenemodel.Built.Node resolves.
 	Bone string
 	// Body is the registered kinematic trigger body in World.
 	Body *physics3d.Body
