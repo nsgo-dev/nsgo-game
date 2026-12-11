@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nsgo-dev/game/internal/gotoolchain"
 	"github.com/nsgo-dev/game/pkg/launcher"
 	"golang.org/x/mod/modfile"
 )
@@ -37,6 +38,8 @@ func defineLauncher(a *app, fs *flag.FlagSet) func() error {
 		if startView != "" && !startView.Valid() {
 			return usagef("unknown -view %q (expected home, engine, kiln, demos, templates, docs, library, profile, plugins, or settings)", *viewFlag)
 		}
+		// Opened from Finder, the Dock or a desktop launcher, the launcher inherits a minimal PATH without the user's go, git or gh, and every engine, SDK and project action runs them by name.
+		gotoolchain.EnsureProcessPATH()
 		cfgPath := strings.TrimSpace(*configFlag)
 		if cfgPath == "" {
 			if p, err := launcher.DefaultConfigPath(); err == nil {

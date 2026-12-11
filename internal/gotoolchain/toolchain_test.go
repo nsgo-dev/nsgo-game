@@ -3,6 +3,7 @@ package gotoolchain
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -288,5 +289,62 @@ func TestEnrichedEnvPreservesEntriesAndPrependsResolvedDir(t *testing.T) {
 	parts := filepath.SplitList(gotPath)
 	if len(parts) < 3 || parts[0] != goDir || parts[1] != "/usr/bin" || parts[2] != "/bin" {
 		t.Fatalf("enriched PATH = %v, want [%q /usr/bin /bin ...]", parts, goDir)
+	}
+}
+
+func TestEnsureProcessPATHAddsLoginShellDirsWhenGoIsMissing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix executable mode test")
+	}
+	root := t.TempDir()
+	home := t.TempDir()
+	customDir := filepath.Join(home, "custom-go", "bin")
+	fakeGo := filepath.Join(customDir, "go")
+	writeFakeGo(t, fakeGo, "go version go1.27.4 "+runtime.GOOS+"/"+runtime.GOARCH)
+
+	minimalPath := minimalTestPATH(t, root)
+	t.Setenv("PATH", minimalPath)
+	restore := SetSearchEnvForTest(SearchEnv{
+		GOOS:           runtime.GOOS,
+		PathEnv:        minimalPath,
+		HomeDir:        home,
+		RootDir:        root,
+		LoginShellPATH: func() string { return customDir + string(os.PathListSeparator) + minimalPath },
+	})
+	t.Cleanup(restore)
+
+	if !EnsureProcessPATH() {
+		t.Fatal("EnsureProcessPATH() = false, want true when PATH lacks go")
+	}
+	got, err := exec.LookPath("go")
+	if err != nil || got != fakeGo {
+		t.Fatalf("exec.LookPath(go) after EnsureProcessPATH = (%q, %v), want %q", got, err, fakeGo)
+	}
+	for _, d := range filepath.SplitList(minimalPath) {
+		if !slices.Contains(filepath.SplitList(os.Getenv("PATH")), d) {
+			t.Fatalf("PATH %q dropped the original entry %q", os.Getenv("PATH"), d)
+		}
+	}
+}
+
+func TestEnsureProcessPATHKeepsPATHThatFindsGo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix executable mode test")
+	}
+	dir := t.TempDir()
+	writeFakeGo(t, filepath.Join(dir, "go"), "go version go1.27.4 "+runtime.GOOS+"/"+runtime.GOARCH)
+	t.Setenv("PATH", dir)
+	restore := SetSearchEnvForTest(SearchEnv{
+		GOOS:           runtime.GOOS,
+		PathEnv:        dir,
+		LoginShellPATH: func() string { t.Fatal("login shell consulted although PATH finds go"); return "" },
+	})
+	t.Cleanup(restore)
+
+	if EnsureProcessPATH() {
+		t.Fatal("EnsureProcessPATH() = true, want false when PATH already finds go")
+	}
+	if got := os.Getenv("PATH"); got != dir {
+		t.Fatalf("PATH = %q, want unchanged %q", got, dir)
 	}
 }

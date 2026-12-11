@@ -278,6 +278,18 @@ func EnvWith(baseEnv []string, extra ...string) []string {
 	return out
 }
 
+// EnsureProcessPATH replaces this process's PATH with the resolved one (the Go binary's directory, the existing entries, the standard Go and tool directories, and the login shell's PATH) when PATH does not find `go`. A desktop app opened from Finder, the Dock or a Linux desktop launcher inherits only a minimal system PATH, so without this every child process it starts by name (go, git, gh, kiln, game) fails to find the user's tools. It does nothing when PATH already finds `go`, as when the app is started from a terminal, and reports whether PATH changed.
+func EnsureProcessPATH() bool {
+	if _, err := exec.LookPath("go"); err == nil {
+		return false
+	}
+	st := Resolve()
+	if st.PATH == "" || st.PATH == os.Getenv("PATH") {
+		return false
+	}
+	return os.Setenv("PATH", st.PATH) == nil
+}
+
 // Command returns an *exec.Cmd configured to run the resolved Go executable with an enriched PATH.
 func Command(args ...string) *exec.Cmd {
 	cmd := exec.Command(Binary(), args...)
