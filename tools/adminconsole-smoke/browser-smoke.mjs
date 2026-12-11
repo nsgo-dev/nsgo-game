@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import process from "node:process"
-import { chromium } from "playwright"
+
+import { loadPlaywright } from "../startupcheck/browser.mjs"
+
+const { chromium } = await loadPlaywright()
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

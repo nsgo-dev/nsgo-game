@@ -1,4 +1,4 @@
-// Helpers shared by the scripts that open a built web bundle in Playwright's Chromium: measure-web.mjs (startup budget) and smoke-web.mjs (smoke run).
+// Helpers shared by the scripts that drive Playwright's Chromium: measure-web.mjs (startup budget), smoke-web.mjs (web smoke run), and tools/adminconsole-smoke/browser-smoke.mjs.
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -7,22 +7,34 @@ import { createInterface } from "node:readline"
 import process from "node:process"
 import { pathToFileURL } from "node:url"
 
-// loadPlaywright imports playwright, falling back to the copy bunx --package=playwright@1.65.1 puts on PATH, which the script's own directory cannot resolve.
-export async function loadPlaywright() {
+// resolvePlaywrightEntry locates the playwright package adjacent to a PATH bin directory (such as bunx --package=playwright@1.65.1's cache).
+export function resolvePlaywrightEntry(envPath = process.env.PATH ?? "") {
+  for (const dir of envPath.split(path.delimiter)) {
+    if (!dir) continue
+    const esm = path.resolve(dir, "..", "playwright", "index.mjs")
+    if (existsSync(esm)) {
+      return { kind: "esm", entry: esm }
+    }
+    const cjs = path.resolve(dir, "..", "playwright", "index.js")
+    if (existsSync(cjs)) {
+      return { kind: "cjs", entry: cjs }
+    }
+  }
+  return null
+}
+
+// loadPlaywright imports playwright, checking PATH before bare import("playwright") so bunx --bun --package=playwright@1.65.1 loads the pinned package instead of triggering Bun's auto-installer for the latest version when the repository has no node_modules.
+export async function loadPlaywright(envPath = process.env.PATH ?? "") {
+  const located = resolvePlaywrightEntry(envPath)
+  if (located) {
+    if (located.kind === "esm") {
+      return await import(pathToFileURL(located.entry).href)
+    }
+    return createRequire(import.meta.url)(located.entry)
+  }
   try {
     return await import("playwright")
   } catch {
-    for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-      if (!dir) continue
-      const esm = path.resolve(dir, "..", "playwright", "index.mjs")
-      if (existsSync(esm)) {
-        return await import(pathToFileURL(esm).href)
-      }
-      const cjs = path.resolve(dir, "..", "playwright", "index.js")
-      if (existsSync(cjs)) {
-        return createRequire(import.meta.url)(cjs)
-      }
-    }
     throw new Error("cannot locate playwright package; run via bunx --package=playwright@1.65.1")
   }
 }

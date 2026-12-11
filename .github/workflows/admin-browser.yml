@@ -16,6 +16,7 @@ on:
       - "pkg/online/leaderboard/**"
       - "pkg/online/audit/**"
       - "tools/adminconsole-smoke/**"
+      - "tools/startupcheck/browser.mjs"
       - ".github/workflows/admin-browser.yml"
   workflow_dispatch:
 

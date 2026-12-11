@@ -109,6 +109,31 @@ jobs:
           go-version-file: go.mod
           cache: true
           cache-dependency-path: go.sum
+      # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. NSGo renders windowless canvas shaders through libepoxy, which the runners have, on EGL and OpenGL, which they lack: libepoxy aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659). Shares the apt-debs cache key with ci.yml.
+      - name: Restore the apt packages
+        id: apt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-debs
+          key: apt-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04-fish-mesa-egl
+      - name: Install fish and Mesa's EGL
+        run: |
+          set -euo pipefail
+          debs="$HOME/.cache/apt-debs"
+          if compgen -G "$debs/*.deb" >/dev/null && sudo apt-get install -y --no-install-recommends "$debs"/*.deb; then
+            exit 0
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=true fish libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri
+          mkdir -p "$debs"
+          rm -f "$debs"/*.deb
+          cp /var/cache/apt/archives/*.deb "$debs"/
+      - name: Save the apt packages
+        if: steps.apt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/apt-debs
+          key: ${{ steps.apt.outputs.cache-primary-key }}
       - name: Race test the root module
         env:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
