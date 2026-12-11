@@ -243,6 +243,13 @@ async function runApp(element, at, config, options, hostModule, report, shown) {
       : instantiateWasm(config, at, go.importObject, report, timings),
     config.scripts?.length && openRealm(config.scripts.map(at), config.realm && at(config.realm)),
   ]);
+  // If the build split the module into externalized data chunks, boot chunks or
+  // on-demand lazy chunks, apply data chunks and instantiate boot chunks before
+  // starting Go, and expose loadChunk/chunkReady on the per-app wasm object.
+  let chunkRuntime = null;
+  if (config.wasmChunks) {
+    chunkRuntime = await initSplitChunks(config.wasmChunks, at, go.importObject, wasm.instance);
+  }
   // The realm's scripts load before instantiation, but the global is set
   // after, as the app reads it from its first instruction.
   if (realm) {
@@ -262,6 +269,7 @@ async function runApp(element, at, config, options, hostModule, report, shown) {
     resources: config.resources ?? null,
     timings,
     ...wasmHelpers,
+    ...(chunkRuntime ?? {}),
     // shown is called once the app's first frame is in the page.
     shown,
   };
@@ -400,6 +408,96 @@ async function peekStream(stream, minBytes, onEnd) {
     },
   });
   return { head, stream: replayed };
+}
+
+function splitImports(baseImports, primary) {
+  const nsgo = { mem: primary.exports.mem, tbl: primary.exports.__nsgo_tbl };
+  for (const [k, v] of Object.entries(primary.exports)) {
+    if (k.startsWith("__nsgo_")) nsgo[k.slice(7)] = v;
+  }
+  return Object.assign({}, baseImports, { __nsgo: nsgo });
+}
+
+function applyDataBlob(memory, buf) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (view.byteLength < 8 || view.getUint32(0, true) !== 0x4447534e) {
+    throw new Error("nsgo: invalid split data chunk");
+  }
+  const count = view.getUint32(4, true);
+  const dst = new Uint8Array(memory.buffer);
+  let pos = 8;
+  for (let i = 0; i < count; i++) {
+    const off = view.getUint32(pos, true);
+    const len = view.getUint32(pos + 4, true);
+    pos += 8;
+    dst.set(u8.subarray(pos, pos + len), off);
+    pos += len;
+  }
+}
+
+async function fetchDataChunk(entry, at) {
+  const candidates = [];
+  if (entry.brotli && supportsDecompression("br")) candidates.push({ url: at(entry.brotli), encoding: "br" });
+  if (entry.gzip && supportsDecompression("gzip")) candidates.push({ url: at(entry.gzip), encoding: "gzip" });
+  candidates.push({ url: at(entry.file), encoding: "" });
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    try {
+      const resp = await fetch(c.url);
+      if (!resp.ok) throw new Error(`${c.url} could not be loaded (HTTP ${resp.status})`);
+      let bytes = new Uint8Array(await resp.arrayBuffer());
+      const isNSGD = bytes.byteLength >= 4 && bytes[0] === 0x4e && bytes[1] === 0x53 && bytes[2] === 0x47 && bytes[3] === 0x44;
+      if (c.encoding && !isNSGD) {
+        const decoded = new Response(bytes).body.pipeThrough(new DecompressionStream(c.encoding));
+        bytes = new Uint8Array(await new Response(decoded).arrayBuffer());
+      }
+      return bytes;
+    } catch (err) {
+      if (i === candidates.length - 1) throw err;
+    }
+  }
+}
+
+async function initSplitChunks(chunks, at, baseImports, primary) {
+  if (chunks.data?.length) {
+    const blobs = await Promise.all(chunks.data.map((d) => fetchDataChunk(d, at)));
+    for (const blob of blobs) applyDataBlob(primary.exports.mem, blob);
+  }
+  const hasSecondary = Boolean(chunks.boot?.length || (chunks.lazy && Object.keys(chunks.lazy).length > 0));
+  if (!hasSecondary) return null;
+  const secImports = splitImports(baseImports, primary);
+  if (chunks.boot?.length) {
+    const noopTimings = { fetchStart: 0, responseEnd: 0, compileEnd: 0 };
+    await Promise.all(chunks.boot.map((b) => instantiateWasm(b, at, secImports, null, noopTimings)));
+  }
+  if (!chunks.lazy || Object.keys(chunks.lazy).length === 0) return null;
+  const loaded = new Set();
+  const inflight = new Map();
+  return {
+    chunkReady(name) {
+      return !chunks.lazy[name] || loaded.has(name);
+    },
+    loadChunk(name) {
+      const entry = chunks.lazy[name];
+      if (!entry || loaded.has(name)) return Promise.resolve();
+      if (!inflight.has(name)) {
+        const noopTimings = { fetchStart: 0, responseEnd: 0, compileEnd: 0 };
+        const p = instantiateWasm(entry, at, secImports, null, noopTimings).then(
+          () => {
+            loaded.add(name);
+            inflight.delete(name);
+          },
+          (err) => {
+            inflight.delete(name);
+            throw err;
+          },
+        );
+        inflight.set(name, p);
+      }
+      return inflight.get(name);
+    },
+  };
 }
 
 async function instantiateWasm(config, at, imports, report, timings) {
