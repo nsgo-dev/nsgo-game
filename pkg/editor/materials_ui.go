@@ -1094,29 +1094,7 @@ func materialEditorPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 					editMat("Set material shader", func(m *resource.Material) {
 						m.Shader = v
 						if v != "" {
-							// Custom shader materials disallow built-in PBR fields per resource.Material.Validate.
-							m.Texture = ""
-							m.Procedural = nil
-							m.Metallic = 0
-							m.Clearcoat = 0
-							m.ClearcoatRoughness = 0
-							m.Roughness = nil
-							m.Transmission = 0
-							m.IOR = 0
-							m.Emissive = ""
-							m.Unlit = false
-							m.NormalMap = nil
-							m.ORMMap = ""
-							m.MetallicMap = ""
-							m.RoughnessMap = ""
-							m.EmissiveMap = nil
-							m.Shading = ""
-							m.Toon = resource.ToonSettings{}
-							m.Outline = nil
-							m.Rim = nil
-							m.Backlight = nil
-							m.Anisotropy = nil
-							m.VertexColors = false
+							clearBuiltinShading(m)
 						}
 					})
 				},
@@ -1273,4 +1251,31 @@ func drawMaterialPreviewCanvas(d *core.Drawing, size core.Size, ed *Editor) {
 	d.SetFillColor(ui.Alpha(spec.PillBg, 0.85)).FillRect(4, h-18, w-8, 14)
 	d.SetFillColor(spec.TextSecondary).FillText(label, 8, h-7, core.Font{Size: 10})
 	d.Restore()
+}
+
+// clearBuiltinShading resets every built-in PBR field, so a material that just took a custom shader passes resource.Material.Validate, which refuses a shader together with any of them.
+func clearBuiltinShading(m *resource.Material) {
+	m.Texture = ""
+	m.Procedural = nil
+	m.Metallic = 0
+	m.Clearcoat = 0
+	m.ClearcoatRoughness = 0
+	m.Roughness = nil
+	m.Transmission = 0
+	m.IOR = 0
+	m.Emissive = ""
+	m.Unlit = false
+	m.NormalMap = nil
+	m.ORMMap = ""
+	m.MetallicMap = ""
+	m.RoughnessMap = ""
+	m.EmissiveMap = nil
+	m.HeightMap = nil
+	m.Shading = ""
+	m.Toon = resource.ToonSettings{}
+	m.Outline = nil
+	m.Rim = nil
+	m.Backlight = nil
+	m.Anisotropy = nil
+	m.VertexColors = false
 }
