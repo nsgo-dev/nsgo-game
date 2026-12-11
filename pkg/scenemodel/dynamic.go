@@ -74,8 +74,9 @@ type meshResKey struct {
 	canonical   meshKey
 	manualBuilt *Built
 	manualID    uint32
-	// skinned is the skinned part that owns the mesh: each one is posed on its own, so its vertex buffer is never shared.
-	skinned *Part
+	// skinned is the skinned part that owns the mesh: each one is posed on its own, so its vertex buffer is never shared. skinnedLOD is the index in its LODs of the coarser level the mesh holds, or 0 for the part's own mesh.
+	skinned    *Part
+	skinnedLOD int
 	// colored reports whether this GPU mesh slot holds a ColoredVertexLayout mesh (glTF COLOR_0).
 	colored bool
 }
@@ -300,8 +301,9 @@ type partRecord struct {
 	lmMesh   *render3d.GPULightmapMesh
 	lmMat    *render3d.GPUMaterial
 	lmMatOwn bool
-	// skin is the posing state of a skinned part, or nil for a rigid one.
-	skin *partSkinState
+	// skin is the posing state of a skinned part, or nil for a rigid one. lodSkins holds, for a skinned part with coarser levels, the posing state of each level's mesh (lodSlots), nil at index 0, which is skin's.
+	skin     *partSkinState
+	lodSkins []*partSkinState
 	// cloth and clothRev track a deforming cloth3d part so Renderer.Prepare rewrites its vertex buffer in place when its revision advances.
 	cloth    *Cloth
 	clothRev uint64
@@ -599,7 +601,51 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 			var lodSlots []uint32
 			var lodLevels []render3d.LODLevel
-			if len(p.LODs) > 0 && !skinned {
+			var lodSkins []*partSkinState
+			if len(p.LODs) > 1 && skinned {
+				// Each coarser level of a skinned part owns a mesh slot of its own, posed with the part's joints when the plan draws it (poseSkinnedLODs); level 0 is the part's own slot.
+				lodSlots = make([]uint32, 0, len(p.LODs))
+				lodLevels = make([]render3d.LODLevel, len(p.LODs))
+				lodSkins = make([]*partSkinState, len(p.LODs))
+				for li := range p.LODs {
+					lv := &p.LODs[li]
+					var (
+						lSlot    uint32
+						lPending int
+						lErr     error
+					)
+					switch {
+					case li == 0:
+						lSlot = meshSlot
+						r.meshes[meshSlot].refs++
+						if hasOutline {
+							r.meshes[meshSlot].outlineRefs++
+						}
+					case lv.Skin == nil || len(lv.Skin.Joints) != len(lv.Mesh.Positions) || len(lv.Skin.Weights) != len(lv.Mesh.Positions):
+						lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: skin does not have one joint and weight entry for each of its %d vertices", d.Object, di, pi, li, len(lv.Mesh.Positions))
+					default:
+						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li}, lv.Mesh, lv.VertexColors, partColored, hasOutline, ref, allowAsync)
+						lodSkins[li] = &partSkinState{}
+					}
+					if lErr != nil {
+						for _, ls := range lodSlots {
+							r.releaseMesh(ls, hasOutline)
+						}
+						r.releaseMesh(meshSlot, hasOutline)
+						r.releaseMaterial(matSlot)
+						return rollback(lErr)
+					}
+					lodSlots = append(lodSlots, lSlot)
+					lodLevels[li] = render3d.LODLevel{
+						MeshID:         lSlot,
+						MaxDistance:    lv.MaxDistance,
+						MinScreenRatio: lv.MinScreenRatio,
+						Triangles:      lv.Triangles,
+						Vertices:       lv.Vertices,
+					}
+					r.handles[slot].pending += lPending
+				}
+			} else if len(p.LODs) > 0 && !skinned {
 				lodSlots = make([]uint32, 0, len(p.LODs))
 				lodLevels = make([]render3d.LODLevel, len(p.LODs))
 				for li := range p.LODs {
@@ -734,6 +780,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				morph:      partMM,
 				draw:       pd,
 				skin:       newPartSkinState(skinned),
+				lodSkins:   lodSkins,
 				cloth:      p.cloth,
 				clothRev:   clothRev,
 				trans:      trans,
@@ -818,6 +865,7 @@ func (r *Renderer) releasePart(pr *partRecord) {
 	}
 	pr.lodSlots = nil
 	pr.lodLevels = nil
+	pr.lodSkins = nil
 	r.releaseMesh(pr.meshSlot, pr.hasOutline)
 	r.releaseMaterial(pr.matSlot)
 }

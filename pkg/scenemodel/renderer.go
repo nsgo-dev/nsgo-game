@@ -4528,6 +4528,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	r.appendFogVolumeItems()
 	// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
 	r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
+	r.poseSkinnedLODs(writeGPU)
 	if err := r.prepareFurs(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
 	}

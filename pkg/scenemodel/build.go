@@ -307,7 +307,7 @@ type Part struct {
 	Lightmap *PartLightmap
 	// LODs are the detail levels for this part, ordered from finest (index 0, matching Mesh and MeshID) to coarsest. Empty when the part has only one detail level.
 	LODs []PartLOD
-	// Skin holds the joint influences of each of Mesh's vertices when the part is skinned to its Drawable's Skin, or nil for a rigid part. A skinned part never has LODs.
+	// Skin holds the joint influences of each of Mesh's vertices when the part is skinned to its Drawable's Skin, or nil for a rigid part. A skinned part's LODs are skinned too (PartLOD.Skin), and Renderer poses the level it draws.
 	Skin *PartSkin
 
 	// lodLevels is the prebuilt render3d.LODLevel slice for AppendDrawItems so frame submission does not allocate.
@@ -2053,10 +2053,23 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 	// A collision-only node (such as one named *-convcolonly, or with extras.collider.draw false) keeps its scene3d node for transforms and children but draws nothing; physics reads its mesh through sceneformat.BuildPhysics.
 	drawable := gn.IsDrawable()
 	if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) && gn.Skin >= 0 && gn.Skin < len(g.doc.Skins) {
-		// A skinned mesh has no LODs: its coarser _LOD siblings stay consumed and are not drawn.
 		parts, err := g.meshPartsSkinned(gn.Mesh, gn.Weights, &g.doc.Skins[gn.Skin])
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
+		}
+		// A coarser _LOD sibling is a level when it is skinned to joints of this node's skin, and is skinned with this node's joint matrices; a rigid one stays consumed and is not drawn (game check warns about it).
+		if coarseNodes := primary[ni]; len(coarseNodes) > 0 {
+			coarseParts := make([][]Part, len(coarseNodes))
+			for k, cni := range coarseNodes {
+				cp, err := g.lodNodeParts(cni)
+				if err != nil {
+					return fmt.Errorf("model node %d (%q) LOD %d (%q): %w", ni, gn.Name, k+1, g.doc.Nodes[cni].Name, err)
+				}
+				matchLODSkins(g.doc, gn.Skin, cni, cp)
+				coarseParts[k] = cp
+			}
+			ratios, dists := resolveThresholds(1+len(coarseNodes), g.sidecarLODs)
+			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		if d := g.attach(g.object, at, parts); d != nil {
 			g.skinned = append(g.skinned, pendingSkin{drawable: d, skin: gn.Skin})
@@ -2130,6 +2143,15 @@ func overlayShading(m, over Material) Material {
 	m.OutlineColor, m.OutlineWidth, m.OutlineScreen = over.OutlineColor, over.OutlineWidth, over.OutlineScreen
 	m.Rim = over.Rim
 	return m
+}
+
+// lodNodeParts returns the parts of glTF node ni's mesh as a coarser LOD level, skinned against the node's own skin when it has one.
+func (g *gltfObject) lodNodeParts(ni int) ([]Part, error) {
+	cn := &g.doc.Nodes[ni]
+	if cn.Skin >= 0 && cn.Skin < len(g.doc.Skins) {
+		return g.meshPartsSkinned(cn.Mesh, cn.Weights, &g.doc.Skins[cn.Skin])
+	}
+	return g.meshParts(cn.Mesh, cn.Weights)
 }
 
 // meshParts returns a part for each triangle primitive of mesh mi, with morph weights, when non-empty, in place of the mesh's own.

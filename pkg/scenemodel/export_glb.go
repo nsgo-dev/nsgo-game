@@ -37,6 +37,8 @@ type ExportOptions struct {
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
+	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
+	LODs bool
 }
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
@@ -65,7 +67,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written unless opts.LODs is set.
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
@@ -382,6 +384,8 @@ type glbExporter struct {
 	meshNodeOf map[int]int
 	// skinnedMeshRoots collects the identity root nodes holding skinned meshes split off or moved out of the hierarchy while one export root is visited.
 	skinnedMeshRoots []int
+	// lodSiblings maps the index of a node carrying a drawable's mesh in the hierarchy to the nodes of its coarser LOD levels (ExportOptions.LODs), which go right after it among its siblings.
+	lodSiblings map[int][]int
 	// splitTransformNodes maps the source name of each glTF-sourced skinned node split into a mesh root and a transform node to the transform node's index, so a channel naming it targets the transform node.
 	splitTransformNodes map[string]int
 
@@ -419,6 +423,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		splitTransformNodes: make(map[string]int),
 		nodeIndex:           make(map[*scene3d.Node]int),
 		meshNodeOf:          make(map[int]int),
+		lodSiblings:         make(map[int][]int),
 	}
 }
 
@@ -448,6 +453,7 @@ func (e *glbExporter) build() error {
 			}
 			if ok {
 				e.rootNodes = append(e.rootNodes, idx)
+				e.rootNodes = append(e.rootNodes, e.lodSiblings[idx]...)
 			}
 			e.rootNodes = append(e.rootNodes, e.skinnedMeshRoots...)
 		}
@@ -1160,6 +1166,11 @@ func (e *glbExporter) exportGLTFSkinRoots(r *scene3d.Node) error {
 		e.nodeIndex[r] = idx
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: d.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, idx)
+		lods, err := e.exportLODNodes(d, r.Name, math3d.TransformIdentity(), d.Skin)
+		if err != nil {
+			return err
+		}
+		e.skinnedMeshRoots = append(e.skinnedMeshRoots, lods...)
 	}
 	for _, c := range r.Children() {
 		if err := e.exportGLTFSkinRoots(c); err != nil {
@@ -1263,6 +1274,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		}
 		if ok {
 			childIndices = append(childIndices, ci)
+			childIndices = append(childIndices, e.lodSiblings[ci]...)
 		}
 	}
 	if len(childIndices) > 0 {
@@ -1274,6 +1286,23 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		e.nodes = append(e.nodes, exportGLTFNode{Name: meshName, Mesh: &meshIdx})
 		e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: meshNodeIdx, skin: drawable.Skin})
 		e.skinnedMeshRoots = append(e.skinnedMeshRoots, meshNodeIdx)
+		lods, err := e.exportLODNodes(drawable, meshName, math3d.TransformIdentity(), drawable.Skin)
+		if err != nil {
+			return -1, false, err
+		}
+		e.skinnedMeshRoots = append(e.skinnedMeshRoots, lods...)
+	} else if drawable != nil {
+		var skin *Skin
+		if hasSkin {
+			skin = drawable.Skin
+		}
+		lods, err := e.exportLODNodes(drawable, nodeName, localTransform, skin)
+		if err != nil {
+			return -1, false, err
+		}
+		if len(lods) > 0 {
+			e.lodSiblings[idx] = lods
+		}
 	}
 	return idx, true, nil
 }
@@ -1324,6 +1353,17 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		e.rootNodes = append(e.rootNodes, idx)
 		if hasSkin {
 			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: drawable.Skin})
+		}
+		if drawable != nil {
+			var skin *Skin
+			if hasSkin {
+				skin = drawable.Skin
+			}
+			lods, err := e.exportLODNodes(drawable, n.Name, world, skin)
+			if err != nil {
+				return err
+			}
+			e.rootNodes = append(e.rootNodes, lods...)
 		}
 	}
 	for _, c := range n.Children() {
@@ -1400,16 +1440,90 @@ func makeGLTFNode(name string, t math3d.Transform) (exportGLTFNode, error) {
 }
 
 func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
+	return e.exportDrawableLevelMesh(d, 0)
+}
+
+// drawableLODCount returns the number of LOD levels of d's parts, level 0 included: the longest Part.LODs, or 1 when no part has coarser levels.
+func drawableLODCount(d *Drawable) int {
+	n := 1
+	for i := range d.Parts {
+		n = max(n, len(d.Parts[i].LODs))
+	}
+	return n
+}
+
+// exportLODNodes writes, with ExportOptions.LODs, a node for each coarser LOD level of d, named name (or d.Object when name is empty) with an "_LOD<n>" suffix, holding transform t, the level's mesh and, when skin is not nil, skin, and returns their indices.
+func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transform, skin *Skin) ([]int, error) {
+	count := drawableLODCount(d)
+	if !e.opts.LODs || count < 2 {
+		return nil, nil
+	}
+	if name == "" {
+		name = d.Object
+	}
+	var out []int
+	for k := 1; k < count; k++ {
+		meshIdx, err := e.exportDrawableLevelMesh(d, k)
+		if err != nil {
+			return nil, err
+		}
+		if meshIdx < 0 {
+			continue
+		}
+		gn, err := makeGLTFNode(fmt.Sprintf("%s_LOD%d", name, k), t)
+		if err != nil {
+			return nil, err
+		}
+		gn.Mesh = &meshIdx
+		idx := len(e.nodes)
+		e.nodes = append(e.nodes, gn)
+		if skin != nil {
+			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: skin})
+		}
+		out = append(out, idx)
+	}
+	return out, nil
+}
+
+// lodLevelParts returns, for level > 0, a part for each part of d with that LOD level, holding the level's geometry and skin with the part's material and no morph targets, lightmap or LODs.
+func lodLevelParts(d *Drawable, level int) []Part {
+	var out []Part
+	for i := range d.Parts {
+		p := &d.Parts[i]
+		if level >= len(p.LODs) {
+			continue
+		}
+		lv := &p.LODs[level]
+		lp := *p
+		lp.Mesh, lp.MeshID, lp.VertexColors, lp.meshKey = lv.Mesh, lv.MeshID, lv.VertexColors, lv.meshKey
+		lp.Skin, lp.morph, lp.morphRawNames, lp.Lightmap, lp.LODs, lp.lodLevels = lv.Skin, nil, nil, nil, nil, nil
+		out = append(out, lp)
+	}
+	return out
+}
+
+// exportDrawableLevelMesh writes the glTF mesh of LOD level level of d, level 0 being its parts themselves, shared with other drawables that have the same geometry and materials, and returns its index, or -1 when no part has the level.
+func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, error) {
 	var sig strings.Builder
-	prims := make([]exportGLTFPrimitive, 0, len(d.Parts))
+	parts := d.Parts
 	var skin *Skin
 	if drawableHasSkin(d) {
 		skin = d.Skin
 	}
-	morph := e.drawableMorphExportable(d)
-	for pi := range d.Parts {
-		p := &d.Parts[pi]
-		if len(p.LODs) > 1 {
+	morph := level == 0 && e.drawableMorphExportable(d)
+	if level > 0 {
+		parts = lodLevelParts(d, level)
+		if len(parts) == 0 {
+			return -1, nil
+		}
+		sig.WriteString("lod")
+		sig.WriteString(strconv.Itoa(level))
+		sig.WriteByte('|')
+	}
+	prims := make([]exportGLTFPrimitive, 0, len(parts))
+	for pi := range parts {
+		p := &parts[pi]
+		if len(p.LODs) > 1 && !e.opts.LODs {
 			e.addSkip("lod", d.Object, fmt.Sprintf("%d coarser LOD level(s) omitted", len(p.LODs)-1))
 		}
 		if p.Lightmap != nil {
@@ -1499,6 +1613,9 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 	}
 	if name == "" {
 		name = fmt.Sprintf("mesh_%d", meshIdx)
+	}
+	if level > 0 {
+		name = fmt.Sprintf("%s_LOD%d", name, level)
 	}
 	e.meshes = append(e.meshes, exportGLTFMesh{
 		Name:       name,

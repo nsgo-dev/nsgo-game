@@ -1666,6 +1666,7 @@ func (c *checker) loadModel(p string) *gltf.Document {
 	}
 	if doc != nil {
 		c.checkSkinInfluences(p, doc)
+		c.checkSkinnedLODs(p, doc)
 	}
 	c.models[p] = doc
 	return doc
@@ -1687,6 +1688,81 @@ func (c *checker) checkSkinInfluences(p string, doc *gltf.Document) {
 	}
 	if loss.Vertices > 0 {
 		c.warning(p, 0, "%d skinned vertices have more than four joint influences; each keeps its four largest, dropping up to %.1f%% of a vertex's weight", loss.Vertices, 100*loss.MaxDropped)
+	}
+}
+
+// checkSkinnedLODs warns about each coarser _LOD<n> sibling of a skinned mesh node in the glTF model at p that scenemodel does not draw: one without a skin, or skinned to a joint its finest level's skin does not have, would not follow the skeleton, so the finest level is drawn at every distance.
+func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
+	hasParent := make([]bool, len(doc.Nodes))
+	for i := range doc.Nodes {
+		for _, ch := range doc.Nodes[i].Children {
+			if ch >= 0 && ch < len(doc.Nodes) {
+				hasParent[ch] = true
+			}
+		}
+	}
+	var roots []int
+	for i, hp := range hasParent {
+		if !hp {
+			roots = append(roots, i)
+		}
+	}
+	check := func(siblings []int) {
+		type cand struct{ node, level int }
+		groups := make(map[string][]cand)
+		var order []string
+		for _, ni := range siblings {
+			if ni < 0 || ni >= len(doc.Nodes) {
+				continue
+			}
+			gn := &doc.Nodes[ni]
+			if gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+				continue
+			}
+			base, level, ok := gltf.ParseLODNodeName(gn.Name)
+			if !ok {
+				base, level = gn.Name, 0
+			}
+			if _, seen := groups[base]; !seen {
+				order = append(order, base)
+			}
+			groups[base] = append(groups[base], cand{ni, level})
+		}
+		for _, base := range order {
+			g := groups[base]
+			slices.SortStableFunc(g, func(a, b cand) int { return a.level - b.level })
+			if len(g) < 2 || g[0].level == g[len(g)-1].level {
+				continue
+			}
+			finest := &doc.Nodes[g[0].node]
+			if finest.Skin < 0 || finest.Skin >= len(doc.Skins) {
+				continue
+			}
+			joints := make(map[int]bool, len(doc.Skins[finest.Skin].Joints))
+			for _, j := range doc.Skins[finest.Skin].Joints {
+				joints[j] = true
+			}
+			for _, cd := range g[1:] {
+				if cd.level == g[0].level {
+					continue
+				}
+				cn := &doc.Nodes[cd.node]
+				if cn.Skin < 0 || cn.Skin >= len(doc.Skins) {
+					c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but has no skin, so it would not follow the joints and is not drawn; skin it to %q's joints", cn.Name, finest.Name, finest.Name)
+					continue
+				}
+				for _, j := range doc.Skins[cn.Skin].Joints {
+					if !joints[j] {
+						c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but is skinned to joint node %d, which %q's skin does not have, so it is not drawn; skin it to %q's joints", cn.Name, finest.Name, j, finest.Name, finest.Name)
+						break
+					}
+				}
+			}
+		}
+	}
+	check(roots)
+	for i := range doc.Nodes {
+		check(doc.Nodes[i].Children)
 	}
 }
 

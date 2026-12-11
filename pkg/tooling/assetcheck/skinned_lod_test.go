@@ -1,0 +1,45 @@
+package assetcheck_test
+
+import (
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// TestSkinnedLODWithoutSkinWarns checks that game check warns, without failing, about a coarser _LOD1 sibling of a skinned node that has no skin, which scenemodel does not draw, and about one skinned to a joint the finest level's skin lacks, and stays silent for one skinned to the same joints (#3866).
+func TestSkinnedLODWithoutSkinWarns(t *testing.T) {
+	scene := "version: 4\nname: Rig\nlayers:\n  - name: main\n    objects:\n      - id: body\n        model: models/rig.gltf\n"
+	base := skinnedSetsGLTF([4]byte{0, 1, 0, 0}, [4]byte{0, 0, 0, 0}, [4]float32{0.5, 0.5, 0, 0}, [4]float32{0, 0, 0, 0})
+	check := func(lodNode, extraSkin string) []string {
+		t.Helper()
+		model := strings.Replace(base, `{"name": "J5"}`, `{"name": "J5"}, `+lodNode+`, {"name": "Extra"}`, 1)
+		model = strings.Replace(model, `"nodes": [0, 1, 2, 3, 4, 5, 6]`, `"nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8]`, 1)
+		model = strings.Replace(model, `"skins": [{"joints": [1, 2, 3, 4, 5, 6]}]`, `"skins": [{"joints": [1, 2, 3, 4, 5, 6]}, `+extraSkin+`]`, 1)
+		fsys := project(t)
+		fsys["scenes/rig.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
+		fsys["models/rig.gltf"] = &fstest.MapFile{Data: []byte(model)}
+		r := mustCheck(t, fsys)
+		if !r.OK() {
+			t.Fatalf("problems:\n%s", problems(r))
+		}
+		var warnings []string
+		for _, w := range r.Warnings {
+			if w.File == "models/rig.gltf" && strings.Contains(w.Message, "LOD") {
+				warnings = append(warnings, w.Message)
+			}
+		}
+		return warnings
+	}
+
+	got := check(`{"name": "Body_LOD1", "mesh": 0}`, `{"joints": [2, 1]}`)
+	if want := `node "Body_LOD1" is a coarser LOD of skinned node "Body" but has no skin`; len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Errorf("warnings for a rigid LOD = %q, want one containing %q", got, want)
+	}
+	got = check(`{"name": "Body_LOD1", "mesh": 0, "skin": 1}`, `{"joints": [2, 8]}`)
+	if want := `skinned to joint node 8, which "Body"'s skin does not have`; len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Errorf("warnings for a LOD on another joint = %q, want one containing %q", got, want)
+	}
+	if got := check(`{"name": "Body_LOD1", "mesh": 0, "skin": 1}`, `{"joints": [2, 1]}`); len(got) != 0 {
+		t.Errorf("warnings for a LOD on the same joints = %q, want none", got)
+	}
+}

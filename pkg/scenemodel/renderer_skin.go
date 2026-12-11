@@ -61,20 +61,54 @@ func newPartSkinState(skinned bool) *partSkinState {
 func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, bool) {
 	s, d, p := pr.skin, pr.drawable, pr.part
 	s.joints = d.Skin.JointMatrices(s.joints, d.Node)
+	return r.poseSkinnedMesh(s, d, &p.Material, &p.Mesh, p.Skin, p.VertexColors, partMorphCached(p, &s.morphBase), pr.meshSlot, writeGPU)
+}
+
+// poseSkinnedLOD skins coarser level li of pr's part with the joint matrices poseSkinnedPart computed for the frame and writes it to the level's mesh when writeGPU is set. Only the level the plan draws is posed, so a far character costs the skinning of its base, which bounds and shadows use, and of the level it is drawn with.
+func (r *Renderer) poseSkinnedLOD(pr *partRecord, li int, writeGPU bool) {
+	s, d, p := pr.lodSkins[li], pr.drawable, pr.part
+	if li >= len(p.LODs) || li >= len(pr.lodSlots) || !pr.skin.valid {
+		return
+	}
+	lv := &p.LODs[li]
+	s.joints = append(s.joints[:0], pr.skin.posed...)
+	mm := lv.morph
+	if mm != nil && len(mm.Targets) != len(d.morphWeights) {
+		mm = nil
+	}
+	r.poseSkinnedMesh(s, d, &p.Material, &lv.Mesh, lv.Skin, lv.VertexColors, mm, pr.lodSlots[li], writeGPU)
+}
+
+// poseSkinnedLODs poses the coarser level of every skinned part the plan draws with one, after LOD selection.
+func (r *Renderer) poseSkinnedLODs(writeGPU bool) {
+	for _, list := range [][]render3d.ResolvedDraw{r.plan.Opaque, r.plan.Transparent} {
+		for _, rd := range list {
+			if rd.LODIndex <= 0 || rd.PipelineID == fogVolumePipelineID {
+				continue
+			}
+			if pr := r.partRecordFor(rd.ID); pr != nil && pr.skin != nil && rd.LODIndex < len(pr.lodSkins) && pr.lodSkins[rd.LODIndex] != nil {
+				r.poseSkinnedLOD(pr, rd.LODIndex, writeGPU)
+			}
+		}
+	}
+}
+
+// poseSkinnedMesh skins mesh, with the morph targets mm blended at d's weights first when mm is not nil, by the joint matrices in s.joints when they or the weights changed since s was last posed, writes the vertices to mesh slot slot when writeGPU is set, and returns the skinned bounds and whether the pose changed.
+func (r *Renderer) poseSkinnedMesh(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Mesh, ps *PartSkin, colors []math3d.Vec4, mm *render3d.MorphMesh, slot uint32, writeGPU bool) (math3d.AABB, bool) {
 	changed := false
-	morphChanged := p.morph != nil && (!s.valid || s.morphGen != d.morphGen)
+	morphChanged := mm != nil && (!s.valid || s.morphGen != d.morphGen)
 	if !s.valid || morphChanged || !slices.Equal(s.joints, s.posed) {
-		srcMesh := &p.Mesh
-		if p.morph != nil {
-			s.morphPos, s.morphNrm = evalMorphMeshCPU(partMorphCached(p, &s.morphBase), d.morphWeights, s.morphPos, s.morphNrm)
-			morphed := p.Mesh
+		srcMesh := mesh
+		if mm != nil {
+			s.morphPos, s.morphNrm = evalMorphMeshCPU(mm, d.morphWeights, s.morphPos, s.morphNrm)
+			morphed := *mesh
 			morphed.Positions = s.morphPos
 			if len(s.morphNrm) > 0 {
 				morphed.Normals = s.morphNrm
 			}
 			// Morph targets carry no tangents, so a normal-mapped part regenerates them for the blended shape, as updateMorphAuxBuffers does for an unskinned one, keeping the rest tangents when that fails.
 			if len(morphed.Tangents) == len(morphed.Positions) {
-				if nm, ok, err := withNormalMapTangents(morphed, &p.Material, nil); err == nil && ok && len(nm.Tangents) == len(morphed.Positions) {
+				if nm, ok, err := withNormalMapTangents(morphed, mat, nil); err == nil && ok && len(nm.Tangents) == len(morphed.Positions) {
 					s.morphTan = nm.Tangents
 					morphed.Tangents = s.morphTan
 				}
@@ -82,11 +116,11 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 			srcMesh = &morphed
 			s.morphGen = d.morphGen
 		}
-		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, p.Skin, s.joints)
-		s.tan = skinTangents(s.tan, srcMesh, s.nrm, p.Skin, s.joints)
+		s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, ps, s.joints)
+		s.tan = skinTangents(s.tan, srcMesh, s.nrm, ps, s.joints)
 		s.posed = append(s.posed[:0], s.joints...)
 		if s.jointWeight == nil {
-			s.jointWeight = skinWeightPerJoint(p.Skin)
+			s.jointWeight = skinWeightPerJoint(ps)
 		}
 		s.mirrored = jointsMirror(s.jointWeight, s.joints)
 		s.valid = true
@@ -97,12 +131,12 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 		changed = true
 	}
 	var sm *sharedMesh
-	if int(pr.meshSlot) < len(r.meshes) {
-		sm = r.meshes[pr.meshSlot]
+	if int(slot) < len(r.meshes) {
+		sm = r.meshes[slot]
 	}
 	if writeGPU && sm != nil {
 		if gm := sm.gpu; gm != nil && gm.Valid() && (s.dirty || gm != s.written) {
-			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs}
+			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs}
 			s.verts = m.AppendVertexData(s.verts[:0])
 			if len(s.verts) > 0 {
 				r.dev.WriteBuffer(gm.VertexBuffer(), 0, s.verts)
@@ -111,7 +145,7 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 			s.dirty = false
 		}
 		if gcm := sm.colored; gcm != nil && gcm.Valid() && (s.coloredDirty || gcm != s.coloredWritten) {
-			cm := render3d.ColoredMesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs, Colors: p.VertexColors}
+			cm := render3d.ColoredMesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Colors: colors}
 			s.verts = cm.AppendVertexData(s.verts[:0])
 			if len(s.verts) > 0 {
 				r.dev.WriteBuffer(gcm.VertexBuffer(), 0, s.verts)
@@ -120,7 +154,7 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 			s.coloredDirty = false
 		}
 		if om := sm.outlineGPU; om != nil && om.Valid() && (s.outlineDirty || om != s.outlineWritten) {
-			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: p.Mesh.UVs, Indices: p.Mesh.Indices}
+			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Indices: mesh.Indices}
 			if smoothed, err := render3d.SmoothOutlineNormals(m); err == nil {
 				m = smoothed
 			}

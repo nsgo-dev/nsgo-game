@@ -29,6 +29,8 @@ type PartLOD struct {
 	// Triangles and Vertices are the geometry counts of Mesh.
 	Triangles uint32
 	Vertices  uint32
+	// Skin holds the level's joint influences, indexing the drawable's Skin.Joints like the base part's, when the part is skinned; a skinned part has only skinned levels.
+	Skin *PartSkin
 
 	// meshKey carries the canonical mesh cache key from Build/BuildObject/BuildPrefab.
 	meshKey meshKey
@@ -73,6 +75,7 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 		MaxDistance:    maxDistance,
 		Triangles:      meshTriCount(p.Mesh),
 		Vertices:       uint32(len(p.Mesh.Positions)),
+		Skin:           p.Skin,
 		meshKey:        p.meshKey,
 		morph:          p.morph,
 	}
@@ -83,21 +86,23 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 		return
 	}
 	for pi := range baseParts {
-		// A skinned part never has LODs: the coarser meshes are rigid and would not follow the joints.
-		if baseParts[pi].Skin != nil {
-			continue
-		}
+		// A skinned part takes only skinned levels, which matchLODSkins has bound to its joints; a rigid level would not follow them.
+		skinned := baseParts[pi].Skin != nil
 		lods := make([]PartLOD, 0, 1+len(coarseParts))
 		lods = append(lods, partLODEntry(baseParts[pi], ratios[0], dists[0]))
 		droppedCoarsest := false
 		for k, cparts := range coarseParts {
-			if pi >= len(cparts) {
+			if pi >= len(cparts) || skinned && (cparts[pi].Skin == nil || len(cparts[pi].Skin.Joints) != len(cparts[pi].Mesh.Positions)) {
 				if k == len(coarseParts)-1 {
 					droppedCoarsest = true
 				}
 				continue
 			}
-			lods = append(lods, partLODEntry(cparts[pi], ratios[k+1], dists[k+1]))
+			lv := partLODEntry(cparts[pi], ratios[k+1], dists[k+1])
+			if !skinned {
+				lv.Skin = nil
+			}
+			lods = append(lods, lv)
 		}
 		if len(lods) < 2 {
 			continue
@@ -118,8 +123,74 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 			}
 		}
 		baseParts[pi].LODs = lods
-		baseParts[pi].lodLevels = levels
+		// AppendDrawItems hands lodLevels to renderers that draw a level's mesh as it is, so a skinned part, whose levels only Renderer skins, keeps none there.
+		if !skinned {
+			baseParts[pi].lodLevels = levels
+		}
 	}
+}
+
+// matchLODSkins binds the parts of a coarser LOD level built from glTF node lodNode of doc to the joints of the base part's skin baseSkin (an index into doc.Skins), for a skinned base. When lodNode has a skin whose joints are all joints of baseSkin, each part's joint indices are rewritten to index baseSkin's joints, so the level follows the same skeleton; otherwise the parts lose their skin and attachPartLODs leaves the level out. It reports whether the level was bound.
+func matchLODSkins(doc *gltf.Document, baseSkin, lodNode int, parts []Part) bool {
+	if lodNode < 0 || lodNode >= len(doc.Nodes) || baseSkin < 0 || baseSkin >= len(doc.Skins) {
+		return false
+	}
+	remap, ok := lodJointRemap(doc, baseSkin, doc.Nodes[lodNode].Skin)
+	if ok {
+		for i := range parts {
+			if parts[i].Skin == nil {
+				ok = false
+				break
+			}
+		}
+	}
+	if !ok {
+		for i := range parts {
+			parts[i].Skin = nil
+		}
+		return false
+	}
+	for i := range parts {
+		ps := parts[i].Skin
+		if remap == nil {
+			continue
+		}
+		joints := make([][4]uint16, len(ps.Joints))
+		for v, js := range ps.Joints {
+			for k, j := range js {
+				if int(j) < len(remap) {
+					joints[v][k] = remap[j]
+				}
+			}
+		}
+		parts[i].Skin = &PartSkin{Joints: joints, Weights: ps.Weights}
+	}
+	return true
+}
+
+// lodJointRemap returns, for glTF skin lodSkin, the index in baseSkin's joints of each of its joints, or nil when the two skins are the same, and reports whether every joint of lodSkin is a joint of baseSkin.
+func lodJointRemap(doc *gltf.Document, baseSkin, lodSkin int) ([]uint16, bool) {
+	if lodSkin < 0 || lodSkin >= len(doc.Skins) {
+		return nil, false
+	}
+	if lodSkin == baseSkin || slices.Equal(doc.Skins[lodSkin].Joints, doc.Skins[baseSkin].Joints) {
+		return nil, true
+	}
+	at := make(map[int]uint16, len(doc.Skins[baseSkin].Joints))
+	for i, ni := range doc.Skins[baseSkin].Joints {
+		if _, ok := at[ni]; !ok {
+			at[ni] = uint16(i)
+		}
+	}
+	remap := make([]uint16, len(doc.Skins[lodSkin].Joints))
+	for i, ni := range doc.Skins[lodSkin].Joints {
+		j, ok := at[ni]
+		if !ok {
+			return nil, false
+		}
+		remap[i] = j
+	}
+	return remap, true
 }
 
 func (b *builder) loadImportSettings(modelPath string) (*importsettings.File, error) {
@@ -188,7 +259,9 @@ func (g *gltfObject) simplifyParts(srcParts []Part, ratio, maxError float32) ([]
 	out := make([]Part, len(srcParts))
 	for i, p := range srcParts {
 		if p.Skin != nil {
+			// Simplifying drops the joint influences, so a skinned part gets no generated level: its copy is rigid, which attachPartLODs leaves out.
 			out[i] = p
+			out[i].Skin = nil
 			continue
 		}
 		key := makeSimplifiedMeshKey(p.meshKey, ratio, maxError)
@@ -438,12 +511,18 @@ func firstDrawableNode(doc *gltf.Document) int {
 
 // resolveSidecarLODParts builds the geometry parts for one explicit importsettings.ModelLOD entry.
 func (g *gltfObject) resolveSidecarLODParts(modelPath string, lv importsettings.ModelLOD, lodIdx int, fallbackBase string) ([]Part, error) {
+	parts, _, err := g.resolveSidecarLODNode(modelPath, lv, lodIdx, fallbackBase)
+	return parts, err
+}
+
+// resolveSidecarLODNode is resolveSidecarLODParts also returning the index in g.doc of the node whose mesh the parts come from, with the parts skinned against its skin, or -1 when they come from a mesh or another model.
+func (g *gltfObject) resolveSidecarLODNode(modelPath string, lv importsettings.ModelLOD, lodIdx int, fallbackBase string) ([]Part, int, error) {
 	targetDoc := g.doc
 	targetPath := modelPath
 	if lv.Model != "" {
 		d, err := g.loadModel(lv.Model)
 		if err != nil {
-			return nil, fmt.Errorf("lod %d: %w", lodIdx, err)
+			return nil, -1, fmt.Errorf("lod %d: %w", lodIdx, err)
 		}
 		targetDoc = d
 		targetPath = lv.Model
@@ -453,40 +532,49 @@ func (g *gltfObject) resolveSidecarLODParts(modelPath string, lv importsettings.
 	case lv.Mesh != "":
 		mi := FindMesh(targetDoc, lv.Mesh)
 		if mi < 0 {
-			return nil, fmt.Errorf("lod %d: model %q has no mesh %q", lodIdx, targetPath, lv.Mesh)
+			return nil, -1, fmt.Errorf("lod %d: model %q has no mesh %q", lodIdx, targetPath, lv.Mesh)
 		}
-		return sub.meshParts(mi, nil)
+		parts, err := sub.meshParts(mi, nil)
+		return parts, -1, err
 	case lv.Node != "":
 		ni := FindNode(targetDoc, lv.Node)
 		if ni < 0 {
-			return nil, fmt.Errorf("lod %d: model %q has no node %q", lodIdx, targetPath, lv.Node)
+			return nil, -1, fmt.Errorf("lod %d: model %q has no node %q", lodIdx, targetPath, lv.Node)
 		}
-		return sub.nodeFirstMeshParts(ni, targetPath, lodIdx)
+		parts, src, err := sub.nodeFirstMeshNode(ni, targetPath, lodIdx)
+		if lv.Model != "" {
+			src = -1
+		}
+		return parts, src, err
 	case lv.Model != "":
 		ni := firstDrawableNode(targetDoc)
 		if ni < 0 {
 			if len(targetDoc.Meshes) == 0 {
-				return nil, fmt.Errorf("lod %d: model %q has no mesh", lodIdx, targetPath)
+				return nil, -1, fmt.Errorf("lod %d: model %q has no mesh", lodIdx, targetPath)
 			}
-			return sub.meshParts(0, nil)
+			parts, err := sub.meshParts(0, nil)
+			return parts, -1, err
 		}
 		gn := &targetDoc.Nodes[ni]
-		return sub.meshParts(gn.Mesh, gn.Weights)
+		parts, err := sub.meshParts(gn.Mesh, gn.Weights)
+		return parts, -1, err
 	default:
 		if fallbackBase != "" {
 			want := fmt.Sprintf("%s_LOD%d", fallbackBase, lodIdx)
 			if ni := FindNode(targetDoc, want); ni >= 0 {
-				return sub.nodeFirstMeshParts(ni, targetPath, lodIdx)
+				return sub.nodeFirstMeshNode(ni, targetPath, lodIdx)
 			}
 		}
-		return nil, fmt.Errorf("lod %d: missing model, node or mesh target", lodIdx)
+		return nil, -1, fmt.Errorf("lod %d: missing model, node or mesh target", lodIdx)
 	}
 }
 
-func (g *gltfObject) nodeFirstMeshParts(ni int, targetPath string, lodIdx int) ([]Part, error) {
+// nodeFirstMeshNode returns the parts of the mesh of node ni, or of its first descendant with a mesh, skinned against that node's skin when it has one, and the index of that node.
+func (g *gltfObject) nodeFirstMeshNode(ni int, targetPath string, lodIdx int) ([]Part, int, error) {
 	gn := &g.doc.Nodes[ni]
 	if gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) {
-		return g.meshParts(gn.Mesh, gn.Weights)
+		parts, err := g.lodNodeParts(ni)
+		return parts, ni, err
 	}
 	visited := make([]bool, len(g.doc.Nodes))
 	visited[ni] = true
@@ -507,10 +595,10 @@ func (g *gltfObject) nodeFirstMeshParts(ni int, targetPath string, lodIdx int) (
 		return -1
 	}
 	if child := walk(ni); child >= 0 {
-		cn := &g.doc.Nodes[child]
-		return g.meshParts(cn.Mesh, cn.Weights)
+		parts, err := g.lodNodeParts(child)
+		return parts, child, err
 	}
-	return nil, fmt.Errorf("lod %d: node %q of model %q has no mesh", lodIdx, gn.Name, targetPath)
+	return nil, -1, fmt.Errorf("lod %d: node %q of model %q has no mesh", lodIdx, gn.Name, targetPath)
 }
 
 // buildExplicitSidecarLODs builds a model object whose *.import.yaml sidecar explicitly declares LOD targets.
@@ -554,6 +642,10 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		parts, err := g.resolveSidecarLODParts(o.Model, lod0, 0, "")
 		if err != nil {
 			return err
+		}
+		// The finest level drawn this way has no skin of its own to pose it, so it stays rigid.
+		for i := range parts {
+			parts[i].Skin = nil
 		}
 		g.attach(o.ID, n, parts)
 		if lod0.Node != "" {
@@ -626,6 +718,12 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 	}
 	for di := range targetCount {
 		d := drawables[di]
+		baseSkin := -1
+		for _, ps := range g.skinned {
+			if ps.drawable == d {
+				baseSkin = ps.skin
+			}
+		}
 		coarseParts := make([][]Part, len(lods)-1)
 		for k := 1; k < len(lods); k++ {
 			lv := lods[k]
@@ -634,7 +732,11 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 			if lv.Ratio != nil {
 				parts, err = g.simplifyParts(authoredParts[di], *lv.Ratio, lv.MaxError)
 			} else {
-				parts, err = g.resolveSidecarLODParts(o.Model, lv, k, fallbackBase)
+				var src int
+				parts, src, err = g.resolveSidecarLODNode(o.Model, lv, k, fallbackBase)
+				if err == nil && baseSkin >= 0 {
+					matchLODSkins(g.doc, baseSkin, src, parts)
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("lod %d: %w", k, err)
