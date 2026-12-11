@@ -349,7 +349,7 @@ jobs:
           done
           df -h / && df -i /
           exit "$failed"
-      # Pinned staticcheck (with the repository root's staticcheck.conf), nilness and govulncheck over the root and tools modules, run with go run so go.mod does not change; vulncheck.yml repeats govulncheck weekly.
+      # Pinned staticcheck (with the repository root's staticcheck.conf), nilness and govulncheck over the root and tools modules, run with go run or installed outside the module so go.mod does not change; vulncheck.yml repeats govulncheck weekly. nilness runs as go vet's tool, one package per process from export data: run on its own it holds the syntax of every package at once, which for the root module peaked near 19 GB and took the 16 GB runner down ("lost communication with the server").
       - name: Run staticcheck, nilness and govulncheck on the root and tools modules
         if: ${{ !cancelled() }}
         env:
@@ -359,10 +359,15 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          GOBIN="$RUNNER_TEMP/bin" go install "$NILNESS"
           for tool in "$STATICCHECK" "$NILNESS" "$GOVULNCHECK"; do
             for dir in . tools; do
               echo "::group::${tool%%@*} ($dir)"
-              (cd "$dir" && go run "$tool" ./...) || { echo "::error::${tool%%@*} failed in $dir"; failed=1; }
+              if [ "$tool" = "$NILNESS" ]; then
+                (cd "$dir" && go vet -vettool="$RUNNER_TEMP/bin/nilness" ./...) || { echo "::error::${tool%%@*} failed in $dir"; failed=1; }
+              else
+                (cd "$dir" && go run "$tool" ./...) || { echo "::error::${tool%%@*} failed in $dir"; failed=1; }
+              fi
               echo "::endgroup::"
             done
           done
