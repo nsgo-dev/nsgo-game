@@ -189,9 +189,12 @@ type Material struct {
 	AlphaMode                AlphaMode
 	AlphaCutoff              float32
 	DoubleSided              bool
-	Unlit                    bool          // KHR_materials_unlit
-	Clearcoat                *Clearcoat    // KHR_materials_clearcoat
-	Transmission             *Transmission // KHR_materials_transmission
+	Unlit                    bool                 // KHR_materials_unlit
+	Clearcoat                *Clearcoat           // KHR_materials_clearcoat
+	Transmission             *Transmission        // KHR_materials_transmission
+	Sheen                    *Sheen               // KHR_materials_sheen
+	DiffuseTransmission      *DiffuseTransmission // KHR_materials_diffuse_transmission
+	Volume                   *Volume              // KHR_materials_volume
 	// ConvertedFrom names the material model Load converted the metallic-roughness fields from, such as [ExtMaterialsPBRSpecularGlossiness] for a material that had no pbrMetallicRoughness, and is empty when the file supplied them directly.
 	ConvertedFrom string
 	Extras        json.RawMessage

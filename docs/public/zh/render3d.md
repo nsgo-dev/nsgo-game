@@ -1305,7 +1305,7 @@ img, err := lightbake.RenderCameraImage(built, cam, lightbake.CameraRenderOption
 - **烘焙仍只算漫反射**：`BakeScene` 和 `Bake` 仍只积分漫反射光，把金属或玻璃表面当作漫反射反照率 `(1 − metallic) × baseColor`。它们读取基础色、自发光和 alpha 的方式与相机渲染相同：反弹光按采样器、`uv` 变换或三平面投影读取基础色贴图并乘上顶点色，自发光表面经自发光贴图发光，KTX2 纹理会被解码，光线可穿过镂空和混合表面，因此植被面片和格栅会投下镂空阴影。光照贴图存的是运行时乘以该反照率的辐照度，与观察方向无关，而镜面反射和折射取决于观察方向，运行时由自身的光源和基于图像的光照补上镜面项。
 - **输出**：`RenderCamera` 以 `CameraImage` 返回每个像素平均后的线性辐射度；`RenderCameraImage` 通过 `render3d.ApplyToneMap` 应用 `built.Environment.ToneMap`（曝光、色调映射算子和颜色调整）。
 - **确定性**：每个采样的随机数生成器由 `(Seed, x, y, sample)` 决定，图像按固定图块划分，因此任意 `Workers` 取值、同一 `Seed` 的每次运行输出的字节都相同，换一个 `Seed` 只改变噪点。
-- **不支持**：`anisotropy`、`rim` 与 `backlight`、透射体积内的吸收、穿过玻璃的阴影光线（光只能沿采样路径穿过玻璃到达表面，所以玻璃的阴影会被带噪点的焦散填充）、环境的 LUT 与雾、粒子发射器、烟雾域、雾体积、景深、运动模糊和降噪。
+- **不支持**：`anisotropy`、`rim`、`backlight`、`sheen` 与 `subsurface`、透射体积内的吸收、穿过玻璃的阴影光线（光只能沿采样路径穿过玻璃到达表面，所以玻璃的阴影会被带噪点的焦散填充）、环境的 LUT 与雾、粒子发射器、烟雾域、雾体积、景深、运动模糊和降噪。
 
 ## 点光源与聚光灯阴影（`SpotShadowMap`、`SpotShadowAtlas`、`PointShadowMap`）
 
@@ -1576,7 +1576,7 @@ textBatch.Draw(pass)
 
 `render3d.Material.Features` 保存可选的边缘光、背光、各向异性（`Strength`、`Rotation` 及可选 `FlowMap`/`FlowSampler`）、细节层、高度/视差、距离淡出、邻近淡出、alpha hash 以及 stencil 描边/x-ray 设置。`MaterialFeatures.Validate` 会拒绝越界值、非有限值和失效的 GPU 句柄，零值会关闭全部特性。
 
-边缘光（rim）、背光（backlight）和各向异性（标量 `Strength` 与切平面旋转 `Rotation`；流向贴图暂未着色）现已由 `MaterialFeaturesWGSL`、`ClusteredFeaturesWGSL`（同时覆盖存储缓冲与 uniform 回退路径）及 32 字节的 `MaterialFeatureUniform` 实现，并仅在启用这些特性的材质上按需编译到独立管线变体中，从而保持默认材质的 `PBRDrawUniformSize`（208 字节）与基础着色器完全不变。`EvaluatePBR` 与 `ShadePoint*` 通过 `PBRMaterial.Rim`、`Backlight`、`Anisotropy` 和 `Tangent`（配合与着色器切线架推导一致的 `FallbackTangent` 与 `AnisotropyTangent`）提供匹配的 CPU 参考实现。其余特性块——细节层、高度/视差、距离淡出、邻近淡出、alpha hash 与 stencil——目前仍仅是已校验契约，尚无着色器读取它们。
+边缘光（rim）、背光（backlight）和各向异性（标量 `Strength` 与切平面旋转 `Rotation`；流向贴图暂未着色）现已由 `MaterialFeaturesWGSL`、`ClusteredFeaturesWGSL`（同时覆盖存储缓冲与 uniform 回退路径）及 32 字节的 `MaterialFeatureUniform` 实现，并仅在启用这些特性的材质上按需编译到独立管线变体中，从而保持默认材质的 `PBRDrawUniformSize`（208 字节）与基础着色器完全不变。`EvaluatePBR` 与 `ShadePoint*` 通过 `PBRMaterial.Rim`、`Backlight`、`Anisotropy` 和 `Tangent`（配合与着色器切线架推导一致的 `FallbackTangent` 与 `AnisotropyTangent`）提供匹配的 CPU 参考实现。光泽与次表面使用各自 48 字节的 `MaterialLobeUniform`（`SheenFeature`、`SubsurfaceFeature`），由这些函数的 `_lobes` 变体（`pbr_brdf_features_lobes`、`shade_pbr_features_lobes_layered_spots_ao` 及对应的集群版本）着色，不带后缀的函数以关闭两者的参数调用它们；CPU 端由 `PBRMaterial.Sheen` 与 `Subsurface` 提供参考实现。其余特性块——细节层、高度/视差、距离淡出、邻近淡出、alpha hash 与 stencil——目前仍仅是已校验契约，尚无着色器读取它们。
 
 ## 局部雾体积
 

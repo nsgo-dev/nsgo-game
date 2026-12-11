@@ -101,7 +101,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface and vertexColors).",
           "type": "string"
         },
         "params": {
@@ -229,6 +229,22 @@
           "allOf": [
             {
               "$ref": "#/definitions/AnisotropySettings"
+            }
+          ]
+        },
+        "sheen": {
+          "description": "Sheen holds an optional sheen layer for lit 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SheenSettings"
+            }
+          ]
+        },
+        "subsurface": {
+          "description": "Subsurface holds optional subsurface scattering for lit 3D surfaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SubsurfaceSettings"
             }
           ]
         }
@@ -482,6 +498,52 @@
               "additionalProperties": {
                 "type": "string"
               }
+            }
+          },
+          "additionalProperties": false
+        },
+        "SheenSettings": {
+          "description": "SheenSettings contains the optional sheen layer of a lit 3D material: the soft glow at grazing angles of velvet, felt, feathers and fur, shaded as glTF's KHR_materials_sheen.",
+          "type": "object",
+          "properties": {
+            "color": {
+              "description": "Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light); empty is white.",
+              "type": "string"
+            },
+            "strength": {
+              "description": "Strength scales the sheen color, from 0 to 1; nil is 1.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "roughness": {
+              "description": "Roughness is the sheen roughness from 0 to 1, from a tight rim (0) to a broad haze (1); nil is DefaultSheenRoughness.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "SubsurfaceSettings": {
+          "description": "SubsurfaceSettings contains the optional subsurface scattering of a lit 3D material, for skin, wax, fruit and leaves: a fraction of the diffuse light enters the surface and comes back tinted and spread, imported and exported as glTF's KHR_materials_diffuse_transmission and KHR_materials_volume.",
+          "type": "object",
+          "properties": {
+            "amount": {
+              "description": "Amount is the fraction of diffuse light that scatters, from 0 to 1.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "color": {
+              "description": "Color is a CSS color tinting the scattered light, parsed with core.ParseColor (sRGB converted to linear light); empty is white.",
+              "type": "string"
+            },
+            "radius": {
+              "description": "Radius is how far light travels under the surface, in scene units, 0 or more, kept as glTF's KHR_materials_volume attenuationDistance: 0 is a thin surface such as a leaf or paper, which passes the scattered light to its other side, and above 0 a solid one, whose scattered light wraps past the edge of the lit side.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
             }
           },
           "additionalProperties": false
@@ -5188,6 +5250,29 @@
       },
       "additionalProperties": false
     },
+    "SheenSettings": {
+      "description": "SheenSettings contains the optional sheen layer of a lit 3D material: the soft glow at grazing angles of velvet, felt, feathers and fur, shaded as glTF's KHR_materials_sheen.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light); empty is white.",
+          "type": "string"
+        },
+        "strength": {
+          "description": "Strength scales the sheen color, from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "roughness": {
+          "description": "Roughness is the sheen roughness from 0 to 1, from a tight rim (0) to a broad haze (1); nil is DefaultSheenRoughness.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "SoundCaption": {
       "description": "SoundCaption describes an optional accessibility caption attached to a sound resource. Key is an l10n string table key (or literal fallback label), Kind classifies the cue (\"sfx\", \"important\", \"music\", or \"chatter\"; empty defaults to \"sfx\"), and MinInterval debounces rapid repeats (such as \"250ms\").",
       "type": "object",
@@ -5494,6 +5579,29 @@
         "left": {
           "type": "number",
           "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
+    "SubsurfaceSettings": {
+      "description": "SubsurfaceSettings contains the optional subsurface scattering of a lit 3D material, for skin, wax, fruit and leaves: a fraction of the diffuse light enters the surface and comes back tinted and spread, imported and exported as glTF's KHR_materials_diffuse_transmission and KHR_materials_volume.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "description": "Amount is the fraction of diffuse light that scatters, from 0 to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "color": {
+          "description": "Color is a CSS color tinting the scattered light, parsed with core.ParseColor (sRGB converted to linear light); empty is white.",
+          "type": "string"
+        },
+        "radius": {
+          "description": "Radius is how far light travels under the surface, in scene units, 0 or more, kept as glTF's KHR_materials_volume attenuationDistance: 0 is a thin surface such as a leaf or paper, which passes the scattered light to its other side, and above 0 a solid one, whose scattered light wraps past the edge of the lit side.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         }
       },

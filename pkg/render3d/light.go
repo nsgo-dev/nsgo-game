@@ -1335,6 +1335,10 @@ type PBRMaterial struct {
 	Anisotropy AnisotropyFeature
 	// Tangent optionally supplies the world-space surface tangent for Anisotropy; when zero, EvaluatePBR derives one via [FallbackTangent] and rotates it by Anisotropy.Rotation.
 	Tangent math3d.Vec3
+	// Sheen adds an optional Charlie sheen layer over the base BRDF; a zero Color disables it.
+	Sheen SheenFeature
+	// Subsurface adds optional scattered diffuse light; a zero Amount disables it.
+	Subsurface SubsurfaceFeature
 	// DepthLayer shifts clip-space depth in [-MaxDepthLayer, MaxDepthLayer] without altering screen-space XY positions to resolve coplanar multi-material Z-fighting (positive pulls toward the camera, negative pushes away, 0 disables).
 	DepthLayer float32
 }
@@ -1878,11 +1882,25 @@ func EvaluatePBR(n, v, l math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 
 	dv := d * vis
 	invPi := (1 - m) * (1 - tr) / pi
-	res := math3d.Vec3{
-		X: (1-f.X)*mat.BaseColor.X*invPi + dv*f.X + rim.X,
-		Y: (1-f.Y)*mat.BaseColor.Y*invPi + dv*f.Y + rim.Y,
-		Z: (1-f.Z)*mat.BaseColor.Z*invPi + dv*f.Z + rim.Z,
+	if ssA := sanitizeUnit(mat.Subsurface.Amount); ssA > 0 {
+		invPi *= 1 - ssA
 	}
+	res := math3d.Vec3{
+		X: (1-f.X)*mat.BaseColor.X*invPi + dv*f.X,
+		Y: (1-f.Y)*mat.BaseColor.Y*invPi + dv*f.Y,
+		Z: (1-f.Z)*mat.BaseColor.Z*invPi + dv*f.Z,
+	}
+	if sheenActive(mat.Sheen) {
+		sr := sanitizeUnit(mat.Sheen.Roughness)
+		scale := 1 - sheenMax(mat.Sheen)*max(sheenAlbedo(ndotv, sr), sheenAlbedo(ndotl, sr))
+		lobe := sheenCharlie(ndoth, ndotv, ndotl, sr)
+		res = math3d.Vec3{
+			X: res.X*scale + sanitizeNonNegativeFinite(mat.Sheen.Color[0])*lobe,
+			Y: res.Y*scale + sanitizeNonNegativeFinite(mat.Sheen.Color[1])*lobe,
+			Z: res.Z*scale + sanitizeNonNegativeFinite(mat.Sheen.Color[2])*lobe,
+		}
+	}
+	res = res.Add(rim)
 	if cc > 0 {
 		ccR := clampRange(mat.ClearcoatRoughness, minPerceptualRoughness, 1)
 		ccA := ccR * ccR
@@ -2017,13 +2035,45 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 		ambScale *= 1 - cc*fCCView
 		ccAmb = amb.Scale(cc * fCCView)
 	}
-	lo := math3d.Vec3{
-		X: amb.X*mat.BaseColor.X*ambScale + ccAmb.X + mat.Emissive.X,
-		Y: amb.Y*mat.BaseColor.Y*ambScale + ccAmb.Y + mat.Emissive.Y,
-		Z: amb.Z*mat.BaseColor.Z*ambScale + ccAmb.Z + mat.Emissive.Z,
-	}
-
 	const pi = float32(3.14159265)
+	ambBase := mat.BaseColor
+	ssA := sanitizeUnit(mat.Subsurface.Amount)
+	var ssColor math3d.Vec3
+	ssWrap := subsurfaceWrap(mat.Subsurface.Radius)
+	if ssA > 0 {
+		ssTint := math3d.Vec3{
+			X: sanitizeNonNegativeFinite(mat.Subsurface.Color[0]),
+			Y: sanitizeNonNegativeFinite(mat.Subsurface.Color[1]),
+			Z: sanitizeNonNegativeFinite(mat.Subsurface.Color[2]),
+		}
+		ambBase = math3d.Vec3{
+			X: mat.BaseColor.X * (1 - ssA + ssA*ssTint.X),
+			Y: mat.BaseColor.Y * (1 - ssA + ssA*ssTint.Y),
+			Z: mat.BaseColor.Z * (1 - ssA + ssA*ssTint.Z),
+		}
+		w := ssA * (1 - clamp01(mat.Metallic)) * (1 - tr) / pi
+		ssColor = math3d.Vec3{X: w * mat.BaseColor.X * ssTint.X, Y: w * mat.BaseColor.Y * ssTint.Y, Z: w * mat.BaseColor.Z * ssTint.Z}
+	}
+	var sheenAmb math3d.Vec3
+	if sheenActive(mat.Sheen) {
+		e := sheenAlbedo(n.Dot(v), sanitizeUnit(mat.Sheen.Roughness))
+		ambScale *= 1 - sheenMax(mat.Sheen)*e
+		sheenAmb = math3d.Vec3{
+			X: amb.X * sanitizeNonNegativeFinite(mat.Sheen.Color[0]) * e,
+			Y: amb.Y * sanitizeNonNegativeFinite(mat.Sheen.Color[1]) * e,
+			Z: amb.Z * sanitizeNonNegativeFinite(mat.Sheen.Color[2]) * e,
+		}
+		if cc > 0 {
+			ndotv := max(n.Dot(v), float32(1e-4))
+			sheenAmb = sheenAmb.Scale(1 - cc*(float32(dielectricF0)+(1-dielectricF0)*pow5F32(1-ndotv)))
+		}
+	}
+	lo := math3d.Vec3{
+		X: amb.X*ambBase.X*ambScale + ccAmb.X + mat.Emissive.X,
+		Y: amb.Y*ambBase.Y*ambScale + ccAmb.Y + mat.Emissive.Y,
+		Z: amb.Z*ambBase.Z*ambScale + ccAmb.Z + mat.Emissive.Z,
+	}
+	lo = lo.Add(sheenAmb)
 	blColor := math3d.Vec3{
 		X: sanitizeNonNegativeFinite(mat.Backlight.Color[0]),
 		Y: sanitizeNonNegativeFinite(mat.Backlight.Color[1]),
@@ -2060,6 +2110,12 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 			lo.Y += invPiBacklight.Y * rad.Y
 			lo.Z += invPiBacklight.Z * rad.Z
 		}
+		if ssA > 0 {
+			rad := dl.Color.Scale(dl.Intensity * subsurfaceTerm(ndotl, ssWrap) * dvis)
+			lo.X += ssColor.X * rad.X
+			lo.Y += ssColor.Y * rad.Y
+			lo.Z += ssColor.Z * rad.Z
+		}
 	}
 
 	nPt := min(len(rig.Point), MaxPointLights)
@@ -2091,6 +2147,12 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 			lo.X += invPiBacklight.X * rad.X
 			lo.Y += invPiBacklight.Y * rad.Y
 			lo.Z += invPiBacklight.Z * rad.Z
+		}
+		if ssA > 0 {
+			rad := pl.Color.Scale(pl.Intensity * atten * subsurfaceTerm(ndotl, ssWrap) * pvis)
+			lo.X += ssColor.X * rad.X
+			lo.Y += ssColor.Y * rad.Y
+			lo.Z += ssColor.Z * rad.Z
 		}
 	}
 
@@ -2130,6 +2192,13 @@ func ShadePointLayered(worldPos, normal, viewDir math3d.Vec3, mat PBRMaterial, r
 			lo.X += invPiBacklight.X * rad.X * cookie.X
 			lo.Y += invPiBacklight.Y * rad.Y * cookie.Y
 			lo.Z += invPiBacklight.Z * rad.Z * cookie.Z
+		}
+		if ssA > 0 {
+			cookie := EvaluateSpotCookie(sl, worldPos)
+			rad := sl.Color.Scale(sl.Intensity * atten * subsurfaceTerm(ndotl, ssWrap) * svis)
+			lo.X += ssColor.X * rad.X * cookie.X
+			lo.Y += ssColor.Y * rad.Y * cookie.Y
+			lo.Z += ssColor.Z * rad.Z * cookie.Z
 		}
 	}
 	return lo

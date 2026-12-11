@@ -350,7 +350,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	validatedSpringBone := false
 	for i, ext := range doc.ExtensionsRequired {
 		switch ext {
-		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extTextureBasisU,
+		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, extTextureBasisU,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual,
 			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness:

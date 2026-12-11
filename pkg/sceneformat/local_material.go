@@ -65,6 +65,8 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
 	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
 	mergeLocalAnisotropy(&local.Anisotropy, b.Anisotropy, src.Anisotropy)
+	mergeLocalSheen(&local.Sheen, b.Sheen, src.Sheen)
+	mergeLocalSubsurface(&local.Subsurface, b.Subsurface, src.Subsurface)
 
 	*base = cloneMaterialCopy(src)
 }
@@ -96,6 +98,8 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Rim = clonePtr(m.Rim)
 	out.Backlight = cloneBacklightCopy(m.Backlight)
 	out.Anisotropy = clonePtr(m.Anisotropy)
+	out.Sheen = cloneSheenCopy(m.Sheen)
+	out.Subsurface = clonePtr(m.Subsurface)
 	return &out
 }
 
@@ -215,6 +219,48 @@ func mergeLocalAnisotropy(local **resource.AnisotropySettings, base, src *resour
 	if *local != nil && base != nil && src != nil {
 		mergeLocalScalar(&(*local).Strength, base.Strength, src.Strength)
 		mergeLocalScalar(&(*local).Rotation, base.Rotation, src.Rotation)
+	}
+}
+
+func cloneSheenCopy(s *resource.SheenSettings) *resource.SheenSettings {
+	if s == nil {
+		return nil
+	}
+	return &resource.SheenSettings{Color: s.Color, Strength: clonePtr(s.Strength), Roughness: clonePtr(s.Roughness)}
+}
+
+func sheenEqual(a, b *resource.SheenSettings) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Color == b.Color && ptrEqual(a.Strength, b.Strength) && ptrEqual(a.Roughness, b.Roughness)
+}
+
+func mergeLocalSheen(local **resource.SheenSettings, base, src *resource.SheenSettings) {
+	if sheenEqual(*local, base) {
+		if !sheenEqual(src, base) {
+			*local = cloneSheenCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
+		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
+		mergeLocalPtr(&(*local).Roughness, base.Roughness, src.Roughness)
+	}
+}
+
+func mergeLocalSubsurface(local **resource.SubsurfaceSettings, base, src *resource.SubsurfaceSettings) {
+	if ptrEqual(*local, base) {
+		if !ptrEqual(src, base) {
+			*local = clonePtr(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Amount, base.Amount, src.Amount)
+		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
+		mergeLocalScalar(&(*local).Radius, base.Radius, src.Radius)
 	}
 }
 
@@ -356,5 +402,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		ptrEqual(a.Outline, b.Outline) &&
 		ptrEqual(a.Rim, b.Rim) &&
 		backlightEqual(a.Backlight, b.Backlight) &&
-		ptrEqual(a.Anisotropy, b.Anisotropy)
+		ptrEqual(a.Anisotropy, b.Anisotropy) &&
+		sheenEqual(a.Sheen, b.Sheen) &&
+		ptrEqual(a.Subsurface, b.Subsurface)
 }

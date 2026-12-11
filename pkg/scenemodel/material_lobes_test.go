@@ -1,0 +1,230 @@
+package scenemodel_test
+
+import (
+	"fmt"
+	"image"
+	"math"
+	"testing"
+	"testing/fstest"
+
+	"github.com/nsgo-dev/game/pkg/gametest"
+	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/gpu"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func TestMaterialFromFileAndGLTFCarrySheenAndSubsurface(t *testing.T) {
+	strength, rough := float32(0.5), float32(0.4)
+	m := scenemodel.MaterialFromFile(&resource.Material{
+		Sheen:      &resource.SheenSettings{Color: "#ffffff", Strength: &strength, Roughness: &rough},
+		Subsurface: &resource.SubsurfaceSettings{Amount: 0.2, Color: "#ff0000", Radius: 0.03},
+	})
+	if m.Sheen != (render3d.SheenFeature{Color: [3]float32{0.5, 0.5, 0.5}, Roughness: 0.4}) {
+		t.Errorf("Sheen = %+v, want white times 0.5 at roughness 0.4", m.Sheen)
+	}
+	if m.Subsurface != (render3d.SubsurfaceFeature{Amount: 0.2, Color: [3]float32{1, 0, 0}, Radius: 0.03}) {
+		t.Errorf("Subsurface = %+v, want {0.2 [1 0 0] 0.03}", m.Subsurface)
+	}
+	if !m.HasFeatures() {
+		t.Error("a material with sheen and subsurface reports no features")
+	}
+	defaults := scenemodel.MaterialFromFile(&resource.Material{Sheen: &resource.SheenSettings{}, Subsurface: &resource.SubsurfaceSettings{Amount: 0.5}})
+	if defaults.Sheen != (render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: resource.DefaultSheenRoughness}) || defaults.Subsurface.Color != [3]float32{1, 1, 1} {
+		t.Errorf("defaults = sheen %+v, subsurface %+v", defaults.Sheen, defaults.Subsurface)
+	}
+	if plain := scenemodel.MaterialFromFile(&resource.Material{}); plain.HasFeatures() {
+		t.Error("a plain material reports features")
+	}
+
+	// KHR_materials_sheen becomes Sheen, KHR_materials_diffuse_transmission Subsurface, and KHR_materials_volume with thickness gives its Radius.
+	for _, tc := range []struct {
+		name   string
+		volume *gltf.Volume
+		radius float32
+	}{
+		{"thin", nil, 0},
+		{"zero thickness", &gltf.Volume{AttenuationDistance: 0.02}, 0},
+		{"attenuated", &gltf.Volume{ThicknessFactor: 0.1, AttenuationDistance: 0.02}, 0.02},
+		{"unattenuated", &gltf.Volume{ThicknessFactor: 0.1, AttenuationDistance: float32(math.Inf(1))}, 0.1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := gltf.Load(crateGLB(t), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range doc.Materials {
+				doc.Materials[i].Sheen = &gltf.Sheen{ColorFactor: math3d.Vec3{X: 0.05, Y: 0.17, Z: 0.5}, RoughnessFactor: 0.6}
+				doc.Materials[i].DiffuseTransmission = &gltf.DiffuseTransmission{Factor: 0.3, ColorFactor: math3d.Vec3{X: 1, Y: 0.5, Z: 0.25}}
+				doc.Materials[i].Volume = tc.volume
+			}
+			b, err := scenemodel.Build(&sceneformat.SceneDoc{
+				Version: sceneformat.CurrentVersion,
+				Layers:  []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "crate", Model: "models/crate.glb"}}}},
+			}, scene3d.NewScene().Root(), &mapModelResolver{models: map[string]*gltf.Document{"models/crate.glb": doc}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := render3d.SubsurfaceFeature{Amount: 0.3, Color: [3]float32{1, 0.5, 0.25}, Radius: tc.radius}
+			for _, d := range b.Drawables {
+				for _, p := range d.Parts {
+					if p.Material.Subsurface != want {
+						t.Errorf("Subsurface = %+v, want %+v", p.Material.Subsurface, want)
+					}
+					if p.Material.Sheen != (render3d.SheenFeature{Color: [3]float32{0.05, 0.17, 0.5}, Roughness: 0.6}) {
+						t.Errorf("Sheen = %+v, want {0.05 0.17 0.5} at 0.6", p.Material.Sheen)
+					}
+				}
+			}
+		})
+	}
+}
+
+// renderLobesSoftware draws built from cam under rig on the software GPU.
+func renderLobesSoftware(t *testing.T, built *scenemodel.Built, cam *scene3d.Camera, rig render3d.LightRig, w, h int) *image.RGBA {
+	t.Helper()
+	sr := gpu.NewSoftwareRenderer(w, h, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "lobes-sw", DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(float32(w), float32(h))
+	if _, err := r.Prepare(cam, rig); err != nil {
+		t.Fatal(err)
+	}
+	enc := sr.Device().BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x10141c)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	r.Draw(pass)
+	pass.End()
+	sr.Device().Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
+	}
+	out := image.NewRGBA(sr.Image().Bounds())
+	copy(out.Pix, sr.Image().Pix)
+	return out
+}
+
+func buildLobeSphere(t *testing.T, material string) *scenemodel.Built {
+	t.Helper()
+	doc, err := sceneformat.Parse([]byte(`version: 4
+name: Lobes
+environment:
+  iblIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - id: sphere
+        mesh: sphere
+        material: materials/m.material.yaml
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{
+		"materials/m.material.yaml": {Data: []byte("type: material\nversion: 1\n" + material)},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return built
+}
+
+// pixelsDiffering counts pixels whose largest channel difference between a and b exceeds tol.
+func pixelsDiffering(a, b *image.RGBA, tol int) int {
+	n := 0
+	for i := 0; i+3 < len(a.Pix) && i+3 < len(b.Pix); i += 4 {
+		for c := range 3 {
+			if d := int(a.Pix[i+c]) - int(b.Pix[i+c]); d > tol || -d > tol {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// checkLobeGolden renders the lobe material and the same material without it on the GPU view (full and NoGPUCompute) and the software renderer, checks the lobe changes the picture visibly on each, matches the CPU reference at the given surface normals, and compares the GPU view's image with the golden.
+func checkLobeGolden(t *testing.T, golden, plainMat, lobeMat string, rig render3d.LightRig, normals []math3d.Vec3) {
+	t.Helper()
+	const w, h = 96, 72
+	plain := buildLobeSphere(t, plainMat)
+	lobed := buildLobeSphere(t, lobeMat)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 1.8}, math3d.DegToRad(40), float32(w)/h, 0.1, 20)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+
+	mat := lobed.Drawables[0].Parts[0].Material
+	cpuMat := render3d.PBRMaterial{BaseColor: mat.BaseColor.XYZ(), Metallic: mat.Metallic, Roughness: mat.Roughness, Sheen: mat.Sheen, Subsurface: mat.Subsurface}
+
+	sw := renderLobesSoftware(t, lobed, cam, rig, w, h)
+	if n := pixelsDiffering(sw, renderLobesSoftware(t, plain, cam, rig, w, h), 6); n < 60 {
+		t.Errorf("software renderer: %d pixels differ by more than 6 from the material without the lobe, want at least 60", n)
+	}
+	var fullImg *image.RGBA
+	for _, prof := range []struct {
+		name string
+		opts []nsgotest.Option
+	}{{"full", nil}, {"no-gpu-compute", []nsgotest.Option{nsgotest.NoGPUCompute()}}} {
+		t.Run(prof.name, func(t *testing.T) {
+			img := renderFeatureApp(t, lobed, cam, &rig, w, h, prof.opts...)
+			if fullImg == nil {
+				fullImg = img
+			} else if d := featureMaxPixelDiff(fullImg, img); d > 1 {
+				t.Errorf("full vs NoGPUCompute max channel diff = %d, want <= 1", d)
+			}
+			if n := pixelsDiffering(img, renderFeatureApp(t, plain, cam, &rig, w, h, prof.opts...), 6); n < 60 {
+				t.Errorf("%d pixels differ by more than 6 from the material without the lobe, want at least 60", n)
+			}
+			for _, n := range normals {
+				p := n.Scale(0.5)
+				px, py := projectToPixel(cam, p, w, h)
+				want := render3d.ShadePoint(p, n, cam.Pos.Sub(p).Norm(), cpuMat, rig)
+				checkChannelClose(t, fmt.Sprintf("normal %.2f", n), img.RGBAAt(px, py), want, 6)
+			}
+			assertReference(t, gametest.GoldenPath("", golden), img)
+		})
+	}
+}
+
+func TestMaterialSheenGoldenAndCPUParity(t *testing.T) {
+	const base = "baseColor: '#2a2f4a'\nroughness: 0.8\n"
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 0.05},
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{X: 0.5, Y: -0.4, Z: -0.7681146}.Norm(), Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 2},
+			{Direction: math3d.Vec3{X: 0.6, Y: -0.3, Z: 0.7416198}.Norm(), Color: math3d.Vec3{X: 1, Y: 0.95, Z: 0.9}, Intensity: 3},
+		},
+	}
+	checkLobeGolden(t, "material_sheen", base, base+"sheen:\n  color: '#ffe8d0'\n  strength: 0.9\n  roughness: 0.5\n", rig, []math3d.Vec3{
+		{Z: 1},
+		math3d.Vec3{X: -0.45, Y: 0.3, Z: 0.84}.Norm(),
+	})
+}
+
+func TestMaterialSubsurfaceGoldenAndCPUParity(t *testing.T) {
+	const base = "baseColor: '#e8cbb4'\nroughness: 0.6\n"
+	// The key light grazes the sphere from the side, so the terminator crosses the middle of the view, where the wrap shows.
+	rig := render3d.LightRig{
+		Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 0.03},
+		Directional: []render3d.DirectionalLight{
+			{Direction: math3d.Vec3{X: 1, Y: -0.2, Z: -0.15}.Norm(), Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 3},
+		},
+	}
+	checkLobeGolden(t, "material_subsurface", base, base+"subsurface:\n  amount: 0.6\n  color: '#ff5a3c'\n  radius: 0.05\n", rig, []math3d.Vec3{
+		{Z: 1},
+		math3d.Vec3{X: 0.3, Y: 0.1, Z: 0.95}.Norm(),
+	})
+}

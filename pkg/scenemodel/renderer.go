@@ -656,11 +656,41 @@ var featureUnusedWGSLFunctions = []string{
 	"pbr_brdf",
 }
 
+// featureWrapperWGSLFunctions are render3d's feature shading functions that call their _lobes variants with sheen and subsurface off; the feature shader calls the _lobes variants directly, and dropping the wrappers keeps it under the same 64 KiB limit.
+var featureWrapperWGSLFunctions = []string{
+	"pbr_brdf_features",
+	"shade_pbr_features_layered_spots_ao",
+	"shade_pbr_features_layered",
+	"cluster_light_radiance_features_shadowed",
+	"cluster_light_radiance_features",
+	"shade_pbr_clustered_features_layered_spots_ao",
+	"shade_pbr_clustered_features_layered",
+}
+
+// featureUniformSize is the byte size of a feature-enabled part's material uniform: render3d.MaterialFeatureUniform followed by render3d.MaterialLobeUniform, as SceneMaterialFeatures declares them.
+const featureUniformSize = render3d.MaterialFeatureUniformSize + render3d.MaterialLobeUniformSize
+
+// encodeFeatureUniform writes m's feature and lobe uniforms into dst, which holds at least featureUniformSize bytes, and returns dst[:featureUniformSize].
+func encodeFeatureUniform(m Material, dst []byte) []byte {
+	m.FeatureUniform().Encode(dst[:render3d.MaterialFeatureUniformSize])
+	m.LobeUniform().Encode(dst[render3d.MaterialFeatureUniformSize:featureUniformSize])
+	return dst[:featureUniformSize]
+}
+
+const sceneMaterialFeaturesWGSL = `struct SceneMaterialFeatures {
+	rim_aniso: vec4<f32>,
+	backlight: vec4<f32>,
+	sheen: vec4<f32>,
+	subsurface: vec4<f32>,
+	subsurface_radius: vec4<f32>,
+}
+`
+
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
 	return stripWGSLCommentLines(stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...)+
-		render3d.MaterialFeaturesWGSL+"\n"+
-		render3d.ClusteredFeaturesWGSL(fallback)+"\n") +
-		`@group(3) @binding(8) var<uniform> mat_features: MaterialFeatureUniform;
+		stripWGSLFunctions(render3d.MaterialFeaturesWGSL+"\n"+render3d.ClusteredFeaturesWGSL(fallback)+"\n", featureWrapperWGSLFunctions...)) +
+		sceneMaterialFeaturesWGSL +
+		`@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;
 `
 }
 
@@ -676,6 +706,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let dp2 = dpdy(in.world_pos);
 	let duv1 = dpdx(in.uv);
 	let duv2 = dpdy(in.uv);
+	let ss_wrap = material_subsurface_wrap(mat_features.subsurface_radius.x);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -717,19 +748,19 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	// Occlusion (material occlusion map times SSAO) darkens ambient and image-based light, never direct light.
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	let ao = mat_ao * ssao;
-	var lit = shade_pbr_clustered_features_layered_spots_ao(in.world_pos, n, t_vec, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao, mat_features.rim_aniso, mat_features.backlight.rgb) + emissive;
+	var lit = shade_pbr_clustered_features_lobes_layered_spots_ao(in.world_pos, n, t_vec, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao, mat_features.rim_aniso, mat_features.backlight.rgb, mat_features.sheen, mat_features.subsurface, ss_wrap) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao);
 	}
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `
 
-// Lit feature-enabled shaders (rim, backlight, anisotropy) are assembled lazily in featureLitShader only for parts whose materials enable at least one feature, keeping ShaderWGSL and startup memory unchanged.
+// Lit feature-enabled shaders (rim, backlight, anisotropy, sheen, subsurface) are assembled lazily in featureLitShader only for parts whose materials enable at least one feature, keeping ShaderWGSL and startup memory unchanged.
 
-// normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(13) after the normal and height map bindings (8-12) and deriving anisotropy's tangent from the vertex tangent when valid.
+// normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(13) after the normal and height map bindings (8-12), deriving anisotropy's tangent from the vertex tangent when valid, and dropping comment lines.
 func normalMappedFeaturesWGSL(src string, colored bool) (string, error) {
-	const oldBinding = "@group(3) @binding(8) var<uniform> mat_features: MaterialFeatureUniform;\n"
-	const newBinding = "@group(3) @binding(13) var<uniform> mat_features: MaterialFeatureUniform;\n"
+	const oldBinding = "@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;\n"
+	const newBinding = "@group(3) @binding(13) var<uniform> mat_features: SceneMaterialFeatures;\n"
 	if !strings.Contains(src, oldBinding) {
 		return "", fmt.Errorf("scenemodel: normal-mapped feature shader: missing %q", oldBinding)
 	}
@@ -748,7 +779,8 @@ func normalMappedFeaturesWGSL(src string, colored bool) (string, error) {
 	if !strings.Contains(src, oldTangent) {
 		return "", fmt.Errorf("scenemodel: normal-mapped feature shader: missing %q", oldTangent)
 	}
-	return strings.Replace(src, oldTangent, newTangent, 1), nil
+	// The normal-map edits match comment lines, so comments are dropped only now; this keeps the variant under NSGo's 64 KiB WGSL limit (https://github.com/nsgo-dev/nsgo/issues/3308).
+	return stripWGSLCommentLines(strings.Replace(src, oldTangent, newTangent, 1)), nil
 }
 
 // sceneSkyboxWGSL draws the scene's HDR/gradient skybox cubemap through the exact same exposure and tone mapping curve as ShaderWGSL.
@@ -1051,7 +1083,7 @@ type Renderer struct {
 	drawLayout *gpu.BindGroupLayout
 	// texLayout is the material bind group at BaseColorGroup: the base color, metallic-roughness, occlusion and emissive textures, each followed by its sampler.
 	texLayout *gpu.BindGroupLayout
-	// featureTexLayout and featureNormalTexLayout extend texLayout / normalTexLayout lazily with MaterialFeatureUniform when a part enables rim, backlight or anisotropy.
+	// featureTexLayout and featureNormalTexLayout extend texLayout / normalTexLayout lazily with SceneMaterialFeatures when a part enables rim, backlight, anisotropy, sheen or subsurface.
 	featureTexLayout       *gpu.BindGroupLayout
 	featureNormalTexLayout *gpu.BindGroupLayout
 	terrainLayout          *gpu.BindGroupLayout
@@ -1192,7 +1224,7 @@ type Renderer struct {
 	drawScratch            [render3d.PBRDrawUniformSize]byte
 	transDrawScratch       [sceneTransDrawUniformSize]byte
 	probeScratch           [render3d.ProbeIBLUniformSize]byte
-	featureScratch         [render3d.MaterialFeatureUniformSize]byte
+	featureScratch         [featureUniformSize]byte
 	outlineScratch         [outlineUniformSize]byte
 	outlineViewportScratch [outlineViewportUniformSize]byte
 	dirShadowScratch       []byte

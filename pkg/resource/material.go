@@ -311,6 +311,73 @@ type AnisotropySettings struct {
 	Rotation float32 `yaml:"rotation,omitempty"`
 }
 
+// DefaultSheenRoughness is the roughness of a sheen block that leaves it unset.
+const DefaultSheenRoughness float32 = 0.5
+
+// SheenSettings contains the optional sheen layer of a lit 3D material: the soft glow at grazing angles of velvet, felt, feathers and fur, shaded as glTF's KHR_materials_sheen.
+type SheenSettings struct {
+	// Color is a CSS color parsed with core.ParseColor (sRGB converted to linear light); empty is white.
+	Color string `yaml:"color,omitempty"`
+	// Strength scales the sheen color, from 0 to 1; nil is 1.
+	Strength *float32 `yaml:"strength,omitempty"`
+	// Roughness is the sheen roughness from 0 to 1, from a tight rim (0) to a broad haze (1); nil is DefaultSheenRoughness.
+	Roughness *float32 `yaml:"roughness,omitempty"`
+}
+
+// EffectiveStrength returns Strength, 1 when it is nil.
+func (s *SheenSettings) EffectiveStrength() float32 {
+	if s == nil || s.Strength == nil {
+		return 1
+	}
+	return *s.Strength
+}
+
+// EffectiveRoughness returns Roughness, DefaultSheenRoughness when it is nil.
+func (s *SheenSettings) EffectiveRoughness() float32 {
+	if s == nil || s.Roughness == nil {
+		return DefaultSheenRoughness
+	}
+	return *s.Roughness
+}
+
+// SubsurfaceSettings contains the optional subsurface scattering of a lit 3D material, for skin, wax, fruit and leaves: a fraction of the diffuse light enters the surface and comes back tinted and spread, imported and exported as glTF's KHR_materials_diffuse_transmission and KHR_materials_volume.
+type SubsurfaceSettings struct {
+	// Amount is the fraction of diffuse light that scatters, from 0 to 1.
+	Amount float32 `yaml:"amount,omitempty"`
+	// Color is a CSS color tinting the scattered light, parsed with core.ParseColor (sRGB converted to linear light); empty is white.
+	Color string `yaml:"color,omitempty"`
+	// Radius is how far light travels under the surface, in scene units, 0 or more, kept as glTF's KHR_materials_volume attenuationDistance: 0 is a thin surface such as a leaf or paper, which passes the scattered light to its other side, and above 0 a solid one, whose scattered light wraps past the edge of the lit side.
+	Radius float32 `yaml:"radius,omitempty"`
+}
+
+// parsedOrWhite returns the parsed CSS color c, opaque white when c is empty or invalid.
+func parsedOrWhite(c string) core.Color {
+	if c == "" {
+		return core.RGB(0xffffff)
+	}
+	parsed, err := core.ParseColor(c)
+	if err != nil {
+		return core.RGB(0xffffff)
+	}
+	return parsed
+}
+
+// ParsedColor returns the parsed sheen color, white when Color is empty.
+func (s *SheenSettings) ParsedColor() core.Color {
+	if s == nil {
+		return core.RGB(0xffffff)
+	}
+	return parsedOrWhite(s.Color)
+}
+
+// ParsedColor returns the parsed subsurface color, white when Color is empty.
+func (s *SubsurfaceSettings) ParsedColor() core.Color {
+	if s == nil {
+		return core.RGB(0xffffff)
+	}
+	return parsedOrWhite(s.Color)
+}
+
 // Material describes how a surface draws: its color and texture, how opaque it is and how it blends with what is beneath. 2D sprites use Opacity and Blend; 3D renderers also read the PBR fields.
 type Material struct {
 	Header `yaml:",inline"`
@@ -344,7 +411,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -386,6 +453,10 @@ type Material struct {
 	Backlight *BacklightSettings `yaml:"backlight,omitempty"`
 	// Anisotropy holds optional anisotropic specular highlight controls for lit 3D surfaces.
 	Anisotropy *AnisotropySettings `yaml:"anisotropy,omitempty"`
+	// Sheen holds an optional sheen layer for lit 3D surfaces.
+	Sheen *SheenSettings `yaml:"sheen,omitempty"`
+	// Subsurface holds optional subsurface scattering for lit 3D surfaces.
+	Subsurface *SubsurfaceSettings `yaml:"subsurface,omitempty"`
 }
 
 var blendModes = map[string]core.CompositeOp{
@@ -457,7 +528,7 @@ func (m *Material) Validate() error {
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
 			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
-			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil},
+			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
 		} {
 			if f.set {
 				return loaderr.Errorf(f.name, "remove "+f.name+" or shader: a shader material passes its values through params", "resource: material shader cannot be combined with the built-in field %s", f.name)
@@ -607,6 +678,36 @@ func (m *Material) Validate() error {
 		}
 		if !isFinite(m.Anisotropy.Rotation) {
 			return loaderr.Errorf("anisotropy.rotation", "set anisotropy.rotation to a finite angle in radians", "resource: material anisotropy rotation %v must be finite", m.Anisotropy.Rotation)
+		}
+	}
+	if m.Sheen != nil {
+		if m.Sheen.Color != "" {
+			if _, err := core.ParseColor(m.Sheen.Color); err != nil {
+				return loaderr.Errorf("sheen.color", "set sheen.color to a valid CSS color such as #ffffff", "resource: material sheen color %q: %w", m.Sheen.Color, err)
+			}
+		}
+		if m.Sheen.Strength != nil {
+			if err := checkUnit("sheen.strength", "material sheen strength", *m.Sheen.Strength); err != nil {
+				return err
+			}
+		}
+		if m.Sheen.Roughness != nil {
+			if err := checkUnit("sheen.roughness", "material sheen roughness", *m.Sheen.Roughness); err != nil {
+				return err
+			}
+		}
+	}
+	if m.Subsurface != nil {
+		if err := checkUnit("subsurface.amount", "material subsurface amount", m.Subsurface.Amount); err != nil {
+			return err
+		}
+		if m.Subsurface.Color != "" {
+			if _, err := core.ParseColor(m.Subsurface.Color); err != nil {
+				return loaderr.Errorf("subsurface.color", "set subsurface.color to a valid CSS color such as #ff8866", "resource: material subsurface color %q: %w", m.Subsurface.Color, err)
+			}
+		}
+		if err := checkNonNegative("subsurface.radius", "material subsurface radius", m.Subsurface.Radius); err != nil {
+			return err
 		}
 	}
 	for i, v := range append(m.UV.Scale[:], m.UV.Offset[:]...) {

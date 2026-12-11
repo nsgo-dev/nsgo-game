@@ -675,3 +675,49 @@ func TestLocalMaterialHotReloadMergesToonEdge(t *testing.T) {
 		t.Errorf("edited shadowColor = %q, want #000000 (locally modified)", edited.Toon.ShadowColor)
 	}
 }
+
+func TestLocalMaterialHotReloadSyncsSheenAndSubsurface(t *testing.T) {
+	matV1 := "type: material\nversion: 1\nsheen:\n  color: '#ffffff'\n  strength: 0.3\n  roughness: 0.4\nsubsurface:\n  amount: 0.1\n  color: '#ff8866'\n  radius: 0.02\n"
+	matV2 := "type: material\nversion: 1\nsheen:\n  color: '#e0e0ff'\n  strength: 0.6\n  roughness: 0.7\nsubsurface:\n  amount: 0.3\n  color: '#ffaa88'\n  radius: 0.05\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/lobes.material.yaml": &fstest.MapFile{Data: []byte(matV1)},
+	})
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "LobeScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "untouched", Material: "materials/lobes.material.yaml", LocalMaterial: true},
+				{ID: "edited", Material: "materials/lobes.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, materialResolver{AtlasMap: caveResolver, Library: lib})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	untouched := built.Object("untouched")
+	edited := built.Object("edited")
+	*edited.Material.Sheen.Strength = 0.9
+	edited.Material.Subsurface.Amount = 0.5
+
+	if loaded, err := lib.Reload("materials/lobes.material.yaml", []byte(matV2)); !loaded || err != nil {
+		t.Fatalf("Reload v2 = (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if s := untouched.Material.Sheen; s == nil || s.Color != "#e0e0ff" || !near(s.EffectiveStrength(), 0.6) || !near(s.EffectiveRoughness(), 0.7) || s.Strength == edited.Material.Sheen.Strength {
+		t.Fatalf("untouched Sheen = %#v, want {#e0e0ff 0.6 0.7} with its own pointers", s)
+	}
+	if s := untouched.Material.Subsurface; s == nil || !near(s.Amount, 0.3) || s.Color != "#ffaa88" || !near(s.Radius, 0.05) {
+		t.Fatalf("untouched Subsurface = %#v, want {0.3 #ffaa88 0.05}", s)
+	}
+	if s := edited.Material.Sheen; s.Color != "#e0e0ff" || !near(s.EffectiveStrength(), 0.9) || !near(s.EffectiveRoughness(), 0.7) {
+		t.Fatalf("edited Sheen = %#v, want {#e0e0ff 0.9 0.7}", s)
+	}
+	if s := edited.Material.Subsurface; !near(s.Amount, 0.5) || s.Color != "#ffaa88" || !near(s.Radius, 0.05) {
+		t.Fatalf("edited Subsurface = %#v, want {0.5 #ffaa88 0.05}", s)
+	}
+}
