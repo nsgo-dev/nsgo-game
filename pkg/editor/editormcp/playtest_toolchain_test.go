@@ -50,7 +50,7 @@ func TestDefaultPlaytestRunnerReceivesResolvedGoEnv(t *testing.T) {
 	}
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"version\" ]; then\n" +
-		"  echo 'go version go1.27.4 darwin/arm64'\n" +
+		"  echo 'go version go1.27.5 darwin/arm64'\n" +
 		"  exit 0\n" +
 		"fi\n" +
 		"printf 'ARGS=%s|PATH=%s\\n' \"$*\" \"$PATH\" >> \"" + logFile + "\"\n" +

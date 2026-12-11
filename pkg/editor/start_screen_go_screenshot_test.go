@@ -51,7 +51,7 @@ func TestStartScreenMissingGoScreenshots(t *testing.T) {
 
 	app.Screenshot("start-screen-missing-go-dark")
 
-	status = editor.GoToolchainStatus{Found: true, Binary: "/usr/local/go/bin/go", Version: "1.27.4"}
+	status = editor.GoToolchainStatus{Found: true, Binary: "/usr/local/go/bin/go", Version: "1.27.5"}
 	app.Press("id:start-go-retry")
 	app.Settle()
 

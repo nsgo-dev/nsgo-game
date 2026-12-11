@@ -27,7 +27,7 @@ func writeRecordingFakeGo(t *testing.T, goBin, logFile string) {
 	}
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"version\" ]; then\n" +
-		"  echo 'go version go1.27.4 darwin/arm64'\n" +
+		"  echo 'go version go1.27.5 darwin/arm64'\n" +
 		"  exit 0\n" +
 		"fi\n" +
 		"printf 'ARGS=%s|PATH=%s\\n' \"$*\" \"$PATH\" >> \"" + logFile + "\"\n" +
@@ -368,11 +368,11 @@ func TestStartScreenMissingGoNoticeAndDisabledActions(t *testing.T) {
 		t.Fatal("Create button should stay disabled when installed Go is too old")
 	}
 
-	// 3. Valid Go (1.27.4 >= 1.27.3) dismisses notice on Retry and re-enables Create and Play.
+	// 3. Valid Go (1.27.5 >= DefaultMinVersion) dismisses notice on Retry and re-enables Create and Play.
 	currentStatus = GoToolchainStatus{
 		Found:   true,
 		Binary:  "/usr/local/go/bin/go",
-		Version: "1.27.4",
+		Version: "1.27.5",
 	}
 	app.Press("id:start-go-retry")
 	app.Settle()
@@ -380,20 +380,20 @@ func TestStartScreenMissingGoNoticeAndDisabledActions(t *testing.T) {
 		t.Fatal("notice should disappear after Retry finds a compatible Go")
 	}
 	if !app.Enabled("id:start-create") {
-		t.Fatal("Create button should be enabled after Retry finds Go 1.27.4")
+		t.Fatal("Create button should be enabled after Retry finds Go 1.27.5")
 	}
 	if !app.Enabled("id:start-ai-btn") {
-		t.Fatal("Start with AI button should be enabled after Retry finds Go 1.27.4")
+		t.Fatal("Start with AI button should be enabled after Retry finds Go 1.27.5")
 	}
 
 	// Return to editor and verify Play and CmdRunGame are re-enabled.
 	app.Post(func() { ed.SetStartScreenOpen(false) })
 	app.Settle()
 	if !app.Enabled("id:toolbar-play") {
-		t.Fatal("Play button should be enabled after Retry finds Go 1.27.4")
+		t.Fatal("Play button should be enabled after Retry finds Go 1.27.5")
 	}
 	if !editorCommandEnabled(ed, CmdRunGame) {
-		t.Fatal("CmdRunGame enabled = false, want true after Retry finds Go 1.27.4")
+		t.Fatal("CmdRunGame enabled = false, want true after Retry finds Go 1.27.5")
 	}
 }
 

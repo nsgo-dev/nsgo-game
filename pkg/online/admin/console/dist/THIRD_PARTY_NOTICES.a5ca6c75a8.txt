@@ -448,8 +448,8 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
 END OF TERMS AND CONDITIONS
 
-github.com/nsgo-dev/nsgo v0.5.1-nightly.20261208.0.20261209102352-81128a998b76
-------------------------------------------------------------------------------
+github.com/nsgo-dev/nsgo v0.6.0
+-------------------------------
 
 LICENSE
 
