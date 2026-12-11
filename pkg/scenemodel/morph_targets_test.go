@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -256,6 +257,153 @@ func TestSetMorphTargetsErrors(t *testing.T) {
 	}
 	if d.MorphTargetNames() != nil || d.MorphWeights() != nil {
 		t.Fatal("removing every part's targets left the drawable with targets")
+	}
+}
+
+// TestMorphTargetsReadBack checks MorphTargets returns what SetMorphTargets was given, unnamed targets and missing normal deltas included, as copies the caller may change (#3881).
+func TestMorphTargetsReadBack(t *testing.T) {
+	tri := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: -1}, {X: 1}, {Y: 1}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		Indices:   []uint32{0, 1, 2},
+	}
+	d := &scenemodel.Drawable{Object: "pair", Parts: []scenemodel.Part{{Mesh: tri}, {Mesh: tri}}}
+	in := []scenemodel.MorphTarget{
+		{Name: "smile", Positions: []math3d.Vec3{{Y: 1}, {Y: 1}, {}}},
+		{Positions: []math3d.Vec3{{X: -0.5}, {X: 0.5}, {}}, Normals: []math3d.Vec3{{X: 0.1}, {}, {Y: -0.1}}},
+	}
+	if err := d.SetMorphTargets(0, in); err != nil {
+		t.Fatal(err)
+	}
+	got := d.MorphTargets(0)
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("MorphTargets(0) = %+v, want %+v", got, in)
+	}
+	got[0].Positions[0].Y = 9
+	if d.MorphTargets(0)[0].Positions[0].Y != 1 {
+		t.Fatal("changing the returned deltas changed the drawable's")
+	}
+	if err := d.SetMorphTargets(1, d.MorphTargets(0)); err != nil {
+		t.Fatalf("SetMorphTargets(1, MorphTargets(0)): %v", err)
+	}
+	if !reflect.DeepEqual(d.MorphTargets(1), in) {
+		t.Fatal("part 1 did not take part 0's targets")
+	}
+	if d.MorphTargets(2) != nil || d.MorphTargets(-1) != nil || (*scenemodel.Drawable)(nil).MorphTargets(0) != nil {
+		t.Fatal("MorphTargets out of range is not nil")
+	}
+	if err := d.SetMorphTargets(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d.MorphTargets(1) != nil {
+		t.Fatal("MorphTargets of a part without targets is not nil")
+	}
+}
+
+// TestMorphTargetsFollowEditedMesh checks that an edit to a part's Mesh after its targets were set, here doubling its size, is what PosedMesh poses and ExportGLB writes as the base, with the deltas unchanged (#3881).
+func TestMorphTargetsFollowEditedMesh(t *testing.T) {
+	built, head, _ := buildCodeMorphScene(t)
+	targets := head.MorphTargets(0)
+	mesh := &head.Parts[0].Mesh
+	scaled := make([]math3d.Vec3, len(mesh.Positions))
+	for i, p := range mesh.Positions {
+		scaled[i] = p.Scale(2)
+	}
+	mesh.Positions = scaled
+	if !reflect.DeepEqual(head.MorphTargets(0), targets) {
+		t.Fatal("editing Mesh changed the targets")
+	}
+
+	if err := head.SetMorphWeights([]float32{1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	posed, _ := head.PosedMesh(0)
+	for v := range scaled {
+		assertExportVec3Near(t, "posed position", posed.Positions[v], scaled[v].Add(targets[0].Positions[v]), 1e-6)
+	}
+
+	loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m *gltf.Mesh
+	for i := range loaded.Meshes {
+		if loaded.Meshes[i].Name == "head" {
+			m = &loaded.Meshes[i]
+		}
+	}
+	if m == nil {
+		t.Fatal("no head mesh")
+	}
+	p := &m.Primitives[0]
+	if len(p.Positions) != len(scaled) || len(p.Targets) != len(targets) {
+		t.Fatalf("head exports %d vertices and %d targets, want %d and %d", len(p.Positions), len(p.Targets), len(scaled), len(targets))
+	}
+	for v := range scaled {
+		if p.Positions[v] != scaled[v] {
+			t.Fatalf("base position %d = %v, want the edited %v", v, p.Positions[v], scaled[v])
+		}
+		for ti := range targets {
+			if p.Targets[ti].Positions[v] != targets[ti].Positions[v] {
+				t.Fatalf("target %d delta %d = %v, want %v", ti, v, p.Targets[ti].Positions[v], targets[ti].Positions[v])
+			}
+		}
+	}
+}
+
+// TestMorphTargetsEditedMeshDefaultWeights checks that for a glTF mesh with non-zero default weights, whose Mesh holds the default pose, an edited Mesh exports as the base less the weighted deltas, and an unedited one exports its source base exactly (#3881).
+func TestMorphTargetsEditedMeshDefaultWeights(t *testing.T) {
+	src := syntheticMultiMeshMorphDoc()
+	doc := &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "face", Model: "models/face.glb"}}}}}
+	build := func() (*scenemodel.Built, *scenemodel.Drawable) {
+		t.Helper()
+		built, err := scenemodel.Build(doc, scene3d.NewNode("root"), mapModels{"models/face.glb": src})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range built.Drawables {
+			if slices.Equal(d.MorphTargetNames(), []string{"smile", "blink"}) {
+				return built, d
+			}
+		}
+		t.Fatal("no Head drawable")
+		return nil, nil
+	}
+	exportedBase := func(built *scenemodel.Built) []math3d.Vec3 {
+		t.Helper()
+		loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range loaded.Meshes {
+			if slices.Equal(m.TargetNames(), []string{"smile", "blink"}) {
+				if !slices.Equal(m.Weights, []float32{0.1, 0.2}) {
+					t.Fatalf("weights = %v, want [0.1 0.2]", m.Weights)
+				}
+				return m.Primitives[0].Positions
+			}
+		}
+		t.Fatal("no exported Head mesh")
+		return nil
+	}
+
+	built, _ := build()
+	if got, want := exportedBase(built), src.Meshes[0].Primitives[0].Positions; !slices.Equal(got, want) {
+		t.Fatalf("unedited base = %v, want %v", got, want)
+	}
+
+	built, head := build()
+	targets := head.MorphTargets(0)
+	mesh := &head.Parts[0].Mesh
+	scaled := make([]math3d.Vec3, len(mesh.Positions))
+	for i, p := range mesh.Positions {
+		scaled[i] = p.Scale(2)
+	}
+	mesh.Positions = scaled
+	got := exportedBase(built)
+	for v := range scaled {
+		want := scaled[v].Sub(targets[0].Positions[v].Scale(0.1)).Sub(targets[1].Positions[v].Scale(0.2))
+		assertExportVec3Near(t, "edited base", got[v], want, 1e-6)
 	}
 }
 

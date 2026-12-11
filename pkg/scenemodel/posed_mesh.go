@@ -18,7 +18,7 @@ func (d *Drawable) PosedMesh(pi int) (render3d.Mesh, math3d.Mat4) {
 	m := p.Mesh
 	n := len(m.Positions)
 	if p.morph != nil && anyNonZero(d.morphWeights) {
-		pos, nrm := evalMorphMeshCPU(p.morph, d.morphWeights, nil, nil)
+		pos, nrm := evalMorphMeshCPU(partMorph(p), d.morphWeights, nil, nil)
 		if len(pos) == n {
 			m.Positions = pos
 			if len(nrm) == n {

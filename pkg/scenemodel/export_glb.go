@@ -67,7 +67,7 @@ type ExportSkipped struct {
 //
 // Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written.
 //
-// A drawable with morph targets (Drawable.MorphWeights) writes its base geometry with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
+// A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
 // Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
@@ -1470,16 +1470,18 @@ func (e *glbExporter) exportDrawableMesh(d *Drawable) (int, error) {
 	return meshIdx, nil
 }
 
-// exportPartGeometry writes p's vertex attributes and indices, shared by parts with the same key. With morph set, p.morph's base positions and normals replace the evaluated ones and each target's deltas are written beside them.
+// exportPartGeometry writes p's vertex attributes and indices, shared by parts with the same key. With morph set, the morph base positions and normals (partMorph) replace the evaluated ones and each target's deltas are written beside them.
 func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (exportGeomKey, exportGeomAccessors, error) {
 	m := p.Mesh
 	if err := m.Validate(); err != nil {
 		return exportGeomKey{}, exportGeomAccessors{}, err
 	}
+	var mm *render3d.MorphMesh
 	if morph {
-		m.Positions = p.morph.Base.Positions
-		if len(p.morph.Base.Normals) == len(m.Positions) {
-			m.Normals = p.morph.Base.Normals
+		mm = partMorph(p)
+		m.Positions = mm.Base.Positions
+		if len(mm.Base.Normals) == len(m.Positions) {
+			m.Normals = mm.Base.Normals
 		}
 	}
 	colors, err := partColor0(p)
@@ -1494,7 +1496,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		hasColor0: len(colors) > 0,
 	}
 	if morph {
-		key.morphHash = hashMorphMesh(p.morph)
+		key.morphHash = hashMorphMesh(mm)
 	}
 	if key.hasColor0 {
 		key.colorHash = hashVec4Slice(colors)
@@ -1710,7 +1712,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 
 	acc := exportGeomAccessors{attrs: attrs, indices: idxAccPtr}
 	if morph {
-		acc.targets = e.exportMorphTargets(p.morph, n)
+		acc.targets = e.exportMorphTargets(mm, n)
 	}
 	e.geomCache[key] = acc
 	return key, acc, nil

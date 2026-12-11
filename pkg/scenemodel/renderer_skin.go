@@ -64,7 +64,7 @@ func (r *Renderer) poseSkinnedPart(pr *partRecord, writeGPU bool) (math3d.AABB, 
 	if !s.valid || morphChanged || !slices.Equal(s.joints, s.posed) {
 		srcMesh := &p.Mesh
 		if p.morph != nil {
-			s.morphPos, s.morphNrm = evalMorphMeshCPU(p.morph, d.morphWeights, s.morphPos, s.morphNrm)
+			s.morphPos, s.morphNrm = evalMorphMeshCPU(partMorph(p), d.morphWeights, s.morphPos, s.morphNrm)
 			morphed := p.Mesh
 			morphed.Positions = s.morphPos
 			if len(s.morphNrm) > 0 {

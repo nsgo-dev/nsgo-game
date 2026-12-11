@@ -487,6 +487,81 @@ func (d *Drawable) SetMorphTargets(pi int, targets []MorphTarget) error {
 	return nil
 }
 
+// MorphTargets returns part pi's morph targets in the form SetMorphTargets takes, so SetMorphTargets(pi, d.MorphTargets(pi)) keeps them: each target's name ("" when the model or SetMorphTargets left it unnamed, where MorphTargetNames shows the index), a copy of its position deltas, one per vertex of the part's base shape (zeros for a glTF target without POSITION), and a copy of its normal deltas or nil. The deltas add to the part's Mesh, less the default weights' deltas when the part comes from a glTF mesh whose mesh.weights are not zero. It returns nil when d is nil, pi is out of range, or the part has no targets.
+func (d *Drawable) MorphTargets(pi int) []MorphTarget {
+	if d == nil || pi < 0 || pi >= len(d.Parts) || d.Parts[pi].morph == nil {
+		return nil
+	}
+	p := &d.Parts[pi]
+	n := len(p.morph.Base.Positions)
+	out := make([]MorphTarget, len(p.morph.Targets))
+	for ti, t := range p.morph.Targets {
+		if ti < len(p.morphRawNames) {
+			out[ti].Name = p.morphRawNames[ti]
+		}
+		if len(t.Positions) == n {
+			out[ti].Positions = slices.Clone(t.Positions)
+		} else {
+			out[ti].Positions = make([]math3d.Vec3, n)
+		}
+		if len(t.Normals) != 0 {
+			out[ti].Normals = slices.Clone(t.Normals)
+		}
+	}
+	return out
+}
+
+// partMorph returns p's morph targets over the base shape p.Mesh holds now, so an edit to Mesh that keeps its vertex count, such as a scale or a reshape, is what Renderer draws, PosedMesh poses and ExportGLB writes, with the deltas unchanged. Mesh is the shape at the targets' initial weights: with all of them zero it is the base itself, and otherwise the base is Mesh less the weighted deltas, or p.morph's own base while Mesh still matches it. It returns p.morph as is when p has no targets or Mesh's vertex count differs from the base's.
+func partMorph(p *Part) *render3d.MorphMesh {
+	mm := p.morph
+	if mm == nil {
+		return nil
+	}
+	n := len(p.Mesh.Positions)
+	if n == 0 || len(mm.Base.Positions) != n || (len(p.Mesh.Normals) != 0 && len(p.Mesh.Normals) != n) {
+		return mm
+	}
+	if !anyNonZero(mm.Weights) {
+		if sameVec3s(p.Mesh.Positions, mm.Base.Positions) && sameVec3s(p.Mesh.Normals, mm.Base.Normals) {
+			return mm
+		}
+		out := *mm
+		out.Base = p.Mesh
+		return &out
+	}
+	pos, nrm := evalMorphMeshCPU(mm, mm.Weights, nil, nil)
+	if slices.Equal(pos, p.Mesh.Positions) && (len(p.Mesh.Normals) == 0 || slices.Equal(nrm, p.Mesh.Normals)) {
+		return mm
+	}
+	base := p.Mesh
+	base.Positions = slices.Clone(p.Mesh.Positions)
+	if len(base.Normals) == n {
+		base.Normals = slices.Clone(p.Mesh.Normals)
+	}
+	for ti, w := range mm.Weights {
+		if w == 0 || ti >= len(mm.Targets) {
+			continue
+		}
+		t := mm.Targets[ti]
+		for i, dp := range t.Positions {
+			base.Positions[i] = base.Positions[i].Sub(dp.Scale(w))
+		}
+		if len(base.Normals) == n {
+			for i, dn := range t.Normals {
+				base.Normals[i] = base.Normals[i].Sub(dn.Scale(w))
+			}
+		}
+	}
+	out := *mm
+	out.Base = base
+	return &out
+}
+
+// sameVec3s reports whether a and b are the same slice: equal length and, when not empty, the same first element.
+func sameVec3s(a, b []math3d.Vec3) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
 // Model records the parsed glTF document and the scene3d nodes Build created for one scene object that named ObjectDoc.Model.
 type Model struct {
 	// Doc is the parsed glTF document loaded for the object.

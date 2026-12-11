@@ -576,7 +576,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				}
 				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p}, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
 			} else if p.morph != nil {
-				meshSlot, err = r.acquireMorphMesh(d.Object, *p.morph, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
+				meshSlot, err = r.acquireMorphMesh(d.Object, *partMorph(p), d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
 			} else {
 				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
 				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil)
@@ -2431,7 +2431,7 @@ func (r *Renderer) syncMorphMeshes(writeGPU bool) {
 					}
 				}
 				if pr.morphExtraDirty && d != nil {
-					r.updateMorphAuxBuffers(sm, pr.part.morph, d.morphWeights, pr.part.VertexColors, &pr.part.Material)
+					r.updateMorphAuxBuffers(sm, partMorph(pr.part), d.morphWeights, pr.part.VertexColors, &pr.part.Material)
 					for li, ls := range pr.lodSlots {
 						if ls == pr.meshSlot || int(ls) >= len(r.meshes) || li >= len(pr.part.LODs) {
 							continue

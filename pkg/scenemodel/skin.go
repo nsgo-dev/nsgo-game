@@ -303,7 +303,7 @@ func (d *Drawable) posePart(pi int, joints []math3d.Mat4, sc *skinScratch) ([]ma
 	}
 	src := &p.Mesh
 	if p.morph != nil {
-		sc.morphPos, sc.morphNrm = evalMorphMeshCPU(p.morph, d.morphWeights, sc.morphPos, sc.morphNrm)
+		sc.morphPos, sc.morphNrm = evalMorphMeshCPU(partMorph(p), d.morphWeights, sc.morphPos, sc.morphNrm)
 		if len(sc.morphPos) == n {
 			morphed := p.Mesh
 			morphed.Positions = sc.morphPos
