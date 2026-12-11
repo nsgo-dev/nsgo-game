@@ -121,7 +121,7 @@ Jalankan contoh dengan `go tool nsgo dev ./examples/<name>` atau coba di [Playgr
 
 | `game` | Go | NSGo | Target build |
 | --- | --- | --- | --- |
-| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriks](../../docs/public/en/platforms.md)) |
+| `v0.5.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriks](../../docs/public/en/platforms.md)) |
 
 Konsol (Nintendo Switch, PlayStation, Xbox) di luar cakupan karena SDK terikat NDA dan membutuhkan toolchain C. Lihat [Platform Support](../../docs/public/en/platforms.md) dan [Building & Shipping](../../docs/public/en/shipping.md).
 

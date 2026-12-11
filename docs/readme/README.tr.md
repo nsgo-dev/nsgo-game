@@ -121,7 +121,7 @@ Yalnızca gereken paketleri `github.com/nsgo-dev/game/pkg/<name>` altından içe
 
 | `game` | Go | NSGo | Derleme hedefleri |
 | --- | --- | --- | --- |
-| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matris](../../docs/public/en/platforms.md)) |
+| `v0.5.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([matris](../../docs/public/en/platforms.md)) |
 
 Konsollar (Nintendo Switch, PlayStation, Xbox) NDA kapsamındaki SDK'lar ve C araç zincirleri nedeniyle kapsam dışıdır. Bkz. [Platform Support](../../docs/public/en/platforms.md) ve [Building & Shipping](../../docs/public/en/shipping.md).
 

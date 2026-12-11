@@ -121,7 +121,7 @@ Chạy ví dụ bằng `go tool nsgo dev ./examples/<name>` hoặc thử trên [
 
 | `game` | Go | NSGo | Nền tảng build |
 | --- | --- | --- | --- |
-| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([ma trận](../../docs/public/en/platforms.md)) |
+| `v0.5.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([ma trận](../../docs/public/en/platforms.md)) |
 
 Hệ máy console (Nintendo Switch, PlayStation, Xbox) nằm ngoài phạm vi do NDA và yêu cầu toolchain C. Xem [Platform Support](../../docs/public/en/platforms.md) và [Building & Shipping](../../docs/public/en/shipping.md).
 

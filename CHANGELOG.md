@@ -6,6 +6,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## [0.5.3] - 2026-12-11
+
+### Added
+
+- `game/anim3d`: bone maps name a `quadruped` profile (`QuadrupedBones`) or a custom one listed as `roles` with parents, `BuiltinBoneProfile` and `GuessProfileBoneMap` resolve and guess them, and `chains` retarget tails, wings and ears between chains of different bone counts, normalised by chain length (#3875).
+- `game/resource`, `game/scenemodel`, `game/render3d`: material files take a `heightMap` (`texture`, `scale`, `minLayers`, `maxLayers`) that `scenemodel.Renderer` shades as parallax occlusion mapping on lit surfaces, on the software GPU and hardware alike, through `Material.HeightTexture`, `Material.Height` and `render3d.ParallaxOcclusionWGSL` (#3872).
+- `game/scenemodel`: glTF collider nodes under a skin joint of a `body3d` object's model become per-bone hitboxes, kinematic trigger bodies in `Physics.Hitboxes` tagged with the joint's node path `<objectID>/<bone>` (`Model.NodeID`) that follow the animated joint every step, also when the object has a `collider3d` (`SyncHitboxes` between steps), listed by `sceneformat.Physics3DWorld.Hitboxes` (#3882).
+- `game/render3d`: per-material screen-invariant coplanar depth layering (`DepthLayer` in `[-MaxDepthLayer, MaxDepthLayer]` on `Material`, `MaterialUniforms`, `UnlitMaterial`, `PBRMaterial`, `PBRDrawUniform`, and `StaticPaletteSlot`, plus `ApplyDepthLayer`, `ClampDepthLayer`, `DepthLayerWGSL`, `static_palette_depth_layer`, and `static_palette_ior`) to eliminate Z-fighting between coplanar materials across built-in and `StaticMegaBatch` pipelines without shifting screen-space XY positions or splitting draw batches. Vertices in front of the near plane or past the far plane are left unbiased, so layered materials are near- and far-clipped exactly like unlayered ones.
+- `game/scenemodel`: `GLBAnimation.Events` writes a clip's timed events to the glTF animation's `extras.nsgo_events`, where `anim3d.ClipFromGLTF` reads them back (#3874).
+- `game/cutscene`: `SampleGLTFAnimation` exports the markers of signal tracks, nested cutscenes' included, as clip events instead of skipping the tracks (#3874).
+- `game/scenemodel`: `Drawable.MorphTargets` reads a part's morph targets back in the form `Drawable.SetMorphTargets` takes (#3881).
+- `game/scenemodel`: `ExportOptions.LODs` writes each coarser LOD level as an `_LOD<n>` sibling node with the same transform and skin, which `Build` reads back as the LOD chain (#3866).
+- `game/tooling/assetcheck`: `game check` warns about a coarser `_LOD<n>` sibling of a skinned node that is rigid or skinned to other joints, which is not drawn (#3866).
+- `game/sprite`: atlas frames carry `FlipX` and `FlipY`, read from a TexturePacker or Aseprite frame entry's `flipX` and `flipY`, so a mirrored direction can share another frame's rectangle; a sprite draws such a frame mirrored about its origin, with its pivot, collision polygons and named points, and its own `FlipX` and `FlipY` mirror on top; culling (`spatial.SpriteBounds`, `CullSprites`), hit testing (`scene.SpriteContains`, `Scene.HitTest`) and the `gamedebug` bounds overlay follow the frame's flip (#3871).
+- `game/resource`: a material's `toon` block takes `smoothness` for soft band edges, `threshold` for the N·L of the first band edge and `shadowColor` for the hue of the darkest band and cast shadows (#3878).
+- `game/sceneformat`: `materialOverlay: true` (scene version 4) keeps a model's or grid map's own glTF materials and textures and lays only the object's material file's shading, toon, outline and rim over them (#3878).
+
+### Changed
+
+- `game/sceneformat`: `BuildPhysics3D` leaves collider nodes under a skin joint out of the object's body shape and builds them as `Hitboxes` instead (#3882).
+- `game/scenemodel`: `ExportGLB` writes a morph target delta accessor whose non-zero deltas cover under a third of the vertices as a glTF sparse accessor, so face rigs export a fraction of their former size with the same deltas on re-import (#3886).
+
+### Fixed
+
+- `launcher`: opened from Finder, the Dock or a desktop launcher, the launcher now finds `go`, `git` and `gh` from the login shell's `PATH` and the standard install directories, so the SDK page lists installed and online versions instead of failing with `exec: "go": executable file not found in $PATH`.
+- `game/render3d/lightbake`: `UnwrapMesh` measures its tolerances against the mesh's mean edge length, so a millimetre-scale mesh unwraps to the same charts and layout as the same mesh at metre scale with `texelsPerUnit` scaled inversely, instead of a chart per triangle (#3887).
+- `game/scenemodel`: an edit to a part's `Mesh` that keeps its vertex count is the base its morph targets add to in `Renderer`, `Drawable.PosedMesh` and `ExportGLB`, which wrote the shape from before the edit (#3881). A `Renderer` uses such an edit to an unskinned part only when it is made before the part's first `Prepare`.
+- `game/scenemodel`: a skinned part's coarser `_LOD<n>` siblings and import sidecar `node` levels skinned to its joints with the same inverse bind matrices are used as LOD levels (`PartLOD.Skin`), and `Renderer` skins the level it draws, instead of drawing the full-detail mesh at every distance (#3866).
+- `game/scenemodel`: cast shadows on toon materials no longer draw a ring of the middle band around their edge or stripe lit surfaces, as a shadow now caps a light's band instead of darkening N·L before banding (#3878).
+- `game/scenemodel`: material outlines no longer draw rows of dashes across smooth surfaces of sculpted meshes with small folds (#3878).
+
+### Security
+
+- `deps`: `golang.org/x/net` is v0.64.0 and `golang.org/x/crypto` v0.60.0 in every module and in the go.mod of projects `game new` creates, fixing GO-2026-7051, excessive CPU use in IDNA processing reachable through `net/http` and WebTransport dialing.
+
 ## [0.5.2] - 2026-12-10
 
 ### Added

@@ -121,7 +121,7 @@ bunx skills add nsgo-dev/game
 
 | `game` | Go | NSGo | Целевые платформы |
 | --- | --- | --- | --- |
-| `v0.5.2` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([матрица](../../docs/public/en/platforms.md)) |
+| `v0.5.3` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([матрица](../../docs/public/en/platforms.md)) |
 
 Консоли (Nintendo Switch, PlayStation, Xbox) не поддерживаются из-за NDA и требований C-тулчейнов. См. [Platform Support](../../docs/public/en/platforms.md) и [Building & Shipping](../../docs/public/en/shipping.md).
 
