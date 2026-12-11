@@ -131,7 +131,7 @@ func pointOnSegment(px, py, ax, ay, bx, by float64) bool {
 	return px >= minX && px <= maxX && py >= minY && py <= maxY
 }
 
-// SpriteToLocal maps a layer-space point p into s's untrimmed frame coordinates (0..Width, 0..Height), inverting position, origin, scale, rotation, and flip. It returns false when s has zero scale or an empty frame.
+// SpriteToLocal maps a layer-space point p into s's untrimmed frame coordinates (0..Width, 0..Height), inverting position, origin, scale, rotation, and the sprite's and the frame's flips. It returns false when s has zero scale or an empty frame.
 func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 	if s == nil {
 		return core.Point{}, false
@@ -148,16 +148,24 @@ func SpriteToLocal(s *sprite.Sprite, p core.Point) (core.Point, bool) {
 		fh = float64(f.H)
 	}
 
+	// A frame's own flip mirrors the origin with the picture, and the sprite's flip mirrors on top of it, as sprite.Sprite.Transform does.
+	ox, oy := float64(s.OriginX), float64(s.OriginY)
+	if f.FlipX {
+		ox = fw - ox
+	}
+	if f.FlipY {
+		oy = fh - oy
+	}
 	sx, sy := float64(s.ScaleX), float64(s.ScaleY)
 	var tx, ty float64
-	if s.FlipX {
+	if s.FlipX != f.FlipX {
 		sx, tx = -sx, fw
 	}
-	if s.FlipY {
+	if s.FlipY != f.FlipY {
 		sy, ty = -sy, fh
 	}
-	u0 := float64(s.ScaleX) * (tx - float64(s.OriginX))
-	v0 := float64(s.ScaleY) * (ty - float64(s.OriginY))
+	u0 := float64(s.ScaleX) * (tx - ox)
+	v0 := float64(s.ScaleY) * (ty - oy)
 	sin, cos := 0.0, 1.0
 	if s.Rotation != 0 {
 		sin, cos = math.Sincos(float64(s.Rotation))

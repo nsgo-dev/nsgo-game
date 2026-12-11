@@ -905,3 +905,32 @@ func assertRect(t *testing.T, label string, op core.DrawOp, x, y, w, h float32) 
 		t.Fatalf("%s rect = (%v, %v, %v, %v), want (%v, %v, %v, %v)", label, op.X, op.Y, op.W, op.H, x, y, w, h)
 	}
 }
+
+func TestDrawBatchBoundsFollowsTheFramesFlip(t *testing.T) {
+	// A west-facing frame that draws an east-facing frame's pixels mirrored, its pivot (4, 24) off center.
+	walkW := sprite.Frame{Name: "walk_W", W: 10, H: 20, OffsetX: 2, OffsetY: 4, Width: 16, Height: 24, PivotX: 4, PivotY: 24, FlipX: true}
+	sp := sprite.NewSprite(walkW)
+	sp.X, sp.Y = 50, 60
+	batch := &sprite.Batch{Atlas: testSheet, Sprites: []*sprite.Sprite{&sp}}
+	dbg := gamedebug.New(gamedebug.Options{Visible: true})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.Canvas{TestID: "world", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) {
+			dbg.DrawBatchBounds(d, batch, core.RGB(0xF59E0B))
+		}}
+	})
+	var rects []core.DrawOp
+	for _, op := range app.Find("world").Ops {
+		if op.Kind == core.DrawRect {
+			rects = append(rects, op)
+		}
+	}
+	if len(rects) != 1 {
+		t.Fatalf("got %d rect ops, want 1: %+v", len(rects), rects)
+	}
+	// The untrimmed box mirrored about the pivot at (50, 60).
+	b := sp.Bounds()
+	if b.X != 38 || b.Y != 36 || b.W != 16 || b.H != 24 {
+		t.Fatalf("sprite bounds %+v, want (38, 36, 16, 24)", b)
+	}
+	assertRect(t, "walk_W", rects[0], b.X, b.Y, b.W, b.H)
+}

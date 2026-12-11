@@ -27,6 +27,12 @@ var mirroredWalk = []byte(`{
 			"shapes": [[{"x": 2, "y": 4}, {"x": 12, "y": 4}, {"x": 12, "y": 24}, {"x": 2, "y": 24}]],
 			"points": {"hand": {"x": 12, "y": 10}},
 			"flipX": true
+		},
+		"walk_S_0": {
+			"frame": {"x": 0, "y": 0, "w": 10, "h": 20}, "rotated": false, "trimmed": true,
+			"spriteSourceSize": {"x": 2, "y": 4, "w": 10, "h": 20}, "sourceSize": {"w": 16, "h": 24},
+			"pivot": {"x": 0.25, "y": 1}, "duration": 100,
+			"flipX": true, "flipY": true
 		}
 	},
 	"meta": {"frameTags": [
@@ -42,6 +48,9 @@ func TestLoadAtlasReadsPerFrameFlips(t *testing.T) {
 	}
 	if e, w := atlas.Frames["walk_E_0"], atlas.Frames["walk_W_0"]; e.FlipX || !w.FlipX || w.FlipY || w.Rect() != e.Rect() || w.PivotX != e.PivotX {
 		t.Fatalf("walk_E_0 %+v, walk_W_0 %+v: want the same stored picture, only walk_W_0 flipped on X", e, w)
+	}
+	if s := atlas.Frames["walk_S_0"]; !s.FlipX || !s.FlipY {
+		t.Fatalf("walk_S_0 %+v, want flipped on X and Y", s)
 	}
 	if f := atlas.Animations["walk_W"].Frame(); !f.FlipX {
 		t.Fatalf("walk_W plays %+v, want its flipped frame", f)

@@ -55,9 +55,7 @@ func (s Sprite) Origin() math2d.Vec2 { return math2d.Vec2{X: s.OriginX, Y: s.Ori
 // Scale returns the sprite's scale (ScaleX, ScaleY).
 func (s Sprite) Scale() math2d.Vec2 { return math2d.Vec2{X: s.ScaleX, Y: s.ScaleY} }
 
-// Transform returns the 2D affine transform taking a point of the untrimmed frame, as the atlas stores it, to the drawing:
-// mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, turned and moved to (X, Y).
-// A frame's own FlipX and FlipY mirror its origin along with its picture, and the sprite's FlipX and FlipY then mirror the picture alone.
+// Transform returns the 2D affine transform taking a point of the untrimmed frame, as the atlas stores it, to the drawing: mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, turned and moved to (X, Y). A frame's own FlipX and FlipY mirror its origin along with its picture, and the sprite's FlipX and FlipY then mirror the picture alone.
 func (s Sprite) Transform() math2d.Affine {
 	if s.Rotation == 0 && !s.mirrored() {
 		if s.OriginX == 0 && s.OriginY == 0 {

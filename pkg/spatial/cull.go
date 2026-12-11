@@ -19,9 +19,7 @@ func Intersects(a, b core.Bounds) bool {
 		a.Origin.Y+a.Size.Height > b.Origin.Y
 }
 
-// SpriteBounds computes the exact axis-aligned world-space bounding box of s's
-// drawn pixels, accounting for frame trim offsets, origin, scale, flip, and
-// rotation identically to sprite.Batch.Draw.
+// SpriteBounds computes the exact axis-aligned world-space bounding box of s's drawn pixels, accounting for frame trim offsets, origin, scale, the sprite's and the frame's flips, and rotation identically to sprite.Batch.Draw.
 //
 // It returns a zero core.Bounds when s is nil, has a zero-sized frame, or has
 // zero ScaleX or ScaleY.
@@ -34,16 +32,24 @@ func SpriteBounds(s *sprite.Sprite) core.Bounds {
 		return core.Bounds{}
 	}
 
+	// A frame's own flip mirrors the origin with the picture, and the sprite's flip mirrors on top of it, as sprite.Sprite.Transform does.
+	ox, oy := s.OriginX, s.OriginY
+	if f.FlipX {
+		ox = f.Width - ox
+	}
+	if f.FlipY {
+		oy = f.Height - oy
+	}
 	sx, sy := s.ScaleX, s.ScaleY
 	var tx, ty float32
-	if s.FlipX {
+	if s.FlipX != f.FlipX {
 		sx, tx = -sx, f.Width
 	}
-	if s.FlipY {
+	if s.FlipY != f.FlipY {
 		sy, ty = -sy, f.Height
 	}
-	u0 := float32(s.ScaleX * (tx - s.OriginX))
-	v0 := float32(s.ScaleY * (ty - s.OriginY))
+	u0 := float32(s.ScaleX * (tx - ox))
+	v0 := float32(s.ScaleY * (ty - oy))
 
 	if s.Rotation == 0 {
 		x0 := s.X + u0 + float32(sx*f.OffsetX)
