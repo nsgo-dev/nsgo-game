@@ -78,8 +78,16 @@ func (v View) Render(*core.Scope) core.Node {
 	return s
 }
 
-// plain is the chain of no effects, compiled on first use: a package variable's initializer would compile it in every program that imports the package.
-var plain = sync.OnceValue(func() *Chain { return MustCompile() })
+// plain is the chain of no effects, compiled on first use without a package-level initializer so binaries that only import postfx transitively do not retain Compile or the shader compiler.
+var (
+	plainOnce  sync.Once
+	plainChain *Chain
+)
+
+func plain() *Chain {
+	plainOnce.Do(func() { plainChain = MustCompile() })
+	return plainChain
+}
 
 // Clock returns a value that counts seconds on the platform's frame clock, from 0 up to period and from 0 again, for as long as cx's owner lasts: a uniform set to it animates an effect with no work per frame. A period of 0 or less is an hour. Choose a period after which the effect looks as it started, such as a whole number of its cycles, as the value jumps back to 0.
 func Clock(cx *core.Scope, period time.Duration) *core.AnimatedValue {
