@@ -41,7 +41,8 @@ jobs:
     name: CodeQL / ${{ matrix.language }}
     # Go is compiled for extraction, so it gets the larger machine; the actions language only reads the workflow files.
     runs-on: ${{ matrix.language == 'go' && 'ubuntu-24.04' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    # Extracting and analysing every Go module takes 24 to 29 minutes, so 30 minutes timed it out on main and pull requests alike.
+    timeout-minutes: 45
     permissions:
       contents: read
       security-events: write
