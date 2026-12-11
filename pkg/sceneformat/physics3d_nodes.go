@@ -46,11 +46,26 @@ type Physics3DWorld struct {
 	JointOrder []string
 	// Bindings lists every body and trigger binding in build order.
 	Bindings []Physics3DBinding
+	// Hitboxes lists, in build order, a body for each skin joint of an object's model with glTF collider nodes under it, for objects whose body3d keeps modelColliders on.
+	Hitboxes []Physics3DHitbox
+}
+
+// Physics3DHitbox is a body BuildPhysics3D made from the glTF collider nodes under one skin joint of an object's model, such as a capsule per limb named "<bone>-capsulecolonly". Those nodes leave the object's own body, which takes its shape from the model's other collider nodes or, with none, from collider3d's default. The body is a kinematic trigger: ray casts and overlap queries report it, but it never pushes the object's body or anything else. BuildPhysics3D places it where the joint rests; the caller moves it to the joint's animated world transform, as scenemodel.Physics does every step. Its shape is the nodes in the joint's frame, scaled as the joint and the object are when the world is built.
+type Physics3DHitbox struct {
+	// ObjectID is the scene object whose model holds the joint.
+	ObjectID string
+	// Joint is the joint's glTF node index in the object's model.
+	Joint int
+	// Bone is the joint's node name, or "#" and its node index when it has none or another joint of the object took the name. The body's Tag is ObjectID + "/" + Bone, the model node path scenemodel.Built.Node resolves.
+	Bone string
+	// Body is the registered kinematic trigger body in World.
+	Body *physics3d.Body
 }
 
 // BuildPhysics3D constructs a physics3d.World directly from the body3d, collider3d, trigger3d, and joint3d components of nodes, using each node's WorldTransform without requiring a 2D BuiltScene.
 // Each node in nodes.Objects is expected to store its *ObjectDoc in Node.UserData, as BuildNodes3D sets it.
 // When objectOrder is non-empty, objects are visited in that order; otherwise BuildPhysics3D walks nodes.Layers in sorted layer-name order (depth-first through node children) followed by any remaining nodes.Objects in sorted ID order.
+// Collider nodes under a skin joint of an object's model become Hitboxes instead of joining the object's body.
 // settings may be nil (using physics3d defaults and no named layers).
 // resolver may be nil unless components reference external .physics.yaml materials, glTF models, or *.terrain.yaml heightfields; when non-nil, it is checked for PhysicsMaterialResolver, ModelResolver, TerrainResolver, and FileResolver.
 func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSettings, resolver any) (*Physics3DWorld, error) {
@@ -126,6 +141,7 @@ func BuildPhysics3D(nodes *Nodes3D, objectOrder []string, settings *PhysicsSetti
 					TriggerComponent: triggerComp,
 				})
 			},
+			onHitbox: func(h Physics3DHitbox) { out.Hitboxes = append(out.Hitboxes, h) },
 		}
 		if err := buildObject3DInto(&col, o, world3D); err != nil {
 			return nil, err

@@ -37,6 +37,8 @@ type Physics struct {
 	Heightfields map[string]*physics3d.HeightfieldCollider
 	// Joints maps each scene object ID with an active joint3d component to its physics3d.Joint3D in World.
 	Joints map[string]physics3d.Joint3D
+	// Hitboxes maps the model node path "<objectID>/<bone>" of each skin joint with glTF collider nodes under it (sceneformat.Physics3DHitbox) to the kinematic trigger body in World that follows the joint. A ray cast or overlap query reports it with that path as the body's Tag.
+	Hitboxes map[string]*physics3d.Body
 	// BeforeStep, if set, is called before every step (including steps replayed by SeekTo) with the step's target simulation time (step * fixedStep on the fixed grid, or simTime + dt for off-grid Step calls), so the caller can pose animated (kinematic) nodes to where they should be at the end of that step, for example by seeking a cutscene timeline.
 	BeforeStep func(t time.Duration)
 
@@ -48,6 +50,13 @@ type Physics struct {
 	curStep     int64
 	onFixedGrid bool
 	checkpoints []physicsCheckpoint
+	hitboxes    []physicsHitbox
+}
+
+// physicsHitbox binds a hitbox body to the scene3d node of its joint.
+type physicsHitbox struct {
+	node *scene3d.Node
+	body *physics3d.Body
 }
 
 type physicsBodyBinding struct {
@@ -86,6 +95,8 @@ type physicsCheckpoint struct {
 // BuildPhysics builds the body3d/collider3d/trigger3d/joint3d components of the scene b was built from, plus b.CSGColliders and terrain heightfields, into a physics3d world whose dynamic and kinematic bodies drive b.Objects nodes.
 //
 // CSG colliders enter the world as static triangle meshes at their nodes' pose when BuildPhysics runs (it calls b.RefreshCSGColliders first). They do not follow their nodes afterwards, so a CSG object that moves while the world runs, such as one under a kinematic body or an animated parent, collides where it was when the world was built; build the world again, or give the moving part a collider3d with a kinematic body3d, to collide with it where it is.
+//
+// glTF collider nodes under a skin joint of a body3d object's model, such as a "<bone>-capsulecolonly" capsule per limb, become Hitboxes that follow their joints' animated world transforms (sceneformat.Physics3DHitbox), instead of a part of the object's body frozen in the bind pose.
 //
 // settings may be nil (using physics3d defaults, 1/60 s fixed step, and no named layers).
 // resolver may be nil; when non-nil it takes precedence for .physics.yaml materials, glTF models, and *.terrain.yaml heightfields, falling back to any terrains and ModelResolver (such as *Assets) retained on b.
@@ -163,18 +174,30 @@ func BuildPhysics(b *Built, settings *sceneformat.PhysicsSettings, resolver scen
 		})
 	}
 
+	hitboxes := make(map[string]*physics3d.Body, len(built3D.Hitboxes))
+	var hitboxNodes []physicsHitbox
+	for _, h := range built3D.Hitboxes {
+		hitboxes[h.Body.Tag] = h.Body
+		if m := b.Models[h.ObjectID]; m != nil && h.Joint < len(m.Nodes) && m.Nodes[h.Joint] != nil {
+			hitboxNodes = append(hitboxNodes, physicsHitbox{node: m.Nodes[h.Joint], body: h.Body})
+		}
+	}
+
 	p := &Physics{
 		World:        built3D.World,
 		Bodies:       built3D.Bodies,
 		TriMeshes:    built3D.TriMeshes,
 		Heightfields: built3D.Heightfields,
 		Joints:       built3D.Joints,
+		Hitboxes:     hitboxes,
+		hitboxes:     hitboxNodes,
 		built:        b,
 		fixedStep:    fixedStep,
 		bindings:     bindings,
 		jointOrder:   slices.Clone(built3D.JointOrder),
 		onFixedGrid:  true,
 	}
+	p.SyncHitboxes()
 	p.saveCheckpoint(0)
 	return p, nil
 }
@@ -270,9 +293,27 @@ func (p *Physics) stepOnce(dt, nextTime time.Duration) {
 		}
 	}
 
+	p.syncHitboxes()
 	p.World.Step(dt)
 	p.pruneBrokenJoints()
 	p.syncBodiesToNodes()
+}
+
+// SyncHitboxes moves every body in Hitboxes to its joint's current world transform, so ray casts and overlap queries made after posing the skeleton (with anim3d.Player.ApplyToNodes, Skin.ApplyPose or a cutscene) and before the next Step see the animated limbs. Step and SeekTo do it on every step, after BeforeStep.
+func (p *Physics) SyncHitboxes() {
+	if p == nil || p.World == nil || len(p.hitboxes) == 0 {
+		return
+	}
+	p.syncHitboxes()
+	p.World.SyncBroadphase()
+}
+
+func (p *Physics) syncHitboxes() {
+	for _, h := range p.hitboxes {
+		wt := h.node.WorldTransform()
+		h.body.Pos = physics3d.Vec3{X: wt.Pos.X, Y: wt.Pos.Y, Z: wt.Pos.Z}
+		h.body.Rot = normPhysicsQuat(wt.Rot)
+	}
 }
 
 func (p *Physics) pruneBrokenJoints() {

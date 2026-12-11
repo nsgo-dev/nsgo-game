@@ -200,7 +200,7 @@ func Body3DComponent() ComponentType {
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this body interacts with (empty falls back to collider3d.mask or all)."},
 			{Name: "material", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
 			{Name: "physicsMaterial", Kind: FieldString, Default: "", Doc: "Optional project-relative path to a shared .physics.yaml PhysicsMaterial resource."},
-			{Name: "modelColliders", Kind: FieldBool, Default: true, Doc: "When the object has no collider3d and its model has glTF collider nodes (such as -convcolonly), build the body's shape from those nodes; false keeps the default box."},
+			{Name: "modelColliders", Kind: FieldBool, Default: true, Doc: "When the object has no collider3d and its model has glTF collider nodes (such as -convcolonly), build the body's shape from those nodes; nodes under a skin joint instead become hitboxes that follow the joint (scenemodel.BuildPhysics). false keeps the default box and makes no hitboxes."},
 		},
 		Events: []Event{
 			{Name: "enter", Doc: "Emitted when kind is trigger and a matching body starts overlapping this body."},
@@ -1422,6 +1422,8 @@ type physics3DCollector struct {
 	getPhysicsMat func(string) (*resource.PhysicsMaterial, error)
 	assetCache    *physics3DAssetCache
 	onBody        func(kind string, body *physics3d.Body, isTrigger bool, triggerComp string)
+	// onHitbox, when set, receives a hitbox for each skin joint of an object's model with collider nodes under it, and those nodes leave the object's body; when nil they stay on it.
+	onHitbox func(Physics3DHitbox)
 }
 
 func (ps *PhysicsScene) buildObject3D(
@@ -1461,6 +1463,16 @@ func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 	if o == nil {
 		return nil
 	}
+	if err := buildObject3DBody(col, o, world); err != nil {
+		return err
+	}
+	if col.onHitbox == nil {
+		return nil
+	}
+	return modelHitboxes3D(col, o, world)
+}
+
+func buildObject3DBody(col *physics3DCollector, o *ObjectDoc, world math3d.Transform) error {
 	rawBody, hasBody := o.Components[Body3DComponentName]
 	rawCol, hasCol := o.Components[Collider3DComponentName]
 	rawTrig, hasTrig := o.Components[Trigger3DComponentName]
@@ -1575,7 +1587,7 @@ func buildObject3DInto(col *physics3DCollector, o *ObjectDoc, world math3d.Trans
 	var shape physics3d.Shape
 	fromModel := false
 	if !hasCol && hasBody && bodyResolved["modelColliders"].(bool) {
-		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, col.assetCache)
+		ms, ok, err := modelBodyShape3D(o, kind, sx, sy, sz, col.assetCache, col.onHitbox != nil)
 		if err != nil {
 			return err
 		}
@@ -2939,7 +2951,7 @@ func ExtractPhysicsDebug3DAtWithResolver(o *ObjectDoc, world math3d.Transform, r
 	cache := newPhysics3DAssetCache(resolver)
 	var out []PhysicsDebugShape3D
 	if _, hasCol := o.Components[Collider3DComponentName]; !hasCol && modelColliders {
-		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, cache); err == nil && ok {
+		if ms, ok, err := modelBodyShape3D(o, bodyKind, sx, sy, sz, cache, false); err == nil && ok {
 			if len(ms.ConcaveIndices) > 0 {
 				verts := make([]physics3d.Vec3, len(ms.ConcaveVertices))
 				for i, v := range ms.ConcaveVertices {

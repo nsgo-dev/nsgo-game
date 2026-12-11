@@ -302,6 +302,7 @@ gltf.ApplyMorphWeights(prim, weights, &morphed)
 
 - **过滤绘制节点**：`scenemodel.Build` 会自动跳过它们；在其他地方调用 `doc.DrawableNodes()`（或 `doc.SceneDrawableNodes(sceneIdx)` / `node.IsDrawable()`）即可排除 `-colonly` 和 `draw: false` 节点。
 - **在场景中使用**：使用该模型、带 `body3d` 且没有 `collider3d` 的场景对象会由这些节点得到形状，因此凸分解得到的多个 `-convcolonly` 凸包作为一个复合刚体一起运动（[详见](physics3d.md#在场景文件中编写物理)）。
+- **逐骨骼命中盒**：挂在蒙皮关节下的碰撞节点（例如每段肢体一个 `<bone>-capsulecolonly` 胶囊体）不并入该刚体。`scenemodel.BuildPhysics` 为每个这样的关节建一个运动学触发器刚体，在每次 `Step`（或 `SyncHitboxes`）时跟随关节的动画世界变换，列在 `Physics.Hitboxes` 中，标签为节点路径 `<objectID>/<bone>`，因此射线检测报告的是肢体绘制所在的位置，而不是绑定姿势中的位置。命中盒是触发器，不会推动角色自身的刚体。
 - **读取元数据或创建物理碰撞体**：调用 `doc.ColliderNodes()` / `gltf.ParseNodeCollider(node)` 读取原始标注，或直接传给 [`physics3d.World.AddGLTFColliders`](physics3d.md#gltfgridmap-与高度图碰撞体)。
 
 ## 往返校验示例模型

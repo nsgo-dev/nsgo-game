@@ -302,6 +302,7 @@ Suffix matching is case-insensitive and strips Blender's trailing duplicate numb
 
 - **Filter visual draws**: `scenemodel.Build` skips them for you; elsewhere call `doc.DrawableNodes()` (or `doc.SceneDrawableNodes(sceneIdx)` / `node.IsDrawable()`) so `-colonly` and `draw: false` nodes are excluded from rendering.
 - **Use them in a scene**: a scene object with this model, a `body3d` and no `collider3d` takes its shape from the nodes, so several `-convcolonly` hulls of a convex decomposition move as one compound body ([details](physics3d.md#authoring-in-scene-files)).
+- **Per-bone hitboxes**: collider nodes parented under a skin joint, such as a `<bone>-capsulecolonly` capsule per limb, stay out of that body. `scenemodel.BuildPhysics` makes one kinematic trigger body per such joint that follows the joint's animated world transform on every `Step` (or `SyncHitboxes`), listed in `Physics.Hitboxes` and tagged with the node path `<objectID>/<bone>`, so ray casts report the limb where it is drawn rather than in the bind pose. Being triggers, hitboxes never push the character's own body.
 - **Inspect or build physics colliders**: call `doc.ColliderNodes()` / `gltf.ParseNodeCollider(node)` for raw metadata, or pass `doc` directly to [`physics3d.World.AddGLTFColliders`](physics3d.md#gltf-gridmap-and-heightmap-colliders).
 
 ## Round-trip sample models

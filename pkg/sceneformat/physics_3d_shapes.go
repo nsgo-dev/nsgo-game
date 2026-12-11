@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"math"
 	"path"
+	"strconv"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
@@ -377,9 +378,37 @@ func walkGLTFObjectNodes(doc *gltf.Document, modelPath, modelNode string, visit 
 
 // modelColliderNodes returns the glTF collider nodes (gltf.ParseNodeCollider) among the nodes an object drawing doc shows, in walkGLTFObjectNodes order, each with its WorldMatrix set to its transform in the object's frame.
 func modelColliderNodes(doc *gltf.Document, modelPath, modelNode string) ([]gltf.NodeCollider, error) {
+	nodes, _, err := modelColliderNodesByJoint(doc, modelPath, modelNode, false)
+	return nodes, err
+}
+
+// jointColliders are the collider nodes whose nearest ancestor among the nodes an object draws is skin joint Joint: Rest is the joint's rest transform in the object's frame, and each node's WorldMatrix is its transform in the joint's frame.
+type jointColliders struct {
+	Joint int
+	Rest  math3d.Mat4
+	Nodes []gltf.NodeCollider
+}
+
+// modelColliderNodesByJoint is modelColliderNodes that, when byJoint is set, returns the collider nodes under a skin joint apart, grouped by their nearest joint ancestor in the order the joints are first met, instead of among the others.
+func modelColliderNodesByJoint(doc *gltf.Document, modelPath, modelNode string, byJoint bool) ([]gltf.NodeCollider, []jointColliders, error) {
 	var out []gltf.NodeCollider
+	var groups []jointColliders
 	var parseErr error
+	var isJoint map[int]bool
+	if byJoint {
+		isJoint = make(map[int]bool)
+		for _, sk := range doc.Skins {
+			for _, j := range sk.Joints {
+				isJoint[j] = true
+			}
+		}
+	}
+	walked := make(map[int]math3d.Mat4)
+	group := make(map[int]int)
 	err := walkGLTFObjectNodes(doc, modelPath, modelNode, func(ni int, m math3d.Mat4) {
+		if byJoint {
+			walked[ni] = m
+		}
 		info, ok, err := gltf.ParseNodeCollider(doc.Nodes[ni])
 		if err != nil {
 			if parseErr == nil {
@@ -387,19 +416,45 @@ func modelColliderNodes(doc *gltf.Document, modelPath, modelNode string) ([]gltf
 			}
 			return
 		}
-		if ok {
-			info.NodeIndex = ni
-			info.WorldMatrix = m
-			out = append(out, info)
+		if !ok {
+			return
 		}
+		info.NodeIndex = ni
+		info.WorldMatrix = m
+		if len(isJoint) > 0 {
+			// The nearest joint ancestor the object draws; walkGLTFObjectNodes visits it before its descendants.
+			for a := doc.Nodes[ni].Parent; a >= 0 && a < len(doc.Nodes); a = doc.Nodes[a].Parent {
+				rest, drawn := walked[a]
+				if !drawn {
+					break
+				}
+				if !isJoint[a] {
+					continue
+				}
+				inv, ok := rest.Inverse()
+				if !ok {
+					break
+				}
+				gi, seen := group[a]
+				if !seen {
+					gi = len(groups)
+					group[a] = gi
+					groups = append(groups, jointColliders{Joint: a, Rest: rest})
+				}
+				info.WorldMatrix = inv.Mul(m)
+				groups[gi].Nodes = append(groups[gi].Nodes, info)
+				return
+			}
+		}
+		out = append(out, info)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if parseErr != nil {
-		return nil, fmt.Errorf("model %q: %w", modelPath, parseErr)
+		return nil, nil, fmt.Errorf("model %q: %w", modelPath, parseErr)
 	}
-	return out, nil
+	return out, groups, nil
 }
 
 func gltfSceneRoots(doc *gltf.Document) []int {
@@ -643,8 +698,8 @@ func buildCompoundShape3D(o *ObjectDoc, compName string, entries []map[string]an
 	return physics3d.CompoundShape(children...), nil
 }
 
-// modelBodyShape3D builds the shape of a body whose object names a model with glTF collider nodes and no collider3d: the nodes an object drawing the model shows, in the object's frame and scaled by sx, sy and sz. Triangle-mesh nodes stay concave only for a static body. ok is false, with no error, when the object draws no model nodes (no model, or modelMesh), the resolver cannot load models, or the model has no collider nodes that make a shape.
-func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *physics3DAssetCache) (physics3d.GLTFBodyShape, bool, error) {
+// modelBodyShape3D builds the shape of a body whose object names a model with glTF collider nodes and no collider3d: the nodes an object drawing the model shows, in the object's frame and scaled by sx, sy and sz. Triangle-mesh nodes stay concave only for a static body. With skipJointNodes, the nodes under a skin joint that modelHitboxes3D makes hitboxes of are left out. ok is false, with no error, when the object draws no model nodes (no model, or modelMesh), the resolver cannot load models, or the model has no collider nodes that make a shape.
+func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *physics3DAssetCache, skipJointNodes bool) (physics3d.GLTFBodyShape, bool, error) {
 	if o.Model == "" || o.ModelMesh != "" || !cache.loadsModels() {
 		return physics3d.GLTFBodyShape{}, false, nil
 	}
@@ -652,14 +707,23 @@ func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *phys
 	if err != nil {
 		return physics3d.GLTFBodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
 	}
-	nodes, err := modelColliderNodes(doc, o.Model, o.ModelNode)
+	nodes, groups, err := modelColliderNodesByJoint(doc, o.Model, o.ModelNode, skipJointNodes)
 	if err != nil {
 		return physics3d.GLTFBodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+	}
+	scale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: sx, Y: sy, Z: sz})
+	for _, g := range groups {
+		if _, ok := jointHitboxFrame(scale, g); !ok {
+			// A joint whose scaled rest transform shears cannot carry a body; its nodes stay on the object's body as before.
+			for _, n := range g.Nodes {
+				n.WorldMatrix = g.Rest.Mul(n.WorldMatrix)
+				nodes = append(nodes, n)
+			}
+		}
 	}
 	if len(nodes) == 0 {
 		return physics3d.GLTFBodyShape{}, false, nil
 	}
-	scale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: sx, Y: sy, Z: sz})
 	for i := range nodes {
 		nodes[i].WorldMatrix = scale.Mul(nodes[i].WorldMatrix)
 	}
@@ -668,6 +732,112 @@ func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *phys
 		return physics3d.GLTFBodyShape{}, false, nil
 	}
 	return bs, true, nil
+}
+
+// jointHitboxFrame returns g's joint rest transform, scaled by the object's scale, as position, rotation and scale in the object's frame; ok is false when it shears.
+func jointHitboxFrame(scale math3d.Mat4, g jointColliders) (math3d.Transform, bool) {
+	pos, rot, s, ok := scale.Mul(g.Rest).Decompose()
+	if !ok {
+		return math3d.Transform{}, false
+	}
+	return math3d.Transform{Pos: pos, Rot: rot, Scale: s}, true
+}
+
+// modelHitboxes3D adds a hitbox for each skin joint of o's model with collider nodes under it, when o has a body3d with modelColliders on: one kinematic trigger body whose shape is those nodes in the joint's frame, scaled as the joint is at rest, placed where the joint rests. The caller moves it with the joint's animated world transform. A hitbox is a trigger so it never pushes the object's own body or anything else; ray casts and overlap queries still report it. Its Tag is "<objectID>/<joint name>", or "<objectID>/#<glTF node index>" for an unnamed joint or a name another joint of the object took, the node path scenemodel.Built.Node resolves.
+func modelHitboxes3D(col *physics3DCollector, o *ObjectDoc, world math3d.Transform) error {
+	rawBody, hasBody := o.Components[Body3DComponentName]
+	if !hasBody || o.Model == "" || o.ModelMesh != "" || !col.assetCache.loadsModels() {
+		return nil
+	}
+	bodyResolved, err := resolvePhysicsComponent(o.ID, Body3DComponentName, rawBody)
+	if err != nil {
+		return err
+	}
+	if !bodyResolved["modelColliders"].(bool) {
+		return nil
+	}
+	doc, err := col.assetCache.model(o.Model)
+	if err != nil {
+		return fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+	}
+	_, groups, err := modelColliderNodesByJoint(doc, o.Model, o.ModelNode, true)
+	if err != nil || len(groups) == 0 {
+		if err != nil {
+			return fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+		}
+		return nil
+	}
+	colResolved, _ := getBuiltinPhysicsReg().Resolve(Collider3DComponentName, nil)
+	if rawCol, hasCol := o.Components[Collider3DComponentName]; hasCol {
+		if colResolved, err = resolvePhysicsComponent(o.ID, Collider3DComponentName, rawCol); err != nil {
+			return err
+		}
+	}
+	layerMask, maskBits, err := resolveBodyAndColliderLayerMask3D(o.ID, colResolved, bodyResolved, col.layers)
+	if err != nil {
+		return err
+	}
+	sx, sy, sz := absScale3D(world.Scale)
+	scale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: sx, Y: sy, Z: sz})
+	objRot := world.Rot
+	if objRot.LenSq() < 1e-12 {
+		objRot = math3d.QuatIdentity()
+	} else {
+		objRot = objRot.Norm()
+	}
+	taken := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		frame, ok := jointHitboxFrame(scale, g)
+		if !ok {
+			continue
+		}
+		jointScale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), frame.Scale)
+		nodes := make([]gltf.NodeCollider, len(g.Nodes))
+		for i, n := range g.Nodes {
+			n.WorldMatrix = jointScale.Mul(n.WorldMatrix)
+			nodes[i] = n
+		}
+		shape, ok := physics3d.BuildGLTFBodyShape(doc, nodes, physics3d.GLTFBodyShapeOptions{ConcaveAsHull: true}).Shape()
+		if !ok {
+			continue
+		}
+		bone := doc.Nodes[g.Joint].Name
+		if bone == "" || taken[bone] {
+			bone = "#" + strconv.Itoa(g.Joint)
+		}
+		taken[bone] = true
+		pos := world.Pos.Add(objRot.RotateVec3(frame.Pos))
+		rot := objRot.Mul(frame.Rot).Norm()
+		b := physics3d.Body{
+			Shape:     shape,
+			Pos:       physics3d.Vec3{X: pos.X, Y: pos.Y, Z: pos.Z},
+			Rot:       physics3d.Quat{X: rot.X, Y: rot.Y, Z: rot.Z, W: rot.W},
+			Kinematic: true,
+			IsTrigger: true,
+			Tag:       o.ID + "/" + bone,
+			Layer:     layerMask,
+			Mask:      maskBits,
+		}
+		col.onHitbox(Physics3DHitbox{ObjectID: o.ID, Joint: g.Joint, Bone: bone, Body: col.world.AddBody(b)})
+	}
+	return nil
+}
+
+// absScale3D returns the absolute value of each axis of s, with a zero axis counted as 1, the scale 3D shapes are built with.
+func absScale3D(s math3d.Vec3) (sx, sy, sz float32) {
+	sx = float32(math.Abs(float64(s.X)))
+	sy = float32(math.Abs(float64(s.Y)))
+	sz = float32(math.Abs(float64(s.Z)))
+	if sx == 0 {
+		sx = 1
+	}
+	if sy == 0 {
+		sy = 1
+	}
+	if sz == 0 {
+		sz = 1
+	}
+	return sx, sy, sz
 }
 
 func buildTriMesh3D(o *ObjectDoc, compName string, resolved map[string]any, world math3d.Transform, cache *physics3DAssetCache) (*physics3d.TriMeshCollider, error) {
