@@ -46,7 +46,7 @@ func frame(f *bullets.Field, emitters []*bullets.Emitter, d *core.Drawing) {
 	for _, e := range emitters {
 		e.Update(step)
 	}
-	d.Ops = d.Ops[:0]
+	d.Reset()
 	f.Draw(d)
 }
 
@@ -78,7 +78,7 @@ func BenchmarkDraw5000(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		f.Draw(d)
 	}
 }

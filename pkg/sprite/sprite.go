@@ -57,15 +57,34 @@ func (s Sprite) Scale() math2d.Vec2 { return math2d.Vec2{X: s.ScaleX, Y: s.Scale
 
 // Transform returns the 2D affine transform taking a point of the untrimmed frame, as the atlas stores it, to the drawing: mirrored in the frame's box when flipped, moved so the origin is at (0, 0), scaled, turned and moved to (X, Y). A frame's own FlipX and FlipY mirror its origin along with its picture, and the sprite's FlipX and FlipY then mirror the picture alone.
 func (s Sprite) Transform() math2d.Affine {
-	if s.Rotation == 0 && !s.mirrored() {
-		if s.OriginX == 0 && s.OriginY == 0 {
-			return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
+	return s.transform()
+}
+
+func (s *Sprite) transform() math2d.Affine {
+	if !s.mirrored() {
+		if s.Rotation == 0 {
+			if s.OriginX == 0 && s.OriginY == 0 {
+				return math2d.Affine{A: s.ScaleX, D: s.ScaleY, Tx: s.X, Ty: s.Y}
+			}
+			return math2d.Affine{
+				A:  s.ScaleX,
+				D:  s.ScaleY,
+				Tx: s.ScaleX*(-s.OriginX) + s.X,
+				Ty: s.ScaleY*(-s.OriginY) + s.Y,
+			}
 		}
+		sn, cs := math.Sincos(float64(s.Rotation))
+		a := float32(cs * float64(s.ScaleX))
+		b := float32(sn * float64(s.ScaleX))
+		c := float32(-sn * float64(s.ScaleY))
+		d := float32(cs * float64(s.ScaleY))
 		return math2d.Affine{
-			A:  s.ScaleX,
-			D:  s.ScaleY,
-			Tx: s.ScaleX*(-s.OriginX) + s.X,
-			Ty: s.ScaleY*(-s.OriginY) + s.Y,
+			A:  a,
+			B:  b,
+			C:  c,
+			D:  d,
+			Tx: a*(-s.OriginX) + c*(-s.OriginY) + s.X,
+			Ty: b*(-s.OriginX) + d*(-s.OriginY) + s.Y,
 		}
 	}
 	w, h := s.Frame.Width, s.Frame.Height
@@ -230,7 +249,7 @@ func (b *Batch) Draw(d *core.Drawing) {
 			if len(b.sprites) == 0 {
 				b.lone, b.faded = s, faded
 			}
-			f := s.Frame
+			f := &s.Frame
 			// The zero Color is opaque white, which leaves a sprite at full opacity; a faded run carries each sprite's Alpha in its Color's alpha.
 			var c core.Color
 			if faded {
@@ -285,7 +304,7 @@ func (s *Sprite) effectActive() bool { return s.Effect != nil && s.Effect.Active
 
 // hidden reports whether the sprite draws nothing: an empty frame, no opacity, a zero scale, a tint with no alpha, which multiplies every pixel's alpha to 0, a mask with no area, a fully dissolved effect with no custom hook, or a NaN or infinite placement or alpha, which DrawAtlas would drop and DrawImageFrom would draw nowhere.
 func (s *Sprite) hidden() bool {
-	f := s.Frame
+	f := &s.Frame
 	if !(f.W > 0) || !(f.H > 0) || !(s.Alpha > 0) || s.ScaleX == 0 || s.ScaleY == 0 {
 		return true
 	}
@@ -322,7 +341,7 @@ func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
 			return core.AtlasTransform{}, false
 		}
 		sc := s.ScaleX
-		f := s.Frame
+		f := &s.Frame
 		if s.OriginX == 0 && s.OriginY == 0 && f.OffsetX == 0 && f.OffsetY == 0 {
 			return core.AtlasTransform{A: sc, D: sc, TX: s.X, TY: s.Y}, true
 		}
@@ -333,12 +352,12 @@ func (s *Sprite) atlasForm() (core.AtlasTransform, bool) {
 			TY: (sc*(-s.OriginY) + s.Y) + sc*f.OffsetY,
 		}, true
 	}
-	m := s.Transform()
+	m := s.transform()
 	// An even scale and a turn, unmirrored, is the matrix [c -s; s c].
 	if m.A != m.D || m.B != -m.C {
 		return core.AtlasTransform{}, false
 	}
-	f := s.Frame
+	f := &s.Frame
 	return core.AtlasTransform{A: m.A, B: m.B, C: -m.B, D: m.A, TX: m.Tx + m.A*f.OffsetX + m.C*f.OffsetY, TY: m.Ty + m.B*f.OffsetX + m.D*f.OffsetY}, true
 }
 
@@ -350,10 +369,10 @@ func (s *Sprite) draw(d *core.Drawing, img core.ImageSource) {
 }
 
 func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
-	f := s.Frame
+	f := &s.Frame
 	tinted := s.tinted()
 	masked := s.Mask != nil && s.Mask.state() == maskActive
-	m := s.Transform()
+	m := s.transform()
 
 	// Unturned and unmirrored, the frame's rectangle is only moved and scaled, and draws with no transform.
 	plain := m.B == 0 && m.C == 0 && m.A > 0 && m.D > 0

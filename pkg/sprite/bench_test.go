@@ -52,7 +52,7 @@ func BenchmarkBatchDraw1000(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		batch.Draw(&d)
 	}
 	if len(d.Ops) == 0 {
