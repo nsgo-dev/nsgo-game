@@ -60,6 +60,18 @@ toon:
 	}
 }
 
+// TestMaterialAcceptsBoundaryToonControls checks that the inclusive ends of toon.smoothness and toon.threshold, and a valid toon.shadowColor, parse.
+func TestMaterialAcceptsBoundaryToonControls(t *testing.T) {
+	for _, extra := range []string{
+		"toon:\n  smoothness: 0.5\n  threshold: -1\n",
+		"toon:\n  smoothness: 0\n  threshold: 0.999\n  shadowColor: \"#6a7fb0\"\n",
+	} {
+		if _, err := resource.Parse([]byte("type: material\nversion: 1\n" + extra)); err != nil {
+			t.Fatalf("Parse(%q) = %v, want nil", extra, err)
+		}
+	}
+}
+
 func TestMaterialMapsRejectUnknownAndBadPaths(t *testing.T) {
 	if _, err := resource.Parse([]byte("type: material\nversion: 1\nnormalMap:\n  texture: ../bad.png\n")); err == nil {
 		t.Fatal("expected invalid texture path")
@@ -94,6 +106,13 @@ func TestMaterialMapsRefuseNonFiniteControls(t *testing.T) {
 		{"negative emission strength", "emissiveMap:\n  texture: textures/e.png\n  strength: -1\n", "emissiveMap.strength"},
 		{"NaN toon bands", "toon:\n  bands: .nan\n", "toon.bands"},
 		{"toon rim above 1", "toon:\n  rim: 2\n", "toon.rim"},
+		{"NaN toon smoothness", "toon:\n  smoothness: .nan\n", "toon.smoothness"},
+		{"toon smoothness above 0.5", "toon:\n  smoothness: 0.6\n", "toon.smoothness"},
+		{"negative toon smoothness", "toon:\n  smoothness: -0.1\n", "toon.smoothness"},
+		{"toon threshold of 1", "toon:\n  threshold: 1\n", "toon.threshold"},
+		{"toon threshold below -1", "toon:\n  threshold: -1.5\n", "toon.threshold"},
+		{"NaN toon threshold", "toon:\n  threshold: .nan\n", "toon.threshold"},
+		{"invalid toon shadow color", "toon:\n  shadowColor: notacolor\n", "toon.shadowColor"},
 		{"infinite uv offset", "uv:\n  offset: [0, .inf]\n", "uv.offset[1]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

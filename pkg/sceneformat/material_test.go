@@ -621,3 +621,57 @@ func TestLocalMaterialHotReloadSyncsRimBacklightAndAnisotropy(t *testing.T) {
 		t.Fatalf("edited features unexpectedly cleared on v3: rim=%v bl=%v aniso=%v", edited.Material.Rim, edited.Material.Backlight, edited.Material.Anisotropy)
 	}
 }
+
+// TestLocalMaterialHotReloadMergesToonEdge checks that local copies do not share the toon threshold pointer with each other or the file, and that a reload updates toon.smoothness, toon.threshold and toon.shadowColor on each copy unless the object changed that field.
+func TestLocalMaterialHotReloadMergesToonEdge(t *testing.T) {
+	v1 := "type: material\nversion: 1\nshading: toon\ntoon:\n  bands: 3\n  smoothness: 0.1\n  threshold: 0.2\n  shadowColor: '#112233'\n"
+	v2 := "type: material\nversion: 1\nshading: toon\ntoon:\n  bands: 3\n  smoothness: 0.3\n  threshold: -0.4\n  shadowColor: '#6a7fb0'\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/cel.material.yaml": &fstest.MapFile{Data: []byte(v1)},
+	})
+	resolver := materialResolver{AtlasMap: caveResolver, Library: lib}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "ToonScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "edited", Material: "materials/cel.material.yaml", LocalMaterial: true},
+				{ID: "untouched", Material: "materials/cel.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	edited := built.Object("edited").Material
+	untouched := built.Object("untouched").Material
+	if edited.Toon.Threshold == nil || untouched.Toon.Threshold == nil {
+		t.Fatal("expected toon.threshold on local materials")
+	}
+	*edited.Toon.Threshold = 0.5
+	edited.Toon.ShadowColor = "#000000"
+	if !near(*untouched.Toon.Threshold, 0.2) {
+		t.Fatalf("untouched threshold = %v after editing another object, want 0.2 (shared pointer)", *untouched.Toon.Threshold)
+	}
+
+	if loaded, err := lib.Reload("materials/cel.material.yaml", []byte(v2)); !loaded || err != nil {
+		t.Fatalf("Reload: %v, %v", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if !near(untouched.Toon.Smoothness, 0.3) || untouched.Toon.Threshold == nil || !near(*untouched.Toon.Threshold, -0.4) || untouched.Toon.ShadowColor != "#6a7fb0" {
+		t.Errorf("untouched toon after reload = %+v (threshold %v), want smoothness 0.3, threshold -0.4, shadowColor #6a7fb0", untouched.Toon, untouched.Toon.Threshold)
+	}
+	if !near(edited.Toon.Smoothness, 0.3) {
+		t.Errorf("edited smoothness = %v, want 0.3 from the file", edited.Toon.Smoothness)
+	}
+	if edited.Toon.Threshold == nil || !near(*edited.Toon.Threshold, 0.5) {
+		t.Errorf("edited threshold = %v, want 0.5 (locally modified)", edited.Toon.Threshold)
+	}
+	if edited.Toon.ShadowColor != "#000000" {
+		t.Errorf("edited shadowColor = %q, want #000000 (locally modified)", edited.Toon.ShadowColor)
+	}
+}
