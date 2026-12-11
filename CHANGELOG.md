@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## [0.5.4] - 2026-12-11
+
+### Added
+
+- `game/scenemodel`: `ExportGLB` writes `KHR_materials_clearcoat` and `KHR_materials_ior`, and reports each material setting glTF cannot carry (toon, outline, rim, backlight, anisotropy, parallax, triplanar, alpha hash, blend, culling and depth overrides) as a `material_property` skip (#3902).
+- `resource`, `scenemodel`: material files take `sheen` (`color`, `strength`, `roughness`) and `subsurface` (`amount`, `color`, `radius`), which `scenemodel.Renderer` shades as a Charlie sheen layer and as diffuse transmission or wrapped scattering (#3903).
+- `gltf`, `scenemodel`: `KHR_materials_sheen`, `KHR_materials_diffuse_transmission` and `KHR_materials_volume` load into `gltf.Material` and become a part's `Sheen` and `Subsurface`; `scenemodel.ExportGLB` writes sheen and a thin subsurface back and reports a solid subsurface as a dropped `material_property` (#3903).
+- `render3d`: `SheenFeature`, `SubsurfaceFeature`, `MaterialLobeUniform`, `PBRMaterial.Sheen` and `Subsurface`, and `_lobes` variants of the feature shading WGSL (#3903).
+
+### Changed
+
+- Upgrade `github.com/nsgo-dev/nsgo` to `v0.6.0` across the root module, `tools`, all example games, all project templates (raising the template and editor Go minimum to `1.27.5`), and the embedded operator console bundle, aligning the prebuilt Android runtime (`Protocol.EVENT_TOUCH = 49`) with Go's `driver.EventTouch`.
+- `editor`: `DefaultMinGoVersion` is `1.27.5`, the Go floor NSGo `v0.6.0` requires (#3913).
+- `render3d`: `MaterialFeaturesWGSL` and `ClusteredFeaturesWGSL` declare the `_lobes` shading functions, and the existing feature functions call them with sheen and subsurface off; their signatures and output are unchanged (#3903).
+
+### Fixed
+
+- `pkg/online/admin/console`: rebuild the embedded operator console bundle against `golang.org/x/net` v0.64.0 so `consolebuild -check` matches the module dependencies.
+- `game/postfx`: initialize the pass-through `plain` chain inside a function with `sync.Once` instead of a package-level `sync.OnceValue` so binaries that import `postfx` transitively without calling `Compile` (such as 2D games importing `pkg/a11y`) dead-code eliminate the shader compiler (~2.3 MiB raw / ~504 KiB gzipped in WebAssembly).
+- `game/sprite`: avoid per-sprite `Frame` and `Sprite` value copies in `Batch.Draw`, and reset `core.Drawing` atlas buffers between iterations in sprite, bullet, and tilemap benchmarks.
+- `jsonschema/schemadocs`: the render3d `DepthLayer` fields of `Material`, `PBRMaterial`, `UnlitMaterial`, `PBRDrawUniform` and `StaticPaletteSlot` carry their descriptions in the bundled schema docs (#3905).
+
 ## [0.5.3] - 2026-12-11
 
 ### Added
