@@ -33,13 +33,54 @@ const (
 	DetailOverlay
 )
 
-// HeightFeature describes parallax height mapping.
+// HeightFeature describes parallax occlusion mapping: Texture holds the height in red, 1 (white) at the surface and 0 (black) at the deepest point; Scale is that depth in texture repeats; MinLayers and MaxLayers are the depth steps the view ray is marched in head on and at grazing angles. [ParallaxOcclusionWGSL] shades it.
 type HeightFeature struct {
 	Texture              *GPUTexture
 	Sampler              *GPUSampler
 	Scale                float32
 	MinLayers, MaxLayers uint32
 }
+
+// Parallax layer counts for a [HeightFeature] that has no reason to choose its own.
+const (
+	DefaultHeightMinLayers uint32 = 8
+	DefaultHeightMaxLayers uint32 = 32
+)
+
+// ParallaxOcclusionWGSL declares parallax_occlusion_uv(uv, view_ts, scale, min_layers, max_layers), which shades a [HeightFeature]: it marches the view ray through the height field and returns uv shifted to where the ray meets it, for every other texture lookup of the fragment to use. view_ts is the direction from the surface to the eye in tangent space, x along increasing U, y along increasing V and z along the normal; head on the ray takes min_layers steps and at grazing angles max_layers. A zero scale or a view from behind the surface returns uv unchanged. The including shader declares fn parallax_height(uv: vec2<f32>) -> f32 returning the height at uv, sampling with textureSampleLevel, since the march runs in non-uniform control flow.
+const ParallaxOcclusionWGSL = `
+fn parallax_occlusion_uv(uv: vec2<f32>, view_ts: vec3<f32>, scale: f32, min_layers: f32, max_layers: f32) -> vec2<f32> {
+	let len2 = dot(view_ts, view_ts);
+	if (!(scale > 0.0) || !(len2 > 1e-12) || view_ts.z <= 0.0) {
+		return uv;
+	}
+	let v = view_ts / sqrt(len2);
+	let steps = u32(clamp(round(mix(max_layers, min_layers, v.z)), 1.0, 256.0));
+	let layer_depth = 1.0 / f32(steps);
+	// Grazing rays are limited to a slope of 8 so the shift stays within a few depths of the relief.
+	let delta = v.xy / max(v.z, 0.125) * scale * layer_depth;
+	var cur_uv = uv;
+	var cur_depth = 1.0 - parallax_height(cur_uv);
+	var layer = 0.0;
+	var prev_uv = uv;
+	var prev_gap = cur_depth;
+	for (var i = 0u; i < steps; i = i + 1u) {
+		if (layer >= cur_depth) {
+			break;
+		}
+		prev_uv = cur_uv;
+		prev_gap = cur_depth - layer;
+		cur_uv = cur_uv - delta;
+		cur_depth = 1.0 - parallax_height(cur_uv);
+		layer = layer + layer_depth;
+	}
+	let gap = cur_depth - layer;
+	if (gap >= 0.0 || prev_gap - gap <= 1e-6) {
+		return cur_uv;
+	}
+	return mix(cur_uv, prev_uv, gap / (gap - prev_gap));
+}
+`
 
 // DistanceFadeMode controls alpha or dither distance fading.
 type DistanceFadeMode uint8

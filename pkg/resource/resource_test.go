@@ -22,6 +22,7 @@ func TestMain(m *testing.M) { nsgotest.Main(m) }
 var testdataKinds = map[string]resource.Kind{
 	"stone.material.yaml":          resource.KindMaterial,
 	"features.material.yaml":       resource.KindMaterial,
+	"parallax.material.yaml":       resource.KindMaterial,
 	"jump.curve.yaml":              resource.KindCurve,
 	"sunset.gradient.yaml":         resource.KindGradient,
 	"torch_flicker.animation.yaml": resource.KindAnimation,

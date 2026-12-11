@@ -164,6 +164,10 @@ type Material struct {
 	TransmissionTexture *Texture
 	// NormalScale scales the normal map's X and Y, as glTF's normalTexture.scale; it is 0 when NormalTexture is nil.
 	NormalScale float32
+	// HeightTexture is the parallax height map, height in red (white at the surface, black deepest), or nil for none. Like NormalTexture it gives each part with UVs tangents at Build, and Renderer's lit shading shifts every texture lookup of a part along the view ray by parallax occlusion mapping (render3d.ParallaxOcclusionWGSL) at Height's Scale and layer counts. Unlit, toon, transmissive, lightmapped and triplanar parts, terrain and the path tracer ignore it.
+	HeightTexture *Texture
+	// Height holds the depth (Scale, in repeats of the textures it shifts) and the MinLayers and MaxLayers steps HeightTexture is shaded with; a zero Scale disables parallax, and zero layer counts take render3d.DefaultHeightMinLayers and DefaultHeightMaxLayers. Texture and Sampler are not used by Renderer.
+	Height render3d.HeightFeature
 	// OcclusionStrength blends the occlusion map in from 0 (none) to 1 (full), as glTF's occlusionTexture.strength; it is 0 when OcclusionTexture is nil.
 	OcclusionStrength float32
 	// AlphaMode says how the base color's alpha is used: ignored, a cutout at AlphaCutoff, or blended over what is behind.
@@ -1428,7 +1432,7 @@ func subdivideLevels(o *sceneformat.ObjectDoc) int {
 
 // shapeTangents returns mesh, the geometry of the primitive shape name at subdivision levels, with the tangents mat's normal map needs, building them once per shape, and whether it has them.
 func (b *builder) shapeTangents(name string, levels int, mesh render3d.Mesh, mat *Material) (render3d.Mesh, bool, error) {
-	if mat.NormalTexture == nil {
+	if !needsTangents(mat) {
 		return mesh, false, nil
 	}
 	key := shapeKey{name: name, levels: levels, tangents: true}
@@ -2996,6 +3000,15 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		if rm.NormalMap.Scale != nil {
 			m.NormalScale = *rm.NormalMap.Scale
 		}
+	}
+	if rm.HeightMap != nil {
+		tex, err := b.fileTexture(rm.HeightMap.Texture, opts, mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("heightMap %q: %w", rm.HeightMap.Texture, err)
+		}
+		m.HeightTexture = tex
+		minLayers, maxLayers := rm.HeightMap.EffectiveLayers()
+		m.Height = render3d.HeightFeature{Scale: rm.HeightMap.EffectiveScale(), MinLayers: uint32(minLayers), MaxLayers: uint32(maxLayers)}
 	}
 	if rm.ORMMap != "" {
 		tex, err := b.fileTexture(rm.ORMMap, opts, mips, explicitFilter)

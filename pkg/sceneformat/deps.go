@@ -404,6 +404,9 @@ func collectMaterialImageDeps(mat *resource.Material, add func(kind, p string)) 
 	if mat.EmissiveMap != nil && mat.EmissiveMap.Texture != "" {
 		add(DependencyImage, mat.EmissiveMap.Texture)
 	}
+	if mat.HeightMap != nil && mat.HeightMap.Texture != "" {
+		add(DependencyImage, mat.HeightMap.Texture)
+	}
 	for _, tex := range mat.Params.Textures {
 		if tex != "" {
 			add(DependencyImage, tex)

@@ -14,6 +14,8 @@ import (
 
 // Normal maps on Renderer's lit path (#3213). A part whose material has a NormalTexture and whose mesh has UVs gets one tangent per vertex at Build; Renderer uploads them as a second vertex buffer and draws the part with a pipeline variant that binds the normal map next to the PBR maps and perturbs the shading normal with the interpolated tangent frame. The frame comes from vertex data only, never from dpdx/dpdy: on NSGo's software GPU derivatives are always zero. Parts without a normal map keep their meshes, pipelines and bind groups exactly as before.
 
+// Parallax height maps (#3872) ride on the same pipelines: they need the same tangent frame, so a part with a HeightTexture draws normal-mapped, with r.white and a zero normal scale standing in for a missing normal map and r.white (height 1, no relief) for a missing height map. The fragment stage marches the view ray through the height field (render3d.ParallaxOcclusionWGSL) before any texture lookup, and every lookup, the normal map's included, reads the shifted UVs.
+
 // normalMapPipelineBit is set in the render3d.DrawItem PipelineID of a part Renderer draws with its normal map; the bits below it are DrawPipeline's (bits 0-2, 4-6) and mirroredPipeline (bit 3).
 const normalMapPipelineBit uint32 = 128
 
@@ -26,7 +28,7 @@ const coloredNormalMapTangentLocation = 4
 // normalMapTangentStride is the byte size of one tangent, a vec4 whose W is the handedness.
 const normalMapTangentStride = 16
 
-// normalMapParamsSize is the byte size of the normal-mapped material uniform: the normal scale in X, the rest reserved.
+// normalMapParamsSize is the byte size of the normal-mapped material uniform: the normal scale, the parallax depth and its minimum and maximum layer counts.
 const normalMapParamsSize = 16
 
 // effectiveNormalScale returns s when it is finite and non-zero, or 0 otherwise, so NaN, Inf, -0 and 0 all disable normal perturbation safely.
@@ -37,9 +39,40 @@ func effectiveNormalScale(s float32) float32 {
 	return s
 }
 
+// effectiveHeightScale returns mat's parallax depth when Renderer draws its height map, or 0 otherwise.
+func effectiveHeightScale(mat *Material) float32 {
+	s := mat.Height.Scale
+	if mat.HeightTexture == nil || math.IsNaN(float64(s)) || math.IsInf(float64(s), 0) || s <= 0 {
+		return 0
+	}
+	return s
+}
+
+// heightLayers returns the layer counts mat's height map is marched with, the defaults standing in for zeros and the maximum raised to the minimum.
+func heightLayers(mat *Material) (minLayers, maxLayers uint32) {
+	minLayers, maxLayers = mat.Height.MinLayers, mat.Height.MaxLayers
+	if minLayers == 0 {
+		minLayers = render3d.DefaultHeightMinLayers
+	}
+	if maxLayers == 0 {
+		maxLayers = render3d.DefaultHeightMaxLayers
+	}
+	return min(minLayers, 256), min(max(maxLayers, minLayers), 256)
+}
+
+// needsTangents reports whether mat samples a map in tangent space, a normal map or a height map, so its parts with UVs get tangents.
+func needsTangents(mat *Material) bool {
+	return mat.NormalTexture != nil || mat.HeightTexture != nil
+}
+
+// shadesNormalMap reports whether Renderer draws mat on the normal-mapped pipelines: it is lit and has a normal map at a finite non-zero scale or a height map at a positive depth.
+func shadesNormalMap(mat *Material) bool {
+	return !mat.Unlit && (mat.NormalTexture != nil && effectiveNormalScale(mat.NormalScale) != 0 || effectiveHeightScale(mat) != 0)
+}
+
 // withNormalMapTangents returns m with the tangents mat's normal map is shaded with, and whether it has them: tangents as written when there is one per position (a glTF primitive's TANGENT), generated from m's positions, normals and UVs otherwise. m comes back as it is when mat has no normal map or m has no UVs; that part draws unperturbed.
 func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4) (render3d.Mesh, bool, error) {
-	if mat.NormalTexture == nil || len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
+	if !needsTangents(mat) || len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
 		return m, false, nil
 	}
 	if len(written) == len(m.Positions) && len(m.Normals) == len(m.Positions) {
@@ -57,9 +90,9 @@ func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 	return m, true, nil
 }
 
-// drawsNormalMap reports whether Renderer draws p with its material's normal map: it is lit, has a normal map at a finite non-zero scale, and p's mesh has tangents.
+// drawsNormalMap reports whether Renderer draws p with its material's normal or height map: shadesNormalMap, and p's mesh has tangents.
 func drawsNormalMap(p *Part) bool {
-	return !p.Material.Unlit && p.Material.NormalTexture != nil && effectiveNormalScale(p.Material.NormalScale) != 0 && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
+	return shadesNormalMap(&p.Material) && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
 }
 
 // drawsVertexColors reports whether Renderer draws p with its glTF COLOR_0 or envelope-skinned vertex colors: it has VertexColors, is not transmissive (the transmissive shader reads the plain vertex layout, so glass draws without vertex colors) and has no custom Shader (render3d.CustomMaterial reads the plain vertex layout too).
@@ -88,13 +121,19 @@ var normalMapWGSLEdits = []struct{ old, new string }{
 		`@group(3) @binding(7) var emissive_samp: sampler;
 
 struct NormalMapParams {
-	params: vec4<f32>, // x=normal scale
+	params: vec4<f32>, // x=normal scale, y=parallax depth, z=min layers, w=max layers
 }
 
 @group(3) @binding(8) var normal_tex: texture_2d<f32>;
 @group(3) @binding(9) var normal_samp: sampler;
 @group(3) @binding(10) var<uniform> normal_map: NormalMapParams;
-`,
+@group(3) @binding(11) var height_tex: texture_2d<f32>;
+@group(3) @binding(12) var height_samp: sampler;
+
+fn parallax_height(uv: vec2<f32>) -> f32 {
+	return textureSampleLevel(height_tex, height_samp, uv, 0.0).r;
+}
+` + render3d.ParallaxOcclusionWGSL,
 	},
 	{
 		"\t@location(2) uv: vec2<f32>,\n}\n\nstruct VertexOut {",
@@ -118,6 +157,27 @@ struct NormalMapParams {
 `,
 	},
 	{
+		"\tlet texel = sample_base_color(in.uv, in.local_pos, in.local_normal);\n",
+		`	// Parallax occlusion: march the view ray through the height map in the vertex tangent frame and read every texture at the UVs where it meets the relief. Triplanar parts skip it.
+	var p_uv = in.uv;
+	if (normal_map.params.y > 0.0 && (pbr_draw.visibility.y & 131072u) == 0u && dot(in.world_normal, in.world_normal) > 1e-12) {
+		var pn = normalize(in.world_normal);
+		if (pbr_draw.pbr_params.w > 0.5 && !front_facing) {
+			pn = -pn;
+		}
+		let pt = in.world_tangent.xyz - pn * dot(pn, in.world_tangent.xyz);
+		if (dot(pt, pt) > 1e-12) {
+			let ptn = normalize(pt);
+			// world_tangent.w points cross(N, T) up the image, against increasing V.
+			let pbv = cross(normalize(in.world_normal), ptn) * select(-1.0, 1.0, in.world_tangent.w < 0.0);
+			let pv = camera.eye.xyz - in.world_pos * camera.eye.w;
+			p_uv = parallax_occlusion_uv(in.uv, vec3<f32>(dot(pv, ptn), dot(pv, pbv), dot(pv, pn)), normal_map.params.y, normal_map.params.z, normal_map.params.w);
+		}
+	}
+	let texel = sample_base_color(p_uv, in.local_pos, in.local_normal);
+`,
+	},
+	{
 		"\tlet emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);\n",
 		`	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
 	var normal_texel: vec4<f32>;
@@ -134,7 +194,7 @@ struct NormalMapParams {
 		normal_texel_y = textureSample(normal_tex, normal_samp, n_uv_y);
 		normal_texel_z = textureSample(normal_tex, normal_samp, n_uv_z);
 	} else {
-		normal_texel = textureSample(normal_tex, normal_samp, in.uv);
+		normal_texel = textureSample(normal_tex, normal_samp, p_uv);
 	}
 `,
 	},
@@ -215,6 +275,12 @@ func normalMappedColoredWGSL(src string) (string, error) {
 func applyNormalMapWGSLEdits(src string, colored bool) (string, error) {
 	for i, e := range normalMapWGSLEdits {
 		old, repl := e.old, e.new
+		if i == 5 {
+			// The rest of the fragment stage reads its maps at the parallax-shifted UVs too.
+			src = strings.ReplaceAll(src, "(in.uv, in.local_pos, in.local_normal)", "(p_uv, in.local_pos, in.local_normal)")
+			old = strings.ReplaceAll(old, "in.uv", "p_uv")
+			repl = strings.ReplaceAll(repl, "in.uv", "p_uv")
+		}
 		if colored {
 			switch i {
 			case 1:
@@ -247,10 +313,23 @@ func normalMapTangentLayout() gpu.VertexBufferLayout {
 	return normalMapTangentLayoutAt(normalMapTangentLocation)
 }
 
-// createNormalMapLayout creates the BaseColorGroup layout of the normal-mapped pipelines: the PBR material textures and samplers (bindings 0-7), the normal map and its sampler (8-9), and the normal map uniform (10).
+// createNormalMapLayout creates the BaseColorGroup layout of the normal-mapped pipelines: the PBR material textures and samplers (bindings 0-7), the normal map and its sampler (8-9), the normal map uniform (10), and the height map and its sampler (11-12).
 func (r *Renderer) createNormalMapLayout(label string) error {
+	var err error
+	r.normalTexLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label:   label + ".normalmap",
+		Entries: normalMapLayoutEntries(false),
+	})
+	if err != nil {
+		return fmt.Errorf("scenemodel: normal map layout: %w", err)
+	}
+	return nil
+}
+
+// normalMapLayoutEntries returns the BaseColorGroup layout entries of the normal-mapped pipelines, with the feature uniform at binding 13 when features is set.
+func normalMapLayoutEntries(features bool) []gpu.BindGroupLayoutEntry {
 	baseCount := uint32(2 * (1 + materialMapCount))
-	entries := make([]gpu.BindGroupLayoutEntry, 0, baseCount+3)
+	entries := make([]gpu.BindGroupLayoutEntry, 0, baseCount+6)
 	for b := uint32(0); b < baseCount; b += 2 {
 		entries = append(entries,
 			gpu.BindGroupLayoutEntry{Binding: b, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
@@ -260,16 +339,37 @@ func (r *Renderer) createNormalMapLayout(label string) error {
 		gpu.BindGroupLayoutEntry{Binding: baseCount, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 		gpu.BindGroupLayoutEntry{Binding: baseCount + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 		gpu.BindGroupLayoutEntry{Binding: baseCount + 2, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+		gpu.BindGroupLayoutEntry{Binding: baseCount + 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+		gpu.BindGroupLayoutEntry{Binding: baseCount + 4, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 	)
-	var err error
-	r.normalTexLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
-		Label:   label + ".normalmap",
-		Entries: entries,
-	})
-	if err != nil {
-		return fmt.Errorf("scenemodel: normal map layout: %w", err)
+	if features {
+		entries = append(entries, gpu.BindGroupLayoutEntry{Binding: baseCount + 5, Visibility: gpu.StageFragment, Type: gpu.BindingUniform})
 	}
-	return nil
+	return entries
+}
+
+// normalMapEntries returns the bind group entries of sm's normal map, its uniform and its height map (bindings 8-12), with r.white and r.defaultSampler standing in for a missing normal or height map.
+func (r *Renderer) normalMapEntries(nm *materialNormalMap) []gpu.BindGroupEntry {
+	baseCount := uint32(2 * (1 + materialMapCount))
+	tex := func(st *sharedTexture, ss *sharedSampler) (*gpu.Texture, *gpu.Sampler) {
+		t, s := r.white, r.defaultSampler
+		if st != nil {
+			t = st.gpu
+		}
+		if ss != nil {
+			s = ss.gpu
+		}
+		return t.Texture(), s.Sampler()
+	}
+	nt, ns := tex(nm.tex, nm.sampler)
+	ht, hs := tex(nm.heightTex, nm.heightSampler)
+	return []gpu.BindGroupEntry{
+		{Binding: baseCount, Texture: nt},
+		{Binding: baseCount + 1, Sampler: ns},
+		{Binding: baseCount + 2, Buffer: nm.params, Size: normalMapParamsSize},
+		{Binding: baseCount + 3, Texture: ht},
+		{Binding: baseCount + 4, Sampler: hs},
+	}
 }
 
 // compileNormalMapShader compiles the normal-mapped variant of the lit scene shader src, vertex-colored when colored is set, as its lit decal variant when the renderer has lit decals.
@@ -379,54 +479,65 @@ func (r *Renderer) releaseTangents(sm *sharedMesh) {
 	sm.tangents = nil
 }
 
-// materialNormalMap is what a sharedMaterial drawn with its normal map holds besides its plain material group: the linear normal map texture, its sampler, the normal scale uniform and the normal-mapped BaseColorGroup.
+// materialNormalMap is what a sharedMaterial drawn with its normal or height map holds besides its plain material group: the linear normal map texture and its sampler (nil without a normal map), the linear height map texture and its sampler (nil without a height map), the uniform of their scales and the normal-mapped BaseColorGroup.
 type materialNormalMap struct {
-	tex     *sharedTexture
-	sampler *sharedSampler
-	params  *gpu.Buffer
-	group   *gpu.BindGroup
+	tex           *sharedTexture
+	sampler       *sharedSampler
+	heightTex     *sharedTexture
+	heightSampler *sharedSampler
+	params        *gpu.Buffer
+	group         *gpu.BindGroup
 }
 
-// acquireNormalMap acquires mat's normal map as linear data (shared through Renderer.textures and uploaded asynchronously when allowAsync and an Uploader are set) with its sampler and scale uniform, or returns nil when Renderer does not draw mat's normal map.
+// acquireNormalMap acquires mat's normal and height maps as linear data (shared through Renderer.textures and uploaded asynchronously when allowAsync and an Uploader are set) with their samplers and scale uniform, or returns nil when Renderer draws neither.
 func (r *Renderer) acquireNormalMap(obj string, mat *Material, allowAsync bool) (*materialNormalMap, error) {
-	t := mat.NormalTexture
-	scale := effectiveNormalScale(mat.NormalScale)
-	if mat.Unlit || t == nil || scale == 0 {
+	if !shadesNormalMap(mat) {
 		return nil, nil
 	}
 	nm := &materialNormalMap{}
 	var err error
-	if nm.tex, nm.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
-		return nil, err
-	}
 	var params [normalMapParamsSize]byte
-	binary.LittleEndian.PutUint32(params[0:], math.Float32bits(scale))
+	label := r.label + ".normalmap"
+	if t, scale := mat.NormalTexture, effectiveNormalScale(mat.NormalScale); t != nil && scale != 0 {
+		if nm.tex, nm.sampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+			return nil, err
+		}
+		binary.LittleEndian.PutUint32(params[0:], math.Float32bits(scale))
+		label += " " + t.Name
+	}
+	if depth := effectiveHeightScale(mat); depth != 0 {
+		t := mat.HeightTexture
+		if nm.heightTex, nm.heightSampler, err = r.acquireMaterialTexture(obj, t, false, allowAsync); err != nil {
+			r.releaseNormalMap(nm)
+			return nil, err
+		}
+		minLayers, maxLayers := heightLayers(mat)
+		binary.LittleEndian.PutUint32(params[4:], math.Float32bits(depth))
+		binary.LittleEndian.PutUint32(params[8:], math.Float32bits(float32(minLayers)))
+		binary.LittleEndian.PutUint32(params[12:], math.Float32bits(float32(maxLayers)))
+		label += " " + t.Name
+	}
 	if nm.params, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
-		Label:    r.label + ".normalmap " + t.Name,
+		Label:    label,
 		Size:     normalMapParamsSize,
 		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 		Data:     params[:],
 		Retained: r.opts.Retained,
 	}); err != nil {
 		r.releaseNormalMap(nm)
-		return nil, fmt.Errorf("scenemodel: object %q normal map %s uniform: %w", obj, t.Name, err)
+		return nil, fmt.Errorf("scenemodel: object %q normal map uniform: %w", obj, err)
 	}
 	r.residentBufferBytes += normalMapParamsSize
 	return nm, nil
 }
 
-// bindNormalMap creates sm.normal's BaseColorGroup over sm's base/PBR textures and samplers plus the normal map, its sampler and the scale uniform. It does nothing when sm.normal is nil.
+// bindNormalMap creates sm.normal's BaseColorGroup over sm's base/PBR textures and samplers plus the normal map, its sampler, the scale uniform and the height map with its sampler. It does nothing when sm.normal is nil.
 func (r *Renderer) bindNormalMap(sm *sharedMaterial) error {
 	nm := sm.normal
 	if nm == nil {
 		return nil
 	}
-	baseCount := uint32(2 * (1 + materialMapCount))
-	entries := append(r.materialBaseEntries(sm),
-		gpu.BindGroupEntry{Binding: baseCount, Texture: nm.tex.gpu.Texture()},
-		gpu.BindGroupEntry{Binding: baseCount + 1, Sampler: nm.sampler.gpu.Sampler()},
-		gpu.BindGroupEntry{Binding: baseCount + 2, Buffer: nm.params, Size: normalMapParamsSize},
-	)
+	entries := append(r.materialBaseEntries(sm), r.normalMapEntries(nm)...)
 	bg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 		Label:   r.label + ".normalmap",
 		Layout:  r.normalTexLayout,
@@ -460,5 +571,13 @@ func (r *Renderer) releaseNormalMap(nm *materialNormalMap) {
 	if nm.sampler != nil {
 		r.releaseSampler(nm.sampler)
 		nm.sampler = nil
+	}
+	if nm.heightTex != nil {
+		r.releaseTexture(nm.heightTex)
+		nm.heightTex = nil
+	}
+	if nm.heightSampler != nil {
+		r.releaseSampler(nm.heightSampler)
+		nm.heightSampler = nil
 	}
 }

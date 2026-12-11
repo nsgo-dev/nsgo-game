@@ -22,7 +22,7 @@ func TestNormalMappedShadersUseNoDerivatives(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		for _, want := range []string{"textureSample(normal_tex, normal_samp, in.uv)", "@location(3) tangent: vec4<f32>", "@location(5) world_tangent: vec4<f32>", "normal_map.params.x", "pbr_draw.visibility.y & 131072u"} {
+		for _, want := range []string{"textureSample(normal_tex, normal_samp, p_uv)", "parallax_occlusion_uv(in.uv, ", "@location(3) tangent: vec4<f32>", "@location(5) world_tangent: vec4<f32>", "normal_map.params.x", "pbr_draw.visibility.y & 131072u"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: normal-mapped shader has no %q", name, want)
 			}
@@ -50,7 +50,7 @@ func TestNormalMappedShadersUseNoDerivatives(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		for _, want := range []string{"textureSample(normal_tex, normal_samp, in.uv)", "@location(4) tangent: vec4<f32>", "@location(6) world_tangent: vec4<f32>", "normal_map.params.x", "pbr_draw.visibility.y & 131072u"} {
+		for _, want := range []string{"textureSample(normal_tex, normal_samp, p_uv)", "parallax_occlusion_uv(in.uv, ", "@location(4) tangent: vec4<f32>", "@location(6) world_tangent: vec4<f32>", "normal_map.params.x", "pbr_draw.visibility.y & 131072u"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%s: colored normal-mapped shader has no %q", name, want)
 			}

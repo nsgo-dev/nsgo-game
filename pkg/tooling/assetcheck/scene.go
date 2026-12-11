@@ -1998,7 +1998,7 @@ func (s *sceneCheck) material(ref string, steps ...string) {
 		s.yamlError(p, data, err)
 		return
 	}
-	if mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil {
+	if mat.Texture != "" || mat.NormalMap != nil || mat.ORMMap != "" || mat.MetallicMap != "" || mat.RoughnessMap != "" || mat.EmissiveMap != nil || mat.HeightMap != nil {
 		var root yaml.Node
 		if err := yaml.Unmarshal(data, &root); err != nil {
 			s.yamlError(p, data, err) // ParseAs read it, so this does not happen.
@@ -2016,6 +2016,9 @@ func (s *sceneCheck) material(ref string, steps ...string) {
 		s.metallicRoughnessMaps(p, &root, mat)
 		if mat.EmissiveMap != nil {
 			s.imageRef(p, yamlLine(&root, []string{"emissiveMap", "texture"}), s.project, mat.EmissiveMap.Texture, "emissiveMap texture")
+		}
+		if mat.HeightMap != nil {
+			s.imageRef(p, yamlLine(&root, []string{"heightMap", "texture"}), s.project, mat.HeightMap.Texture, "heightMap texture")
 		}
 	}
 }

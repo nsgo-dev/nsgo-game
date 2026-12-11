@@ -736,6 +736,9 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 			if em := field(doc, "emissiveMap"); em != nil {
 				p.ref(f, field(em, "texture"), FieldTexture)
 			}
+			if hm := field(doc, "heightMap"); hm != nil {
+				p.ref(f, field(hm, "texture"), FieldTexture)
+			}
 		case resource.KindMusic:
 			for _, clip := range items(field(doc, "clips")) {
 				p.ref(f, field(clip, "source"), FieldMusicSource)

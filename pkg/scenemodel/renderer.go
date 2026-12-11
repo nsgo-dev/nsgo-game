@@ -726,10 +726,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 
 // Lit feature-enabled shaders (rim, backlight, anisotropy) are assembled lazily in featureLitShader only for parts whose materials enable at least one feature, keeping ShaderWGSL and startup memory unchanged.
 
-// normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(11) after the normal map bindings (8-10) and deriving anisotropy's tangent from the vertex tangent when valid.
+// normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(13) after the normal and height map bindings (8-12) and deriving anisotropy's tangent from the vertex tangent when valid.
 func normalMappedFeaturesWGSL(src string, colored bool) (string, error) {
 	const oldBinding = "@group(3) @binding(8) var<uniform> mat_features: MaterialFeatureUniform;\n"
-	const newBinding = "@group(3) @binding(11) var<uniform> mat_features: MaterialFeatureUniform;\n"
+	const newBinding = "@group(3) @binding(13) var<uniform> mat_features: MaterialFeatureUniform;\n"
 	if !strings.Contains(src, oldBinding) {
 		return "", fmt.Errorf("scenemodel: normal-mapped feature shader: missing %q", oldBinding)
 	}
@@ -2950,23 +2950,10 @@ func (r *Renderer) ensureFeatureNormalTexLayout() error {
 	if r.featureNormalTexLayout != nil {
 		return nil
 	}
-	baseCount := uint32(2 * (1 + materialMapCount))
-	entries := make([]gpu.BindGroupLayoutEntry, 0, baseCount+4)
-	for b := uint32(0); b < baseCount; b += 2 {
-		entries = append(entries,
-			gpu.BindGroupLayoutEntry{Binding: b, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-			gpu.BindGroupLayoutEntry{Binding: b + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler})
-	}
-	entries = append(entries,
-		gpu.BindGroupLayoutEntry{Binding: baseCount, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-		gpu.BindGroupLayoutEntry{Binding: baseCount + 1, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-		gpu.BindGroupLayoutEntry{Binding: baseCount + 2, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-		gpu.BindGroupLayoutEntry{Binding: baseCount + 3, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-	)
 	var err error
 	if r.featureNormalTexLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
 		Label:   r.label + ".normalmap.features",
-		Entries: entries,
+		Entries: normalMapLayoutEntries(true),
 	}); err != nil {
 		return fmt.Errorf("scenemodel: normal-mapped feature texture layout: %w", err)
 	}

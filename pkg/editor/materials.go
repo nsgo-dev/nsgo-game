@@ -237,6 +237,11 @@ func cloneMaterial(m resource.Material) resource.Material {
 	}
 	out.NormalMap = cloneTextureMap(m.NormalMap)
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
+	if m.HeightMap != nil {
+		cp := *m.HeightMap
+		cp.Scale = cloneFloat32Ptr(m.HeightMap.Scale)
+		out.HeightMap = &cp
+	}
 	out.Alpha.Cutoff = cloneFloat32Ptr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)

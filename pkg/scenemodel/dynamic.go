@@ -86,9 +86,11 @@ type materialResKey struct {
 	manualID    uint32
 	// maps are the keys of the metallic-roughness, occlusion and emissive textures, so two materials that differ only in those get bind groups of their own.
 	maps [materialMapCount]textureResKey
-	// normalTex and normalScale keep materials differing only in their normal map or scale apart.
+	// normalTex and normalScale keep materials differing only in their normal map or scale apart, heightTex and height only in their height map, depth or layer counts.
 	normalTex   textureResKey
 	normalScale uint32
+	heightTex   textureResKey
+	height      [3]uint32
 	// outline fields keep materials differing only in their outline parameters apart.
 	outlineColor  [4]uint32
 	outlineWidth  uint32
@@ -148,6 +150,11 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	if scale := effectiveNormalScale(mat.NormalScale); !mat.Unlit && mat.NormalTexture != nil && scale != 0 {
 		k.normalTex = makeTextureResKey(mat.NormalTexture, false)
 		k.normalScale = math.Float32bits(scale)
+	}
+	if depth := effectiveHeightScale(mat); !mat.Unlit && depth != 0 {
+		minLayers, maxLayers := heightLayers(mat)
+		k.heightTex = makeTextureResKey(mat.HeightTexture, false)
+		k.height = [3]uint32{math.Float32bits(depth), minLayers, maxLayers}
 	}
 	if mat.HasOutline() {
 		k.outlineColor = [4]uint32{
@@ -1712,11 +1719,8 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 			_ = fbg.Close()
 			return err
 		}
-		nEntries := append(r.materialBaseEntries(sm),
-			gpu.BindGroupEntry{Binding: baseCount, Texture: sm.normal.tex.gpu.Texture()},
-			gpu.BindGroupEntry{Binding: baseCount + 1, Sampler: sm.normal.sampler.gpu.Sampler()},
-			gpu.BindGroupEntry{Binding: baseCount + 2, Buffer: sm.normal.params, Size: normalMapParamsSize},
-			gpu.BindGroupEntry{Binding: baseCount + 3, Buffer: sm.featureBuf, Size: render3d.MaterialFeatureUniformSize},
+		nEntries := append(append(r.materialBaseEntries(sm), r.normalMapEntries(sm.normal)...),
+			gpu.BindGroupEntry{Binding: baseCount + 5, Buffer: sm.featureBuf, Size: render3d.MaterialFeatureUniformSize},
 		)
 		fnbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:   r.label + ".normalmap.features",
@@ -1926,14 +1930,15 @@ func (r *Renderer) acquireMaterialTexture(obj string, t *Texture, srgb, allowAsy
 	return st, ss, nil
 }
 
-// textures returns the shared textures sm samples, base color first, then the PBR maps, the normal map and the transmission map, nil for those it leaves to r.white or omits.
-func (sm *sharedMaterial) textures() [3 + materialMapCount]*sharedTexture {
-	ts := [3 + materialMapCount]*sharedTexture{sm.tex}
+// textures returns the shared textures sm samples, base color first, then the PBR maps, the normal map, the transmission map and the height map, nil for those it leaves to r.white or omits.
+func (sm *sharedMaterial) textures() [4 + materialMapCount]*sharedTexture {
+	ts := [4 + materialMapCount]*sharedTexture{sm.tex}
 	for i := range sm.maps {
 		ts[1+i] = sm.maps[i].tex
 	}
 	if sm.normal != nil {
 		ts[1+materialMapCount] = sm.normal.tex
+		ts[3+materialMapCount] = sm.normal.heightTex
 	}
 	ts[2+materialMapCount] = sm.trans.tex
 	return ts

@@ -100,6 +100,11 @@ func cloneMaterial(m *Material) *Material {
 	}
 	out.NormalMap = cloneTextureMap(m.NormalMap)
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
+	if m.HeightMap != nil {
+		h := *m.HeightMap
+		h.Scale = clonePtr(m.HeightMap.Scale)
+		out.HeightMap = &h
+	}
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)

@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/resource.v1.json
+type: material
+version: 1
+name: Parallax bricks
+texture: textures/bricks.png
+normalMap:
+  texture: textures/bricks_normal.png
+heightMap:
+  texture: textures/bricks_height.png
+  scale: 0.04
+  minLayers: 8
+  maxLayers: 24
+repeat: true

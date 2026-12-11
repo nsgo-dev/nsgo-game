@@ -101,7 +101,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline, rim, backlight, anisotropy and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy and vertexColors).",
           "type": "string"
         },
         "params": {
@@ -137,6 +137,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/TextureMap"
+            }
+          ]
+        },
+        "heightMap": {
+          "description": "HeightMap is an optional parallax height map that lit 3D shading shifts every texture lookup by, so bricks, cobbles and planks show depth at grazing angles.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HeightMap"
             }
           ]
         },
@@ -295,6 +303,35 @@
             "test": {
               "description": "Test turns depth testing on or off; nil is on.",
               "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        "HeightMap": {
+          "description": "HeightMap names a parallax height map, red channel white for raised and black for deepest, and how deep and finely lit 3D shading carves it.",
+          "type": "object",
+          "properties": {
+            "texture": {
+              "description": "Texture is the slash-separated path to the map's image, relative to the project root.",
+              "type": "string"
+            },
+            "scale": {
+              "description": "Scale is the depth of the relief, 0 or more, in repeats of the textures it shifts (after uv.scale): 0.05 carves a twentieth of a tile deep; nil is DefaultHeightScale.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "minLayers": {
+              "description": "MinLayers is how many depth steps the relief is marched in when seen head on, from 1 through MaxHeightLayers; 0 is DefaultHeightMinLayers.",
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
+            },
+            "maxLayers": {
+              "description": "MaxLayers is how many depth steps the relief is marched in at grazing angles, from MinLayers through MaxHeightLayers; 0 is DefaultHeightMaxLayers, or MinLayers when that is larger.",
+              "type": "integer",
+              "minimum": -9223372036854776000,
+              "maximum": 9223372036854776000
             }
           },
           "additionalProperties": false
@@ -4778,6 +4815,35 @@
         "color": {
           "description": "Color is a CSS color parsed with core.ParseColor.",
           "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "HeightMap": {
+      "description": "HeightMap names a parallax height map, red channel white for raised and black for deepest, and how deep and finely lit 3D shading carves it.",
+      "type": "object",
+      "properties": {
+        "texture": {
+          "description": "Texture is the slash-separated path to the map's image, relative to the project root.",
+          "type": "string"
+        },
+        "scale": {
+          "description": "Scale is the depth of the relief, 0 or more, in repeats of the textures it shifts (after uv.scale): 0.05 carves a twentieth of a tile deep; nil is DefaultHeightScale.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minLayers": {
+          "description": "MinLayers is how many depth steps the relief is marched in when seen head on, from 1 through MaxHeightLayers; 0 is DefaultHeightMinLayers.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
+        },
+        "maxLayers": {
+          "description": "MaxLayers is how many depth steps the relief is marched in at grazing angles, from MinLayers through MaxHeightLayers; 0 is DefaultHeightMaxLayers, or MinLayers when that is larger.",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
         }
       },
       "additionalProperties": false

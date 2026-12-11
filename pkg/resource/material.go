@@ -39,6 +39,53 @@ type TextureMap struct {
 	Strength *float32 `yaml:"strength,omitempty"`
 }
 
+// Parallax layer counts a HeightMap takes when it leaves them unset, and the most it may ask for.
+const (
+	DefaultHeightMinLayers = 8
+	DefaultHeightMaxLayers = 32
+	MaxHeightLayers        = 128
+)
+
+// DefaultHeightScale is the relief depth a HeightMap without a scale carves, in texture repeats.
+const DefaultHeightScale float32 = 0.05
+
+// HeightMap names a parallax height map, red channel white for raised and black for deepest, and how deep and finely lit 3D shading carves it.
+type HeightMap struct {
+	// Texture is the slash-separated path to the map's image, relative to the project root.
+	Texture string `yaml:"texture"`
+	// Scale is the depth of the relief, 0 or more, in repeats of the textures it shifts (after uv.scale): 0.05 carves a twentieth of a tile deep; nil is DefaultHeightScale.
+	Scale *float32 `yaml:"scale,omitempty"`
+	// MinLayers is how many depth steps the relief is marched in when seen head on, from 1 through MaxHeightLayers; 0 is DefaultHeightMinLayers.
+	MinLayers int `yaml:"minLayers,omitempty"`
+	// MaxLayers is how many depth steps the relief is marched in at grazing angles, from MinLayers through MaxHeightLayers; 0 is DefaultHeightMaxLayers, or MinLayers when that is larger.
+	MaxLayers int `yaml:"maxLayers,omitempty"`
+}
+
+// EffectiveScale returns Scale, DefaultHeightScale when it is nil.
+func (h *HeightMap) EffectiveScale() float32 {
+	if h == nil || h.Scale == nil {
+		return DefaultHeightScale
+	}
+	return *h.Scale
+}
+
+// EffectiveLayers returns MinLayers and MaxLayers with their defaults filled in.
+func (h *HeightMap) EffectiveLayers() (minLayers, maxLayers int) {
+	minLayers, maxLayers = DefaultHeightMinLayers, DefaultHeightMaxLayers
+	if h == nil {
+		return minLayers, maxLayers
+	}
+	if h.MinLayers != 0 {
+		minLayers = h.MinLayers
+	}
+	if h.MaxLayers != 0 {
+		maxLayers = h.MaxLayers
+	} else if minLayers > maxLayers {
+		maxLayers = minLayers
+	}
+	return minLayers, maxLayers
+}
+
 // AlphaSettings controls alpha interpretation for a 3D material.
 type AlphaSettings struct {
 	// Mode is opaque, cutout, hash or blend. When omitted, 3D materials stay opaque unless baseColor alpha times opacity is below 1, in which case they blend.
@@ -297,7 +344,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, shading, toon, outline, rim, backlight, anisotropy and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -311,6 +358,8 @@ type Material struct {
 	RoughnessMap string `yaml:"roughnessMap,omitempty"`
 	// EmissiveMap is an optional emission map and strength.
 	EmissiveMap *TextureMap `yaml:"emissiveMap,omitempty"`
+	// HeightMap is an optional parallax height map that lit 3D shading shifts every texture lookup by, so bricks, cobbles and planks show depth at grazing angles.
+	HeightMap *HeightMap `yaml:"heightMap,omitempty"`
 	// Alpha selects opaque, cutout, hash or blend alpha handling.
 	Alpha AlphaSettings `yaml:"alpha,omitempty"`
 	// Cull selects back, front or no face culling.
@@ -406,7 +455,7 @@ func (m *Material) Validate() error {
 			set  bool
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
-			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil},
+			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil},
 		} {
@@ -482,6 +531,11 @@ func (m *Material) Validate() error {
 	}
 	if m.EmissiveMap != nil {
 		if err := validateTextureMap("emissiveMap", m.EmissiveMap); err != nil {
+			return err
+		}
+	}
+	if m.HeightMap != nil {
+		if err := validateHeightMap(m.HeightMap); err != nil {
 			return err
 		}
 	}
@@ -692,6 +746,24 @@ func validateTextureMap(field string, m *TextureMap) error {
 		if err := checkNonNegative(field+".strength", "material "+field+" strength", *m.Strength); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateHeightMap(h *HeightMap) error {
+	if h.Texture == "" || !fs.ValidPath(h.Texture) || h.Texture == "." {
+		return loaderr.Errorf("heightMap.texture", "set a slash-separated texture path relative to the project root", "resource: material heightMap texture %q is invalid", h.Texture)
+	}
+	if h.Scale != nil {
+		if err := checkNonNegative("heightMap.scale", "material heightMap scale", *h.Scale); err != nil {
+			return err
+		}
+	}
+	if h.MinLayers < 0 || h.MinLayers > MaxHeightLayers {
+		return loaderr.Errorf("heightMap.minLayers", fmt.Sprintf("set heightMap.minLayers from 1 through %d, or 0 for %d", MaxHeightLayers, DefaultHeightMinLayers), "resource: material heightMap minLayers %d is not from 0 through %d", h.MinLayers, MaxHeightLayers)
+	}
+	if minLayers, maxLayers := h.EffectiveLayers(); h.MaxLayers < 0 || maxLayers > MaxHeightLayers || maxLayers < minLayers {
+		return loaderr.Errorf("heightMap.maxLayers", fmt.Sprintf("set heightMap.maxLayers from minLayers through %d, or 0 for %d", MaxHeightLayers, DefaultHeightMaxLayers), "resource: material heightMap maxLayers %d is not from minLayers (%d) through %d", h.MaxLayers, minLayers, MaxHeightLayers)
 	}
 	return nil
 }

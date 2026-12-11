@@ -43,6 +43,7 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.MetallicMap, b.MetallicMap, src.MetallicMap)
 	mergeLocalScalar(&local.RoughnessMap, b.RoughnessMap, src.RoughnessMap)
 	mergeLocalTextureMap(&local.EmissiveMap, b.EmissiveMap, src.EmissiveMap)
+	mergeLocalHeightMap(&local.HeightMap, b.HeightMap, src.HeightMap)
 	mergeLocalScalar(&local.Alpha.Mode, b.Alpha.Mode, src.Alpha.Mode)
 	mergeLocalPtr(&local.Alpha.Cutoff, b.Alpha.Cutoff, src.Alpha.Cutoff)
 	mergeLocalScalar(&local.Cull, b.Cull, src.Cull)
@@ -86,6 +87,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Procedural = cloneProcedural(m.Procedural)
 	out.NormalMap = cloneTextureMapCopy(m.NormalMap)
 	out.EmissiveMap = cloneTextureMapCopy(m.EmissiveMap)
+	out.HeightMap = cloneHeightMapCopy(m.HeightMap)
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
@@ -142,6 +144,22 @@ func textureMapsEqual(a, b *resource.TextureMap) bool {
 		return a == nil && b == nil
 	}
 	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && ptrEqual(a.Strength, b.Strength)
+}
+
+func cloneHeightMapCopy(m *resource.HeightMap) *resource.HeightMap {
+	if m == nil {
+		return nil
+	}
+	out := *m
+	out.Scale = clonePtr(m.Scale)
+	return &out
+}
+
+func heightMapsEqual(a, b *resource.HeightMap) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Texture == b.Texture && ptrEqual(a.Scale, b.Scale) && a.MinLayers == b.MinLayers && a.MaxLayers == b.MaxLayers
 }
 
 func cloneBacklightCopy(b *resource.BacklightSettings) *resource.BacklightSettings {
@@ -211,6 +229,21 @@ func mergeLocalTextureMap(local **resource.TextureMap, base, src *resource.Textu
 		mergeLocalScalar(&(*local).Texture, base.Texture, src.Texture)
 		mergeLocalPtr(&(*local).Scale, base.Scale, src.Scale)
 		mergeLocalPtr(&(*local).Strength, base.Strength, src.Strength)
+	}
+}
+
+func mergeLocalHeightMap(local **resource.HeightMap, base, src *resource.HeightMap) {
+	if heightMapsEqual(*local, base) {
+		if !heightMapsEqual(src, base) {
+			*local = cloneHeightMapCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Texture, base.Texture, src.Texture)
+		mergeLocalPtr(&(*local).Scale, base.Scale, src.Scale)
+		mergeLocalScalar(&(*local).MinLayers, base.MinLayers, src.MinLayers)
+		mergeLocalScalar(&(*local).MaxLayers, base.MaxLayers, src.MaxLayers)
 	}
 }
 
@@ -304,6 +337,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.MetallicMap == b.MetallicMap &&
 		a.RoughnessMap == b.RoughnessMap &&
 		textureMapsEqual(a.EmissiveMap, b.EmissiveMap) &&
+		heightMapsEqual(a.HeightMap, b.HeightMap) &&
 		a.Alpha.Mode == b.Alpha.Mode &&
 		ptrEqual(a.Alpha.Cutoff, b.Alpha.Cutoff) &&
 		a.Cull == b.Cull &&
