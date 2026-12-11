@@ -233,7 +233,7 @@ Both decoders charge their output and working memory to the same per-load budget
 
 `game/gltf` supports both `KHR_texture_transform` and `KHR_materials_variants` (whether listed in `extensionsUsed` or `extensionsRequired`):
 
-- **`KHR_texture_transform`**: parsed on every PBR and material-extension texture slot (`BaseColorTexture`, `MetallicRoughnessTexture`, `NormalTexture`, `OcclusionTexture`, `EmissiveTexture`, `Clearcoat.Texture`, `Clearcoat.RoughnessTexture`, `Clearcoat.NormalTexture`, `Transmission.Texture`) into `TextureRef.Transform` (`*TextureTransform`).
+- **`KHR_texture_transform`**: parsed on every PBR and material-extension texture slot (`BaseColorTexture`, `MetallicRoughnessTexture`, `NormalTexture`, `OcclusionTexture`, `EmissiveTexture`, `Clearcoat.Texture`, `Clearcoat.RoughnessTexture`, `Clearcoat.NormalTexture`, `Transmission.Texture`, the `Sheen`, `DiffuseTransmission` and `Volume` textures) into `TextureRef.Transform` (`*TextureTransform`).
   - Defaults match the Khronos specification (`offset: [0, 0]`, `rotation: 0`, `scale: [1, 1]`), and transforms apply in exact `T * R * S` order in glTF UV space (`+U` right, `+V` down, positive rotation counter-clockwise) via `TextureTransform.Apply`, `TextureTransform.ApplyUV`, `TextureTransform.Matrix`, or `TextureRef.ApplyUV`.
   - When `KHR_texture_transform.texCoord` is present, `TextureRef.EffectiveTexCoord()` returns the overridden UV set instead of `TextureRef.TexCoord`.
   - `Document.PrimitiveTexCoords(prim, set)` returns `TEXCOORD_0`/`TEXCOORD_1` directly and decodes higher sets (`TEXCOORD_2`, …) on demand; `Document.TransformTexCoords(prim, ref, out)` evaluates the final transformed UVs for a primitive and texture slot into a reusable slice.
@@ -244,12 +244,15 @@ Both decoders charge their output and working memory to the same per-load budget
 
 ## Material extensions
 
-`game/gltf` accepts five material extensions in `extensionsUsed` and `extensionsRequired`:
+`game/gltf` accepts eight material extensions in `extensionsUsed` and `extensionsRequired`:
 
 - **`KHR_materials_unlit`**: sets `Material.Unlit`.
 - **`KHR_materials_emissive_strength`**: `Material.EmissiveStrength()` returns the multiplier for `EmissiveFactor`, 1 when the extension or its `emissiveStrength` is omitted, and an error when the payload is not an object or the value is not a finite number >= 0.
 - **`KHR_materials_clearcoat`**: populates `Material.Clearcoat` (`*Clearcoat`) with `Factor`, `RoughnessFactor`, `Texture`, `RoughnessTexture`, and `NormalTexture` (including `Scale`, `TexCoord`, and `KHR_texture_transform`), rejecting out-of-range factors or invalid texture references at load time.
 - **`KHR_materials_transmission`**: populates `Material.Transmission` (`*Transmission`) with `Factor` and `Texture` (including `TexCoord` and `KHR_texture_transform`), rejecting out-of-range factors or invalid texture references at load time.
+- **`KHR_materials_sheen`**: populates `Material.Sheen` (`*Sheen`) with `ColorFactor`, `RoughnessFactor`, `ColorTexture` and `RoughnessTexture`.
+- **`KHR_materials_diffuse_transmission`**: populates `Material.DiffuseTransmission` (`*DiffuseTransmission`) with `Factor`, `ColorFactor` (white by default), `Texture` and `ColorTexture`.
+- **`KHR_materials_volume`**: populates `Material.Volume` (`*Volume`) with `ThicknessFactor`, `ThicknessTexture`, `AttenuationDistance` (`+Inf` by default) and `AttenuationColor`.
 - **`KHR_materials_pbrSpecularGlossiness`** (archived, common in pre-2021 exports): a material without `pbrMetallicRoughness` is converted to metallic-roughness at load time with the Babylon.js approximation: `diffuseTexture` becomes `BaseColorTexture`, roughness is `1 - glossiness`, and metallic and base colour are solved from the diffuse and specular colours. A `specularGlossinessTexture` contributes its average specular and glossiness to those factors rather than a texture. `Material.ConvertedFrom` names the extension so tools can report the conversion.
 
 ## Baked lightmaps

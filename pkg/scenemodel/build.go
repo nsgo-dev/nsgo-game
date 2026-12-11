@@ -212,6 +212,10 @@ type Material struct {
 	Backlight render3d.BacklightFeature
 	// Anisotropy selects optional anisotropic GGX highlights; a zero Strength disables it. FlowMap and FlowSampler are not used by Renderer. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Anisotropy render3d.AnisotropyFeature
+	// Sheen adds an optional Charlie sheen layer (KHR_materials_sheen) in linear RGB; a zero Color disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it, and image-based light adds no sheen.
+	Sheen render3d.SheenFeature
+	// Subsurface adds optional subsurface scattering (KHR_materials_diffuse_transmission, with KHR_materials_volume's attenuationDistance as its Radius); a zero Amount disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
+	Subsurface render3d.SubsurfaceFeature
 }
 
 // FeatureUniform returns the render3d.MaterialFeatureUniform carrying m's rim, backlight and anisotropy settings.
@@ -225,9 +229,14 @@ func (m Material) FeatureUniform() render3d.MaterialFeatureUniform {
 	}
 }
 
-// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight or anisotropy).
+// LobeUniform returns the render3d.MaterialLobeUniform carrying m's sheen and subsurface settings.
+func (m Material) LobeUniform() render3d.MaterialLobeUniform {
+	return render3d.MaterialLobeUniform{Sheen: m.Sheen, Subsurface: m.Subsurface}
+}
+
+// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen or subsurface).
 func (m Material) HasFeatures() bool {
-	return m.FeatureUniform().Enabled()
+	return m.FeatureUniform().Enabled() || m.LobeUniform().Enabled()
 }
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
@@ -960,19 +969,27 @@ type meshKey struct {
 	valid bool
 }
 
-// materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight or anisotropy never share a MaterialID.
+// materialFeatureKey identifies a material's optional lit-pass shading features using canonical IEEE-754 bits of the sanitized uniform so NaN, Inf and -0 never split or poison map keys, and parts differing only in rim, backlight, anisotropy, sheen or subsurface never share a MaterialID.
 type materialFeatureKey struct {
 	rimAmount uint32
 	rimTint   uint32
 	anisoStr  uint32
 	anisoRot  uint32
 	backlight [3]uint32
+	lobes     [render3d.MaterialLobeUniformSize / 4]uint32
 }
 
 func makeMaterialFeatureKey(m Material) materialFeatureKey {
 	var buf [render3d.MaterialFeatureUniformSize]byte
 	encoded := m.FeatureUniform().Encode(buf[:])
+	var lobeBuf [render3d.MaterialLobeUniformSize]byte
+	lobeEncoded := m.LobeUniform().Encode(lobeBuf[:])
+	var lobes [render3d.MaterialLobeUniformSize / 4]uint32
+	for i := range lobes {
+		lobes[i] = binary.LittleEndian.Uint32(lobeEncoded[4*i:])
+	}
 	return materialFeatureKey{
+		lobes:     lobes,
 		rimAmount: binary.LittleEndian.Uint32(encoded[0:]),
 		rimTint:   binary.LittleEndian.Uint32(encoded[4:]),
 		anisoStr:  binary.LittleEndian.Uint32(encoded[8:]),
@@ -2659,6 +2676,19 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			m.Clearcoat = gm.Clearcoat.Factor
 			m.ClearcoatRoughness = gm.Clearcoat.RoughnessFactor
 		}
+		if gm.Sheen != nil {
+			m.Sheen = render3d.SheenFeature{Color: [3]float32{gm.Sheen.ColorFactor.X, gm.Sheen.ColorFactor.Y, gm.Sheen.ColorFactor.Z}, Roughness: gm.Sheen.RoughnessFactor}
+		}
+		if dt := gm.DiffuseTransmission; dt != nil {
+			m.Subsurface = render3d.SubsurfaceFeature{Amount: dt.Factor, Color: [3]float32{dt.ColorFactor.X, dt.ColorFactor.Y, dt.ColorFactor.Z}}
+			// A volume with thickness is a solid whose light travels attenuationDistance, or its thickness when that is the spec's unbounded default; without one the surface is thin.
+			if v := gm.Volume; v != nil && v.ThicknessFactor > 0 {
+				m.Subsurface.Radius = v.ThicknessFactor
+				if !math.IsInf(float64(v.AttenuationDistance), 1) {
+					m.Subsurface.Radius = v.AttenuationDistance
+				}
+			}
+		}
 		if gm.BaseColorTexture != nil {
 			tex, err := g.gltfTexture(gm.BaseColorTexture.TextureIndex)
 			if err != nil {
@@ -2820,7 +2850,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold and toon.shadowColor (sRGB converted to linear light) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold and toon.shadowColor (sRGB converted to linear light) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2927,6 +2957,22 @@ func MaterialFromFile(rm *resource.Material) Material {
 	}
 	if rm.Anisotropy != nil {
 		m.Anisotropy = render3d.AnisotropyFeature{Strength: rm.Anisotropy.Strength, Rotation: rm.Anisotropy.Rotation}
+	}
+	if rm.Sheen != nil {
+		sr, sg, sb, _ := rm.Sheen.ParsedColor().Components()
+		s := rm.Sheen.EffectiveStrength()
+		m.Sheen = render3d.SheenFeature{
+			Color:     [3]float32{srgbToLinear(sr) * s, srgbToLinear(sg) * s, srgbToLinear(sb) * s},
+			Roughness: rm.Sheen.EffectiveRoughness(),
+		}
+	}
+	if rm.Subsurface != nil {
+		sr, sg, sb, _ := rm.Subsurface.ParsedColor().Components()
+		m.Subsurface = render3d.SubsurfaceFeature{
+			Amount: rm.Subsurface.Amount,
+			Color:  [3]float32{srgbToLinear(sr), srgbToLinear(sg), srgbToLinear(sb)},
+			Radius: rm.Subsurface.Radius,
+		}
 	}
 	return m
 }

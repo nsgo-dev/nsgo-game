@@ -1,0 +1,5 @@
+### Added
+
+- `resource`, `scenemodel`: material files take `sheen` (`color`, `strength`, `roughness`) and `subsurface` (`amount`, `color`, `radius`), which `scenemodel.Renderer` shades as a Charlie sheen layer and as diffuse transmission or wrapped scattering (#3903).
+- `gltf`, `scenemodel`: `KHR_materials_sheen`, `KHR_materials_diffuse_transmission` and `KHR_materials_volume` load into `gltf.Material` and become a part's `Sheen` and `Subsurface` (#3903).
+- `render3d`: `SheenFeature`, `SubsurfaceFeature`, `MaterialLobeUniform`, `PBRMaterial.Sheen` and `Subsurface`, and `_lobes` variants of the feature shading WGSL (#3903).

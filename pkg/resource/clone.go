@@ -113,6 +113,10 @@ func cloneMaterial(m *Material) *Material {
 	out.Rim = clonePtr(m.Rim)
 	out.Backlight = cloneBacklightSettings(m.Backlight)
 	out.Anisotropy = clonePtr(m.Anisotropy)
+	if m.Sheen != nil {
+		out.Sheen = &SheenSettings{Color: m.Sheen.Color, Strength: clonePtr(m.Sheen.Strength), Roughness: clonePtr(m.Sheen.Roughness)}
+	}
+	out.Subsurface = clonePtr(m.Subsurface)
 	return &out
 }
 

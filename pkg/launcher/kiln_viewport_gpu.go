@@ -211,6 +211,8 @@ func cloneKilnClayBuilt(src *scenemodel.Built) *scenemodel.Built {
 			m.OcclusionTexture = nil
 			m.Transmission = 0
 			m.TransmissionTexture = nil
+			m.Sheen = render3d.SheenFeature{}
+			m.Subsurface = render3d.SubsurfaceFeature{}
 			p.VertexColors = nil
 			dcp.Parts[j] = p
 		}

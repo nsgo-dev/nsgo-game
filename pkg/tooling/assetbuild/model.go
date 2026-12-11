@@ -327,7 +327,7 @@ func align(buf []byte, n int) []byte {
 	return buf
 }
 
-// classifyModelImageSRGB reports whether each image index in parsedDoc should be encoded as sRGB (true for baseColor/emissive slots, false for linear data slots such as normal, metallicRoughness, occlusion, clearcoat and transmission). Images referenced by no linear slot default to sRGB.
+// classifyModelImageSRGB reports whether each image index in parsedDoc should be encoded as sRGB (true for baseColor/emissive slots, false for linear data slots such as normal, metallicRoughness, occlusion, clearcoat, transmission, sheen roughness, diffuse transmission and thickness). Images referenced by no linear slot default to sRGB.
 func classifyModelImageSRGB(doc *gltf.Document) []bool {
 	srgb := make([]bool, len(doc.Images))
 	seenLinear := make([]bool, len(doc.Images))
@@ -359,6 +359,17 @@ func classifyModelImageSRGB(doc *gltf.Document) []bool {
 		}
 		if m.Transmission != nil {
 			mark(m.Transmission.Texture, false)
+		}
+		if m.Sheen != nil {
+			mark(m.Sheen.ColorTexture, true)
+			mark(m.Sheen.RoughnessTexture, false)
+		}
+		if m.DiffuseTransmission != nil {
+			mark(m.DiffuseTransmission.Texture, false)
+			mark(m.DiffuseTransmission.ColorTexture, true)
+		}
+		if m.Volume != nil {
+			mark(m.Volume.ThicknessTexture, false)
 		}
 	}
 	for i := range srgb {

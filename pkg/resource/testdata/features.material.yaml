@@ -15,3 +15,11 @@ backlight:
 anisotropy:
   strength: 0.8
   rotation: 0.5
+sheen:
+  color: '#e8e4ff'
+  strength: 0.3
+  roughness: 0.6
+subsurface:
+  amount: 0.15
+  color: '#ff8a7a'
+  radius: 0.02

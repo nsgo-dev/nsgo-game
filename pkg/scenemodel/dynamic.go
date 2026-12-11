@@ -1752,7 +1752,7 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 	}
 	baseCount := uint32(2 * (1 + materialMapCount))
 	entries := append(r.materialBaseEntries(sm),
-		gpu.BindGroupEntry{Binding: baseCount, Buffer: sm.featureBuf, Size: render3d.MaterialFeatureUniformSize},
+		gpu.BindGroupEntry{Binding: baseCount, Buffer: sm.featureBuf, Size: featureUniformSize},
 	)
 	fbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 		Label:   r.label + ".material.features",
@@ -1768,7 +1768,7 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 			return err
 		}
 		nEntries := append(append(r.materialBaseEntries(sm), r.normalMapEntries(sm.normal)...),
-			gpu.BindGroupEntry{Binding: baseCount + 5, Buffer: sm.featureBuf, Size: render3d.MaterialFeatureUniformSize},
+			gpu.BindGroupEntry{Binding: baseCount + 5, Buffer: sm.featureBuf, Size: featureUniformSize},
 		)
 		fnbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:   r.label + ".normalmap.features",
@@ -1870,9 +1870,9 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 		sm.featureBuf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.mat.features.%s", r.label, obj),
-			Size:     render3d.MaterialFeatureUniformSize,
+			Size:     featureUniformSize,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     mat.FeatureUniform().Encode(r.featureScratch[:]),
+			Data:     encodeFeatureUniform(*mat, r.featureScratch[:]),
 			Retained: r.opts.Retained,
 		})
 		if err != nil {
@@ -1899,7 +1899,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			r.residentBufferBytes += outlineUniformSize
 		}
 		if sm.featureBuf != nil {
-			r.residentBufferBytes += render3d.MaterialFeatureUniformSize
+			r.residentBufferBytes += featureUniformSize
 		}
 		ts := sm.textures()
 		for i, st := range ts {
@@ -1959,7 +1959,7 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		r.residentBufferBytes += outlineUniformSize
 	}
 	if sm.featureBuf != nil {
-		r.residentBufferBytes += render3d.MaterialFeatureUniformSize
+		r.residentBufferBytes += featureUniformSize
 	}
 	return slot, false, nil
 }
@@ -2297,8 +2297,8 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	if sm.featureBuf != nil {
 		_ = sm.featureBuf.Close()
 		sm.featureBuf = nil
-		if r.residentBufferBytes >= render3d.MaterialFeatureUniformSize {
-			r.residentBufferBytes -= render3d.MaterialFeatureUniformSize
+		if r.residentBufferBytes >= featureUniformSize {
+			r.residentBufferBytes -= featureUniformSize
 		} else {
 			r.residentBufferBytes = 0
 		}
