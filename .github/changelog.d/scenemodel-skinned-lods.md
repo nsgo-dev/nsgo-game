@@ -5,4 +5,4 @@
 
 ### Fixed
 
-- `game/scenemodel`: a skinned part's coarser `_LOD<n>` siblings and import sidecar `node` levels skinned to its joints are used as LOD levels (`PartLOD.Skin`), and `Renderer` skins the level it draws, instead of drawing the full-detail mesh at every distance (#3866).
+- `game/scenemodel`: a skinned part's coarser `_LOD<n>` siblings and import sidecar `node` levels skinned to its joints with the same inverse bind matrices are used as LOD levels (`PartLOD.Skin`), and `Renderer` skins the level it draws, instead of drawing the full-detail mesh at every distance (#3866).

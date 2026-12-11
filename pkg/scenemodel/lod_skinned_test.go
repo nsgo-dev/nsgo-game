@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/importsettings"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
@@ -267,5 +268,85 @@ func TestExportGLBWritesLODSiblings(t *testing.T) {
 	p := skinnedLODBody(t, again).Parts[0]
 	if len(p.LODs) != 2 || p.LODs[1].Skin == nil || len(p.LODs[1].Mesh.Positions) != 3 {
 		t.Fatalf("re-imported Body has %d LOD levels, want 2 with a skinned 3-vertex LOD1", len(p.LODs))
+	}
+}
+
+// skinnedLODSidecarBody builds skinnedLODGLTF as a whole model with an import sidecar declaring lods as its levels and far.gltf, a second copy of the model, available as another model, and returns the part drawing Body.
+func skinnedLODSidecarBody(t *testing.T, lods []importsettings.ModelLOD) scenemodel.Part {
+	t.Helper()
+	doc, err := gltf.Load(skinnedLODGLTF(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	far, err := gltf.Load(skinnedLODGLTF(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := &mapModelResolver{
+		models: map[string]*gltf.Document{"models/rig.gltf": doc, "models/far.gltf": far},
+		sidecars: map[string]*importsettings.File{
+			"models/rig.gltf": {Version: importsettings.CurrentVersion, Model: &importsettings.Model{LODs: lods}},
+		},
+	}
+	scene := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "rig", Model: "models/rig.gltf"}}}},
+	}
+	built, err := scenemodel.Build(scene, scene3d.NewScene().Root(), resolver)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	for _, d := range built.Drawables {
+		if d.Node.Name == "Body" {
+			if d.Skin == nil || len(d.Parts) != 1 {
+				t.Fatal("Body is not a skinned drawable with one part")
+			}
+			return d.Parts[0]
+		}
+	}
+	t.Fatal("no Body drawable")
+	return scenemodel.Part{}
+}
+
+// TestSkinnedLODSidecarSameModelNode checks that a sidecar level naming a node of the same model, skinned to the base part's joints through its own skin, is attached with its joint indices remapped to the base part's skin.
+func TestSkinnedLODSidecarSameModelNode(t *testing.T) {
+	p := skinnedLODSidecarBody(t, []importsettings.ModelLOD{{MinScreenRatio: 0.3}, {Node: "Body_LOD1"}})
+	if len(p.LODs) != 2 || p.LODs[1].Skin == nil || len(p.LODs[1].Skin.Joints) != 3 {
+		t.Fatalf("Body has %d LOD levels, want 2 with a skinned 3-vertex LOD1", len(p.LODs))
+	}
+	for v, js := range p.LODs[1].Skin.Joints {
+		if js[0] != 0 {
+			t.Fatalf("LOD1 vertex %d joint %d, want 0 (J0 in Body's skin)", v, js[0])
+		}
+	}
+}
+
+// TestSkinnedLODSidecarOtherModelNodeLeftOut checks that a sidecar level naming a skinned node of another model is left out of a skinned part: its joint indices index that model's skin, which the base part's joint matrices do not pose.
+func TestSkinnedLODSidecarOtherModelNodeLeftOut(t *testing.T) {
+	p := skinnedLODSidecarBody(t, []importsettings.ModelLOD{{MinScreenRatio: 0.3}, {Model: "models/far.gltf", Node: "Body"}})
+	if len(p.LODs) != 0 {
+		t.Fatalf("Body has %d LOD levels, want none (the other model's skinned level left out)", len(p.LODs))
+	}
+}
+
+// TestSkinnedLODDifferentBindPoseLeftOut checks that a coarser sibling skinned to the base part's joints but with a different inverse bind matrix for one of them is left out, since the renderer poses it with the base skin's inverse bind matrices.
+func TestSkinnedLODDifferentBindPoseLeftOut(t *testing.T) {
+	doc, err := gltf.Load(skinnedLODGLTF(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shifted := math3d.Mat4Identity()
+	shifted[12] = 1
+	doc.Skins[1].InverseBindMatrices = []math3d.Mat4{math3d.Mat4Identity(), shifted}
+	scene := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers:  []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "rig", Model: "models/rig.gltf"}}}},
+	}
+	built, err := scenemodel.Build(scene, scene3d.NewScene().Root(), docMapResolver{"models/rig.gltf": doc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := skinnedLODBody(t, built).Parts[0]; len(p.LODs) != 0 {
+		t.Fatalf("Body has %d LOD levels, want none (LOD1 bound with another bind pose)", len(p.LODs))
 	}
 }

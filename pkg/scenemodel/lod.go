@@ -130,12 +130,13 @@ func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, di
 	}
 }
 
-// matchLODSkins binds the parts of a coarser LOD level built from glTF node lodNode of doc to the joints of the base part's skin baseSkin (an index into doc.Skins), for a skinned base. When lodNode has a skin whose joints are all joints of baseSkin, each part's joint indices are rewritten to index baseSkin's joints, so the level follows the same skeleton; otherwise the parts lose their skin and attachPartLODs leaves the level out. It reports whether the level was bound.
+// matchLODSkins binds the parts of a coarser LOD level built from glTF node lodNode of doc to the joints of the base part's skin baseSkin (an index into doc.Skins), for a skinned base. When lodNode has a skin whose joints are all joints of baseSkin, each part's joint indices are rewritten to index baseSkin's joints, so the level follows the same skeleton; otherwise, and when lodNode is -1 or out of range (such as a level taken from another model, whose skin indexes that model's joints), the parts lose their skin and attachPartLODs leaves the level out. It reports whether the level was bound.
 func matchLODSkins(doc *gltf.Document, baseSkin, lodNode int, parts []Part) bool {
-	if lodNode < 0 || lodNode >= len(doc.Nodes) || baseSkin < 0 || baseSkin >= len(doc.Skins) {
-		return false
+	var remap []uint16
+	ok := lodNode >= 0 && lodNode < len(doc.Nodes) && baseSkin >= 0 && baseSkin < len(doc.Skins)
+	if ok {
+		remap, ok = lodJointRemap(doc, baseSkin, doc.Nodes[lodNode].Skin)
 	}
-	remap, ok := lodJointRemap(doc, baseSkin, doc.Nodes[lodNode].Skin)
 	if ok {
 		for i := range parts {
 			if parts[i].Skin == nil {
@@ -168,29 +169,56 @@ func matchLODSkins(doc *gltf.Document, baseSkin, lodNode int, parts []Part) bool
 	return true
 }
 
-// lodJointRemap returns, for glTF skin lodSkin, the index in baseSkin's joints of each of its joints, or nil when the two skins are the same, and reports whether every joint of lodSkin is a joint of baseSkin.
+// lodJointRemap returns, for glTF skin lodSkin, the index in baseSkin's joints of each of its joints, or nil when the two skins are the same, and reports whether every joint of lodSkin is a joint of baseSkin with the same inverse bind matrix.
 func lodJointRemap(doc *gltf.Document, baseSkin, lodSkin int) ([]uint16, bool) {
 	if lodSkin < 0 || lodSkin >= len(doc.Skins) {
 		return nil, false
 	}
-	if lodSkin == baseSkin || slices.Equal(doc.Skins[lodSkin].Joints, doc.Skins[baseSkin].Joints) {
+	if lodSkin == baseSkin {
 		return nil, true
 	}
-	at := make(map[int]uint16, len(doc.Skins[baseSkin].Joints))
-	for i, ni := range doc.Skins[baseSkin].Joints {
+	bs, ls := &doc.Skins[baseSkin], &doc.Skins[lodSkin]
+	at := make(map[int]uint16, len(bs.Joints))
+	for i, ni := range bs.Joints {
 		if _, ok := at[ni]; !ok {
 			at[ni] = uint16(i)
 		}
 	}
-	remap := make([]uint16, len(doc.Skins[lodSkin].Joints))
-	for i, ni := range doc.Skins[lodSkin].Joints {
+	remap := make([]uint16, len(ls.Joints))
+	for i, ni := range ls.Joints {
 		j, ok := at[ni]
 		if !ok {
 			return nil, false
 		}
+		// The level is posed with the base skin's joint matrices, which carry the base skin's inverse bind matrices, so a joint bound with a different bind pose would draw the level displaced.
+		if !mat4Near(skinInverseBind(ls, i), skinInverseBind(bs, int(j))) {
+			return nil, false
+		}
 		remap[i] = j
 	}
+	if slices.Equal(ls.Joints, bs.Joints) {
+		return nil, true
+	}
 	return remap, true
+}
+
+// skinInverseBind returns the inverse bind matrix of joint i of skin s, the identity when the skin has none, as glTF 2.0 defines.
+func skinInverseBind(s *gltf.Skin, i int) math3d.Mat4 {
+	if i < len(s.InverseBindMatrices) {
+		return s.InverseBindMatrices[i]
+	}
+	return math3d.Mat4Identity()
+}
+
+// mat4Near reports whether a and b differ by at most a small tolerance in every element, relative to the larger magnitude, so float noise from an exporter does not split one bind pose into two.
+func mat4Near(a, b math3d.Mat4) bool {
+	for i := range a {
+		d, m := a[i]-b[i], max(abs32(a[i]), abs32(b[i]), 1)
+		if abs32(d) > 1e-4*m {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *builder) loadImportSettings(modelPath string) (*importsettings.File, error) {
