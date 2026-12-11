@@ -55,7 +55,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "animation_channel", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -194,6 +194,7 @@ type exportGLTFAnimation struct {
 	Name     string                  `json:"name,omitempty"`
 	Channels []exportGLTFAnimChannel `json:"channels"`
 	Samplers []exportGLTFAnimSampler `json:"samplers"`
+	Extras   json.RawMessage         `json:"extras,omitempty"`
 }
 
 type exportGLTFEmissiveStrength struct {
@@ -882,7 +883,12 @@ func (e *glbExporter) exportAnimations() error {
 				return err
 			}
 		}
+		extras, err := glbAnimationExtras(ai, anim)
+		if err != nil {
+			return err
+		}
 		if len(anim.Channels) == 0 {
+			e.skipAnimationEvents(anim)
 			continue
 		}
 		if err := validateGLBAnimationTimes(ai, anim); err != nil {
@@ -946,12 +952,14 @@ func (e *glbExporter) exportAnimations() error {
 			channels = append(channels, ch)
 		}
 		if len(channels) == 0 {
+			e.skipAnimationEvents(anim)
 			continue
 		}
 
 		times := anim.Times
 		input := e.addFloatAccessor(times, len(times), gltf.AccessorScalar, []float32{times[0]}, []float32{times[len(times)-1]})
 		ga.Name = anim.Name
+		ga.Extras = extras
 		for _, ch := range channels {
 			var vals []float32
 			typ := gltf.AccessorVec3
@@ -982,6 +990,13 @@ func (e *glbExporter) exportAnimations() error {
 		e.animations = append(e.animations, ga)
 	}
 	return nil
+}
+
+// skipAnimationEvents records anim's events as "animation_events" when anim writes no glTF animation to carry them.
+func (e *glbExporter) skipAnimationEvents(anim *GLBAnimation) {
+	if len(anim.Events) > 0 {
+		e.addSkip("animation_events", anim.Name, fmt.Sprintf("animation %q has %d events but no exported channels to carry them", anim.Name, len(anim.Events)))
+	}
 }
 
 // channelNameIndex maps the names an animation channel's NodeName may use to exported node indices: Built.Objects IDs first, in sorted order, then the source names of split glTF-sourced skinned nodes, which resolve to their transform nodes, then each exported node's name, the first in document order winning.

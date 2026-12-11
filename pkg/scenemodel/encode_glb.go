@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/internal/glb"
+	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -70,6 +71,12 @@ type GLBAnimation struct {
 	// CameraNode optionally adds a root camera node to the exported glTF scene so camera
 	// animation channels can target it by name.
 	CameraNode *GLBCameraNode
+	// Events holds the clip's timed events, such as footsteps or hit frames, in seconds from the clip's start. ExportGLB and
+	// EncodeGLB write them, sorted by time, to the glTF animation's extras.nsgo_events in the form anim3d.ClipFromGLTF and
+	// anim3d.LoadEventsFromGLTFExtras read, and leave extras out when Events is empty. A time must be finite and
+	// non-negative and a name non-empty. glTF has no animation without channels, so the events of a clip that writes none
+	// are recorded in ExportOptions.Report.Skipped as "animation_events".
+	Events []anim3d.ClipEvent
 	// Skipped lists the source animation's tracks that the channels do not carry, such as
 	// those cutscene.SampleGLTFAnimation cannot represent, in deterministic order. ExportGLB
 	// appends them to ExportOptions.Report.Skipped; they do not change the exported bytes.
@@ -163,6 +170,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 		Name     string            `json:"name,omitempty"`
 		Channels []gltfAnimChannel `json:"channels"`
 		Samplers []gltfAnimSampler `json:"samplers"`
+		Extras   json.RawMessage   `json:"extras,omitempty"`
 	}
 	type gltfRoot struct {
 		Asset          gltfAsset          `json:"asset"`
@@ -573,6 +581,10 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			}
 		}
 
+		extras, err := glbAnimationExtras(ai, &anim)
+		if err != nil {
+			return nil, err
+		}
 		if !slices.ContainsFunc(anim.Channels, func(ch GLBChannel) bool { return ch.Path != GLBPathWeights }) {
 			continue
 		}
@@ -656,6 +668,7 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 			Name:     anim.Name,
 			Channels: gChannels,
 			Samplers: gSamplers,
+			Extras:   extras,
 		})
 	}
 
@@ -1007,6 +1020,33 @@ func projectionCameraToGLTF(name string, proj scene3d.Projection) (exportGLTFCam
 	}
 	gc.Perspective = p
 	return gc, nil
+}
+
+// glbAnimationExtras returns the extras of animation ai, its Events sorted by time as "nsgo_events", or nil when it has no events; an event with a non-finite or negative time or an empty name is an error.
+func glbAnimationExtras(ai int, anim *GLBAnimation) (json.RawMessage, error) {
+	if len(anim.Events) == 0 {
+		return nil, nil
+	}
+	events := slices.Clone(anim.Events)
+	for i, ev := range events {
+		if err := encodeFiniteFloat32("event time", ev.Time); err != nil {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d (%q): %w", ai, anim.Name, i, ev.Name, err)
+		}
+		if ev.Time < 0 {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d (%q) time %g must be non-negative", ai, anim.Name, i, ev.Name, ev.Time)
+		}
+		if ev.Name == "" {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) event %d has no name", ai, anim.Name, i)
+		}
+	}
+	anim3d.SortClipEvents(events)
+	data, err := json.Marshal(struct {
+		Events []anim3d.ClipEvent `json:"nsgo_events"`
+	}{events})
+	if err != nil {
+		return nil, fmt.Errorf("scenemodel: animation %d (%q) events: %w", ai, anim.Name, err)
+	}
+	return data, nil
 }
 
 // validateGLBAnimationTimes checks that animation ai has sample times and that they are finite, non-negative and strictly increasing.

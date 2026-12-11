@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/anim3d"
 	"github.com/nsgo-dev/game/pkg/animclip"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -45,8 +46,12 @@ const (
 // are exported. Timeline properties that core glTF 2.0 channels do not represent are
 // dropped: material.*, alpha, light.*, camera.* lens keys and other component properties
 // on animation and driver tracks, activation (visibility) tracks, animated FOV or
-// projection, actor anim3d states, dialogue, sound, music, signals, particles and custom
-// clips. GLBAnimation.Skipped lists each dropped track of the cutscene and of its nested
+// projection, actor anim3d states, dialogue, sound, music, particles and custom clips.
+// The markers of signal tracks, nested cutscenes' included, become GLBAnimation.Events at
+// their time from the cutscene's start, with their Args as the event's Data, which
+// ExportGLB writes to the animation's extras.nsgo_events for anim3d.ClipFromGLTF to read;
+// a marker after the end of the cutscene or of its nested clip never fires and is left
+// out. GLBAnimation.Skipped lists each dropped track of the cutscene and of its nested
 // cutscenes, once per object and property or track kind, in track order, and ExportGLB
 // copies it into ExportOptions.Report.Skipped.
 func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scenemodel.GLBAnimation, error) {
@@ -198,6 +203,7 @@ func SampleGLTFAnimation(p *TimelinePlayer, b *scenemodel.Built, fps int) (scene
 	anim := scenemodel.GLBAnimation{
 		Name:    animName,
 		Times:   times,
+		Events:  p.gltfSignalEvents(0, p.length),
 		Skipped: p.unexportedGLTFTracks(""),
 	}
 	if camProjChanged {
@@ -315,7 +321,9 @@ func (p *TimelinePlayer) unexportedGLTFTracks(prefix string) []scenemodel.Export
 					break
 				}
 			}
-		case TrackDialogue, TrackSound, TrackMusic, TrackSignal:
+		case TrackSignal:
+			// Markers that fire are exported as clip events.
+		case TrackDialogue, TrackSound, TrackMusic:
 			add(trackTarget(ti, tr), string(tr.Kind), fmt.Sprintf("track %d %s: not representable in glTF", ti, tr.Kind))
 		case TrackControl:
 			for ci := range tr.Clips {
@@ -344,6 +352,34 @@ func (p *TimelinePlayer) unexportedGLTFTracks(prefix string) []scenemodel.Export
 		default:
 			add(trackTarget(ti, tr), string(tr.Kind), fmt.Sprintf("track %d %s: custom track kinds are not exported", ti, tr.Kind))
 		}
+	}
+	return out
+}
+
+// gltfSignalEvents returns the markers of p's signal tracks, then those of its nested cutscenes, as clip events at offset plus their time in seconds, with Args as Data, leaving out the markers after end, which playback never reaches. Track order is kept, so SortClipEvents leaves markers at one time in the order they fire.
+func (p *TimelinePlayer) gltfSignalEvents(offset, end time.Duration) []anim3d.ClipEvent {
+	var out []anim3d.ClipEvent
+	for ti := range p.c.Tracks {
+		tr := &p.c.Tracks[ti]
+		if tr.Kind != TrackSignal {
+			continue
+		}
+		for _, m := range tr.Markers {
+			at := time.Duration(m.At)
+			if at > end {
+				continue
+			}
+			out = append(out, anim3d.ClipEvent{Time: float32((offset + at).Seconds()), Name: m.Name, Data: cloneAnyMap(m.Args)})
+		}
+	}
+	for i := range p.nestedCutscenes {
+		nc := &p.nestedCutscenes[i]
+		start := time.Duration(nc.clip.Start)
+		if start > end {
+			continue
+		}
+		childEnd := min(time.Duration(nc.clip.Duration), nc.player.length, end-start)
+		out = append(out, nc.player.gltfSignalEvents(offset+start, childEnd)...)
 	}
 	return out
 }
