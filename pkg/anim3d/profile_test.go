@@ -213,32 +213,55 @@ func TestRetargetTailChainAcrossBoneCounts(t *testing.T) {
 	srcMap := mixamoMap
 	srcMap.Chains = map[string][]string{"Tail": {"mixamorig:Tail1", "mixamorig:Tail2", "mixamorig:Tail3"}}
 
+	// srcBones and dstMapped are how many of the source's three tail bones and of the destination's count the maps list (all when zero); the unlisted ones follow rigidly. The destination tail, base to tip, is to point as the source runs from Tail1 to srcTip, within tol radians.
 	for _, tc := range []struct {
-		name  string
-		count int
-		reach math3d.Vec3
-		exact bool
+		name      string
+		count     int
+		reach     math3d.Vec3
+		exact     bool
+		srcBones  int
+		dstMapped int
+		srcTip    string
+		tol       float64
 	}{
-		{"five bones, another length", 5, v3(0, -0.2, -0.9), false},
-		{"same bones, scaled", 3, v3(0, -0.3, -0.6), true},
+		{name: "five bones, another length", count: 5, reach: v3(0, -0.2, -0.9)},
+		{name: "same bones, scaled", count: 3, reach: v3(0, -0.3, -0.6), exact: true},
+		{name: "fewer bones", count: 2, reach: v3(0, -0.2, -0.9), tol: 0.05},
+		{name: "one destination bone", count: 2, reach: v3(0, -0.2, -0.4), dstMapped: 1, srcTip: "mixamorig:Tail2"},
+		{name: "one source bone", count: 4, reach: v3(0, -0.2, -0.4), srcBones: 1, srcTip: "mixamorig:Tail2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dstBones := append(mannequinBones(k), tailBones("pelvis", "tail_", v3(0, 0.95, -0.1).Scale(k), tc.reach.Scale(k), tc.count)...)
 			dst := rigFromModelSpace(t, dstBones)
 			dstMap := mannequinMap
 			dstMap.Chains = map[string][]string{"Tail": {}}
-			for i := 1; i <= tc.count; i++ {
+			mapped := tc.count
+			if tc.dstMapped > 0 {
+				mapped = tc.dstMapped
+			}
+			for i := 1; i <= mapped; i++ {
 				dstMap.Chains["Tail"] = append(dstMap.Chains["Tail"], "tail_"+string(rune('0'+i)))
+			}
+			srcMap := srcMap
+			if tc.srcBones > 0 {
+				srcMap.Chains = map[string][]string{"Tail": srcMap.Chains["Tail"][:tc.srcBones]}
 			}
 			out, rep, err := anim3d.RetargetWithReport(walk, src, dst, &srcMap, &dstMap, anim3d.RetargetOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(rep.Chains, []string{"Tail"}) || len(out.Tracks) != 17+tc.count {
+			if !slices.Equal(rep.Chains, []string{"Tail"}) || len(out.Tracks) != 17+mapped {
 				t.Fatalf("chains %v, %d tracks", rep.Chains, len(out.Tracks))
 			}
+			srcTip, tol := tc.srcTip, tc.tol
+			if srcTip == "" {
+				srcTip = "mixamorig:Tail3"
+			}
+			if tol == 0 {
+				tol = 0.02
+			}
 			sBase, _ := src.BoneIndex("mixamorig:Tail1")
-			sTip, _ := src.BoneIndex("mixamorig:Tail3")
+			sTip, _ := src.BoneIndex(srcTip)
 			dBase, _ := dst.BoneIndex("tail_1")
 			dTip, _ := dst.BoneIndex("tail_" + string(rune('0'+tc.count)))
 			for f := 0; f <= 8; f++ {
@@ -253,7 +276,7 @@ func TestRetargetTailChainAcrossBoneCounts(t *testing.T) {
 				}
 				sDir := sp[sTip].Sub(sp[sBase]).Norm()
 				dDir := dp[dTip].Sub(dp[dBase]).Norm()
-				if a := math.Acos(math.Min(1, float64(sDir.Dot(dDir)))); a > 0.02 {
+				if a := math.Acos(math.Min(1, float64(sDir.Dot(dDir)))); a > tol {
 					t.Errorf("%v: tail points %v, want %v (%.4f rad off)", at, dDir, sDir, a)
 				}
 				lh, _ := dst.BoneIndex("hand_l")
@@ -378,5 +401,93 @@ func TestBuiltinBoneProfiles(t *testing.T) {
 	}
 	if _, ok := anim3d.BuiltinBoneProfile("spider"); ok {
 		t.Fatal("spider is built in")
+	}
+}
+
+// TestRetargetCustomProfile retargets a flap between two birds whose maps list the same custom profile: the root motion rides on the profile's first role (Body), the neck aims at its first child role (Head) though the destination's neck is bent another way at rest, and a three-bone wing drives a two-bone one. Two maps of one profile name whose roles differ are refused.
+func TestRetargetCustomProfile(t *testing.T) {
+	const k = 1.5
+	roles := []anim3d.BoneRole{{Name: "Body"}, {Name: "Neck", Parent: "Body"}, {Name: "Head", Parent: "Neck"}}
+	src := rigFromModelSpace(t, []retargetBone{
+		{name: "body", pos: v3(0, 1, 0)},
+		{name: "neck", parent: "body", pos: v3(0, 1.2, 0.2)},
+		{name: "head", parent: "neck", pos: v3(0, 1.35, 0.35)},
+		{name: "wing1.L", parent: "body", pos: v3(0.1, 1.05, 0)},
+		{name: "wing2.L", parent: "wing1.L", pos: v3(0.4, 1.05, 0)},
+		{name: "wing3.L", parent: "wing2.L", pos: v3(0.7, 1.05, 0)},
+	})
+	roll := func(i int) math3d.Quat {
+		return math3d.QuatFromAxisAngle(v3(float32(i%2), 1, float32(i%3)).Norm(), 0.3+0.4*float32(i))
+	}
+	dst := rigFromModelSpace(t, []retargetBone{
+		{name: "pelvis", pos: v3(0, 1, 0).Scale(k), rot: roll(0)},
+		{name: "neck_01", parent: "pelvis", pos: v3(0, 1.2, 0.2).Scale(k), rot: roll(1)},
+		{name: "skull", parent: "neck_01", pos: v3(0, 1.3, 0.45).Scale(k), rot: roll(2)},
+		{name: "wing_a", parent: "pelvis", pos: v3(0.1, 1.05, 0).Scale(k), rot: roll(3)},
+		{name: "wing_b", parent: "wing_a", pos: v3(0.7, 1.05, 0).Scale(k), rot: roll(4)},
+	})
+	srcMap := anim3d.BoneMap{Type: "boneMap", Version: 1, Profile: "bird", Roles: roles,
+		Bones:  map[string]string{"Body": "body", "Neck": "neck", "Head": "head"},
+		Chains: map[string][]string{"LeftWing": {"wing1.L", "wing2.L", "wing3.L"}},
+	}
+	dstMap := anim3d.BoneMap{Type: "boneMap", Version: 1, Profile: "bird", Roles: slices.Clone(roles),
+		Bones:  map[string]string{"Body": "pelvis", "Neck": "neck_01", "Head": "skull"},
+		Chains: map[string][]string{"LeftWing": {"wing_a", "wing_b"}},
+	}
+
+	keys := func(f func(ph float64) math3d.Quat) []anim3d.QuatKeyframe {
+		var out []anim3d.QuatKeyframe
+		for i := 0; i <= 8; i++ {
+			out = append(out, anim3d.QuatKeyframe{Time: time.Duration(i) * 125 * time.Millisecond, Value: f(float64(i) / 8 * 2 * math.Pi)})
+		}
+		return out
+	}
+	about := func(axis math3d.Vec3, rad float64) math3d.Quat { return math3d.QuatFromAxisAngle(axis, float32(rad)) }
+	var body []anim3d.Vec3Keyframe
+	for i := 0; i <= 8; i++ {
+		ph := float64(i) / 8 * 2 * math.Pi
+		body = append(body, anim3d.Vec3Keyframe{Time: time.Duration(i) * 125 * time.Millisecond, Value: v3(0.1*float32(math.Sin(ph)), 1+0.2*float32(math.Sin(ph)), 0.5*float32(i)/8)})
+	}
+	track := func(name string, f func(ph float64) math3d.Quat) anim3d.JointTrack {
+		j, _ := src.BoneIndex(name)
+		return anim3d.JointTrack{JointIndex: j, Translations: []anim3d.Vec3Keyframe{{Value: src.RestTransform(j).Pos}}, Rotations: keys(f), Scales: []anim3d.Vec3Keyframe{{Value: math3d.Vec3One()}}}
+	}
+	bodyTrack := track("body", func(ph float64) math3d.Quat { return about(v3(0, 1, 0), 0.3*math.Sin(ph)) })
+	bodyTrack.Translations = body
+	flap := &anim3d.Clip{Name: "flap", Duration: time.Second, Loop: true, JointCount: src.JointCount(), Tracks: []anim3d.JointTrack{
+		bodyTrack,
+		track("neck", func(ph float64) math3d.Quat { return about(v3(1, 0, 0), 0.4*math.Cos(ph)) }),
+		track("wing1.L", func(ph float64) math3d.Quat { return about(v3(0, 0, 1), 0.6*math.Sin(ph)) }),
+		track("wing2.L", func(ph float64) math3d.Quat { return about(v3(0, 0, 1), 0.2*math.Sin(ph)) }),
+	}}
+
+	out, rep, err := anim3d.RetargetWithReport(flap, src, dst, &srcMap, &dstMap, anim3d.RetargetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rep.Roles, []string{"Body", "Neck", "Head"}) || !slices.Equal(rep.Chains, []string{"LeftWing"}) || !rep.RootMotion || math.Abs(float64(rep.RootScale-k)) > 1e-5 {
+		t.Fatalf("report = %+v", rep)
+	}
+	angle := func(a, b math3d.Vec3) float64 { return math.Acos(math.Min(1, float64(a.Norm().Dot(b.Norm())))) }
+	idx := func(r *anim3d.Rig, name string) int { j, _ := r.BoneIndex(name); return j }
+	for f := 0; f <= 8; f++ {
+		at := time.Duration(f) * 125 * time.Millisecond
+		sp := modelSpacePositions(src, flap, at)
+		dp := modelSpacePositions(dst, out, at)
+		if d := dp[idx(dst, "pelvis")].Sub(sp[idx(src, "body")].Scale(k)).Len(); d > 1e-4 {
+			t.Errorf("%v: body at %v, want %v", at, dp[idx(dst, "pelvis")], sp[idx(src, "body")].Scale(k))
+		}
+		if a := angle(dp[idx(dst, "skull")].Sub(dp[idx(dst, "neck_01")]), sp[idx(src, "head")].Sub(sp[idx(src, "neck")])); a > 1e-3 {
+			t.Errorf("%v: neck aims %.4f rad off the source's", at, a)
+		}
+		if a := angle(dp[idx(dst, "wing_b")].Sub(dp[idx(dst, "wing_a")]), sp[idx(src, "wing3.L")].Sub(sp[idx(src, "wing1.L")])); a > 0.05 {
+			t.Errorf("%v: wing points %.4f rad off the source's", at, a)
+		}
+	}
+
+	other := dstMap
+	other.Roles = []anim3d.BoneRole{{Name: "Body"}, {Name: "Neck", Parent: "Body"}, {Name: "Head", Parent: "Body"}}
+	if _, err := anim3d.Retarget(flap, src, dst, &srcMap, &other, anim3d.RetargetOptions{}); !errors.Is(err, anim3d.ErrRetarget) || !errors.Is(err, anim3d.ErrTargetBoneMap) || !strings.Contains(err.Error(), `profile "bird" does not match the source's profile "bird"`) {
+		t.Fatalf("bird maps with different roles: %v", err)
 	}
 }
