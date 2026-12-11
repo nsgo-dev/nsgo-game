@@ -51,17 +51,17 @@ type ExportReport struct {
 	Skins      int
 	Cameras    int
 	Animations int
-	// Skipped lists textures, material maps, LODs, lightmaps, second UV sets without a first, animation channels, and out-of-scope scene objects (such as lights, terrains, and cameras unless ExportOptions.Cameras is set) that were not written into the GLB, in deterministic order.
+	// Skipped lists textures, material maps, material properties, LODs, lightmaps, second UV sets without a first, animation channels, and out-of-scope scene objects (such as lights, terrains, and cameras unless ExportOptions.Cameras is set) that were not written into the GLB, in deterministic order.
 	Skipped []ExportSkipped
 }
 
-// ExportSkipped records one texture, material map, or scene feature that [ExportGLB] did not write into the GLB.
+// ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
-	// Detail gives extra context such as the texture name, shader path, or reason.
+	// Detail gives extra context such as the texture name, shader path, material file key of a material property, or reason.
 	Detail string
 }
 
@@ -71,7 +71,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, and KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor and clearcoatRoughnessFactor) when Clearcoat is above 0, and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations and opts.Cameras adds the scene's cameras; with both unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -199,6 +199,15 @@ type exportGLTFPBR struct {
 type exportGLTFTransmission struct {
 	TransmissionFactor  float32                `json:"transmissionFactor"`
 	TransmissionTexture *exportGLTFTextureInfo `json:"transmissionTexture,omitempty"`
+}
+
+type exportGLTFClearcoat struct {
+	ClearcoatFactor          float32 `json:"clearcoatFactor"`
+	ClearcoatRoughnessFactor float32 `json:"clearcoatRoughnessFactor,omitempty"`
+}
+
+type exportGLTFIOR struct {
+	IOR float32 `json:"ior"`
 }
 
 type exportGLTFAnimTarget struct {
@@ -2306,6 +2315,17 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_transmission", tr)
 		e.extUsed["KHR_materials_transmission"] = true
 	}
+	if m.Clearcoat > 0 {
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_clearcoat", exportGLTFClearcoat{
+			ClearcoatFactor:          cleanFloat32(m.Clearcoat),
+			ClearcoatRoughnessFactor: cleanFloat32(m.ClearcoatRoughness),
+		})
+		e.extUsed["KHR_materials_clearcoat"] = true
+	}
+	if ior := m.EffectiveIOR(); ior != render3d.DefaultMaterialIOR {
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_ior", exportGLTFIOR{IOR: ior})
+		e.extUsed["KHR_materials_ior"] = true
+	}
 	if m.Unlit {
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_unlit", struct{}{})
 		e.extUsed["KHR_materials_unlit"] = true
@@ -2317,11 +2337,47 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	if m.Shader != nil {
 		e.addSkip("shader_material", name, m.Shader.Path)
 	}
+	for _, prop := range droppedMaterialProperties {
+		if prop.set(m) {
+			e.addSkip("material_property", name, prop.key)
+		}
+	}
 
 	idx := len(e.materials)
 	e.materials = append(e.materials, gm)
 	e.matCache[p.MaterialID] = idx
 	return idx, nil
+}
+
+// droppedMaterialProperties lists the Material settings Renderer draws that ExportGLB has no glTF 2.0 property or extension to write, each named after its material file key; a material that sets one is recorded as a "material_property" skip. A setting of the built-in lit shading counts only where Renderer would draw it (see the Material field docs). A setting the exporter learns to write leaves this list.
+var droppedMaterialProperties = []struct {
+	key string
+	set func(m Material) bool
+}{
+	{"shading: toon", func(m Material) bool { return opaqueLitMaterial(m) && m.Shading == MaterialToon }},
+	{"outline", Material.HasOutline},
+	{"rim", func(m Material) bool { return pbrFeatureMaterial(m) && m.Rim.Amount != 0 }},
+	{"backlight", func(m Material) bool { return pbrFeatureMaterial(m) && m.Backlight.Color != [3]float32{} }},
+	{"anisotropy", func(m Material) bool { return pbrFeatureMaterial(m) && m.Anisotropy.Strength != 0 }},
+	{"heightMap", func(m Material) bool {
+		return pbrFeatureMaterial(m) && !m.Triplanar && m.HeightTexture != nil && m.Height.Scale != 0
+	}},
+	{"uv.triplanar", func(m Material) bool { return m.Triplanar }},
+	{"alpha.hash", func(m Material) bool { return m.AlphaHash }},
+	{"blend", func(m Material) bool { return m.AlphaMode == render3d.AlphaBlend && m.Blend != MaterialBlendNormal }},
+	{"cull: front", func(m Material) bool { return m.CullFront }},
+	{"depth.write", func(m Material) bool { return m.DepthWrite != DepthWriteAuto }},
+	{"depth.test", func(m Material) bool { return m.NoDepthTest }},
+}
+
+// opaqueLitMaterial reports whether Renderer lights m with its built-in, non-transmissive shading: m is not Unlit, has no custom Shader and no Transmission.
+func opaqueLitMaterial(m Material) bool {
+	return !m.Unlit && m.Shader == nil && m.Transmission <= 0
+}
+
+// pbrFeatureMaterial reports whether Renderer draws m's optional PBR features (rim, backlight, anisotropy, parallax): m is opaqueLitMaterial and not toon-shaded.
+func pbrFeatureMaterial(m Material) bool {
+	return opaqueLitMaterial(m) && m.Shading != MaterialToon
 }
 
 // withExtension returns exts with name set to v, allocating the map when exts is nil.
@@ -2404,6 +2460,15 @@ func validateExportMaterial(m Material, name string) error {
 	}
 	if !isFinite(m.Transmission) || m.Transmission < 0 || m.Transmission > 1 {
 		return fmt.Errorf("material %q transmission = %v must be finite in [0, 1]", name, m.Transmission)
+	}
+	if !isFinite(m.Clearcoat) || m.Clearcoat < 0 || m.Clearcoat > 1 {
+		return fmt.Errorf("material %q clearcoat = %v must be finite in [0, 1]", name, m.Clearcoat)
+	}
+	if m.Clearcoat > 0 && (!isFinite(m.ClearcoatRoughness) || m.ClearcoatRoughness < 0 || m.ClearcoatRoughness > 1) {
+		return fmt.Errorf("material %q clearcoatRoughness = %v must be finite in [0, 1]", name, m.ClearcoatRoughness)
+	}
+	if !isFinite(m.IOR) || (m.IOR != 0 && m.IOR < 1) {
+		return fmt.Errorf("material %q ior = %v must be 0 or a finite number at least 1", name, m.IOR)
 	}
 	if m.OcclusionTexture != nil && (!isFinite(m.OcclusionStrength) || m.OcclusionStrength < 0 || m.OcclusionStrength > 1) {
 		return fmt.Errorf("material %q occlusionStrength = %v must be finite in [0, 1]", name, m.OcclusionStrength)
