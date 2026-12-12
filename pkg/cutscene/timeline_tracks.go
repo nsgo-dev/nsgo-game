@@ -65,9 +65,11 @@ type morphKey struct {
 }
 
 type morphDrawableState struct {
-	drawable *scenemodel.Drawable
-	init     []float32
-	cur      []float32
+	drawable   *scenemodel.Drawable
+	init       []float32
+	cur        []float32
+	gltfSum    []float64
+	gltfWeight float64
 }
 
 type morphTargetRef struct {
@@ -980,10 +982,15 @@ func (p *TimelinePlayer) evalAnimations(at time.Duration) map[string]bool {
 		p.writeAnimNode3D(id, channels)
 	}
 	p.flushMatAnims(matAnims)
+	p.evalGLTFAnimations(at)
 	for _, ms := range p.morphOrder {
+		if ms.gltfWeight > 0 {
+			for i, sum := range ms.gltfSum {
+				ms.cur[i] = float32((sum + max(0, 1-ms.gltfWeight)*float64(ms.cur[i])) / max(1, ms.gltfWeight))
+			}
+		}
 		_ = ms.drawable.SetMorphWeights(ms.cur)
 	}
-	p.evalGLTFAnimations(at)
 	return alphaWritten
 }
 
@@ -1619,9 +1626,29 @@ func (p *TimelinePlayer) applyCameraAnimNumeric(id, property string, val, weight
 	return true
 }
 
+func (p *TimelinePlayer) bindMorphDrawable(d *scenemodel.Drawable) *morphDrawableState {
+	if p.morphStates == nil {
+		p.morphStates = make(map[*scenemodel.Drawable]*morphDrawableState)
+	}
+	ms := p.morphStates[d]
+	if ms == nil {
+		initW := d.MorphWeights()
+		ms = &morphDrawableState{
+			drawable: d,
+			init:     initW,
+			cur:      slices.Clone(initW),
+		}
+		p.morphStates[d] = ms
+		p.morphOrder = append(p.morphOrder, ms)
+	}
+	return ms
+}
+
 func (p *TimelinePlayer) resetMorphWorkingWeights() {
 	for _, ms := range p.morphOrder {
 		copy(ms.cur, ms.init)
+		clear(ms.gltfSum)
+		ms.gltfWeight = 0
 	}
 }
 
@@ -1712,26 +1739,13 @@ func (p *TimelinePlayer) bindMorphTrack(objID string, tr *resource.Track, hasSce
 		}
 		return ""
 	}
-	if p.morphStates == nil {
-		p.morphStates = make(map[*scenemodel.Drawable]*morphDrawableState)
-	}
 	if p.morphBindings == nil {
 		p.morphBindings = make(map[morphKey][]morphTargetRef)
 	}
 	key := morphKey{objID: objID, target: targetName}
 	existing := p.morphBindings[key]
 	for _, m := range matched {
-		ms := p.morphStates[m.drawable]
-		if ms == nil {
-			initW := m.drawable.MorphWeights()
-			ms = &morphDrawableState{
-				drawable: m.drawable,
-				init:     initW,
-				cur:      slices.Clone(initW),
-			}
-			p.morphStates[m.drawable] = ms
-			p.morphOrder = append(p.morphOrder, ms)
-		}
+		ms := p.bindMorphDrawable(m.drawable)
 		ref := morphTargetRef{state: ms, index: m.index}
 		if !slices.Contains(existing, ref) {
 			existing = append(existing, ref)
