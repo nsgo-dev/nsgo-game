@@ -228,3 +228,84 @@ func TestMaterialSubsurfaceGoldenAndCPUParity(t *testing.T) {
 		math3d.Vec3{X: 0.3, Y: 0.1, Z: 0.95}.Norm(),
 	})
 }
+
+// TestMaterialLobesUnderAreaLightAndIBL draws sheen, solid and thin subsurface spheres lit by one area light, in front of them or behind them, and checks the GPU view (full and NoGPUCompute) against render3d.ShadeClusteredPoint, and that under image-based light alone each lobe changes the sphere from the same material without it.
+func TestMaterialLobesUnderAreaLightAndIBL(t *testing.T) {
+	const w, h = 96, 72
+	const base = "baseColor: '#c8a890'\nroughness: 0.6\n"
+	lobes := map[string]string{
+		"sheen": "sheen: {color: '#ffd0e0', strength: 0.9, roughness: 0.4}\n",
+		"solid": "subsurface: {amount: 0.6, color: '#ff5a3c', radius: 0.05}\n",
+		"thin":  "subsurface: {amount: 0.6, color: '#ff5a3c'}\n",
+	}
+	build := func(t *testing.T, env, light, material string) *scenemodel.Built {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(`version: 4
+environment:
+` + env + `layers:
+  - name: world
+    objects:
+      - id: sphere
+        mesh: sphere
+        material: materials/m.material.yaml
+` + light))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{
+			"materials/m.material.yaml": {Data: []byte("type: material\nversion: 1\n" + material)},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return built
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 1.8}, math3d.DegToRad(40), float32(w)/h, 0.1, 20)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Y: 1})
+	const noIBL = "  iblIntensity: 0\n  tonemapping: none\n"
+	front := "      - id: panel\n        x: 0.6\n        posZ: 1.6\n        light: {kind: area, color: '#ffffff', intensity: 6, range: 8, size: [0.8, 0.6]}\n"
+	behind := "      - id: panel\n        x: 0.3\n        posZ: -1.6\n        rotY: 3.14159265\n        light: {kind: area, color: '#ffffff', intensity: 6, range: 8, size: [0.8, 0.6]}\n"
+	normals := []math3d.Vec3{{Z: 1}, math3d.Vec3{X: 0.4, Y: 0.2, Z: 0.89}.Norm(), math3d.Vec3{X: -0.5, Y: -0.1, Z: 0.86}.Norm()}
+	for _, tc := range []struct{ name, lobe, light string }{
+		{"sheen", "sheen", front},
+		{"solid", "solid", front},
+		{"thin front", "thin", front},
+		{"thin behind", "thin", behind},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built := build(t, noIBL, tc.light, base+lobes[tc.lobe])
+			rig, local := built.SceneLights()
+			if len(local) != 1 || local[0].Kind != render3d.ClusterLightArea {
+				t.Fatalf("scene lights = %+v, want one area light", local)
+			}
+			m := built.Drawables[0].Parts[0].Material
+			cpuMat := render3d.PBRMaterial{BaseColor: m.BaseColor.XYZ(), Metallic: m.Metallic, Roughness: m.Roughness, Sheen: m.Sheen, Subsurface: m.Subsurface}
+			var lit bool
+			for _, prof := range []struct {
+				name string
+				opts []nsgotest.Option
+			}{{"full", nil}, {"no-gpu-compute", []nsgotest.Option{nsgotest.NoGPUCompute()}}} {
+				t.Run(prof.name, func(t *testing.T) {
+					img := renderFeatureApp(t, built, cam, nil, w, h, prof.opts...)
+					for _, n := range normals {
+						p := n.Scale(0.5)
+						want := render3d.ShadeClusteredPoint(p, n, cam.Pos.Sub(p).Norm(), cpuMat, rig, local)
+						lit = lit || want.X > 0.02
+						px, py := projectToPixel(cam, p, w, h)
+						checkChannelClose(t, fmt.Sprintf("normal %.2f", n), img.RGBAAt(px, py), want, 6)
+					}
+				})
+			}
+			if !lit {
+				t.Fatal("the area light leaves the sampled points dark")
+			}
+		})
+	}
+	ibl := "  sky: {kind: gradient, zenith: '#80a0ff', horizon: '#ffffff', ground: '#ff8040'}\n  iblIntensity: 1\n  ambientIntensity: 0\n  tonemapping: none\n"
+	plain := renderFeatureApp(t, build(t, ibl, "", base+"rim: {amount: 0.001}\n"), cam, &render3d.LightRig{}, w, h)
+	for name, lobe := range lobes {
+		if n := pixelsDiffering(renderFeatureApp(t, build(t, ibl, "", base+"rim: {amount: 0.001}\n"+lobe), cam, &render3d.LightRig{}, w, h), plain, 6); n < 60 {
+			t.Errorf("%s under image-based light: %d pixels differ by more than 6 from the material without it, want at least 60", name, n)
+		}
+	}
+}
