@@ -212,7 +212,7 @@ type Material struct {
 	Backlight render3d.BacklightFeature
 	// Anisotropy selects optional anisotropic GGX highlights; a zero Strength disables it. FlowMap and FlowSampler are not used by Renderer. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Anisotropy render3d.AnisotropyFeature
-	// Sheen adds an optional Charlie sheen layer (KHR_materials_sheen) in linear RGB; a zero Color disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it, and image-based light adds no sheen.
+	// Sheen adds an optional Charlie sheen layer (KHR_materials_sheen) in linear RGB; a zero Color disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Sheen render3d.SheenFeature
 	// Subsurface adds optional subsurface scattering (KHR_materials_diffuse_transmission, with KHR_materials_volume's attenuationDistance as its Radius); a zero Amount disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Subsurface render3d.SubsurfaceFeature

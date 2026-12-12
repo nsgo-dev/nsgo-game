@@ -689,6 +689,7 @@ const sceneMaterialFeaturesWGSL = `struct SceneMaterialFeatures {
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
 	return stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...) +
 		stripWGSLFunctions(render3d.MaterialFeaturesWGSL+"\n"+render3d.ClusteredFeaturesWGSL(fallback)+"\n", featureWrapperWGSLFunctions...) +
+		render3d.ProbeIBLLobesWGSL +
 		sceneMaterialFeaturesWGSL +
 		`@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;
 `
@@ -750,7 +751,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let ao = mat_ao * ssao;
 	var lit = shade_pbr_clustered_features_lobes_layered_spots_ao(in.world_pos, n, t_vec, view_dir, base.rgb, metallic, roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao, mat_features.rim_aniso, mat_features.backlight.rgb, mat_features.sheen, mat_features.subsurface, ss_wrap) + emissive;
 	if (probe_ibl.params.x > 0.0) {
-		lit = lit + evaluate_probe_ibl(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao);
+		lit = lit + evaluate_probe_ibl_lobes(in.world_pos, n, view_dir, base.rgb, metallic, roughness, ao, mat_features.sheen, mat_features.subsurface, ss_wrap);
 	}
 	let fogged = apply_fog(lit, fog_camera_pos(in.world_pos), in.world_pos, fog);
 `

@@ -1121,15 +1121,16 @@ func clusterUnitNormalView(normal, viewDir math3d.Vec3) (n, v math3d.Vec3, ok bo
 	return normal.Scale(float32(1.0 / math.Sqrt(float64(nLenSq)))), viewDir.Scale(float32(1.0 / math.Sqrt(float64(vLenSq)))), true
 }
 
-// clusterLightRadiance is the outgoing radiance one local light adds at worldPos for unit n and v, matching cluster_light_radiance in the clustered WGSL.
+// clusterLightRadiance is the outgoing radiance one local light adds at worldPos for unit n and v, matching cluster_light_radiance in the clustered WGSL, and for a material with sheen or subsurface cluster_light_radiance_features_lobes_shadowed in [ClusteredFeaturesWGSL].
 func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMaterial) math3d.Vec3 {
 	if l.Kind == ClusterLightArea {
-		return areaLightRadiance(l, worldPos, n, v, mat)
+		return areaLightRadianceLobes(l, worldPos, n, v, mat)
 	}
 	lDir, atten := EvaluateLightAttenuation(l, worldPos)
 	if atten <= 0 {
 		return math3d.Vec3{}
 	}
+	var lo math3d.Vec3
 	ndotl := n.Dot(lDir)
 	if ndotl > 0 {
 		brdf := EvaluatePBR(n, v, lDir, mat)
@@ -1138,9 +1139,8 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 			cookie := evaluateClusterSpotCookie(l, worldPos)
 			rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
 		}
-		return math3d.Vec3{X: brdf.X * rad.X, Y: brdf.Y * rad.Y, Z: brdf.Z * rad.Z}
-	}
-	if ndotl < 0 {
+		lo = math3d.Vec3{X: brdf.X * rad.X, Y: brdf.Y * rad.Y, Z: brdf.Z * rad.Z}
+	} else if ndotl < 0 {
 		blX := sanitizeNonNegativeFinite(mat.Backlight.Color[0])
 		blY := sanitizeNonNegativeFinite(mat.Backlight.Color[1])
 		blZ := sanitizeNonNegativeFinite(mat.Backlight.Color[2])
@@ -1151,10 +1151,18 @@ func clusterLightRadiance(l ClusterLight, worldPos, n, v math3d.Vec3, mat PBRMat
 				cookie := evaluateClusterSpotCookie(l, worldPos)
 				rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
 			}
-			return math3d.Vec3{X: blX * rad.X, Y: blY * rad.Y, Z: blZ * rad.Z}
+			lo = math3d.Vec3{X: blX * rad.X, Y: blY * rad.Y, Z: blZ * rad.Z}
 		}
 	}
-	return math3d.Vec3{}
+	if ss := subsurfaceLightColor(mat); ss != (math3d.Vec3{}) {
+		rad := l.Color.Scale(atten * subsurfaceTerm(ndotl, subsurfaceWrap(mat.Subsurface.Radius)))
+		if l.Kind == ClusterLightSpot && l.Projector != nil {
+			cookie := evaluateClusterSpotCookie(l, worldPos)
+			rad = math3d.Vec3{X: rad.X * cookie.X, Y: rad.Y * cookie.Y, Z: rad.Z * cookie.Z}
+		}
+		lo = lo.Add(math3d.Vec3{X: ss.X * rad.X, Y: ss.Y * rad.Y, Z: ss.Z * rad.Z})
+	}
+	return lo
 }
 
 func areaClipHorizon(a math3d.Vec3, za float32, b math3d.Vec3, zb float32) math3d.Vec3 {

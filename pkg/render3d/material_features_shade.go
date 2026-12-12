@@ -137,7 +137,7 @@ func anisotropyAlphas(roughness, strength float32) (at, ab float32) {
 // occlusion (SSAO and occlusion maps), the 2x2 spot shadow atlas, and spot projector cookies. Include it after
 // [LightWGSL] only in pipeline variants that enable these features.
 //
-// It also declares MaterialLobeUniform ([MaterialLobeUniform]) and the _lobes variants pbr_brdf_features_lobes and shade_pbr_features_lobes_layered_spots_ao, which take three more arguments: sheen (linear color, roughness) as [SheenFeature], subsurface (linear color, amount) as [SubsurfaceFeature], and ss_wrap, the value material_subsurface_wrap(radius) returns (-1 for a thin surface). The functions without the suffix call them with sheen and subsurface off and shade exactly as before. Image-based light and area lights do not add sheen or subsurface.
+// It also declares MaterialLobeUniform ([MaterialLobeUniform]) and the _lobes variants pbr_brdf_features_lobes and shade_pbr_features_lobes_layered_spots_ao, which take three more arguments: sheen (linear color, roughness) as [SheenFeature], subsurface (linear color, amount) as [SubsurfaceFeature], and ss_wrap, the value material_subsurface_wrap(radius) returns (-1 for a thin surface). The functions without the suffix call them with sheen and subsurface off and shade exactly as before. The clustered _lobes functions shade area lights with both lobes through area_light_radiance_lobes; image-based light takes them through evaluate_probe_ibl_lobes in [ProbeIBLLobesWGSL].
 const MaterialFeaturesWGSL = `
 struct MaterialFeatureUniform {
 	rim_aniso: vec4<f32>,
@@ -506,6 +506,64 @@ fn shade_pbr_features_layered(
 `
 
 const clusterLightRadianceFeaturesWGSL = `
+fn area_light_radiance_lobes(light: ClusterLightGPU, world_pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, sheen: vec4<f32>, subsurface: vec4<f32>, ss_wrap: f32) -> vec3<f32> {
+	let has_sheen = sheen.x > 0.0 || sheen.y > 0.0 || sheen.z > 0.0;
+	if (subsurface.w <= 0.0 && !has_sheen) {
+		return area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness);
+	}
+	let m = clamp(metallic, 0.0, 1.0);
+	var lo = area_light_radiance(light, world_pos, n, v, base_color * (1.0 - subsurface.w * (1.0 - m)), metallic, roughness);
+	let ndotv_raw = dot(n, v);
+	let half_w = light.spot_params.w;
+	let half_h = bitcast<f32>(light.mask_pad.y);
+	if (ndotv_raw <= 0.0 || half_w <= 0.0 || half_h <= 0.0) {
+		return lo;
+	}
+	let light_n = light.dir_kind.xyz;
+	let right = light.spot_params.xyz;
+	let rel = world_pos - light.pos_range.xyz;
+	let d_plane = dot(rel, light_n);
+	let dist_sq = dot(rel, rel);
+	if (d_plane <= 0.0 || dist_sq <= 1e-12) {
+		return lo;
+	}
+	let up = cross(right, light_n);
+	let closest = length(right * clamp(dot(rel, right), -half_w, half_w) + up * clamp(dot(rel, up), -half_h, half_h) - rel);
+	var window = 1.0;
+	if (light.pos_range.w > 0.0) {
+		let ratio = closest / light.pos_range.w;
+		let ratio2 = ratio * ratio;
+		let w = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
+		window = w * w;
+	}
+	if (window <= 0.0) {
+		return lo;
+	}
+	let dist = sqrt(dist_sq);
+	let lc = -rel / dist;
+	let area = 4.0 * half_w * half_h;
+	let omega = min(area * (d_plane / dist) / max(dist_sq, 1e-4), 6.2831853);
+	let irr = light.color_intensity.rgb * (light.color_intensity.w / area * window * omega);
+	let ndotl = dot(n, lc);
+	var extra = vec3<f32>(0.0, 0.0, 0.0);
+	if (has_sheen) {
+		let ndotv = max(ndotv_raw, 1e-4);
+		var e = material_sheen_albedo(ndotv, sheen.w);
+		if (ndotl > 0.0) {
+			e = max(e, material_sheen_albedo(ndotl, sheen.w));
+		}
+		lo = lo * (1.0 - max(sheen.x, max(sheen.y, sheen.z)) * e);
+		let h_raw = v + lc;
+		if (ndotl > 0.0 && dot(h_raw, h_raw) > 1e-8) {
+			extra = sheen.xyz * (material_sheen_charlie(max(dot(n, normalize(h_raw)), 0.0), ndotv, ndotl, sheen.w) * ndotl);
+		}
+	}
+	if (subsurface.w > 0.0) {
+		extra = extra + base_color * subsurface.xyz * (subsurface.w * (1.0 - m) / 3.14159265 * material_subsurface_term(ndotl, ss_wrap));
+	}
+	return lo + extra * irr;
+}
+
 fn cluster_light_radiance_features_shadowed(
 	light: ClusterLightGPU,
 	world_pos: vec3<f32>,
@@ -548,7 +606,7 @@ fn cluster_light_radiance_features_lobes_shadowed(
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	if (light.dir_kind.w > 1.5) {
-		return area_light_radiance(light, world_pos, n, v, base_color, metallic, roughness) * cluster_light_shadow_vis(light, spot_vis);
+		return area_light_radiance_lobes(light, world_pos, n, v, base_color, metallic, roughness, sheen, subsurface, ss_wrap) * cluster_light_shadow_vis(light, spot_vis);
 	}
 	let to_light = light.pos_range.xyz - world_pos;
 	let dist_sq = dot(to_light, to_light);
