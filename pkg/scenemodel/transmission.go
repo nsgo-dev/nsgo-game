@@ -478,19 +478,6 @@ var transmissiveUnusedWGSLFunctions = []string{
 	"evaluate_probe_ibl_clearcoat",
 }
 
-// stripWGSLCommentLines removes every line of src that holds only a // comment, keeping code lines and their indentation byte for byte so later edits that match them still apply. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
-func stripWGSLCommentLines(src string) string {
-	var b strings.Builder
-	b.Grow(len(src))
-	for line := range strings.SplitAfterSeq(src, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(line, " \t"), "//") {
-			continue
-		}
-		b.WriteString(line)
-	}
-	return b.String()
-}
-
 // stripWGSLFunctions removes every top-level declaration of each named function from src, from its "fn name(" line through the closing brace at the start of a line. It panics when a name is not declared, so a renamed render3d helper fails instead of silently keeping its bytes. It exists to work around https://github.com/nsgo-dev/nsgo/issues/3308 (NSGo's 64 KiB WGSL source limit); remove it with its callers once that is fixed.
 func stripWGSLFunctions(src string, names ...string) string {
 	type byteSpan struct{ lo, hi int }

@@ -643,7 +643,7 @@ func featuresShaderPreludeWGSL(fallback, colored bool) string {
 // ShaderWGSL is the clustered-lighting shader module Renderer draws with in ShadingLit on devices with storage buffers: render3d metallic-roughness PBR lighting with directional/point/spot lights, clustered local lights, optional directional/point/spot shadows, per-object reflection probes and light probe SH irradiance (falling back to scene sky IBL), distance and height fog, exposure, tone mapping, and a base color texture.
 var ShaderWGSL = shaderPreludeWGSL(false, false) + litFragmentBodyWGSL + litFragmentTailWGSL
 
-// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them and the prelude's comment lines keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
+// featureUnusedWGSLFunctions are the remaining clearcoat helpers kept by buildShaderPreludeWGSL that the feature shader does not call; stripping them keeps every feature shader variant (including vertex-colored normal-mapped shaders) well under the 64 KiB WGSL compiler source limit. This works around https://github.com/nsgo-dev/nsgo/issues/3308 and can be removed once NSGo lifts that limit.
 var featureUnusedWGSLFunctions = []string{
 	"pbr_brdf_clearcoat",
 	"shade_pbr_clearcoat_layered_spots",
@@ -687,8 +687,8 @@ const sceneMaterialFeaturesWGSL = `struct SceneMaterialFeatures {
 `
 
 func buildFeaturesShaderPreludeWGSL(fallback, colored bool) string {
-	return stripWGSLCommentLines(stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...)+
-		stripWGSLFunctions(render3d.MaterialFeaturesWGSL+"\n"+render3d.ClusteredFeaturesWGSL(fallback)+"\n", featureWrapperWGSLFunctions...)) +
+	return stripWGSLFunctions(shaderPreludeWGSL(fallback, colored), featureUnusedWGSLFunctions...) +
+		stripWGSLFunctions(render3d.MaterialFeaturesWGSL+"\n"+render3d.ClusteredFeaturesWGSL(fallback)+"\n", featureWrapperWGSLFunctions...) +
 		sceneMaterialFeaturesWGSL +
 		`@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;
 `
@@ -757,7 +757,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 
 // Lit feature-enabled shaders (rim, backlight, anisotropy, sheen, subsurface) are assembled lazily in featureLitShader only for parts whose materials enable at least one feature, keeping ShaderWGSL and startup memory unchanged.
 
-// normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(13) after the normal and height map bindings (8-12), deriving anisotropy's tangent from the vertex tangent when valid, and dropping comment lines.
+// normalMappedFeaturesWGSL turns a lit feature-enabled shader into its normal-mapped variant, moving mat_features to @binding(13) after the normal and height map bindings (8-12), and deriving anisotropy's tangent from the vertex tangent when valid.
 func normalMappedFeaturesWGSL(src string, colored bool) (string, error) {
 	const oldBinding = "@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;\n"
 	const newBinding = "@group(3) @binding(13) var<uniform> mat_features: SceneMaterialFeatures;\n"
@@ -779,8 +779,7 @@ func normalMappedFeaturesWGSL(src string, colored bool) (string, error) {
 	if !strings.Contains(src, oldTangent) {
 		return "", fmt.Errorf("scenemodel: normal-mapped feature shader: missing %q", oldTangent)
 	}
-	// The normal-map edits match comment lines, so comments are dropped only now; this keeps the variant under NSGo's 64 KiB WGSL limit (https://github.com/nsgo-dev/nsgo/issues/3308).
-	return stripWGSLCommentLines(strings.Replace(src, oldTangent, newTangent, 1)), nil
+	return strings.Replace(src, oldTangent, newTangent, 1), nil
 }
 
 // sceneSkyboxWGSL draws the scene's HDR/gradient skybox cubemap through the exact same exposure and tone mapping curve as ShaderWGSL.
