@@ -66,6 +66,9 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Toon.SpecularSize, b.Toon.SpecularSize, src.Toon.SpecularSize)
 	mergeLocalScalar(&local.Toon.SpecularSmoothness, b.Toon.SpecularSmoothness, src.Toon.SpecularSmoothness)
 	mergeLocalScalar(&local.Toon.SpecularStrands, b.Toon.SpecularStrands, src.Toon.SpecularStrands)
+	if faceShadowsEqual(local.Toon.FaceShadow, b.Toon.FaceShadow) && !faceShadowsEqual(src.Toon.FaceShadow, b.Toon.FaceShadow) {
+		local.Toon.FaceShadow = cloneFaceShadow(src.Toon.FaceShadow)
+	}
 	mergeLocalOutline(&local.Outline, b.Outline, src.Outline)
 	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
 	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
@@ -99,6 +102,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Toon.Threshold = clonePtr(m.Toon.Threshold)
+	out.Toon.FaceShadow = cloneFaceShadow(m.Toon.FaceShadow)
 	out.Outline = clonePtr(m.Outline)
 	out.Rim = clonePtr(m.Rim)
 	out.Backlight = cloneBacklightCopy(m.Backlight)
@@ -146,6 +150,23 @@ func cloneTextureMapCopy(m *resource.TextureMap) *resource.TextureMap {
 		Scale:    clonePtr(m.Scale),
 		Strength: clonePtr(m.Strength),
 	}
+}
+
+// cloneFaceShadow copies f with its own axes; a face shadow merges as one value, since its map and axes only make sense together.
+func cloneFaceShadow(f *resource.ToonFaceShadowSettings) *resource.ToonFaceShadowSettings {
+	if f == nil {
+		return nil
+	}
+	out := *f
+	out.Forward, out.Right = clonePtr(f.Forward), clonePtr(f.Right)
+	return &out
+}
+
+func faceShadowsEqual(a, b *resource.ToonFaceShadowSettings) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Texture == b.Texture && ptrEqual(a.Forward, b.Forward) && ptrEqual(a.Right, b.Right) && a.Node == b.Node && a.Smoothness == b.Smoothness
 }
 
 func textureMapsEqual(a, b *resource.TextureMap) bool {
@@ -412,6 +433,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Toon.SpecularSize == b.Toon.SpecularSize &&
 		a.Toon.SpecularSmoothness == b.Toon.SpecularSmoothness &&
 		a.Toon.SpecularStrands == b.Toon.SpecularStrands &&
+		faceShadowsEqual(a.Toon.FaceShadow, b.Toon.FaceShadow) &&
 		ptrEqual(a.Outline, b.Outline) &&
 		ptrEqual(a.Rim, b.Rim) &&
 		backlightEqual(a.Backlight, b.Backlight) &&

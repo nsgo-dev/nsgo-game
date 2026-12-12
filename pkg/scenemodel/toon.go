@@ -7,6 +7,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -105,8 +106,148 @@ func toonSpecularParams(t ToonShading) [4]float32 {
 	return out
 }
 
-// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w, toonExtParams in ext_params and toonSpecularParams in normal_matrix's fourth column when the part draws with cel shading, the last only when it has a specular color, so the column stays as PBRDrawUniform.Encode wrote it otherwise.
-func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) []byte {
+// drawToonFaceOffsets are the byte offsets of the w components of normal_matrix's first three columns in the PBRDrawUniform block. Every shader keeps only the xyz of normal_matrix times a direction, so these never reach a result either, and the toon shader reads a toon part's face shadow there (toonFaceParams).
+var drawToonFaceOffsets = [3]int{64 + 12, 64 + 16 + 12, 64 + 32 + 12}
+
+// toonFaceDefaultForward and toonFaceDefaultRight are the head axes a zero ToonFaceShadow.Forward and Right stand for: a glTF character's, facing +Z with +Y up.
+var (
+	toonFaceDefaultForward = math3d.Vec3{Z: 1}
+	toonFaceDefaultRight   = math3d.Vec3{X: -1}
+)
+
+// toonFaceMap returns the face shadow map Renderer binds in m's occlusion slot, which the toon shader does not otherwise sample: m.Toon.FaceShadow.Map when Renderer draws m with cel shading, nil otherwise.
+func toonFaceMap(m *Material) *Texture {
+	if !drawsToon(m) {
+		return nil
+	}
+	return m.Toon.FaceShadow.Map
+}
+
+// toonFaceNode returns the node whose axes a part drawn at n gives its face shadow's Forward and Right in: the first node named name in the subtree of n, then of each of n's ancestors, nearest first, or n when name is empty or no such node has it.
+func toonFaceNode(n *scene3d.Node, name string) *scene3d.Node {
+	if name == "" {
+		return n
+	}
+	var prev *scene3d.Node
+	for a := n; a != nil; prev, a = a, a.Parent() {
+		if a.Name == name {
+			return a
+		}
+		for _, c := range a.Children() {
+			if c == prev {
+				continue
+			}
+			if found := c.FindByName(name); found != nil {
+				return found
+			}
+		}
+	}
+	return n
+}
+
+// octEncode24 packs unit direction v into an integer below 2^24, a float32 holds exactly, as two 12-bit unorm octahedral coordinates, x in bits 0-11 and y in bits 12-23.
+func octEncode24(v math3d.Vec3) float32 {
+	s := float32(math.Abs(float64(v.X)) + math.Abs(float64(v.Y)) + math.Abs(float64(v.Z)))
+	px, py := v.X/s, v.Y/s
+	if v.Z < 0 {
+		px, py = (1-float32(math.Abs(float64(py))))*signNonZero(px), (1-float32(math.Abs(float64(px))))*signNonZero(py)
+	}
+	qx := uint32(math.Round(float64(min(max(px*0.5+0.5, 0), 1)) * 4095))
+	qy := uint32(math.Round(float64(min(max(py*0.5+0.5, 0), 1)) * 4095))
+	return float32(qx | qy<<12)
+}
+
+// octDecode24 returns the unit direction octEncode24 packed into bits, as the toon shader's sm_toon_oct_decode does.
+func octDecode24(bits float32) math3d.Vec3 {
+	b := uint32(bits)
+	ex := float32(b&4095)/4095*2 - 1
+	ey := float32(b>>12)/4095*2 - 1
+	v := math3d.Vec3{X: ex, Y: ey, Z: 1 - float32(math.Abs(float64(ex))) - float32(math.Abs(float64(ey)))}
+	if v.Z < 0 {
+		v.X, v.Y = (1-float32(math.Abs(float64(ey))))*signNonZero(ex), (1-float32(math.Abs(float64(ex))))*signNonZero(ey)
+	}
+	return v.Norm()
+}
+
+// signNonZero returns -1 for a negative v and 1 otherwise, 0 included.
+func signNonZero(v float32) float32 {
+	if v < 0 {
+		return -1
+	}
+	return 1
+}
+
+// toonFaceSmoothness returns f's Smoothness clamped to [0, 0.5], NaN as 0, quantized to the 11 bits toonFaceParams packs it in.
+func toonFaceSmoothness(f ToonFaceShadow) float32 {
+	return float32(math.Round(float64(min(toonUnit(f.Smoothness), 0.5))*2*2047)) / (2 * 2047)
+}
+
+// toonFaceAxes returns the unit world-space head forward and right directions Renderer shades f with when its Forward and Right are in the space of axes: each through axes' upper 3x3, a zero one taking its default, right made perpendicular to forward, both defaults' when either vanishes or they are parallel, each quantized as toonFaceParams packs it.
+func toonFaceAxes(f ToonFaceShadow, axes math3d.Mat4) (forward, right math3d.Vec3) {
+	fw, rt := f.Forward, f.Right
+	if fw == (math3d.Vec3{}) {
+		fw = toonFaceDefaultForward
+	}
+	if rt == (math3d.Vec3{}) {
+		rt = toonFaceDefaultRight
+	}
+	ortho := func(fw, rt math3d.Vec3) (math3d.Vec3, math3d.Vec3, bool) {
+		fw, rt = axes.TransformDir(fw), axes.TransformDir(rt)
+		fl := fw.Len()
+		if !(fl > 1e-6) || math.IsInf(float64(fl), 0) {
+			return fw, rt, false
+		}
+		fw = fw.Scale(1 / fl)
+		rt = rt.Sub(fw.Scale(rt.Dot(fw)))
+		rl := rt.Len()
+		if !(rl > 1e-4*fl) || math.IsInf(float64(rl), 0) {
+			return fw, rt, false
+		}
+		return fw, rt.Scale(1 / rl), true
+	}
+	fw, rt, ok := ortho(fw, rt)
+	if !ok {
+		if fw, rt, ok = ortho(toonFaceDefaultForward, toonFaceDefaultRight); !ok {
+			fw, rt = toonFaceDefaultForward, toonFaceDefaultRight
+		}
+	}
+	return octDecode24(octEncode24(fw)), octDecode24(octEncode24(rt))
+}
+
+// toonFaceParams returns the three floats the toon shader reads at drawToonFaceOffsets for a part with material m whose face shadow axes are in the space of axes: the packed forward and right (octEncode24 of toonFaceAxes) and, as an integer-valued float, 1 in bit 0 and toonFaceSmoothness times 2 as an 11-bit unorm in bits 1-11. All three are 0 when m has no face shadow map Renderer draws (toonFaceMap), so the shader shades with N·L.
+func toonFaceParams(m *Material, axes math3d.Mat4) [3]float32 {
+	if toonFaceMap(m) == nil {
+		return [3]float32{}
+	}
+	f := m.Toon.FaceShadow
+	fw, rt := toonFaceAxes(f, axes)
+	bits := 1 | uint32(math.Round(float64(toonFaceSmoothness(f))*2*2047))<<1
+	return [3]float32{octEncode24(fw), octEncode24(rt), float32(bits)}
+}
+
+// toonFaceLit returns the share, in [0, 1], of a light arriving along unit direction l that a face-shadowed surface with face shadow f and world head axes forward and right (toonFaceAxes) receives, as the toon shader's sm_toon_face computes it: a is the light's angle around the head's up axis, from 0 at forward to 1 straight behind (0 when the light lies along that axis), mapRight the map's red channel at the surface's UV and mapLeft at its UV mirrored in U, read for a light on the right and on the left side; the surface is lit where the map exceeds a, softened by f's smoothness on each side.
+func toonFaceLit(f ToonFaceShadow, forward, right, l math3d.Vec3, mapRight, mapLeft float32) float32 {
+	lf, lr := l.Dot(forward), l.Dot(right)
+	var a float32
+	if h := float32(math.Hypot(float64(lf), float64(lr))); h > 1e-4 {
+		a = float32(math.Acos(float64(min(max(lf/h, -1), 1))) / math.Pi)
+	}
+	t := mapRight
+	if lr < 0 {
+		t = mapLeft
+	}
+	smooth := toonFaceSmoothness(f)
+	if smooth <= 1e-5 {
+		if t > a {
+			return 1
+		}
+		return 0
+	}
+	return smoothstep32(a-smooth, a+smooth, t)
+}
+
+// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w, toonExtParams in ext_params, toonSpecularParams in normal_matrix's fourth column and toonFaceParams at drawToonFaceOffsets when the part draws with cel shading, the specular only when it has a specular color, so that column stays as PBRDrawUniform.Encode wrote it otherwise. faceNode is the node whose axes the face shadow's Forward and Right are in (toonFaceNode); nil takes u.Model's.
+func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, faceNode *scene3d.Node, dst []byte) []byte {
 	out := encodeDrawUniform(u, m, dst)
 	if drawsToon(m) {
 		binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], toonDrawParams(m.Toon))
@@ -117,6 +258,13 @@ func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) 
 			for i, v := range spec {
 				binary.LittleEndian.PutUint32(out[drawToonSpecularOffset+4*i:], math.Float32bits(v))
 			}
+		}
+		axes := u.Model
+		if faceNode != nil && toonFaceMap(m) != nil {
+			axes = faceNode.WorldMatrix()
+		}
+		for i, v := range toonFaceParams(m, axes) {
+			binary.LittleEndian.PutUint32(out[drawToonFaceOffsets[i]:], math.Float32bits(v))
 		}
 	}
 	return out
@@ -206,6 +354,23 @@ struct SmToonParams {
 	spec_strands: f32,
 	view: vec3<f32>,
 	axis: vec3<f32>,
+	face_on: bool,
+	face_forward: vec3<f32>,
+	face_right: vec3<f32>,
+	face_smooth: f32,
+	face_map_right: f32,
+	face_map_left: f32,
+}
+
+// sm_toon_oct_decode matches octDecode24.
+fn sm_toon_oct_decode(bits: f32) -> vec3<f32> {
+	let b = u32(bits);
+	let e = vec2<f32>(f32(b & 4095u), f32(b >> 12u)) / 4095.0 * 2.0 - vec2<f32>(1.0, 1.0);
+	var v = vec3<f32>(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+	if (v.z < 0.0) {
+		v = vec3<f32>((1.0 - abs(e.y)) * select(1.0, -1.0, e.x < 0.0), (1.0 - abs(e.x)) * select(1.0, -1.0, e.y < 0.0), v.z);
+	}
+	return normalize(v);
 }
 
 fn sm_toon_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -238,6 +403,25 @@ fn sm_toon_band(ndl: f32, vis: f32, p: SmToonParams) -> f32 {
 	let c = 1.0 / n + (ndl - p.threshold) * ((n - 1.0) / n) / max(1.0 - p.threshold, 0.001);
 	let band = sm_toon_quantize_band(clamp(c, 0.0, 1.0), n, p.smoothness);
 	return min(band, sm_toon_shadow(vis, p));
+}
+
+// sm_toon_face matches toonFaceLit: the share of a light arriving along l a face-shadowed surface receives, from the light's angle around the head's up axis and the threshold map read for the light's side.
+fn sm_toon_face(l: vec3<f32>, p: SmToonParams) -> f32 {
+	let lf = dot(l, p.face_forward);
+	let lr = dot(l, p.face_right);
+	let h = sqrt(lf * lf + lr * lr);
+	var a: f32 = 0.0;
+	if (h > 0.0001) {
+		a = acos(clamp(lf / h, -1.0, 1.0)) * 0.31830989;
+	}
+	var t = p.face_map_right;
+	if (lr < 0.0) {
+		t = p.face_map_left;
+	}
+	if (p.face_smooth <= 0.00001) {
+		return select(0.0, 1.0, t > a);
+	}
+	return sm_toon_smoothstep(a - p.face_smooth, a + p.face_smooth, t);
 }
 
 // sm_toon_tint matches toonTint: the share of a light's color a surface at band receives, key being true for the key light.
@@ -285,9 +469,14 @@ fn sm_toon_specular(n: vec3<f32>, l: vec3<f32>, vis: f32, p: SmToonParams) -> f3
 	return s * sm_toon_shadow(vis, p);
 }
 
-// sm_toon_light is the light of color radiance, arriving along unit direction l with shadow visibility vis, that a toon surface with unit normal n and base color base_color reflects, key being true for the key light: its banded diffuse share and, when the part has one, its cel specular.
+// sm_toon_light is the light of color radiance, arriving along unit direction l with shadow visibility vis, that a toon surface with unit normal n and base color base_color reflects, key being true for the key light: its banded diffuse share, from the face shadow map instead of N·L when the part has one, and, when the part has one, its cel specular.
 fn sm_toon_light(n: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, vis: f32, base_color: vec3<f32>, p: SmToonParams, key: bool) -> vec3<f32> {
-	let band = sm_toon_band(dot(n, l), vis, p);
+	var band: f32;
+	if (p.face_on) {
+		band = min(sm_toon_face(l, p), sm_toon_shadow(vis, p));
+	} else {
+		band = sm_toon_band(dot(n, l), vis, p);
+	}
 	var c = base_color * (radiance * sm_toon_tint(band, p, key));
 	if (p.spec.r + p.spec.g + p.spec.b > 0.0) {
 		c = c + p.spec * radiance * sm_toon_specular(n, l, vis, p);
@@ -441,6 +630,9 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	// Sample in uniform control flow, before any cutout or alpha-hash discard.
 	let texel = sample_base_color(in.uv, in.local_pos, in.local_normal);
 	let emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);
+	// A toon part's occlusion slot holds its face shadow map (toonFaceMap), read at the UV and at the UV mirrored in U for a light on the head's right and left.
+	let face_map_right = textureSample(occlusion_tex, occlusion_samp, in.uv).r;
+	let face_map_left = textureSample(occlusion_tex, occlusion_samp, vec2<f32>(1.0 - in.uv.x, in.uv.y)).r;
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;
@@ -488,6 +680,14 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	toon.spec_strands = f32(spec_bits >> 23u);
 	toon.view = view_dir;
 	toon.axis = pbr_draw.model[1].xyz / max(length(pbr_draw.model[1].xyz), 0.000001);
+	// The w of normal_matrix's first three columns holds toonFaceParams: the head's forward and right, octahedral-packed, and the face shadow flag and smoothness.
+	let face_bits = u32(pbr_draw.normal_matrix[2].w);
+	toon.face_on = (face_bits & 1u) != 0u;
+	toon.face_forward = sm_toon_oct_decode(pbr_draw.normal_matrix[0].w);
+	toon.face_right = sm_toon_oct_decode(pbr_draw.normal_matrix[1].w);
+	toon.face_smooth = f32((face_bits >> 1u) & 2047u) / 4094.0;
+	toon.face_map_right = face_map_right;
+	toon.face_map_left = face_map_left;
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);

@@ -409,27 +409,28 @@ func TestToonSpecularParams(t *testing.T) {
 	var plain, dst [render3d.PBRDrawUniformSize]byte
 	u.Encode(plain[:])
 	m := Material{Shading: MaterialToon, Toon: ToonShading{Bands: 3}}
-	out := encodePartDrawUniform(&u, &m, dst[:])
+	out := encodePartDrawUniform(&u, &m, nil, dst[:])
 	if string(out[drawToonSpecularOffset:drawToonSpecularOffset+16]) != string(plain[drawToonSpecularOffset:drawToonSpecularOffset+16]) {
 		t.Fatal("a toon part without specular changed normal_matrix's fourth column")
 	}
 	m.Toon.Specular = math3d.Vec3{X: 1, Y: 0.5, Z: 0.25}
-	out = encodePartDrawUniform(&u, &m, dst[:])
+	out = encodePartDrawUniform(&u, &m, nil, dst[:])
 	for i, want := range toonSpecularParams(m.Toon) {
 		if got := math.Float32frombits(binary.LittleEndian.Uint32(out[drawToonSpecularOffset+4*i:])); got != want {
 			t.Fatalf("normal_matrix[3][%d] = %v, want %v", i, got, want)
 		}
 	}
 	m.Shading = MaterialPBR
-	out = encodePartDrawUniform(&u, &m, dst[:])
+	out = encodePartDrawUniform(&u, &m, nil, dst[:])
 	if string(out[drawToonSpecularOffset:drawToonSpecularOffset+16]) != string(plain[drawToonSpecularOffset:drawToonSpecularOffset+16]) {
 		t.Fatal("a PBR part with toon specular changed normal_matrix's fourth column")
 	}
 }
 
-// TestDrawNormalMatrixFourthColumnIsUnread guards drawToonSpecularOffset: every shader of this package and render3d multiplies pbr_draw.normal_matrix by a direction whose w is 0 and keeps xyz, so a toon part's specular in the matrix's fourth column never reaches a normal; only the toon shader indexes the column.
+// TestDrawNormalMatrixFourthColumnIsUnread guards drawToonSpecularOffset and drawToonFaceOffsets: every shader of this package and render3d multiplies pbr_draw.normal_matrix by a direction whose w is 0 and keeps xyz, so a toon part's specular in the matrix's fourth column and its face shadow in the w of the other three never reach a normal; only the toon shader indexes them.
 func TestDrawNormalMatrixFourthColumnIsUnread(t *testing.T) {
 	allowed := regexp.MustCompile(`pbr_draw\.normal_matrix \* vec4<f32>\([^;]*, 0\.0\)\)\.xyz`)
+	toonReads := regexp.MustCompile(`pbr_draw\.normal_matrix\[3\]|pbr_draw\.normal_matrix\[[012]\]\.w\b`)
 	found := 0
 	for _, dir := range []string{".", "../render3d"} {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -451,7 +452,7 @@ func TestDrawNormalMatrixFourthColumnIsUnread(t *testing.T) {
 				found++
 				rest := allowed.ReplaceAllString(line, "")
 				if filepath.Base(f) == "toon.go" {
-					rest = strings.Replace(rest, "pbr_draw.normal_matrix[3]", "", 1)
+					rest = toonReads.ReplaceAllString(rest, "")
 				}
 				if strings.Contains(rest, "pbr_draw.normal_matrix") {
 					t.Errorf("%s:%d reads pbr_draw.normal_matrix other than as a direction with w 0: %s", f, i+1, strings.TrimSpace(line))

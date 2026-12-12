@@ -246,6 +246,11 @@ func cloneMaterial(m resource.Material) resource.Material {
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
 	out.Toon.Threshold = cloneFloat32Ptr(m.Toon.Threshold)
+	if f := m.Toon.FaceShadow; f != nil {
+		cp := *f
+		cp.Forward, cp.Right = clonePtr(f.Forward), clonePtr(f.Right)
+		out.Toon.FaceShadow = &cp
+	}
 	if m.Outline != nil {
 		cp := *m.Outline
 		out.Outline = &cp

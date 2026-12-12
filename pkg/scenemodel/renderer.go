@@ -4639,7 +4639,10 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 		if pr.trans {
 			drawEncoded = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
 		} else {
-			drawEncoded = encodePartDrawUniform(&u, &p.Material, r.drawScratch[:])
+			if name := p.Material.Toon.FaceShadow.Node; name != pr.faceName || pr.faceNode == nil {
+				pr.faceNode, pr.faceName = toonFaceNode(d.Node, name), name
+			}
+			drawEncoded = encodePartDrawUniform(&u, &p.Material, pr.faceNode, r.drawScratch[:])
 		}
 		hSlot, _ := splitDrawItemID(rd.ID)
 		r.tagDecalOwner(drawEncoded, d.Object, r.handles[hSlot].isBase)

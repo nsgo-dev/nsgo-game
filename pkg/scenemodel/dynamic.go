@@ -11,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -127,9 +128,13 @@ const (
 // materialMapSRGB says which of the maps hold sRGB color rather than linear data.
 var materialMapSRGB = [materialMapCount]bool{materialMapEmissive: true}
 
-// materialMaps returns m's metallic-roughness, occlusion and emissive textures, each nil when m has none.
+// materialMaps returns m's metallic-roughness, occlusion and emissive textures, each nil when m has none. A toon part's face shadow map (toonFaceMap) takes the occlusion slot, which the toon shader reads it from and no other shader a toon part draws with samples.
 func materialMaps(m *Material) [materialMapCount]*Texture {
-	return [materialMapCount]*Texture{m.MetallicRoughnessTexture, m.OcclusionTexture, m.EmissiveTexture}
+	occlusion := m.OcclusionTexture
+	if face := toonFaceMap(m); face != nil {
+		occlusion = face
+	}
+	return [materialMapCount]*Texture{m.MetallicRoughnessTexture, occlusion, m.EmissiveTexture}
 }
 
 func makeMeshResKey(b *Built, mk meshKey, localID uint32, colored bool) meshResKey {
@@ -330,6 +335,9 @@ type partRecord struct {
 	clothRev uint64
 	// trans records whether the part was registered as transmissive (drawsTransmission), which sizes its draw buffer for the transmissive uniform and routes it through DrawTransmissive.
 	trans bool
+	// faceNode is the node whose axes the part's toon face shadow reads its head axes from (toonFaceNode), resolved for faceName, the face shadow's Node it was resolved for.
+	faceNode *scene3d.Node
+	faceName string
 }
 
 type handleEntry struct {
@@ -727,7 +735,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 			u := drawUniform(d, p, d.Node.Layer, 1)
 			trans := drawsTransmission(&p.Material)
-			drawData := encodePartDrawUniform(&u, &p.Material, r.drawScratch[:])
+			faceNode := toonFaceNode(d.Node, p.Material.Toon.FaceShadow.Node)
+			drawData := encodePartDrawUniform(&u, &p.Material, faceNode, r.drawScratch[:])
 			if trans {
 				drawData = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
 			}
@@ -808,6 +817,8 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				cloth:      p.cloth,
 				clothRev:   clothRev,
 				trans:      trans,
+				faceNode:   faceNode,
+				faceName:   p.Material.Toon.FaceShadow.Node,
 			})
 		}
 	}

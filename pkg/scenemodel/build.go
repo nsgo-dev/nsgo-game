@@ -140,6 +140,20 @@ type ToonShading struct {
 	SpecularSmoothness float32
 	// SpecularStrands draws the highlight as a Kajiya-Kay band across hair strands instead of a spot: the strands run along the part's local Y axis, projected onto the surface, so on a head of hair the band rings the crown like an anime angel ring and slides along the strands as the view or the light moves.
 	SpecularStrands bool
+	// FaceShadow, when its Map is set, shades a face from an authored threshold map instead of its normals (#3946).
+	FaceShadow ToonFaceShadow
+}
+
+// ToonFaceShadow draws a toon face's diffuse shadow from a threshold map, as anime faces are, instead of from N·L, so a nose, lips and cheeks do not break the shadow into fragments as the light moves. Each light lights a texel when the light's angle around the head's up axis, 0 straight ahead (Forward) to 1 straight behind, is below the texel's threshold; a lit texel takes the brightest band and an unlit one the darkest, cast shadows still capping it. The specular and rim keep using the normal.
+type ToonFaceShadow struct {
+	// Map is the threshold map, read from its red channel as linear data, authored for a light on the head's Right side; a light on the other side reads it mirrored in U. Nil leaves the bands to N·L. Renderer binds it in place of the occlusion texture, which toon parts do not sample.
+	Map *Texture
+	// Forward and Right are the head's facing and right-hand directions in the space of the node Node names, or of the part's own node; a zero Forward is +Z and a zero Right -X, a glTF character's (+Y up). Renderer makes Right perpendicular to Forward, and falls back to both defaults when they are parallel.
+	Forward, Right math3d.Vec3
+	// Node names the node whose axes Forward and Right are given in, such as a skinned face's head bone: Renderer takes the first node of that name in the subtree of the part's node, then of each of its ancestors, nearest first, when it registers the part. Empty, or a name no such node has, uses the part's node.
+	Node string
+	// Smoothness softens the shadow's edge, in the map's units on each side of it: 0 draws a hard edge; the renderer clamps it to [0, 0.5].
+	Smoothness float32
 }
 
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
@@ -2929,7 +2943,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness and toon.specularStrands as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands and toon.faceShadow's axes, node and smoothness (Build loads its texture) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -3032,6 +3046,15 @@ func MaterialFromFile(rm *resource.Material) Material {
 			}
 		}
 		m.Toon.SpecularSize, m.Toon.SpecularSmoothness, m.Toon.SpecularStrands = rm.Toon.SpecularSize, rm.Toon.SpecularSmoothness, rm.Toon.SpecularStrands
+		if f := rm.Toon.FaceShadow; f != nil {
+			m.Toon.FaceShadow = ToonFaceShadow{Node: f.Node, Smoothness: f.Smoothness}
+			if f.Forward != nil {
+				m.Toon.FaceShadow.Forward = math3d.Vec3{X: f.Forward[0], Y: f.Forward[1], Z: f.Forward[2]}
+			}
+			if f.Right != nil {
+				m.Toon.FaceShadow.Right = math3d.Vec3{X: f.Right[0], Y: f.Right[1], Z: f.Right[2]}
+			}
+		}
 	}
 	if rm.Rim != nil {
 		m.Rim = render3d.RimFeature{Amount: rm.Rim.Amount, Tint: rm.Rim.Tint}
@@ -3196,6 +3219,13 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 			return Material{}, fmt.Errorf("outline.widthMap %q: %w", rm.Outline.WidthMap.Texture, err)
 		}
 		m.OutlineWidthSource.Texture = tex
+	}
+	if f := rm.Toon.FaceShadow; f != nil && m.Shading == MaterialToon {
+		tex, err := b.fileTexture(f.Texture, opts, mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("toon.faceShadow %q: %w", f.Texture, err)
+		}
+		m.Toon.FaceShadow.Map = tex
 	}
 	if rm.EmissiveMap != nil {
 		tex, err := b.fileTexture(rm.EmissiveMap.Texture, opts, mips, explicitFilter)

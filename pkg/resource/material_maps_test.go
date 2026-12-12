@@ -39,6 +39,12 @@ shading: pbr
 toon:
   bands: 3
   rim: 0.4
+  faceShadow:
+    texture: textures/face_sdf.png
+    forward: [0, 0, 1]
+    right: [-1, 0, 0]
+    node: Head
+    smoothness: 0.05
 `)
 	r, err := resource.ParseAs[*resource.Material](data)
 	if err != nil {
@@ -58,6 +64,16 @@ toon:
 	if string(encoded) == "" || r2.EmissiveMap == nil || r2.Toon.Bands != 3 {
 		t.Fatalf("round trip lost fields: %s", encoded)
 	}
+	if f := r2.Toon.FaceShadow; f == nil || f.Texture != "textures/face_sdf.png" || f.Forward == nil || *f.Forward != [3]float32{0, 0, 1} || f.Right == nil || *f.Right != [3]float32{-1, 0, 0} || f.Node != "Head" || f.Smoothness != 0.05 {
+		t.Fatalf("round trip face shadow = %+v, want the file's", r2.Toon.FaceShadow)
+	}
+	again, err := resource.Encode(r2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(encoded) {
+		t.Fatalf("second encode differs:\n%s\nfirst:\n%s", again, encoded)
+	}
 }
 
 // TestMaterialAcceptsBoundaryToonControls checks that the inclusive ends of toon.smoothness and toon.threshold, and a valid toon.shadowColor, parse.
@@ -67,6 +83,8 @@ func TestMaterialAcceptsBoundaryToonControls(t *testing.T) {
 		"toon:\n  smoothness: 0\n  threshold: 0.999\n  shadowColor: \"#6a7fb0\"\n  shadowColorKeyOnly: true\n",
 		"toon:\n  specular: \"#ffffff\"\n  specularSize: 1\n  specularSmoothness: 0.5\n  specularStrands: true\n",
 		"toon:\n  specular: \"#ffe0c0\"\n  specularSize: 0\n  specularSmoothness: 0\n",
+		"toon:\n  faceShadow:\n    texture: textures/face_sdf.png\n",
+		"toon:\n  faceShadow:\n    texture: textures/face_sdf.png\n    forward: [1, 0, 0]\n    right: [0, 0, 2]\n    node: Head\n    smoothness: 0.5\n",
 	} {
 		if _, err := resource.Parse([]byte("type: material\nversion: 1\n" + extra)); err != nil {
 			t.Fatalf("Parse(%q) = %v, want nil", extra, err)
@@ -120,6 +138,13 @@ func TestMaterialMapsRefuseNonFiniteControls(t *testing.T) {
 		{"NaN toon specular size", "toon:\n  specularSize: .nan\n", "toon.specularSize"},
 		{"toon specular smoothness above 0.5", "toon:\n  specularSmoothness: 0.6\n", "toon.specularSmoothness"},
 		{"negative toon specular smoothness", "toon:\n  specularSmoothness: -0.1\n", "toon.specularSmoothness"},
+		{"face shadow without texture", "toon:\n  faceShadow:\n    smoothness: 0.1\n", "toon.faceShadow.texture"},
+		{"face shadow texture outside the project", "toon:\n  faceShadow:\n    texture: ../face.png\n", "toon.faceShadow.texture"},
+		{"zero face shadow forward", "toon:\n  faceShadow:\n    texture: f.png\n    forward: [0, 0, 0]\n", "toon.faceShadow.forward"},
+		{"NaN face shadow right", "toon:\n  faceShadow:\n    texture: f.png\n    right: [.nan, 0, 0]\n", "toon.faceShadow.right"},
+		{"face shadow right along forward", "toon:\n  faceShadow:\n    texture: f.png\n    forward: [0, 0, 1]\n    right: [0, 0, -3]\n", "toon.faceShadow.right"},
+		{"face shadow right along the default forward", "toon:\n  faceShadow:\n    texture: f.png\n    right: [0, 0, 1]\n", "toon.faceShadow.right"},
+		{"face shadow smoothness above 0.5", "toon:\n  faceShadow:\n    texture: f.png\n    smoothness: 0.6\n", "toon.faceShadow.smoothness"},
 		{"infinite uv offset", "uv:\n  offset: [0, .inf]\n", "uv.offset[1]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

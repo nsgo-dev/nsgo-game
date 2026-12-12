@@ -179,7 +179,7 @@ func TestToonDrawParams(t *testing.T) {
 	}
 	m := &Material{Shading: MaterialToon, Toon: ToonShading{Bands: 5, Rim: 1, Smoothness: 0.1, ShadowColor: math3d.Vec3{X: 0.2, Y: 0.3, Z: 0.4}}}
 	var u render3d.PBRDrawUniform
-	out := encodePartDrawUniform(&u, m, make([]byte, render3d.PBRDrawUniformSize))
+	out := encodePartDrawUniform(&u, m, nil, make([]byte, render3d.PBRDrawUniformSize))
 	if got := binary.LittleEndian.Uint32(out[drawOcclusionStrengthOffset:]); got != toonDrawParams(m.Toon) {
 		t.Fatalf("encodePartDrawUniform visibility.w = %#x, want %#x", got, toonDrawParams(m.Toon))
 	}
@@ -191,7 +191,7 @@ func TestToonDrawParams(t *testing.T) {
 	// A PBR part keeps its clearcoat, transmission and IOR in ext_params.
 	pbr := &Material{Toon: m.Toon}
 	u.Clearcoat = 0.75
-	out = encodePartDrawUniform(&u, pbr, make([]byte, render3d.PBRDrawUniformSize))
+	out = encodePartDrawUniform(&u, pbr, nil, make([]byte, render3d.PBRDrawUniformSize))
 	if got := math.Float32frombits(binary.LittleEndian.Uint32(out[drawExtParamsOffset:])); got != 0.75 {
 		t.Fatalf("PBR part ext_params.x = %v, want its clearcoat 0.75", got)
 	}

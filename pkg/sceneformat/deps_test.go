@@ -233,6 +233,10 @@ type: material
 texture: textures/stone.png
 normalMap:
   texture: textures/stone_n.png
+shading: toon
+toon:
+  faceShadow:
+    texture: textures/stone_face.png
 `
 	fsys := fstest.MapFS{
 		"tiles/cave.tileset.yaml":       &fstest.MapFile{Data: []byte(tilesetYAML)},
@@ -289,6 +293,7 @@ layers:
 	}
 	wantDeep := []sceneformat.Dependency{
 		{Kind: sceneformat.DependencyImage, Path: "textures/stone.png"},
+		{Kind: sceneformat.DependencyImage, Path: "textures/stone_face.png"},
 		{Kind: sceneformat.DependencyImage, Path: "textures/stone_n.png"},
 		{Kind: sceneformat.DependencyImage, Path: "tiles/cave.png"},
 		{Kind: sceneformat.DependencyImage, Path: "tiles/dungeon.png"},

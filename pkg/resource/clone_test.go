@@ -149,7 +149,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			Repeat:       bp(true),
 			VertexColors: true,
 			Shading:      "toon",
-			Toon:         resource.ToonSettings{Bands: 3, Rim: 0.5, Smoothness: 0.2, Threshold: f32(0.1), ShadowColor: "#6a7fb0", Specular: "#ffffff", SpecularSize: 0.4, SpecularSmoothness: 0.1, SpecularStrands: true},
+			Toon:         resource.ToonSettings{Bands: 3, Rim: 0.5, Smoothness: 0.2, Threshold: f32(0.1), ShadowColor: "#6a7fb0", Specular: "#ffffff", SpecularSize: 0.4, SpecularSmoothness: 0.1, SpecularStrands: true, FaceShadow: &resource.ToonFaceShadowSettings{Texture: "textures/face_sdf.png", Forward: &[3]float32{0, 0, 1}, Right: &[3]float32{-1, 0, 0}, Node: "Head", Smoothness: 0.02}},
 			Outline:      &resource.OutlineSettings{Color: "#101018", Width: 2, Space: "screen"},
 		}
 		assertCloneEncodeAndIsolation(t, orig, func(c *resource.Material) {
@@ -168,6 +168,9 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			*c.Repeat = false
 			*c.Toon.Threshold = 0.7
 			c.Toon.ShadowColor = "#000000"
+			c.Toon.FaceShadow.Texture = "textures/other.png"
+			c.Toon.FaceShadow.Forward[2] = -1
+			c.Toon.FaceShadow.Right[0] = 1
 			c.Outline.Color = "#ffffff"
 			c.Outline.Width = 5
 			c.Outline.Space = "world"

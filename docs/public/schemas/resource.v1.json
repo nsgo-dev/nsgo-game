@@ -598,6 +598,45 @@
           },
           "additionalProperties": false
         },
+        "ToonFaceShadowSettings": {
+          "description": "ToonFaceShadowSettings draws a toon face's shadow from a threshold map, as anime faces are, so the nose, lips and cheeks do not break the shadow into fragments as the light moves.",
+          "type": "object",
+          "properties": {
+            "texture": {
+              "description": "Texture is the slash-separated path, relative to the project root, of the threshold map, read from its red channel as linear data: each texel holds the light's angle around the head's up axis, from 0 straight ahead to 1 straight behind, at which the point falls into shadow for a light on the head's right; a light on its left reads the map mirrored in U.",
+              "type": "string"
+            },
+            "forward": {
+              "description": "Forward is the direction the head faces, in the space of Node, or of the object's own node when Node is empty; unset, a glTF character's +Z.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "right": {
+              "description": "Right is the head's right-hand direction, in the same space as Forward and not parallel to it; unset, a glTF character's -X.",
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -3.4028234663852886e+38,
+                "maximum": 3.4028234663852886e+38
+              }
+            },
+            "node": {
+              "description": "Node names the node whose axes Forward and Right are given in, such as a skinned face's head bone: the nearest node of that name, searched below the node that draws the face, then below each of its ancestors.",
+              "type": "string"
+            },
+            "smoothness": {
+              "description": "Smoothness softens the shadow's edge, in the map's units on each side of it, from 0 (hard) to 0.5.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
         "ToonSettings": {
           "description": "ToonSettings contains the optional toon shading controls.",
           "type": "object",
@@ -653,6 +692,14 @@
             "specularStrands": {
               "description": "SpecularStrands draws the highlight as a band across hair strands that run along the object's local Y axis, an anime angel ring, instead of a spot.",
               "type": "boolean"
+            },
+            "faceShadow": {
+              "description": "FaceShadow shades a face from an authored shadow threshold map instead of its normals; nil leaves the bands to N·L.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/ToonFaceShadowSettings"
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -5867,6 +5914,45 @@
       ],
       "additionalProperties": false
     },
+    "ToonFaceShadowSettings": {
+      "description": "ToonFaceShadowSettings draws a toon face's shadow from a threshold map, as anime faces are, so the nose, lips and cheeks do not break the shadow into fragments as the light moves.",
+      "type": "object",
+      "properties": {
+        "texture": {
+          "description": "Texture is the slash-separated path, relative to the project root, of the threshold map, read from its red channel as linear data: each texel holds the light's angle around the head's up axis, from 0 straight ahead to 1 straight behind, at which the point falls into shadow for a light on the head's right; a light on its left reads the map mirrored in U.",
+          "type": "string"
+        },
+        "forward": {
+          "description": "Forward is the direction the head faces, in the space of Node, or of the object's own node when Node is empty; unset, a glTF character's +Z.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "right": {
+          "description": "Right is the head's right-hand direction, in the same space as Forward and not parallel to it; unset, a glTF character's -X.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "node": {
+          "description": "Node names the node whose axes Forward and Right are given in, such as a skinned face's head bone: the nearest node of that name, searched below the node that draws the face, then below each of its ancestors.",
+          "type": "string"
+        },
+        "smoothness": {
+          "description": "Smoothness softens the shadow's edge, in the map's units on each side of it, from 0 (hard) to 0.5.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "ToonSettings": {
       "description": "ToonSettings contains the optional toon shading controls.",
       "type": "object",
@@ -5922,6 +6008,14 @@
         "specularStrands": {
           "description": "SpecularStrands draws the highlight as a band across hair strands that run along the object's local Y axis, an anime angel ring, instead of a spot.",
           "type": "boolean"
+        },
+        "faceShadow": {
+          "description": "FaceShadow shades a face from an authored shadow threshold map instead of its normals; nil leaves the bands to N·L.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ToonFaceShadowSettings"
+            }
+          ]
         }
       },
       "additionalProperties": false

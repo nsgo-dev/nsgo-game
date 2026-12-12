@@ -443,3 +443,29 @@ func TestCheckOutlineWidthMap(t *testing.T) {
 		t.Fatalf("missing outline widthMap texture not reported:\n%s", got)
 	}
 }
+
+func TestCheckToonFaceShadowMap(t *testing.T) {
+	scene := []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: face\n        mesh: sphere\n        material: materials/face.material.yaml\n")
+	material := []byte("type: material\nversion: 1\nshading: toon\ntoon:\n  faceShadow:\n    texture: textures/face_sdf.png\n")
+	r, err := assetcheck.Check(fstest.MapFS{
+		"scenes/level.scene.yaml":      {Data: scene},
+		"materials/face.material.yaml": {Data: material},
+		"textures/face_sdf.png":        {Data: pngBytes(t, 4, 4)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.OK() {
+		t.Fatalf("unexpected problems:\n%s", problems(r))
+	}
+	r, err = assetcheck.Check(fstest.MapFS{
+		"scenes/level.scene.yaml":      {Data: scene},
+		"materials/face.material.yaml": {Data: material},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := problems(r); !strings.Contains(got, "textures/face_sdf.png") {
+		t.Fatalf("missing toon faceShadow texture not reported:\n%s", got)
+	}
+}

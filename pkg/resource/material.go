@@ -240,11 +240,27 @@ type ToonSettings struct {
 	SpecularSmoothness float32 `yaml:"specularSmoothness,omitempty"`
 	// SpecularStrands draws the highlight as a band across hair strands that run along the object's local Y axis, an anime angel ring, instead of a spot.
 	SpecularStrands bool `yaml:"specularStrands,omitempty"`
+	// FaceShadow shades a face from an authored shadow threshold map instead of its normals; nil leaves the bands to N·L.
+	FaceShadow *ToonFaceShadowSettings `yaml:"faceShadow,omitempty"`
+}
+
+// ToonFaceShadowSettings draws a toon face's shadow from a threshold map, as anime faces are, so the nose, lips and cheeks do not break the shadow into fragments as the light moves.
+type ToonFaceShadowSettings struct {
+	// Texture is the slash-separated path, relative to the project root, of the threshold map, read from its red channel as linear data: each texel holds the light's angle around the head's up axis, from 0 straight ahead to 1 straight behind, at which the point falls into shadow for a light on the head's right; a light on its left reads the map mirrored in U.
+	Texture string `yaml:"texture"`
+	// Forward is the direction the head faces, in the space of Node, or of the object's own node when Node is empty; unset, a glTF character's +Z.
+	Forward *[3]float32 `yaml:"forward,omitempty"`
+	// Right is the head's right-hand direction, in the same space as Forward and not parallel to it; unset, a glTF character's -X.
+	Right *[3]float32 `yaml:"right,omitempty"`
+	// Node names the node whose axes Forward and Right are given in, such as a skinned face's head bone: the nearest node of that name, searched below the node that draws the face, then below each of its ancestors.
+	Node string `yaml:"node,omitempty"`
+	// Smoothness softens the shadow's edge, in the map's units on each side of it, from 0 (hard) to 0.5.
+	Smoothness float32 `yaml:"smoothness,omitempty"`
 }
 
 // isZero reports whether t sets nothing.
 func (t ToonSettings) isZero() bool {
-	return t.Threshold == nil && t == ToonSettings{}
+	return t.Threshold == nil && t.FaceShadow == nil && t == ToonSettings{}
 }
 
 // OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.
@@ -688,6 +704,11 @@ func (m *Material) Validate() error {
 	if !isFinite(m.Toon.SpecularSmoothness) || m.Toon.SpecularSmoothness < 0 || m.Toon.SpecularSmoothness > 0.5 {
 		return loaderr.Errorf("toon.specularSmoothness", "set toon.specularSmoothness to a finite number in [0, 0.5]", "resource: material toon specularSmoothness %v must be in [0, 0.5]", m.Toon.SpecularSmoothness)
 	}
+	if m.Toon.FaceShadow != nil {
+		if err := validateToonFaceShadow(m.Toon.FaceShadow); err != nil {
+			return err
+		}
+	}
 	if m.Outline != nil {
 		if err := validateOutline(m.Outline); err != nil {
 			return err
@@ -874,6 +895,38 @@ func (m *Material) BlendOp() core.CompositeOp {
 }
 
 func contains(values []string, value string) bool { return slices.Contains(values, value) }
+
+// validateToonFaceShadow checks toon.faceShadow: a texture path, finite non-zero axes that are not parallel, and a smoothness in [0, 0.5].
+func validateToonFaceShadow(f *ToonFaceShadowSettings) error {
+	if f.Texture == "" || !fs.ValidPath(f.Texture) || f.Texture == "." {
+		return loaderr.Errorf("toon.faceShadow.texture", "set a slash-separated texture path relative to the project root", "resource: material toon faceShadow texture %q is invalid", f.Texture)
+	}
+	axes := [2][3]float32{{0, 0, 1}, {-1, 0, 0}}
+	for i, a := range []struct {
+		field string
+		v     *[3]float32
+	}{{"toon.faceShadow.forward", f.Forward}, {"toon.faceShadow.right", f.Right}} {
+		if a.v == nil {
+			continue
+		}
+		v := *a.v
+		if !isFinite(v[0]) || !isFinite(v[1]) || !isFinite(v[2]) || v[0]*v[0]+v[1]*v[1]+v[2]*v[2] < 1e-12 {
+			return loaderr.Errorf(a.field, "set "+a.field+" to a finite, non-zero direction such as [0, 0, 1]", "resource: material %s %v must be a finite, non-zero direction", a.field, v)
+		}
+		axes[i] = v
+	}
+	fw, rt := axes[0], axes[1]
+	cx, cy, cz := fw[1]*rt[2]-fw[2]*rt[1], fw[2]*rt[0]-fw[0]*rt[2], fw[0]*rt[1]-fw[1]*rt[0]
+	fl := fw[0]*fw[0] + fw[1]*fw[1] + fw[2]*fw[2]
+	rl := rt[0]*rt[0] + rt[1]*rt[1] + rt[2]*rt[2]
+	if cx*cx+cy*cy+cz*cz <= 1e-6*fl*rl {
+		return loaderr.Errorf("toon.faceShadow.right", "set toon.faceShadow.right to a direction across toon.faceShadow.forward, such as [-1, 0, 0] for forward [0, 0, 1]", "resource: material toon faceShadow right %v is parallel to forward %v", rt, fw)
+	}
+	if !isFinite(f.Smoothness) || f.Smoothness < 0 || f.Smoothness > 0.5 {
+		return loaderr.Errorf("toon.faceShadow.smoothness", "set toon.faceShadow.smoothness to a finite number in [0, 0.5]", "resource: material toon faceShadow smoothness %v must be in [0, 0.5]", f.Smoothness)
+	}
+	return nil
+}
 
 func validateTextureMap(field string, m *TextureMap) error {
 	if m.Texture == "" || !fs.ValidPath(m.Texture) || m.Texture == "." {
