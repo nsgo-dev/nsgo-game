@@ -1088,7 +1088,10 @@ type Renderer struct {
 	// featureTexLayout and featureNormalTexLayout extend texLayout / normalTexLayout lazily with SceneMaterialFeatures when a part enables rim, backlight, anisotropy, sheen or subsurface.
 	featureTexLayout       *gpu.BindGroupLayout
 	featureNormalTexLayout *gpu.BindGroupLayout
-	terrainLayout          *gpu.BindGroupLayout
+	// featureLobeTexLayout and featureLobeNormalTexLayout add a lobe map array and its sampler to them lazily when a part's sheen or subsurface samples textures (lobemaps.go).
+	featureLobeTexLayout       *gpu.BindGroupLayout
+	featureLobeNormalTexLayout *gpu.BindGroupLayout
+	terrainLayout              *gpu.BindGroupLayout
 	// terrainIDLayout is the terrainObjectIDGroup layout of the ShadingObjectID terrain pipeline (ensureTerrainObjectIDGroups).
 	terrainIDLayout    *gpu.BindGroupLayout
 	outlineEnvLayout   *gpu.BindGroupLayout
@@ -1104,8 +1107,10 @@ type Renderer struct {
 	featureColoredPipes       [litPipelineIDs]*gpu.Pipeline
 	featureNormalPipes        [litPipelineIDs]*gpu.Pipeline
 	featureNormalColoredPipes [litPipelineIDs]*gpu.Pipeline
-	outlinePipes              [2][2]*gpu.Pipeline
-	terrainPipes              [shadingCount]*gpu.Pipeline
+	// featureLobePipes holds the lobe-mapped variants of the four, indexed by featurePipeVariant.
+	featureLobePipes [4][litPipelineIDs]*gpu.Pipeline
+	outlinePipes     [2][2]*gpu.Pipeline
+	terrainPipes     [shadingCount]*gpu.Pipeline
 	// foliagePipes holds the foliage pipeline of DrawPipeline IDs 0 to 7 and of every other ID a foliage part of the Built uses, for each Shading.
 	foliagePipes [shadingCount][pipelineIDs]*gpu.Pipeline
 	// pipeGroups has bit g set once an uncolored part drawn with pipeline group g was prepared, and coloredPipeGroups once a colored part in group g was prepared, so SetShading makes the matching groups for the new shading too.
@@ -3025,10 +3030,12 @@ func featureLitShader(fallback, linearOutput, colored bool) (src, suffix string)
 	return src, suffix
 }
 
-// ensureFeaturePipelineGroups lazily creates the lit feature-enabled pipeline variants (rim, backlight, anisotropy) for every pipeline group whose bit is set in groups, for the requested vertex-color and normal-map combination.
-func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMapped bool) error {
+// ensureFeaturePipelineGroups lazily creates the lit feature-enabled pipeline variants (rim, backlight, anisotropy, sheen, subsurface) for every pipeline group whose bit is set in groups, for the requested vertex-color, normal-map and lobe-map combination.
+func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMapped, lobeMapped bool) error {
 	var dst *[litPipelineIDs]*gpu.Pipeline
 	switch {
+	case lobeMapped:
+		dst = &r.featureLobePipes[featurePipeVariant(colored, normalMapped)]
 	case colored && normalMapped:
 		dst = &r.featureNormalColoredPipes
 	case colored:
@@ -3048,7 +3055,12 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 		return nil
 	}
 	var matLayout *gpu.BindGroupLayout
-	if normalMapped {
+	if lobeMapped {
+		var err error
+		if matLayout, err = r.ensureFeatureLobeTexLayout(normalMapped); err != nil {
+			return err
+		}
+	} else if normalMapped {
 		if err := r.ensureFeatureNormalTexLayout(); err != nil {
 			return err
 		}
@@ -3062,6 +3074,13 @@ func (r *Renderer) ensureFeaturePipelineGroups(groups uint16, colored, normalMap
 	label, opts := r.label, r.opts
 	fallback := r.clustered != nil && r.clustered.IsFallback()
 	src, suffix := featureLitShader(fallback, opts.LinearOutput, colored)
+	if lobeMapped {
+		var err error
+		if src, err = lobeMappedFeaturesWGSL(src, normalMapped); err != nil {
+			return err
+		}
+		suffix += ".lobemaps"
+	}
 	if normalMapped {
 		var err error
 		src, err = normalMappedFeaturesWGSL(src, colored)
@@ -4369,6 +4388,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	var groups, coloredGroups uint16
 	var unlitGroups, unlitColoredGroups, normalGroups, normalColoredGroups uint16
 	var featureGroups, featureColoredGroups, featureNormalGroups, featureNormalColoredGroups uint16
+	var featureLobeGroups [4]uint16
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		he.preparedSeq = r.planSeq
@@ -4445,6 +4465,8 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 			if drawsFeatures(&p.Material) && !pr.trans && pr.draw.lm == nil {
 				pipeline |= featurePipelineBit
 				switch {
+				case drawsLobeMaps(&p.Material):
+					featureLobeGroups[featurePipeVariant(pipeline&coloredPipelineBit != 0, pipeline&normalMapPipelineBit != 0)] |= gBit
 				case pipeline&coloredPipelineBit != 0 && pipeline&normalMapPipelineBit != 0:
 					featureNormalColoredGroups |= gBit
 				case pipeline&coloredPipelineBit != 0:
@@ -4516,23 +4538,31 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	r.normalPipeGroups |= normalGroups
 	r.normalColoredPipeGroups |= normalColoredGroups
 	if featureGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureGroups, false, false); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureGroups, false, false, false); err != nil {
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: feature pipelines: %w", err)
 		}
 	}
 	if featureColoredGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureColoredGroups, true, false); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureColoredGroups, true, false, false); err != nil {
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: colored feature pipelines: %w", err)
 		}
 	}
 	if featureNormalGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureNormalGroups, false, true); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureNormalGroups, false, true, false); err != nil {
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: normal-mapped feature pipelines: %w", err)
 		}
 	}
 	if featureNormalColoredGroups != 0 {
-		if err := r.ensureFeaturePipelineGroups(featureNormalColoredGroups, true, true); err != nil {
+		if err := r.ensureFeaturePipelineGroups(featureNormalColoredGroups, true, true, false); err != nil {
 			return render3d.RenderStats{}, fmt.Errorf("scenemodel: colored normal-mapped feature pipelines: %w", err)
+		}
+	}
+	for v, g := range featureLobeGroups {
+		if g == 0 {
+			continue
+		}
+		if err := r.ensureFeaturePipelineGroups(g, v&1 != 0, v&2 != 0, true); err != nil {
+			return render3d.RenderStats{}, fmt.Errorf("scenemodel: lobe-mapped feature pipelines: %w", err)
 		}
 	}
 	if err := r.prepareTerrains(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
@@ -5229,7 +5259,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 		st.setLightGroup(pass, r.sceneGroup)
 		if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 			if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
-				if pipe := r.featureNormalColoredPipes[litPipeIndex(id)]; pipe != nil {
+				if pipe := r.featurePipe(mat, true, true, litPipeIndex(id)); pipe != nil {
 					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
@@ -5239,7 +5269,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 				}
 			}
 			if mat.featureGroup != nil {
-				if pipe := r.featureColoredPipes[litPipeIndex(id)]; pipe != nil {
+				if pipe := r.featurePipe(mat, true, false, litPipeIndex(id)); pipe != nil {
 					st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 					pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 					pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
@@ -5274,7 +5304,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 	st.setLightGroup(pass, r.sceneGroup)
 	if isFeature && id&unlitPipeline == 0 && r.shading == ShadingLit {
 		if isNormal && mat.featureNormalGroup != nil && mesh.tangents != nil {
-			if pipe := r.featureNormalPipes[litPipeIndex(id)]; pipe != nil {
+			if pipe := r.featurePipe(mat, false, true, litPipeIndex(id)); pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureNormalGroup)
@@ -5284,7 +5314,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 		}
 		if mat.featureGroup != nil {
-			if pipe := r.featurePipes[litPipeIndex(id)]; pipe != nil {
+			if pipe := r.featurePipe(mat, false, false, litPipeIndex(id)); pipe != nil {
 				st.setPipeline(pass, r.blendPipeline(pipe, pr.part.Material.Blend))
 				pass.SetBindGroup(render3d.PBRDrawGroup, pr.draw.group)
 				pass.SetBindGroup(BaseColorGroup, mat.featureGroup)
@@ -5903,6 +5933,10 @@ func (r *Renderer) Close() error {
 				err = errors.Join(err, sm.featureBuf.Close())
 				sm.featureBuf = nil
 			}
+			if lm := sm.lobeMaps; lm != nil {
+				err = errors.Join(err, lm.tex.Close())
+				sm.lobeMaps = nil
+			}
 			if sm.outlineGroup != nil {
 				err = errors.Join(err, sm.outlineGroup.Close())
 				sm.outlineGroup = nil
@@ -5980,7 +6014,7 @@ func (r *Renderer) Close() error {
 			}
 		}
 	}
-	for _, set := range [4]*[litPipelineIDs]*gpu.Pipeline{&r.featurePipes, &r.featureColoredPipes, &r.featureNormalPipes, &r.featureNormalColoredPipes} {
+	for _, set := range [8]*[litPipelineIDs]*gpu.Pipeline{&r.featurePipes, &r.featureColoredPipes, &r.featureNormalPipes, &r.featureNormalColoredPipes, &r.featureLobePipes[0], &r.featureLobePipes[1], &r.featureLobePipes[2], &r.featureLobePipes[3]} {
 		for _, p := range set {
 			if p != nil {
 				err = errors.Join(err, p.Close())
@@ -6082,7 +6116,7 @@ func (r *Renderer) Close() error {
 	if r.ssaoSampler != nil {
 		err = errors.Join(err, r.ssaoSampler.Close())
 	}
-	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.transDrawLayout, r.transCopyLayout, r.texLayout, r.featureTexLayout, r.normalTexLayout, r.featureNormalTexLayout, r.sceneLayout, r.skyLayout, r.outlineEnvLayout, r.outlineMatLayout} {
+	for _, l := range []*gpu.BindGroupLayout{r.drawLayout, r.transDrawLayout, r.transCopyLayout, r.texLayout, r.featureTexLayout, r.normalTexLayout, r.featureNormalTexLayout, r.featureLobeTexLayout, r.featureLobeNormalTexLayout, r.sceneLayout, r.skyLayout, r.outlineEnvLayout, r.outlineMatLayout} {
 		if l != nil {
 			err = errors.Join(err, l.Close())
 		}

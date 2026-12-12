@@ -102,6 +102,8 @@ type materialResKey struct {
 	shaderHash [32]byte
 	// features keeps materials differing only in rim, backlight or anisotropy apart.
 	features materialFeatureKey
+	// lobeMaps are the keys of the sheen, subsurface and thickness textures Renderer samples (lobeTextures).
+	lobeMaps [lobeTexCount]textureResKey
 }
 
 type textureResKey struct {
@@ -173,6 +175,11 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 	if drawsFeatures(mat) {
 		k.features = makeMaterialFeatureKey(*mat)
 	}
+	for i, t := range lobeTextures(mat) {
+		if t != nil {
+			k.lobeMaps[i] = makeTextureResKey(t, false)
+		}
+	}
 	return k
 }
 
@@ -242,10 +249,12 @@ type sharedMaterial struct {
 	featureBuf         *gpu.Buffer
 	featureGroup       *gpu.BindGroup
 	featureNormalGroup *gpu.BindGroup
-	outlineBuf         *gpu.Buffer
-	outlineGroup       *gpu.BindGroup
-	tex                *sharedTexture // nil when using r.white
-	sampler            *sharedSampler // nil when using r.defaultSampler
+	// lobeMaps is the sheen, subsurface and thickness map array of a material drawn with the lobe-mapped feature pipelines, nil otherwise; featureGroup and featureNormalGroup then bind it.
+	lobeMaps     *lobeMapArray
+	outlineBuf   *gpu.Buffer
+	outlineGroup *gpu.BindGroup
+	tex          *sharedTexture // nil when using r.white
+	sampler      *sharedSampler // nil when using r.defaultSampler
 	// maps are the metallic-roughness, occlusion and emissive textures and samplers, each nil when using r.white and r.defaultSampler.
 	maps         [materialMapCount]sharedMaterialMap
 	roughSrc     *Texture // source MetallicRoughnessTexture or RoughnessTexture, uploaded lazily when SSR runs
@@ -1750,13 +1759,21 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 	if err := r.ensureFeatureTexLayout(); err != nil {
 		return err
 	}
+	layout := r.featureTexLayout
 	baseCount := uint32(2 * (1 + materialMapCount))
 	entries := append(r.materialBaseEntries(sm),
 		gpu.BindGroupEntry{Binding: baseCount, Buffer: sm.featureBuf, Size: featureUniformSize},
 	)
+	if sm.lobeMaps != nil {
+		var err error
+		if layout, err = r.ensureFeatureLobeTexLayout(false); err != nil {
+			return err
+		}
+		entries = append(entries, lobeMapEntries(sm.lobeMaps, false)...)
+	}
 	fbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 		Label:   r.label + ".material.features",
-		Layout:  r.featureTexLayout,
+		Layout:  layout,
 		Entries: entries,
 	})
 	if err != nil {
@@ -1770,9 +1787,17 @@ func (r *Renderer) bindMaterialFeatures(sm *sharedMaterial) error {
 		nEntries := append(append(r.materialBaseEntries(sm), r.normalMapEntries(sm.normal)...),
 			gpu.BindGroupEntry{Binding: baseCount + 5, Buffer: sm.featureBuf, Size: featureUniformSize},
 		)
+		nLayout := r.featureNormalTexLayout
+		if sm.lobeMaps != nil {
+			if nLayout, err = r.ensureFeatureLobeTexLayout(true); err != nil {
+				_ = fbg.Close()
+				return err
+			}
+			nEntries = append(nEntries, lobeMapEntries(sm.lobeMaps, true)...)
+		}
 		fnbg, err := r.dev.CreateBindGroupDesc(nil, gpu.BindGroupDesc{
 			Label:   r.label + ".normalmap.features",
-			Layout:  r.featureNormalTexLayout,
+			Layout:  nLayout,
 			Entries: nEntries,
 		})
 		if err != nil {
@@ -1868,11 +1893,23 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			r.releaseMaterialTextures(sm)
 			return 0, false, fmt.Errorf("scenemodel: object %q feature layout: %w", obj, err)
 		}
+		if sm.lobeMaps, err = r.createLobeMaps(obj, mat); err != nil {
+			if sm.outlineBuf != nil {
+				_ = sm.outlineBuf.Close()
+				sm.outlineBuf = nil
+			}
+			r.releaseNormalMap(sm.normal)
+			sm.normal = nil
+			r.releaseMaterialTextures(sm)
+			return 0, false, err
+		}
+		enc := encodeFeatureUniform(*mat, r.featureScratch[:])
+		encodeLobeMapLayers(enc, sm.lobeMaps)
 		sm.featureBuf, err = r.dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    fmt.Sprintf("%s.mat.features.%s", r.label, obj),
 			Size:     featureUniformSize,
 			Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
-			Data:     encodeFeatureUniform(*mat, r.featureScratch[:]),
+			Data:     enc,
 			Retained: r.opts.Retained,
 		})
 		if err != nil {
@@ -2042,6 +2079,7 @@ func (r *Renderer) releaseMaterialTextures(sm *sharedMaterial) {
 		r.releaseMaterialMap(&sm.maps[i])
 	}
 	r.releaseMaterialMap(&sm.trans)
+	r.releaseLobeMaps(sm)
 }
 
 // releaseMaterialMap releases mm's texture and sampler.

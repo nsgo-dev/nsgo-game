@@ -71,7 +71,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor and clearcoatRoughnessFactor) when Clearcoat is above 0, KHR_materials_sheen (sheenColorFactor and sheenRoughnessFactor) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor and diffuseTransmissionColorFactor) when Subsurface.Amount is above 0, with KHR_materials_volume (thicknessFactor and attenuationDistance, both Subsurface.Radius) for a solid one (Radius above 0), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, and TransmissionTexture images are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor and clearcoatRoughnessFactor) when Clearcoat is above 0, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, with KHR_materials_volume (thicknessFactor and attenuationDistance, both Subsurface.Radius, and thicknessTexture) for a solid one (Radius above 0), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations and opts.Cameras adds the scene's cameras; with both unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -207,19 +207,24 @@ type exportGLTFClearcoat struct {
 }
 
 type exportGLTFSheen struct {
-	SheenColorFactor     [3]float32 `json:"sheenColorFactor"`
-	SheenRoughnessFactor float32    `json:"sheenRoughnessFactor,omitempty"`
+	SheenColorFactor      [3]float32             `json:"sheenColorFactor"`
+	SheenColorTexture     *exportGLTFTextureInfo `json:"sheenColorTexture,omitempty"`
+	SheenRoughnessFactor  float32                `json:"sheenRoughnessFactor,omitempty"`
+	SheenRoughnessTexture *exportGLTFTextureInfo `json:"sheenRoughnessTexture,omitempty"`
 }
 
 type exportGLTFDiffuseTransmission struct {
-	Factor      float32    `json:"diffuseTransmissionFactor"`
-	ColorFactor [3]float32 `json:"diffuseTransmissionColorFactor"`
+	Factor       float32                `json:"diffuseTransmissionFactor"`
+	Texture      *exportGLTFTextureInfo `json:"diffuseTransmissionTexture,omitempty"`
+	ColorFactor  [3]float32             `json:"diffuseTransmissionColorFactor"`
+	ColorTexture *exportGLTFTextureInfo `json:"diffuseTransmissionColorTexture,omitempty"`
 }
 
-// exportGLTFVolume is KHR_materials_volume for a solid subsurface: a thickness and an attenuation distance, both the subsurface radius, which import reads back as that radius.
+// exportGLTFVolume is KHR_materials_volume for a solid subsurface: a thickness and an attenuation distance, both the subsurface radius, which import reads back as that radius, and the thickness map.
 type exportGLTFVolume struct {
-	ThicknessFactor     float32 `json:"thicknessFactor"`
-	AttenuationDistance float32 `json:"attenuationDistance"`
+	ThicknessFactor     float32                `json:"thicknessFactor"`
+	ThicknessTexture    *exportGLTFTextureInfo `json:"thicknessTexture,omitempty"`
+	AttenuationDistance float32                `json:"attenuationDistance"`
 }
 
 type exportGLTFIOR struct {
@@ -2338,23 +2343,51 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		})
 		e.extUsed["KHR_materials_clearcoat"] = true
 	}
+	// lobeSlot exports tex as an extension's texture info, nil when it is nil or KTX2-only.
+	lobeSlot := func(tex *Texture, slotLabel, fallback string) (*exportGLTFTextureInfo, error) {
+		texIdx, ok, err := exportSlot(tex, slotLabel, fallback)
+		if err != nil || !ok {
+			return nil, err
+		}
+		return &exportGLTFTextureInfo{Index: texIdx, Extensions: makeUVExt()}, nil
+	}
 	if m.Sheen.Color != [3]float32{} {
-		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_sheen", exportGLTFSheen{
+		sh := exportGLTFSheen{
 			SheenColorFactor:     [3]float32{cleanFloat32(m.Sheen.Color[0]), cleanFloat32(m.Sheen.Color[1]), cleanFloat32(m.Sheen.Color[2])},
 			SheenRoughnessFactor: cleanFloat32(m.Sheen.Roughness),
-		})
+		}
+		var err error
+		if sh.SheenColorTexture, err = lobeSlot(m.SheenColorTexture, "sheen color texture", "sheenColorTexture"); err != nil {
+			return -1, err
+		}
+		if sh.SheenRoughnessTexture, err = lobeSlot(m.SheenRoughnessTexture, "sheen roughness texture", "sheenRoughnessTexture"); err != nil {
+			return -1, err
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_sheen", sh)
 		e.extUsed["KHR_materials_sheen"] = true
 	}
 	if m.Subsurface.Amount > 0 {
 		ss := m.Subsurface
-		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_diffuse_transmission", exportGLTFDiffuseTransmission{
+		dt := exportGLTFDiffuseTransmission{
 			Factor:      ss.Amount,
 			ColorFactor: [3]float32{cleanFloat32(ss.Color[0]), cleanFloat32(ss.Color[1]), cleanFloat32(ss.Color[2])},
-		})
+		}
+		var err error
+		if dt.Texture, err = lobeSlot(m.SubsurfaceTexture, "diffuse transmission texture", "diffuseTransmissionTexture"); err != nil {
+			return -1, err
+		}
+		if dt.ColorTexture, err = lobeSlot(m.SubsurfaceColorTexture, "diffuse transmission color texture", "diffuseTransmissionColorTexture"); err != nil {
+			return -1, err
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_diffuse_transmission", dt)
 		e.extUsed["KHR_materials_diffuse_transmission"] = true
 		if r := cleanFloat32(ss.Radius); r > 0 {
 			// A solid subsurface is a volume under the surface; import reads its attenuationDistance back as the radius.
-			gm.Extensions = withExtension(gm.Extensions, "KHR_materials_volume", exportGLTFVolume{ThicknessFactor: r, AttenuationDistance: r})
+			vol := exportGLTFVolume{ThicknessFactor: r, AttenuationDistance: r}
+			if vol.ThicknessTexture, err = lobeSlot(m.ThicknessTexture, "thickness texture", "thicknessTexture"); err != nil {
+				return -1, err
+			}
+			gm.Extensions = withExtension(gm.Extensions, "KHR_materials_volume", vol)
 			e.extUsed["KHR_materials_volume"] = true
 		}
 	}
