@@ -39,6 +39,10 @@ _ = joints
 
 如需将 glTF 动画接入 `StateMachine`、`BlendSpace1D`、`BlendSpace2D`、`LayerStack` 或根骨骼运动提取，可使用 `ClipFromGLTF` 或 `ClipsFromGLTF` 转换为 `*Clip`。被动画驱动的节点上未设轨道的 TRS 分量会保留其绑定姿态值以维持骨骼偏移，未被驱动的节点不加入 `Tracks` 以配合骨骼遮罩分层，glTF `extras`（`events` 或 `nsgo_events`）中的定时事件也会自动挂载——非对象 `extras` 与无关字段会被忽略，而格式错误的事件条目会返回标明动画索引的 `*loaderr.Error`。
 
+当动画图的首层为覆盖层时，未设关键帧的关节沿用模型绑定姿势，纯表情状态也能保持骨骼偏移。
+
+`Pose.Morphs[node].Weights` 按 glTF 目标顺序提供形态权重。片段采样保留权重的 STEP、LINEAR 和 CUBICSPLINE 插值。状态过渡中，缺少通道的一侧使用节点或网格默认权重。叠加层缺少通道时保留底层表情。遮罩使用网格节点索引。将新的动画图姿势应用到模型时，对不再出现在稀疏映射中的节点恢复默认值。
+
 ## 片段、状态机与混合空间
 
 创建 `StateMachine`，每个状态可绑定单个 `*Clip`、`*BlendSpace1D`（如按速度混合待机 -> 行走 -> 奔跑）、`*BlendSpace2D`（多方向平移）或任意自定义 `PoseSampler`：

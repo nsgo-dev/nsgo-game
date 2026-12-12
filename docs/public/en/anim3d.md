@@ -39,6 +39,10 @@ _ = joints
 
 To feed glTF clips into `StateMachine`, `BlendSpace1D`, `BlendSpace2D`, `LayerStack`, or root motion extraction, convert them with `ClipFromGLTF` or `ClipsFromGLTF`. Unanimated TRS components on targeted nodes are seeded from each node's rest transform so bone offsets stay intact, untargeted nodes are omitted from `Tracks` so bone-masked layers leave them untouched, and any timed events in glTF `extras` (`events` or `nsgo_events`) are attached automatically — non-object `extras` and unrelated keys are ignored, while malformed event entries return a `*loaderr.Error` naming the animation index.
 
+The first override layer of a graph uses the model bind pose for unkeyed joints, so a face-only state preserves skeletal offsets.
+
+`Pose.Morphs[node].Weights` exposes shape values in glTF target order. Clip sampling retains STEP, LINEAR and CUBICSPLINE interpolation for weights. A missing channel contributes the node or mesh default in a state transition, while a layer with no channel leaves the underlying expression untouched. Masks use the mesh node's index. When applying a new graph pose to a model, restore defaults on nodes that leave the sparse map.
+
 ## Clips, state machines, and blend spaces
 
 Build a `StateMachine` whose states sample single `*Clip`s, `*BlendSpace1D` (for example idle -> walk -> run by speed), `*BlendSpace2D` (directional strafing), or any custom `PoseSampler`:

@@ -94,7 +94,7 @@ func BlendPosesWeighted(poses []Pose, weights []float32) Pose {
 		}
 	}
 
-	return Pose{Joints: out}
+	return Pose{Joints: out, Morphs: blendMorphs(poses[:count], weights[:count], invTotal)}
 }
 
 // BlendSample1D binds a clip and normalized foot-phase offset to a scalar

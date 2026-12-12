@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -35,7 +36,7 @@ var (
 // so BoneMask and LayerStack overrides leave them untouched.
 //
 // CUBICSPLINE channels extract their keyframe values; use Player directly when
-// exact STEP or CUBICSPLINE interpolation, morph target weights, or per-node
+// exact TRS STEP or CUBICSPLINE interpolation or per-node
 // world and skin joint matrices are needed. Any timed events stored in the
 // animation's glTF extras (see LoadEventsFromGLTFExtras) are attached to the
 // returned Clip; malformed "events" or "nsgo_events" entries return a
@@ -59,6 +60,7 @@ func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 		return tr
 	}
 
+	var morphs []morphTrack
 	var maxSec float32 = anim.Duration
 	for ci := range anim.Channels {
 		ch := &anim.Channels[ci]
@@ -90,6 +92,11 @@ func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 		}
 
 		switch ch.Path {
+		case gltf.PathWeights:
+			track := *ch
+			track.Times = slices.Clone(ch.Times)
+			track.Values = slices.Clone(ch.Values)
+			morphs = append(morphs, morphTrack{channel: track, rest: gltf.ResolveWeights(doc, ch.TargetNode)})
 		case gltf.PathTranslation:
 			if ch.Stride < 3 {
 				continue
@@ -162,6 +169,7 @@ func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 		Duration:   durationFromSeconds(maxSec),
 		JointCount: len(doc.Nodes),
 		Tracks:     tracks,
+		morphs:     morphs,
 	}
 
 	if len(anim.Extras) > 0 {
@@ -606,14 +614,20 @@ func (p *Player) Update(dt time.Duration) Pose {
 	return p.Pose()
 }
 
-// Pose returns a snapshot of every node's current local TRS transform.
+// Pose returns a snapshot of local transforms and morph weights.
 func (p *Player) Pose() Pose {
 	if p == nil || len(p.local) == 0 {
 		return Pose{}
 	}
 	joints := make([]math3d.Transform, len(p.local))
 	copy(joints, p.local)
-	return Pose{Joints: joints}
+	pose := Pose{Joints: joints}
+	for node, w := range p.weights {
+		if len(w) > 0 {
+			pose.setMorph(node, slices.Clone(w), p.restWeights[node])
+		}
+	}
+	return pose
 }
 
 // SetLoop controls whether playback wraps at animation boundaries (true) or

@@ -428,6 +428,7 @@ func (s *ModifierStack) ApplyStep(pose Pose, modelWorld math3d.Mat4, dt float32)
 		return Pose{}
 	}
 	s.outPose.Joints = append(s.outPose.Joints[:0], pose.Joints...)
+	s.outPose.copyMorphs(pose)
 
 	if !isMat4Finite(modelWorld) {
 		return s.outPose

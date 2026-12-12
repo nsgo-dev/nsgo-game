@@ -141,7 +141,7 @@ func MakeAdditivePose(target Pose, reference Pose) Pose {
 			},
 		}
 	}
-	return Pose{Joints: out}
+	return Pose{Joints: out, Morphs: morphDelta(target, reference)}
 }
 
 // ApplyAdditivePose applies an additive delta pose onto base, scaled by strength
@@ -182,7 +182,7 @@ func ApplyAdditivePose(base Pose, additive Pose, strength float32, mask *BoneMas
 			Scale: bj.Scale.Mul(scaledScale),
 		}
 	}
-	return Pose{Joints: out}
+	return Pose{Joints: out, Morphs: layerMorphs(base, additive, s, mask, true)}
 }
 
 // BlendPosesMasked blends overlay over base by weight (clamped to [0, 1])
@@ -218,7 +218,7 @@ func BlendPosesMasked(base, overlay Pose, weight float32, mask *BoneMask) Pose {
 			out[i] = bj.Lerp(oj, w)
 		}
 	}
-	return Pose{Joints: out}
+	return Pose{Joints: out, Morphs: layerMorphs(base, overlay, baseW, mask, false)}
 }
 
 // AnimLayer configures a single layer inside a LayerStack.
@@ -247,6 +247,7 @@ type AnimLayer struct {
 // upper-body overrides, and parameterized additive layers) into a single Pose.
 type LayerStack struct {
 	jointCount int
+	rest       []math3d.Transform
 	layers     []AnimLayer
 }
 
@@ -358,6 +359,7 @@ func (ls *LayerStack) Evaluate() Pose {
 		return Pose{}
 	}
 	pose := NewPose(ls.jointCount)
+	copy(pose.Joints, ls.rest)
 	for i := range ls.layers {
 		layer := &ls.layers[i]
 		w := math3d.Clamp(layer.Weight, 0, 1)

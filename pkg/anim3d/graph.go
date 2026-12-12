@@ -233,7 +233,14 @@ func buildGraph(ag *resource.AnimGraph, doc *gltf.Document, lib *Library) (*Grap
 		nodesByName:  make(map[string]*graphNodeRef),
 	}
 
-	resolveClip := func(name, fieldPath string, loop bool) (*Clip, error) {
+	rig, err := NewRig(doc, 0)
+	if err != nil {
+		return nil, err
+	}
+	g.rig = rig
+	g.stack.rest = rig.restLocal
+
+	lookupClip := func(name, fieldPath string, loop bool) (*Clip, error) {
 		base, ok := clipsByName[name]
 		if !ok {
 			if base, ok = lib.Clip(name); ok && base.jointCount() > len(doc.Nodes) {
@@ -293,6 +300,17 @@ func buildGraph(ag *resource.AnimGraph, doc *gltf.Document, lib *Library) (*Grap
 			mode = LayerAdditive
 		}
 
+		resolveClip := lookupClip
+		if i == 0 && mode == LayerOverride {
+			// A sparse base state (including a face-only clip) needs bind transforms before blending. Additive layers still sample deltas.
+			resolveClip = func(name, path string, loop bool) (*Clip, error) {
+				c, err := lookupClip(name, path, loop)
+				if err == nil {
+					c.rest = rig.restLocal
+				}
+				return c, err
+			}
+		}
 		var (
 			sampler PoseSampler
 			refPose *Pose
@@ -492,12 +510,6 @@ func buildGraph(ag *resource.AnimGraph, doc *gltf.Document, lib *Library) (*Grap
 		}
 		g.nodesByName[l.Name] = nodeRef
 	}
-
-	rig, err := NewRig(doc, 0)
-	if err != nil {
-		return nil, err
-	}
-	g.rig = rig
 
 	if len(ag.Modifiers) > 0 {
 		resolveModBone := func(name, fieldPath string) (int, error) {

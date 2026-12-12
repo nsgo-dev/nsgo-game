@@ -586,6 +586,7 @@ func (s *SpringBones) Apply(pose Pose, modelWorld math3d.Mat4, dt float32) Pose 
 		return Pose{}
 	}
 	s.outPose.Joints = append(s.outPose.Joints[:0], pose.Joints...)
+	s.outPose.copyMorphs(pose)
 	s.applyInPlace(&s.outPose, modelWorld, dt)
 	return s.outPose
 }
