@@ -631,7 +631,11 @@ func TestWorkspaceModeIsolationAndPersistence(t *testing.T) {
 }
 
 func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "kaji")
+	// Saved project paths under the home directory are stored as ~/..., so the monorepo lives under a home of the test's own: where the system temp directory is itself under the real home (Windows' %LOCALAPPDATA%\Temp), the healed path would otherwise depend on the machine.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	root := filepath.Join(home, "kaji")
 	appDir := filepath.Join(root, "apps", "kaji")
 	cliDir := filepath.Join(root, "apps", "cli")
 	if err := os.MkdirAll(filepath.Join(appDir, "assets"), 0o755); err != nil {
@@ -693,7 +697,7 @@ func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
 	if projs[0].Kind != launcher.ProjectKindApp || projs[0].Name != "Kaji" || projs[0].AppID != "dev.yldm.kaji" {
 		t.Fatalf("expected auto-healed NSGo App project, got %+v", projs[0])
 	}
-	if projs[0].Path != appDir {
-		t.Fatalf("expected auto-healed path %q, got %q", appDir, projs[0].Path)
+	if want := "~/kaji/apps/kaji"; projs[0].Path != want {
+		t.Fatalf("expected auto-healed path %q, got %q", want, projs[0].Path)
 	}
 }
