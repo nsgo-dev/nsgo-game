@@ -13,7 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// ErrInvalidPostProcess is wrapped by every validation error returned by 3D post-processing configurations and constructors ([BloomConfig.Validate], [SSAOConfig.Validate], [DepthOfFieldConfig.Validate], [NewBloomPass], [NewSSAOPass], [NewDepthOfFieldPass], and [NewPostStack3D]).
+// ErrInvalidPostProcess is wrapped by every validation error returned by 3D post-processing configurations and constructors ([BloomConfig.Validate], [SSAOConfig.Validate], [SSRConfig.Validate], [DepthOfFieldConfig.Validate], [AnimePostConfig.Validate], [NewBloomPass], [NewSSAOPass], [NewSSRPass], [NewDepthOfFieldPass], [NewAnimePostPass], [NewAnimeGBufferTarget], and [NewPostStack3D]).
 var ErrInvalidPostProcess = errors.New("render3d: invalid post-processing configuration")
 
 const (
@@ -707,6 +707,10 @@ func postCloseAll(closers ...interface{ Close() error }) error {
 				continue
 			}
 		case *DepthOfFieldPass:
+			if v == nil {
+				continue
+			}
+		case *AnimePostPass:
 			if v == nil {
 				continue
 			}
@@ -2613,11 +2617,14 @@ type PostStack3DOptions struct {
 	// EnableBloom enables the Bloom pass (stage 4).
 	EnableBloom bool
 	Bloom       BloomConfig
+	// EnableAnime enables the Colored-Pencil / Cel-Ink + 1980s Rostrum Film Halation pass (stage 5). When false and Anime is zero, DefaultAnimePostConfig is prepared for later enabling without allocating offscreen targets until enabled.
+	EnableAnime bool
+	Anime       AnimePostConfig
 }
 
-// PostStack3D composes SSAO, Screen-Space Reflections (SSR), Depth of Field, and Bloom over an offscreen 3D color+depth render target, routing enabled passes cleanly through ping-pong offscreen targets and writing the final result to the swapchain or a chosen destination texture.
+// PostStack3D composes SSAO, Screen-Space Reflections (SSR), Depth of Field, Bloom, and Anime Ink / Rostrum Film Halation over an offscreen 3D color+depth render target, routing enabled passes cleanly through ping-pong offscreen targets and writing the final result to the swapchain or a chosen destination texture.
 //
-// Execution order is fixed to SSAO -> SSR -> Depth of Field -> Bloom so ambient occlusion darkens crevices before screen-space reflections march against the sharp scene and depth buffers, bokeh blurs direct and reflected geometry together, and highlights bloom after optical blur. All passes use portable fragment-only WGSL compatible with both full and compute-free (WebGL 2 / OpenGL ES 3.0) NSGo GPU profiles.
+// Execution order is fixed to SSAO -> SSR -> Depth of Field -> Bloom -> Anime so ambient occlusion darkens crevices before screen-space reflections march against the sharp scene and depth buffers, bokeh blurs direct and reflected geometry together, HDR highlights bloom after optical blur, and stylized colored-pencil / cel-ink outlines plus 1980s rostrum film halation finish the frame. All passes use portable fragment-only WGSL compatible with both full and compute-free (WebGL 2 / OpenGL ES 3.0) NSGo GPU profiles.
 type PostStack3D struct {
 	cx           *core.Scope
 	label        string
@@ -2632,12 +2639,16 @@ type PostStack3D struct {
 	enableSSR   bool
 	enableDoF   bool
 	enableBloom bool
+	enableAnime bool
 
-	ssao         *SSAOPass
-	ssr          *SSRPass
-	ssrNormalTex *gpu.Texture
-	dof          *DepthOfFieldPass
-	bloom        *BloomPass
+	ssao          *SSAOPass
+	ssr           *SSRPass
+	ssrNormalTex  *gpu.Texture
+	dof           *DepthOfFieldPass
+	bloom         *BloomPass
+	anime         *AnimePostPass
+	animeGBufTex  *gpu.Texture
+	animeDepthTex *gpu.Texture
 
 	sceneRT *gpu.RenderTarget
 	pingRT  *gpu.RenderTarget
@@ -2661,7 +2672,7 @@ type PostStack3D struct {
 	closed bool
 }
 
-// SetFrameCapture attaches an optional [FrameCapture] so [PostStack3D.Apply] and [PostStack3D.ApplyScene] record each active post-processing pass ("post.ssao", "post.ssr", "post.dof", "post.bloom", or "post.blit") and its full-screen draw into fc when armed.
+// SetFrameCapture attaches an optional [FrameCapture] so [PostStack3D.Apply] and [PostStack3D.ApplyScene] record each active post-processing pass ("post.ssao", "post.ssr", "post.dof", "post.bloom", "post.anime", or "post.blit") and its full-screen draw into fc when armed.
 func (s *PostStack3D) SetFrameCapture(fc *FrameCapture) {
 	if s == nil {
 		return
@@ -2677,7 +2688,7 @@ func (s *PostStack3D) FrameCapture() *FrameCapture {
 	return s.capture
 }
 
-// SetGPUTimer attaches an optional [GPUTimer] so [PostStack3D.Apply] and [PostStack3D.ApplyScene] automatically label each enabled post-processing pass ("post.ssao", "post.ssr", "post.dof", "post.bloom", or "post.blit"). Passing nil disables GPU timing on the stack.
+// SetGPUTimer attaches an optional [GPUTimer] so [PostStack3D.Apply] and [PostStack3D.ApplyScene] automatically label each enabled post-processing pass ("post.ssao", "post.ssr", "post.dof", "post.bloom", "post.anime", or "post.blit"). Passing nil disables GPU timing on the stack.
 func (s *PostStack3D) SetGPUTimer(t *GPUTimer) {
 	if s == nil {
 		return
@@ -2739,6 +2750,13 @@ func NewPostStack3D(cx *core.Scope, dev *gpu.Device, opts PostStack3DOptions) (*
 	if err := bloomCfg.Validate(); err != nil {
 		return nil, err
 	}
+	animeCfg := opts.Anime
+	if !opts.EnableAnime && animeCfg == (AnimePostConfig{}) {
+		animeCfg = DefaultAnimePostConfig()
+	}
+	if err := animeCfg.Validate(); err != nil {
+		return nil, err
+	}
 
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -2766,6 +2784,7 @@ func NewPostStack3D(cx *core.Scope, dev *gpu.Device, opts PostStack3DOptions) (*
 		enableSSR:    opts.EnableSSR,
 		enableDoF:    opts.EnableDoF,
 		enableBloom:  opts.EnableBloom,
+		enableAnime:  opts.EnableAnime,
 	}
 
 	if s.ssao, err = NewSSAOPass(cx, dev, SSAOPassOptions{
@@ -2813,6 +2832,18 @@ func NewPostStack3D(cx *core.Scope, dev *gpu.Device, opts PostStack3DOptions) (*
 		Retained:     opts.Retained,
 		Config:       bloomCfg,
 	}); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	if s.anime, err = newAnimePostPass(cx, dev, AnimePostPassOptions{
+		Label:        label + ".anime",
+		Width:        opts.Width,
+		Height:       opts.Height,
+		ColorFormat:  colorFmt,
+		OutputFormat: outFmt,
+		Retained:     opts.Retained,
+		Config:       animeCfg,
+	}, !opts.EnableAnime); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
@@ -2989,6 +3020,14 @@ func (s *PostStack3D) Bloom() *BloomPass {
 	return s.bloom
 }
 
+// Anime returns the underlying [AnimePostPass].
+func (s *PostStack3D) Anime() *AnimePostPass {
+	if s == nil {
+		return nil
+	}
+	return s.anime
+}
+
 // SetSSAO enables or disables SSAO and updates its configuration. A zero cfg keeps the current configuration, so SetSSAO(false, SSAOConfig{}) only turns the stage off.
 func (s *PostStack3D) SetSSAO(enabled bool, cfg SSAOConfig) error {
 	if s == nil || s.closed {
@@ -3053,7 +3092,30 @@ func (s *PostStack3D) SetBloom(enabled bool, cfg BloomConfig) error {
 	return nil
 }
 
-// SetCamera refreshes the projection SSAO and SSR reconstruct view-space positions with and the clip planes Depth of Field linearizes depth with from cam's projection matrix, keeping every other setting. Call it whenever the camera's projection changes, such as after a resize changes its aspect ratio or a zoom changes its field of view.
+// SetAnime enables or disables the Colored-Pencil / Cel-Ink + 1980s Rostrum Film Halation pass and updates its configuration. A zero cfg keeps the current configuration, so SetAnime(false, AnimePostConfig{}) only turns the stage off.
+func (s *PostStack3D) SetAnime(enabled bool, cfg AnimePostConfig) error {
+	if s == nil || s.closed {
+		return fmt.Errorf("%w: post stack is not valid", ErrInvalidPostProcess)
+	}
+	if cfg != (AnimePostConfig{}) {
+		if err := s.anime.SetConfig(cfg); err != nil {
+			return err
+		}
+	}
+	s.enableAnime = enabled
+	return nil
+}
+
+// SetAnimeGBuffer attaches an optional 1x `RGBA8Unorm` normal+style-class texture and optional 1x depth texture (such as [AnimeGBufferTarget.ColorTexture] and [AnimeGBufferTarget.DepthTexture]) for the stack's [AnimePostPass]. When gbufColor is nil, [AnimePostPass] falls back to depth-only silhouette and scanline-kink crease detection; when gbufDepth is non-nil, it overrides depthTex for the anime stage (allowing 4x MSAA forward color passes that resolve color without resolving MSAA depth).
+func (s *PostStack3D) SetAnimeGBuffer(gbufColor, gbufDepth *gpu.Texture) {
+	if s == nil || s.closed {
+		return
+	}
+	s.animeGBufTex = gbufColor
+	s.animeDepthTex = gbufDepth
+}
+
+// SetCamera refreshes the projection SSAO, SSR, and Anime reconstruct view-space positions with and the clip planes Depth of Field and Anime linearize depth with from cam's projection matrix, keeping every other setting. Call it whenever the camera's projection changes, such as after a resize changes its aspect ratio or a zoom changes its field of view.
 func (s *PostStack3D) SetCamera(cam *scene3d.Camera) error {
 	if s == nil || s.closed {
 		return fmt.Errorf("%w: post stack is not valid", ErrInvalidPostProcess)
@@ -3070,6 +3132,10 @@ func (s *PostStack3D) SetCamera(cam *scene3d.Camera) error {
 	ssr.InvProjMatrix = math3d.Mat4{}
 	dof := s.dof.Config()
 	dof.Near, dof.Far, dof.Orthographic = postClipPlanes(proj)
+	anime := s.anime.Config()
+	anime.ProjMatrix = proj
+	anime.InvProjMatrix = math3d.Mat4{}
+	anime.Near, anime.Far, anime.Orthographic = postClipPlanes(proj)
 	if err := ssao.Validate(); err != nil {
 		return err
 	}
@@ -3079,9 +3145,13 @@ func (s *PostStack3D) SetCamera(cam *scene3d.Camera) error {
 	if err := dof.Validate(); err != nil {
 		return err
 	}
+	if err := anime.Validate(); err != nil {
+		return err
+	}
 	s.ssao.cfg = ssao.normalized()
 	s.ssr.cfg = ssr.normalized()
 	s.dof.cfg = dof
+	s.anime.cfg = anime.normalized()
 	return nil
 }
 
@@ -3130,7 +3200,7 @@ func (s *PostStack3D) Valid() bool {
 	return s != nil && !s.closed &&
 		s.sceneRT.Valid() && s.pingRT.Valid() && s.pongRT.Valid() &&
 		s.vb.Valid() && s.blitPipe.Valid() && (s.blitOutPipe == nil || s.blitOutPipe.Valid()) &&
-		s.ssao.Valid() && s.ssr.Valid() && s.dof.Valid() && s.bloom.Valid()
+		s.ssao.Valid() && s.ssr.Valid() && s.dof.Valid() && s.bloom.Valid() && s.anime.Valid()
 }
 
 func (s *PostStack3D) ensureLive(dev *gpu.Device) error {
@@ -3161,7 +3231,10 @@ func (s *PostStack3D) ensureLive(dev *gpu.Device) error {
 	if err := s.dof.ensureLive(dev); err != nil {
 		return err
 	}
-	return s.bloom.ensureLive(dev)
+	if err := s.bloom.ensureLive(dev); err != nil {
+		return err
+	}
+	return s.anime.ensureLive(dev)
 }
 
 // Resize recreates the stack's scene, ping-pong, and per-pass offscreen targets.
@@ -3194,6 +3267,9 @@ func (s *PostStack3D) Resize(dev *gpu.Device, width, height uint32) error {
 	if err := s.bloom.Resize(dev, width, height); err != nil {
 		return err
 	}
+	if err := s.anime.Resize(dev, width, height); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -3208,7 +3284,7 @@ func (s *PostStack3D) ApplyScene(dev *gpu.Device, rec RenderPassRecorder, dstCol
 	return s.Apply(dev, rec, s.sceneRT.Color, s.sceneRT.Depth, dstColor)
 }
 
-// Apply executes all enabled passes in order (SSAO -> SSR -> Depth of Field -> Bloom) on caller-provided srcColor and depthTex textures, writing the final result into dstColor. A nil dstColor writes to the swapchain in OutputFormat; a texture must have the stack size and either ColorFormat or OutputFormat. srcColor and depthTex must have the stack size too, and dstColor cannot be one of them; a mismatch returns an error wrapping [ErrInvalidPostProcess]. If depthTex is nil, depth-dependent passes (SSAO, SSR, and Depth of Field) are skipped; if no pass runs, srcColor is blitted to dstColor.
+// Apply executes all enabled passes in order (SSAO -> SSR -> Depth of Field -> Bloom -> Anime) on caller-provided srcColor and depthTex textures, writing the final result into dstColor. A nil dstColor writes to the swapchain in OutputFormat; a texture must have the stack size and either ColorFormat or OutputFormat. srcColor and depthTex must have the stack size too, and dstColor cannot be one of them; a mismatch returns an error wrapping [ErrInvalidPostProcess]. If depthTex is nil, depth-dependent passes (SSAO, SSR, Depth of Field, and Anime unless an explicit 1x G-Buffer depth texture was attached via [PostStack3D.SetAnimeGBuffer]) are skipped; if no pass runs, srcColor is blitted to dstColor.
 func (s *PostStack3D) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, depthTex, dstColor *gpu.Texture) error {
 	if dev == nil {
 		return gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -3242,6 +3318,34 @@ func (s *PostStack3D) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 			return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
 		}
 	}
+	animeDepth := depthTex
+	if s.animeDepthTex != nil {
+		animeDepth = s.animeDepthTex
+	}
+	if s.enableAnime && animeDepth != nil {
+		if s.animeDepthTex != nil {
+			if !s.animeDepthTex.Valid() {
+				return fmt.Errorf("%w: invalid anime depth texture", ErrInvalidPostProcess)
+			}
+			if d := s.animeDepthTex.Desc(); d.Width != s.width || d.Height != s.height {
+				return fmt.Errorf("%w: anime depth texture is %dx%d, pass is %dx%d", ErrInvalidPostProcess, d.Width, d.Height, s.width, s.height)
+			}
+			if dstColor != nil && dstColor == s.animeDepthTex {
+				return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
+			}
+		}
+		if s.animeGBufTex != nil {
+			if !s.animeGBufTex.Valid() {
+				return fmt.Errorf("%w: invalid anime gbuffer texture", ErrInvalidPostProcess)
+			}
+			if d := s.animeGBufTex.Desc(); d.Width != s.width || d.Height != s.height {
+				return fmt.Errorf("%w: anime gbuffer texture is %dx%d, pass is %dx%d", ErrInvalidPostProcess, d.Width, d.Height, s.width, s.height)
+			}
+			if dstColor != nil && dstColor == s.animeGBufTex {
+				return fmt.Errorf("%w: destination texture is also an input", ErrInvalidPostProcess)
+			}
+		}
+	}
 	dstFmt, err := postDestFormat(dstColor, s.colorFormat, s.outputFormat)
 	if err != nil {
 		return err
@@ -3253,8 +3357,9 @@ func (s *PostStack3D) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 		stageSSR
 		stageDoF
 		stageBloom
+		stageAnime
 	)
-	var active [4]stage
+	var active [5]stage
 	n := 0
 	if s.enableSSAO && depthTex != nil {
 		active[n] = stageSSAO
@@ -3270,6 +3375,10 @@ func (s *PostStack3D) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 	}
 	if s.enableBloom {
 		active[n] = stageBloom
+		n++
+	}
+	if s.enableAnime && animeDepth != nil {
+		active[n] = stageAnime
 		n++
 	}
 
@@ -3488,6 +3597,40 @@ func (s *PostStack3D) Apply(dev *gpu.Device, rec RenderPassRecorder, srcColor, d
 			if s.capture != nil && s.capture.Active() {
 				s.capture.EndPass()
 			}
+		case stageAnime:
+			if s.gpuTimer != nil {
+				s.timedRec = timedPassRecorder{rec: rec, timer: s.gpuTimer, label: "post.anime"}
+				passRec = &s.timedRec
+			}
+			shouldDraw := true
+			if s.capture != nil && s.capture.Active() {
+				s.capture.BeginPass("post.anime", "post", CapturedTarget{
+					Label:       s.label + ".anime",
+					Width:       int(s.width),
+					Height:      int(s.height),
+					ColorFormat: targetFmt.String(),
+					SampleCount: 1,
+					LoadColor:   "clear",
+				}, target, false)
+				shouldDraw = s.capture.RecordDraw(CapturedDraw{
+					ObjectName:    "post.anime",
+					Mesh:          "fullscreen_triangle",
+					Material:      "post.anime",
+					Shader:        "post.anime",
+					PipelineKey:   "post.anime:" + targetFmt.String(),
+					BlendState:    "opaque",
+					DepthState:    "disabled",
+					InstanceCount: 1,
+					Triangles:     1,
+					Vertices:      3,
+				})
+			}
+			if shouldDraw {
+				err = s.anime.applyTo(dev, passRec, cur, animeDepth, s.animeGBufTex, target, targetFmt)
+			}
+			if s.capture != nil && s.capture.Active() {
+				s.capture.EndPass()
+			}
 		}
 		if err != nil {
 			return err
@@ -3507,10 +3650,12 @@ func (s *PostStack3D) Close() error {
 	s.trackedBuffers.release()
 	s.cachedBlitSrc = nil
 	s.ssrNormalTex = nil
+	s.animeGBufTex = nil
+	s.animeDepthTex = nil
 	return postCloseAll(
 		s.cachedBlitBG,
 		s.sceneRT, s.pingRT, s.pongRT,
-		s.ssao, s.ssr, s.dof, s.bloom,
+		s.ssao, s.ssr, s.dof, s.bloom, s.anime,
 		s.blitPipe, s.blitOutPipe, s.blitLayout,
 		s.linearSamp, s.vb,
 	)

@@ -1106,7 +1106,7 @@ for _, pt := range timer.Last() {
 }
 ```
 
-当 `dev.Capabilities().TimestampQueries` 为 `false` 时，`NewGPUTimer` 直接返回 `gpu.ErrUnsupported`。对 `nil` 计时器调用 `Pass(label)` 会安全返回 `nil`，调用方无需在渲染通道描述处写条件分支。同一帧中重复使用同一标签（例如多个阴影通道）会自动汇总到该标签下；预热完成后，`BeginFrame`、`Pass`、`Last` 与 `TotalDuration` 在稳态下每帧零堆分配。调用 `PostStack3D.SetGPUTimer(timer)` 可自动为启用的后处理阶段标注通道名（`"post.ssao"`、`"post.dof"`、`"post.bloom"` 或 `"post.blit"`）。
+当 `dev.Capabilities().TimestampQueries` 为 `false` 时，`NewGPUTimer` 直接返回 `gpu.ErrUnsupported`。对 `nil` 计时器调用 `Pass(label)` 会安全返回 `nil`，调用方无需在渲染通道描述处写条件分支。同一帧中重复使用同一标签（例如多个阴影通道）会自动汇总到该标签下；预热完成后，`BeginFrame`、`Pass`、`Last` 与 `TotalDuration` 在稳态下每帧零堆分配。调用 `PostStack3D.SetGPUTimer(timer)` 可自动为启用的后处理阶段标注通道名（`"post.ssao"`、`"post.ssr"`、`"post.dof"`、`"post.bloom"`、`"post.anime"` 或 `"post.blit"`）。
 
 用 `NewFrameProfiler(120)` 统计滑动窗口帧耗时（`Record`、`AverageFrameTime`、`P95FrameTime`、`FPS`、`PeakDrawCalls`、`PeakTriangles`），并用 `CheckBudget` 在开发构建或 CI 测试中校验预算：
 
@@ -1429,7 +1429,7 @@ cam.SetViewport(float32(w), float32(h))
 _ = stack.SetCamera(cam)
 ```
 
-- **可组合管线与独立通道**：`PostStack3D` 按固定顺序执行已启用的阶段——**SSAO → 景深 → Bloom**——中间结果在乒乓离屏渲染目标之间流转，最后一个阶段直接以 `OutputFormat` 输出（全部关闭时执行干净直通复制）。`SetSSAO`、`SetDepthOfField` 与 `SetBloom` 用于开关单个阶段；传入零值配置时保留当前设置，因此 `stack.SetSSAO(false, render3d.SSAOConfig{})` 只会关闭 SSAO。每个通道（`SSAOPass`、`DepthOfFieldPass`、`BloomPass`）也可独立创建，并通过 `RenderPassRecorder`（`*gpu.Frame` 与 `*gpu.Encoder` 均已实现）作用于调用方自建的 `gpu.Texture` 颜色与深度附件。
+- **可组合管线与独立通道**：`PostStack3D` 按固定顺序执行已启用的阶段——**SSAO → SSR → 景深 → Bloom → Anime**——中间结果在乒乓离屏渲染目标之间流转，最后一个阶段直接以 `OutputFormat` 输出（全部关闭时执行干净直通复制）。`SetSSAO`、`SetSSR`、`SetDepthOfField`、`SetBloom` 与 `SetAnime`（`SetAnimeGBuffer`）用于开关单个阶段；传入零值配置时保留当前设置，因此 `stack.SetSSAO(false, render3d.SSAOConfig{})` 只会关闭 SSAO。每个通道（`SSAOPass`、`SSRPass`、`DepthOfFieldPass`、`BloomPass`、`AnimePostPass`）也可独立创建，并通过 `RenderPassRecorder`（`*gpu.Frame` 与 `*gpu.Encoder` 均已实现）作用于调用方自建的 `gpu.Texture` 颜色与深度附件。
 - **格式与输出目标**：`ColorFormat`（场景与中间渲染目标）可取 `FormatRGBA16Float`（默认）、`FormatRGBA8Unorm`、`FormatRGBA8UnormSRGB`、`FormatBGRA8Unorm` 或 `FormatBGRA8UnormSRGB`，即可过滤采样的四通道格式，因为景深把弥散圆存放在 alpha 通道中。目标为 nil 时以 `OutputFormat` 写入交换链；目标纹理必须是 `ColorFormat` 或 `OutputFormat`，最后一个阶段使用为该格式构建的管线绘制。所有输入与目标纹理的尺寸都必须与通道或后处理栈一致，且目标不能同时是输入，否则 `Apply` 返回 `ErrInvalidPostProcess`。
 - **相机投影**：`SSAOConfigFromCamera` 记录 `cam.ProjMatrix()`，`DepthOfFieldConfigFromCamera` 从该矩阵读取近、远裁剪面与投影类型，因此 `scene3d.Projection` 为零值字段填入的默认值（以及位于相机处或其后方的正交近裁剪面）都与深度缓冲一致。两者只在创建配置时记录一次；投影变化时请调用 `PostStack3D.SetCamera`（独立通道则调用 `SetConfig`）。`ProjMatrix` 为零时，SSAO 回退为按通道宽高比、使用配置中 `Near` 与 `Far` 的 60° 透视投影。
 - **SSAO（`SSAOConfig`、`SSAOPass`）**：从 3D 深度缓冲重建视空间位置与保边法线，使用带 4×4 分层切线旋转的确定性 4–16 采样半球核计算遮蔽，支持可选的深度感知双边模糊（`BlurRadius`、`DepthThreshold`），并将环境光遮蔽乘入场景颜色（可通过 `AOTexture` 获取 AO 纹理）。设置 `HalfRes: true` 可在半分辨率下计算原始 AO 与双边模糊（在高 DPI 目标上降低 4× 像素开销），并在合成阶段双线性上采样；通过 `SetConfig` 修改 `HalfRes` 会在下一次 `Resize`、`ComputeAO` 或 `Apply` 时生效。
@@ -1752,3 +1752,44 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 - **屏幕位置不变的跨材质共面深度分层**：`Material.DepthLayer`、`UnlitMaterial.DepthLayer`、`PBRMaterial.DepthLayer`（`PBRDrawUniform.DepthLayer`）与 `StaticPaletteSlot.DepthLayer`（取值范围 `[-MaxDepthLayer, MaxDepthLayer]`，即 `[-16, 16]`，`0` 表示关闭）用于消除建在同一平面上的不同材质（如路面的标线、结构柱外侧贴合的石材外皮与金属窗框）之间的共面 Z-fighting 闪烁，无需移动模型顶点坐标，也不会打断单管线或 `StaticMegaBatch` 合批。内置 `LitPBR*`、`ClusteredLit*`、`Material*`、`MaterialIBL*`、`MaterialSkinned*`、`ExtendedMaterial*`、`PBRLightmap*` 与 `UnlitWGSL` 顶点着色器已自动应用该偏置，深度范围之外的顶点（位于近平面之前或远平面之后）不加偏置，与未分层的几何体一样被正常裁剪；自定义着色器（包括通过 `static_palette_depth_layer(entry)` 与 `static_palette_ior(entry)` 读取调色板的 `StaticMegaBatch` 管线）只需拼接 `DepthLayerWGSL` 并调用 `apply_depth_layer(clip, camera.proj, layer)`，即可在透视与正交投影下获得与 CPU `ApplyDepthLayer(clip, proj, layer)`（`ClampDepthLayer`）一致的裁剪空间深度分层且保持屏幕 XY 零像素偏移。
 - **空间 XZ 网格分桶与 64 MiB 大页打包**：`BuildStaticMegaBatch` 将顶点与法线预变换至世界空间，在 `det(World) < 0` 的镜像变换上自动翻转三角形绕序以保证 `CullBack` 管线背面剔除正确，并按 `(Pipeline, Textures, NoSplit, CellZ, CellX, Category, Flags)` 合并进默认 `DefaultStaticMegaPageBytes`（`64 MiB`）的共享页（`StaticMegaPage`）。在 `StaticBatchSource` 上设置 `NoSplit: true` 可让该物体保持单次绘制而不按网格切分，`StaticBatchDraw.Draw(pass, &lastVB, &lastIB)` 则会自动跳过同一大页上连续绘制的重复缓冲绑定。
 - **稳态零分配多级剔除**：`StaticMegaBatch.FilterVisible` 依次执行视锥剔除、按 `Category` 的点到 AABB 最近距离上限（`AABBDistanceSq` 对比 `CategoryMaxDist`）、屏幕像素占比剔除（`MinScreenRatio`、`MinScreenDist` 与可选 `MaxScreenCullRadius`），以及 `OcclusionBuffer.TestAABB` 软件 Hi-Z 遮挡剔除，并将存活绘制索引按 `StaticPipelineKind` 写入可复用的 `StaticVisibleSet`（`StaticFlagPinned` 可让主体地标免于距离、屏幕占比与遮挡剔除；`StaticFlagSkipOcclusion` 可为大面积地面接收体跳过 Hi-Z 检测）。
+
+## 水粉背景笔触、双轨赛璐珞着色与摄影台胶片后处理（`AnimeSurfaceWGSL`、`AnimeGBufferTarget`、`AnimePostPass`）
+
+与 `scenemodel` 面向单个角色或道具的 `ToonMaterial` + 背面法线外推描边互补，`render3d` 提供了源自 1980 年代日本动画背景美术与摄影台（Rostrum Stand）光学实拍的全场景风格化渲染管线：
+
+```go
+wallTag := render3d.PackAnimeCustomTag(render3d.AnimeKindGouacheArch, 1.0)
+celTag := render3d.PackAnimeCustomTag(render3d.AnimeKindCelSubject, 0.0)
+_, _ = wallTag, celTag
+
+gbuf, err := render3d.NewAnimeGBufferTarget(cx, dev, render3d.AnimeGBufferTargetOptions{
+	Label:       "scene.anime_gbuf",
+	Width:       uint32(w),
+	Height:      uint32(h),
+	DepthFormat: gpu.FormatDepth32Float,
+})
+var gbufLayouts []*gpu.BindGroupLayout
+gbufPipe, err := render3d.NewAnimeStaticGBufferPipeline(
+	cx, dev, render3d.PBRDrawGroup, 0,
+	render3d.AnimeStaticGBufferPipelineOptions{
+		Label:       "scene.anime_gbuf_opaque",
+		Layouts:     gbufLayouts,
+		CullMode:    gpu.CullBack,
+		DepthFormat: gpu.FormatDepth32Float,
+	},
+)
+_ = gbufPipe
+
+if gp := gbuf.BeginPass(frame); gp != nil {
+	gp.End()
+}
+animeCfg := render3d.AnimePostConfigFromCamera(cam)
+animeCfg.NightFactor = 0.0
+animeCfg.HazeInkColor = math3d.Vec3{X: 0.72, Y: 0.82, Z: 0.95}
+_ = stack.SetAnime(true, animeCfg)
+stack.SetAnimeGBuffer(gbuf.ColorTexture(), gbuf.DepthTexture())
+```
+
+- **五轨 `AnimeMaterialKind` 与零绑定 `AnimeSurfaceWGSL`**：`PackAnimeCustomTag(kind, subTag)`（`UnpackAnimeCustomTag`）将五类材质轨道（`AnimeKindGouacheArch`、`AnimeKindGouacheGround`、`AnimeKindGouacheFoliage`、`AnimeKindCelSubject`、`AnimeKindLuminous`）与调用方在 `[0, 8)` 内的子标签无损打包进 `StaticPaletteSlot.CustomTag`，保持 `StaticPaletteSlotSize`（`64 B`）零膨胀。`AnimeSurfaceWGSL` 不声明任何全局 `@group` 绑定，可直接拼接到自定义前向、簇光照、CSM 或 `StaticMegaBatch` 着色器中：水粉背景轨道在三平面世界坐标（`AnimeWorldUV`）下合成扁笔刷鬃毛笔触、画纸肌理、雨水冲刷痕迹、树叶色斑、群青/紫罗兰羽化明暗交界与多层空气透视薄雾（`AnimeApplyLayeredHaze`）；前景 `AnimeKindCelSubject` 轨道输出导数抗锯齿三阶赛璐珞平涂、锐利高光带与二值逆光轮廓；各轨道共享喷枪色带化的局部多光源光池（`AnimePosterizeLightPool`）、双平行斜向玻璃反射带（`AnimeGlassBands`）与高饱和柔和肩部色调映射（`AnimeTonemapSRGB`）。`EvaluateAnimeSurface(in, env)` 在 CPU 侧 1:1 复现该着色模型。
+- **1x `RGBA8Unorm` 风格 G-Buffer（`AnimeGBufferTarget`、`NewAnimeStaticGBufferPipeline`）**：`AnimeGBufferTarget` 管理一张 1x 全分辨率 `RGBA8Unorm`（RGB 存放世界几何法线 `n * 0.5 + 0.5`，alpha 存放 `AnimeGBufClassSky`..`AnimeGBufClassLuminous` 五类风格掩码）+ 深度渲染目标。调用方可直接用 `NewAnimeStaticGBufferPipeline`（`AnimeStaticGBufferWGSLAt`，自动遵循 `StaticPaletteSlot.DepthLayer`）绘制 `StaticMegaBatch` 几何体，或借助 `AnimeGBufferHelpersWGSL`（`eval_anime_gbuf_class`、`encode_anime_gbuf`）定制带透明裁剪或自发光采样的 G-Buffer 着色器。
+- **平面不变 `1/z` 彩铅/墨线与 80 年代摄影台胶片光晕（`AnimePostPass`、`AnimePostConfig`）**：`AnimePostPass`（集成在 `PostStack3D` 第 5 阶段，`GPUTimer` 标签为 `"post.anime"`）将透视 `[0, 1]` 深度转换为平面线性的逆视深 `1/z`（正交投影下使用线性视深 `z`），彻底消除倾斜街道与建筑立面上的伪拉普拉斯等高条纹；水粉背景使用柔和彩铅混色描边，`AnimeKindCelSubject` 前景主体轮廓与三维折痕使用深褐/炭黑赛璐珞墨线，远景线条在 `MaxInkDistance` 内平滑融入 `HazeInkColor` 大气薄雾，`AnimeKindLuminous` 发光灯具则自动抑制黑线（未绑定 G-Buffer 时 `Apply` 自动回退至基于视空间扫描线共线折角的纯深度描边；绑定 `ApplyWithGBuffer` / `PostStack3D.SetAnimeGBuffer` 时启用完整五类材质区分）。随后经半分辨率可分离 9-tap 高斯与倾斜 8-tap 十字星芒通道进入摄影台光学合成（`HalationIntensity`、`StarburstIntensity`、`StandSoftness`、`ChromaticWarmth`、`FilmShadowLift`、`Vignette`、`NightFactor`），在不冲白灯芯本色的前提下向周围暗部包裹温暖的琥珀→绯红 35mm 胶片基底 Halation 与柔焦漫射，且全程保持零屏幕空间 UV 扭曲与零时间闪烁。

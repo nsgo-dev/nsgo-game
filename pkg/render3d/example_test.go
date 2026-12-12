@@ -237,3 +237,43 @@ func ExampleApplyDepthLayer() {
 	// Output:
 	// same_xy=true overlay_closer=true
 }
+
+// ExampleEvaluateAnimeSurface packs gouache background and cel foreground material tracks into CustomTag slots and evaluates the dual-track surface shader on the CPU.
+func ExampleEvaluateAnimeSurface() {
+	env := render3d.DefaultAnimeEnv()
+	wallTag := render3d.PackAnimeCustomTag(render3d.AnimeKindGouacheArch, 1.0)
+	celTag := render3d.PackAnimeCustomTag(render3d.AnimeKindCelSubject, 2.0)
+
+	wall := render3d.EvaluateAnimeSurface(render3d.AnimeSurfaceInput{
+		WorldPos:           math3d.Vec3{X: 2.0, Y: 1.5, Z: -6.0},
+		GeomNormal:         math3d.Vec3{Z: 1},
+		ViewDir:            math3d.Vec3{Z: 1},
+		Dist:               12.0,
+		BaseColor:          math3d.Vec3{X: 0.52, Y: 0.56, Z: 0.64},
+		Roughness:          0.65,
+		CustomTag:          wallTag,
+		ShadowVis:          1.0,
+		AmbientOcc:         0.95,
+		WorldUVFilterWidth: 0.02,
+		BandFilterWidth:    0.04,
+	}, env)
+	cel := render3d.EvaluateAnimeSurface(render3d.AnimeSurfaceInput{
+		WorldPos:           math3d.Vec3{X: 0.0, Y: 1.2, Z: -3.0},
+		GeomNormal:         env.SunDir,
+		ViewDir:            env.SunDir,
+		Dist:               6.0,
+		BaseColor:          math3d.Vec3{X: 0.88, Y: 0.22, Z: 0.18},
+		Roughness:          0.15,
+		CustomTag:          celTag,
+		ShadowVis:          1.0,
+		AmbientOcc:         1.0,
+		WorldUVFilterWidth: 0.02,
+		BandFilterWidth:    0.04,
+	}, env)
+
+	k0, _ := render3d.UnpackAnimeCustomTag(wallTag)
+	k1, _ := render3d.UnpackAnimeCustomTag(celTag)
+	fmt.Printf("wall=%s(alpha=%.0f) cel=%s(brighter_red=%v)\n", k0, wall[3], k1, cel[0] > wall[0])
+	// Output:
+	// wall=gouache_arch(alpha=1) cel=cel_subject(brighter_red=true)
+}

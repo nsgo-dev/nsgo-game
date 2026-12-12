@@ -1106,7 +1106,7 @@ for _, pt := range timer.Last() {
 }
 ```
 
-`NewGPUTimer` returns `gpu.ErrUnsupported` when `dev.Capabilities().TimestampQueries` is false. Calling `Pass(label)` on a nil timer returns `nil`, so callers do not need conditional branches around render pass descriptors. Repeated uses of the same label in one frame (such as multiple shadow passes) are aggregated under that label, and once labels and pass counts warm up, `BeginFrame`, `Pass`, `Last`, and `TotalDuration` perform zero heap allocations per frame. Call `PostStack3D.SetGPUTimer(timer)` to automatically label active post-processing stages (`"post.ssao"`, `"post.dof"`, `"post.bloom"`, or `"post.blit"`).
+`NewGPUTimer` returns `gpu.ErrUnsupported` when `dev.Capabilities().TimestampQueries` is false. Calling `Pass(label)` on a nil timer returns `nil`, so callers do not need conditional branches around render pass descriptors. Repeated uses of the same label in one frame (such as multiple shadow passes) are aggregated under that label, and once labels and pass counts warm up, `BeginFrame`, `Pass`, `Last`, and `TotalDuration` perform zero heap allocations per frame. Call `PostStack3D.SetGPUTimer(timer)` to automatically label active post-processing stages (`"post.ssao"`, `"post.ssr"`, `"post.dof"`, `"post.bloom"`, `"post.anime"`, or `"post.blit"`).
 
 Track rolling frame timing with `NewFrameProfiler(120)` (`Record`, `AverageFrameTime`, `P95FrameTime`, `FPS`, `PeakDrawCalls`, `PeakTriangles`) and assert budgets in dev builds or tests with `CheckBudget`:
 
@@ -1429,7 +1429,7 @@ cam.SetViewport(float32(w), float32(h))
 _ = stack.SetCamera(cam)
 ```
 
-- **Composable order and standalone passes**: `PostStack3D` runs enabled stages in fixed order — **SSAO -> Depth of Field -> Bloom** — routing intermediate results through ping-pong offscreen targets and writing the final stage directly in `OutputFormat` (or blitting cleanly when all stages are disabled). `SetSSAO`, `SetDepthOfField` and `SetBloom` toggle a stage; a zero config keeps its current settings, so `stack.SetSSAO(false, render3d.SSAOConfig{})` only turns SSAO off. Each pass (`SSAOPass`, `DepthOfFieldPass`, `BloomPass`) can also be constructed and applied standalone against any caller-owned `gpu.Texture` color and depth attachments via `RenderPassRecorder` (satisfied by both `*gpu.Frame` and `*gpu.Encoder`).
+- **Composable order and standalone passes**: `PostStack3D` runs enabled stages in fixed order — **SSAO -> SSR -> Depth of Field -> Bloom -> Anime** — routing intermediate results through ping-pong offscreen targets and writing the final stage directly in `OutputFormat` (or blitting cleanly when all stages are disabled). `SetSSAO`, `SetSSR`, `SetDepthOfField`, `SetBloom`, and `SetAnime` (`SetAnimeGBuffer`) toggle a stage; a zero config keeps its current settings, so `stack.SetSSAO(false, render3d.SSAOConfig{})` only turns SSAO off. Each pass (`SSAOPass`, `SSRPass`, `DepthOfFieldPass`, `BloomPass`, `AnimePostPass`) can also be constructed and applied standalone against any caller-owned `gpu.Texture` color and depth attachments via `RenderPassRecorder` (satisfied by both `*gpu.Frame` and `*gpu.Encoder`).
 - **Formats and destinations**: `ColorFormat` (scene and intermediate targets) is `FormatRGBA16Float` (default), `FormatRGBA8Unorm`, `FormatRGBA8UnormSRGB`, `FormatBGRA8Unorm` or `FormatBGRA8UnormSRGB`: four filterable channels, because Depth of Field stores its Circle of Confusion in alpha. A nil destination writes to the swapchain in `OutputFormat`; a destination texture must be in `ColorFormat` or `OutputFormat`, and the last stage draws with the pipeline built for that format. Every input and destination must have the pass or stack size, and the destination cannot also be an input; otherwise `Apply` returns `ErrInvalidPostProcess`.
 - **Camera projection**: `SSAOConfigFromCamera` captures `cam.ProjMatrix()` and `DepthOfFieldConfigFromCamera` reads the near and far planes and projection kind from that matrix, so the defaults `scene3d.Projection` fills in for zero fields (and an orthographic near plane at or behind the camera) match the depth buffer. Both are captured once; call `PostStack3D.SetCamera` (or `SetConfig` on a standalone pass) whenever the projection changes. With a zero `ProjMatrix`, SSAO falls back to a 60° perspective at the pass aspect ratio with the config's `Near` and `Far`.
 - **SSAO (`SSAOConfig`, `SSAOPass`)**: reconstructs view-space positions and edge-preserving normals from the 3D depth buffer, evaluates a deterministic 4–16-sample hemisphere kernel with stratified 4×4 tangent rotation, applies an optional depth-aware bilateral blur (`BlurRadius`, `DepthThreshold`), and multiplies ambient occlusion into the scene color (`AOTexture` exposes the AO map for inspection). Setting `HalfRes: true` computes raw AO and bilateral blur at half resolution (cutting pixel work by 4× on high-DPI targets) and bilinearly upsamples during composite; changing `HalfRes` through `SetConfig` takes effect on the next `Resize`, `ComputeAO`, or `Apply`.
@@ -1752,3 +1752,44 @@ For large static 3D environments with thousands of unique meshes across hundreds
 - **Screen-invariant coplanar multi-material depth layering**: `Material.DepthLayer`, `UnlitMaterial.DepthLayer`, `PBRMaterial.DepthLayer` (`PBRDrawUniform.DepthLayer`), and `StaticPaletteSlot.DepthLayer` (in `[-MaxDepthLayer, MaxDepthLayer]`, i.e. `[-16, 16]`; `0` disables) resolve Z-fighting between distinct materials authored on the exact same plane (such as road markings over asphalt, or stone cladding and window mullions over structural columns) without displacing vertex XYZ or splitting pipelines and static batches. Built-in `LitPBR*`, `ClusteredLit*`, `Material*`, `MaterialIBL*`, `MaterialSkinned*`, `ExtendedMaterial*`, `PBRLightmap*`, and `UnlitWGSL` vertex stages apply the bias automatically, and a vertex outside the depth range (in front of the near plane or past the far plane) is left unbiased so it is clipped exactly as unlayered geometry; custom shaders (including `StaticMegaBatch` pipelines reading `static_palette_depth_layer(entry)` alongside `static_palette_ior(entry)`) prepend `DepthLayerWGSL` and call `apply_depth_layer(clip, camera.proj, layer)`, matching CPU `ApplyDepthLayer(clip, proj, layer)` (`ClampDepthLayer`) across perspective and orthographic projections with zero XY screen shift.
 - **Spatial XZ bucketing and 64 MiB mega-pages**: `BuildStaticMegaBatch` transforms positions and normals to world space, flips triangle winding when `det(World) < 0` so `CullBack` pipelines remain watertight, and merges triangles by `(Pipeline, Textures, NoSplit, CellZ, CellX, Category, Flags)` into `DefaultStaticMegaPageBytes` (`64 MiB`) pages (`StaticMegaPage`). Setting `NoSplit: true` on a `StaticBatchSource` keeps that source unsplit in one draw range, while `StaticBatchDraw.Draw(pass, &lastVB, &lastIB)` skips redundant VB/IB binds across consecutive draws on the same page.
 - **Zero-allocation multi-stage culling**: `StaticMegaBatch.FilterVisible` evaluates view-frustum culling, per-category point-to-AABB distance cutoffs (`AABBDistanceSq` against `CategoryMaxDist`), projected screen-size ratio culling (`MinScreenRatio`, `MinScreenDist`, and optional `MaxScreenCullRadius`), and `OcclusionBuffer.TestAABB` software Hi-Z occlusion, writing surviving draw indices per `StaticPipelineKind` into a reusable `StaticVisibleSet` (`StaticFlagPinned` exempts landmarks from distance, screen-size, and occlusion culling; `StaticFlagSkipOcclusion` skips Hi-Z on wide ground receivers).
+
+## Gouache background brushwork, dual-track cel shading, and rostrum film post-processing (`AnimeSurfaceWGSL`, `AnimeGBufferTarget`, `AnimePostPass`)
+
+Alongside `scenemodel`'s per-object toon material and inverted-hull outlines, `render3d` provides a scene-scale stylized pipeline inspired by 1980s Japanese animation background art and cel photography:
+
+```go
+wallTag := render3d.PackAnimeCustomTag(render3d.AnimeKindGouacheArch, 1.0)
+celTag := render3d.PackAnimeCustomTag(render3d.AnimeKindCelSubject, 0.0)
+_, _ = wallTag, celTag
+
+gbuf, err := render3d.NewAnimeGBufferTarget(cx, dev, render3d.AnimeGBufferTargetOptions{
+	Label:       "scene.anime_gbuf",
+	Width:       uint32(w),
+	Height:      uint32(h),
+	DepthFormat: gpu.FormatDepth32Float,
+})
+var gbufLayouts []*gpu.BindGroupLayout
+gbufPipe, err := render3d.NewAnimeStaticGBufferPipeline(
+	cx, dev, render3d.PBRDrawGroup, 0,
+	render3d.AnimeStaticGBufferPipelineOptions{
+		Label:       "scene.anime_gbuf_opaque",
+		Layouts:     gbufLayouts,
+		CullMode:    gpu.CullBack,
+		DepthFormat: gpu.FormatDepth32Float,
+	},
+)
+_ = gbufPipe
+
+if gp := gbuf.BeginPass(frame); gp != nil {
+	gp.End()
+}
+animeCfg := render3d.AnimePostConfigFromCamera(cam)
+animeCfg.NightFactor = 0.0
+animeCfg.HazeInkColor = math3d.Vec3{X: 0.72, Y: 0.82, Z: 0.95}
+_ = stack.SetAnime(true, animeCfg)
+stack.SetAnimeGBuffer(gbuf.ColorTexture(), gbuf.DepthTexture())
+```
+
+- **Dual-track `AnimeMaterialKind` and zero-binding `AnimeSurfaceWGSL`**: `PackAnimeCustomTag(kind, subTag)` (`UnpackAnimeCustomTag`) packs five material tracks (`AnimeKindGouacheArch`, `AnimeKindGouacheGround`, `AnimeKindGouacheFoliage`, `AnimeKindCelSubject`, `AnimeKindLuminous`) alongside a caller sub-tag in `[0, 8)` inside `StaticPaletteSlot.CustomTag` without increasing `StaticPaletteSlotSize` (`64 B`). `AnimeSurfaceWGSL` declares zero `@group` bindings so custom forward, clustered, CSM, or `StaticMegaBatch` shaders can concatenate it freely: gouache tracks synthesize dominant-axis triplanar flat-brush streaks (`AnimeWorldUV`), paper tooth, rain-wash stains, foliage dabs, feathered cerulean/violet shadow terminators, and layered aerial haze (`AnimeApplyLayeredHaze`), while `AnimeKindCelSubject` shades crisp derivative-antialiased 3-band cel flats, specular highlight bands, and binary rims, sharing posterized local light pools (`AnimePosterizeLightPool`), twin diagonal glass reflection bands (`AnimeGlassBands`), and soft-shoulder tone mapping (`AnimeTonemapSRGB`). `EvaluateAnimeSurface(in, env)` mirrors the WGSL shader on the CPU.
+- **1x `RGBA8Unorm` style G-Buffer (`AnimeGBufferTarget`, `NewAnimeStaticGBufferPipeline`)**: `AnimeGBufferTarget` manages a 1x full-resolution `RGBA8Unorm` (world geometric normal `n * 0.5 + 0.5` in RGB, style class `AnimeGBufClassSky`..`AnimeGBufClassLuminous` in alpha) + depth render target. Callers render `StaticMegaBatch` geometry through `NewAnimeStaticGBufferPipeline` (`AnimeStaticGBufferWGSLAt`, honoring `StaticPaletteSlot.DepthLayer`) or custom alpha-masked / emissive G-Buffer shaders using `AnimeGBufferHelpersWGSL` (`eval_anime_gbuf_class`, `encode_anime_gbuf`).
+- **Planar-invariant `1/z` ink and 1980s rostrum film halation (`AnimePostPass`, `AnimePostConfig`)**: `AnimePostPass` (stage 5 of `PostStack3D`, `GPUTimer` label `"post.anime"`) converts perspective `[0, 1]` depth to linear inverse view depth `1/z` (or linear depth `z` under orthographic projections), eliminating false Laplacian stripes across flat tilted streets and facades while drawing delicate colored-pencil strokes on gouache backgrounds, crisp charcoal/sepia cel ink on `AnimeKindCelSubject` silhouettes and 3D creases, atmospheric dissolution toward `HazeInkColor` up to `MaxInkDistance`, and automatic ink suppression on `AnimeKindLuminous` fixtures (`Apply` runs a depth-only scanline-collinearity fallback when no G-Buffer is bound; `ApplyWithGBuffer` / `PostStack3D.SetAnimeGBuffer` enables full 5-class styling). Separable half-resolution 9-tap Gaussian + tilted 8-tap cross-starburst passes feed the rostrum stand composite (`HalationIntensity`, `StarburstIntensity`, `StandSoftness`, `ChromaticWarmth`, `FilmShadowLift`, `Vignette`, `NightFactor`), wrapping warm amber-to-crimson 35mm film-base halation and Pro-Mist diffusion into surrounding shadows without blowing out light cores or introducing temporal UV shimmer.

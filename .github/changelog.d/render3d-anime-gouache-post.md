@@ -1,0 +1,3 @@
+### Added
+
+- `game/render3d`: dual-track 1980s gouache background brushwork and cel surface shading library (`AnimeSurfaceWGSL`, `AnimeGBufferHelpersWGSL`, `AnimeMaterialKind`, `PackAnimeCustomTag`, `UnpackAnimeCustomTag`, `AnimeEnv`, `AnimeSurfaceInput`, and CPU reference `EvaluateAnimeSurface`), 1x style G-Buffer target and static mega-batch helper (`AnimeGBufferTarget`, `NewAnimeStaticGBufferPipeline`, `AnimeStaticGBufferWGSLAt`), and screen-space planar-invariant `1/z` colored-pencil / cel-ink outlines + 1980s rostrum photography stand / 35mm film-base halation post-processing (`AnimePostPass`, `AnimePostConfig`, `AnimePostConfigFromCamera`, `PostStack3D.SetAnime`, `PostStack3D.SetAnimeGBuffer`).
