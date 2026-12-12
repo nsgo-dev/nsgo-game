@@ -65,6 +65,8 @@ func TestMaterialAcceptsBoundaryToonControls(t *testing.T) {
 	for _, extra := range []string{
 		"toon:\n  smoothness: 0.5\n  threshold: -1\n",
 		"toon:\n  smoothness: 0\n  threshold: 0.999\n  shadowColor: \"#6a7fb0\"\n  shadowColorKeyOnly: true\n",
+		"toon:\n  specular: \"#ffffff\"\n  specularSize: 1\n  specularSmoothness: 0.5\n  specularStrands: true\n",
+		"toon:\n  specular: \"#ffe0c0\"\n  specularSize: 0\n  specularSmoothness: 0\n",
 	} {
 		if _, err := resource.Parse([]byte("type: material\nversion: 1\n" + extra)); err != nil {
 			t.Fatalf("Parse(%q) = %v, want nil", extra, err)
@@ -113,6 +115,11 @@ func TestMaterialMapsRefuseNonFiniteControls(t *testing.T) {
 		{"toon threshold below -1", "toon:\n  threshold: -1.5\n", "toon.threshold"},
 		{"NaN toon threshold", "toon:\n  threshold: .nan\n", "toon.threshold"},
 		{"invalid toon shadow color", "toon:\n  shadowColor: notacolor\n", "toon.shadowColor"},
+		{"invalid toon specular", "toon:\n  specular: notacolor\n", "toon.specular"},
+		{"toon specular size above 1", "toon:\n  specularSize: 1.5\n", "toon.specularSize"},
+		{"NaN toon specular size", "toon:\n  specularSize: .nan\n", "toon.specularSize"},
+		{"toon specular smoothness above 0.5", "toon:\n  specularSmoothness: 0.6\n", "toon.specularSmoothness"},
+		{"negative toon specular smoothness", "toon:\n  specularSmoothness: -0.1\n", "toon.specularSmoothness"},
 		{"infinite uv offset", "uv:\n  offset: [0, .inf]\n", "uv.offset[1]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

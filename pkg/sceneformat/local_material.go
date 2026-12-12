@@ -62,6 +62,10 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalPtr(&local.Toon.Threshold, b.Toon.Threshold, src.Toon.Threshold)
 	mergeLocalScalar(&local.Toon.ShadowColor, b.Toon.ShadowColor, src.Toon.ShadowColor)
 	mergeLocalScalar(&local.Toon.ShadowColorKeyOnly, b.Toon.ShadowColorKeyOnly, src.Toon.ShadowColorKeyOnly)
+	mergeLocalScalar(&local.Toon.Specular, b.Toon.Specular, src.Toon.Specular)
+	mergeLocalScalar(&local.Toon.SpecularSize, b.Toon.SpecularSize, src.Toon.SpecularSize)
+	mergeLocalScalar(&local.Toon.SpecularSmoothness, b.Toon.SpecularSmoothness, src.Toon.SpecularSmoothness)
+	mergeLocalScalar(&local.Toon.SpecularStrands, b.Toon.SpecularStrands, src.Toon.SpecularStrands)
 	mergeLocalOutline(&local.Outline, b.Outline, src.Outline)
 	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
 	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
@@ -401,6 +405,10 @@ func materialsEqual(a, b *resource.Material) bool {
 		ptrEqual(a.Toon.Threshold, b.Toon.Threshold) &&
 		a.Toon.ShadowColor == b.Toon.ShadowColor &&
 		a.Toon.ShadowColorKeyOnly == b.Toon.ShadowColorKeyOnly &&
+		a.Toon.Specular == b.Toon.Specular &&
+		a.Toon.SpecularSize == b.Toon.SpecularSize &&
+		a.Toon.SpecularSmoothness == b.Toon.SpecularSmoothness &&
+		a.Toon.SpecularStrands == b.Toon.SpecularStrands &&
 		ptrEqual(a.Outline, b.Outline) &&
 		ptrEqual(a.Rim, b.Rim) &&
 		backlightEqual(a.Backlight, b.Backlight) &&

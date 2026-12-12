@@ -232,11 +232,19 @@ type ToonSettings struct {
 	ShadowColor string `yaml:"shadowColor,omitempty"`
 	// ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light, so other lights, such as a back rim light, add nothing to a surface they do not reach; false gives it to every light.
 	ShadowColorKeyOnly bool `yaml:"shadowColorKeyOnly,omitempty"`
+	// Specular is a CSS color: a stepped highlight that moves with the view, times each light's color; empty draws none.
+	Specular string `yaml:"specular,omitempty"`
+	// SpecularSize is the highlight's size from 0 to 1; 0 is unset, drawing 0.5.
+	SpecularSize float32 `yaml:"specularSize,omitempty"`
+	// SpecularSmoothness softens the highlight's edge, from 0 (hard) to 0.5.
+	SpecularSmoothness float32 `yaml:"specularSmoothness,omitempty"`
+	// SpecularStrands draws the highlight as a band across hair strands that run along the object's local Y axis, an anime angel ring, instead of a spot.
+	SpecularStrands bool `yaml:"specularStrands,omitempty"`
 }
 
 // isZero reports whether t sets nothing.
 func (t ToonSettings) isZero() bool {
-	return t.Bands == 0 && t.Rim == 0 && t.Smoothness == 0 && t.Threshold == nil && t.ShadowColor == "" && !t.ShadowColorKeyOnly
+	return t.Threshold == nil && t == ToonSettings{}
 }
 
 // OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.
@@ -648,6 +656,17 @@ func (m *Material) Validate() error {
 		if _, err := core.ParseColor(m.Toon.ShadowColor); err != nil {
 			return loaderr.Errorf("toon.shadowColor", "set toon.shadowColor to a valid CSS color such as #6a7fb0", "resource: material toon shadowColor %q: %w", m.Toon.ShadowColor, err)
 		}
+	}
+	if m.Toon.Specular != "" {
+		if _, err := core.ParseColor(m.Toon.Specular); err != nil {
+			return loaderr.Errorf("toon.specular", "set toon.specular to a valid CSS color such as #ffffff", "resource: material toon specular %q: %w", m.Toon.Specular, err)
+		}
+	}
+	if err := checkUnit("toon.specularSize", "material toon specularSize", m.Toon.SpecularSize); err != nil {
+		return err
+	}
+	if !isFinite(m.Toon.SpecularSmoothness) || m.Toon.SpecularSmoothness < 0 || m.Toon.SpecularSmoothness > 0.5 {
+		return loaderr.Errorf("toon.specularSmoothness", "set toon.specularSmoothness to a finite number in [0, 0.5]", "resource: material toon specularSmoothness %v must be in [0, 0.5]", m.Toon.SpecularSmoothness)
 	}
 	if m.Outline != nil {
 		if err := validateOutline(m.Outline); err != nil {

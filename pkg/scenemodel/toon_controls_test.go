@@ -86,8 +86,12 @@ func TestMaterialFromFileToonControls(t *testing.T) {
 	if *m.Toon.Threshold != 0.1 {
 		t.Fatal("MaterialFromFile shares the file's threshold instead of copying it")
 	}
-	if m := scenemodel.MaterialFromFile(&resource.Material{Shading: "toon"}); m.Toon.Threshold != nil || m.Toon.ShadowColor != (math3d.Vec3{}) || m.Toon.Smoothness != 0 {
+	if m := scenemodel.MaterialFromFile(&resource.Material{Shading: "toon"}); m.Toon.Threshold != nil || m.Toon.ShadowColor != (math3d.Vec3{}) || m.Toon.Smoothness != 0 || m.Toon.Specular != (math3d.Vec3{}) || m.Toon.SpecularSize != 0 || m.Toon.SpecularSmoothness != 0 || m.Toon.SpecularStrands {
 		t.Fatalf("MaterialFromFile without toon controls = %+v, want them unset", m.Toon)
+	}
+	m = scenemodel.MaterialFromFile(&resource.Material{Shading: "toon", Toon: resource.ToonSettings{Specular: "#808080", SpecularSize: 0.3, SpecularSmoothness: 0.1, SpecularStrands: true}})
+	if d := m.Toon.Specular.Sub(math3d.Vec3{X: gray, Y: gray, Z: gray}); d.Len() > 1e-4 || m.Toon.SpecularSize != 0.3 || m.Toon.SpecularSmoothness != 0.1 || !m.Toon.SpecularStrands {
+		t.Fatalf("MaterialFromFile toon specular = %+v, want linear %v, size 0.3, smoothness 0.1 and strands", m.Toon, gray)
 	}
 }
 

@@ -132,6 +132,14 @@ type ToonShading struct {
 	ShadowColor math3d.Vec3
 	// ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light (the first one casting shadows, when any does), and lets every other light add only its band, so a back rim or fill light adds nothing to a surface it does not reach. A scene without a directional light then gives no light a ShadowColor share.
 	ShadowColorKeyOnly bool
+	// Specular is the linear RGB color of a stepped cel highlight, times each light's color, added where a light reaches the surface outside cast shadows; zero, the default, draws none. It moves with the view, as a Blinn-Phong highlight does.
+	Specular math3d.Vec3
+	// SpecularSize is the highlight's size, from 0 to 1: it lights where pow(x, 32) reaches 1 - SpecularSize, x being N·H, or with SpecularStrands the sine between the strand tangent and H. 0 or NaN draws 0.5.
+	SpecularSize float32
+	// SpecularSmoothness softens the highlight's edge as Smoothness softens the bands' edges: 0 draws a hard edge, 0.5 the widest blend; the renderer clamps it to [0, 0.5].
+	SpecularSmoothness float32
+	// SpecularStrands draws the highlight as a Kajiya-Kay band across hair strands instead of a spot: the strands run along the part's local Y axis, projected onto the surface, so on a head of hair the band rings the crown like an anime angel ring and slides along the strands as the view or the light moves.
+	SpecularStrands bool
 }
 
 // Material is the surface a Part draws with, in glTF 2.0's metallic-roughness terms.
@@ -206,7 +214,7 @@ type Material struct {
 	OutlineScreen bool
 	// Shading selects how the surface is lit when it is not Unlit, has no custom Shader, and Renderer's shading is ShadingLit; the zero value is MaterialPBR. Renderer draws a MaterialToon part with cel shading unless it is transmissive, has a baked lightmap, or is a terrain foliage part, which keep PBR shading; a toon part draws without its normal map.
 	Shading MaterialShading
-	// Toon holds the band count and rim highlight strength when Shading is MaterialToon.
+	// Toon holds the cel-shading controls when Shading is MaterialToon.
 	Toon ToonShading
 	// Rim adds optional view-edge rim lighting on lit surfaces; a zero Amount disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Rim render3d.RimFeature
@@ -2852,7 +2860,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor (sRGB converted to linear light) and toon.shadowColorKeyOnly as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness and toon.specularStrands as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2944,6 +2952,13 @@ func MaterialFromFile(rm *resource.Material) Material {
 				m.Toon.ShadowColor = math3d.Vec3{X: srgbToLinear(sr), Y: srgbToLinear(sg), Z: srgbToLinear(sb)}
 			}
 		}
+		if rm.Toon.Specular != "" {
+			if c, err := core.ParseColor(rm.Toon.Specular); err == nil {
+				sr, sg, sb, _ := c.Components()
+				m.Toon.Specular = math3d.Vec3{X: srgbToLinear(sr), Y: srgbToLinear(sg), Z: srgbToLinear(sb)}
+			}
+		}
+		m.Toon.SpecularSize, m.Toon.SpecularSmoothness, m.Toon.SpecularStrands = rm.Toon.SpecularSize, rm.Toon.SpecularSmoothness, rm.Toon.SpecularStrands
 	}
 	if rm.Rim != nil {
 		m.Rim = render3d.RimFeature{Amount: rm.Rim.Amount, Tint: rm.Rim.Tint}

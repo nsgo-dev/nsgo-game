@@ -606,6 +606,26 @@
             "shadowColorKeyOnly": {
               "description": "ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light, so other lights, such as a back rim light, add nothing to a surface they do not reach; false gives it to every light.",
               "type": "boolean"
+            },
+            "specular": {
+              "description": "Specular is a CSS color: a stepped highlight that moves with the view, times each light's color; empty draws none.",
+              "type": "string"
+            },
+            "specularSize": {
+              "description": "SpecularSize is the highlight's size from 0 to 1; 0 is unset, drawing 0.5.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "specularSmoothness": {
+              "description": "SpecularSmoothness softens the highlight's edge, from 0 (hard) to 0.5.",
+              "type": "number",
+              "minimum": -3.4028234663852886e+38,
+              "maximum": 3.4028234663852886e+38
+            },
+            "specularStrands": {
+              "description": "SpecularStrands draws the highlight as a band across hair strands that run along the object's local Y axis, an anime angel ring, instead of a spot.",
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -5827,6 +5847,26 @@
         },
         "shadowColorKeyOnly": {
           "description": "ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light, so other lights, such as a back rim light, add nothing to a surface they do not reach; false gives it to every light.",
+          "type": "boolean"
+        },
+        "specular": {
+          "description": "Specular is a CSS color: a stepped highlight that moves with the view, times each light's color; empty draws none.",
+          "type": "string"
+        },
+        "specularSize": {
+          "description": "SpecularSize is the highlight's size from 0 to 1; 0 is unset, drawing 0.5.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "specularSmoothness": {
+          "description": "SpecularSmoothness softens the highlight's edge, from 0 (hard) to 0.5.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "specularStrands": {
+          "description": "SpecularStrands draws the highlight as a band across hair strands that run along the object's local Y axis, an anime angel ring, instead of a spot.",
           "type": "boolean"
         }
       },

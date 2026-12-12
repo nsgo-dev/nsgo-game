@@ -22,7 +22,7 @@ A light's band is `min(band(N·L), smoothstep(0.5 - w, 0.5 + w, shadowVisibility
 
 ### Draw uniform layout
 
-A toon part draws without clearcoat and transmission (`drawsToon` excludes transmissive parts, and the toon shader shades no coat), so its draw uniform's `ext_params` carries `toonExtParams`: the linear shadow color in `xyz` and the smoothness in `w`. `visibility.w` (`toonDrawParams`) holds the band count minus 1 in bits 0-2 (2 to 8 fit in 1 to 7), `shadowColorKeyOnly` in bit 3, the rim as a 12-bit unorm in bits 4-15 and the threshold, mapped from [-1, 1], as a 16-bit unorm in bits 16-31. Only the toon shader reads these fields of a toon part: the lightmap pipeline reads its own material uniform, and SSR reads roughness from `pbr_params.y`.
+A toon part draws without clearcoat and transmission (`drawsToon` excludes transmissive parts, and the toon shader shades no coat), so its draw uniform's `ext_params` carries `toonExtParams`: the linear shadow color in `xyz` and the smoothness in `w`. `visibility.w` (`toonDrawParams`) holds the band count minus 1 in bits 0-2 (2 to 8 fit in 1 to 7), `shadowColorKeyOnly` in bit 3, the rim as a 12-bit unorm in bits 4-15 and the threshold, mapped from [-1, 1], as a 16-bit unorm in bits 16-31. Only the toon shader reads these fields of a toon part: the lightmap pipeline reads its own material uniform, and SSR reads roughness from `pbr_params.y`. The specular controls sit in normal_matrix's fourth column ([toon specular](2026-12-12-toon-specular-angel-ring-3914.md)).
 
 ## Alternatives considered
 
