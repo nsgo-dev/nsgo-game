@@ -51,14 +51,15 @@ type spatialEntry[ID comparable] struct {
 // Hash is a uniform 2D grid broad-phase index for fast area queries,
 // point queries, and collision pair generation.
 //
-// Clear retains all internal tables and node buffers so per-frame rebuilds
-// (Clear + Insert + Query) run with 0 allocations in steady state. Query and
-// QueryPairs iterate cells in deterministic row-major order without iterating
-// over Go maps, deduplicating multi-cell entries via generation counters.
+// Clear retains all internal tables and node buffers so per-frame rebuilds (Clear + Insert + Query) run with 0 allocations in steady state.
+//
+// Results are deterministic and never depend on Go map iteration. Query and QueryCircle visit the cells an area covers in row-major order (y, then x) and report each item once, at the first cell that lists it. Within a cell, items come in the order they entered it: Insert order, with an item that Update moves to other cells placed after the items already there. Remove keeps the order of the rest. QueryPoint reads a single cell in that order, and QueryPairs uses it for the second item of each pair.
 type Hash[ID comparable] struct {
 	cellSize   float32
 	cellSize64 float64
 	cellTable  []cellSlot
+	// cellTail holds the last node of the list in the cellTable slot with the same index, so entries are appended and a cell lists them in the order they entered it. Only Insert, Update, Remove and rehashing touch it, which keeps it out of the query path.
+	cellTail   []int32
 	cellMask   uint64
 	cellEpoch  uint32
 	cellUsed   int
@@ -204,9 +205,7 @@ func (sh *Hash[ID]) Update(id ID, bounds core.Bounds) {
 	}
 }
 
-// Query appends all IDs whose bounds intersect area to out and returns the
-// extended slice. Multi-cell entries are reported once in deterministic order.
-// Pass out[:0] to reuse a buffer across frames with 0 allocations.
+// Query appends all IDs whose bounds intersect area to out and returns the extended slice. IDs come in cell order and, within a cell, in the order items entered it (see Hash); an item spanning several cells is reported once. Pass out[:0] to reuse a buffer across frames with 0 allocations.
 func (sh *Hash[ID]) Query(area core.Bounds, out []ID) []ID {
 	if sh.count == 0 {
 		return out
@@ -233,8 +232,7 @@ func (sh *Hash[ID]) Query(area core.Bounds, out []ID) []ID {
 	return out
 }
 
-// QueryPoint appends all IDs whose bounds contain p to out and returns the
-// extended slice.
+// QueryPoint appends all IDs whose bounds contain p to out and returns the extended slice, in the order the items entered p's cell (see Hash).
 func (sh *Hash[ID]) QueryPoint(p core.Point, out []ID) []ID {
 	if sh.count == 0 || !isFinitePoint(p) {
 		return out
@@ -250,8 +248,7 @@ func (sh *Hash[ID]) QueryPoint(p core.Point, out []ID) []ID {
 	return out
 }
 
-// QueryCircle appends all IDs whose bounds intersect the circle centered at
-// center with radius. Results follow the hash's deterministic cell order.
+// QueryCircle appends all IDs whose bounds intersect the circle centered at center with radius. Results follow the same cell and within-cell order as Query.
 func (sh *Hash[ID]) QueryCircle(center core.Point, radius float32, out []ID) []ID {
 	if sh.count == 0 || !isFinitePoint(center) || !isFiniteFloat(radius) || radius < 0 {
 		return out
@@ -300,9 +297,7 @@ func circleIntersectsBounds(center core.Point, radiusSquared float64, b core.Bou
 
 func isFiniteFloat(v float32) bool { return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0) }
 
-// QueryPairs invokes fn once for every unordered pair (a, b) of distinct
-// intersecting items in the spatial hash, without duplicates and with zero
-// allocations. Callers must not mutate the spatial hash during fn.
+// QueryPairs invokes fn once for every unordered pair (a, b) of distinct intersecting items in the spatial hash, without duplicates and with zero allocations. a runs over the items in storage order, which is Insert order until Remove frees a slot that a later Insert reuses; b, always stored after a, runs over a's cells in row-major order and, within a cell, in the order items entered it (see Hash). Callers must not mutate the spatial hash during fn.
 func (sh *Hash[ID]) QueryPairs(fn func(a, b ID)) {
 	if fn == nil || sh.count < 2 {
 		return
@@ -363,6 +358,7 @@ func (sh *Hash[ID]) rehashCellTable(minSize int) {
 	old := sh.cellTable
 	oldEpoch := sh.cellEpoch
 	table := make([]cellSlot, size)
+	tails := make([]int32, size)
 	mask := uint64(size - 1)
 	used := 0
 	for i := range old {
@@ -376,10 +372,12 @@ func (sh *Hash[ID]) rehashCellTable(minSize int) {
 				head:  old[i].head,
 				epoch: 1,
 			}
+			tails[idx] = sh.cellTail[i]
 			used++
 		}
 	}
 	sh.cellTable = table
+	sh.cellTail = tails
 	sh.cellMask = mask
 	sh.cellEpoch = 1
 	sh.cellUsed = used
@@ -421,15 +419,20 @@ func (sh *Hash[ID]) addToCells(eIdx int32, minX, maxX, minY, maxY int32) {
 					s.key = key
 					s.epoch = epoch
 					s.head = sh.allocNode(eIdx, -1)
+					sh.cellTail[idx] = s.head
 					sh.cellUsed++
 					sh.cellActive++
 					break
 				}
 				if s.key == key {
+					n := sh.allocNode(eIdx, -1)
 					if s.head == -1 {
+						s.head = n
 						sh.cellActive++
+					} else {
+						sh.nodes[sh.cellTail[idx]].next = n
 					}
-					s.head = sh.allocNode(eIdx, s.head)
+					sh.cellTail[idx] = n
 					break
 				}
 				idx = (idx + 1) & mask
@@ -464,6 +467,9 @@ func (sh *Hash[ID]) removeFromCells(eIdx int32, minX, maxX, minY, maxY int32) {
 								}
 							} else {
 								sh.nodes[prev].next = sh.nodes[cur].next
+							}
+							if sh.cellTail[idx] == cur {
+								sh.cellTail[idx] = prev
 							}
 							sh.nodes[cur].next = sh.freeNode
 							sh.freeNode = cur
