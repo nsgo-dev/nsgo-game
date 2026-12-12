@@ -64,7 +64,7 @@ toon:
 func TestMaterialAcceptsBoundaryToonControls(t *testing.T) {
 	for _, extra := range []string{
 		"toon:\n  smoothness: 0.5\n  threshold: -1\n",
-		"toon:\n  smoothness: 0\n  threshold: 0.999\n  shadowColor: \"#6a7fb0\"\n",
+		"toon:\n  smoothness: 0\n  threshold: 0.999\n  shadowColor: \"#6a7fb0\"\n  shadowColorKeyOnly: true\n",
 	} {
 		if _, err := resource.Parse([]byte("type: material\nversion: 1\n" + extra)); err != nil {
 			t.Fatalf("Parse(%q) = %v, want nil", extra, err)

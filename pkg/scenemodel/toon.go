@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -43,12 +44,19 @@ func toonUnit(v float32) float32 {
 	return min(max(v, 0), 1)
 }
 
-// toonDrawParams packs t's band count (toonEdges) into the low 4 bits of the draw uniform's visibility.w, which the toon shader reads in place of the occlusion strength, its rim strength, clamped to 0..1, as a 12-bit unorm into bits 4-15, and the N·L of its first band edge, mapped from [-1, 1] to a 16-bit unorm, into the high 16 bits.
+// toonKeyOnlyBit is set in toonDrawParams when t.ShadowColorKeyOnly is.
+const toonKeyOnlyBit uint32 = 8
+
+// toonDrawParams packs t's band count (toonEdges) minus 1 into the low 3 bits of the draw uniform's visibility.w, which the toon shader reads in place of the occlusion strength, t.ShadowColorKeyOnly into bit 3 (toonKeyOnlyBit), its rim strength, clamped to 0..1, as a 12-bit unorm into bits 4-15, and the N·L of its first band edge, mapped from [-1, 1] to a 16-bit unorm, into the high 16 bits.
 func toonDrawParams(t ToonShading) uint32 {
 	bands, threshold := toonEdges(t)
 	rim := uint32(math.Round(float64(toonUnit(t.Rim)) * 4095))
 	edge := uint32(math.Round(float64(threshold+1) / 2 * 65535))
-	return uint32(bands) | rim<<4 | edge<<16
+	out := uint32(bands-1) | rim<<4 | edge<<16
+	if t.ShadowColorKeyOnly {
+		out |= toonKeyOnlyBit
+	}
+	return out
 }
 
 // toonExtParams returns the ext_params the toon shader reads: t's shadow color, each channel finite and at least 0, and its smoothness clamped to [0, 0.5].
@@ -75,7 +83,7 @@ func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) 
 	return out
 }
 
-// toonBand returns the share, in [0, 1], of a light that cel shading with t gives a surface at ndl = N·L (unclamped, -1 to 1) with filtered shadow visibility shadowVis, as Renderer's toon shader computes it: ndl is remapped so the first band edge falls at t's threshold and the last at 1, quantized as render3d.ToonQuantizeBand does with t's smoothness, and capped by the shadow, thresholded at half visibility and softened by the same smoothness (at least 0.1), so partly lit shadow-map texels do not cut stripes into a band. A surface lit at toonBand b receives the light times ShadowColor + (1 - ShadowColor) * b.
+// toonBand returns the share, in [0, 1], of a light that cel shading with t gives a surface at ndl = N·L (unclamped, -1 to 1) with filtered shadow visibility shadowVis, as Renderer's toon shader computes it: ndl is remapped so the first band edge falls at t's threshold and the last at 1, quantized as render3d.ToonQuantizeBand does with t's smoothness, and capped by the shadow, thresholded at half visibility and softened by the same smoothness (at least 0.1), so partly lit shadow-map texels do not cut stripes into a band. A surface lit at toonBand b receives the light times toonTint.
 func toonBand(t ToonShading, ndl, shadowVis float32) float32 {
 	bands, threshold := toonEdges(t)
 	smooth := toonExtParams(t)[3]
@@ -85,6 +93,15 @@ func toonBand(t ToonShading, ndl, shadowVis float32) float32 {
 	return min(band, toonShadowStep(shadowVis, smooth))
 }
 
+// toonTint returns the share of a light's color a cel-shaded surface with t receives at toonBand band, as the toon shader's sm_toon_tint computes it: ShadowColor + (1 - ShadowColor) * band for the key light, the first directional light, and for every light unless t.ShadowColorKeyOnly is set, in which case any other light gives band alone, and so nothing to a surface it does not reach.
+func toonTint(t ToonShading, band float32, key bool) math3d.Vec3 {
+	if t.ShadowColorKeyOnly && !key {
+		return math3d.Vec3{X: band, Y: band, Z: band}
+	}
+	s := toonExtParams(t)
+	return math3d.Vec3{X: s[0] + (1-s[0])*band, Y: s[1] + (1-s[1])*band, Z: s[2] + (1-s[2])*band}
+}
+
 // toonShadowStep returns the share of a light a cel-shaded surface keeps at filtered shadow visibility vis with band smoothness smooth: a smoothstep across half visibility, 0.1 + 0.8 * smooth wide on each side.
 func toonShadowStep(vis, smooth float32) float32 {
 	w := 0.1 + 0.8*smooth
@@ -92,13 +109,14 @@ func toonShadowStep(vis, smooth float32) float32 {
 	return x * x * (3 - 2*x)
 }
 
-// toonLightingWGSL bands each directional, point and spot light as toonBand does, from its unclamped N·L and its filtered shadow visibility, tints each light by mix(shadow color, 1, band), and adds the ambient light unbanded.
+// toonLightingWGSL bands each directional, point and spot light as toonBand does, from its unclamped N·L and its filtered shadow visibility, tints each light as toonTint does, the first directional light being the key light, and adds the ambient light unbanded.
 const toonLightingWGSL = `
 struct SmToonParams {
 	bands: f32,
 	threshold: f32,
 	smoothness: f32,
 	shadow: vec3<f32>,
+	key_only: bool,
 }
 
 fn sm_toon_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -128,8 +146,11 @@ fn sm_toon_band(ndl: f32, vis: f32, p: SmToonParams) -> f32 {
 	return min(band, sm_toon_smoothstep(0.5 - w, 0.5 + w, clamp(vis, 0.0, 1.0)));
 }
 
-// sm_toon_tint is the share of a light's color a surface at band receives.
-fn sm_toon_tint(band: f32, p: SmToonParams) -> vec3<f32> {
+// sm_toon_tint matches toonTint: the share of a light's color a surface at band receives, key being true for the key light.
+fn sm_toon_tint(band: f32, p: SmToonParams, key: bool) -> vec3<f32> {
+	if (p.key_only && !key) {
+		return vec3<f32>(band, band, band);
+	}
 	return mix(p.shadow, vec3<f32>(1.0, 1.0, 1.0), band);
 }
 
@@ -170,7 +191,7 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
 	let band = sm_toon_band(dot(n, l), svis, p);
-	return base_color * (light.color_intensity.rgb * cookie * intensity * atten * sm_toon_tint(band, p));
+	return base_color * (light.color_intensity.rgb * cookie * intensity * atten * sm_toon_tint(band, p, false));
 }
 
 fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
@@ -190,7 +211,7 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 			vis = shadow_vis;
 		}
 		let band = sm_toon_band(dot(n, dl.to_light.xyz), vis, p);
-		lo = lo + base_color * (dl.color.xyz * sm_toon_tint(band, p));
+		lo = lo + base_color * (dl.color.xyz * sm_toon_tint(band, p, di == 0u));
 	}
 	let pt_count = lights.counts.y;
 	for (var pi_idx: u32 = 0u; pi_idx < 16u; pi_idx = pi_idx + 1u) {
@@ -210,7 +231,7 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 				pvis = point0_vis;
 			}
 			let band = sm_toon_band(dot(n, to_light / sqrt(dist_sq)), pvis, p);
-			lo = lo + base_color * (pl.color.xyz * atten * sm_toon_tint(band, p));
+			lo = lo + base_color * (pl.color.xyz * atten * sm_toon_tint(band, p, false));
 		}
 	}
 	let spot_count = lights.counts.z;
@@ -231,7 +252,7 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 				let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
 				let band = sm_toon_band(dot(n, l), svis, p);
 				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
-				lo = lo + base_color * (sl.color_offset.xyz * cookie * atten * sm_toon_tint(band, p));
+				lo = lo + base_color * (sl.color_offset.xyz * cookie * atten * sm_toon_tint(band, p, false));
 			}
 		}
 	}
@@ -314,9 +335,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	if (scene_env.extra.x > 0.5) {
 		spot_vis = sample_spot_shadow_atlas(in.world_pos, n);
 	}
-	// visibility.w holds toonDrawParams: the band count in its low 4 bits, the rim strength as a 12-bit unorm in bits 4-15 and the first band edge's N·L, mapped from [-1, 1], as a 16-bit unorm in its high 16 bits; ext_params holds toonExtParams: the shadow color and the smoothness.
+	// visibility.w holds toonDrawParams: the band count minus 1 in its low 3 bits, ShadowColorKeyOnly in bit 3, the rim strength as a 12-bit unorm in bits 4-15 and the first band edge's N·L, mapped from [-1, 1], as a 16-bit unorm in its high 16 bits; ext_params holds toonExtParams: the shadow color and the smoothness.
 	var toon: SmToonParams;
-	toon.bands = f32(pbr_draw.visibility.w & 15u);
+	toon.bands = f32((pbr_draw.visibility.w & 7u) + 1u);
+	toon.key_only = (pbr_draw.visibility.w & 8u) != 0u;
 	toon.threshold = f32(pbr_draw.visibility.w >> 16u) / 65535.0 * 2.0 - 1.0;
 	toon.smoothness = pbr_draw.ext_params.w;
 	toon.shadow = pbr_draw.ext_params.xyz;

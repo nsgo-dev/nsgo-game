@@ -230,11 +230,13 @@ type ToonSettings struct {
 	Threshold *float32 `yaml:"threshold,omitempty"`
 	// ShadowColor is a CSS color: the share of each light the darkest band, and a cast shadow, still receives, so shadows take a hue instead of only the ambient light; empty is black, no light.
 	ShadowColor string `yaml:"shadowColor,omitempty"`
+	// ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light, so other lights, such as a back rim light, add nothing to a surface they do not reach; false gives it to every light.
+	ShadowColorKeyOnly bool `yaml:"shadowColorKeyOnly,omitempty"`
 }
 
 // isZero reports whether t sets nothing.
 func (t ToonSettings) isZero() bool {
-	return t.Bands == 0 && t.Rim == 0 && t.Smoothness == 0 && t.Threshold == nil && t.ShadowColor == ""
+	return t.Bands == 0 && t.Rim == 0 && t.Smoothness == 0 && t.Threshold == nil && t.ShadowColor == "" && !t.ShadowColorKeyOnly
 }
 
 // OutlineSettings controls the optional inverted-hull silhouette outline drawn around a 3D surface.

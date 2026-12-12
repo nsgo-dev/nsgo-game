@@ -61,6 +61,7 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.Toon.Smoothness, b.Toon.Smoothness, src.Toon.Smoothness)
 	mergeLocalPtr(&local.Toon.Threshold, b.Toon.Threshold, src.Toon.Threshold)
 	mergeLocalScalar(&local.Toon.ShadowColor, b.Toon.ShadowColor, src.Toon.ShadowColor)
+	mergeLocalScalar(&local.Toon.ShadowColorKeyOnly, b.Toon.ShadowColorKeyOnly, src.Toon.ShadowColorKeyOnly)
 	mergeLocalOutline(&local.Outline, b.Outline, src.Outline)
 	mergeLocalRim(&local.Rim, b.Rim, src.Rim)
 	mergeLocalBacklight(&local.Backlight, b.Backlight, src.Backlight)
@@ -399,6 +400,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.Toon.Smoothness == b.Toon.Smoothness &&
 		ptrEqual(a.Toon.Threshold, b.Toon.Threshold) &&
 		a.Toon.ShadowColor == b.Toon.ShadowColor &&
+		a.Toon.ShadowColorKeyOnly == b.Toon.ShadowColorKeyOnly &&
 		ptrEqual(a.Outline, b.Outline) &&
 		ptrEqual(a.Rim, b.Rim) &&
 		backlightEqual(a.Backlight, b.Backlight) &&

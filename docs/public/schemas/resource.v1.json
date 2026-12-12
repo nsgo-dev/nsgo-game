@@ -602,6 +602,10 @@
             "shadowColor": {
               "description": "ShadowColor is a CSS color: the share of each light the darkest band, and a cast shadow, still receives, so shadows take a hue instead of only the ambient light; empty is black, no light.",
               "type": "string"
+            },
+            "shadowColorKeyOnly": {
+              "description": "ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light, so other lights, such as a back rim light, add nothing to a surface they do not reach; false gives it to every light.",
+              "type": "boolean"
             }
           },
           "additionalProperties": false
@@ -5820,6 +5824,10 @@
         "shadowColor": {
           "description": "ShadowColor is a CSS color: the share of each light the darkest band, and a cast shadow, still receives, so shadows take a hue instead of only the ambient light; empty is black, no light.",
           "type": "string"
+        },
+        "shadowColorKeyOnly": {
+          "description": "ShadowColorKeyOnly gives the ShadowColor share to the key light alone, the first directional light, so other lights, such as a back rim light, add nothing to a surface they do not reach; false gives it to every light.",
+          "type": "boolean"
         }
       },
       "additionalProperties": false

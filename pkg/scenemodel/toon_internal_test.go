@@ -154,10 +154,14 @@ func TestToonDrawParams(t *testing.T) {
 		{ToonShading{Bands: 2, Threshold: f(-4)}, 2, 0, 0},
 		{ToonShading{Bands: 2, Threshold: f(1)}, 2, 0, edge(0.999)},
 		{ToonShading{Bands: 2, Threshold: f(float32(math.NaN()))}, 2, 0, edge(0.5)},
+		{ToonShading{Bands: 8, Rim: 1}, 8, 4095, edge(0.125)},
 	} {
-		got := toonDrawParams(tc.in)
-		if got&15 != tc.bands || got>>4&4095 != tc.rimUnorm || got>>16 != tc.edge {
-			t.Fatalf("toonDrawParams(%+v) = bands %d rim %d edge %d, want %d, %d and %d", tc.in, got&15, got>>4&4095, got>>16, tc.bands, tc.rimUnorm, tc.edge)
+		for _, keyOnly := range []bool{false, true} {
+			tc.in.ShadowColorKeyOnly = keyOnly
+			got := toonDrawParams(tc.in)
+			if got&7+1 != tc.bands || got&toonKeyOnlyBit != 0 != keyOnly || got>>4&4095 != tc.rimUnorm || got>>16 != tc.edge {
+				t.Fatalf("toonDrawParams(%+v) = bands %d key only %v rim %d edge %d, want %d, %v, %d and %d", tc.in, got&7+1, got&toonKeyOnlyBit != 0, got>>4&4095, got>>16, tc.bands, keyOnly, tc.rimUnorm, tc.edge)
+			}
 		}
 	}
 	for _, tc := range []struct {
@@ -246,6 +250,37 @@ func TestToonBand(t *testing.T) {
 	// Smoothness widens the shadow edge too.
 	if hard, smooth := toonBand(two, 0.8, 0.35), toonBand(soft, 0.8, 0.35); hard != 0 || smooth <= 0.1 {
 		t.Fatalf("shadow edge at visibility 0.35 = %v hard, %v smooth; want 0 and a blend", hard, smooth)
+	}
+}
+
+// TestToonTint pins the CPU reference of the toon shader's per-light tint (#3916): every light blends from the shadow color to full at its band, and with ShadowColorKeyOnly only the key light keeps the shadow color's share, so another light adds nothing where its band is 0.
+func TestToonTint(t *testing.T) {
+	near := func(a, b math3d.Vec3) bool { return a.Sub(b).Len() < 1e-6 }
+	shadow := math3d.Vec3{X: 0.6, Y: 0.3, Z: 0.2}
+	every := ToonShading{ShadowColor: shadow}
+	keyOnly := ToonShading{ShadowColor: shadow, ShadowColorKeyOnly: true}
+	for _, band := range []float32{0, 0.25, 1} {
+		want := math3d.Vec3{X: 0.6 + 0.4*band, Y: 0.3 + 0.7*band, Z: 0.2 + 0.8*band}
+		for _, key := range []bool{false, true} {
+			if got := toonTint(every, band, key); !near(got, want) {
+				t.Fatalf("toonTint(band %v, key %v) = %v, want %v", band, key, got, want)
+			}
+		}
+		if got := toonTint(keyOnly, band, true); !near(got, want) {
+			t.Fatalf("toonTint(key only, band %v, key light) = %v, want %v", band, got, want)
+		}
+		if got := toonTint(keyOnly, band, false); got != (math3d.Vec3{X: band, Y: band, Z: band}) {
+			t.Fatalf("toonTint(key only, band %v, other light) = %v, want its band alone", band, got)
+		}
+	}
+	// A light behind the surface bands to 0, so with ShadowColorKeyOnly it adds nothing.
+	if got := toonTint(keyOnly, toonBand(keyOnly, -1, 1), false); got != (math3d.Vec3{}) {
+		t.Fatalf("toonTint(key only, light behind) = %v, want none", got)
+	}
+	// The tint reads the shadow color as the shader receives it, negative and NaN channels as 0.
+	odd := ToonShading{ShadowColor: math3d.Vec3{X: -1, Y: float32(math.NaN()), Z: 0.5}}
+	if got := toonTint(odd, 0, true); got != (math3d.Vec3{Z: 0.5}) {
+		t.Fatalf("toonTint(invalid shadow color, band 0) = %v, want {0 0 0.5}", got)
 	}
 }
 
