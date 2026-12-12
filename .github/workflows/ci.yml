@@ -183,7 +183,9 @@ jobs:
             name="${name%/template}"
             [ "$name" = template ] && name=starter
             echo "::group::$name"
-            if ! (
+            # A subshell tested by if, !, && or || runs with errexit off whatever it sets, so it runs as a plain command with errexit lifted around it.
+            set +e
+            (
               set -euo pipefail
               go tool nsgo test "./$dir" -- -tags gallery -run '^TestGalleryCover$' -count=1
               game="$RUNNER_TEMP/${name}game"
@@ -197,7 +199,10 @@ jobs:
                 GOWORK=off "$game_bin" playtest -out "$RUNNER_TEMP/$name-playtest-2.report.yaml" -recordings "$RUNNER_TEMP/$name-playtest-recordings"
                 diff -u "$RUNNER_TEMP/$name-playtest-1.report.yaml" "$RUNNER_TEMP/$name-playtest-2.report.yaml"
               fi
-            ); then
+            )
+            status=$?
+            set -e
+            if [ "$status" -ne 0 ]; then
               echo "::error::the $name template failed"
               failed=1
             fi
