@@ -86,7 +86,7 @@ struct OutlineUniform {
 
 @group(1) @binding(0) var<uniform> fog: Fog;
 @group(1) @binding(1) var<uniform> scene_env: SceneEnvUniform;
-@group(1) @binding(2) var<uniform> outline_viewport: vec4<f32>; // xy=viewport_width, viewport_height
+@group(1) @binding(2) var<uniform> outline_viewport: vec4<f32>; // xy=viewport_width, viewport_height, z=screen outline pixel scale
 @group(2) @binding(0) var<uniform> pbr_draw: PBRDrawUniform;
 @group(3) @binding(0) var<uniform> outline_mat: OutlineUniform;
 @group(3) @binding(1) var base_tex: texture_2d<f32>;
@@ -137,11 +137,12 @@ fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 		let base_clip = camera.view_proj * vec4<f32>(world_pos, 1.0);
 		let vp_w = outline_viewport.x;
 		let vp_h = outline_viewport.y;
+		let px_width = width * outline_viewport.z;
 		var pushed = world_pos;
 		let proj_y = abs(camera.proj[1][1]);
 		if (vp_h > 0.0 && proj_y > 0.00001) {
 			// One pixel at the vertex's depth spans 2 * w / (viewport height * proj[1][1]) world units, for perspective and orthographic cameras alike.
-			pushed = world_pos + push_dir * (outline_depth_push * width * 2.0 * base_clip.w / (vp_h * proj_y));
+			pushed = world_pos + push_dir * (outline_depth_push * px_width * 2.0 * base_clip.w / (vp_h * proj_y));
 		}
 		let pushed_clip = camera.view_proj * vec4<f32>(pushed, 1.0);
 		let clip_n = (camera.view_proj * vec4<f32>(world_n, 0.0)).xy;
@@ -151,7 +152,7 @@ fn vs_outline(in: OutlineVertexIn) -> OutlineVertexOut {
 			let sn_len = length(screen_n);
 			if (sn_len > 0.00001) {
 				let dir = screen_n / sn_len;
-				offset = vec2<f32>(dir.x * (2.0 / vp_w), dir.y * (2.0 / vp_h)) * (width * pushed_clip.w);
+				offset = vec2<f32>(dir.x * (2.0 / vp_w), dir.y * (2.0 / vp_h)) * (px_width * pushed_clip.w);
 			}
 		}
 		out.clip = vec4<f32>(pushed_clip.xy + offset, pushed_clip.z, pushed_clip.w);
@@ -250,15 +251,28 @@ func encodeOutlineUniform(dst []byte, m *Material) []byte {
 	return dst[:outlineUniformSize]
 }
 
+// encodeOutlineViewport fills the outline viewport uniform scratch with the target size in pixels and the screen outline pixel scale.
+func (r *Renderer) encodeOutlineViewport() {
+	vpW, vpH := r.effectiveViewport()
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[0:], math.Float32bits(vpW))
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[4:], math.Float32bits(vpH))
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[8:], math.Float32bits(outlinePixelScale(r.opts.OutlinePixelScale)))
+	binary.LittleEndian.PutUint32(r.outlineViewportScratch[12:], 0)
+}
+
+// outlinePixelScale resolves RendererOptions.OutlinePixelScale: a non-positive or non-finite scale is 1.
+func outlinePixelScale(s float32) float32 {
+	if !isFinite32(s) || s <= 0 {
+		return 1
+	}
+	return s
+}
+
 func (r *Renderer) writeOutlineViewport() {
 	if r.outlineViewportBuf == nil {
 		return
 	}
-	vpW, vpH := r.effectiveViewport()
-	binary.LittleEndian.PutUint32(r.outlineViewportScratch[0:], math.Float32bits(vpW))
-	binary.LittleEndian.PutUint32(r.outlineViewportScratch[4:], math.Float32bits(vpH))
-	binary.LittleEndian.PutUint32(r.outlineViewportScratch[8:], 0)
-	binary.LittleEndian.PutUint32(r.outlineViewportScratch[12:], 0)
+	r.encodeOutlineViewport()
 	r.dev.WriteBuffer(r.outlineViewportBuf, 0, r.outlineViewportScratch[:])
 }
 
@@ -279,11 +293,7 @@ func (r *Renderer) ensureOutlineLayouts() error {
 		}
 	}
 	if r.outlineViewportBuf == nil {
-		vpW, vpH := r.effectiveViewport()
-		binary.LittleEndian.PutUint32(r.outlineViewportScratch[0:], math.Float32bits(vpW))
-		binary.LittleEndian.PutUint32(r.outlineViewportScratch[4:], math.Float32bits(vpH))
-		binary.LittleEndian.PutUint32(r.outlineViewportScratch[8:], 0)
-		binary.LittleEndian.PutUint32(r.outlineViewportScratch[12:], 0)
+		r.encodeOutlineViewport()
 		if r.outlineViewportBuf, err = dev.CreateBuffer(nil, gpu.BufferDesc{
 			Label:    label + ".outline.viewport",
 			Size:     outlineViewportUniformSize,

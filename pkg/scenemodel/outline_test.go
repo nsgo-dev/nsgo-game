@@ -1300,3 +1300,105 @@ outline:
 	}
 	r.Remove(handle)
 }
+
+// TestMaterialOutlinePixelScaleSupersampling renders a toon sphere with a thin screen outline at 1x, and at 2x and 3x with OutlinePixelScale set to the supersampling factor, box-filters each frame to the output size and checks the outline covers the same area (nsgo-game#3915).
+func TestMaterialOutlinePixelScaleSupersampling(t *testing.T) {
+	const w, h = 160, 90
+	sphere, err := scenemodel.PrimitiveMesh(sceneformat.MeshSphere)
+	if err != nil {
+		t.Fatalf("PrimitiveMesh sphere: %v", err)
+	}
+	render := func(ss int, scale, width float32) *image.RGBA {
+		t.Helper()
+		mat := scenemodel.Material{
+			BaseColor:     math3d.Vec4{X: 0.9, Y: 0.7, Z: 0.4, W: 1},
+			Roughness:     0.6,
+			AlphaMode:     render3d.AlphaOpaque,
+			Shading:       scenemodel.MaterialToon,
+			OutlineColor:  math3d.Vec4{X: 0, Y: 0, Z: 0, W: 1},
+			OutlineWidth:  width,
+			OutlineScreen: true,
+		}
+		b := &scenemodel.Built{
+			Drawables: []*scenemodel.Drawable{{
+				Node:   scene3d.NewNode("ball"),
+				Object: "ball",
+				Parts:  []scenemodel.Part{{Mesh: sphere, Material: mat}},
+			}},
+			Meshes:    1,
+			Materials: 1,
+		}
+		tw, th := w*ss, h*ss
+		sr := gpu.NewSoftwareRenderer(tw, th, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		r, err := scenemodel.NewRenderer(nil, sr.Device(), b, scenemodel.RendererOptions{
+			ColorFormat:       gpu.FormatRGBA8Unorm,
+			DepthFormat:       gpu.FormatDepth24Plus,
+			OutlinePixelScale: scale,
+		})
+		if err != nil {
+			t.Fatalf("NewRenderer: %v", err)
+		}
+		defer r.Close()
+		cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(45), float32(w)/float32(h), 0.1, 100)
+		cam.LookAt(math3d.Vec3Zero(), math3d.Vec3Up())
+		r.SetViewport(float32(tw), float32(th))
+		if _, err := r.Prepare(cam, render3d.LightRig{Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}}}); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0xffffff)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		src := sr.Image()
+		out := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				var sum [4]int
+				for sy := 0; sy < ss; sy++ {
+					for sx := 0; sx < ss; sx++ {
+						c := src.RGBAAt(x*ss+sx, y*ss+sy)
+						sum[0] += int(c.R)
+						sum[1] += int(c.G)
+						sum[2] += int(c.B)
+						sum[3] += int(c.A)
+					}
+				}
+				n := ss * ss
+				out.SetRGBA(x, y, color.RGBA{R: uint8((sum[0] + n/2) / n), G: uint8((sum[1] + n/2) / n), B: uint8((sum[2] + n/2) / n), A: uint8((sum[3] + n/2) / n)})
+			}
+		}
+		return out
+	}
+	// coverage sums how much darker the outlined frame is than the plain one, in output pixels fully covered by black ink.
+	coverage := func(outlined, plain *image.RGBA) float64 {
+		var sum float64
+		for i := 0; i < len(outlined.Pix); i += 4 {
+			lum := func(p []uint8) float64 { return (float64(p[0]) + float64(p[1]) + float64(p[2])) / 3 }
+			if d := lum(plain.Pix[i:]) - lum(outlined.Pix[i:]); d > 0 {
+				sum += d / 255
+			}
+		}
+		return sum
+	}
+	const width = 1.5
+	base := coverage(render(1, 1, width), render(1, 1, 0))
+	if base < 50 {
+		t.Fatalf("1x outline coverage = %.1f px, want a visible outline", base)
+	}
+	for _, ss := range []int{2, 3} {
+		plain := render(ss, float32(ss), 0)
+		scaled := coverage(render(ss, float32(ss), width), plain)
+		if math.Abs(scaled-base) > 0.1*base {
+			t.Errorf("%dx with OutlinePixelScale %d: coverage = %.1f px, want within 10%% of 1x's %.1f px", ss, ss, scaled, base)
+		}
+		if unscaled := coverage(render(ss, 0, width), plain); unscaled > 0.75*base {
+			t.Errorf("%dx without OutlinePixelScale: coverage = %.1f px, want thinner than 1x's %.1f px", ss, unscaled, base)
+		}
+	}
+}

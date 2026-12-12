@@ -198,7 +198,7 @@ type Material struct {
 	Triplanar bool
 	// OutlineColor is the linear RGBA color of the inverted-hull silhouette outline pass; an alpha of 0 disables the outline.
 	OutlineColor math3d.Vec4
-	// OutlineWidth is the extrusion thickness of the inverted-hull silhouette outline pass: in pixels at the render target's height when OutlineScreen is true, or in world units when OutlineScreen is false. Non-positive disables the outline.
+	// OutlineWidth is the extrusion thickness of the inverted-hull silhouette outline pass: in pixels at the render target's height (times RendererOptions.OutlinePixelScale) when OutlineScreen is true, or in world units when OutlineScreen is false. Non-positive disables the outline.
 	OutlineWidth float32
 	// OutlineScreen extrudes outline vertices along their projected normal in clip space (width in pixels at the render target's height) instead of in world space.
 	OutlineScreen bool

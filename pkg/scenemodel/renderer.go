@@ -904,6 +904,8 @@ type RendererOptions struct {
 	LinearOutput bool
 	// DisableProbes excludes baked local reflection probes and light probe grids from shading (still keeping direct lights, shadows, sky and emissives), used when baking or rebaking probes.
 	DisableProbes bool
+	// OutlinePixelScale multiplies the width of every screen-space outline (Material.OutlineScreen), which is otherwise in pixels of the render target, for a render at OutlinePixelScale times the output resolution that is downsampled afterwards (supersampling), so outlines keep their width in the output, as Camera.DepthOfField's pixelScale does for blur. World-space outlines ignore it. A non-positive or non-finite value means 1.
+	OutlinePixelScale float32
 	// DisableOutlines skips the inverted-hull outline pass and avoids building smoothed outline meshes or pipelines, used when baking reflection and light probes.
 	DisableOutlines bool
 	// ClusterConfig configures the internal render3d.ClusteredLightSystem used for unshadowed point and spot lights; the zero value uses render3d.DefaultClusterConfig() (and falls back automatically to the uniform-buffer fallback path if the device's MaxStorageBufferBindingSize cannot fit the default storage buffers).
