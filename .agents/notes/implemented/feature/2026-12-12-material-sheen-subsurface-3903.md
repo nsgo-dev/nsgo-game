@@ -14,7 +14,8 @@ Velvet, feathers, fur, skin, wax and fruit read as plastic: material files, `sce
 - **Sheen**: the glTF Charlie distribution with Neubelt (Ashikhmin) visibility, and the base layer scaled by `1 - max(sheenColor) * max(E(N·V), E(N·L))`, with `E` three.js's curve fit of the Charlie albedo. Ambient light gets `E(N·V)` of sheen; probe IBL and area lights add none.
 - **Subsurface**: `amount` of the diffuse is taken from Lambert and returned tinted by `color` per light: through the back of a thin surface (`radius: 0`) as glTF diffuse transmission, or by energy-conserving wrap `max(N·L + w, 0) / (1 + w)^2` with a fixed `w = 0.5` on a solid one. Ambient keeps its energy, tinted by `1 - amount + amount * color`.
 - **glTF import**: sheen color and roughness factors become `Sheen`; diffuse transmission factor and color become `Subsurface`, whose `Radius` is the volume's `attenuationDistance` when the volume has thickness (its `thicknessFactor` when the distance is the unbounded default) and 0 otherwise. The extensions' textures are parsed into `gltf.Material` but not sampled.
-- **glTF export**: `ExportGLB` writes `KHR_materials_sheen` and, for a thin subsurface, `KHR_materials_diffuse_transmission`, both of which import back unchanged. A solid subsurface is reported as the `subsurface` `material_property`: writing it as diffuse transmission would import back thin, and `KHR_materials_volume` alone does not scatter.
+- **glTF export**: `ExportGLB` writes `KHR_materials_sheen` and `KHR_materials_diffuse_transmission`, and for a solid subsurface also `KHR_materials_volume` with `thicknessFactor` and `attenuationDistance` both the radius, the form import reads back as that radius.
+- **Path tracer**: `lightbake.Material` carries `Sheen` and `Subsurface` (left off transmissive and toon parts, as the rasterizer leaves them). Sheen comes through `render3d.EvaluatePBR` and is sampled with the diffuse lobe. Subsurface is a lobe of its own with the rasterizer's per-light weight; `subsurfaceTerm / pi` integrates to 1 over the sphere for both the thin back-face cosine and the solid wrap, so it is also the lobe's sampling density, and light sampling, BSDF sampling and MIS weigh the subsurface and reflection lobes together where a solid wrap overlaps them. Shadow rays and sampled rays leave from the side of the surface their direction is on. Normal-mapped sheen and subsurface materials shade with the bent normal instead of the microsurface, which splits only the diffuse and glossy lobes.
 
 ## Alternatives considered
 
@@ -25,9 +26,11 @@ Velvet, feathers, fur, skin, wax and fruit read as plastic: material files, `sce
 ## Consequences
 
 - **Benefits**: the GlamVelvetSofa fabric and any Blender export with sheen or diffuse transmission import their values; a material file can match Blender's sheen weight and subsurface weight directly.
-- **Costs and known limits**: `radius` only switches thin against solid in the raster pass. The path tracer (`lightbake`) ignores both lobes, and sheen, diffuse transmission and thickness textures are not sampled; those are tracked on #3903.
+- **Costs and known limits**: `radius` only switches thin against solid in both renderers. In the path tracer the solid mesh blocks the shadow rays toward light below its surface, so the wrap past the terminator shows only where the raster pass's light casts no shadow. Sheen, diffuse transmission and thickness textures are not sampled; those are tracked on #3903.
 
 ## Verification
 
 - `go tool nsgo test ./pkg/scenemodel -- -run 'Sheen|Subsurface|MaterialFeature'`: goldens `material_sheen` and `material_subsurface` on the GPU view (full and NoGPUCompute) with CPU `ShadePoint` parity, the software renderer differing from the plain material, and the existing rim, backlight and anisotropy goldens unchanged.
 - `go tool nsgo test ./pkg/render3d ./pkg/resource ./pkg/gltf ./pkg/sceneformat` and `go run ./tools/gameschema -check`.
+- `go tool nsgo test ./pkg/render3d/lightbake -- -run 'SheenAndSubsurface|SubsurfaceScatter|MaterialsMatchRasterizer'`: direct light on a plane matches `render3d.ShadePoint` within 1e-4 for sheen and for thin and solid subsurface lit from above and below, the subsurface lobe's sampling integrates the same light as `evalCos` over the sphere, and sheen and solid subsurface spheres match the rasterizer within 1%.
+- `TestExportGLBSheenAndSubsurfaceRoundTrip`: the solid subsurface rebuilds with its radius.

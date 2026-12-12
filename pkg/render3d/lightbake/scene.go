@@ -376,6 +376,10 @@ func partMaterial(p *scenemodel.Part) Material {
 		mat.Samplers.Transmission = sampler(t)
 	}
 	mat.Triplanar = p.Material.Triplanar
+	// Renderer shades sheen and subsurface on its opaque PBR pipelines only, not on transmissive or toon parts.
+	if !p.Material.Unlit && p.Material.Shader == nil && !(p.Material.Transmission > 0) && p.Material.Shading != scenemodel.MaterialToon {
+		mat.Sheen, mat.Subsurface = p.Material.Sheen, p.Material.Subsurface
+	}
 	// Renderer applies a blend mode to blended parts only, and draws transmissive ones with normal blending whatever it says.
 	if p.Material.AlphaMode == render3d.AlphaBlend && !(p.Material.Transmission > 0 && !p.Material.Unlit) {
 		mat.Blend = p.Material.Blend

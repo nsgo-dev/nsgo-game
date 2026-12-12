@@ -550,7 +550,7 @@ layers:
           intensity: 3
 `
 
-// TestRenderCameraMaterialsMatchRasterizer renders a metal, a plastic, a clearcoated and a glass sphere under one directional light with RenderCamera and the rasterizer, and checks that the sphere's mean luminance relative to the lit wall beside it, and its red-to-green balance, agree between the two. Metal, plastic and clearcoat render direct light only, since the rasterizer adds no indirect light without an environment; glass traces 4 bounces to refract through the sphere to the wall.
+// TestRenderCameraMaterialsMatchRasterizer renders a metal, a plastic, a clearcoated, a glass, a sheen and a subsurface sphere under one directional light with RenderCamera and the rasterizer, and checks that the sphere's mean luminance relative to the lit wall beside it, and its red-to-green balance, agree between the two. Every sphere but glass renders direct light only, since the rasterizer adds no indirect light without an environment; glass traces 4 bounces to refract through the sphere to the wall.
 func TestRenderCameraMaterialsMatchRasterizer(t *testing.T) {
 	const w, h = 96, 96
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 4}, math3d.DegToRad(28), 1, 0.1, 50)
@@ -594,6 +594,8 @@ func TestRenderCameraMaterialsMatchRasterizer(t *testing.T) {
 		{"plastic", "baseColor: '#c0201a'\nroughness: 0.4\n", 0},
 		{"clearcoat", "baseColor: '#1a40c0'\nroughness: 0.7\nclearcoat: 1\nclearcoatRoughness: 0.15\n", 0},
 		{"glass", "baseColor: '#ffffff'\nroughness: 0.05\ntransmission: 1\nior: 1.5\n", 4},
+		{"sheen", "baseColor: '#401030'\nroughness: 0.8\nsheen: {color: '#ffd0e0', strength: 0.9, roughness: 0.4}\n", 0},
+		{"subsurface", "baseColor: '#f0d0b0'\nroughness: 0.6\nsubsurface: {amount: 0.6, color: '#ff5a3c', radius: 0.05}\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mfs := fstest.MapFS{

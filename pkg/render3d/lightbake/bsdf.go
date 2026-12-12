@@ -17,8 +17,11 @@ type surface struct {
 	ccAlpha float32 // clearcoat GGX alpha
 	f0      math3d.Vec3
 	ccAtten float32 // 1 - clearcoat * F_coat(n.v): the share of light the coat lets through to the base
+	// ss is the subsurface lobe's albedo, Subsurface.Amount of the base color the rasterizer leaves to diffuse light, tinted by Subsurface.Color; ssWrap is its wrap width, or -1 for a thin surface, as render3d's material_subsurface_wrap returns it.
+	ss     math3d.Vec3
+	ssWrap float32
 	// Lobe sampling probabilities; they sum to 1, or are all 0 for a surface that reflects and transmits nothing.
-	pDiffuse, pSpec, pCoat, pTrans float32
+	pDiffuse, pSpec, pCoat, pTrans, pSub float32
 }
 
 // newSurface builds the vertex material from m with base color base (texture applied) for n.v = ndotv. Each lobe is sampled in proportion to the luminance of the energy it carries at that view angle.
@@ -31,6 +34,8 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 		ClearcoatRoughness: m.ClearcoatRoughness,
 		Transmission:       math3d.Clamp(m.Transmission, 0, 1),
 		IOR:                m.IOR,
+		Sheen:              m.Sheen,
+		Subsurface:         m.Subsurface,
 	}}
 	s.alpha = ggxAlpha(m.Roughness)
 	s.ccAlpha = ggxAlpha(m.ClearcoatRoughness)
@@ -46,12 +51,122 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 	wDiff := (1 - metal) * (1 - tr) * baseLum * (1 - fv) * s.ccAtten
 	wTrans := (1 - metal) * tr * baseLum * (1 - fv) * s.ccAtten
 	wCoat := ccF
-	sum := wSpec + wDiff + wTrans + wCoat
+	var wSub float32
+	if a := unitOrZero(m.Subsurface.Amount); a > 0 {
+		// render3d.EvaluatePBR keeps 1 - amount of the diffuse lobe; the rest scatters through the subsurface lobe, which the rasterizer neither attenuates by the coat nor scales by Fresnel.
+		k := a * (1 - metal) * (1 - tr)
+		c := m.Subsurface.Color
+		s.ss = math3d.Vec3{X: base.X * nonNegativeOrZero(c[0]) * k, Y: base.Y * nonNegativeOrZero(c[1]) * k, Z: base.Z * nonNegativeOrZero(c[2]) * k}
+		s.ssWrap = -1
+		if nonNegativeOrZero(m.Subsurface.Radius) > 0 {
+			s.ssWrap = solidSubsurfaceWrap
+		}
+		wDiff *= 1 - a
+		wSub = max(luminance(s.ss), 0)
+	}
+	if c := m.Sheen.Color; nonNegativeOrZero(c[0]) > 0 || nonNegativeOrZero(c[1]) > 0 || nonNegativeOrZero(c[2]) > 0 {
+		// The sheen lobe is broad, so the diffuse lobe's cosine sampling covers it.
+		wDiff += max(nonNegativeOrZero(c[0]), nonNegativeOrZero(c[1]), nonNegativeOrZero(c[2])) * s.ccAtten
+	}
+	sum := wSpec + wDiff + wTrans + wCoat + wSub
 	if !(sum > 1e-8) || math.IsInf(float64(sum), 0) {
 		return s
 	}
 	s.pDiffuse, s.pSpec, s.pTrans, s.pCoat = wDiff/sum, wSpec/sum, wTrans/sum, wCoat/sum
+	if wSub > 0 {
+		s.pSub = wSub / sum
+	}
 	return s
+}
+
+// solidSubsurfaceWrap is the wrap width render3d shades a solid subsurface (Radius above 0) with.
+const solidSubsurfaceWrap = 0.5
+
+// unitOrZero clamps v to [0, 1], reading NaN as 0, as render3d reads a lobe's amount.
+func unitOrZero(v float32) float32 {
+	if !(v > 0) {
+		return 0
+	}
+	return min(v, 1)
+}
+
+// nonNegativeOrZero returns v, or 0 when it is negative, NaN or infinite, as render3d reads a lobe's color and radius.
+func nonNegativeOrZero(v float32) float32 {
+	if !(v > 0) || math.IsInf(float64(v), 1) {
+		return 0
+	}
+	return v
+}
+
+// subsurfaceTerm is render3d's per-light subsurface weight for a light at ndotl: the back-face cosine for a thin surface (wrap < 0), otherwise the energy-conserving wrapped cosine max(ndotl + wrap, 0) / (1 + wrap)^2. Divided by pi it integrates to 1 over the sphere, so it is also the density sampleSub draws directions with.
+func subsurfaceTerm(ndotl, wrap float32) float32 {
+	if wrap < 0 {
+		return max(-ndotl, 0)
+	}
+	return max(ndotl+wrap, 0) / ((1 + wrap) * (1 + wrap))
+}
+
+// subEvalCos returns the light the subsurface lobe scatters toward the viewer per unit radiance arriving from l, cosine included, as the rasterizer adds it per light.
+func (s *surface) subEvalCos(n, l math3d.Vec3) math3d.Vec3 {
+	return s.ss.Scale(subsurfaceTerm(n.Dot(l), s.ssWrap) * invPi)
+}
+
+// sampleSub draws a direction from the subsurface lobe with density subsurfaceTerm / pi: cosine-weighted around -n for a thin surface, and for a solid one with its cosine to n spread over [-wrap, 1] in proportion to cosine + wrap.
+func (s *surface) sampleSub(n math3d.Vec3, u1, u2 float32) math3d.Vec3 {
+	if s.ssWrap < 0 {
+		return sampleCosineHemisphere(n.Scale(-1), u1, u2)
+	}
+	w := s.ssWrap
+	mu := (1+w)*float32(math.Sqrt(float64(max(u1, 0)))) - w
+	sinT := float32(math.Sqrt(float64(max(1-mu*mu, 0))))
+	phi := 2 * math.Pi * float64(u2)
+	t, b := orthonormalBasis(n)
+	return t.Scale(sinT * float32(math.Cos(phi))).Add(b.Scale(sinT * float32(math.Sin(phi)))).Add(n.Scale(mu)).Norm()
+}
+
+// evalCos returns all the light s sends toward v per unit radiance arriving from l, cosine included: the reflection lobes when l is above n and the face normal fn, and the subsurface lobe, through the back of a thin surface (l below n and fn) or around the terminator of a solid one.
+func (s *surface) evalCos(n, fn, v, l math3d.Vec3) math3d.Vec3 {
+	var f math3d.Vec3
+	ndotl, side := n.Dot(l), l.Dot(fn)
+	if ndotl > 0 && side > 0 {
+		f = s.evalReflect(n, v, l).Scale(ndotl)
+	}
+	if s.ssWrap >= 0 || (ndotl < 0 && side < 0) {
+		f = f.Add(s.subEvalCos(n, l))
+	}
+	return f
+}
+
+// pdf returns the solid-angle density with which sampleAll picks l.
+func (s *surface) pdf(n, v, l math3d.Vec3) float32 {
+	return s.pdfReflect(n, v, l) + s.pSub*subsurfaceTerm(n.Dot(l), s.ssWrap)*invPi
+}
+
+// sampleAll picks the subsurface lobe or a reflection lobe with u0 (already scaled to [0, pSub + pDiffuse + pSpec + pCoat)) and a direction from it with u1 and u2. It reports whether the lobe was a diffuse one.
+func (s *surface) sampleAll(n, v math3d.Vec3, u0, u1, u2 float32) (math3d.Vec3, bool) {
+	if u0 < s.pSub {
+		return s.sampleSub(n, u1, u2), true
+	}
+	return s.sampleReflect(n, v, u0-s.pSub, u1, u2)
+}
+
+// scatterSub samples the direction a path leaves a surface with a subsurface lobe in, given u0 already scaled as sampleAll takes it: reflected above the surface, or below it through a thin surface's back or past a solid one's terminator. Every lobe that could have drawn the direction weighs it, since a solid surface's subsurface lobe overlaps the reflection lobes. It returns the ray, its throughput weight with occlusion applied, its density and whether the lobe was diffuse; it reports false when nothing scatters that way.
+func (s *surface) scatterSub(pos, n, fn, v math3d.Vec3, occlusion, u0, u1, u2 float32) (Ray, math3d.Vec3, float32, bool, bool) {
+	l, diffuse := s.sampleAll(n, v, u0, u1, u2)
+	f := s.evalCos(n, fn, v, l)
+	pdf := s.pdf(n, v, l)
+	if f == (math3d.Vec3{}) || !(pdf > 0) {
+		return Ray{}, math3d.Vec3{}, 0, false, false
+	}
+	return Ray{Origin: offsetToward(pos, fn, l), Dir: l}, f.Scale(occlusion / pdf), pdf, diffuse, true
+}
+
+// offsetToward returns pos moved off the surface with face normal fn to the side direction l leaves on.
+func offsetToward(pos, fn, l math3d.Vec3) math3d.Vec3 {
+	if l.Dot(fn) < 0 {
+		return pos.Sub(fn.Scale(rayNormalBias))
+	}
+	return pos.Add(fn.Scale(rayNormalBias))
 }
 
 // evalReflect returns render3d.EvaluatePBR for n, v and l: the diffuse, GGX specular and clearcoat reflection the rasterizer shades a light with, before radiance and n.l.

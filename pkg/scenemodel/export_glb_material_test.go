@@ -130,7 +130,7 @@ func TestExportGLBReportsDroppedMaterialProperties(t *testing.T) {
 		{"anisotropy", with(func(m *scenemodel.Material) { m.Anisotropy.Strength = 0.8 }), "anisotropy"},
 		{"subsurface", with(func(m *scenemodel.Material) {
 			m.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 0.3, 0.2}, Radius: 0.05}
-		}), "subsurface"},
+		}), ""},
 		{"thin_subsurface", with(func(m *scenemodel.Material) {
 			m.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 0.3, 0.2}}
 		}), ""},
@@ -172,7 +172,7 @@ func TestExportGLBReportsDroppedMaterialProperties(t *testing.T) {
 	}
 }
 
-// TestExportGLBSheenAndSubsurfaceRoundTrip exports material files with sheen, a thin subsurface and a solid one, checks that sheen and the thin subsurface are written as KHR_materials_sheen and KHR_materials_diffuse_transmission and rebuild unchanged, and that the solid subsurface is reported as a dropped material property.
+// TestExportGLBSheenAndSubsurfaceRoundTrip exports material files with sheen, a thin subsurface and a solid one, checks that they are written as KHR_materials_sheen, KHR_materials_diffuse_transmission and, for the solid one, KHR_materials_volume, and that all three rebuild unchanged.
 func TestExportGLBSheenAndSubsurfaceRoundTrip(t *testing.T) {
 	doc, err := sceneformat.Parse([]byte(`version: 4
 layers:
@@ -205,16 +205,15 @@ layers:
 
 	var report scenemodel.ExportReport
 	data := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
-	want := []scenemodel.ExportSkipped{{Kind: "material_property", Target: "materials/wax.material.yaml", Detail: "subsurface"}}
-	if !slices.Equal(report.Skipped, want) {
-		t.Fatalf("skipped = %+v, want %+v", report.Skipped, want)
+	if len(report.Skipped) != 0 {
+		t.Fatalf("skipped = %+v, want none", report.Skipped)
 	}
 
 	loaded, err := gltf.Load(data, nil)
 	if err != nil {
 		t.Fatalf("gltf.Load: %v", err)
 	}
-	for _, ext := range []string{"KHR_materials_sheen", "KHR_materials_diffuse_transmission"} {
+	for _, ext := range []string{"KHR_materials_sheen", "KHR_materials_diffuse_transmission", "KHR_materials_volume"} {
 		if !slices.Contains(loaded.ExtensionsUsed, ext) {
 			t.Fatalf("extensionsUsed = %v, want %s", loaded.ExtensionsUsed, ext)
 		}
@@ -226,11 +225,11 @@ layers:
 	if m := byName["materials/velvet.material.yaml"]; m.Sheen == nil || m.DiffuseTransmission != nil {
 		t.Fatalf("velvet sheen = %+v, diffuse transmission = %+v, want only sheen", m.Sheen, m.DiffuseTransmission)
 	}
-	if m := byName["materials/leaf.material.yaml"]; m.DiffuseTransmission == nil || m.Sheen != nil {
-		t.Fatalf("leaf diffuse transmission = %+v, sheen = %+v, want only diffuse transmission", m.DiffuseTransmission, m.Sheen)
+	if m := byName["materials/leaf.material.yaml"]; m.DiffuseTransmission == nil || m.Sheen != nil || m.Volume != nil {
+		t.Fatalf("leaf diffuse transmission = %+v, sheen = %+v, volume = %+v, want only diffuse transmission", m.DiffuseTransmission, m.Sheen, m.Volume)
 	}
-	if m := byName["materials/wax.material.yaml"]; len(m.Extensions) != 0 {
-		t.Fatalf("wax extensions = %v, want none", m.Extensions)
+	if m := byName["materials/wax.material.yaml"]; m.DiffuseTransmission == nil || m.Volume == nil || m.Volume.ThicknessFactor != 0.03 || m.Volume.AttenuationDistance != 0.03 {
+		t.Fatalf("wax diffuse transmission = %+v, volume = %+v, want both with thickness and attenuation distance 0.03", m.DiffuseTransmission, m.Volume)
 	}
 
 	rtDoc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "m", Model: "m.glb"}}}}}
@@ -254,7 +253,7 @@ layers:
 		}
 		return true
 	}
-	for _, id := range []string{"velvet", "leaf"} {
+	for _, id := range []string{"velvet", "leaf", "wax"} {
 		s, g := src[id], got[id]
 		if !near3(g.Sheen.Color, s.Sheen.Color) || math.Abs(float64(g.Sheen.Roughness-s.Sheen.Roughness)) > 1e-6 {
 			t.Fatalf("%s rebuilt sheen %+v, want %+v", id, g.Sheen, s.Sheen)
@@ -262,9 +261,6 @@ layers:
 		if !near3(g.Subsurface.Color, s.Subsurface.Color) || math.Abs(float64(g.Subsurface.Amount-s.Subsurface.Amount)) > 1e-6 || g.Subsurface.Radius != s.Subsurface.Radius {
 			t.Fatalf("%s rebuilt subsurface %+v, want %+v", id, g.Subsurface, s.Subsurface)
 		}
-	}
-	if got["wax"].Subsurface != (render3d.SubsurfaceFeature{}) {
-		t.Fatalf("wax rebuilt subsurface %+v, want none", got["wax"].Subsurface)
 	}
 }
 
