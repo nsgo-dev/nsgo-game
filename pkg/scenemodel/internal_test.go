@@ -429,7 +429,8 @@ layers:
 		t.Fatal("mixed scene unexpectedly compiled colored or normal-mapped feature pipelines")
 	}
 
-	// Verify toonPipelineBit and featurePipelineBit are distinct and every feature shader variant (including normal-mapped) compiles within the 64 KiB WGSL source limit. The limit is https://github.com/nsgo-dev/nsgo/issues/3308; drop this size check with the stripping workaround once it is fixed.
+	// Verify toonPipelineBit and featurePipelineBit are distinct and every feature shader variant (including normal-mapped) compiles with its comments kept.
+	const featureShaderComment = "// Sample and compute screen-space derivatives in uniform control flow"
 	if featurePipelineBit == toonPipelineBit || featurePipelineBit&toonPipelineBit != 0 {
 		t.Fatalf("featurePipelineBit (%d) collides with toonPipelineBit (%d)", featurePipelineBit, toonPipelineBit)
 	}
@@ -449,8 +450,8 @@ layers:
 		{"fallback_colored_linear", true, true, true},
 	} {
 		src, _ := featureLitShader(tc.fallback, tc.linear, tc.colored)
-		if len(src) >= 65536 {
-			t.Errorf("%s feature shader source is %d bytes, want < 65536", tc.name, len(src))
+		if !strings.Contains(src, featureShaderComment) {
+			t.Errorf("%s feature shader dropped its comments", tc.name)
 		}
 		if _, err := gpu.CompileWGSL(src); err != nil {
 			t.Errorf("%s feature shader failed to compile: %v", tc.name, err)
@@ -460,8 +461,8 @@ layers:
 			t.Errorf("%s normalMappedFeaturesWGSL: %v", tc.name, err)
 			continue
 		}
-		if len(nmSrc) >= 65536 {
-			t.Errorf("%s normal-mapped feature shader source is %d bytes, want < 65536", tc.name, len(nmSrc))
+		if !strings.Contains(nmSrc, featureShaderComment) {
+			t.Errorf("%s normal-mapped feature shader dropped its comments", tc.name)
 		}
 		if _, err := gpu.CompileWGSL(nmSrc); err != nil {
 			t.Errorf("%s normal-mapped feature shader failed to compile: %v", tc.name, err)
