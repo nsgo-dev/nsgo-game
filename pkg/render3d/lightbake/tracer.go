@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
 
-// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) times the base color, its emission and its alpha, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat and transmission, as render3d.EvaluatePBR does, and also reads the fields documented as RenderCamera only.
+// Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) times the base color, its emission and its alpha, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat, transmission, sheen and subsurface, as render3d.EvaluatePBR and render3d.ShadePoint do, and also reads the fields documented as RenderCamera only.
 type Material struct {
 	// BaseColor is the linear RGB base color multiplier.
 	BaseColor math3d.Vec3
@@ -25,6 +25,10 @@ type Material struct {
 	Transmission float32
 	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5).
 	IOR float32
+	// Sheen is the Charlie sheen layer render3d.EvaluatePBR adds over the base; a zero Color disables it. RenderCamera samples it with the diffuse lobe. RenderCamera only.
+	Sheen render3d.SheenFeature
+	// Subsurface is the share of the diffuse light that scatters under the surface and comes back tinted, a zero Amount disabling it. RenderCamera traces it as a lobe of its own with the rasterizer's per-light weight: a thin surface (Radius 0) transmits it diffusely to its other side, and a solid one spreads it around the terminator by the rasterizer's wrap, so light from just below the surface reaches it where shadow rays toward that light are not blocked, which the solid mesh itself usually blocks. RenderCamera only.
+	Subsurface render3d.SubsurfaceFeature
 	// Emissive is the linear RGB emitted radiance of the surface.
 	Emissive math3d.Vec3
 	// BaseColorTexture is an optional sRGB albedo image sampled at UV0.

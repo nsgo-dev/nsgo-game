@@ -36,8 +36,11 @@ type microsurface struct {
 	base math3d.Vec3
 }
 
-// newMicrosurface builds the microsurface of material m with base color base, unperturbed normal ng, face normal fn and normal-mapped normal wp, seen from v. It reports false when wp is within float precision of ng, more than acos(minMicrosurfaceCos) away from it, or v does not see the front of ng.
+// newMicrosurface builds the microsurface of material m with base color base, unperturbed normal ng, face normal fn and normal-mapped normal wp, seen from v. It reports false when wp is within float precision of ng, more than acos(minMicrosurfaceCos) away from it, or v does not see the front of ng, and for a material with sheen or subsurface, whose lobes it does not split between the facets, so the caller shades it with the bent normal.
 func newMicrosurface(m *Material, base, ng, fn, wp, v math3d.Vec3) (microsurface, bool) {
+	if m.Sheen.Color != [3]float32{} || m.Subsurface.Amount > 0 {
+		return microsurface{}, false
+	}
 	cosP := wp.Dot(ng)
 	if !(cosP > minMicrosurfaceCos) || !(v.Dot(ng) > 0) {
 		return microsurface{}, false
