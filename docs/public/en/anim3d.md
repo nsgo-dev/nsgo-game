@@ -41,6 +41,8 @@ To feed glTF clips into `StateMachine`, `BlendSpace1D`, `BlendSpace2D`, `LayerSt
 
 The first override layer of a graph uses the model bind pose for unkeyed joints, so a face-only state preserves skeletal offsets.
 
+Graphs bound to a glTF model sample STEP and CUBICSPLINE joint channels with the Player interpolator. Standalone `ClipFromGLTF` still extracts editable keys with linear translation and scale and spherical rotation interpolation.
+
 `Pose.Morphs[node].Weights` exposes shape values in glTF target order. Clip sampling retains STEP, LINEAR and CUBICSPLINE interpolation for weights. A missing channel contributes the node or mesh default in a state transition, while a layer with no channel leaves the underlying expression untouched. Masks use the mesh node's index. When applying a new graph pose to a model, restore defaults on nodes that leave the sparse map.
 
 ## Clips, state machines, and blend spaces

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
 
@@ -96,6 +97,7 @@ type Clip struct {
 	Tracks     []JointTrack
 	Events     []ClipEvent
 	morphs     []morphTrack
+	curves     map[int][]gltf.AnimationChannel
 	rest       []math3d.Transform
 }
 
@@ -171,7 +173,7 @@ func (c *Clip) sampleClamped(t time.Duration) Pose {
 		if tr.JointIndex < 0 || tr.JointIndex >= n {
 			continue
 		}
-		pose.Joints[tr.JointIndex] = sampleTrack(tr, t)
+		pose.Joints[tr.JointIndex] = c.sampleTrack(tr, t)
 	}
 	c.sampleMorphs(&pose, float32(t.Seconds()))
 	return pose
@@ -201,13 +203,13 @@ func (c *Clip) sampleJointClamped(jointIndex int, t time.Duration) math3d.Transf
 	}
 	for _, tr := range c.Tracks {
 		if tr.JointIndex == jointIndex {
-			return sampleTrack(tr, t)
+			return c.sampleTrack(tr, t)
 		}
 	}
 	return math3d.TransformIdentity()
 }
 
-func sampleTrack(tr JointTrack, t time.Duration) math3d.Transform {
+func (c *Clip) sampleTrack(tr JointTrack, t time.Duration) math3d.Transform {
 	out := math3d.TransformIdentity()
 	if len(tr.Translations) > 0 {
 		out.Pos = sampleVec3Track(tr.Translations, t)
@@ -217,6 +219,11 @@ func sampleTrack(tr JointTrack, t time.Duration) math3d.Transform {
 	}
 	if len(tr.Scales) > 0 {
 		out.Scale = sampleVec3Track(tr.Scales, t)
+	}
+	curves := c.curves[tr.JointIndex]
+	for i := range curves {
+		cursor := 0
+		applyChannelSample(&curves[i], t.Seconds(), &cursor, &out, nil, nil)
 	}
 	return out
 }

@@ -197,7 +197,7 @@ func buildGraph(ag *resource.AnimGraph, doc *gltf.Document, lib *Library) (*Grap
 
 	clipsByName := make(map[string]*Clip, len(doc.Animations))
 	for i := range doc.Animations {
-		c, err := ClipFromGLTF(doc, i)
+		c, err := clipFromGLTF(doc, i, true)
 		if err != nil {
 			return nil, err
 		}

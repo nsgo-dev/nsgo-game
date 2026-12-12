@@ -1056,3 +1056,51 @@ modifiers:
 		})
 	}
 }
+
+func TestGraphJointCurvesMatchPlayer(t *testing.T) {
+	doc := buildHeroGraphDoc()
+	keys := []float32{0, 1}
+	channels := []gltf.AnimationChannel{
+		{TargetNode: 1, Path: gltf.PathTranslation, Times: []float32{0, .5, 1}, Values: []float32{0, 0, 0, 2, 0, 0, 4, 0, 0}, Stride: 3, Interpolation: gltf.InterpolationStep},
+		{TargetNode: 1, Path: gltf.PathScale, Times: keys, Values: []float32{0, 0, 0, 1, 1, 1, 4, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0}, Stride: 3, Interpolation: gltf.InterpolationCubicSpline},
+		{TargetNode: 1, Path: gltf.PathRotation, Times: keys, Values: []float32{0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}, Stride: 4, Interpolation: gltf.InterpolationCubicSpline},
+	}
+	doc.Animations = []gltf.Animation{{Name: "Hold", Duration: 1, Channels: channels}}
+	g, err := anim3d.ParseGraph([]byte(`type: animgraph
+version: 1
+model: hero.glb
+root:
+  layers:
+    - name: body
+      machine:
+        entry: hold
+        states:
+          - {name: hold, clip: Hold, loop: false}
+`), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := anim3d.NewPlayer(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PlayByName("Hold"); err != nil {
+		t.Fatal(err)
+	}
+	p.SetLoop(false)
+	var last time.Duration
+	for _, ms := range []time.Duration{0, 250, 499, 500, 750, 1000} {
+		at := ms * time.Millisecond
+		p.Seek(at)
+		want := p.LocalTransform(1)
+		channels[0].Values[0] = 99
+		keys[1] = 2
+		got := g.Update(at - last).Joints[1]
+		channels[0].Values[0] = 0
+		keys[1] = 1
+		if !got.Pos.ApproxEqual(want.Pos, 1e-5) || !got.Rot.ApproxEqual(want.Rot, 1e-5) || !got.Scale.ApproxEqual(want.Scale, 1e-5) {
+			t.Errorf("at %v graph %+v, player %+v", at, got, want)
+		}
+		last = at
+	}
+}

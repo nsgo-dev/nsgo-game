@@ -42,6 +42,10 @@ var (
 // returned Clip; malformed "events" or "nsgo_events" entries return a
 // *loaderr.Error instead of being dropped. Loop defaults to false.
 func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
+	return clipFromGLTF(doc, animIndex, false)
+}
+
+func clipFromGLTF(doc *gltf.Document, animIndex int, preserveCurves bool) (*Clip, error) {
 	if doc == nil {
 		return nil, ErrNilDocument
 	}
@@ -60,6 +64,7 @@ func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 		return tr
 	}
 
+	var curves map[int][]gltf.AnimationChannel
 	var morphs []morphTrack
 	var maxSec float32 = anim.Duration
 	for ci := range anim.Channels {
@@ -81,6 +86,20 @@ func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 			keyMult = 3
 		}
 		if len(ch.Values) < n*keyMult*ch.Stride {
+			continue
+		}
+
+		// Graph clips are private snapshots. Public clips keep editable keyframes as their only source of joint values.
+		if preserveCurves && (isCubic || ch.Interpolation == gltf.InterpolationStep) &&
+			((ch.Path == gltf.PathRotation && ch.Stride == 4) || ((ch.Path == gltf.PathTranslation || ch.Path == gltf.PathScale) && ch.Stride == 3)) {
+			if curves == nil {
+				curves = make(map[int][]gltf.AnimationChannel)
+			}
+			getTrack(ch.TargetNode)
+			curve := *ch
+			curve.Times = slices.Clone(ch.Times)
+			curve.Values = slices.Clone(ch.Values)
+			curves[ch.TargetNode] = append(curves[ch.TargetNode], curve)
 			continue
 		}
 
@@ -170,6 +189,7 @@ func ClipFromGLTF(doc *gltf.Document, animIndex int) (*Clip, error) {
 		JointCount: len(doc.Nodes),
 		Tracks:     tracks,
 		morphs:     morphs,
+		curves:     curves,
 	}
 
 	if len(anim.Extras) > 0 {
