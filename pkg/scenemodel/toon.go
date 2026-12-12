@@ -226,18 +226,18 @@ fn sm_toon_quantize_band(ndl: f32, bands: f32, smoothness: f32) -> f32 {
 	return (k - 1.0 + sm_toon_smoothstep(k - w, k + w, x)) / (n - 1.0);
 }
 
+// sm_toon_shadow matches toonShadowStep.
+fn sm_toon_shadow(vis: f32, p: SmToonParams) -> f32 {
+	let w = 0.1 + 0.8 * p.smoothness;
+	return sm_toon_smoothstep(0.5 - w, 0.5 + w, clamp(vis, 0.0, 1.0));
+}
+
 // sm_toon_band matches toonBand: the band of the remapped N·L, capped by the shadow thresholded at half visibility, so a partly lit shadow-map texel never cuts a stripe into a band.
 fn sm_toon_band(ndl: f32, vis: f32, p: SmToonParams) -> f32 {
 	let n = max(p.bands, 2.0);
 	let c = 1.0 / n + (ndl - p.threshold) * ((n - 1.0) / n) / max(1.0 - p.threshold, 0.001);
 	let band = sm_toon_quantize_band(clamp(c, 0.0, 1.0), n, p.smoothness);
 	return min(band, sm_toon_shadow(vis, p));
-}
-
-// sm_toon_shadow matches toonShadowStep.
-fn sm_toon_shadow(vis: f32, p: SmToonParams) -> f32 {
-	let w = 0.1 + 0.8 * p.smoothness;
-	return sm_toon_smoothstep(0.5 - w, 0.5 + w, clamp(vis, 0.0, 1.0));
 }
 
 // sm_toon_tint matches toonTint: the share of a light's color a surface at band receives, key being true for the key light.
