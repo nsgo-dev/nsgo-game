@@ -260,6 +260,8 @@ type SoftWorld struct {
 
 	// SelfContact separates positive-radius particles unless they share a bilateral distance constraint. Disabled by default.
 	SelfContact bool
+	// SweptSelfContact enables particle self-contact along each substep trajectory, even when SelfContact is false.
+	SweptSelfContact bool
 
 	bodyHistory []rigidBodyPose3D
 }
@@ -927,7 +929,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 	}
 
 	var contacts softContacts
-	if sw.SelfContact {
+	if sw.SelfContact || sw.SweptSelfContact {
 		contacts.prepare(sw)
 	}
 	pos := make([]vec3d, len(sw.Particles))

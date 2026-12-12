@@ -495,3 +495,82 @@ func TestSelfContactWithWorld(t *testing.T) {
 		t.Fatalf("static and pair contacts at %g, %g", a, b)
 	}
 }
+
+func TestSweptSelfContact(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		steps          int
+		speed, y, want float32
+	}{
+		{"single", 1, 24, 0, -.02},
+		{"default steps", 8, 24, 0, -.02},
+		{"endpoint overlap", 1, 11, 0, -.02},
+		{"near miss", 1, 24, .021, .27},
+		{"long sweep", 1, 1e7, 0, -.02},
+		{"filtered", 1, 24, 0, .27},
+		{"discrete", 1, 24, 0, .27},
+		{"linked", 1, 24, 0, .27},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := physics3d.NewSoftWorld()
+			w.Gravity = physics3d.Vec3{}
+			w.Damping = 0
+			w.Substeps = tc.steps
+			w.SweptSelfContact = tc.name != "discrete"
+			w.SelfContact = true
+			w.AddParticle(physics3d.Particle{Radius: .01, Pinned: true, Layer: 1})
+			w.AddParticle(physics3d.Particle{Radius: .01, InvMass: 1, Pos: physics3d.Vec3{X: -.21, Y: tc.y}, Vel: physics3d.Vec3{X: tc.speed}})
+			switch tc.name {
+			case "filtered":
+				w.Particles[1].Mask = 2
+			case "linked":
+				w.AddDistance(1, 0, .21, 1e8)
+			}
+			w.Step(20 * time.Millisecond)
+			if got := w.Particles[1].Pos.X; !(math.Abs(float64(got-tc.want)) < 1e-5) || w.Particles[0].Pos.X != 0 {
+				t.Fatalf("got %g, want %g", got, tc.want)
+			}
+			if tc.want < 0 {
+				w.Step(20 * time.Millisecond)
+				if p := w.Particles[1]; math.Abs(float64(p.Pos.X-tc.want)) > 1e-5 || math.Abs(float64(p.Vel.X)) > 1e-4 {
+					t.Fatalf("lost contact on next frame: %+v", p)
+				}
+			}
+		})
+	}
+}
+
+func TestSweptMovingPair(t *testing.T) {
+	w := physics3d.NewSoftWorld()
+	w.Gravity = physics3d.Vec3{}
+	w.Damping = 0
+	w.Substeps = 1
+	w.SweptSelfContact = true
+	w.AddParticle(physics3d.Particle{Radius: .03, InvMass: 1, Pos: physics3d.Vec3{X: -.2}, Vel: physics3d.Vec3{X: 20, Y: 2}})
+	w.AddParticle(physics3d.Particle{Radius: .01, InvMass: 3, Pos: physics3d.Vec3{X: .2}, Vel: physics3d.Vec3{X: -20, Y: 2}})
+	w.Step(20 * time.Millisecond)
+	for i, want := range []float32{.09, .13} {
+		p := w.Particles[i].Pos
+		if !(math.Abs(float64(p.X-want)) < 1e-5 && math.Abs(float64(p.Y-.04)) < 1e-5) {
+			t.Fatalf("particle %d: %v", i, p)
+		}
+	}
+}
+
+func TestSweptGlancingContact(t *testing.T) {
+	w := physics3d.NewSoftWorld()
+	w.Gravity = physics3d.Vec3{}
+	w.Damping = 0
+	w.Substeps = 1
+	w.SweptSelfContact = true
+	w.AddParticle(physics3d.Particle{Radius: .05, InvMass: 1})
+	body := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: .01, Y: .01, Z: .01}}), physics3d.Vec3{}, 1)
+	w.AttachBody(0, &body, physics3d.Vec3{}, 0)
+	w.AddParticle(physics3d.Particle{Radius: .05, InvMass: 1, Pos: physics3d.Vec3{X: -.2, Y: .06}, Vel: physics3d.Vec3{X: 20}})
+	w.Step(20 * time.Millisecond)
+	// Entry at (-.08,.06) has normal (-.8,.6) and tangent (.6,.8).
+	p := w.Particles[1].Pos
+	if w.Particles[0].Pos != (physics3d.Vec3{}) || math.Abs(float64(-.8*p.X+.6*p.Y-.1)) > 1e-5 || math.Abs(float64(.6*p.X+.8*p.Y-.168)) > 1e-5 {
+		t.Fatalf("glancing contact: %v", w.Particles)
+	}
+}

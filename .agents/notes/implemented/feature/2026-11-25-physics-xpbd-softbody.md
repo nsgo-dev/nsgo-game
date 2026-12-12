@@ -22,6 +22,8 @@ The 3D solver optionally separates positive-radius particle pairs before world c
 
 An all-pairs pass makes stable ordering simple but scans even distant particles on every iteration. A grid with a cell width of the largest particle diameter visits nearby candidates in insertion order. It uses no map iteration to order corrections.
 
+Swept self-contact instead sorts one swept box per particle by its minimum X and particle index. This bounds storage even when a fast fold crosses many grid cells. Overlapping boxes can still require quadratic work in dense folds. A relative sphere sweep sets the entry plane for each candidate, so the mass-weighted projection preserves tangential motion. The mode is opt-in because the extra work and the earlier contact response change existing simulations. Neither mode tests the interiors of triangles.
+
 ### Embed soft bodies directly inside `RigidWorld.Step` and `physics3d.World.Step`
 
 Running XPBD substeps inside the rigid-body world's own `Step` loop would let rigid bodies and particles share a single unified substep timeline without pose history interpolation. It was rejected because it would couple soft-body state into the existing `RigidWorld` and `World` structs, conflict with concurrent rigid-body shape and joint work, and force callers who only use kinematic `World` + `TileGrid` in 2D to allocate a `RigidWorld`.

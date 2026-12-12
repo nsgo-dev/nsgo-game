@@ -329,6 +329,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 
 		sw := physics3d.NewSoftWorld()
 		sw.SelfContact = cfg.SelfContact
+		sw.SweptSelfContact = cfg.SweptSelfContact
 		sw.World = w
 		sw.Substeps = cfg.Substeps
 		sw.Iterations = cfg.Iterations

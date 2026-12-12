@@ -1,12 +1,17 @@
 package physics3d
 
-import "math"
+import (
+	"cmp"
+	"math"
+	"slices"
+)
 
 type softCell struct{ x, y, z int64 }
 
 // Rebuild topology once per Step because callers can edit Distances and radii directly.
 type softContacts struct {
 	diameter  float64
+	bounds    []softSweep
 	heads     map[softCell]int
 	next      []int
 	neighbors map[[2]int]struct{}
@@ -22,8 +27,12 @@ func (c *softContacts) prepare(sw *SoftWorld) {
 	if c.diameter == 0 {
 		return
 	}
-	c.heads = make(map[softCell]int, len(sw.Particles))
-	c.next = make([]int, len(sw.Particles))
+	if sw.SweptSelfContact {
+		c.bounds = make([]softSweep, 0, len(sw.Particles))
+	} else {
+		c.heads = make(map[softCell]int, len(sw.Particles))
+		c.next = make([]int, len(sw.Particles))
+	}
 	c.neighbors = make(map[[2]int]struct{}, len(sw.Distances))
 	for _, d := range sw.Distances {
 		if !d.MaxOnly {
@@ -34,6 +43,10 @@ func (c *softContacts) prepare(sw *SoftWorld) {
 
 // Insert in particle order and visit only earlier indices. One-based linked lists keep map iteration and bucket allocations out of the solver.
 func (c *softContacts) solve(sw *SoftWorld, pos, prev []vec3d, rigid []int) {
+	if sw.SweptSelfContact {
+		c.sweep(sw, pos, prev, rigid)
+		return
+	}
 	clear(c.heads)
 	cell := func(x float64) int64 { return int64(math.Floor(x / c.diameter)) }
 	for i, p := range pos {
@@ -67,7 +80,12 @@ func (c *softContacts) separate(sw *SoftWorld, pos, prev []vec3d, rigid []int, i
 	delta := pos[i].sub(pos[j])
 	r := float64(a.Radius) + float64(b.Radius)
 	d2 := delta.lenSq()
-	if d2 >= r*r {
+	var normal vec3d
+	swept := false
+	if sw.SweptSelfContact {
+		normal, swept = impactNormal(prev[i].sub(prev[j]), delta, r)
+	}
+	if !swept && d2 >= r*r {
 		return
 	}
 	if _, neighbor := c.neighbors[[2]int{j, i}]; neighbor || !canCollideMasks(a.Layer, a.Mask, b.Layer, b.Mask) {
@@ -81,11 +99,18 @@ func (c *softContacts) separate(sw *SoftWorld, pos, prev []vec3d, rigid []int, i
 		return
 	}
 	length := math.Sqrt(d2)
-	normal := vec3d{x: 1}
-	if length > 0 {
+	if swept {
+		// Project only the remaining inward motion onto the entry plane. Tangential travel is unconstrained.
+		length = delta.dot(normal)
+		if length >= r {
+			return
+		}
+	} else if length > 0 {
 		normal = delta.scale(1 / length)
 	} else if prior := prev[i].sub(prev[j]); prior.lenSq() > 0 {
 		normal = prior.scale(1 / prior.len())
+	} else {
+		normal = vec3d{x: 1}
 	}
 	// Move the previous pose by the pre-existing penetration only. This stops closing motion without launching initially overlapping particles.
 	if prior := prev[i].sub(prev[j]).dot(normal); prior < r {
@@ -96,4 +121,72 @@ func (c *softContacts) separate(sw *SoftWorld, pos, prev []vec3d, rigid []int, i
 	correction := normal.scale((r - length) / (wa + wb))
 	pos[i] = pos[i].add(correction.scale(wa))
 	pos[j] = pos[j].sub(correction.scale(wb))
+}
+
+// Swept boxes cost one entry per particle even when a single step crosses millions of grid cells.
+type softSweep struct {
+	index  int
+	lo, hi vec3d
+}
+
+func (c *softContacts) sweep(sw *SoftWorld, pos, prev []vec3d, rigid []int) {
+	c.bounds = c.bounds[:0]
+	for i, b := range pos {
+		r := float64(sw.Particles[i].Radius)
+		if !(r > 0) || math.IsInf(r, 0) {
+			continue
+		}
+		a := prev[i]
+		c.bounds = append(c.bounds, softSweep{i, vec3d{min(a.x, b.x) - r, min(a.y, b.y) - r, min(a.z, b.z) - r}, vec3d{max(a.x, b.x) + r, max(a.y, b.y) + r, max(a.z, b.z) + r}})
+	}
+	slices.SortFunc(c.bounds, func(a, b softSweep) int {
+		if v := cmp.Compare(a.lo.x, b.lo.x); v != 0 {
+			return v
+		}
+		return cmp.Compare(a.index, b.index)
+	})
+	for k, a := range c.bounds {
+		for _, b := range c.bounds[k+1:] {
+			if b.lo.x > a.hi.x {
+				break
+			}
+			if b.lo.y > a.hi.y || a.lo.y > b.hi.y || b.lo.z > a.hi.z || a.lo.z > b.hi.z {
+				continue
+			}
+			i, j := max(a.index, b.index), min(a.index, b.index)
+			wa := sw.Particles[i].effectiveInvMass()
+			if rigid[i] >= 0 {
+				wa = 0
+			}
+			c.separate(sw, pos, prev, rigid, i, j, wa)
+		}
+	}
+}
+
+// The relative trajectory enters a sphere of radius r at the smaller quadratic root. Use the conjugate form to retain precision near an existing contact.
+func impactNormal(start, end vec3d, r float64) (vec3d, bool) {
+	v := end.sub(start)
+	approach := -start.dot(v)
+	gap := start.lenSq() - r*r
+	if approach <= 0 {
+		return vec3d{}, false
+	}
+	// Preserve the original side when a closing pair starts slightly inside the contact shell.
+	if gap < 0 {
+		return start.scale(1 / start.len()), true
+	}
+	// The cross product avoids subtracting two large, nearly equal terms on long paths.
+	disc := r*r*v.lenSq() - start.cross(v).lenSq()
+	if disc <= 0 {
+		return vec3d{}, false
+	}
+	t := gap / (approach + math.Sqrt(disc))
+	if t > 1 {
+		return vec3d{}, false
+	}
+	hit := start.add(v.scale(t))
+	if hit.lenSq() == 0 {
+		return vec3d{}, false
+	}
+	return hit.scale(1 / hit.len()), true
 }

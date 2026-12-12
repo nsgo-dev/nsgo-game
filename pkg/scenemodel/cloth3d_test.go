@@ -667,14 +667,22 @@ func TestCloth3DZeroFrictionAndBendComplianceHonored(t *testing.T) {
 }
 
 func TestClothSelfContactSeek(t *testing.T) {
-	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "sheet", Components: map[string]any{sceneformat.Cloth3DComponentName: map[string]any{"cols": 4, "rows": 4, "selfContact": true}}}}}}}
+	for _, mode := range []string{"selfContact", "sweptSelfContact"} {
+		t.Run(mode, func(t *testing.T) {
+			testClothContactSeek(t, mode)
+		})
+	}
+}
+
+func testClothContactSeek(t *testing.T, mode string) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "sheet", Components: map[string]any{sceneformat.Cloth3DComponentName: map[string]any{"cols": 4, "rows": 4, mode: true}}}}}}}
 	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c := built.Cloths["sheet"]
-	if !c.SoftWorld.SelfContact {
-		t.Fatal("selfContact not propagated")
+	if c.SoftWorld.SelfContact != (mode == "selfContact") || c.SoftWorld.SweptSelfContact != (mode == "sweptSelfContact") {
+		t.Fatal("unexpected contact mode")
 	}
 	c.SimulateTo(time.Second / 4)
 	want := append([]physics3d.Particle(nil), c.SoftWorld.Particles...)
