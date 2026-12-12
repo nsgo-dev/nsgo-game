@@ -258,6 +258,9 @@ type SoftWorld struct {
 	Substeps   int
 	Iterations int
 
+	// SelfContact separates positive-radius particles unless they share a bilateral distance constraint. Disabled by default.
+	SelfContact bool
+
 	bodyHistory []rigidBodyPose3D
 }
 
@@ -923,6 +926,10 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 		dampFactor = 1.0 / (1.0 + float64(sw.Damping)*h)
 	}
 
+	var contacts softContacts
+	if sw.SelfContact {
+		contacts.prepare(sw)
+	}
 	pos := make([]vec3d, len(sw.Particles))
 	prev := make([]vec3d, len(sw.Particles))
 	vel := make([]vec3d, len(sw.Particles))
@@ -1038,6 +1045,10 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			}
 
 			syncRigidAttached()
+
+			if contacts.diameter > 0 {
+				contacts.solve(sw, pos, prev, rigidAttachForParticle)
+			}
 
 			// Resolve collisions against 3D world bodies, triangle meshes, and heightfields.
 			if sw.World != nil {

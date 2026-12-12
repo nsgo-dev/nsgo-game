@@ -337,6 +337,7 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `cols`、`rows` | `8` | 沿 X 与 Z 的四边形细分数（`1..128`；生成 `(cols+1) × (rows+1)` 个粒子）。 |
 | `mass` | `1.0` | 布料总质量，单位千克（`> 0`）。 |
 | `particleRadius` | `0.04` | 粒子碰撞半径，单位米（`> 0`）。 |
+| `selfContact` | `false` | 分离同一块布料上不相邻的粒子。让粒子直径接近网格间距可以减少空隙。 |
 | `stretchCompliance` | `0.0` | 结构与剪切距离约束的柔度（`>= 0`）。 |
 | `bendCompliance` | `0.01` | 二面角弯曲约束的柔度，单位为每条折边 `1 / (N·m)`（`>= 0`，与 `physics3d.ClothConfig.BendCompliance` 一致；较小值表现为硬纸板，柔软织物可使用 `50`–`500` 或设置 `disableBending: true`）。 |
 | `disableBending` | `false` | 为 `true` 时省略二面角弯曲约束。 |

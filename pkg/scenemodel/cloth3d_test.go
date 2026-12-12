@@ -665,3 +665,28 @@ func TestCloth3DZeroFrictionAndBendComplianceHonored(t *testing.T) {
 	}
 	_ = math3d.Vec3Zero()
 }
+
+func TestClothSelfContactSeek(t *testing.T) {
+	doc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{{ID: "sheet", Components: map[string]any{sceneformat.Cloth3DComponentName: map[string]any{"cols": 4, "rows": 4, "selfContact": true}}}}}}}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := built.Cloths["sheet"]
+	if !c.SoftWorld.SelfContact {
+		t.Fatal("selfContact not propagated")
+	}
+	c.SimulateTo(time.Second / 4)
+	want := append([]physics3d.Particle(nil), c.SoftWorld.Particles...)
+	c.SimulateTo(time.Second / 2)
+	c.SimulateTo(time.Second / 4)
+	for i, p := range c.SoftWorld.Particles {
+		if p != want[i] {
+			t.Fatalf("rewind mismatch at particle %d", i)
+		}
+	}
+	c.Reset()
+	if c.Steps() != 0 {
+		t.Fatal("reset retained steps")
+	}
+}

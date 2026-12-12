@@ -328,6 +328,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		b.built.AddCSGCollidersToWorld(w)
 
 		sw := physics3d.NewSoftWorld()
+		sw.SelfContact = cfg.SelfContact
 		sw.World = w
 		sw.Substeps = cfg.Substeps
 		sw.Iterations = cfg.Iterations

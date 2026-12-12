@@ -16,7 +16,11 @@ Both `packages/game/physics` and `packages/game/physics3d` add a self-contained,
 - **World collisions and layer filtering**: Particles resolve collisions inside every solver iteration against 2D `World.Bodies`, `RigidWorld.Bodies` (including rotated boxes), and `TileGrid` (`TileSolid` and `TileOneWay`), and 3D `World.Bodies()`, `TriMeshCollider`, and `HeightfieldCollider`, skipping the rigid body a particle is attached to and honoring `LayerMask` filtering throughout.
 - **Release-safe debug drawing**: `DrawSoftWorld` is split by `//go:build !release` and `//go:build release` build tags matching the existing `debugdraw*.go` pattern, so release builds compile it to a zero-cost no-op.
 
+The 3D solver optionally separates positive-radius particle pairs before world contacts. Cloth stretch and shear constraints already describe adjacent vertices, so the filter reads bilateral edges on each step. This preserves the rest spacing without a second topology to keep in sync. The solver offsets both positions for pre-existing penetration to avoid turning a startup overlap into a launch velocity.
+
 ## Alternatives considered
+
+An all-pairs pass makes stable ordering simple but scans even distant particles on every iteration. A grid with a cell width of the largest particle diameter visits nearby candidates in insertion order. It uses no map iteration to order corrections.
 
 ### Embed soft bodies directly inside `RigidWorld.Step` and `physics3d.World.Step`
 
@@ -33,4 +37,4 @@ The `arccos` formulation is shorter to write, but its gradient divides by `sqrt(
 ## Consequences
 
 - **Benefits**: Games get pure-Go, zero-cgo, bit-deterministic 2D and 3D ropes, cloth, and soft bodies with two-way rigid coupling, world/tile/mesh/heightfield collisions, and layer filtering across all NSGo targets (macOS, Windows, Linux, Android, Web/WASM) while keeping `game/physics` strictly free of Experimental imports.
-- **Costs**: Callers using two-way rigid coupling must call `SoftWorld.Step(dt)` after `RigidWorld.Step(dt)` / `World.Step(dt)` on the fixed loop so attached rigid poses stay synchronized, and `SoftWorld` keeps a small per-attached-body pose slice (`bodyHistory`) to interpolate across substeps. Particle-to-particle self-collision is not included in this initial solver.
+- **Costs**: Callers using two-way rigid coupling must call `SoftWorld.Step(dt)` after `RigidWorld.Step(dt)` / `World.Step(dt)` on the fixed loop so attached rigid poses stay synchronized, and `SoftWorld` keeps a small per-attached-body pose slice (`bodyHistory`) to interpolate across substeps. The optional 3D self-contact grid adds work on each solver iteration and can degenerate to a quadratic search for a tightly packed cell. Particle gaps still allow triangle crossings.
