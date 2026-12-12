@@ -255,6 +255,26 @@ type OutlineSettings struct {
 	Width float32 `yaml:"width"`
 	// Space selects "screen" (width in pixels at the render target's height, default when empty) or "world" (width in world units).
 	Space string `yaml:"space,omitempty"`
+	// WidthVertexChannel scales Width at each vertex by one channel of the mesh's vertex colors (a glTF model's COLOR_0): "r", "g", "b" or "a"; empty is none. Where it is 0 the surface draws no outline, which hides lines along seams and creases.
+	WidthVertexChannel string `yaml:"widthVertexChannel,omitempty"`
+	// WidthMap scales Width at each vertex by one channel of an image sampled at the vertex's texture coordinates.
+	WidthMap OutlineWidthMap `yaml:"widthMap,omitempty"`
+}
+
+// OutlineWidthMap names the image an outline's width is scaled by, such as MToon's outlineWidthMultiplyTexture.
+type OutlineWidthMap struct {
+	// Texture is the slash-separated path to the image, relative to the project root, read as linear data; empty is none.
+	Texture string `yaml:"texture,omitempty"`
+	// Channel is the image channel read: "r" (the default when empty), "g", "b" or "a".
+	Channel string `yaml:"channel,omitempty"`
+}
+
+// EffectiveChannel returns Channel, or "r" when it is empty.
+func (w OutlineWidthMap) EffectiveChannel() string {
+	if w.Channel == "" {
+		return "r"
+	}
+	return w.Channel
 }
 
 // EffectiveColor returns the parsed outline color, opaque black when Color is empty or invalid.
@@ -901,6 +921,16 @@ func validateOutline(o *OutlineSettings) error {
 	}
 	if o.Space != "" && !contains([]string{"screen", "world"}, o.Space) {
 		return loaderr.Errorf("outline.space", "set outline.space to screen or world", "resource: material outline space %q is unknown", o.Space)
+	}
+	channels := []string{"r", "g", "b", "a"}
+	if o.WidthVertexChannel != "" && !contains(channels, o.WidthVertexChannel) {
+		return loaderr.Errorf("outline.widthVertexChannel", "set outline.widthVertexChannel to r, g, b or a", "resource: material outline widthVertexChannel %q is unknown", o.WidthVertexChannel)
+	}
+	if o.WidthMap.Channel != "" && !contains(channels, o.WidthMap.Channel) {
+		return loaderr.Errorf("outline.widthMap.channel", "set outline.widthMap.channel to r, g, b or a", "resource: material outline widthMap channel %q is unknown", o.WidthMap.Channel)
+	}
+	if o.WidthMap.Channel != "" && o.WidthMap.Texture == "" {
+		return loaderr.Errorf("outline.widthMap.texture", "set outline.widthMap.texture to the image whose channel scales the outline width", "resource: material outline widthMap sets a channel without a texture")
 	}
 	return nil
 }

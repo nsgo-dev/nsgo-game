@@ -212,6 +212,8 @@ type Material struct {
 	OutlineWidth float32
 	// OutlineScreen extrudes outline vertices along their projected normal in clip space (width in pixels at the render target's height) instead of in world space.
 	OutlineScreen bool
+	// OutlineWidthSource scales OutlineWidth per vertex, so lines thin out at eyes, fingertips and hair tips and vanish along seams; the zero value scales nothing.
+	OutlineWidthSource OutlineWidthSource
 	// Shading selects how the surface is lit when it is not Unlit, has no custom Shader, and Renderer's shading is ShadingLit; the zero value is MaterialPBR. Renderer draws a MaterialToon part with cel shading unless it is transmissive, has a baked lightmap, or is a terrain foliage part, which keep PBR shading; a toon part draws without its normal map.
 	Shading MaterialShading
 	// Toon holds the cel-shading controls when Shading is MaterialToon.
@@ -232,6 +234,42 @@ type Material struct {
 	SubsurfaceTexture, SubsurfaceColorTexture *Texture
 	// ThicknessTexture is KHR_materials_volume's thicknessTexture, a linear image whose green channel scales the thickness of a solid Subsurface (Radius above 0), or nil for none: where it is 0 the surface shades as a thin one, as glTF reads a zero thickness.
 	ThicknessTexture *Texture
+}
+
+// ColorChannel names one channel of an RGBA color or texel.
+type ColorChannel uint8
+
+const (
+	// ColorChannelNone reads no channel.
+	ColorChannelNone ColorChannel = iota
+	ColorChannelR
+	ColorChannelG
+	ColorChannelB
+	ColorChannelA
+)
+
+// colorChannelFromName returns the channel a material file names "r", "g", "b" or "a", ColorChannelNone for anything else.
+func colorChannelFromName(s string) ColorChannel {
+	switch s {
+	case "r":
+		return ColorChannelR
+	case "g":
+		return ColorChannelG
+	case "b":
+		return ColorChannelB
+	case "a":
+		return ColorChannelA
+	}
+	return ColorChannelNone
+}
+
+// OutlineWidthSource says what scales a material's outline width at each vertex. Both factors multiply OutlineWidth in screen and world space alike, and a surface whose factor is 0 at all three corners of a triangle draws no outline there.
+type OutlineWidthSource struct {
+	// VertexChannel multiplies the width by that channel of the part's Part.VertexColors (a glTF model's COLOR_0), clamped to [0, 1]; a part without vertex colors keeps its full width.
+	VertexChannel ColorChannel
+	// Texture is a linear image whose TextureChannel multiplies the width, sampled in the outline's vertex stage at the UVs and UVTransform the base color texture uses, or nil for none. TextureChannel ColorChannelNone reads red.
+	Texture        *Texture
+	TextureChannel ColorChannel
 }
 
 // FeatureUniform returns the render3d.MaterialFeatureUniform carrying m's rim, backlight and anisotropy settings.
@@ -2173,7 +2211,7 @@ func (g *gltfObject) overlayMaterial(m Material, key materialKey) (Material, uin
 func overlayShading(m, over Material) Material {
 	m.Unlit = m.Unlit || over.Unlit
 	m.Shading, m.Toon = over.Shading, over.Toon
-	m.OutlineColor, m.OutlineWidth, m.OutlineScreen = over.OutlineColor, over.OutlineWidth, over.OutlineScreen
+	m.OutlineColor, m.OutlineWidth, m.OutlineScreen, m.OutlineWidthSource = over.OutlineColor, over.OutlineWidth, over.OutlineScreen, over.OutlineWidthSource
 	m.Rim = over.Rim
 	return m
 }
@@ -2891,7 +2929,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness and toon.specularStrands as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, and outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness and toon.specularStrands as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -2966,6 +3004,10 @@ func MaterialFromFile(rm *resource.Material) Material {
 		m.OutlineColor = math3d.Vec4{X: srgbToLinear(or), Y: srgbToLinear(og), Z: srgbToLinear(ob), W: float32(oa)}
 		m.OutlineWidth = rm.Outline.Width
 		m.OutlineScreen = rm.Outline.EffectiveSpace() == "screen"
+		m.OutlineWidthSource.VertexChannel = colorChannelFromName(rm.Outline.WidthVertexChannel)
+		if rm.Outline.WidthMap.Texture != "" {
+			m.OutlineWidthSource.TextureChannel = colorChannelFromName(rm.Outline.WidthMap.EffectiveChannel())
+		}
 	}
 	if rm.Shading == "toon" {
 		m.Shading = MaterialToon
@@ -3147,6 +3189,13 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 			return Material{}, fmt.Errorf("roughnessMap %q: %w", rm.RoughnessMap, err)
 		}
 		m.RoughnessTexture = tex
+	}
+	if rm.Outline != nil && rm.Outline.WidthMap.Texture != "" {
+		tex, err := b.fileTexture(rm.Outline.WidthMap.Texture, opts, mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("outline.widthMap %q: %w", rm.Outline.WidthMap.Texture, err)
+		}
+		m.OutlineWidthSource.Texture = tex
 	}
 	if rm.EmissiveMap != nil {
 		tex, err := b.fileTexture(rm.EmissiveMap.Texture, opts, mips, explicitFilter)

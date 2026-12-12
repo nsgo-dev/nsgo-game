@@ -80,6 +80,24 @@ outline:
 			wantSpace: "",
 			effSpace:  "screen",
 		},
+		{
+			name: "width_sources",
+			yaml: resource.SchemaComment + `
+type: material
+version: 1
+outline:
+  color: '#101018'
+  width: 2
+  widthVertexChannel: a
+  widthMap:
+    texture: textures/outline_width.png
+    channel: g
+`,
+			wantColor: "#101018",
+			wantWidth: 2,
+			wantSpace: "",
+			effSpace:  "screen",
+		},
 	}
 
 	for _, tc := range cases {
@@ -127,6 +145,9 @@ func TestMaterialOutlineValidationErrors(t *testing.T) {
 		{"width_inf", "outline:\n  width: .inf\n", "outline.width"},
 		{"bad_space", "outline:\n  color: '#101018'\n  width: 2\n  space: foo\n", "outline.space"},
 		{"bad_color", "outline:\n  color: not-a-color\n  width: 2\n", "outline.color"},
+		{"bad_width_vertex_channel", "outline:\n  width: 2\n  widthVertexChannel: alpha\n", "outline.widthVertexChannel"},
+		{"bad_width_map_channel", "outline:\n  width: 2\n  widthMap:\n    texture: w.png\n    channel: x\n", "outline.widthMap.channel"},
+		{"width_map_channel_without_texture", "outline:\n  width: 2\n  widthMap:\n    channel: g\n", "outline.widthMap.texture"},
 		{"outline_with_shader", "shader: shaders/custom.wgsl\noutline:\n  color: '#101018'\n  width: 2\n", "outline"},
 	}
 
@@ -146,4 +167,14 @@ func TestMaterialOutlineValidationErrors(t *testing.T) {
 			t.Fatal("expected unknown field inside outline to fail")
 		}
 	})
+}
+
+func TestMaterialOutlineWidthMapDefaultChannel(t *testing.T) {
+	m, err := resource.ParseAs[*resource.Material]([]byte("type: material\nversion: 1\noutline:\n  width: 2\n  widthMap:\n    texture: w.png\n"))
+	if err != nil {
+		t.Fatalf("ParseAs: %v", err)
+	}
+	if got := m.Outline.WidthMap.EffectiveChannel(); got != "r" {
+		t.Fatalf("EffectiveChannel() = %q, want r", got)
+	}
 }

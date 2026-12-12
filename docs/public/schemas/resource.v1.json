@@ -369,6 +369,33 @@
             "space": {
               "description": "Space selects \"screen\" (width in pixels at the render target's height, default when empty) or \"world\" (width in world units).",
               "type": "string"
+            },
+            "widthVertexChannel": {
+              "description": "WidthVertexChannel scales Width at each vertex by one channel of the mesh's vertex colors (a glTF model's COLOR_0): \"r\", \"g\", \"b\" or \"a\"; empty is none. Where it is 0 the surface draws no outline, which hides lines along seams and creases.",
+              "type": "string"
+            },
+            "widthMap": {
+              "description": "WidthMap scales Width at each vertex by one channel of an image sampled at the vertex's texture coordinates.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/OutlineWidthMap"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "OutlineWidthMap": {
+          "description": "OutlineWidthMap names the image an outline's width is scaled by, such as MToon's outlineWidthMultiplyTexture.",
+          "type": "object",
+          "properties": {
+            "texture": {
+              "description": "Texture is the slash-separated path to the image, relative to the project root, read as linear data; empty is none.",
+              "type": "string"
+            },
+            "channel": {
+              "description": "Channel is the image channel read: \"r\" (the default when empty), \"g\", \"b\" or \"a\".",
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -5080,6 +5107,33 @@
         },
         "space": {
           "description": "Space selects \"screen\" (width in pixels at the render target's height, default when empty) or \"world\" (width in world units).",
+          "type": "string"
+        },
+        "widthVertexChannel": {
+          "description": "WidthVertexChannel scales Width at each vertex by one channel of the mesh's vertex colors (a glTF model's COLOR_0): \"r\", \"g\", \"b\" or \"a\"; empty is none. Where it is 0 the surface draws no outline, which hides lines along seams and creases.",
+          "type": "string"
+        },
+        "widthMap": {
+          "description": "WidthMap scales Width at each vertex by one channel of an image sampled at the vertex's texture coordinates.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/OutlineWidthMap"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "OutlineWidthMap": {
+      "description": "OutlineWidthMap names the image an outline's width is scaled by, such as MToon's outlineWidthMultiplyTexture.",
+      "type": "object",
+      "properties": {
+        "texture": {
+          "description": "Texture is the slash-separated path to the image, relative to the project root, read as linear data; empty is none.",
+          "type": "string"
+        },
+        "channel": {
+          "description": "Channel is the image channel read: \"r\" (the default when empty), \"g\", \"b\" or \"a\".",
           "type": "string"
         }
       },

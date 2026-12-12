@@ -155,7 +155,7 @@ func (r *Renderer) poseSkinnedMesh(s *partSkinState, d *Drawable, mat *Material,
 		}
 		if om := sm.outlineGPU; om != nil && om.Valid() && (s.outlineDirty || om != s.outlineWritten) {
 			m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Indices: mesh.Indices}
-			if smoothed, err := render3d.SmoothOutlineNormals(m); err == nil {
+			if smoothed, err := smoothOutlineMesh(m, sm.outlineWeights); err == nil {
 				m = smoothed
 			}
 			s.verts = m.AppendVertexData(s.verts[:0])

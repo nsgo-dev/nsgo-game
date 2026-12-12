@@ -417,3 +417,29 @@ layers:
 		t.Fatalf("problem = %q, want scenes/bad.scene.yaml:%d containing %q", p, wantLine, "glTF skin")
 	}
 }
+
+func TestCheckOutlineWidthMap(t *testing.T) {
+	scene := []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: hair\n        mesh: sphere\n        material: materials/ink.material.yaml\n")
+	material := []byte("type: material\nversion: 1\noutline:\n  width: 2\n  widthMap:\n    texture: textures/outline_width.png\n    channel: g\n")
+	r, err := assetcheck.Check(fstest.MapFS{
+		"scenes/level.scene.yaml":     {Data: scene},
+		"materials/ink.material.yaml": {Data: material},
+		"textures/outline_width.png":  {Data: pngBytes(t, 4, 4)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.OK() {
+		t.Fatalf("unexpected problems:\n%s", problems(r))
+	}
+	r, err = assetcheck.Check(fstest.MapFS{
+		"scenes/level.scene.yaml":     {Data: scene},
+		"materials/ink.material.yaml": {Data: material},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := problems(r); !strings.Contains(got, "textures/outline_width.png") {
+		t.Fatalf("missing outline widthMap texture not reported:\n%s", got)
+	}
+}

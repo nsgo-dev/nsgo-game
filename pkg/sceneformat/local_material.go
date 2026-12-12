@@ -309,6 +309,9 @@ func mergeLocalOutline(local **resource.OutlineSettings, base, src *resource.Out
 		mergeLocalScalar(&(*local).Color, base.Color, src.Color)
 		mergeLocalScalar(&(*local).Width, base.Width, src.Width)
 		mergeLocalScalar(&(*local).Space, base.Space, src.Space)
+		mergeLocalScalar(&(*local).WidthVertexChannel, base.WidthVertexChannel, src.WidthVertexChannel)
+		mergeLocalScalar(&(*local).WidthMap.Texture, base.WidthMap.Texture, src.WidthMap.Texture)
+		mergeLocalScalar(&(*local).WidthMap.Channel, base.WidthMap.Channel, src.WidthMap.Channel)
 	}
 }
 
