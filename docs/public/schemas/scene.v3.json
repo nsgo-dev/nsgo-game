@@ -813,6 +813,16 @@
           "default": 0.01,
           "minimum": 0
         },
+        "selfContact": {
+          "description": "Separate non-neighbor cloth particles using particleRadius.",
+          "type": "boolean",
+          "default": false
+        },
+        "sweptSelfContact": {
+          "description": "Enable self-contact along particle paths within each substep.",
+          "type": "boolean",
+          "default": false
+        },
         "disableBending": {
           "description": "When true, omits dihedral bending constraints.",
           "type": "boolean",
