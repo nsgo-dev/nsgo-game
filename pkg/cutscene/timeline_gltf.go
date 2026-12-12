@@ -33,6 +33,12 @@ type gltfClipRuntime struct {
 	// retargeted is the clip a gltfSource clip plays, retargeted onto model's skeleton; player is nil then.
 	retargeted   *anim3d.Clip
 	touchedNodes []int
+	morphs       []gltfMorphBinding
+}
+
+type gltfMorphBinding struct {
+	node  int
+	state *morphDrawableState
 }
 
 type gltfAnimTrackRuntime struct {
@@ -100,7 +106,21 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 	anim := &model.Doc.Animations[animIdx]
 	seenNode := make(map[int]bool)
 	var touched []int
+	var morphs []gltfMorphBinding
 	for _, ch := range anim.Channels {
+		if ni := ch.TargetNode; ch.Path == gltf.PathWeights && ni >= 0 && ni < len(model.Nodes) && model.Nodes[ni] != nil {
+			for _, d := range p.target.Scene3D.Built.Drawables {
+				if d.Node != model.Nodes[ni] {
+					continue
+				}
+				state := p.bindMorphDrawable(d)
+				if state.gltfSum == nil {
+					state.gltfSum = make([]float64, len(state.init))
+				}
+				morphs = append(morphs, gltfMorphBinding{ni, state})
+			}
+			continue
+		}
 		if ch.Path != gltf.PathTranslation && ch.Path != gltf.PathRotation && ch.Path != gltf.PathScale {
 			continue
 		}
@@ -122,6 +142,7 @@ func (p *TimelinePlayer) initGLTFAnimClip(ti, ci int, target string, cl Clip) (g
 		model:        model,
 		player:       player,
 		touchedNodes: touched,
+		morphs:       morphs,
 	}, nil
 }
 
@@ -353,6 +374,17 @@ func (p *TimelinePlayer) evalGLTFAnimations(at time.Duration) {
 		at := gltfClipSampleTime(gc.clip, local)
 		if gc.player != nil {
 			gc.player.Seek(at)
+			for _, binding := range gc.morphs {
+				values := gc.player.MorphWeights(binding.node)
+				ms := binding.state
+				if len(values) != len(ms.cur) {
+					continue
+				}
+				for i, v := range values {
+					ms.gltfSum[i] += weight * float64(v)
+				}
+				ms.gltfWeight += weight
+			}
 		}
 		for _, ni := range gc.touchedNodes {
 			n := gc.model.Nodes[ni]

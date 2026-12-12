@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/loaderr"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/resource"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -704,4 +705,87 @@ tracks:
 			assertTransformNear(t, "overlap node at "+elapsed.String(), builtSeek.Models["hero"].Nodes[ni].Local, builtStep.Models["hero"].Nodes[ni].Local, 1e-5)
 		}
 	}
+}
+
+func TestGLTFClipMorphPlayback(t *testing.T) {
+	doc := loadCutsceneMorphCube(t)
+	node := doc.Animations[0].Channels[0].TargetNode
+	weights := gltf.AnimationChannel{TargetNode: node, Path: gltf.PathWeights, Times: []float32{0, 1}, Values: []float32{0, 1, 1, 0}, Stride: 2, Interpolation: gltf.InterpolationLinear}
+	translation := gltf.AnimationChannel{TargetNode: node, Path: gltf.PathTranslation, Times: []float32{0, 1}, Values: []float32{0, 0, 0, 2, 0, 0}, Stride: 3, Interpolation: gltf.InterpolationLinear}
+	doc.Animations = []gltf.Animation{
+		{Name: "face", Duration: 1, Channels: []gltf.AnimationChannel{weights}},
+		{Name: "both", Duration: 1, Channels: []gltf.AnimationChannel{translation, weights}},
+	}
+	_, built := buildRigidModelScene(t, doc)
+	d := built.Drawables[0]
+	if err := d.SetMorphWeights([]float32{.25, .75}); err != nil {
+		t.Fatal(err)
+	}
+	timeline := mustParseCutscene(t, `version: 2
+kind: timeline
+length: 4s
+tracks:
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, gltfClip: face, clipOffset: 250ms, speed: 2, loop: true, easeIn: 500ms}
+      - {start: 2s, duration: 500ms, gltfClip: both, hold: true}
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 2250ms, duration: 250ms, gltfClip: face, clipOffset: 750ms}
+`)
+	tl, err := cutscene.NewTimelinePlayer(timeline, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(w float32) {
+		t.Helper()
+		got := d.MorphWeights()
+		if len(got) != 2 || !near32(got[0], w, 1e-5) || !near32(got[1], 1-w, 1e-5) {
+			t.Fatalf("got %v want [%g %g]", got, w, 1-w)
+		}
+	}
+	for _, s := range []struct {
+		ms   int
+		want float32
+	}{{250, .5}, {750, .75}, {1200, .25}, {2250, .5}, {3000, .5}, {250, .5}} {
+		tl.Seek(time.Duration(s.ms) * time.Millisecond)
+		check(s.want)
+		if s.ms == 3000 && !near32(d.Node.Local.Pos.X, 1, 1e-5) {
+			t.Fatal("missing held translation")
+		}
+	}
+	tl.Reset()
+	check(.25)
+	tl.Play()
+	tl.Update(250 * time.Millisecond)
+	check(.5)
+	tl.Reset()
+
+	// A resource drives the base layer and the embedded weights fade over it.
+	overlay := mustParseCutscene(t, `version: 2
+kind: timeline
+length: 2s
+tracks:
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 0s, duration: 2s, animation: base.animation.yaml}
+  - kind: animation
+    target: hero
+    clips:
+      - {start: 0s, duration: 1s, gltfClip: face, easeIn: 1s}
+`)
+	base := newLinearAnim(2, linearTrack("hero", "morph.thin", 2, 1, 1), linearTrack("hero", "morph.angle", 2, 0, 0))
+	mixed, err := cutscene.NewTimelinePlayer(overlay, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built}, LoadAnimation: func(string) (*resource.Animation, error) { return base, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed.Seek(500 * time.Millisecond)
+	check(.75)
+	mixed.Seek(1500 * time.Millisecond)
+	check(1)
+	mixed.Reset()
+	check(.25)
 }

@@ -14,7 +14,11 @@ Extend `cutscene.Clip` on `animation` tracks with `gltfClip` (mutually exclusive
 
 At every `applyPose` (`Update`, `Seek` and `Skip`), the player restores the snapshotted rest transforms of all glTF nodes touched by any `gltfClip` TRS channel, evaluates each track's active or held clip purely from `clipOffset + (at - start) * speed`, calls `anim3d.Player.Seek`, and blends each touched node's sampled local transforms from its rest pose by ease weight and across overlapping tracks by normalized weight (using exact `Transform.Lerp` / `Quat.Slerp` for 1–2 contributors and hemisphere-aligned NLERP against the rest rotation for 3+).
 
+Embedded weight channels share the drawable state used by resource morph tracks. A clip samples them from the same player as its transforms. Each frame uses the resource pose or the initial drawable weights for any influence left by the embedded tracks, then submits one complete weight vector per drawable. This preserves nonzero scene overrides and makes backward seeks independent of the last frame. External skeleton retargeting has no mapping between shape names.
+
 ## Alternatives considered
+
+Writing each clip directly to its drawable is simpler for a single clip. With overlapping tracks this makes the last writer win and leaves stale weights when a clip ends.
 
 - Adding a new track kind such as `gltfAnimation` was rejected because `animation` tracks already own timed clip blending (`easeIn`, `easeOut`, `hold`, `easing`) and `target` resolution; extending `animation` clips with `gltfClip` keeps the timeline schema smaller and reuses existing editor and tooling structure.
 - Driving `anim3d.StateMachine` via actor `state` clips was rejected because state-machine transitions and clip time depend on previous `Update` steps rather than being a pure function of `at`, breaking deterministic `Seek`.
