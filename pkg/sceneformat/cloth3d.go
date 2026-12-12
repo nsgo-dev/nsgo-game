@@ -59,6 +59,7 @@ func Cloth3DComponent() ComponentType {
 			{Name: "particleRadius", Kind: FieldFloat, Default: DefaultCloth3DParticleRadius, ExclusiveMin: Float64(0), Step: 0.01, Doc: "Particle collision radius in meters (> 0)."},
 			{Name: "stretchCompliance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.001, Doc: "Structural and shear distance-constraint compliance (>= 0)."},
 			{Name: "bendCompliance", Kind: FieldFloat, Default: DefaultCloth3DBendCompliance, Min: Float64(0), Step: 0.005, Doc: "Dihedral bending constraint compliance (>= 0)."},
+			{Name: "selfContact", Kind: FieldBool, Default: false, Doc: "Separate non-neighbor cloth particles using particleRadius."},
 			{Name: "disableBending", Kind: FieldBool, Default: false, Doc: "When true, omits dihedral bending constraints."},
 			{Name: "pins", Kind: FieldStringList, Enum: cloth3DPinNames, Doc: `Pinned corners or edges: "topLeft", "topRight", "bottomLeft", "bottomRight", "top", "bottom", "left", "right".`},
 			{Name: "friction", Kind: FieldFloat, Default: DefaultCloth3DFriction, Min: Float64(0), Step: 0.05, Doc: "Coulomb friction coefficient against static colliders (>= 0)."},
@@ -80,6 +81,7 @@ type Cloth3DConfig struct {
 	ParticleRadius    float32
 	StretchCompliance float32
 	BendCompliance    float32
+	SelfContact       bool
 	DisableBending    bool
 	Pins              []string
 	Friction          float32
@@ -146,6 +148,7 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 		ParticleRadius:    particleRadius,
 		StretchCompliance: stretchCompliance,
 		BendCompliance:    bendCompliance,
+		SelfContact:       resolved["selfContact"].(bool),
 		DisableBending:    resolved["disableBending"].(bool),
 		Pins:              slices.Clone(pins),
 		Friction:          friction,

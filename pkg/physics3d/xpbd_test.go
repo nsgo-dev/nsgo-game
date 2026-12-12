@@ -405,3 +405,93 @@ func TestDrawSoftWorld3D(t *testing.T) {
 		t.Fatal("DrawSoftWorld emitted 0 draw ops, want non-empty wireframe ops")
 	}
 }
+
+func TestSoftWorldSelfContact(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		enable, pinned, masked, linked bool
+		gap, wantA, wantB              float32
+	}{
+		{"default", false, false, false, false, .02, 0, .02},
+		{"weighted", true, false, false, false, .02, -.015, .065},
+		{"coincident", true, true, false, false, 0, 0, .08},
+		{"layers", true, false, true, false, .02, 0, .02},
+		{"neighbor", true, false, false, true, .02, 0, .02},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := physics3d.NewSoftWorld()
+			sw.SelfContact = tc.enable
+			sw.Gravity = physics3d.Vec3{}
+			sw.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: -.01}, InvMass: 1, Radius: .04, Pinned: tc.pinned, Layer: 1})
+			sw.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: tc.gap - .01}, InvMass: 3, Radius: .04})
+			if tc.masked {
+				sw.Particles[1].Mask = 2
+			}
+			if tc.linked {
+				sw.AddDistance(1, 0, -1, 0)
+			}
+			sw.Step(time.Second / 60)
+			for i, want := range []float32{tc.wantA, tc.wantB} {
+				if got := sw.Particles[i].Pos.X + .01; !(math.Abs(float64(got-want)) < 1e-6) {
+					t.Fatalf("particle %d got %g want %g", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestClothFoldSelfContact(t *testing.T) {
+	sw := physics3d.NewSoftWorld()
+	sw.Gravity = physics3d.Vec3{}
+	sw.SelfContact = true
+	sw.Substeps = 1
+	grid := sw.AddCloth(physics3d.ClothConfig{Width: .3, Height: .15, Cols: 4, Rows: 2, ParticleRadius: .04, DisableBending: true})
+	rest := append([]physics3d.Particle(nil), sw.Particles...)
+	sw.Step(time.Second / 60)
+	for i, p := range sw.Particles {
+		if p.Pos.Sub(rest[i].Pos).Len() > 1e-6 {
+			t.Fatal("rest sheet expanded")
+		}
+	}
+	for row := 0; row <= 2; row++ {
+		for col := 0; col <= 1; col++ {
+			a, b := grid.Index(col, row), grid.Index(4-col, row)
+			sw.Particles[a].Pinned = true
+			sw.Particles[b].Pos = sw.Particles[a].Pos
+			sw.Particles[b].Pos.Y = .01
+		}
+	}
+	sw.Step(time.Second / 60)
+	for row := 0; row <= 2; row++ {
+		a, b := grid.Index(0, row), grid.Index(4, row)
+		if got := sw.Particles[b].Pos.Sub(sw.Particles[a].Pos).Len(); !(got >= .07999) {
+			t.Fatalf("fold gap %g", got)
+		}
+	}
+}
+
+func BenchmarkClothSelfContact(b *testing.B) {
+	sw := physics3d.NewSoftWorld()
+	sw.SelfContact = true
+	sw.Gravity = physics3d.Vec3{}
+	sw.AddCloth(physics3d.ClothConfig{Width: 3.2, Height: 3.2, Cols: 32, Rows: 32, ParticleRadius: .05})
+	b.ReportAllocs()
+	for b.Loop() {
+		sw.Step(time.Second / 60)
+	}
+}
+
+func TestSelfContactWithWorld(t *testing.T) {
+	sw := physics3d.NewSoftWorld()
+	sw.Gravity = physics3d.Vec3{}
+	sw.SelfContact = true
+	sw.World = physics3d.NewWorld()
+	sw.World.AddBody(physics3d.NewStaticBody(physics3d.SphereShape(physics3d.Sphere{Radius: 1}), physics3d.Vec3{}))
+	sw.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: 1.04}, Radius: .04, InvMass: 1})
+	sw.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{X: 1.05}, Radius: .04, InvMass: 1})
+	sw.Step(time.Second / 60)
+	a, b := sw.Particles[0].Pos.X, sw.Particles[1].Pos.X
+	if !(a >= 1.03999 && b-a >= .0799) {
+		t.Fatalf("static and pair contacts at %g, %g", a, b)
+	}
+}
