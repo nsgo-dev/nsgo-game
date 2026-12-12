@@ -339,6 +339,7 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `particleRadius` | `0.04` | 粒子碰撞半径，单位米（`> 0`）。 |
 | `selfContact` | `false` | 分离同一块布料上不相邻的粒子。让粒子直径接近网格间距可以减少空隙。 |
 | `sweptSelfContact` | `false` | 检测子步内的粒子运动路径。可单独启用，计算成本高于只检查子步终点。 |
+| `contactGroup` | `""` | 同一非空组名的布料共享求解器，启用粒子路径和网格碰撞检测。模拟频率、子步数和迭代次数分别取组内最大值。风力、固定点、质量、摩擦和碰撞掩码按布料独立设置。跳转或重置任一成员会同步更新全组。 |
 | `meshSelfContact` | `false` | 开启粒子路径检测和连续的顶点与面、边与边碰撞检测。密集折叠时可增加子步数。 |
 | `stretchCompliance` | `0.0` | 结构与剪切距离约束的柔度（`>= 0`）。 |
 | `bendCompliance` | `0.01` | 二面角弯曲约束的柔度，单位为每条折边 `1 / (N·m)`（`>= 0`，与 `physics3d.ClothConfig.BendCompliance` 一致；较小值表现为硬纸板，柔软织物可使用 `50`–`500` 或设置 `disableBending: true`）。 |
@@ -350,7 +351,7 @@ rgb := sd.rgb * max(dot(sd.n, lightDir), 0.0)
 | `wind` | `[0, 0, 0]` | 世界空间常风加速度 `[x, y, z]`（m/s²）。 |
 | `rate` | `60` | 固定模拟步进频率，单位 Hz（`> 0`）。 |
 
-`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块布料拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`（通过 `Built.AddCSGCollidersToWorld` 加入，它会把碰撞体放在其节点的当前姿态，因此调用方在移动 CSG 对象之后自行创建的 `physics3d.SoftWorld` 会在其新位置上垂落）；不包含动态与运动学刚体。
+`Build` / `BuildWith` 会将每块布料记录在 `Built.Cloths[objectID]` 以及按深度优先文档顺序排列的 `Built.ClothList` 中（不含 `cloth3d` 的场景中两者均为 `nil`，零额外分配与开销）。每块未分组布料或每个接触组拥有独立的 `physics3d.SoftWorld`，其 `World` 包含场景中所有静态非触发器 `collider3d`（未挂 `body3d` 或 `body3d.kind: static` 的对象）在其构建时变换处的碰撞形状，以及 `Built.CSGColliders`（通过 `Built.AddCSGCollidersToWorld` 加入，它会把碰撞体放在其节点的当前姿态，因此调用方在移动 CSG 对象之后自行创建的 `physics3d.SoftWorld` 会在其新位置上垂落）；不包含动态与运动学刚体。
 
 **确定性时间 API**：调用 `(*Cloth).SimulateTo(t time.Duration)` 或 `(*Built).SimulateTo(t)` 将布料确定性地模拟到任意时刻 `t`。求解器从初始静止态以固定步长 `1/rate` 推进到 `floor(t × rate)` 步：请求早于当前步数的时刻时会自动重置回静止态并从第 0 步重新模拟，请求相同步数时为空操作，单调递增的调用则直接复用当前状态。最终粒子位置和渲染像素只取决于场景本身和 `t`，与调用历史无关。
 

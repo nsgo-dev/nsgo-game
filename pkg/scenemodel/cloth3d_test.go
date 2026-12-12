@@ -698,3 +698,86 @@ func testClothContactSeek(t *testing.T, mode string) {
 		t.Fatal("reset retained steps")
 	}
 }
+
+func TestCloth3DContactGroup(t *testing.T) {
+	const source = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: floor
+        components:
+          cloth3d: {contactGroup: fabric, width: 4, height: 4, rows: 1, cols: 1, pins: [top, bottom], rate: 30, substeps: 3, iterations: 2, friction: 0.7}
+      - id: falling
+        "y": 0.4
+        components:
+          cloth3d: {contactGroup: fabric, width: 1, height: 1, rows: 2, cols: 2, rate: 60, substeps: 1, iterations: 5, friction: 0, wind: [0.3, 0, 0]}
+      - id: separate
+        "y": 0.4
+        components:
+          cloth3d: {contactGroup: other, width: 1, height: 1, rows: 2, cols: 2}
+      - id: isolated
+        "y": 0.4
+        components:
+          cloth3d: {width: 1, height: 1, rows: 2, cols: 2}
+`
+	doc, err := sceneformat.ParseWith([]byte(source), sceneformat.ParseOptions{Components: sceneformat.PhysicsComponentRegistry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	floor, fall := b.Cloths["floor"], b.Cloths["falling"]
+	sw := floor.SoftWorld
+	if sw != fall.SoftWorld || sw.Substeps != 3 || sw.Iterations != 5 || floor.Rate != 60 || fall.Rate != 60 || len(sw.ContactTriangles) != 10 {
+		t.Fatal("incorrect shared solver settings")
+	}
+	if sw.Particles[0].Friction != .7 || sw.Particles[fall.Grid.Index(0, 0)].Friction != 0 {
+		t.Fatal("friction leaked between sheets")
+	}
+	const at = 400 * time.Millisecond
+	fall.SimulateTo(at)
+	if floor.Steps() != 24 || fall.Steps() != 24 || floor.Revision() != 1 || fall.Revision() != 1 || b.Cloths["separate"].Steps() != 0 {
+		t.Fatal("direct seek did not isolate the group")
+	}
+	want := append([]physics3d.Particle(nil), sw.Particles...)
+	tip := fall.Grid.Index(1, 1)
+	if want[tip].Pos.X <= 0 || want[tip].Pos.Y < 0 || want[tip].Pos.Y > .01 || want[0].Pos.Y != 0 {
+		t.Fatalf("falling sheet missed pinned floor: %+v", want[tip])
+	}
+	if p := fall.Drawable.Parts[0].Mesh.Positions[4]; math.Abs(float64(p.Y+.4-want[tip].Pos.Y)) > 1e-6 {
+		t.Fatal("mesh not in local coordinates")
+	}
+	b.SimulateTo(at)
+	if floor.Revision() != 1 || fall.Revision() != 1 {
+		t.Fatal("group stepped twice")
+	}
+	for _, name := range []string{"separate", "isolated"} {
+		c := b.Cloths[name]
+		if c.SoftWorld == sw || c.SoftWorld.Particles[c.Grid.Index(1, 1)].Pos.Y >= 0 {
+			t.Fatal("unrelated sheet collided", name)
+		}
+	}
+	floor.Reset()
+	if fall.Steps() != 0 || sw.Particles[tip].Pos.Y != .4 {
+		t.Fatal("group did not reset")
+	}
+	b.SimulateTo(at)
+	for i, p := range sw.Particles {
+		if p != want[i] {
+			t.Fatalf("replaying changed particle %d", i)
+		}
+	}
+	floor.Reset()
+	for _, i := range floor.Grid.Particles {
+		sw.Particles[i].Layer = 1
+	}
+	for _, i := range fall.Grid.Particles {
+		sw.Particles[i].Mask = 2
+	}
+	fall.SimulateTo(at)
+	if sw.Particles[tip].Pos.Y >= 0 {
+		t.Fatal("masked contact blocked the falling sheet")
+	}
+}

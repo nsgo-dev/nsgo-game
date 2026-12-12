@@ -823,6 +823,11 @@
           "type": "boolean",
           "default": false
         },
+        "contactGroup": {
+          "description": "Share a mesh-contact solver with cloths of the same nonempty name, using the highest rate, substeps and iterations.",
+          "type": "string",
+          "default": ""
+        },
         "meshSelfContact": {
           "description": "Enable swept particles and continuous vertex-face and edge-edge contact on the cloth grid.",
           "type": "boolean",

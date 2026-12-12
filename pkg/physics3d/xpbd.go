@@ -18,6 +18,7 @@ const (
 type Particle struct {
 	Pos         Vec3
 	PrevPos     Vec3
+	Wind        Vec3 // Extra acceleration for this particle in addition to SoftWorld.Wind.
 	Vel         Vec3
 	InvMass     float32
 	Radius      float32
@@ -1010,7 +1011,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				continue
 			}
 			w := p.effectiveInvMass()
-			accel := extAccel.add(p.force.scale(w))
+			accel := extAccel.add(toVec3d(p.Wind)).add(p.force.scale(w))
 			vel[i] = vel[i].add(accel.scale(h)).scale(dampFactor)
 			preHitVel[i] = vel[i]
 			pos[i] = pos[i].add(vel[i].scale(h))
@@ -1090,7 +1091,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			}
 		}
 		// Derive XPBD velocities from constrained displacements.
-		restThresh := max(0.5, 2.0*extAccel.len()*h)
+
 		for i := range sw.Particles {
 			p := &sw.Particles[i]
 			if p.IsPinned() {
@@ -1100,6 +1101,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			vel[i] = pos[i].sub(prev[i]).scale(invH)
 
 			if hits[i].hit && hits[i].rest > 0 {
+				restThresh := max(0.5, 2.0*extAccel.add(toVec3d(p.Wind)).len()*h)
 				preVN := preHitVel[i].dot(hits[i].normal)
 				if -preVN > restThresh {
 					curVN := vel[i].dot(hits[i].normal)

@@ -61,6 +61,7 @@ func Cloth3DComponent() ComponentType {
 			{Name: "bendCompliance", Kind: FieldFloat, Default: DefaultCloth3DBendCompliance, Min: Float64(0), Step: 0.005, Doc: "Dihedral bending constraint compliance (>= 0)."},
 			{Name: "selfContact", Kind: FieldBool, Default: false, Doc: "Separate non-neighbor cloth particles using particleRadius."},
 			{Name: "sweptSelfContact", Kind: FieldBool, Default: false, Doc: "Enable self-contact along particle paths within each substep."},
+			{Name: "contactGroup", Kind: FieldString, Default: "", Doc: "Share a mesh-contact solver with cloths of the same nonempty name, using the highest rate, substeps and iterations."},
 			{Name: "meshSelfContact", Kind: FieldBool, Default: false, Doc: "Enable swept particles and continuous vertex-face and edge-edge contact on the cloth grid."},
 			{Name: "disableBending", Kind: FieldBool, Default: false, Doc: "When true, omits dihedral bending constraints."},
 			{Name: "pins", Kind: FieldStringList, Enum: cloth3DPinNames, Doc: `Pinned corners or edges: "topLeft", "topRight", "bottomLeft", "bottomRight", "top", "bottom", "left", "right".`},
@@ -86,6 +87,7 @@ type Cloth3DConfig struct {
 	SelfContact       bool
 	SweptSelfContact  bool
 	MeshSelfContact   bool
+	ContactGroup      string
 	DisableBending    bool
 	Pins              []string
 	Friction          float32
@@ -154,6 +156,7 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 		BendCompliance:    bendCompliance,
 		SelfContact:       resolved["selfContact"].(bool),
 		SweptSelfContact:  resolved["sweptSelfContact"].(bool),
+		ContactGroup:      resolved["contactGroup"].(string),
 		MeshSelfContact:   resolved["meshSelfContact"].(bool),
 		DisableBending:    resolved["disableBending"].(bool),
 		Pins:              slices.Clone(pins),

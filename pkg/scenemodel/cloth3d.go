@@ -24,17 +24,23 @@ type Cloth struct {
 	Node *scene3d.Node
 	// Drawable is the cloth's single-part drawable whose mesh vertices deform as the cloth simulates.
 	Drawable *Drawable
-	// SoftWorld holds the cloth's XPBD particles, constraints, and static collision World.
+	// SoftWorld holds the group's XPBD particles, constraints and static collision world. Use Grid to index this sheet.
 	SoftWorld *physics3d.SoftWorld
 	// Grid maps (col, row) grid coordinates to particle indices in SoftWorld.Particles.
 	Grid physics3d.ClothGrid
-	// Rate is the fixed simulation step rate in Hz (default 60).
+	// Rate is the effective simulation rate in Hz, shared by all group members.
 	Rate float64
 
+	group         *clothGroup
 	restParticles []physics3d.Particle
 	worldToLocal  math3d.Mat4
 	stepCount     int64
 	revision      uint64
+}
+
+// All members share one clock and rest snapshot. The first member advances the world even when another member is sought directly.
+type clothGroup struct {
+	members []*Cloth
 }
 
 // Revision returns the monotonically increasing mesh revision counter incremented whenever SimulateTo changes the cloth's pose.
@@ -66,6 +72,9 @@ func (c *Cloth) SimulateTo(t time.Duration) {
 	if c == nil || c.SoftWorld == nil || math.IsNaN(c.Rate) || math.IsInf(c.Rate, 0) || c.Rate <= 0 {
 		return
 	}
+	if c.group != nil {
+		c = c.group.members[0]
+	}
 	var target int64
 	if t > 0 {
 		steps := math.Floor((float64(t) * c.Rate) / float64(time.Second))
@@ -89,8 +98,16 @@ func (c *Cloth) SimulateTo(t time.Duration) {
 		c.SoftWorld.Step(dt)
 		c.stepCount++
 	}
-	c.syncMesh()
-	c.revision++
+	if c.group == nil {
+		c.syncMesh()
+		c.revision++
+		return
+	}
+	for _, member := range c.group.members {
+		member.stepCount = c.stepCount
+		member.syncMesh()
+		member.revision++
+	}
 }
 
 // SimulateTo advances or rewinds every cloth in b deterministically to time t.
@@ -297,6 +314,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 	}
 
 	b.built.Cloths = make(map[string]*Cloth, len(b.pendingCloths))
+	groups := make(map[string]*clothGroup)
 	b.built.ClothList = make([]*Cloth, 0, len(b.pendingCloths))
 
 	for _, pc := range b.pendingCloths {
@@ -323,17 +341,35 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		uAxis := uVec.Scale(1 / worldWidth)
 		vAxis := vVec.Scale(1 / worldHeight)
 
-		w := physics3d.NewWorld()
-		staticCols.AddToWorld(w)
-		b.built.AddCSGCollidersToWorld(w)
-
-		sw := physics3d.NewSoftWorld()
-		sw.SelfContact = cfg.SelfContact
-		sw.SweptSelfContact = cfg.SweptSelfContact || cfg.MeshSelfContact
-		sw.World = w
-		sw.Substeps = cfg.Substeps
-		sw.Iterations = cfg.Iterations
-		sw.Wind = cfg.Wind
+		if name := cfg.ContactGroup; name != "" {
+			if groups[name] == nil {
+				groups[name] = &clothGroup{}
+			}
+			c.group = groups[name]
+		}
+		var sw *physics3d.SoftWorld
+		if c.group != nil && len(c.group.members) > 0 {
+			leader := c.group.members[0]
+			sw = leader.SoftWorld
+			leader.Rate = max(leader.Rate, c.Rate)
+			sw.Substeps = max(sw.Substeps, cfg.Substeps)
+			sw.Iterations = max(sw.Iterations, cfg.Iterations)
+		} else {
+			w := physics3d.NewWorld()
+			staticCols.AddToWorld(w)
+			b.built.AddCSGCollidersToWorld(w)
+			sw = physics3d.NewSoftWorld()
+			sw.World = w
+			sw.Substeps = cfg.Substeps
+			sw.Iterations = cfg.Iterations
+		}
+		if c.group == nil {
+			sw.Wind = cfg.Wind
+		} else {
+			c.group.members = append(c.group.members, c)
+		}
+		sw.SelfContact = sw.SelfContact || cfg.SelfContact
+		sw.SweptSelfContact = cfg.SweptSelfContact || cfg.MeshSelfContact || c.group != nil
 
 		clothCfg := physics3d.ClothConfig{
 			Origin:            physics3d.Vec3{X: p00.X, Y: p00.Y, Z: p00.Z},
@@ -348,7 +384,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 			StretchCompliance: cfg.StretchCompliance,
 			BendCompliance:    cfg.BendCompliance,
 			DisableBending:    cfg.DisableBending,
-			MeshSelfContact:   cfg.MeshSelfContact,
+			MeshSelfContact:   cfg.MeshSelfContact || c.group != nil,
 			Layer:             cfg.Layer,
 			Mask:              cfg.Mask,
 			Friction:          cfg.Friction,
@@ -366,6 +402,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 			}
 		}
 
+		firstBend := len(sw.Bendings)
 		grid := sw.AddCloth(clothCfg)
 		for _, pin := range cfg.Pins {
 			switch pin {
@@ -387,15 +424,17 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 				}
 			}
 		}
-		// AddCloth treats zero Friction and zero BendCompliance as defaults (0.4 and 1.0);
-		// cloth3d applies its own schema defaults beforehand, so explicit zeroes are honored here.
-		if cfg.Friction == 0 {
-			for i := range sw.Particles {
+		// AddCloth applies defaults for zero friction and bend compliance. Restore explicit zeroes only on the new grid.
+		for _, i := range grid.Particles {
+			if cfg.Friction == 0 {
 				sw.Particles[i].Friction = 0
+			}
+			if c.group != nil {
+				sw.Particles[i].Wind = cfg.Wind
 			}
 		}
 		if !cfg.DisableBending && cfg.BendCompliance == 0 {
-			for i := range sw.Bendings {
+			for i := firstBend; i < len(sw.Bendings); i++ {
 				sw.Bendings[i].Compliance = 0
 			}
 		}
@@ -403,11 +442,19 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 		c.SoftWorld = sw
 		c.Grid = grid
 		c.worldToLocal = invWorld
-		c.restParticles = slices.Clone(sw.Particles)
+
 		c.syncMesh()
 
 		b.built.Cloths[c.Object] = c
 		b.built.ClothList = append(b.built.ClothList, c)
+	}
+	// Snapshot only after the last grid has been appended.
+	for _, c := range b.built.ClothList {
+		if c.group != nil && c != c.group.members[0] {
+			c.Rate = c.group.members[0].Rate
+			continue
+		}
+		c.restParticles = slices.Clone(c.SoftWorld.Particles)
 	}
 	return nil
 }

@@ -20,6 +20,8 @@ The 3D solver optionally separates positive-radius particle pairs before world c
 
 Mesh self-contact registers the render triangles explicitly. A deterministic sweep filters vertex-face and unique edge-edge pairs before solving the cubic signed volume along each substep. Project the relative normal displacement with inverse mass and barycentric weights. Bounded extra passes revisit newly displaced neighbors without an unbounded convergence loop. This assumes initially separated surfaces and does not handle persistent coplanarity.
 
+A nonempty cloth contact group shares a SoftWorld and a single rest snapshot. Solving each sheet independently and pushing them apart afterwards would miss impacts between ticks and bypass inverse masses. The highest rate, iteration count and substep count preserve the finest requested resolution at the cost of extra work for slower members. Each particle carries its own additional wind acceleration. Direct seeks through any member synchronize all drawable revisions so rendering and diagnostics observe the same pose.
+
 ## Alternatives considered
 
 An all-pairs pass makes stable ordering simple but scans even distant particles on every iteration. A grid with a cell width of the largest particle diameter visits nearby candidates in insertion order. It uses no map iteration to order corrections.
