@@ -23,6 +23,12 @@ func drawsToon(m *Material) bool {
 // drawExtParamsOffset is the byte offset of ext_params in the PBRDrawUniform block: clearcoat, clearcoat roughness, transmission and IOR for a PBR part, which a toon part draws without, so the toon shader reads its shadow color and smoothness there.
 const drawExtParamsOffset = 208
 
+// drawToonSpecularOffset is the byte offset of normal_matrix's fourth column in the PBRDrawUniform block. Every shader multiplies normal_matrix by a direction whose w is 0 and keeps the result's xyz, so that column never reaches a result, and the toon shader reads a toon part's specular there (toonSpecularParams).
+const drawToonSpecularOffset = 64 + 3*16
+
+// toonSpecularDefaultSize is the SpecularSize Renderer draws for 0 or NaN.
+const toonSpecularDefaultSize = 0.5
+
 // toonEdges returns t's band count (render3d.DefaultToonBands when outside [render3d.MinToonBands, render3d.MaxToonBands]) and the N·L of its first band edge: t.Threshold clamped to [-1, 0.999], or 1/bands when it is nil or NaN.
 func toonEdges(t ToonShading) (bands int, threshold float32) {
 	bands = t.Bands
@@ -71,13 +77,46 @@ func toonExtParams(t ToonShading) [4]float32 {
 	return out
 }
 
-// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w and toonExtParams in ext_params when the part draws with cel shading.
+// toonSpecularShape returns the highlight size, edge smoothness and strand mode Renderer draws t's specular with: SpecularSize clamped to [0, 1], 0 or NaN becoming toonSpecularDefaultSize, quantized to 12 bits, and SpecularSmoothness clamped to [0, 0.5] and quantized to 11 bits, as toonSpecularParams packs them.
+func toonSpecularShape(t ToonShading) (size, smooth float32, strands bool) {
+	size = toonUnit(t.SpecularSize)
+	if size == 0 {
+		size = toonSpecularDefaultSize
+	}
+	size = float32(math.Round(float64(size)*4095)) / 4095
+	smooth = float32(math.Round(float64(min(toonUnit(t.SpecularSmoothness), 0.5))*2*2047)) / (2 * 2047)
+	return size, smooth, t.SpecularStrands
+}
+
+// toonSpecularParams returns the vec4 the toon shader reads at drawToonSpecularOffset: t's specular color in xyz, each channel finite and at least 0, and in w, as a float holding an integer below 2^24, toonSpecularShape's size as a 12-bit unorm in bits 0-11, its smoothness times 2 as an 11-bit unorm in bits 12-22 and the strand mode in bit 23.
+func toonSpecularParams(t ToonShading) [4]float32 {
+	var out [4]float32
+	for i, c := range [3]float32{t.Specular.X, t.Specular.Y, t.Specular.Z} {
+		if !math.IsNaN(float64(c)) && !math.IsInf(float64(c), 0) && c > 0 {
+			out[i] = c
+		}
+	}
+	size, smooth, strands := toonSpecularShape(t)
+	bits := uint32(math.Round(float64(size)*4095)) | uint32(math.Round(float64(smooth)*2*2047))<<12
+	if strands {
+		bits |= 1 << 23
+	}
+	out[3] = float32(bits)
+	return out
+}
+
+// encodePartDrawUniform encodes the draw uniform of a part drawn through drawResolved: encodeDrawUniform's, with toonDrawParams in visibility.w, toonExtParams in ext_params and toonSpecularParams in normal_matrix's fourth column when the part draws with cel shading, the last only when it has a specular color, so the column stays as PBRDrawUniform.Encode wrote it otherwise.
 func encodePartDrawUniform(u *render3d.PBRDrawUniform, m *Material, dst []byte) []byte {
 	out := encodeDrawUniform(u, m, dst)
 	if drawsToon(m) {
 		binary.LittleEndian.PutUint32(out[drawOcclusionStrengthOffset:], toonDrawParams(m.Toon))
 		for i, v := range toonExtParams(m.Toon) {
 			binary.LittleEndian.PutUint32(out[drawExtParamsOffset+4*i:], math.Float32bits(v))
+		}
+		if spec := toonSpecularParams(m.Toon); spec[0]+spec[1]+spec[2] > 0 {
+			for i, v := range spec {
+				binary.LittleEndian.PutUint32(out[drawToonSpecularOffset+4*i:], math.Float32bits(v))
+			}
 		}
 	}
 	return out
@@ -102,6 +141,50 @@ func toonTint(t ToonShading, band float32, key bool) math3d.Vec3 {
 	return math3d.Vec3{X: s[0] + (1-s[0])*band, Y: s[1] + (1-s[1])*band, Z: s[2] + (1-s[2])*band}
 }
 
+// toonSpecular returns the share, in [0, 1], of a light's color times t.Specular that Renderer's toon shader adds at a surface with unit normal n, unit direction to the light l, unit direction to the eye v, unit strand axis axis (the part's local Y axis in world space) and filtered shadow visibility shadowVis. It is 0 where N·L is not positive; otherwise x is N·H, H the half vector, or with SpecularStrands the sine of the angle between H and the axis projected onto the surface (a Kajiya-Kay strand term), and pow(x, 32) is stepped at 1 - size, softened by the smoothness, as render3d.EvaluateToon steps its specular, then capped by the shadow as toonBand caps a band.
+func toonSpecular(t ToonShading, n, l, v, axis math3d.Vec3, shadowVis float32) float32 {
+	if n.Dot(l) <= 0 {
+		return 0
+	}
+	hs := l.Add(v)
+	hl := hs.Len()
+	if hl <= 1e-5 {
+		return 0
+	}
+	h := hs.Scale(1 / hl)
+	size, smooth, strands := toonSpecularShape(t)
+	x := n.Dot(h)
+	if strands {
+		tan := axis.Sub(n.Scale(n.Dot(axis)))
+		tl := tan.Len()
+		if tl <= 1e-4 {
+			return 0
+		}
+		th := tan.Scale(1 / tl).Dot(h)
+		x = float32(math.Sqrt(float64(max(1-th*th, 0))))
+	}
+	if x <= 0 {
+		return 0
+	}
+	raw := float32(math.Pow(float64(x), 32))
+	thr := 1 - size
+	var s float32
+	if smooth <= 1e-5 {
+		if raw >= thr {
+			s = 1
+		}
+	} else {
+		s = smoothstep32(thr-smooth, thr+smooth, raw)
+	}
+	return s * toonShadowStep(shadowVis, toonExtParams(t)[3])
+}
+
+// smoothstep32 is WGSL's smoothstep with its divisor kept from 0, as sm_toon_smoothstep computes it.
+func smoothstep32(e0, e1, x float32) float32 {
+	u := min(max((x-e0)/max(e1-e0, 0.00001), 0), 1)
+	return u * u * (3 - 2*u)
+}
+
 // toonShadowStep returns the share of a light a cel-shaded surface keeps at filtered shadow visibility vis with band smoothness smooth: a smoothstep across half visibility, 0.1 + 0.8 * smooth wide on each side.
 func toonShadowStep(vis, smooth float32) float32 {
 	w := 0.1 + 0.8*smooth
@@ -109,7 +192,7 @@ func toonShadowStep(vis, smooth float32) float32 {
 	return x * x * (3 - 2*x)
 }
 
-// toonLightingWGSL bands each directional, point and spot light as toonBand does, from its unclamped N·L and its filtered shadow visibility, tints each light as toonTint does, the first directional light being the key light, and adds the ambient light unbanded.
+// toonLightingWGSL bands each directional, point and spot light as toonBand does, from its unclamped N·L and its filtered shadow visibility, tints each light as toonTint does, the first directional light being the key light, adds the specular toonSpecular computes times the light, and adds the ambient light unbanded.
 const toonLightingWGSL = `
 struct SmToonParams {
 	bands: f32,
@@ -117,6 +200,12 @@ struct SmToonParams {
 	smoothness: f32,
 	shadow: vec3<f32>,
 	key_only: bool,
+	spec: vec3<f32>,
+	spec_size: f32,
+	spec_smooth: f32,
+	spec_strands: f32,
+	view: vec3<f32>,
+	axis: vec3<f32>,
 }
 
 fn sm_toon_smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
@@ -142,8 +231,13 @@ fn sm_toon_band(ndl: f32, vis: f32, p: SmToonParams) -> f32 {
 	let n = max(p.bands, 2.0);
 	let c = 1.0 / n + (ndl - p.threshold) * ((n - 1.0) / n) / max(1.0 - p.threshold, 0.001);
 	let band = sm_toon_quantize_band(clamp(c, 0.0, 1.0), n, p.smoothness);
+	return min(band, sm_toon_shadow(vis, p));
+}
+
+// sm_toon_shadow matches toonShadowStep.
+fn sm_toon_shadow(vis: f32, p: SmToonParams) -> f32 {
 	let w = 0.1 + 0.8 * p.smoothness;
-	return min(band, sm_toon_smoothstep(0.5 - w, 0.5 + w, clamp(vis, 0.0, 1.0)));
+	return sm_toon_smoothstep(0.5 - w, 0.5 + w, clamp(vis, 0.0, 1.0));
 }
 
 // sm_toon_tint matches toonTint: the share of a light's color a surface at band receives, key being true for the key light.
@@ -152,6 +246,53 @@ fn sm_toon_tint(band: f32, p: SmToonParams, key: bool) -> vec3<f32> {
 		return vec3<f32>(band, band, band);
 	}
 	return mix(p.shadow, vec3<f32>(1.0, 1.0, 1.0), band);
+}
+
+// sm_toon_specular matches toonSpecular.
+fn sm_toon_specular(n: vec3<f32>, l: vec3<f32>, vis: f32, p: SmToonParams) -> f32 {
+	if (dot(n, l) <= 0.0) {
+		return 0.0;
+	}
+	let hs = l + p.view;
+	let hl = length(hs);
+	if (hl <= 0.00001) {
+		return 0.0;
+	}
+	let h = hs / hl;
+	var x = dot(n, h);
+	if (p.spec_strands > 0.5) {
+		let t = p.axis - n * dot(n, p.axis);
+		let tl = length(t);
+		if (tl <= 0.0001) {
+			return 0.0;
+		}
+		let th = dot(t / tl, h);
+		x = sqrt(max(1.0 - th * th, 0.0));
+	}
+	if (x <= 0.0) {
+		return 0.0;
+	}
+	let raw = pow(x, 32.0);
+	let thr = 1.0 - p.spec_size;
+	var s: f32 = 0.0;
+	if (p.spec_smooth <= 0.00001) {
+		if (raw >= thr) {
+			s = 1.0;
+		}
+	} else {
+		s = sm_toon_smoothstep(thr - p.spec_smooth, thr + p.spec_smooth, raw);
+	}
+	return s * sm_toon_shadow(vis, p);
+}
+
+// sm_toon_light is the light of color radiance, arriving along unit direction l with shadow visibility vis, that a toon surface with unit normal n and base color base_color reflects, key being true for the key light: its banded diffuse share and, when the part has one, its cel specular.
+fn sm_toon_light(n: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, vis: f32, base_color: vec3<f32>, p: SmToonParams, key: bool) -> vec3<f32> {
+	let band = sm_toon_band(dot(n, l), vis, p);
+	var c = base_color * (radiance * sm_toon_tint(band, p, key));
+	if (p.spec.r + p.spec.g + p.spec.b > 0.0) {
+		c = c + p.spec * radiance * sm_toon_specular(n, l, vis, p);
+	}
+	return c;
 }
 
 // Area lights (dir_kind.w = 2) are banded as one-sided point lights at their center.
@@ -190,8 +331,7 @@ fn sm_toon_cluster_light_radiance(light: ClusterLightGPU, world_pos: vec3<f32>, 
 	if (atten <= 0.0) {
 		return vec3<f32>(0.0, 0.0, 0.0);
 	}
-	let band = sm_toon_band(dot(n, l), svis, p);
-	return base_color * (light.color_intensity.rgb * cookie * intensity * atten * sm_toon_tint(band, p, false));
+	return sm_toon_light(n, l, light.color_intensity.rgb * cookie * intensity * atten, svis, base_color, p, false);
 }
 
 fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<f32>, p: SmToonParams, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
@@ -210,8 +350,7 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 		if (di == 0u) {
 			vis = shadow_vis;
 		}
-		let band = sm_toon_band(dot(n, dl.to_light.xyz), vis, p);
-		lo = lo + base_color * (dl.color.xyz * sm_toon_tint(band, p, di == 0u));
+		lo = lo + sm_toon_light(n, dl.to_light.xyz, dl.color.xyz, vis, base_color, p, di == 0u);
 	}
 	let pt_count = lights.counts.y;
 	for (var pi_idx: u32 = 0u; pi_idx < 16u; pi_idx = pi_idx + 1u) {
@@ -230,8 +369,7 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 			if (pi_idx == 0u) {
 				pvis = point0_vis;
 			}
-			let band = sm_toon_band(dot(n, to_light / sqrt(dist_sq)), pvis, p);
-			lo = lo + base_color * (pl.color.xyz * atten * sm_toon_tint(band, p, false));
+			lo = lo + sm_toon_light(n, to_light / sqrt(dist_sq), pl.color.xyz * atten, pvis, base_color, p, false);
 		}
 	}
 	let spot_count = lights.counts.z;
@@ -250,9 +388,8 @@ fn shade_toon_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_color: vec3<
 			let atten = point_light_attenuation(dist_sq, sl.position_range.w) * spot_cone_attenuation(sl.direction_scale.xyz, l, sl.direction_scale.w, sl.color_offset.w);
 			if (atten > 0.0) {
 				let svis = spot_vis_for_tile(spot_vis, spot_shadow_tile_for_slot(si));
-				let band = sm_toon_band(dot(n, l), svis, p);
 				let cookie = sample_spot_cookie(world_pos, lights.spot_cookie_vp[si], lights.spot_cookie_uv[si]);
-				lo = lo + base_color * (sl.color_offset.xyz * cookie * atten * sm_toon_tint(band, p, false));
+				lo = lo + sm_toon_light(n, l, sl.color_offset.xyz * cookie * atten, svis, base_color, p, false);
 			}
 		}
 	}
@@ -297,7 +434,7 @@ fn shade_toon_clustered_layered(world_pos: vec3<f32>, normal: vec3<f32>, base_co
 }
 `
 
-// toonFragmentBodyWGSL opens the toon fragment stage: litFragmentBodyWGSL's discards, normal and shadow lookups, then banded direct light, unbanded light-probe SH irradiance without specular IBL, the Fresnel rim render3d.DefaultToonMaterial uses and emissive, ending in fog like litFragmentBodyWGSL so the lit or linear tail closes it.
+// toonFragmentBodyWGSL opens the toon fragment stage: litFragmentBodyWGSL's discards, normal and shadow lookups, then banded direct light with its cel specular, unbanded light-probe SH irradiance without specular IBL, the Fresnel rim render3d.DefaultToonMaterial uses and emissive, ending in fog like litFragmentBodyWGSL so the lit or linear tail closes it.
 const toonFragmentBodyWGSL = `
 @fragment
 fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
@@ -342,6 +479,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	toon.threshold = f32(pbr_draw.visibility.w >> 16u) / 65535.0 * 2.0 - 1.0;
 	toon.smoothness = pbr_draw.ext_params.w;
 	toon.shadow = pbr_draw.ext_params.xyz;
+	// normal_matrix[3] holds toonSpecularParams: the specular color, and the size, smoothness and strand mode packed into an integer-valued w.
+	let spec = pbr_draw.normal_matrix[3];
+	let spec_bits = u32(spec.w);
+	toon.spec = spec.xyz;
+	toon.spec_size = f32(spec_bits & 4095u) / 4095.0;
+	toon.spec_smooth = f32((spec_bits >> 12u) & 2047u) / 4094.0;
+	toon.spec_strands = f32(spec_bits >> 23u);
+	toon.view = view_dir;
+	toon.axis = pbr_draw.model[1].xyz / max(length(pbr_draw.model[1].xyz), 0.000001);
 	let rim_strength = f32((pbr_draw.visibility.w >> 4u) & 4095u) / 4095.0;
 	let ssao = textureSampleLevel(ssao_tex, ssao_samp, in.clip.xy * scene_env.viewport.xy, 0.0).r;
 	var lit = shade_toon_clustered_layered(in.world_pos, n, base.rgb, toon, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ssao);
