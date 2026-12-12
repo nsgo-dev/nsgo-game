@@ -339,6 +339,7 @@ An object can declare the built-in `cloth3d` component (registered with the phys
 | `particleRadius` | `0.04` | Particle collision radius in meters (`> 0`). |
 | `selfContact` | `false` | Separate non-neighbor particles on this sheet. Use a diameter near the grid spacing to reduce gaps. |
 | `sweptSelfContact` | `false` | Check swept particle paths even when `selfContact` is off. This costs more than checking substep endpoints. |
+| `meshSelfContact` | `false` | Enable swept particle contact and continuous vertex-face and edge-edge tests. Increase substeps for dense folds. |
 | `stretchCompliance` | `0.0` | Structural and shear distance-constraint compliance (`>= 0`). |
 | `bendCompliance` | `0.01` | Dihedral bending constraint compliance in `1 / (N·m)` per hinge (`>= 0`, matching `physics3d.ClothConfig.BendCompliance`; small values behave like stiff card, while soft fabrics use larger values such as `50`–`500` or `disableBending: true`). |
 | `disableBending` | `false` | Omits dihedral bending constraints when `true`. |

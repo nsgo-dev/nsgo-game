@@ -18,6 +18,8 @@ Both `packages/game/physics` and `packages/game/physics3d` add a self-contained,
 
 The 3D solver optionally separates positive-radius particle pairs before world contacts. Cloth stretch and shear constraints already describe adjacent vertices, so the filter reads bilateral edges on each step. This preserves the rest spacing without a second topology to keep in sync. The solver offsets both positions for pre-existing penetration to avoid turning a startup overlap into a launch velocity.
 
+Mesh self-contact registers the render triangles explicitly. A deterministic sweep filters vertex-face and unique edge-edge pairs before solving the cubic signed volume along each substep. Project the relative normal displacement with inverse mass and barycentric weights. Bounded extra passes revisit newly displaced neighbors without an unbounded convergence loop. This assumes initially separated surfaces and does not handle persistent coplanarity.
+
 ## Alternatives considered
 
 An all-pairs pass makes stable ordering simple but scans even distant particles on every iteration. A grid with a cell width of the largest particle diameter visits nearby candidates in insertion order. It uses no map iteration to order corrections.

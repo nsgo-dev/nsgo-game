@@ -574,3 +574,92 @@ func TestSweptGlancingContact(t *testing.T) {
 		t.Fatalf("glancing contact: %v", w.Particles)
 	}
 }
+
+func TestMeshSelfContactFace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		speed    float32
+		filtered bool
+	}{
+		{"through", 100, false}, {"endpoint", 50, false}, {"filtered", 100, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := physics3d.NewSoftWorld()
+			w.Gravity = physics3d.Vec3{}
+			w.Damping = 0
+			w.Substeps = 1
+			for _, p := range []physics3d.Vec3{{X: -2, Y: -1}, {X: 2, Y: -1}, {Y: 2}} {
+				w.AddParticle(physics3d.Particle{Pos: p, Pinned: true, Layer: 1})
+			}
+			w.ContactTriangles = [][3]int{{0, 1, 2}}
+			w.AddParticle(physics3d.Particle{Pos: physics3d.Vec3{Z: -1}, Vel: physics3d.Vec3{X: 1, Z: tc.speed}, InvMass: 1})
+			if tc.filtered {
+				w.Particles[3].Mask = 2
+			}
+			for step := 1; step <= 2; step++ {
+				w.Step(20 * time.Millisecond)
+				p := w.Particles[3].Pos
+				if math.Abs(float64(p.X)-.02*float64(step)) > 1e-5 || w.Particles[0].Pos.Z != 0 {
+					t.Fatal(p)
+				}
+				if tc.filtered {
+					if p.Z <= 0 {
+						t.Fatal(p)
+					}
+				} else if !(p.Z < 0 && p.Z > -.001) {
+					t.Fatalf("step %d: %+v", step, p)
+				}
+			}
+		})
+	}
+}
+
+func TestMeshSelfContactEdge(t *testing.T) {
+	for _, moving := range []bool{false, true} {
+		testCrossingEdges(t, moving)
+	}
+}
+func testCrossingEdges(t *testing.T, moving bool) {
+	w := physics3d.NewSoftWorld()
+	w.Gravity = physics3d.Vec3{}
+	w.Damping = 0
+	w.Substeps = 1
+	// The two long edges cross at their midpoints. All vertices miss the opposite face.
+	for _, p := range []physics3d.Vec3{{X: -2}, {X: 2}, {Y: 1, Z: 2}} {
+		w.AddParticle(physics3d.Particle{Pos: p, Pinned: true})
+	}
+	for _, p := range []physics3d.Vec3{{Y: -2, Z: -1}, {Y: 2, Z: -1}, {X: 1, Z: -3}} {
+		w.AddParticle(physics3d.Particle{Pos: p, Vel: physics3d.Vec3{Z: 100}, InvMass: 1})
+	}
+	if moving {
+		for i := range w.Particles {
+			p := &w.Particles[i]
+			p.Pinned = false
+			p.Vel.Z -= 25
+			if i < 3 {
+				p.InvMass = 1
+			} else {
+				p.InvMass = 2
+			}
+		}
+	}
+	w.ContactTriangles = [][3]int{{0, 1, 2}, {3, 4, 5}}
+	w.Step(20 * time.Millisecond)
+	if moving {
+		// Before correction the edges end at -0.5 and +0.5. Split the normal correction in a 1:2 ratio.
+		for _, i := range []int{0, 1, 3, 4} {
+			if z := w.Particles[i].Pos.Z; !(math.Abs(float64(z)+1.0/6) < .001) {
+				t.Fatalf("moving edge endpoint %d at %g", i, z)
+			}
+		}
+		if w.Particles[0].Pos.Z <= w.Particles[3].Pos.Z {
+			t.Fatal("edges exchanged sides")
+		}
+		return
+	}
+	for _, i := range []int{3, 4} {
+		if z := w.Particles[i].Pos.Z; !(z < 0 && z > -.001) {
+			t.Fatalf("edge endpoint %d at %g", i, z)
+		}
+	}
+}

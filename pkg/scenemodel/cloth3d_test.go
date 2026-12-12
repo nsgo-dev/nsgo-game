@@ -667,7 +667,7 @@ func TestCloth3DZeroFrictionAndBendComplianceHonored(t *testing.T) {
 }
 
 func TestClothSelfContactSeek(t *testing.T) {
-	for _, mode := range []string{"selfContact", "sweptSelfContact"} {
+	for _, mode := range []string{"selfContact", "sweptSelfContact", "meshSelfContact"} {
 		t.Run(mode, func(t *testing.T) {
 			testClothContactSeek(t, mode)
 		})
@@ -681,7 +681,7 @@ func testClothContactSeek(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	c := built.Cloths["sheet"]
-	if c.SoftWorld.SelfContact != (mode == "selfContact") || c.SoftWorld.SweptSelfContact != (mode == "sweptSelfContact") {
+	if c.SoftWorld.SelfContact != (mode == "selfContact") || c.SoftWorld.SweptSelfContact != (mode != "selfContact") || (len(c.SoftWorld.ContactTriangles) == 32) != (mode == "meshSelfContact") {
 		t.Fatal("unexpected contact mode")
 	}
 	c.SimulateTo(time.Second / 4)

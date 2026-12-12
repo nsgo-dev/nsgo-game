@@ -329,7 +329,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 
 		sw := physics3d.NewSoftWorld()
 		sw.SelfContact = cfg.SelfContact
-		sw.SweptSelfContact = cfg.SweptSelfContact
+		sw.SweptSelfContact = cfg.SweptSelfContact || cfg.MeshSelfContact
 		sw.World = w
 		sw.Substeps = cfg.Substeps
 		sw.Iterations = cfg.Iterations
@@ -348,6 +348,7 @@ func (b *builder) finalizeCloths(doc *sceneformat.SceneDoc) error {
 			StretchCompliance: cfg.StretchCompliance,
 			BendCompliance:    cfg.BendCompliance,
 			DisableBending:    cfg.DisableBending,
+			MeshSelfContact:   cfg.MeshSelfContact,
 			Layer:             cfg.Layer,
 			Mask:              cfg.Mask,
 			Friction:          cfg.Friction,

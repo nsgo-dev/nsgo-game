@@ -843,6 +843,11 @@
           "type": "boolean",
           "default": false
         },
+        "meshSelfContact": {
+          "description": "Enable swept particles and continuous vertex-face and edge-edge contact on the cloth grid.",
+          "type": "boolean",
+          "default": false
+        },
         "disableBending": {
           "description": "When true, omits dihedral bending constraints.",
           "type": "boolean",
