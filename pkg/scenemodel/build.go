@@ -226,6 +226,12 @@ type Material struct {
 	Sheen render3d.SheenFeature
 	// Subsurface adds optional subsurface scattering (KHR_materials_diffuse_transmission, with KHR_materials_volume's attenuationDistance as its Radius); a zero Amount disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Subsurface render3d.SubsurfaceFeature
+	// SheenColorTexture is glTF's sheenColorTexture, an sRGB image whose RGB multiplies Sheen.Color, and SheenRoughnessTexture its sheenRoughnessTexture, a linear image whose alpha multiplies Sheen.Roughness; each is nil for none. Renderer and the path tracer sample them where they shade Sheen, at the UVs and UVTransform of the other maps.
+	SheenColorTexture, SheenRoughnessTexture *Texture
+	// SubsurfaceTexture is glTF's diffuseTransmissionTexture, a linear image whose alpha multiplies Subsurface.Amount, and SubsurfaceColorTexture its diffuseTransmissionColorTexture, an sRGB image whose RGB multiplies Subsurface.Color; each is nil for none. Renderer and the path tracer sample them where they shade Subsurface.
+	SubsurfaceTexture, SubsurfaceColorTexture *Texture
+	// ThicknessTexture is KHR_materials_volume's thicknessTexture, a linear image whose green channel scales the thickness of a solid Subsurface (Radius above 0), or nil for none: where it is 0 the surface shades as a thin one, as glTF reads a zero thickness.
+	ThicknessTexture *Texture
 }
 
 // FeatureUniform returns the render3d.MaterialFeatureUniform carrying m's rim, backlight and anisotropy settings.
@@ -2686,16 +2692,41 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			m.Clearcoat = gm.Clearcoat.Factor
 			m.ClearcoatRoughness = gm.Clearcoat.RoughnessFactor
 		}
-		if gm.Sheen != nil {
-			m.Sheen = render3d.SheenFeature{Color: [3]float32{gm.Sheen.ColorFactor.X, gm.Sheen.ColorFactor.Y, gm.Sheen.ColorFactor.Z}, Roughness: gm.Sheen.RoughnessFactor}
+		lobeTexture := func(ref *gltf.TextureRef, dst **Texture, slot string) error {
+			if ref == nil {
+				return nil
+			}
+			var err error
+			if *dst, err = g.gltfTexture(ref.TextureIndex); err != nil {
+				return fmt.Errorf("material %d (%q) %s: %w", mi, gm.Name, slot, err)
+			}
+			return nil
+		}
+		if sh := gm.Sheen; sh != nil {
+			m.Sheen = render3d.SheenFeature{Color: [3]float32{sh.ColorFactor.X, sh.ColorFactor.Y, sh.ColorFactor.Z}, Roughness: sh.RoughnessFactor}
+			if err := lobeTexture(sh.ColorTexture, &m.SheenColorTexture, "sheen color texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if err := lobeTexture(sh.RoughnessTexture, &m.SheenRoughnessTexture, "sheen roughness texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
 		}
 		if dt := gm.DiffuseTransmission; dt != nil {
 			m.Subsurface = render3d.SubsurfaceFeature{Amount: dt.Factor, Color: [3]float32{dt.ColorFactor.X, dt.ColorFactor.Y, dt.ColorFactor.Z}}
+			if err := lobeTexture(dt.Texture, &m.SubsurfaceTexture, "diffuse transmission texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if err := lobeTexture(dt.ColorTexture, &m.SubsurfaceColorTexture, "diffuse transmission color texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
 			// A volume with thickness is a solid whose light travels attenuationDistance, or its thickness when that is the spec's unbounded default; without one the surface is thin.
 			if v := gm.Volume; v != nil && v.ThicknessFactor > 0 {
 				m.Subsurface.Radius = v.ThicknessFactor
 				if !math.IsInf(float64(v.AttenuationDistance), 1) {
 					m.Subsurface.Radius = v.AttenuationDistance
+				}
+				if err := lobeTexture(v.ThicknessTexture, &m.ThicknessTexture, "thickness texture"); err != nil {
+					return Material{}, 0, materialKey{}, err
 				}
 			}
 		}

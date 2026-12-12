@@ -379,6 +379,21 @@ func partMaterial(p *scenemodel.Part) Material {
 	// Renderer shades sheen and subsurface on its opaque PBR pipelines only, not on transmissive or toon parts.
 	if !p.Material.Unlit && p.Material.Shader == nil && !(p.Material.Transmission > 0) && p.Material.Shading != scenemodel.MaterialToon {
 		mat.Sheen, mat.Subsurface = p.Material.Sheen, p.Material.Subsurface
+		for _, s := range []struct {
+			tex  *scenemodel.Texture
+			img  *image.Image
+			samp **render3d.SamplerOptions
+		}{
+			{p.Material.SheenColorTexture, &mat.SheenColorTexture, &mat.Samplers.SheenColor},
+			{p.Material.SheenRoughnessTexture, &mat.SheenRoughnessTexture, &mat.Samplers.SheenRoughness},
+			{p.Material.SubsurfaceTexture, &mat.SubsurfaceTexture, &mat.Samplers.Subsurface},
+			{p.Material.SubsurfaceColorTexture, &mat.SubsurfaceColorTexture, &mat.Samplers.SubsurfaceColor},
+			{p.Material.ThicknessTexture, &mat.ThicknessTexture, &mat.Samplers.Thickness},
+		} {
+			if s.tex != nil {
+				*s.img, *s.samp = s.tex.Image, sampler(s.tex)
+			}
+		}
 	}
 	// Renderer applies a blend mode to blended parts only, and draws transmissive ones with normal blending whatever it says.
 	if p.Material.AlphaMode == render3d.AlphaBlend && !(p.Material.Transmission > 0 && !p.Material.Unlit) {
@@ -414,6 +429,11 @@ func decodeKTX2Textures(mat *Material, p *scenemodel.Part, cache map[*scenemodel
 		{"emissive", p.Material.EmissiveTexture, &mat.EmissiveTexture},
 		{"occlusion", p.Material.OcclusionTexture, &mat.OcclusionTexture},
 		{"transmission", p.Material.TransmissionTexture, &mat.TransmissionTexture},
+		{"sheen color", p.Material.SheenColorTexture, &mat.SheenColorTexture},
+		{"sheen roughness", p.Material.SheenRoughnessTexture, &mat.SheenRoughnessTexture},
+		{"subsurface", p.Material.SubsurfaceTexture, &mat.SubsurfaceTexture},
+		{"subsurface color", p.Material.SubsurfaceColorTexture, &mat.SubsurfaceColorTexture},
+		{"thickness", p.Material.ThicknessTexture, &mat.ThicknessTexture},
 	}
 	for _, s := range slots {
 		if s.tex == nil || s.tex.Image != nil || s.tex.KTX2 == nil {

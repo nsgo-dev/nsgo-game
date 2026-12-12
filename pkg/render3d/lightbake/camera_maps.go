@@ -124,10 +124,12 @@ func (t *cameraTex) sample(uv math3d.Vec2) math3d.Vec4 {
 type cameraMaps struct {
 	uv                                         render3d.UVTransform
 	base, mr, normal, emissive, occl, transmit *cameraTex
-	normalScale, occlusionStrength             float32
-	alphaMode                                  render3d.AlphaMode
-	alpha, alphaCutoff                         float32
-	hasTextures, hasAlpha, flipsU, flipsV      bool
+	// sheenColor, sheenRough, ssAmount, ssColor and thickness scale the sheen and subsurface lobes (see Material.SheenColorTexture and the textures after it).
+	sheenColor, sheenRough, ssAmount, ssColor, thickness *cameraTex
+	normalScale, occlusionStrength                       float32
+	alphaMode                                            render3d.AlphaMode
+	alpha, alphaCutoff                                   float32
+	hasTextures, hasAlpha, flipsU, flipsV                bool
 	// effect is set for a lighter, multiply or screen blend (see Material.Blend).
 	effect bool
 	// vertexColors multiplies the base color and alpha by the mesh's interpolated LinearColors.
@@ -178,6 +180,18 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 	if m.Transmission > 0 && !m.Unlit {
 		cm.transmit = decode(m.TransmissionTexture, false, m.Samplers.Transmission)
 	}
+	if c := m.Sheen.Color; nonNegativeOrZero(c[0]) > 0 || nonNegativeOrZero(c[1]) > 0 || nonNegativeOrZero(c[2]) > 0 {
+		cm.sheenColor = decode(m.SheenColorTexture, true, m.Samplers.SheenColor)
+		cm.sheenRough = decode(m.SheenRoughnessTexture, false, m.Samplers.SheenRoughness)
+	}
+	if unitOrZero(m.Subsurface.Amount) > 0 {
+		cm.ssAmount = decode(m.SubsurfaceTexture, false, m.Samplers.Subsurface)
+		cm.ssColor = decode(m.SubsurfaceColorTexture, true, m.Samplers.SubsurfaceColor)
+		if nonNegativeOrZero(m.Subsurface.Radius) > 0 {
+			cm.thickness = decode(m.ThicknessTexture, false, m.Samplers.Thickness)
+		}
+	}
+	lobeMaps := cm.sheenColor != nil || cm.sheenRough != nil || cm.ssAmount != nil || cm.ssColor != nil || cm.thickness != nil
 	cm.vertexColors = vertexColors
 	cm.triplanar = m.Triplanar
 	if cm.triplanar {
@@ -189,7 +203,7 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 	}
 	cm.hasAlpha = m.AlphaMode == render3d.AlphaMask || m.AlphaMode == render3d.AlphaBlend
 	cm.effect = m.isEffect()
-	cm.hasTextures = cm.base != nil || cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
+	cm.hasTextures = cm.base != nil || cm.mr != nil || cm.emissive != nil || cm.normal != nil || cm.occl != nil || cm.transmit != nil || lobeMaps || cm.vertexColors || cm.triplanar || uv != render3d.IdentityUVTransform()
 	if !cm.hasTextures && !cm.hasAlpha {
 		return nil
 	}
@@ -564,13 +578,15 @@ type shadingPoint struct {
 	metallic, roughness float32
 	transmission        float32
 	occlusion           float32
+	sheen               render3d.SheenFeature
+	subsurface          render3d.SubsurfaceFeature
 	tc                  texCoord
 }
 
 // shade returns the textured shading inputs of hit, whose interpolated normal facing the viewer is n, on the triangle tri the ray r reached.
 func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) shadingPoint {
 	mat := &rt.materials[hit.MatIdx]
-	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1}
+	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1, sheen: mat.Sheen, subsurface: mat.Subsurface}
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
 		sp.base = rt.texturedBase(hit, tri, &sp.tc)
@@ -593,6 +609,23 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 	}
 	if cm.transmit != nil {
 		sp.transmission *= tc.sample(cm.transmit).X
+	}
+	if cm.sheenColor != nil {
+		c := tc.sample(cm.sheenColor)
+		sp.sheen.Color = [3]float32{sp.sheen.Color[0] * c.X, sp.sheen.Color[1] * c.Y, sp.sheen.Color[2] * c.Z}
+	}
+	if cm.sheenRough != nil {
+		sp.sheen.Roughness *= tc.sample(cm.sheenRough).W
+	}
+	if cm.ssAmount != nil {
+		sp.subsurface.Amount *= tc.sample(cm.ssAmount).W
+	}
+	if cm.ssColor != nil {
+		c := tc.sample(cm.ssColor)
+		sp.subsurface.Color = [3]float32{sp.subsurface.Color[0] * c.X, sp.subsurface.Color[1] * c.Y, sp.subsurface.Color[2] * c.Z}
+	}
+	if cm.thickness != nil {
+		sp.subsurface.Radius *= tc.sample(cm.thickness).Y
 	}
 	if cm.normal != nil && hit.TriIdx < len(rt.triData.tangents) {
 		flipped := tri.doubleSided && tri.faceNormal.Dot(r.Dir) > 0
