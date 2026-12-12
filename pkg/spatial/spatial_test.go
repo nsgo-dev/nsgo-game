@@ -860,3 +860,65 @@ func TestQueryCircleMatchesHashAndQuadtree(t *testing.T) {
 		t.Fatalf("quadtree = %v, want %v", got, want)
 	}
 }
+
+// TestHashWithinCellOrderIsEntryOrder pins the documented order of a cell's items: the order they entered it (#3923).
+func TestHashWithinCellOrderIsEntryOrder(t *testing.T) {
+	box := func(x, y float64) core.Bounds {
+		return core.Bounds{Origin: core.Point{X: core.Points(x), Y: core.Points(y)}, Size: core.Size{Width: 4, Height: 4}}
+	}
+	cell := core.Bounds{Origin: core.Point{X: 1, Y: 1}, Size: core.Size{Width: 50, Height: 50}}
+	center := core.Point{X: 26, Y: 26}
+	sh := spatial.NewHash[int](64)
+	check := func(step string, want []int) {
+		t.Helper()
+		if got := sh.Query(cell, nil); !slices.Equal(got, want) {
+			t.Fatalf("%s: Query = %v, want %v", step, got, want)
+		}
+		if got := sh.QueryCircle(center, 40, nil); !slices.Equal(got, want) {
+			t.Fatalf("%s: QueryCircle = %v, want %v", step, got, want)
+		}
+		if got := sh.QueryPoint(core.Point{X: 12, Y: 12}, nil); !slices.Equal(got, want) {
+			t.Fatalf("%s: QueryPoint = %v, want %v", step, got, want)
+		}
+	}
+	// All items overlap the point (12, 12) and sit in cell (0, 0).
+	stack := func(id int) core.Bounds {
+		return core.Bounds{Origin: core.Point{X: core.Points(10 + id%3), Y: 10}, Size: core.Size{Width: 4, Height: 4}}
+	}
+
+	for _, id := range []int{5, 1, 4, 2, 3} {
+		sh.Insert(id, stack(id))
+	}
+	check("insert", []int{5, 1, 4, 2, 3})
+
+	sh.Remove(4)
+	check("remove middle", []int{5, 1, 2, 3})
+	sh.Remove(3)
+	sh.Insert(6, stack(6))
+	check("remove tail then insert", []int{5, 1, 2, 6})
+	sh.Remove(5)
+	check("remove head", []int{1, 2, 6})
+
+	sh.Update(1, stack(1)) // same cell: keeps its place
+	check("update in place", []int{1, 2, 6})
+	sh.Update(1, box(100, 100))
+	sh.Update(1, stack(1))
+	check("update back into cell", []int{2, 6, 1})
+
+	// Force several cell table rehashes; the cell keeps its order.
+	for i := range 200 {
+		sh.Insert(1000+i, box(float64(200+i*64), 500))
+	}
+	check("rehash", []int{2, 6, 1})
+
+	sh.Clear()
+	for _, id := range []int{9, 7, 8} {
+		sh.Insert(id, stack(id))
+	}
+	check("clear and rebuild", []int{9, 7, 8})
+	var pairs [][2]int
+	sh.QueryPairs(func(a, b int) { pairs = append(pairs, [2]int{a, b}) })
+	if want := [][2]int{{9, 7}, {9, 8}, {7, 8}}; !slices.Equal(pairs, want) {
+		t.Fatalf("QueryPairs = %v, want %v", pairs, want)
+	}
+}
