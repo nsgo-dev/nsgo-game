@@ -27,6 +27,9 @@ type Material struct {
 	IOR float32
 	// Sheen is the Charlie sheen layer render3d.EvaluatePBR adds over the base; a zero Color disables it. RenderCamera samples it with the diffuse lobe. RenderCamera only.
 	Sheen render3d.SheenFeature
+	// Anisotropy controls the camera tracer's directional GGX response. Missing mesh tangents use render3d.FallbackTangent.
+	Anisotropy render3d.AnisotropyFeature
+	tangent    math3d.Vec3
 	// Subsurface is the share of the diffuse light that scatters under the surface and comes back tinted, a zero Amount disabling it. RenderCamera traces it as a lobe of its own with the rasterizer's per-light weight: a thin surface (Radius 0) transmits it diffusely to its other side, and a solid one spreads it around the terminator by the rasterizer's wrap, so light from just below the surface reaches it where shadow rays toward that light are not blocked, which the solid mesh itself usually blocks. RenderCamera only.
 	Subsurface render3d.SubsurfaceFeature
 	// Emissive is the linear RGB emitted radiance of the surface.

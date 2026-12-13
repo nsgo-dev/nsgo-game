@@ -228,3 +228,31 @@ func TestCameraRenderOptionsNormalized(t *testing.T) {
 		t.Error("nil camera: want error")
 	}
 }
+
+func TestLensRaysConverge(t *testing.T) {
+	for _, cam := range []*scene3d.Camera{scene3d.NewPerspectiveCamera(math3d.Vec3{}, 1, 1, 0.1, 100), scene3d.NewOrthographicCamera(math3d.Vec3{}, 2, 1, 0.1, 100)} {
+		d := render3d.DepthOfFieldConfigFromCamera(cam, 4, 2, 6)
+		inv, ok := cam.ViewProj().Inverse()
+		if !ok {
+			t.Fatal("camera inverse")
+		}
+		o := CameraRenderOptions{Width: 256, Height: 256, DepthOfField: &d}
+		lens := newCameraLens(cam, inv, o)
+		r := Ray{Origin: cam.Forward().Scale(0.1), Dir: cam.Forward()}
+		rng := newTexelRNG(3, 1, 1, 1)
+		for range 8 {
+			s := lens.sample(r, &rng)
+			if s.Origin == r.Origin {
+				t.Fatal("no aperture offset")
+			}
+			point := s.Origin.Add(s.Dir.Scale(3.9 / s.Dir.Dot(cam.Forward())))
+			if point.Sub(cam.Forward().Scale(4)).Len() > 1e-5 {
+				t.Fatalf("focus point %v", point)
+			}
+		}
+		d.MaxBlurRadius = 0
+		if newCameraLens(cam, inv, o).enabled {
+			t.Fatal("zero aperture should preserve pinhole rays")
+		}
+	}
+}

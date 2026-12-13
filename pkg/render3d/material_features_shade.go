@@ -116,6 +116,11 @@ func AnisotropyTangent(n, tangent math3d.Vec3, rotation float32) math3d.Vec3 {
 	return t
 }
 
+// Alphas returns the GGX tangent and bitangent roughness used for directional highlights.
+func (a AnisotropyFeature) Alphas(roughness float32) (float32, float32) {
+	return anisotropyAlphas(roughness, a.Strength)
+}
+
 func anisotropyAlphas(roughness, strength float32) (at, ab float32) {
 	r := clampRange(roughness, minPerceptualRoughness, 1)
 	a := r * r

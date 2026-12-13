@@ -24,6 +24,7 @@ func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 		mat   Material
 		theta float64
 	}{
+		{"brushed", Material{BaseColor: base, Roughness: 0.5, Anisotropy: render3d.AnisotropyFeature{Strength: 0.85, Rotation: 0.8}}, 0.55},
 		{"sheen", Material{BaseColor: base, Roughness: 0.7, Sheen: sheen}, 1.1},
 		{"thin subsurface front", Material{BaseColor: base, Roughness: 0.7, Subsurface: thin}, 0.6},
 		{"thin subsurface back", Material{BaseColor: base, Roughness: 0.7, Subsurface: thin}, 2.4},
@@ -41,7 +42,7 @@ func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			pbr := render3d.PBRMaterial{BaseColor: tc.mat.BaseColor, Roughness: tc.mat.Roughness, Clearcoat: tc.mat.Clearcoat, Sheen: tc.mat.Sheen, Subsurface: tc.mat.Subsurface}
+			pbr := render3d.PBRMaterial{BaseColor: tc.mat.BaseColor, Roughness: tc.mat.Roughness, Clearcoat: tc.mat.Clearcoat, Sheen: tc.mat.Sheen, Subsurface: tc.mat.Subsurface, Anisotropy: tc.mat.Anisotropy}
 			rig := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}}}
 			want := render3d.ShadePoint(math3d.Vec3{}, math3d.Vec3{Z: 1}, view, pbr, rig)
 			if !(want.X > 1e-3) {

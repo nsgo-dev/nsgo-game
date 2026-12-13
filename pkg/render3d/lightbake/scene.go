@@ -378,6 +378,7 @@ func partMaterial(p *scenemodel.Part) Material {
 	mat.Triplanar = p.Material.Triplanar
 	// Renderer shades sheen and subsurface on its opaque PBR pipelines only, not on transmissive or toon parts.
 	if !p.Material.Unlit && p.Material.Shader == nil && !(p.Material.Transmission > 0) && p.Material.Shading != scenemodel.MaterialToon {
+		mat.Anisotropy = p.Material.Anisotropy
 		mat.Sheen, mat.Subsurface = p.Material.Sheen, p.Material.Subsurface
 		for _, s := range []struct {
 			tex  *scenemodel.Texture

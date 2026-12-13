@@ -286,6 +286,9 @@ func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttr
 		}
 		cm.terrain, cm.decals, cm.hasTextures = sm.terrain, sm.decals, true
 	}
+	if cm == nil && sm.Material.Anisotropy.Strength != 0 {
+		cm = &cameraMaps{uv: render3d.IdentityUVTransform()}
+	}
 	s.maps[i] = cm
 	s.anyMaps = s.anyMaps || cm != nil
 	s.anyAlpha = s.anyAlpha || (cm != nil && cm.hasAlpha)
@@ -294,7 +297,7 @@ func (s *surfaceMaps) addMesh(i int, sm *StaticMesh, world math3d.Mat4) meshAttr
 		mesh:         &sm.Mesh,
 		world:        world,
 		colored:      colored,
-		normalMapped: cm != nil && cm.normal != nil && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions),
+		normalMapped: cm != nil && (cm.normal != nil || sm.Material.Anisotropy.Strength != 0) && len(sm.Mesh.Tangents) == len(sm.Mesh.Positions),
 		triplanar:    cm != nil && cm.triplanar,
 		normals:      len(sm.Mesh.Normals) == len(sm.Mesh.Positions),
 	}
@@ -725,4 +728,13 @@ func ensureValidReflection(ng, v, n math3d.Vec3) math3d.Vec3 {
 		return ng
 	}
 	return x.Scale(nx).Add(ng.Scale(nz))
+}
+
+func (rt *rayTracer) hitTangent(h *Hit) math3d.Vec3 {
+	if h.TriIdx >= len(rt.triData.tangents) {
+		return math3d.Vec3{}
+	}
+	t := rt.triData.tangents[h.TriIdx]
+	w := 1 - h.U - h.V
+	return math3d.Vec3{X: t[0].X*w + t[1].X*h.U + t[2].X*h.V, Y: t[0].Y*w + t[1].Y*h.U + t[2].Y*h.V, Z: t[0].Z*w + t[1].Z*h.U + t[2].Z*h.V}
 }

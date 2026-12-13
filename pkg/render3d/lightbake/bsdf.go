@@ -35,7 +35,8 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 		Transmission:       math3d.Clamp(m.Transmission, 0, 1),
 		IOR:                m.IOR,
 		Sheen:              m.Sheen,
-		Subsurface:         m.Subsurface,
+		Anisotropy:         m.Anisotropy, Tangent: m.tangent,
+		Subsurface: m.Subsurface,
 	}}
 	s.alpha = ggxAlpha(m.Roughness)
 	s.ccAlpha = ggxAlpha(m.ClearcoatRoughness)
@@ -187,7 +188,18 @@ func (s *surface) pdfReflect(n, v, l math3d.Vec3) float32 {
 		if hl := h.Len(); hl > 1e-8 {
 			ndoth := max(n.Dot(h.Scale(1/hl)), 0)
 			if s.pSpec > 0 {
-				pdf += s.pSpec * ggxReflectPdf(ndoth, ndotv, s.alpha)
+				if s.pbr.Anisotropy.Strength == 0 {
+					pdf += s.pSpec * ggxReflectPdf(ndoth, ndotv, s.alpha)
+				} else {
+					t, b, at, ab := s.specularFrame(n)
+					half := h.Scale(1 / hl)
+					x, y := half.Dot(t)/at, half.Dot(b)/ab
+					q := x*x + y*y + ndoth*ndoth
+					d := 1 / (math.Pi * at * ab * q * q)
+					tx, ty := v.Dot(t)*at, v.Dot(b)*ab
+					lenV := float32(math.Sqrt(float64(tx*tx + ty*ty + ndotv*ndotv)))
+					pdf += s.pSpec * d / (2 * (ndotv + lenV))
+				}
 			}
 			if s.pCoat > 0 {
 				pdf += s.pCoat * ggxReflectPdf(ndoth, ndotv, s.ccAlpha)
@@ -203,7 +215,8 @@ func (s *surface) sampleReflect(n, v math3d.Vec3, u0, u1, u2 float32) (l math3d.
 	case u0 < s.pDiffuse:
 		return sampleCosineHemisphere(n, u1, u2), true
 	case u0 < s.pDiffuse+s.pSpec:
-		h := sampleGGXVisibleNormal(n, v, s.alpha, u1, u2)
+		t, b, at, ab := s.specularFrame(n)
+		h := sampleVisibleFrame(n, v, t, b, at, ab, u1, u2)
 		return reflectDir(v, h), false
 	default:
 		h := sampleGGXVisibleNormal(n, v, s.ccAlpha, u1, u2)
@@ -290,8 +303,23 @@ func ggxReflectPdf(ndoth, ndotv, alpha float32) float32 {
 // sampleGGXVisibleNormal draws a microfacet normal around n from the isotropic GGX distribution of normals visible from v (Heitz 2018).
 func sampleGGXVisibleNormal(n, v math3d.Vec3, alpha, u1, u2 float32) math3d.Vec3 {
 	t, b := orthonormalBasis(n)
+	return sampleVisibleFrame(n, v, t, b, alpha, alpha, u1, u2)
+}
+
+func (s *surface) specularFrame(n math3d.Vec3) (math3d.Vec3, math3d.Vec3, float32, float32) {
+	a := s.pbr.Anisotropy
+	if a.Strength == 0 {
+		t, b := orthonormalBasis(n)
+		return t, b, s.alpha, s.alpha
+	}
+	t := render3d.AnisotropyTangent(n, s.pbr.Tangent, a.Rotation)
+	at, ab := a.Alphas(s.pbr.Roughness)
+	return t, n.Cross(t), at, ab
+}
+
+func sampleVisibleFrame(n, v, t, b math3d.Vec3, at, ab, u1, u2 float32) math3d.Vec3 {
 	lv := math3d.Vec3{X: v.Dot(t), Y: v.Dot(b), Z: v.Dot(n)}
-	vh := math3d.Vec3{X: alpha * lv.X, Y: alpha * lv.Y, Z: lv.Z}.Norm()
+	vh := math3d.Vec3{X: at * lv.X, Y: ab * lv.Y, Z: lv.Z}.Norm()
 	lensq := vh.X*vh.X + vh.Y*vh.Y
 	t1 := math3d.Vec3{X: 1}
 	if lensq > 1e-12 {
@@ -306,7 +334,7 @@ func sampleGGXVisibleNormal(n, v math3d.Vec3, alpha, u1, u2 float32) math3d.Vec3
 	s := 0.5 * (1 + vh.Z)
 	p2 = (1-s)*float32(math.Sqrt(float64(max(1-p1*p1, 0)))) + s*p2
 	nh := t1.Scale(p1).Add(t2.Scale(p2)).Add(vh.Scale(float32(math.Sqrt(float64(max(1-p1*p1-p2*p2, 0))))))
-	ne := math3d.Vec3{X: alpha * nh.X, Y: alpha * nh.Y, Z: max(nh.Z, 1e-6)}.Norm()
+	ne := math3d.Vec3{X: at * nh.X, Y: ab * nh.Y, Z: max(nh.Z, 1e-6)}.Norm()
 	return t.Scale(ne.X).Add(b.Scale(ne.Y)).Add(n.Scale(ne.Z)).Norm()
 }
 
