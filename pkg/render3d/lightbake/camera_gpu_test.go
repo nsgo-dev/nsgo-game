@@ -269,12 +269,38 @@ func TestCameraGPULighting(t *testing.T) {
 			t.Fatalf("nearest %v: lit %d, hardware samples %d", nearest, lit, img.HardwareLightSamples)
 		}
 	}
-	scene.Meshes[1].Material.Triplanar = true
-	projected := run(opts)
-	compare(run(cpu), projected)
-	if projected.HardwareLightSamples != 0 {
-		t.Fatal("projected mask bypassed host visibility")
-	}
+	t.Run("projected shadows", func(t *testing.T) {
+		caster := &scene.Meshes[1]
+		original := *caster
+		defer func() { *caster = original }()
+		caster.Material.Triplanar = true
+		caster.Mesh.UVs = nil
+		caster.World = math3d.Translate(math3d.Vec3{Z: 1}).Mul(math3d.RotateZ(0.32)).Mul(math3d.Scale(math3d.Vec3{X: 1.3, Y: 1.1, Z: 0.8}))
+		for _, smooth := range []bool{false, true} {
+			if smooth {
+				caster.Material.UVTransform.Offset = mask.UVTransform.Offset
+				caster.Mesh.Normals = []math3d.Vec3{{X: 1}, {Y: 1}, {Z: 1}, {X: -0.5, Y: 0.7, Z: 0.5}}
+				caster.Material.Samplers.BaseColor = nil
+				caster.Material.VertexColors = true
+				caster.Mesh.LinearColors = []math3d.Vec4{{W: 0.5}, {W: 1}, {W: 0.8}, {W: 1}}
+			} else {
+				// On a flat XY mesh the unused X and Y projections sit exactly on a nearest-texel boundary.
+				caster.Material.UVTransform.Offset = [2]float32{}
+				caster.Mesh.Normals = nil
+			}
+			img := run(opts)
+			compare(run(cpu), img)
+			lit := 0
+			for _, p := range img.Pix {
+				if p.X > 0 {
+					lit++
+				}
+			}
+			if lit == 0 || lit == len(img.Pix) || img.HardwareLightSamples < 3000 {
+				t.Errorf("smooth %v: lit %d, hardware samples %d", smooth, lit, img.HardwareLightSamples)
+			}
+		}
+	})
 	scene.Meshes[1].Material = mask
 	scene.Meshes[1].Material.BaseColorTexture = nil
 	scene.Meshes[1].Material.VertexColors = true

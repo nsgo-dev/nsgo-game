@@ -34,12 +34,18 @@ func maskWrap(mode gpu.AddressMode) float32 {
 func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 	cm := at.maps[t.matIdx]
 	tex := cm.base
-	if cm.alphaMode != render3d.AlphaMask || (tex != nil && cm.triplanar) {
+	if cm.alphaMode != render3d.AlphaMask {
 		return 1
+	}
+	// Projected masks store three object-space position/normal pairs and one UV transform. Negative height distinguishes them from ordinary UV records.
+	rows := 4
+	projected := tex != nil && cm.triplanar && t.origIdx < len(at.tris.locals)
+	if projected {
+		rows = 8
 	}
 	// Bound the extra storage and keep the packed tag exactly representable as a float.
 	const maxRows = (1 << 22) - 2
-	if len(m.data)/16+4 > maxRows {
+	if len(m.data)/16+rows > maxRows {
 		return 1
 	}
 	var width, height, wu, wv float32
@@ -48,7 +54,7 @@ func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 		var ok bool
 		offset, ok = m.offsets[tex.rgbaTexture]
 		if !ok {
-			if (len(tex.pix)+3)/4 > maxRows-len(m.data)/16-4 {
+			if (len(tex.pix)+3)/4 > maxRows-len(m.data)/16-rows {
 				return 1
 			}
 			if m.offsets == nil {
@@ -69,6 +75,22 @@ func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 		}
 	}
 	idx := len(m.data)/16 + 2
+	if projected {
+		corners := &at.tris.locals[t.origIdx]
+		for i, extra := range [3]float32{cm.alpha, cm.alphaCutoff, float32(offset)} {
+			pos := corners[i].pos
+			m.put(pos.X, pos.Y, pos.Z, extra)
+		}
+		m.put(width, -height, wu, wv)
+		for i, corner := range corners {
+			n := corner.normal
+			weights := [3]float32{}
+			weights[i] = 1
+			m.put(n.X, n.Y, n.Z, cm.vertexColor(at.tris, t.origIdx, weights[0], weights[1], weights[2]).W)
+		}
+		m.put(cm.uv.Scale[0], cm.uv.Scale[1], cm.uv.Offset[0], cm.uv.Offset[1])
+		return idx
+	}
 	corner := func(uv math3d.Vec2, w, u, v, extra float32) {
 		p := cm.texUV(uv)
 		m.put(p.X, p.Y, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, extra)
@@ -93,6 +115,36 @@ fn maskPixel(base:u32,p:vec2<i32>,s:vec4<f32>)->f32{
  let j=maskAddress(p.y,i32(s.y),s.w)*u32(w)+maskAddress(p.x,w,s.z);
  return tree[base+j/4u][j%4u];
 }
+// Return filtered alpha and an error bound. Negative alpha asks the caller to retry a discontinuous or imprecise lookup on the host.
+fn filteredMask(tex:u32,s:vec4<f32>,uv:vec2<f32>,extent:vec2<f32>)->vec2<f32>{
+ let xy=uv*abs(s.xy);
+ let scale=extent*abs(s.xy);
+ let err=0.000001*max(1.0,scale.x+scale.y);
+ if(!(err<0.25)){return vec2<f32>(-1.0);}
+ if(s.x<0.0){
+  let f=fract(xy);
+  if(min(min(f.x,f.y),min(1.0-f.x,1.0-f.y))<=err){return vec2<f32>(-1.0);}
+  return vec2<f32>(maskPixel(tex,vec2<i32>(floor(xy)),s),0.0);
+ }
+ let pos=xy-vec2<f32>(0.5);
+ let p=vec2<i32>(floor(pos));
+ let f=fract(pos);
+ let dx=vec2<i32>(1,0);
+ let dy=vec2<i32>(0,1);
+ let top=mix(maskPixel(tex,p,s),maskPixel(tex,p+dx,s),f.x);
+ let bottom=mix(maskPixel(tex,p+dy,s),maskPixel(tex,p+dx+dy,s),f.x);
+ return vec2<f32>(mix(top,bottom,f.y),err);
+}
+// Match cameraMaps.triplanarCoord after interpolating the object-space normal.
+fn maskWeights(n:vec3<f32>)->vec3<f32>{
+ let l2=dot(n,n);
+ var axis=vec3<f32>(0.0,1.0,0.0);
+ if(l2>1e-12 && l2<1e30){axis=n/sqrt(l2);}
+ let q=max(abs(axis),vec3<f32>(0.0001));
+ let sq=q*q;
+ let power=sq*sq;
+ return power/(power.x+power.y+power.z);
+}
 // 0 passes through, 1 blocks, 2 requests exact host visibility.
 fn maskVisibility(code:u32,u:f32,v:f32)->u32{
  if(code==1u){return 2u;}
@@ -105,26 +157,30 @@ fn maskVisibility(code:u32,u:f32,v:f32)->u32{
  var opacity=a.w*attrib.z;
  var tolerance=0.000002;
  if(c.w>=0.0){
-  let s=tree[idx+3u];
+  let samplerData=tree[idx+3u];
   let tex=base+u32(c.w);
-  let xy=attrib.xy*abs(s.xy);
-  let scale=max(max(abs(a.xy),abs(b.xy)),abs(c.xy))*abs(s.xy);
-  let err=0.000001*max(1.0,scale.x+scale.y);
-  if(!(err<0.25)){return 2u;}
-  if(s.x<0.0){
-   let f=fract(xy);
-   if(min(min(f.x,f.y),min(1.0-f.x,1.0-f.y))<=err){return 2u;}
-   opacity=opacity*maskPixel(tex,vec2<i32>(floor(xy)),s);
+  let extent=max(max(abs(a.xyz),abs(b.xyz)),abs(c.xyz));
+  if(samplerData.y<0.0){
+   let s=vec4<f32>(samplerData.x,-samplerData.y,samplerData.zw);
+   let local=tree[idx+4u]*(1.0-u-v)+tree[idx+5u]*u+tree[idx+6u]*v;
+   let wt=maskWeights(local.xyz);
+   let uv=tree[idx+7u];
+   let bound=vec2<f32>(max(extent.x,extent.z),max(extent.y,extent.z))*abs(uv.xy)+abs(uv.zw);
+   // Skip negligible projections so an unused axis on a texel boundary cannot force a retry. Charge the entire omitted weight to the uncertainty bound.
+   var x=vec2<f32>(0.0,1.0);
+   var y=vec2<f32>(0.0,1.0);
+   var z=vec2<f32>(0.0,1.0);
+   if(wt.x>0.000001){x=filteredMask(tex,s,vec2<f32>(attrib.z,-attrib.y)*uv.xy+uv.zw,bound);}
+   if(wt.y>0.000001){y=filteredMask(tex,s,attrib.xz*uv.xy+uv.zw,bound);}
+   if(wt.z>0.000001){z=filteredMask(tex,s,vec2<f32>(attrib.x,-attrib.y)*uv.xy+uv.zw,bound);}
+   if(min(min(x.x,y.x),z.x)<0.0){return 2u;}
+   opacity=a.w*local.w*dot(wt,vec3<f32>(x.x,y.x,z.x));
+   tolerance=tolerance+abs(a.w*local.w)*dot(wt,vec3<f32>(x.y,y.y,z.y));
   }else{
-   let pos=xy-vec2<f32>(0.5);
-   let p=vec2<i32>(floor(pos));
-   let f=fract(pos);
-   let dx=vec2<i32>(1,0);
-   let dy=vec2<i32>(0,1);
-   let top=mix(maskPixel(tex,p,s),maskPixel(tex,p+dx,s),f.x);
-   let bottom=mix(maskPixel(tex,p+dy,s),maskPixel(tex,p+dx+dy,s),f.x);
-   opacity=opacity*mix(top,bottom,f.y);
-   tolerance=tolerance+err;
+   let sampleAlpha=filteredMask(tex,samplerData,attrib.xy,extent.xy);
+   if(sampleAlpha.x<0.0){return 2u;}
+   opacity=opacity*sampleAlpha.x;
+   tolerance=tolerance+sampleAlpha.y;
   }
  }
  if(abs(opacity-b.w)<=tolerance){return 2u;}
