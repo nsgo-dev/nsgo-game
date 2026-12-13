@@ -1,6 +1,8 @@
 package lightbake
 
 import (
+	"image"
+	"image/color"
 	"slices"
 	"testing"
 
@@ -238,7 +240,64 @@ func TestCameraGPULighting(t *testing.T) {
 	scene.Meshes[0].Material.AlphaMode = render3d.AlphaMask
 	scene.Meshes[0].Material.AlphaCutoff = 0.5
 	scene.Meshes[0].Material.Alpha = 0.9
-	if img := run(opts); img.HardwareLightSamples != 0 {
-		t.Fatal("cutout used the opaque shader")
+	if img := run(opts); img.HardwareLightSamples == 0 {
+		t.Fatal("visible mask disabled lighting")
+	} else {
+		compare(run(cpu), img)
+	}
+	tex := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	for i := range 6 {
+		tex.SetNRGBA(i%3, i/3, color.NRGBA{A: uint8(i % 2 * 255)})
+	}
+	mask := Material{DoubleSided: true, shadow: render3d.ShadowOnly, AlphaMode: render3d.AlphaMask, Alpha: 0.9, AlphaCutoff: 0.5, BaseColorTexture: tex}
+	mask.UVTransform.Scale = [2]float32{3, 4}
+	mask.UVTransform.Offset = [2]float32{-1.3, -1.7}
+	scene = &Scene{Meshes: []StaticMesh{{Object: "receiver", Mesh: cameraQuad(5), Material: mat}, {Object: "mask", Mesh: cameraQuad(1), World: math3d.Translate(math3d.Vec3{Z: 1}), Material: mask}}, Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Z: 2}, Color: math3d.Vec3One(), Intensity: 12}}}
+	for _, nearest := range []bool{false, true} {
+		if nearest {
+			scene.Meshes[1].Material.Samplers.BaseColor = &render3d.SamplerOptions{MagFilter: gpu.FilterNearest, AddressU: gpu.AddressMirrorRepeat, AddressV: gpu.AddressClampToEdge}
+		}
+		img := run(opts)
+		compare(run(cpu), img)
+		lit := 0
+		for _, p := range img.Pix {
+			if p.X > 0 {
+				lit++
+			}
+		}
+		if lit == 0 || lit == len(img.Pix) || img.HardwareLightSamples < 3000 {
+			t.Fatalf("nearest %v: lit %d, hardware samples %d", nearest, lit, img.HardwareLightSamples)
+		}
+	}
+	scene.Meshes[1].Material.Triplanar = true
+	projected := run(opts)
+	compare(run(cpu), projected)
+	if projected.HardwareLightSamples != 0 {
+		t.Fatal("projected mask bypassed host visibility")
+	}
+	scene.Meshes[1].Material = mask
+	scene.Meshes[1].Material.BaseColorTexture = nil
+	scene.Meshes[1].Material.VertexColors = true
+	scene.Meshes[1].Mesh.LinearColors = []math3d.Vec4{{}, {W: 1}, {W: 1}, {}}
+	gradient := run(opts)
+	compare(run(cpu), gradient)
+	if gradient.HardwareLightSamples < 3000 {
+		t.Fatal("vertex alpha disabled lighting")
+	}
+	scene.Meshes[1].Material.VertexColors = false
+	scene.Meshes[1].Material.Alpha = 0.5
+	edge := run(opts)
+	compare(run(cpu), edge)
+	if edge.HardwareLightSamples != 0 || edge.Pix[0].X != 0 {
+		t.Fatal("cutoff equality must block on the host")
+	}
+	scene.Meshes[1].Material.AlphaMode = render3d.AlphaBlend
+	scene.Meshes[1].Material.Alpha = 0.5
+	scene.Meshes[1].Material.BaseColorTexture = nil
+	scene.Meshes[1].Mesh = cameraQuad(0.25)
+	img := run(opts)
+	compare(run(cpu), img)
+	if img.HardwareLightSamples == 0 || img.HardwareLightSamples >= 37*23*4 {
+		t.Fatalf("expected selective host retry, got %d", img.HardwareLightSamples)
 	}
 }

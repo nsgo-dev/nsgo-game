@@ -64,12 +64,12 @@ func (b *directBatch) pack(dst []byte) []byte {
 	return dst
 }
 
-func (b *directBatch) resolve(data []byte, bvh *BVH) {
+func (b *directBatch) resolve(data []byte, bvh *BVH) bool {
 	half := func(offset int) float32 { return render3d.HalfToFloat32(binary.LittleEndian.Uint16(data[offset:])) }
 	b.result = math3d.Vec3{X: half(0), Y: half(2), Z: half(4)}
-	// Avoid clipping a very bright reflection to the maximum half-float value.
-	if b.result.X < 65000 && b.result.Y < 65000 && b.result.Z < 65000 {
-		return
+	// Retry ambiguous visibility (zero status) and saturated half-float results on the host.
+	if half(6) > 0 && b.result.X < 65000 && b.result.Y < 65000 && b.result.Z < 65000 {
+		return true
 	}
 	b.result = math3d.Vec3{}
 	surf := surface{pbr: b.mat, ss: b.ss, ssWrap: b.wrap}
@@ -89,6 +89,7 @@ func (b *directBatch) resolve(data []byte, bvh *BVH) {
 		}
 		b.result = b.result.Add(mulVec3(f, s.weight))
 	}
+	return false
 }
 
 const lightingWGSL = tracePrelude + render3d.PBRReflectWGSL + render3d.MaterialBRDFWGSL + `
@@ -112,7 +113,8 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
    let weight = rays[first+1u+2u*j];
    var start = origin.xyz;
    if(sub && weight.w < 0.0){start=rays[base+7u].xyz;}
-   let blocker = traverse(vec4<f32>(start,optical.z),l.xyz,l.w);
+   let blocker = traverse(vec4<f32>(start,optical.z),l.xyz,l.w,true);
+   if(blocker.x < -1.5){return vec4<f32>(0.0);}
    if(blocker.x < 0.0){
     var f = vec3<f32>(0.0);
     if(extended){
@@ -141,7 +143,7 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
  }
  if(ray.w<0.0){return vec4<f32>(0.0);}
  let r = rays[idx+1u];
- let hit = traverse(ray,r.xyz,r.w);
+ let hit = traverse(ray,r.xyz,r.w,false);
  let id = u32(hit.x+1.0);
  return vec4<f32>(f32(id & 255u),f32((id >> 8u) & 255u),f32((id >> 16u) & 255u),1.0);
 }

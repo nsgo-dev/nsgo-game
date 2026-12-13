@@ -34,7 +34,7 @@ func (q *rayQuery) occluded(b *BVH, r Ray, minT, maxT float32) bool {
 }
 
 // Traverse threaded nodes in preorder. A miss jumps past the whole subtree. The leaf records follow their bounds inline.
-func (b *BVH) gpuTree() ([]byte, error) {
+func (b *BVH) gpuTree(shade bool) ([]byte, error) {
 	if len(b.leafTris) > 1<<24 || 2*len(b.nodes)+3*len(b.leafTris) > 1<<24 {
 		return nil, fmt.Errorf("lightbake: GPU tree exceeds exact float indices")
 	}
@@ -44,6 +44,7 @@ func (b *BVH) gpuTree() ([]byte, error) {
 			buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(f))
 		}
 	}
+	var masks gpuMasks
 	var visit func(int)
 	visit = func(i int) {
 		n := b.nodes[i]
@@ -63,6 +64,8 @@ func (b *BVH) gpuTree() ([]byte, error) {
 				caster := flag
 				if t.noShadow || t.effect {
 					caster = 0
+				} else if shade && t.alphaTested && b.alpha != nil {
+					caster += float32(4 * masks.record(b.alpha, t))
 				}
 				if t.shadowOnly || (t.effect && b.seeThroughEffects) {
 					flag = 0
@@ -78,7 +81,7 @@ func (b *BVH) gpuTree() ([]byte, error) {
 		visit(0)
 	}
 	binary.LittleEndian.PutUint32(buf, math.Float32bits(float32(len(buf)/16)))
-	return buf, nil
+	return append(buf, masks.data...), nil
 }
 
 // A fragment invocation owns one ray. This also works on backends exposing storage buffers without compute passes.
@@ -91,8 +94,9 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
  return vec4<f32>(f32((i << 1u) & 2u)*2.0-1.0, f32(i & 2u)*2.0-1.0,0.0,1.0);
 }
 
+` + maskWGSL + `
 // A zero limit selects camera geometry, positive limits select any shadow caster and negative limits the nearest caster.
-fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32)->vec4<f32>{
+fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32,masks:bool)->vec4<f32>{
  var hit = vec4<f32>(-1.0, select(abs(limit), 1e30, limit == 0.0), 0.0, 0.0);
 
  let inv = select(vec3<f32>(1e30),vec3<f32>(1.0)/dir,abs(dir)>vec3<f32>(1e-30));
@@ -116,7 +120,8 @@ fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32)->vec4<f32>{
     let v0=tree[i];
     let e1=tree[i+1u];
     let e2=tree[i+2u].xyz;
-    let flag=select(e1.w,tree[i+2u].w,limit!=0.0);
+    let tag=u32(tree[i+2u].w);
+    let flag=select(e1.w,f32(tag&3u),limit!=0.0);
     i=i+3u;
     let pv=cross(dir,e2);
     let det=dot(e1.xyz,pv);
@@ -127,6 +132,11 @@ fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32)->vec4<f32>{
      let v=dot(dir,q)/det;
      let d=dot(e2,q)/det;
      if(u>=0.0 && v>=0.0 && u+v<=1.0 && d>=ray.w && d<=hit.y){
+      if(masks && tag>=4u){
+       let state=maskVisibility(tag>>2u,u,v);
+       if(state==2u){return vec4<f32>(-2.0);}
+       if(state==0u){continue;}
+      }
       hit=vec4<f32>(v0.w,d,u,v);
       if(limit>0.0){i=end; break;}
      }
@@ -145,7 +155,7 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
  let ray = rays[idx];
  if (ray.w < 0.0) { return vec4<f32>(0.0,0.0,0.0,1.0); }
  let r=rays[idx+1u];
- let hit=traverse(ray,r.xyz,r.w);
+ let hit=traverse(ray,r.xyz,r.w,false);
  let id=u32(hit.x+1.0);
  return vec4<f32>(f32(id & 255u), f32((id >> 8u) & 255u), f32((id >> 16u) & 255u),255.0)/255.0;
 }
@@ -169,16 +179,8 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	if !dev.Features().StorageBuffers {
 		return fmt.Errorf("lightbake: GPU traversal needs storage buffers")
 	}
-	// Bound the worst-case storage per pass. Alpha-tested casters need the host's textured visibility checks.
+	// Bound the worst-case storage per pass.
 	shade := opts.HardwareShading && opts.HardwareShadows && len(rt.lights) > 0 && len(rt.lights) <= 32 && dev.SupportsFormat(gpu.FormatRGBA16Float)
-	if shade {
-		for i := range rt.bvh.leafTris {
-			if rt.bvh.leafTris[i].alphaTested {
-				shade = false
-				break
-			}
-		}
-	}
 	shader, format, stride, extra := traceWGSL, gpu.FormatRGBA8Unorm, 4, 0
 	if shade {
 		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 128+32*len(rt.lights)
@@ -187,7 +189,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	if err != nil {
 		return err
 	}
-	tree, err := rt.bvh.gpuTree()
+	tree, err := rt.bvh.gpuTree(shade)
 	if err != nil {
 		return err
 	}
@@ -308,7 +310,6 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 				}
 				ray.Dir.Z = shadowTMin
 				input = lane.lighting.pack(input)
-				out.HardwareLightSamples += uint64(len(lane.lighting.lights))
 			case visibilityRay:
 				limit = lane.maxT
 			case emitterRay:
@@ -350,7 +351,9 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			}
 			p := pixels[i*stride:]
 			if lane.kind == lightingRay {
-				lane.lighting.resolve(p, rt.bvh)
+				if lane.lighting.resolve(p, rt.bvh) {
+					out.HardwareLightSamples += uint64(len(lane.lighting.lights))
+				}
 				continue
 			}
 			id := int(binary.LittleEndian.Uint32(p)&0xffffff) - 1
