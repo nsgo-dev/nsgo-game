@@ -17,9 +17,21 @@ type directSample struct {
 	dir    math3d.Vec3
 	limit  float32
 	weight math3d.Vec3
+	full   bool
+}
+
+// Keep walk storage on lanes that encounter a mapped surface. The count can be zero even when the visible sample consumed random numbers.
+type microLighting struct {
+	wp, wt, nd, vt           math3d.Vec3
+	cosP, tanP, share        float32
+	vertices                 [maxMicrosurfaceBounces]walkVertex
+	count                    int
+	pending, consumed, retry bool
 }
 
 type directBatch struct {
+	mapped        bool
+	micro         *microLighting
 	origin, n, v  math3d.Vec3
 	extended, sub bool
 	fn, back, ss  math3d.Vec3
@@ -29,8 +41,11 @@ type directBatch struct {
 	result        math3d.Vec3
 }
 
-func (b *directBatch) add(dir math3d.Vec3, limit float32, weight math3d.Vec3) {
-	b.lights = append(b.lights, directSample{dir, min(limit, math.MaxFloat32), weight})
+func (b *directBatch) add(dir math3d.Vec3, limit float32, weight math3d.Vec3, full bool) {
+	if full {
+		b.micro.pending = true
+	}
+	b.lights = append(b.lights, directSample{dir, min(limit, math.MaxFloat32), weight, full})
 }
 
 // Pack only active lights after the fixed ray records. Offsets are vec4 indices.
@@ -44,7 +59,17 @@ func (b *directBatch) pack(dst []byte) []byte {
 	put(b.n, b.mat.Metallic)
 	put(b.v, b.mat.Roughness)
 	put(b.mat.BaseColor, b.mat.Clearcoat)
-	if b.extended {
+	if b.mapped {
+		m := b.micro
+		put(m.wp, m.cosP)
+		put(m.wt, m.tanP)
+		put(m.nd, m.share)
+		put(m.vt, float32(m.count))
+		for _, v := range m.vertices[:m.count] {
+			put(v.vi, 0)
+			put(v.w, 0)
+		}
+	} else if b.extended {
 		m := b.mat
 		tangent := render3d.AnisotropyTangent(b.n, m.Tangent, m.Anisotropy.Rotation)
 		put(tangent, m.Anisotropy.Strength)
@@ -56,7 +81,9 @@ func (b *directBatch) pack(dst []byte) []byte {
 	for _, s := range b.lights {
 		put(s.dir, s.limit)
 		side := float32(1)
-		if b.sub {
+		if b.mapped && !s.full {
+			side = 0
+		} else if b.sub {
 			side = s.dir.Dot(b.fn)
 		}
 		put(s.weight, side)
@@ -69,7 +96,16 @@ func (b *directBatch) resolve(data []byte, bvh *BVH) bool {
 	b.result = math3d.Vec3{X: half(0), Y: half(2), Z: half(4)}
 	// Retry ambiguous visibility (zero status) and saturated half-float results on the host.
 	if half(6) > 0 && b.result.X < 65000 && b.result.Y < 65000 && b.result.Z < 65000 {
+		if b.mapped {
+			b.micro.retry = false
+			b.micro.consumed = half(6) > 1.5
+		}
 		return true
+	}
+	// The suspended integrator owns the original walk and random stream for a mapped retry.
+	if b.mapped {
+		b.micro.retry = true
+		return false
 	}
 	b.result = math3d.Vec3{}
 	surf := surface{pbr: b.mat, ss: b.ss, ssWrap: b.wrap}
@@ -92,7 +128,7 @@ func (b *directBatch) resolve(data []byte, bvh *BVH) bool {
 	return false
 }
 
-const lightingWGSL = tracePrelude + render3d.PBRReflectWGSL + render3d.MaterialBRDFWGSL + `
+const lightingWGSL = tracePrelude + render3d.PBRReflectWGSL + render3d.MaterialBRDFWGSL + microWGSL + `
 @fragment
 fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
  let idx = (u32(p.y)*128u + u32(p.x))*2u;
@@ -105,8 +141,11 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let color = rays[base+3u];
   let optical = rays[idx+1u];
   let extended = ray.z > 0.0;
-  let sub = ray.z > 1.0;
-  let first = base + select(4u,8u,extended);
+  let sub = ray.z == 2.0;
+  let mapped=ray.z==3.0;
+  var status=1.0;
+  var first = base + select(4u,8u,extended);
+  if(mapped){first=first+2u*u32(rays[base+7u].w);}
   var sum = vec3<f32>(0.0);
   for(var j=0u;j<u32(origin.w);j=j+1u){
    let l = rays[first+2u*j];
@@ -117,7 +156,11 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
    if(blocker.x < -1.5){return vec4<f32>(0.0);}
    if(blocker.x < 0.0){
     var f = vec3<f32>(0.0);
-    if(extended){
+    if(mapped){
+      let full=weight.w>0.0;
+      if(full){status=2.0;}
+      f=microLight(base,l.xyz,full,optical.xy,ray.y);
+    }else if(extended){
      let t = rays[base+4u];
      let sheen = rays[base+5u];
      let ss = rays[base+6u];
@@ -139,7 +182,7 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     sum = sum + f*weight.xyz;
    }
   }
-  return vec4<f32>(sum,1.0);
+  return vec4<f32>(sum,status);
  }
  if(ray.w<0.0){return vec4<f32>(0.0);}
  let r = rays[idx+1u];

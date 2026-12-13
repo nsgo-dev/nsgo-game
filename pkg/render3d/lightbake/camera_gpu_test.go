@@ -176,6 +176,39 @@ func TestCameraGPULighting(t *testing.T) {
 	cpu := opts
 	cpu.Hardware = nil
 	compare(run(cpu), after)
+	t.Run("microsurface", func(t *testing.T) {
+		old := scene
+		defer func() { scene = old }()
+		plane := old.Meshes[0]
+		tangent := math3d.Vec4{X: 1, W: 1}
+		plane.Mesh.Tangents = []math3d.Vec4{tangent, tangent, tangent, tangent}
+		normal := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+		normal.SetNRGBA(0, 0, color.NRGBA{R: 236, G: 132, B: 200, A: 255})
+		plane.Material.NormalTexture = normal
+		plane.Material.NormalScale = 1
+		plane.Material.Roughness = 0.55
+		plane.Material.ClearcoatRoughness = 0.5
+		plane.Material.IOR = 1.35
+		scene = &Scene{Meshes: []StaticMesh{plane}, Lights: slices.Clone(old.Lights)}
+		img := run(opts)
+		compare(run(cpu), img)
+		if img.HardwareLightSamples != 6*37*23*4 || img.HardwareReadbacks != 8 {
+			t.Errorf("samples %d, readbacks %d", img.HardwareLightSamples, img.HardwareReadbacks)
+		}
+		scene.Lights[0].Intensity = 1e10
+		compare(run(cpu), run(opts))
+		area := StaticLight{Kind: LightArea, Position: math3d.Vec3{X: 1, Z: 2}, Direction: math3d.Vec3{Z: -1}, Right: math3d.Vec3{X: 1}, Width: 1, Height: 1, Color: math3d.Vec3One(), Intensity: 8}
+		scene.Lights = []StaticLight{old.Lights[0], area, old.Lights[4], area}
+		// Some lanes see the first light, others start their random walk only after the area sample.
+		scene.Meshes = append(scene.Meshes, StaticMesh{Object: "shade", Mesh: cameraQuad(0.55), World: math3d.Translate(math3d.Vec3{X: -0.8, Y: 0.3, Z: 1}), Material: Material{DoubleSided: true, shadow: render3d.ShadowOnly}})
+		compare(run(cpu), run(opts))
+		indirect := opts
+		indirect.DirectOnly = false
+		indirect.Bounces = 1
+		ref := indirect
+		ref.Hardware = nil
+		compare(run(ref), run(indirect))
+	})
 	scene.Lights[0].Intensity = 1e9
 	compare(run(cpu), run(opts))
 	scene.Lights[0].Intensity = 2

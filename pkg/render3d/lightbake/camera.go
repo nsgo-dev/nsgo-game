@@ -744,15 +744,63 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 	var out math3d.Vec3
 	origin := pos.Add(fn.Scale(rayNormalBias))
 	var batch *directBatch
-	if query != nil && query.batch != nil && ms == nil {
+	if query != nil && query.batch != nil {
 		batch = query.batch
 		batch.lights = batch.lights[:0]
 		batch.origin, batch.n, batch.v, batch.mat = origin, n, v, s.pbr
-		batch.extended = needsOpticalBRDF(s.pbr)
+		batch.mapped = ms != nil
+		batch.extended = batch.mapped || needsOpticalBRDF(s.pbr)
+		if batch.mapped {
+			if batch.micro == nil {
+				batch.micro = new(microLighting)
+			}
+			m := batch.micro
+			m.wp, m.wt, m.nd, m.vt = ms.wp, ms.wt, ms.nd, ms.vt
+			m.cosP, m.tanP, m.share = ms.cosP, ms.tanP, ms.lambdaP
+			m.pending = false
+		}
 		batch.sub = sub
-		if batch.extended {
+		if batch.extended && !batch.mapped {
 			batch.fn, batch.back, batch.ss, batch.wrap = fn, pos.Sub(fn.Scale(rayNormalBias)), s.ss, s.ssWrap
 		}
+	}
+	// Generate a candidate walk on a copy of the stream. Only a visible full-light sample consumes it. Resolve pending visibility before the next area draw so blocked lights cannot shift the random sequence.
+	flush := func() {
+		if batch == nil || len(batch.lights) == 0 {
+			return
+		}
+		var candidate texelRNG
+		if ms != nil {
+			m := batch.micro
+			m.count = 0
+			if m.pending {
+				if walked {
+					m.count = copy(m.vertices[:], walk)
+				} else {
+					candidate = *rng
+					m.count = ms.walk(&candidate, &m.vertices)
+				}
+			}
+		}
+		query.trace(Ray{}, -2, 0, lightingRay)
+		if ms != nil {
+			m := batch.micro
+			if m.retry {
+				batch.result = math3d.Vec3{}
+				for _, sample := range batch.lights {
+					if !rt.bvh.Occluded(Ray{Origin: origin, Dir: sample.dir}, shadowTMin, sample.limit) {
+						batch.result = batch.result.Add(mulVec3(msEval(sample.dir, sample.full), sample.weight))
+					}
+				}
+			} else if !walked && m.consumed {
+				*rng = candidate
+				walk = m.vertices[:m.count]
+				walked = true
+			}
+			m.pending = false
+		}
+		out = out.Add(batch.result)
+		batch.lights = batch.lights[:0]
 	}
 	reaches := func(l math3d.Vec3) (float32, math3d.Vec3, bool) {
 		if sub && batch != nil {
@@ -769,6 +817,9 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 	for i := range rt.lights {
 		l := &rt.lights[i]
 		if l.Kind == LightArea {
+			if ms != nil && batch != nil && !walked && batch.micro.pending {
+				flush()
+			}
 			as, ok := sampleAreaLight(l, pos, rng)
 			if !ok {
 				continue
@@ -781,13 +832,16 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			if batch != nil {
 				lightPdf := as.distSq / (l.Width * l.Height * as.cosEmit)
 				var pdf float32
-				if sub {
+				if ms != nil {
+					pdf = ms.pdf(as.toLight)
+					ndotl = 1
+				} else if sub {
 					pdf = s.pdf(n, v, as.toLight)
 				} else {
 					pdf = s.pdfReflect(n, v, as.toLight)
 				}
 				k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * weight(lightPdf, pdf)
-				batch.add(as.toLight, limit, l.Color.Scale(k))
+				batch.add(as.toLight, limit, l.Color.Scale(k), ms != nil && !mis)
 				continue
 			}
 			if query.occluded(rt.bvh, Ray{Origin: from, Dir: as.toLight}, shadowTMin, limit) {
@@ -818,7 +872,10 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			continue
 		}
 		if batch != nil {
-			batch.add(toLight, maxT, l.Color.Scale(l.Intensity*atten*ndotl))
+			if ms != nil {
+				ndotl = 1
+			}
+			batch.add(toLight, maxT, l.Color.Scale(l.Intensity*atten*ndotl), ms != nil)
 			continue
 		}
 		if query.occluded(rt.bvh, Ray{Origin: from, Dir: toLight}, shadowTMin, maxT) {
@@ -835,10 +892,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		}
 		out = out.Add(mulVec3(f, l.Color.Scale(l.Intensity*atten*ndotl)))
 	}
-	if batch != nil && len(batch.lights) > 0 {
-		query.trace(Ray{}, -2, 0, lightingRay)
-		out = batch.result
-	}
+	flush()
 	if len(rt.emissives) > 0 {
 		et, tri, q, b1, b2 := rt.pickEmissive(rng)
 		delta := q.Sub(pos)

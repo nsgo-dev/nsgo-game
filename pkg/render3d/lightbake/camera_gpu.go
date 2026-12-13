@@ -184,6 +184,13 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	shader, format, stride, extra := traceWGSL, gpu.FormatRGBA8Unorm, 4, 0
 	if shade {
 		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 128+32*len(rt.lights)
+		// Reserve one direction and throughput per walk vertex only for materials that can perturb shading normals.
+		for _, cm := range rt.maps {
+			if cm != nil && (cm.normal != nil || cm.terrain != nil || len(cm.decals) > 0) {
+				extra += 32 * (maxMicrosurfaceBounces - 1)
+				break
+			}
+		}
 	}
 	mod, err := gpu.CompileWGSL(shader)
 	if err != nil {
@@ -297,12 +304,14 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			var limit float32
 			switch lane.kind {
 			case lightingRay:
-				// A lighting record carries the packed offset, coat roughness and mode (0 compact, 1 optical, 2 subsurface).
+				// A lighting record carries the packed offset, coat roughness and mode (0 compact, 1 optical, 2 subsurface, 3 microsurface).
 				ray.Origin.X = float32(len(input) / 16)
 				ray.Origin.Y = lane.lighting.mat.ClearcoatRoughness
 				if lane.lighting.extended {
 					ray.Origin.Z = 1
-					if lane.lighting.sub {
+					if lane.lighting.mapped {
+						ray.Origin.Z = 3
+					} else if lane.lighting.sub {
 						ray.Origin.Z = 2
 					}
 					ray.Dir.X = dielectricF0(lane.lighting.mat.IOR)
