@@ -256,3 +256,71 @@ func TestLensRaysConverge(t *testing.T) {
 		}
 	}
 }
+
+func TestAdaptiveCamera(t *testing.T) {
+	scene := cornerScene()
+	o := CameraRenderOptions{Width: 36, Height: 24, Samples: 64, Bounces: 2, Workers: 1, AdaptiveError: 0.01}
+	render := func() *CameraImage {
+		t.Helper()
+		img, err := renderSceneCamera(scene, frontCamera(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	a := render()
+	if a.SamplePlan == nil {
+		t.Fatal("missing sample plan")
+	}
+	counts := a.SamplePlan.Counts
+	if slices.Min(counts) != 24 || slices.Max(counts) != 64 {
+		t.Fatalf("expected both early stops and capped pixels, got %d..%d", slices.Min(counts), slices.Max(counts))
+	}
+	o.Workers = 4
+	b := render()
+	if !slices.Equal(a.Pix, b.Pix) || !slices.Equal(counts, b.SamplePlan.Counts) {
+		t.Fatal("worker-dependent adaptive image")
+	}
+	o.AdaptiveError = 0
+	o.SamplePlan = a.SamplePlan
+	if !slices.Equal(a.Pix, render().Pix) {
+		t.Fatal("replay changed pixel averages")
+	}
+	o.SamplePlan = nil
+	o.Samples = 11
+	fixed := render()
+	o.AdaptiveError = 0.05
+	short := render()
+	if fixed.SamplePlan != nil || !slices.Equal(fixed.Pix, short.Pix) || slices.Min(short.SamplePlan.Counts) != 11 {
+		t.Fatal("short render must keep its exact budget")
+	}
+}
+
+func TestAdaptiveValidation(t *testing.T) {
+	for _, target := range []float64{-1, 1.1, math.NaN(), math.Inf(1)} {
+		if _, err := (CameraRenderOptions{Width: 1, Height: 1, AdaptiveError: target}).normalized(); err == nil {
+			t.Fatalf("accepted %v", target)
+		}
+	}
+	for _, plan := range []CameraSamplePlan{{1, 2, []uint32{1, 1}}, {2, 1, nil}, {2, 1, []uint32{0, 1}}, {2, 1, []uint32{1, 65}}} {
+		if _, err := (CameraRenderOptions{Width: 2, Height: 1, SamplePlan: &plan}).normalized(); err == nil {
+			t.Fatalf("accepted %+v", plan)
+		}
+	}
+	if _, err := (CameraRenderOptions{Width: 1, Height: 1, AdaptiveError: 0.05, SamplePlan: &CameraSamplePlan{1, 1, []uint32{1}}}).normalized(); err == nil {
+		t.Fatal("accepted simultaneous replay and adaptation")
+	}
+}
+
+func TestAdaptiveSingleChannelSpike(t *testing.T) {
+	var v cameraVariance
+	for n := 1; n <= 64; n++ {
+		c := math3d.Vec3{Y: 10, Z: 0.0001}
+		if n == 19 {
+			c.Z = 0.1
+		}
+		if v.converged(c, n, 0.05) {
+			t.Fatalf("stopped at %d despite blue spike", n)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package lightbake
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -96,4 +97,33 @@ func TestCameraGPU(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestCameraGPUAdaptive(t *testing.T) {
+	hw, err := gpu.NewHardwareRenderer(8, 8, gpu.FormatUndefined)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer hw.Close()
+	if !hw.Device().Features().StorageBuffers {
+		t.Skip("adapter lacks storage buffers")
+	}
+	scene := cornerScene()
+	o := CameraRenderOptions{Width: 19, Height: 11, Samples: 48, Bounces: 1, Hardware: hw, HardwareShadows: true, AdaptiveError: 0.02}
+	a, err := renderSceneCamera(scene, frontCamera(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.SamplePlan == nil || slices.Min(a.SamplePlan.Counts) != 24 || slices.Max(a.SamplePlan.Counts) != 48 {
+		t.Fatal("expected both early stops and capped pixels")
+	}
+	o.SamplePlan = a.SamplePlan
+	o.AdaptiveError = 0
+	b, err := renderSceneCamera(scene, frontCamera(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(a.Pix, b.Pix) {
+		t.Fatal("GPU replay changed pixel averages")
+	}
 }

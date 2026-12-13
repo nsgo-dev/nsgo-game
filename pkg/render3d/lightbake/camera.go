@@ -47,6 +47,10 @@ type CameraRenderOptions struct {
 	Hardware *gpu.HardwareRenderer
 	// HardwareShadows also sends light visibility and emitter queries to Hardware. Extra synchronization may cost more than CPU visibility on small scenes.
 	HardwareShadows bool
+	// AdaptiveError enables early stopping when the estimated standard error of each linear RGB channel is below this fraction of its mean (0 disables, up to 1). Samples remains a hard cap. Rare highlights can be missed.
+	AdaptiveError float64
+	// SamplePlan replays the per-pixel counts of a previous render. Keep the seed, camera and dimensions identical for paired passes. Mutually exclusive with AdaptiveError.
+	SamplePlan *CameraSamplePlan
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
@@ -63,6 +67,22 @@ func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
 	}
 	if o.Samples == 0 {
 		o.Samples = 64
+	}
+	if !(o.AdaptiveError >= 0 && o.AdaptiveError <= 1) {
+		return o, errors.New("lightbake: adaptive error must be within 0..1")
+	}
+	if plan := o.SamplePlan; plan != nil {
+		if o.AdaptiveError != 0 {
+			return o, errors.New("lightbake: cannot combine adaptive sampling with a sample plan")
+		}
+		if plan.Width != o.Width || plan.Height != o.Height || len(plan.Counts) != o.Width*o.Height {
+			return o, errors.New("lightbake: sample plan dimensions do not match the camera")
+		}
+		for i, n := range plan.Counts {
+			if n == 0 || n > uint32(o.Samples) {
+				return o, fmt.Errorf("lightbake: sample plan pixel %d has %d samples outside 1..%d", i, n, o.Samples)
+			}
+		}
 	}
 	if o.Bounces < 0 || o.Bounces > MaxCameraBounces {
 		return o, fmt.Errorf("lightbake: camera bounces %d must be within 0..%d (0 uses the default)", o.Bounces, MaxCameraBounces)
@@ -82,11 +102,19 @@ func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
 	return o, nil
 }
 
+// CameraSamplePlan stores sample counts in row-major order, top row first. Treat the plan as read-only during rendering.
+type CameraSamplePlan struct {
+	Width, Height int
+	Counts        []uint32
+}
+
 // CameraImage is the linear HDR radiance [RenderCamera] produces.
 type CameraImage struct {
 	Width, Height int
 	// Pix holds linear RGB radiance per pixel in row-major order, top row first.
 	Pix []math3d.Vec3
+	// SamplePlan is nil for fixed sampling. Replay renders share the caller's plan.
+	SamplePlan *CameraSamplePlan
 }
 
 // At returns the linear radiance of pixel (x, y), with (0, 0) at the top left.
@@ -266,7 +294,10 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 
 	lens := newCameraLens(cam, invVP, opts)
 	w, h := opts.Width, opts.Height
-	out := &CameraImage{Width: w, Height: h, Pix: make([]math3d.Vec3, w*h)}
+	if opts.AdaptiveError > 0 {
+		opts.SamplePlan = &CameraSamplePlan{Width: w, Height: h, Counts: make([]uint32, w*h)}
+	}
+	out := &CameraImage{Width: w, Height: h, SamplePlan: opts.SamplePlan, Pix: make([]math3d.Vec3, w*h)}
 	if opts.Hardware != nil {
 		return out, rt.renderHardware(out, invVP, opts, &lens)
 	}
@@ -299,7 +330,35 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 	return out, nil
 }
 
-// renderPixel averages opts.Samples jittered primary rays through pixel (x, y); each sample's RNG depends only on the seed, the pixel and the sample index.
+// cameraVariance tracks Welford moments in linear light. Test each channel so a noisy saturated highlight cannot hide behind a stable luminance.
+type cameraVariance struct {
+	mean, m2 [3]float64
+	stable   bool
+}
+
+func (v *cameraVariance) converged(c math3d.Vec3, n int, target float64) bool {
+	for i, x := range [...]float32{c.X, c.Y, c.Z} {
+		d := float64(x) - v.mean[i]
+		v.mean[i] += d / float64(n)
+		v.m2[i] += d * (float64(x) - v.mean[i])
+	}
+	// Require two consecutive checks eight samples apart, starting at 16. A small absolute floor avoids division by zero in shadows.
+	if n < 16 || n%8 != 0 {
+		return false
+	}
+	for i, mean := range v.mean {
+		limit := target * max(math.Abs(mean), 1e-4)
+		if !(v.m2[i] <= limit*limit*float64(n)*float64(n-1)) {
+			v.stable = false
+			return false
+		}
+	}
+	previous := v.stable
+	v.stable = true
+	return previous
+}
+
+// renderPixel averages up to opts.Samples jittered primary rays through pixel (x, y); each sample's RNG depends only on the seed, the pixel and the sample index.
 func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderOptions, lens *cameraLens, query rayQuery) math3d.Vec3 {
 	var shadows rayQuery
 	if opts.HardwareShadows {
@@ -307,7 +366,13 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 	}
 	var sum math3d.Vec3
 	fw, fh := float32(opts.Width), float32(opts.Height)
-	for s := range opts.Samples {
+	count := opts.Samples
+	pixel := y*opts.Width + x
+	if opts.SamplePlan != nil && opts.AdaptiveError == 0 {
+		count = int(opts.SamplePlan.Counts[pixel])
+	}
+	var variance cameraVariance
+	for s := range count {
 		rng := newTexelRNG(opts.Seed, uint64(x), uint64(y), uint64(s))
 		sx := float32(x) + rng.float32()
 		sy := float32(y) + rng.float32()
@@ -324,9 +389,17 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 		if lens.enabled {
 			ray = lens.sample(ray, &rng)
 		}
-		sum = sum.Add(rt.cameraRadiance(ray, opts.Bounces, opts.DirectOnly, &rng, query, shadows))
+		sample := rt.cameraRadiance(ray, opts.Bounces, opts.DirectOnly, &rng, query, shadows)
+		sum = sum.Add(sample)
+		if opts.AdaptiveError > 0 && variance.converged(sample, s+1, opts.AdaptiveError) {
+			count = s + 1
+			break
+		}
 	}
-	return sum.Scale(1 / float32(opts.Samples))
+	if opts.AdaptiveError > 0 {
+		opts.SamplePlan.Counts[pixel] = uint32(count)
+	}
+	return sum.Scale(1 / float32(count))
 }
 
 // cameraRadiance returns the radiance arriving at the camera along primary ray r. At each of up to bounces+1 surface hits it adds the surface's emission and next-event estimates of the lights and emissive surfaces through the reflection lobes render3d.EvaluatePBR shades, then samples the next direction from those lobes or, on a transmissive surface, refracts. Emitters a sampled direction reaches are weighted against light sampling by the power heuristic, the sky ends the path, and contributions after a diffuse bounce are clamped like bakes. With environment set (DirectOnly, bounces 0), the first hit also gathers the environment along one sampled direction that escapes the scene.
