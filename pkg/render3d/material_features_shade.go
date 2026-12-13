@@ -143,7 +143,10 @@ func anisotropyAlphas(roughness, strength float32) (at, ab float32) {
 // [LightWGSL] only in pipeline variants that enable these features.
 //
 // It also declares MaterialLobeUniform ([MaterialLobeUniform]) and the _lobes variants pbr_brdf_features_lobes and shade_pbr_features_lobes_layered_spots_ao, which take three more arguments: sheen (linear color, roughness) as [SheenFeature], subsurface (linear color, amount) as [SubsurfaceFeature], and ss_wrap, the value material_subsurface_wrap(radius) returns (-1 for a thin surface). The functions without the suffix call them with sheen and subsurface off and shade exactly as before. The clustered _lobes functions shade area lights with both lobes through area_light_radiance_lobes; image-based light takes them through evaluate_probe_ibl_lobes in [ProbeIBLLobesWGSL].
-const MaterialFeaturesWGSL = `
+const MaterialFeaturesWGSL = MaterialBRDFWGSL + materialFeatureLightsWGSL
+
+// MaterialBRDFWGSL contains the binding-independent surface lobes shared by raster and camera lighting.
+const MaterialBRDFWGSL = `
 struct MaterialFeatureUniform {
 	rim_aniso: vec4<f32>,
 	backlight: vec4<f32>,
@@ -240,22 +243,8 @@ fn material_tangent_frame(n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: ve
 	return t;
 }
 
-fn pbr_brdf_features(
-	n: vec3<f32>,
-	t_vec: vec3<f32>,
-	v: vec3<f32>,
-	l: vec3<f32>,
-	base_color: vec3<f32>,
-	metallic: f32,
-	roughness: f32,
-	rim_amount: f32,
-	rim_tint: f32,
-	aniso_strength: f32,
-) -> vec3<f32> {
-	return pbr_brdf_features_lobes(n, t_vec, v, l, base_color, metallic, roughness, rim_amount, rim_tint, aniso_strength, vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
-}
-
-fn pbr_brdf_features_lobes(
+// Keep callees before wrappers for NSGo v0.6.0 (https://github.com/nsgo-dev/nsgo/issues/4252).
+fn pbr_brdf_optical(
 	n: vec3<f32>,
 	t_vec: vec3<f32>,
 	v: vec3<f32>,
@@ -268,6 +257,8 @@ fn pbr_brdf_features_lobes(
 	aniso_strength: f32,
 	sheen: vec4<f32>,
 	ss_amount: f32,
+ dielectric_f0: f32,
+ transmission: f32,
 ) -> vec3<f32> {
 	let ndotl = dot(n, l);
 	let ndotv_raw = dot(n, v);
@@ -279,7 +270,7 @@ fn pbr_brdf_features_lobes(
 	let r = clamp(roughness, 0.045, 1.0);
 	let a = r * r;
 	let pi = 3.14159265;
-	let f0 = mix(vec3<f32>(0.04, 0.04, 0.04), base_color, m);
+	let f0 = mix(vec3<f32>(dielectric_f0), base_color, m);
 
 	var rim = vec3<f32>(0.0, 0.0, 0.0);
 	if (rim_amount > 0.0) {
@@ -294,7 +285,7 @@ fn pbr_brdf_features_lobes(
 	let h_raw = v + l;
 	let h_len2 = dot(h_raw, h_raw);
 	if (h_len2 <= 1e-8) {
-		return (vec3<f32>(1.0, 1.0, 1.0) - f0) * (1.0 - m) * base_color / pi + rim;
+		return (vec3<f32>(1.0, 1.0, 1.0) - f0) * (1.0 - m) * (1.0 - transmission) * base_color / pi + rim;
 	}
 	let h = h_raw / sqrt(h_len2);
 	let ndoth = max(dot(n, h), 0.0);
@@ -342,7 +333,7 @@ fn pbr_brdf_features_lobes(
 	let f = f0 + (vec3<f32>(1.0, 1.0, 1.0) - f0) * (t2 * t2 * t);
 
 	let spec = d * vis * f;
-	var diff = (vec3<f32>(1.0, 1.0, 1.0) - f) * (1.0 - m) * base_color / pi;
+	var diff = (vec3<f32>(1.0, 1.0, 1.0) - f) * (1.0 - m) * (1.0 - transmission) * base_color / pi;
 	if (ss_amount > 0.0) {
 		diff = diff * (1.0 - ss_amount);
 	}
@@ -355,7 +346,40 @@ fn pbr_brdf_features_lobes(
 	return layered + rim;
 }
 
-fn shade_pbr_features_layered_spots_ao(
+fn pbr_brdf_features_lobes(
+	n: vec3<f32>,
+	t_vec: vec3<f32>,
+	v: vec3<f32>,
+	l: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	rim_amount: f32,
+	rim_tint: f32,
+	aniso_strength: f32,
+	sheen: vec4<f32>,
+	ss_amount: f32,
+) -> vec3<f32> {
+ return pbr_brdf_optical(n,t_vec,v,l,base_color,metallic,roughness,rim_amount,rim_tint,aniso_strength,sheen,ss_amount,0.04,0.0);
+}
+
+fn pbr_brdf_features(
+	n: vec3<f32>,
+	t_vec: vec3<f32>,
+	v: vec3<f32>,
+	l: vec3<f32>,
+	base_color: vec3<f32>,
+	metallic: f32,
+	roughness: f32,
+	rim_amount: f32,
+	rim_tint: f32,
+	aniso_strength: f32,
+) -> vec3<f32> {
+	return pbr_brdf_features_lobes(n, t_vec, v, l, base_color, metallic, roughness, rim_amount, rim_tint, aniso_strength, vec4<f32>(0.0, 0.0, 0.0, 0.0), 0.0);
+}
+`
+
+const materialFeatureLightsWGSL = `fn shade_pbr_features_layered_spots_ao(
 	world_pos: vec3<f32>,
 	normal: vec3<f32>,
 	tangent: vec3<f32>,

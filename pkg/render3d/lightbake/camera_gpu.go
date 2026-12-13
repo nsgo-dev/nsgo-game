@@ -181,7 +181,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	}
 	shader, format, stride, extra := traceWGSL, gpu.FormatRGBA8Unorm, 4, 0
 	if shade {
-		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 64+32*len(rt.lights)
+		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 128+32*len(rt.lights)
 	}
 	mod, err := gpu.CompileWGSL(shader)
 	if err != nil {
@@ -295,9 +295,18 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			var limit float32
 			switch lane.kind {
 			case lightingRay:
-				// The lighting marker reserves the origin lanes for the record offset and coat roughness.
+				// A lighting record carries the packed offset, coat roughness and mode (0 compact, 1 optical, 2 subsurface).
 				ray.Origin.X = float32(len(input) / 16)
 				ray.Origin.Y = lane.lighting.mat.ClearcoatRoughness
+				if lane.lighting.extended {
+					ray.Origin.Z = 1
+					if lane.lighting.sub {
+						ray.Origin.Z = 2
+					}
+					ray.Dir.X = dielectricF0(lane.lighting.mat.IOR)
+					ray.Dir.Y = lane.lighting.mat.Transmission
+				}
+				ray.Dir.Z = shadowTMin
 				input = lane.lighting.pack(input)
 				out.HardwareLightSamples += uint64(len(lane.lighting.lights))
 			case visibilityRay:

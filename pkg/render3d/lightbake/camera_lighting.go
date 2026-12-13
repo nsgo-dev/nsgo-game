@@ -8,9 +8,9 @@ import (
 	"github.com/nsgo-dev/game/pkg/render3d"
 )
 
-// The raster BRDF has a fixed dielectric F0 and no transmission, sheen, anisotropy or subsurface lobe.
-func supportsDirectBRDF(m render3d.PBRMaterial) bool {
-	return (m.IOR <= 0 || m.IOR == 1.5) && m.Transmission == 0 && m.Sheen.Color == ([3]float32{}) && m.Anisotropy.Strength == 0 && m.Subsurface.Amount == 0
+// Keep the compact four-vector record for ordinary metallic-roughness and clearcoat surfaces.
+func needsOpticalBRDF(m render3d.PBRMaterial) bool {
+	return (m.IOR > 0 && m.IOR != 1.5) || m.Transmission != 0 || m.Sheen.Color != ([3]float32{}) || m.Anisotropy.Strength != 0 || m.Subsurface.Amount != 0
 }
 
 type directSample struct {
@@ -20,10 +20,13 @@ type directSample struct {
 }
 
 type directBatch struct {
-	origin, n, v math3d.Vec3
-	mat          render3d.PBRMaterial
-	lights       []directSample
-	result       math3d.Vec3
+	origin, n, v  math3d.Vec3
+	extended, sub bool
+	fn, back, ss  math3d.Vec3
+	wrap          float32
+	mat           render3d.PBRMaterial
+	lights        []directSample
+	result        math3d.Vec3
 }
 
 func (b *directBatch) add(dir math3d.Vec3, limit float32, weight math3d.Vec3) {
@@ -41,9 +44,22 @@ func (b *directBatch) pack(dst []byte) []byte {
 	put(b.n, b.mat.Metallic)
 	put(b.v, b.mat.Roughness)
 	put(b.mat.BaseColor, b.mat.Clearcoat)
+	if b.extended {
+		m := b.mat
+		tangent := render3d.AnisotropyTangent(b.n, m.Tangent, m.Anisotropy.Rotation)
+		put(tangent, m.Anisotropy.Strength)
+		c := m.Sheen.Color
+		put(math3d.Vec3{X: nonNegativeOrZero(c[0]), Y: nonNegativeOrZero(c[1]), Z: nonNegativeOrZero(c[2])}, unitOrZero(m.Sheen.Roughness))
+		put(b.ss, b.wrap)
+		put(b.back, unitOrZero(m.Subsurface.Amount))
+	}
 	for _, s := range b.lights {
 		put(s.dir, s.limit)
-		put(s.weight, shadowTMin)
+		side := float32(1)
+		if b.sub {
+			side = s.dir.Dot(b.fn)
+		}
+		put(s.weight, side)
 	}
 	return dst
 }
@@ -56,14 +72,26 @@ func (b *directBatch) resolve(data []byte, bvh *BVH) {
 		return
 	}
 	b.result = math3d.Vec3{}
+	surf := surface{pbr: b.mat, ss: b.ss, ssWrap: b.wrap}
 	for _, s := range b.lights {
-		if !bvh.Occluded(Ray{Origin: b.origin, Dir: s.dir}, shadowTMin, s.limit) {
-			b.result = b.result.Add(mulVec3(render3d.EvaluatePBR(b.n, b.v, s.dir, b.mat), s.weight))
+		origin := b.origin
+		if b.sub && s.dir.Dot(b.fn) < 0 {
+			origin = b.back
 		}
+		if bvh.Occluded(Ray{Origin: origin, Dir: s.dir}, shadowTMin, s.limit) {
+			continue
+		}
+		var f math3d.Vec3
+		if b.sub {
+			f = surf.evalCos(b.n, b.fn, b.v, s.dir)
+		} else {
+			f = surf.evalReflect(b.n, b.v, s.dir)
+		}
+		b.result = b.result.Add(mulVec3(f, s.weight))
 	}
 }
 
-const lightingWGSL = tracePrelude + render3d.PBRReflectWGSL + `
+const lightingWGSL = tracePrelude + render3d.PBRReflectWGSL + render3d.MaterialBRDFWGSL + `
 @fragment
 fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
  let idx = (u32(p.y)*128u + u32(p.x))*2u;
@@ -74,13 +102,38 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let n = rays[base+1u];
   let v = rays[base+2u];
   let color = rays[base+3u];
+  let optical = rays[idx+1u];
+  let extended = ray.z > 0.0;
+  let sub = ray.z > 1.0;
+  let first = base + select(4u,8u,extended);
   var sum = vec3<f32>(0.0);
   for(var j=0u;j<u32(origin.w);j=j+1u){
-   let l = rays[base+4u+2u*j];
-   let weight = rays[base+5u+2u*j];
-   let blocker = traverse(vec4<f32>(origin.xyz,weight.w),l.xyz,l.w);
+   let l = rays[first+2u*j];
+   let weight = rays[first+1u+2u*j];
+   var start = origin.xyz;
+   if(sub && weight.w < 0.0){start=rays[base+7u].xyz;}
+   let blocker = traverse(vec4<f32>(start,optical.z),l.xyz,l.w);
    if(blocker.x < 0.0){
-    let f = pbr_brdf_clearcoat(n.xyz,n.xyz,v.xyz,l.xyz,color.xyz,n.w,v.w,color.w,ray.y);
+    var f = vec3<f32>(0.0);
+    if(extended){
+     let t = rays[base+4u];
+     let sheen = rays[base+5u];
+     let ss = rays[base+6u];
+     let amount = rays[base+7u].w;
+     let cosine = dot(n.xyz,l.xyz);
+     if(weight.w>0.0 && cosine>0.0){
+      let brdf = pbr_brdf_optical(n.xyz,t.xyz,v.xyz,l.xyz,color.xyz,n.w,v.w,0.0,0.0,t.w,sheen,amount,optical.x,optical.y);
+      f = pbr_apply_clearcoat(brdf,n.xyz,v.xyz,l.xyz,color.w,ray.y);
+     }
+     if(sub){
+      f = f * max(cosine,0.0);
+      if(ss.w>=0.0 || (cosine<0.0 && weight.w<0.0)){
+       f = f + ss.xyz * (material_subsurface_term(cosine,ss.w)/3.14159265);
+      }
+     }
+    }else{
+     f = pbr_brdf_clearcoat(n.xyz,n.xyz,v.xyz,l.xyz,color.xyz,n.w,v.w,color.w,ray.y);
+    }
     sum = sum + f*weight.xyz;
    }
   }

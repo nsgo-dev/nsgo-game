@@ -177,10 +177,63 @@ func TestCameraGPULighting(t *testing.T) {
 	scene.Lights[0].Intensity = 1e9
 	compare(run(cpu), run(opts))
 	scene.Lights[0].Intensity = 2
-	scene.Meshes[0].Material.Transmission = 0.5
-	if img := run(opts); img.HardwareLightSamples != 0 {
-		t.Fatal("transmission used the opaque shader")
+	for _, tc := range []struct {
+		name  string
+		apply func(*Material)
+	}{
+		{"transmission", func(m *Material) { m.Metallic = 0; m.Transmission = 0.7; m.IOR = 1.33 }},
+		{"custom IOR", func(m *Material) { m.Metallic = 0; m.IOR = 2.1 }},
+		{"brushed", func(m *Material) { m.Anisotropy.Strength = 0.85; m.Anisotropy.Rotation = 0.7 }},
+		{"negative anisotropy", func(m *Material) { m.Anisotropy.Strength = -0.6; m.Anisotropy.Rotation = 1.2 }},
+		{"sheen", func(m *Material) { m.Sheen.Color = [3]float32{0.6, 0.1, 0.8}; m.Sheen.Roughness = 0.45 }},
+		{"layered", func(m *Material) {
+			m.Sheen.Color = [3]float32{0.1, 0.2, 0.4}
+			m.Sheen.Roughness = 0.7
+			m.Anisotropy.Strength = 0.5
+			m.Subsurface.Amount = 0.4
+			m.Subsurface.Color = [3]float32{1, 0.6, 0.2}
+			m.Subsurface.Radius = 1
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mat
+			tc.apply(&m)
+			scene.Meshes[0].Material = m
+			img := run(opts)
+			if img.HardwareLightSamples == 0 || img.HardwareReadbacks != 8 {
+				t.Fatalf("expected GPU lighting, got %d samples in %d reads", img.HardwareLightSamples, img.HardwareReadbacks)
+			}
+			compare(run(cpu), img)
+		})
 	}
+	t.Run("backlight", func(t *testing.T) {
+		original := scene
+		defer func() { scene = original }()
+		for _, radius := range []float32{0, 1} {
+			m := Material{BaseColor: math3d.Vec3One(), Roughness: 0.8, Subsurface: render3d.SubsurfaceFeature{Amount: 0.9, Color: [3]float32{1, 0.3, 0.2}, Radius: radius}}
+			scene = &Scene{Meshes: []StaticMesh{{Object: "thin", Mesh: cameraQuad(4), Material: m}}, Lights: []StaticLight{{Kind: LightPoint, Position: math3d.Vec3{Z: -2}, Color: math3d.Vec3One(), Intensity: 8}}}
+			if radius > 0 {
+				// Solid wrap only reaches around the terminator. A light directly behind the sheet must remain dark.
+				dark := run(opts)
+				compare(run(cpu), dark)
+				if dark.Pix[0].Len() != 0 {
+					t.Fatalf("solid backlight leaked: %v", dark.Pix[0])
+				}
+				scene.Lights[0] = StaticLight{Kind: LightDirectional, Direction: math3d.Vec3{X: 1, Z: 0.3}, Color: math3d.Vec3One(), Intensity: 2}
+			}
+			img := run(opts)
+			if img.HardwareLightSamples == 0 || img.Pix[0].X <= 0 {
+				t.Fatalf("missing transmitted light with radius %v", radius)
+			}
+			compare(run(cpu), img)
+			scene.Meshes = append(scene.Meshes, StaticMesh{Object: "blocker", Mesh: cameraQuad(4), World: math3d.Translate(math3d.Vec3{Z: -0.2}), Material: Material{DoubleSided: true, shadow: render3d.ShadowOnly}})
+			dark := run(opts)
+			compare(run(cpu), dark)
+			if dark.Pix[0].Len() != 0 {
+				t.Fatalf("leak with radius %v: %v", radius, dark.Pix[0])
+			}
+		}
+	})
 	scene.Meshes[0].Material = mat
 	scene.Meshes[0].Material.AlphaMode = render3d.AlphaMask
 	scene.Meshes[0].Material.AlphaCutoff = 0.5

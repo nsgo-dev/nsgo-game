@@ -743,19 +743,28 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 	sub := ms == nil && s.pSub > 0
 	var out math3d.Vec3
 	origin := pos.Add(fn.Scale(rayNormalBias))
-	// reaches reports l's cosine for the lobes and the shadow ray origin toward it, or false when no lobe catches light from l.
+	var batch *directBatch
+	if query != nil && query.batch != nil && ms == nil {
+		batch = query.batch
+		batch.lights = batch.lights[:0]
+		batch.origin, batch.n, batch.v, batch.mat = origin, n, v, s.pbr
+		batch.extended = needsOpticalBRDF(s.pbr)
+		batch.sub = sub
+		if batch.extended {
+			batch.fn, batch.back, batch.ss, batch.wrap = fn, pos.Sub(fn.Scale(rayNormalBias)), s.ss, s.ssWrap
+		}
+	}
 	reaches := func(l math3d.Vec3) (float32, math3d.Vec3, bool) {
+		if sub && batch != nil {
+			// Do not evaluate the full BRDF on the CPU just to reject directions outside the lobes.
+			cosine, side := n.Dot(l), fn.Dot(l)
+			return 1, offsetToward(pos, fn, l), (cosine > 0 && side > 0) || (s.ssWrap >= 0 && cosine > -s.ssWrap) || (s.ssWrap < 0 && cosine < 0 && side < 0)
+		}
 		if sub {
 			return 1, offsetToward(pos, fn, l), s.evalCos(n, fn, v, l) != (math3d.Vec3{})
 		}
 		ndotl := lit(l)
 		return ndotl, origin, ndotl > 0 && l.Dot(fn) > 0
-	}
-	var batch *directBatch
-	if query != nil && query.batch != nil && ms == nil && !sub && supportsDirectBRDF(s.pbr) {
-		batch = query.batch
-		batch.lights = batch.lights[:0]
-		batch.origin, batch.n, batch.v, batch.mat = origin, n, v, s.pbr
 	}
 	for i := range rt.lights {
 		l := &rt.lights[i]
@@ -771,7 +780,13 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			limit := max(as.dist-rayNormalBias, shadowTMin)
 			if batch != nil {
 				lightPdf := as.distSq / (l.Width * l.Height * as.cosEmit)
-				k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * weight(lightPdf, s.pdfReflect(n, v, as.toLight))
+				var pdf float32
+				if sub {
+					pdf = s.pdf(n, v, as.toLight)
+				} else {
+					pdf = s.pdfReflect(n, v, as.toLight)
+				}
+				k := l.Intensity * as.window * ndotl * as.cosEmit / max(as.distSq, 1e-4) * weight(lightPdf, pdf)
 				batch.add(as.toLight, limit, l.Color.Scale(k))
 				continue
 			}

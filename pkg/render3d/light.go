@@ -242,9 +242,8 @@ const PBRReflectWGSL = `fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ba
 	return diff + spec;
 }
 
-// pbr_brdf_clearcoat is pbr_brdf under a clear coat whose lobe and Fresnel attenuation use the coat normal nc, which is the geometric normal unless the coat has its own normal map (glTF KHR_materials_clearcoat: the base normal map does not apply to the coat).
-fn pbr_brdf_clearcoat(n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
-	let base = pbr_brdf(n, v, l, base_color, metallic, roughness);
+// Declare helpers before callers for NSGo v0.6.0 shader backends (https://github.com/nsgo-dev/nsgo/issues/4252).
+fn pbr_apply_clearcoat(base: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
 	let cc = clamp(clearcoat, 0.0, 1.0);
 	if (cc <= 0.0) {
 		return base;
@@ -283,6 +282,11 @@ fn pbr_brdf_clearcoat(n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, b
 	return base * atten + vec3<f32>(cc_spec, cc_spec, cc_spec);
 }
 
+// pbr_brdf_clearcoat is pbr_brdf under a clear coat whose lobe and Fresnel attenuation use the coat normal nc, which is the geometric normal unless the coat has its own normal map (glTF KHR_materials_clearcoat: the base normal map does not apply to the coat).
+fn pbr_brdf_clearcoat(n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, clearcoat: f32, clearcoat_roughness: f32) -> vec3<f32> {
+	let base = pbr_brdf(n, v, l, base_color, metallic, roughness);
+ return pbr_apply_clearcoat(base,nc,v,l,clearcoat,clearcoat_roughness);
+}
 `
 
 const lightShadingWGSL = `fn shade_pbr_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
