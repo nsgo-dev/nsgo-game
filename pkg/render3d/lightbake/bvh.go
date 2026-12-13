@@ -384,7 +384,10 @@ func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool
 	if bestTri < 0 {
 		return Hit{}, false
 	}
-	t := &b.leafTris[bestTri]
+	return b.leafTris[bestTri].surfaceHit(ray, bestT, bestU, bestV), true
+}
+
+func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
 	w := 1 - bestU - bestV
 	n := t.n0.Scale(w).Add(t.n1.Scale(bestU)).Add(t.n2.Scale(bestV))
 	if nl := n.Len(); nl > 1e-8 {
@@ -411,7 +414,7 @@ func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool
 		FaceNormal: fn,
 		UV0:        uv0,
 		MatIdx:     t.matIdx,
-	}, true
+	}
 }
 
 // Occluded reports whether any triangle blocks ray within [tMin, tMax], passing through effect triangles and those that cast no shadow.
