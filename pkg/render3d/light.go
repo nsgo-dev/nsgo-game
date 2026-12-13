@@ -64,7 +64,9 @@ var ErrInvalidLight = errors.New("render3d: invalid light")
 // Prepend [CameraWGSL] and LightWGSL to any 3D shader that reads scene lights; the block's layout
 // matches [LightUniforms.Encode] and [LightRig.AppendUniformData] byte for byte, and the shading math
 // matches [EvaluatePBR], [ShadePoint], [ShadePointShadowed], [ShadePointVisibility], [PointLightAttenuation], [SpotConeAttenuation], and [LinearToSRGB].
-const LightWGSL = `struct DirectionalLightUniform {
+const LightWGSL = lightBindingsWGSL + PBRReflectWGSL + lightShadingWGSL
+
+const lightBindingsWGSL = `struct DirectionalLightUniform {
 	to_light: vec4<f32>,
 	color: vec4<f32>,
 }
@@ -199,7 +201,10 @@ fn sample_spot_cookie(world_pos: vec3<f32>, cookie_vp: mat4x4<f32>, cookie_uv_re
 	return textureSampleLevel(spot_cookie_atlas, spot_cookie_sampler, atlas_uv, 0.0).rgb;
 }
 
-fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+`
+
+// PBRReflectWGSL provides the metallic-roughness and clearcoat BRDF functions without scene bindings.
+const PBRReflectWGSL = `fn pbr_brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
 	let ndotl = dot(n, l);
 	let ndotv_raw = dot(n, v);
 	if (ndotl <= 0.0 || ndotv_raw <= 0.0) {
@@ -278,7 +283,9 @@ fn pbr_brdf_clearcoat(n: vec3<f32>, nc: vec3<f32>, v: vec3<f32>, l: vec3<f32>, b
 	return base * atten + vec3<f32>(cc_spec, cc_spec, cc_spec);
 }
 
-fn shade_pbr_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
+`
+
+const lightShadingWGSL = `fn shade_pbr_layered_spots_ao(world_pos: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, base_color: vec3<f32>, metallic: f32, roughness: f32, shadow_vis: f32, point0_vis: f32, spot_vis: vec4<f32>, draw_layer: u32, ao: f32) -> vec3<f32> {
 	let n = normalize(normal);
 	let v = normalize(view_dir);
 	var lo = lights.ambient.xyz * base_color * ao;

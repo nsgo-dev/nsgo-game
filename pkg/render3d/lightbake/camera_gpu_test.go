@@ -50,6 +50,8 @@ func TestCameraGPU(t *testing.T) {
 	compare(t, scene, o)
 	o.HardwareShadows = true
 	compare(t, scene, o)
+	o.HardwareShading = true
+	compare(t, scene, o)
 	t.Run("shadow modes", func(t *testing.T) {
 		scene := cornerScene()
 		opts := o
@@ -125,5 +127,65 @@ func TestCameraGPUAdaptive(t *testing.T) {
 	}
 	if !slices.Equal(a.Pix, b.Pix) {
 		t.Fatal("GPU replay changed pixel averages")
+	}
+}
+
+func TestCameraGPULighting(t *testing.T) {
+	if _, err := gpu.CompileWGSL(lightingWGSL); err != nil {
+		t.Fatal(err)
+	}
+	hw, err := gpu.NewHardwareRenderer(8, 8, gpu.FormatUndefined)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer hw.Close()
+	if !hw.Device().Features().StorageBuffers || !hw.Device().SupportsFormat(gpu.FormatRGBA16Float) {
+		t.Skip("adapter lacks storage buffers or half-float targets")
+	}
+	mat := Material{BaseColor: math3d.Vec3{X: 0.7, Y: 0.4, Z: 0.1}, Metallic: 0.65, Roughness: 0.35, Clearcoat: 0.6, ClearcoatRoughness: 0.25}
+	scene := &Scene{Meshes: []StaticMesh{{Object: "plane", Mesh: cameraQuad(5), Material: mat}}}
+	for i := range 6 {
+		scene.Lights = append(scene.Lights, StaticLight{Kind: LightPoint, Position: math3d.Vec3{X: float32(i) - 2.5, Y: 1, Z: 3}, Color: math3d.Vec3One(), Intensity: 3})
+	}
+	opts := CameraRenderOptions{Width: 37, Height: 23, Samples: 4, DirectOnly: true, Hardware: hw, HardwareShadows: true}
+	run := func(o CameraRenderOptions) *CameraImage {
+		t.Helper()
+		img, err := renderSceneCamera(scene, frontCamera(), o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img
+	}
+	compare := func(a, b *CameraImage) {
+		t.Helper()
+		for i, c := range a.Pix {
+			if d := c.Sub(b.Pix[i]).Len(); !(d <= 0.002*c.Len()+0.0001) {
+				t.Fatalf("pixel %d: %v vs %v", i, c, b.Pix[i])
+			}
+		}
+	}
+	before := run(opts)
+	opts.HardwareShading = true
+	after := run(opts)
+	if after.HardwareLightSamples != uint64(6*37*23*4) || before.HardwareReadbacks != 28 || after.HardwareReadbacks != 8 {
+		t.Fatalf("samples %d, readbacks %d -> %d", after.HardwareLightSamples, before.HardwareReadbacks, after.HardwareReadbacks)
+	}
+	compare(before, after)
+	cpu := opts
+	cpu.Hardware = nil
+	compare(run(cpu), after)
+	scene.Lights[0].Intensity = 1e9
+	compare(run(cpu), run(opts))
+	scene.Lights[0].Intensity = 2
+	scene.Meshes[0].Material.Transmission = 0.5
+	if img := run(opts); img.HardwareLightSamples != 0 {
+		t.Fatal("transmission used the opaque shader")
+	}
+	scene.Meshes[0].Material = mat
+	scene.Meshes[0].Material.AlphaMode = render3d.AlphaMask
+	scene.Meshes[0].Material.AlphaCutoff = 0.5
+	scene.Meshes[0].Material.Alpha = 0.9
+	if img := run(opts); img.HardwareLightSamples != 0 {
+		t.Fatal("cutout used the opaque shader")
 	}
 }

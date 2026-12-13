@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -16,15 +17,19 @@ const (
 	pathRay rayKind = iota
 	visibilityRay
 	emitterRay
+	lightingRay
 )
 
-type rayQuery func(Ray, float32, float32, rayKind) (Hit, bool)
+type rayQuery struct {
+	trace func(Ray, float32, float32, rayKind) (Hit, bool)
+	batch *directBatch
+}
 
-func (q rayQuery) occluded(b *BVH, r Ray, minT, maxT float32) bool {
+func (q *rayQuery) occluded(b *BVH, r Ray, minT, maxT float32) bool {
 	if q == nil {
 		return b.Occluded(r, minT, maxT)
 	}
-	_, blocked := q(r, minT, min(maxT, math.MaxFloat32), visibilityRay)
+	_, blocked := q.trace(r, minT, min(maxT, math.MaxFloat32), visibilityRay)
 	return blocked
 }
 
@@ -77,7 +82,7 @@ func (b *BVH) gpuTree() ([]byte, error) {
 }
 
 // A fragment invocation owns one ray. This also works on backends exposing storage buffers without compute passes.
-const traceWGSL = `
+const tracePrelude = `
 @group(0) @binding(0) var<storage, read> tree: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> rays: array<vec4<f32>>;
 
@@ -86,15 +91,10 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
  return vec4<f32>(f32((i << 1u) & 2u)*2.0-1.0, f32(i & 2u)*2.0-1.0,0.0,1.0);
 }
 
-@fragment
-fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
- let idx = (u32(p.y)*128u + u32(p.x))*2u;
- let ray = rays[idx];
- let dir = rays[idx+1u].xyz;
- // A zero limit selects camera geometry. Positive limits are bounded any-hit queries. Negative limits request the nearest shadow caster for emitter sampling.
- let limit = rays[idx+1u].w;
+// A zero limit selects camera geometry, positive limits select any shadow caster and negative limits the nearest caster.
+fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32)->vec4<f32>{
  var hit = vec4<f32>(-1.0, select(abs(limit), 1e30, limit == 0.0), 0.0, 0.0);
- if (ray.w < 0.0) { return vec4<f32>(0.0,0.0,0.0,1.0); }
+
  let inv = select(vec3<f32>(1e30),vec3<f32>(1.0)/dir,abs(dir)>vec3<f32>(1e-30));
  var i = 1u;
  let end = u32(tree[0].x);
@@ -134,6 +134,18 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
    }
   }
  }
+ return hit;
+}
+`
+
+const traceWGSL = tracePrelude + `
+@fragment
+fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+ let idx = (u32(p.y)*128u + u32(p.x))*2u;
+ let ray = rays[idx];
+ if (ray.w < 0.0) { return vec4<f32>(0.0,0.0,0.0,1.0); }
+ let r=rays[idx+1u];
+ let hit=traverse(ray,r.xyz,r.w);
  let id=u32(hit.x+1.0);
  return vec4<f32>(f32(id & 255u), f32((id >> 8u) & 255u), f32((id >> 16u) & 255u),255.0)/255.0;
 }
@@ -146,6 +158,7 @@ type pathLane struct {
 	minT, maxT float32
 	kind       rayKind
 	ray        Ray
+	lighting   directBatch
 	hit        Hit
 	ok         bool
 }
@@ -156,7 +169,21 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	if !dev.Features().StorageBuffers {
 		return fmt.Errorf("lightbake: GPU traversal needs storage buffers")
 	}
-	mod, err := gpu.CompileWGSL(traceWGSL)
+	// Bound the worst-case storage per pass. Alpha-tested casters need the host's textured visibility checks.
+	shade := opts.HardwareShading && opts.HardwareShadows && len(rt.lights) > 0 && len(rt.lights) <= 32 && dev.SupportsFormat(gpu.FormatRGBA16Float)
+	if shade {
+		for i := range rt.bvh.leafTris {
+			if rt.bvh.leafTris[i].alphaTested {
+				shade = false
+				break
+			}
+		}
+	}
+	shader, format, stride, extra := traceWGSL, gpu.FormatRGBA8Unorm, 4, 0
+	if shade {
+		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 64+32*len(rt.lights)
+	}
+	mod, err := gpu.CompileWGSL(shader)
 	if err != nil {
 		return err
 	}
@@ -172,13 +199,13 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	const width = 128
 	height := min(32, (len(out.Pix)+width-1)/width)
 	batch := height * width
-	input := make([]byte, batch*32)
-	rays, err := dev.CreateBuffer(nil, gpu.BufferDesc{Size: uint64(len(input)), Usage: gpu.UsageStorage | gpu.UsageCopyDst})
+	input := make([]byte, batch*32, batch*(32+extra))
+	rays, err := dev.CreateBuffer(nil, gpu.BufferDesc{Size: uint64(cap(input)), Usage: gpu.UsageStorage | gpu.UsageCopyDst})
 	if err != nil {
 		return err
 	}
 	defer rays.Close()
-	tex, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: width, Height: uint32(height), Format: gpu.FormatRGBA8Unorm, Usage: gpu.TextureRenderAttachment | gpu.TextureCopySrc})
+	tex, err := dev.CreateTexture(nil, gpu.TextureDesc{Width: width, Height: uint32(height), Format: format, Usage: gpu.TextureRenderAttachment | gpu.TextureCopySrc})
 	if err != nil {
 		return err
 	}
@@ -199,7 +226,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
 		Vertex: gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"}, Fragment: gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 		Layouts: []*gpu.BindGroupLayout{layout}, Primitive: gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
-		Targets: []gpu.ColorTargetState{{Format: gpu.FormatRGBA8Unorm, WriteMask: gpu.ColorWriteAll}}, SampleCount: 1})
+		Targets: []gpu.ColorTargetState{{Format: format, WriteMask: gpu.ColorWriteAll}}, SampleCount: 1})
 	if err != nil {
 		return err
 	}
@@ -212,6 +239,14 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			}
 		}
 	}()
+	if shade {
+		// One slab per pass avoids growing a slice for each active pixel.
+		lights := make([]directSample, batch*len(rt.lights))
+		for i := range lanes {
+			start := i * len(rt.lights)
+			lanes[i].lighting.lights = lights[start : start : start+len(rt.lights)]
+		}
+	}
 	nextPixel := 0
 	// Reuse each coroutine across pixels so additional visibility queries need no new stacks.
 	for i := range lanes {
@@ -222,7 +257,11 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 		lane := &lanes[i]
 		lane.next, lane.stop = iter.Pull(func(yield func(Ray) bool) {
 			stopped := false
-			trace := func(r Ray, minT, maxT float32, kind rayKind) (Hit, bool) {
+			var query rayQuery
+			if shade {
+				query.batch = &lane.lighting
+			}
+			query.trace = func(r Ray, minT, maxT float32, kind rayKind) (Hit, bool) {
 				lane.minT, lane.maxT, lane.kind = minT, maxT, kind
 				if stopped || !yield(r) {
 					stopped = true
@@ -233,11 +272,12 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			for !stopped && nextPixel < len(out.Pix) {
 				pixel := nextPixel
 				nextPixel++
-				out.Pix[pixel] = rt.renderPixel(inv, pixel%out.Width, pixel/out.Width, opts, lens, trace)
+				out.Pix[pixel] = rt.renderPixel(inv, pixel%out.Width, pixel/out.Width, opts, lens, &query)
 			}
 		})
 	}
 	for {
+		input = input[:batch*32]
 		active := false
 		for i := range lanes {
 			lane := &lanes[i]
@@ -254,6 +294,12 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			lane.ray = ray
 			var limit float32
 			switch lane.kind {
+			case lightingRay:
+				// The lighting marker reserves the origin lanes for the record offset and coat roughness.
+				ray.Origin.X = float32(len(input) / 16)
+				ray.Origin.Y = lane.lighting.mat.ClearcoatRoughness
+				input = lane.lighting.pack(input)
+				out.HardwareLightSamples += uint64(len(lane.lighting.lights))
 			case visibilityRay:
 				limit = lane.maxT
 			case emitterRay:
@@ -278,22 +324,31 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 		var readErr error
 		dev.ReadTexture(tex, gpu.TextureRegion{}, func(data []byte, e error) { pixels, readErr = data, e })
 		hw.WaitIdle()
+		out.HardwareReadbacks++
 		if err := hw.LastError(); err != nil {
 			return err
 		}
 		if readErr != nil {
 			return readErr
 		}
-		if len(pixels) != batch*4 {
-			return fmt.Errorf("lightbake: GPU hit buffer size %d, expected %d", len(pixels), batch*4)
+		if len(pixels) != batch*stride {
+			return fmt.Errorf("lightbake: GPU hit buffer size %d, expected %d", len(pixels), batch*stride)
 		}
 		for i := range lanes {
 			lane := &lanes[i]
 			if lane.next == nil {
 				continue
 			}
-			p := pixels[i*4:]
+			p := pixels[i*stride:]
+			if lane.kind == lightingRay {
+				lane.lighting.resolve(p, rt.bvh)
+				continue
+			}
 			id := int(binary.LittleEndian.Uint32(p)&0xffffff) - 1
+			if shade {
+				byteAt := func(i int) int { return int(render3d.HalfToFloat32(binary.LittleEndian.Uint16(p[i:]))) }
+				id = byteAt(0) + (byteAt(2) << 8) + (byteAt(4) << 16) - 1
+			}
 			lane.ok = id >= 0
 			if !lane.ok {
 				continue
@@ -303,7 +358,7 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			}
 			r := lane.ray
 			t := &rt.bvh.leafTris[id]
-			// Reconstruct barycentrics from the selected triangle without quantizing distances or UVs in the 8-bit target.
+			// Reconstruct barycentrics from the selected triangle without quantizing distances or UVs in the hit target.
 			d, u, v, valid := intersectTriangle(t, r, lane.minT, lane.maxT)
 			if !valid || t.alphaTested && rt.bvh.alpha != nil && rt.bvh.alpha.passes(t, r, u, v) {
 				switch lane.kind {
