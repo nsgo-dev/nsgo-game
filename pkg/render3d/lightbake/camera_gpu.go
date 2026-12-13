@@ -10,7 +10,23 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-type rayQuery func(Ray, float32) (Hit, bool)
+type rayKind uint8
+
+const (
+	pathRay rayKind = iota
+	visibilityRay
+	emitterRay
+)
+
+type rayQuery func(Ray, float32, float32, rayKind) (Hit, bool)
+
+func (q rayQuery) occluded(b *BVH, r Ray, minT, maxT float32) bool {
+	if q == nil {
+		return b.Occluded(r, minT, maxT)
+	}
+	_, blocked := q(r, minT, min(maxT, math.MaxFloat32), visibilityRay)
+	return blocked
+}
 
 // Traverse threaded nodes in preorder. A miss jumps past the whole subtree. The leaf records follow their bounds inline.
 func (b *BVH) gpuTree() ([]byte, error) {
@@ -39,12 +55,16 @@ func (b *BVH) gpuTree() ([]byte, error) {
 				if t.doubleSided {
 					flag = 2
 				}
+				caster := flag
+				if t.noShadow || t.effect {
+					caster = 0
+				}
 				if t.shadowOnly || (t.effect && b.seeThroughEffects) {
 					flag = 0
 				}
 				append4(t.v0, float32(j))
 				append4(t.e1, flag)
-				append4(t.e2, 0)
+				append4(t.e2, caster)
 			}
 		}
 		binary.LittleEndian.PutUint32(buf[start+12:], math.Float32bits(float32(len(buf)/16)))
@@ -71,7 +91,9 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
  let idx = (u32(p.y)*128u + u32(p.x))*2u;
  let ray = rays[idx];
  let dir = rays[idx+1u].xyz;
- var hit = vec4<f32>(-1.0, 1e30, 0.0, 0.0);
+ // A zero limit selects camera geometry. Positive limits are bounded any-hit queries. Negative limits request the nearest shadow caster for emitter sampling.
+ let limit = rays[idx+1u].w;
+ var hit = vec4<f32>(-1.0, select(abs(limit), 1e30, limit == 0.0), 0.0, 0.0);
  if (ray.w < 0.0) { return vec4<f32>(0.0,0.0,0.0,1.0); }
  let inv = select(vec3<f32>(1e30),vec3<f32>(1.0)/dir,abs(dir)>vec3<f32>(1e-30));
  var i = 1u;
@@ -94,10 +116,11 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let v0=tree[i];
     let e1=tree[i+1u];
     let e2=tree[i+2u].xyz;
+    let flag=select(e1.w,tree[i+2u].w,limit!=0.0);
     i=i+3u;
     let pv=cross(dir,e2);
     let det=dot(e1.xyz,pv);
-    if(e1.w>0.0 && (det>=1e-8 || (e1.w==2.0 && det<= -1e-8))){
+    if(flag>0.0 && (det>=1e-8 || (flag==2.0 && det<= -1e-8))){
      let tv=ray.xyz-v0.xyz;
      let u=dot(tv,pv)/det;
      let q=cross(tv,e1.xyz);
@@ -105,6 +128,7 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
      let d=dot(e2,q)/det;
      if(u>=0.0 && v>=0.0 && u+v<=1.0 && d>=ray.w && d<=hit.y){
       hit=vec4<f32>(v0.w,d,u,v);
+      if(limit>0.0){i=end; break;}
      }
     }
    }
@@ -117,11 +141,13 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 
 // Suspend each pixel at its next ray query. The renderer stays on the calling goroutine, and every pixel consumes its own original random stream.
 type pathLane struct {
-	next func() (Ray, bool)
-	stop func()
-	minT float32
-	hit  Hit
-	ok   bool
+	next       func() (Ray, bool)
+	stop       func()
+	minT, maxT float32
+	kind       rayKind
+	ray        Ray
+	hit        Hit
+	ok         bool
 }
 
 func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts CameraRenderOptions, lens *cameraLens) error {
@@ -187,39 +213,53 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 		}
 	}()
 	nextPixel := 0
+	// Reuse each coroutine across pixels so additional visibility queries need no new stacks.
+	for i := range lanes {
+		if i >= len(out.Pix) {
+			binary.LittleEndian.PutUint32(input[i*32+12:], math.Float32bits(-1))
+			continue
+		}
+		lane := &lanes[i]
+		lane.next, lane.stop = iter.Pull(func(yield func(Ray) bool) {
+			stopped := false
+			trace := func(r Ray, minT, maxT float32, kind rayKind) (Hit, bool) {
+				lane.minT, lane.maxT, lane.kind = minT, maxT, kind
+				if stopped || !yield(r) {
+					stopped = true
+					return Hit{}, false
+				}
+				return lane.hit, lane.ok
+			}
+			for !stopped && nextPixel < len(out.Pix) {
+				pixel := nextPixel
+				nextPixel++
+				out.Pix[pixel] = rt.renderPixel(inv, pixel%out.Width, pixel/out.Width, opts, lens, trace)
+			}
+		})
+	}
 	for {
 		active := false
 		for i := range lanes {
 			lane := &lanes[i]
-			lane.minT = -1
-			var ray Ray
-			for {
-				if lane.next == nil {
-					if nextPixel >= len(out.Pix) {
-						break
-					}
-					pixel := nextPixel
-					nextPixel++
-					lane.next, lane.stop = iter.Pull(func(yield func(Ray) bool) {
-						trace := func(r Ray, minT float32) (Hit, bool) {
-							lane.minT = minT
-							if !yield(r) {
-								return Hit{}, false
-							}
-							return lane.hit, lane.ok
-						}
-						out.Pix[pixel] = rt.renderPixel(inv, pixel%out.Width, pixel/out.Width, opts, lens, trace)
-					})
-				}
-				var ok bool
-				ray, ok = lane.next()
-				if ok {
-					active = true
-					break
-				}
-				*lane = pathLane{minT: -1}
+			if lane.next == nil {
+				continue
 			}
-			for j, f := range [...]float32{ray.Origin.X, ray.Origin.Y, ray.Origin.Z, lane.minT, ray.Dir.X, ray.Dir.Y, ray.Dir.Z} {
+			ray, ok := lane.next()
+			if !ok {
+				lane.next = nil
+				binary.LittleEndian.PutUint32(input[i*32+12:], math.Float32bits(-1))
+				continue
+			}
+			active = true
+			lane.ray = ray
+			var limit float32
+			switch lane.kind {
+			case visibilityRay:
+				limit = lane.maxT
+			case emitterRay:
+				limit = -lane.maxT
+			}
+			for j, f := range [...]float32{ray.Origin.X, ray.Origin.Y, ray.Origin.Z, lane.minT, ray.Dir.X, ray.Dir.Y, ray.Dir.Z, limit} {
 				binary.LittleEndian.PutUint32(input[i*32+j*4:], math.Float32bits(f))
 			}
 		}
@@ -247,7 +287,6 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 		if len(pixels) != batch*4 {
 			return fmt.Errorf("lightbake: GPU hit buffer size %d, expected %d", len(pixels), batch*4)
 		}
-		read := func(data []byte) float32 { return math.Float32frombits(binary.LittleEndian.Uint32(data)) }
 		for i := range lanes {
 			lane := &lanes[i]
 			if lane.next == nil {
@@ -262,14 +301,20 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 			if id >= len(rt.bvh.leafTris) {
 				return fmt.Errorf("lightbake: invalid GPU triangle index %d", id)
 			}
-			q := input[i*32:]
-			r := Ray{Origin: math3d.Vec3{X: read(q), Y: read(q[4:]), Z: read(q[8:])}, Dir: math3d.Vec3{X: read(q[16:]), Y: read(q[20:]), Z: read(q[24:])}}
+			r := lane.ray
 			t := &rt.bvh.leafTris[id]
 			// Reconstruct barycentrics from the selected triangle without quantizing distances or UVs in the 8-bit target.
-			d, u, v, valid := intersectTriangle(t, r, lane.minT, float32(math.Inf(1)))
+			d, u, v, valid := intersectTriangle(t, r, lane.minT, lane.maxT)
 			if !valid || t.alphaTested && rt.bvh.alpha != nil && rt.bvh.alpha.passes(t, r, u, v) {
-				lane.hit, lane.ok = rt.bvh.Intersect(r, lane.minT, float32(math.Inf(1)))
-			} else {
+				switch lane.kind {
+				case visibilityRay:
+					lane.ok = rt.bvh.Occluded(r, lane.minT, lane.maxT)
+				case emitterRay:
+					lane.hit, lane.ok = rt.bvh.intersectShadow(r, lane.minT, lane.maxT)
+				default:
+					lane.hit, lane.ok = rt.bvh.Intersect(r, lane.minT, lane.maxT)
+				}
+			} else if lane.kind != visibilityRay {
 				lane.hit = t.surfaceHit(r, d, u, v)
 			}
 		}

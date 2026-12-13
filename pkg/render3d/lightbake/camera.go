@@ -43,8 +43,10 @@ type CameraRenderOptions struct {
 	Workers int
 	// DepthOfField enables sampled lens rays. Nil leaves the pinhole camera unchanged.
 	DepthOfField *render3d.DepthOfFieldConfig
-	// Hardware runs primary and bounce BVH traversal on a caller-owned headless GPU. Shading, alpha rejection and shadow visibility remain on the host.
+	// Hardware runs primary and bounce BVH traversal on a caller-owned headless GPU. Shading and alpha rejection remain on the host.
 	Hardware *gpu.HardwareRenderer
+	// HardwareShadows also sends light visibility and emitter queries to Hardware. Extra synchronization may cost more than CPU visibility on small scenes.
+	HardwareShadows bool
 }
 
 func (o CameraRenderOptions) normalized() (CameraRenderOptions, error) {
@@ -299,6 +301,10 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 
 // renderPixel averages opts.Samples jittered primary rays through pixel (x, y); each sample's RNG depends only on the seed, the pixel and the sample index.
 func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderOptions, lens *cameraLens, query rayQuery) math3d.Vec3 {
+	var shadows rayQuery
+	if opts.HardwareShadows {
+		shadows = query
+	}
 	var sum math3d.Vec3
 	fw, fh := float32(opts.Width), float32(opts.Height)
 	for s := range opts.Samples {
@@ -318,13 +324,13 @@ func (rt *rayTracer) renderPixel(invVP math3d.Mat4, x, y int, opts CameraRenderO
 		if lens.enabled {
 			ray = lens.sample(ray, &rng)
 		}
-		sum = sum.Add(rt.cameraRadiance(ray, opts.Bounces, opts.DirectOnly, &rng, query))
+		sum = sum.Add(rt.cameraRadiance(ray, opts.Bounces, opts.DirectOnly, &rng, query, shadows))
 	}
 	return sum.Scale(1 / float32(opts.Samples))
 }
 
 // cameraRadiance returns the radiance arriving at the camera along primary ray r. At each of up to bounces+1 surface hits it adds the surface's emission and next-event estimates of the lights and emissive surfaces through the reflection lobes render3d.EvaluatePBR shades, then samples the next direction from those lobes or, on a transmissive surface, refracts. Emitters a sampled direction reaches are weighted against light sampling by the power heuristic, the sky ends the path, and contributions after a diffuse bounce are clamped like bakes. With environment set (DirectOnly, bounces 0), the first hit also gathers the environment along one sampled direction that escapes the scene.
-func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *texelRNG, query rayQuery) math3d.Vec3 {
+func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *texelRNG, query, shadows rayQuery) math3d.Vec3 {
 	var radiance math3d.Vec3
 	throughput := math3d.Vec3One()
 	// bsdfPdf is the solid-angle density of the direction r was sampled in, for weighting emitters it reaches; 0 means light sampling could not have produced it (a camera ray or a refraction), so they count in full.
@@ -351,7 +357,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		var hit Hit
 		var ok bool
 		if query != nil {
-			hit, ok = query(r, tMin)
+			hit, ok = query(r, tMin, math.MaxFloat32, pathRay)
 		} else {
 			hit, ok = rt.bvh.Intersect(r, tMin, float32(math.Inf(1)))
 		}
@@ -359,7 +365,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		if depth > 0 && !emittersFound {
 			if bsdfPdf > 0 && rt.bvh.shadowFlagged {
 				// Fur whose castShadow is off or only is seen differently by camera rays and shadow rays. The emitters a sampled direction reaches are weighted against directLight's light sampling, so they must be the ones its shadow rays find unoccluded, or the two estimates would disagree and off fur would still shade what lies behind it while only fur let through much of its shadow. The path itself goes on to what the camera sees.
-				area, emitted := rt.emittersAlong(r, bsdfPdf)
+				area, emitted := rt.emittersAlong(r, bsdfPdf, shadows)
 				add(area)
 				add(emitted)
 				emittersFound = true
@@ -391,7 +397,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 				break
 			}
 			if !(mat.Unlit && diffused) {
-				rt.compositeEffect(&hit, tri, r, rng, &throughput, add)
+				rt.compositeEffect(&hit, tri, r, rng, &throughput, add, shadows)
 			}
 			r = Ray{Origin: hit.Pos.Add(r.Dir.Scale(rayNormalBias)), Dir: r.Dir}
 			depth--
@@ -477,12 +483,12 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		s := newSurface(sm, sp.base, n.Dot(v))
 		// The last vertex samples no further direction, so light sampling there carries the whole estimate, a microsurface's random walk included.
-		add(rt.directLight(hit.Pos, n, fn, v, &s, ms, depth < bounces, rng))
+		add(rt.directLight(hit.Pos, n, fn, v, &s, ms, depth < bounces, rng, shadows))
 		if depth >= bounces {
 			if environment && rt.sky.lightsSurfaces() {
 				// DirectOnly still counts the environment as direct light: one direction sampled from the lobes gathers the ambient term and the sky's image-based lighting if it escapes, and nothing if it hits geometry. Lights and emissive surfaces are never reached this way, so nothing is weighted against light sampling.
 				if next, w, diffuse, ok := rt.scatter(&s, ms, &hit, mat, n, fn, v, sp.occlusion, rng); ok {
-					if !rt.bvh.Occluded(next, shadowTMin, float32(math.Inf(1))) {
+					if !shadows.occluded(rt.bvh, next, shadowTMin, float32(math.Inf(1))) {
 						throughput = mulVec3(throughput, w)
 						diffused = diffused || diffuse
 						add(rt.sky.eval(next.Dir))
@@ -546,7 +552,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 const maxEffectLayers = 64
 
 // compositeEffect blends effect surface hit, on triangle tri, into the path through add and throughput: its color is the unlit color plus emission for an unlit material, and otherwise the lights and emissive surfaces it reflects toward the ray plus its emission. A lighter blend adds that color times its alpha, a multiply blend multiplies the throughput by it, and a screen blend adds it and multiplies the throughput by one minus it, as the rasterizer's blend states combine a fragment with what is beneath.
-func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *texelRNG, throughput *math3d.Vec3, add func(math3d.Vec3)) {
+func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *texelRNG, throughput *math3d.Vec3, add func(math3d.Vec3), query rayQuery) {
 	mat := &rt.materials[hit.MatIdx]
 	tc := rt.hitTexCoord(hit, tri)
 	var c math3d.Vec3
@@ -564,7 +570,7 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 		sm.Metallic, sm.Roughness, sm.Transmission = sp.metallic, sp.roughness, sp.transmission
 		sm.Sheen, sm.Subsurface = sp.sheen, sp.subsurface
 		s := newSurface(&sm, sp.base, sp.n.Dot(v))
-		c = rt.directLight(hit.Pos, sp.n, fn, v, &s, nil, false, rng).Add(rt.emission(hit.MatIdx, &tc))
+		c = rt.directLight(hit.Pos, sp.n, fn, v, &s, nil, false, rng, query).Add(rt.emission(hit.MatIdx, &tc))
 	}
 	if mat.overlay {
 		// A label or sprite: over blending by its alpha.
@@ -627,7 +633,7 @@ func (rt *rayTracer) scatter(s *surface, ms *microsurface, hit *Hit, mat *Materi
 }
 
 // directLight returns the radiance toward v that the lights and emissive surfaces reflect at pos through s's reflection lobes, or through microsurface ms when it is not nil (n is then the unperturbed normal), whose random walk it adds for punctual lights and, when mis is not set, for every light, since no continued path reaches those: punctual lights exactly, and one sample of each area light and of the emissive surfaces, weighted against BSDF sampling by the power heuristic when mis is set (the path goes on from pos).
-func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurface, mis bool, rng *texelRNG) math3d.Vec3 {
+func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *microsurface, mis bool, rng *texelRNG, query rayQuery) math3d.Vec3 {
 	weight := func(lightPdf, bsdfPdf float32) float32 {
 		if !mis {
 			return 1
@@ -678,7 +684,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			if !ok {
 				continue
 			}
-			if rt.bvh.Occluded(Ray{Origin: from, Dir: as.toLight}, shadowTMin, max(as.dist-rayNormalBias, shadowTMin)) {
+			if query.occluded(rt.bvh, Ray{Origin: from, Dir: as.toLight}, shadowTMin, max(as.dist-rayNormalBias, shadowTMin)) {
 				continue
 			}
 			// Point density 1 / area turns into solid angle as d^2 / (area * cos(emitter)), and radiance is Intensity / area, so area cancels.
@@ -705,7 +711,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		if !ok {
 			continue
 		}
-		if rt.bvh.Occluded(Ray{Origin: from, Dir: toLight}, shadowTMin, maxT) {
+		if query.occluded(rt.bvh, Ray{Origin: from, Dir: toLight}, shadowTMin, maxT) {
 			continue
 		}
 		var f math3d.Vec3
@@ -736,7 +742,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 		if !ok || cosEmit <= 0 {
 			return out
 		}
-		if maxT := dist - rayNormalBias*2; maxT > shadowTMin && rt.bvh.Occluded(Ray{Origin: from, Dir: lDir}, shadowTMin, maxT) {
+		if maxT := dist - rayNormalBias*2; maxT > shadowTMin && query.occluded(rt.bvh, Ray{Origin: from, Dir: lDir}, shadowTMin, maxT) {
 			return out
 		}
 		pdfA := max(et.pdfA, 1e-12)
@@ -774,8 +780,14 @@ func (rt *rayTracer) emissiveHitPdf(tri *bvhTriangle, mat *Material, dir math3d.
 }
 
 // emittersAlong returns the radiance of the area lights and of the emissive surface that sampled ray r reaches as shadow rays see the scene (see BVH.intersectShadow), each weighted against directLight's sampling of them by the power heuristic with bsdfPdf, the density r was sampled with.
-func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32) (area, emitted math3d.Vec3) {
-	hit, ok := rt.bvh.intersectShadow(r, shadowTMin, float32(math.Inf(1)))
+func (rt *rayTracer) emittersAlong(r Ray, bsdfPdf float32, query rayQuery) (area, emitted math3d.Vec3) {
+	var hit Hit
+	var ok bool
+	if query != nil {
+		hit, ok = query(r, shadowTMin, math.MaxFloat32, emitterRay)
+	} else {
+		hit, ok = rt.bvh.intersectShadow(r, shadowTMin, float32(math.Inf(1)))
+	}
 	tMax := float32(math.Inf(1))
 	if ok {
 		tMax = hit.T
