@@ -133,7 +133,7 @@ fn traverse(ray:vec4<f32>,dir:vec3<f32>,limit:f32,masks:bool)->vec4<f32>{
      let d=dot(e2,q)/det;
      if(u>=0.0 && v>=0.0 && u+v<=1.0 && d>=ray.w && d<=hit.y){
       if(masks && tag>=4u){
-       let state=maskVisibility(tag>>2u,u,v);
+       let state=maskVisibility(tag>>2u,u,v,ray.xyz,dir);
        if(state==2u){return vec4<f32>(-2.0);}
        if(state==0u){continue;}
       }

@@ -34,7 +34,14 @@ func maskWrap(mode gpu.AddressMode) float32 {
 func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 	cm := at.maps[t.matIdx]
 	tex := cm.base
-	if cm.alphaMode != render3d.AlphaMask {
+	// Negative thresholds encode the original triangle ID plus one for stochastic transparency. BVH leaf order is unrelated to the CPU hash.
+	threshold := cm.alphaCutoff
+	if cm.alphaMode == render3d.AlphaBlend {
+		if t.origIdx < 0 || t.origIdx >= 1<<24 {
+			return 1
+		}
+		threshold = -float32(t.origIdx + 1)
+	} else if cm.alphaMode != render3d.AlphaMask || threshold < 0 {
 		return 1
 	}
 	// Projected masks store three object-space position/normal pairs and one UV transform. Negative height distinguishes them from ordinary UV records.
@@ -77,7 +84,7 @@ func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 	idx := len(m.data)/16 + 2
 	if projected {
 		corners := &at.tris.locals[t.origIdx]
-		for i, extra := range [3]float32{cm.alpha, cm.alphaCutoff, float32(offset)} {
+		for i, extra := range [3]float32{cm.alpha, threshold, float32(offset)} {
 			pos := corners[i].pos
 			m.put(pos.X, pos.Y, pos.Z, extra)
 		}
@@ -96,7 +103,7 @@ func (m *gpuMasks) record(at *alphaTester, t *bvhTriangle) int {
 		m.put(p.X, p.Y, cm.vertexColor(at.tris, t.origIdx, w, u, v).W, extra)
 	}
 	corner(t.uv0, 1, 0, 0, cm.alpha)
-	corner(t.uv1, 0, 1, 0, cm.alphaCutoff)
+	corner(t.uv1, 0, 1, 0, threshold)
 	corner(t.uv2, 0, 0, 1, float32(offset))
 	m.put(width, height, wu, wv)
 	return idx
@@ -145,8 +152,35 @@ fn maskWeights(n:vec3<f32>)->vec3<f32>{
  let power=sq*sq;
  return power/(power.x+power.y+power.z);
 }
+// WGSL represents each SplitMix64 word as (low, high). Compute the carry from the low product in 16-bit limbs so every intermediate fits in u32.
+fn maskMul64(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{
+ let al=a.x&65535u;
+ let ah=a.x>>16u;
+ let bl=b.x&65535u;
+ let bh=b.x>>16u;
+ let mid=ah*bl+((al*bl)>>16u);
+ let carry=ah*bh+(mid>>16u)+(((mid&65535u)+al*bh)>>16u);
+ return vec2<u32>(a.x*b.x,carry+a.x*b.y+a.y*b.x);
+}
+fn maskMix64(x:vec2<u32>)->vec2<u32>{
+ let lo=x.x+0x7f4a7c15u;
+ let hi=x.y+0x9e3779b9u+select(0u,1u,lo<x.x);
+ let a=vec2<u32>(lo,hi)^vec2<u32>((lo>>30u)|(hi<<2u),hi>>30u);
+ let b=maskMul64(a,vec2<u32>(0x1ce4e5b9u,0xbf58476du));
+ let c=b^vec2<u32>((b.x>>27u)|(b.y<<5u),b.y>>27u);
+ let d=maskMul64(c,vec2<u32>(0x133111ebu,0x94d049bbu));
+ return d^vec2<u32>((d.x>>31u)|(d.y<<1u),d.y>>31u);
+}
+// Keep the exact float bits and word order of rayTriangleHash, including signed zero.
+fn maskRandom(origin:vec3<f32>,dir:vec3<f32>,tri:u32)->f32{
+ let a=maskMix64(vec2<u32>(bitcast<u32>(origin.x),bitcast<u32>(origin.y)));
+ let b=maskMix64(a^vec2<u32>(bitcast<u32>(origin.z),bitcast<u32>(dir.x)));
+ let c=maskMix64(b^vec2<u32>(bitcast<u32>(dir.y),bitcast<u32>(dir.z)));
+ let h=maskMix64(c^vec2<u32>(tri,0u));
+ return f32(h.y>>8u)/16777216.0;
+}
 // 0 passes through, 1 blocks, 2 requests exact host visibility.
-fn maskVisibility(code:u32,u:f32,v:f32)->u32{
+fn maskVisibility(code:u32,u:f32,v:f32,origin:vec3<f32>,dir:vec3<f32>)->u32{
  if(code==1u){return 2u;}
  let base=u32(tree[0].x);
  let idx=base+code-2u;
@@ -183,7 +217,9 @@ fn maskVisibility(code:u32,u:f32,v:f32)->u32{
    tolerance=tolerance+sampleAlpha.y;
   }
  }
- if(abs(opacity-b.w)<=tolerance){return 2u;}
- return select(0u,1u,opacity>=b.w);
+ var threshold=b.w;
+ if(threshold<0.0){threshold=maskRandom(origin,dir,u32(-threshold)-1u);}
+ if(abs(opacity-threshold)<=tolerance){return 2u;}
+ return select(0u,1u,opacity>threshold);
 }
 `

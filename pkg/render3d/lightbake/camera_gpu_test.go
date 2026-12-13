@@ -321,6 +321,36 @@ func TestCameraGPULighting(t *testing.T) {
 	scene.Meshes[1].Material.Alpha = 0.5
 	scene.Meshes[1].Material.BaseColorTexture = nil
 	scene.Meshes[1].Mesh = cameraQuad(0.25)
+	checkBlend := func(t *testing.T) {
+		t.Helper()
+		img := run(opts)
+		compare(run(cpu), img)
+		if img.HardwareLightSamples < 3300*uint64(len(scene.Lights)) {
+			t.Errorf("only %d hardware samples for blended shadows", img.HardwareLightSamples)
+		}
+	}
+	t.Run("partial blend", checkBlend)
+	scene.Meshes[1].Mesh = cameraQuad(1)
+	t.Run("full blend", checkBlend)
+	second := scene.Meshes[1]
+	second.Object = "layer"
+	second.World = math3d.Translate(math3d.Vec3{Z: 0.6}).Mul(math3d.RotateZ(0.42))
+	second.Material.Alpha = 0.73
+	second.Material.BaseColorTexture = tex
+	scene.Meshes = append(scene.Meshes, second)
+	t.Run("layered blend", checkBlend)
+	scene.Meshes[2].Material.Triplanar = true
+	scene.Meshes[2].Material.VertexColors = true
+	scene.Meshes[2].Mesh.LinearColors = []math3d.Vec4{{W: 0.2}, {W: 1}, {W: 0.7}, {W: 1}}
+	t.Run("projected blend", checkBlend)
+	// Axis-aligned directions exercise signed zero in the ray hash. Each light must use its own ray bits.
+	scene.Lights = append(scene.Lights, StaticLight{Kind: LightDirectional, Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3One(), Intensity: 2})
+	t.Run("mixed lights through blended layers", checkBlend)
+	scene.Lights = scene.Lights[:1]
+	// A deterministic mask exactly at the cutoff still retries just the affected shading points.
+	scene.Meshes = scene.Meshes[:2]
+	scene.Meshes[1].Mesh = cameraQuad(0.25)
+	scene.Meshes[1].Material.AlphaMode = render3d.AlphaMask
 	img := run(opts)
 	compare(run(cpu), img)
 	if img.HardwareLightSamples == 0 || img.HardwareLightSamples >= 37*23*4 {
