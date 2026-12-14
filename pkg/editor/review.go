@@ -3412,6 +3412,7 @@ func (e *Editor) resolveSafeReviewWritePath(relPath string) (string, error) {
 	return abs, nil
 }
 
+// writeReviewFileAtomic writes data to a temporary file beside absPath and replaces absPath with it through replaceAtomicFile, so on Windows a background reader that has the file open, such as the problem check, does not make a Keep, Revert or their Undo fail with "Access is denied", as a plain os.Rename would.
 func writeReviewFileAtomic(absPath string, data []byte) error {
 	dir := filepath.Dir(absPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -3439,7 +3440,7 @@ func writeReviewFileAtomic(absPath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, absPath); err != nil {
+	if err := replaceAtomicFile(tmpName, absPath); err != nil {
 		return err
 	}
 	cleanup = false
