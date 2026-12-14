@@ -269,8 +269,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       # Same packages as ci.yml's Linux test job: the completion tests drive fish, and NSGo's windowless canvas shaders go through libepoxy, which aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659).
       - name: Install fish and Mesa's EGL
         if: runner.os == 'Linux'
@@ -326,8 +325,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       - name: Check Go formatting
         run: |
           unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
@@ -364,8 +362,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       - name: Build and vet iOS
         run: go tool nsgo check -target ios,ios_simulator
 
@@ -487,8 +484,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       # The updaters and AppImage runtimes nsgo build bundles, fetched with retries and cached rather than by nsgo's single request.
       - name: Make NSGo's pinned downloads ready
         uses: ./.github/actions/nsgo-downloads
@@ -774,10 +770,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/caverun/go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/caverun/go.sum
-            go.sum
+          cache: false
       - name: Make NSGo's pinned downloads ready
         if: matrix.downloads != ''
         uses: ./.github/actions/nsgo-downloads

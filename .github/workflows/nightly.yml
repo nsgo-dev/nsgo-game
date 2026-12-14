@@ -107,8 +107,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       # The game command's completion tests drive each shell it writes a script for, and fish is the one the runners lack. NSGo renders windowless canvas shaders through libepoxy, which the runners have, on EGL and OpenGL, which they lack: libepoxy aborts the test process when it cannot open libEGL.so.1, so Mesa's EGL and llvmpipe are installed too (https://github.com/nsgo-dev/nsgo/issues/3659). Shares the apt-debs cache key with ci.yml.
       - name: Restore the apt packages
         id: apt
@@ -165,8 +164,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       # This runner label hands out machines whose speed differs by up to 30% for the same commit even with the same processor (AMD EPYC 9R45 96-Core Processor), and by 35-85% across processors, so stored times cannot hold ns/op to 25%. game bench -against runs the benchmarks of the commit this one is based on interleaved with this commit's on the same machine and holds ns/op to those; this line shows which machine a run got.
       - name: Show the runner's CPU
         run: |
@@ -217,8 +215,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       - name: Check wasm size against budget
         env:
           BASE_SHA: ${{ needs.base.outputs.sha }}
@@ -268,10 +265,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/caverun/go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/caverun/go.sum
-            go.sum
+          cache: false
       - name: Build Cave Run web bundle and check size budget
         env:
           BASE_SHA: ${{ needs.base.outputs.sha }}
@@ -334,10 +328,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            template/tap2d/template/go.sum
-            go.sum
+          cache: false
       - name: Build Tap2D web bundle and check size budget
         env:
           BASE_SHA: ${{ needs.base.outputs.sha }}
@@ -400,10 +391,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/caverun/go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/caverun/go.sum
-            go.sum
+          cache: false
       - name: Build Cave Run Android AAB and check size budget
         working-directory: examples/caverun
         env:
@@ -464,8 +452,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       - name: Build Android AAB and check size budget
         env:
           BASE_SHA: ${{ needs.base.outputs.sha }}
@@ -526,11 +513,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/starburst/go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/starburst/go.sum
-            tools/go.sum
-            go.sum
+          cache: false
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -574,11 +557,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            template/tap2d/template/go.sum
-            tools/go.sum
-            go.sum
+          cache: false
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -621,11 +600,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          job: macos
       # The tools module's tests run beside the root suite, so the Mac is held for less time; either failing fails the step. Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS.
       - name: Test the root and tools modules
         env:
@@ -786,8 +763,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          cache: false
       - name: Fuzz this leg's targets
         env:
           TARGETS: ${{ matrix.targets }}
@@ -838,14 +814,9 @@ jobs:
           echo "SMOKE_SIM_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/caverun/go.sum
-            examples/tutorial/go.sum
-            go.sum
+          job: macos
       - name: Wait for iOS simulator SpringBoard
         run: xcrun simctl bootstatus "$SMOKE_SIM_UDID" -b
       - name: Smoke-run Cave Run on iOS simulator
@@ -896,11 +867,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/caverun/go.sum
-            examples/tutorial/go.sum
-            go.sum
+          cache: false
       - name: Configure KVM and Android SDK paths
         run: |
           set -euo pipefail
@@ -1127,12 +1094,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/caverun/go.sum
-            examples/tutorial/go.sum
-            tools/go.sum
-            go.sum
+          cache: false
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -1185,10 +1147,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: examples/netarena/go.mod
-          cache: true
-          cache-dependency-path: |
-            examples/netarena/go.sum
-            go.sum
+          cache: false
       - name: Run 16-client WebSocket and UDP load tests against netarena server
         run: |
           set -euo pipefail

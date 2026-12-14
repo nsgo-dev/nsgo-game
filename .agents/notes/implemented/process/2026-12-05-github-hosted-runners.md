@@ -24,5 +24,5 @@ Notes that named Depot's labels as facts now name the GitHub labels; reasoning t
 ## Consequences
 
 - CI no longer depends on Depot's account or its runner pools; macOS and Windows minutes come from GitHub's free allowance for public repositories.
-- GitHub-hosted runners start from a fresh image each job and have no external Go cache, so cold Go builds rely on `actions/setup-go`'s cache.
+- GitHub-hosted runners start from a fresh image each job and have no external Go cache, so cold Go builds rely on the Go caches `.github/workflows/cache.yml` saves ([Go caches built by a cache workflow](2026-12-14-go-caches-built-by-cache-workflow.md)).
 - Templates for user projects keep their configurable `RUNNER_*` labels; their comment no longer names a provider.

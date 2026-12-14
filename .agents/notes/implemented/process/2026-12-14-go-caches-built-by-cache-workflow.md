@@ -1,0 +1,46 @@
+# Agent Note: A cache workflow builds the Go caches on main, with a Cirun cache of its own
+
+Status: implemented
+
+## Problem
+
+[CI one job per system](2026-12-06-ci-one-job-per-system.md) keyed each job's Go cache by job, go.sum hash and UTC day, and let each job save its cache at the end of its first run of the day on `main`. A job restored the previous day's cache, built on top of it and saved the result, and Go trims only build cache entries unused for five days, so each cache held about five days of `main`'s packages. On 2026-12-14, `main` held `go-Linux-X64-…-linux` at 4.06 GB, `go-Windows-X64-…-windows` at 3.19 GB and `go-macOS-ARM64-…-macos` at 2.04 GB (Check and examples (Linux)'s had reached 5.3 GB), plus about 2.2 GB of `setup-go-Linux-x64-…` caches saved by other workflows through `actions/setup-go`'s built-in cache. The repository was at 11.58 GB against GitHub's 10 GB, so GitHub evicted caches by least recent use and pull requests often restored none.
+
+Moving Test (Linux) and Check and examples (Linux) to Cirun VMs (`NSGO_LINUX_RUNNER`, nsgo-dev/.cirun) made it worse for those two jobs: a VM runs as another user in another work directory than GitHub's runners, and Go's build cache keys every package outside GOROOT by its directory, so the hosted Linux cache missed on the VMs even when it was restored. Pull request runs of the two jobs on Cirun took 46 and 47 minutes.
+
+## Decision
+
+- **Only `.github/workflows/cache.yml` saves Go caches.** It runs on `main` daily (05:17 Asia/Tokyo, after Nightly), on pushes to `main` that change `go.mod`, a `go.sum`, the setup-go action or itself, and by hand. Each job builds its cache from an empty one with the compiling its `ci.yml` job does: `go tool nsgo test -run '^$' ./... -- -exec true` builds every test binary without running one. It skips the rebuild when today's key already exists, saves, then deletes every older cache on `main` under its runner's prefix.
+- **Four caches**, under `go-<os>-<arch>-<go version>-<job>-<hash of every go.sum>-<UTC day>`:
+  - `scope` (Classify change scope: the modules `go list` downloads for every example, and ciscope), `windows` (Test (Windows)) and `macos` (Test (macOS)) on GitHub's runners.
+  - `cirun`, shared by Test (Linux) and Check and examples (Linux), built by a `cache.yml` job that runs on a Cirun VM. `.github/actions/setup-go` prefixes a self-hosted runner's keys `go-self-hosted-`, from `runner.environment`, so a hosted cache and a VM cache never restore in each other's place.
+- **`ci.yml` never saves a cache.** Test (Linux) and Check and examples (Linux) restore the `cirun` cache only on a Cirun VM (`restore: ${{ runner.environment == 'self-hosted' }}`); their hosted runs (fork pull requests, manual runs, the nightly run) restore none, as a hosted Linux cache would add about 2 GB.
+- **No other workflow saves a Go cache.** CodeQL and the admin browser smoke test, which run on a Cirun VM on pushes to `main`, use the setup-go action with `job: cirun` and the same self-hosted condition; Nightly's `macos` and `mobile-smoke-ios` jobs restore the `macos` cache. Every other `actions/setup-go` step (agent eval, govulncheck, release, the rest of Nightly) sets `cache: false`. `cache.yml`'s `scope` job deletes any `setup-go-` cache left on `main`.
+
+## Sizes
+
+Built from empty in the first `cache.yml` run (2026-12-14, on the pull request that added it):
+
+| Cache | Build time | Size |
+|---|---|---|
+| `cirun` (Cirun VM) | 8 min | 1.59 GB |
+| `windows` | 19 min | 1.52 GB |
+| `macos` | 15 min | 1.46 GB |
+| `scope` | 1 min | 0.61 GB |
+
+About 5.2 GB in total, against 9.3 GB for the three Go caches `ci.yml` had saved on `main`, and the 2.2 GB of `setup-go-` caches go away.
+
+That pull request's own CI run restored none of them: `main`'s old caches still held the repository above 10 GB, and GitHub evicted the four new caches, which nothing had read yet, before Test (Linux) and Check and examples (Linux) started. The first `cache.yml` run on `main` deletes the old caches; warm timings are measured after it.
+
+## Alternatives considered
+
+- **Keep saving from `ci.yml`, with a smaller cache**: needs no extra workflow and keeps the cache exactly what the job built. Rejected because a job's cache then grows by every package `main` builds over five days, and a hosted run's cache cannot serve the Cirun VMs, whose paths differ.
+- **One cache per job on Cirun, Test (Linux)'s and Check and examples (Linux)'s apart**: each restores only what it builds. Rejected because they compile mostly the same packages, and a second 1.5 GB cache would bring the total back near the limit.
+- **Build the caches with the full test run instead of `-exec true`**: also warms test results. Rejected because test results are not what the jobs miss, and running the suites would take each `cache.yml` job as long as the CI job it serves.
+- **Delete `main`'s old caches by hand to measure warm timings on the pull request**: gives numbers before merging. Rejected because it would leave every other pull request's runs that day cold, and the merge-time cleanup deletes the same caches.
+
+## Consequences
+
+- The four caches stay near their built size, about 5.2 GB together, so they no longer evict each other, and pull requests restore a cache built that day from `main`.
+- Test (Linux) and Check and examples (Linux) get a cache on Cirun, built at the paths the VMs use.
+- Costs: a daily scheduled run on three hosted runners and one Cirun VM (about 45 runner minutes); a cache is at most a day behind `main`, and a pull request that changes go.sum falls back to the job's newest cache under the old hash. Hosted Linux runs of the two Linux jobs and the hosted Linux jobs of Nightly, agent eval, govulncheck and release build cold.

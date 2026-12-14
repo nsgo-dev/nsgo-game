@@ -35,11 +35,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-          cache: true
-          cache-dependency-path: go.sum
+          job: cirun
+          restore: ${{ runner.environment == 'self-hosted' }}
       - name: Build service daemons
         run: |
           mkdir -p "$RUNNER_TEMP/admin-smoke-bin"

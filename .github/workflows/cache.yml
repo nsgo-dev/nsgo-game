@@ -1,6 +1,6 @@
 name: Cache
 
-# Saves on main the Go caches ci.yml restores (.github/actions/setup-go): Classify change scope's, Test (Windows)'s and Test (macOS)'s on GitHub's runners, and the one Test (Linux) and Check and examples (Linux) share on a Cirun VM. A run can read only the caches its own branch or main saved, so ci.yml never saves one. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
+# Saves on main the Go caches ci.yml restores (.github/actions/setup-go), which CodeQL, the admin browser smoke test and Nightly's macOS jobs restore too: Classify change scope's, Test (Windows)'s and Test (macOS)'s on GitHub's runners, and the one Test (Linux) and Check and examples (Linux) share on a Cirun VM. A run can read only the caches its own branch or main saved, so no other workflow saves a Go cache: the rest use the setup-go action or actions/setup-go with cache: false. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
 #
 # Each job builds its cache from empty with the compiling its ci.yml job does, without running the tests, then deletes main's older Go caches of its kind of runner, which no run restores once a newer one exists. It runs daily, on main's pushes that change what a cache is keyed on, and by hand. Hosted Linux runs of Test (Linux) and Check and examples (Linux) (fork pull requests, manual runs, the nightly run) get no cache: one would add about 2 GB and push the total back towards the limit.
 
@@ -121,6 +121,21 @@ jobs:
           curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$api?ref=$GITHUB_REF&key=$PREFIX&per_page=100" \
             | jq -r --arg keep "$KEEP" '.actions_caches[] | select(.key != $keep) | "\(.id) \(.key)"' \
+            | while read -r id key; do
+                echo "Deleting $key"
+                curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
+              done
+      # actions/setup-go's own caches, keyed setup-go-<os>-<arch>-..., which the workflows saved before they switched to cache: false or this repository's setup-go action. No workflow saves one now, so any left on main only takes room from the caches above.
+      - name: Delete main's leftover setup-go caches
+        if: ${{ !cancelled() && matrix.job == 'scope' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$api?ref=$GITHUB_REF&key=setup-go-&per_page=100" \
+            | jq -r '.actions_caches[] | "\(.id) \(.key)"' \
             | while read -r id key; do
                 echo "Deleting $key"
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
