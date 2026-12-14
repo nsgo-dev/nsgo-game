@@ -5,11 +5,41 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/online/netplay"
 	"github.com/nsgo-dev/game/pkg/online/servicehealth"
 )
+
+// Prometheus metric types accepted by Metric.Type.
+const (
+	MetricCounter = "counter"
+	MetricGauge   = "gauge"
+	MetricUntyped = "untyped"
+)
+
+// Metric is one custom Prometheus sample exported on /metrics through
+// WithExtraMetrics or Health.AddExtraMetrics.
+type Metric struct {
+	// Name is the Prometheus metric name ([a-zA-Z_:][a-zA-Z0-9_:]*). Samples
+	// with an invalid Name, or a Name that collides with a built-in Health
+	// series, are skipped.
+	Name string
+	// Help is the optional # HELP description emitted once per metric family.
+	Help string
+	// Type is the Prometheus metric type: MetricCounter ("counter"),
+	// MetricGauge ("gauge"), or MetricUntyped ("untyped"). Empty or
+	// unrecognized values default to MetricGauge.
+	Type string
+	// Value is the sample value.
+	Value float64
+	// Labels holds optional label key/value pairs. Label names must match
+	// [a-zA-Z_][a-zA-Z0-9_]* and must not start with "__"; a sample with any
+	// invalid label name is skipped. Label values are escaped automatically
+	// and labels are emitted in sorted key order.
+	Labels map[string]string
+}
 
 // tickBuckets bounds the nsgo_server_match_tick_seconds histogram, in seconds,
 // from half a millisecond to a tick that took 100 ms.
@@ -81,6 +111,19 @@ func (h *Health) AddCollector(c func(w io.Writer)) {
 	}
 	h.mu.Lock()
 	h.collectors = append(h.collectors, c)
+	h.mu.Unlock()
+}
+
+// AddExtraMetrics registers a callback whose returned metrics are validated
+// and rendered on /metrics after the built-in series and collectors, just as
+// WithExtraMetrics does. Safe to call while Health is serving; fn runs outside
+// Health's lock on every scrape. A nil h or fn is ignored.
+func (h *Health) AddExtraMetrics(fn func() []Metric) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.mu.Lock()
+	h.extraMetrics = append(h.extraMetrics, fn)
 	h.mu.Unlock()
 }
 
@@ -266,5 +309,199 @@ func (h *Health) writeCollectors(w io.Writer) {
 	h.mu.Unlock()
 	for _, c := range collectors {
 		c(w)
+	}
+}
+
+type extraSample struct {
+	labels string
+	value  float64
+}
+
+type extraFamily struct {
+	name    string
+	help    string
+	typ     string
+	samples []extraSample
+}
+
+var helpEscaper = strings.NewReplacer(`\`, `\\`, "\r\n", `\n`, "\n", `\n`, "\r", `\n`)
+
+// writeExtraMetrics invokes every callback registered with WithExtraMetrics or
+// AddExtraMetrics outside h.mu, validates names and labels, groups samples by
+// metric family, and writes them in deterministic name and label order.
+func (h *Health) writeExtraMetrics(w io.Writer) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if len(h.extraMetrics) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	fns := slices.Clone(h.extraMetrics)
+	h.mu.Unlock()
+
+	families := make(map[string]*extraFamily)
+	for _, fn := range fns {
+		for _, m := range fn() {
+			if !validMetricName(m.Name) || isBuiltInMetricName(m.Name) {
+				continue
+			}
+			labels, ok := formatMetricLabels(m.Labels)
+			if !ok {
+				continue
+			}
+			fam := families[m.Name]
+			if fam == nil {
+				fam = &extraFamily{name: m.Name}
+				families[m.Name] = fam
+			}
+			if fam.help == "" {
+				if help := sanitizeMetricHelp(m.Help); help != "" {
+					fam.help = help
+				}
+			}
+			if fam.typ == "" {
+				if typ := normalizeMetricType(m.Type); typ != "" {
+					fam.typ = typ
+				}
+			}
+			fam.samples = append(fam.samples, extraSample{
+				labels: labels,
+				value:  m.Value,
+			})
+		}
+	}
+	if len(families) == 0 {
+		return
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(families)) {
+		fam := families[name]
+		typ := fam.typ
+		if typ == "" {
+			typ = MetricGauge
+		}
+		if fam.help != "" {
+			fmt.Fprintf(w, "# HELP %s %s\n", fam.name, fam.help)
+		}
+		fmt.Fprintf(w, "# TYPE %s %s\n", fam.name, typ)
+		slices.SortStableFunc(fam.samples, func(a, b extraSample) int {
+			return strings.Compare(a.labels, b.labels)
+		})
+		prevLabels := ""
+		hasPrev := false
+		for _, s := range fam.samples {
+			if hasPrev && s.labels == prevLabels {
+				continue
+			}
+			prevLabels = s.labels
+			hasPrev = true
+			if s.labels == "" {
+				fmt.Fprintf(w, "%s %s\n", fam.name, servicehealth.FormatFloat(s.value))
+			} else {
+				fmt.Fprintf(w, "%s{%s} %s\n", fam.name, s.labels, servicehealth.FormatFloat(s.value))
+			}
+		}
+	}
+}
+
+func validMetricName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLetter && c != '_' && c != ':' {
+				return false
+			}
+		} else if !isLetter && !isDigit && c != '_' && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
+func validLabelName(s string) bool {
+	if s == "" || strings.HasPrefix(s, "__") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLetter && c != '_' {
+				return false
+			}
+		} else if !isLetter && !isDigit && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isBuiltInMetricName(name string) bool {
+	switch name {
+	case "nsgo_server_peers",
+		"nsgo_server_rooms",
+		"nsgo_server_tick_duration_seconds",
+		"nsgo_server_bytes_in_total",
+		"nsgo_server_bytes_out_total",
+		"nsgo_server_match_tick_seconds",
+		"nsgo_server_match_tick_seconds_bucket",
+		"nsgo_server_match_tick_seconds_sum",
+		"nsgo_server_match_tick_seconds_count",
+		"nsgo_server_match_overruns_total",
+		"nsgo_server_match_missed_ticks_total":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatMetricLabels(labels map[string]string) (string, bool) {
+	if len(labels) == 0 {
+		return "", true
+	}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		if !validLabelName(k) {
+			return "", false
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(servicehealth.Label(k, labels[k]))
+	}
+	return b.String(), true
+}
+
+func sanitizeMetricHelp(help string) string {
+	help = strings.TrimSpace(help)
+	if help == "" {
+		return ""
+	}
+	return helpEscaper.Replace(help)
+}
+
+func normalizeMetricType(typ string) string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case MetricCounter:
+		return MetricCounter
+	case MetricGauge:
+		return MetricGauge
+	case MetricUntyped:
+		return MetricUntyped
+	default:
+		return ""
 	}
 }

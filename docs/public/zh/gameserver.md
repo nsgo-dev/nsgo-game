@@ -520,7 +520,7 @@ http.ListenAndServe(":8080", health)
 - `GET /readyz`：`Ready` 为 true 时 200，否则 503；
 - `GET /metrics`：Prometheus 文本格式指标（见下表）。
 
-每次服务器 tick 用 `health.ObserveTick(time.Since(start))` 记录耗时。需要按对局（match）统计时，给 runner 设置 `Health` 字段，它就会自动记录每个对局的 tick 耗时；再用 `health.OnOverrun` 包装 runner 的 overrun 回调，即可按对局统计超时与错过的 tick 数；未命名的对局以 `match_<index>` 上报。`health.AddCollector` 在每次抓取时追加更多序列：`gameserver.GuardCollector(guard)` 导出 guard 在所有见过的 peer 上的合计（`Guard.Totals` 在 `Reset` 后仍保留该 peer 的计数），`gameserver.InboxCollector(name, transport)` 导出传输层收件箱的丢弃与拒绝计数，`gameserver.LoadCollector(runner.Load)`（`WithLoadReadiness` 也会自动注册）导出滑动窗口负载、按对局 tick p50/p99 与邮箱积压指标，`gameserver.LinkCollector(name, transport)` 从实现 `netplay.LinkReporter` 的传输层导出每个 peer 的 RTT、抖动、丢包率与收发计数，任意 `func(io.Writer)` 都可以追加游戏自己的序列。
+每次服务器 tick 用 `health.ObserveTick(time.Since(start))` 记录耗时。需要按对局（match）统计时，给 runner 设置 `Health` 字段，它就会自动记录每个对局的 tick 耗时；再用 `health.OnOverrun` 包装 runner 的 overrun 回调，即可按对局统计超时与错过的 tick 数；未命名的对局以 `match_<index>` 上报。`health.AddCollector` 在每次抓取时追加更多序列：`gameserver.GuardCollector(guard)` 导出 guard 在所有见过的 peer 上的合计（`Guard.Totals` 在 `Reset` 后仍保留该 peer 的计数），`gameserver.InboxCollector(name, transport)` 导出传输层收件箱的丢弃与拒绝计数，`gameserver.LoadCollector(runner.Load)`（`WithLoadReadiness` 也会自动注册）导出滑动窗口负载、按对局 tick p50/p99 与邮箱积压指标，`gameserver.LinkCollector(name, transport)` 从实现 `netplay.LinkReporter` 的传输层导出每个 peer 的 RTT、抖动、丢包率与收发计数，任意 `func(io.Writer)` 都可以追加原始文本序列。若想直接发布结构化的游戏级计数器与仪表盘而无需手写 Prometheus 文本格式，可向 `NewHealthWith` 传入 `gameserver.WithExtraMetrics(func() []gameserver.Metric)` 或调用 `health.AddExtraMetrics`：每条 `Metric`（`Name`、`Help`、`Type`、`Value`、`Labels`）都会按 Prometheus 名称与标签规则校验、按指标族分组、自动转义，并在内置序列之后按确定的名称与标签顺序输出。
 
 | 序列 | 类型 | 标签 | 含义 |
 | --- | --- | --- | --- |

@@ -30,8 +30,9 @@ type Metrics struct {
 // Ready and Metrics are optional; a nil Ready is always ready and a nil
 // Metrics reports zeros. Alongside the Metrics series, /metrics exports a
 // per-match tick histogram and overrun counters (ObserveMatchTick, OnOverrun
-// and Runner.Health) and whatever AddCollector appends, such as
-// GuardCollector and InboxCollector.
+// and Runner.Health), whatever AddCollector appends (such as GuardCollector
+// and InboxCollector), and any structured game metrics registered through
+// WithExtraMetrics or AddExtraMetrics.
 type Health struct {
 	Ready   func() bool
 	Metrics func() Metrics
@@ -44,6 +45,7 @@ type Health struct {
 	mu           sync.Mutex
 	matches      map[string]*matchMetrics
 	collectors   []func(io.Writer)
+	extraMetrics []func() []Metric
 	busyGen      uint64
 	busyFn       func() bool
 	busyHold     time.Duration
@@ -76,6 +78,16 @@ func WithLoadReadiness(load func() Load, hold time.Duration) HealthOption {
 		}
 		h.SetBusyReadiness(func() bool { return load().Busy }, hold)
 		h.AddCollector(LoadCollector(load))
+	}
+}
+
+// WithExtraMetrics registers a callback whose returned metrics are validated
+// and rendered on /metrics after the built-in series and collectors. Multiple
+// WithExtraMetrics options may be passed; their samples are grouped by metric
+// name and rendered in deterministic name and label order. A nil fn is ignored.
+func WithExtraMetrics(fn func() []Metric) HealthOption {
+	return func(h *Health) {
+		h.AddExtraMetrics(fn)
 	}
 }
 
@@ -214,7 +226,7 @@ func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// writeMetrics writes the /metrics body: the Metrics series, the per-match series and the collectors' series.
+// writeMetrics writes the /metrics body: the Metrics series, the per-match series, the collectors' series and any extra metrics.
 func (h *Health) writeMetrics(w io.Writer) {
 	var m Metrics
 	if h != nil && h.Metrics != nil {
@@ -236,4 +248,5 @@ func (h *Health) writeMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# TYPE nsgo_server_bytes_out_total counter\nnsgo_server_bytes_out_total %d\n", m.BytesOut)
 	h.writeMatchMetrics(w)
 	h.writeCollectors(w)
+	h.writeExtraMetrics(w)
 }

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -265,6 +267,326 @@ func TestMetricsLabelEscaping(t *testing.T) {
 	if got := labeledValue(t, samples, "nsgo_server_match_tick_seconds_count", map[string]string{"match": name}); got != 1 {
 		t.Fatalf("escaped match count = %v, want 1", got)
 	}
+}
+
+func TestExtraMetricsRendering(t *testing.T) {
+	base := gameserver.NewHealth(nil, func() gameserver.Metrics {
+		return gameserver.Metrics{Peers: 4, Rooms: 2, BytesIn: 100, BytesOut: 200}
+	})
+	base.ObserveTick(2 * time.Millisecond)
+	baseBody := scrapeMetrics(t, base)
+
+	// No extra metrics (or nil/empty callbacks) leaves output byte-for-byte unchanged.
+	noExtra := gameserver.NewHealthWith(nil, func() gameserver.Metrics {
+		return gameserver.Metrics{Peers: 4, Rooms: 2, BytesIn: 100, BytesOut: 200}
+	}, nil, gameserver.WithExtraMetrics(nil), gameserver.WithExtraMetrics(func() []gameserver.Metric { return nil }))
+	noExtra.ObserveTick(2 * time.Millisecond)
+	if got := scrapeMetrics(t, noExtra); got != baseBody {
+		t.Fatalf("output with empty extra metrics changed:\ngot:\n%s\nwant:\n%s", got, baseBody)
+	}
+
+	h := gameserver.NewHealthWith(nil, func() gameserver.Metrics {
+		return gameserver.Metrics{Peers: 4, Rooms: 2, BytesIn: 100, BytesOut: 200}
+	}, gameserver.WithExtraMetrics(func() []gameserver.Metric {
+		return []gameserver.Metric{
+			{
+				Name:   "game_zone_players",
+				Help:   "Players currently in a zone.",
+				Type:   gameserver.MetricGauge,
+				Value:  5,
+				Labels: map[string]string{"zone": "town", "region": "eu"},
+			},
+			{
+				Name:  "game_persistence_write_errors_total",
+				Help:  "Failed persistence writes.",
+				Type:  gameserver.MetricCounter,
+				Value: 3,
+			},
+			{
+				// Omits Type -> defaults to gauge; omits Help -> no # HELP line.
+				Name:  "game_pending_save_retries",
+				Value: 7,
+			},
+			{
+				// Uppercase type normalized; colon allowed in metric names.
+				Name:  "game:anticheat:events_total",
+				Help:  "Anti-cheat events.",
+				Type:  "COUNTER",
+				Value: 11,
+			},
+			{
+				Name:  "game_untyped_signal",
+				Type:  gameserver.MetricUntyped,
+				Value: 1.5,
+			},
+			{
+				// Unrecognized type defaults to gauge (never injected raw).
+				Name:  "game_unknown_type_fallback",
+				Type:  "histogram\n# TYPE fake counter",
+				Value: 2,
+			},
+		}
+	}))
+	// Second callback adds another sample to an existing family and a new family.
+	h.AddExtraMetrics(func() []gameserver.Metric {
+		return []gameserver.Metric{
+			{
+				Name:   "game_zone_players",
+				Value:  12,
+				Labels: map[string]string{"region": "us", "zone": "dungeon"},
+			},
+			{
+				Name:  "game_rejected_joins_total",
+				Help:  "Rejected join attempts.",
+				Type:  "counter",
+				Value: 9,
+				Labels: map[string]string{
+					"reason": "full",
+				},
+			},
+		}
+	})
+	h.ObserveTick(2 * time.Millisecond)
+
+	body := scrapeMetrics(t, h)
+	if !strings.HasPrefix(body, baseBody) {
+		t.Fatalf("extra metrics did not preserve built-in prefix:\n%s", body)
+	}
+	samples := parseExposition(t, body)
+
+	if got := labeledValue(t, samples, "game_persistence_write_errors_total", nil); got != 3 {
+		t.Fatalf("write errors = %v, want 3", got)
+	}
+	if got := labeledValue(t, samples, "game_pending_save_retries", nil); got != 7 {
+		t.Fatalf("pending retries = %v, want 7", got)
+	}
+	if got := labeledValue(t, samples, "game:anticheat:events_total", nil); got != 11 {
+		t.Fatalf("anticheat events = %v, want 11", got)
+	}
+	if got := labeledValue(t, samples, "game_untyped_signal", nil); got != 1.5 {
+		t.Fatalf("untyped signal = %v, want 1.5", got)
+	}
+	if got := labeledValue(t, samples, "game_unknown_type_fallback", nil); got != 2 {
+		t.Fatalf("unknown type fallback = %v, want 2", got)
+	}
+	if got := labeledValue(t, samples, "game_rejected_joins_total", map[string]string{"reason": "full"}); got != 9 {
+		t.Fatalf("rejected joins = %v, want 9", got)
+	}
+	if got := labeledValue(t, samples, "game_zone_players", map[string]string{"region": "eu", "zone": "town"}); got != 5 {
+		t.Fatalf("zone eu/town = %v, want 5", got)
+	}
+	if got := labeledValue(t, samples, "game_zone_players", map[string]string{"region": "us", "zone": "dungeon"}); got != 12 {
+		t.Fatalf("zone us/dungeon = %v, want 12", got)
+	}
+
+	// Verify single # HELP and # TYPE for grouped family across callbacks and sorted labels.
+	if n := strings.Count(body, "# TYPE game_zone_players gauge\n"); n != 1 {
+		t.Fatalf("expected exactly 1 TYPE line for game_zone_players, got %d:\n%s", n, body)
+	}
+	if n := strings.Count(body, "# HELP game_zone_players "); n != 1 {
+		t.Fatalf("expected exactly 1 HELP line for game_zone_players, got %d:\n%s", n, body)
+	}
+	if strings.Contains(body, "# HELP game_pending_save_retries") {
+		t.Fatalf("empty Help should omit # HELP line:\n%s", body)
+	}
+	if !strings.Contains(body, "# TYPE game_pending_save_retries gauge\n") {
+		t.Fatalf("missing default gauge type:\n%s", body)
+	}
+	if !strings.Contains(body, "# TYPE game_unknown_type_fallback gauge\n") {
+		t.Fatalf("unknown type should fall back to gauge:\n%s", body)
+	}
+	if !strings.Contains(body, "# TYPE game:anticheat:events_total counter\n") {
+		t.Fatalf("uppercase COUNTER should normalize to counter:\n%s", body)
+	}
+	if !strings.Contains(body, "# TYPE game_untyped_signal untyped\n") {
+		t.Fatalf("untyped should stay untyped:\n%s", body)
+	}
+
+	// Verify deterministic lexicographical family ordering and label ordering.
+	extra := strings.TrimPrefix(body, baseBody)
+	wantExtra := "" +
+		"# HELP game:anticheat:events_total Anti-cheat events.\n" +
+		"# TYPE game:anticheat:events_total counter\n" +
+		"game:anticheat:events_total 11\n" +
+		"# TYPE game_pending_save_retries gauge\n" +
+		"game_pending_save_retries 7\n" +
+		"# HELP game_persistence_write_errors_total Failed persistence writes.\n" +
+		"# TYPE game_persistence_write_errors_total counter\n" +
+		"game_persistence_write_errors_total 3\n" +
+		"# HELP game_rejected_joins_total Rejected join attempts.\n" +
+		"# TYPE game_rejected_joins_total counter\n" +
+		"game_rejected_joins_total{reason=\"full\"} 9\n" +
+		"# TYPE game_unknown_type_fallback gauge\n" +
+		"game_unknown_type_fallback 2\n" +
+		"# TYPE game_untyped_signal untyped\n" +
+		"game_untyped_signal 1.5\n" +
+		"# HELP game_zone_players Players currently in a zone.\n" +
+		"# TYPE game_zone_players gauge\n" +
+		"game_zone_players{region=\"eu\",zone=\"town\"} 5\n" +
+		"game_zone_players{region=\"us\",zone=\"dungeon\"} 12\n"
+	if extra != wantExtra {
+		t.Fatalf("extra metrics mismatch:\ngot:\n%s\nwant:\n%s", extra, wantExtra)
+	}
+}
+
+func TestExtraMetricsValidationEscapingAndEdgeCases(t *testing.T) {
+	h := gameserver.NewHealthWith(nil, nil, gameserver.WithExtraMetrics(func() []gameserver.Metric {
+		return []gameserver.Metric{
+			// Invalid metric names: all rejected.
+			{Name: "", Value: 1},
+			{Name: "123_starts_with_digit", Value: 1},
+			{Name: "has-hyphen", Value: 1},
+			{Name: "has space", Value: 1},
+			{Name: "has\nnewline", Value: 1},
+			{Name: "has{brace}", Value: 1},
+			{Name: "non_ascii_ü", Value: 1},
+			// Built-in metric collisions: all rejected so TYPE headers never duplicate.
+			{Name: "nsgo_server_peers", Help: "fake", Type: "counter", Value: 999},
+			{Name: "nsgo_server_rooms", Value: 999},
+			{Name: "nsgo_server_tick_duration_seconds", Value: 999},
+			{Name: "nsgo_server_bytes_in_total", Value: 999},
+			{Name: "nsgo_server_bytes_out_total", Value: 999},
+			{Name: "nsgo_server_match_tick_seconds", Value: 999},
+			{Name: "nsgo_server_match_tick_seconds_bucket", Value: 999},
+			{Name: "nsgo_server_match_tick_seconds_sum", Value: 999},
+			{Name: "nsgo_server_match_tick_seconds_count", Value: 999},
+			{Name: "nsgo_server_match_overruns_total", Value: 999},
+			{Name: "nsgo_server_match_missed_ticks_total", Value: 999},
+			// Invalid label names: sample rejected, no orphaned family header.
+			{Name: "game_dropped_family", Help: "Should not appear.", Labels: map[string]string{"": "x"}, Value: 1},
+			{Name: "game_dropped_family", Labels: map[string]string{"1bad": "x"}, Value: 1},
+			{Name: "game_dropped_family", Labels: map[string]string{"bad-label": "x"}, Value: 1},
+			{Name: "game_dropped_family", Labels: map[string]string{"bad:label": "x"}, Value: 1},
+			{Name: "game_dropped_family", Labels: map[string]string{"__reserved": "x"}, Value: 1},
+			{Name: "game_dropped_family", Labels: map[string]string{"bad label": "x"}, Value: 1},
+			// Escaping in Help and label values, plus special float values.
+			{
+				Name:   "game_escaped_total",
+				Help:   "Line 1\r\nLine 2\\path\rLine 3",
+				Type:   gameserver.MetricCounter,
+				Value:  42,
+				Labels: map[string]string{"k": "a\"b\\c\nd", "empty": ""},
+			},
+			// Duplicate (name, labels): first sample wins deterministically.
+			{
+				Name:   "game_dedup",
+				Help:   "   \t\n  ",
+				Value:  10,
+				Labels: map[string]string{"id": "1"},
+			},
+			{
+				Name:   "game_dedup",
+				Help:   "Second sample supplies help and type.",
+				Type:   gameserver.MetricCounter,
+				Value:  20,
+				Labels: map[string]string{"id": "1"},
+			},
+			// Special float values: NaN, +Inf, -Inf.
+			{Name: "game_floats", Value: math.NaN(), Labels: map[string]string{"kind": "nan"}},
+			{Name: "game_floats", Value: math.Inf(1), Labels: map[string]string{"kind": "pinf"}},
+			{Name: "game_floats", Value: math.Inf(-1), Labels: map[string]string{"kind": "ninf"}},
+		}
+	}))
+
+	// Nil receiver safety.
+	var nilHealth *gameserver.Health
+	nilHealth.AddExtraMetrics(func() []gameserver.Metric {
+		return []gameserver.Metric{{Name: "should_not_panic", Value: 1}}
+	})
+
+	body := scrapeMetrics(t, h)
+	samples := parseExposition(t, body)
+
+	for _, forbidden := range []string{
+		"123_starts_with_digit",
+		"has-hyphen",
+		"has space",
+		"non_ascii",
+		"game_dropped_family",
+		"999",
+	} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("unexpected token %q in output:\n%s", forbidden, body)
+		}
+	}
+	if n := strings.Count(body, "# TYPE nsgo_server_peers "); n != 1 {
+		t.Fatalf("built-in nsgo_server_peers TYPE duplicated (%d):\n%s", n, body)
+	}
+	if !strings.Contains(body, "# HELP game_escaped_total Line 1\\nLine 2\\\\path\\nLine 3\n") {
+		t.Fatalf("HELP text not escaped properly:\n%s", body)
+	}
+	if got := labeledValue(t, samples, "game_escaped_total", map[string]string{"empty": "", "k": "a\"b\\c\nd"}); got != 42 {
+		t.Fatalf("escaped metric = %v, want 42", got)
+	}
+	if len(samples["game_dedup"]) != 1 || samples["game_dedup"][0].value != 10 {
+		t.Fatalf("dedup samples = %+v, want single sample with value 10", samples["game_dedup"])
+	}
+	if !strings.Contains(body, "# HELP game_dedup Second sample supplies help and type.\n# TYPE game_dedup counter\n") {
+		t.Fatalf("dedup family did not inherit Help/Type:\n%s", body)
+	}
+	if got := labeledValue(t, samples, "game_floats", map[string]string{"kind": "nan"}); !math.IsNaN(got) {
+		t.Fatalf("nan = %v, want NaN", got)
+	}
+	if got := labeledValue(t, samples, "game_floats", map[string]string{"kind": "pinf"}); !math.IsInf(got, 1) {
+		t.Fatalf("pinf = %v, want +Inf", got)
+	}
+	if got := labeledValue(t, samples, "game_floats", map[string]string{"kind": "ninf"}); !math.IsInf(got, -1) {
+		t.Fatalf("ninf = %v, want -Inf", got)
+	}
+}
+
+func TestExtraMetricsDeterministicAndConcurrent(t *testing.T) {
+	var counter atomic.Int64
+	h := gameserver.NewHealthWith(nil, nil, gameserver.WithExtraMetrics(func() []gameserver.Metric {
+		v := counter.Add(1)
+		return []gameserver.Metric{
+			{Name: "game_z", Value: float64(v), Labels: map[string]string{"b": "2", "a": "1"}},
+			{Name: "game_a", Value: 1, Labels: map[string]string{"k": "z"}},
+			{Name: "game_a", Value: 2, Labels: map[string]string{"k": "a"}},
+		}
+	}))
+	// Callback that re-enters Health under h.mu (ObserveMatchTick) to verify no lock-order deadlock.
+	h.AddExtraMetrics(func() []gameserver.Metric {
+		h.ObserveMatchTick("reentrant", time.Millisecond)
+		return []gameserver.Metric{{Name: "game_reentrant_total", Type: gameserver.MetricCounter, Value: 1}}
+	})
+
+	// Repeated scrapes with fixed values are byte-identical regardless of map iteration order.
+	fixed := gameserver.NewHealthWith(nil, nil, gameserver.WithExtraMetrics(func() []gameserver.Metric {
+		return []gameserver.Metric{
+			{Name: "game_zones", Value: 3, Labels: map[string]string{"z": "1", "m": "2", "a": "3"}},
+			{Name: "game_zones", Value: 1, Labels: map[string]string{"z": "0", "m": "0", "a": "0"}},
+			{Name: "game_alpha", Value: 5},
+		}
+	}))
+	first := scrapeMetrics(t, fixed)
+	parseExposition(t, first)
+	for range 20 {
+		if got := scrapeMetrics(t, fixed); got != first {
+			t.Fatalf("non-deterministic output across scrapes:\nfirst:\n%s\ngot:\n%s", first, got)
+		}
+	}
+
+	// Concurrent scrapes, registrations and match observations under -race.
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := range 25 {
+				if j == 5 {
+					name := fmt.Sprintf("game_worker_%d_total", id)
+					h.AddExtraMetrics(func() []gameserver.Metric {
+						return []gameserver.Metric{{Name: name, Type: gameserver.MetricCounter, Value: 1}}
+					})
+				}
+				h.ObserveMatchTick("arena", time.Millisecond)
+				body := scrapeMetrics(t, h)
+				parseExposition(t, body)
+			}
+		}(i)
+	}
+	wg.Wait()
 }
 
 // sample is one parsed exposition line.
