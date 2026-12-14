@@ -97,6 +97,8 @@ type DeviceTracker struct {
 	signal        *core.Signal[DeviceKind]
 	activeTouches map[int]struct{}
 	onChange      []func(DeviceKind)
+	stopKeys      func()
+	keyWatchGen   uint64
 }
 
 // NewDeviceTracker returns a DeviceTracker initialized to initial. When cx is non-nil, it creates a reactive core.Signal[DeviceKind] owned by cx.
@@ -256,7 +258,7 @@ func (t *DeviceTracker) GamepadOverride() DeviceKind {
 	return t.padOverride
 }
 
-// Attach wires t's touch, mouse, press, wheel, and keyboard handlers onto v, chaining any existing callbacks without consuming key events.
+// Attach wires t's touch, mouse, press, wheel, and keyboard handlers onto v, chaining any existing callbacks without consuming key events. v hears keys only while it has the keyboard focus; call WatchKeys to hear keys anywhere on the window.
 func (t *DeviceTracker) Attach(v *core.View) {
 	if v == nil {
 		return
@@ -291,6 +293,49 @@ func (t *DeviceTracker) Attach(v *core.View) {
 	} else {
 		v.OnKeyDown = func(ev core.KeyEvent) bool { t.OnKey(ev); return false }
 	}
+}
+
+// WatchKeys hears keys pressed anywhere on cx's window, whichever view has the keyboard focus, until cx is disposed, WatchKeys is called again, or stop is called. It follows core.KeysDown and core.KeyCodesDown and switches to DeviceKeyboard on any new key-down; held keys, auto-repeats, key releases, and keys typed into a text input or composed by an input method do not switch the tracked device.
+func (t *DeviceTracker) WatchKeys(cx *core.Scope) (stop func()) {
+	if t == nil {
+		return func() {}
+	}
+	if t.stopKeys != nil {
+		t.stopKeys()
+	}
+	if cx == nil {
+		return func() {}
+	}
+	t.keyWatchGen++
+	gen := t.keyWatchGen
+	var (
+		initialized bool
+		prevKeys    []string
+		prevCodes   []string
+	)
+	stopEffect := cx.Effect(func() {
+		keys, codes := core.KeysDown(cx), core.KeyCodesDown(cx)
+		cx.Untrack(func() {
+			changed := initialized && (newWatchedKey(keys, nil, prevKeys) || newWatchedKey(codes, nil, prevCodes))
+			initialized = true
+			prevKeys = keys
+			prevCodes = codes
+			if changed {
+				t.SetDevice(DeviceKeyboard)
+			}
+		})
+	})
+	cleanup := func() {
+		if t.keyWatchGen != gen {
+			return
+		}
+		t.keyWatchGen++
+		t.stopKeys = nil
+		stopEffect()
+	}
+	t.stopKeys = cleanup
+	cx.Cleanup(cleanup)
+	return cleanup
 }
 
 // Prompt describes how an action should be shown in a HUD for a specific input device.
