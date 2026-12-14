@@ -34,7 +34,7 @@ const DefaultMaxStepsPerContinue = 1024
 var (
 	// ErrNilScript is returned when starting a Runner with a nil script.
 	ErrNilScript = errors.New("dialogue: nil script")
-	// ErrUnknownNode is returned when starting or jumping to a node not present in the script.
+	// ErrUnknownNode is returned when starting a Runner at, or parsing a <<jump>> to, a node not present in the script.
 	ErrUnknownNode = errors.New("dialogue: unknown node")
 	// ErrInvalidChoice is returned when Choose receives an out-of-range option index.
 	ErrInvalidChoice = errors.New("dialogue: invalid choice index")
@@ -233,6 +233,64 @@ func collectStmtVarRefs(node string, stmts []dialogueStmt, out *[]VarRef) {
 	}
 }
 
+// JumpRef describes one <<jump>> statement found in a parsed Script,
+// used by static checks and tools to build the node graph or check reachability.
+type JumpRef struct {
+	// From is the title of the dialogue node containing the <<jump>>.
+	From string
+	// Target is the title of the node named by <<jump>>.
+	Target string
+	// Line is the 1-based line number in the Yarn source where the <<jump>> appears.
+	Line int
+}
+
+// Jumps returns all <<jump>> statements in s in source order (by node declaration order
+// and statement order), including jumps inside <<if>>/<<elseif>>/<<else>> branches
+// and choice bodies.
+func (s *Script) Jumps() []JumpRef {
+	if s == nil {
+		return nil
+	}
+	var refs []JumpRef
+	s.walkJumps(func(ref JumpRef) bool {
+		refs = append(refs, ref)
+		return true
+	})
+	return refs
+}
+
+func (s *Script) walkJumps(visit func(JumpRef) bool) {
+	for _, title := range s.nodeOrder {
+		if !walkStmtJumps(title, s.nodes[title].body, visit) {
+			return
+		}
+	}
+}
+
+func walkStmtJumps(from string, stmts []dialogueStmt, visit func(JumpRef) bool) bool {
+	for _, stmt := range stmts {
+		switch st := stmt.(type) {
+		case jumpStmt:
+			if !visit(JumpRef{From: from, Target: st.target, Line: st.line}) {
+				return false
+			}
+		case choiceGroupStmt:
+			for _, opt := range st.choices {
+				if !walkStmtJumps(from, opt.body, visit) {
+					return false
+				}
+			}
+		case ifStmt:
+			for _, br := range st.branches {
+				if !walkStmtJumps(from, br.body, visit) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // Options configures a Runner.
 type Options struct {
 	// Vars, if non-nil, is the shared project variable store that this runner reads and writes
@@ -325,6 +383,7 @@ type setStmt struct {
 func (setStmt) isDialogueStmt() {}
 
 type jumpStmt struct {
+	line   int
 	target string
 }
 
@@ -361,7 +420,8 @@ type bodyLine struct {
 	text   string
 }
 
-// ParseYarn parses Yarn Spinner (.yarn) source text into a reusable Script.
+// ParseYarn parses Yarn Spinner (.yarn) source text into a reusable Script and
+// validates that every <<jump>> targets a node declared in the script.
 //
 // Supported syntax:
 //   - Node headers (title: ..., custom key: value) delimited by --- and ===
@@ -373,7 +433,7 @@ type bodyLine struct {
 //   - Control flow: <<jump NodeTitle>> and <<stop>>
 //   - Game commands: <<command arg1 "quoted arg" $var {$expr}>>
 //
-// Its errors are *loaderr.Error values that give the line of the problem and how to fix it; a caller that read src from a file names it with loaderr.WithFile.
+// Its errors are *loaderr.Error values that give the line of the problem and how to fix it; a caller that read src from a file names it with loaderr.WithFile. Unknown <<jump>> targets wrap ErrUnknownNode.
 func ParseYarn(src string) (*Script, error) {
 	script, err := parseYarn(src)
 	return script, loaderr.Locate(err, "", nil, fixYarn)
@@ -492,6 +552,19 @@ func parseYarn(src string) (*Script, error) {
 	}
 	if len(script.nodeOrder) == 0 {
 		return nil, yarnError(1, "script contains no nodes; add one as title: Start, then ---, its lines, then ===")
+	}
+	var jumpErr error
+	script.walkJumps(func(ref JumpRef) bool {
+		if !script.HasNode(ref.Target) {
+			e := yarnError(ref.Line, "<<jump>> in node %q targets unknown node %q", ref.From, ref.Target)
+			e.Err = ErrUnknownNode
+			jumpErr = e
+			return false
+		}
+		return true
+	})
+	if jumpErr != nil {
+		return nil, jumpErr
 	}
 	return script, nil
 }
@@ -673,7 +746,7 @@ func parseBlock(lines []bodyLine, idx *int, minIndent int, stopOnIfControl bool)
 					return nil, "", yarnError(ln.num, "<<jump>> expects a single target node name, got %q", rest)
 				}
 				*idx++
-				stmts = append(stmts, jumpStmt{target: target})
+				stmts = append(stmts, jumpStmt{line: ln.num, target: target})
 			case "stop":
 				if strings.TrimSpace(rest) != "" {
 					return nil, "", yarnError(ln.num, "<<stop>> takes no arguments")

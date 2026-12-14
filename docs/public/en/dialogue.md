@@ -47,7 +47,7 @@ Merchant: Come back soon.
 
 Expressions are evaluated by [expr](expr.md): numbers, strings, `true` and `false`, `$variables`, the arithmetic operators, comparisons (`==` or `is`, `!=`, `<`, `<=`, `>`, `>=`), `and`/`&&`, `or`/`||`, `not`/`!`, `?:`, the math builtins (`floor`, `round`, `abs`, `min`, `max`, `clamp`), `visited("Node")` and `visited_count("Node")`, plus any custom functions registered in `Options.Funcs`.
 
-Its errors are `*loaderr.Error` values with the line at fault and how to fix it; name the file with `loaderr.WithFile` when the script came from one (see [Errors](errors.md)). A parsed `Script` never changes, so many runners can share it; `Nodes`, `HasNode` and `NodeHeaders` list what it holds.
+Its errors are `*loaderr.Error` values with the line at fault and how to fix it; name the file with `loaderr.WithFile` when the script came from one (see [Errors](errors.md)). `ParseYarn` validates every `<<jump>>` target against the nodes declared in the same script, returning a line-numbered error wrapping `ErrUnknownNode` when a target is missing (which `go tool game check` also reports for `.yarn` files). A parsed `Script` never changes, so many runners can share it; `Nodes`, `HasNode`, `NodeHeaders`, `Jumps` and `VarRefs` inspect what it holds.
 
 ## Running a script
 
@@ -74,7 +74,7 @@ for err == nil && step.Kind != dialogue.StepEnded {
 
 - `Start`, `Continue` and `Choose` each run the script up to the next line (`StepLine`), choice menu (`StepChoices`) or end (`StepEnded`) and return it as a `Step`.
 - A `Choice` has `Available` false when its `<<if>>` guard failed: show it greyed out or hide it. `Choose` on it returns `ErrChoiceUnavailable`; `Continue` while a menu waits returns `ErrChoiceRequired`.
-- `Start` on a node the script lacks, or a `<<jump>>` to one, returns `ErrUnknownNode`. `Options.MaxStepsPerContinue` (default `DefaultMaxStepsPerContinue`, 1024) bounds the statements one call runs, so a `<<jump>>` loop returns `ErrStepLimitExceeded` instead of hanging.
+- `Start` on a node the script lacks returns `ErrUnknownNode`. `Options.MaxStepsPerContinue` (default `DefaultMaxStepsPerContinue`, 1024) bounds the statements one call runs, so a `<<jump>>` loop returns `ErrStepLimitExceeded` instead of hanging.
 - `SetVar`, `Var` and `Vars` read and write variables from Go, with or without the leading `$`; Go numbers become `float64`, as in Yarn. `Visited` gives how often a node was entered and `CurrentNode` the node running now.
 
 ## Commands

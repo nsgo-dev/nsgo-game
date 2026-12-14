@@ -47,7 +47,7 @@ Merchant: Come back soon.
 
 表达式由 [expr](expr.md) 求值：支持数字、字符串、`true` 与 `false`、`$变量`、算术运算符、比较（`==` 或 `is`、`!=`、`<`、`<=`、`>`、`>=`）、`and`/`&&`、`or`/`||`、`not`/`!`、`?:`、数学内置函数（`floor`、`round`、`abs`、`min`、`max`、`clamp`）、`visited("Node")` 与 `visited_count("Node")`，以及通过 `Options.Funcs` 注册的自定义函数。
 
-它的错误是 `*loaderr.Error`，给出出错的行和修正方法；脚本来自文件时，用 `loaderr.WithFile` 标上文件名（见[错误](errors.md)）。解析出的 `Script` 不会再改变，因此可以由多个 runner 共享；`Nodes`、`HasNode` 与 `NodeHeaders` 列出其中的内容。
+它的错误是 `*loaderr.Error`，给出出错的行和修正方法；脚本来自文件时，用 `loaderr.WithFile` 标上文件名（见[错误](errors.md)）。`ParseYarn` 会在解析时校验每条 `<<jump>>` 的目标是否是同一脚本中声明的节点，找不到时返回带行号并包装 `ErrUnknownNode` 的错误（`go tool game check` 也会在 `.yarn` 文件中报告）。解析出的 `Script` 不会再改变，因此可以由多个 runner 共享；`Nodes`、`HasNode`、`NodeHeaders`、`Jumps` 与 `VarRefs` 列出其中的内容。
 
 ## 运行脚本
 
@@ -74,7 +74,7 @@ for err == nil && step.Kind != dialogue.StepEnded {
 
 - `Start`、`Continue` 与 `Choose` 都把脚本运行到下一句台词（`StepLine`）、选项菜单（`StepChoices`）或结束（`StepEnded`），并以 `Step` 返回。
 - `<<if>>` 条件不成立的 `Choice` 的 `Available` 为 false：可以把它显示为灰色或隐藏。对它调用 `Choose` 返回 `ErrChoiceUnavailable`；菜单等待选择时调用 `Continue` 返回 `ErrChoiceRequired`。
-- 对脚本中不存在的节点调用 `Start`，或 `<<jump>>` 到这样的节点，返回 `ErrUnknownNode`。`Options.MaxStepsPerContinue`（默认 `DefaultMaxStepsPerContinue`，即 1024）限制一次调用执行的语句数，因此 `<<jump>>` 死循环会返回 `ErrStepLimitExceeded` 而不会卡住。
+- 对脚本中不存在的节点调用 `Start` 返回 `ErrUnknownNode`。`Options.MaxStepsPerContinue`（默认 `DefaultMaxStepsPerContinue`，即 1024）限制一次调用执行的语句数，因此 `<<jump>>` 死循环会返回 `ErrStepLimitExceeded` 而不会卡住。
 - `SetVar`、`Var` 与 `Vars` 从 Go 读写变量，开头的 `$` 可写可不写；与 Yarn 一样，Go 数字会变成 `float64`。`Visited` 给出节点被进入的次数，`CurrentNode` 给出当前运行的节点。
 
 ## 命令

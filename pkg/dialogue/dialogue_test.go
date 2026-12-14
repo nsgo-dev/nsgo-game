@@ -519,6 +519,9 @@ func TestDialogueErrorsAndGuards(t *testing.T) {
 			{"UnclosedInterpolation", "title: A\n---\nHello {$name\n===\n", "unclosed '{'", 3},
 			{"EmptyChoice", "title: A\n---\n-> <<if true>>\n    Hi\n===\n", "empty choice text", 3},
 			{"UnterminatedCmdString", "title: A\n---\n<<say \"unterminated>>\n===\n", "unterminated quoted", 3},
+			{"UnknownJumpTarget", "title: Start\n---\n<<jump Nope>>\n===\n", "unknown node \"Nope\"", 3},
+			{"UnknownJumpInChoice", "title: Start\n---\n-> Leave\n    <<jump Missing>>\n===\n", "unknown node \"Missing\"", 4},
+			{"UnknownJumpInIf", "title: Start\n---\n<<if true>>\n    <<jump Ghost>>\n<<endif>>\n===\n", "unknown node \"Ghost\"", 4},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -544,10 +547,14 @@ func TestDialogueErrorsAndGuards(t *testing.T) {
 		const src = `
 title: Start
 ---
--> Go to missing
-    <<jump DoesNotExist>>
+-> Go next
+    <<jump Next>>
 -> Stay
     Narrator: Done.
+===
+title: Next
+---
+Narrator: Arrived.
 ===
 `
 		script, err := dialogue.ParseYarn(src)
@@ -575,9 +582,6 @@ title: Start
 		}
 		if _, err := r.Choose(2); !errors.Is(err, dialogue.ErrInvalidChoice) {
 			t.Fatalf("Choose(2) err = %v, want ErrInvalidChoice", err)
-		}
-		if _, err := r.Choose(0); !errors.Is(err, dialogue.ErrUnknownNode) {
-			t.Fatalf("jump to missing node err = %v, want ErrUnknownNode", err)
 		}
 	})
 

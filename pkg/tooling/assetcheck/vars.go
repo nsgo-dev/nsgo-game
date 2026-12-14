@@ -68,8 +68,9 @@ func (c *checker) checkVars(p string) {
 	}
 }
 
-// checkYarn parses a Yarn Spinner (.yarn) dialogue script and, when the script's project root
-// declares variables in vars.yaml, verifies that every variable reference in the script is declared.
+// checkYarn parses a Yarn Spinner (.yarn) dialogue script (validating syntax and <<jump>> targets)
+// and, when the script's project root declares variables in vars.yaml, verifies that every variable
+// reference in the script is declared.
 func (c *checker) checkYarn(p string) {
 	c.report.Dialogues++
 	data, ok := c.readFile(p)

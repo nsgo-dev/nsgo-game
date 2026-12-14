@@ -128,4 +128,66 @@ vars:
 			t.Fatalf("Problems = %+v, want duplicate declaration problem", rep.Problems)
 		}
 	})
+
+	t.Run("unknown yarn jump target reports file and line", func(t *testing.T) {
+		const brokenJumpYarn = `title: Shop
+---
+Merchant: Welcome.
+-> Leave
+    <<jump Farwell>>
+===
+title: Farewell
+---
+Merchant: Bye.
+===
+`
+		for _, withVars := range []bool{false, true} {
+			fsys := fstest.MapFS{
+				"data/dialogue.yarn": {Data: []byte(brokenJumpYarn)},
+			}
+			if withVars {
+				fsys["vars.yaml"] = &fstest.MapFile{Data: []byte(validVars)}
+			}
+			rep, err := assetcheck.Check(fsys)
+			if err != nil {
+				t.Fatalf("Check(withVars=%v): %v", withVars, err)
+			}
+			if len(rep.Problems) != 1 {
+				t.Fatalf("Check(withVars=%v) Problems = %+v, want 1", withVars, rep.Problems)
+			}
+			p := rep.Problems[0]
+			if p.File != "data/dialogue.yarn" || p.Line != 5 || !strings.Contains(p.Message, `"Farwell"`) {
+				t.Errorf("Check(withVars=%v) problem = %+v, want data/dialogue.yarn:5 mentioning \"Farwell\"", withVars, p)
+			}
+		}
+	})
+
+	t.Run("valid multi-node yarn jumps pass", func(t *testing.T) {
+		const multiNodeYarn = `title: Shop
+---
+<<if $bridge_repaired>>
+    <<jump Farewell>>
+<<endif>>
+-> Loop
+    <<jump Shop>>
+-> Leave
+    <<jump Farewell>>
+===
+title: Farewell
+---
+Merchant: Come back soon.
+===
+`
+		fsys := fstest.MapFS{
+			"vars.yaml":          {Data: []byte(validVars)},
+			"data/dialogue.yarn": {Data: []byte(multiNodeYarn)},
+		}
+		rep, err := assetcheck.Check(fsys)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		if !rep.OK() {
+			t.Fatalf("unexpected problems: %+v", rep.Problems)
+		}
+	})
 }
