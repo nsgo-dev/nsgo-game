@@ -4,7 +4,7 @@
 //
 // # Ability Sets
 //
-// A Set is a versioned YAML file (version 1 or 2) listing abilities. Parse decodes and validates one, refusing unknown fields, duplicate IDs and out-of-range values; Encode writes deterministic YAML that Parse reads back to an equal Set. Version 1 uses string conditions; version 2 replaces conditions with gameplay tag queries (requires, blockedBy, cancels), ability tags, and declared stats effects.
+// A Set is a versioned YAML file (version 1 or 2) listing abilities. Parse decodes and validates one, refusing unknown fields, duplicate IDs and out-of-range values; Encode writes deterministic YAML that Parse reads back to an equal Set. Version 1 uses string conditions; version 2 replaces conditions with gameplay tag queries (requires, blockedBy, cancels), ability tags, and declared stats effects. Both versions allow optional game-specific numeric params on each Def without disabling strict unknown-field checks.
 //
 // # Casters
 //

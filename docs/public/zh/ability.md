@@ -39,6 +39,9 @@ abilities:
         to: target
       - effect: haste
         to: self
+    params:
+      basePower: 40
+      scaling.int: 1.25
   - id: dash
     action: dash
     cooldown: 250ms
@@ -82,6 +85,8 @@ abilities:
 | `blockedBy` | 版本 2：匹配时阻止激活（`ReasonBlocked`）或打断当前施法/引导的 `{all, any, none}` 标签查询 |
 | `cancels` | 版本 2：针对当前正在施法/引导技能的 `tags` 匹配的 `{all, any, none}` 标签查询；匹配且自身未被阻止时先取消当前技能再启动本技能 |
 | `effects` | 版本 2：施法完成时施加的 `{effect, to: self \| target}` 属性效果列表 |
+| `cues` | 版本 2：技能触发及施法/引导期间触发的玩法提示标签 |
+| `params` | 可选的游戏自定义数值参数映射（键为最多 64 字节的 ASCII 字母、数字、`_`、`-`、`.`，值为有限 `float64`，最多 256 项）；引擎不解释其语义，并在 `Parse`、`Encode`、`Clone` 以及 `Caster.Param`/`Params` 中完整保留 |
 
 时长使用 Go 时长字符串（`500ms`、`1m30s`），范围 0 到 24h。`ability.Parse` 拒绝未知字段、重复键与重复 ID、不支持的版本、版本不匹配的字段（v2 中的 `conditions` 或 v1 中的标签/效果字段）以及越界值；`ability.Encode` 按固定顺序写出字段，时长写成规范形式（`1500ms` 写为 `1.5s`），`Parse` 读回其输出得到相同的 `Set`。
 
@@ -132,7 +137,7 @@ loop := &gameloop.Loop{Rate: 60, Update: func(dt time.Duration) {
 
 `EventCooldownEnded` 和 `EventChargeRestored` 报告计时结束。`OnEvent` 中可以调用 `TryActivate`、`TryActivateOn` 或 `Cancel`，例如在技能生效时衔接后续技能；由此产生的事件排在当前事件之后。在 `OnEvent` 中调用 `Reset` 或 `Restore` 时，调用之前已经发生的事件仍会送达；若该调用发生在 `Update` 期间，`Update` 随后会按重置或恢复后的状态读取输入。
 
-`Status(id)` 以步数报告充能、剩余冷却与恢复时间以及施法或引导进度，`Duration(steps)` 把步数换算成游戏时间，用于冷却条。`Active()` 报告当前正在施法或引导的技能。
+`Status(id)` 以步数报告充能、剩余冷却与恢复时间以及施法或引导进度，`Duration(steps)` 把步数换算成游戏时间，用于冷却条。`Active()` 报告当前正在施法或引导的技能。`Param(id, name)` 与 `Params(id)` 从施法者持有的技能集副本中读取技能的数值 `params`（与 `Def.Param` 及 `Def.Clone`/`Set.Clone` 对应）。
 
 ### 消耗、条件与标签
 

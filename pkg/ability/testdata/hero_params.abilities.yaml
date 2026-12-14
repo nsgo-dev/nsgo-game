@@ -1,0 +1,25 @@
+version: 2
+abilities:
+  - id: fireball
+    name: ability.fireball
+    action: cast
+    costs:
+      - resource: mana
+        amount: 20
+    cooldown: 2s
+    castTime: 500ms
+    tags: [ability.spell, ability.fire]
+    effects:
+      - effect: burn
+        to: target
+    params:
+      basePower: 40
+      scaling.int: 1.25
+      threat_mult: 1.5
+  - id: mend
+    action: heal
+    cooldown: 4s
+    params:
+      armorDelta: -5
+      baseHeal: 30
+      minRange: 0

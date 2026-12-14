@@ -2,6 +2,7 @@ package ability
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
@@ -168,6 +169,7 @@ type slot struct {
 	cancels    *tags.QueryDoc
 	effects    []EffectRef
 	cues       []string
+	params     map[string]float64
 	group      int
 
 	maxCharges    int
@@ -262,6 +264,9 @@ func NewCaster(set *Set, rate int) (*Caster, error) {
 		}
 		if len(d.Cues) > 0 {
 			s.cues = append([]string(nil), d.Cues...)
+		}
+		if len(d.Params) > 0 {
+			s.params = maps.Clone(d.Params)
 		}
 		s.group = -1
 		if d.Action != "" {
@@ -625,6 +630,31 @@ func (c *Caster) Cues(id string) []string {
 		return nil
 	}
 	return append([]string(nil), c.slots[i].cues...)
+}
+
+// Param returns the named numeric parameter declared on ability id and whether it was present.
+func (c *Caster) Param(id, name string) (float64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	i, ok := c.index[id]
+	if !ok || len(c.slots[i].params) == 0 {
+		return 0, false
+	}
+	v, ok := c.slots[i].params[name]
+	return v, ok
+}
+
+// Params returns a copy of the numeric parameters declared on ability id, or nil if id is unknown or declares no params.
+func (c *Caster) Params(id string) map[string]float64 {
+	if c == nil {
+		return nil
+	}
+	i, ok := c.index[id]
+	if !ok || len(c.slots[i].params) == 0 {
+		return nil
+	}
+	return maps.Clone(c.slots[i].params)
 }
 
 // CueEvents translates an ability Event emitted by c into deterministic cues.Event values for target.

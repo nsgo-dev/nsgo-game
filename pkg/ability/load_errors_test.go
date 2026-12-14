@@ -25,4 +25,16 @@ func TestParseLoadErrors(t *testing.T) {
 		_, err := ability.Parse(data)
 		loaderrtest.ExpectField(t, err, "", data, "abilities[0].cooldown")
 	})
+
+	t.Run("non-finite param", func(t *testing.T) {
+		data := []byte("version: 2\nabilities:\n  - id: fireball\n    params:\n      basePower: .nan\n")
+		_, err := ability.Parse(data)
+		loaderrtest.ExpectField(t, err, "", data, "abilities[0].params.basePower")
+	})
+
+	t.Run("invalid param name", func(t *testing.T) {
+		data := []byte("version: 2\nabilities:\n  - id: fireball\n    params:\n      \"bad key\": 10\n")
+		_, err := ability.Parse(data)
+		loaderrtest.ExpectField(t, err, "", data, "abilities[0].params.bad key")
+	})
 }

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/game/internal/yamlzero"
@@ -33,8 +35,10 @@ const (
 	MaxCharges = 99
 	// MaxDuration is the longest cooldown, recharge, cast, channel or tick interval.
 	MaxDuration = 24 * time.Hour
-	// MaxNameLength is the longest ability ID, action, resource or condition name, in bytes.
+	// MaxNameLength is the longest ability ID, action, resource, condition or param name, in bytes.
 	MaxNameLength = 64
+	// MaxParams is the most entries one Def.Params map holds.
+	MaxParams = 256
 )
 
 // Trigger says which input edge of an ability's action tries to activate it.
@@ -65,17 +69,17 @@ func (t EffectTarget) Valid() bool {
 // EffectRef names a stats.Effect that an ability applies when its cast completes.
 type EffectRef struct {
 	// Effect names the effect in Caster.Effects.
-	Effect string `yaml:"effect"`
+	Effect string `json:"effect" yaml:"effect"`
 	// To is TargetSelf ("self") or TargetOther ("target").
-	To EffectTarget `yaml:"to"`
+	To EffectTarget `json:"to" yaml:"to"`
 }
 
 // Set is the root of a versioned YAML ability set: the abilities one kind of character, unit or item can use.
 type Set struct {
 	// Version is the schema version, from MinVersion (1) to CurrentVersion (2).
-	Version int `yaml:"version"`
+	Version int `json:"version" yaml:"version"`
 	// Abilities are the set's abilities. Their order is the order a Caster advances them in, and the order it tries abilities that share an action.
-	Abilities []Def `yaml:"abilities"`
+	Abilities []Def `json:"abilities" yaml:"abilities"`
 }
 
 // Def defines one ability: what using it costs, how often it can be used, how long it takes, when it is allowed and what gameplay effects it applies.
@@ -83,49 +87,53 @@ type Set struct {
 // Durations are written as Go duration strings such as "500ms" or "1m30s". A Caster turns each into a whole number of its fixed steps, rounding up, so a duration that is not a multiple of the step still waits at least that long.
 type Def struct {
 	// ID uniquely names the ability within its Set. It is 1 to MaxNameLength bytes of ASCII letters, digits, '_', '-' and '.'.
-	ID string `yaml:"id"`
+	ID string `json:"id" yaml:"id"`
 	// Name is an optional display name or localization key.
-	Name string `yaml:"name,omitempty"`
+	Name string `json:"name,omitempty" yaml:"name,omitempty"`
 	// Action is the input action that activates the ability, as bound on an input.Actions. Empty means only code activates it, through Caster.TryActivate or TryActivateOn.
-	Action string `yaml:"action,omitempty"`
+	Action string `json:"action,omitempty" yaml:"action,omitempty"`
 	// Trigger is TriggerPress or TriggerHold; empty means TriggerPress. TriggerHold needs an Action.
-	Trigger Trigger `yaml:"trigger,omitempty"`
+	Trigger Trigger `json:"trigger,omitempty" yaml:"trigger,omitempty"`
 	// Costs are the resources one use spends, each resource at most once. They are checked when activation starts and spent when the cast completes.
-	Costs []Cost `yaml:"costs,omitempty"`
+	Costs []Cost `json:"costs,omitempty" yaml:"costs,omitempty"`
 	// Cooldown is the shortest time between two uses, counted from the step a use completes its cast. It applies even while charges remain.
-	Cooldown time.Duration `yaml:"cooldown,omitempty"`
+	Cooldown time.Duration `json:"cooldown,omitempty" yaml:"cooldown,omitempty"`
 	// Charges is how many uses the ability stores, 0 meaning 1. More than one charge needs a Recharge.
-	Charges int `yaml:"charges,omitempty"`
+	Charges int `json:"charges,omitempty" yaml:"charges,omitempty"`
 	// Recharge is how long one spent charge takes to come back. Spent charges come back one after another, not all at once. Zero means a use never spends a charge.
-	Recharge time.Duration `yaml:"recharge,omitempty"`
+	Recharge time.Duration `json:"recharge,omitempty" yaml:"recharge,omitempty"`
 	// CastTime is how long the ability casts before it takes effect. Zero takes effect on the step it is activated.
-	CastTime time.Duration `yaml:"castTime,omitempty"`
+	CastTime time.Duration `json:"castTime,omitempty" yaml:"castTime,omitempty"`
 	// ChannelTime is how long the ability channels after it takes effect. Zero means it does not channel.
-	ChannelTime time.Duration `yaml:"channelTime,omitempty"`
+	ChannelTime time.Duration `json:"channelTime,omitempty" yaml:"channelTime,omitempty"`
 	// TickInterval is how often a channel ticks. Zero means the channel does not tick; otherwise it needs a ChannelTime and must not exceed it.
-	TickInterval time.Duration `yaml:"tickInterval,omitempty"`
+	TickInterval time.Duration `json:"tickInterval,omitempty" yaml:"tickInterval,omitempty"`
 	// Conditions (version 1 only) are names that must all hold to start the ability and to keep casting or channeling it. A leading '!' means the named condition must not hold, such as "!stunned". Each condition appears at most once. Version 2 replaces Conditions with Requires and BlockedBy tag queries.
-	Conditions []string `yaml:"conditions,omitempty,flow"`
+	Conditions []string `json:"conditions,omitempty" yaml:"conditions,omitempty,flow"`
 	// Tags (version 2) are gameplay tags describing this ability while it is active, matched by other abilities' BlockedBy and Cancels queries.
-	Tags []string `yaml:"tags,omitempty,flow"`
+	Tags []string `json:"tags,omitempty" yaml:"tags,omitempty,flow"`
 	// Requires (version 2) is a tag query that must match the caster's tags to activate and keep casting or channeling this ability.
-	Requires *tags.QueryDoc `yaml:"requires,omitempty"`
+	Requires *tags.QueryDoc `json:"requires,omitempty" yaml:"requires,omitempty"`
 	// BlockedBy (version 2) is a tag query that blocks activation (and interrupts an active cast or channel) when it matches the caster's tags (or an active ability's tags).
-	BlockedBy *tags.QueryDoc `yaml:"blockedBy,omitempty"`
+	BlockedBy *tags.QueryDoc `json:"blockedBy,omitempty" yaml:"blockedBy,omitempty"`
 	// Cancels (version 2) is a tag query matched against another active ability's Tags; when it matches and this ability is otherwise allowed, activating this ability cancels the active one.
-	Cancels *tags.QueryDoc `yaml:"cancels,omitempty"`
+	Cancels *tags.QueryDoc `json:"cancels,omitempty" yaml:"cancels,omitempty"`
 	// Effects (version 2) are named stats effects applied to self or target when the ability completes its cast.
-	Effects []EffectRef `yaml:"effects,omitempty"`
+	Effects []EffectRef `json:"effects,omitempty" yaml:"effects,omitempty"`
 	// Cues (version 2) are gameplay cue tags (such as "cue.hit.fire") fired when this ability activates or while it casts or channels.
-	Cues []string `yaml:"cues,omitempty,flow"`
+	Cues []string `json:"cues,omitempty" yaml:"cues,omitempty,flow"`
+	// Params holds optional game-specific numeric tuning parameters (such as basePower, healAmount, scaling or threatMultiplier).
+	// The package does not interpret Params, and preserves them through Parse, Validate, Encode, Clone and NewCaster in both version 1 and version 2 sets.
+	// Keys must be valid names (1 to MaxNameLength bytes of ASCII letters, digits, '_', '-' and '.'), at most MaxParams entries, and values must be finite numbers.
+	Params map[string]float64 `json:"params,omitempty" yaml:"params,omitempty"`
 }
 
 // Cost is one resource an ability spends.
 type Cost struct {
 	// Resource names the resource, such as "mana" or "stamina".
-	Resource string `yaml:"resource"`
+	Resource string `json:"resource" yaml:"resource"`
 	// Amount is how much of Resource one use spends; it must be finite and positive.
-	Amount float64 `yaml:"amount"`
+	Amount float64 `json:"amount" yaml:"amount"`
 }
 
 // MaxChargesOrOne returns Charges, or 1 when Charges is 0.
@@ -142,6 +150,69 @@ func (d *Def) EffectiveTrigger() Trigger {
 		return TriggerPress
 	}
 	return d.Trigger
+}
+
+// Param returns the named numeric parameter from d.Params and whether it was present.
+func (d *Def) Param(name string) (float64, bool) {
+	if d == nil || len(d.Params) == 0 {
+		return 0, false
+	}
+	v, ok := d.Params[name]
+	return v, ok
+}
+
+// Clone returns a deep copy of d so mutations to slices, tag queries or Params do not affect the original.
+func (d Def) Clone() Def {
+	cp := d
+	if len(d.Costs) > 0 {
+		cp.Costs = slices.Clone(d.Costs)
+	} else {
+		cp.Costs = nil
+	}
+	if len(d.Conditions) > 0 {
+		cp.Conditions = slices.Clone(d.Conditions)
+	} else {
+		cp.Conditions = nil
+	}
+	if len(d.Tags) > 0 {
+		cp.Tags = slices.Clone(d.Tags)
+	} else {
+		cp.Tags = nil
+	}
+	cp.Requires = cloneQueryDoc(d.Requires)
+	cp.BlockedBy = cloneQueryDoc(d.BlockedBy)
+	cp.Cancels = cloneQueryDoc(d.Cancels)
+	if len(d.Effects) > 0 {
+		cp.Effects = slices.Clone(d.Effects)
+	} else {
+		cp.Effects = nil
+	}
+	if len(d.Cues) > 0 {
+		cp.Cues = slices.Clone(d.Cues)
+	} else {
+		cp.Cues = nil
+	}
+	if len(d.Params) > 0 {
+		cp.Params = maps.Clone(d.Params)
+	} else {
+		cp.Params = nil
+	}
+	return cp
+}
+
+// Clone returns a deep copy of s, or nil when s is nil.
+func (s *Set) Clone() *Set {
+	if s == nil {
+		return nil
+	}
+	cp := &Set{Version: s.Version}
+	if s.Abilities != nil {
+		cp.Abilities = make([]Def, len(s.Abilities))
+		for i := range s.Abilities {
+			cp.Abilities[i] = s.Abilities[i].Clone()
+		}
+	}
+	return cp
 }
 
 // Parse decodes a YAML ability set (version 1 or 2) and validates it. Unknown fields, duplicate keys and trailing YAML documents are refused.
@@ -193,6 +264,9 @@ func parseSet(data []byte) (*Set, error) {
 		}
 		if len(d.Cues) == 0 {
 			d.Cues = nil
+		}
+		if len(d.Params) == 0 {
+			d.Params = nil
 		}
 	}
 	yamlzero.Normalize(&set)
@@ -301,6 +375,25 @@ func validateDef(idx, version int, d *Def) error {
 		}
 		if d.TickInterval > d.ChannelTime {
 			return loaderr.Errorf(loaderr.Join(base, "tickInterval"), "set tickInterval to at most channelTime", "ability: ability %q: tickInterval %v is longer than channelTime %v", d.ID, d.TickInterval, d.ChannelTime)
+		}
+	}
+	if len(d.Params) > MaxParams {
+		return loaderr.Errorf(loaderr.Join(base, "params"), fmt.Sprintf("reduce params to at most %d entries", MaxParams), "ability: ability %q: %d params, more than %d", d.ID, len(d.Params), MaxParams)
+	}
+	if len(d.Params) > 0 {
+		keys := make([]string, 0, len(d.Params))
+		for k := range d.Params {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if err := checkName(k); err != nil {
+				return loaderr.Errorf(loaderr.Join(base, "params", k), "name each param with ASCII letters, digits, '_', '-' and '.'", "ability: ability %q: param %q: %w", d.ID, k, err)
+			}
+			v := d.Params[k]
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return loaderr.Errorf(loaderr.Join(base, "params", k), "set param value to a finite number", "ability: ability %q: param %q is %v, want a finite number", d.ID, k, v)
+			}
 		}
 	}
 

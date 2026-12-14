@@ -39,6 +39,9 @@ abilities:
         to: target
       - effect: haste
         to: self
+    params:
+      basePower: 40
+      scaling.int: 1.25
   - id: dash
     action: dash
     cooldown: 250ms
@@ -82,6 +85,8 @@ abilities:
 | `blockedBy` | Version 2: `{all, any, none}` tag query that blocks activation (`ReasonBlocked`) and interrupts an active cast or channel when it matches |
 | `cancels` | Version 2: `{all, any, none}` tag query matched against another active ability's `tags`; when it matches and this ability is not blocked, activating it cancels the active ability first |
 | `effects` | Version 2: list of `{effect, to: self \| target}` stats effects applied when the cast completes |
+| `cues` | Version 2: gameplay cue tags fired when the ability activates or while it casts or channels |
+| `params` | Optional game-specific numeric tuning map (`string` to finite `float64`, at most 256 entries, key names up to 64 bytes of ASCII letters, digits, `_`, `-` and `.`); ignored by `Caster` mechanics and preserved through `Parse`, `Encode`, `Clone` and `Caster.Param`/`Params` |
 
 Durations are Go duration strings (`500ms`, `1m30s`) from 0 to 24h. `ability.Parse` refuses unknown fields, duplicate keys and IDs, unsupported versions, version-mismatched fields (`conditions` in v2, or tag/effect fields in v1) and out-of-range values; `ability.Encode` writes the fields in a fixed order and durations in their canonical form (`1500ms` becomes `1.5s`), and `Parse` reads its output back to an equal `Set`.
 
@@ -132,7 +137,7 @@ At most one ability casts or channels at a time. Its life is:
 
 `EventCooldownEnded` and `EventChargeRestored` report timers finishing. `OnEvent` may call `TryActivate`, `TryActivateOn` or `Cancel`, for example to chain a follow-up when an ability takes effect; the events that causes follow the current one. Events that happened before a `Reset` or `Restore` called from `OnEvent` are still delivered, and when that call is made during `Update`, `Update` goes on to read input against the reset or restored state.
 
-`Status(id)` reports charges, remaining cooldown and recharge, and the cast or channel progress in steps, and `Duration(steps)` converts them to game time for a cooldown bar. `Active()` reports the ability casting or channeling now.
+`Status(id)` reports charges, remaining cooldown and recharge, and the cast or channel progress in steps, and `Duration(steps)` converts them to game time for a cooldown bar. `Active()` reports the ability casting or channeling now. `Param(id, name)` and `Params(id)` read an ability's numeric `params` from the caster's isolated copy of the set (matching `Def.Param` and `Def.Clone`/`Set.Clone`).
 
 ### Costs, conditions and tags
 

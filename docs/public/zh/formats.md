@@ -2457,6 +2457,9 @@ abilities:
         to: target
       - effect: haste
         to: self
+    params:
+      basePower: 40
+      scaling.int: 1.25
   - id: dash
     action: dash
     cooldown: 250ms
