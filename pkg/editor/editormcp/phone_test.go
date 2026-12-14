@@ -448,8 +448,9 @@ func TestPhoneWebBuildPlayModeBridgeHeadlessBrowserIntegration(t *testing.T) {
 
 	// 4. Wait for the WASM game in the headless browser to auto-discover /__nsgo_mcp/info,
 	// load /__nsgo_mcp/bridge.js, and register a session in WebBuildServerState.
+	// The deadline only guards against a hang: on a loaded CI VM running the suite in parallel, the browser has taken over 30 seconds to compile the WASM app and connect (runs 49206605801 and 49214051658 on Cirun).
 	var connected editor.WebBridgeSession
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		state := f.ed.WebBuildServerState()
 		if len(state.ConnectedClients) > 0 {
