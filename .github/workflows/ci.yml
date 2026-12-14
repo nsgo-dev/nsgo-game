@@ -543,7 +543,7 @@ jobs:
           for pkg in ./pkg/tooling/gamedebug ./pkg/tooling/hotreload ./pkg/tooling/devstate; do
             GOFLAGS=-tags=release go tool nsgo test "$pkg"
           done
-          for pkg in ./pkg/physics ./pkg/physics3d; do
+          for pkg in ./pkg/physics ./pkg/physics3d/physics3ddebug; do
             GOFLAGS=-tags=release go tool nsgo test "$pkg" -- -run Release
           done
       - name: Save the Go caches

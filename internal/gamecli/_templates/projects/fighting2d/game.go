@@ -12,7 +12,6 @@ import (
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/placeholder"
 	"github.com/nsgo-dev/game/pkg/quality"
-	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sound"
@@ -133,7 +132,7 @@ func newFightingGame(cx *core.Scope) *fightingGame {
 	}
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(fmt.Errorf("fighting2d: %w", err))
 	}
@@ -149,13 +148,13 @@ func newFightingGame(cx *core.Scope) *fightingGame {
 		frame:          core.NewSignal(cx, uint64(0)),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
-		canvasSampling: core.NewSignal(cx, qualityview.CanvasSampling(qual)),
+		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		mixer:          sound.NewMixer(cx, "fighting2d.sound"),
 		sounds:         map[eventKind]*sound.Effect{},
 	}
-	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
+	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
-		g.canvasSampling.Set(qualityview.ImageSampling(sampling))
+		g.canvasSampling.Set(sampling)
 	}
 	g.viewport, _ = Project.Viewport()
 	g.controls = newControls(cx, g.disconnectPolicy(false))

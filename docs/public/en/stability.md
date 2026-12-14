@@ -279,7 +279,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/progression` | Experimental | [progression](progression.md) |
 | `game/pkg/project` | Experimental | [Project File](project.md) |
 | `game/pkg/quality` | Experimental | [quality](quality.md) |
-| `game/pkg/quality/qualityview` | Experimental | [quality](quality.md) |
+| `game/pkg/quality/qualitylevel` | Experimental | [quality](quality.md) |
 | `game/pkg/quest` | Experimental | [quest](quest.md) |
 | `game/pkg/random` | Stable | [Determinism](determinism.md) |
 | `game/pkg/random/randomtest` | Experimental | [Determinism](determinism.md) |

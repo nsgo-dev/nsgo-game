@@ -11,7 +11,6 @@ import (
 	"github.com/nsgo-dev/game/pkg/online/leaderboard"
 	"github.com/nsgo-dev/game/pkg/postfx"
 	"github.com/nsgo-dev/game/pkg/quality"
-	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/sessionstats"
 	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
@@ -87,7 +86,7 @@ func NewGameView(cx *core.Scope, seed uint64) (*GameController, core.Node) {
 	// The device places the starting preset: a low-end Android phone starts on low. A stored player setting other than auto holds its level instead.
 	config := quality.DefaultConfig()
 	config.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	sel, err := quality.NewSelector(config, qualityview.DeviceFromEnv(cx.Env()))
+	sel, err := quality.NewSelector(config, quality.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(err) // This example's fixed config is validated by its tests.
 	}
@@ -114,7 +113,7 @@ func NewGameView(cx *core.Scope, seed uint64) (*GameController, core.Node) {
 		Boards:         newLeaderboards(cx),
 		qualitySig:     core.NewSignal(cx, qualityLabel(sel)),
 		canvasScale:    core.NewSignal(cx, sel.CanvasScale()),
-		canvasSampling: core.NewSignal(cx, qualityview.CanvasSampling(sel)),
+		canvasSampling: core.NewSignal(cx, sel.CanvasSampling()),
 		touchVisible:   core.NewSignal(cx, touch.Visible()),
 		viewSize:       core.Size{Width: core.Points(VirtualWidth), Height: core.Points(VirtualHeight)},
 		lastHUDState:   initialHUD,
@@ -145,9 +144,9 @@ func NewGameView(cx *core.Scope, seed uint64) (*GameController, core.Node) {
 		}
 		gc.qualitySig.Set(qualityLabel(gc.Quality))
 	}
-	sel.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
+	sel.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		gc.canvasScale.Set(scale)
-		gc.canvasSampling.Set(qualityview.ImageSampling(sampling))
+		gc.canvasSampling.Set(sampling)
 	}
 
 	actions.MapPoint = func(pt core.Point) (core.Point, bool) {

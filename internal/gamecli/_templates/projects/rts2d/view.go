@@ -12,7 +12,6 @@ import (
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
-	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/base"
@@ -75,7 +74,7 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 	viewport, _ := Project.Viewport()
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(err)
 	}
@@ -85,12 +84,12 @@ func newRootSkirmish(cx *core.Scope) *rootSkirmish {
 		frame:          core.NewSignal(cx, uint64(0)),
 		version:        core.NewSignal(cx, uint64(0)),
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
-		canvasSampling: core.NewSignal(cx, qualityview.CanvasSampling(qual)),
+		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
-	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
+	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		g.canvasScale.Set(scale)
-		g.canvasSampling.Set(qualityview.ImageSampling(sampling))
+		g.canvasSampling.Set(sampling)
 	}
 	g.state = g.hud()
 	g.changed = func() {

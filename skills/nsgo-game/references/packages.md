@@ -79,8 +79,8 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/gameui/gamewidget` | Experimental | Every `gameui` type and function except the desktop integrations (`GuardQuit`, `QuitConfirmation`, `TitleBarDragRegion`), without importing NSGo `desktop` or `ui`; `gameui` re-exports it |
 | `game/pkg/a11y` | Experimental | Live captions, color-blind palettes, CVD simulation, assist options, accessible menus |
 | `game/pkg/l10n` | Experimental | JSON string tables with CLDR plurals, script `FontSet`, RTL ordering, localized asset catalogs |
-| `game/pkg/quality` | Experimental | NSGo-free low/medium/high quality presets, device rules, and frame-time adaptation |
-| `game/pkg/quality/qualityview` | Experimental | NSGo `core`/`gpu` adapters for `quality` (`DeviceFromEnv`, `DeviceFromView`, `ScaleSize`, `ImageSampling`, `CanvasSampling`) |
+| `game/pkg/quality` | Experimental | Low/medium/high quality presets from device class and measured frame times; re-exports `qualitylevel` |
+| `game/pkg/quality/qualitylevel` | Experimental | NSGo-free `Level` tier enum (`Low`, `Medium`, `High`), `ParseLevel`, `SettingAuto` and `NormalizeSetting` for headless packages |
 | `game/pkg/sessionstats` | Experimental | Release-safe session metrics (`Recorder`, `Summary`): frame-time percentiles, 2× jank, peak heap, runtime memory and GC pauses |
 
 ## 3D stage

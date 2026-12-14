@@ -4,7 +4,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualitylevel"
 )
 
 const (
@@ -25,18 +25,18 @@ type TerrainEdgeLODs struct {
 }
 
 // TerrainLODBiasFor returns the recommended terrain LOD bias for a game-wide
-// quality preset: +1.0 for quality.Low (one LOD coarser), +0.5 for
-// quality.Medium, and 0.0 for quality.High (full detail distances). An invalid
-// level maps to quality.Medium, matching quality.DefaultPreset and
+// quality preset: +1.0 for qualitylevel.Low (one LOD coarser), +0.5 for
+// qualitylevel.Medium, and 0.0 for qualitylevel.High (full detail distances). An
+// invalid level maps to qualitylevel.Medium, matching quality.DefaultPreset and
 // QualityLevelFor.
 //
 // Positive bias shifts chunks toward coarser LODs by scaling distance
 // thresholds by 2^(-bias); negative bias keeps finer LODs farther away.
-func TerrainLODBiasFor(l quality.Level) float32 {
+func TerrainLODBiasFor(l qualitylevel.Level) float32 {
 	switch l {
-	case quality.Low:
+	case qualitylevel.Low:
 		return 1.0
-	case quality.High:
+	case qualitylevel.High:
 		return 0.0
 	default:
 		return 0.5
@@ -962,7 +962,7 @@ func (t *TerrainLOD) SetLODBias(bias float32) {
 }
 
 // SetQualityLevel applies TerrainLODBiasFor(level) to t.
-func (t *TerrainLOD) SetQualityLevel(level quality.Level) {
+func (t *TerrainLOD) SetQualityLevel(level qualitylevel.Level) {
 	t.SetLODBias(TerrainLODBiasFor(level))
 }
 

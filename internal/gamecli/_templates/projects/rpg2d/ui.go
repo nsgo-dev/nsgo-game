@@ -12,7 +12,6 @@ import (
 	"github.com/nsgo-dev/game/pkg/input"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
-	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/scene"
 	"github.com/nsgo-dev/game/pkg/screen"
@@ -144,7 +143,7 @@ func newApp(cx *core.Scope, g *Game) *app {
 	}
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(err)
 	}
@@ -166,15 +165,15 @@ func newApp(cx *core.Scope, g *Game) *app {
 		sel:            core.NewSignal(cx, g.sel),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
-		canvasSampling: core.NewSignal(cx, qualityview.CanvasSampling(qual)),
+		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
 		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
 	a.scenes.OnLoadError = func(err error) {
 		g.say(fmt.Sprintf("Could not load area: %v", err))
 	}
-	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
+	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
 		a.canvasScale.Set(scale)
-		a.canvasSampling.Set(qualityview.ImageSampling(sampling))
+		a.canvasSampling.Set(sampling)
 	}
 	a.hud = core.NewSignal(cx, a.hudState())
 	a.viewport, _ = Project.Viewport()

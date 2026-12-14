@@ -10,7 +10,7 @@ import (
 	"math"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualitylevel"
 )
 
 // QualityLevel selects a built-in foliage density and draw-distance tier.
@@ -50,12 +50,12 @@ func DefaultQualityProfile(level QualityLevel) QualityProfile {
 	}
 }
 
-// QualityLevelFor returns the foliage tier for a game-wide quality level: QualityLow for quality.Low, QualityMedium for quality.Medium and QualityHigh for quality.High. QualityUltra stays an explicit choice above every preset. An invalid level maps to QualityMedium, as quality.DefaultPreset does.
-func QualityLevelFor(l quality.Level) QualityLevel {
+// QualityLevelFor returns the foliage tier for a game-wide quality level: QualityLow for qualitylevel.Low, QualityMedium for qualitylevel.Medium and QualityHigh for qualitylevel.High. QualityUltra stays an explicit choice above every preset. An invalid level maps to QualityMedium, as quality.DefaultPreset does.
+func QualityLevelFor(l qualitylevel.Level) QualityLevel {
 	switch l {
-	case quality.Low:
+	case qualitylevel.Low:
 		return QualityLow
-	case quality.High:
+	case qualitylevel.High:
 		return QualityHigh
 	default:
 		return QualityMedium

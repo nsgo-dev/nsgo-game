@@ -279,7 +279,7 @@ order: 204
 | `game/pkg/progression` | 实验性 | [progression](progression.md) |
 | `game/pkg/project` | 实验性 | [Project File](project.md) |
 | `game/pkg/quality` | 实验性 | [quality](quality.md) |
-| `game/pkg/quality/qualityview` | 实验性 | [quality](quality.md) |
+| `game/pkg/quality/qualitylevel` | 实验性 | [quality](quality.md) |
 | `game/pkg/quest` | 实验性 | [quest](quest.md) |
 | `game/pkg/random` | 稳定 | [Determinism](determinism.md) |
 | `game/pkg/random/randomtest` | 实验性 | [Determinism](determinism.md) |

@@ -103,7 +103,7 @@ image:
 		return core.Size{Width: core.Points(cfg.Width), Height: core.Points(cfg.Height)}
 	}
 
-	sel, err := quality.NewSelector(quality.DefaultConfig(), quality.Device{OS: quality.OSAndroid})
+	sel, err := quality.NewSelector(quality.DefaultConfig(), quality.Device{OS: core.OSAndroid})
 	if err != nil {
 		t.Fatal(err)
 	}
