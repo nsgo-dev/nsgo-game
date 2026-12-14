@@ -1087,3 +1087,5 @@ func statusRightChildren(l *Launcher, logBtnLabel string) []core.Node {
 	)
 	return out
 }
+
+// Temporary: measures the Windows selection for a launcher change.
