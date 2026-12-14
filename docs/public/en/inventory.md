@@ -67,6 +67,10 @@ cat, err := inventory.Parse(itemsYAML)
 bag, err := inventory.NewContainer(cat, 24)
 
 left, err := bag.Add("potion", 30) // tops up potion stacks, then fills empty slots; left did not fit
+left, err = bag.AddAt(slot, "potion", 5, nil) // places into slot only, never touching other slots
+left, err = bag.AddWithOptions("potion", 5, inventory.AddOptions{
+	CanMerge: func(i int, _ inventory.Stack) bool { return i != slot }, // skip merging into chosen stacks
+})
 err = bag.AddAll("iron-helm", 1)    // everything or nothing: ErrFull when it does not fit
 err = bag.AddAllWithData("pickaxe", 1, inventory.StackData{
 	"durability": inventory.NumberData(37),
@@ -78,7 +82,7 @@ n := bag.Count("potion")
 room := bag.Room("potion")
 ```
 
-Per-stack `Data` holds numeric (`NumberData`) and string (`StringData`) fields declared under `ItemDef.Data`. Undeclared keys, type mismatches, non-finite numbers and out-of-range values are refused with `ErrInvalidData`. Stacks merge only when their `Item` and `Data` are equal; stacks of the same item with different `Data` never merge (a pickaxe at 37 durability and a pickaxe at 100 durability stay separate, and a fish of quality 3 never merges with quality 1).
+Per-stack `Data` holds numeric (`NumberData`) and string (`StringData`) fields declared under `ItemDef.Data`. Undeclared keys, type mismatches, non-finite numbers and out-of-range values are refused with `ErrInvalidData`. Stacks merge only when their `Item` and `Data` are equal; stacks of the same item with different `Data` never merge (a pickaxe at 37 durability and a pickaxe at 100 durability stay separate, and a fish of quality 3 never merges with quality 1). Use `AddAt(slot, item, count, data)` to place into one specific slot without touching any other slot (`ErrSlotOccupied` when the slot holds a different item or different `Data`). When per-stack state lives outside `StackData` (such as soulbound flags), pass `AddOptions{Data, CanMerge}` to `AddWithOptions`, `AddAllWithOptions` and `RoomWithOptions` to veto merging into chosen stacks while keeping default placement for the rest.
 
 Moving items follows the rules players expect from a grid inventory:
 
@@ -252,7 +256,7 @@ The saved JSON is deterministic (slots without `Data` omit `"data"`):
 | `ErrInvalidData` | Per-stack `Data` names an undeclared field, uses the wrong type, is non-finite, or falls outside `[Min, Max]`. |
 | `ErrSlotOutOfRange` | A container slot index is outside `[0, Len)`. |
 | `ErrEmptySlot` | The slot holds nothing. |
-| `ErrSlotOccupied` | The destination holds a different item or different `Data`, or lacks room for a split. |
+| `ErrSlotOccupied` | The destination holds a different item or different `Data` (on `SplitTo` or `AddAt`), or lacks room for a split. |
 | `ErrFull` | The container has no room for all of the items. |
 | `ErrNotEnough` | The container(s) hold fewer of an item or tag than asked. |
 | `ErrCatalogMismatch` | The containers, equipment or queue use different catalogs. |

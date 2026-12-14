@@ -67,6 +67,10 @@ cat, err := inventory.Parse(itemsYAML)
 bag, err := inventory.NewContainer(cat, 24)
 
 left, err := bag.Add("potion", 30) // 先补满已有的药水堆，再填空格；left 是放不下的数量
+left, err = bag.AddAt(slot, "potion", 5, nil) // 只放入指定格子，不改动其他格子
+left, err = bag.AddWithOptions("potion", 5, inventory.AddOptions{
+	CanMerge: func(i int, _ inventory.Stack) bool { return i != slot }, // 拒绝并入指定堆叠
+})
 err = bag.AddAll("iron-helm", 1)    // 全部放入或一个不放：放不下时返回 ErrFull
 err = bag.AddAllWithData("pickaxe", 1, inventory.StackData{
 	"durability": inventory.NumberData(37),
@@ -78,7 +82,7 @@ n := bag.Count("potion")
 room := bag.Room("potion")
 ```
 
-堆叠实例数据 `Data` 存放 `ItemDef.Data` 中声明的数值（`NumberData`）或字符串（`StringData`）字段。未声明的字段名、类型不匹配、非有限数值或超出 `[min, max]` 范围的值都会返回 `ErrInvalidData`。只有 `Item` 与 `Data` 都相等的堆叠才会合并；数据不同的同种道具绝不合并（例如耐久 37 的镐与耐久 100 的镐、品质 3 的鱼与品质 1 的鱼会保持分格）。
+堆叠实例数据 `Data` 存放 `ItemDef.Data` 中声明的数值（`NumberData`）或字符串（`StringData`）字段。未声明的字段名、类型不匹配、非有限数值或超出 `[min, max]` 范围的值都会返回 `ErrInvalidData`。只有 `Item` 与 `Data` 都相等的堆叠才会合并；数据不同的同种道具绝不合并（例如耐久 37 的镐与耐久 100 的镐、品质 3 的鱼与品质 1 的鱼会保持分格）。需要只放入某一个格子而不影响其他格子时，使用 `AddAt(slot, item, count, data)`（目标格放着不同道具或不同 `Data` 时返回 `ErrSlotOccupied`）。当灵魂绑定等堆叠状态存放在 `StackData` 之外时，可将 `AddOptions{Data, CanMerge}` 传入 `AddWithOptions`、`AddAllWithOptions` 与 `RoomWithOptions`，按格拒绝并入指定堆叠，同时保持其余格子的默认放置规则。
 
 移动道具遵循玩家对网格背包的预期：
 
@@ -252,7 +256,7 @@ if err := q.Restore(p.Craft); err != nil {
 | `ErrInvalidData` | 堆叠 `Data` 引用了未声明字段、类型不符、数值非有限或超出 `[Min, Max]` 范围。 |
 | `ErrSlotOutOfRange` | 容器格子索引不在 `[0, Len)` 内。 |
 | `ErrEmptySlot` | 格子为空。 |
-| `ErrSlotOccupied` | 目标格放着不同道具或不同 `Data`，或拆分时空间不足。 |
+| `ErrSlotOccupied` | 目标格放着不同道具或不同 `Data`（`SplitTo` 或 `AddAt`），或拆分时空间不足。 |
 | `ErrFull` | 容器放不下全部道具。 |
 | `ErrNotEnough` | 容器中的该道具或标签物品少于所需数量。 |
 | `ErrCatalogMismatch` | 容器、装备或队列使用的目录不同。 |

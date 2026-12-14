@@ -14,7 +14,7 @@ var (
 	ErrSlotOutOfRange = errors.New("inventory: slot out of range")
 	// ErrEmptySlot reports an operation that needs an item in a slot that holds none.
 	ErrEmptySlot = errors.New("inventory: slot is empty")
-	// ErrSlotOccupied reports a destination slot holding a different item, or one without room for the items being moved.
+	// ErrSlotOccupied reports a destination slot holding a different item or different per-stack data, or one without room for the items being moved.
 	ErrSlotOccupied = errors.New("inventory: slot is occupied")
 	// ErrFull reports that a container has no room for all of the items asked for.
 	ErrFull = errors.New("inventory: container is full")
@@ -132,6 +132,17 @@ func (c *Container) IsEmpty() bool {
 	return true
 }
 
+// AddOptions configures how RoomWithOptions, AddWithOptions and AddAllWithOptions measure or place items.
+// The zero AddOptions matches Add (default per-stack data, merging into any compatible stack).
+type AddOptions struct {
+	// Data holds optional per-stack instance fields validated against ItemDef.Data with defaults applied.
+	Data StackData
+	// CanMerge, when non-nil, reports whether the added items may merge into the compatible non-full stack at slot.
+	// It is called only for non-empty slots whose Item and resolved Data match and whose Count is below MaxStack, with a cloned Stack.
+	// Returning false skips merging into that slot; remaining items still try later compatible slots and then empty slots.
+	CanMerge func(slot int, existing Stack) bool
+}
+
 // Room returns how many more of item (with its default per-stack data) the container can hold: the free space in its stacks of item with matching data plus a full stack per empty slot. It returns 0 for an item the catalog does not define.
 func (c *Container) Room(item string) int {
 	return c.RoomWithData(item, nil)
@@ -139,25 +150,32 @@ func (c *Container) Room(item string) int {
 
 // RoomWithData returns how many more of item carrying data (with declared defaults applied) the container can hold. It returns 0 for an unknown item or invalid data.
 func (c *Container) RoomWithData(item string, data StackData) int {
+	return c.RoomWithOptions(item, AddOptions{Data: data})
+}
+
+// RoomWithOptions returns how many more of item can be placed under opts, respecting opts.Data and opts.CanMerge. It returns 0 for an unknown item or invalid data.
+func (c *Container) RoomWithOptions(item string, opts AddOptions) int {
 	def, ok := c.catalog.def(item)
 	if !ok {
 		return 0
 	}
-	resolved, err := def.resolveData(data)
+	resolved, err := def.resolveData(opts.Data)
 	if err != nil {
 		return 0
 	}
-	return c.room(item, def.EffectiveMaxStack(), resolved)
+	return c.room(item, def.EffectiveMaxStack(), resolved, opts.CanMerge)
 }
 
-func (c *Container) room(item string, max int, data StackData) int {
+func (c *Container) room(item string, max int, data StackData, canMerge func(slot int, existing Stack) bool) int {
 	n := 0
-	for _, s := range c.slots {
+	for i, s := range c.slots {
 		switch {
 		case s.Empty():
 			n += max
 		case s.Item == item && s.Data.Equal(data) && s.Count < max:
-			n += max - s.Count
+			if canMerge == nil || canMerge(i, s.Clone()) {
+				n += max - s.Count
+			}
 		}
 	}
 	return n
@@ -170,6 +188,59 @@ func (c *Container) Add(item string, count int) (remaining int, err error) {
 
 // AddWithData puts up to count of item carrying data (validated against ItemDef.Data with defaults applied) into the container and returns how many did not fit. Stacks only merge when their items and data are equal.
 func (c *Container) AddWithData(item string, count int, data StackData) (remaining int, err error) {
+	return c.AddWithOptions(item, count, AddOptions{Data: data})
+}
+
+// AddWithOptions puts up to count of item into the container under opts and returns how many did not fit. It first tops up existing stacks of item with equal Data (skipping slots for which opts.CanMerge returns false) in slot order, then fills empty slots in slot order. It returns ErrUnknownItem, ErrInvalidCount or ErrInvalidData, adding nothing, when the inputs are invalid.
+func (c *Container) AddWithOptions(item string, count int, opts AddOptions) (remaining int, err error) {
+	def, err := c.lookup(item, count)
+	if err != nil {
+		return count, err
+	}
+	resolved, err := def.resolveData(opts.Data)
+	if err != nil {
+		return count, err
+	}
+	return c.addResolved(item, count, def.EffectiveMaxStack(), resolved, opts.CanMerge), nil
+}
+
+func (c *Container) addResolved(item string, count, max int, resolved StackData, canMerge func(slot int, existing Stack) bool) int {
+	remaining := count
+	for i := range c.slots {
+		if remaining == 0 {
+			return 0
+		}
+		s := &c.slots[i]
+		if s.Item == item && s.Data.Equal(resolved) && s.Count < max {
+			if canMerge != nil && !canMerge(i, s.Clone()) {
+				continue
+			}
+			n := min(remaining, max-s.Count)
+			s.Count += n
+			remaining -= n
+		}
+	}
+	for i := range c.slots {
+		if remaining == 0 {
+			return 0
+		}
+		s := &c.slots[i]
+		if s.Empty() {
+			n := min(remaining, max)
+			*s = Stack{Item: item, Count: n, Data: resolved.Clone()}
+			remaining -= n
+		}
+	}
+	return remaining
+}
+
+// AddAt puts up to count of item carrying data (validated against ItemDef.Data with defaults applied) into slot without touching any other slot, and returns how many did not fit.
+// Into an empty slot it places up to the item's MaxStack; onto the same item with equal Data it tops up that stack up to MaxStack (returning count unchanged when already full).
+// It returns ErrSlotOutOfRange, ErrUnknownItem, ErrInvalidCount, ErrInvalidData or ErrSlotOccupied (when slot holds a different item or different Data), leaving the container unchanged.
+func (c *Container) AddAt(slot int, item string, count int, data StackData) (remaining int, err error) {
+	if err := c.checkSlot(slot); err != nil {
+		return count, err
+	}
 	def, err := c.lookup(item, count)
 	if err != nil {
 		return count, err
@@ -179,30 +250,21 @@ func (c *Container) AddWithData(item string, count int, data StackData) (remaini
 		return count, err
 	}
 	max := def.EffectiveMaxStack()
-	remaining = count
-	for i := range c.slots {
-		if remaining == 0 {
-			return 0, nil
-		}
-		s := &c.slots[i]
-		if s.Item == item && s.Data.Equal(resolved) && s.Count < max {
-			n := min(remaining, max-s.Count)
-			s.Count += n
-			remaining -= n
-		}
+	s := &c.slots[slot]
+	if s.Empty() {
+		n := min(count, max)
+		*s = Stack{Item: item, Count: n, Data: resolved}
+		return count - n, nil
 	}
-	for i := range c.slots {
-		if remaining == 0 {
-			return 0, nil
-		}
-		s := &c.slots[i]
-		if s.Empty() {
-			n := min(remaining, max)
-			*s = Stack{Item: item, Count: n, Data: resolved.Clone()}
-			remaining -= n
-		}
+	if s.Item != item || !s.Data.Equal(resolved) {
+		return count, fmt.Errorf("%w: slot %d cannot take %q", ErrSlotOccupied, slot, item)
 	}
-	return remaining, nil
+	if s.Count >= max {
+		return count, nil
+	}
+	n := min(count, max-s.Count)
+	s.Count += n
+	return count - n, nil
 }
 
 // AddAll puts all count of item into the container the way Add does, or returns ErrFull and adds nothing when they do not all fit.
@@ -212,19 +274,66 @@ func (c *Container) AddAll(item string, count int) error {
 
 // AddAllWithData puts all count of item carrying data into the container the way AddWithData does, or returns ErrFull and adds nothing when they do not all fit.
 func (c *Container) AddAllWithData(item string, count int, data StackData) error {
+	return c.AddAllWithOptions(item, count, AddOptions{Data: data})
+}
+
+// AddAllWithOptions puts all count of item into the container the way AddWithOptions does, or returns ErrFull and adds nothing when they do not all fit.
+func (c *Container) AddAllWithOptions(item string, count int, opts AddOptions) error {
 	def, err := c.lookup(item, count)
 	if err != nil {
 		return err
 	}
-	resolved, err := def.resolveData(data)
+	resolved, err := def.resolveData(opts.Data)
 	if err != nil {
 		return err
 	}
-	if c.room(item, def.EffectiveMaxStack(), resolved) < count {
+	max := def.EffectiveMaxStack()
+	if opts.CanMerge == nil {
+		if c.room(item, max, resolved, nil) < count {
+			return fmt.Errorf("%w: no room for %d %q", ErrFull, count, item)
+		}
+		c.addResolved(item, count, max, resolved, nil)
+		return nil
+	}
+	// Evaluate CanMerge once per compatible non-full slot before mutating anything.
+	var room int64
+	var mergeSlots []int
+	for i, s := range c.slots {
+		switch {
+		case s.Empty():
+			room += int64(max)
+		case s.Item == item && s.Data.Equal(resolved) && s.Count < max:
+			if opts.CanMerge(i, s.Clone()) {
+				room += int64(max - s.Count)
+				mergeSlots = append(mergeSlots, i)
+			}
+		}
+	}
+	if room < int64(count) {
 		return fmt.Errorf("%w: no room for %d %q", ErrFull, count, item)
 	}
-	_, err = c.AddWithData(item, count, resolved)
-	return err
+	remaining := count
+	for _, i := range mergeSlots {
+		if remaining == 0 {
+			return nil
+		}
+		s := &c.slots[i]
+		n := min(remaining, max-s.Count)
+		s.Count += n
+		remaining -= n
+	}
+	for i := range c.slots {
+		if remaining == 0 {
+			return nil
+		}
+		s := &c.slots[i]
+		if s.Empty() {
+			n := min(remaining, max)
+			*s = Stack{Item: item, Count: n, Data: resolved.Clone()}
+			remaining -= n
+		}
+	}
+	return nil
 }
 
 // SetData replaces the per-stack data of slot i after validating data against the item's declared ItemDef.Data fields (applying declared defaults for omitted fields). On any error the slot is left unchanged.

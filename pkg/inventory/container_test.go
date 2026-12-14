@@ -667,3 +667,296 @@ func TestRestoreMigratedRejectsNonPositiveCount(t *testing.T) {
 		t.Fatalf("RestoreMigrated report = %+v, want %+v", report.Changes, wantChanges)
 	}
 }
+
+func TestAddAtPlacesIntoTargetSlotOnly(t *testing.T) {
+	cat := testCatalog(t)
+	bag := newBag(t, cat, 4)
+	fill(t, bag, stk("potion", 5), S{}, S{}, stk("arrow", 10))
+
+	// Placing into empty slot 2 must not merge into slot 0 or spill into slot 1.
+	rem, err := bag.AddAt(2, "potion", 12, nil)
+	if err != nil || rem != 0 {
+		t.Fatalf("AddAt empty = %d, %v", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 5), S{}, stk("potion", 12), stk("arrow", 10))
+
+	// Merging into compatible slot 2 caps at MaxStack (20) and returns the overflow without touching slot 0 or slot 1.
+	rem, err = bag.AddAt(2, "potion", 15, nil)
+	if err != nil || rem != 7 {
+		t.Fatalf("AddAt merge overflow = %d, %v; want 7, nil", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 5), S{}, stk("potion", 20), stk("arrow", 10))
+
+	// Already-full compatible slot returns full count with nil error and leaves container unchanged.
+	rem, err = bag.AddAt(2, "potion", 4, nil)
+	if err != nil || rem != 4 {
+		t.Fatalf("AddAt full compatible = %d, %v; want 4, nil", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 5), S{}, stk("potion", 20), stk("arrow", 10))
+
+	// Overflow on an empty slot caps at MaxStack without touching other empty slots.
+	bag2 := newBag(t, cat, 3)
+	rem, err = bag2.AddAt(1, "potion", 25, nil)
+	if err != nil || rem != 5 {
+		t.Fatalf("AddAt empty overflow = %d, %v; want 5, nil", rem, err)
+	}
+	wantSlots(t, bag2, S{}, stk("potion", 20), S{})
+
+	// Error cases leave the container unchanged and return count as remaining.
+	before := bag.Slots()
+	if rem, err := bag.AddAt(-1, "potion", 3, nil); !errors.Is(err, inventory.ErrSlotOutOfRange) || rem != 3 {
+		t.Fatalf("AddAt(-1) = %d, %v; want 3, ErrSlotOutOfRange", rem, err)
+	}
+	if rem, err := bag.AddAt(4, "potion", 3, nil); !errors.Is(err, inventory.ErrSlotOutOfRange) || rem != 3 {
+		t.Fatalf("AddAt(4) = %d, %v; want 3, ErrSlotOutOfRange", rem, err)
+	}
+	if rem, err := bag.AddAt(1, "sword", 3, nil); !errors.Is(err, inventory.ErrUnknownItem) || rem != 3 {
+		t.Fatalf("AddAt unknown = %d, %v; want 3, ErrUnknownItem", rem, err)
+	}
+	if rem, err := bag.AddAt(1, "potion", 0, nil); !errors.Is(err, inventory.ErrInvalidCount) || rem != 0 {
+		t.Fatalf("AddAt count 0 = %d, %v; want 0, ErrInvalidCount", rem, err)
+	}
+	if rem, err := bag.AddAt(1, "potion", -2, nil); !errors.Is(err, inventory.ErrInvalidCount) || rem != -2 {
+		t.Fatalf("AddAt count -2 = %d, %v; want -2, ErrInvalidCount", rem, err)
+	}
+	if rem, err := bag.AddAt(3, "potion", 3, nil); !errors.Is(err, inventory.ErrSlotOccupied) || rem != 3 {
+		t.Fatalf("AddAt different item = %d, %v; want 3, ErrSlotOccupied", rem, err)
+	}
+	wantSlots(t, bag, before...)
+}
+
+func TestAddAtWithStackData(t *testing.T) {
+	cat, err := inventory.Parse([]byte(dataItemsYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bag := newBag(t, cat, 3)
+
+	// Nil data applies declared default (quality = 1).
+	rem, err := bag.AddAt(1, "fish", 2, nil)
+	if err != nil || rem != 0 {
+		t.Fatalf("AddAt default data = %d, %v", rem, err)
+	}
+	if q, ok := bag.Slot(1).Data.Number("quality"); !ok || q != 1 || bag.Slot(1).Count != 2 {
+		t.Fatalf("slot 1 = %+v", bag.Slot(1))
+	}
+
+	// Explicit matching default data merges into slot 1.
+	rem, err = bag.AddAt(1, "fish", 2, inventory.StackData{"quality": inventory.NumberData(1)})
+	if err != nil || rem != 0 {
+		t.Fatalf("AddAt equal data = %d, %v", rem, err)
+	}
+	if bag.Slot(1).Count != 4 {
+		t.Fatalf("slot 1 count = %d, want 4", bag.Slot(1).Count)
+	}
+
+	// Different data refuses to merge with ErrSlotOccupied and leaves slot unchanged.
+	rem, err = bag.AddAt(1, "fish", 1, inventory.StackData{"quality": inventory.NumberData(3)})
+	if !errors.Is(err, inventory.ErrSlotOccupied) || rem != 1 {
+		t.Fatalf("AddAt different data = %d, %v; want 1, ErrSlotOccupied", rem, err)
+	}
+	if bag.Slot(1).Count != 4 {
+		t.Fatalf("slot 1 mutated on ErrSlotOccupied: %+v", bag.Slot(1))
+	}
+
+	// Invalid data returns ErrInvalidData without modifying the slot.
+	rem, err = bag.AddAt(0, "fish", 1, inventory.StackData{"quality": inventory.NumberData(99)})
+	if !errors.Is(err, inventory.ErrInvalidData) || rem != 1 {
+		t.Fatalf("AddAt invalid data = %d, %v; want 1, ErrInvalidData", rem, err)
+	}
+	if !bag.Slot(0).Empty() {
+		t.Fatalf("slot 0 mutated on ErrInvalidData: %+v", bag.Slot(0))
+	}
+
+	// Caller mutating passed StackData map after AddAt does not mutate stored data.
+	input := inventory.StackData{"quality": inventory.NumberData(3)}
+	rem, err = bag.AddAt(2, "fish", 2, input)
+	if err != nil || rem != 0 {
+		t.Fatalf("AddAt q3 = %d, %v", rem, err)
+	}
+	input["quality"] = inventory.NumberData(1)
+	if q, ok := bag.Slot(2).Data.Number("quality"); !ok || q != 3 {
+		t.Fatalf("stored data aliased caller map: %+v", bag.Slot(2))
+	}
+}
+
+func TestAddWithOptionsCanMergeVeto(t *testing.T) {
+	cat := testCatalog(t)
+	bag := newBag(t, cat, 4)
+	// Slot 0 holds soulbound potions, slot 2 holds unbound potions.
+	fill(t, bag, stk("potion", 10), S{}, stk("potion", 15), stk("arrow", 5))
+	soulbound := []bool{true, false, false, false}
+
+	// Adding 12 unbound potions must veto slot 0, top up slot 2 by 5, and place the remaining 7 into empty slot 1.
+	rem, err := bag.AddWithOptions("potion", 12, inventory.AddOptions{
+		CanMerge: func(slot int, _ inventory.Stack) bool {
+			return !soulbound[slot]
+		},
+	})
+	if err != nil || rem != 0 {
+		t.Fatalf("AddWithOptions unbound = %d, %v", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 10), stk("potion", 7), stk("potion", 20), stk("arrow", 5))
+
+	// Adding 6 soulbound potions merges into soulbound slot 0 only, leaving unbound slot 1 untouched.
+	rem, err = bag.AddWithOptions("potion", 6, inventory.AddOptions{
+		CanMerge: func(slot int, _ inventory.Stack) bool {
+			return soulbound[slot]
+		},
+	})
+	if err != nil || rem != 0 {
+		t.Fatalf("AddWithOptions soulbound = %d, %v", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 16), stk("potion", 7), stk("potion", 20), stk("arrow", 5))
+
+	// Vetoing every merge leaves all partial stacks untouched and returns full overflow when no empty slots remain.
+	rem, err = bag.AddWithOptions("potion", 5, inventory.AddOptions{
+		CanMerge: func(int, inventory.Stack) bool { return false },
+	})
+	if err != nil || rem != 5 {
+		t.Fatalf("AddWithOptions veto all = %d, %v; want 5, nil", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 16), stk("potion", 7), stk("potion", 20), stk("arrow", 5))
+
+	// Zero AddOptions matches Add behavior.
+	rem, err = bag.AddWithOptions("potion", 10, inventory.AddOptions{})
+	if err != nil || rem != 0 {
+		t.Fatalf("AddWithOptions zero = %d, %v", rem, err)
+	}
+	wantSlots(t, bag, stk("potion", 20), stk("potion", 13), stk("potion", 20), stk("arrow", 5))
+}
+
+func TestAddWithOptionsCanMergeContract(t *testing.T) {
+	cat, err := inventory.Parse([]byte(dataItemsYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bag := newBag(t, cat, 6)
+	q1 := inventory.StackData{"quality": inventory.NumberData(1)}
+	q3 := inventory.StackData{"quality": inventory.NumberData(3)}
+	fill(t, bag,
+		S{},                                 // 0: empty (must not be checked)
+		S{Item: "fish", Count: 5, Data: q1}, // 1: full matching stack (must not be checked)
+		S{Item: "fish", Count: 2, Data: q3}, // 2: different data (must not be checked)
+		S{Item: "pickaxe", Count: 1},        // 3: different item (must not be checked)
+		S{Item: "fish", Count: 3, Data: q1}, // 4: eligible (vetoed)
+		S{Item: "fish", Count: 2, Data: q1}, // 5: eligible (accepted)
+	)
+	var checked []int
+	rem, err := bag.AddWithOptions("fish", 2, inventory.AddOptions{
+		Data: q1,
+		CanMerge: func(slot int, existing inventory.Stack) bool {
+			checked = append(checked, slot)
+			// Mutating existing.Data must not affect the container.
+			existing.Data["quality"] = inventory.NumberData(3)
+			return slot == 5
+		},
+	})
+	if err != nil || rem != 0 {
+		t.Fatalf("AddWithOptions = %d, %v", rem, err)
+	}
+	if !reflect.DeepEqual(checked, []int{4, 5}) {
+		t.Fatalf("CanMerge checked slots %v, want [4 5]", checked)
+	}
+	if q, ok := bag.Slot(4).Data.Number("quality"); !ok || q != 1 || bag.Slot(4).Count != 3 {
+		t.Fatalf("slot 4 corrupted or mutated: %+v", bag.Slot(4))
+	}
+	if q, ok := bag.Slot(5).Data.Number("quality"); !ok || q != 1 || bag.Slot(5).Count != 4 {
+		t.Fatalf("slot 5 = %+v, want count 4 quality 1", bag.Slot(5))
+	}
+
+	// Stops calling CanMerge once remaining reaches 0.
+	checked = nil
+	rem, err = bag.AddWithOptions("fish", 1, inventory.AddOptions{
+		Data: q1,
+		CanMerge: func(slot int, _ inventory.Stack) bool {
+			checked = append(checked, slot)
+			return true
+		},
+	})
+	if err != nil || rem != 0 {
+		t.Fatalf("AddWithOptions early stop = %d, %v", rem, err)
+	}
+	if !reflect.DeepEqual(checked, []int{4}) {
+		t.Fatalf("CanMerge early stop checked %v, want [4]", checked)
+	}
+
+	// Validation errors do not call CanMerge and leave container unchanged.
+	called := false
+	opts := inventory.AddOptions{
+		CanMerge: func(int, inventory.Stack) bool {
+			called = true
+			return true
+		},
+	}
+	if _, err := bag.AddWithOptions("unknown", 1, opts); !errors.Is(err, inventory.ErrUnknownItem) {
+		t.Fatalf("unknown item = %v", err)
+	}
+	if _, err := bag.AddWithOptions("fish", 0, opts); !errors.Is(err, inventory.ErrInvalidCount) {
+		t.Fatalf("zero count = %v", err)
+	}
+	opts.Data = inventory.StackData{"quality": inventory.NumberData(9)}
+	if _, err := bag.AddWithOptions("fish", 1, opts); !errors.Is(err, inventory.ErrInvalidData) {
+		t.Fatalf("invalid data = %v", err)
+	}
+	if called {
+		t.Fatal("CanMerge was called despite validation error")
+	}
+}
+
+func TestAddAllWithOptionsAndRoomWithOptions(t *testing.T) {
+	cat := testCatalog(t)
+	bag := newBag(t, cat, 3)
+	fill(t, bag, stk("potion", 10), stk("potion", 15), S{})
+	soulbound := []bool{true, false, false}
+
+	opts := inventory.AddOptions{
+		CanMerge: func(slot int, _ inventory.Stack) bool {
+			return !soulbound[slot]
+		},
+	}
+
+	// Slot 0 is vetoed (10 free ignored), slot 1 has 5 free, slot 2 is empty (20 free) => room = 25.
+	if got := bag.RoomWithOptions("potion", opts); got != 25 {
+		t.Fatalf("RoomWithOptions = %d, want 25", got)
+	}
+	if got := bag.Room("potion"); got != 35 {
+		t.Fatalf("Room = %d, want 35", got)
+	}
+	if got := bag.RoomWithOptions("unknown", opts); got != 0 {
+		t.Fatalf("RoomWithOptions unknown = %d, want 0", got)
+	}
+	if got := bag.RoomWithOptions("potion", inventory.AddOptions{Data: inventory.StackData{"bad": inventory.NumberData(1)}}); got != 0 {
+		t.Fatalf("RoomWithOptions invalid data = %d, want 0", got)
+	}
+
+	// 26 does not fit under opts => ErrFull, container untouched.
+	if err := bag.AddAllWithOptions("potion", 26, opts); !errors.Is(err, inventory.ErrFull) {
+		t.Fatalf("AddAllWithOptions 26 = %v, want ErrFull", err)
+	}
+	wantSlots(t, bag, stk("potion", 10), stk("potion", 15), S{})
+
+	// 25 fits exactly, evaluating CanMerge once per compatible non-full slot.
+	calls := map[int]int{}
+	countingOpts := inventory.AddOptions{
+		CanMerge: func(slot int, _ inventory.Stack) bool {
+			calls[slot]++
+			return !soulbound[slot]
+		},
+	}
+	if err := bag.AddAllWithOptions("potion", 25, countingOpts); err != nil {
+		t.Fatalf("AddAllWithOptions 25 = %v", err)
+	}
+	wantSlots(t, bag, stk("potion", 10), stk("potion", 20), stk("potion", 20))
+	if calls[0] != 1 || calls[1] != 1 || len(calls) != 2 {
+		t.Fatalf("CanMerge calls = %v, want slot 0 and 1 each called once", calls)
+	}
+
+	// Validation errors on AddAllWithOptions.
+	if err := bag.AddAllWithOptions("unknown", 1, opts); !errors.Is(err, inventory.ErrUnknownItem) {
+		t.Fatalf("AddAllWithOptions unknown = %v", err)
+	}
+	if err := bag.AddAllWithOptions("potion", 0, opts); !errors.Is(err, inventory.ErrInvalidCount) {
+		t.Fatalf("AddAllWithOptions 0 = %v", err)
+	}
+}
