@@ -41,6 +41,460 @@ type Store interface {
 	Read(ctx context.Context, key string) ([]byte, error)
 }
 
+// SaveQueue wraps a Store with a write-behind queue shared across multiple
+// matches, Autosave instances, and offline writers.
+//
+// Writes for the same key are strictly serialized and ordered: a newer queued
+// write supersedes an unwritten older one for the same key, and the backing
+// Store.Write is never invoked concurrently for the same key. Load and Read
+// return the latest pending or in-flight value for a key before falling back
+// to Store.Read (read-your-writes).
+//
+// SaveQueue implements Store, so it can be assigned directly to Autosave.Store
+// on every Match that shares persistence. A background writer goroutine runs on
+// demand and exits when the queue empties, so no Close method is required.
+type SaveQueue struct {
+	// Store is the backing Store that receives serialized writes and serves
+	// reads for keys with no pending or in-flight write.
+	Store Store
+	// OnError, when set, receives background Store.Write failures without
+	// holding locks.
+	OnError func(key string, err error)
+
+	mu             sync.Mutex
+	nextSeq        uint64
+	pending        map[string]*pendingWrite
+	queue          []string
+	inFlight       map[string]*inFlightWrite
+	writerRunning  bool
+	waiters        []*flushWaiter
+	pendingFlushes int
+	lastDone       map[string]writeOutcome
+	lastSuccess    map[string]uint64
+}
+
+// NewSaveQueue returns a SaveQueue wrapping store.
+func NewSaveQueue(store Store) *SaveQueue {
+	return &SaveQueue{Store: store}
+}
+
+type writeOutcome struct {
+	seq uint64
+	err error
+}
+
+type writeDoneHook struct {
+	mySeq uint64
+	fn    func(mySeq, doneSeq uint64, err error) func(string, error)
+}
+
+type pendingWrite struct {
+	data   []byte
+	seq    uint64
+	ctx    context.Context
+	onDone []writeDoneHook
+}
+
+type inFlightWrite struct {
+	data []byte
+	seq  uint64
+}
+
+type flushWaiter struct {
+	targets map[string]uint64
+	errs    []error
+	done    chan struct{}
+	result  chan error
+}
+
+func resolvedErrChan(err error) <-chan error {
+	ch := make(chan error, 1)
+	ch <- err
+	close(ch)
+	return ch
+}
+
+func mergePendingCtx(pw *pendingWrite, flushCtx context.Context) {
+	// Keep a flush context only if it is the sole live flush waiting on this key.
+	if flushCtx == nil {
+		pw.ctx = nil
+		return
+	}
+	if pw.ctx != nil && pw.ctx != flushCtx {
+		if pw.ctx.Err() != nil {
+			pw.ctx = flushCtx
+		} else {
+			pw.ctx = nil
+		}
+	}
+}
+
+func (q *SaveQueue) setStore(store Store) {
+	q.mu.Lock()
+	q.Store = store
+	q.mu.Unlock()
+}
+
+func (q *SaveQueue) hasPending(key string) bool {
+	q.mu.Lock()
+	_, ok := q.pending[key]
+	q.mu.Unlock()
+	return ok
+}
+
+func (q *SaveQueue) beginFlushTracking() {
+	q.mu.Lock()
+	q.pendingFlushes++
+	q.mu.Unlock()
+}
+
+func (q *SaveQueue) endFlushTracking() {
+	q.mu.Lock()
+	q.endFlushTrackingLocked()
+	q.mu.Unlock()
+}
+
+func (q *SaveQueue) endFlushTrackingLocked() {
+	if q.pendingFlushes > 0 {
+		q.pendingFlushes--
+		if q.pendingFlushes == 0 {
+			q.lastDone = nil
+			q.lastSuccess = nil
+		}
+	}
+}
+
+// Load returns the latest value for key, serving a pending or in-flight write
+// directly from the queue (read-your-writes) before falling back to Store.Read.
+func (q *SaveQueue) Load(ctx context.Context, key string) ([]byte, error) {
+	if q == nil {
+		return nil, errAutosaveNoStore
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	q.mu.Lock()
+	if pw, ok := q.pending[key]; ok {
+		out := bytes.Clone(pw.data)
+		q.mu.Unlock()
+		return out, nil
+	}
+	if ifw, ok := q.inFlight[key]; ok {
+		out := bytes.Clone(ifw.data)
+		q.mu.Unlock()
+		return out, nil
+	}
+	store := q.Store
+	q.mu.Unlock()
+	if store == nil {
+		return nil, errAutosaveNoStore
+	}
+	return store.Read(ctx, key)
+}
+
+// Read implements Store by delegating to Load so callers reading through the
+// Store interface also observe pending and in-flight writes.
+func (q *SaveQueue) Read(ctx context.Context, key string) ([]byte, error) {
+	return q.Load(ctx, key)
+}
+
+// Enqueue clones data, schedules a serialized write for key on the background
+// writer without blocking on I/O, and returns a buffered channel that receives
+// nil once this write (or a superseding write for key) succeeds, or an error
+// if the write fails.
+//
+// Immediately upon return, Load and Read serve the enqueued data.
+func (q *SaveQueue) Enqueue(key string, data []byte) <-chan error {
+	if q == nil {
+		return resolvedErrChan(errAutosaveNoStore)
+	}
+	cloned := bytes.Clone(data)
+	ch := make(chan error, 1)
+	q.mu.Lock()
+	seq := q.enqueueLocked(key, cloned, nil, nil)
+	q.waiters = append(q.waiters, &flushWaiter{
+		targets: map[string]uint64{key: seq},
+		result:  ch,
+	})
+	q.mu.Unlock()
+	return ch
+}
+
+// Write implements Store by enqueueing data onto the serialized queue and
+// waiting until this write (or a superseding write for key) completes or ctx
+// ends. It returns immediately if ctx is already canceled.
+func (q *SaveQueue) Write(ctx context.Context, key string, data []byte) error {
+	if q == nil {
+		return errAutosaveNoStore
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cloned := bytes.Clone(data)
+	waiter := &flushWaiter{
+		targets: make(map[string]uint64, 1),
+		done:    make(chan struct{}),
+	}
+	q.mu.Lock()
+	seq := q.enqueueLocked(key, cloned, ctx, nil)
+	waiter.targets[key] = seq
+	q.waiters = append(q.waiters, waiter)
+	q.mu.Unlock()
+
+	select {
+	case <-waiter.done:
+		return errors.Join(waiter.errs...)
+	case <-ctx.Done():
+		q.removeWaiter(waiter)
+		return ctx.Err()
+	}
+}
+
+// FlushKey waits until any currently pending or in-flight write for key
+// finishes, or until ctx ends. It returns nil immediately when key has no
+// pending or in-flight write.
+func (q *SaveQueue) FlushKey(ctx context.Context, key string) error {
+	if q == nil || key == "" {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var waiter *flushWaiter
+	q.mu.Lock()
+	var wantSeq uint64
+	if ifw, ok := q.inFlight[key]; ok {
+		wantSeq = ifw.seq
+	}
+	if pw, ok := q.pending[key]; ok {
+		wantSeq = pw.seq
+		mergePendingCtx(pw, ctx)
+	}
+	if wantSeq != 0 {
+		waiter = &flushWaiter{
+			targets: map[string]uint64{key: wantSeq},
+			done:    make(chan struct{}),
+		}
+		q.waiters = append(q.waiters, waiter)
+	}
+	q.mu.Unlock()
+	if waiter == nil {
+		return nil
+	}
+	select {
+	case <-waiter.done:
+		return errors.Join(waiter.errs...)
+	case <-ctx.Done():
+		q.removeWaiter(waiter)
+		return ctx.Err()
+	}
+}
+
+// Flush waits until all currently pending and in-flight writes finish, or
+// until ctx ends.
+func (q *SaveQueue) Flush(ctx context.Context) error {
+	if q == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var waiter *flushWaiter
+	q.mu.Lock()
+	if len(q.inFlight) > 0 || len(q.pending) > 0 {
+		targets := make(map[string]uint64, len(q.inFlight)+len(q.pending))
+		for k, ifw := range q.inFlight {
+			targets[k] = ifw.seq
+		}
+		for k, pw := range q.pending {
+			targets[k] = pw.seq
+			mergePendingCtx(pw, ctx)
+		}
+		waiter = &flushWaiter{
+			targets: targets,
+			done:    make(chan struct{}),
+		}
+		q.waiters = append(q.waiters, waiter)
+	}
+	q.mu.Unlock()
+	if waiter == nil {
+		return nil
+	}
+	select {
+	case <-waiter.done:
+		return errors.Join(waiter.errs...)
+	case <-ctx.Done():
+		q.removeWaiter(waiter)
+		return ctx.Err()
+	}
+}
+
+func (q *SaveQueue) enqueueLocked(key string, data []byte, flushCtx context.Context, onDone func(mySeq, doneSeq uint64, err error) func(string, error)) uint64 {
+	q.nextSeq++
+	seq := q.nextSeq
+	if q.pending == nil {
+		q.pending = make(map[string]*pendingWrite)
+	}
+	if existing, ok := q.pending[key]; ok {
+		existing.data = data
+		existing.seq = seq
+		mergePendingCtx(existing, flushCtx)
+		if onDone != nil {
+			existing.onDone = append(existing.onDone, writeDoneHook{mySeq: seq, fn: onDone})
+		}
+	} else {
+		pw := &pendingWrite{data: data, seq: seq, ctx: flushCtx}
+		if onDone != nil {
+			pw.onDone = []writeDoneHook{{mySeq: seq, fn: onDone}}
+		}
+		q.pending[key] = pw
+		q.queue = append(q.queue, key)
+	}
+	if !q.writerRunning {
+		q.writerRunning = true
+		go q.runWriter()
+	}
+	return seq
+}
+
+func (q *SaveQueue) removeWaiter(waiter *flushWaiter) {
+	q.mu.Lock()
+	for i, w := range q.waiters {
+		if w == waiter {
+			q.waiters = slices.Delete(q.waiters, i, i+1)
+			break
+		}
+	}
+	q.mu.Unlock()
+}
+
+func (q *SaveQueue) flushWaitersCount() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := 0
+	for _, w := range q.waiters {
+		if w.done != nil {
+			n++
+		}
+	}
+	return n
+}
+
+func (q *SaveQueue) runWriter() {
+	for {
+		q.mu.Lock()
+		if len(q.queue) == 0 {
+			q.queue = nil
+			q.writerRunning = false
+			q.mu.Unlock()
+			return
+		}
+		key := q.queue[0]
+		q.queue[0] = ""
+		q.queue = q.queue[1:]
+		pw := q.pending[key]
+		delete(q.pending, key)
+		if q.inFlight == nil {
+			q.inFlight = make(map[string]*inFlightWrite)
+		}
+		q.inFlight[key] = &inFlightWrite{data: pw.data, seq: pw.seq}
+		store := q.Store
+		onError := q.OnError
+		writeCtx := pw.ctx
+		if writeCtx == nil {
+			writeCtx = context.Background()
+		}
+		q.mu.Unlock()
+
+		var err error
+		if store == nil {
+			err = errAutosaveNoStore
+		} else {
+			err = store.Write(writeCtx, key, pw.data)
+		}
+
+		// Run Autosave completion hooks before clearing inFlight and waking
+		// Flush/FlushKey waiters so retry state is visible as soon as a Flush
+		// returns, while keeping strict lock order (Autosave.mu -> SaveQueue.mu).
+		var errHandlers []func(string, error)
+		for _, hook := range pw.onDone {
+			if hook.fn != nil {
+				if fn := hook.fn(hook.mySeq, pw.seq, err); fn != nil {
+					errHandlers = append(errHandlers, fn)
+				}
+			}
+		}
+
+		q.mu.Lock()
+		delete(q.inFlight, key)
+		if q.pendingFlushes > 0 {
+			if err == nil {
+				if q.lastSuccess == nil {
+					q.lastSuccess = make(map[string]uint64)
+				}
+				q.lastSuccess[key] = pw.seq
+			}
+			if q.lastDone == nil {
+				q.lastDone = make(map[string]writeOutcome)
+			}
+			q.lastDone[key] = writeOutcome{seq: pw.seq, err: err}
+		}
+		q.notifyWaitersLocked(key, pw.seq, err)
+		q.mu.Unlock()
+
+		if err != nil {
+			for _, fn := range errHandlers {
+				fn(key, err)
+			}
+			if onError != nil {
+				onError(key, err)
+			}
+		}
+	}
+}
+
+func (q *SaveQueue) notifyWaitersLocked(key string, seq uint64, err error) {
+	if len(q.waiters) == 0 {
+		return
+	}
+	kept := q.waiters[:0]
+	for _, w := range q.waiters {
+		if wantSeq, ok := w.targets[key]; ok && seq >= wantSeq {
+			delete(w.targets, key)
+			if err != nil {
+				w.errs = append(w.errs, fmt.Errorf("gameserver: write %q: %w", key, err))
+			}
+		}
+		if len(w.targets) == 0 {
+			if w.result != nil {
+				w.result <- errors.Join(w.errs...)
+				close(w.result)
+			}
+			if w.done != nil {
+				close(w.done)
+			}
+		} else {
+			kept = append(kept, w)
+		}
+	}
+	for i := len(kept); i < len(q.waiters); i++ {
+		q.waiters[i] = nil
+	}
+	q.waiters = kept
+}
+
 // Autosave performs write-behind persistence of a persistent world without
 // stalling Match.Update on disk or database I/O.
 //
@@ -50,17 +504,25 @@ type Store interface {
 // goroutine. Multiple MarkDirty calls for the same key coalesce into one
 // snapshot, and a newer snapshot supersedes an unwritten older one. A failed
 // write keeps the key dirty and retries with exponential backoff so the latest
-// snapshot wins. Call Flush from Match.OnStop or during a graceful drain to
-// snapshot and persist all dirty state before exit.
+// snapshot wins. Call FlushKey from Match.Update to snapshot and hand off a
+// single key immediately without stalling the tick on I/O, or call Flush from
+// Match.OnStop or during a graceful drain to snapshot and persist all dirty
+// state before exit.
+//
+// Assign a shared *SaveQueue to Store across multiple matches to serialize
+// per-key writes across rooms and serve read-your-writes through SaveQueue.Load
+// or Autosave.Load.
 type Autosave struct {
 	// Every is how long a dirty key waits before it is snapshotted and written.
 	// DefaultAutosaveInterval (30s) when zero or negative.
 	Every time.Duration
-	// Store persists encoded snapshots, such as FileStore(dir) or a custom store.
+	// Store persists encoded snapshots, such as FileStore(dir), a shared
+	// *SaveQueue, or a custom store.
 	Store Store
 	// Snapshot encodes the current state for key as YAML or JSON text. It runs
-	// on the attached match's goroutine between ticks, or on the caller's
-	// goroutine during Flush once the match is no longer ticking.
+	// on the attached match's goroutine between ticks, synchronously during
+	// FlushKey, or on the caller's goroutine during Flush once the match is no
+	// longer ticking.
 	Snapshot func(key string) ([]byte, error)
 	// OnError, when set, receives snapshot and write failures. Write failures
 	// are reported from the background writer goroutine without holding locks.
@@ -68,29 +530,18 @@ type Autosave struct {
 
 	now func() time.Time // defaults to time.Now; overridden in internal tests
 
-	// snapMu serializes snapshotAndQueue calls so concurrent Flushes wait for
-	// an in-progress Snapshot to enqueue its write and never invoke Snapshot
-	// concurrently. Lock order: snapMu -> mu (never mu -> snapMu).
+	// snapMu serializes Snapshot calls across periodic autosaves, Flush, and
+	// FlushKey so Snapshot is never invoked concurrently. Lock order:
+	// snapMu -> mu -> SaveQueue.mu.
 	snapMu sync.Mutex
 
-	mu             sync.Mutex
-	match          *Match
-	keys           map[string]*autosaveKey
-	nextDue        time.Time
-	nextSeq        uint64
-	pending        map[string]*pendingWrite
-	queue          []string
-	inFlight       map[string]uint64
-	writerRunning  bool
-	flushReqs      []*flushSnapshotReq
-	waiters        []*flushWaiter
-	pendingFlushes int
-	lastDone       map[string]writeOutcome
-}
-
-type writeOutcome struct {
-	seq uint64
-	err error
+	mu            sync.Mutex
+	match         *Match
+	keys          map[string]*autosaveKey
+	nextDue       time.Time
+	flushReqs     []*flushSnapshotReq
+	internalQueue *SaveQueue
+	tracked       map[string]uint64
 }
 
 type autosaveKey struct {
@@ -98,12 +549,6 @@ type autosaveKey struct {
 	dueAt    time.Time
 	retryAt  time.Time
 	failures int
-}
-
-type pendingWrite struct {
-	data []byte
-	seq  uint64
-	ctx  context.Context
 }
 
 type flushSnapshotReq struct {
@@ -114,10 +559,53 @@ type flushSnapshotReq struct {
 	errs    []error
 }
 
-type flushWaiter struct {
-	targets map[string]uint64
-	errs    []error
-	done    chan struct{}
+func (a *Autosave) queueLocked() *SaveQueue {
+	if sq, ok := a.Store.(*SaveQueue); ok && sq != nil {
+		return sq
+	}
+	if a.internalQueue == nil {
+		a.internalQueue = &SaveQueue{Store: a.Store}
+	} else {
+		a.internalQueue.setStore(a.Store)
+	}
+	return a.internalQueue
+}
+
+func (a *Autosave) onWriteDone(key string, q *SaveQueue, retryOnError bool) func(mySeq, doneSeq uint64, err error) func(string, error) {
+	return func(mySeq, doneSeq uint64, err error) func(string, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+
+		onError := a.OnError
+		if cur, ok := a.tracked[key]; ok && doneSeq >= cur {
+			delete(a.tracked, key)
+		}
+		if err == nil {
+			if ks := a.keys[key]; ks != nil {
+				ks.failures = 0
+				ks.retryAt = time.Time{}
+				if !ks.dirty && a.tracked[key] == 0 {
+					delete(a.keys, key)
+				}
+			}
+			return nil
+		}
+
+		// Only the latest enqueued write for this key owns error reporting and retry.
+		if doneSeq != mySeq {
+			return nil
+		}
+		if retryOnError && a.tracked[key] == 0 && !q.hasPending(key) {
+			ks := a.ensureKeyLocked(key)
+			ks.dirty = true
+			ks.failures++
+			delay := a.backoff(ks.failures)
+			ks.retryAt = a.clock().Add(delay)
+			ks.dueAt = ks.retryAt
+			a.recomputeNextDueLocked()
+		}
+		return onError
+	}
 }
 
 func (a *Autosave) clock() time.Time {
@@ -223,12 +711,104 @@ func (a *Autosave) Attach(m *Match) {
 	m.attachAutosave(a)
 }
 
+// Load returns the latest value for key, serving any pending or in-flight
+// write from the Autosave's queue (or shared SaveQueue when Store is a
+// *SaveQueue) before falling back to Store.Read.
+func (a *Autosave) Load(ctx context.Context, key string) ([]byte, error) {
+	if a == nil {
+		return nil, errAutosaveNoStore
+	}
+	a.mu.Lock()
+	q := a.queueLocked()
+	a.mu.Unlock()
+	return q.Load(ctx, key)
+}
+
+// FlushKey snapshots key immediately on the calling goroutine, clears its dirty
+// mark, hands the cloned bytes to the background writer (or shared SaveQueue)
+// without blocking on I/O, and returns a buffered channel that receives nil
+// once this write (or a superseding write for key) succeeds, or an error if
+// snapshotting or writing fails.
+//
+// Call FlushKey from Match.Update (for example on logout or room transfer),
+// from Match.OnStop, or when unattached. Because Snapshot runs synchronously on
+// the calling goroutine, do not call FlushKey from a separate goroutine while
+// the attached match is ticking unless Snapshot is safe for concurrent use with
+// Update. A failed FlushKey reports the error on the returned channel (and
+// OnError) without re-marking key dirty, so removing the key from the match
+// immediately after FlushKey never triggers retries for missing state.
+func (a *Autosave) FlushKey(key string) <-chan error {
+	if a == nil || key == "" {
+		return resolvedErrChan(nil)
+	}
+
+	var (
+		data       []byte
+		err        error
+		onError    func(string, error)
+		resultChan <-chan error
+	)
+
+	func() {
+		a.snapMu.Lock()
+		defer a.snapMu.Unlock()
+
+		a.mu.Lock()
+		if ks := a.keys[key]; ks != nil && ks.dirty {
+			ks.dirty = false
+			a.recomputeNextDueLocked()
+		}
+		snapshotFn := a.Snapshot
+		onError = a.OnError
+		a.mu.Unlock()
+
+		if snapshotFn == nil {
+			err = errAutosaveNoSnapshot
+			return
+		}
+		data, err = snapshotFn(key)
+		if err != nil {
+			return
+		}
+
+		cloned := bytes.Clone(data)
+		ch := make(chan error, 1)
+
+		a.mu.Lock()
+		q := a.queueLocked()
+		q.mu.Lock()
+		seq := q.enqueueLocked(key, cloned, nil, a.onWriteDone(key, q, false))
+		q.waiters = append(q.waiters, &flushWaiter{
+			targets: map[string]uint64{key: seq},
+			result:  ch,
+		})
+		q.mu.Unlock()
+		if a.tracked == nil {
+			a.tracked = make(map[string]uint64)
+		}
+		if seq > a.tracked[key] {
+			a.tracked[key] = seq
+		}
+		a.mu.Unlock()
+
+		resultChan = ch
+	}()
+
+	if err != nil {
+		if onError != nil {
+			onError(key, err)
+		}
+		return resolvedErrChan(fmt.Errorf("gameserver: snapshot %q: %w", key, err))
+	}
+	return resultChan
+}
+
 // Flush snapshots every currently dirty key (ignoring Every and retry backoff)
 // and waits until those snapshots and any already-queued or in-flight writes
-// finish or ctx ends. While the attached match is ticking, snapshots are taken
-// on the match goroutine between ticks; once the match has stopped (such as
-// inside Match.OnStop) or when unattached, Flush snapshots directly. Do not
-// call Flush from inside Match.Update.
+// from this Autosave finish or ctx ends. While the attached match is ticking,
+// snapshots are taken on the match goroutine between ticks; once the match has
+// stopped (such as inside Match.OnStop) or when unattached, Flush snapshots
+// directly. Do not call Flush from inside Match.Update; use FlushKey instead.
 func (a *Autosave) Flush(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -242,24 +822,14 @@ func (a *Autosave) Flush(ctx context.Context) error {
 
 	a.mu.Lock()
 	m := a.match
-	a.pendingFlushes++
+	q := a.queueLocked()
+	q.beginFlushTracking()
 	a.mu.Unlock()
+
 	trackingFlush := true
-	releaseFlushTrackingLocked := func() {
-		if !trackingFlush {
-			return
-		}
-		trackingFlush = false
-		a.pendingFlushes--
-		if a.pendingFlushes == 0 {
-			a.lastDone = nil
-		}
-	}
 	defer func() {
 		if trackingFlush {
-			a.mu.Lock()
-			releaseFlushTrackingLocked()
-			a.mu.Unlock()
+			q.endFlushTracking()
 		}
 	}()
 
@@ -320,29 +890,34 @@ func (a *Autosave) Flush(ctx context.Context) error {
 		errs:    errs,
 		done:    make(chan struct{}),
 	}
-	a.mu.Lock()
+	q.mu.Lock()
 	// Collect outcomes for targets that already finished between snapshotAndQueue and waiter registration.
 	for key, wantSeq := range waiter.targets {
-		if out, ok := a.lastDone[key]; ok && out.seq >= wantSeq {
+		if q.lastSuccess[key] >= wantSeq {
+			delete(waiter.targets, key)
+			continue
+		}
+		if out, ok := q.lastDone[key]; ok && out.seq >= wantSeq {
 			delete(waiter.targets, key)
 			if out.err != nil {
 				waiter.errs = append(waiter.errs, fmt.Errorf("gameserver: write %q: %w", key, out.err))
 			}
 		}
 	}
-	releaseFlushTrackingLocked()
+	trackingFlush = false
+	q.endFlushTrackingLocked()
 	if len(waiter.targets) == 0 {
 		close(waiter.done)
 	} else {
-		a.waiters = append(a.waiters, waiter)
+		q.waiters = append(q.waiters, waiter)
 	}
-	a.mu.Unlock()
+	q.mu.Unlock()
 
 	select {
 	case <-waiter.done:
 		return errors.Join(waiter.errs...)
 	case <-ctx.Done():
-		a.removeFlushWaiter(waiter)
+		q.removeWaiter(waiter)
 		return ctx.Err()
 	}
 }
@@ -352,17 +927,6 @@ func (a *Autosave) cancelFlushReq(req *flushSnapshotReq) {
 	for i, r := range a.flushReqs {
 		if r == req {
 			a.flushReqs = slices.Delete(a.flushReqs, i, i+1)
-			break
-		}
-	}
-	a.mu.Unlock()
-}
-
-func (a *Autosave) removeFlushWaiter(waiter *flushWaiter) {
-	a.mu.Lock()
-	for i, w := range a.waiters {
-		if w == waiter {
-			a.waiters = slices.Delete(a.waiters, i, i+1)
 			break
 		}
 	}
@@ -417,7 +981,8 @@ func (a *Autosave) stepMatch(flushOnly bool) {
 // snapshotAndQueue snapshots either all dirty keys (all=true, for Flush) or
 // only due dirty keys (all=false, for periodic autosave) and queues them for
 // background writing. When all is true, it returns the target sequence numbers
-// for every dirty, pending, or in-flight key plus any immediate snapshot errors.
+// for every dirty, pending, or in-flight key owned by this Autosave plus any
+// immediate snapshot errors.
 func (a *Autosave) snapshotAndQueue(all bool, flushCtx context.Context) (map[string]uint64, []error) {
 	type snapshotErr struct {
 		key string
@@ -453,20 +1018,20 @@ func (a *Autosave) snapshotAndQueue(all bool, flushCtx context.Context) (map[str
 		onError = a.OnError
 
 		if all {
-			targets = make(map[string]uint64, len(keys)+len(a.pending)+len(a.inFlight))
-			for k, seq := range a.inFlight {
-				targets[k] = seq
-			}
-			for k, pw := range a.pending {
-				targets[k] = pw.seq
-				if pw.ctx != nil && pw.ctx != flushCtx {
-					if pw.ctx.Err() != nil {
-						pw.ctx = flushCtx
-					} else {
-						pw.ctx = nil
-					}
+			q := a.queueLocked()
+			q.mu.Lock()
+			targets = make(map[string]uint64, len(keys)+len(a.tracked))
+			for k, trackedSeq := range a.tracked {
+				if ifw, ok := q.inFlight[k]; ok && ifw.seq >= trackedSeq {
+					targets[k] = trackedSeq
+					continue
+				}
+				if pw, ok := q.pending[k]; ok && pw.seq >= trackedSeq {
+					targets[k] = trackedSeq
+					mergePendingCtx(pw, flushCtx)
 				}
 			}
+			q.mu.Unlock()
 		}
 		a.mu.Unlock()
 
@@ -502,12 +1067,19 @@ func (a *Autosave) snapshotAndQueue(all bool, flushCtx context.Context) (map[str
 
 			cloned := bytes.Clone(data)
 			a.mu.Lock()
-			a.nextSeq++
-			seq := a.nextSeq
+			q := a.queueLocked()
+			q.mu.Lock()
+			seq := q.enqueueLocked(key, cloned, flushCtx, a.onWriteDone(key, q, true))
+			q.mu.Unlock()
+			if a.tracked == nil {
+				a.tracked = make(map[string]uint64)
+			}
+			if seq > a.tracked[key] {
+				a.tracked[key] = seq
+			}
 			if all {
 				targets[key] = seq
 			}
-			a.enqueueWriteLocked(key, cloned, seq, flushCtx)
 			a.mu.Unlock()
 		}
 	}()
@@ -518,127 +1090,6 @@ func (a *Autosave) snapshotAndQueue(all bool, flushCtx context.Context) (map[str
 		}
 	}
 	return targets, errs
-}
-
-func (a *Autosave) enqueueWriteLocked(key string, data []byte, seq uint64, flushCtx context.Context) {
-	if a.pending == nil {
-		a.pending = make(map[string]*pendingWrite)
-	}
-	if existing, ok := a.pending[key]; ok {
-		existing.data = data
-		existing.seq = seq
-		// Keep a flush context only if it is the sole live flush waiting on this key.
-		if flushCtx == nil {
-			existing.ctx = nil
-		} else if existing.ctx != nil && existing.ctx != flushCtx {
-			if existing.ctx.Err() != nil {
-				existing.ctx = flushCtx
-			} else {
-				existing.ctx = nil
-			}
-		}
-	} else {
-		a.pending[key] = &pendingWrite{data: data, seq: seq, ctx: flushCtx}
-		a.queue = append(a.queue, key)
-	}
-	if !a.writerRunning {
-		a.writerRunning = true
-		go a.runWriter()
-	}
-}
-
-func (a *Autosave) runWriter() {
-	for {
-		a.mu.Lock()
-		if len(a.queue) == 0 {
-			a.queue = nil
-			a.writerRunning = false
-			a.mu.Unlock()
-			return
-		}
-		key := a.queue[0]
-		a.queue[0] = ""
-		a.queue = a.queue[1:]
-		pw := a.pending[key]
-		delete(a.pending, key)
-		if a.inFlight == nil {
-			a.inFlight = make(map[string]uint64)
-		}
-		a.inFlight[key] = pw.seq
-		store := a.Store
-		onError := a.OnError
-		writeCtx := pw.ctx
-		if writeCtx == nil {
-			writeCtx = context.Background()
-		}
-		a.mu.Unlock()
-
-		var err error
-		if store == nil {
-			err = errAutosaveNoStore
-		} else {
-			err = store.Write(writeCtx, key, pw.data)
-		}
-
-		a.mu.Lock()
-		delete(a.inFlight, key)
-		if a.pendingFlushes > 0 {
-			if a.lastDone == nil {
-				a.lastDone = make(map[string]writeOutcome)
-			}
-			a.lastDone[key] = writeOutcome{seq: pw.seq, err: err}
-		}
-		if err == nil {
-			if ks := a.keys[key]; ks != nil {
-				ks.failures = 0
-				ks.retryAt = time.Time{}
-				if !ks.dirty && a.pending[key] == nil {
-					delete(a.keys, key)
-				}
-			}
-			a.notifyWaitersLocked(key, pw.seq, nil)
-		} else {
-			if a.pending[key] == nil {
-				ks := a.ensureKeyLocked(key)
-				ks.dirty = true
-				ks.failures++
-				delay := a.backoff(ks.failures)
-				ks.retryAt = a.clock().Add(delay)
-				ks.dueAt = ks.retryAt
-				a.recomputeNextDueLocked()
-			}
-			a.notifyWaitersLocked(key, pw.seq, err)
-		}
-		a.mu.Unlock()
-
-		if err != nil && onError != nil {
-			onError(key, err)
-		}
-	}
-}
-
-func (a *Autosave) notifyWaitersLocked(key string, seq uint64, err error) {
-	if len(a.waiters) == 0 {
-		return
-	}
-	kept := a.waiters[:0]
-	for _, w := range a.waiters {
-		if wantSeq, ok := w.targets[key]; ok && seq >= wantSeq {
-			delete(w.targets, key)
-			if err != nil {
-				w.errs = append(w.errs, fmt.Errorf("gameserver: write %q: %w", key, err))
-			}
-		}
-		if len(w.targets) == 0 {
-			close(w.done)
-		} else {
-			kept = append(kept, w)
-		}
-	}
-	for i := len(kept); i < len(a.waiters); i++ {
-		a.waiters[i] = nil
-	}
-	a.waiters = kept
 }
 
 // Match hook helpers for Autosave.

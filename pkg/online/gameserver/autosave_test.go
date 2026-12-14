@@ -971,3 +971,790 @@ func TestFileStoreReadMissingPrimaryWithCorruptBackupReturnsError(t *testing.T) 
 		t.Fatalf("Read returned os.ErrNotExist (%v) when corrupt backup exists, want corruption error", err)
 	}
 }
+
+func TestAutosaveFlushKeyFromUpdateNonBlocking(t *testing.T) {
+	writeStarted := make(chan struct{}, 1)
+	unblockWrite := make(chan struct{})
+	store := newMemoryStore()
+	store.writeFn = func(_ context.Context, _ string, _ []byte) error {
+		select {
+		case writeStarted <- struct{}{}:
+		default:
+		}
+		<-unblockWrite
+		return nil
+	}
+
+	// Unsynchronized match-owned state: FlushKey must snapshot synchronously on
+	// the match goroutine before Update removes the character, and must never
+	// touch this map from another goroutine or after removal.
+	type charState struct {
+		Gold int    `json:"gold"`
+		Zone string `json:"zone"`
+	}
+	chars := map[string]*charState{
+		"char:ada": {Gold: 100, Zone: "hub"},
+	}
+
+	var snapCalls atomic.Int32
+	as := &gameserver.Autosave{
+		Every: time.Hour,
+		Store: store,
+		Snapshot: func(key string) ([]byte, error) {
+			snapCalls.Add(1)
+			c, ok := chars[key]
+			if !ok {
+				return nil, fmt.Errorf("missing character %q", key)
+			}
+			return json.Marshal(c)
+		},
+		OnError: func(key string, err error) {
+			t.Errorf("unexpected OnError(%q, %v)", key, err)
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var ticks atomic.Int32
+	flushChReady := make(chan (<-chan error), 1)
+	m := &gameserver.Match{
+		Name: "hub",
+		Rate: 100,
+		Update: func(_ time.Duration) {
+			n := ticks.Add(1)
+			if n == 1 {
+				chars["char:ada"].Gold = 150
+				as.MarkDirty("char:ada")
+			}
+			if n == 2 {
+				chars["char:ada"].Gold = 200
+				chars["char:ada"].Zone = "dungeon"
+				done := as.FlushKey("char:ada")
+				// Remove the player immediately after FlushKey, as a real logout or transfer does.
+				delete(chars, "char:ada")
+				flushChReady <- done
+			}
+		},
+	}
+	as.Attach(m)
+
+	runDone := make(chan error, 1)
+	go func() { runDone <- (&gameserver.Runner{Matches: []*gameserver.Match{m}}).Run(ctx) }()
+
+	var flushCh <-chan error
+	select {
+	case flushCh = <-flushChReady:
+	case <-time.After(2 * time.Second):
+		close(unblockWrite)
+		t.Fatal("timed out waiting for FlushKey inside Update")
+	}
+
+	select {
+	case <-writeStarted:
+	case <-time.After(2 * time.Second):
+		close(unblockWrite)
+		t.Fatal("timed out waiting for background write to start")
+	}
+
+	// While Store.Write is blocked, Update must keep ticking freely without stalling.
+	before := ticks.Load()
+	waitUntil(t, func() bool { return ticks.Load() >= before+15 }, "Update stalled while FlushKey write was blocked")
+
+	// FlushKey completion channel must not resolve before Store.Write finishes.
+	select {
+	case err := <-flushCh:
+		close(unblockWrite)
+		t.Fatalf("FlushKey completed prematurely with %v", err)
+	default:
+	}
+
+	// Read-your-writes on the standalone Autosave sees the in-flight snapshot.
+	raw, err := as.Load(context.Background(), "char:ada")
+	if err != nil {
+		close(unblockWrite)
+		t.Fatalf("Autosave.Load while in-flight: %v", err)
+	}
+	if !strings.Contains(string(raw), `"gold":200`) || !strings.Contains(string(raw), `"zone":"dungeon"`) {
+		close(unblockWrite)
+		t.Fatalf("Autosave.Load = %q, want gold:200 zone:dungeon", raw)
+	}
+
+	close(unblockWrite)
+	select {
+	case err := <-flushCh:
+		if err != nil {
+			t.Fatalf("FlushKey err = %v, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for FlushKey completion")
+	}
+
+	cancel()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+	if got := snapCalls.Load(); got != 1 {
+		t.Fatalf("Snapshot calls = %d, want 1", got)
+	}
+	stored, err := store.Read(context.Background(), "char:ada")
+	if err != nil {
+		t.Fatalf("store.Read: %v", err)
+	}
+	if !strings.Contains(string(stored), `"gold":200`) {
+		t.Fatalf("stored = %q, want gold:200", stored)
+	}
+}
+
+func TestAutosaveFlushKeyErrorsDoNotTriggerGhostRetries(t *testing.T) {
+	t.Run("snapshot error", func(t *testing.T) {
+		store := newMemoryStore()
+		snapBoom := errors.New("encode failed")
+		var onErrCalls atomic.Int32
+		as := &gameserver.Autosave{
+			Every: time.Hour,
+			Store: store,
+			Snapshot: func(_ string) ([]byte, error) {
+				return nil, snapBoom
+			},
+			OnError: func(key string, err error) {
+				if key != "char:1" || !errors.Is(err, snapBoom) {
+					t.Errorf("OnError(%q, %v), want char:1 and snapBoom", key, err)
+				}
+				onErrCalls.Add(1)
+			},
+		}
+
+		as.MarkDirty("char:1")
+		if err := <-as.FlushKey("char:1"); !errors.Is(err, snapBoom) {
+			t.Fatalf("FlushKey err = %v, want %v", err, snapBoom)
+		}
+		if got := onErrCalls.Load(); got != 1 {
+			t.Fatalf("OnError calls = %d, want 1", got)
+		}
+		// FlushKey cleared dirty and must not leave ghost retries behind.
+		if err := as.Flush(context.Background()); err != nil {
+			t.Fatalf("Flush after failed FlushKey = %v, want nil", err)
+		}
+	})
+
+	t.Run("write error", func(t *testing.T) {
+		writeBoom := errors.New("db unavailable")
+		store := newMemoryStore()
+		store.writeFn = func(_ context.Context, _ string, _ []byte) error {
+			return writeBoom
+		}
+		var snaps atomic.Int32
+		var onErrCalls atomic.Int32
+		as := &gameserver.Autosave{
+			Every: time.Hour,
+			Store: store,
+			Snapshot: func(_ string) ([]byte, error) {
+				snaps.Add(1)
+				return []byte(`{"gold":50}`), nil
+			},
+			OnError: func(key string, err error) {
+				if key != "char:1" || !errors.Is(err, writeBoom) {
+					t.Errorf("OnError(%q, %v), want char:1 and writeBoom", key, err)
+				}
+				onErrCalls.Add(1)
+			},
+		}
+
+		if err := <-as.FlushKey("char:1"); !errors.Is(err, writeBoom) {
+			t.Fatalf("FlushKey err = %v, want %v", err, writeBoom)
+		}
+		waitUntil(t, func() bool { return onErrCalls.Load() == 1 }, "OnError never fired for failed FlushKey write")
+
+		// Failed bytes must not remain in Load after the failure completes.
+		if _, err := as.Load(context.Background(), "char:1"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Load after failed FlushKey = %v, want os.ErrNotExist", err)
+		}
+		// Flush must not re-snapshot the removed key.
+		if err := as.Flush(context.Background()); err != nil {
+			t.Fatalf("Flush after failed FlushKey = %v, want nil", err)
+		}
+		if got := snaps.Load(); got != 1 {
+			t.Fatalf("Snapshot calls = %d, want 1", got)
+		}
+	})
+}
+
+func TestSaveQueueRoomTransferReadYourWrites(t *testing.T) {
+	type character struct {
+		Gold int    `json:"gold"`
+		Room string `json:"room"`
+	}
+
+	firstWriteStarted := make(chan struct{}, 1)
+	releaseFirstWrite := make(chan struct{})
+	var activeWrites atomic.Int32
+	var writeSeq atomic.Int32
+	var writtenOrderMu sync.Mutex
+	var writtenGolds []int
+
+	baseStore := newMemoryStore()
+	if err := baseStore.Write(context.Background(), "char:ada", []byte(`{"gold":50,"room":"hub"}`)); err != nil {
+		t.Fatal(err)
+	}
+	baseStore.writeFn = func(_ context.Context, key string, data []byte) error {
+		if activeWrites.Add(1) > 1 {
+			t.Errorf("concurrent Store.Write for %q", key)
+		}
+		defer activeWrites.Add(-1)
+
+		var c character
+		if err := json.Unmarshal(data, &c); err != nil {
+			return err
+		}
+		writtenOrderMu.Lock()
+		writtenGolds = append(writtenGolds, c.Gold)
+		writtenOrderMu.Unlock()
+
+		if writeSeq.Add(1) == 1 {
+			select {
+			case firstWriteStarted <- struct{}{}:
+			default:
+			}
+			<-releaseFirstWrite
+		}
+		return nil
+	}
+
+	queue := gameserver.NewSaveQueue(baseStore)
+
+	// Match 1: Hub owns Ada initially, mutates her gold to 150, flushes her from
+	// Update, removes her from hub state, and signals transfer to Dungeon.
+	hubChars := map[string]*character{
+		"char:ada": {Gold: 50, Room: "hub"},
+	}
+	hubSave := &gameserver.Autosave{
+		Every: time.Hour,
+		Store: queue,
+		Snapshot: func(key string) ([]byte, error) {
+			c, ok := hubChars[key]
+			if !ok {
+				return nil, fmt.Errorf("hub missing %q", key)
+			}
+			return json.Marshal(c)
+		},
+	}
+
+	// Match 2: Dungeon receives Ada while Hub's write is still blocked in-flight.
+	dungeonChars := map[string]*character{}
+	dungeonSave := &gameserver.Autosave{
+		Every: time.Hour,
+		Store: queue,
+		Snapshot: func(key string) ([]byte, error) {
+			c, ok := dungeonChars[key]
+			if !ok {
+				return nil, fmt.Errorf("dungeon missing %q", key)
+			}
+			return json.Marshal(c)
+		},
+	}
+
+	hubDoneCh := make(chan (<-chan error), 1)
+	dungeonDoneCh := make(chan (<-chan error), 1)
+	transferToDungeon := make(chan struct{}, 1)
+
+	var hubTicked atomic.Bool
+	hubMatch := &gameserver.Match{
+		Name: "hub",
+		Rate: 100,
+		Update: func(_ time.Duration) {
+			if hubTicked.CompareAndSwap(false, true) {
+				hubChars["char:ada"].Gold = 150
+				hubChars["char:ada"].Room = "dungeon"
+				done := hubSave.FlushKey("char:ada")
+				delete(hubChars, "char:ada")
+				hubDoneCh <- done
+				transferToDungeon <- struct{}{}
+			}
+		},
+	}
+	hubSave.Attach(hubMatch)
+
+	dungeonMatch := &gameserver.Match{
+		Name: "dungeon",
+		Rate: 100,
+		Update: func(_ time.Duration) {
+			select {
+			case <-transferToDungeon:
+				// Wait until Hub's write is actually in-flight (blocked in baseStore.Write),
+				// then load through the shared queue (read-your-writes for in-flight write).
+				<-firstWriteStarted
+				raw, err := dungeonSave.Load(context.Background(), "char:ada")
+				if err != nil {
+					t.Errorf("dungeon Load: %v", err)
+					return
+				}
+				var c character
+				if err := json.Unmarshal(raw, &c); err != nil {
+					t.Errorf("dungeon Unmarshal: %v", err)
+					return
+				}
+				if c.Gold != 150 || c.Room != "dungeon" {
+					t.Errorf("dungeon loaded stale state %+v, want {Gold:150 Room:dungeon}", c)
+					return
+				}
+				c.Gold = 225
+				dungeonChars["char:ada"] = &c
+				// Queue Dungeon's newer write while Hub's write is still in-flight.
+				dungeonDoneCh <- dungeonSave.FlushKey("char:ada")
+			default:
+			}
+		},
+	}
+	dungeonSave.Attach(dungeonMatch)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- (&gameserver.Runner{Matches: []*gameserver.Match{hubMatch, dungeonMatch}}).Run(ctx)
+	}()
+
+	var hubFlush, dungeonFlush <-chan error
+	select {
+	case hubFlush = <-hubDoneCh:
+	case <-time.After(2 * time.Second):
+		close(releaseFirstWrite)
+		t.Fatal("timed out waiting for hub FlushKey")
+	}
+	select {
+	case dungeonFlush = <-dungeonDoneCh:
+	case <-time.After(2 * time.Second):
+		close(releaseFirstWrite)
+		t.Fatal("timed out waiting for dungeon FlushKey")
+	}
+
+	// While Hub's gold=150 is still in-flight and Dungeon's gold=225 is pending behind it,
+	// Load must return the newest pending state (gold=225).
+	raw, err := queue.Load(context.Background(), "char:ada")
+	if err != nil {
+		close(releaseFirstWrite)
+		t.Fatalf("queue.Load pending: %v", err)
+	}
+	var pendingChar character
+	if err := json.Unmarshal(raw, &pendingChar); err != nil {
+		close(releaseFirstWrite)
+		t.Fatal(err)
+	}
+	if pendingChar.Gold != 225 {
+		close(releaseFirstWrite)
+		t.Fatalf("queue.Load pending gold = %d, want 225", pendingChar.Gold)
+	}
+
+	// Unblock Store.Write and verify both flushes complete in strict order.
+	close(releaseFirstWrite)
+	if err := <-hubFlush; err != nil {
+		t.Fatalf("hub FlushKey err = %v", err)
+	}
+	if err := <-dungeonFlush; err != nil {
+		t.Fatalf("dungeon FlushKey err = %v", err)
+	}
+
+	cancel()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+
+	writtenOrderMu.Lock()
+	gotGolds := append([]int(nil), writtenGolds...)
+	writtenOrderMu.Unlock()
+	if len(gotGolds) != 2 || gotGolds[0] != 150 || gotGolds[1] != 225 {
+		t.Fatalf("Store.Write gold sequence = %v, want [150 225]", gotGolds)
+	}
+
+	finalRaw, err := baseStore.Read(context.Background(), "char:ada")
+	if err != nil {
+		t.Fatalf("baseStore.Read: %v", err)
+	}
+	var finalChar character
+	if err := json.Unmarshal(finalRaw, &finalChar); err != nil {
+		t.Fatal(err)
+	}
+	if finalChar.Gold != 225 || finalChar.Room != "dungeon" {
+		t.Fatalf("final stored state = %+v, want {Gold:225 Room:dungeon}", finalChar)
+	}
+}
+
+func TestSaveQueueOfflineWriterReadYourWritesAndOrdering(t *testing.T) {
+	type playerProfile struct {
+		Gold int      `json:"gold"`
+		Mail []string `json:"mail"`
+	}
+
+	blockerStarted := make(chan struct{}, 1)
+	releaseBlocker := make(chan struct{})
+	baseStore := newMemoryStore()
+	// Seed stale on-disk copy (gold=20, no mail).
+	if err := baseStore.Write(context.Background(), "char:bob", []byte(`{"gold":20,"mail":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	baseStore.writeFn = func(_ context.Context, key string, _ []byte) error {
+		if key == "blocker.json" {
+			select {
+			case blockerStarted <- struct{}{}:
+			default:
+			}
+			<-releaseBlocker
+		}
+		return nil
+	}
+
+	queue := gameserver.NewSaveQueue(baseStore)
+
+	// Stall the writer on an unrelated key so Bob's logout write stays pending in queue.
+	blockerDone := queue.Enqueue("blocker.json", []byte(`{"ok":true}`))
+	<-blockerStarted
+
+	hubProfiles := map[string]*playerProfile{
+		"char:bob": {Gold: 100, Mail: []string{}},
+	}
+	hubSave := &gameserver.Autosave{
+		Every: time.Hour,
+		Store: queue,
+		Snapshot: func(key string) ([]byte, error) {
+			return json.Marshal(hubProfiles[key])
+		},
+	}
+
+	logoutDoneCh := make(chan (<-chan error), 1)
+	var loggedOut atomic.Bool
+	hubMatch := &gameserver.Match{
+		Name: "hub-logout",
+		Rate: 100,
+		Update: func(_ time.Duration) {
+			if loggedOut.CompareAndSwap(false, true) {
+				hubProfiles["char:bob"].Gold = 100
+				done := hubSave.FlushKey("char:bob")
+				delete(hubProfiles, "char:bob")
+				logoutDoneCh <- done
+			}
+		},
+	}
+	hubSave.Attach(hubMatch)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runDone := make(chan error, 1)
+	go func() { runDone <- (&gameserver.Runner{Matches: []*gameserver.Match{hubMatch}}).Run(ctx) }()
+
+	var logoutDone <-chan error
+	select {
+	case logoutDone = <-logoutDoneCh:
+	case <-time.After(2 * time.Second):
+		close(releaseBlocker)
+		t.Fatal("timed out waiting for logout FlushKey")
+	}
+
+	// Offline mail service (outside any match) loads Bob while his logout write is still queued.
+	raw, err := queue.Load(context.Background(), "char:bob")
+	if err != nil {
+		close(releaseBlocker)
+		t.Fatalf("offline Load: %v", err)
+	}
+	var bob playerProfile
+	if err := json.Unmarshal(raw, &bob); err != nil {
+		close(releaseBlocker)
+		t.Fatal(err)
+	}
+	if bob.Gold != 100 {
+		close(releaseBlocker)
+		t.Fatalf("offline writer saw stale gold = %d, want pending 100", bob.Gold)
+	}
+	bob.Mail = append(bob.Mail, "welcome-gift")
+	updated, err := json.Marshal(bob)
+	if err != nil {
+		close(releaseBlocker)
+		t.Fatal(err)
+	}
+	mailDone := queue.Enqueue("char:bob", updated)
+
+	// Another match loading Bob immediately after offline mail sees BOTH gold=100 and the mail.
+	loginRaw, err := queue.Read(context.Background(), "char:bob")
+	if err != nil {
+		close(releaseBlocker)
+		t.Fatalf("login Read: %v", err)
+	}
+	var loginBob playerProfile
+	if err := json.Unmarshal(loginRaw, &loginBob); err != nil {
+		close(releaseBlocker)
+		t.Fatal(err)
+	}
+	if loginBob.Gold != 100 || len(loginBob.Mail) != 1 || loginBob.Mail[0] != "welcome-gift" {
+		close(releaseBlocker)
+		t.Fatalf("login Read = %+v, want gold=100 mail=[welcome-gift]", loginBob)
+	}
+
+	// Unblock writer; both the superseded logout FlushKey and the offline mail Enqueue complete cleanly.
+	close(releaseBlocker)
+	if err := <-blockerDone; err != nil {
+		t.Fatalf("blocker err = %v", err)
+	}
+	if err := <-logoutDone; err != nil {
+		t.Fatalf("logout FlushKey err = %v", err)
+	}
+	if err := <-mailDone; err != nil {
+		t.Fatalf("offline mail Enqueue err = %v", err)
+	}
+
+	cancel()
+	if err := <-runDone; err != nil {
+		t.Fatalf("Runner.Run: %v", err)
+	}
+
+	persistedRaw, err := baseStore.Read(context.Background(), "char:bob")
+	if err != nil {
+		t.Fatalf("baseStore.Read: %v", err)
+	}
+	var persisted playerProfile
+	if err := json.Unmarshal(persistedRaw, &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Gold != 100 || len(persisted.Mail) != 1 || persisted.Mail[0] != "welcome-gift" {
+		t.Fatalf("persisted = %+v, want gold=100 mail=[welcome-gift]", persisted)
+	}
+}
+
+func TestSaveQueuePerKeySerializationAndMonotonicOrder(t *testing.T) {
+	var inFlight atomic.Int32
+	var lastVersion atomic.Int64
+
+	baseStore := newMemoryStore()
+	baseStore.writeFn = func(_ context.Context, key string, data []byte) error {
+		if inFlight.Add(1) > 1 {
+			t.Errorf("concurrent Store.Write detected for %q", key)
+		}
+		defer inFlight.Add(-1)
+
+		var payload struct {
+			V int64 `json:"v"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return err
+		}
+		prev := lastVersion.Swap(payload.V)
+		if payload.V <= prev {
+			t.Errorf("reordered write for %q: wrote v=%d after v=%d", key, payload.V, prev)
+		}
+		time.Sleep(time.Millisecond)
+		return nil
+	}
+
+	queue := gameserver.NewSaveQueue(baseStore)
+
+	// Sequentially assign strictly increasing versions across concurrent goroutines
+	// (ordered by enqueue lock) so every enqueued version must land monotonically.
+	const total = 60
+	var seqMu sync.Mutex
+	var nextV int64
+	var wg sync.WaitGroup
+	var doneChansMu sync.Mutex
+	doneChans := make([]<-chan error, 0, total)
+
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range total / 6 {
+				seqMu.Lock()
+				nextV++
+				v := nextV
+				buf := fmt.Appendf(nil, `{"v":%d}`, v)
+				ch := queue.Enqueue("char:stress", buf)
+				// Mutate caller buffer immediately after Enqueue to verify cloning.
+				for i := range buf {
+					buf[i] = 'X'
+				}
+				seqMu.Unlock()
+
+				doneChansMu.Lock()
+				doneChans = append(doneChans, ch)
+				doneChansMu.Unlock()
+
+				// Concurrent Load + caller mutation must never race or corrupt queued bytes.
+				loaded, err := queue.Load(context.Background(), "char:stress")
+				if err != nil {
+					t.Errorf("Load: %v", err)
+					return
+				}
+				var check struct {
+					V int64 `json:"v"`
+				}
+				if err := json.Unmarshal(loaded, &check); err != nil {
+					t.Errorf("Load returned corrupted JSON %q: %v", loaded, err)
+					return
+				}
+				for i := range loaded {
+					loaded[i] = 'Y'
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i, ch := range doneChans {
+		if err := <-ch; err != nil {
+			t.Fatalf("enqueue %d err = %v", i, err)
+		}
+	}
+	if err := queue.FlushKey(context.Background(), "char:stress"); err != nil {
+		t.Fatalf("FlushKey: %v", err)
+	}
+	if got := lastVersion.Load(); got != total {
+		t.Fatalf("final written version = %d, want %d", got, total)
+	}
+}
+
+func TestSaveQueueWriteFlushAndFlushKeyHonorContext(t *testing.T) {
+	t.Run("FileStore roundtrip and FlushKey", func(t *testing.T) {
+		queue := gameserver.NewSaveQueue(gameserver.FileStore(t.TempDir()))
+		ctx := context.Background()
+
+		if err := queue.Write(ctx, "char.yaml", []byte("version: 1\ngold: 42\n")); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		got, err := queue.Load(ctx, "char.yaml")
+		if err != nil || !strings.Contains(string(got), "gold: 42") {
+			t.Fatalf("Load = (%q, %v), want gold: 42", got, err)
+		}
+		// FlushKey on a key with no pending writes returns nil immediately.
+		if err := queue.FlushKey(ctx, "char.yaml"); err != nil {
+			t.Fatalf("FlushKey idle: %v", err)
+		}
+	})
+
+	t.Run("canceled Write does not poison later Flush", func(t *testing.T) {
+		aStarted := make(chan struct{}, 1)
+		blockA := make(chan struct{})
+		store := newMemoryStore()
+		store.writeFn = func(ctx context.Context, key string, _ []byte) error {
+			if key == "a.yaml" {
+				select {
+				case aStarted <- struct{}{}:
+				default:
+				}
+				<-blockA
+				return nil
+			}
+			return ctx.Err()
+		}
+
+		queue := gameserver.NewSaveQueue(store)
+		aDone := queue.Enqueue("a.yaml", []byte("version: 1\n"))
+		<-aStarted
+
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		writeErrCh := make(chan error, 1)
+		go func() {
+			writeErrCh <- queue.Write(ctx1, "b.yaml", []byte("version: 1\nkey: b\n"))
+		}()
+		waitUntil(t, func() bool {
+			raw, err := queue.Load(context.Background(), "b.yaml")
+			return err == nil && strings.Contains(string(raw), "key: b")
+		}, "b.yaml never queued")
+
+		cancel1()
+		if err := <-writeErrCh; !errors.Is(err, context.Canceled) {
+			close(blockA)
+			t.Fatalf("canceled Write err = %v, want context.Canceled", err)
+		}
+
+		flushDone := make(chan error, 1)
+		go func() {
+			flushDone <- queue.Flush(context.Background())
+		}()
+		waitUntil(t, func() bool { return gameserver.SaveQueueFlushWaiters(queue) == 1 }, "Flush never registered waiter on queue")
+		close(blockA)
+
+		if err := <-aDone; err != nil {
+			t.Fatalf("a.yaml err = %v", err)
+		}
+		if err := <-flushDone; err != nil {
+			t.Fatalf("Flush poisoned by canceled Write: %v", err)
+		}
+		if _, err := store.Read(context.Background(), "b.yaml"); err != nil {
+			t.Fatalf("b.yaml missing after Flush: %v", err)
+		}
+	})
+
+	t.Run("FlushKey and Load honor canceled context", func(t *testing.T) {
+		queue := gameserver.NewSaveQueue(newMemoryStore())
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		if _, err := queue.Load(ctx, "k"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Load(canceled) = %v, want context.Canceled", err)
+		}
+		if err := queue.Write(ctx, "k", []byte("{}")); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Write(canceled) = %v, want context.Canceled", err)
+		}
+		if err := queue.FlushKey(ctx, "k"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("FlushKey(canceled) = %v, want context.Canceled", err)
+		}
+		if err := queue.Flush(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Flush(canceled) = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestAutosaveSharedQueueFlushIsolation(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	baseStore := newMemoryStore()
+	baseStore.writeFn = func(_ context.Context, key string, _ []byte) error {
+		if key == "dungeon:1" {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		return nil
+	}
+
+	queue := gameserver.NewSaveQueue(baseStore)
+	asDungeon := &gameserver.Autosave{
+		Every: time.Hour,
+		Store: queue,
+		Snapshot: func(_ string) ([]byte, error) {
+			return []byte(`{"room":"dungeon"}`), nil
+		},
+	}
+	asHub := &gameserver.Autosave{
+		Every: time.Hour,
+		Store: queue,
+		Snapshot: func(_ string) ([]byte, error) {
+			return []byte(`{"room":"hub"}`), nil
+		},
+	}
+
+	dungeonDone := asDungeon.FlushKey("dungeon:1")
+	<-started
+
+	// asHub has no dirty or queued keys of its own, so asHub.Flush must return immediately
+	// without waiting for asDungeon's blocked write.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := asHub.Flush(ctx); err != nil {
+		close(release)
+		t.Fatalf("clean asHub.Flush blocked on unrelated dungeon write: %v", err)
+	}
+
+	// Once asHub queues its own FlushKey write, asHub.Flush waits for it too.
+	_ = asHub.FlushKey("hub:1")
+	hubFlushDone := make(chan error, 1)
+	go func() { hubFlushDone <- asHub.Flush(context.Background()) }()
+	waitUntil(t, func() bool { return gameserver.AutosaveFlushWaiters(asHub) == 1 }, "asHub.Flush did not wait for its FlushKey write")
+
+	close(release)
+	if err := <-dungeonDone; err != nil {
+		t.Fatalf("dungeonDone: %v", err)
+	}
+	if err := <-hubFlushDone; err != nil {
+		t.Fatalf("hubFlushDone: %v", err)
+	}
+}

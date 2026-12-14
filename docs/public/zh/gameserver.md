@@ -144,7 +144,9 @@ if err := as.Flush(ctx); err != nil {
 
 - `MarkDirty(key)` 开销极低，会合并同一键的重复标记。每经过 `Every` 间隔（为零时使用 `DefaultAutosaveInterval`，即 30 秒），`Runner` 在比赛 goroutine 的 tick 间隙调用 `Snapshot(key)` 以获取一致的模拟状态，随后将编码后的字节副本交给后台写入 goroutine，确保 `Update` 不会等待磁盘。
 - 队列中同一键的较新快照会覆盖尚未写入的旧快照；写入失败时会通过 `OnError` 上报、保持该键为脏状态并按指数退避重试，确保始终以最新快照为准。
-- `Flush(ctx)` 会立即快照所有脏键（忽略 `Every` 和退避计时）并等待这些写入及所有在途写入完成，或直到 `ctx` 结束。比赛仍在推进时，`Flush` 在比赛 goroutine 的 tick 间隙完成快照；比赛停止后（例如在 `OnStop` 中）直接快照。请勿在 `Update` 内部调用 `Flush`。
+- `FlushKey(key)` 在调用 goroutine 上同步对 `key` 取快照、清除其脏标记、将克隆后的字节交给后台写入器而不阻塞在 I/O 上，并返回一个带缓冲的 `<-chan error` 用于接收落盘结果。可在 `Match.Update` 中玩家登出或跨房转移、移除本地状态前调用；`FlushKey` 失败时会通过返回的 channel 与 `OnError` 上报，且不会重新将该键标脏。
+- `Flush(ctx)` 会立即快照所有脏键（忽略 `Every` 和退避计时）并等待这些写入及该 `Autosave` 的所有在途写入完成，或直到 `ctx` 结束。比赛仍在推进时，`Flush` 在比赛 goroutine 的 tick 间隙完成快照；比赛停止后（例如在 `OnStop` 中）直接快照。请勿在 `Update` 内部调用 `Flush`，请改用 `FlushKey`。
+- `gameserver.NewSaveQueue(store)` 用共享的回写队列包装任意 `Store`，它本身实现 `Store`，可直接赋给多场比赛的 `Autosave.Store` 并供离线写入方共用。同一键的写入严格串行且保序（绝不并发或乱序），`Load` 与 `Read` 会优先返回待写或在途快照再回退到 `Store.Read`（读己之写），`Enqueue` 异步入队并返回 `<-chan error`，`Write` 入队并等待完成，`FlushKey`/`Flush` 等待队列写入完成。`Autosave.Load` 同样会透读自身队列或共享 `SaveQueue`。
 - `gameserver.FileStore(dir)` 将每个键以纯文本 YAML 或 JSON 写入 `dir`，与 [`save.FileBackend`](save.md#原子写入与备份恢复) 共用不依赖 NSGo 的原子临时文件暂存、`<key>.bak` 备份轮换、目录同步与陈旧 `.save-*.tmp` 清理逻辑，避免专用服务器引入 NSGo 依赖。`Write` 会拒绝空内容、二进制（如 `encoding/gob`）或语法无效的 YAML/JSON 且不触动已有文件；主文件缺失或损坏时，`Read` 会自动回退读取 `<key>.bak`。
 - CI 守护不引入任何 NSGo 依赖的无头模拟与玩法包包括 `pkg/world3d`、`pkg/physics3d`、`pkg/quality/qualitylevel`、`pkg/stats`、`pkg/inventory`、`pkg/ability`、`pkg/save/savepart`、`pkg/datatable`、`pkg/spatial/index`、`pkg/cues` 与 `pkg/jsonschema`。公开 API 直接使用 NSGo 类型的稳定包（`pkg/save`、`pkg/math2d`、`pkg/physics`、`pkg/tilemap`）为保持兼容性维持原签名；服务端代码应改为导入对应的无 NSGo 依赖包（`pkg/save/savepart`、`pkg/spatial/index`、`pkg/math3d`、`pkg/physics3d`、`pkg/world3d`）。
 
