@@ -2,6 +2,7 @@ package netplay
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"sync"
 )
@@ -191,10 +192,12 @@ func (h *ListenHost) Close() error {
 }
 
 // ListenServerTransport is the server-side Transport view of a ListenHost. It
-// implements Transport, Multicaster, PeerEvents, and InboxReporter.
+// implements Transport, Multicaster, PeerEvents, InboxReporter, and AddrReporter.
 type ListenServerTransport struct {
 	host *ListenHost
 }
+
+var _ AddrReporter = (*ListenServerTransport)(nil)
 
 // LocalID returns the server's PeerID.
 func (s *ListenServerTransport) LocalID() PeerID {
@@ -515,6 +518,24 @@ func (s *ListenServerTransport) Err() error {
 		return er.Err()
 	}
 	return nil
+}
+
+// RemoteAddr forwards peer's remote address from the wrapped server when it implements AddrReporter.
+// The local in-process hosting peer has no network address and returns (netip.AddrPort{}, false).
+func (s *ListenServerTransport) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	h := s.host
+	h.mu.Lock()
+	closed := h.closed
+	localID := h.localID
+	srv := h.srv
+	h.mu.Unlock()
+	if closed || srv == nil || peer == localID {
+		return netip.AddrPort{}, false
+	}
+	if ar, ok := srv.(AddrReporter); ok {
+		return ar.RemoteAddr(peer)
+	}
+	return netip.AddrPort{}, false
 }
 
 // Close ends the listen host, kicking connected remote peers and closing the

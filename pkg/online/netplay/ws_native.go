@@ -11,6 +11,7 @@ import (
 	"io"
 	stdnet "net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -759,13 +760,14 @@ func closeWriteConn(conn stdnet.Conn) error {
 }
 
 type wsClientConn struct {
-	id      PeerID
-	conn    stdnet.Conn
-	br      *bufio.Reader
-	metrics *wsLinkMetrics
-	writeMu sync.Mutex
-	closing atomic.Bool // set before the close frame, when a Kick's or Close's flush runs out of time, and by an outbox overflow; see writeWSFrameDeadline
-	out     *outbox     // the frames Send queued and writeClientLoop has not written yet
+	id         PeerID
+	conn       stdnet.Conn
+	br         *bufio.Reader
+	remoteAddr netip.AddrPort
+	metrics    *wsLinkMetrics
+	writeMu    sync.Mutex
+	closing    atomic.Bool // set before the close frame, when a Kick's or Close's flush runs out of time, and by an outbox overflow; see writeWSFrameDeadline
+	out        *outbox     // the frames Send queued and writeClientLoop has not written yet
 	// readDone is closed when readClientLoop returns (or if it never started); writeClientLoop waits on it after half-closing so incoming frames drain until the client's close frame or EOF arrives.
 	readDone chan struct{}
 	// writerDone is closed when writeClientLoop returns.
@@ -810,12 +812,13 @@ func (c *wsClientConn) shutdown(closePayload []byte, flushBy time.Time) {
 //
 // Send queues each client's frames in an outbox that a goroutine of the client's own writes out, so a client that reads slowly or not at all never blocks Send or delays the other clients (see OutboxLimits).
 type WebSocketServer struct {
-	ln       stdnet.Listener
-	lnOnce   sync.Once
-	lnErr    error // the listener's close error, set once by closeListener
-	serverID PeerID
-	origins  []string
-	ka       wsKeepAlive
+	ln             stdnet.Listener
+	lnOnce         sync.Once
+	lnErr          error // the listener's close error, set once by closeListener
+	serverID       PeerID
+	origins        []string
+	trustedProxies []netip.Prefix
+	ka             wsKeepAlive
 
 	mu           sync.Mutex
 	table        *sessionTable
@@ -906,16 +909,18 @@ func newWebSocketServer(ln stdnet.Listener, serverID PeerID, auth Auth, origins 
 	if serverID == 0 {
 		serverID = 1
 	}
+	trustedProxies, _ := parseTrustedProxies(auth.TrustedProxies)
 	s := &WebSocketServer{
-		ln:           ln,
-		serverID:     serverID,
-		origins:      origins,
-		ka:           ka,
-		table:        newSessionTable(auth, serverID, false),
-		channels:     auth.Channels,
-		compression:  auth.Compression,
-		writeTimeout: wsWriteTimeout,
-		changed:      make(chan struct{}, 1),
+		ln:             ln,
+		serverID:       serverID,
+		origins:        origins,
+		trustedProxies: trustedProxies,
+		ka:             ka,
+		table:          newSessionTable(auth, serverID, false),
+		channels:       auth.Channels,
+		compression:    auth.Compression,
+		writeTimeout:   wsWriteTimeout,
+		changed:        make(chan struct{}, 1),
 	}
 	go s.acceptLoop()
 	return s
@@ -1122,7 +1127,8 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 		return
 	}
 
-	client := &wsClientConn{conn: conn, br: br, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), readDone: make(chan struct{}), writerDone: make(chan struct{}), deflate: deflate, compression: compCfg}
+	remoteAddr := resolveForwardedAddr(addrPortFromNetAddr(conn.RemoteAddr()), s.trustedProxies, req.Header.Values("Forwarded"), req.Header.Values("X-Forwarded-For"))
+	client := &wsClientConn{conn: conn, br: br, remoteAddr: remoteAddr, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), readDone: make(chan struct{}), writerDone: make(chan struct{}), deflate: deflate, compression: compCfg}
 	defer client.out.close()
 	// Hold the client's write lock until the welcome is out, so no close frame from Kick or Close overtakes it once the session is visible. Send only queues frames, and the writer that writes them starts after the welcome.
 	client.writeMu.Lock()
@@ -1251,7 +1257,7 @@ func (s *WebSocketServer) admit(h hello, c *wsClientConn) ([]byte, bool) {
 		return encodeReject(h.nonce, RejectServerFull, reasonServerFull, 0, 0), false
 	}
 
-	account, code, reason, retryAfter, ok := s.table.verify(id, h)
+	account, code, reason, retryAfter, ok := s.table.verify(id, h, c.remoteAddr)
 
 	s.mu.Lock()
 	if !ok || s.closed || s.table.draining {
@@ -1613,6 +1619,26 @@ func (s *WebSocketServer) LinkStats(peer PeerID) (LinkStats, bool) {
 	return metrics.snapshot(), true
 }
 
+// RemoteAddr returns the canonical remote address and port of a connected client, or (netip.AddrPort{}, false) when peer is unknown, inside its grace period, still in Verify, or after Close.
+// When Auth.TrustedProxies matches the immediate TCP peer and the WebSocket upgrade request carried a valid Forwarded or X-Forwarded-For header, RemoteAddr returns the resolved forwarded client address (with port 0 if the header omits a port).
+func (s *WebSocketServer) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return netip.AddrPort{}, false
+	}
+	s.table.expire(s.table.now())
+	sess := s.table.sessions[peer]
+	if sess == nil || !sess.connected {
+		return netip.AddrPort{}, false
+	}
+	c, ok := sess.link.(*wsClientConn)
+	if !ok || !c.remoteAddr.IsValid() {
+		return netip.AddrPort{}, false
+	}
+	return c.remoteAddr, true
+}
+
 // SetOutboxLimits bounds the frames the server holds for each client before they are written (see OutboxLimits).
 func (s *WebSocketServer) SetOutboxLimits(l OutboxLimits) {
 	s.mu.Lock()
@@ -1732,3 +1758,5 @@ wait:
 func (s *WebSocketServer) relayWake() <-chan struct{} {
 	return s.changed
 }
+
+var _ AddrReporter = (*WebSocketServer)(nil)

@@ -15,6 +15,7 @@ import (
 	"io"
 	stdnet "net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -661,15 +662,16 @@ func (wt *WebTransportTransport) Close() error {
 }
 
 type wtClientConn struct {
-	id      PeerID
-	sess    *webtransport.Session
-	stream  *webtransport.Stream
-	metrics *wsLinkMetrics
-	writeMu sync.Mutex
-	closing atomic.Bool // set by WebTransportServer.Close and an outbox overflow
-	out     *outbox     // the reliable frames Send queued and writeClientLoop has not written yet
-	dgrams  *outbox     // the unreliable frames Send queued and writeDatagramLoop has not handed to QUIC yet
-	seqHigh uint32      // highest delivered ChannelUnreliableSequenced seq from this client (guarded by server.mu)
+	id         PeerID
+	sess       *webtransport.Session
+	stream     *webtransport.Stream
+	remoteAddr netip.AddrPort
+	metrics    *wsLinkMetrics
+	writeMu    sync.Mutex
+	closing    atomic.Bool // set by WebTransportServer.Close and an outbox overflow
+	out        *outbox     // the reliable frames Send queued and writeClientLoop has not written yet
+	dgrams     *outbox     // the unreliable frames Send queued and writeDatagramLoop has not handed to QUIC yet
+	seqHigh    uint32      // highest delivered ChannelUnreliableSequenced seq from this client (guarded by server.mu)
 	// dgramPrefix is the length of the session ID that HTTP/3 puts before each datagram, and dgramMax the largest frame Send last learned QUIC would take as one datagram, zero until it first checks.
 	dgramPrefix int
 	dgramMax    atomic.Int64
@@ -709,13 +711,14 @@ func (c *wtClientConn) learnDatagramLimit(tooLarge *quic.DatagramTooLargeError) 
 //
 // Send queues each client's reliable frames in an outbox that a goroutine of the client's own writes to its stream, and its unreliable datagrams in a second outbox that another goroutine hands to QUIC, so a client that stops reading the stream, or whose acknowledgements stop coming, never blocks Send or delays the other clients (see OutboxLimits).
 type WebTransportServer struct {
-	pc        stdnet.PacketConn
-	wtSrv     *webtransport.Server
-	serverID  PeerID
-	origins   []string
-	ka        wsKeepAlive
-	serveDone chan struct{}
-	closeCh   chan struct{}
+	pc             stdnet.PacketConn
+	wtSrv          *webtransport.Server
+	serverID       PeerID
+	origins        []string
+	trustedProxies []netip.Prefix
+	ka             wsKeepAlive
+	serveDone      chan struct{}
+	closeCh        chan struct{}
 
 	mu        sync.Mutex
 	table     *sessionTable
@@ -774,16 +777,18 @@ func listenWebTransportConn(pc stdnet.PacketConn, serverID PeerID, auth Auth, cf
 	}
 
 	ka := serverKeepAlive(auth)
+	trustedProxies, _ := parseTrustedProxies(auth.TrustedProxies)
 	s := &WebTransportServer{
-		pc:        pc,
-		serverID:  serverID,
-		origins:   origins,
-		ka:        ka,
-		serveDone: make(chan struct{}),
-		closeCh:   make(chan struct{}),
-		table:     newSessionTable(auth, serverID, false),
-		channels:  auth.Channels,
-		changed:   make(chan struct{}, 1),
+		pc:             pc,
+		serverID:       serverID,
+		origins:        origins,
+		trustedProxies: trustedProxies,
+		ka:             ka,
+		serveDone:      make(chan struct{}),
+		closeCh:        make(chan struct{}),
+		table:          newSessionTable(auth, serverID, false),
+		channels:       auth.Channels,
+		changed:        make(chan struct{}, 1),
 	}
 
 	h3Srv := &http3.Server{
@@ -814,7 +819,12 @@ func listenWebTransportConn(pc stdnet.PacketConn, serverID PeerID, auth Auth, cf
 		}
 		// HTTP/3 puts the session's ID, its CONNECT stream's ID divided by 4, before each datagram (RFC 9297); Upgrade has already taken the stream over.
 		prefix := quicvarint.Len(uint64(w.(http3.HTTPStreamer).HTTPStream().StreamID() / 4))
-		go s.handleSession(sess, prefix)
+		peerAddr := parseRemoteAddrPort(r.RemoteAddr)
+		if !peerAddr.IsValid() {
+			peerAddr = addrPortFromNetAddr(sess.RemoteAddr())
+		}
+		remoteAddr := resolveForwardedAddr(peerAddr, s.trustedProxies, r.Header.Values("Forwarded"), r.Header.Values("X-Forwarded-For"))
+		go s.handleSession(sess, prefix, remoteAddr)
 	})
 	s.wtSrv = wtSrv
 
@@ -830,7 +840,7 @@ func (s *WebTransportServer) Addr() stdnet.Addr {
 	return s.pc.LocalAddr()
 }
 
-func (s *WebTransportServer) handleSession(sess *webtransport.Session, dgramPrefix int) {
+func (s *WebTransportServer) handleSession(sess *webtransport.Session, dgramPrefix int, remoteAddr netip.AddrPort) {
 	hsCtx, cancel := context.WithTimeout(sess.Context(), wtHandshakeTimeout)
 	stream, err := sess.AcceptStream(hsCtx)
 	cancel()
@@ -858,7 +868,7 @@ func (s *WebTransportServer) handleSession(sess *webtransport.Session, dgramPref
 		return
 	}
 
-	client := &wtClientConn{sess: sess, stream: stream, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), dgrams: newOutbox(&s.outCounters), dgramPrefix: dgramPrefix}
+	client := &wtClientConn{sess: sess, stream: stream, remoteAddr: remoteAddr, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), dgrams: newOutbox(&s.outCounters), dgramPrefix: dgramPrefix}
 	defer client.out.close()
 	defer client.dgrams.close()
 	// Hold the client's write lock until the welcome is out. Send only queues frames, and the writers that write them start after the welcome, so no game packet overtakes it once the session is visible to Send.
@@ -1015,7 +1025,7 @@ func (s *WebTransportServer) admit(h hello, c *wtClientConn) ([]byte, bool) {
 		return encodeReject(h.nonce, RejectServerFull, reasonServerFull, 0, 0), false
 	}
 
-	account, code, reason, retryAfter, ok := s.table.verify(id, h)
+	account, code, reason, retryAfter, ok := s.table.verify(id, h, c.remoteAddr)
 
 	s.mu.Lock()
 	if !ok || s.closed || s.table.draining {
@@ -1313,6 +1323,26 @@ func (s *WebTransportServer) LinkStats(peer PeerID) (LinkStats, bool) {
 	return metrics.snapshot(), true
 }
 
+// RemoteAddr returns the canonical remote address and port of a connected client, or (netip.AddrPort{}, false) when peer is unknown, inside its grace period, still in Verify, or after Close.
+// When Auth.TrustedProxies matches the immediate peer and the HTTP/3 CONNECT upgrade request carried a valid Forwarded or X-Forwarded-For header, RemoteAddr returns the resolved forwarded client address (with port 0 if the header omits a port).
+func (s *WebTransportServer) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return netip.AddrPort{}, false
+	}
+	s.table.expire(s.table.now())
+	sess := s.table.sessions[peer]
+	if sess == nil || !sess.connected {
+		return netip.AddrPort{}, false
+	}
+	c, ok := sess.link.(*wtClientConn)
+	if !ok || !c.remoteAddr.IsValid() {
+		return netip.AddrPort{}, false
+	}
+	return c.remoteAddr, true
+}
+
 // Recv pops the next received packet from any connected client without blocking.
 func (s *WebTransportServer) Recv() (Packet, bool) {
 	s.mu.Lock()
@@ -1410,5 +1440,6 @@ var (
 	_ RelayServer   = (*WebTransportServer)(nil)
 	_ InboxReporter = (*WebTransportServer)(nil)
 	_ LinkReporter  = (*WebTransportServer)(nil)
+	_ AddrReporter  = (*WebTransportServer)(nil)
 	_ relayWaker    = (*WebTransportServer)(nil)
 )

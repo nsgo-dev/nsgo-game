@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,6 +73,8 @@ type Auth struct {
 	Compression CompressionConfig
 	// Congestion configures per-peer send-rate control, pacing, coalescing, and over-budget unreliable policy on UDPServer. Zero uses DefaultCongestionConfig (with MTU defaulting to Channels.mtu()).
 	Congestion CongestionConfig
+	// TrustedProxies lists reverse-proxy IP addresses or CIDR ranges (such as "127.0.0.1", "10.0.0.0/8", or "fc00::/7") whose Forwarded and X-Forwarded-For upgrade headers WebSocketServer and WebTransportServer trust when resolving a client's RemoteAddr. When empty (the default), forwarded headers are always ignored and the immediate socket peer address is used. When both headers are present, RFC 7239 Forwarded takes precedence over X-Forwarded-For, so proxies that only emit one should strip client-supplied values of the other. Invalid IPs, invalid CIDRs, or zoned IPv6 addresses make the server constructor return an error. Ignored by UDPServer.
+	TrustedProxies []string
 }
 
 // DialOptions is what a client presents in the connection handshake: its credential, the build string the server may gate on, an optional resume token, channel configuration, and optional compression configuration.
@@ -129,6 +132,9 @@ func validateAuth(auth Auth) error {
 		return fmt.Errorf("net: unknown Auth.DuplicateLogin policy %d", auth.DuplicateLogin)
 	}
 	if err := auth.Compression.Validate(); err != nil {
+		return err
+	}
+	if _, err := parseTrustedProxies(auth.TrustedProxies); err != nil {
 		return err
 	}
 	return nil
@@ -346,11 +352,13 @@ func (c RejectCode) String() string {
 	}
 }
 
-// Hello is the client's handshake as Auth.VerifyHello sees it: the ID the server is about to assign, the credential it presented and the build string it reported.
+// Hello is the client's handshake as Auth.VerifyHello sees it: the ID the server is about to assign, the credential it presented, the build string it reported, and the client's remote network address.
 type Hello struct {
 	Peer          PeerID
 	Token         []byte
 	ClientVersion string
+	// RemoteAddr is the client's canonical remote address and port (with IPv4-mapped IPv6 addresses unmapped to IPv4 and IPv6 zones stripped). On WebSocketServer and WebTransportServer, when the immediate peer matches Auth.TrustedProxies and the upgrade request carries a valid Forwarded or X-Forwarded-For header, RemoteAddr holds the resolved forwarded client address (with port 0 if the header omits a port); otherwise it holds the immediate socket peer address.
+	RemoteAddr netip.AddrPort
 }
 
 type hello struct {
@@ -883,7 +891,7 @@ func (t *sessionTable) welcomeFor(s *session, nonce [hsNonceSize]byte, resumed b
 }
 
 // verify runs the build gate, then Auth.Identify, Auth.VerifyHello or Auth.Verify, and reports the account (when Identify bound one) or the code and reason a rejection carries.
-func (t *sessionTable) verify(id PeerID, h hello) (account string, code RejectCode, reason string, retryAfter time.Duration, ok bool) {
+func (t *sessionTable) verify(id PeerID, h hello, remoteAddr netip.AddrPort) (account string, code RejectCode, reason string, retryAfter time.Duration, ok bool) {
 	if min := strings.TrimSpace(t.auth.MinClientVersion); min != "" {
 		if minV, ok := parseClientVersion(min); !ok {
 			// A server misconfiguration should not lock every client out; the gate stays off.
@@ -896,7 +904,7 @@ func (t *sessionTable) verify(id PeerID, h hello) (account string, code RejectCo
 	case t.auth.Identify != nil:
 		account, err = t.auth.Identify(id, h.token)
 	case t.auth.VerifyHello != nil:
-		err = t.auth.VerifyHello(Hello{Peer: id, Token: h.token, ClientVersion: h.clientVersion})
+		err = t.auth.VerifyHello(Hello{Peer: id, Token: h.token, ClientVersion: h.clientVersion, RemoteAddr: remoteAddr})
 	case t.auth.Verify != nil:
 		err = t.auth.Verify(id, h.token)
 	default:

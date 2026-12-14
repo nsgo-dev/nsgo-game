@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -185,6 +186,13 @@ func (c *captureTransport) LinkStats(peer PeerID) (LinkStats, bool) {
 		return lr.LinkStats(peer)
 	}
 	return LinkStats{}, false
+}
+
+func (c *captureTransport) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	if ar, ok := c.inner.(AddrReporter); ok {
+		return ar.RemoteAddr(peer)
+	}
+	return netip.AddrPort{}, false
 }
 
 func (c *captureTransport) defaultClock() func() time.Time {

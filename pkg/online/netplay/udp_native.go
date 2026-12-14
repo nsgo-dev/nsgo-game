@@ -405,6 +405,23 @@ func (u *UDPTransport) LinkStats(peer PeerID) (LinkStats, bool) {
 	}, true
 }
 
+// RemoteAddr returns the canonical remote address and port registered for peer, or (netip.AddrPort{}, false) when peer is unknown or the transport is closed.
+func (u *UDPTransport) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return netip.AddrPort{}, false
+	}
+	p := u.peers[peer]
+	if p == nil {
+		return netip.AddrPort{}, false
+	}
+	ap := addrPortFromNetAddr(p.addr)
+	return ap, ap.IsValid()
+}
+
+var _ AddrReporter = (*UDPTransport)(nil)
+
 // Recv pops the next received UDP packet without blocking.
 func (u *UDPTransport) Recv() (Packet, bool) {
 	u.mu.Lock()

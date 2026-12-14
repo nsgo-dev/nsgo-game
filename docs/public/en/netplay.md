@@ -315,10 +315,42 @@ if errors.As(err, &rejected) {
 }
 ```
 
-- `Auth.VerifyHello` takes precedence over `Auth.Verify` and sees the client's build in `Hello.ClientVersion`. Returning a `*RejectError` sets the code, reason and retry hint; any other error is reported as `RejectInvalidToken`.
+- `Auth.VerifyHello` takes precedence over `Auth.Verify` and sees the client's build in `Hello.ClientVersion` and canonical remote address in `Hello.RemoteAddr`. Returning a `*RejectError` sets the code, reason and retry hint; any other error is reported as `RejectInvalidToken`.
 - `Auth.MinClientVersion` is dotted numbers: a client that reports a lower one, no build or an unparsable one is refused with `RejectUpdateRequired`. A `MinClientVersion` that is not dotted numbers leaves the gate off rather than refusing everyone.
 - The codes are `RejectUnspecified`, `RejectServerFull`, `RejectMaintenance`, `RejectUpdateRequired`, `RejectBanned`, `RejectInvalidToken`, `RejectHandshakeVersion` and `RejectAlreadySignedIn`; `RejectError.RetryAfter` is zero when the server does not know.
 - A version-1 client cannot read a version-2 reject, so the server answers a version-1 hello with the old layout, which a client still reads as `RejectHandshakeVersion`. A version-1 server refuses a version-2 client, so both ends upgrade together.
+
+### Peer remote addresses and trusted proxies
+
+`WebSocketServer`, `UDPServer`, `WebTransportServer`, and `UDPTransport` implement `AddrReporter`, and `ListenServerTransport`, `Router`, `SubTransport`, and `NewCaptureTransport` forward it to their underlying transport:
+
+```go
+auth := netplay.Auth{
+	TrustedProxies: []string{"127.0.0.1", "10.0.0.0/8"},
+	VerifyHello: func(h netplay.Hello) error {
+		if rateLimited(h.RemoteAddr.Addr()) {
+			return &netplay.RejectError{
+				Code:       netplay.RejectBanned,
+				Reason:     "too many connections",
+				RetryAfter: 30 * time.Second,
+			}
+		}
+		return nil
+	},
+}
+srv, err := netplay.ListenWebSocket(":8080", 1, auth)
+if err == nil {
+	if addr, ok := srv.RemoteAddr(peer); ok {
+		log.Printf("peer %d connected from %s", peer, addr)
+	}
+}
+```
+
+- `RemoteAddr(peer)` returns the canonical `netip.AddrPort` (IPv4-mapped IPv6 addresses unmapped to IPv4, IPv6 zones stripped) of a connected peer, or `(netip.AddrPort{}, false)` for an unknown peer, a peer inside its grace period, a handshake still in `Verify`, the local in-process peer of `ListenHost`, or a closed server. When a client reconnects and resumes on a new socket, `RemoteAddr(peer)` reflects the new address.
+- `Hello.RemoteAddr` carries the same resolved address during `Auth.VerifyHello`, so a server can enforce per-IP join rate limits or IP bans before admitting a peer.
+- On `WebSocketServer` and `WebTransportServer`, forwarded HTTP headers (`Forwarded` per RFC 7239 and `X-Forwarded-For`) are **ignored by default**. Set `Auth.TrustedProxies` to the IP addresses or CIDR ranges of your reverse proxies to enable header resolution; invalid IPs, invalid CIDRs, or zoned IPv6 entries fail at server construction.
+- When the immediate socket peer matches `Auth.TrustedProxies`, the server walks the header right-to-left, skips hops inside `Auth.TrustedProxies`, and returns the rightmost untrusted client address (or the leftmost trusted hop if every hop is trusted). Malformed headers fail closed to the immediate socket peer, and entries without a client port yield `Port() == 0`. When both `Forwarded` and `X-Forwarded-For` are present, `Forwarded` takes precedence; configure reverse proxies that emit only one header to strip client-supplied values of the other.
+- `UDPServer` ignores `Auth.TrustedProxies` and always reports the authenticated UDP source address and port (after the stateless cookie check).
 
 ### One live session per account
 

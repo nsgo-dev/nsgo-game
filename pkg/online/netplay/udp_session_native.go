@@ -73,9 +73,10 @@ func (m *udpLinkMetrics) linkStats() LinkStats {
 
 // udpLink binds a UDP session to the address and directional AEAD ciphers established by its Noise NK handshake.
 type udpLink struct {
-	addr      stdnet.Addr
-	nonce     [hsNonceSize]byte
-	helloHash [sha256.Size]byte
+	addr       stdnet.Addr
+	remoteAddr netip.AddrPort
+	nonce      [hsNonceSize]byte
+	helloHash  [sha256.Size]byte
 	// cookieWindow is the window of the cookie the bound hello carried, body digests the hello's decrypted resume fields and token, and resumed is whether the welcome resumed the session. Together they let the same client's hello rebuilt for a newer cookie rebind the session instead of joining a second time.
 	cookieWindow int64
 	body         [sha256.Size]byte
@@ -529,7 +530,7 @@ func (s *UDPServer) admit(resp *noiseNKResponder, h hello, helloHash [sha256.Siz
 		return reply
 	}
 
-	account, code, reason, retryAfter, ok := s.table.verify(id, h)
+	account, code, reason, retryAfter, ok := s.table.verify(id, h, addrPortFromNetAddr(from))
 
 	s.mu.Lock()
 	if !ok || s.closed || s.table.draining {
@@ -587,6 +588,7 @@ func (s *UDPServer) bindLocked(resp *noiseNKResponder, sess *session, nonce [hsN
 	st.initPacer(s.congestion, s.channels)
 	sess.link = &udpLink{
 		addr:         from,
+		remoteAddr:   addrPortFromNetAddr(from),
 		nonce:        nonce,
 		helloHash:    helloHash,
 		cookieWindow: window,
@@ -948,6 +950,27 @@ func (s *UDPServer) LinkStats(peer PeerID) (LinkStats, bool) {
 	}
 	return st, true
 }
+
+// RemoteAddr returns the canonical remote address and port of a connected UDP client, or (netip.AddrPort{}, false) when peer is unknown, inside its grace period, still in Verify, or after Close.
+func (s *UDPServer) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return netip.AddrPort{}, false
+	}
+	s.table.expire(s.table.now())
+	sess := s.table.sessions[peer]
+	if sess == nil || !sess.connected {
+		return netip.AddrPort{}, false
+	}
+	link, ok := linkOf(sess)
+	if !ok || !link.remoteAddr.IsValid() {
+		return netip.AddrPort{}, false
+	}
+	return link.remoteAddr, true
+}
+
+var _ AddrReporter = (*UDPServer)(nil)
 
 // Recv pops the next authenticated and decrypted packet without blocking.
 func (s *UDPServer) Recv() (Packet, bool) {

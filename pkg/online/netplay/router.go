@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -145,6 +146,7 @@ type Router struct {
 var (
 	_ PeerEvents   = (*Router)(nil)
 	_ LinkReporter = (*Router)(nil)
+	_ AddrReporter = (*Router)(nil)
 )
 
 func defaultRouterClock(tx Transport) func() time.Time {
@@ -245,6 +247,17 @@ func (r *Router) LinkStats(peer PeerID) (LinkStats, bool) {
 		return lr.LinkStats(peer)
 	}
 	return LinkStats{}, false
+}
+
+// RemoteAddr forwards peer's remote address from the underlying transport when it implements AddrReporter.
+func (r *Router) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	if r == nil || r.tx == nil || r.closed.Load() {
+		return netip.AddrPort{}, false
+	}
+	if ar, ok := r.tx.(AddrReporter); ok {
+		return ar.RemoteAddr(peer)
+	}
+	return netip.AddrPort{}, false
 }
 
 func (r *Router) defaultClock() func() time.Time {
@@ -651,6 +664,7 @@ var (
 	_ Multicaster   = (*SubTransport)(nil)
 	_ InboxReporter = (*SubTransport)(nil)
 	_ LinkReporter  = (*SubTransport)(nil)
+	_ AddrReporter  = (*SubTransport)(nil)
 )
 
 // ID returns the MessageID bound to this SubTransport view.
@@ -727,6 +741,17 @@ func (s *SubTransport) LinkStats(peer PeerID) (LinkStats, bool) {
 		return LinkStats{}, false
 	}
 	return s.router.LinkStats(peer)
+}
+
+// RemoteAddr forwards peer's remote address from the router's underlying transport.
+func (s *SubTransport) RemoteAddr(peer PeerID) (netip.AddrPort, bool) {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || s.router == nil {
+		return netip.AddrPort{}, false
+	}
+	return s.router.RemoteAddr(peer)
 }
 
 func (s *SubTransport) defaultClock() func() time.Time {

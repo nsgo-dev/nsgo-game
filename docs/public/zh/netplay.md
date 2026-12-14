@@ -315,10 +315,42 @@ if errors.As(err, &rejected) {
 }
 ```
 
-- `Auth.VerifyHello` 优先于 `Auth.Verify`，并通过 `Hello.ClientVersion` 拿到客户端版本。返回 `*RejectError` 可指定错误码、原因和重试提示；其他错误一律按 `RejectInvalidToken` 上报。
+- `Auth.VerifyHello` 优先于 `Auth.Verify`，并通过 `Hello.ClientVersion` 拿到客户端版本、通过 `Hello.RemoteAddr` 拿到规范化的远端地址。返回 `*RejectError` 可指定错误码、原因和重试提示；其他错误一律按 `RejectInvalidToken` 上报。
 - `Auth.MinClientVersion` 是点分数字：更低、缺失或无法解析的版本会被 `RejectUpdateRequired` 拒绝。`MinClientVersion` 本身不是点分数字时关闭门禁，而不是拒绝所有人。
 - 错误码有 `RejectUnspecified`、`RejectServerFull`、`RejectMaintenance`、`RejectUpdateRequired`、`RejectBanned`、`RejectInvalidToken`、`RejectHandshakeVersion` 和 `RejectAlreadySignedIn`；服务器不知道等待时间时 `RejectError.RetryAfter` 为零。
 - 版本 1 客户端读不了版本 2 的拒绝，所以服务器对版本 1 的 hello 回旧布局的拒绝，客户端仍能读成 `RejectHandshakeVersion`；版本 1 服务器会拒绝版本 2 客户端，因此两端要一起升级。
+
+### 对等端远端地址与受信任代理
+
+`WebSocketServer`、`UDPServer`、`WebTransportServer` 与 `UDPTransport` 均实现 `AddrReporter`，`ListenServerTransport`、`Router`、`SubTransport` 与 `NewCaptureTransport` 会将其透传到底层传输层：
+
+```go
+auth := netplay.Auth{
+	TrustedProxies: []string{"127.0.0.1", "10.0.0.0/8"},
+	VerifyHello: func(h netplay.Hello) error {
+		if rateLimited(h.RemoteAddr.Addr()) {
+			return &netplay.RejectError{
+				Code:       netplay.RejectBanned,
+				Reason:     "too many connections",
+				RetryAfter: 30 * time.Second,
+			}
+		}
+		return nil
+	},
+}
+srv, err := netplay.ListenWebSocket(":8080", 1, auth)
+if err == nil {
+	if addr, ok := srv.RemoteAddr(peer); ok {
+		log.Printf("peer %d connected from %s", peer, addr)
+	}
+}
+```
+
+- `RemoteAddr(peer)` 返回已连接对等端规范化后的 `netip.AddrPort`（IPv4 映射的 IPv6 地址还原为 IPv4，去掉 IPv6 区域后缀）；对未知对等端、处于宽限期内的对等端、尚在 `Verify` 中的握手、`ListenHost` 的本地进程内玩家或已关闭的服务端返回 `(netip.AddrPort{}, false)`。客户端在新的套接字上重连并恢复会话后，`RemoteAddr(peer)` 会更新为新的地址。
+- `Hello.RemoteAddr` 在 `Auth.VerifyHello` 期间携带相同的解析结果，便于服务端在接纳连接前执行按 IP 的限流或封禁。
+- 在 `WebSocketServer` 与 `WebTransportServer` 上，转发 HTTP 请求头（RFC 7239 `Forwarded` 与 `X-Forwarded-For`）**默认被忽略**。将 `Auth.TrustedProxies` 设为反向代理的 IP 或 CIDR 前缀即可启用解析；非法 IP、非法 CIDR 或带区域后缀的 IPv6 条目会在构造服务端时报错。
+- 当直接相连的套接字对端命中 `Auth.TrustedProxies` 时，服务端按从右到左的顺序解析转发头，跳过位于 `Auth.TrustedProxies` 内的代理跳，返回最右侧不受信任的客户端地址（若所有跳都在受信任列表中，则返回最左侧的受信任跳）。格式非法的请求头会安全回退到直接套接字对端地址；未携带端口的条目返回 `Port() == 0`。同时存在 `Forwarded` 与 `X-Forwarded-For` 时，`Forwarded` 优先；只生成其中一种头的反向代理应剥离客户端自带的另一种头。
+- `UDPServer` 忽略 `Auth.TrustedProxies`，始终返回通过无状态 cookie 校验后的 UDP 源地址与端口。
 
 ### 单账号单一在线会话
 
