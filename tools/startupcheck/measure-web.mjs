@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import process from "node:process"
 
-import { launchChromium, loadPlaywright, serveBundle } from "./browser.mjs"
+import { WASM_FILE, launchChromium, loadPlaywright, serveBundle, wasmFileEncoding } from "./browser.mjs"
 
 const { chromium } = await loadPlaywright()
 
@@ -149,8 +149,9 @@ try {
   let wasmEncoding = ""
   let wasmTransferHeader = 0
   page.on("response", (res) => {
-    if (res.url().endsWith(".wasm")) {
-      wasmEncoding = res.headers()["content-encoding"] ?? ""
+    const fileEncoding = wasmFileEncoding(res.url())
+    if (fileEncoding !== null) {
+      wasmEncoding = fileEncoding || (res.headers()["content-encoding"] ?? "")
       const cl = Number(res.headers()["content-length"] ?? "0")
       if (Number.isFinite(cl) && cl > 0) {
         wasmTransferHeader = cl
@@ -174,16 +175,16 @@ try {
   const firstFrameMs = await probe.waitFirstFrame(page, timeoutMs)
   const firstPlayableMs = await probe.waitFirstPlayable(page, timeoutMs)
 
-  // Gather resource timing for the .wasm module.
-  const wasmStats = await page.evaluate(() => {
+  // Gather resource timing for the WebAssembly module, which the NSGo loader fetches as a precompressed copy when the browser can decompress it.
+  const wasmStats = await page.evaluate((pattern) => {
     const entries = performance.getEntriesByType("resource")
-    const wasm = entries.find((e) => e.name.endsWith(".wasm"))
+    const wasm = entries.find((e) => new RegExp(pattern).test(new URL(e.name).pathname))
     if (!wasm) return { responseEnd: 0, transferSize: 0 }
     return {
       responseEnd: wasm.responseEnd || 0,
       transferSize: wasm.transferSize || wasm.encodedBodySize || 0,
     }
-  })
+  }, WASM_FILE.source)
 
   // Confirm interactivity after recording timings so the check does not inflate measurements.
   await probe.verifyInteractive(page)

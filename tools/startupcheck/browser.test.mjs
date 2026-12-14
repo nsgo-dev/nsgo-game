@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-import { loadPlaywright, resolvePlaywrightEntry } from "./browser.mjs"
+import { loadPlaywright, resolvePlaywrightEntry, wasmFileEncoding } from "./browser.mjs"
 
 const tempDirs = []
 
@@ -64,5 +64,23 @@ describe("resolvePlaywrightEntry and loadPlaywright", () => {
     const binDir = path.join(root, "empty-bin")
     mkdirSync(binDir, { recursive: true })
     expect(resolvePlaywrightEntry(binDir)).toBeNull()
+  })
+})
+
+describe("wasmFileEncoding", () => {
+  test("reads the encoding from a precompressed module's suffix", () => {
+    expect(wasmFileEncoding("http://127.0.0.1:1234/app.3f9a.wasm.br")).toBe("br")
+    expect(wasmFileEncoding("http://127.0.0.1:1234/app.3f9a.wasm.gz?v=1")).toBe("gzip")
+    expect(wasmFileEncoding("http://127.0.0.1:1234/app.3f9a.wasm.gzip")).toBe("gzip")
+    expect(wasmFileEncoding("http://127.0.0.1:1234/app.3f9a.wasm.brotli")).toBe("br")
+  })
+
+  test("leaves a plain module's encoding to the response", () => {
+    expect(wasmFileEncoding("http://127.0.0.1:1234/app.wasm")).toBe("")
+  })
+
+  test("ignores other files", () => {
+    expect(wasmFileEncoding("http://127.0.0.1:1234/wasm_exec.js")).toBeNull()
+    expect(wasmFileEncoding("http://127.0.0.1:1234/app.wasm.br.map")).toBeNull()
   })
 })
