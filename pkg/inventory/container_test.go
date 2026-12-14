@@ -564,3 +564,106 @@ func TestSavePartContentAppliesCatalogOnLoad(t *testing.T) {
 		t.Fatalf("report = %+v, want %+v", reports[0].Changes, want)
 	}
 }
+
+func TestRestoreMigratedRejectsNonPositiveCount(t *testing.T) {
+	cat := parseContentCatalog(t)
+	bag := newBag(t, cat, 4)
+	fill(t, bag, stk("potion", 2))
+
+	cases := []struct {
+		name    string
+		st      inventory.ContainerState
+		wantErr error
+	}{
+		{
+			name:    "known item zero count",
+			st:      inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "potion", Count: 0}}},
+			wantErr: inventory.ErrInvalidCount,
+		},
+		{
+			name:    "known item negative count",
+			st:      inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "potion", Count: -3}}},
+			wantErr: inventory.ErrInvalidCount,
+		},
+		{
+			name:    "renamed item zero count",
+			st:      inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "rusty", Count: 0}}},
+			wantErr: inventory.ErrInvalidCount,
+		},
+		{
+			name:    "renamed item negative count",
+			st:      inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "rusty", Count: -1}}},
+			wantErr: inventory.ErrInvalidCount,
+		},
+		{
+			name:    "replaced retired item zero count",
+			st:      inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "torch", Count: 0}}},
+			wantErr: inventory.ErrInvalidCount,
+		},
+		{
+			name:    "unknown non-retired item zero count",
+			st:      inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "unknown", Count: 0}}},
+			wantErr: inventory.ErrUnknownItem,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("RestoreContent/"+tc.name, func(t *testing.T) {
+			if _, err := bag.RestoreContent(tc.st); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("RestoreContent(%+v) = %v, want %v", tc.st, err, tc.wantErr)
+			}
+			wantSlots(t, bag, stk("potion", 2), S{}, S{}, S{})
+		})
+		t.Run("RestoreMigrated/"+tc.name, func(t *testing.T) {
+			renamed := map[string]string{"rusty": "sword", "torch": "lantern"}
+			retired := map[string]struct{}{"map": {}}
+			if _, err := bag.RestoreMigrated(tc.st, renamed, retired); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("RestoreMigrated(%+v) = %v, want %v", tc.st, err, tc.wantErr)
+			}
+			wantSlots(t, bag, stk("potion", 2), S{}, S{}, S{})
+		})
+	}
+
+	// SavePartContent routes through prepareMigrated and must reject non-positive counts too.
+	called := false
+	staged := bag.SavePartContent(func(inventory.RestoreReport) { called = true }).(save.StagedPart)
+	raw, err := json.Marshal(inventory.ContainerState{Slots: []inventory.SlotState{{Slot: 0, Item: "potion", Count: 0}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := staged.PrepareLoad(raw); !errors.Is(err, inventory.ErrInvalidCount) {
+		t.Fatalf("SavePartContent.PrepareLoad(count=0) = %v, want ErrInvalidCount", err)
+	}
+	if called {
+		t.Fatal("SavePartContent callback ran on error")
+	}
+	wantSlots(t, bag, stk("potion", 2), S{}, S{}, S{})
+
+	// Retired items stay count-agnostic and are still dropped and reported.
+	retiredState := inventory.ContainerState{Slots: []inventory.SlotState{
+		{Slot: 0, Item: "map", Count: 0},
+		{Slot: 1, Item: "map", Count: -2},
+		{Slot: 2, Item: "potion", Count: 1},
+	}}
+	wantChanges := []inventory.RestoreChange{
+		{Slot: "0", From: "map", Count: 0},
+		{Slot: "1", From: "map", Count: -2},
+	}
+	report, err := bag.RestoreContent(retiredState)
+	if err != nil {
+		t.Fatalf("RestoreContent retired non-positive counts: %v", err)
+	}
+	wantSlots(t, bag, S{}, S{}, stk("potion", 1), S{})
+	if !reflect.DeepEqual(report.Changes, wantChanges) {
+		t.Fatalf("RestoreContent report = %+v, want %+v", report.Changes, wantChanges)
+	}
+
+	report, err = bag.RestoreMigrated(retiredState, nil, map[string]struct{}{"map": {}})
+	if err != nil {
+		t.Fatalf("RestoreMigrated retired non-positive counts: %v", err)
+	}
+	wantSlots(t, bag, S{}, S{}, stk("potion", 1), S{})
+	if !reflect.DeepEqual(report.Changes, wantChanges) {
+		t.Fatalf("RestoreMigrated report = %+v, want %+v", report.Changes, wantChanges)
+	}
+}

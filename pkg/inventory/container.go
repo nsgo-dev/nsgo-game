@@ -596,6 +596,9 @@ func (c *Container) prepareMigrated(st ContainerState, renamed map[string]string
 			migrated.Slots = append(migrated.Slots, SlotState{Slot: slot.Slot, Item: item, Count: slot.Count, Data: slot.Data.Clone()})
 			continue
 		}
+		if slot.Count < 1 {
+			return nil, RestoreReport{}, fmt.Errorf("%w: %d %q in slot %d (max stack %d)", ErrInvalidCount, slot.Count, item, slot.Slot, def.EffectiveMaxStack())
+		}
 		slotData := slot.Data.Clone()
 		if item != slot.Item {
 			slotData = filterMigratedData(item, def.Data, slotData)
