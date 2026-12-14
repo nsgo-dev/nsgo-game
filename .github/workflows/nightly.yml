@@ -5,8 +5,8 @@ name: Nightly
 # Pull requests run only ci.yml: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md.
 on:
   schedule:
-    # Every day at 02:00 Asia/Tokyo (UTC+09:00).
-    - cron: '0 17 * * *'
+    # Every day at 03:07 Asia/Tokyo (UTC+09:00), off the top of the hour, where GitHub delays scheduled runs the most.
+    - cron: '7 18 * * *'
   workflow_dispatch:
     inputs:
       base:
