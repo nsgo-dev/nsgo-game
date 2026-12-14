@@ -238,6 +238,8 @@ func TestAutosaveSnapshotBetweenTicksRace(t *testing.T) {
 		Scores map[string]int `json:"scores"`
 	}
 	world := &worldState{Scores: map[string]int{"ada": 0}}
+	// The deadline only guards against a hung Flush: each one writes and syncs a file, which on a loaded CI machine's network disk has taken over 2 seconds.
+	const flushTimeout = 30 * time.Second
 
 	dir := t.TempDir()
 	store := gameserver.FileStore(dir)
@@ -273,7 +275,7 @@ func TestAutosaveSnapshotBetweenTicksRace(t *testing.T) {
 			as.MarkDirty("world.json")
 		},
 		OnStop: func() {
-			flushCtx, flushCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			flushCtx, flushCancel := context.WithTimeout(context.Background(), flushTimeout)
 			defer flushCancel()
 			if err := as.Flush(flushCtx); err != nil {
 				t.Errorf("OnStop Flush: %v", err)
@@ -285,11 +287,17 @@ func TestAutosaveSnapshotBetweenTicksRace(t *testing.T) {
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- (&gameserver.Runner{Matches: []*gameserver.Match{m}}).Run(ctx) }()
+	// Stops the runner before the test returns on any path, a failed mid-run Flush included, and before t.TempDir is removed (cleanups run last in, first out): a writer still running after the test would report into a finished t and panic the whole test binary.
+	stop := sync.OnceValue(func() error {
+		cancel()
+		return <-runDone
+	})
+	t.Cleanup(func() { _ = stop() })
 
 	// Issue concurrent external Flushes while the match is actively ticking.
 	for range 3 {
 		time.Sleep(25 * time.Millisecond)
-		fctx, fcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		fctx, fcancel := context.WithTimeout(context.Background(), flushTimeout)
 		if err := as.Flush(fctx); err != nil {
 			fcancel()
 			t.Fatalf("mid-run Flush: %v", err)
@@ -297,8 +305,7 @@ func TestAutosaveSnapshotBetweenTicksRace(t *testing.T) {
 		fcancel()
 	}
 
-	cancel()
-	if err := <-runDone; err != nil {
+	if err := stop(); err != nil {
 		t.Fatalf("Runner.Run: %v", err)
 	}
 	if !flushedOnStop.Load() {
