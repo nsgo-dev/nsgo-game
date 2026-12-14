@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -216,4 +217,64 @@ func imageNRGBA(img image.Image) *image.NRGBA {
 		}
 	}
 	return out
+}
+
+func TestGLBGlassVolumeRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		thickness, distance float32
+		color               math3d.Vec3
+		mapped, diffuse     bool
+	}{
+		{"tinted", .4, 2, math3d.Vec3{X: .25, Y: .64, Z: 1}, false, false},
+		{"unbounded", .3, float32(math.Inf(1)), math3d.Vec3{X: 1, Y: 1, Z: 1}, true, false},
+		{"thin", 0, 3, math3d.Vec3{}, true, false},
+		{"combined", .6, 1.2, math3d.Vec3{X: .2, Y: .5, Z: .7}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := gltf.Load(crateGLB(t), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range doc.Materials {
+				m := &doc.Materials[i]
+				m.Transmission = &gltf.Transmission{Factor: 1}
+				m.Volume = &gltf.Volume{ThicknessFactor: tc.thickness, AttenuationDistance: tc.distance, AttenuationColor: tc.color}
+				if tc.mapped {
+					m.Volume.ThicknessTexture = &gltf.TextureRef{TextureIndex: 0}
+				}
+				if tc.diffuse {
+					m.DiffuseTransmission = &gltf.DiffuseTransmission{Factor: .4, ColorFactor: math3d.Vec3{X: 1, Y: 1, Z: 1}}
+				}
+			}
+			scene := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "glass", Model: "glass.glb"}}}}}
+			for pass := range 2 {
+				built, err := scenemodel.Build(scene, scene3d.NewScene().Root(), &mapModelResolver{models: map[string]*gltf.Document{"glass.glb": doc}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				mat := built.Drawables[0].Parts[0].Material
+				if (mat.Subsurface.Amount > 0) != tc.diffuse || tc.diffuse && mat.Subsurface.Radius != tc.distance {
+					t.Fatalf("unexpected scattering %+v", mat.Subsurface)
+				}
+				data := exportBytes(t, built, scenemodel.ExportOptions{})
+				doc, err = gltf.Load(data, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(doc.Materials) == 0 || !slices.Contains(doc.ExtensionsUsed, "KHR_materials_volume") {
+					t.Fatalf("pass %d: lost volume", pass)
+				}
+				for _, m := range doc.Materials {
+					v := m.Volume
+					if v == nil || v.ThicknessFactor != tc.thickness || v.AttenuationColor != tc.color || v.AttenuationDistance != tc.distance || (v.ThicknessTexture != nil) != tc.mapped {
+						t.Fatalf("pass %d: wrong volume %+v", pass, v)
+					}
+					if m.Transmission == nil || m.Transmission.Factor != 1 || (m.DiffuseTransmission != nil) != tc.diffuse {
+						t.Fatalf("pass %d: transmission changed", pass)
+					}
+				}
+			}
+		})
+	}
 }

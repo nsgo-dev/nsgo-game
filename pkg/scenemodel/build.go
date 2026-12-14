@@ -246,8 +246,17 @@ type Material struct {
 	SheenColorTexture, SheenRoughnessTexture *Texture
 	// SubsurfaceTexture is glTF's diffuseTransmissionTexture, a linear image whose alpha multiplies Subsurface.Amount, and SubsurfaceColorTexture its diffuseTransmissionColorTexture, an sRGB image whose RGB multiplies Subsurface.Color; each is nil for none. Renderer and the path tracer sample them where they shade Subsurface.
 	SubsurfaceTexture, SubsurfaceColorTexture *Texture
-	// ThicknessTexture is KHR_materials_volume's thicknessTexture, a linear image whose green channel scales the thickness of a solid Subsurface (Radius above 0), or nil for none: where it is 0 the surface shades as a thin one, as glTF reads a zero thickness.
+	// Volume preserves glTF volume optics independently of the diffuse scattering approximation. The zero value means no explicit volume.
+	Volume MaterialVolume
+	// ThicknessTexture is the linear green-channel multiplier for volume thickness and solid subsurface shading.
 	ThicknessTexture *Texture
+}
+
+// MaterialVolume carries KHR_materials_volume parameters in their original units.
+type MaterialVolume struct {
+	ThicknessFactor     float32     // Mesh units, zero for a thin surface.
+	AttenuationDistance float32     // World units, +Inf for the unbounded glTF default.
+	AttenuationColor    math3d.Vec3 // Linear RGB after one attenuation distance.
 }
 
 // ColorChannel names one channel of an RGBA color or texel.
@@ -2771,14 +2780,17 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			if err := lobeTexture(dt.ColorTexture, &m.SubsurfaceColorTexture, "diffuse transmission color texture"); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
-			// A volume with thickness is a solid whose light travels attenuationDistance, or its thickness when that is the spec's unbounded default; without one the surface is thin.
-			if v := gm.Volume; v != nil && v.ThicknessFactor > 0 {
+		}
+		if v := gm.Volume; v != nil {
+			m.Volume = MaterialVolume{ThicknessFactor: v.ThicknessFactor, AttenuationDistance: v.AttenuationDistance, AttenuationColor: v.AttenuationColor}
+			if err := lobeTexture(v.ThicknessTexture, &m.ThicknessTexture, "thickness texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			// Diffuse shading needs one radius. Keep its approximation separate from the original optics.
+			if gm.DiffuseTransmission != nil && v.ThicknessFactor > 0 {
 				m.Subsurface.Radius = v.ThicknessFactor
 				if !math.IsInf(float64(v.AttenuationDistance), 1) {
 					m.Subsurface.Radius = v.AttenuationDistance
-				}
-				if err := lobeTexture(v.ThicknessTexture, &m.ThicknessTexture, "thickness texture"); err != nil {
-					return Material{}, 0, materialKey{}, err
 				}
 			}
 		}

@@ -252,7 +252,7 @@ Both decoders charge their output and working memory to the same per-load budget
 - **`KHR_materials_transmission`**: populates `Material.Transmission` (`*Transmission`) with `Factor` and `Texture` (including `TexCoord` and `KHR_texture_transform`), rejecting out-of-range factors or invalid texture references at load time.
 - **`KHR_materials_sheen`**: populates `Material.Sheen` (`*Sheen`) with `ColorFactor`, `RoughnessFactor`, `ColorTexture` and `RoughnessTexture`.
 - **`KHR_materials_diffuse_transmission`**: populates `Material.DiffuseTransmission` (`*DiffuseTransmission`) with `Factor`, `ColorFactor` (white by default), `Texture` and `ColorTexture`.
-- **`KHR_materials_volume`**: populates `Material.Volume` (`*Volume`) with `ThicknessFactor`, `ThicknessTexture`, `AttenuationDistance` (`+Inf` by default) and `AttenuationColor`.
+- **`KHR_materials_volume`**: populates `Material.Volume` (`*Volume`) with `ThicknessFactor`, `ThicknessTexture`, `AttenuationDistance` (`+Inf` by default) and `AttenuationColor`. The built scene keeps the factors in `scenemodel.Material.Volume` and the map in `ThicknessTexture`. GLB export preserves these independently of diffuse transmission.
 - **`KHR_materials_pbrSpecularGlossiness`** (archived, common in pre-2021 exports): a material without `pbrMetallicRoughness` is converted to metallic-roughness at load time with the Babylon.js approximation: `diffuseTexture` becomes `BaseColorTexture`, roughness is `1 - glossiness`, and metallic and base colour are solved from the diffuse and specular colours. A `specularGlossinessTexture` contributes its average specular and glossiness to those factors rather than a texture. `Material.ConvertedFrom` names the extension so tools can report the conversion.
 
 ## Baked lightmaps

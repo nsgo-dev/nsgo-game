@@ -252,7 +252,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 - **`KHR_materials_transmission`**：解析到 `Material.Transmission`（`*Transmission`），包含 `Factor` 与 `Texture`（完整支持 `TexCoord` 与 `KHR_texture_transform`），加载时拒绝越界因子或无效贴图引用。
 - **`KHR_materials_sheen`**：解析到 `Material.Sheen`（`*Sheen`），包含 `ColorFactor`、`RoughnessFactor`、`ColorTexture` 与 `RoughnessTexture`。
 - **`KHR_materials_diffuse_transmission`**：解析到 `Material.DiffuseTransmission`（`*DiffuseTransmission`），包含 `Factor`、`ColorFactor`（默认白色）、`Texture` 与 `ColorTexture`。
-- **`KHR_materials_volume`**：解析到 `Material.Volume`（`*Volume`），包含 `ThicknessFactor`、`ThicknessTexture`、`AttenuationDistance`（默认 `+Inf`）与 `AttenuationColor`。
+- **`KHR_materials_volume`**：解析到 `Material.Volume`（`*Volume`），包含 `ThicknessFactor`、`ThicknessTexture`、`AttenuationDistance`（默认 `+Inf`）与 `AttenuationColor`。构建场景时，体积参数保存在 `scenemodel.Material.Volume`，贴图保存在 `ThicknessTexture`。即使没有漫透射，导出 GLB 时也会保留这些数据。
 - **`KHR_materials_pbrSpecularGlossiness`**（已归档，常见于 2021 年以前导出的模型）：没有 `pbrMetallicRoughness` 的材质在加载时按 Babylon.js 的近似转换为金属度-粗糙度：`diffuseTexture` 成为 `BaseColorTexture`，粗糙度为 `1 - glossiness`，金属度与基础色由漫反射色和镜面色求解。`specularGlossinessTexture` 以其平均镜面色和光泽度计入这些因子，而不是作为贴图使用。`Material.ConvertedFrom` 记录该扩展名，供工具报告这次转换。
 
 ## 烘焙光照贴图
