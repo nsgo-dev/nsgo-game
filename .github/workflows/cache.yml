@@ -74,7 +74,7 @@ jobs:
           set -euo pipefail
           hit=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$KEY&per_page=100" \
-            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0')
+            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0' | tr -d '\r')
           echo "hit=$hit" >> "$GITHUB_OUTPUT"
           if [ "$hit" = true ]; then
             echo "::notice::Go cache $KEY already exists; skipping rebuild."
@@ -103,14 +103,14 @@ jobs:
           go tool nsgo test -run '^$' ./template/rts2d/template -- -exec true
       - name: Save the Go caches
         id: save
-        if: ${{ !cancelled() && steps.check-cache.outputs.hit != 'true' }}
+        if: steps.check-cache.outputs.hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go.outputs.path }}
           key: ${{ steps.go.outputs.key }}
       # Every Go cache on main of this kind of runner but the one just saved: older days, older go.sum files and Go versions, and the hosted Linux caches of Test (Linux) and Check and examples (Linux) that ci.yml saved before this workflow.
       - name: Delete main's older Go caches
-        if: ${{ !cancelled() && steps.save.outcome == 'success' }}
+        if: steps.save.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PREFIX: ${{ steps.go.outputs.runner-prefix }}
@@ -120,14 +120,14 @@ jobs:
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches"
           curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$api?ref=$GITHUB_REF&key=$PREFIX&per_page=100" \
-            | jq -r --arg keep "$KEEP" '.actions_caches[] | select(.key != $keep) | "\(.id) \(.key)"' \
+            | jq -r --arg keep "$KEEP" '.actions_caches[] | select(.key != $keep) | "\(.id) \(.key)"' | tr -d '\r' \
             | while read -r id key; do
                 echo "Deleting $key"
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
               done
       # actions/setup-go's own caches, keyed setup-go-<os>-<arch>-..., which the workflows saved before they switched to cache: false or this repository's setup-go action. No workflow saves one now, so any left on main only takes room from the caches above.
       - name: Delete main's leftover setup-go caches
-        if: ${{ !cancelled() && matrix.job == 'scope' }}
+        if: matrix.job == 'scope'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -135,7 +135,7 @@ jobs:
           api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches"
           curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$api?ref=$GITHUB_REF&key=setup-go-&per_page=100" \
-            | jq -r '.actions_caches[] | "\(.id) \(.key)"' \
+            | jq -r '.actions_caches[] | "\(.id) \(.key)"' | tr -d '\r' \
             | while read -r id key; do
                 echo "Deleting $key"
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
@@ -171,7 +171,7 @@ jobs:
           set -euo pipefail
           hit=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$KEY&per_page=100" \
-            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0')
+            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0' | tr -d '\r')
           echo "hit=$hit" >> "$GITHUB_OUTPUT"
           if [ "$hit" = true ]; then
             echo "::notice::Go cache $KEY already exists; skipping rebuild."
@@ -190,13 +190,13 @@ jobs:
           done
       - name: Save the Go caches
         id: save
-        if: ${{ !cancelled() && steps.check-cache.outputs.hit != 'true' }}
+        if: steps.check-cache.outputs.hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go.outputs.path }}
           key: ${{ steps.go.outputs.key }}
       - name: Delete main's older Cirun Go caches
-        if: ${{ !cancelled() && steps.save.outcome == 'success' }}
+        if: steps.save.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PREFIX: ${{ steps.go.outputs.runner-prefix }}
