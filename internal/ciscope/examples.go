@@ -161,8 +161,8 @@ func exampleModules() ([]string, error) {
 	return names, nil
 }
 
-// loadLayout reads the repository's Go and go.mod directories at mergeBase and HEAD, and lists every example's packages, with their tests, and exampleExtraRoots with go list from the root of the go.work workspace for every target in depTargets.
-func loadLayout(mergeBase string, names []string) (layout, error) {
+// loadDirs returns a layout holding the repository's directories with Go files and with a go.mod at mergeBase and HEAD, and no deps yet.
+func loadDirs(mergeBase string) (layout, error) {
 	l := layout{goDirs: map[string]bool{}, modDirs: map[string]bool{}, deps: map[string]map[string]bool{}}
 	for _, rev := range []string{mergeBase, "HEAD"} {
 		out, err := git("ls-tree", "-r", "--name-only", "-z", rev)
@@ -177,6 +177,15 @@ func loadLayout(mergeBase string, names []string) (layout, error) {
 				l.modDirs[path.Dir(f)] = true
 			}
 		}
+	}
+	return l, nil
+}
+
+// loadLayout reads the repository's Go and go.mod directories at mergeBase and HEAD, and lists every example's packages, with their tests, and exampleExtraRoots with go list from the root of the go.work workspace for every target in depTargets.
+func loadLayout(mergeBase string, names []string) (layout, error) {
+	l, err := loadDirs(mergeBase)
+	if err != nil {
+		return layout{}, err
 	}
 	root, err := os.Getwd()
 	if err != nil {

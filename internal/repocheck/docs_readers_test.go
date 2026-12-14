@@ -36,6 +36,7 @@ var docsReaders = map[string][]string{
 var docsNonReaders = map[string]string{
 	"examples/starburst/postfx_test.go":             "writes before/after Starburst postfx.Over screenshots under docs/screenshots/postfx-over-starburst when UPDATE_POSTFX_SCREENSHOTS=1, never reads repository documentation",
 	"internal/ciscope/main_test.go":                 "classifies docs/ paths given as fixtures or written to a temporary repository",
+	"internal/ciscope/windows_test.go":              "classifies docs/ and .agents/notes/ paths given as fixtures",
 	"internal/formattest/formattest_test.go":        "reads only formattest.DocPages, which internal/ciscope classifies as full (TestFormatReferencePagesAreFull), and fixture pages",
 	"internal/gamecli/credits_test.go":              "writes a docs folder in a temporary directory",
 	"internal/pkgscan/unpack_test.go":               "a docs/ path inside a package archive it builds",

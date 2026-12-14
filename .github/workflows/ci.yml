@@ -1,6 +1,6 @@
 name: CI
 
-# The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests, a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
+# The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests (on a pull request only the packages the change can affect on Windows), a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
 # The organization's twenty concurrent jobs (five on macOS) are shared by every repository, so a job here is a whole system's work rather than one check: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md. On pull requests and pushes, the repository variable NSGO_LINUX_RUNNER (cirun-linux) moves Test (Linux) and Check and examples (Linux) to GCP Spot VMs defined in nsgo-dev/.cirun, outside those twenty; the run ID suffix ties each VM to its job, and fork pull requests get no repository variables and keep the hosted runner. Manual runs and nightly.yml's call (whose event is the schedule or its manual dispatch) stay on the hosted runner, as the nightly fan-out would start many VMs at once. Classify change scope does seconds of work, so it stays on the hosted runner rather than wait for a VM to boot.
 on:
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 jobs:
-  # Classifies the change once (internal/ciscope): a pull request against its base, a push against the commit main was at before it, and any other run (a manual run, the nightly run) as full with every example. A documentation-only change runs only Test (Linux), in its light lane; the examples list selects the example modules the change can affect.
+  # Classifies the change once (internal/ciscope): a pull request against its base, a push against the commit main was at before it, and any other run (a manual run, the nightly run) as full with every example. A documentation-only change runs only Test (Linux), in its light lane; the examples list selects the example modules the change can affect, and windows and windows_tools the packages Test (Windows) tests.
   scope:
     name: Classify change scope
     runs-on: ubuntu-24.04
@@ -27,6 +27,8 @@ jobs:
     outputs:
       full: ${{ steps.scope.outputs.full }}
       examples: ${{ steps.scope.outputs.examples }}
+      windows: ${{ steps.scope.outputs.windows }}
+      windows_tools: ${{ steps.scope.outputs.windows_tools }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,12 +41,12 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: scope
-      - name: Classify changed files and select examples
+      - name: Classify changed files and select examples and Windows packages
         id: scope
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
-        run: go run ./internal/ciscope -examples
+        run: go run ./internal/ciscope -examples -windows
       - name: Save the Go caches
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -558,7 +560,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: windows-2025
-    # Windows runs the suite several times more slowly than Linux, mostly in internal/gamecli and pkg/editor, whose tests run one at a time.
+    # Windows runs the suite several times more slowly than Linux, mostly in internal/gamecli and pkg/editor, whose tests run one at a time, and in pkg/scenemodel, whose hardware test compiles every shader variant on Direct3D. Test (Linux) runs both modules' whole suites on every change, so a pull request tests here only the packages scope selects (internal/ciscope/windows.go): those whose tests load a changed Go file that can behave differently on Windows (built for only one of Windows and Linux, or importing the file system, processes, the runtime, sockets or NSGo's GPU and system packages), or everything when the toolchain, a dependency, this workflow, an action or the classifier changes. Pushes to main, manual runs and the nightly run test every package.
     timeout-minutes: 120
     defaults:
       run:
@@ -579,14 +581,25 @@ jobs:
         with:
           job: windows
       - name: Test
+        if: needs.scope.outputs.windows != '[]'
         env:
           GAME_CHECK_ISSUE_LINKS: "1"
           GITHUB_TOKEN: ${{ github.token }}
-        run: go tool nsgo test ./... -- -timeout=60m
+          PACKAGES: ${{ needs.scope.outputs.windows }}
+        run: |
+          set -euo pipefail
+          mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
+          echo "Testing ${#packages[@]} pattern(s): ${packages[*]}"
+          go tool nsgo test "${packages[@]}" -- -timeout=60m
       - name: Test the tools module
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.scope.outputs.windows_tools != '[]' }}
         working-directory: tools
-        run: go tool nsgo test ./...
+        env:
+          PACKAGES: ${{ needs.scope.outputs.windows_tools }}
+        run: |
+          set -euo pipefail
+          mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
+          go tool nsgo test "${packages[@]}"
       # A template's .gitattributes keeps canonical YAML files on LF when a Windows teammate clones a project created with game new under Git for Windows' default core.autocrlf=true, so the template is committed into a fresh repository and cloned that way.
       - name: Test a template cloned with core.autocrlf=true
         if: ${{ !cancelled() }}

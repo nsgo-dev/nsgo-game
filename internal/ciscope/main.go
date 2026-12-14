@@ -1,4 +1,4 @@
-// Command ciscope classifies what a pull request, or a push to main, changed so the CI workflow can skip the jobs and steps a change cannot affect. It writes full and docs to GITHUB_OUTPUT, and with -examples also examples, the example modules the change can affect (examples.go); anything it cannot classify, including a diff it cannot compute, a push with no previous commit and every other event (a manual run, the nightly run), is full with every example selected.
+// Command ciscope classifies what a pull request, or a push to main, changed so the CI workflow can skip the jobs and steps a change cannot affect. It writes full and docs to GITHUB_OUTPUT, with -examples also examples, the example modules the change can affect (examples.go), and with -windows also windows and windows_tools, the packages Test (Windows) tests (windows.go); anything it cannot classify, including a diff it cannot compute, a push with no previous commit and every other event (a manual run, the nightly run), is full with every example selected.
 package main
 
 import (
@@ -205,6 +205,7 @@ func diffBase(event, base string) (string, string) {
 
 func main() {
 	withExamples := flag.Bool("examples", false, "also write examples, the JSON list of the example modules under examples/ that the change can affect (every one when the change cannot be diffed)")
+	withWindows := flag.Bool("windows", false, "also write windows and windows_tools, the JSON lists of the root and tools modules' package patterns Test (Windows) tests: for a pull request the packages the change can affect on Windows, for every other run (a push, a manual run, the nightly run) or a change that cannot be diffed every package")
 	flag.Parse()
 	r := Result{Full: true}
 	var mergeBase string
@@ -240,6 +241,28 @@ func main() {
 			os.Exit(1)
 		}
 		lines += "examples=" + string(list) + "\n"
+	}
+	if *withWindows {
+		w := windowsAll
+		if diffed && os.Getenv("GITHUB_EVENT_NAME") == "pull_request" {
+			s, err := selectWindows(paths, func() (windowsLayout, error) { return loadWindowsLayout(mergeBase) })
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "ciscope: %v; testing every package on Windows\n", err)
+			} else {
+				w = s
+			}
+		}
+		root, err := json.Marshal(w.Root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		tools, err := json.Marshal(w.Tools)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		lines += "windows=" + string(root) + "\nwindows_tools=" + string(tools) + "\n"
 	}
 	fmt.Print(lines)
 	if out := os.Getenv("GITHUB_OUTPUT"); out != "" {
