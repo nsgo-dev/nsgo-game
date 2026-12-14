@@ -32,4 +32,10 @@ func TestParseLoadErrors(t *testing.T) {
 			t.Errorf("errors.Is(err, ErrUnknownStat) = false (err: %v)", err)
 		}
 	})
+
+	t.Run("unknown stacking atLimit locates field", func(t *testing.T) {
+		data := []byte("version: 2\nstats:\n  - name: hp\n    base: 100\neffects:\n  - name: buff\n    kind: timed\n    steps: 10\n    stacking:\n      limit: 2\n      atLimit: overwrite\n    modifiers:\n      - stat: hp\n        op: add\n        value: 10\n")
+		_, err := stats.Parse(data)
+		loaderrtest.ExpectField(t, err, "", data, "effects[0].stacking.atLimit")
+	})
 }

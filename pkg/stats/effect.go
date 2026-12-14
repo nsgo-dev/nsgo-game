@@ -34,6 +34,8 @@ const (
 	EventEffectExpired
 	// EventEffectRefused is sent when an effect application is refused by immunity, require, stack limit or chance.
 	EventEffectRefused
+	// EventEffectRefreshed is sent when reapplying an effect at Stacking.Limit updates an existing instance under AtLimitReapply without adding a stack.
+	EventEffectRefreshed
 )
 
 var effectEventNames = [...]string{
@@ -45,6 +47,7 @@ var effectEventNames = [...]string{
 	"resumed",
 	"expired",
 	"refused",
+	"refreshed",
 }
 
 // String returns a short lower-case name for k.
@@ -511,28 +514,38 @@ func (s *Sheet) applyValidatedNoFlush(targets []*stat, source string, e Effect) 
 
 	// 3. Stacking check (before chance, so overflow draws no random number).
 	var mergeTarget *effectInstance
+	var refreshTarget *effectInstance
 	if !isInstant && eff.Stacking != nil {
 		limit := eff.Stacking.Limit
 		bySource := eff.Stacking.EffectiveBy() == StackBySource
 		reapply := eff.Stacking.EffectiveOnReapply()
+		atLimit := eff.Stacking.EffectiveAtLimit()
 		if reapply == ReapplySeparate {
 			count := 0
+			var least *effectInstance
 			for _, inst := range s.effects {
 				if inst.effect.Name == eff.Name && (!bySource || inst.source == source) {
 					count++
+					if least == nil || inst.remaining < least.remaining {
+						least = inst
+					}
 				}
 			}
 			if count >= limit {
-				s.emitEffect(EffectEvent{
-					Kind:   EventEffectRefused,
-					Effect: eff.Name,
-					Source: source,
-					Step:   s.steps,
-					Reason: RefuseStackLimit,
-					Cue:    eff.Cue,
-					Tags:   incomingTags,
-				})
-				return 0, nil
+				if atLimit == AtLimitReapply {
+					refreshTarget = least
+				} else {
+					s.emitEffect(EffectEvent{
+						Kind:   EventEffectRefused,
+						Effect: eff.Name,
+						Source: source,
+						Step:   s.steps,
+						Reason: RefuseStackLimit,
+						Cue:    eff.Cue,
+						Tags:   incomingTags,
+					})
+					return 0, nil
+				}
 			}
 		} else {
 			for _, inst := range s.effects {
@@ -542,16 +555,21 @@ func (s *Sheet) applyValidatedNoFlush(targets []*stat, source string, e Effect) 
 				}
 			}
 			if mergeTarget != nil && mergeTarget.stacks >= limit {
-				s.emitEffect(EffectEvent{
-					Kind:   EventEffectRefused,
-					Effect: eff.Name,
-					Source: source,
-					Step:   s.steps,
-					Reason: RefuseStackLimit,
-					Cue:    eff.Cue,
-					Tags:   incomingTags,
-				})
-				return 0, nil
+				if atLimit == AtLimitReapply {
+					refreshTarget = mergeTarget
+					mergeTarget = nil
+				} else {
+					s.emitEffect(EffectEvent{
+						Kind:   EventEffectRefused,
+						Effect: eff.Name,
+						Source: source,
+						Step:   s.steps,
+						Reason: RefuseStackLimit,
+						Cue:    eff.Cue,
+						Tags:   incomingTags,
+					})
+					return 0, nil
+				}
 			}
 		}
 	}
@@ -610,23 +628,34 @@ func (s *Sheet) applyValidatedNoFlush(targets []*stat, source string, e Effect) 
 		return handle, nil
 	}
 
-	// 5b. Merge into existing stacked instance.
-	if mergeTarget != nil {
-		mergeTarget.stacks++
+	// 5b. Refresh existing instance at stack limit without adding a stack or recomputing stats.
+	if refreshTarget != nil {
+		applyStackDuration(refreshTarget, eff, kind)
 		if kind == EffectTimed {
-			switch eff.Stacking.EffectiveOnReapply() {
-			case ReapplyRefresh:
-				mergeTarget.remaining = eff.Steps
-			case ReapplyExtend:
-				if mergeTarget.remaining > math.MaxInt-eff.Steps {
-					mergeTarget.remaining = math.MaxInt
-				} else {
-					mergeTarget.remaining += eff.Steps
-				}
-			case ReapplyKeep:
-				// leave remaining unchanged
+			for _, e := range refreshTarget.entries {
+				e.remaining = refreshTarget.remaining
 			}
 		}
+		if eff.Period > 0 && !refreshTarget.suppressed && eff.Stacking.EffectivePeriod() == PeriodReset {
+			refreshTarget.periodLeft = eff.Period
+		}
+		s.emitEffect(EffectEvent{
+			Kind:   EventEffectRefreshed,
+			Handle: refreshTarget.handle,
+			Effect: refreshTarget.effect.Name,
+			Source: source,
+			Step:   s.steps,
+			Stacks: refreshTarget.stacks,
+			Cue:    refreshTarget.effect.Cue,
+			Tags:   refreshTarget.tags,
+		})
+		return refreshTarget.handle, nil
+	}
+
+	// 5c. Merge into existing stacked instance.
+	if mergeTarget != nil {
+		mergeTarget.stacks++
+		applyStackDuration(mergeTarget, eff, kind)
 		if eff.Period > 0 && !mergeTarget.suppressed && eff.Stacking.EffectivePeriod() == PeriodReset {
 			mergeTarget.periodLeft = eff.Period
 		}
@@ -646,7 +675,7 @@ func (s *Sheet) applyValidatedNoFlush(targets []*stat, source string, e Effect) 
 		return mergeTarget.handle, nil
 	}
 
-	// 5c. Create new active timed or infinite instance.
+	// 5d. Create new active timed or infinite instance.
 	s.nextHandle++
 	handle := s.nextHandle
 	inst := &effectInstance{
@@ -934,6 +963,9 @@ func (s *Sheet) checkRuntimeEffect(e Effect) ([]*stat, error) {
 		if e.Stacking.OnReapply != "" && !e.Stacking.OnReapply.Valid() {
 			return nil, fmt.Errorf("stats: effect %q: unknown stacking.onReapply %q", e.Name, e.Stacking.OnReapply)
 		}
+		if e.Stacking.AtLimit != "" && !e.Stacking.AtLimit.Valid() {
+			return nil, fmt.Errorf("stats: effect %q: unknown stacking.atLimit %q", e.Name, e.Stacking.AtLimit)
+		}
 		if e.Stacking.Period != "" && !e.Stacking.Period.Valid() {
 			return nil, fmt.Errorf("stats: effect %q: unknown stacking.period %q", e.Name, e.Stacking.Period)
 		}
@@ -957,6 +989,24 @@ func (s *Sheet) checkRuntimeEffect(e Effect) ([]*stat, error) {
 		targets[i] = st
 	}
 	return targets, nil
+}
+
+func applyStackDuration(inst *effectInstance, eff Effect, kind EffectKind) {
+	if kind != EffectTimed {
+		return
+	}
+	switch eff.Stacking.EffectiveOnReapply() {
+	case ReapplyRefresh, ReapplySeparate:
+		inst.remaining = eff.Steps
+	case ReapplyExtend:
+		if inst.remaining > math.MaxInt-eff.Steps {
+			inst.remaining = math.MaxInt
+		} else {
+			inst.remaining += eff.Steps
+		}
+	case ReapplyKeep:
+		// leave remaining unchanged
+	}
 }
 
 func (s *Sheet) attachEffectEntries(inst *effectInstance, targets []*stat) {

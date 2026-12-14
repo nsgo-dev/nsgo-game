@@ -270,6 +270,14 @@
             "separate"
           ]
         },
+        "atLimit": {
+          "description": "AtLimit controls what happens when applying an effect that has already reached Limit: refuse (default) or reapply.",
+          "type": "string",
+          "enum": [
+            "refuse",
+            "reapply"
+          ]
+        },
         "period": {
           "description": "Period controls a periodic effect's period timer on merged reapply: keep (default) or reset.",
           "type": "string",

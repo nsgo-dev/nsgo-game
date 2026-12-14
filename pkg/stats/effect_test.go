@@ -1223,3 +1223,559 @@ effects:
 		t.Fatalf("restored ActiveCues = %+v", active)
 	}
 }
+
+func TestStackingAtLimitReapply(t *testing.T) {
+	t.Run("refresh keeps stacks, refreshes duration, preserves periodic phase, no cues or recompute", func(t *testing.T) {
+		cueSet, err := cues.Parse([]byte(`version: 1
+cues:
+  - tag: cue.status.sunder
+    once: true
+    whileActive: true
+    flash:
+      color: '#ffaa00'
+      duration: 50ms
+`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var flashes, stops int
+		player, err := cues.NewPlayer(cueSet, cues.Hooks{
+			Flash: func(cues.Flash, cues.Event) { flashes++ },
+			Stop:  func(cues.Cue, cues.Event) { stops++ },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s := newSheet(t, stats.Def{Name: "armor", Base: 100})
+		var changes []stats.Change
+		var events []stats.EffectEvent
+		var hookEvents []stats.EffectEvent
+		s.OnChange = func(c stats.Change) { changes = append(changes, c) }
+		s.SetEffectHook("sunder", func(_ *stats.Sheet, ev stats.EffectEvent) {
+			hookEvents = append(hookEvents, ev)
+		})
+		s.OnEffect = func(ev stats.EffectEvent) {
+			events = append(events, ev)
+			for _, ce := range ev.CueEvents("boss") {
+				player.Dispatch(ce)
+			}
+		}
+
+		sunder := stats.Effect{
+			Name:  "sunder",
+			Kind:  stats.EffectTimed,
+			Steps: 10,
+			Cue:   "cue.status.sunder",
+			Stacking: &stats.Stacking{
+				Limit:     3,
+				OnReapply: stats.ReapplyRefresh,
+				AtLimit:   stats.AtLimitReapply,
+			},
+			Modifiers: []stats.Modifier{{Stat: "armor", Op: stats.OpAdd, Value: -5}},
+		}
+
+		h1, err := s.Apply("player", sunder)
+		if err != nil || h1 == 0 {
+			t.Fatalf("apply 1: h=%d err=%v", h1, err)
+		}
+		_, _ = s.Apply("player", sunder)
+		_, _ = s.Apply("player", sunder)
+		for range 4 {
+			s.Step()
+		}
+		if st, _ := s.EffectStatus(h1); st.Stacks != 3 || st.Remaining != 6 {
+			t.Fatalf("before cap reapply: %+v, want stacks=3 remaining=6", st)
+		}
+		if s.Value("armor") != 85 {
+			t.Fatalf("armor = %v, want 85", s.Value("armor"))
+		}
+
+		// Reset observers before reapplying at the cap.
+		changes = nil
+		events = nil
+		hookEvents = nil
+		flashesBefore, stopsBefore := flashes, stops
+
+		h4, err := s.Apply("player", sunder)
+		if err != nil || h4 != h1 {
+			t.Fatalf("reapply at cap: h=%d err=%v, want h1=%d, nil", h4, err, h1)
+		}
+		st, ok := s.EffectStatus(h1)
+		if !ok || st.Stacks != 3 || st.Remaining != 10 {
+			t.Fatalf("after cap reapply: ok=%v status=%+v, want stacks=3 remaining=10", ok, st)
+		}
+		if mods := s.Modifiers(); len(mods) != 1 || mods[0].Remaining != 10 {
+			t.Fatalf("modifiers = %+v, want single modifier with remaining=10", mods)
+		}
+		if len(changes) != 0 {
+			t.Fatalf("cap reapply triggered stat changes: %+v", changes)
+		}
+		if flashes != flashesBefore || stops != stopsBefore {
+			t.Fatalf("cap reapply fired cues: flashes %d->%d stops %d->%d", flashesBefore, flashes, stopsBefore, stops)
+		}
+		if len(events) != 1 || events[0].Kind != stats.EventEffectRefreshed || events[0].Handle != h1 || events[0].Stacks != 3 || events[0].Reason != stats.RefuseNone {
+			t.Fatalf("events = %+v, want single EventEffectRefreshed", events)
+		}
+		if events[0].Kind.String() != "refreshed" {
+			t.Fatalf("EventEffectRefreshed.String() = %q, want refreshed", events[0].Kind.String())
+		}
+		if len(hookEvents) != 1 || hookEvents[0].Kind != stats.EventEffectRefreshed {
+			t.Fatalf("hookEvents = %+v, want single EventEffectRefreshed", hookEvents)
+		}
+		if len(events[0].CueEvents("boss")) != 0 {
+			t.Fatalf("EventEffectRefreshed produced cue events: %+v", events[0].CueEvents("boss"))
+		}
+
+		// Periodic effect preserves periodic phase under PeriodKeep (default).
+		sDot := newSheet(t, stats.Def{Name: "hp", Base: 100})
+		bleed := stats.Effect{
+			Name:   "bleed",
+			Kind:   stats.EffectTimed,
+			Steps:  10,
+			Period: 4,
+			Stacking: &stats.Stacking{
+				Limit:     2,
+				OnReapply: stats.ReapplyRefresh,
+				AtLimit:   stats.AtLimitReapply,
+				Period:    stats.PeriodKeep,
+			},
+			Modifiers: []stats.Modifier{{Stat: "hp", Op: stats.OpAdd, Value: -5}},
+		}
+		hDot, _ := sDot.Apply("a", bleed)
+		_, _ = sDot.Apply("a", bleed)
+		sDot.Step() // remaining=9, periodLeft=3
+		sDot.Step() // remaining=8, periodLeft=2
+		if h, err := sDot.Apply("a", bleed); err != nil || h != hDot {
+			t.Fatalf("bleed cap reapply: h=%d err=%v", h, err)
+		}
+		if st, _ := sDot.EffectStatus(hDot); st.Stacks != 2 || st.Remaining != 10 || st.PeriodLeft != 2 {
+			t.Fatalf("bleed after cap reapply: %+v, want stacks=2 remaining=10 periodLeft=2", st)
+		}
+		sDot.Step() // periodLeft=1
+		sDot.Step() // step 4: ticks with 2 stacks (-10)
+		if sDot.Value("hp") != 90 {
+			t.Fatalf("hp after preserved periodic tick = %v, want 90", sDot.Value("hp"))
+		}
+
+		// Periodic effect resets period countdown under PeriodReset.
+		sReset := newSheet(t, stats.Def{Name: "hp", Base: 100})
+		bleedReset := bleed
+		bleedReset.Stacking = &stats.Stacking{
+			Limit:     2,
+			OnReapply: stats.ReapplyRefresh,
+			AtLimit:   stats.AtLimitReapply,
+			Period:    stats.PeriodReset,
+		}
+		hReset, _ := sReset.Apply("a", bleedReset)
+		_, _ = sReset.Apply("a", bleedReset)
+		sReset.Step()
+		sReset.Step()
+		_, _ = sReset.Apply("a", bleedReset)
+		if st, _ := sReset.EffectStatus(hReset); st.PeriodLeft != 4 || st.Remaining != 10 {
+			t.Fatalf("bleed period:reset at cap: %+v, want remaining=10 periodLeft=4", st)
+		}
+	})
+
+	t.Run("extend and keep at limit", func(t *testing.T) {
+		s := newSheet(t, stats.Def{Name: "attack", Base: 10})
+		var events []stats.EffectEvent
+		s.OnEffect = func(ev stats.EffectEvent) { events = append(events, ev) }
+
+		ext := stats.Effect{
+			Name:  "extend-cap",
+			Kind:  stats.EffectTimed,
+			Steps: 5,
+			Stacking: &stats.Stacking{
+				Limit:     2,
+				OnReapply: stats.ReapplyExtend,
+				AtLimit:   stats.AtLimitReapply,
+			},
+			Modifiers: []stats.Modifier{{Stat: "attack", Op: stats.OpAdd, Value: 3}},
+		}
+		hExt, _ := s.Apply("a", ext)
+		s.Step()                 // rem=4
+		_, _ = s.Apply("a", ext) // stacks=2, rem=9
+		s.Step()                 // rem=8
+		events = nil
+		hExt3, err := s.Apply("a", ext)
+		if err != nil || hExt3 != hExt {
+			t.Fatalf("extend at cap: h=%d err=%v", hExt3, err)
+		}
+		if st, _ := s.EffectStatus(hExt); st.Stacks != 2 || st.Remaining != 13 {
+			t.Fatalf("extend at cap status = %+v, want stacks=2 remaining=13", st)
+		}
+		if mods := s.Modifiers(); len(mods) != 1 || mods[0].Remaining != 13 {
+			t.Fatalf("extend at cap modifiers = %+v, want remaining=13", mods)
+		}
+		if len(events) != 1 || events[0].Kind != stats.EventEffectRefreshed || events[0].Stacks != 2 {
+			t.Fatalf("extend at cap events = %+v", events)
+		}
+
+		// Extend saturation at MaxInt.
+		sMax := newSheet(t, stats.Def{Name: "attack", Base: 10})
+		longEff := stats.Effect{
+			Name:  "long",
+			Kind:  stats.EffectTimed,
+			Steps: math.MaxInt - 2,
+			Stacking: &stats.Stacking{
+				Limit:     1,
+				OnReapply: stats.ReapplyExtend,
+				AtLimit:   stats.AtLimitReapply,
+			},
+			Modifiers: []stats.Modifier{{Stat: "attack", Op: stats.OpAdd, Value: 1}},
+		}
+		hLong, _ := sMax.Apply("a", longEff)
+		_, _ = sMax.Apply("a", longEff)
+		if st, _ := sMax.EffectStatus(hLong); st.Remaining != math.MaxInt || st.Stacks != 1 {
+			t.Fatalf("maxint extend at cap: %+v, want remaining=MaxInt stacks=1", st)
+		}
+
+		// Keep preserves remaining steps and emits EventEffectRefreshed rather than refusing.
+		keep := stats.Effect{
+			Name:  "keep-cap",
+			Kind:  stats.EffectTimed,
+			Steps: 5,
+			Stacking: &stats.Stacking{
+				Limit:     2,
+				OnReapply: stats.ReapplyKeep,
+				AtLimit:   stats.AtLimitReapply,
+			},
+			Modifiers: []stats.Modifier{{Stat: "attack", Op: stats.OpAdd, Value: 1}},
+		}
+		hKeep, _ := s.Apply("a", keep)
+		s.Step()                  // rem=4
+		_, _ = s.Apply("a", keep) // stacks=2, rem=4
+		s.Step()                  // rem=3
+		events = nil
+		hKeep3, err := s.Apply("a", keep)
+		if err != nil || hKeep3 != hKeep {
+			t.Fatalf("keep at cap: h=%d err=%v", hKeep3, err)
+		}
+		if st, _ := s.EffectStatus(hKeep); st.Stacks != 2 || st.Remaining != 3 {
+			t.Fatalf("keep at cap status = %+v, want stacks=2 remaining=3", st)
+		}
+		if len(events) != 1 || events[0].Kind != stats.EventEffectRefreshed || events[0].Stacks != 2 {
+			t.Fatalf("keep at cap events = %+v", events)
+		}
+	})
+
+	t.Run("separate mode refreshes instance with least remaining steps", func(t *testing.T) {
+		s := newSheet(t, stats.Def{Name: "attack", Base: 10})
+		var events []stats.EffectEvent
+		s.OnEffect = func(ev stats.EffectEvent) { events = append(events, ev) }
+
+		sep := stats.Effect{
+			Name:  "bleed",
+			Kind:  stats.EffectTimed,
+			Steps: 5,
+			Stacking: &stats.Stacking{
+				Limit:     2,
+				By:        stats.StackByTarget,
+				OnReapply: stats.ReapplySeparate,
+				AtLimit:   stats.AtLimitReapply,
+			},
+			Modifiers: []stats.Modifier{{Stat: "attack", Op: stats.OpAdd, Value: -1}},
+		}
+		h1, _ := s.Apply("a", sep)
+		s.Step()
+		s.Step()                   // h1 rem=3
+		h2, _ := s.Apply("b", sep) // h2 rem=5
+		s.Step()                   // h1 rem=2, h2 rem=4
+
+		events = nil
+		h3, err := s.Apply("c", sep)
+		if err != nil || h3 != h1 {
+			t.Fatalf("separate at cap: h=%d err=%v, want h1=%d", h3, err, h1)
+		}
+		st1, _ := s.EffectStatus(h1)
+		st2, _ := s.EffectStatus(h2)
+		if st1.Remaining != 5 || st2.Remaining != 4 || len(s.ActiveEffects()) != 2 {
+			t.Fatalf("after separate refresh: st1=%+v st2=%+v count=%d", st1, st2, len(s.ActiveEffects()))
+		}
+		if len(events) != 1 || events[0].Kind != stats.EventEffectRefreshed || events[0].Handle != h1 || events[0].Source != "c" || events[0].Stacks != 1 {
+			t.Fatalf("separate refresh events = %+v", events)
+		}
+		// Now h2 has less remaining (4 < 5): next reapply refreshes h2.
+		if h4, _ := s.Apply("d", sep); h4 != h2 {
+			t.Fatalf("second separate refresh: h=%d, want h2=%d", h4, h2)
+		}
+		if st2, _ = s.EffectStatus(h2); st2.Remaining != 5 {
+			t.Fatalf("h2 remaining = %d, want 5", st2.Remaining)
+		}
+		// Tie-breaker: both have remaining=5; earliest applied (h1) wins.
+		s.Step() // both remaining=4
+		if h5, _ := s.Apply("e", sep); h5 != h1 {
+			t.Fatalf("tie-break separate refresh: h=%d, want h1=%d", h5, h1)
+		}
+		if st1, _ = s.EffectStatus(h1); st1.Remaining != 5 {
+			t.Fatalf("h1 remaining after tie-break = %d, want 5", st1.Remaining)
+		}
+
+		// by: source scopes separate at-limit refresh to the matching source.
+		sSrc := newSheet(t, stats.Def{Name: "attack", Base: 10})
+		sepSrc := sep
+		sepSrc.Stacking = &stats.Stacking{
+			Limit:     1,
+			By:        stats.StackBySource,
+			OnReapply: stats.ReapplySeparate,
+			AtLimit:   stats.AtLimitReapply,
+		}
+		hA, _ := sSrc.Apply("a", sepSrc)
+		sSrc.Step()
+		hB, _ := sSrc.Apply("b", sepSrc)
+		if hA == hB || hB == 0 {
+			t.Fatalf("by:source separate handles: hA=%d hB=%d", hA, hB)
+		}
+		if hA2, _ := sSrc.Apply("a", sepSrc); hA2 != hA {
+			t.Fatalf("by:source refresh: h=%d, want hA=%d", hA2, hA)
+		}
+		if stA, _ := sSrc.EffectStatus(hA); stA.Remaining != 5 {
+			t.Fatalf("hA remaining = %d, want 5", stA.Remaining)
+		}
+	})
+
+	t.Run("default atLimit refuses and chance rolls at cap under reapply", func(t *testing.T) {
+		s := newSheet(t, stats.Def{Name: "attack", Base: 10})
+		s.Random = random.New(7)
+
+		var events []stats.EffectEvent
+		s.OnEffect = func(ev stats.EffectEvent) { events = append(events, ev) }
+
+		// Default (omitted AtLimit) refuses without refreshing duration.
+		defEff := stats.Effect{
+			Name:      "def-cap",
+			Kind:      stats.EffectTimed,
+			Steps:     6,
+			Stacking:  &stats.Stacking{Limit: 1, OnReapply: stats.ReapplyRefresh},
+			Modifiers: []stats.Modifier{{Stat: "attack", Op: stats.OpAdd, Value: 2}},
+		}
+		hDef, _ := s.Apply("a", defEff)
+		s.Step() // rem=5
+		if h2, _ := s.Apply("a", defEff); h2 != 0 {
+			t.Fatalf("default atLimit applied: h=%d, want 0", h2)
+		}
+		if st, _ := s.EffectStatus(hDef); st.Remaining != 5 {
+			t.Fatalf("default atLimit mutated remaining to %d, want 5", st.Remaining)
+		}
+
+		// With atLimit: reapply and chance < 1, chance still rolls at the cap.
+		proc := stats.Effect{
+			Name:   "proc-buff",
+			Kind:   stats.EffectTimed,
+			Steps:  10,
+			Chance: stats.Float(0.5),
+			Stacking: &stats.Stacking{
+				Limit:     1,
+				OnReapply: stats.ReapplyRefresh,
+				AtLimit:   stats.AtLimitReapply,
+			},
+			Modifiers: []stats.Modifier{{Stat: "attack", Op: stats.OpAdd, Value: 1}},
+		}
+		var hProc stats.EffectHandle
+		for range 20 {
+			if h, _ := s.Apply("a", proc); h != 0 {
+				hProc = h
+				break
+			}
+		}
+		if hProc == 0 {
+			t.Fatal("proc-buff never applied")
+		}
+		s.Step()
+		s.Step() // rem=8
+		sawRefused, sawRefreshed := false, false
+		for range 30 {
+			events = nil
+			h, err := s.Apply("a", proc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, _ := s.EffectStatus(hProc)
+			if h == 0 {
+				sawRefused = true
+				if len(events) != 1 || events[0].Kind != stats.EventEffectRefused || events[0].Reason != stats.RefuseChance {
+					t.Fatalf("failed chance at cap events = %+v", events)
+				}
+				if !sawRefreshed && st.Remaining != 8 {
+					t.Fatalf("failed chance refreshed remaining to %d, want 8", st.Remaining)
+				}
+			} else {
+				sawRefreshed = true
+				if h != hProc || st.Remaining != 10 || st.Stacks != 1 {
+					t.Fatalf("succeeded chance at cap: h=%d status=%+v", h, st)
+				}
+				if len(events) != 1 || events[0].Kind != stats.EventEffectRefreshed {
+					t.Fatalf("succeeded chance at cap events = %+v", events)
+				}
+				break
+			}
+		}
+		if !sawRefused || !sawRefreshed {
+			t.Fatalf("expected both chance refusal and refresh at cap (refused=%v refreshed=%v)", sawRefused, sawRefreshed)
+		}
+	})
+
+	t.Run("suppressed and infinite effects at limit", func(t *testing.T) {
+		s := newSheet(t, stats.Def{Name: "hp", Base: 100})
+		s.AddTag("env.wet")
+		eff := stats.Effect{
+			Name:    "chill",
+			Kind:    stats.EffectTimed,
+			Steps:   10,
+			Period:  4,
+			Ongoing: &tags.QueryDoc{All: []tags.QueryTerm{tags.TagTerm("env.wet")}},
+			Stacking: &stats.Stacking{
+				Limit:     1,
+				OnReapply: stats.ReapplyRefresh,
+				AtLimit:   stats.AtLimitReapply,
+				Period:    stats.PeriodReset,
+			},
+			Modifiers: []stats.Modifier{{Stat: "hp", Op: stats.OpAdd, Value: -1}},
+		}
+		h, _ := s.Apply("a", eff)
+		s.RemoveTag("env.wet")
+		s.Step() // suppressed, remaining=9, periodLeft=0
+		if h2, _ := s.Apply("a", eff); h2 != h {
+			t.Fatalf("suppressed refresh: h=%d, want %d", h2, h)
+		}
+		if st, _ := s.EffectStatus(h); !st.Suppressed || st.Remaining != 10 || st.PeriodLeft != 0 {
+			t.Fatalf("suppressed refresh status = %+v, want suppressed=true remaining=10 periodLeft=0", st)
+		}
+
+		// Infinite periodic effect with period: reset.
+		inf := stats.Effect{
+			Name:   "aura-dot",
+			Kind:   stats.EffectInfinite,
+			Period: 4,
+			Stacking: &stats.Stacking{
+				Limit:   1,
+				AtLimit: stats.AtLimitReapply,
+				Period:  stats.PeriodReset,
+			},
+			Modifiers: []stats.Modifier{{Stat: "hp", Op: stats.OpAdd, Value: -1}},
+		}
+		hInf, _ := s.Apply("a", inf)
+		s.Step()
+		s.Step() // periodLeft=2
+		if hInf2, _ := s.Apply("a", inf); hInf2 != hInf {
+			t.Fatalf("infinite refresh: h=%d, want %d", hInf2, hInf)
+		}
+		if st, _ := s.EffectStatus(hInf); st.Stacks != 1 || st.PeriodLeft != 4 || st.Remaining != 0 {
+			t.Fatalf("infinite refresh status = %+v, want stacks=1 periodLeft=4 remaining=0", st)
+		}
+	})
+
+	t.Run("YAML round-trip, validation, and snapshot restore", func(t *testing.T) {
+		src := `# yaml-language-server: $schema=https://nsgo.games/schemas/stats.v2.json
+version: 2
+stats:
+  - name: armor
+    base: 100
+effects:
+  - name: sunder
+    kind: timed
+    steps: 100
+    stacking:
+      limit: 3
+      onReapply: refresh
+      atLimit: reapply
+    modifiers:
+      - stat: armor
+        op: add
+        value: -5
+  - name: capped
+    kind: timed
+    steps: 50
+    stacking:
+      limit: 2
+      atLimit: refuse
+    modifiers:
+      - stat: armor
+        op: add
+        value: -2
+`
+		f, err := stats.Parse([]byte(src))
+		if err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+		encoded, err := stats.Encode(f)
+		if err != nil {
+			t.Fatalf("Encode: %v", err)
+		}
+		if string(encoded) != src {
+			t.Fatalf("round-trip mismatch:\ngot:\n%s\nwant:\n%s", encoded, src)
+		}
+
+		// Invalid stacking.atLimit fails Parse, Apply, and Restore.
+		badYAML := `version: 2
+stats:
+  - name: armor
+    base: 100
+effects:
+  - name: bad
+    kind: timed
+    steps: 10
+    stacking:
+      limit: 2
+      atLimit: overwrite
+    modifiers:
+      - stat: armor
+        op: add
+        value: -1
+`
+		if _, err := stats.Parse([]byte(badYAML)); err == nil {
+			t.Fatal("Parse accepted invalid stacking.atLimit")
+		}
+
+		s, _ := f.NewSheet()
+		sunder, _ := f.Effect("sunder")
+		badEff := sunder
+		badEff.Stacking = &stats.Stacking{Limit: 2, AtLimit: "overwrite"}
+		if _, err := s.Apply("a", badEff); err == nil {
+			t.Fatal("Apply accepted invalid stacking.atLimit")
+		}
+
+		// Snapshot + JSON/YAML round-trip + Restore preserves AtLimit.
+		h, _ := s.Apply("a", sunder)
+		_, _ = s.Apply("a", sunder)
+		_, _ = s.Apply("a", sunder)
+		for range 20 {
+			s.Step()
+		}
+		snap := s.Snapshot()
+		jsonBytes, err := json.Marshal(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fromJSON stats.Snapshot
+		if err := json.Unmarshal(jsonBytes, &fromJSON); err != nil {
+			t.Fatal(err)
+		}
+		yamlBytes, err := yaml.Marshal(fromJSON)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fromYAML stats.Snapshot
+		if err := yaml.Unmarshal(yamlBytes, &fromYAML); err != nil {
+			t.Fatal(err)
+		}
+		s2, _ := f.NewSheet()
+		if err := s2.Restore(fromYAML); err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if h2, err := s2.Apply("a", sunder); err != nil || h2 != h {
+			t.Fatalf("post-restore cap reapply: h=%d err=%v, want %d", h2, err, h)
+		}
+		if st, _ := s2.EffectStatus(h); st.Stacks != 3 || st.Remaining != 100 {
+			t.Fatalf("post-restore status = %+v, want stacks=3 remaining=100", st)
+		}
+
+		// Restore rejects invalid stacking.atLimit.
+		badSnap := fromYAML
+		badSnap.Effects[0].Effect.Stacking.AtLimit = "overwrite"
+		if err := s2.Restore(badSnap); !errors.Is(err, stats.ErrInvalidSnapshot) {
+			t.Fatalf("Restore bad atLimit err = %v, want ErrInvalidSnapshot", err)
+		}
+	})
+}

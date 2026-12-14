@@ -114,7 +114,7 @@ handle, err := target.Apply("hero-1", poison)
 1. **校验**：配置非法时返回 Go 错误且不改动属性表。
 2. **免疫（`immuneTo`）**：若表上任意生效且未被抑制的效果的 `immuneTo` 标签查询匹配新效果的 `tags` 或 `grantTags`，则拒绝（`RefuseImmune`）。
 3. **施加条件（`require`）**：施加时针对目标属性表的当前标签检查一次；不满足则拒绝（`RefuseRequirement`）。
-4. **叠层上限（`stacking.limit`）**：若已达层数或实例数上限，则拒绝（`RefuseStackLimit`）。
+4. **叠层上限（`stacking.limit`）**：若已达层数或实例数上限且 `atLimit` 为 `refuse`（默认），则拒绝（`RefuseStackLimit`）；若 `atLimit` 为 `reapply`，则继续检查 `chance` 并在不增加层数的前提下更新已有实例。
 5. **概率（`chance`）**：仅在免疫、条件与叠层检查全部通过后才从 `Sheet.Random`（`*random.Stream`）抽样，被拒绝的施加绝不消耗随机数。
 
 被拒绝的施加发出 `EventEffectRefused` 并返回 `(0, nil)`。
@@ -124,9 +124,10 @@ handle, err := target.Apply("hero-1", poison)
 为定时或永久效果配置 `stacking` 时：
 
 - `by`：`target`（默认）按效果名合并所有来源的层数；`source` 按 `(效果名, 来源)` 分别独立计数。
-- `limit`：最大层数（`onReapply: separate` 时为最大独立实例数）；溢出时发出 `EventEffectRefused`（`RefuseStackLimit`）。
+- `limit`：最大层数（`onReapply: separate` 时为最大独立实例数）。
 - `onReapply`：`refresh`（默认，重置剩余步数为 `steps`）、`extend`（累加 `steps`）、`keep`（保持剩余步数不变）或 `separate`（在 `limit` 内创建独立实例）。
-- `period`：合并叠层时控制周期计时：`keep`（默认，保持当前倒计时）或 `reset`（重置为完整 `period`）。
+- `atLimit`：`refuse`（默认，溢出时发出 `EventEffectRefused` 与 `RefuseStackLimit`）或 `reapply`（保持层数或实例数不变，按 `onReapply` 更新持续时间——`separate` 模式下刷新剩余步数最少的实例——并发出 `EventEffectRefreshed`）。
+- `period`：合并叠层或达上限再次施加时控制周期计时：`keep`（默认，保持当前倒计时）或 `reset`（重置为完整 `period`）。
 - `onExpire`：定时效果到期时的行为：`all`（默认，一次清除全部层数）或 `one`（减少 1 层并重置持续时间为 `steps`，直到最后 1 层到期）。
 
 省略 `stacking` 时，每次 `Apply` 添加一份独立拷贝（与版本 1 行为一致）；`Refresh(source, effect)` 以一次原子重算替换该 `source` 的全部修饰符与效果。
@@ -143,7 +144,7 @@ handle, err := target.Apply("hero-1", poison)
 ### 标签、钩子、事件、外观提示与快照
 
 - **标签**：`Sheet.AddTag`、`Sheet.RemoveTag`、`Sheet.HasTag`、`Sheet.ActiveTags` 管理显式标签与效果授予的标签，并支持层级匹配（`status.debuff.poison` 匹配 `status.debuff`）。将 `Sheet.Tags` 绑定到 `*tags.Container` 可将表上所有标签与生效中的 `grantTags` 同步到共享的 [tags](tags.md) 容器。
-- **事件**：`Sheet.OnEffect` 接收 `EventEffectApplied`、`EventEffectTicked`、`EventEffectStacked`、`EventEffectSuppressed`、`EventEffectResumed`、`EventEffectExpired` 与 `EventEffectRefused`。
+- **事件**：`Sheet.OnEffect` 接收 `EventEffectApplied`、`EventEffectTicked`、`EventEffectStacked`、`EventEffectRefreshed`、`EventEffectSuppressed`、`EventEffectResumed`、`EventEffectExpired` 与 `EventEffectRefused`。
 - **Go 钩子**：保持 YAML 模式精简，通过 `Sheet.SetEffectHook(effectName, fn)` 按效果名挂载自定义 Go 逻辑。
 - **外观提示与回滚**：`EffectEvent.CueEvents(target)` 生成以 `(效果句柄, 步数)` 去重的 [`cues.Event`](cues.md)，回滚重演不会重复触发受击闪光；回滚后调用 `player.Reconcile(sheet.ActiveCues(target), sheet.Steps())` 可保持循环特效不重启。
 - **快照**：`Sheet.Snapshot` / `Sheet.Restore`（以及供 `save.Game` 使用的 `Sheet.SavePart`）保存基础值、独立修饰符、生效效果（句柄、层数、剩余步数、周期计时、跳数、抑制状态）、显式标签、计数器及 `Sheet.Random` 状态。
@@ -249,7 +250,7 @@ hero.Apply("spider", poison)
 | `effects[].require` | 标签查询，可选（v2） | 施加时检查一次的 `{all, any, none}` 标签查询 |
 | `effects[].ongoing` | 标签查询，可选（v2） | 每步评估的 `{all, any, none}` 标签查询，为假时抑制效果 |
 | `effects[].immuneTo` | 标签查询（v2）或标签列表（v1），可选 | 生效期间拒绝匹配该查询的新效果 |
-| `effects[].stacking` | 映射，可选（v2） | `{limit, by, onReapply, period, onExpire}` 叠层规则 |
+| `effects[].stacking` | 映射，可选（v2） | `{limit, by, onReapply, atLimit, period, onExpire}` 叠层规则 |
 | `effects[].modifiers[].stat` | string | 上面定义的某个属性 |
 | `effects[].modifiers[].op` | `add`、`mul` 或 `override` | 改变属性的方式 |
 | `effects[].modifiers[].value` | number | 加数、乘数或覆盖值 |

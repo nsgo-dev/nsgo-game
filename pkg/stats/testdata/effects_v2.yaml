@@ -61,6 +61,7 @@ effects:
       limit: 5
       by: target
       onReapply: extend
+      atLimit: reapply
       onExpire: all
     modifiers:
       - stat: attack

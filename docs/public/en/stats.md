@@ -114,7 +114,7 @@ handle, err := target.Apply("hero-1", poison)
 1. **Validation**: returns a Go error without mutating the sheet.
 2. **Immunity (`immuneTo`)**: if any active non-suppressed effect's `immuneTo` tag query matches the incoming effect's `tags` or `grantTags`, the effect is refused (`RefuseImmune`).
 3. **Require (`require`)**: checked once on application against the target sheet's active tags; if false, refused (`RefuseRequirement`).
-4. **Stacking limit (`stacking.limit`)**: if the active stack or instance cap is already reached, refused (`RefuseStackLimit`).
+4. **Stacking limit (`stacking.limit`)**: if the active stack or instance cap is already reached and `atLimit` is `refuse` (default), refused (`RefuseStackLimit`); with `atLimit: reapply`, the application proceeds to `chance` and updates an existing instance without adding a stack.
 5. **Chance (`chance`)**: drawn from `Sheet.Random` (`*random.Stream`) only after immunity, require and stacking pass, so refused applications never perturb the random stream.
 
 Refused applications emit `EventEffectRefused` and return `(0, nil)`.
@@ -124,9 +124,10 @@ Refused applications emit `EventEffectRefused` and return `(0, nil)`.
 When `stacking` is set on a timed or infinite effect:
 
 - `by`: `target` (default) merges applications of the same effect name across all sources; `source` keeps an independent stack count per `(effect name, source)`.
-- `limit`: maximum stack count (or maximum separate instances when `onReapply: separate`). Overflow is refused with `EventEffectRefused` (`RefuseStackLimit`).
+- `limit`: maximum stack count (or maximum separate instances when `onReapply: separate`).
 - `onReapply`: `refresh` (default, resets duration to `steps`), `extend` (adds `steps`), `keep` (leaves remaining duration unchanged), or `separate` (creates independent instances up to `limit`).
-- `period`: `keep` (default, preserves current countdown) or `reset` (resets countdown to `period`) on merged reapply.
+- `atLimit`: `refuse` (default, refuses overflow with `EventEffectRefused` and `RefuseStackLimit`) or `reapply` (keeps the stack or instance count unchanged, applies `onReapply`'s duration rule—or refreshes the instance with the least remaining steps in `separate` mode—and emits `EventEffectRefreshed`).
+- `period`: `keep` (default, preserves current countdown) or `reset` (resets countdown to `period`) on merged or at-limit reapply.
 - `onExpire`: `all` (default, expires every stack at once) or `one` (drops one stack and resets duration to `steps` until the last stack expires).
 
 When `stacking` is omitted, each `Apply` adds an independent copy (matching version 1 behavior); `Refresh(source, effect)` replaces every modifier and effect from `source` in one atomic recompute.
@@ -143,7 +144,7 @@ When `stacking` is omitted, each `Apply` adds an independent copy (matching vers
 ### Tags, hooks, events, cues and snapshots
 
 - **Tags**: `Sheet.AddTag`, `Sheet.RemoveTag`, `Sheet.HasTag` and `Sheet.ActiveTags` manage explicit and effect-granted tags with hierarchical matching (`status.debuff.poison` matches `status.debuff`). Bind `Sheet.Tags` to a `*tags.Container` to mirror all sheet tags and active `grantTags` into a shared [tags](tags.md) container.
-- **Events**: `Sheet.OnEffect` receives `EffectEvent` values for `EventEffectApplied`, `EventEffectTicked`, `EventEffectStacked`, `EventEffectSuppressed`, `EventEffectResumed`, `EventEffectExpired` and `EventEffectRefused`.
+- **Events**: `Sheet.OnEffect` receives `EffectEvent` values for `EventEffectApplied`, `EventEffectTicked`, `EventEffectStacked`, `EventEffectRefreshed`, `EventEffectSuppressed`, `EventEffectResumed`, `EventEffectExpired` and `EventEffectRefused`.
 - **Go hooks**: keep the YAML schema small and attach custom Go behavior per effect name with `Sheet.SetEffectHook(effectName, fn)`.
 - **Cues and rollback**: `EffectEvent.CueEvents(target)` produces [`cues.Event`](cues.md) values keyed by `(effect handle, step)` so rollback re-simulation does not replay one-shot hit flashes; call `player.Reconcile(sheet.ActiveCues(target), sheet.Steps())` after rollback to keep active loops playing without restarting.
 - **Snapshots**: `Sheet.Snapshot` and `Sheet.Restore` (and `Sheet.SavePart` for `save.Game`) capture bases, standalone modifiers, active effects (handles, stacks, remaining steps, period timers, tick counts, suppression), explicit tags, counters and `Sheet.Random` state.
@@ -249,7 +250,7 @@ hero.Apply("spider", poison)
 | `effects[].require` | tag query, optional (v2) | `{all, any, none}` tag query checked once on apply |
 | `effects[].ongoing` | tag query, optional (v2) | `{all, any, none}` tag query checked each step; false suppresses the effect |
 | `effects[].immuneTo` | tag query (v2) or tag list (v1), optional | Incoming effects matching this query are refused while active |
-| `effects[].stacking` | mapping, optional (v2) | `{limit, by, onReapply, period, onExpire}` stacking rules |
+| `effects[].stacking` | mapping, optional (v2) | `{limit, by, onReapply, atLimit, period, onExpire}` stacking rules |
 | `effects[].modifiers[].stat` | string | A stat defined above |
 | `effects[].modifiers[].op` | `add`, `mul` or `override` | How it changes the stat |
 | `effects[].modifiers[].value` | number | The amount, factor or override value |

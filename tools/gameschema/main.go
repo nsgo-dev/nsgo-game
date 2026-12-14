@@ -1400,6 +1400,9 @@ func generate(root string) ([]schemaFile, error) {
 					if onReapply := stacking.Property("onReapply"); onReapply != nil {
 						onReapply.Enum = []any{string(stats.ReapplyRefresh), string(stats.ReapplyExtend), string(stats.ReapplyKeep), string(stats.ReapplySeparate)}
 					}
+					if atLimit := stacking.Property("atLimit"); atLimit != nil {
+						atLimit.Enum = []any{string(stats.AtLimitRefuse), string(stats.AtLimitReapply)}
+					}
 					if period := stacking.Property("period"); period != nil {
 						period.Enum = []any{string(stats.PeriodKeep), string(stats.PeriodReset)}
 					}

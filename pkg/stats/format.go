@@ -93,6 +93,21 @@ func (r StackReapply) Valid() bool {
 	return r == ReapplyRefresh || r == ReapplyExtend || r == ReapplyKeep || r == ReapplySeparate
 }
 
+// StackAtLimit says what happens when applying an effect that has already reached Stacking.Limit.
+type StackAtLimit string
+
+const (
+	// AtLimitRefuse refuses the application with EventEffectRefused (RefuseStackLimit).
+	AtLimitRefuse StackAtLimit = "refuse"
+	// AtLimitReapply keeps the stack or instance count at Limit, applies the OnReapply duration rule (refreshing the instance with the least remaining steps in ReapplySeparate mode), and emits EventEffectRefreshed.
+	AtLimitReapply StackAtLimit = "reapply"
+)
+
+// Valid reports whether a is AtLimitRefuse or AtLimitReapply.
+func (a StackAtLimit) Valid() bool {
+	return a == AtLimitRefuse || a == AtLimitReapply
+}
+
 // StackPeriod says how reapplying a periodic effect affects its period countdown.
 type StackPeriod string
 
@@ -131,6 +146,8 @@ type Stacking struct {
 	By StackBy `json:"by,omitempty" yaml:"by,omitempty"`
 	// OnReapply controls duration handling or separate instances on reapply: refresh (default), extend, keep or separate.
 	OnReapply StackReapply `json:"onReapply,omitempty" yaml:"onReapply,omitempty"`
+	// AtLimit controls what happens when applying an effect that has already reached Limit: refuse (default) or reapply.
+	AtLimit StackAtLimit `json:"atLimit,omitempty" yaml:"atLimit,omitempty"`
 	// Period controls a periodic effect's period timer on merged reapply: keep (default) or reset.
 	Period StackPeriod `json:"period,omitempty" yaml:"period,omitempty"`
 	// OnExpire controls expiry of a timed stacked effect: all (default) or one.
@@ -151,6 +168,14 @@ func (s *Stacking) EffectiveOnReapply() StackReapply {
 		return ReapplyRefresh
 	}
 	return s.OnReapply
+}
+
+// EffectiveAtLimit returns AtLimit, or AtLimitRefuse when empty.
+func (s *Stacking) EffectiveAtLimit() StackAtLimit {
+	if s == nil || s.AtLimit == "" {
+		return AtLimitRefuse
+	}
+	return s.AtLimit
 }
 
 // EffectivePeriod returns Period, or PeriodKeep when empty.
@@ -681,6 +706,9 @@ func validateEffectAt(ePath, where string, version int, e Effect, defined map[st
 			}
 			if e.Stacking.OnReapply != "" && !e.Stacking.OnReapply.Valid() {
 				return loaderr.Errorf(loaderr.Join(sPath, "onReapply"), "choose refresh, extend, keep or separate", "%s (%s): unknown stacking.onReapply %q", where, e.Name, e.Stacking.OnReapply)
+			}
+			if e.Stacking.AtLimit != "" && !e.Stacking.AtLimit.Valid() {
+				return loaderr.Errorf(loaderr.Join(sPath, "atLimit"), "choose refuse or reapply", "%s (%s): unknown stacking.atLimit %q", where, e.Name, e.Stacking.AtLimit)
 			}
 			if e.Stacking.Period != "" {
 				if !e.Stacking.Period.Valid() {
