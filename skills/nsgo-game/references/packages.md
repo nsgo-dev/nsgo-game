@@ -79,7 +79,8 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/gameui/gamewidget` | Experimental | Every `gameui` type and function except the desktop integrations (`GuardQuit`, `QuitConfirmation`, `TitleBarDragRegion`), without importing NSGo `desktop` or `ui`; `gameui` re-exports it |
 | `game/pkg/a11y` | Experimental | Live captions, color-blind palettes, CVD simulation, assist options, accessible menus |
 | `game/pkg/l10n` | Experimental | JSON string tables with CLDR plurals, script `FontSet`, RTL ordering, localized asset catalogs |
-| `game/pkg/quality` | Experimental | Low/medium/high quality presets from device class and measured frame times |
+| `game/pkg/quality` | Experimental | NSGo-free low/medium/high quality presets, device rules, and frame-time adaptation |
+| `game/pkg/quality/qualityview` | Experimental | NSGo `core`/`gpu` adapters for `quality` (`DeviceFromEnv`, `DeviceFromView`, `ScaleSize`, `ImageSampling`, `CanvasSampling`) |
 | `game/pkg/sessionstats` | Experimental | Release-safe session metrics (`Recorder`, `Summary`): frame-time percentiles, 2× jank, peak heap, runtime memory and GC pauses |
 
 ## 3D stage
@@ -93,9 +94,11 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/render3d/lightbake` | Experimental | Offline pure-Go 3D lightmap and light probe baker: UV2 chart unwrapping/packing, BVH multi-bounce path tracing, denoising, RGBM PNG / `.hdr` atlases, and `.lightmaps.yaml` sidecars |
 | `game/pkg/scenemodel` | Experimental | Scene file objects drawn in 3D: built-in primitives (`mesh`) and glTF models (`model`, `modelNode`, `modelMesh`) with material overrides, `Build`/`BuildObject`/`BuildPrefab` into a `scene3d` tree with bounds, and a lit, textured `Renderer` supporting shadow modes, layer/light masks, visibility ranges, per-object visibility tracking, and runtime `Add`/`Remove` with shared GPU resource refcounting and optional `render3d.Uploader` streaming |
 | `game/pkg/anim3d` | Experimental | 3D pose state machines, 1D/2D blend spaces, bone masks, clip events, IK, skeleton modifier stack (look-at, two-bone/chain CCD & FABRIK IK with joint limits, foot placement, Verlet spring bones and `VRMC_springBone` import), YAML graphs, root motion |
-| `game/pkg/physics3d` | Experimental | 3D rigid bodies, shapes, raycasts, sweeps and character movement |
-| `game/pkg/world3d` | Experimental | Heightmap terrain, 3D `GridMap`, foliage, floating-origin chunk streaming |
+| `game/pkg/physics3d` | Experimental | NSGo-free 3D rigid bodies, shapes, raycasts, sweeps, soft bodies and character movement |
+| `game/pkg/physics3d/physics3ddebug` | Experimental | NSGo `core.Drawing` wireframe/contact/ray/soft-body debug overlay and `Project` for `physics3d` (no-op under `-tags release`) |
+| `game/pkg/world3d` | Experimental | NSGo-free heightmap terrain, 3D `GridMap`, foliage and floating-origin chunk streaming |
 | `game/pkg/world3d/csg` | Experimental | Pure-Go BSP CSG booleans (`union`, `intersection`, `subtract`), parametric shapes, polygon Depth/Spin/Path extrusion, `TriMeshCollider` and `.glb` baking |
+| `game/pkg/world3d/tilemapstream` | Experimental | Bridges `world3d.ChunkStreamer` onto sparse chunked `tilemap.TileLayer`s with background loading and persistence |
 | `game/pkg/pathfind3d` | Experimental | Multi-level 3D navmeshes with areas, off-mesh links and reusable queries, `NavAgent` / `NavCrowd` (ORCA + boundary walls + surface separation), tiled meshes with dynamic obstacles streamed with `world3d` chunks |
 | `game/pkg/pathfind3d/navbake3d` | Experimental | Navigation mesh baking from glTF, scenes, terrain, GridMaps and static colliders, one mesh per agent type, versioned YAML output, debug draw |
 | `game/pkg/voxel` | Experimental | Chunked 3D voxel worlds, greedy meshing, cross-chunk AO, DDA raycasting, YAML saves |
@@ -153,6 +156,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | Package | Status | Purpose |
 | --- | --- | --- |
 | `game/pkg/save` | Stable | Versioned JSON save slots, schema migrations, player settings, part registries and scene object persistence |
+| `game/pkg/save/savepart` | Experimental | NSGo-free `Part`, `StagedPart`, `Resetter`, `FuncPart` and `StagedFuncPart` interfaces/adapters structurally compatible with `save.Game` |
 | `game/pkg/save/savetest` | Experimental | Round-trip test helpers for `save.Game` registries |
 | `game/pkg/online/netplay` | Experimental | Cross-target WebSocket/UDP/loopback transports with per-peer congestion pacing/coalescing/piggyback ACKs, `NewListenHost` listen-server host-and-play wrapper, snapshot replication, lockstep/rollback |
 | `game/pkg/online/netplay/lagcomp` | Experimental | Bounded server-side 2D and 3D lag-compensated raycast, shape/sphere cast, and overlap queries over recent hit-volume snapshots |

@@ -369,7 +369,7 @@ rayHit, ok := m.Raycast(from, to, tilemap.TileSolid)
 - **确定性纯文本分块持久化**：`Chunk.ToDoc()` / `ChunkFromDoc` 以及 `EncodeChunkYAML` / `DecodeChunkYAML`（或 `EncodeChunkJSON` / `DecodeChunkJSON`）以带版本号（`ChunkFormatVersion = 1`）的游程编码 YAML 或 JSON 读写分块，完整保留含翻转位在内的 32 位 GID，且加载与保存按字节完全一致。内置存储提供 `NewMemoryChunkStore()` 与 `NewDirChunkStore(dir, format)`（写出 `chunk_<x>_<y>.yaml` 或 `.json`）。
 - **有界流式加载**：
   - 使用 `tilemap.NewChunkStream(tilemap.ChunkStreamConfig{...})` 进行同步 2D 流式加载，支持 `Generator` 生成回调、`LoadRadius`/`UnloadRadius` 滞回卸载、`MaxLoadsPerUpdate` 每帧预算，以及通过 `ChunkStore` 自动保存和恢复已修改分块。
-  - 如需基于 `world3d.ChunkStreamer` 的多线程后台分块加载，可使用 `game/world3d` 中的 `world3d.NewTilemapStreamer(world3d.TilemapStreamerConfig{...})`，获得后台工作协程、过时任务取消、每帧集成预算及修改分块的 YAML/JSON 持久化能力。
+  - 如需基于 `world3d.ChunkStreamer` 的多线程后台分块加载，可使用 `game/pkg/world3d/tilemapstream` 中的 `tilemapstream.New(tilemapstream.Config{...})`，获得后台工作协程、过时任务取消、每帧集成预算及修改分块的 YAML/JSON 持久化能力，同时保持 `pkg/world3d` 不依赖 `tilemap` 与 NSGo。
 
 ```go
 store := tilemap.NewDirChunkStore(saveDir, tilemap.ChunkFormatYAML)

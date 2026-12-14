@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/idle"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/save/savepart"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -923,10 +923,10 @@ func (q *Queue) prepareRestore(st QueueState) (int, []CraftOrder, []CraftOrder, 
 	return st.NextID, pending, completed, jobsState, nil
 }
 
-// SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and restores q through save.Game.
+// SavePart returns a savepart.Part (structurally implementing save.Part, save.StagedPart and save.Resetter) that saves and restores q through save.Game.
 // Loading validates the entire QueueState before mutating q, and resets q to empty when loading an older save slot that omits this part.
-func (q *Queue) SavePart() save.Part {
-	return save.StagedFuncPart(
+func (q *Queue) SavePart() savepart.Part {
+	return savepart.StagedFuncPart(
 		func() (QueueState, error) {
 			if q == nil {
 				return QueueState{}, errors.New("inventory: nil craft queue")

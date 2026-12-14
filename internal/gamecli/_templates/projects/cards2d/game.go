@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/math2d"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
@@ -137,7 +138,7 @@ func newCardGame(cx *core.Scope, storage core.Storage) (*cardGame, error) {
 	}
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +153,12 @@ func newCardGame(cx *core.Scope, storage core.Storage) (*cardGame, error) {
 		paused:         core.NewSignal(cx, false),
 		quality:        qual,
 		canvasScale:    core.NewSignal(cx, qual.CanvasScale()),
-		canvasSampling: core.NewSignal(cx, qual.CanvasSampling()),
+		canvasSampling: core.NewSignal(cx, qualityview.CanvasSampling(qual)),
 		creditsView:    core.NewSignal(cx, gameui.CreditsOverlayNone),
 	}
-	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
+	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
 		g.canvasScale.Set(scale)
-		g.canvasSampling.Set(sampling)
+		g.canvasSampling.Set(qualityview.ImageSampling(sampling))
 	}
 	for _, s := range rules.Suits {
 		c, _ := s.color()

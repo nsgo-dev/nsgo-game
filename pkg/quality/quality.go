@@ -11,8 +11,27 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo/core"
 )
+
+// Sampling is how a reduced-resolution canvas is enlarged.
+type Sampling uint8
+
+const (
+	// SamplingSmooth enlarges the canvas with smooth bilinear filtering.
+	SamplingSmooth Sampling = iota
+	// SamplingNearest enlarges the canvas with nearest-neighbor filtering for pixel art.
+	SamplingNearest
+)
+
+// String returns "smooth" or "nearest".
+func (s Sampling) String() string {
+	switch s {
+	case SamplingNearest:
+		return "nearest"
+	default:
+		return "smooth"
+	}
+}
 
 // Level is a quality tier, from Low to High.
 type Level uint8
@@ -99,7 +118,7 @@ func NormalizeSetting(s string) (string, error) {
 
 // Preset is what one quality level turns on and how far it scales the game's costs.
 type Preset struct {
-	// ResolutionScale is the preset's render scale in (0, 1]. Use Scale or ScaleSize for game-owned buffers and Selector.CanvasScale for an NSGo canvas.
+	// ResolutionScale is the preset's render scale in (0, 1]. Use Scale for game-owned buffers, qualityview.ScaleSize for core.Size, and Selector.CanvasScale for an NSGo canvas.
 	ResolutionScale float32 `yaml:"resolution_scale"`
 	// ParticleScale scales particle budgets and burst counts, in (0, 1]. Read it through Particles.
 	ParticleScale float32 `yaml:"particle_scale"`
@@ -189,14 +208,6 @@ func (p Preset) Particles(n int) int { return scaleCount(n, p.ParticleScale) }
 
 // Scale returns n, a pixel count, scaled by ResolutionScale and rounded, at least 1 when n is positive. It returns n unchanged when ResolutionScale is not a valid scale, and 0 when n is not positive.
 func (p Preset) Scale(n int) int { return scaleCount(n, p.ResolutionScale) }
-
-// ScaleSize returns size scaled by ResolutionScale, or size unchanged when ResolutionScale is not a valid scale.
-func (p Preset) ScaleSize(size core.Size) core.Size {
-	if !unitScale(p.ResolutionScale) {
-		return size
-	}
-	return core.Size{Width: size.Width * core.Points(p.ResolutionScale), Height: size.Height * core.Points(p.ResolutionScale)}
-}
 
 func unitScale(v float32) bool {
 	return v > 0 && v <= 1

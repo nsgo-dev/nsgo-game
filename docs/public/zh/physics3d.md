@@ -303,14 +303,16 @@ loop := &gameloop.Loop{
 
 ## 调试绘制
 
-`DrawWorld`、`DrawBody`、`DrawShape`、`DrawCharacter`、`DrawContact` 和 `DrawRaycast` 通过视图投影矩阵把碰撞体线框、接触和射线画到 `core.Drawing` 上，样式由 `DebugStyle` 决定；`DrawLine3D` 绘制单条线段。凸包以 `HullColor` 绘制每一条棱，圆柱体以 `CylinderColor` 绘制两端端盖的圆环和四条侧边线，复合形状则按各自基本形状的颜色绘制每一个子碰撞体（`DrawWorld` 也会为每对碰撞中的子形状绘制接触标记）；`ConvexHullEdges` 和 `CylinderEdges` 返回这些线段，供其他渲染器使用。release 构建中它们编译为空操作。
+`game/pkg/physics3d/physics3ddebug` 将依赖 `core.Drawing` 的调试绘制拆分到独立子包，使无头服务端可以在不链接 NSGo 的情况下导入 `pkg/physics3d`。
 
-线段在投影前先按相机视锥裁剪。默认的近平面是裁剪空间 `z >= -w`，与本包的 `Mat4Perspective` 和 `Mat4Ortho`（`[-1, 1]` 深度）一致。对于 `[0, 1]` 深度的投影，例如 `math3d.Perspective`、`math3d.Ortho` 或 `render3d` 的相机，请设置 `DebugStyle.DepthZO`（单条线段用 `DrawLine3DZO`）：它在 `z >= 0` 处裁剪，与 `render3d.ProjectSegment` 相同。不设置时，`w` 处处为 1 的 `[0, 1]` 正交相机会画出相机背后的碰撞体。
+`physics3ddebug.DrawWorld`、`DrawBody`、`DrawShape`、`DrawCharacter`、`DrawContact` 和 `DrawRaycast` 通过视图投影矩阵把碰撞体线框、接触和射线画到 `core.Drawing` 上，样式由 `physics3ddebug.DebugStyle` 决定；`physics3ddebug.DrawLine3D` 绘制单条线段，`physics3ddebug.Project` 将世界空间点投影到 `core.Bounds` 视口。凸包以 `HullColor` 绘制每一条棱，圆柱体以 `CylinderColor` 绘制两端端盖的圆环和四条侧边线，复合形状则按各自基本形状的颜色绘制每一个子碰撞体（`DrawWorld` 也会为每对碰撞中的子形状绘制接触标记）；`physics3d.ConvexHullEdges` 和 `physics3d.CylinderEdges` 返回这些线段，供其他渲染器使用。release 构建中它们编译为空操作。
+
+线段在投影前先按相机视锥裁剪。默认的近平面是裁剪空间 `z >= -w`，与 `physics3d.Mat4Perspective` 和 `physics3d.Mat4Ortho`（`[-1, 1]` 深度）一致。对于 `[0, 1]` 深度的投影，例如 `math3d.Perspective`、`math3d.Ortho` 或 `render3d` 的相机，请设置 `DebugStyle.DepthZO`（单条线段用 `physics3ddebug.DrawLine3DZO`）：它在 `z >= 0` 处裁剪，与 `render3d.ProjectSegment` 相同。不设置时，`w` 处处为 1 的 `[0, 1]` 正交相机会画出相机背后的碰撞体。
 
 ```go
-style := physics3d.DefaultDebugStyle()
+style := physics3ddebug.DefaultDebugStyle()
 style.DepthZO = true // viewProj 来自 math3d.Perspective 或 math3d.Ortho
-physics3d.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
+physics3ddebug.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
 ```
 
 ## 绳索、布料与软体（XPBD）
@@ -323,7 +325,7 @@ physics3d.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
 - 启用 `SoftWorld.SelfContact` 可分离同一世界内半径为正的粒子。碰撞层掩码仍然生效，双向距离约束连接的邻点相互排除。分离时，固定粒子和刚性附着的粒子位置不变。高速折叠时可单独启用 `SoftWorld.SweptSelfContact`，检测每个子步内的粒子运动路径。两种模式都可能漏掉粒子间隙中的三角形穿插。
 - 启用 `ClothConfig.MeshSelfContact` 可向 `SoftWorld.ContactTriangles` 注册网格三角形。曲面约束检测子步内的穿越并跳过共享顶点的特征对。额外求解会增加开销，无法解开已有穿插或处理持续共面运动。折叠密集时可增加子步数。
 - `Particle.Wind` 按世界坐标给单个粒子追加风力加速度，与 `SoftWorld.Wind` 叠加。分组布料通过它在同一世界中保留各自的风力设置。
-- **构建器与调试绘制**：`AddRope(RopeConfig)` 构建带单向长距离拉绳约束的 3D 不可拉伸绳索；`AddCloth(ClothConfig)` 构建含结构、剪切与二面角弯曲约束的三角化布料网格（`ClothGrid.Index(col, row)`）；`AddSoftBox(SoftBoxConfig)` 构建 8 顶点 5 四面体可变形立方体；`Edges()` 返回结构线框线段，`DrawSoftWorld(d, viewProj, viewport, sw, style)` 绘制调试覆盖层（`release` 构建下为空操作）。若要在 `*.scene.yaml` 场景文件中声明布料并通过 `scenemodel.Renderer` 以带光照和阴影的变形网格绘制，请参阅内置 `cloth3d` 组件（[`scenemodel`](scenemodel.md#布料模拟cloth3d)）。
+- **构建器与调试绘制**：`AddRope(RopeConfig)` 构建带单向长距离拉绳约束的 3D 不可拉伸绳索；`AddCloth(ClothConfig)` 构建含结构、剪切与二面角弯曲约束的三角化布料网格（`ClothGrid.Index(col, row)`）；`AddSoftBox(SoftBoxConfig)` 构建 8 顶点 5 四面体可变形立方体；`Edges()` 返回结构线框线段，`physics3ddebug.DrawSoftWorld(d, viewProj, viewport, sw, style)` 绘制调试覆盖层（`release` 构建下为空操作）。若要在 `*.scene.yaml` 场景文件中声明布料并通过 `scenemodel.Renderer` 以带光照和阴影的变形网格绘制，请参阅内置 `cloth3d` 组件（[`scenemodel`](scenemodel.md#布料模拟cloth3d)）。
 
 ```go
 world := physics3d.NewWorld()

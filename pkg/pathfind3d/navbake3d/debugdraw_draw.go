@@ -5,6 +5,7 @@ package navbake3d
 import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -33,6 +34,6 @@ func DrawDebug(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, m *M
 			col = style.DetailColor
 		}
 		a, b := l[0].Add(lift), l[1].Add(lift)
-		physics3d.DrawLine3DZO(d, vp, viewport, physics3d.Vec3{X: a.X, Y: a.Y, Z: a.Z}, physics3d.Vec3{X: b.X, Y: b.Y, Z: b.Z}, col, style.LineWidth)
+		physics3ddebug.DrawLine3DZO(d, vp, viewport, physics3d.Vec3{X: a.X, Y: a.Y, Z: a.Z}, physics3d.Vec3{X: b.X, Y: b.Y, Z: b.Z}, col, style.LineWidth)
 	}
 }

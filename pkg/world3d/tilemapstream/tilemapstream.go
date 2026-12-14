@@ -1,15 +1,21 @@
-package world3d
+// Package tilemapstream is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
+//
+// Package tilemapstream bridges github.com/nsgo-dev/game/pkg/world3d.ChunkStreamer
+// onto a sparse chunked github.com/nsgo-dev/game/pkg/tilemap.TileLayer,
+// keeping pkg/world3d free of tilemap and NSGo UI dependencies.
+package tilemapstream
 
 import (
 	"context"
 	"fmt"
 
 	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/game/pkg/world3d"
 )
 
-// TilemapStreamerConfig configures a TilemapStreamer that drives a sparse chunked tilemap.TileLayer
+// Config configures a Streamer that drives a sparse chunked tilemap.TileLayer
 // with a world3d.ChunkStreamer[*tilemap.Chunk].
-type TilemapStreamerConfig struct {
+type Config struct {
 	// Map is the Tilemap owning LayerIndex.
 	Map *tilemap.Tilemap
 	// LayerIndex selects the chunked TileLayer inside Map.Layers.
@@ -39,45 +45,45 @@ type TilemapStreamerConfig struct {
 	OnError func(coord tilemap.ChunkCoord, err error)
 }
 
-// TilemapStreamer bridges world3d.ChunkStreamer[*tilemap.Chunk] onto a sparse chunked tilemap.TileLayer,
+// Streamer bridges world3d.ChunkStreamer[*tilemap.Chunk] onto a sparse chunked tilemap.TileLayer,
 // providing bounded streaming, background generation, hysteresis unloading, and deterministic YAML/JSON persistence
-// of modified chunks without breaking game/tilemap's stability boundary.
-type TilemapStreamer struct {
-	cfg       TilemapStreamerConfig
+// of modified chunks without linking pkg/tilemap into pkg/world3d.
+type Streamer struct {
+	cfg       Config
 	chunkSize int
 	chunkW    float64
 	chunkH    float64
-	streamer  *ChunkStreamer[*tilemap.Chunk]
+	streamer  *world3d.ChunkStreamer[*tilemap.Chunk]
 }
 
-// NewTilemapStreamer constructs a TilemapStreamer backed by a world3d.ChunkStreamer[*tilemap.Chunk].
+// New constructs a Streamer backed by a world3d.ChunkStreamer[*tilemap.Chunk].
 // Call Close when finished to save any loaded modified chunks and stop worker goroutines.
-func NewTilemapStreamer(cfg TilemapStreamerConfig) (*TilemapStreamer, error) {
+func New(cfg Config) (*Streamer, error) {
 	if cfg.Map == nil {
-		return nil, fmt.Errorf("world3d: tilemap streamer: nil tilemap")
+		return nil, fmt.Errorf("tilemapstream: nil tilemap")
 	}
 	if cfg.LayerIndex < 0 || cfg.LayerIndex >= len(cfg.Map.Layers) {
-		return nil, fmt.Errorf("world3d: tilemap streamer: layer index %d out of range [0, %d)", cfg.LayerIndex, len(cfg.Map.Layers))
+		return nil, fmt.Errorf("tilemapstream: layer index %d out of range [0, %d)", cfg.LayerIndex, len(cfg.Map.Layers))
 	}
 	layer := &cfg.Map.Layers[cfg.LayerIndex]
 	if !layer.IsChunked() {
-		return nil, fmt.Errorf("world3d: tilemap streamer: layer %d (%q) is not chunked", cfg.LayerIndex, layer.Name)
+		return nil, fmt.Errorf("tilemapstream: layer %d (%q) is not chunked", cfg.LayerIndex, layer.Name)
 	}
 	if cfg.Map.TileWidth <= 0 || cfg.Map.TileHeight <= 0 {
-		return nil, fmt.Errorf("world3d: tilemap streamer: non-positive tile size %gx%g", cfg.Map.TileWidth, cfg.Map.TileHeight)
+		return nil, fmt.Errorf("tilemapstream: non-positive tile size %gx%g", cfg.Map.TileWidth, cfg.Map.TileHeight)
 	}
 	cs := layer.EffectiveChunkSize()
 	chunkW := float64(cs) * float64(cfg.Map.TileWidth)
 	chunkH := float64(cs) * float64(cfg.Map.TileHeight)
 
-	ts := &TilemapStreamer{
+	ts := &Streamer{
 		cfg:       cfg,
 		chunkSize: cs,
 		chunkW:    chunkW,
 		chunkH:    chunkH,
 	}
 
-	ts.streamer = NewChunkStreamer(ChunkStreamerConfig[*tilemap.Chunk]{
+	ts.streamer = world3d.NewChunkStreamer(world3d.ChunkStreamerConfig[*tilemap.Chunk]{
 		ChunkSize:               chunkW,
 		LoadRadius:              cfg.LoadRadius,
 		UnloadRadius:            cfg.UnloadRadius,
@@ -91,7 +97,7 @@ func NewTilemapStreamer(cfg TilemapStreamerConfig) (*TilemapStreamer, error) {
 	return ts, nil
 }
 
-func (s *TilemapStreamer) loadChunk(ctx context.Context, coord ChunkCoord) (*tilemap.Chunk, error) {
+func (s *Streamer) loadChunk(ctx context.Context, coord world3d.ChunkCoord) (*tilemap.Chunk, error) {
 	tc := tilemap.ChunkCoord{X: int(coord.X), Y: int(coord.Z)}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -107,10 +113,10 @@ func (s *TilemapStreamer) loadChunk(ctx context.Context, coord ChunkCoord) (*til
 				return nil, err
 			}
 			if ch.Coord != tc {
-				return nil, fmt.Errorf("world3d: tilemap streamer: stored chunk coord %+v does not match requested %+v", ch.Coord, tc)
+				return nil, fmt.Errorf("tilemapstream: stored chunk coord %+v does not match requested %+v", ch.Coord, tc)
 			}
 			if ch.Size != s.chunkSize {
-				return nil, fmt.Errorf("world3d: tilemap streamer: stored chunk size %d does not match layer size %d", ch.Size, s.chunkSize)
+				return nil, fmt.Errorf("tilemapstream: stored chunk size %d does not match layer size %d", ch.Size, s.chunkSize)
 			}
 			ch.Modified = false
 			ch.Dirty = true
@@ -128,7 +134,7 @@ func (s *TilemapStreamer) loadChunk(ctx context.Context, coord ChunkCoord) (*til
 	return ch, nil
 }
 
-func (s *TilemapStreamer) onLoad(coord ChunkCoord, ch *tilemap.Chunk) {
+func (s *Streamer) onLoad(coord world3d.ChunkCoord, ch *tilemap.Chunk) {
 	tc := tilemap.ChunkCoord{X: int(coord.X), Y: int(coord.Z)}
 	if err := s.cfg.Map.PutChunk(s.cfg.LayerIndex, ch); err != nil {
 		if s.cfg.OnError != nil {
@@ -141,7 +147,7 @@ func (s *TilemapStreamer) onLoad(coord ChunkCoord, ch *tilemap.Chunk) {
 	}
 }
 
-func (s *TilemapStreamer) onUnload(coord ChunkCoord, ch *tilemap.Chunk) {
+func (s *Streamer) onUnload(coord world3d.ChunkCoord, ch *tilemap.Chunk) {
 	tc := tilemap.ChunkCoord{X: int(coord.X), Y: int(coord.Z)}
 	removed := s.cfg.Map.RemoveChunk(s.cfg.LayerIndex, tc)
 	if removed != nil {
@@ -157,13 +163,13 @@ func (s *TilemapStreamer) onUnload(coord ChunkCoord, ch *tilemap.Chunk) {
 	}
 }
 
-func (s *TilemapStreamer) onError(coord ChunkCoord, err error) {
+func (s *Streamer) onError(coord world3d.ChunkCoord, err error) {
 	if s.cfg.OnError != nil {
 		s.cfg.OnError(tilemap.ChunkCoord{X: int(coord.X), Y: int(coord.Z)}, err)
 	}
 }
 
-func (s *TilemapStreamer) saveChunk(ch *tilemap.Chunk) error {
+func (s *Streamer) saveChunk(ch *tilemap.Chunk) error {
 	raw, err := tilemap.EncodeChunk(ch, s.cfg.Format)
 	if err != nil {
 		return err
@@ -176,7 +182,7 @@ func (s *TilemapStreamer) saveChunk(ch *tilemap.Chunk) error {
 }
 
 // Update advances chunk streaming for a 2D world position (worldX, worldY) in tilemap world points.
-func (s *TilemapStreamer) Update(worldX, worldY float64) {
+func (s *Streamer) Update(worldX, worldY float64) {
 	if s == nil || s.streamer == nil {
 		return
 	}
@@ -185,11 +191,11 @@ func (s *TilemapStreamer) Update(worldX, worldY float64) {
 	if s.chunkH > 0 && s.chunkH != s.chunkW {
 		scaledY = worldY * (s.chunkW / s.chunkH)
 	}
-	s.streamer.Update(WorldPos64{X: worldX, Z: scaledY})
+	s.streamer.Update(world3d.WorldPos64{X: worldX, Z: scaledY})
 }
 
 // Streamer returns the underlying world3d.ChunkStreamer[*tilemap.Chunk].
-func (s *TilemapStreamer) Streamer() *ChunkStreamer[*tilemap.Chunk] {
+func (s *Streamer) Streamer() *world3d.ChunkStreamer[*tilemap.Chunk] {
 	if s == nil {
 		return nil
 	}
@@ -197,7 +203,7 @@ func (s *TilemapStreamer) Streamer() *ChunkStreamer[*tilemap.Chunk] {
 }
 
 // SaveModified persists every currently loaded modified chunk in deterministic order to Store.
-func (s *TilemapStreamer) SaveModified() error {
+func (s *Streamer) SaveModified() error {
 	if s == nil || s.cfg.Map == nil || s.cfg.Store == nil {
 		return nil
 	}
@@ -218,7 +224,7 @@ func (s *TilemapStreamer) SaveModified() error {
 }
 
 // Close stops background loader workers and unloads all remaining chunks, saving any modified chunks to Store.
-func (s *TilemapStreamer) Close() {
+func (s *Streamer) Close() {
 	if s == nil || s.streamer == nil {
 		return
 	}

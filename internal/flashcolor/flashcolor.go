@@ -3,18 +3,16 @@
 // emitters.
 package flashcolor
 
-import (
-	"math"
-
-	"github.com/nsgo-dev/nsgo/core"
-)
+import "math"
 
 // DesaturateRed returns c, or the gray of c's relative luminance when c is a
-// saturated red (R/(R+G+B) >= 0.8), preserving its alpha byte.
-func DesaturateRed(c core.Color) core.Color {
-	r8 := uint32(c >> 24 & 0xff)
-	g8 := uint32(c >> 16 & 0xff)
-	b8 := uint32(c >> 8 & 0xff)
+// saturated red (R/(R+G+B) >= 0.8), preserving its alpha byte. C is any
+// RGBA8888 uint32 color type such as core.Color (R<<24 | G<<16 | B<<8 | A).
+func DesaturateRed[C ~uint32](c C) C {
+	u := uint32(c)
+	r8 := u >> 24 & 0xff
+	g8 := u >> 16 & 0xff
+	b8 := u >> 8 & 0xff
 	// R/(R+G+B) >= 0.8 is equivalent to R >= 4*(G+B) for non-zero R.
 	if r8 == 0 || r8 < 4*(g8+b8) {
 		return c
@@ -27,7 +25,7 @@ func DesaturateRed(c core.Color) core.Color {
 		s = 1.055*math.Pow(y, 1/2.4) - 0.055
 	}
 	v := uint32(math.Round(s * 255))
-	return core.Color(v<<24|v<<16|v<<8) | (c & 0xff)
+	return C(v<<24|v<<16|v<<8) | (c & 0xff)
 }
 
 func srgbToLinear(v float64) float64 {

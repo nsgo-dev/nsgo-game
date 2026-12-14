@@ -8,8 +8,13 @@ order: 158
 `game/quality` 按游戏所运行的设备挑选低、中、高三档画质预设，再根据游戏实测的帧时间调整档位；玩家在设置里选定档位时则改为固定使用玩家的选择。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/quality"
+import (
+	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
+)
 ```
+
+`pkg/quality` 不依赖 NSGo，因此无头模拟和服务端可以直接使用 `Level`、`Preset`、`Config` 和 `Selector`；依赖 NSGo `core`/`gpu` 的辅助函数（`DeviceFromEnv`、`DeviceFromView`、`ScaleSize`、`ImageSampling`、`CanvasSampling`）位于 `pkg/quality/qualityview`。
 
 ## 预设
 
@@ -17,7 +22,7 @@ import "github.com/nsgo-dev/game/pkg/quality"
 
 | 字段 | Low | Medium | High | 含义 |
 | --- | --- | --- | --- | --- |
-| `ResolutionScale` | 0.5 | 0.75 | 1 | 设置画布的基础分辨率比例，也可通过 `Scale` 与 `ScaleSize` 缩放游戏自行分配的缓冲区 |
+| `ResolutionScale` | 0.5 | 0.75 | 1 | 设置画布的基础分辨率比例，也可通过 `Scale` 与 `qualityview.ScaleSize` 缩放游戏自行分配的缓冲区 |
 | `ParticleScale` | 0.25 | 0.6 | 1 | 缩放粒子上限与爆发数量；通过 `Particles` 读取 |
 | `AtlasScale` | 0.5 | 1 | 1 | `(0, 1]` 内的精灵图集变体比例，可通过 `Selector.AtlasScale` 传入 [`assets.WithAtlasScale`](assets.md#缩放图集)；YAML 中省略时默认为 `1` |
 | `Effects` | 关 | 开 | 开 | 只起装饰作用的效果：闪屏、视差背景、后期效果、拖尾 |
@@ -38,10 +43,10 @@ foliage := world3d.DefaultQualityProfile(world3d.QualityLevelFor(quality.Low))
 
 ```go
 scale := core.NewSignal(cx, sel.CanvasScale())
-sampling := core.NewSignal(cx, sel.CanvasSampling())
-sel.OnCanvasChange = func(s float32, filter core.ImageSampling) {
+sampling := core.NewSignal(cx, qualityview.CanvasSampling(sel))
+sel.OnCanvasChange = func(s float32, filter quality.Sampling) {
 	scale.Set(s)
-	sampling.Set(filter)
+	sampling.Set(qualityview.ImageSampling(filter))
 }
 canvas := core.Canvas{
 	ResolutionScaleFunc: scale.Get,
@@ -52,12 +57,12 @@ canvas := core.Canvas{
 
 ## 起始档位
 
-`DeviceFromEnv(cx.Env())` 读取操作系统、设备类型、设备型号、系统版本和 CPU 数量；在 Web 上 Go 总是报告 1，因此 CPU 数量为 0。它不填写 `Device.GPU`。`gpu.View` 在 `OnReady` 中拿到设备的游戏把它传给 `DeviceFromView(cx.Env(), dev)`，该函数返回同一个 `Device`，并把 `GPU` 设为 `dev.Capabilities()`：
+`qualityview.DeviceFromEnv(cx.Env())` 读取操作系统、设备类型、设备型号、系统版本和 CPU 数量；在 Web 上 Go 总是报告 1，因此 CPU 数量为 0。它不填写 `Device.GPU`。`gpu.View` 在 `OnReady` 中拿到设备的游戏把它传给 `qualityview.DeviceFromView(cx.Env(), dev)`，该函数返回同一个 `Device`，并把 `GPU` 设为 `dev.Capabilities()` 对应的能力信息：
 
 ```go
 gpu.View(cx, gpu.ViewProps{
 	OnReady: func(dev *gpu.Device) {
-		sel, err = quality.NewSelector(config, quality.DeviceFromView(cx.Env(), dev))
+		sel, err = quality.NewSelector(config, qualityview.DeviceFromView(cx.Env(), dev))
 	},
 })
 ```
@@ -91,7 +96,7 @@ gpu.View(cx, gpu.ViewProps{
 通过 `Loop.FrameTime` 把循环未平滑的帧长交给它，并在 `OnChange` 中应用新的预设：
 
 ```go
-sel, err := quality.NewSelector(quality.DefaultConfig(), quality.DeviceFromEnv(cx.Env()))
+sel, err := quality.NewSelector(quality.DefaultConfig(), qualityview.DeviceFromEnv(cx.Env()))
 if err != nil {
 	panic(err) // DefaultConfig always validates
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -560,7 +561,7 @@ func appendCollidersOverlay(dd *render3d.DebugDraw, pw *physics3d.World) int {
 	if pw == nil {
 		return 0
 	}
-	style := physics3d.DefaultDebugStyle()
+	style := physics3ddebug.DefaultDebugStyle()
 	count := 0
 	for _, body := range pw.Bodies() {
 		if body == nil {
@@ -573,7 +574,7 @@ func appendCollidersOverlay(dd *render3d.DebugDraw, pw *physics3d.World) int {
 	return count
 }
 
-func appendShapeWireframe(dd *render3d.DebugDraw, s physics3d.Shape, isTrigger bool, style physics3d.DebugStyle) bool {
+func appendShapeWireframe(dd *render3d.DebugDraw, s physics3d.Shape, isTrigger bool, style physics3ddebug.DebugStyle) bool {
 	pickColor := func(c core.Color) core.Color {
 		if isTrigger {
 			return triggerColliderColor

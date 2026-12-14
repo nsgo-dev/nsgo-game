@@ -8,8 +8,13 @@ order: 158
 `game/quality` picks a low, medium or high quality preset for the device a game runs on, moves it with the frame times the game measures, and holds whatever the player picks in settings instead.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/quality"
+import (
+	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
+)
 ```
+
+`pkg/quality` has no NSGo dependency, so headless simulations and servers can use `Level`, `Preset`, `Config` and `Selector` directly; `pkg/quality/qualityview` holds the NSGo `core`/`gpu` helpers (`DeviceFromEnv`, `DeviceFromView`, `ScaleSize`, `ImageSampling`, `CanvasSampling`).
 
 ## Presets
 
@@ -17,7 +22,7 @@ A `Preset` is what one level turns on and how far it scales the game's costs:
 
 | Field | Low | Medium | High | Meaning |
 | --- | --- | --- | --- | --- |
-| `ResolutionScale` | 0.5 | 0.75 | 1 | Sets the base canvas scale and scales game-owned buffers through `Scale` and `ScaleSize` |
+| `ResolutionScale` | 0.5 | 0.75 | 1 | Sets the base canvas scale and scales game-owned buffers through `Scale` and `qualityview.ScaleSize` |
 | `ParticleScale` | 0.25 | 0.6 | 1 | Scales particle budgets and burst counts; read it with `Particles` |
 | `AtlasScale` | 0.5 | 1 | 1 | Sprite atlas variant scale in `(0, 1]` passed to [`assets.WithAtlasScale`](assets.md#scaled-atlases) via `Selector.AtlasScale`; omitted in YAML defaults to `1` |
 | `Effects` | off | on | on | Effects that only decorate the frame: screen flashes, parallax backdrops, post effects, trails |
@@ -38,10 +43,10 @@ With NSGo v0.4.0, `Selector.CanvasScale()` gives a `core.Canvas` its current res
 
 ```go
 scale := core.NewSignal(cx, sel.CanvasScale())
-sampling := core.NewSignal(cx, sel.CanvasSampling())
-sel.OnCanvasChange = func(s float32, filter core.ImageSampling) {
+sampling := core.NewSignal(cx, qualityview.CanvasSampling(sel))
+sel.OnCanvasChange = func(s float32, filter quality.Sampling) {
 	scale.Set(s)
-	sampling.Set(filter)
+	sampling.Set(qualityview.ImageSampling(filter))
 }
 canvas := core.Canvas{
 	ResolutionScaleFunc: scale.Get,
@@ -52,12 +57,12 @@ canvas := core.Canvas{
 
 ## The starting level
 
-`DeviceFromEnv(cx.Env())` reads the operating system, idiom, device model, OS version and CPU count; the count is 0 on the web, where Go always reports 1. It leaves `Device.GPU` nil. A game whose `gpu.View` gets its device in `OnReady` passes it to `DeviceFromView(cx.Env(), dev)`, which returns the same `Device` with `GPU` set from `dev.Capabilities()`:
+`qualityview.DeviceFromEnv(cx.Env())` reads the operating system, idiom, device model, OS version and CPU count; the count is 0 on the web, where Go always reports 1. It leaves `Device.GPU` nil. A game whose `gpu.View` gets its device in `OnReady` passes it to `qualityview.DeviceFromView(cx.Env(), dev)`, which returns the same `Device` with `GPU` populated from `dev.Capabilities()`:
 
 ```go
 gpu.View(cx, gpu.ViewProps{
 	OnReady: func(dev *gpu.Device) {
-		sel, err = quality.NewSelector(config, quality.DeviceFromView(cx.Env(), dev))
+		sel, err = quality.NewSelector(config, qualityview.DeviceFromView(cx.Env(), dev))
 	},
 })
 ```
@@ -91,7 +96,7 @@ A `Selector` starts at the configured level and, while the setting is `auto`, ju
 Feed it the loop's raw frame lengths through `Loop.FrameTime`, and apply each new preset in `OnChange`:
 
 ```go
-sel, err := quality.NewSelector(quality.DefaultConfig(), quality.DeviceFromEnv(cx.Env()))
+sel, err := quality.NewSelector(quality.DefaultConfig(), qualityview.DeviceFromEnv(cx.Env()))
 if err != nil {
 	panic(err) // DefaultConfig always validates
 }

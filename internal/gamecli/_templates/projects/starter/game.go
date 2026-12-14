@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sprite"
@@ -74,16 +75,16 @@ func root(cx *core.Scope, ready func(*starterGame)) core.Node {
 
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(err)
 	}
 	g.quality = qual
 	canvasScale := core.NewSignal(cx, qual.CanvasScale())
-	canvasSampling := core.NewSignal(cx, qual.CanvasSampling())
-	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
+	canvasSampling := core.NewSignal(cx, qualityview.CanvasSampling(qual))
+	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
 		canvasScale.Set(scale)
-		canvasSampling.Set(sampling)
+		canvasSampling.Set(qualityview.ImageSampling(sampling))
 	}
 
 	g.loop = &gameloop.Loop{

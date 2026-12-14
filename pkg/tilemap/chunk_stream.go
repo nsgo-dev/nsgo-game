@@ -221,7 +221,7 @@ func (s *DirChunkStore) SaveChunk(coord ChunkCoord, data []byte) error {
 }
 
 // ChunkStreamConfig configures a synchronous ChunkStream for one chunked TileLayer.
-// For multi-threaded background chunk loading on top of world3d.ChunkStreamer, see world3d.NewTilemapStreamer.
+// For multi-threaded background chunk loading on top of world3d.ChunkStreamer, see world3d/tilemapstream.New.
 type ChunkStreamConfig struct {
 	// Map is the Tilemap owning LayerIndex.
 	Map *Tilemap

@@ -245,6 +245,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/pathfind3d/navbake3d` | Experimental | [navbake3d](navbake3d.md) |
 | `game/pkg/physics` | Stable | [physics](physics.md) |
 | `game/pkg/physics3d` | Experimental | [physics3d](physics3d.md) |
+| `game/pkg/physics3d/physics3ddebug` | Experimental | [physics3d](physics3d.md) |
 | `game/pkg/pixelfx` | Experimental | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/arcane` | Experimental | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/critters` | Experimental | [pixelfx](pixelfx.md) |
@@ -278,6 +279,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/progression` | Experimental | [progression](progression.md) |
 | `game/pkg/project` | Experimental | [Project File](project.md) |
 | `game/pkg/quality` | Experimental | [quality](quality.md) |
+| `game/pkg/quality/qualityview` | Experimental | [quality](quality.md) |
 | `game/pkg/quest` | Experimental | [quest](quest.md) |
 | `game/pkg/random` | Stable | [Determinism](determinism.md) |
 | `game/pkg/random/randomtest` | Experimental | [Determinism](determinism.md) |
@@ -290,6 +292,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/rpgdata` | Experimental | [rpgdata](rpgdata.md) |
 | `game/pkg/rts` | Experimental | [rts](rts.md) |
 | `game/pkg/save` | Stable | [save](save.md) |
+| `game/pkg/save/savepart` | Experimental | [save](save.md) |
 | `game/pkg/save/savetest` | Experimental | [save](save.md) |
 | `game/pkg/scene` | Stable | [scene](scene.md) |
 | `game/pkg/scene3d` | Experimental | [scene3d](scene3d.md) |
@@ -343,5 +346,6 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/voxel` | Experimental | [voxel](voxel.md) |
 | `game/pkg/world3d` | Experimental | [world3d](world3d.md) |
 | `game/pkg/world3d/csg` | Experimental | [world3d](world3d.md) |
+| `game/pkg/world3d/tilemapstream` | Experimental | [tilemap](tilemap.md) |
 | `game/pkg/worldmap` | Experimental | [worldmap](worldmap.md) |
 | `game/skills` | Experimental | [Agent Skill](agent-skill.md) |

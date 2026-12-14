@@ -369,7 +369,7 @@ rayHit, ok := m.Raycast(from, to, tilemap.TileSolid)
 - **Deterministic plain-text chunk persistence**: `Chunk.ToDoc()` / `ChunkFromDoc` and `EncodeChunkYAML` / `DecodeChunkYAML` (or `EncodeChunkJSON` / `DecodeChunkJSON`) encode chunks as versioned (`ChunkFormatVersion = 1`) run-length encoded YAML or JSON that preserves all 32-bit GIDs including flip flags and round-trips byte for byte. Built-in stores include `NewMemoryChunkStore()` and `NewDirChunkStore(dir, format)` (writing `chunk_<x>_<y>.yaml` or `.json`).
 - **Bounded streaming**:
   - Use `tilemap.NewChunkStream(tilemap.ChunkStreamConfig{...})` for synchronous 2D streaming with a `Generator`, `LoadRadius`/`UnloadRadius` hysteresis, `MaxLoadsPerUpdate`, and automatic save/restore of modified chunks through a `ChunkStore`.
-  - For multi-threaded background chunk loading on top of `world3d.ChunkStreamer`, use `world3d.NewTilemapStreamer(world3d.TilemapStreamerConfig{...})` (in `game/world3d`), which streams `*tilemap.Chunk` values with background workers, cancellation, per-frame integration budgets, and modified-chunk YAML/JSON persistence.
+  - For multi-threaded background chunk loading on top of `world3d.ChunkStreamer`, use `tilemapstream.New(tilemapstream.Config{...})` (in `game/pkg/world3d/tilemapstream`), which streams `*tilemap.Chunk` values with background workers, cancellation, per-frame integration budgets, and modified-chunk YAML/JSON persistence without linking `tilemap` into `pkg/world3d`.
 
 ```go
 store := tilemap.NewDirChunkStore(saveDir, tilemap.ChunkFormatYAML)

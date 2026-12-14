@@ -245,6 +245,7 @@ order: 204
 | `game/pkg/pathfind3d/navbake3d` | 实验性 | [navbake3d](navbake3d.md) |
 | `game/pkg/physics` | 稳定 | [physics](physics.md) |
 | `game/pkg/physics3d` | 实验性 | [physics3d](physics3d.md) |
+| `game/pkg/physics3d/physics3ddebug` | 实验性 | [physics3d](physics3d.md) |
 | `game/pkg/pixelfx` | 实验性 | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/arcane` | 实验性 | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/critters` | 实验性 | [pixelfx](pixelfx.md) |
@@ -278,6 +279,7 @@ order: 204
 | `game/pkg/progression` | 实验性 | [progression](progression.md) |
 | `game/pkg/project` | 实验性 | [Project File](project.md) |
 | `game/pkg/quality` | 实验性 | [quality](quality.md) |
+| `game/pkg/quality/qualityview` | 实验性 | [quality](quality.md) |
 | `game/pkg/quest` | 实验性 | [quest](quest.md) |
 | `game/pkg/random` | 稳定 | [Determinism](determinism.md) |
 | `game/pkg/random/randomtest` | 实验性 | [Determinism](determinism.md) |
@@ -290,6 +292,7 @@ order: 204
 | `game/pkg/rpgdata` | 实验性 | [rpgdata](rpgdata.md) |
 | `game/pkg/rts` | 实验性 | [rts](rts.md) |
 | `game/pkg/save` | 稳定 | [save](save.md) |
+| `game/pkg/save/savepart` | 实验性 | [save](save.md) |
 | `game/pkg/save/savetest` | 实验性 | [save](save.md) |
 | `game/pkg/scene` | 稳定 | [scene](scene.md) |
 | `game/pkg/scene3d` | 实验性 | [scene3d](scene3d.md) |
@@ -343,5 +346,6 @@ order: 204
 | `game/pkg/voxel` | 实验性 | [voxel](voxel.md) |
 | `game/pkg/world3d` | 实验性 | [world3d](world3d.md) |
 | `game/pkg/world3d/csg` | 实验性 | [world3d](world3d.md) |
+| `game/pkg/world3d/tilemapstream` | 实验性 | [tilemap](tilemap.md) |
 | `game/pkg/worldmap` | 实验性 | [worldmap](worldmap.md) |
 | `game/skills` | 实验性 | [Agent Skill](agent-skill.md) |

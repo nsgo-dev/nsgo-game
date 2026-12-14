@@ -70,6 +70,7 @@ var notJSONFormats = map[string]string{
 	"mcp/mcp3d":                          "decodes JSON arguments and results of 3D MCP automation tool calls, which are RPC payloads on the wire",
 	"mcp/mcpui":                          "decodes JSON arguments and results of game UI MCP automation tool calls, which are RPC payloads on the wire",
 	"physics3d":                          "decodes a ConvexHull's geometry inside WorldSnapshot, an in-memory/JSON world snapshot for Save/Restore and rollback netcode rather than a standalone file format, as physics3d.SnapshotVersion explains",
+	"save/savepart":                      "decodes caller-supplied JSON snapshots inside FuncPart and StagedFuncPart for save.Game parts rather than defining a file format of its own",
 	"online/backend":                     "decodes the JSON bodies of game RPC calls, which are data on the wire",
 	"online/presence":                    "decodes JSON frames of Discord's local IPC protocol, which are RPC messages on the wire",
 	"online/realtime":                    "decodes JSON WebSocket envelopes and HTTP notification bodies on the wire, not a standalone file format",

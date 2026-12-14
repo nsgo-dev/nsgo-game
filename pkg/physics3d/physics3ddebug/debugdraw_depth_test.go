@@ -1,12 +1,13 @@
 //go:build !release
 
-package physics3d_test
+package physics3ddebug_test
 
 import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -22,12 +23,12 @@ func TestDebugDrawDepthZOClipsBehindOrthoCamera(t *testing.T) {
 	viewProj := orthoZOViewProj()
 	behind := physics3d.BoxShape(physics3d.Box{Center: physics3d.Vec3{Z: 50}, HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}})
 	front := physics3d.BoxShape(physics3d.Box{Center: physics3d.Vec3{Z: -50}, HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}})
-	zo := physics3d.DefaultDebugStyle()
+	zo := physics3ddebug.DefaultDebugStyle()
 	zo.DepthZO = true
 
-	count := func(shape physics3d.Shape, style physics3d.DebugStyle) int {
+	count := func(shape physics3d.Shape, style physics3ddebug.DebugStyle) int {
 		return len(extractSegments(t, renderCanvasOps(t, 200, 200, func(d *core.Drawing) {
-			physics3d.DrawShape(d, viewProj, vp, shape, style)
+			physics3ddebug.DrawShape(d, viewProj, vp, shape, style)
 		})))
 	}
 	if n := count(behind, zo); n != 0 {
@@ -36,14 +37,12 @@ func TestDebugDrawDepthZOClipsBehindOrthoCamera(t *testing.T) {
 	if n := count(front, zo); n != 12 {
 		t.Fatalf("DepthZO drew %d edges of a box in front of the camera, want 12", n)
 	}
-	// The default [-1, 1] near plane is z >= -w, and w is 1 everywhere for an orthographic projection, so it keeps the box behind this camera: the reason DepthZO exists.
-	if n := count(behind, physics3d.DefaultDebugStyle()); n == 0 {
+	if n := count(behind, physics3ddebug.DefaultDebugStyle()); n == 0 {
 		t.Fatal("default style clipped the box behind the camera; the DepthZO comparison above proves nothing")
 	}
 
-	// A contact behind the camera draws neither its marker nor its normal.
 	contactOps := renderCanvasOps(t, 200, 200, func(d *core.Drawing) {
-		physics3d.DrawContact(d, viewProj, vp, physics3d.Contact{Hit: true, Point: physics3d.Vec3{Z: 50}, Normal: physics3d.Vec3{Y: 1}}, zo)
+		physics3ddebug.DrawContact(d, viewProj, vp, physics3d.Contact{Hit: true, Point: physics3d.Vec3{Z: 50}, Normal: physics3d.Vec3{Y: 1}}, zo)
 	})
 	if len(contactOps) != 0 {
 		t.Fatalf("contact behind the camera emitted %d ops", len(contactOps))
@@ -58,14 +57,13 @@ func TestDrawLine3DZOClipsAtZeroDepth(t *testing.T) {
 			line(d, viewProj, vp, a, b, core.RGB(0xFF0000), 1)
 		}))
 	}
-	if segs := draw(physics3d.DrawLine3DZO, physics3d.Vec3{X: -1, Z: 50}, physics3d.Vec3{X: 1, Z: 50}); len(segs) != 0 {
+	if segs := draw(physics3ddebug.DrawLine3DZO, physics3d.Vec3{X: -1, Z: 50}, physics3d.Vec3{X: 1, Z: 50}); len(segs) != 0 {
 		t.Fatalf("DrawLine3DZO drew %d segments behind the camera", len(segs))
 	}
-	if segs := draw(physics3d.DrawLine3D, physics3d.Vec3{X: -1, Z: 50}, physics3d.Vec3{X: 1, Z: 50}); len(segs) != 1 {
+	if segs := draw(physics3ddebug.DrawLine3D, physics3d.Vec3{X: -1, Z: 50}, physics3d.Vec3{X: 1, Z: 50}); len(segs) != 1 {
 		t.Fatalf("DrawLine3D drew %d segments, want the 1 its [-1, 1] near plane keeps", len(segs))
 	}
-	// A segment along the view axis from behind to in front is cut at the near plane, not dropped: from x = -10 at z = 10 to x = 10 at z = -10 it crosses the near plane z = -0.1 at x = 0.1, which maps to screen x = 101.
-	segs := draw(physics3d.DrawLine3DZO, physics3d.Vec3{X: -10, Z: 10}, physics3d.Vec3{X: 10, Z: -10})
+	segs := draw(physics3ddebug.DrawLine3DZO, physics3d.Vec3{X: -10, Z: 10}, physics3d.Vec3{X: 10, Z: -10})
 	if len(segs) != 1 {
 		t.Fatalf("crossing segment produced %d segments, want 1", len(segs))
 	}

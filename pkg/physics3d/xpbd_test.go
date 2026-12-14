@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestSoftWorld3DRopeAttachedToCrateSwingsWithoutStretch(t *testing.T) {
@@ -356,53 +354,6 @@ func TestSoftWorld3DDeterminism(t *testing.T) {
 		math.Float32bits(c1.Rot.Z) != math.Float32bits(c2.Rot.Z) ||
 		math.Float32bits(c1.Rot.W) != math.Float32bits(c2.Rot.W) {
 		t.Fatalf("3D rigid crate diverged: %+v vs %+v", c1, c2)
-	}
-}
-
-func TestDrawSoftWorld3D(t *testing.T) {
-	vp := core.Bounds{Size: core.Size{Width: 640, Height: 480}}
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 2, Z: 8},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
-	)
-	viewProj := physics3d.Mat4Mul(
-		physics3d.Mat4Perspective(float32(60*math.Pi/180), 640.0/480.0, 0.1, 100),
-		view,
-	)
-
-	world := physics3d.NewWorld()
-	crate := world.AddBody(physics3d.NewDynamicBody(
-		physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}}),
-		physics3d.Vec3{X: 1, Y: 1, Z: 0},
-		1.0,
-	))
-
-	sw := physics3d.NewSoftWorld()
-	rope := sw.AddRope(physics3d.RopeConfig{
-		Start:    physics3d.Vec3{X: 0, Y: 2, Z: 0},
-		End:      physics3d.Vec3{X: 1, Y: 1, Z: 0},
-		Segments: 4, PinStart: true,
-	})
-	sw.AttachBody(rope[len(rope)-1], crate, physics3d.Vec3{}, 0)
-
-	if edges := sw.Edges(); len(edges) != 4 {
-		t.Fatalf("Edges() returned %d structural edges, want 4", len(edges))
-	}
-
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return core.Canvas{
-			TestID: "soft3d",
-			Style:  core.Style{Width: core.Pt(640), Height: core.Pt(480)},
-			Draw: func(d *core.Drawing, _ core.Size) {
-				physics3d.DrawSoftWorld(d, viewProj, vp, nil, physics3d.DefaultDebugStyle())
-				physics3d.DrawSoftWorld(d, viewProj, vp, sw, physics3d.DefaultDebugStyle())
-			},
-		}
-	})
-
-	if ops := app.Find("soft3d").Ops; len(ops) == 0 {
-		t.Fatal("DrawSoftWorld emitted 0 draw ops, want non-empty wireframe ops")
 	}
 }
 

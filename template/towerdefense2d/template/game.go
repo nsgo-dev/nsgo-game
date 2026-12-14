@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/pathfind"
 	"github.com/nsgo-dev/game/pkg/placement"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/sprite"
@@ -138,7 +139,7 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 	g := NewGame(MustLoadData())
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(err)
 	}
@@ -147,11 +148,11 @@ func NewGameView(cx *core.Scope) (*Game, core.Node) {
 	g.frame = core.NewSignal(cx, uint64(0))
 	g.hud = core.NewSignal(cx, g.HUD())
 	g.canvasScale = core.NewSignal(cx, qual.CanvasScale())
-	g.canvasSampling = core.NewSignal(cx, qual.CanvasSampling())
+	g.canvasSampling = core.NewSignal(cx, qualityview.CanvasSampling(qual))
 	g.creditsView = core.NewSignal(cx, gameui.CreditsOverlayNone)
-	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
+	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
 		g.canvasScale.Set(scale)
-		g.canvasSampling.Set(sampling)
+		g.canvasSampling.Set(qualityview.ImageSampling(sampling))
 	}
 
 	g.Actions.WatchKeys(cx)

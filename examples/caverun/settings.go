@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/gameui"
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
@@ -187,7 +188,7 @@ func (g *caveRun) initSettings(cx *core.Scope) {
 	}
 	g.video.Run(cx)
 
-	sel, err := quality.NewSelector(quality.DefaultConfig(), quality.DeviceFromEnv(cx.Env()))
+	sel, err := quality.NewSelector(quality.DefaultConfig(), qualityview.DeviceFromEnv(cx.Env()))
 	if err == nil {
 		g.quality = sel
 	}

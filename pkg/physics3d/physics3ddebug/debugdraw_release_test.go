@@ -1,15 +1,18 @@
 //go:build release
 
-package physics3d_test
+package physics3ddebug_test
 
 import (
 	"math"
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestDebugDrawReleaseNoOp(t *testing.T) {
 	vp := core.Bounds{
@@ -25,7 +28,7 @@ func TestDebugDrawReleaseNoOp(t *testing.T) {
 		physics3d.Mat4Perspective(float32(60*math.Pi/180), 800.0/600.0, 0.1, 100),
 		view,
 	)
-	style := physics3d.DefaultDebugStyle()
+	style := physics3ddebug.DefaultDebugStyle()
 
 	world := physics3d.NewWorld()
 	body := world.AddBody(physics3d.NewStaticBody(
@@ -64,15 +67,15 @@ func TestDebugDrawReleaseNoOp(t *testing.T) {
 			TestID: "debug",
 			Style:  core.Style{Width: core.Pt(800), Height: core.Pt(600)},
 			Draw: func(d *core.Drawing, _ core.Size) {
-				physics3d.DrawLine3D(d, viewProj, vp, physics3d.Vec3{X: -1}, physics3d.Vec3{X: 1}, style.BoxColor, 2)
-				physics3d.DrawShape(d, viewProj, vp, physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), style)
-				physics3d.DrawShape(d, viewProj, vp, physics3d.SphereShape(physics3d.Sphere{Radius: 1}), style)
-				physics3d.DrawShape(d, viewProj, vp, physics3d.CapsuleShape(ch.Capsule()), style)
-				physics3d.DrawBody(d, viewProj, vp, body, style)
-				physics3d.DrawCharacter(d, viewProj, vp, ch, style)
-				physics3d.DrawContact(d, viewProj, vp, contact, style)
-				physics3d.DrawWorld(d, viewProj, vp, world, style)
-				physics3d.DrawRaycast(d, viewProj, vp, ray, hit, true, style)
+				physics3ddebug.DrawLine3D(d, viewProj, vp, physics3d.Vec3{X: -1}, physics3d.Vec3{X: 1}, style.BoxColor, 2)
+				physics3ddebug.DrawShape(d, viewProj, vp, physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), style)
+				physics3ddebug.DrawShape(d, viewProj, vp, physics3d.SphereShape(physics3d.Sphere{Radius: 1}), style)
+				physics3ddebug.DrawShape(d, viewProj, vp, physics3d.CapsuleShape(ch.Capsule()), style)
+				physics3ddebug.DrawBody(d, viewProj, vp, body, style)
+				physics3ddebug.DrawCharacter(d, viewProj, vp, ch, style)
+				physics3ddebug.DrawContact(d, viewProj, vp, contact, style)
+				physics3ddebug.DrawWorld(d, viewProj, vp, world, style)
+				physics3ddebug.DrawRaycast(d, viewProj, vp, ray, hit, true, style)
 			},
 		}
 	})

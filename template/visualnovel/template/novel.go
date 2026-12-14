@@ -18,6 +18,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/l10n"
 	"github.com/nsgo-dev/game/pkg/mcp"
 	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/game/pkg/quality/qualityview"
 	"github.com/nsgo-dev/game/pkg/save"
 	"github.com/nsgo-dev/game/pkg/screen"
 	"github.com/nsgo-dev/game/pkg/vn"
@@ -263,17 +264,17 @@ func newNovel(cx *core.Scope) *novel {
 
 	qcfg := quality.DefaultConfig()
 	qcfg.Adapt.ResolutionSteps = &quality.ResolutionSteps{0.85, 0.65}
-	qual, err := quality.NewSelector(qcfg, quality.DeviceFromEnv(cx.Env()))
+	qual, err := quality.NewSelector(qcfg, qualityview.DeviceFromEnv(cx.Env()))
 	if err != nil {
 		panic(err)
 	}
 	_ = qual.SetSetting(n.prefs.Display.Quality)
 	n.quality = qual
 	n.canvasScale = core.NewSignal(cx, qual.CanvasScale())
-	n.canvasSampling = core.NewSignal(cx, qual.CanvasSampling())
-	qual.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
+	n.canvasSampling = core.NewSignal(cx, qualityview.CanvasSampling(qual))
+	qual.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
 		n.canvasScale.Set(scale)
-		n.canvasSampling.Set(sampling)
+		n.canvasSampling.Set(qualityview.ImageSampling(sampling))
 	}
 
 	Project.BindInput(n.actions)

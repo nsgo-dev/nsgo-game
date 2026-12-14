@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/save/savepart"
 )
 
 // ErrInvalidSnapshot reports a Snapshot that Sheet.Restore refuses because a stat is unknown,
@@ -474,11 +474,12 @@ func (s *Sheet) resetState() {
 	}
 }
 
-// SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and
-// restores s through save.Game. Loading validates every stat, modifier and effect before mutating s,
-// and resets s to its initial base values with no modifiers or effects when loading an older slot that omits it.
-func (s *Sheet) SavePart() save.Part {
-	return save.StagedFuncPart(
+// SavePart returns a savepart.Part (structurally implementing save.Part, save.StagedPart and
+// save.Resetter) that saves and restores s through save.Game. Loading validates every stat, modifier
+// and effect before mutating s, and resets s to its initial base values with no modifiers or effects
+// when loading an older slot that omits it.
+func (s *Sheet) SavePart() savepart.Part {
+	return savepart.StagedFuncPart(
 		func() (Snapshot, error) {
 			if s == nil {
 				return Snapshot{}, errors.New("stats: nil sheet")

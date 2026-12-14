@@ -1,17 +1,25 @@
 //go:build !release
 
-package physics3d
+package physics3ddebug
 
 import (
 	"math"
 
+	"github.com/nsgo-dev/game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
+
+func normalizedQuat(q physics3d.Quat) physics3d.Quat {
+	if q.IsIdentity() {
+		return physics3d.QuatIdentity()
+	}
+	return q.Norm()
+}
 
 // DrawSoftWorld projects and draws XPBD structural constraint wireframes, rigid
 // attachments, and pinned particle markers from sw onto d using viewProj, viewport,
 // and style (respecting style.DepthZO). Release builds compile this to a no-op.
-func DrawSoftWorld(d *core.Drawing, viewProj Mat4, viewport core.Bounds, sw *SoftWorld, style DebugStyle) {
+func DrawSoftWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, sw *physics3d.SoftWorld, style DebugStyle) {
 	if d == nil || sw == nil || len(sw.Particles) == 0 {
 		return
 	}
@@ -24,13 +32,13 @@ func DrawSoftWorld(d *core.Drawing, viewProj Mat4, viewport core.Bounds, sw *Sof
 	}
 
 	// 2. Rigid-body attachments.
-	var attEdges [][2]Vec3
+	var attEdges [][2]physics3d.Vec3
 	for _, att := range sw.Attachments {
-		if att.Body == nil || !sw.validParticle(att.Particle) {
+		if att.Body == nil || att.Particle < 0 || att.Particle >= len(sw.Particles) {
 			continue
 		}
 		anchor := att.Body.Pos.Add(normalizedQuat(att.Body.Rot).RotateVec(att.LocalAnchor))
-		attEdges = append(attEdges, [2]Vec3{sw.Particles[att.Particle].Pos, anchor})
+		attEdges = append(attEdges, [2]physics3d.Vec3{sw.Particles[att.Particle].Pos, anchor})
 	}
 	if len(attEdges) > 0 {
 		drawEdges(d, viewProj, viewport, attEdges, st.RayColor, st.LineWidth, st.DepthZO)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/nsgo-dev/game/internal/yamlzero"
 	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -69,7 +68,7 @@ type DeviceRule struct {
 	// Model is the start of core.Env.DeviceModel to match, such as "Google Pixel 8" or "iPhone12,"; empty matches any model, which needs an Idiom.
 	Model string `yaml:"model,omitempty"`
 	// OS limits the rule to one operating system, such as "android" or "ios"; empty matches any.
-	OS core.OS `yaml:"os,omitempty"`
+	OS OS `yaml:"os,omitempty"`
 	// Idiom limits the rule to one kind of device, such as "phone" or "tablet"; IdiomAny matches any.
 	Idiom Idiom `yaml:"idiom,omitempty"`
 	// Level is the level matching devices start at.
@@ -98,30 +97,11 @@ const (
 
 // Valid reports whether i is IdiomAny or one of the idioms a rule can name.
 func (i Idiom) Valid() bool {
-	if i == IdiomAny {
-		return true
-	}
-	_, ok := i.coreIdiom()
-	return ok
-}
-
-// coreIdiom returns the core.Idiom i names, and false for an empty or unknown idiom.
-func (i Idiom) coreIdiom() (core.Idiom, bool) {
 	switch i {
-	case IdiomPhone:
-		return core.IdiomPhone, true
-	case IdiomTablet:
-		return core.IdiomTablet, true
-	case IdiomDesktop:
-		return core.IdiomDesktop, true
-	case IdiomMac:
-		return core.IdiomMac, true
-	case IdiomTV:
-		return core.IdiomTV, true
-	case IdiomWatch:
-		return core.IdiomWatch, true
+	case IdiomAny, IdiomPhone, IdiomTablet, IdiomDesktop, IdiomMac, IdiomTV, IdiomWatch:
+		return true
 	default:
-		return 0, false
+		return false
 	}
 }
 
@@ -131,8 +111,7 @@ func (r DeviceRule) Matches(d Device) bool {
 		return false
 	}
 	if r.Idiom != IdiomAny {
-		want, ok := r.Idiom.coreIdiom()
-		if !ok || want != d.Idiom {
+		if !r.Idiom.Valid() || r.Idiom != d.Idiom {
 			return false
 		}
 	}
@@ -208,7 +187,7 @@ func (c Config) StartLevel(d Device) Level {
 	return Classify(d)
 }
 
-var knownOS = []core.OS{core.OSMacOS, core.OSIOS, core.OSAndroid, core.OSWindows, core.OSLinux, core.OSWeb}
+var knownOS = []OS{OSMacOS, OSIOS, OSAndroid, OSWindows, OSLinux, OSWeb}
 
 // Validate reports the first way c breaks the schema: a version other than FormatVersion, a preset scale outside (0, 1], a device rule with neither a model nor an idiom, an unknown OS, idiom or level, the same model, OS and idiom twice, or an adapt field out of range.
 func (c Config) Validate() error {
@@ -267,7 +246,7 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func isKnownOS(os core.OS) bool {
+func isKnownOS(os OS) bool {
 	for _, k := range knownOS {
 		if os == k {
 			return true

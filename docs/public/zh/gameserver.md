@@ -146,6 +146,7 @@ if err := as.Flush(ctx); err != nil {
 - 队列中同一键的较新快照会覆盖尚未写入的旧快照；写入失败时会通过 `OnError` 上报、保持该键为脏状态并按指数退避重试，确保始终以最新快照为准。
 - `Flush(ctx)` 会立即快照所有脏键（忽略 `Every` 和退避计时）并等待这些写入及所有在途写入完成，或直到 `ctx` 结束。比赛仍在推进时，`Flush` 在比赛 goroutine 的 tick 间隙完成快照；比赛停止后（例如在 `OnStop` 中）直接快照。请勿在 `Update` 内部调用 `Flush`。
 - `gameserver.FileStore(dir)` 将每个键以纯文本 YAML 或 JSON 写入 `dir`，与 [`save.FileBackend`](save.md#原子写入与备份恢复) 共用不依赖 NSGo 的原子临时文件暂存、`<key>.bak` 备份轮换、目录同步与陈旧 `.save-*.tmp` 清理逻辑，避免专用服务器引入 NSGo 依赖。`Write` 会拒绝空内容、二进制（如 `encoding/gob`）或语法无效的 YAML/JSON 且不触动已有文件；主文件缺失或损坏时，`Read` 会自动回退读取 `<key>.bak`。
+- CI 守护不引入任何 NSGo 依赖的无头模拟与玩法包包括 `pkg/world3d`、`pkg/physics3d`、`pkg/quality`、`pkg/stats`、`pkg/inventory`、`pkg/ability`、`pkg/save/savepart`、`pkg/datatable`、`pkg/spatial/index`、`pkg/cues` 与 `pkg/jsonschema`。公开 API 直接使用 NSGo 类型的稳定包（`pkg/save`、`pkg/math2d`、`pkg/physics`、`pkg/tilemap`）为保持兼容性维持原签名；服务端代码应改为导入对应的无 NSGo 依赖包（`pkg/save/savepart`、`pkg/spatial/index`、`pkg/math3d`、`pkg/physics3d`、`pkg/world3d`）。
 
 ## Tick 与超时
 

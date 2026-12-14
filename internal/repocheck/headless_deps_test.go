@@ -9,7 +9,10 @@ import (
 )
 
 // headlessPackages are the importable packages a headless build, such as a dedicated server (docs/public/en/gameserver.md), links. None of them may depend on NSGo, the platform and windowing layer. Add a package here when another package gets the same headless guarantee. The patterns are relative to the repository root, where TestMain runs the tests.
+//
+// Stable packages whose exported APIs take NSGo core or sound types (pkg/save, pkg/math2d, pkg/physics, pkg/tilemap) cannot drop those signatures without a prior deprecation cycle; headless gameplay packages depend on their NSGo-free peers (such as pkg/save/savepart, pkg/spatial/index, pkg/quality, pkg/physics3d, pkg/world3d) instead.
 var headlessPackages = []string{
+	"./internal/flashcolor",
 	"./internal/savefile",
 	"./pkg/online/gameserver/...",
 	"./pkg/online/leaderboard/selfhost/client",
@@ -22,10 +25,17 @@ var headlessPackages = []string{
 	"./pkg/online/liveops/schedule",
 	"./pkg/online/realtime/...",
 	"./pkg/online/storeverify/...",
+	"./pkg/ability",
 	"./pkg/cues",
 	"./pkg/datatable",
+	"./pkg/inventory",
 	"./pkg/jsonschema",
+	"./pkg/physics3d",
+	"./pkg/quality",
+	"./pkg/save/savepart",
 	"./pkg/spatial/index",
+	"./pkg/stats",
+	"./pkg/world3d",
 }
 
 // TestHeadlessPackagesDoNotDependOnNSGo fails when a headless package pulls NSGo back in, for example through an import of tooling/hotreload.

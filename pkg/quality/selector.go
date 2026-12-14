@@ -3,8 +3,6 @@ package quality
 import (
 	"slices"
 	"time"
-
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Frames the Selector skips after it starts or changes level, while the change's own work (rebuilt buffers, fewer or more particles) settles.
@@ -22,7 +20,7 @@ type Selector struct {
 	// OnChange, when set, is called with the new level and its preset whenever the level changes, from Observe or SetSetting.
 	OnChange func(Level, Preset)
 	// OnCanvasChange, when set, receives the active canvas scale and sampling when either changes.
-	OnCanvasChange func(float32, core.ImageSampling)
+	OnCanvasChange func(float32, Sampling)
 
 	cfg    Config
 	start  Level
@@ -79,11 +77,12 @@ func (s *Selector) CanvasScale() float32 {
 }
 
 // CanvasSampling returns the current preset's canvas upscale sampling.
-func (s *Selector) CanvasSampling() core.ImageSampling {
+// Convert to core.ImageSampling with qualityview.ImageSampling.
+func (s *Selector) CanvasSampling() Sampling {
 	if s.Preset().Sampling == "nearest" {
-		return core.ImageSamplingNearest
+		return SamplingNearest
 	}
-	return core.ImageSamplingSmooth
+	return SamplingSmooth
 }
 
 // AtlasScale returns the current preset's sprite atlas scale in (0, 1], or 1 when unset or invalid.

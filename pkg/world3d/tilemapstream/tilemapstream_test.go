@@ -1,4 +1,4 @@
-package world3d_test
+package tilemapstream_test
 
 import (
 	"bytes"
@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/game/pkg/world3d/tilemapstream"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -30,7 +30,7 @@ func TestTilemapStreamerSyncPersistenceAndBoundedWalker(t *testing.T) {
 			maxAllowed := (2*unloadR + 1) * (2*unloadR + 1)
 
 			genCount := 0
-			streamer, err := world3d.NewTilemapStreamer(world3d.TilemapStreamerConfig{
+			streamer, err := tilemapstream.New(tilemapstream.Config{
 				Map:          m,
 				LayerIndex:   0,
 				LoadRadius:   loadR,
@@ -51,7 +51,7 @@ func TestTilemapStreamerSyncPersistenceAndBoundedWalker(t *testing.T) {
 				},
 			})
 			if err != nil {
-				t.Fatalf("NewTilemapStreamer: %v", err)
+				t.Fatalf("tilemapstream.New: %v", err)
 			}
 			defer streamer.Close()
 
@@ -130,7 +130,7 @@ func TestTilemapStreamerAsyncWorkersAndNonSquareTiles(t *testing.T) {
 	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 8)}
 	store := tilemap.NewMemoryChunkStore()
 
-	streamer, err := world3d.NewTilemapStreamer(world3d.TilemapStreamerConfig{
+	streamer, err := tilemapstream.New(tilemapstream.Config{
 		Map:                     m,
 		LayerIndex:              0,
 		LoadRadius:              1,
@@ -148,7 +148,7 @@ func TestTilemapStreamerAsyncWorkersAndNonSquareTiles(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("NewTilemapStreamer async: %v", err)
+		t.Fatalf("tilemapstream.New async: %v", err)
 	}
 
 	// Non-square tiles (32x16), chunkSize 8 -> chunkW=256, chunkH=128.
@@ -184,7 +184,7 @@ func BenchmarkWorld3DTilemapStreamerWalker10000(b *testing.B) {
 
 	const loadR, unloadR = 2, 3
 	maxAllowed := (2*unloadR + 1) * (2*unloadR + 1)
-	streamer, err := world3d.NewTilemapStreamer(world3d.TilemapStreamerConfig{
+	streamer, err := tilemapstream.New(tilemapstream.Config{
 		Map:          m,
 		LayerIndex:   0,
 		LoadRadius:   loadR,

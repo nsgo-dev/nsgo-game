@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/quality"
-	"github.com/nsgo-dev/nsgo/core"
 )
 
 func TestSelectorReducesCanvasScaleBeforeChangingPreset(t *testing.T) {
@@ -21,9 +20,9 @@ func TestSelectorReducesCanvasScaleBeforeChangingPreset(t *testing.T) {
 	(*cfg.Adapt.ResolutionSteps)[1] = 0.99
 	var levels []quality.Level
 	var scales []float32
-	var samplings []core.ImageSampling
+	var samplings []quality.Sampling
 	sel.OnChange = func(level quality.Level, _ quality.Preset) { levels = append(levels, level) }
-	sel.OnCanvasChange = func(scale float32, sampling core.ImageSampling) {
+	sel.OnCanvasChange = func(scale float32, sampling quality.Sampling) {
 		scales = append(scales, scale)
 		samplings = append(samplings, sampling)
 	}
@@ -45,7 +44,7 @@ func TestSelectorReducesCanvasScaleBeforeChangingPreset(t *testing.T) {
 	if !slices.Equal(scales, []float32{0.9, 0.85, 0.75, 0.7, 0.5, 0.4}) {
 		t.Fatalf("canvas notifications = %v", scales)
 	}
-	if !slices.Equal(samplings, []core.ImageSampling{core.ImageSamplingSmooth, core.ImageSamplingSmooth, core.ImageSamplingNearest, core.ImageSamplingNearest, core.ImageSamplingSmooth, core.ImageSamplingSmooth}) {
+	if !slices.Equal(samplings, []quality.Sampling{quality.SamplingSmooth, quality.SamplingSmooth, quality.SamplingNearest, quality.SamplingNearest, quality.SamplingSmooth, quality.SamplingSmooth}) {
 		t.Fatalf("sampling notifications = %v", samplings)
 	}
 	if got := sel.Preset().ResolutionScale; got != 0.5 {
@@ -115,23 +114,23 @@ adapt:
 		t.Fatalf("round trip changed the document:\n%s\nwant:\n%s", out, doc)
 	}
 
-	sel, err := quality.NewSelector(cfg, quality.Device{OS: core.OSAndroid, Idiom: core.IdiomPhone})
+	sel, err := quality.NewSelector(cfg, quality.Device{OS: quality.OSAndroid, Idiom: quality.IdiomPhone})
 	if err != nil {
 		t.Fatalf("NewSelector: %v", err)
 	}
-	if got := sel.CanvasSampling(); got != core.ImageSamplingNearest {
+	if got := sel.CanvasSampling(); got != quality.SamplingNearest {
 		t.Fatalf("Low CanvasSampling = %v, want nearest", got)
 	}
 	if err := sel.SetSetting("medium"); err != nil {
 		t.Fatal(err)
 	}
-	if got := sel.CanvasSampling(); got != core.ImageSamplingSmooth {
+	if got := sel.CanvasSampling(); got != quality.SamplingSmooth {
 		t.Fatalf("Medium CanvasSampling = %v, want smooth", got)
 	}
 	if err := sel.SetSetting("high"); err != nil {
 		t.Fatal(err)
 	}
-	if got := sel.CanvasSampling(); got != core.ImageSamplingSmooth {
+	if got := sel.CanvasSampling(); got != quality.SamplingSmooth {
 		t.Fatalf("High CanvasSampling = %v, want smooth", got)
 	}
 }

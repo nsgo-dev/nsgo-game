@@ -3,14 +3,15 @@ package ability
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/game/pkg/save/savepart"
 )
 
-// SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and
-// restores c through save.Game. Loading validates the snapshot before mutating c, and resets
-// charges, cooldowns and active casts to their initial state when loading an older slot that omits it.
-func (c *Caster) SavePart() save.Part {
-	return save.StagedFuncPart(
+// SavePart returns a savepart.Part (structurally implementing save.Part, save.StagedPart and
+// save.Resetter) that saves and restores c through save.Game. Loading validates the snapshot before
+// mutating c, and resets charges, cooldowns and active casts to their initial state when loading an
+// older slot that omits it.
+func (c *Caster) SavePart() savepart.Part {
+	return savepart.StagedFuncPart(
 		func() (State, error) {
 			if c == nil {
 				return State{}, errors.New("ability: nil caster")

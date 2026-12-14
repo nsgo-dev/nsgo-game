@@ -1,0 +1,11 @@
+//go:build release
+
+package physics3ddebug
+
+import (
+	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+// DrawSoftWorld is a zero-cost no-op in release builds.
+func DrawSoftWorld(*core.Drawing, physics3d.Mat4, core.Bounds, *physics3d.SoftWorld, DebugStyle) {}

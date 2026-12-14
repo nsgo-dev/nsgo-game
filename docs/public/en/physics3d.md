@@ -303,14 +303,16 @@ The controller is not a body in the `World`, so dynamic bodies do not collide wi
 
 ## Debug Drawing
 
-`DrawWorld`, `DrawBody`, `DrawShape`, `DrawCharacter`, `DrawContact` and `DrawRaycast` draw collider wireframes, contacts and rays onto a `core.Drawing` through a view-projection matrix, styled by `DebugStyle`; `DrawLine3D` draws one segment. Convex hulls draw every hull edge in `HullColor`, cylinders draw a ring around each cap and four side lines in `CylinderColor`, and compound shapes draw every child in its primitive's color (with `DrawWorld` marking contacts per colliding child pair); `ConvexHullEdges` and `CylinderEdges` return those segments for other renderers. Release builds compile them to no-ops.
+`game/pkg/physics3d/physics3ddebug` keeps the `core.Drawing` debug overlay separate from `pkg/physics3d` so headless servers can import `pkg/physics3d` without linking NSGo.
 
-Segments are clipped to the camera frustum before projection. By default the near plane is clip `z >= -w`, which matches this package's `Mat4Perspective` and `Mat4Ortho` (`[-1, 1]` depth). For a `[0, 1]` depth projection, such as `math3d.Perspective`, `math3d.Ortho` or a `render3d` camera, set `DebugStyle.DepthZO` (and use `DrawLine3DZO` for single segments): it clips at `z >= 0`, as `render3d.ProjectSegment` does. Without it an orthographic `[0, 1]` camera, whose `w` is 1 everywhere, draws colliders behind the camera.
+`physics3ddebug.DrawWorld`, `DrawBody`, `DrawShape`, `DrawCharacter`, `DrawContact` and `DrawRaycast` draw collider wireframes, contacts and rays onto a `core.Drawing` through a view-projection matrix, styled by `physics3ddebug.DebugStyle`; `physics3ddebug.DrawLine3D` draws one segment and `physics3ddebug.Project` projects a world-space point into a `core.Bounds` viewport. Convex hulls draw every hull edge in `HullColor`, cylinders draw a ring around each cap and four side lines in `CylinderColor`, and compound shapes draw every child in its primitive's color (with `DrawWorld` marking contacts per colliding child pair); `physics3d.ConvexHullEdges` and `physics3d.CylinderEdges` return those segments for other renderers. Release builds compile them to no-ops.
+
+Segments are clipped to the camera frustum before projection. By default the near plane is clip `z >= -w`, which matches `physics3d.Mat4Perspective` and `physics3d.Mat4Ortho` (`[-1, 1]` depth). For a `[0, 1]` depth projection, such as `math3d.Perspective`, `math3d.Ortho` or a `render3d` camera, set `DebugStyle.DepthZO` (and use `physics3ddebug.DrawLine3DZO` for single segments): it clips at `z >= 0`, as `render3d.ProjectSegment` does. Without it an orthographic `[0, 1]` camera, whose `w` is 1 everywhere, draws colliders behind the camera.
 
 ```go
-style := physics3d.DefaultDebugStyle()
+style := physics3ddebug.DefaultDebugStyle()
 style.DepthZO = true // viewProj comes from math3d.Perspective or math3d.Ortho
-physics3d.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
+physics3ddebug.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
 ```
 
 ## Ropes, Cloth, and Soft Bodies (XPBD)
@@ -323,7 +325,7 @@ physics3d.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
 - Enable `SoftWorld.SelfContact` to separate positive-radius particles within one world. Layer masks apply. Bilateral distance constraints exclude adjacent pairs. Pinned and rigidly attached particles stay fixed during separation. For fast folds, enable `SoftWorld.SweptSelfContact` to test particle paths within each substep. It works independently of `SelfContact`. Both modes can miss triangle crossings between particles.
 - Set `ClothConfig.MeshSelfContact` to register grid triangles in `SoftWorld.ContactTriangles`. Surface constraints test crossing paths within each substep and ignore shared indices. They cost extra solver passes and do not untangle existing overlaps or handle persistent coplanar motion. Increase substeps for tight folds.
 - `Particle.Wind` adds local wind acceleration to `SoftWorld.Wind` in world coordinates. Grouped scene cloths use it to keep their individual wind settings in a shared world.
-- **Builders & debug drawing**: `AddRope(RopeConfig)` builds inextensible 3D ropes with unilateral long-range tethers; `AddCloth(ClothConfig)` builds a triangulated cloth grid with structural, shear, and dihedral bending constraints (`ClothGrid.Index(col, row)`); `AddSoftBox(SoftBoxConfig)` builds an 8-vertex, 5-tetrahedron deformable cube; `Edges()` returns structural wireframe segments, and `DrawSoftWorld(d, viewProj, viewport, sw, style)` renders them (no-op in `-tags release` builds). To author cloth in `*.scene.yaml` files and draw it as a lit, shadowed deforming mesh through `scenemodel.Renderer`, use the built-in `cloth3d` component ([`scenemodel`](scenemodel.md#cloth-simulation-cloth3d)).
+- **Builders & debug drawing**: `AddRope(RopeConfig)` builds inextensible 3D ropes with unilateral long-range tethers; `AddCloth(ClothConfig)` builds a triangulated cloth grid with structural, shear, and dihedral bending constraints (`ClothGrid.Index(col, row)`); `AddSoftBox(SoftBoxConfig)` builds an 8-vertex, 5-tetrahedron deformable cube; `Edges()` returns structural wireframe segments, and `physics3ddebug.DrawSoftWorld(d, viewProj, viewport, sw, style)` renders them (no-op in `-tags release` builds). To author cloth in `*.scene.yaml` files and draw it as a lit, shadowed deforming mesh through `scenemodel.Renderer`, use the built-in `cloth3d` component ([`scenemodel`](scenemodel.md#cloth-simulation-cloth3d)).
 
 ```go
 world := physics3d.NewWorld()
