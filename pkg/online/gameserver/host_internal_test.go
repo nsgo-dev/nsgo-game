@@ -159,12 +159,10 @@ func TestHostDefersRoomMatchUntilRunnerIsReady(t *testing.T) {
 	go func() { done <- runner.Run(ctx) }()
 	waitRunning(t, runner)
 	h.lifecycle()
-	if starts.Load() != 1 {
-		t.Fatalf("NewMatch calls after Runner.Run became ready = %d, want 1", starts.Load())
-	}
-	if got := h.hosted(room.ID()); got == nil || got.match == nil {
-		t.Fatal("host did not record the match after Runner.Run became ready")
-	}
+	waitFor(t, func() bool {
+		got := h.hosted(room.ID())
+		return starts.Load() == 1 && got != nil && got.match != nil
+	}, "host did not start and record the match after Runner.Run became ready")
 
 	h.stopAll()
 	cancel()
@@ -603,6 +601,590 @@ func TestHostStopsMatchWhenRoomClosesWithPerRoomEmptyTimeout(t *testing.T) {
 	if got := hubStops.Load(); got != 0 {
 		t.Fatalf("hub match stopped early: stops = %d", got)
 	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+}
+
+func TestHostRoutesPacketsWhileSlowNewMatchBuilds(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	fastRoom, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(fastRoom.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := fastRoom.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		fastDelivered atomic.Int64
+		slowEntered   atomic.Int64
+		slowTicks     atomic.Int64
+		slowDelivered atomic.Int64
+		peerJoined    atomic.Int64
+	)
+	entered := make(chan struct{})
+	var enterOnce sync.Once
+	release := make(chan struct{})
+
+	h := &Host{
+		Transport: tr,
+		Rooms:     rooms,
+		Runner:    &Runner{},
+		Step:      time.Millisecond,
+		OnEvent: func(ev netplay.PeerEvent) {
+			if ev.Kind == netplay.PeerJoined {
+				peerJoined.Add(1)
+			}
+		},
+		NewMatch: func(r *Room) *Match {
+			if r.ID() == fastRoom.ID() {
+				return &Match{
+					Rate: 200,
+					Update: func(time.Duration) {
+						for {
+							if _, ok := r.Recv(1); !ok {
+								return
+							}
+							fastDelivered.Add(1)
+						}
+					},
+				}
+			}
+			slowEntered.Add(1)
+			enterOnce.Do(func() { close(entered) })
+			<-release
+			return &Match{
+				Rate: 200,
+				Update: func(time.Duration) {
+					slowTicks.Add(1)
+					for _, m := range r.Members() {
+						for {
+							if _, ok := r.Recv(m); !ok {
+								break
+							}
+							slowDelivered.Add(1)
+						}
+					}
+				},
+			}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	// Confirm the existing room is running and receiving packets first.
+	tr.pushPacket(1, []byte("warmup"))
+	waitFor(t, func() bool { return fastDelivered.Load() == 1 }, "fast room did not receive warmup packet")
+
+	// Open a burst of 10 slow rooms at once.
+	const burst = 10
+	for i := range burst {
+		r, err := rooms.Create(2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rooms.Join(r.ID(), netplay.PeerID(100+i)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("slow NewMatch never started")
+	}
+
+	// While slow NewMatch calls are blocked, packets to the already-running room
+	// and transport peer events must keep flowing without stalling.
+	tr.pushEvent(netplay.PeerJoined, 500)
+	for range 5 {
+		tr.pushPacket(1, []byte("live"))
+	}
+	// A packet sent to a still-building room stays queued in its inbox.
+	tr.pushPacket(100, []byte("queued-while-building"))
+
+	waitFor(t, func() bool { return fastDelivered.Load() == 6 }, "packets to running room stalled while NewMatch built")
+	waitFor(t, func() bool { return peerJoined.Load() == 1 }, "peer events stalled while NewMatch built")
+
+	close(release)
+	waitFor(t, func() bool { return slowEntered.Load() == burst }, "not all burst rooms ran NewMatch")
+	waitFor(t, func() bool { return slowDelivered.Load() == 1 }, "packet queued during build was not delivered once match started")
+	waitFor(t, func() bool { return slowTicks.Load() >= burst }, "slow matches never ticked")
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+}
+
+func TestHostBoundsConcurrentMatchBuilders(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	var (
+		active atomic.Int64
+		peak   atomic.Int64
+		built  atomic.Int64
+	)
+	const limit = 2
+	const total = 8
+	h := &Host{
+		Transport:       tr,
+		Rooms:           rooms,
+		Runner:          &Runner{},
+		Step:            time.Millisecond,
+		maxBuildWorkers: limit,
+		NewMatch: func(*Room) *Match {
+			cur := active.Add(1)
+			for {
+				prev := peak.Load()
+				if cur <= prev || peak.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+			active.Add(-1)
+			built.Add(1)
+			return &Match{Rate: 200, Update: func(time.Duration) {}}
+		},
+	}
+
+	for i := range total {
+		r, err := rooms.Create(2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rooms.Join(r.ID(), netplay.PeerID(i+1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	waitFor(t, func() bool { return built.Load() == total }, "not all rooms finished building")
+	if got := peak.Load(); got > limit {
+		t.Fatalf("peak concurrent NewMatch calls = %d, want <= %d", got, limit)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+}
+
+func TestHostDiscardsInFlightBuildWhenRoomCloses(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Millisecond
+
+	room, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(room.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var ticks, stops atomic.Int64
+	h := &Host{
+		Transport:   tr,
+		Rooms:       rooms,
+		Runner:      &Runner{},
+		Step:        time.Millisecond,
+		IdleTimeout: time.Hour,
+		NewMatch: func(*Room) *Match {
+			close(entered)
+			<-release
+			return &Match{
+				Rate:   500,
+				Update: func(time.Duration) { ticks.Add(1) },
+				OnStop: func() { stops.Add(1) },
+			}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NewMatch never started")
+	}
+
+	// Empty the room and wait for Rooms.Tick to close it before NewMatch returns.
+	if !rooms.Leave(room.ID(), 1) {
+		t.Fatal("leaving room failed")
+	}
+	waitFor(t, func() bool {
+		_, ok := rooms.Get(room.ID())
+		return !ok
+	}, "room never closed")
+
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+	if ticks.Load() != 0 || stops.Load() != 0 {
+		t.Fatalf("closed room started a match: ticks=%d stops=%d", ticks.Load(), stops.Load())
+	}
+}
+
+func TestHostDiscardsInFlightBuildWhenRoomClosedDirectly(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	room, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(room.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var ticks, stops atomic.Int64
+	h := &Host{
+		Transport:   tr,
+		Rooms:       rooms,
+		Runner:      &Runner{},
+		Step:        time.Millisecond,
+		IdleTimeout: time.Hour,
+		NewMatch: func(*Room) *Match {
+			close(entered)
+			<-release
+			return &Match{
+				Rate:   500,
+				Update: func(time.Duration) { ticks.Add(1) },
+				OnStop: func() { stops.Add(1) },
+			}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NewMatch never started")
+	}
+
+	if !rooms.Close(room.ID(), LeaveKicked) {
+		t.Fatal("rooms.Close = false, want true")
+	}
+	waitFor(t, func() bool { return h.hosted(room.ID()) == nil }, "host did not clear directly closed room")
+
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+	if ticks.Load() != 0 || stops.Load() != 0 {
+		t.Fatalf("directly closed room started a match: ticks=%d stops=%d", ticks.Load(), stops.Load())
+	}
+	if got := rooms.MemberCount(); got != 0 {
+		t.Fatalf("MemberCount after Close = %d, want 0", got)
+	}
+}
+
+func TestHostDiscardsInFlightBuildWhenRoomEnds(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	room, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(room.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var ticks, stops atomic.Int64
+	h := &Host{
+		Transport: tr,
+		Rooms:     rooms,
+		Runner:    &Runner{},
+		Step:      time.Millisecond,
+		NewMatch: func(*Room) *Match {
+			close(entered)
+			<-release
+			return &Match{
+				Rate:   500,
+				Update: func(time.Duration) { ticks.Add(1) },
+				OnStop: func() { stops.Add(1) },
+			}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NewMatch never started")
+	}
+
+	room.End()
+	waitFor(t, func() bool { return h.hosted(room.ID()) == nil }, "host did not clear ended room")
+
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+	if ticks.Load() != 0 || stops.Load() != 0 {
+		t.Fatalf("ended room started a match: ticks=%d stops=%d", ticks.Load(), stops.Load())
+	}
+}
+
+func TestHostShutdownWaitsForInFlightBuildAndSkipsQueuedBuilds(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	for i := range 3 {
+		r, err := rooms.Create(2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rooms.Join(r.ID(), netplay.PeerID(i+1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var calls, ticks atomic.Int64
+	h := &Host{
+		Transport:       tr,
+		Rooms:           rooms,
+		Runner:          &Runner{},
+		Step:            time.Millisecond,
+		maxBuildWorkers: 1,
+		NewMatch: func(*Room) *Match {
+			calls.Add(1)
+			once.Do(func() {
+				close(entered)
+				<-release
+			})
+			return &Match{Rate: 500, Update: func(time.Duration) { ticks.Add(1) }}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first NewMatch never started")
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		t.Fatalf("Host.Run returned (%v) before in-flight NewMatch finished", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Host.Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Host.Run did not return after in-flight NewMatch finished")
+	}
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("NewMatch calls = %d, want 1 (queued builds must be skipped on shutdown)", got)
+	}
+	if got := ticks.Load(); got != 0 {
+		t.Fatalf("match ticked %d times after shutdown began", got)
+	}
+}
+
+func TestHostRecoversPanicInNewMatch(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	goodRoom, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(goodRoom.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := goodRoom.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	badRoom, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(badRoom.ID(), 2); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		goodTicks   atomic.Int64
+		badAttempts atomic.Int64
+		panics      atomic.Int64
+		panicVal    atomic.Value
+	)
+	runner := &Runner{
+		OnPanic: func(p Panic) PanicAction {
+			panics.Add(1)
+			panicVal.Store(p)
+			return StopMatch
+		},
+	}
+	h := &Host{
+		Transport: tr,
+		Rooms:     rooms,
+		Runner:    runner,
+		Step:      time.Millisecond,
+		NewMatch: func(r *Room) *Match {
+			if r.ID() == badRoom.ID() {
+				badAttempts.Add(1)
+				panic("boom")
+			}
+			return &Match{Rate: 200, Update: func(time.Duration) { goodTicks.Add(1) }}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	waitFor(t, func() bool { return goodTicks.Load() > 0 }, "good room never ticked")
+	if err := badRoom.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return panics.Load() == 1 }, "panic in NewMatch was not reported to Runner.OnPanic")
+
+	p := panicVal.Load().(Panic)
+	if p.Value != "boom" || len(p.Stack) == 0 {
+		t.Fatalf("recovered panic = %+v, want Value=boom with stack", p)
+	}
+
+	before := goodTicks.Load()
+	waitFor(t, func() bool { return goodTicks.Load() > before }, "good room stopped ticking after bad room NewMatch panicked")
+	time.Sleep(15 * time.Millisecond)
+	if got := badAttempts.Load(); got != 1 {
+		t.Fatalf("panicking room NewMatch attempts = %d, want 1", got)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+}
+
+func TestHostRapidEpochChangeReplacesRunningMatch(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+
+	room, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(room.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := room.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	var epoch1Ticks, epoch1Stops, epoch2Ticks atomic.Int64
+	h := &Host{
+		Transport: tr,
+		Rooms:     rooms,
+		Runner:    &Runner{},
+		Step:      2 * time.Millisecond,
+		NewMatch: func(r *Room) *Match {
+			ep := r.Epoch()
+			if ep == 1 {
+				return &Match{
+					Rate:   200,
+					Update: func(time.Duration) { epoch1Ticks.Add(1) },
+					OnStop: func() { epoch1Stops.Add(1) },
+				}
+			}
+			return &Match{
+				Rate:   200,
+				Update: func(time.Duration) { epoch2Ticks.Add(1) },
+			}
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	waitFor(t, func() bool { return epoch1Ticks.Load() > 0 }, "epoch 1 match never ticked")
+	// End and immediately Start epoch 2 so lifecycle can observe epoch 2 while epoch 1 is still attached.
+	room.End()
+	if err := room.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, func() bool { return epoch1Stops.Load() == 1 }, "epoch 1 match was not stopped after rapid epoch change")
+	waitFor(t, func() bool { return epoch2Ticks.Load() > 0 }, "epoch 2 match never started after rapid epoch change")
 
 	cancel()
 	if err := <-done; err != nil {

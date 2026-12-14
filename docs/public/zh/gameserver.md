@@ -75,7 +75,7 @@ if err := h.Run(ctx); err != nil { ... }
 3. 包经 `Room.Deliver` 进入发送者所在房间；设置了 `Route` 时由它决定去向。
 4. `Rooms.Tick` 关闭空房间，然后检查每个房间的生命周期。
 
-进入 `RoomRunning` 的房间会通过 `Runner.Start` 启动 `NewMatch(room)`；离开运行状态、已关闭、或超过 `IdleTimeout` 没有成员的房间会停止它的比赛；一个房间不会同时跑两局，`Host.Run` 返回时会停止所有它启动的比赛。`Host` 会等待异步的 `Runner.Run` 初始化完成后再启动房间比赛，因此第一次生命周期检查不会因 `Runner.Start` 在运行前是空操作而丢失比赛。`Route` 可以返回另一个房间以把包跨房间转发（大厅把新加入的对端转进房间时就是这样），返回 nil 则丢弃。
+进入 `RoomRunning` 的房间会在有界 worker 池中、脱离 `Host` 的收包路由 goroutine 构建 `NewMatch(room)`，完成后通过 `Runner.Start` 启动比赛，因此耗时的世界构建不会阻塞包路由或其他房间。`NewMatch` 可能会为不同房间并发调用；构建期间到达该房间的包会继续暂存在房间收件箱中等待比赛启动；若房间在构建完成前结束、关闭或进入新轮次，构建结果会被丢弃；`NewMatch` 中的 panic 会经由 `Runner.OnPanic` 恢复处理。离开 `RoomRunning`、已关闭、或超过 `IdleTimeout` 没有成员的房间会停止它的比赛；一个房间不会同时跑两局，`Host.Run` 返回时会等待正在进行的比赛构建完成并停止所有已托管的比赛。`Host` 会等待异步的 `Runner.Run` 初始化完成后再启动房间比赛，因此第一次生命周期检查不会因 `Runner.Start` 在运行前是空操作而丢失比赛。`Route` 可以返回另一个房间以把包跨房间转发（大厅把新加入的对端转进房间时就是这样），返回 nil 则丢弃。
 
 `Runner` 同时新增了 `Start`，可以在 `Run` 运行期间加入比赛：它返回的停止函数只结束那一局并等待当前 tick 完成，在 `Run` 之前或返回之后调用它不做任何事。`Runner.Run` 不再拒绝空的 `Matches`，因为 Host 可能在运行期间才启动全部比赛。
 

@@ -662,3 +662,24 @@ func (r *Runner) handlePanic(m *Match, v any, tick uint64, ps *panicState) {
 		r.crash()
 	}
 }
+
+// reportBuildPanic routes a panic recovered from Host.NewMatch through
+// Runner.OnPanic using the same StopMatch/Crash policy as match ticks.
+func (r *Runner) reportBuildPanic(v any) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	ps := r.ps
+	r.mu.Unlock()
+	action := StopMatch
+	if r.OnPanic != nil {
+		action = r.OnPanic(Panic{Value: v, Stack: debug.Stack(), Time: time.Now()})
+	}
+	if action == Crash {
+		if ps != nil {
+			ps.set(v)
+		}
+		r.crash()
+	}
+}

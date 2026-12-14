@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-`Host.start` rechecks that the room remains open and running at the captured epoch after `NewMatch` returns. It holds the room lock through that check and `Runner.Start`, preventing an external lifecycle transition from interleaving between validation and attachment. A stale match is discarded and the next lifecycle pass starts the current epoch.
+`Host.start` rechecks that the room remains open and running at the captured epoch after `NewMatch` returns (now executed off the routing goroutine in `Host.buildMatch`; see [async match builds](./2026-12-14-host-async-match-build-3937.md)). It holds the room lock through that check and `Runner.Start`, preventing an external lifecycle transition from interleaving between validation and attachment. A stale match is discarded and the next lifecycle pass starts the current epoch.
 
 ## Alternatives considered
 

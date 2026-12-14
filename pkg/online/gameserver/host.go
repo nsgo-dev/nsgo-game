@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 
@@ -33,7 +34,14 @@ type Host struct {
 	Rooms *Rooms
 	// Runner steps the matches the rooms start.
 	Runner *Runner
-	// NewMatch builds the match a room runs when it enters RoomRunning. Returning nil leaves the room running without a simulation; nil starts no match at all.
+	// NewMatch builds the match a room runs when it enters RoomRunning. It runs
+	// off Host's packet-routing goroutine on a bounded worker pool so slow world
+	// construction does not stall routing or other rooms, and may be called
+	// concurrently across rooms. Packets arriving for a room while its match is
+	// building stay queued in the room's inbox until the match starts. Returning
+	// nil leaves the room running without a simulation; a nil NewMatch starts no
+	// match at all. A panic in NewMatch is recovered and reported through
+	// Runner.OnPanic.
 	NewMatch func(room *Room) *Match
 	// IdleTimeout stops a room's match once the room has held no members for this long; 0 uses DefaultIdleTimeout.
 	IdleTimeout time.Duration
@@ -47,8 +55,25 @@ type Host struct {
 	// Step is how often Run drains the transport and checks room lifecycles; 0 uses 5ms.
 	Step time.Duration
 
-	mu    sync.Mutex
-	rooms map[uint64]*hostedRoom
+	// maxBuildWorkers overrides buildWorkerLimit in tests when positive.
+	maxBuildWorkers int
+
+	// mu is a leaf lock guarding rooms, runGen, and the match build queue/pool.
+	mu           sync.Mutex
+	rooms        map[uint64]*hostedRoom
+	runGen       uint64
+	buildQueue   []matchBuild
+	buildWorkers int
+	buildClosing bool
+	buildWg      sync.WaitGroup
+}
+
+// matchBuild is one queued NewMatch invocation for a room epoch.
+type matchBuild struct {
+	id    uint64
+	room  *Room
+	epoch uint64
+	gen   uint64
 }
 
 // hostedRoom is one room's match and its stop function, with when it last became empty.
@@ -70,6 +95,9 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 	h.mu.Lock()
 	h.rooms = make(map[uint64]*hostedRoom)
+	h.runGen++
+	h.buildQueue = nil
+	h.buildClosing = false
 	h.mu.Unlock()
 	step := h.Step
 	if step <= 0 {
@@ -83,8 +111,10 @@ func (h *Host) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			h.beginStop()
 			return <-runErr
 		case err := <-runErr:
+			h.beginStop()
 			return err
 		case <-ticker.C:
 			h.drain()
@@ -141,40 +171,66 @@ func (h *Host) lifecycle() {
 		seen[info.ID] = struct{}{}
 		h.mu.Lock()
 		hosted := h.rooms[info.ID]
+		var (
+			hasHosted      bool
+			hasMatch       bool
+			attemptedEpoch uint64
+			idleStopped    bool
+			idleEpoch      uint64
+		)
+		if hosted != nil {
+			hasHosted = true
+			hasMatch = hosted.match != nil
+			attemptedEpoch = hosted.attemptedEpoch
+			idleStopped = hosted.idleStopped
+			idleEpoch = hosted.idleEpoch
+		}
 		h.mu.Unlock()
 		switch {
-		case info.State == RoomRunning && hosted != nil && hosted.idleStopped && hosted.idleEpoch == info.Epoch:
+		case info.State == RoomRunning && hasHosted && idleStopped && idleEpoch == info.Epoch:
 			continue
-		case info.State == RoomRunning && (hosted == nil || (hosted.match == nil && hosted.attemptedEpoch != info.Epoch)):
+		case info.State == RoomRunning && hasHosted && hasMatch && attemptedEpoch != info.Epoch:
+			// The room ended and started a new epoch between ticks: stop the stale match before building the replacement.
+			h.stop(info.ID)
+			if h.Runner.isRunning() {
+				_ = h.start(info.ID)
+			}
+			continue
+		case info.State == RoomRunning && (!hasHosted || (!hasMatch && attemptedEpoch != info.Epoch)):
 			// Runner.Run initializes asynchronously. Do not call Start until it is accepting runtime matches; otherwise Start is a documented no-op and this host would incorrectly mark the room as hosted forever.
 			if !h.Runner.isRunning() {
 				continue
 			}
-			if hosted != nil && hosted.idleStopped {
-				h.mu.Lock()
-				hosted.idleStopped = false
-				h.mu.Unlock()
-			}
-			if err := h.start(info.ID); err != nil {
-				continue
-			}
-			hosted = h.hosted(info.ID)
-		case info.State != RoomRunning && hosted != nil:
+			_ = h.start(info.ID)
+			continue
+		case info.State != RoomRunning && hasHosted:
 			h.stop(info.ID)
 			continue
 		}
-		if hosted == nil {
+		if !hasHosted || !hasMatch {
 			continue
 		}
 		if info.Members == 0 {
-			if hosted.emptySince.IsZero() {
-				hosted.emptySince = now
-			} else if now.Sub(hosted.emptySince) >= h.idleTimeout() {
+			var idleExpired bool
+			h.mu.Lock()
+			if cur := h.rooms[info.ID]; cur != nil && cur.match != nil {
+				if cur.emptySince.IsZero() {
+					cur.emptySince = now
+				} else if now.Sub(cur.emptySince) >= h.idleTimeout() {
+					idleExpired = true
+				}
+			}
+			h.mu.Unlock()
+			if idleExpired {
 				h.stopIdle(info.ID, info.Epoch)
 			}
 			continue
 		}
-		hosted.emptySince = time.Time{}
+		h.mu.Lock()
+		if cur := h.rooms[info.ID]; cur != nil {
+			cur.emptySince = time.Time{}
+		}
+		h.mu.Unlock()
 	}
 	h.mu.Lock()
 	var closed []uint64
@@ -189,7 +245,7 @@ func (h *Host) lifecycle() {
 	}
 }
 
-// start builds and runs the room's match, leaving the room running without one when NewMatch returns nil.
+// start queues an asynchronous match build for room id, leaving the room running without one when NewMatch is nil or returns nil.
 func (h *Host) start(id uint64) error {
 	room, ok := h.Rooms.Get(id)
 	if !ok || room == nil {
@@ -198,36 +254,163 @@ func (h *Host) start(id uint64) error {
 	if h.NewMatch == nil {
 		return nil
 	}
-	epoch := room.Epoch()
+	room.mu.Lock()
+	closed, state, epoch := room.closed, room.state, room.epoch
+	room.mu.Unlock()
+	if closed || state != RoomRunning {
+		return nil
+	}
 	h.mu.Lock()
+	if h.buildClosing {
+		h.mu.Unlock()
+		return nil
+	}
+	if h.rooms == nil {
+		h.rooms = make(map[uint64]*hostedRoom)
+	}
 	hosted := h.rooms[id]
+	if hosted != nil && (hosted.attemptedEpoch == epoch || (hosted.idleStopped && hosted.idleEpoch == epoch)) {
+		h.mu.Unlock()
+		return nil
+	}
 	if hosted == nil {
 		hosted = &hostedRoom{}
 		h.rooms[id] = hosted
 	}
 	hosted.attemptedEpoch = epoch
-	h.mu.Unlock()
-	match := h.NewMatch(room)
-	if match == nil {
-		return nil
+	hosted.idleStopped = false
+	hosted.emptySince = time.Time{}
+	h.buildQueue = append(h.buildQueue, matchBuild{
+		id:    id,
+		room:  room,
+		epoch: epoch,
+		gen:   h.runGen,
+	})
+	if h.buildWorkers < h.buildWorkerLimit() {
+		h.buildWorkers++
+		h.buildWg.Add(1)
+		go h.runBuildWorker()
 	}
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *Host) buildWorkerLimit() int {
+	if h.maxBuildWorkers > 0 {
+		return h.maxBuildWorkers
+	}
+	n := runtime.GOMAXPROCS(0)
+	if n < 4 {
+		return 4
+	}
+	return n
+}
+
+func (h *Host) runBuildWorker() {
+	defer h.buildWg.Done()
+	for {
+		h.mu.Lock()
+		if h.buildClosing || len(h.buildQueue) == 0 {
+			h.buildWorkers--
+			h.mu.Unlock()
+			return
+		}
+		req := h.buildQueue[0]
+		h.buildQueue[0] = matchBuild{}
+		h.buildQueue = h.buildQueue[1:]
+		if len(h.buildQueue) == 0 {
+			h.buildQueue = nil
+		}
+		h.mu.Unlock()
+
+		h.buildMatch(req)
+	}
+}
+
+func (h *Host) buildMatch(req matchBuild) {
+	if !h.canAttachBuild(req) {
+		return
+	}
+	req.room.mu.Lock()
+	stillCurrent := !req.room.closed && req.room.state == RoomRunning && req.room.epoch == req.epoch
+	req.room.mu.Unlock()
+	if !stillCurrent {
+		return
+	}
+
+	match, panicked := h.callNewMatch(req.room)
+	if panicked || match == nil {
+		return
+	}
+
 	// The room may have ended or advanced to another epoch while NewMatch
 	// built the simulation. Keep the room lock across the state check and
 	// Runner.Start so an external End or Start cannot leave a stale match
 	// attached to the new epoch.
-	room.mu.Lock()
-	if room.closed || room.state != RoomRunning || room.epoch != epoch {
-		room.mu.Unlock()
-		return nil
+	req.room.mu.Lock()
+	if req.room.closed || req.room.state != RoomRunning || req.room.epoch != req.epoch {
+		req.room.mu.Unlock()
+		return
+	}
+	if !h.canAttachBuild(req) {
+		req.room.mu.Unlock()
+		return
 	}
 	stop := h.Runner.Start(match)
+	attached := false
 	h.mu.Lock()
-	hosted = h.rooms[id]
-	hosted.match = match
-	hosted.stop = stop
+	if !h.buildClosing && h.runGen == req.gen {
+		if hosted := h.rooms[req.id]; hosted != nil &&
+			hosted.match == nil &&
+			hosted.attemptedEpoch == req.epoch &&
+			!(hosted.idleStopped && hosted.idleEpoch == req.epoch) {
+			hosted.match = match
+			hosted.stop = stop
+			attached = true
+		}
+	}
 	h.mu.Unlock()
-	room.mu.Unlock()
-	return nil
+	req.room.mu.Unlock()
+	if !attached {
+		stop()
+	}
+}
+
+func (h *Host) canAttachBuild(req matchBuild) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.buildClosing || h.runGen != req.gen {
+		return false
+	}
+	hosted := h.rooms[req.id]
+	if hosted == nil || hosted.match != nil || hosted.attemptedEpoch != req.epoch {
+		return false
+	}
+	if hosted.idleStopped && hosted.idleEpoch == req.epoch {
+		return false
+	}
+	return true
+}
+
+func (h *Host) callNewMatch(room *Room) (match *Match, panicked bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			panicked = true
+			match = nil
+			h.Runner.reportBuildPanic(v)
+		}
+	}()
+	return h.NewMatch(room), false
+}
+
+// beginStop drops queued match builds and prevents in-flight builds from attaching while Run shuts down.
+func (h *Host) beginStop() {
+	h.mu.Lock()
+	h.buildClosing = true
+	h.runGen++
+	clear(h.buildQueue)
+	h.buildQueue = nil
+	h.mu.Unlock()
 }
 
 // stop ends the room's match and waits for its current tick to finish.
@@ -260,23 +443,36 @@ func (h *Host) stopIdle(id uint64, epoch uint64) {
 	}
 }
 
-// stopAll ends every hosted match when the host itself stops.
+// stopAll ends every hosted match and waits for in-flight match builders when the host itself stops.
 func (h *Host) stopAll() {
 	h.mu.Lock()
+	h.buildClosing = true
+	h.runGen++
+	clear(h.buildQueue)
+	h.buildQueue = nil
 	rooms := h.rooms
 	h.rooms = make(map[uint64]*hostedRoom)
 	h.mu.Unlock()
+	h.buildWg.Wait()
 	for _, hosted := range rooms {
 		if hosted.stop != nil {
 			hosted.stop()
 		}
 	}
+	h.mu.Lock()
+	h.buildClosing = false
+	h.mu.Unlock()
 }
 
 func (h *Host) hosted(id uint64) *hostedRoom {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.rooms[id]
+	hosted := h.rooms[id]
+	if hosted == nil {
+		return nil
+	}
+	cp := *hosted
+	return &cp
 }
 
 // roomOf returns the room peer is a member of, or nil.
