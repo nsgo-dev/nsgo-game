@@ -46,11 +46,24 @@ type Health struct {
 	matches      map[string]*matchMetrics
 	collectors   []func(io.Writer)
 	extraMetrics []func() []Metric
+	hosts        []registeredHost
+	nextHostIdx  int
+	hostChecks   []hostReadyCheck
 	busyGen      uint64
 	busyFn       func() bool
 	busyHold     time.Duration
 	busyShedding bool
 	busyClearAt  time.Time
+}
+
+type registeredHost struct {
+	name string
+	host *Host
+}
+
+type hostReadyCheck struct {
+	host   *Host
+	maxAge time.Duration
 }
 
 // HealthOption configures optional Health behavior when passed to NewHealthWith.
@@ -88,6 +101,17 @@ func WithLoadReadiness(load func() Load, hold time.Duration) HealthOption {
 func WithExtraMetrics(fn func() []Metric) HealthOption {
 	return func(h *Health) {
 		h.AddExtraMetrics(fn)
+	}
+}
+
+// WithHostReadiness wires host.Alive(maxAge) into /readyz and registers host's
+// liveness and queue metrics on /metrics. While host is not running or has not
+// completed a drain within maxAge (DefaultHostLivenessTimeout or 3*Step when
+// maxAge <= 0), /readyz returns 503 while /healthz stays 200. Pass multiple
+// WithHostReadiness options when a server runs more than one Host.
+func WithHostReadiness(host *Host, maxAge time.Duration) HealthOption {
+	return func(h *Health) {
+		h.AddHostReadiness(host, maxAge)
 	}
 }
 
@@ -207,6 +231,87 @@ func (h *Health) ObserveTick(d time.Duration) {
 	h.tickNanos.Store(int64(d))
 }
 
+// AddHostReadiness wires host.Alive(maxAge) into /readyz and registers host's
+// liveness and queue metrics on /metrics (see WithHostReadiness). Safe to call
+// while Health is serving; adding the same host again updates its maxAge
+// without duplicating checks or metric series.
+func (h *Health) AddHostReadiness(host *Host, maxAge time.Duration) {
+	if h == nil || host == nil {
+		return
+	}
+	h.mu.Lock()
+	h.registerHostLocked(host)
+	updated := false
+	for i := range h.hostChecks {
+		if h.hostChecks[i].host == host {
+			h.hostChecks[i].maxAge = maxAge
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		h.hostChecks = append(h.hostChecks, hostReadyCheck{host: host, maxAge: maxAge})
+	}
+	h.mu.Unlock()
+}
+
+func (h *Health) registerHost(host *Host) {
+	if h == nil || host == nil {
+		return
+	}
+	h.mu.Lock()
+	h.registerHostLocked(host)
+	h.mu.Unlock()
+}
+
+func (h *Health) registerHostLocked(host *Host) {
+	for _, existing := range h.hosts {
+		if existing.host == host {
+			return
+		}
+	}
+	base := host.Name
+	if base == "" {
+		h.nextHostIdx++
+		base = fmt.Sprintf("host_%d", h.nextHostIdx)
+	}
+	name := base
+	for suffix := 2; h.hasHostNameLocked(name); suffix++ {
+		name = fmt.Sprintf("%s_%d", base, suffix)
+	}
+	h.hosts = append(h.hosts, registeredHost{name: name, host: host})
+}
+
+func (h *Health) hasHostNameLocked(name string) bool {
+	for _, existing := range h.hosts {
+		if existing.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// readyForHosts checks every registered Host's liveness outside h.mu.
+func (h *Health) readyForHosts() bool {
+	if h == nil {
+		return true
+	}
+	h.mu.Lock()
+	if len(h.hostChecks) == 0 {
+		h.mu.Unlock()
+		return true
+	}
+	checks := make([]hostReadyCheck, len(h.hostChecks))
+	copy(checks, h.hostChecks)
+	h.mu.Unlock()
+	for _, c := range checks {
+		if !c.host.Alive(c.maxAge) {
+			return false
+		}
+	}
+	return true
+}
+
 // ServeHTTP handles GET and HEAD requests for /healthz, /readyz, and /metrics, rejecting other methods and paths, the way servicehealth.Serve answers every service's probes.
 func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	servicehealth.Serve(w, r, func(context.Context) bool {
@@ -217,6 +322,9 @@ func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return false
 		}
 		loadOK := h.readyForLoad()
+		if !h.readyForHosts() {
+			return false
+		}
 		if h.Ready != nil && !h.Ready() {
 			return false
 		}
@@ -226,7 +334,7 @@ func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// writeMetrics writes the /metrics body: the Metrics series, the per-match series, the collectors' series and any extra metrics.
+// writeMetrics writes the /metrics body: the Metrics series, the per-match series, any registered hosts' series, the collectors' series, and any extra metrics.
 func (h *Health) writeMetrics(w io.Writer) {
 	var m Metrics
 	if h != nil && h.Metrics != nil {
@@ -247,6 +355,7 @@ func (h *Health) writeMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# HELP nsgo_server_bytes_out_total Bytes sent.\n")
 	fmt.Fprintf(w, "# TYPE nsgo_server_bytes_out_total counter\nnsgo_server_bytes_out_total %d\n", m.BytesOut)
 	h.writeMatchMetrics(w)
+	h.writeHostMetrics(w)
 	h.writeCollectors(w)
 	h.writeExtraMetrics(w)
 }

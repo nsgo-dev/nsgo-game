@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/game/pkg/online/netplay"
@@ -14,8 +15,31 @@ import (
 // DefaultIdleTimeout is how long a room may stay empty before Host stops its match when IdleTimeout is zero.
 const DefaultIdleTimeout = 2 * time.Minute
 
-// defaultHostStep is how often Host drains the transport and checks room lifecycles when the caller gives no interval.
-const defaultHostStep = 5 * time.Millisecond
+// DefaultHostQueueSize is the maximum number of callbacks Host.Do and Host.Call
+// accept before returning ErrHostQueueFull when Host.QueueSize is zero or negative.
+const DefaultHostQueueSize = 1024
+
+// DefaultHostLivenessTimeout is the default drain age beyond which Host.Alive
+// reports false when maxAge is zero or negative (floored at 3*Step).
+const DefaultHostLivenessTimeout = 5 * time.Second
+
+const (
+	// defaultHostStep is how often Host drains the transport and checks room lifecycles when the caller gives no interval.
+	defaultHostStep = 5 * time.Millisecond
+	// hostWorkBudget bounds how many queued Host.Do/Call callbacks run in a
+	// single drain so a burst cannot starve transport draining or lifecycle checks.
+	hostWorkBudget = 64
+)
+
+var (
+	// ErrHostQueueFull is returned by Host.Do and Host.Call when the host's
+	// work queue already holds QueueSize callbacks.
+	ErrHostQueueFull = errors.New("gameserver: host queue full")
+	// ErrHostStopped is returned by Host.Do and Host.Call when the host is nil,
+	// the callback is nil, or Host.Run has stopped, and by a pending Host.Call
+	// whose callback was dropped or panicked.
+	ErrHostStopped = errors.New("gameserver: host stopped")
+)
 
 // Transport is one netplay server transport a Host drives: the messaging interface plus the peer lifecycle events and the Kick that ends one session.
 type Transport interface {
@@ -24,8 +48,11 @@ type Transport interface {
 	Kick(netplay.PeerID, string) error
 }
 
-// Host runs one server: it drains peer events and packets in the order the server needs, enforces per-peer limits, routes accepted packets within rooms, and runs one match per room that is running. It is the single entry point a room-based game needs instead of ordering NextEvent, Recv, Guard.Check, Room.Deliver and Runner.Start itself.
+// Host runs one server: it drains peer events and packets in the order the server needs, enforces per-peer limits, routes accepted packets within rooms, runs game callbacks serialized with membership changes, and runs one match per room that is running. It is the single entry point a room-based game needs instead of ordering NextEvent, Recv, Guard.Check, Room.Deliver and Runner.Start itself.
 type Host struct {
+	// Name identifies this host in /metrics when Runner.Health is set or
+	// WithHostReadiness is used; unnamed hosts default to host_<index>.
+	Name string
 	// Transport is the server transport to drive, such as a *netplay.WebSocketServer or *netplay.UDPServer.
 	Transport Transport
 	// Guard enforces per-peer limits before a packet reaches a room; nil accepts everything.
@@ -50,7 +77,15 @@ type Host struct {
 	// OnEvent, when set, is called for every peer event drained from Transport.NextEvent.
 	// For PeerLeft and PeerDropped, Host removes the peer from its rooms and resets Guard before calling OnEvent.
 	OnEvent func(netplay.PeerEvent)
-	// Now is the clock for idle timeouts; nil uses time.Now.
+	// OnDrain, when set, runs on the Host goroutine once per drain after peer
+	// events, packets, and queued Do/Call callbacks have been processed and
+	// before Rooms.Tick.
+	OnDrain func()
+	// QueueSize bounds the callbacks queued by Do and Call that have not run
+	// yet; 0 or negative uses DefaultHostQueueSize (1024).
+	QueueSize int
+	// Now is the clock for idle timeouts and drain liveness timestamps
+	// (LastDrain, Alive); nil uses time.Now.
 	Now func() time.Time
 	// Step is how often Run drains the transport and checks room lifecycles; 0 uses 5ms.
 	Step time.Duration
@@ -58,14 +93,27 @@ type Host struct {
 	// maxBuildWorkers overrides buildWorkerLimit in tests when positive.
 	maxBuildWorkers int
 
-	// mu is a leaf lock guarding rooms, runGen, and the match build queue/pool.
+	// mu is a leaf lock guarding rooms, runActive, runGen, and the match build queue/pool.
 	mu           sync.Mutex
 	rooms        map[uint64]*hostedRoom
+	runActive    bool
 	runGen       uint64
 	buildQueue   []matchBuild
 	buildWorkers int
 	buildClosing bool
 	buildWg      sync.WaitGroup
+
+	// queueMu is a leaf lock (never held across callbacks or other locks)
+	// guarding the bounded Do/Call work queue and its shutdown/wake signals.
+	queueMu      sync.Mutex
+	queue        []func()
+	queueStopped bool
+	queueStopc   chan struct{}
+	wake         chan struct{}
+
+	running   atomic.Bool
+	lastDrain atomic.Pointer[time.Time]
+	drains    atomic.Uint64
 }
 
 // matchBuild is one queued NewMatch invocation for a room epoch.
@@ -88,42 +136,203 @@ type hostedRoom struct {
 	idleEpoch   uint64
 }
 
-// Run starts the runner, then drains the transport and the rooms until ctx is canceled, and returns the runner's error.
+// Do queues fn to run on the Host goroutine in FIFO order after peer events
+// (including PeerLeft/PeerDropped room sweeps) and packets (including
+// GuardDisconnect room sweeps), before OnDrain and Rooms.Tick. It never
+// blocks: a full queue returns ErrHostQueueFull and a nil host, nil callback,
+// or stopped host returns ErrHostStopped. Safe to call concurrently from any
+// goroutine, before Run starts, and from inside Host callbacks.
+func (h *Host) Do(fn func()) error {
+	if h == nil || fn == nil {
+		return ErrHostStopped
+	}
+	_, err := h.enqueue(fn)
+	return err
+}
+
+// Call runs fn on the Host goroutine in the same order as Do and waits for its
+// result, for the Host to stop, or for ctx to end. It returns ErrHostQueueFull
+// or ErrHostStopped as Do does, ctx.Err() if ctx ends before fn runs, and
+// ErrHostStopped when the Host stops before fn runs or fn panics. Do not call
+// Call from the Host goroutine itself (OnEvent, Route, OnDrain, or a
+// Do/Call callback), since fn can only run after the current callback returns,
+// and do not pass an uncanceled context from a match's Update or OnStop when
+// the Host may be stopping that match.
+func (h *Host) Call(ctx context.Context, fn func() error) error {
+	if h == nil || fn == nil {
+		return ErrHostStopped
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	stopc, err := h.enqueue(func() {
+		if err := ctx.Err(); err != nil {
+			done <- err
+			return
+		}
+		res := ErrHostStopped
+		defer func() { done <- res }()
+		res = fn()
+	})
+	if err != nil {
+		return err
+	}
+	select {
+	case err := <-done:
+		return err
+	case <-stopc:
+		select {
+		case err := <-done:
+			return err
+		default:
+			return ErrHostStopped
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// QueueLen reports how many callbacks queued by Do and Call have not run yet.
+func (h *Host) QueueLen() int {
+	if h == nil {
+		return 0
+	}
+	h.queueMu.Lock()
+	defer h.queueMu.Unlock()
+	return len(h.queue)
+}
+
+// LastDrain returns the timestamp (from Host.Now, or time.Now) when the Host
+// loop last completed a drain, or the zero time if no drain has completed yet.
+// Safe to call concurrently from readiness probes or metrics collectors even
+// while the Host loop is stalled.
+func (h *Host) LastDrain() time.Time {
+	if h == nil {
+		return time.Time{}
+	}
+	if p := h.lastDrain.Load(); p != nil {
+		return *p
+	}
+	return time.Time{}
+}
+
+// Alive reports whether Host.Run is currently running and completed a drain
+// within maxAge according to Host.Now (time.Now when nil). When maxAge <= 0,
+// it defaults to DefaultHostLivenessTimeout (5s) or 3*Step, whichever is
+// larger. Safe to call concurrently even while the Host loop is stalled.
+func (h *Host) Alive(maxAge time.Duration) bool {
+	if h == nil || !h.running.Load() {
+		return false
+	}
+	last := h.LastDrain()
+	if last.IsZero() {
+		return false
+	}
+	now := h.now()
+	if now.Before(last) {
+		return true
+	}
+	return now.Sub(last) <= h.livenessTimeout(maxAge)
+}
+
+// Run starts the runner, then drains the transport, queued work, and the rooms until ctx is canceled, and returns the runner's error.
+// When Runner.Health is set, Run registers this host's liveness and queue metrics on it automatically.
 func (h *Host) Run(ctx context.Context) error {
 	if h == nil || h.Transport == nil || h.Rooms == nil || h.Runner == nil {
 		return errors.New("gameserver: Host needs a Transport, Rooms and Runner")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	h.mu.Lock()
+	if h.runActive {
+		h.mu.Unlock()
+		return errors.New("gameserver: Host.Run is already running")
+	}
+	h.runActive = true
 	h.rooms = make(map[uint64]*hostedRoom)
 	h.runGen++
 	h.buildQueue = nil
 	h.buildClosing = false
+	h.running.Store(true)
 	h.mu.Unlock()
-	step := h.Step
-	if step <= 0 {
-		step = defaultHostStep
+
+	h.queueMu.Lock()
+	if h.queueStopped {
+		h.queueStopped = false
+		h.queueStopc = make(chan struct{})
 	}
+	wake := h.wakeChanLocked()
+	h.queueMu.Unlock()
+
+	if h.Runner.Health != nil {
+		h.Runner.Health.registerHost(h)
+	}
+
+	step := h.stepInterval()
 	runErr := make(chan error, 1)
 	go func() { runErr <- h.Runner.Run(ctx) }()
 	ticker := time.NewTicker(step)
 	defer ticker.Stop()
-	defer h.stopAll()
+	defer func() {
+		h.running.Store(false)
+		h.stopQueue()
+		h.stopAll()
+		h.mu.Lock()
+		h.runActive = false
+		h.mu.Unlock()
+	}()
+
+	if ctx.Err() == nil {
+		select {
+		case <-wake:
+		default:
+		}
+		h.step()
+	}
 	for {
 		select {
 		case <-ctx.Done():
+			h.running.Store(false)
+			h.stopQueue()
 			h.beginStop()
 			return <-runErr
 		case err := <-runErr:
+			h.running.Store(false)
+			h.stopQueue()
+			h.beginStop()
+			return err
+		default:
+		}
+		select {
+		case <-ctx.Done():
+			h.running.Store(false)
+			h.stopQueue()
+			h.beginStop()
+			return <-runErr
+		case err := <-runErr:
+			h.running.Store(false)
+			h.stopQueue()
 			h.beginStop()
 			return err
 		case <-ticker.C:
-			h.drain()
-			h.lifecycle()
+			h.step()
+		case <-wake:
+			h.step()
 		}
 	}
 }
 
-// drain applies the server's event order: peer events, then packets through the guard and the router.
+func (h *Host) step() {
+	h.drain()
+	h.lifecycle()
+}
+
+// drain applies the server's event order: peer events, then packets through the guard and the router, then queued Do/Call callbacks and OnDrain, then Rooms.Tick, and finally records the drain heartbeat.
 func (h *Host) drain() {
 	for ev, ok := h.Transport.NextEvent(); ok; ev, ok = h.Transport.NextEvent() {
 		switch ev.Kind {
@@ -159,7 +368,12 @@ func (h *Host) drain() {
 		}
 		_ = room.Deliver(packet.From, packet)
 	}
+	h.drainWork()
+	if h.OnDrain != nil {
+		h.OnDrain()
+	}
 	h.Rooms.Tick()
+	h.recordDrain(h.now())
 }
 
 // lifecycle starts a match for every room that entered RoomRunning and stops it once the room leaves it, closes, or stays empty past IdleTimeout.
@@ -503,6 +717,145 @@ func (h *Host) idleTimeout() time.Duration {
 		return h.IdleTimeout
 	}
 	return DefaultIdleTimeout
+}
+
+func (h *Host) stepInterval() time.Duration {
+	if h.Step > 0 {
+		return h.Step
+	}
+	return defaultHostStep
+}
+
+func (h *Host) queueCapacity() int {
+	if h.QueueSize > 0 {
+		return h.QueueSize
+	}
+	return DefaultHostQueueSize
+}
+
+func (h *Host) livenessTimeout(maxAge time.Duration) time.Duration {
+	if maxAge > 0 {
+		return maxAge
+	}
+	d := DefaultHostLivenessTimeout
+	if min := 3 * h.stepInterval(); min > d {
+		d = min
+	}
+	return d
+}
+
+// stopChanLocked returns the channel closed when the host stops. The caller holds queueMu.
+func (h *Host) stopChanLocked() chan struct{} {
+	if h.queueStopc == nil {
+		h.queueStopc = make(chan struct{})
+	}
+	return h.queueStopc
+}
+
+// wakeChanLocked returns the buffered wake channel used to prompt an immediate drain on Do/Call. The caller holds queueMu.
+func (h *Host) wakeChanLocked() chan struct{} {
+	if h.wake == nil {
+		h.wake = make(chan struct{}, 1)
+	}
+	return h.wake
+}
+
+func (h *Host) enqueue(fn func()) (chan struct{}, error) {
+	h.queueMu.Lock()
+	if h.queueStopped {
+		h.queueMu.Unlock()
+		return nil, ErrHostStopped
+	}
+	if len(h.queue) >= h.queueCapacity() {
+		h.queueMu.Unlock()
+		return nil, ErrHostQueueFull
+	}
+	stopc := h.stopChanLocked()
+	wake := h.wakeChanLocked()
+	h.queue = append(h.queue, fn)
+	h.queueMu.Unlock()
+
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	return stopc, nil
+}
+
+// nextWork pops the oldest queued callback and reports whether more remain.
+func (h *Host) nextWork() (func(), bool) {
+	h.queueMu.Lock()
+	defer h.queueMu.Unlock()
+	if len(h.queue) == 0 {
+		return nil, false
+	}
+	fn := h.queue[0]
+	h.queue[0] = nil
+	h.queue = h.queue[1:]
+	if len(h.queue) == 0 {
+		h.queue = nil
+		return fn, false
+	}
+	return fn, true
+}
+
+// drainWork runs up to hostWorkBudget queued callbacks in FIFO order without
+// holding queueMu. If callbacks remain when the budget is reached, it
+// re-signals wake so the next loop iteration drains transport events first and
+// then continues through the remaining queue.
+func (h *Host) drainWork() {
+	for range hostWorkBudget {
+		fn, hasMore := h.nextWork()
+		if fn == nil {
+			return
+		}
+		fn()
+		if !hasMore {
+			return
+		}
+	}
+	h.queueMu.Lock()
+	var wake chan struct{}
+	if len(h.queue) > 0 && !h.queueStopped {
+		wake = h.wakeChanLocked()
+	}
+	h.queueMu.Unlock()
+	if wake != nil {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// stopQueue rejects further Do/Call submissions, drops queued work, and closes
+// the stop channel so pending Call callers unblock with ErrHostStopped.
+func (h *Host) stopQueue() {
+	h.queueMu.Lock()
+	defer h.queueMu.Unlock()
+	if h.queueStopped {
+		return
+	}
+	h.queueStopped = true
+	h.queue = nil
+	close(h.stopChanLocked())
+}
+
+func (h *Host) recordDrain(at time.Time) {
+	t := at
+	h.lastDrain.Store(&t)
+	h.drains.Add(1)
+}
+
+func (h *Host) isRunning() bool {
+	return h != nil && h.running.Load()
+}
+
+func (h *Host) drainCount() uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.drains.Load()
 }
 
 func (h *Host) now() time.Time {

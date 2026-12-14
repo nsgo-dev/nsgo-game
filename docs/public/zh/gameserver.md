@@ -73,7 +73,12 @@ if err := h.Run(ctx); err != nil { ... }
 1. `Transport.NextEvent`：`PeerLeft` 或 `PeerDropped` 会让该对端退出所有房间并重置它的守卫状态，随后若设置了 `OnEvent` 则把该事件交给回调。
 2. `Transport.Recv`：每个包都经 `Guard.Check`；`GuardDisconnect` 会踢掉对端、让它退出房间并重置守卫状态，被限流丢弃的包直接跳过。
 3. 包经 `Room.Deliver` 进入发送者所在房间；设置了 `Route` 时由它决定去向。
-4. `Rooms.Tick` 关闭空房间，然后检查每个房间的生命周期。
+4. 按先进先出顺序执行通过 `Host.Do` 与 `Host.Call` 排队的回调（每次排空最多 64 个），随后若设置了 `OnDrain` 则调用它。
+5. `Rooms.Tick` 关闭空房间，`Host` 记录本次排空时间戳（`LastDrain`），然后检查每个房间的生命周期。
+
+使用 `Host.Do(fn)`（非阻塞，容量受 `QueueSize` 限制，默认 1024；队满返回 `ErrHostQueueFull`，已停止返回 `ErrHostStopped`）或 `Host.Call(ctx, fn)` 在 Host goroutine 上运行游戏代码，使其与成员清理严格串行化。由于同一轮排空中的断线清理（`PeerLeft`、`PeerDropped` 与 `GuardDisconnect`）先于排队回调执行，跨房间转移（例如把队伍从大厅转入副本房间）不会把刚掉线的对端重新加回房间变成幽灵成员。不要在 Host 回调内部调用 `Host.Call`，也不要在 `Host` 可能正在停止的对局回调中用永不取消的 context 调用它。
+
+要检测卡死的 Host 循环而不必包装传输层，可读取 `Host.LastDrain()` 或 `Host.Alive(maxAge)`（`maxAge <= 0` 时默认取 `DefaultHostLivenessTimeout` 即 5s 与 `3*Step` 中的较大值），或用 `WithHostReadiness(host, maxAge)` / `Health.AddHostReadiness` 接入 `/readyz`。设置了 `Runner.Health` 时，`Host.Run` 会自动以 `Host.Name`（未命名时为 `host_<index>`）导出 `nsgo_server_host_*` 指标。
 
 进入 `RoomRunning` 的房间会在有界 worker 池中、脱离 `Host` 的收包路由 goroutine 构建 `NewMatch(room)`，完成后通过 `Runner.Start` 启动比赛，因此耗时的世界构建不会阻塞包路由或其他房间。`NewMatch` 可能会为不同房间并发调用；构建期间到达该房间的包会继续暂存在房间收件箱中等待比赛启动；若房间在构建完成前结束、关闭或进入新轮次，构建结果会被丢弃；`NewMatch` 中的 panic 会经由 `Runner.OnPanic` 恢复处理。离开 `RoomRunning`、已关闭、或超过 `IdleTimeout` 没有成员的房间会停止它的比赛；一个房间不会同时跑两局，`Host.Run` 返回时会等待正在进行的比赛构建完成并停止所有已托管的比赛。`Host` 会等待异步的 `Runner.Run` 初始化完成后再启动房间比赛，因此第一次生命周期检查不会因 `Runner.Start` 在运行前是空操作而丢失比赛。`Route` 可以返回另一个房间以把包跨房间转发（大厅把新加入的对端转进房间时就是这样），返回 nil 则丢弃。
 
@@ -522,7 +527,7 @@ http.ListenAndServe(":8080", health)
 - `GET /readyz`：`Ready` 为 true 时 200，否则 503；
 - `GET /metrics`：Prometheus 文本格式指标（见下表）。
 
-每次服务器 tick 用 `health.ObserveTick(time.Since(start))` 记录耗时。需要按对局（match）统计时，给 runner 设置 `Health` 字段，它就会自动记录每个对局的 tick 耗时；再用 `health.OnOverrun` 包装 runner 的 overrun 回调，即可按对局统计超时与错过的 tick 数；未命名的对局以 `match_<index>` 上报。`health.AddCollector` 在每次抓取时追加更多序列：`gameserver.GuardCollector(guard)` 导出 guard 在所有见过的 peer 上的合计（`Guard.Totals` 在 `Reset` 后仍保留该 peer 的计数），`gameserver.InboxCollector(name, transport)` 导出传输层收件箱的丢弃与拒绝计数，`gameserver.LoadCollector(runner.Load)`（`WithLoadReadiness` 也会自动注册）导出滑动窗口负载、按对局 tick p50/p99 与邮箱积压指标，`gameserver.LinkCollector(name, transport)` 从实现 `netplay.LinkReporter` 的传输层导出每个 peer 的 RTT、抖动、丢包率与收发计数，任意 `func(io.Writer)` 都可以追加原始文本序列。若想直接发布结构化的游戏级计数器与仪表盘而无需手写 Prometheus 文本格式，可向 `NewHealthWith` 传入 `gameserver.WithExtraMetrics(func() []gameserver.Metric)` 或调用 `health.AddExtraMetrics`：每条 `Metric`（`Name`、`Help`、`Type`、`Value`、`Labels`）都会按 Prometheus 名称与标签规则校验、按指标族分组、自动转义，并在内置序列之后按确定的名称与标签顺序输出。
+每次服务器 tick 用 `health.ObserveTick(time.Since(start))` 记录耗时。需要按对局（match）统计时，给 runner 设置 `Health` 字段，它就会自动记录每个对局的 tick 耗时；再用 `health.OnOverrun` 包装 runner 的 overrun 回调，即可按对局统计超时与错过的 tick 数；未命名的对局以 `match_<index>` 上报。设置了 `Runner.Health`（或使用了 `WithHostReadiness` / `Health.AddHostReadiness`）时，`Host.Run` 还会自动导出 `nsgo_server_host_*` 存活与队列指标，且 `WithHostReadiness(host, maxAge)` 会在 Host 循环停止或停滞超过 `maxAge` 时让 `/readyz` 返回 `503`。`health.AddCollector` 在每次抓取时追加更多序列：`gameserver.GuardCollector(guard)` 导出 guard 在所有见过的 peer 上的合计（`Guard.Totals` 在 `Reset` 后仍保留该 peer 的计数），`gameserver.InboxCollector(name, transport)` 导出传输层收件箱的丢弃与拒绝计数，`gameserver.LoadCollector(runner.Load)`（`WithLoadReadiness` 也会自动注册）导出滑动窗口负载、按对局 tick p50/p99 与邮箱积压指标，`gameserver.HostCollector(name, host)` 在未通过 `Runner.Health` 自动注册时单独导出 Host 的存活与队列序列，`gameserver.LinkCollector(name, transport)` 从实现 `netplay.LinkReporter` 的传输层导出每个 peer 的 RTT、抖动、丢包率与收发计数，任意 `func(io.Writer)` 都可以追加原始文本序列。若想直接发布结构化的游戏级计数器与仪表盘而无需手写 Prometheus 文本格式，可向 `NewHealthWith` 传入 `gameserver.WithExtraMetrics(func() []gameserver.Metric)` 或调用 `health.AddExtraMetrics`：每条 `Metric`（`Name`、`Help`、`Type`、`Value`、`Labels`）都会按 Prometheus 名称与标签规则校验、按指标族分组、自动转义，并在内置序列之后按确定的名称与标签顺序输出。
 
 | 序列 | 类型 | 标签 | 含义 |
 | --- | --- | --- | --- |
@@ -533,6 +538,8 @@ http.ListenAndServe(":8080", health)
 | `nsgo_server_match_tick_seconds` | histogram | `match` | 每个对局的 tick 耗时，桶从 0.5 ms 到 100 ms |
 | `nsgo_server_match_overruns_total` | counter | `match` | 超过下一个 tick 截止时间才完成的 tick 数 |
 | `nsgo_server_match_missed_ticks_total` | counter | `match` | 这些超时总共覆盖的完整 tick 间隔数 |
+| `nsgo_server_host_running`、`nsgo_server_host_last_drain_timestamp_seconds`、`nsgo_server_host_queue_len` | gauge | `host` | `Host.Run` 是否运行中、上次排空的 Unix 时间戳与排队中的 `Do`/`Call` 回调数 |
+| `nsgo_server_host_drains_total` | counter | `host` | 已完成的 Host 排空次数 |
 | `nsgo_server_load_busy`、`nsgo_server_load_overrun_ratio`、`nsgo_server_load_mailbox_warning` | gauge | | runner 负载削减标志、滑动窗口超时比例与邮箱告警标志（`LoadCollector`） |
 | `nsgo_server_match_tick_p50_seconds`、`nsgo_server_match_tick_p99_seconds`、`nsgo_server_match_overrun_ratio`、`nsgo_server_match_mailbox_len`、`nsgo_server_match_mailbox_warning` | gauge | `match` | 按对局滑动窗口 tick p50/p99、超时比例与邮箱积压（`LoadCollector`） |
 | `nsgo_server_guard_packets_total`、`nsgo_server_guard_bytes_total`、`nsgo_server_guard_dropped_total`、`nsgo_server_guard_violations_total` | counter | | guard 在所有 peer（含已遗忘）上的合计 |

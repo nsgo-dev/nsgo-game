@@ -1,6 +1,7 @@
 package gameserver
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -299,6 +300,101 @@ func (h *Health) writeMatchMetrics(w io.Writer) {
 	}
 }
 
+// HostCollector returns a collector for Health.AddCollector that exports one
+// Host's liveness and work-queue metrics labeled host="name":
+// nsgo_server_host_running, nsgo_server_host_drains_total,
+// nsgo_server_host_last_drain_timestamp_seconds and nsgo_server_host_queue_len.
+// When Runner.Health is set or WithHostReadiness is used, Host registers these
+// series on that Health automatically without adding HostCollector separately.
+func HostCollector(name string, host *Host) func(io.Writer) {
+	return func(w io.Writer) {
+		if host == nil {
+			return
+		}
+		labelName := name
+		if labelName == "" {
+			labelName = host.Name
+		}
+		if labelName == "" {
+			labelName = "host"
+		}
+		writeHostSeries(w, []registeredHost{{name: labelName, host: host}})
+	}
+}
+
+// writeHostMetrics writes the Host liveness and work-queue series for every
+// host registered via Runner.Health or WithHostReadiness/AddHostReadiness.
+func (h *Health) writeHostMetrics(w io.Writer) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if len(h.hosts) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	hosts := slices.Clone(h.hosts)
+	h.mu.Unlock()
+	slices.SortFunc(hosts, func(a, b registeredHost) int {
+		return cmp.Compare(a.name, b.name)
+	})
+	writeHostSeries(w, hosts)
+}
+
+func writeHostSeries(w io.Writer, hosts []registeredHost) {
+	type hostRow struct {
+		label     string
+		running   int
+		drains    uint64
+		lastDrain float64
+		queueLen  int
+	}
+	rows := make([]hostRow, 0, len(hosts))
+	for _, entry := range hosts {
+		if entry.host == nil {
+			continue
+		}
+		running := 0
+		if entry.host.isRunning() {
+			running = 1
+		}
+		var lastSec float64
+		if last := entry.host.LastDrain(); !last.IsZero() {
+			lastSec = float64(last.Unix()) + float64(last.Nanosecond())/1e9
+		}
+		rows = append(rows, hostRow{
+			label:     servicehealth.Label("host", entry.name),
+			running:   running,
+			drains:    entry.host.drainCount(),
+			lastDrain: lastSec,
+			queueLen:  entry.host.QueueLen(),
+		})
+	}
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "# HELP nsgo_server_host_running Whether Host.Run is currently running (1 = running, 0 = stopped).\n")
+	fmt.Fprintf(w, "# TYPE nsgo_server_host_running gauge\n")
+	for _, row := range rows {
+		fmt.Fprintf(w, "nsgo_server_host_running{%s} %d\n", row.label, row.running)
+	}
+	fmt.Fprintf(w, "# HELP nsgo_server_host_drains_total Completed Host drain cycles.\n")
+	fmt.Fprintf(w, "# TYPE nsgo_server_host_drains_total counter\n")
+	for _, row := range rows {
+		fmt.Fprintf(w, "nsgo_server_host_drains_total{%s} %d\n", row.label, row.drains)
+	}
+	fmt.Fprintf(w, "# HELP nsgo_server_host_last_drain_timestamp_seconds Unix timestamp in seconds of the last completed Host drain.\n")
+	fmt.Fprintf(w, "# TYPE nsgo_server_host_last_drain_timestamp_seconds gauge\n")
+	for _, row := range rows {
+		fmt.Fprintf(w, "nsgo_server_host_last_drain_timestamp_seconds{%s} %s\n", row.label, servicehealth.FormatFloat(row.lastDrain))
+	}
+	fmt.Fprintf(w, "# HELP nsgo_server_host_queue_len Callbacks currently queued on the Host via Do or Call.\n")
+	fmt.Fprintf(w, "# TYPE nsgo_server_host_queue_len gauge\n")
+	for _, row := range rows {
+		fmt.Fprintf(w, "nsgo_server_host_queue_len{%s} %d\n", row.label, row.queueLen)
+	}
+}
+
 // writeCollectors runs the collectors added with AddCollector.
 func (h *Health) writeCollectors(w io.Writer) {
 	if h == nil {
@@ -456,7 +552,11 @@ func isBuiltInMetricName(name string) bool {
 		"nsgo_server_match_tick_seconds_sum",
 		"nsgo_server_match_tick_seconds_count",
 		"nsgo_server_match_overruns_total",
-		"nsgo_server_match_missed_ticks_total":
+		"nsgo_server_match_missed_ticks_total",
+		"nsgo_server_host_running",
+		"nsgo_server_host_drains_total",
+		"nsgo_server_host_last_drain_timestamp_seconds",
+		"nsgo_server_host_queue_len":
 		return true
 	default:
 		return false
