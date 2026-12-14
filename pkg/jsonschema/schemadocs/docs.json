@@ -5479,6 +5479,9 @@
 		"touchStick": "touchStick is a stick TouchControls builds, with an up-positive Y axis; radius is its knob travel in reference points, 0 for half its frame's smaller side."
 	},
 	"inventory": {
+		"AddOptions": "AddOptions configures how RoomWithOptions, AddWithOptions and AddAllWithOptions measure or place items. The zero AddOptions matches Add (default per-stack data, merging into any compatible stack).",
+		"AddOptions.CanMerge": "CanMerge, when non-nil, reports whether the added items may merge into the compatible non-full stack at slot. It is called only for non-empty slots whose Item and resolved Data match and whose Count is below MaxStack, with a cloned Stack. Returning false skips merging into that slot; remaining items still try later compatible slots and then empty slots.",
+		"AddOptions.Data": "Data holds optional per-stack instance fields validated against ItemDef.Data with defaults applied.",
 		"Book": "Book is an immutable, validated collection of crafting recipes parsed from versioned YAML with ParseRecipes or built in code with NewBook.",
 		"Catalog": "Catalog is an immutable, validated set of item definitions and the content update declarations a release made, built with Parse or NewCatalog.",
 		"Catalog.drops": "rename maps every old item ID the catalog declares, with chains followed, to the item that defines it now. drops holds the retired IDs that have no replacement.",
