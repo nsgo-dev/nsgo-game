@@ -24,7 +24,7 @@ import (
 const (
 	maxWSHandshakeSize = 1 << 20 // 1 MiB cap on the HTTP upgrade request's headers
 	wsWriteTimeout     = 10 * time.Second
-	// wsCloseFlushTimeout bounds how long WebSocketServer.Kick and Close let a client's writer flush the frames already queued for it, and the close frame after them, before they cut the connection, and how long WebSocketTransport.Close waits for the server to answer its close frame.
+	// wsCloseFlushTimeout bounds how long WebSocketServer.Kick and Close let a client's writer flush the frames already queued for it, write the close frame and wait for the client's close reply or EOF before they cut the connection, and how long WebSocketTransport.Close waits for the server to answer its close frame.
 	wsCloseFlushTimeout = time.Second
 	wsDialTimeout       = 10 * time.Second
 	wsHandshakeTimeout  = 10 * time.Second
@@ -738,6 +738,26 @@ func (wt *WebSocketTransport) Close() error {
 	return nil
 }
 
+// closeWriteConn half-closes the write side of conn so the peer sees FIN after the close frame while the server can still drain incoming frames without provoking a TCP reset. For TLS it sends the close_notify alert first, then half-closes the underlying TCP connection when it supports CloseWrite.
+func closeWriteConn(conn stdnet.Conn) error {
+	type writeCloser interface {
+		CloseWrite() error
+	}
+	if tc, ok := conn.(*tls.Conn); ok {
+		if err := tc.CloseWrite(); err != nil {
+			return err
+		}
+		if wc, ok := tc.NetConn().(writeCloser); ok {
+			return wc.CloseWrite()
+		}
+		return nil
+	}
+	if wc, ok := conn.(writeCloser); ok {
+		return wc.CloseWrite()
+	}
+	return nil
+}
+
 type wsClientConn struct {
 	id      PeerID
 	conn    stdnet.Conn
@@ -746,6 +766,8 @@ type wsClientConn struct {
 	writeMu sync.Mutex
 	closing atomic.Bool // set before the close frame, when a Kick's or Close's flush runs out of time, and by an outbox overflow; see writeWSFrameDeadline
 	out     *outbox     // the frames Send queued and writeClientLoop has not written yet
+	// readDone is closed when readClientLoop returns (or if it never started); writeClientLoop waits on it after half-closing so incoming frames drain until the client's close frame or EOF arrives.
+	readDone chan struct{}
 	// writerDone is closed when writeClientLoop returns.
 	writerDone chan struct{}
 	// writerExited is set under s.mu when writeClientLoop returns (or if it never started), so Kick never registers an already-exited writer in s.flushing.
@@ -758,7 +780,7 @@ type wsClientConn struct {
 	compression CompressionConfig
 }
 
-// shutdown ends the connection without waiting for it: the writer flushes the frames already queued and then writes a close frame carrying closePayload, and closes the connection. Whatever is not written by flushBy, because the client reads too slowly or not at all, is cut off then: the pending write breaks and the connection closes. shutdown never touches the connection on the caller's goroutine, since even closing a TLS connection writes an alert to a client that may not be reading.
+// shutdown ends the connection without waiting for it: the writer flushes the frames already queued, writes a close frame carrying closePayload, half-closes the write side, and waits for the read loop to drain until the client's close frame or EOF arrives before closing the connection. Whatever has not finished by flushBy, because the client reads too slowly or never answers the close frame, is cut off then: any pending write breaks and the connection closes. shutdown never touches the connection on the caller's goroutine, since even closing a TLS connection writes an alert to a client that may not be reading.
 func (c *wsClientConn) shutdown(closePayload []byte, flushBy time.Time) {
 	if !c.out.finish(closePayload, flushBy) {
 		// The writer has already stopped because the connection ended: only closing it is left.
@@ -1100,7 +1122,7 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 		return
 	}
 
-	client := &wsClientConn{conn: conn, br: br, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), writerDone: make(chan struct{}), deflate: deflate, compression: compCfg}
+	client := &wsClientConn{conn: conn, br: br, metrics: &wsLinkMetrics{}, out: newOutbox(&s.outCounters), readDone: make(chan struct{}), writerDone: make(chan struct{}), deflate: deflate, compression: compCfg}
 	defer client.out.close()
 	// Hold the client's write lock until the welcome is out, so no close frame from Kick or Close overtakes it once the session is visible. Send only queues frames, and the writer that writes them starts after the welcome.
 	client.writeMu.Lock()
@@ -1122,6 +1144,7 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 		s.mu.Unlock()
 		close(client.writerDone)
 		s.clientGone(client, false)
+		close(client.readDone)
 		return
 	}
 	_ = conn.SetDeadline(time.Time{})
@@ -1134,7 +1157,7 @@ func (s *WebSocketServer) handleConn(conn stdnet.Conn) {
 	s.readClientLoop(client)
 }
 
-// writeClientLoop writes the frames Send queued for a client until its outbox closes, which happens when the connection ends. A write that fails or times out may have left part of a frame on the wire, so it closes the connection instead of writing the next frame after it: the read loop then reports the drop, and no later frame reaches the client misframed. After Kick or Close (see shutdown) it writes the frames still queued, then the close frame, and closes the connection.
+// writeClientLoop writes the frames Send queued for a client until its outbox closes, which happens when the connection ends. A write that fails or times out may have left part of a frame on the wire, so it closes the connection instead of writing the next frame after it: the read loop then reports the drop, and no later frame reaches the client misframed. After Kick or Close (see shutdown) it writes the frames still queued, writes the close frame, half-closes the write side, waits until the read loop finishes draining the peer's close frame or EOF (bounded by flushBy), and then closes the connection.
 func (s *WebSocketServer) writeClientLoop(c *wsClientConn) {
 	defer func() {
 		s.mu.Lock()
@@ -1149,13 +1172,25 @@ func (s *WebSocketServer) writeClientLoop(c *wsClientConn) {
 			return
 		}
 		if item.final {
+			var closeErr error
 			c.writeMu.Lock()
-			// Setting closing stops the ping loop, so no frame follows the close frame; it is already set when the flush ran out of time.
+			// Setting closing stops the ping loop and tells readClientLoop to discard non-close frames, so no frame follows the close frame; it is already set when the flush ran out of time.
 			if !c.closing.Swap(true) {
 				_ = c.conn.SetWriteDeadline(item.flushBy)
-				_ = writeWSFrame(c.conn, wsOpClose, false, item.data)
+				closeErr = writeWSFrame(c.conn, wsOpClose, false, item.data)
+				if closeErr == nil {
+					closeErr = closeWriteConn(c.conn)
+				}
+			} else {
+				closeErr = ErrClosed
 			}
 			c.writeMu.Unlock()
+			// Follow RFC 6455 §7.1.1: keep draining incoming frames via readClientLoop until the client's close frame or EOF arrives (bounded by flushBy) before closing the socket, so unread client frames do not trigger a TCP RST that discards our close frame on Windows.
+			if closeErr == nil {
+				if remaining := time.Until(item.flushBy); remaining > 0 {
+					wsproto.AwaitCloseReply(c.readDone, remaining)
+				}
+			}
 			_ = c.conn.Close()
 			return
 		}
@@ -1271,7 +1306,10 @@ func (s *WebSocketServer) clientGone(c *wsClientConn, goodbye bool) {
 
 func (s *WebSocketServer) readClientLoop(c *wsClientConn) {
 	goodbye := false
-	defer func() { s.clientGone(c, goodbye) }()
+	defer func() {
+		s.clientGone(c, goodbye)
+		close(c.readDone)
+	}()
 
 	var fragBuf []byte
 	var fragOp byte
@@ -1284,6 +1322,13 @@ func (s *WebSocketServer) readClientLoop(c *wsClientConn) {
 		if err != nil {
 			return
 		}
+		if c.closing.Load() {
+			// The server already sent its close frame and half-closed; drain and discard incoming frames until the peer's close frame or EOF arrives.
+			if op == wsOpClose {
+				return
+			}
+			continue
+		}
 		if (rsv&(wsRSV2|wsRSV3)) != 0 || ((rsv&wsRSV1) != 0 && (!c.deflate || (op != wsOpBinary && op != wsOpText))) {
 			return
 		}
@@ -1293,6 +1338,9 @@ func (s *WebSocketServer) readClientLoop(c *wsClientConn) {
 			err := writeWSFrameDeadline(c.conn, &c.closing, wsOpPong, false, payload)
 			c.writeMu.Unlock()
 			if err != nil {
+				if errors.Is(err, ErrClosed) {
+					continue // closing started while waiting for writeMu; keep draining until the peer's close frame or EOF
+				}
 				return // a pong that failed or timed out may have left part of a frame on the wire, so end the connection
 			}
 		case wsOpPong:

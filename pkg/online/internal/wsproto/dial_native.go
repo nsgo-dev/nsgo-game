@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// AwaitCloseReply waits until readDone closes, which the client's read loop does once the server answers its close frame or the connection ends, or until timeout passes. A native client calls it after writing its close frame and before closing the socket, as RFC 6455 has a client wait for the server to close first: closing the socket with the server's frames unread makes the kernel reset the connection, so a server still sending fails its next write, and one whose writer then closes the connection can lose the close frame its reader had not got to yet and take the close for a drop. A nil readDone returns at once.
+// AwaitCloseReply waits until readDone closes, which the endpoint's read loop does once the peer answers its close frame or the connection ends, or until timeout passes. Both native clients and the WebSocket server call it after writing their close frame (and, on the server, half-closing the write side) before closing the socket, per RFC 6455 §7.1.1: closing the socket with the peer's frames unread makes the kernel reset the connection, which can discard the unread close frame on Windows or turn a clean leave into a drop. A nil readDone returns at once.
 func AwaitCloseReply(readDone <-chan struct{}, timeout time.Duration) {
 	if readDone == nil {
 		return
