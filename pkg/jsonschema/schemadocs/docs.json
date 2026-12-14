@@ -7612,6 +7612,7 @@
 		"wsClientConn.compression": "compression is the server's compression config snapshot captured when this connection upgraded.",
 		"wsClientConn.deflate": "deflate is true when RFC 7692 permessage-deflate was negotiated on this connection.",
 		"wsClientConn.out": "the frames Send queued and writeClientLoop has not written yet",
+		"wsClientConn.readDone": "readDone is closed when readClientLoop returns (or if it never started); writeClientLoop waits on it after half-closing so incoming frames drain until the client's close frame or EOF arrives.",
 		"wsClientConn.writeTimeout": "writeTimeout bounds each write of a queued frame; admit copies it from the server.",
 		"wsClientConn.writerDone": "writerDone is closed when writeClientLoop returns.",
 		"wsClientConn.writerExited": "writerExited is set under s.mu when writeClientLoop returns (or if it never started), so Kick never registers an already-exited writer in s.flushing.",
