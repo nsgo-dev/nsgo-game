@@ -91,23 +91,35 @@ const PROBES = {
       return page.evaluate(async (limit) => {
         const deadline = performance.now() + limit
         while (performance.now() < deadline) {
+          // A fresh profile opens the first-launch accessibility prompt over the arena and hides the HUD until it is answered, so the prompt's Continue button is the first control a new player can use; a profile that has answered it goes straight to the score HUD.
           const loading = document.querySelector('[data-testid="loading-screen"]')
           const canvas = document.querySelector('[data-testid="game-canvas"]')
           const score = document.querySelector('[data-testid="score"]')
-          if (!loading && canvas && score) {
-            const canvasRect = canvas.getBoundingClientRect()
-            const scoreRect = score.getBoundingClientRect()
-            if (canvasRect.width > 0 && scoreRect.width > 0 && (score.textContent ?? "").includes("Score: 0")) {
+          const firstLaunch = document.querySelector('[data-testid="first-launch-continue"]')
+          if (!loading && canvas && canvas.getBoundingClientRect().width > 0) {
+            const hudReady = score && score.getBoundingClientRect().width > 0 && (score.textContent ?? "").includes("Score: 0")
+            const promptReady = firstLaunch && firstLaunch.getBoundingClientRect().width > 0
+            if (hudReady || promptReady) {
               await new Promise((r) => requestAnimationFrame(r))
               return performance.now()
             }
           }
           await new Promise((r) => requestAnimationFrame(r))
         }
-        throw new Error("timed out waiting for Tap2D playable HUD")
+        throw new Error("timed out waiting for Tap2D playable HUD or first-launch prompt")
       }, timeout)
     },
     async verifyInteractive(page) {
+      const firstLaunch = page.locator('[data-testid="first-launch-continue"]')
+      if (await firstLaunch.isVisible()) {
+        await firstLaunch.click({ timeout: 10_000 })
+        await firstLaunch.waitFor({ state: "detached", timeout: 10_000 })
+      }
+      await page.waitForFunction(
+        () => (document.querySelector('[data-testid="score"]')?.textContent ?? "").includes("Score: 0"),
+        undefined,
+        { timeout: 10_000 },
+      )
       await page.locator('[data-testid="game-canvas"]').click({ position: { x: 210, y: 300 }, timeout: 10_000 })
       await page.waitForFunction(
         () => (document.querySelector('[data-testid="score"]')?.textContent ?? "").includes("Score: 1"),
