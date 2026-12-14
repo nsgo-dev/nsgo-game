@@ -1137,3 +1137,5 @@ func (p *bezierPath3D) FrameAtDistance(dist float32) math3d.CurveFrame {
 	idx, local := p.locateDist(dist)
 	return p.segs[idx].FrameAtDistance(local)
 }
+
+// Temporary: measures the Windows selection for a pure change.
