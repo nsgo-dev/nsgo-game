@@ -237,7 +237,7 @@ func TestWebSocketServerRefusesAnOversizedHello(t *testing.T) {
 
 // #546 review: the idle deadline was set once per frame, so a large frame that took longer than the idle timeout to arrive dropped the connection mid-frame even though its bytes kept coming.
 func TestWebSocketServerReadsAFrameThatArrivesSlowlyButSteadily(t *testing.T) {
-	srv := listenWSKeepAlive(t, Auth{}, wsKeepAlive{ping: 20 * time.Millisecond, idle: 150 * time.Millisecond})
+	srv := listenWSKeepAlive(t, Auth{}, wsKeepAlive{ping: 25 * time.Millisecond, idle: 500 * time.Millisecond})
 	h, _ := newHello([]byte("token"), resumeState{}, "")
 	conn, br, w, err := rawWSHello(t, srv, h)
 	if err != nil {
@@ -253,8 +253,8 @@ func TestWebSocketServerReadsAFrameThatArrivesSlowlyButSteadily(t *testing.T) {
 	if err := writeWSFrame(&frame, wsOpBinary, true, encodeWireFrame(ChannelReliableOrdered, 1, want)); err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	// Send one slice of the frame per server ping: 24 pings, about 480 ms, more than three idle timeouts, with bytes arriving every 20 ms.
-	const parts = 24
+	// Send one slice of the frame per server ping: 48 pings, about 1.2 s, more than two idle timeouts, with bytes arriving every 25 ms. The idle timeout leaves room for a stall: a Windows runner busy with other test binaries has paused this process for more than the 130 ms a 150 ms timeout left, and the server then dropped the connection between two slices.
+	const parts = 48
 	raw := frame.Bytes()
 	step := (len(raw) + parts - 1) / parts
 	for off := 0; off < len(raw); off += step {
