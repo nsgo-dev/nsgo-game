@@ -2,7 +2,7 @@ name: CI
 
 # The checks every pull request and every push to main runs, one job per system as far as the work allows: Test (Linux) runs the root and tools modules' tests, the Postgres stores, the TypeScript wire codecs, the input recordings, the agent notes and every template; Check and examples (Linux) checks formatting and generated files, vets every target but iOS (one GOOS after another), runs staticcheck, nilness, govulncheck and the exported API comparison, and tests and checks the examples the change can affect; Test (Windows) runs the root and tools modules' tests, a template cloned with CRLF line endings and the affected examples; Test (macOS) vets iOS, runs the arm64 floating-point determinism checks and tests and checks the affected examples on macOS and iOS. The race detector, the macOS suite, fuzzing, benchmarks, size and startup budgets, the simulator, emulator and Chromium smoke runs, NetArena's load test and Cave Run's Steam depots run each night in nightly.yml, which also calls this workflow with every example selected.
 #
-# The organization's twenty concurrent jobs (five on macOS) are shared by every repository, so a job here is a whole system's work rather than one check: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md.
+# The organization's twenty concurrent jobs (five on macOS) are shared by every repository, so a job here is a whole system's work rather than one check: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md. The repository variable NSGO_LINUX_RUNNER (cirun-linux) moves Test (Linux) and Check and examples (Linux) to GCP Spot VMs defined in nsgo-dev/.cirun, outside those twenty; the run ID suffix ties each VM to its job, and fork pull requests get no repository variables and keep the hosted runner. Classify change scope does seconds of work, so it stays on the hosted runner rather than wait for a VM to boot.
 on:
   push:
     branches:
@@ -55,7 +55,7 @@ jobs:
   linux:
     name: Test (Linux)
     needs: scope
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 90
     # The Postgres stores' tests skip without a database, so the job gives them one.
     services:
@@ -303,12 +303,15 @@ jobs:
     name: Check and examples (Linux)
     needs: scope
     if: needs.scope.outputs.full == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 150
     permissions:
       contents: read
       issues: write
       pull-requests: write
+    # The targets vetted, here and for the selected examples. The game has no architecture-specific files, so a pull request vets one architecture per system (arm64 for macOS and Android, x64 for Windows and Linux, so both architectures are compiled), about half the vetting time; pushes to main and the nightly run vet both architectures of each.
+    env:
+      VET_TARGETS: ${{ github.event_name == 'pull_request' && 'macos_arm64 windows_x64 linux_x64 android web' || 'macos windows linux android web' }}
     steps:
       # The API comparison needs the base commit and the release tags.
       - name: Check out
@@ -340,13 +343,13 @@ jobs:
           go run ./cmd/game wire -lang ts -in pkg/online/netplay/wire -out pkg/online/netplay/wire/ts -check
           # Package console embeds the web build of pkg/online/admin/console/internal/web; this fails when dist.inputs, what the committed build was made from, differs from the sources.
           go run ./pkg/online/admin/console/internal/consolebuild -check
-      # Every target but iOS is vetted here, one GOOS after another; iOS builds need cgo against Xcode's SDKs, so Test (macOS) vets iOS. Vetting all five targets with one build cache once ran the filesystem out of inodes, the cache's many small files, so each target gets a build cache of its own that is removed after it.
+      # Every system but iOS is vetted here (VET_TARGETS, above), one GOOS after another; iOS builds need cgo against Xcode's SDKs, so Test (macOS) vets iOS. Vetting all five targets with one build cache once ran the filesystem out of inodes, the cache's many small files, so each target gets a build cache of its own that is removed after it.
       - name: Build and vet every target but iOS
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           failed=0
-          for target in macos windows linux android web; do
+          for target in $VET_TARGETS; do
             echo "::group::$target"
             GOCACHE="$RUNNER_TEMP/vet-cache-$target" go tool nsgo check -target "$target" || { echo "::error::go tool nsgo check -target $target failed"; failed=1; }
             rm -rf "$RUNNER_TEMP/vet-cache-$target"
@@ -459,7 +462,7 @@ jobs:
               set -euo pipefail
               cd "examples/$example"
               go tool nsgo test ./...
-              go tool nsgo check -target macos,windows,linux,android,web
+              go tool nsgo check -target "${VET_TARGETS// /,}"
             ) || { echo "::error::examples/$example failed"; failed=1; }
             echo "::endgroup::"
           done

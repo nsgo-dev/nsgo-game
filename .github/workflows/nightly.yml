@@ -2,6 +2,8 @@ name: Nightly
 
 # The checks too heavy or too slow for every pull request, run each night on main and on demand on any branch: the CI workflow with every example selected; the race detector, sharded; the whole suite and the tools module on macOS, with the iOS IPA size budget and Cave Run's Steam depots; the performance baselines; the WebAssembly, Android and Cave Run size budgets and Starburst's web startup budget; the file loaders' fuzz targets; Cave Run and ch09-ship smoke-run on an iOS simulator, an Android emulator and in headless Chromium; and NetArena's load test. Benchmarks and size budgets compare with the commit main was at a day before (base, below), so a night reports what the day's merges changed.
 #
+# The repository variable NSGO_LINUX_RUNNER (cirun-linux) moves the Linux jobs to GCP Spot VMs defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; the run ID suffix ties each VM to its job. Three stay on the hosted runner: the Android AAB size budgets and the Android emulator smoke run use the Android SDK and JDK that GitHub's image ships and the Cirun image does not, and the emulator needs the KVM the hosted runner provides; choosing the comparison commit takes seconds.
+#
 # Pull requests run only ci.yml: see .agents/notes/implemented/process/2026-12-06-ci-one-job-per-system.md.
 on:
   schedule:
@@ -96,7 +98,7 @@ jobs:
           - name: editor rest
             packages: editor
             flags: -skip=^Test([0-9]|[A-S])
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 35
     steps:
       - name: Check out
@@ -152,7 +154,7 @@ jobs:
   benchmarks:
     name: Performance baselines
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     # -against runs every benchmark six times, three on each checkout, so the job's length follows the machine: 5 minutes on an AMD EPYC 9R45, 7 to 14 on an EPYC 9R14 or an Intel Xeon 6975P-C, and past 15 on a slow one of those, which cut runs off before they reached ./pkg/physics. The limit only stops a hung run.
     timeout-minutes: 30
     steps:
@@ -205,7 +207,7 @@ jobs:
   web-size-budget:
     name: WebAssembly size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - name: Check out
@@ -256,7 +258,7 @@ jobs:
   caverun-web-size-budget:
     name: Cave Run WebAssembly size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -322,7 +324,7 @@ jobs:
   tap2d-web-size-budget:
     name: Tap2D WebAssembly size budget
     needs: base
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -515,7 +517,7 @@ jobs:
 
   starburst-web-startup-budget:
     name: Starburst web startup budget
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -563,7 +565,7 @@ jobs:
 
   tap2d-web-startup-budget:
     name: Tap2D web startup budget
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -709,7 +711,7 @@ jobs:
   # Each leg fuzzes its share of the file loaders one target at a time for 10 s, so every target gets the same run as on a single VM; the legs are balanced by measured step time, and each package stays in one leg so its fuzz binary compiles once. internal/repocheck's TestNightlyFuzzTargets checks that every listed target exists and none is listed twice.
   fuzz:
     name: Fuzz file loaders (${{ matrix.leg }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -1116,7 +1118,7 @@ jobs:
 
   web-smoke:
     name: Smoke-run examples (Chromium)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 25
     steps:
       - name: Check out
@@ -1174,7 +1176,7 @@ jobs:
 
   netarena-loadtest:
     name: Load-test NetArena (16 clients over WebSocket and UDP)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - name: Check out

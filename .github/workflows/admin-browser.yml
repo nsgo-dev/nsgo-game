@@ -26,7 +26,8 @@ permissions:
 jobs:
   smoke:
     name: Chromium console smoke test
-    runs-on: ubuntu-24.04
+    # NSGO_LINUX_RUNNER (cirun-linux) moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; the run ID suffix ties each VM to its job.
+    runs-on: ${{ vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Check out
