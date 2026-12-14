@@ -1,5 +1,5 @@
 name: Set up Go with a per-job cache
-description: Sets up Go from a go.mod and restores the module and build caches under a key of the job's own, so jobs that build different things do not overwrite each other's cache. The job saves the cache with actions/cache/save and this action's outputs at its end; only runs outside pull requests save, once a day per job and set of go.sum files.
+description: Sets up Go from a go.mod and restores the module and build caches under a key of the job's own, so jobs that build different things do not overwrite each other's cache. Only cache.yml saves these caches, on main, once a day per job and set of go.sum files.
 
 # actions/setup-go's own cache keys on the OS and the go.sum files only, so every job on one OS shares one key: whichever job finishes first saves its build cache, and the others restore a cache built for other packages. This action keys the cache on the job as well, and on the day, so the build cache follows main instead of staying at whatever was built when go.sum last changed; a pull request restores the newest cache of its job for the same go.sum files, or any of its job when they differ.
 
@@ -10,16 +10,22 @@ inputs:
   job:
     description: Names the job's cache; jobs that build the same packages may share one.
     required: true
+  restore:
+    description: Whether to restore the caches; cache.yml builds the ones it saves from empty.
+    default: "true"
 
 outputs:
   key:
     description: The key to save the cache under.
     value: ${{ steps.key.outputs.key }}
+  runner-prefix:
+    description: The prefix every key of this kind of runner's Go caches starts with, whatever the job, Go version or day.
+    value: ${{ steps.key.outputs.runner }}
   path:
     description: The module and build cache directories, one per line.
     value: ${{ steps.key.outputs.path }}
   hit:
-    description: Whether the cache under key was restored, in which case saving it again is skipped.
+    description: Whether the cache under key was restored.
     value: ${{ steps.restore.outputs.cache-hit }}
 
 runs:
@@ -30,16 +36,19 @@ runs:
       with:
         go-version-file: ${{ inputs.go-version-file }}
         cache: false
+    # A self-hosted runner, a Cirun VM (nsgo-dev/.cirun), keeps its caches under a prefix of its own: it runs as another user in another work directory, and Go's build cache keys every package outside GOROOT by its directory, so a cache built on GitHub's runners would miss there even where it restored.
     - name: Resolve the cache key
       id: key
       shell: bash
       env:
         JOB: ${{ inputs.job }}
+        RUNNER_PREFIX: go-${{ runner.environment == 'self-hosted' && 'self-hosted-' || '' }}${{ runner.os }}-${{ runner.arch }}-
         SUMS: ${{ hashFiles('**/go.sum') }}
       run: |
         set -euo pipefail
-        prefix="go-$RUNNER_OS-$RUNNER_ARCH-$(go env GOVERSION)-$JOB"
+        prefix="$RUNNER_PREFIX$(go env GOVERSION)-$JOB"
         {
+          echo "runner=$RUNNER_PREFIX"
           echo "prefix=$prefix-"
           echo "sums=$prefix-$SUMS-"
           echo "key=$prefix-$SUMS-$(date -u +%Y%m%d)"
@@ -50,6 +59,7 @@ runs:
         } >> "$GITHUB_OUTPUT"
     - name: Restore the module and build caches
       id: restore
+      if: inputs.restore == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.key.outputs.path }}

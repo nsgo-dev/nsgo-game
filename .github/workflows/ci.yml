@@ -37,7 +37,6 @@ jobs:
           persist-credentials: false
       # Selecting examples by package lists every example's packages with go list, which downloads their modules.
       - name: Set up Go
-        id: go
         uses: ./.github/actions/setup-go
         with:
           job: scope
@@ -47,12 +46,6 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: go run ./internal/ciscope -examples -windows
-      - name: Save the Go caches
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go.outputs.path }}
-          key: ${{ steps.go.outputs.key }}
 
   linux:
     name: Test (Linux)
@@ -79,11 +72,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      # On a Cirun VM this job and Check and examples (Linux) restore the one Go cache cache.yml builds on such a VM. On GitHub's runner (a fork pull request, a manual run, the nightly run) they restore none: cache.yml builds no hosted cache for them, which would push the repository's caches past GitHub's 10 GB.
       - name: Set up Go
-        id: go
         uses: ./.github/actions/setup-go
         with:
-          job: linux
+          job: cirun
+          restore: ${{ runner.environment == 'self-hosted' }}
       # The note scripts are TypeScript using only Node's built-in modules, and the wire codecs' tests are Bun tests, so Bun runs both without installing the website's dependencies.
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -293,12 +287,6 @@ jobs:
       - name: Check the changed files for whitespace errors
         if: needs.scope.outputs.full != 'true' && github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
-      - name: Save the Go caches
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go.outputs.path }}
-          key: ${{ steps.go.outputs.key }}
 
   # Each work step runs unless the run is cancelled, so one failing check does not hide the others, and the job still fails when any of them fails.
   check:
@@ -322,11 +310,12 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      # The Go cache Test (Linux) restores, on a Cirun VM only.
       - name: Set up Go
-        id: go
         uses: ./.github/actions/setup-go
         with:
-          job: check
+          job: cirun
+          restore: ${{ runner.environment == 'self-hosted' }}
       - name: Check Go formatting
         run: |
           unformatted=$(git ls-files -z -- '*.go' | xargs -0 -r gofmt -l)
@@ -548,12 +537,6 @@ jobs:
           for pkg in ./pkg/physics ./pkg/physics3d; do
             GOFLAGS=-tags=release go tool nsgo test "$pkg" -- -run Release
           done
-      - name: Save the Go caches
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go.outputs.path }}
-          key: ${{ steps.go.outputs.key }}
 
   windows:
     name: Test (Windows)
@@ -576,7 +559,6 @@ jobs:
           git config core.autocrlf false
           git checkout --force HEAD
       - name: Set up Go
-        id: go
         uses: ./.github/actions/setup-go
         with:
           job: windows
@@ -634,12 +616,6 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
-      - name: Save the Go caches
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go.outputs.path }}
-          key: ${{ steps.go.outputs.key }}
 
   # The scarce macOS runners do only what needs a Mac: vetting iOS, which needs cgo against Xcode's SDKs, the examples on macOS and iOS, versus2d's simulation and the floating-point determinism checks on arm64. The whole suite on macOS runs each night in nightly.yml.
   macos:
@@ -654,7 +630,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Go
-        id: go
         uses: ./.github/actions/setup-go
         with:
           job: macos
@@ -701,9 +676,3 @@ jobs:
             echo "::endgroup::"
           done
           exit "$failed"
-      - name: Save the Go caches
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.go.outputs.hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.go.outputs.path }}
-          key: ${{ steps.go.outputs.key }}

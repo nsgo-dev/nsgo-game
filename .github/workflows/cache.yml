@@ -1,0 +1,198 @@
+name: Cache
+
+# Saves on main the Go caches ci.yml restores (.github/actions/setup-go): Classify change scope's, Test (Windows)'s and Test (macOS)'s on GitHub's runners, and the one Test (Linux) and Check and examples (Linux) share on a Cirun VM. A run can read only the caches its own branch or main saved, so ci.yml never saves one. Before this workflow, each of ci.yml's jobs saved its cache from the first run of the day on main, restored the day before's, added to it and saved it again: Go trims only what a build cache has not used in five days, so each cache held five days of main's packages (Check and examples (Linux)'s reached 5.3 GB), the repository's caches passed GitHub's 10 GB and evicted each other, and a pull request often found none.
+#
+# Each job builds its cache from empty with the compiling its ci.yml job does, without running the tests, then deletes main's older Go caches of its kind of runner, which no run restores once a newer one exists. It runs daily, on main's pushes that change what a cache is keyed on, and by hand. Hosted Linux runs of Test (Linux) and Check and examples (Linux) (fork pull requests, manual runs, the nightly run) get no cache: one would add about 2 GB and push the total back towards the limit.
+
+on:
+  schedule:
+    # Every day at 05:17 Asia/Tokyo (UTC+09:00), after Nightly.
+    - cron: '17 20 * * *'
+  push:
+    branches:
+      - main
+    paths:
+      - '**/go.sum'
+      - 'go.mod'
+      - '.github/actions/setup-go/**'
+      - '.github/workflows/cache.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  hosted:
+    name: Go (${{ matrix.job }})
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - job: scope
+            os: ubuntu-24.04
+          - job: windows
+            os: windows-2025
+          - job: macos
+            os: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # As Test (Windows) does: the build cache keys a package by its files' contents, so sources checked out with CRLF line endings would miss.
+      - name: Keep text fixtures in repository line-ending form
+        if: matrix.job == 'windows'
+        shell: pwsh
+        run: |
+          git config core.autocrlf false
+          git checkout --force HEAD
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: ${{ matrix.job }}
+          restore: 'false'
+      - name: Check whether today's Go cache already exists
+        id: check-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.go.outputs.key }}
+        run: |
+          set -euo pipefail
+          hit=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$KEY&per_page=100" \
+            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0')
+          echo "hit=$hit" >> "$GITHUB_OUTPUT"
+          if [ "$hit" = true ]; then
+            echo "::notice::Go cache $KEY already exists; skipping rebuild."
+          fi
+      # Classify change scope lists every example's packages with go list, for each system, which downloads their modules and compiles nothing but ciscope.
+      - name: Download the modules and build ciscope
+        if: matrix.job == 'scope' && steps.check-cache.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          go mod download
+          go build -o "$RUNNER_TEMP/ciscope" ./internal/ciscope
+      # -exec true builds every test binary Test (Windows) runs for the root and tools modules and runs none of them.
+      - name: Build the Windows test binaries
+        if: matrix.job == 'windows' && steps.check-cache.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          go tool nsgo test -run '^$' ./... -- -exec true
+          cd tools
+          go tool nsgo test -run '^$' ./... -- -exec true
+      - name: Vet iOS and build the arm64 determinism tests
+        if: matrix.job == 'macos' && steps.check-cache.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          go tool nsgo check -target ios,ios_simulator
+          go tool nsgo test -run '^$' ./internal/detmath -- -exec true
+          go tool nsgo test -run '^$' ./template/rts2d/template -- -exec true
+      - name: Save the Go caches
+        id: save
+        if: ${{ !cancelled() && steps.check-cache.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+      # Every Go cache on main of this kind of runner but the one just saved: older days, older go.sum files and Go versions, and the hosted Linux caches of Test (Linux) and Check and examples (Linux) that ci.yml saved before this workflow.
+      - name: Delete main's older Go caches
+        if: ${{ !cancelled() && steps.save.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ${{ steps.go.outputs.runner-prefix }}
+          KEEP: ${{ steps.go.outputs.key }}
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$api?ref=$GITHUB_REF&key=$PREFIX&per_page=100" \
+            | jq -r --arg keep "$KEEP" '.actions_caches[] | select(.key != $keep) | "\(.id) \(.key)"' \
+            | while read -r id key; do
+                echo "Deleting $key"
+                curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
+              done
+
+  # The Go cache Test (Linux) and Check and examples (Linux) restore on the Cirun VMs (nsgo-dev/.cirun) that run them for this repository's own pull requests and main's pushes. It is built on one of those VMs, as the cache restores only at the paths it was saved from and Go's build cache keys each package by its directory: a VM runs as another user in another work directory than GitHub's runners. This is the one scheduled job that runs on a Cirun VM; every other scheduled or manual job stays on GitHub's runners.
+  # The VM has no gh, so the steps call the REST API with curl and jq.
+  cirun:
+    name: Go (Cirun)
+    if: github.ref == 'refs/heads/main' && vars.NSGO_LINUX_RUNNER != ''
+    runs-on: ${{ format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        id: go
+        uses: ./.github/actions/setup-go
+        with:
+          job: cirun
+          restore: 'false'
+      - name: Check whether today's Go cache already exists
+        id: check-cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.go.outputs.key }}
+        run: |
+          set -euo pipefail
+          hit=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$KEY&per_page=100" \
+            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0')
+          echo "hit=$hit" >> "$GITHUB_OUTPUT"
+          if [ "$hit" = true ]; then
+            echo "::notice::Go cache $KEY already exists; skipping rebuild."
+          fi
+      # -exec true builds every test binary Test (Linux) runs for the root and tools modules, and Check and examples (Linux) for the examples, and runs none of them.
+      - name: Build the Linux test binaries
+        if: steps.check-cache.outputs.hit != 'true'
+        run: |
+          set -euo pipefail
+          go tool nsgo test -run '^$' ./... -- -exec true
+          (cd tools && go tool nsgo test -run '^$' ./... -- -exec true)
+          for mod in examples/*/go.mod; do
+            echo "::group::${mod%/go.mod}"
+            (cd "${mod%/go.mod}" && go tool nsgo test -run '^$' ./... -- -exec true)
+            echo "::endgroup::"
+          done
+      - name: Save the Go caches
+        id: save
+        if: ${{ !cancelled() && steps.check-cache.outputs.hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.go.outputs.path }}
+          key: ${{ steps.go.outputs.key }}
+      - name: Delete main's older Cirun Go caches
+        if: ${{ !cancelled() && steps.save.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ${{ steps.go.outputs.runner-prefix }}
+          KEEP: ${{ steps.go.outputs.key }}
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$api?ref=$GITHUB_REF&key=$PREFIX&per_page=100" \
+            | jq -r --arg keep "$KEEP" '.actions_caches[] | select(.key != $keep) | "\(.id) \(.key)"' \
+            | while read -r id key; do
+                echo "Deleting $key"
+                curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
+              done
