@@ -7,6 +7,18 @@ import { createInterface } from "node:readline"
 import process from "node:process"
 import { pathToFileURL } from "node:url"
 
+// WASM_FILE matches the WebAssembly module of a web bundle: a plain .wasm, or the precompressed copy (app.<hash>.wasm.gzip, .wasm.br and their short spellings) that the NSGo web loader fetches and decompresses itself when the browser can.
+export const WASM_FILE = /\.wasm(?:\.(br|brotli|gz|gzip))?$/
+
+// wasmFileEncoding returns how the module a URL names is stored: "br" or "gzip" for a precompressed copy, "" for a plain .wasm, and null for any other URL.
+export function wasmFileEncoding(url) {
+  const match = WASM_FILE.exec(new URL(url, "http://localhost/").pathname)
+  if (!match) return null
+  if (match[1] === "br" || match[1] === "brotli") return "br"
+  if (match[1] === "gz" || match[1] === "gzip") return "gzip"
+  return ""
+}
+
 // resolvePlaywrightEntry locates the playwright package adjacent to a PATH bin directory (such as bunx --package=playwright@1.65.1's cache).
 export function resolvePlaywrightEntry(envPath = process.env.PATH ?? "") {
   for (const dir of envPath.split(path.delimiter)) {
