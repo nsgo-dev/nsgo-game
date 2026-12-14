@@ -178,6 +178,13 @@ func (d *Document) parseMaterialExtensions(mat *Material, matIdx int, exts map[s
 		}
 		mat.Volume = v
 	}
+	if raw, ok := exts[ExtVRMCMaterialsMToon]; ok {
+		mt, err := d.parseMToonExt(raw)
+		if err != nil {
+			return fmt.Errorf("gltf: material %d %w", matIdx, err)
+		}
+		mat.MToon = mt
+	}
 	return nil
 }
 

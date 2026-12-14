@@ -195,6 +195,7 @@ type Material struct {
 	Sheen                    *Sheen               // KHR_materials_sheen
 	DiffuseTransmission      *DiffuseTransmission // KHR_materials_diffuse_transmission
 	Volume                   *Volume              // KHR_materials_volume
+	MToon                    *MToon               // VRMC_materials_mtoon
 	// ConvertedFrom names the material model Load converted the metallic-roughness fields from, such as [ExtMaterialsPBRSpecularGlossiness] for a material that had no pbrMetallicRoughness, and is empty when the file supplied them directly.
 	ConvertedFrom string
 	Extras        json.RawMessage

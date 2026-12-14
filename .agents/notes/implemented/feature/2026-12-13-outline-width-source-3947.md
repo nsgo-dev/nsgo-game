@@ -25,6 +25,6 @@ A `scenemodel.Material` had one `OutlineWidth`, and the inverted-hull pass ([mat
 ## Consequences
 
 - Materials without a source encode zeros in the new uniform fields, keep their mesh slots, and draw exactly as before.
-- The image must share the base color's UVs; a width map on another UV set, which MToon allows, is not read. Importing MToon's `outlineWidthMultiplyTexture` (#3904) can map onto `OutlineWidthSource` with channel `g`.
+- The image must share the base color's UVs; a width map on another UV set, which MToon allows, is not read. MToon's `outlineWidthMultiplyTexture` maps onto `OutlineWidthSource` with channel `g` ([glTF VRMC_materials_mtoon import](2026-12-14-gltf-vrmc-mtoon-3904.md)).
 - `render3d.ToonOutlineWGSL`, the standalone toon pipeline outside `scenemodel`, keeps a uniform width.
 - Testing: `TestOutlineWidthVertexChannelThinsToNothing` renders a box whose vertex alpha is 1 on one half and 0 on the other, in screen and world space, static and skinned, and checks the alpha-0 side draws no outline pixels, a 0.4 channel draws fewer than the uniform width, and a channel at 1 matches it; `TestOutlineWidthMapChannel` does the same with solid width maps.

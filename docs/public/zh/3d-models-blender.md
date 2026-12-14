@@ -244,7 +244,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 
 ## 材质扩展
 
-`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的八个材质扩展：
+`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的九个材质扩展：
 
 - **`KHR_materials_unlit`**：设置 `Material.Unlit`。
 - **`KHR_materials_emissive_strength`**：`Material.EmissiveStrength()` 返回 `EmissiveFactor` 的倍率；扩展或其 `emissiveStrength` 省略时为 1，载荷不是对象或数值不是 >= 0 的有限数时返回错误。
@@ -254,6 +254,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 - **`KHR_materials_diffuse_transmission`**：解析到 `Material.DiffuseTransmission`（`*DiffuseTransmission`），包含 `Factor`、`ColorFactor`（默认白色）、`Texture` 与 `ColorTexture`。
 - **`KHR_materials_volume`**：解析到 `Material.Volume`（`*Volume`），包含 `ThicknessFactor`、`ThicknessTexture`、`AttenuationDistance`（默认 `+Inf`）与 `AttenuationColor`。构建场景时，体积参数保存在 `scenemodel.Material.Volume`，贴图保存在 `ThicknessTexture`。即使没有漫透射，导出 GLB 时也会保留这些数据。
 - **`KHR_materials_pbrSpecularGlossiness`**（已归档，常见于 2021 年以前导出的模型）：没有 `pbrMetallicRoughness` 的材质在加载时按 Babylon.js 的近似转换为金属度-粗糙度：`diffuseTexture` 成为 `BaseColorTexture`，粗糙度为 `1 - glossiness`，金属度与基础色由漫反射色和镜面色求解。`specularGlossinessTexture` 以其平均镜面色和光泽度计入这些因子，而不是作为贴图使用。`Material.ConvertedFrom` 记录该扩展名，供工具报告这次转换。
+- **`VRMC_materials_mtoon`**（VRM 1.0，`specVersion: "1.0"`）：解析到 `Material.MToon`（`*MToon`），包含 `TransparentWithZWrite`、`ShadeColorFactor`、`ShadingShiftFactor`、`ShadingToonyFactor`（默认 `0.9`）、`ParametricRimColorFactor`、`ParametricRimFresnelPowerFactor`（默认 `5.0`）、`ParametricRimLiftFactor`、`OutlineWidthMode`（`"none"`、`"worldCoordinates"`、`"screenCoordinates"`）、`OutlineWidthFactor`、`OutlineWidthMultiplyTexture` 与 `OutlineColorFactor`。不支持的 MToon 属性（阴影贴图、MatCap、边缘光乘算贴图、光照混合因子、渲染队列偏移与 UV 动画）会被静默忽略而不会导致加载失败。当 `scenemodel.Build` 构建未设置对象级 `material` 覆盖的 glTF 模型时，每个 MToon 材质会按 `MaterialToon` 导入（与 `KHR_materials_unlit` 并存时优先采用 MToon）。
 
 ## 烘焙光照贴图
 

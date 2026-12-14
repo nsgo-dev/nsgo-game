@@ -244,7 +244,7 @@ Both decoders charge their output and working memory to the same per-load budget
 
 ## Material extensions
 
-`game/gltf` accepts eight material extensions in `extensionsUsed` and `extensionsRequired`:
+`game/gltf` accepts nine material extensions in `extensionsUsed` and `extensionsRequired`:
 
 - **`KHR_materials_unlit`**: sets `Material.Unlit`.
 - **`KHR_materials_emissive_strength`**: `Material.EmissiveStrength()` returns the multiplier for `EmissiveFactor`, 1 when the extension or its `emissiveStrength` is omitted, and an error when the payload is not an object or the value is not a finite number >= 0.
@@ -254,6 +254,7 @@ Both decoders charge their output and working memory to the same per-load budget
 - **`KHR_materials_diffuse_transmission`**: populates `Material.DiffuseTransmission` (`*DiffuseTransmission`) with `Factor`, `ColorFactor` (white by default), `Texture` and `ColorTexture`.
 - **`KHR_materials_volume`**: populates `Material.Volume` (`*Volume`) with `ThicknessFactor`, `ThicknessTexture`, `AttenuationDistance` (`+Inf` by default) and `AttenuationColor`. The built scene keeps the factors in `scenemodel.Material.Volume` and the map in `ThicknessTexture`. GLB export preserves these independently of diffuse transmission.
 - **`KHR_materials_pbrSpecularGlossiness`** (archived, common in pre-2021 exports): a material without `pbrMetallicRoughness` is converted to metallic-roughness at load time with the Babylon.js approximation: `diffuseTexture` becomes `BaseColorTexture`, roughness is `1 - glossiness`, and metallic and base colour are solved from the diffuse and specular colours. A `specularGlossinessTexture` contributes its average specular and glossiness to those factors rather than a texture. `Material.ConvertedFrom` names the extension so tools can report the conversion.
+- **`VRMC_materials_mtoon`** (VRM 1.0, `specVersion: "1.0"`): populates `Material.MToon` (`*MToon`) with `TransparentWithZWrite`, `ShadeColorFactor`, `ShadingShiftFactor`, `ShadingToonyFactor` (default `0.9`), `ParametricRimColorFactor`, `ParametricRimFresnelPowerFactor` (default `5.0`), `ParametricRimLiftFactor`, `OutlineWidthMode` (`"none"`, `"worldCoordinates"`, `"screenCoordinates"`), `OutlineWidthFactor`, `OutlineWidthMultiplyTexture`, and `OutlineColorFactor`. Unsupported MToon properties (shade textures, matcap, rim multiply textures, lighting mix factors, render queue offsets, and UV animation) are ignored without failing the load. When `scenemodel.Build` builds a glTF model without an object `material` override, each MToon material becomes `MaterialToon` (taking precedence over `KHR_materials_unlit` when both are present).
 
 ## Baked lightmaps
 

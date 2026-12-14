@@ -2704,12 +2704,62 @@ func flatShaded(m render3d.Mesh) render3d.Mesh {
 	return m
 }
 
+// mtoonScreenOutlineReferenceHeight converts VRMC_materials_mtoon's screenCoordinates outlineWidthFactor (a ratio to viewport height) into pixels for Material.OutlineWidth with OutlineScreen set.
+const mtoonScreenOutlineReferenceHeight float32 = 1080
+
+// mtoonToToonShading converts a glTF VRMC_materials_mtoon extension into ToonShading for a material whose linear base color factor is baseColor.
+// MToon's 2-tone transition maps to Bands 2, Threshold clamped(-ShadingShiftFactor, -1, 0.999), Smoothness (1 - clamp(ShadingToonyFactor, 0, 1)) * 0.5, ShadowColor per-channel clamp(shadeColorFactor / baseColorFactor, 0, 1) (0 where baseColorFactor is <= 0) so baseColor * ShadowColor reproduces shadeColorFactor, and Rim to the Rec. 709 luminance of parametricRimColorFactor scaled by pow(clamp(0.85 + parametricRimLiftFactor, 0, 1), max(parametricRimFresnelPowerFactor, 1e-5)) at the midpoint of the toon shader's grazing rim band.
+func mtoonToToonShading(mt *gltf.MToon, baseColor math3d.Vec4) ToonShading {
+	threshold := min(max(-mt.ShadingShiftFactor, -1), 0.999)
+	if math.IsNaN(float64(threshold)) || threshold == 0 {
+		threshold = 0
+	}
+	toony := toonUnit(mt.ShadingToonyFactor)
+	smoothness := (1 - toony) * 0.5
+
+	shadowRatio := func(shade, base float32) float32 {
+		if !(base > 0) || !(shade > 0) || math.IsInf(float64(shade), 0) || math.IsInf(float64(base), 0) {
+			return 0
+		}
+		return toonUnit(shade / base)
+	}
+	shadow := math3d.Vec3{
+		X: shadowRatio(mt.ShadeColorFactor.X, baseColor.X),
+		Y: shadowRatio(mt.ShadeColorFactor.Y, baseColor.Y),
+		Z: shadowRatio(mt.ShadeColorFactor.Z, baseColor.Z),
+	}
+
+	rimColor := mt.ParametricRimColorFactor
+	luma := 0.2126*toonUnit(rimColor.X) + 0.7152*toonUnit(rimColor.Y) + 0.0722*toonUnit(rimColor.Z)
+	var rim float32
+	if luma > 0 {
+		lift := mt.ParametricRimLiftFactor
+		if math.IsNaN(float64(lift)) {
+			lift = 0
+		}
+		power := mt.ParametricRimFresnelPowerFactor
+		if math.IsNaN(float64(power)) || power < 1e-5 {
+			power = 1e-5
+		}
+		baseTerm := toonUnit(0.85 + lift)
+		rim = toonUnit(luma * float32(math.Pow(float64(baseTerm), float64(power))))
+	}
+
+	return ToonShading{
+		Bands:       2,
+		Rim:         rim,
+		Smoothness:  smoothness,
+		Threshold:   &threshold,
+		ShadowColor: shadow,
+	}
+}
+
 // gltfMaterial returns the glTF material mi of the model, or glTF's default material for -1.
 func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error) {
 	if mi < 0 || mi >= len(g.doc.Materials) {
 		mi = -1
 	}
-	unlit := mi >= 0 && g.doc.Materials[mi].Unlit
+	unlit := mi >= 0 && g.doc.Materials[mi].Unlit && g.doc.Materials[mi].MToon == nil
 	key := makeGLTFMaterialKey(g.modelPath, g.doc, mi, unlit)
 	if m, ok := g.gltfMats[key]; ok {
 		return m, g.materialID(key), key, nil
@@ -2738,7 +2788,39 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			AlphaMode:   mode,
 			AlphaCutoff: gm.AlphaCutoff,
 			DoubleSided: gm.DoubleSided,
-			Unlit:       gm.Unlit,
+			Unlit:       gm.Unlit && gm.MToon == nil,
+		}
+		if mt := gm.MToon; mt != nil {
+			m.Shading = MaterialToon
+			m.Toon = mtoonToToonShading(mt, m.BaseColor)
+			if mt.TransparentWithZWrite && m.AlphaMode == render3d.AlphaBlend {
+				m.DepthWrite = DepthWriteOn
+			}
+			if mt.OutlineWidthFactor > 0 && !math.IsInf(float64(mt.OutlineWidthFactor), 0) {
+				oc := mt.OutlineColorFactor
+				switch mt.OutlineWidthMode {
+				case gltf.MToonOutlineWorldCoordinates:
+					m.OutlineScreen = false
+					m.OutlineWidth = mt.OutlineWidthFactor
+					m.OutlineColor = math3d.Vec4{X: oc.X, Y: oc.Y, Z: oc.Z, W: 1}
+				case gltf.MToonOutlineScreenCoordinates:
+					m.OutlineScreen = true
+					m.OutlineWidth = mt.OutlineWidthFactor * mtoonScreenOutlineReferenceHeight
+					m.OutlineColor = math3d.Vec4{X: oc.X, Y: oc.Y, Z: oc.Z, W: 1}
+				}
+				if m.OutlineWidth > 0 && mt.OutlineWidthMultiplyTexture != nil {
+					tex, err := g.gltfTexture(mt.OutlineWidthMultiplyTexture.TextureIndex)
+					if err != nil {
+						return Material{}, 0, materialKey{}, fmt.Errorf("material %d (%q) mtoon outline width texture: %w", mi, gm.Name, err)
+					}
+					if tex != nil {
+						m.OutlineWidthSource = OutlineWidthSource{
+							Texture:        tex,
+							TextureChannel: ColorChannelG,
+						}
+					}
+				}
+			}
 		}
 		if gm.Transmission != nil {
 			m.Transmission = gm.Transmission.Factor
