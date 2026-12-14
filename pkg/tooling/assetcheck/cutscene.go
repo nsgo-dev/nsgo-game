@@ -339,7 +339,7 @@ func gltfNodeIsJoint(model *gltf.Document, ni int) bool {
 	return false
 }
 
-func gltfConsumedLODSiblings(doc *gltf.Document, siblings []int) map[int]bool {
+func gltfConsumedLODSiblings(doc *gltf.Document, siblings []int, exclude map[int]bool) map[int]bool {
 	type cand struct {
 		idx   int
 		level int
@@ -347,11 +347,11 @@ func gltfConsumedLODSiblings(doc *gltf.Document, siblings []int) map[int]bool {
 	byBase := make(map[string][]cand)
 	var order []string
 	for _, ni := range siblings {
-		if ni < 0 || ni >= len(doc.Nodes) {
+		if ni < 0 || ni >= len(doc.Nodes) || exclude[ni] {
 			continue
 		}
 		gn := &doc.Nodes[ni]
-		if gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+		if len(gn.LODs) > 0 || gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
 			continue
 		}
 		base, lv, ok := gltf.ParseLODNodeName(gn.Name)
@@ -408,6 +408,17 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 		byName:       make(map[string][]int),
 		docNodeCount: len(model.Nodes),
 	}
+	var msftConsumed map[int]bool
+	for i := range model.Nodes {
+		for _, id := range model.Nodes[i].LODs {
+			if id >= 0 && id < len(model.Nodes) && id != i {
+				if msftConsumed == nil {
+					msftConsumed = make(map[int]bool)
+				}
+				msftConsumed[id] = true
+			}
+		}
+	}
 	seen := make(map[int]bool)
 	var walk func(ni, parent int, emitSelf bool)
 	walk = func(ni, parent int, emitSelf bool) {
@@ -432,9 +443,9 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 			}
 			nextParent = ni
 		}
-		childConsumed := gltfConsumedLODSiblings(model, gn.Children)
+		childConsumed := gltfConsumedLODSiblings(model, gn.Children, msftConsumed)
 		for _, ch := range gn.Children {
-			if childConsumed[ch] {
+			if msftConsumed[ch] || childConsumed[ch] {
 				continue
 			}
 			walk(ch, nextParent, true)
@@ -462,9 +473,9 @@ func buildModelNodeIndex(model *gltf.Document, modelNode string) *modelNodeIndex
 				}
 			}
 		}
-		consumed := gltfConsumedLODSiblings(model, roots)
+		consumed := gltfConsumedLODSiblings(model, roots, msftConsumed)
 		for _, r := range roots {
-			if consumed[r] {
+			if msftConsumed[r] || consumed[r] {
 				continue
 			}
 			walk(r, -1, true)

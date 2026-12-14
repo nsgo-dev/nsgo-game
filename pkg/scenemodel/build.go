@@ -1738,7 +1738,7 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 				}
 				coarseParts[k] = cp
 			}
-			ratios, dists := resolveThresholds(1+len(coarseMeshes), sidecarLODs)
+			ratios, dists := resolveThresholds(1+len(coarseMeshes), sidecarLODs, nil)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		b.attach(o.ID, n, parts)
@@ -1748,14 +1748,25 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		if ni < 0 {
 			return &objectFieldError{field: "modelNode", err: fmt.Errorf("model %q has no node %q", o.Model, o.ModelNode)}
 		}
+		consumed := msftLODConsumed(doc)
 		var primary map[int][]int
-		if coarse := findSiblingLODsForNode(doc, ni); len(coarse) > 0 {
-			primary = map[int][]int{ni: coarse}
+		if len(doc.Nodes[ni].LODs) == 0 {
+			if coarse := findSiblingLODsForNode(doc, ni, consumed); len(coarse) > 0 {
+				primary = map[int][]int{ni: coarse}
+			}
 		}
-		return g.nodeWithConsumed(ni, n, isJoint(doc, ni), nil, primary)
+		return g.nodeWithConsumed(ni, n, isJoint(doc, ni), consumed, primary)
 	}
 	roots := sceneRoots(doc)
-	primary, consumed := groupSiblingLODs(doc, roots)
+	consumed := msftLODConsumed(doc)
+	primary, siblingConsumed := groupSiblingLODs(doc, roots, consumed)
+	if consumed == nil {
+		consumed = siblingConsumed
+	} else {
+		for k, v := range siblingConsumed {
+			consumed[k] = v
+		}
+	}
 	for _, root := range roots {
 		if consumed[root] {
 			continue
@@ -2153,15 +2164,22 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 	g.nodes[ni] = at
 	// A collision-only node (such as one named *-convcolonly, or with extras.collider.draw false) keeps its scene3d node for transforms and children but draws nothing; physics reads its mesh through sceneformat.BuildPhysics.
 	drawable := gn.IsDrawable()
+	var thresholdSidecar []importsettings.ModelLOD
+	if !hasExplicitLODTargets(g.sidecarLODs) {
+		thresholdSidecar = g.sidecarLODs
+	}
 	if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) && gn.Skin >= 0 && gn.Skin < len(g.doc.Skins) {
 		parts, err := g.meshPartsSkinned(gn.Mesh, gn.Weights, &g.doc.Skins[gn.Skin])
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
-		// A coarser _LOD sibling is a level when it is skinned to joints of this node's skin, and is skinned with this node's joint matrices; a rigid one stays consumed and is not drawn (game check warns about it).
-		if coarseNodes := primary[ni]; len(coarseNodes) > 0 {
+		// A coarser _LOD sibling or MSFT_lod alternate is a level when it is skinned to joints of this node's skin, and is skinned with this node's joint matrices; a rigid one stays consumed and is not drawn (game check warns about it).
+		if coarseNodes, screenCoverage := nodeCoarseLODs(g.doc, ni, primary); len(coarseNodes) > 0 {
 			coarseParts := make([][]Part, len(coarseNodes))
 			for k, cni := range coarseNodes {
+				if g.doc.Nodes[cni].Mesh < 0 || g.doc.Nodes[cni].Mesh >= len(g.doc.Meshes) {
+					continue
+				}
 				cp, err := g.lodNodeParts(cni)
 				if err != nil {
 					return fmt.Errorf("model node %d (%q) LOD %d (%q): %w", ni, gn.Name, k+1, g.doc.Nodes[cni].Name, err)
@@ -2169,7 +2187,7 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 				matchLODSkins(g.doc, gn.Skin, cni, cp)
 				coarseParts[k] = cp
 			}
-			ratios, dists := resolveThresholds(1+len(coarseNodes), g.sidecarLODs)
+			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		if d := g.attach(g.object, at, parts); d != nil {
@@ -2180,17 +2198,20 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
-		if coarseNodes := primary[ni]; len(coarseNodes) > 0 {
+		if coarseNodes, screenCoverage := nodeCoarseLODs(g.doc, ni, primary); len(coarseNodes) > 0 {
 			coarseParts := make([][]Part, len(coarseNodes))
 			for k, cni := range coarseNodes {
 				cn := &g.doc.Nodes[cni]
+				if cn.Mesh < 0 || cn.Mesh >= len(g.doc.Meshes) {
+					continue
+				}
 				cp, err := g.meshParts(cn.Mesh, cn.Weights)
 				if err != nil {
 					return fmt.Errorf("model node %d (%q) LOD %d (%q): %w", ni, gn.Name, k+1, cn.Name, err)
 				}
 				coarseParts[k] = cp
 			}
-			ratios, dists := resolveThresholds(1+len(coarseNodes), g.sidecarLODs)
+			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
 		g.attach(g.object, at, parts)
@@ -2198,7 +2219,7 @@ func (g *gltfObject) nodeWithConsumed(ni int, n *scene3d.Node, child bool, consu
 	if err := g.appendModelCamera(ni, at); err != nil {
 		return err
 	}
-	childPrimary, childConsumed := groupSiblingLODs(g.doc, gn.Children)
+	childPrimary, childConsumed := groupSiblingLODs(g.doc, gn.Children, consumed)
 	for _, c := range gn.Children {
 		if consumed[c] || childConsumed[c] {
 			continue

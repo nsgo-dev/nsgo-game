@@ -1691,8 +1691,53 @@ func (c *checker) checkSkinInfluences(p string, doc *gltf.Document) {
 	}
 }
 
-// checkSkinnedLODs warns about each coarser _LOD<n> sibling of a skinned mesh node in the glTF model at p that scenemodel does not draw: one without a skin, or skinned to a joint its finest level's skin does not have, would not follow the skeleton, so the finest level is drawn at every distance.
+// checkSkinnedLODs warns about each coarser _LOD<n> sibling or MSFT_lod alternate of a skinned mesh node in the glTF model at p that scenemodel does not draw: one without a skin, or skinned to a joint its finest level's skin does not have, would not follow the skeleton, so the finest level is drawn at every distance.
 func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
+	checkChain := func(finest *gltf.Node, coarse []int) {
+		if finest.Skin < 0 || finest.Skin >= len(doc.Skins) {
+			return
+		}
+		joints := make(map[int]bool, len(doc.Skins[finest.Skin].Joints))
+		for _, j := range doc.Skins[finest.Skin].Joints {
+			joints[j] = true
+		}
+		for _, cni := range coarse {
+			if cni < 0 || cni >= len(doc.Nodes) {
+				continue
+			}
+			cn := &doc.Nodes[cni]
+			if cn.Mesh < 0 || cn.Mesh >= len(doc.Meshes) {
+				continue
+			}
+			if cn.Skin < 0 || cn.Skin >= len(doc.Skins) {
+				c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but has no skin, so it would not follow the joints and is not drawn; skin it to %q's joints", cn.Name, finest.Name, finest.Name)
+				continue
+			}
+			for _, j := range doc.Skins[cn.Skin].Joints {
+				if !joints[j] {
+					c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but is skinned to joint node %d, which %q's skin does not have, so it is not drawn; skin it to %q's joints", cn.Name, finest.Name, j, finest.Name, finest.Name)
+					break
+				}
+			}
+		}
+	}
+
+	msftConsumed := make(map[int]bool)
+	for i := range doc.Nodes {
+		gn := &doc.Nodes[i]
+		if len(gn.LODs) == 0 {
+			continue
+		}
+		for _, id := range gn.LODs {
+			if id >= 0 && id < len(doc.Nodes) && id != i {
+				msftConsumed[id] = true
+			}
+		}
+		if gn.Mesh >= 0 && gn.Mesh < len(doc.Meshes) {
+			checkChain(gn, gn.LODs)
+		}
+	}
+
 	hasParent := make([]bool, len(doc.Nodes))
 	for i := range doc.Nodes {
 		for _, ch := range doc.Nodes[i].Children {
@@ -1712,11 +1757,11 @@ func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
 		groups := make(map[string][]cand)
 		var order []string
 		for _, ni := range siblings {
-			if ni < 0 || ni >= len(doc.Nodes) {
+			if ni < 0 || ni >= len(doc.Nodes) || msftConsumed[ni] {
 				continue
 			}
 			gn := &doc.Nodes[ni]
-			if gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+			if len(gn.LODs) > 0 || gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
 				continue
 			}
 			base, level, ok := gltf.ParseLODNodeName(gn.Name)
@@ -1734,30 +1779,14 @@ func (c *checker) checkSkinnedLODs(p string, doc *gltf.Document) {
 			if len(g) < 2 || g[0].level == g[len(g)-1].level {
 				continue
 			}
-			finest := &doc.Nodes[g[0].node]
-			if finest.Skin < 0 || finest.Skin >= len(doc.Skins) {
-				continue
-			}
-			joints := make(map[int]bool, len(doc.Skins[finest.Skin].Joints))
-			for _, j := range doc.Skins[finest.Skin].Joints {
-				joints[j] = true
-			}
+			var coarse []int
 			for _, cd := range g[1:] {
 				if cd.level == g[0].level {
 					continue
 				}
-				cn := &doc.Nodes[cd.node]
-				if cn.Skin < 0 || cn.Skin >= len(doc.Skins) {
-					c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but has no skin, so it would not follow the joints and is not drawn; skin it to %q's joints", cn.Name, finest.Name, finest.Name)
-					continue
-				}
-				for _, j := range doc.Skins[cn.Skin].Joints {
-					if !joints[j] {
-						c.warning(p, 0, "node %q is a coarser LOD of skinned node %q but is skinned to joint node %d, which %q's skin does not have, so it is not drawn; skin it to %q's joints", cn.Name, finest.Name, j, finest.Name, finest.Name)
-						break
-					}
-				}
+				coarse = append(coarse, cd.node)
 			}
+			checkChain(&doc.Nodes[g[0].node], coarse)
 		}
 	}
 	check(roots)

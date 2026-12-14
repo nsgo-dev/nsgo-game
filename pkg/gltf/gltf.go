@@ -332,6 +332,9 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.loadLights(raw.Extensions); err != nil {
 		return nil, jsonData, err
 	}
+	if err := doc.loadLODs(); err != nil {
+		return nil, jsonData, err
+	}
 	if err := doc.loadScenes(raw.Scene, raw.Scenes); err != nil {
 		return nil, jsonData, err
 	}
@@ -352,7 +355,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		switch ext {
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, ExtVRMCMaterialsMToon, extTextureBasisU,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
-			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual,
+			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD,
 			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true

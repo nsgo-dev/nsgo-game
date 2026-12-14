@@ -355,13 +355,52 @@ type lodCandidate struct {
 	level int
 }
 
+// msftLODConsumed returns the set of glTF node indices referenced as coarser
+// alternates by any node's MSFT_lod extension so scene traversal does not emit
+// them as separate drawables.
+func msftLODConsumed(doc *gltf.Document) map[int]bool {
+	var consumed map[int]bool
+	for i := range doc.Nodes {
+		for _, id := range doc.Nodes[i].LODs {
+			if id >= 0 && id < len(doc.Nodes) && id != i {
+				if consumed == nil {
+					consumed = make(map[int]bool)
+				}
+				consumed[id] = true
+			}
+		}
+	}
+	return consumed
+}
+
+// nodeCoarseLODs returns the coarser LOD node indices and optional
+// MSFT_screencoverage thresholds for glTF node ni. An explicit MSFT_lod chain
+// on the node takes precedence over _LOD<N> sibling pairing in primary.
+func nodeCoarseLODs(doc *gltf.Document, ni int, primary map[int][]int) ([]int, []float32) {
+	if ni >= 0 && ni < len(doc.Nodes) && len(doc.Nodes[ni].LODs) > 0 {
+		gn := &doc.Nodes[ni]
+		coarse := make([]int, 0, len(gn.LODs))
+		for _, id := range gn.LODs {
+			if id >= 0 && id < len(doc.Nodes) && id != ni {
+				coarse = append(coarse, id)
+			}
+		}
+		if len(coarse) > 0 {
+			return coarse, gn.LODScreenCoverage
+		}
+	}
+	return primary[ni], nil
+}
+
 // groupSiblingLODs inspects a list of sibling glTF node indices and pairs nodes
-// that share a base name under the _LOD0/_LOD1/_LOD2 convention.
+// that share a base name under the _LOD0/_LOD1/_LOD2 convention. Nodes present
+// in exclude or declaring an explicit MSFT_lod chain are left out of sibling
+// pairing.
 //
 // primary maps each finest (level-0) node index to its coarser sibling node indices
 // in ascending LOD order. consumed marks those coarser sibling node indices so they
 // are not emitted as separate scene nodes.
-func groupSiblingLODs(doc *gltf.Document, siblings []int) (primary map[int][]int, consumed map[int]bool) {
+func groupSiblingLODs(doc *gltf.Document, siblings []int, exclude map[int]bool) (primary map[int][]int, consumed map[int]bool) {
 	type group struct {
 		cands []lodCandidate
 	}
@@ -369,11 +408,11 @@ func groupSiblingLODs(doc *gltf.Document, siblings []int) (primary map[int][]int
 	var order []string
 
 	for _, ni := range siblings {
-		if ni < 0 || ni >= len(doc.Nodes) {
+		if ni < 0 || ni >= len(doc.Nodes) || exclude[ni] {
 			continue
 		}
 		gn := &doc.Nodes[ni]
-		if gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
+		if len(gn.LODs) > 0 || gn.Name == "" || gn.Mesh < 0 || gn.Mesh >= len(doc.Meshes) {
 			continue
 		}
 		base, lv, ok := gltf.ParseLODNodeName(gn.Name)
@@ -437,7 +476,7 @@ func groupSiblingLODs(doc *gltf.Document, siblings []int) (primary map[int][]int
 }
 
 // findSiblingLODsForNode finds coarser _LOD1/_LOD2 sibling nodes for node ni in doc.
-func findSiblingLODsForNode(doc *gltf.Document, ni int) []int {
+func findSiblingLODsForNode(doc *gltf.Document, ni int, exclude map[int]bool) []int {
 	if ni < 0 || ni >= len(doc.Nodes) {
 		return nil
 	}
@@ -447,7 +486,7 @@ func findSiblingLODsForNode(doc *gltf.Document, ni int) []int {
 	} else {
 		siblings = sceneRoots(doc)
 	}
-	primary, _ := groupSiblingLODs(doc, siblings)
+	primary, _ := groupSiblingLODs(doc, siblings, exclude)
 	return primary[ni]
 }
 
@@ -493,33 +532,31 @@ func findLODMeshes(doc *gltf.Document, mi int) []int {
 	return out
 }
 
-func resolveThresholds(count int, sidecarLODs []importsettings.ModelLOD) (ratios, dists []float32) {
+func resolveThresholds(count int, sidecarLODs []importsettings.ModelLOD, screenCoverage []float32) (ratios, dists []float32) {
 	ratios = make([]float32, count)
 	dists = make([]float32, count)
-	if len(sidecarLODs) > 0 {
-		for i := range count {
-			if i < len(sidecarLODs) {
-				ratios[i] = sidecarLODs[i].MinScreenRatio
-				dists[i] = sidecarLODs[i].MaxDistance
-			} else {
-				ratios[i] = DefaultLODScreenRatio(i, count)
-			}
-		}
-		return ratios, dists
-	}
 	for i := range count {
-		ratios[i] = DefaultLODScreenRatio(i, count)
+		switch {
+		case i < len(sidecarLODs):
+			ratios[i] = sidecarLODs[i].MinScreenRatio
+			dists[i] = sidecarLODs[i].MaxDistance
+		case i < len(screenCoverage):
+			ratios[i] = screenCoverage[i]
+		default:
+			ratios[i] = DefaultLODScreenRatio(i, count)
+		}
 	}
 	return ratios, dists
 }
 
-// firstDrawableNode returns the first node index in doc's default scene (depth-first) that carries a valid mesh and is not collision-only (gltf.Node.IsDrawable), or -1.
+// firstDrawableNode returns the first node index in doc's default scene (depth-first) that carries a valid mesh and is not collision-only (gltf.Node.IsDrawable) or an MSFT_lod alternate, or -1.
 func firstDrawableNode(doc *gltf.Document) int {
 	var found = -1
 	visited := make([]bool, len(doc.Nodes))
+	consumed := msftLODConsumed(doc)
 	var walk func(ni int)
 	walk = func(ni int) {
-		if found >= 0 || ni < 0 || ni >= len(doc.Nodes) || visited[ni] {
+		if found >= 0 || ni < 0 || ni >= len(doc.Nodes) || visited[ni] || consumed[ni] {
 			return
 		}
 		visited[ni] = true
@@ -631,8 +668,11 @@ func (g *gltfObject) nodeFirstMeshNode(ni int, targetPath string, lodIdx int) ([
 
 // buildExplicitSidecarLODs builds a model object whose *.import.yaml sidecar explicitly declares LOD targets.
 func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene3d.Node, lods []importsettings.ModelLOD) error {
-	// Mark same-file nodes referenced by coarser LODs so whole-model traversal does not draw them twice.
-	consumed := make(map[int]bool)
+	// Mark MSFT_lod alternate nodes and same-file nodes referenced by coarser sidecar LODs so whole-model traversal does not draw them twice.
+	consumed := msftLODConsumed(g.doc)
+	if consumed == nil {
+		consumed = make(map[int]bool)
+	}
 	for _, lv := range lods[1:] {
 		if lv.Model == "" && lv.Node != "" {
 			if ni := FindNode(g.doc, lv.Node); ni >= 0 {
@@ -683,7 +723,7 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 		}
 	default:
 		roots := sceneRoots(g.doc)
-		primary, autoConsumed := groupSiblingLODs(g.doc, roots)
+		primary, autoConsumed := groupSiblingLODs(g.doc, roots, consumed)
 		for k, v := range autoConsumed {
 			consumed[k] = v
 		}
@@ -770,6 +810,10 @@ func (g *gltfObject) buildExplicitSidecarLODs(o *sceneformat.ObjectDoc, n *scene
 				return fmt.Errorf("lod %d: %w", k, err)
 			}
 			coarseParts[k-1] = parts
+		}
+		for pi := range d.Parts {
+			d.Parts[pi].LODs = nil
+			d.Parts[pi].lodLevels = nil
 		}
 		attachPartLODs(d.Parts, coarseParts, ratios, dists)
 	}

@@ -36,10 +36,14 @@ type Node struct {
 	Skin         int
 	Camera       int
 	// Light is the index into Document.Lights from KHR_lights_punctual, or -1.
-	Light      int
-	Weights    []float32
-	Extras     json.RawMessage
-	Extensions map[string]json.RawMessage
+	Light int
+	// LODs holds the coarser alternate node indices from MSFT_lod (LOD1, LOD2, ...), in order from finest alternate to coarsest.
+	LODs []int
+	// LODScreenCoverage holds the optional per-level screen-coverage thresholds from extras.MSFT_screencoverage (LOD0, LOD1, ...).
+	LODScreenCoverage []float32
+	Weights           []float32
+	Extras            json.RawMessage
+	Extensions        map[string]json.RawMessage
 }
 
 // LightType identifies a KHR_lights_punctual light.

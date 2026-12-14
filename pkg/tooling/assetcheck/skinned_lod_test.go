@@ -43,3 +43,41 @@ func TestSkinnedLODWithoutSkinWarns(t *testing.T) {
 		t.Errorf("warnings for a LOD on the same joints = %q, want none", got)
 	}
 }
+
+// TestSkinnedMSFTLODWarns checks that game check applies the same skinned-LOD compatibility warnings to MSFT_lod alternate chains (#3918).
+func TestSkinnedMSFTLODWarns(t *testing.T) {
+	scene := "version: 4\nname: Rig\nlayers:\n  - name: main\n    objects:\n      - id: body\n        model: models/rig.gltf\n"
+	base := skinnedSetsGLTF([4]byte{0, 1, 0, 0}, [4]byte{0, 0, 0, 0}, [4]float32{0.5, 0.5, 0, 0}, [4]float32{0, 0, 0, 0})
+	check := func(altNode, extraSkin string) []string {
+		t.Helper()
+		model := strings.Replace(base, `{"name": "Body", "mesh": 0, "skin": 0}`, `{"name": "Body", "mesh": 0, "skin": 0, "extensions": {"MSFT_lod": {"ids": [7]}}}`, 1)
+		model = strings.Replace(model, `{"name": "J5"}`, `{"name": "J5"}, `+altNode+`, {"name": "Extra"}`, 1)
+		model = strings.Replace(model, `"skins": [{"joints": [1, 2, 3, 4, 5, 6]}]`, `"skins": [{"joints": [1, 2, 3, 4, 5, 6]}, `+extraSkin+`]`, 1)
+		fsys := project(t)
+		fsys["scenes/rig.scene.yaml"] = &fstest.MapFile{Data: []byte(scene)}
+		fsys["models/rig.gltf"] = &fstest.MapFile{Data: []byte(model)}
+		r := mustCheck(t, fsys)
+		if !r.OK() {
+			t.Fatalf("problems:\n%s", problems(r))
+		}
+		var warnings []string
+		for _, w := range r.Warnings {
+			if w.File == "models/rig.gltf" && strings.Contains(w.Message, "LOD") {
+				warnings = append(warnings, w.Message)
+			}
+		}
+		return warnings
+	}
+
+	got := check(`{"name": "Body_Low", "mesh": 0}`, `{"joints": [2, 1]}`)
+	if want := `node "Body_Low" is a coarser LOD of skinned node "Body" but has no skin`; len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Errorf("warnings for a rigid MSFT_lod alt = %q, want one containing %q", got, want)
+	}
+	got = check(`{"name": "Body_Low", "mesh": 0, "skin": 1}`, `{"joints": [2, 8]}`)
+	if want := `skinned to joint node 8, which "Body"'s skin does not have`; len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Errorf("warnings for an MSFT_lod alt on another joint = %q, want one containing %q", got, want)
+	}
+	if got := check(`{"name": "Body_Low", "mesh": 0, "skin": 1}`, `{"joints": [2, 1]}`); len(got) != 0 {
+		t.Errorf("warnings for an MSFT_lod alt on the same joints = %q, want none", got)
+	}
+}
