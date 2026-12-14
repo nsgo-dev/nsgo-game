@@ -27,8 +27,8 @@ concurrency:
 jobs:
   analyze:
     name: CodeQL / ${{ matrix.language }}
-    # Go is compiled for extraction, so NSGO_LINUX_RUNNER (cirun-linux) moves it to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; the run ID suffix ties each VM to its job. The actions language only reads the workflow files for under a minute, so it stays on the hosted runner rather than wait for a VM to boot.
-    runs-on: ${{ matrix.language == 'go' && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
+    # Go is compiled for extraction, so on a push NSGO_LINUX_RUNNER (cirun-linux) moves it to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's 20 shared runners; the run ID suffix ties each VM to its job. The actions language only reads the workflow files for under a minute, so it stays on the hosted runner rather than wait for a VM to boot. The daily and manual runs stay hosted too.
+    runs-on: ${{ matrix.language == 'go' && github.event_name == 'push' && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
     # Extracting and analysing every Go module takes 24 to 29 minutes, so 30 minutes timed it out on main and pull requests alike.
     timeout-minutes: 45
     permissions:
