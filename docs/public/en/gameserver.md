@@ -264,7 +264,8 @@ To bind data tables to a room match, call `room.StartWithData(set.Current())`. G
 - `Join` on a running match calls `Snapshot` and returns it with the current epoch and tick; the joiner applies that full state before deltas.
 - `Start` after `End` advances the epoch and resets the tick, so clients can drop the old match's tick state without waiting for the counter to wrap.
 - A private room's `Code` is accepted by `JoinCode`; a full room returns `ErrRoomFull`, an unknown code `ErrRoomNotFound`.
-- An empty room — whether nobody joined it or its last member left — closes after `EmptyTimeout` when `Tick` runs, releasing its ID and private code.
+- An empty room — whether nobody joined it or its last member left — closes after `EmptyTimeout` (or its per-room `RoomOptions.EmptyTimeout` when set, with zero or negative closing on the next `Tick`) when `Tick` runs, releasing its ID and private code.
+- `Rooms.Close(id, reason)` closes one room immediately without waiting for `EmptyTimeout`, removes any remaining members in join order with `reason` (notifying `MatchHandler.Left` and freeing admission counts), releases its ID and private code, wakes state watchers such as `Drain`, and lets `Host` stop its match on the next lifecycle pass.
 
 Each room's inbox is bounded per member, like the transports' inboxes, so a match that falls behind its packet loop holds a fixed amount of memory:
 
@@ -280,9 +281,9 @@ stats := room.InboxStats()                          // Queued, Dropped, Refused,
 - A member's queue holds at most `PerPeer` packets (zero uses `DefaultRoomInboxPerPeer`, 256; negative removes the cap). A packet that arrives at a full queue evicts that member's oldest unreliable packet; when the queue holds only reliable packets, an arriving unreliable packet is dropped and a reliable one is refused with `ErrRoomInboxFull`, so the packet loop should disconnect that peer. One member's flood evicts only its own packets.
 - `Drain` reads every member fairly: each member's oldest packet, then each member's next, up to the budget per member, so a peer that floods the room does not delay the others. Its callback runs without the room's lock held. `Members` returns peers in join order.
 - `InboxStats().Warnings` counts once when the room's whole backlog passes `Warning` and again only after it has fallen to half of it (zero uses `DefaultRoomInboxWarning`, 1024; negative turns it off).
-- `End`, `Leave` (for the leaving member) and `Tick` closing a room discard the packets still queued.
+- `End`, `Leave` (for the leaving member), `Close` and `Tick` closing a room discard the packets still queued.
 ### Lobby
-`Rooms.CreateWith(host, RoomOptions{...})` opens a room with a lobby: a display name, an optional password, and initial settings such as a mode or a map. `Create(capacity, private)` keeps its old behavior and opens a lobby without a name, password or settings.
+`Rooms.CreateWith(host, RoomOptions{...})` opens a room with a lobby: a display name, an optional password, initial settings such as a mode or a map, and an optional per-room `EmptyTimeout` override. `Create(capacity, private)` keeps its old behavior and opens a lobby without a name, password, settings or per-room timeout.
 
 ```go
 room, _ := rs.CreateWith(0, gameserver.RoomOptions{

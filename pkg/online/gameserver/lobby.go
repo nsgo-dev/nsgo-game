@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"sort"
+	"time"
 
 	"github.com/nsgo-dev/game/pkg/online/netplay"
 	"golang.org/x/crypto/scrypt"
@@ -40,7 +41,7 @@ const (
 	HostServer
 )
 
-// RoomOptions is what CreateWith opens a room with: its seats, privacy, display name, optional password and initial settings.
+// RoomOptions is what CreateWith opens a room with: its seats, privacy, display name, optional password, initial settings and optional per-room empty timeout.
 type RoomOptions struct {
 	// Capacity is the most peers; 0 uses four.
 	Capacity int
@@ -52,6 +53,11 @@ type RoomOptions struct {
 	Password string
 	// Settings are the initial lobby settings, such as a mode or a map; the room copies them.
 	Settings map[string]string
+	// EmptyTimeout, when non-nil, overrides Rooms.EmptyTimeout for this room:
+	// zero or negative closes it on the next Tick once empty, and a positive
+	// duration keeps it open for at least that long while empty. Nil uses
+	// Rooms.EmptyTimeout.
+	EmptyTimeout *time.Duration
 }
 
 // RoomFilter narrows Find.

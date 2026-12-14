@@ -264,7 +264,8 @@ rs.Tick()                                 // 关闭空置超过 EmptyTimeout 的
 - 对运行中房间 `Join` 会调用 `Snapshot`，连同当前 epoch 与 tick 返回；加入者先应用完整状态，再处理增量。
 - `End` 后 `Start` 会推进 epoch 并清零 tick，客户端无需等待计数器越过旧值即可丢弃上一场比赛的 tick 状态。
 - 私有房间的 `Code` 可由 `JoinCode` 使用；满员返回 `ErrRoomFull`，未知房间码返回 `ErrRoomNotFound`。
-- 空房间（无论是从未有人加入，还是最后一个成员已经离开）会在空置满 `EmptyTimeout` 后于 `Tick` 运行时关闭，并释放其 ID 与私有房间码。
+- 空房间（无论是从未有人加入，还是最后一个成员已经离开）会在空置满 `EmptyTimeout`（或设置了单房 `RoomOptions.EmptyTimeout` 时按该值，零或负数在下次 `Tick` 时关闭）后于 `Tick` 运行时关闭，并释放其 ID 与私有房间码。
+- `Rooms.Close(id, reason)` 不等待 `EmptyTimeout` 立即关闭单个房间，按加入顺序以 `reason` 移除所有剩余成员（通知 `MatchHandler.Left` 并释放准入计数），释放其 ID 与私有房间码，唤醒 `Drain` 等状态等待者，并让 `Host` 在下一次生命周期检查时停止其对局。
 
 每个房间的收件箱按成员设有上限，与传输层的收件箱一致，所以跟不上收包循环的比赛只占用固定的内存：
 
@@ -280,9 +281,9 @@ stats := room.InboxStats()                          // Queued、Dropped、Refuse
 - 每个成员的队列最多保存 `PerPeer` 个包（零使用 `DefaultRoomInboxPerPeer`，即 256；负数取消上限）。队列已满时到达的包会挤掉该成员最旧的不可靠包；队列里只剩可靠包时，到达的不可靠包被丢弃，到达的可靠包被 `ErrRoomInboxFull` 拒绝，收包循环应断开该 peer。一个成员刷包只会挤掉它自己的包。
 - `Drain` 公平地读取每个成员：先取每个成员最旧的包，再取每个成员的下一个，每个成员最多取 budget 个，所以刷包的 peer 不会拖慢其他人。回调执行时不持有房间的锁。`Members` 按加入顺序返回 peer。
 - 房间全部积压超过 `Warning` 时 `InboxStats().Warnings` 计一次，回落到一半（含）后才会再计（零使用 `DefaultRoomInboxWarning`，即 1024；负数关闭警告）。
-- `End`、`Leave`（针对离开的成员）以及 `Tick` 关闭房间时，会丢弃仍在排队的包。
+- `End`、`Leave`（针对离开的成员）、`Close` 以及 `Tick` 关闭房间时，会丢弃仍在排队的包。
 ### 大厅
-`Rooms.CreateWith(host, RoomOptions{...})` 打开带大厅的房间：显示名、可选密码，以及 mode、地图之类的初始设置。`Create(capacity, private)` 保持原有行为，打开没有名称、密码和设置的大厅。
+`Rooms.CreateWith(host, RoomOptions{...})` 打开带大厅的房间：显示名、可选密码、mode 或地图之类的初始设置，以及可选的单房 `EmptyTimeout` 覆盖。`Create(capacity, private)` 保持原有行为，打开没有名称、密码、设置和单房超时的房间。
 
 ```go
 room, _ := rs.CreateWith(0, gameserver.RoomOptions{

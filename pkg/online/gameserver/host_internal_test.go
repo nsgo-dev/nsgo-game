@@ -492,3 +492,120 @@ func TestHostStopsMatchWhenRoomCloses(t *testing.T) {
 		t.Fatalf("Host.Run: %v", err)
 	}
 }
+
+func TestHostStopsMatchWhenRoomClosedDirectly(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+	var ticks, stops atomic.Int64
+	h := &Host{
+		Transport:   tr,
+		Rooms:       rooms,
+		Runner:      &Runner{},
+		Step:        time.Millisecond,
+		IdleTimeout: time.Hour,
+		NewMatch: func(*Room) *Match {
+			return &Match{Rate: 200, Update: func(time.Duration) { ticks.Add(1) }, OnStop: func() { stops.Add(1) }}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	room, err := rooms.Create(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(room.ID(), 3); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- h.Run(ctx) }()
+	if err := room.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return ticks.Load() > 0 }, "room match never ticked")
+
+	if !rooms.Close(room.ID(), LeaveKicked) {
+		t.Fatal("rooms.Close = false, want true")
+	}
+	waitFor(t, func() bool { return stops.Load() == 1 }, "match was not stopped after Rooms.Close closed its room")
+	if _, ok := rooms.Get(room.ID()); ok {
+		t.Fatal("closed room still present in Rooms")
+	}
+	if got := rooms.MemberCount(); got != 0 {
+		t.Fatalf("MemberCount after Close = %d, want 0", got)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+}
+
+func TestHostStopsMatchWhenRoomClosesWithPerRoomEmptyTimeout(t *testing.T) {
+	tr := &hostStubTransport{}
+	rooms := NewRooms()
+	rooms.EmptyTimeout = time.Hour
+	zero := time.Duration(0)
+
+	hub, err := rooms.CreateWith(0, RoomOptions{Capacity: 2, Name: "hub"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := rooms.CreateWith(0, RoomOptions{Capacity: 2, Name: "arena", EmptyTimeout: &zero})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(hub.ID(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rooms.Join(inst.ID(), 2); err != nil {
+		t.Fatal(err)
+	}
+
+	var instTicks, instStops, hubTicks, hubStops atomic.Int64
+	h := &Host{
+		Transport:   tr,
+		Rooms:       rooms,
+		Runner:      &Runner{},
+		Step:        time.Millisecond,
+		IdleTimeout: time.Hour,
+		NewMatch: func(r *Room) *Match {
+			if r.ID() == inst.ID() {
+				return &Match{Rate: 200, Update: func(time.Duration) { instTicks.Add(1) }, OnStop: func() { instStops.Add(1) }}
+			}
+			return &Match{Rate: 200, Update: func(time.Duration) { hubTicks.Add(1) }, OnStop: func() { hubStops.Add(1) }}
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+	if err := hub.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return instTicks.Load() > 0 && hubTicks.Load() > 0 }, "matches never ticked")
+
+	if !rooms.Leave(inst.ID(), 2) {
+		t.Fatal("Leave(inst) = false")
+	}
+	if !rooms.Leave(hub.ID(), 1) {
+		t.Fatal("Leave(hub) = false")
+	}
+
+	waitFor(t, func() bool { return instStops.Load() == 1 }, "instance match did not stop after per-room EmptyTimeout=0 closed it")
+	if _, ok := rooms.Get(inst.ID()); ok {
+		t.Fatal("instance room still open after EmptyTimeout=0")
+	}
+	if _, ok := rooms.Get(hub.ID()); !ok {
+		t.Fatal("hub room closed early despite global 1h EmptyTimeout")
+	}
+	if got := hubStops.Load(); got != 0 {
+		t.Fatalf("hub match stopped early: stops = %d", got)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Host.Run: %v", err)
+	}
+}

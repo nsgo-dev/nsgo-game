@@ -497,3 +497,57 @@ func TestDrainStepStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestDrainWakesWhenActiveRoomCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rooms := gameserver.NewRooms()
+		rooms.EmptyTimeout = time.Hour
+		r1, err := rooms.Create(4, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rooms.Join(r1.ID(), 10); err != nil {
+			t.Fatal(err)
+		}
+		if err := r1.Start(); err != nil {
+			t.Fatal(err)
+		}
+
+		tx := &fakeDrainTransport{peers: []netplay.PeerID{10}}
+		noticeEntered := make(chan struct{})
+		d := &gameserver.Drain{
+			Transports: []gameserver.DrainTransport{tx},
+			Rooms:      rooms,
+			Deadline:   10 * time.Second,
+			Notice: func(time.Duration) {
+				close(noticeEntered)
+			},
+		}
+
+		runnerCanceled := false
+		done := make(chan error, 1)
+		go func() {
+			done <- d.Run(context.Background(), func() { runnerCanceled = true })
+		}()
+
+		<-noticeEntered
+		synctest.Wait()
+
+		select {
+		case err := <-done:
+			t.Fatalf("Drain.Run finished while room was still active: %v", err)
+		default:
+		}
+
+		// Closing the active room directly must wake DrainStepWaitRooms immediately without hitting Deadline.
+		if !rooms.Close(r1.ID(), gameserver.LeaveKicked) {
+			t.Fatal("rooms.Close = false, want true")
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("Drain.Run = %v, want nil", err)
+		}
+		if !runnerCanceled || !tx.closed {
+			t.Fatalf("drain did not complete cleanup: canceled=%v closed=%v", runnerCanceled, tx.closed)
+		}
+	})
+}

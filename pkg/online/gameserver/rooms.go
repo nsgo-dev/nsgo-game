@@ -77,11 +77,13 @@ type Join struct {
 
 // Room groups peers for one match. A room owns its members and inbox: packets delivered through one room are never visible to another. The inbox is bounded per member by RoomLimits.
 type Room struct {
-	id       uint64
-	code     string
-	capacity int
-	private  bool
-	created  time.Time
+	id              uint64
+	code            string
+	capacity        int
+	private         bool
+	created         time.Time
+	hasEmptyTimeout bool
+	emptyTimeout    time.Duration
 
 	mu           sync.Mutex
 	closed       bool
@@ -139,7 +141,10 @@ func (rs *Rooms) Reserve(id uint64, account string, ttl time.Duration) (Reservat
 	now := rs.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || r.state == RoomEnded {
+	if r.closed {
+		return Reservation{}, ErrRoomNotFound
+	}
+	if r.state == RoomEnded {
 		return Reservation{}, ErrRoomEnded
 	}
 	for a, exp := range r.reservations {
@@ -165,8 +170,12 @@ func (rs *Rooms) Claim(res Reservation, peer netplay.PeerID) (Join, error) {
 	// Refuse a missing or expired reservation before the match handler sees the claim; join checks it again under the same lock that admits the peer.
 	now := rs.now()
 	r.mu.Lock()
+	closed := r.closed
 	exp, ok := r.reservations[res.Account]
 	r.mu.Unlock()
+	if closed {
+		return Join{}, ErrRoomNotFound
+	}
 	if !ok || !now.Before(exp) {
 		return Join{}, ErrRoomFull
 	}
@@ -334,7 +343,7 @@ type Rooms struct {
 	busy     func() bool
 	members  int
 
-	// stateMu is a leaf lock guarding stateCh, which closes whenever a room ends or becomes empty so Drain.Run wakes without polling.
+	// stateMu is a leaf lock guarding stateCh, which closes whenever a room ends, closes, or becomes empty so Drain.Run wakes without polling.
 	stateMu sync.Mutex
 	stateCh chan struct{}
 }
@@ -481,24 +490,34 @@ func (rs *Rooms) createRoom(host netplay.PeerID, o RoomOptions) (*Room, error) {
 	}
 	rs.nextID++
 	now := rs.now()
+	var (
+		hasEmptyTimeout bool
+		emptyTimeout    time.Duration
+	)
+	if o.EmptyTimeout != nil {
+		hasEmptyTimeout = true
+		emptyTimeout = max(*o.EmptyTimeout, 0)
+	}
 	r := &Room{
-		id:           rs.nextID,
-		capacity:     capacity,
-		private:      o.Private,
-		created:      now,
-		emptyAt:      now,
-		state:        RoomWaiting,
-		members:      make(map[netplay.PeerID]struct{}),
-		reservations: make(map[string]time.Time),
-		inbox:        make(map[netplay.PeerID][]netplay.Packet),
-		ready:        make(map[netplay.PeerID]bool),
-		name:         o.Name,
-		host:         host,
-		hostPolicy:   rs.HostPolicy,
-		settings:     cloneSettings(o.Settings),
-		passwordSalt: passwordSalt,
-		passwordHash: passwordHash,
-		owner:        rs,
+		id:              rs.nextID,
+		capacity:        capacity,
+		private:         o.Private,
+		created:         now,
+		hasEmptyTimeout: hasEmptyTimeout,
+		emptyTimeout:    emptyTimeout,
+		emptyAt:         now,
+		state:           RoomWaiting,
+		members:         make(map[netplay.PeerID]struct{}),
+		reservations:    make(map[string]time.Time),
+		inbox:           make(map[netplay.PeerID][]netplay.Packet),
+		ready:           make(map[netplay.PeerID]bool),
+		name:            o.Name,
+		host:            host,
+		hostPolicy:      rs.HostPolicy,
+		settings:        cloneSettings(o.Settings),
+		passwordSalt:    passwordSalt,
+		passwordHash:    passwordHash,
+		owner:           rs,
 	}
 	r.applyLimits(rs.limits)
 	if r.private {
@@ -583,7 +602,11 @@ func (rs *Rooms) join(r *Room, peer netplay.PeerID, account string, meta []byte,
 			return Join{}, fmt.Errorf("gameserver: join rejected: %s", reason)
 		}
 		r.mu.Lock()
-		if r.closed || r.state == RoomEnded {
+		if r.closed {
+			r.mu.Unlock()
+			return Join{}, ErrRoomNotFound
+		}
+		if r.state == RoomEnded {
 			r.mu.Unlock()
 			return Join{}, ErrRoomEnded
 		}
@@ -688,7 +711,57 @@ func (rs *Rooms) LeaveWithReason(id uint64, peer netplay.PeerID, reason LeaveRea
 	return member
 }
 
-// stateChanged returns a channel closed the next time any room ends or loses its last member.
+// Close removes room id from the registry immediately and reports whether it was open.
+// Any remaining members are removed in join order, their admission counts and queued
+// packets are cleared, and the room's MatchHandler receives Left with reason for each
+// removed member. The room's ID and private join code are released, state watchers are
+// notified, and a running Host stops the room's match on its next lifecycle pass.
+func (rs *Rooms) Close(id uint64, reason LeaveReason) bool {
+	if rs == nil {
+		return false
+	}
+	rs.mu.Lock()
+	r, ok := rs.rooms[id]
+	if !ok {
+		rs.mu.Unlock()
+		return false
+	}
+	now := rs.now()
+	r.mu.Lock()
+	r.closed = true
+	members := append([]netplay.PeerID(nil), r.order...)
+	memberCount := len(r.members)
+	if memberCount > 0 {
+		rs.admitMu.Lock()
+		rs.members -= memberCount
+		rs.admitMu.Unlock()
+	}
+	clear(r.members)
+	r.order = nil
+	clear(r.reservations)
+	clear(r.ready)
+	r.host = 0
+	r.clearInboxLocked()
+	r.emptyAt = now
+	h := r.handler
+	r.mu.Unlock()
+
+	delete(rs.rooms, id)
+	if r.code != "" {
+		delete(rs.codes, r.code)
+	}
+	rs.mu.Unlock()
+
+	rs.notifyStateChange()
+	if h != nil {
+		for _, peer := range members {
+			h.Left(peer, reason)
+		}
+	}
+	return true
+}
+
+// stateChanged returns a channel closed the next time any room ends, closes, or loses its last member.
 func (rs *Rooms) stateChanged() <-chan struct{} {
 	rs.stateMu.Lock()
 	defer rs.stateMu.Unlock()
@@ -734,18 +807,24 @@ func (rs *Rooms) List() []RoomInfo {
 	return out
 }
 
-// Tick closes rooms that have been empty for at least EmptyTimeout and returns
-// their IDs. A zero EmptyTimeout closes them as soon as Tick next runs.
+// Tick closes rooms that have been empty for at least their effective empty
+// timeout (RoomOptions.EmptyTimeout when set, otherwise Rooms.EmptyTimeout) and
+// returns their IDs. A zero timeout closes them as soon as Tick next runs.
 func (rs *Rooms) Tick() []uint64 {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	now := rs.now()
 	var closed []uint64
 	for id, r := range rs.rooms {
+		timeout := rs.EmptyTimeout
+		if r.hasEmptyTimeout {
+			timeout = r.emptyTimeout
+		}
 		r.mu.Lock()
-		empty := len(r.members) == 0 && now.Sub(r.emptyAt) >= rs.EmptyTimeout
+		empty := len(r.members) == 0 && now.Sub(r.emptyAt) >= timeout
 		if empty {
 			r.closed = true
+			clear(r.reservations)
 			r.clearInboxLocked()
 		}
 		r.mu.Unlock()
