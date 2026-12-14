@@ -112,6 +112,24 @@ package sample
 	}
 }
 
+// TestCommandDoc proves a command's package comment may follow Go's "Command <name>" convention, which other packages may not.
+func TestCommandDoc(t *testing.T) {
+	for src, want := range map[string]bool{
+		"// Command tool converts files.\npackage main\n": true,
+		"// Package main converts files.\npackage main\n": true,
+		"// Tool converts files.\npackage main\n":         false,
+		"// Command tool converts files.\npackage tool\n": false,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "main.go", src, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := hasPackageDoc([]*ast.File{f}); got != want {
+			t.Errorf("hasPackageDoc(%q) = %v, want %v", src, got, want)
+		}
+	}
+}
+
 type docGap struct {
 	pos  token.Pos
 	name string
@@ -150,6 +168,10 @@ func hasPackageDoc(files []*ast.File) bool {
 		doc := strings.TrimSpace(f.Doc.Text())
 		prefix := "Package " + f.Name.Name
 		if doc == prefix || strings.HasPrefix(doc, prefix+" ") || strings.HasPrefix(doc, prefix+"\n") {
+			return true
+		}
+		// A command may document itself after Go's convention, "Command <name> ...".
+		if f.Name.Name == "main" && strings.HasPrefix(doc, "Command ") {
 			return true
 		}
 	}

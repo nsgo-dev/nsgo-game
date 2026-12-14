@@ -1,0 +1,69 @@
+version: 1
+render:
+  camera: Camera
+  resolution: [320, 180]
+  samples: 16
+  view_transform: agx
+world:
+  color: [0.05, 0.05, 0.05]
+objects:
+  Block:
+    mesh: Block
+    location: [0, 0, 1]
+    rotation: [0, 0, 30]
+    materials: [Red]
+  Camera:
+    camera: Camera
+    location: [0, -8, 5]
+    rotation: [60, 0, 0]
+  Floor:
+    mesh: Floor
+    materials: [Floor]
+  Lamp:
+    light: Lamp
+    location: [2, -4, 4]
+  Panel:
+    mesh: Panel
+    location: [0, 3, 0]
+    materials: [Wall]
+  Sun:
+    light: Sun
+meshes:
+  Block:
+    cube:
+      size: 2
+  Floor:
+    plane:
+      size: 10
+  Panel:
+    vertices:
+      - [-2, 0, 0]
+      - [2, 0, 0]
+      - [2, 0, 2]
+      - [-2, 0, 2]
+    faces:
+      - [0, 1, 2, 3]
+    uv_maps:
+      Lightmap:
+        - [[0.05, 0.05], [0.95, 0.05], [0.95, 0.95], [0.05, 0.95]]
+      UVMap:
+        - [[0, 0], [1, 0], [1, 1], [0, 1]]
+    active_uv_map: UVMap
+materials:
+  Floor:
+    base_color: [0.8, 0.8, 0.8]
+  Red:
+    base_color: [0.8, 0.1, 0.05]
+    roughness: 0.6
+  Wall:
+    base_color: [0.2, 0.3, 0.8]
+lights:
+  Lamp:
+    type: point
+    power: 1000
+  Sun:
+    type: sun
+    power: 3
+cameras:
+  Camera:
+    focal_length: 35
