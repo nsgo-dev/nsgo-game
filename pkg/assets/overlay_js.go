@@ -26,7 +26,11 @@ func webOverlayToken() string {
 		if !loc.Truthy() {
 			return
 		}
-		search := loc.Get("search").String()
+		searchVal := loc.Get("search")
+		if searchVal.Type() != js.TypeString {
+			return
+		}
+		search := searchVal.String()
 		if search == "" {
 			return
 		}
@@ -40,6 +44,21 @@ func webOverlayToken() string {
 		return ""
 	}
 	return token
+}
+
+func webOverlayHash() string {
+	var hash string
+	safeJS(func() {
+		loc := js.Global().Get("location")
+		if !loc.Truthy() {
+			return
+		}
+		h := loc.Get("hash")
+		if h.Type() == js.TypeString {
+			hash = h.String()
+		}
+	})
+	return hash
 }
 
 func stringifyJSValue(v js.Value) ([]byte, bool) {
@@ -62,30 +81,17 @@ func stringifyJSValue(v js.Value) ([]byte, bool) {
 	return []byte(raw), true
 }
 
-func readRawWebOverlay() []byte {
-	global := js.Global()
-
-	// 1. Direct object injected on the iframe window (tests or custom hosts).
-	var direct js.Value
-	if safeJS(func() { direct = global.Get("__nsgoPlaygroundOverlay") }) && direct.Truthy() {
-		if raw, ok := stringifyJSValue(direct); ok {
-			return raw
-		}
-	}
-
-	token := webOverlayToken()
-	if token == "" {
-		return nil
-	}
-
-	// 2. Same-origin parent window registry populated before iframe mount.
-	var parentEntry js.Value
+func readWindowOverlayRegistry(global js.Value, winName, token string) []byte {
+	var entry js.Value
 	if safeJS(func() {
-		parent := global.Get("parent")
-		if !parent.Truthy() || parent.Equal(global) {
+		win := global.Get(winName)
+		if !win.Truthy() || win.Equal(global) {
 			return
 		}
-		reg := parent.Get("__nsgoPlaygroundOverlays")
+		if winName == "opener" && win.Get("closed").Bool() {
+			return
+		}
+		reg := win.Get("__nsgoPlaygroundOverlays")
 		if !reg.Truthy() {
 			return
 		}
@@ -93,41 +99,59 @@ func readRawWebOverlay() []byte {
 		if !hasOwn.Bool() {
 			return
 		}
-		parentEntry = reg.Get(token)
-	}) && parentEntry.Truthy() {
-		if raw, ok := stringifyJSValue(parentEntry); ok {
+		entry = reg.Get(token)
+	}) && entry.Truthy() {
+		if raw, ok := stringifyJSValue(entry); ok {
 			return raw
 		}
 	}
+	return nil
+}
 
-	// 3. Same-origin sessionStorage fallback (also enables "Open in a new tab").
+func readStorageOverlay(global js.Value, storageName, key string) []byte {
 	var stored string
 	if safeJS(func() {
-		storage := global.Get("sessionStorage")
+		storage := global.Get(storageName)
 		if !storage.Truthy() {
 			return
 		}
-		item := storage.Call("getItem", webOverlayStoragePrefix+token)
+		item := storage.Call("getItem", key)
 		if item.Type() == js.TypeString {
 			stored = item.String()
 		}
 	}) && stored != "" {
 		return []byte(stored)
 	}
-
 	return nil
 }
 
 func webOverlay(app string) fs.FS {
-	raw := readRawWebOverlay()
-	if len(raw) == 0 {
-		return nil
-	}
-	fsys, err := parseWebOverlayJSON(app, raw)
-	if err != nil {
-		return nil
-	}
-	return fsys
+	global := js.Global()
+	return resolveWebOverlay(app, webOverlaySources{
+		direct: func() []byte {
+			var direct js.Value
+			if safeJS(func() { direct = global.Get("__nsgoPlaygroundOverlay") }) && direct.Truthy() {
+				if raw, ok := stringifyJSValue(direct); ok {
+					return raw
+				}
+			}
+			return nil
+		},
+		token: webOverlayToken(),
+		parentEntry: func(token string) []byte {
+			return readWindowOverlayRegistry(global, "parent", token)
+		},
+		openerEntry: func(token string) []byte {
+			return readWindowOverlayRegistry(global, "opener", token)
+		},
+		sessionStorage: func(key string) []byte {
+			return readStorageOverlay(global, "sessionStorage", key)
+		},
+		localStorage: func(key string) []byte {
+			return readStorageOverlay(global, "localStorage", key)
+		},
+		hash: webOverlayHash(),
+	})
 }
 
 func reportWebOverlay(app string, applied []string, loadErr error) {

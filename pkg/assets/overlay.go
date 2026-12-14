@@ -2,28 +2,36 @@ package assets
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/game/pkg/loaderr"
 )
 
 const (
-	webOverlayProtocolVersion = 1
-	webOverlayMaxFiles        = 64
-	webOverlayMaxFileBytes    = 512 << 10
-	webOverlayMaxTotalBytes   = 2 << 20
-	webOverlayMaxTokenLen     = 128
-	webOverlayStoragePrefix   = "nsgo-playground-overlay:"
-	webOverlayStatusType      = "nsgo:playground-status"
+	webOverlayProtocolVersion      = 1
+	webOverlayMaxFiles             = 64
+	webOverlayMaxFileBytes         = 512 << 10
+	webOverlayMaxTotalBytes        = 2 << 20
+	webOverlayMaxTokenLen          = 128
+	webOverlayMaxHashChars         = 32 << 10
+	webOverlayMaxCompressedBytes   = 24 << 10
+	webOverlayMaxDecompressedBytes = 128 << 10
+	webOverlayHashEditPrefix       = "v1."
+	webOverlayStoragePrefix        = "nsgo-playground-overlay:"
+	webOverlayStatusType           = "nsgo:playground-status"
 )
 
 // NewOverlayFS builds an immutable in-memory fs.FS from relative file paths and
@@ -74,9 +82,13 @@ func ReadOverlayFile(overlay fs.FS, name string, fallback []byte) ([]byte, bool)
 }
 
 // WebOverlay returns an in-memory fs.FS containing edited files provided by a
-// same-origin host page (such as the website playground) before the web build
-// starts. On non-web targets, or when no valid overlay was provided for app, it
-// returns nil.
+// same-origin host page (such as the website playground) or carried in a
+// self-contained `#edit=v1.<payload>` URL fragment before the web build starts.
+// On web targets it checks `window.__nsgoPlaygroundOverlay`, the same-origin
+// `window.parent` and `window.opener` overlay registries, `sessionStorage` and
+// `localStorage` for `?overlay=<token>`, and finally `#edit=v1.<payload>`. On
+// non-web targets, or when no valid overlay was provided for app, it returns
+// nil.
 func WebOverlay(app string) fs.FS {
 	return webOverlay(app)
 }
@@ -156,6 +168,153 @@ type webOverlayPayload struct {
 	Version int               `json:"version"`
 	Example string            `json:"example"`
 	Files   map[string]string `json:"files"`
+}
+
+type webOverlaySources struct {
+	direct         func() []byte
+	token          string
+	parentEntry    func(token string) []byte
+	openerEntry    func(token string) []byte
+	sessionStorage func(key string) []byte
+	localStorage   func(key string) []byte
+	hash           string
+}
+
+func resolveWebOverlay(app string, src webOverlaySources) fs.FS {
+	if src.direct != nil {
+		if raw := src.direct(); len(raw) > 0 {
+			fsys, err := parseWebOverlayJSON(app, raw)
+			if err != nil {
+				return nil
+			}
+			return fsys
+		}
+	}
+
+	if isValidOverlayToken(src.token) {
+		var raw []byte
+		if src.parentEntry != nil {
+			raw = src.parentEntry(src.token)
+		}
+		if len(raw) == 0 && src.openerEntry != nil {
+			raw = src.openerEntry(src.token)
+		}
+		key := webOverlayStoragePrefix + src.token
+		if len(raw) == 0 && src.sessionStorage != nil {
+			raw = src.sessionStorage(key)
+		}
+		if len(raw) == 0 && src.localStorage != nil {
+			raw = src.localStorage(key)
+		}
+		if len(raw) > 0 {
+			fsys, err := parseWebOverlayJSON(app, raw)
+			if err != nil {
+				return nil
+			}
+			return fsys
+		}
+	}
+
+	if src.hash != "" {
+		fsys, err := parseWebOverlayHash(app, src.hash)
+		if err != nil {
+			return nil
+		}
+		return fsys
+	}
+
+	return nil
+}
+
+type webOverlayHashPayload struct {
+	Version int               `json:"v"`
+	Example string            `json:"example,omitempty"`
+	Files   map[string]string `json:"f"`
+}
+
+func isValidBase64URL(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func parseWebOverlayHash(app, rawHash string) (fs.FS, error) {
+	if rawHash == "" || rawHash == "#" {
+		return nil, nil
+	}
+	if len(rawHash) > webOverlayMaxHashChars {
+		return nil, errors.New("assets: web overlay hash exceeds limit")
+	}
+	raw := strings.TrimPrefix(rawHash, "#")
+	if raw == "" || !strings.Contains(raw, "=") {
+		return nil, nil
+	}
+	params, err := url.ParseQuery(raw)
+	if err != nil {
+		return nil, fmt.Errorf("assets: parse web overlay hash: %w", err)
+	}
+	editParam := params.Get("edit")
+	if editParam == "" {
+		return nil, nil
+	}
+	encoded, ok := strings.CutPrefix(editParam, webOverlayHashEditPrefix)
+	if !ok || !isValidBase64URL(encoded) {
+		return nil, errors.New("assets: invalid web overlay hash encoding")
+	}
+	if base64.RawURLEncoding.DecodedLen(len(encoded)) > webOverlayMaxCompressedBytes {
+		return nil, errors.New("assets: web overlay hash compressed payload exceeds limit")
+	}
+	compressed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("assets: decode web overlay hash: %w", err)
+	}
+	if len(compressed) == 0 || len(compressed) > webOverlayMaxCompressedBytes {
+		return nil, errors.New("assets: web overlay hash compressed payload empty or oversized")
+	}
+	fr := flate.NewReader(bytes.NewReader(compressed))
+	inflated, err := io.ReadAll(io.LimitReader(fr, webOverlayMaxDecompressedBytes+1))
+	closeErr := fr.Close()
+	if err != nil {
+		return nil, fmt.Errorf("assets: inflate web overlay hash: %w", err)
+	}
+	if len(inflated) > webOverlayMaxDecompressedBytes {
+		return nil, errors.New("assets: web overlay hash exceeds decompressed limit")
+	}
+	if closeErr != nil {
+		return nil, fmt.Errorf("assets: close web overlay hash reader: %w", closeErr)
+	}
+	if !utf8.Valid(inflated) {
+		return nil, errors.New("assets: web overlay hash is not valid UTF-8")
+	}
+	var payload webOverlayHashPayload
+	if err := json.Unmarshal(inflated, &payload); err != nil {
+		return nil, fmt.Errorf("assets: decode web overlay hash json: %w", err)
+	}
+	if payload.Version != webOverlayProtocolVersion {
+		return nil, fmt.Errorf("assets: unsupported web overlay hash version %d", payload.Version)
+	}
+	if app != "" && payload.Example != "" && payload.Example != app {
+		return nil, fmt.Errorf("assets: web overlay hash example %q does not match %q", payload.Example, app)
+	}
+	if payload.Files == nil {
+		return nil, errors.New("assets: web overlay hash missing files map")
+	}
+	if len(payload.Files) == 0 {
+		return nil, nil
+	}
+	files := make(map[string][]byte, len(payload.Files))
+	for k, v := range payload.Files {
+		files[k] = []byte(v)
+	}
+	return NewOverlayFS(files)
 }
 
 func parseWebOverlayJSON(app string, raw []byte) (fs.FS, error) {

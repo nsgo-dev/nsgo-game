@@ -27,6 +27,6 @@ go tool nsgo dev -target web
 
 承载 Web 构建的页面可以在游戏读取之前替换它的 YAML 文件：
 
-1. 页面把 `{ version: 1, example: "<id>", files: { ... } }` 放进 `window.__nsgoPlaygroundOverlays[token]`，或放进 `sessionStorage` 的 `nsgo-playground-overlay:<token>`，再从同一来源以 `?overlay=<token>` 打开构建。
+1. 页面把 `{ version: 1, example: "<id>", files: { ... } }` 放进 `window.__nsgoPlaygroundOverlays[token]`（iframe 从 `window.parent` 读取，保留 opener 的标签页从 `window.opener` 读取），或放进 `sessionStorage` / `localStorage` 的 `nsgo-playground-overlay:<token>`（`localStorage` 可把覆盖层带进 `rel="noopener"` 新标签页），再从同一来源以 `?overlay=<token>` 打开构建。链接也可以不依赖浏览器存储，直接通过 `#edit=v1.<payload>` 片段传递 raw-deflate 压缩并经 base64url 编码的 `{ "v": 1, "f": { ... } }` JSON。
 2. 游戏调用 `assets.WebOverlay("<id>")`，用 `assets.ReadOverlayFile` 读取文件，并通过 `assets.WithOverlay` 把覆盖层交给资源管理器。
 3. 游戏用 `assets.ReportWebOverlay` 报告结果，它会向页面发送 `{ type: "nsgo:playground-status", version: 1, example, token, applied, error }`。

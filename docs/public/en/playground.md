@@ -27,6 +27,6 @@ It opens the game in your browser, Chrome and Safari alike, and rebuilds and rel
 
 A page that hosts your web build can replace its YAML files before the game reads them:
 
-1. The page puts `{ version: 1, example: "<id>", files: { ... } }` in `window.__nsgoPlaygroundOverlays[token]`, or in `sessionStorage` under `nsgo-playground-overlay:<token>`, and opens the build from the same origin with `?overlay=<token>`.
+1. The page puts `{ version: 1, example: "<id>", files: { ... } }` in `window.__nsgoPlaygroundOverlays[token]` (read from `window.parent` for iframes and `window.opener` for opener-linked tabs), or in `sessionStorage` or `localStorage` under `nsgo-playground-overlay:<token>` (`localStorage` carries the overlay into `rel="noopener"` tabs), and opens the build from the same origin with `?overlay=<token>`. A link can also pass edits without browser storage through a `#edit=v1.<payload>` fragment containing raw-deflated, base64url-encoded `{ "v": 1, "f": { ... } }` JSON.
 2. The game calls `assets.WebOverlay("<id>")`, reads its files with `assets.ReadOverlayFile` and passes the overlay to its asset manager with `assets.WithOverlay`.
 3. The game reports the result with `assets.ReportWebOverlay`, which posts `{ type: "nsgo:playground-status", version: 1, example, token, applied, error }` to the page.
