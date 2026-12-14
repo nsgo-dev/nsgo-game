@@ -375,6 +375,13 @@ type Texture struct {
 	// key is the canonical texture cache key set by Build/BuildObject/BuildPrefab
 	// so Renderer shares GPU textures across dynamically added Built instances.
 	key textureKey
+	// gltfLabel is the debug label assigned by decodeGLTFTexture ("image N" or
+	// "image N (name)"), and gltfImageName is the source glTF image's own name.
+	// When Name still equals gltfLabel, ExportGLB writes gltfImageName instead
+	// of Name so load/export round trips do not nest wrappers and unnamed glTF
+	// images stay unnamed.
+	gltfLabel     string
+	gltfImageName string
 }
 
 // Part is one piece of geometry a node draws with one material.
@@ -2842,9 +2849,10 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 	if err != nil {
 		return nil, err
 	}
+	rawName := doc.Images[imgIdx].Name
 	name := fmt.Sprintf("image %d", imgIdx)
-	if n := doc.Images[imgIdx].Name; n != "" {
-		name = fmt.Sprintf("image %d (%s)", imgIdx, n)
+	if rawName != "" {
+		name = fmt.Sprintf("image %d (%s)", imgIdx, rawName)
 	}
 	if t.BasisSource >= 0 || isGLTFImageKTX2(doc.Images[imgIdx]) {
 		raw, err := doc.ImageKTX2(imgIdx)
@@ -2858,13 +2866,13 @@ func decodeGLTFTexture(doc *gltf.Document, t *gltf.Texture, imgIdx int, key text
 		if opts, err = render3d.KTX2Sampler(raw, opts); err != nil {
 			return nil, fmt.Errorf("ktx2 %s: %w", name, err)
 		}
-		return &Texture{Name: name, KTX2: &KTX2Data{Bytes: raw}, Sampler: opts, Mipmaps: h.LevelCount > 1, key: key}, nil
+		return &Texture{Name: name, KTX2: &KTX2Data{Bytes: raw}, Sampler: opts, Mipmaps: h.LevelCount > 1, key: key, gltfLabel: name, gltfImageName: rawName}, nil
 	}
 	img, err := doc.DecodeImage(imgIdx)
 	if err != nil {
 		return nil, err
 	}
-	return &Texture{Name: name, Image: img, Sampler: opts, Mipmaps: mips, key: key}, nil
+	return &Texture{Name: name, Image: img, Sampler: opts, Mipmaps: mips, key: key, gltfLabel: name, gltfImageName: rawName}, nil
 }
 
 // gltfTextureImage returns the glTF texture ti of doc and its image index, or a negative index for a texture without an image.

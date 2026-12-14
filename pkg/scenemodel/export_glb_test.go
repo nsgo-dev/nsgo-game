@@ -2234,3 +2234,183 @@ func TestExportGLBMorphWeightsChannelErrors(t *testing.T) {
 		t.Fatal("EncodeGLB wrote something for an animation with only a weights channel")
 	}
 }
+
+// TestExportGLBTextureNameRoundTrip verifies that ExportGLB writes a glTF texture's own image name (and leaves unnamed glTF images unnamed) so repeated Build + ExportGLB round trips do not nest "image N (...)" wrappers, while Texture.Name keeps its index label for diagnostics and explicit caller renames are honored (#3919).
+func TestExportGLBTextureNameRoundTrip(t *testing.T) {
+	solidImg := func(c color.NRGBA) image.Image {
+		img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		for i := 0; i < len(img.Pix); i += 4 {
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+		}
+		return img
+	}
+	tri := render3d.Mesh{
+		Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}},
+		Normals:   []math3d.Vec3{{Z: 1}, {Z: 1}, {Z: 1}},
+		UVs:       []math3d.Vec2{{}, {X: 1}, {Y: 1}},
+		Indices:   []uint32{0, 1, 2},
+	}
+
+	// Build an initial GLB containing:
+	// - image 0 named "baseColor"
+	// - image 1 unnamed ("")
+	// - image 2 literally named "image 2" (must survive without prefix stripping)
+	seedBuilt := &scenemodel.Built{
+		Drawables: []*scenemodel.Drawable{
+			{
+				Node:   scene3d.NewNode("named_mesh"),
+				Object: "named_mesh",
+				Parts: []scenemodel.Part{{
+					Mesh:       tri,
+					MeshID:     1,
+					MaterialID: 1,
+					Material: scenemodel.Material{
+						Name:             "MatNamed",
+						BaseColor:        math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+						Roughness:        1,
+						BaseColorTexture: &scenemodel.Texture{Name: "baseColor", Image: solidImg(color.NRGBA{R: 220, G: 40, B: 40, A: 255})},
+					},
+				}},
+			},
+			{
+				Node:   scene3d.NewNode("unnamed_mesh"),
+				Object: "unnamed_mesh",
+				Parts: []scenemodel.Part{{
+					Mesh:       tri,
+					MeshID:     1,
+					MaterialID: 2,
+					Material: scenemodel.Material{
+						Name:             "MatUnnamed",
+						BaseColor:        math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+						Roughness:        1,
+						BaseColorTexture: &scenemodel.Texture{Image: solidImg(color.NRGBA{R: 40, G: 220, B: 40, A: 255})},
+					},
+				}},
+			},
+			{
+				Node:   scene3d.NewNode("literal_mesh"),
+				Object: "literal_mesh",
+				Parts: []scenemodel.Part{{
+					Mesh:       tri,
+					MeshID:     1,
+					MaterialID: 3,
+					Material: scenemodel.Material{
+						Name:             "MatLiteral",
+						BaseColor:        math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+						Roughness:        1,
+						BaseColorTexture: &scenemodel.Texture{Name: "image 2", Image: solidImg(color.NRGBA{R: 40, G: 40, B: 220, A: 255})},
+					},
+				}},
+			},
+		},
+	}
+
+	glbData := exportBytes(t, seedBuilt, scenemodel.ExportOptions{})
+	sceneDoc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: m\n        model: models/model.glb\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkImages := func(step string, data []byte, wantNames []string) {
+		t.Helper()
+		loaded, err := gltf.Load(data, nil)
+		if err != nil {
+			t.Fatalf("%s: gltf.Load: %v", step, err)
+		}
+		if len(loaded.Images) != len(wantNames) {
+			t.Fatalf("%s: len(Images) = %d, want %d", step, len(loaded.Images), len(wantNames))
+		}
+		rawDoc := parseExportedGLBJSON(t, data)
+		rawImages := rawDoc["images"].([]any)
+		for i, want := range wantNames {
+			if got := loaded.Images[i].Name; got != want {
+				t.Fatalf("%s: Images[%d].Name = %q, want %q", step, i, got, want)
+			}
+			rawImg := rawImages[i].(map[string]any)
+			if want == "" {
+				if _, exists := rawImg["name"]; exists {
+					t.Fatalf("%s: raw images[%d] has unexpected name %q, want omitted", step, i, rawImg["name"])
+				}
+			}
+		}
+	}
+
+	checkImages("seed", glbData, []string{"baseColor", "", "image 2"})
+
+	// Round-trip 3 times through Assets (path-loaded) and once through a plain ModelResolver.
+	for round := 1; round <= 4; round++ {
+		var resolver scenemodel.ModelResolver
+		if round <= 3 {
+			resolver = scenemodel.NewAssets(fstest.MapFS{"models/model.glb": {Data: glbData}})
+		} else {
+			doc, err := gltf.Load(glbData, nil)
+			if err != nil {
+				t.Fatalf("round %d: gltf.Load: %v", round, err)
+			}
+			resolver = docMapResolver{"models/model.glb": doc}
+		}
+		built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), resolver)
+		if err != nil {
+			t.Fatalf("round %d: Build: %v", round, err)
+		}
+		wantLabels := map[string]string{
+			"named_mesh":   "image 0 (baseColor)",
+			"unnamed_mesh": "image 1",
+			"literal_mesh": "image 2 (image 2)",
+		}
+		seenLabels := make(map[string]string, len(wantLabels))
+		for _, d := range built.Drawables {
+			if len(d.Parts) == 0 || d.Parts[0].Material.BaseColorTexture == nil {
+				continue
+			}
+			seenLabels[d.Node.Name] = d.Parts[0].Material.BaseColorTexture.Name
+		}
+		for nodeName, want := range wantLabels {
+			if got := seenLabels[nodeName]; got != want {
+				t.Fatalf("round %d: %s Texture.Name = %q, want %q", round, nodeName, got, want)
+			}
+		}
+		glbData = exportBytes(t, built, scenemodel.ExportOptions{})
+		checkImages(fmt.Sprintf("round %d", round), glbData, []string{"baseColor", "", "image 2"})
+	}
+
+	// Explicitly overwriting Texture.Name after Build overrides the exported glTF image name,
+	// and a subsequent round trip keeps the new name without nesting.
+	built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"models/model.glb": {Data: glbData}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range built.Drawables {
+		if d.Node.Name == "unnamed_mesh" {
+			d.Parts[0].Material.BaseColorTexture.Name = "renamed_albedo"
+		}
+	}
+	renamedGLB := exportBytes(t, built, scenemodel.ExportOptions{})
+	checkImages("renamed", renamedGLB, []string{"baseColor", "renamed_albedo", "image 2"})
+
+	reloaded, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"models/model.glb": {Data: renamedGLB}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkImages("renamed round-trip", exportBytes(t, reloaded, scenemodel.ExportOptions{}), []string{"baseColor", "renamed_albedo", "image 2"})
+
+	// Material-file textures keep their path name across initial export and subsequent round trips.
+	matScene, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: floor\n        mesh: box\n        material: materials/floor.material.yaml\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matBuilt, err := scenemodel.Build(matScene, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{
+		"textures/checker.png":          {Data: checkerPNG(t)},
+		"materials/floor.material.yaml": {Data: []byte("type: material\nversion: 1\nname: Floor\ntexture: textures/checker.png\n")},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matGLB := exportBytes(t, matBuilt, scenemodel.ExportOptions{})
+	checkImages("material file export", matGLB, []string{"textures/checker.png"})
+	matRTBuilt, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"models/model.glb": {Data: matGLB}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkImages("material file round-trip", exportBytes(t, matRTBuilt, scenemodel.ExportOptions{}), []string{"textures/checker.png"})
+}

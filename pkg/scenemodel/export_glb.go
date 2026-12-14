@@ -2482,9 +2482,27 @@ func (e *glbExporter) roughnessAsMetallicRoughness(rt *Texture) *Texture {
 	for p, v := range redChannel(rt.Image) {
 		out.Pix[4*p+1] = v
 	}
-	t := &Texture{Name: rt.Name, Image: out, Sampler: rt.Sampler, Mipmaps: rt.Mipmaps}
+	t := &Texture{
+		Name:          rt.Name,
+		Image:         out,
+		Sampler:       rt.Sampler,
+		Mipmaps:       rt.Mipmaps,
+		gltfLabel:     rt.gltfLabel,
+		gltfImageName: rt.gltfImageName,
+	}
 	e.roughMRCache[rt] = t
 	return t
+}
+
+// textureExportName returns the glTF image name written for t. Textures loaded from glTF export their source image's own name (or empty for unnamed images) unless the caller replaced Name, so load/export round trips stay idempotent without stripping user-supplied names.
+func textureExportName(t *Texture) string {
+	if t == nil {
+		return ""
+	}
+	if t.gltfLabel != "" && t.Name == t.gltfLabel {
+		return t.gltfImageName
+	}
+	return t.Name
 }
 
 // materialExportName returns the name p's material is exported under: its Material.Name, else its material file's path, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials.
@@ -2643,7 +2661,7 @@ func (e *glbExporter) exportImage(tex *Texture) (int, error) {
 	bv := e.addBufferView(pngBytes, 0)
 	idx := len(e.images)
 	e.images = append(e.images, exportGLTFImage{
-		Name:       tex.Name,
+		Name:       textureExportName(tex),
 		BufferView: bv,
 		MimeType:   "image/png",
 	})
