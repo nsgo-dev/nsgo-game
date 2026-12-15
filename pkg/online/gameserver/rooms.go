@@ -343,6 +343,10 @@ type Rooms struct {
 	busy     func() bool
 	members  int
 
+	// seatMu is a leaf lock guarding seats, the index of every room each peer is a member of. It is taken while a room's mu is held, so seats changes together with that room's members.
+	seatMu sync.Mutex
+	seats  map[netplay.PeerID]map[uint64]*Room
+
 	// stateMu is a leaf lock guarding stateCh, which closes whenever a room ends, closes, or becomes empty so Drain.Run wakes without polling.
 	stateMu sync.Mutex
 	stateCh chan struct{}
@@ -647,6 +651,7 @@ func (rs *Rooms) join(r *Room, peer netplay.PeerID, account string, meta []byte,
 		}
 		r.members[peer] = struct{}{}
 		r.order = append(r.order, peer)
+		rs.seat(peer, r)
 	}
 	if claim {
 		delete(r.reservations, account)
@@ -686,6 +691,7 @@ func (rs *Rooms) LeaveWithReason(id uint64, peer netplay.PeerID, reason LeaveRea
 		rs.admitMu.Lock()
 		rs.members--
 		rs.admitMu.Unlock()
+		rs.unseat(peer, r.id)
 	}
 	if i := slices.Index(r.order, peer); i >= 0 {
 		r.order = slices.Delete(r.order, i, i+1)
@@ -736,6 +742,9 @@ func (rs *Rooms) Close(id uint64, reason LeaveReason) bool {
 		rs.members -= memberCount
 		rs.admitMu.Unlock()
 	}
+	for peer := range r.members {
+		rs.unseat(peer, r.id)
+	}
 	clear(r.members)
 	r.order = nil
 	clear(r.reservations)
@@ -782,6 +791,48 @@ func (rs *Rooms) notifyStateChange() {
 		rs.stateCh = nil
 	}
 	rs.stateMu.Unlock()
+}
+
+// RoomOf returns the open room peer is a member of, choosing the lowest room ID when peer is seated in several. It reads an index that joins, claims, leaves and closes keep current, so it neither locks every room nor copies member lists.
+func (rs *Rooms) RoomOf(peer netplay.PeerID) (*Room, bool) {
+	if rs == nil {
+		return nil, false
+	}
+	rs.seatMu.Lock()
+	defer rs.seatMu.Unlock()
+	var found *Room
+	for id, r := range rs.seats[peer] {
+		if found == nil || id < found.id {
+			found = r
+		}
+	}
+	return found, found != nil
+}
+
+// seat records that peer joined r. The caller holds r.mu.
+func (rs *Rooms) seat(peer netplay.PeerID, r *Room) {
+	rs.seatMu.Lock()
+	defer rs.seatMu.Unlock()
+	if rs.seats == nil {
+		rs.seats = make(map[netplay.PeerID]map[uint64]*Room)
+	}
+	rooms := rs.seats[peer]
+	if rooms == nil {
+		rooms = make(map[uint64]*Room, 1)
+		rs.seats[peer] = rooms
+	}
+	rooms[r.id] = r
+}
+
+// unseat records that peer left room id. The caller holds that room's mu.
+func (rs *Rooms) unseat(peer netplay.PeerID, id uint64) {
+	rs.seatMu.Lock()
+	defer rs.seatMu.Unlock()
+	rooms := rs.seats[peer]
+	delete(rooms, id)
+	if len(rooms) == 0 {
+		delete(rs.seats, peer)
+	}
 }
 
 // List returns open rooms ordered by ID.

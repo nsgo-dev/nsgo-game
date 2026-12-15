@@ -250,7 +250,7 @@ rooms := mm.Match()       // []gameserver.Matchup，含 TicketIDs 与 Players
 
 ## 房间
 
-`Rooms` 把 peer 分成相互独立的房间，每场比赛有独立生命周期与各自的收件箱。`JoinOrCreate(capacity, peer)` 会把 peer 加入编号最低、没有密码且有空位的公开等待房间，没有可用房间时创建新房间。并发调用会串行执行选择与入场，如果选择后房间已满则重试。它不区分房间 mode；配置了 `Rooms.Modes` 的服务器使用下文的 `QuickJoin`。
+`Rooms` 把 peer 分成相互独立的房间，每场比赛有独立生命周期与各自的收件箱。`JoinOrCreate(capacity, peer)` 会把 peer 加入编号最低、没有密码且有空位的公开等待房间，没有可用房间时创建新房间。并发调用会串行执行选择与入场，如果选择后房间已满则重试。它不区分房间 mode；配置了 `Rooms.Modes` 的服务器使用下文的 `QuickJoin`。`Rooms.RoomOf(peer)` 返回 peer 所在的房间（同时在多个房间时取编号最低者），它读取由加入、认领、离开和关闭维护的索引；`Host` 对每个包都用它查找房间。
 
 ```go
 rs := gameserver.NewRooms()

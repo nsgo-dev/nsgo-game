@@ -250,7 +250,7 @@ Instead of assembling `Ticket.Party` manually before each queue, wire `Matchmake
 
 ## Rooms
 
-`Rooms` groups peers into independent rooms with a per-match lifecycle and its own packet inboxes. `JoinOrCreate(capacity, peer)` admits a peer to the lowest-numbered public waiting room without a password that has a free seat, or opens a room when none is available. The select-and-admit operation is serialized for concurrent callers, and a room that fills between selection and admission is retried. It ignores room modes; a server that configures `Rooms.Modes` uses `QuickJoin` below.
+`Rooms` groups peers into independent rooms with a per-match lifecycle and its own packet inboxes. `JoinOrCreate(capacity, peer)` admits a peer to the lowest-numbered public waiting room without a password that has a free seat, or opens a room when none is available. The select-and-admit operation is serialized for concurrent callers, and a room that fills between selection and admission is retried. It ignores room modes; a server that configures `Rooms.Modes` uses `QuickJoin` below. `Rooms.RoomOf(peer)` returns the room a peer is seated in, the lowest ID when it holds several seats, from an index that joins, claims, leaves and closes keep current; `Host` uses it for every packet.
 
 ```go
 rs := gameserver.NewRooms()

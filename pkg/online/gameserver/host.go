@@ -689,20 +689,10 @@ func (h *Host) hosted(id uint64) *hostedRoom {
 	return &cp
 }
 
-// roomOf returns the room peer is a member of, or nil.
+// roomOf returns the room peer is a member of, or nil. It runs for every accepted packet, so it reads the Rooms membership index rather than listing rooms.
 func (h *Host) roomOf(peer netplay.PeerID) *Room {
-	for _, info := range h.Rooms.List() {
-		room, ok := h.Rooms.Get(info.ID)
-		if !ok || room == nil {
-			continue
-		}
-		for _, member := range room.Members() {
-			if member == peer {
-				return room
-			}
-		}
-	}
-	return nil
+	room, _ := h.Rooms.RoomOf(peer)
+	return room
 }
 
 // leaveEveryRoom removes peer from every open room, as a server must whether the game joined it to one or not.
