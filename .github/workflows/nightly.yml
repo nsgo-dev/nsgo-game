@@ -59,25 +59,38 @@ jobs:
           git log -1 --format='Comparing with %H %cI %s' "$base" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
 
-  # pkg/editor's tests run one at a time and take about 40 minutes under -race, so its test binary is split by test name across shards: each shard is one test binary that must finish inside go test's -timeout, which nsgo test forwards after --. The last shard skips what the others run, so a test whose name fits no range still runs.
+  # pkg/editor's tests run one at a time and take about 40 minutes under -race, and pkg/scenemodel's about 50 (its later tests never ran before the job's timeout), so each of those test binaries is split by test name across shards: each shard is one test binary that must finish inside go test's -timeout, which nsgo test forwards after --. The last shard of each skips what the others run, so a test whose name fits no range still runs.
   race-linux:
     name: Race detector (Linux, ${{ matrix.shard.name }})
     strategy:
       fail-fast: false
       matrix:
         shard:
-          - name: packages 1/3
+          - name: packages 1/4
             packages: other
             index: 1
             flags: ""
-          - name: packages 2/3
+          - name: packages 2/4
             packages: other
             index: 2
             flags: ""
-          - name: packages 3/3
+          - name: packages 3/4
             packages: other
             index: 3
             flags: ""
+          - name: packages 4/4
+            packages: other
+            index: 4
+            flags: ""
+          - name: scenemodel A-M
+            packages: scenemodel
+            flags: -run=^Test([0-9]|[A-M])
+          - name: scenemodel N-R
+            packages: scenemodel
+            flags: -run=^Test[N-R]
+          - name: scenemodel rest
+            packages: scenemodel
+            flags: -skip=^Test([0-9]|[A-R])
           - name: editor A-C
             packages: editor
             flags: -run=^Test([0-9]|[A-C])
@@ -138,13 +151,49 @@ jobs:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_INDEX: ${{ matrix.shard.index }}
           SHARD_FLAGS: ${{ matrix.shard.flags }}
+          # Seconds the slowest packages spent in their tests under -race in the nightly run of 2026-12-15 (or the last run that finished them), with up to three other packages testing beside them. Every package not listed counts as 5. A package whose race tests grow past about 100 seconds belongs here, or its shard can outgrow the job's timeout.
+          PACKAGE_SECONDS: |
+            internal/gamecli 1390
+            internal/repocheck 650
+            pkg/render3d/lightbake 630
+            pkg/cutscene 530
+            pkg/render3d 480
+            apps/launcher 440
+            cmd/game 440
+            pkg/editor/editormcp 410
+            pkg/pixelfx/moves 400
+            pkg/pixelfx/weather 370
+            pkg/pixelfx/explosions 350
+            apps/editor 340
+            internal/releaseplan 330
+            cmd/nsgo-game 310
+            pkg/pixelfx/scifi 240
+            pkg/pixelfx/nature 220
+            internal/apiref 190
+            pkg/pixelfx/melee 190
+            pkg/pixelfx/shadow 160
+            pkg/rts 160
+            pkg/pixelfx/lightning 150
+            pkg/pixelfx/water 150
+            pkg/tooling/assetcheck 130
+            pkg/launcher 120
+            pkg/pixelfx/status 110
+            pkg/pixelfx/transitions 110
+            pkg/physics 100
         run: |
-          if [ "$SHARD_PACKAGES" = editor ]; then
-            pkgs=./pkg/editor
-          else
-            # Every other package, dealt round-robin into three shards so none runs the whole module (17 minutes in one job, 13-14 in each of two halves).
-            pkgs=$(go list ./... | grep -vx 'github.com/nsgo-dev/game/pkg/editor' | awk -v i="$SHARD_INDEX" -v n=3 'NR % n == i % n')
-          fi
+          set -euo pipefail
+          case "$SHARD_PACKAGES" in
+            editor) pkgs=./pkg/editor ;;
+            scenemodel) pkgs=./pkg/scenemodel ;;
+            *)
+              # Every other package, dealt into four shards by the seconds above, slowest first, each to the shard with the fewest so far; every shard computes the same deal. Dealt round-robin by go list's order instead, the slow packages bunched up: two of three shards ran past 35 minutes every night.
+              pkgs=$(go list ./... \
+                | grep -vx -e 'github.com/nsgo-dev/game/pkg/editor' -e 'github.com/nsgo-dev/game/pkg/scenemodel' \
+                | awk 'BEGIN { n = split(ENVIRON["PACKAGE_SECONDS"], line, "\n"); for (k = 1; k <= n; k++) if (split(line[k], f, " ") == 2) w["github.com/nsgo-dev/game/" f[1]] = f[2] } { print (($0 in w) ? w[$0] : 5), NR, $0 }' \
+                | sort -k1,1nr -k2,2n \
+                | awk -v i="$SHARD_INDEX" -v n=4 'BEGIN { for (s = 1; s <= n; s++) load[s] = 0 } { best = 1; for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s; load[best] += $1; if (best == i) print $3 }')
+              ;;
+          esac
           # shellcheck disable=SC2086 # one argument per package
           go tool nsgo test $pkgs -- -race -timeout=25m ${SHARD_FLAGS:+"$SHARD_FLAGS"}
 
@@ -588,9 +637,9 @@ jobs:
           go run ./tools/startupcheck -budget tools/benchmarks/tap2d-startup-budget.json -measured "$measured" -markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
   # One Mac for the whole suite and the tools module on macOS, the iOS IPA size budget and Cave Run's Steam depots; ci.yml's Test (macOS) vets iOS and tests the examples on every change.
+  # The root suite has a Mac of its own: on one 3-core runner beside the tools module's tests, the IPA and the Steam depots, it was still testing when the job's 75 minutes ran out, every night. Most of that was compiling: the test binaries, and the editor, launcher and generated projects the tests build with go build, all from a build cache that held only the iOS vet's packages (internal/gamecli passed its 25-minute -timeout and apps/editor's go build took 23 minutes). cache.yml's macOS job now builds these test binaries too.
   macos:
-    name: macOS suite, IPA size budget and Steam depots
-    needs: base
+    name: macOS suite
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -603,24 +652,34 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: macos
-      # The tools module's tests run beside the root suite, so the Mac is held for less time; either failing fails the step. Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS.
-      - name: Test the root and tools modules
+      # Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS.
+      - name: Test the root module
         env:
           GAME_CHECK_ISSUE_LINKS: "1"
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          (cd tools && go tool nsgo test ./...) >"$RUNNER_TEMP/tools.log" 2>&1 &
-          tools_pid=$!
-          set +e
-          go tool nsgo test ./... -- -timeout=25m
-          root=$?
-          wait "$tools_pid"
-          tools=$?
-          set -e
-          echo "::group::tools module"
-          cat "$RUNNER_TEMP/tools.log"
-          echo "::endgroup::"
-          exit $(( root || tools ))
+        run: go tool nsgo test ./... -- -timeout=25m
+
+  macos-tools:
+    name: macOS tools module, IPA size budget and Steam depots
+    needs: base
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: ./.github/actions/setup-go
+        with:
+          job: macos
+      - name: Test the tools module
+        working-directory: tools
+        env:
+          GAME_CHECK_ISSUE_LINKS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go tool nsgo test ./...
       - name: Build iOS IPA and check size budget
         if: ${{ !cancelled() }}
         env:
