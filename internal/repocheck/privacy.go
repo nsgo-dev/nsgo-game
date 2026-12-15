@@ -52,13 +52,41 @@ func (f Finding) String() string {
 type secretRule struct {
 	name    string
 	pattern *regexp.Regexp
+	// hints are literals at least one of which every match contains; the pattern runs only over text that holds one. Most patterns start with \b, which leaves Go's regexp no literal prefix to skip ahead to, so without hints every rule steps its matcher through every byte of every tracked file: TestNoPrivateFindings took 80 seconds, and over 14 minutes under the race detector.
+	hints []string
+	// fold marks a case-insensitive pattern: its hints are lower case and are looked for in the case-folded text.
+	fold bool
+}
+
+// mayMatch reports whether text, or folded (its case-folded form, for a fold rule), holds one of the rule's hints.
+func (r secretRule) mayMatch(text, folded []byte) bool {
+	if r.fold {
+		return containsAny(folded, r.hints)
+	}
+	return containsAny(text, r.hints)
+}
+
+func containsAny(text []byte, hints []string) bool {
+	for _, h := range hints {
+		if bytes.Contains(text, []byte(h)) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldCase maps text so that every string a case-insensitive pattern matches as a lower-case ASCII word appears in it as that word: upper-casing first takes the long s (U+017F) to S, lower-casing then takes S and the Kelvin sign (U+212A) to s and k, the other members of their case-folding orbits.
+func foldCase(text []byte) []byte {
+	return bytes.ToLower(bytes.ToUpper(text))
 }
 
 var (
 	privacyRulesOnce sync.Once
 	privateFileName  *regexp.Regexp
 	personalPath     *regexp.Regexp
-	secretRules      []secretRule
+	// personalPathHints are literals every personalPath match contains: "/Users/" and the Windows forms hold "Users".
+	personalPathHints = []string{"Users", "/home/"}
+	secretRules       []secretRule
 )
 
 func initPrivacyRules() {
@@ -69,16 +97,16 @@ func initPrivacyRules() {
 		personalPath = regexp.MustCompile(`(?m)(?:^|[^A-Za-z0-9_.-])((?:/(?:Users|home)/|[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/))([A-Za-z0-9._-]+)(?:/|\\))`)
 		// secretRules match credential formats with a recognisable shape, so a hit is very likely a real key rather than a word in prose.
 		secretRules = []secretRule{
-			{"AWS access key", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
-			{"GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})`)},
-			{"Anthropic API key", regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,}`)},
-			{"OpenAI API key", regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}`)},
-			{"Slack token", regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`)},
-			{"Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`)},
-			{"Stripe live key", regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{24,}`)},
+			{name: "AWS access key", pattern: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), hints: []string{"AKIA", "ASIA"}},
+			{name: "GitHub token", pattern: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})`), hints: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
+			{name: "Anthropic API key", pattern: regexp.MustCompile(`\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{80,}`), hints: []string{"sk-ant-"}},
+			{name: "OpenAI API key", pattern: regexp.MustCompile(`\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}`), hints: []string{"T3BlbkFJ"}},
+			{name: "Slack token", pattern: regexp.MustCompile(`\bxox[abposr]-[A-Za-z0-9-]{10,}`), hints: []string{"xox"}},
+			{name: "Google API key", pattern: regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`), hints: []string{"AIza"}},
+			{name: "Stripe live key", pattern: regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{24,}`), hints: []string{"_live_"}},
 			// A key block counts only with a body that looks like base64, so tests that build "BEGIN PRIVATE KEY" around a short fake body do not fire.
-			{"private key block", regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----(?:\r?\n|\\r?\\n)[A-Za-z0-9+/=]{40,}`)},
-			{"secret assignment", regexp.MustCompile(`(?im)(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'][A-Za-z0-9+/_=]{32,}["']`)},
+			{name: "private key block", pattern: regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----(?:\r?\n|\\r?\\n)[A-Za-z0-9+/=]{40,}`), hints: []string{"PRIVATE KEY-----"}},
+			{name: "secret assignment", pattern: regexp.MustCompile(`(?im)(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key|secret|token|password|passwd)["']?\s*[:=]\s*["'][A-Za-z0-9+/_=]{32,}["']`), hints: []string{"key", "secret", "token", "passw"}, fold: true},
 		}
 	})
 }
@@ -208,13 +236,19 @@ func ScanText(name string, text []byte) []Finding {
 	initPrivacyRules()
 	var out []Finding
 	lineAt := func(i int) int { return bytes.Count(text[:i], []byte("\n")) + 1 }
-	for _, m := range personalPath.FindAllSubmatchIndex(text, -1) {
-		if isPlaceholderUser(string(text[m[4]:m[5]])) {
+	if containsAny(text, personalPathHints) {
+		for _, m := range personalPath.FindAllSubmatchIndex(text, -1) {
+			if isPlaceholderUser(string(text[m[4]:m[5]])) {
+				continue
+			}
+			out = append(out, Finding{Path: name, Line: lineAt(m[2]), Rule: "personal path", Match: string(text[m[2]:m[3]])})
+		}
+	}
+	folded := foldCase(text)
+	for _, r := range secretRules {
+		if !r.mayMatch(text, folded) {
 			continue
 		}
-		out = append(out, Finding{Path: name, Line: lineAt(m[2]), Rule: "personal path", Match: string(text[m[2]:m[3]])})
-	}
-	for _, r := range secretRules {
 		for _, m := range r.pattern.FindAllIndex(text, -1) {
 			out = append(out, Finding{Path: name, Line: lineAt(m[0]), Rule: r.name, Match: string(text[m[0]:m[1]])})
 		}
@@ -234,7 +268,11 @@ func ScanBinary(name string, data []byte) []Finding {
 		}
 	}
 	var out []Finding
+	folded := foldCase(printable)
 	for _, r := range secretRules {
+		if !r.mayMatch(printable, folded) {
+			continue
+		}
 		for _, m := range r.pattern.FindAllIndex(printable, -1) {
 			out = append(out, Finding{Path: name, Rule: r.name, Match: string(printable[m[0]:m[1]]), Binary: true, Offset: m[0]})
 		}

@@ -123,6 +123,41 @@ func TestPrivacyRules(t *testing.T) {
 	}
 }
 
+// TestSecretRulesFindEveryShape gives each secret rule a text it matches, so the literal hints that let a rule skip a file never skip a real match. The samples are assembled from pieces so this file itself carries none of them.
+func TestSecretRulesFindEveryShape(t *testing.T) {
+	alnum := func(n int) string { return strings.Repeat("Ab1", n)[:n] }
+	samples := []struct{ rule, text string }{
+		{"AWS access key", "id: " + "AS" + "IA" + "ABCDEFGHIJKLMNOP\n"},
+		{"GitHub token", "gh" + "s_" + alnum(36)},
+		{"GitHub token", "github" + "_pat_" + alnum(60)},
+		{"Anthropic API key", "sk-" + "ant-" + "admin01-" + alnum(80)},
+		{"OpenAI API key", "sk-" + "proj-" + alnum(20) + "T3Blbk" + "FJ" + alnum(20)},
+		{"Slack token", "xo" + "xp-" + alnum(10)},
+		{"Google API key", "AI" + "za" + alnum(35)},
+		{"Stripe live key", "rk" + "_live_" + alnum(24)},
+		{"private key block", "-----BEGIN EC " + "PRIVATE KEY-----\n" + alnum(40)},
+		{"secret assignment", "API" + "_KEY = \"" + alnum(32) + "\""},
+		{"secret assignment", "Pass" + "Word: '" + alnum(32) + "'"},
+		// Case-insensitive matching folds the long s (U+017F) into s and the Kelvin sign (U+212A) into k.
+		{"secret assignment", "\u017Fecret" + "=\"" + alnum(32) + "\""},
+		{"secret assignment", "api_" + "\u212Aey" + "=\"" + alnum(32) + "\""},
+	}
+	for _, s := range samples {
+		got := repocheck.ScanText("sample.txt", []byte(s.text))
+		if len(got) != 1 || got[0].Rule != s.rule {
+			t.Errorf("ScanText(%q) = %v, want one %s finding", s.text, got, s.rule)
+		}
+		// A binary's non-ASCII bytes separate its printable runs, so only the ASCII samples are looked for there.
+		if strings.ContainsFunc(s.text, func(r rune) bool { return r > 0x7e }) {
+			continue
+		}
+		bin := repocheck.ScanBinary("sample.bin", []byte("\x00"+s.text+"\x00"))
+		if len(bin) != 1 || bin[0].Rule != s.rule {
+			t.Errorf("ScanBinary(%q) = %v, want one %s finding", s.text, bin, s.rule)
+		}
+	}
+}
+
 func TestPrivacyExemptionsArePinned(t *testing.T) {
 	allowed := "/" + "Users/alex/"
 	other := "/" + "Users/sam/"
