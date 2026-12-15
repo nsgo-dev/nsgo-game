@@ -1,6 +1,8 @@
 <p align="center">
   <picture>
-    <img src="../../.github/banner.webp" alt="NSGo Game: Go로 게임을 작성하고 하나의 코드베이스로 6개 타깃에 배포" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="../../.github/banner/en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="../../.github/banner/en-light.webp">
+    <img src="../../.github/banner/en-light.webp" alt="NSGo Game: Go로 게임을 작성하고 하나의 코드베이스로 6개 타깃에 배포" width="100%">
   </picture>
 </p>
 

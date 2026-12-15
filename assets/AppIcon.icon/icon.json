@@ -1,0 +1,63 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "automatic-gradient": "display-p3:0.06,0.68,0.60,1"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "display-p3:0.04,0.14,0.16,1"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "01-action-buttons",
+      "layers": [
+        {
+          "name": "01-action-buttons",
+          "image-name": "01-action-buttons.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      }
+    },
+    {
+      "name": "02-dpad",
+      "layers": [
+        {
+          "name": "02-dpad",
+          "image-name": "02-dpad.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      }
+    },
+    {
+      "name": "03-controller-body",
+      "layers": [
+        {
+          "name": "03-controller-body",
+          "image-name": "03-controller-body.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

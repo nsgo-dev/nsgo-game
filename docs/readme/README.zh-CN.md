@@ -1,6 +1,8 @@
 <p align="center">
   <picture>
-    <img src="../../.github/banner.webp" alt="NSGo Game：用 Go 编写游戏，一套代码发布到六个构建目标" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="../../.github/banner/zh-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="../../.github/banner/zh-light.webp">
+    <img src="../../.github/banner/zh-light.webp" alt="NSGo Game：用 Go 编写游戏，一套代码发布到六个构建目标" width="100%">
   </picture>
 </p>
 
