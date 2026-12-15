@@ -5,7 +5,8 @@ build_number: 1
 copyright: "© 2026 NSGo authors"
 
 icon:
-  png: ../editor/assets/icon.png
+  apple: ../../assets/AppIcon.icon
+  png: ../../assets/icon.png
 
 i18n:
   dir: internal/locales

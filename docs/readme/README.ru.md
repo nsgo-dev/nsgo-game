@@ -1,6 +1,8 @@
 <p align="center">
   <picture>
-    <img src="../../.github/banner.webp" alt="NSGo Game: пишите игры на Go и выпускайте одну кодовую базу на шести платформах" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="../../.github/banner/en-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="../../.github/banner/en-light.webp">
+    <img src="../../.github/banner/en-light.webp" alt="NSGo Game: пишите игры на Go и выпускайте одну кодовую базу на шести платформах" width="100%">
   </picture>
 </p>
 
