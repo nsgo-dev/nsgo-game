@@ -630,11 +630,33 @@ func TestWorkspaceModeIsolationAndPersistence(t *testing.T) {
 	}
 }
 
-func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
-	// Saved project paths under the home directory are stored as ~/..., so the monorepo lives under a home of the test's own: where the system temp directory is itself under the real home (Windows' %LOCALAPPDATA%\Temp), the healed path would otherwise depend on the machine.
+// tempHomeWithoutGoTelemetry points HOME, USERPROFILE and the user config directory at a new t.TempDir and turns Go telemetry off in it, returning the directory.
+//
+// launcher.New runs the go command (`go env GOMODCACHE` while discovering engines). With telemetry in its default local mode, a go command whose telemetry directory is new acquires the daily upload token and starts a detached sidecar (`go ** telemetry **`) that keeps writing under <user config dir>/go/telemetry after New returns, racing the TempDir cleanup ("directory not empty"). Telemetry mode off stops both the counter files and the sidecar.
+func tempHomeWithoutGoTelemetry(t *testing.T) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AppData", filepath.Join(home, "AppData"))
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	telemetryDir := filepath.Join(cfgDir, "go", "telemetry")
+	if err := os.MkdirAll(telemetryDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(telemetryDir, "mode"), []byte("off"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func TestInspectMonorepoGoWorkResolvesNSGoAppSubdir(t *testing.T) {
+	// Saved project paths under the home directory are stored as ~/..., so the monorepo lives under a home of the test's own: where the system temp directory is itself under the real home (Windows' %LOCALAPPDATA%\Temp), the healed path would otherwise depend on the machine.
+	home := tempHomeWithoutGoTelemetry(t)
 	root := filepath.Join(home, "kaji")
 	appDir := filepath.Join(root, "apps", "kaji")
 	cliDir := filepath.Join(root, "apps", "cli")
