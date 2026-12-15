@@ -985,7 +985,7 @@ func targetsToMap(targets []TargetPlatform) map[TargetPlatform]bool {
 	return m
 }
 
-// Subscribe registers fn to run whenever launcher state changes, and returns an unsubscribe function.
+// Subscribe registers fn to run whenever launcher state changes, and returns an unsubscribe function. fn runs on whichever goroutine made the change, which for asynchronous loads is a background goroutine, so it must synchronize what it touches (the UI hops to the engine goroutine with cx.Post).
 func (l *Launcher) Subscribe(fn func()) func() {
 	l.mu.Lock()
 	l.subs = append(l.subs, fn)
