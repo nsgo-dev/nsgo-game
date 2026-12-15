@@ -267,6 +267,9 @@ type OcclusionBuffer struct {
 	// when true. By default (false), WebGPU/Metal [0, 1] NDC depth
 	// (clip.Z >= 0) is used, matching [math3d.Perspective] and [Queue.FrustumNO].
 	DepthNO bool
+	// ReversedZ selects reversed [1, 0] NDC depth (near -> 1, far -> 0),
+	// remapping clip.Z to clip.W - clip.Z before rasterization and AABB tests.
+	ReversedZ bool
 	// DepthBias is a small conservative depth margin added to Hi-Z max depth
 	// during [OcclusionBuffer.TestAABB] to guard against floating-point edge
 	// popping. Defaults to 1e-4 when <= 0.
@@ -481,6 +484,11 @@ func mulMat4Point(m math3d.Mat4, p math3d.Vec3) math3d.Vec4 {
 }
 
 func (b *OcclusionBuffer) rasterizeClipTri(c0, c1, c2 math3d.Vec4, flags uint8, doubleSided bool) {
+	if b.ReversedZ {
+		c0.Z = c0.W - c0.Z
+		c1.Z = c1.W - c1.Z
+		c2.Z = c2.W - c2.Z
+	}
 	// Trivial reject if all 3 vertices lie behind W <= 0 or beyond far plane.
 	if (c0.W <= 0 && c1.W <= 0 && c2.W <= 0) ||
 		(c0.Z > c0.W && c1.Z > c1.W && c2.Z > c2.W) {
@@ -896,6 +904,9 @@ func (b *OcclusionBuffer) TestAABB(bounds math3d.AABB, viewProj math3d.Mat4) boo
 	depthNO := b.DepthNO
 	for i := range 8 {
 		c := corners[i]
+		if b.ReversedZ {
+			c.Z = c.W - c.Z
+		}
 		behind := c.W <= occlusionMinW
 		if !behind {
 			if depthNO {

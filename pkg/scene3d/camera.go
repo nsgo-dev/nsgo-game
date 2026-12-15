@@ -136,6 +136,7 @@ type Projection struct {
 	ShiftY      float32          // Vertical lens shift as a fraction of the larger frame dimension; positive moves the frame up (subjects down)
 	Region      ProjectionRegion // Rectangle of the full frame to render; the zero value renders the whole frame. Aspect stays the full frame's.
 	Jitter      math3d.Vec2      // Sub-pixel clip-space offset in full-frame NDC (+X right, +Y up) for accumulation or temporal antialiasing; applied in Matrix before Region and ignored by FullMatrix. Non-finite components are treated as 0.
+	ReversedZ   bool             // Maps near to 1.0 and far to 0.0 in [0, 1] NDC depth (for Depth32Float + CompareGreater) to eliminate medium/far-range Z-fighting.
 }
 
 // PerspectiveProjection returns a perspective Projection configuration.
@@ -149,6 +150,14 @@ func PerspectiveProjection(fovY, aspect, near, far float32) Projection {
 	}
 }
 
+// PerspectiveReversedProjection returns a perspective Projection configured with ReversedZ enabled
+// (near -> 1.0, far -> 0.0 in [0, 1] NDC depth).
+func PerspectiveReversedProjection(fovY, aspect, near, far float32) Projection {
+	p := PerspectiveProjection(fovY, aspect, near, far)
+	p.ReversedZ = true
+	return p
+}
+
 // OrthographicProjection returns an orthographic Projection configuration.
 func OrthographicProjection(orthoHeight, aspect, near, far float32) Projection {
 	return Projection{
@@ -158,6 +167,20 @@ func OrthographicProjection(orthoHeight, aspect, near, far float32) Projection {
 		Near:        near,
 		Far:         far,
 	}
+}
+
+// OrthographicReversedProjection returns an orthographic Projection configured with ReversedZ enabled
+// (near -> 1.0, far -> 0.0 in [0, 1] NDC depth).
+func OrthographicReversedProjection(orthoHeight, aspect, near, far float32) Projection {
+	p := OrthographicProjection(orthoHeight, aspect, near, far)
+	p.ReversedZ = true
+	return p
+}
+
+// WithReversedZ returns a copy of p with ReversedZ set to reversedZ.
+func (p Projection) WithReversedZ(reversedZ bool) Projection {
+	p.ReversedZ = reversedZ
+	return p
 }
 
 // effective returns p with the defaults Matrix applies filled in: Aspect 1 when not positive; for a perspective projection FOVY 60 degrees when not positive and Near 0.1 when not positive; for an orthographic one OrthoHeight 2 when not positive and Near, Far 0.1, 1000 when both are zero; under either kind Far Near+1000 when it is not beyond Near; and ShiftX/ShiftY and Jitter components 0 when non-finite.
@@ -200,20 +223,29 @@ func (p Projection) FullMatrix() math3d.Mat4 {
 	case ProjectionOrthographic:
 		halfH := e.OrthoHeight * 0.5
 		halfW := halfH * e.Aspect
-		if e.ShiftX == 0 && e.ShiftY == 0 {
-			return math3d.Ortho(-halfW, halfW, -halfH, halfH, e.Near, e.Far)
+		var dx, dy float32
+		if e.ShiftX != 0 || e.ShiftY != 0 {
+			s := 2 * max(halfW, halfH)
+			dx, dy = e.ShiftX*s, e.ShiftY*s
 		}
-		s := 2 * max(halfW, halfH)
-		dx, dy := e.ShiftX*s, e.ShiftY*s
+		if e.ReversedZ {
+			return math3d.OrthoReversedZO(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
+		}
 		return math3d.Ortho(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
 	default:
 		if e.ShiftX == 0 && e.ShiftY == 0 {
+			if e.ReversedZ {
+				return math3d.PerspectiveReversedZO(e.FOVY, e.Aspect, e.Near, e.Far)
+			}
 			return math3d.Perspective(e.FOVY, e.Aspect, e.Near, e.Far)
 		}
 		halfH := e.Near * float32(math.Tan(float64(e.FOVY)*0.5))
 		halfW := halfH * e.Aspect
 		s := 2 * max(halfW, halfH)
 		dx, dy := e.ShiftX*s, e.ShiftY*s
+		if e.ReversedZ {
+			return math3d.PerspectiveOffCenterReversedZO(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
+		}
 		return math3d.PerspectiveOffCenter(-halfW+dx, halfW+dx, -halfH+dy, halfH+dy, e.Near, e.Far)
 	}
 }
@@ -264,6 +296,10 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 			MaxY: math3d.Lerp(pr.MaxY, br.MaxY, t),
 		}
 	}
+	revZ := p.ReversedZ
+	if t >= 1 {
+		revZ = b.ReversedZ
+	}
 	return Projection{
 		Kind:        p.Kind,
 		FOVY:        math3d.Lerp(p.FOVY, b.FOVY, t),
@@ -275,6 +311,7 @@ func (p Projection) Lerp(b Projection, t float32) Projection {
 		ShiftY:      math3d.Lerp(p.ShiftY, b.ShiftY, t),
 		Region:      region,
 		Jitter:      p.Jitter.Lerp(b.Jitter, t),
+		ReversedZ:   revZ,
 	}
 }
 

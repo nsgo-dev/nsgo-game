@@ -1486,3 +1486,30 @@ func TestGLTFMaterialsRetainedSurvivesDeviceLoss(t *testing.T) {
 		t.Errorf("post-restore frame differed from pre-loss frame by %d pixels, want 0", diff)
 	}
 }
+
+func TestUploadGLTFMaterialsDepthLayerExtras(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+
+	defs, err := render3d.NewMaterialDefaults(nil, dev, render3d.MaterialDefaultsOptions{})
+	if err != nil {
+		t.Fatalf("NewMaterialDefaults: %v", err)
+	}
+	t.Cleanup(func() { _ = defs.Close() })
+
+	doc := &gltf.Document{
+		Materials: []gltf.Material{
+			{Name: "Decal", BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1}, AlphaMode: gltf.AlphaOpaque, Extras: json.RawMessage(`{"depthLayer": 2.0}`)},
+		},
+	}
+	set, err := render3d.UploadGLTFMaterials(nil, dev, defs, doc, render3d.GLTFMaterialUpload{})
+	if err != nil {
+		t.Fatalf("UploadGLTFMaterials: %v", err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	info, ok := set.Info(0)
+	if !ok || info.Material.DepthLayer != 2.0 {
+		t.Fatalf("GLTFMaterialInfo(0) = (%v, %v), want DepthLayer 2.0", info.Material.DepthLayer, ok)
+	}
+}

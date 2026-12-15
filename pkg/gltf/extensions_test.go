@@ -821,6 +821,24 @@ func TestMaterialEmissiveStrength(t *testing.T) {
 	}
 }
 
+func TestMaterialDepthLayerExtras(t *testing.T) {
+	if got, err := (gltf.Material{}).DepthLayer(); err != nil || got != 0 {
+		t.Fatalf("empty Extras DepthLayer() = (%v, %v), want (0, nil)", got, err)
+	}
+	if got, err := (gltf.Material{Extras: json.RawMessage(`{"depthLayer": 1.5}`)}).DepthLayer(); err != nil || got != 1.5 {
+		t.Fatalf("depthLayer 1.5 = (%v, %v)", got, err)
+	}
+	if got, err := (gltf.Material{Extras: json.RawMessage(`{"depth_layer": -2}`)}).DepthLayer(); err != nil || got != -2 {
+		t.Fatalf("depth_layer -2 = (%v, %v)", got, err)
+	}
+	if got, err := (gltf.Material{Extras: json.RawMessage(`{"depthLayer": null}`)}).DepthLayer(); err != nil || got != 0 {
+		t.Fatalf("null depthLayer = (%v, %v)", got, err)
+	}
+	if _, err := (gltf.Material{Extras: json.RawMessage(`{"depthLayer": "bad"}`)}).DepthLayer(); err == nil {
+		t.Fatal("expected error for string depthLayer")
+	}
+}
+
 func TestClearcoatAndTransmissionKhronosSamples(t *testing.T) {
 	// TextureTransformMultiTest contains nine KHR_materials_clearcoat materials
 	// exercising clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture,

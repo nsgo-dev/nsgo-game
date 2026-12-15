@@ -141,7 +141,7 @@ struct SSAOUniform {
 	proj: mat4x4<f32>,
 	inv_proj: mat4x4<f32>,
 	params: vec4<f32>, // x=radius, y=bias, z=intensity, w=power
-	screen: vec4<f32>, // x=1/w, y=1/h, z=sample_count, w=0
+	screen: vec4<f32>, // x=1/w, y=1/h, z=sample_count, w=reversed_z (0 or 1)
 	kernel: array<vec4<f32>, 16>,
 }
 
@@ -157,8 +157,9 @@ fn ssao_view_pos(uv: vec2<f32>, d: f32) -> vec3<f32> {
 
 @fragment
 fn fs_ssao(in: PostVertexOut) -> @location(0) vec4<f32> {
+	let is_rev = u.screen.w > 0.5;
 	let dC = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
-	if (dC >= 0.9999) {
+	if (select(dC >= 0.9999, dC <= 0.0001, is_rev)) {
 		return vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	}
 	let intensity = u.params.z;
@@ -236,7 +237,7 @@ fn fs_ssao(in: PostVertexOut) -> @location(0) vec4<f32> {
 			continue;
 		}
 		let occ_d = textureSampleLevel(depth_tex, depth_samp, suv, 0);
-		if (occ_d >= 0.9999) {
+		if (select(occ_d >= 0.9999, occ_d <= 0.0001, is_rev)) {
 			continue;
 		}
 		let occ_pos = ssao_view_pos(suv, occ_d);
@@ -280,8 +281,9 @@ fn fs_ssao_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 	if (r <= 0) {
 		return vec4<f32>(center_ao, center_ao, center_ao, 1.0);
 	}
+	let is_rev = (u.inv_proj[2][3] > 0.0) || (u.inv_proj[2][3] == 0.0 && u.inv_proj[2][2] > 0.0);
 	let center_d = textureSampleLevel(depth_tex, samp, in.uv, 0);
-	if (center_d >= 0.9999) {
+	if (select(center_d >= 0.9999, center_d <= 0.0001, is_rev)) {
 		return vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	}
 	let center_z = blur_view_z(in.uv, center_d);
@@ -294,7 +296,7 @@ fn fs_ssao_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 		for (var dx: i32 = -r; dx <= r; dx = dx + 1) {
 			let suv = clamp(in.uv + vec2<f32>(f32(dx) * u.params.x, f32(dy) * u.params.y), vec2<f32>(0.0), vec2<f32>(1.0));
 			let sd = textureSampleLevel(depth_tex, samp, suv, 0);
-			if (sd >= 0.9999) {
+			if (select(sd >= 0.9999, sd <= 0.0001, is_rev)) {
 				continue;
 			}
 			let sz = blur_view_z(suv, sd);
@@ -329,7 +331,7 @@ fn fs_ssao_composite(in: PostVertexOut) -> @location(0) vec4<f32> {
 const postDoFCoCWGSL = postFullscreenVertexWGSL + `
 struct DoFCoCUniform {
 	params: vec4<f32>, // x=focus_distance, y=focus_range, z=near, w=far
-	flags: vec4<f32>,  // x=ortho (0 or 1), y=0, z=0, w=0
+	flags: vec4<f32>,  // x=ortho (0 or 1), y=reversed_z (0 or 1), z=0, w=0
 }
 
 @group(0) @binding(0) var<uniform> u: DoFCoCUniform;
@@ -341,7 +343,10 @@ struct DoFCoCUniform {
 @fragment
 fn fs_dof_coc(in: PostVertexOut) -> @location(0) vec4<f32> {
 	let scene = textureSampleLevel(scene_tex, color_samp, in.uv, 0.0);
-	let d = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
+	var d = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
+	if (u.flags.y > 0.5) {
+		d = 1.0 - d;
+	}
 	let near = u.params.z;
 	let far = u.params.w;
 	var lin_d: f32 = far;
@@ -1361,23 +1366,35 @@ func SSAOConfigFromCamera(cam *scene3d.Camera) SSAOConfig {
 	cfg := DefaultSSAOConfig()
 	if cam != nil {
 		cfg.ProjMatrix = cam.ProjMatrix()
-		if near, far, ortho := postClipPlanes(cfg.ProjMatrix); !ortho {
+		if near, far, ortho, _ := postClipPlanes(cfg.ProjMatrix); !ortho {
 			cfg.Near, cfg.Far = near, far
 		}
 	}
 	return cfg
 }
 
-// postClipPlanes recovers the near and far planes and the projection kind from a [0, 1]-depth projection built by [math3d.Perspective] or [math3d.Ortho]. Reading them from the matrix, not from [scene3d.Projection]'s fields, keeps them equal to what the depth buffer holds when the projection fills in defaults for zero or out-of-range fields.
-func postClipPlanes(m math3d.Mat4) (near, far float32, ortho bool) {
+// postClipPlanes recovers the near and far planes, projection kind, and reversed-Z flag from a [0, 1]-depth projection built by [math3d.Perspective], [math3d.PerspectiveReversedZO], [math3d.Ortho], or [math3d.OrthoReversedZO]. Reading them from the matrix, not from [scene3d.Projection]'s fields, keeps them equal to what the depth buffer holds when the projection fills in defaults for zero or out-of-range fields.
+func postClipPlanes(m math3d.Mat4) (near, far float32, ortho, reversedZ bool) {
 	a, b := m[10], m[14]
 	if m[11] == 0 && m[15] == 1 {
-		// Orthographic: a = -1/(far-near), b = -near/(far-near).
+		if a > 0 {
+			// Reversed-Z orthographic: a = 1/(far-near), b = far/(far-near).
+			far = b / a
+			return far - 1/a, far, true, true
+		}
+		// Forward-Z orthographic: a = -1/(far-near), b = -near/(far-near).
 		near = b / a
-		return near, near - 1/a, true
+		return near, near - 1/a, true, false
 	}
-	// Perspective: a = -far/(far-near), b = -far*near/(far-near).
-	return b / a, b / (a + 1), false
+	if b > 0 {
+		// Reversed-Z perspective: a = near/(far-near) (or 0 for +Inf far), b = far*near/(far-near) (or near).
+		if a <= 1e-7 {
+			return b, b * 1e6, false, true
+		}
+		return b / (a + 1), b / a, false, true
+	}
+	// Forward-Z perspective: a = -far/(far-near), b = -far*near/(far-near).
+	return b / a, b / (a + 1), false, false
 }
 
 // Validate checks that every field of c is finite and within its valid range. Every error wraps [ErrInvalidPostProcess].
@@ -1907,8 +1924,12 @@ func (p *SSAOPass) ComputeAO(dev *gpu.Device, rec RenderPassRecorder, depthTex *
 	postPutFloat32(uData[:], 140, p.cfg.Power)
 	postPutFloat32(uData[:], 144, 1.0/float32(aoW))
 	postPutFloat32(uData[:], 148, 1.0/float32(aoH))
+	var revZFlag float32
+	if _, _, _, revZ := postClipPlanes(proj); revZ {
+		revZFlag = 1
+	}
 	postPutFloat32(uData[:], 152, float32(p.cfg.SampleCount))
-	postPutFloat32(uData[:], 156, 0)
+	postPutFloat32(uData[:], 156, revZFlag)
 	for i := range postMaxSSAOSamples {
 		base := 160 + i*16
 		postPutFloat32(uData[:], base+0, kernel[i][0])
@@ -2069,6 +2090,8 @@ type DepthOfFieldConfig struct {
 	Far  float32
 	// Orthographic selects linear orthographic depth reconstruction instead of perspective.
 	Orthographic bool
+	// ReversedZ indicates that the depth buffer stores reversed [1, 0] depth (near -> 1, far -> 0).
+	ReversedZ bool
 }
 
 // DefaultDepthOfFieldConfig returns balanced defaults for 3D Depth of Field.
@@ -2089,7 +2112,7 @@ func DepthOfFieldConfigFromCamera(cam *scene3d.Camera, focusDistance, focusRange
 	cfg.FocusRange = focusRange
 	cfg.MaxBlurRadius = maxBlurRadius
 	if cam != nil {
-		cfg.Near, cfg.Far, cfg.Orthographic = postClipPlanes(cam.ProjMatrix())
+		cfg.Near, cfg.Far, cfg.Orthographic, cfg.ReversedZ = postClipPlanes(cam.ProjMatrix())
 	}
 	return cfg
 }
@@ -2499,6 +2522,9 @@ func (p *DepthOfFieldPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcC
 	postPutFloat32(cocData[:], 12, p.cfg.Far)
 	if p.cfg.Orthographic {
 		postPutFloat32(cocData[:], 16, 1)
+	}
+	if p.cfg.ReversedZ {
+		postPutFloat32(cocData[:], 20, 1)
 	}
 	dev.WriteBuffer(p.cocBuf, 0, cocData[:])
 
@@ -3131,11 +3157,11 @@ func (s *PostStack3D) SetCamera(cam *scene3d.Camera) error {
 	ssr.ProjMatrix = proj
 	ssr.InvProjMatrix = math3d.Mat4{}
 	dof := s.dof.Config()
-	dof.Near, dof.Far, dof.Orthographic = postClipPlanes(proj)
+	dof.Near, dof.Far, dof.Orthographic, dof.ReversedZ = postClipPlanes(proj)
 	anime := s.anime.Config()
 	anime.ProjMatrix = proj
 	anime.InvProjMatrix = math3d.Mat4{}
-	anime.Near, anime.Far, anime.Orthographic = postClipPlanes(proj)
+	anime.Near, anime.Far, anime.Orthographic, _ = postClipPlanes(proj)
 	if err := ssao.Validate(); err != nil {
 		return err
 	}

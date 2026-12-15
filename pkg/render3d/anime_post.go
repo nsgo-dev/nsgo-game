@@ -23,7 +23,7 @@ struct AnimePostUniform {
 	opt_params: vec4<f32>,
 	// x = film_shadow_lift, y = vignette, z = has_gbuf, w = orthographic
 	film_params: vec4<f32>,
-	// rgb = sRGB atmospheric haze ink blend color, w = 0
+	// rgb = sRGB atmospheric haze ink blend color, w = reversed_z (0 or 1)
 	haze: vec4<f32>,
 }
 `
@@ -39,9 +39,10 @@ const postAnimeInkWGSL = postFullscreenVertexWGSL + postAnimeCommonWGSL + `
 // Planar-invariant depth metric:
 // - Perspective: linear inverse depth 1/z, which is linear in screen space across any flat 3D polygon.
 // - Orthographic: linear view depth z, which is likewise linear in screen space across any flat 3D polygon.
-fn anime_depth_metric(d: f32) -> f32 {
+fn anime_depth_metric(d_raw: f32) -> f32 {
 	let near_z = u.screen.z;
 	let far_z = u.screen.w;
+	let d = select(d_raw, 1.0 - d_raw, u.haze.w > 0.5);
 	if (u.film_params.w > 0.5) {
 		return near_z + d * (far_z - near_z);
 	}
@@ -118,9 +119,10 @@ fn fs_anime_ink(in: PostVertexOut) -> @location(0) vec4<f32> {
 	let dw = textureSampleLevel(depth_tex, pt_samp, uv_w, 0);
 	let de = textureSampleLevel(depth_tex, pt_samp, uv_e, 0);
 
+	let is_rev = u.haze.w > 0.5;
 	if (!has_gbuf) {
-		let min_d = min(dc, min(min(dn, ds), min(dw, de)));
-		if (min_d >= 0.9999) {
+		let sky = select(min(dc, min(min(dn, ds), min(dw, de))) >= 0.9999, max(dc, max(max(dn, ds), max(dw, de))) <= 0.0001, is_rev);
+		if (sky) {
 			return vec4<f32>(src.rgb, hal_energy);
 		}
 	}
@@ -179,19 +181,19 @@ fn fs_anime_ink(in: PostVertexOut) -> @location(0) vec4<f32> {
 					}
 					crease = smoothstep(0.34, 0.68, n_diff) * 0.52 * crease_dist_fade;
 				}
-			} else if (dc < 0.9999 && rel_span < 0.18) {
+			} else if (select(dc < 0.9999, dc > 0.0001, is_rev) && rel_span < 0.18) {
 				// Depth-only fallback: collinearity kink of view-space scanlines across the center texel.
 				// On any flat 3D polygon at any tilt, p_w, p_c, p_e are collinear in view space (dot == 1 -> kink == 0).
 				let pc = anime_view_pos(uv, dc);
 				var kink = 0.0;
-				if (dw < 0.9999 && de < 0.9999) {
+				if (select(dw < 0.9999 && de < 0.9999, dw > 0.0001 && de > 0.0001, is_rev)) {
 					let vw = pc - anime_view_pos(uv_w, dw);
 					let ve = anime_view_pos(uv_e, de) - pc;
 					if (dot(vw, vw) > 1e-10 && dot(ve, ve) > 1e-10) {
 						kink = max(kink, 1.0 - dot(normalize(vw), normalize(ve)));
 					}
 				}
-				if (dn < 0.9999 && ds < 0.9999) {
+				if (select(dn < 0.9999 && ds < 0.9999, dn > 0.0001 && ds > 0.0001, is_rev)) {
 					let vn = pc - anime_view_pos(uv_n, dn);
 					let vs = anime_view_pos(uv_s, ds) - pc;
 					if (dot(vn, vn) > 1e-10 && dot(vs, vs) > 1e-10) {
@@ -409,6 +411,7 @@ type AnimeGBufferTargetOptions struct {
 	Width       uint32
 	Height      uint32
 	DepthFormat gpu.TextureFormat // defaults to [gpu.FormatDepth32Float] when zero
+	ReversedZ   bool              // clears depth to 0.0 instead of 1.0
 	Retained    bool
 }
 
@@ -421,6 +424,7 @@ type AnimeGBufferTarget struct {
 	width          uint32
 	height         uint32
 	depthFormat    gpu.TextureFormat
+	reversedZ      bool
 	retained       bool
 	rt             *gpu.RenderTarget
 	trackedTargets trackedResourceSet
@@ -449,6 +453,7 @@ func NewAnimeGBufferTarget(cx *core.Scope, dev *gpu.Device, opts AnimeGBufferTar
 		width:       opts.Width,
 		height:      opts.Height,
 		depthFormat: depthFmt,
+		reversedZ:   opts.ReversedZ,
 		retained:    opts.Retained,
 	}
 	if err := g.alloc(dev); err != nil {
@@ -495,7 +500,7 @@ func (g *AnimeGBufferTarget) BeginPass(rec RenderPassRecorder) *gpu.RenderPass {
 			Texture:      g.rt.Depth,
 			DepthLoadOp:  gpu.LoadClear,
 			DepthStoreOp: gpu.StoreStore,
-			ClearDepth:   1.0,
+			ClearDepth:   ClearDepth(g.reversedZ),
 		},
 	})
 }
@@ -629,6 +634,7 @@ type AnimeStaticGBufferPipelineOptions struct {
 	Layouts     []*gpu.BindGroupLayout // required bind group layouts matching CameraGroup and paletteGroup
 	CullMode    gpu.CullMode           // e.g. [gpu.CullBack] or [gpu.CullNone]
 	DepthFormat gpu.TextureFormat      // defaults to [gpu.FormatDepth32Float] when zero
+	ReversedZ   bool                   // uses gpu.CompareGreater instead of gpu.CompareLess
 	ForceArch   bool                   // when true, writes [AnimeGBufClassArch] regardless of CustomTag
 }
 
@@ -705,7 +711,7 @@ fn fs_anime_static_gbuf(in: AnimeStaticGBufOut, @builtin(front_facing) front_fac
 		DepthStencil: &gpu.DepthStencilState{
 			Format:       depthFmt,
 			DepthWrite:   true,
-			DepthCompare: gpu.CompareLess,
+			DepthCompare: DepthCompare(opts.ReversedZ),
 		},
 		Targets: []gpu.ColorTargetState{{
 			Format:    gpu.FormatRGBA8Unorm,
@@ -779,7 +785,7 @@ func AnimePostConfigFromCamera(cam *scene3d.Camera) AnimePostConfig {
 	cfg := DefaultAnimePostConfig()
 	if cam != nil {
 		cfg.ProjMatrix = cam.ProjMatrix()
-		cfg.Near, cfg.Far, cfg.Orthographic = postClipPlanes(cfg.ProjMatrix)
+		cfg.Near, cfg.Far, cfg.Orthographic, _ = postClipPlanes(cfg.ProjMatrix)
 	}
 	return cfg
 }
@@ -870,19 +876,20 @@ func (c AnimePostConfig) normalized() AnimePostConfig {
 		c.CreaseMaxDistance = 135.0
 	}
 	if c.ProjMatrix != (math3d.Mat4{}) && c.Near == 0 && c.Far == 0 {
-		c.Near, c.Far, c.Orthographic = postClipPlanes(c.ProjMatrix)
+		c.Near, c.Far, c.Orthographic, _ = postClipPlanes(c.ProjMatrix)
 	}
 	return c
 }
 
-func (c AnimePostConfig) resolveProjection(w, h uint32) (invProj math3d.Mat4, near, far float32, ortho bool) {
+func (c AnimePostConfig) resolveProjection(w, h uint32) (invProj math3d.Mat4, near, far float32, ortho, reversedZ bool) {
 	var proj math3d.Mat4
 	if c.ProjMatrix != (math3d.Mat4{}) {
 		proj = c.ProjMatrix
 		if c.Near != 0 || c.Far != 0 {
 			near, far, ortho = c.Near, c.Far, c.Orthographic
+			_, _, _, reversedZ = postClipPlanes(proj)
 		} else {
-			near, far, ortho = postClipPlanes(proj)
+			near, far, ortho, reversedZ = postClipPlanes(proj)
 		}
 	} else {
 		near, far, ortho = c.Near, c.Far, c.Orthographic
@@ -900,7 +907,7 @@ func (c AnimePostConfig) resolveProjection(w, h uint32) (invProj math3d.Mat4, ne
 	} else {
 		invProj = math3d.Mat4Identity()
 	}
-	return invProj, near, far, ortho
+	return invProj, near, far, ortho, reversedZ
 }
 
 // AnimePostPassOptions configures [NewAnimePostPass].
@@ -1529,15 +1536,18 @@ func (p *AnimePostPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColo
 		return err
 	}
 
-	invProj, nearZ, farZ, ortho := p.cfg.resolveProjection(p.width, p.height)
+	invProj, nearZ, farZ, ortho, reversedZ := p.cfg.resolveProjection(p.width, p.height)
 	bindGBuf := p.fallbackGBuf
-	var hasGBuf, orthoFlag float32
+	var hasGBuf, orthoFlag, revZFlag float32
 	if gbufTex != nil && gbufTex.Valid() {
 		bindGBuf = gbufTex
 		hasGBuf = 1.0
 	}
 	if ortho {
 		orthoFlag = 1.0
+	}
+	if reversedZ {
+		revZFlag = 1.0
 	}
 
 	buf := p.scratch[:]
@@ -1561,7 +1571,7 @@ func (p *AnimePostPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColo
 	postPutFloat32(buf, 128, p.cfg.HazeInkColor.X)
 	postPutFloat32(buf, 132, p.cfg.HazeInkColor.Y)
 	postPutFloat32(buf, 136, p.cfg.HazeInkColor.Z)
-	postPutFloat32(buf, 140, 0)
+	postPutFloat32(buf, 140, revZFlag)
 
 	epoch := dev.Epoch()
 	if !p.uniformUploaded || p.lastDev != dev || p.lastEpoch != epoch || p.lastUniform != p.scratch {

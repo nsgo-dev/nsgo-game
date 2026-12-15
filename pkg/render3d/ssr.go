@@ -24,7 +24,7 @@ struct SSRUniform {
 	params0: vec4<f32>, // x=max_steps, y=binary_steps, z=stride, w=max_distance
 	params1: vec4<f32>, // x=depth_tolerance, y=fade_in, z=fade_out, w=roughness_cutoff
 	params2: vec4<f32>, // x=1/w, y=1/h, z=intensity, w=has_normal_tex
-	params3: vec4<f32>, // x=roughness_blur, y=half_res_premul, z=0, w=0
+	params3: vec4<f32>, // x=roughness_blur, y=half_res_premul, z=reversed_z (0 or 1), w=0
 }
 
 @group(0) @binding(0) var<uniform> u: SSRUniform;
@@ -85,8 +85,9 @@ fn fs_ssr(in: PostVertexOut) -> @location(0) vec4<f32> {
 	if (!(intensity > 0.0)) {
 		return miss;
 	}
+	let is_rev = u.params3.z > 0.5;
 	let dC = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
-	if (!(dC < 0.9999)) {
+	if (select(dC >= 0.9999, dC <= 0.0001, is_rev)) {
 		return miss;
 	}
 
@@ -186,7 +187,7 @@ fn fs_ssr(in: PostVertexOut) -> @location(0) vec4<f32> {
 			break;
 		}
 		let sd = textureSampleLevel(depth_tex, depth_samp, suv, 0);
-		if (sd < 0.9999) {
+		if (select(sd < 0.9999, sd > 0.0001, is_rev)) {
 			let scene_pos = ssr_view_pos(suv, sd);
 			let diff = scene_pos.z - spos.z;
 			let bracket_tol = max(depth_tol * 2.0, step_len * 1.75);
@@ -214,7 +215,7 @@ fn fs_ssr(in: PostVertexOut) -> @location(0) vec4<f32> {
 						continue;
 					}
 					let md = textureSampleLevel(depth_tex, depth_samp, muv, 0);
-					if (md < 0.9999) {
+					if (select(md < 0.9999, md > 0.0001, is_rev)) {
 						let mscene = ssr_view_pos(muv, md);
 						let mdiff = mscene.z - mpos.z;
 						if (mdiff >= 0.0) {
@@ -382,7 +383,7 @@ func SSRConfigFromCamera(cam *scene3d.Camera) SSRConfig {
 	cfg := DefaultSSRConfig()
 	if cam != nil {
 		cfg.ProjMatrix = cam.ProjMatrix()
-		if near, far, ortho := postClipPlanes(cfg.ProjMatrix); !ortho {
+		if near, far, ortho, _ := postClipPlanes(cfg.ProjMatrix); !ortho {
 			cfg.Near, cfg.Far = near, far
 		}
 	}
@@ -957,8 +958,12 @@ func (p *SSRPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcColor, dep
 	postPutFloat32(buf, 168, p.cfg.Intensity)
 	postPutFloat32(buf, 172, hasNormal)
 	postPutFloat32(buf, 176, p.cfg.RoughnessBlur)
+	var revZFlag float32
+	if _, _, _, revZ := postClipPlanes(proj); revZ {
+		revZFlag = 1.0
+	}
 	postPutFloat32(buf, 180, halfFlag)
-	postPutFloat32(buf, 184, 0)
+	postPutFloat32(buf, 184, revZFlag)
 	postPutFloat32(buf, 188, 0)
 	epoch := dev.Epoch()
 	if !p.uniformUploaded || p.lastDev != dev || p.lastEpoch != epoch || p.lastUniform != p.scratch {

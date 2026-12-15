@@ -736,6 +736,8 @@ type ExtendedMaterialPipelineOptions struct {
 	LinearOutput bool
 	// SampleCount is the MSAA sample count of the render pass the pipeline draws into, such as an [HDRTarget] or [MSAATarget] created with SampleCount 4; it is resolved with [ClampSampleCount], so 0 and 1 draw single-sampled and 2 or more draw 4x on a device with [gpu.Features].MSAA4x (#3687).
 	SampleCount int
+	// ReversedZ selects [gpu.CompareGreater] depth comparison for reversed [1, 0] NDC depth buffers.
+	ReversedZ bool
 }
 
 // NewExtendedMaterialPipeline compiles the extended PBR shader variant matching opts and creates a render pipeline taking [MeshVertexLayout] at vertex slot 0, camLayout at [CameraGroup] (0), and matLayout ([ExtendedMaterialDefaults.Layout]) at [MaterialGroup] (1), with optional [GPULightBuffer] at [ExtendedLightGroup] (2) and/or [TransmissionBackground] at group 2 or [TransmissionBackgroundGroup] (3).
@@ -827,11 +829,7 @@ func NewExtendedMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, mat
 		SampleCount:   ClampSampleCount(dev, opts.SampleCount),
 	}
 	if opts.DepthFormat != gpu.FormatUndefined {
-		desc.DepthStencil = &gpu.DepthStencilState{
-			Format:       opts.DepthFormat,
-			DepthWrite:   opts.AlphaMode != AlphaBlend,
-			DepthCompare: gpu.CompareLess,
-		}
+		desc.DepthStencil = DepthStencilState(opts.DepthFormat, opts.AlphaMode != AlphaBlend, opts.ReversedZ)
 	}
 	return dev.CreatePipeline(cx, desc)
 }
@@ -926,13 +924,20 @@ fn mat_apply_depth_layer(clip: vec4<f32>, proj: mat4x4<f32>, layer: f32) -> vec4
 		return clip;
 	}
 	let clamped = clamp(layer, -16.0, 16.0);
+	var dir = -1.0;
 	var dz_dd = abs(proj[2][2]);
 	if (abs(proj[2][3]) > 0.5) {
 		dz_dd = abs(proj[3][2]) / max(clip.w * clip.w, 1e-6);
+		if (proj[3][2] > 0.0) {
+			dir = 1.0;
+		}
+	} else if (proj[2][2] > 0.0) {
+		dir = 1.0;
 	}
-	let step = min(4.0e-6, max(0.01 * dz_dd, 5.0e-7));
+	let min_step = select(5.0e-7, max(2.0e-6 * (clip.z / clip.w), 1.0e-9), dir > 0.0);
+	let step = min(4.0e-6, max(0.01 * dz_dd, min_step));
 	var out = clip;
-	out.z = clamp(clip.z - clamped * step * clip.w, 0.0, clip.w);
+	out.z = clamp(clip.z + dir * clamped * step * clip.w, 0.0, clip.w);
 	return out;
 }
 

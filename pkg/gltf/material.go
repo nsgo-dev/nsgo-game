@@ -234,6 +234,36 @@ func (m Material) EmissiveStrength() (float32, error) {
 	return s, nil
 }
 
+// DepthLayer returns the optional `extras.depthLayer` (or `extras.depth_layer`) offset for m, defaulting to 0 when omitted or null. A non-object Extras payload, or a non-finite depthLayer value, returns an error.
+func (m Material) DepthLayer() (float32, error) {
+	trimmed := bytes.TrimSpace(m.Extras)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return 0, nil
+	}
+	var raw struct {
+		DepthLayer      json.RawMessage `json:"depthLayer"`
+		DepthLayerSnake json.RawMessage `json:"depth_layer"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return 0, fmt.Errorf("gltf: material extras: %w", err)
+	}
+	val := raw.DepthLayer
+	if len(val) == 0 {
+		val = raw.DepthLayerSnake
+	}
+	if len(val) == 0 || isJSONNull(val) {
+		return 0, nil
+	}
+	var layer float32
+	if err := json.Unmarshal(val, &layer); err != nil {
+		return 0, fmt.Errorf("gltf: material extras depthLayer: %w", err)
+	}
+	if !finite32(layer) {
+		return 0, fmt.Errorf("gltf: material extras depthLayer %v must be finite", layer)
+	}
+	return layer, nil
+}
+
 // MaterialVariant represents an entry in KHR_materials_variants.
 type MaterialVariant struct {
 	Name   string

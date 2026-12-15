@@ -542,7 +542,20 @@ type StaticMegaBatchOptions struct {
 	CellZ       float32 // default horizontal Z grid cell size; <= 0 defaults to CellX
 	CellOffsetX float32 // world-space X offset added before floor((x + offsetX) / cellX)
 	CellOffsetZ float32 // world-space Z offset added before floor((z + offsetZ) / cellZ)
-	Retained    bool
+	// ResolveCoplanar enables automatic coplanar Z-fighting resolution during [BuildStaticMegaBatch]
+	// via [ResolveStaticCoplanarConflicts] (promoting closed outward double-sided meshes to opaque,
+	// separating self-overlapping same-material coplanar patches, and inferring cross-material
+	// [StaticPaletteSlot.DepthLayer] tiers into PaletteSlots).
+	ResolveCoplanar bool
+	// CoplanarOptions configures coplanar resolution when ResolveCoplanar is true.
+	CoplanarOptions CoplanarResolveOptions
+	// PaletteSlots is an optional slice of [StaticPaletteSlot] entries updated in-place with
+	// inferred cross-material DepthLayer tiers when ResolveCoplanar is true.
+	PaletteSlots []StaticPaletteSlot
+	// Palette, when non-nil and Valid alongside non-empty PaletteSlots, is automatically updated
+	// after coplanar DepthLayer inference.
+	Palette  *StaticMaterialPalette
+	Retained bool
 }
 
 // StaticMegaPage holds one shared vertex buffer and uint32 index buffer page inside a [StaticMegaBatch].
@@ -678,6 +691,20 @@ func BuildStaticMegaBatch(cx *core.Scope, dev *gpu.Device, sources []StaticBatch
 
 	if len(sources) == 0 {
 		return &StaticMegaBatch{}, nil
+	}
+
+	if opts.ResolveCoplanar {
+		for i, s := range opts.PaletteSlots {
+			if err := s.Validate(); err != nil {
+				return nil, fmt.Errorf("%w: palette slot %d: %v", ErrInvalidStaticBatch, i, err)
+			}
+		}
+		sources = ResolveStaticCoplanarConflicts(sources, opts.PaletteSlots, opts.CoplanarOptions)
+		if opts.Palette != nil && opts.Palette.Valid() && len(opts.PaletteSlots) > 0 {
+			if err := opts.Palette.Update(dev, opts.PaletteSlots); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	batches := make(map[staticBatchKey]*staticBatchAcc, min(max(len(sources)/2, 16), 1024))
@@ -1041,7 +1068,14 @@ func BuildStaticMegaBatch(cx *core.Scope, dev *gpu.Device, sources []StaticBatch
 		pageVBytes = append(pageVBytes, b.vbytes...)
 		pageVertCnt += b.vertCnt
 		off := len(pageIBytes)
-		pageIBytes = append(pageIBytes, make([]byte, needIB)...)
+		needTotal := off + needIB
+		if cap(pageIBytes) < needTotal {
+			grown := make([]byte, needTotal, max(cap(pageIBytes)*2, needTotal))
+			copy(grown, pageIBytes)
+			pageIBytes = grown
+		} else {
+			pageIBytes = pageIBytes[:needTotal]
+		}
 		for ii, v := range b.indices {
 			binary.LittleEndian.PutUint32(pageIBytes[off+ii*4:off+ii*4+4], baseVert+v)
 		}

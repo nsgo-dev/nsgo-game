@@ -581,13 +581,20 @@ fn pbr_apply_depth_layer(clip: vec4<f32>, proj: mat4x4<f32>, layer: f32) -> vec4
 		return clip;
 	}
 	let clamped = clamp(layer, -16.0, 16.0);
+	var dir = -1.0;
 	var dz_dd = abs(proj[2][2]);
 	if (abs(proj[2][3]) > 0.5) {
 		dz_dd = abs(proj[3][2]) / max(clip.w * clip.w, 1e-6);
+		if (proj[3][2] > 0.0) {
+			dir = 1.0;
+		}
+	} else if (proj[2][2] > 0.0) {
+		dir = 1.0;
 	}
-	let step = min(4.0e-6, max(0.01 * dz_dd, 5.0e-7));
+	let min_step = select(5.0e-7, max(2.0e-6 * (clip.z / clip.w), 1.0e-9), dir > 0.0);
+	let step = min(4.0e-6, max(0.01 * dz_dd, min_step));
 	var out = clip;
-	out.z = clamp(clip.z - clamped * step * clip.w, 0.0, clip.w);
+	out.z = clamp(clip.z + dir * clamped * step * clip.w, 0.0, clip.w);
 	return out;
 }
 `
@@ -1645,6 +1652,8 @@ type LitPBRPipelineOptions struct {
 	LinearOutput bool
 	// SampleCount is the MSAA sample count of the render pass the pipeline draws into, such as an [HDRTarget] or [MSAATarget] created with SampleCount 4; it is resolved with [ClampSampleCount], so 0 and 1 draw single-sampled and 2 or more draw 4x on a device with [gpu.Features].MSAA4x (#3687).
 	SampleCount int
+	// ReversedZ selects [gpu.CompareGreater] depth comparison for reversed [1, 0] NDC depth buffers.
+	ReversedZ bool
 }
 
 // NewLitPBRPipelineWithOptions creates a lit PBR pipeline like [NewLitPBRPipeline], [NewLitPBRFogPipeline], [NewLitPBRIBLPipeline], [NewLitPBRShadowPipeline], [NewLitPBRSpotShadowPipeline], [NewLitPBRPointShadowPipeline] or [NewLitPBRCSMPipeline], with a configurable color format, with [LitPBRPipelineOptions].VertexColors linear vertex colors, with [LitPBRPipelineOptions].LinearOutput linear HDR output for an [HDRTarget], and with [LitPBRPipelineOptions].SkinLayout GPU skinning.
@@ -1735,11 +1744,15 @@ func NewLitPBRPipelineWithOptions(cx *core.Scope, dev *gpu.Device, camLayout, li
 	if colorFmt == gpu.FormatUndefined {
 		colorFmt = dev.SurfaceFormat()
 	}
-	return newLitPBRPipeline(cx, dev, label, src, layouts, vertexLayout, colorFmt, opts.DepthFormat, ClampSampleCount(dev, opts.SampleCount))
+	return newLitPBRPipelineWithReversedZ(cx, dev, label, src, layouts, vertexLayout, colorFmt, opts.DepthFormat, ClampSampleCount(dev, opts.SampleCount), opts.ReversedZ)
 }
 
 // newLitPBRPipeline compiles src and creates the back-face-culled triangle-list pipeline [NewLitPBRPipeline] and [NewLitPBRFogPipeline] share.
 func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat, sampleCount int) (*gpu.Pipeline, error) {
+	return newLitPBRPipelineWithReversedZ(cx, dev, label, src, layouts, vertexLayout, colorFormat, depthFormat, sampleCount, false)
+}
+
+func newLitPBRPipelineWithReversedZ(cx *core.Scope, dev *gpu.Device, label, src string, layouts []*gpu.BindGroupLayout, vertexLayout gpu.VertexBufferLayout, colorFormat, depthFormat gpu.TextureFormat, sampleCount int, reversedZ bool) (*gpu.Pipeline, error) {
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
 		return nil, err
@@ -1759,11 +1772,7 @@ func newLitPBRPipeline(cx *core.Scope, dev *gpu.Device, label, src string, layou
 		SampleCount: sampleCount,
 	}
 	if depthFormat != gpu.FormatUndefined {
-		desc.DepthStencil = &gpu.DepthStencilState{
-			Format:       depthFormat,
-			DepthWrite:   true,
-			DepthCompare: gpu.CompareLess,
-		}
+		desc.DepthStencil = DepthStencilState(depthFormat, true, reversedZ)
 	}
 	return dev.CreatePipeline(cx, desc)
 }

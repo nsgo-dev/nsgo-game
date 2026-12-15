@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -758,6 +759,8 @@ type SkyboxPipelineDesc struct {
 	SampleCount int
 	// ToneMap compiles [SkyboxToneMapWGSL] instead of [SkyboxWGSL], applying Reinhard tone mapping and gamma 2.2 encoding after [SkyboxUniform].Exposure so an HDR [GPUCubemap] can draw directly to an LDR surface alongside [MaterialWGSL] or [MaterialIBLWGSL]. Leave false when rendering into an [HDRTarget] resolved by [ToneMapPass] or when drawing an already display-encoded LDR cubemap.
 	ToneMap bool
+	// ReversedZ emits clip.z = 0.0 and uses [gpu.CompareGreaterEqual] for reversed [1, 0] depth buffers.
+	ReversedZ bool
 	// Retained opts the pipeline and uniform buffer into automatic recreation after a GPU device loss.
 	Retained bool
 }
@@ -787,6 +790,9 @@ func NewSkyboxPipeline(cx *core.Scope, dev *gpu.Device, desc SkyboxPipelineDesc)
 	src := SkyboxWGSL
 	if desc.ToneMap {
 		src = SkyboxToneMapWGSL
+	}
+	if desc.ReversedZ {
+		src = strings.Replace(src, "out.pos = vec4<f32>(ndc, 1.0, 1.0);", "out.pos = vec4<f32>(ndc, 0.0, 1.0);", 1)
 	}
 	mod, err := compileCachedWGSL(src)
 	if err != nil {
@@ -827,11 +833,7 @@ func NewSkyboxPipeline(cx *core.Scope, dev *gpu.Device, desc SkyboxPipelineDesc)
 		Retained:    desc.Retained,
 	}
 	if desc.DepthFormat != gpu.FormatUndefined {
-		pDesc.DepthStencil = &gpu.DepthStencilState{
-			Format:       desc.DepthFormat,
-			DepthWrite:   false,
-			DepthCompare: gpu.CompareLessEqual,
-		}
+		pDesc.DepthStencil = DepthStencilEqualState(desc.DepthFormat, false, desc.ReversedZ)
 	}
 	pipe, err := dev.CreatePipeline(cx, pDesc)
 	if err != nil {

@@ -454,6 +454,29 @@ func PerspectiveZO(fovY, aspect, near, far float32) Mat4 {
 	}
 }
 
+// PerspectiveReversedZO returns a right-handed perspective projection matrix for
+// zero-to-one reversed NDC depth [1, 0] (near -> 1, far -> 0) for WebGPU/Metal/Vulkan/D3D.
+// Pairing reversed-Z with a floating-point depth buffer (FormatDepth32Float) eliminates
+// medium- and far-range Z-fighting. If far is +Inf, an infinite far-plane matrix is returned.
+func PerspectiveReversedZO(fovY, aspect, near, far float32) Mat4 {
+	f := float32(1.0 / math.Tan(float64(fovY)*0.5))
+	if math.IsInf(float64(far), 1) {
+		return Mat4{
+			f / aspect, 0, 0, 0,
+			0, f, 0, 0,
+			0, 0, 0, -1,
+			0, 0, near, 0,
+		}
+	}
+	invFN := 1 / (far - near)
+	return Mat4{
+		f / aspect, 0, 0, 0,
+		0, f, 0, 0,
+		0, 0, near * invFN, -1,
+		0, 0, far * near * invFN, 0,
+	}
+}
+
 // PerspectiveNO returns a right-handed perspective projection matrix for
 // negative-one-to-one NDC depth [-1, 1] (OpenGL, WebGL).
 func PerspectiveNO(fovY, aspect, near, far float32) Mat4 {
@@ -491,6 +514,29 @@ func PerspectiveOffCenterZO(left, right, bottom, top, near, far float32) Mat4 {
 	}
 }
 
+// PerspectiveOffCenterReversedZO returns a right-handed off-center perspective
+// projection matrix for zero-to-one reversed NDC depth [1, 0] (near -> 1, far -> 0).
+// If far is +Inf, an infinite far-plane matrix is returned.
+func PerspectiveOffCenterReversedZO(left, right, bottom, top, near, far float32) Mat4 {
+	invRL := 1 / (right - left)
+	invTB := 1 / (top - bottom)
+	if math.IsInf(float64(far), 1) {
+		return Mat4{
+			2 * near * invRL, 0, 0, 0,
+			0, 2 * near * invTB, 0, 0,
+			(right + left) * invRL, (top + bottom) * invTB, 0, -1,
+			0, 0, near, 0,
+		}
+	}
+	invFN := 1 / (far - near)
+	return Mat4{
+		2 * near * invRL, 0, 0, 0,
+		0, 2 * near * invTB, 0, 0,
+		(right + left) * invRL, (top + bottom) * invTB, near * invFN, -1,
+		0, 0, far * near * invFN, 0,
+	}
+}
+
 // PerspectiveOffCenterNO returns a right-handed off-center perspective projection
 // matrix for negative-one-to-one NDC depth [-1, 1] (OpenGL, WebGL).
 func PerspectiveOffCenterNO(left, right, bottom, top, near, far float32) Mat4 {
@@ -525,6 +571,20 @@ func OrthoZO(left, right, bottom, top, near, far float32) Mat4 {
 		0, 2 * invTB, 0, 0,
 		0, 0, -invFN, 0,
 		-(right + left) * invRL, -(top + bottom) * invTB, -near * invFN, 1,
+	}
+}
+
+// OrthoReversedZO returns a right-handed orthographic projection matrix for
+// zero-to-one reversed NDC depth [1, 0] (near -> 1, far -> 0).
+func OrthoReversedZO(left, right, bottom, top, near, far float32) Mat4 {
+	invRL := 1 / (right - left)
+	invTB := 1 / (top - bottom)
+	invFN := 1 / (far - near)
+	return Mat4{
+		2 * invRL, 0, 0, 0,
+		0, 2 * invTB, 0, 0,
+		0, 0, invFN, 0,
+		-(right + left) * invRL, -(top + bottom) * invTB, far * invFN, 1,
 	}
 }
 

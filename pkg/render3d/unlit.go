@@ -899,13 +899,20 @@ fn unlit_apply_depth_layer(clip: vec4<f32>, proj: mat4x4<f32>, layer: f32) -> ve
 		return clip;
 	}
 	let clamped = clamp(layer, -16.0, 16.0);
+	var dir = -1.0;
 	var dz_dd = abs(proj[2][2]);
 	if (abs(proj[2][3]) > 0.5) {
 		dz_dd = abs(proj[3][2]) / max(clip.w * clip.w, 1e-6);
+		if (proj[3][2] > 0.0) {
+			dir = 1.0;
+		}
+	} else if (proj[2][2] > 0.0) {
+		dir = 1.0;
 	}
-	let step = min(4.0e-6, max(0.01 * dz_dd, 5.0e-7));
+	let min_step = select(5.0e-7, max(2.0e-6 * (clip.z / clip.w), 1.0e-9), dir > 0.0);
+	let step = min(4.0e-6, max(0.01 * dz_dd, min_step));
 	var out = clip;
-	out.z = clamp(clip.z - clamped * step * clip.w, 0.0, clip.w);
+	out.z = clamp(clip.z + dir * clamped * step * clip.w, 0.0, clip.w);
 	return out;
 }
 
@@ -983,8 +990,10 @@ type UnlitPipelineOptions struct {
 	ColorFormat gpu.TextureFormat
 	// DepthFormat enables depth testing (and depth writes for opaque/alpha-mask modes) when non-zero.
 	DepthFormat gpu.TextureFormat
-	// DepthCompare overrides the depth comparison function when DepthFormat is set; zero defaults to [gpu.CompareLess].
+	// DepthCompare overrides the depth comparison function when DepthFormat is set; zero defaults to [DepthCompare](opts.ReversedZ).
 	DepthCompare gpu.CompareFunc
+	// ReversedZ selects [gpu.CompareGreater] depth comparison when DepthCompare is zero.
+	ReversedZ bool
 	// AlphaMode selects blending and depth-write state: [AlphaOpaque] and [AlphaMask] write depth without color blending; [AlphaBlend] uses straight alpha blending ([gpu.BlendAlpha]) with depth writes disabled.
 	AlphaMode AlphaMode
 	// DoubleSided disables backface culling ([gpu.CullNone]); when false, back faces are culled ([gpu.CullBack], counter-clockwise front faces).
@@ -1055,7 +1064,7 @@ func NewUnlitPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *gpu
 	if opts.DepthFormat != gpu.FormatUndefined {
 		cmp := opts.DepthCompare
 		if cmp == 0 {
-			cmp = gpu.CompareLess
+			cmp = DepthCompare(opts.ReversedZ)
 		}
 		desc.DepthStencil = &gpu.DepthStencilState{
 			Format:       opts.DepthFormat,

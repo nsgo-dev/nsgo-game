@@ -698,6 +698,10 @@ func mapGLTFMaterialScalars(gm gltf.Material, index int) (Material, error) {
 	if v, err := gm.IOR(); err == nil && v >= 1 {
 		ior = v
 	}
+	depthLayer, err := gm.DepthLayer()
+	if err != nil {
+		return Material{}, fmt.Errorf("%w: glTF material %d: %w", ErrInvalidMaterial, index, err)
+	}
 	return Material{
 		BaseColorFactor:          [4]float32{gm.BaseColorFactor.X, gm.BaseColorFactor.Y, gm.BaseColorFactor.Z, gm.BaseColorFactor.W},
 		MetallicFactor:           gm.MetallicFactor,
@@ -710,6 +714,7 @@ func mapGLTFMaterialScalars(gm gltf.Material, index int) (Material, error) {
 		ClearcoatNormalScale:     ccNormScale,
 		TransmissionFactor:       trFactor,
 		IOR:                      ior,
+		DepthLayer:               depthLayer,
 		AlphaMode:                alphaMode,
 		AlphaCutoff:              gm.AlphaCutoff,
 		DoubleSided:              gm.DoubleSided,
