@@ -143,3 +143,129 @@ func TestOcclusionBufferReversedZ(t *testing.T) {
 		t.Fatal("expected AABB in front of wall to be visible in reversed-Z")
 	}
 }
+
+func TestReversedZCameraScreenRayAndFrustum(t *testing.T) {
+	cases := []struct {
+		name string
+		proj scene3d.Projection
+		inf  bool
+	}{
+		{"perspective_finite", scene3d.PerspectiveReversedProjection(math3d.DegToRad(60), 16.0/9.0, 0.5, 1000.0), false},
+		{"perspective_infinite", scene3d.PerspectiveReversedProjection(math3d.DegToRad(60), 16.0/9.0, 0.5, float32(math.Inf(1))), true},
+		{"orthographic", scene3d.OrthographicReversedProjection(10.0, 16.0/9.0, 0.5, 100.0), false},
+	}
+	const viewW, viewH = float32(1280), float32(720)
+	target := math3d.Vec3{X: 1.5, Y: -0.8, Z: -12}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cam := &scene3d.Camera{
+				Pos:        math3d.Vec3{X: 0, Y: 0, Z: 0},
+				Rot:        math3d.QuatIdentity(),
+				Projection: tc.proj,
+			}
+			scr, depth, vis := cam.WorldToScreen(target, viewW, viewH)
+			if !vis || depth <= 0 || depth >= 1 {
+				t.Fatalf("WorldToScreen(%v) = (%v, depth=%v, vis=%v), want visible in (0, 1)", target, scr, depth, vis)
+			}
+			ray := cam.ScreenRay(scr.X, scr.Y, viewW, viewH)
+			if !ray.Origin.IsFinite() || !ray.Dir.IsFinite() {
+				t.Fatalf("ScreenRay returned non-finite ray: %+v", ray)
+			}
+			if ray.Dir.Dot(cam.Forward()) <= 0.5 {
+				t.Fatalf("ScreenRay points away from camera forward: dir=%v fwd=%v", ray.Dir, cam.Forward())
+			}
+			// Origin must sit on the near plane (distance ~0.5 from camera), not the far plane.
+			if math.Abs(float64(-ray.Origin.Z-0.5)) > 0.1 {
+				t.Fatalf("ScreenRay origin Z = %v, want near plane -0.5", ray.Origin.Z)
+			}
+			tHit := target.Sub(ray.Origin).Dot(ray.Dir)
+			if tHit <= 0 {
+				t.Fatalf("expected target in front of ScreenRay origin, got t=%v", tHit)
+			}
+			closest := ray.At(tHit)
+			if d := closest.Dist(target); d > 1e-3 {
+				t.Fatalf("ScreenRay round-trip error = %v (closest=%v target=%v)", d, closest, target)
+			}
+
+			// Camera.Frustum() must keep FrustumNear at near plane and FrustumFar at far plane.
+			fr := cam.Frustum()
+			if !fr.ContainsPoint(target) {
+				t.Fatalf("Frustum does not contain visible target %v", target)
+			}
+			if fr.Planes[math3d.FrustumNear].SignedDist(math3d.Vec3{Z: -0.1}) >= 0 {
+				t.Fatalf("FrustumNear failed to reject point in front of near plane: %+v", fr.Planes[math3d.FrustumNear])
+			}
+			if !tc.inf && fr.Planes[math3d.FrustumFar].SignedDist(math3d.Vec3{Z: -2000}) >= 0 {
+				t.Fatalf("FrustumFar failed to reject point beyond far plane: %+v", fr.Planes[math3d.FrustumFar])
+			}
+		})
+	}
+}
+
+func TestReversedZFitCascades(t *testing.T) {
+	lightDir := math3d.Vec3{X: 0.3, Y: -1, Z: -0.4}.Norm()
+	cfg := DefaultCSMConfig()
+	cfg.CascadeCount = 3
+	cfg.MaxShadowDistance = 120
+
+	fwdCam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 2, Y: 5, Z: 10}, math3d.DegToRad(60), 16.0/9.0, 0.5, 500)
+	fwdCam.LookAt(math3d.Vec3{X: 2, Y: 1, Z: -10}, math3d.Vec3Up())
+
+	revCam := *fwdCam
+	revCam.Projection.ReversedZ = true
+
+	infCam := *fwdCam
+	infCam.Projection.ReversedZ = true
+	infCam.Projection.Far = float32(math.Inf(1))
+
+	fwdFrame := FitCascadesFromCamera(fwdCam, lightDir, cfg)
+	revFrame := FitCascadesFromCamera(&revCam, lightDir, cfg)
+	infFrame := FitCascadesFromCamera(&infCam, lightDir, cfg)
+
+	for _, pair := range []struct {
+		name  string
+		frame CSMFrame
+	}{
+		{"reversed_finite", revFrame},
+		{"reversed_infinite", infFrame},
+	} {
+		for i := range cfg.CascadeCount {
+			fc := fwdFrame.Cascades[i]
+			rc := pair.frame.Cascades[i]
+			if math.Abs(float64(fc.TexelSize-rc.TexelSize)) > 1e-2 {
+				t.Fatalf("%s cascade %d TexelSize = %v, want ~%v", pair.name, i, rc.TexelSize, fc.TexelSize)
+			}
+			if fc.Center.Dist(rc.Center) > 1e-2 || math.Abs(float64(fc.Radius-rc.Radius)) > 1e-2 {
+				t.Fatalf("%s cascade %d sphere = (%v, r=%v), want ~(%v, r=%v)", pair.name, i, rc.Center, rc.Radius, fc.Center, fc.Radius)
+			}
+			for m := range 16 {
+				if !finite(rc.LightViewProj[m]) {
+					t.Fatalf("%s cascade %d LightViewProj[%d] is non-finite", pair.name, i, m)
+				}
+				if math.Abs(float64(fc.LightViewProj[m]-rc.LightViewProj[m])) > 1e-2 {
+					t.Fatalf("%s cascade %d LightViewProj[%d] = %v, want ~%v", pair.name, i, m, rc.LightViewProj[m], fc.LightViewProj[m])
+				}
+			}
+		}
+	}
+}
+
+func TestReversedZDepthHelpersAndFogVolumeWGSLCompile(t *testing.T) {
+	if _, err := compileCachedWGSL(DepthHelpersWGSL + `
+@vertex fn vs_main() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+@fragment fn fs_main() -> @location(0) vec4<f32> {
+	let p = mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, -1.0), vec4<f32>(0.0, 0.0, 0.25, 0.0));
+	let z = linear_view_depth(0.00005, p);
+	let s = select(0.0, 1.0, is_sky_depth(0.0, p) && !is_sky_depth(0.00005, p) && depth_occludes(0.00004, 0.00005, p));
+	return vec4<f32>(z, far_plane_ndc_z(p), s, 1.0);
+}
+`); err != nil {
+		t.Fatalf("DepthHelpersWGSL failed to compile: %v", err)
+	}
+	if _, err := compileCachedWGSL(FogVolumeWGSL); err != nil {
+		t.Fatalf("FogVolumeWGSL failed to compile: %v", err)
+	}
+	if _, err := compileCachedWGSL(FogVolumeDensityWGSL); err != nil {
+		t.Fatalf("FogVolumeDensityWGSL failed to compile: %v", err)
+	}
+}

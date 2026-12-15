@@ -297,7 +297,13 @@ func FitCascades(camView, camProj math3d.Mat4, near, far float32, lightDir math3
 	if !finite(near) || near <= 0 {
 		near = 0.1
 	}
-	if !finite(far) || far <= near {
+	if math.IsInf(float64(far), 1) {
+		if nCfg.MaxShadowDistance > near {
+			far = nCfg.MaxShadowDistance
+		} else {
+			far = near + 100
+		}
+	} else if !finite(far) || far <= near {
 		far = near + 100
 	}
 	if !rayOK {
@@ -327,11 +333,15 @@ func FitCascades(camView, camProj math3d.Mat4, near, far float32, lightDir math3
 	}
 	computeCSMSplitsInto(frame.Splits[:count+1], near, shadowFar, count, nCfg.SplitLambda)
 
-	// Unproject the 8 corners of the full camera frustum (NDC z=0 near, z=1 far). For any perspective or orthographic frustum, every ray from a near corner to its matching far corner varies linearly with view-space distance d.
+	// Unproject the 8 corners of the camera frustum at two NDC depth planes (0 and 1 for forward-Z;
+	// 1 and 0 for finite reversed-Z; 1 and 0.5 for infinite-far reversed-Z). For any perspective or
+	// orthographic frustum, every ray from a near corner to its matching far corner varies linearly
+	// with view-space distance d.
 	invVP, ok := camProj.Mul(camView).Inverse()
 	if !ok {
 		invVP = math3d.Mat4Identity()
 	}
+	nearNDC, farNDC := projectionSampleNDCZ(camProj)
 	ndcXY := [4][2]float32{
 		{-1, -1},
 		{1, -1},
@@ -340,8 +350,8 @@ func FitCascades(camView, camProj math3d.Mat4, near, far float32, lightDir math3
 	}
 	var fullNear, fullFar [4]math3d.Vec3
 	for k := range 4 {
-		fullNear[k] = invVP.TransformPoint(math3d.Vec3{X: ndcXY[k][0], Y: ndcXY[k][1], Z: 0})
-		fullFar[k] = invVP.TransformPoint(math3d.Vec3{X: ndcXY[k][0], Y: ndcXY[k][1], Z: 1})
+		fullNear[k] = invVP.TransformPoint(math3d.Vec3{X: ndcXY[k][0], Y: ndcXY[k][1], Z: nearNDC})
+		fullFar[k] = invVP.TransformPoint(math3d.Vec3{X: ndcXY[k][0], Y: ndcXY[k][1], Z: farNDC})
 	}
 
 	// Build a world-anchored light view basis depending only on lightDir so the texel grid remains stable across camera translations and rotations.
@@ -508,14 +518,34 @@ func cameraDepthRange(p scene3d.Projection) (near, far float32) {
 	return near, far
 }
 
-// projectionDepthRange returns the positive-forward view-space distances of proj's near (NDC z = 0) and far (NDC z = 1) planes along the view axis, and false when proj is singular or the planes are not finite and ordered.
+// projectionSampleNDCZ returns two ordered NDC Z coordinates (nearNDC, farNDC) for proj:
+// (0, 1) for forward [0, 1] projections, (1, 0) for finite reversed [1, 0] projections, and
+// (1, 0.5) for infinite-far reversed perspective projections so unprojection avoids w = 0.
+func projectionSampleNDCZ(proj math3d.Mat4) (nearNDC, farNDC float32) {
+	if proj[11] == 0 && proj[15] == 1 {
+		if proj[10] > 0 {
+			return 1, 0
+		}
+		return 0, 1
+	}
+	if proj[14] > 0 {
+		if proj[10] <= 1e-7 {
+			return 1, 0.5
+		}
+		return 1, 0
+	}
+	return 0, 1
+}
+
+// projectionDepthRange returns the positive-forward view-space distances of proj's near and far sample planes along the view axis, and false when proj is singular or the planes are not finite and ordered.
 func projectionDepthRange(proj math3d.Mat4) (near, far float32, ok bool) {
 	inv, ok := proj.Inverse()
 	if !ok {
 		return 0, 0, false
 	}
-	n := inv.TransformPoint(math3d.Vec3{})
-	f := inv.TransformPoint(math3d.Vec3{Z: 1})
+	nearNDC, farNDC := projectionSampleNDCZ(proj)
+	n := inv.TransformPoint(math3d.Vec3{Z: nearNDC})
+	f := inv.TransformPoint(math3d.Vec3{Z: farNDC})
 	near, far = -n.Z, -f.Z
 	if !finite(near) || !finite(far) || far <= near {
 		return 0, 0, false

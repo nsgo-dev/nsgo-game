@@ -466,7 +466,11 @@ func (c *Camera) FullViewProj() math3d.Mat4 {
 
 // Frustum extracts the camera's 6-plane view frustum in world space.
 func (c *Camera) Frustum() math3d.Frustum {
-	return math3d.FrustumFromMat4(c.ViewProj())
+	f := math3d.FrustumFromMat4(c.ViewProj())
+	if c.Projection.ReversedZ {
+		f.Planes[math3d.FrustumNear], f.Planes[math3d.FrustumFar] = f.Planes[math3d.FrustumFar], f.Planes[math3d.FrustumNear]
+	}
+	return f
 }
 
 // ScreenRay unprojects pixel coordinates (screenX, screenY) in a viewport of
@@ -487,8 +491,14 @@ func (c *Camera) ScreenRay(screenX, screenY, viewW, viewH float32) math3d.Ray {
 	}
 	ndcX := (2*screenX)/viewW - 1
 	ndcY := 1 - (2*screenY)/viewH
-	nearPt := invVP.TransformPoint(math3d.Vec3{X: ndcX, Y: ndcY, Z: 0})
-	farPt := invVP.TransformPoint(math3d.Vec3{X: ndcX, Y: ndcY, Z: 1})
+	nearZ, farZ := float32(0), float32(1)
+	if c.Projection.ReversedZ {
+		// Reversed-Z maps near -> 1 and far -> 0; sample Z = 0.5 as the second ray point
+		// so infinite-far reversed projections avoid w = 0 at Z = 0.
+		nearZ, farZ = 1, 0.5
+	}
+	nearPt := invVP.TransformPoint(math3d.Vec3{X: ndcX, Y: ndcY, Z: nearZ})
+	farPt := invVP.TransformPoint(math3d.Vec3{X: ndcX, Y: ndcY, Z: farZ})
 	dir := farPt.Sub(nearPt).Norm()
 	return math3d.Ray{Origin: nearPt, Dir: dir}
 }

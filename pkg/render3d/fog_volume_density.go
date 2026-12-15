@@ -496,7 +496,11 @@ struct FogVolVertexOut {
 fn vs_fog_volume_density(in: FogVolVertexIn) -> FogVolVertexOut {
 	var out: FogVolVertexOut;
 	var clip = fv_scene.view_proj * (fvd.model * vec4<f32>(in.pos, 1.0));
-	if (clip.w > 0.0 && clip.z > clip.w * 0.9999) {
+	if (fv_scene.dir_color.w > 0.5) {
+		if (clip.w > 0.0 && clip.z < clip.w * 0.0001) {
+			clip.z = clip.w * 0.0001;
+		}
+	} else if (clip.w > 0.0 && clip.z > clip.w * 0.9999) {
 		clip.z = clip.w * 0.9999;
 	}
 	out.clip = clip;
@@ -621,8 +625,9 @@ fn fvd_eval_volume(clip_xy: vec2<f32>) -> vec4<f32> {
 	}
 	let uv = clip_xy * fv_scene.viewport_inv.xy;
 	let ndc_xy = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-	let p_near_h = fv_scene.inv_view_proj * vec4<f32>(ndc_xy, 0.0, 1.0);
-	let p_far_h = fv_scene.inv_view_proj * vec4<f32>(ndc_xy, 1.0, 1.0);
+	let is_rev = fv_scene.dir_color.w > 0.5;
+	let p_near_h = fv_scene.inv_view_proj * vec4<f32>(ndc_xy, select(0.0, 1.0, is_rev), 1.0);
+	let p_far_h = fv_scene.inv_view_proj * vec4<f32>(ndc_xy, select(1.0, 0.5, is_rev), 1.0);
 	if (abs(p_near_h.w) < 1e-8 || abs(p_far_h.w) < 1e-8) {
 		return vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	}
@@ -638,7 +643,7 @@ fn fvd_eval_volume(clip_xy: vec2<f32>) -> vec4<f32> {
 	var t_scene: f32 = 1e30;
 	if (fv_depth_mode.flags.x > 0.5) {
 		let d_sample = textureSampleLevel(fv_depth_tex, fv_depth_samp, uv, 0);
-		if (d_sample < 0.99999) {
+		if (select(d_sample < 0.99999, d_sample > 1e-7, is_rev)) {
 			let p_scene_h = fv_scene.inv_view_proj * vec4<f32>(ndc_xy, d_sample, 1.0);
 			if (abs(p_scene_h.w) >= 1e-8) {
 				let p_scene = p_scene_h.xyz / p_scene_h.w;

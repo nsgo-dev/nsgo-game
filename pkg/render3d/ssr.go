@@ -87,7 +87,7 @@ fn fs_ssr(in: PostVertexOut) -> @location(0) vec4<f32> {
 	}
 	let is_rev = u.params3.z > 0.5;
 	let dC = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
-	if (select(dC >= 0.9999, dC <= 0.0001, is_rev)) {
+	if (select(dC >= 0.9999, dC <= 1e-7, is_rev)) {
 		return miss;
 	}
 
@@ -187,7 +187,7 @@ fn fs_ssr(in: PostVertexOut) -> @location(0) vec4<f32> {
 			break;
 		}
 		let sd = textureSampleLevel(depth_tex, depth_samp, suv, 0);
-		if (select(sd < 0.9999, sd > 0.0001, is_rev)) {
+		if (select(sd < 0.9999, sd > 1e-7, is_rev)) {
 			let scene_pos = ssr_view_pos(suv, sd);
 			let diff = scene_pos.z - spos.z;
 			let bracket_tol = max(depth_tol * 2.0, step_len * 1.75);
@@ -215,7 +215,7 @@ fn fs_ssr(in: PostVertexOut) -> @location(0) vec4<f32> {
 						continue;
 					}
 					let md = textureSampleLevel(depth_tex, depth_samp, muv, 0);
-					if (select(md < 0.9999, md > 0.0001, is_rev)) {
+					if (select(md < 0.9999, md > 1e-7, is_rev)) {
 						let mscene = ssr_view_pos(muv, md);
 						let mdiff = mscene.z - mpos.z;
 						if (mdiff >= 0.0) {

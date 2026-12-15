@@ -152,14 +152,18 @@ struct SSAOUniform {
 fn ssao_view_pos(uv: vec2<f32>, d: f32) -> vec3<f32> {
 	let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
 	let vh = u.inv_proj * ndc;
-	return vh.xyz / vh.w;
+	var w = vh.w;
+	if (abs(w) < 1e-6) {
+		w = 1.0;
+	}
+	return vh.xyz / w;
 }
 
 @fragment
 fn fs_ssao(in: PostVertexOut) -> @location(0) vec4<f32> {
 	let is_rev = u.screen.w > 0.5;
 	let dC = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
-	if (select(dC >= 0.9999, dC <= 0.0001, is_rev)) {
+	if (select(dC >= 0.9999, dC <= 1e-7, is_rev)) {
 		return vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	}
 	let intensity = u.params.z;
@@ -237,7 +241,7 @@ fn fs_ssao(in: PostVertexOut) -> @location(0) vec4<f32> {
 			continue;
 		}
 		let occ_d = textureSampleLevel(depth_tex, depth_samp, suv, 0);
-		if (select(occ_d >= 0.9999, occ_d <= 0.0001, is_rev)) {
+		if (select(occ_d >= 0.9999, occ_d <= 1e-7, is_rev)) {
 			continue;
 		}
 		let occ_pos = ssao_view_pos(suv, occ_d);
@@ -271,7 +275,11 @@ struct SSAOBlurUniform {
 fn blur_view_z(uv: vec2<f32>, d: f32) -> f32 {
 	let ndc = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
 	let vh = u.inv_proj * ndc;
-	return vh.z / vh.w;
+	var w = vh.w;
+	if (abs(w) < 1e-6) {
+		w = 1.0;
+	}
+	return vh.z / w;
 }
 
 @fragment
@@ -283,7 +291,7 @@ fn fs_ssao_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 	}
 	let is_rev = (u.inv_proj[2][3] > 0.0) || (u.inv_proj[2][3] == 0.0 && u.inv_proj[2][2] > 0.0);
 	let center_d = textureSampleLevel(depth_tex, samp, in.uv, 0);
-	if (select(center_d >= 0.9999, center_d <= 0.0001, is_rev)) {
+	if (select(center_d >= 0.9999, center_d <= 1e-7, is_rev)) {
 		return vec4<f32>(1.0, 1.0, 1.0, 1.0);
 	}
 	let center_z = blur_view_z(in.uv, center_d);
@@ -296,7 +304,7 @@ fn fs_ssao_blur(in: PostVertexOut) -> @location(0) vec4<f32> {
 		for (var dx: i32 = -r; dx <= r; dx = dx + 1) {
 			let suv = clamp(in.uv + vec2<f32>(f32(dx) * u.params.x, f32(dy) * u.params.y), vec2<f32>(0.0), vec2<f32>(1.0));
 			let sd = textureSampleLevel(depth_tex, samp, suv, 0);
-			if (select(sd >= 0.9999, sd <= 0.0001, is_rev)) {
+			if (select(sd >= 0.9999, sd <= 1e-7, is_rev)) {
 				continue;
 			}
 			let sz = blur_view_z(suv, sd);
@@ -343,17 +351,16 @@ struct DoFCoCUniform {
 @fragment
 fn fs_dof_coc(in: PostVertexOut) -> @location(0) vec4<f32> {
 	let scene = textureSampleLevel(scene_tex, color_samp, in.uv, 0.0);
-	var d = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
-	if (u.flags.y > 0.5) {
-		d = 1.0 - d;
-	}
+	let d = textureSampleLevel(depth_tex, depth_samp, in.uv, 0);
+	let is_rev = u.flags.y > 0.5;
 	let near = u.params.z;
 	let far = u.params.w;
 	var lin_d: f32 = far;
 	if (u.flags.x > 0.5) {
-		lin_d = near + d * (far - near);
+		lin_d = select(near + d * (far - near), far - d * (far - near), is_rev);
 	} else {
-		lin_d = (near * far) / max(far - d * (far - near), 0.0001);
+		let denom = select(far - d * (far - near), near + d * (far - near), is_rev);
+		lin_d = (near * far) / max(denom, 0.0001);
 	}
 	let signed_coc = clamp((lin_d - u.params.x) / max(u.params.y, 0.0001), -1.0, 1.0);
 	let enc_coc = signed_coc * 0.5 + 0.5;

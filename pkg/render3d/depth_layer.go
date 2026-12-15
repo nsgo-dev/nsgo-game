@@ -84,11 +84,11 @@ fn far_plane_ndc_z(proj: mat4x4<f32>) -> f32 {
 }
 
 fn is_sky_depth(d: f32, proj: mat4x4<f32>) -> bool {
-	return select(d >= 0.9999, d <= 0.0001, is_reversed_z_proj(proj));
+	return select(d >= 0.9999, d <= 1e-7, is_reversed_z_proj(proj));
 }
 
 fn depth_occludes(ray_ndc_z: f32, scene_d: f32, proj: mat4x4<f32>) -> bool {
-	return select(scene_d < 0.9999 && ray_ndc_z >= scene_d, scene_d > 0.0001 && ray_ndc_z <= scene_d, is_reversed_z_proj(proj));
+	return select(scene_d < 0.9999 && ray_ndc_z >= scene_d, scene_d > 1e-7 && ray_ndc_z <= scene_d, is_reversed_z_proj(proj));
 }
 
 fn linear_view_depth(d: f32, proj: mat4x4<f32>) -> f32 {

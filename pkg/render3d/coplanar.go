@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // CoplanarResolveOptions configures [ResolveStaticCoplanarConflicts] and automatic Z-fighting
@@ -78,7 +79,7 @@ func makeMetricBucketKey(m math3d.Mat4) metricBucketKey {
 	c1 := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
 	c2 := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
 	l0, l1, l2 := c0.Len(), c1.Len(), c2.Len()
-	if l0 < 1e-8 || l1 < 1e-8 || l2 < 1e-8 {
+	if !finite(l0) || !finite(l1) || !finite(l2) || l0 < 1e-8 || l1 < 1e-8 || l2 < 1e-8 {
 		return metricBucketKey{degen: true}
 	}
 	qL := func(l float32) int16 {
@@ -196,7 +197,13 @@ func IsClosedOutwardMesh(m Mesh) bool {
 		return false
 	}
 	minP, maxP := m.Positions[0], m.Positions[0]
+	if !finiteVec3(minP) {
+		return false
+	}
 	for _, p := range m.Positions[1:] {
+		if !finiteVec3(p) {
+			return false
+		}
 		if p.X < minP.X {
 			minP.X = p.X
 		}
@@ -314,7 +321,7 @@ func IsClosedOutwardMesh(m Mesh) bool {
 				}
 			}
 		}
-		if compFaces < 4 || vol6 <= minVol6 {
+		if compFaces < 4 || !(vol6 > minVol6) {
 			return false
 		}
 	}
@@ -500,7 +507,13 @@ func smallMeshHasLocalCoplanarOverlap(m Mesh) bool {
 		return false
 	}
 	minP, maxP := m.Positions[0], m.Positions[0]
+	if !finiteVec3(minP) {
+		return false
+	}
 	for _, p := range m.Positions[1:] {
+		if !finiteVec3(p) {
+			return false
+		}
 		if p.X < minP.X {
 			minP.X = p.X
 		}
@@ -1407,6 +1420,26 @@ func resolveIntraMeshCoplanar(m Mesh, world math3d.Mat4, opts CoplanarResolveOpt
 			newUV = make([]math3d.Vec2, len(m.UVs), len(m.UVs)+extraVerts)
 			copy(newUV, m.UVs)
 		}
+		var newColors []core.Color
+		if len(m.Colors) == len(m.Positions) {
+			newColors = make([]core.Color, len(m.Colors), len(m.Colors)+extraVerts)
+			copy(newColors, m.Colors)
+		}
+		var newLinearColors []math3d.Vec4
+		if len(m.LinearColors) == len(m.Positions) {
+			newLinearColors = make([]math3d.Vec4, len(m.LinearColors), len(m.LinearColors)+extraVerts)
+			copy(newLinearColors, m.LinearColors)
+		}
+		var newTangents []math3d.Vec4
+		if len(m.Tangents) == len(m.Positions) {
+			newTangents = make([]math3d.Vec4, len(m.Tangents), len(m.Tangents)+extraVerts)
+			copy(newTangents, m.Tangents)
+		}
+		var newUV2 []math3d.Vec2
+		if len(m.UV2s) == len(m.Positions) {
+			newUV2 = make([]math3d.Vec2, len(m.UV2s), len(m.UV2s)+extraVerts)
+			copy(newUV2, m.UV2s)
+		}
 		for vi, st := range vState {
 			if st == 1 && vOff[vi] != zeroOff {
 				newPos[vi] = newPos[vi].Add(vOff[vi])
@@ -1435,6 +1468,18 @@ func resolveIntraMeshCoplanar(m Mesh, world math3d.Mat4, opts CoplanarResolveOpt
 					if newUV != nil {
 						newUV = append(newUV, m.UVs[ci])
 					}
+					if newColors != nil {
+						newColors = append(newColors, m.Colors[ci])
+					}
+					if newLinearColors != nil {
+						newLinearColors = append(newLinearColors, m.LinearColors[ci])
+					}
+					if newTangents != nil {
+						newTangents = append(newTangents, m.Tangents[ci])
+					}
+					if newUV2 != nil {
+						newUV2 = append(newUV2, m.UV2s[ci])
+					}
 					corners[k] = nv
 				}
 			}
@@ -1449,10 +1494,14 @@ func resolveIntraMeshCoplanar(m Mesh, world math3d.Mat4, opts CoplanarResolveOpt
 			bounds = bounds.ExpandPoint(p)
 		}
 		return Mesh{
-			Positions: newPos,
-			Normals:   newNrm,
-			UVs:       newUV,
-			Indices:   newIdx,
+			Positions:    newPos,
+			Normals:      newNrm,
+			UVs:          newUV,
+			Indices:      newIdx,
+			Colors:       newColors,
+			LinearColors: newLinearColors,
+			Tangents:     newTangents,
+			UV2s:         newUV2,
 		}, bounds, true, true
 	}
 
@@ -1465,6 +1514,22 @@ func resolveIntraMeshCoplanar(m Mesh, world math3d.Mat4, opts CoplanarResolveOpt
 	var newUV []math3d.Vec2
 	if len(m.UVs) == len(m.Positions) {
 		newUV = make([]math3d.Vec2, 0, triCount*3)
+	}
+	var newColors []core.Color
+	if len(m.Colors) == len(m.Positions) {
+		newColors = make([]core.Color, 0, triCount*3)
+	}
+	var newLinearColors []math3d.Vec4
+	if len(m.LinearColors) == len(m.Positions) {
+		newLinearColors = make([]math3d.Vec4, 0, triCount*3)
+	}
+	var newTangents []math3d.Vec4
+	if len(m.Tangents) == len(m.Positions) {
+		newTangents = make([]math3d.Vec4, 0, triCount*3)
+	}
+	var newUV2 []math3d.Vec2
+	if len(m.UV2s) == len(m.Positions) {
+		newUV2 = make([]math3d.Vec2, 0, triCount*3)
 	}
 	bounds := math3d.AABB{
 		Min: math3d.Vec3{X: math.MaxFloat32, Y: math.MaxFloat32, Z: math.MaxFloat32},
@@ -1506,13 +1571,29 @@ func resolveIntraMeshCoplanar(m Mesh, world math3d.Mat4, opts CoplanarResolveOpt
 			if newUV != nil {
 				newUV = append(newUV, m.UVs[ci])
 			}
+			if newColors != nil {
+				newColors = append(newColors, m.Colors[ci])
+			}
+			if newLinearColors != nil {
+				newLinearColors = append(newLinearColors, m.LinearColors[ci])
+			}
+			if newTangents != nil {
+				newTangents = append(newTangents, m.Tangents[ci])
+			}
+			if newUV2 != nil {
+				newUV2 = append(newUV2, m.UV2s[ci])
+			}
 		}
 	}
 
 	return Mesh{
-		Positions: newPos,
-		Normals:   newNrm,
-		UVs:       newUV,
+		Positions:    newPos,
+		Normals:      newNrm,
+		UVs:          newUV,
+		Colors:       newColors,
+		LinearColors: newLinearColors,
+		Tangents:     newTangents,
+		UV2s:         newUV2,
 	}, bounds, false, true
 }
 
@@ -2719,25 +2800,37 @@ func inferCrossMaterialDepthLayers(sources []StaticBatchSource, slots []StaticPa
 		return
 	}
 
-	// Strict total order for substrate -> overlay orientation (guarantees an acyclic DAG):
-	//  1. Non-cutout substrate before AlphaMask cutout overlay (unless cutout dominates > 4x area)
-	//  2. Larger total world surface area before smaller surface area
+	// Strict total order over per-slot scalar keys for substrate -> overlay orientation
+	// (lexicographic order on per-slot tuples guarantees an acyclic DAG with zero cycles):
+	//  1. Larger effective world surface area (AlphaMask weighted 0.25x so cutouts layer over up to 4x substrates)
+	//  2. Non-cutout substrate before AlphaMask cutout overlay on equal effective area
 	//  3. Larger total world AABB volume before smaller volume
 	//  4. Lower material slot index before higher index
+	quantLogKey := func(v float64) int64 {
+		if !(v > 0) || math.IsInf(v, 0) || math.IsNaN(v) {
+			return math.MinInt64
+		}
+		return int64(math.Round(math.Log2(v) * 1024.0))
+	}
+	slotAreaKey := make([]int64, numSlots)
+	slotVolKey := make([]int64, numSlots)
+	for s := range numSlots {
+		effArea := slotArea[s]
+		if slotAlphaMask[s] {
+			effArea *= 0.25
+		}
+		slotAreaKey[s] = quantLogKey(effArea)
+		slotVolKey[s] = quantLogKey(slotVol[s])
+	}
 	substrateBefore := func(a, b uint16) bool {
+		if slotAreaKey[a] != slotAreaKey[b] {
+			return slotAreaKey[a] > slotAreaKey[b]
+		}
 		if slotAlphaMask[a] != slotAlphaMask[b] {
-			if slotAlphaMask[b] && slotArea[b] <= slotArea[a]*4.0 {
-				return true
-			}
-			if slotAlphaMask[a] && slotArea[a] <= slotArea[b]*4.0 {
-				return false
-			}
+			return !slotAlphaMask[a]
 		}
-		if math.Abs(slotArea[a]-slotArea[b]) > 1e-3*max(slotArea[a], slotArea[b]) {
-			return slotArea[a] > slotArea[b]
-		}
-		if math.Abs(slotVol[a]-slotVol[b]) > 1e-3*max(slotVol[a], slotVol[b]) {
-			return slotVol[a] > slotVol[b]
+		if slotVolKey[a] != slotVolKey[b] {
+			return slotVolKey[a] > slotVolKey[b]
 		}
 		return a < b
 	}
