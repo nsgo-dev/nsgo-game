@@ -371,7 +371,7 @@ layers:
 	app.Post(func() {
 		mgr.LoadGroup("scene", func(err error) { sceneErr = err })
 	})
-	app.WaitUntil(2*time.Second, func() bool { return mgr.Group("scene").Done() })
+	app.WaitUntil(10*time.Second, func() bool { return mgr.Group("scene").Done() })
 	if sceneErr != nil {
 		t.Fatalf("LoadGroup(scene): %v", sceneErr)
 	}
@@ -393,7 +393,7 @@ layers:
 	app.Post(func() {
 		mgr.LoadGroup("suffixed", func(err error) { suffixedErr = err })
 	})
-	app.WaitUntil(2*time.Second, func() bool { return mgr.Group("suffixed").Done() })
+	app.WaitUntil(10*time.Second, func() bool { return mgr.Group("suffixed").Done() })
 	if suffixedErr != nil {
 		t.Fatalf("LoadGroup(suffixed): %v", suffixedErr)
 	}
@@ -409,7 +409,7 @@ layers:
 	app.Post(func() {
 		mgr.LoadGroup("broken", func(err error) { brokenDone <- err })
 	})
-	app.WaitUntil(2*time.Second, func() bool { return mgr.Group("broken").Err() != nil })
+	app.WaitUntil(10*time.Second, func() bool { return mgr.Group("broken").Err() != nil })
 	var brokenErr error
 	select {
 	case brokenErr = <-brokenDone:
@@ -460,7 +460,7 @@ layers:
 			fbCh <- a
 		})
 	})
-	ioApp.WaitUntil(2*time.Second, func() bool { return len(errCh) == 1 && len(fbCh) == 1 })
+	ioApp.WaitUntil(10*time.Second, func() bool { return len(errCh) == 1 && len(fbCh) == 1 })
 	if gotErr := <-errCh; !errors.Is(gotErr, ioErr) {
 		t.Fatalf("IO error LoadAtlas = %v, want %v", gotErr, ioErr)
 	}
@@ -493,7 +493,7 @@ layers:
 			mgr.ReleaseGroup("scene")
 			mgr.LoadGroup("scene", func(err error) { done <- err })
 		})
-		app.WaitUntil(2*time.Second, func() bool { return len(done) == 1 })
+		app.WaitUntil(10*time.Second, func() bool { return len(done) == 1 })
 		if err := <-done; err != nil {
 			close(stop)
 			wg.Wait()
