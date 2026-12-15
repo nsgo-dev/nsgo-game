@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,19 +161,20 @@ func TestKilnBuiltInExamplesAssetsAndLoading(t *testing.T) {
 	}
 
 	// Verify continuous orbit drag & wheel zoom do not fire global UI notifications after mode switch.
-	notifies := 0
-	unsub := l.Subscribe(func() { notifies++ })
+	// The launcher notifies from its loading goroutines too (OpenKilnExampleAsync below), so the count is atomic.
+	var notifies atomic.Int32
+	unsub := l.Subscribe(func() { notifies.Add(1) })
 	defer unsub()
 	l.OrbitKilnDrag(12, -4) // transitions camera "scene" -> "orbit" (1 notify)
-	if notifies != 1 {
-		t.Fatalf("expected 1 global notify on initial orbit mode transition, got %d", notifies)
+	if n := notifies.Load(); n != 1 {
+		t.Fatalf("expected 1 global notify on initial orbit mode transition, got %d", n)
 	}
 	l.OrbitKilnDrag(18, 6)
 	l.OrbitKilnDrag(-9, 3)
 	l.ZoomKiln(120)
 	l.ZoomKiln(-80)
-	if notifies != 1 {
-		t.Fatalf("expected continuous OrbitKilnDrag/ZoomKiln to avoid global notifies, got %d", notifies)
+	if n := notifies.Load(); n != 1 {
+		t.Fatalf("expected continuous OrbitKilnDrag/ZoomKiln to avoid global notifies, got %d", n)
 	}
 
 	// Verify async open completes cleanly (both cold after clearing cache and warm).
