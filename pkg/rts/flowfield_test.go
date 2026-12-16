@@ -153,6 +153,9 @@ func TestFlowFieldSampleIgnoresWalls(t *testing.T) {
 }
 
 func TestFlowFieldRebuildDoesNotAllocate(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector's instrumentation allocates")
+	}
 	g := pathfind.NewCostMap(64, 64)
 	f := rts.NewFlowField(math2d.Vec2{}, 1)
 	f.Build(g, pathfind.Cell{Col: 32, Row: 32})
