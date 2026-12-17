@@ -257,6 +257,40 @@ func TestLensRaysConverge(t *testing.T) {
 	}
 }
 
+// A thin lens blurs a subject at infinity by LensBlur of the frame height, whatever the focus range and max blur say.
+func TestLensBlurCalibratesThinLens(t *testing.T) {
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{}, 1, 1, 0.1, 1e5)
+	d := render3d.DepthOfFieldConfigFromCamera(cam, 4, 0.5, 1)
+	d.LensBlur = 0.02
+	inv, ok := cam.ViewProj().Inverse()
+	if !ok {
+		t.Fatal("camera inverse")
+	}
+	o := CameraRenderOptions{Width: 128, Height: 128, DepthOfField: &d}
+	lens := newCameraLens(cam, inv, o)
+	if !lens.enabled {
+		t.Fatal("LensBlur should enable the lens")
+	}
+	const z = 1e4
+	fwd := cam.Forward()
+	r := Ray{Origin: fwd.Scale(0.1), Dir: fwd}
+	pixel := 2 * z * float32(math.Tan(0.5)) / float32(o.Height)
+	rng := newTexelRNG(5, 1, 1, 1)
+	var widest float32
+	for range 256 {
+		s := lens.sample(r, &rng)
+		hit := s.Origin.Add(s.Dir.Scale((z - s.Origin.Dot(fwd)) / s.Dir.Dot(fwd)))
+		widest = max(widest, hit.Sub(fwd.Scale(z)).Len()/pixel)
+	}
+	if want := d.LensBlur * float32(o.Height); widest < 0.9*want || widest > want*1.001 {
+		t.Fatalf("widest blur at infinity = %v pixels, want just under %v", widest, want)
+	}
+	d.MaxBlurRadius = 0
+	if !newCameraLens(cam, inv, o).enabled {
+		t.Fatal("LensBlur with MaxBlurRadius 0 should keep the lens")
+	}
+}
+
 func TestAdaptiveCamera(t *testing.T) {
 	scene := cornerScene()
 	o := CameraRenderOptions{Width: 36, Height: 24, Samples: 64, Bounces: 2, Workers: 1, AdaptiveError: 0.01}

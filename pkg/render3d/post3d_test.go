@@ -1007,6 +1007,8 @@ func TestPost3DValidationAndLifecycle(t *testing.T) {
 		{"zero focus dist", func(c *render3d.DepthOfFieldConfig) { c.FocusDistance = 0 }},
 		{"zero focus range", func(c *render3d.DepthOfFieldConfig) { c.FocusRange = 0 }},
 		{"neg max blur", func(c *render3d.DepthOfFieldConfig) { c.MaxBlurRadius = -1 }},
+		{"neg lens blur", func(c *render3d.DepthOfFieldConfig) { c.LensBlur = -0.01 }},
+		{"nan lens blur", func(c *render3d.DepthOfFieldConfig) { c.LensBlur = nan }},
 		{"far <= near", func(c *render3d.DepthOfFieldConfig) { c.Near = 5; c.Far = 5 }},
 		{"nan near", func(c *render3d.DepthOfFieldConfig) { c.Near = nan }},
 	} {

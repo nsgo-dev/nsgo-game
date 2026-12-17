@@ -179,9 +179,10 @@ func (ir *ImageRenderer) LastStats() render3d.RenderStats {
 	return *ir.stats
 }
 
+// anyCameraHasDOF reads the authored dof rather than the current pose, so a focusObject that starts inside an fStop camera's focal length still gets the depth-of-field path for later frames.
 func anyCameraHasDOF(built *Built) bool {
 	for _, c := range built.Cameras {
-		if _, ok := c.DepthOfField(nil, 1); ok {
+		if d := c.Doc.DOF; d != nil && (d.MaxBlur > 0 || d.FStop > 0) {
 			return true
 		}
 	}

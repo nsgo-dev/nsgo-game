@@ -439,7 +439,9 @@ if err := r.RecordDepthPrepass(enc); err != nil {
 
 ### 景深
 
-`Camera.DepthOfField(cam, pixelScale)` 把相机的 `dof` 解析为针对 `cam` 的 `render3d.DepthOfFieldConfig`。`cam` 是用 `SceneCamera` 从该相机构建的 `*scene3d.Camera`，它的投影提供裁剪面以及深度是否为正交。省略的 `focusDistance` 与 `focusRange` 取 5 和 2。`maxBlur` 是以输出像素计的半径，渲染目标为输出分辨率的 `pixelScale` 倍时乘以 `pixelScale`（0 或更小的值按 1 处理）。相机没有 `dof` 或 `maxBlur` 为 0 时返回 false。`Built.ActiveDepthOfField(aspect, pixelScale)` 对当前活动相机做同样的解析。
+`Camera.DepthOfField(cam, pixelScale)` 把相机的 `dof` 解析为针对 `cam` 的 `render3d.DepthOfFieldConfig`。`cam` 是用 `SceneCamera` 从该相机构建的 `*scene3d.Camera`，它的投影提供裁剪面以及深度是否为正交。省略的 `focusDistance` 与 `focusRange` 取 5 和 2。`maxBlur` 是以输出像素计的半径，渲染目标为输出分辨率的 `pixelScale` 倍时乘以 `pixelScale`（0 或更小的值按 1 处理）。相机没有 `dof`，或 `maxBlur` 与 `fStop` 都未设置时返回 false。`Built.ActiveDepthOfField(aspect, pixelScale)` 对当前活动相机做同样的解析。
+
+`fStop` 与 Blender 的光圈值一样，用薄透镜取代 `focusRange` 和 `maxBlur`：它根据焦距（`focalLength`；用 `fov` 编写的相机取 24 mm 高画幅对应的焦距）并以米为场景单位，设置 `LensBlur`，即无穷远处物体的模糊半径占画面高度的比例。因此光圈值减半时模糊加倍，渲染尺寸更大时模糊的像素数按比例增加，无需 `pixelScale`。对焦距离不超过焦距的 `fStop` 相机没有景深。`focusObject` 用所指对象沿视线方向的深度（至少为近裁剪面）取代 `focusDistance`，每次调用时从已构建的节点读取，因此摆好姿势或带动画的主体在各帧之间保持清晰。
 
 `RenderImage` 会应用所选相机（`CameraID` 指定的相机或活动相机）的景深，直接路径和 HDR 路径都会应用，因此调色后的场景同样保留模糊。景深通道采样单采样深度，所以启用景深时 `RenderImage` 拒绝大于 1 的 MSAA 采样数。没有 `dof` 的场景渲染结果与以前完全相同。
 

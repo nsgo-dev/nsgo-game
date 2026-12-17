@@ -92,11 +92,13 @@ type Camera struct {
 	ModelCamera bool
 	// Doc is a copy of the source camera definition.
 	Doc sceneformat.Camera3DDoc
+	// FocusNode is the node of Doc.DOF.FocusObject, whose world position sets the focus distance; nil when the camera names none.
+	FocusNode *scene3d.Node
 }
 
-// DepthOfField resolves the camera's authored dof for cam, the *scene3d.Camera built from c (SceneCamera), whose projection supplies the clip planes and projection kind. Omitted focusDistance and focusRange take render3d.DefaultDepthOfFieldConfig's values; maxBlur is an output-pixel radius, multiplied by pixelScale for a render at pixelScale times the output resolution (a value <= 0 means 1). It returns false when the camera has no dof or its maxBlur is 0.
+// DepthOfField resolves the camera's authored dof for cam, the *scene3d.Camera built from c (SceneCamera), whose projection supplies the clip planes and projection kind. Omitted focusDistance and focusRange take render3d.DefaultDepthOfFieldConfig's values; maxBlur is an output-pixel radius, multiplied by pixelScale for a render at pixelScale times the output resolution (a value <= 0 means 1). A focusObject sets FocusDistance to the object's depth along cam's view direction, at least cam's near plane. An fStop sets LensBlur from the thin-lens formula, a fraction of the frame height that needs no pixelScale. It returns false when the camera has no dof, its maxBlur and fStop are 0, or an fStop camera focuses no farther than its focal length.
 func (c *Camera) DepthOfField(cam *scene3d.Camera, pixelScale float32) (render3d.DepthOfFieldConfig, bool) {
-	if c == nil || c.Doc.DOF == nil || c.Doc.DOF.MaxBlur <= 0 {
+	if c == nil || c.Doc.DOF == nil || (c.Doc.DOF.MaxBlur <= 0 && c.Doc.DOF.FStop <= 0) {
 		return render3d.DepthOfFieldConfig{}, false
 	}
 	if pixelScale <= 0 {
@@ -111,10 +113,36 @@ func (c *Camera) DepthOfField(cam *scene3d.Camera, pixelScale float32) (render3d
 	if focusRange > 0 {
 		dof.FocusRange = focusRange
 	}
-	dof.MaxBlurRadius = c.Doc.DOF.MaxBlur * pixelScale
+	if c.Doc.DOF.MaxBlur > 0 {
+		dof.MaxBlurRadius = c.Doc.DOF.MaxBlur * pixelScale
+	}
 	if cam != nil {
 		fromCamera := render3d.DepthOfFieldConfigFromCamera(cam, dof.FocusDistance, dof.FocusRange, dof.MaxBlurRadius)
 		dof.Near, dof.Far, dof.Orthographic = fromCamera.Near, fromCamera.Far, fromCamera.Orthographic
+	}
+	if c.FocusNode == nil && c.Doc.DOF.FStop <= 0 {
+		return dof, true
+	}
+	view := cam
+	if view == nil {
+		view = c.SceneCamera(1)
+	}
+	if c.FocusNode != nil {
+		depth := c.FocusNode.WorldTransform().Pos.Sub(view.Pos).Dot(view.Forward())
+		dof.FocusDistance = max(depth, view.Projection.Near, 1e-4)
+	}
+	if fStop := c.Doc.DOF.FStop; fStop > 0 {
+		tanHalf := float32(math.Tan(float64(view.Projection.FOVY) / 2))
+		focal := float32(12) / tanHalf
+		if c.Doc.FocalLength != nil {
+			focal = *c.Doc.FocalLength
+		}
+		focusMM := dof.FocusDistance * 1000
+		if focusMM <= focal || tanHalf <= 0 {
+			return render3d.DepthOfFieldConfig{}, false
+		}
+		// Thin lens: the blur disc at infinity is focal^2 / (fStop * (focus - focal)) across on the sensor, whose frame is 2 * focal * tan(fovY/2) tall.
+		dof.LensBlur = focal / (4 * fStop * (focusMM - focal) * tanHalf)
 	}
 	return dof, true
 }
