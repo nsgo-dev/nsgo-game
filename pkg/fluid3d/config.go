@@ -107,7 +107,18 @@ type Config struct {
 	Cooling float32
 	// PressureIterations sets the fixed red-black Gauss-Seidel pressure projection iteration count; zero defaults to DefaultPressureIterations (24).
 	PressureIterations int
+	// ReactionSpeed is the fuel burnt per second in each cell whose temperature is at or above Ignition; zero disables the fuel and flame fields, leaving fire as temperature alone.
+	ReactionSpeed float32
+	// FlameSmoke is the smoke density produced per unit of burnt fuel.
+	FlameSmoke float32
+	// FlameHeat is the temperature added per unit of burnt fuel, so a burning front keeps itself above Ignition.
+	FlameHeat float32
+	// Ignition is the temperature at or above which fuel burns.
+	Ignition float32
 }
+
+// FireEnabled reports whether cfg carries fuel and flame fields (ReactionSpeed > 0).
+func (cfg Config) FireEnabled() bool { return cfg.ReactionSpeed > 0 }
 
 // Source describes a volumetric smoke/heat/velocity emitter evaluated during one Domain.Step.
 type Source struct {
@@ -123,6 +134,8 @@ type Source struct {
 	Temperature float32
 	// Velocity is the injected flow velocity in domain-local meter/second coordinates.
 	Velocity [3]float32
+	// Fuel is the fuel injection rate per second; it is ignored by domains whose Config.ReactionSpeed is zero.
+	Fuel float32
 }
 
 // GridDims computes aspect-matched grid dimensions (nx, ny, nz) for a domain with the given
@@ -248,6 +261,10 @@ func (cfg Config) Validate() (Config, error) {
 		{"vorticity", out.Vorticity},
 		{"dissipation", out.Dissipation},
 		{"cooling", out.Cooling},
+		{"reactionSpeed", out.ReactionSpeed},
+		{"flameSmoke", out.FlameSmoke},
+		{"flameHeat", out.FlameHeat},
+		{"ignition", out.Ignition},
 	} {
 		if !isFinite32(f.val) || f.val < 0 {
 			return Config{}, fmt.Errorf("%w: %s %v must be finite and non-negative", ErrInvalidConfig, f.name, f.val)
