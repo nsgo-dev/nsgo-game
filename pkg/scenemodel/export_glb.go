@@ -1901,6 +1901,28 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 	e.exportCustomAttributes(&m, attrs)
 
 	if key.hasSkin {
+		// Quantize weights before JOINTS_0 is written: a weight that rounds to 0 clears its joint index, as preparePartSkinData does for zero float weights, so no joint is used with zero weight (the validator's ACCESSOR_JOINTS_USED_ZERO_WEIGHT).
+		var qTotal uint32
+		switch e.opts.WeightFormat {
+		case WeightUnsignedByte:
+			qTotal = math.MaxUint8
+		case WeightUnsignedShort:
+			qTotal = math.MaxUint16
+		}
+		var qWeights [][4]uint32
+		if qTotal > 0 {
+			qWeights = make([][4]uint32, n)
+			for i, w := range skinWeights {
+				q := quantizeSkinWeights(w, qTotal)
+				for k := range 4 {
+					if q[k] == 0 {
+						skinJoints[i][k] = 0
+					}
+				}
+				qWeights[i] = q
+			}
+		}
+
 		var jointBuf []byte
 		jointCompType := int(gltf.ComponentUnsignedByte)
 		if key.jointsU16 {
@@ -1935,8 +1957,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		case WeightUnsignedByte:
 			weightCompType = int(gltf.ComponentUnsignedByte)
 			weightBuf = make([]byte, n*4)
-			for i, w := range skinWeights {
-				q := quantizeSkinWeights(w, math.MaxUint8)
+			for i, q := range qWeights {
 				for k := range 4 {
 					weightBuf[i*4+k] = byte(q[k])
 				}
@@ -1944,8 +1965,7 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 		case WeightUnsignedShort:
 			weightCompType = int(gltf.ComponentUnsignedShort)
 			weightBuf = make([]byte, n*8)
-			for i, w := range skinWeights {
-				q := quantizeSkinWeights(w, math.MaxUint16)
+			for i, q := range qWeights {
 				for k := range 4 {
 					binary.LittleEndian.PutUint16(weightBuf[i*8+k*2:], uint16(q[k]))
 				}
