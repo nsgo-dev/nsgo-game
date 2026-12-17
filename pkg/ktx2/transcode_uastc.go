@@ -153,7 +153,7 @@ var uastcToASTCMode = [19]uastcASTCMode{
 	18: {blockMode: 0x253, cem: 8, colorQuant: astcQuant32, weightBits: 80},
 }
 
-// Precomputed lookup tables initialized once in init().
+// Precomputed lookup tables initialized once by ensureUASTCTables.
 var (
 	astcPackTrits  [243]uint8
 	astcPackQuints [125]uint8
@@ -480,6 +480,8 @@ type uastcParsed struct {
 // parseUASTCBlock unpacks one 16-byte UASTC block into p using fast 128-bit shifts.
 // Returns false on reserved/invalid mode or out-of-range partition index.
 func parseUASTCBlock(block []byte, p *uastcParsed) bool {
+	// The mode table is the only one read here; every decode and transcode path parses through this function, so initializing it here covers callers that never transcode (#4045).
+	ensureUASTCTables()
 	if len(block) < 16 {
 		return false
 	}
