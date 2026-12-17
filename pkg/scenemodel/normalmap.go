@@ -70,7 +70,7 @@ func shadesNormalMap(mat *Material) bool {
 	return !mat.Unlit && (mat.NormalTexture != nil && effectiveNormalScale(mat.NormalScale) != 0 || effectiveHeightScale(mat) != 0)
 }
 
-// withNormalMapTangents returns m with the tangents mat's normal map is shaded with, and whether it has them: tangents as written when there is one per position (a glTF primitive's TANGENT), generated from m's positions, normals and UVs otherwise. m comes back as it is when mat has no normal map or m has no UVs; that part draws unperturbed.
+// withNormalMapTangents returns m with the tangents mat's normal map is shaded with, and whether it has them: tangents as written when there is one per position (a glTF primitive's TANGENT), MikkTSpace tangents generated from m's positions, normals and UVs otherwise, as glTF specifies, so normal maps baked by other tools shade without seams. m comes back as it is when mat has no normal map or m has no UVs; that part draws unperturbed.
 func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4) (render3d.Mesh, bool, error) {
 	if !needsTangents(mat) || len(m.UVs) == 0 || len(m.UVs) != len(m.Positions) {
 		return m, false, nil
@@ -80,12 +80,8 @@ func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 		return m, true, nil
 	}
 	m.Tangents = nil
-	if err := m.GenerateTangents(); err != nil {
+	if err := m.GenerateMikkTSpaceTangents(); err != nil {
 		return render3d.Mesh{}, false, err
-	}
-	// GenerateTangents points the bitangent, cross(normal, tangent) * W, along increasing V. glTF and the primitive shapes run V down the image, while a normal map's green channel points up it, as glTF's TANGENT does, so flip the handedness.
-	for i := range m.Tangents {
-		m.Tangents[i].W = -m.Tangents[i].W
 	}
 	return m, true, nil
 }
