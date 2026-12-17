@@ -925,11 +925,20 @@ type HingeJoint struct {
 	angle float32
 }
 
-// NewHingeJoint creates a HingeJoint between a and b around localAxis.
+// NewHingeJoint creates a HingeJoint between a and b. localAnchorA is in a's local space, localAnchorB in b's local space, and localAxis in a's local space (defaulting to +Y). LocalAxisB is set to the same world axis expressed in b's local space from the bodies' current rotations, so bodies with different orientations hinge around one world axis; a nil body counts as the world frame.
 func NewHingeJoint(a, b *Body, localAnchorA, localAnchorB, localAxis Vec3) *HingeJoint {
 	ax := localAxis.Norm()
 	if ax.LenSq() == 0 {
 		ax = Vec3{Y: 1}
+	}
+	axB := ax
+	_, rotA, _, _, _, _ := bodyKinematics(a)
+	_, rotB, _, _, _, _ := bodyKinematics(b)
+	// Equal rotations keep the axis bit-for-bit, so existing same-orientation hinges stay deterministic.
+	if rotA != rotB {
+		if v := rotB.Conjugate().RotateVec(rotA.RotateVec(ax)).Norm(); v.LenSq() != 0 {
+			axB = v
+		}
 	}
 	j := &HingeJoint{
 		BodyA:        a,
@@ -937,7 +946,7 @@ func NewHingeJoint(a, b *Body, localAnchorA, localAnchorB, localAxis Vec3) *Hing
 		LocalAnchorA: localAnchorA,
 		LocalAnchorB: localAnchorB,
 		LocalAxisA:   ax,
-		LocalAxisB:   ax,
+		LocalAxisB:   axB,
 	}
 	j.initReference()
 	return j
