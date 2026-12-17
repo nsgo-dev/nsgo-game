@@ -170,8 +170,8 @@ func TestSmokeDomainValidationErrors(t *testing.T) {
 			wantPath: "layers.0.objects.4.smokeDomain.resolution",
 		},
 		{
-			name:     "negative_buoyancy",
-			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Buoyancy = -0.1 },
+			name:     "inf_buoyancy",
+			mutate:   func(d *sceneformat.SceneDoc) { d.Layers[0].Objects[4].SmokeDomain.Buoyancy = -inf },
 			wantPath: "layers.0.objects.4.smokeDomain.buoyancy",
 		},
 		{
@@ -272,6 +272,14 @@ func TestSmokeDomainValidationErrors(t *testing.T) {
 				t.Fatalf("Validate(%s) FieldError path = %q, want %q (err=%v)", tc.name, gotPath, tc.wantPath, err)
 			}
 		})
+	}
+
+	// Negative buoyancy makes heavy smoke sink, so it validates.
+	doc := baseDoc()
+	doc.Layers[0].Objects[4].SmokeDomain.Buoyancy = -1
+	doc.Layers[0].Objects[4].SmokeDomain.HeatBuoyancy = -0.5
+	if err := sceneformat.Validate(doc); err != nil {
+		t.Fatalf("Validate(negative buoyancy) = %v, want nil", err)
 	}
 }
 
