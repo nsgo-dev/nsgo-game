@@ -3,9 +3,12 @@ package assetbuild_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -15,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/ktx2"
 	"github.com/nsgo-dev/game/pkg/project"
@@ -39,6 +43,109 @@ func solidTestPNG(t *testing.T, w, h int, c color.NRGBA) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+type validatedFile struct {
+	SHA256     string `json:"sha256"`
+	ByteLength int    `json:"byteLength"`
+	NumErrors  int    `json:"numErrors"`
+}
+
+// basisuValidatorReport is testdata/ktx2_basisu/validator_report.json. Khronos glTF-Validator has no KHR_texture_basisu rules (KhronosGroup/glTF-Validator#177), so the report also holds KTX-Software's `ktx validate --gltf-basisu` result for every embedded image, which checks the extension's supercompression, DFD and color-space rules.
+type basisuValidatorReport struct {
+	GLTFValidator struct {
+		Version string `json:"version"`
+		Files   map[string]struct {
+			validatedFile
+			Warnings []string `json:"warnings"`
+		} `json:"files"`
+	} `json:"gltfValidator"`
+	KTXValidate struct {
+		Version string `json:"version"`
+		Options string `json:"options"`
+		Files   map[string]struct {
+			validatedFile
+			Valid bool `json:"valid"`
+		} `json:"files"`
+	} `json:"ktxValidate"`
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// assertKHRTextureBasisUValidatorReport holds a packed GLB to its golden in testdata/ktx2_basisu and to the committed validator report for it (#4046): glTF-Validator finds no errors and only the warnings a validator without KTX2 support gives, and `ktx validate --gltf-basisu` passes every image. UPDATE_GOLDEN=1 rewrites the golden; the report must then be regenerated with both validators.
+func assertKHRTextureBasisUValidatorReport(t *testing.T, name string, glb []byte, images [][]byte) {
+	t.Helper()
+	dir := filepath.Join("testdata", "ktx2_basisu")
+	golden := filepath.Join(dir, name)
+	if gametest.ShouldUpdateGolden() {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(golden, glb, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatalf("read %s: %v (UPDATE_GOLDEN=1 writes it)", golden, err)
+	}
+	if !bytes.Equal(glb, want) {
+		t.Fatalf("%s differs from the packed GLB (got sha256=%s); rewrite it with UPDATE_GOLDEN=1 and re-run the validators", golden, sha256Hex(glb))
+	}
+
+	reportPath := filepath.Join(dir, "validator_report.json")
+	rawReport, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", reportPath, err)
+	}
+	var report basisuValidatorReport
+	dec := json.NewDecoder(bytes.NewReader(rawReport))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&report); err != nil {
+		t.Fatalf("parse %s: %v", reportPath, err)
+	}
+	if report.GLTFValidator.Version == "" || report.KTXValidate.Version == "" || report.KTXValidate.Options != "--gltf-basisu" {
+		t.Fatalf("%s needs both validator versions and ktx validate --gltf-basisu", reportPath)
+	}
+	checkEntry := func(key string, entry validatedFile, ok bool, data []byte) {
+		t.Helper()
+		if !ok {
+			t.Fatalf("%s missing entry for %s", reportPath, key)
+		}
+		if got := sha256Hex(data); entry.SHA256 != got || entry.ByteLength != len(data) {
+			t.Fatalf("%s entry for %s is stale (report sha256=%s len=%d, actual sha256=%s len=%d); re-run the validators", reportPath, key, entry.SHA256, entry.ByteLength, got, len(data))
+		}
+		if entry.NumErrors != 0 {
+			t.Fatalf("%s: validator reported %d errors for %s", reportPath, entry.NumErrors, key)
+		}
+	}
+
+	gltfEntry, ok := report.GLTFValidator.Files[name]
+	checkEntry(name, gltfEntry.validatedFile, ok, glb)
+	for _, w := range gltfEntry.Warnings {
+		// glTF-Validator accepts only PNG and JPEG images, and the minimal fixture has no tangents.
+		code, pointer, _ := strings.Cut(w, " ")
+		expected := (code == "VALUE_NOT_IN_LIST" && strings.HasPrefix(pointer, "/images/") && strings.HasSuffix(pointer, "/mimeType")) ||
+			code == "IMAGE_UNRECOGNIZED_FORMAT" || code == "MESH_PRIMITIVE_GENERATED_TANGENT_SPACE"
+		if !expected {
+			t.Fatalf("%s: unexpected glTF-Validator warning %q for %s", reportPath, w, name)
+		}
+	}
+	if len(report.KTXValidate.Files) != len(images) {
+		t.Fatalf("%s lists %d ktx validate entries, want %d", reportPath, len(report.KTXValidate.Files), len(images))
+	}
+	for i, data := range images {
+		key := fmt.Sprintf("%s/images/%d", name, i)
+		entry, ok := report.KTXValidate.Files[key]
+		checkEntry(key, entry.validatedFile, ok, data)
+		if !entry.Valid {
+			t.Fatalf("%s: ktx validate --gltf-basisu rejected %s", reportPath, key)
+		}
+	}
 }
 
 func TestModelTargetTextureFormatUASTCPacksKHRTextureBasisU(t *testing.T) {
@@ -192,6 +299,7 @@ func TestModelTargetTextureFormatUASTCPacksKHRTextureBasisU(t *testing.T) {
 	if normalDec.DFD.ColorPrimaries != ktx2.DFDPrimariesUnspecified || normalDec.DFD.TransferFunction != ktx2.DFDTransferLinear {
 		t.Fatalf("normal DFD primaries=%d transfer=%d, want unspecified linear", normalDec.DFD.ColorPrimaries, normalDec.DFD.TransferFunction)
 	}
+	assertKHRTextureBasisUValidatorReport(t, "tri_uastc.glb", glbData, [][]byte{albedoKTX2, normalKTX2})
 
 	// Second build with unchanged inputs is up to date; changing the image sidecar rebuilds.
 	rep2, err := b.Build(context.Background(), assets)

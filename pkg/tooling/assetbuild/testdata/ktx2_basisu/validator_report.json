@@ -1,0 +1,37 @@
+{
+  "gltfValidator": {
+    "version": "2.0.0-dev.3.10",
+    "files": {
+      "tri_uastc.glb": {
+        "sha256": "1d1494deb27f5fcf5f38a38d038d83da44b1c636c32fd6af72c11d38cd45ec54",
+        "byteLength": 1796,
+        "numErrors": 0,
+        "warnings": [
+          "VALUE_NOT_IN_LIST /images/0/mimeType",
+          "VALUE_NOT_IN_LIST /images/1/mimeType",
+          "MESH_PRIMITIVE_GENERATED_TANGENT_SPACE /meshes/0/primitives/0/material",
+          "IMAGE_UNRECOGNIZED_FORMAT /images/0",
+          "IMAGE_UNRECOGNIZED_FORMAT /images/1"
+        ]
+      }
+    }
+  },
+  "ktxValidate": {
+    "version": "v4.4.2",
+    "options": "--gltf-basisu",
+    "files": {
+      "tri_uastc.glb/images/0": {
+        "sha256": "af9198ece1ff349648ebc5929c765aec7257cb4fdd701a3310eac1f9315a936d",
+        "byteLength": 288,
+        "valid": true,
+        "numErrors": 0
+      },
+      "tri_uastc.glb/images/1": {
+        "sha256": "83ee09584699e482143fd33dcf4d8c8143dfd04168c4ee15c466cc3380d5992f",
+        "byteLength": 384,
+        "valid": true,
+        "numErrors": 0
+      }
+    }
+  }
+}
