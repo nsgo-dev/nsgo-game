@@ -357,7 +357,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, ExtVRMCMaterialsMToon, extTextureBasisU,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD,
-			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness:
+			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
 				if _, err := doc.SpringBone(); err != nil {
@@ -1860,57 +1860,22 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 			}
 
 			path := TargetPath(rc.Target.Path)
+			pointer := ""
 			switch path {
 			case PathTranslation, PathRotation, PathScale, PathWeights:
+			case PathPointer:
+				if pointer, err = animationPointer(rc.Target); err != nil {
+					return fmt.Errorf("gltf: animation %d channel %d: %w", ai, ci, err)
+				}
 			default:
-				return fmt.Errorf("gltf: animation %d channel %d unsupported target path %q", ai, ci, rc.Target.Path)
+				// A path from an extension Load does not read animates nothing it knows, so the channel is left out rather than failing the file.
+				anim.Skipped = append(anim.Skipped, SkippedChannel{Channel: ci, Path: rc.Target.Path})
+				continue
 			}
 
-			rs := ra.Samplers[*rc.Sampler]
-			if rs.Input == nil || *rs.Input < 0 || *rs.Input >= len(d.Accessors) {
-				return fmt.Errorf("gltf: animation %d sampler %d invalid input accessor", ai, *rc.Sampler)
-			}
-			if rs.Output == nil || *rs.Output < 0 || *rs.Output >= len(d.Accessors) {
-				return fmt.Errorf("gltf: animation %d sampler %d invalid output accessor", ai, *rc.Sampler)
-			}
-
-			interp := InterpolationLinear
-			if rs.Interpolation != "" {
-				switch Interpolation(rs.Interpolation) {
-				case InterpolationLinear, InterpolationStep, InterpolationCubicSpline:
-					interp = Interpolation(rs.Interpolation)
-				default:
-					return fmt.Errorf("gltf: animation %d sampler %d unsupported interpolation %q", ai, *rc.Sampler, rs.Interpolation)
-				}
-			}
-
-			inAcc := d.Accessors[*rs.Input]
-			if err := d.chargeDecodedBytes(decodedBytes, uint64(inAcc.Count)*4); err != nil {
-				return err
-			}
-			times, err := d.ReadScalar(*rs.Input)
+			interp, times, values, outAcc, err := d.loadAnimationSampler(ai, ci, *rc.Sampler, ra.Samplers[*rc.Sampler], decodedBytes)
 			if err != nil {
-				return fmt.Errorf("gltf: animation %d channel %d input: %w", ai, ci, err)
-			}
-			if len(times) == 0 {
-				return fmt.Errorf("gltf: animation %d channel %d has no key times", ai, ci)
-			}
-			for k, t := range times {
-				if math.IsNaN(float64(t)) || math.IsInf(float64(t), 0) || t < 0 {
-					return fmt.Errorf("gltf: animation %d channel %d key time %d is not a finite non-negative number", ai, ci, k)
-				}
-				if k > 0 && t <= times[k-1] {
-					return fmt.Errorf("gltf: animation %d channel %d key times are not strictly increasing", ai, ci)
-				}
-			}
-
-			outAcc := d.Accessors[*rs.Output]
-			if err := d.chargeDecodedBytes(decodedBytes, uint64(outAcc.Count)*uint64(outAcc.Type.Components())*4); err != nil {
 				return err
-			}
-			values, err := d.readFloats(*rs.Output)
-			if err != nil {
-				return fmt.Errorf("gltf: animation %d channel %d output: %w", ai, ci, err)
 			}
 
 			keyMult := 1
@@ -1925,36 +1890,44 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 					return fmt.Errorf("gltf: animation %d channel %d %s output must be VEC3, got %s", ai, ci, path, outAcc.Type)
 				}
 				stride = 3
-				if len(values) != len(times)*keyMult*stride {
-					return fmt.Errorf("gltf: animation %d channel %d output length mismatch (%d vs %d)", ai, ci, len(values), len(times)*keyMult*stride)
-				}
 			case PathRotation:
 				if outAcc.Type != AccessorVec4 {
 					return fmt.Errorf("gltf: animation %d channel %d rotation output must be VEC4, got %s", ai, ci, outAcc.Type)
 				}
 				stride = 4
-				if len(values) != len(times)*keyMult*stride {
-					return fmt.Errorf("gltf: animation %d channel %d output length mismatch (%d vs %d)", ai, ci, len(values), len(times)*keyMult*stride)
+			case PathPointer:
+				switch outAcc.Type {
+				case AccessorScalar, AccessorVec2, AccessorVec3, AccessorVec4:
+				default:
+					return fmt.Errorf("gltf: animation %d channel %d pointer output must be SCALAR, VEC2, VEC3 or VEC4, got %s", ai, ci, outAcc.Type)
 				}
+				stride = outAcc.Type.Components()
 			case PathWeights:
 				if outAcc.Type != AccessorScalar {
 					return fmt.Errorf("gltf: animation %d channel %d weights output must be SCALAR, got %s", ai, ci, outAcc.Type)
 				}
-				if len(times) > 0 {
-					denom := len(times) * keyMult
-					if len(values) == 0 || len(values)%denom != 0 {
-						return fmt.Errorf("gltf: animation %d channel %d weights output length %d not divisible by %d", ai, ci, len(values), denom)
-					}
-					stride = len(values) / denom
+				denom := len(times) * keyMult
+				if len(values) == 0 || len(values)%denom != 0 {
+					return fmt.Errorf("gltf: animation %d channel %d weights output length %d not divisible by %d", ai, ci, len(values), denom)
 				}
+				stride = len(values) / denom
+			}
+			if len(values) != len(times)*keyMult*stride {
+				return fmt.Errorf("gltf: animation %d channel %d output length mismatch (%d vs %d)", ai, ci, len(values), len(times)*keyMult*stride)
 			}
 
-			for _, t := range times {
-				if t > anim.Duration {
-					anim.Duration = t
-				}
-			}
+			anim.Duration = max(anim.Duration, times[len(times)-1])
 
+			if path == PathPointer {
+				anim.Pointers = append(anim.Pointers, PointerChannel{
+					Pointer:       pointer,
+					Interpolation: interp,
+					Times:         times,
+					Values:        values,
+					Stride:        stride,
+				})
+				continue
+			}
 			anim.Channels = append(anim.Channels, AnimationChannel{
 				TargetNode:    targetNode,
 				Path:          path,
@@ -1967,6 +1940,80 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 		d.Animations[ai] = anim
 	}
 	return nil
+}
+
+// animationPointer returns the KHR_animation_pointer JSON pointer of a target whose path is "pointer".
+func animationPointer(t rawAnimTarget) (string, error) {
+	if t.Node != nil {
+		return "", errors.New("a pointer target must not name a node")
+	}
+	raw, ok := t.Extensions[ExtAnimationPointer]
+	if !ok {
+		return "", fmt.Errorf("pointer target has no %s extension", ExtAnimationPointer)
+	}
+	var ext struct {
+		Pointer *string `json:"pointer"`
+	}
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return "", fmt.Errorf("%s: %w", ExtAnimationPointer, err)
+	}
+	if ext.Pointer == nil {
+		return "", fmt.Errorf("%s has no pointer", ExtAnimationPointer)
+	}
+	if _, err := splitPointer(*ext.Pointer); err != nil {
+		return "", fmt.Errorf("%s: %w", ExtAnimationPointer, err)
+	}
+	return *ext.Pointer, nil
+}
+
+// loadAnimationSampler decodes the key times and output values of sampler si, which channel ci of animation ai uses.
+func (d *Document) loadAnimationSampler(ai, ci, si int, rs rawAnimSampler, decodedBytes *uint64) (Interpolation, []float32, []float32, Accessor, error) {
+	if rs.Input == nil || *rs.Input < 0 || *rs.Input >= len(d.Accessors) {
+		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d sampler %d invalid input accessor", ai, si)
+	}
+	if rs.Output == nil || *rs.Output < 0 || *rs.Output >= len(d.Accessors) {
+		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d sampler %d invalid output accessor", ai, si)
+	}
+
+	interp := InterpolationLinear
+	if rs.Interpolation != "" {
+		switch Interpolation(rs.Interpolation) {
+		case InterpolationLinear, InterpolationStep, InterpolationCubicSpline:
+			interp = Interpolation(rs.Interpolation)
+		default:
+			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d sampler %d unsupported interpolation %q", ai, si, rs.Interpolation)
+		}
+	}
+
+	inAcc := d.Accessors[*rs.Input]
+	if err := d.chargeDecodedBytes(decodedBytes, uint64(inAcc.Count)*4); err != nil {
+		return "", nil, nil, Accessor{}, err
+	}
+	times, err := d.ReadScalar(*rs.Input)
+	if err != nil {
+		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d input: %w", ai, ci, err)
+	}
+	if len(times) == 0 {
+		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d has no key times", ai, ci)
+	}
+	for k, t := range times {
+		if math.IsNaN(float64(t)) || math.IsInf(float64(t), 0) || t < 0 {
+			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d key time %d is not a finite non-negative number", ai, ci, k)
+		}
+		if k > 0 && t <= times[k-1] {
+			return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d key times are not strictly increasing", ai, ci)
+		}
+	}
+
+	outAcc := d.Accessors[*rs.Output]
+	if err := d.chargeDecodedBytes(decodedBytes, uint64(outAcc.Count)*uint64(outAcc.Type.Components())*4); err != nil {
+		return "", nil, nil, Accessor{}, err
+	}
+	values, err := d.readFloats(*rs.Output)
+	if err != nil {
+		return "", nil, nil, Accessor{}, fmt.Errorf("gltf: animation %d channel %d output: %w", ai, ci, err)
+	}
+	return interp, times, values, outAcc, nil
 }
 
 // --- Typed Accessor Decoding ---
@@ -2777,8 +2824,9 @@ type rawAnimChannel struct {
 }
 
 type rawAnimTarget struct {
-	Node *int   `json:"node"`
-	Path string `json:"path"`
+	Node       *int                       `json:"node"`
+	Path       string                     `json:"path"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 type rawAnimSampler struct {

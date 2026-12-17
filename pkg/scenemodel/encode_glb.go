@@ -51,6 +51,12 @@ type GLBChannel struct {
 	Weights [][]float32
 }
 
+// GLBPointerChannel is one sampled LINEAR KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes. Values holds the property's components for each of GLBAnimation.Times, key after key: one to four per key.
+type GLBPointerChannel struct {
+	Pointer string
+	Values  []float32
+}
+
 // GLBCameraNode describes an extra root camera node emitted alongside the scene's own nodes,
 // such as the "cutscene_camera" node produced by cutscene.SampleGLTFAnimation.
 type GLBCameraNode struct {
@@ -69,6 +75,8 @@ type GLBAnimation struct {
 	Times []float32
 	// Channels lists the animated node TRS tracks in deterministic order.
 	Channels []GLBChannel
+	// Pointers lists KHR_animation_pointer tracks, such as material factors and camera properties, in deterministic order. ExportGLB writes them; EncodeGLB leaves them out.
+	Pointers []GLBPointerChannel
 	// CameraNode optionally adds a root camera node to the exported glTF scene so camera
 	// animation channels can target it by name.
 	CameraNode *GLBCameraNode

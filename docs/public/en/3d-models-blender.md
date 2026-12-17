@@ -84,6 +84,7 @@ Rigged characters and props need a few extra checks so GPU skinning and animatio
    - Push each Action down to an NLA strip in the *Non-Linear Animation* editor so Blender preserves every clip in the file.
    - In the exporter under *Animation*, set *Animation Mode* to **`Actions`** (or `NLA Tracks`), check **`Always Sample Animations`** if the rig uses IK, Copy Rotation, or drivers, and set *Sampling Rate* to `30` or `60` fps (matching your fixed step).
    - Enable `Optimize Animation Size` to drop redundant flat channels while keeping keyframe curves accurate.
+   - Animated material, light and camera properties, which Blender 4 and later writes as `KHR_animation_pointer` channels, load into `gltf.Animation.Pointers`, and `Animation.Apply` writes material factors, texture transforms, light color, intensity and cone angles, and camera field of view and clip planes into the `gltf.Document`; a built scene does not play them yet. A channel with a target path NSGo does not read is listed in `Animation.Skipped` instead of failing the file.
 4. **Root motion vs in-place locomotion**:
    - Structure your rig with a ground-level `Root` bone at `(0, 0, 0)` parenting `Hips`/`Pelvis`.
    - For **in-place** clips (where Go code moves the entity transform), keep `Root` stationary at `(0, 0, 0)` and strip horizontal `X`/`Z` drift from `Hips`.
