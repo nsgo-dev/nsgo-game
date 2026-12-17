@@ -37,6 +37,7 @@ const (
 	jobGradZ
 	jobAdvectScalars
 	jobDecay
+	jobBurn
 )
 
 type fluidStepPool struct {
@@ -61,6 +62,9 @@ type Snapshot struct {
 	VelX        []float32
 	VelY        []float32
 	VelZ        []float32
+	// Fuel and Flame are nil unless the domain's Config.FireEnabled.
+	Fuel  []float32
+	Flame []float32
 }
 
 // Domain holds the grids and scratch buffers for a deterministic fixed-step 3D gas simulation.
@@ -83,6 +87,10 @@ type Domain struct {
 	density2 []float32
 	temp     []float32
 	temp2    []float32
+	// Fuel and flame are allocated only when cfg.FireEnabled; flame is rewritten by every burn pass.
+	fuel  []float32
+	fuel2 []float32
+	flame []float32
 
 	// MAC staggered velocity faces:
 	// velX: (nx+1) * ny * nz
@@ -131,7 +139,7 @@ func NewDomain(cfg Config) (*Domain, error) {
 	vLen := nx * (ny + 1) * nz
 	wLen := nx * ny * (nz + 1)
 
-	return &Domain{
+	d := &Domain{
 		cfg:      norm,
 		nx:       nx,
 		ny:       ny,
@@ -165,7 +173,13 @@ func NewDomain(cfg Config) (*Domain, error) {
 		vortZ:    make([]float32, n),
 		vortMag:  make([]float32, n),
 		lightTau: make([]float32, n),
-	}, nil
+	}
+	if norm.FireEnabled() {
+		d.fuel = make([]float32, n)
+		d.fuel2 = make([]float32, n)
+		d.flame = make([]float32, n)
+	}
+	return d, nil
 }
 
 // Config returns the normalized configuration used by d.
@@ -188,6 +202,13 @@ func (d *Domain) Density() []float32 { return d.density }
 // Temperature returns the live cell-centered temperature grid (length NX*NY*NZ).
 func (d *Domain) Temperature() []float32 { return d.temp }
 
+// Fuel returns the live cell-centered fuel grid (length NX*NY*NZ), or nil unless Config.FireEnabled.
+func (d *Domain) Fuel() []float32 { return d.fuel }
+
+// Flame returns the live cell-centered flame grid (length NX*NY*NZ), or nil unless Config.FireEnabled.
+// Each value is the fraction of the maximum burn (ReactionSpeed * dt) its cell reached in the last substep, in [0, 1].
+func (d *Domain) Flame() []float32 { return d.flame }
+
 // VelX returns the MAC X-face velocity grid (length (NX+1)*NY*NZ, indexed i + (NX+1)*(j + NY*k)).
 func (d *Domain) VelX() []float32 { return d.velX }
 
@@ -203,6 +224,9 @@ func (d *Domain) Reset() {
 	clear(d.density2)
 	clear(d.temp)
 	clear(d.temp2)
+	clear(d.fuel)
+	clear(d.fuel2)
+	clear(d.flame)
 	clear(d.velX)
 	clear(d.velX2)
 	clear(d.velY)
@@ -217,6 +241,9 @@ func (d *Domain) Reset() {
 // Snapshot returns a deep copy of d's current simulation fields and step count.
 func (d *Domain) Snapshot() Snapshot {
 	dup := func(src []float32) []float32 {
+		if src == nil {
+			return nil
+		}
 		out := make([]float32, len(src))
 		copy(out, src)
 		return out
@@ -228,6 +255,8 @@ func (d *Domain) Snapshot() Snapshot {
 		VelX:        dup(d.velX),
 		VelY:        dup(d.velY),
 		VelZ:        dup(d.velZ),
+		Fuel:        dup(d.fuel),
+		Flame:       dup(d.flame),
 	}
 }
 
@@ -238,7 +267,9 @@ func (d *Domain) Restore(s Snapshot) bool {
 		len(s.Temperature) != len(d.temp) ||
 		len(s.VelX) != len(d.velX) ||
 		len(s.VelY) != len(d.velY) ||
-		len(s.VelZ) != len(d.velZ) {
+		len(s.VelZ) != len(d.velZ) ||
+		len(s.Fuel) != len(d.fuel) ||
+		len(s.Flame) != len(d.flame) {
 		return false
 	}
 	copy(d.density, s.Density)
@@ -246,13 +277,16 @@ func (d *Domain) Restore(s Snapshot) bool {
 	copy(d.velX, s.VelX)
 	copy(d.velY, s.VelY)
 	copy(d.velZ, s.VelZ)
+	copy(d.fuel, s.Fuel)
+	copy(d.flame, s.Flame)
 	clear(d.pressure)
 	d.stepCount = s.Step
 	return true
 }
 
 // Hash computes a deterministic 64-bit FNV-1a digest of the grid dimensions, step count,
-// density, temperature, and MAC velocity grids using canonical IEEE-754 float32 bits.
+// density, temperature, and MAC velocity grids using canonical IEEE-754 float32 bits,
+// followed by the fuel and flame grids when Config.FireEnabled.
 func (d *Domain) Hash() uint64 {
 	h := detmath.NewHasher()
 	h.WriteString("fluid3d.Domain.v1")
@@ -273,6 +307,12 @@ func (d *Domain) Hash() uint64 {
 		h.WriteFloat32(v)
 	}
 	for _, v := range d.velZ {
+		h.WriteFloat32(v)
+	}
+	for _, v := range d.fuel {
+		h.WriteFloat32(v)
+	}
+	for _, v := range d.flame {
 		h.WriteFloat32(v)
 	}
 	return h.Sum64()
@@ -301,6 +341,9 @@ func (d *Domain) Step(sources ...Source) {
 		d.advectScalars(d.subDt)
 		if d.cfg.Dissipation > 0 || d.cfg.Cooling > 0 {
 			d.applyDecay(d.subDt)
+		}
+		if d.fuel != nil {
+			d.dispatchZ(d.nz, jobBurn, d.subDt)
 		}
 	}
 	d.stepCount++
@@ -452,6 +495,8 @@ func (d *Domain) execJob(kind fluidJobKind, k0, k1, active, id int) {
 		d.execAdvectScalars(k0, k1, d.pool.dt)
 	case jobDecay:
 		d.execDecay(k0, k1, d.pool.dt)
+	case jobBurn:
+		d.execBurn(k0, k1, d.pool.dt)
 	}
 }
 
@@ -472,7 +517,11 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 		if !isFinite32(src.Velocity[0]) || !isFinite32(src.Velocity[1]) || !isFinite32(src.Velocity[2]) {
 			continue
 		}
-		if src.Rate == 0 && src.Temperature == 0 && src.Velocity == ([3]float32{}) {
+		fuelRate := src.Fuel
+		if d.fuel == nil || !isFinite32(fuelRate) || fuelRate < 0 {
+			fuelRate = 0
+		}
+		if src.Rate == 0 && src.Temperature == 0 && src.Velocity == ([3]float32{}) && fuelRate == 0 {
 			continue
 		}
 		m := src.DomainToSource
@@ -526,6 +575,7 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 		}
 
 		rateDt := float32(src.Rate * dt)
+		fuelDt := float32(fuelRate * dt)
 		// Blend temperature and velocity smoothly toward the source's target values at a rate
 		// invariant to substeps: alpha = (k*dt)/(1 + k*dt).
 		heatRate := float32(60.0 * dt)
@@ -550,6 +600,9 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 					idx := rowOff + i
 					if rateDt > 0 {
 						d.density[idx] = d.density[idx] + float32(rateDt*falloff)
+					}
+					if fuelDt > 0 {
+						d.fuel[idx] = d.fuel[idx] + float32(fuelDt*falloff)
 					}
 					if src.Temperature > 0 {
 						targetT := float32(src.Temperature * falloff)
@@ -1318,6 +1371,7 @@ func (d *Domain) advectScalars(dt float32) {
 	d.dispatchZ(d.nz, jobAdvectScalars, dt)
 	d.density, d.density2 = d.density2, d.density
 	d.temp, d.temp2 = d.temp2, d.temp
+	d.fuel, d.fuel2 = d.fuel2, d.fuel
 }
 
 func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
@@ -1335,6 +1389,8 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 	velX, velY, velZ := d.velX, d.velY, d.velZ
 	dens, dens2 := d.density, d.density2
 	temp, temp2 := d.temp, d.temp2
+	fuel, fuel2 := d.fuel, d.fuel2
+	hasFuel := fuel != nil
 
 	for k := k0; k < k1; k++ {
 		for j := 0; j < ny; j++ {
@@ -1361,6 +1417,13 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 					}
 					dens2[idx] = dv
 					temp2[idx] = tv
+					if hasFuel {
+						fv := fuel[idx]
+						if fv == 0 {
+							fv = 0
+						}
+						fuel2[idx] = fv
+					}
 					continue
 				}
 				sx := float32(i) - float32(vx*dtInvDx)
@@ -1369,6 +1432,9 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 				if open && !(sx >= -0.5 && sx <= maxX+0.5 && sy >= -0.5 && sy <= maxY+0.5 && sz >= -0.5 && sz <= maxZ+0.5) {
 					dens2[idx] = 0
 					temp2[idx] = 0
+					if hasFuel {
+						fuel2[idx] = 0
+					}
 					continue
 				}
 				x := clamp32(sx, 0, maxX)
@@ -1418,6 +1484,14 @@ func (d *Domain) execAdvectScalars(k0, k1 int, dt float32) {
 				tc01 := lerp32(temp[o001], temp[o101], tx)
 				tc11 := lerp32(temp[o011], temp[o111], tx)
 				temp2[idx] = lerp32(lerp32(tc00, tc10, ty), lerp32(tc01, tc11, ty), tz)
+
+				if hasFuel {
+					fc00 := lerp32(fuel[o000], fuel[o100], tx)
+					fc10 := lerp32(fuel[o010], fuel[o110], tx)
+					fc01 := lerp32(fuel[o001], fuel[o101], tx)
+					fc11 := lerp32(fuel[o011], fuel[o111], tx)
+					fuel2[idx] = lerp32(lerp32(fc00, fc10, ty), lerp32(fc01, fc11, ty), tz)
+				}
 			}
 		}
 	}
@@ -1455,6 +1529,44 @@ func (d *Domain) execDecay(k0, k1 int, dt float32) {
 	}
 }
 
+// execBurn burns fuel in cells at or above Ignition at a fixed ReactionSpeed, turning each burnt unit into
+// FlameSmoke density and FlameHeat temperature, and records the burn intensity in the flame grid. It runs after
+// decay so a flaming cell always ends the substep at or above Ignition.
+func (d *Domain) execBurn(k0, k1 int, dt float32) {
+	plane := d.nx * d.ny
+	start := k0 * plane
+	end := k1 * plane
+	maxBurn := float32(d.cfg.ReactionSpeed * dt)
+	invMaxBurn := 1 / maxBurn
+	ignition := d.cfg.Ignition
+	smoke := d.cfg.FlameSmoke
+	heat := d.cfg.FlameHeat
+	fuel := d.fuel[start:end]
+	flame := d.flame[start:end]
+	dens := d.density[start:end]
+	temp := d.temp[start:end]
+	for i, f := range fuel {
+		if !(f > 0) || temp[i] < ignition {
+			flame[i] = 0
+			continue
+		}
+		burnt := maxBurn
+		if f <= burnt {
+			burnt = f
+			fuel[i] = 0
+		} else {
+			left := f - burnt
+			if left < minScalarThreshold {
+				left = 0
+			}
+			fuel[i] = left
+		}
+		dens[i] = dens[i] + float32(burnt*smoke)
+		temp[i] = temp[i] + float32(burnt*heat)
+		flame[i] = clamp32(float32(burnt*invMaxBurn), 0, 1)
+	}
+}
+
 func (d *Domain) cellU(i, j, k int) float32 {
 	u := d.uIdx(i, j, k)
 	return float32((d.velX[u] + d.velX[u+1]) * 0.5)
@@ -1484,6 +1596,28 @@ func (d *Domain) SampleTemperature(u, v, w float32) float32 {
 	sy := float32(v*float32(d.ny)) - 0.5
 	sz := float32(w*float32(d.nz)) - 0.5
 	return sampleGrid3D(d.temp, d.nx, d.ny, d.nz, sx, sy, sz, false)
+}
+
+// SampleFuel trilinearly samples d.Fuel at normalized UVW coordinates in [0, 1]^3, or returns 0 unless Config.FireEnabled.
+func (d *Domain) SampleFuel(u, v, w float32) float32 {
+	if d.fuel == nil {
+		return 0
+	}
+	sx := float32(u*float32(d.nx)) - 0.5
+	sy := float32(v*float32(d.ny)) - 0.5
+	sz := float32(w*float32(d.nz)) - 0.5
+	return sampleGrid3D(d.fuel, d.nx, d.ny, d.nz, sx, sy, sz, false)
+}
+
+// SampleFlame trilinearly samples d.Flame at normalized UVW coordinates in [0, 1]^3, or returns 0 unless Config.FireEnabled.
+func (d *Domain) SampleFlame(u, v, w float32) float32 {
+	if d.flame == nil {
+		return 0
+	}
+	sx := float32(u*float32(d.nx)) - 0.5
+	sy := float32(v*float32(d.ny)) - 0.5
+	sz := float32(w*float32(d.nz)) - 0.5
+	return sampleGrid3D(d.flame, d.nx, d.ny, d.nz, sx, sy, sz, false)
 }
 
 // TotalDensity returns the sum of all cell densities in deterministic index order.
