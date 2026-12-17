@@ -94,6 +94,28 @@ func TestExportGLBAnimationPointers(t *testing.T) {
 	}
 }
 
+// TestExportGLBAnimationPointerWeights checks that a pointer to a node's morph weights is written as a SCALAR output holding every weight per key, as KHR_animation_pointer keys array properties, even with more than four weights, and that gltf.Load reads the whole array back per key.
+func TestExportGLBAnimationPointerWeights(t *testing.T) {
+	built := buildExportRepro(t)
+	values := []float32{0, 0.25, 0.5, 0.75, 1, 1, 0.75, 0.5, 0.25, 0}
+	data := exportBytes(t, built, scenemodel.ExportOptions{Animations: []scenemodel.GLBAnimation{{
+		Name:     "morph",
+		Times:    []float32{0, 1},
+		Pointers: []scenemodel.GLBPointerChannel{{Pointer: "/nodes/0/weights", Values: values}},
+	}}})
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(doc.Animations) != 1 || len(doc.Animations[0].Pointers) != 1 {
+		t.Fatalf("animations = %+v", doc.Animations)
+	}
+	got := doc.Animations[0].Pointers[0]
+	if got.Pointer != "/nodes/0/weights" || got.Stride != 5 || !reflect.DeepEqual(got.Values, values) {
+		t.Fatalf("weights pointer = %+v, want stride 5 and values %v", got, values)
+	}
+}
+
 // TestExportGLBAnimationPointerErrors checks that ExportGLB refuses malformed pointer tracks.
 func TestExportGLBAnimationPointerErrors(t *testing.T) {
 	built := buildExportRepro(t)

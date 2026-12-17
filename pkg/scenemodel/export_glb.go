@@ -1142,10 +1142,14 @@ func (e *glbExporter) exportAnimations() error {
 			for i, v := range p.Values {
 				vals[i] = cleanFloat32(v)
 			}
+			typ, count := gltf.AccessorScalar, len(vals)
+			if !isWeightsPointer(p.Pointer) {
+				typ, count = pointerAccessorTypes[stride], len(times)
+			}
 			ga.Samplers = append(ga.Samplers, exportGLTFAnimSampler{
 				Input:         input,
 				Interpolation: "LINEAR",
-				Output:        e.addFloatAccessor(vals, len(times), pointerAccessorTypes[stride], nil, nil),
+				Output:        e.addFloatAccessor(vals, count, typ, nil, nil),
 			})
 			e.extUsed[gltf.ExtAnimationPointer] = true
 		}
@@ -1156,6 +1160,11 @@ func (e *glbExporter) exportAnimations() error {
 
 // pointerAccessorTypes maps a pointer track's components per key to its output accessor type.
 var pointerAccessorTypes = [5]gltf.AccessorType{1: gltf.AccessorScalar, 2: gltf.AccessorVec2, 3: gltf.AccessorVec3, 4: gltf.AccessorVec4}
+
+// isWeightsPointer reports whether pointer names a morph weights array, which KHR_animation_pointer keys as a SCALAR output holding the whole array per key, so it may have any number of values per key.
+func isWeightsPointer(pointer string) bool {
+	return strings.HasSuffix(pointer, "/weights")
+}
 
 // animationPointers validates anim's pointer tracks and returns those whose target the GLB holds: a node, material or camera index below the number written. Any other target, such as a light, which ExportGLB does not write, is recorded as "animation_channel".
 func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPointerChannel, error) {
@@ -1174,8 +1183,8 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 		if len(anim.Times) > 0 && len(p.Values)%len(anim.Times) == 0 {
 			stride = len(p.Values) / len(anim.Times)
 		}
-		if stride < 1 || stride > 4 {
-			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want one to four per time", ai, anim.Name, p.Pointer, len(p.Values), len(anim.Times))
+		if stride < 1 || stride > 4 && !isWeightsPointer(p.Pointer) {
+			return nil, fmt.Errorf("scenemodel: animation %d (%q) pointer %q has %d values for %d times, want one to four per time (any number for weights)", ai, anim.Name, p.Pointer, len(p.Values), len(anim.Times))
 		}
 		for k, v := range p.Values {
 			if !isFinite(v) {

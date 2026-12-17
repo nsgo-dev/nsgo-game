@@ -12,16 +12,14 @@ import (
 // ExtAnimationPointer is the KHR_animation_pointer extension, whose channels animate any property a JSON pointer names, such as a material's emissive factor or a light's intensity.
 const ExtAnimationPointer = "KHR_animation_pointer"
 
-// PointerChannel holds a single decoded KHR_animation_pointer keyframe track.
-// Values stores Stride floats per keyframe, or 3*Stride for
-// InterpolationCubicSpline in glTF order: [inTangent, value, outTangent].
+// PointerChannel holds a single decoded KHR_animation_pointer keyframe track. Values stores Stride floats per keyframe, or 3*Stride for InterpolationCubicSpline in glTF order: [inTangent, value, outTangent].
 type PointerChannel struct {
 	// Pointer is the JSON pointer (RFC 6901) of the animated property, such as "/materials/0/emissiveFactor".
 	Pointer       string
 	Interpolation Interpolation
 	Times         []float32
 	Values        []float32
-	// Stride is the number of components of the property: 1 for SCALAR output up to 4 for VEC4.
+	// Stride is the number of components of the property: 2 to 4 for VEC2 to VEC4 output, and for SCALAR output the values per keyframe, 1 for a scalar property or the array length for an array property such as weights.
 	Stride int
 }
 
@@ -186,6 +184,10 @@ func setEmissiveStrength(m *Material, s float32) bool {
 	ext := map[string]json.RawMessage{}
 	if raw := m.Extensions[name]; len(raw) > 0 && json.Unmarshal(raw, &ext) != nil {
 		return false
+	}
+	if ext == nil {
+		// A JSON null payload unmarshals to a nil map.
+		ext = map[string]json.RawMessage{}
 	}
 	val, err := json.Marshal(s)
 	if err != nil {
