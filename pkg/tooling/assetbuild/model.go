@@ -678,7 +678,7 @@ func packGLB(data []byte, files map[string][]byte, s modelSettings, imgSettings 
 	return glb, nil
 }
 
-// encodeModelImageKTX2 decodes a PNG or JPEG image from raw and encodes it as a KTX2 container for KHR_texture_basisu, applying optional image sidecar overrides.
+// encodeModelImageKTX2 decodes a PNG or JPEG image from raw and encodes it as a KTX2 container for KHR_texture_basisu, applying optional image sidecar overrides. The levels are not supercompressed: KHR_texture_basisu allows UASTC only without supercompression or with Zstandard, which ktx2 cannot write.
 func encodeModelImageKTX2(raw []byte, defaultFormat string, defaultSRGB bool, im *importsettings.Image) ([]byte, error) {
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
@@ -707,11 +707,10 @@ func encodeModelImageKTX2(raw []byte, defaultFormat string, defaultSRGB bool, im
 		return nil, err
 	}
 	return ktx2.Encode(img, ktx2.Options{
-		Format:           format,
-		Mipmaps:          mipmaps,
-		SRGB:             srgb,
-		Supercompression: ktx2.SupercompressionZLIB,
-		KVD:              kvd,
+		Format:  format,
+		Mipmaps: mipmaps,
+		SRGB:    srgb,
+		KVD:     kvd,
 	})
 }
 

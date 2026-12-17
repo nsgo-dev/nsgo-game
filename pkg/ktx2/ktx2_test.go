@@ -131,6 +131,30 @@ func TestHeaderMagicDFDKVDAndLevelIndex(t *testing.T) {
 	}
 }
 
+// TestDFDColorSpaceFollowsSRGB holds KHR_texture_basisu's DFD rule for every format: color data is BT.709 with the sRGB transfer function, linear data has unspecified primaries and the linear transfer function.
+func TestDFDColorSpaceFollowsSRGB(t *testing.T) {
+	src := makeGradientImage(8, 8, true)
+	for _, format := range []ktx2.Format{ktx2.FormatRGBA8, ktx2.FormatBC1, ktx2.FormatBC3, ktx2.FormatBC7, ktx2.FormatETC2, ktx2.FormatETC2RGBA, ktx2.FormatASTC4x4, ktx2.FormatUASTC} {
+		for _, srgb := range []bool{false, true} {
+			raw, err := ktx2.Encode(src, ktx2.Options{Format: format, SRGB: srgb})
+			if err != nil {
+				t.Fatalf("Encode(%s, srgb=%v): %v", format, srgb, err)
+			}
+			tex, err := ktx2.Decode(raw)
+			if err != nil {
+				t.Fatalf("Decode(%s, srgb=%v): %v", format, srgb, err)
+			}
+			wantPrimaries, wantTransfer := ktx2.DFDPrimariesUnspecified, ktx2.DFDTransferLinear
+			if srgb {
+				wantPrimaries, wantTransfer = ktx2.DFDPrimariesBT709, ktx2.DFDTransferSRGB
+			}
+			if tex.DFD.ColorPrimaries != wantPrimaries || tex.DFD.TransferFunction != wantTransfer || tex.SRGB != srgb {
+				t.Fatalf("%s srgb=%v: DFD primaries=%d transfer=%d, decoded srgb=%v; want primaries=%d transfer=%d", format, srgb, tex.DFD.ColorPrimaries, tex.DFD.TransferFunction, tex.SRGB, wantPrimaries, wantTransfer)
+			}
+		}
+	}
+}
+
 func TestMipmapGenerationSRGBVsLinearAndOddDimensions(t *testing.T) {
 	// 2x2 black & white checkerboard: linear average is 128, sRGB linear-light average is ~188!
 	checker := image.NewNRGBA(image.Rect(0, 0, 4, 4))

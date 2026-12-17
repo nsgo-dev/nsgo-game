@@ -39,7 +39,7 @@ type Options struct {
 	Format Format
 	// Mipmaps generates a complete mipmap chain down to 1x1 when true.
 	Mipmaps bool
-	// SRGB encodes using the corresponding Vulkan sRGB format, sRGB DFD transfer function, and sRGB-aware linear-light mipmap filtering.
+	// SRGB marks the texture as color data: it encodes using the corresponding Vulkan sRGB format, the sRGB DFD transfer function with BT.709 primaries, and sRGB-aware linear-light mipmap filtering. Without it the texture is linear data, written with the linear transfer function and unspecified primaries.
 	SRGB bool
 	// Supercompression selects an optional KTX2 supercompression scheme (SupercompressionNone default, or SupercompressionZLIB).
 	Supercompression uint32
@@ -331,9 +331,10 @@ func encodeLevel(mip *image.NRGBA, format Format, srgb bool) []byte {
 }
 
 func buildDFD(format Format, srgb, hasAlpha bool) []byte {
-	transfer := DFDTransferLinear
+	// Linear data (normal, metallic-roughness, occlusion maps) carries no color primaries, as KTX2 and KHR_texture_basisu require; only sRGB color data is tagged BT.709.
+	transfer, primaries := DFDTransferLinear, DFDPrimariesUnspecified
 	if srgb {
-		transfer = DFDTransferSRGB
+		transfer, primaries = DFDTransferSRGB, DFDPrimariesBT709
 	}
 
 	var (
@@ -422,7 +423,7 @@ func buildDFD(format Format, srgb, hasAlpha bool) []byte {
 	binary.LittleEndian.PutUint32(buf[8:12], (DFDVersionNumber&0xFFFF)|(blockSize<<16))
 	// Word 2: colorModel, colorPrimaries, transferFunction, flags
 	buf[12] = colorModel
-	buf[13] = DFDPrimariesBT709
+	buf[13] = primaries
 	buf[14] = transfer
 	buf[15] = 0
 	// Word 3: texelBlockDimension0..3
