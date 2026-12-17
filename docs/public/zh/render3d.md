@@ -1622,7 +1622,7 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 
 ## 烟雾与火焰域
 
-`pkg/fluid3d` 在纯 Go 中基于固定分辨率 MAC 交错网格实现 Stam 稳定流体（Stable Fluids）3D 气体模拟：支持球体/盒体体积发射源、密度与热浮力、涡度约束、速度/密度/温度的半拉格朗日平流、固定迭代次数（24 次）红黑 Gauss-Seidel 压力投影、隐式密度耗散与温度冷却，以及封闭（`closed`）或开放（`open`）域边界。
+`pkg/fluid3d` 在纯 Go 中基于固定分辨率 MAC 交错网格实现 Stam 稳定流体（Stable Fluids）3D 气体模拟：支持球体、盒体或调用方提供的逐格掩码体积发射源（按速率累加密度，或不受步长影响地将所在格子保持在设定的密度与温度）、密度与热浮力、涡度约束、速度/密度/温度的半拉格朗日平流、固定迭代次数（24 次）红黑 Gauss-Seidel 压力投影、隐式密度耗散与温度冷却，以及封闭（`closed`）或开放（`open`）域边界。
 
 - **确定性与物理保证**：每个乘加项均插入显式 `float32(...)` 舍入屏障，避免 arm64 FMA 融合导致的跨架构差异，使 `arm64`、`amd64` 与 `wasm` 产生逐比特一致的网格；Z 切片并行不含跨线程浮点归约，`GOMAXPROCS=1` 与 `GOMAXPROCS=8` 哈希完全一致；发射源涡旋扰动由 `(seed, substep, source, i, j, k)` 经 SplitMix64 哈希驱动。单元测试验证：无发射源且零耗散的封闭域在 24 步内总密度漂移不超过 5%，投影后的速度场最大散度低于 `0.15 s⁻¹`。
 - **燃烧**：`Config.ReactionSpeed` 大于零时，域会带有燃料与火焰网格（`Domain.Fuel`、`Domain.Flame`），由 `Source.Fuel` 注入燃料。燃料随烟雾平流，在温度不低于 `Ignition` 的单元中按每秒 `ReactionSpeed` 燃烧，每燃烧一单位燃料增加 `FlameSmoke` 密度与 `FlameHeat` 温度，热量驱动浮力并使燃烧前沿持续着火。火焰值是各单元在上一子步达到的最大燃烧量比例，因此只覆盖燃烧前沿，燃料耗尽后熄灭并留下烟雾。冷却到 `Ignition` 以下的燃料不再燃烧。`ReactionSpeed` 为零的域不分配这两个网格，步进结果与此前逐位一致。
