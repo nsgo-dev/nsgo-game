@@ -1,13 +1,18 @@
 package render3d_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 )
@@ -65,21 +70,59 @@ func loadMikkReference(t *testing.T, name string) []math3d.Vec4 {
 	return out
 }
 
+// mikkReferenceCases are the meshes testdata/mikktspace holds reference tangents for: <name>.mesh is the mesh as text, which `go test -run TestMikkReferenceInputs -update-golden` writes, and <name>.json what testdata/mikktspace/refgen.c, built against the reference mikktspace.c, writes from it.
+var mikkReferenceCases = []struct {
+	name string
+	mesh func() render3d.Mesh
+}{
+	{"uv_sphere", func() render3d.Mesh { return makeUVSphere(8, 6, 1) }},
+	{"mirrored_sheet", makeMirroredUVSheet},
+}
+
+// formatMikkInput writes m as refgen.c reads it: the vertex and triangle counts, then per vertex its position, normal and UV, then per triangle its indices, every float in the shortest form that reads back exactly.
+func formatMikkInput(m render3d.Mesh) []byte {
+	var b strings.Builder
+	f := func(v float32) string { return strconv.FormatFloat(float64(v), 'g', -1, 32) }
+	fmt.Fprintf(&b, "%d %d\n", len(m.Positions), len(m.Indices)/3)
+	for i, p := range m.Positions {
+		n, uv := m.Normals[i], m.UVs[i]
+		fmt.Fprintf(&b, "%s %s %s %s %s %s %s %s\n", f(p.X), f(p.Y), f(p.Z), f(n.X), f(n.Y), f(n.Z), f(uv.X), f(uv.Y))
+	}
+	for i := 0; i < len(m.Indices); i += 3 {
+		fmt.Fprintf(&b, "%d %d %d\n", m.Indices[i], m.Indices[i+1], m.Indices[i+2])
+	}
+	return []byte(b.String())
+}
+
+// TestMikkReferenceInputs checks that the meshes the reference tangents were generated from are the meshes the tests generate.
+func TestMikkReferenceInputs(t *testing.T) {
+	for _, tc := range mikkReferenceCases {
+		path := filepath.Join("testdata", "mikktspace", tc.name+".mesh")
+		got := formatMikkInput(tc.mesh())
+		if gametest.ShouldUpdateGolden() {
+			if err := os.WriteFile(path, got, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s differs from the mesh the test builds; regenerate it with -update-golden and its reference with refgen.c", path)
+		}
+	}
+}
+
 func TestGenerateMikkTSpaceTangentsMatchesReference(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		mesh render3d.Mesh
-		ref  string
-	}{
-		{"uv sphere", makeUVSphere(8, 6, 1), "uv_sphere.json"},
-		{"mirrored sheet", makeMirroredUVSheet(), "mirrored_sheet.json"},
-	} {
+	for _, tc := range mikkReferenceCases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := tc.mesh
+			m := tc.mesh()
 			if err := m.GenerateMikkTSpaceTangents(); err != nil {
 				t.Fatal(err)
 			}
-			ref := loadMikkReference(t, tc.ref)
+			ref := loadMikkReference(t, tc.name+".json")
 			if len(ref) != len(m.Tangents) {
 				t.Fatalf("%d tangents, reference has %d", len(m.Tangents), len(ref))
 			}
@@ -196,5 +239,28 @@ func TestGenerateMikkTSpaceTangentsFallbacks(t *testing.T) {
 	var nilMesh *render3d.Mesh
 	if err := nilMesh.GenerateMikkTSpaceTangents(); !errors.Is(err, render3d.ErrInvalidMesh) {
 		t.Fatalf("nil mesh: error %v, want ErrInvalidMesh", err)
+	}
+}
+
+// BenchmarkGenerateMikkTSpaceTangents measures a character-sized mesh (about 20k vertices, 40k triangles), which morphing normal-mapped parts regenerate every frame their weights change; BenchmarkGenerateTangents is the fast path for comparison.
+func BenchmarkGenerateMikkTSpaceTangents(b *testing.B) {
+	src := makeUVSphere(200, 100, 1)
+	b.ReportAllocs()
+	for b.Loop() {
+		m := src
+		if err := m.GenerateMikkTSpaceTangents(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkGenerateTangents(b *testing.B) {
+	src := makeUVSphere(200, 100, 1)
+	b.ReportAllocs()
+	for b.Loop() {
+		m := src
+		if err := m.GenerateTangents(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

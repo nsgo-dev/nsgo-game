@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -661,5 +663,47 @@ model:
 	center := sr.Image().RGBAAt(w/2, h/2)
 	if center.G <= 80 || center.R > 30 || center.B > 30 {
 		t.Fatalf("LOD 1 center pixel = %v, want green linear vertex color (not white/uncolored)", center)
+	}
+}
+
+// TestGeneratedLODsGetMikkTSpaceTangents checks that the simplified levels of a normal-mapped glTF part without TANGENT carry MikkTSpace tangents with the handedness of the full-detail part, so the normal map does not flip when a level switches in (#4047).
+func TestGeneratedLODsGetMikkTSpaceTangents(t *testing.T) {
+	fsys := normalMapFS(t, bricksNormalMap(), "")
+	fsys["models/statue.glb"] = &fstest.MapFile{Data: texturedSphereGLB(t, makeSubdividedUVSphere(48, 32), lodCheckerTexturePNG(t))}
+	fsys["models/statue.glb.import.yaml"] = &fstest.MapFile{Data: []byte("version: 2\nmodel:\n  lods:\n    - minScreenRatio: 0.3\n    - ratio: 0.25\n      minScreenRatio: 0.08\n    - ratio: 0.05\n")}
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Layers: []sceneformat.LayerDoc{{
+			Name:    "world",
+			Objects: []sceneformat.ObjectDoc{{ID: "statue", Model: "models/statue.glb", Material: "materials/bricks.material.yaml"}},
+		}},
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	part := built.Drawables[0].Parts[0]
+	if len(part.LODs) != 3 {
+		t.Fatalf("len(part.LODs) = %d, want 3", len(part.LODs))
+	}
+	for li, lv := range part.LODs {
+		name := fmt.Sprintf("LOD %d", li)
+		// A simplified level keeps one tangent per vertex where corners of its long, thin triangles disagree, so only LOD 0 must follow U and V at every corner.
+		if li == 0 {
+			checkTangentFrame(t, name, lv.Mesh)
+		}
+		// The sphere's UVs nowhere mirror, so every level has W = +1 on every vertex, like LOD 0.
+		for v, tg := range lv.Mesh.Tangents {
+			if tg.W != 1 {
+				t.Fatalf("%s vertex %d has W = %v, want 1", name, v, tg.W)
+			}
+		}
+		want := lv.Mesh
+		if err := want.GenerateMikkTSpaceTangents(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(lv.Mesh.Tangents, want.Tangents) {
+			t.Errorf("%s tangents are not the MikkTSpace tangents of its mesh", name)
+		}
 	}
 }
