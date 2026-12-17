@@ -1213,7 +1213,11 @@ func (b *builder) object(o, parentObj *sceneformat.ObjectDoc, n *scene3d.Node, l
 		b.built.Lights = append(b.built.Lights, light)
 	}
 	if o.Camera != nil {
-		b.built.Cameras = append(b.built.Cameras, &Camera{Node: n, Object: o.ID, Doc: *o.Camera.Clone()})
+		c := &Camera{Node: n, Object: o.ID, Doc: *o.Camera.Clone()}
+		if c.Doc.DOF != nil && c.Doc.DOF.FocusObject != "" {
+			c.FocusNode = b.built.Objects[c.Doc.DOF.FocusObject]
+		}
+		b.built.Cameras = append(b.built.Cameras, c)
 	}
 	if o.FogVolume != nil {
 		b.built.FogVolumes = append(b.built.FogVolumes, &FogVolume{Node: n, Object: o.ID, Doc: *o.FogVolume.Clone()})

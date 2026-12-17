@@ -1178,7 +1178,7 @@
       "additionalProperties": false
     },
     "DOFDoc": {
-      "description": "DOFDoc configures practical depth of field (Camera3DDoc.DOF). MaxBlur is an output-pixel radius. Omitted focusDistance and focusRange use render3d's defaults.",
+      "description": "DOFDoc configures depth of field (Camera3DDoc.DOF). The practical model ramps blur over focusRange up to maxBlur output pixels; fStop instead derives the blur from a thin lens with the camera's focal length and frame, as Blender does. focusObject replaces focusDistance with the distance to an object, read each frame. Omitted focusDistance and focusRange use render3d's defaults.",
       "type": "object",
       "properties": {
         "focusDistance": {
@@ -1198,6 +1198,17 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "fStop": {
+          "description": "FStop is the lens f-number of a perspective camera; it must be finite and positive, and it excludes focusRange and maxBlur. Scene units are metres and the focal length is focalLength, or for a camera authored with fov the one a 24 mm tall frame gives.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "focusObject": {
+          "description": "FocusObject names a scene object whose world position, measured along the view direction, is the focus distance; it excludes focusDistance.",
+          "type": "string"
         }
       },
       "additionalProperties": false

@@ -1033,7 +1033,7 @@ type cameraLens struct {
 
 func newCameraLens(cam *scene3d.Camera, inv math3d.Mat4, opts CameraRenderOptions) cameraLens {
 	d := opts.DepthOfField
-	if d == nil || d.MaxBlurRadius == 0 {
+	if d == nil || (d.MaxBlurRadius == 0 && d.LensBlur == 0) {
 		return cameraLens{}
 	}
 	fwd := cam.Forward()
@@ -1044,7 +1044,10 @@ func newCameraLens(cam *scene3d.Camera, inv math3d.Mat4, opts CameraRenderOption
 	}
 	// Calibrate the aperture so a subject one focus range behind the focal plane has the authored blur radius.
 	scale := d.MaxBlurRadius * (d.FocusDistance - near) / d.FocusRange
-	if cam.Projection.Kind == scene3d.ProjectionPerspective {
+	if d.LensBlur > 0 && cam.Projection.Kind == scene3d.ProjectionPerspective {
+		// A thin lens: calibrate the aperture so a subject at infinity blurs by LensBlur of the frame height.
+		scale = d.LensBlur * float32(opts.Height) * (d.FocusDistance - near) / near
+	} else if cam.Projection.Kind == scene3d.ProjectionPerspective {
 		scale *= (d.FocusDistance + d.FocusRange) / near
 	}
 	return cameraLens{enabled: true, eye: cam.Pos, forward: fwd, focus: d.FocusDistance,

@@ -2181,6 +2181,9 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
 		return err
 	}
+	if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
+		return err
+	}
 	if err := validateCloth3D(doc); err != nil {
 		return err
 	}

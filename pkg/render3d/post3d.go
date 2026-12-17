@@ -32,6 +32,9 @@ const (
 	postDoFBokehUniformSize       = 16 + postDoFTapCount*16 // 304 bytes
 )
 
+// postDoFLensCap caps a thin-lens blur radius at this multiple of DepthOfFieldConfig.LensBlur, its value at infinity; fs_dof_coc's thin-lens branch divides by it.
+const postDoFLensCap = 2
+
 // Shared fullscreen triangle vertex stage prepended to every post-processing WGSL module. Z is 0.0 (never 1.0) so fullscreen triangles never clip at the far depth plane.
 const postFullscreenVertexWGSL = `
 struct PostVertexIn {
@@ -339,7 +342,7 @@ fn fs_ssao_composite(in: PostVertexOut) -> @location(0) vec4<f32> {
 const postDoFCoCWGSL = postFullscreenVertexWGSL + `
 struct DoFCoCUniform {
 	params: vec4<f32>, // x=focus_distance, y=focus_range, z=near, w=far
-	flags: vec4<f32>,  // x=ortho (0 or 1), y=reversed_z (0 or 1), z=0, w=0
+	flags: vec4<f32>,  // x=ortho (0 or 1), y=reversed_z (0 or 1), z=thin lens (0 or 1), w=0
 }
 
 @group(0) @binding(0) var<uniform> u: DoFCoCUniform;
@@ -362,7 +365,11 @@ fn fs_dof_coc(in: PostVertexOut) -> @location(0) vec4<f32> {
 		let denom = select(far - d * (far - near), near + d * (far - near), is_rev);
 		lin_d = (near * far) / max(denom, 0.0001);
 	}
-	let signed_coc = clamp((lin_d - u.params.x) / max(u.params.y, 0.0001), -1.0, 1.0);
+	var signed_coc = clamp((lin_d - u.params.x) / max(u.params.y, 0.0001), -1.0, 1.0);
+	if (u.flags.z > 0.5) {
+		// Thin lens: the radius is lens_blur * |d - focus| / d, normalized by the bokeh radius of postDoFLensCap * lens_blur.
+		signed_coc = clamp((lin_d - u.params.x) / (2.0 * max(lin_d, 0.0001)), -1.0, 1.0);
+	}
 	let enc_coc = signed_coc * 0.5 + 0.5;
 	return vec4<f32>(scene.rgb, enc_coc);
 }
@@ -2099,6 +2106,16 @@ type DepthOfFieldConfig struct {
 	Orthographic bool
 	// ReversedZ indicates that the depth buffer stores reversed [1, 0] depth (near -> 1, far -> 0).
 	ReversedZ bool
+	// LensBlur, when > 0, replaces the focus ramp with a thin lens: a surface at view depth d blurs by LensBlur * |d - FocusDistance| / d of the target height, so LensBlur is the blur radius of a subject at infinity as a fraction of the frame height. FocusRange and MaxBlurRadius are then unused, and the radius is capped at twice LensBlur (reached at a third of FocusDistance). Must be finite and >= 0. Default: 0.
+	LensBlur float32
+}
+
+// blurRadius returns the bokeh radius in pixels at CoC = 1 for a target height pixels tall.
+func (c DepthOfFieldConfig) blurRadius(height uint32) float32 {
+	if c.LensBlur > 0 {
+		return postDoFLensCap * c.LensBlur * float32(height)
+	}
+	return c.MaxBlurRadius
 }
 
 // DefaultDepthOfFieldConfig returns balanced defaults for 3D Depth of Field.
@@ -2134,6 +2151,9 @@ func (c DepthOfFieldConfig) Validate() error {
 	}
 	if !finite(c.MaxBlurRadius) || c.MaxBlurRadius < 0 {
 		return fmt.Errorf("%w: dof MaxBlurRadius %v must be finite and >= 0", ErrInvalidPostProcess, c.MaxBlurRadius)
+	}
+	if !finite(c.LensBlur) || c.LensBlur < 0 {
+		return fmt.Errorf("%w: dof LensBlur %v must be finite and >= 0", ErrInvalidPostProcess, c.LensBlur)
 	}
 	if !finite(c.Near) || !finite(c.Far) || c.Far <= c.Near {
 		return fmt.Errorf("%w: dof requires Near < Far (got Near=%v, Far=%v)", ErrInvalidPostProcess, c.Near, c.Far)
@@ -2533,12 +2553,15 @@ func (p *DepthOfFieldPass) applyTo(dev *gpu.Device, rec RenderPassRecorder, srcC
 	if p.cfg.ReversedZ {
 		postPutFloat32(cocData[:], 20, 1)
 	}
+	if p.cfg.LensBlur > 0 {
+		postPutFloat32(cocData[:], 24, 1)
+	}
 	dev.WriteBuffer(p.cocBuf, 0, cocData[:])
 
 	var bokehData [postDoFBokehUniformSize]byte
 	postPutFloat32(bokehData[:], 0, 1.0/float32(p.width))
 	postPutFloat32(bokehData[:], 4, 1.0/float32(p.height))
-	postPutFloat32(bokehData[:], 8, p.cfg.MaxBlurRadius)
+	postPutFloat32(bokehData[:], 8, p.cfg.blurRadius(p.height))
 	postPutFloat32(bokehData[:], 12, 0)
 	taps := buildDoFDiscTaps()
 	for i := range postDoFTapCount {

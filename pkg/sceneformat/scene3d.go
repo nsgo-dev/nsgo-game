@@ -312,7 +312,7 @@ type SSAODoc struct {
 	Samples int `yaml:"samples,omitempty" schema:"minimum=0,maximum=16"`
 }
 
-// DOFDoc configures practical depth of field (Camera3DDoc.DOF). MaxBlur is an output-pixel radius. Omitted focusDistance and focusRange use render3d's defaults.
+// DOFDoc configures depth of field (Camera3DDoc.DOF). The practical model ramps blur over focusRange up to maxBlur output pixels; fStop instead derives the blur from a thin lens with the camera's focal length and frame, as Blender does. focusObject replaces focusDistance with the distance to an object, read each frame. Omitted focusDistance and focusRange use render3d's defaults.
 type DOFDoc struct {
 	// FocusDistance is the distance from the camera that is in focus; must be finite and non-negative.
 	FocusDistance float32 `yaml:"focusDistance,omitempty" schema:"minimum=0"`
@@ -320,6 +320,10 @@ type DOFDoc struct {
 	FocusRange float32 `yaml:"focusRange,omitempty" schema:"minimum=0"`
 	// MaxBlur is the largest blur radius out of focus in output pixels; must be finite and non-negative. Zero disables depth of field.
 	MaxBlur float32 `yaml:"maxBlur,omitempty" schema:"minimum=0"`
+	// FStop is the lens f-number of a perspective camera; it must be finite and positive, and it excludes focusRange and maxBlur. Scene units are metres and the focal length is focalLength, or for a camera authored with fov the one a 24 mm tall frame gives.
+	FStop float32 `yaml:"fStop,omitempty" schema:"exclusiveMinimum=0"`
+	// FocusObject names a scene object whose world position, measured along the view direction, is the focus distance; it excludes focusDistance.
+	FocusObject string `yaml:"focusObject,omitempty"`
 }
 
 // Camera3DDoc configures a 3D camera attached to an object (ObjectDoc.Camera). Its world position and orientation (looking down local -Z with +Y up) come from the object's 3D transform. Version 4.
@@ -1600,11 +1604,25 @@ func validateCamera3D(version int, p []string, where string, c *Camera3DDoc) err
 		return fieldErr(at(cp, "shiftY"), "sceneformat: %s camera shiftY must be finite", where)
 	}
 	if c.DOF != nil {
-		for _, nv := range []namedFloat{{"focusDistance", c.DOF.FocusDistance}, {"focusRange", c.DOF.FocusRange}, {"maxBlur", c.DOF.MaxBlur}} {
+		for _, nv := range []namedFloat{{"focusDistance", c.DOF.FocusDistance}, {"focusRange", c.DOF.FocusRange}, {"maxBlur", c.DOF.MaxBlur}, {"fStop", c.DOF.FStop}} {
 			name, value := nv.name, nv.value
 			if !isFinite(value) || value < 0 {
 				return fieldErr(at(cp, "dof", name), "sceneformat: %s camera depth-of-field %s %v must be finite and non-negative", where, name, value)
 			}
+		}
+		if c.DOF.FStop > 0 {
+			if c.EffectiveProjection() == ProjectionOrthographic {
+				return fieldErr(at(cp, "dof", "fStop"), "sceneformat: %s orthographic camera cannot set depth-of-field fStop", where)
+			}
+			if c.DOF.FocusRange > 0 {
+				return fieldErr(at(cp, "dof", "focusRange"), "sceneformat: %s camera depth-of-field fStop and focusRange are mutually exclusive", where)
+			}
+			if c.DOF.MaxBlur > 0 {
+				return fieldErr(at(cp, "dof", "maxBlur"), "sceneformat: %s camera depth-of-field fStop and maxBlur are mutually exclusive", where)
+			}
+		}
+		if c.DOF.FocusObject != "" && c.DOF.FocusDistance > 0 {
+			return fieldErr(at(cp, "dof", "focusDistance"), "sceneformat: %s camera depth-of-field focusObject and focusDistance are mutually exclusive", where)
 		}
 	}
 	return nil
@@ -1616,6 +1634,49 @@ func CheckObjectLight(o *ObjectDoc) error {
 		return nil
 	}
 	return validateLight(CurrentVersion, nil, fmt.Sprintf("object %q", o.ID), o.Light)
+}
+
+// validateCameraFocusRefs checks that every camera depth-of-field focusObject names an object of doc; a scene that instances others is checked once Resolve has expanded it.
+func validateCameraFocusRefs(doc *SceneDoc, ids map[string]struct{}) error {
+	if doc == nil || doc.RefersToScenes() {
+		return nil
+	}
+	for li := range doc.Layers {
+		l := &doc.Layers[li]
+		if err := validateCameraFocusRefsInList(l.Objects, []string{"layers", strconv.Itoa(li), "objects"}, l.Name, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCameraFocusRefsInList(objs []ObjectDoc, listPath []string, layer string, ids map[string]struct{}) error {
+	for i := range objs {
+		o := &objs[i]
+		op := append(slices.Clip(listPath), strconv.Itoa(i))
+		if o.Camera != nil && o.Camera.DOF != nil && o.Camera.DOF.FocusObject != "" {
+			if _, ok := ids[o.Camera.DOF.FocusObject]; !ok {
+				return fieldErr(at(op, "camera", "dof", "focusObject"), "sceneformat: layer %q object %q camera depth-of-field focusObject %q names no object of the scene", layer, o.ID, o.Camera.DOF.FocusObject)
+			}
+		}
+		if err := validateCameraFocusRefsInList(o.Children, append(op, "children"), layer, ids); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// prefixCameraFocusRefs prefixes camera focusObject IDs that name objects of an instanced scene when Resolve expands it.
+func prefixCameraFocusRefs(objs []ObjectDoc, prefix string, instIDs map[string]struct{}) {
+	WalkObjects(objs, func(o, _ *ObjectDoc) bool {
+		if o.Camera == nil || o.Camera.DOF == nil {
+			return true
+		}
+		if _, ok := instIDs[o.Camera.DOF.FocusObject]; ok {
+			o.Camera.DOF.FocusObject = prefix + "/" + o.Camera.DOF.FocusObject
+		}
+		return true
+	})
 }
 
 // CheckObjectCamera3D checks o.Camera as Validate checks it in a version 4 scene.
