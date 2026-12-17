@@ -355,6 +355,7 @@ func NewAreaShadowAtlasTile(light AreaLight, cfg SpotShadowConfig, tile int) (Sp
 	}
 	// The frustum is width 2 * near * tan(cone) at the near plane, the unit of tile UV there.
 	nearWidth := 2 * n.Near * float32(math.Tan(float64(light.areaShadowCone())))
+	w, h := light.shadedSize()
 	return SpotShadowAtlasTileUniform{
 		ViewProj:      AreaShadowViewProj(light, n.Near, far),
 		DepthBias:     n.DepthBias,
@@ -363,7 +364,7 @@ func NewAreaShadowAtlasTile(light AreaLight, cfg SpotShadowConfig, tile int) (Sp
 		FilterMode:    localShadowFilterMode(n.Filter),
 		UVRect:        spotShadowAtlasTileRect(tile),
 		Strength:      1,
-		AreaSize:      math3d.Vec2{X: light.Width / nearWidth, Y: light.Height / nearWidth},
+		AreaSize:      math3d.Vec2{X: w / nearWidth, Y: h / nearWidth},
 		NearFar:       n.Near / far,
 	}, nil
 }

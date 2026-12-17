@@ -30,6 +30,6 @@ In `pkg/scenemodel`, `Built.SceneLights()` routes `LightArea` into the clustered
 
 ## Consequences
 
-Scene files, `scenemodel.Renderer`, `game check`, and the editor support unshadowed rectangular area lights end-to-end on both clustered and `NoGPUCompute` fallback profiles. Disk/ellipse emitters, area shadows, and lightmap baking for area lights remain out of scope and are explicitly refused at parse/validate time so they are never silently ignored.
+Scene files, `scenemodel.Renderer`, `game check`, and the editor support unshadowed rectangular area lights end-to-end on both clustered and `NoGPUCompute` fallback profiles. Disk/ellipse emitters, area shadows, and lightmap baking for area lights remain out of scope and are explicitly refused at parse/validate time so they are never silently ignored. Disk and ellipse emitters were added later ([disk and ellipse area light shapes](2026-12-17-area-light-disk-shape-4041.md)).
 
 Verified by `pkg/sceneformat/scene3d_test.go` (table tests and round-trip), `pkg/render3d/arealight_internal_test.go` (byte layout regression), `pkg/render3d/arealight_test.go` (validation, 1% energy parity, backface zero, CPU/WGSL parity over clipped angles and roughnesses, glossy `2 × 0.5` specular elongation golden `area_light_specular_shape.png`, and `range + half-diagonal` cluster binning), `pkg/scenemodel/area_light_test.go` (world-scaled `SceneLights` and repro goldens on full and `NoGPUCompute`), `pkg/tooling/assetcheck/lights_test.go`, and `pkg/editor/lighting3d_gpu_internal_test.go`.

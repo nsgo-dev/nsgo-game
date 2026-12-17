@@ -24,8 +24,18 @@ const (
 	LightPoint LightKind = "point"
 	// LightSpot is a cone-shaped punctual light at the object's position shining along its local -Z axis.
 	LightSpot LightKind = "spot"
-	// LightArea is a one-sided rectangular area light centered on the object's origin in its local XY plane, emitting along its local -Z axis.
+	// LightArea is a one-sided rectangular or elliptical (LightDoc.Shape) area light centered on the object's origin in its local XY plane, emitting along its local -Z axis.
 	LightArea LightKind = "area"
+)
+
+// AreaShape selects an area light's outline within its size (LightDoc.Shape).
+type AreaShape string
+
+const (
+	// AreaRect fills the whole size rectangle; it is the default.
+	AreaRect AreaShape = "rect"
+	// AreaDisk is the ellipse inscribed in the size rectangle, a disk when its width and height are equal.
+	AreaDisk AreaShape = "disk"
 )
 
 // namedFloat is one named value a validator checks, kept in a slice so that the first bad value is reported in field order.
@@ -68,12 +78,14 @@ type LightDoc struct {
 	Color string `yaml:"color,omitempty"`
 	// Temperature is an optional blackbody color temperature in Kelvin, from 1000 to 40000, whose linear tint (render3d.BlackbodyColor, largest channel 1) multiplies Color; nil leaves the light untinted. Must be finite.
 	Temperature *float32 `yaml:"temperature,omitempty" schema:"minimum=1000,maximum=40000"`
-	// Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the rectangle (radiance = intensity / area).
+	// Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the shape (radiance = intensity / area).
 	Intensity *float32 `yaml:"intensity,omitempty" schema:"minimum=0"`
 	// Range is the smooth distance falloff cutoff in world units for point, spot and area lights; 0 derives a range from intensity on clustered lights or gives unbounded inverse-square falloff on rig lights. Must be finite and non-negative; refused on directional lights when non-zero.
 	Range float32 `yaml:"range,omitempty" schema:"minimum=0"`
 	// Size is an area light's width along local X and height along local Y in world units, multiplied by the object's world scale X and Y. Required, finite and positive on area lights; refused on other kinds.
 	Size [2]float32 `yaml:"size,omitempty"`
+	// Shape is an area light's outline within Size: AreaRect ("rect"), the default when empty, or AreaDisk ("disk"), the inscribed ellipse, whose area is pi * width * height / 4. Refused on other kinds.
+	Shape AreaShape `yaml:"shape,omitempty" schema:"enum=rect|disk"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
 	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. On an area light with shadows it is instead the half-angle of the cone its shadow covers (nil defaults to 60), and surfaces outside it are lit unshadowed. Refused on other lights.
@@ -106,6 +118,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Intensity   *float32       `yaml:"intensity,omitempty"`
 		Range       float32        `yaml:"range,omitempty"`
 		Size        *[2]float32    `yaml:"size,omitempty,flow"`
+		Shape       AreaShape      `yaml:"shape,omitempty"`
 		InnerCone   float32        `yaml:"innerCone,omitempty"`
 		OuterCone   *float32       `yaml:"outerCone,omitempty"`
 		Shadows     bool           `yaml:"shadows,omitempty"`
@@ -122,6 +135,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Temperature: l.Temperature,
 		Intensity:   l.Intensity,
 		Range:       l.Range,
+		Shape:       l.Shape,
 		InnerCone:   l.InnerCone,
 		OuterCone:   l.OuterCone,
 		Shadows:     l.Shadows,
@@ -1430,6 +1444,12 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		}
 	} else if !isFinite(l.Size[0]) || !isFinite(l.Size[1]) || l.Size[0] != 0 || l.Size[1] != 0 {
 		return fieldErr(at(lp, "size"), "sceneformat: %s %s light cannot set size", where, l.Kind)
+	}
+	switch {
+	case l.Shape != "" && l.Kind != LightArea:
+		return fieldErr(at(lp, "shape"), "sceneformat: %s %s light cannot set shape", where, l.Kind)
+	case l.Shape != "" && l.Shape != AreaRect && l.Shape != AreaDisk:
+		return fieldErr(at(lp, "shape"), "sceneformat: %s area light shape %q is invalid (want rect or disk)", where, l.Shape)
 	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)

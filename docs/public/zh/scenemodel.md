@@ -543,13 +543,14 @@ world.Root().RemoveChild(projNode)
 - **配合 `render3d.Uploader` 非阻塞上传**：设置 `RendererOptions.Uploader` 可将新出现的网格和纹理按每帧字节预算分帧流式上传，避免生成大型预制体时卡顿。`Add` 会立即返回，待 `Uploader.Step()` 完成全部必需上传后 `Handle.Ready()` 变为 `true`（未配置上传器或所需资源已常驻时立刻为 `true`）。`Handle.Err()` 返回异步上传错误；在完成前调用 `Remove` 会取消不再被其他句柄等待的在途上传。
 - **烘焙光照贴图与 KTX2 纹理**：部件带有烘焙光照贴图的动态 `Built` 与初始场景使用同一套 PBR 光照贴图管线绘制；光照贴图网格、材质与纹理归该句柄所有，`Remove` 时一并关闭。KTX2 纹理（`Texture.KTX2`）即使设置了 `RendererOptions.Uploader` 也通过 `render3d.LoadKTX2` 同步上传，因为上传器只流式处理已解码的图像。
 - **句柄安全与实时统计**：对零值、已移除、来自其他渲染器或渲染器已关闭后的 `Handle` 调用 `Remove` 均安全且幂等。`Renderer.DrawableCount()` 与 `RenderStats`（`TotalItems`、`BufferBytes`、`TextureBytes`）实时反映存活绘制对象与常驻 GPU 内存，且在没有增删对象的稳态帧中零分配。
-### 矩形面光源
+### 面光源
 
-版本 4 对象的 `light` 设置 `kind: area` 时，定义一个位于对象局部 XY 平面、以对象原点为中心、沿局部 `-Z` 方向单面发光的矩形光源：
+版本 4 对象的 `light` 设置 `kind: area` 时，定义一个位于对象局部 XY 平面、以对象原点为中心、沿局部 `-Z` 方向单面发光的光源：
 
 - **`size: [width, height]`**：必填、有限且为正，分别表示沿局部 X 的宽度和沿局部 Y 的高度（世界单位），运行时会乘以对象世界缩放 X、Y 的绝对值。`directional`、`point` 与 `spot` 光源禁止设置该字段。
-- **强度约定**：`intensity` 采用与 `point` 光源相同的总光量约定并均匀分布在整个矩形上（`radiance = intensity / area`），因此小面积面光源在远处沿法线观察时与同 `intensity` 的点光源乘以发射面余弦一致。`color`、`temperature`、`range` 和 `lightMask` 的行为与点光源相同。
-- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig`），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。当前仅支持矩形形状；面光源拒绝 `innerCone` 和 `projector`。
+- **`shape`**：`rect`（默认）或 `disk`，即内切于 `size` 的椭圆，宽高相等时为圆盘，例如圆形筒灯或舷窗。烘焙与 `lightbake.RenderCamera` 按精确的椭圆采样；光栅化器按面积和宽高比相同的矩形着色，因此功率与覆盖范围一致，但高光仍是方形。其他种类的光源禁止设置该字段。
+- **强度约定**：`intensity` 采用与 `point` 光源相同的总光量约定并均匀分布在整个形状上（`radiance = intensity / area`），因此小面积面光源在远处沿法线观察时与同 `intensity` 的点光源乘以发射面余弦一致。`color`、`temperature`、`range` 和 `lightMask` 的行为与点光源相同。
+- **路由与当前限制**：`Built.SceneLights()` 与 `Renderer` 将面光源统一送入集群 `[]render3d.ClusterLight` 切片（不会进入 `LightRig`），在存储缓冲集群路径与 16 光源 uniform 回退路径上均可着色。面光源拒绝 `innerCone` 和 `projector`。
 - **阴影**：`shadows: true` 把光源的阴影渲染到聚光阴影图集的一个瓦片中，与投射阴影的聚光灯共用同样的 4 个瓦片，并用百分比渐近软阴影（PCSS）过滤，因此半影随 `size` 以及遮挡体到受光面的距离变宽，并与 `lightbake.RenderCamera` 的路径追踪结果一致。瓦片沿光源法线方向覆盖两倍 `outerCone` 的视场（默认 60°，最大略小于 90°），该锥体之外的受光面照常受光而没有阴影；未开启阴影的面光源拒绝 `outerCone`。背向矩形中心但朝向其边缘的表面，以及宽度远小于光源的细长遮挡体，会比路径追踪结果更暗或出现条带。`bake: static` 会像其他静态光源一样把面光源烘焙进光照贴图并移出实时光照，`lightbake.RenderCamera` 也会路径追踪面光源；两者都带柔和阴影（[路径追踪摄像机渲染](render3d.md#路径追踪摄像机渲染)）。
 
 ### 各目标平台光源上限

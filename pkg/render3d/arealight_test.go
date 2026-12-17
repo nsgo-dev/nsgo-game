@@ -501,3 +501,28 @@ func TestAreaLightFallbackNoGPUCompute(t *testing.T) {
 	want := clusterTestSRGB(render3d.ShadeClusteredPoint(exactWorld, math3d.Vec3Up(), cam.Pos.Sub(exactWorld), clusterTestMat, rig, lights))
 	clusterTestAssertPixelNear(t, gotImg, px, py, want, 3, "fallback-area-center")
 }
+
+// TestAreaLightDiskShape checks a disk's area and that the rasterized paths shade it as the rectangle of the same area and aspect ratio, leaving a rectangle unchanged.
+func TestAreaLightDiskShape(t *testing.T) {
+	if got, want := render3d.AreaShapeDisk.Area(2, 1), float32(math.Pi/2); math.Abs(float64(got-want)) > 1e-6 {
+		t.Errorf("disk Area(2, 1) = %v, want %v", got, want)
+	}
+	if got := render3d.AreaShapeRect.Area(2, 1); got != 2 {
+		t.Errorf("rect Area(2, 1) = %v, want 2", got)
+	}
+	l := render3d.AreaLight{Position: math3d.Vec3{Y: 2}, Direction: math3d.Vec3{Y: -1}, Right: math3d.Vec3{X: 1}, Width: 2, Height: 1, Color: math3d.Vec3One(), Intensity: 20, Range: 5, Shape: render3d.AreaShapeDisk}
+	cl, err := render3d.ClusterLightFromArea(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := 4*cl.HalfWidth*cl.HalfHeight, l.Shape.Area(l.Width, l.Height); math.Abs(float64(got-want)) > 1e-5 || math.Abs(float64(cl.HalfWidth/cl.HalfHeight-2)) > 1e-5 {
+		t.Errorf("disk cluster light half extents (%v, %v): want area %v at aspect 2", cl.HalfWidth, cl.HalfHeight, want)
+	}
+	if cl.Intensity != l.Intensity {
+		t.Errorf("disk cluster light intensity %v, want %v", cl.Intensity, l.Intensity)
+	}
+	l.Shape = render3d.AreaShape(2)
+	if err := l.Validate(); !errors.Is(err, render3d.ErrInvalidLight) {
+		t.Errorf("unknown shape: Validate = %v, want ErrInvalidLight", err)
+	}
+}

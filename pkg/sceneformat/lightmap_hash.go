@@ -197,6 +197,11 @@ func hashObjectsForLightmap(h hash.Hash, objs []ObjectDoc) {
 				writeFloat32(h, l.Size[0])
 				writeFloat32(h, l.Size[1])
 			}
+			// Like temperature, a disk is written only when set, so rectangular area lights, "rect" or unset, keep their hash.
+			if l.Shape == AreaDisk {
+				writeTag(h, "shape")
+				writeString(h, string(l.Shape))
+			}
 		}
 		if o.LightProbeGrid != nil {
 			g := o.LightProbeGrid

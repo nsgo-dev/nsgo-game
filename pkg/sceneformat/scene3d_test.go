@@ -1368,6 +1368,21 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			wantSize:  [2]float32{2, 2},
 		},
 		{
+			name:      "area_disk",
+			lightYAML: "          kind: area\n          size: [1, 1]\n          shape: disk\n",
+			wantSize:  [2]float32{1, 1},
+		},
+		{
+			name:      "area_ellipse",
+			lightYAML: "          kind: area\n          size: [2, 0.5]\n          shape: disk\n          bake: static\n",
+			wantSize:  [2]float32{2, 0.5},
+		},
+		{
+			name:      "area_rect_explicit",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          shape: rect\n",
+			wantSize:  [2]float32{2, 1},
+		},
+		{
 			name:      "area_shadow_cone",
 			lightYAML: "          kind: area\n          size: [2, 1]\n          shadows: true\n          outerCone: 75\n          shadow:\n            opacity: 0.8\n",
 			wantSize:  [2]float32{2, 1},
@@ -1473,6 +1488,18 @@ func TestAreaLightValidationAndRoundTrip(t *testing.T) {
 			lightYAML: "          kind: spot\n          size: [2, 1]\n",
 			wantPath:  "layers.0.objects.0.light.size",
 			wantSub:   "spot light cannot set size",
+		},
+		{
+			name:      "shape_on_point",
+			lightYAML: "          kind: point\n          shape: disk\n",
+			wantPath:  "layers.0.objects.0.light.shape",
+			wantSub:   "point light cannot set shape",
+		},
+		{
+			name:      "unknown_shape",
+			lightYAML: "          kind: area\n          size: [2, 1]\n          shape: ellipse\n",
+			wantPath:  "layers.0.objects.0.light.shape",
+			wantSub:   "want rect or disk",
 		},
 		{
 			name:      "inner_cone_on_area",
