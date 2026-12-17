@@ -57,7 +57,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -1501,7 +1501,7 @@ func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transfor
 		if meshIdx < 0 {
 			continue
 		}
-		gn, err := makeGLTFNode(fmt.Sprintf("%s_LOD%d", name, k), t)
+		gn, err := makeGLTFNode(lodLevelName(name, k), t)
 		if err != nil {
 			return nil, err
 		}
@@ -1516,7 +1516,15 @@ func (e *glbExporter) exportLODNodes(d *Drawable, name string, t math3d.Transfor
 	return out, nil
 }
 
-// lodLevelParts returns, for level > 0, a part for each part of d with that LOD level, holding the level's geometry and skin with the part's material and no morph targets, lightmap or LODs.
+// lodLevelName names LOD level k of a node or mesh named name. A name that already ends in an _LOD<n> suffix, such as the X_LOD0 finest node of a file that names every level, keeps its base and gets level n+k, so X_LOD0 gives X_LOD1 and Build reads the chain back as one drawable instead of pairing X_LOD0_LOD1 under the base X_LOD0.
+func lodLevelName(name string, k int) string {
+	if base, n, ok := gltf.ParseLODNodeName(name); ok {
+		return fmt.Sprintf("%s_LOD%d", base, n+k)
+	}
+	return fmt.Sprintf("%s_LOD%d", name, k)
+}
+
+// lodLevelParts returns, for level > 0, a part for each part of d with that LOD level, holding the level's geometry, skin and morph targets with the part's material and no lightmap or LODs.
 func lodLevelParts(d *Drawable, level int) []Part {
 	var out []Part
 	for i := range d.Parts {
@@ -1527,7 +1535,7 @@ func lodLevelParts(d *Drawable, level int) []Part {
 		lv := &p.LODs[level]
 		lp := *p
 		lp.Mesh, lp.MeshID, lp.VertexColors, lp.meshKey = lv.Mesh, lv.MeshID, lv.VertexColors, lv.meshKey
-		lp.Skin, lp.morph, lp.morphRawNames, lp.Lightmap, lp.LODs, lp.lodLevels = lv.Skin, nil, nil, nil, nil, nil
+		lp.Skin, lp.morph, lp.Lightmap, lp.LODs, lp.lodLevels = lv.Skin, lv.morph, nil, nil, nil
 		out = append(out, lp)
 	}
 	return out
@@ -1541,12 +1549,15 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 	if drawableHasSkin(d) {
 		skin = d.Skin
 	}
-	morph := level == 0 && e.drawableMorphExportable(d)
-	if level > 0 {
+	var morph bool
+	if level == 0 {
+		morph = e.drawableMorphExportable(d)
+	} else {
 		parts = lodLevelParts(d, level)
 		if len(parts) == 0 {
 			return -1, nil
 		}
+		morph = e.lodMorphExportable(d, parts, level)
 		sig.WriteString("lod")
 		sig.WriteString(strconv.Itoa(level))
 		sig.WriteByte('|')
@@ -1646,7 +1657,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		name = fmt.Sprintf("mesh_%d", meshIdx)
 	}
 	if level > 0 {
-		name = fmt.Sprintf("%s_LOD%d", name, level)
+		name = lodLevelName(name, level)
 	}
 	e.meshes = append(e.meshes, exportGLTFMesh{
 		Name:       name,
@@ -1912,23 +1923,40 @@ func (e *glbExporter) drawableMorphExportable(d *Drawable) bool {
 	if n == 0 {
 		return false
 	}
-	for pi := range d.Parts {
-		p := &d.Parts[pi]
-		reason := ""
-		switch {
-		case p.morph == nil:
-			reason = fmt.Sprintf("part %d has no morph targets, but glTF gives every primitive of a mesh the same targets", pi)
-		case len(p.morph.Targets) != n:
-			reason = fmt.Sprintf("part %d has %d morph targets, want %d", pi, len(p.morph.Targets), n)
-		case len(p.morph.Base.Positions) != len(p.Mesh.Positions):
-			reason = fmt.Sprintf("part %d has %d vertices but its morph base has %d (expanded after build)", pi, len(p.Mesh.Positions), len(p.morph.Base.Positions))
-		}
-		if reason != "" {
-			e.addSkip("morph_targets", d.Object, reason)
-			return false
-		}
+	if reason := partsMorphUnexportable(d.Parts, n); reason != "" {
+		e.addSkip("morph_targets", d.Object, reason)
+		return false
 	}
 	return true
+}
+
+// lodMorphExportable reports whether the parts of LOD level level of d, from lodLevelParts, can carry d's morph targets the way drawableMorphExportable requires of its parts. A level that cannot, while the drawable's own targets are written, is recorded as "lod_morph_targets" and exported at its built shape, so the loss of expressions on that level is visible; a drawable whose own targets cannot be written was already recorded as "morph_targets".
+func (e *glbExporter) lodMorphExportable(d *Drawable, parts []Part, level int) bool {
+	n := len(d.morphWeights)
+	if n == 0 || partsMorphUnexportable(d.Parts, n) != "" {
+		return false
+	}
+	if reason := partsMorphUnexportable(parts, n); reason != "" {
+		e.addSkip("lod_morph_targets", d.Object, fmt.Sprintf("LOD %d: %s", level, reason))
+		return false
+	}
+	return true
+}
+
+// partsMorphUnexportable returns why parts cannot be written with n shared glTF morph targets, or "" when every part has a render3d.MorphMesh with n targets whose base still matches the part's vertices.
+func partsMorphUnexportable(parts []Part, n int) string {
+	for pi := range parts {
+		p := &parts[pi]
+		switch {
+		case p.morph == nil:
+			return fmt.Sprintf("part %d has no morph targets, but glTF gives every primitive of a mesh the same targets", pi)
+		case len(p.morph.Targets) != n:
+			return fmt.Sprintf("part %d has %d morph targets, want %d", pi, len(p.morph.Targets), n)
+		case len(p.morph.Base.Positions) != len(p.Mesh.Positions):
+			return fmt.Sprintf("part %d has %d vertices but its morph base has %d (expanded after build)", pi, len(p.Mesh.Positions), len(p.morph.Base.Positions))
+		}
+	}
+	return ""
 }
 
 // exportMorphTargets writes each target of mm as POSITION (with the min and max glTF requires) and NORMAL delta accessors for n vertices; a target with no deltas gets a zero POSITION delta, since a glTF target needs an attribute. An accessor whose non-zero deltas are fewer than a third of n is sparse: it has no bufferView, so its other elements are zero, and lists the non-zero ones by vertex index, which face rigs, where each target moves a small region, need to stay small.
