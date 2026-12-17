@@ -180,6 +180,19 @@ func TestModelTargetTextureFormatUASTCPacksKHRTextureBasisU(t *testing.T) {
 		t.Fatalf("normal KTX2 format=%s srgb=%v levels=%d, want uastc srgb=false levels=4", normalDec.Format, normalDec.SRGB, len(normalDec.Levels))
 	}
 
+	// KHR_texture_basisu allows UASTC only without supercompression or with Zstandard, and wants BT.709 primaries on color data and unspecified primaries on linear data.
+	for name, dec := range map[string]*ktx2.Texture{"albedo": albedoDec, "normal": normalDec} {
+		if dec.Header.SupercompressionScheme != ktx2.SupercompressionNone {
+			t.Fatalf("%s KTX2 supercompression = %d, want none for KHR_texture_basisu", name, dec.Header.SupercompressionScheme)
+		}
+	}
+	if albedoDec.DFD.ColorPrimaries != ktx2.DFDPrimariesBT709 || albedoDec.DFD.TransferFunction != ktx2.DFDTransferSRGB {
+		t.Fatalf("albedo DFD primaries=%d transfer=%d, want BT.709 sRGB", albedoDec.DFD.ColorPrimaries, albedoDec.DFD.TransferFunction)
+	}
+	if normalDec.DFD.ColorPrimaries != ktx2.DFDPrimariesUnspecified || normalDec.DFD.TransferFunction != ktx2.DFDTransferLinear {
+		t.Fatalf("normal DFD primaries=%d transfer=%d, want unspecified linear", normalDec.DFD.ColorPrimaries, normalDec.DFD.TransferFunction)
+	}
+
 	// Second build with unchanged inputs is up to date; changing the image sidecar rebuilds.
 	rep2, err := b.Build(context.Background(), assets)
 	if err != nil || rep2.Targets[0].Status != assetbuild.UpToDate {

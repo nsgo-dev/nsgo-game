@@ -49,6 +49,7 @@ const (
 	DFDModelASTC              uint8  = 162
 	DFDModelETC1S             uint8  = 163
 	DFDModelUASTC             uint8  = 166
+	DFDPrimariesUnspecified   uint8  = 0
 	DFDPrimariesBT709         uint8  = 1
 	DFDTransferLinear         uint8  = 1
 	DFDTransferSRGB           uint8  = 2
