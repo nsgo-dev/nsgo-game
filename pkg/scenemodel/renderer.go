@@ -1213,6 +1213,12 @@ type Renderer struct {
 	residentBufferBytes  uint64
 	residentTextureBytes uint64
 
+	// skinCull is the frame's skinCuller, skinJobs the parts poseSkinnedParts skins, and skinnedParts and skinCulledParts the counts it reports in RenderStats.
+	skinCull        skinCuller
+	skinJobs        []skinJob
+	skinnedParts    int
+	skinCulledParts int
+
 	queue            render3d.Queue
 	occ              *render3d.OcclusionBuffer
 	occluders        []render3d.Occluder
@@ -4168,7 +4174,37 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	}
 	r.transFrameBG = nil
 	r.syncMorphMeshes(writeGPU)
-	r.poseSkinnedParts(writeGPU)
+	sceneShadows := useSceneShadows && r.shading == ShadingLit
+	var (
+		dirL           render3d.DirectionalLight
+		hasDir, hasPt  bool
+		ptL            render3d.PointLight
+		spotLs         [render3d.MaxShadowedSpotLights]shadowedSpot
+		spotCount      int
+		shadowSettings shadowLightSettings
+	)
+	if sceneShadows {
+		dirL, hasDir, ptL, hasPt, spotLs, spotCount, shadowSettings = r.built.shadowLights(cam.Pos)
+	}
+	c := &r.skinCull
+	c.reset(cam)
+	if hasDir && (r.csm != nil || r.dirShadow != nil) {
+		c.dir, c.hasDir = dirL.Direction, true
+	}
+	if hasPt && r.pointShadow != nil {
+		c.addLocal(ptL.Position, ptL.Range, r.pointShadow.Config().Near, 0)
+	}
+	if r.spotShadow != nil {
+		near := r.spotShadow.Config().Near
+		for _, sp := range spotLs[:spotCount] {
+			if sp.isArea {
+				c.addLocal(sp.area.Position, sp.area.Range, near, math3d.Vec2{X: sp.area.Width, Y: sp.area.Height}.Len()/2)
+			} else {
+				c.addLocal(sp.light.Position, sp.light.Range, near, 0)
+			}
+		}
+	}
+	r.poseSkinnedParts(c, writeGPU)
 	// Reset to the 1x1 white fallback AO texture each frame so a caller that skips RecordDepthPrepass sees unoccluded lighting.
 	r.sceneGroup = r.sceneGroupWhite
 	if r.built != nil && r.built.Environment.HasSSAO {
@@ -4222,8 +4258,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	r.csmStrength = 0
 	r.dirShadowMask, r.ptShadowMask = 0, 0
 	r.spotShadowMasks = [render3d.MaxShadowedSpotLights]uint32{}
-	if useSceneShadows && r.shading == ShadingLit {
-		dirL, hasDir, ptL, hasPt, spotLs, spotCount, shadowSettings := r.built.shadowLights(cam.Pos)
+	if sceneShadows {
 		r.dirShadowDropped = shadowSettings.dirDropped
 		r.ptShadowDropped = shadowSettings.pointDropped
 		r.spotShadowDropped = shadowSettings.spotDropped
@@ -4593,6 +4628,7 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	// LOD levels are picked by coverage of the full frame, so a projection region draws the same levels as the full frame it is cut from.
 	r.plan = r.queue.BuildWithLODViewProj(viewProj, cam.FullViewProj(), cam.Pos, r.items, occ)
 	r.poseSkinnedLODs(writeGPU)
+	r.plan.Stats.SkinnedParts, r.plan.Stats.SkinCulledParts = r.skinnedParts, r.skinCulledParts
 	if err := r.prepareFurs(cam, probeSet, skyCube, skyTex, envIBL, writeGPU); err != nil {
 		return render3d.RenderStats{}, err
 	}
@@ -4769,8 +4805,12 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 		if !he.alive || !he.ready || he.preparedSeq != r.planSeq || pIdx >= len(he.parts) {
 			return nil, nil, cut
 		}
-		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
 		pr := &he.parts[pIdx]
+		// A culled skinned part keeps an old pose, which no shadow may draw.
+		if pr.skin != nil && pr.skin.culled {
+			return nil, nil, cut
+		}
+		// Prepare draws a transmissive part with BlendAlphaBlend only to sort it into the transparent list, so its own material's blend decides whether it casts a shadow, as it did before it was transmissive.
 		blend := it.Blend
 		if pr.trans && pr.part != nil {
 			blend = drawBlendMode(pr.part.Material)
