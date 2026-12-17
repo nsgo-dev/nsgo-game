@@ -81,14 +81,32 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 	}
 }
 
-// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt; a rigid drawable's node bounds are set to its parts' bounds, and a skinned one's are left to UpdateSkinBounds. Call it before passing b to NewRenderer or Renderer.Add; a Built a Renderer already holds must be removed and added again.
+// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt; a rigid drawable's node bounds are set to its parts' bounds, and a skinned one's are left to UpdateSkinBounds. Morph targets hold one delta per vertex, so a part whose Mesh no longer has as many vertices as its targets' base loses them, as SetMorphTargets(i, nil) removes them (read them first with MorphTargets and set new ones afterwards to keep a face rig), and a coarser level whose Mesh changed vertex count loses its own; a part or level that kept its vertex count keeps its targets over the edited Mesh. Call it before passing b to NewRenderer or Renderer.Add: a Built added with Renderer.Add must be removed and added again, and the Built passed to NewRenderer needs a new Renderer.
 func (b *Built) GeometryChanged(d *Drawable) {
 	if b == nil || d == nil {
 		return
 	}
 	bounds := math3d.AABBEmpty()
 	for i := range d.Parts {
-		refreshPartGeometry(&d.Parts[i], func() uint32 {
+		p := &d.Parts[i]
+		if p.morph != nil && len(p.morph.Base.Positions) != len(p.Mesh.Positions) {
+			// Removing targets cannot fail.
+			_ = d.SetMorphTargets(i, nil)
+		}
+		for k := range p.LODs {
+			lv := &p.LODs[k]
+			switch {
+			case k == 0:
+				lv.morph = p.morph
+			case lv.morph == nil:
+			case len(lv.morph.Base.Positions) != len(lv.Mesh.Positions):
+				lv.morph = nil
+			default:
+				// Renderer uploads a coarser level's morph base rather than its Mesh, so rebase the targets on the edited Mesh as partMorph does for the part.
+				lv.morph = partMorph(&Part{Mesh: lv.Mesh, morph: lv.morph})
+			}
+		}
+		refreshPartGeometry(p, func() uint32 {
 			id := uint32(b.Meshes)
 			b.Meshes++
 			return id

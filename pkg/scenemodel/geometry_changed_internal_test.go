@@ -1,8 +1,11 @@
 package scenemodel
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/gpu"
@@ -134,5 +137,75 @@ func TestGeometryChangedRendererUploadsNewGeometry(t *testing.T) {
 	}
 	if lv := rec2.lodLevels[1]; lv.Triangles != meshTriCount(coarse) || lv.Vertices != uint32(len(coarse.Positions)) {
 		t.Fatalf("renderer level 1 = %+v", lv)
+	}
+}
+
+// TestGeometryChangedMorphTargets checks that a part whose Mesh changed vertex count loses its morph targets, so Renderer uploads the edited Mesh rather than the old morph base, that a coarser level does the same, and that a level which kept its vertex count keeps its targets rebased on the edited Mesh.
+func TestGeometryChangedMorphTargets(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(32, 32, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	world := scene3d.NewScene()
+	base, err := Build(&sceneformat.SceneDoc{Version: 2}, world.Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	r, err := NewRenderer(nil, sr.Device(), base, RendererOptions{Label: "geometry-morph"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	b := buildPrimitive(t, world.Root(), "face", sceneformat.MeshBox)
+	d := b.Drawables[0]
+	p := &d.Parts[0]
+	deltas := func(n int) []math3d.Vec3 {
+		out := make([]math3d.Vec3, n)
+		for i := range out {
+			out[i] = math3d.Vec3{Y: 0.1}
+		}
+		return out
+	}
+	if err := d.SetMorphTargets(0, []MorphTarget{{Name: "up", Positions: deltas(len(p.Mesh.Positions))}}); err != nil {
+		t.Fatalf("SetMorphTargets: %v", err)
+	}
+	box, scaled := boxMesh(), boxMesh()
+	scaled.Positions = slices.Clone(scaled.Positions)
+	for i := range scaled.Positions {
+		scaled.Positions[i] = scaled.Positions[i].Scale(2)
+	}
+	levelMorph := func(m render3d.Mesh) *render3d.MorphMesh {
+		return &render3d.MorphMesh{Base: m, Targets: []render3d.MorphTarget{{Positions: deltas(len(m.Positions))}}, Weights: []float32{0}}
+	}
+	decimated := cylinderMesh()
+	p.Mesh = decimated
+	p.LODs = []PartLOD{{MinScreenRatio: 0.5}, {Mesh: scaled, MinScreenRatio: 0.25, morph: levelMorph(box)}, {Mesh: decimated, morph: levelMorph(box)}}
+	b.GeometryChanged(d)
+
+	if p.morph != nil || d.MorphTargetNames() != nil {
+		t.Fatalf("part with %d vertices keeps morph targets over a %d-vertex base", len(decimated.Positions), len(box.Positions))
+	}
+	if p.LODs[0].morph != nil || p.LODs[2].morph != nil {
+		t.Fatal("level whose vertex count changed keeps its morph targets")
+	}
+	if mm := p.LODs[1].morph; mm == nil || !slices.Equal(mm.Base.Positions, scaled.Positions) {
+		t.Fatal("level that kept its vertex count lost its targets or kept the old base")
+	}
+
+	h, err := r.Add(b)
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	rec := r.handles[h.slot].parts[0]
+	if got := r.meshes[rec.meshSlot].gpu.VertexCount(); got != uint32(len(decimated.Positions)) {
+		t.Fatalf("uploaded part mesh has %d vertices, want the edited %d", got, len(decimated.Positions))
+	}
+	if len(rec.lodSlots) != 3 {
+		t.Fatalf("level slots %v, want 3", rec.lodSlots)
+	}
+	if got := r.meshes[rec.lodSlots[2]].gpu.VertexCount(); got != uint32(len(decimated.Positions)) {
+		t.Fatalf("uploaded level 2 mesh has %d vertices, want the edited %d", got, len(decimated.Positions))
+	}
+	if sm := r.meshes[rec.lodSlots[1]]; sm.morph == nil {
+		t.Fatal("level 1 was not uploaded as a morph mesh")
 	}
 }
