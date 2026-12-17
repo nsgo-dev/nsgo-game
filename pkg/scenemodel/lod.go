@@ -81,6 +81,55 @@ func partLODEntry(p Part, minScreenRatio, maxDistance float32) PartLOD {
 	}
 }
 
+// GeometryChanged tells b that the geometry of d's parts changed after Build: a part's Mesh or VertexColors, or the Mesh, VertexColors or thresholds of its LODs, or which levels it has. Each part and each level gets a fresh MeshID and stops sharing a GPU mesh with other parts and Built instances, level 0 takes the part's Mesh, MeshID and VertexColors, each level's Triangles and Vertices are counted again, and the levels AppendDrawItems hands out for a rigid part are rebuilt; a rigid drawable's node bounds are set to its parts' bounds, and a skinned one's are left to UpdateSkinBounds. Call it before passing b to NewRenderer or Renderer.Add; a Built a Renderer already holds must be removed and added again.
+func (b *Built) GeometryChanged(d *Drawable) {
+	if b == nil || d == nil {
+		return
+	}
+	bounds := math3d.AABBEmpty()
+	for i := range d.Parts {
+		refreshPartGeometry(&d.Parts[i], func() uint32 {
+			id := uint32(b.Meshes)
+			b.Meshes++
+			return id
+		})
+		bounds = bounds.Union(d.Parts[i].Mesh.Bounds())
+	}
+	if d.Node != nil && d.Skin == nil {
+		d.Node.SetLocalBounds(bounds)
+	}
+}
+
+// refreshPartGeometry gives p and its LODs fresh MeshIDs from alloc, drops their shared mesh keys, syncs level 0 with p, recounts each level and rebuilds p.lodLevels, which only a rigid part keeps (as attachPartLODs does).
+func refreshPartGeometry(p *Part, alloc func() uint32) {
+	p.MeshID = alloc()
+	p.meshKey = meshKey{}
+	for k := range p.LODs {
+		lv := &p.LODs[k]
+		if k == 0 {
+			lv.Mesh, lv.MeshID, lv.VertexColors = p.Mesh, p.MeshID, p.VertexColors
+		} else {
+			lv.MeshID = alloc()
+		}
+		lv.meshKey = meshKey{}
+		lv.Triangles, lv.Vertices = meshTriCount(lv.Mesh), uint32(len(lv.Mesh.Positions))
+	}
+	p.lodLevels = nil
+	if p.Skin != nil || len(p.LODs) == 0 {
+		return
+	}
+	p.lodLevels = make([]render3d.LODLevel, len(p.LODs))
+	for k, lv := range p.LODs {
+		p.lodLevels[k] = render3d.LODLevel{
+			MeshID:         lv.MeshID,
+			MaxDistance:    lv.MaxDistance,
+			MinScreenRatio: lv.MinScreenRatio,
+			Triangles:      lv.Triangles,
+			Vertices:       lv.Vertices,
+		}
+	}
+}
+
 func attachPartLODs(baseParts []Part, coarseParts [][]Part, ratios []float32, dists []float32) {
 	if len(baseParts) == 0 || len(coarseParts) == 0 {
 		return

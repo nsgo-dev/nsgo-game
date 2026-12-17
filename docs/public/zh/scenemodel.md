@@ -183,7 +183,7 @@ glTF 材质的所有贴图都保留在部件的 `Material` 中：`BaseColorTextu
 
 ## 绘制
 
-`Built.AppendDrawItems` 为每个可见且启用的节点的每个部件追加一个 `render3d.DrawItem`，带有节点的世界矩阵、部件的世界包围盒，以及它的网格、材质和管线 ID，供游戏自己的 `render3d.Queue` 使用。`Built.Part` 把条目的 ID 映射回它的 drawable 和部件。
+`Built.AppendDrawItems` 为每个可见且启用的节点的每个部件追加一个 `render3d.DrawItem`，带有节点的世界矩阵、部件的世界包围盒，以及它的网格、材质和管线 ID，供游戏自己的 `render3d.Queue` 使用。`Built.Part` 把条目的 ID 映射回它的 drawable 和部件。在 `Build` 之后修改 drawable 几何（部件的 `Mesh` 或 `VertexColors`，或它的 `LODs`）的工具，要在渲染前调用 `Built.GeometryChanged(drawable)`：部件和各级别会得到不与其他部件或 `Built` 共用的新 `MeshID`，因此 `Renderer` 会上传新几何而不是复用共享的 GPU 网格，`AppendDrawItems` 也会给出新的级别计数。`Renderer` 已持有的 `Built` 要先移除再重新添加。
 
 `Renderer` 在 `gpu.Device` 上绘制一个 `Built`：它把每个网格、纹理（`Texture.KTX2` 以 sRGB 走 `render3d.LoadKTX2` 直接转码为设备支持的块压缩格式，PNG/JPEG `Texture.Image` 走 `render3d.UploadTexture`）、天空立方体贴图、IBL 预滤波贴图与阴影贴图上传一次，在 `RenderStats.TextureBytes` 中计入常驻 GPU 纹理显存，并通过 `render3d.ClusteredLightSystem` 进行集群前向光照。每帧调用 `PrepareScene(cam)` 上传相机、场景光源（`Built.SceneLights`）、阴影、雾效、IBL 和色调映射（或调用 `Prepare(cam, lights)` 覆盖为自定义 `render3d.LightRig`），在开启阴影时于主渲染通道前调用 `RecordShadows(frame)`，以 `ClearColor(fallback)` 清屏，并在主通道中依次调用 `DrawSky(pass)` 与 `Draw(pass)`。当绘制目标尺寸与 `dev.SurfaceSize()` 不同时，在 `PrepareScene` 前调用 `SetViewport(width, height)`；`ClusteredLights()` 暴露底层 `*render3d.ClusteredLightSystem` 以便查询运行模式与每帧统计，`RendererOptions.ClusterConfig` 可覆盖默认配置：
 

@@ -61,21 +61,7 @@ func (b *builder) deformObject(o *sceneformat.ObjectDoc, startDrawables, startCo
 		bounds := math3d.AABBEmpty()
 		for i := range d.Parts {
 			p := &d.Parts[i]
-			p.MeshID = b.allocUniqueMeshID()
-			p.meshKey = meshKey{}
-			for k := range p.LODs {
-				lv := &p.LODs[k]
-				if k == 0 {
-					lv.Mesh, lv.MeshID, lv.VertexColors = p.Mesh, p.MeshID, p.VertexColors
-				} else {
-					lv.MeshID = b.allocUniqueMeshID()
-				}
-				lv.meshKey = meshKey{}
-				lv.Triangles, lv.Vertices = meshTriCount(lv.Mesh), uint32(len(lv.Mesh.Positions))
-				if k < len(p.lodLevels) {
-					p.lodLevels[k].MeshID, p.lodLevels[k].Triangles, p.lodLevels[k].Vertices = lv.MeshID, lv.Triangles, lv.Vertices
-				}
-			}
+			refreshPartGeometry(p, b.allocUniqueMeshID)
 			bounds = bounds.Union(p.Mesh.Bounds())
 		}
 		if d.Node != nil {
