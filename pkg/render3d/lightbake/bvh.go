@@ -1,6 +1,10 @@
 package lightbake
 
-import "github.com/nsgo-dev/game/pkg/math3d"
+import (
+	"math"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+)
 
 // Ray is a world-space ray used by the lightmap path tracer.
 type Ray struct {
@@ -43,16 +47,18 @@ type bvhTriangle struct {
 	origIdx    int
 }
 
-// curvature returns how far the triangle's unit vertex normals turn per unit length, averaged over its three edges: about 1/R where they sample a sphere of radius R, and 0 for a flat-shaded triangle. It stands in for the per-pixel fwidth(N) / fwidth(P) estimate the rasterizer's feature shader widens a solid subsurface's wrap by.
+// curvature returns the root-mean-square principal curvature of the surface the triangle's unit vertex normals describe: the Frobenius norm over sqrt(2) of the linear map from position to normal change in the triangle's plane, about 1/R on a sphere of radius R, 0.707/R on a cylinder whatever its tessellation, and 0 for a flat-shaded triangle. It is the frontal-view value of the rasterizer's per-pixel length(fwidth(N)) / length(fwidth(P)), which the feature shader widens a solid subsurface's wrap by, and like it depends on no edge direction.
 func (t *bvhTriangle) curvature() float32 {
-	n0, n1, n2 := t.n0.Norm(), t.n1.Norm(), t.n2.Norm()
-	var sum float32
-	for _, e := range [3][2]math3d.Vec3{{n1.Sub(n0), t.e1}, {n2.Sub(n0), t.e2}, {n2.Sub(n1), t.e2.Sub(t.e1)}} {
-		if l := e[1].Len(); l > 0 {
-			sum += e[0].Len() / l
-		}
+	n0 := t.n0.Norm()
+	d1, d2 := t.n1.Norm().Sub(n0), t.n2.Norm().Sub(n0)
+	g11, g12, g22 := t.e1.Dot(t.e1), t.e1.Dot(t.e2), t.e2.Dot(t.e2)
+	det := g11*g22 - g12*g12
+	if !(det > 0) {
+		return 0
 	}
-	return sum / 3
+	// With E = [e1 e2], D = [d1 d2] and the map S = D (EᵀE)⁻¹ Eᵀ, |S|² = trace(DᵀD (EᵀE)⁻¹).
+	f := (d1.Dot(d1)*g22 - 2*d1.Dot(d2)*g12 + d2.Dot(d2)*g11) / det
+	return float32(math.Sqrt(float64(max(f, 0) / 2)))
 }
 
 type bvhNode struct {

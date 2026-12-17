@@ -137,6 +137,28 @@ func TestTriangleCurvature(t *testing.T) {
 	if got := tri.curvature(); got != 0 {
 		t.Errorf("flat-shaded curvature = %v, want 0", got)
 	}
+	// A cylinder of radius R gives 1/(R*sqrt(2)) for both triangles of a quad, whatever its height segments, as the rasterizer's estimate does when the cylinder faces the camera.
+	const sides = 32
+	want := 1 / (radius * math.Sqrt2)
+	for _, heightSegments := range []int{1, 8} {
+		h := float32(2) / float32(heightSegments)
+		at := func(side int, y float32) (math3d.Vec3, math3d.Vec3) {
+			a := 2 * math.Pi * float64(side) / sides
+			n := math3d.Vec3{X: float32(math.Cos(a)), Z: float32(math.Sin(a))}
+			return n.Scale(radius).Add(math3d.Vec3{Y: y}), n
+		}
+		p00, n0 := at(0, 0)
+		p10, n1 := at(1, 0)
+		p01, _ := at(0, h)
+		p11, _ := at(1, h)
+		for i, q := range [2][3]math3d.Vec3{{p00, p10, p11}, {p00, p11, p01}} {
+			nq := [2][3]math3d.Vec3{{n0, n1, n1}, {n0, n1, n0}}[i]
+			tri := bvhTriangle{v0: q[0], e1: q[1].Sub(q[0]), e2: q[2].Sub(q[0]), n0: nq[0], n1: nq[1], n2: nq[2]}
+			if got := tri.curvature(); math.Abs(float64(got)-want) > 1e-3 {
+				t.Errorf("cylinder with %d height segments, triangle %d: curvature = %v, want %v", heightSegments, i, got, want)
+			}
+		}
+	}
 }
 
 // TestRenderCameraSolidSubsurfaceWrapsByCurvature checks that a solid subsurface wraps light past the terminator by its radius times the curvature of the surface: a surface curved about Y, lit from just behind its middle, stays dark there with a small radius and lights up with a large one, matching render3d.ShadePoint with the wrap render3d.SubsurfaceWrap gives, while a flat one stays dark at any radius.
