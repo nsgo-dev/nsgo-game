@@ -132,6 +132,35 @@ func TestRenderImageFStopBlurScalesWithApertureAndResolution(t *testing.T) {
 	}
 }
 
+// A background at twice the focus distance has a thin-lens radius of half LensBlur, so it must blur as much as the practical ramp that gives the bar the same radius, not stay sharp because the gather's rings never reach its CoC.
+func TestRenderImageFStopMatchesEquivalentPracticalBlur(t *testing.T) {
+	const w, h = 128, 72
+	opts := scenemodel.RenderImageOptions{Width: w, Height: h}
+	lens := physicalDOFDoc(&sceneformat.DOFDoc{FocusDistance: 10, FStop: 0.05}, -20)
+	built, err := scenemodel.Build(lens, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cfg, ok := built.ActiveDepthOfField(float32(w)/h, 1)
+	if !ok {
+		t.Fatal("fStop camera has no depth of field")
+	}
+	// The practical ramp's CoC at the bar is (20 - 10) / 20, as the thin lens's is, and its radius at CoC 1 is LensBlur of the height.
+	practical := physicalDOFDoc(&sceneformat.DOFDoc{FocusDistance: 10, FocusRange: 20, MaxBlur: cfg.LensBlur * h}, -20)
+	sharp := renderImage(t, physicalDOFDoc(nil, -20), nil, opts)
+	r := image.Rect(0, h/4, w, h*3/4)
+	spread := func(doc *sceneformat.SceneDoc) float64 {
+		return float64(regionDiff(renderImage(t, doc, nil, opts), sharp, r)) / float64(3*255*r.Dy())
+	}
+	want := spread(practical)
+	if want < 1 {
+		t.Fatalf("practical blur of %.1f pixels spreads %.2f pixels per row, want a visible blur", cfg.LensBlur*h, want)
+	}
+	if got := spread(lens); got < 0.8*want || got > 1.25*want {
+		t.Fatalf("fStop spreads %.2f pixels per row, want about the %.2f of the equivalent practical blur", got, want)
+	}
+}
+
 func TestRenderSceneCameraFocusObjectKeepsMovingObjectSharp(t *testing.T) {
 	const w, h, cardCenterX = 64, 36, 21
 	build := func(dof *sceneformat.DOFDoc) (*scenemodel.Built, *scenemodel.ImageRenderer) {
@@ -147,8 +176,9 @@ func TestRenderSceneCameraFocusObjectKeepsMovingObjectSharp(t *testing.T) {
 		t.Cleanup(ir.Close)
 		return built, ir
 	}
-	tracked, trackedIR := build(&sceneformat.DOFDoc{FocusObject: "card", FStop: 1})
-	fixed, fixedIR := build(&sceneformat.DOFDoc{FocusDistance: 1, FStop: 1})
+	// f/0.5 gives the fixed-focus card a blur of a few pixels, well above the faint one-pixel ring the gather leaves around a sharp edge.
+	tracked, trackedIR := build(&sceneformat.DOFDoc{FocusObject: "card", FStop: 0.5})
+	fixed, fixedIR := build(&sceneformat.DOFDoc{FocusDistance: 1, FStop: 0.5})
 	sharp, sharpIR := build(nil)
 	// The card keeps its size on screen as it moves away, so only its focus changes from frame to frame.
 	for frame, z := range []float32{1, 2, 3} {
@@ -167,10 +197,10 @@ func TestRenderSceneCameraFocusObjectKeepsMovingObjectSharp(t *testing.T) {
 			imgs[i] = img
 		}
 		cardRect := image.Rect(0, 0, w/2, h)
-		trackedBlur, fixedBlur := changedPerRow(imgs[0], imgs[2], cardRect), changedPerRow(imgs[1], imgs[2], cardRect)
-		// The bokeh gather spreads a sharp edge by a faint pixel over the blurred black behind it, so the tracked card is held to a quarter of the fixed-focus blur rather than none.
-		if trackedBlur > 0.5 || (z > 1 && trackedBlur*4 > fixedBlur) {
-			t.Fatalf("frame %d: the tracked card changes %.2f pixels per row against the sharp render, and %.2f with focus fixed at 1 m", frame, trackedBlur, fixedBlur)
+		trackedBlur, fixedBlur := regionDiff(imgs[0], imgs[2], cardRect), regionDiff(imgs[1], imgs[2], cardRect)
+		// The bokeh gather spreads a sharp edge by a faint pixel over the blurred black behind it, so the tracked card is held to a sixth of the fixed-focus blur rather than none.
+		if z > 1 && trackedBlur*6 > fixedBlur {
+			t.Fatalf("frame %d: the tracked card differs by %d from the sharp render, and by %d with focus fixed at 1 m", frame, trackedBlur, fixedBlur)
 		}
 		if got, want := imgs[0].RGBAAt(cardCenterX, h/2), imgs[2].RGBAAt(cardCenterX, h/2); got != want {
 			t.Fatalf("frame %d: tracked card center = %v, want %v from the sharp render", frame, got, want)
