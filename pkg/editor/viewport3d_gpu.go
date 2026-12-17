@@ -201,7 +201,7 @@ func (r *viewport3DRenderer) render(enc renderPassEncoder, w, h int) (bool, erro
 		var stats render3d.RenderStats
 		var err error
 		if useSceneLighting {
-			if stats, err = r.scene.PrepareScene(cam); err != nil {
+			if _, err = r.scene.PrepareScene(cam); err != nil {
 				return fail(err)
 			}
 			if err := r.scene.RecordDepthPrepass(enc); err != nil {
