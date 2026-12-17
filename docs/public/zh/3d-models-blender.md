@@ -84,6 +84,7 @@ Blender 默认使用右手 **Z-up** 视口（`+X` 向右、`+Y` 朝屏幕内、`
    - 在 *Non-Linear Animation*（NLA）编辑器中把每个 Action 推入 NLA 轨道，避免未激活的 Action 被 Blender 丢弃。
    - 在导出器的 *Animation* 面板中，将 *Animation Mode* 设为 **`Actions`**（或 `NLA Tracks`）；如果绑定使用了 IK、约束或驱动器，勾选 **`Always Sample Animations`**，并将 *Sampling Rate* 设为与固定步长匹配的 `30` 或 `60` fps。
    - 开启 `Optimize Animation Size` 以剔除无变化的冗余通道。
+   - Blender 4 及以后版本把材质、灯光和相机属性的动画写成 `KHR_animation_pointer` 通道，它们会载入到 `gltf.Animation.Pointers`，`Animation.Apply` 会把材质系数、纹理变换、灯光颜色、强度和锥角，以及相机视场角和裁剪面写入 `gltf.Document`；构建出的场景暂时还不会播放它们。目标路径 NSGo 不认识的通道会列在 `Animation.Skipped` 中，而不会让整个文件加载失败。
 4. **根运动（Root Motion）与原地循环（In-Place）**：
    - 在骨架最顶层放置一个位于地面 `(0, 0, 0)` 的 `Root` 骨骼作为 `Hips`/`Pelvis` 的父级。
    - **原地循环动画**（位移由 Go 游戏逻辑驱动）：让 `Root` 保持在 `(0, 0, 0)`，并移除 `Hips` 在水平 `X`/`Z` 方向的漂移。

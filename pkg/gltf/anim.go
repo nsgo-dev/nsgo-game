@@ -25,6 +25,8 @@ const (
 	PathRotation    TargetPath = "rotation"
 	PathScale       TargetPath = "scale"
 	PathWeights     TargetPath = "weights"
+	// PathPointer marks a KHR_animation_pointer channel, which Load keeps in Animation.Pointers rather than Animation.Channels.
+	PathPointer TargetPath = "pointer"
 )
 
 // AnimationChannel holds a single decoded keyframe track targeting one node property.
@@ -51,10 +53,24 @@ type ChannelSample struct {
 
 // Animation represents a glTF 2.0 keyframe animation clip.
 type Animation struct {
-	Name     string
+	Name string
+	// Duration is the last key time of any channel, pointer channels included.
 	Duration float32
+	// Channels are the node translation, rotation, scale and morph weights tracks.
 	Channels []AnimationChannel
-	Extras   json.RawMessage
+	// Pointers are the KHR_animation_pointer tracks, such as material, light and camera properties, in the order the file lists them.
+	Pointers []PointerChannel
+	// Skipped lists the channels Load left out because their target path is neither a node property nor "pointer", in channel order.
+	Skipped []SkippedChannel
+	Extras  json.RawMessage
+}
+
+// SkippedChannel identifies an animation channel Load left out.
+type SkippedChannel struct {
+	// Channel is the channel's index in the file's animation.
+	Channel int
+	// Path is the channel's target path.
+	Path string
 }
 
 // Sample evaluates all channels of the animation at time t (in seconds) and
@@ -75,7 +91,11 @@ func (a *Animation) Sample(t float32) []ChannelSample {
 }
 
 // Apply evaluates the animation at time t and writes sampled translation,
-// rotation, scale, and morph target weights directly onto matching nodes in doc.
+// rotation, scale, and morph target weights directly onto matching nodes in doc,
+// then writes each pointer channel's value with Document.SetPointer, so the
+// properties it knows (material factors and texture transforms, punctual
+// lights, cameras and node transforms) follow the clip and others are left as
+// they are.
 // Call doc.ComputeWorldMatrices afterwards to propagate updated transforms.
 func (a *Animation) Apply(doc *Document, t float32) {
 	if doc == nil {
@@ -101,6 +121,9 @@ func (a *Animation) Apply(doc *Document, t float32) {
 		case PathWeights:
 			node.Weights = append(node.Weights[:0], s.Weights...)
 		}
+	}
+	for i := range a.Pointers {
+		doc.SetPointer(a.Pointers[i].Pointer, a.Pointers[i].Sample(t))
 	}
 }
 

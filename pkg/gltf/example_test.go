@@ -104,6 +104,46 @@ func ExampleAnimation() {
 	// {2 0 0}
 }
 
+// A KHR_animation_pointer channel animates a property other than a node's transform, here a material's emissive color; SamplePointers evaluates it and Apply writes it into the material.
+func ExampleAnimation_SamplePointers() {
+	var bin []byte
+	bin = append(bin, floats(0, 1)...)               // 2 key times, offset 0
+	bin = append(bin, floats(0, 0, 0, 1, 0.5, 0)...) // 2 emissive colors, offset 8
+	uri := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bin)
+	doc, err := gltf.Load(fmt.Appendf(nil, `{
+	"asset": {"version": "2.0"},
+	"extensionsUsed": ["KHR_animation_pointer"],
+	"materials": [{"name": "lamp"}],
+	"buffers": [{"byteLength": %d, "uri": %q}],
+	"bufferViews": [
+		{"buffer": 0, "byteOffset": 0, "byteLength": 8},
+		{"buffer": 0, "byteOffset": 8, "byteLength": 24}
+	],
+	"accessors": [
+		{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+		{"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"}
+	],
+	"animations": [{
+		"name": "glow",
+		"samplers": [{"input": 0, "output": 1}],
+		"channels": [{"sampler": 0, "target": {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": "/materials/0/emissiveFactor"}}}}]
+	}]
+}`, len(bin), uri), nil)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	anim := &doc.Animations[0]
+	for _, s := range anim.SamplePointers(0.5) {
+		fmt.Println(s.Pointer, s.Values)
+	}
+	anim.Apply(doc, 1)
+	fmt.Println(doc.Materials[0].EmissiveFactor)
+	// Output:
+	// /materials/0/emissiveFactor [0.5 0.25 0]
+	// {1 0.5 0}
+}
+
 // TextureTransform evaluates KHR_texture_transform in exact T * R * S order.
 func ExampleTextureTransform() {
 	tr := gltf.DefaultTextureTransform()
