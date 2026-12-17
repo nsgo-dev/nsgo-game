@@ -209,6 +209,31 @@ func TestObstacleMeshMatchesBox(t *testing.T) {
 	}
 }
 
+func TestLiquidFillSeedsInsideSubCells(t *testing.T) {
+	const res, ppa = 8, 2
+	dom, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{Resolution: res, ParticlesPerAxis: ppa})
+	if err != nil {
+		t.Fatalf("NewLiquidDomain: %v", err)
+	}
+	n, err := dom.Fill(fluid3d.LiquidSource{Shape: fluid3d.SourceBox, HalfExtents: [3]float32{0.5, 0.5, 0.5}})
+	if err != nil {
+		t.Fatalf("Fill: %v", err)
+	}
+	if want := res * res * res * ppa * ppa * ppa; n != want {
+		t.Fatalf("Fill seeded %d particles, want %d", n, want)
+	}
+	// Jitter stays within the middle half of each sub-cell on every axis.
+	for i, p := range dom.Positions() {
+		for a := range 3 {
+			sub := float64(p[a]+0.5) * res * ppa
+			frac := sub - math.Floor(sub)
+			if frac < 0.25-1e-4 || frac > 0.75+1e-4 {
+				t.Fatalf("particle %d axis %d sits at sub-cell offset %v, want within [0.25, 0.75]", i, a, frac)
+			}
+		}
+	}
+}
+
 func TestLiquidValidation(t *testing.T) {
 	bad := []fluid3d.LiquidConfig{
 		{PICBlend: 1.5},
@@ -221,6 +246,8 @@ func TestLiquidValidation(t *testing.T) {
 		{Substeps: fluid3d.MaxSubsteps + 1},
 		{Obstacles: []fluid3d.Obstacle{nil}},
 		{Obstacles: []fluid3d.Obstacle{fluid3d.ObstacleFunc(func([3]float32) float32 { return float32(math.NaN()) })}},
+		// A plate thinner than a cell between two node planes is invisible to the node-sampled field.
+		{Resolution: 20, Obstacles: []fluid3d.Obstacle{fluid3d.ObstacleBox{Center: [3]float32{0, 0.025, 0}, HalfExtents: [3]float32{0.5, 0.01, 0.5}}}},
 	}
 	for i, cfg := range bad {
 		if _, err := fluid3d.NewLiquidDomain(cfg); !errors.Is(err, fluid3d.ErrInvalidConfig) {

@@ -64,7 +64,7 @@ type LiquidConfig struct {
 	PressureIterations int
 	// MaxParticles caps the particle count; sources stop emitting at the cap. Zero defaults to the grid's cell count times ParticlesPerAxis^3, within MaxLiquidParticles.
 	MaxParticles int
-	// Obstacles are static solids, sampled once on the grid nodes by NewLiquidDomain. The six domain walls are always solid.
+	// Obstacles are static solids, sampled once on the grid nodes by NewLiquidDomain, which rejects an obstacle that passes through a cell without covering any of its nodes. The six domain walls are always solid.
 	Obstacles []Obstacle
 }
 
@@ -258,13 +258,9 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 					float32(float32(j)*d.h[1]) - d.half[1],
 					float32(float32(k)*d.h[2]) - d.half[2],
 				}
-				phi := float32(math.MaxFloat32)
-				for oi, o := range norm.Obstacles {
-					v := o.SignedDistance(p)
-					if math.IsNaN(float64(v)) {
-						return nil, fmt.Errorf("%w: obstacle %d returned NaN at %v", ErrInvalidConfig, oi, p)
-					}
-					phi = min(phi, v)
+				phi, _, err := obstacleDistance(norm.Obstacles, p)
+				if err != nil {
+					return nil, err
 				}
 				d.solidPhi[i+(nx+1)*(j+(ny+1)*k)] = phi
 			}
@@ -275,6 +271,9 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 	for k := range nz {
 		for j := range ny {
 			for i := range nx {
+				if err := d.checkResolved(i, j, k); err != nil {
+					return nil, err
+				}
 				d.cellSolid[d.cellIdx(i, j, k)] = d.nodePhi(float32(i)+0.5, float32(j)+0.5, float32(k)+0.5) < 0
 			}
 		}
@@ -312,6 +311,48 @@ func NewLiquidDomain(cfg LiquidConfig) (*LiquidDomain, error) {
 	d.precon = make([]float64, d.n)
 	d.bucketStart = make([]int32, d.n+1)
 	return d, nil
+}
+
+// obstacleDistance returns the smallest signed distance of obstacles at p and the index of the obstacle that gives it, or -1 when there are none.
+func obstacleDistance(obstacles []Obstacle, p [3]float32) (float32, int, error) {
+	phi, nearest := float32(math.MaxFloat32), -1
+	for oi, o := range obstacles {
+		v := o.SignedDistance(p)
+		if math.IsNaN(float64(v)) {
+			return 0, 0, fmt.Errorf("%w: obstacle %d returned NaN at %v", ErrInvalidConfig, oi, p)
+		}
+		if v < phi {
+			phi, nearest = v, oi
+		}
+	}
+	return phi, nearest, nil
+}
+
+// checkResolved rejects an obstacle that contains the center of cell (i, j, k) while all eight corner nodes of the cell lie outside every obstacle. The node-sampled field cannot see such a feature, so liquid would pass through it.
+func (d *LiquidDomain) checkResolved(i, j, k int) error {
+	if len(d.cfg.Obstacles) == 0 {
+		return nil
+	}
+	nx1, ny1 := d.nx+1, d.ny+1
+	for c := range 8 {
+		ci, cj, ck := i+c&1, j+(c>>1)&1, k+(c>>2)&1
+		if d.solidPhi[ci+nx1*(cj+ny1*ck)] < 0 {
+			return nil
+		}
+	}
+	p := [3]float32{
+		float32((float32(i)+0.5)*d.h[0]) - d.half[0],
+		float32((float32(j)+0.5)*d.h[1]) - d.half[1],
+		float32((float32(k)+0.5)*d.h[2]) - d.half[2],
+	}
+	phi, oi, err := obstacleDistance(d.cfg.Obstacles, p)
+	if err != nil {
+		return err
+	}
+	if phi < 0 {
+		return fmt.Errorf("%w: obstacle %d is thinner than the grid resolves at %v; make it at least a cell thick or raise the resolution", ErrInvalidConfig, oi, p)
+	}
+	return nil
 }
 
 // Config returns the normalized configuration used by d.
@@ -482,7 +523,7 @@ func (d *LiquidDomain) emit(src LiquidSource, srcIdx, subIndex uint64, fill bool
 					}
 					sx, sy, sz := int(slot)%ppa, (int(slot)/ppa)%ppa, int(slot)/(ppa*ppa)
 					jx, jy, jz := seededCellJitter(d.cfg.Seed, subIndex, srcIdx*uint64(target)+uint64(slot), i, j, k)
-					// Jitter within the middle half of each sub-cell keeps seeded particles apart.
+					// Jitter within the middle half of each sub-cell keeps seeded particles apart; seededCellJitter already scales jy to [-0.25, 0.25].
 					g := [3]float32{
 						float32(i) + float32((float32(sx)+0.5+float32(jx*0.25))*invPPA),
 						float32(j) + float32((float32(sy)+0.5+jy)*invPPA),
