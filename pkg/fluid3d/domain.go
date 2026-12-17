@@ -517,15 +517,32 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 		if !isFinite32(src.Velocity[0]) || !isFinite32(src.Velocity[1]) || !isFinite32(src.Velocity[2]) {
 			continue
 		}
+		if src.Mode > EmitReplace {
+			continue
+		}
 		fuelRate := src.Fuel
 		if d.fuel == nil || !isFinite32(fuelRate) || fuelRate < 0 {
 			fuelRate = 0
 		}
-		if src.Rate == 0 && src.Temperature == 0 && src.Velocity == ([3]float32{}) && fuelRate == 0 {
+		replace := src.Mode == EmitReplace
+		if replace && (!isFinite32(src.Density) || src.Density < 0) {
 			continue
 		}
+		if !replace && src.Rate == 0 && src.Temperature == 0 && src.Velocity == ([3]float32{}) && fuelRate == 0 {
+			continue
+		}
+		if replace && src.Density == 0 && src.Temperature == 0 && src.Velocity == ([3]float32{}) && fuelRate == 0 {
+			continue
+		}
+		var mask []float32
+		if src.Shape == SourceMask {
+			if len(src.Mask) != d.n {
+				continue
+			}
+			mask = src.Mask
+		}
 		m := src.DomainToSource
-		if !isFiniteMat4(m) {
+		if mask == nil && !isFiniteMat4(m) {
 			continue
 		}
 		if isZeroMat4(m) {
@@ -535,7 +552,7 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 		i0, i1 := 0, nx
 		j0, j1 := 0, ny
 		k0, k1 := 0, nz
-		if inv, ok := invertMat4(m); ok {
+		if inv, ok := invertMat4(m); ok && mask == nil {
 			minX, minY, minZ := float32(1e30), float32(1e30), float32(1e30)
 			maxX, maxY, maxZ := float32(-1e30), float32(-1e30), float32(-1e30)
 			for cx := -1; cx <= 1; cx += 2 {
@@ -591,14 +608,23 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 				py := float32((float32(j)+0.5)*invNY) - 0.5
 				rowOff := d.nx * (j + d.ny*k)
 				for i := i0; i < i1; i++ {
-					px := float32((float32(i)+0.5)*invNX) - 0.5
-					qx, qy, qz := transformPointMat4(m, px, py, pz)
-					falloff := sourceFalloff(src.Shape, qx, qy, qz)
+					idx := rowOff + i
+					var falloff float32
+					if mask != nil {
+						falloff = maskWeight(mask[idx])
+					} else {
+						px := float32((float32(i)+0.5)*invNX) - 0.5
+						qx, qy, qz := transformPointMat4(m, px, py, pz)
+						falloff = sourceFalloff(src.Shape, qx, qy, qz)
+					}
 					if !(falloff > 0) {
 						continue
 					}
-					idx := rowOff + i
-					if rateDt > 0 {
+					if replace {
+						if target := float32(src.Density * falloff); target > d.density[idx] {
+							d.density[idx] = target
+						}
+					} else if rateDt > 0 {
 						d.density[idx] = d.density[idx] + float32(rateDt*falloff)
 					}
 					if fuelDt > 0 {
@@ -608,7 +634,11 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 						targetT := float32(src.Temperature * falloff)
 						curT := d.temp[idx]
 						if targetT > curT {
-							d.temp[idx] = curT + float32(heatAlpha*(targetT-curT))
+							if replace {
+								d.temp[idx] = targetT
+							} else {
+								d.temp[idx] = curT + float32(heatAlpha*(targetT-curT))
+							}
 						}
 					}
 					var jx, jy, jz float32
@@ -645,6 +675,17 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 			}
 		}
 	}
+}
+
+// maskWeight clamps a SourceMask cell weight to [0, 1], treating NaN as 0.
+func maskWeight(w float32) float32 {
+	if !(w > 0) {
+		return 0
+	}
+	if w > 1 {
+		return 1
+	}
+	return w
 }
 
 func sourceFalloff(shape SourceShape, qx, qy, qz float32) float32 {

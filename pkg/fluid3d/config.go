@@ -65,15 +65,41 @@ const (
 	SourceSphere SourceShape = iota
 	// SourceBox emits inside the unit cube [-0.5, 0.5]^3 in source local space.
 	SourceBox
+	// SourceMask emits in the cells weighted by Source.Mask, so callers can voxelise any mesh or plane; DomainToSource is ignored.
+	SourceMask
 )
 
-// String returns "sphere", "box", or "unknown".
+// String returns "sphere", "box", "mask", or "unknown".
 func (s SourceShape) String() string {
 	switch s {
 	case SourceSphere:
 		return "sphere"
 	case SourceBox:
 		return "box"
+	case SourceMask:
+		return "mask"
+	default:
+		return "unknown"
+	}
+}
+
+// EmitMode selects how a Source writes density and temperature into its cells.
+type EmitMode uint8
+
+const (
+	// EmitAdd adds density at Source.Rate per second and blends temperature toward Source.Temperature, so plume strength depends on the step size.
+	EmitAdd EmitMode = iota
+	// EmitReplace raises density to Source.Density and temperature to Source.Temperature (scaled by the cell's weight) without lowering higher values, so the source holds a steady strength at any step size.
+	EmitReplace
+)
+
+// String returns "add", "replace", or "unknown".
+func (m EmitMode) String() string {
+	switch m {
+	case EmitAdd:
+		return "add"
+	case EmitReplace:
+		return "replace"
 	default:
 		return "unknown"
 	}
@@ -122,15 +148,21 @@ func (cfg Config) FireEnabled() bool { return cfg.ReactionSpeed > 0 }
 
 // Source describes a volumetric smoke/heat/velocity emitter evaluated during one Domain.Step.
 type Source struct {
-	// Shape selects SourceSphere or SourceBox in the source's local [-0.5, 0.5]^3 coordinates.
+	// Shape selects SourceSphere or SourceBox in the source's local [-0.5, 0.5]^3 coordinates, or SourceMask.
 	Shape SourceShape
+	// Mode selects EmitAdd (the zero value) or EmitReplace.
+	Mode EmitMode
+	// Mask holds one weight per cell, indexed i + NX*(j + NY*k), for SourceMask. Weights are clamped to [0, 1] (NaN counts as 0), and a mask whose length is not NX*NY*NZ disables the source. A signed distance d per cell converts to a weight as 0.5 - d/cellSize.
+	Mask []float32
 	// DomainToSource is a column-major 4x4 matrix mapping a point in the domain's local [-0.5, 0.5]^3
 	// coordinates into the source's local [-0.5, 0.5]^3 coordinates (inv(sourceWorld) * domainWorld).
 	// When all zeros, the identity matrix is used.
 	DomainToSource [16]float32
-	// Rate is the density injection rate per second.
+	// Rate is the density injection rate per second for EmitAdd.
 	Rate float32
-	// Temperature is the temperature injection multiplier (scaled by Rate * dt).
+	// Density is the density EmitReplace holds its cells at.
+	Density float32
+	// Temperature is the temperature the source drives its cells toward (EmitAdd) or holds them at (EmitReplace).
 	Temperature float32
 	// Velocity is the injected flow velocity in domain-local meter/second coordinates.
 	Velocity [3]float32
