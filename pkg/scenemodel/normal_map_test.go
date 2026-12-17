@@ -740,3 +740,131 @@ func TestNormalMapOnlyAsyncUploadMatchesSync(t *testing.T) {
 		t.Errorf("normal-map-only async upload differs from sync in %d pixels, want 0", px)
 	}
 }
+
+// BenchmarkPosedMeshMorphNormalMap measures a frame of blend-shape animation on a normal-mapped part of character size (about 20k vertices, 40k triangles): each weight change makes PosedMesh, like Renderer, blend the shape and regenerate its MikkTSpace tangents (#4047).
+func BenchmarkPosedMeshMorphNormalMap(b *testing.B) {
+	built := buildYAML(b, "version: 2\nlayers:\n  - name: level\n    objects:\n      - id: face\n        mesh: box\n        material: materials/bricks.material.yaml\n", normalMapFS(b, bricksNormalMap(), ""))
+	d := built.Drawables[0]
+	const side = 141
+	var m render3d.Mesh
+	delta := make([]math3d.Vec3, 0, side*side)
+	for r := range side {
+		for c := range side {
+			u, v := float32(c)/(side-1), float32(r)/(side-1)
+			z := 0.1 * float32(math.Sin(float64(6*u))*math.Cos(float64(4*v)))
+			m.Positions = append(m.Positions, math3d.Vec3{X: u, Y: -v, Z: z})
+			m.UVs = append(m.UVs, math3d.Vec2{X: u, Y: v})
+			delta = append(delta, math3d.Vec3{Z: 0.05 * float32(math.Cos(float64(5*u)))})
+		}
+	}
+	for r := range side - 1 {
+		for c := range side - 1 {
+			a := uint32(r*side + c)
+			m.Indices = append(m.Indices, a, a+side, a+1, a+1, a+side, a+side+1)
+		}
+	}
+	if err := m.GenerateMikkTSpaceTangents(); err != nil {
+		b.Fatal(err)
+	}
+	d.Parts[0].Mesh = m
+	if err := d.SetMorphTargets(0, []scenemodel.MorphTarget{{Name: "smile", Positions: delta}}); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	w := float32(0)
+	for b.Loop() {
+		w += 0.01
+		if err := d.SetMorphWeights([]float32{w}); err != nil {
+			b.Fatal(err)
+		}
+		if posed, _ := d.PosedMesh(0); len(posed.Tangents) != len(m.Positions) {
+			b.Fatalf("posed mesh has %d tangents for %d vertices", len(posed.Tangents), len(m.Positions))
+		}
+	}
+}
+
+// mirroredSheet is a curved 4 by 2 sheet facing +Z, cols by rows cells, whose left half maps U along +X and whose right half mirrors it, U along -X, meeting at x = 0 on vertices duplicated per half, as glTF exporters write mirrored UVs; V runs down the image, toward -Y.
+func mirroredSheet(cols, rows int) render3d.Mesh {
+	var m render3d.Mesh
+	for half := range 2 {
+		base := uint32(len(m.Positions))
+		for r := 0; r <= rows; r++ {
+			for c := 0; c <= cols/2; c++ {
+				x := 2 * float32(c+half*cols/2-cols/2) / float32(cols/2) // -2..0 on the left, 0..2 on the right
+				y := 2 * float32(r) / float32(rows)
+				z := 0.25 * float32(math.Cos(float64(x))*math.Sin(float64(y)))
+				dzdx := -0.25 * float32(math.Sin(float64(x))*math.Sin(float64(y)))
+				dzdy := 0.25 * float32(math.Cos(float64(x))*math.Cos(float64(y)))
+				u := (x + 2) / 2
+				if half == 1 {
+					u = (2 - x) / 2
+				}
+				m.Positions = append(m.Positions, math3d.Vec3{X: x, Y: y, Z: z})
+				m.Normals = append(m.Normals, math3d.Vec3{X: -dzdx, Y: -dzdy, Z: 1}.Norm())
+				m.UVs = append(m.UVs, math3d.Vec2{X: u, Y: 1 - y/2})
+			}
+		}
+		stride := uint32(cols/2 + 1)
+		for r := range uint32(rows) {
+			for c := range uint32(cols / 2) {
+				a := base + r*stride + c
+				m.Indices = append(m.Indices, a, a+1, a+stride+1, a, a+stride+1, a+stride)
+			}
+		}
+	}
+	return m
+}
+
+// TestNormalMapMikkTSpaceBakeRendersSourceNormals checks the whole path a glTF primitive without TANGENT takes, from tangent generation in Build through the tangent upload to the normal-mapped shader's frame: a normal map baked in MikkTSpace from a normal field, here a constant detail normal, renders like the field itself on a mirrored-UV sheet, and would not if the green channel or the handedness of the mirrored half were wrong (#4047).
+func TestNormalMapMikkTSpaceBakeRendersSourceNormals(t *testing.T) {
+	const w, h = 128, 64
+	detail := math3d.Vec3{X: 0.45, Y: 0.4, Z: 0.8}
+	enc := encodeNormal(detail)
+	dec := func(c uint8) float32 { return float32(c)/255*2 - 1 }
+	d := math3d.Vec3{X: dec(enc.R), Y: dec(enc.G), Z: dec(enc.B)}.Norm()
+
+	sheet := mirroredSheet(32, 16)
+	frame := sheet
+	if err := frame.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	// source is the field the map was baked from: the detail normal in each vertex's MikkTSpace frame, built as the shader builds it. flipped is the same with the mirrored half's handedness ignored.
+	source, flipped := sheet, sheet
+	source.Normals = make([]math3d.Vec3, len(sheet.Normals))
+	flipped.Normals = make([]math3d.Vec3, len(sheet.Normals))
+	for v, n := range sheet.Normals {
+		tg := frame.Tangents[v]
+		tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
+		tan = tan.Sub(n.Scale(n.Dot(tan))).Norm()
+		bit := n.Cross(tan)
+		source.Normals[v] = tan.Scale(d.X).Add(bit.Scale(d.Y * tg.W)).Add(n.Scale(d.Z)).Norm()
+		flipped.Normals[v] = tan.Scale(d.X).Add(bit.Scale(d.Y)).Add(n.Scale(d.Z)).Norm()
+	}
+
+	png := lodCheckerTexturePNG(t)
+	fsys := normalMapFS(t, tiltedNormalMap(detail), "")
+	fsys["models/baked.glb"] = &fstest.MapFile{Data: texturedSphereGLB(t, sheet, png)}
+	fsys["models/source.glb"] = &fstest.MapFile{Data: texturedSphereGLB(t, source, png)}
+	fsys["models/flipped.glb"] = &fstest.MapFile{Data: texturedSphereGLB(t, flipped, png)}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 0, Y: 1, Z: 4.2}, math3d.DegToRad(40), float32(w)/float32(h), 0.1, 20)
+	cam.LookAt(math3d.Vec3{Y: 1}, math3d.Vec3Up())
+	light := normalMapLight(math3d.Vec3{X: 0.3, Y: -0.7, Z: -0.65})
+	render := func(model, material string) *image.RGBA {
+		return renderView(t, buildYAML(t, fmt.Sprintf("version: 2\nlayers:\n  - name: level\n    objects:\n      - id: sheet\n        model: %s\n        material: %s\n", model, material), fsys), cam, light, w, h)
+	}
+	baked := render("models/baked.glb", "materials/bricks.material.yaml")
+	want := render("models/source.glb", "materials/plain.material.yaml")
+	wrong := render("models/flipped.glb", "materials/plain.material.yaml")
+	plain := render("models/baked.glb", "materials/plain.material.yaml")
+
+	px, _ := imageDiff(baked, want)
+	pxWrong, _ := imageDiff(baked, wrong)
+	pxPlain, _ := imageDiff(baked, plain)
+	t.Logf("pixels off: source %d, flipped handedness %d, no normal map %d", px, pxWrong, pxPlain)
+	if px > w*h/200 {
+		t.Errorf("baked normal map differs from its source normals in %d pixels, want at most %d", px, w*h/200)
+	}
+	if pxWrong < w*h/10 || pxPlain < w*h/10 {
+		t.Errorf("the comparison does not discriminate: the flipped-handedness field differs in %d pixels and the unmapped sheet in %d, want at least %d each", pxWrong, pxPlain, w*h/10)
+	}
+}

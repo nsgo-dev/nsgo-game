@@ -21,9 +21,11 @@ package render3d
 // 3. This notice may not be removed or altered from any source distribution.
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
+	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
@@ -48,12 +50,15 @@ func (m *Mesh) GenerateMikkTSpaceTangents() error {
 			return err
 		}
 	}
-	var tris []uint32
+	sc := mikkScratchPool.Get().(*mikkScratch)
+	defer mikkScratchPool.Put(sc)
+	tris := sc.tris[:0]
 	m.eachTriangle(func(a, b, c uint32) { tris = append(tris, a, b, c) })
-	spaces := mikkGenerate(m.Positions, m.Normals, m.UVs, tris)
+	sc.tris = tris
+	spaces := sc.generate(m.Positions, m.Normals, m.UVs, tris)
 
 	m.Tangents = make([]math3d.Vec4, len(m.Positions))
-	done := make([]bool, len(m.Positions))
+	done := mikkResize(&sc.done, len(m.Positions))
 	for corner, v := range tris {
 		ts := spaces[corner]
 		if done[v] || !ts.set || !mikkVNotZero(ts.os) {
@@ -98,16 +103,17 @@ const mikkThresCos = float32(-1)
 const mikkFltMin = 0x1p-126
 
 type mikkTri struct {
-	neighbors  [3]int32
-	group      [3]int32
-	os, ot     math3d.Vec3
-	magS, magT float32
-	orig       int32 // the triangle's place in the input, which numbers its corners
-	flag       uint8
+	neighbors [3]int32
+	group     [3]int32
+	os, ot    math3d.Vec3
+	orig      int32 // the triangle's place in the input, which numbers its corners
+	flag      uint8
 }
 
+// mikkGroup's faces are buf[start:end] of the buffer buildGroups returns: a group is complete before the next one starts, so groups share one buffer as in mikktspace.c.
 type mikkGroup struct {
-	faces   []int32
+	start   int
+	end     int
 	vertRep uint32
 	orient  bool
 }
@@ -135,34 +141,74 @@ func mikkNormalize(v math3d.Vec3) math3d.Vec3 {
 // mikkProject returns v made orthogonal to the unit normal n and normalized.
 func mikkProject(v, n math3d.Vec3) math3d.Vec3 { return mikkNormalize(v.Sub(n.Scale(n.Dot(v)))) }
 
-// mikkGenerate runs MikkTSpace (genTangSpaceDefault) over the triangle list tris and returns the frame of every corner, in the order of tris.
-func mikkGenerate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, tris []uint32) []mikkSpace {
-	nTris := len(tris) / 3
-	spaces := make([]mikkSpace, len(tris))
+// mikkScratch holds the buffers one MikkTSpace run needs. Runs reuse them through mikkScratchPool, since skinned and morphing normal-mapped parts regenerate tangents every frame their shape changes.
+type mikkScratch struct {
+	tris, canon, welded, list []uint32
+	seen, done                []bool
+	weld                      map[mikkWeldKey]uint32
+	infos                     []mikkTri
+	degen, faces, starts      []int32
+	pairs                     []mikkEdgePair
+	groups                    []mikkGroup
+	spaces, subSpaces         []mikkSpace
+	projOs, projOt            []math3d.Vec3
+	order, members, subBuf    []int32
+	subEnds                   []int
+}
 
-	// Weld vertices with identical positions, normals and UVs (GenerateSharedVerticesIndexList); Go's == on float32 treats -0 and +0 alike, as C's does.
-	type weldKey struct {
-		p, n math3d.Vec3
-		t    math3d.Vec2
+var mikkScratchPool = sync.Pool{New: func() any { return new(mikkScratch) }}
+
+// mikkResize sets *buf to n zero values, reusing its storage when it is large enough, and returns it.
+func mikkResize[T any](buf *[]T, n int) []T {
+	if cap(*buf) < n {
+		*buf = make([]T, n)
+	} else {
+		*buf = (*buf)[:n]
+		clear(*buf)
 	}
-	weld := make(map[weldKey]uint32)
-	canon := func(v uint32) uint32 {
-		k := weldKey{pos[v], nrm[v], uv[v]}
-		if c, ok := weld[k]; ok {
-			return c
+	return *buf
+}
+
+// mikkWeldKey is a vertex's position, normal and UV as float bits.
+type mikkWeldKey [8]uint32
+
+// generate runs MikkTSpace (genTangSpaceDefault) over the triangle list tris and returns the frame of every corner, in the order of tris; the result lives in sc.
+func (sc *mikkScratch) generate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, tris []uint32) []mikkSpace {
+	nTris := len(tris) / 3
+	spaces := mikkResize(&sc.spaces, len(tris))
+
+	// Weld vertices with identical positions, normals and UVs (GenerateSharedVerticesIndexList): the first vertex in corner order with a key stands for every vertex with it. Keys compare float bits with -0 folded into +0, so they match as C's == does on the finite values Validate admits, and each vertex is looked up once.
+	bits := func(f float32) uint32 {
+		if f == 0 {
+			return 0
 		}
-		weld[k] = v
-		return v
+		return math.Float32bits(f)
 	}
-	welded := make([]uint32, len(tris))
+	if sc.weld == nil {
+		sc.weld = make(map[mikkWeldKey]uint32, len(pos))
+	}
+	weld := sc.weld
+	clear(weld)
+	canon := mikkResize(&sc.canon, len(pos))
+	seen := mikkResize(&sc.seen, len(pos))
+	welded := mikkResize(&sc.welded, len(tris))
 	for i, v := range tris {
-		welded[i] = canon(v)
+		if !seen[v] {
+			seen[v] = true
+			p, n, t := pos[v], nrm[v], uv[v]
+			k := mikkWeldKey{bits(p.X), bits(p.Y), bits(p.Z), bits(n.X), bits(n.Y), bits(n.Z), bits(t.X), bits(t.Y)}
+			c, ok := weld[k]
+			if !ok {
+				c = v
+				weld[k] = v
+			}
+			canon[v] = c
+		}
+		welded[i] = canon[v]
 	}
 
 	// Mark degenerate triangles and put them last, keeping the order of the good ones (DegenPrologue).
-	infos := make([]mikkTri, 0, nTris)
-	list := make([]uint32, 0, len(tris))
-	var degen []int32
+	infos, list, degen := sc.infos[:0], sc.list[:0], sc.degen[:0]
 	for t := range nTris {
 		i0, i1, i2 := welded[3*t], welded[3*t+1], welded[3*t+2]
 		p0, p1, p2 := pos[i0], pos[i1], pos[i2]
@@ -173,9 +219,14 @@ func mikkGenerate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, tris []uint32) []mik
 		infos = append(infos, mikkTri{orig: int32(t)})
 		list = append(list, i0, i1, i2)
 	}
+	sc.infos, sc.list, sc.degen = infos, list, degen
 	mikkInitTriInfo(infos, list, pos, uv)
-	groups := mikkBuildGroups(infos, list)
-	mikkGenerateSpaces(spaces, infos, groups, list, pos, nrm)
+	sc.buildNeighbors(infos, list, len(pos))
+	groups, faces := sc.buildGroups(infos, list)
+	sc.generateSpaces(spaces, infos, groups, faces, list, pos, nrm)
+	if len(degen) == 0 {
+		return spaces
+	}
 
 	// A degenerate triangle's corner copies the frame of the first good corner with the same welded vertex (DegenEpilogue).
 	firstGood := make(map[uint32]int, len(list))
@@ -192,7 +243,7 @@ func mikkGenerate(pos, nrm []math3d.Vec3, uv []math3d.Vec2, tris []uint32) []mik
 	return spaces
 }
 
-// mikkInitTriInfo evaluates each good triangle's first-order derivatives and orientation and finds its neighbors (InitTriInfo).
+// mikkInitTriInfo evaluates each good triangle's first-order derivatives and orientation (InitTriInfo, up to its neighbors).
 func mikkInitTriInfo(infos []mikkTri, list []uint32, pos []math3d.Vec3, uv []math3d.Vec2) {
 	for f := range infos {
 		ti := &infos[f]
@@ -224,14 +275,11 @@ func mikkInitTriInfo(infos []mikkTri, list []uint32, pos []math3d.Vec3, uv []mat
 			if mikkNotZero(lenOt) {
 				ti.ot = vOt.Scale(s / lenOt)
 			}
-			ti.magS = lenOs / absArea
-			ti.magT = lenOt / absArea
-			if mikkNotZero(ti.magS) && mikkNotZero(ti.magT) {
+			if mikkNotZero(lenOs/absArea) && mikkNotZero(lenOt/absArea) {
 				ti.flag &^= mikkGroupWithAny
 			}
 		}
 	}
-	mikkBuildNeighbors(infos, list)
 }
 
 // mikkEdge resolves which edge of the triangle with corners idx joins i0 and i1, and its two ends in the triangle's winding (GetEdge).
@@ -245,140 +293,168 @@ func mikkEdge(idx []uint32, i0, i1 uint32) (a, b uint32, edge int) {
 	return idx[1], idx[2], 1
 }
 
-// mikkBuildNeighbors pairs each triangle edge with the edge of another triangle running the opposite way (BuildNeighborsFast).
-func mikkBuildNeighbors(infos []mikkTri, list []uint32) {
-	type edge struct {
-		i0, i1 uint32
-		f      int32
+// mikkEdgePair is an edge in buildNeighbors: its higher vertex and its triangle; the lower vertex is the bucket's.
+type mikkEdgePair struct{ hi, f uint32 }
+
+// buildNeighbors pairs each triangle edge with the edge of another triangle running the opposite way (BuildNeighborsFast). Edges sort by their lower vertex, then their higher one, then their triangle, as there: a counting sort on the lower vertex keeps triangle order, and a stable sort of each vertex's edges on the higher one finishes it in linear time for ordinary valences.
+func (sc *mikkScratch) buildNeighbors(infos []mikkTri, list []uint32, nVerts int) {
+	starts := mikkResize(&sc.starts, 2*nVerts+1)
+	starts, next := starts[:nVerts+1], starts[nVerts+1:]
+	for f := range infos {
+		for i := range 3 {
+			starts[min(list[3*f+i], list[3*f+(i+1)%3])+1]++
+		}
 	}
-	edges := make([]edge, 0, len(list))
+	for v := range nVerts {
+		starts[v+1] += starts[v]
+	}
+	pairs := mikkResize(&sc.pairs, len(infos)*3)
+	copy(next, starts[:nVerts])
 	for f := range infos {
 		for i := range 3 {
 			a, b := list[3*f+i], list[3*f+(i+1)%3]
-			edges = append(edges, edge{min(a, b), max(a, b), int32(f)})
+			lo := min(a, b)
+			pairs[next[lo]] = mikkEdgePair{max(a, b), uint32(f)}
+			next[lo]++
 		}
 	}
-	slices.SortFunc(edges, func(x, y edge) int {
-		switch {
-		case x.i0 != y.i0:
-			return cmpU32(x.i0, y.i0)
-		case x.i1 != y.i1:
-			return cmpU32(x.i1, y.i1)
+	for v := range nVerts {
+		bucket := pairs[starts[v]:starts[v+1]]
+		if len(bucket) > 32 {
+			// A fan's hub can carry thousands of edges.
+			slices.SortStableFunc(bucket, func(x, y mikkEdgePair) int { return cmp.Compare(x.hi, y.hi) })
+		} else {
+			for i := 1; i < len(bucket); i++ {
+				for j := i; j > 0 && bucket[j].hi < bucket[j-1].hi; j-- {
+					bucket[j], bucket[j-1] = bucket[j-1], bucket[j]
+				}
+			}
 		}
-		return int(x.f) - int(y.f)
-	})
-	for i, e := range edges {
-		f := e.f
-		a0, a1, ea := mikkEdge(list[3*f:3*f+3], e.i0, e.i1)
-		if infos[f].neighbors[ea] != -1 {
-			continue
-		}
-		for j := i + 1; j < len(edges) && edges[j].i0 == e.i0 && edges[j].i1 == e.i1; j++ {
-			t := edges[j].f
-			b1, b0, eb := mikkEdge(list[3*t:3*t+3], edges[j].i0, edges[j].i1)
-			if a0 == b0 && a1 == b1 && infos[t].neighbors[eb] == -1 {
-				infos[f].neighbors[ea] = t
-				infos[t].neighbors[eb] = f
-				break
+		i0 := uint32(v)
+		for i, e := range bucket {
+			f, i1 := int32(e.f), e.hi
+			a0, a1, ea := mikkEdge(list[3*f:3*f+3], i0, i1)
+			if infos[f].neighbors[ea] != -1 {
+				continue
+			}
+			for j := i + 1; j < len(bucket) && bucket[j].hi == i1; j++ {
+				t := int32(bucket[j].f)
+				b1, b0, eb := mikkEdge(list[3*t:3*t+3], i0, i1)
+				if a0 == b0 && a1 == b1 && infos[t].neighbors[eb] == -1 {
+					infos[f].neighbors[ea] = t
+					infos[t].neighbors[eb] = f
+					break
+				}
 			}
 		}
 	}
 }
 
-func cmpU32(a, b uint32) int {
-	if a < b {
-		return -1
-	}
-	return 1
-}
-
-// mikkBuildGroups groups the corners around each welded vertex that are connected through neighbors of the same orientation (Build4RuleGroups).
-func mikkBuildGroups(infos []mikkTri, list []uint32) []mikkGroup {
-	var groups []mikkGroup
+// buildGroups groups the corners around each welded vertex that are connected through neighbors of the same orientation (Build4RuleGroups), returning the groups and the buffer holding their faces.
+func (sc *mikkScratch) buildGroups(infos []mikkTri, list []uint32) ([]mikkGroup, []int32) {
+	groups, faces := sc.groups[:0], sc.faces[:0]
 	for f := range infos {
 		for i := range 3 {
 			if infos[f].flag&mikkGroupWithAny != 0 || infos[f].group[i] != -1 {
 				continue
 			}
 			g := int32(len(groups))
-			groups = append(groups, mikkGroup{vertRep: list[3*f+i], orient: infos[f].flag&mikkOrientPreserve != 0})
+			groups = append(groups, mikkGroup{start: len(faces), vertRep: list[3*f+i], orient: infos[f].flag&mikkOrientPreserve != 0})
 			infos[f].group[i] = g
-			groups[g].faces = append(groups[g].faces, int32(f))
+			faces = append(faces, int32(f))
 			l, r := infos[f].neighbors[i], infos[f].neighbors[(i+2)%3]
 			if l >= 0 {
-				mikkAssign(infos, list, groups, l, g)
+				faces = mikkAssign(infos, list, &groups[g], faces, l, g)
 			}
 			if r >= 0 {
-				mikkAssign(infos, list, groups, r, g)
+				faces = mikkAssign(infos, list, &groups[g], faces, r, g)
 			}
+			groups[g].end = len(faces)
 		}
 	}
-	return groups
+	sc.groups, sc.faces = groups, faces
+	return groups, faces
 }
 
-// mikkAssign adds triangle f to group g through its corner at the group's vertex when the orientations agree, then visits its neighbors around that vertex (AssignRecur).
-func mikkAssign(infos []mikkTri, list []uint32, groups []mikkGroup, f, g int32) {
+// mikkAssign adds triangle f to group g through its corner at the group's vertex when the orientations agree, then visits its neighbors around that vertex (AssignRecur); it returns faces with the triangles it added.
+func mikkAssign(infos []mikkTri, list []uint32, grp *mikkGroup, faces []int32, f, g int32) []int32 {
 	ti := &infos[f]
-	rep := groups[g].vertRep
 	i := 0
-	switch rep {
+	switch grp.vertRep {
 	case list[3*f]:
 	case list[3*f+1]:
 		i = 1
 	case list[3*f+2]:
 		i = 2
 	default:
-		return
+		return faces
 	}
 	if ti.group[i] != -1 {
-		return
+		return faces
 	}
 	if ti.flag&mikkGroupWithAny != 0 && ti.group == [3]int32{-1, -1, -1} {
 		// The first group to take a group-with-anything triangle sets its orientation, MikkTSpace's only order dependency.
 		ti.flag &^= mikkOrientPreserve
-		if groups[g].orient {
+		if grp.orient {
 			ti.flag |= mikkOrientPreserve
 		}
 	}
-	if (ti.flag&mikkOrientPreserve != 0) != groups[g].orient {
-		return
+	if (ti.flag&mikkOrientPreserve != 0) != grp.orient {
+		return faces
 	}
-	groups[g].faces = append(groups[g].faces, f)
+	faces = append(faces, f)
 	ti.group[i] = g
 	l, r := ti.neighbors[i], ti.neighbors[(i+2)%3]
 	if l >= 0 {
-		mikkAssign(infos, list, groups, l, g)
+		faces = mikkAssign(infos, list, grp, faces, l, g)
 	}
 	if r >= 0 {
-		mikkAssign(infos, list, groups, r, g)
+		faces = mikkAssign(infos, list, grp, faces, r, g)
 	}
+	return faces
 }
 
-// mikkGenerateSpaces splits each group into subgroups whose projected derivatives agree within the threshold and gives every corner its subgroup's frame (GenerateTSpaces).
-func mikkGenerateSpaces(spaces []mikkSpace, infos []mikkTri, groups []mikkGroup, list []uint32, pos, nrm []math3d.Vec3) {
-	var members []int32
-	var subs [][]int32
-	var subSpaces []mikkSpace
+// generateSpaces splits each group into subgroups whose projected derivatives agree within the threshold and gives every corner its subgroup's frame (GenerateTSpaces). Each face's derivatives are projected once per group, and subgroups share one buffer.
+func (sc *mikkScratch) generateSpaces(spaces []mikkSpace, infos []mikkTri, groups []mikkGroup, faces []int32, list []uint32, pos, nrm []math3d.Vec3) {
+	projOs, projOt, order, members, subBuf, subEnds, subSpaces := sc.projOs, sc.projOt, sc.order, sc.members, sc.subBuf, sc.subEnds, sc.subSpaces
+	defer func() {
+		sc.projOs, sc.projOt, sc.order, sc.members, sc.subBuf, sc.subEnds, sc.subSpaces = projOs, projOt, order, members, subBuf, subEnds, subSpaces
+	}()
 	for g := range groups {
 		grp := &groups[g]
-		subs, subSpaces = subs[:0], subSpaces[:0]
-		for _, f := range grp.faces {
+		gf := faces[grp.start:grp.end]
+		n := nrm[grp.vertRep]
+		projOs, projOt, order = projOs[:0], projOt[:0], order[:0]
+		for b, f := range gf {
+			projOs = append(projOs, mikkProject(infos[f].os, n))
+			projOt = append(projOt, mikkProject(infos[f].ot, n))
+			order = append(order, int32(b))
+		}
+		// Visiting the faces in index order collects each subgroup already sorted, as mikktspace.c sorts it.
+		slices.SortFunc(order, func(x, y int32) int { return cmp.Compare(gf[x], gf[y]) })
+		subBuf, subEnds, subSpaces = subBuf[:0], subEnds[:0], subSpaces[:0]
+		for a, f := range gf {
 			idx := slices.Index(infos[f].group[:], int32(g))
-			n := nrm[grp.vertRep]
-			vOs, vOt := mikkProject(infos[f].os, n), mikkProject(infos[f].ot, n)
 			members = members[:0]
-			for _, t := range grp.faces {
-				vOs2, vOt2 := mikkProject(infos[t].os, n), mikkProject(infos[t].ot, n)
+			for _, b := range order {
+				t := gf[b]
 				withAny := (infos[f].flag|infos[t].flag)&mikkGroupWithAny != 0
-				if withAny || f == t || vOs.Dot(vOs2) > mikkThresCos && vOt.Dot(vOt2) > mikkThresCos {
+				if withAny || f == t || projOs[a].Dot(projOs[b]) > mikkThresCos && projOt[a].Dot(projOt[b]) > mikkThresCos {
 					members = append(members, t)
 				}
 			}
-			slices.Sort(members)
-			l := slices.IndexFunc(subs, func(s []int32) bool { return slices.Equal(s, members) })
+			l, start := -1, 0
+			for k, end := range subEnds {
+				if slices.Equal(subBuf[start:end], members) {
+					l = k
+					break
+				}
+				start = end
+			}
 			if l < 0 {
-				l = len(subs)
-				subs = append(subs, slices.Clone(members))
+				l = len(subEnds)
+				subBuf = append(subBuf, members...)
+				subEnds = append(subEnds, len(subBuf))
 				subSpaces = append(subSpaces, mikkEvalSpace(members, infos, list, pos, nrm, grp.vertRep))
 			}
 			ts := subSpaces[l]
