@@ -398,7 +398,9 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 
 // GenerateTangents replaces m.Tangents with a tangent frame built from positions, normals and UVs, so a tangent-space normal map can be applied.
 //
-// Each tangent's XYZ points along increasing U, accumulated over the triangles sharing the vertex and made orthogonal to the vertex normal; W is +1 or -1, the handedness, so the bitangent is cross(normal, tangent) * W. A vertex whose triangles have degenerate UVs gets an arbitrary tangent orthogonal to its normal with W = +1. Smooth normals are generated first when m has none. Tangents require one UV per position.
+// Each tangent's XYZ points along increasing U, accumulated over the triangles sharing the vertex and made orthogonal to the vertex normal; W is +1 or -1, the handedness, so the bitangent is cross(normal, tangent) * W points along increasing V, the opposite of glTF's convention. A vertex whose triangles have degenerate UVs gets an arbitrary tangent orthogonal to its normal with W = +1. Smooth normals are generated first when m has none. Tangents require one UV per position.
+//
+// This is a fast path that is not MikkTSpace: a normal map baked by another tool shades with seams on it. Use [Mesh.GenerateMikkTSpaceTangents] for glTF primitives without a TANGENT attribute and for baked normal maps.
 func (m *Mesh) GenerateTangents() error {
 	if m == nil {
 		return fmt.Errorf("%w: nil mesh", ErrInvalidMesh)
@@ -440,11 +442,7 @@ func (m *Mesh) GenerateTangents() error {
 		t := tan[i].Sub(n.Scale(n.Dot(tan[i]))).Norm()
 		w := float32(1)
 		if t == (math3d.Vec3{}) {
-			t = math3d.Vec3Right()
-			if float32(math.Abs(float64(n.Dot(t)))) > .9 {
-				t = math3d.Vec3Up()
-			}
-			t = t.Sub(n.Scale(n.Dot(t))).Norm()
+			t = orthogonalTangent(n)
 		} else if n.Cross(t).Dot(bit[i]) < 0 {
 			w = -1
 		}

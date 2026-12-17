@@ -287,6 +287,12 @@ layers:
 	bumpy, smooth := parts["bumpy"], parts["smooth"]
 	checkTangentFrame(t, "normal-mapped box", bumpy.Mesh)
 	checkTangentFrame(t, "normal-mapped sphere", parts["ball"].Mesh)
+	// The sphere's UVs nowhere mirror, so every vertex, the poles' included, has the same handedness (#4047).
+	for i, tg := range parts["ball"].Mesh.Tangents {
+		if tg.W != 1 {
+			t.Errorf("sphere vertex %d at %v has W = %v, want 1", i, parts["ball"].Mesh.Positions[i], tg.W)
+		}
+	}
 	if len(smooth.Mesh.Tangents) != 0 {
 		t.Errorf("box without a normal map has %d tangents, want none", len(smooth.Mesh.Tangents))
 	}

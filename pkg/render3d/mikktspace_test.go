@@ -1,0 +1,200 @@
+package render3d_test
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
+)
+
+// makeMirroredUVSheet builds a gently curved 4 by 2 sheet facing +Z whose left half maps U along +X and whose right half mirrors it, U along -X, meeting at x = 0 on vertices duplicated per half, as glTF exporters write mirrored UVs. V runs down the image, toward -Y.
+func makeMirroredUVSheet() render3d.Mesh {
+	var m render3d.Mesh
+	const cols, rows = 4, 2
+	vertex := func(x, y, u float32) uint32 {
+		z := 0.25 * float32(math.Cos(float64(x))*math.Sin(float64(y)))
+		dzdx := -0.25 * float32(math.Sin(float64(x))*math.Sin(float64(y)))
+		dzdy := 0.25 * float32(math.Cos(float64(x))*math.Cos(float64(y)))
+		m.Positions = append(m.Positions, math3d.Vec3{X: x, Y: y, Z: z})
+		m.Normals = append(m.Normals, math3d.Vec3{X: -dzdx, Y: -dzdy, Z: 1}.Norm())
+		m.UVs = append(m.UVs, math3d.Vec2{X: u, Y: 1 - y/rows})
+		return uint32(len(m.Positions) - 1)
+	}
+	for half := range 2 {
+		var ids [cols/2 + 1][rows + 1]uint32
+		for c := 0; c <= cols/2; c++ {
+			x := float32(c - cols/2 + half*cols/2) // -2..0 on the left, 0..2 on the right
+			u := (x + 2) / 2
+			if half == 1 {
+				u = (2 - x) / 2
+			}
+			for r := 0; r <= rows; r++ {
+				ids[c][r] = vertex(x, float32(r), u)
+			}
+		}
+		for c := 0; c < cols/2; c++ {
+			for r := 0; r < rows; r++ {
+				a, b, cc, d := ids[c][r], ids[c+1][r], ids[c+1][r+1], ids[c][r+1]
+				m.Indices = append(m.Indices, a, b, cc, a, cc, d)
+			}
+		}
+	}
+	return m
+}
+
+// loadMikkReference reads tangents the reference mikktspace.c wrote for a mesh, as a baker such as Blender runs it: on UVs with V flipped up the image, with its sign as W.
+func loadMikkReference(t *testing.T, name string) []math3d.Vec4 {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "mikktspace", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw [][4]float32
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]math3d.Vec4, len(raw))
+	for i, r := range raw {
+		out[i] = math3d.Vec4{X: r[0], Y: r[1], Z: r[2], W: r[3]}
+	}
+	return out
+}
+
+func TestGenerateMikkTSpaceTangentsMatchesReference(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mesh render3d.Mesh
+		ref  string
+	}{
+		{"uv sphere", makeUVSphere(8, 6, 1), "uv_sphere.json"},
+		{"mirrored sheet", makeMirroredUVSheet(), "mirrored_sheet.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.mesh
+			if err := m.GenerateMikkTSpaceTangents(); err != nil {
+				t.Fatal(err)
+			}
+			ref := loadMikkReference(t, tc.ref)
+			if len(ref) != len(m.Tangents) {
+				t.Fatalf("%d tangents, reference has %d", len(m.Tangents), len(ref))
+			}
+			used := make([]bool, len(m.Positions))
+			for _, i := range m.Indices {
+				used[i] = true
+			}
+			for i, got := range m.Tangents {
+				if !used[i] {
+					continue // the reference writes only triangle corners
+				}
+				want := ref[i]
+				if math.Abs(float64(got.X-want.X)) > 1e-4 || math.Abs(float64(got.Y-want.Y)) > 1e-4 || math.Abs(float64(got.Z-want.Z)) > 1e-4 || got.W != want.W {
+					t.Errorf("vertex %d tangent = %v, reference %v", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestGenerateMikkTSpaceTangentsFrame(t *testing.T) {
+	m := makeMirroredUVSheet()
+	if err := m.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	for i, tg := range m.Tangents {
+		tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
+		if d := tan.Dot(m.Normals[i]); math.Abs(float64(d)) > 1e-5 || math.Abs(float64(tan.Len()-1)) > 1e-5 {
+			t.Errorf("vertex %d tangent %v is not a unit vector orthogonal to normal %v", i, tg, m.Normals[i])
+		}
+		// U runs along +X on the left half (x < 0, and its side of the seam) and along -X on the mirrored right half.
+		left := m.Positions[i].X < 0 || m.Positions[i].X == 0 && i < len(m.Positions)/2
+		wantW, wantX := float32(1), float32(1)
+		if !left {
+			wantW, wantX = -1, -1
+		}
+		if tg.W != wantW || tan.X*wantX < .9 {
+			t.Errorf("vertex %d at %v: tangent %v, want X sign %v and W = %v", i, m.Positions[i], tg, wantX, wantW)
+		}
+	}
+}
+
+// TestGenerateMikkTSpaceTangentsReproducesBakedNormals bakes object-space normals into a tangent-space normal map with the reference MikkTSpace frame, as a baker does, then decodes each texel on the same mesh without tangents with generated tangents the way the normal-mapped shaders do, and checks the source normals come back.
+func TestGenerateMikkTSpaceTangentsReproducesBakedNormals(t *testing.T) {
+	m := makeUVSphere(8, 6, 1)
+	ref := loadMikkReference(t, "uv_sphere.json")
+	if err := m.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range m.Indices {
+		n := m.Normals[i]
+		// A bumpy detail normal, tilted from the surface normal by a pattern over the sphere.
+		p := m.Positions[i]
+		src := n.Add(math3d.Vec3{X: 0.3 * p.Y, Y: 0.2 * p.Z, Z: -0.25 * p.X}).Norm()
+
+		// Bake: the texel holds src in the baker's frame, tangent, sign * cross(normal, tangent) and normal.
+		rt := math3d.Vec3{X: ref[i].X, Y: ref[i].Y, Z: ref[i].Z}
+		rb := n.Cross(rt).Scale(ref[i].W)
+		texel := math3d.Vec3{X: src.Dot(rt), Y: src.Dot(rb), Z: src.Dot(n)}
+
+		// Shade: orthogonalize the tangent against the normal and rebuild the bitangent from W.
+		tg := m.Tangents[i]
+		tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
+		tan = tan.Sub(n.Scale(n.Dot(tan))).Norm()
+		bit := n.Cross(tan).Scale(tg.W)
+		got := tan.Scale(texel.X).Add(bit.Scale(texel.Y)).Add(n.Scale(texel.Z)).Norm()
+		if got.Sub(src).Len() > 1e-3 {
+			t.Fatalf("vertex %d decodes the baked normal %v as %v", i, src, got)
+		}
+	}
+}
+
+func TestGenerateMikkTSpaceTangentsWeldsUnindexedMesh(t *testing.T) {
+	indexed := makeUVSphere(8, 6, 1)
+	if err := indexed.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	var flat render3d.Mesh
+	for _, i := range indexed.Indices {
+		flat.Positions = append(flat.Positions, indexed.Positions[i])
+		flat.Normals = append(flat.Normals, indexed.Normals[i])
+		flat.UVs = append(flat.UVs, indexed.UVs[i])
+	}
+	if err := flat.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	for c, i := range indexed.Indices {
+		if flat.Tangents[c] != indexed.Tangents[i] {
+			t.Fatalf("corner %d: unindexed tangent %v, indexed %v", c, flat.Tangents[c], indexed.Tangents[i])
+		}
+	}
+}
+
+func TestGenerateMikkTSpaceTangentsFallbacks(t *testing.T) {
+	// Vertex 3 is used by no triangle and the triangle's UVs are degenerate: every vertex gets a unit tangent orthogonal to its normal with W = +1.
+	m := render3d.Mesh{
+		Positions: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}, {X: 5, Y: 5, Z: 5}},
+		UVs:       make([]math3d.Vec2, 4),
+		Indices:   []uint32{0, 1, 2},
+	}
+	if err := m.GenerateMikkTSpaceTangents(); err != nil {
+		t.Fatal(err)
+	}
+	for i, tg := range m.Tangents {
+		tan := math3d.Vec3{X: tg.X, Y: tg.Y, Z: tg.Z}
+		if d := tan.Dot(m.Normals[i]); math.Abs(float64(d)) > 1e-5 || math.Abs(float64(tan.Len()-1)) > 1e-5 || tg.W != 1 {
+			t.Errorf("fallback tangent %d = %v, want a unit vector orthogonal to %v with W = 1", i, tg, m.Normals[i])
+		}
+	}
+	noUV := render3d.Mesh{Positions: m.Positions[:3]}
+	if err := noUV.GenerateMikkTSpaceTangents(); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("mesh without UVs: error %v, want ErrInvalidMesh", err)
+	}
+	var nilMesh *render3d.Mesh
+	if err := nilMesh.GenerateMikkTSpaceTangents(); !errors.Is(err, render3d.ErrInvalidMesh) {
+		t.Fatalf("nil mesh: error %v, want ErrInvalidMesh", err)
+	}
+}
