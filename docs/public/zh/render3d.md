@@ -1674,7 +1674,7 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 
 `fluid3d.LiquidDomain` 以 FLIP 方法模拟倾倒、飞溅与灌满容器的液体：粒子携带液体及其速度，每一步先把粒子传到 MAC 网格，在网格上施加重力与隐式黏度，以 MIC(0) 预条件共轭梯度求解带自由液面的压力（空气中压力为零，固体面上无流量），再把网格速度的变化传回粒子，并按 `PICBlend` 混入网格速度。压力求解还会让粒子比初始播撒更密的格子膨胀，让远离液面的稀疏格子收缩，使液体保持体积。坐标是以米为单位的域局部坐标，域范围为 `[-Size/2, Size/2]`，六面域壁始终是固体。
 
-- **障碍物**：`LiquidConfig.Obstacles` 接受有符号距离（`ObstacleBox`、`ObstacleSphere`、`ObstacleFunc`）或封闭三角网格（`NewObstacleMesh`，以环绕数判定内外，因此变换到域空间的场景碰撞体可直接使用）。`NewLiquidDomain` 只在网格节点上采样一次，所以障碍物按网格分辨率解析，网格障碍物的开销随三角形数乘以节点数增长。粒子每次移动后都会沿距离场梯度被推出，推不出来的粒子保留上一位置，因此没有粒子会停在障碍物内部。
+- **障碍物**：`LiquidConfig.Obstacles` 接受有符号距离（`ObstacleBox`、`ObstacleSphere`、`ObstacleFunc`）或封闭三角网格（`NewObstacleMesh`，以环绕数判定内外，因此变换到域空间的场景碰撞体可直接使用）。`NewLiquidDomain` 只在网格节点上采样一次，所以障碍物按网格分辨率解析，网格障碍物的开销随三角形数乘以节点数增长；穿过某个单元却不覆盖该单元任何节点的障碍物会被拒绝，要可靠地挡住液体，壁厚应至少为两个单元。粒子每次移动后都会沿采样距离场的梯度被推出，推不出来的粒子保留上一位置，因此没有粒子会停在采样得到的障碍物内部。
 - **发射源**：`Fill` 在球体或盒体内每个格子播撒 `ParticlesPerAxis`³ 个带抖动的粒子；同一个 `LiquidSource` 传给 `Step` 时是入流，会把覆盖的格子补满，并以其速度驱动其中的液体。粒子从不删除，达到 `MaxParticles` 后发射源停止发射。
 - **液面**：`SurfaceSDF` 由粒子在格子中心写出有符号距离（Zhu 与 Bridson 的粒子平均液面），用于绘制或烘焙网格，`SurfaceVolume` 计算其包围的体积。单元测试中，封闭盒内的溃坝保留全部粒子，2 秒内液面体积与初始值相差不超过 5%。
 - **确定性**：求解器在单个 goroutine 上运行，抖动由 `Seed` 生成，因此同一 `GOARCH` 上相同输入得到逐位相同的粒子（`Hash`），与 `GOMAXPROCS` 无关。`Snapshot` 与 `Restore` 保存粒子检查点以便跳转。粒子一个子步内会越过多于一个格子时，该子步继续细分，最多 8 次。
