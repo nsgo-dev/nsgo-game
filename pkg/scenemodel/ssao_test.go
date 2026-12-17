@@ -11,6 +11,7 @@ import (
 
 	"github.com/nsgo-dev/game/pkg/gametest"
 	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -418,6 +419,85 @@ func TestSSAOSkippedWithoutRecordDepthPrepass(t *testing.T) {
 	if !bytes.Equal(frame2.Pix, gotPlain.Pix) {
 		d, x, y := maxChannelDiff(frame2, gotPlain)
 		t.Fatalf("frame 2 without RecordDepthPrepass retained stale SSAO: diff %d at (%d, %d)", d, x, y)
+	}
+}
+
+// TestSSAODepthPrepassCountsInRenderStats verifies that RecordDepthPrepass adds one draw per opaque draw to the frame's RenderStats totals and its DepthPrepass fields, and that ImageRenderer.LastStats reports them (#4027).
+func TestSSAODepthPrepassCountsInRenderStats(t *testing.T) {
+	const w, h = 48, 32
+	built, err := scenemodel.Build(parseSSAOCornerDoc(t, true), scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	cam, _ := built.ActiveCamera(float32(w) / float32(h))
+	sr := gpu.NewSoftwareRendererWithConfig(w, h, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 1)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+		ColorFormat: gpu.FormatRGBA8Unorm,
+		DepthFormat: gpu.FormatDepth24Plus,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer r.Close()
+	r.SetViewport(float32(w), float32(h))
+
+	frame := func(doPrepass bool) render3d.RenderStats {
+		t.Helper()
+		prepared, err := r.PrepareScene(cam)
+		if err != nil {
+			t.Fatalf("PrepareScene: %v", err)
+		}
+		enc := sr.Device().BeginEncoder()
+		if doPrepass {
+			if err := r.RecordDepthPrepass(enc); err != nil {
+				t.Fatalf("RecordDepthPrepass: %v", err)
+			}
+		}
+		sr.Device().Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software GPU error: %v", err)
+		}
+		got := r.Plan().Stats
+		if !doPrepass && got.TotalDrawCalls != prepared.TotalDrawCalls {
+			t.Fatalf("Plan stats without a prepass = %d draws, PrepareScene returned %d", got.TotalDrawCalls, prepared.TotalDrawCalls)
+		}
+		return got
+	}
+
+	without := frame(false)
+	with := frame(true)
+	opaque := len(r.Plan().Opaque)
+	if opaque != 3 {
+		t.Fatalf("opaque draws = %d, want the floor, wall and crate", opaque)
+	}
+	if without.DepthPrepassDraws != 0 {
+		t.Errorf("DepthPrepassDraws without a prepass = %d, want 0", without.DepthPrepassDraws)
+	}
+	if got := with.TotalDrawCalls - without.TotalDrawCalls; got != opaque {
+		t.Errorf("prepass added %d draw calls, want %d (one per opaque draw)", got, opaque)
+	}
+	if with.DepthPrepassDraws != opaque {
+		t.Errorf("DepthPrepassDraws = %d, want %d", with.DepthPrepassDraws, opaque)
+	}
+	if with.DepthPrepassTriangles == 0 || with.Triangles-without.Triangles != with.DepthPrepassTriangles {
+		t.Errorf("triangles = %d with, %d without, DepthPrepassTriangles = %d, want the difference and nonzero", with.Triangles, without.Triangles, with.DepthPrepassTriangles)
+	}
+	if with.DepthPrepassVertices == 0 || with.Vertices-without.Vertices != with.DepthPrepassVertices {
+		t.Errorf("vertices = %d with, %d without, DepthPrepassVertices = %d, want the difference and nonzero", with.Vertices, without.Vertices, with.DepthPrepassVertices)
+	}
+
+	ir, err := scenemodel.NewImageRenderer(built, scenemodel.RenderImageOptions{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("NewImageRenderer: %v", err)
+	}
+	defer ir.Close()
+	if _, err := ir.RenderSceneCamera(); err != nil {
+		t.Fatalf("RenderSceneCamera: %v", err)
+	}
+	if got := ir.LastStats().DepthPrepassDraws; got != opaque {
+		t.Errorf("ImageRenderer.LastStats().DepthPrepassDraws = %d, want %d", got, opaque)
 	}
 }
 

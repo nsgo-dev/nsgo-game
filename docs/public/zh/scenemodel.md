@@ -435,7 +435,7 @@ if err := r.RecordDepthPrepass(enc); err != nil {
 // 开始主渲染通道并调用 DrawSky / Draw
 ```
 
-`RecordDepthPrepass` 将不透明几何体以纯深度方式绘制到渲染器持有的单采样 `gpu.FormatDepth32Float` 纹理（尺寸由 `SetViewport` 决定），并在网格、地形、毛发与植被上遵循 alpha 遮罩裁剪、alpha-hash 抖动、可见性溶解、面剔除、镜像绕序与深度写入状态，运行 `render3d.SSAOPass.ComputeAO`，再将模糊后的 AO 纹理绑定到主渲染通道。当场景未设置 `environment.ssao`、已关闭、处于 `ShadingUnlit` 或辅助 AOV 模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`），或调用方在该帧未调用 `RecordDepthPrepass` 时，渲染器会绑定 1×1 白色回退 AO 纹理，使渲染结果与未开启 SSAO 时逐字节一致。
+`RecordDepthPrepass` 将不透明几何体以纯深度方式绘制到渲染器持有的单采样 `gpu.FormatDepth32Float` 纹理（尺寸由 `SetViewport` 决定），并在网格、地形、毛发与植被上遵循 alpha 遮罩裁剪、alpha-hash 抖动、可见性溶解、面剔除、镜像绕序与深度写入状态，运行 `render3d.SSAOPass.ComputeAO`，再将模糊后的 AO 纹理绑定到主渲染通道。当场景未设置 `environment.ssao`、已关闭、处于 `ShadingUnlit` 或辅助 AOV 模式（`ShadingDepth`、`ShadingNormal`、`ShadingObjectID`），或调用方在该帧未调用 `RecordDepthPrepass` 时，渲染器会绑定 1×1 白色回退 AO 纹理，使渲染结果与未开启 SSAO 时逐字节一致。预通道的绘制会计入该帧 `RenderStats` 的总数以及 `DepthPrepassDraws`、`DepthPrepassTriangles` 与 `DepthPrepassVertices`，由 `Plan().Stats` 与 `ImageRenderer.LastStats` 报告；`PrepareScene` 返回的统计不含预通道。
 
 ### 景深
 

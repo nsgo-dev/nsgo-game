@@ -25,6 +25,10 @@ type RenderStats struct {
 	GPUParticles int
 	// Strands counts the static fur or hair strands drawn.
 	Strands int
+	// DepthPrepassDraws, DepthPrepassTriangles and DepthPrepassVertices are the share of TotalDrawCalls, Triangles and Vertices that an SSAO depth prepass re-submits, so a caller can tell the main pass from the prepass.
+	DepthPrepassDraws     int
+	DepthPrepassTriangles uint64
+	DepthPrepassVertices  uint64
 }
 
 // Add combines s and other, useful when aggregating multiple render passes
@@ -58,6 +62,10 @@ func (s RenderStats) Add(other RenderStats) RenderStats {
 		Particles:    s.Particles + other.Particles,
 		GPUParticles: s.GPUParticles + other.GPUParticles,
 		Strands:      s.Strands + other.Strands,
+
+		DepthPrepassDraws:     s.DepthPrepassDraws + other.DepthPrepassDraws,
+		DepthPrepassTriangles: s.DepthPrepassTriangles + other.DepthPrepassTriangles,
+		DepthPrepassVertices:  s.DepthPrepassVertices + other.DepthPrepassVertices,
 	}
 }
 
@@ -83,6 +91,9 @@ func (s RenderStats) Summary() string {
 	}
 	if s.Strands > 0 {
 		base = fmt.Sprintf("%s strands=%d", base, s.Strands)
+	}
+	if s.DepthPrepassDraws > 0 {
+		base = fmt.Sprintf("%s prepass=%d (tris=%d)", base, s.DepthPrepassDraws, s.DepthPrepassTriangles)
 	}
 	if s.GPUMs > 0 || len(s.Passes) > 0 {
 		return fmt.Sprintf("%s gpu=%.2fms", base, s.GPUMs)

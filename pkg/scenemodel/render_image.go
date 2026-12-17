@@ -171,7 +171,7 @@ func (ir *ImageRenderer) clearColor() core.Color {
 	return ir.r.ClearColor(core.RGB(0x000000))
 }
 
-// LastStats returns the render3d.RenderStats of the frame the last Render, RenderSceneCamera, RenderLinear or RenderSceneCameraLinear call prepared, as Renderer.PrepareScene returns them for its camera (with Region applied): culled and visible items, draw calls, triangles and vertices. It is zero before the first frame.
+// LastStats returns the render3d.RenderStats of the frame the last Render, RenderSceneCamera, RenderLinear or RenderSceneCameraLinear call prepared, as Renderer.PrepareScene returns them for its camera (with Region applied) plus the draws of the SSAO depth prepass: culled and visible items, draw calls, triangles and vertices. It is zero before the first frame.
 func (ir *ImageRenderer) LastStats() render3d.RenderStats {
 	if ir == nil || ir.stats == nil {
 		return render3d.RenderStats{}
@@ -381,6 +381,8 @@ func (ir *ImageRenderer) draw(cam *scene3d.Camera, dof render3d.DepthOfFieldConf
 	if err != nil {
 		return nil, nil, err
 	}
+	// The SSAO depth prepass adds its draws to the plan's stats after PrepareScene returned them.
+	*ir.stats = ir.r.Plan().Stats
 	dev.Submit(enc.Finish())
 	if linear {
 		lin, err := ir.readLinear(hdrColor)

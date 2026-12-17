@@ -127,6 +127,21 @@ func TestRenderStatsAddKeepsResidentMemory(t *testing.T) {
 	}
 }
 
+func TestRenderStatsDepthPrepassAddAndSummary(t *testing.T) {
+	main := render3d.RenderStats{TotalDrawCalls: 3, Triangles: 36, Vertices: 24}
+	prepass := render3d.RenderStats{TotalDrawCalls: 2, Triangles: 24, Vertices: 16, DepthPrepassDraws: 2, DepthPrepassTriangles: 24, DepthPrepassVertices: 16}
+	sum := main.Add(prepass)
+	if sum.DepthPrepassDraws != 2 || sum.DepthPrepassTriangles != 24 || sum.DepthPrepassVertices != 16 {
+		t.Errorf("depth prepass = %d draws, %d tris, %d verts, want 2/24/16", sum.DepthPrepassDraws, sum.DepthPrepassTriangles, sum.DepthPrepassVertices)
+	}
+	if got := sum.Summary(); !strings.Contains(got, "draws=5 ") || !strings.Contains(got, " prepass=2 (tris=24)") {
+		t.Errorf("Summary = %q, want draws=5 and prepass=2 (tris=24)", got)
+	}
+	if got := main.Summary(); strings.Contains(got, "prepass") {
+		t.Errorf("Summary without a prepass = %q, want no prepass field", got)
+	}
+}
+
 func TestProjectScreenRatioBehindCenterIsFinestLOD(t *testing.T) {
 	// A giant object whose center is at or behind the camera must not read as
 	// zero and pick the coarsest LOD; the frustum culls wholly behind geometry.
