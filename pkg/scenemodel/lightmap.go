@@ -436,5 +436,6 @@ func expandMeshWithCornerUV2(m render3d.Mesh, cornerUV2 []math3d.Vec2) (render3d
 			out.LinearColors[i] = m.LinearColors[vi]
 		}
 	}
+	out.Custom = gatherCustom(m.Custom, idx)
 	return out, nil
 }

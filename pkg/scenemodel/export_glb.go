@@ -57,7 +57,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "custom_attribute", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -67,7 +67,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written unless opts.LODs is set.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written unless opts.LODs is set.
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
@@ -111,6 +111,7 @@ type exportGLTFBufferView struct {
 	Buffer     int `json:"buffer"`
 	ByteOffset int `json:"byteOffset"`
 	ByteLength int `json:"byteLength"`
+	ByteStride int `json:"byteStride,omitempty"`
 	Target     int `json:"target,omitempty"`
 }
 
@@ -118,6 +119,7 @@ type exportGLTFAccessor struct {
 	// BufferView is -1 for an accessor without one, whose elements are zero but for those Sparse lists.
 	BufferView    int                       `json:"bufferView"`
 	ComponentType int                       `json:"componentType"`
+	Normalized    bool                      `json:"normalized,omitempty"`
 	Count         int                       `json:"count"`
 	Type          string                    `json:"type"`
 	Min           []float32                 `json:"min,omitempty"`
@@ -343,6 +345,9 @@ type exportGeomKey struct {
 	skinHash  [32]byte
 	// morphHash tells apart parts that share a MeshID but carry different morph targets, as code-built parts given targets by Drawable.SetMorphTargets can.
 	morphHash [32]byte
+	// customHash tells apart parts that share a MeshID but carry different render3d.Mesh.Custom attributes, as instances given their own values in code can.
+	hasCustom  bool
+	customHash [32]byte
 }
 
 type pendingNodeSkin struct {
@@ -1558,6 +1563,18 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 			return -1, nil
 		}
 		morph = e.lodMorphExportable(d, parts, level)
+		// A generated LOD level (render3d.SimplifyMesh) has no custom attributes.
+		for pi := range d.Parts {
+			p := &d.Parts[pi]
+			if level >= len(p.LODs) {
+				continue
+			}
+			for _, name := range slices.Sorted(maps.Keys(p.Mesh.Custom)) {
+				if _, ok := p.LODs[level].Mesh.Custom[name]; !ok {
+					e.addSkip("custom_attribute", d.Object, fmt.Sprintf("part %d LOD level %d has no %s, which level 0 carries", pi, level, name))
+				}
+			}
+		}
 		sig.WriteString("lod")
 		sig.WriteString(strconv.Itoa(level))
 		sig.WriteByte('|')
@@ -1601,6 +1618,10 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		if geomKey.hasColor0 {
 			sig.WriteByte(':')
 			sig.WriteString(hex.EncodeToString(geomKey.colorHash[:]))
+		}
+		if geomKey.hasCustom {
+			sig.WriteString(":c")
+			sig.WriteString(hex.EncodeToString(geomKey.customHash[:]))
 		}
 		if geomKey.hasSkin {
 			sig.WriteString(":s")
@@ -1699,6 +1720,10 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 	}
 	if key.hasColor0 {
 		key.colorHash = hashVec4Slice(colors)
+	}
+	if len(m.Custom) > 0 {
+		key.hasCustom = true
+		key.customHash = hashCustom(m.Custom)
 	}
 	if skin != nil && p.Skin != nil {
 		skinJoints, skinWeights = preparePartSkinData(p.Skin)
@@ -1836,6 +1861,8 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			Type:          string(gltf.AccessorVec4),
 		})
 	}
+
+	e.exportCustomAttributes(&m, attrs)
 
 	if key.hasSkin {
 		var jointBuf []byte
@@ -2816,6 +2843,11 @@ func (e *glbExporter) align4() {
 }
 
 func (e *glbExporter) addBufferView(data []byte, target int) int {
+	return e.addStridedBufferView(data, target, 0)
+}
+
+// addStridedBufferView is addBufferView with an explicit byteStride, left out of the JSON when it is 0.
+func (e *glbExporter) addStridedBufferView(data []byte, target, stride int) int {
 	e.align4()
 	off := e.bin.Len()
 	e.bin.Write(data)
@@ -2824,6 +2856,7 @@ func (e *glbExporter) addBufferView(data []byte, target int) int {
 		Buffer:     0,
 		ByteOffset: off,
 		ByteLength: len(data),
+		ByteStride: stride,
 		Target:     target,
 	})
 	return idx

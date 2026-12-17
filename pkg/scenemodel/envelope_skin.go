@@ -386,7 +386,18 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		uvs := slices.Clone(src.UVs)
 		uv2s := slices.Clone(src.UV2s)
 		vcols := slices.Clone(part.VertexColors)
+		custom := cloneCustom(src.Custom)
 		if partFlipWinding[pi] && len(src.Indices) == 0 {
+			if len(custom) > 0 {
+				corners := make([]uint32, len(worldPosParts[pi]))
+				for k := range corners {
+					corners[k] = uint32(k)
+				}
+				for k := 0; k+2 < len(corners); k += 3 {
+					corners[k+1], corners[k+2] = corners[k+2], corners[k+1]
+				}
+				custom = gatherCustom(src.Custom, corners)
+			}
 			if len(uvs) == len(worldPosParts[pi]) {
 				for k := 0; k+2 < len(uvs); k += 3 {
 					uvs[k+1], uvs[k+2] = uvs[k+2], uvs[k+1]
@@ -426,6 +437,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 			LinearColors: vcols,
 			UV2s:         uv2s,
 			Indices:      indicesParts[pi],
+			Custom:       custom,
 		}
 		if len(bakedMesh.Positions) > 0 {
 			var err error

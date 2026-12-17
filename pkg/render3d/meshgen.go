@@ -95,6 +95,10 @@ func (m *Mesh) generateFlatNormals() {
 	if len(m.UV2s) == len(m.Positions) {
 		outUV2 = make([]math3d.Vec2, 0, cornerCount)
 	}
+	var src []uint32
+	if len(m.Custom) > 0 {
+		src = make([]uint32, 0, cornerCount)
+	}
 	m.eachTriangle(func(a, b, c uint32) {
 		_, unit, ok := faceNormal64(m.Positions[a], m.Positions[b], m.Positions[c])
 		n := math3d.Vec3{Y: 1}
@@ -119,8 +123,14 @@ func (m *Mesh) generateFlatNormals() {
 			if outUV2 != nil {
 				outUV2 = append(outUV2, m.UV2s[idx])
 			}
+			if src != nil {
+				src = append(src, idx)
+			}
 		}
 	})
+	if src != nil {
+		m.Custom = gatherCustom(m.Custom, len(m.Positions), src)
+	}
 	m.Positions = outPos
 	m.Normals = outNrm
 	m.UVs = outUV
@@ -222,6 +232,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	hasLinearColors := len(m.LinearColors) == len(m.Positions)
 	hasTangents := len(m.Tangents) == len(m.Positions)
 	hasUV2 := len(m.UV2s) == len(m.Positions)
+	customKeys := customVertexKeys(m.Custom, len(m.Positions))
 
 	type vertKey struct {
 		px, py, pz         uint32
@@ -231,6 +242,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		lcr, lcg, lcb, lca uint32
 		tx, ty, tz, tw     uint32
 		u2, v2             uint32
+		custom             uint32
 	}
 
 	outPos := make([]math3d.Vec3, 0, len(m.Positions))
@@ -254,6 +266,10 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	var outUV2 []math3d.Vec2
 	if hasUV2 {
 		outUV2 = make([]math3d.Vec2, 0, len(m.Positions))
+	}
+	var src []uint32
+	if customKeys != nil {
+		src = make([]uint32, 0, len(m.Positions))
 	}
 	outIndices := make([]uint32, 0, len(tris)*3)
 	vertMap := make(map[vertKey]uint32, len(m.Positions))
@@ -336,6 +352,9 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 				key.u2 = math.Float32bits(uv2.X)
 				key.v2 = math.Float32bits(uv2.Y)
 			}
+			if customKeys != nil {
+				key.custom = customKeys[origV]
+			}
 
 			id, ok := vertMap[key]
 			if !ok {
@@ -358,11 +377,15 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 				if hasUV2 {
 					outUV2 = append(outUV2, uv2)
 				}
+				if src != nil {
+					src = append(src, origV)
+				}
 			}
 			outIndices = append(outIndices, id)
 		}
 	}
 
+	m.Custom = gatherCustom(m.Custom, len(m.Positions), src)
 	m.Positions = outPos
 	m.Normals = outNrm
 	m.UVs = outUV

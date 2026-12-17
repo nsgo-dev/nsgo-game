@@ -4,7 +4,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/nsgo-dev/game/pkg/math3d"
@@ -52,9 +55,11 @@ type Mesh struct {
 	LinearColors []math3d.Vec4
 	Tangents     []math3d.Vec4
 	UV2s         []math3d.Vec2
+	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and [SplitMeshSpatialXZ] carry them to the vertices they make, while [Mesh.Subdivide], [SimplifyMesh] and the other operations that build new vertices drop them.
+	Custom map[string]VertexAttribute
 }
 
-// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents and UV2s that are each empty or match the position count, finite attribute values, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
+// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents and UV2s that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
 func (m Mesh) Validate() error {
 	n := len(m.Positions)
 	if n == 0 {
@@ -109,6 +114,15 @@ func (m Mesh) Validate() error {
 	for i, uv := range m.UV2s {
 		if !finite(uv.X) || !finite(uv.Y) {
 			return fmt.Errorf("%w: UV2 %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Custom)) {
+		a := m.Custom[name]
+		if !strings.HasPrefix(name, "_") {
+			return fmt.Errorf("%w: custom attribute %q does not start with an underscore", ErrInvalidMesh, name)
+		}
+		if err := a.Validate(n); err != nil {
+			return fmt.Errorf("custom attribute %q: %w", name, err)
 		}
 	}
 	if len(m.Indices) == 0 {
