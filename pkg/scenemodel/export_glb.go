@@ -42,7 +42,21 @@ type ExportOptions struct {
 	LODs bool
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
 	Meshopt *gltf.MeshoptOptions
+	// WeightFormat picks the component type of skinned meshes' WEIGHTS_0 accessors. The default, WeightFloat, writes FLOAT; WeightUnsignedByte and WeightUnsignedShort write normalized integers, a quarter or half the size, as mobile and web targets often ship them.
+	WeightFormat WeightFormat
 }
+
+// WeightFormat is the component type [ExportGLB] writes WEIGHTS_0 with.
+type WeightFormat int
+
+const (
+	// WeightFloat writes FLOAT weights.
+	WeightFloat WeightFormat = iota
+	// WeightUnsignedByte writes normalized UNSIGNED_BYTE weights whose four components sum to exactly 255 on every vertex.
+	WeightUnsignedByte
+	// WeightUnsignedShort writes normalized UNSIGNED_SHORT weights whose four components sum to exactly 65535 on every vertex.
+	WeightUnsignedShort
+)
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
 type ExportReport struct {
@@ -469,6 +483,11 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 func (e *glbExporter) build() error {
 	if e.opts.Flatten && len(e.opts.Animations) > 0 {
 		return errors.New("scenemodel: ExportOptions.Animations cannot be combined with Flatten, because animation channels hold local transforms")
+	}
+	switch e.opts.WeightFormat {
+	case WeightFloat, WeightUnsignedByte, WeightUnsignedShort:
+	default:
+		return fmt.Errorf("scenemodel: unknown ExportOptions.WeightFormat %d", e.opts.WeightFormat)
 	}
 	roots, err := e.prepareRequiredNodes(e.orderedExportRoots())
 	if err != nil {
@@ -1910,19 +1929,43 @@ func (e *glbExporter) exportPartGeometry(p *Part, skin *Skin, morph bool) (expor
 			Type:          string(gltf.AccessorVec4),
 		})
 
-		weightBuf := make([]byte, n*16)
-		for i, w := range skinWeights {
-			binary.LittleEndian.PutUint32(weightBuf[i*16+0:], math.Float32bits(w.X))
-			binary.LittleEndian.PutUint32(weightBuf[i*16+4:], math.Float32bits(w.Y))
-			binary.LittleEndian.PutUint32(weightBuf[i*16+8:], math.Float32bits(w.Z))
-			binary.LittleEndian.PutUint32(weightBuf[i*16+12:], math.Float32bits(w.W))
+		var weightBuf []byte
+		weightCompType := int(gltf.ComponentFloat)
+		switch e.opts.WeightFormat {
+		case WeightUnsignedByte:
+			weightCompType = int(gltf.ComponentUnsignedByte)
+			weightBuf = make([]byte, n*4)
+			for i, w := range skinWeights {
+				q := quantizeSkinWeights(w, math.MaxUint8)
+				for k := range 4 {
+					weightBuf[i*4+k] = byte(q[k])
+				}
+			}
+		case WeightUnsignedShort:
+			weightCompType = int(gltf.ComponentUnsignedShort)
+			weightBuf = make([]byte, n*8)
+			for i, w := range skinWeights {
+				q := quantizeSkinWeights(w, math.MaxUint16)
+				for k := range 4 {
+					binary.LittleEndian.PutUint16(weightBuf[i*8+k*2:], uint16(q[k]))
+				}
+			}
+		default:
+			weightBuf = make([]byte, n*16)
+			for i, w := range skinWeights {
+				binary.LittleEndian.PutUint32(weightBuf[i*16+0:], math.Float32bits(w.X))
+				binary.LittleEndian.PutUint32(weightBuf[i*16+4:], math.Float32bits(w.Y))
+				binary.LittleEndian.PutUint32(weightBuf[i*16+8:], math.Float32bits(w.Z))
+				binary.LittleEndian.PutUint32(weightBuf[i*16+12:], math.Float32bits(w.W))
+			}
 		}
 		weightBV := e.addBufferView(weightBuf, 34962)
 		attrs["WEIGHTS_0"] = e.addAccessor(exportGLTFAccessor{
 			BufferView:    weightBV,
-			ComponentType: int(gltf.ComponentFloat),
+			ComponentType: weightCompType,
 			Count:         n,
 			Type:          string(gltf.AccessorVec4),
+			Normalized:    weightCompType != int(gltf.ComponentFloat),
 		})
 	}
 
@@ -2119,6 +2162,43 @@ func preparePartSkinData(ps *PartSkin) ([][4]uint16, []math3d.Vec4) {
 		weights[i] = w
 	}
 	return joints, weights
+}
+
+// quantizeSkinWeights scales w to integers that sum to exactly total by the largest-remainder rule: each clamped, renormalized weight is floored and the units left over go to the largest fractional parts, ties to the lower component, so the integers still sum to 1 once normalized. A vertex with no positive finite weight gets total on its first component, as render3d.NormalizeSkinWeights binds it.
+func quantizeSkinWeights(w math3d.Vec4, total uint32) [4]uint32 {
+	ws := [4]float64{float64(w.X), float64(w.Y), float64(w.Z), float64(w.W)}
+	var sum float64
+	for k, v := range ws {
+		if !(v > 0) || math.IsInf(v, 1) {
+			ws[k] = 0
+		}
+		sum += ws[k]
+	}
+	var q [4]uint32
+	if !(sum > 0) {
+		q[0] = total
+		return q
+	}
+	var frac [4]float64
+	left := total
+	for k, v := range ws {
+		scaled := v / sum * float64(total)
+		f := min(math.Floor(scaled), float64(left))
+		q[k] = uint32(f)
+		frac[k] = scaled - f
+		left -= q[k]
+	}
+	for ; left > 0; left-- {
+		best := 0
+		for k := 1; k < 4; k++ {
+			if frac[k] > frac[best] {
+				best = k
+			}
+		}
+		q[best]++
+		frac[best] = -1
+	}
+	return q
 }
 
 func hashPartSkin(joints [][4]uint16, weights []math3d.Vec4) [32]byte {
