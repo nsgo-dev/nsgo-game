@@ -996,6 +996,10 @@ type PerfRender3DStats struct {
 	Passes           []PerfPassTime `json:"passes,omitempty"`
 	Particles        int            `json:"particles,omitempty"`
 	GPUParticles     int            `json:"gpu_particles,omitempty"`
+	// DepthPrepassDraws, DepthPrepassTriangles and DepthPrepassVertices are the share of the totals that an SSAO depth prepass re-submits.
+	DepthPrepassDraws     int    `json:"depth_prepass_draws,omitempty"`
+	DepthPrepassTriangles uint64 `json:"depth_prepass_triangles,omitempty"`
+	DepthPrepassVertices  uint64 `json:"depth_prepass_vertices,omitempty"`
 }
 
 // PerfMemoryGroup summarizes tracked asset memory for one gamedebug.MemoryTracker group.

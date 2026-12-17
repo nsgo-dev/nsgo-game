@@ -273,6 +273,13 @@ func (e *Editor) RenderStats3D() render3d.RenderStats {
 		stats.BufferBytes = e.vp3d.gpuStats.BufferBytes
 		stats.GPUMs = e.vp3d.gpuStats.GPUMs
 		stats.Passes = slices.Clone(e.vp3d.gpuStats.Passes)
+		// The CPU plan has no SSAO depth prepass, so the GPU renderer's prepass draws are added to its totals.
+		stats.TotalDrawCalls += e.vp3d.gpuStats.DepthPrepassDraws
+		stats.Triangles += e.vp3d.gpuStats.DepthPrepassTriangles
+		stats.Vertices += e.vp3d.gpuStats.DepthPrepassVertices
+		stats.DepthPrepassDraws = e.vp3d.gpuStats.DepthPrepassDraws
+		stats.DepthPrepassTriangles = e.vp3d.gpuStats.DepthPrepassTriangles
+		stats.DepthPrepassVertices = e.vp3d.gpuStats.DepthPrepassVertices
 	}
 	return stats
 }

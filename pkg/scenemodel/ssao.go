@@ -279,7 +279,7 @@ func ssaoDepthViewportDimension(v float32) uint32 {
 
 // RecordDepthPrepass draws opaque geometry depth-only into a renderer-owned single-sampled FormatDepth32Float texture sized by SetViewport, honoring alpha-mask cutouts, alpha-hash dithering, visibility dissolve dithering, face culling, mirrored winding, and depth-write state, evaluates render3d.SSAOPass.ComputeAO against the prepared camera's projection, and binds the resulting ambient occlusion texture for the main pass so lit fragments darken ambient light and probe/sky IBL without occluding direct lights.
 //
-// Call it after Prepare / PrepareScene (and typically after RecordShadows) and before BeginRenderPass for the main scene pass. It is a no-op when environment.ssao is absent, disabled (for example via Environment.ForQuality on Low), has zero intensity, or when the renderer is not in ShadingLit (skipping ShadingUnlit and auxiliary AOV passes); in those cases, or whenever RecordDepthPrepass is skipped for a frame, the renderer binds a 1x1 white AO texture so shading is unchanged.
+// Call it after Prepare / PrepareScene (and typically after RecordShadows) and before BeginRenderPass for the main scene pass. Its draws count toward the frame's render3d.RenderStats totals and its DepthPrepass fields, which Plan().Stats reports once it returns; the stats PrepareScene returned are from before it. It is a no-op when environment.ssao is absent, disabled (for example via Environment.ForQuality on Low), has zero intensity, or when the renderer is not in ShadingLit (skipping ShadingUnlit and auxiliary AOV passes); in those cases, or whenever RecordDepthPrepass is skipped for a frame, the renderer binds a 1x1 white AO texture so shading is unchanged.
 func (r *Renderer) RecordDepthPrepass(target render3d.ShadowPassTarget) error {
 	if r == nil || target == nil || r.cam == nil || r.closed {
 		return nil
@@ -661,10 +661,23 @@ func (r *Renderer) drawOpaqueDepth(pass *gpu.RenderPass) {
 		}
 		if colored {
 			mesh.colored.Draw(pass)
+			r.countDepthPrepass(uint64(mesh.colored.Triangles()), uint64(mesh.colored.VertexCount()))
 		} else {
 			mesh.gpu.Draw(pass)
+			r.countDepthPrepass(uint64(mesh.gpu.Triangles()), uint64(mesh.gpu.VertexCount()))
 		}
 	}
+}
+
+// countDepthPrepass adds one depth prepass draw of tris triangles and verts vertices to the frame's statistics, both to the totals and to their depth prepass share.
+func (r *Renderer) countDepthPrepass(tris, verts uint64) {
+	s := &r.plan.Stats
+	s.TotalDrawCalls++
+	s.Triangles += tris
+	s.Vertices += verts
+	s.DepthPrepassDraws++
+	s.DepthPrepassTriangles += tris
+	s.DepthPrepassVertices += verts
 }
 
 func (r *Renderer) drawTerrainsDepth(pass *gpu.RenderPass) {
@@ -685,6 +698,7 @@ func (r *Renderer) drawTerrainsDepth(pass *gpu.RenderPass) {
 		pass.SetBindGroup(1, gt.gpuMat.BindGroup())
 		for _, chMesh := range gt.visibleChunks {
 			chMesh.Draw(pass)
+			r.countDepthPrepass(uint64(chMesh.Triangles()), uint64(chMesh.VertexCount()))
 		}
 	}
 }
@@ -705,6 +719,7 @@ func (r *Renderer) drawFursDepth(pass *gpu.RenderPass) {
 			}
 			pass.SetBindGroup(1, gf.draw.group)
 			gf.gpuMesh.Draw(pass)
+			r.countDepthPrepass(uint64(gf.gpuMesh.Triangles()), uint64(gf.gpuMesh.VertexCount()))
 		}
 	}
 }
@@ -760,6 +775,7 @@ func (r *Renderer) drawOpaqueFoliageDepth(pass *gpu.RenderPass) {
 					pass.SetBindGroup(2, matGroup)
 				}
 				mesh.gpu.DrawInstanced(pass, fp.instBuf, 0, fp.count)
+				r.countDepthPrepass(uint64(mesh.gpu.Triangles())*uint64(fp.count), uint64(mesh.gpu.VertexCount())*uint64(fp.count))
 			}
 		}
 	}
