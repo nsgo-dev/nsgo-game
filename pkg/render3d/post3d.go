@@ -32,8 +32,8 @@ const (
 	postDoFBokehUniformSize       = 16 + postDoFTapCount*16 // 304 bytes
 )
 
-// postDoFLensCap caps a thin-lens blur radius at this multiple of DepthOfFieldConfig.LensBlur, its value at infinity; fs_dof_coc's thin-lens branch divides by it.
-const postDoFLensCap = 2
+// postDoFLensCap caps a thin-lens blur radius at this multiple of DepthOfFieldConfig.LensBlur, its value at infinity. It is 1 so the whole background maps onto CoC 0..1, the range the gather's two tap rings and their smoothstep thresholds are tuned for; a larger cap would leave the outer ring unused behind the focus. fs_dof_coc's thin-lens branch divides by it.
+const postDoFLensCap = 1
 
 // Shared fullscreen triangle vertex stage prepended to every post-processing WGSL module. Z is 0.0 (never 1.0) so fullscreen triangles never clip at the far depth plane.
 const postFullscreenVertexWGSL = `
@@ -367,8 +367,8 @@ fn fs_dof_coc(in: PostVertexOut) -> @location(0) vec4<f32> {
 	}
 	var signed_coc = clamp((lin_d - u.params.x) / max(u.params.y, 0.0001), -1.0, 1.0);
 	if (u.flags.z > 0.5) {
-		// Thin lens: the radius is lens_blur * |d - focus| / d, normalized by the bokeh radius of postDoFLensCap * lens_blur.
-		signed_coc = clamp((lin_d - u.params.x) / (2.0 * max(lin_d, 0.0001)), -1.0, 1.0);
+		// Thin lens: the radius is lens_blur * |d - focus| / d, normalized by the bokeh radius of postDoFLensCap (1) * lens_blur.
+		signed_coc = clamp((lin_d - u.params.x) / max(lin_d, 0.0001), -1.0, 1.0);
 	}
 	let enc_coc = signed_coc * 0.5 + 0.5;
 	return vec4<f32>(scene.rgb, enc_coc);
@@ -2106,7 +2106,7 @@ type DepthOfFieldConfig struct {
 	Orthographic bool
 	// ReversedZ indicates that the depth buffer stores reversed [1, 0] depth (near -> 1, far -> 0).
 	ReversedZ bool
-	// LensBlur, when > 0, replaces the focus ramp with a thin lens: a surface at view depth d blurs by LensBlur * |d - FocusDistance| / d of the target height, so LensBlur is the blur radius of a subject at infinity as a fraction of the frame height. FocusRange and MaxBlurRadius are then unused, and the radius is capped at twice LensBlur (reached at a third of FocusDistance). Must be finite and >= 0. Default: 0.
+	// LensBlur, when > 0, replaces the focus ramp with a thin lens: a surface at view depth d blurs by LensBlur * |d - FocusDistance| / d of the target height, so LensBlur is the blur radius of a subject at infinity as a fraction of the frame height. FocusRange and MaxBlurRadius are then unused, and the radius is capped at LensBlur (reached at half of FocusDistance in front of it). Must be finite and >= 0. Default: 0.
 	LensBlur float32
 }
 
