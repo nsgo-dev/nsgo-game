@@ -1902,6 +1902,14 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 					return fmt.Errorf("gltf: animation %d channel %d pointer output must be SCALAR, VEC2, VEC3 or VEC4, got %s", ai, ci, outAcc.Type)
 				}
 				stride = outAcc.Type.Components()
+				if outAcc.Type == AccessorScalar {
+					// An array property such as a node's or mesh's weights is a SCALAR output holding the whole array per key.
+					denom := len(times) * keyMult
+					if len(values) == 0 || len(values)%denom != 0 {
+						return fmt.Errorf("gltf: animation %d channel %d output length mismatch (%d is not a whole array for each of %d keys)", ai, ci, len(values), denom)
+					}
+					stride = len(values) / denom
+				}
 			case PathWeights:
 				if outAcc.Type != AccessorScalar {
 					return fmt.Errorf("gltf: animation %d channel %d weights output must be SCALAR, got %s", ai, ci, outAcc.Type)

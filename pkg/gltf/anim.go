@@ -90,13 +90,7 @@ func (a *Animation) Sample(t float32) []ChannelSample {
 	return out
 }
 
-// Apply evaluates the animation at time t and writes sampled translation,
-// rotation, scale, and morph target weights directly onto matching nodes in doc,
-// then writes each pointer channel's value with Document.SetPointer, so the
-// properties it knows (material factors and texture transforms, punctual
-// lights, cameras and node transforms) follow the clip and others are left as
-// they are.
-// Call doc.ComputeWorldMatrices afterwards to propagate updated transforms.
+// Apply evaluates the animation at time t and writes sampled translation, rotation, scale, and morph target weights directly onto matching nodes in doc, then writes each pointer channel's value with Document.SetPointer, so the properties it knows (material factors and texture transforms, punctual lights, cameras and node transforms) follow the clip and others are left as they are. Call doc.ComputeWorldMatrices afterwards to propagate updated transforms.
 func (a *Animation) Apply(doc *Document, t float32) {
 	if doc == nil {
 		return

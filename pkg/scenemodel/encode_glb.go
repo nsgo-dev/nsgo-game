@@ -51,7 +51,7 @@ type GLBChannel struct {
 	Weights [][]float32
 }
 
-// GLBPointerChannel is one sampled LINEAR KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes. Values holds the property's components for each of GLBAnimation.Times, key after key: one to four per key.
+// GLBPointerChannel is one sampled LINEAR KHR_animation_pointer track. Pointer is the JSON pointer of the animated property in the exported GLB, such as "/materials/0/emissiveFactor", so its index counts the materials, cameras or nodes ExportGLB writes. Values holds the property's components for each of GLBAnimation.Times, key after key: one to four per key, or any number for a morph weights array such as "/nodes/0/weights", which is written as a SCALAR output.
 type GLBPointerChannel struct {
 	Pointer string
 	Values  []float32

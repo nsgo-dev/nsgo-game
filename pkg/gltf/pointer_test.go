@@ -196,6 +196,39 @@ func TestAnimationPointerNodeRotation(t *testing.T) {
 	}
 }
 
+// TestAnimationPointerNodeWeights checks that a pointer to a node's morph weights loads a SCALAR output holding every weight per key, as KHR_animation_pointer stores array properties, and applies the whole array.
+func TestAnimationPointerNodeWeights(t *testing.T) {
+	tracks := []pointerTrack{{path: "pointer", pointer: "/nodes/0/weights", typ: "SCALAR", values: []float32{0, 1, 1, 0, 0.5, 0.5}}}
+	doc, err := gltf.Load(pointerGLB(t, tracks, nil), nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	p := doc.Animations[0].Pointers[0]
+	if p.Stride != 2 {
+		t.Fatalf("Stride = %d, want 2", p.Stride)
+	}
+	got := p.Sample(0.5)
+	if !approxFloats(got, []float32{0.5, 0.5}) {
+		t.Fatalf("Sample(0.5) = %v, want [0.5 0.5]", got)
+	}
+	doc.Animations[0].Apply(doc, 0.5)
+	if w := doc.Nodes[0].Weights; !approxFloats(w, got) {
+		t.Fatalf("node weights = %v, want %v", w, got)
+	}
+}
+
+// TestSetPointerNullEmissiveStrength checks that a material whose KHR_materials_emissive_strength payload is JSON null takes an animated strength instead of panicking.
+func TestSetPointerNullEmissiveStrength(t *testing.T) {
+	const name = "KHR_materials_emissive_strength"
+	doc := &gltf.Document{Materials: []gltf.Material{{Extensions: map[string]json.RawMessage{name: json.RawMessage("null")}}}}
+	if !doc.SetPointer("/materials/0/extensions/"+name+"/emissiveStrength", []float32{3}) {
+		t.Fatal("SetPointer = false, want true")
+	}
+	if s, err := doc.Materials[0].EmissiveStrength(); err != nil || s != 3 {
+		t.Fatalf("EmissiveStrength = %v, %v; want 3", s, err)
+	}
+}
+
 // TestSetPointerRejects checks that SetPointer refuses properties it does not know, indices out of range and value counts that do not match, leaving the document unchanged.
 func TestSetPointerRejects(t *testing.T) {
 	doc, err := gltf.Load(pointerGLB(t, pointerTestTracks[1:2], nil), nil)
