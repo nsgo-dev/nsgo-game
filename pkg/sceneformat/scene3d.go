@@ -86,6 +86,8 @@ type LightDoc struct {
 	Size [2]float32 `yaml:"size,omitempty"`
 	// Shape is an area light's outline within Size: AreaRect ("rect"), the default when empty, or AreaDisk ("disk"), the inscribed ellipse, whose area is pi * width * height / 4. Refused on other kinds.
 	Shape AreaShape `yaml:"shape,omitempty" schema:"enum=rect|disk"`
+	// Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes and path-traced renders soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp traced shadows. Rasterized shadow maps ignore it (shadow.softness blurs them by a fixed number of texels). Refused on other kinds when non-zero.
+	Angle float32 `yaml:"angle,omitempty" schema:"minimum=0,maximum=180"`
 	// InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.
 	InnerCone float32 `yaml:"innerCone,omitempty" schema:"minimum=0,maximum=90"`
 	// OuterCone is a spot light's outer cone half-angle in degrees, in (0, 90]; nil defaults to 45 for spot lights. On an area light with shadows it is instead the half-angle of the cone its shadow covers (nil defaults to 60), and surfaces outside it are lit unshadowed. Refused on other lights.
@@ -119,6 +121,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Range       float32        `yaml:"range,omitempty"`
 		Size        *[2]float32    `yaml:"size,omitempty,flow"`
 		Shape       AreaShape      `yaml:"shape,omitempty"`
+		Angle       float32        `yaml:"angle,omitempty"`
 		InnerCone   float32        `yaml:"innerCone,omitempty"`
 		OuterCone   *float32       `yaml:"outerCone,omitempty"`
 		Shadows     bool           `yaml:"shadows,omitempty"`
@@ -136,6 +139,7 @@ func (l LightDoc) MarshalYAML() (any, error) {
 		Intensity:   l.Intensity,
 		Range:       l.Range,
 		Shape:       l.Shape,
+		Angle:       l.Angle,
 		InnerCone:   l.InnerCone,
 		OuterCone:   l.OuterCone,
 		Shadows:     l.Shadows,
@@ -1450,6 +1454,12 @@ func validateLight(version int, p []string, where string, l *LightDoc) error {
 		return fieldErr(at(lp, "shape"), "sceneformat: %s %s light cannot set shape", where, l.Kind)
 	case l.Shape != "" && l.Shape != AreaRect && l.Shape != AreaDisk:
 		return fieldErr(at(lp, "shape"), "sceneformat: %s area light shape %q is invalid (want rect or disk)", where, l.Shape)
+	}
+	if !isFinite(l.Angle) || l.Angle < 0 || l.Angle > 180 {
+		return fieldErr(at(lp, "angle"), "sceneformat: %s light angle %v must be finite and in [0, 180]", where, l.Angle)
+	}
+	if l.Kind != LightDirectional && l.Angle != 0 {
+		return fieldErr(at(lp, "angle"), "sceneformat: %s %s light cannot set angle", where, l.Kind)
 	}
 	if !isFinite(l.InnerCone) || l.InnerCone < 0 || l.InnerCone > 90 {
 		return fieldErr(at(lp, "innerCone"), "sceneformat: %s light innerCone %v must be finite and in [0, 90]", where, l.InnerCone)

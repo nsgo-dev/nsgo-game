@@ -144,6 +144,8 @@ type StaticLight struct {
 	Width, Height float32
 	// Shape is an area light's outline within Width by Height: the full rectangle, or the inscribed ellipse the tracer samples exactly (area only).
 	Shape render3d.AreaShape
+	// Angle is a directional light's angular diameter in radians, in [0, pi] (directional only). Above zero the tracer and RenderCamera aim each shadow ray at a direction drawn uniformly inside the cone of that diameter around -Direction, so shadows sharpen at contact and soften with distance from the occluder; 0 traces the single direction. Probes' direct term keeps the cone's axis.
+	Angle float32
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -1122,7 +1124,7 @@ func (rt *rayTracer) evalDirectLights(pos, n, fn math3d.Vec3) (rad math3d.Vec3, 
 	return rad, dirSum, lumSum
 }
 
-// punctualLight returns the unit direction from pos toward a directional, point or spot light, its distance and cone attenuation, and the shadow ray length; it reports false for an area light, a light with no intensity, or a pos the light does not reach.
+// punctualLight returns the unit direction from pos toward a directional, point or spot light, its distance and cone attenuation, and the shadow ray length; it reports false for an area light, a directional light with an Angle (see sampleSunLight), a light with no intensity, or a pos the light does not reach.
 func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten, maxT float32, ok bool) {
 	if l.Intensity <= 0 {
 		return toLight, 0, 0, false
@@ -1130,6 +1132,10 @@ func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten,
 	atten = 1
 	switch l.Kind {
 	case LightDirectional:
+		if l.Angle > 0 {
+			// Sampled per path by sampleAreaLights.
+			return toLight, 0, 0, false
+		}
 		toLight = l.Direction.Scale(-1)
 		if lenL := toLight.Len(); lenL > 1e-8 {
 			toLight = toLight.Scale(1 / lenL)
@@ -1174,12 +1180,33 @@ func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten,
 	return toLight, atten, maxT, true
 }
 
-// sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each light's shape and a shadow ray to it, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and none when the scene has no area light, so renders without one keep their random sequence.
+// sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each light's shape and a shadow ray to it, and that every directional light with an Angle gives it from one direction inside its cone, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and per directional light with an Angle, and none when the scene has neither, so renders without one keep their random sequence.
 //
 // With the point chosen at density 1 / area and the shape's radiance Intensity / area, the estimate is Color * Intensity * cos(surface) * cos(emitter) / d^2 / pi, the inverse-square law of a point light of the same intensity at that point, times the emitter's cosine; like the rasterizer's area light, the smooth Range window is evaluated at the shape's closest point.
 func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (rad, dirSum math3d.Vec3, lumSum float32) {
 	for i := range rt.lights {
 		l := &rt.lights[i]
+		if l.Kind == LightDirectional && l.Angle > 0 {
+			toLight, ok := sampleSunLight(l, rng)
+			if !ok {
+				continue
+			}
+			ndotl := n.Dot(toLight)
+			if ndotl <= 0 {
+				continue
+			}
+			if rt.bvh.Occluded(Ray{Origin: pos.Add(fn.Scale(rayNormalBias)), Dir: toLight}, shadowTMin, float32(math.Inf(1))) {
+				continue
+			}
+			c := l.Color.Scale(l.Intensity * ndotl * invPi)
+			rad = rad.Add(c)
+			if rt.opts.Directional {
+				cl := luminance(c)
+				dirSum = dirSum.Add(toLight.Scale(cl))
+				lumSum += cl
+			}
+			continue
+		}
 		if l.Kind != LightArea {
 			continue
 		}
@@ -1203,6 +1230,27 @@ func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (ra
 		}
 	}
 	return rad, dirSum, lumSum
+}
+
+// sampleSunLight draws two random numbers and returns a unit direction toward directional light l chosen uniformly by solid angle inside the cone of diameter l.Angle around -l.Direction; it reports false when l emits nothing.
+func sampleSunLight(l *StaticLight, rng *texelRNG) (math3d.Vec3, bool) {
+	u1, u2 := rng.float32(), rng.float32()
+	axis := l.Direction.Scale(-1)
+	lenA := axis.Len()
+	if l.Intensity <= 0 || lenA <= 1e-8 {
+		return math3d.Vec3{}, false
+	}
+	axis = axis.Scale(1 / lenA)
+	cosMax := math.Cos(0.5 * float64(min(l.Angle, math.Pi)))
+	cosT := 1 - float64(u1)*(1-cosMax)
+	sinT := math.Sqrt(max(1-cosT*cosT, 0))
+	phi := 2 * math.Pi * float64(u2)
+	t, b := orthonormalBasis(axis)
+	d := t.Scale(float32(sinT * math.Cos(phi))).Add(b.Scale(float32(sinT * math.Sin(phi)))).Add(axis.Scale(float32(cosT)))
+	if dl := d.Len(); dl > 1e-8 {
+		return d.Scale(1 / dl), true
+	}
+	return axis, true
 }
 
 // areaSample is a point sampleAreaLight chose on an area light, seen from a shaded position.

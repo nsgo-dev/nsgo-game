@@ -864,6 +864,13 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			continue
 		}
 		toLight, atten, maxT, ok := punctualLight(l, pos)
+		if l.Kind == LightDirectional && l.Angle > 0 {
+			if ms != nil && batch != nil && !walked && batch.micro.pending {
+				flush()
+			}
+			toLight, ok = sampleSunLight(l, rng)
+			atten, maxT = 1, float32(math.Inf(1))
+		}
 		if !ok {
 			continue
 		}

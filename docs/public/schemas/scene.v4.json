@@ -2805,6 +2805,12 @@
             "disk"
           ]
         },
+        "angle": {
+          "description": "Angle is a directional light's angular diameter in degrees, in [0, 180] (the real sun is about 0.53): lightmap bakes and path-traced renders soften its shadows with distance from the occluder, about distance * tan(angle) wide. 0 keeps a single direction and sharp traced shadows. Rasterized shadow maps ignore it (shadow.softness blurs them by a fixed number of texels). Refused on other kinds when non-zero.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 180
+        },
         "innerCone": {
           "description": "InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.",
           "type": "number",

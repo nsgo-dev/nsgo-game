@@ -376,6 +376,7 @@ func (b *Built) lightRigNear(cameraPos math3d.Vec3, skipStatic bool, projectors 
 				Intensity:  intensity,
 				LightMask:  l.Doc.LightMask,
 				ShadowMask: l.Doc.ShadowMask,
+				Angle:      math3d.DegToRad(l.Doc.Angle),
 			}
 			if l.Doc.Shadows {
 				dirShadow = append(dirShadow, dl)
@@ -586,6 +587,7 @@ func (b *Built) appendSceneLightsFilteredNear(dst []render3d.ClusterLight, sc *s
 				Intensity:  intensity,
 				LightMask:  l.Doc.LightMask,
 				ShadowMask: l.Doc.ShadowMask,
+				Angle:      math3d.DegToRad(l.Doc.Angle),
 			}
 			if l.Doc.Shadows {
 				dirShadow = append(dirShadow, dl)
@@ -911,6 +913,7 @@ func (b *Built) shadowLights(cameraPos math3d.Vec3) (dir render3d.DirectionalLig
 					Intensity:  intensity,
 					LightMask:  l.Doc.LightMask,
 					ShadowMask: l.Doc.ShadowMask,
+					Angle:      math3d.DegToRad(l.Doc.Angle),
 				}
 				hasDir = true
 				settings.dir = l.Doc.Shadow
