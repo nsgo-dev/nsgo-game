@@ -163,6 +163,117 @@ func TestSkinCullKeepsShadowCasters(t *testing.T) {
 	requireCulled(t, r, "c3", true)
 }
 
+// TestSkinCullShadowReachFollowsShadowMap lights the view with a soft shadowed sun shining straight down, through a single map and through cascades: the reach prepare gives the directional shadow covers the coarsest texels' PCF taps, however small the caster, so a 0.2 m box 5 cm past the right edge of the view, whose penumbra falls into it, is seen while one well past the reach is not.
+func TestSkinCullShadowReachFollowsShadowMap(t *testing.T) {
+	for _, cascades := range []int{0, 3} {
+		t.Run(fmt.Sprintf("cascades=%d", cascades), func(t *testing.T) {
+			_, r := skinCullRenderer(t, []math3d.Vec3{{}},
+				sceneformat.ObjectDoc{ID: "sun", RotX: -math.Pi / 2, Light: &sceneformat.LightDoc{Kind: sceneformat.LightDirectional, Shadows: true, Shadow: sceneformat.ShadowSettings{Softness: 4, Cascades: cascades}}},
+			)
+			if _, err := r.PrepareScene(skinCullCamera(0)); err != nil {
+				t.Fatalf("PrepareScene: %v", err)
+			}
+			c := &r.skinCull
+			if !c.hasDir || !r.dirShadowActive {
+				t.Fatal("the shadowed sun cast no directional shadow")
+			}
+			// The taps of a Softness 4 shadow reach 4 texels and the caster rasterizes one more.
+			coarsest := r.dirShadowExtent / float32(r.ShadowInfo().Directional.Resolution)
+			if r.csm != nil {
+				f := &r.csmFrame
+				coarsest = f.Cascades[f.CascadeCount-1].TexelSize
+			}
+			if want := coarsest * 5; c.dirReach < want {
+				t.Fatalf("directional reach %v, want at least %v", c.dirReach, want)
+			}
+			if !(c.dirReach > 0.06) {
+				t.Fatalf("directional reach %v, want more than the 5 cm gap the test leaves", c.dirReach)
+			}
+
+			// Find the right edge of the view at the box's depth and height, then place the box just past it.
+			const y, z, size = 0.1, 0, 0.2
+			edge := float32(0)
+			for x := float32(0); x < 50; x += 0.01 {
+				if p := (math3d.Vec3{X: x, Y: y, Z: z}); !c.frustum.IntersectsAABB(math3d.AABB{Min: p, Max: p}) {
+					edge = x
+					break
+				}
+			}
+			if edge == 0 {
+				t.Fatal("no right edge found")
+			}
+			d := skinnedRecords(t, r, "c0")[0].drawable
+			box := func(gap float32) math3d.AABB {
+				return math3d.AABB{Min: math3d.Vec3{X: edge + gap, Y: y, Z: z}, Max: math3d.Vec3{X: edge + gap + size, Y: y + size, Z: z + size}}
+			}
+			if !c.sees(box(0.05), d) {
+				t.Fatalf("a 0.2 m caster 5 cm past the view, within the shadow's reach %v, is culled", c.dirReach)
+			}
+			// The view widens with depth, so a gap of twice the reach keeps the padded box clear of it.
+			if far := 2*c.dirReach + 0.1; c.sees(box(far), d) {
+				t.Fatalf("a caster %v past the view, beyond the shadow's reach %v, is seen", far, c.dirReach)
+			}
+		})
+	}
+}
+
+// TestSkinCullPosesWorldSpaceSkinsOutOfView turns the camera away from an envelope-skinned leg with a mesh collider and swings it: the leg is posed anyway, so a raycast follows it as it did before skinned parts were culled.
+func TestSkinCullPosesWorldSpaceSkinsOutOfView(t *testing.T) {
+	raw := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: hip
+        "y": 1
+        children:
+          - id: knee
+            "y": -0.38
+            children:
+              - id: ankle
+                "y": -0.38
+      - id: leg
+        "y": 0.62
+        scaleX: 0.08
+        scaleY: 0.4
+        scaleZ: 0.08
+        mesh: capsule
+        skin:
+          joints: [hip, knee, ankle]
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	scene := scene3d.NewScene()
+	built, err := BuildWith(doc, scene.Root(), nil, BuildOptions{PickColliders: true})
+	if err != nil {
+		t.Fatalf("BuildWith: %v", err)
+	}
+	sr := gpu.NewSoftwareRendererWithConfig(16, 16, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1)
+	t.Cleanup(sr.Close)
+	r, err := NewRenderer(nil, sr.Device(), built, RendererOptions{})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	away := skinCullCamera(500)
+	if _, err := r.PrepareScene(away); err != nil {
+		t.Fatalf("PrepareScene rest: %v", err)
+	}
+	built.Objects["hip"].SetRotation(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, math.Pi/2))
+	stats, err := r.PrepareScene(away)
+	if err != nil {
+		t.Fatalf("PrepareScene posed: %v", err)
+	}
+	if stats.SkinCulledParts != 0 || stats.SkinnedParts == 0 {
+		t.Fatalf("skinned %d, culled %d parts, want the leg skinned", stats.SkinnedParts, stats.SkinCulledParts)
+	}
+	ray := math3d.Ray{Origin: math3d.Vec3{X: 0.6, Y: 1, Z: 2}, Dir: math3d.Vec3{Z: -1}}
+	if hit, ok := scene.RaycastFirst(ray, scene3d.LayerAll); !ok || hit.Node != built.Objects["leg"] {
+		t.Fatalf("RaycastFirst at the posed leg = (%+v, %v), want a hit on the leg", hit, ok)
+	}
+}
+
 // TestSkinCullParallelMatchesSerial skins eight cylinders in view over four goroutines: each holds exactly the vertices serial skinning gives, inside the box its joints allow.
 func TestSkinCullParallelMatchesSerial(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))

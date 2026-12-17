@@ -1213,9 +1213,12 @@ type Renderer struct {
 	residentBufferBytes  uint64
 	residentTextureBytes uint64
 
-	// skinCull is the frame's skinCuller, skinJobs the parts poseSkinnedParts skins, and skinnedParts and skinCulledParts the counts it reports in RenderStats.
+	// skinCull is the frame's skinCuller with skinDirMap the directional map reach it measures, skinJobs and skinRuns the parts poseSkinnedParts skins and their drawables, skinBoundsReach makes partBounds give every skinned part with a reach its reach box, and skinnedParts and skinCulledParts are the counts poseSkinnedParts reports in RenderStats.
 	skinCull        skinCuller
+	skinDirMap      dirShadowMapReach
 	skinJobs        []skinJob
+	skinRuns        []skinRun
+	skinBoundsReach bool
 	skinnedParts    int
 	skinCulledParts int
 
@@ -4190,6 +4193,15 @@ func (r *Renderer) prepare(cam *scene3d.Camera, lights render3d.LightRig, localL
 	c.reset(cam)
 	if hasDir && (r.csm != nil || r.dirShadow != nil) {
 		c.dir, c.hasDir = dirL.Direction, true
+		if r.csm != nil {
+			// The cascades follow the camera alone; the caster box only moves their near planes, so they are fitted here without it.
+			frame := fitSceneCascades(cam, dirL.Direction, r.csm.Config(), shadowSettings.dir, math3d.AABBEmpty())
+			c.dirReach = csmShadowReach(&frame, shadowPCFSpacing(shadowSettings.dir))
+		}
+		if r.dirShadow != nil {
+			r.skinDirMap = dirShadowMapReach{dir: dirL.Direction, eye: cam.Pos, settings: shadowSettings.dir, res: r.dirShadow.Resolution()}
+			c.dirMap = &r.skinDirMap
+		}
 	}
 	if hasPt && r.pointShadow != nil {
 		c.addLocal(ptL.Position, ptL.Range, r.pointShadow.Config().Near, 0)

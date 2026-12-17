@@ -4,4 +4,4 @@
 
 ### Changed
 
-- `scenemodel`: `Renderer` skips skinning visible parts that neither the camera nor a shadow in view can reach, and skins the rest in parallel (#4028).
+- `scenemodel`: `Renderer` skips skinning visible glTF-skinned parts that neither the camera nor a shadow in view can reach, and skins and encodes the rest in parallel (#4028).

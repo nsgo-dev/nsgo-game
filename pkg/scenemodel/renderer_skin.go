@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -50,13 +51,17 @@ type partSkinState struct {
 	morphPos []math3d.Vec3
 	morphNrm []math3d.Vec3
 	morphTan []math3d.Vec4
-	// verts is the scratch the vertex data is encoded into.
-	verts []byte
+	// verts, coloredVerts, outlineVerts and tanVerts are the scratch the vertex data of the uncolored, vertex-colored, outline and tangent buffers is encoded into, apart so that a worker can encode all of them before the render goroutine writes them.
+	verts, coloredVerts, outlineVerts, tanVerts []byte
+	// writes are the buffers the encoded vertex data goes to (skinWrites), and encoded reports that a worker encoded them this frame, so the render goroutine only writes them.
+	writes  skinWrites
+	encoded bool
 	// changed reports that the frame's skinning moved the vertices, for the GPU writes and the WorldSpace bounds sync that follow it on the render goroutine.
 	changed bool
-	// culled reports that the frame left the part at its last pose because neither the view nor a shadow can see it (skinCuller); reach is then the box its vertices lie in for the frame's joints (skinReach), which culling and the shadow fit read instead of bounds. A culled part is drawn in no pass.
-	culled bool
-	reach  math3d.AABB
+	// culled reports that the frame left the part at its last pose because neither the view nor a shadow can see it (skinCuller); reach is the box its vertices lie in for the frame's joints (skinReach) when reachOK, which culling and the shadow fit read instead of bounds when the part is culled. A culled part is drawn in no pass.
+	culled  bool
+	reach   math3d.AABB
+	reachOK bool
 	// jointRest holds, per joint index, the box of the rest positions the joint moves with a non-zero weight, empty for a joint that moves none; restSrc and restLen identify the positions it was measured from, and restReach reports that every weight is non-negative, without which a skinned vertex can leave its joints' boxes.
 	jointRest []math3d.AABB
 	restSrc   *math3d.Vec3
@@ -154,68 +159,136 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 	s.changed = true
 }
 
-// writeSkinnedMesh writes s's skinned vertices to the buffers of mesh slot slot that have not received them, when writeGPU is set.
-func (r *Renderer) writeSkinnedMesh(s *partSkinState, mesh *render3d.Mesh, colors []math3d.Vec4, slot uint32, writeGPU bool) {
-	var sm *sharedMesh
-	if int(slot) < len(r.meshes) {
-		sm = r.meshes[slot]
+// skinWrites are the buffers of a part's mesh slot that a frame writes its skinned vertices to, nil for those it leaves alone.
+type skinWrites struct {
+	gpu      *render3d.GPUMesh
+	colored  *render3d.GPUColoredMesh
+	outline  *render3d.GPUMesh
+	tangents *gpu.Buffer
+	// outlineWeights scale the smoothed outline normals (sharedMesh.outlineWeights).
+	outlineWeights []float32
+}
+
+// selectSkinWrites returns the buffers of sm that have not received s's vertices, or all of them when posed reports that s is about to be posed again.
+func selectSkinWrites(s *partSkinState, sm *sharedMesh, posed bool) skinWrites {
+	var w skinWrites
+	if gm := sm.gpu; gm != nil && gm.Valid() && (posed || s.dirty || gm != s.written) {
+		w.gpu = gm
 	}
-	if !writeGPU || sm == nil {
-		return
+	if gcm := sm.colored; gcm != nil && gcm.Valid() && (posed || s.coloredDirty || gcm != s.coloredWritten) {
+		w.colored = gcm
 	}
-	if gm := sm.gpu; gm != nil && gm.Valid() && (s.dirty || gm != s.written) {
+	if om := sm.outlineGPU; om != nil && om.Valid() && (posed || s.outlineDirty || om != s.outlineWritten) {
+		w.outline, w.outlineWeights = om, sm.outlineWeights
+	}
+	if tb := sm.tangents; tb != nil && (posed || s.tangentsDirty || tb != s.tangentsWritten) {
+		w.tangents = tb
+	}
+	return w
+}
+
+// encodeSkinWrites encodes s's skinned vertices for every buffer in s.writes into that buffer's scratch, dropping the tangent buffer when the part has no tangent per position. It touches only s and reads no GPU object, so parts are encoded in parallel.
+func encodeSkinWrites(s *partSkinState, mesh *render3d.Mesh, colors []math3d.Vec4) {
+	w := &s.writes
+	if w.gpu != nil {
 		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs}
 		s.verts = m.AppendVertexData(s.verts[:0])
-		if len(s.verts) > 0 {
-			r.dev.WriteBuffer(gm.VertexBuffer(), 0, s.verts)
-		}
-		s.written = gm
-		s.dirty = false
 	}
-	if gcm := sm.colored; gcm != nil && gcm.Valid() && (s.coloredDirty || gcm != s.coloredWritten) {
+	if w.colored != nil {
 		cm := render3d.ColoredMesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Colors: colors}
-		s.verts = cm.AppendVertexData(s.verts[:0])
-		if len(s.verts) > 0 {
-			r.dev.WriteBuffer(gcm.VertexBuffer(), 0, s.verts)
-		}
-		s.coloredWritten = gcm
-		s.coloredDirty = false
+		s.coloredVerts = cm.AppendVertexData(s.coloredVerts[:0])
 	}
-	if om := sm.outlineGPU; om != nil && om.Valid() && (s.outlineDirty || om != s.outlineWritten) {
+	if w.outline != nil {
 		m := render3d.Mesh{Positions: s.pos, Normals: s.nrm, UVs: mesh.UVs, Indices: mesh.Indices}
-		if smoothed, err := smoothOutlineMesh(m, sm.outlineWeights); err == nil {
+		if smoothed, err := smoothOutlineMesh(m, w.outlineWeights); err == nil {
 			m = smoothed
 		}
-		s.verts = m.AppendVertexData(s.verts[:0])
-		if len(s.verts) > 0 {
-			r.dev.WriteBuffer(om.VertexBuffer(), 0, s.verts)
+		s.outlineVerts = m.AppendVertexData(s.outlineVerts[:0])
+	}
+	if w.tangents != nil {
+		if len(s.tan) != len(s.pos) {
+			w.tangents = nil
+		} else {
+			s.tanVerts = appendTangentData(s.tanVerts[:0], s.tan)
 		}
-		s.outlineWritten = om
+	}
+}
+
+// uploadSkinWrites writes the vertex data encodeSkinWrites encoded to the buffers in s.writes and records that they hold the pose.
+func (r *Renderer) uploadSkinWrites(s *partSkinState) {
+	w := &s.writes
+	if w.gpu != nil {
+		if len(s.verts) > 0 {
+			r.dev.WriteBuffer(w.gpu.VertexBuffer(), 0, s.verts)
+		}
+		s.written = w.gpu
+		s.dirty = false
+	}
+	if w.colored != nil {
+		if len(s.coloredVerts) > 0 {
+			r.dev.WriteBuffer(w.colored.VertexBuffer(), 0, s.coloredVerts)
+		}
+		s.coloredWritten = w.colored
+		s.coloredDirty = false
+	}
+	if w.outline != nil {
+		if len(s.outlineVerts) > 0 {
+			r.dev.WriteBuffer(w.outline.VertexBuffer(), 0, s.outlineVerts)
+		}
+		s.outlineWritten = w.outline
 		s.outlineDirty = false
 	}
-	if tb := sm.tangents; tb != nil && len(s.tan) == len(s.pos) && (s.tangentsDirty || tb != s.tangentsWritten) {
-		s.verts = appendTangentData(s.verts[:0], s.tan)
-		if uint64(len(s.verts)) == tb.Size() {
-			r.dev.WriteBuffer(tb, 0, s.verts)
+	if w.tangents != nil {
+		if uint64(len(s.tanVerts)) == w.tangents.Size() {
+			r.dev.WriteBuffer(w.tangents, 0, s.tanVerts)
 		}
-		s.tangentsWritten = tb
+		s.tangentsWritten = w.tangents
 		s.tangentsDirty = false
 	}
+	s.writes = skinWrites{}
+	s.encoded = false
+}
+
+// skinMeshSlot returns the mesh in slot slot when writeGPU is set, or nil.
+func (r *Renderer) skinMeshSlot(slot uint32, writeGPU bool) *sharedMesh {
+	if !writeGPU || int(slot) >= len(r.meshes) {
+		return nil
+	}
+	return r.meshes[slot]
+}
+
+// writeSkinnedMesh writes s's skinned vertices to the buffers of mesh slot slot that have not received them, when writeGPU is set.
+func (r *Renderer) writeSkinnedMesh(s *partSkinState, mesh *render3d.Mesh, colors []math3d.Vec4, slot uint32, writeGPU bool) {
+	sm := r.skinMeshSlot(slot, writeGPU)
+	if sm == nil {
+		return
+	}
+	s.writes = selectSkinWrites(s, sm, false)
+	encodeSkinWrites(s, mesh, colors)
+	r.uploadSkinWrites(s)
 }
 
 // skinParallelMinVertices is how many vertices the parts skinned in one frame must hold together before poseSkinnedParts spreads them over goroutines; below it starting them costs more than it saves.
 var skinParallelMinVertices = 4096
 
-// skinJob is a part poseSkinnedParts skins in a frame, with the morph mesh blended into it first, or nil.
+// skinJob is a part poseSkinnedParts skins in a frame, with the morph mesh blended into it first, or nil, and the encoding of its vertices for the GPU when encode is set.
 type skinJob struct {
-	pr *partRecord
-	mm *render3d.MorphMesh
+	pr     *partRecord
+	mm     *render3d.MorphMesh
+	encode bool
 }
 
-// poseSkinnedParts poses, before anything reads their bounds, every visible skinned part that c says the frame can see, so the directional shadow fit, culling and probe sampling all see the pose. Parts of one drawable are posed or culled together, and a culled part keeps its last pose and reports its skinReach box as its bounds. The parts whose joints or morph weights moved are skinned in parallel, each writing only its own partSkinState; the GPU writes and, for WorldSpace skins (ObjectDoc.Skin), the refresh of the skinned node's LocalBounds and any attached *scene3d.MeshCollider when the pose or node transform changed, so scene3d picking follows the pose, stay on the calling goroutine.
+// skinRun is the jobs[lo:hi] of one drawable's visible skinned parts, which poseSkinnedParts poses or culls together; always reports that the run is posed whatever the view.
+type skinRun struct {
+	lo, hi int
+	d      *Drawable
+	always bool
+}
+
+// poseSkinnedParts poses, before anything reads their bounds, every visible skinned part that c says the frame can see, so the directional shadow fit, culling and probe sampling all see the pose. Parts of one drawable are posed or culled together, and a culled part keeps its last pose and reports its skinReach box as its bounds. A WorldSpace skin (ObjectDoc.Skin) is never culled: the renderer keeps its node's LocalBounds and any attached *scene3d.MeshCollider at the pose every frame wherever the camera looks, so gameplay raycasts against it follow the pose. The parts whose joints or morph weights moved are skinned, and their vertices encoded for the GPU, in parallel, each writing only its own partSkinState; the GPU writes and, for WorldSpace skins, the refresh of the skinned node's LocalBounds and collider when the pose or node transform changed stay on the calling goroutine.
 func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 	r.skinnedParts, r.skinCulledParts = 0, 0
-	jobs := r.skinJobs[:0]
+	jobs, runs := r.skinJobs[:0], r.skinRuns[:0]
 	for _, hSlot := range r.activeHandles {
 		he := &r.handles[hSlot]
 		for start := 0; start < len(he.parts); {
@@ -224,51 +297,67 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 			for end < len(he.parts) && he.parts[end].drawable == d {
 				end++
 			}
-			run := he.parts[start:end]
+			parts := he.parts[start:end]
 			start = end
 			n := d.Node
 			visible := n != nil && n.EffectiveVisible() && n.EffectiveEnabled()
-			mark := len(jobs)
-			seen := false
-			for i := range run {
-				pr := &run[i]
+			run := skinRun{lo: len(jobs), d: d, always: d.Skin != nil && d.Skin.WorldSpace}
+			for i := range parts {
+				pr := &parts[i]
 				s := pr.skin
 				if s == nil {
 					continue
 				}
-				s.culled = false
+				s.culled, s.reachOK = false, false
 				if !visible {
 					continue
 				}
 				s.joints = d.Skin.JointMatrices(s.joints, n)
 				mm := partMorphCached(pr.part, &s.morphBase)
 				jobs = append(jobs, skinJob{pr: pr, mm: mm})
-				if !seen {
-					reach, ok := skinReach(s, pr.part, mm, d.morphWeights)
-					s.reach = reach
-					seen = !ok || c.sees(reach.Transform(drawableWorldMatrix(d)), d)
-				}
+				s.reach, s.reachOK = skinReach(s, pr.part, mm, d.morphWeights)
+				run.always = run.always || !s.reachOK
 			}
-			if seen {
-				continue
+			if run.hi = len(jobs); run.hi > run.lo {
+				runs = append(runs, run)
 			}
-			for _, j := range jobs[mark:] {
-				j.pr.skin.culled = true
-			}
-			r.skinCulledParts += len(jobs) - mark
-			clear(jobs[mark:])
-			jobs = jobs[:mark]
 		}
 	}
-	kept, vertices := 0, 0
-	for _, j := range jobs {
-		if s := j.pr.skin; !skinNeeded(s, j.pr.drawable, j.mm) {
-			s.changed = false
-			continue
+	if c.dirMap != nil {
+		// The single directional map's texels follow the box it is fitted to, which this frame's poses decide; every part's reach holds its pose, so the scene box with skinned parts at their reach holds the one prepare fits the map to.
+		r.skinBoundsReach = true
+		if bounds, ok := r.worldBounds(); ok {
+			c.dirReach = max(c.dirReach, c.dirMap.reach(bounds))
 		}
-		jobs[kept] = j
-		kept++
-		vertices += len(j.pr.part.Mesh.Positions)
+		r.skinBoundsReach = false
+	}
+	kept, vertices := 0, 0
+	for _, run := range runs {
+		seen := run.always
+		for _, j := range jobs[run.lo:run.hi] {
+			if seen {
+				break
+			}
+			seen = c.sees(j.pr.skin.reach.Transform(drawableWorldMatrix(run.d)), run.d)
+		}
+		for _, j := range jobs[run.lo:run.hi] {
+			s := j.pr.skin
+			if !seen {
+				s.culled = true
+				r.skinCulledParts++
+				continue
+			}
+			if !skinNeeded(s, run.d, j.mm) {
+				s.changed = false
+				continue
+			}
+			if sm := r.skinMeshSlot(j.pr.meshSlot, writeGPU); sm != nil {
+				s.writes, j.encode = selectSkinWrites(s, sm, true), true
+			}
+			jobs[kept] = j
+			kept++
+			vertices += len(j.pr.part.Mesh.Positions)
+		}
 	}
 	clear(jobs[kept:])
 	jobs = jobs[:kept]
@@ -281,7 +370,8 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 		}
 	}
 	clear(jobs)
-	r.skinJobs = jobs[:0]
+	clear(runs)
+	r.skinJobs, r.skinRuns = jobs[:0], runs[:0]
 
 	var deformedBuf [][]math3d.Vec3
 	for _, hSlot := range r.activeHandles {
@@ -312,7 +402,11 @@ func (r *Renderer) poseSkinnedParts(c *skinCuller, writeGPU bool) {
 				flushWorldSkin()
 				continue
 			}
-			r.writeSkinnedMesh(pr.skin, &pr.part.Mesh, pr.part.VertexColors, pr.meshSlot, writeGPU)
+			if pr.skin.encoded {
+				r.uploadSkinWrites(pr.skin)
+			} else {
+				r.writeSkinnedMesh(pr.skin, &pr.part.Mesh, pr.part.VertexColors, pr.meshSlot, writeGPU)
+			}
 			bounds, changed := pr.skin.bounds, pr.skin.changed
 			if !d.Skin.WorldSpace {
 				flushWorldSkin()
@@ -360,10 +454,14 @@ func runSkinJobs(jobs []skinJob, workers int) {
 	wg.Wait()
 }
 
-// run skins j's part on the CPU (skinMeshCPU).
+// run skins j's part on the CPU (skinMeshCPU) and, when j.encode is set, encodes its vertices for the buffers in its writes.
 func (j skinJob) run() {
-	p := j.pr.part
-	skinMeshCPU(j.pr.skin, j.pr.drawable, &p.Material, &p.Mesh, p.Skin, j.mm)
+	p, s := j.pr.part, j.pr.skin
+	skinMeshCPU(s, j.pr.drawable, &p.Material, &p.Mesh, p.Skin, j.mm)
+	if j.encode && s.changed {
+		encodeSkinWrites(s, &p.Mesh, p.VertexColors)
+		s.encoded = true
+	}
 }
 
 // skinReach returns a box holding the vertices of p, skinned by the joint matrices in s.joints, in its drawable's draw space, without skinning them, and false when no such box can be given cheaply. Each skinned vertex is a weighted average of its joints' transforms of it, so it lies in the union of every joint's transform of the box of the rest vertices that joint moves; skinning starts from mm's base when mm is not nil, and its targets at weights widen every box by the furthest their weighted displacements reach. A negative weight takes a vertex outside that union, so a part with one gets false.
@@ -449,16 +547,19 @@ func morphTargetReach(dst []math3d.Vec3, targets []render3d.MorphTarget) []math3
 // skinCuller tells poseSkinnedParts which skinned parts a frame can see: those whose box can be in the camera's view, as render3d.Queue culls it, or can cast a shadow that one of the frame's shadow maps draws into that view.
 type skinCuller struct {
 	frustum math3d.Frustum
-	// dir is the direction the shadowed directional light travels, when hasDir.
-	dir    math3d.Vec3
-	hasDir bool
+	// dir is the direction the shadowed directional light travels, when hasDir, and dirReach how far past a caster's geometric edge its shadow can darken a receiver, in world units (csmShadowReach, dirShadowMapReach.reach).
+	dir      math3d.Vec3
+	hasDir   bool
+	dirReach float32
+	// dirMap, when not nil, is the single directional shadow map whose reach poseSkinnedParts adds to dirReach once the frame's skinned parts have their reach boxes.
+	dirMap *dirShadowMapReach
 	// lights are the spheres the shadowed point, spot and area lights reach, and anyCaster reports a shadowed local light without a range, which takes casters at any distance.
 	lights    []math3d.Sphere
 	anyCaster bool
 }
 
-// shadowReachPad widens a caster's box, as a share of its largest side, before the shadow tests, for the filter taps and normal bias that reach past the shadow's geometric edge.
-const shadowReachPad = 0.1
+// localShadowReachPad widens a local light's range, as a share of it, before the shadow test. A caster darkens a receiver only from between it and the light, so within the light's range; the pad covers the normal bias and filter taps that sample along rays next to the receiver's.
+const localShadowReachPad = 0.1
 
 // reset aims c at cam with no shadowed light.
 func (c *skinCuller) reset(cam *scene3d.Camera) {
@@ -471,7 +572,48 @@ func (c *skinCuller) addLocal(pos math3d.Vec3, lightRange, near, extent float32)
 		c.anyCaster = true
 		return
 	}
-	c.lights = append(c.lights, math3d.Sphere{Center: pos, Radius: max(lightRange, near+0.01)*(1+shadowReachPad) + extent})
+	c.lights = append(c.lights, math3d.Sphere{Center: pos, Radius: max(lightRange, near+0.01)*(1+localShadowReachPad) + extent})
+}
+
+// csmShadowReach returns how far past a caster's geometric edge frame's cascades, filtered with PCF taps spacing texels apart, can darken a receiver, in world units: in the coarsest reach of any cascade, the taps reach spacing texels, rasterizing the caster one more, and the receiver's normal bias, scaled by the cascade's texel size against the nearest one's as the shader scales it, moves the point looked up further.
+func csmShadowReach(frame *render3d.CSMFrame, spacing float32) float32 {
+	count := min(max(frame.CascadeCount, 1), render3d.MaxCascades)
+	base := max(frame.Cascades[0].TexelSize, 1e-4)
+	var reach float32
+	for i := range count {
+		texel := frame.Cascades[i].TexelSize
+		reach = max(reach, texel*(spacing+1)+frame.Config.NormalBias*max(texel/base, 1))
+	}
+	return reach
+}
+
+// dirShadowMapReach measures the reach of the single directional shadow map prepare fits for a light travelling along dir with shadow settings settings, from a camera at eye, at resolution res.
+type dirShadowMapReach struct {
+	dir      math3d.Vec3
+	eye      math3d.Vec3
+	settings sceneformat.ShadowSettings
+	res      uint32
+}
+
+// reach returns how far past a caster's geometric edge the map fitted to the visible scene box bounds can darken a receiver, in world units: its PCF taps, rasterizing the caster one texel more, and the receiver's normal bias, as prepare sets them (DirectionalShadowRegion, shadowPCFSpacing, shadowBiasScale). A map fitted to a larger box has larger texels, so a box holding the frame's gives at least the frame's reach.
+func (m *dirShadowMapReach) reach(bounds math3d.AABB) float32 {
+	region, padding, ok := DirectionalShadowRegion(bounds, m.eye, m.settings.MaxDistance)
+	if !ok {
+		return 0
+	}
+	cfg := render3d.DefaultDirectionalShadowConfig()
+	applyDirShadowSettings(&cfg, m.settings)
+	cfg.CasterPadding = padding
+	cfg.Resolution = m.res
+	cfg.Direction = m.dir
+	extent, err := cfg.FitExtent(m.dir, region)
+	if err != nil || m.res == 0 {
+		return 0
+	}
+	texel := extent / float32(m.res)
+	spacing := shadowPCFSpacing(m.settings)
+	normalBias := cfg.NormalBias*shadowBiasScale(m.settings) + max(spacing-1, 0)*texel
+	return texel*(spacing+1) + normalBias
 }
 
 // sees reports whether the frame can see a part of d whose skinned vertices lie in the world-space box b.
@@ -488,10 +630,7 @@ func (c *skinCuller) sees(b math3d.AABB, d *Drawable) bool {
 	if c.anyCaster {
 		return true
 	}
-	size := b.Size()
-	pad := max(size.X, size.Y, size.Z) * shadowReachPad
-	b.Min, b.Max = b.Min.Sub(math3d.Vec3{X: pad, Y: pad, Z: pad}), b.Max.Add(math3d.Vec3{X: pad, Y: pad, Z: pad})
-	if c.hasDir && c.sweepMeets(b) {
+	if c.hasDir && c.sweepMeets(cullMarginBounds(b, c.dirReach)) {
 		return true
 	}
 	for _, l := range c.lights {
