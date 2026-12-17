@@ -130,6 +130,30 @@ layers:
 	}
 }
 
+// TestExportGLBLightPointers checks that with ExportOptions.Lights a KHR_animation_pointer track targeting a written KHR_lights_punctual light is kept, and one past the written lights is still recorded as "animation_channel".
+func TestExportGLBLightPointers(t *testing.T) {
+	built := buildYAML(t, exportLightsScene, nil)
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Lights: true, Report: &report, Animations: []scenemodel.GLBAnimation{{
+		Name:  "flicker",
+		Times: []float32{0, 1},
+		Pointers: []scenemodel.GLBPointerChannel{
+			{Pointer: "/extensions/KHR_lights_punctual/lights/0/intensity", Values: []float32{1, 2}},
+			{Pointer: "/extensions/KHR_lights_punctual/lights/9/intensity", Values: []float32{1, 2}},
+		},
+	}}})
+	doc, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(doc.Animations) != 1 || len(doc.Animations[0].Pointers) != 1 || doc.Animations[0].Pointers[0].Pointer != "/extensions/KHR_lights_punctual/lights/0/intensity" {
+		t.Fatalf("animations = %+v, want one light intensity pointer", doc.Animations)
+	}
+	if n := countSkipped(report, "animation_channel"); n != 1 {
+		t.Fatalf("%d skipped animation channels, want 1", n)
+	}
+}
+
 // TestExportGLBLightsLeaveUnlitScenesUnchanged checks that ExportOptions.Lights changes nothing for a scene without lights.
 func TestExportGLBLightsLeaveUnlitScenesUnchanged(t *testing.T) {
 	built := buildYAML(t, "version: 4\nlayers:\n  - name: world\n    objects:\n      - id: box\n        mesh: box\n", nil)
