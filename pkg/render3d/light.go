@@ -709,6 +709,8 @@ type DirectionalLight struct {
 	// ShadowMask selects which object render layers cast shadows for this light.
 	// Zero defaults to [scene3d.LayerAll] (#1370).
 	ShadowMask uint32
+	// Angle is the light's angular diameter in radians, in [0, pi], for path tracers that soften its shadows with distance (lightbake.StaticLight.Angle); the rasterizer ignores it.
+	Angle float32
 }
 
 // EffectiveLightMask returns l.LightMask, defaulting zero to [scene3d.LayerAll].
@@ -717,8 +719,7 @@ func (l DirectionalLight) EffectiveLightMask() uint32 { return EffectiveLightMas
 // EffectiveShadowMask returns l.ShadowMask, defaulting zero to [scene3d.LayerAll].
 func (l DirectionalLight) EffectiveShadowMask() uint32 { return EffectiveLightMask(l.ShadowMask) }
 
-// Validate reports whether l has a finite non-zero direction, finite non-negative color channels,
-// and a finite non-negative intensity. Every error wraps [ErrInvalidLight].
+// Validate reports whether l has a finite non-zero direction, finite non-negative color channels, a finite non-negative intensity and an angle in [0, pi]. Every error wraps [ErrInvalidLight].
 func (l DirectionalLight) Validate() error {
 	if !finite3(l.Direction) || l.Direction.LenSq() <= minLightDirLenSq {
 		return fmt.Errorf("%w: directional light direction must be finite and non-zero", ErrInvalidLight)
@@ -728,6 +729,9 @@ func (l DirectionalLight) Validate() error {
 	}
 	if !finite(l.Intensity) || l.Intensity < 0 {
 		return fmt.Errorf("%w: directional light intensity must be finite and non-negative", ErrInvalidLight)
+	}
+	if !finite(l.Angle) || l.Angle < 0 || l.Angle > math.Pi {
+		return fmt.Errorf("%w: directional light angle must be finite and in [0, pi]", ErrInvalidLight)
 	}
 	return nil
 }

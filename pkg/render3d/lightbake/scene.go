@@ -495,6 +495,9 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 			sl.Shape = render3d.AreaShapeDisk
 		}
 	}
+	if kind == LightDirectional {
+		sl.Angle = math3d.DegToRad(l.Doc.Angle)
+	}
 	return sl, true
 }
 
