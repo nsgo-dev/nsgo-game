@@ -29,6 +29,9 @@ type RenderStats struct {
 	DepthPrepassDraws     int
 	DepthPrepassTriangles uint64
 	DepthPrepassVertices  uint64
+	// SkinnedParts counts the skinned parts whose vertices were skinned on the CPU for the frame, and SkinCulledParts the visible skinned parts left at their last pose because neither the view nor a shadow it shows could see them.
+	SkinnedParts    int
+	SkinCulledParts int
 }
 
 // Add combines s and other, useful when aggregating multiple render passes
@@ -66,6 +69,8 @@ func (s RenderStats) Add(other RenderStats) RenderStats {
 		DepthPrepassDraws:     s.DepthPrepassDraws + other.DepthPrepassDraws,
 		DepthPrepassTriangles: s.DepthPrepassTriangles + other.DepthPrepassTriangles,
 		DepthPrepassVertices:  s.DepthPrepassVertices + other.DepthPrepassVertices,
+		SkinnedParts:          s.SkinnedParts + other.SkinnedParts,
+		SkinCulledParts:       s.SkinCulledParts + other.SkinCulledParts,
 	}
 }
 
@@ -94,6 +99,9 @@ func (s RenderStats) Summary() string {
 	}
 	if s.DepthPrepassDraws > 0 {
 		base = fmt.Sprintf("%s prepass=%d (tris=%d)", base, s.DepthPrepassDraws, s.DepthPrepassTriangles)
+	}
+	if s.SkinnedParts > 0 || s.SkinCulledParts > 0 {
+		base = fmt.Sprintf("%s skinned=%d (culled=%d)", base, s.SkinnedParts, s.SkinCulledParts)
 	}
 	if s.GPUMs > 0 || len(s.Passes) > 0 {
 		return fmt.Sprintf("%s gpu=%.2fms", base, s.GPUMs)
