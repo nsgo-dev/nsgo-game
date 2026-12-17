@@ -374,10 +374,15 @@ func TestStartScreenMissingGoNoticeAndDisabledActions(t *testing.T) {
 		Binary:  "/usr/local/go/bin/go",
 		Version: "1.27.5",
 	}
+	beforeProbe = probeCalls
 	app.Press("id:start-go-retry")
 	app.Settle()
+	// This assertion has failed on the Windows runners only; the probe count and the status tell a press that never reached Retry apart from a status the view did not pick up.
+	if probeCalls <= beforeProbe {
+		t.Fatalf("pressing Retry again did not re-probe Go toolchain (calls=%d)", probeCalls)
+	}
 	if app.Exists("id:start-go-notice") {
-		t.Fatal("notice should disappear after Retry finds a compatible Go")
+		t.Fatalf("notice should disappear after Retry finds a compatible Go (status %+v, OK=%v)", ed.GoToolchainStatus(), ed.GoToolchainOK())
 	}
 	if !app.Enabled("id:start-create") {
 		t.Fatal("Create button should be enabled after Retry finds Go 1.27.5")
