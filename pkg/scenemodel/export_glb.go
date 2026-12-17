@@ -35,7 +35,7 @@ type ExportOptions struct {
 	Flatten bool
 	// Report, when non-nil, is populated with counts of exported entities and a deterministic list of textures, material maps, and scene features that ExportGLB intentionally did not export.
 	Report *ExportReport
-	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation, scale and morph weights channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material or camera index the GLB does not hold, or that targets anything else (such as a light, which ExportGLB does not write), is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
+	// Animations holds sampled clips, such as those cutscene.SampleGLTFAnimation returns, written as glTF animations with LINEAR translation, rotation, scale and morph weights channels on the exported nodes, so a clip that moves skin joints plays on the exported skin. A weights channel animates the mesh of its node (for a split skinned node, the root node carrying the mesh); one whose node has no exported morph targets is left out and recorded as "animation_channel". Each clip's GLBAnimation.Skipped entries are copied into Report.Skipped. A channel's node is exported with its ancestors even when it draws nothing; a channel whose node is hidden or disabled (and not a skin joint) is left out and recorded as "animation_channel". A clip's CameraNode is written once per name as an extra root node carrying a glTF camera, and a channel with no Node resolves its NodeName against those camera nodes, then Built.Objects IDs, then exported node names. A clip's Pointers are written as KHR_animation_pointer channels, which gltf.Load reads back into gltf.Animation.Pointers; one whose node, material, camera or (with Lights) KHR_lights_punctual light index the GLB does not hold, or that targets anything else, is left out and recorded as "animation_channel". Animations cannot be combined with Flatten, because their channels hold local transforms.
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
@@ -1166,7 +1166,7 @@ func isWeightsPointer(pointer string) bool {
 	return strings.HasSuffix(pointer, "/weights")
 }
 
-// animationPointers validates anim's pointer tracks and returns those whose target the GLB holds: a node, material or camera index below the number written. Any other target, such as a light, which ExportGLB does not write, is recorded as "animation_channel".
+// animationPointers validates anim's pointer tracks and returns those whose target the GLB holds: a node, material, camera or KHR_lights_punctual light index below the number written. Any other target is recorded as "animation_channel".
 func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPointerChannel, error) {
 	var out []*GLBPointerChannel
 	seen := make(map[string]bool, len(anim.Pointers))
@@ -1192,8 +1192,11 @@ func (e *glbExporter) animationPointers(ai int, anim *GLBAnimation) ([]*GLBPoint
 			}
 		}
 		collection, rest, _ := strings.Cut(p.Pointer[1:], "/")
+		if lights, ok := strings.CutPrefix(rest, extLightsPunctual+"/lights/"); ok && collection == "extensions" {
+			collection, rest = extLightsPunctual, lights
+		}
 		index, _, _ := strings.Cut(rest, "/")
-		count := map[string]int{"nodes": len(e.nodes), "materials": len(e.materials), "cameras": len(e.cameras)}[collection]
+		count := map[string]int{"nodes": len(e.nodes), "materials": len(e.materials), "cameras": len(e.cameras), extLightsPunctual: len(e.lights)}[collection]
 		if i, err := strconv.Atoi(index); err != nil || i < 0 || i >= count || strconv.Itoa(i) != index {
 			e.addSkip("animation_channel", p.Pointer, fmt.Sprintf("animation %q pointer targets nothing in the exported GLB", anim.Name))
 			continue
