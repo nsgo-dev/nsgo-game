@@ -328,7 +328,7 @@ func (d *Domain) Step(sources ...Source) {
 		subIndex := uint64(d.stepCount*d.cfg.Substeps + sub)
 		d.advectVelocity(d.subDt)
 		if len(sources) > 0 {
-			d.injectSources(sources, d.subDt, subIndex)
+			d.injectSources(sources, d.subDt, subIndex, false)
 		}
 		if d.cfg.Buoyancy != 0 || d.cfg.HeatBuoyancy != 0 {
 			d.applyBuoyancy(d.subDt)
@@ -344,6 +344,10 @@ func (d *Domain) Step(sources ...Source) {
 		}
 		if d.fuel != nil {
 			d.dispatchZ(d.nz, jobBurn, d.subDt)
+		}
+		// Advection, decay and burning lower the cells a replace source just set, so hold them again; without replace sources this pass does nothing and existing configs stay bit-identical.
+		if hasReplaceSource(sources) {
+			d.injectSources(sources, d.subDt, subIndex, true)
 		}
 	}
 	d.stepCount++
@@ -500,7 +504,18 @@ func (d *Domain) execJob(kind fluidJobKind, k0, k1, active, id int) {
 	}
 }
 
-func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
+// hasReplaceSource reports whether any source uses EmitReplace.
+func hasReplaceSource(sources []Source) bool {
+	for i := range sources {
+		if sources[i].Mode == EmitReplace {
+			return true
+		}
+	}
+	return false
+}
+
+// injectSources writes sources into the grids. With holdOnly it only raises the density and temperature of EmitReplace sources' cells, leaving velocity and other sources alone.
+func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64, holdOnly bool) {
 	nx, ny, nz := d.nx, d.ny, d.nz
 	invNX := 1 / float32(nx)
 	invNY := 1 / float32(ny)
@@ -521,10 +536,13 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 			continue
 		}
 		fuelRate := src.Fuel
-		if d.fuel == nil || !isFinite32(fuelRate) || fuelRate < 0 {
+		if holdOnly || d.fuel == nil || !isFinite32(fuelRate) || fuelRate < 0 {
 			fuelRate = 0
 		}
 		replace := src.Mode == EmitReplace
+		if holdOnly && (!replace || (src.Density == 0 && src.Temperature == 0)) {
+			continue
+		}
 		if replace && (!isFinite32(src.Density) || src.Density < 0) {
 			continue
 		}
@@ -640,6 +658,9 @@ func (d *Domain) injectSources(sources []Source, dt float32, subIndex uint64) {
 								d.temp[idx] = curT + float32(heatAlpha*(targetT-curT))
 							}
 						}
+					}
+					if holdOnly {
+						continue
 					}
 					var jx, jy, jz float32
 					if jitterAmp > 0 {

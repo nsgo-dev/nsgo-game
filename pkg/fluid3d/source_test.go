@@ -72,6 +72,32 @@ func TestReplaceSourceHoldsValuesAtAnyStepRate(t *testing.T) {
 	}
 }
 
+// A moving, decaying domain lowers emitter cells after injection; replace must still read back its exact values after each Step.
+func TestReplaceSourceHoldsValuesUnderDecayAndFlow(t *testing.T) {
+	src := fluid3d.SourceFromLocalBounds(fluid3d.SourceBox, [3]float32{}, [3]float32{0.75, 0.75, 0.75}, 0, 2, [3]float32{0, 1, 0})
+	src.Mode = fluid3d.EmitReplace
+	src.Density = 0.8
+	core := cell(4, 4, 4)
+	for _, rate := range []float32{12, 120} {
+		dom, err := fluid3d.NewDomain(fluid3d.Config{NX: 8, NY: 8, NZ: 8, StepRate: rate, Substeps: 2, Dissipation: 1, Cooling: 1, Buoyancy: 0.5, HeatBuoyancy: 2, Vorticity: 0.5, Boundary: fluid3d.BoundaryClosed})
+		if err != nil {
+			t.Fatalf("NewDomain: %v", err)
+		}
+		for step := 0; step < 10; step++ {
+			dom.Step(src)
+			if got := dom.Density()[core]; got != 0.8 {
+				t.Fatalf("stepRate %v step %d: density = %v, want 0.8", rate, step, got)
+			}
+			if got := dom.Temperature()[core]; got != 2 {
+				t.Fatalf("stepRate %v step %d: temperature = %v, want 2", rate, step, got)
+			}
+		}
+		if dom.Density()[cell(4, 7, 4)] <= 0 {
+			t.Fatalf("stepRate %v: smoke did not leave the emitter", rate)
+		}
+	}
+}
+
 func TestReplaceSourceIgnoresRateAndAddDependsOnStepRate(t *testing.T) {
 	add := fluid3d.SourceFromLocalBounds(fluid3d.SourceBox, [3]float32{}, [3]float32{0.75, 0.75, 0.75}, 1, 0, [3]float32{})
 	core := cell(4, 4, 4)
