@@ -333,6 +333,49 @@ func TestDomainLightTransmittanceSelfShadowing(t *testing.T) {
 	}
 }
 
+func TestDomainNegativeBuoyancySinks(t *testing.T) {
+	dom, err := fluid3d.NewDomain(fluid3d.Config{
+		NX:       16,
+		NY:       24,
+		NZ:       16,
+		Size:     [3]float32{2, 3, 2},
+		StepRate: 24,
+		Boundary: fluid3d.BoundaryClosed,
+		Buoyancy: -1,
+	})
+	if err != nil {
+		t.Fatalf("NewDomain(Buoyancy: -1): %v", err)
+	}
+	// Release a dense puff at zero temperature in the middle of the domain.
+	nx, ny, nz := dom.Dims()
+	dens := dom.Density()
+	for k := 0; k < nz; k++ {
+		dz := (float32(k)+0.5)/float32(nz) - 0.5
+		for j := 0; j < ny; j++ {
+			dy := (float32(j)+0.5)/float32(ny) - 0.5
+			for i := 0; i < nx; i++ {
+				dx := (float32(i)+0.5)/float32(nx) - 0.5
+				if r2 := dx*dx + dy*dy + dz*dz; r2 < 0.02 {
+					dens[i+nx*(j+ny*k)] = 2
+				}
+			}
+		}
+	}
+	start := dom.DensityCentroid()
+	prev := start[1]
+	for step := range 12 {
+		dom.Step()
+		c := dom.DensityCentroid()
+		if c[1] >= prev {
+			t.Fatalf("step %d: centroid Y %.5f did not fall below %.5f", step, c[1], prev)
+		}
+		prev = c[1]
+	}
+	if prev > start[1]-0.03 {
+		t.Fatalf("heavy puff sank only from Y=%.4f to Y=%.4f", start[1], prev)
+	}
+}
+
 func TestConfigValidation(t *testing.T) {
 	nan := float32(math.NaN())
 	inf := float32(math.Inf(1))
@@ -348,6 +391,7 @@ func TestConfigValidation(t *testing.T) {
 		{"huge_stepRate", fluid3d.Config{StepRate: 500}},
 		{"nan_buoyancy", fluid3d.Config{Buoyancy: nan}},
 		{"inf_heat", fluid3d.Config{HeatBuoyancy: inf}},
+		{"neg_inf_buoyancy", fluid3d.Config{Buoyancy: -inf}},
 		{"neg_vorticity", fluid3d.Config{Vorticity: -0.1}},
 		{"neg_dissipation", fluid3d.Config{Dissipation: -0.2}},
 		{"neg_cooling", fluid3d.Config{Cooling: -1}},

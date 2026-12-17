@@ -140,10 +140,10 @@ type SmokeDomainDoc struct {
 	Seed uint64 `yaml:"seed,omitempty"`
 	// Boundary selects SmokeBoundaryClosed ("closed") or SmokeBoundaryOpen ("open"); empty defaults to open.
 	Boundary SmokeBoundary `yaml:"boundary,omitempty" schema:"enum=closed|open"`
-	// Buoyancy is the upward acceleration per unit smoke density; must be finite and non-negative.
-	Buoyancy float32 `yaml:"buoyancy,omitempty" schema:"minimum=0"`
-	// HeatBuoyancy is the upward acceleration per unit gas temperature; must be finite and non-negative.
-	HeatBuoyancy float32 `yaml:"heatBuoyancy,omitempty" schema:"minimum=0"`
+	// Buoyancy is the upward acceleration per unit smoke density; must be finite, and a negative value makes dense smoke sink.
+	Buoyancy float32 `yaml:"buoyancy,omitempty"`
+	// HeatBuoyancy is the upward acceleration per unit gas temperature; must be finite, and a negative value makes hot gas sink.
+	HeatBuoyancy float32 `yaml:"heatBuoyancy,omitempty"`
 	// Vorticity is the vorticity confinement strength; must be finite and non-negative.
 	Vorticity float32 `yaml:"vorticity,omitempty" schema:"minimum=0"`
 	// Dissipation is the per-second smoke density decay rate; must be finite and non-negative.
@@ -306,6 +306,15 @@ func validateSmokeDomain(version int, p []string, where string, o *ObjectDoc, sd
 	}{
 		{"buoyancy", sd.Buoyancy},
 		{"heatBuoyancy", sd.HeatBuoyancy},
+	} {
+		if !isFinite(f.val) {
+			return fieldErr(at(sp, f.name), "sceneformat: %s smokeDomain %s %v must be finite", where, f.name, f.val)
+		}
+	}
+	for _, f := range []struct {
+		name string
+		val  float32
+	}{
 		{"vorticity", sd.Vorticity},
 		{"dissipation", sd.Dissipation},
 		{"cooling", sd.Cooling},

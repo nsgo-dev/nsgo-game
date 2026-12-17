@@ -6081,15 +6081,15 @@
           ]
         },
         "buoyancy": {
-          "description": "Buoyancy is the upward acceleration per unit smoke density; must be finite and non-negative.",
+          "description": "Buoyancy is the upward acceleration per unit smoke density; must be finite, and a negative value makes dense smoke sink.",
           "type": "number",
-          "minimum": 0,
+          "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "heatBuoyancy": {
-          "description": "HeatBuoyancy is the upward acceleration per unit gas temperature; must be finite and non-negative.",
+          "description": "HeatBuoyancy is the upward acceleration per unit gas temperature; must be finite, and a negative value makes hot gas sink.",
           "type": "number",
-          "minimum": 0,
+          "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "vorticity": {

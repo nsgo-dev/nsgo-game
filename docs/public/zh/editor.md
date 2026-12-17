@@ -371,7 +371,7 @@ built.Draw(d)
 版本 4 的场景对象（及 `overrides.<id>`）支持 `smokeDomain`（`sceneformat.SmokeDomainDoc`），声明一个由对象 3D 变换与 `scaleX`/`scaleY`/`scaleZ` 确定尺寸的确定性固定步长 3D 烟雾与火焰模拟域：
 
 - **网格与步进**：`resolution`（最长轴格数 `[4, 128]`，默认 `32`；其余轴按缩放纵横比推导，总格数 `NX*NY*NZ` 不超过 `1,048,576`）、`stepRate`（固定步频 `(0, 240]` Hz，默认 `24`）、`substeps`（`1..16`，默认 `1`）、`seed`（确定性涡旋扰动种子）与 `boundary`（`open` 或 `closed`，默认 `open`）。
-- **物理参数**：`buoyancy`、`heatBuoyancy`、`vorticity`、`dissipation` 与 `cooling`（均须有限且非负）。
+- **物理参数**：`buoyancy` 与 `heatBuoyancy`（单位密度与单位温度的向上加速度，须有限；取负值时重烟或热气下沉），以及 `vorticity`、`dissipation` 与 `cooling`（须有限且非负）。
 - **着色与火焰**：`density`（单位模拟密度的消光系数，默认 `1.0`）、`color`（CSS 散射反照率颜色，默认 `#cccccc`）、`anisotropy`（`[-1, 1]`），以及可选的 `fire: {ignition, intensity, emissionRamp}`，其中 `emissionRamp` 为 2–8 个 CSS 颜色，将高于 `ignition` 的温度映射为线性发光。
 - **发射源**：`sources: [{object, shape, rate, temperature, velocity, start, end}]`，`object` 引用场景中已有对象 ID（实例化场景在 `Resolve` 时自动加前缀，独立场景在 `Validate` 时拒绝未知对象 ID），`shape` 为 `sphere`（默认）或 `box`，`velocity` 为 `[x, y, z]` m/s，可选的 `start`/`end` 按秒控制发射窗口。
 - **确定性与跳转**：`scenemodel.Build` 构建 `Built.SmokeDomains`；调用 `Built.SeekTime(t)` 或 `SmokeDomain.SeekTime(t)` 按固定 `stepRate` 步进并每 12 步保存检查点，因此回退跳转与直接从零播放到 `t` 逐字节一致，步间移动发射源对象会立即改变注入位置。渲染管线与效果截图见[烟雾与火焰域](render3d.md#烟雾与火焰域)。

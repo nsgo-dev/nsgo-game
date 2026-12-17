@@ -95,9 +95,9 @@ type Config struct {
 	Seed uint64
 	// Boundary selects BoundaryClosed or BoundaryOpen.
 	Boundary Boundary
-	// Buoyancy is the upward acceleration per unit density (m/s^2).
+	// Buoyancy is the upward (+Y) acceleration per unit density (m/s^2); a negative value makes dense smoke sink.
 	Buoyancy float32
-	// HeatBuoyancy is the upward acceleration per unit temperature (m/s^2).
+	// HeatBuoyancy is the upward (+Y) acceleration per unit temperature (m/s^2); a negative value makes hot gas sink.
 	HeatBuoyancy float32
 	// Vorticity is the vorticity confinement strength.
 	Vorticity float32
@@ -236,6 +236,15 @@ func (cfg Config) Validate() (Config, error) {
 	}{
 		{"buoyancy", out.Buoyancy},
 		{"heatBuoyancy", out.HeatBuoyancy},
+	} {
+		if !isFinite32(f.val) {
+			return Config{}, fmt.Errorf("%w: %s %v must be finite", ErrInvalidConfig, f.name, f.val)
+		}
+	}
+	for _, f := range []struct {
+		name string
+		val  float32
+	}{
 		{"vorticity", out.Vorticity},
 		{"dissipation", out.Dissipation},
 		{"cooling", out.Cooling},

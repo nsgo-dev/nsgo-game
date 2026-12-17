@@ -889,7 +889,6 @@ func inspectorExtendedObjectSections(
 				fieldRow(ed.T("inspectorExt.buoyancy"), ui.NumberInput{
 					TestID:   "inspector-smoke-buoyancy",
 					Label:    ed.T("inspectorExt.buoyancy"),
-					Min:      0,
 					Step:     0.1,
 					Format:   fmtF,
 					Disabled: editDisabled,
@@ -901,9 +900,6 @@ func inspectorExtendedObjectSections(
 						return 0
 					},
 					OnChange: func(v float64) {
-						if v < 0 {
-							v = 0
-						}
 						ed.report(ed.EditObjectDoc(objID, "Set smoke buoyancy", func(o *sceneformat.ObjectDoc) {
 							if o.SmokeDomain != nil {
 								o.SmokeDomain.Buoyancy = float32(v)

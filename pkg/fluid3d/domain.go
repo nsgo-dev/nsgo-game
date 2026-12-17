@@ -290,7 +290,7 @@ func (d *Domain) Step(sources ...Source) {
 		if len(sources) > 0 {
 			d.injectSources(sources, d.subDt, subIndex)
 		}
-		if d.cfg.Buoyancy > 0 || d.cfg.HeatBuoyancy > 0 {
+		if d.cfg.Buoyancy != 0 || d.cfg.HeatBuoyancy != 0 {
 			d.applyBuoyancy(d.subDt)
 		}
 		if d.cfg.Vorticity > 0 {
