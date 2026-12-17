@@ -362,6 +362,13 @@ func appendLerpVertex(mesh *render3d.Mesh, a, b uint32, f float32) uint32 {
 			W: lerp(ca.W, cb.W),
 		})
 	}
+	for name, attr := range mesh.Custom {
+		c := attr.Components
+		for k := range c {
+			attr.Data = append(attr.Data, lerp(attr.Data[int(a)*c+k], attr.Data[int(b)*c+k]))
+		}
+		mesh.Custom[name] = attr
+	}
 	return i
 }
 
@@ -376,6 +383,7 @@ func cloneMesh(m render3d.Mesh) render3d.Mesh {
 		LinearColors: append([]math3d.Vec4(nil), m.LinearColors...),
 		Tangents:     append([]math3d.Vec4(nil), m.Tangents...),
 		UV2s:         append([]math3d.Vec2(nil), m.UV2s...),
+		Custom:       cloneCustom(m.Custom),
 	}
 }
 

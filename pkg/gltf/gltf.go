@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"net/url"
 	pathpkg "path"
@@ -1291,6 +1292,28 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 				default:
 					return fmt.Errorf("gltf: mesh %d primitive %d COLOR_0 must be VEC3 or VEC4, got %s", mi, pi, acc.Type)
 				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(rp.Attributes)) {
+				if !strings.HasPrefix(name, "_") {
+					continue
+				}
+				accIdx := rp.Attributes[name]
+				acc := d.Accessors[accIdx]
+				comps := acc.Type.Components()
+				if acc.Type != AccessorScalar && acc.Type != AccessorVec2 && acc.Type != AccessorVec3 && acc.Type != AccessorVec4 {
+					continue
+				}
+				if err := d.chargeDecodedBytes(decodedBytes, uint64(acc.Count)*uint64(comps)*4); err != nil {
+					return err
+				}
+				data, err := d.readFloats(accIdx)
+				if err != nil {
+					return fmt.Errorf("gltf: mesh %d primitive %d %s: %w", mi, pi, name, err)
+				}
+				if prim.Custom == nil {
+					prim.Custom = make(map[string]CustomAttribute)
+				}
+				prim.Custom[name] = CustomAttribute{ComponentType: acc.ComponentType, Normalized: acc.Normalized, Components: comps, Data: data}
 			}
 			// Skinning sets are numbered from 0 without gaps (glTF 2.0 §3.7.2.1), so decoding stops at the first n with neither JOINTS_n nor WEIGHTS_n.
 			for set := 0; ; set++ {

@@ -277,3 +277,21 @@ func ExampleEvaluateAnimeSurface() {
 	// Output:
 	// wall=gouache_arch(alpha=1) cel=cel_subject(brighter_red=true)
 }
+
+// A mesh carries an application-specific per-vertex mask, such as baked dirt, in Custom under a name starting with an underscore; GenerateNormals gives each vertex it makes its source vertex's values.
+func ExampleVertexAttribute() {
+	m := render3d.Mesh{
+		Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}},
+		Indices:   []uint32{0, 1, 2, 0, 1, 2},
+		Custom: map[string]render3d.VertexAttribute{
+			"_DIRT": {Format: render3d.VertexAttributeUnorm8, Components: 1, Data: []float32{0, 0.5, 1}},
+		},
+	}
+	if err := m.GenerateNormals(false, 0); err != nil {
+		fmt.Println(err)
+		return
+	}
+	dirt := m.Custom["_DIRT"]
+	fmt.Println(dirt.Format, dirt.Data)
+	// Output: unorm8 [0 0.5 1 0 0.5 1]
+}

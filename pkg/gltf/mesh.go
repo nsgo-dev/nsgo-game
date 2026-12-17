@@ -48,7 +48,17 @@ type Primitive struct {
 	Targets         []MorphTarget
 	VariantMappings map[int]int
 	Attributes      map[string]int
-	Extras          json.RawMessage
+	// Custom holds the primitive's application-specific attributes, those whose names start with an underscore (glTF 2.0 §3.7.2.1), by name. Only SCALAR to VEC4 accessors are decoded; matrix ones stay in Attributes only. It is nil when the primitive has none.
+	Custom map[string]CustomAttribute
+	Extras json.RawMessage
+}
+
+// CustomAttribute is an application-specific vertex attribute of a [Primitive], decoded to float32 with normalized integers unpacked as glTF specifies.
+type CustomAttribute struct {
+	ComponentType ComponentType
+	Normalized    bool
+	Components    int // 1 to 4, from the accessor's type
+	Data          []float32
 }
 
 // Mesh groups one or more geometry primitives and optional default morph weights.
