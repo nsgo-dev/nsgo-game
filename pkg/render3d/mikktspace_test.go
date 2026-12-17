@@ -1,7 +1,6 @@
 package render3d_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,10 +108,26 @@ func TestMikkReferenceInputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(got, want) {
+		if !sameMikkInput(got, want) {
 			t.Errorf("%s differs from the mesh the test builds; regenerate it with -update-golden and its reference with refgen.c", path)
 		}
 	}
+}
+
+// sameMikkInput reports whether two formatMikkInput files hold the same counts and indices and floats within a few float32 ulps. The sphere's sines, cosines and normals round differently where arm64 fuses a multiply and an add that amd64 does not, so the files written on one architecture differ in the last digit on the other.
+func sameMikkInput(a, b []byte) bool {
+	fa, fb := strings.Fields(string(a)), strings.Fields(string(b))
+	if len(fa) != len(fb) {
+		return false
+	}
+	for i := range fa {
+		x, errA := strconv.ParseFloat(fa[i], 64)
+		y, errB := strconv.ParseFloat(fb[i], 64)
+		if errA != nil || errB != nil || math.Abs(x-y) > 1e-6*math.Max(1, math.Abs(y)) {
+			return false
+		}
+	}
+	return true
 }
 
 func TestGenerateMikkTSpaceTangentsMatchesReference(t *testing.T) {
