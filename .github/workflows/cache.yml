@@ -95,12 +95,14 @@ jobs:
           cd tools
           go tool nsgo test -run '^$' ./... -- -exec true
       # Nightly's macOS jobs restore this cache too, and test the root and tools modules on macOS: without their test binaries in it, the root suite compiled for most of its run and never finished.
+      # The main packages are built too: their tests run `go build .` (apps/editor, apps/launcher, cmd/game, cmd/nsgo-game), a build the test binaries do not cover, and all of them at once on the 3-core runner passed the suite's 25-minute -timeout.
       - name: Vet iOS and build the macOS test binaries
         if: matrix.job == 'macos' && steps.check-cache.outputs.hit != 'true'
         run: |
           set -euo pipefail
           go tool nsgo check -target ios,ios_simulator
           go tool nsgo test -run '^$' ./... -- -exec true
+          go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./apps/launcher ./cmd/game ./cmd/nsgo-game
           go tool nsgo test -run '^$' ./template/rts2d/template -- -exec true
           cd tools
           go tool nsgo test -run '^$' ./... -- -exec true
