@@ -1905,7 +1905,89 @@ layers:
 	}
 }
 
-// TestExportGLBNamesCodeBuiltMaterials exports parts built in code and requires each Material.Name back, a repeated name made unique with a ".001" suffix in export order, and an unnamed material still falling back to material_<MaterialID> (#3868).
+// TestPartMaterialExportNameMatchesExportGLB requires (*Part).MaterialExportName to return the name ExportGLB writes for every part's material: a material file without a name by its path, glTF materials by their source names, unnamed and default glTF materials as material_<ID>, while code-built materials are covered by TestExportGLBNamesCodeBuiltMaterials (#4038).
+func TestPartMaterialExportNameMatchesExportGLB(t *testing.T) {
+	quad := texturedQuadGLTF(t)
+	unnamed := strings.Replace(quad, `"name":"checker",`, "", 1)
+	noMaterial := strings.Replace(quad, `,"material":0`, "", 1)
+	if unnamed == quad || noMaterial == quad {
+		t.Fatal("texturedQuadGLTF changed; update the replacements")
+	}
+	fsys := fstest.MapFS{
+		"models/crate.glb":            {Data: crateGLB(t)},
+		"models/unnamed.gltf":         {Data: []byte(unnamed)},
+		"models/default.gltf":         {Data: []byte(noMaterial)},
+		"materials/red.material.yaml": {Data: []byte("type: material\nversion: 1\nbaseColor: '#ff0000'\n")},
+	}
+	const sceneYAML = `version: 4
+layers:
+  - name: world
+    objects:
+      - id: crate
+        model: models/crate.glb
+      - id: unnamed
+        x: 3
+        model: models/unnamed.gltf
+      - id: default
+        x: 6
+        model: models/default.gltf
+      - id: box
+        x: 9
+        mesh: box
+        material: materials/red.material.yaml
+`
+	doc, err := sceneformat.Parse([]byte(sceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exported []string
+	for _, m := range loaded.Materials {
+		exported = append(exported, m.Name)
+	}
+	var fromParts []string
+	seen := make(map[uint32]bool)
+	for _, d := range built.Drawables {
+		for i := range d.Parts {
+			p := &d.Parts[i]
+			if !seen[p.MaterialID] {
+				seen[p.MaterialID] = true
+				fromParts = append(fromParts, p.MaterialExportName())
+			}
+			if d.Object == "box" && p.MaterialExportName() != "materials/red.material.yaml" {
+				t.Errorf("box MaterialExportName = %q, want its material file path", p.MaterialExportName())
+			}
+		}
+	}
+	slices.Sort(exported)
+	slices.Sort(fromParts)
+	if !slices.Equal(fromParts, exported) {
+		t.Fatalf("MaterialExportName values = %q, ExportGLB material names = %q", fromParts, exported)
+	}
+	for _, want := range []string{"Wood", "Brass", "materials/red.material.yaml"} {
+		if !slices.Contains(fromParts, want) {
+			t.Errorf("MaterialExportName values = %q, want %q among them", fromParts, want)
+		}
+	}
+	var fallback int
+	for _, n := range fromParts {
+		if strings.HasPrefix(n, "material_") {
+			fallback++
+		}
+	}
+	if fallback != 2 {
+		t.Errorf("MaterialExportName values = %q, want 2 material_<ID> fallbacks", fromParts)
+	}
+}
+
+// TestExportGLBNamesCodeBuiltMaterials exports parts built in code and requires each Material.Name back, a repeated name made unique with a ".001" suffix in export order, and an unnamed material still falling back to material_<MaterialID> (#3868), with MaterialExportName giving the same names before the suffix (#4038).
 func TestExportGLBNamesCodeBuiltMaterials(t *testing.T) {
 	tri := render3d.Mesh{Positions: []math3d.Vec3{{}, {X: 1}, {Y: 1}}, Indices: []uint32{0, 1, 2}}
 	part := func(id uint32, name string) scenemodel.Part {
@@ -1930,6 +2012,14 @@ func TestExportGLBNamesCodeBuiltMaterials(t *testing.T) {
 	}
 	if want := []string{"brass", "brass.001", "material_2", "leather"}; !slices.Equal(names, want) {
 		t.Fatalf("material names = %q, want %q", names, want)
+	}
+	// MaterialExportName gives each part's name before ExportGLB makes repeats unique (#4038).
+	var fromParts []string
+	for i := range built.Drawables[0].Parts[:4] {
+		fromParts = append(fromParts, built.Drawables[0].Parts[i].MaterialExportName())
+	}
+	if want := []string{"brass", "brass", "material_2", "leather"}; !slices.Equal(fromParts, want) {
+		t.Fatalf("MaterialExportName values = %q, want %q", fromParts, want)
 	}
 }
 

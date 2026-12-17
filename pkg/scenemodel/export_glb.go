@@ -2148,7 +2148,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		return idx, nil
 	}
 	m := p.Material
-	name := e.uniqueMaterialName(materialExportName(p))
+	name := e.uniqueMaterialName(p.MaterialExportName())
 	if err := validateExportMaterial(m, name); err != nil {
 		return -1, err
 	}
@@ -2505,8 +2505,8 @@ func textureExportName(t *Texture) string {
 	return t.Name
 }
 
-// materialExportName returns the name p's material is exported under: its Material.Name, else its material file's path, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials.
-func materialExportName(p *Part) string {
+// MaterialExportName returns the name ExportGLB writes for p's material: its Material.Name, else the path of the material file it was loaded from, else its source glTF material's name, else "material_<MaterialID>" for unnamed and default materials. ExportGLB adds a ".001", ".002", ... suffix when an earlier material in the same file already took the name, so tools selecting parts by material name stay in step with the exported file.
+func (p *Part) MaterialExportName() string {
 	if p.Material.Name != "" {
 		return p.Material.Name
 	}
