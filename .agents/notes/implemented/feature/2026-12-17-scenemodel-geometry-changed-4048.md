@@ -12,7 +12,8 @@ Status: implemented
 - `refreshPartGeometry(p, alloc)` holds that per-part logic and `deformObject` calls it with `builder.allocUniqueMeshID`, so the build-time and public paths cannot drift apart.
 - The method works on a whole drawable rather than one part because the node bounds belong to the drawable and fresh IDs need the `Built`.
 - `lodLevels` is rebuilt as a new slice, so draw items appended before the call keep the levels they were built with.
-- A `Built` already registered with a `Renderer` is removed and added again; `Renderer` acquires a part's GPU meshes at `Add`.
+- A part whose `Mesh` no longer matches its morph base's vertex count loses its targets through `Drawable.SetMorphTargets(i, nil)`, and a coarser level in the same state drops its own: `Renderer` uploads a morph part from the morph base, so stale targets would draw the unedited geometry, and deltas for the old vertices cannot be mapped onto new ones. Level 0 takes the part's targets. A coarser level that kept its vertex count is rebased on its edited `Mesh` through `partMorph`, because `Renderer` uploads a level's morph base without substituting its `Mesh`. The part itself needs no rebase; `partMorph` already substitutes `Mesh` at `Add`.
+- `Renderer` acquires a part's GPU meshes when it registers a `Built`, so a `Built` added with `Renderer.Add` is removed and added again; the base `Built` passed to `NewRenderer` has no handle and `Remove` ignores base handles, so it needs a new `Renderer`.
 
 ## Alternatives considered
 
@@ -22,5 +23,5 @@ Status: implemented
 ## Consequences
 
 - Tools that edit `Built` geometry get correct draw item counts and fresh GPU uploads with one call; `Built.Meshes` grows by the number of refreshed meshes, and refreshed parts no longer share GPU meshes with identical geometry elsewhere.
-- Morph targets are not rebuilt: a part whose base `Mesh` is edited keeps its morph targets as they were.
-- Verification: `pkg/scenemodel/geometry_changed_internal_test.go` covers a rigid part with LOD levels (`TestGeometryChangedRigidLODs`), a part without levels (`TestGeometryChangedPartWithoutLODs`) and `Renderer.Add` uploading the edited part and level rather than the shared box mesh (`TestGeometryChangedRendererUploadsNewGeometry`); `TestDeformObjectLODs` covers the shared helper on the deform path.
+- A decimated or remeshed part loses its morph targets and `Drawable`'s weights reset, as `SetMorphTargets` resets them; a tool that wants to keep a rig reads `MorphTargets` before the edit and sets transferred targets after it.
+- Verification: `pkg/scenemodel/geometry_changed_internal_test.go` covers a rigid part with LOD levels (`TestGeometryChangedRigidLODs`), a part without levels (`TestGeometryChangedPartWithoutLODs`) `Renderer.Add` uploading the edited part and level rather than the shared box mesh (`TestGeometryChangedRendererUploadsNewGeometry`) and morph targets dropped or rebased by vertex count (`TestGeometryChangedMorphTargets`); `TestDeformObjectLODs` covers the shared helper on the deform path.
