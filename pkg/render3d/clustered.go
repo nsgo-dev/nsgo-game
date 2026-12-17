@@ -137,12 +137,13 @@ func ClusterLightFromSpot(l SpotLight) (ClusterLight, error) {
 	}, nil
 }
 
-// ClusterLightFromArea validates l and converts it to a [ClusterLightArea], deriving a range for Range 0 as [ClusterLightFromPoint] does. Errors wrap [ErrInvalidLight].
+// ClusterLightFromArea validates l and converts it to a [ClusterLightArea], deriving a range for Range 0 as [ClusterLightFromPoint] does. An [AreaShapeDisk] light becomes the rectangle of the same area and aspect ratio (see [AreaLight].Shape). Errors wrap [ErrInvalidLight].
 func ClusterLightFromArea(l AreaLight) (ClusterLight, error) {
 	if err := l.Validate(); err != nil {
 		return ClusterLight{}, err
 	}
 	dir, right := areaOrthonormalAxes(l.Direction, l.Right)
+	w, h := l.shadedSize()
 	return ClusterLight{
 		Kind:       ClusterLightArea,
 		Position:   l.Position,
@@ -151,8 +152,8 @@ func ClusterLightFromArea(l AreaLight) (ClusterLight, error) {
 		Intensity:  l.Intensity,
 		Direction:  dir,
 		Right:      right,
-		HalfWidth:  l.Width * 0.5,
-		HalfHeight: l.Height * 0.5,
+		HalfWidth:  w * 0.5,
+		HalfHeight: h * 0.5,
 		LightMask:  l.LightMask,
 		ShadowTile: -1,
 	}, nil

@@ -491,6 +491,9 @@ func staticLightFromScene(l *scenemodel.Light) (StaticLight, bool) {
 		sl.Right = rot.RotateVec3(math3d.Vec3Right())
 		sl.Width = l.Doc.Size[0] * float32(math.Abs(float64(wt.Scale.X)))
 		sl.Height = l.Doc.Size[1] * float32(math.Abs(float64(wt.Scale.Y)))
+		if l.Doc.Shape == sceneformat.AreaDisk {
+			sl.Shape = render3d.AreaShapeDisk
+		}
 	}
 	return sl, true
 }

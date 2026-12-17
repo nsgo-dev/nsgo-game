@@ -2777,7 +2777,7 @@
           "maximum": 40000
         },
         "intensity": {
-          "description": "Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the rectangle (radiance = intensity / area).",
+          "description": "Intensity scales the light's color; nil defaults to 1. Must be finite and non-negative. On area lights, intensity is the same total quantity as a point light's spread over the shape (radiance = intensity / area).",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
@@ -2796,6 +2796,14 @@
             "minimum": -3.4028234663852886e+38,
             "maximum": 3.4028234663852886e+38
           }
+        },
+        "shape": {
+          "description": "Shape is an area light's outline within Size: AreaRect (\"rect\"), the default when empty, or AreaDisk (\"disk\"), the inscribed ellipse, whose area is pi * width * height / 4. Refused on other kinds.",
+          "type": "string",
+          "enum": [
+            "rect",
+            "disk"
+          ]
         },
         "innerCone": {
           "description": "InnerCone is a spot light's inner cone half-angle in degrees, in [0, outerCone); defaults to 0. Refused on non-spot lights when non-zero.",

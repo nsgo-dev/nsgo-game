@@ -124,7 +124,7 @@ const (
 	LightDirectional LightKind = iota
 	LightPoint
 	LightSpot
-	// LightArea is a one-sided rectangle centered on Position, emitting along Direction, with Width along Right and Height along Right x Direction, as [render3d.AreaLight]. Intensity is spread over the rectangle (radiance = Intensity / (Width * Height)), and the tracer samples a point on it with a shadow ray per sample, so its shadows are soft.
+	// LightArea is a one-sided rectangle or ellipse (Shape) centered on Position, emitting along Direction, with Width along Right and Height along Right x Direction, as [render3d.AreaLight]. Intensity is spread over the shape (radiance = Intensity / Shape.Area(Width, Height)), and the tracer samples a point on it with a shadow ray per sample, so its shadows are soft.
 	LightArea
 )
 
@@ -142,6 +142,8 @@ type StaticLight struct {
 	Right math3d.Vec3
 	// Width and Height are an area light's full extents along Right and Right x Direction in world units (area only); a light with either at or below zero emits nothing.
 	Width, Height float32
+	// Shape is an area light's outline within Width by Height: the full rectangle, or the inscribed ellipse the tracer samples exactly (area only).
+	Shape render3d.AreaShape
 }
 
 // Sky evaluates directional background sky radiance for rays that escape static scene geometry.
@@ -1172,9 +1174,9 @@ func punctualLight(l *StaticLight, pos math3d.Vec3) (toLight math3d.Vec3, atten,
 	return toLight, atten, maxT, true
 }
 
-// sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each rectangle and a shadow ray to it, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and none when the scene has no area light, so renders without one keep their random sequence.
+// sampleAreaLights estimates the irradiance / pi that every LightArea light gives pos with normal n, from one uniformly chosen point on each light's shape and a shadow ray to it, and returns it with the luminance-weighted direction sum and luminance sum Directional bakes use. It draws two random numbers per area light and none when the scene has no area light, so renders without one keep their random sequence.
 //
-// With the point chosen at density 1 / area and the rectangle's radiance Intensity / area, the estimate is Color * Intensity * cos(surface) * cos(emitter) / d^2 / pi, the inverse-square law of a point light of the same intensity at that point, times the emitter's cosine; like the rasterizer's area light, the smooth Range window is evaluated at the rectangle's closest point.
+// With the point chosen at density 1 / area and the shape's radiance Intensity / area, the estimate is Color * Intensity * cos(surface) * cos(emitter) / d^2 / pi, the inverse-square law of a point light of the same intensity at that point, times the emitter's cosine; like the rasterizer's area light, the smooth Range window is evaluated at the shape's closest point.
 func (rt *rayTracer) sampleAreaLights(pos, n, fn math3d.Vec3, rng *texelRNG) (rad, dirSum math3d.Vec3, lumSum float32) {
 	for i := range rt.lights {
 		l := &rt.lights[i]
@@ -1220,7 +1222,6 @@ func sampleAreaLight(l *StaticLight, pos math3d.Vec3, rng *texelRNG) (areaSample
 	}
 	dir, right := areaLightAxes(l.Direction, l.Right)
 	up := right.Cross(dir)
-	halfW, halfH := 0.5*l.Width, 0.5*l.Height
 	rel := pos.Sub(l.Position)
 	// One-sided: only points in front of the emitting face are lit.
 	if rel.Dot(dir) <= 0 {
@@ -1228,8 +1229,7 @@ func sampleAreaLight(l *StaticLight, pos math3d.Vec3, rng *texelRNG) (areaSample
 	}
 	window := float32(1)
 	if l.Range > 0 {
-		cu := math3d.Clamp(rel.Dot(right), -halfW, halfW)
-		cv := math3d.Clamp(rel.Dot(up), -halfH, halfH)
+		cu, cv := l.areaClosest(rel.Dot(right), rel.Dot(up))
 		closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
 		ratio := closest.Sub(pos).Len() / l.Range
 		ratio2 := ratio * ratio
@@ -1239,7 +1239,8 @@ func sampleAreaLight(l *StaticLight, pos math3d.Vec3, rng *texelRNG) (areaSample
 			return areaSample{}, false
 		}
 	}
-	q := l.Position.Add(right.Scale(u * halfW)).Add(up.Scale(v * halfH))
+	a, b := l.areaPoint(u, v)
+	q := l.Position.Add(right.Scale(a)).Add(up.Scale(b))
 	delta := q.Sub(pos)
 	distSq := delta.LenSq()
 	if distSq <= 1e-12 {
@@ -1252,6 +1253,51 @@ func sampleAreaLight(l *StaticLight, pos math3d.Vec3, rng *texelRNG) (areaSample
 		return areaSample{}, false
 	}
 	return areaSample{toLight: toLight, dist: dist, distSq: distSq, cosEmit: cosEmit, window: window}, true
+}
+
+// areaSize returns the emitting area of area light l.
+func (l *StaticLight) areaSize() float32 { return l.Shape.Area(l.Width, l.Height) }
+
+// areaPoint maps (u, v), uniform in [-1, 1]^2, to offsets along an area light's width and height axes uniform over its shape: a disk through Shirley and Chiu's concentric mapping, stretched to the ellipse.
+func (l *StaticLight) areaPoint(u, v float32) (a, b float32) {
+	halfW, halfH := 0.5*l.Width, 0.5*l.Height
+	if l.Shape != render3d.AreaShapeDisk {
+		return u * halfW, v * halfH
+	}
+	if u == 0 && v == 0 {
+		return 0, 0
+	}
+	var r, phi float64
+	if math.Abs(float64(u)) > math.Abs(float64(v)) {
+		r, phi = float64(u), math.Pi/4*float64(v/u)
+	} else {
+		r, phi = float64(v), math.Pi/2-math.Pi/4*float64(u/v)
+	}
+	return float32(r*math.Cos(phi)) * halfW, float32(r*math.Sin(phi)) * halfH
+}
+
+// areaContains reports whether offsets (a, b) along an area light's width and height axes lie on its shape.
+func (l *StaticLight) areaContains(a, b float32) bool {
+	halfW, halfH := 0.5*l.Width, 0.5*l.Height
+	if l.Shape != render3d.AreaShapeDisk {
+		return float32(math.Abs(float64(a))) <= halfW && float32(math.Abs(float64(b))) <= halfH
+	}
+	x, y := a/halfW, b/halfH
+	return x*x+y*y <= 1
+}
+
+// areaClosest returns the point of an area light's shape nearest offsets (a, b) in its plane, where the Range window is evaluated: clamped to the rectangle, or pulled toward the center onto an ellipse's edge, exact for a disk and close for an ellipse.
+func (l *StaticLight) areaClosest(a, b float32) (float32, float32) {
+	halfW, halfH := 0.5*l.Width, 0.5*l.Height
+	if l.Shape != render3d.AreaShapeDisk {
+		return math3d.Clamp(a, -halfW, halfW), math3d.Clamp(b, -halfH, halfH)
+	}
+	x, y := a/halfW, b/halfH
+	if q := x*x + y*y; q > 1 {
+		s := float32(1 / math.Sqrt(float64(q)))
+		return a * s, b * s
+	}
+	return a, b
 }
 
 // areaLightAxes returns an area light's unit emitting direction and its unit width axis made orthogonal to it, falling back to a fixed perpendicular axis when right is zero or parallel to dir, as render3d's area lights do.

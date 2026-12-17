@@ -7,12 +7,30 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 )
 
-// AreaLight is a one-sided rectangular emitter centered on Position, emitting along Direction
-// with width along Right and height along Right x Direction (matching local +X, +Y, -Z).
+// AreaShape selects the outline of an [AreaLight] within its Width by Height bounds.
+type AreaShape uint8
+
+const (
+	// AreaShapeRect is the full Width by Height rectangle.
+	AreaShapeRect AreaShape = iota
+	// AreaShapeDisk is the ellipse inscribed in the Width by Height rectangle: a disk when they are equal.
+	AreaShapeDisk
+)
+
+// Area returns the emitting area of shape s with full extents width and height: width * height for [AreaShapeRect] and pi * width * height / 4 for [AreaShapeDisk].
+func (s AreaShape) Area(width, height float32) float32 {
+	if s == AreaShapeDisk {
+		return math.Pi / 4 * width * height
+	}
+	return width * height
+}
+
+// AreaLight is a one-sided emitter centered on Position, emitting along Direction with width
+// along Right and height along Right x Direction (matching local +X, +Y, -Z), shaped as Shape.
 // Intensity is the same total luminous quantity as a [PointLight]'s, spread uniformly over
-// the rectangle (radiance = Intensity / (Width * Height)), so a small area light seen from far
-// away along its normal matches a point light of the same Intensity multiplied by the emitter's
-// cosine.
+// the shape (radiance = Intensity / Shape.Area(Width, Height)), so a small area light seen from
+// far away along its normal matches a point light of the same Intensity multiplied by the
+// emitter's cosine.
 //
 // Convert an AreaLight into a clustered light with [ClusterLightFromArea].
 type AreaLight struct {
@@ -21,6 +39,8 @@ type AreaLight struct {
 	Right     math3d.Vec3
 	Width     float32
 	Height    float32
+	// Shape is the emitter's outline; the zero value is [AreaShapeRect]. The rasterized paths ([ClusterLightFromArea], [NewAreaShadowAtlasTile]) shade an [AreaShapeDisk] as the rectangle of the same area and aspect ratio, which keeps its total power and footprint but squares its highlight; the lightmap tracer in render3d/lightbake samples the exact ellipse.
+	Shape     AreaShape
 	Color     math3d.Vec3
 	Intensity float32
 	Range     float32
@@ -75,6 +95,9 @@ func (l AreaLight) Validate() error {
 	if !finite(l.Width) || l.Width <= 0 || !finite(l.Height) || l.Height <= 0 {
 		return fmt.Errorf("%w: area light size (%v, %v) must be finite and positive", ErrInvalidLight, l.Width, l.Height)
 	}
+	if l.Shape > AreaShapeDisk {
+		return fmt.Errorf("%w: area light shape %d is unknown", ErrInvalidLight, l.Shape)
+	}
 	if !validLinearColor(l.Color) {
 		return fmt.Errorf("%w: area light color must be finite and non-negative", ErrInvalidLight)
 	}
@@ -85,6 +108,15 @@ func (l AreaLight) Validate() error {
 		return fmt.Errorf("%w: area light range must be finite and non-negative", ErrInvalidLight)
 	}
 	return nil
+}
+
+// shadedSize returns the full extents of the rectangle the rasterized paths shade l as: Width and Height for a rectangle, and both scaled by sqrt(pi) / 2 for a disk so the rectangle keeps the ellipse's area and aspect ratio.
+func (l AreaLight) shadedSize() (width, height float32) {
+	if l.Shape == AreaShapeDisk {
+		const k = 0.88622692545275801 // sqrt(pi) / 2
+		return l.Width * k, l.Height * k
+	}
+	return l.Width, l.Height
 }
 
 // areaOrthonormalAxes normalizes dir (defaulting zero to (0, -1, 0)) and orthonormalizes right

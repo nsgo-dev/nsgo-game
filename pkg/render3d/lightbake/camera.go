@@ -830,7 +830,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 			}
 			limit := max(as.dist-rayNormalBias, shadowTMin)
 			if batch != nil {
-				lightPdf := as.distSq / (l.Width * l.Height * as.cosEmit)
+				lightPdf := as.distSq / (l.areaSize() * as.cosEmit)
 				var pdf float32
 				if ms != nil {
 					pdf = ms.pdf(as.toLight)
@@ -848,7 +848,7 @@ func (rt *rayTracer) directLight(pos, n, fn, v math3d.Vec3, s *surface, ms *micr
 				continue
 			}
 			// Point density 1 / area turns into solid angle as d^2 / (area * cos(emitter)), and radiance is Intensity / area, so area cancels.
-			lightPdf := as.distSq / (l.Width * l.Height * as.cosEmit)
+			lightPdf := as.distSq / (l.areaSize() * as.cosEmit)
 			var f math3d.Vec3
 			var bsdfPdf float32
 			if ms != nil {
@@ -992,16 +992,16 @@ func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32) math3d.Vec3 {
 		}
 		p := r.Origin.Add(r.Dir.Scale(t))
 		rel := p.Sub(l.Position)
-		halfW, halfH := 0.5*l.Width, 0.5*l.Height
-		if float32(math.Abs(float64(rel.Dot(right)))) > halfW || float32(math.Abs(float64(rel.Dot(right.Cross(dir))))) > halfH {
+		up := right.Cross(dir)
+		if !l.areaContains(rel.Dot(right), rel.Dot(up)) {
 			continue
 		}
 		window := float32(1)
 		if l.Range > 0 {
-			// The rasterizer's window at the closest point of the rectangle to the shaded point, which is where the ray started.
+			// The rasterizer's window at the closest point of the shape to the shaded point, which is where the ray started.
 			o := r.Origin.Sub(l.Position)
-			up := right.Cross(dir)
-			closest := l.Position.Add(right.Scale(math3d.Clamp(o.Dot(right), -halfW, halfW))).Add(up.Scale(math3d.Clamp(o.Dot(up), -halfH, halfH)))
+			cu, cv := l.areaClosest(o.Dot(right), o.Dot(up))
+			closest := l.Position.Add(right.Scale(cu)).Add(up.Scale(cv))
 			ratio := closest.Sub(r.Origin).Len() / l.Range
 			ratio2 := ratio * ratio
 			w := math3d.Clamp(1-ratio2*ratio2, 0, 1)
@@ -1009,9 +1009,9 @@ func (rt *rayTracer) areaLightsAlong(r Ray, tMax, bsdfPdf float32) math3d.Vec3 {
 		}
 		w := float32(1)
 		if bsdfPdf > 0 {
-			w = powerHeuristic(bsdfPdf, t*t/(l.Width*l.Height*cosEmit))
+			w = powerHeuristic(bsdfPdf, t*t/(l.areaSize()*cosEmit))
 		}
-		out = out.Add(l.Color.Scale(l.Intensity / (l.Width * l.Height) * window * w))
+		out = out.Add(l.Color.Scale(l.Intensity / l.areaSize() * window * w))
 	}
 	return out
 }

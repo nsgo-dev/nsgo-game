@@ -723,6 +723,7 @@ func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity 
 		Right:     right,
 		Width:     l.Doc.Size[0] * scaleX,
 		Height:    l.Doc.Size[1] * scaleY,
+		Shape:     areaShape(l.Doc.Shape),
 		Color:     col,
 		Intensity: intensity,
 		Range:     l.Doc.Range,
@@ -732,6 +733,14 @@ func areaLightAt(l *Light, wt math3d.Transform, dir, col math3d.Vec3, intensity 
 		al.ShadowConeAngle = math3d.DegToRad(*l.Doc.OuterCone)
 	}
 	return al, true
+}
+
+// areaShape maps a scene file's area light shape to render3d's, defaulting to a rectangle.
+func areaShape(s sceneformat.AreaShape) render3d.AreaShape {
+	if s == sceneformat.AreaDisk {
+		return render3d.AreaShapeDisk
+	}
+	return render3d.AreaShapeRect
 }
 
 // ShadowDiagnostic reports visible, enabled shadow-casting lights of one kind that exceed the renderer's shadow budget and are therefore lit without shadows.
