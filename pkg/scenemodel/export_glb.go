@@ -41,6 +41,8 @@ type ExportOptions struct {
 	Cameras bool
 	// Lights writes each visible, enabled directional, point and spot scene light (Built.Lights) as a KHR_lights_punctual light on its node, exporting the node and its ancestors, instead of recording it as skipped. Area lights, which the extension cannot describe, stay skipped.
 	Lights bool
+	// LightIntensityScale multiplies the intensity of each light Lights writes; 0 means 1. A scene light's intensity is a unitless scale, which the model-light import reads back unchanged at 1, while KHR_lights_punctual specifies lux for directional and candela for point and spot lights, so a caller handing the file to an engine sets the factor that maps its scene's brightness to those units. It must be finite and non-negative.
+	LightIntensityScale float32
 	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
 	LODs bool
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
@@ -88,7 +90,7 @@ type ExportSkipped struct {
 
 // ExportGLB writes the built scene b to w as a deterministic binary glTF 2.0 (.glb) document using each scene3d node's current live transform, so calling ExportGLB after cutscene.TimelinePlayer.Seek exports the posed scene.
 //
-// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera or animation channels stay on a transform-only node named after it with a "_transform" suffix. Only LOD level 0 is written unless opts.LODs is set.
+// Each visible, enabled node with geometry (and any ancestor or joint node needed to hold its transform or skin) is exported in document order with its local translation, rotation, and scale (or baked world transform when opts.Flatten is true). Geometry parts sharing a MeshID share binary vertex and index accessors, and drawables with the same parts and materials share one glTF mesh. A mesh's second UV set (render3d.Mesh.UV2s, such as a glTF TEXCOORD_1 lightmap unwrap) is written as TEXCOORD_1 when the mesh also has UVs, and recorded in opts.Report.Skipped as "texcoord_1" when it does not. Each application-specific attribute in render3d.Mesh.Custom is written as an accessor under its name, keeping its component type, and a coarser LOD level that lacks one its level 0 has is recorded as "custom_attribute". Skinned drawables (from glTF models or ObjectDoc.Skin) export JOINTS_0 and WEIGHTS_0 vertex attributes alongside glTF skins with inverseBindMatrices, joint node indices, and an optional common skeleton root. An envelope-skinned object that is not a root, or has exported children, a camera, a light or animation channels, keeps its node without the mesh, and its mesh and skin go on an extra root node named after it with a "_mesh" suffix and no transform, so viewers that apply a skinned mesh node's transform agree with glTF 2.0, which ignores it. A glTF model's skinned mesh node is likewise written as a root node with no transform under its source name; its exported children, camera, light or animation channels stay on a transform-only node named after it with a "_transform" suffix. With opts.Flatten, a skinned node's camera or light is split off the same way, onto a node with its world transform. Only LOD level 0 is written unless opts.LODs is set.
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
@@ -497,6 +499,9 @@ func (e *glbExporter) build() error {
 	case WeightFloat, WeightUnsignedByte, WeightUnsignedShort:
 	default:
 		return fmt.Errorf("scenemodel: unknown ExportOptions.WeightFormat %d", e.opts.WeightFormat)
+	}
+	if s := e.opts.LightIntensityScale; !isFinite(s) || s < 0 {
+		return fmt.Errorf("scenemodel: ExportOptions.LightIntensityScale %v must be finite and non-negative", s)
 	}
 	roots, err := e.prepareRequiredNodes(e.orderedExportRoots())
 	if err != nil {
@@ -1423,8 +1428,19 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 	}
 	hasSkin := drawableHasSkin(drawable)
 	if drawable != nil || e.requiredJoints[n] || e.carriesCameraOrLight(n) {
+		identitySkin := hasSkin && !e.requiredJoints[n]
+		// A skinned mesh node sits at the identity, so a camera or light on the same node keeps the world transform on its own node, named as visitHierarchical names the split.
+		splitMesh := identitySkin && e.carriesCameraOrLight(n)
+		nodeName, meshName := n.Name, n.Name
+		if splitMesh && n.Name != "" {
+			if drawable.Skin.WorldSpace {
+				meshName += "_mesh"
+			} else {
+				nodeName += "_transform"
+			}
+		}
 		var world math3d.Transform
-		if hasSkin && !e.requiredJoints[n] {
+		if identitySkin && !splitMesh {
 			world = math3d.TransformIdentity()
 		} else {
 			var err error
@@ -1433,7 +1449,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 				return err
 			}
 		}
-		gn, err := makeGLTFNode(n.Name, world)
+		gn, err := makeGLTFNode(nodeName, world)
 		if err != nil {
 			return err
 		}
@@ -1443,26 +1459,35 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		if err := e.attachLight(&gn, n); err != nil {
 			return err
 		}
+		meshIdx := -1
 		if drawable != nil {
-			meshIdx, err := e.exportDrawableMesh(drawable)
+			meshIdx, err = e.exportDrawableMesh(drawable)
 			if err != nil {
 				return err
 			}
-			gn.Mesh = &meshIdx
+			if !splitMesh {
+				gn.Mesh = &meshIdx
+			}
 		}
 		idx := len(e.nodes)
 		e.nodes = append(e.nodes, gn)
 		e.nodeIndex[n] = idx
 		e.rootNodes = append(e.rootNodes, idx)
+		meshNodeIdx, meshTransform := idx, world
+		if splitMesh {
+			meshNodeIdx, meshTransform = len(e.nodes), math3d.TransformIdentity()
+			e.nodes = append(e.nodes, exportGLTFNode{Name: meshName, Mesh: &meshIdx})
+			e.rootNodes = append(e.rootNodes, meshNodeIdx)
+		}
 		if hasSkin {
-			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: idx, skin: drawable.Skin})
+			e.pendingNodeSkins = append(e.pendingNodeSkins, pendingNodeSkin{nodeIdx: meshNodeIdx, skin: drawable.Skin})
 		}
 		if drawable != nil {
 			var skin *Skin
 			if hasSkin {
 				skin = drawable.Skin
 			}
-			lods, err := e.exportLODNodes(drawable, n.Name, world, skin)
+			lods, err := e.exportLODNodes(drawable, meshName, meshTransform, skin)
 			if err != nil {
 				return err
 			}
@@ -1504,7 +1529,7 @@ func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
 	if l == nil {
 		return nil
 	}
-	gl, err := sceneLightToGLTF(l, n.Name)
+	gl, err := sceneLightToGLTF(l, n.Name, cmp.Or(e.opts.LightIntensityScale, 1))
 	if err != nil {
 		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
 	}
@@ -1544,11 +1569,11 @@ func punctualLightKind(k sceneformat.LightKind) bool {
 	return k == sceneformat.LightDirectional || k == sceneformat.LightPoint || k == sceneformat.LightSpot
 }
 
-// sceneLightToGLTF converts a directional, point or spot scene light into a KHR_lights_punctual light named after its model node, else its object, else fallbackName. The color is the light's linear tint with its temperature applied, and intensity and range carry over unchanged, since Build reads a model light's intensity as the scene's unitless scale.
-func sceneLightToGLTF(l *Light, fallbackName string) (exportGLTFLight, error) {
+// sceneLightToGLTF converts a directional, point or spot scene light into a KHR_lights_punctual light named after its model node, else its object, else fallbackName. The color is the light's linear tint with its temperature applied, the intensity is multiplied by intensityScale, and range carries over unchanged.
+func sceneLightToGLTF(l *Light, fallbackName string, intensityScale float32) (exportGLTFLight, error) {
 	name := cmp.Or(l.ModelNode, l.Object, fallbackName)
 	c := lightLinearColor(&l.Doc)
-	intensity := l.Doc.EffectiveIntensity()
+	intensity := l.Doc.EffectiveIntensity() * intensityScale
 	for _, v := range []float32{c.X, c.Y, c.Z, intensity, l.Doc.Range} {
 		if !isFinite(v) || v < 0 {
 			return exportGLTFLight{}, errors.New("light color, intensity and range must be finite and non-negative")

@@ -2,11 +2,14 @@ package scenemodel_test
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"math"
 	"testing"
 	"testing/fstest"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
 )
@@ -148,4 +151,95 @@ func lightDocOf(t *testing.T, b *scenemodel.Built, object string) sceneformat.Li
 
 func near32(a, b float32) bool {
 	return math.Abs(float64(a-b)) <= 1e-4*max(1, math.Abs(float64(b)))
+}
+
+// TestExportGLBLightIntensityScale checks that ExportOptions.LightIntensityScale multiplies the written intensities, that modelLightIntensity with its inverse reads them back, and that an invalid factor is an error.
+func TestExportGLBLightIntensityScale(t *testing.T) {
+	built := buildYAML(t, exportLightsScene, nil)
+	const scale = 683
+	data := exportBytes(t, built, scenemodel.ExportOptions{Lights: true, LightIntensityScale: scale})
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	for _, l := range loaded.Lights {
+		doc := lightDocOf(t, built, l.Name)
+		if want := doc.EffectiveIntensity() * scale; !near32(l.Intensity, want) {
+			t.Fatalf("%s: intensity %v, want %v", l.Name, l.Intensity, want)
+		}
+	}
+	rt := buildYAML(t, fmt.Sprintf(`version: 4
+layers:
+  - name: world
+    objects:
+      - id: exported
+        model: exported.glb
+        modelLights: true
+        modelLightIntensity: %v
+`, 1.0/scale), fstest.MapFS{"exported.glb": {Data: data}})
+	if len(rt.Lights) != 3 {
+		t.Fatalf("re-imported %d lights, want 3", len(rt.Lights))
+	}
+	for _, l := range rt.Lights {
+		doc := lightDocOf(t, built, l.ModelNode)
+		if got, want := l.Doc.EffectiveIntensity(), doc.EffectiveIntensity(); !near32(got, want) {
+			t.Fatalf("%s: re-imported intensity %v, want %v", l.ModelNode, got, want)
+		}
+	}
+	for _, bad := range []float32{-1, float32(math.Inf(1)), float32(math.NaN())} {
+		if err := scenemodel.ExportGLB(built, io.Discard, scenemodel.ExportOptions{Lights: true, LightIntensityScale: bad}); err == nil {
+			t.Fatalf("LightIntensityScale %v: no error", bad)
+		}
+	}
+}
+
+// TestExportGLBLightOnSkinnedObject checks that a light on an envelope-skinned object keeps the object's world transform in hierarchical and flattened exports, while the skinned mesh goes on its own identity node.
+func TestExportGLBLightOnSkinnedObject(t *testing.T) {
+	built := buildYAML(t, `version: 4
+layers:
+  - name: main
+    objects:
+      - id: hip
+        "y": 1
+        children: [{id: knee, "y": -0.38}]
+      - id: lantern
+        x: 5
+        "y": 3
+        rotY: 0.4
+        scaleX: 0.08
+        scaleY: 0.4
+        scaleZ: 0.08
+        mesh: capsule
+        skin: {joints: [hip, knee]}
+        light: {kind: point, intensity: 4, range: 6}
+`, nil)
+	for _, flatten := range []bool{false, true} {
+		data := exportBytes(t, built, scenemodel.ExportOptions{Lights: true, Flatten: flatten})
+		loaded, err := gltf.Load(data, nil)
+		if err != nil {
+			t.Fatalf("gltf.Load: %v", err)
+		}
+		if err := loaded.ComputeWorldMatrices(); err != nil {
+			t.Fatal(err)
+		}
+		var lightNode, meshNode *gltf.Node
+		for i := range loaded.Nodes {
+			n := &loaded.Nodes[i]
+			if n.Light >= 0 {
+				lightNode = n
+			}
+			if n.Skin >= 0 {
+				meshNode = n
+			}
+		}
+		if lightNode == nil || meshNode == nil || lightNode == meshNode {
+			t.Fatalf("flatten=%v: light node %+v, skinned node %+v, want two nodes", flatten, lightNode, meshNode)
+		}
+		if want := built.Objects["lantern"].WorldMatrix(); lightNode.Name != "lantern" || !lightNode.WorldMatrix.ApproxEqual(want, 1e-5) {
+			t.Fatalf("flatten=%v: light node %q world = %v, want lantern at %v", flatten, lightNode.Name, lightNode.WorldMatrix, want)
+		}
+		if meshNode.Name != "lantern_mesh" || meshNode.Parent != -1 || !meshNode.WorldMatrix.ApproxEqual(math3d.Mat4Identity(), 1e-6) {
+			t.Fatalf("flatten=%v: skinned node %q (parent %d) world = %v, want lantern_mesh at the identity", flatten, meshNode.Name, meshNode.Parent, meshNode.WorldMatrix)
+		}
+	}
 }
