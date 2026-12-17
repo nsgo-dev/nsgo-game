@@ -267,7 +267,7 @@ world.AddBody(water)
 
 `World.AddJoint` 按确定的插入顺序求解 `DistanceJoint`、`BallJoint`、`SwingTwistJoint`、`HingeJoint`、`SliderJoint`、`FixedJoint` 和 `SixDOFJoint`：
 
-- `HingeJoint.Angle` 会跨步累计，持续转动的铰链会报告超过 ±π 的角度，`MinAngle`/`MaxAngle` 也可以跨越一圈以上。除速度马达（`MotorTargetVel`、`MotorMaxTorque`）外，还支持可选的弹簧与位置驱动（`DriveTargetAngle`、`DriveStiffness`、`DriveDamping`、`DriveMaxTorque`），可将门或主动关节平滑拉回目标角度。
+- `NewHingeJoint` 的铰链轴使用刚体 A 的局部空间，并按两个刚体当前的旋转把同一条世界轴换算到刚体 B 的局部空间，因此朝向不同的刚体也绕同一条世界轴转动。`HingeJoint.Angle` 会跨步累计，持续转动的铰链会报告超过 ±π 的角度，`MinAngle`/`MaxAngle` 也可以跨越一圈以上。除速度马达（`MotorTargetVel`、`MotorMaxTorque`）外，还支持可选的弹簧与位置驱动（`DriveTargetAngle`、`DriveStiffness`、`DriveDamping`、`DriveMaxTorque`），可将门或主动关节平滑拉回目标角度。
 - `SliderJoint` 除限位与速度马达外，同样支持沿滑轨轴的弹簧与位置驱动（`DriveTargetPos`、`DriveStiffness`、`DriveDamping`、`DriveMaxForce`）。
 - `DistanceJoint` 在距离位于 `[MinDistance, MaxDistance]` 之内时是松弛的；`Stiffness` 和 `Damping` 只让上下限变软，若要静止长度为 `L` 的弹簧，把两个上下限都设为 `L`。
 - `SwingTwistJoint` 为球窝关节提供四象限非对称椭圆摆动锥（`SwingMin1`、`SwingMax1`、`SwingMin2`、`SwingMax2`）与独立的扭转范围（`MinTwist`、`MaxTwist`），并可通过 `SwingAngles()` 和 `TwistAngle()` 读取当前角度。`BuildRagdoll` 对非铰链关节（肩、髋、躯干、头部等）使用 `SwingTwistJoint`，对肘、膝及显式指定 `HingeAxis` 的骨骼使用 `HingeJoint`；`SkeletonJoint` 支持可选的非对称摆动限位以及 `TwistLimit` / `MinTwist` / `MaxTwist`（仅设置 `SwingLimit > 0` 时默认启用 ±π/4 扭转限制，防止四肢绕自身轴自由旋转）。

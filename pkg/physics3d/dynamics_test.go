@@ -423,6 +423,46 @@ func TestHingeAngleContinuesPastPi(t *testing.T) {
 	}
 }
 
+func TestHingeBetweenDifferentlyOrientedBodiesUsesOneWorldAxis(t *testing.T) {
+	w := physics3d.NewWorld()
+	w.Gravity = physics3d.Vec3{}
+	w.SolverIterations = 12
+	// The frame is turned 90 degrees about Z, so the world +Y hinge axis is +X in its local space while the door keeps the identity rotation (#4031).
+	frameRot := physics3d.QuatFromAxisAngle(physics3d.Vec3{Z: 1}, math.Pi/2)
+	frameBody := physics3d.NewStaticBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.1}), physics3d.Vec3{})
+	frameBody.Rot = frameRot
+	frame := w.AddBody(frameBody)
+	door := w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 1, Z: 0.05}}), physics3d.Vec3{X: 0.5}, 4))
+	worldAxis := physics3d.Vec3{Y: 1}
+	hinge := physics3d.NewHingeJoint(frame, door, physics3d.Vec3{}, physics3d.Vec3{X: -0.5}, frameRot.Conjugate().RotateVec(worldAxis))
+	if !approxVec(hinge.LocalAxisB, worldAxis, 1e-5) {
+		t.Fatalf("LocalAxisB = %v, want the world axis in the door's frame %v", hinge.LocalAxisB, worldAxis)
+	}
+	hinge.MotorTargetVel = 2
+	hinge.MotorMaxTorque = 50
+	w.AddJoint(hinge)
+	if a := hinge.Angle(); !approx(a, 0, 1e-4) {
+		t.Fatalf("initial hinge angle = %v, want 0", a)
+	}
+
+	for i := range 120 {
+		if i%30 == 0 {
+			// Kick the door about the two locked axes while the motor turns it about the free one; the hinge must hold them.
+			door.AngVel = door.AngVel.Add(physics3d.Vec3{X: 3, Z: -3})
+		}
+		w.Step(step60)
+		if up := door.Rot.RotateVec(worldAxis); !approxVec(up, worldAxis, 0.02) {
+			t.Fatalf("step %d: door's hinge axis drifted to %v, want %v", i, up, worldAxis)
+		}
+	}
+	if av := door.AngVel; !approx(av.X, 0, 0.05) || !approx(av.Z, 0, 0.05) || !approx(av.Y, 2, 0.1) {
+		t.Fatalf("door angular velocity = %v, want the motor's 2 rad/s about +Y only", av)
+	}
+	if a := hinge.Angle(); a < 3.5 {
+		t.Fatalf("door turned only %v rad about the hinge in 2 s at 2 rad/s", a)
+	}
+}
+
 func TestRaycastFromInsideFacesTheRay(t *testing.T) {
 	ray := physics3d.Ray{Origin: physics3d.Vec3{X: 0.2, Y: 0.1}, Dir: physics3d.Vec3{X: 1}, MaxDist: 5}
 	want := physics3d.Vec3{X: -1}
