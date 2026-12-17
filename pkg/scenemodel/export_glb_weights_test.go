@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
 	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/game/pkg/scenemodel"
@@ -114,6 +115,58 @@ func TestExportGLBWeightFormat(t *testing.T) {
 	var buf bytes.Buffer
 	if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{WeightFormat: scenemodel.WeightFormat(9)}); err == nil {
 		t.Fatal("ExportGLB accepted an unknown WeightFormat")
+	}
+}
+
+// TestExportGLBWeightFormatClearsZeroWeightJoints verifies that a weight quantized to 0 clears its JOINTS_0 index, as a zero float weight does, so the Khronos validator reports no ACCESSOR_JOINTS_USED_ZERO_WEIGHT.
+func TestExportGLBWeightFormatClearsZeroWeightJoints(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(skinLegSceneYAML))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps := built.Skins[0].Drawable.Parts[0].Skin
+	ps.Joints[0] = [4]uint16{1, 2, 0, 0}
+	ps.Weights[0] = math3d.Vec4{X: 0.999, Y: 0.001}
+	ps.Joints[1] = [4]uint16{1, 2, 0, 0}
+	ps.Weights[1] = math3d.Vec4{X: 1 - 1e-6, Y: 1e-6}
+
+	for _, tc := range []struct {
+		name   string
+		format scenemodel.WeightFormat
+	}{
+		{"float", scenemodel.WeightFloat},
+		{"u8", scenemodel.WeightUnsignedByte},
+		{"u16", scenemodel.WeightUnsignedShort},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loaded, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{WeightFormat: tc.format}), nil)
+			if err != nil {
+				t.Fatalf("gltf.Load: %v", err)
+			}
+			tiny := 0
+			for _, m := range loaded.Meshes {
+				for _, p := range m.Primitives {
+					for i, w := range p.Weights0 {
+						ws := [4]float32{w.X, w.Y, w.Z, w.W}
+						for k := range 4 {
+							if ws[k] == 0 && p.Joints0[i][k] != 0 {
+								t.Fatalf("vertex %d uses joint %d with zero weight in component %d (joints %v, weights %v)", i, p.Joints0[i][k], k, p.Joints0[i], w)
+							}
+							if p.Joints0[i][k] == 2 && ws[k] > 0 && ws[k] < 0.01 {
+								tiny++
+							}
+						}
+					}
+				}
+			}
+			if wantTiny := map[string]int{"float": 2, "u8": 0, "u16": 1}[tc.name]; tiny != wantTiny {
+				t.Fatalf("%d vertices keep a tiny weight on joint 2, want %d", tiny, wantTiny)
+			}
+		})
 	}
 }
 
