@@ -1729,6 +1729,7 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 						l.OuterCone = nil
 						l.Projector = ""
 					case sceneformat.LightPoint:
+						l.Angle = 0
 						l.Size = [2]float32{}
 						l.Shape = ""
 						l.InnerCone = 0
@@ -1738,6 +1739,7 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 							l.Range = 10
 						}
 					case sceneformat.LightSpot:
+						l.Angle = 0
 						l.Size = [2]float32{}
 						l.Shape = ""
 						if l.Range <= 0 {
@@ -1750,6 +1752,7 @@ func light3DInspectorFields(ed *Editor, rev *core.Signal[uint64], objID string, 
 							l.InnerCone = *l.OuterCone
 						}
 					case sceneformat.LightArea:
+						l.Angle = 0
 						l.InnerCone = 0
 						l.OuterCone = nil
 						l.Projector = ""
