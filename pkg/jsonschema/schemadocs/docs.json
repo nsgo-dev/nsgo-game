@@ -10987,6 +10987,8 @@
 		"loopSurface.skin": "skin holds one canonicalized influence per welded vertex in pos; nil for unskinned meshes.",
 		"loopSurface.uv": "attr holds three attribute indices per triangle, into uv, uv2, color and linearColor; it is nil when the mesh has no attributes.",
 		"loopSurface.uv2": "attr holds three attribute indices per triangle, into uv, uv2, color and linearColor; it is nil when the mesh has no attributes.",
+		"mikkSpace": "mikkSpace is a corner's frame: os is its unit tangent, orient whether its UVs preserve orientation, and set whether a group gave it one at all.",
+		"mikkTri.orig": "the triangle's place in the input, which numbers its corners",
 		"mirroredCasterPipeline": "mirroredCasterPipeline is the clockwise-front-face copy of a shadow map's culling depth pipeline, which draws casters whose model matrix mirrors them. It is created on the first mirrored caster, so a shadow map that never draws one never has it. Shadow maps hold it by pointer so they stay comparable (gpu.PipelineDesc holds slices).",
 		"packedMip.blockHeight": "1 for uncompressed; compression block height for compressed",
 		"packedMip.bytesPerRow": "tightly packed row (or block-row) byte stride",
