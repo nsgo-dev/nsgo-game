@@ -40,3 +40,31 @@ func ExampleNewDomain() {
 	// Output:
 	// grid=12x16x12 steps=12 hasSmoke=true
 }
+
+func ExampleNewLiquidDomain() {
+	dom, err := fluid3d.NewLiquidDomain(fluid3d.LiquidConfig{
+		Resolution: 16,
+		Size:       [3]float32{1, 1, 0.5},
+		Gravity:    [3]float32{0, -9.81, 0},
+		PICBlend:   0.05,
+		Obstacles:  []fluid3d.Obstacle{fluid3d.ObstacleSphere{Center: [3]float32{0.2, -0.35, 0}, Radius: 0.1}},
+	})
+	if err != nil {
+		panic(err)
+	}
+	n, err := dom.Fill(fluid3d.LiquidSource{
+		Shape:       fluid3d.SourceBox,
+		Center:      [3]float32{-0.35, -0.25, 0},
+		HalfExtents: [3]float32{0.15, 0.25, 0.25},
+	})
+	if err != nil {
+		panic(err)
+	}
+	for range 12 {
+		dom.Step()
+	}
+	sdf := dom.SurfaceSDF(nil, 0)
+	fmt.Printf("particles=%d kept=%v liquid=%v\n", n, dom.ParticleCount() == n, dom.SurfaceVolume(sdf) > 0)
+	// Output:
+	// particles=2480 kept=true liquid=true
+}

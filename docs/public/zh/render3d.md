@@ -1670,6 +1670,15 @@ if _, err := fvPass.Prepare(dev, cam, float32(w), float32(h), lights, dirShadow,
 | --- | --- |
 | ![添加烟雾域前的篝火场景](../../screenshots/smoke-domains/before.png) | ![添加烟雾域后第 2.0 秒的篝火烟雾与火焰](../../screenshots/smoke-domains/after.png) |
 
+## 液体域
+
+`fluid3d.LiquidDomain` 以 FLIP 方法模拟倾倒、飞溅与灌满容器的液体：粒子携带液体及其速度，每一步先把粒子传到 MAC 网格，在网格上施加重力与隐式黏度，以 MIC(0) 预条件共轭梯度求解带自由液面的压力（空气中压力为零，固体面上无流量），再把网格速度的变化传回粒子，并按 `PICBlend` 混入网格速度。压力求解还会让粒子比初始播撒更密的格子膨胀，让远离液面的稀疏格子收缩，使液体保持体积。坐标是以米为单位的域局部坐标，域范围为 `[-Size/2, Size/2]`，六面域壁始终是固体。
+
+- **障碍物**：`LiquidConfig.Obstacles` 接受有符号距离（`ObstacleBox`、`ObstacleSphere`、`ObstacleFunc`）或封闭三角网格（`NewObstacleMesh`，以环绕数判定内外，因此变换到域空间的场景碰撞体可直接使用）。`NewLiquidDomain` 只在网格节点上采样一次，所以障碍物按网格分辨率解析，网格障碍物的开销随三角形数乘以节点数增长。粒子每次移动后都会沿距离场梯度被推出，推不出来的粒子保留上一位置，因此没有粒子会停在障碍物内部。
+- **发射源**：`Fill` 在球体或盒体内每个格子播撒 `ParticlesPerAxis`³ 个带抖动的粒子；同一个 `LiquidSource` 传给 `Step` 时是入流，会把覆盖的格子补满，并以其速度驱动其中的液体。粒子从不删除，达到 `MaxParticles` 后发射源停止发射。
+- **液面**：`SurfaceSDF` 由粒子在格子中心写出有符号距离（Zhu 与 Bridson 的粒子平均液面），用于绘制或烘焙网格，`SurfaceVolume` 计算其包围的体积。单元测试中，封闭盒内的溃坝保留全部粒子，2 秒内液面体积与初始值相差不超过 5%。
+- **确定性**：求解器在单个 goroutine 上运行，抖动由 `Seed` 生成，因此同一 `GOARCH` 上相同输入得到逐位相同的粒子（`Hash`），与 `GOMAXPROCS` 无关。`Snapshot` 与 `Restore` 保存粒子检查点以便跳转。粒子一个子步内会越过多于一个格子时，该子步继续细分，最多 8 次。
+
 ## 场景光源阴影与投影纹理设置
 
 场景光源可包含 `shadow.bias`、`normalBias`、`opacity`（取值 `[0, 1]`）、`softness`、`cascades`（取值 `[0, 4]`）与 `maxDistance`，以及 `fade.begin`、`fade.length`、`fade.shadow` 和聚光灯使用的 `projector` 投影纹理（以项目根目录为起点、用斜杠分隔路径）。点光和聚光灯的强度会根据活动相机距离从 `begin` 到 `length` 使用 smoothstep 淡出。`length` 为零时在 `begin` 处立即关闭，`shadow` 控制阴影淡出距离，省略时跟随 `begin` 且不会晚于光源。方向光拒绝 `fade`。解析器会拒绝方向光和点光设置投影纹理。解析时会拒绝负数、非有限值或超出范围的值，并指出出错的字段。`scenemodel.Renderer` 会读取 `bias`、`normalBias`、`opacity`、`softness`（作为 PCF 采样间距）、`cascades`（通过 `CascadedShadowMap`）、`maxDistance`、`fade` 与 `projector`（[场景模型](scenemodel.md#阴影设置)）。

@@ -1,0 +1,267 @@
+package fluid3d
+
+import "math"
+
+// advance runs one FLIP step of dt seconds: particles to grid, forces, pressure projection with a free surface, grid to particles, and particle advection.
+func (d *LiquidDomain) advance(dt float32) {
+	d.markLiquid()
+	d.particlesToGrid()
+	for a := range 3 {
+		f := &d.face[a]
+		d.extrapolate(f)
+		zeroSolidFaces(f)
+		copy(f.saved, f.vel)
+	}
+	d.applyGravity(dt)
+	if d.cfg.Viscosity > 0 {
+		d.applyViscosity(dt)
+	}
+	d.project(dt)
+	for a := range 3 {
+		f := &d.face[a]
+		d.markFluidFaces(a)
+		d.extrapolate(f)
+		zeroSolidFaces(f)
+	}
+	d.gridToParticles()
+	d.advectParticles(dt)
+}
+
+// markLiquid flags non-solid cells holding at least one particle and splats the particle density used for volume correction.
+func (d *LiquidDomain) markLiquid() {
+	d.countParticles()
+	clear(d.weight)
+	for c := range d.n {
+		d.liquid[c] = d.count[c] > 0 && !d.cellSolid[c]
+	}
+	for i := range d.pos {
+		g := d.gridCoord(d.pos[i])
+		splatTrilinear(d.weight, nil, [3]int{d.nx, d.ny, d.nz}, g[0]-0.5, g[1]-0.5, g[2]-0.5, 1, true)
+	}
+}
+
+// splatTrilinear adds val (and the weight itself to wgrid when non-nil) to the eight grid samples around index coordinate (x, y, z). Samples outside the grid are skipped, or with clampEdges folded onto the nearest edge sample so a particle's whole weight stays in the grid.
+func splatTrilinear(grid, wgrid []float32, dims [3]int, x, y, z, val float32, clampEdges bool) {
+	fx, fy, fz := float32(math.Floor(float64(x))), float32(math.Floor(float64(y))), float32(math.Floor(float64(z)))
+	i0, j0, k0 := int(fx), int(fy), int(fz)
+	tx, ty, tz := x-fx, y-fy, z-fz
+	for dk := range 2 {
+		k := k0 + dk
+		if k < 0 || k >= dims[2] {
+			if !clampEdges {
+				continue
+			}
+			k = clampInt(k, 0, dims[2]-1)
+		}
+		wz := tz
+		if dk == 0 {
+			wz = 1 - tz
+		}
+		for dj := range 2 {
+			j := j0 + dj
+			if j < 0 || j >= dims[1] {
+				if !clampEdges {
+					continue
+				}
+				j = clampInt(j, 0, dims[1]-1)
+			}
+			wy := ty
+			if dj == 0 {
+				wy = 1 - ty
+			}
+			for di := range 2 {
+				i := i0 + di
+				if i < 0 || i >= dims[0] {
+					if !clampEdges {
+						continue
+					}
+					i = clampInt(i, 0, dims[0]-1)
+				}
+				wx := tx
+				if di == 0 {
+					wx = 1 - tx
+				}
+				w := float32(float32(wx*wy) * wz)
+				idx := i + dims[0]*(j+dims[1]*k)
+				grid[idx] += float32(w * val)
+				if wgrid != nil {
+					wgrid[idx] += w
+				}
+			}
+		}
+	}
+}
+
+// faceCoord converts a grid coordinate to face-grid index coordinates for axis a, whose faces sit at integer a and half-integer other axes.
+func faceCoord(g [3]float32, a int) [3]float32 {
+	out := [3]float32{g[0] - 0.5, g[1] - 0.5, g[2] - 0.5}
+	out[a] = g[a]
+	return out
+}
+
+func (d *LiquidDomain) particlesToGrid() {
+	for a := range 3 {
+		f := &d.face[a]
+		clear(f.vel)
+		clear(f.w)
+	}
+	for i := range d.pos {
+		g := d.gridCoord(d.pos[i])
+		for a := range 3 {
+			f := &d.face[a]
+			fc := faceCoord(g, a)
+			splatTrilinear(f.vel, f.w, f.dims, fc[0], fc[1], fc[2], d.vel[i][a], false)
+		}
+	}
+	for a := range 3 {
+		f := &d.face[a]
+		for idx, w := range f.w {
+			f.valid[idx] = w > 0 && !f.solid[idx]
+			if f.valid[idx] {
+				f.vel[idx] /= w
+			} else {
+				f.vel[idx] = 0
+			}
+		}
+	}
+}
+
+func zeroSolidFaces(f *faceGrid) {
+	for idx, s := range f.solid {
+		if s {
+			f.vel[idx] = 0
+		}
+	}
+}
+
+// extrapolate extends valid face velocities into invalid faces one layer at a time, averaging valid neighbors; each layer reads only the previous one, so the result does not depend on loop order.
+func (d *LiquidDomain) extrapolate(f *faceGrid) {
+	nx, ny, nz := f.dims[0], f.dims[1], f.dims[2]
+	for range liquidExtrapolationLayers {
+		copy(f.next, f.valid)
+		changed := false
+		for k := range nz {
+			for j := range ny {
+				for i := range nx {
+					idx := f.idx(i, j, k)
+					if f.valid[idx] || f.solid[idx] {
+						continue
+					}
+					var sum float32
+					cnt := 0
+					add := func(ii, jj, kk int) {
+						if ii < 0 || jj < 0 || kk < 0 || ii >= nx || jj >= ny || kk >= nz {
+							return
+						}
+						n := f.idx(ii, jj, kk)
+						if f.valid[n] {
+							sum += f.vel[n]
+							cnt++
+						}
+					}
+					add(i-1, j, k)
+					add(i+1, j, k)
+					add(i, j-1, k)
+					add(i, j+1, k)
+					add(i, j, k-1)
+					add(i, j, k+1)
+					if cnt > 0 {
+						f.tmp[idx] = sum / float32(cnt)
+						f.next[idx] = true
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			return
+		}
+		for idx := range f.next {
+			if f.next[idx] && !f.valid[idx] {
+				f.vel[idx] = f.tmp[idx]
+			}
+		}
+		f.valid, f.next = f.next, f.valid
+	}
+}
+
+func (d *LiquidDomain) applyGravity(dt float32) {
+	for a := range 3 {
+		dv := float32(d.cfg.Gravity[a] * dt)
+		if dv == 0 {
+			continue
+		}
+		f := &d.face[a]
+		for idx := range f.vel {
+			if !f.solid[idx] {
+				f.vel[idx] += dv
+			}
+		}
+	}
+}
+
+// isFluidFace reports whether face idx of axis a is non-solid and borders at least one liquid cell.
+func (d *LiquidDomain) isFluidFace(a, i, j, k int) bool {
+	c := [3]int{i, j, k}
+	if c[a] < [3]int{d.nx, d.ny, d.nz}[a] && d.liquid[d.cellIdx(c[0], c[1], c[2])] {
+		return true
+	}
+	c[a]--
+	return c[a] >= 0 && d.liquid[d.cellIdx(c[0], c[1], c[2])]
+}
+
+func (d *LiquidDomain) markFluidFaces(a int) {
+	f := &d.face[a]
+	for k := range f.dims[2] {
+		for j := range f.dims[1] {
+			for i := range f.dims[0] {
+				idx := f.idx(i, j, k)
+				f.valid[idx] = !f.solid[idx] && d.isFluidFace(a, i, j, k)
+			}
+		}
+	}
+}
+
+// applyViscosity solves (I - nu*dt*Laplacian) u = u* on fluid faces with fixed Jacobi iterations; solid faces are no-slip and air faces keep their extrapolated velocity.
+func (d *LiquidDomain) applyViscosity(dt float32) {
+	for a := range 3 {
+		d.markFluidFaces(a)
+		f := &d.face[a]
+		nx, ny, nz := f.dims[0], f.dims[1], f.dims[2]
+		var coef [3]float32
+		var diag float32 = 1
+		for b := range 3 {
+			coef[b] = float32(float32(d.cfg.Viscosity*dt) * float32(d.invH[b]*d.invH[b]))
+			diag += float32(2 * coef[b])
+		}
+		// The splat weights are no longer needed after particlesToGrid, so they hold the right-hand side.
+		copy(f.w, f.vel)
+		for range liquidViscosityIterations {
+			copy(f.tmp, f.vel)
+			for k := range nz {
+				for j := range ny {
+					for i := range nx {
+						idx := f.idx(i, j, k)
+						if !f.valid[idx] {
+							continue
+						}
+						sum := f.w[idx]
+						nb := func(b, off int) float32 {
+							c := [3]int{i, j, k}
+							c[b] += off
+							if c[b] < 0 || c[b] >= f.dims[b] {
+								return 0
+							}
+							return f.tmp[f.idx(c[0], c[1], c[2])]
+						}
+						for b := range 3 {
+							sum += float32(coef[b] * (nb(b, -1) + nb(b, 1)))
+						}
+						f.vel[idx] = sum / diag
+					}
+				}
+			}
+		}
+		zeroSolidFaces(f)
+	}
+}
