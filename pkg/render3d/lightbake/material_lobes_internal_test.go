@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 )
 
-// TestRenderCameraSheenAndSubsurfaceMatchShadePoint checks a plane under one directional light, seen at an angle by an orthographic camera, against render3d.ShadePoint for sheen, a thin subsurface and a solid one, with the light above the plane and, for subsurface, below it: through the back of the thin plane and just past the solid one's terminator.
+// TestRenderCameraSheenAndSubsurfaceMatchShadePoint checks a plane under one directional light, seen at an angle by an orthographic camera, against render3d.ShadePoint for sheen, a thin subsurface and a solid one, with the light above the plane and, for subsurface, below it: through the back of the thin plane, while the flat solid one has no curvature to wrap the light past its terminator by and stays dark.
 func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 	const intensity = 3
 	view := math3d.Vec3{X: 0.5, Y: 0.3, Z: 1}.Norm()
@@ -23,14 +23,15 @@ func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 		name  string
 		mat   Material
 		theta float64
+		dark  bool
 	}{
-		{"brushed", Material{BaseColor: base, Roughness: 0.5, Anisotropy: render3d.AnisotropyFeature{Strength: 0.85, Rotation: 0.8}}, 0.55},
-		{"sheen", Material{BaseColor: base, Roughness: 0.7, Sheen: sheen}, 1.1},
-		{"thin subsurface front", Material{BaseColor: base, Roughness: 0.7, Subsurface: thin}, 0.6},
-		{"thin subsurface back", Material{BaseColor: base, Roughness: 0.7, Subsurface: thin}, 2.4},
-		{"solid subsurface front", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid}, 0.6},
-		{"solid subsurface past terminator", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid}, 1.8},
-		{"sheen and subsurface", Material{BaseColor: base, Roughness: 0.5, Clearcoat: 0.5, Sheen: sheen, Subsurface: solid}, 0.9},
+		{"brushed", Material{BaseColor: base, Roughness: 0.5, Anisotropy: render3d.AnisotropyFeature{Strength: 0.85, Rotation: 0.8}}, 0.55, false},
+		{"sheen", Material{BaseColor: base, Roughness: 0.7, Sheen: sheen}, 1.1, false},
+		{"thin subsurface front", Material{BaseColor: base, Roughness: 0.7, Subsurface: thin}, 0.6, false},
+		{"thin subsurface back", Material{BaseColor: base, Roughness: 0.7, Subsurface: thin}, 2.4, false},
+		{"solid subsurface front", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid}, 0.6, false},
+		{"solid subsurface past terminator", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid}, 1.8, true},
+		{"sheen and subsurface", Material{BaseColor: base, Roughness: 0.5, Clearcoat: 0.5, Sheen: sheen, Subsurface: solid}, 0.9, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			toLight := math3d.Vec3{X: -float32(math.Sin(tc.theta)), Z: float32(math.Cos(tc.theta))}
@@ -43,8 +44,15 @@ func TestRenderCameraSheenAndSubsurfaceMatchShadePoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			pbr := render3d.PBRMaterial{BaseColor: tc.mat.BaseColor, Roughness: tc.mat.Roughness, Clearcoat: tc.mat.Clearcoat, Sheen: tc.mat.Sheen, Subsurface: tc.mat.Subsurface, Anisotropy: tc.mat.Anisotropy}
-			rig := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}}}
-			want := render3d.ShadePoint(math3d.Vec3{}, math3d.Vec3{Z: 1}, view, pbr, rig)
+			want := flatShadePoint(view, pbr, toLight, intensity)
+			if tc.dark {
+				for i, c := range img.Pix {
+					if c.Len() > 1e-6 {
+						t.Fatalf("pixel %d = %v, want dark", i, c)
+					}
+				}
+				return
+			}
 			if !(want.X > 1e-3) {
 				t.Fatalf("ShadePoint = %v, want a lit surface", want)
 			}
@@ -89,6 +97,97 @@ func TestSubsurfaceScatterMatchesEvalCos(t *testing.T) {
 			sampled, uniform = sampled.Scale(1.0/samples), uniform.Scale(1.0/samples)
 			if relErr(sampled.X, uniform.X) > 0.02 || relErr(sampled.Y, uniform.Y) > 0.02 || relErr(sampled.Z, uniform.Z) > 0.02 {
 				t.Fatalf("importance-sampled albedo %v, uniformly sampled %v, want within 2%%", sampled, uniform)
+			}
+		})
+	}
+}
+
+// flatShadePoint returns render3d.ShadePoint at a point of the plane z = 0 seen from v under one directional light of the given intensity arriving from toLight, as RenderCamera shades the flat plane: ShadePoint knows no curvature and wraps a solid subsurface by a fixed width, which the plane's zero curvature replaces by no wrap.
+func flatShadePoint(v math3d.Vec3, pbr render3d.PBRMaterial, toLight math3d.Vec3, intensity float32) math3d.Vec3 {
+	n := math3d.Vec3{Z: 1}
+	rig := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}}}
+	want := render3d.ShadePoint(math3d.Vec3{}, n, v, pbr, rig)
+	fixed := render3d.SubsurfaceWrap(pbr.Subsurface.Radius, -1)
+	if fixed < 0 {
+		return want
+	}
+	ss := newSurface(&Material{BaseColor: pbr.BaseColor, Metallic: pbr.Metallic, Transmission: pbr.Transmission, Subsurface: pbr.Subsurface}, pbr.BaseColor, n.Dot(v)).ss
+	ndotl := n.Dot(toLight.Norm())
+	return want.Add(ss.Scale((subsurfaceTerm(ndotl, 0) - subsurfaceTerm(ndotl, fixed)) * intensity * invPi))
+}
+
+// bentQuad is cameraQuad(h) with its normals tilted by tilt radians toward -X along its left edge and +X along its right one, the normals of a surface curved about the Y axis.
+func bentQuad(h, tilt float32) render3d.Mesh {
+	q := cameraQuad(h)
+	s, c := float32(math.Sin(float64(tilt))), float32(math.Cos(float64(tilt)))
+	l, r := math3d.Vec3{X: -s, Z: c}, math3d.Vec3{X: s, Z: c}
+	q.Normals = []math3d.Vec3{l, r, r, l}
+	return q
+}
+
+// TestTriangleCurvature checks that a triangle's curvature is about 1/R where its vertex normals sample a sphere of radius R, and 0 for a flat-shaded one.
+func TestTriangleCurvature(t *testing.T) {
+	const radius = 2
+	p := [3]math3d.Vec3{math3d.Vec3{X: 0.1, Y: 0, Z: 1}.Norm(), math3d.Vec3{X: -0.05, Y: 0.08, Z: 1}.Norm(), math3d.Vec3{X: -0.05, Y: -0.08, Z: 1}.Norm()}
+	tri := bvhTriangle{v0: p[0].Scale(radius), e1: p[1].Sub(p[0]).Scale(radius), e2: p[2].Sub(p[0]).Scale(radius), n0: p[0], n1: p[1], n2: p[2]}
+	if got := tri.curvature(); math.Abs(float64(got)-1.0/radius) > 1e-3 {
+		t.Errorf("sphere curvature = %v, want %v", got, 1.0/radius)
+	}
+	tri.n0, tri.n1, tri.n2 = p[0], p[0], p[0]
+	if got := tri.curvature(); got != 0 {
+		t.Errorf("flat-shaded curvature = %v, want 0", got)
+	}
+}
+
+// TestRenderCameraSolidSubsurfaceWrapsByCurvature checks that a solid subsurface wraps light past the terminator by its radius times the curvature of the surface: a surface curved about Y, lit from just behind its middle, stays dark there with a small radius and lights up with a large one, matching render3d.ShadePoint with the wrap render3d.SubsurfaceWrap gives, while a flat one stays dark at any radius.
+func TestRenderCameraSolidSubsurfaceWrapsByCurvature(t *testing.T) {
+	const intensity, tilt = 3, 0.8
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 0.02, 1, 0.1, 100)
+	toLight := math3d.Vec3{X: -0.95, Z: -0.3}.Norm()
+	bent := bentQuad(4, tilt)
+	var tri bvhTriangle
+	tri.e1, tri.e2 = bent.Positions[1].Sub(bent.Positions[0]), bent.Positions[2].Sub(bent.Positions[0])
+	tri.n0, tri.n1, tri.n2 = bent.Normals[0], bent.Normals[1], bent.Normals[2]
+	k := tri.curvature()
+	for _, tc := range []struct {
+		name   string
+		mesh   render3d.Mesh
+		radius float32
+		lit    bool
+	}{
+		{"flat", cameraQuad(4), 50, false},
+		{"curved small radius", bent, 0.5, false},
+		{"curved large radius", bent, 5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mat := Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.6, Z: 0.5}, Roughness: 0.7, Subsurface: render3d.SubsurfaceFeature{Amount: 0.8, Color: [3]float32{1, 0.5, 0.3}, Radius: tc.radius}}
+			scene := &Scene{
+				Meshes: []StaticMesh{{Object: "surface", Mesh: tc.mesh, World: math3d.Mat4Identity(), Material: mat}},
+				Lights: []StaticLight{{Kind: LightDirectional, Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}},
+			}
+			img, err := renderSceneCamera(scene, cam, CameraRenderOptions{Width: 2, Height: 2, Samples: 4, DirectOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := img.Pix[0]
+			if !tc.lit {
+				if c.Len() > 1e-6 {
+					t.Fatalf("pixel = %v, want dark", c)
+				}
+				return
+			}
+			wrap := render3d.SubsurfaceWrap(tc.radius, k)
+			if wrap <= 0.3 {
+				t.Fatalf("curvature %v gives radius %v a wrap of only %v", k, tc.radius, wrap)
+			}
+			// The pixels lie within 0.01 of the middle, where the normal is +Z: ShadePoint's fixed wrap there differs from SubsurfaceWrap's, so correct it as flatShadePoint corrects the plane's.
+			v := math3d.Vec3{Z: 1}
+			pbr := render3d.PBRMaterial{BaseColor: mat.BaseColor, Roughness: mat.Roughness, Subsurface: mat.Subsurface}
+			ss := newSurface(&mat, mat.BaseColor, 1).ss
+			ndotl := toLight.Z
+			want := flatShadePoint(v, pbr, toLight, intensity).Add(ss.Scale(subsurfaceTerm(ndotl, wrap) * intensity * invPi))
+			if !(want.X > 1e-3) || relErr(c.X, want.X) > 0.02 || relErr(c.Y, want.Y) > 0.02 || relErr(c.Z, want.Z) > 0.02 {
+				t.Fatalf("pixel = %v, want %v (wrap %v)", c, want, wrap)
 			}
 		})
 	}

@@ -707,7 +707,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
 	let dp2 = dpdy(in.world_pos);
 	let duv1 = dpdx(in.uv);
 	let duv2 = dpdy(in.uv);
-	let ss_wrap = material_subsurface_wrap(mat_features.subsurface_radius.x);
+	// A solid subsurface wraps by its radius times the surface curvature, how far the unit normal turns per scene unit across the pixel quad; on a device whose derivatives are zero the curvature is unknown (-1).
+	let ss_dp = length(fwidth(in.world_pos));
+	let ss_curvature = select(-1.0, length(fwidth(normalize(in.world_normal))) / max(ss_dp, 1e-20), ss_dp > 0.0);
+	let ss_wrap = material_subsurface_wrap_curved(mat_features.subsurface_radius.x, ss_curvature);
 	let base = pbr_draw.base_color * texel;
 	if (pbr_draw.pbr_params.z > 0.0 && base.a < pbr_draw.pbr_params.z) {
 		discard;

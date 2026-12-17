@@ -376,12 +376,12 @@ fn sample_lobe_maps(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>
 // lobeMappedFeaturesWGSL turns a lit feature shader from featureLitShader into its lobe-mapped variant, before normalMappedFeaturesWGSL when the part is also normal-mapped: it declares the lobe map array at lobeMapBinding(normalMapped) and multiplies the sheen and subsurface uniforms by their maps, and the solid subsurface radius by the thickness map.
 func lobeMappedFeaturesWGSL(src string, normalMapped bool) (string, error) {
 	const binding = "@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;\n"
-	const oldWrap = "\tlet ss_wrap = material_subsurface_wrap(mat_features.subsurface_radius.x);\n"
+	const oldWrap = "\tlet ss_wrap = material_subsurface_wrap_curved(mat_features.subsurface_radius.x, ss_curvature);\n"
 	const newWrap = `	// Sample the lobe maps in uniform control flow too: sheen color and roughness, subsurface color and amount, and the thickness that makes a solid subsurface thin where it is 0.
 	let lobe_maps = sample_lobe_maps(in.uv, in.local_pos, in.local_normal);
 	let lobe_sheen = mat_features.sheen * lobe_maps.sheen;
 	let lobe_subsurface = mat_features.subsurface * lobe_maps.subsurface;
-	let ss_wrap = material_subsurface_wrap(mat_features.subsurface_radius.x * lobe_maps.thickness);
+	let ss_wrap = material_subsurface_wrap_curved(mat_features.subsurface_radius.x * lobe_maps.thickness, ss_curvature);
 `
 	const oldLobes = "mat_features.sheen, mat_features.subsurface, ss_wrap"
 	for _, s := range []string{binding, oldWrap, oldLobes} {

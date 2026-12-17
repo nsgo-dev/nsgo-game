@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/scene3d"
 )
 
-// TestRenderCameraLobeMapsMatchShadePoint checks a plane under one directional light against render3d.ShadePoint with its sheen and subsurface scaled as their maps scale them: sheen color by RGB and roughness by alpha, subsurface amount by alpha and color by RGB, and a solid subsurface's radius by green, which at 0 makes it thin and lets the light below the plane through.
+// TestRenderCameraLobeMapsMatchShadePoint checks a plane under one directional light against render3d.ShadePoint with its sheen and subsurface scaled as their maps scale them: sheen color by RGB and roughness by alpha, subsurface amount by alpha and color by RGB, and a solid subsurface's radius by green, which at 0 makes it thin and lets the light below the plane through. The flat plane gives a solid subsurface no wrap (flatShadePoint).
 func TestRenderCameraLobeMapsMatchShadePoint(t *testing.T) {
 	const intensity = 3
 	view := math3d.Vec3{X: 0.5, Y: 0.3, Z: 1}.Norm()
@@ -39,10 +39,10 @@ func TestRenderCameraLobeMapsMatchShadePoint(t *testing.T) {
 			m.Sheen.Color = [3]float32{sheen.Color[0] * lin(tint.R), sheen.Color[1] * lin(tint.G), sheen.Color[2] * lin(tint.B)}
 			m.Sheen.Roughness = sheen.Roughness * 128 / 255
 		}, 1.1},
-		{"subsurface past terminator", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid, SubsurfaceTexture: solidImg(color.NRGBA{A: 128}), SubsurfaceColorTexture: solidImg(tint), ThicknessTexture: solidImg(color.NRGBA{G: 255, A: 255})}, func(m *render3d.PBRMaterial) {
+		{"solid subsurface", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid, SubsurfaceTexture: solidImg(color.NRGBA{A: 128}), SubsurfaceColorTexture: solidImg(tint), ThicknessTexture: solidImg(color.NRGBA{G: 255, A: 255})}, func(m *render3d.PBRMaterial) {
 			m.Subsurface.Amount = solid.Amount * 128 / 255
 			m.Subsurface.Color = [3]float32{lin(tint.R), lin(tint.G), lin(tint.B)}
-		}, 1.8},
+		}, 1.2},
 		{"zero thickness through the back", Material{BaseColor: base, Roughness: 0.7, Subsurface: solid, ThicknessTexture: solidImg(color.NRGBA{R: 255, B: 255, A: 255})}, func(m *render3d.PBRMaterial) {
 			m.Subsurface.Radius = 0
 		}, 2.4},
@@ -58,10 +58,9 @@ func TestRenderCameraLobeMapsMatchShadePoint(t *testing.T) {
 				t.Fatal(err)
 			}
 			pbr := render3d.PBRMaterial{BaseColor: tc.mat.BaseColor, Roughness: tc.mat.Roughness, Sheen: tc.mat.Sheen, Subsurface: tc.mat.Subsurface}
-			unmapped := render3d.ShadePoint(math3d.Vec3{}, math3d.Vec3{Z: 1}, view, pbr, render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}}})
+			unmapped := flatShadePoint(view, pbr, toLight, intensity)
 			tc.want(&pbr)
-			rig := render3d.LightRig{Directional: []render3d.DirectionalLight{{Direction: toLight.Scale(-1), Color: math3d.Vec3One(), Intensity: intensity}}}
-			want := render3d.ShadePoint(math3d.Vec3{}, math3d.Vec3{Z: 1}, view, pbr, rig)
+			want := flatShadePoint(view, pbr, toLight, intensity)
 			if !(want.X > 1e-3) {
 				t.Fatalf("ShadePoint = %v, want a lit surface", want)
 			}
