@@ -24,6 +24,12 @@
       "byteLength": 33344,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "meshopt.glb": {
+      "sha256": "c3798a6dd6d7931fdd515dab876d34f69aaeb56fecaaeb9163ae01fec2c8b46d",
+      "byteLength": 24204,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }

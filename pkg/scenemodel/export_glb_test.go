@@ -372,6 +372,7 @@ func TestExportGLBDeterminismGoldenAndValidatorReport(t *testing.T) {
 		"composite.glb":     compGLB1,
 		"morph_targets.glb": exportBytes(t, morphBuilt, scenemodel.ExportOptions{}),
 		"morph_sparse.glb":  exportBytes(t, sparseBuilt, scenemodel.ExportOptions{}),
+		"meshopt.glb":       exportBytes(t, compBuilt1, scenemodel.ExportOptions{Meshopt: &gltf.MeshoptOptions{}}),
 	}
 	exportDir := filepath.Join("testdata", "export")
 	if gametest.ShouldUpdateGolden() {

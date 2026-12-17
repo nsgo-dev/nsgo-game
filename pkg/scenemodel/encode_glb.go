@@ -12,6 +12,7 @@ import (
 
 	"github.com/nsgo-dev/game/internal/glb"
 	"github.com/nsgo-dev/game/pkg/anim3d"
+	"github.com/nsgo-dev/game/pkg/gltf"
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
@@ -86,6 +87,8 @@ type GLBExportOptions struct {
 	// Animations holds optional sampled animations (for example from cutscene.SampleGLTFAnimation)
 	// to embed in the exported GLB.
 	Animations []GLBAnimation
+	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
+	Meshopt *gltf.MeshoptOptions
 }
 
 // EncodeGLB encodes b into a deterministic binary glTF 2.0 (.glb) document containing one
@@ -708,6 +711,11 @@ func EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error) {
 	out, err := glb.Encode(jsonBytes, binBytes)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: %w", err)
+	}
+	if opts.Meshopt != nil {
+		if out, err = gltf.CompressGLB(out, *opts.Meshopt); err != nil {
+			return nil, fmt.Errorf("scenemodel: %w", err)
+		}
 	}
 	return out, nil
 }

@@ -2,6 +2,7 @@ package scenemodel
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -39,6 +40,8 @@ type ExportOptions struct {
 	Cameras bool
 	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
 	LODs bool
+	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
+	Meshopt *gltf.MeshoptOptions
 }
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
@@ -549,8 +552,22 @@ func (e *glbExporter) write(w io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("scenemodel: encode GLB JSON: %w", err)
 	}
-	if err := glb.Write(w, jsonBytes, e.bin.Bytes()); err != nil {
+	if e.opts.Meshopt == nil {
+		if err := glb.Write(w, jsonBytes, e.bin.Bytes()); err != nil {
+			return fmt.Errorf("scenemodel: write GLB: %w", err)
+		}
+		return nil
+	}
+	plain, err := glb.Encode(jsonBytes, e.bin.Bytes())
+	if err != nil {
 		return fmt.Errorf("scenemodel: write GLB: %w", err)
+	}
+	compressed, err := gltf.CompressGLB(plain, *e.opts.Meshopt)
+	if err != nil {
+		return fmt.Errorf("scenemodel: %w", err)
+	}
+	if n, err := w.Write(compressed); err != nil || n != len(compressed) {
+		return fmt.Errorf("scenemodel: write GLB: %w", cmp.Or(err, io.ErrShortWrite))
 	}
 	return nil
 }
