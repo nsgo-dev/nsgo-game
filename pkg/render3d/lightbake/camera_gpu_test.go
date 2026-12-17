@@ -254,7 +254,15 @@ func TestCameraGPULighting(t *testing.T) {
 				if dark.Pix[0].Len() != 0 {
 					t.Fatalf("solid backlight leaked: %v", dark.Pix[0])
 				}
+				// The flat sheet has no curvature to wrap by, so a light grazing it from behind leaves it dark too; bent normals curve it enough for a radius of 5 to wrap that light around.
 				scene.Lights[0] = StaticLight{Kind: LightDirectional, Direction: math3d.Vec3{X: 1, Z: 0.3}, Color: math3d.Vec3One(), Intensity: 2}
+				dark = run(opts)
+				compare(run(cpu), dark)
+				if dark.Pix[0].Len() != 0 {
+					t.Fatalf("flat solid sheet wrapped: %v", dark.Pix[0])
+				}
+				scene.Meshes[0].Mesh = bentQuad(4, 0.8)
+				scene.Meshes[0].Material.Subsurface.Radius = 5
 			}
 			img := run(opts)
 			if img.HardwareLightSamples == 0 || img.Pix[0].X <= 0 {

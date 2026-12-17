@@ -57,7 +57,7 @@ roughness: 0.9
 | `transmission` | `0` | 透过表面的光的比例，取值 `0` 到 `1`（Blender Principled BSDF 的 *Transmission Weight*）。 |
 | `ior` | `0` | 折射率；`0` 表示默认值 `1.5`，其他取值必须是不小于 `1` 的有限数（Blender Principled BSDF 的 *IOR*）。 |
 | `sheen` | | 光泽层（`KHR_materials_sheen`），表现天鹅绒、羽毛和毛发在掠射角的柔光：`color`（CSS 颜色，默认白色）乘以 `strength`（`0` 到 `1`，默认 `1`），以及 `roughness`（`0` 到 `1`，默认 `0.5`；对应 Blender Principled BSDF 的 *Sheen Tint*、*Weight* 与 *Roughness*）。 |
-| `subsurface` | | 在表面下散射的光，用于皮肤、蜡、水果和树叶：漫反射光中 `amount`（`0` 到 `1`）的部分经 `color`（CSS 颜色，默认白色）着色后返回。`radius`（场景单位，默认 `0`）是光传播的距离：`0` 为薄表面，把光透到另一侧（`KHR_materials_diffuse_transmission`）；大于 `0` 为实体，散射光越过受光面的边缘（配合 `KHR_materials_volume`）。 |
+| `subsurface` | | 在表面下散射的光，用于皮肤、蜡、水果和树叶：漫反射光中 `amount`（`0` 到 `1`）的部分经 `color`（CSS 颜色，默认白色）着色后返回。`radius`（场景单位，默认 `0`）是光传播的距离：`0` 为薄表面，把光透到另一侧（`KHR_materials_diffuse_transmission`）；大于 `0` 为实体，散射光越过受光面的边缘，表面越弯曲越过得越远（配合 `KHR_materials_volume`）。 |
 | `emissive` | | 表面自发光的 CSS 颜色。 |
 | `doubleSided`、`unlit` | `false` | 绘制背面；不受光照影响（在 `scenemodel` 中等价于 `shading: unlit`：以带纹理的基础色加自发光色绘制，保留雾效、曝光与色调映射，并仍按 `castShadow` 投射阴影）。 |
 

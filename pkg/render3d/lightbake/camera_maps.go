@@ -574,6 +574,14 @@ func (rt *rayTracer) texturedBase(hit *Hit, tri *bvhTriangle, tc *texCoord) math
 	return base
 }
 
+// solidCurvature returns tri's curvature for a solid subsurface ss (Amount and Radius above 0), and 0 otherwise, where the wrap does not depend on it.
+func solidCurvature(ss render3d.SubsurfaceFeature, tri *bvhTriangle) float32 {
+	if ss.Amount > 0 && ss.Radius > 0 {
+		return tri.curvature()
+	}
+	return 0
+}
+
 // shadingPoint is what a camera path vertex reads from its material's textures.
 type shadingPoint struct {
 	n                   math3d.Vec3 // shading normal, normal map applied
@@ -583,6 +591,7 @@ type shadingPoint struct {
 	occlusion           float32
 	sheen               render3d.SheenFeature
 	subsurface          render3d.SubsurfaceFeature
+	curvature           float32 // of the triangle's vertex normals, set for a solid subsurface only
 	tc                  texCoord
 }
 
@@ -593,10 +602,12 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
 		sp.base = rt.texturedBase(hit, tri, &sp.tc)
+		sp.curvature = solidCurvature(sp.subsurface, tri)
 		return sp
 	}
 	if cm.terrain != nil {
 		cm.terrain.shade(&sp, hit, tri, r)
+		sp.curvature = solidCurvature(sp.subsurface, tri)
 		return sp
 	}
 	sp.tc = rt.hitTexCoord(hit, tri)
@@ -630,6 +641,7 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 	if cm.thickness != nil {
 		sp.subsurface.Radius *= tc.sample(cm.thickness).Y
 	}
+	sp.curvature = solidCurvature(sp.subsurface, tri)
 	if cm.normal != nil && hit.TriIdx < len(rt.triData.tangents) {
 		flipped := tri.doubleSided && tri.faceNormal.Dot(r.Dir) > 0
 		var p math3d.Vec3

@@ -142,7 +142,7 @@ func anisotropyAlphas(roughness, strength float32) (at, ab float32) {
 // occlusion (SSAO and occlusion maps), the 2x2 spot shadow atlas, and spot projector cookies. Include it after
 // [LightWGSL] only in pipeline variants that enable these features.
 //
-// It also declares MaterialLobeUniform ([MaterialLobeUniform]) and the _lobes variants pbr_brdf_features_lobes and shade_pbr_features_lobes_layered_spots_ao, which take three more arguments: sheen (linear color, roughness) as [SheenFeature], subsurface (linear color, amount) as [SubsurfaceFeature], and ss_wrap, the value material_subsurface_wrap(radius) returns (-1 for a thin surface). The functions without the suffix call them with sheen and subsurface off and shade exactly as before. The clustered _lobes functions shade area lights with both lobes through area_light_radiance_lobes; image-based light takes them through evaluate_probe_ibl_lobes in [ProbeIBLLobesWGSL].
+// It also declares MaterialLobeUniform ([MaterialLobeUniform]) and the _lobes variants pbr_brdf_features_lobes and shade_pbr_features_lobes_layered_spots_ao, which take three more arguments: sheen (linear color, roughness) as [SheenFeature], subsurface (linear color, amount) as [SubsurfaceFeature], and ss_wrap, the value material_subsurface_wrap_curved(radius, curvature) returns ([SubsurfaceWrap]; -1 for a thin surface), or material_subsurface_wrap(radius) where the curvature is unknown. The functions without the suffix call them with sheen and subsurface off and shade exactly as before. The clustered _lobes functions shade area lights with both lobes through area_light_radiance_lobes; image-based light takes them through evaluate_probe_ibl_lobes in [ProbeIBLLobesWGSL].
 const MaterialFeaturesWGSL = MaterialBRDFWGSL + materialFeatureLightsWGSL
 
 // MaterialBRDFWGSL contains the binding-independent surface lobes shared by raster and camera lighting.
@@ -182,11 +182,18 @@ fn material_sheen_albedo(ndotv: f32, roughness: f32) -> f32 {
 	return clamp((exp(a * nv + b) + c) / 3.14159265, 0.0, 1.0);
 }
 
-fn material_subsurface_wrap(radius: f32) -> f32 {
+fn material_subsurface_wrap_curved(radius: f32, curvature: f32) -> f32 {
 	if (radius > 0.0) {
-		return 0.5;
+		if (curvature < 0.0) {
+			return 0.5;
+		}
+		return min(radius * curvature, 1.0);
 	}
 	return -1.0;
+}
+
+fn material_subsurface_wrap(radius: f32) -> f32 {
+	return material_subsurface_wrap_curved(radius, -1.0);
 }
 
 fn material_subsurface_term(ndotl: f32, wrap: f32) -> f32 {

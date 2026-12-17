@@ -43,6 +43,18 @@ type bvhTriangle struct {
 	origIdx    int
 }
 
+// curvature returns how far the triangle's unit vertex normals turn per unit length, averaged over its three edges: about 1/R where they sample a sphere of radius R, and 0 for a flat-shaded triangle. It stands in for the per-pixel fwidth(N) / fwidth(P) estimate the rasterizer's feature shader widens a solid subsurface's wrap by.
+func (t *bvhTriangle) curvature() float32 {
+	n0, n1, n2 := t.n0.Norm(), t.n1.Norm(), t.n2.Norm()
+	var sum float32
+	for _, e := range [3][2]math3d.Vec3{{n1.Sub(n0), t.e1}, {n2.Sub(n0), t.e2}, {n2.Sub(n1), t.e2.Sub(t.e1)}} {
+		if l := e[1].Len(); l > 0 {
+			sum += e[0].Len() / l
+		}
+	}
+	return sum / 3
+}
+
 type bvhNode struct {
 	bounds    math3d.AABB
 	leftFirst uint32

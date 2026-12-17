@@ -542,9 +542,10 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 
 		sp := rt.shade(&hit, tri, r, n)
 		sm := mat
-		if mat.Anisotropy.Strength != 0 || sp.metallic != mat.Metallic || sp.roughness != mat.Roughness || sp.transmission != mat.Transmission || sp.sheen != mat.Sheen || sp.subsurface != mat.Subsurface {
+		if mat.Anisotropy.Strength != 0 || sp.metallic != mat.Metallic || sp.roughness != mat.Roughness || sp.transmission != mat.Transmission || sp.sheen != mat.Sheen || sp.subsurface != mat.Subsurface || sp.curvature != 0 {
 			textured := *mat
 			textured.tangent = rt.hitTangent(&hit)
+			textured.curvature = sp.curvature
 			textured.Metallic, textured.Roughness, textured.Transmission = sp.metallic, sp.roughness, sp.transmission
 			textured.Sheen, textured.Subsurface = sp.sheen, sp.subsurface
 			sm = &textured
@@ -646,7 +647,7 @@ func (rt *rayTracer) compositeEffect(hit *Hit, tri *bvhTriangle, r Ray, rng *tex
 		sm := *mat
 		sm.tangent = rt.hitTangent(hit)
 		sm.Metallic, sm.Roughness, sm.Transmission = sp.metallic, sp.roughness, sp.transmission
-		sm.Sheen, sm.Subsurface = sp.sheen, sp.subsurface
+		sm.Sheen, sm.Subsurface, sm.curvature = sp.sheen, sp.subsurface, sp.curvature
 		s := newSurface(&sm, sp.base, sp.n.Dot(v))
 		c = rt.directLight(hit.Pos, sp.n, fn, v, &s, nil, false, rng, query).Add(rt.emission(hit.MatIdx, &tc))
 	}

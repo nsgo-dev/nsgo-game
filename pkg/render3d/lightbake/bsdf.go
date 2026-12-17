@@ -17,7 +17,7 @@ type surface struct {
 	ccAlpha float32 // clearcoat GGX alpha
 	f0      math3d.Vec3
 	ccAtten float32 // 1 - clearcoat * F_coat(n.v): the share of light the coat lets through to the base
-	// ss is the subsurface lobe's albedo, Subsurface.Amount of the base color the rasterizer leaves to diffuse light, tinted by Subsurface.Color; ssWrap is its wrap width, or -1 for a thin surface, as render3d's material_subsurface_wrap returns it.
+	// ss is the subsurface lobe's albedo, Subsurface.Amount of the base color the rasterizer leaves to diffuse light, tinted by Subsurface.Color; ssWrap is its wrap width, or -1 for a thin surface, as render3d.SubsurfaceWrap returns it for the curvature at the hit.
 	ss     math3d.Vec3
 	ssWrap float32
 	// Lobe sampling probabilities; they sum to 1, or are all 0 for a surface that reflects and transmits nothing.
@@ -58,10 +58,7 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 		k := a * (1 - metal) * (1 - tr)
 		c := m.Subsurface.Color
 		s.ss = math3d.Vec3{X: base.X * nonNegativeOrZero(c[0]) * k, Y: base.Y * nonNegativeOrZero(c[1]) * k, Z: base.Z * nonNegativeOrZero(c[2]) * k}
-		s.ssWrap = -1
-		if nonNegativeOrZero(m.Subsurface.Radius) > 0 {
-			s.ssWrap = solidSubsurfaceWrap
-		}
+		s.ssWrap = render3d.SubsurfaceWrap(m.Subsurface.Radius, m.curvature)
 		wDiff *= 1 - a
 		wSub = max(luminance(s.ss), 0)
 	}
@@ -79,9 +76,6 @@ func newSurface(m *Material, base math3d.Vec3, ndotv float32) surface {
 	}
 	return s
 }
-
-// solidSubsurfaceWrap is the wrap width render3d shades a solid subsurface (Radius above 0) with.
-const solidSubsurfaceWrap = 0.5
 
 // unitOrZero clamps v to [0, 1], reading NaN as 0, as render3d reads a lobe's amount.
 func unitOrZero(v float32) float32 {

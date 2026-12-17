@@ -2,6 +2,7 @@ package render3d_test
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -127,7 +128,7 @@ func TestMaterialFeaturesWGSLLobesCompileAndKeepWrappers(t *testing.T) {
 	for _, name := range []string{
 		"fn pbr_brdf_features(", "fn pbr_brdf_features_lobes(",
 		"fn shade_pbr_features_layered_spots_ao(", "fn shade_pbr_features_lobes_layered_spots_ao(",
-		"fn material_subsurface_wrap(", "fn material_sheen_charlie(", "struct MaterialLobeUniform",
+		"fn material_subsurface_wrap(", "fn material_subsurface_wrap_curved(", "fn material_sheen_charlie(", "struct MaterialLobeUniform",
 	} {
 		if !strings.Contains(render3d.MaterialFeaturesWGSL, name) {
 			t.Errorf("MaterialFeaturesWGSL lacks %q", name)
@@ -152,5 +153,82 @@ fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 `
 	if _, err := gpu.CompileWGSL(src); err != nil {
 		t.Fatalf("lobe helpers do not compile: %v", err)
+	}
+}
+
+// TestSubsurfaceWrapScalesByCurvature checks that a solid subsurface wraps by its radius times the surface curvature up to half-Lambert, falls back to the fixed wrap where the curvature is unknown, and that a thin surface ignores the curvature.
+func TestSubsurfaceWrapScalesByCurvature(t *testing.T) {
+	nan := float32(math.NaN())
+	for _, tc := range []struct{ radius, curvature, want float32 }{
+		{0, 5, -1},
+		{nan, 5, -1},
+		{0.1, 0, 0},
+		{0.1, 2, 0.2},
+		{0.05, 10, 0.5},
+		{0.5, 4, 1},
+		{0.1, float32(math.Inf(1)), 1},
+		{0.1, -1, 0.5},
+		{0.1, nan, 0.5},
+	} {
+		if got := render3d.SubsurfaceWrap(tc.radius, tc.curvature); math.Abs(float64(got-tc.want)) > 1e-6 {
+			t.Errorf("SubsurfaceWrap(%v, %v) = %v, want %v", tc.radius, tc.curvature, got, tc.want)
+		}
+	}
+}
+
+// TestSubsurfaceWrapWGSLMatchesCPU renders material_subsurface_wrap_curved on the software device and compares it with SubsurfaceWrap.
+func TestSubsurfaceWrapWGSLMatchesCPU(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(1, 1, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	vb, err := dev.CreateBuffer(nil, gpu.BufferDesc{Usage: gpu.UsageVertex, Data: post3dPackFloats([]float32{-1, -1, 3, -1, -1, 3})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = vb.Close() })
+	prelude := render3d.MaterialFeaturesWGSL[:strings.Index(render3d.MaterialFeaturesWGSL, "fn material_fallback_tangent(")]
+	for _, tc := range [][2]float32{{0, 3}, {0.1, 0}, {0.1, 3}, {0.05, 30}, {0.2, -1}} {
+		src := prelude + fmt.Sprintf(`
+@vertex
+fn vs_main(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> {
+	return vec4<f32>(p, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+	let w = material_subsurface_wrap_curved(%g, %g);
+	return vec4<f32>((w + 1.0) * 0.5, 0.0, 0.0, 1.0);
+}
+`, tc[0], tc[1])
+		mod, err := gpu.CompileWGSL(src)
+		if err != nil {
+			t.Fatalf("CompileWGSL: %v", err)
+		}
+		pipe, err := dev.CreatePipeline(nil, gpu.PipelineDesc{
+			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
+			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
+			VertexBuffers: []gpu.VertexBufferLayout{{Stride: 8, Attributes: []gpu.VertexAttribute{{Location: 0, Format: gpu.VertexFloat32x2}}}},
+			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, CullMode: gpu.CullNone},
+			Targets:       []gpu.ColorTargetState{{Format: dev.SurfaceFormat(), WriteMask: gpu.ColorWriteAll}},
+		})
+		if err != nil {
+			t.Fatalf("CreatePipeline: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore}}})
+		pass.SetPipeline(pipe)
+		pass.SetVertexBuffer(0, vb, 0)
+		pass.Draw(3, 0)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		_ = pipe.Close()
+		want := render3d.SubsurfaceWrap(tc[0], tc[1])
+		if got := sr.Image().RGBAAt(0, 0).R; math.Abs(float64(got)-math.Round(float64(want+1)/2*255)) > 1 {
+			t.Errorf("material_subsurface_wrap_curved(%v, %v) wrote %d, want SubsurfaceWrap %v", tc[0], tc[1], got, want)
+		}
 	}
 }
