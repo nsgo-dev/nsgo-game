@@ -23,6 +23,7 @@ import (
 	"github.com/nsgo-dev/game/pkg/math3d"
 	"github.com/nsgo-dev/game/pkg/render3d"
 	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
@@ -38,6 +39,8 @@ type ExportOptions struct {
 	Animations []GLBAnimation
 	// Cameras writes each visible, enabled scene camera (Built.Cameras) as a glTF camera on its node, exporting the node and its ancestors, instead of recording it as skipped.
 	Cameras bool
+	// Lights writes each visible, enabled directional, point and spot scene light (Built.Lights) as a KHR_lights_punctual light on its node, exporting the node and its ancestors, instead of recording it as skipped. Area lights, which the extension cannot describe, stay skipped.
+	Lights bool
 	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
 	LODs bool
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
@@ -60,15 +63,16 @@ const (
 
 // ExportReport summarizes what [ExportGLB] wrote and what it intentionally left out.
 type ExportReport struct {
-	// Nodes, Meshes, Materials, Textures, Skins, Cameras, and Animations count the entities written to the GLB.
+	// Nodes, Meshes, Materials, Textures, Skins, Cameras, Lights, and Animations count the entities written to the GLB.
 	Nodes      int
 	Meshes     int
 	Materials  int
 	Textures   int
 	Skins      int
 	Cameras    int
+	Lights     int
 	Animations int
-	// Skipped lists textures, material maps, material properties, LODs, lightmaps, second UV sets without a first, animation channels, and out-of-scope scene objects (such as lights, terrains, and cameras unless ExportOptions.Cameras is set) that were not written into the GLB, in deterministic order.
+	// Skipped lists textures, material maps, material properties, LODs, lightmaps, second UV sets without a first, animation channels, and out-of-scope scene objects (such as terrains, cameras unless ExportOptions.Cameras is set, and lights unless ExportOptions.Lights is set) that were not written into the GLB, in deterministic order.
 	Skipped []ExportSkipped
 }
 
@@ -88,9 +92,9 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor and clearcoatRoughnessFactor) when Clearcoat is above 0, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (lights, terrains, decals, fog volumes, 3D particle emitters, probes, and cameras unless opts.Cameras is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor and clearcoatRoughnessFactor) when Clearcoat is above 0, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
-// opts.Animations adds sampled clips as glTF animations and opts.Cameras adds the scene's cameras; with both unset the output is the same as without them.
+// opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras and opts.Lights adds its lights; with all three unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if b == nil {
 		return errors.New("scenemodel: nil Built")
@@ -318,14 +322,15 @@ type exportGLTFSkin struct {
 }
 
 type exportGLTFNode struct {
-	Name        string      `json:"name,omitempty"`
-	Children    []int       `json:"children,omitempty"`
-	Skin        *int        `json:"skin,omitempty"`
-	Mesh        *int        `json:"mesh,omitempty"`
-	Camera      *int        `json:"camera,omitempty"`
-	Translation *[3]float32 `json:"translation,omitempty"`
-	Rotation    *[4]float32 `json:"rotation,omitempty"`
-	Scale       *[3]float32 `json:"scale,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	Children    []int          `json:"children,omitempty"`
+	Skin        *int           `json:"skin,omitempty"`
+	Mesh        *int           `json:"mesh,omitempty"`
+	Camera      *int           `json:"camera,omitempty"`
+	Translation *[3]float32    `json:"translation,omitempty"`
+	Rotation    *[4]float32    `json:"rotation,omitempty"`
+	Scale       *[3]float32    `json:"scale,omitempty"`
+	Extensions  map[string]any `json:"extensions,omitempty"`
 }
 
 type exportGLTFScene struct {
@@ -350,6 +355,7 @@ type exportGLTFRoot struct {
 	Accessors      []exportGLTFAccessor   `json:"accessors,omitempty"`
 	BufferViews    []exportGLTFBufferView `json:"bufferViews,omitempty"`
 	Buffers        []exportGLTFBuffer     `json:"buffers,omitempty"`
+	Extensions     map[string]any         `json:"extensions,omitempty"`
 }
 
 type exportGeomKey struct {
@@ -407,6 +413,7 @@ type glbExporter struct {
 	meshes      []exportGLTFMesh
 	skins       []exportGLTFSkin
 	cameras     []exportGLTFCamera
+	lights      []exportGLTFLight
 	animations  []exportGLTFAnimation
 	nodes       []exportGLTFNode
 	rootNodes   []int
@@ -429,6 +436,7 @@ type glbExporter struct {
 	requiredNodes     map[*scene3d.Node]bool
 	requiredAncestors map[*scene3d.Node]bool
 	cameraNodes       map[*scene3d.Node]*Camera
+	lightNodes        map[*scene3d.Node]*Light
 	animatedNodes     map[*scene3d.Node]bool
 	animatedNames     map[string]bool
 	nodeIndex         map[*scene3d.Node]int
@@ -471,6 +479,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		requiredNodes:       make(map[*scene3d.Node]bool),
 		requiredAncestors:   make(map[*scene3d.Node]bool),
 		cameraNodes:         make(map[*scene3d.Node]*Camera),
+		lightNodes:          make(map[*scene3d.Node]*Light),
 		animatedNodes:       make(map[*scene3d.Node]bool),
 		animatedNames:       make(map[string]bool),
 		splitTransformNodes: make(map[string]int),
@@ -532,6 +541,7 @@ func (e *glbExporter) build() error {
 	e.report.Textures = len(e.textures)
 	e.report.Skins = len(e.skins)
 	e.report.Cameras = len(e.cameras)
+	e.report.Lights = len(e.lights)
 	e.report.Animations = len(e.animations)
 	return nil
 }
@@ -563,6 +573,9 @@ func (e *glbExporter) write(w io.Writer) error {
 		Animations:  e.animations,
 		Accessors:   e.accessors,
 		BufferViews: e.bufferViews,
+	}
+	if len(e.lights) > 0 {
+		root.Extensions = map[string]any{extLightsPunctual: exportGLTFLights{Lights: e.lights}}
 	}
 	if e.bin.Len() > 0 {
 		root.Buffers = []exportGLTFBuffer{{ByteLength: e.bin.Len()}}
@@ -709,7 +722,7 @@ func drawableHasSkin(d *Drawable) bool {
 	return false
 }
 
-// prepareRequiredNodes collects the exported skins and marks the nodes that must be exported even when nothing under them draws: skin joints, the nodes of exported cameras, and animated nodes. Each one's ancestors up to an export root are marked too, and a required node outside every root adds its topmost ancestor as a new root.
+// prepareRequiredNodes collects the exported skins and marks the nodes that must be exported even when nothing under them draws: skin joints, the nodes of exported cameras and lights, and animated nodes. Each one's ancestors up to an export root are marked too, and a required node outside every root adds its topmost ancestor as a new root.
 func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.Node, error) {
 	seenSkins := make(map[*Skin]bool)
 	var collect func(n *scene3d.Node) error
@@ -753,6 +766,18 @@ func (e *glbExporter) prepareRequiredNodes(roots []*scene3d.Node) ([]*scene3d.No
 			e.cameraNodes[c.Node] = c
 			e.requiredNodes[c.Node] = true
 			required = append(required, c.Node)
+		}
+	}
+	if e.opts.Lights {
+		for _, l := range e.built.Lights {
+			if l == nil || !punctualLightKind(l.Doc.Kind) || !e.nodeIncluded(l.Node) || e.lightNodes[l.Node] != nil {
+				continue
+			}
+			e.lightNodes[l.Node] = l
+			if !e.requiredNodes[l.Node] {
+				e.requiredNodes[l.Node] = true
+				required = append(required, l.Node)
+			}
 		}
 	}
 	for ai := range e.opts.Animations {
@@ -1211,7 +1236,7 @@ func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
 	if d == nil || len(d.Parts) == 0 || !drawableHasSkin(d) || d.Skin.WorldSpace {
 		return false
 	}
-	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.cameraNodes[n] != nil || e.nodeAnimated(n) {
+	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.carriesCameraOrLight(n) || e.nodeAnimated(n) {
 		return false
 	}
 	for _, c := range n.Children() {
@@ -1292,7 +1317,7 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 	nodeName, meshName := n.Name, n.Name
 	switch {
 	case hasSkin && drawable.Skin.WorldSpace:
-		if root && !hasExportedChild && !e.requiredJoints[n] && e.cameraNodes[n] == nil && !e.nodeAnimated(n) {
+		if root && !hasExportedChild && !e.requiredJoints[n] && !e.carriesCameraOrLight(n) && !e.nodeAnimated(n) {
 			localTransform = math3d.TransformIdentity()
 		} else {
 			splitMesh = true
@@ -1312,6 +1337,9 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		return -1, false, err
 	}
 	if err := e.attachCamera(&gn, n); err != nil {
+		return -1, false, err
+	}
+	if err := e.attachLight(&gn, n); err != nil {
 		return -1, false, err
 	}
 	meshIdx := -1
@@ -1394,7 +1422,7 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 		}
 	}
 	hasSkin := drawableHasSkin(drawable)
-	if drawable != nil || e.requiredJoints[n] || e.cameraNodes[n] != nil {
+	if drawable != nil || e.requiredJoints[n] || e.carriesCameraOrLight(n) {
 		var world math3d.Transform
 		if hasSkin && !e.requiredJoints[n] {
 			world = math3d.TransformIdentity()
@@ -1410,6 +1438,9 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 			return err
 		}
 		if err := e.attachCamera(&gn, n); err != nil {
+			return err
+		}
+		if err := e.attachLight(&gn, n); err != nil {
 			return err
 		}
 		if drawable != nil {
@@ -1460,6 +1491,87 @@ func (e *glbExporter) attachCamera(gn *exportGLTFNode, n *scene3d.Node) error {
 	e.cameras = append(e.cameras, gc)
 	gn.Camera = &idx
 	return nil
+}
+
+// carriesCameraOrLight reports that n holds an exported scene camera or light.
+func (e *glbExporter) carriesCameraOrLight(n *scene3d.Node) bool {
+	return e.cameraNodes[n] != nil || e.lightNodes[n] != nil
+}
+
+// attachLight writes n's exported scene light, if any, as a KHR_lights_punctual light on gn.
+func (e *glbExporter) attachLight(gn *exportGLTFNode, n *scene3d.Node) error {
+	l := e.lightNodes[n]
+	if l == nil {
+		return nil
+	}
+	gl, err := sceneLightToGLTF(l, n.Name)
+	if err != nil {
+		return fmt.Errorf("scenemodel: node %q: %w", n.Name, err)
+	}
+	idx := len(e.lights)
+	e.lights = append(e.lights, gl)
+	gn.Extensions = withExtension(gn.Extensions, extLightsPunctual, exportGLTFNodeLight{Light: idx})
+	e.extUsed[extLightsPunctual] = true
+	return nil
+}
+
+const extLightsPunctual = "KHR_lights_punctual"
+
+type exportGLTFLights struct {
+	Lights []exportGLTFLight `json:"lights"`
+}
+
+type exportGLTFLight struct {
+	Name      string               `json:"name,omitempty"`
+	Type      string               `json:"type"`
+	Color     [3]float32           `json:"color"`
+	Intensity float32              `json:"intensity"`
+	Range     float32              `json:"range,omitempty"`
+	Spot      *exportGLTFLightSpot `json:"spot,omitempty"`
+}
+
+type exportGLTFLightSpot struct {
+	InnerConeAngle float32 `json:"innerConeAngle"`
+	OuterConeAngle float32 `json:"outerConeAngle"`
+}
+
+type exportGLTFNodeLight struct {
+	Light int `json:"light"`
+}
+
+// punctualLightKind reports whether KHR_lights_punctual can describe a scene light of kind k.
+func punctualLightKind(k sceneformat.LightKind) bool {
+	return k == sceneformat.LightDirectional || k == sceneformat.LightPoint || k == sceneformat.LightSpot
+}
+
+// sceneLightToGLTF converts a directional, point or spot scene light into a KHR_lights_punctual light named after its model node, else its object, else fallbackName. The color is the light's linear tint with its temperature applied, and intensity and range carry over unchanged, since Build reads a model light's intensity as the scene's unitless scale.
+func sceneLightToGLTF(l *Light, fallbackName string) (exportGLTFLight, error) {
+	name := cmp.Or(l.ModelNode, l.Object, fallbackName)
+	c := lightLinearColor(&l.Doc)
+	intensity := l.Doc.EffectiveIntensity()
+	for _, v := range []float32{c.X, c.Y, c.Z, intensity, l.Doc.Range} {
+		if !isFinite(v) || v < 0 {
+			return exportGLTFLight{}, errors.New("light color, intensity and range must be finite and non-negative")
+		}
+	}
+	gl := exportGLTFLight{
+		Name:      name,
+		Type:      string(l.Doc.Kind),
+		Color:     [3]float32{cleanFloat32(c.X), cleanFloat32(c.Y), cleanFloat32(c.Z)},
+		Intensity: cleanFloat32(intensity),
+	}
+	if l.Doc.Kind != sceneformat.LightDirectional {
+		gl.Range = cleanFloat32(l.Doc.Range)
+	}
+	if l.Doc.Kind == sceneformat.LightSpot {
+		inner := math3d.DegToRad(l.Doc.InnerCone)
+		outer := math3d.DegToRad(l.Doc.EffectiveOuterCone())
+		if !isFinite(inner) || !isFinite(outer) || inner < 0 || inner >= outer || outer > math.Pi/2 {
+			return exportGLTFLight{}, errors.New("spot cone angles must satisfy 0 <= inner < outer <= 90 degrees")
+		}
+		gl.Spot = &exportGLTFLightSpot{InnerConeAngle: cleanFloat32(inner), OuterConeAngle: cleanFloat32(outer)}
+	}
+	return gl, nil
 }
 
 func flattenedWorldTransform(n *scene3d.Node) (math3d.Transform, error) {
@@ -2909,8 +3021,16 @@ func (e *glbExporter) recordSkippedSceneObjects() {
 		}
 	}
 	for _, l := range e.built.Lights {
-		if l != nil && (l.Node == nil || e.nodeIncluded(l.Node)) {
+		switch {
+		case l == nil || (l.Node != nil && !e.nodeIncluded(l.Node)):
+		case !e.opts.Lights:
 			e.addSkip("light", l.Object, "lights are not exported")
+		case l.Node == nil:
+			e.addSkip("light", l.Object, "light has no node")
+		case !punctualLightKind(l.Doc.Kind):
+			e.addSkip("light", l.Object, fmt.Sprintf("%s lights have no KHR_lights_punctual equivalent", l.Doc.Kind))
+		case e.lightNodes[l.Node] != l:
+			e.addSkip("light", l.Object, "its node already carries a light")
 		}
 	}
 	for _, tr := range e.built.TerrainList {
