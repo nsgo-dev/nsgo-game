@@ -396,13 +396,13 @@ func PermissionsDraftCardView(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 							Size:    ui.SizeSmall,
 							Text:    ed.T("permissions.draft.discard"),
 							Label:   ed.T("permissions.draft.discard"),
-							Color:   func() core.Color { return p.LineRaised },
 							TextStyle: core.Style{
 								FontSize:   12.5,
 								FontWeight: 500,
 								Color:      p.TextPrimary,
 							},
 							Style: core.Style{
+								Background:   p.LineRaised,
 								Height:       core.Pt(32),
 								Padding:      core.Symmetric(0, 14),
 								CornerRadius: 8,
@@ -419,13 +419,13 @@ func PermissionsDraftCardView(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 							Text:     applyLabel,
 							Label:    applyLabel,
 							Disabled: func() bool { return ticked == 0 },
-							Color:    func() core.Color { return applyBg },
 							TextStyle: core.Style{
 								FontSize:   12.5,
 								FontWeight: 600,
 								Color:      applyFg,
 							},
 							Style: core.Style{
+								Background:   applyBg,
 								Height:       core.Pt(32),
 								Padding:      core.Symmetric(0, 16),
 								CornerRadius: 8,

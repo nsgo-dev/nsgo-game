@@ -1014,13 +1014,13 @@ func permissionsMainPaneView(
 							Size:    ui.SizeSmall,
 							Text:    ed.T("permissions.keepStricter"),
 							Label:   ed.T("permissions.keepStricter"),
-							Color:   func() core.Color { return p.LineRaised },
 							TextStyle: core.Style{
 								FontSize:   11.5,
 								FontWeight: 500,
 								Color:      p.TextPrimary,
 							},
 							Style: core.Style{
+								Background:   p.LineRaised,
 								Height:       core.Pt(28),
 								Padding:      core.Symmetric(0, 10),
 								CornerRadius: 6,
@@ -1036,13 +1036,13 @@ func permissionsMainPaneView(
 							Size:    ui.SizeSmall,
 							Text:    ed.T("permissions.confirmRule"),
 							Label:   ed.T("permissions.confirmRule"),
-							Color:   func() core.Color { return p.Accent.Fg },
 							TextStyle: core.Style{
 								FontSize:   11.5,
 								FontWeight: 600,
 								Color:      p.Accent.OnFill,
 							},
 							Style: core.Style{
+								Background:   p.Accent.Fg,
 								Height:       core.Pt(28),
 								Padding:      core.Symmetric(0, 10),
 								CornerRadius: 6,

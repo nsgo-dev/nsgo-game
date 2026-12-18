@@ -83,12 +83,12 @@ func saveStatusBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 						Text:    ed.T("saveStatus.retry"),
 						Size:    ui.SizeSmall,
 						Variant: ui.ButtonGhost,
-						Color:   func() core.Color { return p.LineRaised },
 						TextStyle: core.Style{
 							FontSize: 11.5,
 							Color:    p.TextPrimary,
 						},
 						Style: core.Style{
+							Background:   p.LineRaised,
 							Height:       core.Pt(20),
 							CornerRadius: 6,
 							Padding:      core.Symmetric(0, 8),
@@ -107,12 +107,12 @@ func saveStatusBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 						Text:    ed.T("saveStatus.saveAs"),
 						Size:    ui.SizeSmall,
 						Variant: ui.ButtonGhost,
-						Color:   func() core.Color { return p.LineRaised },
 						TextStyle: core.Style{
 							FontSize: 11.5,
 							Color:    p.TextPrimary,
 						},
 						Style: core.Style{
+							Background:   p.LineRaised,
 							Height:       core.Pt(20),
 							CornerRadius: 6,
 							Padding:      core.Symmetric(0, 8),

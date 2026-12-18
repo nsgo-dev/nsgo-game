@@ -2517,7 +2517,7 @@ func (e *Editor) initBuiltinCommands() {
 			Scope:       ScopeGlobal,
 			Enabled:     func() bool { return e.scope != nil },
 			Run: func() error {
-				// The platform's updater answers in windows of its own (Sparkle, WinSparkle) or in an alert updater shows, so there is nothing to report here.
+				// updater shows what it finds in an alert of its own, or the store's update flow, so there is nothing to report here.
 				updater.Check(e.scope)
 				return nil
 			},

@@ -356,13 +356,13 @@ func automationsSettingsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 					Label:   ed.T("settings.automations.newInWords"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.Bg },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextMuted,
 					},
 					Style: core.Style{
+						Background:   p.Bg,
 						Height:       core.Pt(32),
 						Padding:      core.Symmetric(0, 12),
 						CornerRadius: 8,
@@ -380,13 +380,13 @@ func automationsSettingsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[ui
 					LabelFunc: pauseLabelFunc,
 					Variant:   ui.ButtonGhost,
 					Size:      ui.SizeSmall,
-					Color:     func() core.Color { return p.Raised },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 600,
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.Raised,
 						Height:       core.Pt(28),
 						CornerRadius: 8,
 						BorderWidth:  1,

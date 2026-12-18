@@ -154,13 +154,13 @@ func mergeHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *core
 				Text:    ed.T("mergeConflict.backToEditor"),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.LineRaised },
 				TextStyle: core.Style{
 					FontSize:   12,
 					FontWeight: 500,
 					Color:      p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   p.LineRaised,
 					Height:       core.Pt(30),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 12),
@@ -175,13 +175,13 @@ func mergeHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *core
 				Text:    sess.abortButtonLabel(),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.LineRaised },
 				TextStyle: core.Style{
 					FontSize:   12,
 					FontWeight: 500,
 					Color:      p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   p.LineRaised,
 					Height:       core.Pt(30),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 12),
@@ -199,13 +199,13 @@ func mergeHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *core
 			Disabled: func() bool {
 				return !allDone || sess.Finished
 			},
-			Color: func() core.Color { return finishBg },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: 600,
 				Color:      finishFg,
 			},
 			Style: core.Style{
+				Background:   finishBg,
 				Height:       core.Pt(30),
 				CornerRadius: 8,
 				Padding:      core.Symmetric(0, 14),
@@ -629,14 +629,13 @@ func mergeSidebarView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *cor
 						btnTint = func() core.Color { return p.Agent.Fg }
 						btnBorder = agentEdge
 					}
-					return ui.Button{
+					return filledButton(ui.Button{
 						TestID:  "merge-take-all-agent",
 						Text:    btnText,
 						Label:   btnText,
 						Icon:    btnIcon,
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   btnColor,
 						Tint:    btnTint,
 						TextStyle: core.Style{
 							FontSize:   12,
@@ -654,7 +653,7 @@ func mergeSidebarView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *cor
 						OnPress: func() {
 							ed.report(ed.TakeAllAgentMergeSuggestions())
 						},
-					}
+					}, btnColor)
 				}(),
 			},
 		}
@@ -1333,13 +1332,13 @@ func mergeInspectorView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *c
 						Text:    ed.T("mergeConflict.applyYAML"),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return p.Accent.Fg },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: 600,
 							Color:      p.Accent.OnFill,
 						},
 						Style: core.Style{
+							Background:   p.Accent.Fg,
 							Height:       core.Pt(28),
 							CornerRadius: 8,
 							Padding:      core.Symmetric(0, 12),
@@ -1357,12 +1356,12 @@ func mergeInspectorView(cx *core.Scope, p theme.Palette, ed *Editor, mergeRev *c
 						Text:    ed.T("mergeConflict.cancel"),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return p.LineRaised },
 						TextStyle: core.Style{
 							FontSize: 12,
 							Color:    p.TextSecondary,
 						},
 						Style: core.Style{
+							Background:   p.LineRaised,
 							Height:       core.Pt(28),
 							CornerRadius: 8,
 							Padding:      core.Symmetric(0, 10),

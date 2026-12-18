@@ -1257,10 +1257,9 @@ func signInOverlay(l *Launcher, dlgAnim *core.AnimatedStyle) core.Node {
 					ui.Button{
 						TestID:    "signin-github-btn",
 						Text:      l.tr("使用 GitHub 登录", "Continue with GitHub"),
-						Variant:   ui.ButtonPrimary,
-						Color:     func() core.Color { return colText },
+						Variant:   ui.ButtonGhost,
 						TextStyle: core.Style{FontSize: 15, FontWeight: 600, Color: colBg},
-						Style:     core.Style{Width: core.Pct(100), Height: core.Pt(44), CornerRadius: 8},
+						Style:     core.Style{Background: colText, Width: core.Pct(100), Height: core.Pt(44), CornerRadius: 8},
 						OnPress:   func() { l.SignInWithGitHub() },
 					},
 					core.View{

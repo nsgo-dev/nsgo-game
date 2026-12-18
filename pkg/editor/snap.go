@@ -677,13 +677,6 @@ func snapSettingsPopover(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], t
 			Size:     ui.SizeSmall,
 			Variant:  ui.ButtonGhost,
 			Disabled: disabled,
-			Color: func() core.Color {
-				_ = rev.Get()
-				if ed.SnapSettingsPopoverOpen() {
-					return p.LineRaised
-				}
-				return core.Transparent
-			},
 			Tint: func() core.Color {
 				_ = rev.Get()
 				if ed.SnapSettingsPopoverOpen() {

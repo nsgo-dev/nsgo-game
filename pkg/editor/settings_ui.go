@@ -453,7 +453,7 @@ func settingsShellView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 						}
 					},
 					Children: []core.Node{
-						ui.Button{
+						filledButton(ui.Button{
 							Ref:      navRefs[page],
 							TestID:   btnTestID,
 							Variant:  ui.ButtonGhost,
@@ -487,12 +487,6 @@ func settingsShellView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 								}
 								return lbl
 							},
-							Color: func() core.Color {
-								if activePage.Get() == page {
-									return activeNav
-								}
-								return p.Panel
-							},
 							TextStyle: core.Style{
 								FontSize:   navFontSize,
 								FontWeight: 500,
@@ -510,7 +504,12 @@ func settingsShellView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 								searchOriginPage = page
 								ed.OpenSettingsPage(page)
 							},
-						},
+						}, func() core.Color {
+							if activePage.Get() == page {
+								return activeNav
+							}
+							return p.Panel
+						}),
 						core.Show{
 							When: func() bool {
 								if metaFunc == nil {
@@ -820,13 +819,13 @@ func settingsShellView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 					_ = langMemo.Get()
 					return ed.T("settings.done")
 				},
-				Color: func() core.Color { return p.Raised },
 				TextStyle: core.Style{
 					FontSize:   navFontSize,
 					FontWeight: 500,
 					Color:      p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   p.Raised,
 					Width:        core.Pct(100),
 					Height:       navRowHeight,
 					CornerRadius: 8,
@@ -946,13 +945,13 @@ func settingsShellView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 											_ = rev.Get()
 											return ed.Playing() || ed.MergeConflictOpen()
 										},
-										Color: func() core.Color { return p.Accent.Fg },
 										TextStyle: core.Style{
 											FontSize:   settingsScaledFont(12, scale),
 											FontWeight: 600,
 											Color:      p.Accent.OnFill,
 										},
 										Style: core.Style{
+											Background:   p.Accent.Fg,
 											Height:       settingsScaledLen(28, scale),
 											CornerRadius: 8,
 											FlexShrink:   core.NoShrink,
@@ -1097,13 +1096,13 @@ func settingsShellView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) cor
 						_ = langMemo.Get()
 						return ed.T("settings.done")
 					},
-					Color: func() core.Color { return p.Accent.Fg },
 					TextStyle: core.Style{
 						FontSize:   navFontSize,
 						FontWeight: 600,
 						Color:      p.Accent.OnFill,
 					},
 					Style: core.Style{
+						Background:   p.Accent.Fg,
 						Height:       navRowHeight,
 						CornerRadius: 8,
 						FocusVisible: focusRing,
@@ -1313,13 +1312,13 @@ func settingsSearchNoMatchView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 									_ = rev.Get()
 									return ed.Playing() || ed.MergeConflictOpen()
 								},
-								Color: func() core.Color { return p.Accent.Fg },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: 600,
 									Color:      p.Accent.OnFill,
 								},
 								Style: core.Style{
+									Background:   p.Accent.Fg,
 									Height:       core.Pt(28),
 									CornerRadius: 8,
 									FlexShrink:   core.NoShrink,
@@ -2122,13 +2121,13 @@ func settingsSpecButton(p theme.Palette, testID, text, label string, primary boo
 		Variant:  ui.ButtonGhost,
 		Size:     ui.SizeSmall,
 		Disabled: disabled,
-		Color:    func() core.Color { return bg },
 		TextStyle: core.Style{
 			FontSize:   12,
 			FontWeight: 600,
 			Color:      fg,
 		},
 		Style: core.Style{
+			Background:   bg,
 			Height:       core.Pt(28),
 			CornerRadius: 8,
 			BorderWidth:  borderW,

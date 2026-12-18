@@ -154,13 +154,13 @@ func shortcutsSettingsPageView(
 						_ = uiKeyMemo.Get()
 						return !ed.HasCustomShortcuts()
 					},
-					Color: func() core.Color { return ed.Palette(cx).Raised },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   ed.Palette(cx).Raised,
 						Height:       core.Pt(32),
 						CornerRadius: 8,
 						BorderWidth:  1,
@@ -263,12 +263,12 @@ func shortcutsSettingsPageView(
 								Text:    ed.T("settings.shortcutsCaptureCancel"),
 								Size:    ui.SizeSmall,
 								Variant: ui.ButtonGhost,
-								Color:   func() core.Color { return curPal.LineRaised },
 								TextStyle: core.Style{
 									FontSize: 11.5,
 									Color:    curPal.TextSecondary,
 								},
 								Style: core.Style{
+									Background:   curPal.LineRaised,
 									Height:       core.Pt(28),
 									CornerRadius: 6,
 									FocusVisible: curPal.FocusRing(2),
@@ -292,7 +292,6 @@ func shortcutsSettingsPageView(
 									Label:   c.Label + " · " + keyText,
 									Size:    ui.SizeSmall,
 									Variant: ui.ButtonGhost,
-									Color:   func() core.Color { return curPal.Raised },
 									TextStyle: core.Style{
 										FontSize:   11.5,
 										FontWeight: 500,
@@ -300,6 +299,7 @@ func shortcutsSettingsPageView(
 										Color:      keyColor,
 									},
 									Style: core.Style{
+										Background:   curPal.Raised,
 										Height:       core.Pt(28),
 										MinWidth:     core.Pt(72),
 										CornerRadius: 6,
@@ -318,12 +318,12 @@ func shortcutsSettingsPageView(
 									Text:    ed.T("settings.shortcutsReset"),
 									Size:    ui.SizeSmall,
 									Variant: ui.ButtonGhost,
-									Color:   func() core.Color { return curPal.Panel },
 									TextStyle: core.Style{
 										FontSize: 11.5,
 										Color:    curPal.TextMuted,
 									},
 									Style: core.Style{
+										Background:   curPal.Panel,
 										Height:       core.Pt(28),
 										CornerRadius: 6,
 										BorderWidth:  1,
@@ -448,13 +448,13 @@ func shortcutsSettingsPageView(
 										Text:    ed.T("settings.shortcutsSwap"),
 										Size:    ui.SizeSmall,
 										Variant: ui.ButtonGhost,
-										Color:   func() core.Color { return curPal.Accent.Fg },
 										TextStyle: core.Style{
 											FontSize:   12,
 											FontWeight: 600,
 											Color:      curPal.Accent.OnFill,
 										},
 										Style: core.Style{
+											Background:   curPal.Accent.Fg,
 											Height:       core.Pt(28),
 											CornerRadius: 8,
 											FocusVisible: curPal.FocusRing(2),
@@ -470,12 +470,12 @@ func shortcutsSettingsPageView(
 										Text:    ed.T("settings.shortcutsCaptureCancel"),
 										Size:    ui.SizeSmall,
 										Variant: ui.ButtonGhost,
-										Color:   func() core.Color { return curPal.LineRaised },
 										TextStyle: core.Style{
 											FontSize: 12,
 											Color:    curPal.TextSecondary,
 										},
 										Style: core.Style{
+											Background:   curPal.LineRaised,
 											Height:       core.Pt(28),
 											CornerRadius: 8,
 											FocusVisible: curPal.FocusRing(2),
@@ -715,13 +715,13 @@ func ShortcutsSheetView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 							Text:    ed.T("shortcutsSheet.customize"),
 							Size:    ui.SizeSmall,
 							Variant: ui.ButtonGhost,
-							Color:   func() core.Color { return p.Raised },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 500,
 								Color:      p.TextSecondary,
 							},
 							Style: core.Style{
+								Background:   p.Raised,
 								Height:       core.Pt(30),
 								CornerRadius: 8,
 								BorderWidth:  1,
@@ -738,13 +738,13 @@ func ShortcutsSheetView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 							Text:    ed.T("settings.done"),
 							Size:    ui.SizeSmall,
 							Variant: ui.ButtonGhost,
-							Color:   func() core.Color { return p.TextPrimary },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 600,
 								Color:      p.OnTextPrimary,
 							},
 							Style: core.Style{
+								Background:   p.TextPrimary,
 								Height:       core.Pt(30),
 								CornerRadius: 8,
 								FocusVisible: p.FocusRing(2),

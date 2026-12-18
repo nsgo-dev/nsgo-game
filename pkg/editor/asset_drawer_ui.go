@@ -564,9 +564,9 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						}
 						return ed.T("assetDrawer.sortName")
 					},
-					Color: func() core.Color { return p.Raised },
-					Tint:  func() core.Color { return p.TextMuted },
+					Tint: func() core.Color { return p.TextMuted },
 					Style: core.Style{
+						Background:   p.Raised,
 						Width:        core.Pt(30),
 						Height:       core.Pt(30),
 						CornerRadius: 8,
@@ -589,7 +589,6 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 					Label:   ed.T("assetDrawer.importLabel"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.LineRaised },
 					Tint:    func() core.Color { return p.TextSecondary },
 					TextStyle: core.Style{
 						FontSize:   12,
@@ -597,6 +596,7 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.LineRaised,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 12),
@@ -613,7 +613,6 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 					Label:   ed.T("assetDrawer.generateLabel"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.LineRaised },
 					Tint:    func() core.Color { return p.Agent.Fg },
 					TextStyle: core.Style{
 						FontSize:   12,
@@ -621,6 +620,7 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.LineRaised,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 12),
@@ -646,9 +646,9 @@ func AssetDrawerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 						Label:   label,
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return cp.Raised },
 						Tint:    func() core.Color { return cp.TextMuted },
 						Style: core.Style{
+							Background:   cp.Raised,
 							Width:        core.Pt(30),
 							Height:       core.Pt(30),
 							CornerRadius: 8,
@@ -870,13 +870,12 @@ func proposedImportBanner(ed *Editor, count int, p theme.Palette) core.Node {
 						Text:    ed.T("assetDrawer.keep"),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return p.Accent.Fg },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: 600,
 							Color:      p.Accent.OnFill,
 						},
-						Style: core.Style{Height: core.Pt(28), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+						Style: core.Style{Background: p.Accent.Fg, Height: core.Pt(28), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 						OnPress: func() {
 							ed.KeepProposedAssets()
 						},
@@ -886,13 +885,12 @@ func proposedImportBanner(ed *Editor, count int, p theme.Palette) core.Node {
 						Text:    ed.T("assetDrawer.revert"),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return p.LineRaised },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: 500,
 							Color:      p.TextSecondary,
 						},
-						Style: core.Style{Height: core.Pt(28), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+						Style: core.Style{Background: p.LineRaised, Height: core.Pt(28), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 						OnPress: func() {
 							ed.RevertProposedAssets()
 						},
@@ -950,13 +948,12 @@ func assetDrawerEmptyState(ed *Editor, snap AssetDrawerSnapshot, p theme.Palette
 							Text:    ed.T("assetDrawer.import"),
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return p.LineRaised },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 500,
 								Color:      p.TextSecondary,
 							},
-							Style: core.Style{Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+							Style: core.Style{Background: p.LineRaised, Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 							OnPress: func() {
 								ed.TriggerAssetImport()
 							},
@@ -967,14 +964,13 @@ func assetDrawerEmptyState(ed *Editor, snap AssetDrawerSnapshot, p theme.Palette
 							Text:    ed.T("assetDrawer.askAgent"),
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return p.LineRaised },
 							Tint:    func() core.Color { return p.Agent.Fg },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 500,
 								Color:      p.TextSecondary,
 							},
-							Style: core.Style{Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+							Style: core.Style{Background: p.LineRaised, Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 							OnPress: func() {
 								ed.AskAgentAboutAsset(snap.EmptyFolder, ed.T("assetDrawer.askAgentCreateAssets", l10n.Param("folder", snap.EmptyFolder)))
 							},
@@ -1018,13 +1014,12 @@ func assetDrawerEmptyState(ed *Editor, snap AssetDrawerSnapshot, p theme.Palette
 				Text:    ed.T("assetDrawer.clearFilters"),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.LineRaised },
 				TextStyle: core.Style{
 					FontSize:   12,
 					FontWeight: 500,
 					Color:      p.TextSecondary,
 				},
-				Style: core.Style{Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+				Style: core.Style{Background: p.LineRaised, Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 				OnPress: func() {
 					ed.ClearAssetDrawerFilters()
 				},
@@ -1388,9 +1383,9 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 							Label:   playLabel,
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return bgOverlay },
 							Tint:    func() core.Color { return cur.TextPrimary },
 							Style: core.Style{
+								Background:   bgOverlay,
 								Width:        core.Pt(28),
 								Height:       core.Pt(28),
 								CornerRadius: 6,
@@ -1471,9 +1466,8 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 					Label:   ed.T("assetDrawer.prevFrame"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return cur.Raised },
 					Tint:    func() core.Color { return cur.TextMuted },
-					Style:   core.Style{Width: core.Pt(24), Height: core.Pt(32), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
+					Style:   core.Style{Background: cur.Raised, Width: core.Pt(24), Height: core.Pt(32), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
 					OnPress: func() {
 						ed.SetAssetPreviewPlaying(false)
 						ed.StepAssetPreviewFrame(-1)
@@ -1517,9 +1511,8 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 					Label:   ed.T("assetDrawer.nextFrame"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return cur.Raised },
 					Tint:    func() core.Color { return cur.TextMuted },
-					Style:   core.Style{Width: core.Pt(24), Height: core.Pt(32), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
+					Style:   core.Style{Background: cur.Raised, Width: core.Pt(24), Height: core.Pt(32), CornerRadius: 6, BorderWidth: 1, BorderColor: cur.LineRaised},
 					OnPress: func() {
 						ed.SetAssetPreviewPlaying(false)
 						ed.StepAssetPreviewFrame(1)
@@ -1602,13 +1595,12 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 								Text:    ed.T("assetDrawer.replaceWithFile"),
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.LineRaised },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: 500,
 									Color:      p.TextSecondary,
 								},
-								Style: core.Style{Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+								Style: core.Style{Background: p.LineRaised, Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 								OnPress: func() {
 									ed.TriggerReplaceMissingAsset(sel.Path)
 								},
@@ -1618,13 +1610,12 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 								Text:    ed.T("assetDrawer.askAgent"),
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.Panel },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: 500,
 									Color:      p.TextMuted,
 								},
-								Style: core.Style{Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
+								Style: core.Style{Background: p.Panel, Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 12)},
 								OnPress: func() {
 									ed.AskAgentAboutAsset(sel.Path, ed.T("assetDrawer.askAgentRecreateMissing", l10n.Param("path", sel.Path)))
 								},

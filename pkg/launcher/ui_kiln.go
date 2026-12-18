@@ -444,12 +444,11 @@ func kilnTimelineBar(l *Launcher) core.Node {
 				Icon:     playIcon,
 				Label:    l.tr("播放", "Play"),
 				Variant:  ui.ButtonGhost,
-				Color:    func() core.Color { return colBtn },
 				Tint:     func() core.Color { return colText },
 				Side:     30,
 				IconSize: 14,
 				Disabled: func() bool { return ks.TimelineOff },
-				Style:    core.Style{CornerRadius: 6, BorderWidth: 1, BorderColor: colFieldRim},
+				Style:    core.Style{Background: colBtn, CornerRadius: 6, BorderWidth: 1, BorderColor: colFieldRim},
 				OnPress:  func() { l.ToggleKilnPlay() },
 			},
 			core.View{

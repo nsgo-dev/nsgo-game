@@ -243,12 +243,12 @@ func startSidebarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core
 								Label:   ed.T("startScreen.backLabel"),
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.LineRaised },
 								TextStyle: core.Style{
 									FontSize: 12,
 									Color:    p.TextPrimary,
 								},
 								Style: core.Style{
+									Background:   p.LineRaised,
 									Height:       core.Pt(28),
 									CornerRadius: 6,
 									Padding:      core.Symmetric(0, 10),
@@ -749,9 +749,8 @@ func startGoToolchainNoticeView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 									Text:    ed.T("start.goToolchain.download"),
 									Label:   ed.T("start.goToolchain.downloadLabel"),
 									Icon:    lucide.ExternalLink,
-									Variant: ui.ButtonPrimary,
+									Variant: ui.ButtonGhost,
 									Size:    ui.SizeSmall,
-									Color:   func() core.Color { return p.TextPrimary },
 									Tint:    func() core.Color { return p.Bg },
 									TextStyle: core.Style{
 										FontSize:   12,
@@ -759,6 +758,7 @@ func startGoToolchainNoticeView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 										Color:      p.Bg,
 									},
 									Style: core.Style{
+										Background:   p.TextPrimary,
 										Height:       core.Pt(28),
 										CornerRadius: 6,
 										Padding:      core.Symmetric(0, 10),
@@ -772,9 +772,8 @@ func startGoToolchainNoticeView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 									Text:    ed.T("start.goToolchain.retry"),
 									Label:   ed.T("start.goToolchain.retryLabel"),
 									Icon:    lucide.RefreshCw,
-									Variant: ui.ButtonSecondary,
+									Variant: ui.ButtonGhost,
 									Size:    ui.SizeSmall,
-									Color:   func() core.Color { return p.Raised },
 									Tint:    func() core.Color { return p.TextPrimary },
 									TextStyle: core.Style{
 										FontSize:   12,
@@ -782,6 +781,7 @@ func startGoToolchainNoticeView(cx *core.Scope, ed *Editor, rev *core.Signal[uin
 										Color:      p.TextPrimary,
 									},
 									Style: core.Style{
+										Background:   p.Raised,
 										Height:       core.Pt(28),
 										CornerRadius: 6,
 										Padding:      core.Symmetric(0, 10),
@@ -1349,14 +1349,14 @@ func startTemplatesSectionView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 							ui.Button{
 								TestID:  "start-templates-show-all",
 								Text:    ed.T("startScreen.showAll"),
-								Variant: ui.ButtonSecondary,
+								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.LineRaised },
 								TextStyle: core.Style{
 									FontSize: 12,
 									Color:    p.TextPrimary,
 								},
 								Style: core.Style{
+									Background:   p.LineRaised,
 									Height:       core.Pt(28),
 									CornerRadius: 6,
 									Padding:      core.Symmetric(0, 10),
@@ -1628,14 +1628,14 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 									ui.Button{
 										TestID:  "start-new-folder-browse",
 										Text:    ed.T("startScreen.browse"),
-										Variant: ui.ButtonSecondary,
+										Variant: ui.ButtonGhost,
 										Size:    ui.SizeSmall,
-										Color:   func() core.Color { return p.LineRaised },
 										TextStyle: core.Style{
 											FontSize: 12,
 											Color:    p.TextPrimary,
 										},
 										Style: core.Style{
+											Background:   p.LineRaised,
 											Height:       core.Pt(32),
 											CornerRadius: 6,
 											Padding:      core.Symmetric(0, 10),
@@ -1725,14 +1725,14 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 								ui.Button{
 									TestID:  "start-name-open-existing",
 									Text:    ed.T("startScreen.openExisting"),
-									Variant: ui.ButtonSecondary,
+									Variant: ui.ButtonGhost,
 									Size:    ui.SizeSmall,
-									Color:   func() core.Color { return p.LineRaised },
 									TextStyle: core.Style{
 										FontSize: 12,
 										Color:    p.TextPrimary,
 									},
 									Style: core.Style{
+										Background:   p.LineRaised,
 										Height:       core.Pt(28),
 										CornerRadius: 6,
 										Padding:      core.Symmetric(0, 10),
@@ -1744,14 +1744,14 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 								ui.Button{
 									TestID:  "start-name-use-suggestion",
 									Text:    ed.T("startScreen.useSuggested", l10n.Param("name", suggested)),
-									Variant: ui.ButtonSecondary,
+									Variant: ui.ButtonGhost,
 									Size:    ui.SizeSmall,
-									Color:   func() core.Color { return p.LineRaised },
 									TextStyle: core.Style{
 										FontSize: 12,
 										Color:    p.TextPrimary,
 									},
 									Style: core.Style{
+										Background:   p.LineRaised,
 										Height:       core.Pt(28),
 										CornerRadius: 6,
 										Padding:      core.Symmetric(0, 10),
@@ -1809,9 +1809,8 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 								TestID:    "start-create",
 								Text:      ed.T("startScreen.create"),
 								BusyLabel: ed.T("startScreen.creating"),
-								Variant:   ui.ButtonPrimary,
+								Variant:   ui.ButtonGhost,
 								Size:      ui.SizeSmall,
-								Color:     func() core.Color { return p.TextPrimary },
 								Tint:      func() core.Color { return p.Bg },
 								TextStyle: core.Style{
 									FontSize:   13,
@@ -1819,6 +1818,7 @@ func startCreateFormView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 									Color:      p.Bg,
 								},
 								Style: core.Style{
+									Background:   p.TextPrimary,
 									Height:       core.Pt(32),
 									CornerRadius: 8,
 									Padding:      core.Symmetric(0, 16),

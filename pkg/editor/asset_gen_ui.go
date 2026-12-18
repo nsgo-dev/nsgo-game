@@ -383,9 +383,8 @@ func assetGenHeaderView(ed *Editor, snap assetGenViewSnapshot, p theme.Palette) 
 				Variant:  ui.ButtonGhost,
 				Size:     ui.SizeSmall,
 				Disabled: func() bool { return !snap.busy },
-				Color:    func() core.Color { return p.Raised },
 				Tint:     func() core.Color { return p.TextMuted },
-				Style:    core.Style{Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 10), FocusVisible: p.FocusRing(2)},
+				Style:    core.Style{Background: p.Raised, Height: core.Pt(30), CornerRadius: 8, Padding: core.Symmetric(0, 10), FocusVisible: p.FocusRing(2)},
 				OnPress:  ed.CancelAssetGeneration,
 			},
 			ui.Button{
@@ -394,9 +393,9 @@ func assetGenHeaderView(ed *Editor, snap assetGenViewSnapshot, p theme.Palette) 
 				Label:   ed.T("assetGen.back"),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.Raised },
 				Tint:    func() core.Color { return p.TextMuted },
 				Style: core.Style{
+					Background:   p.Raised,
 					Width:        core.Pt(28),
 					Height:       core.Pt(28),
 					CornerRadius: 6,
@@ -472,7 +471,6 @@ func assetGenHeaderView(ed *Editor, snap assetGenViewSnapshot, p theme.Palette) 
 				Icon:    lucide.Play,
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.TextPrimary },
 				Tint:    func() core.Color { return p.OnTextPrimary },
 				TextStyle: core.Style{
 					FontSize:   12.5,
@@ -480,6 +478,7 @@ func assetGenHeaderView(ed *Editor, snap assetGenViewSnapshot, p theme.Palette) 
 					Color:      p.OnTextPrimary,
 				},
 				Style: core.Style{
+					Background:   p.TextPrimary,
 					Height:       core.Pt(30),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 14),
@@ -1088,13 +1087,13 @@ func assetGenRefineBarView(ed *Editor, genRev *core.Memo[uint64], activeImgReqID
 							Variant:  ui.ButtonGhost,
 							Size:     ui.SizeSmall,
 							Disabled: func() bool { return disabled },
-							Color:    func() core.Color { return btnSec },
 							Tint:     func() core.Color { return cur.TextSecondary },
 							TextStyle: core.Style{
 								FontSize: 12,
 								Color:    cur.TextSecondary,
 							},
 							Style: core.Style{
+								Background:   btnSec,
 								Height:       core.Pt(32),
 								Padding:      core.Symmetric(0, 12),
 								CornerRadius: 8,
@@ -1115,13 +1114,13 @@ func assetGenRefineBarView(ed *Editor, genRev *core.Memo[uint64], activeImgReqID
 							Variant:  ui.ButtonGhost,
 							Size:     ui.SizeSmall,
 							Disabled: func() bool { return disabled },
-							Color:    func() core.Color { return btnSec },
 							Tint:     func() core.Color { return cur.TextSecondary },
 							TextStyle: core.Style{
 								FontSize: 12,
 								Color:    cur.TextSecondary,
 							},
 							Style: core.Style{
+								Background:   btnSec,
 								Height:       core.Pt(32),
 								Padding:      core.Symmetric(0, 12),
 								CornerRadius: 8,
@@ -1158,13 +1157,13 @@ func assetGenImageRequestSection(ed *Editor, req *AssetGenerationRequest, snap a
 			Text:    bg.Label,
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return btnBg },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: 500,
 				Color:      txtCol,
 			},
 			Style: core.Style{
+				Background:   btnBg,
 				Height:       core.Pt(26),
 				Padding:      core.Symmetric(0, 10),
 				CornerRadius: 6,
@@ -1437,13 +1436,13 @@ func assetGenCandidateCard(ed *Editor, req *AssetGenerationRequest, cand Generat
 			Variant:  ui.ButtonGhost,
 			Size:     ui.SizeSmall,
 			Disabled: func() bool { return actionDisabled },
-			Color:    func() core.Color { return pickBg },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: 600,
 				Color:      pickTxtCol,
 			},
 			Style: core.Style{
+				Background:   pickBg,
 				FlexGrow:     1,
 				Height:       core.Pt(30),
 				CornerRadius: 8,
@@ -1463,12 +1462,12 @@ func assetGenCandidateCard(ed *Editor, req *AssetGenerationRequest, cand Generat
 			Variant:  ui.ButtonGhost,
 			Size:     ui.SizeSmall,
 			Disabled: func() bool { return actionDisabled || snap.busy },
-			Color:    func() core.Color { return btnSec },
 			TextStyle: core.Style{
 				FontSize: 12,
 				Color:    p.TextSecondary,
 			},
 			Style: core.Style{
+				Background:   btnSec,
 				Height:       core.Pt(30),
 				Padding:      core.Symmetric(0, 10),
 				CornerRadius: 8,
@@ -1508,12 +1507,12 @@ func assetGenCandidateCard(ed *Editor, req *AssetGenerationRequest, cand Generat
 			Variant:  ui.ButtonGhost,
 			Size:     ui.SizeSmall,
 			Disabled: func() bool { return actionDisabled },
-			Color:    func() core.Color { return btnSec },
 			TextStyle: core.Style{
 				FontSize: 12,
 				Color:    p.TextSecondary,
 			},
 			Style: core.Style{
+				Background:   btnSec,
 				Height:       core.Pt(28),
 				CornerRadius: 8,
 				FocusVisible: p.FocusRing(2),
@@ -1612,9 +1611,9 @@ func assetGenSoundRequestSection(ed *Editor, req *AssetGenerationRequest, snap a
 					Variant:  ui.ButtonGhost,
 					Size:     ui.SizeSmall,
 					Disabled: func() bool { return actionDisabled },
-					Color:    func() core.Color { return playBg },
 					Tint:     func() core.Color { return playTint },
 					Style: core.Style{
+						Background:   playBg,
 						Width:        core.Pt(30),
 						Height:       core.Pt(30),
 						CornerRadius: 8,
@@ -1657,13 +1656,13 @@ func assetGenSoundRequestSection(ed *Editor, req *AssetGenerationRequest, snap a
 					Variant:  ui.ButtonGhost,
 					Size:     ui.SizeSmall,
 					Disabled: func() bool { return actionDisabled },
-					Color:    func() core.Color { return pickBg },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 600,
 						Color:      pickTxtCol,
 					},
 					Style: core.Style{
+						Background:   pickBg,
 						Height:       core.Pt(28),
 						Padding:      core.Symmetric(0, 12),
 						CornerRadius: 8,
@@ -1913,12 +1912,12 @@ func assetGenRightInspectorBody(ed *Editor, snap assetGenViewSnapshot, onBeginEd
 				Variant:  ui.ButtonGhost,
 				Size:     ui.SizeSmall,
 				Disabled: func() bool { return actionDisabled },
-				Color:    func() core.Color { return btnSec },
 				TextStyle: core.Style{
 					FontSize: 11.5,
 					Color:    p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   btnSec,
 					Height:       core.Pt(28),
 					Padding:      core.Symmetric(0, 10),
 					CornerRadius: 6,
@@ -2065,13 +2064,13 @@ func assetGenLicenseEditorBar(ed *Editor, licEditPath *core.Memo[string], licDra
 							Icon:    lucide.Check,
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return boxBg },
 							Tint:    func() core.Color { return iconCol },
 							TextStyle: core.Style{
 								FontSize: 11.5,
 								Color:    textCol,
 							},
 							Style: core.Style{
+								Background:   boxBg,
 								Height:       core.Pt(26),
 								Padding:      core.Symmetric(0, 8),
 								CornerRadius: 6,
@@ -2091,12 +2090,12 @@ func assetGenLicenseEditorBar(ed *Editor, licEditPath *core.Memo[string], licDra
 							Text:    ed.T("assetGen.cancel"),
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return btnSec },
 							TextStyle: core.Style{
 								FontSize: 11.5,
 								Color:    cur.TextSecondary,
 							},
 							Style: core.Style{
+								Background:   btnSec,
 								Height:       core.Pt(26),
 								Padding:      core.Symmetric(0, 10),
 								CornerRadius: 6,
@@ -2111,13 +2110,13 @@ func assetGenLicenseEditorBar(ed *Editor, licEditPath *core.Memo[string], licDra
 							Text:    ed.T("assetGen.saveLicense"),
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return cur.Accent.Fg },
 							TextStyle: core.Style{
 								FontSize:   11.5,
 								FontWeight: 600,
 								Color:      cur.Accent.OnFill,
 							},
 							Style: core.Style{
+								Background:   cur.Accent.Fg,
 								Height:       core.Pt(26),
 								Padding:      core.Symmetric(0, 10),
 								CornerRadius: 6,

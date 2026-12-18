@@ -48,7 +48,7 @@
 
 ## Hızlı başlangıç
 
-**Go 1.27.5+** ve **NSGo `v0.6.0+`** gerekir (iOS derlemeleri için macOS ve Xcode gerekir).
+**Go 1.27.5+** ve **NSGo `v0.7.0+`** gerekir (iOS derlemeleri için macOS ve Xcode gerekir).
 
 ```sh
 # 1. Yeni proje oluştur (27 şablondan seçmek için -template <name> ekle)
@@ -123,7 +123,7 @@ Yalnızca gereken paketleri `github.com/nsgo-dev/game/pkg/<name>` altından içe
 
 | `game` | Go | NSGo | Derleme hedefleri |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS, iOS, Windows, Linux, Android, Web ([matris](../../docs/public/en/platforms.md)) |
+| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([matris](../../docs/public/en/platforms.md)) |
 
 Konsollar (Nintendo Switch, PlayStation, Xbox) NDA kapsamındaki SDK'lar ve C araç zincirleri nedeniyle kapsam dışıdır. Bkz. [Platform Support](../../docs/public/en/platforms.md) ve [Building & Shipping](../../docs/public/en/shipping.md).
 

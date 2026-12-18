@@ -5,7 +5,10 @@ self.onmessage = async (e) => {
   const msg = e.data;
   if (!msg || msg.kind !== "init") return;
   try {
-    importScripts(msg.exec);
+    // Only load Go's support script from the worker's own origin.
+    const exec = new URL(msg.exec, self.location.href);
+    if (exec.origin !== self.location.origin) throw new Error(`cross-origin script ${exec.href}`);
+    importScripts(exec.href);
     const go = new Go();
     go.env = msg.env || {};
     const instance = await WebAssembly.instantiate(msg.module, go.importObject);

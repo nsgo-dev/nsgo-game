@@ -48,7 +48,7 @@
 
 ## 快速开始
 
-需要 **Go 1.27.5+** 与 **NSGo `v0.6.0+`**（构建 iOS 需要 macOS 与 Xcode）。
+需要 **Go 1.27.5+** 与 **NSGo `v0.7.0+`**（构建 iOS 需要 macOS 与 Xcode）。
 
 ```sh
 # 1. 创建新项目（使用 -template <name> 从 27 个模板中选择）
@@ -123,7 +123,7 @@ bunx skills add nsgo-dev/game
 
 | `game` | Go | NSGo | 构建目标 |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS、iOS、Windows、Linux、Android、Web（[支持矩阵](../../docs/public/zh/platforms.md)） |
+| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS、iOS、Windows、Linux、Android、Web（[支持矩阵](../../docs/public/zh/platforms.md)） |
 
 主机平台（Nintendo Switch、PlayStation、Xbox）因 SDK 受 NDA 限制且依赖 C 工具链而不在支持范围内。实验性目标见[平台支持](../../docs/public/zh/platforms.md)，签名与商店打包见[构建与发布](../../docs/public/zh/shipping.md)。
 

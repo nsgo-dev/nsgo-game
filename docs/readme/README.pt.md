@@ -48,7 +48,7 @@
 
 ## Início rápido
 
-Requer **Go 1.27.5+** e **NSGo `v0.6.0+`** (builds iOS exigem macOS e Xcode).
+Requer **Go 1.27.5+** e **NSGo `v0.7.0+`** (builds iOS exigem macOS e Xcode).
 
 ```sh
 # 1. Criar novo projeto (-template <name> escolhe entre 27 modelos)
@@ -123,7 +123,7 @@ Execute exemplos com `go tool nsgo dev ./examples/<name>` ou no [Playground](htt
 
 | `game` | Go | NSGo | Destinos de build |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz](../../docs/public/en/platforms.md)) |
+| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz](../../docs/public/en/platforms.md)) |
 
 Consoles (Nintendo Switch, PlayStation, Xbox) estão fora de escopo por SDKs sob NDA e toolchains C. Veja [Platform Support](../../docs/public/en/platforms.md) e [Building & Shipping](../../docs/public/en/shipping.md).
 

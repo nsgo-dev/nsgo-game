@@ -995,7 +995,7 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 			_ = rev.Get()
 			return ed.GridMapTool() == tool
 		}
-		return ui.Button{
+		return filledButton(ui.Button{
 			TestID:   testID,
 			Icon:     icon,
 			IconSize: 13,
@@ -1004,12 +1004,6 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 			Size:     ui.SizeSmall,
 			Variant:  ui.ButtonGhost,
 			Disabled: playing,
-			Color: func() core.Color {
-				if active() {
-					return p.LineRaised
-				}
-				return core.Transparent
-			},
 			Tint: func() core.Color {
 				if active() {
 					return p.TextPrimary
@@ -1027,7 +1021,12 @@ func viewport3DOverlay(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) []c
 					ed.SetGridMapTool(tool)
 				}
 			},
-		}
+		}, func() core.Color {
+			if active() {
+				return p.LineRaised
+			}
+			return core.Transparent
+		})
 	}
 
 	cameraDisabled := func() bool {

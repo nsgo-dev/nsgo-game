@@ -8,7 +8,7 @@ icon:
   apple: ../../assets/AppIcon.icon
   png: ../../assets/icon.png
 
-# Public key matching the organization's NSGO_UPDATES_KEY secret so releases write signed appcasts.
+# Public key matching the organization's NSGO_UPDATES_KEY secret so releases write a signed update manifest and legacy appcasts.
 updates:
   key: 8+lMn9ixDn7sbqoWxwRKQDGiZ6wwtfjRXos/4GQNURk=
 

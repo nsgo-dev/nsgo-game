@@ -1408,18 +1408,12 @@ func inputMapPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.No
 				fmt.Sprintf("settings-input-row-%d", idx),
 				actName,
 				ed.T("inputMap.triggersHelp"),
-				ui.Button{
+				filledButton(ui.Button{
 					TestID:  fmt.Sprintf("settings-input-row-%d-edit", idx),
 					Text:    summary,
 					Label:   ed.T("inputMap.editTriggersLabel", l10n.Param("action", actName)),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color: func() core.Color {
-						if selectedAction.Get() == actName {
-							return activeNav
-						}
-						return pal.Raised
-					},
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
@@ -1436,7 +1430,12 @@ func inputMapPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.No
 						ed.SetInputMapTab(InputMapTabActions)
 						ed.SelectInputAction(actName)
 					},
-				},
+				}, func() core.Color {
+					if selectedAction.Get() == actName {
+						return activeNav
+					}
+					return pal.Raised
+				}),
 				policy,
 				nil,
 			))
@@ -1600,19 +1599,13 @@ func inputActionsTab(
 									}
 								},
 								Children: []core.Node{
-									ui.Button{
+									filledButton(ui.Button{
 										TestID:  fmt.Sprintf("input-action-%d-select", idx),
 										Text:    fmt.Sprintf("%s (%d)", actName, bindCount),
 										Label:   ed.T("inputMap.selectActionLabel", l10n.Param("action", actName)),
 										Variant: ui.ButtonGhost,
 										Size:    ui.SizeSmall,
 										Flex:    1,
-										Color: func() core.Color {
-											if selectedAction.Get() == actName {
-												return activeNav
-											}
-											return pal.Panel
-										},
 										TextStyle: core.Style{
 											FontSize:   12,
 											FontWeight: 600,
@@ -1628,7 +1621,12 @@ func inputActionsTab(
 										OnPress: func() {
 											ed.SelectInputAction(actName)
 										},
-									},
+									}, func() core.Color {
+										if selectedAction.Get() == actName {
+											return activeNav
+										}
+										return pal.Panel
+									}),
 									settingsSpecButton(pal, fmt.Sprintf("input-action-%d-delete", idx), "×", ed.T("inputMap.deleteActionLabel", l10n.Param("action", actName)), false, disabled, func() {
 										ed.report(ed.DeleteInputAction(actName))
 									}),
@@ -1980,19 +1978,12 @@ func inputBindingRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], actNa
 
 	rowChildren := make([]core.Node, 0, len(editorControls)+3)
 	rowChildren = append(rowChildren,
-		ui.Button{
+		filledButton(ui.Button{
 			TestID:  fmt.Sprintf("input-binding-%d-select", bi),
 			Text:    bindingKindLabel(ed, kind),
 			Label:   ed.T("inputMap.selectBindingLabel", l10n.Param("index", bi)),
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color: func() core.Color {
-				_ = rev.Get()
-				if ed.SelectedInputBinding() == bi {
-					return activeNav
-				}
-				return pal.Panel
-			},
 			TextStyle: core.Style{
 				FontSize:   11.5,
 				FontWeight: 600,
@@ -2009,7 +2000,13 @@ func inputBindingRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], actNa
 			OnPress: func() {
 				ed.SelectInputBinding(bi)
 			},
-		},
+		}, func() core.Color {
+			_ = rev.Get()
+			if ed.SelectedInputBinding() == bi {
+				return activeNav
+			}
+			return pal.Panel
+		}),
 	)
 	rowChildren = append(rowChildren, editorControls...)
 	rowChildren = append(rowChildren,

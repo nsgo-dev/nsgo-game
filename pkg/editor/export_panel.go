@@ -1786,13 +1786,13 @@ func exportPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Node
 					}
 					return ed.T("exportPanel.build")
 				},
-				Color: func() core.Color { return pal.Accent.Fg },
 				TextStyle: core.Style{
 					FontSize:   12,
 					FontWeight: 600,
 					Color:      pal.Accent.OnFill,
 				},
 				Style: core.Style{
+					Background:   pal.Accent.Fg,
 					Height:       core.Pt(28),
 					CornerRadius: 8,
 					FlexShrink:   core.NoShrink,

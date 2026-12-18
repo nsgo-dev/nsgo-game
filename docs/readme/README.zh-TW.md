@@ -48,7 +48,7 @@
 
 ## 快速開始
 
-需要 **Go 1.27.5+** 與 **NSGo `v0.6.0+`**（建置 iOS 需要 macOS 與 Xcode）。
+需要 **Go 1.27.5+** 與 **NSGo `v0.7.0+`**（建置 iOS 需要 macOS 與 Xcode）。
 
 ```sh
 # 1. 建立新專案（使用 -template <name> 從 27 個範本中選擇）
@@ -123,7 +123,7 @@ bunx skills add nsgo-dev/game
 
 | `game` | Go | NSGo | 建置目標 |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS、iOS、Windows、Linux、Android、Web（[支援矩陣](../../docs/public/zh/platforms.md)） |
+| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS、iOS、Windows、Linux、Android、Web（[支援矩陣](../../docs/public/zh/platforms.md)） |
 
 主機平台（Nintendo Switch、PlayStation、Xbox）因 SDK 受 NDA 限制且依賴 C 工具鏈而不在支援範圍內。實驗性目標見[平台支援](../../docs/public/zh/platforms.md)，簽章與商店打包見[建置與發佈](../../docs/public/zh/shipping.md)。
 
