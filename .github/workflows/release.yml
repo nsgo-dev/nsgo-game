@@ -1147,7 +1147,8 @@ jobs:
             echo "::error::Expected the macOS, Linux and Windows editor update manifests, found ${#parts[@]}: ${parts[*]}"
             exit 1
           fi
-          go tool nsgo sign updates -o nsgo-update.yaml "${parts[@]}"
+          # The assets directory is outside the module, so the nsgo tool runs from the checkout.
+          go -C "$GITHUB_WORKSPACE" tool nsgo sign updates -o "$PWD/nsgo-update.yaml" "${parts[@]/#/$PWD/}"
           rm -- "${parts[@]}"
           sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256
       # The second, publishing-side scan: the packages are unpacked again here, after the checksums are verified and before anything is uploaded, so an artifact that changed between the two runners still cannot publish.
