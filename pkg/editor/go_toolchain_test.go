@@ -355,7 +355,7 @@ func TestStartScreenMissingGoNoticeAndDisabledActions(t *testing.T) {
 	app.Press("id:start-go-retry")
 	app.Settle()
 	if probeCalls <= beforeProbe {
-		t.Fatalf("pressing Retry did not re-probe Go toolchain (calls=%d)", probeCalls)
+		t.Fatalf("pressing Retry did not re-probe Go toolchain (calls=%d)\n%s", probeCalls, app.Dump())
 	}
 	if !app.Exists("id:start-go-notice") {
 		t.Fatal("notice should remain visible when installed Go is older than required")
@@ -377,9 +377,9 @@ func TestStartScreenMissingGoNoticeAndDisabledActions(t *testing.T) {
 	beforeProbe = probeCalls
 	app.Press("id:start-go-retry")
 	app.Settle()
-	// This assertion has failed on the Windows runners only; the probe count and the status tell a press that never reached Retry apart from a status the view did not pick up.
+	// Both Retry assertions have failed on the Windows runners only, and only in the whole suite, with no probe at all: the press reached some other view. The dump shows which one.
 	if probeCalls <= beforeProbe {
-		t.Fatalf("pressing Retry again did not re-probe Go toolchain (calls=%d)", probeCalls)
+		t.Fatalf("pressing Retry again did not re-probe Go toolchain (calls=%d)\n%s", probeCalls, app.Dump())
 	}
 	if app.Exists("id:start-go-notice") {
 		t.Fatalf("notice should disappear after Retry finds a compatible Go (status %+v, OK=%v)", ed.GoToolchainStatus(), ed.GoToolchainOK())
