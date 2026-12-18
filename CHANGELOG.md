@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-18
+
+### Changed
+
+- **Breaking**: the module path is now `github.com/nsgo-dev/nsgo-game`; rename `github.com/nsgo-dev/game` imports (#4104).
+- `game doctor` names a project still on `github.com/nsgo-dev/game` and says how to move it to the new path (#4104).
+- `game/pkg/tooling/library`: `DefaultIndex` reads the index from the `nsgo-dev/nsgo-game` repository (#4104).
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

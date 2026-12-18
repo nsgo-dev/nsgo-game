@@ -123,7 +123,7 @@ bunx skills add nsgo-dev/nsgo-game
 
 | `game` | Go | NSGo | ビルドターゲット |
 | --- | --- | --- | --- |
-| `v0.6.0` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web（[対応表](../../docs/public/en/platforms.md)） |
+| `v0.7.0` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web（[対応表](../../docs/public/en/platforms.md)） |
 
 家庭用ゲーム機（Nintendo Switch、PlayStation、Xbox）は SDK の NDA と C ツールチェーン要件のため対象外です。実験的ターゲットは [Platform Support](../../docs/public/en/platforms.md)、署名やストア配布は [Building & Shipping](../../docs/public/en/shipping.md) を参照してください。
 

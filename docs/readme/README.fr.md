@@ -123,7 +123,7 @@ Exécutez les exemples avec `go tool nsgo dev ./examples/<name>` ou dans le [Pla
 
 | `game` | Go | NSGo | Cibles de build |
 | --- | --- | --- | --- |
-| `v0.6.0` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([matrice](../../docs/public/en/platforms.md)) |
+| `v0.7.0` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([matrice](../../docs/public/en/platforms.md)) |
 
 Les consoles (Nintendo Switch, PlayStation, Xbox) sont hors périmètre en raison des SDK sous NDA et des toolchains C. Voir [Platform Support](../../docs/public/en/platforms.md) et [Building & Shipping](../../docs/public/en/shipping.md).
 
