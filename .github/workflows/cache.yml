@@ -6,8 +6,8 @@ name: Cache
 
 on:
   schedule:
-    # Every day at 05:17 Asia/Tokyo (UTC+09:00), after Nightly.
-    - cron: '17 20 * * *'
+    # Every day at 03:07 Asia/Tokyo (UTC+09:00), off the top of the hour, where GitHub delays scheduled runs the most. Its last job starts Nightly, so Nightly always restores the caches built from main a few minutes before.
+    - cron: '7 18 * * *'
   push:
     branches:
       - main
@@ -65,30 +65,16 @@ jobs:
         with:
           job: ${{ matrix.job }}
           restore: 'false'
-      - name: Check whether today's Go cache already exists
-        id: check-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.go.outputs.key }}
-        run: |
-          set -euo pipefail
-          hit=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$KEY&per_page=100" \
-            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0' | tr -d '\r')
-          echo "hit=$hit" >> "$GITHUB_OUTPUT"
-          if [ "$hit" = true ]; then
-            echo "::notice::Go cache $KEY already exists; skipping rebuild."
-          fi
       # Classify change scope lists every example's packages with go list, for each system, which downloads their modules and compiles nothing but ciscope.
       - name: Download the modules and build ciscope
-        if: matrix.job == 'scope' && steps.check-cache.outputs.hit != 'true'
+        if: matrix.job == 'scope'
         run: |
           set -euo pipefail
           go mod download
           go build -o "$RUNNER_TEMP/ciscope" ./internal/ciscope
       # -exec true builds every test binary Test (Windows) runs for the root and tools modules and runs none of them.
       - name: Build the Windows test binaries
-        if: matrix.job == 'windows' && steps.check-cache.outputs.hit != 'true'
+        if: matrix.job == 'windows'
         run: |
           set -euo pipefail
           go tool nsgo test -run '^$' ./... -- -exec true
@@ -97,7 +83,7 @@ jobs:
       # Nightly's macOS jobs restore this cache too, and test the root and tools modules on macOS: without their test binaries in it, the root suite compiled for most of its run and never finished.
       # The main packages are built too: their tests run `go build .` (apps/editor, apps/launcher, cmd/game, cmd/nsgo-game), a build the test binaries do not cover, and all of them at once on the 3-core runner passed the suite's 25-minute -timeout.
       - name: Vet iOS and build the macOS test binaries
-        if: matrix.job == 'macos' && steps.check-cache.outputs.hit != 'true'
+        if: matrix.job == 'macos'
         run: |
           set -euo pipefail
           go tool nsgo check -target ios,ios_simulator
@@ -108,7 +94,6 @@ jobs:
           go tool nsgo test -run '^$' ./... -- -exec true
       - name: Save the Go caches
         id: save
-        if: steps.check-cache.outputs.hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go.outputs.path }}
@@ -167,23 +152,8 @@ jobs:
         with:
           job: cirun
           restore: 'false'
-      - name: Check whether today's Go cache already exists
-        id: check-cache
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEY: ${{ steps.go.outputs.key }}
-        run: |
-          set -euo pipefail
-          hit=$(curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=$KEY&per_page=100" \
-            | jq --arg key "$KEY" '[.actions_caches[] | select(.key == $key)] | length > 0' | tr -d '\r')
-          echo "hit=$hit" >> "$GITHUB_OUTPUT"
-          if [ "$hit" = true ]; then
-            echo "::notice::Go cache $KEY already exists; skipping rebuild."
-          fi
       # -exec true builds every test binary Test (Linux) runs for the root and tools modules, and Check and examples (Linux) for the examples, and runs none of them.
       - name: Build the Linux test binaries
-        if: steps.check-cache.outputs.hit != 'true'
         run: |
           set -euo pipefail
           go tool nsgo test -run '^$' ./... -- -exec true
@@ -195,7 +165,6 @@ jobs:
           done
       - name: Save the Go caches
         id: save
-        if: steps.check-cache.outputs.hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.go.outputs.path }}
@@ -216,3 +185,18 @@ jobs:
                 echo "Deleting $key"
                 curl -fsSL --retry 3 -X DELETE -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/$id"
               done
+
+  # Nightly has no schedule of its own: GitHub delays scheduled runs by hours, so with two schedules Nightly ran on whichever cache was there, up to a day behind main, and its macOS suite recompiled the editor and launcher until it ran out of time. Starting it here orders the two whatever the delay.
+  nightly:
+    name: Start Nightly
+    needs: [hosted, cirun]
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start Nightly on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run nightly.yml --repo "$GITHUB_REPOSITORY" --ref main
