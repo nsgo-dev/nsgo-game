@@ -51,7 +51,7 @@ runs:
           echo "runner=$RUNNER_PREFIX"
           echo "prefix=$prefix-"
           echo "sums=$prefix-$SUMS-"
-          echo "key=$prefix-$SUMS-$(date -u +%Y%m%d)"
+          echo "key=$prefix-$SUMS-$(date -u +%Y%m%dT%H%M%S)"
           echo "path<<EOF"
           go env GOMODCACHE
           go env GOCACHE
