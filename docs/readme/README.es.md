@@ -123,7 +123,7 @@ Ejecuta ejemplos locales con `go tool nsgo dev ./examples/<name>` o pruébalos e
 
 | `game` | Go | NSGo | Destinos de compilación |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz](../../docs/public/en/platforms.md)) |
+| `v0.6.0` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([matriz](../../docs/public/en/platforms.md)) |
 
 Las consolas (Nintendo Switch, PlayStation, Xbox) quedan fuera de alcance por acuerdos NDA y requisitos de toolchains en C. Consulta [Platform Support](../../docs/public/en/platforms.md) y [Building & Shipping](../../docs/public/en/shipping.md).
 

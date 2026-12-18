@@ -123,7 +123,7 @@ Starte Beispiele lokal mit `go tool nsgo dev ./examples/<name>` oder im [Playgro
 
 | `game` | Go | NSGo | Build-Ziele |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([Matrix](../../docs/public/en/platforms.md)) |
+| `v0.6.0` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([Matrix](../../docs/public/en/platforms.md)) |
 
 Konsolen (Nintendo Switch, PlayStation, Xbox) liegen aufgrund von NDA-SDKs und C-Toolchains außerhalb des Umfangs. Siehe [Platform Support](../../docs/public/en/platforms.md) und [Building & Shipping](../../docs/public/en/shipping.md).
 

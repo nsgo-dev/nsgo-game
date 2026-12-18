@@ -6,6 +6,114 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-18
+
+### Added
+
+- `ability`: `Def` takes optional numeric `params`, read through `Def.Param` and `Caster.Params` (#3908).
+- Stop converged camera pixels early and replay their sample counts in paired passes (#3973).
+- `sceneformat`, `render3d`, `lightbake`: area lights take `shape: disk` for round and elliptical emitters (#4041).
+- Allow camera paths to test light and emitter visibility on the GPU (#3971).
+- Trace directional GGX highlights and sampled camera depth of field (#3967).
+- `sceneformat`, `scenemodel`: camera `dof.fStop` sets thin-lens blur and `dof.focusObject` tracks an object (#4042).
+- Simulate interacting cloth sheets with a shared `cloth3d.contactGroup` (#3958).
+- `physics3d`: enable optional particle self-contact in `SoftWorld` and scene `cloth3d` (#3942).
+- `input`: `DeviceTracker.WatchKeys` detects keyboard use even when no view holds focus (#3934).
+- `dialogue`: `Script.Jumps` returns every `<<jump>>` as a `JumpRef` in source order (#3936).
+- `sceneformat`, `lightbake`: directional light `angle` softens baked and path-traced sun shadows (#4040).
+- `scenemodel`: `ExportOptions.Lights` exports directional, point and spot lights as `KHR_lights_punctual` (#4037).
+- `scenemodel`: `ExportOptions.WeightFormat` writes skin weights as normalized 8-bit or 16-bit integers (#4043).
+- `fluid3d`: `LiquidDomain` simulates deterministic FLIP liquid with obstacles and `SurfaceSDF` extraction (#4032).
+- `fluid3d`: optional fire with fuel and flame grids, `Source.Fuel` and reaction and ignition settings (#4035).
+- `fluid3d`: `SourceMask` sources emit through caller-supplied per-cell weights, so any mesh or plane can emit (#4036).
+- `fluid3d`: `EmitReplace` sources hold their cells at the source's density and temperature after every step (#4036).
+- `online/gameserver`: `Autosave.FlushKey`, `Autosave.Load` and a shared `SaveQueue` serializing writes per key (#3909).
+- `online/gameserver`: `WithExtraMetrics` and `Health.AddExtraMetrics` publish custom counters and gauges (#3901).
+- `online/gameserver`: `Host.Do`, `Host.Call` and `Host.OnDrain` run code on the host loop (#3907).
+- `online/gameserver`: `Rooms.Close` closes one room, and `RoomOptions.EmptyTimeout` is set per room (#3933).
+- `gltf`: `KHR_animation_pointer` channels load and animate materials, lights and cameras (#4033).
+- `scenemodel`: `ExportGLB` writes `GLBAnimation.Pointers` as `KHR_animation_pointer` channels (#4033).
+- `gltf`: `CompressGLB` writes meshopt-compressed GLBs, which `scenemodel` exports take as a `Meshopt` option (#4049).
+- `gltf`, `scenemodel`: `VRMC_materials_mtoon` 1.0 materials import as `MaterialToon` cel shading (#3904).
+- Evaluate stochastic blended shadows during hardware direct lighting (#3983).
+- Trace primary and bounced rays through a hardware BVH pass with host-side shading (#3968).
+- Keep direct GPU lighting active through UV cutout shadows and retry uncertain visibility per shading point (#3979).
+- Batch direct lighting for anisotropy, sheen, subsurface and transmission in hardware camera renders (#3977).
+- Batch normal-mapped microsurface lighting and internal reflection contributions on hardware (#3985).
+- Evaluate triplanar cutout shadows during hardware direct lighting (#3981).
+- `inventory`: `Container.AddAt` fills one slot, and `AddOptions.CanMerge` can veto merging into a stack (#3910).
+- `quality/qualitylevel`: an NSGo-free quality tier enum that `quality` aliases (#3932).
+- `physics3d/physics3ddebug`: the physics debug overlay, moved out of `physics3d` (#3932).
+- `world3d/tilemapstream`: tilemap chunk streaming, moved out of `world3d` (#3932).
+- `save/savepart`: NSGo-free save parts that headless packages can return without linking `save` (#3932).
+- Add opt-in continuous vertex-face and edge-edge cloth contact through `cloth3d.meshSelfContact` (#3954).
+- `online/netplay`: servers report a peer's `RemoteAddr`, with opt-in `Auth.TrustedProxies` (#3906).
+- `scenemodel`: `RendererOptions.OutlinePixelScale` keeps outline widths in supersampled renders (#3915).
+- `scenemodel`, `resource`: `outline.widthVertexChannel` and `outline.widthMap` scale outlines per vertex (#3947).
+- `scenemodel`: `Built.GeometryChanged` makes the renderer draw a part's edited geometry (#4048).
+- `scenemodel`: `(*Part).MaterialExportName` returns the material name `ExportGLB` writes for a part (#4038).
+- `render3d`: anime gouache and cel shading, a style G-buffer, and outline and film post-processing (`AnimePostPass`).
+- `render3d`: `Mesh.GenerateMikkTSpaceTangents` builds MikkTSpace tangents in pure Go (#4047).
+- `math3d`, `scene3d`: reversed-Z depth projections (`PerspectiveReversedZO`, `Projection.ReversedZ`) (#4022).
+- `gltf`: `Material.DepthLayer` reads the optional `extras.depthLayer` coplanar layering offset (#4022).
+- `render3d`: reversed-Z pipelines and post-processing, and `ResolveStaticCoplanarConflicts` (#4022).
+- Batch camera light visibility and metallic-roughness shading in a GPU pass (#3975).
+- `gltf`, `scenemodel`: custom `_`-prefixed vertex attributes load into `render3d.Mesh.Custom` and export back (#4030).
+- `gltf`, `scenemodel`: `MSFT_lod` lets each drawable node in a multi-node `.glb` switch its own LOD levels (#3918).
+- `render3d`: `RenderStats.SkinnedParts` and `SkinCulledParts` count skinned and skipped parts (#4028).
+- `render3d`, `scenemodel`: sheen and subsurface shade image-based light and area lights (#3903).
+- `lightbake`: `RenderCamera` path-traces sheen and subsurface, matching `scenemodel.Renderer` (#3903).
+- `scenemodel`: `ExportGLB` writes a solid subsurface as diffuse transmission and volume (#3903).
+- `scenemodel`: glTF sheen, diffuse transmission and thickness textures render, path-trace and export (#3903).
+- `stats`: `Stacking.AtLimit: reapply` refreshes an effect at its stack limit instead of refusing it (#3935).
+- `physics3d`: detect swept particle self-contact in SoftWorld and scene cloth (#3951).
+- `scenemodel`: `toon.faceShadow` shades a face from an authored shadow threshold map instead of its normals (#3946).
+- `scenemodel`, `resource`: `toon.shadowColorKeyOnly` gives the toon shadow color to the key light alone (#3916).
+- `scenemodel`: toon materials draw an optional stepped highlight and a hair-strand band (`toon.specular*`) (#3914).
+
+### Changed
+
+- Upgrade `github.com/nsgo-dev/nsgo` to `v0.7.0` across the root module, tools, examples and project templates (#4098).
+- `editor`: releases publish one signed `nsgo-update.yaml`, which NSGo's built-in updater reads instead of Sparkle (#4098).
+- `dialogue`: `ParseYarn` and `game check` reject `<<jump>>` targets that name no node (#3936).
+- `fluid3d`, `sceneformat`: `buoyancy` and `heatBuoyancy` accept negative values, so cold smoke sinks and pools (#4034).
+- `online/gameserver`: `Host` finds a sender's room through the `Rooms.RoomOf` index instead of scanning rooms (#4021).
+- `gltf`: a channel with an unknown target path is listed in `Animation.Skipped` instead of failing the load (#4033).
+- `quality`: `Level` is an alias of `qualitylevel.Level`, source-compatible for callers (#3932).
+- `physics3d`: no longer links NSGo; move `DebugStyle`, `Project` and `Draw*` calls to `physics3ddebug` (#3932).
+- `world3d`: no longer links NSGo; move `TilemapStreamer` and its config to `tilemapstream` (#3932).
+- `stats`, `inventory`, `ability`: `SavePart` methods return `savepart.Part`, so the packages link no NSGo (#3932).
+- `render3d`: the built-in WGSL shaders handle reversed-Z, and `StaticMegaBatchOptions` is no longer comparable (#4022).
+- `scenemodel`: `Renderer` skips skinning parts no camera or shadow can see and skins the rest in parallel (#4028).
+- `scenemodel`, `lightbake`: subsurface wrap scales with surface curvature, so flat surfaces no longer wrap (#3903).
+
+### Fixed
+
+- `scenemodel`: render stats count the SSAO depth prepass, also reported as `DepthPrepassDraws` and kin (#4027).
+- `editor`: changing a directional light with an `angle` to another kind clears the angle, so the scene validates.
+- `editor`: on Windows, keeping or reverting an agent turn no longer fails with "Access is denied" (#4017).
+- `scenemodel`: a flattened `ExportGLB` keeps the world transform of a camera on a skinned object (#4037).
+- `online/gameserver`: `Host` builds matches on a worker pool, so slow `NewMatch` calls no longer stall routing (#3937).
+- `scenemodel`: glass thickness, its texture and color attenuation survive glTF import and GLB export (#3988).
+- Preserve glTF STEP holds and CUBICSPLINE tangents on skeletal animation graph channels (#3963).
+- Preserve animated glTF shape weights through graph transitions, blend spaces, layers and pose modifiers (#3961).
+- `physics3d`: `NewHingeJoint` turns bodies with different orientations around one world axis (#4031).
+- `inventory`: `RestoreMigrated` and `RestoreContent` reject non-positive counts with `ErrInvalidCount` (#3900).
+- `ktx2`: linear textures declare unspecified color primaries instead of BT.709, as KTX2 requires (#4046).
+- `game assets`: models packed with `textureFormat` write UASTC textures without ZLIB supercompression (#4046).
+- `ktx2`: `DecodeRGBA` no longer returns noise for UASTC when it runs before any transcode (#4045).
+- `scenemodel`: `ExportGLB` with LODs writes each level's morph targets and reloads as one drawable (#4044).
+- `online/netplay`: `WebSocketServer.Kick` and `Close` no longer lose the close frame on Windows (#3939).
+- `assets`: Playground YAML edits survive opening a web build in a new tab or a fresh browser profile (#3955).
+- `scenemodel`: normal-mapped parts without glTF tangents get MikkTSpace tangents and shade without seams (#4047).
+- `scenemodel`: generated `ratio` LOD levels of normal-mapped parts get MikkTSpace tangents too (#4047).
+- `scenemodel`: `ExportGLB` keeps a texture's own image name instead of nesting debug labels on round trips (#3919).
+- `render3d`: `ShadeClusteredPoint` adds the subsurface term of point and spot lights (#3903).
+- `spatial`: `Hash` queries list a cell's items in insertion order again, changing replays recorded on v0.4.0+ (#3923).
+- Templates: the idle, merge2d and roguelike2d gallery covers match what they draw with NSGo v0.6.0 again (#3949).
+- `cutscene`: play embedded glTF morph weights on timeline animation tracks (#3943).
+- `scenemodel`: toon materials compile on the Metal hardware device again (#3940).
+
 ## [0.5.4] - 2026-12-11
 
 ### Added
