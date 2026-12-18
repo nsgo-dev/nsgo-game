@@ -942,7 +942,7 @@ func hudCenterViewportView(cx *core.Scope, p theme.Palette, ed *Editor, rev *cor
 							Gap:        8,
 						},
 						Children: []core.Node{
-							hudColorVisionPanelView(cx, ed, rev, stableTick),
+							hudColorVisionPanelView(cx, ed, stableTick),
 							hudTextWidthTableView(cx, ed, stableTick),
 						},
 					},
