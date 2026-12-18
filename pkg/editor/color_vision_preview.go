@@ -321,12 +321,10 @@ func viewportColorVisionOverlayView(
 	}
 }
 
-// hudColorVisionPanelView renders the color-vision simulation toggle and live contrast
-// table beside the floating TEXT WIDTH, PX table in HUDLayoutView.
-func hudColorVisionPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], stableTick func()) core.Node {
+// hudColorVisionPanelView renders the color-vision simulation toggle and live contrast table beside the floating TEXT WIDTH, PX table in HUDLayoutView. It rebuilds only on stableTick, whose fingerprint covers the preview mode, the selected node and the active screen, so an unrelated editor notification, such as a background problem check finishing, does not remount the mode buttons under a press in flight.
+func hudColorVisionPanelView(cx *core.Scope, ed *Editor, stableTick func()) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		stableTick()
-		_ = rev.Get()
 		p := ed.Palette(cx)
 		activeMode := ed.ColorVisionPreview()
 		rows := ed.HUDContrastRows()
