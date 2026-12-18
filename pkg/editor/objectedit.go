@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // AddComponent adds the component named component to objectID through History. With a component registry set (SetComponentRegistry), component must be a registered type and is added holding every registered field at its default, so the scene file shows what the component does; it is refused when the added component would declare an event or handler that one of the scene's connections names bare and another of the object's components declares too, since the connection would no longer say which one it means. Without a registry the component is added with no fields. It is refused for an empty name, one with leading or trailing whitespace or a '.', which connections use to qualify an event or handler with its component, and for a component the object already has.

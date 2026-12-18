@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 )
 
 func sineFloat32(freq float64, frames, rate, channels int) []float32 {

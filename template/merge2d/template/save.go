@@ -8,10 +8,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
-	"github.com/nsgo-dev/game/pkg/mergegame"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/mergegame"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

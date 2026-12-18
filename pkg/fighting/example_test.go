@@ -3,7 +3,7 @@ package fighting_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/fighting"
+	"github.com/nsgo-dev/nsgo-game/pkg/fighting"
 )
 
 func Example() {

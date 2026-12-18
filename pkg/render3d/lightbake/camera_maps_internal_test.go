@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // halvesImage returns an 8x1 NRGBA image whose left four texels are left and right four are right.

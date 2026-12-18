@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/a11y"
-	"github.com/nsgo-dev/game/pkg/camera"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/tween"
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
+	"github.com/nsgo-dev/nsgo-game/pkg/camera"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

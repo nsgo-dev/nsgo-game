@@ -5,7 +5,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

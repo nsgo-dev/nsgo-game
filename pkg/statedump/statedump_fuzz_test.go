@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/statedump"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/statedump"
 )
 
 // FuzzParse checks that Parse never panics and that whatever it accepts encodes to a file that parses back and encodes to the same bytes.

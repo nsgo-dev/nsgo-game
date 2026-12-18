@@ -3,8 +3,8 @@ package selfhost_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/storetest"
 )
 
 func TestMemoryRankerContract(t *testing.T) {

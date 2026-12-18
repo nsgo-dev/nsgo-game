@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/jsonschema"
-	"github.com/nsgo-dev/game/pkg/tags"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/tags"
 )
 
 const canonicalRecipesYAML = `version: 1

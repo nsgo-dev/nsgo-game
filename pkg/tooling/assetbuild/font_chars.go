@@ -12,13 +12,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/text"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"go.yaml.in/yaml/v3"
 )
 

@@ -3,11 +3,11 @@ package gamedebug
 import (
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ai"
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
-	"github.com/nsgo-dev/game/pkg/sound"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
 )
 
 // DefaultChannel is the PostgreSQL LISTEN/NOTIFY channel name used by OpenBus

@@ -5,7 +5,7 @@ group: UI & Gameplay
 order: 62
 ---
 
-`github.com/nsgo-dev/game/pkg/vn` plays a dialogue script as a visual novel: character portraits with expressions, a text box with name plates and a typewriter, choices, a backlog, auto and skip modes, and voice lines.
+`github.com/nsgo-dev/nsgo-game/pkg/vn` plays a dialogue script as a visual novel: character portraits with expressions, a text box with name plates and a typewriter, choices, a backlog, auto and skip modes, and voice lines.
 
 A `Presenter` runs a Yarn Spinner script with [`dialogue`](dialogue.md)'s `Runner` and a cast read from a YAML cast file. `Update` moves it on by [`gameloop.Loop`](loop.md)'s fixed step and `Draw` draws it into a `Canvas`, so a scene plays alike every time and under `nsgotest`.
 

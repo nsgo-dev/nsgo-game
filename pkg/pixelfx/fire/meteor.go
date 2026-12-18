@@ -7,7 +7,7 @@ package fire
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Meteor is a burning rock streaking in from the upper left in a comet of fire and smashing into the floor: a white flash, a fireball, rocks and brands thrown, a glowing crater that cools. It is registered as "fire/meteor".

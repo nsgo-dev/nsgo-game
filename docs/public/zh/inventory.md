@@ -8,7 +8,7 @@ order: 68
 `game/inventory` 提供游戏道具：以带版本号的 YAML 定义道具与可选的堆叠实例数据字段，基于格子的堆叠容器，带类型的装备槽，跨容器的原子交换，带版本号的 YAML 合成配方书，支持固定帧推进或借由 [`game/idle`](idle.md) 离线推进的合成队列，以及可经 [`game/save`](save.md) 无损存取的快照。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/inventory"
+import "github.com/nsgo-dev/nsgo-game/pkg/inventory"
 ```
 
 ## 道具定义

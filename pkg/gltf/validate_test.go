@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 )
 
 // triangleDoc returns a one-triangle glTF document whose buffer holds three positions (bufferView 0), three uint16 indices (bufferView 1) and the extra bytes extra appends (bufferView 2). edit may change the JSON before it is encoded.

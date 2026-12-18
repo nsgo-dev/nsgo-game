@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )

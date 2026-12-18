@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/stats"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )

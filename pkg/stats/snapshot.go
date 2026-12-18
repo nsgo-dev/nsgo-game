@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/save/savepart"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 )
 
 // ErrInvalidSnapshot reports a Snapshot that Sheet.Restore refuses because a stat is unknown,

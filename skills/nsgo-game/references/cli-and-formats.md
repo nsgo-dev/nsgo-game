@@ -2,10 +2,10 @@
 
 ## `go tool game` CLI
 
-Outside a module (such as scaffolding a new project), run `go run github.com/nsgo-dev/game/cmd/game@latest <command>`. Inside a module whose `go.mod` declares the `game` tool, run `go tool game <command>` to execute that module's pinned version:
+Outside a module (such as scaffolding a new project), run `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest <command>`. Inside a module whose `go.mod` declares the `game` tool, run `go tool game <command>` to execute that module's pinned version:
 
 ```sh
-go get -tool github.com/nsgo-dev/game/cmd/game@latest
+go get -tool github.com/nsgo-dev/nsgo-game/cmd/game@latest
 ```
 
 ### Project and development workflow

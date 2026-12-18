@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // A service wraps its player handler in a Requests, gives a Health its readiness check and collectors, and mounts the probes on a listener players do not reach, here an admin mux.

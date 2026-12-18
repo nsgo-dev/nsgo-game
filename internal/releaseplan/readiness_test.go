@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func writeTestPNG(t *testing.T, path string, w, h int) {

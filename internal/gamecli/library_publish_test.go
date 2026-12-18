@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 var updatePublishGolden = flag.Bool("update-publish-golden", false, "rewrite golden files under testdata/library_publish/")
@@ -270,7 +270,7 @@ func TestLibraryPublishPR(t *testing.T) {
 				return nil
 			}
 			if bin == "gh" {
-				_, _ = io.WriteString(out, "https://github.com/nsgo-dev/game/pull/9999\n")
+				_, _ = io.WriteString(out, "https://github.com/nsgo-dev/nsgo-game/pull/9999\n")
 				return nil
 			}
 			return errors.New("unexpected binary")
@@ -279,7 +279,7 @@ func TestLibraryPublishPR(t *testing.T) {
 		if code := run([]string{"library", "-index", libDir, "publish", packDir, "-pr"}, a); code != 0 {
 			t.Fatalf("publish -pr exit %d (stderr: %s)", code, stderr)
 		}
-		if !strings.Contains(stdout.String(), "https://github.com/nsgo-dev/game/pull/9999") {
+		if !strings.Contains(stdout.String(), "https://github.com/nsgo-dev/nsgo-game/pull/9999") {
 			t.Fatalf("stdout missing PR URL:\n%s", stdout.String())
 		}
 
@@ -344,7 +344,7 @@ func TestLibraryPublishPR(t *testing.T) {
 				return nil
 			}
 			if bin == "gh" {
-				_, _ = io.WriteString(out, "https://github.com/nsgo-dev/game/pull/10000\n")
+				_, _ = io.WriteString(out, "https://github.com/nsgo-dev/nsgo-game/pull/10000\n")
 				return nil
 			}
 			return nil
@@ -359,7 +359,7 @@ func TestLibraryPublishPR(t *testing.T) {
 		if pushedBranch != "feat/my-plugin" {
 			t.Fatalf("pushed branch = %q, want feat/my-plugin", pushedBranch)
 		}
-		if !strings.Contains(stdout.String(), "https://github.com/nsgo-dev/game/pull/10000") {
+		if !strings.Contains(stdout.String(), "https://github.com/nsgo-dev/nsgo-game/pull/10000") {
 			t.Fatalf("stdout missing PR URL:\n%s", stdout.String())
 		}
 	})

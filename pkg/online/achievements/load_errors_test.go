@@ -3,8 +3,8 @@ package achievements_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/online/achievements"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/achievements"
 )
 
 func TestParseLoadErrors(t *testing.T) {

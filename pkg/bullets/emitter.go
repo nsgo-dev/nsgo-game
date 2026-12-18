@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 const degToRad = math.Pi / 180

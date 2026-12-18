@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 type rigidChain3D struct {

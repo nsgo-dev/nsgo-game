@@ -3,7 +3,7 @@ package skeletal
 import (
 	"reflect"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // SchemaURL is where the JSON Schema of version 1 skeletal rigs is published. Encode names it in a yaml-language-server comment on a rig's first line, so editors and AI tools validate and complete the file as it is written.

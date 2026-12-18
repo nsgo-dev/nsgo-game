@@ -6,7 +6,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 func runFirstRunPlaytestCommand(_ context.Context, _ string, _ io.Writer) (*playtest.Report, error) {

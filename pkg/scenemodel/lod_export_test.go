@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // TestExportGLBWritesRigidLODSiblings exports rigid parts with a coarser level, once drawn on a root node (an object drawing one mesh, whose level comes from its sidecar) and once on a child node (a whole model whose Crate has a Crate_LOD1 sibling), with and without Flatten, and checks that ExportOptions.LODs writes each level as a <name>_LOD1 node beside its base node with the same transform, and that building the exported file reads the same levels back.

@@ -3,8 +3,8 @@ package rpgdata_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/rpgdata"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
 )
 
 func TestFormatConformance(t *testing.T) {

@@ -4,12 +4,12 @@ import (
 	"math"
 	"sort"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // FurAttachmentKey is the scene3d.Node attachment under which Build stores the *Fur of each node that carries static fur strands, so callers holding a node can inspect its generated strands with scene3d.AttachmentAs.

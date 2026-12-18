@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/internal/repocheck"
+	"github.com/nsgo-dev/nsgo-game/internal/repocheck"
 )
 
 // trackedFiles lists the files Git tracks in the repository at the working directory.

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func writeFakePluginModule(t *testing.T, manifestYAML string, goFiles map[string]string) string {
@@ -475,7 +475,7 @@ func TestPluginSyncEndToEndCompilesWithRealLocalModule(t *testing.T) {
 	// Create a real local plugin Go module with runtime and editor packages.
 	pluginDir := filepath.Join(t.TempDir(), "healthkit")
 	writeFiles(t, pluginDir, map[string]string{
-		"go.mod": "module example.com/healthkit\n\ngo 1.27.0\n\nrequire github.com/nsgo-dev/game v0.0.0\n\nreplace github.com/nsgo-dev/game => " + filepath.ToSlash(gameDir) + "\n",
+		"go.mod": "module example.com/healthkit\n\ngo 1.27.0\n\nrequire github.com/nsgo-dev/nsgo-game v0.0.0\n\nreplace github.com/nsgo-dev/nsgo-game => " + filepath.ToSlash(gameDir) + "\n",
 		"plugin.yaml": `manifestVersion: 1
 name: healthkit
 module: example.com/healthkit
@@ -487,7 +487,7 @@ entries:
 `,
 		"healthkit.go": `package healthkit
 
-import "github.com/nsgo-dev/game/pkg/gameplugin"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
 
 func Plugin() gameplugin.Plugin {
 	return gameplugin.Plugin{
@@ -500,8 +500,8 @@ func Plugin() gameplugin.Plugin {
 		"editor/editor.go": `package editor
 
 import (
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
 )
 
 func Plugin() editor.Plugin {

@@ -8,7 +8,7 @@ order: 160
 `game/mempool` 为高频游戏主循环提供确定性的对象池（`Pool`、`Arena`、`SlicePool`），预热后零分配。空间索引与裁剪辅助见 [spatial](spatial.md)。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/mempool"
+import "github.com/nsgo-dev/nsgo-game/pkg/mempool"
 ```
 
 ## 确定性对象池（`Pool`、`Arena`、`SlicePool`）

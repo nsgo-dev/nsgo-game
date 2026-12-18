@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 )
 
 func TestCreditsAndAboutScreens(t *testing.T) {

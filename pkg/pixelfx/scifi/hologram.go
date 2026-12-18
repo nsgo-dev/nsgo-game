@@ -7,7 +7,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Hologram is a floor projector throwing a cone of light holding a turning wireframe model: scanlines roll through it, a data ring circles it, and it flickers, tears and jitters. It is registered as "scifi/hologram".

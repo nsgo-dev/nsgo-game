@@ -27,7 +27,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // GenerateMikkTSpaceTangents replaces m.Tangents with MikkTSpace tangents, the tangent space glTF 2.0 specifies for primitives without a TANGENT attribute and the one Blender, Substance and other bakers write normal maps in, so a baked normal map shades as it was baked.

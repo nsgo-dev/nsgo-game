@@ -5,10 +5,10 @@ group: UI & Gameplay
 order: 66
 ---
 
-`github.com/nsgo-dev/game/pkg/ability` runs gameplay abilities: costs, cooldowns, charges, cast and channel times, tag queries (`requires`, `blockedBy`, `cancels`) and gameplay effects applied to self or targets, activated by [input](input.md) actions and advanced one fixed [`gameloop.Loop`](loop.md) step at a time.
+`github.com/nsgo-dev/nsgo-game/pkg/ability` runs gameplay abilities: costs, cooldowns, charges, cast and channel times, tag queries (`requires`, `blockedBy`, `cancels`) and gameplay effects applied to self or targets, activated by [input](input.md) actions and advanced one fixed [`gameloop.Loop`](loop.md) step at a time.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ability"
+import "github.com/nsgo-dev/nsgo-game/pkg/ability"
 ```
 
 ## Ability sets

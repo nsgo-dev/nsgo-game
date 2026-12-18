@@ -1,6 +1,6 @@
 # Lantern 3D — Asset Credits & Licenses
 
-All 3D scene geometry and embedded textures in `examples/lantern3d/assets/` are **100% original works** created specifically for the `github.com/nsgo-dev/game` repository. They are deterministically generated from scratch by [`tools/genassets/main.go`](tools/genassets/main.go) using the Go standard library and `pkg/ktx2`, with zero third-party models or textures.
+All 3D scene geometry and embedded textures in `examples/lantern3d/assets/` are **100% original works** created specifically for the `github.com/nsgo-dev/nsgo-game` repository. They are deterministically generated from scratch by [`tools/genassets/main.go`](tools/genassets/main.go) using the Go standard library and `pkg/ktx2`, with zero third-party models or textures.
 
 ## Asset Inventory
 

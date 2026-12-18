@@ -745,7 +745,7 @@ func assembleGLTF(meshName string, mats []materialDef, prims []*primBuilder) ([]
 		"asset": map[string]any{
 			"version":   "2.0",
 			"generator": "nsgo cc0-adventurers",
-			"copyright": "CC0-1.0 (nsgo-dev/game contributors)",
+			"copyright": "CC0-1.0 (nsgo-dev/nsgo-game contributors)",
 		},
 		"scene":       0,
 		"scenes":      []map[string]any{{"nodes": []int{0}}},

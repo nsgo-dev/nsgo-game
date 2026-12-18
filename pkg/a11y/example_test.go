@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

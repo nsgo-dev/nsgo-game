@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
 )
 
 func TestSetOpenBumpsSeqAndNotifiesOnChange(t *testing.T) {

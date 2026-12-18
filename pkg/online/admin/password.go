@@ -6,7 +6,7 @@ import (
 	"io"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/passhash"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/passhash"
 )
 
 // Password rules for operators.

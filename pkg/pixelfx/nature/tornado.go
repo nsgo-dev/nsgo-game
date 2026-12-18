@@ -5,7 +5,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Tornado is a snaking funnel of spinning wind bands under a churning cloud crown flickering with lightning, whirling leaves, debris and boiling floor dust. It is registered as "nature/tornado".

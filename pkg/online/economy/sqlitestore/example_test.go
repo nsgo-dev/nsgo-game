@@ -6,8 +6,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlitestore"
 )
 
 func ExampleOpen() {

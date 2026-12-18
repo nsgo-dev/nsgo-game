@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/match3"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 func TestSimulateDeterministicAndPolicies(t *testing.T) {

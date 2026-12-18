@@ -7,7 +7,7 @@ package projectiles
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // BulletTracer is a white-hot slug tearing along, its tracer burning behind it in a long streak that sputters and cools from white through gold to red, shedding sparks and a thread of smoke. It is registered as "projectiles/bullet-tracer".

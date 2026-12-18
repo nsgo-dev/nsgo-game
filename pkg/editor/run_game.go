@@ -10,8 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

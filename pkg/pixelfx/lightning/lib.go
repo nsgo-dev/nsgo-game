@@ -8,7 +8,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the lightning effects: bolts that fork and thin as they split, inked at the 2x character scale, thin crackles, bowed arcs, heat scorch, and trajectories for pure loops.

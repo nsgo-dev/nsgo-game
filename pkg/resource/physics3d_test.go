@@ -3,8 +3,8 @@ package resource_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 func TestPhysicsMaterialApplyTo3D(t *testing.T) {

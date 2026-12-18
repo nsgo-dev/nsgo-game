@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
 // Inspector serves authenticated, read-only runtime inspection on an admin listener. It is intentionally a separate handler so a player-facing server never exposes profiling endpoints by accident. With an Authorizer, the operators of an operators file use it: a request without a valid session or token is refused with 401, and an operator without admin.PermServerRead (admin.PermServerPprof for the profiles) with 403, recorded in the audit log when the Authorizer is an *admin.Server. Without one, every route is refused with 401 unless Authorize allows the request.

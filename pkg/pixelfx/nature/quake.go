@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Quake is three ground jolts that tear a glowing rift along the floor, heave up slabs and shower pebbles and dust. It is registered as "nature/quake".

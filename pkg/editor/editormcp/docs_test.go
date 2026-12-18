@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // TestEditorToolReferenceMatchesServer keeps both translations' editor tool tables in step with the tools the server registers.

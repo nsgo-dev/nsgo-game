@@ -3,8 +3,8 @@ package world3d_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 func TestTerrainFormatConformance(t *testing.T) {

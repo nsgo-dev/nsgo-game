@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func defaultDial(ctx context.Context, target, cfgUDPPubKey string, udpKey *ecdh.PublicKey, opts netplay.DialOptions) (netplay.Transport, error) {

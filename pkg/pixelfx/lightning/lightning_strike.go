@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // LightningStrike is a targeted strike: a sigil charges on the floor, the scene darkens, a thick bolt slams into it, arcs race out along the cracks it splits, and the channel crumbles to a scorch. It is registered as "lightning/lightning-strike".

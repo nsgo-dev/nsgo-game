@@ -8,7 +8,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // TeslaCoil is a copper coil under a steel torus throwing branching arcs that lash out in volleys and now and then strike the floor in a spray of sparks, lighting the metal and the ground. It is registered as "lightning/tesla-coil".

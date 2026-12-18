@@ -6,8 +6,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // ChartRect is the packed integer pixel rectangle of one UV2 chart in an atlas or object UV2 grid.

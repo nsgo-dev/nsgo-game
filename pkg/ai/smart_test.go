@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 )
 
 func newBenchRegistry() *ai.SmartObjects {

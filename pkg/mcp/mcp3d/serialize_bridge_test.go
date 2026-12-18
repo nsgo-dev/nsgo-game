@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
 )
 
 // TestExportedSerializationMatchesTools checks that Nodes, NodeFromScene3D and CameraFromScene3D return exactly what game3d_nodes_list, game3d_node_inspect and game3d_camera return for the same scene and camera.

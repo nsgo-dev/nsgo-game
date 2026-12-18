@@ -2291,7 +2291,7 @@ func (l *Launcher) NewProjectCommand() string {
 	if kind == ProjectKindApp {
 		return fmt.Sprintf("go run github.com/nsgo-dev/nsgo/cmd/nsgo@latest init -template %s %s", initTpl, name)
 	}
-	return fmt.Sprintf("go run github.com/nsgo-dev/game/cmd/game@latest new %s -template %s", name, tplID)
+	return fmt.Sprintf("go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new %s -template %s", name, tplID)
 }
 
 // CloseNewProject closes the New Project modal.
@@ -5654,7 +5654,7 @@ func (l *Launcher) ToggleWizConnect() {
 	l.notify(subs)
 }
 
-// CheckLauncherUpdate checks for the latest github.com/nsgo-dev/game release via Hooks.CheckUpdate.
+// CheckLauncherUpdate checks for the latest github.com/nsgo-dev/nsgo-game release via Hooks.CheckUpdate.
 func (l *Launcher) CheckLauncherUpdate() {
 	l.mu.Lock()
 	checkFn := l.hooks.CheckUpdate

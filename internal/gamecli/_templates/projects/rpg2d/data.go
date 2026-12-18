@@ -4,14 +4,14 @@ import (
 	"embed"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/ai"
-	"github.com/nsgo-dev/game/pkg/dialogue"
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/quest"
-	"github.com/nsgo-dev/game/pkg/rpgdata"
-	"github.com/nsgo-dev/game/pkg/sprite"
-	"github.com/nsgo-dev/game/pkg/stats"
-	"github.com/nsgo-dev/game/pkg/vn"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/quest"
+	"github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/vn"
 )
 
 // dataFS holds the game's data files, which a designer edits without touching the code.

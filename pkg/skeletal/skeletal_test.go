@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/skeletal"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

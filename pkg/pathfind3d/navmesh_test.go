@@ -4,9 +4,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/pathfind3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 )
 
 func assertPath3D(t *testing.T, got, want []math3d.Vec3, tol float32) {

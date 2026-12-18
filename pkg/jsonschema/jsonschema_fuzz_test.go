@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 func FuzzValidateYAML(f *testing.F) {

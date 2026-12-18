@@ -14,10 +14,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
-	"github.com/nsgo-dev/game/pkg/tooling/credits"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
 )
 
 // assetsCommand builds every asset target game.yaml's assets section declares, reading game.yaml through package project, rebuilding only those whose inputs or settings changed. When game.yaml declares dataTables targets, it delegates to the project's own editor command so registered Go row types filter each table by side.

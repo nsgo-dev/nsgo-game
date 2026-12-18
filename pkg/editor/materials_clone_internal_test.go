@@ -3,7 +3,7 @@ package editor
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // TestCloneMaterialCopiesToonThreshold checks that cloneMaterial gives the copy its own toon threshold and face shadow, so editing the copy leaves the original material alone.

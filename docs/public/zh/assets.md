@@ -10,7 +10,7 @@ order: 26
 `game/assets` 在后台 goroutine 异步加载精灵图集、音效、图片、原始字节与自定义游戏数据而不阻塞显示帧，按场景组织成带响应式进度的资源组，在场景结束时统一释放，并提供开箱即用的 `LoadingScreen` 组件。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/assets"
+import "github.com/nsgo-dev/nsgo-game/pkg/assets"
 ```
 
 `Manager` 与 `Group` 的方法均在引擎 goroutine 上调用；文件读取与解析在后台执行，并通过 `core.Scope.Post` 回到引擎 goroutine，确保动画与 `gameloop.Loop` 不会卡顿。
@@ -251,7 +251,7 @@ go tool game dlc build packs/forest.pack.yaml -root resources -out dist/packs -u
 go tool game dlc verify dist/packs/catalog.json -key "$GAME_PACK_PUBLIC_KEY"
 ```
 
-`github.com/nsgo-dev/game/pkg/assets/remote` 中的 `remote.NewDLCManager(remote.DLCOptions{...})` 拉取并校验已签名目录（`FetchCatalog`），检查哪些包需要下载以及剩余下载字节数（`Updates`），下载由 `PackSpec` 描述的 ZIP 资源包（来自 `Catalog` 或通过 `ParsePackManifest` 解析的独立清单），用 HTTP Range 请求续传中断的下载，校验大小、SHA-256 以及 Ed25519 签名，缓存在 `PackCache` 中，并清理已过时的旧版本（`Prune`）。`Fetch` 以 `fs.FS` 返回校验通过的资源包；`FetchGroup` 还会把它挂载到 `assets.Group` 并完成加载。将远程加载与 DLC 放在 `pkg/assets/remote` 中，使仅加载随包资源的游戏通过核心 `pkg/assets` 运行时不会链接 `net/http` 与 `crypto/tls`。
+`github.com/nsgo-dev/nsgo-game/pkg/assets/remote` 中的 `remote.NewDLCManager(remote.DLCOptions{...})` 拉取并校验已签名目录（`FetchCatalog`），检查哪些包需要下载以及剩余下载字节数（`Updates`），下载由 `PackSpec` 描述的 ZIP 资源包（来自 `Catalog` 或通过 `ParsePackManifest` 解析的独立清单），用 HTTP Range 请求续传中断的下载，校验大小、SHA-256 以及 Ed25519 签名，缓存在 `PackCache` 中，并清理已过时的旧版本（`Prune`）。`Fetch` 以 `fs.FS` 返回校验通过的资源包；`FetchGroup` 还会把它挂载到 `assets.Group` 并完成加载。将远程加载与 DLC 放在 `pkg/assets/remote` 中，使仅加载随包资源的游戏通过核心 `pkg/assets` 运行时不会链接 `net/http` 与 `crypto/tls`。
 
 ```go
 dlc := remote.NewDLCManager(remote.DLCOptions{
@@ -382,7 +382,7 @@ plugin:
 
 ## 远程资源
 
-对于托管在 CDN 上的散装资源文件（例如为了留在小游戏或 Web 包体上限内而移出主包的音乐或关卡美术），可在 `game.yaml` 中配置 [`assets.remote`](cli.md#assets)，让 `go tool game assets` 将文件复制为内容哈希路径（`<name>.<hash8>.<ext>`）并写出带版本号且按 URI 排序的 `remote.yaml` 清单，然后导入 `github.com/nsgo-dev/game/pkg/assets/remote` 并在创建 `Manager` 时传入 `remote.With`（不导入 `pkg/assets/remote` 的游戏不会链接 `net/http` 与 `crypto/tls`）：
+对于托管在 CDN 上的散装资源文件（例如为了留在小游戏或 Web 包体上限内而移出主包的音乐或关卡美术），可在 `game.yaml` 中配置 [`assets.remote`](cli.md#assets)，让 `go tool game assets` 将文件复制为内容哈希路径（`<name>.<hash8>.<ext>`）并写出带版本号且按 URI 排序的 `remote.yaml` 清单，然后导入 `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` 并在创建 `Manager` 时传入 `remote.With`（不导入 `pkg/assets/remote` 的游戏不会链接 `net/http` 与 `crypto/tls`）：
 
 ```go
 manifest, err := remote.ParseManifest(remoteManifestYAML)
@@ -434,7 +434,7 @@ Git LFS 把大型媒体和源美术放在 Git 对象库之外。每个模板的 
 
 ## 无缝瓦片与派生贴图
 
-`github.com/nsgo-dev/game/pkg/tooling/texseam` 为瓦片和受光精灵提供确定性的图像工具。`texseam.Check` 将各个循环边缘与内部相邻像素差异比较，两条轴的比值都不超过 `1.3` 时通过；`texseam.Fix` 将相对边缘羽化到一致的接缝。`texseam.Merge` 将编辑结果限制在中心十字的羽化带内，带外保留原图的像素值。
+`github.com/nsgo-dev/nsgo-game/pkg/tooling/texseam` 为瓦片和受光精灵提供确定性的图像工具。`texseam.Check` 将各个循环边缘与内部相邻像素差异比较，两条轴的比值都不超过 `1.3` 时通过；`texseam.Fix` 将相对边缘羽化到一致的接缝。`texseam.Merge` 将编辑结果限制在中心十字的羽化带内，带外保留原图的像素值。
 
 可以用 `texseam.Height` 从模糊后的亮度生成灰度高度图，用 `texseam.Normal` 生成 RGBA8 切线空间法线图，用 `texseam.Roughness` 生成反转并拉伸对比度的灰度粗糙度图。`Height` 与 `Normal` 对循环纹理使用 `texseam.Wrap`，使派生贴图保持无缝，对精灵使用 `texseam.Clamp`。平坦区域编码为 `(128, 128, 255)`；用于 `render3d` 材质的法线纹理（glTF，+Y 向上）时传 `texseam.GreenUp`，用于 `lights2d.ShadeNormalMap`（屏幕 y 向下）时传 `texseam.GreenDown`。
 

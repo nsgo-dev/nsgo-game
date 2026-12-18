@@ -8,7 +8,7 @@ order: 83
 `game/bullets` spawns, moves and draws the bullet patterns of shooters: rings, spirals and aimed bursts defined in YAML, taken from a `mempool.Pool` and drawn through one `sprite.Batch`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/bullets"
+import "github.com/nsgo-dev/nsgo-game/pkg/bullets"
 ```
 
 ## Pattern files

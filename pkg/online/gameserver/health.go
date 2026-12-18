@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // Metrics is the server state exposed to health and metrics endpoints.

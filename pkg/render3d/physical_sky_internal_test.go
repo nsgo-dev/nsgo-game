@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // referenceSingleScatter integrates the same single-scattering model as physSkyAtmosphere.scatter without the sky-view table and with many more samples, written out separately so a mistake in either shows up as a mismatch.

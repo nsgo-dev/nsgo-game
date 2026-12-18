@@ -3,8 +3,8 @@ package spawn_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/spawn"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/spawn"
 )
 
 // Importing the package registers its effects; render the poof's frames for a sprite sheet.

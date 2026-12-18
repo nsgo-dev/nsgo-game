@@ -8,8 +8,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // customFromGLTF converts a glTF primitive's underscore-prefixed attributes into render3d.Mesh.Custom, or returns nil when it has none. Normalized unsigned bytes and shorts keep their format so ExportGLB writes them back unchanged; every other component type becomes VertexAttributeFloat, holding the values the accessor decodes to.

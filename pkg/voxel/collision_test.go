@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/voxel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/voxel"
 )
 
 func buildTestTerrain(t *testing.T, chunkSize int, voxelSize float32) (*voxel.World, voxel.BlockID, voxel.BlockID) {

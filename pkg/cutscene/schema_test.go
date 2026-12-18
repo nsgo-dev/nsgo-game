@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/cutscene"
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // TestSchemaMatchesPublished checks that Schema with zero options builds the published version 1 and 2 schemas byte for byte, field descriptions included, without reading the package sources.

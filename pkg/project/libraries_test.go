@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 const librariesBase = "version: 2\nname: Clinic\nid: dev.example.clinic\nappVersion: 0.1.0\nwindow:\n  width: 960\n  height: 540\n"
 
 func TestLibrariesRoundTripAndClone(t *testing.T) {
-	src := librariesBase + "libraries:\n  - https://raw.githubusercontent.com/nsgo-dev/game/main/library/index.yaml\n  - https://studio.example.com/library/index.yaml\n  - http://127.0.0.1:8080/index.yaml\n  - ../studio-library\n  - libraries/local/index.yaml\n"
+	src := librariesBase + "libraries:\n  - https://raw.githubusercontent.com/nsgo-dev/nsgo-game/main/library/index.yaml\n  - https://studio.example.com/library/index.yaml\n  - http://127.0.0.1:8080/index.yaml\n  - ../studio-library\n  - libraries/local/index.yaml\n"
 	f, err := project.Parse([]byte(src))
 	if err != nil {
 		t.Fatalf("Parse: %v", err)

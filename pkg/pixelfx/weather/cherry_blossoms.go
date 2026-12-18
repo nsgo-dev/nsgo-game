@@ -7,7 +7,7 @@ package weather
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // CherryBlossoms is pink petals fluttering down on a spring breeze, tumbling in little spirals and flashing as they catch the light, with a few whole blossoms spinning among them. It is registered as "weather/cherry-blossoms".

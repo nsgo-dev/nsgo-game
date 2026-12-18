@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/wsproto"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/wsproto"
 )
 
 func waitNetPacket(t *testing.T, tr Transport, timeout time.Duration) Packet {

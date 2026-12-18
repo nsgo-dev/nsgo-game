@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // renderPlaneCenter path-traces the middle of a diffuse plane at z = 0 facing +Z, lit only by lights, through a 1x1 orthographic camera 0.02 m wide, and returns the pixel's radiance. With IOR 1 (F0 = 0) and lights near the view direction, Fresnel and GGX specular vanish, leaving the Lambertian term.

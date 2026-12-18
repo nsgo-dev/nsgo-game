@@ -7,7 +7,7 @@ package projectiles
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Cannonball is a cannon shot fired from a muzzle height px above the floor (the origin): a white flash, a tongue of flame, the ball arcing off trailing smoke, a big gunsmoke cloud rolling out. It is registered as "projectiles/cannonball".

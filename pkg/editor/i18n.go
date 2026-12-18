@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 //go:embed locales/en.yaml locales/zh.yaml

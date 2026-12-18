@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // openOverrideProject opens a project whose open scene inherits a base scene and instances another, so it holds local, instanced and inherited objects.

@@ -10,7 +10,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 // publisherKeys are a publisher's root key and a release key the root certified.

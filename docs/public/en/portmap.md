@@ -8,7 +8,7 @@ order: 131
 `game/pkg/online/portmap` opens, renews, and removes router port mappings so a player-hosted server (`netplay.NewListenHost`, `netplay.ListenUDPServer`, or `netplay.ListenWebSocket`) can accept direct connections from outside the local network without asking the player to configure their router by hand.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/portmap"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/portmap"
 ```
 
 ## Opening a mapping

@@ -8,11 +8,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	gamemcp "github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

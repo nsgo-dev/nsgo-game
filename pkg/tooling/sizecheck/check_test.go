@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
 )
 
 func TestMeasureWasmAndBudgetEvaluation(t *testing.T) {

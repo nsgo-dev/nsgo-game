@@ -17,9 +17,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 	"go.yaml.in/yaml/v3"
 )
 

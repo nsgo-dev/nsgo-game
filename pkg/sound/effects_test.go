@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 )
 
 func TestLimiterNeverExceedsItsCeiling(t *testing.T) {

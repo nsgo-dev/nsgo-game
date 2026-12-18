@@ -5,8 +5,8 @@ package mcp_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
 )
 
 // FormatEntityRef and ParseEntityRef convert live generational entity handles to and from stable MCP references.

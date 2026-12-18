@@ -12,9 +12,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"go.yaml.in/yaml/v3"
 )
 

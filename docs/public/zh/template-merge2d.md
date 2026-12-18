@@ -8,10 +8,10 @@ order: 175
 `merge2d` 是 Market Garden，一个 7×9 竖屏棋盘上的合并游戏：把相同的物品拖到一起，沿三条各八级的合成链往上合成；点击两个生成器获得新物品，消耗的体力会随时间恢复；完成订单换取金币和经验，升级后开放更多棋盘。用下面的命令从它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template merge2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template merge2d mygame
 ```
 
-或者用 NSGo 自己的命令：`nsgo init -template github.com/nsgo-dev/game/template/merge2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
+或者用 NSGo 自己的命令：`nsgo init -template github.com/nsgo-dev/nsgo-game/template/merge2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
 
 ## 展示内容
 

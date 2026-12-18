@@ -5,7 +5,7 @@ group: 界面与玩法
 order: 62
 ---
 
-`github.com/nsgo-dev/game/pkg/vn` 把对话脚本演成视觉小说：带表情的角色立绘、带名牌与打字机效果的文本框、选项、回看记录（backlog）、自动与快进模式，以及语音。
+`github.com/nsgo-dev/nsgo-game/pkg/vn` 把对话脚本演成视觉小说：带表情的角色立绘、带名牌与打字机效果的文本框、选项、回看记录（backlog）、自动与快进模式，以及语音。
 
 `Presenter` 用 [`dialogue`](dialogue.md) 的 `Runner` 运行 Yarn Spinner 脚本，并配合从 YAML 角色表文件读入的角色表。`Update` 按 [`gameloop.Loop`](loop.md) 的固定步长推进，`Draw` 绘制到 `Canvas` 中，所以每次播放结果一致，在 `nsgotest` 下也一样。
 

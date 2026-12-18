@@ -8,7 +8,7 @@ order: 54
 `game/ai` 提供可直接运行在 `gameloop.Loop` 固定步长上的确定性游戏 AI 组件：转向行为（steering）、2D 与 3D XZ 平面基于速度障碍的局部避障（ORCA）、行为树、效用 AI（Utility AI）评分、目标导向行动规划（GOAP）、攻击令牌与小队协作、空间影响图（Influence Maps）、EQS 风格的战术位置查询、掩体点与占位预订系统，带视觉、听觉与记忆的感知，以及带可占用交互槽位的智能对象。网格、A*、图搜索、航点与 2D 导航网格见 [pathfind](pathfind.md)。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ai"
+import "github.com/nsgo-dev/nsgo-game/pkg/ai"
 ```
 
 `ai` 不启动后台 goroutine，也不含隐藏的全局随机源。
@@ -154,7 +154,7 @@ crowd.Step(dt)
 
 - **局部导航网格边界墙**：每个智能体通过 `NavAgent.CollectBoundarySegments` 缓存 `BoundaryRadius` 范围内的不可通行边界边（包含门框与被禁用多边形的边界），仅当智能体移动超过 `BoundaryRefreshDist` 或网格/瓦片修订号变化时刷新，并结合 `DesiredVelocityWithClearance` 平滑绕过门框墙角。
 - **预算化重规划、表面移动与分离**：`Step(dt)` 先执行 `NavAgentGroup.PrepareStep`（走廊校验、局部修复与受 `MaxReplansPerStep` 限制的预算重规划），再按确定性注册顺序针对邻居、局部边界与可选 `StaticObstacles` 求解 ORCA，接着通过 `MoveWithVelocities` 沿表面推进，最后借助空间哈希与 `NavAgent.MoveOnSurface` 执行最多 `SeparationIterations`（默认 4）轮表面分离，在不离开导航网格的前提下消除残余重叠。预热后稳态步进保持 `0 B/op`、`0 allocs/op`。
-- **3D 对应实现与示例**：在包含斜坡与多层叠构的 3D 导航网格上请使用 `pathfind3d.NavCrowd`（见 [pathfind3d](pathfind3d.md)）；可运行示例见 [`examples/crowdroom`](https://github.com/nsgo-dev/game/tree/main/examples/crowdroom)（动态 `TiledNavMesh` 上 64 智能体穿门对穿演示）。
+- **3D 对应实现与示例**：在包含斜坡与多层叠构的 3D 导航网格上请使用 `pathfind3d.NavCrowd`（见 [pathfind3d](pathfind3d.md)）；可运行示例见 [`examples/crowdroom`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/crowdroom)（动态 `TiledNavMesh` 上 64 智能体穿门对穿演示）。
 
 ## 行为树
 
@@ -788,7 +788,7 @@ reservations.Release(agentID)
 每个 `CoverPoint` 记录世界空间站位 `Pos`、由 `Pos` 指向掩体障碍物的单位朝向向量 `Facing`（即该掩体所阻挡的来袭威胁方向，障碍物外法线为 `Facing.Neg()`）、高度类型 `CoverHeight`（`CoverHalf` 半身掩体或 `CoverFull` 全身掩体），以及可选的 3D 高度 `Elevation`、`ID` 和 `Tags`。
 
 - **瓦片地图与网格生成**：`GenerateCoverFromTilemap(m, opts)` 合并连续的实心瓦片外露边缘（支持 `HalfCoverMask`、`HeightFunc` 或瓦片属性 `"cover": "half"|"full"`），并校验生成点落在可通行格内；`GenerateCoverFromGrid(g, origin, cellW, cellH, opts)` 可直接基于任意 `pathfind.Grid` 生成掩体点。
-- **2D 与 3D 碰撞体生成**：`GenerateCoverFromBoxes`、`GenerateCoverFromWorld`（支持 `physics.Box`、`physics.Circle` 柱体与 `World.Tiles`）以及 `GenerateCoverFromSegments` 从 2D 碰撞边缘生成掩体点，并剔除嵌入相邻障碍物内部的候选点。在 3D 场景中，`github.com/nsgo-dev/game/pkg/ai/cover3d` 的 `cover3d.FromWorld(w, opts)`（或对一组刚体调用 `cover3d.FromBodies(bodies, opts)`）将轴对齐盒、定向盒（OBB）、球体、胶囊体与竖立的圆柱体的竖直侧面投影到 XZ 平面（凸包与横躺的圆柱体不生成掩体），按高度自动区分 `CoverHalf`/`CoverFull` 并保留地面 `Elevation`。
+- **2D 与 3D 碰撞体生成**：`GenerateCoverFromBoxes`、`GenerateCoverFromWorld`（支持 `physics.Box`、`physics.Circle` 柱体与 `World.Tiles`）以及 `GenerateCoverFromSegments` 从 2D 碰撞边缘生成掩体点，并剔除嵌入相邻障碍物内部的候选点。在 3D 场景中，`github.com/nsgo-dev/nsgo-game/pkg/ai/cover3d` 的 `cover3d.FromWorld(w, opts)`（或对一组刚体调用 `cover3d.FromBodies(bodies, opts)`）将轴对齐盒、定向盒（OBB）、球体、胶囊体与竖立的圆柱体的竖直侧面投影到 XZ 平面（凸包与横躺的圆柱体不生成掩体），按高度自动区分 `CoverHalf`/`CoverFull` 并保留地面 `Elevation`。
 - **场景 YAML 编排**：通过 `sceneformat.RegisterCoverPoint(reg)` 注册内置 `"cover_point"` 组件（含 `height`、`facingX`、`facingY`、`tags` 字段），再用 `sceneformat.ExtractCoverPoints(doc)` 或 `sceneformat.ExtractBuiltCoverPoints(built)` 提取已应用父子变换的 `[]ai.CoverPoint`。
 
 ### 候选点生成器与有序测试
@@ -900,7 +900,7 @@ for _, ev := range guard.Events() {
 实验性包 `game/ai/perception3d` 在 `math3d.Vec3` 上运行同一个引擎，因此其感官、记忆、事件、阵营与预算的行为与上文完全一致。其 `Perception` 的视锥沿 `Forward` 方向（为零时朝向 -Z），角度在 3D 空间中测量，`EyeOffset` 通常为 +Y 方向的头部高度；`System`、`Target`、`Noise`、`Memory`、`Event` 与 `LineOfSight` 与对应的 2D 类型一一对应，并复用 `ai.SightConfig`、`ai.HearingConfig`、`ai.StimulusID`、`ai.Team` 与事件类型：
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ai/perception3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/ai/perception3d"
 
 guard := &perception3d.Perception{
 	Team:        teamGuards,
@@ -965,10 +965,10 @@ if !objects.Use(current) {
 
 ### 3D 智能对象
 
-实验性包 `github.com/nsgo-dev/game/pkg/ai/smart3d` 在 `math3d.Vec3` 与 `math3d.Quat` 上提供相同的空间哈希注册表（零值 `Rotation` 默认为单位四元数，零值 `Slot.Facing` 默认朝向 `-Z`），并与 2D 版本共享 `ai.SmartClaim` 与层级标签查询：
+实验性包 `github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d` 在 `math3d.Vec3` 与 `math3d.Quat` 上提供相同的空间哈希注册表（零值 `Rotation` 默认为单位四元数，零值 `Slot.Facing` 默认朝向 `-Z`），并与 2D 版本共享 `ai.SmartClaim` 与层级标签查询：
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ai/smart3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d"
 
 reg3d := smart3d.New()
 reg3d.Register(smart3d.Object{

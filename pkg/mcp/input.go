@@ -10,9 +10,9 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/scene"
-	"github.com/nsgo-dev/game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene"
+	"github.com/nsgo-dev/nsgo-game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/automation"
 	"github.com/nsgo-dev/nsgo/core"
 )

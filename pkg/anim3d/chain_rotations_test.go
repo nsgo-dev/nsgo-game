@@ -3,8 +3,8 @@ package anim3d_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // chainFK returns the positions of a root-to-tip chain of local transforms.

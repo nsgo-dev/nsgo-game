@@ -18,10 +18,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/pkg/modding"
-	"github.com/nsgo-dev/game/pkg/modding/modtest"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // modVerbs are the sub-verbs accepted by `game mod`.
@@ -239,7 +239,7 @@ func runModSDK(a *app, f modFlags, args []string) error {
 	return nil
 }
 
-const moddingImportPath = "github.com/nsgo-dev/game/pkg/modding"
+const moddingImportPath = "github.com/nsgo-dev/nsgo-game/pkg/modding"
 
 func hasModSDKCmd(projDir string) bool {
 	cmdDir := filepath.Join(projDir, "cmd", "modsdk")

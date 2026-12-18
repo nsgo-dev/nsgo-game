@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // packetLimit refuses payloads above max, as UDP and relay transports do, and can drop the next packets it is asked to send.

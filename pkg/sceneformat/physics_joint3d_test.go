@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 func buildPhysicsFromYAML(t *testing.T, raw string, settings *sceneformat.PhysicsSettings) (*sceneformat.BuiltScene, *sceneformat.PhysicsScene) {

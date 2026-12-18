@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 // measureAlloc returns the bytes fn allocated on the heap.

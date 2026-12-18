@@ -6,7 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
 )
 
 func TestRunnerCrashFromRuntimeMatchWaitsForOnStop(t *testing.T) {

@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Boulder is a spinning boulder that arcs right, smashes into the floor in a white flash and bursts into tumbling chunks, gravel and rolling dust. It is registered as "nature/boulder".

@@ -3,8 +3,8 @@ package project_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func TestParseLoadErrors(t *testing.T) {

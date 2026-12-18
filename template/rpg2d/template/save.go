@@ -7,10 +7,10 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/dialogue"
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/quest"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/quest"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // saveVersion is the version of saveFile; raise it and register a save.Migration when saveFile changes so older saves still load.

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 )
 
 func TestSetPublishesOnlyCompleteValidatedSnapshots(t *testing.T) {

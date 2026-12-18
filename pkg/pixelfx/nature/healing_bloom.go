@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // HealingBloom is a sprout that pushes up and opens into a glowing golden flower in a flare of healing light, then lifts away as petals and motes. It is registered as "nature/healing-bloom".

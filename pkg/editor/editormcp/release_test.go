@@ -10,10 +10,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/editor/keychain"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 )
 
 // Verifies an Autonomous MCP agent can edit scenes and draft release notes,

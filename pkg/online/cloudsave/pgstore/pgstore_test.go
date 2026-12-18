@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/pgstore"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/storetest"
 )
 
 // dsnEnv names the environment variable holding a Postgres URL the tests may create and drop schemas in. Without it the Postgres tests skip.

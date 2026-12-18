@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 // notExistText is the operating system's own message for a missing file, such as "no such file or directory" on Unix and "The system cannot find the file specified." on Windows.
@@ -239,7 +239,7 @@ func TestCLIModulePathAndWarning(t *testing.T) {
 		{
 			name: "root module go run",
 			info: &debug.BuildInfo{
-				Path: "github.com/nsgo-dev/game/cmd/game",
+				Path: "github.com/nsgo-dev/nsgo-game/cmd/game",
 				Main: debug.Module{Path: gameModule, Version: "v0.1.1"},
 			},
 			wantMod:  gameModule,
@@ -248,7 +248,7 @@ func TestCLIModulePathAndWarning(t *testing.T) {
 		{
 			name: "root module nsgo-game",
 			info: &debug.BuildInfo{
-				Path: "github.com/nsgo-dev/game/cmd/nsgo-game",
+				Path: "github.com/nsgo-dev/nsgo-game/cmd/nsgo-game",
 				Main: debug.Module{Path: gameModule, Version: "v0.1.1"},
 			},
 			wantMod:  gameModule,
@@ -257,7 +257,7 @@ func TestCLIModulePathAndWarning(t *testing.T) {
 		{
 			name: "go tool game inside user module",
 			info: &debug.BuildInfo{
-				Path: "github.com/nsgo-dev/game/cmd/game",
+				Path: "github.com/nsgo-dev/nsgo-game/cmd/game",
 				Main: debug.Module{Path: "example.com/mygame", Version: "(devel)"},
 				Deps: []*debug.Module{
 					{Path: "github.com/nsgo-dev/nsgo", Version: "v0.3.4"},
@@ -270,7 +270,7 @@ func TestCLIModulePathAndWarning(t *testing.T) {
 		{
 			name: "go tool game with local replace",
 			info: &debug.BuildInfo{
-				Path: "github.com/nsgo-dev/game/cmd/game",
+				Path: "github.com/nsgo-dev/nsgo-game/cmd/game",
 				Main: debug.Module{Path: "example.com/mygame", Version: "(devel)"},
 				Deps: []*debug.Module{
 					{Path: gameModule, Version: "v0.1.1", Replace: &debug.Module{Path: "../game"}},

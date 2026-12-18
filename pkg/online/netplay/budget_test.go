@@ -3,7 +3,7 @@ package netplay_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // #1716: with a per-peer budget, the bytes sent to a peer stay within the budget over time even when every entity changes on every tick, and the client still follows the world.

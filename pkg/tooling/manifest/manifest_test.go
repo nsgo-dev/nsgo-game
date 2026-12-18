@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/manifest"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

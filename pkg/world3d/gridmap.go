@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // GridOrientationCount is the number of distinct proper 3D orthogonal

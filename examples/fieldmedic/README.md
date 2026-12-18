@@ -1,6 +1,6 @@
 # Field Medic
 
-**Field Medic** is a small game that ships its own scene editor with an editor plugin built in ([#492](https://github.com/nsgo-dev/game/issues/492)). Four patients lose a hit point every second and a half; pressing a patient heals it by three, up to its max, and the game ends when every patient is lost. Its ward is a scene file, `scenes/ward.scene.yaml`, whose objects carry a `health` component, and the game reads its main scene from `game.yaml`.
+**Field Medic** is a small game that ships its own scene editor with an editor plugin built in ([#492](https://github.com/nsgo-dev/nsgo-game/issues/492)). Four patients lose a hit point every second and a half; pressing a patient heals it by three, up to its max, and the game ends when every patient is lost. Its ward is a scene file, `scenes/ward.scene.yaml`, whose objects carry a `health` component, and the game reads its main scene from `game.yaml`.
 
 It is a sample of the editor's plugin API rather than a showcase game, so it is not listed on the website's showcase.
 
@@ -36,7 +36,7 @@ go run ./cmd/editor path/to/fieldmedic
 ```yaml
 plugins:
   - name: health
-    module: github.com/nsgo-dev/game/examples/fieldmedic
+    module: github.com/nsgo-dev/nsgo-game/examples/fieldmedic
 ```
 
 The editor opens the project's main scene. Select a patient to edit its hit points in the plugin's inspector, press **Heal All** in the Ward panel (one step that one Undo takes back), or choose **Admit** in the tool bar and press the viewport to place a patient. Save writes the scene file in its canonical form.

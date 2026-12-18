@@ -3,7 +3,7 @@ package framedata_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 )
 
 func Example() {

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug. If the issue is in the underlying NSGo engine rather than `nsgo-dev/game`, please file it in [nsgo-dev/nsgo](https://github.com/nsgo-dev/nsgo/issues).
+        Thanks for reporting a bug. If the issue is in the underlying NSGo engine rather than `nsgo-dev/nsgo-game`, please file it in [nsgo-dev/nsgo](https://github.com/nsgo-dev/nsgo/issues).
 
   - type: dropdown
     id: target
@@ -26,9 +26,9 @@ body:
   - type: input
     id: game_version
     attributes:
-      label: nsgo-dev/game version or commit
+      label: nsgo-dev/nsgo-game version or commit
       description: Paste the output of `go tool game version` or `nsgo game version`.
-      placeholder: e.g. game v0.4.0 (github.com/nsgo-dev/game)
+      placeholder: e.g. game v0.4.0 (github.com/nsgo-dev/nsgo-game)
     validations:
       required: true
 

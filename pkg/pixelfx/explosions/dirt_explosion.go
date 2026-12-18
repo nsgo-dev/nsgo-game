@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // DirtExplosion is a buried charge going off: a flash under the floor, a V of dirt clods and grit thrown high, a brown dust plume that billows and settles, and a crater left behind. It is registered as "explosions/dirt-explosion".

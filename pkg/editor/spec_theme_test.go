@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/theme"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -1172,12 +1172,12 @@ func TestSpecViewport3DGridUsesActiveSpecPalette(t *testing.T) {
 	}
 }
 
-// themeImportNames returns the names file uses for the github.com/nsgo-dev/game/pkg/editor/theme package.
+// themeImportNames returns the names file uses for the github.com/nsgo-dev/nsgo-game/pkg/editor/theme package.
 func themeImportNames(file *ast.File) map[string]bool {
 	names := map[string]bool{}
 	for _, imp := range file.Imports {
 		importPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil || importPath != "github.com/nsgo-dev/game/pkg/editor/theme" {
+		if err != nil || importPath != "github.com/nsgo-dev/nsgo-game/pkg/editor/theme" {
 			continue
 		}
 		switch {
@@ -1269,12 +1269,12 @@ func TestSpecDarkOnlyPackageColorVarGuardrailCatchesPatterns(t *testing.T) {
 		}
 		return checkDarkOnlyPackageColorVarsInFile(fset, file)
 	}
-	const imp = `import "github.com/nsgo-dev/game/pkg/editor/theme"; `
+	const imp = `import "github.com/nsgo-dev/nsgo-game/pkg/editor/theme"; `
 	for _, src := range []string{
 		`package editor; ` + imp + `var bg = theme.Dark().Bg`,
 		`package editor; ` + imp + `var line = theme.Light().Line`,
 		`package editor; ` + imp + `var pal = theme.Dark`,
-		`package editor; import tk "github.com/nsgo-dev/game/pkg/editor/theme"; var bg = tk.Dark().Bg`,
+		`package editor; import tk "github.com/nsgo-dev/nsgo-game/pkg/editor/theme"; var bg = tk.Dark().Bg`,
 		`package editor; ` + imp + `var (a = 1; fg = theme.Light().TextPrimary)`,
 	} {
 		if got := check(src); len(got) != 1 {

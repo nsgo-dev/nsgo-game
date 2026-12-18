@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/pgstore"
 )
 
 // Open connects to a running Postgres database and returns the store a Handler records deliveries in; every server process opens the same database. The example is compiled but not run; keep the DSN, which may hold a password, out of logs and command lines.

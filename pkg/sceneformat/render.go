@@ -4,7 +4,7 @@ import (
 	"image"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/softraster"
+	"github.com/nsgo-dev/nsgo-game/pkg/softraster"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

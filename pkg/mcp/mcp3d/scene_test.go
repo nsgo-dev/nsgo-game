@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
 )
 
 func TestFindNode(t *testing.T) {

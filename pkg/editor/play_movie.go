@@ -11,8 +11,8 @@ import (
 	"strings"
 	"sync"
 
-	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	gamemcp "github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

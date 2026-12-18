@@ -8,7 +8,7 @@ order: 186
 Comet Catch is an ordinary NSGo app that has a game as one of its pages. Home, Settings, Stats and Credits are NSGo pages on a `base.Nav` stack, made of NSGo's `ui` controls in its dark theme; Play pushes a one-screen dodge-and-collect game: steer a ship along the bottom of the arena, catch falling stars and dodge comets, which come faster the longer a run lasts. Start from it when the game is one part of a bigger app, or when you have an app and want to add a game to it.
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template shell2d mygame
 ```
 
 ## What it demonstrates

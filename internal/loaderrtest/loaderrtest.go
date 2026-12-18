@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // Expect fails t unless err holds a *loaderr.Error whose File is file, whose Line is line, whose Fix is set and whose message starts with "file:line:". It returns that Error for further checks.

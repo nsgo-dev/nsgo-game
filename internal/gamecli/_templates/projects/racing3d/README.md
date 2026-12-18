@@ -1,6 +1,6 @@
 # NSGo Game Racing 3D Template
 
-A small 3D racing game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): two laps of a closed circuit against two computer-driven rivals, starting from the back of the grid.
+A small 3D racing game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): two laps of a closed circuit against two computer-driven rivals, starting from the back of the grid.
 
 It shows:
 
@@ -48,8 +48,8 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Layout

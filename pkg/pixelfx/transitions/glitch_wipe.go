@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // GlitchWipe is a digital glitch screen transition: torn bands of black stutter across the screen with RGB ghosts, data slivers and corrupted blocks, then tear on through. It is registered as "transitions/glitch-wipe".

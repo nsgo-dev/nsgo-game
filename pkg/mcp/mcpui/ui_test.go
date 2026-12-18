@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mcp/mcpui"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui"
 )
 
 type fake struct {

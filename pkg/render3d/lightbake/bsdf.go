@@ -3,8 +3,8 @@ package lightbake
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // minPerceptualRoughness is the smallest roughness render3d.EvaluatePBR shades with, so the narrowest GGX lobe the tracer samples is the one the rasterizer draws.

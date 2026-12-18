@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/social/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/sqlitestore"
 )
 
 func TestEndToEndTwoClientsSocialAndLeaderboardFriendsSQLite(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 )
 
 // DefaultCaptionMinInterval is how long NewCaptionEmitter suppresses a repeat of the same label.

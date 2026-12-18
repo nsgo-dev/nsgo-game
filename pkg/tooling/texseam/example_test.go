@@ -5,7 +5,7 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/nsgo-dev/game/pkg/tooling/texseam"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/texseam"
 )
 
 // Check compares a texture's opposite edges with its interior and reports whether the tile repeats without a visible seam.

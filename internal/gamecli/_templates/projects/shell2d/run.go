@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // item is one thing falling down the arena: a star to catch or a comet to dodge.

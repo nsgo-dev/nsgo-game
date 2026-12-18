@@ -10,12 +10,12 @@ order: 183
 Each area is a scene file, `scenes/hollow.scene.yaml` and `scenes/deep.scene.yaml`, both autoloaded by `game.yaml`, so a project made from the template opens in the [editor](editor.md) on the hollow and the game plays what the scenes hold.
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template metroidvania2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template metroidvania2d mygame
 cd mygame
 go tool nsgo dev
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/metroidvania2d` writes the same project, as [Templates](templates.md) describes.
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/metroidvania2d` writes the same project, as [Templates](templates.md) describes.
 
 ## What it shows
 

@@ -8,7 +8,7 @@ order: 61
 `game/dialogue` runs branching conversations written as [Yarn Spinner](https://www.yarnspinner.dev/) scripts. `ParseYarn` reads a script of titled nodes into a `Script`, and a `Runner` steps through it one line or choice menu at a time, keeps its variables and node visit counts, and hands each `<<command>>` to the game. [vn](vn.md) presents a script as a visual novel on top of a `Runner`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/dialogue"
+import "github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 ```
 
 Nothing in `dialogue` reads the wall clock, spawns goroutines or keeps package-level state: a `Runner` moves only when the game calls it, so a conversation plays the same every time and under `nsgotest`.

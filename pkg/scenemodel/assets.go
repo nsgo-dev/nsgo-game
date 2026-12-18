@@ -13,15 +13,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/ktx2"
-	"github.com/nsgo-dev/game/pkg/lfs"
-	"github.com/nsgo-dev/game/pkg/particles"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // maxTextureFileBytes bounds raw texture file reads in Assets so untrusted or corrupt inputs cannot trigger unbounded allocations.

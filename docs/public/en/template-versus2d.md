@@ -8,10 +8,10 @@ order: 188
 `versus2d` is an online one-on-one 2D duel with rollback netcode: a deterministic integer simulation, room codes and invite links over a relay that the game's own binary serves, a ready check and rematches, a netcode panel, and a local two-player mode on one device. The fighters are deliberately slim so the netcode stays the subject; [`fighting2d`](template-fighting2d.md) is the full local fighting game. Create a project from it with:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template versus2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template versus2d mygame
 ```
 
-or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/template/versus2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
+or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/nsgo-game/template/versus2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
 
 ## Running it
 

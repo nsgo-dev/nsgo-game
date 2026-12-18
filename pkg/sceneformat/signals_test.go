@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // relayScene connects a relay's ping event to its own pong handler, whose Func emits or enqueues ping again.

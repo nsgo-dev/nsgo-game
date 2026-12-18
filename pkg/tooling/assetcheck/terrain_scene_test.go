@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 )
 
 func testTerrainPNG(t *testing.T, w, h int) []byte {

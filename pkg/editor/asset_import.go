@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // AssetImportKind identifies which importsettings section applies to an asset file.

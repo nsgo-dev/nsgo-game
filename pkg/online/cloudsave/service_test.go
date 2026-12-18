@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
 )
 
 var t0 = time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)

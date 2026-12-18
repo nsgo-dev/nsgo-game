@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/wsproto"
-	"github.com/nsgo-dev/game/pkg/online/wsclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/wsproto"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 )
 
 // Dial opens a plain RFC 6455 connection to any WebSocket server; this example runs one in-process httptest server that echoes a text message back.

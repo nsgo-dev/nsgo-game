@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/animclip"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/tooling/atlaspack"
-	"github.com/nsgo-dev/game/pkg/tooling/spriteframes"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/atlaspack"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/spriteframes"
 )
 
 // spriteCommand turns raw frames into an atlas and a flipbook clip through pkg/tooling/spriteframes.

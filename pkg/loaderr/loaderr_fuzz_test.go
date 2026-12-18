@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // FuzzFindField checks that FindField never panics or loops on arbitrary documents and paths, and that a position it reports is inside the document.

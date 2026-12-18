@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // ExtMSFTLOD is the Microsoft MSFT_lod glTF 2.0 extension name for node-level LOD chains.

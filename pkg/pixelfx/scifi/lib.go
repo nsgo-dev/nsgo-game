@@ -7,7 +7,7 @@ package scifi
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the scifi effects. ghosts: the toolkit's simulated particles for loops (sparks that fall and bounce, smoke that rises and thins) worked out from their birth each frame, so a loop is a function of t alone and has no seam. Also lights that flare in loops, and electric arcs stroked the way Hugo strokes his bolts.

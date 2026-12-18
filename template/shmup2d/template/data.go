@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
-	"github.com/nsgo-dev/game/pkg/particles"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 // dataFS holds the game's data files, each YAML that a designer edits without touching Go: the stage balance (stage.yaml), the bullet patterns (patterns.yaml) and the explosion particles (explosion.yaml).

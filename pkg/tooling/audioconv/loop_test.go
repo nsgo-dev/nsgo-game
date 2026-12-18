@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 // smplLoop returns the loop start and end, as written, of the one loop in the smpl chunk of a WAV file EncodeWAV wrote, and whether it has one.

@@ -8,7 +8,7 @@ order: 123
 `game/softraster` 在 CPU 上把录制的 `core.Drawing` 绘制成 `*image.RGBA`，不需要窗口或 GPU，并在所有平台上得到相同的像素。它只依赖标准库和 `nsgo/core`，因此渲染 2D 画面的正式命令行程序既不会链接 `testing` 包（[`gametest`](gametest.md) 会），也不会链接 MCP 服务器（[`mcp`](mcp.md) 会）。这两个包都调用它。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/softraster"
+import "github.com/nsgo-dev/nsgo-game/pkg/softraster"
 ```
 
 ## 两个光栅化器

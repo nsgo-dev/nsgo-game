@@ -7,8 +7,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/skills"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/skills"
 )
 
 // Every skill resource reads back the embedded bytes as Markdown.

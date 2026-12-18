@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // StarIris is a spinning five-point star iris screen transition: a gold-rimmed star spins shut onto the middle of the screen shedding motes, closes on a glint, and spins open again from a flash. It is registered as "transitions/star-iris".

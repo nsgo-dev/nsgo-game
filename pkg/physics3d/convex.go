@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Convex hulls (#808). A ConvexHull is built once from a point cloud by a deterministic quickhull and is then shared, read-only, by every Shape and Body that uses it, so moving or copying a hull never copies its vertices.

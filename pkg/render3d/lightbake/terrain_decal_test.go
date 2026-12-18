@@ -8,10 +8,10 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d/lightbake"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // terrainFS returns a 16 m terrain (worlds/ridge.terrain.yaml) with origin (-8, 0, -8): flat west of x = 2, then a 58° cliff rising east of it. Three layers are splatted west to east: grass (green) west of x = -3, dirt (brown) from x = -1, blended between by their height maps with height-blend contrast 0.5, and rock (grey, a striped albedo) east of x = 1.5, which slope triplanar projects on the cliff. foliage is extra YAML for the terrain's foliage list.

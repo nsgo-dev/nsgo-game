@@ -8,7 +8,7 @@ order: 128
 `game/online/netplay` provides cross-target multiplayer networking for NSGo games: a unified `Transport` across WebTransport (HTTP/3 QUIC, native + WebAssembly), WebSocket (native + WebAssembly), native UDP, and simulated loopback; server-authoritative delta snapshot replication with client prediction and interpolation; and deterministic lockstep and rollback netcode.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/netplay"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 ```
 
 ## Cross-target transports (`Transport`)
@@ -725,7 +725,7 @@ leaveTick, err := session.RemovePeer(oldPeer)
 
 ## Room state (`roomstate`)
 
-Entity replication carries spatial entities, and join-state transfer gives a late peer the whole simulation. State that is not a moving entity—the scoreboard, round timer, player names, team assignments, ready flags, hands of cards, turn order, or shop stock—lives in `github.com/nsgo-dev/game/pkg/online/netplay/roomstate`.
+Entity replication carries spatial entities, and join-state transfer gives a late peer the whole simulation. State that is not a moving entity—the scoreboard, round timer, player names, team assignments, ready flags, hands of cards, turn order, or shop stock—lives in `github.com/nsgo-dev/nsgo-game/pkg/online/netplay/roomstate`.
 
 ### Schema-driven room state and automatic binary deltas
 
@@ -909,9 +909,9 @@ A server can keep one peer's seat longer than the default: `WebSocketServer.Exte
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
-	"github.com/nsgo-dev/game/pkg/online/netplay/worldsync"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/worldsync"
 )
 ```
 
@@ -945,7 +945,7 @@ mirror.Interpolate(renderTick)
 
 ## Server-side lag compensation
 
-Import `github.com/nsgo-dev/game/pkg/online/netplay/lagcomp` for the physics-backed lag compensator.
+Import `github.com/nsgo-dev/nsgo-game/pkg/online/netplay/lagcomp` for the physics-backed lag compensator.
 
 When a client fires a hitscan weapon or swings a melee attack at a moving target, the player aims at the interpolated past produced by `ClientWorld.Interpolate(renderTick)`. Without lag compensation, the server tests that attack against where targets are now, so shots that were on target on the client's screen miss once latency rises above a few tens of milliseconds.
 

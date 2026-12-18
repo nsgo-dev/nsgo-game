@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 )
 
 func TestLoopRecordsStartupTimings(t *testing.T) {

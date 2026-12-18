@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/replay"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
-	"github.com/nsgo-dev/game/pkg/tooling/storecapture"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/storecapture"
 )
 
 // gallerySceneYAML is a scene with one sprite over its background, so its frames are never blank.

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // SetObjectLight sets or clears object id's 3D light definition as an undoable command on History.

@@ -13,24 +13,24 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/semver"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-const engineModulePath = "github.com/nsgo-dev/game"
+const engineModulePath = "github.com/nsgo-dev/nsgo-game"
 
 var (
 	// ErrPluginAPIMismatch is returned by Editor.RegisterPlugin when a Plugin's API does not equal gameplugin.APIVersion.
 	ErrPluginAPIMismatch = errors.New("editor: unsupported plugin API version")
-	// ErrPluginEngineUnsatisfied is returned by Editor.RegisterPlugin when the linked github.com/nsgo-dev/game version does not satisfy Plugin.Engine.
+	// ErrPluginEngineUnsatisfied is returned by Editor.RegisterPlugin when the linked github.com/nsgo-dev/nsgo-game version does not satisfy Plugin.Engine.
 	ErrPluginEngineUnsatisfied = errors.New("editor: plugin engine constraint unsatisfied")
 )
 
@@ -73,7 +73,7 @@ const (
 	PluginProblemMissing PluginProblemKind = "missing"
 	// PluginProblemAPIMismatch reports a plugin whose API version does not match gameplugin.APIVersion.
 	PluginProblemAPIMismatch PluginProblemKind = "api_mismatch"
-	// PluginProblemEngineUnsatisfied reports a plugin whose Engine constraint is not satisfied by the linked github.com/nsgo-dev/game version.
+	// PluginProblemEngineUnsatisfied reports a plugin whose Engine constraint is not satisfied by the linked github.com/nsgo-dev/nsgo-game version.
 	PluginProblemEngineUnsatisfied PluginProblemKind = "engine_unsatisfied"
 	// PluginProblemExtensionConflict reports a plugin whose asset importer or preview claims an extension already claimed by an earlier enabled plugin.
 	PluginProblemExtensionConflict PluginProblemKind = "extension_conflict"
@@ -98,7 +98,7 @@ type PluginProblem struct {
 	WantAPI int
 	// EngineConstraint is the plugin's declared Engine constraint when Kind is PluginProblemEngineUnsatisfied.
 	EngineConstraint string
-	// EngineVersion is the linked github.com/nsgo-dev/game version when Kind is PluginProblemEngineUnsatisfied.
+	// EngineVersion is the linked github.com/nsgo-dev/nsgo-game version when Kind is PluginProblemEngineUnsatisfied.
 	EngineVersion string
 	// ConflictExtension is the file extension claimed by two enabled plugins when Kind is PluginProblemExtensionConflict.
 	ConflictExtension string
@@ -126,7 +126,7 @@ type Plugin struct {
 	Module string
 	// API is the plugin API version (gameplugin.APIVersion) the plugin was written against; RegisterPlugin refuses any value other than gameplugin.APIVersion.
 	API int
-	// Engine is an optional semantic version constraint on github.com/nsgo-dev/game, such as ">=0.4.0 <0.5.0". RegisterPlugin checks it against the linked engine version (a "(devel)" build skips the check with a status note).
+	// Engine is an optional semantic version constraint on github.com/nsgo-dev/nsgo-game, such as ">=0.4.0 <0.5.0". RegisterPlugin checks it against the linked engine version (a "(devel)" build skips the check with a status note).
 	Engine string
 	// Panels are docked around the viewport while the plugin is on.
 	Panels []Panel
@@ -497,7 +497,7 @@ type ContextAction struct {
 	Run func(ed *Editor, t ContextRef) error
 }
 
-// RegisterPlugin makes p available to the editor. It is on while the open project names it under plugins: in game.yaml, or after SetPluginEnabled turns it on. RegisterPlugin refuses a name that is empty, fails manifest.ValidateName or is already registered, an invalid Module path, an API other than gameplugin.APIVersion (ErrPluginAPIMismatch), an invalid or unsatisfied Engine constraint against the linked github.com/nsgo-dev/game version (ErrPluginEngineUnsatisfied; a "(devel)" build skips the check with a status note), a panel, inspector, tool, command, context action or agent tool without its ID/Name, title, label, component, valid Target, valid Action or function, a panel or tool ID or component name with control characters, a command or context action ID with spaces or control characters, an agent tool, context action or command with Action whose full MCP tool name ("plugin.<plugin>.<name>") is invalid or collides with another tool, an agent tool whose InputSchema is not a JSON Schema object with type "object", a panel with an unknown dock, two panels, inspectors, tools, commands, context actions or agent tools of p with the same ID/Name or component, and any command whose shortcut is invalid or clashes with an already-registered shortcut. An API mismatch or unsatisfied engine constraint is recorded so PluginProblems reports it if the open project lists p.Name. The editor keeps a copy of p's lists.
+// RegisterPlugin makes p available to the editor. It is on while the open project names it under plugins: in game.yaml, or after SetPluginEnabled turns it on. RegisterPlugin refuses a name that is empty, fails manifest.ValidateName or is already registered, an invalid Module path, an API other than gameplugin.APIVersion (ErrPluginAPIMismatch), an invalid or unsatisfied Engine constraint against the linked github.com/nsgo-dev/nsgo-game version (ErrPluginEngineUnsatisfied; a "(devel)" build skips the check with a status note), a panel, inspector, tool, command, context action or agent tool without its ID/Name, title, label, component, valid Target, valid Action or function, a panel or tool ID or component name with control characters, a command or context action ID with spaces or control characters, an agent tool, context action or command with Action whose full MCP tool name ("plugin.<plugin>.<name>") is invalid or collides with another tool, an agent tool whose InputSchema is not a JSON Schema object with type "object", a panel with an unknown dock, two panels, inspectors, tools, commands, context actions or agent tools of p with the same ID/Name or component, and any command whose shortcut is invalid or clashes with an already-registered shortcut. An API mismatch or unsatisfied engine constraint is recorded so PluginProblems reports it if the open project lists p.Name. The editor keeps a copy of p's lists.
 func (e *Editor) RegisterPlugin(p Plugin) error {
 	if err := validatePluginName(p.Name); err != nil {
 		return err
@@ -1127,7 +1127,7 @@ func (e *Editor) PluginVersion(name string) string {
 	return e.readModuleVersion(mod)
 }
 
-// PluginProblems returns every plugin listed by the open project under plugins: that cannot run, in the project's order: plugins missing from this editor binary (PluginProblemMissing), plugins whose API version does not match gameplugin.APIVersion (PluginProblemAPIMismatch), and plugins whose Engine constraint is not satisfied by the linked github.com/nsgo-dev/game version (PluginProblemEngineUnsatisfied). Without an open project, it returns nil.
+// PluginProblems returns every plugin listed by the open project under plugins: that cannot run, in the project's order: plugins missing from this editor binary (PluginProblemMissing), plugins whose API version does not match gameplugin.APIVersion (PluginProblemAPIMismatch), and plugins whose Engine constraint is not satisfied by the linked github.com/nsgo-dev/nsgo-game version (PluginProblemEngineUnsatisfied). Without an open project, it returns nil.
 func (e *Editor) PluginProblems() []PluginProblem {
 	if e == nil {
 		return nil

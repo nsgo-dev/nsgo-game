@@ -6,7 +6,7 @@ order: 140
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/leaderboard"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard"
 ```
 
 `leaderboard` 向平台自带的排行榜提交分数并显示排行榜：iOS、iPadOS、tvOS 和 macOS 上是 Game Center，Android 上是 Play 游戏服务，桌面端打开共享 [`steamworks.Client`](steamworks.md) 时是 Steamworks `ISteamUserStats`，桌面端打开共享 [`eos.Platform`](epic.md) 时是 Epic Online Services，微信和抖音小游戏上是通过宿主云托管与开放数据域实现的好友排行，通过 `WithSelfHost` 时是[自部署排行榜服务](leaderboard-selfhost.md)。它让游戏在一个 YAML 文件里一次性声明排行榜的名字，代码里不再到处传平台 ID。
@@ -134,7 +134,7 @@ app.GameServicesShownLeaderboards() // 传给 Show 的 ID
 
 ## 示例
 
-[Starburst](https://github.com/nsgo-dev/game/tree/main/examples/starburst) 在 `leaderboards.yaml` 里声明 `high-score` 排行榜，一局结束时提交分数，玩家登录后在游戏结束界面显示 LEADERBOARD 按钮，未登录时显示 SIGN IN 按钮，登录后补交这一局的分数。
+[Starburst](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/starburst) 在 `leaderboards.yaml` 里声明 `high-score` 排行榜，一局结束时提交分数，玩家登录后在游戏结束界面显示 LEADERBOARD 按钮，未登录时显示 SIGN IN 按钮，登录后补交这一局的分数。
 
 ## Steam 排行榜
 

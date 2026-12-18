@@ -1,7 +1,7 @@
 package farming_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/farming"
+	"github.com/nsgo-dev/nsgo-game/pkg/farming"
 	"testing"
 	"time"
 )

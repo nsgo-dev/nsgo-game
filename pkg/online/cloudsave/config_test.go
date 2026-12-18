@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
 )
 
 const canonicalConfig = `version: 1

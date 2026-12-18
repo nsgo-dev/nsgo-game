@@ -3,8 +3,8 @@ package dlc_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/tooling/dlc"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/dlc"
 )
 
 func TestFormatConformance(t *testing.T) {

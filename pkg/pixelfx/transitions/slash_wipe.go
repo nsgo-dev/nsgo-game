@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // SlashWipe is a blade-cut screen transition: a white-hot edge slices across the screen spraying sparks, then a second diagonal cut flashes through and the cover splits apart. It is registered as "transitions/slash-wipe".

@@ -116,7 +116,7 @@ assets:
 从项目初期就把体积增长纳入检查，避免临近提审才发现超标：
 
 - 在 `game.yaml` 中声明 `export.budgets.downloadSizeMB`，让编辑器的 Build and Release 界面在构建后对照目标上限检查包体积。
-- 在本地构建与 CI 中对 `.wasm`、`.aab`、`.apk` 与 `.ipa` 运行 `go tool game size`（或在游戏自己的模块中运行 `go run github.com/nsgo-dev/game/cmd/game size`）：
+- 在本地构建与 CI 中对 `.wasm`、`.aab`、`.apk` 与 `.ipa` 运行 `go tool game size`（或在游戏自己的模块中运行 `go run github.com/nsgo-dev/nsgo-game/cmd/game size`）：
 
 ```sh
 go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown

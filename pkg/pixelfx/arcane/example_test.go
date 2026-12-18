@@ -3,8 +3,8 @@ package arcane_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/arcane"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/arcane"
 )
 
 // Importing the package registers its effects; render a rune circle's frames for a sprite sheet.

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/scene"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 // OnScreenComponentVersion is the schema version of the built-in "on_screen" component.

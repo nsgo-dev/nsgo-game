@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // AnimGraph is a text-authored 3D animation graph with layers, state machines, blend spaces, one-shots, blend/additive nodes, time modifiers, named bone masks, and optional post-animation skeleton modifiers.

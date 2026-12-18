@@ -3,8 +3,8 @@ package voxel_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/voxel"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/voxel"
 )
 
 func TestParseLoadErrors(t *testing.T) {

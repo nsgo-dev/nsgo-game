@@ -7,7 +7,7 @@ package spawn
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // SummonRise burns a rune circle into the floor, bursts the ground, and heaves a horned brute up out of it through dust and rubble, lit from below, until its eyes flare. It is registered as "spawn/summon-rise".

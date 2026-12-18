@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func TestTwoPresetsForOnePlatformBuildToSeparateOutputsTagsAndAssets(t *testing.T) {
@@ -89,10 +89,10 @@ overrides:
 	if !slices.Equal(fullPlan.Env, []string{"GOFLAGS=-tags=release,full"}) {
 		t.Fatalf("full Env = %v, want [GOFLAGS=-tags=release,full]", fullPlan.Env)
 	}
-	if !slices.Contains(demoPlan.Args, "-X github.com/nsgo-dev/game/pkg/project.buildFeatures=demo,desktop") {
+	if !slices.Contains(demoPlan.Args, "-X github.com/nsgo-dev/nsgo-game/pkg/project.buildFeatures=demo,desktop") {
 		t.Fatalf("demo Args = %q, missing buildFeatures ldflag", demoPlan.Args)
 	}
-	if !slices.Contains(fullPlan.Args, "-X github.com/nsgo-dev/game/pkg/project.buildFeatures=full,desktop") {
+	if !slices.Contains(fullPlan.Args, "-X github.com/nsgo-dev/nsgo-game/pkg/project.buildFeatures=full,desktop") {
 		t.Fatalf("full Args = %q, missing buildFeatures ldflag", fullPlan.Args)
 	}
 	wantExcluded := []string{"assets/levels/act2/secret.tmj", "resources/levels/act2/final/boss.tmj"}
@@ -194,7 +194,7 @@ func TestHasFeatureInCompiledReleaseBuild(t *testing.T) {
 	// Build a tiny main program inside a temp directory inside this module's workspace (or with replace)
 	// using the exact GOFLAGS tag and -ldflags produced by releaseplan.
 	tmp := t.TempDir()
-	goMod := "module example.com/featureprobe\n\ngo 1.24.0\n\nrequire github.com/nsgo-dev/game v0.0.0\n\nreplace github.com/nsgo-dev/game => " + repoRoot + "\n"
+	goMod := "module example.com/featureprobe\n\ngo 1.24.0\n\nrequire github.com/nsgo-dev/nsgo-game v0.0.0\n\nreplace github.com/nsgo-dev/nsgo-game => " + repoRoot + "\n"
 	if err := os.WriteFile(filepath.Join(tmp, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ import (
 	"os"
 
 	_ "example.com/featureprobe/internal/buildfeatures"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func main() {

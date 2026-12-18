@@ -3,8 +3,8 @@ package assetcheck
 import (
 	"io/fs"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // checkMusicFile validates *.music.yaml / *.music.yml files with resource.ParseAs[*resource.Music].

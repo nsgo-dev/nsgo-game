@@ -5,7 +5,7 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/nsgo-dev/game/pkg/tooling/spriteframes"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/spriteframes"
 )
 
 // ChromaKey copies frames with the key colour made transparent; each pixel is keyed on its own, so holes enclosed by the subject are cleared too.

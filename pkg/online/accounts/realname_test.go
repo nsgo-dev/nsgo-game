@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction"
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction/nppa"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction/nppa"
 )
 
 func makeValidID(area6, birth8, seq3 string) string {

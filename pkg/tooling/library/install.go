@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // Change is what installing or removing a pack does to a project, worked out by PlanInstall or PlanRemove and carried out by Apply.

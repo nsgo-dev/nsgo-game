@@ -3,8 +3,8 @@ package editor_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 func TestRecentProjectsFormatConformance(t *testing.T) {

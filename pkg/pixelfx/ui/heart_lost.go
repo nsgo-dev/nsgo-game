@@ -5,7 +5,7 @@ package ui
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // HeartLost shows a HUD heart taking a hit, flashing white, cracking down the middle and splitting into two tumbling halves over a fading empty socket. It is registered as "ui/heart-lost".

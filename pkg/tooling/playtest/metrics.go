@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 )
 
 // Run outcome values reported by Collector and RunReport.Outcome.

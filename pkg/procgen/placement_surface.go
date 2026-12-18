@@ -4,12 +4,12 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/tween"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/tween"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // surfaceChunkSize is the world-aligned tile side length used by density/spacing surface sampling so per-cell runs produce identical candidates within shared chunks.

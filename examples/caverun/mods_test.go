@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/modding"
-	"github.com/nsgo-dev/game/pkg/modding/modtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modtest"
 )
 
 func TestCaveRunModSDKAndSampleMod(t *testing.T) {

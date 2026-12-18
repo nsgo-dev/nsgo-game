@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // ErrNoSceneFile is returned by Save and RevertScene while the open scene has no file to write to or read back: it was never opened from or saved to one, and no OnSave persists it.

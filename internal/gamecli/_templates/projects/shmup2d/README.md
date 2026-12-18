@@ -1,6 +1,6 @@
 # NSGo Vertical Shooter Template
 
-A vertical scrolling shooter built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): one stage of enemy waves, bullet patterns, power-ups, a boss with three phases, lives, bombs and a score, playable with the keyboard, the mouse, a game controller and touch, on desktop, mobile and the web.
+A vertical scrolling shooter built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): one stage of enemy waves, bullet patterns, power-ups, a boss with three phases, lives, bombs and a score, playable with the keyboard, the mouse, a game controller and touch, on desktop, mobile and the web.
 
 It shows:
 
@@ -59,7 +59,7 @@ GOFLAGS=-tags=release go tool nsgo build -target macos_arm64,windows_x64,linux_x
 
 ## Layout
 
-- `game.yaml`: the project file, with the window, the 270×480 playfield, the input map, the audio buses, the autoloaded main scene (`scenes/stage1.scene.yaml`) and the export presets. `nsgo.yaml` follows it; run `go run github.com/nsgo-dev/game/cmd/game project sync` after editing it.
+- `game.yaml`: the project file, with the window, the 270×480 playfield, the input map, the audio buses, the autoloaded main scene (`scenes/stage1.scene.yaml`) and the export presets. `nsgo.yaml` follows it; run `go run github.com/nsgo-dev/nsgo-game/cmd/game project sync` after editing it.
 - `scenes/stage1.scene.yaml`: the stage scene the editor opens: the `actors` layer holding the player ship start (`kind: player`), enemy waves (`kind: wave` with `at`, `enemy`, `count`, optional `every`, `stepX` and `drop`) and boss arrival (`kind: boss` with `at`).
 - `data/stage.yaml`: the stage balance (scroll speed, ship stats, enemy kinds and boss phases). `stage.go` defines its format and `applyStageScene`, which refuses unknown fields and checks every value and object.
 - `data/patterns.yaml`: the bullet patterns, in the `bullets` package's format.

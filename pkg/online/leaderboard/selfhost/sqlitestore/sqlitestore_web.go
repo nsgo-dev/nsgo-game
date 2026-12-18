@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlstore"
 )
 
 var errUnsupported = errors.New("leaderboard sqlitestore: SQLite is unavailable on web targets")

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // issue1552HeaderHex is the exact 52-byte Radiance .hdr header from issue #1552

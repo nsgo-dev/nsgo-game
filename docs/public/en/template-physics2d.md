@@ -8,10 +8,10 @@ order: 173
 `physics2d` is Topple Yard, a 2D physics puzzle on a landscape stage: drag back a slingshot to launch a ball at stacks of wood, stone and glass, snap the ropes and hinges that hold them, and clear every target within a level's launches. Create a project from it with:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template physics2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template physics2d mygame
 ```
 
-or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/template/physics2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
+or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/nsgo-game/template/physics2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
 
 ## What it shows
 

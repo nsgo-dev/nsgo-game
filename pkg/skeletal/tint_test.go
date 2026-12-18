@@ -4,9 +4,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/skeletal"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

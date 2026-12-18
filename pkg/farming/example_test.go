@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/farming"
+	"github.com/nsgo-dev/nsgo-game/pkg/farming"
 )
 
 func ExampleCalendar() {

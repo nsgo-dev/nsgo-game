@@ -47,10 +47,10 @@ func TestReleaseBuildCompilesOnlyNoOpBridge(t *testing.T) {
 
 	wantFiles := []string{"doc.go", "picking_types.go", "release.go", "types.go"}
 	forbiddenImports := []string{
-		"github.com/nsgo-dev/game/internal/webmcpbridge",
-		"github.com/nsgo-dev/game/internal/jsonedit",
-		"github.com/nsgo-dev/game/pkg/loaderr",
-		"github.com/nsgo-dev/game/pkg/math3d",
+		"github.com/nsgo-dev/nsgo-game/internal/webmcpbridge",
+		"github.com/nsgo-dev/nsgo-game/internal/jsonedit",
+		"github.com/nsgo-dev/nsgo-game/pkg/loaderr",
+		"github.com/nsgo-dev/nsgo-game/pkg/math3d",
 		"image/png",
 		"image/color",
 		"encoding/base64",
@@ -82,14 +82,14 @@ func TestReleaseBuildCompilesOnlyNoOpBridge(t *testing.T) {
 					t.Errorf("release pkg/mcp unexpectedly imports %q", bad)
 				}
 			}
-			if slices.Contains(pkg.Deps, "github.com/nsgo-dev/game/internal/webmcpbridge") {
+			if slices.Contains(pkg.Deps, "github.com/nsgo-dev/nsgo-game/internal/webmcpbridge") {
 				t.Errorf("release pkg/mcp transitively depends on internal/webmcpbridge")
 			}
 
 			// gameloop.Loop must also drop internal/webmcpbridge under -tags release.
-			loopPkg := goListJSON(t, tc.env, "-tags", "release", "github.com/nsgo-dev/game/pkg/gameloop")
-			if slices.Contains(loopPkg.Deps, "github.com/nsgo-dev/game/internal/webmcpbridge") {
-				t.Errorf("release github.com/nsgo-dev/game/pkg/gameloop transitively depends on internal/webmcpbridge")
+			loopPkg := goListJSON(t, tc.env, "-tags", "release", "github.com/nsgo-dev/nsgo-game/pkg/gameloop")
+			if slices.Contains(loopPkg.Deps, "github.com/nsgo-dev/nsgo-game/internal/webmcpbridge") {
+				t.Errorf("release github.com/nsgo-dev/nsgo-game/pkg/gameloop transitively depends on internal/webmcpbridge")
 			}
 		})
 	}
@@ -104,7 +104,7 @@ func TestReleaseBinaryLinksNoMCPToolSymbols(t *testing.T) {
 	mainGo := `package main
 
 import (
-	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -143,14 +143,14 @@ func main() {
 		t.Fatalf("go tool nm failed: %v\n%s", err, nmOut)
 	}
 	forbiddenSubstrings := []string{
-		"github.com/nsgo-dev/game/pkg/mcp.(*Bridge).inspectTools",
-		"github.com/nsgo-dev/game/pkg/mcp.(*Bridge).assetTools",
-		"github.com/nsgo-dev/game/pkg/mcp.(*Bridge).screenshotTools",
-		"github.com/nsgo-dev/game/pkg/softraster.Rasterize",
-		"github.com/nsgo-dev/game/pkg/mcp.sanitizeValue",
-		"github.com/nsgo-dev/game/pkg/tooling/hotreload.(*ShaderReloader)",
-		"github.com/nsgo-dev/game/pkg/tooling/hotreload.(*MaterialReloader)",
-		"github.com/nsgo-dev/game/internal/webmcpbridge.",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp.(*Bridge).inspectTools",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp.(*Bridge).assetTools",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp.(*Bridge).screenshotTools",
+		"github.com/nsgo-dev/nsgo-game/pkg/softraster.Rasterize",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp.sanitizeValue",
+		"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload.(*ShaderReloader)",
+		"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload.(*MaterialReloader)",
+		"github.com/nsgo-dev/nsgo-game/internal/webmcpbridge.",
 	}
 	syms := string(nmOut)
 	for _, bad := range forbiddenSubstrings {

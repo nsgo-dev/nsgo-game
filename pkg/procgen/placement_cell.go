@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // PlacementCell describes one streamed world cell [MinX, MaxX) × [MinY, MaxY) in placement coordinates (cells or world XZ units), identified by its integer grid coordinates (X, Y).

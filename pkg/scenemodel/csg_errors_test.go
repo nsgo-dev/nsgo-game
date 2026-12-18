@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // TestCSGBuildErrorsCarryFieldPath pins that a CSG error scenemodel.Build and BakeCSG find only while evaluating the subtree is a *sceneformat.FieldError at the failing object's field, so a tool can turn it into a line, and keeps its message.

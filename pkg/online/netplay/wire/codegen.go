@@ -10,7 +10,7 @@ import (
 )
 
 // DefaultRuntimeImport is the Go import path used by generated codecs outside pkg/online/netplay/wire.
-const DefaultRuntimeImport = "github.com/nsgo-dev/game/pkg/online/netplay/wire"
+const DefaultRuntimeImport = "github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 
 // GenerateOptions configures Go codec generation in GenerateGo.
 type GenerateOptions struct {

@@ -6,7 +6,7 @@
 //   - "flip": the same with Flip set.
 //   - "act", for an effect a character acts out: the performance (pixelfx.EachActFrame, 60 fps), at the first frame whose time reaches 25%, 50% and 75% of the way from the first pose to the end (two loops for a loop).
 //
-// A reference is <case>-<frame>.png in pkg/pixelfx/testdata/ref/<category>/<name>, the effect's ID under the references, frame the 0-based frame index in three digits. The references are a module of their own (pkg/pixelfx/testdata/go.mod), so a downloaded copy of github.com/nsgo-dev/game lacks them and the parity tests skip there; Ref finds them by walking up from the test's working directory, which go test sets to the package directory under pkg/pixelfx.
+// A reference is <case>-<frame>.png in pkg/pixelfx/testdata/ref/<category>/<name>, the effect's ID under the references, frame the 0-based frame index in three digits. The references are a module of their own (pkg/pixelfx/testdata/go.mod), so a downloaded copy of github.com/nsgo-dev/nsgo-game lacks them and the parity tests skip there; Ref finds them by walking up from the test's working directory, which go test sets to the package directory under pkg/pixelfx.
 package pixelfxtest
 
 import (
@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // The one tolerance every parity test uses. A pixel matches its reference when each of its RGBA channels is within MaxChannelDelta of the reference's; a frame matches when at most MaxDifferingShare of its pixels do not. JavaScript and Go compute the same float64 operations in the same order, but their sin, cos, atan2, exp and pow may differ in the last bit, and arm64 may fuse a multiply and an add; such a difference moves the odd pixel across a rounding edge, never a whole shape.

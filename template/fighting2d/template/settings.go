@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/a11y"
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/save"
-	"github.com/nsgo-dev/game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/screen"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -13,7 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // recordedMappedCall is one raw argument map a mapped-schema generator

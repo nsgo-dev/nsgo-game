@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 )
@@ -1431,7 +1431,7 @@ func DefaultBuiltinPlugins() []Plugin {
 			DescriptionEN:  "Adds a sidebar overview of every project's Git branch, plus quick fetch and status checks in Project Detail and the command palette.",
 			Version:        "1.0.0",
 			Author:         "NSGo Team",
-			Module:         "github.com/nsgo-dev/game/pkg/launcher",
+			Module:         "github.com/nsgo-dev/nsgo-game/pkg/launcher",
 			Engine:         ">=0.4.0",
 			API:            PluginAPIVersion,
 			Source:         PluginSourceBuiltin,
@@ -1515,7 +1515,7 @@ func DefaultBuiltinPlugins() []Plugin {
 			DescriptionEN:  "Generates Steam Input VDF and depot build manifests for a project, and checks its AppID and Steamworks setup.",
 			Version:        "0.9.0",
 			Author:         "NSGo Team",
-			Module:         "github.com/nsgo-dev/game/pkg/online/steam",
+			Module:         "github.com/nsgo-dev/nsgo-game/pkg/online/steam",
 			Engine:         ">=0.4.0",
 			API:            PluginAPIVersion,
 			Source:         PluginSourceBuiltin,

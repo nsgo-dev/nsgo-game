@@ -3,8 +3,8 @@ package replay_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // A Recorder wraps the live input and records each step's changes; a Player then plays the Recording back as the same ActionSource, so the game cannot tell the difference.

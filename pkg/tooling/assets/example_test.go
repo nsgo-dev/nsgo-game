@@ -3,8 +3,8 @@ package assets_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/assets"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assets"
 )
 
 // Layout places measured asset groups into the main package, named subpackages and remote files as the delivery settings say, and returns a deterministic report.

@@ -8,7 +8,7 @@ order: 30
 `game/save` stores game save slots as versioned JSON envelopes in `core.Storage` or on disk (such as `cx.DataDir()`), with sequential schema migrations and atomic backup recovery.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/save"
+import "github.com/nsgo-dev/nsgo-game/pkg/save"
 ```
 
 ## Choosing a store
@@ -241,7 +241,7 @@ Pass `CapturePersistence` the scene as parsed from its file: it compares each ob
 Use `savetest.RoundTrip` in tests to catch forgotten fields or broken restore paths early:
 
 ```go
-import "github.com/nsgo-dev/game/pkg/save/savetest"
+import "github.com/nsgo-dev/nsgo-game/pkg/save/savetest"
 
 func TestSaveRoundTrip(t *testing.T) {
 	g := newTestGame(t)

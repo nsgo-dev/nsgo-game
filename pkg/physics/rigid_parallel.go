@@ -3,7 +3,7 @@ package physics
 import (
 	"runtime"
 
-	"github.com/nsgo-dev/game/internal/workpool"
+	"github.com/nsgo-dev/nsgo-game/internal/workpool"
 )
 
 type rigidWorkerState struct {

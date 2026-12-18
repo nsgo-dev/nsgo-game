@@ -7,7 +7,7 @@ order: 157
 
 2026-12-08 合并的四轮优化，让游戏的启动时间从 462 ms 降到约 26 ms，实测的 40 条热点路径快了 1.1× 到 646×。本页所有数字都在同一台机器上测得，对比的是每一轮合并前后的 main。
 
-四轮分别是 [#3625](https://github.com/nsgo-dev/game/pull/3625)（15 个核心包的 CPU 与内存分配）、[#3626](https://github.com/nsgo-dev/game/pull/3626)（冷启动与峰值内存）、[#3631](https://github.com/nsgo-dev/game/pull/3631)（运行时、内存、启动与体积）和 [#3633](https://github.com/nsgo-dev/game/pull/3633)（编解码、模拟、网络与工具链）。
+四轮分别是 [#3625](https://github.com/nsgo-dev/nsgo-game/pull/3625)（15 个核心包的 CPU 与内存分配）、[#3626](https://github.com/nsgo-dev/nsgo-game/pull/3626)（冷启动与峰值内存）、[#3631](https://github.com/nsgo-dev/nsgo-game/pull/3631)（运行时、内存、启动与体积）和 [#3633](https://github.com/nsgo-dev/nsgo-game/pull/3633)（编解码、模拟、网络与工具链）。
 
 ## 冷启动
 

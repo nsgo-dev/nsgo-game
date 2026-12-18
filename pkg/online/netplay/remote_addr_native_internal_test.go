@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/wsproto"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/wsproto"
 )
 
 // dialWSWithHeaders opens a raw WebSocket connection to srv with custom HTTP upgrade headers and completes the netplay v2 hello handshake, returning the assigned peer ID, local TCP AddrPort, and open conn.

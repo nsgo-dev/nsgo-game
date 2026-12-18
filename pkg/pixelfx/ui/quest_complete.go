@@ -5,7 +5,7 @@ package ui
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // QuestComplete unrolls a stitched ribbon from the middle, types QUEST COMPLETE on letter by letter, stamps down a gold seal that ticks, pops stars, then rolls away. It is registered as "ui/quest-complete".

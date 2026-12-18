@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 func copyPlaytestFixture(t *testing.T, dir string) string {

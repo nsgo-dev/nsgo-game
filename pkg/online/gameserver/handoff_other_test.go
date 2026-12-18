@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
 )
 
 func TestHandoffUnsupportedOnNonUnix(t *testing.T) {

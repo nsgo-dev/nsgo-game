@@ -8,7 +8,7 @@ order: 61
 `game/dialogue` 运行用 [Yarn Spinner](https://www.yarnspinner.dev/) 脚本编写的分支对话。`ParseYarn` 把由带标题节点组成的脚本读成 `Script`，`Runner` 每次推进到一句台词或一个选项菜单，保存变量和节点访问次数，并把每个 `<<命令>>` 交给游戏。[vn](vn.md) 在 `Runner` 之上把脚本呈现为视觉小说。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/dialogue"
+import "github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 ```
 
 `dialogue` 不读取挂钟时间、不启动 goroutine、也没有包级状态：`Runner` 只在游戏调用它时推进，所以同一段对话每次播放结果一致，在 `nsgotest` 下也一样。

@@ -9,8 +9,8 @@ order: 45
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	_ "github.com/nsgo-dev/game/pkg/pixelfx/fire" // registers fire/torch and the rest of its category
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	_ "github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire" // registers fire/torch and the rest of its category
 )
 ```
 
@@ -137,7 +137,7 @@ Frames can differ by a step of a channel between machines: Go may fuse a multipl
 - `flip`: the same, mirrored;
 - `act`, for an effect a character acts out: the performance at 60 fps, at the first frames whose time reaches 25%, 50% and 75% of the way from the first pose to the end (two loops for a loop).
 
-The references are `<case>-<frame>.png` in `pkg/pixelfx/testdata/ref/<category>/<name>`, the effect's ID, and the core has references of its own: the rig drawing a set of poses (every weapon, both hands, turns, the air) in `testdata/ref/rig`, and every shape of the painter (placed plainly, mirrored and turned) and every particle, debris and light of the simulation in `testdata/ref/core`. `pkg/pixelfx/testdata` is a module of its own, so the published `github.com/nsgo-dev/game` module leaves the references out: in a downloaded copy the parity tests skip, while in a checkout a missing reference fails. A frame matches when at most 0.5% of its pixels differ from the reference by more than 2 in any channel; the tolerance is `pixelfxtest.MaxChannelDelta` and `pixelfxtest.MaxDifferingShare`, documented in one place, and only loosened with a written reason. On amd64 the ported effects match to the bit but for the odd pixel, and on arm64 within a step of a channel but for the odd pixel the fused instructions move across an edge. Set `PIXELFXTEST_OUT` to a directory to have frames that differ written there.
+The references are `<case>-<frame>.png` in `pkg/pixelfx/testdata/ref/<category>/<name>`, the effect's ID, and the core has references of its own: the rig drawing a set of poses (every weapon, both hands, turns, the air) in `testdata/ref/rig`, and every shape of the painter (placed plainly, mirrored and turned) and every particle, debris and light of the simulation in `testdata/ref/core`. `pkg/pixelfx/testdata` is a module of its own, so the published `github.com/nsgo-dev/nsgo-game` module leaves the references out: in a downloaded copy the parity tests skip, while in a checkout a missing reference fails. A frame matches when at most 0.5% of its pixels differ from the reference by more than 2 in any channel; the tolerance is `pixelfxtest.MaxChannelDelta` and `pixelfxtest.MaxDifferingShare`, documented in one place, and only loosened with a written reason. On amd64 the ported effects match to the bit but for the odd pixel, and on arm64 within a step of a channel but for the odd pixel the fused instructions move across an edge. Set `PIXELFXTEST_OUT` to a directory to have frames that differ written there.
 
 ## Porting a category
 

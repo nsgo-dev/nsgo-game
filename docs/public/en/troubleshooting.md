@@ -11,11 +11,11 @@ Use this page when setup, build or first-run output stops before the game starts
 
 ### `verifying go.mod: ... sum.golang.org/lookup/...: 404 Not Found`
 
-The module proxy cannot find the requested game-layer version or the network is serving a stale module path. Check the module path and version in `go.mod`, run `go mod tidy`, then retry with network access. A project created with `go run github.com/nsgo-dev/game/cmd/game@latest new` records a published version. A checkout build may need `-version` to select one.
+The module proxy cannot find the requested game-layer version or the network is serving a stale module path. Check the module path and version in `go.mod`, run `go mod tidy`, then retry with network access. A project created with `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new` records a published version. A checkout build may need `-version` to select one.
 
 ### `go: no such tool "game"`
 
-The project came from `nsgo init -template`, which installs the NSGo tool but not the game tool. Add the game tool with `go get -tool github.com/nsgo-dev/game/cmd/game@latest`, or run the repository's `game new` command and use `go tool game` from that module.
+The project came from `nsgo init -template`, which installs the NSGo tool but not the game tool. Add the game tool with `go get -tool github.com/nsgo-dev/nsgo-game/cmd/game@latest`, or run the repository's `game new` command and use `go tool game` from that module.
 
 ### `game project: project: nsgo.yaml disagrees with game.yaml: id is "dev.example.test", game.yaml has "dev.example.updated"`
 

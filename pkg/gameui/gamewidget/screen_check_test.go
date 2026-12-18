@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 func singleLabelScreen(t *testing.T, id, textKey string, width float32) *gamewidget.ScreenDoc {

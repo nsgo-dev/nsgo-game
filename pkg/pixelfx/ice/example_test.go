@@ -3,8 +3,8 @@ package ice_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/ice"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/ice"
 )
 
 // Importing the package registers its effects; render a frost nova's frames for a sprite sheet.

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 const furVersion1Scene = "version: 1\nname: Old\nlayers:\n  - name: level\n    objects:\n      - id: post\n"

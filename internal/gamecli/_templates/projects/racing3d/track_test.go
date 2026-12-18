@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/vehicle3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 )
 
 // TestTrackFileIsCanonical checks data/track.yaml is in the form EncodeTrack writes, so a load and save changes nothing, and that data/car.yaml is in the form vehicle3d.EncodeConfig writes.

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 // fixture is an account service and a leaderboard service that trusts its tokens through the published key set, as two separate deployments would.

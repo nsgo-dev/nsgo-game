@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
 )
 
 // Run runs the contract's tests as subtests of t, each on a new empty store from open.

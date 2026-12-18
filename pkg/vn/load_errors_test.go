@@ -3,8 +3,8 @@ package vn_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/vn"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/vn"
 )
 
 func TestParseCastLoadErrors(t *testing.T) {

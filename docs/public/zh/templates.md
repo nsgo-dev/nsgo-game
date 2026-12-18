@@ -17,43 +17,43 @@ order: 13
 
 | 模板 | 内容 | `nsgo init -template` 模块 |
 | --- | --- | --- |
-| `starter` | 一个点击得分的 2D 游戏：固定步长循环上的动画精灵、包含英文和简体中文字符串表的原生 HUD，以及无头测试，是最小的起步项目。默认模板。 | `github.com/nsgo-dev/game/template` |
-| `action3d` | 第三人称 3D 动作冒险：环绕相机、由状态机混合的奔跑、跳跃和攻击动画、近战敌人，以及打开通往目标的大门的钥匙（[说明](template-action3d.md)）。 | `github.com/nsgo-dev/game/template/action3d` |
-| `cards2d` | [Suit Ladders](template-cards2d.md)，一款支持拖放卡牌的单人纸牌游戏。牌组和牌桌写在 YAML 中，牌局有编号，遇到新版存档或写入失败时会显示本地化提示。 | `github.com/nsgo-dev/game/template/cards2d` |
-| `coop2d` | 1 到 4 人的联网 2D 协作房间：房间码和邀请链接、WebSocket 服务器上的权威固定 tick、玩家在场地里移动且每人有自己的视图、共同目标、宽限期内刷新后重新加入、队友站到附近救起倒地玩家和单人重生，调优写在 YAML 里，带专用服务器模式和基于真实连接的无头测试（[说明](template-coop2d.md)）。 | `github.com/nsgo-dev/game/template/coop2d` |
-| `farm2d` | [蓟花农场](template-farm2d.md)，农场与生活模拟：28 天一季的昼夜时钟和强制结束的一天、浇水一天才长一阶段且过季枯萎的三种作物、锄头、水壶和镰刀、夜间结算并显示当天收入的出货箱、按营业时间开门的商店、按日程行动并有礼物偏好的村民、工作台的两个配方和每天早上的存档，日历、作物、物品、配方和日程都写在 YAML 里。 | `github.com/nsgo-dev/game/template/farm2d` |
-| `fighting2d` | 一对一的 2D 格斗游戏：两名原创角色，有搓招触发的必杀技、连段、上下段防御、回合和计时，可对战电脑或第二名玩家，用键盘、手柄或触屏操作。详见[格斗游戏模板](template-fighting2d.md)。 | `github.com/nsgo-dev/game/template/fighting2d` |
-| `fps3d` | 一个 3D 第一人称射击竞技场：即时命中和弹体两种武器，用 `ai` 和 `physics3d` 实现会巡逻、搜寻和射击的敌人，生命和弹药拾取物，以及三波要清除的敌人，可用键盘鼠标、游戏手柄或触屏游玩。详见 [fps3d 模板](template-fps3d.md)。 | `github.com/nsgo-dev/game/template/fps3d` |
-| `idle` | 一个放置游戏：生产器、升级、大数、回来时结算离线进度和转生，有胜有负。模板包含中英文 HUD 和提示卡片字符串表；详见[放置游戏模板](template-idle.md)。 | `github.com/nsgo-dev/game/template/idle` |
-| `league2d` | [积分联赛](template-league2d.md)，带在线排行榜的竖屏街机冲分游戏：60 秒一局、连击让节奏加快、本机最高分、总榜和周榜的前十名以及玩家自己的名次、首次游玩自动创建游客账号、离线游玩并在下次连上时提交最高分，以及运行账号服务和自托管排行榜的 `-serve` 模式，带针对真实服务器的无头测试。 | `github.com/nsgo-dev/game/template/league2d` |
-| `match3` | Gem Garden，一个三消解谜游戏：关卡地图上两个关卡包共二十关，有分数、收集颜色和清除果冻目标，直线与炸弹宝石及其组合，木箱和冰块，每关三颗星，随时间恢复的五条生命，以及用游戏中赚到的金币购买的道具和步数用完时的续关。可用触屏、鼠标、键盘和手柄游玩（[说明](template-match3.md)）。 | `github.com/nsgo-dev/game/template/match3` |
-| `merge2d` | [Market Garden](template-merge2d.md)，一个 7×9 竖屏棋盘上的合并游戏：三条八级合成链，两个消耗体力并会重新充能的生成器，同时显示三个订单、支付金币和经验的订单栏，暂存区，逐级开放更多棋盘的等级，可撤销的出售，以及关闭期间也每两分钟恢复一点的体力，全部数据来自带版本号的 YAML。可用触屏、鼠标、键盘和手柄游玩。 | `github.com/nsgo-dev/game/template/merge2d` |
-| `metroidvania2d` | 一个银河恶魔城游戏（[说明](template-metroidvania2d.md)）：两个区域共十二个房间，需要折返探索；`data/abilities.yaml` 中的二段跳和冲刺可以打开封印门和裂墙；存档点把所在房间、能力、物品和地图状态存进同一个存档；HUD 小地图和暂停时的世界地图显示每个区域已探索的房间。可用键盘、手柄或触屏操作。 | `github.com/nsgo-dev/game/template/metroidvania2d` |
-| `tap2d` | 面向手机、网页门户和小游戏的一触式无尽游戏：确定性的 YAML 难度曲线、每次点击的触觉反馈、一帧即时重试、带可选 `liveops.Ads` 激励续关与频控插屏钩子的游戏结束界面、保存的最高分、CI 网页体积与启动预算和竖屏画布。[tap2d 模板](template-tap2d.md)提供本地化的游戏结束与存档失败提示。 | `github.com/nsgo-dev/game/template/tap2d` |
-| `physics2d` | [Topple Yard](template-physics2d.md)，一个 2D 物理解谜游戏：拉动弹弓击倒木头、石头和玻璃搭成的结构，扯断绳索和铰链并清除所有目标，带点状弹道预览、YAML 定义的两组共十二关、按发射次数评星和进度存档，可用触屏、鼠标、键盘或手柄操作。 | `github.com/nsgo-dev/game/template/physics2d` |
-| `platformer2d` | 一个横版平台跳跃游戏（[说明](template-platformer2d.md)）：带土狼时间和跳跃缓冲的控制器、三个各有相机边界的房间、尖刺、深坑、可收集的火花、一个检查点和一个终点，可用键盘、手柄或触屏操作。 | `github.com/nsgo-dev/game/template/platformer2d` |
-| `puzzle2d` | Spark Slide，一个 2D 网格解谜游戏：让火花在棋盘上滑行、点亮每一盏灯，关卡用 YAML 定义，支持撤销和重做、步数上限、每关星级，以及保存进度的选关界面。可用键盘、手柄、触屏和鼠标游玩，并提供本地化的[存档提示](template-puzzle2d.md#保存进度)。 | `github.com/nsgo-dev/game/template/puzzle2d` |
-| `racing3d` | 一个 3D 赛车游戏：在封闭赛道上与沿赛车线行驶的对手比赛两圈，包含射线车辆、检查点、倒计时、最佳圈幽灵车和结算画面，可用键盘、手柄或触屏操作。[3D 赛车模板](template-racing3d.md) | `github.com/nsgo-dev/game/template/racing3d` |
-| `rhythm` | Pulse Lanes，一个四轨道节奏游戏：谱面用 YAML 写在节拍图上，音乐时钟让音符与音乐保持同步，有 Perfect、Great、Good 和 Miss 判定、连击、分数、评级，以及决定通关或失败的能量条，音频和画面延迟校准按设备保存，最佳成绩保存失败时会显示本地化提示。键盘、手柄、触屏和鼠标都能玩（[指南](template-rhythm.md)）。 | `github.com/nsgo-dev/game/template/rhythm` |
-| `roguelike2d` | 一个回合制 roguelike（[指南](template-roguelike2d.md)）：五层由本局种子生成的 BSP 房间与洞穴、撞击即攻击的战斗、带保底的加权掉落、带装备与限时药剂的属性、按回合冷却的饮药与横扫两个技能、永久死亡和本局总结，可用键盘、手柄或触屏游玩。启动时会提示各槽位的[存档恢复](template-roguelike2d.md#恢复存档)结果。 | `github.com/nsgo-dev/game/template/roguelike2d` |
-| `rpg2d` | 一个俯视角 RPG：可以行走的小镇和草地、带分支对话的人物、带装备的物品栏、一个任务、回合制战斗和三个存档槽。[指南](template-rpg2d.md)。 | `github.com/nsgo-dev/game/template/rpg2d` |
-| `rts2d` | 一场 2D 即时战略遭遇战：采集水晶、建造兵营、训练三种单位并摧毁电脑对手的总部，带战争迷雾、框选、编队以及键盘、手柄和触屏操作（[指南](template-rts2d.md)）。 | `github.com/nsgo-dev/game/template/rts2d` |
-| `shell2d` | [彗星捕手](template-shell2d.md)：一个把游戏作为其中一页的普通 NSGo 应用：主页、设置、统计和制作人员页面由 NSGo 的 `ui` 控件组成，放在 `base.Nav` 栈上；躲避与收集的街机小游戏是其中一个路由，被其他页面覆盖时暂停循环和混音器，未完成的一局保留给“继续”，并读取设置页写入的设置。可用触屏、鼠标、键盘和手柄游玩。 | `github.com/nsgo-dev/game/template/shell2d` |
-| `shmup2d` | 一个纵向卷轴射击游戏：YAML 写的敌机波次和关卡、弹幕、强化道具、炸弹、三个阶段的 Boss、残机和分数，可用键盘、鼠标、手柄或触屏操作（[指南](template-shmup2d.md)）。 | `github.com/nsgo-dev/game/template/shmup2d` |
-| `survivors2d` | 一个割草生存游戏：十分钟的一关、不断壮大的敌群、自动攻击的武器、经验宝石、可进化的升级三选一、精英宝箱和最终 Boss，可用键盘、手柄或触屏摇杆操作（[指南](template-survivors2d.md)）。 | `github.com/nsgo-dev/game/template/survivors2d` |
-| `towerdefense2d` | 一个 2D 塔防游戏：在敌人沿着行进的道路旁建造可升级的防御塔，波次写在 YAML 里，有金钱和生命，可用键盘、手柄或触摸操作；[塔防模板](template-towerdefense2d.md)介绍了它。 | `github.com/nsgo-dev/game/template/towerdefense2d` |
-| `versus2d` | 带回滚网络同步的在线一对一 2D 对决：带快照和校验和的确定性整数模拟、经由同一程序以 `-serve` 提供的中继使用房间码和邀请链接、准备确认、再战、对手断线时判负、网络同步面板，以及单设备本地双人对战，可用键盘、手柄或触屏操作（[指南](template-versus2d.md)）。 | `github.com/nsgo-dev/game/template/versus2d` |
-| `visualnovel` | 一部分支短篇视觉小说：两个角色、代码绘制的背景、改变结局的选项、对话记录、自动与快进模式、存档槽和两种语言（[指南](template-visualnovel.md)）。 | `github.com/nsgo-dev/game/template/visualnovel` |
+| `starter` | 一个点击得分的 2D 游戏：固定步长循环上的动画精灵、包含英文和简体中文字符串表的原生 HUD，以及无头测试，是最小的起步项目。默认模板。 | `github.com/nsgo-dev/nsgo-game/template` |
+| `action3d` | 第三人称 3D 动作冒险：环绕相机、由状态机混合的奔跑、跳跃和攻击动画、近战敌人，以及打开通往目标的大门的钥匙（[说明](template-action3d.md)）。 | `github.com/nsgo-dev/nsgo-game/template/action3d` |
+| `cards2d` | [Suit Ladders](template-cards2d.md)，一款支持拖放卡牌的单人纸牌游戏。牌组和牌桌写在 YAML 中，牌局有编号，遇到新版存档或写入失败时会显示本地化提示。 | `github.com/nsgo-dev/nsgo-game/template/cards2d` |
+| `coop2d` | 1 到 4 人的联网 2D 协作房间：房间码和邀请链接、WebSocket 服务器上的权威固定 tick、玩家在场地里移动且每人有自己的视图、共同目标、宽限期内刷新后重新加入、队友站到附近救起倒地玩家和单人重生，调优写在 YAML 里，带专用服务器模式和基于真实连接的无头测试（[说明](template-coop2d.md)）。 | `github.com/nsgo-dev/nsgo-game/template/coop2d` |
+| `farm2d` | [蓟花农场](template-farm2d.md)，农场与生活模拟：28 天一季的昼夜时钟和强制结束的一天、浇水一天才长一阶段且过季枯萎的三种作物、锄头、水壶和镰刀、夜间结算并显示当天收入的出货箱、按营业时间开门的商店、按日程行动并有礼物偏好的村民、工作台的两个配方和每天早上的存档，日历、作物、物品、配方和日程都写在 YAML 里。 | `github.com/nsgo-dev/nsgo-game/template/farm2d` |
+| `fighting2d` | 一对一的 2D 格斗游戏：两名原创角色，有搓招触发的必杀技、连段、上下段防御、回合和计时，可对战电脑或第二名玩家，用键盘、手柄或触屏操作。详见[格斗游戏模板](template-fighting2d.md)。 | `github.com/nsgo-dev/nsgo-game/template/fighting2d` |
+| `fps3d` | 一个 3D 第一人称射击竞技场：即时命中和弹体两种武器，用 `ai` 和 `physics3d` 实现会巡逻、搜寻和射击的敌人，生命和弹药拾取物，以及三波要清除的敌人，可用键盘鼠标、游戏手柄或触屏游玩。详见 [fps3d 模板](template-fps3d.md)。 | `github.com/nsgo-dev/nsgo-game/template/fps3d` |
+| `idle` | 一个放置游戏：生产器、升级、大数、回来时结算离线进度和转生，有胜有负。模板包含中英文 HUD 和提示卡片字符串表；详见[放置游戏模板](template-idle.md)。 | `github.com/nsgo-dev/nsgo-game/template/idle` |
+| `league2d` | [积分联赛](template-league2d.md)，带在线排行榜的竖屏街机冲分游戏：60 秒一局、连击让节奏加快、本机最高分、总榜和周榜的前十名以及玩家自己的名次、首次游玩自动创建游客账号、离线游玩并在下次连上时提交最高分，以及运行账号服务和自托管排行榜的 `-serve` 模式，带针对真实服务器的无头测试。 | `github.com/nsgo-dev/nsgo-game/template/league2d` |
+| `match3` | Gem Garden，一个三消解谜游戏：关卡地图上两个关卡包共二十关，有分数、收集颜色和清除果冻目标，直线与炸弹宝石及其组合，木箱和冰块，每关三颗星，随时间恢复的五条生命，以及用游戏中赚到的金币购买的道具和步数用完时的续关。可用触屏、鼠标、键盘和手柄游玩（[说明](template-match3.md)）。 | `github.com/nsgo-dev/nsgo-game/template/match3` |
+| `merge2d` | [Market Garden](template-merge2d.md)，一个 7×9 竖屏棋盘上的合并游戏：三条八级合成链，两个消耗体力并会重新充能的生成器，同时显示三个订单、支付金币和经验的订单栏，暂存区，逐级开放更多棋盘的等级，可撤销的出售，以及关闭期间也每两分钟恢复一点的体力，全部数据来自带版本号的 YAML。可用触屏、鼠标、键盘和手柄游玩。 | `github.com/nsgo-dev/nsgo-game/template/merge2d` |
+| `metroidvania2d` | 一个银河恶魔城游戏（[说明](template-metroidvania2d.md)）：两个区域共十二个房间，需要折返探索；`data/abilities.yaml` 中的二段跳和冲刺可以打开封印门和裂墙；存档点把所在房间、能力、物品和地图状态存进同一个存档；HUD 小地图和暂停时的世界地图显示每个区域已探索的房间。可用键盘、手柄或触屏操作。 | `github.com/nsgo-dev/nsgo-game/template/metroidvania2d` |
+| `tap2d` | 面向手机、网页门户和小游戏的一触式无尽游戏：确定性的 YAML 难度曲线、每次点击的触觉反馈、一帧即时重试、带可选 `liveops.Ads` 激励续关与频控插屏钩子的游戏结束界面、保存的最高分、CI 网页体积与启动预算和竖屏画布。[tap2d 模板](template-tap2d.md)提供本地化的游戏结束与存档失败提示。 | `github.com/nsgo-dev/nsgo-game/template/tap2d` |
+| `physics2d` | [Topple Yard](template-physics2d.md)，一个 2D 物理解谜游戏：拉动弹弓击倒木头、石头和玻璃搭成的结构，扯断绳索和铰链并清除所有目标，带点状弹道预览、YAML 定义的两组共十二关、按发射次数评星和进度存档，可用触屏、鼠标、键盘或手柄操作。 | `github.com/nsgo-dev/nsgo-game/template/physics2d` |
+| `platformer2d` | 一个横版平台跳跃游戏（[说明](template-platformer2d.md)）：带土狼时间和跳跃缓冲的控制器、三个各有相机边界的房间、尖刺、深坑、可收集的火花、一个检查点和一个终点，可用键盘、手柄或触屏操作。 | `github.com/nsgo-dev/nsgo-game/template/platformer2d` |
+| `puzzle2d` | Spark Slide，一个 2D 网格解谜游戏：让火花在棋盘上滑行、点亮每一盏灯，关卡用 YAML 定义，支持撤销和重做、步数上限、每关星级，以及保存进度的选关界面。可用键盘、手柄、触屏和鼠标游玩，并提供本地化的[存档提示](template-puzzle2d.md#保存进度)。 | `github.com/nsgo-dev/nsgo-game/template/puzzle2d` |
+| `racing3d` | 一个 3D 赛车游戏：在封闭赛道上与沿赛车线行驶的对手比赛两圈，包含射线车辆、检查点、倒计时、最佳圈幽灵车和结算画面，可用键盘、手柄或触屏操作。[3D 赛车模板](template-racing3d.md) | `github.com/nsgo-dev/nsgo-game/template/racing3d` |
+| `rhythm` | Pulse Lanes，一个四轨道节奏游戏：谱面用 YAML 写在节拍图上，音乐时钟让音符与音乐保持同步，有 Perfect、Great、Good 和 Miss 判定、连击、分数、评级，以及决定通关或失败的能量条，音频和画面延迟校准按设备保存，最佳成绩保存失败时会显示本地化提示。键盘、手柄、触屏和鼠标都能玩（[指南](template-rhythm.md)）。 | `github.com/nsgo-dev/nsgo-game/template/rhythm` |
+| `roguelike2d` | 一个回合制 roguelike（[指南](template-roguelike2d.md)）：五层由本局种子生成的 BSP 房间与洞穴、撞击即攻击的战斗、带保底的加权掉落、带装备与限时药剂的属性、按回合冷却的饮药与横扫两个技能、永久死亡和本局总结，可用键盘、手柄或触屏游玩。启动时会提示各槽位的[存档恢复](template-roguelike2d.md#恢复存档)结果。 | `github.com/nsgo-dev/nsgo-game/template/roguelike2d` |
+| `rpg2d` | 一个俯视角 RPG：可以行走的小镇和草地、带分支对话的人物、带装备的物品栏、一个任务、回合制战斗和三个存档槽。[指南](template-rpg2d.md)。 | `github.com/nsgo-dev/nsgo-game/template/rpg2d` |
+| `rts2d` | 一场 2D 即时战略遭遇战：采集水晶、建造兵营、训练三种单位并摧毁电脑对手的总部，带战争迷雾、框选、编队以及键盘、手柄和触屏操作（[指南](template-rts2d.md)）。 | `github.com/nsgo-dev/nsgo-game/template/rts2d` |
+| `shell2d` | [彗星捕手](template-shell2d.md)：一个把游戏作为其中一页的普通 NSGo 应用：主页、设置、统计和制作人员页面由 NSGo 的 `ui` 控件组成，放在 `base.Nav` 栈上；躲避与收集的街机小游戏是其中一个路由，被其他页面覆盖时暂停循环和混音器，未完成的一局保留给“继续”，并读取设置页写入的设置。可用触屏、鼠标、键盘和手柄游玩。 | `github.com/nsgo-dev/nsgo-game/template/shell2d` |
+| `shmup2d` | 一个纵向卷轴射击游戏：YAML 写的敌机波次和关卡、弹幕、强化道具、炸弹、三个阶段的 Boss、残机和分数，可用键盘、鼠标、手柄或触屏操作（[指南](template-shmup2d.md)）。 | `github.com/nsgo-dev/nsgo-game/template/shmup2d` |
+| `survivors2d` | 一个割草生存游戏：十分钟的一关、不断壮大的敌群、自动攻击的武器、经验宝石、可进化的升级三选一、精英宝箱和最终 Boss，可用键盘、手柄或触屏摇杆操作（[指南](template-survivors2d.md)）。 | `github.com/nsgo-dev/nsgo-game/template/survivors2d` |
+| `towerdefense2d` | 一个 2D 塔防游戏：在敌人沿着行进的道路旁建造可升级的防御塔，波次写在 YAML 里，有金钱和生命，可用键盘、手柄或触摸操作；[塔防模板](template-towerdefense2d.md)介绍了它。 | `github.com/nsgo-dev/nsgo-game/template/towerdefense2d` |
+| `versus2d` | 带回滚网络同步的在线一对一 2D 对决：带快照和校验和的确定性整数模拟、经由同一程序以 `-serve` 提供的中继使用房间码和邀请链接、准备确认、再战、对手断线时判负、网络同步面板，以及单设备本地双人对战，可用键盘、手柄或触屏操作（[指南](template-versus2d.md)）。 | `github.com/nsgo-dev/nsgo-game/template/versus2d` |
+| `visualnovel` | 一部分支短篇视觉小说：两个角色、代码绘制的背景、改变结局的选项、对话记录、自动与快进模式、存档槽和两种语言（[指南](template-visualnovel.md)）。 | `github.com/nsgo-dev/nsgo-game/template/visualnovel` |
 
-`go run github.com/nsgo-dev/game/cmd/game@latest new -list` 由命令自身打印同样的列表，默认模板排在最前。
+`go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` 由命令自身打印同样的列表，默认模板排在最前。
 
 每个模板都在 `nsgo.yaml` 中设置了与首帧一致的 `launch_screen.background` 及暗色值，避免 iOS 和 Android 12+ 启动时闪过明亮或平台默认画面。每个模板都有测试在启动背景与首帧颜色不一致时失败。游戏有标志时可再添加透明的 `image`。
 
 ## 用模板创建项目
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -list
-go run github.com/nsgo-dev/game/cmd/game@latest new -template starter mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template starter mygame
 ```
 
 在创建好的项目内，使用 `go tool game <command>` 运行各个子命令（见[命令行](cli.md#安装)）。
@@ -64,31 +64,31 @@ go run github.com/nsgo-dev/game/cmd/game@latest new -template starter mygame
 
 `game new -from <directory> <dir>` 从另一个游戏项目的副本而不是模板开始新项目：可以是本仓库检出中的示例，例如 `examples/caverun`，也可以是你自己的游戏或模板包。来源目录必须包含 `go.mod`、`nsgo.yaml` 和 `game.yaml`；`-from` 与 `-template` 不能同时使用。生成的 `origin.digest` 使用与 `game library digest` 相同的文件列表算法，记录复制并渲染后的文件的 SHA-256 摘要。
 
-副本会换成新项目的模块、名称和 id：`go.mod` 写入 `-module`（或由名称推出）的模块，对来源模块中各个包的导入都改成新模块，`go.mod` 去掉指向本地目录的 `replace` 指令（例如示例中的 `replace github.com/nsgo-dev/game => ../..`），`game.yaml` 和 `nsgo.yaml` 的 `name` 与 `id` 按模板的方式设置。以 `.tmpl` 结尾的文件按模板文件的方式渲染。
+副本会换成新项目的模块、名称和 id：`go.mod` 写入 `-module`（或由名称推出）的模块，对来源模块中各个包的导入都改成新模块，`go.mod` 去掉指向本地目录的 `replace` 指令（例如示例中的 `replace github.com/nsgo-dev/nsgo-game => ../..`），`game.yaml` 和 `nsgo.yaml` 的 `name` 与 `id` 按模板的方式设置。以 `.tmpl` 结尾的文件按模板文件的方式渲染。
 
 属于来源机器的文件不会复制：`.git`、`.nsgo`、`.DS_Store`、`.env*`、`go.work` 和 `go.work.sum`、`node_modules`、根目录下的 `dist`、`*.tmp` 和 `*.local`，以及签名材料和密钥（`*.pem`、`*.key`、`*.p8`、`*.p12`、`*.pfx`、`*.jks`、`*.keystore`、`*.mobileprovision`、`keystore.properties`、`id_rsa*` 和 `id_ed25519*`）。来源中的符号链接或其他特殊文件会在写入任何文件之前中止复制。
 
-新的 `game.yaml` 在 `origin` 中记录来源（见[项目文件](project.md)）：带有 `pack.yaml` 的目录 `kind` 为 `pack`，`github.com/nsgo-dev/game/examples` 下的模块为 `example`，其他为 `directory`；`source` 是来源的模块路径。用模板创建的项目记录 `kind: template`，以及模板的模块和名称。
+新的 `game.yaml` 在 `origin` 中记录来源（见[项目文件](project.md)）：带有 `pack.yaml` 的目录 `kind` 为 `pack`，`github.com/nsgo-dev/nsgo-game/examples` 下的模块为 `example`，其他为 `directory`；`source` 是来源的模块路径。用模板创建的项目记录 `kind: template`，以及模板的模块和名称。
 
 NSGo 自带的命令不需要 `game` 工具，也能从模板的模块写出项目，这需要支持 [Go 模块模板](https://nsgo.dev/zh/docs/getting-started/#来自-go-模块的模板)的 NSGo 命令，例如安装好的 v0.4.0 或更新版本的 `nsgo`（[命令行](cli.md#安装)）：
 
 
 ```sh
-nsgo init -template github.com/nsgo-dev/game/template -module example.com/mygame mygame
+nsgo init -template github.com/nsgo-dev/nsgo-game/template -module example.com/mygame mygame
 ```
 
 每个模板使用上表列出的模块，加上 `@<version>` 可以固定版本。这样写出的 `game.yaml` 和 `nsgo.yaml` 保留模板自己的游戏名称和标识符，需要你自己修改；而 `game new` 会按目录名或 `-name` 设置它们。
 
 ## 模板的目录结构
 
-每个模板都是本仓库中一个独立的 Go 模块，因为 `nsgo init -template` 写出的是所给模块根目录下的 `template` 目录。`starter` 就是 `template/` 模块本身；其他每个模板都是 `template/<name>/` 中的模块 `github.com/nsgo-dev/game/template/<name>`：
+每个模板都是本仓库中一个独立的 Go 模块，因为 `nsgo init -template` 写出的是所给模块根目录下的 `template` 目录。`starter` 就是 `template/` 模块本身；其他每个模板都是 `template/<name>/` 中的模块 `github.com/nsgo-dev/nsgo-game/template/<name>`：
 
 ```text
 template/
-├─ go.mod                     module github.com/nsgo-dev/game/template
+├─ go.mod                     module github.com/nsgo-dev/nsgo-game/template
 ├─ template/                  starter
 └─ <name>/
-   ├─ go.mod                  module github.com/nsgo-dev/game/template/<name>
+   ├─ go.mod                  module github.com/nsgo-dev/nsgo-game/template/<name>
    └─ template/               <name> 模板
       ├─ go.mod.tmpl
       ├─ go.sum
@@ -116,7 +116,7 @@ internal/gamecli/
 
 新增一个模板用一个单独的 pull request：
 
-1. 创建模块：`template/<name>/go.mod` 声明 `module github.com/nsgo-dev/game/template/<name>`，`go` 行与 `template/go.mod` 相同，项目放在 `template/<name>/template/`。名称只能用小写字母、数字和 `-`，以字母开头，且不能是 `template`。
+1. 创建模块：`template/<name>/go.mod` 声明 `module github.com/nsgo-dev/nsgo-game/template/<name>`，`go` 行与 `template/go.mod` 相同，项目放在 `template/<name>/template/`。名称只能用小写字母、数字和 `-`，以字母开头，且不能是 `template`。
 2. 把 `./template/<name>` 加入 `go.work` 的 `use` 列表。
 3. 在 `internal/gamecli` 中把项目复制进 `game` 命令包：`cp -R ../../template/<name>/template _templates/projects/<name>`。
 4. 编写模板的 [`template.yaml`](#模板清单)，其中 `id: <name>`，`summary.en` 用一行英文说明这是什么游戏；再在 `internal/gamecli/templates.go` 的 `projectTemplates` 中加一条：`newProjectTemplate("<name>", templateModuleRoot+"/<name>")`。
@@ -124,9 +124,9 @@ internal/gamecli/
 
 `template/<name>/template/` 中的项目遵循以下规则，测试会尽可能检查它们：
 
-- `go.mod.tmpl` 以 `module {{.Module}}` 开头，依赖一个已发布的、包含模板所用全部包的 `github.com/nsgo-dev/game` 版本，并带有 `tool github.com/nsgo-dev/nsgo/cmd/nsgo`。它是唯一含模板动作的文件：`game new` 和 `nsgo init` 也会渲染 `nsgo.yaml`、`main.go` 和其他 `.tmpl` 文件，但 CI 只渲染 `go.mod.tmpl`，模板还必须在工作区中原样构建，所以这些文件渲染后必须与原文相同，`main.go` 中也不能出现 `{{`（例如 `[]T{{...}}` 这样的复合字面量），这类代码放到其他 Go 文件中。其余文件按原样复制，内容不限。名为 `go.mod` 的文件会让该目录成为独立模块，`go:embed` 和工作区都无法包含它。
+- `go.mod.tmpl` 以 `module {{.Module}}` 开头，依赖一个已发布的、包含模板所用全部包的 `github.com/nsgo-dev/nsgo-game` 版本，并带有 `tool github.com/nsgo-dev/nsgo/cmd/nsgo`。它是唯一含模板动作的文件：`game new` 和 `nsgo init` 也会渲染 `nsgo.yaml`、`main.go` 和其他 `.tmpl` 文件，但 CI 只渲染 `go.mod.tmpl`，模板还必须在工作区中原样构建，所以这些文件渲染后必须与原文相同，`main.go` 中也不能出现 `{{`（例如 `[]T{{...}}` 这样的复合字面量），这类代码放到其他 Go 文件中。其余文件按原样复制，内容不限。名为 `go.mod` 的文件会让该目录成为独立模块，`go:embed` 和工作区都无法包含它。
 - `go.sum` 记录所固定模块的校验和。生成方法：在仓库外复制一份模板，把其中的 `go.mod.tmpl` 变成 `go.mod`，然后在那里运行 `GOWORK=off go mod tidy`。
-- `game.yaml` 是规范格式（`go run github.com/nsgo-dev/game/cmd/game project check` 会检查），并声明全部六个主要平台的导出预设（`macos_arm64`、`windows_x64`、`linux_x64` 与 `linux_arm64`、面向真机的 `ios`——`ios_simulator` 留在 `dev` 中使用——`android_arm64` 和 `web`）。`nsgo.yaml` 与它一致，且 `build.targets` 仅保留所有操作系统都能构建的跨宿主目标（`windows_x64`、`linux_x64`、`linux_arm64`、`android_arm64`、`web`），使普通 `go tool nsgo build` 在 Linux 和 Windows 上也能直接成功，而 `go tool game release` 构建当前宿主支持的所有预设；`game new` 会替换两者的 `name` 和 `id`。
+- `game.yaml` 是规范格式（`go run github.com/nsgo-dev/nsgo-game/cmd/game project check` 会检查），并声明全部六个主要平台的导出预设（`macos_arm64`、`windows_x64`、`linux_x64` 与 `linux_arm64`、面向真机的 `ios`——`ios_simulator` 留在 `dev` 中使用——`android_arm64` 和 `web`）。`nsgo.yaml` 与它一致，且 `build.targets` 仅保留所有操作系统都能构建的跨宿主目标（`windows_x64`、`linux_x64`、`linux_arm64`、`android_arm64`、`web`），使普通 `go tool nsgo build` 在 Linux 和 Windows 上也能直接成功，而 `go tool game release` 构建当前宿主支持的所有预设；`game new` 会替换两者的 `name` 和 `id`。
 - 包含 `main.go`、`README.md`、`.gitattributes`、`.gitignore`、`.github/workflows/ci.yml` 和测试，并且在仓库根目录运行 `go run ./cmd/game index template` 无事可做。`.gitattributes` 设置 `* text=auto eol=lf` 使文本文件在不同操作系统下都保持 LF（即使 Windows 版 Git 默认开启 `core.autocrlf=true`），随后将二进制媒体扩展名标记为 `binary`，附带一段注释掉的大型媒体与可锁定源美术 Git LFS 规则，把 `*.scene.yaml` / `*.scene.yml` 指向 `merge=nsgo-scene`，并把场景、预制体和数据表文件路由到 `nsgo-scene` diff 驱动；`.gitignore` 忽略 `.nsgo/`、`.game/` 和 `dist/`；`.github/workflows/ci.yml` 在 Linux、macOS 和 Windows 上运行 `go tool nsgo test ./...`，检查 `game project check`、`game check`、`game index -check`、`game assets -check`（当 `game.yaml` 声明了 `assets` 节时）和 `game replay ./...`（当存在 `*.replay.yaml` 录制文件时），并在 `v*` 标签上用 `game release` 发布 `dist/`（`game new -ci=none` 可省略该工作流）。
 - 模板作者编写的每个文件都是文本，与本仓库中的任何项目一样。
 

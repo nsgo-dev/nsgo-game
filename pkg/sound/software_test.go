@@ -1,7 +1,7 @@
 package sound_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"testing"
 )
 

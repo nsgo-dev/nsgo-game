@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Thorns is a wave of hooked thorns that punch up one after another from a glowing floor seam, hold, and sink back down. It is registered as "nature/thorns".

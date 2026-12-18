@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   summary: Server-owned wallet, inventory, catalog exchanges, store purchase verification and append-only ledger over HTTP.
   description: >-
-    HTTP API served by github.com/nsgo-dev/game/pkg/online/economy.
+    HTTP API served by github.com/nsgo-dev/nsgo-game/pkg/online/economy.
     Authentication is separated strictly by token audience: player routes require
     a bearer token issued by the account service for Config.TokenAudience
     ("economy" by default) and may only read the player's own wallet and history,

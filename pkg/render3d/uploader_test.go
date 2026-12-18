@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -1470,7 +1470,7 @@ func TestUploaderNilDeviceAndDeviceLoss(t *testing.T) {
 }
 
 // uploaderWorkerCreator starts the line that closes the stack of each goroutine NewUploader starts, all of them decode workers, in a runtime.Stack dump. It names the creator rather than workerLoop, as a worker that has not run yet shows only the wrapper of its go statement.
-const uploaderWorkerCreator = "created by github.com/nsgo-dev/game/pkg/render3d.NewUploader "
+const uploaderWorkerCreator = "created by github.com/nsgo-dev/nsgo-game/pkg/render3d.NewUploader "
 
 // uploaderWorkers counts the live goroutines running an Uploader's decode worker. Unlike runtime.NumGoroutine, it ignores the goroutines of the runtime, the test framework, the GPU renderer and earlier tests, which come and go on their own schedule.
 func uploaderWorkers() int {

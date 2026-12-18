@@ -8,7 +8,7 @@ order: 105
 `game/pathfind3d` provides deterministic 3D navigation on [math3d](math3d.md): multi-level navigation meshes over ramps, bridges and stacked floors with off-mesh links, polygon areas and filters, reusable zero-allocation queries and incremental searches, `NavAgent` path corridors with agent groups, and tiled meshes with dynamic obstacles that stream in and out with [world3d](world3d.md)'s chunks. It shares `NavArea`, `NavFlags` and `NavFilter` with [pathfind](pathfind.md), its 2D counterpart, and [navbake3d](navbake3d.md) bakes its meshes from level geometry.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/pathfind3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 ```
 
 ## Multi-level 3D NavMesh

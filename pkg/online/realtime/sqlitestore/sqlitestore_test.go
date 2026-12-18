@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	"github.com/nsgo-dev/game/pkg/online/realtime/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/realtime/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/storetest"
 )
 
 func TestSQLiteMemoryContract(t *testing.T) {

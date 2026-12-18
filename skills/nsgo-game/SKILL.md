@@ -1,21 +1,21 @@
 ---
 name: nsgo-game
-description: Build, run, test, inspect and drive 2D and 3D games on NSGo with github.com/nsgo-dev/game. Use when scaffolding a game with `go run github.com/nsgo-dev/game/cmd/game@latest new` or running `go tool game`, writing fixed-step game loops, sprites, tilemaps, scenes, ECS worlds, physics, audio, 3D scenes, plain-text YAML game files, attaching `game/mcp` tools to `nsgo mcp`, or verifying a running game through MCP.
+description: Build, run, test, inspect and drive 2D and 3D games on NSGo with github.com/nsgo-dev/nsgo-game. Use when scaffolding a game with `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new` or running `go tool game`, writing fixed-step game loops, sprites, tilemaps, scenes, ECS worlds, physics, audio, 3D scenes, plain-text YAML game files, attaching `game/mcp` tools to `nsgo mcp`, or verifying a running game through MCP.
 ---
 
 # NSGo Game
 
-`github.com/nsgo-dev/game` is the game layer for [NSGo](https://github.com/nsgo-dev/nsgo) apps, written in Go. A game draws into one NSGo view (`core.Canvas`, pixel buffer, shader, or GPU view), while HUDs and menus remain native NSGo views layered on top. It uses only NSGo's public API and supports macOS, iOS, Windows, Linux, Android and the web.
+`github.com/nsgo-dev/nsgo-game` is the game layer for [NSGo](https://github.com/nsgo-dev/nsgo) apps, written in Go. A game draws into one NSGo view (`core.Canvas`, pixel buffer, shader, or GPU view), while HUDs and menus remain native NSGo views layered on top. It uses only NSGo's public API and supports macOS, iOS, Windows, Linux, Android and the web.
 
 Pair this skill with NSGo's own `nsgo` skill (`bunx skills add nsgo-dev/nsgo`) for UI primitives, layouts, signals, `nsgotest`, and `go tool nsgo`.
 
 Read the version-matched source in your module cache rather than guessing signatures:
 
 ```sh
-go get github.com/nsgo-dev/game@latest
-go get -tool github.com/nsgo-dev/game/cmd/game@latest
+go get github.com/nsgo-dev/nsgo-game@latest
+go get -tool github.com/nsgo-dev/nsgo-game/cmd/game@latest
 go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo@latest
-go list -m -f '{{.Dir}}' github.com/nsgo-dev/game
+go list -m -f '{{.Dir}}' github.com/nsgo-dev/nsgo-game
 ```
 
 Published English docs for agents live at <https://nsgo.games/llms.txt> (index) and <https://nsgo.games/llms-full.txt> (full Markdown).
@@ -35,16 +35,16 @@ Follow these defaults before writing game code (see [references/architecture-and
 
 - **Author scenes in YAML, never hand-build static worlds in raw `render3d`/`gpu`.** Put level geometry, terrain, lighting, sky/environment, cameras, props, prefabs, materials, and cutscenes in `*.scene.yaml` / `*.material.yaml` / `*.cutscene.yaml` and wire `autoload.mainScene` in `game.yaml` so `go tool game editor .` opens directly into a live editable scene (never a blank `Untitled Scene`).
 - **Use `scenemodel` for 3D games and `sceneformat` for 2D games.** Load 3D scenes with `sceneformat.ParseWith` + `scenemodel.Build` + `scenemodel.NewPostTarget` / `scenemodel.NewRenderer` (as in `examples/showcase3d`), and layer dynamic gameplay entities (players, networked actors, swappable equipment, VFX) onto the same `scene3d.Scene` via `built.Node(id)`, sockets, `anim3d`, and `scenemodel.Renderer.Add`/`Remove`. Drop down to raw `render3d`/`gpu` only for custom passes `scenemodel` cannot express.
-- **Start from the closest official template.** Run `go run github.com/nsgo-dev/game/cmd/game@latest new -list` and pick the matching 2D/3D template (`action3d`, `fps3d`, `racing3d`, `platformer2d`, `rpg2d`, etc.) rather than writing project files from scratch.
+- **Start from the closest official template.** Run `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` and pick the matching 2D/3D template (`action3d`, `fps3d`, `racing3d`, `platformer2d`, `rpg2d`, etc.) rather than writing project files from scratch.
 - **`game.yaml` owns `nsgo.yaml`.** Declare `name`, `id`, `appVersion`, `window.appearance`, and `export:` (`output` + platform `presets`) in `game.yaml`, then run `go tool game project sync` and `go tool game check` so `nsgo.yaml` stays in sync and `project.Check` reports zero errors.
 - **Keep simulation headless and deterministic.** Decouple fixed-step simulation (`gameloop.Loop`, `entities`, `physics`/`physics3d`, `random.Streams`) from GPU/UI so `go tool nsgo test ./...` runs headlessly everywhere.
 
 ## Quick-start workflow
 
-1. **Scaffold a project:** Create a project from outside a module with `go run github.com/nsgo-dev/game/cmd/game@latest new my-game` (nothing to install; templates require NSGo v0.7.0). Inside the created module, `go.mod` declares `tool github.com/nsgo-dev/game/cmd/game` and `tool github.com/nsgo-dev/nsgo/cmd/nsgo`, so run the pinned CLI with `go tool game <command>` and NSGo with `go tool nsgo <command>`:
+1. **Scaffold a project:** Create a project from outside a module with `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new my-game` (nothing to install; templates require NSGo v0.7.0). Inside the created module, `go.mod` declares `tool github.com/nsgo-dev/nsgo-game/cmd/game` and `tool github.com/nsgo-dev/nsgo/cmd/nsgo`, so run the pinned CLI with `go tool game <command>` and NSGo with `go tool nsgo <command>`:
 
    ```sh
-   go run github.com/nsgo-dev/game/cmd/game@latest new my-game
+   go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new my-game
    cd my-game
    ```
 

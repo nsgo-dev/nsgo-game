@@ -3,8 +3,8 @@ package status_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/status"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/status"
 )
 
 // Importing the package registers its effects; render the bleeding status frames for a sprite sheet.

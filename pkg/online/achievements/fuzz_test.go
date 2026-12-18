@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/achievements"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/achievements"
 )
 
 // FuzzParse checks that Parse never panics and that whatever it accepts encodes to a canonical form that parses and encodes back unchanged.

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/modding"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // runPluginNew runs game plugin new with args and returns its exit code and output.
@@ -226,7 +226,7 @@ func TestPluginNewRefusesWhatItCannotScaffold(t *testing.T) {
 }
 
 func TestPluginEngineIsTheMinorSeries(t *testing.T) {
-	goMod := []byte("module example.com/x\n\nrequire (\n\tgithub.com/nsgo-dev/game v0.3.1-0.20261201180944-844783a8ced6\n)\n")
+	goMod := []byte("module example.com/x\n\nrequire (\n\tgithub.com/nsgo-dev/nsgo-game v0.3.1-0.20261201180944-844783a8ced6\n)\n")
 	for _, c := range []struct{ version, want string }{
 		{"v0.4.2", ">=0.4.0 <0.5.0"},
 		{"v1.2.0", ">=1.2.0 <1.3.0"},
@@ -477,9 +477,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 const (
@@ -542,8 +542,8 @@ import (
 	"strings"
 
 	"example.com/acceptkit/acceptkit"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -761,9 +761,9 @@ import (
 	"time"
 
 	"example.com/acceptkit/acceptkit"
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 func TestInstalledPluginRuntimeContributions(t *testing.T) {
@@ -833,11 +833,11 @@ import (
 
 	"example.com/acceptkit/acceptkit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

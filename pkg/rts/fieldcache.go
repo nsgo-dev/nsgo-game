@@ -3,8 +3,8 @@ package rts
 import (
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 )
 
 // DefaultFieldCacheSize is the number of flow fields a FieldCache keeps when NewFieldCache is given a capacity of 0 or less.

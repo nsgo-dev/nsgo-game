@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlstore"
 )
 
 const millionEntries = 1_000_000

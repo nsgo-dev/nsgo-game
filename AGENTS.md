@@ -1,6 +1,6 @@
-# nsgo-dev/game
+# nsgo-dev/nsgo-game
 
-A pure-Go 2D and 3D game engine and real-time 3D toolkit for NSGo apps (`github.com/nsgo-dev/game`). Read [ARCHITECTURE.md](ARCHITECTURE.md) before coding.
+A pure-Go 2D and 3D game engine and real-time 3D toolkit for NSGo apps (`github.com/nsgo-dev/nsgo-game`). Read [ARCHITECTURE.md](ARCHITECTURE.md) before coding.
 
 ## Principles
 

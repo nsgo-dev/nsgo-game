@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
-	"github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema/schemadocs"
 )
 
 // ComponentTypeSchema returns a draft-07 JSON Schema for a single component mapping of type t. Every FieldKind is mapped to its JSON Schema representation, along with each field's description, default (when set), numeric bounds and string enum. Unknown field keys are refused.

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 func FuzzDecodeChunk(f *testing.F) {

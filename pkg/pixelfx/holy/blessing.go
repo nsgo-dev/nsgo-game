@@ -5,7 +5,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var blessingOpen = pixelfx.Pose{}.With(pixelfx.Turn.Is(1.15), pixelfx.FX.Is(-13), pixelfx.FY.Is(-31), pixelfx.BX.Is(14), pixelfx.BY.Is(-31), pixelfx.HY.Is(-1), pixelfx.FFX.Is(-3), pixelfx.FBX.Is(4))

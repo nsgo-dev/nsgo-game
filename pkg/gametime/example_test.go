@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/gametime"
-	"github.com/nsgo-dev/game/pkg/lights2d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 func ExampleClock() {

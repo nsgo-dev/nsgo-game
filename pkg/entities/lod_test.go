@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 )
 
 func TestResolveLODBandsAndHysteresis(t *testing.T) {

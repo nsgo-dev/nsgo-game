@@ -1,6 +1,6 @@
 # Market Garden
 
-A merge game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game), made from the `merge2d` template.
+A merge game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game), made from the `merge2d` template.
 
 Drag an item onto an equal one to merge the two into the next tier of their chain: a seed into a sprout, two sprouts into a bud, up to a garland; grain up to a feast; a tea leaf up to a tea party. Dragged onto an empty cell an item moves, and onto anything else the two swap. Tap the basket or the mill for new items: each tap spends one energy and one of the generator's charges. Energy comes back one every two minutes and charges one every few minutes, also while the game is closed.
 
@@ -34,8 +34,8 @@ The keyboard and game controller bindings are the input map in `game.yaml`; edit
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Running and testing

@@ -8,7 +8,7 @@ order: 107
 `game/cutscene` plays both pre-rendered video cutscenes and in-engine timeline cutscenes in a game, in a scene or between scenes. Video cutscenes play in NSGo's own video view (`core.Video`) over the game's view while pausing `Loop` and `Mixer`. Timeline cutscenes run deterministically on `gameloop.Loop` fixed steps against a 2D `sceneformat.BuiltScene` / `sceneformat.SceneDoc` or a 3D `scenemodel.Built` / `scene3d.Node` scene (`TimelineTarget.Scene3D`), driving camera, actor, skeletal animation state (`anim3d`), localized dialogue, sound effect, music, signal marker, activation, animation-clip, control (nested cutscenes and particles), and game-registered custom tracks. Both kinds are skippable and call the game back when they end.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/cutscene"
+import "github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 ```
 
 ## Cutscene files

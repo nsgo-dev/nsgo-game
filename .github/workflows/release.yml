@@ -295,7 +295,7 @@ jobs:
           index=${SHARD##* }
           count=${index#*/}
           index=${index%/*}
-          pkgs=$(go list ./... | grep -vx 'github.com/nsgo-dev/game/pkg/editor' | awk -v i="$index" -v n="$count" 'NR % n == i % n')
+          pkgs=$(go list ./... | grep -vx 'github.com/nsgo-dev/nsgo-game/pkg/editor' | awk -v i="$index" -v n="$count" 'NR % n == i % n')
           # shellcheck disable=SC2086 # one argument per package
           go tool nsgo test $pkgs -- -timeout=60m
 
@@ -366,7 +366,7 @@ jobs:
       - name: Build and vet iOS
         run: go tool nsgo check -target ios,ios_simulator
 
-  # Every project game new makes from this tag starts from the github.com/nsgo-dev/game version its template's go.mod.tmpl pins, so a pseudo-version or a version the public proxy and checksum database cannot serve breaks game new for everyone (#1665). This refuses both before anything is published.
+  # Every project game new makes from this tag starts from the github.com/nsgo-dev/nsgo-game version its template's go.mod.tmpl pins, so a pseudo-version or a version the public proxy and checksum database cannot serve breaks game new for everyone (#1665). This refuses both before anything is published.
   template-pins:
     name: Check template pins
     needs: meta
@@ -409,24 +409,24 @@ jobs:
           declare -A pins=()
           status=0
           while IFS= read -r file; do
-            version=$(awk '$1 == "require" && $2 == "github.com/nsgo-dev/game" { print $3; exit } $1 == "github.com/nsgo-dev/game" { print $2; exit }' "$file")
+            version=$(awk '$1 == "require" && $2 == "github.com/nsgo-dev/nsgo-game" { print $3; exit } $1 == "github.com/nsgo-dev/nsgo-game" { print $2; exit }' "$file")
             if [ -z "$version" ]; then
-              echo "::error file=$file::$file requires no version of github.com/nsgo-dev/game"
+              echo "::error file=$file::$file requires no version of github.com/nsgo-dev/nsgo-game"
               status=1
             elif [[ "$version" =~ [0-9]{14}-[0-9a-f]{12}$ ]]; then
-              echo "::error file=$file::$file pins the pseudo-version $version of github.com/nsgo-dev/game; pin a released version"
+              echo "::error file=$file::$file pins the pseudo-version $version of github.com/nsgo-dev/nsgo-game; pin a released version"
               status=1
             else
               pins[$version]+=" $file"
             fi
           done < <(git ls-files '*go.mod.tmpl')
-          # Outside the repository, whose own module is github.com/nsgo-dev/game, and through the public proxy and checksum database only, as a new project resolves it.
+          # Outside the repository, whose own module is github.com/nsgo-dev/nsgo-game, and through the public proxy and checksum database only, as a new project resolves it.
           cd "$RUNNER_TEMP"
           for version in "${!pins[@]}"; do
-            if go mod download "github.com/nsgo-dev/game@$version"; then
-              echo "github.com/nsgo-dev/game@$version resolves:${pins[$version]}"
+            if go mod download "github.com/nsgo-dev/nsgo-game@$version"; then
+              echo "github.com/nsgo-dev/nsgo-game@$version resolves:${pins[$version]}"
             else
-              echo "::error::github.com/nsgo-dev/game@$version is not on proxy.golang.org and sum.golang.org, but these pin it:${pins[$version]}"
+              echo "::error::github.com/nsgo-dev/nsgo-game@$version is not on proxy.golang.org and sum.golang.org, but these pin it:${pins[$version]}"
               status=1
             fi
           done
@@ -1353,20 +1353,20 @@ jobs:
           cd "$work"
           # The proxy and checksum database fetch a new tag on its first request, which can lag the push by a few minutes; wait for the tag first, so a failure after this loop is the release's own.
           for attempt in $(seq 1 12); do
-            if go mod download "github.com/nsgo-dev/game@$TAG"; then
+            if go mod download "github.com/nsgo-dev/nsgo-game@$TAG"; then
               break
             fi
             if [ "$attempt" -eq 12 ]; then
-              echo "::error::github.com/nsgo-dev/game@$TAG is still not on proxy.golang.org after 6 minutes"
+              echo "::error::github.com/nsgo-dev/nsgo-game@$TAG is still not on proxy.golang.org after 6 minutes"
               exit 1
             fi
             sleep 30
           done
-          go run "github.com/nsgo-dev/game/cmd/game@$TAG" new -template "$TEMPLATE" "${TEMPLATE}game"
+          go run "github.com/nsgo-dev/nsgo-game/cmd/game@$TAG" new -template "$TEMPLATE" "${TEMPLATE}game"
           cd "${TEMPLATE}game"
-          pinned=$(go list -m -f '{{.Version}}' github.com/nsgo-dev/game)
+          pinned=$(go list -m -f '{{.Version}}' github.com/nsgo-dev/nsgo-game)
           if [ "$pinned" != "$TAG" ]; then
-            echo "::error::game new@$TAG made a project requiring github.com/nsgo-dev/game $pinned, not $TAG"
+            echo "::error::game new@$TAG made a project requiring github.com/nsgo-dev/nsgo-game $pinned, not $TAG"
             exit 1
           fi
           go tool nsgo test ./...
@@ -1408,19 +1408,19 @@ jobs:
           mkdir -p "$work"
           cd "$work"
           for attempt in $(seq 1 12); do
-            if go mod download "github.com/nsgo-dev/game@$TAG"; then
+            if go mod download "github.com/nsgo-dev/nsgo-game@$TAG"; then
               break
             fi
             if [ "$attempt" -eq 12 ]; then
-              echo "::error::github.com/nsgo-dev/game@$TAG is still not on proxy.golang.org after 6 minutes"
+              echo "::error::github.com/nsgo-dev/nsgo-game@$TAG is still not on proxy.golang.org after 6 minutes"
               exit 1
             fi
             sleep 30
           done
           # The report's template field is the project directory's name, so the project is named after the template.
-          go run "github.com/nsgo-dev/game/cmd/game@$TAG" new -template "$TEMPLATE" "$TEMPLATE"
+          go run "github.com/nsgo-dev/nsgo-game/cmd/game@$TAG" new -template "$TEMPLATE" "$TEMPLATE"
           cd "$TEMPLATE"
-          go run "github.com/nsgo-dev/game/cmd/game@$TAG" mcp selftest -output "$RUNNER_TEMP/release-check.yaml"
+          go run "github.com/nsgo-dev/nsgo-game/cmd/game@$TAG" mcp selftest -output "$RUNNER_TEMP/release-check.yaml"
       - name: Upload MCP evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	"github.com/nsgo-dev/game/pkg/online/realtime/pgstore"
-	"github.com/nsgo-dev/game/pkg/online/realtime/storetest"
-	"github.com/nsgo-dev/game/pkg/online/wsclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 )
 
 // dsnEnv names the environment variable holding a Postgres URL the tests may

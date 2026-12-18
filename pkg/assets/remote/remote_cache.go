@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // DefaultCacheQuota is the default byte budget (200 MiB) for

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // #1017: The agent reads recent history (manual edits, agent turns, and saved points) through MCP,

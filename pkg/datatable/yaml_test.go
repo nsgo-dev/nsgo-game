@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 )
 
 const enemiesYAML = datatable.SchemaComment + `

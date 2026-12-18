@@ -5,7 +5,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Smite is a glint marking the spot, then a bolt of light dropping like a hammer: a white flash, a shockwave over the floor, stone chips flying and cracks that glow and cool. It is registered as "holy/smite".

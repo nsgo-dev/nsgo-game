@@ -27,7 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
 )
 
 // SchemaVersion is the schema version New creates and accepts. Version 2 added the suspension columns of accounts; version 3 added email_verified and account_codes; version 4 added account_public_profiles; version 5 added the real-name verification columns of accounts and account_monthly_spend. New upgrades version 1, 2, 3 and 4 databases in place.

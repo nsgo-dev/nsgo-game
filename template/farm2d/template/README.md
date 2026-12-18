@@ -1,6 +1,6 @@
 # Thistle Acre, a farming and life sim template
 
-A small farming and life sim built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): a farm beside a small town square, a day clock with 28-day seasons, three crops that grow one stage for each watered day, a hoe, a watering can and a sickle, a shipping bin paid out every night, a shop with opening hours, a villager who keeps a daily schedule and takes gifts, a workbench with two recipes, and a save at the start of every day.
+A small farming and life sim built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): a farm beside a small town square, a day clock with 28-day seasons, three crops that grow one stage for each watered day, a hoe, a watering can and a sickle, a shipping bin paid out every night, a shop with opening hours, a villager who keeps a daily schedule and takes gifts, a workbench with two recipes, and a save at the start of every day.
 
 You have inherited Thistle Acre. Till the field, plant the turnip seeds you start with, water them every day and sleep in the bed to end the day. Ripe crops are cut with the sickle and put in the shipping bin, which pays out overnight; the earnings show when you wake. Buy more seeds from Mira between 09:00 and 17:00, make dishes at the workbench, and give Ollie something he likes once a day. Stay up past 02:00 and you collapse, waking in bed the next morning. Crops still in the ground when their season ends wither.
 

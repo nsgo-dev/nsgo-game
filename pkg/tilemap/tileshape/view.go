@@ -3,9 +3,9 @@ package tileshape
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/lights2d"
-	"github.com/nsgo-dev/game/pkg/physics"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the screen transitions: a 320 x 180 screen with its origin at the top-left. Each one covers the screen in o.color by about 45% of its duration, holds, then uncovers so the last frame is empty.

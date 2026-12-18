@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/internal/cors"
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics"
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/cors"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
 
 // ServerResponseVersion is the JSON wire schema version returned by GET /v1/config.

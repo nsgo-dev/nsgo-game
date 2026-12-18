@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
 	"golang.org/x/image/font/gofont/goregular"
 )
 

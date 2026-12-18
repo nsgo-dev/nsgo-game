@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/vehicle3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 )
 
 func TestReferenceConfigFile(t *testing.T) {

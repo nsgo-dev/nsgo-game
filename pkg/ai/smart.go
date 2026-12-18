@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/tagmatch"
+	"github.com/nsgo-dev/nsgo-game/internal/tagmatch"
 )
 
 const (

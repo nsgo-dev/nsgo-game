@@ -37,7 +37,7 @@ type RemoteLoader interface {
 }
 
 // WithRemoteLoader attaches a RemoteLoader to a Manager. Most games should
-// import github.com/nsgo-dev/game/pkg/assets/remote and pass
+// import github.com/nsgo-dev/nsgo-game/pkg/assets/remote and pass
 // remote.With(remote.Options{...}) instead.
 func WithRemoteLoader(loader RemoteLoader) Option {
 	return func(m *Manager) {

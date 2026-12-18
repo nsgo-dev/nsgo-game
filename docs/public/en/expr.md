@@ -5,7 +5,7 @@ group: UI & Gameplay
 order: 63
 ---
 
-`github.com/nsgo-dev/game/pkg/expr` parses and evaluates a small, deterministic expression language with named inputs and game functions. It is the one evaluator for data-driven formulas and conditions, console commands and cheat codes, so a balance rule or an unlock condition can live in YAML instead of Go code — which matters on iOS and the web, where content cannot load Go at run time.
+`github.com/nsgo-dev/nsgo-game/pkg/expr` parses and evaluates a small, deterministic expression language with named inputs and game functions. It is the one evaluator for data-driven formulas and conditions, console commands and cheat codes, so a balance rule or an unlock condition can live in YAML instead of Go code — which matters on iOS and the web, where content cannot load Go at run time.
 
 ```go
 e, err := expr.Parse(`hp < 20 && has_item("potion") ? max_hp * 0.25 : hp + 1`, []string{"hp", "max_hp"}, map[string]expr.Func{

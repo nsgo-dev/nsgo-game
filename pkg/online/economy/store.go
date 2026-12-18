@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/records"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/records"
 )
 
 // Server-owned record collections the economy service stores in a RecordStore.

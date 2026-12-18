@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

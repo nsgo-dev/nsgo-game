@@ -3,7 +3,7 @@ package physics3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 // Joint3D constrains the relative motion of one or two bodies inside a World.

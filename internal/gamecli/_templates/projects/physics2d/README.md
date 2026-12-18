@@ -1,6 +1,6 @@
 # Topple Yard
 
-A 2D physics puzzle built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game), made from the `physics2d` template.
+A 2D physics puzzle built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game), made from the `physics2d` template.
 
 Pull back the slingshot and let go to launch a ball at stacks of wood, stone and glass. A block struck faster than its material can take breaks; a rope or hinge pulled harder than its break force snaps. Clear every target, by breaking it or knocking it off the stage, to win the level; spend the level's launches with a target still standing and it is lost once the stage comes to rest. A win in few launches earns three stars, a few more two, and any other win one; each win unlocks the next level, and the level select keeps the best stars of each.
 
@@ -31,8 +31,8 @@ Holding an aim key or the stick turns the aim once and then repeatedly. A drag s
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Saving progress

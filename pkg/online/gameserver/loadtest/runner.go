@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // Client is one load-test bot script driven against a live server transport.

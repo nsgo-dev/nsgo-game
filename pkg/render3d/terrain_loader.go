@@ -9,9 +9,9 @@ import (
 	"io/fs"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // MeshFromTerrainMesh converts a CPU [world3d.TerrainMesh] into a [Mesh] ready

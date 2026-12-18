@@ -3,7 +3,7 @@ package quality_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 )
 
 func Example() {

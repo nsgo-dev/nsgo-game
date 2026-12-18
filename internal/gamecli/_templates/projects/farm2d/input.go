@@ -3,7 +3,7 @@ package main
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 )
 
 // The actions and axes of game.yaml's input map. Each action is bound there to keys and gamepad buttons, and controls.touch.yaml binds the on-screen floating stick and buttons to the same names, so every device plays the same way.

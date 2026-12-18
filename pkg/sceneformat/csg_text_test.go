@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestCSGTextRules pins that Parse refuses a text primitive pkg/world3d/csg cannot build, at the field at fault, and accepts every documented form of one.

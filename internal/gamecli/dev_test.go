@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
-	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
 )
 
 // stubDev replaces startNSGoDev for the test and returns the runs game dev starts.

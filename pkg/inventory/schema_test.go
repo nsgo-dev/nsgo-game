@@ -1,8 +1,8 @@
 package inventory_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 	"testing"
 )
 

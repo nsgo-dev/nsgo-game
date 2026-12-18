@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/platformer"
+	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
 )
 
 const defaultYAML = `version: 1

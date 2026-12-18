@@ -3,9 +3,9 @@ package lightbake
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestLightLinearColorAppliesTemperature checks that static lights are tinted by their temperature the same way scenemodel tints real-time lights, so baked and real-time lighting agree.

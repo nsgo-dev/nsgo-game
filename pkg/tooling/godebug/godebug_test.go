@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/godebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/godebug"
 )
 
 func TestParseListenAddress(t *testing.T) {

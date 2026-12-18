@@ -6,7 +6,7 @@
 // audio runtime.
 //
 // Every Part, StagedPart and Resetter returned here structurally satisfies the
-// matching interface in github.com/nsgo-dev/game/pkg/save, so gameplay
+// matching interface in github.com/nsgo-dev/nsgo-game/pkg/save, so gameplay
 // subsystems can register their SavePart directly on save.Game while keeping
 // their own dependency graph NSGo-free.
 package savepart

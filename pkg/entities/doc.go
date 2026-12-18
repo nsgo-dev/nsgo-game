@@ -4,7 +4,7 @@
 //
 // # Architectural Decision (#136)
 //
-// Three architectures were weighed for representing game objects in github.com/nsgo-dev/game:
+// Three architectures were weighed for representing game objects in github.com/nsgo-dev/nsgo-game:
 //
 //  1. A small, zero-reflection, generational-index ECS with typed sparse-set storage (chosen).
 //  2. An object-oriented scene tree of heap-allocated nodes with virtual update methods.

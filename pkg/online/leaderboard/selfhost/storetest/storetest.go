@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 )
 
 var epoch = time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC)

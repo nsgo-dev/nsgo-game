@@ -7,7 +7,7 @@ package lightning
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // StormCloud is a storm cloud boiling overhead, its billows lit from inside by flickering discharges, ragged scud under its flat dark base, slanting rain, and once a loop a bolt cracking to the floor. It is registered as "lightning/storm-cloud".

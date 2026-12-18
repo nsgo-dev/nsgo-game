@@ -5,7 +5,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Interpolation defines the keyframe interpolation mode for an animation channel.

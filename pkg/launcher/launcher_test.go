@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/launcher"
+	"github.com/nsgo-dev/nsgo-game/pkg/launcher"
 )
 
 func newTestLauncher(t *testing.T, cfgPath string) *launcher.Launcher {
@@ -90,7 +90,7 @@ func TestConfigSaveLoadRoundTripAndPersistence(t *testing.T) {
 func TestInspectProjectDirRealFiles(t *testing.T) {
 	dir := t.TempDir()
 	gameYAML := "version: 2\nname: Sky Forge\nid: dev.nsgo.skyforge\nappVersion: 0.4.2\n"
-	goMod := "module example.com/skyforge\n\ngo 1.27.4\n\nrequire (\n\tgithub.com/nsgo-dev/nsgo v0.5.0\n\tgithub.com/nsgo-dev/game v0.3.2\n)\n"
+	goMod := "module example.com/skyforge\n\ngo 1.27.4\n\nrequire (\n\tgithub.com/nsgo-dev/nsgo v0.5.0\n\tgithub.com/nsgo-dev/nsgo-game v0.3.2\n)\n"
 	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}

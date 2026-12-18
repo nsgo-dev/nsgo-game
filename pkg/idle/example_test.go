@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
 )
 
 func ExampleOffline_Earn() {

@@ -5,7 +5,7 @@ group: 联机与在线服务
 order: 134
 ---
 
-`github.com/nsgo-dev/game/pkg/online/backend` 把在线服务的 HTTP 处理器和编译进游戏的 RPC 路由组合为一个可嵌入的 `http.Handler`，让一个服务器进程同时承载 [accounts](accounts.md)、[cloudsave](cloudsave.md)、[leaderboard/selfhost](leaderboard-selfhost.md) 以及游戏自己的服务端调用。
+`github.com/nsgo-dev/nsgo-game/pkg/online/backend` 把在线服务的 HTTP 处理器和编译进游戏的 RPC 路由组合为一个可嵌入的 `http.Handler`，让一个服务器进程同时承载 [accounts](accounts.md)、[cloudsave](cloudsave.md)、[leaderboard/selfhost](leaderboard-selfhost.md) 以及游戏自己的服务端调用。
 
 ```go
 b, err := backend.NewWithOptions(func(r *http.Request) (backend.Caller, error) {

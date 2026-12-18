@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func waitPeerEvent(t *testing.T, srv netplay.PeerEvents, kind netplay.PeerEventKind, peer netplay.PeerID, timeout time.Duration) netplay.PeerEvent {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/examples/tutorial/ch09-ship/internal/icon"
+	"github.com/nsgo-dev/nsgo-game/examples/tutorial/ch09-ship/internal/icon"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

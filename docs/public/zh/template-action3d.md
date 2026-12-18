@@ -8,12 +8,12 @@ order: 192
 `action3d` 是一个第三人称 3D 动作冒险游戏：一名骑士穿过有围墙的庭院，与守卫交战，跳上高台取得钥匙，钥匙打开通往神龛的大门。到达神龛即赢得本局；生命值耗尽则失败。用它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template action3d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template action3d mygame
 cd mygame
 go tool nsgo dev
 ```
 
-不使用 `game` 工具时，也可以运行 `nsgo init -template github.com/nsgo-dev/game/template/action3d -module example.com/mygame mygame`（见[模板](templates.md)）。
+不使用 `game` 工具时，也可以运行 `nsgo init -template github.com/nsgo-dev/nsgo-game/template/action3d -module example.com/mygame mygame`（见[模板](templates.md)）。
 
 ## 它展示了什么
 
@@ -58,10 +58,10 @@ go tool nsgo dev
 
 英雄和敌人由程序化部件拼成，以保持模板自包含。如需升级为蒙皮角色，运行 `go tool game library install cc0-adventurers`（已在 `template.yaml` 的 `compatiblePacks` 中列出）会安装两个 CC0-1.0 低模蒙皮 glTF 角色（`knight.gltf` 和 `mage.gltf`），共用十二个片段（`Idle`、`Walk`、`Run`、`Jump`、`Attack`、`AttackHeavy`、`Block`、`Dodge`、`Hit`、`Death`、`Defeat`、`Victory`）、带逐片段设置和 CC0-1.0 署名的 `.import.yaml` 附属文件、`adventurer.animgraph.yaml` 移动状态机，以及自动生成的 `README.md` 片段清单。安装后 `go tool game check .` 和 `go tool game credits` 都会通过并列出两个 `CC0-1.0` 模型；随后在 `project.go` 的 `//go:embed` 中加入 `packs`，用 `gltf.LoadFS` 和 `anim3d.LoadGraph` 加载模型和动画图，并用 `render3d` 或 `scenemodel` 绘制蒙皮网格。
 
-- **关卡。** 在 `scenes/keep.scene.yaml` 中移动墙、增加敌人或灯，或画一个新关卡，可以手写，也可以用场景编辑器（`go run github.com/nsgo-dev/game/cmd/game editor .`）。每个对象都位于所在图层的顶层，只有出生点可以旋转（用 `rotY`）：关卡把位置读作世界坐标、把方块读作与坐标轴对齐的盒子，所以会拒绝嵌套在其他对象里的对象和旋转过的方块。测试会检查它仍能加载；`game_test.go` 中机器人的路线说明了如何赢得一局，所以新的布局需要新的路线。
+- **关卡。** 在 `scenes/keep.scene.yaml` 中移动墙、增加敌人或灯，或画一个新关卡，可以手写，也可以用场景编辑器（`go run github.com/nsgo-dev/nsgo-game/cmd/game editor .`）。每个对象都位于所在图层的顶层，只有出生点可以旋转（用 `rotY`）：关卡把位置读作世界坐标、把方块读作与坐标轴对齐的盒子，所以会拒绝嵌套在其他对象里的对象和旋转过的方块。测试会检查它仍能加载；`game_test.go` 中机器人的路线说明了如何赢得一局，所以新的布局需要新的路线。
 - **战斗。** 所有数值都在 `data/actors.yaml` 中：敌人的 `attackSpeed` 小于 1 会让挥砍变慢，`health`、`reach`、`damage`、`cooldown` 和 `knockback` 不改代码就能调整难度。
 - **动画。** 编辑 `data/actors.yaml` 中片段的关键帧，或增加一个片段，并在 `rig.go` 的 `newAnimator` 中为它增加一个状态。
 - **新对象。** 在 `level.go` 的 `levelComponents` 中注册组件类型，例如移动平台或拉杆，在 `buildLevel` 中读取它，再在场景中把它的事件连接到处理器。
 - **模型。** 用 glTF 模型替换方块：用 `gltf` 包加载（见[从 Blender 导入 3D 模型](3d-models-blender.md)），用 `render3d.UploadMesh` 上传网格，并在 `renderer.draw` 中绘制。
 
-编辑 `game.yaml` 之后，`go run github.com/nsgo-dev/game/cmd/game project sync` 会写入 `nsgo.yaml` 与它共有的设置；移动或增加文件之后，`go run github.com/nsgo-dev/game/cmd/game index` 会更新项目的稳定文件 ID 索引 `game.index.yaml`。
+编辑 `game.yaml` 之后，`go run github.com/nsgo-dev/nsgo-game/cmd/game project sync` 会写入 `nsgo.yaml` 与它共有的设置；移动或增加文件之后，`go run github.com/nsgo-dev/nsgo-game/cmd/game index` 会更新项目的稳定文件 ID 索引 `game.index.yaml`。

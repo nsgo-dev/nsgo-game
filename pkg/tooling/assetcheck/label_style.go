@@ -5,8 +5,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // fontFileExts are the extensions of font files, which a label style's font, a family name, cannot name.

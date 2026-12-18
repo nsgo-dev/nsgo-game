@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 )
 
 func TestJPSMatchesAStarExactOptimalRandomized(t *testing.T) {

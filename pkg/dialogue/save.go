@@ -4,7 +4,7 @@ import (
 	"errors"
 	"maps"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and restores r's variables and node visit counts through save.Game. Loading stages the maps before mutating r, and clears variables and visit counts when loading an older save slot that omits it.

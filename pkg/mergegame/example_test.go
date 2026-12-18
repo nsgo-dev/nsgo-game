@@ -3,7 +3,7 @@ package mergegame_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/mergegame"
+	"github.com/nsgo-dev/nsgo-game/pkg/mergegame"
 )
 
 func Example() {

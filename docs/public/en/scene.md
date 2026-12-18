@@ -8,7 +8,7 @@ order: 20
 `game/scene` composes ordered world- and screen-space layers, hit-tests sprites and custom drawables in view coordinates, and manages scene lifecycles, overlay stacks, and animated transitions.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/scene"
+import "github.com/nsgo-dev/nsgo-game/pkg/scene"
 ```
 
 ## Scene, layers, and drawables
@@ -262,7 +262,7 @@ return mgr.View(scene.HostOptions{
 - **Shared sound**: the Manager needs no mixer of its own. A `sound.Mixer` created on the Manager's scope (or an ancestor of it) is not disposed when scenes exit, so background music plays on and SFX groups stay live across every 2D ↔ 3D switch while each scene reaches the mixer through its own closures. A mixer created under a scene's `Enter` scope stops with that scene.
 - **2D overlays & invalidation**: pushing a `Transparent: true` 2D controller over a 3D scene keeps the 3D view visible underneath while pausing its `Update` and setting `PointerEventsNone` on the paused layer. When `HostOptions.Viewport` is set, transparent pushed 2D overlays treat a zero `BarColor` as `core.Transparent` so margins do not obscure the 3D scene. Call `mgr.Invalidate()` to redraw mounted 2D canvases on demand without remounting 3D views.
 
-For a complete runnable game that switches between a 2D courtyard overworld (`scene.Scene` + `sprite.Batch`) and a 3D glTF shrine (`gpu.View`), pushes a transparent 2D pause overlay over the 3D view, and shares one `*input.Actions` and `*sound.Mixer` across transitions, see [`examples/lantern3d`](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d).
+For a complete runnable game that switches between a 2D courtyard overworld (`scene.Scene` + `sprite.Batch`) and a 3D glTF shrine (`gpu.View`), pushes a transparent 2D pause overlay over the 3D view, and shares one `*input.Actions` and `*sound.Mixer` across transitions, see [`examples/lantern3d`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/lantern3d).
 
 ## Rendering a scene file headless
 
@@ -400,7 +400,7 @@ components:
 - **Registration & schema**: register all ten on a `*sceneformat.ComponentRegistry` via `sceneformat.RegisterBehaviorComponents(reg)` (or `sceneformat.BehaviorComponentRegistry()`). They are built into the editor's inspector, Play-in-Editor, and published scene JSON Schemas.
 - **Physics solids & freeing**: `bullet.bounceOffSolids` and `move_to.stopOnSolids` query the scene's 2D physics bodies and solid tilemap flags automatically once `sceneformat.BuildPhysics` has built a `PhysicsScene` (stored on `BuiltScene.Physics`). `destroy_outside` and `fade` (`destroy: true`) remove objects and their descendants via `BuiltScene.Free(id)` (also destroying live ECS entities when connected with `SpawnConnected`).
 - **Events & handlers**: set `BuiltScene.Signals` to the `*sceneformat.Signals` returned by `Connect(doc, reg, built)` so scenes can wire `bullet.bounced`, `move_to.arrived`, `wrap.wrapped`, `destroy_outside.destroyed`, `fade.finished`, and `flash.finished` directly to handlers (`setSpeed`, `setAngle`, `start`, `stop`, `moveTo`, `flash`) with no Go glue code.
-- **Go helpers**: Games that drive objects from Go without scene files get the exact same rate-independent, `detmath`-backed math from `github.com/nsgo-dev/game/pkg/motion` (`motion.Bullet`, `motion.Sine`, `motion.Rotate`, `motion.Orbit`, `motion.MoveTo`, `motion.Wrap`, `motion.Bound`, `motion.DestroyOutside`, `motion.Fade`, and `motion.Flash`).
+- **Go helpers**: Games that drive objects from Go without scene files get the exact same rate-independent, `detmath`-backed math from `github.com/nsgo-dev/nsgo-game/pkg/motion` (`motion.Bullet`, `motion.Sine`, `motion.Rotate`, `motion.Orbit`, `motion.MoveTo`, `motion.Wrap`, `motion.Bound`, `motion.DestroyOutside`, `motion.Fade`, and `motion.Flash`).
 
 ## Per-object transform limits
 

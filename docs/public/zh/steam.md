@@ -298,7 +298,7 @@ if err != nil {
 
 ### 成就、统计与排行榜（规划中）
 
-目前，[`pkg/online/achievements`](achievements.md) 和 [`pkg/online/leaderboard`](leaderboard.md) 通过 NSGo 的 `gameservices` 包向 Apple Game Center 和 Google Play 游戏服务上报。面向 Steam `ISteamUserStats` 的内置成就、统计与 Steam 排行榜适配**尚未实现**，由 [#1764](https://github.com/nsgo-dev/game/issues/1764) 跟踪（基于 [#1763](https://github.com/nsgo-dev/game/issues/1763)）。
+目前，[`pkg/online/achievements`](achievements.md) 和 [`pkg/online/leaderboard`](leaderboard.md) 通过 NSGo 的 `gameservices` 包向 Apple Game Center 和 Google Play 游戏服务上报。面向 Steam `ISteamUserStats` 的内置成就、统计与 Steam 排行榜适配**尚未实现**，由 [#1764](https://github.com/nsgo-dev/nsgo-game/issues/1764) 跟踪（基于 [#1763](https://github.com/nsgo-dev/nsgo-game/issues/1763)）。
 
 目前在 Steam 上已经可用的能力：
 

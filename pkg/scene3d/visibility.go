@@ -3,7 +3,7 @@ package scene3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // VisibleOnScreenNotifier3D watches a 3D node or bounding box against one or

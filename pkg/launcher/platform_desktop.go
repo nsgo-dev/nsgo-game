@@ -253,7 +253,7 @@ func openEditorDesktop(pm *processManager, gameBin, id, projectDir string, logf 
 // 1. the running `game`/`launcher` executable itself (when gameBin is provided),
 // 2. `go tool game` when the project's go.mod declares the game tool,
 // 3. `game` or `nsgo game` from PATH,
-// 4. fallback `go run github.com/nsgo-dev/game/cmd/game@latest`.
+// 4. fallback `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest`.
 func resolveGameSubcommand(gameBin, projectDir string, subArgs ...string) *exec.Cmd {
 	if gameBin != "" {
 		if info, err := os.Stat(gameBin); err == nil && !info.IsDir() {
@@ -271,14 +271,14 @@ func resolveGameSubcommand(gameBin, projectDir string, subArgs ...string) *exec.
 		args := append([]string{"game"}, subArgs...)
 		return exec.Command(bin, args...)
 	}
-	args := append([]string{"run", "github.com/nsgo-dev/game/cmd/game@latest"}, subArgs...)
+	args := append([]string{"run", "github.com/nsgo-dev/nsgo-game/cmd/game@latest"}, subArgs...)
 	return exec.Command("go", args...)
 }
 
 func hasGameToolInGoMod(dir string) bool {
 	for cur := dir; ; cur = filepath.Dir(cur) {
 		if data, err := os.ReadFile(filepath.Join(cur, "go.mod")); err == nil {
-			return strings.Contains(string(data), "github.com/nsgo-dev/game/cmd/game")
+			return strings.Contains(string(data), "github.com/nsgo-dev/nsgo-game/cmd/game")
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -733,7 +733,7 @@ func fetchReleasesDesktop() (map[ReleaseChannel][]AvailableRelease, error) {
 		modPath   string
 	}{
 		{"NSGo", "github.com/nsgo-dev/nsgo"},
-		{"NSGo Game", "github.com/nsgo-dev/game"},
+		{"NSGo Game", "github.com/nsgo-dev/nsgo-game"},
 	}
 	var firstErr error
 	gotAny := false
@@ -793,7 +793,7 @@ func fetchReleasesDesktop() (map[ReleaseChannel][]AvailableRelease, error) {
 func installEngineDesktop(rel AvailableRelease, _ string, logf func(LogLevel, string)) (EngineInstall, error) {
 	modPath := "github.com/nsgo-dev/nsgo"
 	if strings.EqualFold(strings.TrimSpace(rel.Component), "NSGo Game") {
-		modPath = "github.com/nsgo-dev/game"
+		modPath = "github.com/nsgo-dev/nsgo-game"
 	}
 	target := modPath + "@" + strings.TrimSpace(rel.Version)
 	if logf != nil {
@@ -1189,7 +1189,7 @@ func detectIdentityDesktop() LocalIdentity {
 func checkUpdateDesktop() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	raw, err := exec.CommandContext(ctx, "go", "list", "-m", "-versions", "github.com/nsgo-dev/game").CombinedOutput()
+	raw, err := exec.CommandContext(ctx, "go", "list", "-m", "-versions", "github.com/nsgo-dev/nsgo-game").CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("check update failed: %w (%s)", err, strings.TrimSpace(string(raw)))
 	}

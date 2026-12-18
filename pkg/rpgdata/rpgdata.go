@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/ability"
-	"github.com/nsgo-dev/game/pkg/expr"
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/loot"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/ability"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loot"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 	"go.yaml.in/yaml/v3"
 )
 

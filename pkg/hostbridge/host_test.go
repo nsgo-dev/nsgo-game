@@ -3,7 +3,7 @@ package hostbridge_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/hostbridge"
+	"github.com/nsgo-dev/nsgo-game/pkg/hostbridge"
 )
 
 func TestEventNamesStable(t *testing.T) {

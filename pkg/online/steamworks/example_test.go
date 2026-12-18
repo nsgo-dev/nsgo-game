@@ -3,7 +3,7 @@ package steamworks_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/steamworks"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/steamworks"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

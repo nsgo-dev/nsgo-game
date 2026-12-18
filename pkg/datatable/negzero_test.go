@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 )
 
 func TestYAMLNegativeZeroRoundTrip(t *testing.T) {

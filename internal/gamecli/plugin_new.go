@@ -21,9 +21,9 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/nsgo-dev/game/internal/semver"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 )
 
 // pluginTemplatesFS holds the files game plugin new renders into a new Go plugin module. They sit under an underscore directory so the go command ignores them.

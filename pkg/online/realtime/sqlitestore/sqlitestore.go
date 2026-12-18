@@ -20,7 +20,7 @@ import (
 	// Pure-Go SQLite driver registered as "sqlite".
 	_ "modernc.org/sqlite"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/sqlstore"
 )
 
 // Open opens (creating when missing) the SQLite database at path, or a private

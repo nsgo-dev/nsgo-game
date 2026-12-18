@@ -3,8 +3,8 @@ package wire_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 )
 
 func TestGeneratedCodecsZeroAllocs(t *testing.T) {

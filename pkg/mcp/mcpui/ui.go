@@ -15,8 +15,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/screen"
 )
 
 // Tool names registered on an *mcp.Bridge by Attach.

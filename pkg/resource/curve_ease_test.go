@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 func TestInterpNamedEasesReferenceValues(t *testing.T) {

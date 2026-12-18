@@ -6,7 +6,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 )
 
 var screenProperties = []Property{

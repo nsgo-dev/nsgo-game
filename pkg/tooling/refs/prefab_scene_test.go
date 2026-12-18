@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // scenePrefabProject has a prefab file shaped like a scene, instanced by a level with scene:, whose environment and overrides name files.

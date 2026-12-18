@@ -1,7 +1,7 @@
 package datatable
 
 import (
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // SchemaURL is where the JSON Schema of the YAML data table envelope is published. MarshalYAML names it in a yaml-language-server comment on a table's first line, so editors and AI tools validate and complete the document as it is written.

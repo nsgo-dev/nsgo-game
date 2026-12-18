@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction/nppa"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction/nppa"
 )
 
 func ExampleClient_Check() {

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 )
 
 // layeredSurfaceGrid is a test TileGrid implementing TileGridOrigin, TileGridLayers, TileGridCellLayers and TileGridSurface.

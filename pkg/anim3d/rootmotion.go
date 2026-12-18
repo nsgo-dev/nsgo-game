@@ -3,7 +3,7 @@ package anim3d
 import (
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // RootMotion holds the per-step root displacement extracted from an animation clip.

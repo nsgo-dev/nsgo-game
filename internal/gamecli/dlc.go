@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/tooling/dlc"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/dlc"
 )
 
 var dlcCommand = &command{

@@ -8,7 +8,7 @@ order: 107
 `game/cutscene` 在游戏里播放预渲染的视频过场动画与引擎内时间轴过场动画，既可以放在场景之中，也可以放在两个场景之间。视频过场动画在 NSGo 自带的视频视图（`core.Video`）中覆盖播放，播放期间暂停 `Loop` 和 `Mixer`。时间轴过场动画在 `gameloop.Loop` 固定步长上针对 2D `sceneformat.BuiltScene` / `sceneformat.SceneDoc` 或 3D `scenemodel.Built` / `scene3d.Node` 场景（`TimelineTarget.Scene3D`）确定性地运行，驱动相机、角色、骨骼动画状态（`anim3d`）、本地化对白、音效、音乐、信号标记、激活开关、动画片段、控制轨道（嵌套过场动画与粒子）以及游戏注册的自定义轨道。两种过场动画均可跳过，并在结束时回调游戏。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/cutscene"
+import "github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 ```
 
 ## 过场动画文件

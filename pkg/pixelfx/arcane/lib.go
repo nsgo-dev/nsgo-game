@@ -7,7 +7,7 @@ package arcane
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the arcane effects: a dithered light ramp, closed-form motes and streaks for loops, crackling arcs, floor rings and an original rune alphabet.

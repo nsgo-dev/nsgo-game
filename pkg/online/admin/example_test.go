@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
 )
 
 // printAudit prints each record a Server logs.

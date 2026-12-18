@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/rooms"
+	"github.com/nsgo-dev/nsgo-game/pkg/rooms"
 )
 
 // FuzzParse checks that Parse never panics, that it only fails with ErrInvalidMap, and that every map it accepts survives Encode and Parse unchanged.

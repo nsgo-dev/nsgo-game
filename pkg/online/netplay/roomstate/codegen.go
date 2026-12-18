@@ -9,11 +9,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 // DefaultRuntimeImport is the Go import path used by generated room state codecs outside pkg/online/netplay/roomstate.
-const DefaultRuntimeImport = "github.com/nsgo-dev/game/pkg/online/netplay/roomstate"
+const DefaultRuntimeImport = "github.com/nsgo-dev/nsgo-game/pkg/online/netplay/roomstate"
 
 // GenerateOptions configures Go code generation in GenerateGo.
 type GenerateOptions struct {

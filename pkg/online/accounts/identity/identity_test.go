@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/identity"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/identity"
 )
 
 func TestExchangeVerifiersRedactProviderErrors(t *testing.T) {

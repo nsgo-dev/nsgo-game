@@ -8,7 +8,7 @@ order: 127
 Start from a template that already plays online, then change the game inside it:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template coop2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template coop2d mygame
 ```
 
 | Template | How it keeps players in step |

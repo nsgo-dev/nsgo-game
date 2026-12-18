@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 )
 
 func approxEq(a, b, eps float32) bool {

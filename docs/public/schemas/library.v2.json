@@ -148,7 +148,7 @@
           "type": "string"
         },
         "engine": {
-          "description": "Engine is the semantic version constraint on github.com/nsgo-dev/game that the plugin's plugin.yaml states at Version, such as \">=0.4.0 <0.5.0\".",
+          "description": "Engine is the semantic version constraint on github.com/nsgo-dev/nsgo-game that the plugin's plugin.yaml states at Version, such as \">=0.4.0 <0.5.0\".",
           "type": "string"
         },
         "description": {

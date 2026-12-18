@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // Built-in behavior-tree action names for smart-object discovery, claiming, and execution.

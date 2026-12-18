@@ -9,8 +9,8 @@ order: 45
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	_ "github.com/nsgo-dev/game/pkg/pixelfx/fire" // 注册 fire/torch 及该类别的其余特效
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	_ "github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire" // 注册 fire/torch 及该类别的其余特效
 )
 ```
 
@@ -137,7 +137,7 @@ for !pf.Done() {
 - `flip`：同上，但镜像；
 - `act`，仅限由角色表演的特效：以 60 fps 渲染的表演，取时间首次到达从第一个姿势到结尾（循环特效为两个循环）的 25%、50% 和 75% 处的帧。
 
-参考图为 `pkg/pixelfx/testdata/ref/<category>/<name>`（即特效的 ID）下的 `<case>-<frame>.png`，核心包也有自己的参考图：`testdata/ref/rig` 下是骨架画出的一组姿势（每种武器、双手、转身、腾空），`testdata/ref/core` 下是画笔的每种形状（正常摆放、镜像和旋转）以及模拟中的每种粒子、碎片和光。`pkg/pixelfx/testdata` 是一个独立的模块，因此发布的 `github.com/nsgo-dev/game` 模块不含这些参考图：在下载的模块副本中一致性测试会跳过，而在仓库检出中缺少参考图会失败。一帧中与参考图在任一通道上相差超过 2 的像素不超过 0.5% 时视为一致；这个容差就是 `pixelfxtest.MaxChannelDelta` 和 `pixelfxtest.MaxDifferingShare`，只在一处说明，只有写明理由才放宽。在 amd64 上，已移植的特效除个别像素外逐位一致；在 arm64 上，除融合指令把个别像素推过边界外，相差都在一级之内。把 `PIXELFXTEST_OUT` 设为一个目录，不一致的帧会写到那里。
+参考图为 `pkg/pixelfx/testdata/ref/<category>/<name>`（即特效的 ID）下的 `<case>-<frame>.png`，核心包也有自己的参考图：`testdata/ref/rig` 下是骨架画出的一组姿势（每种武器、双手、转身、腾空），`testdata/ref/core` 下是画笔的每种形状（正常摆放、镜像和旋转）以及模拟中的每种粒子、碎片和光。`pkg/pixelfx/testdata` 是一个独立的模块，因此发布的 `github.com/nsgo-dev/nsgo-game` 模块不含这些参考图：在下载的模块副本中一致性测试会跳过，而在仓库检出中缺少参考图会失败。一帧中与参考图在任一通道上相差超过 2 的像素不超过 0.5% 时视为一致；这个容差就是 `pixelfxtest.MaxChannelDelta` 和 `pixelfxtest.MaxDifferingShare`，只在一处说明，只有写明理由才放宽。在 amd64 上，已移植的特效除个别像素外逐位一致；在 arm64 上，除融合指令把个别像素推过边界外，相差都在一级之内。把 `PIXELFXTEST_OUT` 设为一个目录，不一致的帧会写到那里。
 
 ## 移植一个类别
 

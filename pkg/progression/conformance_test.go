@@ -3,8 +3,8 @@ package progression_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
 )
 
 func TestManifestFormatConformance(t *testing.T) {

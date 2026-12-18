@@ -5,7 +5,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var shieldBrace = pixelfx.Pose{}.With(pixelfx.Turn.Is(0.7), pixelfx.Crouch.Is(3), pixelfx.Lean.Is(1), pixelfx.FX.Is(5), pixelfx.FY.Is(-33), pixelfx.BX.Is(10), pixelfx.BY.Is(-20), pixelfx.FFX.Is(4), pixelfx.FBX.Is(-2))

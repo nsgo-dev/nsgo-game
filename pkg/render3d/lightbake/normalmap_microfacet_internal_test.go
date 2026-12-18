@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // tiltedMicrosurface returns the microsurface of m under ng = +Y whose normal-mapped normal leans tilt radians toward +X, seen from v at angle view to ng at azimuth azimuth around ng from +X.

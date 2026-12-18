@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -333,7 +333,7 @@ func TestEditorRunsTheProjectsOwnEditor(t *testing.T) {
 		}, []string{"run", "-tags", "gameeditor", "."}},
 		{"cmd/editor", map[string]string{
 			"main.go":            "package main\n\nfunc main() {}\n",
-			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
+			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
 		}, []string{"run", "./cmd/editor"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // Override holds partial game.yaml sections merged over the base File when its feature tag is active (see File.For).

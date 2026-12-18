@@ -5,7 +5,7 @@ group: Multiplayer & Online
 order: 133
 ---
 
-`github.com/nsgo-dev/game/pkg/online/gameserver` runs a game's fixed-step updates in a plain Go process, without an NSGo app, window, [`core.Scope`](loop.md) or cgo.
+`github.com/nsgo-dev/nsgo-game/pkg/online/gameserver` runs a game's fixed-step updates in a plain Go process, without an NSGo app, window, [`core.Scope`](loop.md) or cgo.
 
 The `Update` function a game hands to [`gameloop.Loop`](loop.md) runs unchanged on the server: both step it with the same fixed `1/Rate` duration, so a dedicated server and the client share one simulation.
 
@@ -722,7 +722,7 @@ Only commands whose corresponding field in `AdminCommands` is set are registered
 
 ## Network load testing
 
-`github.com/nsgo-dev/game/pkg/online/gameserver/loadtest` opens concurrent real WebSocket (`ws://`, `wss://`) or Noise NK encrypted UDP (`udp://`) sessions against a running server, drives the game's real wire protocol through `netplay.Transport`, samples the server's `/metrics` endpoint, and emits a deterministic YAML report.
+`github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/loadtest` opens concurrent real WebSocket (`ws://`, `wss://`) or Noise NK encrypted UDP (`udp://`) sessions against a running server, drives the game's real wire protocol through `netplay.Transport`, samples the server's `/metrics` endpoint, and emits a deterministic YAML report.
 
 ```yaml
 # loadtest.yaml

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // recordingExt is the extension game replay finds recordings by, the one replay.SaveFile's documentation names.

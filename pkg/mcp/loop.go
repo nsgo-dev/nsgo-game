@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/automation"
 )
 

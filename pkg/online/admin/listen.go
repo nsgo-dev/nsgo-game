@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/audit"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // reloadEvery is how often a Listener checks its operators and TOTP secrets files for changes.

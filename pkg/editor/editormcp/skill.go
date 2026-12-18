@@ -8,7 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/skills"
+	"github.com/nsgo-dev/nsgo-game/skills"
 )
 
 // SkillURIPrefix starts the URI of every file of the embedded nsgo-game agent skill, such as skill://nsgo-game/SKILL.md and skill://nsgo-game/references/mcp-tools.md.

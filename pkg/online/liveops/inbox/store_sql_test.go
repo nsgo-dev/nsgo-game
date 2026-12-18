@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/economy/pgstore"
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/liveops/inbox/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox/storetest"
 )
 
 func TestSQLiteStoreContract(t *testing.T) {

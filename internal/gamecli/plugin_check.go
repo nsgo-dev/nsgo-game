@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 )
 
 type goListPkg struct {

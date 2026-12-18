@@ -8,7 +8,7 @@ order: 68
 `game/inventory` holds gameplay items: item definitions with optional per-stack data fields in versioned YAML, slot-based containers of stacks, typed equipment slots, atomic multi-container exchanges, versioned crafting recipe books, timed crafting queues (fixed-loop or real-time offline via [`game/idle`](idle.md)), and snapshots that round-trip through [`game/save`](save.md).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/inventory"
+import "github.com/nsgo-dev/nsgo-game/pkg/inventory"
 ```
 
 ## Item definitions

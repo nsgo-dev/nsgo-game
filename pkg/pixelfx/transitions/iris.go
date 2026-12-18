@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Iris is a circular iris screen transition: a lit iris closes onto a warm spotlight where dust drifts, snaps shut into a glint, then pops open from a flash with sparks. It is registered as "transitions/iris".

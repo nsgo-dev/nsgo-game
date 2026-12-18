@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // MaxBoardSide is the largest width or height of a [Board].

@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/achievements"
-	"github.com/nsgo-dev/game/pkg/online/eos"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/achievements"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gameservices"
 	"github.com/nsgo-dev/nsgo/nsgotest"

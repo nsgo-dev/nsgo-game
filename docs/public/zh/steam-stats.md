@@ -6,7 +6,7 @@ order: 164
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/steam"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/steam"
 ```
 
 `steam` 是 Steam 成就、统计、排行榜和富状态的引擎边界。它定义由 Steamworks 适配器实现的 `Driver` 接口，以及为一个 `core.Scope` 包装驱动的 `Platform`。传入基于共享 [`steamworks.Client`](steamworks.md) 的 `steam.NewClientDriver(client)` 即可通过 Steamworks `ISteamUserStats` 通信而无需重复初始化 Steamworks（其 `RunCallbacks` 和 `Shutdown` 为空操作，因为共享客户端管理泵送与关闭），或在测试中注入自定义 `Driver`；传入 nil 驱动时 `New` 返回 `ErrUnavailable`。在 Steam 上发布构建见[发布到 Steam](steam.md)。

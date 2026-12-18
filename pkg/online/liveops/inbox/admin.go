@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
 )
 
 // Permissions of the liveops inbox and code operator routes and admin commands.

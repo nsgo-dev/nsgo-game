@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	toolingassets "github.com/nsgo-dev/game/pkg/tooling/assets"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	toolingassets "github.com/nsgo-dev/nsgo-game/pkg/tooling/assets"
 )
 
 const miniGameNSGo = "name: Tap Tap\nid: dev.nsgo.taptap\nversion: 1.2.0\n# keep me\nminigame:\n  orientation: landscape\n"

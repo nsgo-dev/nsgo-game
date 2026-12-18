@@ -9,8 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	projpkg "github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	projpkg "github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 const testPackSHA = "0000000000000000000000000000000000000000000000000000000000000000"

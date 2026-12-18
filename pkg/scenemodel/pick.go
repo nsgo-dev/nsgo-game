@@ -1,9 +1,9 @@
 package scenemodel
 
 import (
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // AttachMeshColliders gives the node of every drawable in b a *scene3d.MeshCollider holding the triangles of its parts in the node's space, so scene3d's Raycast, RaycastFirst, Pick and PickAll hit the drawn triangles instead of the node's LocalBounds. It replaces any collider those nodes had. Drawables with one part share one triangle slice per MeshID; a drawable with several parts gets a slice of its own. A skinned drawable, glTF or envelope, gets a collider of its own holding its triangles at the joints' current pose, which Built.UpdateSkinBounds refreshes after the joints move. The triangles are copied from the parts' meshes, so the call costs memory in proportion to the scene's distinct geometry; BuildOptions.PickColliders calls it from BuildWith.

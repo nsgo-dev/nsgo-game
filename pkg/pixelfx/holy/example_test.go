@@ -3,8 +3,8 @@ package holy_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/holy"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/holy"
 )
 
 // Importing the package registers its effects; render a smite's frames for a sprite sheet.

@@ -3,8 +3,8 @@ package framedata_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 )
 
 func TestParseLoadErrors(t *testing.T) {

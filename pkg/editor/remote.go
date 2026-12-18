@@ -16,8 +16,8 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	gamemcp "github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 )
 
 func launchPprofHTTP(profilePath string) error {

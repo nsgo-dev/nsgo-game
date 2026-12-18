@@ -8,10 +8,10 @@ order: 188
 `versus2d` 是一个带回滚网络同步（rollback netcode）的在线一对一 2D 对决：确定性的整数模拟、经由游戏自身程序提供的中继使用房间码和邀请链接、准备确认与再战、网络同步面板，以及在同一台设备上的本地双人模式。角色刻意做得很精简，让网络同步保持为主题；完整的本地格斗游戏见 [`fighting2d`](template-fighting2d.md)。用下面的命令从它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template versus2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template versus2d mygame
 ```
 
-也可以用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/game/template/versus2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
+也可以用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/nsgo-game/template/versus2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
 
 ## 运行
 

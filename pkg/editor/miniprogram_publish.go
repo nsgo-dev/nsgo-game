@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // MiniProgramPreflight contains the non-secret inputs checked before a

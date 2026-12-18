@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/framedata"
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // duel returns a World with fighter a at x=0 facing right and fighter b at bx facing left, both idle.

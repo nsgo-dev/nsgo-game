@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // ParseModelNodeIndex parses a glTF node-index selector written as "#<n>" where n is a canonical non-negative decimal integer ("#0", "#3", ...). It returns (-1, false) for any other form (such as "#", "#-1", "#01", or a plain node name).

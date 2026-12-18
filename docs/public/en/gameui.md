@@ -11,7 +11,7 @@ order: 59
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 )
 ```
 

@@ -8,7 +8,7 @@ import (
 	"math"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // pi and tau are float64 variables so expressions combining them with constants round step by step as JavaScript does.

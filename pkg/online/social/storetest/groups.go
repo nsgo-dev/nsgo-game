@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 // RunGroups runs the social.GroupStore contract test suite against stores returned by open. Each subtest calls open to get a fresh, empty GroupStore.

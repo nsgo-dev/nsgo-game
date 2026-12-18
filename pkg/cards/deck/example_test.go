@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/cards/deck"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards/deck"
 )
 
 func ids(cards []deck.Card) []string {

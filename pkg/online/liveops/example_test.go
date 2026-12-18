@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
 )
 
 // printProvider stands in for an analytics SDK: it prints each event it receives.

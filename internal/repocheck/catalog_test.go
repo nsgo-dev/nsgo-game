@@ -28,7 +28,7 @@ var stdNameExemptions = map[string]string{}
 var (
 	readmePackageRowPattern = regexp.MustCompile(`^\| \*\*[^*]+\*\* \| (.+) \|$`)
 	backtickedPattern       = regexp.MustCompile("`([^`]+)`")
-	indexImportPathPattern  = regexp.MustCompile("^\\| `[^`]+` \\| `(github\\.com/nsgo-dev/game(?:/[a-z0-9/]+)?)` \\|")
+	indexImportPathPattern  = regexp.MustCompile("^\\| `[^`]+` \\| `(github\\.com/nsgo-dev/nsgo-game(?:/[a-z0-9/]+)?)` \\|")
 )
 
 // labelerRule is one label's rules in .github/labeler.yml, as far as the catalog test reads them.
@@ -189,7 +189,7 @@ func TestPackageCatalogsComplete(t *testing.T) {
 		if !readme[pkg] {
 			t.Errorf("README.md's package table does not list `%s`", pkg)
 		}
-		if ip := "github.com/nsgo-dev/game/pkg/" + pkg; !inIndex[ip] {
+		if ip := "github.com/nsgo-dev/nsgo-game/pkg/" + pkg; !inIndex[ip] {
 			t.Errorf("docs/public/en/package-catalog.md has no row for %s: add one to docs/public/en/package-catalog.md and docs/public/zh/package-catalog.md", ip)
 		}
 	}
@@ -199,7 +199,7 @@ func TestPackageCatalogsComplete(t *testing.T) {
 		}
 	}
 	for _, ip := range en {
-		dir := strings.TrimPrefix(strings.TrimPrefix(ip, "github.com/nsgo-dev/game"), "/")
+		dir := strings.TrimPrefix(strings.TrimPrefix(ip, "github.com/nsgo-dev/nsgo-game"), "/")
 		if dir == "" {
 			dir = "."
 		}

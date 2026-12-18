@@ -1,6 +1,6 @@
 # Co-op 2D template
 
-A networked 2D co-op room for one to four players, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game). Only the theme and the rules are meant to be replaced.
+A networked 2D co-op room for one to four players, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game). Only the theme and the rules are meant to be replaced.
 
 - **Rules** (`coop.go`): `Server` keeps rooms by code and advances each one fixed tick at a time. Players move in an arena by the directions they hold (`SetInput`) and clear a shared objective by standing in it for `holdTicks` ticks. A player who drops keeps their seat and state for the grace period; a downed player (`Down`) is revived after `reviveTicks` ticks while a standing teammate is within `reviveRadius`, and gets up alone at their spawn point after `respawnTicks` ticks when no one stands. The tuning, the arena, its spawn points and the objective live in `coop.yaml`, a versioned file that refuses unknown fields and that `EncodeCoopConfig` writes back unchanged.
 - **Server** (`session.go`): `SessionServer` runs the rules over `pkg/online/gameserver`'s `Host`: it opens rooms with short codes, seats players by code, runs one match per room at `tickRate`, sends every player their own `View` each tick, and reports joins, rejoins, drops, departures and expired sessions. The game's own rules act on players through `SessionServer.Rules()`.
@@ -21,8 +21,8 @@ go tool nsgo dev -- -room <code>
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 Debug the game's Go code with [Delve](https://github.com/go-delve/delve) (`dlv` on `PATH`):

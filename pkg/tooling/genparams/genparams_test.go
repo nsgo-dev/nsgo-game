@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/genparams"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/genparams"
 )
 
 func mustMap(t *testing.T, schema string, overrides map[string]string) *genparams.Map {

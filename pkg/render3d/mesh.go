@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -43,7 +43,7 @@ var ErrInvalidMesh = errors.New("render3d: invalid mesh")
 
 // Mesh is indexed or non-indexed triangle-list geometry kept on the CPU, ready to upload to the GPU view's buffers with [UploadMesh].
 //
-// Positions is required. Normals and UVs are optional: each is either empty or holds one entry per position. Indices is optional: when empty, every three consecutive positions form a triangle; otherwise every three indices do, and each index must be less than len(Positions). Triangles are counter-clockwise when front-facing, matching glTF and [math3d]. A glTF triangle primitive maps directly: Positions, Normals, TexCoords0 and Indices of [github.com/nsgo-dev/game/pkg/gltf.Primitive] have these types.
+// Positions is required. Normals and UVs are optional: each is either empty or holds one entry per position. Indices is optional: when empty, every three consecutive positions form a triangle; otherwise every three indices do, and each index must be less than len(Positions). Triangles are counter-clockwise when front-facing, matching glTF and [math3d]. A glTF triangle primitive maps directly: Positions, Normals, TexCoords0 and Indices of [github.com/nsgo-dev/nsgo-game/pkg/gltf.Primitive] have these types.
 type Mesh struct {
 	Positions []math3d.Vec3
 	Normals   []math3d.Vec3

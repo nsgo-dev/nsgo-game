@@ -5,7 +5,7 @@ package explosions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // CartoonPow is a comic-book hit: a jagged two-tone burst star slams in with a shake and boiling edges, the word (POW! by default) drops in letter by letter, action lines fly, then it all snaps away. It is registered as "explosions/cartoon-pow".

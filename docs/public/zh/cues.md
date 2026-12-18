@@ -5,9 +5,9 @@ group: 界面与玩法
 order: 67
 ---
 
-`github.com/nsgo-dev/game/pkg/cues` 将玩法表现映射保存在有版本的 YAML 文件中，玩法代码只写提示标签，从不引用资源。包本身负责确定性的解析和提示生命周期记录，不依赖任何渲染或音频代码，因此无头模拟和专用服务器可以链接 `pkg/cues` 而不会引入客户端媒体代码。
+`github.com/nsgo-dev/nsgo-game/pkg/cues` 将玩法表现映射保存在有版本的 YAML 文件中，玩法代码只写提示标签，从不引用资源。包本身负责确定性的解析和提示生命周期记录，不依赖任何渲染或音频代码，因此无头模拟和专用服务器可以链接 `pkg/cues` 而不会引入客户端媒体代码。
 
-客户端侧的表现执行（订阅 `ability.Caster` 与 `stats.Sheet`、复用 `particles.Emitter` 对象池、管理循环音效、镜头震动与精灵闪烁）位于 `github.com/nsgo-dev/game/pkg/cues/cuefx`。
+客户端侧的表现执行（订阅 `ability.Caster` 与 `stats.Sheet`、复用 `particles.Emitter` 对象池、管理循环音效、镜头震动与精灵闪烁）位于 `github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx`。
 
 ```yaml
 version: 1
@@ -55,7 +55,7 @@ cues:
 
 ## 客户端提示运行器（`cuefx`）
 
-`github.com/nsgo-dev/game/pkg/cues/cuefx` 在客户端将 `cues.Player` 接入表现层，同时保证服务端构建不链接粒子、精灵或音频代码：
+`github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx` 在客户端将 `cues.Player` 接入表现层，同时保证服务端构建不链接粒子、精灵或音频代码：
 
 - `cuefx.NewRunner(set, cfg)` 创建包含 `cues.Player` 的运行器，内置 `particles.Emitter` 对象池（通过 `Config.FS` 或 `Config.LoadParticles` 加载 `.particles.yaml` 与 `.effect.yaml`）、音效启停回调（`Config.PlaySound`）、目标挂点追踪（`Config.ResolveAttach`）、确定性镜头震动（`ShakeOffset` / `Config.OnShake`）、目标精灵闪烁状态（`FlashState` / `Config.OnFlash`）以及动画回调（`Config.OnAnimation` / `Config.OnAnimationStop`）。
 - `Runner.WatchCaster(caster, target)` 和 `Runner.WatchSheet(sheet, target)` 订阅 `ability.Caster` 与 `stats.Sheet` 的事件（保留原有回调）并注册监听，回滚后调用一次 `Runner.Reconcile(step)` 即可协调所有已监听的施法器与属性表。

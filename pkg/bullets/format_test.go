@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
 )
 
 func readFixture(t testing.TB) []byte {

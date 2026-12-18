@@ -6,9 +6,9 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/rpgdata"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 // GuardAction returns the standard defensive Action that halves incoming HP damage for one turn.

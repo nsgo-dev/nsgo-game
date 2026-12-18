@@ -8,7 +8,7 @@ order: 80
 `game/undo` 为解谜和回合制游戏记录可撤销的操作，支持撤销与重做，并为游戏内编辑器提供操作上限、合并和保存标记。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/undo"
+import "github.com/nsgo-dev/nsgo-game/pkg/undo"
 ```
 
 `undo` 中没有任何代码读取时钟、启动 goroutine 或保存包级状态。

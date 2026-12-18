@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // schemaCommand writes the project's scene JSON Schema to stdout or -out. When the project has its own editor command (a main package in cmd/editor importing editorcmd, or a main built with the gameeditor tag), it runs that command with -schema so the project's registered component types and plugins appear in the schema; otherwise it writes the built-in scene schema.

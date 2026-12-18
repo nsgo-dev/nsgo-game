@@ -3,8 +3,8 @@ package console_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/online/admin/console"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin/console"
 )
 
 func TestFormatConformance(t *testing.T) {

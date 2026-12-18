@@ -36,7 +36,7 @@ func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go test -c: %v\n%s", err, out)
 	}
-	cmd := exec.Command(goTool, "tool", "objdump", "-s", `^github\.com/nsgo-dev/game/(pkg/physics(_test)?|internal/detmath)\.`, exe)
+	cmd := exec.Command(goTool, "tool", "objdump", "-s", `^github\.com/nsgo-dev/nsgo-game/(pkg/physics(_test)?|internal/detmath)\.`, exe)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

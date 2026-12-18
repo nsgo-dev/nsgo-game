@@ -8,7 +8,7 @@ order: 92
 `pkg/mergegame` 提供合并游戏的数据与规则：两个相同物品合成下一层级的合成链；消耗体力和一次充能、按权重掉落物品的生成器；用棋盘上的物品换取金币和经验的订单；以及带锁定格子、出售与撤销出售、并在每一步后保存状态的棋盘。它不负责绘制，由游戏的视图根据拖拽和点击来驱动。[merge2d 模板](template-merge2d.md)是基于它的完整游戏。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/mergegame"
+import "github.com/nsgo-dev/nsgo-game/pkg/mergegame"
 ```
 
 > **稳定性**：`pkg/mergegame` 处于实验阶段；见[API 稳定性](stability.md)。

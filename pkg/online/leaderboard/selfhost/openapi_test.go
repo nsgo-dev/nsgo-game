@@ -26,7 +26,7 @@ import (
 	"github.com/pb33f/libopenapi-validator/config"
 	v3 "github.com/pb33f/libopenapi/datamodel/high/v3"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 func loadOpenAPI(t *testing.T) (libopenapi.Document, *v3.Document, validator.Validator) {

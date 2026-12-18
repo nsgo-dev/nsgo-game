@@ -116,7 +116,7 @@ Use compressed `aac` (`.m4a`) or `mp3` for music and ambience, and lower-rate mo
 Keep package growth visible from the start instead of discovering it before store submission:
 
 - Declare `export.budgets.downloadSizeMB` in `game.yaml` so the editor's Build and Release screen checks built packages against your target ceiling.
-- Run `go tool game size` (or `go run github.com/nsgo-dev/game/cmd/game size` from a game's own module) on `.wasm`, `.aab`, `.apk` and `.ipa` artifacts in local builds and CI:
+- Run `go tool game size` (or `go run github.com/nsgo-dev/nsgo-game/cmd/game size` from a game's own module) on `.wasm`, `.aab`, `.apk` and `.ipa` artifacts in local builds and CI:
 
 ```sh
 go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown

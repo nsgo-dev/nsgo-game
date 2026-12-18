@@ -3,8 +3,8 @@ package lightbake
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // TestRenderCameraSunAngleSoftensShadowEdge checks that RenderCamera samples a sun's angular diameter too: a floor point 5 cm inside the edge of a roof 2 m above it is fully shadowed by a sun without an angle, and partly lit by one whose cone reaches past the edge (8 degrees spans 2 * 2 * tan(4) = 28 cm there).

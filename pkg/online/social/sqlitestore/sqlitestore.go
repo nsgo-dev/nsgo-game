@@ -17,7 +17,7 @@ import (
 
 	"modernc.org/sqlite"
 
-	"github.com/nsgo-dev/game/pkg/online/social/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/sqlstore"
 )
 
 // SQLite's extended result codes for a violated UNIQUE or PRIMARY KEY constraint.

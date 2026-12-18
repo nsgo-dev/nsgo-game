@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/vn"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/vn"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

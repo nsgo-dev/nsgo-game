@@ -3,8 +3,8 @@ package match3_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/match3"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 func ExampleParseLevel() {

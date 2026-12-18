@@ -3,7 +3,7 @@ package fluid3d_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 )
 
 func ExampleNewDomain() {

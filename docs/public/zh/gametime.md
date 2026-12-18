@@ -8,7 +8,7 @@ order: 79
 `gametime` 提供确定性的游戏内日历时钟、带版本号的 YAML 日历/每日日程/昼夜光照格式、定时日历事件、2D 与 3D 昼夜光照工具，以及面向对话与任务条件的 `flow.Vars` 变量绑定。`gametime` 中的一切都不读取设备墙上时钟。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gametime"
+import "github.com/nsgo-dev/nsgo-game/pkg/gametime"
 ```
 
 ## 日历 YAML

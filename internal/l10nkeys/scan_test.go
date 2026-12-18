@@ -5,8 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/internal/l10nkeys"
-	"github.com/nsgo-dev/game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/internal/l10nkeys"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 )
 
 func TestScanAllSourcesMissingAndUnused(t *testing.T) {
@@ -31,7 +31,7 @@ plurals:
 
 import (
 	"time"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 type Item struct {
@@ -196,7 +196,7 @@ strings:
 
 import (
 	"time"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 func draw(t *l10n.Localizer, cat *l10n.Catalog) {

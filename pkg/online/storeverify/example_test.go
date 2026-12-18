@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/storeverify"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify"
 )
 
 func ExampleAppStore_SignPromotionalOffer() {

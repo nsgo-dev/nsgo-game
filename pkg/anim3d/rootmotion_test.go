@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // pitchYawClip is a 1 s looping clip whose root yaws by 90 degrees and pitches by 60 degrees per loop, so the order in which step rotations compose is observable.

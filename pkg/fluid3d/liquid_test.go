@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 )
 
 func damBreak(t *testing.T, cfg fluid3d.LiquidConfig) *fluid3d.LiquidDomain {

@@ -3,8 +3,8 @@ package gametime_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/gametime"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
 )
 
 func TestCalendarFormatConformance(t *testing.T) {

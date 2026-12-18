@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
 )
 
 // memAudit keeps the records an admin server logs.

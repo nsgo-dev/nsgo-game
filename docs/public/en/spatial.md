@@ -8,7 +8,7 @@ order: 53
 `game/spatial` finds the 2D objects near an area or inside the view without testing every one: broad-phase spatial indices (`Hash`, `Quadtree`) and viewport sprite culling (`CullBatch`, `BatchCuller`, `Cull`), allocation-free once warm. The object pools are in [mempool](mempool.md).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/spatial"
+import "github.com/nsgo-dev/nsgo-game/pkg/spatial"
 ```
 
 ## 2D spatial indices (`Hash`, `Quadtree`)
@@ -71,7 +71,7 @@ Equal distances favor earlier insertions. Updating an entry keeps its place in t
 Servers, replay verifiers and bots can use the core-free `spatial/index` package without importing NSGo's UI runtime:
 
 ```go
-import "github.com/nsgo-dev/game/pkg/spatial/index"
+import "github.com/nsgo-dev/nsgo-game/pkg/spatial/index"
 
 grid := index.NewHash[uint64](64) // coordinates are float64
 bounds := index.Bounds{Origin: index.Point{X: x, Y: y}, Size: index.Size{Width: w, Height: h}}

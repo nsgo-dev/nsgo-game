@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/pgstore"
 )
 
 // Open connects to Postgres for persistent notification storage and OpenBus

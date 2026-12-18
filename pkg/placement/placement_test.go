@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/undo"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/undo"
 )
 
 // Change must be a move an undo history can hold.

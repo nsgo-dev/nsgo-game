@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // Two desktop machines sharing a Steam Auto-Cloud directory sync saves, deletions and conflicts through DirCloud and CloudSyncer.

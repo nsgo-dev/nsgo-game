@@ -7,7 +7,7 @@ package scifi
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // TeleporterPad is a steel pad glowing on the floor, its rings rippling outward, with a soft column of light rising off it, rings of light lifting away and sparkles drifting up through them. It is registered as "scifi/teleporter-pad".

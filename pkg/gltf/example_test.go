@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // floats packs little-endian float32 values as a glTF buffer stores them.

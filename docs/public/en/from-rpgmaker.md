@@ -33,8 +33,8 @@ The biggest change is that there is no built-in RPG. RPG Maker gives you a datab
 
 ## Not here yet
 
-- **Most event commands**: map events have `say`, `wait`, `set` and `self` commands. Choices, conditional branches, item and transfer commands are tracked in [#1755](https://github.com/nsgo-dev/game/issues/1755); until then, `trigger2d` components on map objects with a scene's `connections`, Go handlers, and `dialogue` variables cover them ([Editor & Scene Format](editor.md#connections-490)).
+- **Most event commands**: map events have `say`, `wait`, `set` and `self` commands. Choices, conditional branches, item and transfer commands are tracked in [#1755](https://github.com/nsgo-dev/nsgo-game/issues/1755); until then, `trigger2d` components on map objects with a scene's `connections`, Go handlers, and `dialogue` variables cover them ([Editor & Scene Format](editor.md#connections-490)).
 
 ## First project
 
-Create a project from the RPG template with `go run github.com/nsgo-dev/game/cmd/game@latest new -template rpg2d mygame`: a town and a meadow to walk, people with branching dialogue, an inventory with equipment, one quest, turn-based battles and three save slots ([guide](template-rpg2d.md)). Open it with `go tool game editor`: its 2D viewport takes the place of the map editor, and the files it saves are the same YAML the game loads.
+Create a project from the RPG template with `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template rpg2d mygame`: a town and a meadow to walk, people with branching dialogue, an inventory with equipment, one quest, turn-based battles and three save slots ([guide](template-rpg2d.md)). Open it with `go tool game editor`: its 2D viewport takes the place of the map editor, and the files it saves are the same YAML the game loads.

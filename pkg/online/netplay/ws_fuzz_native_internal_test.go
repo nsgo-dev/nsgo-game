@@ -8,7 +8,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
 )
 
 func FuzzReadWSFrame(f *testing.F) {

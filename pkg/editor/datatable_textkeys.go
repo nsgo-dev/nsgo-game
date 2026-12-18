@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/projectwalk"
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/internal/projectwalk"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"go.yaml.in/yaml/v3"
 )
 

@@ -3,9 +3,9 @@
 package moves
 
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/arcane"
-	"github.com/nsgo-dev/game/pkg/pixelfx/fire"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/arcane"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire"
 )
 
 // When he points and when the meteor hits, in effect time; variables so sums with them round as pixelfx's do.

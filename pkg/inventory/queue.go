@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
-	"github.com/nsgo-dev/game/pkg/save/savepart"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 	"go.yaml.in/yaml/v3"
 )
 

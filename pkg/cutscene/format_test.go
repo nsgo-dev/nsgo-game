@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 )
 
 const intro = `version: 1

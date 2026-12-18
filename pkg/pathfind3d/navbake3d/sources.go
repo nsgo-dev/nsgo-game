@@ -4,8 +4,8 @@ import (
 	"math"
 	"sort"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // SourceID identifies the triangles and off-mesh links one Add call added to a Geometry. IDs start at 1 and are never reused by one Geometry; the zero value is invalid.

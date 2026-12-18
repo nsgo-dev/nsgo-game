@@ -186,8 +186,8 @@ jobs:
             *)
               # Every other package, dealt into four shards by the seconds above, slowest first, each to the shard with the fewest so far; every shard computes the same deal. Dealt round-robin by go list's order instead, the slow packages bunched up: two of three shards ran past 35 minutes every night.
               pkgs=$(go list ./... \
-                | grep -vx -e 'github.com/nsgo-dev/game/pkg/editor' -e 'github.com/nsgo-dev/game/pkg/scenemodel' \
-                | awk 'BEGIN { n = split(ENVIRON["PACKAGE_SECONDS"], line, "\n"); for (k = 1; k <= n; k++) if (split(line[k], f, " ") == 2) w["github.com/nsgo-dev/game/" f[1]] = f[2] } { print (($0 in w) ? w[$0] : 5), NR, $0 }' \
+                | grep -vx -e 'github.com/nsgo-dev/nsgo-game/pkg/editor' -e 'github.com/nsgo-dev/nsgo-game/pkg/scenemodel' \
+                | awk 'BEGIN { n = split(ENVIRON["PACKAGE_SECONDS"], line, "\n"); for (k = 1; k <= n; k++) if (split(line[k], f, " ") == 2) w["github.com/nsgo-dev/nsgo-game/" f[1]] = f[2] } { print (($0 in w) ? w[$0] : 5), NR, $0 }' \
                 | sort -k1,1nr -k2,2n \
                 | awk -v i="$SHARD_INDEX" -v n=4 'BEGIN { for (s = 1; s <= n; s++) load[s] = 0 } { best = 1; for (s = 2; s <= n; s++) if (load[s] < load[best]) best = s; load[best] += $1; if (best == i) print $3 }')
               ;;

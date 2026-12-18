@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics"
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics/pgstore"
 )
 
 const dsnEnv = "ANALYTICS_POSTGRES_DSN"

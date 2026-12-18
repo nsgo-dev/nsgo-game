@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/savefile"
+	"github.com/nsgo-dev/nsgo-game/internal/savefile"
 )
 
 func TestWriteWithBackupPreservesPreviousValidCopy(t *testing.T) {

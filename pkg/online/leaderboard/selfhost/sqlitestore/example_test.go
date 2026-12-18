@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlitestore"
 )
 
 // Open migrates the leaderboard schema and returns a selfhost.Store; Save keeps each account's best score on a configured board.

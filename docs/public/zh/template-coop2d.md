@@ -8,10 +8,10 @@ order: 189
 `coop2d` 是一个 1 到 4 人的联网 2D 协作房间：房间码和邀请链接、服务器上的权威固定 tick、玩家在共同的场地里移动且每人有自己的视图、一个共同目标、在宽限期内从断线或页面刷新中重新加入、队友站到倒地的玩家附近把他救起，以及没有队友站着时的单人重生。用下面的命令从它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template coop2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template coop2d mygame
 ```
 
-也可以用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/game/template/coop2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
+也可以用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/nsgo-game/template/coop2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
 
 ## 运行
 

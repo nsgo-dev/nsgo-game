@@ -3,8 +3,8 @@ package sceneformat_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestFormatConformance checks the scene format on the fixtures that are already in the bytes Encode writes. testdata/cave_room.scene.yaml keeps its hand-written quoting, zero values and key order for the parser tests and fuzz seeds, so its canonical form is checked from testdata/canonical instead.

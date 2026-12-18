@@ -3,7 +3,7 @@ package sceneformat_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestAreaLightShapeLightmapHash checks that an explicit rect keeps the hash an unset shape gives, so existing bakes stay current, and that a disk changes it.

@@ -5,10 +5,10 @@ group: 界面与玩法
 order: 66
 ---
 
-`github.com/nsgo-dev/game/pkg/ability` 运行玩法技能：消耗、冷却、充能、施法与引导时间、标签查询（`requires`、`blockedBy`、`cancels`）以及对自身或目标施加的玩法效果，由 [input](input.md) 动作触发，并按 [`gameloop.Loop`](loop.md) 的固定步长逐步推进。
+`github.com/nsgo-dev/nsgo-game/pkg/ability` 运行玩法技能：消耗、冷却、充能、施法与引导时间、标签查询（`requires`、`blockedBy`、`cancels`）以及对自身或目标施加的玩法效果，由 [input](input.md) 动作触发，并按 [`gameloop.Loop`](loop.md) 的固定步长逐步推进。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ability"
+import "github.com/nsgo-dev/nsgo-game/pkg/ability"
 ```
 
 ## 技能集

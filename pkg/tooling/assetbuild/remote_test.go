@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/assets/remote"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/remote"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
 )
 
 func TestBuildRemoteHashesAndManifest(t *testing.T) {

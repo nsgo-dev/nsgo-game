@@ -7,7 +7,7 @@ import (
 	"net"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/tooling/godebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/godebug"
 )
 
 // delveAttachWriter passes everything written to it through to w and, whenever a complete line is Delve's listen announcement (printed on every build of nsgo dev -debug), prints the ready IDE attach configuration for the announced address to w.

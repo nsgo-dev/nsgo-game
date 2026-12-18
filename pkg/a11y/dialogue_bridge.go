@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 )
 
 // dialogueCaptionHold is how long a bridged dialogue caption stays on the track;

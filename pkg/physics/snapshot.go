@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -6,7 +6,7 @@ order: 165
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/eos"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 ```
 
 `eos` binds Epic Online Services (EOS) for desktop Epic Games Store builds (macOS, Linux, and Windows) through `purego` with no cgo or hand-written C, and provides an injectable callback `Driver` contract for tests and non-desktop targets (where opening the native library returns `ErrUnavailable`). Every operation is asynchronous and delivers its result on the engine goroutine.

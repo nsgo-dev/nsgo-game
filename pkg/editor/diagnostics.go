@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -86,13 +86,13 @@ func (e *Editor) diagnosticsManifest() diaglog.Manifest {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, dep := range info.Deps {
 			switch dep.Path {
-			case "github.com/nsgo-dev/game":
+			case "github.com/nsgo-dev/nsgo-game":
 				m.EditorVersion = dep.Version
 			case "github.com/nsgo-dev/nsgo":
 				m.NSGoVersion = dep.Version
 			}
 		}
-		if info.Main.Path == "github.com/nsgo-dev/game" {
+		if info.Main.Path == "github.com/nsgo-dev/nsgo-game" {
 			m.EditorVersion = info.Main.Version
 		}
 	}

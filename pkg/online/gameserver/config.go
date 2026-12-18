@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 	"go.yaml.in/yaml/v3"
 )
 

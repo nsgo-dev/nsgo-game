@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 )
 
 func TestWriteModKitIsDeterministic(t *testing.T) {

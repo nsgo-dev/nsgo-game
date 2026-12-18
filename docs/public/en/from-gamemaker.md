@@ -38,4 +38,4 @@ The biggest change is where the game logic lives. In GameMaker you write GML in 
 
 ## First project
 
-Start from a template close to the game you have: `go run github.com/nsgo-dev/game/cmd/game@latest new -template platformer2d mygame` writes a platformer with rooms, a controller and a checkpoint ([guide](template-platformer2d.md)), and `new -list` names the others ([Templates](templates.md)). Open the project with `go tool game editor`: its 2D viewport is the room editor, its inspector edits an object's components and properties, and the files it saves are the same YAML the game loads.
+Start from a template close to the game you have: `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template platformer2d mygame` writes a platformer with rooms, a controller and a checkpoint ([guide](template-platformer2d.md)), and `new -list` names the others ([Templates](templates.md)). Open the project with `go tool game editor`: its 2D viewport is the room editor, its inspector edits an object's components and properties, and the files it saves are the same YAML the game loads.

@@ -265,7 +265,7 @@ func Unmarshal(data []byte) (*Reference, error) {
 }
 
 // readStability reads each package's stability status from root/docs/public/en/stability.md when the file exists.
-// Paths in the table are relative to the module's parent (e.g. "game/pkg/sprite" for module "github.com/nsgo-dev/game"), or full import paths.
+// Paths in the table start with the module's short name, its last element without an "nsgo-" prefix (e.g. "game/pkg/sprite" for module "github.com/nsgo-dev/nsgo-game"), or are full import paths.
 func readStability(root, module string) (map[string]Status, error) {
 	p := filepath.Join(root, "docs", "public", "en", "stability.md")
 	f, err := os.Open(p)
@@ -277,7 +277,7 @@ func readStability(root, module string) (map[string]Status, error) {
 	}
 	defer f.Close()
 
-	base := path.Base(module)
+	base := strings.TrimPrefix(path.Base(module), "nsgo-")
 	statuses := map[string]Status{}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {

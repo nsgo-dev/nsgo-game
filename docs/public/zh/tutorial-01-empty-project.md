@@ -18,7 +18,7 @@ order: 4
 ```sh
 mkdir starcatcher && cd starcatcher
 go mod init example.com/starcatcher
-go get github.com/nsgo-dev/game
+go get github.com/nsgo-dev/nsgo-game
 go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo@v0.4.0
 ```
 

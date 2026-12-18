@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
 )
 
 func TestReadFiltersAndPages(t *testing.T) {

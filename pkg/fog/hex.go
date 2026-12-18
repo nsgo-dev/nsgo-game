@@ -3,7 +3,7 @@ package fog
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 func (f *Fog) hexOffsetToAxial(col, row int) (q, r int) {

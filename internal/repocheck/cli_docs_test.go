@@ -81,7 +81,7 @@ var cliDocNoteSections = map[string]map[string]bool{
 	},
 }
 
-const newcomerNewCommand = "go run github.com/nsgo-dev/game/cmd/game@latest new"
+const newcomerNewCommand = "go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new"
 
 var newcomerEntryPoints = []string{
 	"README.md",
@@ -94,7 +94,7 @@ var newcomerEntryPoints = []string{
 	"skills/nsgo-game/SKILL.md",
 }
 
-// checkCLIDocs scans README, docs/public/en, docs/public/zh, and skills/nsgo-game for "nsgo game" commands and verifies every newcomer entry point leads with `go run github.com/nsgo-dev/game/cmd/game@latest new`.
+// checkCLIDocs scans README, docs/public/en, docs/public/zh, and skills/nsgo-game for "nsgo game" commands and verifies every newcomer entry point leads with `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new`.
 func checkCLIDocs(root string) ([]string, error) {
 	var files []string
 	readme := filepath.Join(root, "README.md")
@@ -164,13 +164,13 @@ func checkCLIDocs(root string) ([]string, error) {
 				continue
 			}
 			if inFence {
-				problems = append(problems, fmt.Sprintf(`%s:%d: fenced code block contains "nsgo game"; use "go run github.com/nsgo-dev/game/cmd/game@latest" or "go tool game" while templates pin NSGo v0.3.4`, rel, i+1))
+				problems = append(problems, fmt.Sprintf(`%s:%d: fenced code block contains "nsgo game"; use "go run github.com/nsgo-dev/nsgo-game/cmd/game@latest" or "go tool game" while templates pin NSGo v0.3.4`, rel, i+1))
 				continue
 			}
 			if allowedSections != nil && allowedSections[section] {
 				continue
 			}
-			problems = append(problems, fmt.Sprintf(`%s:%d: contains "nsgo game" (section %q); use "go run github.com/nsgo-dev/game/cmd/game@latest" or "go tool game" while templates pin NSGo v0.3.4`, rel, i+1, section))
+			problems = append(problems, fmt.Sprintf(`%s:%d: contains "nsgo game" (section %q); use "go run github.com/nsgo-dev/nsgo-game/cmd/game@latest" or "go tool game" while templates pin NSGo v0.3.4`, rel, i+1, section))
 		}
 	}
 
@@ -192,7 +192,7 @@ func checkCLIDocs(root string) ([]string, error) {
 	return problems, nil
 }
 
-// TestCLIDocsAvoidLegacyNSGoGame checks that while project templates pin NSGo v0.3.4 (whose built-in `nsgo game` hard-codes the pre-migration github.com/nsgo-dev/game/packages/game module), docs, README and the agent skill lead with `go run github.com/nsgo-dev/game/cmd/game@latest` and `go tool game` rather than `nsgo game`.
+// TestCLIDocsAvoidLegacyNSGoGame checks that while project templates pin NSGo v0.3.4 (whose built-in `nsgo game` hard-codes the pre-migration github.com/nsgo-dev/game/packages/game module), docs, README and the agent skill lead with `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest` and `go tool game` rather than `nsgo game`.
 func TestCLIDocsAvoidLegacyNSGoGame(t *testing.T) {
 	legacy, pins, err := templatesPinLegacyNSGo(".")
 	if err != nil {

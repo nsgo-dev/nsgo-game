@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -151,8 +151,8 @@ autoload:
 			fmt.Sprintf("\t%s/game/lever/system.go:83 +0x4c", dir),
 			"example.com/dungeon/game/lever.(*System).Update(0xc00012a000, 0x1)",
 			fmt.Sprintf("\t%s/game/lever/system.go:57 +0x24", dir),
-			"github.com/nsgo-dev/game.(*Loop).StepNow(0xc000090000, 0x1)",
-			"\t/go/pkg/mod/github.com/nsgo-dev/game@v0.1.0/loop.go:175 +0x90",
+			"github.com/nsgo-dev/nsgo-game.(*Loop).StepNow(0xc000090000, 0x1)",
+			"\t/go/pkg/mod/github.com/nsgo-dev/nsgo-game@v0.1.0/loop.go:175 +0x90",
 			"github.com/nsgo-dev/nsgo/core.(*Scope).frame(0xc000080000)",
 			"\t/go/pkg/nsgo/core/scope.go:221 +0x38",
 			"runtime.gopanic(0x1, 0x2)",

@@ -8,7 +8,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // CoinCollect bursts a coin into a fountain of spinning coins that hang, then zip one by one into a HUD counter that pops and ticks up, glints and folds away. It is registered as "ui/coin-collect".

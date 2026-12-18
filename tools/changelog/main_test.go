@@ -188,16 +188,16 @@ func TestBumpRewritesEveryReleaseFileGroup(t *testing.T) {
 			want:   "| `v0.2.0` | `1.27+` | `v0.4.0+` | macOS |\n",
 		},
 		"template/template/go.mod.tmpl": {
-			before: "require (\n\tgithub.com/nsgo-dev/game v0.3.1-0.20261201021414-a2876d276c9e\n\tgithub.com/nsgo-dev/nsgo v0.4.1-0.20261201013927-8e5c1cc14ee7\n\tgithub.com/nsgo-dev/goja v0.1.0-nsgo.2.0.20261122032045-fee2b34506fc // indirect\n)\n",
-			want:   "require (\n\tgithub.com/nsgo-dev/game v0.2.0\n\tgithub.com/nsgo-dev/nsgo v0.4.1-0.20261201013927-8e5c1cc14ee7\n\tgithub.com/nsgo-dev/goja v0.1.0-nsgo.2.0.20261122032045-fee2b34506fc // indirect\n)\n",
+			before: "require (\n\tgithub.com/nsgo-dev/nsgo-game v0.3.1-0.20261201021414-a2876d276c9e\n\tgithub.com/nsgo-dev/nsgo v0.4.1-0.20261201013927-8e5c1cc14ee7\n\tgithub.com/nsgo-dev/goja v0.1.0-nsgo.2.0.20261122032045-fee2b34506fc // indirect\n)\n",
+			want:   "require (\n\tgithub.com/nsgo-dev/nsgo-game v0.2.0\n\tgithub.com/nsgo-dev/nsgo v0.4.1-0.20261201013927-8e5c1cc14ee7\n\tgithub.com/nsgo-dev/goja v0.1.0-nsgo.2.0.20261122032045-fee2b34506fc // indirect\n)\n",
 		},
 		"template/starter/template/go.mod.tmpl": {
-			before: "require github.com/nsgo-dev/game v0.1.0\n",
-			want:   "require github.com/nsgo-dev/game v0.2.0\n",
+			before: "require github.com/nsgo-dev/nsgo-game v0.1.0\n",
+			want:   "require github.com/nsgo-dev/nsgo-game v0.2.0\n",
 		},
 		"internal/gamecli/_templates/projects/starter/go.mod.tmpl": {
-			before: "require (\n\tgithub.com/nsgo-dev/game v0.3.1-0.20261201021414-a2876d276c9e\n\tgithub.com/nsgo-dev/nsgo v0.4.0\n)\n",
-			want:   "require (\n\tgithub.com/nsgo-dev/game v0.2.0\n\tgithub.com/nsgo-dev/nsgo v0.4.0\n)\n",
+			before: "require (\n\tgithub.com/nsgo-dev/nsgo-game v0.3.1-0.20261201021414-a2876d276c9e\n\tgithub.com/nsgo-dev/nsgo v0.4.0\n)\n",
+			want:   "require (\n\tgithub.com/nsgo-dev/nsgo-game v0.2.0\n\tgithub.com/nsgo-dev/nsgo v0.4.0\n)\n",
 		},
 	}
 	for name, tc := range files {
@@ -205,7 +205,7 @@ func TestBumpRewritesEveryReleaseFileGroup(t *testing.T) {
 	}
 	// Files outside the managed trees (for example another worktree) must not be touched.
 	worktreeFile := ".worktrees/other/template/template/go.mod.tmpl"
-	worktreeOriginal := "require github.com/nsgo-dev/game v0.1.0\n"
+	worktreeOriginal := "require github.com/nsgo-dev/nsgo-game v0.1.0\n"
 	write(t, root, worktreeFile, worktreeOriginal)
 
 	if err := run(root, []string{"bump", "0.2.0"}, time.Now()); err != nil {
@@ -228,8 +228,8 @@ func TestBumpRejectsInvalidAndAlreadyCurrentVersions(t *testing.T) {
 		"apps/editor/nsgo.yaml":                 "version: 0.1.0\n",
 		"apps/launcher/nsgo.yaml":               "version: 0.1.0\n",
 		"docs/readme/README.fr.md":              "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n",
-		"template/starter/template/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
-		"internal/gamecli/_templates/projects/starter/go.mod.tmpl": "require github.com/nsgo-dev/game v0.1.0\n",
+		"template/starter/template/go.mod.tmpl": "require github.com/nsgo-dev/nsgo-game v0.1.0\n",
+		"internal/gamecli/_templates/projects/starter/go.mod.tmpl": "require github.com/nsgo-dev/nsgo-game v0.1.0\n",
 	}
 	for name, text := range files {
 		write(t, root, name, text)
@@ -254,7 +254,7 @@ func TestBumpLeavesFilesUntouchedOnError(t *testing.T) {
 	write(t, root, "apps/editor/nsgo.yaml", "version: 0.1.0\n")
 	write(t, root, "apps/launcher/nsgo.yaml", "version: 0.1.0\n")
 	write(t, root, "docs/readme/README.fr.md", "| `v0.1.0` | `1.27+` | `v0.4.0+` |\n")
-	write(t, root, "template/starter/template/go.mod.tmpl", "require github.com/nsgo-dev/game v0.1.0\n")
+	write(t, root, "template/starter/template/go.mod.tmpl", "require github.com/nsgo-dev/nsgo-game v0.1.0\n")
 	write(t, root, "internal/gamecli/_templates/projects/starter/go.mod.tmpl", "module {{.Module}}\n") // missing game pin
 
 	if err := run(root, []string{"bump", "0.2.0"}, time.Now()); err == nil {
@@ -272,7 +272,7 @@ func TestNotesShortensToWholeSubsections(t *testing.T) {
 		added.WriteString("- an addition long enough to fill the release body (#1).\n")
 	}
 	text := "# Changelog\n\n## Unreleased\n\n## [1.2.0] - 2026-12-01\n\nIntro.\n\n### Added\n\n" + added.String() + "\n### Changed\n\n- a change (#2).\n\n### Removed\n\n- a removal (#3).\n\n### Fixed\n\n- a fix (#4).\n"
-	link := "https://github.com/nsgo-dev/game/blob/v1.2.0/CHANGELOG.md"
+	link := "https://github.com/nsgo-dev/nsgo-game/blob/v1.2.0/CHANGELOG.md"
 	const limit = 2000
 	got, err := notes(text, "1.2.0", limit, link)
 	if err != nil {
@@ -303,7 +303,7 @@ func TestNotesShortensToWholeSubsections(t *testing.T) {
 // TestRepositoryNotesFitGitHub checks the repository's newest release against the limit release.yml passes.
 func TestRepositoryNotesFitGitHub(t *testing.T) {
 	text := read(t, "../../CHANGELOG.md")
-	got, err := notes(text, "0.1.0", 120000, "https://github.com/nsgo-dev/game/blob/v0.1.0/CHANGELOG.md")
+	got, err := notes(text, "0.1.0", 120000, "https://github.com/nsgo-dev/nsgo-game/blob/v0.1.0/CHANGELOG.md")
 	if err != nil {
 		t.Fatal(err)
 	}

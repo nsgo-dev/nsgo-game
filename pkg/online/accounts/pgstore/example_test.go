@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/accounts/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/pgstore"
 )
 
 // Open connects to Postgres and returns an accounts.Store with the schema created, ready to pass to accounts.New. The example needs a running database, so it is compiled but not run; read the DSN from the environment or a file, never from a command line.

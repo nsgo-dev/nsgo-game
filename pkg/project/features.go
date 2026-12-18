@@ -10,7 +10,7 @@ import (
 	"unicode"
 )
 
-// buildFeatures is an optional comma-separated list of preset feature tags injected at link time by game release via -ldflags "-X github.com/nsgo-dev/game/pkg/project.buildFeatures=...".
+// buildFeatures is an optional comma-separated list of preset feature tags injected at link time by game release via -ldflags "-X github.com/nsgo-dev/nsgo-game/pkg/project.buildFeatures=...".
 var buildFeatures string
 
 var (

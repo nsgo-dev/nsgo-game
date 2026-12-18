@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Fountain is a stone basin whose jet rises from its spout and blooms into glassy arcs that break into beads, fall back and plink into the water with rings. It is registered as "water/fountain".

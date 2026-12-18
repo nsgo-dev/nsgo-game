@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 // tileChange is one cell a tile command changes, at index row*width+col of its grid, with the tile value before and after: a single grid's tile ID, or a layered grid's cell as sceneformat.TileLayerDoc.Cell returns it.

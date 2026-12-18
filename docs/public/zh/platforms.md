@@ -7,7 +7,7 @@ order: 153
 
 NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Android 和 Web），同时也与 NSGo 的实验性目标（鸿蒙、tvOS、watchOS、小程序和小游戏）共用同一套代码，但各平台的功能可用性与 CI 测试覆盖并不一致。下表每个单元格都对照 NSGo `v0.3.4` 与本仓库当前的构建标签和工作流逐项核验，并为每一项缺失附上了对应的上游 issue 链接。
 
-- **支持**：在 NSGo `v0.3.4` 与 `nsgo-dev/game` 中已具备完整的平台支持。
+- **支持**：在 NSGo `v0.3.4` 与 `nsgo-dev/nsgo-game` 中已具备完整的平台支持。
 - **部分支持 (N)**：可用，但存在[脚注](#脚注)中说明的平台限制或待补全环节。
 - **不可用**：运行时返回不支持/不可用错误，或在编译期被排除；已链接追踪 issue。
 - **不在范围内**：目标平台本身没有对应的原生能力，或该功能不属于此平台范畴。
@@ -58,8 +58,8 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 17. **Android 游戏服务**：Go 侧线协议（`gameservices_android.go`）已就位，但 NSGo `v0.3.4` 预构建的 `NsgoView.java` 尚未置位 Play Games Services 能力位（`more & 64`），因此 `Env.CanUseGameServices()` 目前为 `false`，在 Java 反射挂钩落地前 `achievements` 与 `leaderboard` 会返回 `ErrUnsupported`（`docs/architecture/gameservices.md`）。
 18. **Linux 与 Web 本地通知**：即时通知可用且 `Env.CanScheduleNotifications()` 为 `true`，但定时通知由 `driver.NotificationScheduler` 保存在内存中，仅在应用或页面保持打开期间触发（`linux/env.go`、`web/env.go`、`docs/architecture/services.md`）。
 19. **Steam 集成**：`pkg/online/presence`（经 `purego` 调用 `ISteamFriends`）、`pkg/modding`（经 `purego` 调用 `SteamWorkshop`）和 `liveops.DirCloud`（Steam Auto-Cloud）可在 macOS、Windows 与 Linux 上编译运行，但在 Steam 客户端、Steam Linux Runtime、Steam Deck / gamescope、Steam 叠加层与 Steam Input 下的真机验证仍在 [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228) 中推进。
-20. **Windows CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 交叉编译并检查 `windows`，并在 Windows 运行器上执行 `go tool nsgo test ./...` 和受影响示例的测试（[game#1305](https://github.com/nsgo-dev/game/issues/1305)），但没有在 Windows 窗口中对示例做冒烟测试。
-21. **iOS 与 Android CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 编译并检查 `ios`、`ios_simulator` 与 `android`，`.github/workflows/nightly.yml` 每晚在 iOS 模拟器和 Android 模拟器上对 Cave Run 和教程最后一章做冒烟测试（[game#1306](https://github.com/nsgo-dev/game/issues/1306)），但两者上都不运行测试套件。
+20. **Windows CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 交叉编译并检查 `windows`，并在 Windows 运行器上执行 `go tool nsgo test ./...` 和受影响示例的测试（[game#1305](https://github.com/nsgo-dev/nsgo-game/issues/1305)），但没有在 Windows 窗口中对示例做冒烟测试。
+21. **iOS 与 Android CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 编译并检查 `ios`、`ios_simulator` 与 `android`，`.github/workflows/nightly.yml` 每晚在 iOS 模拟器和 Android 模拟器上对 Cave Run 和教程最后一章做冒烟测试（[game#1306](https://github.com/nsgo-dev/nsgo-game/issues/1306)），但两者上都不运行测试套件。
 22. **Web CI**：`.github/workflows/ci.yml` 使用 `go tool nsgo check` 交叉编译并检查 `web`，`.github/workflows/nightly.yml` 每晚在无头 Chromium 中对 Cave Run 和教程最后一章做冒烟测试，但测试套件不在浏览器中运行。
 
 ## 各行的判定依据
@@ -118,20 +118,20 @@ NSGo Game 面向六个主要构建目标（macOS、Windows、Linux、iOS、Andro
 | [nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671) | 微信与抖音小游戏目标 |
 | [nsgo#1208](https://github.com/nsgo-dev/nsgo/issues/1208) | Web 运动传感器（`WatchMotion`） |
 | [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228) | Steam 客户端、Steam Linux Runtime、Steam Deck、叠加层与 Steam Input 验证 |
-| [game#1305](https://github.com/nsgo-dev/game/issues/1305) | 在 Windows CI 运行器上运行 `nsgo-dev/game` 测试套件 |
-| [game#1306](https://github.com/nsgo-dev/game/issues/1306) | 在 iOS 模拟器与 Android 模拟器 CI 上冒烟运行示例 |
+| [game#1305](https://github.com/nsgo-dev/nsgo-game/issues/1305) | 在 Windows CI 运行器上运行 `nsgo-dev/nsgo-game` 测试套件 |
+| [game#1306](https://github.com/nsgo-dev/nsgo-game/issues/1306) | 在 iOS 模拟器与 Android 模拟器 CI 上冒烟运行示例 |
 
 ## 不在支持范围内
 
 - **游戏主机**（Nintendo Switch、PlayStation、Xbox）：主机 SDK 受保密协议（NDA）约束且需要 C 工具链，而 NSGo 与 NSGo Game 坚持纯 Go 且不含手写 C 代码。
-- **VR 与 AR**：在 NSGo 提供 XR 运行时之前暂不在范围内（[#495](https://github.com/nsgo-dev/game/issues/495)；详见[VR 与 AR](#vr-与-ar)）。
+- **VR 与 AR**：在 NSGo 提供 XR 运行时之前暂不在范围内（[#495](https://github.com/nsgo-dev/nsgo-game/issues/495)；详见[VR 与 AR](#vr-与-ar)）。
 - **平台特性排除项**：桌面操作系统没有系统级云存档服务（可使用搭配 Steam Auto-Cloud 的 `liveops.DirCloud` 或基于 [cloudsave](cloudsave.md) 的 `liveops.CloudClient`）；桌面端没有移动端触觉反馈或 Core Motion 传感器 API；浏览器无法打开原生 UDP 套接字；Steamworks 仅限桌面端；可视化[场景编辑器](editor.md)为桌面端创作工具。
 
 关于六个主要构建目标的打包、签名、公证、商店发布通道与 `nsgo check` 命令，详见[构建与发布](shipping.md)。
 
 ## VR 与 AR
 
-NSGo Game 目前不支持 VR 和 AR（[#495](https://github.com/nsgo-dev/game/issues/495)）。所有包都绘制到一个平面的 NSGo 视图中（`Canvas` 或 GPU 视图），并读取触摸、鼠标、键盘、手柄和设备运动传感器的输入。NSGo 目前在任何目标平台上都没有 XR 运行时，而本仓库只使用 NSGo 的公开 API、不包含平台代码，因此无法自行添加。
+NSGo Game 目前不支持 VR 和 AR（[#495](https://github.com/nsgo-dev/nsgo-game/issues/495)）。所有包都绘制到一个平面的 NSGo 视图中（`Canvas` 或 GPU 视图），并读取触摸、鼠标、键盘、手柄和设备运动传感器的输入。NSGo 目前在任何目标平台上都没有 XR 运行时，而本仓库只使用 NSGo 的公开 API、不包含平台代码，因此无法自行添加。
 
 等 NSGo 在至少一个运行时（桌面与 Android 头显上的 OpenXR、visionOS、ARKit、ARCore 或 WebXR）上提供以下能力后，这里才能开始 XR 的工作：
 

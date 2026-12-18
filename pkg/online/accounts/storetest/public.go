@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
 )
 
 // RunPublicProfiles runs the PublicProfileStore contract tests as subtests of t, each on a new empty store from open.

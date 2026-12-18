@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
-	"github.com/nsgo-dev/game/pkg/loot"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/loot"
 )
 
 // update makes TestDataFilesAreCanonical rewrite the data files in the form their encoders write: go tool nsgo test . -- -run TestDataFilesAreCanonical -update.

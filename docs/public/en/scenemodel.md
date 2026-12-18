@@ -8,7 +8,7 @@ order: 98
 `game/scenemodel` gives the objects of a [scene file](editor.md) their 3D look, so a 3D level is a text file a person or an AI can edit and review, as a 2D one is, instead of being assembled in Go. An object names a built-in primitive in `mesh`, a glTF, OBJ, or STL model in `model`, or a modular 3D grid map in `gridMap`, and `scenemodel.Build` turns the scene into a `scene3d` node tree whose nodes carry their geometry, materials and bounds, ready for `render3d.Queue` or the package's own `Renderer`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/scenemodel"
+import "github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 ```
 
 ## Fields
@@ -629,7 +629,7 @@ For command-line export of a scene (and optional timeline cutscene), run `go too
 
 ## Example
 
-[Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d) loads its level from `assets/shrine.scene.yaml`, which names its glTF diorama (shipping its stone and cedar textures as UASTC KTX2 via `KHR_texture_basisu`), builds it with `Build`, animates two of the model's nodes through the `scene3d` nodes `Build` made for them and draws the parts with its own fog shader.
+[Lantern 3D](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/lantern3d) loads its level from `assets/shrine.scene.yaml`, which names its glTF diorama (shipping its stone and cedar textures as UASTC KTX2 via `KHR_texture_basisu`), builds it with `Build`, animates two of the model's nodes through the `scene3d` nodes `Build` made for them and draws the parts with its own fog shader.
 
 A model's import sidecar can record clip slices and material remaps beside the glTF file (`model.clips`, `model.materials`; see [File Formats](formats.md#import-settings-sidecar)); `Build` does not apply them yet, and an object's `material` still replaces every material of the model.
 

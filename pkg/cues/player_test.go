@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
 )
 
 const burningSet = "version: 1\ncues:\n  - tag: cue.hit.fire\n    once: true\n    particles:\n      file: fx/hit.yaml\n  - tag: cue.status.burning\n    whileActive: true\n    particles:\n      file: fx/burning.yaml\n      attach: chest\n    sound:\n      file: sfx/burning.yaml\n      loop: true\n  - tag: cue.status.frozen\n    whileActive: true\n    animation: frozen\n"

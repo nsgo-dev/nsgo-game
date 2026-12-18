@@ -3,7 +3,7 @@ package gameserver
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // ErrRoomInboxFull reports a ChannelReliableOrdered packet refused because its member already has RoomLimits.PerPeer packets queued in the room and none of them is unreliable. Dropping a reliable packet would break its ordering guarantee, so the packet loop should disconnect that peer, as a WebSocketServer ends a client past its reliable cap.

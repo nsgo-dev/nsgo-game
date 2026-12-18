@@ -50,7 +50,7 @@ func docsView(l *Launcher) core.Node {
 		if copied == "c2" {
 			c2Lbl = l.tr("已复制", "Copied")
 		}
-		cmd1 := "go run github.com/nsgo-dev/game/cmd/game@latest new mygame\ncd mygame\ngo tool nsgo dev"
+		cmd1 := "go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame\ncd mygame\ngo tool nsgo dev"
 		cmd2 := "go tool nsgo dev -target web"
 
 		article = core.View{

@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 )
 
 // stillDomain has no buoyancy, vorticity or decay, so with no source velocity the grids only change by emission.

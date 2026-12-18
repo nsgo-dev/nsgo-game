@@ -3,8 +3,8 @@ package bullets_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
 )
 
 func TestParseLoadErrors(t *testing.T) {

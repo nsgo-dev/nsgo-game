@@ -8,7 +8,7 @@ order: 97
 `game/render3d` 提供 NSGo GPU 视图的网格缓冲、纹理与采样器、金属度-粗糙度 PBR 材质、方向光、聚光灯与点光源阴影贴图、相机 uniform、离屏渲染到纹理相机与多视口分屏渲染、距离雾与高度雾，以及 HDR 渲染目标与色调映射 pass，以及与后端无关、稳态零分配的 CPU 侧 3D 渲染管线与开发工具：视锥体裁剪、不透明/半透明绘制排序、自动实例化合批、带滞回防抖动的 LOD 选择、面向相机的公告板与 3D 条带拖尾、3D 调试线框与变换手柄（Gizmo）、帧性能分析器，以及移动端/桌面端 GPU 预算检查。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/render3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/render3d"
 ```
 
 所有矩阵、包围盒、射线与视锥体均遵循 [math3d](math3d.md) 约定。若要在 3D `gpu.View` 上叠加绘制 2D 精灵批次与屏幕空间图层，参见 [`game/scene` 中的 `Overlay3D`](scene.md#3d-视图上的-2d-图层overlay3d)。
@@ -545,7 +545,7 @@ gpuMesh.Draw(pass)
 - **glTF 2.0 采样器与 Mipmap**：`SamplerOptionsFromGLTF` 完整映射全部六种 glTF 滤波模式与三种环绕模式（`Repeat`、`ClampToEdge`、`MirroredRepeat`），省略环绕模式时按规范默认为 `AddressRepeat`（确保 UV 超出 `[0, 1]` 的资产，如 `DamagedHelmet` 的 `V ∈ [1, 2]` 正常环绕），省略滤波模式时默认使用三线性滤波并生成 CPU mipmap 链。未指定采样器的纹理与空采样器对象一样使用 glTF 默认采样器。不带 mipmap 的 `NEAREST` 与 `LINEAR` 缩小滤波会把细节层级限制在基础层，即使同一张图因其他采样器而带有 mip 链上传，也保持清晰。`GLTFMaterialUpload.MaxAnisotropy` 仅对全线性采样器启用各向异性过滤以满足 WebGPU 校验规则；也可通过 `DisableMipmaps` 关闭 mip 链生成。
 - **扩展、元数据与默认材质**：`GLTFMaterialSet` 始终创建一份 glTF 2.0 默认材质，通过 `DefaultMaterial()` 或 `Material(-1)` 供未指定材质的图元使用。`KHR_materials_emissive_strength` 已折算进 `EmissiveFactor`；按规范允许的负值 `normalTexture.scale` 会翻转法线贴图的 X 与 Y。`Info(i)` / `InfoForVariant(prim, name)` 返回包含 `KHR_materials_unlit` 标志（`Unlit`）以及各槽位 `GLTFTextureSlot` UV 元数据（`EffectiveTexCoord` 与 `KHR_texture_transform` 的 `Transform`）的 `GLTFMaterialInfo`。
 - **`MaterialWGSL` 不会绘制的内容**：该着色器对所有材质都做光照，并且所有纹理都用网格的 `TEXCOORD_0` 采样、不做变换。无光照材质、纹理变换和其他 UV 通道只被记录而不会生效，若不另行处理，这类资产会绘制错误。`GLTFMaterialInfo.Unsupported()` 列出某个材质的这些情况，`GLTFTextureSlot.NeedsUVBake()` 报告需要把 UV 烘焙进网格（例如用 `Document.TransformTexCoords`）或改用自定义着色器的槽位。
-- **Khronos 参考验证**：`render3d` 的测试渲染 Khronos `DamagedHelmet` 样本，并以资产自身的基础色图像为准进行校验：用探测纹理读回每个像素的 UV，渲染结果必须在 glTF 的 UV 原点、sRGB 色彩与通道顺序下与解码后的 JPEG 吻合，且明显优于 V 翻转、按线性上传或通道交换的情形。测试还会与 `render3d/testdata/damagedhelmet/reference.png` 比对以捕捉回归，并在 `gpu.View` 上验证完整能力与 `nsgotest.NoGPUCompute`（WebGL 2 / GLES 3.0）配置的像素一致性，以及 `Retained` 设备丢失恢复。该模型采用 CC-BY-NC-4.0 许可，因此其目录是独立模块，不包含在发布的 `github.com/nsgo-dev/game` 模块中；目录缺失时这些测试会跳过。
+- **Khronos 参考验证**：`render3d` 的测试渲染 Khronos `DamagedHelmet` 样本，并以资产自身的基础色图像为准进行校验：用探测纹理读回每个像素的 UV，渲染结果必须在 glTF 的 UV 原点、sRGB 色彩与通道顺序下与解码后的 JPEG 吻合，且明显优于 V 翻转、按线性上传或通道交换的情形。测试还会与 `render3d/testdata/damagedhelmet/reference.png` 比对以捕捉回归，并在 `gpu.View` 上验证完整能力与 `nsgotest.NoGPUCompute`（WebGL 2 / GLES 3.0）配置的像素一致性，以及 `Retained` 设备丢失恢复。该模型采用 CC-BY-NC-4.0 许可，因此其目录是独立模块，不包含在发布的 `github.com/nsgo-dev/nsgo-game` 模块中；目录缺失时这些测试会跳过。
 
 ### 扩展 PBR 材质：自发光强度、清漆层与透射（`GPUExtendedMaterial`、`TransmissionBackground`）
 
@@ -1127,7 +1127,7 @@ if violations := render3d.CheckBudget(plan.Stats, render3d.MobileBudget()); len(
 
 ## 着色器与材质热重载
 
-用 [`go tool game dev`](cli.md#dev) 运行游戏，并将 `hotreload.ShaderReloader` 和 `hotreload.MaterialReloader`（位于 `github.com/nsgo-dev/game/pkg/tooling/hotreload`）挂到 `hotreload.NewDevWatcher` 上，保存修改后的 WGSL（`.wgsl`）、Kage（`.kage`）以及材质 YAML（`.material.yaml`、`.mat.yaml`、`.material.yml`、`.mat.yml`）文件时，改动会在一秒内生效而无需重启：
+用 [`go tool game dev`](cli.md#dev) 运行游戏，并将 `hotreload.ShaderReloader` 和 `hotreload.MaterialReloader`（位于 `github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload`）挂到 `hotreload.NewDevWatcher` 上，保存修改后的 WGSL（`.wgsl`）、Kage（`.kage`）以及材质 YAML（`.material.yaml`、`.mat.yaml`、`.material.yml`、`.mat.yml`）文件时，改动会在一秒内生效而无需重启：
 
 ```go
 w := hotreload.NewDevWatcher(cx) // 不在 game dev 下运行或在发布构建中时为 nil
@@ -1272,7 +1272,7 @@ lmMesh.Draw(pass)
 go tool game bake lightmaps scenes/level.scene.yaml
 ```
 
-`github.com/nsgo-dev/game/pkg/render3d/lightbake` 中的离线纯 Go 烘焙器（游戏运行时不会引入）按四个阶段执行：
+`github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake` 中的离线纯 Go 烘焙器（游戏运行时不会引入）按四个阶段执行：
 
 1. **UV2 展开与打包**：对缺少 `TEXCOORD_1` 的网格按法线和无重叠投影切分 UV 岛（通过自适应 UV 空间哈希加速重叠检测，使高密平滑网格的 UV 岛生长接近线性时间），并以可配置的纹素间距（`-padding`）打包进光照图集。已有 glTF `TEXCOORD_1` 时直接复用；生成的 UV2 以 glTF 风格的小端 `float32x2` `.uv2.bin` 缓冲区写在场景旁。
 2. **确定性多线程 CPU 路径追踪**：在所有可见静态几何体上构建分桶 SAH BVH，积分 `bake: static` 光源的直接光（面光源每个采样在其矩形或椭圆上随机取一点，设置了 `angle` 的方向光每个采样在该角直径的锥体内随机取一个方向，因此阴影柔和，太阳阴影离遮挡物越远越柔和；光栅化的阴影贴图忽略 `angle`）、可配置间接反弹次数（`-bounces`）、天空光、自发光表面、环境光遮蔽以及可选的 L1 球谐方向图（`-directional`）。每个纹素从 `(seed, atlas, y, x)` 派生 SplitMix64 种子，不同线程数下产出逐比特一致的结果。

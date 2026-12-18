@@ -3,7 +3,7 @@ package pathfind
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 // HexGrid adapts a hexagonal tilemap.Tilemap to HeuristicGraph[Cell] (and Grid / EdgeCostGrid)

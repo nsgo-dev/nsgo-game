@@ -3,8 +3,8 @@ package proctex_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/proctex"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/proctex"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // A checker with 8 cells per side on a 64 pixel texture has 8 pixel cells, starting with the first color in the top-left corner.

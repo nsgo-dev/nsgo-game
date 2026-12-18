@@ -6,8 +6,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/internal/csgpoly"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/internal/csgpoly"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // PolygonMode selects how a 2D polygon is extruded into a 3D Solid.

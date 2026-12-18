@@ -9,7 +9,7 @@ import (
 	"io"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/vehicle3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 	"go.yaml.in/yaml/v3"
 )
 

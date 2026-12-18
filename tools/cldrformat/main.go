@@ -1,5 +1,5 @@
 // Command cldrformat generates compact decimal, list, short duration, and
-// language display name tables for github.com/nsgo-dev/game/pkg/l10n from
+// language display name tables for github.com/nsgo-dev/nsgo-game/pkg/l10n from
 // pinned Unicode CLDR 48.2 common/main/*.xml files.
 //
 // Run from tools/:

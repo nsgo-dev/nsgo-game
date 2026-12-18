@@ -3,8 +3,8 @@ package fire_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/fire"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire"
 )
 
 // Importing the package registers its effects; render the torch's frames for a sprite sheet.

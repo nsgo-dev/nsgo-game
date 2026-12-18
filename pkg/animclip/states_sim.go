@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // InputDriver translates 2D character input actions (move_left/move_right or move_x axis, jump, attack, hurt) and simple vertical jump physics into standard state machine parameters (move.x, velocity.y, on_floor, jump, attack, hurt) on every fixed step.

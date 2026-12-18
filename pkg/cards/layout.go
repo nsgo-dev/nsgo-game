@@ -3,7 +3,7 @@ package cards
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // Pose places a card: Pos is its center in board coordinates and Rot its rotation in radians around that center, turning from +X toward +Y (clockwise on NSGo's Y-down canvas).

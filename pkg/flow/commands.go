@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/expr"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // CommandsSnapshotVersion is the [CommandsSnapshot] schema version written by [Commands.Snapshot] and read by [Commands.Restore].

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // rippledBellGLB returns a glTF binary of one smooth, closed bell-shaped surface of revolution about +Y whose radius carries shallow ripples along its height, like the ring seams a sculpted or marching-cubes mesh leaves on a skirt. Its normals are the analytic ones, so the surface shades smoothly while the ripples still make small folds whose back faces sit just behind the front ones.

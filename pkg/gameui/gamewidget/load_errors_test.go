@@ -3,8 +3,8 @@ package gamewidget_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 )
 
 func TestParseScreenLoadErrors(t *testing.T) {

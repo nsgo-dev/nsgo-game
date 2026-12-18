@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
 )
 
 // QueryOrder fixtures computed independently with `openssl dgst -sha256 -hmac <key>`:

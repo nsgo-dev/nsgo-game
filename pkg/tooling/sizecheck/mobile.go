@@ -14,7 +14,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // PackageKind identifies the package artifact format inspected by sizecheck.

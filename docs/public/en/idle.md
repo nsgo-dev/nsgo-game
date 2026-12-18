@@ -8,7 +8,7 @@ order: 88
 `game/idle` holds what idle and incremental games need: a `Number` that reaches far past float64's 1.8e308, `Offline` progress earned while the game was closed, wall-clock `Meter` refills (lives, energy, stamina), real-time `Jobs` (building, growing, crafting) that finish offline, a `SyncedClock` for trusted server time, and formatting of very large numbers as 1.23K, 1.23e45 or 1.23万.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/idle"
+import "github.com/nsgo-dev/nsgo-game/pkg/idle"
 ```
 
 ## Numbers past float64

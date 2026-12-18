@@ -6,7 +6,7 @@ order: 142
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/achievements"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/achievements"
 ```
 
 `achievements` 用一个带版本号的 YAML 文件一次性声明游戏的成就，跟踪玩家在每个成就上的进度，并通过 NSGo 的 [`gameservices`](https://nsgo.dev/zh/docs/services/) 包（macOS、iOS 和 tvOS 上是 Game Center，Android 上是 Google Play 游戏服务）、在桌面端打开共享 [`steamworks.Client`](steamworks.md) 时通过 Steamworks `ISteamUserStats`，或在桌面端打开共享 [`eos.Platform`](epic.md) 时通过 Epic Online Services 上报。
@@ -166,7 +166,7 @@ app.Settle()
 got := app.GameServicesAchievements() // [{ID: "com.example.mygame.first_match", PercentComplete: 100, Unlocked: true}]
 ```
 
-`App.SetGameServicesError` 和 `App.SetGameServicesAuthError` 可以模拟服务故障和取消登录。[SlideGem 示例](https://github.com/nsgo-dev/game/tree/main/examples/slidegem)就是这样在 Game Center 和 Play Games 上各解锁它的第一个成就。
+`App.SetGameServicesError` 和 `App.SetGameServicesAuthError` 可以模拟服务故障和取消登录。[SlideGem 示例](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem)就是这样在 Game Center 和 Play Games 上各解锁它的第一个成就。
 
 ## Steamworks 成就与统计
 

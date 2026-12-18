@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // #1983: a turn about the open scene pins its selection, and a turn about another scene, as a background task queued from it can be, pins none, since the open scene's IDs are not about that scene.

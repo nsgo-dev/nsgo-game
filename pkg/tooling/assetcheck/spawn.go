@@ -1,8 +1,8 @@
 package assetcheck
 
 import (
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/spawn"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/spawn"
 )
 
 // checkSpawnFile parses and validates one *.spawn.yaml / *.spawn.yml file via pkg/spawn.

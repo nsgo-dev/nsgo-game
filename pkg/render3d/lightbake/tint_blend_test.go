@@ -8,9 +8,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d/lightbake"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // tintedPlanesSceneYAML is issue #3817's tint repro extended to a hierarchy: under a sun from straight above, a black sky and the default ambient light, a group (its modulate is %q) holds a plane tinted red, a plane modulated green and a plain plane, all white, fully rough and with IOR 1.

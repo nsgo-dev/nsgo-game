@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // crowdSim is a deterministic simulation for any number of players whose state depends on every input, its peer and its order, and which remembers its checksum at every tick it reached.

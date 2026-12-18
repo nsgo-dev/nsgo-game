@@ -7,7 +7,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the holy effects: gold, green and ash ramps, the character's silhouette and recolors, floor ovals, feathers of light (drawn, and simulated as they rock and sink) and plus signs.

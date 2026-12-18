@@ -3,8 +3,8 @@ package modtest_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/modding/modtest"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modtest"
 )
 
 func TestFormatConformance(t *testing.T) {

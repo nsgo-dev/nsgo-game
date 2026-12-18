@@ -14,9 +14,9 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/semver"
-	pluginmanifest "github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
+	pluginmanifest "github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 	gosemver "golang.org/x/mod/semver"
 )
 

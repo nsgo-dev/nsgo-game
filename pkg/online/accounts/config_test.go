@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
 )
 
 func configsEqual(a, b accounts.Config) bool {

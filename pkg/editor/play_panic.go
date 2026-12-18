@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // PanicStackFrame represents one parsed stack frame from a Go panic trace.
@@ -219,7 +219,8 @@ func isRuntimeStackFrame(rawFunc, normFile, projectDir string) bool {
 		"testing.",
 		"internal/",
 		"github.com/nsgo-dev/nsgo/",
-		"github.com/nsgo-dev/game",
+		"github.com/nsgo-dev/nsgo-game",
+		"github.com/nsgo-dev/game", // the module's path before 0.7.0, which older projects still build against
 	} {
 		if strings.HasPrefix(fn, prefix) {
 			return true
@@ -229,6 +230,8 @@ func isRuntimeStackFrame(rawFunc, normFile, projectDir string) bool {
 		"/src/runtime/",
 		"/runtime/panic.go",
 		"/runtime/debug/",
+		"nsgo-dev/nsgo-game/",
+		"nsgo-dev/nsgo-game@",
 		"nsgo-dev/game/",
 		"nsgo-dev/game@",
 		"nsgo/core/",

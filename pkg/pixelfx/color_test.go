@@ -3,7 +3,7 @@ package pixelfx_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 func TestColorsMatchPixelfx(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
+	gamemcp "github.com/nsgo-dev/nsgo-game/pkg/mcp"
 )
 
 // Tool names for the live Play mode tools (#1743).

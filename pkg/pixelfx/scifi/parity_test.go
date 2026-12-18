@@ -3,9 +3,9 @@ package scifi_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/internal/pixelfxtest"
-	"github.com/nsgo-dev/game/pkg/pixelfx/scifi"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/internal/pixelfxtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/scifi"
 )
 
 var allEffects = []struct {

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/cors"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/cors"
 )
 
 func TestValidateOrigins(t *testing.T) {

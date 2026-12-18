@@ -1,13 +1,13 @@
 # NSGo Game architecture
 
-NSGo Game (`github.com/nsgo-dev/game`) is a pure-Go 2D and 3D game engine and real-time 3D toolkit built on [NSGo](https://github.com/nsgo-dev/nsgo). The root Go module holds the independently importable library packages, shipped CLI binaries, and standalone desktop apps and service daemons; starter templates, playable examples, and contributor tools are separate modules joined by `go.work`.
+NSGo Game (`github.com/nsgo-dev/nsgo-game`) is a pure-Go 2D and 3D game engine and real-time 3D toolkit built on [NSGo](https://github.com/nsgo-dev/nsgo). The root Go module holds the independently importable library packages, shipped CLI binaries, and standalone desktop apps and service daemons; starter templates, playable examples, and contributor tools are separate modules joined by `go.work`.
 
 ## Code map
 
 | Path | Responsibility |
 | --- | --- |
-| `go.mod` / `go.work` | Root Go module (`github.com/nsgo-dev/game`, no `.go` files at root) and workspace joining `tools/`, `examples/`, `template/`, and `pkg/launcher/launcherassets` |
-| `pkg/` | Independently importable 2D, 3D, physics, audio, UI, and gameplay packages (`github.com/nsgo-dev/game/pkg/<name>`) |
+| `go.mod` / `go.work` | Root Go module (`github.com/nsgo-dev/nsgo-game`, no `.go` files at root) and workspace joining `tools/`, `examples/`, `template/`, and `pkg/launcher/launcherassets` |
+| `pkg/` | Independently importable 2D, 3D, physics, audio, UI, and gameplay packages (`github.com/nsgo-dev/nsgo-game/pkg/<name>`) |
 | `pkg/online/` | Netcode, dedicated server, and online service packages (`accounts`, `cloudsave`, `leaderboard`, `netplay`, `gameserver`, `liveops`, etc.) |
 | `pkg/tooling/` | Build, asset, debug, and playtest packages whose real code a release build never links (`//go:build release` stubs where imported by games) |
 | `pkg/editor/` | Visual 2D/3D scene editor facade (`Editor`), public subpackages (`theme`, `keychain`, `editorcmd`, `editormcp`), and extracted `internal/` features |
@@ -19,7 +19,7 @@ NSGo Game (`github.com/nsgo-dev/game`) is a pure-Go 2D and 3D game engine and re
 | `examples/` | Playable sample games, dedicated server, 9-chapter tutorial, and TypeScript replication client (`examples/ts-replication-client`) |
 | `library/` | Published asset, plugin, and template library index (`library/index.yaml`) and bundled packs |
 | `docs/` | Published bilingual guides & schemas (`docs/public/`), README translations (`docs/readme/`), screenshots, and editor design artboards (`docs/design/`) |
-| `tools/` | Repo-only contributor module (`github.com/nsgo-dev/game/tools`) for changelog, schema, API docs, apidiff, and benchmarks (`tools/benchmarks/`) |
+| `tools/` | Repo-only contributor module (`github.com/nsgo-dev/nsgo-game/tools`) for changelog, schema, API docs, apidiff, and benchmarks (`tools/benchmarks/`) |
 
 ## Boundaries
 

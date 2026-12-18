@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // syncLocalMaterial merges hot-reloaded changes from src into local relative to

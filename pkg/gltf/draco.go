@@ -8,7 +8,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/nsgo-dev/game/pkg/gltf/internal/draco"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf/internal/draco"
 )
 
 const extDraco = "KHR_draco_mesh_compression"

@@ -240,7 +240,7 @@ func (fr *Frames) Sheet(name, image string) (*image.NRGBA, []byte, error) {
 		tag.Repeat = "1"
 	}
 	doc.Meta = sheetMeta{
-		App: "https://github.com/nsgo-dev/game/tree/main/pkg/pixelfx", Version: "1", Image: image, Format: "RGBA8888",
+		App: "https://github.com/nsgo-dev/nsgo-game/tree/main/pkg/pixelfx", Version: "1", Image: image, Format: "RGBA8888",
 		Size: sheetSize{cols * w, rows * h}, Scale: "1", FrameTags: []sheetTag{tag},
 		Pixelfx: sheetInfo{ID: fr.Effect.ID, Name: m.Name, FPS: fr.FPS, Loop: m.Loop && !fr.Acted, Acted: fr.Acted, Frames: n, FrameSize: [2]int{w, h}, Pivot: fr.Pivot, Columns: cols, Act: ActTiming(fr.Effect)},
 	}

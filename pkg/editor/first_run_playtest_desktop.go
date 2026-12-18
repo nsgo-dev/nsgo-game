@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 func runFirstRunPlaytestCommand(ctx context.Context, projectDir string, log io.Writer) (*playtest.Report, error) {

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/internal/screenbind"
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/internal/screenbind"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 )
 
 func TestScreenIdentAndFileName(t *testing.T) {

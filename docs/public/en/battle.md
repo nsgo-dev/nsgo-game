@@ -5,7 +5,7 @@ group: UI & Gameplay
 order: 81
 ---
 
-`github.com/nsgo-dev/game/pkg/battle` resolves deterministic, presentation-independent turn-based and ATB gauge battles between a party and a troop. Each step or turn returns a slice of events for the game to animate in its own time, and every roll draws from a [`random.Stream`](determinism.md), so a seed and the same commands replay the same battle on every platform.
+`github.com/nsgo-dev/nsgo-game/pkg/battle` resolves deterministic, presentation-independent turn-based and ATB gauge battles between a party and a troop. Each step or turn returns a slice of events for the game to animate in its own time, and every roll draws from a [`random.Stream`](determinism.md), so a seed and the same commands replay the same battle on every platform.
 
 ## Turn mode and ATB gauge mode
 

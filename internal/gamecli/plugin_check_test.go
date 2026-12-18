@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 )
 
 func runPluginCheck(t *testing.T, goRun func(dir string, args []string, stdout, stderr io.Writer) error, args ...string) (int, string, string) {

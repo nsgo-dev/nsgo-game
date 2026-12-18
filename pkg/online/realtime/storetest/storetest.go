@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
 )
 
 // Run runs the realtime.Store contract suite against fresh stores opened by open.

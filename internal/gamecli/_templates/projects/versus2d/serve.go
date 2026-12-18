@@ -10,7 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // ListenRelay listens for players on addr and returns the WebSocket server with the relay that forwards their packets, which Serve runs. The relay's Join turns the room code a player connects with into the relay session they share with the other player, and refuses a third.

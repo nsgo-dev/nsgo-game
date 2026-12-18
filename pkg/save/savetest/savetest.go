@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // RoundTrip saves g to a temporary save.Store, loads the slot back into a fresh *save.Game,

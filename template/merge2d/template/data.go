@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/mergegame"
+	"github.com/nsgo-dev/nsgo-game/pkg/mergegame"
 	"go.yaml.in/yaml/v3"
 )
 

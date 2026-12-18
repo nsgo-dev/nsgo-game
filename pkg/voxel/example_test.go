@@ -3,8 +3,8 @@ package voxel_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/voxel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/voxel"
 )
 
 func ExampleWorld() {

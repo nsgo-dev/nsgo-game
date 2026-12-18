@@ -3,8 +3,8 @@ package diaglog_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
 )
 
 func TestParseManifestLoadErrors(t *testing.T) {

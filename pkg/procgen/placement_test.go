@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
 )
 
 func loadForest(t *testing.T) *procgen.Placement {

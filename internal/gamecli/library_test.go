@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
-	"github.com/nsgo-dev/game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
 )
 
 // repoLibrary is the shared library in this repository's library directory.
@@ -189,8 +189,8 @@ func TestLibraryInstallCharacterPackIntoAction3D(t *testing.T) {
 	}
 	out := stdout.String()
 	for _, want := range []string{
-		"| `packs/cc0-adventurers/knight.gltf` | nsgo-dev/game contributors | CC0-1.0 |",
-		"| `packs/cc0-adventurers/mage.gltf` | nsgo-dev/game contributors | CC0-1.0 |",
+		"| `packs/cc0-adventurers/knight.gltf` | nsgo-dev/nsgo-game contributors | CC0-1.0 |",
+		"| `packs/cc0-adventurers/mage.gltf` | nsgo-dev/nsgo-game contributors | CC0-1.0 |",
 		"[CC0-1.0](https://spdx.org/licenses/CC0-1.0.html) | 2 |",
 	} {
 		if !strings.Contains(out, want) {

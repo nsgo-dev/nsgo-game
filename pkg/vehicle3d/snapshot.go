@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // SnapshotVersion is the schema version stored in Snapshot.

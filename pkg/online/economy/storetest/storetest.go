@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/records"
-	"github.com/nsgo-dev/game/pkg/online/storeverify"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/records"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify"
 )
 
 var epoch = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

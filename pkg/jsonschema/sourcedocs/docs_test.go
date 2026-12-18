@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema/sourcedocs"
 )
 
 func TestPackageDocs(t *testing.T) {

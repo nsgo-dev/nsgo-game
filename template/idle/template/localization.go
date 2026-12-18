@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 // The idle template starts with English and Simplified Chinese so a copied project has a complete example of device-locale selection and string-table interpolation.

@@ -21,8 +21,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/semver"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -74,7 +74,7 @@ type Manifest struct {
 	Authors []string `yaml:"authors,omitempty,flow" json:"authors,omitempty"`
 	// Repository is the HTTP or HTTPS URL of the plugin's source repository.
 	Repository string `yaml:"repository,omitempty" json:"repository,omitempty"`
-	// Engine is a semantic version constraint on github.com/nsgo-dev/game, such as ">=0.4.0 <0.5.0".
+	// Engine is a semantic version constraint on github.com/nsgo-dev/nsgo-game, such as ">=0.4.0 <0.5.0".
 	Engine string `yaml:"engine" json:"engine" schema:"required,minLength=1"`
 	// API is the plugin API version (gameplugin.APIVersion) the plugin targets; it must be a positive integer.
 	API int `yaml:"api" json:"api" schema:"required,minimum=1"`

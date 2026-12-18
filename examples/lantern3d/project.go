@@ -4,8 +4,8 @@ import (
 	"embed"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // gameYAML is Lantern 3D's project file, holding its window size, appearance and export presets.

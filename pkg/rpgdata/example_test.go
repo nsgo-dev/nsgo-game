@@ -3,7 +3,7 @@ package rpgdata_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/rpgdata"
+	"github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
 )
 
 // meadow is a small database: one class with a level curve and two skills, an actor of that class and a troop of one enemy.

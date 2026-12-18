@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 // FuzzParse checks that Parse never panics and that anything it accepts encodes to a fixed point: encoding, parsing and encoding again gives the same bytes.

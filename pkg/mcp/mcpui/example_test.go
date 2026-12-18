@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/mcp/mcpui"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui"
 )
 
 // menu is a tiny in-memory Provider that records the actions it receives.

@@ -6,7 +6,7 @@ order: 163
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/steamworks"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/steamworks"
 ```
 
 `steamworks` owns the one Steamworks client a process may have. It loads the Steamworks shared library through `purego` (no cgo or hand-written C), initializes Steamworks once, pumps Steam's callbacks once per display frame on the engine goroutine, and shuts Steamworks down when the last scope that opened it is disposed. [`presence.Steam`](presence.md#steam-rich-presence), [`modding.SteamWorkshop`](modding.md#steam-workshop-workshop), [`achievements`](achievements.md#steamworks-achievements-and-stats), [`leaderboard`](leaderboard.md#steam-leaderboards) and [`steam.NewClientDriver`](steam-stats.md) all attach to the same client instead of initializing Steamworks themselves.

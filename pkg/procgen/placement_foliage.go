@@ -3,7 +3,7 @@ package procgen
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // PlacementFromFoliage converts a validated world3d.FoliageDoc into an equivalent version 1 Placement pipeline whose layers become surface samplers, optional slope/height/densityMap filters, alignToNormal/scale/rotation transforms, and mesh spawns.

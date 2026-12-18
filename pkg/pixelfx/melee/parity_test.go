@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/internal/pixelfxtest"
-	"github.com/nsgo-dev/game/pkg/pixelfx/melee"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/internal/pixelfxtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/melee"
 )
 
 var allEffects = []struct {

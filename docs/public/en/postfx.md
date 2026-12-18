@@ -10,7 +10,7 @@ order: 46
 Use `postfx.Over` to run a chain over a `core.Canvas` subtree (sprites, tilemaps, scenes, lights, particles and text) while leaving HUD views outside and keeping child layout and touch/pointer input intact. Use `postfx.OverScreen` for the whole surface, and `postfx.View` when the game draws into a CPU pixel buffer (`core.ImageSource.Pixels`).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/postfx"
+import "github.com/nsgo-dev/nsgo-game/pkg/postfx"
 ```
 
 ## Run a chain over the game canvas (`Over` and `OverScreen`)

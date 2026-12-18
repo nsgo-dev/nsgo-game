@@ -8,7 +8,7 @@ order: 37
 `game/sprite` 负责加载打包好的精灵图集、按固定步长播放帧动画，并按 Z 顺序将精灵批次绘制到 NSGo 的 `core.Canvas` 中。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/sprite"
+import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 ```
 
 ## 从 TexturePacker 和 Aseprite 加载图集
@@ -338,7 +338,7 @@ go tool nsgo test ./pkg/sprite -- -run '^$' -bench BatchRecord -benchmem -cpu 1 
 | 1,000 | 219 µs → 81 µs | 1,000 → 3 | 76,000 → 206,400 |
 | 5,000 | 926 µs → 586 µs | 5,000 → 3 | 90,000 → 142,300 |
 
-记录只是一帧中较小的部分，平台仍要逐个绘制精灵。本仓库的 `Batch` 在设备上保持每秒 60 帧时最多能画多少个精灵，改动前后都还没有测量（[#28](https://github.com/nsgo-dev/game/issues/28)）。
+记录只是一帧中较小的部分，平台仍要逐个绘制精灵。本仓库的 `Batch` 在设备上保持每秒 60 帧时最多能画多少个精灵，改动前后都还没有测量（[#28](https://github.com/nsgo-dev/nsgo-game/issues/28)）。
 
 NSGo 自己的[大量精灵对比](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/performance.md#canvas-atlas-batching)把 `DrawAtlas` 与每个精灵一次 `DrawImageFrom` 相比，用的是它自己的 32 × 32 裁剪图样例而不是这里的 `Batch`，测的是固定精灵数下的帧率：5,000 个精灵在 Pixel 3 XL 上从每秒 29.3 帧升到 39.9 帧，在无头 Chromium 中从 55.5 帧升到 60.0 帧，在 macOS 上从 6.6 帧升到 7.8 帧；1,000 个精灵在 Android 和 Chromium 上本来就能达到每秒 60 帧。Linux 上还没有可靠的读数：在共用的 Ubuntu 虚拟机中，5,000 个精灵单独回放 Cairo 从 20.86 ms 降到 15.81 ms，但端到端帧率随宿主机负载变化，第一次 atlas 运行反而更低（1,000 个精灵从 25.54 降到 10.83，5,000 个从 10.37 降到 1.98），NSGo 认为需要在专用机器上成对测量。
 

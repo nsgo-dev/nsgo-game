@@ -8,7 +8,7 @@ order: 53
 `game/spatial` 无需逐个检测即可找出某个区域附近或视口内的 2D 对象：2D 宽相空间索引（`Hash`、`Quadtree`）以及视口精灵裁剪（`CullBatch`、`BatchCuller`、`Cull`），预热后零分配。对象池见 [mempool](mempool.md)。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/spatial"
+import "github.com/nsgo-dev/nsgo-game/pkg/spatial"
 ```
 
 ## 2D 空间索引（`Hash`、`Quadtree`）
@@ -71,7 +71,7 @@ allies = grid.KNearest(playerPos, 4, 64, isAlly, allies[:0])
 服务器、回放校验器和机器人可以直接使用不依赖 NSGo UI 运行时的 `spatial/index`，无需导入 NSGo 的 UI 包：
 
 ```go
-import "github.com/nsgo-dev/game/pkg/spatial/index"
+import "github.com/nsgo-dev/nsgo-game/pkg/spatial/index"
 
 grid := index.NewHash[uint64](64) // 坐标使用 float64
 bounds := index.Bounds{Origin: index.Point{X: x, Y: y}, Size: index.Size{Width: w, Height: h}}

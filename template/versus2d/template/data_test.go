@@ -6,8 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/fighting"
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/fighting"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 )
 
 // TestDataFilesAreCanonical keeps the frame data and the move set in the form their packages write, so a tool that edits them changes only what it means to.

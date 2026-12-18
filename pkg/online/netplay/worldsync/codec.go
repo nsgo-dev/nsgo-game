@@ -10,8 +10,8 @@ import (
 	"slices"
 	"unsafe"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 // Wire frame constants for worldsync payloads stored in netplay.EntityState.Props.

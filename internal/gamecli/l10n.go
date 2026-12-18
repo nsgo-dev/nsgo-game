@@ -14,8 +14,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/l10nkeys"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/internal/l10nkeys"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 var l10nVerbs = []string{"export", "import", "keys"}

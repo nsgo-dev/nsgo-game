@@ -3,8 +3,8 @@ package vehicle3d_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/vehicle3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 )
 
 func newSyntheticRace(t *testing.T, laps int) (*vehicle3d.Race, []*physics3d.Body, *physics3d.World) {

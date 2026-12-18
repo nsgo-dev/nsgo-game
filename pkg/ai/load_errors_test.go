@@ -3,8 +3,8 @@ package ai_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 )
 
 func TestParseYAMLLoadErrors(t *testing.T) {

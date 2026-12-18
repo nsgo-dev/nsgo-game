@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/liveops/remoteconfig"
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/remoteconfig"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
 
 var remoteconfigVerbs = []string{"check", "sign", "diff", "keygen"}

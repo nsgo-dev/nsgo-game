@@ -3,7 +3,7 @@
 // Package qualitylevel defines the low, medium and high quality tier enum and
 // player setting normalization without depending on NSGo, so headless packages
 // such as pkg/world3d can accept quality levels without linking nsgo/core or
-// nsgo/gpu. Package github.com/nsgo-dev/game/pkg/quality re-exports every
+// nsgo/gpu. Package github.com/nsgo-dev/nsgo-game/pkg/quality re-exports every
 // identifier here as type aliases and wrappers.
 package qualitylevel
 

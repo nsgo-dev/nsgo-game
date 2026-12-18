@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="릴리스" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Go 레퍼런스" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="릴리스" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Go 레퍼런스" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="라이선스" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   <a href="https://nsgo.dev">NSGo</a>용 순수 Go 2D/3D 게임 엔진 및 실시간 3D 툴킷 — macOS, iOS, Windows, Linux, Android, Web에 하나의 코드베이스로 배포합니다.
 </p>
 
-**NSGo Game**(`github.com/nsgo-dev/game`)은 단일 NSGo 뷰에 게임을 그리면서 HUD, 메뉴, 대화 상자는 네이티브 NSGo 뷰로 유지합니다. 모든 패키지는 독립적으로 임포트되며 수동 C 코드 없이 NSGo 공개 API만 사용합니다.
+**NSGo Game**(`github.com/nsgo-dev/nsgo-game`)은 단일 NSGo 뷰에 게임을 그리면서 HUD, 메뉴, 대화 상자는 네이티브 NSGo 뷰로 유지합니다. 모든 패키지는 독립적으로 임포트되며 수동 C 코드 없이 NSGo 공개 API만 사용합니다.
 
 [웹사이트](https://nsgo.games) · [문서](https://nsgo.games/docs/) · [플레이그라운드](https://nsgo.games/playground/) · [쇼케이스](https://nsgo.games/showcase/) · [API 레퍼런스](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@
 
 ```sh
 # 1. 새 프로젝트 생성 (-template <name>으로 27개 템플릿 중 선택)
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. 핫 리로드로 네이티브 실행
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-[GitHub Releases](https://github.com/nsgo-dev/game/releases/latest)에서 독립형 **NSGo Game Editor**를 내려받거나 Go로 실행하고 Agent Skill을 설치할 수 있습니다.
+[GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest)에서 독립형 **NSGo Game Editor**를 내려받거나 Go로 실행하고 Agent Skill을 설치할 수 있습니다.
 
 ```sh
 # 독립형 NSGo Game Editor 설치 (macOS / Linux)
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # 또는 Go로 에디터 직접 실행
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Agent Skill 설치
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 [Getting Started](../../docs/public/en/getting-started.md) 또는 9장 구성의 [Star Catcher 튜토리얼](../../docs/public/en/tutorial.md)에서 전체 과정을 확인하세요.
 
 ## 패키지 개요
 
-`github.com/nsgo-dev/game/pkg/<name>`에서 필요한 패키지만 임포트하세요. 전체 목록은 [nsgo.games/packages](https://nsgo.games/packages/), 안정성은 [API Stability](../../docs/public/en/stability.md)를 참고하세요.
+`github.com/nsgo-dev/nsgo-game/pkg/<name>`에서 필요한 패키지만 임포트하세요. 전체 목록은 [nsgo.games/packages](https://nsgo.games/packages/), 안정성은 [API Stability](../../docs/public/en/stability.md)를 참고하세요.
 
 | 영역 | 주요 패키지 |
 | --- | --- |
@@ -94,7 +94,7 @@ bunx skills add nsgo-dev/game
 
 ## 템플릿 및 예제
 
-`go run github.com/nsgo-dev/game/cmd/game@latest new -list`로 27개 스타터 템플릿(2D 플랫포머, RPG, 로그라이크, 타워 디펜스, RTS, 서바이버, 롤백 대전, 협동 멀티, 3D 액션, FPS, 레이싱, 카드, 리듬, 비주얼 노벨 등)을 확인하세요([Templates](../../docs/public/en/templates.md)).
+`go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list`로 27개 스타터 템플릿(2D 플랫포머, RPG, 로그라이크, 타워 디펜스, RTS, 서바이버, 롤백 대전, 협동 멀티, 3D 액션, FPS, 레이싱, 카드, 리듬, 비주얼 노벨 등)을 확인하세요([Templates](../../docs/public/en/templates.md)).
 
 `go tool nsgo dev ./examples/<name>`로 로컬에서 실행하거나 [Playground](https://nsgo.games/playground/)에서 체험해 보세요.
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-버그, 제안, 계획은 [GitHub Issues](https://github.com/nsgo-dev/game/issues)에서 추적하며 릴리스 이력은 [GitHub Releases](https://github.com/nsgo-dev/game/releases)에 있습니다.
+버그, 제안, 계획은 [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues)에서 추적하며 릴리스 이력은 [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases)에 있습니다.
 
 ## 라이선스
 

@@ -5,7 +5,7 @@ group: 工具与工作流
 order: 112
 ---
 
-`github.com/nsgo-dev/game/pkg/tooling/library` 在库中查找共享的资源包、编辑器插件包和模板，并把它们安装到游戏项目里。库是一份任何人都能通过拉取请求添加包的文本索引；安装一个包会把它的文件写入项目，并把这些文件以及它们新增的引用记录在 `game.yaml` 中。`go tool game library` 从命令行运行它，场景编辑器的库面板从编辑器里运行它。
+`github.com/nsgo-dev/nsgo-game/pkg/tooling/library` 在库中查找共享的资源包、编辑器插件包和模板，并把它们安装到游戏项目里。库是一份任何人都能通过拉取请求添加包的文本索引；安装一个包会把它的文件写入项目，并把这些文件以及它们新增的引用记录在 `game.yaml` 中。`go tool game library` 从命令行运行它，场景编辑器的库面板从编辑器里运行它。
 
 ## 多个库
 
@@ -65,9 +65,9 @@ healthkit  example.com/healthkit  1.2.0    -          Health component, ward pan
 
 插件的代码留在它自己的 Go 模块中：`go tool game plugin add healthkit` 按索引列出的模块和版本添加它，若模块的 `plugin.yaml` 的 SHA-256 不是索引列出的 `manifestSHA256` 则拒绝；`go tool game plugin add example.com/healthkit` 则直接添加模块（见[插件](plugins.md)）。
 
-`install` 校验每个指定包的签名，获取它，按索引校验后安装到项目中；`-dir` 把包的文件放到项目里另一个目录，而不是包清单指定的目录；之后再次安装该包以更新它时，除非 `-dir` 指定了别的目录，否则仍保留在这个目录中。动画图以项目根目录起的路径指定模型，所以当包里的 `*.animgraph.yaml` 指向包自带的模型、而 `-dir` 把包放到别处时，安装会把这个 `model:` 路径改写到新目录。`remove` 把已安装的包移除。`list` 和 `install` 读取本仓库 [`library`](https://github.com/nsgo-dev/game/tree/main/library) 目录中的共享库和项目的 [`libraries`](#多个库)，除非 `-index` 指定只读取的那一个库：`-index` 可以是索引文件的 https URL、索引文件，或包含 `index.yaml` 的目录。
+`install` 校验每个指定包的签名，获取它，按索引校验后安装到项目中；`-dir` 把包的文件放到项目里另一个目录，而不是包清单指定的目录；之后再次安装该包以更新它时，除非 `-dir` 指定了别的目录，否则仍保留在这个目录中。动画图以项目根目录起的路径指定模型，所以当包里的 `*.animgraph.yaml` 指向包自带的模型、而 `-dir` 把包放到别处时，安装会把这个 `model:` 路径改写到新目录。`remove` 把已安装的包移除。`list` 和 `install` 读取本仓库 [`library`](https://github.com/nsgo-dev/nsgo-game/tree/main/library) 目录中的共享库和项目的 [`libraries`](#多个库)，除非 `-index` 指定只读取的那一个库：`-index` 可以是索引文件的 https URL、索引文件，或包含 `index.yaml` 的目录。
 
-共享库中有两个包。`dungeon-tiles` 是一套 2D 图块。`cc0-adventurers` 为 3D 模板提供两个 CC0-1.0 蒙皮低模角色 `knight.gltf` 和 `mage.gltf`，共用一副 12 块骨骼的人形骨架（`Hips`、`Spine`、`Chest`、`Head`、`LeftUpperArm`、`LeftLowerArm`、`RightUpperArm`、`RightLowerArm`、`LeftUpperLeg`、`LeftLowerLeg`、`RightUpperLeg`、`RightLowerLeg`）以及 `Attack`、`AttackHeavy`、`Block`、`Death`、`Defeat`、`Dodge`、`Hit`、`Idle`、`Jump`、`Run`、`Victory` 和 `Walk` 十二个片段。每个模型都配有 `*.gltf.import.yaml` 附属文件记录 CC0-1.0 署名和逐片段导入设置，`adventurer.animgraph.yaml` 把这十二个片段接成带 `Spine` 遮罩单次攻击层的移动状态机。包内的 [`README.md`](https://github.com/nsgo-dev/game/tree/main/library/packs/cc0-adventurers/README.md) 列出每个模型的网格、皮肤、骨骼数、三角形数和片段时长；它由 `go run ./tools/clipinventory` 从模型生成，过期时 CI（`-check`）和 tools 模块的测试会失败。
+共享库中有两个包。`dungeon-tiles` 是一套 2D 图块。`cc0-adventurers` 为 3D 模板提供两个 CC0-1.0 蒙皮低模角色 `knight.gltf` 和 `mage.gltf`，共用一副 12 块骨骼的人形骨架（`Hips`、`Spine`、`Chest`、`Head`、`LeftUpperArm`、`LeftLowerArm`、`RightUpperArm`、`RightLowerArm`、`LeftUpperLeg`、`LeftLowerLeg`、`RightUpperLeg`、`RightLowerLeg`）以及 `Attack`、`AttackHeavy`、`Block`、`Death`、`Defeat`、`Dodge`、`Hit`、`Idle`、`Jump`、`Run`、`Victory` 和 `Walk` 十二个片段。每个模型都配有 `*.gltf.import.yaml` 附属文件记录 CC0-1.0 署名和逐片段导入设置，`adventurer.animgraph.yaml` 把这十二个片段接成带 `Spine` 遮罩单次攻击层的移动状态机。包内的 [`README.md`](https://github.com/nsgo-dev/nsgo-game/tree/main/library/packs/cc0-adventurers/README.md) 列出每个模型的网格、皮肤、骨骼数、三角形数和片段时长；它由 `go run ./tools/clipinventory` 从模型生成，过期时 CI（`-check`）和 tools 模块的测试会失败。
 
 ## 安装做了什么
 
@@ -160,7 +160,7 @@ plugins:
 | `name` | 插件 `plugin.yaml` 中的名称；在所有插件中唯一。包可以与它同名，启用该插件的插件包常常如此。 |
 | `module` | 插件的 Go 模块路径，即其 `plugin.yaml` 中写的模块；在所有插件中唯一。 |
 | `version` | 索引提供的模块最新版本，不带前导 `v`，例如 `1.2.0`，且属于模块路径对应的主版本（无 `/vN` 后缀时为 `0.x` 或 `1.x`，`/v2` 时为 `2.x`）。项目构建时使用的版本仍以其 `go.mod` 要求的为准。 |
-| `engine` | 插件在 `version` 版本的 `plugin.yaml` 中对 `github.com/nsgo-dev/game` 的版本约束，例如 `>=0.4.0 <0.5.0`。 |
+| `engine` | 插件在 `version` 版本的 `plugin.yaml` 中对 `github.com/nsgo-dev/nsgo-game` 的版本约束，例如 `>=0.4.0 <0.5.0`。 |
 | `manifestSHA256` | 插件在 `version` 版本的 `plugin.yaml` 的 SHA-256，小写十六进制。 |
 
 `library.ParseIndex` 拒绝未知字段、其他版本和重复名称，`EncodeIndex` 按读入时的版本写出 `ParseIndex` 读回后不变的格式。获取到的包如果清单中的名称、类型或版本与索引条目不同，或摘要与 `sha256` 不同，会被拒绝。

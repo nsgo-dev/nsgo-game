@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 )
 
 const canRunGameDesktop = true

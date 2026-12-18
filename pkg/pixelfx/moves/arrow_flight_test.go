@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/moves"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/moves"
 )
 
 // The parity references sample arrow shot at a quarter, a half and three quarters of its run, which miss the arrow's flight (0.56 to 0.8 s), and its mirrored flight leaves the 300-pixel sheet altogether. This test renders the flight on a canvas wide enough for both directions and checks that the arrow's head is where the chain's XFn puts it, plainly and mirrored.

@@ -3,8 +3,8 @@ package impacts_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/impacts"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/impacts"
 )
 
 // Draw what goes behind a character and what goes in front of it separately, so the character can stand between them.

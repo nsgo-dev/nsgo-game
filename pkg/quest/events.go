@@ -1,6 +1,6 @@
 package quest
 
-import "github.com/nsgo-dev/game/pkg/flow"
+import "github.com/nsgo-dev/nsgo-game/pkg/flow"
 
 // Event is a game event an objective can count: Kind and Target must match the objective's, and Amount below 1 counts as 1. Collected, Reached, Defeated and Talked are typed shorthands for it.
 type Event struct {

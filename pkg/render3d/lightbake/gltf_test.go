@@ -7,7 +7,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // testGLTF is one indexed triangle-list primitive and its material, written by gltfJSON as a .gltf with embedded buffers.

@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/backend"
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics"
-	"github.com/nsgo-dev/game/pkg/online/liveops/remoteconfig"
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/backend"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/remoteconfig"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
 
 func mustGenKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {

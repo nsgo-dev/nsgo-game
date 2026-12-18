@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/tooling/godebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/godebug"
 )
 
 // ExampleParseListenAddress turns Delve's announcement into an IDE attach configuration.

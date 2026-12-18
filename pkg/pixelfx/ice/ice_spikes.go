@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // IceSpikes is a frost line racing along the floor while clusters of jagged ice blades burst up behind it in a rising wave, glint, flash white together and shatter into toppling shards. It is registered as "ice/ice-spikes".

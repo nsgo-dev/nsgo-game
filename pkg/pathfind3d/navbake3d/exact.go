@@ -3,7 +3,7 @@ package navbake3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // The vector helpers below round every product before adding it, by converting it explicitly, which the Go spec says forbids fusing a multiply and an add into one instruction. arm64 fuses them and amd64 does not, so without the conversions the same level would bake to different bytes on the two. The bake uses these rather than math3d's Cross, LenSq and Norm, which leave fusion to the compiler.

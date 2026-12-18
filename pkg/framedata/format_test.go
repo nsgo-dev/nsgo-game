@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

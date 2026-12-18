@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/editor/keychain"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

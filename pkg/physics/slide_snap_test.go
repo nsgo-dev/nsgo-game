@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 )
 
 // stepDownWorld has an upper floor with its top at Y=128 for X < 160 and a lower floor 16 below it, top at Y=144, for X >= 160.

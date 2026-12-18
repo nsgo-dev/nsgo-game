@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 // FSAssets is an AssetResolver that reads a project's files from a file system: its scene files (SceneResolver), and through FileResolver the YAML tilesets and Tiled and LDtk maps its tilemaps name, so Build builds a scene whose layers use them with no resolver of the game's own. Atlases come from Atlases, and images are named by their paths (core.ImageSource{URI: path}).

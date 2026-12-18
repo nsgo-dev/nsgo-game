@@ -6,7 +6,7 @@ order: 40
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/skeletal"
+import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 ```
 
 2D skeletal rigs, forward kinematics, skins, keyframe animation and crossfade blending, drawn into a `core.Drawing` through `sprite.Batch`.

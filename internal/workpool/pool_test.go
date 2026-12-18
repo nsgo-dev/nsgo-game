@@ -4,7 +4,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/workpool"
+	"github.com/nsgo-dev/nsgo-game/internal/workpool"
 )
 
 type countRunner struct {

@@ -3,8 +3,8 @@ package rts_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/rts"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/rts"
 )
 
 func TestParseFormationsLoadErrors(t *testing.T) {

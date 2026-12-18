@@ -25,7 +25,7 @@ const (
 	appDir     = "pkg/online/admin/console/internal/web"
 	distDir    = "pkg/online/admin/console/dist"
 	inputsFile = "pkg/online/admin/console/dist.inputs"
-	module     = "github.com/nsgo-dev/game"
+	module     = "github.com/nsgo-dev/nsgo-game"
 )
 
 func main() {

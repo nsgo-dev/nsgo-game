@@ -1,6 +1,6 @@
 # `game/mcp` Tool Reference
 
-`github.com/nsgo-dev/game/pkg/mcp` registers game-specific MCP tools on NSGo's reactive graph through `github.com/nsgo-dev/nsgo/automation`. When the game runs under `go tool nsgo dev -automation` (or `go tool nsgo test`), `go tool nsgo mcp` serves these tools alongside NSGo's built-in view tools. Under `-tags release` (applied automatically by `go tool game release`, and by `go tool nsgo build -release` / `-channel store` / `-channel steam` when `nsgo.yaml` declares `build.release_tags: [release]`), `mcp.Attach` and `mcp.New` compile to a lightweight no-op bridge that drops the tool implementations and web bridge while keeping `mcp.Attach` calls unchanged.
+`github.com/nsgo-dev/nsgo-game/pkg/mcp` registers game-specific MCP tools on NSGo's reactive graph through `github.com/nsgo-dev/nsgo/automation`. When the game runs under `go tool nsgo dev -automation` (or `go tool nsgo test`), `go tool nsgo mcp` serves these tools alongside NSGo's built-in view tools. Under `-tags release` (applied automatically by `go tool game release`, and by `go tool nsgo build -release` / `-channel store` / `-channel steam` when `nsgo.yaml` declares `build.release_tags: [release]`), `mcp.Attach` and `mcp.New` compile to a lightweight no-op bridge that drops the tool implementations and web bridge while keeping `mcp.Attach` calls unchanged.
 
 ## Connecting an MCP client
 

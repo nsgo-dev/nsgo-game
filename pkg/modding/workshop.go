@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/online/steamworks"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/steamworks"
 	"go.yaml.in/yaml/v3"
 )
 

@@ -3,7 +3,7 @@ package quest
 import (
 	"reflect"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // SchemaURL is where the JSON Schema of version 1 quest books, with quests only, is published.

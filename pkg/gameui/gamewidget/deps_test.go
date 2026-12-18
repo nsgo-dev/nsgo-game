@@ -14,11 +14,11 @@ func TestHeadlessPackagesExcludeDesktopAndUI(t *testing.T) {
 		t.Skip("go toolchain subprocess is unavailable on js/wasm")
 	}
 	packages := []string{
-		"github.com/nsgo-dev/game/pkg/gameui/gamewidget",
-		"github.com/nsgo-dev/game/pkg/resource",
-		"github.com/nsgo-dev/game/pkg/animclip",
-		"github.com/nsgo-dev/game/pkg/sceneformat",
-		"github.com/nsgo-dev/game/pkg/scenemodel",
+		"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget",
+		"github.com/nsgo-dev/nsgo-game/pkg/resource",
+		"github.com/nsgo-dev/nsgo-game/pkg/animclip",
+		"github.com/nsgo-dev/nsgo-game/pkg/sceneformat",
+		"github.com/nsgo-dev/nsgo-game/pkg/scenemodel",
 	}
 	forbidden := []string{"github.com/nsgo-dev/nsgo/desktop", "github.com/nsgo-dev/nsgo/ui"}
 	for _, target := range []struct {
@@ -43,7 +43,7 @@ func TestHeadlessPackagesExcludeDesktopAndUI(t *testing.T) {
 			}
 			for line := range strings.Lines(string(out)) {
 				dep := strings.TrimSpace(line)
-				if dep == "github.com/nsgo-dev/game/pkg/gameui" {
+				if dep == "github.com/nsgo-dev/nsgo-game/pkg/gameui" {
 					t.Errorf("headless packages depend on %s, which imports desktop and ui", dep)
 				}
 				for _, f := range forbidden {

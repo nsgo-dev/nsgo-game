@@ -8,13 +8,13 @@ order: 181
 `rpg2d` is a small top-down RPG called Hollowbrook: a town and the meadow beyond its gate, three people to talk to, a pack of items and equipment, one quest, turn-based battles and three save slots. It is one of the [templates](templates.md), and the starting point for a game of that kind.
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template rpg2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template rpg2d mygame
 cd mygame
 go tool nsgo dev
 go tool game playtest
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/rpg2d -module example.com/mygame mygame` writes the same project.
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/rpg2d -module example.com/mygame mygame` writes the same project.
 
 ## What it shows
 

@@ -9,8 +9,8 @@ import (
 	"io"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/quality/qualitylevel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality/qualitylevel"
 )
 
 // QualityLevel selects a built-in foliage density and draw-distance tier.

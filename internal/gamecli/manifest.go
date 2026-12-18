@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/tooling/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/manifest"
 )
 
 // manifestCommand generates a typed Go asset manifest from a directory of asset files, so a missing asset fails the build.

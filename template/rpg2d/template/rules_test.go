@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/dialogue"
-	"github.com/nsgo-dev/game/pkg/quest"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/quest"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // newTestGame returns a game that has just started a new playthrough, saving to a temporary directory.

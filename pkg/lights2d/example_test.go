@@ -3,7 +3,7 @@ package lights2d_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/lights2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -265,7 +265,7 @@ func TestCheckRunsProjectsOwnEditor(t *testing.T) {
 		}, []string{"run", "-tags", "gameeditor", "."}},
 		{"cmd/editor", map[string]string{
 			"main.go":            "package main\n\nfunc main() {}\n",
-			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
+			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
 		}, []string{"run", "./cmd/editor"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,7 +399,7 @@ func TestCheckWithGeneratedEditorChecksEventsHandlersArgsAndTables(t *testing.T)
 	writeFiles(t, dir, map[string]string{
 		"components.go": `package main
 
-import "github.com/nsgo-dev/game/pkg/sceneformat"
+import "github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 
 var Components = sceneformat.NewComponentRegistry()
 
@@ -424,7 +424,7 @@ func init() {
 	})
 
 	editorMain := readFile(t, dir, "editor.go")
-	editorMain = strings.Replace(editorMain, "import (", "import (\n\t\"github.com/nsgo-dev/game/pkg/datatable\"", 1)
+	editorMain = strings.Replace(editorMain, "import (", "import (\n\t\"github.com/nsgo-dev/nsgo-game/pkg/datatable\"", 1)
 	editorMain = strings.Replace(editorMain, "return editorcmd.Options{Components:", `type enemy struct {
 		HP int
 	}

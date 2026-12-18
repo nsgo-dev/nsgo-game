@@ -4,9 +4,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/internal/pixelfxtest"
-	"github.com/nsgo-dev/game/pkg/pixelfx/lightning"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/internal/pixelfxtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/lightning"
 )
 
 var allEffects = []struct {

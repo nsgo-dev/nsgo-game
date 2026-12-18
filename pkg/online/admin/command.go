@@ -13,7 +13,7 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
 )
 
 // Command endpoint paths and audit action.

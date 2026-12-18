@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlitestore"
 )
 
 // Open returns an accounts.Store in a SQLite database file; ":memory:" opens a private in-memory database, as here.

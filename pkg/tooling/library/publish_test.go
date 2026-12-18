@@ -11,7 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite golden files under testdata/publish/")

@@ -3,7 +3,7 @@ package input
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // AimTarget2D is a target that can be selected by AimAssist. Radius is the

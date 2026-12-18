@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	assetsremote "github.com/nsgo-dev/game/pkg/assets/remote"
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	assetsremote "github.com/nsgo-dev/nsgo-game/pkg/assets/remote"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
 func writeProjectResources(t *testing.T, dir string, files map[string][]byte) {

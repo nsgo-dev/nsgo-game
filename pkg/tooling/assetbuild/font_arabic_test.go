@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/text"
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
 )
 
 // testdata/arabic/NotoSansArabic-subset.ttf is Noto Sans Arabic Regular (SIL Open Font License, OFL.txt beside it) cut down with fontTools to the space, alef, beh, seen, lam, meem and fatha, keeping its OpenType layout, and to beh's presentation forms: beh's forms bake from the cmap, and the other letters', which the subset leaves out of the cmap, from the font's substitutions.

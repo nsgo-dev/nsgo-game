@@ -4,10 +4,10 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/placement/gridmapterrain"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement/gridmapterrain"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // yard is a 4 by 3 floor at Y = 1 of 2 by 1 by 2 cells from (10, 0, -4): grass but for a path along Z = 2 and no tile at (3, 1, 2), with a crate standing on the grass at (0, 2, 0).

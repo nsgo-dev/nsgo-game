@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlstore"
 )
 
 // Open connects to the Postgres database dsn names (a URL or a key=value string, as pgx parses it) and returns a store on it with the schema created. Several service processes may share the database. Keep the DSN, which may hold a password, out of logs and command lines: read it from the environment or a file. Close the store to close the connections.

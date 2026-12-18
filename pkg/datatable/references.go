@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // ErrDanglingReference is the error a CellError wraps when a referenced key is

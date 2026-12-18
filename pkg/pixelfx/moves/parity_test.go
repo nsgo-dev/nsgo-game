@@ -3,9 +3,9 @@ package moves_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/internal/pixelfxtest"
-	"github.com/nsgo-dev/game/pkg/pixelfx/moves"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/internal/pixelfxtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/moves"
 )
 
 var allEffects = []struct {

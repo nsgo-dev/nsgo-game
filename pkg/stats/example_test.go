@@ -3,7 +3,7 @@ package stats_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 func Example() {

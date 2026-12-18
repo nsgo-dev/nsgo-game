@@ -3,7 +3,7 @@ package render3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // SheenFeature adds a KHR_materials_sheen layer: a Charlie sheen lobe (Estevez and Kulla 2017) over the base metallic-roughness BRDF, the soft grazing glow of velvet, felt, feathers and fur. A zero Color disables it.

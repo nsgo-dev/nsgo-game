@@ -3,8 +3,8 @@ package pixelfx_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -3,7 +3,7 @@ package launcher_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/launcher"
+	"github.com/nsgo-dev/nsgo-game/pkg/launcher"
 )
 
 func ExampleParseConfig() {

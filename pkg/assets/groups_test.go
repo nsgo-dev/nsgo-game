@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/assets"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 func TestGroupsRoundTrip(t *testing.T) {

@@ -8,7 +8,7 @@ order: 105
 `game/pathfind3d` 基于 [math3d](math3d.md) 提供确定性的 3D 导航：覆盖斜坡、桥梁与多层楼板的多层导航网格，支持离网连接、多边形区域与过滤器、可复用的零分配查询与增量搜索，带智能体群组的 `NavAgent` 路径走廊，以及随 [world3d](world3d.md) 区块流式加载、支持动态障碍物的分块网格。它与 2D 对应包 [pathfind](pathfind.md) 共用 `NavArea`、`NavFlags` 和 `NavFilter`，[navbake3d](navbake3d.md) 则从关卡几何体烘焙它的网格。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/pathfind3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 ```
 
 ## 多层 3D 导航网格（`NavMesh`）

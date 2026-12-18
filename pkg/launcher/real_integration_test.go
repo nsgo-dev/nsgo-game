@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/launcher"
+	"github.com/nsgo-dev/nsgo-game/pkg/launcher"
 )
 
 func TestRealPlatformCodesMatchNSGoBuildTargets(t *testing.T) {

@@ -5,8 +5,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/ice"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/ice"
 )
 
 // Edge option values pixelfx itself may throw on (an empty cluster list, a count of 0) must not panic in the port: every effect renders, plain and acted out, with each of its number options at each edge value.

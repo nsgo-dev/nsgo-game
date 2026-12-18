@@ -5,9 +5,9 @@ package moves
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/explosions"
-	"github.com/nsgo-dev/game/pkg/pixelfx/projectiles"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/explosions"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/projectiles"
 )
 
 // When the rocket is fired and how long it flies, in effect time; variables so sums with them round as pixelfx's do.

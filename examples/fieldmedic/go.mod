@@ -1,4 +1,4 @@
-module github.com/nsgo-dev/game/examples/fieldmedic
+module github.com/nsgo-dev/nsgo-game/examples/fieldmedic
 
 go 1.27.5
 
@@ -6,8 +6,8 @@ tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/nsgo-dev/game v0.0.0
 	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo-game v0.0.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
 
@@ -56,4 +56,4 @@ require (
 	rsc.io/qr v0.2.0 // indirect
 )
 
-replace github.com/nsgo-dev/game => ../..
+replace github.com/nsgo-dev/nsgo-game => ../..

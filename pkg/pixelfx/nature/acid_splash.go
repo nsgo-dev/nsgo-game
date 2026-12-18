@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // AcidSplash is a gob of acid bursting into a crown and eating a smoking pit into the floor. It is registered as "nature/acid-splash".

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/tooling/genparams"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/genparams"
 )
 
 // MapSchema resolves a generator tool's wire property names onto canonical keys; Emit validates the values and rebuilds the wire arguments the server expects.

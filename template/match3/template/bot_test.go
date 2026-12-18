@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
 )
 
 // botSeeds is how many seeded boards the bot plays of each level; a level passes when it wins at least one.

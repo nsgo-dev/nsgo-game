@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 )
 
 // ErrDuplicateKey is the error a CellError wraps when two rows share a primary key.

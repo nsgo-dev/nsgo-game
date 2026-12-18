@@ -49,10 +49,10 @@ func TestReleaseBuildStripsMCPToolCode(t *testing.T) {
 
 	wantMCPFiles := []string{"doc.go", "picking_types.go", "release.go", "types.go"}
 	forbiddenMCPImports := []string{
-		"github.com/nsgo-dev/game/internal/webmcpbridge",
-		"github.com/nsgo-dev/game/internal/jsonedit",
-		"github.com/nsgo-dev/game/pkg/loaderr",
-		"github.com/nsgo-dev/game/pkg/math3d",
+		"github.com/nsgo-dev/nsgo-game/internal/webmcpbridge",
+		"github.com/nsgo-dev/nsgo-game/internal/jsonedit",
+		"github.com/nsgo-dev/nsgo-game/pkg/loaderr",
+		"github.com/nsgo-dev/nsgo-game/pkg/math3d",
 		"image/png",
 		"encoding/base64",
 		"net/http",
@@ -85,10 +85,10 @@ func TestReleaseBuildStripsMCPToolCode(t *testing.T) {
 
 			// Check from the starter template module as well so template release web builds cannot regress.
 			tmplPkg := runGoListJSON(t, "template/template", tc.env, "-tags", "release", ".")
-			if slices.Contains(tmplPkg.Deps, "github.com/nsgo-dev/game/internal/webmcpbridge") {
+			if slices.Contains(tmplPkg.Deps, "github.com/nsgo-dev/nsgo-game/internal/webmcpbridge") {
 				t.Errorf("template/template release build depends on internal/webmcpbridge")
 			}
-			tmplMCP := runGoListJSON(t, "template/template", tc.env, "-tags", "release", "github.com/nsgo-dev/game/pkg/mcp")
+			tmplMCP := runGoListJSON(t, "template/template", tc.env, "-tags", "release", "github.com/nsgo-dev/nsgo-game/pkg/mcp")
 			gotTmplMCPFiles := slices.Clone(tmplMCP.GoFiles)
 			slices.Sort(gotTmplMCPFiles)
 			if !slices.Equal(gotTmplMCPFiles, wantMCPFiles) {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 const groupColumns = `id, name, description, avatar_url, lang, is_open, max_members, member_count, metadata, created_at`

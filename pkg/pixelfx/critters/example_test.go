@@ -3,8 +3,8 @@ package critters_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/critters"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/critters"
 )
 
 // Importing the package registers its effects; render the bat's frames for a sprite sheet.

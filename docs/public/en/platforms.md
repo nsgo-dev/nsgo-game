@@ -7,7 +7,7 @@ order: 153
 
 NSGo Game targets six primary build targets (macOS, Windows, Linux, iOS, Android, and Web) and also compiles with NSGo's experimental targets (HarmonyOS, tvOS, watchOS, mini programs, and mini games), though feature availability and CI test coverage differ by target. Every cell below is verified against NSGo `v0.3.4` and this repository's build tags and workflows, with links to the upstream issue tracking each gap.
 
-- **Supported**: works in NSGo `v0.3.4` and `nsgo-dev/game` without missing platform plumbing.
+- **Supported**: works in NSGo `v0.3.4` and `nsgo-dev/nsgo-game` without missing platform plumbing.
 - **Partial (N)**: works with platform limits or missing pieces explained in [Footnotes](#footnotes).
 - **Not available**: returns an unsupported/unavailable error or is excluded at compile time; links the tracking issue.
 - **Out of scope**: the platform has no native equivalent or the feature does not belong on that target.
@@ -58,8 +58,8 @@ NSGo Game targets six primary build targets (macOS, Windows, Linux, iOS, Android
 17. **Android game services**: the Go wire protocol (`gameservices_android.go`) is implemented, but NSGo `v0.3.4`'s prebuilt `NsgoView.java` does not yet set the Play Games Services capability bit (`more & 64`), so `Env.CanUseGameServices()` is false and `achievements` / `leaderboard` return `ErrUnsupported` until the Java reflection hook lands (`docs/architecture/gameservices.md`).
 18. **Linux and Web local notifications**: immediate notifications work, and `Env.CanScheduleNotifications()` is true, but scheduled notifications are held in memory by `driver.NotificationScheduler` and fire only while the app or browser page remains open (`linux/env.go`, `web/env.go`, `docs/architecture/services.md`).
 19. **Steam integration**: `pkg/online/presence` (`ISteamFriends` via `purego`), `pkg/modding` (`SteamWorkshop` via `purego`), and `liveops.DirCloud` (Steam Auto-Cloud) build and run on macOS, Windows, and Linux, but running NSGo games under the Steam client, Steam Linux Runtime, Steam Deck / gamescope, Steam Overlay, and Steam Input is still being verified in [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228).
-20. **Windows CI**: `.github/workflows/ci.yml` cross-compiles and vets `windows` with `go tool nsgo check` and runs `go tool nsgo test ./...` and the affected examples' tests on a Windows runner ([game#1305](https://github.com/nsgo-dev/game/issues/1305)), but no example is smoke-run in a Windows window.
-21. **iOS and Android CI**: `.github/workflows/ci.yml` compiles and vets `ios`, `ios_simulator`, and `android` with `go tool nsgo check`, and `.github/workflows/nightly.yml` smoke-runs Cave Run and the tutorial's last chapter on an iOS simulator and an Android emulator each night ([game#1306](https://github.com/nsgo-dev/game/issues/1306)), but the test suite does not run on either.
+20. **Windows CI**: `.github/workflows/ci.yml` cross-compiles and vets `windows` with `go tool nsgo check` and runs `go tool nsgo test ./...` and the affected examples' tests on a Windows runner ([game#1305](https://github.com/nsgo-dev/nsgo-game/issues/1305)), but no example is smoke-run in a Windows window.
+21. **iOS and Android CI**: `.github/workflows/ci.yml` compiles and vets `ios`, `ios_simulator`, and `android` with `go tool nsgo check`, and `.github/workflows/nightly.yml` smoke-runs Cave Run and the tutorial's last chapter on an iOS simulator and an Android emulator each night ([game#1306](https://github.com/nsgo-dev/nsgo-game/issues/1306)), but the test suite does not run on either.
 22. **Web CI**: `.github/workflows/ci.yml` cross-compiles and vets `web` with `go tool nsgo check` and `.github/workflows/nightly.yml` smoke-runs Cave Run and the tutorial's last chapter in headless Chromium each night, but the test suite does not run in a browser.
 
 ## How each row is decided
@@ -118,20 +118,20 @@ Every "Not available" or runtime-blocked cell in the matrix points to an open tr
 | [nsgo#2671](https://github.com/nsgo-dev/nsgo/issues/2671) | WeChat and Douyin mini game targets |
 | [nsgo#1208](https://github.com/nsgo-dev/nsgo/issues/1208) | Web motion sensors (`WatchMotion`) |
 | [nsgo#1228](https://github.com/nsgo-dev/nsgo/issues/1228) | Steam client, Steam Linux Runtime, Steam Deck, overlay, and Steam Input verification |
-| [game#1305](https://github.com/nsgo-dev/game/issues/1305) | Running the `nsgo-dev/game` test suite on Windows in CI |
-| [game#1306](https://github.com/nsgo-dev/game/issues/1306) | Smoke-running examples on an iOS simulator and Android emulator in CI |
+| [game#1305](https://github.com/nsgo-dev/nsgo-game/issues/1305) | Running the `nsgo-dev/nsgo-game` test suite on Windows in CI |
+| [game#1306](https://github.com/nsgo-dev/nsgo-game/issues/1306) | Smoke-running examples on an iOS simulator and Android emulator in CI |
 
 ## Out of scope
 
 - **Game consoles** (Nintendo Switch, PlayStation, Xbox): console SDKs are under NDA and require C toolchains, whereas NSGo and NSGo Game are pure Go with no hand-written C.
-- **VR and AR**: currently out of scope until NSGo exposes an XR runtime ([#495](https://github.com/nsgo-dev/game/issues/495); see [VR and AR](#vr-and-ar)).
+- **VR and AR**: currently out of scope until NSGo exposes an XR runtime ([#495](https://github.com/nsgo-dev/nsgo-game/issues/495); see [VR and AR](#vr-and-ar)).
 - **Target-specific exclusions**: desktop operating systems have no OS-wide cloud save daemon (use `liveops.DirCloud` with Steam Auto-Cloud or `liveops.CloudClient` over [cloudsave](cloudsave.md)), desktop targets have no mobile haptic or Core Motion APIs, browsers cannot open raw UDP sockets, Steamworks is desktop-only, and the visual [Scene Editor](editor.md) is a desktop tool.
 
 See [Building and Shipping](shipping.md) for packaging, signing, notarization, store channels, and `nsgo check` commands across the six primary build targets.
 
 ## VR and AR
 
-NSGo Game does not support VR or AR for now ([#495](https://github.com/nsgo-dev/game/issues/495)). Every package draws into one flat NSGo view, a `Canvas` or a GPU view, and reads touch, mouse, keyboard, gamepads and device motion. NSGo currently has no XR runtime on any of its targets, and this repository uses only NSGo's public API and holds no platform code, so it cannot add one itself.
+NSGo Game does not support VR or AR for now ([#495](https://github.com/nsgo-dev/nsgo-game/issues/495)). Every package draws into one flat NSGo view, a `Canvas` or a GPU view, and reads touch, mouse, keyboard, gamepads and device motion. NSGo currently has no XR runtime on any of its targets, and this repository uses only NSGo's public API and holds no platform code, so it cannot add one itself.
 
 XR work here can start once NSGo provides, on at least one runtime (OpenXR on desktop and Android headsets, visionOS, ARKit, ARCore or WebXR):
 

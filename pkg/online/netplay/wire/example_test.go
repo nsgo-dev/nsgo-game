@@ -3,7 +3,7 @@ package wire_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 // QuantizeFloat and DequantizeFloat map float32 values into compact integer bit widths using integer arithmetic only, producing bit-identical bytes on amd64, arm64, and wasm.

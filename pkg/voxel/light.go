@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 type lightEditSnap struct {

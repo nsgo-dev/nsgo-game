@@ -3,7 +3,7 @@ package gameserver
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func TestHostRoomOfForgetsDisconnectedPeer(t *testing.T) {

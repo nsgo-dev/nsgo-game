@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/backend"
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	rtclient "github.com/nsgo-dev/game/pkg/online/realtime/client"
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/backend"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	rtclient "github.com/nsgo-dev/nsgo-game/pkg/online/realtime/client"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 func waitClientEvent(t *testing.T, cli *rtclient.Client, timeout time.Duration, match func(rtclient.Event) bool) rtclient.Event {

@@ -32,14 +32,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/admin/console"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/pgstore"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin/console"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // dsnEnv is the environment variable serve -postgres reads the database URL from, so the password stays off the command line.

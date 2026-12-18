@@ -3,7 +3,7 @@ package input
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // LookDevice identifies a physical input device whose look sensitivity can be selected from save.ControlSettings.

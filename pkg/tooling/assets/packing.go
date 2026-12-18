@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // DefaultLargestFilesLimit is the default number of largest files listed per

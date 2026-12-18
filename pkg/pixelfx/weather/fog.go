@@ -7,7 +7,7 @@ package weather
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Fog is slow banks of moonlit fog at three depths drifting past each other, crests catching the light, while thin streaks of mist slide by in front. It is registered as "weather/fog".

@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/repocheck"
+	"github.com/nsgo-dev/nsgo-game/internal/repocheck"
 )
 
 // looseExtensions are the files shipped beside the packages that are plain text, not archives: the install scripts, the checksums, the update manifest and its notes, and the legacy appcasts.

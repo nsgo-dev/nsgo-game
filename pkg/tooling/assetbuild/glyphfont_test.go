@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/text"
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

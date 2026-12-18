@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // EarthSpike is a faceted stone spike that erupts from a cracking, glowing floor with two side shards, then splits and crumbles into rubble. It is registered as "nature/earth-spike".

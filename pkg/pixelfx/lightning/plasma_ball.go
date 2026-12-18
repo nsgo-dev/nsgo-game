@@ -7,7 +7,7 @@ package lightning
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // PlasmaBall is a glass globe on a dark pedestal whose wandering plasma tendrils reach from the core to the glass and fan out where they touch it, lighting the stand and floor. It is registered as "lightning/plasma-ball".

@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 )
 
 func negZero32() float32 { return float32(math.Copysign(0, -1)) }

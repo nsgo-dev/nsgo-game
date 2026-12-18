@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // ListenUDPServer and DialUDP establish an encrypted UDP session with a Noise NK key exchange against the server's static X25519 key, then encrypt and authenticate every datagram with ChaCha20-Poly1305.

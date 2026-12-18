@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 )
 
 func computePathCost(g pathfind.Grid, path []pathfind.Cell, diagonal bool) float64 {

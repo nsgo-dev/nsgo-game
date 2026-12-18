@@ -1,6 +1,6 @@
 package remote
 
-import "github.com/nsgo-dev/game/pkg/assets"
+import "github.com/nsgo-dev/nsgo-game/pkg/assets"
 
 // Waiters reports how many loads are waiting on m's in-flight remote fetch of
 // the content with the given SHA-256, or 0 when none is in flight, so tests can

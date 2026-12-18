@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // Policy chooses one move from the board's ranked valid moves during [Simulate].

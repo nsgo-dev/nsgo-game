@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // ApplyPersistence returns a copy of doc with persisted object state for scenePath applied from p.

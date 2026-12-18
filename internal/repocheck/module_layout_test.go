@@ -27,7 +27,7 @@ type moduleZipBudget struct {
 	Note        string `json:"note,omitempty"`
 }
 
-// TestRootModuleZipFitsBudget builds the zip the module proxy serves for github.com/nsgo-dev/game with the rules the Go tool applies, so directory trees that declare their own go.mod stay out of every download, and fails when the zip grows past the budget tools/benchmarks/module-zip-budget.json records.
+// TestRootModuleZipFitsBudget builds the zip the module proxy serves for github.com/nsgo-dev/nsgo-game with the rules the Go tool applies, so directory trees that declare their own go.mod stay out of every download, and fails when the zip grows past the budget tools/benchmarks/module-zip-budget.json records.
 func TestRootModuleZipFitsBudget(t *testing.T) {
 	const budgetPath = "tools/benchmarks/module-zip-budget.json"
 	data, err := os.ReadFile(budgetPath)
@@ -56,7 +56,7 @@ func TestRootModuleZipFitsBudget(t *testing.T) {
 
 	var zip bytes.Buffer
 	// The version only prefixes the zip's entries; the tree under test decides its contents and size.
-	m := module.Version{Path: "github.com/nsgo-dev/game", Version: "v0.0.0"}
+	m := module.Version{Path: "github.com/nsgo-dev/nsgo-game", Version: "v0.0.0"}
 	if err := modzip.CreateFromDir(&zip, m, "."); err != nil {
 		t.Fatalf("create the root module zip: %v", err)
 	}

@@ -3,8 +3,8 @@ package liveops_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
 )
 
 func TestParseRemindersLoadErrors(t *testing.T) {

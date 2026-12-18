@@ -3,7 +3,7 @@ package mergegame
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // BoardVersion is the current board state YAML schema version.

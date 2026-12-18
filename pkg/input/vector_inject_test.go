@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // TestSetVectorAddsToBoundVectorsUntilCleared checks that an injected vector reaches both binding kinds on the next Step, is clamped, normalized and modified like the vector's other sources, ignores NaN, and stops with ClearVector or Reset.

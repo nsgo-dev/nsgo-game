@@ -9,7 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlstore"
 	_ "modernc.org/sqlite"
 	"strings"
 )

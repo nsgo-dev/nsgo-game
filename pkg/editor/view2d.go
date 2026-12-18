@@ -3,8 +3,8 @@ package editor
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // View2D is the 2D viewport's own view of the world: the editor's camera, which the author pans and zooms to reach any part of a level. It is separate from the scene's camera (SceneDoc.Camera), which says what the player sees, and is never saved to the scene nor recorded in History.

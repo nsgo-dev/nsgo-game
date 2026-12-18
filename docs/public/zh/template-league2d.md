@@ -8,10 +8,10 @@ order: 187
 `league2d` 是积分联赛，一个带在线排行榜的竖屏街机冲分游戏：60 秒一局、本机最高分，以及总榜和周榜两个榜单，各显示前十名和玩家自己的名次。玩家是游客，账号在第一局时创建；游戏可以离线玩，同一个二进制还能运行服务器。用下面的命令从它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template league2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template league2d mygame
 ```
 
-也可以用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/game/template/league2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
+也可以用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/nsgo-game/template/league2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
 
 ## 运行
 

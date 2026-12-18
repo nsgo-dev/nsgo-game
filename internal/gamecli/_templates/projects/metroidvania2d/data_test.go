@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/platformer"
-	"github.com/nsgo-dev/game/pkg/rooms"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/worldmap"
+	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
+	"github.com/nsgo-dev/nsgo-game/pkg/rooms"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/worldmap"
 )
 
 // TestDataFilesAreCanonical checks that each data file is in the form its package's encoder writes, so a tool that loads and saves one changes nothing.

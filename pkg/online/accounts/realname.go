@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction"
 )
 
 // RealNameStatus is the state of an account's mainland China real-name verification.

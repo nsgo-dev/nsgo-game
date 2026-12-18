@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
 )
 
 // A Service delivers notifications to connected sessions, stores persistent

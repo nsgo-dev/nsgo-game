@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // ProfileCardAI is the built-in greedy 1-turn-lookahead card AI bot profile for cards2d templates.

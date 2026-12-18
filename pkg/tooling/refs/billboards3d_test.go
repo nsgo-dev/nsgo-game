@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // billboardProject names fonts/Sign.ttf in label3d.font and art/smoke.png in sprite3d.texture in an object, a child, an object's override, a scene's override and a prefab document.

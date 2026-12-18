@@ -5,8 +5,8 @@ package mcpui_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/mcp/mcpui"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui"
 )
 
 func TestReleaseAttachIsNoOp(t *testing.T) {

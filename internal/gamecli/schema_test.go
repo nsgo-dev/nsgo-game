@@ -25,7 +25,7 @@ func TestSchemaRunsProjectsOwnEditor(t *testing.T) {
 		}, []string{"run", "-tags", "gameeditor", "."}},
 		{"cmd/editor", map[string]string{
 			"main.go":            "package main\n\nfunc main() {}\n",
-			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
+			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
 		}, []string{"run", "./cmd/editor"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

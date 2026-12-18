@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // WaveCrash rolls in a swell that steepens, throws its lip forward over a dark barrel, then crashes into a burst of white foam and spray that surges on and fades to lace. It is registered as "water/wave-crash".

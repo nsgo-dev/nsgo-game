@@ -16,8 +16,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/internal/scenemerge"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/scenemerge"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -142,7 +142,7 @@ func TestNewCreatesStarter(t *testing.T) {
 	}
 
 	wantCalls := [][]string{
-		{dir, "get", "-tool", "github.com/nsgo-dev/game/cmd/game@v1.2.3"},
+		{dir, "get", "-tool", "github.com/nsgo-dev/nsgo-game/cmd/game@v1.2.3"},
 		{dir, "mod", "tidy"},
 	}
 	if !slices.EqualFunc(*calls, wantCalls, slices.Equal) {
@@ -392,7 +392,7 @@ func TestNewFromDirectoryRenamesModuleRecordsOriginAndSkipsMachineFiles(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	goMod = append(goMod, "\nreplace github.com/nsgo-dev/game => ../..\n\nreplace (\n\texample.com/kept => example.com/fork v1.0.0\n\texample.com/local => ./local\n)\n"...)
+	goMod = append(goMod, "\nreplace github.com/nsgo-dev/nsgo-game => ../..\n\nreplace (\n\texample.com/kept => example.com/fork v1.0.0\n\texample.com/local => ./local\n)\n"...)
 	if err := os.WriteFile(filepath.Join(src, "go.mod"), goMod, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +887,7 @@ func replaceLauncherAssets(gameDir string) string {
 	return "-replace=" + gameModule + "/pkg/launcher/launcherassets=" + filepath.Join(gameDir, "pkg", "launcher", "launcherassets")
 }
 
-// mergeGoSum appends lines from src that are not already in dst so an offline test that replaces github.com/nsgo-dev/game with the local checkout has checksums for dependencies added since the template's pinned release.
+// mergeGoSum appends lines from src that are not already in dst so an offline test that replaces github.com/nsgo-dev/nsgo-game with the local checkout has checksums for dependencies added since the template's pinned release.
 func mergeGoSum(t *testing.T, dst, src string) {
 	t.Helper()
 	dstBytes, err := os.ReadFile(dst)

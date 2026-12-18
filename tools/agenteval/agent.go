@@ -18,7 +18,7 @@ import (
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nsgo-dev/game/internal/modelclient"
+	"github.com/nsgo-dev/nsgo-game/internal/modelclient"
 )
 
 const (
@@ -725,7 +725,7 @@ func connectAgentMCP(ctx context.Context, env agentEnv) (agentMCPClient, error) 
 	return session, nil
 }
 
-const agentSystemPrompt = `You are a coding agent solving a Go game-development task on NSGo (` + "`github.com/nsgo-dev/game`" + `) inside an isolated workspace.
+const agentSystemPrompt = `You are a coding agent solving a Go game-development task on NSGo (` + "`github.com/nsgo-dev/nsgo-game`" + `) inside an isolated workspace.
 
 Workflow:
 1. Read the staged Agent Skill (` + "`skills/nsgo-game/SKILL.md`" + ` and relevant files in ` + "`skills/nsgo-game/references/`" + `) and the required docs in scope="context".

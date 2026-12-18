@@ -12,9 +12,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"golang.org/x/image/font/gofont/goregular"
 )
 
@@ -426,7 +426,7 @@ func TestAssetsDataTablesDelegatesToProjectEditor(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "cmd", "editor"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	editorSrc := "package main\nimport \"github.com/nsgo-dev/game/pkg/editor/editorcmd\"\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n"
+	editorSrc := "package main\nimport \"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd\"\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n"
 	if err := os.WriteFile(filepath.Join(root, "cmd", "editor", "main.go"), []byte(editorSrc), 0o644); err != nil {
 		t.Fatal(err)
 	}

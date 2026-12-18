@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // DiamondWipe is a faceted-diamond lattice screen transition: a slanted wave of diamonds swells across the screen, cools to black as they lock, then rises and shrinks away with glints. It is registered as "transitions/diamond-wipe".

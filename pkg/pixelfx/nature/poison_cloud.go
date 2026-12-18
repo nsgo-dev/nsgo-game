@@ -5,7 +5,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // PoisonCloud is a miasma hugging the floor: ragged sheets of gas lit yellow-green from within, fading to violet, with curling tongues and twisting ribbon plumes. It is registered as "nature/poison-cloud".

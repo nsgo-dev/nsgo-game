@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor/agentdir"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/agentdir"
 )
 
 // EncodeCache writes the editor's discovered agents as deterministic version 1 YAML; DecodeCache reads it back and validates every model ID before it reaches an agent's command line.

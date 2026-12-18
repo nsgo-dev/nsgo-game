@@ -6,8 +6,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/world3d/csg"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
 // roundedBoxVolume returns the exact volume of a box of size x, y, z with edges and corners rounded at radius r.

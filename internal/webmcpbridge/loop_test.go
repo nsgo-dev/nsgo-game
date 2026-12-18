@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/webmcpbridge"
+	"github.com/nsgo-dev/nsgo-game/internal/webmcpbridge"
 )
 
 // fakeLoop is a loop at 60 Hz whose StepNow advances its step count and clock.

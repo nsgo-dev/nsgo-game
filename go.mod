@@ -1,9 +1,9 @@
-module github.com/nsgo-dev/game
+module github.com/nsgo-dev/nsgo-game
 
 go 1.27.5
 
 tool (
-	github.com/nsgo-dev/game/cmd/game
+	github.com/nsgo-dev/nsgo-game/cmd/game
 	github.com/nsgo-dev/nsgo/cmd/nsgo
 )
 
@@ -16,8 +16,8 @@ require (
 	github.com/huin/goupnp v1.3.1
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/nsgo-dev/game/pkg/launcher/launcherassets v0.0.0-20261209232507-3ba4ed21c954
 	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo-game/pkg/launcher/launcherassets v0.0.0-20261218182545-5541870b0c3f
 	github.com/nsgo-dev/nsgo-tsx v0.1.1-0.20261218050904-6898e313426d
 	github.com/pb33f/libopenapi v0.44.0
 	github.com/pb33f/libopenapi-validator v0.16.5

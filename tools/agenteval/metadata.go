@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	gamemcp "github.com/nsgo-dev/nsgo-game/pkg/mcp"
 )
 
 type runMetadata struct {

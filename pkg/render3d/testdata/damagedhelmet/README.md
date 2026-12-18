@@ -4,4 +4,4 @@ The Khronos [Damaged Helmet](https://github.com/KhronosGroup/glTF-Sample-Assets/
 
 `glTF/DamagedHelmet.gltf` and `glTF/DamagedHelmet.bin` are unmodified. The five JPEG maps are downscaled to 256×256 to keep the repository small and the headless tests fast. `reference.png` and `reference_ibl.png` are the tests' renders of the model, so they are derivatives of the model under the same licenses.
 
-The `go.mod` in this directory makes it a separate module, which keeps every file here out of the `github.com/nsgo-dev/game` module that the Go proxy distributes. The tests that need these files skip when the directory is absent, as it is in a downloaded copy of the module.
+The `go.mod` in this directory makes it a separate module, which keeps every file here out of the `github.com/nsgo-dev/nsgo-game` module that the Go proxy distributes. The tests that need these files skip when the directory is absent, as it is in a downloaded copy of the module.

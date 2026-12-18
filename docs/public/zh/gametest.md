@@ -8,7 +8,7 @@ order: 118
 `game/gametest` 在无窗口、无 GPU 的环境中将录制的 `core.DrawOp` 列表软件光栅化为图像，与黄金 PNG 参考图逐像素比对、生成可视化差异图，并支持提取绘制出的图像矩形做结构化断言。这些检查与世界、回放和 playtest 测试如何配合，见[测试游戏](testing.md)。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gametest"
+import "github.com/nsgo-dev/nsgo-game/pkg/gametest"
 ```
 
 ## 软件渲染与黄金图比对

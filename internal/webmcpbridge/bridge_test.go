@@ -3,7 +3,7 @@ package webmcpbridge_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/webmcpbridge"
+	"github.com/nsgo-dev/nsgo-game/internal/webmcpbridge"
 )
 
 func TestIsSameOriginPath(t *testing.T) {

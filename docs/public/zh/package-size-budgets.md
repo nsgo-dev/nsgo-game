@@ -84,7 +84,7 @@ go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown
 除了仓库根目录，也可以从游戏自己的模块运行。直接调用时使用 game 层的命令包：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game size -kind aab release/MyGame.aab
+go run github.com/nsgo-dev/nsgo-game/cmd/game size -kind aab release/MyGame.aab
 ```
 
 `-budget` 相对于当前工作目录解析。在 wasm 模式下，`-budget-mb` 只替换预算的原始字节上限。对于 AAB、APK 与 IPA，它只替换归档总大小上限；`-abi-budget-mb` 替换 Android 的每 ABI 原生库上限。
@@ -162,7 +162,7 @@ go run github.com/nsgo-dev/game/cmd/game size -kind aab release/MyGame.aab
 }
 ```
 
-`tools/startupcheck` 会拒绝未知字段、不支持的版本、非正数上限以及 `max_first_playable_ms` 小于 `max_first_frame_ms` 的配置。Android 模拟器启动预算检查将在移动端模拟器 CI 通道（[#1306](https://github.com/nsgo-dev/game/issues/1306)）落地后接入。
+`tools/startupcheck` 会拒绝未知字段、不支持的版本、非正数上限以及 `max_first_playable_ms` 小于 `max_first_frame_ms` 的配置。Android 模拟器启动预算检查将在移动端模拟器 CI 通道（[#1306](https://github.com/nsgo-dev/nsgo-game/issues/1306)）落地后接入。
 
 每个任务还会在临时 worktree 中测量 `main` 一天前所在的提交（手动运行时可指定提交），并将结果通过 `-baseline` 传给 `game size`，以便 `$GITHUB_STEP_SUMMARY` 展示当天改动带来的字节与百分比变化量。
 

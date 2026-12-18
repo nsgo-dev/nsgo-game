@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/fighting"
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/fighting"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 )
 
 // testMatch starts a match between the fighters with ids a and b and runs it to the start of the fight.

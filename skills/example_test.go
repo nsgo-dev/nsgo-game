@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/skills"
+	"github.com/nsgo-dev/nsgo-game/skills"
 )
 
 // The embedded skill lists SKILL.md, whose front matter names the skill an agent loads.

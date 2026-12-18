@@ -5,8 +5,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // TestExportGLBMeshopt checks that a meshopt-compressed export loads back to the uncompressed export's geometry: vertex order kept, positions and normals within their filters' error, triangles up to rotation.

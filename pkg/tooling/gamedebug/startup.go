@@ -1,6 +1,6 @@
 package gamedebug
 
-import "github.com/nsgo-dev/game/internal/startuptime"
+import "github.com/nsgo-dev/nsgo-game/internal/startuptime"
 
 // StartupMark is the elapsed time to one startup milestone. Recorded is false until the milestone occurs.
 type StartupMark = startuptime.Mark

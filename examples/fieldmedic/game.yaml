@@ -21,4 +21,4 @@ export:
     - platform: ios
 plugins:
   - name: health
-    module: github.com/nsgo-dev/game/examples/fieldmedic
+    module: github.com/nsgo-dev/nsgo-game/examples/fieldmedic

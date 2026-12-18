@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 // Bitmap and SDF fonts draw one glyph per character, so an Arabic letter, whose shape depends on the letters it joins, draws joined only when the text is rewritten into the presentation forms Unicode encodes for it before layout. shapeArabicForms does that for one wrapped line, in logical order and before the bidirectional reordering, for the letters whose joined forms the font has; `game assets` bakes those forms into a font whose characters include Arabic letters. Platform text never needs it: the platform shapes whole runs.

@@ -12,19 +12,19 @@ order: 110
 Create a new project from outside any module with `go run`—nothing to install:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 ```
 
 Inside a project, add the command as a Go module tool (projects created with [`game new`](#new) already have it) and run every subcommand with `go tool game`:
 
 ```sh
-go get -tool github.com/nsgo-dev/game/cmd/game
+go get -tool github.com/nsgo-dev/nsgo-game/cmd/game
 go tool game help
 ```
 
 The `tool` line in `go.mod` pins the command to the module's version of the game layer, so everyone working on the game runs the same one. Every template's `go.mod` and the game layer itself also pin `github.com/nsgo-dev/nsgo` v0.4.0, whose recorded draw operations carry images and atlas sprites by index into the drawing's own buffers.
 
-Running the command as `nsgo game` through NSGo's generic extension mechanism (and `cmd/nsgo-game` outside a project) requires NSGo v0.4.0 or later; NSGo releases up to v0.3.4 ship a built-in `nsgo game` command hard-coded to the legacy `github.com/nsgo-dev/game/packages/game` module path. Inside a project whose tools declare the game layer's `cmd/game`, `nsgo game` runs the module's own tool; outside one, use `go run github.com/nsgo-dev/game/cmd/game@latest`.
+Running the command as `nsgo game` through NSGo's generic extension mechanism (and `cmd/nsgo-game` outside a project) requires NSGo v0.4.0 or later; NSGo releases up to v0.3.4 ship a built-in `nsgo game` command hard-coded to the legacy `github.com/nsgo-dev/game/packages/game` module path. Inside a project whose tools declare the game layer's `cmd/game`, `nsgo game` runs the module's own tool; outside one, use `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest`.
 
 ## Commands
 
@@ -140,7 +140,7 @@ go tool game editor resources -project .
 go tool game editor read editor://scene -project .
 ```
 
-Opens the NSGo Scene Editor in a window on the scene file named, or on the start screen when none is (showing recent projects, a folder picker, project creation from `game new`'s templates, and Open Demo). A directory or a `game.yaml` opens the game's [project file](project.md) and its main scene, and a scene file inside a project's directory opens with that project. A project's scenes draw the project's own sprite atlases, found by name as [`game check`](#check) finds them, the asset browser lists those atlases, its scene files place as instances, and its materials, physics materials, the YAML tilesets of layered tilemaps and Tiled and LDtk sources load from it and fill the tile palette; its components are free-form, since only the game's Go code registers their types. A scene file outside any project reads the files it names from its own directory and draws the demo room's atlases. With a project open, the editor opens the project's other scenes from its file browser, makes new ones, saves them under other paths, and asks before quitting or opening another scene or project loses unsaved edits ([Scene files and unsaved changes](editor.md#scene-tabs-scene-files-and-unsaved-changes-866-873)). `-library` adds a panel that installs packs from that [library](library.md) into the open project. It has no [editor plugins](editor.md) built in and knows none of a game's component types. A project with an editor command of its own, which [`game generate editor`](#generate) writes, or a `cmd/editor` main package that imports `editorcmd`, as [Field Medic](https://github.com/nsgo-dev/game/tree/main/examples/fieldmedic)'s does, is opened by running that command with `go run` in the project's directory, passing it the same arguments, with the scene and clip paths made absolute, and `-library`; that command checks every component against the game's types and the built-in physics components and builds in its plugins. A `cmd/editor` that does not import `editorcmd` is not run; `game editor` says so and opens the project itself. The scene format is described in [Editor & Scene Format](editor.md). The editor, and a game's own editor command built on `editorcmd`, serve the open project to agents on a local endpoint, which `mcp` reaches.
+Opens the NSGo Scene Editor in a window on the scene file named, or on the start screen when none is (showing recent projects, a folder picker, project creation from `game new`'s templates, and Open Demo). A directory or a `game.yaml` opens the game's [project file](project.md) and its main scene, and a scene file inside a project's directory opens with that project. A project's scenes draw the project's own sprite atlases, found by name as [`game check`](#check) finds them, the asset browser lists those atlases, its scene files place as instances, and its materials, physics materials, the YAML tilesets of layered tilemaps and Tiled and LDtk sources load from it and fill the tile palette; its components are free-form, since only the game's Go code registers their types. A scene file outside any project reads the files it names from its own directory and draws the demo room's atlases. With a project open, the editor opens the project's other scenes from its file browser, makes new ones, saves them under other paths, and asks before quitting or opening another scene or project loses unsaved edits ([Scene files and unsaved changes](editor.md#scene-tabs-scene-files-and-unsaved-changes-866-873)). `-library` adds a panel that installs packs from that [library](library.md) into the open project. It has no [editor plugins](editor.md) built in and knows none of a game's component types. A project with an editor command of its own, which [`game generate editor`](#generate) writes, or a `cmd/editor` main package that imports `editorcmd`, as [Field Medic](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/fieldmedic)'s does, is opened by running that command with `go run` in the project's directory, passing it the same arguments, with the scene and clip paths made absolute, and `-library`; that command checks every component against the game's types and the built-in physics components and builds in its plugins. A `cmd/editor` that does not import `editorcmd` is not run; `game editor` says so and opens the project itself. The scene format is described in [Editor & Scene Format](editor.md). The editor, and a game's own editor command built on `editorcmd`, serve the open project to agents on a local endpoint, which `mcp` reaches.
 
 To inspect or control a running editor directly from the terminal or scripts over that same local Unix socket endpoint, pass one of the remote subcommands (`-project` defaults to `.`, `-json` emits structured JSON, `-timeout` bounds the call duration): `status` reports whether an editor has the project open and its endpoint; `tools [filter]` lists live editor tools (optionally filtered by name or description); `call <tool> [args-json]` invokes a tool (taking JSON object arguments inline or via `-file <path>`, or `-file -` for stdin, exiting 1 when the tool returns an error); `resources` lists live editor resources; and `read <uri>` prints a resource such as `editor://scene` or `editor://selection`.
 
@@ -273,12 +273,12 @@ Measures a package and checks it against a size budget: an Android App Bundle (`
 ### new
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
-go run github.com/nsgo-dev/game/cmd/game@latest new -name "Space Rocks" -module example.com/rocks rocks
-go run github.com/nsgo-dev/game/cmd/game@latest new -list
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -name "Space Rocks" -module example.com/rocks rocks
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list
 ```
 
-Writes a project from a template into the directory named, creating it if needed, and prints each file's path. It then runs `go get -tool github.com/nsgo-dev/game/cmd/game@<version>` and `go mod tidy` there, which need the Go module proxy, so the project requires that version of the game layer and has the `game` tool beside the `nsgo` tool, and builds and runs with `go tool nsgo dev` without edits.
+Writes a project from a template into the directory named, creating it if needed, and prints each file's path. It then runs `go get -tool github.com/nsgo-dev/nsgo-game/cmd/game@<version>` and `go mod tidy` there, which need the Go module proxy, so the project requires that version of the game layer and has the `game` tool beside the `nsgo` tool, and builds and runs with `go tool nsgo dev` without edits.
 
 The game is named after the directory unless `-name` gives a name (letters, digits, spaces, `-` and `_`, starting with a letter), which `game.yaml` and `nsgo.yaml` hold as `name`, with `id` derived from it as `dev.nsgo.<name in lower case without spaces or punctuation>`. The module path is the name in lower case with its words joined by `-` unless `-module` gives one. A module path that is a standard-library package's, such as `time` for a game called Time, is refused because the project could not build, so such a game needs `-module`, such as `-module example.com/time`. `-version` is the version of the game layer to require, such as `v0.4.0`, a commit or `latest`; by default it is the version of the command running, so `go run …@v0.4.0 new`, or an `nsgo-game` installed at `v0.4.0`, creates a project on `v0.4.0`, and `latest` when the command was built from a checkout of this repository. `-template` chooses the template, `starter` by default, and an unknown name is refused with the names there are. `-list` prints each template's name, the default marked, beside a line saying what it is, and creates nothing. Those lines come from each template's [`template.yaml`](templates.md#template-manifests), and `-list -json` prints the manifests themselves as a JSON array for scripts and agents; a template whose manifest does not load is left out and reported on standard error. [Templates](templates.md) lists them with the module `nsgo init -template` takes for each, and describes how a template is laid out and how to add one.
 
@@ -397,7 +397,7 @@ When the checked directory is a project with its own editor command (either a `m
 
 The project editor command also checks YAML data tables that match `editorcmd.Options.DataTables`, printing `file:line:column` when the source position is known. In a project without a compatible editor command, `game check` prints a note that the typed data table checks were skipped. See [Data tables](datatable.md) for the registry API.
 
-The CI workflow runs `game check` on the sample games. To run it in a game's own CI, add the command as a tool as above and run `go tool game check` from the game's directory. The checks are also a package, `github.com/nsgo-dev/game/pkg/tooling/assetcheck`, whose `Check` takes an `fs.FS` and returns the problems as values, and whose `CheckWith` takes the game's component registry so tests (such as `action3d`'s `TestScenesCheck`) can check events and handlers directly without an editor command.
+The CI workflow runs `game check` on the sample games. To run it in a game's own CI, add the command as a tool as above and run `go tool game check` from the game's directory. The checks are also a package, `github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck`, whose `Check` takes an `fs.FS` and returns the problems as values, and whose `CheckWith` takes the game's component registry so tests (such as `action3d`'s `TestScenesCheck`) can check events and handlers directly without an editor command.
 
 To check recorded frames or replays for photosensitive general flashes, saturated-red flashes, and high-contrast stripe patterns (WCAG 2.3.1 / XAG 118), run `game check flashes`:
 
@@ -555,7 +555,7 @@ What each target was built from is kept in a cache, `.game/assets-cache.yaml` un
 
 #### Import settings beside each asset
 
-An asset may have a sidecar: a YAML file beside it, named after it with `.import.yaml` appended, such as `art/albedo.png.import.yaml`, that says how it is imported and who made it under what license. A setting in the sidecar overrides the same setting of the target that reads the file, so one asset's import is changed by editing the file beside it, and the next run rebuilds the targets that read it. A sidecar is versioned YAML that package `github.com/nsgo-dev/game/pkg/importsettings` reads and writes; it holds one `image`, `audio`, `font` or `model` section, a `credit` section, or a credit with one of the others, refuses a field it does not know, and is validated by the [published schema](schemas.md) `https://nsgo.games/schemas/import.v1.json`.
+An asset may have a sidecar: a YAML file beside it, named after it with `.import.yaml` appended, such as `art/albedo.png.import.yaml`, that says how it is imported and who made it under what license. A setting in the sidecar overrides the same setting of the target that reads the file, so one asset's import is changed by editing the file beside it, and the next run rebuilds the targets that read it. A sidecar is versioned YAML that package `github.com/nsgo-dev/nsgo-game/pkg/importsettings` reads and writes; it holds one `image`, `audio`, `font` or `model` section, a `credit` section, or a credit with one of the others, refuses a field it does not know, and is validated by the [published schema](schemas.md) `https://nsgo.games/schemas/import.v1.json`.
 
 ```yaml
 # art/albedo.png.import.yaml, read by a texture target
@@ -747,7 +747,7 @@ Licensed under the SIL Open Font License, Version 1.1.
 ```
 ````
 
-The assets are sorted by path. The licenses table counts the assets under each license expression and links each single SPDX identifier to its page in the SPDX license list, and every notice follows word for word. Package `github.com/nsgo-dev/game/pkg/tooling/credits` collects the credits and writes the file, for a game that shows them on a screen of its own.
+The assets are sorted by path. The licenses table counts the assets under each license expression and links each single SPDX identifier to its page in the SPDX license list, and every notice follows word for word. Package `github.com/nsgo-dev/nsgo-game/pkg/tooling/credits` collects the credits and writes the file, for a game that shows them on a screen of its own.
 
 ### pixelfx
 
@@ -963,7 +963,7 @@ go tool game completion fish > ~/.config/fish/completions/game.fish
 ln -s game.fish ~/.config/fish/completions/nsgo.fish
 ```
 
-Leave out the `nsgo` link when `nsgo` has a completion of its own there. To type `game` alone, install the command with `go install github.com/nsgo-dev/game/cmd/game@latest`, or define `game` as a shell function that runs `go tool game`, which keeps the version a module's `go.mod` pins inside the module: `game() { go tool game "$@"; }` in zsh and bash, and `function game; go tool game $argv; end` in fish.
+Leave out the `nsgo` link when `nsgo` has a completion of its own there. To type `game` alone, install the command with `go install github.com/nsgo-dev/nsgo-game/cmd/game@latest`, or define `game` as a shell function that runs `go tool game`, which keeps the version a module's `go.mod` pins inside the module: `game() { go tool game "$@"; }` in zsh and bash, and `function game; go tool game $argv; end` in fish.
 
 ## Render a 3D scene
 

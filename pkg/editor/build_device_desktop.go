@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 )
 
 func defaultOpenBrowserURL(rawURL string) error {

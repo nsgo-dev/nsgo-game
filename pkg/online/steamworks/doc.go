@@ -12,8 +12,8 @@
 // callbacks once per display frame on the engine goroutine. Disposing the last
 // scope that opened the client calls SteamAPI_Shutdown.
 //
-// Subsystem integrations such as [github.com/nsgo-dev/game/pkg/online/presence]
-// and [github.com/nsgo-dev/game/pkg/modding] attach to the shared [*Client] so
+// Subsystem integrations such as [github.com/nsgo-dev/nsgo-game/pkg/online/presence]
+// and [github.com/nsgo-dev/nsgo-game/pkg/modding] attach to the shared [*Client] so
 // they never initialize, pump, or shut down Steamworks independently.
 //
 // [InputActionsFor] derives a game's Steam Input action sets from game.yaml's input map and writes them as Steam's in-game actions file (game steam actions), and [Client.OpenInput] returns an [InputBridge] that feeds ISteamInput's action reads into an input.Actions.

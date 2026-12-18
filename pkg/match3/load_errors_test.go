@@ -3,8 +3,8 @@ package match3_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
 )
 
 func TestParseLevelLoadErrors(t *testing.T) {

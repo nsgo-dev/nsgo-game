@@ -11,8 +11,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // unitCubeGLTF returns a glTF whose single mesh is a unit cube centered on the origin, with nodesJSON as its nodes and every node a root of its one scene.

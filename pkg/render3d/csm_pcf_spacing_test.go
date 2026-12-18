@@ -6,8 +6,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // TestCSMPCFSpacingScalesTapStep checks that CSMConfig.PCFSpacing scales the PCF tap step EncodeUniforms writes (atlas_params.xy) and the CPU reference uses, that zero keeps the one-texel step, and that Validate refuses negative and non-finite spacings.

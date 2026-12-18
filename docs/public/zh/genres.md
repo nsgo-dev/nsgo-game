@@ -9,7 +9,7 @@ order: 14
 
 ## 平台跳跃与银河恶魔城
 
-从 [platformer2d](template-platformer2d.md) 或 [Cave Run](https://github.com/nsgo-dev/game/tree/main/examples/caverun) 开始。[`platformer`](platformer.md) 提供土狼时间和蹬墙跳，[`rooms`](rooms.md) 处理房间切换，[`worldmap`](worldmap.md) 管理发现，[`save`](save.md) 保存检查点，[`undo`](undo.md) 支持可逆地图操作。银河恶魔城从 [metroidvania2d](template-metroidvania2d.md) 开始：两个区域里的能力门、二段跳和冲刺、存档点与世界地图；战斗仍需游戏自己实现。
+从 [platformer2d](template-platformer2d.md) 或 [Cave Run](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/caverun) 开始。[`platformer`](platformer.md) 提供土狼时间和蹬墙跳，[`rooms`](rooms.md) 处理房间切换，[`worldmap`](worldmap.md) 管理发现，[`save`](save.md) 保存检查点，[`undo`](undo.md) 支持可逆地图操作。银河恶魔城从 [metroidvania2d](template-metroidvania2d.md) 开始：两个区域里的能力门、二段跳和冲刺、存档点与世界地图；战斗仍需游戏自己实现。
 
 ## 俯视角 RPG
 
@@ -21,11 +21,11 @@ order: 14
 
 ## 射击与弹幕
 
-从 [shmup2d](template-shmup2d.md) 或 [Starburst](https://github.com/nsgo-dev/game/tree/main/examples/starburst) 开始。[`bullets`](bullets.md)、[`particles`](particles.md)、[`pixelfx`](pixelfx.md)、[`ai`](ai.md) 和 [`replay`](replay.md) 覆盖弹道、特效、敌人和确定性测试。多人、制作工具和大量关卡仍需自己实现。
+从 [shmup2d](template-shmup2d.md) 或 [Starburst](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/starburst) 开始。[`bullets`](bullets.md)、[`particles`](particles.md)、[`pixelfx`](pixelfx.md)、[`ai`](ai.md) 和 [`replay`](replay.md) 覆盖弹道、特效、敌人和确定性测试。多人、制作工具和大量关卡仍需自己实现。
 
 ## Survivors-like
 
-从 [survivors2d](template-survivors2d.md) 开始，并以 [Starburst](https://github.com/nsgo-dev/game/tree/main/examples/starburst) 作为小型竞技场参考。[`spawn`](spawn.md) 控制敌群节奏，[`loot`](loot.md) 负责升级抽选，[`spatial`](spatial.md)、[`mempool`](mempool.md) 和 [`entities`](entities.md) 让 1500 个敌人在手机的一帧内完成更新，[`bullets`](bullets.md) 负责武器弹幕。角色构筑和元进度属于项目设计，可以再组合 [`stats`](stats.md)、[`ability`](ability.md) 和 [`save`](save.md)。
+从 [survivors2d](template-survivors2d.md) 开始，并以 [Starburst](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/starburst) 作为小型竞技场参考。[`spawn`](spawn.md) 控制敌群节奏，[`loot`](loot.md) 负责升级抽选，[`spatial`](spatial.md)、[`mempool`](mempool.md) 和 [`entities`](entities.md) 让 1500 个敌人在手机的一帧内完成更新，[`bullets`](bullets.md) 负责武器弹幕。角色构筑和元进度属于项目设计，可以再组合 [`stats`](stats.md)、[`ability`](ability.md) 和 [`save`](save.md)。
 
 ## 塔防
 
@@ -37,7 +37,7 @@ order: 14
 
 ## 益智与消除
 
-从 [puzzle2d](template-puzzle2d.md)、[match3](template-match3.md) 或 [Slide Gem](https://github.com/nsgo-dev/game/tree/main/examples/slidegem) 开始。组合 [`undo`](undo.md)、[`tween`](tween.md)、[`input`](input.md)、[`gameui`](gameui.md)、[`save`](save.md) 和 [`datatable`](datatable.md)。三消游戏用 [`match3`](match3.md) 处理棋盘规则、特殊宝石、障碍、目标和求解机器人，关卡采用它的[关卡格式](match3-levels.md)，[`progression`](progression.md) 负责关卡包、星级和解锁。合并游戏从 [merge2d](template-merge2d.md) 开始：[`mergegame`](mergegame.md) 提供合成链、生成器、订单和棋盘，[`idle`](idle.md) 提供关闭期间照样恢复的体力和充能。物理解谜游戏从 [physics2d](template-physics2d.md) 开始：[`physics`](physics2d-rigid.md) 提供刚体、可断开的关节和接触事件，[`playtest`](playtest.md) 的解谜机器人检查每关都能过关。
+从 [puzzle2d](template-puzzle2d.md)、[match3](template-match3.md) 或 [Slide Gem](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem) 开始。组合 [`undo`](undo.md)、[`tween`](tween.md)、[`input`](input.md)、[`gameui`](gameui.md)、[`save`](save.md) 和 [`datatable`](datatable.md)。三消游戏用 [`match3`](match3.md) 处理棋盘规则、特殊宝石、障碍、目标和求解机器人，关卡采用它的[关卡格式](match3-levels.md)，[`progression`](progression.md) 负责关卡包、星级和解锁。合并游戏从 [merge2d](template-merge2d.md) 开始：[`mergegame`](mergegame.md) 提供合成链、生成器、订单和棋盘，[`idle`](idle.md) 提供关闭期间照样恢复的体力和充能。物理解谜游戏从 [physics2d](template-physics2d.md) 开始：[`physics`](physics2d-rigid.md) 提供刚体、可断开的关节和接触事件，[`playtest`](playtest.md) 的解谜机器人检查每关都能过关。
 
 ## 卡牌与构筑
 
@@ -73,7 +73,7 @@ order: 14
 
 ## 视觉小说
 
-从 [visualnovel](template-visualnovel.md) 或 [Observatory](https://github.com/nsgo-dev/game/tree/main/examples/observatory) 开始。组合 [`vn`](vn.md)、[`dialogue`](dialogue.md)、[`l10n`](l10n.md)、[`save`](save.md) 和 [`gameui`](gameui.md)。肖像和配音管线取决于项目资产与内容工具。
+从 [visualnovel](template-visualnovel.md) 或 [Observatory](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/observatory) 开始。组合 [`vn`](vn.md)、[`dialogue`](dialogue.md)、[`l10n`](l10n.md)、[`save`](save.md) 和 [`gameui`](gameui.md)。肖像和配音管线取决于项目资产与内容工具。
 
 ## 本地派对游戏
 
@@ -81,7 +81,7 @@ order: 14
 
 ## 超休闲
 
-从 [starter](templates.md) 或触控优先的 [Slide Gem](https://github.com/nsgo-dev/game/tree/main/examples/slidegem) 开始。[`input`](input.md)、[`gameui`](gameui.md)、[`tween`](tween.md)、[`save`](save.md) 和 [`screen`](screen.md) 覆盖手势、反馈、菜单、持久化和手机布局。单触无尽游戏从 [tap2d](template-tap2d.md) 开始。带在线榜单的冲分玩法从 [league2d](template-league2d.md) 开始，它加上了游客[账号](accounts.md)和[自托管排行榜](leaderboard-selfhost.md)。
+从 [starter](templates.md) 或触控优先的 [Slide Gem](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem) 开始。[`input`](input.md)、[`gameui`](gameui.md)、[`tween`](tween.md)、[`save`](save.md) 和 [`screen`](screen.md) 覆盖手势、反馈、菜单、持久化和手机布局。单触无尽游戏从 [tap2d](template-tap2d.md) 开始。带在线榜单的冲分玩法从 [league2d](template-league2d.md) 开始，它加上了游客[账号](accounts.md)和[自托管排行榜](leaderboard-selfhost.md)。
 
 ## 应用中的游戏
 

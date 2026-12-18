@@ -4,16 +4,16 @@ package health
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // Name is the component's key under an object's components in a scene file and the runtime plugin's name.
 const Name = "health"
 
 // Module is the Go module path of the Field Medic health plugin.
-const Module = "github.com/nsgo-dev/game/examples/fieldmedic"
+const Module = "github.com/nsgo-dev/nsgo-game/examples/fieldmedic"
 
 // The component's field names: FieldHP holds the hit points a patient has, FieldMax the most it can be healed to.
 const (

@@ -7,7 +7,7 @@ package fire
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // FlamePillar is the floor cracking and glowing, then a column of fire erupting white-hot and roaring, spewing embers and shedding flame, then collapsing into rolling smoke. It is registered as "fire/flame-pillar".

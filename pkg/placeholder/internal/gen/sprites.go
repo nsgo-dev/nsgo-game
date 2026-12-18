@@ -6,7 +6,7 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/nsgo-dev/game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 )
 
 // Cell is the size in pixels of a sprite frame and of a tile.
@@ -169,7 +169,7 @@ func (s strip) export() ([]byte, error) {
 	e := asepriteExport{
 		Frames: make([]asepriteFrame, n),
 		Meta: asepriteMeta{
-			App:       "github.com/nsgo-dev/game placeholder pack",
+			App:       "github.com/nsgo-dev/nsgo-game placeholder pack",
 			Version:   "1",
 			Image:     s.name + ".png",
 			Format:    "RGBA8888",

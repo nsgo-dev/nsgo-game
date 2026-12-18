@@ -3,8 +3,8 @@ package templatemeta_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
 )
 
 func TestParseLoadErrors(t *testing.T) {

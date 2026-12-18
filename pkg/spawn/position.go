@@ -3,8 +3,8 @@ package spawn
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // RingPosition chooses a deterministic point on a circle around target that lies outside view:

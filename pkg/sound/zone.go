@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // DefaultReverbSendBus is the auxiliary send bus name driven by Zone.ReverbSend when Zone.SendBus is empty.

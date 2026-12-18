@@ -9,8 +9,8 @@ Go 插件是用于扩展游戏运行时、场景编辑器或 `game` 命令行工
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 )
 ```
 
@@ -85,10 +85,10 @@ if err := host.OnWorld(world); err != nil {
 
 ### 开发期贡献（`pkg/gameplugin/devplugin`）
 
-MCP 桥接预制体（`pkg/mcp`）与自动试玩机器人（`pkg/tooling/playtest`）依赖较重的检查与回放包，发布版游戏二进制不应链接这些代码（见[包体积预算](package-size-budgets.md)）。这些贡献拆分在独立的 `github.com/nsgo-dev/game/pkg/gameplugin/devplugin` 包中：
+MCP 桥接预制体（`pkg/mcp`）与自动试玩机器人（`pkg/tooling/playtest`）依赖较重的检查与回放包，发布版游戏二进制不应链接这些代码（见[包体积预算](package-size-budgets.md)）。这些贡献拆分在独立的 `github.com/nsgo-dev/nsgo-game/pkg/gameplugin/devplugin` 包中：
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gameplugin/devplugin"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameplugin/devplugin"
 
 devHost := &devplugin.Host{Bridge: bridge}
 if err := devplugin.Install(devHost, devplugin.Plugin{
@@ -158,7 +158,7 @@ contributes:
 | `license` | 否 | 单行许可证标识，例如 `MIT` 或 `Apache-2.0`。 |
 | `authors` | 否 | 非空单行作者名称列表，不允许重复。 |
 | `repository` | 否 | 插件源码仓库的 `http://` 或 `https://` URL。 |
-| `engine` | 是 | 对 `github.com/nsgo-dev/game` 的语义化版本约束，例如 `>=0.4.0 <0.5.0` 或 `^0.4.0`。 |
+| `engine` | 是 | 对 `github.com/nsgo-dev/nsgo-game` 的语义化版本约束，例如 `>=0.4.0 <0.5.0` 或 `^0.4.0`。 |
 | `api` | 是 | 插件所针对的正整数 `gameplugin.APIVersion`（例如 `1`）。 |
 | `platforms` | 否 | 单独的 `[all]`，或 `macos`、`windows`、`linux`、`ios`、`android`、`web` 的子集。省略时表示支持全部平台。 |
 | `entries` | 是 | 位于 `module` 内部的 Go 包导入路径。`entries.runtime`、`entries.editor` 与 `entries.cli` 至少须设置一项。 |
@@ -245,7 +245,7 @@ go tool game plugin check
 
 | 路径 | 内容 |
 | --- | --- |
-| `go.mod` | 模块本身，按生成它的 `game` 命令的版本 require `github.com/nsgo-dev/game`，并带有 `game` 与 `nsgo` 工具 |
+| `go.mod` | 模块本身，按生成它的 `game` 命令的版本 require `github.com/nsgo-dev/nsgo-game`，并带有 `game` 与 `nsgo` 工具 |
 | `plugin.yaml` | `manifestVersion: 1`、名称与模块、限定当前次版本系列的 `engine`（如 `>=0.4.0 <0.5.0`）、`api`、两个 `entries` 以及 `contributes` |
 | `healthkit/` | 运行时入口：`healthkit` 组件（一个 `value` 字段）和带快照编解码器的 `func Plugin() gameplugin.Plugin`，从不导入编辑器 |
 | `healthkiteditor/` | 编辑器入口：`func Plugin() editor.Plugin`，含 Overview 面板和 Reset 命令，代理可通过 `plugin.healthkit.reset` 调用 |

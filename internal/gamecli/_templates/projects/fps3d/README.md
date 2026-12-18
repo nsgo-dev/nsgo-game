@@ -1,6 +1,6 @@
 # Relay Yard: an NSGo first-person shooter template
 
-A first-person shooter arena built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): hold the relay yard against three waves of drones and wardens with a hitscan rifle and a projectile launcher.
+A first-person shooter arena built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): hold the relay yard against three waves of drones and wardens with a hitscan rifle and a projectile launcher.
 
 It shows:
 
@@ -48,8 +48,8 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Layout

@@ -16,7 +16,7 @@ Use **Share link** to send an edited example. It copies the playground URL with 
 Changing Go code needs a Go compiler and NSGo's dev server. With Go 1.27 or later, clone the repository and start an example with the dev server for the web target:
 
 ```sh
-git clone https://github.com/nsgo-dev/game.git
+git clone https://github.com/nsgo-dev/nsgo-game.git
 cd game/examples/caverun
 go tool nsgo dev -target web
 ```

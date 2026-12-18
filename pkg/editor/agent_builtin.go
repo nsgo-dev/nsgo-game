@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/internal/modelclient"
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
-	"github.com/nsgo-dev/game/pkg/editor/keychain"
+	"github.com/nsgo-dev/nsgo-game/internal/modelclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
 )
 
 const (

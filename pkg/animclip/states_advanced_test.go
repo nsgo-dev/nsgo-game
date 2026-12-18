@@ -1,7 +1,7 @@
 package animclip_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 	"strings"
 	"testing"
 )

@@ -8,7 +8,7 @@ order: 129
 `game/pkg/online/netplay/wire` defines the YAML wire message schema format used by `pkg/online/netplay` and game-specific binary payloads (such as typed `EntityState.Props`), pure-integer float quantization helpers, MSB-first bit packing, and a deterministic zero-allocation Go codec generator driven by `game wire`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/netplay/wire"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 ```
 
 ## Why YAML schemas with binary codecs

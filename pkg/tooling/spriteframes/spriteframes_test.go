@@ -5,7 +5,7 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/spriteframes"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/spriteframes"
 )
 
 var (

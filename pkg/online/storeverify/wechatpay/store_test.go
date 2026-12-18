@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/storetest"
 )
 
 func TestMemoryStoreContract(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/bench"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/bench"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
@@ -354,7 +354,7 @@ BenchmarkFoo-8               100000     25 ns/op
 func TestParseOutputRealGoTest1CPUAnd8CPUKeysMatch(t *testing.T) {
 	oneCPU := "goos: darwin\n" +
 		"goarch: arm64\n" +
-		"pkg: github.com/nsgo-dev/game/pkg/tooling/bench\n" +
+		"pkg: github.com/nsgo-dev/nsgo-game/pkg/tooling/bench\n" +
 		"cpu: Apple M2 Max\n" +
 		"BenchmarkDecode/size-64\t 1000000\t       120.5 ns/op\t      64 B/op\t       1 allocs/op\n" +
 		"BenchmarkDecode/size-1024\t  200000\t       480.0 ns/op\t    1024 B/op\t       1 allocs/op\n" +
@@ -362,11 +362,11 @@ func TestParseOutputRealGoTest1CPUAnd8CPUKeysMatch(t *testing.T) {
 		"BenchmarkBar/step-1\t 5000000\t        42.0 ns/op\t       0 B/op\t       0 allocs/op\n" +
 		"BenchmarkPlain\t 5000000\t        15.0 ns/op\t       0 B/op\t       0 allocs/op\n" +
 		"PASS\n" +
-		"ok  \tgithub.com/nsgo-dev/game/pkg/tooling/bench\t2.418s\n"
+		"ok  \tgithub.com/nsgo-dev/nsgo-game/pkg/tooling/bench\t2.418s\n"
 
 	eightCPU := "goos: darwin\n" +
 		"goarch: arm64\n" +
-		"pkg: github.com/nsgo-dev/game/pkg/tooling/bench\n" +
+		"pkg: github.com/nsgo-dev/nsgo-game/pkg/tooling/bench\n" +
 		"cpu: Apple M2 Max\n" +
 		"BenchmarkDecode/size-64-8\t 1000000\t       120.5 ns/op\t      64 B/op\t       1 allocs/op\n" +
 		"BenchmarkDecode/size-1024-8\t  200000\t       480.0 ns/op\t    1024 B/op\t       1 allocs/op\n" +
@@ -374,7 +374,7 @@ func TestParseOutputRealGoTest1CPUAnd8CPUKeysMatch(t *testing.T) {
 		"BenchmarkBar/step-1-8\t 5000000\t        42.0 ns/op\t       0 B/op\t       0 allocs/op\n" +
 		"BenchmarkPlain-8\t 5000000\t        15.0 ns/op\t       0 B/op\t       0 allocs/op\n" +
 		"PASS\n" +
-		"ok  \tgithub.com/nsgo-dev/game/pkg/tooling/bench\t2.104s\n"
+		"ok  \tgithub.com/nsgo-dev/nsgo-game/pkg/tooling/bench\t2.104s\n"
 
 	got1, err := bench.ParseOutput(strings.NewReader(oneCPU))
 	if err != nil {

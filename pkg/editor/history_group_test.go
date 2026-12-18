@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // Group records the edits its function makes as one step that one Undo reverts and one Redo applies again.

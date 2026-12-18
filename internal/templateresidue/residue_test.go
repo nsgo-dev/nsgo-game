@@ -6,8 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/internal/templateresidue"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/templateresidue"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func TestCheckReportsRulesDataNameWindowTitleReadmeAndCredits(t *testing.T) {
@@ -23,12 +23,12 @@ func TestCheckReportsRulesDataNameWindowTitleReadmeAndCredits(t *testing.T) {
 		".github/workflows/ci.yml": {Data: []byte("name: CI\n")},
 	}
 	tmpls := []templateresidue.Template{
-		{Name: "sample", Module: "github.com/nsgo-dev/game/template/sample", Files: tmplFiles},
-		{Name: "other", Module: "github.com/nsgo-dev/game/template/other", Files: fstest.MapFS{}},
+		{Name: "sample", Module: "github.com/nsgo-dev/nsgo-game/template/sample", Files: tmplFiles},
+		{Name: "other", Module: "github.com/nsgo-dev/nsgo-game/template/other", Files: fstest.MapFS{}},
 	}
 
 	proj := fstest.MapFS{
-		project.FileName:           {Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n  title: Sample Window\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n")},
+		project.FileName:           {Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n  title: Sample Window\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n")},
 		"rules.go":                 {Data: []byte("package main\n")},
 		"rules_test.go":            {Data: []byte("package main\n")},
 		"main.go":                  {Data: []byte("package main\n")},
@@ -60,26 +60,26 @@ func TestCheckReportsRulesDataNameWindowTitleReadmeAndCredits(t *testing.T) {
 	}
 
 	// origin.keep suppresses each named category.
-	proj[project.FileName] = &fstest.MapFile{Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n  title: Sample Window\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n  keep: [rules, data, name, readme, credits]\n")}
+	proj[project.FileName] = &fstest.MapFile{Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\n  title: Sample Window\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n  keep: [rules, data, name, readme, credits]\n")}
 	if afterKeep := templateresidue.Check(proj, tmpls); len(afterKeep) != 0 {
 		t.Fatalf("with all categories kept, got %+v, want none", afterKeep)
 	}
 
 	// Conflicting source module and path produce no warnings.
-	proj[project.FileName] = &fstest.MapFile{Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/other\n  path: sample\n")}
+	proj[project.FileName] = &fstest.MapFile{Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/other\n  path: sample\n")}
 	if conflict := templateresidue.Check(proj, tmpls); len(conflict) != 0 {
 		t.Fatalf("conflicting origin got %+v, want none", conflict)
 	}
 
 	// A template without Files produces no warnings and never panics.
-	noFiles := []templateresidue.Template{{Name: "sample", Module: "github.com/nsgo-dev/game/template/sample"}}
-	proj[project.FileName] = &fstest.MapFile{Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n")}
+	noFiles := []templateresidue.Template{{Name: "sample", Module: "github.com/nsgo-dev/nsgo-game/template/sample"}}
+	proj[project.FileName] = &fstest.MapFile{Data: []byte("version: 2\nname: Sample Game\nid: dev.example.mygame\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n")}
 	if got := templateresidue.Check(proj, noFiles); len(got) != 0 {
 		t.Fatalf("nil Files template got %+v, want none", got)
 	}
 
 	// Resolve matches by source alone when path is omitted.
-	if resolved, ok := templateresidue.Resolve(&project.Origin{Kind: "template", Source: "github.com/nsgo-dev/game/template/sample"}, tmpls); !ok || resolved.Name != "sample" {
+	if resolved, ok := templateresidue.Resolve(&project.Origin{Kind: "template", Source: "github.com/nsgo-dev/nsgo-game/template/sample"}, tmpls); !ok || resolved.Name != "sample" {
 		t.Fatalf("Resolve(source-only) = %+v, %v", resolved, ok)
 	}
 

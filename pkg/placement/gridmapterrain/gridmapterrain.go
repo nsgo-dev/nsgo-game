@@ -9,9 +9,9 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // Terrain is a placement.Terrain and placement.LatticeTerrain over one floor of a 3D grid map: a cell is on the map when the floor has a mesh tile there, and its tags are the ones Tags gives the tile's name. Objects stand on top of the floor, in the layer of cells above it. A game that adds tags of its own embeds a Terrain and overrides HasTag. Terrain reads the map on every call, so edits to the map count at once.

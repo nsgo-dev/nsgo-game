@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
 )
 
 // SchemaVersion is the schema version New creates and accepts.

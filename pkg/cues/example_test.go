@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
 )
 
 // combat maps a one-shot hit cue and a looping burning cue to their presentation handlers.

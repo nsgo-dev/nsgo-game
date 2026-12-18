@@ -8,7 +8,7 @@ order: 160
 `game/mempool` provides deterministic object pools for hot game loops (`Pool`, `Arena`, `SlicePool`) that allocate nothing once warm. The spatial indices and culling helpers are in [spatial](spatial.md).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/mempool"
+import "github.com/nsgo-dev/nsgo-game/pkg/mempool"
 ```
 
 ## Deterministic object pools (`Pool`, `Arena`, `SlicePool`)

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/steam"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/steam"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

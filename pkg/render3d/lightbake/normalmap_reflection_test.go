@@ -8,7 +8,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/render3d/lightbake"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
 )
 
 // tiltedNormalMap returns issue #3801's 2x2 tangent-space normal map: normals tilted 60 degrees toward +T and -T on the top row, +B and -B below.

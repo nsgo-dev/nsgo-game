@@ -3,7 +3,7 @@ package vehicle3d_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/vehicle3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 )
 
 func Example() {

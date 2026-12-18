@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // SnapshotVersion is the Snapshot schema version this package reads and writes.

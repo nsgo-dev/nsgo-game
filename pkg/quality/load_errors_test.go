@@ -3,8 +3,8 @@ package quality_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 )
 
 func TestParseConfigLoadErrors(t *testing.T) {

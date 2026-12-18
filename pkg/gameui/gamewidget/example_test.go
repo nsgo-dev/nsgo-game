@@ -3,7 +3,7 @@ package gamewidget_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

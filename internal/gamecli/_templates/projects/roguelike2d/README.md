@@ -1,22 +1,22 @@
 # Roguelike Game
 
-A turn-based 2D roguelike built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): a delver descends the five floors of the Glimmerdeep, each generated from the run's seed, fights what lives there, gathers gear, draughts, tonics and shards, and lifts the Heart Ember from the last floor, where the Vault Warden stands on it. Death is permanent: the run's save is deleted the moment it ends, and a summary and the records of every run are kept.
+A turn-based 2D roguelike built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): a delver descends the five floors of the Glimmerdeep, each generated from the run's seed, fights what lives there, gathers gear, draughts, tonics and shards, and lifts the Heart Ember from the last floor, where the Vault Warden stands on it. Death is permanent: the run's save is deleted the moment it ends, and a summary and the records of every run are kept.
 
 It demonstrates:
 
-- Floors from [`procgen`](https://github.com/nsgo-dev/game/blob/main/docs/public/en/procgen.md): BSP rooms and corridors, and cellular-automaton caves, with the exit as far from the start as the floor allows.
+- Floors from [`procgen`](https://github.com/nsgo-dev/nsgo-game/blob/main/docs/public/en/procgen.md): BSP rooms and corridors, and cellular-automaton caves, with the exit as far from the start as the floor allows.
 - Turn-based movement and bump-to-attack combat, monsters that notice the player within their sense and hunt down a distance map, and line of sight with explored cells remembered.
-- Monsters and items as entities in each floor's [`entities`](https://github.com/nsgo-dev/game/blob/main/docs/public/en/entities.md) world, with the monsters' turn played by a notice system and a hunt system on an `entities.Scheduler`.
-- Weighted floor loot and monster drops with pity counters from [`loot`](https://github.com/nsgo-dev/game/blob/main/docs/public/en/loot.md), player stats with equipment and timed tonic modifiers from [`stats`](https://github.com/nsgo-dev/game/blob/main/docs/public/en/stats.md), and a quaff and a cleave from [`ability`](https://github.com/nsgo-dev/game/blob/main/docs/public/en/ability.md), whose cooldowns count turns.
-- Permadeath with [`save`](https://github.com/nsgo-dev/game/blob/main/docs/public/en/save.md): the run is saved as the player arrives on each floor and after every turn, so it resumes exactly where it stood, and deleted when it ends, and the records slot counts every run.
+- Monsters and items as entities in each floor's [`entities`](https://github.com/nsgo-dev/nsgo-game/blob/main/docs/public/en/entities.md) world, with the monsters' turn played by a notice system and a hunt system on an `entities.Scheduler`.
+- Weighted floor loot and monster drops with pity counters from [`loot`](https://github.com/nsgo-dev/nsgo-game/blob/main/docs/public/en/loot.md), player stats with equipment and timed tonic modifiers from [`stats`](https://github.com/nsgo-dev/nsgo-game/blob/main/docs/public/en/stats.md), and a quaff and a cleave from [`ability`](https://github.com/nsgo-dev/nsgo-game/blob/main/docs/public/en/ability.md), whose cooldowns count turns.
+- Permadeath with [`save`](https://github.com/nsgo-dev/nsgo-game/blob/main/docs/public/en/save.md): the run is saved as the player arrives on each floor and after every turn, so it resumes exactly where it stood, and deleted when it ends, and the records slot counts every run.
 - One input map in `game.yaml` for the keyboard and game controllers, paired with `input.TouchControls` from `controls.touch.yaml` for on-screen touch controls inside the safe area.
 - Headless tests that play the game to a win with the keyboard, a controller and touch, and to a death.
 
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Controls

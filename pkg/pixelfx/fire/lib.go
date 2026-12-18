@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the fire effects: flame tongues, licks, flame puffs that cool into smoke and embers, with their motion in closed form so looping effects can draw them from t alone and stay seamless.

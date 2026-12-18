@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	"github.com/nsgo-dev/nsgo/automation"
 )
 

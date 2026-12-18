@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // ChestOpen is a banded chest that rattles with gold light leaking from its seam, kicks its lid open, fans rays up, and launches coins and gems that arc out, bounce, glint and get collected. It is registered as "pickups/chest-open".

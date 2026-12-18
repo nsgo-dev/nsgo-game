@@ -17,7 +17,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nsgo-dev/game/internal/savefile"
+	"github.com/nsgo-dev/nsgo-game/internal/savefile"
 )
 
 // DefaultAutosaveInterval is how long a dirty key waits before Autosave

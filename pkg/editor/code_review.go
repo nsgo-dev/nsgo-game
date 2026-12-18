@@ -16,8 +16,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // CodeReviewDiffLayout selects how Go diffs are displayed in CodeReviewView.

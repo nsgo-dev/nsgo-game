@@ -3,8 +3,8 @@ package cards_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/cards"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards"
 )
 
 func TestParseBoardDocLoadErrors(t *testing.T) {

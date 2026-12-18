@@ -1,6 +1,6 @@
 package gamewidget
 
-import "github.com/nsgo-dev/game/pkg/input"
+import "github.com/nsgo-dev/nsgo-game/pkg/input"
 
 // screenPrompt renders a binding using a sprite when available and the prompt's
 // readable label otherwise. The enclosing screen refreshes it before layout.

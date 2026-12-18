@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
 )
 
 // hookRecorder records the build hooks that run, from any goroutine.

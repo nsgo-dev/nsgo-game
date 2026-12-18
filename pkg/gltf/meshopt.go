@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/gltf/internal/meshopt"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf/internal/meshopt"
 )
 
 // The two names of the meshopt buffer view compression extension. KHR_meshopt_compression is the ratified successor of EXT_meshopt_compression: the same JSON with a newer attribute codec version and the COLOR filter.

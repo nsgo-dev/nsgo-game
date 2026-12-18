@@ -3,8 +3,8 @@ package transitions_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/transitions"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/transitions"
 )
 
 // Importing the package registers its screen transitions; render the blinds transition for a sprite sheet.

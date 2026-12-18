@@ -5,7 +5,7 @@ package ui
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Achievement is a toast that slides in on speed lines and settles while a gold medal pops onto it in a burst of sparkles, a shine sweeps the whole toast, then it slides away. It is registered as "ui/achievement".

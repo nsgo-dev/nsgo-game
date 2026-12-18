@@ -10,13 +10,13 @@ order: 169
 关卡就是场景文件 `scenes/level1.scene.yaml`，也是 `game.yaml` 自动加载的主场景。因此由模板创建的项目在[编辑器](editor.md)中会直接打开这个场景，图块可以绘制，对象可以选中，游戏运行的就是场景里的内容。
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template platformer2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template platformer2d mygame
 cd mygame
 go tool nsgo dev
 go tool game playtest
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/platformer2d` 会写出同样的项目，见[项目模板](templates.md)。
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/platformer2d` 会写出同样的项目，见[项目模板](templates.md)。
 
 ## 它展示了什么
 

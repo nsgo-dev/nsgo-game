@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 )
 
 // GoDownloadURL is the official Go download page opened from the Start Screen notice.

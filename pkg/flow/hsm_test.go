@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 )
 
 func TestHSMCombatNestedStatesAndParentStunTransition(t *testing.T) {

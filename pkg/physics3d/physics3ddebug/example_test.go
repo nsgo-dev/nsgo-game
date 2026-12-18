@@ -3,8 +3,8 @@ package physics3ddebug_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/physics3d/physics3ddebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

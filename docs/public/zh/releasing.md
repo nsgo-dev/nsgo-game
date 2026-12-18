@@ -5,7 +5,7 @@ group: 参与贡献
 order: 206
 ---
 
-这份检查清单列出发布 `github.com/nsgo-dev/game` 的 `vX.Y.Z`（或预发布版本 `vX.Y.Z-rc.N`）所需的全部步骤。
+这份检查清单列出发布 `github.com/nsgo-dev/nsgo-game` 的 `vX.Y.Z`（或预发布版本 `vX.Y.Z-rc.N`）所需的全部步骤。
 
 ## 1. 核查稳定性、包移动与 NSGo 升级
 
@@ -29,7 +29,7 @@ go run ./tools/changelog bump X.Y.Z
 - `docs/readme/README.*.md`（所有本地化 README 的兼容性表格行）
 - `apps/editor/nsgo.yaml`（`version:` 字段）
 - `apps/launcher/nsgo.yaml`（`version:` 字段）
-- 所有 `template/**/go.mod.tmpl` 与 `internal/gamecli/_templates/projects/*/go.mod.tmpl`（`github.com/nsgo-dev/game` 固定版本，将开发期的伪版本替换为 `vX.Y.Z`）
+- 所有 `template/**/go.mod.tmpl` 与 `internal/gamecli/_templates/projects/*/go.mod.tmpl`（`github.com/nsgo-dev/nsgo-game` 固定版本，将开发期的伪版本替换为 `vX.Y.Z`）
 
 `docs/public/en/index.md` 与 `docs/public/zh/index.md` 跟随 `main`，不写版本号，因此 `bump` 不修改它们。
 

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // Agent turn tool names exposed by editormcp alongside scene_read, scene_edit, selection_get, and viewport_image.

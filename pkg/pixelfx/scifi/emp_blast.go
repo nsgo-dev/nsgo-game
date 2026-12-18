@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // EmpBlast is a disc charge that ticks, pops white, and swells into a bubble of rolling scanlines with arcs crawling its skin before strobing, tearing and shorting out into falling dead pixels. It is registered as "scifi/emp-blast".

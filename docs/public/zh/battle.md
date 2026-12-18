@@ -5,7 +5,7 @@ group: 界面与玩法
 order: 81
 ---
 
-`github.com/nsgo-dev/game/pkg/battle` 解析队伍与敌群之间与表现无关的确定性回合制与 ATB 读条战斗。每个回合或步进返回一组事件，由游戏按自己的节奏播放动画；所有随机判定都从 [`random.Stream`](determinism.md) 取数，因此同一个种子和同样的指令在所有平台上都会重现同一场战斗。
+`github.com/nsgo-dev/nsgo-game/pkg/battle` 解析队伍与敌群之间与表现无关的确定性回合制与 ATB 读条战斗。每个回合或步进返回一组事件，由游戏按自己的节奏播放动画；所有随机判定都从 [`random.Stream`](determinism.md) 取数，因此同一个种子和同样的指令在所有平台上都会重现同一场战斗。
 
 ## 回合模式与 ATB 读条模式
 

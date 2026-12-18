@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 )
 
 // ErrConstraint is the error a CellError wraps when a cell or row violates a

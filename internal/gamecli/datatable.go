@@ -13,9 +13,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/gamecli/internal/datatablexlsx"
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/internal/gamecli/internal/datatablexlsx"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 )
 
 var datatableVerbs = []string{"import"}

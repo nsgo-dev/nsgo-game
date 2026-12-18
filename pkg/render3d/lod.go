@@ -1,6 +1,6 @@
 package render3d
 
-import "github.com/nsgo-dev/game/pkg/math3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/math3d"
 
 // LODLevel describes one mesh detail level for a [DrawItem], ordered from
 // finest (index 0) to coarsest (last index).

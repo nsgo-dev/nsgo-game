@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/csgpoly"
+	"github.com/nsgo-dev/nsgo-game/internal/csgpoly"
 )
 
 func signedArea2(pts []csgpoly.Point) float64 {

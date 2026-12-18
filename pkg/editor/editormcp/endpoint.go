@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // EndpointDirEnv names the environment variable that, when set, holds the directory the editors' endpoints live in instead of the user's cache directory, as a test or a sandboxed agent sets it for both the editor and go tool game mcp.

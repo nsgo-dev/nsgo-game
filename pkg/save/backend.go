@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nsgo-dev/game/internal/savefile"
+	"github.com/nsgo-dev/nsgo-game/internal/savefile"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/assets/remote"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/remote"
 )
 
 // ParsePackManifest reads the list of downloadable packs, and Compatible checks each against the running build.

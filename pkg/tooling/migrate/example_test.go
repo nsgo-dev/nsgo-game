@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/migrate"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/migrate"
 )
 
 // Upgrade every scene and cutscene of a project to the versions the engine writes, as `game migrate` does, and print what changed.

@@ -3,8 +3,8 @@ package navbake3d_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/pathfind3d/navbake3d"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d"
 )
 
 func TestFormatConformance(t *testing.T) {

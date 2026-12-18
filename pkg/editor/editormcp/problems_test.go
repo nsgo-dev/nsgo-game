@@ -9,10 +9,10 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 const bossDoorsScene = `version: 2
@@ -323,7 +323,7 @@ func TestGameCheckReturnsTemplateResidueWarnings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFile(project.FileName, "version: 2\nname: Sample Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n")
+	writeFile(project.FileName, "version: 2\nname: Sample Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n")
 	writeFile(project.NSGoFileName, "name: Sample Game\nid: dev.example.copy\nversion: 0.1.0\n")
 	writeFile("rules.go", "package main\n")
 	writeFile("data/tune.yaml", "speed: 1\n")
@@ -338,7 +338,7 @@ func TestGameCheckReturnsTemplateResidueWarnings(t *testing.T) {
 	t.Cleanup(ed.WaitForProblems)
 	ed.SetProjectTemplates([]editor.ProjectTemplate{{
 		Name:   "sample",
-		Module: "github.com/nsgo-dev/game/template/sample",
+		Module: "github.com/nsgo-dev/nsgo-game/template/sample",
 		Files:  tmplFiles,
 	}})
 	if err := ed.OpenProject(dir); err != nil {
@@ -376,7 +376,7 @@ func TestGameCheckReturnsTemplateResidueWarnings(t *testing.T) {
 	}
 
 	// Suppressing readme with origin.keep drops the README warning only.
-	writeFile(project.FileName, "version: 2\nname: Sample Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n  keep: [readme]\n")
+	writeFile(project.FileName, "version: 2\nname: Sample Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n  keep: [readme]\n")
 	res = call(t, cs, editormcp.ToolGameCheck, map[string]any{})
 	out = mustOK(t, res)
 	structured(t, res, &got)
@@ -385,7 +385,7 @@ func TestGameCheckReturnsTemplateResidueWarnings(t *testing.T) {
 	}
 
 	// Editing rule and data files, renaming the game, and rewriting README clears every warning.
-	writeFile(project.FileName, "version: 2\nname: Fresh Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n")
+	writeFile(project.FileName, "version: 2\nname: Fresh Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n")
 	writeFile(project.NSGoFileName, "name: Fresh Game\nid: dev.example.copy\nversion: 0.1.0\n")
 	writeFile("rules.go", "package main\n// edited\n")
 	writeFile("data/tune.yaml", "speed: 2\n")

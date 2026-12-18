@@ -7,7 +7,7 @@ package pickups
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // XPOrb is a small glowing orb racing a figure-eight, a comet tail tapering behind it along its path, flecks shed from the tail winking out, its light following it over the floor. It is registered as "pickups/xp-orb".

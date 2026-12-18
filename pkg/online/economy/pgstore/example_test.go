@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/economy/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/pgstore"
 )
 
 func ExampleOpen() {

@@ -298,7 +298,7 @@ Save a localization VDF matching the `DisplayToken` passed to `presence.NewSteam
 
 ### Achievements, stats and leaderboards (planned)
 
-Today, [`pkg/online/achievements`](achievements.md) and [`pkg/online/leaderboard`](leaderboard.md) report to Apple Game Center and Google Play Games Services through NSGo's `gameservices` package. Built-in Steam `ISteamUserStats` reporting for achievements, stats and Steam leaderboards is **not implemented yet** and is tracked in [#1764](https://github.com/nsgo-dev/game/issues/1764) (building on [#1763](https://github.com/nsgo-dev/game/issues/1763)).
+Today, [`pkg/online/achievements`](achievements.md) and [`pkg/online/leaderboard`](leaderboard.md) report to Apple Game Center and Google Play Games Services through NSGo's `gameservices` package. Built-in Steam `ISteamUserStats` reporting for achievements, stats and Steam leaderboards is **not implemented yet** and is tracked in [#1764](https://github.com/nsgo-dev/nsgo-game/issues/1764) (building on [#1763](https://github.com/nsgo-dev/nsgo-game/issues/1763)).
 
 What works on Steam today:
 

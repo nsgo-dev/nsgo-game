@@ -7,7 +7,7 @@ package spawn
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // CoinDrop is an enemy going up in a soft poof while gold coins spin out of it, bounce with a glint on each hit, settle on the floor, twinkle, and wink out one by one. It is registered as "spawn/coin-drop".

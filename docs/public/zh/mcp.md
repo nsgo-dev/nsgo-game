@@ -10,7 +10,7 @@ order: 125
 NSGo 内置的 `nsgo mcp` 服务器只能看到原生视图，而游戏通常绘制在单个 `Canvas` 或 GPU 视图中。把 `mcp.Bridge` 挂载到 `core.Scope` 上后，它会通过 `automation.Register` 在引擎响应式图上注册游戏专用工具；当应用在 `go tool nsgo dev -automation` 或 `go tool nsgo test` 下运行时，`nsgo mcp` 会自动将这些工具与内置工具一并提供。在 `-tags release` 下（`go tool game release` 会自动附加该标签；当 `nsgo.yaml` 配置了 `build.release_tags: [release]` 时——所有项目模板均已默认配置——`go tool nsgo build -release`、`-channel store` 与 `-channel steam` 也会自动应用），`mcp.Attach` 与 `mcp.New` 会编译为轻量级空操作桥接器，不链接任何工具实现或 Web 桥接代码；游戏代码无需任何条件编译即可照常调用 `mcp.Attach`，同时 `Bridge.Camera`、`Bridge.Camera3D`、`Bridge.WithDrawCamera`、`ReplayController` 与 `LogBuffer` 会继续透传调用方配置的对象。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/mcp"
+import "github.com/nsgo-dev/nsgo-game/pkg/mcp"
 ```
 
 ## 挂载桥接器
@@ -307,8 +307,8 @@ app.Settle()
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
-	"github.com/nsgo-dev/game/pkg/mcp/mcpui"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui"
 )
 
 if err := mcp3d.Attach(bridge, mcp3d.Config{
@@ -360,7 +360,7 @@ if err := mcpui.Attach(bridge, mcpui.Config{
 上面的工具连接的是运行中的游戏。NSGo 游戏编辑器有自己的 MCP 服务器，即 `game/editor/editormcp` 包，智能体通过它读取和编辑编辑器中打开的项目：每次编辑都经过检查器、场景树和视口所用的同一批 `Editor` 方法，因此会立刻出现在场景树和视口中，用户按一次撤销即可撤回。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/editor/editormcp"
+import "github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 ```
 
 ### 连接智能体

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // sendOnlyTransport records Send calls and fails for one peer; it does not implement Multicaster, so SendMany takes the per-peer fallback.

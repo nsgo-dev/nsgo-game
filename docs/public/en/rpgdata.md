@@ -8,7 +8,7 @@ order: 72
 `game/rpgdata` reads and writes an RPG's versioned YAML database: classes with experience and stat curves, learned skills and passive traits, actors with starting equipment, skills with scopes, resource costs, formulas and effects, enemies with drops and weighted AI action patterns, and troops with positions and battle events. `Progression` tracks a character's level and experience, updates a `stats.Sheet`, reports level-up events and learned skills, and supports `Snapshot`/`Restore`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/rpgdata"
+import "github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
 ```
 
 The data model is engine-agnostic: both turn-based games and real-time or roguelike games can use `pkg/rpgdata` without a turn-based battle runner. The `rpg2d` and `roguelike2d` project templates use it for their foes and progression.

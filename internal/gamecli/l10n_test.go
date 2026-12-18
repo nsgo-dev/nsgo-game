@@ -45,7 +45,7 @@ plurals:
 `,
 		"hud.go": `package main
 
-import "github.com/nsgo-dev/game/pkg/l10n"
+import "github.com/nsgo-dev/nsgo-game/pkg/l10n"
 
 func render(loc *l10n.Localizer) {
 	_ = loc.T("hud.score", l10n.Param("score", 42))

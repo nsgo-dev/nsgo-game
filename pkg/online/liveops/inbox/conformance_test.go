@@ -3,8 +3,8 @@ package inbox_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/online/liveops/inbox"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox"
 )
 
 func TestNewsFormatConformance(t *testing.T) {

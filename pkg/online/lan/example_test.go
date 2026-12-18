@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/online/lan"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/lan"
 )
 
 // A host validates its advertisement and publishes TXT as the discovery record's metadata; the map is printed in sorted key order.

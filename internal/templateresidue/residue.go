@@ -9,17 +9,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
-	"github.com/nsgo-dev/game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
 )
 
 // Template describes one bundled project template that a project's origin may refer to.
 type Template struct {
 	// Name is the template's name (origin.path), such as "cards2d".
 	Name string
-	// Module is the template's Go module path (origin.source), such as "github.com/nsgo-dev/game/template/cards2d".
+	// Module is the template's Go module path (origin.source), such as "github.com/nsgo-dev/nsgo-game/template/cards2d".
 	Module string
 	// Files holds the template's files at its root; nil disables residue comparison for this template.
 	Files fs.FS

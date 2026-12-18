@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // ProfilePlatformerRunner is the built-in greedy side-scrolling platformer bot profile.

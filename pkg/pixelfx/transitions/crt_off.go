@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // CRTOff is a retro CRT power-off/on screen transition: the picture squeezes into a glowing line and lingering dot, then switches back on with a warm-up glow. It is registered as "transitions/crt-off".

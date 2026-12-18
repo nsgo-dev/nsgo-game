@@ -6,8 +6,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // shadowCascadesScene is #3672's repro: a sun with shadow block SUN_SHADOW over a 100 m ground and a 1 m cube 5 m in front of a camera at eye height, so the cube's shadow edge lies near the camera while the ground reaches far beyond maxDistance.

@@ -1,6 +1,6 @@
 package main
 
-import "github.com/nsgo-dev/game/pkg/input"
+import "github.com/nsgo-dev/nsgo-game/pkg/input"
 
 // Action and axis names, as game.yaml's input map declares them. controls.touch.yaml's floating stick drives the same two axes.
 const (

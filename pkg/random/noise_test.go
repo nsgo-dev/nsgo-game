@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/random/randomtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random/randomtest"
 )
 
 func TestNoiseGoldenVectors(t *testing.T) {

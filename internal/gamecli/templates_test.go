@@ -25,12 +25,12 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/godebug"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
-	"github.com/nsgo-dev/game/pkg/tooling/storecapture"
-	"github.com/nsgo-dev/game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/godebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/storecapture"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
 )
 
 // repoRoot is this repository's root, relative to this package.

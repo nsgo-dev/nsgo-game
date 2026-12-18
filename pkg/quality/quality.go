@@ -4,14 +4,14 @@
 //
 // A Config, written in YAML, holds the three presets, rules that place known device models, and how frame times move the level. A Selector starts at the level the Config gives the Device, steps down when frames run slower than the target and up when they keep well inside it, and holds whatever level the player picks instead of "auto".
 //
-// Headless packages that only need the quality tier enum without linking NSGo import github.com/nsgo-dev/game/pkg/quality/qualitylevel, which this package re-exports as Level and its helpers.
+// Headless packages that only need the quality tier enum without linking NSGo import github.com/nsgo-dev/nsgo-game/pkg/quality/qualitylevel, which this package re-exports as Level and its helpers.
 package quality
 
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/quality/qualitylevel"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality/qualitylevel"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

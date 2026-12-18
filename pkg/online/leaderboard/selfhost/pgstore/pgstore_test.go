@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/pgstore"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/storetest"
 )
 
 // dsnEnv names the environment variable holding a Postgres URL the tests may create and drop schemas in. Without it the Postgres tests skip.

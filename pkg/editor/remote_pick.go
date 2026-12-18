@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
-	gamemcp "github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	gamemcp "github.com/nsgo-dev/nsgo-game/pkg/mcp"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

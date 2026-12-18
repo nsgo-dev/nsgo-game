@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Whirlpool winds dark water into a top-down vortex: foam arms spiral in, darkening as they are drawn down into a deep eye with a lit far rim, flecks of foam circling in after them. It is registered as "water/whirlpool".

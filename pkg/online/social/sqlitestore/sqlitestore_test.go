@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
-	"github.com/nsgo-dev/game/pkg/online/social/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/social/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/social/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/storetest"
 )
 
 func TestMemorySQLiteContract(t *testing.T) {

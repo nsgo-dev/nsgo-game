@@ -10,8 +10,8 @@ package datatablewatch
 import (
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
 )
 
 // Watch registers tbl's file with watcher and invokes onReload with the updated

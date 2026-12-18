@@ -9,7 +9,7 @@ Start with the template closest to the game you want, then combine the packages 
 
 ## Platformer and metroidvania
 
-Start with [platformer2d](template-platformer2d.md) or [Cave Run](https://github.com/nsgo-dev/game/tree/main/examples/caverun). Use [`platformer`](platformer.md) for coyote time and wall jumps, [`rooms`](rooms.md) for room transitions, [`worldmap`](worldmap.md) for discovery, [`save`](save.md) for checkpoints and [`undo`](undo.md) for reversible map interactions. For a metroidvania, start with [metroidvania2d](template-metroidvania2d.md): ability gates, a double jump and a dash, save points and a world map over two areas; combat is still the game's own.
+Start with [platformer2d](template-platformer2d.md) or [Cave Run](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/caverun). Use [`platformer`](platformer.md) for coyote time and wall jumps, [`rooms`](rooms.md) for room transitions, [`worldmap`](worldmap.md) for discovery, [`save`](save.md) for checkpoints and [`undo`](undo.md) for reversible map interactions. For a metroidvania, start with [metroidvania2d](template-metroidvania2d.md): ability gates, a double jump and a dash, save points and a world map over two areas; combat is still the game's own.
 
 ## Top-down RPG
 
@@ -21,11 +21,11 @@ Start with [roguelike2d](template-roguelike2d.md). [`procgen`](procgen.md) makes
 
 ## Shooter and bullet hell
 
-Start with [shmup2d](template-shmup2d.md) or [Starburst](https://github.com/nsgo-dev/game/tree/main/examples/starburst). [`bullets`](bullets.md), [`particles`](particles.md), [`pixelfx`](pixelfx.md), [`ai`](ai.md) and [`replay`](replay.md) cover projectile patterns, effects, enemies and deterministic tests. Multiplayer, authoring tools and a large stage library are outside the kit.
+Start with [shmup2d](template-shmup2d.md) or [Starburst](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/starburst). [`bullets`](bullets.md), [`particles`](particles.md), [`pixelfx`](pixelfx.md), [`ai`](ai.md) and [`replay`](replay.md) cover projectile patterns, effects, enemies and deterministic tests. Multiplayer, authoring tools and a large stage library are outside the kit.
 
 ## Survivors-like
 
-Start with [survivors2d](template-survivors2d.md), with [Starburst](https://github.com/nsgo-dev/game/tree/main/examples/starburst) as a small arena reference. [`spawn`](spawn.md) paces the horde, [`loot`](loot.md) drafts the level-up upgrades, [`spatial`](spatial.md), [`mempool`](mempool.md) and [`entities`](entities.md) keep 1500 enemies within a phone's frame, and [`bullets`](bullets.md) fires the weapons. Add [`stats`](stats.md), [`ability`](ability.md) and [`save`](save.md) for character builds and meta-progression, which remain project-specific.
+Start with [survivors2d](template-survivors2d.md), with [Starburst](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/starburst) as a small arena reference. [`spawn`](spawn.md) paces the horde, [`loot`](loot.md) drafts the level-up upgrades, [`spatial`](spatial.md), [`mempool`](mempool.md) and [`entities`](entities.md) keep 1500 enemies within a phone's frame, and [`bullets`](bullets.md) fires the weapons. Add [`stats`](stats.md), [`ability`](ability.md) and [`save`](save.md) for character builds and meta-progression, which remain project-specific.
 
 ## Tower defense
 
@@ -37,7 +37,7 @@ Start with [rts2d](template-rts2d.md). [`rts`](rts.md) supplies flow fields, cro
 
 ## Puzzle and match-3
 
-Start with [puzzle2d](template-puzzle2d.md), [match3](template-match3.md) or [Slide Gem](https://github.com/nsgo-dev/game/tree/main/examples/slidegem). Combine [`undo`](undo.md), [`tween`](tween.md), [`input`](input.md), [`gameui`](gameui.md), [`save`](save.md) and [`datatable`](datatable.md). For match-3, [`match3`](match3.md) holds the board rules, specials, blockers, goals and a solver bot, with levels in its [level format](match3-levels.md), and [`progression`](progression.md) the packs, stars and unlocks. For a merge game, start with [merge2d](template-merge2d.md): [`mergegame`](mergegame.md) holds its chains, generators, orders and board, and [`idle`](idle.md) the energy and charges that refill while the game is closed. For a physics puzzle, start with [physics2d](template-physics2d.md): [`physics`](physics2d-rigid.md) holds its rigid bodies, joints that break and contact events, and [`playtest`](playtest.md)'s puzzle solver checks every level can be won.
+Start with [puzzle2d](template-puzzle2d.md), [match3](template-match3.md) or [Slide Gem](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem). Combine [`undo`](undo.md), [`tween`](tween.md), [`input`](input.md), [`gameui`](gameui.md), [`save`](save.md) and [`datatable`](datatable.md). For match-3, [`match3`](match3.md) holds the board rules, specials, blockers, goals and a solver bot, with levels in its [level format](match3-levels.md), and [`progression`](progression.md) the packs, stars and unlocks. For a merge game, start with [merge2d](template-merge2d.md): [`mergegame`](mergegame.md) holds its chains, generators, orders and board, and [`idle`](idle.md) the energy and charges that refill while the game is closed. For a physics puzzle, start with [physics2d](template-physics2d.md): [`physics`](physics2d-rigid.md) holds its rigid bodies, joints that break and contact events, and [`playtest`](playtest.md)'s puzzle solver checks every level can be won.
 
 ## Cards and deckbuilders
 
@@ -73,7 +73,7 @@ Start with [rhythm](template-rhythm.md). [`rhythm`](rhythm.md) keeps charts on a
 
 ## Visual novel
 
-Start with [visualnovel](template-visualnovel.md) or [Observatory](https://github.com/nsgo-dev/game/tree/main/examples/observatory). Combine [`vn`](vn.md), [`dialogue`](dialogue.md), [`l10n`](l10n.md), [`save`](save.md) and [`gameui`](gameui.md). Portrait and voice pipelines depend on the project's assets and content tools.
+Start with [visualnovel](template-visualnovel.md) or [Observatory](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/observatory). Combine [`vn`](vn.md), [`dialogue`](dialogue.md), [`l10n`](l10n.md), [`save`](save.md) and [`gameui`](gameui.md). Portrait and voice pipelines depend on the project's assets and content tools.
 
 ## Local party games
 
@@ -81,7 +81,7 @@ Start with [coop2d](template-coop2d.md) or [fighting2d](template-fighting2d.md).
 
 ## Hyper-casual
 
-Start with [starter](templates.md) or [Slide Gem](https://github.com/nsgo-dev/game/tree/main/examples/slidegem) for a small touch-first loop. [`input`](input.md), [`gameui`](gameui.md), [`tween`](tween.md), [`save`](save.md) and [`screen`](screen.md) cover gestures, feedback, menus, persistence and phone layout. For a one-touch endless game, start with [tap2d](template-tap2d.md). For a score chase with online boards, start with [league2d](template-league2d.md), which adds guest [accounts](accounts.md) and a [self-hosted leaderboard](leaderboard-selfhost.md).
+Start with [starter](templates.md) or [Slide Gem](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem) for a small touch-first loop. [`input`](input.md), [`gameui`](gameui.md), [`tween`](tween.md), [`save`](save.md) and [`screen`](screen.md) cover gestures, feedback, menus, persistence and phone layout. For a one-touch endless game, start with [tap2d](template-tap2d.md). For a score chase with online boards, start with [league2d](template-league2d.md), which adds guest [accounts](accounts.md) and a [self-hosted leaderboard](leaderboard-selfhost.md).
 
 ## A game inside an app
 

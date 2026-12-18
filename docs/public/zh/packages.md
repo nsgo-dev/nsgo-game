@@ -9,7 +9,7 @@ order: 201
 
 ## API 参考
 
-[API 参考](https://nsgo.games/zh/docs/api/)为 `github.com/nsgo-dev/game` 的每个包提供一页，每次构建网站时从源码中的文档注释生成，内容与 `go doc` 一致：先是包的文档和索引，再是常量、变量、函数和类型，每个类型下列出它的值、构造函数和方法。每个导出标识符都有锚点，命名方式与 pkg.go.dev 相同：常量、变量、函数和类型用 `Name`，方法、结构体字段和接口方法用 `Type.Name`，因此 `https://nsgo.games/zh/docs/api/pkg/gameloop/#Loop.Update` 指向 `Loop.Update`。只有部分目标构建的声明会列出这些目标。
+[API 参考](https://nsgo.games/zh/docs/api/)为 `github.com/nsgo-dev/nsgo-game` 的每个包提供一页，每次构建网站时从源码中的文档注释生成，内容与 `go doc` 一致：先是包的文档和索引，再是常量、变量、函数和类型，每个类型下列出它的值、构造函数和方法。每个导出标识符都有锚点，命名方式与 pkg.go.dev 相同：常量、变量、函数和类型用 `Name`，方法、结构体字段和接口方法用 `Type.Name`，因此 `https://nsgo.games/zh/docs/api/pkg/gameloop/#Loop.Update` 指向 `Loop.Update`。只有部分目标构建的声明会列出这些目标。
 
 在站内搜索中输入 `NewStore` 等声明名称，或 `Loop.Update` 等限定字段名。点击包搜索结果下方的匹配符号，即可跳转到定义。在筛选选项中选择 **API 参考** 可只显示参考结果。
 
@@ -26,7 +26,7 @@ go run ./tools/gameapi -out api.json
 ## Loop
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gameloop"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 ```
 
 `Loop` 在作用域的显示帧上以固定频率运行游戏的更新，并在两次更新之间每帧绘制一次。
@@ -51,7 +51,7 @@ func (l *Loop) Run(cx *core.Scope) (stop func())
 ## sprite
 
 ```go
-import "github.com/nsgo-dev/game/pkg/sprite"
+import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 ```
 
 图集、帧、动画、精灵，以及绘制到 `Canvas` 中的批次。
@@ -102,7 +102,7 @@ batch.Draw(d)
 ## sound
 
 ```go
-import "github.com/nsgo-dev/game/pkg/sound"
+import "github.com/nsgo-dev/nsgo-game/pkg/sound"
 ```
 
 `Mixer` 及其音效和音乐，构建在 NSGo 的 `audio` 包之上。和 `audio` 一样，它的方法要在引擎的 goroutine 上调用。

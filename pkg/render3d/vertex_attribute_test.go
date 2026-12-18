@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // TestMeshValidateCustomAttributes checks that Mesh.Validate accepts well-formed custom attributes and refuses a name without a leading underscore, a component count outside 1 to 4, a length that does not match the vertex count, an unknown format, a non-finite value and a normalized value outside [0, 1] (#4030).

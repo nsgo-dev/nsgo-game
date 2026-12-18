@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/tooling/migrate"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/migrate"
 )
 
 // migrateCommand upgrades every file of a project that a format of pkg/tooling/migrate matches (game.yaml, scenes, cutscenes, replays, screens, tilesets, import/source sidecars and mod.yaml) to the version the engine writes, as migrate.Registry.Plan plans.

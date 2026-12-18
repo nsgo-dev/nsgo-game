@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // ProfileTopDownExplorer is the built-in top-down exploration bot profile for RPG and adventure templates (rpg2d).

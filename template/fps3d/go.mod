@@ -1,3 +1,3 @@
-module github.com/nsgo-dev/game/template/fps3d
+module github.com/nsgo-dev/nsgo-game/template/fps3d
 
 go 1.27.5

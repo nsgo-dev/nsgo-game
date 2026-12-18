@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 )
 
 type testItemRow struct {
@@ -562,7 +562,7 @@ func TestInstallRowTypesConsoleAndEscapeHatch(t *testing.T) {
 	var sawInstalled []Installed
 	p1 := Plugin{
 		Name:     "economy",
-		Module:   "github.com/nsgo-dev/game",
+		Module:   "github.com/nsgo-dev/nsgo-game",
 		API:      APIVersion,
 		RowTypes: map[string]*datatable.RowType{"data/items.yaml": itemRT},
 		Console: []ConsoleCommand{{
@@ -730,7 +730,7 @@ func TestStagesMetadata(t *testing.T) {
 // TestNoForbiddenImports verifies that pkg/gameplugin does not directly or transitively import pkg/editor, pkg/mcp, or pkg/tooling/playtest.
 func TestNoForbiddenImports(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
-	const modPrefix = "github.com/nsgo-dev/game/"
+	const modPrefix = "github.com/nsgo-dev/nsgo-game/"
 	forbidden := []string{
 		modPrefix + "pkg/editor",
 		modPrefix + "pkg/mcp",

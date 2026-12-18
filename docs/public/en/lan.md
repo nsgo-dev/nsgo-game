@@ -8,7 +8,7 @@ order: 130
 `game/online/lan` advertises and discovers multiplayer games on the local network over DNS-SD. It wraps NSGo's `core.Scope.AdvertiseService` and `core.Scope.BrowseServices` with a validated `Game` record, deterministic RFC 6763 TXT metadata, live TXT refresh when lobby state changes, and a clean `ErrDiscoveryUnavailable` error on web targets.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/lan"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/lan"
 ```
 
 Pair `lan` with [`netplay.NewListenHost`](netplay.md#listen-host-host-and-play) so a hosting player runs the server and plays in-process while friends on the same Wi-Fi discover and join over UDP or WebSocket without typing an IP address.

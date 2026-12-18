@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/sqlstore"
 )
 
 // New wraps an open *sql.DB with either sqlstore.SQLite or sqlstore.Postgres.

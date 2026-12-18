@@ -3,7 +3,7 @@ package editor
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestApplyLightFieldFromTemperature checks that resolving a light.temperature conflict copies only the temperature and leaves the destination's other light fields alone.

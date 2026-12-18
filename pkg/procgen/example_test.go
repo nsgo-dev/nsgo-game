@@ -3,7 +3,7 @@ package procgen_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
 )
 
 func Example() {

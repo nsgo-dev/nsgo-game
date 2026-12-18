@@ -3,8 +3,8 @@ package placement_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/undo"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/undo"
 )
 
 func Example() {

@@ -10,7 +10,7 @@ import (
 
 func testBuildInfo() *debug.BuildInfo {
 	return &debug.BuildInfo{
-		Path:      "github.com/nsgo-dev/game/cmd/game",
+		Path:      "github.com/nsgo-dev/nsgo-game/cmd/game",
 		GoVersion: "go1.27.3",
 		Main:      debug.Module{Path: gameModule, Version: "v0.4.0"},
 		Deps:      []*debug.Module{{Path: "github.com/nsgo-dev/nsgo", Version: "v0.3.4"}},
@@ -26,7 +26,7 @@ func TestVersionCommandTextAndAlias(t *testing.T) {
 			t.Fatalf("%v exit %d, stderr %q", args, code, stderr.String())
 		}
 		got := stdout.String()
-		for _, want := range []string{"game v0.4.0 (github.com/nsgo-dev/game) revision 0123456789abcdef +dirty\n", "nsgo v0.3.4 (github.com/nsgo-dev/nsgo)\n", "go go1.27.3"} {
+		for _, want := range []string{"game v0.4.0 (github.com/nsgo-dev/nsgo-game) revision 0123456789abcdef +dirty\n", "nsgo v0.3.4 (github.com/nsgo-dev/nsgo)\n", "go go1.27.3"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("%v output %q does not contain %q", args, got, want)
 			}
@@ -71,7 +71,7 @@ func TestVersionReportForReplacedModules(t *testing.T) {
 // A project's go tool game runs with the project as the main module and game as a dependency; the VCS settings are the project's and must not be reported as game's.
 func TestVersionReportForGoToolDependency(t *testing.T) {
 	info := &debug.BuildInfo{
-		Path:      "github.com/nsgo-dev/game/cmd/game",
+		Path:      "github.com/nsgo-dev/nsgo-game/cmd/game",
 		GoVersion: "go1.27.3",
 		Main:      debug.Module{Path: "example.com/mygame", Version: "(devel)"},
 		Deps:      []*debug.Module{{Path: gameModule, Version: "v0.4.0"}, {Path: "github.com/nsgo-dev/nsgo", Version: "v0.3.4"}},

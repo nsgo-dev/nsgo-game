@@ -3,7 +3,7 @@ package render3d
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 func TestLODHistoryEvictsUnseenIDs(t *testing.T) {

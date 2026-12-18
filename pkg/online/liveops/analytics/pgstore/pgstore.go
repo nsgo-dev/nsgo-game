@@ -22,7 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics"
 )
 
 // SchemaVersion is the database schema version migrated by New and Open.

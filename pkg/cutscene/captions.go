@@ -3,7 +3,7 @@ package cutscene
 import (
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/a11y"
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
 )
 
 // captionHold is how long a bridged dialogue caption lasts on the track; the bridge dismisses it when the line ends, so it only has to outlast any dialogue clip.

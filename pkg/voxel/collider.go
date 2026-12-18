@@ -1,6 +1,6 @@
 package voxel
 
-import "github.com/nsgo-dev/game/pkg/physics3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 
 // worldVoxelGrid adapts a [*World] to [physics3d.VoxelGrid],
 // [physics3d.VoxelBoundsGrid], and [physics3d.VoxelEditNotifier].

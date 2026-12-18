@@ -1,6 +1,6 @@
 package physics3d
 
-import "github.com/nsgo-dev/game/internal/detmath"
+import "github.com/nsgo-dev/nsgo-game/internal/detmath"
 
 // quatFromBasis constructs a unit quaternion whose rotation matrix has columns
 // (x, y, z), mapping local (1,0,0)->x, (0,1,0)->y, (0,0,1)->z.

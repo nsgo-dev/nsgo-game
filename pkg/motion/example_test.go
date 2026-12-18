@@ -3,7 +3,7 @@ package motion_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/motion"
+	"github.com/nsgo-dev/nsgo-game/pkg/motion"
 )
 
 // Wrap carries an object that leaves one side of the play area onto the opposite side, preserving the overshoot so wrapped motion stays rate-independent.

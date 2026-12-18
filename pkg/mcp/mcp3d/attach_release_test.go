@@ -5,8 +5,8 @@ package mcp3d_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
 )
 
 func TestReleaseAttachIsNoOp(t *testing.T) {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	tsxpkg "github.com/nsgo-dev/nsgo-tsx/pkg/nsgopkg"
 )
 

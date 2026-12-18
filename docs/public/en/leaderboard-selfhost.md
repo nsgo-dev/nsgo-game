@@ -6,7 +6,7 @@ order: 141
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 ```
 
 `leaderboard/selfhost` is a self-hostable leaderboard service for games that run on several platforms or on platforms without a game service (the web, Windows, Linux). Where [`leaderboard`](leaderboard.md) shows Game Center's and Play Games' own boards, this service keeps one board for every platform, keyed by the account the [account service](accounts.md) signs players in to, so a score from a browser and a score from a phone land on the same board.
@@ -148,7 +148,7 @@ Entries carry account IDs; a game that shows names looks them up in its own prof
 ## Game client
 
 ```go
-import lbclient "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
+import lbclient "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client"
 ```
 
 `leaderboard/selfhost/client` calls the HTTP endpoints above from a game without importing `leaderboard/selfhost` (the server package) or NSGo:

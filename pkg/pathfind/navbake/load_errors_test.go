@@ -3,8 +3,8 @@ package navbake_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/pathfind/navbake"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind/navbake"
 )
 
 func TestParseLoadErrors(t *testing.T) {

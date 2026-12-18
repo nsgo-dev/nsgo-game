@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // SporeBurst is a toadstool that swells, trembles as its gills glow, then squashes and puffs a lumpy cloud of glowing spores. It is registered as "nature/spore-burst".

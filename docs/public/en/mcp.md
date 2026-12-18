@@ -10,7 +10,7 @@ order: 125
 NSGo's built-in `nsgo mcp` server sees native views only; a game draws into one `Canvas` or GPU view. Attaching an `mcp.Bridge` to a `core.Scope` registers game-specific tools on the engine's reactive graph so `nsgo mcp` serves them alongside the built-in tools whenever the app runs under `go tool nsgo dev -automation` or `go tool nsgo test`. Under `-tags release` (applied automatically by `go tool game release`, and by `go tool nsgo build -release`, `-channel store`, or `-channel steam` when `nsgo.yaml` sets `build.release_tags: [release]`, as all project templates do), `mcp.Attach` and `mcp.New` compile to a lightweight no-op bridge without linking the tool implementations or web bridge, so game code keeps calling `mcp.Attach` unchanged while `Bridge.Camera`, `Bridge.Camera3D`, `Bridge.WithDrawCamera`, `ReplayController`, and `LogBuffer` pass through the caller's configured objects.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/mcp"
+import "github.com/nsgo-dev/nsgo-game/pkg/mcp"
 ```
 
 ## Attaching a bridge
@@ -307,8 +307,8 @@ Two optional subpackages attach 3D scene, 3D physics, and `gameui` inspection/co
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
-	"github.com/nsgo-dev/game/pkg/mcp/mcpui"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui"
 )
 
 if err := mcp3d.Attach(bridge, mcp3d.Config{
@@ -360,7 +360,7 @@ The serialization behind these tools is exported and compiled in every build, in
 The tools above reach a running game. The NSGo Game Editor has an MCP server of its own, package `game/editor/editormcp`, through which an agent reads and edits the project open in the editor: every edit goes through the same `Editor` methods the inspector, scene tree and viewport use, so it shows at once in the tree and the viewport, and the person takes it back with one Undo.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/editor/editormcp"
+import "github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 ```
 
 ### Connecting an agent

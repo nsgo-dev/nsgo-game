@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/admin/console"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin/console"
 )
 
 const (

@@ -3,8 +3,8 @@ package moves_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/moves"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/moves"
 )
 
 // A game with its own character reads the move's timing: when to wind up, freeze, shake and recover.

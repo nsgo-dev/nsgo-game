@@ -3,7 +3,7 @@ package gametime
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 )
 
 // Standard flow.Vars variable names exposed by [VarDecls], [Date.SyncVars], and [Clock.BindVars] so Yarn dialogue scripts, quest conditions, and expressions can query the in-game date and time.

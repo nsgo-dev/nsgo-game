@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/crashreport"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/crashreport"
 )
 
 // PanicAction is the outcome Runner.OnPanic chooses for a recovered panic.

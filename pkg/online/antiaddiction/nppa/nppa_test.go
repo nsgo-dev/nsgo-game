@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction"
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction/nppa"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction/nppa"
 )
 
 func testAESKeyHex() string {

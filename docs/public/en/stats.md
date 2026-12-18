@@ -8,7 +8,7 @@ order: 65
 `game/stats` keeps an entity's gameplay stats and deterministic gameplay effects: named base values changed by additive, multiplicative and override modifiers, instant and periodic base changes, stacking rules, granted gameplay tags, immunity, ongoing suppression and chance rolls. Values are recomputed the moment anything changes, and every timer counts fixed steps so pauses, replays and rollback stay exact.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/stats"
+import "github.com/nsgo-dev/nsgo-game/pkg/stats"
 ```
 
 ## A sheet of stats

@@ -3,8 +3,8 @@ package storetest_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	"github.com/nsgo-dev/game/pkg/online/realtime/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/storetest"
 )
 
 // Run checks any realtime.Store implementation against the shared contract suite.

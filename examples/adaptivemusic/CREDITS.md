@@ -1,6 +1,6 @@
 # Adaptive Music — Asset Credits & Licenses
 
-All audio files in `examples/adaptivemusic/music/` are **100% original works** synthesized specifically for the `github.com/nsgo-dev/game` repository, with zero third-party samples.
+All audio files in `examples/adaptivemusic/music/` are **100% original works** synthesized specifically for the `github.com/nsgo-dev/nsgo-game` repository, with zero third-party samples.
 
 ## Asset Inventory
 

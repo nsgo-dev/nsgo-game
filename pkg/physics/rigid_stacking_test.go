@@ -5,7 +5,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 )
 
 func TestRigidColumn20StandsTwentySeconds(t *testing.T) {

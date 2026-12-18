@@ -20,8 +20,8 @@ import (
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/image/webp"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -1,12 +1,12 @@
-module github.com/nsgo-dev/game/examples/lantern3d
+module github.com/nsgo-dev/nsgo-game/examples/lantern3d
 
 go 1.27.5
 
 tool github.com/nsgo-dev/nsgo/cmd/nsgo
 
 require (
-	github.com/nsgo-dev/game v0.0.0
 	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo-game v0.0.0
 )
 
 require (
@@ -51,4 +51,4 @@ require (
 	rsc.io/qr v0.2.0 // indirect
 )
 
-replace github.com/nsgo-dev/game => ../..
+replace github.com/nsgo-dev/nsgo-game => ../..

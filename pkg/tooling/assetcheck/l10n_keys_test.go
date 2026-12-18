@@ -5,7 +5,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 )
 
 func TestCheckReportsMissingGoAndSceneLocalizationKeys(t *testing.T) {
@@ -22,7 +22,7 @@ plurals:
 `)},
 		"hud.go": {Data: []byte(`package main
 
-import "github.com/nsgo-dev/game/pkg/l10n"
+import "github.com/nsgo-dev/nsgo-game/pkg/l10n"
 
 func draw(loc *l10n.Localizer) {
 	_ = loc.T("hud.score", l10n.Param("score", 10))
@@ -77,7 +77,7 @@ func TestCheckSkipsGoL10nKeysWithoutStringTables(t *testing.T) {
 	fsys := fstest.MapFS{
 		"hud.go": {Data: []byte(`package main
 
-import "github.com/nsgo-dev/game/pkg/l10n"
+import "github.com/nsgo-dev/nsgo-game/pkg/l10n"
 
 func draw(cat *l10n.Catalog) {
 	_ = cat.T("en", "inline.key")

@@ -8,10 +8,10 @@ order: 189
 `coop2d` is a networked 2D co-op room for one to four players: room codes and invite links, an authoritative fixed tick on a server, players moving in a shared arena with per-player views, a shared objective, rejoining after a dropped connection or a reload within a grace period, a teammate standing near a downed player to revive them, and a solo respawn when no teammate is standing. Create a project from it with:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template coop2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template coop2d mygame
 ```
 
-or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/template/coop2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
+or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/nsgo-game/template/coop2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
 
 ## Running it
 

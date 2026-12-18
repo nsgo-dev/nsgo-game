@@ -3,9 +3,9 @@ package cards_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/cards"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/tags"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/tags"
 )
 
 func TestCardHierarchicalTagsAndSlotAccepts(t *testing.T) {

@@ -8,12 +8,12 @@ order: 182
 `roguelike2d` 是一个小型回合制 roguelike：探索者下到微光深渊（Glimmerdeep）的五层，与栖居其中的怪物战斗，收集武器、护甲、药水、药剂和碎晶，最后从底层（`scenes/vault.scene.yaml`）取走心之余烬（Heart Ember），而宝库守卫（Vault Warden）就站在它上面。第 1 至 4 层由本局种子程序化生成，第 5 层是编辑器可直接打开的手工场景文件，且每一层都共用同一份 YAML 图块集（`tilesets/dungeon.tileset.yaml`）绘制。死亡是永久的：一局结束的那一刻，这一局的存档就被删除，同时保留本局总结和所有对局的记录。它基于 [`procgen`](procgen.md)、[`entities`](entities.md)、[`loot`](loot.md)、[`stats`](stats.md)、[`ability`](ability.md)、[`save`](save.md)、`random`、[`input`](input.md)、[`tilemap`](tilemap.md) 和 [`screen`](screen.md) 构建。
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template roguelike2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template roguelike2d mygame
 cd mygame
 go tool nsgo dev
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/roguelike2d` 会写出同样的项目，见[项目模板](templates.md)。
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/roguelike2d` 会写出同样的项目，见[项目模板](templates.md)。
 
 ## 它展示了什么
 

@@ -3,7 +3,7 @@ package ai
 import (
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/ai/internal/sense"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/internal/sense"
 )
 
 // StimulusID identifies something an agent can sense: a target it can see or the source of a noise it can hear. A memory is kept per StimulusID, so a target seen and later heard refreshes one memory. IDs are the game's own, such as entity IDs. Zero is a valid target or noise ID, and anonymous noises usually share it, but Perception.Self treats zero as "not a stimulus", so an agent that is also a target or a noise source needs a non-zero ID.

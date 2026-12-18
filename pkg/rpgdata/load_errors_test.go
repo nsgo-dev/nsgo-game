@@ -3,8 +3,8 @@ package rpgdata_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/rpgdata"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
 )
 
 func TestParseLoadErrors(t *testing.T) {

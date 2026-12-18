@@ -322,7 +322,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 )
 
 func TestBuildHUDScreenTypedBindings(t *testing.T) {

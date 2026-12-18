@@ -5,8 +5,8 @@
 // propagation, incremental dirty-chunk remeshing, DDA voxel raycasting,
 // and deterministic versioned YAML persistence.
 //
-// Coordinates follow [github.com/nsgo-dev/game/pkg/math3d] and
-// [github.com/nsgo-dev/game/pkg/render3d]: right-handed Y-up space
+// Coordinates follow [github.com/nsgo-dev/nsgo-game/pkg/math3d] and
+// [github.com/nsgo-dev/nsgo-game/pkg/render3d]: right-handed Y-up space
 // (+X right, +Y up, -Z forward), with counter-clockwise front-facing triangles.
 // Voxel (x, y, z) occupies the world-space cube from (x, y, z)*VoxelSize to
 // (x+1, y+1, z+1)*VoxelSize.

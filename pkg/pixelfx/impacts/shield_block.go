@@ -7,7 +7,7 @@ package impacts
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var shieldBrace = pixelfx.Ready.With(pixelfx.Crouch.Is(4), pixelfx.Lean.Is(2), pixelfx.FX.Is(13), pixelfx.FY.Is(-28), pixelfx.BX.Is(6), pixelfx.BY.Is(-21), pixelfx.FFX.Is(9), pixelfx.FBX.Is(-9))

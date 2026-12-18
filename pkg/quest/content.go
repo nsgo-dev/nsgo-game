@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // Renames declares quest and objective IDs a release renamed, so a save recorded under the old IDs still restores. It is read from the renamed section of a version 2 quest book.

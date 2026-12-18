@@ -7,7 +7,7 @@ package projectiles
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // MagicMissile gathers motes into an arcane orb at a hand height px above the floor (the origin); it weaves to its target trailing a twisting ribbon and bursts into a star of light. It is registered as "projectiles/magic-missile".

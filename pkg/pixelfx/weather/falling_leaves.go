@@ -7,7 +7,7 @@ package weather
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // FallingLeaves is autumn leaves swinging down through the air, tilting and flipping to show their pale backs, riding a gust, landing flat in the litter and fading. It is registered as "weather/falling-leaves".

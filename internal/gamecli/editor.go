@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/launcher"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/launcher"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 // editorCommand opens the scene editor on a game's project, as its directory or its game.yaml, which opens the project and its main scene, or on a YAML scene file, which inside a project opens that project too, or on the Start Screen when nothing is named. It also controls a running editor over its local MCP socket via status, tools, call, resources and read subcommands.
@@ -209,7 +209,7 @@ func editorTemplatesFromRegistry() []editor.ProjectTemplate {
 }
 
 // editorcmdPath is the import path of package editorcmd, whose command line game editor runs a project's editor command with.
-const editorcmdPath = "github.com/nsgo-dev/game/pkg/editor/editorcmd"
+const editorcmdPath = "github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 
 // projectEditor returns the go command's arguments that run the editor command of the project in root, and false when it has none, and an error only when a Go file that would hold it does not parse: the main package in cmd/editor that imports package editorcmd, so it takes the command line game editor passes on, as Field Medic's does, or the project's own main package built with the gameeditor tag, when that tag swaps its main function for one, as `game generate editor` writes it.
 func projectEditor(root string) ([]string, bool, error) {
@@ -296,7 +296,7 @@ func newDemoEditor() (*editor.Editor, error) {
 	return editor.NewDemo()
 }
 
-// discoverStartExamples locates curated repository examples (such as showcase3d and lantern3d) when the editor is launched from inside a checkout of nsgo-dev/game.
+// discoverStartExamples locates curated repository examples (such as showcase3d and lantern3d) when the editor is launched from inside a checkout of nsgo-dev/nsgo-game.
 func discoverStartExamples() []editor.StartExample {
 	roots := []string{}
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {

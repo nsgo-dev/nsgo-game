@@ -5,7 +5,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // TestSceneCSGTextFontRefScanAndMove pins that game mv follows the font a CSG text shape names, in an object and in an override.

@@ -12,7 +12,7 @@ order: 16
 安装兼容性表中列出的 Go 版本和当前 NSGo 版本。联网时先创建一个项目，让 Go 把游戏模块和 `game` 工具下载到模块缓存；把 `latest` 换成课程固定的游戏层版本：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template starter starter-demo
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template starter starter-demo
 cd starter-demo
 go tool nsgo test ./...
 ```

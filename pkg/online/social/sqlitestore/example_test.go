@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
-	"github.com/nsgo-dev/game/pkg/online/social/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/sqlitestore"
 )
 
 // Open migrates the social schema in SQLite and returns a social.Store.

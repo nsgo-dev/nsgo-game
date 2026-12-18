@@ -4,8 +4,8 @@
   "author": {
     "name": "NSGo"
   },
-  "homepage": "https://github.com/nsgo-dev/game",
-  "repository": "https://github.com/nsgo-dev/game",
+  "homepage": "https://github.com/nsgo-dev/nsgo-game",
+  "repository": "https://github.com/nsgo-dev/nsgo-game",
   "license": "Apache-2.0",
   "mcpServers": {
     "nsgo-game-editor": {

@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // signInRoutes are the routes of accounts.Service.Handler that sign a device in, with the method label each one's sign-ins carry.

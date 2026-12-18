@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 func TestMaterialHeightMapDefaults(t *testing.T) {

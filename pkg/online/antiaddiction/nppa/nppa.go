@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/antiaddiction"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction"
 )
 
 const (

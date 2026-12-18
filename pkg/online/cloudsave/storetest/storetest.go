@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
 )
 
 var epoch = time.Date(2026, 11, 24, 9, 30, 0, 0, time.UTC)

@@ -3,7 +3,7 @@ package flashcolor_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/flashcolor"
+	"github.com/nsgo-dev/nsgo-game/internal/flashcolor"
 )
 
 type rgbaColor uint32

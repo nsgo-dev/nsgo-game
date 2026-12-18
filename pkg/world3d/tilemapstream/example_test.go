@@ -3,8 +3,8 @@ package tilemapstream_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/world3d/tilemapstream"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d/tilemapstream"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

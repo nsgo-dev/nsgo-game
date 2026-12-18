@@ -33,8 +33,8 @@ order: 199
 
 ## 这里还没有的部分
 
-- **大部分事件指令**：地图事件目前有 `say`、`wait`、`set` 和 `self` 指令。选项、条件分支、物品和场所移动指令由 [#1755](https://github.com/nsgo-dev/game/issues/1755) 跟踪；在此之前，地图对象上的 `trigger2d` 组件配合场景的 `connections`、Go 处理函数和 `dialogue` 变量即可实现它们（[编辑器与场景格式](editor.md#连接490)）。
+- **大部分事件指令**：地图事件目前有 `say`、`wait`、`set` 和 `self` 指令。选项、条件分支、物品和场所移动指令由 [#1755](https://github.com/nsgo-dev/nsgo-game/issues/1755) 跟踪；在此之前，地图对象上的 `trigger2d` 组件配合场景的 `connections`、Go 处理函数和 `dialogue` 变量即可实现它们（[编辑器与场景格式](editor.md#连接490)）。
 
 ## 第一个项目
 
-用 RPG 模板创建项目：`go run github.com/nsgo-dev/game/cmd/game@latest new -template rpg2d mygame`，其中有可以行走的小镇和草地、带分支对话的人物、带装备的背包、一个任务、回合制战斗和三个存档槽（[指南](template-rpg2d.md)）。用 `go tool game editor` 打开它：它的 2D 视口代替地图编辑器，它保存的文件就是游戏加载的那份 YAML。
+用 RPG 模板创建项目：`go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template rpg2d mygame`，其中有可以行走的小镇和草地、带分支对话的人物、带装备的背包、一个任务、回合制战斗和三个存档槽（[指南](template-rpg2d.md)）。用 `go tool game editor` 打开它：它的 2D 视口代替地图编辑器，它保存的文件就是游戏加载的那份 YAML。

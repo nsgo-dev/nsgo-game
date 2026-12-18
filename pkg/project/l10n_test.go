@@ -3,7 +3,7 @@ package project_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 func TestL10nSectionRoundTripCloneAndPathRefs(t *testing.T) {

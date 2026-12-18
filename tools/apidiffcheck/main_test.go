@@ -144,8 +144,8 @@ func TestReadMoves(t *testing.T) {
 func TestCompareReportsPackageRemovedFromBaseStability(t *testing.T) {
 	base := t.TempDir()
 	head := t.TempDir()
-	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/game\n")
-	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/game\n")
+	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
+	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
 	mustWrite(t, filepath.Join(base, "pkg", "old", "old.go"), "package old\n")
 
 	res, err := compare(
@@ -187,7 +187,7 @@ func TestCompareReportsPackageRemovedFromBaseStability(t *testing.T) {
 
 	// A stable forwarding package may only be removed when deprecated in the last release.
 	lastRel := t.TempDir()
-	mustWrite(t, filepath.Join(lastRel, "pkg", "old", "doc.go"), "// Package old forwards to new.\n//\n// Deprecated: Use github.com/nsgo-dev/game/pkg/new instead.\npackage old\n")
+	mustWrite(t, filepath.Join(lastRel, "pkg", "old", "doc.go"), "// Package old forwards to new.\n//\n// Deprecated: Use github.com/nsgo-dev/nsgo-game/pkg/new instead.\npackage old\n")
 	res, err = compare(
 		[]packageStatus{{path: "game/pkg/old", status: "stable"}},
 		[]packageStatus{},
@@ -209,8 +209,8 @@ func TestCompareSkipsNewParentPackageAboveExistingSubpackage(t *testing.T) {
 	tool := fakeApidiffTool(t)
 	base := t.TempDir()
 	head := t.TempDir()
-	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/game\n")
-	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/game\n")
+	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
+	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
 	// On base, pkg/online/storeverify exists only as a parent directory for a subpackage (no .go files).
 	mustWrite(t, filepath.Join(base, "pkg", "online", "storeverify", "wechatpay", "a.go"), "package wechatpay\n")
 	mustWrite(t, filepath.Join(head, "pkg", "online", "storeverify", "wechatpay", "a.go"), "package wechatpay\n")
@@ -391,9 +391,9 @@ func TestComparePoliciesAndMoves(t *testing.T) {
 		base = t.TempDir()
 		head = t.TempDir()
 		lastRel = t.TempDir()
-		mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/game\n")
-		mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/game\n")
-		mustWrite(t, filepath.Join(lastRel, "go.mod"), "module github.com/nsgo-dev/game\n")
+		mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
+		mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
+		mustWrite(t, filepath.Join(lastRel, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
 		return base, head, lastRel
 	}
 
@@ -402,7 +402,7 @@ func TestComparePoliciesAndMoves(t *testing.T) {
 		mustWrite(t, filepath.Join(base, "pkg", "sprite", "a.go"), "package sprite\nfunc Draw() {}\n")
 		mustWrite(t, filepath.Join(head, "pkg", "sprite", "a.go"), "package sprite\nfunc Draw(int) {}\n")
 		mustWrite(t, filepath.Join(lastRel, "pkg", "sprite", "a.go"), "package sprite\nfunc Draw() {}\n")
-		mustWrite(t, filepath.Join(head, "fake-diff-"+safeName("github.com/nsgo-dev/game/pkg/sprite")+".txt"), "- Draw: changed from func() to func(int)\n")
+		mustWrite(t, filepath.Join(head, "fake-diff-"+safeName("github.com/nsgo-dev/nsgo-game/pkg/sprite")+".txt"), "- Draw: changed from func() to func(int)\n")
 
 		res, err := compare(
 			[]packageStatus{{path: "game/pkg/sprite", status: "stable"}},
@@ -422,7 +422,7 @@ func TestComparePoliciesAndMoves(t *testing.T) {
 		mustWrite(t, filepath.Join(base, "pkg", "sprite", "a.go"), "package sprite\n// Deprecated: Use Draw.\nfunc DrawAll() {}\n")
 		mustWrite(t, filepath.Join(head, "pkg", "sprite", "a.go"), "package sprite\n")
 		mustWrite(t, filepath.Join(lastRel, "pkg", "sprite", "a.go"), "package sprite\n// Deprecated: Use Draw.\nfunc DrawAll() {}\n")
-		mustWrite(t, filepath.Join(head, "fake-diff-"+safeName("github.com/nsgo-dev/game/pkg/sprite")+".txt"), "- DrawAll: removed\n")
+		mustWrite(t, filepath.Join(head, "fake-diff-"+safeName("github.com/nsgo-dev/nsgo-game/pkg/sprite")+".txt"), "- DrawAll: removed\n")
 
 		res, err := compare(
 			[]packageStatus{{path: "game/pkg/sprite", status: "stable"}},
@@ -447,7 +447,7 @@ func TestComparePoliciesAndMoves(t *testing.T) {
 		base, head, lastRel := setup()
 		mustWrite(t, filepath.Join(base, "pkg", "editor", "a.go"), "package editor\nfunc Open() {}\n")
 		mustWrite(t, filepath.Join(head, "pkg", "editor", "a.go"), "package editor\nfunc Open(string) {}\n")
-		mustWrite(t, filepath.Join(head, "fake-diff-"+safeName("github.com/nsgo-dev/game/pkg/editor")+".txt"), "- Open: changed from func() to func(string)\n")
+		mustWrite(t, filepath.Join(head, "fake-diff-"+safeName("github.com/nsgo-dev/nsgo-game/pkg/editor")+".txt"), "- Open: changed from func() to func(string)\n")
 
 		pkgs := []packageStatus{{path: "game/pkg/editor", status: "experimental"}}
 		res, err := compare(pkgs, pkgs, nil, base, head, lastRel, tool)
@@ -520,7 +520,7 @@ func TestCompareWithRealApidiff(t *testing.T) {
 	mkMod := func(files map[string]string) string {
 		t.Helper()
 		dir := t.TempDir()
-		mustWrite(t, filepath.Join(dir, "go.mod"), "module github.com/nsgo-dev/game\n\ngo 1.24\n")
+		mustWrite(t, filepath.Join(dir, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n\ngo 1.24\n")
 		for rel, body := range files {
 			mustWrite(t, filepath.Join(dir, filepath.FromSlash(rel)), body)
 		}
@@ -673,9 +673,9 @@ func TestPackagePresentRootlessModuleFollowsMove(t *testing.T) {
 	tool := fakeApidiffTool(t)
 	base := t.TempDir()
 	head := t.TempDir()
-	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/game\n")
+	mustWrite(t, filepath.Join(base, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
 	mustWrite(t, filepath.Join(base, "loop.go"), "package game\n")
-	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/game\n")
+	mustWrite(t, filepath.Join(head, "go.mod"), "module github.com/nsgo-dev/nsgo-game\n")
 	mustWrite(t, filepath.Join(head, "pkg", "gameloop", "loop.go"), "package gameloop\n")
 
 	if !packagePresent(base, "game") {
@@ -709,5 +709,22 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestDropModuleMoves keeps real changes and drops those that only rename the module, including parameters named to and values apidiff cut short.
+func TestDropModuleMoves(t *testing.T) {
+	const oldMod, newMod = "github.com/nsgo-dev/game", "github.com/nsgo-dev/nsgo-game"
+	in := "- F: changed from func(github.com/nsgo-dev/game/pkg/math2d.Vec2) to func(github.com/nsgo-dev/nsgo-game/pkg/math2d.Vec2)\n" +
+		"- G: changed from func(from github.com/nsgo-dev/game/pkg/m.V, to github.com/nsgo-dev/game/pkg/m.V) to func(from github.com/nsgo-dev/nsgo-game/pkg/m.V, to github.com/nsgo-dev/nsgo-game/pkg/m.V)\n" +
+		"- Import: value changed from \"github.com/nsgo-dev/game/pkg/online/netplay/roomstate/v... to \"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/rooms...\n" +
+		"- H: changed from func(int) to func(string)\n" +
+		"- K: removed\n"
+	want := "- H: changed from func(int) to func(string)\n- K: removed\n"
+	if got := dropModuleMoves(in, oldMod, newMod); got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	if got := dropModuleMoves(in, newMod, newMod); got != in {
+		t.Fatalf("one module path dropped lines:\n%s", got)
 	}
 }

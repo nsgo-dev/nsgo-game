@@ -6,7 +6,7 @@ order: 141
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 ```
 
 `leaderboard/selfhost` 是可自行部署的排行榜服务，面向跨多个平台运行、或运行在没有游戏服务的平台（Web、Windows、Linux）上的游戏。[`leaderboard`](leaderboard.md) 显示的是 Game Center 和 Play 游戏服务自己的排行榜；这个服务则为所有平台维护同一张榜，以[账号服务](accounts.md)登录的账号为键，所以浏览器里的成绩和手机上的成绩落在同一张榜上。
@@ -148,7 +148,7 @@ proof, err := prover.Sign("weekly-sprint", claims.Subject, result.TimeMillis)
 ## 游戏客户端
 
 ```go
-import lbclient "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
+import lbclient "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client"
 ```
 
 `leaderboard/selfhost/client` 供游戏直接调用上述 HTTP 接口，不导入服务端包 `leaderboard/selfhost`，也不依赖 NSGo：

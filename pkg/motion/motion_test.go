@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/motion"
+	"github.com/nsgo-dev/nsgo-game/pkg/motion"
 )
 
 func almostEqual(a, b, eps float64) bool {

@@ -5,9 +5,9 @@ group: UI & Gameplay
 order: 67
 ---
 
-`github.com/nsgo-dev/game/pkg/cues` keeps gameplay presentation mappings in a versioned YAML file, so gameplay code names a cue tag and never an asset. The package owns deterministic parsing and cue lifecycle bookkeeping with no rendering or audio dependency, so headless simulations and dedicated servers can link `pkg/cues` without pulling client media code.
+`github.com/nsgo-dev/nsgo-game/pkg/cues` keeps gameplay presentation mappings in a versioned YAML file, so gameplay code names a cue tag and never an asset. The package owns deterministic parsing and cue lifecycle bookkeeping with no rendering or audio dependency, so headless simulations and dedicated servers can link `pkg/cues` without pulling client media code.
 
-For client-side execution (subscribing to `ability.Caster` and `stats.Sheet`, pooling `particles.Emitter` instances, tracking looping sounds, camera shake and sprite flash), use `github.com/nsgo-dev/game/pkg/cues/cuefx`.
+For client-side execution (subscribing to `ability.Caster` and `stats.Sheet`, pooling `particles.Emitter` instances, tracking looping sounds, camera shake and sprite flash), use `github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx`.
 
 ```yaml
 version: 1
@@ -55,7 +55,7 @@ After a rollback, keep dispatching the re-simulated events, then call `Reconcile
 
 ## Client cue runner (`cuefx`)
 
-`github.com/nsgo-dev/game/pkg/cues/cuefx` wires a `cues.Player` to live client presentation while keeping server builds free of particle, sprite and audio code:
+`github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx` wires a `cues.Player` to live client presentation while keeping server builds free of particle, sprite and audio code:
 
 - `cuefx.NewRunner(set, cfg)` constructs a runner with an embedded `cues.Player`, a pooled `particles.Emitter` cache (loading `.particles.yaml` and `.effect.yaml` files from `Config.FS` or `Config.LoadParticles`), sound start/stop callbacks (`Config.PlaySound`), attach-point tracking (`Config.ResolveAttach`), deterministic camera shake (`ShakeOffset` / `Config.OnShake`), sprite flash tracking (`FlashState` / `Config.OnFlash`) and animation callbacks (`Config.OnAnimation` / `Config.OnAnimationStop`).
 - `Runner.WatchCaster(caster, target)` and `Runner.WatchSheet(sheet, target)` subscribe to `ability.Caster` and `stats.Sheet` events (preserving any existing callbacks) and register them so `Runner.Reconcile(step)` reconciles all watched casters and sheets in one call after rollback.

@@ -6,7 +6,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // VoidOrb hangs a black orb in the air with a pale rim crawling round it; a dark vortex winds into it, motes and streaks are pulled in, and light bends round its edge. It is registered as "shadow/void-orb".
