@@ -33,8 +33,8 @@ func filledButton(b ui.Button, fill func() core.Color) core.Node {
 		c := fill()
 		if disabled != nil && disabled() {
 			// As the button dims itself while disabled.
-			r, g, bl, a := c.Components()
-			c = core.RGBA(uint32(r*255+0.5)<<16|uint32(g*255+0.5)<<8|uint32(bl*255+0.5), float32(a*0.4))
+			_, _, _, a := c.Components()
+			c = ui.Alpha(c, float32(a*0.4))
 		}
 		return core.Style{Background: c}
 	}, Children: []core.Node{b}}

@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// stepPeer steps a client that is not on screen, readying it once it has an opponent, for use inside WaitUntil.
+// stepPeer steps a client that is not on screen, readying it once it has an opponent, for use inside waitGame.
 func stepPeer(t *testing.T, o *Online, ready bool) {
 	t.Helper()
 	if ready && o.Opponent() != 0 {
@@ -20,21 +20,40 @@ func stepPeer(t *testing.T, o *Online, ready bool) {
 	}
 }
 
+// waitGame steps app's frames in real time until cond holds, failing after timeout. The game loop asks for every frame, which nsgotest's WaitUntil counts as work to run at once, so it would spend its virtual time before the relay, on other goroutines, answers.
+func waitGame(t *testing.T, app *nsgotest.App, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the condition did not hold after %v\n%s", timeout, app.Dump())
+		}
+		app.Advance(tick)
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waitView is waitGame until selector matches a view.
+func waitView(t *testing.T, app *nsgotest.App, selector string, timeout time.Duration) {
+	t.Helper()
+	waitGame(t, app, timeout, func() bool { return app.Exists(selector) })
+}
+
 // TestLobbyCreatesARoomPlaysAndRematches creates a room on the title screen, has a second client join it by the code shown, readies both, wins the match with one heavy, and plays a rematch.
 func TestLobbyCreatesARoomPlaysAndRematches(t *testing.T) {
 	url := startRelay(t)
 	withRules(t, quickRules(1, 1))
 	app, g := startGame(t, Launch{Server: url})
 	app.Press("id:create")
-	app.WaitFor("id:room-code", 5*time.Second)
+	waitView(t, app, "id:room-code", 5*time.Second)
 	code := g.online.Code()
 	if got := app.Find("id:room-code").Text; got != "Room "+code {
 		t.Fatalf("room code %q, want Room %s", got, code)
 	}
 	guest := winOnlineMatch(t, app, g, url)
 	app.Press("id:rematch")
-	app.WaitFor("text:Waiting for the opponent…", 5*time.Second)
-	app.WaitUntil(5*time.Second, func() bool { stepPeer(t, guest, true); return g.scr == screenFight })
+	waitView(t, app, "text:Waiting for the opponent…", 5*time.Second)
+	waitGame(t, app, 5*time.Second, func() bool { stepPeer(t, guest, true); return g.scr == screenFight })
 	if g.online.Sim.Round != 1 || guest.State() != StatePlaying {
 		t.Fatalf("the rematch did not start a new match on both sides: round %d, guest %v", g.online.Sim.Round, guest.State())
 	}
@@ -44,12 +63,12 @@ func TestLobbyCreatesARoomPlaysAndRematches(t *testing.T) {
 func winOnlineMatch(t *testing.T, app *nsgotest.App, g *versusGame, url string) *Online {
 	t.Helper()
 	guest := dial(t, url, g.online.Code(), Rules)
-	app.WaitUntil(5*time.Second, func() bool { stepPeer(t, guest, false); return app.Exists("id:ready") })
+	waitGame(t, app, 5*time.Second, func() bool { stepPeer(t, guest, false); return app.Exists("id:ready") })
 	app.Press("id:ready")
-	app.WaitUntil(5*time.Second, func() bool { stepPeer(t, guest, true); return g.scr == screenFight })
+	waitGame(t, app, 5*time.Second, func() bool { stepPeer(t, guest, true); return g.scr == screenFight })
 	app.KeyDown("d")
 	held := false
-	app.WaitUntil(20*time.Second, func() bool {
+	waitGame(t, app, 20*time.Second, func() bool {
 		stepPeer(t, guest, false)
 		if m := g.match(); m != nil && tapping(m) != held {
 			held = !held
@@ -77,13 +96,13 @@ func TestLobbyGreetsANewOpponentAfterAMatch(t *testing.T) {
 	withRules(t, quickRules(1, 1))
 	app, g := startGame(t, Launch{Server: url})
 	app.Press("id:create")
-	app.WaitFor("id:room-code", 5*time.Second)
+	waitView(t, app, "id:room-code", 5*time.Second)
 	guest := winOnlineMatch(t, app, g, url)
 	_ = guest.Close()
-	app.WaitFor("text:Waiting for an opponent…", 5*time.Second)
+	waitView(t, app, "text:Waiting for an opponent…", 5*time.Second)
 	third := dial(t, url, g.online.Code(), Rules)
-	app.WaitUntil(5*time.Second, func() bool { stepPeer(t, third, false); return g.online.Opponent() == third.LocalID() })
-	app.WaitFor("text:/^Player \\d+ joined$/", 5*time.Second)
+	waitGame(t, app, 5*time.Second, func() bool { stepPeer(t, third, false); return g.online.Opponent() == third.LocalID() })
+	waitView(t, app, "text:/^Player \\d+ joined$/", 5*time.Second)
 	if g.scr != screenRoom || g.online.State() != StateLobby || g.online.Sim != nil || app.Exists("id:result") {
 		t.Fatalf("screen %v, state %v; want the room's lobby for the new opponent", g.scr, g.online.State())
 	}
@@ -95,19 +114,19 @@ func TestLobbyJoinsARoomByItsCode(t *testing.T) {
 	app, g := startGame(t, Launch{Server: url})
 	app.Type("id:code", "hstab")
 	app.Press("id:join")
-	app.WaitFor("text:Room HSTAB", 5*time.Second)
-	app.WaitUntil(5*time.Second, func() bool { stepPeer(t, host, false); return host.Opponent() != 0 && g.online.Opponent() != 0 })
-	app.WaitFor("text:/^Player \\d+ joined$/", 5*time.Second)
+	waitView(t, app, "text:Room HSTAB", 5*time.Second)
+	waitGame(t, app, 5*time.Second, func() bool { stepPeer(t, host, false); return host.Opponent() != 0 && g.online.Opponent() != 0 })
+	waitView(t, app, "text:/^Player \\d+ joined$/", 5*time.Second)
 	app.Press("id:leave")
-	app.WaitFor("id:title-menu", 5*time.Second)
+	waitView(t, app, "id:title-menu", 5*time.Second)
 }
 
 func TestLobbyJoinsTheInviteLinksRoomOnStart(t *testing.T) {
 	url := startRelay(t)
 	host := dial(t, url, "LNKSB", Rules)
 	app, g := startGame(t, Launch{Server: defaultServer}.withLink("https://play.example.com/?room=LNKSB&server="+url))
-	app.WaitFor("text:Room LNKSB", 5*time.Second)
-	app.WaitUntil(5*time.Second, func() bool { stepPeer(t, host, false); return host.Opponent() == g.online.LocalID() })
+	waitView(t, app, "text:Room LNKSB", 5*time.Second)
+	waitGame(t, app, 5*time.Second, func() bool { stepPeer(t, host, false); return host.Opponent() == g.online.LocalID() })
 }
 
 func TestLobbyReportsAFullRoom(t *testing.T) {
@@ -115,5 +134,5 @@ func TestLobbyReportsAFullRoom(t *testing.T) {
 	dial(t, url, "FULLR", Rules)
 	dial(t, url, "FULLR", Rules)
 	app, _ := startGame(t, Launch{Server: url, Room: "FULLR"})
-	app.WaitFor("text:/^Could not join room FULLR: .*session full/", 5*time.Second)
+	waitView(t, app, "text:/^Could not join room FULLR: .*session full/", 5*time.Second)
 }
