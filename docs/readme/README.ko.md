@@ -48,7 +48,7 @@
 
 ## 빠른 시작
 
-**Go 1.27+** 및 **NSGo `v0.4.0+`**가 필요합니다(iOS 빌드는 macOS 및 Xcode 필요).
+**Go 1.27.5+** 및 **NSGo `v0.6.0+`**가 필요합니다(iOS 빌드는 macOS 및 Xcode 필요).
 
 ```sh
 # 1. 새 프로젝트 생성 (-template <name>으로 27개 템플릿 중 선택)
@@ -123,7 +123,7 @@ bunx skills add nsgo-dev/game
 
 | `game` | Go | NSGo | 빌드 타깃 |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27+` | `v0.4.0+` | macOS, iOS, Windows, Linux, Android, Web ([지원 매트릭스](../../docs/public/en/platforms.md)) |
+| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS, iOS, Windows, Linux, Android, Web ([지원 매트릭스](../../docs/public/en/platforms.md)) |
 
 콘솔(Nintendo Switch, PlayStation, Xbox)은 SDK NDA 및 C 툴체인 요구사항으로 인해 지원 대상에서 제외됩니다. 실험적 타깃은 [Platform Support](../../docs/public/en/platforms.md), 서명 및 스토어 패키징은 [Building & Shipping](../../docs/public/en/shipping.md)을 참조하세요.
 

@@ -1,3 +1,3 @@
 ### Added
 
-- `scenemodel`: `RendererOptions.OutlinePixelScale` multiplies screen-space outline widths, so outlines keep their width in the output of a supersampled render (#3915).
+- `scenemodel`: `RendererOptions.OutlinePixelScale` keeps outline widths in supersampled renders (#3915).

@@ -1,3 +1,3 @@
 ### Added
 
-- `online/gameserver`: `Rooms.Close(id, reason)` closes a single room immediately, and `RoomOptions.EmptyTimeout` overrides `Rooms.EmptyTimeout` per room (#3933).
+- `online/gameserver`: `Rooms.Close` closes one room, and `RoomOptions.EmptyTimeout` is set per room (#3933).

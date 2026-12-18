@@ -1,3 +1,3 @@
 ### Fixed
 
-- `scenemodel` preserves glass thickness, its texture and color attenuation across glTF import and GLB export (#3988).
+- `scenemodel`: glass thickness, its texture and color attenuation survive glTF import and GLB export (#3988).

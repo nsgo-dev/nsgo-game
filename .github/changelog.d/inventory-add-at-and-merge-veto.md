@@ -1,3 +1,3 @@
 ### Added
 
-- `inventory`: `Container.AddAt` places items into one specific slot without touching other slots, and `Container.AddWithOptions`, `Container.AddAllWithOptions` and `Container.RoomWithOptions` take `AddOptions{Data, CanMerge}` so callers can veto merging into chosen stacks (#3910).
+- `inventory`: `Container.AddAt` fills one slot, and `AddOptions.CanMerge` can veto merging into a stack (#3910).

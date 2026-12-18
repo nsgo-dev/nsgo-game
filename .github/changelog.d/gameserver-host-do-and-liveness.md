@@ -1,3 +1,3 @@
 ### Added
 
-- `online/gameserver`: schedule game callbacks on the `Host` goroutine via `Host.Do`, `Host.Call`, and `Host.OnDrain` serialized after disconnect sweeps, and expose loop liveness through `Host.LastDrain`, `Host.Alive`, `WithHostReadiness`, `HostCollector`, and automatic `Runner.Health` metrics (#3907).
+- `online/gameserver`: `Host.Do`, `Host.Call` and `Host.OnDrain` run code on the host loop (#3907).

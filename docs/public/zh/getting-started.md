@@ -11,8 +11,8 @@ order: 2
 
 ## 环境要求
 
-- **Go 1.27** 或更高版本。
-- **NSGo `v0.4.0`** 或更新版本，新项目依赖它，并通过 `go tool nsgo` 运行（[命令行](cli.md#安装)）。
+- **Go 1.27.5** 或更高版本。
+- **NSGo `v0.6.0`** 或更新版本，新项目依赖它，并通过 `go tool nsgo` 运行（[命令行](cli.md#安装)）。
 - 构建 iOS 目标：需要 macOS 和 Xcode。
 - 在 Android 真机或模拟器上运行：需要 `adb`（Android SDK Platform-Tools）。仅构建 `android_arm64` 的 APK 只需要 Go。
 

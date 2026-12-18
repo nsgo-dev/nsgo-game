@@ -13,8 +13,8 @@ For setup failures, see [Troubleshooting](troubleshooting.md).
 
 ## Requirements
 
-- **Go 1.27** or later.
-- **NSGo `v0.4.0`** or later, which a new project requires and runs as `go tool nsgo` ([Command Line](cli.md#install)).
+- **Go 1.27.5** or later.
+- **NSGo `v0.6.0`** or later, which a new project requires and runs as `go tool nsgo` ([Command Line](cli.md#install)).
 - For iOS builds: macOS with Xcode.
 - For running on Android devices or emulators: `adb` (Android SDK Platform-Tools). Building an `android_arm64` APK needs only Go.
 
