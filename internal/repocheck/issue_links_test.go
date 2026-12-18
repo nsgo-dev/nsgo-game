@@ -218,7 +218,7 @@ func TestFetchGitHubIssueStates(t *testing.T) {
 	}))
 	defer server.Close()
 
-	states, err := fetchGitHubIssueStates(context.Background(), server.Client(), server.URL, "test-token", "nsgo-dev", "game", issues)
+	states, err := fetchGitHubIssueStates(context.Background(), server.Client(), server.URL, "test-token", "nsgo-dev", "nsgo-game", issues)
 	if err != nil {
 		t.Fatal(err)
 	}
