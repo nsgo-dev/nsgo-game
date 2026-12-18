@@ -1,3 +1,3 @@
 ### Added
 
-- `pkg/input`: add `DeviceTracker.WatchKeys` to detect window-level keyboard use even when no view holds keyboard focus (#3934).
+- `input`: `DeviceTracker.WatchKeys` detects keyboard use even when no view holds focus (#3934).

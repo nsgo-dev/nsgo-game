@@ -1,3 +1,3 @@
 ### Fixed
 
-- `online/gameserver`: `Host` now builds each room's match via `NewMatch` off the packet-routing goroutine on a bounded worker pool so slow world construction never stalls routing or other rooms (#3937).
+- `online/gameserver`: `Host` builds matches on a worker pool, so slow `NewMatch` calls no longer stall routing (#3937).
