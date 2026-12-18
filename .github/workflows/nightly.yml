@@ -641,7 +641,7 @@ jobs:
   macos:
     name: macOS suite
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -652,6 +652,9 @@ jobs:
         uses: ./.github/actions/setup-go
         with:
           job: macos
+      # cache.yml saves the macOS cache from the first run of the day, so by Nightly it is most of a day behind main and the editor, launcher and game commands compile again. Their tests run go build . three at a time beside every other test binary on the 3-core runner, and on 12-17 all three passed the 25-minute -timeout. Building them first, one after another, leaves those tests a cached build; the job's limit went from 75 to 100 minutes to cover it.
+      - name: Build the main packages the tests build
+        run: go build -o "$RUNNER_TEMP/mains/" ./apps/editor ./apps/launcher ./cmd/game ./cmd/nsgo-game
       # Never pass -short: TestGeneratedProjectCIWorkflowRuns runs the generated project's CI on each OS.
       - name: Test the root module
         env:
