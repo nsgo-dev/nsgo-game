@@ -176,6 +176,25 @@ func until(t *testing.T, what string, cond func() bool, sessions ...*Session) {
 	}
 }
 
+// waitApp steps app's frames in real time until cond holds, failing after five seconds. The room's game loop asks for every frame, which nsgotest's WaitUntil counts as work to run at once, so it would spend its virtual time before the server, on other goroutines, answers.
+func waitApp(t *testing.T, app *nsgotest.App, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for the room screen\n%s", app.Dump())
+		}
+		app.Advance(time.Second / 60)
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// waitView is waitApp until selector matches a view.
+func waitView(t *testing.T, app *nsgotest.App, selector string) {
+	t.Helper()
+	waitApp(t, app, func() bool { return app.Exists(selector) })
+}
+
 func seated(s *Session) func() bool {
 	return func() bool { _, ok := s.Client().Seated(); return ok }
 }
@@ -451,10 +470,10 @@ func TestRoomScreenCreatesARoomAndLeavesIt(t *testing.T) {
 		app.Press("id:first-launch-continue")
 	}
 	app.Press("create")
-	app.WaitFor("room-code", 5*time.Second)
-	app.WaitFor("text:/\\(you\\): standing/", 5*time.Second)
+	waitView(t, app, "room-code")
+	waitView(t, app, "text:/\\(you\\): standing/")
 	app.Press("leave")
-	app.WaitFor("create", 5*time.Second)
+	waitView(t, app, "create")
 	until(t, "the server frees the seat", func() bool { return srv.sawKind(MemberLeft) })
 }
 
@@ -465,20 +484,20 @@ func TestRoomScreenMovesThePlayerWithTheKeys(t *testing.T) {
 		app.Press("id:first-launch-continue")
 	}
 	app.Press("create")
-	app.WaitFor("arena", 5*time.Second)
-	app.WaitFor("text:/^Objective \\d+\\/\\d+$/", 5*time.Second)
+	waitView(t, app, "arena")
+	waitView(t, app, "text:/^Objective \\d+\\/\\d+$/")
 	code, ok := srv.roomOf()
 	if !ok {
 		t.Fatal("the server seated no one")
 	}
 	start := netConfig.Spawns[0]
 	app.KeyDown("right")
-	app.WaitUntil(5*time.Second, func() bool {
+	waitApp(t, app, func() bool {
 		st, ok := srv.Rules().Room(code)
 		return ok && len(st.Players) == 1 && st.Players[0].Pos.X > start.X && st.Players[0].Pos.Y == start.Y
 	})
 	app.KeyUp("right")
-	app.WaitUntil(5*time.Second, func() bool {
+	waitApp(t, app, func() bool {
 		st, ok := srv.Rules().Room(code)
 		return ok && len(st.Players) == 1 && st.Players[0].Input == 0
 	})
@@ -494,13 +513,13 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 		app.Press("id:first-launch-continue")
 	}
 	app.Press("create")
-	app.WaitFor("room-view", 5*time.Second)
+	waitView(t, app, "room-view")
 	code, ok := srv.roomOf()
 	if !ok {
 		t.Fatal("the server seated no one")
 	}
 	var moveFrame core.Bounds
-	app.WaitUntil(5*time.Second, func() bool {
+	waitApp(t, app, func() bool {
 		if client == nil {
 			return false
 		}
@@ -521,7 +540,7 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 	}
 	start := netConfig.Spawns[0]
 	finger := app.Touch("id:room-view", rightOfPad)
-	app.WaitUntil(5*time.Second, func() bool {
+	waitApp(t, app, func() bool {
 		st, ok := srv.Rules().Room(code)
 		return ok && len(st.Players) == 1 && st.Players[0].Pos.X > start.X
 	})
@@ -529,7 +548,7 @@ func TestRoomScreenMovesThePlayerWithTouch(t *testing.T) {
 		t.Fatal("touch controls did not show after touch")
 	}
 	finger.Lift()
-	app.WaitUntil(5*time.Second, func() bool {
+	waitApp(t, app, func() bool {
 		st, ok := srv.Rules().Room(code)
 		return ok && len(st.Players) == 1 && st.Players[0].Input == 0
 	})
@@ -695,6 +714,6 @@ func TestRoomScreenResumesTheSavedSessionOnStart(t *testing.T) {
 	px.cut()
 	until(t, "the server notices the drop", func() bool { return srv.saw(Membership{MemberDropped, code, id}) })
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return roomScreen(cx, Launch{Server: viaProxy}) }, nsgotest.Storage(store))
-	app.WaitFor("text:Room "+code, 5*time.Second)
+	waitView(t, app, "text:Room "+code)
 	until(t, "the server gives the seat back", func() bool { return srv.saw(Membership{MemberRejoined, code, id}) })
 }
