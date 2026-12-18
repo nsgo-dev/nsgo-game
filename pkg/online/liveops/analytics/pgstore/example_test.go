@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics/pgstore"
 )
 
 // Open connects to a running PostgreSQL database, migrates analytics_events

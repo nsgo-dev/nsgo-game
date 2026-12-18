@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/tags"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tags"
 )
 
 func TestParseLoadErrors(t *testing.T) {

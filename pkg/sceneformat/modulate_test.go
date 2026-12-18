@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/particles"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/skeletal"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

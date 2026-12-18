@@ -5,10 +5,10 @@ group: 2D 游戏
 order: 42
 ---
 
-`github.com/nsgo-dev/game/pkg/tilemap/tileshape` 从 [`tilemap.Tilemap`](tilemap.md) 推导碰撞与光照几何：一个 `View`，可直接作为 [physics](physics.md) 与 [platformer](platformer.md) 控制器的 `TileGrid`；斜坡与非整格瓦片生成的斜坡线段；实心格子与瓦片形状合并后的轮廓；静态盒体；以及 [lights2d](lights2d.md) 遮挡体。
+`github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape` 从 [`tilemap.Tilemap`](tilemap.md) 推导碰撞与光照几何：一个 `View`，可直接作为 [physics](physics.md) 与 [platformer](platformer.md) 控制器的 `TileGrid`；斜坡与非整格瓦片生成的斜坡线段；实心格子与瓦片形状合并后的轮廓；静态盒体；以及 [lights2d](lights2d.md) 遮挡体。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tilemap/tileshape"
+import "github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape"
 ```
 
 ## 瓦片形状

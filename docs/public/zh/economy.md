@@ -5,7 +5,7 @@ group: 联机与在线服务
 order: 138
 ---
 
-`github.com/nsgo-dev/game/pkg/online/economy` 是一个可自托管的服务端权威钱包与物品栏服务。所有货币余额、可堆叠物品数量、幂等记录、商店购买凭据和只追加流水账本都以服务端权威记录（`pkg/online/records`）存储，每次变更都在单个原子 `records.Tx` 事务内提交。游戏客户端通过 `liveops.EconomyClient` 与其通信，并可将 `liveops.Purchases` 直接接入服务端钱包，使消耗品内购入账到服务端而不是客户端存档。
+`github.com/nsgo-dev/nsgo-game/pkg/online/economy` 是一个可自托管的服务端权威钱包与物品栏服务。所有货币余额、可堆叠物品数量、幂等记录、商店购买凭据和只追加流水账本都以服务端权威记录（`pkg/online/records`）存储，每次变更都在单个原子 `records.Tx` 事务内提交。游戏客户端通过 `liveops.EconomyClient` 与其通信，并可将 `liveops.Purchases` 直接接入服务端钱包，使消耗品内购入账到服务端而不是客户端存档。
 
 | 包 | 职责 |
 | --- | --- |

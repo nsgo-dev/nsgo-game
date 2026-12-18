@@ -27,8 +27,8 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 // ToolAssetRead is the tool that shows an agent up to assetReadMaxItems project images as one labeled contact sheet.

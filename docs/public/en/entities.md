@@ -8,14 +8,14 @@ order: 52
 A small, zero-reflection entity-component-system (ECS) for NSGo games: generational entities, typed sparse-set components, allocation-free queries, topologically ordered systems, prefabs and JSON world snapshots integrated with `game/save`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/entities"
+import "github.com/nsgo-dev/nsgo-game/pkg/entities"
 ```
 
 `go tool game generate component <name>`, `system <name>` and `prefab <name>` write a new component, system or prefab into a game with its registration and a test; see [Command Line](cli.md#generate).
 
 ## Architectural decision
 
-Before implementing `entities` ([#136](https://github.com/nsgo-dev/game/issues/136)), three designs were compared for representing game objects in `github.com/nsgo-dev/game`:
+Before implementing `entities` ([#136](https://github.com/nsgo-dev/nsgo-game/issues/136)), three designs were compared for representing game objects in `github.com/nsgo-dev/nsgo-game`:
 
 1. **A small, zero-reflection, generational-index ECS with typed sparse-set storage** (chosen).
 2. **An object-oriented scene tree** of heap-allocated nodes with virtual update methods.
@@ -391,7 +391,7 @@ entities.Each2[Position, entities.LOD](world, func(e entities.Entity, p *Positio
 
 ## Network replication
 
-To replicate a `World` across a server and clients without hand-writing spawn and component glue, use `github.com/nsgo-dev/game/pkg/online/netplay/worldsync` (see [netplay](netplay.md#world-replication-worldsync)). Register the same `uint16` kind-to-`*entities.Prefab` map on both ends (or load `net/replication.yaml` with `netplay.ParseReplicationYAML` and `worldsync.PrefabsFromDocument`), register the components you want synced with `worldsync.Sync[T]`, spawn through `WorldReplicator.Spawn`, and poll on clients through `WorldMirror.Poll`:
+To replicate a `World` across a server and clients without hand-writing spawn and component glue, use `github.com/nsgo-dev/nsgo-game/pkg/online/netplay/worldsync` (see [netplay](netplay.md#world-replication-worldsync)). Register the same `uint16` kind-to-`*entities.Prefab` map on both ends (or load `net/replication.yaml` with `netplay.ParseReplicationYAML` and `worldsync.PrefabsFromDocument`), register the components you want synced with `worldsync.Sync[T]`, spawn through `WorldReplicator.Spawn`, and poll on clients through `WorldMirror.Poll`:
 
 - Synced components use a binary `worldsync.LayoutCodec[T]` or a matching quantized `netplay.LayoutDocument` field codec when available, falling back to codecs registered on the world via `entities.RegisterCodec[T]`.
 - Components not registered with `worldsync.Sync[T]` (such as client-only visual effects or audio handles) stay local and are never overwritten by snapshots.

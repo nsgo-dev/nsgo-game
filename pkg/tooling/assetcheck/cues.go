@@ -5,10 +5,10 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/cues"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/particles"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // checkCuesFiles parses and validates cue mapping files (cues.yaml / *.cues.yaml and

@@ -3,8 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
 )
 
 // maxGameSteps bounds a played game: ten minutes of steps, well past the level's length.

@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 
-	"github.com/nsgo-dev/game/pkg/platformer"
-	"github.com/nsgo-dev/game/pkg/rooms"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/worldmap"
+	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
+	"github.com/nsgo-dev/nsgo-game/pkg/rooms"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/worldmap"
 )
 
 // The game's data files, embedded so the game runs the same on every target without reading files at run time. Edit them and rebuild; the tests check that each one is valid and canonical and that they agree with each other.

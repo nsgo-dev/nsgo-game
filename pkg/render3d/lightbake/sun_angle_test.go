@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/render3d/lightbake"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
 )
 
 // Floor extents of the pole scene: x in [sunFloorX0, sunFloorX1], z in [-sunFloorHalfZ, sunFloorHalfZ].

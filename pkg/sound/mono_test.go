@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
 )
 

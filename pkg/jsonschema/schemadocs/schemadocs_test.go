@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"
-	"github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema/schemadocs"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema/sourcedocs"
 )
 
 // TestDocsMatchSources checks that the embedded doc comments are the ones sourcedocs reads from each package's sources, so a stale docs.json fails here as well as in gameschema -check.

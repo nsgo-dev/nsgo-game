@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
 )
 
 func TestExportDiagnosticsCommandInHelp(t *testing.T) {

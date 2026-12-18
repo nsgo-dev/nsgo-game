@@ -5,10 +5,10 @@ import (
 	"image"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // physicalDOFDoc is a black scene seen through a 50 mm lens at the origin looking down -Z: a wide bar 20 m away and a thin card, lit by white ambient light only.

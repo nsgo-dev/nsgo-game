@@ -210,7 +210,7 @@ func generateSprites(outDir string) error {
 	atlasJSON := fmt.Sprintf("{\n"+
 		"  \"frames\": %s,\n"+
 		"  \"meta\": {\n"+
-		"    \"app\": \"https://github.com/nsgo-dev/game/tree/main/examples/caverun/tools/genassets\",\n"+
+		"    \"app\": \"https://github.com/nsgo-dev/nsgo-game/tree/main/examples/caverun/tools/genassets\",\n"+
 		"    \"version\": \"1.0\",\n"+
 		"    \"image\": \"sprites.png\",\n"+
 		"    \"format\": \"RGBA8888\",\n"+

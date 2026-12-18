@@ -7,7 +7,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // ColliderKind identifies the physics collision shape declared on a glTF node

@@ -7,7 +7,7 @@ package ui
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Confetti fires two party poppers one after the other so paper bits and curly streamers burst out, stall, tumble and flutter down, flipping, and settle on the floor. It is registered as "ui/confetti".

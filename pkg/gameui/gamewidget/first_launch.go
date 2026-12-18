@@ -3,7 +3,7 @@ package gamewidget
 import (
 	"encoding/json"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )

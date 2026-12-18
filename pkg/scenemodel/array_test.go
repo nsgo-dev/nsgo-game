@@ -6,12 +6,12 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // arrayReproYAML is #3204's repro: a row of 9 boxes one unit apart and a ring of 12 half-size spheres turned about a pivot 4 units behind the first.

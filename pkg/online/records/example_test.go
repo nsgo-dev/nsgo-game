@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/records"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/records"
 )
 
 // A Store versions each write, refuses a write against a stale version and hides records from readers their permission excludes.

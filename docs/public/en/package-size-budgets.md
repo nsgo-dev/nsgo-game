@@ -84,7 +84,7 @@ go tool game size -kind wasm -budget tools/benchmarks/web-budget.json -markdown
 Run the command from a game's module as well as from this repository. The direct form uses the game-layer command package:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game size -kind aab release/MyGame.aab
+go run github.com/nsgo-dev/nsgo-game/cmd/game size -kind aab release/MyGame.aab
 ```
 
 `-budget` is resolved relative to the current working directory. In wasm mode, `-budget-mb` replaces only the budget's raw-byte limit. For AAB, APK and IPA, it replaces only the total archive limit; `-abi-budget-mb` replaces Android's per-ABI native-library limit.
@@ -162,7 +162,7 @@ Any omitted or `<= 0` field is left unbounded.
 }
 ```
 
-Unknown fields, unsupported versions, non-positive limits, or a `max_first_playable_ms` smaller than `max_first_frame_ms` are refused by `tools/startupcheck`. Android emulator startup enforcement follows once the mobile emulator CI lane ([#1306](https://github.com/nsgo-dev/game/issues/1306)) lands.
+Unknown fields, unsupported versions, non-positive limits, or a `max_first_playable_ms` smaller than `max_first_frame_ms` are refused by `tools/startupcheck`. Android emulator startup enforcement follows once the mobile emulator CI lane ([#1306](https://github.com/nsgo-dev/nsgo-game/issues/1306)) lands.
 
 Each job also measures the commit `main` was at a day before (or the commit given to a manual run) in a temporary worktree and passes `-baseline` to `game size` so `$GITHUB_STEP_SUMMARY` shows the byte and percentage delta of the day's changes.
 

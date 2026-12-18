@@ -3,7 +3,7 @@ package economy_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
 )
 
 // A Wallet applies each change once per idempotency key, so a retried request returns the first result instead of paying twice, and refuses changes that would break a balance's bounds.

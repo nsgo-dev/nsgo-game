@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 )
 
 // stores returns a function per store kind that opens the same store again, as a restarted service does.

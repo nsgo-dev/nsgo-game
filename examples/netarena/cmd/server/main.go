@@ -23,9 +23,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nsgo-dev/game/examples/netarena/arena"
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/examples/netarena/arena"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func main() {

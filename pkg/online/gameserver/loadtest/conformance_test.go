@@ -3,8 +3,8 @@ package loadtest_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/online/gameserver/loadtest"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/loadtest"
 )
 
 func TestFormatConformance(t *testing.T) {

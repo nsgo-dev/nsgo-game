@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // Object context-menu tool names exposed alongside scene_edit and selection_get.

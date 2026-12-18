@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/liveops/crashreport"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/crashreport"
 )
 
 type panicRecorder struct {

@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="Sürüm" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Go Referansı" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="Sürüm" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Go Referansı" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="Lisans" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   <a href="https://nsgo.dev">NSGo</a> için saf Go 2D/3D oyun motoru ve gerçek zamanlı 3D araç seti — macOS, iOS, Windows, Linux, Android ve Web için tek kod tabanı.
 </p>
 
-**NSGo Game** (`github.com/nsgo-dev/game`), HUD, menü ve iletişim kutularını yerel NSGo görünümleri olarak korurken oyununuzu tek bir NSGo görünümünde çizer. Her paket elle yazılmış C olmadan yalnızca genel NSGo API'sini kullanarak bağımsız içe aktarılır.
+**NSGo Game** (`github.com/nsgo-dev/nsgo-game`), HUD, menü ve iletişim kutularını yerel NSGo görünümleri olarak korurken oyununuzu tek bir NSGo görünümünde çizer. Her paket elle yazılmış C olmadan yalnızca genel NSGo API'sini kullanarak bağımsız içe aktarılır.
 
 [Web Sitesi](https://nsgo.games) · [Belgeler](https://nsgo.games/docs/) · [Playground](https://nsgo.games/playground/) · [Vitrin](https://nsgo.games/showcase/) · [API Referansı](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@
 
 ```sh
 # 1. Yeni proje oluştur (27 şablondan seçmek için -template <name> ekle)
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. Hot reload ile yerel çalıştır
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-Bağımsız **NSGo Game Editor** uygulamasını [GitHub Releases](https://github.com/nsgo-dev/game/releases/latest) üzerinden indirin, Go ile çalıştırın veya ajan becerisini kurun:
+Bağımsız **NSGo Game Editor** uygulamasını [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest) üzerinden indirin, Go ile çalıştırın veya ajan becerisini kurun:
 
 ```sh
 # Bağımsız NSGo Game Editor kur (macOS / Linux)
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # Veya editörü doğrudan Go ile çalıştır
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Agent Skill kur
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 Tam rehber için [Getting Started](../../docs/public/en/getting-started.md) veya 9 bölümlük [Star Catcher](../../docs/public/en/tutorial.md) eğitimini izleyin.
 
 ## Paket özeti
 
-Yalnızca gereken paketleri `github.com/nsgo-dev/game/pkg/<name>` altından içe aktarın. Bkz. [nsgo.games/packages](https://nsgo.games/packages/) ve [API Stability](../../docs/public/en/stability.md).
+Yalnızca gereken paketleri `github.com/nsgo-dev/nsgo-game/pkg/<name>` altından içe aktarın. Bkz. [nsgo.games/packages](https://nsgo.games/packages/) ve [API Stability](../../docs/public/en/stability.md).
 
 | Alan | Temel paketler |
 | --- | --- |
@@ -94,7 +94,7 @@ Yalnızca gereken paketleri `github.com/nsgo-dev/game/pkg/<name>` altından içe
 
 ## Şablonlar ve örnekler
 
-27 şablondan (2D platform, RPG, roguelike, kule savunma, RTS, survivors, rollback dövüş, ağ co-op, 3D aksiyon, FPS, yarış, kart, ritim, görsel roman vb.) `go run github.com/nsgo-dev/game/cmd/game@latest new -list` ile proje oluşturun ([Templates](../../docs/public/en/templates.md)).
+27 şablondan (2D platform, RPG, roguelike, kule savunma, RTS, survivors, rollback dövüş, ağ co-op, 3D aksiyon, FPS, yarış, kart, ritim, görsel roman vb.) `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` ile proje oluşturun ([Templates](../../docs/public/en/templates.md)).
 
 Örnekleri `go tool nsgo dev ./examples/<name>` ile çalıştırın veya [Playground](https://nsgo.games/playground/) üzerinde deneyin:
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-Hatalar, öneriler ve planlı işler [GitHub Issues](https://github.com/nsgo-dev/game/issues), sürüm geçmişi [GitHub Releases](https://github.com/nsgo-dev/game/releases) üzerinden takip edilir.
+Hatalar, öneriler ve planlı işler [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), sürüm geçmişi [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases) üzerinden takip edilir.
 
 ## Lisans
 

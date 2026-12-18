@@ -3,8 +3,8 @@ package project
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // VisibilityLayer assigns a human-readable visibility layer name (such as "p1", "p2", or "minimap")

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/modelclient"
+	"github.com/nsgo-dev/nsgo-game/internal/modelclient"
 )
 
 func TestResolveEndpointAndModelsURL(t *testing.T) {

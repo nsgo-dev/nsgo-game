@@ -1331,7 +1331,7 @@ func (t *DynamicResolutionTarget) Begin3D(rec RenderPassRecorder, nativeW, nativ
 // the pass.
 //
 // To composite a native-resolution HUD on top without losing pixel sharpness:
-//   - Mount [github.com/nsgo-dev/game/pkg/scene.Overlay3D] above the
+//   - Mount [github.com/nsgo-dev/nsgo-game/pkg/scene.Overlay3D] above the
 //     [gpu.View], which draws 2D HUD layers in a native-resolution core.Canvas, OR
 //   - Record a follow-up native GPU HUD render pass with gpu.LoadLoad on dst, OR
 //   - Call [UpscaleIntoPass] inside a single native render pass and draw GPU HUD

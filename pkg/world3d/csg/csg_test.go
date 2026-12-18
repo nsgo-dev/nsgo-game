@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/world3d/csg"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
 // meshTopology welds vertices within eps and computes (V, E, F, euler = V-E+F, boundaryEdges, nonManifoldEdges).

@@ -10,8 +10,8 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/online/internal/cors"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/cors"
 )
 
 // Version is the console.yaml schema version this package reads and writes.

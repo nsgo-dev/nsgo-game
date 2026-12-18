@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // docFromModelSpace builds a glTF document whose nodes are bones at their model-space rest positions and rotations, in the order given.

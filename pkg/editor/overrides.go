@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // ObjectOrigin identifies where an object in the active scene originates.

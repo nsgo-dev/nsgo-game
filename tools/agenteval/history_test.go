@@ -209,9 +209,9 @@ func TestCheckPassRateDropRollingMedianAndCommits(t *testing.T) {
 		Window:   7,
 		Margin:   0.20,
 		MinRuns:  3,
-		Repo:     "nsgo-dev/game",
+		Repo:     "nsgo-dev/nsgo-game",
 		RepoRoot: repoDir,
-		RunURL:   "https://github.com/nsgo-dev/game/actions/runs/999",
+		RunURL:   "https://github.com/nsgo-dev/nsgo-game/actions/runs/999",
 	})
 	if !alert.Dropped {
 		t.Fatalf("expected drop alert, got %+v", alert)
@@ -225,7 +225,7 @@ func TestCheckPassRateDropRollingMedianAndCommits(t *testing.T) {
 	if len(alert.ChangedCriteria) != 1 || alert.ChangedCriteria[0].Criterion != "builds_cleanly" {
 		t.Fatalf("unexpected changed criteria: %+v", alert.ChangedCriteria)
 	}
-	wantCompare := "https://github.com/nsgo-dev/game/compare/" + baseSHA + "..." + headSHA
+	wantCompare := "https://github.com/nsgo-dev/nsgo-game/compare/" + baseSHA + "..." + headSHA
 	if alert.CompareURL != wantCompare {
 		t.Fatalf("CompareURL = %q, want %q", alert.CompareURL, wantCompare)
 	}
@@ -353,7 +353,7 @@ func TestAppendHistoryRenderREADMEAndCLISubcommands(t *testing.T) {
 		"-report", rep3Path,
 		"-min-runs", "1",
 		"-margin", "0.20",
-		"-repo", "nsgo-dev/game",
+		"-repo", "nsgo-dev/nsgo-game",
 		"-out", alertJSON,
 		"-markdown-out", alertMD,
 	}); err != nil {
@@ -599,7 +599,7 @@ func TestHistoryEdgeCasesAppendNoTrailingNewlineAndBadSHAsAndNaNMargin(t *testin
 	curr := SuiteReport{Mode: ModeAgent, Model: "m1", CommitSHA: "deadbeef1234", Tasks: []TaskReport{{ID: "add-menu", PassRate: 0.0}}}
 	alert := CheckPassRateDrop(curr, baseline, DropCheckOptions{
 		Margin:   math.NaN(),
-		Repo:     "nsgo-dev/game",
+		Repo:     "nsgo-dev/nsgo-game",
 		RepoRoot: testRepoRoot(t),
 	})
 	if !alert.Dropped {

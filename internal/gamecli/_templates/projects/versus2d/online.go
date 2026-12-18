@@ -8,8 +8,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 )
 
 // Message IDs on the router that shares the relay transport: msgControl carries the ready checks, and match n's rollback session runs on its own view, msgMatchBase+n, so a late packet of an earlier match never reaches a later one.

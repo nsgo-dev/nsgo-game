@@ -8,7 +8,7 @@ order: 127
 从已经能联机的模板开始，再修改其中的游戏：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template coop2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template coop2d mygame
 ```
 
 | 模板 | 如何保持玩家同步 |

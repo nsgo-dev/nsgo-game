@@ -8,10 +8,10 @@ order: 174
 `match3` 是 Gem Garden，一个三消解谜游戏：关卡地图上两个关卡包共二十关，在步数内完成目标，有特殊宝石、障碍、每关三颗星、随时间恢复的生命，以及用游戏中赚到的金币购买的道具。用它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template match3 mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template match3 mygame
 ```
 
-或用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/game/template/match3 -module example.com/mygame mygame`。其他模板见[项目模板](templates.md)。
+或用 NSGo 自带的命令：`nsgo init -template github.com/nsgo-dev/nsgo-game/template/match3 -module example.com/mygame mygame`。其他模板见[项目模板](templates.md)。
 
 ## 演示了什么
 

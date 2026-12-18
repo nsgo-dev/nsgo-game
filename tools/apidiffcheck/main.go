@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	modulePath           = "github.com/nsgo-dev/game"
 	apiMovesFormatVer    = 1
 	labelBreaking        = "breaking"
 	labelAllowedLog      = "allowed by changelog"
@@ -254,6 +253,14 @@ func compare(basePackages, headPackages []packageStatus, moves map[string]string
 		return compareResult{}, err
 	}
 	defer os.RemoveAll(tmp)
+	baseModule, err := rootModulePath(base)
+	if err != nil {
+		return compareResult{}, err
+	}
+	headModule, err := rootModulePath(head)
+	if err != nil {
+		return compareResult{}, err
+	}
 
 	statuses := make(map[string]string, len(basePackages)+len(headPackages))
 	paths := make(map[string]bool, len(basePackages)+len(headPackages))
@@ -315,8 +322,8 @@ func compare(basePackages, headPackages []packageStatus, moves map[string]string
 			}
 		}
 
-		importPath := moduleImportPath(packagePath)
-		headImportPath := moduleImportPath(headPath)
+		importPath := moduleImportPath(baseModule, packagePath)
+		headImportPath := moduleImportPath(headModule, headPath)
 		baseFile := filepath.Join(tmp, "base-"+safeName(packagePath)+".api")
 		headFile := filepath.Join(tmp, "head-"+safeName(headPath)+".api")
 		if err := writeExport(tool, base, importPath, baseFile); err != nil {
@@ -329,6 +336,7 @@ func compare(basePackages, headPackages []packageStatus, moves map[string]string
 		if err != nil {
 			return compareResult{}, err
 		}
+		changes = dropModuleMoves(changes, baseModule, headModule)
 		hasSymbolChanges := strings.TrimSpace(changes) != ""
 		if !moved && !hasSymbolChanges {
 			continue
@@ -407,11 +415,68 @@ func renderReport(res compareResult) string {
 	return b.String()
 }
 
-func moduleImportPath(packagePath string) string {
+// moduleImportPath is packagePath (game, game/pkg/...) as an import path in the module at modulePath.
+func moduleImportPath(modulePath, packagePath string) string {
 	if packagePath == "game" {
 		return modulePath
 	}
 	return modulePath + strings.TrimPrefix(packagePath, "game")
+}
+
+// dropModuleMoves removes from apidiff's report the changes that only rename baseModule to headModule, such as a parameter whose type moved with the module, so the move from github.com/nsgo-dev/game is not reported as every signature changing.
+func dropModuleMoves(changes, baseModule, headModule string) string {
+	if baseModule == headModule {
+		return changes
+	}
+	var kept []string
+	for _, line := range strings.SplitAfter(changes, "\n") {
+		if !onlyModuleMove(strings.TrimRight(line, "\n"), baseModule, headModule) {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}
+
+// onlyModuleMove reports whether line is "...changed from A to B" where B is A with baseModule renamed to headModule. A and B may hold " to " themselves (a parameter named to), so every split is tried; apidiff cuts long values with "...", so a cut side is compared up to the shorter cut.
+func onlyModuleMove(line, baseModule, headModule string) bool {
+	_, rest, ok := strings.Cut(line, "changed from ")
+	if !ok {
+		return false
+	}
+	for i := 0; ; {
+		j := strings.Index(rest[i:], " to ")
+		if j < 0 {
+			return false
+		}
+		from := strings.ReplaceAll(rest[:i+j], baseModule, headModule)
+		to := rest[i+j+len(" to "):]
+		if from == to {
+			return true
+		}
+		fromCut, toCut := strings.HasSuffix(from, "..."), strings.HasSuffix(to, "...")
+		if fromCut || toCut {
+			f, t := strings.TrimSuffix(from, "..."), strings.TrimSuffix(to, "...")
+			n := min(len(f), len(t))
+			if n > 0 && f[:n] == t[:n] {
+				return true
+			}
+		}
+		i += j + len(" to ")
+	}
+}
+
+// rootModulePath reads the module path from root's go.mod, so a comparison across the move from github.com/nsgo-dev/game exports each side under its own path.
+func rootModulePath(root string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+			return strings.Trim(strings.TrimSpace(rest), `"`), nil
+		}
+	}
+	return "", fmt.Errorf("%s/go.mod names no module", root)
 }
 
 func packageDir(root, packagePath string) string {

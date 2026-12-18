@@ -6,12 +6,12 @@ import (
 	"io/fs"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/assets"
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/screen"
 )
 
 // gameYAML is Cave Run's project file, which holds its settings: window, virtual resolution, input map, audio buses, autoloaded level and export presets.

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // TestApplyWaitsForAFileAnotherReaderHoldsOpen covers the Windows case where a background reader, such as the editor's problem check, has a file open while a move renames it: Windows refuses the rename until the reader closes the file, so Apply must wait instead of failing.

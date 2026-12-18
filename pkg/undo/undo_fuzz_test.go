@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/undo"
+	"github.com/nsgo-dev/nsgo-game/pkg/undo"
 )
 
 // setAt overwrites one element and remembers the old value; it is not its own inverse, so a wrong Revert order shows.

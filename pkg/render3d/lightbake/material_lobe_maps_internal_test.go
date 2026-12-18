@@ -6,9 +6,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // TestRenderCameraLobeMapsMatchShadePoint checks a plane under one directional light against render3d.ShadePoint with its sheen and subsurface scaled as their maps scale them: sheen color by RGB and roughness by alpha, subsurface amount by alpha and color by RGB, and a solid subsurface's radius by green, which at 0 makes it thin and lets the light below the plane through. The flat plane gives a solid subsurface no wrap (flatShadePoint).

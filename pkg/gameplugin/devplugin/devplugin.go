@@ -7,12 +7,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 // PrefabSpec describes one prefab that a devplugin [Plugin] registers on [Host.Bridge].

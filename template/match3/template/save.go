@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
-	"github.com/nsgo-dev/game/pkg/progression"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

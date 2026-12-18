@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // SessionClient is one player's side of a room over any netplay.Transport: it asks the server for a seat, sends its player's input, and keeps the latest View the server sends. Step it from the game's fixed update.

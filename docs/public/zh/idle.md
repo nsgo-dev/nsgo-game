@@ -8,7 +8,7 @@ order: 88
 `game/idle` 提供放置类与增量类游戏所需的功能：远超 float64 上限 1.8e308 的 `Number`、游戏关闭期间的 `Offline` 离线收益、墙上时钟恢复槽 `Meter`（生命、能量、体力）、离线完成的实时任务 `Jobs`（建造、种植、制作）、对接服务器可信时间的 `SyncedClock`，以及把超大数字格式化为 1.23K、1.23e45 或 1.23万。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/idle"
+import "github.com/nsgo-dev/nsgo-game/pkg/idle"
 ```
 
 ## 超出 float64 的数字

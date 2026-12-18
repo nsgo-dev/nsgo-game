@@ -6,7 +6,7 @@ order: 165
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/eos"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 ```
 
 `eos` 在桌面端 Epic Games Store 构建（macOS、Linux 和 Windows）上通过 `purego` 绑定 Epic Online Services（EOS），不含 cgo 或手写 C；同时提供可注入的回调式 `Driver` 契约，供测试与非桌面目标使用（在非桌面目标或缺少原生库时打开平台返回 `ErrUnavailable`）。所有操作均为异步，结果都在引擎 goroutine 上送达。

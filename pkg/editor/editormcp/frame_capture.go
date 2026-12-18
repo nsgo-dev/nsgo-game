@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // ToolGameFrameCapture captures one 3D frame pass by pass and draw by draw, returning JSON metadata plus pass target thumbnail PNGs.

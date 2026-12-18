@@ -3,7 +3,7 @@ package dialogue_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 )
 
 const shop = `title: Shop

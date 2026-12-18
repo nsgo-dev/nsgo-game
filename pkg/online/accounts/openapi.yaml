@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   summary: Player identity and operator account management over HTTP.
   description: >-
-    HTTP API served by github.com/nsgo-dev/game/pkg/online/accounts.
+    HTTP API served by github.com/nsgo-dev/nsgo-game/pkg/online/accounts.
     Player routes under /v1/ either authenticate the player or require a bearer
     token issued for the "accounts" audience (ServiceAudience); tokens issued
     for game servers or other services are refused with invalid_token.

@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/jsonedit"
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/internal/jsonedit"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/automation"
 )
 

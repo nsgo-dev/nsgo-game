@@ -9,8 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/scenemodel"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 )
 
 // decalsSceneYAML writes a scene with the given numbers of lit decals and of decals marked unlit, and a hidden lit decal, which the lit decal limit does not count.

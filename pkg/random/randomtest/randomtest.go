@@ -6,7 +6,7 @@ package randomtest
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // AssertDeterministic runs run runs times from scratch and fails t with both

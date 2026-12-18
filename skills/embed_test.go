@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/skills"
+	"github.com/nsgo-dev/nsgo-game/skills"
 )
 
 // Files and ReadFile define the versioned skill resource inventory consumed by both MCP servers.

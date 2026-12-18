@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // FuzzParse checks that Parse never panics and that every file it accepts encodes to a canonical form Parse reads back, which encodes to the same bytes.

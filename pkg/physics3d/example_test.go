@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // ground returns a static 20x1x20 slab whose top face is at y=0.

@@ -7,7 +7,7 @@ package arcane
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // the circle on the floor (plane px; the floor squashes depth by mcSY), the column, the beats; variables so expressions with them round step by step as JavaScript's do

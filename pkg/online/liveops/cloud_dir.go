@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // DirCloud implements ConditionalCloudSync over a directory on disk, storing each slot as "<slot>.json" with atomic temp-file writes and directory sync.

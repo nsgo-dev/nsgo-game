@@ -7,7 +7,7 @@ import (
 	"image/color"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -34,10 +34,10 @@ loop := &gameloop.Loop{
 
 不要在模拟代码中调用 Go 全局的 `math/rand` 或 `math/rand/v2`。全局生成器会在不同子系统之间共享隐藏的可变状态，而且标准库的辅助方法在不同 Go 版本之间也可能改变实现。
 
-改用 `github.com/nsgo-dev/game/pkg/random`：
+改用 `github.com/nsgo-dev/nsgo-game/pkg/random`：
 
 ```go
-import "github.com/nsgo-dev/game/pkg/random"
+import "github.com/nsgo-dev/nsgo-game/pkg/random"
 
 streams := random.NewStreams(masterSeed)
 ai := streams.Stream("ai")

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"go.yaml.in/yaml/v3"
 )
 

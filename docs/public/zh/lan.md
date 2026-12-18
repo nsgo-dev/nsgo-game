@@ -8,7 +8,7 @@ order: 130
 `game/online/lan` 通过 DNS-SD 在局域网上发布与发现多人游戏。它封装了 NSGo 的 `core.Scope.AdvertiseService` 和 `core.Scope.BrowseServices`，提供经过校验的 `Game` 记录、确定性的 RFC 6763 TXT 元数据、大厅状态变更时的实时 TXT 刷新，以及在 Web 目标上清晰的 `ErrDiscoveryUnavailable` 错误。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/lan"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/lan"
 ```
 
 将 `lan` 与 [`netplay.NewListenHost`](netplay.md#监听主机边开服边游玩) 配合使用，房主玩家可以在同一进程内开服并参与对局，同一 Wi-Fi 下的其他玩家则能自动发现并通过 UDP 或 WebSocket 加入，无需手动输入 IP 地址。

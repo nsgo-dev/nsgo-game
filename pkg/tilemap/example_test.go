@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/physics"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

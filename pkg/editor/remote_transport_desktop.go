@@ -4,7 +4,7 @@ package editor
 
 import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 )
 
 const canConnectRemoteCommand = true

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
 // sizeTestEntry is one file of an archive sizeTestZip writes, stored uncompressed so its size in the archive is len(data).

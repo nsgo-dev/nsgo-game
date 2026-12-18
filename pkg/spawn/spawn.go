@@ -16,8 +16,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 	"go.yaml.in/yaml/v3"
 )
 

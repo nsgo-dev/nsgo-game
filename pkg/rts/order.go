@@ -3,8 +3,8 @@ package rts
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 )
 
 // MoveOrder sends a group of units to a target in formation.

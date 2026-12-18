@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Confiner3DKind selects the bounding volume shape of a Confiner3D.

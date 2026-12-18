@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )

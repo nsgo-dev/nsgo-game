@@ -3,7 +3,7 @@ package editor
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game/internal/scenemerge"
+	"github.com/nsgo-dev/nsgo-game/internal/scenemerge"
 )
 
 type mergeDriverState struct {

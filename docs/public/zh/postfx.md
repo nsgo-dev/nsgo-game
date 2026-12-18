@@ -10,7 +10,7 @@ order: 46
 用 `postfx.Over` 将效果链套在 `core.Canvas` 子树（精灵、瓦片地图、场景、灯光、粒子和文字）上，同时把 HUD 留在外面并保持子节点的布局与触控/指针输入不变。作用于整个表面用 `postfx.OverScreen`；游戏自己向 CPU 像素缓冲（`core.ImageSource.Pixels`）绘制时使用 `postfx.View`。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/postfx"
+import "github.com/nsgo-dev/nsgo-game/pkg/postfx"
 ```
 
 ## 在游戏画布上运行效果链（`Over` 与 `OverScreen`）

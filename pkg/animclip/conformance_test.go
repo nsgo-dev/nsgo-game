@@ -3,8 +3,8 @@ package animclip_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 )
 
 func TestFormatConformance(t *testing.T) {

@@ -12,7 +12,7 @@ A class or a jam needs a path that works on a prepared machine and ends with a p
 Install the Go version listed by the repository's compatibility table and one current NSGo release. Create one project while the network is available so Go downloads the game module and the `game` tool into the module cache; replace `latest` with the game release the class pins:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template starter starter-demo
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template starter starter-demo
 cd starter-demo
 go tool nsgo test ./...
 ```

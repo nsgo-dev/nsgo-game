@@ -3,7 +3,7 @@ package animclip_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 )
 
 func Example() {

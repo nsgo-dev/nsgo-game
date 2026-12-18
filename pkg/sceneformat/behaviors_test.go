@@ -1,7 +1,7 @@
 package sceneformat_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"testing"
 )
 

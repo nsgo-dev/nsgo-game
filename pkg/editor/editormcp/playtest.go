@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 const (

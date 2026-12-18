@@ -7,7 +7,7 @@ package projectiles
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the projectile effects: a steady emitter for loops, motion in a projectile's own frame, merged smoke clouds, speed-stretched sparks, muzzle-flash lobes, brass casings that bounce, and outlined pixel shapes.

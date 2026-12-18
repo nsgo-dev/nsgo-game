@@ -10,11 +10,11 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // armModelGLTF encodes a skeleton of joints Hips and Arm, one metre above Hips, with an "Arm-capsulecolonly" capsule lying along the arm's +X under Arm, a "Pedestal-boxcolonly" box under no joint, and a one-second clip "raise" that turns Arm 90 degrees about +Z, so the capsule points up at its end.

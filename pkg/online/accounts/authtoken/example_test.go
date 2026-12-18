@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 // The account service issues tokens with a Signer; a game server checks them with a Verifier built from the public key set alone, with no network call.

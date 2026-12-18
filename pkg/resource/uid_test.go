@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 func TestNewUID(t *testing.T) {

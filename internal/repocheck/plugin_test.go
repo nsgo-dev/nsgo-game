@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // pluginMCPServer is one stdio MCP server as the plugin manifests and `.mcp.json` declare it.

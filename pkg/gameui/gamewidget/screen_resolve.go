@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // MaxScreenNesting is how many screen files deep ResolveScreen follows fragment instances.

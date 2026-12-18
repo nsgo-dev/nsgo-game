@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/ktx2"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/sprite"
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -5,8 +5,8 @@ import (
 	"math"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/ai"
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 // CoverPointComponentName is the canonical scene YAML component key for authored cover points.

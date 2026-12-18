@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/steamworks"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/steamworks"
 )
 
 // Steam rich presence limits from Steamworks' isteamfriends.h.

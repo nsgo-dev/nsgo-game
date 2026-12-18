@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 // A library is an index of packs, each a directory with a pack.yaml; PlanInstall shows what installing one would write and how game.yaml would record it.

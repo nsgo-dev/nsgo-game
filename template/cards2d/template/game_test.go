@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/cards"
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
 	"github.com/nsgo-dev/nsgo/nsgotest"

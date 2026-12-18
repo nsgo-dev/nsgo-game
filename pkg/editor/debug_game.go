@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/tooling/godebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/godebug"
 )
 
 // ErrNoDebugSession is returned by CopyDebugAttachConfig and WriteVSCodeDebugConfig when no game running under Delve has announced its listen address.

@@ -10,7 +10,7 @@ order: 149
 `game/modding` 基于 NSGo 的 `tsx` 运行时加载并运行按能力沙箱隔离的 TSX/JS 游戏模组，提供 `mod.yaml` 清单校验、依赖拓扑排序、故障隔离、持久化启停状态、`"game"` 模块 API、确定性模组工具包生成（`Surface`、`WriteSDK`）、离线检查（`CheckModDir`）、确定性 zip 打包（`PackDir`）以及无头 YAML 模组测试（`pkg/modding/modtest`）。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/modding"
+import "github.com/nsgo-dev/nsgo-game/pkg/modding"
 ```
 
 ## 模组、插件与包（#1268）

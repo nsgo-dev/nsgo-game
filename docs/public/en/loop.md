@@ -8,7 +8,7 @@ order: 18
 `gameloop.Loop` drives fixed-step updates and interpolated frame draws on an NSGo scope's display frames, pausing automatically while the app is in the background.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gameloop"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 ```
 
 ## How the fixed step works
@@ -154,7 +154,7 @@ Gameplay freezes and slow-motion often need part of the scene to keep stepping o
 - **`PausedUpdate`**: runs at `Rate` on unscaled display time while `Paused` is `true`, ignoring `TimeScale` (and capped by `MaxSteps`). Pair it with `entities.Scheduler.StepPaused` so `ProcessWhenPaused` and `ProcessAlways` systems animate while gameplay is frozen.
 - **`RealUpdate`**: runs at `Rate` on unscaled display time whether or not the loop is paused or scaled (also capped by `MaxSteps`). Pair it with `flow.Timers.UpdateReal` so `flow.ClockReal` timers (such as hit-stop freeze durations or UI cooldowns) count real display seconds.
 - **Ordering and determinism**: display-time updates run ahead of `Update` on each frame, so pausing inside `RealUpdate` stops `Update` immediately and a `ClockReal` hit-stop timer scheduled from `Update` gets its full duration starting on the next frame. `Loop.Steps()` and `Loop.Elapsed()` count only `Update` steps (unpaused, scaled, or explicit `Step`/`StepNow`), so replays and deterministic simulations are unaffected.
-- **Examples**: see [`examples/hitstop`](https://github.com/nsgo-dev/game/tree/main/examples/hitstop) for a live arena combining hit-stop, camera shake, slow-motion and a pause overlay.
+- **Examples**: see [`examples/hitstop`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/hitstop) for a live arena combining hit-stop, camera shake, slow-motion and a pause overlay.
 
 ```go
 loop := &gameloop.Loop{
@@ -319,7 +319,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

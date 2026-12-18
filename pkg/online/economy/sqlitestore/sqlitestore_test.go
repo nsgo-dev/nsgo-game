@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/economy/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/storetest"
 )
 
 func TestSQLiteContract(t *testing.T) {

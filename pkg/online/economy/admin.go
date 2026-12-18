@@ -3,7 +3,7 @@ package economy
 import (
 	"net/http"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
 // Permissions of the operator routes AdminRoutes returns. The built-in admin roles grant them: viewer has PermRead ("*.read"), support has PermRead, PermGrant and PermDebit, operator and owner have all three.

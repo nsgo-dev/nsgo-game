@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // dogBones is a quadruped rig named after the quadruped profile's roles, its head toward +Z, its spine level, its toes on Y = 0 and a three-bone tail.

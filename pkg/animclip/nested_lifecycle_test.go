@@ -6,9 +6,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/animclip"
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

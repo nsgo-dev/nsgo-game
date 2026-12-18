@@ -8,7 +8,7 @@ order: 80
 `game/undo` records the reversible moves of puzzle and turn-based games, with undo and redo, and gives in-game editors a move limit, merging and a saved marker.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/undo"
+import "github.com/nsgo-dev/nsgo-game/pkg/undo"
 ```
 
 Nothing in `undo` reads the clock, spawns goroutines or keeps package-level state.

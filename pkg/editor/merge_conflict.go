@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/yamlmerge"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlmerge"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 	"go.yaml.in/yaml/v3"
 )
 

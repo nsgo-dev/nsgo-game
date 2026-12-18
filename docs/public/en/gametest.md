@@ -8,7 +8,7 @@ order: 118
 `game/gametest` rasterizes recorded `core.DrawOp` slices without a window or GPU, compares rendered frames against golden PNG fixtures, generates visual diff images, and extracts drawn image rectangles for structural assertions. [Testing games](testing.md) shows where these checks fit beside world, replay and playtest tests.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gametest"
+import "github.com/nsgo-dev/nsgo-game/pkg/gametest"
 ```
 
 ## Software rendering and golden checks

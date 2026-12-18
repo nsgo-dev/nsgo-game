@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/lights2d"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/tilemap/tileshape"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )

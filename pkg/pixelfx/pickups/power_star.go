@@ -7,7 +7,7 @@ package pickups
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // PowerStar is a fat bevelled star rocking side to side and swelling on each beat, rays of light turning slowly behind it, sparks spinning off its points. It is registered as "pickups/power-star".

@@ -3,8 +3,8 @@ package main
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // The sun's path over the square. The sun rises in the east-southeast, peaks at noonElevation over the south and sets in the west-northwest, behind the houses' left shoulder, so the attract mode's camera, which mostly looks north, sees the sunset beside the houses.

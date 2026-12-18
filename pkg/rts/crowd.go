@@ -4,9 +4,9 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ai"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 )
 
 // UnitID identifies a unit in a Crowd. IDs start at 1 and are never reused, so 0 is never a valid ID.

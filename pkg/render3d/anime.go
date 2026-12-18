@@ -3,7 +3,7 @@ package render3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // AnimeTagStride is the multiplier separating the integer [AnimeMaterialKind] from a caller's per-slot

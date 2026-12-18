@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/placeholder/internal/samplegltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/placeholder/internal/samplegltf"
 )
 
 var update = flag.Bool("update", false, "regenerate the sample glTF/GLB models committed in the placeholder pack's models folder")

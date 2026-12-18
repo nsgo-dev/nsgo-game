@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
 )
 
 func FuzzParse(f *testing.F) {

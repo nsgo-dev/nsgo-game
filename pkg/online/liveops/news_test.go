@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/liveops"
-	"github.com/nsgo-dev/game/pkg/online/liveops/inbox"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox"
 )
 
 func TestNewsClientETagCacheAndReadState(t *testing.T) {

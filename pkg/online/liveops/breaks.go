@@ -3,7 +3,7 @@ package liveops
 import (
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 )
 
 // BreakBridge is the subset of hostbridge.Bridge that Portal and Ads compose with, so an ad break holds the game's pause and audio, and a portal follows loading and gameplay events, through the #1486 host contract rather than duplicating it. *hostbridge.Bridge satisfies BreakBridge directly.

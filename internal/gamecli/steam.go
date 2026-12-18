@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/steamworks"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/steamworks"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // steamVerbs are what follows game steam's flags.

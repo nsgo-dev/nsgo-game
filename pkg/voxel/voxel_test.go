@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/voxel"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/voxel"
 )
 
 func testRegistry(t *testing.T) (reg *voxel.Registry, stone, dirt, grass, glass, water voxel.BlockID) {

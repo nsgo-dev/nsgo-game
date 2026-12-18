@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 )
 
 // SchemaVersion is the version of the leaderboard schema New migrates a database to.

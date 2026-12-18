@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/eos"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 )
 
 // Epic Online Services presence field limits from EOS SDK's eos_presence_types.h.

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // #1934: scene_edit reports each field it set with the value read back before and after, and whether it changed.

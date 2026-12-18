@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // A Matchmaker groups waiting tickets of the same mode and region into rooms of players with close ratings; the accepted rating gap widens the longer a ticket waits.

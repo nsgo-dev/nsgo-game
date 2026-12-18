@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 func TestEnvironmentLensRoundTripAndDefaults(t *testing.T) {

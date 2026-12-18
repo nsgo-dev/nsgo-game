@@ -8,7 +8,7 @@ order: 106
 `game/pathfind3d/navbake3d` bakes 3D navigation meshes from a level's geometry, so a 3D game no longer authors the convex polygons of a [pathfind3d](pathfind3d.md) `NavMesh` by hand. It reads the level from glTF models, scene files, terrain heightmaps, `GridMap`s and physics colliders, bakes one mesh per agent type, and saves them in a versioned YAML file that a scene names. For a 2D level, [navbake](navbake.md) bakes `pathfind.NavMesh` polygons instead.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/pathfind3d/navbake3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d"
 ```
 
 ## Baking a level

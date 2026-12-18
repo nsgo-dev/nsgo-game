@@ -9,14 +9,14 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/cutscene"
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/modding"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/replay"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"go.yaml.in/yaml/v3"
 )
 

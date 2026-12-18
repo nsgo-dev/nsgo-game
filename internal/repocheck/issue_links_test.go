@@ -21,7 +21,7 @@ import (
 
 var (
 	pendingIssuePhrasePattern = regexp.MustCompile(`(?i)\btracked in\b|\bwill live in\b|\buntil\b[^\n.]*\blands?\b|跟踪于|中跟踪|在那之前|落地前`)
-	gitHubIssueLinkPattern    = regexp.MustCompile(`https://github\.com/(nsgo-dev)/(game|nsgo)/issues/([0-9]+)`)
+	gitHubIssueLinkPattern    = regexp.MustCompile(`https://github\.com/(nsgo-dev)/(nsgo-game|nsgo)/issues/([0-9]+)`)
 )
 
 type gitHubIssue struct {
@@ -172,11 +172,11 @@ func TestPendingIssueLinkScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	markdown := strings.Join([]string{
-		"Implemented in [#12](https://github.com/nsgo-dev/game/issues/12).",
-		"Future work is tracked in [#13](https://github.com/nsgo-dev/game/issues/13).",
+		"Implemented in [#12](https://github.com/nsgo-dev/nsgo-game/issues/12).",
+		"Future work is tracked in [#13](https://github.com/nsgo-dev/nsgo-game/issues/13).",
 		"等待 [#14](https://github.com/nsgo-dev/nsgo/issues/14) 落地前使用兼容层。",
 		"```md",
-		"tracked in [#15](https://github.com/nsgo-dev/game/issues/15)",
+		"tracked in [#15](https://github.com/nsgo-dev/nsgo-game/issues/15)",
 		"```",
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(path, "guide.md"), []byte(markdown), 0o644); err != nil {
@@ -193,13 +193,13 @@ func TestPendingIssueLinkScan(t *testing.T) {
 		links[0].issue: "CLOSED",
 		links[1].issue: "OPEN",
 	})
-	if len(problems) != 1 || !strings.Contains(problems[0], "docs/public/en/guide.md:2: nsgo-dev/game#13 is closed") {
+	if len(problems) != 1 || !strings.Contains(problems[0], "docs/public/en/guide.md:2: nsgo-dev/nsgo-game#13 is closed") {
 		t.Fatalf("problems = %v", problems)
 	}
 }
 
 func TestFetchGitHubIssueStates(t *testing.T) {
-	issues := []gitHubIssue{{owner: "nsgo-dev", repository: "game", number: 3}, {owner: "nsgo-dev", repository: "game", number: 1671}}
+	issues := []gitHubIssue{{owner: "nsgo-dev", repository: "nsgo-game", number: 3}, {owner: "nsgo-dev", repository: "nsgo-game", number: 1671}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
@@ -208,7 +208,7 @@ func TestFetchGitHubIssueStates(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
-		for _, fragment := range []string{`repository(owner: "nsgo-dev", name: "game")`, "i3: issue(number: 3)", "i1671: issue(number: 1671)"} {
+		for _, fragment := range []string{`repository(owner: "nsgo-dev", name: "nsgo-game")`, "i3: issue(number: 3)", "i1671: issue(number: 1671)"} {
 			if !strings.Contains(request["query"], fragment) {
 				t.Errorf("query misses %q: %s", fragment, request["query"])
 			}

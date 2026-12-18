@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/modding/modtest"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modtest"
 )
 
 func TestParseSuiteErrorsReportFileLineFieldAndFix(t *testing.T) {

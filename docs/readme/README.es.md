@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="Versión" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Referencia Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="Versión" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Referencia Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="Licencia" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   Motor de juegos 2D/3D y toolkit 3D en tiempo real en Go puro para <a href="https://nsgo.dev">NSGo</a> — una sola base de código para macOS, iOS, Windows, Linux, Android y Web.
 </p>
 
-**NSGo Game** (`github.com/nsgo-dev/game`) dibuja tu juego en una vista de NSGo mientras mantiene HUD, menús y diálogos como vistas nativas de NSGo. Cada paquete se importa de forma independiente usando solo la API pública de NSGo y sin código C manual.
+**NSGo Game** (`github.com/nsgo-dev/nsgo-game`) dibuja tu juego en una vista de NSGo mientras mantiene HUD, menús y diálogos como vistas nativas de NSGo. Cada paquete se importa de forma independiente usando solo la API pública de NSGo y sin código C manual.
 
 [Sitio web](https://nsgo.games) · [Documentación](https://nsgo.games/docs/) · [Playground](https://nsgo.games/playground/) · [Galería](https://nsgo.games/showcase/) · [Referencia API](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@ Requiere **Go 1.27.5+** y **NSGo `v0.7.0+`** (compilar para iOS requiere macOS y
 
 ```sh
 # 1. Crea un proyecto nuevo (usa -template <name> para elegir entre 27 plantillas)
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. Ejecuta de forma nativa con recarga en caliente
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-Descarga el **NSGo Game Editor** independiente desde [GitHub Releases](https://github.com/nsgo-dev/game/releases/latest), ejecútalo con Go o instala la skill para agentes:
+Descarga el **NSGo Game Editor** independiente desde [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest), ejecútalo con Go o instala la skill para agentes:
 
 ```sh
 # Instalar NSGo Game Editor independiente (macOS / Linux)
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # O ejecutar el editor directamente con Go
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Instalar Agent Skill
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 Sigue [Getting Started](../../docs/public/en/getting-started.md) o el tutorial de 9 capítulos [Star Catcher](../../docs/public/en/tutorial.md) para crear un juego completo.
 
 ## Paquetes
 
-Importa solo lo necesario desde `github.com/nsgo-dev/game/pkg/<name>`. Explora el catálogo en [nsgo.games/packages](https://nsgo.games/packages/) o revisa [API Stability](../../docs/public/en/stability.md).
+Importa solo lo necesario desde `github.com/nsgo-dev/nsgo-game/pkg/<name>`. Explora el catálogo en [nsgo.games/packages](https://nsgo.games/packages/) o revisa [API Stability](../../docs/public/en/stability.md).
 
 | Área | Paquetes principales |
 | --- | --- |
@@ -94,7 +94,7 @@ Importa solo lo necesario desde `github.com/nsgo-dev/game/pkg/<name>`. Explora e
 
 ## Plantillas y ejemplos
 
-Genera un proyecto desde 27 plantillas (plataformas 2D, RPG, roguelike, tower defense, RTS, survivors, combate con rollback, cooperativo en red, acción 3D, FPS, carreras, cartas, ritmo, novela visual y más) con `go run github.com/nsgo-dev/game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
+Genera un proyecto desde 27 plantillas (plataformas 2D, RPG, roguelike, tower defense, RTS, survivors, combate con rollback, cooperativo en red, acción 3D, FPS, carreras, cartas, ritmo, novela visual y más) con `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
 
 Ejecuta ejemplos locales con `go tool nsgo dev ./examples/<name>` o pruébalos en el [Playground](https://nsgo.games/playground/):
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-Los errores, propuestas y trabajo planificado se gestionan en [GitHub Issues](https://github.com/nsgo-dev/game/issues) y el historial de versiones en [GitHub Releases](https://github.com/nsgo-dev/game/releases).
+Los errores, propuestas y trabajo planificado se gestionan en [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues) y el historial de versiones en [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases).
 
 ## Licencia
 

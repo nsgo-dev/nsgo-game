@@ -8,7 +8,7 @@ order: 75
 `game/placement` 放置占据多个格子的物体，例如建筑、塔、围栏、洒水器和家具：足迹由格子遮罩、枢轴和允许的旋转组成，从带版本的 YAML 加载；在方格或六边形格上记录占用；按物体下方和周围格子的标签判断能否放置，标签可从瓦片地图和 3D 网格地图读取；确认前在指针或手指下预览物体的虚影；变更可撤销；已放置的物体保存为确定性的 YAML 列表。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/placement"
+import "github.com/nsgo-dev/nsgo-game/pkg/placement"
 ```
 
 ## 足迹

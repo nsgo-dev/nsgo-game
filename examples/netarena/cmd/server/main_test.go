@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/examples/netarena/arena"
+	"github.com/nsgo-dev/nsgo-game/examples/netarena/arena"
 )
 
 func TestDedicatedServerRunsWebSocketAndUDPAndStops(t *testing.T) {

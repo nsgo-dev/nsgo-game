@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
 )
 
 // SchemaVersion is the schema version New creates and accepts.

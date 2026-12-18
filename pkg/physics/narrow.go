@@ -3,7 +3,7 @@ package physics
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 // The narrowphase for polygons, capsules, segments and chains treats every convex shape as a rounded hull: a core of 1 to MaxPolygonVertices points (a point for a circle, a segment for a capsule or segment, a polygon for a box or polygon) grown by a radius. Overlap is the separating axis test on the cores plus the radii, and the contact manifold comes from clipping the incident edge against the reference face, as in Box2D's b2CollidePolygons.

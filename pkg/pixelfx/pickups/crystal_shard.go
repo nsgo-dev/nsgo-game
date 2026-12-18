@@ -7,7 +7,7 @@ package pickups
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // CrystalShard is a broken amber shard hovering and swaying with glowing cracks, a flaring break and orbiting splinters. It is registered as "pickups/crystal-shard".

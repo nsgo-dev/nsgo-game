@@ -4,7 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // TransformLimit is an optional [Min, Max] range clamp on one transform property of an ObjectDoc (ObjectDoc.Limits, ObjectOverride.Limits). Values use the same units and coordinate space as the property: the parent's local space, and radians for rotations. Leaving Min or Max nil leaves that side unbounded.

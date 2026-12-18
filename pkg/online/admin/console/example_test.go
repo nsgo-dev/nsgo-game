@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 
-	"github.com/nsgo-dev/game/pkg/online/admin/console"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin/console"
 )
 
 // Example serves the console of an account service whose cloud save admin listener is on another origin, and reads the configuration the console loads first.

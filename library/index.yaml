@@ -8,7 +8,7 @@ packs:
     tags: [3d, characters, rigged, animation, cc0]
     license: CC0-1.0
     source: packs/cc0-adventurers
-    sha256: 679f7654d4e91b598e911446974a3cb8334b43eee1bb607460f65200b871dafb
+    sha256: c74216a12aaf447139c47c7f7a0e2f30ad218e4da8f0bf88abc9d31e2e7be78f
   - name: dungeon-tiles
     kind: asset
     packVersion: 1.0.0

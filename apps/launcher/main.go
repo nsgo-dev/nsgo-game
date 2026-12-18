@@ -10,8 +10,8 @@ import (
 	"os"
 	"strings"
 
-	_ "github.com/nsgo-dev/game/apps/launcher/internal/locales"
-	"github.com/nsgo-dev/game/internal/gamecli"
+	_ "github.com/nsgo-dev/nsgo-game/apps/launcher/internal/locales"
+	"github.com/nsgo-dev/nsgo-game/internal/gamecli"
 )
 
 func main() {

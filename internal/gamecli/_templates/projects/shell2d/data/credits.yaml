@@ -8,7 +8,7 @@ groups:
         role:
           en: Native UI engine
           zh: 原生界面引擎
-      - name: nsgo-dev/game
+      - name: nsgo-dev/nsgo-game
         role:
           en: Game layer
           zh: 游戏层

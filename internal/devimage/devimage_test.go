@@ -4,7 +4,7 @@ import (
 	"image"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/devimage"
+	"github.com/nsgo-dev/nsgo-game/internal/devimage"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

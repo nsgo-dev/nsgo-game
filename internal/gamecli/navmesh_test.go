@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind3d/navbake3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d"
 )
 
 // navGameYAML declares two agent types for game navmesh.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/animclip"
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // The names of the sprite state machine tools added to the editor's MCP server.

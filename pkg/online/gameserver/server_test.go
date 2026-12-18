@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
 )
 
 // TestRunnerStepsMatchesAtTheirOwnRates runs in a synctest bubble: on a loaded CI runner the wall clock let a 40Hz match step 9 times in 150ms, so the counts are measured against the bubble's fake clock instead.

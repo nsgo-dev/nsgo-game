@@ -5,7 +5,7 @@ package ui
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // HealthBarHit shows a segmented health bar taking a hit: it jolts and dips, the lost chunk flashes white and sheds chips, holds, then drains away behind a sparking edge. It is registered as "ui/health-bar-hit".

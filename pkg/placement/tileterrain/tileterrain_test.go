@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/placement/tileterrain"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement/tileterrain"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

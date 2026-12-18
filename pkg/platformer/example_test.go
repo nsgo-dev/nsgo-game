@@ -3,7 +3,7 @@ package platformer_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/platformer"
+	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
 )
 
 func Example() {

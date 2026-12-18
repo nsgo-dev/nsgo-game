@@ -8,7 +8,7 @@ order: 119
 Define automated playtests in `playtest.yaml`, run bots headless across seeded runs with deterministic input recordings, and check measured metrics against the game's goals.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tooling/playtest"
+import "github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 ```
 
 ## `playtest.yaml`
@@ -145,7 +145,7 @@ Every built-in profile is deterministic for a given seed and registers itself vi
 Register custom bot profiles with `playtest.RegisterBot(name, factory)`. The `platformer2d`, `rpg2d`, `shmup2d`, `puzzle2d`, and `cards2d` project templates each ship a canonical `playtest.yaml` configured for their matching profile alongside a `playtest_test.go` wired through `playtest.RunTest`, so running `go tool game playtest` inside a freshly created template writes a deterministic report right away:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template platformer2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template platformer2d mygame
 cd mygame
 go tool game playtest
 ```

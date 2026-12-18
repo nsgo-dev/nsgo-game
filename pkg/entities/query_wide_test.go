@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 )
 
 type qA struct{ V int }

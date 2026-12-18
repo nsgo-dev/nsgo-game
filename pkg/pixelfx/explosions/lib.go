@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // pi and tau are variables so expressions with them round at each step, as JavaScript's do, instead of being folded exactly at compile time.

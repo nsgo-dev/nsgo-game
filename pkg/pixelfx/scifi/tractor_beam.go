@@ -7,7 +7,7 @@ package scifi
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // TractorBeam is a hovering pod projecting a cone of light to the floor: rocks tear loose in puffs of dust and spiral up spinning into the lens while rings of light climb the beam. It is registered as "scifi/tractor-beam".

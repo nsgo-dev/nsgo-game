@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/explosions"
-	"github.com/nsgo-dev/game/pkg/pixelfx/fire"
-	"github.com/nsgo-dev/game/pkg/pixelfx/moves"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/explosions"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/moves"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

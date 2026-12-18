@@ -16,7 +16,7 @@ func TestJSWasmDoesNotImportNetHTTP(t *testing.T) {
 		"net":        true,
 		"crypto/tls": true,
 	}
-	const pkg = "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
+	const pkg = "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client"
 	cmd := exec.Command("go", "list", "-deps", pkg)
 	cmd.Env = append(cmd.Environ(), "GOOS=js", "GOARCH=wasm", "GOFLAGS=")
 	out, err := cmd.CombinedOutput()

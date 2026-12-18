@@ -85,7 +85,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
 )
 
 func main() {

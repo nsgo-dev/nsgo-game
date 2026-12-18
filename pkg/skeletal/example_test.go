@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 )
 
 // rig is a two-bone arm with a "raise" animation that lifts the upper arm over half a second.

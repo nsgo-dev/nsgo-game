@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/skeletal"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 // SkeletalComponentVersion is the schema version of the built-in "skeletal" component.

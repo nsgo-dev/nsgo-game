@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 )
 
 // EvaluateFormula evaluates a deterministic pkg/expr battle formula against attacker a and defender b, truncating the result toward zero. It binds a.<stat> and b.<stat> for Fighter fields (hp, maxhp, max_hp, mp, maxmp, max_mp, tp, attack, defense, agility, hit_rate, evasion, crit_rate), Fighter.Stats entries, and Fighter.Sheet stats. It returns an error for an unknown value, a syntax error, a division by zero, or a result that is not a finite number in the int32 range.

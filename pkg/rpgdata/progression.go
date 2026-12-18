@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/expr"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 // ErrInvalidSnapshot reports a ProgressionSnapshot that Progression.Restore refuses.

@@ -3,8 +3,8 @@ package lightbake
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // maxMicrosurfaceBounces bounds how many times a path scatters off the perturbed facet inside the microsurface before it leaves.

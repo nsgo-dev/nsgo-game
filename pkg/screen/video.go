@@ -1,8 +1,8 @@
 package screen
 
 import (
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -22,13 +22,13 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
-	"github.com/nsgo-dev/game/pkg/tooling/credits"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

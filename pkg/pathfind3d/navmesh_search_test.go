@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/pathfind3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 )
 
 func buildGridNavMesh3D(cols, rows int, blocked map[[2]int]bool) *pathfind3d.NavMesh {

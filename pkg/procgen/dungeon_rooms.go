@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // ErrNoLayout is returned when room placement exhausts its attempts without finding a non-overlapping, connected layout that satisfies the graph and templates.

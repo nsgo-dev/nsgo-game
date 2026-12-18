@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 )
 
 // MarketplaceItemKind identifies the category of an entry served by a library index.

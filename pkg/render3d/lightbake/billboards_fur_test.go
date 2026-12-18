@@ -8,9 +8,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d/lightbake"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // billboardSceneYAML is a white floor and a grey wall behind it under a sun from above and in front, with a black sky, no ambient light and no tone mapping. In front of the wall stand a sprite (fx/sheet.png, two 20x20 frames at 1 fps, so frame 1 from 1 s) and a white billboarded label with a black outline; a second sprite lies flat 1 m over the floor, where it would shade the floor if it cast a shadow.

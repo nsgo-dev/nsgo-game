@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // HexSigil traces a cursed sigil in the air with a burning pen, pops its glyphs in one by one, then flares white and crumbles into falling embers. It is registered as "shadow/hex-sigil".

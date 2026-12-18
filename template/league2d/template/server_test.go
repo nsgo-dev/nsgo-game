@@ -10,9 +10,9 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client"
 )
 
 // TestServerConfigsAreCanonical checks that both server configurations parse and are in the form their packages write, so an edit that changes nothing keeps the file byte for byte, and that the account service issues tokens for the leaderboard's audience.

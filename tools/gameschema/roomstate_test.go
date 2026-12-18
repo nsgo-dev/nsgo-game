@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
-	"github.com/nsgo-dev/game/pkg/online/netplay/roomstate"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/roomstate"
 )
 
 func TestRoomStateSchemaAcceptsFixturesAndExample(t *testing.T) {

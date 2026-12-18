@@ -3,8 +3,8 @@
 package moves
 
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/nature"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/nature"
 )
 
 // When the boot lands and when the spike rams the target, in effect time; variables so sums with them round as pixelfx's do.

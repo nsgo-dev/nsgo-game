@@ -6,7 +6,7 @@ import (
 	"image"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // ExtMaterialsPBRSpecularGlossiness names the archived Khronos KHR_materials_pbrSpecularGlossiness extension, which [Load] converts to metallic-roughness and records in [Material.ConvertedFrom].

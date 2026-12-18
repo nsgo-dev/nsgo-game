@@ -3,7 +3,7 @@ package render3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // The Kelvin range BlackbodyColor accepts; inputs outside it are clamped to the nearer end. sceneformat validates a light's temperature against the same bounds.

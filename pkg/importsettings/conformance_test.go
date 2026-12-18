@@ -3,8 +3,8 @@ package importsettings_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 )
 
 func TestFormatConformance(t *testing.T) {

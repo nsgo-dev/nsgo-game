@@ -10,8 +10,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 const (

@@ -3,9 +3,9 @@ package nature_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/internal/pixelfxtest"
-	"github.com/nsgo-dev/game/pkg/pixelfx/nature"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/internal/pixelfxtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/nature"
 )
 
 var allEffects = []struct {

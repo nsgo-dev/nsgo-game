@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

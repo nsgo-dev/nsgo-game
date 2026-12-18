@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 func FuzzLoadMeshLibraryFromGLTF(f *testing.F) {

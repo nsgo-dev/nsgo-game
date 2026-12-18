@@ -7,7 +7,7 @@ package arcane
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // how many stars, how wide they land, how high they fall from, how far they slant, how long their trails are; variables so expressions with them round step by step as JavaScript's do

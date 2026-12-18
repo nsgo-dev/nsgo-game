@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime/client"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/client"
 )
 
 // New configures a reconnecting client whose events are drained on the game loop.

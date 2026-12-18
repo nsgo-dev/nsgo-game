@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/tooling/bench"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/bench"
 )
 
 // benchCommand runs the benchmarks headless and checks them against a stored baseline, or records the baseline.

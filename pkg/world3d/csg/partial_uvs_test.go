@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/world3d/csg"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
 // cornerUVs returns a function that fails t on err and otherwise returns the position and UV of every triangle corner of s's mesh, in index order.

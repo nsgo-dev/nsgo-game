@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // BudgetFile is the JSON schema stored in benchmarks/web-budget.json.

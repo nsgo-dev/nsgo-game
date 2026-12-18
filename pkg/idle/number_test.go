@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"go.yaml.in/yaml/v3"
 )

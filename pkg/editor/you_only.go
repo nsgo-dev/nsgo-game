@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // YouOnlyDomain names one of the four You-only settings domains that the agent may never write directly.

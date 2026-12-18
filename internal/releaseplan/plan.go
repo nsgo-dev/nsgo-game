@@ -16,10 +16,10 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	toolingassets "github.com/nsgo-dev/game/pkg/tooling/assets"
-	"github.com/nsgo-dev/game/pkg/tooling/credits"
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	toolingassets "github.com/nsgo-dev/nsgo-game/pkg/tooling/assets"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
 // ReleaseTag is the Go build tag passed to nsgo build so development-only code (pkg/mcp, pkg/tooling/gamedebug, pkg/tooling/hotreload, pkg/tooling/devstate, and physics/AI debug drawing) compiles its release stubs.

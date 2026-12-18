@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/semver"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
 )
 
 func TestParseAndString(t *testing.T) {

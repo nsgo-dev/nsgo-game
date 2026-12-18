@@ -3,8 +3,8 @@
 package moves
 
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/melee"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/melee"
 )
 
 // When each stroke begins and when the finisher lands, in effect time; variables so sums with them round as pixelfx's do.

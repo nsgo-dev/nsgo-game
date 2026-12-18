@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/dialogue"
-	"github.com/nsgo-dev/game/pkg/l10n"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/vn"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/vn"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

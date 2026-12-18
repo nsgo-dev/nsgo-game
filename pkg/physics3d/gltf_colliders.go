@@ -3,8 +3,8 @@ package physics3d
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 func vec3FromMath3d(v math3d.Vec3) Vec3 {

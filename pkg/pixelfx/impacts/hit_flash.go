@@ -5,7 +5,7 @@ package impacts
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var hitFlashBlown = pixelfx.Pose{}.With(pixelfx.X.Is(-5), pixelfx.Crouch.Is(4), pixelfx.Lean.Is(-5), pixelfx.HX.Is(-1), pixelfx.FX.Is(8), pixelfx.FY.Is(-33), pixelfx.BX.Is(-11), pixelfx.BY.Is(-27), pixelfx.FFX.Is(9), pixelfx.FFY.Is(-7), pixelfx.FBX.Is(-6))

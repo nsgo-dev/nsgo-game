@@ -6,10 +6,10 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/examples/netarena/arena"
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/examples/netarena/arena"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

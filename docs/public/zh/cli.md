@@ -12,19 +12,19 @@ order: 110
 在项目之外创建新项目时，直接用 `go run` 运行，无需预先安装：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 ```
 
 在项目内，把该命令添加为 Go 模块工具（用 [`game new`](#new) 创建的项目已经包含这一行），然后通过 `go tool game` 运行各个子命令：
 
 ```sh
-go get -tool github.com/nsgo-dev/game/cmd/game
+go get -tool github.com/nsgo-dev/nsgo-game/cmd/game
 go tool game help
 ```
 
 `go.mod` 里的 `tool` 一行把命令固定在模块所用的游戏层版本上，参与这个游戏的每个人运行的都是同一个命令。每个模板的 `go.mod` 和游戏层本身同时固定 `github.com/nsgo-dev/nsgo` v0.4.0，它的绘制操作把图片和图集精灵按索引记进绘制自己的缓冲区。
 
-通过 NSGo 的通用扩展机制以 `nsgo game` 运行命令（以及在项目外使用 `cmd/nsgo-game`）需要 NSGo v0.4.0 或更新版本；v0.3.4 及更早的 NSGo 发布版本内置的 `nsgo game` 命令硬编码了旧的 `github.com/nsgo-dev/game/packages/game` 模块路径。在工具里声明了游戏层 `cmd/game` 的项目内，`nsgo game` 运行模块自己的工具；项目外请使用 `go run github.com/nsgo-dev/game/cmd/game@latest`。
+通过 NSGo 的通用扩展机制以 `nsgo game` 运行命令（以及在项目外使用 `cmd/nsgo-game`）需要 NSGo v0.4.0 或更新版本；v0.3.4 及更早的 NSGo 发布版本内置的 `nsgo game` 命令硬编码了旧的 `github.com/nsgo-dev/game/packages/game` 模块路径。在工具里声明了游戏层 `cmd/game` 的项目内，`nsgo game` 运行模块自己的工具；项目外请使用 `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest`。
 
 ## 命令
 
@@ -140,7 +140,7 @@ go tool game editor resources -project .
 go tool game editor read editor://scene -project .
 ```
 
-在窗口中用 NSGo 场景编辑器打开指定的场景文件，未指定时打开开始界面（包含最近打开的项目、目录选择、从 `game new` 模板新建项目以及打开演示房间）。指定目录或 `game.yaml` 时打开游戏的[项目文件](project.md)及其主场景；位于某个项目目录中的场景文件会连同该项目一起打开。项目中的场景用项目自己的精灵图集绘制，图集按名称查找，方式与 [`game check`](#check) 相同，资源浏览器列出这些图集，项目的场景文件可以作为实例放置，材质、物理材质、分层瓦片地图的 YAML 图块集以及 Tiled 和 LDtk 源也从项目中加载，并填充瓦片调色板；组件是自由格式的，因为只有游戏的 Go 代码才会注册组件类型。不在任何项目中的场景文件从它自己的目录读取它引用的文件，并用演示房间的图集绘制。打开项目后，编辑器可以从文件浏览器打开项目中的其他场景、新建场景、把场景另存到其他路径，并在退出或打开另一个场景、项目会丢失未保存的修改时先询问（[场景文件与未保存的修改](editor.md#场景标签页场景文件与未保存的修改866873)）。`-library` 会添加一个面板，把该[库](library.md)中的包安装到打开的项目中。它没有内置任何[编辑器插件](editor.md)，也不知道游戏的任何组件类型。项目有自己的编辑器命令时，无论是 [`game generate editor`](#generate) 写出的，还是像 [Field Medic](https://github.com/nsgo-dev/game/tree/main/examples/fieldmedic) 那样导入了 `editorcmd` 的 `cmd/editor` main 包，都会在项目目录中用 `go run` 运行该命令来打开项目，并把同样的参数（其中场景和动画片段路径转换为绝对路径）和 `-library` 传给它；该命令按游戏的组件类型和内置物理组件检查每个组件，并内置游戏的插件。没有导入 `editorcmd` 的 `cmd/editor` 不会被运行；`game editor` 会说明这一点，并自己打开项目。场景格式见[编辑器与场景格式](editor.md)。编辑器，以及基于 `editorcmd` 的游戏自己的编辑器命令，会在本地端点上把打开的项目提供给智能体，`mcp` 通过它连接。
+在窗口中用 NSGo 场景编辑器打开指定的场景文件，未指定时打开开始界面（包含最近打开的项目、目录选择、从 `game new` 模板新建项目以及打开演示房间）。指定目录或 `game.yaml` 时打开游戏的[项目文件](project.md)及其主场景；位于某个项目目录中的场景文件会连同该项目一起打开。项目中的场景用项目自己的精灵图集绘制，图集按名称查找，方式与 [`game check`](#check) 相同，资源浏览器列出这些图集，项目的场景文件可以作为实例放置，材质、物理材质、分层瓦片地图的 YAML 图块集以及 Tiled 和 LDtk 源也从项目中加载，并填充瓦片调色板；组件是自由格式的，因为只有游戏的 Go 代码才会注册组件类型。不在任何项目中的场景文件从它自己的目录读取它引用的文件，并用演示房间的图集绘制。打开项目后，编辑器可以从文件浏览器打开项目中的其他场景、新建场景、把场景另存到其他路径，并在退出或打开另一个场景、项目会丢失未保存的修改时先询问（[场景文件与未保存的修改](editor.md#场景标签页场景文件与未保存的修改866873)）。`-library` 会添加一个面板，把该[库](library.md)中的包安装到打开的项目中。它没有内置任何[编辑器插件](editor.md)，也不知道游戏的任何组件类型。项目有自己的编辑器命令时，无论是 [`game generate editor`](#generate) 写出的，还是像 [Field Medic](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/fieldmedic) 那样导入了 `editorcmd` 的 `cmd/editor` main 包，都会在项目目录中用 `go run` 运行该命令来打开项目，并把同样的参数（其中场景和动画片段路径转换为绝对路径）和 `-library` 传给它；该命令按游戏的组件类型和内置物理组件检查每个组件，并内置游戏的插件。没有导入 `editorcmd` 的 `cmd/editor` 不会被运行；`game editor` 会说明这一点，并自己打开项目。场景格式见[编辑器与场景格式](editor.md)。编辑器，以及基于 `editorcmd` 的游戏自己的编辑器命令，会在本地端点上把打开的项目提供给智能体，`mcp` 通过它连接。
 
 如需在终端或脚本中直接通过同一个本地 Unix socket 端点查看或控制运行中的编辑器，可使用远程子命令（`-project` 默认为 `.`，`-json` 输出结构化 JSON，`-timeout` 限制调用超时）：`status` 检查该项目是否已有运行中的编辑器并输出端点信息；`tools [filter]` 列出当前编辑器暴露的实时工具（可按名称或说明过滤）；`call <tool> [args-json]` 调用任意工具（JSON 对象参数可直接作为位置参数传入，或用 `-file <path>` / `-file -` 从文件或标准输入读取；工具返回错误时以退出码 1 结束）；`resources` 列出实时资源；`read <uri>` 读取 `editor://scene`、`editor://selection` 等实时资源内容。
 
@@ -273,12 +273,12 @@ go tool game size -kind wasm -budget benchmarks/web-budget.json -markdown
 ### new
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
-go run github.com/nsgo-dev/game/cmd/game@latest new -name "Space Rocks" -module example.com/rocks rocks
-go run github.com/nsgo-dev/game/cmd/game@latest new -list
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -name "Space Rocks" -module example.com/rocks rocks
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list
 ```
 
-用一个模板生成项目并写入指定目录，目录不存在时会创建，并打印每个文件的路径。随后在该目录运行 `go get -tool github.com/nsgo-dev/game/cmd/game@<version>` 和 `go mod tidy`，这两步需要访问 Go 模块代理。这样项目依赖该版本的游戏层，`game` 工具与 `nsgo` 工具并列，无需修改即可用 `go tool nsgo dev` 构建运行。
+用一个模板生成项目并写入指定目录，目录不存在时会创建，并打印每个文件的路径。随后在该目录运行 `go get -tool github.com/nsgo-dev/nsgo-game/cmd/game@<version>` 和 `go mod tidy`，这两步需要访问 Go 模块代理。这样项目依赖该版本的游戏层，`game` 工具与 `nsgo` 工具并列，无需修改即可用 `go tool nsgo dev` 构建运行。
 
 游戏名称默认取目录名，`-name` 可以另行指定（字母、数字、空格、`-` 和 `_`，以字母开头）。名称写入 `game.yaml` 和 `nsgo.yaml` 的 `name`，`id` 由它派生为 `dev.nsgo.<去掉空格和标点的小写名称>`。模块路径默认是小写名称、单词之间用 `-` 连接，`-module` 可以另行指定。与标准库包同名的模块路径（例如名为 Time 的游戏得到的 `time`）会被拒绝，因为这样的项目无法构建，此时需要用 `-module` 指定，例如 `-module example.com/time`。`-version` 是要依赖的游戏层版本，例如 `v0.4.0`、某个提交或 `latest`；默认是正在运行的命令自身的版本，所以 `go run …@v0.4.0 new` 或以 `v0.4.0` 安装的 `nsgo-game` 创建的项目使用 `v0.4.0`，而从本仓库的检出构建的命令则使用 `latest`。`-template` 选择模板，默认是 `starter`；未知的模板名会被拒绝，并列出现有的模板名。`-list` 打印每个模板的名称（标出默认模板）和一行说明，不创建任何文件。这些说明来自各模板的 [`template.yaml`](templates.md#模板清单)，`-list -json` 则把这些清单本身以 JSON 数组打印出来，供脚本和智能体使用；清单无法加载的模板不会列出，并在标准错误中报告。[项目模板](templates.md)列出了所有模板以及 `nsgo init -template` 对应的模块，并说明模板的目录结构和如何新增模板。
 
@@ -397,7 +397,7 @@ README.md: warning: README.md is still template "cards2d"'s; rewrite it for this
 
 项目编辑器命令还会检查匹配 `editorcmd.Options.DataTables` 的 YAML 数据表，并在可定位时以 `file:line:column` 格式打印问题。如果项目没有兼容的编辑器命令，`game check` 会提示已跳过带类型的数据表检查。注册表 API 见[数据表](datatable.md)。
 
-CI 工作流会对示例游戏运行 `game check`。要在自己游戏的 CI 中运行它，按上文把命令作为工具加入模块，然后在游戏目录下运行 `go tool game check`。这些检查也是一个包，`github.com/nsgo-dev/game/pkg/tooling/assetcheck`，它的 `Check` 接受一个 `fs.FS`，以值的形式返回问题；它的 `CheckWith` 还接受游戏的组件注册表，便于在测试中直接检查事件和处理函数（例如 `action3d` 模板中的 `TestScenesCheck`），无需编辑器命令。
+CI 工作流会对示例游戏运行 `game check`。要在自己游戏的 CI 中运行它，按上文把命令作为工具加入模块，然后在游戏目录下运行 `go tool game check`。这些检查也是一个包，`github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck`，它的 `Check` 接受一个 `fs.FS`，以值的形式返回问题；它的 `CheckWith` 还接受游戏的组件注册表，便于在测试中直接检查事件和处理函数（例如 `action3d` 模板中的 `TestScenesCheck`），无需编辑器命令。
 
 要检查录制帧或回放中的光敏常规闪烁、高饱和红光闪烁和高对比条纹图案（WCAG 2.3.1 / XAG 118），可运行 `game check flashes`：
 
@@ -555,7 +555,7 @@ assets:
 
 #### 资源旁的导入设置
 
-资源可以带一个附属文件（sidecar）：放在它旁边、在它的文件名后加上 `.import.yaml` 的 YAML 文件，例如 `art/albedo.png.import.yaml`，说明如何导入它，以及它由谁制作、以什么许可证提供。附属文件里的设置会覆盖读取该文件的目标的同名设置，因此改一个资源的导入方式只需编辑它旁边的文件，下次运行就会重建读取它的目标。附属文件是带版本号的 YAML，由 `github.com/nsgo-dev/game/pkg/importsettings` 包读写；它含有 `image`、`audio`、`font` 或 `model` 部分之一、一个 `credit` 部分，或者署名加上前四者之一，会拒绝不认识的字段，并可用[已发布的 Schema](schemas.md) `https://nsgo.games/schemas/import.v1.json` 校验。
+资源可以带一个附属文件（sidecar）：放在它旁边、在它的文件名后加上 `.import.yaml` 的 YAML 文件，例如 `art/albedo.png.import.yaml`，说明如何导入它，以及它由谁制作、以什么许可证提供。附属文件里的设置会覆盖读取该文件的目标的同名设置，因此改一个资源的导入方式只需编辑它旁边的文件，下次运行就会重建读取它的目标。附属文件是带版本号的 YAML，由 `github.com/nsgo-dev/nsgo-game/pkg/importsettings` 包读写；它含有 `image`、`audio`、`font` 或 `model` 部分之一、一个 `credit` 部分，或者署名加上前四者之一，会拒绝不认识的字段，并可用[已发布的 Schema](schemas.md) `https://nsgo.games/schemas/import.v1.json` 校验。
 
 ```yaml
 # art/albedo.png.import.yaml，由纹理目标读取
@@ -747,7 +747,7 @@ Licensed under the SIL Open Font License, Version 1.1.
 ```
 ````
 
-资源按路径排序。许可证表统计每个许可证表达式下的资源数，并把单个 SPDX 标识符链接到它在 SPDX 许可证列表中的页面；随后逐字列出每段声明。`github.com/nsgo-dev/game/pkg/tooling/credits` 包负责收集署名并写出文件，游戏若想在自己的界面里展示署名也可以使用它。
+资源按路径排序。许可证表统计每个许可证表达式下的资源数，并把单个 SPDX 标识符链接到它在 SPDX 许可证列表中的页面；随后逐字列出每段声明。`github.com/nsgo-dev/nsgo-game/pkg/tooling/credits` 包负责收集署名并写出文件，游戏若想在自己的界面里展示署名也可以使用它。
 
 ### pixelfx
 
@@ -963,7 +963,7 @@ go tool game completion fish > ~/.config/fish/completions/game.fish
 ln -s game.fish ~/.config/fish/completions/nsgo.fish
 ```
 
-如果那里已有 `nsgo` 自己的补全，就不要创建 `nsgo` 的链接。想单独输入 `game` 时，用 `go install github.com/nsgo-dev/game/cmd/game@latest` 安装命令，或者把 `game` 定义为运行 `go tool game` 的 shell 函数，这样在模块内它沿用 `go.mod` 固定的版本：zsh 和 bash 中写 `game() { go tool game "$@"; }`，fish 中写 `function game; go tool game $argv; end`。
+如果那里已有 `nsgo` 自己的补全，就不要创建 `nsgo` 的链接。想单独输入 `game` 时，用 `go install github.com/nsgo-dev/nsgo-game/cmd/game@latest` 安装命令，或者把 `game` 定义为运行 `go tool game` 的 shell 函数，这样在模块内它沿用 `go.mod` 固定的版本：zsh 和 bash 中写 `game() { go tool game "$@"; }`，fish 中写 `function game; go tool game $argv; end`。
 
 ## 无窗口渲染 3D 场景
 

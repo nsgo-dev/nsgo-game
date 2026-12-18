@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/mergegame"
+	"github.com/nsgo-dev/nsgo-game/pkg/mergegame"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

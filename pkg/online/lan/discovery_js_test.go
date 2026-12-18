@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/lan"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/lan"
 )
 
 func TestWebDiscoveryUnavailable(t *testing.T) {

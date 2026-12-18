@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/eos"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/eos"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

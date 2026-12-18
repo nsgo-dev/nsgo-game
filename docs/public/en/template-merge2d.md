@@ -8,10 +8,10 @@ order: 175
 `merge2d` is Market Garden, a merge game on a 7×9 portrait board: drag equal items together up three chains of eight tiers, tap two generators for new items with energy that refills over time, fill orders for coins and XP, and reach levels that open more of the board. Create a project from it with:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template merge2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template merge2d mygame
 ```
 
-or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/template/merge2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
+or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/nsgo-game/template/merge2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
 
 ## What it shows
 

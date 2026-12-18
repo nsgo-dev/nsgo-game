@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 )
 
 // FuzzParse checks that Parse never panics and that every document it accepts encodes to YAML that parses back to the same document and encodes to the same bytes.

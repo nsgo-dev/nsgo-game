@@ -3,8 +3,8 @@ package l10n_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 func FuzzCatalogLoadJSON(f *testing.F) {

@@ -7,7 +7,7 @@ package lightning
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // BallLightning is a crackling ball of plasma on a wandering loop, spitting arcs off its skin and shedding fading motes, that zaps the floor when it dips low. It is registered as "lightning/ball-lightning".

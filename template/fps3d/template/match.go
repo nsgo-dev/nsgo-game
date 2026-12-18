@@ -4,9 +4,9 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // Collision layers: walls and crates, enemies and the player. Hitscan shots and rounds test walls and enemies, enemy sight tests walls alone, and enemy bolts test walls and the player.

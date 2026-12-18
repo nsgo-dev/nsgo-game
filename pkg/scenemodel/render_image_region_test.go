@@ -5,8 +5,8 @@ import (
 	"image"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // regionCheckDoc is the RegionCheck scene from issue #3280: a perspective camera over a floor with a crate and a ball, lit by a shadow-casting sun.

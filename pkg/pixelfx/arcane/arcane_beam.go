@@ -7,7 +7,7 @@ package arcane
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // the loop, the hand, the beam's length and half width; variables so expressions with them round step by step as JavaScript's do

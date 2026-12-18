@@ -4,7 +4,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // SplineIKCurve is the arc-length part of math3d.Curve3D that SolveSplineIK needs, so math3d curves satisfy it directly. PointAtDistance and TangentAtDistance take an arc length in [0, Length()].

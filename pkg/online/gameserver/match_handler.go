@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // LeaveReason explains why a peer left a room.

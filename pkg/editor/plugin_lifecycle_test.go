@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -56,7 +56,7 @@ func TestRegisterPluginModuleAPIAndDevelEngineChecks(t *testing.T) {
 	// On the in-repo (devel) build, a valid Engine constraint skips the version check with a status note.
 	if err := ed.RegisterPlugin(editor.Plugin{
 		Name:   "constrained",
-		Module: "github.com/nsgo-dev/game",
+		Module: "github.com/nsgo-dev/nsgo-game",
 		API:    gameplugin.APIVersion,
 		Engine: ">=0.4.0 <0.5.0",
 	}); err != nil {

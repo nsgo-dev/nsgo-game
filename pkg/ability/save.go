@@ -3,7 +3,7 @@ package ability
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game/pkg/save/savepart"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 )
 
 // SavePart returns a savepart.Part (structurally implementing save.Part, save.StagedPart and

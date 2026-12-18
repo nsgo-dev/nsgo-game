@@ -31,7 +31,7 @@ go tool nsgo check
 安装[智能体技能](agent-skill.md)，让智能体了解命令和文件格式，再把它连接到编辑器：
 
 ```sh
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 go tool game mcp install
 ```
 

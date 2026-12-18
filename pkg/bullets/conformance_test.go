@@ -3,8 +3,8 @@ package bullets_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
 )
 
 func TestFormatConformance(t *testing.T) {

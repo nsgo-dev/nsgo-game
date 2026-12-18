@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // The expected values in these tests are what pixelfx's own src/core at the pinned commit returns for the same calls under Node.

@@ -11,7 +11,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 func sineBuffer(sampleRate, channels int, freqHz, amp float64, frames int) *audioconv.Buffer {

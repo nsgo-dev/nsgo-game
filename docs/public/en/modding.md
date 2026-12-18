@@ -10,7 +10,7 @@ Looking to write a mod for a game rather than integrate modding in Go? See [Modd
 `game/modding` loads and runs capability-sandboxed TSX/JS game mods on top of NSGo's `tsx` runtime, with `mod.yaml` manifest validation, topological dependency resolution, fault isolation, persisted enable/disable state, a `"game"` module API, deterministic mod author SDK generation (`Surface`, `WriteSDK`), offline validation (`CheckModDir`), deterministic zip packaging (`PackDir`), and headless YAML mod testing (`pkg/modding/modtest`).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/modding"
+import "github.com/nsgo-dev/nsgo-game/pkg/modding"
 ```
 
 ## Mods, plugins and packs (#1268)

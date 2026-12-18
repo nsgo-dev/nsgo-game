@@ -8,7 +8,7 @@ import (
 	"math"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
@@ -1085,7 +1085,7 @@ type lightmapTexKey struct {
 
 // LightmapRenderer draws [GPULightmapMesh] geometry shaded with baked lightmaps (sampling albedo at UV0 and baked irradiance at UV1 * UVScale + UVOffset), supporting linear/HDR RGBA16F, sRGB LDR, RGBM, and RGBD lightmaps as well as optional additive dynamic directional lighting.
 //
-// It is a standalone path: the shading is albedo times (baked irradiance plus one Lambertian [DirectionalLight]), with no metallic-roughness, normal, occlusion or emissive maps and no [LightRig]. Feeding lightmaps into the PBR material path as its indirect term is tracked in https://github.com/nsgo-dev/game/issues/752.
+// It is a standalone path: the shading is albedo times (baked irradiance plus one Lambertian [DirectionalLight]), with no metallic-roughness, normal, occlusion or emissive maps and no [LightRig]. Feeding lightmaps into the PBR material path as its indirect term is tracked in https://github.com/nsgo-dev/nsgo-game/issues/752.
 //
 // Call [LightmapRenderer.BeginFrame] at the start of each frame to reuse the dynamic uniform buffer without steady-state allocations.
 type LightmapRenderer struct {

@@ -5,7 +5,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // ToxicPuddle is black tar lit from inside by chartreuse veins and a glowing rim, with an oily sheen, glossy popping bubbles and curling vapour ribbons. It is registered as "nature/toxic-puddle".

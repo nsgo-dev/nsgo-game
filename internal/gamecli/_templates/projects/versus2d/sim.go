@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/fighting"
-	"github.com/nsgo-dev/game/pkg/framedata"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/fighting"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // Phase is where a match is: a round's intro, the fight, the pause after a round ends, or the end of the match.

@@ -7,7 +7,7 @@ package melee
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var daggerBase = pixelfx.Ready.With(pixelfx.SA.Is(-0.5), pixelfx.SB.Is(-0.9), pixelfx.Crouch.Is(4), pixelfx.Lean.Is(3), pixelfx.FFX.Is(11), pixelfx.FBX.Is(-9), pixelfx.FX.Is(12), pixelfx.FY.Is(-24), pixelfx.BX.Is(9), pixelfx.BY.Is(-24)).Hold("dagger").HoldOff("dagger")

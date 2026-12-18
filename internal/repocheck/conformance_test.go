@@ -16,9 +16,9 @@ const (
 	// yamlImport is the YAML library every format in this module decodes with.
 	yamlImport = "go.yaml.in/yaml/v3"
 	// formattestImport is the package of the shared conformance checks.
-	formattestImport = "github.com/nsgo-dev/game/internal/formattest"
+	formattestImport = "github.com/nsgo-dev/nsgo-game/internal/formattest"
 	// loaderrtestImport is the package of the shared *loaderr.Error assertions.
-	loaderrtestImport = "github.com/nsgo-dev/game/internal/loaderrtest"
+	loaderrtestImport = "github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
 )
 
 // notFormats are the packages that decode YAML without defining a format of their own, each with the reason, so they need not run formattest.Run. Every other package that decodes YAML must.

@@ -3,8 +3,8 @@ package importsettings_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 )
 
 func TestParseLoadErrors(t *testing.T) {

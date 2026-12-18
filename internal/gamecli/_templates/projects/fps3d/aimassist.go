@@ -3,7 +3,7 @@ package main
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // aimTarget3D is the template's pinned-module adapter for the shared input

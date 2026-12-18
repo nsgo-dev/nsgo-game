@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/expr"
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/save"
-	"github.com/nsgo-dev/game/pkg/scene"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

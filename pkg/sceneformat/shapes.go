@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Point is a 2D point in an object's local coordinate space, used by FieldPoint and FieldPolygon component fields.

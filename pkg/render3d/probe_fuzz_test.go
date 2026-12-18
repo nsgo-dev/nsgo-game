@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 func FuzzDecodeCubemapHDR(f *testing.F) {

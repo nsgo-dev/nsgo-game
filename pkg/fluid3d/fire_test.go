@@ -4,7 +4,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 )
 
 const fireIgnition float32 = 0.5

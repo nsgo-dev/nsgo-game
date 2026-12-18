@@ -11,11 +11,11 @@ order: 205
 
 ### `verifying go.mod: ... sum.golang.org/lookup/...: 404 Not Found`
 
-模块代理找不到请求的游戏层版本，或网络返回了过期模块路径。检查 `go.mod` 中的模块路径与版本，运行 `go mod tidy` 后在网络正常时重试。`go run github.com/nsgo-dev/game/cmd/game@latest new` 创建的项目会记录已发布版本，使用 checkout 构建时可能需要 `-version`。
+模块代理找不到请求的游戏层版本，或网络返回了过期模块路径。检查 `go.mod` 中的模块路径与版本，运行 `go mod tidy` 后在网络正常时重试。`go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new` 创建的项目会记录已发布版本，使用 checkout 构建时可能需要 `-version`。
 
 ### `go: no such tool "game"`
 
-项目来自 `nsgo init -template`，它只安装 NSGo 工具，没有安装 game 工具。运行 `go get -tool github.com/nsgo-dev/game/cmd/game@latest`，或使用本仓库的 `game new`，再在该模块中运行 `go tool game`。
+项目来自 `nsgo init -template`，它只安装 NSGo 工具，没有安装 game 工具。运行 `go get -tool github.com/nsgo-dev/nsgo-game/cmd/game@latest`，或使用本仓库的 `game new`，再在该模块中运行 `go tool game`。
 
 ### `game project: project: nsgo.yaml disagrees with game.yaml: id is "dev.example.test", game.yaml has "dev.example.updated"`
 

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/expr"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // driverRef names one object channel a driver expression reads or a driver track writes.

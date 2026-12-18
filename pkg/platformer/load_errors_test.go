@@ -3,8 +3,8 @@ package platformer_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/platformer"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
 )
 
 func TestParseConfigLoadErrors(t *testing.T) {

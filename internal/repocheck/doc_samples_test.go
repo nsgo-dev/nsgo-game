@@ -52,10 +52,10 @@ var explicitDocImports = map[string]string{
 	"widget":       "github.com/nsgo-dev/nsgo/widget",
 
 	// Disambiguated game packages (names shared by more than one package under pkg/).
-	"assets":   "github.com/nsgo-dev/game/pkg/assets",
-	"remote":   "github.com/nsgo-dev/game/pkg/assets/remote",
-	"manifest": "github.com/nsgo-dev/game/pkg/tooling/manifest",
-	"spawn":    "github.com/nsgo-dev/game/pkg/spawn",
+	"assets":   "github.com/nsgo-dev/nsgo-game/pkg/assets",
+	"remote":   "github.com/nsgo-dev/nsgo-game/pkg/assets/remote",
+	"manifest": "github.com/nsgo-dev/nsgo-game/pkg/tooling/manifest",
+	"spawn":    "github.com/nsgo-dev/nsgo-game/pkg/spawn",
 
 	// Standard library packages commonly referenced without an import block.
 	"binary":   "encoding/binary",
@@ -1390,8 +1390,8 @@ menu := &gameui.Label{Text: "已暂停"}`
 		t.Fatalf("expected API drift between en and zh to differ")
 	}
 
-	impEn := `import "github.com/nsgo-dev/game/pkg/gameui"`
-	impZh := `import "github.com/nsgo-dev/game/pkg/oldgameui"`
+	impEn := `import "github.com/nsgo-dev/nsgo-game/pkg/gameui"`
+	impZh := `import "github.com/nsgo-dev/nsgo-game/pkg/oldgameui"`
 	if normalizeGoBlockForParity(impEn) == normalizeGoBlockForParity(impZh) {
 		t.Fatalf("expected import path drift between en and zh to differ")
 	}

@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/save/savepart"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 )
 
 func Example() {

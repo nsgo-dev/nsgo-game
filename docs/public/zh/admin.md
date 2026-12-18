@@ -6,7 +6,7 @@ order: 148
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/admin"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 ```
 
 `admin` 为自部署服务提供运维人员专用的入口：有哪些运维人员、每人能做什么、如何登录、命令注册表，以及每次改变状态的运维调用都留下的审计记录。`accountsd`、`cloudsaved`、`leaderboardd` 和专用游戏服务器（`server.yaml`）在配置中有 `admin:` 块时，在第二个监听地址上提供它；专用服务器也可以在同一基础上挂载 `gameserver.Inspector` 与服务器命令。运维路由从不挂到面向玩家的监听地址上。
@@ -117,7 +117,7 @@ accountsd admin-token -config accounts.yaml -key key.pem -operator ci -ttl 24h
 
 ## 运维控制台
 
-`accountsd`、`cloudsaved` 和 `leaderboardd` 的每个管理监听地址都在 `/admin/` 提供运维控制台，例如 `http://127.0.0.1:9090/admin/`：这是一个用 NSGo 编写的 Web 应用，其构建产物由 `console` 包（`github.com/nsgo-dev/game/pkg/online/admin/console`）嵌入，从监听地址自身的源提供，因此会话 Cookie 无需 CORS 即可使用。面向玩家的监听地址从不提供它；没有 `admin:` 块的守护进程什么也不提供。
+`accountsd`、`cloudsaved` 和 `leaderboardd` 的每个管理监听地址都在 `/admin/` 提供运维控制台，例如 `http://127.0.0.1:9090/admin/`：这是一个用 NSGo 编写的 Web 应用，其构建产物由 `console` 包（`github.com/nsgo-dev/nsgo-game/pkg/online/admin/console`）嵌入，从监听地址自身的源提供，因此会话 Cookie 无需 CORS 即可使用。面向玩家的监听地址从不提供它；没有 `admin:` 块的守护进程什么也不提供。
 
 控制台用运维人员的密码和 TOTP 验证码登录每个服务的管理监听地址。每个监听地址只接受一次同一个 TOTP 验证码，所以当服务需要 TOTP 时，控制台先登录第一个服务，再为其余服务要求输入下一个验证码。每个页面都会询问 `whoami`，只显示运维人员角色允许的内容：
 

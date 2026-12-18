@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // TestReleaseHandsAMiniGamesSubpackagesToNSGo: game release builds a minigame preset's targets with its delivery's subpackages in nsgo.yaml's minigame.subpackages for the length of nsgo build, so NSGo lays them out before its size check, and puts nsgo.yaml back afterwards.

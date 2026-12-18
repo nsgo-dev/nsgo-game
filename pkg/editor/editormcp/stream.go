@@ -8,7 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // The resources of the editor's server, which a client reads and subscribes to for the change stream and shared project context.

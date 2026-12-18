@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestRemoveKeepsSolidsAdjacentToTheRemovedSource pins the solid range boundaries around a removed source: a solid whose exclusive end is the removed source's first triangle ends there, so the two ranges are adjacent rather than overlapping and the solid keeps its range, and a solid that starts at the removed source's end shifts down by the removed triangle count. Removing a one-triangle source between two boxes used to drop the box before it, leaving its triangles a hollow surface (#1719).

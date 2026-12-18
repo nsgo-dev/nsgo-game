@@ -5,9 +5,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // twoSetPrimitive returns a one-vertex primitive with the skinning sets given, Joints0 / Weights0 aliasing set 0 as gltf.Load leaves them.

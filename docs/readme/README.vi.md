@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="Phiên bản" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Tài liệu Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="Phiên bản" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Tài liệu Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="Giấy phép" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   Engine game 2D/3D và bộ công cụ 3D thời gian thực thuần Go cho <a href="https://nsgo.dev">NSGo</a> — một mã nguồn cho macOS, iOS, Windows, Linux, Android và Web.
 </p>
 
-**NSGo Game** (`github.com/nsgo-dev/game`) vẽ game trong một view NSGo trong khi giữ HUD, menu và hộp thoại là view NSGo gốc. Mọi gói đều import độc lập qua API công khai của NSGo mà không viết C thủ công.
+**NSGo Game** (`github.com/nsgo-dev/nsgo-game`) vẽ game trong một view NSGo trong khi giữ HUD, menu và hộp thoại là view NSGo gốc. Mọi gói đều import độc lập qua API công khai của NSGo mà không viết C thủ công.
 
 [Trang chủ](https://nsgo.games) · [Tài liệu](https://nsgo.games/docs/) · [Playground](https://nsgo.games/playground/) · [Trưng bày](https://nsgo.games/showcase/) · [Tham chiếu API](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@ Yêu cầu **Go 1.27.5+** và **NSGo `v0.7.0+`** (build iOS yêu cầu macOS và
 
 ```sh
 # 1. Tạo dự án mới (-template <name> chọn từ 27 mẫu)
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. Chạy native kèm hot reload
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-Tải **NSGo Game Editor** độc lập tại [GitHub Releases](https://github.com/nsgo-dev/game/releases/latest), chạy qua Go hoặc cài đặt skill:
+Tải **NSGo Game Editor** độc lập tại [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest), chạy qua Go hoặc cài đặt skill:
 
 ```sh
 # Cài đặt NSGo Game Editor độc lập (macOS / Linux)
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # Hoặc chạy trực tiếp trình chỉnh sửa bằng Go
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Cài đặt Agent Skill
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 Xem [Getting Started](../../docs/public/en/getting-started.md) hoặc hướng dẫn 9 chương [Star Catcher](../../docs/public/en/tutorial.md).
 
 ## Tổng quan gói
 
-Chỉ import gói cần dùng từ `github.com/nsgo-dev/game/pkg/<name>`. Xem danh mục tại [nsgo.games/packages](https://nsgo.games/packages/) hoặc [API Stability](../../docs/public/en/stability.md).
+Chỉ import gói cần dùng từ `github.com/nsgo-dev/nsgo-game/pkg/<name>`. Xem danh mục tại [nsgo.games/packages](https://nsgo.games/packages/) hoặc [API Stability](../../docs/public/en/stability.md).
 
 | Nhóm | Gói chính |
 | --- | --- |
@@ -94,7 +94,7 @@ Chỉ import gói cần dùng từ `github.com/nsgo-dev/game/pkg/<name>`. Xem da
 
 ## Mẫu và ví dụ
 
-Khởi tạo từ 27 mẫu (platformer 2D, RPG, roguelike, thủ thành, RTS, survivors, đối kháng rollback, co-op mạng, hành động 3D, FPS, đua xe, thẻ bài, nhịp điệu, visual novel…) bằng `go run github.com/nsgo-dev/game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
+Khởi tạo từ 27 mẫu (platformer 2D, RPG, roguelike, thủ thành, RTS, survivors, đối kháng rollback, co-op mạng, hành động 3D, FPS, đua xe, thẻ bài, nhịp điệu, visual novel…) bằng `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
 
 Chạy ví dụ bằng `go tool nsgo dev ./examples/<name>` hoặc thử trên [Playground](https://nsgo.games/playground/):
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-Theo dõi lỗi, đề xuất và kế hoạch tại [GitHub Issues](https://github.com/nsgo-dev/game/issues), và lịch sử phát hành tại [GitHub Releases](https://github.com/nsgo-dev/game/releases).
+Theo dõi lỗi, đề xuất và kế hoạch tại [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), và lịch sử phát hành tại [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases).
 
 ## Giấy phép
 

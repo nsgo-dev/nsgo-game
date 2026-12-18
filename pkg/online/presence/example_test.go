@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/presence"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/presence"
 )
 
 type printProvider struct {

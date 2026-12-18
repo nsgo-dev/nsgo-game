@@ -5,7 +5,7 @@ group: 界面与玩法
 order: 63
 ---
 
-`github.com/nsgo-dev/game/pkg/expr` 解析并求值一套小而确定性的表达式语言，带命名输入和游戏函数。它是数据驱动公式与条件、控制台命令和作弊码共用的唯一求值器，因此平衡规则或解锁条件可以写在 YAML 里而不是 Go 代码里——这在 iOS 和 Web 上尤其重要，因为内容无法在运行期加载 Go。
+`github.com/nsgo-dev/nsgo-game/pkg/expr` 解析并求值一套小而确定性的表达式语言，带命名输入和游戏函数。它是数据驱动公式与条件、控制台命令和作弊码共用的唯一求值器，因此平衡规则或解锁条件可以写在 YAML 里而不是 Go 代码里——这在 iOS 和 Web 上尤其重要，因为内容无法在运行期加载 Go。
 
 ```go
 e, err := expr.Parse(`hp < 20 && has_item("potion") ? max_hp * 0.25 : hp + 1`, []string{"hp", "max_hp"}, map[string]expr.Func{

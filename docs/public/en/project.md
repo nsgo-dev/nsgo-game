@@ -5,7 +5,7 @@ group: Core Concepts
 order: 25
 ---
 
-`github.com/nsgo-dev/game/pkg/project` reads, checks, writes and applies `game.yaml`, the one file at a game's root that holds its settings: its name, id and version, its window and virtual resolution, its input map, its audio buses, the scenes and resources it loads at startup, its export presets per platform, the Go plugins it turns on, its asset pipeline and the library packs installed into it. The game reads it at startup, the [`game project`](cli.md#project) command checks and applies it, [`game plugin`](cli.md#plugin) manages its plugins and generated wiring files, `game release` reads its export presets, `game assets` builds its asset targets, and the editor opens, edits and saves it.
+`github.com/nsgo-dev/nsgo-game/pkg/project` reads, checks, writes and applies `game.yaml`, the one file at a game's root that holds its settings: its name, id and version, its window and virtual resolution, its input map, its audio buses, the scenes and resources it loads at startup, its export presets per platform, the Go plugins it turns on, its asset pipeline and the library packs installed into it. The game reads it at startup, the [`game project`](cli.md#project) command checks and applies it, [`game plugin`](cli.md#plugin) manages its plugins and generated wiring files, `game release` reads its export presets, `game assets` builds its asset targets, and the editor opens, edits and saves it.
 
 ## The file
 

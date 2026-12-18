@@ -1,7 +1,7 @@
 package ktx2_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"image"
 	"testing"
 )

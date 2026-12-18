@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/rhythm"
+	"github.com/nsgo-dev/nsgo-game/pkg/rhythm"
 )
 
 // Example reads a beat map with a tempo change and converts between track time, beats and bars.

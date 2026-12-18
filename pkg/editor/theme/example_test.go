@@ -3,7 +3,7 @@ package theme_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/editor/theme"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 )
 
 // ContrastRatio measures a foreground over its background against the WCAG 2.2 ratio the editor's palettes are designed to meet.

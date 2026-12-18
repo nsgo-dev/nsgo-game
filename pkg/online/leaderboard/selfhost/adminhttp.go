@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
 // The permissions of the leaderboard's operator routes. The built-in moderator role has PermRead, PermDelete and PermHide; operator and owner have all four.

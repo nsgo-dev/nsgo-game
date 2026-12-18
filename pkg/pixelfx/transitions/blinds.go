@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Blinds is a venetian-blinds screen transition: slats tilt shut top to bottom with warm light and dust squeezing through the closing gaps, then tilt open and fade. It is registered as "transitions/blinds".

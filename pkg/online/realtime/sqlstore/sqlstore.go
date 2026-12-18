@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
 )
 
 // SchemaVersion is the schema version New creates and accepts.

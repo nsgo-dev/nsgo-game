@@ -3,8 +3,8 @@ package spawn_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/spawn"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/spawn"
 )
 
 func ExampleDirector() {

@@ -12,7 +12,7 @@ order: 22
 `GestureRecognizer` 从触摸中识别轻点、双击、长按、四方向滑动、双指捏合与双指平移，并可触发绑定到这些手势的动作（见[触摸手势](#触摸手势)）；`tilemap.Camera.ApplyPinchPan` 可用识别器的双指状态驱动相机。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/input"
+import "github.com/nsgo-dev/nsgo-game/pkg/input"
 ```
 
 与 `core.View` 回调和 `gameloop.Loop.Update` 一样，`Actions` 的所有方法都运行在引擎 goroutine 上。

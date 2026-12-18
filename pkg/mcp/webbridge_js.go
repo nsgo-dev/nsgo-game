@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/nsgo-dev/game/internal/webmcpbridge"
+	"github.com/nsgo-dev/nsgo-game/internal/webmcpbridge"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

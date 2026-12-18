@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 func TestConfigParseValidateAndRoundTrip(t *testing.T) {

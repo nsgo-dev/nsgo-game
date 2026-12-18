@@ -6,7 +6,7 @@ order: 142
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/achievements"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/achievements"
 ```
 
 `achievements` declares a game's achievements once, in a versioned YAML file, tracks the player's progress toward them, and reports that progress through NSGo's [`gameservices`](https://nsgo.dev/docs/services/#game-services) package (Game Center on macOS, iOS and tvOS, Google Play Games Services on Android), Steamworks `ISteamUserStats` on desktop when a shared [`steamworks.Client`](steamworks.md) is open, or Epic Online Services on desktop when a shared [`eos.Platform`](epic.md) is open.
@@ -166,7 +166,7 @@ app.Settle()
 got := app.GameServicesAchievements() // [{ID: "com.example.mygame.first_match", PercentComplete: 100, Unlocked: true}]
 ```
 
-`App.SetGameServicesError` and `App.SetGameServicesAuthError` simulate an outage or a cancelled sign-in. The [SlideGem example](https://github.com/nsgo-dev/game/tree/main/examples/slidegem) unlocks its first achievement on Game Center and on Play Games this way.
+`App.SetGameServicesError` and `App.SetGameServicesAuthError` simulate an outage or a cancelled sign-in. The [SlideGem example](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem) unlocks its first achievement on Game Center and on Play Games this way.
 
 ## Steamworks achievements and stats
 

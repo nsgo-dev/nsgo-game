@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 )
 
 type parPos struct{ X, Y float64 }

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 )
 
 // runGoToolNSGo runs `go tool nsgo` with args in the current directory, the NSGo command of the module game is run from, so tests and benchmarks build as nsgo test builds them, with the app's linker flags and NSGo's check tags.

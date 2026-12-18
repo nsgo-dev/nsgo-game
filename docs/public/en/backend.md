@@ -5,7 +5,7 @@ group: Multiplayer & Online
 order: 134
 ---
 
-`github.com/nsgo-dev/game/pkg/online/backend` composes the online services' HTTP handlers and compiled game RPC routes into one embeddable `http.Handler`, so one server process can host [accounts](accounts.md), [cloudsave](cloudsave.md), [leaderboard/selfhost](leaderboard-selfhost.md) and the game's own server-side calls.
+`github.com/nsgo-dev/nsgo-game/pkg/online/backend` composes the online services' HTTP handlers and compiled game RPC routes into one embeddable `http.Handler`, so one server process can host [accounts](accounts.md), [cloudsave](cloudsave.md), [leaderboard/selfhost](leaderboard-selfhost.md) and the game's own server-side calls.
 
 ```go
 b, err := backend.NewWithOptions(func(r *http.Request) (backend.Caller, error) {

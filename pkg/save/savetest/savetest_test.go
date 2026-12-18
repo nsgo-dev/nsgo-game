@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ability"
-	"github.com/nsgo-dev/game/pkg/dialogue"
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/quest"
-	"github.com/nsgo-dev/game/pkg/save"
-	"github.com/nsgo-dev/game/pkg/save/savetest"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/ability"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/quest"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 type posComp struct {

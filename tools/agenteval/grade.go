@@ -22,13 +22,13 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/replay"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -1215,7 +1215,7 @@ func pinGamePackage(ctx context.Context, repoRoot, workspaceDir string) error {
 	if resolved, err := filepath.EvalSymlinks(absGame); err == nil {
 		absGame = resolved
 	}
-	edit := exec.CommandContext(ctx, "go", "mod", "edit", "-replace=github.com/nsgo-dev/game="+absGame)
+	edit := exec.CommandContext(ctx, "go", "mod", "edit", "-replace=github.com/nsgo-dev/nsgo-game="+absGame)
 	edit.Dir = workspaceDir
 	edit.Env = append(cleanGoEnv(""), "GOWORK=off")
 	if out, err := edit.CombinedOutput(); err != nil {
@@ -1303,7 +1303,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
 	"github.com/nsgo-dev/nsgo/automation"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"

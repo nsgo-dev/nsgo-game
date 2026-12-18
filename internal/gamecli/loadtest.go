@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver/loadtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/loadtest"
 )
 
 // loadtestCommand validates loadtest.yaml or builds and runs a project's cmd/loadtest headless network load-test bots.

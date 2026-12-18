@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
 )
 
 func sample() []byte {

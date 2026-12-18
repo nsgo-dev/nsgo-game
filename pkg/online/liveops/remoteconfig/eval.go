@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
 
 // BucketCount is the number of uniform hash buckets (basis points, 0..9999).

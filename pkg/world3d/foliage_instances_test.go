@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // TestExplicitFoliageInstancesUseTerrainHeight places instances on a sloped heightmap and checks each stands on the terrain at its X and Z with its yaw and scale, that Seed does not move them, and that one off the terrain is skipped.

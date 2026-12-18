@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/fighting"
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/fighting"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

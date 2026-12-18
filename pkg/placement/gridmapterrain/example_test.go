@@ -3,10 +3,10 @@ package gridmapterrain_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/placement/gridmapterrain"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement/gridmapterrain"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 func Example() {

@@ -5,7 +5,7 @@ group: 联机与在线服务
 order: 133
 ---
 
-`github.com/nsgo-dev/game/pkg/online/gameserver` 在普通 Go 进程中以固定步长运行游戏更新，不需要 NSGo 应用、窗口、[`core.Scope`](loop.md) 或 cgo。
+`github.com/nsgo-dev/nsgo-game/pkg/online/gameserver` 在普通 Go 进程中以固定步长运行游戏更新，不需要 NSGo 应用、窗口、[`core.Scope`](loop.md) 或 cgo。
 
 游戏传给 [`gameloop.Loop`](loop.md) 的 `Update` 函数在服务器上原样运行：两边都用相同的固定 `1/Rate` 步长，所以专用服务器与客户端共享同一套模拟。
 
@@ -722,7 +722,7 @@ srv, err := netplay.ListenWebSocket(":8080", 1, auth)
 
 ## 网络负载测试
 
-`github.com/nsgo-dev/game/pkg/online/gameserver/loadtest` 通过真实的 WebSocket（`ws://`、`wss://`）或 Noise NK 加密 UDP（`udp://`）连接向运行中的服务器并发发起会话，经由 `netplay.Transport` 驱动游戏的真实线协议，定时采集服务器的 `/metrics` 端点，并输出确定性的 YAML 报告。
+`github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/loadtest` 通过真实的 WebSocket（`ws://`、`wss://`）或 Noise NK 加密 UDP（`udp://`）连接向运行中的服务器并发发起会话，经由 `netplay.Transport` 驱动游戏的真实线协议，定时采集服务器的 `/metrics` 端点，并输出确定性的 YAML 报告。
 
 ```yaml
 # loadtest.yaml

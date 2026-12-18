@@ -7,7 +7,7 @@ import (
 	"image/draw"
 	"image/png"
 
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // CaptureFrame captures one 3D frame (optionally stopping after maxDraws draws

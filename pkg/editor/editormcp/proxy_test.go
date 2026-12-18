@@ -8,7 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // startProxy runs a proxy for root and connects a client to it in memory, speaking protocol when it is not empty.

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // FormatVersion is the version written to every Recording and the only one Decode accepts.

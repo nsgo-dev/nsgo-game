@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 const mcpCutsceneBefore = `# yaml-language-server: $schema=https://nsgo.games/schemas/cutscene.v2.json

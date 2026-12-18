@@ -8,7 +8,7 @@ order: 99
 `game/world3d` provides 3D world-building primitives built on [math3d](math3d.md): heightmap terrain, modular 3D mesh `GridMap`s, procedural scattered foliage with frustum/distance culling, and floating-origin chunk streaming. [pathfind3d](pathfind3d.md) builds 3D navigation meshes and agents on its chunk coordinates.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/world3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/world3d"
 ```
 
 ## Heightmap terrain (`Heightmap`)
@@ -196,7 +196,7 @@ For multiple focal points (such as a player plus a teleport destination), call `
 
 ## CSG blockouts (`world3d/csg`)
 
-`github.com/nsgo-dev/game/pkg/world3d/csg` implements pure-Go BSP constructive solid geometry (`OpUnion`, `OpIntersection`, `OpSubtract`) on closed manifold meshes in `float64`, with T-junction healing for watertight output, per-face material IDs, generated normals and UVs, `physics3d.TriMeshCollider` baking, and deterministic `.glb` export (`EncodeGLB`):
+`github.com/nsgo-dev/nsgo-game/pkg/world3d/csg` implements pure-Go BSP constructive solid geometry (`OpUnion`, `OpIntersection`, `OpSubtract`) on closed manifold meshes in `float64`, with T-junction healing for watertight output, per-face material IDs, generated normals and UVs, `physics3d.TriMeshCollider` baking, and deterministic `.glb` export (`EncodeGLB`):
 
 ```go
 shell, _ := csg.Box(math3d.Vec3{X: 10, Y: 4, Z: 8})

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // ToolTemplatesList lists the project templates the Start Screen offers, described by their template.yaml manifests.

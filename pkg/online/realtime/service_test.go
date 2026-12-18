@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/backend"
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	"github.com/nsgo-dev/game/pkg/online/social"
-	"github.com/nsgo-dev/game/pkg/online/wsclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/backend"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 )
 
 func testVerifier(_ context.Context, tok string) (string, error) {

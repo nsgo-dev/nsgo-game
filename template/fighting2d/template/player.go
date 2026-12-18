@@ -3,8 +3,8 @@ package main
 import (
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/fighting"
-	"github.com/nsgo-dev/game/pkg/framedata"
+	"github.com/nsgo-dev/nsgo-game/pkg/fighting"
+	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 )
 
 // stepRate is the fixed steps per second the game runs at, which frame data is counted in.

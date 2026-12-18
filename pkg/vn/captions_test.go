@@ -3,9 +3,9 @@ package vn_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/a11y"
-	"github.com/nsgo-dev/game/pkg/dialogue"
-	"github.com/nsgo-dev/game/pkg/vn"
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/vn"
 )
 
 func TestCaptionBridgeMirrorsPresenterLinesAndClearsAtEnd(t *testing.T) {

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 // TestApplyBriefTargetStatusesKeepsUnmeasuredPending checks that a brief target without a measured metric stays pending and that a measured one is judged by the brief's own bounds, not the playtest.yaml goal the metric carries.

@@ -229,7 +229,7 @@ func fetchEditorReleasesDesktop() ([]EditorRelease, error) {
 
 func fetchEditorReleasesFromAPI(ctx context.Context, apiBase, goos, goarch string) ([]EditorRelease, error) {
 	base := strings.TrimRight(apiBase, "/")
-	u := base + "/repos/nsgo-dev/game/releases?per_page=15"
+	u := base + "/repos/nsgo-dev/nsgo-game/releases?per_page=15"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
@@ -246,7 +246,7 @@ func fetchEditorReleasesFromAPI(ctx context.Context, apiBase, goos, goarch strin
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub releases HTTP %d for nsgo-dev/game", resp.StatusCode)
+		return nil, fmt.Errorf("GitHub releases HTTP %d for nsgo-dev/nsgo-game", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {

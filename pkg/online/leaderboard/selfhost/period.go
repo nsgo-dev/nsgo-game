@@ -5,7 +5,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
 
 // AllTimePeriod is the ID of an all-time board's only period.

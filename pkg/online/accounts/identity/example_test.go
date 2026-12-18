@@ -13,7 +13,7 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/identity"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/identity"
 )
 
 func jwtPart(v any) string {

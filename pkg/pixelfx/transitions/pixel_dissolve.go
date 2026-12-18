@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // PixelDissolve is a blocky pixel-dissolve screen transition: clumps of blocks wink in with cooling neon outlines and glints, then collapse and sparkle away. It is registered as "transitions/pixel-dissolve".

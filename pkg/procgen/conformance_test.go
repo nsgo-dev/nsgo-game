@@ -3,8 +3,8 @@ package procgen_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
 )
 
 // TestFormatConformance checks the rules, room templates and placement formats on testdata/canonical, which holds fixtures in the bytes EncodeRules and EncodeRoomTemplates write; testdata/ruins.yaml keeps its hand-written comment and flow style for the parser tests and fuzz seeds.

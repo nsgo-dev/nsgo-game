@@ -1,6 +1,6 @@
 # NSGo Game Metroidvania Template
 
-A small 2D metroidvania built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game). A cloaked wanderer explores twelve rooms in two areas, Mossy Hollow and Ember Deep, to light the heart lantern. A sealed gate and a high ledge need the Updraft Feather's double jump, and a spiked tunnel and a cracked wall need the Ember Dash, so the route doubles back through rooms already seen. Save points keep the room, the abilities, the items taken and the map in one save; running out of health returns the run to the last save.
+A small 2D metroidvania built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game). A cloaked wanderer explores twelve rooms in two areas, Mossy Hollow and Ember Deep, to light the heart lantern. A sealed gate and a high ledge need the Updraft Feather's double jump, and a spiked tunnel and a cracked wall need the Ember Dash, so the route doubles back through rooms already seen. Save points keep the room, the abilities, the items taken and the map in one save; running out of health returns the run to the last save.
 
 It shows:
 
@@ -49,8 +49,8 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Layout

@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/internal/yamlzero"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // GhostVersion is the Ghost schema version written by EncodeGhost and accepted by ParseGhost.

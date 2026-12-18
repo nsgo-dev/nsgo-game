@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // BuildInfoVersion is the version of the JSON build info file -build-hook reads (MarshalBuildInfo, ParseBuildInfo).

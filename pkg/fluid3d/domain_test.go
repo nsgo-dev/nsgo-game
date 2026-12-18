@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/fluid3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/fluid3d"
 )
 
 func goldenCampfireDomain(t *testing.T) (*fluid3d.Domain, fluid3d.Source) {

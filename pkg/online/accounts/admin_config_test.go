@@ -3,10 +3,10 @@ package accounts_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
 // TestConfigReservesTheAdminAudience checks that no player can get a token an admin listener accepts: the configuration refuses "admin" as the game's audience and as an audience RefreshFor serves.

@@ -1,6 +1,6 @@
 # NSGo Survivors Template
 
-A survivors-like built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): one ten-minute stage of a growing horde, three weapons that fire on their own, three passives, an evolution, experience gems, chests, a level-up screen and a final boss, playable with the keyboard, a game controller and touch, on desktop, mobile and the web.
+A survivors-like built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): one ten-minute stage of a growing horde, three weapons that fire on their own, three passives, an evolution, experience gems, chests, a level-up screen and a final boss, playable with the keyboard, a game controller and touch, on desktop, mobile and the web.
 
 It shows:
 
@@ -57,7 +57,7 @@ GOFLAGS=-tags=release go tool nsgo build -target macos_arm64,windows_x64,linux_x
 
 ## Layout
 
-- `game.yaml`: the project file, with the window, the viewport, the input map, the audio buses and the export presets. `nsgo.yaml` follows it; run `go run github.com/nsgo-dev/game/cmd/game project sync` after editing it.
+- `game.yaml`: the project file, with the window, the viewport, the input map, the audio buses and the export presets. `nsgo.yaml` follows it; run `go run github.com/nsgo-dev/nsgo-game/cmd/game project sync` after editing it.
 - `data/stage.yaml`: the stage: the hero, the experience curve, the gems and the spawn schedule, in the `spawn` package's format.
 - `data/enemies.yaml`: the enemy kinds, each a minion, an elite or the boss.
 - `data/weapons.yaml`: the weapons and passives, with five ranks each, and the evolution.

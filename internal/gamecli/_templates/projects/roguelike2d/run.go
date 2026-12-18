@@ -5,12 +5,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ability"
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/loot"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/rpgdata"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/ability"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/loot"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 // outcome is how a run stands.

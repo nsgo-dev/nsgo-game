@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/sqlstore"
 )
 
 // Open connects to the Postgres database named by dsn (a URL or key=value

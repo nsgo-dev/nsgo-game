@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/expr"
-	"github.com/nsgo-dev/game/pkg/flow"
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 	"go.yaml.in/yaml/v3"
 )
 

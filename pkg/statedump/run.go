@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/replay"
-	"github.com/nsgo-dev/game/pkg/scene"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene"
 )
 
 // Source names the parts of a game that Capture reads. Every field is optional.

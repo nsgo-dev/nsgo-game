@@ -3,7 +3,7 @@ package gltf
 import (
 	"encoding/json"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // PrimitiveMode specifies the topology of a mesh primitive.

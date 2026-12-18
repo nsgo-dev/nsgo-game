@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
 // adminVerbs are what follows game admin operator.

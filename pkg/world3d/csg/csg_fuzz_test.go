@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/world3d/csg"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
 func FuzzCSGBooleans(f *testing.F) {

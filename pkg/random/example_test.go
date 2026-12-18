@@ -3,7 +3,7 @@ package random_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // A Stream gives the same sequence for the same seed on every platform, so a seeded level or replay comes out the same.

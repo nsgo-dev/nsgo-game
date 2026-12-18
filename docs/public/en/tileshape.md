@@ -5,10 +5,10 @@ group: 2D Games
 order: 42
 ---
 
-`github.com/nsgo-dev/game/pkg/tilemap/tileshape` derives collision and lighting geometry from a [`tilemap.Tilemap`](tilemap.md): a `View` that [physics](physics.md) and the [platformer](platformer.md) controller take as their `TileGrid`, slopes from slanted and partial tiles, the merged outline of solid cells and tile shapes, static boxes, and [lights2d](lights2d.md) occluders.
+`github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape` derives collision and lighting geometry from a [`tilemap.Tilemap`](tilemap.md): a `View` that [physics](physics.md) and the [platformer](platformer.md) controller take as their `TileGrid`, slopes from slanted and partial tiles, the merged outline of solid cells and tile shapes, static boxes, and [lights2d](lights2d.md) occluders.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tilemap/tileshape"
+import "github.com/nsgo-dev/nsgo-game/pkg/tilemap/tileshape"
 ```
 
 ## Tile shapes

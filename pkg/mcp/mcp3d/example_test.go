@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
 )
 
 // scene is a tiny in-memory Provider: a ground plane and a player standing on it.

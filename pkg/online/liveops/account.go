@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

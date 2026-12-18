@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/audit"
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func TestInitWritesAParsableConfigAndRefusesToReplaceIt(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 
 	"modernc.org/sqlite"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
-	"github.com/nsgo-dev/game/pkg/online/social/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/sqlstore"
 )
 
 // New migrates a database/sql handle to the social schema and stores mutual friend edges in one transaction.

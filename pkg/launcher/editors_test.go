@@ -44,11 +44,11 @@ func TestInspectMacOSEditorBundleAndFetchReleases(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/nsgo-dev/game/releases":
+		case "/repos/nsgo-dev/nsgo-game/releases":
 			_, _ = w.Write([]byte(`[
 				{
 					"tag_name": "v0.3.0",
-					"html_url": "https://github.com/nsgo-dev/game/releases/tag/v0.3.0",
+					"html_url": "https://github.com/nsgo-dev/nsgo-game/releases/tag/v0.3.0",
 					"assets": [
 						{"name": "appcast-macos_arm64.xml", "size": 500, "browser_download_url": "https://example.invalid/appcast.xml"},
 						{"name": "nsgo-game-editor-0.3.0-macos-arm64.dmg", "size": 81000000, "browser_download_url": "https://example.invalid/editor-0.3.0.dmg"},

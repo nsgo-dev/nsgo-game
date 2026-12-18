@@ -9,7 +9,7 @@ This page summarizes the core packages and how their parts behave, from package 
 
 ## API reference
 
-The [API reference](https://nsgo.games/docs/api/) has a page for each package of `github.com/nsgo-dev/game`, rendered from the doc comments in its source at every build of the site, as `go doc` shows them: the package's doc, an index, then its constants, variables, functions and types, each type with its values, constructors and methods. Every exported identifier has an anchor named as pkg.go.dev names it, `Name` for a constant, variable, function or type and `Type.Name` for a method, a struct field or an interface method, so `https://nsgo.games/docs/api/pkg/gameloop/#Loop.Update` is `Loop.Update`. A declaration that only some targets build lists them.
+The [API reference](https://nsgo.games/docs/api/) has a page for each package of `github.com/nsgo-dev/nsgo-game`, rendered from the doc comments in its source at every build of the site, as `go doc` shows them: the package's doc, an index, then its constants, variables, functions and types, each type with its values, constructors and methods. Every exported identifier has an anchor named as pkg.go.dev names it, `Name` for a constant, variable, function or type and `Type.Name` for a method, a struct field or an interface method, so `https://nsgo.games/docs/api/pkg/gameloop/#Loop.Update` is `Loop.Update`. A declaration that only some targets build lists them.
 
 Search the site for a declaration such as `NewStore` or a qualified field such as `Loop.Update`. Select the matching symbol below the package result to jump to its definition. Select **API reference** in the search filters to limit results to the reference.
 
@@ -26,7 +26,7 @@ Library packages expose runnable examples for their main entry points: `Example`
 ## Loop
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gameloop"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 ```
 
 `Loop` runs a game's updates at a fixed rate on a scope's display frames, and draws once a frame in between.
@@ -51,7 +51,7 @@ func (l *Loop) Run(cx *core.Scope) (stop func())
 ## sprite
 
 ```go
-import "github.com/nsgo-dev/game/pkg/sprite"
+import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 ```
 
 Atlases, frames, animations, sprites and batches drawn into a `Canvas`.
@@ -102,7 +102,7 @@ batch.Draw(d)
 ## sound
 
 ```go
-import "github.com/nsgo-dev/game/pkg/sound"
+import "github.com/nsgo-dev/nsgo-game/pkg/sound"
 ```
 
 The `Mixer`, its effects and music, on top of NSGo's `audio` package. Its methods are called on the engine's goroutine, as `audio`'s are.

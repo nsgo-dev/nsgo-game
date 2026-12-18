@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loot"
+	"github.com/nsgo-dev/nsgo-game/pkg/loot"
 )
 
 const canonicalPoolDoc = `version: 1

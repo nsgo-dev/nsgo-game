@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // crateGLBPath is the textured model the tests' project names, which TestCrateFixtureIsCurrent keeps equal to what crateGLB generates.

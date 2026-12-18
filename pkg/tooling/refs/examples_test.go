@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // TestExamplesIndexed keeps the sample games and the game new templates indexed: every scene and resource file in them has a uid and every project index is up to date, so game index has nothing left to do. When it fails, run go run ./cmd/game index on the directory it names, from the repository root.

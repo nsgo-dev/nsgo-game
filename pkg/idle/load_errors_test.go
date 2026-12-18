@@ -3,8 +3,8 @@ package idle_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
 )
 
 func TestParseLocaleLoadErrors(t *testing.T) {

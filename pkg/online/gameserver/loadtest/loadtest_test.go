@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/gameserver/loadtest"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/loadtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func TestRampUpSchedule(t *testing.T) {

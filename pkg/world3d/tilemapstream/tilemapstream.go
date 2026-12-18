@@ -1,7 +1,7 @@
 // Package tilemapstream is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
 //
-// Package tilemapstream bridges github.com/nsgo-dev/game/pkg/world3d.ChunkStreamer
-// onto a sparse chunked github.com/nsgo-dev/game/pkg/tilemap.TileLayer,
+// Package tilemapstream bridges github.com/nsgo-dev/nsgo-game/pkg/world3d.ChunkStreamer
+// onto a sparse chunked github.com/nsgo-dev/nsgo-game/pkg/tilemap.TileLayer,
 // keeping pkg/world3d free of tilemap and NSGo UI dependencies.
 package tilemapstream
 
@@ -9,8 +9,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // Config configures a Streamer that drives a sparse chunked tilemap.TileLayer

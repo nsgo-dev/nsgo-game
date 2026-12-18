@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/economy/pgstore"
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/economy/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/storetest"
 )
 
 const dsnEnv = "ECONOMY_POSTGRES_DSN"

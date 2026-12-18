@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // objectTarget is the objects an edit tool writes to, resolved once before the tool takes its holds, so the hold and the write name the same objects whatever the person selects in between.

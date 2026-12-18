@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // turning a quarter a loop keeps every part seamless: 16 ticks, a square, and 12 runes in a pattern of three; variables so expressions with them round step by step as JavaScript's do

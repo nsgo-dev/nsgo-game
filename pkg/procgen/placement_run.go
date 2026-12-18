@@ -6,13 +6,13 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/tilemap"
-	"github.com/nsgo-dev/game/pkg/tween"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/tween"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // poissonAttempts is how many candidates Bridson's algorithm tries around an active point before retiring it, and shapeAttempts how many darts per requested point a shape step throws before giving up on reaching its count.

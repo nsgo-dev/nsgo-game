@@ -7,7 +7,7 @@ package arcane
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // the hand, the target, how many points each ribbon keeps; variables so expressions with them round step by step as JavaScript's do

@@ -11,9 +11,9 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/yamlzero"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"go.yaml.in/yaml/v3"
 )
 

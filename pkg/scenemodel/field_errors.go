@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // ObjectError reports the object Build was building when it failed, so a caller can find the failing layer and object with errors.As instead of parsing the message. Err is the underlying failure; it often wraps a *sceneformat.FieldError with the field's document path.

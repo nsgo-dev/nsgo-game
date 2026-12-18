@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	selfhostclient "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
+	selfhostclient "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client"
 )
 
 // selfHostClient is the part of selfhost/client.Client the service calls. Service holds it as an interface, and only WithSelfHost converts *selfhostclient.Client to it, so a game that never calls WithSelfHost does not link selfhost/client, net/http, or crypto/tls into its binary.

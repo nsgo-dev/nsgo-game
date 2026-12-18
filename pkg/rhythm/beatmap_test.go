@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/rhythm"
+	"github.com/nsgo-dev/nsgo-game/pkg/rhythm"
 )
 
 const sampleMap = rhythm.SchemaComment + `

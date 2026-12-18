@@ -7,7 +7,7 @@ import (
 	"encoding/binary"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 // BigMode exercises a 64-bit unsigned enum with values above 2^53.

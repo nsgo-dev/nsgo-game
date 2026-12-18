@@ -8,7 +8,7 @@ order: 131
 `game/pkg/online/portmap` 为玩家自建服务器（`netplay.NewListenHost`、`netplay.ListenUDPServer` 或 `netplay.ListenWebSocket`）自动向路由器申请、续租并移除端口映射，使局域网外的玩家无需手动配置路由器端口转发即可直连。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/portmap"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/portmap"
 ```
 
 ## 打开端口映射

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/achievements"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/achievements"
 	"github.com/nsgo-dev/nsgo/gameservices"
 )
 

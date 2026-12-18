@@ -16,7 +16,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/wsproto"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/wsproto"
 )
 
 // Channel selects delivery semantics for a packet.

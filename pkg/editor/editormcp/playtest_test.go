@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 const fixturePlaytestYAML = `# yaml-language-server: $schema=https://nsgo.games/schemas/playtest.v1.json

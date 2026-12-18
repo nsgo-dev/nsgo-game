@@ -31,7 +31,7 @@ A fixed step and a seeded [`random.Stream`](determinism.md) make every run repea
 Install the [Agent Skill](agent-skill.md) so the agent knows the commands and file formats, then connect it to the editor:
 
 ```sh
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 go tool game mcp install
 ```
 

@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/match3"
-	"github.com/nsgo-dev/game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
 	"go.yaml.in/yaml/v3"
 )
 

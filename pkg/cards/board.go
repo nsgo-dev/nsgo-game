@@ -6,10 +6,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/tags"
-	"github.com/nsgo-dev/game/pkg/tween"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/tags"
+	"github.com/nsgo-dev/nsgo-game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

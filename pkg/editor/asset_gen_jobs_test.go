@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/genjob"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/genjob"
 )
 
 func TestCancelAssetGenerationMarksJobCancelled(t *testing.T) {

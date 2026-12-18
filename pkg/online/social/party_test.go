@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver"
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 func TestPartyLifecycle(t *testing.T) {

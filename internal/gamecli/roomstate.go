@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/roomstate"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/roomstate"
 )
 
 // roomstateCommand generates deterministic Go room state types, view-filtered binary codecs, and client change callbacks from *.roomstate.yaml schemas, and with -check verifies that committed generated files match their schemas.

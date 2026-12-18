@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // The reference values integrate Planck's law against the CIE 1931 2-degree color matching functions at 1 nm steps (cvrl.org ciexyz31_1.csv, 360 to 830 nm), independently of the 5 nm table BlackbodyColor uses, then convert XYZ to linear sRGB with the IEC 61966-2-1 matrix, clamp negatives and normalize the largest channel to 1.

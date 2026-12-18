@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/wsproto"
-	"github.com/nsgo-dev/game/pkg/online/wsclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/wsproto"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 )
 
 // testServer is an in-process RFC 6455 server for one client: it answers the upgrade and hands the connection to handle, which drives the test's side of the conversation. It uses the same wsproto framing the client is built on, so a bug shared by both sides would cancel out only if it were symmetric, and the fragmented-frame and raw close-code tests write their frames by hand to stay honest.

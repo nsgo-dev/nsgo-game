@@ -23,16 +23,16 @@ order: 2
 用 `game` 命令的 `new` 子命令创建项目（见[命令行](cli.md#安装)）。它把起手模板写入一个新目录，再让 Go 把游戏层和 `game` 工具加入它的 `go.mod`，与模板自带的 `nsgo` 工具并列：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 cd mygame
 go tool nsgo dev
 ```
 
 在创建好的项目内，使用 `go tool game <command>` 运行模块固定的 `game` 工具（例如 `go tool game check` 或 `go tool game generate`）。 在构建或发布前运行 `go tool game doctor` 检查项目。
 
-起手模板包含精灵动画、点击得分和测试。它的设置都在[项目文件](project.md) `game.yaml` 中，`nsgo.yaml` 与之保持一致。`new` 用目录名作为这两个文件里的 `name` 和 `id`，以及模块路径；`-name` 和 `-module` 可以另行指定，例如 `-module example.com/mygame`。所有参数见[命令行](cli.md#new)；`-template` 可以从其他[项目模板](templates.md)开始，`new -list` 会列出它们。发布游戏之前，把应用标识改成你自己的：在 `game.yaml` 中修改游戏名称和应用标识，然后运行 `go run github.com/nsgo-dev/game/cmd/game project sync` 把它们写入 `nsgo.yaml`。
+起手模板包含精灵动画、点击得分和测试。它的设置都在[项目文件](project.md) `game.yaml` 中，`nsgo.yaml` 与之保持一致。`new` 用目录名作为这两个文件里的 `name` 和 `id`，以及模块路径；`-name` 和 `-module` 可以另行指定，例如 `-module example.com/mygame`。所有参数见[命令行](cli.md#new)；`-template` 可以从其他[项目模板](templates.md)开始，`new -list` 会列出它们。发布游戏之前，把应用标识改成你自己的：在 `game.yaml` 中修改游戏名称和应用标识，然后运行 `go run github.com/nsgo-dev/nsgo-game/cmd/game project sync` 把它们写入 `nsgo.yaml`。
 
-NSGo 自带的命令也能从模板模块写出同一个起手模板，但不包含 `game` 工具：`nsgo init -template github.com/nsgo-dev/game/template -module example.com/mygame mygame`。这需要支持 [Go 模块模板](https://nsgo.dev/zh/docs/getting-started/#来自-go-模块的模板)的 NSGo 命令，例如安装好的 v0.4.0 或更新版本的 `nsgo`。它写出的 `game.yaml` 和 `nsgo.yaml` 把游戏命名为 `Starter Game`，需要你自己修改。
+NSGo 自带的命令也能从模板模块写出同一个起手模板，但不包含 `game` 工具：`nsgo init -template github.com/nsgo-dev/nsgo-game/template -module example.com/mygame mygame`。这需要支持 [Go 模块模板](https://nsgo.dev/zh/docs/getting-started/#来自-go-模块的模板)的 NSGo 命令，例如安装好的 v0.4.0 或更新版本的 `nsgo`。它写出的 `game.yaml` 和 `nsgo.yaml` 把游戏命名为 `Starter Game`，需要你自己修改。
 
 如果你已经检出了本仓库，`go run ./cmd/game new ../mygame` 会用 `template/template/` 中的起手模板创建项目；从检出的仓库构建的命令没有自己的版本号，所以除非用 `-version` 指定，项目会依赖 `main` 分支上的游戏层，它不会比检出的模板更旧。也可以在仓库根目录运行 `go tool nsgo dev ./template/template`，直接启动模板游戏。
 
@@ -89,7 +89,7 @@ go tool nsgo dev -target android
 
 给任意 `nsgo dev` 命令加上 `-fps`，可以在运行中的游戏画面上叠加 NSGo 的性能监视器。
 
-如果还想在保存 `resources/` 下的图集、图片和数据文件时让运行中的游戏重新加载它们，用 `go tool game dev` 运行游戏（先执行 `go get -tool github.com/nsgo-dev/game/cmd/game`），并用 `hotreload.NewDevWatcher` 在这些文件上启动监视器，做法见[保存时重新加载](assets.md#保存时重新加载)。
+如果还想在保存 `resources/` 下的图集、图片和数据文件时让运行中的游戏重新加载它们，用 `go tool game dev` 运行游戏（先执行 `go get -tool github.com/nsgo-dev/nsgo-game/cmd/game`），并用 `hotreload.NewDevWatcher` 在这些文件上启动监视器，做法见[保存时重新加载](assets.md#保存时重新加载)。
 
 ## 用 Loop 和 sprite.Batch 绘制精灵
 
@@ -105,8 +105,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -271,9 +271,9 @@ if jump != nil {
 - 跟着[教程](tutorial.md)分九章从空项目做出一款完整的游戏 Star Catcher，直到构建发布包。
 - 阅读各个包的详细指南：[Loop](loop.md)、[sprite](sprite.md) 和 [sound](sound.md)，或查阅[核心包](packages.md)摘要以及[API 稳定性](stability.md)中链接的包指南。
 - 如果项目由多人编辑，请在第一次克隆或合并场景前阅读[团队协作](teams.md)。
-- 试玩并阅读示例平台跳跃游戏 [Cave Run](https://github.com/nsgo-dev/game/tree/main/examples/caverun)：它用到了 Loop、键盘、游戏手柄和屏幕触控控件上的输入动作、精灵批次、带镜头和隐藏折线碰撞层（polyline collision layer）的 Tiled 地图、场景、声音分组以及原生 HUD 和暂停菜单，带有 1000 个精灵的压力模式，以及在无界面环境中把关卡一直玩到终点的测试。
-- 探索 3D glTF 场景示例 [Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d)：在 NSGo 的 `gpu.View` 上通过 `game/gltf` 加载内嵌的二进制 glTF 2.0 庭院场景，使用 `render3d.UploadMesh` 与 `render3d.UploadTexture` 上传网格与纹理，通过 `render3d.LightRig`（定向主光、环绕暖色点光源、神龛光晕与环境光）和 render3d 的金属度-粗糙度 PBR 着色照亮场景，并配有 `scene3d.OrbitController` 轨道相机与原生 `scene.HUD3D` 界面叠层。
-- 在 [Showcase 3D](https://github.com/nsgo-dev/game/tree/main/examples/showcase3d) 里走一走：一个用场景文件和 Kenney 的 CC0 glTF 模型搭成的小镇广场，包括由 `anim3d.Player` 驱动的蒙皮角色、随时间变化的物理天空与太阳、经 `scenemodel.Renderer` 和 `scenemodel.PostTarget` 绘制的级联阴影、雾与泛光、在 GPU 上模拟的萤火虫和火星、键盘、游戏手柄与触摸输入，以及用于录制视频、结果确定的演示模式。
+- 试玩并阅读示例平台跳跃游戏 [Cave Run](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/caverun)：它用到了 Loop、键盘、游戏手柄和屏幕触控控件上的输入动作、精灵批次、带镜头和隐藏折线碰撞层（polyline collision layer）的 Tiled 地图、场景、声音分组以及原生 HUD 和暂停菜单，带有 1000 个精灵的压力模式，以及在无界面环境中把关卡一直玩到终点的测试。
+- 探索 3D glTF 场景示例 [Lantern 3D](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/lantern3d)：在 NSGo 的 `gpu.View` 上通过 `game/gltf` 加载内嵌的二进制 glTF 2.0 庭院场景，使用 `render3d.UploadMesh` 与 `render3d.UploadTexture` 上传网格与纹理，通过 `render3d.LightRig`（定向主光、环绕暖色点光源、神龛光晕与环境光）和 render3d 的金属度-粗糙度 PBR 着色照亮场景，并配有 `scene3d.OrbitController` 轨道相机与原生 `scene.HUD3D` 界面叠层。
+- 在 [Showcase 3D](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/showcase3d) 里走一走：一个用场景文件和 Kenney 的 CC0 glTF 模型搭成的小镇广场，包括由 `anim3d.Player` 驱动的蒙皮角色、随时间变化的物理天空与太阳、经 `scenemodel.Renderer` 和 `scenemodel.PostTarget` 绘制的级联阴影、雾与泛光、在 GPU 上模拟的萤火虫和火星、键盘、游戏手柄与触摸输入，以及用于录制视频、结果确定的演示模式。
 - 准备好检查所有目标平台并构建 macOS、Windows、Linux、Web、iOS 和 Android 发布包时，阅读[构建与发布](shipping.md)。
 
 

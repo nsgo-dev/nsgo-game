@@ -6,7 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 )
 
 // TestCheckLabelStyleFonts checks that game check warns about a label style whose font names a font file, which LabelStyle cannot load (its font is a family name), and reports a label style file that does not parse (#3739).

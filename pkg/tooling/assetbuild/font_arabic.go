@@ -11,7 +11,7 @@ import (
 	gtfont "github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/language"
 	"github.com/go-text/typesetting/shaping"
-	"github.com/nsgo-dev/game/pkg/text"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/vector"

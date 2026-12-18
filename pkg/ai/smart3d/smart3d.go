@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/tagmatch"
-	"github.com/nsgo-dev/game/pkg/ai"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/spatial/index"
-	"github.com/nsgo-dev/game/pkg/tags"
+	"github.com/nsgo-dev/nsgo-game/internal/tagmatch"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/spatial/index"
+	"github.com/nsgo-dev/nsgo-game/pkg/tags"
 )
 
 const defaultCellSize = 16.0

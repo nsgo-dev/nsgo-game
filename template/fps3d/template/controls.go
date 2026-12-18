@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 )
 
 // Action and axis names, as game.yaml's input map and controls.touch.yaml declare them.

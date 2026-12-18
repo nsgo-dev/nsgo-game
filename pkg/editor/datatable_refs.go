@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/projectwalk"
-	"github.com/nsgo-dev/game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/internal/projectwalk"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 )
 
 // DataTableRefTarget identifies one row in a data table referenced by a `ref=<table>` column.

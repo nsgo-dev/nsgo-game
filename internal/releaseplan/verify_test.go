@@ -58,8 +58,8 @@ func TestVerifyBinaryDetectsMissingReleaseTagAndDebugSymbols(t *testing.T) {
 
 import (
 	"fmt"
-	"github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

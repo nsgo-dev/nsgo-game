@@ -5,7 +5,7 @@ group: 核心概念
 order: 25
 ---
 
-`github.com/nsgo-dev/game/pkg/project` 负责读取、检查、写入并应用 `game.yaml`。它是游戏根目录下唯一保存项目设置的文件：游戏名称、标识与版本，窗口与虚拟分辨率，输入映射，音频总线，启动时加载的场景与资源，各平台的导出预设，它启用的 Go 插件、`game assets` 构建的资源目标，以及安装到项目中的库包。游戏在启动时读取它，[`game project`](cli.md#project) 命令检查并应用它，[`game plugin`](cli.md#plugin) 管理其中的插件和生成的接入文件，编辑器打开、编辑并保存它，`game release` 读取其中的导出预设，`game assets` 读取其中的资源目标。
+`github.com/nsgo-dev/nsgo-game/pkg/project` 负责读取、检查、写入并应用 `game.yaml`。它是游戏根目录下唯一保存项目设置的文件：游戏名称、标识与版本，窗口与虚拟分辨率，输入映射，音频总线，启动时加载的场景与资源，各平台的导出预设，它启用的 Go 插件、`game assets` 构建的资源目标，以及安装到项目中的库包。游戏在启动时读取它，[`game project`](cli.md#project) 命令检查并应用它，[`game plugin`](cli.md#plugin) 管理其中的插件和生成的接入文件，编辑器打开、编辑并保存它，`game release` 读取其中的导出预设，`game assets` 读取其中的资源目标。
 
 ## 文件内容
 

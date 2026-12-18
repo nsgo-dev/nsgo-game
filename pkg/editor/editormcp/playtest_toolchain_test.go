@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 func TestDefaultPlaytestRunnerReceivesResolvedGoEnv(t *testing.T) {

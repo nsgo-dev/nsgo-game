@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/cues"
-	"github.com/nsgo-dev/game/pkg/cues/cuefx"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 )
 
 func ExampleNewRunner() {

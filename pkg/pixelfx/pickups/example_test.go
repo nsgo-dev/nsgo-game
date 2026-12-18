@@ -3,8 +3,8 @@ package pickups_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/pickups"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/pickups"
 )
 
 // Importing the package registers its effects; render the spinning coin's frames for a sprite sheet.

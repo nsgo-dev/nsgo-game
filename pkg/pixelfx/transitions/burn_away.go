@@ -7,7 +7,7 @@ package transitions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // BurnAway is a fire screen transition: the screen burns in from its edges behind a ragged ember line of licking flames, embers and smoke, then smoulders and burns open from the middle. It is registered as "transitions/burn-away".

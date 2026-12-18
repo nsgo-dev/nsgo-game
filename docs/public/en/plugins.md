@@ -9,8 +9,8 @@ A Go plugin is a Go module that extends a game's runtime, the scene editor, or t
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 )
 ```
 
@@ -85,10 +85,10 @@ Setting `System.Stage` constrains the system with `entities.After(stage.Start())
 
 ### Development-time contributions (`pkg/gameplugin/devplugin`)
 
-MCP bridge prefabs (`pkg/mcp`) and playtest bots (`pkg/tooling/playtest`) depend on heavier inspection and replay packages that shipped game binaries should not link (see [Package Size Budgets](package-size-budgets.md)). Those contributions live in the separate `github.com/nsgo-dev/game/pkg/gameplugin/devplugin` package:
+MCP bridge prefabs (`pkg/mcp`) and playtest bots (`pkg/tooling/playtest`) depend on heavier inspection and replay packages that shipped game binaries should not link (see [Package Size Budgets](package-size-budgets.md)). Those contributions live in the separate `github.com/nsgo-dev/nsgo-game/pkg/gameplugin/devplugin` package:
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gameplugin/devplugin"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameplugin/devplugin"
 
 devHost := &devplugin.Host{Bridge: bridge}
 if err := devplugin.Install(devHost, devplugin.Plugin{
@@ -158,7 +158,7 @@ Similarly, `requires` and `conflicts` are keyed by Go module path (such as `exam
 | `license` | No | Single-line license identifier such as `MIT` or `Apache-2.0`. |
 | `authors` | No | List of non-empty, single-line author names without duplicates. |
 | `repository` | No | `http://` or `https://` URL of the plugin's source repository. |
-| `engine` | Yes | Semantic version constraint on `github.com/nsgo-dev/game`, such as `>=0.4.0 <0.5.0` or `^0.4.0`. |
+| `engine` | Yes | Semantic version constraint on `github.com/nsgo-dev/nsgo-game`, such as `>=0.4.0 <0.5.0` or `^0.4.0`. |
 | `api` | Yes | Positive integer `gameplugin.APIVersion` the plugin targets (for example, `1`). |
 | `platforms` | No | Either `[all]` alone, or a subset of `macos`, `windows`, `linux`, `ios`, `android` and `web`. When omitted, every platform is supported. |
 | `entries` | Yes | Go package import paths inside `module`. At least one of `entries.runtime`, `entries.editor`, or `entries.cli` must be set. |
@@ -245,7 +245,7 @@ A `both` module for `healthkit` holds:
 
 | Path | What it holds |
 | --- | --- |
-| `go.mod` | The module, requiring `github.com/nsgo-dev/game` at the version of the `game` command that wrote it, with the `game` and `nsgo` tools |
+| `go.mod` | The module, requiring `github.com/nsgo-dev/nsgo-game` at the version of the `game` command that wrote it, with the `game` and `nsgo` tools |
 | `plugin.yaml` | `manifestVersion: 1`, the name and module, `engine` for the current minor release series (such as `>=0.4.0 <0.5.0`), `api`, both `entries`, and `contributes` |
 | `healthkit/` | The runtime entry: the `healthkit` component (one `value` field) and `func Plugin() gameplugin.Plugin` with its snapshot codec. It never imports the editor |
 | `healthkiteditor/` | The editor entry: `func Plugin() editor.Plugin` with an Overview panel and a Reset command, which agents reach as `plugin.healthkit.reset` |

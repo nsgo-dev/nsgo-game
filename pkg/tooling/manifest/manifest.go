@@ -19,7 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 )
 
 const (

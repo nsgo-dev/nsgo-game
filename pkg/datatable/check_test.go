@@ -6,8 +6,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 )
 
 func TestRegistryCheckFS(t *testing.T) {

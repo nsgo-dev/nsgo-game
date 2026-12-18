@@ -23,11 +23,11 @@ import (
 	"text/template"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/screenbind"
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/internal/screenbind"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // generateCommand writes the Go code and the YAML files of a new component, system, scene or prefab into a game project, typed Go bindings for a *.screen.yaml file, or the project's own editor command, which `game editor` runs.

@@ -8,7 +8,7 @@ order: 37
 `game/sprite` loads packed sprite atlases, plays frame animations on a fixed step, and draws Z-ordered sprite batches into an NSGo `core.Canvas`.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/sprite"
+import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 ```
 
 ## Atlases from TexturePacker and Aseprite
@@ -338,7 +338,7 @@ Readings from 2026-11-23 on a shared 24-core x86-64 Linux machine; the times mov
 | 1,000 | 219 µs → 81 µs | 1,000 → 3 | 76,000 → 206,400 |
 | 5,000 | 926 µs → 586 µs | 5,000 → 3 | 90,000 → 142,300 |
 
-Recording is the smaller part of a frame: the platform still draws every sprite. The largest sprite count this repository's `Batch` holds at 60 frames per second on a device, before and after, has not been measured yet ([#28](https://github.com/nsgo-dev/game/issues/28)).
+Recording is the smaller part of a frame: the platform still draws every sprite. The largest sprite count this repository's `Batch` holds at 60 frames per second on a device, before and after, has not been measured yet ([#28](https://github.com/nsgo-dev/nsgo-game/issues/28)).
 
 NSGo's own [many-sprite comparison](https://github.com/nsgo-dev/nsgo/blob/main/docs/architecture/performance.md#canvas-atlas-batching) of `DrawAtlas` against one `DrawImageFrom` per sprite, with its own fixture of 32 × 32 crops rather than this `Batch`, measured frame rates at a fixed sprite count: 5,000 sprites rose from 29.3 to 39.9 frames per second on a Pixel 3 XL, from 55.5 to 60.0 in headless Chromium and from 6.6 to 7.8 on macOS, with 1,000 sprites already at 60 frames per second on Android and Chromium. On Linux it has no reliable reading yet: in a shared Ubuntu VM the isolated Cairo replay of 5,000 sprites fell from 20.86 to 15.81 ms, but the end-to-end rates, which moved with the host's load, were lower in the first atlas run (25.54 to 10.83 at 1,000 sprites and 10.37 to 1.98 at 5,000), and NSGo calls for a paired run on a dedicated machine.
 

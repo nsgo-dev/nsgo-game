@@ -3,7 +3,7 @@ package physics3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 // Convex narrow phase (#808). Pairs that involve a ConvexHull or a Cylinder are tested with GJK, which finds the distance between two convex shapes or reports that they overlap, and EPA, which measures how deep an overlap is and along which direction. Spheres and capsules take part as a point or a segment plus a radius (their margin), so GJK alone resolves every shallow contact against them and EPA only runs when the cores themselves overlap. A contact's point is the centre of the patch where the two shapes' supporting features overlap, found by clipping one feature against the other, so a hull resting on a face or a cylinder standing on its end gets a point under its middle rather than at one corner. Everything runs in float64 in a fixed order with index tie-breaks, so the same inputs always give the same contact.

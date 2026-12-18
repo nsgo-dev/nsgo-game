@@ -3,8 +3,8 @@ package smart3d_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/ai/smart3d"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 func ExampleSmartObjects() {

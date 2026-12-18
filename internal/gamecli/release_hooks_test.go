@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 )
 
 const hookGameYAML = "version: 2\nplugins:\n  - name: levels\n    module: example.com/levels\nexport:\n  output: dist\n  presets:\n    - platform: web\n"
@@ -23,7 +23,7 @@ func newHookGameDir(t *testing.T, withEditor bool) string {
 	dir := newGameDir(t, hookGameYAML)
 	if withEditor {
 		writeFiles(t, dir, map[string]string{
-			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
+			"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
 		})
 	}
 	return dir

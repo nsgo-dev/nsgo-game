@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="リリース" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Go リファレンス" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="リリース" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Go リファレンス" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="ライセンス" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   <a href="https://nsgo.dev">NSGo</a> 向けの純 Go 製 2D・3D ゲームエンジン＆リアルタイム 3D ツールキット — macOS、iOS、Windows、Linux、Android、Web へ単一コードベースで出荷。
 </p>
 
-**NSGo Game**（`github.com/nsgo-dev/game`）は 1 つの NSGo ビューにゲームを描画しつつ、HUD・メニュー・ダイアログはネイティブ NSGo ビューのまま維持します。各パッケージは独立してインポートでき、手書き C なしで NSGo 公開 API のみを使用します。
+**NSGo Game**（`github.com/nsgo-dev/nsgo-game`）は 1 つの NSGo ビューにゲームを描画しつつ、HUD・メニュー・ダイアログはネイティブ NSGo ビューのまま維持します。各パッケージは独立してインポートでき、手書き C なしで NSGo 公開 API のみを使用します。
 
 [ウェブサイト](https://nsgo.games) · [ドキュメント](https://nsgo.games/docs/) · [プレイグラウンド](https://nsgo.games/playground/) · [ショーケース](https://nsgo.games/showcase/) · [API リファレンス](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@
 
 ```sh
 # 1. 新規プロジェクト作成（-template <name> で 27 種類から選択）
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. ホットリロード付きでネイティブ実行
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-[GitHub Releases](https://github.com/nsgo-dev/game/releases/latest) から単体デスクトップ版 **NSGo Game Editor** を入手するか、Go から起動、または Agent Skill を導入できます。
+[GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest) から単体デスクトップ版 **NSGo Game Editor** を入手するか、Go から起動、または Agent Skill を導入できます。
 
 ```sh
 # 単体版 NSGo Game Editor のインストール（macOS / Linux）
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # または Go からエディタを直接起動
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Agent Skill をインストール
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 詳細は [Getting Started](../../docs/public/en/getting-started.md) や全 9 章の [Star Catcher チュートリアル](../../docs/public/en/tutorial.md) を参照してください。
 
 ## パッケージ概要
 
-必要なものだけ `github.com/nsgo-dev/game/pkg/<name>` からインポートできます。全体一覧は [nsgo.games/packages](https://nsgo.games/packages/)、安定度は [API Stability](../../docs/public/en/stability.md) を参照してください。
+必要なものだけ `github.com/nsgo-dev/nsgo-game/pkg/<name>` からインポートできます。全体一覧は [nsgo.games/packages](https://nsgo.games/packages/)、安定度は [API Stability](../../docs/public/en/stability.md) を参照してください。
 
 | 分野 | 主なパッケージ |
 | --- | --- |
@@ -94,7 +94,7 @@ bunx skills add nsgo-dev/game
 
 ## テンプレートとサンプル
 
-27 種のテンプレート（2D プラットフォーマー、RPG、ローグライク、タワーディフェンス、RTS、サバイバー、対戦格闘、協力マルチ、3D アクション、FPS、レース、カード、音ゲー、ノベル等）は `go run github.com/nsgo-dev/game/cmd/game@latest new -list` で一覧できます（[Templates](../../docs/public/en/templates.md)）。
+27 種のテンプレート（2D プラットフォーマー、RPG、ローグライク、タワーディフェンス、RTS、サバイバー、対戦格闘、協力マルチ、3D アクション、FPS、レース、カード、音ゲー、ノベル等）は `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` で一覧できます（[Templates](../../docs/public/en/templates.md)）。
 
 `go tool nsgo dev ./examples/<name>` でローカル実行するか、[Playground](https://nsgo.games/playground/) でお試しください。
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-バグや提案・計画は [GitHub Issues](https://github.com/nsgo-dev/game/issues)、リリース履歴は [GitHub Releases](https://github.com/nsgo-dev/game/releases) で管理しています。
+バグや提案・計画は [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues)、リリース履歴は [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases) で管理しています。
 
 ## ライセンス
 

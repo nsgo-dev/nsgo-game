@@ -3,8 +3,8 @@ package scenemodel
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestCSGShellInvalidatesCache rebuilds a shelled primitive when its shell's thickness or open caps change, or when the shell is removed, instead of reusing the cached mesh.

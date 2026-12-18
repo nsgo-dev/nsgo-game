@@ -5,7 +5,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var haloPray = pixelfx.Pose{}.With(pixelfx.Turn.Is(1.1), pixelfx.FX.Is(-1), pixelfx.FY.Is(-26), pixelfx.BX.Is(2), pixelfx.BY.Is(-26), pixelfx.ArmsFront.Is(1), pixelfx.HY.Is(1), pixelfx.FFX.Is(-3), pixelfx.FBX.Is(4))

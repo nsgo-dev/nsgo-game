@@ -5,7 +5,7 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/nsgo-dev/game/pkg/tooling/atlaspack"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/atlaspack"
 )
 
 func filled(w, h int) image.Image {

@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/nsgo-dev/game/pkg/online/admin/console/internal/web/locales"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin/console/internal/web/locales"
 )
 
 // maxReasonBytes is the longest reason the admin listeners accept in the reason header, in UTF-8 bytes once decoded (admin.MaxReasonBytes); the dialog refuses a longer one rather than let the call fail.

@@ -3,7 +3,7 @@ package physics_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

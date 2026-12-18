@@ -1,6 +1,6 @@
 # Cave Run — Game Design Document
 
-**Cave Run** is the playable 2D sample game for `github.com/nsgo-dev/game` ([#8](https://github.com/nsgo-dev/game/issues/8)). It demonstrates the full 2D package stack — `gameloop.Loop`, `input`, `sprite`, `tilemap`, `scene`, `text`, and `sound` — inside a compact, responsive retro platformer whose HUD and menus are ordinary native NSGo views layered over the game `Canvas`.
+**Cave Run** is the playable 2D sample game for `github.com/nsgo-dev/nsgo-game` ([#8](https://github.com/nsgo-dev/nsgo-game/issues/8)). It demonstrates the full 2D package stack — `gameloop.Loop`, `input`, `sprite`, `tilemap`, `scene`, `text`, and `sound` — inside a compact, responsive retro platformer whose HUD and menus are ordinary native NSGo views layered over the game `Canvas`.
 
 ## 1. Core Loop
 

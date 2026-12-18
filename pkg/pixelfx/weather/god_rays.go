@@ -7,7 +7,7 @@ package weather
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // GodRays is shafts of light slanting down from high on the left, breathing and swaying, pooling on the floor, as drifting dust motes light up whenever they cross a beam. It is registered as "weather/god-rays".

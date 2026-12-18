@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/match3"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 func makeLayoutLevel(w, h int, layout []string, blockers ...match3.BlockerDoc) match3.Level {

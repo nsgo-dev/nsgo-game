@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // passThrough stands for a wrapper such as a CORS policy that hands the same request to the mux.

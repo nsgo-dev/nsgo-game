@@ -8,7 +8,7 @@ order: 123
 `game/softraster` plays a recorded `core.Drawing` into an `*image.RGBA` on the CPU, without a window or GPU, and gives the same pixels on every platform. It depends only on the standard library and `nsgo/core`, so a production command line that renders 2D frames links neither the `testing` package (as [`gametest`](gametest.md) does) nor the MCP server (as [`mcp`](mcp.md) does). Both of those packages call it.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/softraster"
+import "github.com/nsgo-dev/nsgo-game/pkg/softraster"
 ```
 
 ## Two rasterizers

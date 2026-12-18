@@ -7,7 +7,7 @@ package impacts
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Ricochet is a tracer streaking down onto the floor, glancing off with a white-hot star and skipping away at an angle, leaving a glowing skid while sparks skitter along the ground. It is registered as "impacts/ricochet".

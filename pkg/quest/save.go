@@ -3,7 +3,7 @@ package quest
 import (
 	"errors"
 
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and

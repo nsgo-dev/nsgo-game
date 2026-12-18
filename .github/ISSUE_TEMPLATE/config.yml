@@ -4,7 +4,7 @@ contact_links:
     url: https://github.com/nsgo-dev/nsgo/issues
     about: Report engine-level bugs or request NSGo primitives (frame timing, input, audio backends, GPU view).
   - name: Discussions
-    url: https://github.com/nsgo-dev/game/discussions
+    url: https://github.com/nsgo-dev/nsgo-game/discussions
     about: Ask questions, share ideas, or discuss game architecture with the community.
   - name: Documentation
     url: https://nsgo.games/docs/

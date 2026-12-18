@@ -5,7 +5,7 @@ package critters
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Frog is a frog puffing its throat, blinking, crouching and leaping to snap a buzzing fly out of the air, then landing with a squash and a puff of dust, gulping and settling. It is registered as "critters/frog".

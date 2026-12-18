@@ -7,7 +7,7 @@ package explosions
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Nuke is a blinding white frame, then a fireball that lifts on a thin stem into a wide rolling cap glowing from inside; a white skirt flashes and a dust surge sweeps the floor. It is registered as "explosions/nuke".

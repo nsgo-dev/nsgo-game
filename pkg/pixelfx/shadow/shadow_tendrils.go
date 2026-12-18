@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // ShadowTendrils opens a dark pool on the floor; tentacles with lit rims and hooked tips lash up out of it with a splash, writhe, and sink back as it closes. It is registered as "shadow/shadow-tendrils".

@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/cors"
-	"github.com/nsgo-dev/game/pkg/online/internal/wsproto"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/cors"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/wsproto"
 )
 
 type outboundFrame struct {

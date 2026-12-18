@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 )
 
 // genRow records the reload generation that produced it, so a test can check that a view's rows and version come from the same publication.

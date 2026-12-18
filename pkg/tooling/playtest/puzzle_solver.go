@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // ProfilePuzzleSolver is the built-in puzzle solver and human-like player bot profile for puzzle2d templates.

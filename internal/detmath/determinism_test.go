@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loot"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/spatial"
-	spatialindex "github.com/nsgo-dev/game/pkg/spatial/index"
-	"github.com/nsgo-dev/game/pkg/spawn"
+	"github.com/nsgo-dev/nsgo-game/pkg/loot"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/spatial"
+	spatialindex "github.com/nsgo-dev/nsgo-game/pkg/spatial/index"
+	"github.com/nsgo-dev/nsgo-game/pkg/spawn"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -161,15 +161,15 @@ func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 		sentinel string
 		drawOnly []string
 	}{
-		{"internal/detmath", `^github\.com/nsgo-dev/game/internal/detmath(_test)?\.`, "detmath.Sincos(SB)", nil},
-		{"pkg/random", `^github\.com/nsgo-dev/game/pkg/random\.`, "random.(*Stream).Range(SB)", nil},
-		{"pkg/spawn", `^github\.com/nsgo-dev/game/pkg/spawn\.`, "spawn.RingPosition(SB)", nil},
-		{"pkg/loot", `^github\.com/nsgo-dev/game/pkg/loot\.`, "loot.(*Roller).pick(SB)", nil},
-		{"pkg/spatial", `^github\.com/nsgo-dev/game/pkg/spatial\.`, "spatial.circleIntersectsBounds(SB)", nil},
-		{"pkg/spatial/index", `^github\.com/nsgo-dev/game/pkg/spatial/index\.`, "index.circleIntersectsBounds(SB)", nil},
-		{"pkg/math2d", `^github\.com/nsgo-dev/game/pkg/math2d\.`, "math2d.Affine.Invert(SB)", nil},
-		{"pkg/rts", `^github\.com/nsgo-dev/game/pkg/rts\.`, "rts.(*Crowd).steer(SB)", []string{"draw.go"}},
-		{"pkg/fog", `^github\.com/nsgo-dev/game/pkg/fog\.`, "fog.(*Fog).cellAt(SB)", []string{"draw.go"}},
+		{"internal/detmath", `^github\.com/nsgo-dev/nsgo-game/internal/detmath(_test)?\.`, "detmath.Sincos(SB)", nil},
+		{"pkg/random", `^github\.com/nsgo-dev/nsgo-game/pkg/random\.`, "random.(*Stream).Range(SB)", nil},
+		{"pkg/spawn", `^github\.com/nsgo-dev/nsgo-game/pkg/spawn\.`, "spawn.RingPosition(SB)", nil},
+		{"pkg/loot", `^github\.com/nsgo-dev/nsgo-game/pkg/loot\.`, "loot.(*Roller).pick(SB)", nil},
+		{"pkg/spatial", `^github\.com/nsgo-dev/nsgo-game/pkg/spatial\.`, "spatial.circleIntersectsBounds(SB)", nil},
+		{"pkg/spatial/index", `^github\.com/nsgo-dev/nsgo-game/pkg/spatial/index\.`, "index.circleIntersectsBounds(SB)", nil},
+		{"pkg/math2d", `^github\.com/nsgo-dev/nsgo-game/pkg/math2d\.`, "math2d.Affine.Invert(SB)", nil},
+		{"pkg/rts", `^github\.com/nsgo-dev/nsgo-game/pkg/rts\.`, "rts.(*Crowd).steer(SB)", []string{"draw.go"}},
+		{"pkg/fog", `^github\.com/nsgo-dev/nsgo-game/pkg/fog\.`, "fog.(*Fog).cellAt(SB)", []string{"draw.go"}},
 	}
 	for _, check := range checks {
 		pkg := check.pkg

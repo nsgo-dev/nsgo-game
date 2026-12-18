@@ -12,7 +12,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 )
 
 // The models under testdata/khronos are unmodified copies from KhronosGroup/glTF-Sample-Assets; each directory keeps the model's LICENSE.md. Their textures are left out because the loader never fetches images while loading.

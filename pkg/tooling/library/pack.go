@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // ManifestFileName is a pack's manifest, at the root of its directory.

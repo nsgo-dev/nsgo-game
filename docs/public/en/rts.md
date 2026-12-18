@@ -8,7 +8,7 @@ order: 86
 `game/rts` is the unit-control layer of a real-time strategy game: flow fields that steer many units toward a goal over a `pathfind.Grid`, a `Crowd` that moves those units with push-apart separation or ORCA local avoidance and wall sliding, formations kept in versioned YAML, box and click selection, and numbered control groups.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/rts"
+import "github.com/nsgo-dev/nsgo-game/pkg/rts"
 ```
 
 Everything is deterministic and steps on `gameloop.Loop`'s fixed steps with no background goroutines: the same orders on the same grid move the same units to the same places on every run on the same CPU architecture. Positions are `float32`, and Go may fuse a multiply and an add into one instruction on arm64 but not on x64, so the same orders can end a few ulps apart on different architectures; a lockstep multiplayer game across architectures should send state from an authoritative host rather than have each peer step its own `Crowd`.

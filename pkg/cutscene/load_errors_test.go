@@ -3,8 +3,8 @@ package cutscene_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 )
 
 func TestParseLoadErrors(t *testing.T) {

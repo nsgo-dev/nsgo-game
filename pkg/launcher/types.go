@@ -628,7 +628,7 @@ type Hooks struct {
 	OpenEditor func(id, projectDir string, logf func(LogLevel, string), onExit func(error)) error
 	// DiscoverEditors scans managed editor directories and OS app directories for installed NSGo Game Editors.
 	DiscoverEditors func(engineDir, gameBin string) []EditorInstall
-	// FetchEditorReleases queries GitHub Releases of nsgo-dev/game for downloadable standalone Editor installers.
+	// FetchEditorReleases queries GitHub Releases of nsgo-dev/nsgo-game for downloadable standalone Editor installers.
 	FetchEditorReleases func() ([]EditorRelease, error)
 	// InstallEditorRelease downloads and installs a standalone NSGo Game Editor release into engineDir/editors/<tag>.
 	InstallEditorRelease func(rel EditorRelease, engineDir string, onProgress func(EditorDownloadProgress), logf func(LogLevel, string)) (EditorInstall, error)
@@ -682,7 +682,7 @@ type Hooks struct {
 	InspectGit func(dir string) GitRepoStatus
 	// DetectIdentity reads local developer identity from git config and gh CLI auth status.
 	DetectIdentity func() LocalIdentity
-	// CheckUpdate queries the latest released version of github.com/nsgo-dev/game.
+	// CheckUpdate queries the latest released version of github.com/nsgo-dev/nsgo-game.
 	CheckUpdate func() (string, error)
 	// PickFolder opens a native OS directory picker dialog and returns the selected path.
 	PickFolder func(title, initial string) (string, error)

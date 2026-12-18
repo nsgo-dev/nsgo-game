@@ -226,7 +226,7 @@
     }
   },
   "meta": {
-    "app": "https://github.com/nsgo-dev/game/tree/main/examples/caverun/tools/genassets",
+    "app": "https://github.com/nsgo-dev/nsgo-game/tree/main/examples/caverun/tools/genassets",
     "version": "1.0",
     "image": "sprites.png",
     "format": "RGBA8888",

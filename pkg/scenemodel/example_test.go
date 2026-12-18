@@ -3,9 +3,9 @@ package scenemodel_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // A scene file places built-in primitives; Build gives each object's node its geometry and bounds, ready for a Renderer or render3d.Queue.

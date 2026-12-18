@@ -5,7 +5,7 @@ package spawn
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the spawn and death effects: the actor's own body as a list of pixels to break up, burn, freeze or copy, and the cells just outside it for outlines.

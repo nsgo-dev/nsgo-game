@@ -7,7 +7,7 @@ package main
 import (
 	healthkiteditor "example.com/healthkit/editor"
 	navkiteditor "example.com/navkit/editor"
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // editorPlugins are the editor plugins enabled in game.yaml, in project order.

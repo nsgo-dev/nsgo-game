@@ -3,10 +3,10 @@
 package moves
 
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/arcane"
-	"github.com/nsgo-dev/game/pkg/pixelfx/explosions"
-	"github.com/nsgo-dev/game/pkg/pixelfx/fire"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/arcane"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/explosions"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire"
 )
 
 // When the fireball is thrown and how long it flies, in effect time; variables so sums with them round as pixelfx's do.

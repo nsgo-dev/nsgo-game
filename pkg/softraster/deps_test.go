@@ -33,7 +33,7 @@ func TestDependenciesExcludeTestingAndMCP(t *testing.T) {
 				if dep == "testing" || strings.HasPrefix(dep, "testing/") {
 					t.Errorf("softraster depends on %s", dep)
 				}
-				if dep == "github.com/nsgo-dev/game/pkg/mcp" || strings.HasPrefix(dep, "github.com/nsgo-dev/game/pkg/mcp/") || strings.HasPrefix(dep, "github.com/nsgo-dev/nsgo/automation") {
+				if dep == "github.com/nsgo-dev/nsgo-game/pkg/mcp" || strings.HasPrefix(dep, "github.com/nsgo-dev/nsgo-game/pkg/mcp/") || strings.HasPrefix(dep, "github.com/nsgo-dev/nsgo/automation") {
 					t.Errorf("softraster depends on the MCP server package %s", dep)
 				}
 			}

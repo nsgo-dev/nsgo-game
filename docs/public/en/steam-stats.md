@@ -6,7 +6,7 @@ order: 164
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/steam"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/steam"
 ```
 
 `steam` is the engine-facing boundary for Steam achievements, stats, leaderboards and rich presence. It defines a `Driver` interface that a Steamworks adapter implements and a `Platform` that wraps the driver for one `core.Scope`. Pass `steam.NewClientDriver(client)` backed by the shared process-wide [`steamworks.Client`](steamworks.md) to talk to Steamworks `ISteamUserStats` without initializing Steamworks a second time (its `RunCallbacks` and `Shutdown` are no-ops because the shared client owns the pump and shutdown), or inject your own `Driver` in tests; calling `New` with a nil driver returns `ErrUnavailable`. To ship a build on Steam, see [Shipping on Steam](steam.md).

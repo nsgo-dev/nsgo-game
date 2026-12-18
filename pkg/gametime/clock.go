@@ -9,8 +9,8 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 )
 
 // Date is a snapshot value of the current in-game calendar date and time.

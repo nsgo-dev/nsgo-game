@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/ngio"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/ngio"
 )
 
 // NewgroundsConfig configures Newgrounds.io scoreboards for WithNewgrounds.

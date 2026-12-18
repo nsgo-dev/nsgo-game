@@ -3,7 +3,7 @@ package consent_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/consent"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/consent"
 )
 
 type memoryStore map[string]string

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // DefaultInputActionSet is the Steam Input action set that holds game.yaml's top-level input actions, the one an [InputBridge] activates while no enabled input context has an action set of its own.

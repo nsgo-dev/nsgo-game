@@ -5,8 +5,8 @@ package client
 import (
 	"net/http"
 
-	"github.com/nsgo-dev/game/pkg/online/realtime"
-	"github.com/nsgo-dev/game/pkg/online/wsclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 )
 
 func dialOptions(token string) wsclient.Options {

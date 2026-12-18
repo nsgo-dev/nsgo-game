@@ -3,8 +3,8 @@ package pixelfx_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/fire"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/fire"
 )
 
 // Play an effect and draw a frame of it: a torch, recolored blue, at its origin.

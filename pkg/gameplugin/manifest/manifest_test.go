@@ -10,8 +10,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 func validFullManifest() manifest.Manifest {
@@ -601,7 +601,7 @@ func TestParseRefusals(t *testing.T) {
 func TestValidateModulePathEdgeCases(t *testing.T) {
 	valid := []string{
 		"example.com/healthkit",
-		"github.com/nsgo-dev/game/examples/fieldmedic",
+		"github.com/nsgo-dev/nsgo-game/examples/fieldmedic",
 		"example.com/healthkit/v2",
 		"example.com/healthkit/v10",
 		"example.com/MyOrg/HealthKit",

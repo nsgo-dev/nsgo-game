@@ -61,7 +61,7 @@ func runGoListDeps(t *testing.T, dir string, env []string, args ...string) map[s
 }
 
 func isGameModulePkg(importPath string) bool {
-	return importPath == "github.com/nsgo-dev/game" || strings.HasPrefix(importPath, "github.com/nsgo-dev/game/")
+	return importPath == "github.com/nsgo-dev/nsgo-game" || strings.HasPrefix(importPath, "github.com/nsgo-dev/nsgo-game/")
 }
 
 // TestRuntimePackagesDoNotLinkModuleGoParser ensures pkg/jsonschema,
@@ -90,10 +90,10 @@ func TestRuntimePackagesDoNotLinkModuleGoParser(t *testing.T) {
 		for _, dir := range []string{"./pkg/cutscene", "./pkg/sceneformat"} {
 			t.Run(strings.TrimPrefix(dir, "./pkg/")+"/"+target.name, func(t *testing.T) {
 				deps := runGoListDeps(t, "", target.env, dir)
-				if _, ok := deps["github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"]; !ok {
+				if _, ok := deps["github.com/nsgo-dev/nsgo-game/pkg/jsonschema/schemadocs"]; !ok {
 					t.Fatalf("%s (%s) no longer depends on schemadocs; update this test", dir, target.name)
 				}
-				if _, ok := deps["github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs"]; ok {
+				if _, ok := deps["github.com/nsgo-dev/nsgo-game/pkg/jsonschema/sourcedocs"]; ok {
 					t.Errorf("%s (%s) must not depend on sourcedocs", dir, target.name)
 				}
 			})
@@ -119,8 +119,8 @@ func TestRuntimePackagesDoNotLinkModuleGoParser(t *testing.T) {
 		t.Run("caverun-release/"+target.name, func(t *testing.T) {
 			deps := runGoListDeps(t, filepath.Join("examples", "caverun"), target.env, "-tags", "release", ".")
 			for _, want := range []string{
-				"github.com/nsgo-dev/game/pkg/postfx",
-				"github.com/nsgo-dev/game/pkg/jsonschema",
+				"github.com/nsgo-dev/nsgo-game/pkg/postfx",
+				"github.com/nsgo-dev/nsgo-game/pkg/jsonschema",
 			} {
 				if _, ok := deps[want]; !ok {
 					t.Fatalf("examples/caverun (%s) no longer depends on %s; update the representative game target", target.name, want)

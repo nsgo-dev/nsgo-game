@@ -27,7 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/social"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
 // SchemaVersion is the schema version New creates and accepts. Databases with a newer schema version are refused.

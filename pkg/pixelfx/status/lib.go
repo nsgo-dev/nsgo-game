@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the status effects: the character's shape, noise that loops, and the toolkit's flame, smoke and ember particles drawn from their age alone, so loops stay seamless.

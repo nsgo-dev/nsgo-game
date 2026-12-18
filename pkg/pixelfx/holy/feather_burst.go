@@ -5,7 +5,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // FeatherBurst is a white puff that pops and throws feathers that brake hard, then rock from side to side as they sink and fade, with down drifting after them. It is registered as "holy/feather-burst".

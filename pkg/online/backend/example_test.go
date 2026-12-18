@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/backend"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/backend"
 )
 
 // A Backend serves mounted service handlers and authenticated game RPCs from one handler.

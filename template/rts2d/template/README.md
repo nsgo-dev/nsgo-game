@@ -1,6 +1,6 @@
 # Shardfront: a 2D real-time strategy template
 
-A small skirmish built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): two bases on one map, crystals to mine, barracks to build, three unit types, fog of war, box selection, control groups and a computer opponent. Destroy the opponent's headquarters before it destroys yours; both falling in the same step is a draw.
+A small skirmish built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): two bases on one map, crystals to mine, barracks to build, three unit types, fog of war, box selection, control groups and a computer opponent. Destroy the opponent's headquarters before it destroys yours; both falling in the same step is a draw.
 
 It shows:
 
@@ -52,8 +52,8 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Layout

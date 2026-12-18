@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
-	"github.com/nsgo-dev/game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
 )
 
 // backend is an account service and a cloud save service served in process, as a game would deploy them behind HTTPS.

@@ -15,9 +15,9 @@ import (
 	"testing"
 )
 
-// modulePrefix is what the stability table's package paths are relative to.
+// modulePath is the module whose packages the stability table lists as game/..., the label the docs and changelog use for it.
 const (
-	modulePrefix       = "github.com/nsgo-dev/"
+	modulePath         = "github.com/nsgo-dev/nsgo-game"
 	stabilityPolicyURL = "https://nsgo.games/docs/stability/"
 )
 
@@ -174,7 +174,7 @@ func readStabilityTable(t *testing.T, lang string) []stabilityRow {
 	return rows
 }
 
-// modulePackages returns the module's packages outside internal/, by their path relative to modulePrefix, with the module paths each one's non-test files import.
+// modulePackages returns the module's packages outside internal/, by their game/... label, with the module paths each one's non-test files import.
 func modulePackages(t *testing.T) map[string][]string {
 	t.Helper()
 	pkgs := map[string][]string{}
@@ -209,8 +209,8 @@ func modulePackages(t *testing.T) map[string][]string {
 			if err != nil {
 				return err
 			}
-			if (ip == "github.com/nsgo-dev/game" || strings.HasPrefix(ip, "github.com/nsgo-dev/game/")) && !slices.Contains(imports, strings.TrimPrefix(ip, modulePrefix)) {
-				imports = append(imports, strings.TrimPrefix(ip, modulePrefix))
+			if label := "game" + strings.TrimPrefix(ip, modulePath); (ip == modulePath || strings.HasPrefix(ip, modulePath+"/")) && !slices.Contains(imports, label) {
+				imports = append(imports, label)
 			}
 		}
 		pkgs[pkg] = imports

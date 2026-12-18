@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ai/internal/sense"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/internal/sense"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

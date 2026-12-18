@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // Client drives one player's session over any netplay.Transport (WebSocket, UDP, or loopback).

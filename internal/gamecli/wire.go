@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 // wireCommand generates deterministic, zero-allocation Go and TypeScript codecs from *.wire.yaml schemas, and with -check verifies that committed generated files match their schemas.

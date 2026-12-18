@@ -3,7 +3,7 @@ package index_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/spatial/index"
+	"github.com/nsgo-dev/nsgo-game/pkg/spatial/index"
 )
 
 func ExampleHash() {

@@ -3,8 +3,8 @@ package anim3d
 import (
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // MorphPose holds a node's shape weights in glTF target order. Values can extend outside [0, 1].

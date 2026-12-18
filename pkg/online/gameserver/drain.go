@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // DefaultDrainDeadline is how long Drain.Run waits for active rooms to finish

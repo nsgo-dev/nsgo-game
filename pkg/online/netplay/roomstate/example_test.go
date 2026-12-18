@@ -3,7 +3,7 @@ package roomstate_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay/roomstate"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/roomstate"
 )
 
 func ExampleState_Delta() {

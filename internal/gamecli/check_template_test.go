@@ -14,10 +14,10 @@ import (
 	"testing/fstest"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // newTemplateProject writes template tmplName into a new directory as game new renders it, named name, with an origin naming the template appended to its game.yaml, and returns the directory.
@@ -162,7 +162,7 @@ func TestTemplateResidueKeepAndOtherOrigins(t *testing.T) {
 
 	for _, origin := range []string{
 		"{kind: template, source: " + tmpl.module + "}",
-		"{kind: template, source: github.com/nsgo-dev/game, path: shmup2d}",
+		"{kind: template, source: github.com/nsgo-dev/nsgo-game, path: shmup2d}",
 	} {
 		files[project.FileName] = &fstest.MapFile{Data: gameYAML(origin)}
 		if got := messages(files); !slices.Equal(got, baseline) {
@@ -177,8 +177,8 @@ func TestTemplateResidueKeepAndOtherOrigins(t *testing.T) {
 	for _, origin := range []string{
 		"{kind: directory, source: ../other}",
 		"{kind: template, source: example.com/elsewhere, path: unknown}",
-		"{kind: template, source: github.com/nsgo-dev/game/template/cards2d, path: shmup2d}",
-		"{kind: template, source: github.com/nsgo-dev/game/template/visualnovel, path: shmup2d}",
+		"{kind: template, source: github.com/nsgo-dev/nsgo-game/template/cards2d, path: shmup2d}",
+		"{kind: template, source: github.com/nsgo-dev/nsgo-game/template/visualnovel, path: shmup2d}",
 	} {
 		files[project.FileName] = &fstest.MapFile{Data: gameYAML(origin)}
 		if got := messages(files); len(got) != 0 {
@@ -188,7 +188,7 @@ func TestTemplateResidueKeepAndOtherOrigins(t *testing.T) {
 }
 
 func TestOriginRefusesUnknownKeepWithItsLine(t *testing.T) {
-	_, err := project.Parse([]byte("version: 2\nname: Game\nid: dev.example.game\nappVersion: 0.1.0\nwindow: {width: 640, height: 360}\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template\n  keep: [readme, wat]\n"))
+	_, err := project.Parse([]byte("version: 2\nname: Game\nid: dev.example.game\nappVersion: 0.1.0\nwindow: {width: 640, height: 360}\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template\n  keep: [readme, wat]\n"))
 	var le *loaderr.Error
 	if !errors.As(err, &le) {
 		t.Fatalf("err = %v, want a *loaderr.Error", err)

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // NavAgentState reports the navigation status of a 3D NavAgent.

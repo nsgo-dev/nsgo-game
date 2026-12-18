@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

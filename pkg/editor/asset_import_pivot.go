@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor/theme"
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/tooling/atlaspack"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/atlaspack"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )

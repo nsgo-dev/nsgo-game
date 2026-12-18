@@ -6,7 +6,7 @@ order: 40
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/skeletal"
+import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 ```
 
 2D 骨骼绑定、正向运动学、换肤、关键帧动画与交叉淡入混合，通过 `sprite.Batch` 绘制到 `core.Drawing` 中。

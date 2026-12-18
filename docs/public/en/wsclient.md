@@ -8,7 +8,7 @@ order: 132
 `game/online/wsclient` is a plain RFC 6455 WebSocket client for servers that are not a [netplay](netplay.md) `WebSocketServer`: third-party game backends, a Node or Elixir game server, Twitch or YouTube chat integration for a streamer game, a hosted realtime database, or a custom JSON protocol shared with a web dashboard. The same API works on native targets and in the browser (`js/wasm`).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/wsclient"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/wsclient"
 ```
 
 To talk to a server written with this repository's netplay package, keep using `netplay.DialWebSocket`: it speaks netplay's own handshake and channel framing on top of WebSocket, which a plain client does not.

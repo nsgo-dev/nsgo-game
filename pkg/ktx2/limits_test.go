@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 )
 
 // zstdRLEFrame returns one Zstandard frame without a content size that decodes to n copies of val through 128 KiB RLE blocks, four bytes of input per block.

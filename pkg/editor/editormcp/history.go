@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // ToolHistoryList is the MCP tool name exposing recent History timeline entries to connected agents.

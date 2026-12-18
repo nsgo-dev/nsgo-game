@@ -3,7 +3,7 @@ package storecapture_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/tooling/storecapture"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/storecapture"
 )
 
 // Decode reads a store capture plan; Images names every PNG the plan describes, with the size each store slot expects.

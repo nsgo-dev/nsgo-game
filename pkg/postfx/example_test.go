@@ -3,7 +3,7 @@ package postfx_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/postfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/postfx"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

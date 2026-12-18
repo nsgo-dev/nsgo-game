@@ -10,12 +10,12 @@ order: 183
 每个区域是一个场景文件，`scenes/hollow.scene.yaml` 和 `scenes/deep.scene.yaml`，都由 `game.yaml` 自动加载。因此由模板创建的项目在[编辑器](editor.md)中会打开洞窟场景，游戏运行的就是场景里的内容。
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template metroidvania2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template metroidvania2d mygame
 cd mygame
 go tool nsgo dev
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/metroidvania2d` 会写出同样的项目，见[项目模板](templates.md)。
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/metroidvania2d` 会写出同样的项目，见[项目模板](templates.md)。
 
 ## 它展示了什么
 

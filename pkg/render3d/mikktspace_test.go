@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // makeMirroredUVSheet builds a gently curved 4 by 2 sheet facing +Z whose left half maps U along +X and whose right half mirrors it, U along -X, meeting at x = 0 on vertices duplicated per half, as glTF exporters write mirrored UVs. V runs down the image, toward -Y.

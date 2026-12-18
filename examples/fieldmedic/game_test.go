@@ -8,8 +8,8 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -38,7 +38,7 @@ func TestProjectFileIsValidAndCanonical(t *testing.T) {
 	if canonical, err := project.Encode(gameProject); err != nil || !bytes.Equal(canonical, gameYAML) {
 		t.Fatalf("game.yaml is not canonical (%v); run game project fmt:\n%s", err, canonical)
 	}
-	if len(gameProject.Plugins) != 1 || gameProject.Plugins[0].Name != "health" || gameProject.Plugins[0].Module != "github.com/nsgo-dev/game/examples/fieldmedic" {
+	if len(gameProject.Plugins) != 1 || gameProject.Plugins[0].Name != "health" || gameProject.Plugins[0].Module != "github.com/nsgo-dev/nsgo-game/examples/fieldmedic" {
 		t.Fatalf("game.yaml does not turn on the health plugin: %+v", gameProject.Plugins)
 	}
 }

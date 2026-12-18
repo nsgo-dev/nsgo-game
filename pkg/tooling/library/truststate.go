@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // TrustStateFile is where a project keeps its TrustState, relative to the project directory. It sits under .game, which projects do not commit, as the file only remembers what this checkout saw.

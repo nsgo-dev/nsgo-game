@@ -3,7 +3,7 @@ package physics3d_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // stackPenetration builds n unit boxes resting on a floor, the top one topMass heavy and the rest 1 kg, steps it for ten seconds and returns the deepest contact between neighbors, whether every box sleeps, and the top box.

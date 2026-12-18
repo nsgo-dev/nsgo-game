@@ -18,19 +18,19 @@ import (
 	"runtime/debug"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/editor/scriptplugin"
-	"github.com/nsgo-dev/game/pkg/gameui"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/assetbuild"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
 	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/scriptplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -473,7 +473,7 @@ func (s *skipDirsFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	return out, nil
 }
 
-const gameModulePath = "github.com/nsgo-dev/game"
+const gameModulePath = "github.com/nsgo-dev/nsgo-game"
 
 func assetsToolVersion() string {
 	bi, ok := debug.ReadBuildInfo()

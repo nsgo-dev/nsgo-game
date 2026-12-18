@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
 )
 
 // step is the fixed step the tests run the world at, the game loop's.

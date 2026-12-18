@@ -9,10 +9,10 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/tagmatch"
-	"github.com/nsgo-dev/game/pkg/cues"
-	"github.com/nsgo-dev/game/pkg/stats"
-	"github.com/nsgo-dev/game/pkg/tags"
+	"github.com/nsgo-dev/nsgo-game/internal/tagmatch"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/tags"
 )
 
 // MaxRate is the highest step rate NewCaster accepts, in steps a second.

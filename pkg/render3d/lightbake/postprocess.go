@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 func pow16f32(x float32) float32 {

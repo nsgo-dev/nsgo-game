@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/skeletal"
+	"github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 )
 
 // exported copies the exported fields of sd, leaving out the runtime indices whose order depends on map iteration, so two rigs can be compared with reflect.DeepEqual.

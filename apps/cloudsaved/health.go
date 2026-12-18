@@ -10,8 +10,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // statsTTL is how long one count of the store answers scrapes, Prometheus's usual scrape interval, so the full-table scans run at most once per interval however many scrapers there are.

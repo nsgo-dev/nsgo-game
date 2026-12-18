@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 )
 
 func TestParQueryRefusesStructuralMutationsRelease(t *testing.T) {

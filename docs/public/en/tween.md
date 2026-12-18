@@ -8,7 +8,7 @@ order: 38
 `game/tween` animates numbers, points, colors, custom types, timelines, and `tilemap.Camera` moves deterministically on `gameloop.Loop`'s fixed steps using NSGo's `core.Curve` easing functions and named eases.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tween"
+import "github.com/nsgo-dev/nsgo-game/pkg/tween"
 ```
 
 ## Creating and stepping a Tween

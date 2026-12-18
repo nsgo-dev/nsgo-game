@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/critters"
-	"github.com/nsgo-dev/game/pkg/pixelfx/internal/pixelfxtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/critters"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/internal/pixelfxtest"
 )
 
 var allEffects = []struct {

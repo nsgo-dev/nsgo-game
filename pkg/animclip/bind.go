@@ -3,8 +3,8 @@ package animclip
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 // BindDoc returns a Binder that writes into the objects of doc. A track's target is an object ID anywhere in the scene, and an empty target is self, the object the clip plays on. Binding fails for an object the scene does not have, for a sprite.frame track on an object without a sprite, or for a 3D material.* property which has no scene document field to write to.

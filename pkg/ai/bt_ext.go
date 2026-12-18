@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // TimeLimit ticks child and enforces a maximum duration d of game time for one run.

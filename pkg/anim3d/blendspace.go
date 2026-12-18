@@ -5,7 +5,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // PoseSampler is implemented by animated pose sources that advance with dt and

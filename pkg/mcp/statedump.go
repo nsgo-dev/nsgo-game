@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/statedump"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/statedump"
 	"github.com/nsgo-dev/nsgo/automation"
 )
 

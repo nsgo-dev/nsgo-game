@@ -9,8 +9,8 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // newHealth returns serve's deployment endpoints: ready decides /readyz, and /metrics exports the player listener's requests and the entries of each board's current period. The metrics listener serves it; a listener that carries other routes too mounts it with Register.

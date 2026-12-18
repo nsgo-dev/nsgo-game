@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 // AreaOverrideMode controls how a Trigger's AreaSettings combines its gravity

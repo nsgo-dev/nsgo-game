@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 
-	"github.com/nsgo-dev/game/pkg/online/admin/console/internal/web/locales"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin/console/internal/web/locales"
 )
 
 func main() { nsgo.Run(Root) }

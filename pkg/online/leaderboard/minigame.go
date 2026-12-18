@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/eos"
-	"github.com/nsgo-dev/game/pkg/online/steamworks"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/eos"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/steamworks"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

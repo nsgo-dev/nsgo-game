@@ -34,10 +34,10 @@ loop := &gameloop.Loop{
 
 Never call Go's global `math/rand` or `math/rand/v2` inside simulation code. Global generators share hidden mutable state across subsystems, and standard library helpers can change algorithms across Go releases.
 
-Import `github.com/nsgo-dev/game/pkg/random` instead:
+Import `github.com/nsgo-dev/nsgo-game/pkg/random` instead:
 
 ```go
-import "github.com/nsgo-dev/game/pkg/random"
+import "github.com/nsgo-dev/nsgo-game/pkg/random"
 
 streams := random.NewStreams(masterSeed)
 ai := streams.Stream("ai")

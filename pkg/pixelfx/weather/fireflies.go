@@ -7,7 +7,7 @@ package weather
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Fireflies is fireflies wandering over a meadow at night, each glowing up and fading on its own rhythm, trailing light and lighting the grass tips beneath them. It is registered as "weather/fireflies".

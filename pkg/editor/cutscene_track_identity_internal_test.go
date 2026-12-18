@@ -3,7 +3,7 @@ package editor
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/cutscene"
+	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 )
 
 func TestTrackIdentityKeepsSameTargetTracksDistinct(t *testing.T) {

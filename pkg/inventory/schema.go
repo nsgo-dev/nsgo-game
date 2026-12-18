@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // SchemaURLV1 is where the JSON Schema of version 1 item catalogs (items only) is published. Catalog.Encode names it in a yaml-language-server comment on a version 1 catalog's first line.

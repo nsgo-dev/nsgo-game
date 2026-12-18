@@ -6,7 +6,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // ComboCounter rockets "x5 COMBO" in on streaming speed lines, slams to a stop with a flash, ring and sparks, pulses while a timer bar drains, then whooshes out. It is registered as "ui/combo-counter".

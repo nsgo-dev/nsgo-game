@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the water effects: the water ramp, droplets that fly over a water surface seen at a low angle and land with rings, ripple trains, lacy foam, foam billows, wet stone.

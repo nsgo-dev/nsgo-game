@@ -11,12 +11,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/yamlmerge"
-	_ "github.com/nsgo-dev/game/internal/yamlmerge/allformats"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlmerge"
+	_ "github.com/nsgo-dev/nsgo-game/internal/yamlmerge/allformats"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // YAMLMergeConflictSessionConfig configures OpenYAMLMergeConflictSession for non-scene

@@ -1,7 +1,7 @@
 package inventory_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
 	"testing"
 )
 

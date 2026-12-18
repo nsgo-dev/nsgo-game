@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 // GridTopology selects the cell adjacency and admissible distance heuristic used by AStar and movement-range queries.

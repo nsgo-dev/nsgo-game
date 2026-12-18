@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/ability"
-	"github.com/nsgo-dev/game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/ability"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
 )
 
 func TestAbilityCuesParseRoundTripAndValidation(t *testing.T) {

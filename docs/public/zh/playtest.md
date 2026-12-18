@@ -8,7 +8,7 @@ order: 119
 用 `playtest.yaml` 定义自动化试玩，通过确定性输入录制无头运行多组种子，并将测得的指标与游戏目标对比。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tooling/playtest"
+import "github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 ```
 
 ## `playtest.yaml`
@@ -145,7 +145,7 @@ metrics.Finish() // 或 metrics.Fail("out of lives")
 可以用 `playtest.RegisterBot(name, factory)` 注册自定义机器人配置。`platformer2d`、`rpg2d`、`shmup2d`、`puzzle2d` 和 `cards2d` 模板均内置了对应机器人的规范 `playtest.yaml` 以及接入 `playtest.RunTest` 的 `playtest_test.go`，因此从这些模板创建项目后即可直接运行 `go tool game playtest` 生成确定性报告：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template platformer2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template platformer2d mygame
 cd mygame
 go tool game playtest
 ```

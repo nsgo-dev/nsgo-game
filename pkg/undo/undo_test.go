@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/undo"
+	"github.com/nsgo-dev/nsgo-game/pkg/undo"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

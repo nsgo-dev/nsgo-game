@@ -4,8 +4,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // The attract mode is a scripted minute in the square for the website and release videos: the hero walks a fixed loop, the camera circles the square on a fixed path and the light goes from late afternoon through sunset to the lanterns at night. Every frame depends only on the number of fixed steps since it began, so two recordings of it match frame for frame.

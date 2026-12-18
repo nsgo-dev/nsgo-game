@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/audit"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // TestListenExportsDroppedAuditRecords checks that Listen attaches AuditCollector for its audit writer when ListenOptions.Health is a *servicehealth.Health, so both /metrics and GET /admin/v1/health report nsgo_audit_dropped_total and follow dropped records, and that a failed Listen leaves Health untouched.

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 // Group is an ordered set of peers for a room, team or spectator list.

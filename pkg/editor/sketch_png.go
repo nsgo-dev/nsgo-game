@@ -7,7 +7,7 @@ import (
 	"image/png"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/editor/theme"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

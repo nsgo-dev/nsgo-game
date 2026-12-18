@@ -3,8 +3,8 @@ package cover3d_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/ai/cover3d"
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/cover3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // FromWorld projects the vertical faces of a physics3d world's colliders onto the XZ ground plane; a waist-high crate becomes half cover beside each face.

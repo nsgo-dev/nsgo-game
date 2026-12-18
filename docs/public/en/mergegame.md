@@ -8,7 +8,7 @@ order: 92
 `pkg/mergegame` holds the data and rules of a merge game: chains of tiers that two equal items merge up, generators that spend energy and a charge to drop an item picked by weight, orders that pay coins and XP for items on the board, and a board with locked cells, a sell with an undo, and a state the game saves after every move. It draws nothing; a game's view drives it from drags and taps. The [merge2d template](template-merge2d.md) is a complete game built on it.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/mergegame"
+import "github.com/nsgo-dev/nsgo-game/pkg/mergegame"
 ```
 
 > **Stability**: `pkg/mergegame` is experimental; see [API stability](stability.md).

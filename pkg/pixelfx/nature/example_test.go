@@ -3,8 +3,8 @@ package nature_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/nature"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/nature"
 )
 
 // Importing the package registers its effects; render the tornado's frames for a sprite sheet.

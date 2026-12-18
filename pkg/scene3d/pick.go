@@ -3,7 +3,7 @@ package scene3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Collider provides optional narrow-phase ray intersection for a Node after

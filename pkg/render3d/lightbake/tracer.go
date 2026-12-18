@@ -6,9 +6,9 @@ import (
 	"math"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // Material describes the surface reflectance and emission of a static mesh. Bakes use its diffuse albedo, (1 - Metallic) times the base color, its emission and its alpha, since a lightmap stores the irradiance a diffuse surface receives; RenderCamera shades the whole metallic-roughness BSDF, with clearcoat, transmission, sheen and subsurface, as render3d.EvaluatePBR and render3d.ShadePoint do, and also reads the fields documented as RenderCamera only.

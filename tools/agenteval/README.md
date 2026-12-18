@@ -102,7 +102,7 @@ go run ./tools/agenteval \
   -agent-cmd='my-agent --prompt "$AGENTEVAL_PROMPT_FILE" --mcp-config "$AGENTEVAL_MCP_CONFIG"'
 ```
 
-The agent gets a temporary `go.work` (in `GOWORK`) that resolves `github.com/nsgo-dev/game` to the checkout, so it can run `go tool nsgo check` and `go tool nsgo test ./...` while it works. It gets no path into the repository, whose fixtures hold the reference solutions. `-agent-timeout` (default 15 minutes) bounds the agent and `-timeout` (default 5 minutes) bounds grading, so a slow agent shows up as `agent_timed_out` in the report rather than as build failures.
+The agent gets a temporary `go.work` (in `GOWORK`) that resolves `github.com/nsgo-dev/nsgo-game` to the checkout, so it can run `go tool nsgo check` and `go tool nsgo test ./...` while it works. It gets no path into the repository, whose fixtures hold the reference solutions. `-agent-timeout` (default 15 minutes) bounds the agent and `-timeout` (default 5 minutes) bounds grading, so a slow agent shows up as `agent_timed_out` in the report rather than as build failures.
 
 Environment variables passed to `-agent-cmd` (and `run_command` in `-mode=agent`):
 

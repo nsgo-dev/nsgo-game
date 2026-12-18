@@ -6,7 +6,7 @@ order: 148
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/admin"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 ```
 
 `admin` gives the self-hosted services an operator door of their own: who the operators are, what each may do, how they sign in, a command registry, and an audit record of every operator call that changes something. `accountsd`, `cloudsaved`, `leaderboardd` and dedicated game servers (`server.yaml`) serve it on a second listener when their configuration has an `admin:` block, and a dedicated server can mount `gameserver.Inspector` and server commands on the same foundation. Operator routes never mount on a player-facing listener.
@@ -117,7 +117,7 @@ The operator must be in the operators file the configuration's `admin:` block na
 
 ## Operator console
 
-Every admin listener of `accountsd`, `cloudsaved` and `leaderboardd` serves an operator console at `/admin/`, such as `http://127.0.0.1:9090/admin/`: a web app written with NSGo whose build package `console` (`github.com/nsgo-dev/game/pkg/online/admin/console`) embeds, served from the listener's own origin so the session cookie works without CORS. A player-facing listener never serves it, and a daemon without an `admin:` block serves nothing.
+Every admin listener of `accountsd`, `cloudsaved` and `leaderboardd` serves an operator console at `/admin/`, such as `http://127.0.0.1:9090/admin/`: a web app written with NSGo whose build package `console` (`github.com/nsgo-dev/nsgo-game/pkg/online/admin/console`) embeds, served from the listener's own origin so the session cookie works without CORS. A player-facing listener never serves it, and a daemon without an `admin:` block serves nothing.
 
 The console signs in to each service's admin listener with the operator's password and TOTP code. Each listener accepts a TOTP code once, so when the services need TOTP the console signs in to the first one and asks for the next code for the rest. Each page asks `whoami` and shows only what the operator's role allows:
 

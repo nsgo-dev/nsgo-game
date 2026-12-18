@@ -3,9 +3,9 @@
 package moves
 
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/arcane"
-	"github.com/nsgo-dev/game/pkg/pixelfx/ice"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/arcane"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/ice"
 )
 
 // When the ice lance is thrown and how long it flies, in effect time; variables so sums with them round as pixelfx's do.

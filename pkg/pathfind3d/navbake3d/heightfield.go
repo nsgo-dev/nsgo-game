@@ -3,7 +3,7 @@ package navbake3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // The bake follows Recast's pipeline (github.com/recastnavigation/recastnavigation, zlib license): rasterize the level's triangles into a heightfield of solid spans, keep the tops a walking agent fits on, erode them by the agent's radius, partition them into regions, trace and simplify the regions' outlines, and split the outlines into convex polygons with height detail.

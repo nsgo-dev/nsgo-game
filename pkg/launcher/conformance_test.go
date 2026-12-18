@@ -3,8 +3,8 @@ package launcher_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/launcher"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/launcher"
 )
 
 func TestConfigFormatConformance(t *testing.T) {

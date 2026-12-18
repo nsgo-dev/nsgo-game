@@ -4,9 +4,9 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // TestRenderCameraSheenAndSubsurfaceMatchShadePoint checks a plane under one directional light, seen at an angle by an orthographic camera, against render3d.ShadePoint for sheen, a thin subsurface and a solid one, with the light above the plane and, for subsurface, below it: through the back of the thin plane, while the flat solid one has no curvature to wrap the light past its terminator by and stays dark.

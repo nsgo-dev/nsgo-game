@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 // Obstacle is a static solid inside a LiquidDomain, given as a signed distance in domain-local meters (the domain spans [-Size/2, Size/2] on each axis): negative inside the solid, positive outside. NewLiquidDomain samples it once on the grid nodes, so the solver resolves obstacles at grid resolution and SignedDistance must be deterministic.

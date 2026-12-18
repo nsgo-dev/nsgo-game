@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
 )
 
 // MCP edits record persistent turn checkpoints visible via checkpoint_list and restorable via checkpoint_restore with Undo.

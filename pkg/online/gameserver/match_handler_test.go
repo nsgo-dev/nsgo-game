@@ -3,7 +3,7 @@ package gameserver
 import (
 	"context"
 	"errors"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"reflect"
 	"sync"
 	"testing"

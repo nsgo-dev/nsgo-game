@@ -1,6 +1,6 @@
 # Gem Garden
 
-A match-3 puzzle game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game), made from the `match3` template.
+A match-3 puzzle game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game), made from the `match3` template.
 
 Swap two neighboring gems to line up three or more of a color. Four in a line make a line gem, which clears its row or column; an L or a T makes a bomb gem, which clears the cells around it; five in a line make a color gem, which clears every gem of the color it is swapped with, and two special gems swapped together combine. Each level has a move budget and one or more goals: reach a score, collect gems of a color, clear every jelly, or break crates and ice. Meet every goal before the moves run out to win; moves left over add to the score, and the score earns one to three stars.
 
@@ -33,8 +33,8 @@ The keyboard and game controller bindings are the input map in `game.yaml`; edit
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Running and testing

@@ -7,7 +7,7 @@ order: 111
 
 <!-- Code generated from the game command's definitions by `go tool nsgo test ./internal/gamecli -- -run TestReference -update` from the repository root. DO NOT EDIT. -->
 
-`go tool game`（或在项目外运行 `go run github.com/nsgo-dev/game/cmd/game@latest`）的每个子命令及其用法行和参数，由命令定义生成，因此始终与 `game help` 的输出一致；说明文字取自命令自身的英文帮助。如何把命令添加为工具、各子命令的用途以及如何设置 shell 补全，见[命令行](cli.md)。
+`go tool game`（或在项目外运行 `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest`）的每个子命令及其用法行和参数，由命令定义生成，因此始终与 `game help` 的输出一致；说明文字取自命令自身的英文帮助。如何把命令添加为工具、各子命令的用途以及如何设置 shell 补全，见[命令行](cli.md)。
 
 ## game pack
 
@@ -146,7 +146,7 @@ go tool game editor [flags] [project-dir | game.yaml | scene.yaml] [clip.animati
 | --- | --- | --- |
 | `-file string` |  | for call: read JSON object arguments from this file, or - for stdin |
 | `-json` |  | for status, tools, call, resources and read: write JSON output to stdout |
-| `-library string` |  | show the library panel, which installs packs into the open project, for this library index: an https URL such as https://raw.githubusercontent.com/nsgo-dev/game/main/library/index.yaml, an index file, or a directory holding index.yaml |
+| `-library string` |  | show the library panel, which installs packs into the open project, for this library index: an https URL such as https://raw.githubusercontent.com/nsgo-dev/nsgo-game/main/library/index.yaml, an index file, or a directory holding index.yaml |
 | `-project string` | `.` | for status, tools, call, resources and read: the project directory, a directory inside it, or its game.yaml |
 | `-timeout duration` | `30s` | for status, tools, call, resources and read: timeout for connecting to and calling the running editor (0 disables) |
 
@@ -350,7 +350,7 @@ go tool game new [flags] <dir>
 | `-module string` |  | the module path in go.mod (default: the name in lower case with its words joined by -) |
 | `-name string` |  | the game's display name in game.yaml and nsgo.yaml: letters, digits, spaces, - and \_ (default: the directory's name) |
 | `-template string` | `starter` | the template to start from: starter, action3d, cards2d, coop2d, farm2d, fighting2d, fps3d, idle, league2d, match3, merge2d, metroidvania2d, tap2d, physics2d, platformer2d, puzzle2d, racing3d, rhythm, roguelike2d, rpg2d, rts2d, shell2d, shmup2d, survivors2d, towerdefense2d, versus2d, visualnovel; -list describes each |
-| `-version string` |  | the version of github.com/nsgo-dev/game to require, such as v0.4.0, a commit or latest (default: this command's own version, or main for a development build) |
+| `-version string` |  | the version of github.com/nsgo-dev/nsgo-game to require, such as v0.4.0, a commit or latest (default: this command's own version, or main for a development build) |
 
 ## game project
 

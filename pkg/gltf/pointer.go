@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // ExtAnimationPointer is the KHR_animation_pointer extension, whose channels animate any property a JSON pointer names, such as a material's emissive factor or a light's intensity.

@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared bits for the shadow effects: the void palette, light that black shapes cut, smoke lit from one side, violet flame, obsidian slivers, ink drops.

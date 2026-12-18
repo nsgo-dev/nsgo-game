@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/expr"
+	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 )
 
 func evalNumber(t *testing.T, src string, vars map[string]float64, funcs map[string]expr.Func) float64 {

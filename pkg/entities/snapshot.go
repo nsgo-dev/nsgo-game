@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/jsonedit"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/internal/jsonedit"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 var (

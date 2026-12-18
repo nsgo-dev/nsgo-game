@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/admin"
-	"github.com/nsgo-dev/game/pkg/online/audit"
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/liveops/inbox"
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
 
 func TestCheckDigitAndCrockfordNormalization(t *testing.T) {

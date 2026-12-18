@@ -19,10 +19,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
-	"github.com/nsgo-dev/game/pkg/editor/keychain"
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/targets"
 )

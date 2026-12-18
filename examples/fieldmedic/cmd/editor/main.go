@@ -6,10 +6,10 @@ package main
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/examples/fieldmedic/health"
-	"github.com/nsgo-dev/game/examples/fieldmedic/healthplugin"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/examples/fieldmedic/health"
+	"github.com/nsgo-dev/nsgo-game/examples/fieldmedic/healthplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 )
 
 func main() {

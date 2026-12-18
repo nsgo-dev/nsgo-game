@@ -11,9 +11,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 )
 
 // releaseHooks runs the editor plugins' build hooks around game release's builds through the project's own editor command, as game release cannot call the Go functions of plugins it does not link.

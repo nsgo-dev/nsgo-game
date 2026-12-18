@@ -19,11 +19,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/semver"
-	"github.com/nsgo-dev/game/internal/yamlzero"
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )

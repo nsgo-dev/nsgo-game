@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	"go.yaml.in/yaml/v3"
 )
 

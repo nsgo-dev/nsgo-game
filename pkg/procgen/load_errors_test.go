@@ -3,8 +3,8 @@ package procgen_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
 )
 
 func TestParseLoadErrors(t *testing.T) {

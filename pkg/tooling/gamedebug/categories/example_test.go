@@ -5,8 +5,8 @@ package categories_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/stats"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug/categories"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug/categories"
 )
 
 func ExampleStats() {

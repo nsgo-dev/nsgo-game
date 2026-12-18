@@ -11,7 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
 // sizeCommand measures a built package and checks it against a size budget.

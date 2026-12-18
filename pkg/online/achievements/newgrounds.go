@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/ngio"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/ngio"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gameservices"
 )

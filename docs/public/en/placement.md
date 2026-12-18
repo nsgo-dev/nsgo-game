@@ -8,7 +8,7 @@ order: 75
 `game/placement` places objects that cover several cells, such as buildings, towers, fences, sprinklers and furniture: footprints with a cell mask, a pivot and allowed rotations, loaded from versioned YAML; occupancy over square or hex cells; rules on the tags of the cells under and around an object, read from tilemaps and 3D grid maps; a ghost that previews an object under a pointer or a finger before it is confirmed; undoable changes; and the placed objects saved as a deterministic YAML list.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/placement"
+import "github.com/nsgo-dev/nsgo-game/pkg/placement"
 ```
 
 ## Footprints

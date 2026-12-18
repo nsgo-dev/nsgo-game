@@ -166,7 +166,7 @@ type plannedWrite struct {
 var (
 	readmeVersionRE   = regexp.MustCompile("(?m)^(\\|\\s*`)v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(\\s*`\\s*\\|)")
 	manifestVersionRE = regexp.MustCompile(`(?m)^(version:[ \t]*)[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?([ \t]*\r?)$`)
-	moduleVersionRE   = regexp.MustCompile(`(github\.com/nsgo-dev/game\s+)v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?`)
+	moduleVersionRE   = regexp.MustCompile(`(github\.com/nsgo-dev/nsgo-game\s+)v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?`)
 )
 
 func replaceMatches(text string, re *regexp.Regexp, replacement func(string) string) (string, int) {

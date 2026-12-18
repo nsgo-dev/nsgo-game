@@ -8,7 +8,7 @@ order: 43
 `game/lights2d` 为 NSGo 画布提供 2D 光照能力：暗场叠加（默认）或需显式启用的乘法离屏光照缓冲、点光源/聚光灯/贴图投影灯与平行方向光、加/减/混合三种混合模式、按图层划分的光照与阴影掩码、精确与柔化可见性多边形阴影及阴影着色，以及 GPU/CPU 切线空间法线贴图精灵着色。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/lights2d"
+import "github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 ```
 
 ## Overlay 叠加与乘法光照缓冲

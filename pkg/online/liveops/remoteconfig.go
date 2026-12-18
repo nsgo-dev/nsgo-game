@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/remoteconfig"
-	"github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/remoteconfig"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

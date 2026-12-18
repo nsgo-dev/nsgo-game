@@ -3,7 +3,7 @@ package cards_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/cards"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards"
 )
 
 func Example() {

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/social/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/social/pgstore"
 )
 
 // Open connects to a running Postgres database, migrates the social schema and returns a social.Store.

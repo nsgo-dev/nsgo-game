@@ -8,7 +8,7 @@ order: 114
 `game/placeholder` is a small asset pack to prototype with: sprite sheets, a tileset with a Tiled tileset and a sample level, a pixel font, sound effects and a music loop, and three glTF models, each image and sound with its [import settings sidecar](cli.md#assets). Every file is an original work drawn, synthesized or modeled in Go for this repository, and all of them are dedicated to the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): a game may use, change and ship them, commercially or not, without asking and without giving credit.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/placeholder"
+import "github.com/nsgo-dev/nsgo-game/pkg/placeholder"
 ```
 
 The examples and the tutorial use only this pack or assets of their own whose license is written down; see [Credits in this repository](#credits-in-this-repository).

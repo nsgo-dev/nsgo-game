@@ -3,8 +3,8 @@ package melee_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/melee"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/melee"
 )
 
 // Importing the package registers its effects; render the sword slash for a sprite sheet.

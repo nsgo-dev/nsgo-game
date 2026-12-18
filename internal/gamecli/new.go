@@ -16,11 +16,11 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/internal/scenemerge"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/scenemerge"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -40,7 +40,7 @@ var newCommand = &command{
 
 const (
 	// gameModule is the game layer's module, which a new project requires.
-	gameModule = "github.com/nsgo-dev/game"
+	gameModule = "github.com/nsgo-dev/nsgo-game"
 	// gameTool is this command's package, which a new project adds as a tool.
 	gameTool = gameModule + "/cmd/game"
 )
@@ -519,7 +519,7 @@ func checkModulePath(path string) error {
 	return nil
 }
 
-// devVersion is the version a new project requires when this command has no version of its own, such as a build from a local checkout: the main branch, which is never older than the templates a checkout of it embeds. The latest release can be older than them and fail to build against the NSGo version they require (nsgo-dev/game#2609).
+// devVersion is the version a new project requires when this command has no version of its own, such as a build from a local checkout: the main branch, which is never older than the templates a checkout of it embeds. The latest release can be older than them and fail to build against the NSGo version they require (nsgo-dev/nsgo-game#2609).
 const devVersion = "main"
 
 // toolVersion is the version of the game module this command was built from, which a new project then requires, or devVersion when it was built from a local checkout and so has no version another module can require.

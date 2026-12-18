@@ -7,7 +7,7 @@ package spawn
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // EggHatch is a speckled egg rocking three times, each rock cracking it further with warm light leaking out, then popping: light pours out of the opening and lit shell halves tumble away. It is registered as "spawn/egg-hatch".

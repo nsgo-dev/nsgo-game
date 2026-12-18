@@ -12,9 +12,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/assets/remote"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/remote"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 func testSHA(label string) string {

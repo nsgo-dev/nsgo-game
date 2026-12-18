@@ -7,7 +7,7 @@ package critters
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // The critters' kit. A creature is built in a small offscreen grid from shaded parts, given a 1 px outline (picked per side, so it can be darker in shadow and break into a highlight), then put on the painter, opaque or translucent. Pure loops also get loop-safe noise, springs, closed-form flight with a floor, and the toolkit's own particle looks for particles whose state is a function of time.

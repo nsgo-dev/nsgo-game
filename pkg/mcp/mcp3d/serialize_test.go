@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/mcp/mcp3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // serializeScene builds a scene with duplicate, empty and colliding sibling names plus a socket attachment, the cases the path rules disambiguate.

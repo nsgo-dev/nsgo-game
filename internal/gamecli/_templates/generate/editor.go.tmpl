@@ -3,7 +3,7 @@
 package {{.Package}}
 
 import (
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 )
 
 // main is the game's scene editor in place of the game: built with the gameeditor tag, which leaves the game's own main function out, it checks the scenes' components against Components and builds in editorPlugins (generated in editor_plugins_gen.go by game plugin sync). go tool game editor runs it on the project, as go run -tags gameeditor . [project-dir | game.yaml | scene.yaml] [clip.animation.yaml [object-id]] does.

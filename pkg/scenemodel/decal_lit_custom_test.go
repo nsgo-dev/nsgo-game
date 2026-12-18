@@ -11,9 +11,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/render3d"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // customDecalShaderWGSL is a custom WGSL receiver that does its own lighting: a sun of intensity material.sun straight down, with the half of the ground at z < 0, the top of litDecalCamera's image, in its own shadow. %s is its base color before lighting: base without lit decals, or the decal surface's color when it calls scene_decals_draw.

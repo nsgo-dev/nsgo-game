@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/replay"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 // botAims are the shots the playtest bot chooses from: five angles at three powers. Every level must be clearable with them, so a player has many ways to win and the bot's search stays small.

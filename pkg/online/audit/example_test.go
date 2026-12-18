@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
 )
 
 // Open writes an append-only JSON Lines log, one file per UTC day; Read returns the records matching a query.

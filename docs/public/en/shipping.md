@@ -267,7 +267,7 @@ go tool game release -dry-run
 
 ## Sample game builds
 
-Prebuilt playable packages of Cave Run (`examples/caverun`), built with `go tool game release`, are attached to every release on [GitHub Releases](https://github.com/nsgo-dev/game/releases) (see the **Sample game (Cave Run)** section of the [latest release](https://github.com/nsgo-dev/game/releases/latest)):
+Prebuilt playable packages of Cave Run (`examples/caverun`), built with `go tool game release`, are attached to every release on [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases) (see the **Sample game (Cave Run)** section of the [latest release](https://github.com/nsgo-dev/nsgo-game/releases/latest)):
 
 - **Web**: `cave-run-<version>-web.zip` (static WebAssembly bundle)
 - **Android**: `cave-run-<version>-android-arm64.apk` (signed with the release key so newer releases install directly over earlier ones)

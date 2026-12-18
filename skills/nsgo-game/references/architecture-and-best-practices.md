@@ -24,7 +24,7 @@ Dynamic gameplay does **not** mean abandoning `.scene.yaml`:
 
 | Need | Preferred packages & files | Avoid |
 | --- | --- | --- |
-| Project scaffold | `go run github.com/nsgo-dev/game/cmd/game@latest new -template <closest>` (`game new -list`) | Hand-writing `go.mod`, `game.yaml`, and `nsgo.yaml` from scratch |
+| Project scaffold | `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template <closest>` (`game new -list`) | Hand-writing `go.mod`, `game.yaml`, and `nsgo.yaml` from scratch |
 | 3D levels, lighting, sky, props | `*.scene.yaml` + `pkg/sceneformat` + `pkg/scenemodel` (`Build`, `NewPostTarget`, `NewRenderer`) | Hand-building static geometry and lights in raw `pkg/render3d` + `nsgo/gpu` |
 | 3D dynamic actors & equipment | `scenemodel.Renderer.Add`/`Remove`, `pkg/scene3d` sockets, `pkg/anim3d`, `pkg/gltf` | Separate ad-hoc render loop that ignores the scene's lights/environment |
 | 3D terrain, CSG & foliage | `terrain`, `csg`, `gridMap` in `*.scene.yaml` + `pkg/world3d` | Hardcoded vertex arrays in Go |
@@ -133,6 +133,6 @@ Dynamic actors, equipment, and VFX can attach to `built.Node(id)` or `world.Root
 | --- | --- | --- |
 | Building a 3D world purely in Go (`render3d` / `gpu`) with no `.scene.yaml` | Editor opens a blank black `Untitled Scene`; designers and agents cannot edit levels visually | Author worlds in `*.scene.yaml`, wire `autoload.mainScene`, load via `scenemodel.Build`, and layer dynamic entities on top |
 | Setting `build.output` / `build.targets` in `nsgo.yaml` without `export:` in `game.yaml` | `project.Check` and Editor Problems panel immediately report `nsgo.yaml disagrees with game.yaml` | Declare `export:` in `game.yaml` and run `go tool game project sync` |
-| Starting from a blank folder instead of a starter template | Missing `go.mod` tool directives, missing `game.yaml` / `nsgo.yaml` sync, missing test harness | Run `go run github.com/nsgo-dev/game/cmd/game@latest new -list` and scaffold from the closest template (`action3d`, `fps3d`, `racing3d`, `platformer2d`, `rpg2d`, etc.) |
+| Starting from a blank folder instead of a starter template | Missing `go.mod` tool directives, missing `game.yaml` / `nsgo.yaml` sync, missing test harness | Run `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` and scaffold from the closest template (`action3d`, `fps3d`, `racing3d`, `platformer2d`, `rpg2d`, etc.) |
 | Putting level layouts or item/skill tables in Go structs | Hard to diff, impossible to edit in the Editor's scene/data-table panels | Store levels in `*.scene.yaml`, prefabs in `*.prefab.yaml`, and structured data in `*.table.yaml` |
 | Skipping `go tool game check` and `go tool nsgo test` | Broken asset references, invalid YAML fields, or mismatched configs slip through | Run `go tool game check`, `go tool nsgo check`, and `go tool nsgo test ./...` before declaring done |

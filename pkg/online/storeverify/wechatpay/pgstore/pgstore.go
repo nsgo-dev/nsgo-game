@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/sqlstore"
 )
 
 // Open connects to the Postgres database dsn names (a URL or a key=value string, as pgx parses it) and returns a store on it with the schema created. Several server processes may share the database. The pool is not capped: each order a Handler delivers holds one connection for its lock and takes another to check and record it, so a cap set through DB().SetMaxOpenConns must allow twice the orders handled at once (see sqlstore.Store.Lock). Keep the DSN, which may hold a password, out of logs and command lines: read it from the environment or a file. Close the store to close the connections.

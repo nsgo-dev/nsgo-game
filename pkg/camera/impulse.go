@@ -3,7 +3,7 @@ package camera
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // ImpulseProfile configures the noise shape and decay of a camera impulse hit.

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // NavTileStreamerConfig configures a NavTileStreamer that drives a 3D TiledNavMesh

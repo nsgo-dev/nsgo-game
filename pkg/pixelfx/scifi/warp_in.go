@@ -7,7 +7,7 @@ package scifi
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 var warpInPose = pixelfx.Pose{}.With(pixelfx.Crouch.Is(7), pixelfx.Lean.Is(3), pixelfx.FX.Is(9), pixelfx.FY.Is(-12), pixelfx.BX.Is(12), pixelfx.BY.Is(-12), pixelfx.FFX.Is(8), pixelfx.FBX.Is(-6))

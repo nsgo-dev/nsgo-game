@@ -4,7 +4,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Layer bitmask constants for node filtering in raycasts and picking.

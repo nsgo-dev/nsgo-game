@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 )
 
 const firstDecodeEnv = "KTX2_UASTC_FIRST_DECODE_CHILD"

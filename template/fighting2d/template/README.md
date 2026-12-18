@@ -1,6 +1,6 @@
 # Fighting Game
 
-A one-on-one 2D fighting game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game): two original fighters, special moves from motion inputs, combos, guards, rounds and a timer, against a CPU opponent or a second player on the same device.
+A one-on-one 2D fighting game built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game): two original fighters, special moves from motion inputs, combos, guards, rounds and a timer, against a CPU opponent or a second player on the same device.
 
 It shows:
 
@@ -54,8 +54,8 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 Edit the name and identifier in `game.yaml` before shipping, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Layout

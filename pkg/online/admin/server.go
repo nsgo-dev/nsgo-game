@@ -25,9 +25,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/audit"
-	"github.com/nsgo-dev/game/pkg/online/internal/passhash"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/audit"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/passhash"
 )
 
 // The routes every Server serves itself.

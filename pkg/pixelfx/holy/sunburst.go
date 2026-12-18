@@ -5,7 +5,7 @@ package holy
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Sunburst is a white-hot core in a gold corona; long and short rays turn slowly round it, breathing, with glints running out along them that wink at the tips. It is registered as "holy/sunburst".

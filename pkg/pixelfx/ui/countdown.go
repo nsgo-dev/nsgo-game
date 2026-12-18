@@ -6,7 +6,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Countdown slams 3, 2, 1 into a burning-fuse timer ring that throws sparks, then bursts into GO! with a shockwave and rays. It is registered as "ui/countdown".

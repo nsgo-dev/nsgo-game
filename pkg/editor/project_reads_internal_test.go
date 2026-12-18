@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 )
 
 // TestMoveFileWaitsForTheProblemCheckToLetGoOfTheProject moves a directory, and undoes the move, while the background problem check holds a file inside it open: the move cancels the check and waits for it to close the file before renaming the directory, which Windows refuses while any file below it is open, and the check runs again afterwards.

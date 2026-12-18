@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/pgstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/pgstore"
 )
 
 // Open connects to a running Postgres database, migrates the leaderboard schema and returns a selfhost.Store. The example is compiled but not run; keep the DSN out of logs and command lines.

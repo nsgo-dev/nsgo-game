@@ -2,7 +2,7 @@
 
 package main
 
-import "github.com/nsgo-dev/game/pkg/gameplugin"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
 
 // Plugins are the runtime plugins enabled in game.yaml, in project order.
 var Plugins = []gameplugin.Plugin{}

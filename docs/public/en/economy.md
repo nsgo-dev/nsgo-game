@@ -5,7 +5,7 @@ group: Multiplayer & Online
 order: 138
 ---
 
-`github.com/nsgo-dev/game/pkg/online/economy` is a self-hostable, server-owned wallet and inventory service. Every currency balance, stackable item count, idempotency record, store purchase receipt and append-only ledger entry is stored as server-owned records (`pkg/online/records`), and every operation runs inside one atomic `records.Tx`. Games talk to it through `liveops.EconomyClient`, and `liveops.Purchases` can credit consumables straight into the server wallet instead of the client save.
+`github.com/nsgo-dev/nsgo-game/pkg/online/economy` is a self-hostable, server-owned wallet and inventory service. Every currency balance, stackable item count, idempotency record, store purchase receipt and append-only ledger entry is stored as server-owned records (`pkg/online/records`), and every operation runs inside one atomic `records.Tx`. Games talk to it through `liveops.EconomyClient`, and `liveops.Purchases` can credit consumables straight into the server wallet instead of the client save.
 
 | Package | What it holds |
 | --- | --- |

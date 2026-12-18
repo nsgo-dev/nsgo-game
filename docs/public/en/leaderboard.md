@@ -6,7 +6,7 @@ order: 140
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/leaderboard"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard"
 ```
 
 `leaderboard` submits scores to and shows the platform's own leaderboards: Game Center on iOS, iPadOS, tvOS and macOS, Play Games Services on Android, Steamworks `ISteamUserStats` on desktop when a shared [`steamworks.Client`](steamworks.md) is open, Epic Online Services on desktop when a shared [`eos.Platform`](epic.md) is open, friend rankings on WeChat and Douyin mini games through host user cloud storage and the open data context, and a [self-hosted leaderboard service](leaderboard-selfhost.md) through `WithSelfHost`. It lets a game name its boards once in a YAML file instead of passing platform IDs around its code.
@@ -134,7 +134,7 @@ To test mini-game friend rankings in `nsgotest`, start the app with `core.Enviro
 
 ## Example
 
-[Starburst](https://github.com/nsgo-dev/game/tree/main/examples/starburst) declares a `high-score` board in `leaderboards.yaml`, submits the score when a run ends, and shows a LEADERBOARD button on the game-over screen once the player is signed in, or a SIGN IN button that signs the player in and submits the run while signed out.
+[Starburst](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/starburst) declares a `high-score` board in `leaderboards.yaml`, submits the score when a run ends, and shows a LEADERBOARD button on the game-over screen once the player is signed in, or a SIGN IN button that signs the player in and submits the run while signed out.
 
 ## Steam leaderboards
 

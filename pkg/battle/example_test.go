@@ -3,8 +3,8 @@ package battle_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/battle"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/battle"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // newDuel returns a hero against a slime. Accuracy 0 always hits and a CriticalChance of 0 never crits, so the fight draws no random numbers.

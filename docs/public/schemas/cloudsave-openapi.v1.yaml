@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   summary: Versioned per-account save slots with optimistic concurrency over HTTP.
   description: >-
-    HTTP API served by github.com/nsgo-dev/game/pkg/online/cloudsave.
+    HTTP API served by github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave.
     Every endpoint except GET /v1/openapi.yaml requires a bearer token issued by
     the account service (pkg/online/accounts); slots are scoped to the token's
     subject (account ID). Every response carries Cache-Control: no-store.

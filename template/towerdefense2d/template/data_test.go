@@ -6,8 +6,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/bullets"
-	"github.com/nsgo-dev/game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/bullets"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
 )
 
 // TestDataFilesAreCanonical checks that the data files load, refer to each other correctly and are in the form their encoders write, so saving one after loading it changes nothing.

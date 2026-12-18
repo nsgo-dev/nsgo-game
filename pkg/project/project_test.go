@@ -11,11 +11,11 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/screen"
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -512,7 +512,7 @@ func TestCloneIsDeep(t *testing.T) {
 
 func TestCloneCopiesOrigin(t *testing.T) {
 	f := project.MustParse(readGolden(t))
-	f.Origin = &project.Origin{Kind: "template", Source: "github.com/nsgo-dev/game", Path: "starter", Keep: []string{"rules"}}
+	f.Origin = &project.Origin{Kind: "template", Source: "github.com/nsgo-dev/nsgo-game", Path: "starter", Keep: []string{"rules"}}
 	c := f.Clone()
 	if !reflect.DeepEqual(c.Origin, f.Origin) {
 		t.Fatalf("Clone origin = %+v, want %+v", c.Origin, f.Origin)

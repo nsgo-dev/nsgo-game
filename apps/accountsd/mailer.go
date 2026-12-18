@@ -21,7 +21,7 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
 )
 
 const smtpSendTimeout = 15 * time.Second

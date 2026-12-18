@@ -1,7 +1,7 @@
 package deck_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/cards/deck"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards/deck"
 	"testing"
 )
 

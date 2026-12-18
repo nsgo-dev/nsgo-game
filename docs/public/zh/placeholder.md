@@ -8,7 +8,7 @@ order: 114
 `game/placeholder` 是一套用于原型制作的小型素材包：精灵表、附带 Tiled 图块集和示例关卡的图块集、一款像素字体、音效和一段循环音乐，以及三个 glTF 模型，每张图片和每段声音都带有[导入设置旁车文件](cli.md#assets)。每个文件都是在本仓库中用 Go 绘制、合成或建模的原创作品，全部以 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/deed.zh-hans) 贡献到公有领域：游戏可以使用、修改和发布它们，无论是否商用，都无需询问，也无需署名。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/placeholder"
+import "github.com/nsgo-dev/nsgo-game/pkg/placeholder"
 ```
 
 示例和教程只使用这套素材包，或写明了许可证的自有素材；见[本仓库中的署名](#本仓库中的署名)。

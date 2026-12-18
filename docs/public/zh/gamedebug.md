@@ -10,14 +10,14 @@ order: 124
 它与 NSGo DevTools（`nsgo dev -devtools`）无关：后者是 NSGo 开发服务器为任意 NSGo 应用提供的浏览器页面，本包则绘制在游戏自己的窗口里。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+import "github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 ```
 
 ## 日志与崩溃
 
 `go tool nsgo dev` 会把游戏的标准输出和错误输出写入终端。桌面构建使用启动游戏的终端。网页构建中的 `log.Print` 与 JavaScript 错误会显示在浏览器的 DevTools Console 中。打包后的 Apple 应用会把默认 Go 日志器和 NSGo 诊断写入 Apple 统一日志，并以应用的包标识符作为 subsystem。在 macOS 上可在 Console 中按该标识符筛选，或用 `log show --predicate 'subsystem == "<bundle-id>"'` 查询。应用运行时可用 `adb logcat` 查看 Android 输出。
 
-对于游戏内恢复的 panic，请使用 [`gamedebug.Recover`](https://pkg.go.dev/github.com/nsgo-dev/game/pkg/tooling/gamedebug) 或 `RecordPanic`，这样调试浮层和 `game_log_read` 才能保留 panic 报告。传播到进程的 panic 仍会把堆栈写入目标平台的常规输出。[NSGo 运行与调试指南](https://nsgo.dev/zh/docs/debugging/) 介绍 `-target` Go 调试器支持、运行时 profile 以及更多平台细节。
+对于游戏内恢复的 panic，请使用 [`gamedebug.Recover`](https://pkg.go.dev/github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug) 或 `RecordPanic`，这样调试浮层和 `game_log_read` 才能保留 panic 报告。传播到进程的 panic 仍会把堆栈写入目标平台的常规输出。[NSGo 运行与调试指南](https://nsgo.dev/zh/docs/debugging/) 介绍 `-target` Go 调试器支持、运行时 profile 以及更多平台细节。
 
 ## 接入调试浮层与帧耗时图
 
@@ -81,7 +81,7 @@ step 3             暂停时排队三次固定更新
 timescale 0.5      设为半速；timescale 打印当前缩放，0 重置为 1x
 ```
 
-`pause` 调用 `Loop.SetPaused`（包括 `OnPause`）；`step [n]` 为下一显示帧排队 `Loop.Step(n)`，循环运行中会拒绝执行；`timescale <x>` 调用 `Loop.SetTimeScale`。[#1498](https://github.com/nsgo-dev/game/issues/1498) 加入了这些按键、按钮和命令，Cave Run 与初始模板都挂接了调试浮层和控制台。
+`pause` 调用 `Loop.SetPaused`（包括 `OnPause`）；`step [n]` 为下一显示帧排队 `Loop.Step(n)`，循环运行中会拒绝执行；`timescale <x>` 调用 `Loop.SetTimeScale`。[#1498](https://github.com/nsgo-dev/nsgo-game/issues/1498) 加入了这些按键、按钮和命令，Cave Run 与初始模板都挂接了调试浮层和控制台。
 
 ## 控制台表达式
 
@@ -245,8 +245,8 @@ overlay.DrawSteering(d, gamedebug.SteeringDebug{
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug/categories"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug/categories"
 )
 
 overlay := gamedebug.New(gamedebug.Options{

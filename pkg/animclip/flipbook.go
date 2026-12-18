@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 // FromSpriteAnimation converts a sprite.Animation (such as one loaded from an Aseprite tag) into a validated animation clip with one discrete sprite.frame track matching its frames, exact durations and loop flag. Frame events, when present, become clip events at their frame's start time.

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 const fallbackOfficialIndexURL = "https://raw.githubusercontent.com/nsgo-dev/nsgo-game/main/library/index.yaml"

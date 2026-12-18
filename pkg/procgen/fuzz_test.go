@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/procgen"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 func FuzzParseRules(f *testing.F) {

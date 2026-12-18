@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/presence"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/presence"
 )
 
 type stubProvider struct {

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
 )
 
 // TestBudgetExamplesOnFormatsPage loads each example of the two budget entries on the File Formats page with LoadBudget and LoadMobileBudget, and decodes it strictly too, since those readers skip a key they do not know.

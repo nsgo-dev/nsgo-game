@@ -3,8 +3,8 @@ package tilemap_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 func FuzzParseTiledWorld(f *testing.F) {

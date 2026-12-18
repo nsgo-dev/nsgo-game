@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -311,7 +311,7 @@ func TestDataTableImportXLSXFixture(t *testing.T) {
 
 func TestDataTableImportTypedValidationAndRollback(t *testing.T) {
 	dir := generateProject(t, map[string]string{
-		"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
+		"cmd/editor/main.go": "package main\n\nimport \"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd\"\n\nfunc main() { editorcmd.Main(editorcmd.Options{}) }\n",
 	})
 	reg := datatable.NewRegistry()
 	if err := datatable.RegisterRowType[cliEnemyRow](reg, "data/enemies.yaml"); err != nil {
@@ -564,7 +564,7 @@ func TestDataTableImportEdgeCases(t *testing.T) {
 }
 
 func TestRuntimePackagesDoNotLinkExcelize(t *testing.T) {
-	for _, pkg := range []string{"github.com/nsgo-dev/game/pkg/datatable", "github.com/nsgo-dev/game/pkg/editor"} {
+	for _, pkg := range []string{"github.com/nsgo-dev/nsgo-game/pkg/datatable", "github.com/nsgo-dev/nsgo-game/pkg/editor"} {
 		cmd := exec.Command("go", "list", "-deps", pkg)
 		cmd.Env = append(os.Environ(), "GOFLAGS=")
 		out, err := cmd.CombinedOutput()

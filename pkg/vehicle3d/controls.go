@@ -1,6 +1,6 @@
 package vehicle3d
 
-import "github.com/nsgo-dev/game/pkg/replay"
+import "github.com/nsgo-dev/nsgo-game/pkg/replay"
 
 // Controls names the input axes and action a car is driven with, so the same driving code reads live input (*input.Actions), a replay.Recorder while recording, or a replay.Player while playing a recording back.
 type Controls struct {

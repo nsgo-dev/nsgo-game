@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
 )
 
 func TestClassify(t *testing.T) {

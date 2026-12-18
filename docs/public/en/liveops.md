@@ -5,7 +5,7 @@ group: Multiplayer & Online
 order: 147
 ---
 
-## Web portal breaks ([#1766](https://github.com/nsgo-dev/game/issues/1766))
+## Web portal breaks ([#1766](https://github.com/nsgo-dev/nsgo-game/issues/1766))
 
 `liveops.Portal` coordinates Poki (`PortalPoki`) and CrazyGames SDK v3 (`PortalCrazyGames`) on web builds (`js/wasm`), while degrading to `PortalNone` (a safe no-op) on native targets and in tests. It builds directly on [`pkg/hostbridge`](shipping.md#web-host-bridge) (#1486) rather than duplicating pause, mute, loading, or gameplay handling.
 
@@ -14,7 +14,7 @@ order: 147
   - **Poki (`PokiSDK`)**: loads `poki-sdk.js` if not already on the page, awaits `PokiSDK.init()`, reports `gameLoadingFinished()`, `gameplayStart()` and `gameplayStop()`, and runs `commercialBreak()` and `rewardedBreak()` (granting only when the promise resolves `true`).
   - **CrazyGames SDK v3 (`CrazyGames.SDK`)**: loads `crazygames-sdk-v3.js` if absent, awaits `SDK.init()`, supports `LoadingStart` (`game.loadingStart()`), `LoadingFinished` (`game.loadingStop()`), `GameplayStart` / `GameplayStop`, `Happytime` (`game.happytime()`), `ad.requestAd("midgame" | "rewarded", {adStarted, adFinished, adError})`, and follows `game.settings.muteAudio` via `addSettingsChangeListener` (holding a separate `Bridge.SuspendAudio()` so ad breaks never unmute a portal-muted game).
 - **Break lifecycle & safety**: `Break` / `BreakAsync` and `Rewarded` / `RewardedAsync` enforce one active break at a time (`ErrPortalBusy` on overlap), run hooks in strict order (`Pause` -> `Mute` -> `ResetInput` -> SDK break -> `Unmute` -> `Resume`), bound every SDK call with `Timeout` (default 10 s, recovering even when an SDK never calls back and returning `ErrPortalTimeout`), and grant a reward **only** when the SDK reports verified success before timeout.
-- **HostBridge wiring**: passing `Bridge: bridge` and `Actions: actions` to `NewPortal` composes pause and audio holds with `Bridge.HoldPause()` and `Bridge.SuspendAudio()`, forwards `Bridge.Loaded()`, `GameplayStarted()`, and `GameplayStopped()` to the portal SDK in FIFO order, and releases JS callbacks and listeners on `cx.Cleanup` or `Portal.Close()`. See [`examples/slidegem`](https://github.com/nsgo-dev/game/tree/main/examples/slidegem) for a complete wired example.
+- **HostBridge wiring**: passing `Bridge: bridge` and `Actions: actions` to `NewPortal` composes pause and audio holds with `Bridge.HoldPause()` and `Bridge.SuspendAudio()`, forwards `Bridge.Loaded()`, `GameplayStarted()`, and `GameplayStopped()` to the portal SDK in FIFO order, and releases JS callbacks and listeners on `cx.Cleanup` or `Portal.Close()`. See [`examples/slidegem`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem) for a complete wired example.
 - **As an `AdHost`**: `portal.AdHost(cx)` shows [`Ads`](#mini-game-ads)' rewarded ads as rewarded breaks and its interstitials as commercial breaks, so a web game gets show IDs, interstitial caps and `ad_show` analytics on Poki and CrazyGames too. Its shows share the portal's one-break guard (`ErrPortalBusy`) and `Timeout` and run `done` on `cx`; `Ads` suspends the game with the same `BreakHooks` composition, so pass `Bridge` and `Actions` to `NewAds` rather than to the portal's breaks. Banners and a portal without a provider fail with `ErrAdUnavailable`.
 
 ```go
@@ -41,28 +41,28 @@ portal.RewardedAsync(cx, func(granted bool, err error) {
 For Newgrounds web games, declare medal IDs in `achievements.yaml` (`platforms.newgrounds`) with `achievements.NewgroundsReporter` and scoreboard IDs in `leaderboards.yaml` (`newgrounds`) with `leaderboard.WithNewgrounds`. See [Achievements](achievements.md#newgroundsio-medals) and [leaderboard](leaderboard.md#newgroundsio-scoreboards).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/liveops"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
 ```
 
-`liveops` holds provider-agnostic live operations primitives for NSGo games. It uses only Go's standard library, `github.com/nsgo-dev/game` and NSGo's public `core` and `cloud` APIs, and links no third-party crash, analytics, ad or payment SDKs. For mainland China releases—first-launch privacy consent gating, self-hosted fallbacks on Android devices without Google Play Services, and planned anti-addiction hooks—see [Releasing in Mainland China](shipping-china.md).
+`liveops` holds provider-agnostic live operations primitives for NSGo games. It uses only Go's standard library, `github.com/nsgo-dev/nsgo-game` and NSGo's public `core` and `cloud` APIs, and links no third-party crash, analytics, ad or payment SDKs. For mainland China releases—first-launch privacy consent gating, self-hosted fallbacks on Android devices without Google Play Services, and planned anti-addiction hooks—see [Releasing in Mainland China](shipping-china.md).
 
-## Scope decision ([#194](https://github.com/nsgo-dev/game/issues/194))
+## Scope decision ([#194](https://github.com/nsgo-dev/nsgo-game/issues/194))
 
 | Area | Status | Rationale |
 | --- | --- | --- |
-| **Crash reports** ([#195](https://github.com/nsgo-dev/game/issues/195)) | In scope | Provider-agnostic panic capture with a fixed-size step ring buffer, stack trace, metadata and optional state snapshot. |
-| **Analytics** ([#198](https://github.com/nsgo-dev/game/issues/198)) | In scope | Provider-agnostic, strictly consent-gated event API backed by `core.Storage`. Zero events are sent or buffered before explicit opt-in consent. |
-| **Cloud saves** ([#196](https://github.com/nsgo-dev/game/issues/196)) | In scope | Provider-agnostic `CloudSync` interface, `PlatformCloud` over NSGo's `cloud` package (iCloud on macOS/iOS, Google Play Games Saved Games on Android, in-memory store in `nsgotest`), `DirCloud` for Steam Auto-Cloud and other synced directories, `CloudClient` for the self-hosted [cloudsave](cloudsave.md) service ([#557](https://github.com/nsgo-dev/game/issues/557)), and `CloudSyncer` conflict resolution ([#539](https://github.com/nsgo-dev/game/issues/539)). |
-| **In-app purchases** ([#369](https://github.com/nsgo-dev/game/issues/369)) | In scope | `Purchases` over NSGo's purchase services: consumables credited into the save exactly once, unlocks and subscriptions from the store's entitlements, restore, Ask to Buy and an optional server check. |
-| **Local reminders** ([#1310](https://github.com/nsgo-dev/game/issues/1310)) | In scope | `Reminders` over NSGo's `core.Scope.ShowNotification`: versioned YAML definitions (`RemindersConfig`), permission prompted only on first `Schedule` or explicit `RequestPermission`, persisted player toggle, local-time `QuietHours`, and foreground cancel/reschedule/keep rules. |
-| **Review prompts** ([#1767](https://github.com/nsgo-dev/game/issues/1767)) | In scope | `ReviewPrompt` over `core.Storage` and `core.Scope.RequestReview`: gates store rating requests on sessions, elapsed days, positive moments, cooldown and once-per-version rules, suppresses prompts after negative moments, and fails closed on corrupt state or unsupported platforms. |
-| **Share cards and invites** ([#1738](https://github.com/nsgo-dev/game/issues/1738)) | In scope | `Invites` over `ShareHost`: bounded canonical `key=value&…` payloads with optional HMAC-SHA256 signing, at-most-once cold-launch and warm-resume delivery, native/web `PlatformShareHost`, mini-game `MiniGameShareHost` (ready for [nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672)), and 5:4 frame snapshot helpers. |
-| **Remote push** ([#1310](https://github.com/nsgo-dev/game/issues/1310)) | Pending upstream | Waiting on NSGo remote push ([nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)) and its design decisions ([nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)). Remote push is currently unavailable everywhere. |
-| **Mini-game ads** ([#1739](https://github.com/nsgo-dev/game/issues/1739)) | In scope | `Ads` over a host `AdHost`: rewards only for a video watched to the end and at most once per show, no-fill and failure results, one ad at a time, interstitial cap, interval and `Disabled` predicate, per-platform unit IDs and banner frames in `ads.yaml`, banners shown (`ShowBanner` / `ShowBannerAt`) and hidden, and pause and input-reset hooks. `MiniGameAdHost` drives WeChat and Douyin ad objects through `MiniGameAdDriver`, wired to NSGo's `miniprogram` package by `NewMiniProgramAdDriver`. |
-| **Web portal SDKs** ([#1766](https://github.com/nsgo-dev/game/issues/1766)) | In scope | `Portal` and `NewPortal` over `hostbridge.Bridge` (#1486) and `input.Actions`: Poki (`PokiSDK`) and CrazyGames SDK v3 (`CrazyGames.SDK`) bindings on `js/wasm` with script loading, `game.yaml` or host detection, `muteAudio`, non-overlapping commercial/rewarded breaks with timeout fallback, and no-op `PortalNone` off the web. |
-| **Wall-clock schedules** ([#1333](https://github.com/nsgo-dev/game/issues/1333)) | In scope | NSGo-free `pkg/online/liveops/schedule` for daily, weekly and monthly resets and half-open `[start, end)` event windows in IANA time zones (embedded `time/tzdata` on every platform except Android, which reads the system tzdata), driven by caller-supplied server time. |
-| **Signed remote config & A/B experiments** ([#1645](https://github.com/nsgo-dev/game/issues/1645)) | In scope | NSGo-free `pkg/online/liveops/remoteconfig` (`remoteconfig.yaml`, Ed25519 signing/verification, deterministic bucketing evaluator, `GET /v1/config` hot-reloading service) paired with client `liveops.RemoteConfig` (ETag caching, `Activate` isolation, forced-update `minAppVersion`, consent-gated exposure events) and `game remoteconfig check\|sign\|diff\|keygen`. |
-| **Native ad SDKs** ([#199](https://github.com/nsgo-dev/game/issues/199)) | Out of scope | Ad networks (AdMob, AppLovin and similar) require proprietary native SDKs with heavy store-policy and privacy obligations. Keep them out of the core `game` module; games that need them embed native SDK views directly via NSGo. |
+| **Crash reports** ([#195](https://github.com/nsgo-dev/nsgo-game/issues/195)) | In scope | Provider-agnostic panic capture with a fixed-size step ring buffer, stack trace, metadata and optional state snapshot. |
+| **Analytics** ([#198](https://github.com/nsgo-dev/nsgo-game/issues/198)) | In scope | Provider-agnostic, strictly consent-gated event API backed by `core.Storage`. Zero events are sent or buffered before explicit opt-in consent. |
+| **Cloud saves** ([#196](https://github.com/nsgo-dev/nsgo-game/issues/196)) | In scope | Provider-agnostic `CloudSync` interface, `PlatformCloud` over NSGo's `cloud` package (iCloud on macOS/iOS, Google Play Games Saved Games on Android, in-memory store in `nsgotest`), `DirCloud` for Steam Auto-Cloud and other synced directories, `CloudClient` for the self-hosted [cloudsave](cloudsave.md) service ([#557](https://github.com/nsgo-dev/nsgo-game/issues/557)), and `CloudSyncer` conflict resolution ([#539](https://github.com/nsgo-dev/nsgo-game/issues/539)). |
+| **In-app purchases** ([#369](https://github.com/nsgo-dev/nsgo-game/issues/369)) | In scope | `Purchases` over NSGo's purchase services: consumables credited into the save exactly once, unlocks and subscriptions from the store's entitlements, restore, Ask to Buy and an optional server check. |
+| **Local reminders** ([#1310](https://github.com/nsgo-dev/nsgo-game/issues/1310)) | In scope | `Reminders` over NSGo's `core.Scope.ShowNotification`: versioned YAML definitions (`RemindersConfig`), permission prompted only on first `Schedule` or explicit `RequestPermission`, persisted player toggle, local-time `QuietHours`, and foreground cancel/reschedule/keep rules. |
+| **Review prompts** ([#1767](https://github.com/nsgo-dev/nsgo-game/issues/1767)) | In scope | `ReviewPrompt` over `core.Storage` and `core.Scope.RequestReview`: gates store rating requests on sessions, elapsed days, positive moments, cooldown and once-per-version rules, suppresses prompts after negative moments, and fails closed on corrupt state or unsupported platforms. |
+| **Share cards and invites** ([#1738](https://github.com/nsgo-dev/nsgo-game/issues/1738)) | In scope | `Invites` over `ShareHost`: bounded canonical `key=value&…` payloads with optional HMAC-SHA256 signing, at-most-once cold-launch and warm-resume delivery, native/web `PlatformShareHost`, mini-game `MiniGameShareHost` (ready for [nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672)), and 5:4 frame snapshot helpers. |
+| **Remote push** ([#1310](https://github.com/nsgo-dev/nsgo-game/issues/1310)) | Pending upstream | Waiting on NSGo remote push ([nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)) and its design decisions ([nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)). Remote push is currently unavailable everywhere. |
+| **Mini-game ads** ([#1739](https://github.com/nsgo-dev/nsgo-game/issues/1739)) | In scope | `Ads` over a host `AdHost`: rewards only for a video watched to the end and at most once per show, no-fill and failure results, one ad at a time, interstitial cap, interval and `Disabled` predicate, per-platform unit IDs and banner frames in `ads.yaml`, banners shown (`ShowBanner` / `ShowBannerAt`) and hidden, and pause and input-reset hooks. `MiniGameAdHost` drives WeChat and Douyin ad objects through `MiniGameAdDriver`, wired to NSGo's `miniprogram` package by `NewMiniProgramAdDriver`. |
+| **Web portal SDKs** ([#1766](https://github.com/nsgo-dev/nsgo-game/issues/1766)) | In scope | `Portal` and `NewPortal` over `hostbridge.Bridge` (#1486) and `input.Actions`: Poki (`PokiSDK`) and CrazyGames SDK v3 (`CrazyGames.SDK`) bindings on `js/wasm` with script loading, `game.yaml` or host detection, `muteAudio`, non-overlapping commercial/rewarded breaks with timeout fallback, and no-op `PortalNone` off the web. |
+| **Wall-clock schedules** ([#1333](https://github.com/nsgo-dev/nsgo-game/issues/1333)) | In scope | NSGo-free `pkg/online/liveops/schedule` for daily, weekly and monthly resets and half-open `[start, end)` event windows in IANA time zones (embedded `time/tzdata` on every platform except Android, which reads the system tzdata), driven by caller-supplied server time. |
+| **Signed remote config & A/B experiments** ([#1645](https://github.com/nsgo-dev/nsgo-game/issues/1645)) | In scope | NSGo-free `pkg/online/liveops/remoteconfig` (`remoteconfig.yaml`, Ed25519 signing/verification, deterministic bucketing evaluator, `GET /v1/config` hot-reloading service) paired with client `liveops.RemoteConfig` (ETag caching, `Activate` isolation, forced-update `minAppVersion`, consent-gated exposure events) and `game remoteconfig check\|sign\|diff\|keygen`. |
+| **Native ad SDKs** ([#199](https://github.com/nsgo-dev/nsgo-game/issues/199)) | Out of scope | Ad networks (AdMob, AppLovin and similar) require proprietary native SDKs with heavy store-policy and privacy obligations. Keep them out of the core `game` module; games that need them embed native SDK views directly via NSGo. |
 
 ## Crash reports
 
@@ -124,7 +124,7 @@ _ = analytics.SetConsent(liveops.ConsentGranted)
 analytics.Track("level_complete", map[string]any{"level": 1})
 ```
 
-### Durable analytics batches and session context ([#1646](https://github.com/nsgo-dev/game/issues/1646))
+### Durable analytics batches and session context ([#1646](https://github.com/nsgo-dev/nsgo-game/issues/1646))
 
 `liveops.NewBatchProviderWithOptions` builds an offline-durable, non-blocking `BatchProvider` backed by a bounded JSON Lines queue file in the app's data directory and a versioned JSON state sidecar (`<queue>.state.json`):
 
@@ -174,14 +174,14 @@ analyticsd serve -config analytics.yaml -catalog catalog.yaml -keyset keys.yaml 
 ANALYTICS_POSTGRES_DSN=postgres://... analyticsd serve -config analytics.yaml -catalog catalog.yaml -keyset keys.yaml -addr :8083
 ```
 
-### Load funnel ([#1487](https://github.com/nsgo-dev/game/issues/1487))
+### Load funnel ([#1487](https://github.com/nsgo-dev/nsgo-game/issues/1487))
 
 `liveops.LoadFunnel` measures web and native startup from page open through `.wasm` download and compilation to first playable, emitting **at most one** consent-gated `load` event per session through `Analytics`:
 
 - **Canonical stages (deterministic order)**: `LoadStagePageOpen` (`"page_open"`), `LoadStageDownloadStart` (`"download_start"`), `LoadStageDownloadEnd` (`"download_end"`), `LoadStageCompileEnd` (`"compile_end"`), `LoadStageGoStart` (`"go_start"`), `LoadStageFirstUpdate` (`"first_update"`), `LoadStageFirstFrame` (`"first_frame"`), `LoadStageFirstAssetGroup` (`"first_asset_group"`), and `LoadStagePlayable` (`"playable"`).
-- **Loader stages and host bridge**: until NSGo forwards loader timings directly ([nsgo#2688](https://github.com/nsgo-dev/nsgo/issues/2688)), pass loader timestamps in milliseconds from navigation start through `MarkLoader(stage, elapsedMs)` or wire `AttachHost(cx)` to ingest `HostEventLoadStage` (`"loadStage"`) events sent by a web host module via `player.hostEvent` ([#1486](https://github.com/nsgo-dev/game/issues/1486)). `AttachHost(cx)` also watches `cx.Env().Lifecycle()` so moving to the background during loading latches `page_hidden` to `true`.
-- **Startup marks and metadata**: import Go startup milestones ([#1625](https://github.com/nsgo-dev/game/issues/1625)) via `RecordStartup(LoadStartup{...})` (works in both development and release builds) or `SyncStartup()` (reads the development startup recorder; no-op in `-tags release`), and record environment details with `SetBytes`, `SetGPUBackend`, `SetPageHidden` (latched once `true` before `Finish`), and `SetFirstAssetGroupDuration`.
-- **Non-negative monotonic timings**: non-finite (`NaN`/`Inf`) or overflowing loader timestamps are ignored, negative values clamp to `0`, canonical stages are clamped monotonically non-decreasing, and repeated marks keep the first valid timestamp. All properties are flat JSON scalars validated for `BatchProvider` ([#1646](https://github.com/nsgo-dev/game/issues/1646)) and `apps/analyticsd`.
+- **Loader stages and host bridge**: until NSGo forwards loader timings directly ([nsgo#2688](https://github.com/nsgo-dev/nsgo/issues/2688)), pass loader timestamps in milliseconds from navigation start through `MarkLoader(stage, elapsedMs)` or wire `AttachHost(cx)` to ingest `HostEventLoadStage` (`"loadStage"`) events sent by a web host module via `player.hostEvent` ([#1486](https://github.com/nsgo-dev/nsgo-game/issues/1486)). `AttachHost(cx)` also watches `cx.Env().Lifecycle()` so moving to the background during loading latches `page_hidden` to `true`.
+- **Startup marks and metadata**: import Go startup milestones ([#1625](https://github.com/nsgo-dev/nsgo-game/issues/1625)) via `RecordStartup(LoadStartup{...})` (works in both development and release builds) or `SyncStartup()` (reads the development startup recorder; no-op in `-tags release`), and record environment details with `SetBytes`, `SetGPUBackend`, `SetPageHidden` (latched once `true` before `Finish`), and `SetFirstAssetGroupDuration`.
+- **Non-negative monotonic timings**: non-finite (`NaN`/`Inf`) or overflowing loader timestamps are ignored, negative values clamp to `0`, canonical stages are clamped monotonically non-decreasing, and repeated marks keep the first valid timestamp. All properties are flat JSON scalars validated for `BatchProvider` ([#1646](https://github.com/nsgo-dev/nsgo-game/issues/1646)) and `apps/analyticsd`.
 - **Strict consent boundary**: **nothing is sent from Go before consent allows analytics.** Calling `Finish()` while consent is `ConsentUnknown` freezes the load timings in memory and sends nothing; once consent is granted, `LoadFunnel` flushes the single `load` event automatically (or when `Flush()` is called after an external storage change). If consent is refused or revoked (including GPC or `AgeGate` child mode), the pending payload is dropped cleanly and never replayed.
 
 | Property | Type | Meaning |
@@ -292,7 +292,7 @@ export async function createHost(p) {
 }
 ```
 
-## Privacy and consent ([#1647](https://github.com/nsgo-dev/game/issues/1647))
+## Privacy and consent ([#1647](https://github.com/nsgo-dev/nsgo-game/issues/1647))
 
 `liveops.Consent` is a shared, per-purpose consent manager persisted over `core.Storage` (or any `ConsentStorage` text adapter) as strict versioned JSON text (`DefaultConsentManagerKey` = `"liveops.consent"`). Analytics, crash diagnostics and game-specific features can all query the same manager so players can, for example, allow crash reports while refusing analytics.
 
@@ -349,7 +349,7 @@ Apple's App Tracking Transparency (ATT) prompt is separate from in-app consent a
 
 ### Age gate and child mode
 
-`liveops.AgeGate` and `gameui.AgeGateScreen` / `gameui.ParentalGate` provide COPPA, GDPR Article 8, Apple Kids category (Guideline 1.3) and Google Play Families compliance across every liveops feature ([#1648](https://github.com/nsgo-dev/game/issues/1648)):
+`liveops.AgeGate` and `gameui.AgeGateScreen` / `gameui.ParentalGate` provide COPPA, GDPR Article 8, Apple Kids category (Guideline 1.3) and Google Play Families compliance across every liveops feature ([#1648](https://github.com/nsgo-dev/nsgo-game/issues/1648)):
 
 - **Neutral age gate and band-only persistence**: `NewAgeGateWithOptions` stores only the derived `AgeBand` (`Under13`, `Age13To15`, `Age16To17`, `Adult`) and the UTC `asked_at` timestamp as strict versioned JSON text (`AgeRecordVersion = 1`) in `core.Storage` (or any `AgeStorage` adapter) under `Key` (`DefaultAgeGateKey` = `"age_gate"`). `SetBirthDate` and `AgeBandForBirthDate` derive the band and discard the date of birth immediately. Unanswered, unreadable, unknown-field or unsupported-version records fail closed into `ChildMode() == true` without overwriting storage.
 - **Regional digital-consent ages and forced child mode**: configure `AgeGateOptions.Region` (ISO 3166-1 alpha-2, using `DefaultRegionConsentAges()`: 13 for US COPPA/UK, 13–16 across GDPR Article 8 member states, overridable via `RegionConsentAges`), `ConsentAge`, or `ForceChildMode: true` for kids-category apps. Because only the band is stored, any band whose lower bound is below the regional consent age (such as `13to15` in a region with digital-consent age 14, 15 or 16) fails closed as child mode.
@@ -408,11 +408,11 @@ Three built-in adapters implement `CloudSync` behind the same interface:
 | --- | --- | --- |
 | `PlatformCloud` | **iCloud** (macOS, iOS, iPadOS, tvOS), **Google Play Games Saved Games** (Android), isolated in-memory store (`nsgotest`) | Built on `github.com/nsgo-dev/nsgo/cloud`. Returns `ErrCloudUnavailable` on Windows, Linux, the web or when signed out / missing entitlements, and never silently drops writes. |
 | `DirCloud` | **Steam Auto-Cloud** and other directory-synced desktop stores (Windows, Linux, macOS) | `ConditionalCloudSync` keeping each slot as an atomically written `<slot>.json` file in a synced directory (such as `filepath.Join(cx.DataDir(), "cloud")`). |
-| `CloudClient` | Self-hosted [cloudsave](cloudsave.md) service ([#557](https://github.com/nsgo-dev/game/issues/557)) (every target, including the web) | `ConditionalCloudSync` over HTTPS signed in through the [account service](accounts.md), with size limits and version history (`Versions`, `LoadVersion`, `Restore`, `Purge`). |
+| `CloudClient` | Self-hosted [cloudsave](cloudsave.md) service ([#557](https://github.com/nsgo-dev/nsgo-game/issues/557)) (every target, including the web) | `ConditionalCloudSync` over HTTPS signed in through the [account service](accounts.md), with size limits and version history (`Versions`, `LoadVersion`, `Restore`, `Purge`). |
 
 Games can also implement `CloudSync` over their own backend or an in-memory test double.
 
-### Platform cloud saves: iCloud, Play Games and Steam Cloud ([#196](https://github.com/nsgo-dev/game/issues/196))
+### Platform cloud saves: iCloud, Play Games and Steam Cloud ([#196](https://github.com/nsgo-dev/nsgo-game/issues/196))
 
 `PlatformCloud` stores each save slot as `<Prefix><slot>.json` (default `DefaultCloudPrefix` = `"save."`, e.g. `save.main.json`) using NSGo's `cloud` file/snapshot API. The flat dot-separated name avoids path separators so both Apple iCloud ubiquity containers and Google Play Games `SnapshotsClient` accept it, while keeping save slots separate from other files in the container.
 
@@ -454,7 +454,7 @@ pc.OnConflict(func(c liveops.PlatformConflict) {
 - On **Steam** (Windows, Linux, macOS), configure Steam Auto-Cloud to sync a directory under `cx.DataDir()`. Games that do not need `CloudSyncer`'s conflict envelopes can point Steam Auto-Cloud directly at `save.FileBackend(cx.DataDir())` (`*.json`); games that want the same `CloudSync` + `CloudSyncer` conflict-resolution flow across every platform pass `liveops.NewDirCloud(filepath.Join(cx.DataDir(), "cloud"))` as `Cloud`. `DirCloud` implements `ConditionalCloudSync` with atomic temp-file writes, directory sync and case-folding collision checks. See [Steam Cloud](steam.md#steam-cloud) for the exact Steamworks Auto-Cloud roots and Root Overrides on Windows, macOS and Linux / SteamOS.
 - Under `nsgotest`, start apps with `nsgotest.CloudAvailable(true)` and drive cross-device updates, native conflicts and offline fallback with `app.SimulateCloudChange`, `app.SimulateCloudConflict` and `app.SetCloudAvailable`; `liveops/cloud_platform_test.go` and `liveops/cloud_dir_test.go` cover each.
 
-### Resolving conflicts ([#539](https://github.com/nsgo-dev/game/issues/539))
+### Resolving conflicts ([#539](https://github.com/nsgo-dev/nsgo-game/issues/539))
 
 `CloudSyncer` reconciles a device's `save.Backend` with a `CloudSync` and never silently loses progress when the same slot changed on two devices.
 
@@ -554,7 +554,7 @@ To check a restore by hand under StoreKit Testing, add a StoreKit configuration 
 
 ### App Store server verification, notifications and promotional offers
 
-`github.com/nsgo-dev/game/pkg/online/storeverify` is the NSGo-free server side of App Store purchases:
+`github.com/nsgo-dev/nsgo-game/pkg/online/storeverify` is the NSGo-free server side of App Store purchases:
 
 - **Account tokens**: set `PurchasesOptions.AccountToken` to `accounts.AppAccountToken(accountID)` so every App Store transaction and Server Notification V2 carries the player's account as StoreKit's UUID `appAccountToken`. It is derived from the 32-hex account ID with SHA-256, is identical across devices without exposing the account ID, and returns `""` for invalid IDs.
 - **Pre-purchase compliance checks**: set `PurchasesOptions.PreCheck` (synchronous) or `PurchasesOptions.PreCheckAsync` (asynchronous, e.g. querying the server's `POST /v1/me/spend/check` endpoint) to refuse purchases that violate minor spending caps before the platform store sheet opens; `Buy` and `BuyOffer` answer `BuyFailed` with the returned error without invoking the store.
@@ -628,7 +628,7 @@ With `PurchasesOptions.Economy` set, `Ledger`, `Credit`, `Revoke` and `Save` are
 
 ### WeChat mini game payments
 
-WeChat mini games sell items through virtual payments (`wx.requestMidasPaymentGameItem`): the platform needs an order signed with the game's AppKey, which must never reach a client, and it delivers goods by calling the game's server, not the client. `github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay` is that server side, with no NSGo dependency:
+WeChat mini games sell items through virtual payments (`wx.requestMidasPaymentGameItem`): the platform needs an order signed with the game's AppKey, which must never reach a client, and it delivers goods by calling the game's server, not the client. `github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay` is that server side, with no NSGo dependency:
 
 - `SignOrder(appKey, sessionKey, Order)` returns the `signData` JSON with its `paySig` (HMAC-SHA256 with the AppKey over `requestMidasPaymentGameItem&` + `signData`) and the user-state `signature` (HMAC-SHA256 with the player's session key from the login exchange). The client passes all three to the platform unchanged. `GoodsPrice` is in fen; `OutTradeNo` is at most 32 letters, digits or `_-|*@` and does not start with `_`.
 - `Handler.Handle(ctx, event, payload, payEventSig)` checks a `minigame_game_pay_goods_deliver_notify` push: the event, the `PayEventSig` (HMAC-SHA256 with the AppKey over event + `&` + `Payload`), and that the payload's `Env` is the handler's `Env`, so sandbox purchases never grant goods in production. It then calls `Deliver` once per `OutTradeNo`, recording the order in a `DeliveryStore`; the platform's retries, including ones that arrive while the first delivery is still running in the same process, return nil without delivering again, and a `Deliver` error is not recorded, so the next retry delivers. Answer `{"ErrCode":0,"ErrMsg":"Success"}` when `Handle` returns nil and a non-zero `ErrCode` otherwise.
@@ -785,7 +785,7 @@ Tests drive review prompts headlessly through `nsgotest` with `nsgotest.Environm
 - **Canonical wire encoding**: payloads are encoded as sorted `key=value&…` query strings (`EncodeInvitePayload` / `DecodeInvitePayload`) using URL query escaping. Keys must be 1–64 bytes of ASCII `[A-Za-z0-9._-]`, values must be valid UTF-8 free of ASCII control characters, and payloads carry at most `MaxInvitePayloadKeys` (32) keys within the host's byte cap (`DefaultMaxInvitePayloadBytes` = 1024). Unknown keys that satisfy validation are kept.
 - **Pre-share enforcement and safe rejection**: `Invites.Share` validates and encodes the card before calling `ShareHost.Share`; oversized (`ErrInvitePayloadTooLarge`) or malformed (`ErrInvalidInvitePayload`, `ErrInvalidCard`) cards are refused immediately without opening the platform share UI. Malformed, duplicate-key, oversized or tampered incoming payloads are rejected safely and reported to `InvitesOptions.OnError` without delivering an invite.
 - **Optional HMAC-SHA256 signing**: when `HMACKey` is configured, `EncodeInvitePayload` computes a base64url raw HMAC-SHA256 tag over the canonical sorted unsigned query and appends it under `InviteSigKey` (`"sig"`). Because decoding canonicalizes parameter order and space escaping (`+` vs `%20`) before verifying with `hmac.Equal`, signatures survive URL re-encoding by chat apps and browsers. Set `RequireSignature: true` to reject unsigned invites.
-- **Server-side verification and reward idempotency**: keep production reward-grant signing secrets on the game server when possible — mint signatures on the server with `SignInvitePayload` (passed to clients via `Card.Signature`), and have the recipient client send `Invite.RawQuery` to the server to verify with `VerifyInvitePayload`. Use `Invite.ID` (carried under `InviteIDKey` = `"id"`, set via `Card.InviteID`) as the server's idempotency key for invite reward grants ([#1643](https://github.com/nsgo-dev/game/issues/1643)), and pass room or party parameters from `Invite.Payload` to your party/room join flow ([#1688](https://github.com/nsgo-dev/game/issues/1688)).
+- **Server-side verification and reward idempotency**: keep production reward-grant signing secrets on the game server when possible — mint signatures on the server with `SignInvitePayload` (passed to clients via `Card.Signature`), and have the recipient client send `Invite.RawQuery` to the server to verify with `VerifyInvitePayload`. Use `Invite.ID` (carried under `InviteIDKey` = `"id"`, set via `Card.InviteID`) as the server's idempotency key for invite reward grants ([#1643](https://github.com/nsgo-dev/nsgo-game/issues/1643)), and pass room or party parameters from `Invite.Payload` to your party/room join flow ([#1688](https://github.com/nsgo-dev/nsgo-game/issues/1688)).
 
 ### Launch, resume and menu cards
 
@@ -913,7 +913,7 @@ On targets or hosts without a requested mini-game ad API (or with `NewMiniGameAd
 ## Wall-clock schedules
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 ```
 
 `pkg/online/liveops/schedule` evaluates wall-clock recurring resets (`day`, `week` and `month`) and limited-time event windows from a versioned `schedule.yaml` file ([File formats](formats.md#liveops-schedules)). It imports no NSGo packages and embeds Go's `time/tzdata` on every platform except Android, so headless dedicated servers, backend daemons and minimal containers resolve IANA time zones without host zoneinfo files; Android builds read the system tzdata instead, which Go's time package supports there, and save about 450 KB.
@@ -947,7 +947,7 @@ events:
 ## News and announcements
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/liveops/inbox"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox"
 ```
 
 `pkg/online/liveops/inbox` serves a versioned `news.yaml` feed ([File formats](formats.md#liveops-news-feed), schema `https://nsgo.games/schemas/liveops-news.v1.json`) alongside the economy daemon (`economyd serve -news news.yaml [-schedule schedule.yaml]`). It is NSGo-free and shares `economy.RecordStore`.
@@ -1047,8 +1047,8 @@ For server-owned balances, see [Economy](economy.md). The wallet core is concurr
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/online/liveops"
-	"github.com/nsgo-dev/game/pkg/online/liveops/remoteconfig"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/remoteconfig"
 )
 ```
 

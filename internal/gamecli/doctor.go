@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/mod/modfile"
 
-	"github.com/nsgo-dev/game/internal/releaseplan"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 type doctorFinding struct {
@@ -70,6 +70,12 @@ func defineDoctor(a *app, fs *flag.FlagSet) func() error {
 	}
 }
 
+// movedGameModule is the game module's path before 0.7.0, which projects created earlier still require.
+const movedGameModule = "github.com/nsgo-dev/game"
+
+// moveGameModuleFix says how a project on movedGameModule moves to gameModule.
+const moveGameModuleFix = "replace " + movedGameModule + " with " + gameModule + " in go.mod and every import, then run go mod tidy"
+
 func doctor(dir string) []doctorFinding {
 	out := make([]doctorFinding, 0)
 	add := func(sev, file, msg, fix string) { out = append(out, doctorFinding{sev, file, msg, fix}) }
@@ -83,36 +89,44 @@ func doctor(dir string) []doctorFinding {
 		add("error", "go.mod", fmt.Sprintf("cannot parse module file: %v", err), "fix the go.mod syntax")
 		return out
 	}
-	hasGameTool, hasNSGoTool := false, false
+	hasGameTool, hasNSGoTool, hasMovedGameTool := false, false, false
 	for _, tool := range mod.Tool {
 		switch tool.Path {
-		case "github.com/nsgo-dev/game/cmd/game":
+		case gameTool:
 			hasGameTool = true
+		case movedGameModule + "/cmd/game":
+			hasMovedGameTool = true
 		case "github.com/nsgo-dev/nsgo/cmd/nsgo":
 			hasNSGoTool = true
 		}
 	}
-	if !hasGameTool {
-		add("error", "go.mod", "the game tool is not declared", "run go get -tool github.com/nsgo-dev/game/cmd/game")
+	if hasMovedGameTool && !hasGameTool {
+		add("error", "go.mod", "the game tool is declared under its old path "+movedGameModule+"/cmd/game", moveGameModuleFix)
+	} else if !hasGameTool {
+		add("error", "go.mod", "the game tool is not declared", "run go get -tool "+gameTool)
 	}
 	if !hasNSGoTool {
 		add("error", "go.mod", "the nsgo tool is not declared", "run go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo")
 	}
-	hasGameModule, hasNSGoModule := false, false
+	hasGameModule, hasNSGoModule, hasMovedGameModule := false, false, false
 	for _, req := range mod.Require {
 		switch req.Mod.Path {
-		case "github.com/nsgo-dev/game":
+		case gameModule:
 			hasGameModule = true
+		case movedGameModule:
+			hasMovedGameModule = true
 		case "github.com/nsgo-dev/nsgo":
 			hasNSGoModule = true
 		}
 	}
-	if !hasGameModule {
-		add("error", "go.mod", "the game module is not required", "run go get github.com/nsgo-dev/game")
-	} else if version, err := doctorGoList(dir, "github.com/nsgo-dev/game"); err != nil {
+	if hasMovedGameModule && !hasGameModule {
+		add("error", "go.mod", "the game module is required under its old path "+movedGameModule, moveGameModuleFix)
+	} else if !hasGameModule {
+		add("error", "go.mod", "the game module is not required", "run go get "+gameModule)
+	} else if version, err := doctorGoList(dir, gameModule); err != nil {
 		add("error", "go.mod", fmt.Sprintf("the game module cannot be resolved: %v", err), "run go mod download and check the pinned version")
 	} else if strings.TrimSpace(version) == "" {
-		add("error", "go.mod", "the game module has no resolved version", "pin github.com/nsgo-dev/game in go.mod")
+		add("error", "go.mod", "the game module has no resolved version", "pin "+gameModule+" in go.mod")
 	}
 	if !hasNSGoModule {
 		add("error", "go.mod", "the NSGo module is not required", "run go get -tool github.com/nsgo-dev/nsgo/cmd/nsgo")

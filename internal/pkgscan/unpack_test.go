@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/repocheck"
+	"github.com/nsgo-dev/nsgo-game/internal/repocheck"
 )
 
 // The fixtures below assemble credential-shaped values and home directories from pieces, so this file does not itself contain a value the repository scan would refuse.

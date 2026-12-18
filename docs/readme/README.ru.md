@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="Релиз" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Справочник Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="Релиз" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Справочник Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="Лицензия" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   2D/3D-движок и 3D-инструментарий реального времени на чистом Go для <a href="https://nsgo.dev">NSGo</a> — единая кодовая база для macOS, iOS, Windows, Linux, Android и Web.
 </p>
 
-**NSGo Game** (`github.com/nsgo-dev/game`) рисует игру в одном NSGo-представлении, оставляя HUD, меню и диалоги нативными элементами NSGo. Каждый пакет импортируется независимо через публичный API NSGo без рукописного C.
+**NSGo Game** (`github.com/nsgo-dev/nsgo-game`) рисует игру в одном NSGo-представлении, оставляя HUD, меню и диалоги нативными элементами NSGo. Каждый пакет импортируется независимо через публичный API NSGo без рукописного C.
 
 [Сайт](https://nsgo.games) · [Документация](https://nsgo.games/docs/) · [Playground](https://nsgo.games/playground/) · [Витрина](https://nsgo.games/showcase/) · [Справочник API](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@
 
 ```sh
 # 1. Создать проект (-template <name> для выбора из 27 шаблонов)
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. Запустить нативно с hot reload
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-Скачайте автономный **NSGo Game Editor** с [GitHub Releases](https://github.com/nsgo-dev/game/releases/latest), запустите через Go или установите skill:
+Скачайте автономный **NSGo Game Editor** с [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest), запустите через Go или установите skill:
 
 ```sh
 # Установить автономный NSGo Game Editor (macOS / Linux)
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # Или запустить редактор напрямую через Go
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Установить Agent Skill
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 См. [Getting Started](../../docs/public/en/getting-started.md) или учебник из 9 глав [Star Catcher](../../docs/public/en/tutorial.md).
 
 ## Обзор пакетов
 
-Импортируйте нужное из `github.com/nsgo-dev/game/pkg/<name>`. Полный каталог — [nsgo.games/packages](https://nsgo.games/packages/), статус — [API Stability](../../docs/public/en/stability.md).
+Импортируйте нужное из `github.com/nsgo-dev/nsgo-game/pkg/<name>`. Полный каталог — [nsgo.games/packages](https://nsgo.games/packages/), статус — [API Stability](../../docs/public/en/stability.md).
 
 | Область | Основные пакеты |
 | --- | --- |
@@ -94,7 +94,7 @@ bunx skills add nsgo-dev/game
 
 ## Шаблоны и примеры
 
-Создавайте проекты из 27 шаблонов (2D-платформер, RPG, roguelike, tower defense, RTS, survivors, файтинг с rollback, сетевой кооп, 3D-экшен, FPS, гонки, карты, ритм, визуальная новелла) командой `go run github.com/nsgo-dev/game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
+Создавайте проекты из 27 шаблонов (2D-платформер, RPG, roguelike, tower defense, RTS, survivors, файтинг с rollback, сетевой кооп, 3D-экшен, FPS, гонки, карты, ритм, визуальная новелла) командой `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
 
 Запускайте примеры через `go tool nsgo dev ./examples/<name>` или в [Playground](https://nsgo.games/playground/):
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-Ошибки, предложения и планы ведутся в [GitHub Issues](https://github.com/nsgo-dev/game/issues), история версий — в [GitHub Releases](https://github.com/nsgo-dev/game/releases).
+Ошибки, предложения и планы ведутся в [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), история версий — в [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases).
 
 ## Лицензия
 

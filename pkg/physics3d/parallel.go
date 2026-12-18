@@ -4,7 +4,7 @@ import (
 	"math"
 	"runtime"
 
-	"github.com/nsgo-dev/game/internal/workpool"
+	"github.com/nsgo-dev/nsgo-game/internal/workpool"
 )
 
 type manifoldSpan3D struct {

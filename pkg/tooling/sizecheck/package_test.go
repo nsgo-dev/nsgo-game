@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
 func writeStoredZip(t *testing.T, zipPath string, files map[string][]byte) int64 {

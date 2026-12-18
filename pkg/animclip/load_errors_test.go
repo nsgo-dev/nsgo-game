@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 )
 
 func TestParseStateMachineLoadErrors(t *testing.T) {

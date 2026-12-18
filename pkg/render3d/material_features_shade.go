@@ -3,7 +3,7 @@ package render3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // MaterialFeatureUniformSize is the byte size of [MaterialFeatureUniform] (32 bytes, two 16-byte vec4 blocks).

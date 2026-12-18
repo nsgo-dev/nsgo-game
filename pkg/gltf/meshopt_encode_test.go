@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/glb"
-	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/internal/glb"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 )
 
 // compressFixture holds the source values of meshoptFixtureGLB for comparison with what a compressed copy decodes to.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -466,7 +466,7 @@ func checkDuplicateKeys(n *yaml.Node) error {
 	return nil
 }
 
-// The profile name and email that earlier launcher versions wrote as defaults into every new launcher.yaml. They belong to one person, so a config that still carries them is treated as having no profile and is filled from the detected Git identity instead (nsgo-dev/game#3748).
+// The profile name and email that earlier launcher versions wrote as defaults into every new launcher.yaml. They belong to one person, so a config that still carries them is treated as having no profile and is filled from the detected Git identity instead (nsgo-dev/nsgo-game#3748).
 const (
 	legacyDefaultProfileName  = "Haduki"
 	legacyDefaultProfileEmail = "suzukaze.haduki@gmail.com"

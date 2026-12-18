@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
 )
 
 func TestOpenFileErrorNamesFileLineAndFix(t *testing.T) {

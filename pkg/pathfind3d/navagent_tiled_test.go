@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 func TestNavAgent3DTiledDoorObstacleDetourAndShortenOnRemove(t *testing.T) {

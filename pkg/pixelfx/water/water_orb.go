@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // WaterOrb is a floating, wobbling sphere of water: a current circles inside it, light gathers on the floor under it, and drips fall and plink. It is registered as "water/water-orb".

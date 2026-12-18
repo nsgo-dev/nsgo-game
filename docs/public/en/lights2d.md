@@ -8,7 +8,7 @@ order: 43
 `game/lights2d` adds 2D lighting to NSGo canvases: a darkness overlay (the default) or an opt-in multiplied offscreen light buffer, point, spot, textured cookie, and directional lights with add/subtract/mix blend modes, per-layer light and shadow masks, exact and soft visibility-polygon shadows with shadow tinting, and GPU/CPU tangent-space normal-mapped sprite shading.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/lights2d"
+import "github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 ```
 
 ## Overlay and multiplied light buffer

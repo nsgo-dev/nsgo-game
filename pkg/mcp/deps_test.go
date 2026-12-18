@@ -19,21 +19,21 @@ func TestMCPImportIsolation(t *testing.T) {
 	}
 
 	forbiddenDeps := []string{
-		"github.com/nsgo-dev/game/pkg/render3d",
-		"github.com/nsgo-dev/game/pkg/scenemodel",
-		"github.com/nsgo-dev/game/pkg/anim3d",
-		"github.com/nsgo-dev/game/pkg/mcp/mcp3d",
-		"github.com/nsgo-dev/game/pkg/mcp/mcpui",
+		"github.com/nsgo-dev/nsgo-game/pkg/render3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/scenemodel",
+		"github.com/nsgo-dev/nsgo-game/pkg/anim3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui",
 	}
 	forbiddenDirect := []string{
-		"github.com/nsgo-dev/game/pkg/render3d",
-		"github.com/nsgo-dev/game/pkg/scenemodel",
-		"github.com/nsgo-dev/game/pkg/anim3d",
-		"github.com/nsgo-dev/game/pkg/world3d",
-		"github.com/nsgo-dev/game/pkg/physics3d",
-		"github.com/nsgo-dev/game/pkg/gameui",
-		"github.com/nsgo-dev/game/pkg/mcp/mcp3d",
-		"github.com/nsgo-dev/game/pkg/mcp/mcpui",
+		"github.com/nsgo-dev/nsgo-game/pkg/render3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/scenemodel",
+		"github.com/nsgo-dev/nsgo-game/pkg/anim3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/world3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/physics3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/gameui",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcp3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/mcp/mcpui",
 	}
 
 	targets := []struct {

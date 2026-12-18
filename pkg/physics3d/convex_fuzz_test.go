@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // fuzzPoints decodes up to 40 points with coordinates in [-2, 2] from data.

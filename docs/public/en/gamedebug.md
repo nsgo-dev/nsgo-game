@@ -10,14 +10,14 @@ order: 124
 It is unrelated to NSGo DevTools (`nsgo dev -devtools`), the browser page the NSGo dev server serves for any NSGo app; this package draws inside the game's own window.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/tooling/gamedebug"
+import "github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 ```
 
 ## Logs and crashes
 
 `go tool nsgo dev` writes the game's standard output and error to the terminal. Desktop builds use the terminal that launched the game. Browser builds expose `log.Print` and JavaScript errors in the browser's DevTools Console. Packaged Apple apps write the default Go logger and NSGo diagnostics to Apple's unified log under the app's bundle identifier. On macOS, filter Console by that identifier, or query it with `log show --predicate 'subsystem == "<bundle-id>"'`. Android output is available with `adb logcat` while the app is running.
 
-For recovered in-game panics, use [`gamedebug.Recover`](https://pkg.go.dev/github.com/nsgo-dev/game/pkg/tooling/gamedebug) or `RecordPanic` so the overlay and `game_log_read` can retain the panic report. A panic that reaches the process still prints its stack to the target's normal output. The [NSGo running and debugging guide](https://nsgo.dev/docs/debugging/) covers `-target` Go debugger support, runtime profiles and additional platform details.
+For recovered in-game panics, use [`gamedebug.Recover`](https://pkg.go.dev/github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug) or `RecordPanic` so the overlay and `game_log_read` can retain the panic report. A panic that reaches the process still prints its stack to the target's normal output. The [NSGo running and debugging guide](https://nsgo.dev/docs/debugging/) covers `-target` Go debugger support, runtime profiles and additional platform details.
 
 ## Wiring the overlay and frame-time graph
 
@@ -81,7 +81,7 @@ step 3             queue three fixed updates while paused
 timescale 0.5      set half speed; timescale prints the current scale and 0 resets to 1x
 ```
 
-`pause` calls `Loop.SetPaused`, including `OnPause`; `step [n]` queues `Loop.Step(n)` for the next display frame and refuses while the loop runs; `timescale <x>` calls `Loop.SetTimeScale`. [#1498](https://github.com/nsgo-dev/game/issues/1498) added the keys, buttons and commands, and Cave Run and the starter template attach the overlay and console.
+`pause` calls `Loop.SetPaused`, including `OnPause`; `step [n]` queues `Loop.Step(n)` for the next display frame and refuses while the loop runs; `timescale <x>` calls `Loop.SetTimeScale`. [#1498](https://github.com/nsgo-dev/nsgo-game/issues/1498) added the keys, buttons and commands, and Cave Run and the starter template attach the overlay and console.
 
 ## Console expressions
 
@@ -245,8 +245,8 @@ Register per-system `gamedebug.Category` providers on an `*Overlay` (via `Option
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug"
-	"github.com/nsgo-dev/game/pkg/tooling/gamedebug/categories"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug/categories"
 )
 
 overlay := gamedebug.New(gamedebug.Options{

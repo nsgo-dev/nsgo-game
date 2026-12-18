@@ -7,7 +7,7 @@ order: 157
 
 Four optimization rounds merged on 2026-12-08 made a game start in about 26 ms instead of 462 ms and sped up 40 measured hot paths by 1.1× to 646×. Every number on this page was measured on one machine by comparing main just before a round with main just after it.
 
-The rounds are [#3625](https://github.com/nsgo-dev/game/pull/3625) (CPU and allocations in 15 core packages), [#3626](https://github.com/nsgo-dev/game/pull/3626) (cold start and peak memory), [#3631](https://github.com/nsgo-dev/game/pull/3631) (runtime, memory, startup and footprint) and [#3633](https://github.com/nsgo-dev/game/pull/3633) (codecs, simulation, networking and tooling).
+The rounds are [#3625](https://github.com/nsgo-dev/nsgo-game/pull/3625) (CPU and allocations in 15 core packages), [#3626](https://github.com/nsgo-dev/nsgo-game/pull/3626) (cold start and peak memory), [#3631](https://github.com/nsgo-dev/nsgo-game/pull/3631) (runtime, memory, startup and footprint) and [#3633](https://github.com/nsgo-dev/nsgo-game/pull/3633) (codecs, simulation, networking and tooling).
 
 ## Cold start
 

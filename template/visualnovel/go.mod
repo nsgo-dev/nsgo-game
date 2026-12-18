@@ -1,3 +1,3 @@
-module github.com/nsgo-dev/game/template/visualnovel
+module github.com/nsgo-dev/nsgo-game/template/visualnovel
 
 go 1.27.5

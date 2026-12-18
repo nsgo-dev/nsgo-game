@@ -13,9 +13,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/assetcheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -222,7 +222,7 @@ func TestProblemsPanelShowsTemplateResidueAsWarnings(t *testing.T) {
 	}
 	dir := t.TempDir()
 	files := map[string]string{
-		project.FileName:     "version: 2\nname: Sample Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/game/template/sample\n  path: sample\n",
+		project.FileName:     "version: 2\nname: Sample Game\nid: dev.example.copy\nappVersion: 0.1.0\nwindow:\n  width: 640\n  height: 360\norigin:\n  kind: template\n  source: github.com/nsgo-dev/nsgo-game/template/sample\n  path: sample\n",
 		project.NSGoFileName: "name: Sample Game\nid: dev.example.copy\nversion: 0.1.0\n",
 		"rules.go":           "package main\n",
 		"data/tune.yaml":     "speed: 1\n",
@@ -245,7 +245,7 @@ func TestProblemsPanelShowsTemplateResidueAsWarnings(t *testing.T) {
 	t.Cleanup(ed.WaitForProblems)
 	ed.SetProjectTemplates([]ProjectTemplate{{
 		Name:   "sample",
-		Module: "github.com/nsgo-dev/game/template/sample",
+		Module: "github.com/nsgo-dev/nsgo-game/template/sample",
 		Files:  tmplFiles,
 	}})
 

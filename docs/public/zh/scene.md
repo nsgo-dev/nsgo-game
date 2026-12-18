@@ -8,7 +8,7 @@ order: 20
 `game/scene` 按顺序组合世界空间与屏幕空间图层，在视图坐标中对精灵和自定义绘制项做命中测试，并管理场景生命周期、叠加栈和过渡动画。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/scene"
+import "github.com/nsgo-dev/nsgo-game/pkg/scene"
 ```
 
 ## Scene、图层与 Drawable
@@ -262,7 +262,7 @@ return mgr.View(scene.HostOptions{
 - **共享音频**：Manager 不需要自己的混音器。建在 Manager 作用域（或其祖先作用域）上的 `sound.Mixer` 不会随场景退出而销毁，因此背景音乐与音效组在每次 2D ↔ 3D 切换期间持续播放，各场景通过自身闭包访问该混音器。建在场景 `Enter` 作用域下的混音器会随该场景一起停止。
 - **2D 叠加层与按需重绘**：在 3D 场景上 `Push` 一个 `Transparent: true` 的 2D 控制器会保持下方 3D 画面可见，同时暂停其 `Update` 并将被暂停层的指针事件设为 `PointerEventsNone`。配置 `HostOptions.Viewport` 时，透明压入的 2D 叠加层会将零值 `BarColor` 视为 `core.Transparent` 以免黑边遮挡 3D 视图。调用 `mgr.Invalidate()` 可按需重绘已挂载的 2D 画布，而不会重建 3D 视图。
 
-如需查看完整的可运行示例（通过 `Manager.View` 在 2D 庭院大地图与 3D glTF 神龛之间淡入淡出切换、在 3D 视图上压入透明 2D 暂停叠层，并跨切换共享同一个 `*input.Actions` 与 `*sound.Mixer`），请参阅 [`examples/lantern3d`](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d)。
+如需查看完整的可运行示例（通过 `Manager.View` 在 2D 庭院大地图与 3D glTF 神龛之间淡入淡出切换、在 3D 视图上压入透明 2D 暂停叠层，并跨切换共享同一个 `*input.Actions` 与 `*sound.Mixer`），请参阅 [`examples/lantern3d`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/lantern3d)。
 
 ## 无窗口渲染场景文件
 
@@ -400,7 +400,7 @@ components:
 - **注册与 Schema**：使用 `sceneformat.RegisterBehaviorComponents(reg)`（或 `sceneformat.BehaviorComponentRegistry()`）将这十种组件注册到 `*sceneformat.ComponentRegistry`。它们默认内置于编辑器检查器、编辑器内试玩（Play-in-Editor）以及已发布的场景 JSON Schema 中。
 - **物理实心体与释放**：在调用 `sceneformat.BuildPhysics` 构建 `PhysicsScene`（自动挂到 `BuiltScene.Physics`）后，`bullet.bounceOffSolids` 和 `move_to.stopOnSolids` 会自动检测场景的 2D 物理碰撞体和瓦片地图的实心瓦片标志。`destroy_outside` 与启用 `destroy: true` 的 `fade` 通过 `BuiltScene.Free(id)` 移除对象及其子节点（使用 `SpawnConnected` 时同步销毁对应的 ECS 实体）。
 - **事件与处理函数**：将 `Connect(doc, reg, built)` 返回的 `*sceneformat.Signals` 赋给 `BuiltScene.Signals`，即可在 YAML 场景中直接把 `bullet.bounced`、`move_to.arrived`、`wrap.wrapped`、`destroy_outside.destroyed`、`fade.finished` 和 `flash.finished` 连接到处理函数（`setSpeed`、`setAngle`、`start`、`stop`、`moveTo`、`flash`），无需编写胶水 Go 代码。
-- **Go 辅助包**：不使用场景文件的游戏可直接导入 `github.com/nsgo-dev/game/pkg/motion`（`motion.Bullet`、`motion.Sine`、`motion.Rotate`、`motion.Orbit`、`motion.MoveTo`、`motion.Wrap`、`motion.Bound`、`motion.DestroyOutside`、`motion.Fade` 与 `motion.Flash`），复用同一套步率无关的 `detmath` 确定性数学实现。
+- **Go 辅助包**：不使用场景文件的游戏可直接导入 `github.com/nsgo-dev/nsgo-game/pkg/motion`（`motion.Bullet`、`motion.Sine`、`motion.Rotate`、`motion.Orbit`、`motion.MoveTo`、`motion.Wrap`、`motion.Bound`、`motion.DestroyOutside`、`motion.Fade` 与 `motion.Flash`），复用同一套步率无关的 `detmath` 确定性数学实现。
 
 ## 逐对象变换限制
 

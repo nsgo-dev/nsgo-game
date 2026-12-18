@@ -3,7 +3,7 @@ package wechatpay_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
 )
 
 // SignOrder builds the signData a mini game client passes to wx.requestMidasPaymentGameItem, signed with the payment AppKey and the player's session key; the AppKey stays on the server.

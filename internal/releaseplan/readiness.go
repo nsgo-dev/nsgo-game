@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 // ReadinessStatus indicates whether a platform readiness requirement passes, warns, or blocks building.

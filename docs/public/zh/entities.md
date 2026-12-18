@@ -8,14 +8,14 @@ order: 52
 面向 NSGo 游戏的小型、零反射实体组件系统（ECS）：代际实体句柄、强类型稀疏集合组件、零分配查询、拓扑排序系统调度、预制体，以及与 `game/save` 集成的 JSON 世界快照。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/entities"
+import "github.com/nsgo-dev/nsgo-game/pkg/entities"
 ```
 
 `go tool game generate component <name>`、`system <name>` 和 `prefab <name>` 向游戏写入新的组件、系统或预制体，连同其注册和测试；见[命令行](cli.md#generate)。
 
 ## 架构决策
 
-在实现 `entities`（[#136](https://github.com/nsgo-dev/game/issues/136)）之前，我们对比了三种用于表达游戏对象的架构方案：
+在实现 `entities`（[#136](https://github.com/nsgo-dev/nsgo-game/issues/136)）之前，我们对比了三种用于表达游戏对象的架构方案：
 
 1. **小型、零反射、代际索引的稀疏集合 ECS**（采用）。
 2. **面向对象场景树**：堆分配节点加虚方法更新。
@@ -391,7 +391,7 @@ entities.Each2[Position, entities.LOD](world, func(e entities.Entity, p *Positio
 
 ## 网络复制
 
-若要在服务端和客户端之间自动复制整个 `World` 而无需手写实体生成与组件同步胶水代码，可使用 `github.com/nsgo-dev/game/pkg/online/netplay/worldsync`（详见 [netplay](netplay.md#实体世界复制worldsync)）。在服务端与客户端注册相同的 `uint16` 种类到 `*entities.Prefab` 映射（或用 `netplay.ParseReplicationYAML` 和 `worldsync.PrefabsFromDocument` 加载 `net/replication.yaml`），用 `worldsync.Sync[T]` 声明要同步的组件，在服务端调用 `WorldReplicator.Spawn`，在客户端调用 `WorldMirror.Poll`：
+若要在服务端和客户端之间自动复制整个 `World` 而无需手写实体生成与组件同步胶水代码，可使用 `github.com/nsgo-dev/nsgo-game/pkg/online/netplay/worldsync`（详见 [netplay](netplay.md#实体世界复制worldsync)）。在服务端与客户端注册相同的 `uint16` 种类到 `*entities.Prefab` 映射（或用 `netplay.ParseReplicationYAML` 和 `worldsync.PrefabsFromDocument` 加载 `net/replication.yaml`），用 `worldsync.Sync[T]` 声明要同步的组件，在服务端调用 `WorldReplicator.Spawn`，在客户端调用 `WorldMirror.Poll`：
 
 - 同步组件优先使用二进制 `worldsync.LayoutCodec[T]` 或匹配的 `netplay.LayoutDocument` 量化布局编解码器，没有时自动回退到世界通过 `entities.RegisterCodec[T]` 注册的组件编解码器。
 - 未用 `worldsync.Sync[T]` 注册的组件（如仅客户端使用的特效或音频句柄）始终保持本地，不会被网络快照覆盖。

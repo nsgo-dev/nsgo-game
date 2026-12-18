@@ -7,7 +7,7 @@ import (
 	"image/png"
 	"os"
 
-	"github.com/nsgo-dev/game/examples/tutorial/ch09-ship/internal/icon"
+	"github.com/nsgo-dev/nsgo-game/examples/tutorial/ch09-ship/internal/icon"
 )
 
 // size is the icon's width and height in pixels, as nsgo build wants a PNG icon.

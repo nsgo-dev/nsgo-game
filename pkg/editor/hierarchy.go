@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // objectLoc is where an object sits in a scene document: the object, its layer's index, its parent (nil for a top-level object), its index among its siblings and its depth (1 for a top-level object).

@@ -8,7 +8,7 @@ order: 54
 `game/ai` provides deterministic game AI building blocks stepped cleanly on `gameloop.Loop`: steering behaviors, velocity-based local avoidance (ORCA) in 2D and 3D XZ, behavior trees, utility AI scoring, goal-oriented action planning (GOAP), attack tokens and squads, spatial influence maps, EQS-style tactical position queries with cover points and reservations, perception with sight, hearing and memory, and smart objects with claimable interaction slots. Grids, A*, graphs, waypoints and 2D navigation meshes are in [pathfind](pathfind.md).
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ai"
+import "github.com/nsgo-dev/nsgo-game/pkg/ai"
 ```
 
 Nothing in `ai` uses background goroutines or hidden global randomness.
@@ -154,7 +154,7 @@ crowd.Step(dt)
 
 - **Local navmesh boundary walls**: each agent caches impassable boundary edges (including doorway jambs and disabled polygons) within `BoundaryRadius` via `NavAgent.CollectBoundarySegments`, refreshing only when the agent moves past `BoundaryRefreshDist` or the mesh/tile revision changes, and steers around jambs using `DesiredVelocityWithClearance`.
 - **Budgeted replans, surface movement, and separation**: `Step(dt)` runs `NavAgentGroup.PrepareStep` (corridor validation, local repair, and `MaxReplansPerStep` budgeted replans), solves ORCA in deterministic registration order against neighbors, local boundaries, and optional `StaticObstacles`, advances agents via `MoveWithVelocities`, and runs up to `SeparationIterations` (default 4) spatial-hashed separation passes via `NavAgent.MoveOnSurface` so residual overlaps resolve without leaving the mesh. Steady-state stepping allocates `0 B/op` after warm-up.
-- **3D counterpart and example**: for 3D multi-level navmeshes, ramps, and stacked floors, use `pathfind3d.NavCrowd` ([pathfind3d](pathfind3d.md)); see [`examples/crowdroom`](https://github.com/nsgo-dev/game/tree/main/examples/crowdroom) for a playable 64-agent doorway swap over a dynamic `TiledNavMesh`.
+- **3D counterpart and example**: for 3D multi-level navmeshes, ramps, and stacked floors, use `pathfind3d.NavCrowd` ([pathfind3d](pathfind3d.md)); see [`examples/crowdroom`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/crowdroom) for a playable 64-agent doorway swap over a dynamic `TiledNavMesh`.
 
 ## Behavior trees
 
@@ -788,7 +788,7 @@ reservations.Release(agentID)
 Each `CoverPoint` records a world standing position (`Pos`), a unit `Facing` vector pointing from `Pos` into the cover obstacle (the incoming threat direction the cover blocks; the obstacle's outward normal is `Facing.Neg()`), a `CoverHeight` (`CoverHalf` or `CoverFull`), optional 3D `Elevation`, `ID`, and `Tags`.
 
 - **Tilemap and grid generation**: `GenerateCoverFromTilemap(m, opts)` merges contiguous exposed solid tile edges (reading optional `HalfCoverMask`, `HeightFunc`, or a tile's `"cover": "half"|"full"` property) and verifies generated positions lie in open tiles. `GenerateCoverFromGrid(g, origin, cellW, cellH, opts)` generates cover directly from any `pathfind.Grid`.
-- **2D and 3D collider generation**: `GenerateCoverFromBoxes`, `GenerateCoverFromWorld` (supporting `physics.Box`, `physics.Circle` pillars, and `World.Tiles`), and `GenerateCoverFromSegments` generate 2D cover points while pruning candidates embedded inside neighboring colliders. For 3D scenes, `cover3d.FromWorld(w, opts)` in `github.com/nsgo-dev/game/pkg/ai/cover3d` (or `cover3d.FromBodies(bodies, opts)` for a body list) projects vertical side faces of axis-aligned boxes, oriented boxes, spheres, capsules, and cylinders standing on an end onto the XZ plane (convex hulls and cylinders lying on their side generate no cover), classifying `CoverHalf` vs `CoverFull` from collider height and preserving floor `Elevation`.
+- **2D and 3D collider generation**: `GenerateCoverFromBoxes`, `GenerateCoverFromWorld` (supporting `physics.Box`, `physics.Circle` pillars, and `World.Tiles`), and `GenerateCoverFromSegments` generate 2D cover points while pruning candidates embedded inside neighboring colliders. For 3D scenes, `cover3d.FromWorld(w, opts)` in `github.com/nsgo-dev/nsgo-game/pkg/ai/cover3d` (or `cover3d.FromBodies(bodies, opts)` for a body list) projects vertical side faces of axis-aligned boxes, oriented boxes, spheres, capsules, and cylinders standing on an end onto the XZ plane (convex hulls and cylinders lying on their side generate no cover), classifying `CoverHalf` vs `CoverFull` from collider height and preserving floor `Elevation`.
 - **Scene YAML authoring**: register the built-in `"cover_point"` component on a `sceneformat.ComponentRegistry` via `sceneformat.RegisterCoverPoint(reg)` (`height`, `facingX`, `facingY`, `tags`), then extract world-transformed `[]ai.CoverPoint` values with `sceneformat.ExtractCoverPoints(doc)` or `sceneformat.ExtractBuiltCoverPoints(built)`.
 
 ### Candidate generators and ordered tests
@@ -900,7 +900,7 @@ With hundreds of agents, casting a ray for every agent and target on every step 
 The experimental package `game/ai/perception3d` runs the same engine on `math3d.Vec3`, so its senses, memory, events, teams and budget behave exactly as above. Its `Perception` points the cone along `Forward` (zero faces -Z), with angles measured in 3D, and `EyeOffset` is typically head height on +Y; `System`, `Target`, `Noise`, `Memory`, `Event` and `LineOfSight` mirror the 2D types, and it reuses `ai.SightConfig`, `ai.HearingConfig`, `ai.StimulusID`, `ai.Team` and the event kinds:
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ai/perception3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/ai/perception3d"
 
 guard := &perception3d.Perception{
 	Team:        teamGuards,
@@ -965,10 +965,10 @@ In the 2D scene editor, `smart_object` components draw slot markers, connector l
 
 ### 3D smart objects
 
-The experimental package `github.com/nsgo-dev/game/pkg/ai/smart3d` provides the same spatial-hash-indexed registry on `math3d.Vec3` and `math3d.Quat` (with zero `Rotation` defaulting to identity and zero `Slot.Facing` defaulting to `-Z`), sharing `ai.SmartClaim` and hierarchical gameplay-tag queries:
+The experimental package `github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d` provides the same spatial-hash-indexed registry on `math3d.Vec3` and `math3d.Quat` (with zero `Rotation` defaulting to identity and zero `Slot.Facing` defaulting to `-Z`), sharing `ai.SmartClaim` and hierarchical gameplay-tag queries:
 
 ```go
-import "github.com/nsgo-dev/game/pkg/ai/smart3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d"
 
 reg3d := smart3d.New()
 reg3d.Register(smart3d.Object{

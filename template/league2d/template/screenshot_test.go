@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

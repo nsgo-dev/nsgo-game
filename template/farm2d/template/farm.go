@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/farming"
-	"github.com/nsgo-dev/game/pkg/gametime"
-	"github.com/nsgo-dev/game/pkg/inventory"
-	"github.com/nsgo-dev/game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/farming"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
 )
 
 // Tuning of the game's pace and its new game.

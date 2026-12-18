@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
 )
 
 // InputState holds the action presses and axis values a Bot chooses for one fixed simulation step.

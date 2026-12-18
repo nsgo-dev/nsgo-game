@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 )
 
 // AllControllers is STEAM_INPUT_HANDLE_ALL_CONTROLLERS, the controller handle ISteamInput::ActivateActionSet takes to switch every controller at once.

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 )
 
 const noisyClip = `type: animation

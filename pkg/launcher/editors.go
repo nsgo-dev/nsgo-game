@@ -16,7 +16,7 @@ type EditorInstall struct {
 	SizeBytes  int64  `json:"sizeBytes,omitempty"`
 }
 
-// EditorRelease describes one downloadable NSGo Game Editor desktop release from github.com/nsgo-dev/game.
+// EditorRelease describes one downloadable NSGo Game Editor desktop release from github.com/nsgo-dev/nsgo-game.
 type EditorRelease struct {
 	Tag         string                 `json:"tag"`
 	Version     string                 `json:"version"`
@@ -170,7 +170,7 @@ func (l *Launcher) RefreshEditors() {
 	l.notify(subs)
 }
 
-// RefreshEditorReleases queries GitHub Releases of nsgo-dev/game for downloadable desktop Editor packages.
+// RefreshEditorReleases queries GitHub Releases of nsgo-dev/nsgo-game for downloadable desktop Editor packages.
 func (l *Launcher) RefreshEditorReleases(force bool) {
 	l.mu.Lock()
 	fn := l.hooks.FetchEditorReleases

@@ -3,8 +3,8 @@ package genjob_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/tooling/genjob"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/genjob"
 )
 
 func TestFormatConformance(t *testing.T) {

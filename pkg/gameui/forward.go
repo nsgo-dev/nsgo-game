@@ -3,12 +3,12 @@ package gameui
 import (
 	"io/fs"
 
-	"github.com/nsgo-dev/game/pkg/gameui/gamewidget"
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/progression"
-	"github.com/nsgo-dev/game/pkg/save"
-	"github.com/nsgo-dev/game/pkg/screen"
-	"github.com/nsgo-dev/game/pkg/text"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/screen"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
 )

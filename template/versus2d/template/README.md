@@ -1,6 +1,6 @@
 # Versus 2D template
 
-An online one-on-one 2D duel with rollback netcode, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game). The netcode is the subject: the fighters are deliberately slim, so replace the moves, the art and the rules and keep the pattern.
+An online one-on-one 2D duel with rollback netcode, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game). The netcode is the subject: the fighters are deliberately slim, so replace the moves, the art and the rules and keep the pattern.
 
 - **Simulation** (`sim.go`): `Match` holds the whole duel (both fighters, the round, the timer, health and hitstop) and implements `netplay.SimState`. Fighters move in integer subpixels; the frame data's float boxes are placed from those integers only by exact conversions, so `amd64`, `arm64` and `wasm` players compute the same state bit for bit. `Save` packs the integers, `framedata.World`'s state and both `fighting.Recognizer`s into one byte slice, `Load` restores it and `Checksum` hashes it. Keep every new piece of state in `Save` and `Load`, and never read a clock, a map's order or a random source in `Step`.
 - **Fighters** (`data/`): `versus.yaml` holds the rounds, the timer, the stage and the netcode settings (input delay, maximum rollback, checksum interval and disconnect timeout) and the two fighters; `moves.yaml` is the move set both share (light, heavy, a throw with both buttons and a special from a quarter circle forward), and `<fighter>.frames.yaml` each fighter's frame data. Holding back blocks; throws beat a block.
@@ -23,8 +23,8 @@ Player 1 moves with WASD and strikes with J (light) and K (heavy); player 2 uses
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 Debug the game's Go code with [Delve](https://github.com/go-delve/delve) (`dlv` on `PATH`):

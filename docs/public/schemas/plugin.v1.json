@@ -40,7 +40,7 @@
       "type": "string"
     },
     "engine": {
-      "description": "Engine is a semantic version constraint on github.com/nsgo-dev/game, such as \">=0.4.0 <0.5.0\".",
+      "description": "Engine is a semantic version constraint on github.com/nsgo-dev/nsgo-game, such as \">=0.4.0 <0.5.0\".",
       "type": "string",
       "minLength": 1
     },

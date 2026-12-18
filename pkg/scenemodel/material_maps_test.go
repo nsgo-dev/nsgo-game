@@ -3,10 +3,10 @@ package scenemodel_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/scene3d"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 )
 
 // TestBuildKeepsGLTFMaterialMaps gives the crate's Wood material every glTF PBR map and checks that Build carries each one and its scale or strength into the part's Material, sharing the decoded texture with the base color slot that names the same image and sampler.

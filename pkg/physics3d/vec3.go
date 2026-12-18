@@ -3,7 +3,7 @@ package physics3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 // Vec3 is a 3D vector in a right-handed, Y-up coordinate system.

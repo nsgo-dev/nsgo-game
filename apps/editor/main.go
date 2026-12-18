@@ -11,7 +11,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/gamecli"
+	"github.com/nsgo-dev/nsgo-game/internal/gamecli"
 )
 
 func main() {

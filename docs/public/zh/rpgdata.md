@@ -8,7 +8,7 @@ order: 72
 `game/rpgdata` 读写版本化的 RPG 数据库 YAML：带经验与属性曲线、习得技能和被动特性的职业，带初始装备的角色，带作用范围、资源消耗、公式和附加效果的技能，带掉落表和加权 AI 行动模式的敌人，以及带站位和战斗事件的敌群。`Progression` 跟踪角色等级与经验、更新 `stats.Sheet`、报告升级事件与习得技能，并支持 `Snapshot`/`Restore`。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/rpgdata"
+import "github.com/nsgo-dev/nsgo-game/pkg/rpgdata"
 ```
 
 数据模型与战斗引擎无关：无论是回合制 RPG 还是实时动作 RPG、Roguelike，都可以直接使用 `pkg/rpgdata`，无需引入回合制战斗运行器。`rpg2d` 和 `roguelike2d` 项目模板已使用它来定义敌人与角色成长。

@@ -10,7 +10,7 @@ For the trade-offs between `resources/`, embedded startup files and first-load g
 `game/assets` loads sprite atlases, sounds, images, raw bytes, and custom game data asynchronously off the engine goroutine, organizes them into per-scene groups with reactive progress signals, releases them cleanly when a scene ends, and provides a ready-made `LoadingScreen` component.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/assets"
+import "github.com/nsgo-dev/nsgo-game/pkg/assets"
 ```
 
 All `Manager` and `Group` methods run on the engine goroutine; file reading and parsing run in background goroutines and post results back via `core.Scope.Post` so animations and `gameloop.Loop` never hitch.
@@ -251,7 +251,7 @@ go tool game dlc build packs/forest.pack.yaml -root resources -out dist/packs -u
 go tool game dlc verify dist/packs/catalog.json -key "$GAME_PACK_PUBLIC_KEY"
 ```
 
-`remote.NewDLCManager(remote.DLCOptions{...})` in `github.com/nsgo-dev/game/pkg/assets/remote` fetches and verifies signed catalogs (`FetchCatalog`), checks which packs need downloading and how many bytes remain (`Updates`), downloads ZIP packs described by a `PackSpec` (from a `Catalog` or standalone manifest parsed with `ParsePackManifest`), resumes interrupted downloads with HTTP Range requests, verifies size, SHA-256 and Ed25519 signatures, caches packs in a `PackCache`, and prunes superseded versions (`Prune`). `Fetch` returns the verified pack as an `fs.FS`; `FetchGroup` also mounts it into an `assets.Group` and loads it. Keeping remote loading and DLC in `pkg/assets/remote` keeps core `pkg/assets` free of `net/http` and `crypto/tls` for games that only load bundled assets.
+`remote.NewDLCManager(remote.DLCOptions{...})` in `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` fetches and verifies signed catalogs (`FetchCatalog`), checks which packs need downloading and how many bytes remain (`Updates`), downloads ZIP packs described by a `PackSpec` (from a `Catalog` or standalone manifest parsed with `ParsePackManifest`), resumes interrupted downloads with HTTP Range requests, verifies size, SHA-256 and Ed25519 signatures, caches packs in a `PackCache`, and prunes superseded versions (`Prune`). `Fetch` returns the verified pack as an `fs.FS`; `FetchGroup` also mounts it into an `assets.Group` and loads it. Keeping remote loading and DLC in `pkg/assets/remote` keeps core `pkg/assets` free of `net/http` and `crypto/tls` for games that only load bundled assets.
 
 ```go
 dlc := remote.NewDLCManager(remote.DLCOptions{
@@ -382,7 +382,7 @@ Plugin importers cannot claim a built-in image, audio, font, or model extension 
 
 ## Remote assets
 
-For loose files hosted on a CDN (such as music tracks or per-level art kept out of mini-game or web bundles), configure [`assets.remote`](cli.md#assets) in `game.yaml` so `go tool game assets` copies them to content-hashed paths (`<name>.<hash8>.<ext>`) and writes a sorted, versioned `remote.yaml` manifest, then import `github.com/nsgo-dev/game/pkg/assets/remote` and pass `remote.With` when creating the `Manager` (games that do not import `pkg/assets/remote` never link `net/http` or `crypto/tls`):
+For loose files hosted on a CDN (such as music tracks or per-level art kept out of mini-game or web bundles), configure [`assets.remote`](cli.md#assets) in `game.yaml` so `go tool game assets` copies them to content-hashed paths (`<name>.<hash8>.<ext>`) and writes a sorted, versioned `remote.yaml` manifest, then import `github.com/nsgo-dev/nsgo-game/pkg/assets/remote` and pass `remote.With` when creating the `Manager` (games that do not import `pkg/assets/remote` never link `net/http` or `crypto/tls`):
 
 ```go
 manifest, err := remote.ParseManifest(remoteManifestYAML)
@@ -434,7 +434,7 @@ The engine reads a pointer rather than the missing content everywhere it matters
 
 ## Seamless tiles and derived maps
 
-`github.com/nsgo-dev/game/pkg/tooling/texseam` provides deterministic image tooling for tiles and lit sprites. `texseam.Check` compares each wrap edge with interior neighbor differences and reports a pass when both ratios are at most `1.3`; `texseam.Fix` feathers opposite edges toward a matching seam. `texseam.Merge` limits an edited tile to a feathered center cross, preserving the original outside that band.
+`github.com/nsgo-dev/nsgo-game/pkg/tooling/texseam` provides deterministic image tooling for tiles and lit sprites. `texseam.Check` compares each wrap edge with interior neighbor differences and reports a pass when both ratios are at most `1.3`; `texseam.Fix` feathers opposite edges toward a matching seam. `texseam.Merge` limits an edited tile to a feathered center cross, preserving the original outside that band.
 
 Use `texseam.Height` to derive grayscale height from blurred luminance, `texseam.Normal` to make an RGBA8 tangent-space map, and `texseam.Roughness` to make an inverted contrast-stretched grayscale map. `Height` and `Normal` take `texseam.Wrap` for repeating textures, so the derived maps stay seamless, or `texseam.Clamp` for sprites. A flat area encodes as `(128, 128, 255)`; pass `texseam.GreenUp` for a `render3d` material's normal texture (glTF, +Y up) and `texseam.GreenDown` for `lights2d.ShadeNormalMap` (screen y down).
 

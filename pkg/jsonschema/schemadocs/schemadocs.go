@@ -33,7 +33,7 @@ func packages() map[string]json.RawMessage {
 	return decoded
 }
 
-// Docs returns the doc comments of the package pkg, named by its import path relative to github.com/nsgo-dev/game/pkg (such as "cutscene", "sceneformat" or "tooling/playtest"), as sourcedocs.PackageDocs reads them: each type's comment under its name and each struct field's under "Type.Field". It returns nil for a package without a published schema. Each call returns a new map the caller may change.
+// Docs returns the doc comments of the package pkg, named by its import path relative to github.com/nsgo-dev/nsgo-game/pkg (such as "cutscene", "sceneformat" or "tooling/playtest"), as sourcedocs.PackageDocs reads them: each type's comment under its name and each struct field's under "Type.Field". It returns nil for a package without a published schema. Each call returns a new map the caller may change.
 func Docs(pkg string) map[string]string {
 	raw, ok := packages()[pkg]
 	if !ok {

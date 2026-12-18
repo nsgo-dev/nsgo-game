@@ -580,7 +580,7 @@ func engineVersionsPane(l *Launcher, engines []EngineInstall, defID string) core
 	} else {
 		var cards []core.Node
 		if len(gameAvail) > 0 {
-			cards = append(cards, buildComponentCard("game", l.tr("NSGo Game（游戏引擎层）", "NSGo Game"), "github.com/nsgo-dev/game", gameAvail))
+			cards = append(cards, buildComponentCard("game", l.tr("NSGo Game（游戏引擎层）", "NSGo Game"), "github.com/nsgo-dev/nsgo-game", gameAvail))
 		}
 		if len(nsgoAvail) > 0 {
 			cards = append(cards, buildComponentCard("nsgo", l.tr("NSGo SDK（底层框架）", "NSGo SDK"), "github.com/nsgo-dev/nsgo", nsgoAvail))
@@ -1015,7 +1015,7 @@ func editorManagerPane(l *Launcher, st EditorsState) core.Node {
 		})
 	}
 
-	// 4. Downloadable standalone Editor releases from github.com/nsgo-dev/game
+	// 4. Downloadable standalone Editor releases from github.com/nsgo-dev/nsgo-game
 	var relContent core.Node
 	switch {
 	case st.Loading && len(st.Releases) == 0:
@@ -1059,7 +1059,7 @@ func editorManagerPane(l *Launcher, st EditorsState) core.Node {
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 8},
 					Children: []core.Node{
 						core.Text{Content: "NSGo Game Editor", Style: core.Style{FontSize: 13, FontWeight: 600, Color: colText}},
-						core.Text{Content: "github.com/nsgo-dev/game", Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
+						core.Text{Content: "github.com/nsgo-dev/nsgo-game", Style: core.Style{FontFamily: monoFont, FontSize: 11, Color: colMuted}},
 					},
 				},
 				core.Text{Content: fmt.Sprintf("%d %s", len(st.Releases), l.tr("个版本", "releases")), Style: core.Style{FontSize: 11, Color: colMuted}},

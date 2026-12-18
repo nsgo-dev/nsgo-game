@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/editor/keychain"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
 )
 
 // Memory is the in-memory Store for tests: it validates service, account and secret like the OS keychains and never touches the host keychain.

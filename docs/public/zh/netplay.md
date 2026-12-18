@@ -8,7 +8,7 @@ order: 128
 `game/online/netplay` 为 NSGo 游戏提供跨平台多人联机能力：横跨 WebTransport（HTTP/3 QUIC，原生 + WebAssembly）、WebSocket（原生 + WebAssembly）、原生 UDP 与仿真回环的统一 `Transport` 接口；带客户端预测与插值的服务端权威增量状态复制；以及确定性锁步（lockstep）与回滚（rollback）网络同步。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/netplay"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 ```
 
 ## 跨平台传输层（`Transport`）
@@ -725,7 +725,7 @@ leaveTick, err := session.RemovePeer(oldPeer)
 
 ## 房间状态（`roomstate`）
 
-实体复制负责空间实体，加入状态传输则把完整模拟交给迟到的对等端。计分板、回合计时、玩家姓名、分队、准备状态、手牌、行动顺序或商店库存这类非移动实体状态，放在 `github.com/nsgo-dev/game/pkg/online/netplay/roomstate`。
+实体复制负责空间实体，加入状态传输则把完整模拟交给迟到的对等端。计分板、回合计时、玩家姓名、分队、准备状态、手牌、行动顺序或商店库存这类非移动实体状态，放在 `github.com/nsgo-dev/nsgo-game/pkg/online/netplay/roomstate`。
 
 ### 基于 Schema 的房间状态与自动二进制增量
 
@@ -909,9 +909,9 @@ local.Poll()
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/online/netplay"
-	"github.com/nsgo-dev/game/pkg/online/netplay/worldsync"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/worldsync"
 )
 ```
 
@@ -945,7 +945,7 @@ mirror.Interpolate(renderTick)
 
 ## 服务端延迟补偿
 
-物理延迟补偿器位于 `github.com/nsgo-dev/game/pkg/online/netplay/lagcomp`，请从该包导入。
+物理延迟补偿器位于 `github.com/nsgo-dev/nsgo-game/pkg/online/netplay/lagcomp`，请从该包导入。
 
 当客户端对移动目标开火（即时命中 / hitscan）或挥出近战攻击时，玩家瞄准的是 `ClientWorld.Interpolate(renderTick)` 渲染出的插值过去状态。如果不做延迟补偿，服务端会用目标当前的位置判定命中，延迟超过几十毫秒后，客户端准星已经对准的射击也会脱靶。
 

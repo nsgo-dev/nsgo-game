@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // PointerPrefixSize is how many leading bytes a loader reads to recognize a Git LFS pointer without loading the whole file: a strict pointer is the version line and the oid and size lines, far fewer than this.

@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/sqlitestore"
 )
 
 // Open creates the SQLite schema and returns the store a Handler records deliveries in; a second Put of an order keeps the first record.

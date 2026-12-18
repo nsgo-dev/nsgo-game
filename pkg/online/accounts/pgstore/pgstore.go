@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlstore"
 )
 
 // uniqueViolation is Postgres's SQLSTATE for a violated UNIQUE or PRIMARY KEY constraint.

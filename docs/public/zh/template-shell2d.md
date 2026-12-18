@@ -8,7 +8,7 @@ order: 186
 彗星捕手是一个把游戏作为其中一页的普通 NSGo 应用。主页、设置、统计和制作人员是 `base.Nav` 栈上的 NSGo 页面，由 NSGo 深色主题下的 `ui` 控件组成；“开始”会推入一个单屏的躲避与收集游戏：在场地底部操控飞船，接住落下的星星、躲开彗星，一局持续越久，落得越快。当游戏只是一个更大应用的一部分，或者你已经有一个应用、想往里加一个游戏时，从这个模板开始。
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template shell2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template shell2d mygame
 ```
 
 ## 演示内容

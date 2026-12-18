@@ -3,7 +3,7 @@ package gamewidget
 import (
 	"sync"
 
-	"github.com/nsgo-dev/game/pkg/text"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

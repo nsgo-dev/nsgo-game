@@ -3,7 +3,7 @@ package scriptplugin_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/editor/scriptplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/scriptplugin"
 )
 
 func ExampleCapabilities() {

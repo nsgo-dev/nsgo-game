@@ -1,7 +1,7 @@
 package render3d
 
 import (
-	"github.com/nsgo-dev/game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 

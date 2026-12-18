@@ -14,7 +14,7 @@ import (
 	// Pure-Go SQLite driver registered as "sqlite".
 	_ "modernc.org/sqlite"
 
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlstore"
 )
 
 // Open opens (creating when missing) the SQLite database at path, or a private in-memory database for ":memory:", and returns a store on it with the schema created.

@@ -3,7 +3,7 @@ package mempool_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/mempool"
+	"github.com/nsgo-dev/nsgo-game/pkg/mempool"
 )
 
 type bullet struct{ X, Y, VX float32 }

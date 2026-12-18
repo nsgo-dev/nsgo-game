@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/gameserver/loadtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/loadtest"
 )
 
 func ExampleLoad() {

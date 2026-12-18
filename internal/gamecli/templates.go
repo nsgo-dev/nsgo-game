@@ -10,9 +10,9 @@ import (
 	"sync"
 	"text/tabwriter"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
 )
 
 // projectsFS holds the project templates game new offers, each under _templates/projects/<name> as a byte-for-byte copy of the template directory of its module in this repository, which TestTemplatesMatchTemplateModules keeps identical.
@@ -22,7 +22,7 @@ var projectsFS embed.FS
 
 const (
 	// templateRepo is the module path prefix of every module in this repository.
-	templateRepo = "github.com/nsgo-dev/game/"
+	templateRepo = "github.com/nsgo-dev/nsgo-game/"
 	// templateModuleRoot is the module that publishes the default template, starter, from its template directory; every other template is the module templateModuleRoot/<name>, in the repository directory template/<name>.
 	templateModuleRoot = templateRepo + "template"
 )

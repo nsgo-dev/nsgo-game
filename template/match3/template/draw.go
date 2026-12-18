@@ -3,7 +3,7 @@ package main
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

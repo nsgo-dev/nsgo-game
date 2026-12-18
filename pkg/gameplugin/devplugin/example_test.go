@@ -3,10 +3,10 @@ package devplugin_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/gameplugin/devplugin"
-	"github.com/nsgo-dev/game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/devplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
 )
 
 func ExampleInstall() {

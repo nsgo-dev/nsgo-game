@@ -3,7 +3,7 @@ package navbake3d
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // detailPoly is one polygon of a baked mesh with its height detail: the extra vertices sampled on and inside it and the triangles over its own vertices (indices from 0) and the extra ones (indices from its vertex count on).

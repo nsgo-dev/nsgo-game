@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/economy"
-	"github.com/nsgo-dev/game/pkg/online/liveops/inbox"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox"
 )
 
 var epoch = time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

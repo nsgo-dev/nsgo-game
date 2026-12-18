@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Default spatial clustering parameters for [ExtractEmissiveClusterLights] and [SelectBudgetedClusterLights].

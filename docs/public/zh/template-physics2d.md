@@ -8,10 +8,10 @@ order: 173
 `physics2d` 是 Topple Yard，一个横屏的 2D 物理解谜游戏：拉动弹弓把球射向木头、石头和玻璃搭成的结构，扯断支撑它们的绳索和铰链，在一关的发射次数内清除所有目标。用它创建项目：
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template physics2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template physics2d mygame
 ```
 
-也可以用 NSGo 自己的命令：`nsgo init -template github.com/nsgo-dev/game/template/physics2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
+也可以用 NSGo 自己的命令：`nsgo init -template github.com/nsgo-dev/nsgo-game/template/physics2d -module example.com/mygame mygame`。其他模板见[模板](templates.md)。
 
 ## 它展示了什么
 

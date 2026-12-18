@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 )
 
 // TestLoadDecodesCustomAttributes checks that Load decodes a primitive's underscore-prefixed SCALAR to VEC4 attributes into Primitive.Custom, unpacking normalized integers, and leaves matrix and unprefixed ones in Attributes only (#4030).

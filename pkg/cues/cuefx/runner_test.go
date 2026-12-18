@@ -8,11 +8,11 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/ability"
-	"github.com/nsgo-dev/game/pkg/cues"
-	"github.com/nsgo-dev/game/pkg/cues/cuefx"
-	"github.com/nsgo-dev/game/pkg/particles"
-	"github.com/nsgo-dev/game/pkg/stats"
+	"github.com/nsgo-dev/nsgo-game/pkg/ability"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues"
+	"github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx"
+	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo-game/pkg/stats"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -383,34 +383,34 @@ func TestHeadlessBuildsLinkNoCueHandlers(t *testing.T) {
 		forbidden []string
 	}{
 		{
-			pattern: "github.com/nsgo-dev/game/pkg/online/gameserver/...",
+			pattern: "github.com/nsgo-dev/nsgo-game/pkg/online/gameserver/...",
 			forbidden: []string{
-				"github.com/nsgo-dev/game/pkg/cues/cuefx",
-				"github.com/nsgo-dev/game/pkg/particles",
-				"github.com/nsgo-dev/game/pkg/sound",
+				"github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx",
+				"github.com/nsgo-dev/nsgo-game/pkg/particles",
+				"github.com/nsgo-dev/nsgo-game/pkg/sound",
 			},
 		},
 		{
-			pattern: "github.com/nsgo-dev/game/pkg/cues",
+			pattern: "github.com/nsgo-dev/nsgo-game/pkg/cues",
 			forbidden: []string{
-				"github.com/nsgo-dev/game/pkg/cues/cuefx",
-				"github.com/nsgo-dev/game/pkg/particles",
-				"github.com/nsgo-dev/game/pkg/sound",
+				"github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx",
+				"github.com/nsgo-dev/nsgo-game/pkg/particles",
+				"github.com/nsgo-dev/nsgo-game/pkg/sound",
 				"github.com/nsgo-dev/nsgo/",
 			},
 		},
 		{
-			pattern: "github.com/nsgo-dev/game/pkg/ability",
+			pattern: "github.com/nsgo-dev/nsgo-game/pkg/ability",
 			forbidden: []string{
-				"github.com/nsgo-dev/game/pkg/cues/cuefx",
-				"github.com/nsgo-dev/game/pkg/particles",
+				"github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx",
+				"github.com/nsgo-dev/nsgo-game/pkg/particles",
 			},
 		},
 		{
-			pattern: "github.com/nsgo-dev/game/pkg/stats",
+			pattern: "github.com/nsgo-dev/nsgo-game/pkg/stats",
 			forbidden: []string{
-				"github.com/nsgo-dev/game/pkg/cues/cuefx",
-				"github.com/nsgo-dev/game/pkg/particles",
+				"github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx",
+				"github.com/nsgo-dev/nsgo-game/pkg/particles",
 			},
 		},
 	} {

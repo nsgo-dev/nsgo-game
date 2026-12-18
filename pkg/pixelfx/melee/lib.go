@@ -7,7 +7,7 @@ package melee
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the melee effects: swings on a tilted circle (the smear, its dotted trace), floor cracks, rocks.

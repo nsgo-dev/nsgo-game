@@ -3,8 +3,8 @@ package placeholder_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/placeholder"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/placeholder"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 )
 
 // Sheet loads the player's sprite sheet, whose run animation a sprite plays.

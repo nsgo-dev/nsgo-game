@@ -7,7 +7,7 @@ package impacts
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Shared by the impacts: the hit star, a ring that breaks into flying arcs, floor cracks that glow and cool, standing shock fronts, soft lumpy dust rings, faceted tumbling rocks, and the stone colors they share.

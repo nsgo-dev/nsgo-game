@@ -9,7 +9,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // ShatterWipe is a glass-shatter screen transition: a dark glass pane drops and bounces, cracks race out from an impact flash, then it bursts into tumbling glass shards that fall away. It is registered as "transitions/shatter-wipe".

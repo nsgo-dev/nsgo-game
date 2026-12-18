@@ -3,7 +3,7 @@ package diaglog_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
 )
 
 // Redact removes machine-local paths, held secrets and URL query strings from a line before it reaches a diagnostics log or the export zip.

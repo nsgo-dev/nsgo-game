@@ -8,7 +8,7 @@ order: 79
 `gametime` provides a deterministic in-game calendar clock, versioned YAML formats for calendars, daily actor schedules, and day-night lighting gradients, timed calendar events, 2D and 3D lighting helpers, and `flow.Vars` bindings for dialogue and quest conditions. Nothing in `gametime` reads the device wall clock.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gametime"
+import "github.com/nsgo-dev/nsgo-game/pkg/gametime"
 ```
 
 ## Calendar YAML

@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/nsgo-dev/game/pkg/online/economy/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/economy/sqlstore"
 )
 
 // Open connects to the Postgres database dsn names and returns a store on it with the schema created. Keep the DSN out of logs and command lines: read it from the environment or a file.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 func writeTestWAV(t *testing.T, path string, rate, channels int, amp float64) {

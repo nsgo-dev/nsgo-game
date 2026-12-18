@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	pluginmanifest "github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	pluginmanifest "github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"golang.org/x/mod/modfile"
 )
 

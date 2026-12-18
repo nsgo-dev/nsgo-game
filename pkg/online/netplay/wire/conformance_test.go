@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/online/netplay/wire"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 )
 
 func TestFormatConformance(t *testing.T) {
@@ -184,7 +184,7 @@ func TestCodegenDeterministicAndCustomProps(t *testing.T) {
 	src := string(first)
 	for _, want := range []string{
 		"package props",
-		`"github.com/nsgo-dev/game/pkg/online/netplay/wire"`,
+		`"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"`,
 		"func AppendFighterProps(dst []byte, m *FighterProps) []byte",
 		"func DecodeFighterProps(src []byte, m *FighterProps) (int, error)",
 		"func DiffFighterProps(base, cur *FighterProps) uint8",

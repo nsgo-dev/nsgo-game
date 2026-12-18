@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/nsgo-dev/game/internal/flashcolor"
+	"github.com/nsgo-dev/nsgo-game/internal/flashcolor"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

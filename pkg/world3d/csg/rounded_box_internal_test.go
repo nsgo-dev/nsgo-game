@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // A zero bevel builds Box itself, and a positive bevel builds 6 + 12*s + 8*s*s polygons, with bevelSegments 1 giving the 26-face chamfer (#3203).

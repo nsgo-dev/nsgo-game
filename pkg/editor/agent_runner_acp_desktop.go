@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor/internal/acp"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/internal/acp"
 )
 
 // acpProtocolVersion is the Agent Client Protocol version the runner speaks.

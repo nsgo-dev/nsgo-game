@@ -8,10 +8,10 @@ order: 174
 `match3` is Gem Garden, a match-3 puzzle game: twenty levels in two packs on a level map, goals to meet within a move budget, special gems, blockers, three stars a level, lives that refill over time and boosters bought with coins earned in play. Create a project from it with:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template match3 mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template match3 mygame
 ```
 
-or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/template/match3 -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
+or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/nsgo-game/template/match3 -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
 
 ## What it shows
 

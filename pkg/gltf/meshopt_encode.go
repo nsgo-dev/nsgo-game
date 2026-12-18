@@ -8,8 +8,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/internal/glb"
-	"github.com/nsgo-dev/game/pkg/gltf/internal/meshopt"
+	"github.com/nsgo-dev/nsgo-game/internal/glb"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf/internal/meshopt"
 )
 
 // MeshoptOptions configures [CompressGLB]. A zero bit count takes its default.

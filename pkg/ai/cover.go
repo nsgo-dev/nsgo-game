@@ -6,11 +6,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/tagmatch"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/physics"
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/internal/tagmatch"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 // CoverHeight classifies how much vertical protection a CoverPoint provides.

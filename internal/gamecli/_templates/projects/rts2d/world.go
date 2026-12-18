@@ -5,12 +5,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/fog"
-	"github.com/nsgo-dev/game/pkg/math2d"
-	"github.com/nsgo-dev/game/pkg/pathfind"
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/rts"
-	"github.com/nsgo-dev/game/pkg/spatial"
+	"github.com/nsgo-dev/nsgo-game/pkg/fog"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/rts"
+	"github.com/nsgo-dev/nsgo-game/pkg/spatial"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

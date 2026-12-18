@@ -3,8 +3,8 @@
 package moves
 
 import (
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/holy"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/holy"
 )
 
 // smiteBolt is when the bolt drops, in effect time; a variable so sums with it round as pixelfx's do.

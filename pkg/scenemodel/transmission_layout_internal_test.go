@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // TestTransDrawUniformWGSLPlacesTransParamsAfterPBRDrawUniform checks that the transmissive shader's TransPBRDrawUniform declares trans_params at render3d.PBRDrawUniformSize, the offset encodeTransDrawUniform writes it at, so growing the PBR draw uniform cannot silently shift the transmission factor onto another field.

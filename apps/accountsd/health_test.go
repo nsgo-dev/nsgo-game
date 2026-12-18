@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/servicehealth"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth"
 )
 
 // serving is a running serve: the player, metrics and admin listeners' addresses, empty when absent.

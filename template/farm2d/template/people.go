@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/inventory"
+	"github.com/nsgo-dev/nsgo-game/pkg/inventory"
 )
 
 // updateVillager walks v one tile at a time toward where its schedule has it now, waiting while the player or another villager is in the way.

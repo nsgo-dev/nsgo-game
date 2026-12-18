@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Drip is a bead swelling under a wet stone tip, pinching off, falling stretched by its speed and plinking into a puddle with a crown, a ring and a tiny rebound. It is registered as "water/drip".

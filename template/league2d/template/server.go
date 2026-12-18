@@ -13,12 +13,12 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/authtoken"
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/backend"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/backend"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 )
 
 // accountsYAML is the account service's configuration (accounts.ParseConfig): guests on, tokens for the leaderboard's audience, and the web origins that may call it.

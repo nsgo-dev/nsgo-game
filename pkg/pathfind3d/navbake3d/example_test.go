@@ -3,9 +3,9 @@ package navbake3d_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind3d/navbake3d"
-	"github.com/nsgo-dev/game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
 // A 10 by 10 metre floor with a pillar in the middle bakes into a mesh whose paths go round the pillar, keeping the agent's radius from it.

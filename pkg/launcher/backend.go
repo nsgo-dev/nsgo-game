@@ -9,15 +9,16 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
 )
 
 var (
 	reModNSGo = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nsgo-dev/nsgo\s+(v\S+)`)
-	reModGame = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nsgo-dev/game\s+(v\S+)`)
+	// The game module moved from github.com/nsgo-dev/game in 0.7.0; projects made earlier still require the old path.
+	reModGame = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nsgo-dev/(?:nsgo-)?game\s+(v\S+)`)
 )
 
 // InspectProjectDir inspects a local directory for game.yaml, nsgo.yaml, go.mod,

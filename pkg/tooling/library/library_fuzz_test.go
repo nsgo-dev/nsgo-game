@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 // FuzzParseIndex checks that ParseIndex never panics and that every index it accepts encodes to a canonical form it reads back, which encodes to the same bytes.

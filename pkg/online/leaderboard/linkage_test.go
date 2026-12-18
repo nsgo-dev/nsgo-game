@@ -15,7 +15,7 @@ func buildLeaderboardProgram(t *testing.T, body string) string {
 	src := `package main
 
 import (
-	"github.com/nsgo-dev/game/pkg/online/leaderboard"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -67,8 +67,8 @@ func TestNewgroundsClientLinkedOnlyWithOption(t *testing.T) {
 	if runtime.GOOS == "js" || runtime.GOOS == "wasip1" || runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		t.Skip("requires a desktop host Go toolchain")
 	}
-	const ngClient = "github.com/nsgo-dev/game/pkg/online/internal/ngio.(*Client).PostScore"
-	const selfHostDo = "github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/client.(*Client).doJSON"
+	const ngClient = "github.com/nsgo-dev/nsgo-game/pkg/online/internal/ngio.(*Client).PostScore"
+	const selfHostDo = "github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/client.(*Client).doJSON"
 	const httpDo = "net/http.(*Client).do"
 
 	without := buildLeaderboardProgram(t, `	s, err := leaderboard.New(cx, c)

@@ -15,7 +15,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/nsgo-dev/game/pkg/lfs"
+	"github.com/nsgo-dev/nsgo-game/pkg/lfs"
 )
 
 // syntax is how a reference's value is written in its file, which decides how a new value is written in its place.

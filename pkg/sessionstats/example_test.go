@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/sessionstats"
+	"github.com/nsgo-dev/nsgo-game/pkg/sessionstats"
 )
 
 func ExampleRecorder() {

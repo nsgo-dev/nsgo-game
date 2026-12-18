@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 )
 
 func writeSampleSurfaceFile(t *testing.T, dir string) string {
@@ -150,7 +150,7 @@ func TestModSDKNewCheckTestAndPackEndToEnd(t *testing.T) {
 func TestModSDKProjectHooks(t *testing.T) {
 	t.Run("HandleSDKEnv hook", func(t *testing.T) {
 		proj := t.TempDir()
-		_ = os.WriteFile(filepath.Join(proj, "main.go"), []byte("package main\nimport \"github.com/nsgo-dev/game/pkg/modding\"\nfunc main() { modding.HandleSDKEnv(modding.DefaultSurface(\"X\", \"0.1.0\")) }\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(proj, "main.go"), []byte("package main\nimport \"github.com/nsgo-dev/nsgo-game/pkg/modding\"\nfunc main() { modding.HandleSDKEnv(modding.DefaultSurface(\"X\", \"0.1.0\")) }\n"), 0o644)
 		outDir := filepath.Join(t.TempDir(), "sdk")
 
 		var gotDir string

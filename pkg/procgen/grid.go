@@ -3,7 +3,7 @@ package procgen
 import (
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/tilemap"
+	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 )
 
 // Cell values written by BSP and Cave.

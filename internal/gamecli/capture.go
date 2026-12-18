@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/nsgo-dev/game/pkg/tooling/storecapture"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/storecapture"
 )
 
 var captureCommand = &command{

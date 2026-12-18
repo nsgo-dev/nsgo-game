@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/nsgo-dev/game/internal/glb"
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/internal/glb"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // GLBMaterial describes one PBR metallic-roughness material written into a

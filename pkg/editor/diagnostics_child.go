@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/nsgo-dev/game/pkg/editor/diaglog"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/diaglog"
 )
 
 // Child log streams, one per kind of child process the editor starts, appended to across runs by childLogWriter and packaged by Export Diagnostics.

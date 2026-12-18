@@ -8,12 +8,12 @@ order: 182
 `roguelike2d` is a small turn-based roguelike: a delver descends the five floors of the Glimmerdeep, fights the monsters that live there, gathers weapons, armor, draughts, tonics and shards, and lifts the Heart Ember from the last floor (`scenes/vault.scene.yaml`), where the Vault Warden stands on it. Floors 1 to 4 are generated from the run's seed, floor 5 is a hand-authored scene file that the editor opens directly, and every floor is drawn from the shared YAML tileset (`tilesets/dungeon.tileset.yaml`). Death is permanent: the run's save is deleted the moment the run ends, and a summary and the records of every run are kept. It is built on [`procgen`](procgen.md), [`entities`](entities.md), [`loot`](loot.md), [`stats`](stats.md), [`ability`](ability.md), [`save`](save.md), `random`, [`input`](input.md), [`tilemap`](tilemap.md) and [`screen`](screen.md).
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template roguelike2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template roguelike2d mygame
 cd mygame
 go tool nsgo dev
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/roguelike2d` writes the same project, as [Templates](templates.md) describes.
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/roguelike2d` writes the same project, as [Templates](templates.md) describes.
 
 ## What it shows
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
 )
 
 // bobClip is the repro from issue #3253: a short pingPong bob and a linear drift inside a longer clip, plus a cycleOffset track whose first key comes after 0.

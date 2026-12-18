@@ -8,7 +8,7 @@ order: 203
 Every file a game's author writes is YAML text, and each format has a JSON Schema so editors and AI tools can complete keys, show each field's description on hover and flag mistakes while the file is being written, before the game loads it.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/jsonschema"
+import "github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 ```
 
 ## Published schemas
@@ -173,7 +173,7 @@ In Go, `pkg/sceneformat` provides the building blocks directly:
 A data table's rows are a game's own Go type, so `datatable.Schema[T]` builds the schema for it, for the game to write next to its tables:
 
 ```go
-docs, err := sourcedocs.PackageDocs("internal/tables") // from github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs
+docs, err := sourcedocs.PackageDocs("internal/tables") // from github.com/nsgo-dev/nsgo-game/pkg/jsonschema/sourcedocs
 if err != nil {
 	return err
 }
@@ -196,8 +196,8 @@ The schema describes the [YAML data table format](datatable.md): a mapping with 
 
 - `jsonschema.Reflect(t, opts)` builds a draft-07 schema from a Go type: struct fields become properties named by their `yaml` tags (or by `Options.FieldName`), types implementing `encoding.TextMarshaler` or `encoding.TextUnmarshaler` become strings, named structs become `definitions` shared through `$ref`, integers and `float32` are bounded by their Go type's range, and unknown keys are refused unless `Options.AllowUnknown` is set. Two fields under one key are an error unless `Options.FirstFieldWins` keeps the first. A field's `schema` tag takes `required`, `const=V`, `enum=A|B`, `minimum=N`, `maximum=N`, `exclusiveMinimum=N`, `exclusiveMaximum=N`, `minLength=N`, `minItems=N` and `maxItems=N`.
 - `jsonschema.ParseTag(field)` parses a field's `schema` struct tag into a `jsonschema.Tag`, so loaders such as `datatable` can enforce the exact same constraints that `Reflect` emits.
-- `sourcedocs.PackageDocs(dir)` (in `github.com/nsgo-dev/game/pkg/jsonschema/sourcedocs`) reads a package's doc comments into `Options.Docs`, so each property is described by its field's comment without linking `go/parser` into runtime game builds.
-- `schemadocs.Docs(pkg)` (in `github.com/nsgo-dev/game/pkg/jsonschema/schemadocs`) returns the same doc comments for each package with a published schema, such as `"cutscene"` or `"sceneformat"`, from a copy embedded at build time, so a program shipped without the source tree describes schemas as the published ones do. `gameschema` writes the copy and its `-check` fails when it is stale; a program that never calls `Docs` does not link it.
+- `sourcedocs.PackageDocs(dir)` (in `github.com/nsgo-dev/nsgo-game/pkg/jsonschema/sourcedocs`) reads a package's doc comments into `Options.Docs`, so each property is described by its field's comment without linking `go/parser` into runtime game builds.
+- `schemadocs.Docs(pkg)` (in `github.com/nsgo-dev/nsgo-game/pkg/jsonschema/schemadocs`) returns the same doc comments for each package with a published schema, such as `"cutscene"` or `"sceneformat"`, from a copy embedded at build time, so a program shipped without the source tree describes schemas as the published ones do. `gameschema` writes the copy and its `-check` fails when it is stale; a program that never calls `Docs` does not link it.
 - `cutscene.Schema(version, opts)` builds `cutscene.v1.json` or `cutscene.v2.json`, including the rules the Go types cannot state, byte for byte with zero `opts`. `sceneformat.SceneSchema` describes its fields with `schemadocs` as `scene.v4.json` does.
 - `resource.Schema(opts)` builds `resource.v1.json`, a `oneOf` with one arm per built-in kind; `resource.KindSchema(kind, opts)` builds that arm alone as a root schema with its own `definitions`, for a tool that knows a file's kind, so a wrong key is reported against that kind instead of as a mismatch with every arm. Both describe fields from `schemadocs` when `opts.Docs` is nil. Plugin kinds have no schema.
 - `Schema.Marshal()` writes indented JSON with a fixed key order, so the same types always give the same bytes.

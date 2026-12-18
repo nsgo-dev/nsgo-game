@@ -3,8 +3,8 @@ package a11y_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/a11y"
-	"github.com/nsgo-dev/game/pkg/dialogue"
+	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
+	"github.com/nsgo-dev/nsgo-game/pkg/dialogue"
 )
 
 func TestDialogueCaptionBridgeMirrorsRunnerSteps(t *testing.T) {

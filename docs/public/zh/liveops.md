@@ -5,7 +5,7 @@ group: 联机与在线服务
 order: 147
 ---
 
-## Web 门户广告间隔（[#1766](https://github.com/nsgo-dev/game/issues/1766)）
+## Web 门户广告间隔（[#1766](https://github.com/nsgo-dev/nsgo-game/issues/1766)）
 
 `liveops.Portal` 在 Web 构建（`js/wasm`）上协调 Poki（`PortalPoki`）和 CrazyGames SDK v3（`PortalCrazyGames`），并在原生目标和测试中自动退化为无副作用的 `PortalNone`。它直接构建在 [`pkg/hostbridge`](shipping.md#web-宿主桥接)（#1486）之上，不重复实现暂停、静音、加载与游玩状态管理。
 
@@ -14,7 +14,7 @@ order: 147
   - **Poki（`PokiSDK`）**：若页面尚未加载则注入 `poki-sdk.js`，等待 `PokiSDK.init()`，上报 `gameLoadingFinished()`、`gameplayStart()` 和 `gameplayStop()`，并执行 `commercialBreak()` 与 `rewardedBreak()`（仅当 Promise 解析为 `true` 时发放奖励）。
   - **CrazyGames SDK v3（`CrazyGames.SDK`）**：若页面尚未加载则注入 `crazygames-sdk-v3.js`，等待 `SDK.init()`，支持 `LoadingStart`（`game.loadingStart()`）、`LoadingFinished`（`game.loadingStop()`）、`GameplayStart` / `GameplayStop`、`Happytime`（`game.happytime()`）、`ad.requestAd("midgame" | "rewarded", {adStarted, adFinished, adError})`，并通过 `addSettingsChangeListener` 遵循 `game.settings.muteAudio`（单独持有一个 `Bridge.SuspendAudio()`，避免广告结束后错误解除门户静音）。
 - **广告间隔生命周期与安全性**：`Break` / `BreakAsync` 和 `Rewarded` / `RewardedAsync` 保证同一时间只运行一个广告间隔（重叠调用返回 `ErrPortalBusy`），严格按 `Pause` -> `Mute` -> `ResetInput` -> SDK 广告 -> `Unmute` -> `Resume` 顺序执行，用 `Timeout`（默认 10 秒）限制每次 SDK 调用（即使 SDK 永不回调也会超时恢复并返回 `ErrPortalTimeout`），并且**仅在**超时前收到供应商确认成功时才发放奖励。
-- **与 HostBridge 协作**：向 `NewPortal` 传入 `Bridge: bridge` 与 `Actions: actions` 后，广告暂停与静音通过 `Bridge.HoldPause()` 和 `Bridge.SuspendAudio()` 组合，不覆盖游戏自身暂停或门户静音；`Bridge.Loaded()`、`GameplayStarted()` 与 `GameplayStopped()` 按 FIFO 顺序转发给门户 SDK；在 `cx.Cleanup` 或 `Portal.Close()` 时释放全部 JS 回调与监听器。完整接入示例见 [`examples/slidegem`](https://github.com/nsgo-dev/game/tree/main/examples/slidegem)。
+- **与 HostBridge 协作**：向 `NewPortal` 传入 `Bridge: bridge` 与 `Actions: actions` 后，广告暂停与静音通过 `Bridge.HoldPause()` 和 `Bridge.SuspendAudio()` 组合，不覆盖游戏自身暂停或门户静音；`Bridge.Loaded()`、`GameplayStarted()` 与 `GameplayStopped()` 按 FIFO 顺序转发给门户 SDK；在 `cx.Cleanup` 或 `Portal.Close()` 时释放全部 JS 回调与监听器。完整接入示例见 [`examples/slidegem`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/slidegem)。
 - **作为 `AdHost`**：`portal.AdHost(cx)` 把 [`Ads`](#小游戏广告) 的激励视频作为激励广告间隔、插屏作为商业广告间隔展示，让 Web 游戏在 Poki 和 CrazyGames 上同样获得展示 ID、插屏限频和 `ad_show` 统计。它的展示与门户共用同一时间只允许一个广告间隔的保护（`ErrPortalBusy`）和 `Timeout`，并在 `cx` 上执行 `done`；`Ads` 用同一套 `BreakHooks` 组合暂停游戏，所以请把 `Bridge` 与 `Actions` 传给 `NewAds`，而不是门户的广告间隔。横幅以及没有供应商的门户会以 `ErrAdUnavailable` 失败。
 
 ```go
@@ -41,28 +41,28 @@ portal.RewardedAsync(cx, func(granted bool, err error) {
 面向 Newgrounds 的 Web 游戏可在 `achievements.yaml` 中通过 `platforms.newgrounds` 与 `achievements.NewgroundsReporter` 接入勋章，在 `leaderboards.yaml` 中通过 `newgrounds` 与 `leaderboard.WithNewgrounds` 接入记分板，详见[成就](achievements.md#newgroundsio-勋章)与[排行榜](leaderboard.md#newgroundsio-记分板)。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/liveops"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
 ```
 
-`liveops` 为 NSGo 游戏提供与具体服务商无关的线上运营基础能力。它只依赖 Go 标准库、`github.com/nsgo-dev/game` 和 NSGo 的公开 `core`、`cloud` API，不内置任何第三方崩溃上报、埋点分析、广告或支付 SDK。面向中国大陆发布时的首次启动隐私同意门控、无 Google Play 服务 Android 设备的自部署替代方案及规划中的防沉迷合规能力，详见[在中国大陆发布](shipping-china.md)。
+`liveops` 为 NSGo 游戏提供与具体服务商无关的线上运营基础能力。它只依赖 Go 标准库、`github.com/nsgo-dev/nsgo-game` 和 NSGo 的公开 `core`、`cloud` API，不内置任何第三方崩溃上报、埋点分析、广告或支付 SDK。面向中国大陆发布时的首次启动隐私同意门控、无 Google Play 服务 Android 设备的自部署替代方案及规划中的防沉迷合规能力，详见[在中国大陆发布](shipping-china.md)。
 
-## 范围决策（[#194](https://github.com/nsgo-dev/game/issues/194)）
+## 范围决策（[#194](https://github.com/nsgo-dev/nsgo-game/issues/194)）
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| **崩溃报告**（[#195](https://github.com/nsgo-dev/game/issues/195)） | 纳入范围 | 与服务商无关的 panic 捕获，附带固定大小步长环形缓冲区、堆栈、元数据和可选状态快照。 |
-| **统计分析**（[#198](https://github.com/nsgo-dev/game/issues/198)） | 纳入范围 | 与服务商无关、严格以显式同意为前提的事件 API，同意状态保存在 `core.Storage`。未显式同意前不会发送也不会缓存任何事件。 |
-| **云存档**（[#196](https://github.com/nsgo-dev/game/issues/196)） | 纳入范围 | 与服务商无关的 `CloudSync` 接口、基于 NSGo `cloud` 包的 `PlatformCloud`（macOS/iOS 上的 iCloud、Android 上的 Google Play Games 存档服务以及 `nsgotest` 内存存储）、面向 Steam Auto-Cloud 及其他目录同步商店的 `DirCloud`、访问自部署 [cloudsave](cloudsave.md) 服务的 `CloudClient`（[#557](https://github.com/nsgo-dev/game/issues/557)），以及 `CloudSyncer` 冲突解决（[#539](https://github.com/nsgo-dev/game/issues/539)）。 |
-| **应用内购买**（[#369](https://github.com/nsgo-dev/game/issues/369)） | 纳入范围 | 基于 NSGo 购买服务的 `Purchases`：消耗型商品恰好一次入账到存档，解锁项与订阅来自商店权益，支持恢复购买、“询问后购买”和可选的服务器校验。 |
-| **本地提醒**（[#1310](https://github.com/nsgo-dev/game/issues/1310)） | 纳入范围 | 基于 NSGo `core.Scope.ShowNotification` 的 `Reminders`：带版本号的 YAML 声明（`RemindersConfig`）、仅在首次 `Schedule` 或显式 `RequestPermission` 时申请权限、持久化玩家开关、本地时间 `QuietHours` 免打扰时段，以及应用回到前台时的取消/重排/保留规则。 |
-| **商店评分提示**（[#1767](https://github.com/nsgo-dev/game/issues/1767)） | 纳入范围 | 基于 `core.Storage` 与 `core.Scope.RequestReview` 的 `ReviewPrompt`：按会话数、距首次启动天数、正向时刻、冷却期和每个版本最多一次的策略控制商店评分请求，负向时刻后在本会话内抑制提示，状态损坏或平台不支持时默认关闭。 |
-| **分享卡片与邀请**（[#1738](https://github.com/nsgo-dev/game/issues/1738)） | 纳入范围 | 基于 `ShareHost` 接口的 `Invites`：有界规范 `key=value&…` 负载、可选 HMAC-SHA256 签名校验、冷启动与运行期重入各至多一次投递、原生/Web 适配器 `PlatformShareHost`、小游戏适配器 `MiniGameShareHost`（等待 [nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672)）以及 5:4 画面截图助手。 |
-| **远程推送**（[#1310](https://github.com/nsgo-dev/game/issues/1310)） | 等待上游 | 等待 NSGo 落地远程推送（[nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)）并确定开放设计决策（[nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)）。在此之前，远程推送在所有平台上均不可用。 |
-| **小游戏广告**（[#1739](https://github.com/nsgo-dev/game/issues/1739)） | 纳入范围 | 基于宿主 `AdHost` 的 `Ads`：仅在视频完整播放时发放奖励且每次展示至多一次，区分无填充与失败结果，同一时间只展示一个广告，插屏广告遵守会话上限、最小间隔与 `Disabled` 条件，在 `ads.yaml` 中按平台声明广告单元 ID 与横幅位置尺寸，支持横幅的展示（`ShowBanner` / `ShowBannerAt`）与隐藏，并提供暂停与输入重置钩子。`MiniGameAdHost` 通过 `MiniGameAdDriver` 驱动微信与抖音的广告对象，由 `NewMiniProgramAdDriver` 接入 NSGo 的 `miniprogram` 包。 |
-| **Web 门户 SDK**（[#1766](https://github.com/nsgo-dev/game/issues/1766)） | 纳入范围 | 基于 `hostbridge.Bridge`（#1486）和 `input.Actions` 的 `Portal` 与 `NewPortal`：在 `js/wasm` 上绑定 Poki（`PokiSDK`）和 CrazyGames SDK v3（`CrazyGames.SDK`），支持脚本加载、`game.yaml` 或宿主检测、`muteAudio`、防重叠且带超时恢复的插屏/激励广告间隔，以及非 Web 目标的空操作 `PortalNone`。 |
-| **墙上时钟计划**（[#1333](https://github.com/nsgo-dev/game/issues/1333)） | 纳入范围 | 不依赖 NSGo 的 `pkg/online/liveops/schedule`：基于 IANA 时区（除 Android 外内置 `time/tzdata`，Android 读取系统时区数据）与调用方提供的服务端时间计算日/周/月重置周期和半开区间 `[start, end)` 活动窗口。 |
-| **签名远程配置与 A/B 实验**（[#1645](https://github.com/nsgo-dev/game/issues/1645)） | 纳入范围 | 不依赖 NSGo 的 `pkg/online/liveops/remoteconfig`（`remoteconfig.yaml`、Ed25519 签名与验签、确定性分桶求值器、支持热重载的 `GET /v1/config` 服务），配合客户端 `liveops.RemoteConfig`（ETag 缓存、`Activate` 隔离、强制更新 `minAppVersion`、受同意门控的曝光事件）和 `game remoteconfig check\|sign\|diff\|keygen`。 |
-| **原生广告 SDK**（[#199](https://github.com/nsgo-dev/game/issues/199)） | 不纳入核心层 | 广告网络（AdMob、AppLovin 等）依赖专有原生 SDK，并伴随繁重的商店政策与隐私合规义务，不放入核心 `game` 模块；需要的游戏可直接通过 NSGo 嵌入原生 SDK 视图。 |
+| **崩溃报告**（[#195](https://github.com/nsgo-dev/nsgo-game/issues/195)） | 纳入范围 | 与服务商无关的 panic 捕获，附带固定大小步长环形缓冲区、堆栈、元数据和可选状态快照。 |
+| **统计分析**（[#198](https://github.com/nsgo-dev/nsgo-game/issues/198)） | 纳入范围 | 与服务商无关、严格以显式同意为前提的事件 API，同意状态保存在 `core.Storage`。未显式同意前不会发送也不会缓存任何事件。 |
+| **云存档**（[#196](https://github.com/nsgo-dev/nsgo-game/issues/196)） | 纳入范围 | 与服务商无关的 `CloudSync` 接口、基于 NSGo `cloud` 包的 `PlatformCloud`（macOS/iOS 上的 iCloud、Android 上的 Google Play Games 存档服务以及 `nsgotest` 内存存储）、面向 Steam Auto-Cloud 及其他目录同步商店的 `DirCloud`、访问自部署 [cloudsave](cloudsave.md) 服务的 `CloudClient`（[#557](https://github.com/nsgo-dev/nsgo-game/issues/557)），以及 `CloudSyncer` 冲突解决（[#539](https://github.com/nsgo-dev/nsgo-game/issues/539)）。 |
+| **应用内购买**（[#369](https://github.com/nsgo-dev/nsgo-game/issues/369)） | 纳入范围 | 基于 NSGo 购买服务的 `Purchases`：消耗型商品恰好一次入账到存档，解锁项与订阅来自商店权益，支持恢复购买、“询问后购买”和可选的服务器校验。 |
+| **本地提醒**（[#1310](https://github.com/nsgo-dev/nsgo-game/issues/1310)） | 纳入范围 | 基于 NSGo `core.Scope.ShowNotification` 的 `Reminders`：带版本号的 YAML 声明（`RemindersConfig`）、仅在首次 `Schedule` 或显式 `RequestPermission` 时申请权限、持久化玩家开关、本地时间 `QuietHours` 免打扰时段，以及应用回到前台时的取消/重排/保留规则。 |
+| **商店评分提示**（[#1767](https://github.com/nsgo-dev/nsgo-game/issues/1767)） | 纳入范围 | 基于 `core.Storage` 与 `core.Scope.RequestReview` 的 `ReviewPrompt`：按会话数、距首次启动天数、正向时刻、冷却期和每个版本最多一次的策略控制商店评分请求，负向时刻后在本会话内抑制提示，状态损坏或平台不支持时默认关闭。 |
+| **分享卡片与邀请**（[#1738](https://github.com/nsgo-dev/nsgo-game/issues/1738)） | 纳入范围 | 基于 `ShareHost` 接口的 `Invites`：有界规范 `key=value&…` 负载、可选 HMAC-SHA256 签名校验、冷启动与运行期重入各至多一次投递、原生/Web 适配器 `PlatformShareHost`、小游戏适配器 `MiniGameShareHost`（等待 [nsgo#2672](https://github.com/nsgo-dev/nsgo/issues/2672)）以及 5:4 画面截图助手。 |
+| **远程推送**（[#1310](https://github.com/nsgo-dev/nsgo-game/issues/1310)） | 等待上游 | 等待 NSGo 落地远程推送（[nsgo#59](https://github.com/nsgo-dev/nsgo/issues/59)）并确定开放设计决策（[nsgo#1323](https://github.com/nsgo-dev/nsgo/issues/1323)）。在此之前，远程推送在所有平台上均不可用。 |
+| **小游戏广告**（[#1739](https://github.com/nsgo-dev/nsgo-game/issues/1739)） | 纳入范围 | 基于宿主 `AdHost` 的 `Ads`：仅在视频完整播放时发放奖励且每次展示至多一次，区分无填充与失败结果，同一时间只展示一个广告，插屏广告遵守会话上限、最小间隔与 `Disabled` 条件，在 `ads.yaml` 中按平台声明广告单元 ID 与横幅位置尺寸，支持横幅的展示（`ShowBanner` / `ShowBannerAt`）与隐藏，并提供暂停与输入重置钩子。`MiniGameAdHost` 通过 `MiniGameAdDriver` 驱动微信与抖音的广告对象，由 `NewMiniProgramAdDriver` 接入 NSGo 的 `miniprogram` 包。 |
+| **Web 门户 SDK**（[#1766](https://github.com/nsgo-dev/nsgo-game/issues/1766)） | 纳入范围 | 基于 `hostbridge.Bridge`（#1486）和 `input.Actions` 的 `Portal` 与 `NewPortal`：在 `js/wasm` 上绑定 Poki（`PokiSDK`）和 CrazyGames SDK v3（`CrazyGames.SDK`），支持脚本加载、`game.yaml` 或宿主检测、`muteAudio`、防重叠且带超时恢复的插屏/激励广告间隔，以及非 Web 目标的空操作 `PortalNone`。 |
+| **墙上时钟计划**（[#1333](https://github.com/nsgo-dev/nsgo-game/issues/1333)） | 纳入范围 | 不依赖 NSGo 的 `pkg/online/liveops/schedule`：基于 IANA 时区（除 Android 外内置 `time/tzdata`，Android 读取系统时区数据）与调用方提供的服务端时间计算日/周/月重置周期和半开区间 `[start, end)` 活动窗口。 |
+| **签名远程配置与 A/B 实验**（[#1645](https://github.com/nsgo-dev/nsgo-game/issues/1645)） | 纳入范围 | 不依赖 NSGo 的 `pkg/online/liveops/remoteconfig`（`remoteconfig.yaml`、Ed25519 签名与验签、确定性分桶求值器、支持热重载的 `GET /v1/config` 服务），配合客户端 `liveops.RemoteConfig`（ETag 缓存、`Activate` 隔离、强制更新 `minAppVersion`、受同意门控的曝光事件）和 `game remoteconfig check\|sign\|diff\|keygen`。 |
+| **原生广告 SDK**（[#199](https://github.com/nsgo-dev/nsgo-game/issues/199)） | 不纳入核心层 | 广告网络（AdMob、AppLovin 等）依赖专有原生 SDK，并伴随繁重的商店政策与隐私合规义务，不放入核心 `game` 模块；需要的游戏可直接通过 NSGo 嵌入原生 SDK 视图。 |
 
 ## 崩溃报告
 
@@ -124,7 +124,7 @@ _ = analytics.SetConsent(liveops.ConsentGranted)
 analytics.Track("level_complete", map[string]any{"level": 1})
 ```
 
-### 持久化分析批次与会话上下文（[#1646](https://github.com/nsgo-dev/game/issues/1646)）
+### 持久化分析批次与会话上下文（[#1646](https://github.com/nsgo-dev/nsgo-game/issues/1646)）
 
 `liveops.NewBatchProviderWithOptions` 提供离线持久化、不阻塞主线程的 `BatchProvider`，底层使用数据目录中有边界的 JSON Lines 队列文件与版本化 JSON 状态文件（`<queue>.state.json`）：
 
@@ -174,14 +174,14 @@ analyticsd serve -config analytics.yaml -catalog catalog.yaml -keyset keys.yaml 
 ANALYTICS_POSTGRES_DSN=postgres://... analyticsd serve -config analytics.yaml -catalog catalog.yaml -keyset keys.yaml -addr :8083
 ```
 
-### 加载漏斗（[#1487](https://github.com/nsgo-dev/game/issues/1487)）
+### 加载漏斗（[#1487](https://github.com/nsgo-dev/nsgo-game/issues/1487)）
 
 `liveops.LoadFunnel` 记录 Web 与原生端从页面打开、`.wasm` 下载与编译到首个可游玩画面的完整启动过程，并在获得同意后通过 `Analytics` 为每次会话**至多发送一条** `load` 事件：
 
 - **规范阶段（确定性顺序）**：`LoadStagePageOpen`（`"page_open"`）、`LoadStageDownloadStart`（`"download_start"`）、`LoadStageDownloadEnd`（`"download_end"`）、`LoadStageCompileEnd`（`"compile_end"`）、`LoadStageGoStart`（`"go_start"`）、`LoadStageFirstUpdate`（`"first_update"`）、`LoadStageFirstFrame`（`"first_frame"`）、`LoadStageFirstAssetGroup`（`"first_asset_group"`）与 `LoadStagePlayable`（`"playable"`）。
-- **加载器阶段与宿主桥接**：在 NSGo 直接向 Go 上报加载器计时（[nsgo#2688](https://github.com/nsgo-dev/nsgo/issues/2688)）之前，可通过 `MarkLoader(stage, elapsedMs)` 传入相对于导航起点的毫秒时间戳，或调用 `AttachHost(cx)` 监听 Web 宿主模块通过 `player.hostEvent` 发送的 `HostEventLoadStage`（`"loadStage"`）事件（[#1486](https://github.com/nsgo-dev/game/issues/1486)）。`AttachHost(cx)` 还会监听 `cx.Env().Lifecycle()`，若加载期间应用切到后台则自动将 `page_hidden` 锁存为 `true`。
-- **启动里程碑与环境元数据**：可通过 `RecordStartup(LoadStartup{...})`（开发与发布构建均可用）或 `SyncStartup()`（读取开发态启动计时器，`-tags release` 下为空操作）导入 Go 侧启动里程碑（[#1625](https://github.com/nsgo-dev/game/issues/1625)），并用 `SetBytes`、`SetGPUBackend`、`SetPageHidden`（`Finish` 前一旦为 `true` 即锁存）及 `SetFirstAssetGroupDuration` 记录环境信息。
-- **非负单调计时与格式校验**：忽略非有限（`NaN`/`Inf`）或溢出的加载器时间戳，负值钳制为 `0`，规范阶段按单调非递减钳制，重复标记保留首次有效值。所有属性均为扁平 JSON 标量，直接通过 `BatchProvider`（[#1646](https://github.com/nsgo-dev/game/issues/1646)）与 `apps/analyticsd` 校验。
+- **加载器阶段与宿主桥接**：在 NSGo 直接向 Go 上报加载器计时（[nsgo#2688](https://github.com/nsgo-dev/nsgo/issues/2688)）之前，可通过 `MarkLoader(stage, elapsedMs)` 传入相对于导航起点的毫秒时间戳，或调用 `AttachHost(cx)` 监听 Web 宿主模块通过 `player.hostEvent` 发送的 `HostEventLoadStage`（`"loadStage"`）事件（[#1486](https://github.com/nsgo-dev/nsgo-game/issues/1486)）。`AttachHost(cx)` 还会监听 `cx.Env().Lifecycle()`，若加载期间应用切到后台则自动将 `page_hidden` 锁存为 `true`。
+- **启动里程碑与环境元数据**：可通过 `RecordStartup(LoadStartup{...})`（开发与发布构建均可用）或 `SyncStartup()`（读取开发态启动计时器，`-tags release` 下为空操作）导入 Go 侧启动里程碑（[#1625](https://github.com/nsgo-dev/nsgo-game/issues/1625)），并用 `SetBytes`、`SetGPUBackend`、`SetPageHidden`（`Finish` 前一旦为 `true` 即锁存）及 `SetFirstAssetGroupDuration` 记录环境信息。
+- **非负单调计时与格式校验**：忽略非有限（`NaN`/`Inf`）或溢出的加载器时间戳，负值钳制为 `0`，规范阶段按单调非递减钳制，重复标记保留首次有效值。所有属性均为扁平 JSON 标量，直接通过 `BatchProvider`（[#1646](https://github.com/nsgo-dev/nsgo-game/issues/1646)）与 `apps/analyticsd` 校验。
 - **严格的同意边界**：**在获得分析同意前，Go 侧绝不发送任何数据。**若在 `ConsentUnknown` 状态下调用 `Finish()`，漏斗会冻结阶段数据并仅暂存于内存；玩家同意后自动刷新发送该条 `load` 事件（若同意状态由外部写入存储，可调用 `Flush()`）；若玩家拒绝或撤回同意（含 GPC 与 `AgeGate` 儿童模式），暂存数据会立即丢弃，绝不补发。
 
 | 属性 | 类型 | 含义 |
@@ -290,7 +290,7 @@ export async function createHost(p) {
 }
 ```
 
-## 隐私与同意（[#1647](https://github.com/nsgo-dev/game/issues/1647)）
+## 隐私与同意（[#1647](https://github.com/nsgo-dev/nsgo-game/issues/1647)）
 
 `liveops.Consent` 是基于 `core.Storage`（或任意 `ConsentStorage` 文本适配器）的共享按用途同意管理器，以带严格校验的版本化 JSON 文本持久化（默认键 `DefaultConsentManagerKey` = `"liveops.consent"`）。统计分析、崩溃诊断和游戏自定义功能均可共用同一个管理器，让玩家能够分别授权——例如允许崩溃诊断，同时拒绝统计分析。
 
@@ -347,7 +347,7 @@ Apple 的应用跟踪透明度（ATT）弹窗独立于应用内同意管理器�
 
 ### 年龄门与儿童模式
 
-`liveops.AgeGate` 与 `gameui.AgeGateScreen`、`gameui.ParentalGate` 为所有线上运营能力提供面向 COPPA、GDPR 第 8 条、Apple 儿童类别（审核指南 1.3）与 Google Play 家庭政策的统一合规控制（[#1648](https://github.com/nsgo-dev/game/issues/1648)）：
+`liveops.AgeGate` 与 `gameui.AgeGateScreen`、`gameui.ParentalGate` 为所有线上运营能力提供面向 COPPA、GDPR 第 8 条、Apple 儿童类别（审核指南 1.3）与 Google Play 家庭政策的统一合规控制（[#1648](https://github.com/nsgo-dev/nsgo-game/issues/1648)）：
 
 - **中性年龄门与仅保存年龄段**：`NewAgeGateWithOptions` 只将推导出的 `AgeBand`（`Under13`、`Age13To15`、`Age16To17`、`Adult`）及回答时的 UTC 时间戳 `asked_at` 以严格版本化 JSON 文本（`AgeRecordVersion = 1`）保存在 `core.Storage`（或任意 `AgeStorage` 适配器）的 `Key` 下（默认 `DefaultAgeGateKey` = `"age_gate"`）。`SetBirthDate` 与 `AgeBandForBirthDate` 计算年龄段后立即丢弃出生日期。未回答、内容损坏、含未知字段或不支持版本号的记录一律安全关闭为 `ChildMode() == true`，且不覆写原存储。
 - **按地区配置数字同意年龄与强制儿童模式**：可通过 `AgeGateOptions.Region`（ISO 3166-1 两位国家/地区代码，内置 `DefaultRegionConsentAges()`：美国 COPPA/英国 13 岁、GDPR 第 8 条各成员国 13–16 岁，可通过 `RegionConsentAges` 覆盖）、`ConsentAge` 或面向儿童类别应用的 `ForceChildMode: true` 控制儿童模式边界。由于只保存年龄段，下界低于地区数字同意年龄的年龄段（例如在同意年龄为 14、15 或 16 岁的地区处于 `13to15`）一律安全关闭为儿童模式。
@@ -406,11 +406,11 @@ liveops.OpenURL(cx, "https://example.com/privacy", ageGate, parental.Ask, nil)
 | --- | --- | --- |
 | `PlatformCloud` | **iCloud**（macOS、iOS、iPadOS、tvOS）、**Google Play Games 存档服务**（Android）、`nsgotest` 隔离内存存储 | 基于 `github.com/nsgo-dev/nsgo/cloud`。在 Windows、Linux、Web 或未登录/缺少权限时返回 `ErrCloudUnavailable`，绝不悄悄丢弃写入。 |
 | `DirCloud` | **Steam Auto-Cloud** 及其他按目录同步的桌面商店（Windows、Linux、macOS） | 实现 `ConditionalCloudSync`，将每个槽位原子写入同步目录中的 `<slot>.json` 文件（例如 `filepath.Join(cx.DataDir(), "cloud")`）。 |
-| `CloudClient` | 自部署 [cloudsave](cloudsave.md) 服务（[#557](https://github.com/nsgo-dev/game/issues/557)）（含 Web 在内的全部平台） | 经 HTTPS 访问的 `ConditionalCloudSync`，通过[账号服务](accounts.md)登录，支持大小上限和历史版本（`Versions`、`LoadVersion`、`Restore`、`Purge`）。 |
+| `CloudClient` | 自部署 [cloudsave](cloudsave.md) 服务（[#557](https://github.com/nsgo-dev/nsgo-game/issues/557)）（含 Web 在内的全部平台） | 经 HTTPS 访问的 `ConditionalCloudSync`，通过[账号服务](accounts.md)登录，支持大小上限和历史版本（`Versions`、`LoadVersion`、`Restore`、`Purge`）。 |
 
 游戏也可以针对自有后端或内存测试替身实现 `CloudSync`。
 
-### 平台云存档：iCloud、Play Games 与 Steam Cloud（[#196](https://github.com/nsgo-dev/game/issues/196)）
+### 平台云存档：iCloud、Play Games 与 Steam Cloud（[#196](https://github.com/nsgo-dev/nsgo-game/issues/196)）
 
 `PlatformCloud` 通过 NSGo 的 `cloud` 文件/快照 API，把每个存档槽位存为 `<Prefix><slot>.json`（默认 `DefaultCloudPrefix` = `"save."`，例如 `save.main.json`）。扁平的点分隔文件名不含路径分隔符，因此 Apple iCloud 通用容器和 Google Play Games `SnapshotsClient` 都能接受，同时把存档槽位与容器中的其他文件隔离开来。
 
@@ -452,7 +452,7 @@ pc.OnConflict(func(c liveops.PlatformConflict) {
 - 在 **Steam**（Windows、Linux、macOS）上，配置 Steam Auto-Cloud 同步 `cx.DataDir()` 下的目录即可。不需要 `CloudSyncer` 冲突信封的游戏可直接让 Steam Auto-Cloud 同步 `save.FileBackend(cx.DataDir())`（`*.json`）；希望所有平台共用同一套 `CloudSync` + `CloudSyncer` 冲突解决流程的游戏，可将 `liveops.NewDirCloud(filepath.Join(cx.DataDir(), "cloud"))` 作为 `Cloud` 传入。`DirCloud` 实现了 `ConditionalCloudSync`，具备原子临时文件写入、目录同步和大小写折叠冲突检测。Windows、macOS 与 Linux / SteamOS 上对应的 Steamworks Auto-Cloud 根目录与覆盖规则见 [Steam 云存档](steam.md#steam-云存档)。
 - 在 `nsgotest` 中，以 `nsgotest.CloudAvailable(true)` 启动应用，并通过 `app.SimulateCloudChange`、`app.SimulateCloudConflict` 和 `app.SetCloudAvailable` 驱动跨设备变更、原生冲突和离线回退；`liveops/cloud_platform_test.go` 与 `liveops/cloud_dir_test.go` 覆盖了上述每种场景。
 
-### 解决冲突（[#539](https://github.com/nsgo-dev/game/issues/539)）
+### 解决冲突（[#539](https://github.com/nsgo-dev/nsgo-game/issues/539)）
 
 `CloudSyncer` 把设备上的 `save.Backend` 与 `CloudSync` 对齐；同一槽位在两台设备上都有改动时，绝不会悄悄丢掉进度。
 
@@ -552,7 +552,7 @@ showNoAds := !shop.Owned("com.example.noads")
 
 ### App Store 服务端校验、服务器通知与促销优惠
 
-`github.com/nsgo-dev/game/pkg/online/storeverify` 是不依赖 NSGo 的 App Store 应用内购买服务端包：
+`github.com/nsgo-dev/nsgo-game/pkg/online/storeverify` 是不依赖 NSGo 的 App Store 应用内购买服务端包：
 
 - **账户令牌**：把 `PurchasesOptions.AccountToken` 设为 `accounts.AppAccountToken(accountID)`，每笔 App Store 交易与 Server Notifications V2 都会以 StoreKit 的 UUID `appAccountToken` 把玩家账号带给游戏服务器。它由 32 位十六进制账号 ID 经 SHA-256 派生，同一账号在每台设备上都相同且不暴露账号 ID；传入非法 ID 时返回 `""`。
 - **购买前合规拦截**：配置 `PurchasesOptions.PreCheck`（同步）或 `PurchasesOptions.PreCheckAsync`（异步，例如请求服务端的 `POST /v1/me/spend/check`），即可在拉起系统商店支付页之前拒绝超出未成年人消费上限的订单；`Buy` 与 `BuyOffer` 会直接返回 `BuyFailed` 与对应错误，不会弹出商店页。
@@ -626,7 +626,7 @@ _ = shop
 
 ### 微信小游戏支付
 
-微信小游戏通过虚拟支付（`wx.requestMidasPaymentGameItem`）出售道具：平台要求订单由游戏的 AppKey 签名，而 AppKey 绝不能交给客户端；发货也由平台调用游戏的服务器完成，而不是客户端。`github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay` 就是这部分服务端，不依赖 NSGo：
+微信小游戏通过虚拟支付（`wx.requestMidasPaymentGameItem`）出售道具：平台要求订单由游戏的 AppKey 签名，而 AppKey 绝不能交给客户端；发货也由平台调用游戏的服务器完成，而不是客户端。`github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay` 就是这部分服务端，不依赖 NSGo：
 
 - `SignOrder(appKey, sessionKey, Order)` 返回 `signData` JSON、它的 `paySig`（以 AppKey 对 `requestMidasPaymentGameItem&` + `signData` 做 HMAC-SHA256）以及用户态 `signature`（以登录换取的玩家会话密钥做 HMAC-SHA256）。客户端把这三者原样交给平台。`GoodsPrice` 以分为单位；`OutTradeNo` 最多 32 个字母、数字或 `_-|*@`，且不能以 `_` 开头。
 - `Handler.Handle(ctx, event, payload, payEventSig)` 校验 `minigame_game_pay_goods_deliver_notify` 推送：事件名、`PayEventSig`（以 AppKey 对事件名 + `&` + `Payload` 做 HMAC-SHA256），以及负载的 `Env` 与处理器的 `Env` 一致，因此沙箱购买永远不会在正式环境发货。之后它对每个 `OutTradeNo` 只调用一次 `Deliver`，并把订单记录到 `DeliveryStore`；平台的重试（包括同一进程中首次发货尚未结束时到达的重试）返回 nil 而不再发货；`Deliver` 返回错误时不记录订单，下一次重试会重新发货。`Handle` 返回 nil 时应答 `{"ErrCode":0,"ErrMsg":"Success"}`，否则应答非零的 `ErrCode`。
@@ -783,7 +783,7 @@ review.Moment(liveops.MomentNegative)
 - **规范编码格式**：负载按字典序编码为 `key=value&…` 查询字符串（`EncodeInvitePayload` / `DecodeInvitePayload`），使用 URL 查询转义。键名限 1–64 字节 ASCII `[A-Za-z0-9._-]`，值须为不含 ASCII 控制字符的合法 UTF-8，单个负载最多 `MaxInvitePayloadKeys`（32）个键，且总字节数不超过宿主上限（默认 `DefaultMaxInvitePayloadBytes` = 1024）。满足校验规则的未知键会被保留。
 - **分享前拦截与畸形负载安全拒绝**：`Invites.Share` 在调用 `ShareHost.Share` 之前完成校验与编码；超长（`ErrInvitePayloadTooLarge`）或非法（`ErrInvalidInvitePayload`、`ErrInvalidCard`）卡片会直接拒绝，不会唤起平台分享界面。畸形、重复键、超长或被篡改的入站负载会被安全拒绝并通过 `InvitesOptions.OnError` 报告，绝不交付无效邀请。
 - **可选 HMAC-SHA256 签名**：配置 `HMACKey` 后，`EncodeInvitePayload` 对按字典序规范化的无签名串计算 base64url raw HMAC-SHA256 签名并附加到 `InviteSigKey`（`"sig"`）。解码端在常量时间比对（`hmac.Equal`）前会重新规范化键顺序与空格转义（`+` 与 `%20`），确保签名在聊天软件和浏览器改写参数顺序后仍能通过校验。设置 `RequireSignature: true` 可拒绝所有未签名邀请。
-- **服务端验签与奖励幂等**：生产环境中建议将邀请奖励签名密钥留在游戏服务器——由服务端调用 `SignInvitePayload` 生成签名（客户端通过 `Card.Signature` 携带），被邀请客户端将收到的 `Invite.RawQuery` 上报给服务端调用 `VerifyInvitePayload` 验签；用 `Invite.ID`（对应 `InviteIDKey` = `"id"`，由 `Card.InviteID` 设置）作为邀请奖励发放的幂等键（[#1643](https://github.com/nsgo-dev/game/issues/1643)），并将 `Invite.Payload` 中的房间/队伍参数交给组队加入流程（[#1688](https://github.com/nsgo-dev/game/issues/1688)）。
+- **服务端验签与奖励幂等**：生产环境中建议将邀请奖励签名密钥留在游戏服务器——由服务端调用 `SignInvitePayload` 生成签名（客户端通过 `Card.Signature` 携带），被邀请客户端将收到的 `Invite.RawQuery` 上报给服务端调用 `VerifyInvitePayload` 验签；用 `Invite.ID`（对应 `InviteIDKey` = `"id"`，由 `Card.InviteID` 设置）作为邀请奖励发放的幂等键（[#1643](https://github.com/nsgo-dev/nsgo-game/issues/1643)），并将 `Invite.Payload` 中的房间/队伍参数交给组队加入流程（[#1688](https://github.com/nsgo-dev/nsgo-game/issues/1688)）。
 
 ### 启动读回、运行期重入与菜单转发
 
@@ -911,7 +911,7 @@ ads := liveops.NewAds(liveops.AdsOptions{Host: host, Config: cfg, Disabled: noAd
 ## 墙上时钟计划
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/liveops/schedule"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 ```
 
 `pkg/online/liveops/schedule` 从带版本号的 `schedule.yaml` 文件（[文件格式](formats.md#线上运营定时计划)）计算墙上时钟的周期重置（`day`、`week`、`month`）以及限时活动窗口。它不导入任何 NSGo 包，并在除 Android 外的所有平台内置 Go 标准库的 `time/tzdata`，因此无头专用服务器、后端守护进程和精简容器无需宿主系统的时区文件即可解析 IANA 时区；Android 构建改为读取系统时区数据（Go 的 time 包在 Android 上支持这一点），从而节省约 450 KB。
@@ -945,7 +945,7 @@ events:
 ## 新闻与公告
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/liveops/inbox"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/liveops/inbox"
 ```
 
 `pkg/online/liveops/inbox` 与经济守护进程（`economyd serve -news news.yaml [-schedule schedule.yaml]`）一起提供带版本号的 `news.yaml` 公告源（[文件格式](formats.md#线上运营公告源)，Schema 为 `https://nsgo.games/schemas/liveops-news.v1.json`）。该包不依赖 NSGo，并与经济服务共用 `economy.RecordStore`。
@@ -1045,8 +1045,8 @@ Apple App Store 审核指南（第 3.1.1 条）与 Google Play 支付政策严�
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/online/liveops"
-	"github.com/nsgo-dev/game/pkg/online/liveops/remoteconfig"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/remoteconfig"
 )
 ```
 

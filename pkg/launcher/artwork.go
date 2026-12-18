@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/launcher/launcherassets"
+	"github.com/nsgo-dev/nsgo-game/pkg/launcher/launcherassets"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

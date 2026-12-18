@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/tooling/templatemeta"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/templatemeta"
 )
 
 const canonical = `# yaml-language-server: $schema=https://nsgo.games/schemas/template.v1.json

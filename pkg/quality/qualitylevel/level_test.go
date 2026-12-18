@@ -3,7 +3,7 @@ package qualitylevel_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/quality/qualitylevel"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality/qualitylevel"
 )
 
 func TestLevelParseAndText(t *testing.T) {

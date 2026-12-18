@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify"
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
 )
 
 // CreditWeChatDelivery validates d and grants the configured contents of d.GoodsInfo.ProductID

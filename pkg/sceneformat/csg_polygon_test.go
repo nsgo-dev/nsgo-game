@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestCSGPolygonOutlineRules pins that Parse refuses a polygon outline pkg/world3d/csg cannot build, at the point or the points field at fault, instead of leaving it to scenemodel.Build.

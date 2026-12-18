@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/importsettings"
-	"github.com/nsgo-dev/game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 )
 
 type promptArt struct {
@@ -109,7 +109,7 @@ func writePromptAtlas(files map[string][]byte, art map[string]promptArt) error {
 	w, h := columns*Cell, (len(art)+columns-1)/columns*Cell
 	c := newCanvas(w, h)
 	atlas := asepriteExport{Meta: asepriteMeta{
-		App: "github.com/nsgo-dev/game placeholder pack", Version: "1", Image: "glyphs.png", Format: "RGBA8888",
+		App: "github.com/nsgo-dev/nsgo-game placeholder pack", Version: "1", Image: "glyphs.png", Format: "RGBA8888",
 		Size: asepriteSize{W: w, H: h}, Scale: "1",
 	}}
 	for i, id := range slices.Sorted(maps.Keys(art)) {

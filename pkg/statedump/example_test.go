@@ -3,7 +3,7 @@ package statedump_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/statedump"
+	"github.com/nsgo-dev/nsgo-game/pkg/statedump"
 )
 
 func Example() {

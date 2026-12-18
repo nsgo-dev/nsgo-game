@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/tooling/dlc"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/dlc"
 )
 
 // Build packs the files a definition includes into a deterministic ZIP, signs its manifest entry and lets Verify check the archive before a game mounts it.

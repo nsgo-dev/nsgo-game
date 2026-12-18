@@ -5,7 +5,7 @@ group: 2D 游戏
 order: 50
 ---
 
-本文档记录 `github.com/nsgo-dev/game/pkg/physics` 中 2D 刚体动力学的架构决策（[#320](https://github.com/nsgo-dev/game/issues/320)、[#321](https://github.com/nsgo-dev/game/issues/321)、[#322](https://github.com/nsgo-dev/game/issues/322)、[#804](https://github.com/nsgo-dev/game/issues/804)、[#805](https://github.com/nsgo-dev/game/issues/805)、[#1710](https://github.com/nsgo-dev/game/issues/1710)、[#1714](https://github.com/nsgo-dev/game/issues/1714)）。[physics2d 模板](template-physics2d.md)是基于它的完整物理解谜游戏。
+本文档记录 `github.com/nsgo-dev/nsgo-game/pkg/physics` 中 2D 刚体动力学的架构决策（[#320](https://github.com/nsgo-dev/nsgo-game/issues/320)、[#321](https://github.com/nsgo-dev/nsgo-game/issues/321)、[#322](https://github.com/nsgo-dev/nsgo-game/issues/322)、[#804](https://github.com/nsgo-dev/nsgo-game/issues/804)、[#805](https://github.com/nsgo-dev/nsgo-game/issues/805)、[#1710](https://github.com/nsgo-dev/nsgo-game/issues/1710)、[#1714](https://github.com/nsgo-dev/nsgo-game/issues/1714)）。[physics2d 模板](template-physics2d.md)是基于它的完整物理解谜游戏。
 
 ## 决策
 
@@ -43,7 +43,7 @@ order: 50
 - **支持的形状**：动态刚体可用旋转 `Box` 与 `Circle`、凸 `Polygon`（最多 8 个顶点，可带圆角）和 `Capsule`；静态刚体还可用 `Segment` 与 `Chain`。凹地形用 `Chain`（或多个凸多边形）表示；凹形动态刚体不在内置求解器范围内。
 - **连续碰撞**：非 `Bullet` 的高速刚体只对静态刚体和瓦片做扫掠，因此仍可能穿过很薄的动态或运动学刚体；对必须被薄动态、运动学或静态目标挡住的弹丸与高速刚体请设置 `Bullet`。碰撞会结束刚体在这一步的运动，而不会把剩余时间用于沿表面滑动。
 - **休眠**：岛作为整体休眠，因此只要有一个刚体一直在动（例如角色推着一堆箱子，或持续 `ApplyForce` 的刚体），它接触到的所有刚体都会保持清醒。通过直接修改字段移动的刚体会在下一步被唤醒；修改休眠刚体的形状不会唤醒它，修改后请调用 `Wake`。
-- **规模**：宽相与休眠让每一步的开销与醒着的刚体及其接触成正比。在性能场景（`BenchmarkRigidWorld500Bodies` 与 `BenchmarkRigidWorld500BodiesPacked`）中，500 个箱子、圆、多边形和胶囊体落入容器，在运行 Linux 的 Ryzen 9 3900X 单核上下落时每步约 2 ms，堆积密实但仍醒着时每步 5 到 6 ms，均在 60 fps 一帧的 16.7 ms 之内。若游戏需要数千刚体的大规模物理模拟，可在 `github.com/nsgo-dev/game` 之外按需集成专用引擎。
+- **规模**：宽相与休眠让每一步的开销与醒着的刚体及其接触成正比。在性能场景（`BenchmarkRigidWorld500Bodies` 与 `BenchmarkRigidWorld500BodiesPacked`）中，500 个箱子、圆、多边形和胶囊体落入容器，在运行 Linux 的 Ryzen 9 3900X 单核上下落时每步约 2 ms，堆积密实但仍醒着时每步 5 到 6 ms，均在 60 fps 一帧的 16.7 ms 之内。若游戏需要数千刚体的大规模物理模拟，可在 `github.com/nsgo-dev/nsgo-game` 之外按需集成专用引擎。
 
 ## 运动学刚体、传感器、瓦片与接触事件
 

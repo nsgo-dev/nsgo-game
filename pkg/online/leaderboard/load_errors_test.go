@@ -3,8 +3,8 @@ package leaderboard_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard"
 )
 
 func TestParseLoadErrors(t *testing.T) {

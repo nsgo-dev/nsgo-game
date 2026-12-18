@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // cameraHandleHitRadius is the hit radius in canvas points around the 2D viewport's

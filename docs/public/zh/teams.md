@@ -103,4 +103,4 @@ gh pr comment "$PR_NUMBER" --body-file scene-diff.md
 
 让 `main` 持续前进，版本进入最终测试时切出发布分支，例如 `release/1.4`。为通过所有目标检查的提交打标签。紧急发布修复在该分支上完成、构建和测试，再把修复 cherry-pick 回 `main`，让下个版本也包含它。每次商店发布都增加 `game.yaml` 的 `appVersion`，保持反向 DNS `id` 不变，并让 `game release` 生成各平台包和构建元数据。
 
-把发布说明和资源署名记录在项目中，把签名凭据放在 CI secret 或平台钥匙串中。[构建与发布](shipping.md)指南介绍各目标的签名和上传。场景合并边界和二进制锁定等待解决问题见 [#1532](https://github.com/nsgo-dev/game/issues/1532) 和 [#1537](https://github.com/nsgo-dev/game/issues/1537)。
+把发布说明和资源署名记录在项目中，把签名凭据放在 CI secret 或平台钥匙串中。[构建与发布](shipping.md)指南介绍各目标的签名和上传。场景合并边界和二进制锁定等待解决问题见 [#1532](https://github.com/nsgo-dev/nsgo-game/issues/1532) 和 [#1537](https://github.com/nsgo-dev/nsgo-game/issues/1537)。

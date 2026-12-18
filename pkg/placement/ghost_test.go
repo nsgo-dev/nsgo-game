@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/placement"
-	"github.com/nsgo-dev/game/pkg/undo"
+	"github.com/nsgo-dev/nsgo-game/pkg/placement"
+	"github.com/nsgo-dev/nsgo-game/pkg/undo"
 )
 
 // A finger that lands on the ghost drags it by the cell it holds, lifting it places nothing, and a confirm button records the placement in the undo history.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/random/randomtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/random/randomtest"
 )
 
 func TestAssertHelpersPassOnDeterministicRuns(t *testing.T) {

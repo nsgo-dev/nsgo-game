@@ -7,7 +7,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Bubbles streams bubbles up from a vent of pebbles, wobbling and swelling as they rise, flaring as they cross shafts of light from the surface, then doming up and popping there. It is registered as "water/bubbles".

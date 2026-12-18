@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/nsgo-dev/game/pkg/online/admin"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
 // Permissions of the operator routes AdminRoutes returns. The built-in admin roles grant them: viewer has PermRead, support also PermReadPayload and PermRestore, operator and owner all four.

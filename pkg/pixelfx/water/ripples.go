@@ -5,7 +5,7 @@ package water
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // Ripples drops plinks on still dark water and spreads rings across it at a low angle: the swell of each ring catches the light, crests glint, and they fade into the calm. It is registered as "water/ripples".

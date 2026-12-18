@@ -7,7 +7,7 @@ package arcane
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // the beats: the bits gather into a line, it grows, it opens into the caster; variables so expressions with them round step by step as JavaScript's do

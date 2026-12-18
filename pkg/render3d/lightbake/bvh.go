@@ -3,7 +3,7 @@ package lightbake
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
 
 // Ray is a world-space ray used by the lightmap path tracer.

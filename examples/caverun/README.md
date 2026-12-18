@@ -1,6 +1,6 @@
 # Cave Run
 
-Cave Run is the playable sample game for [`github.com/nsgo-dev/game`](../../README.md): a short side-scrolling platformer in which an explorer crosses three cave chambers, collects gems, hops over slimes and lava, and reaches the exit portal. The game draws into one NSGo `Canvas`; its HUD, title, pause menu and end screens are native NSGo views on top.
+Cave Run is the playable sample game for [`github.com/nsgo-dev/nsgo-game`](../../README.md): a short side-scrolling platformer in which an explorer crosses three cave chambers, collects gems, hops over slimes and lava, and reaches the exit portal. The game draws into one NSGo `Canvas`; its HUD, title, pause menu and end screens are native NSGo views on top.
 
 ![Cave Run with the 1000-firefly stress swarm on](screenshot.png)
 
@@ -54,9 +54,9 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/input"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gamepad"
@@ -145,7 +145,7 @@ The frame rate on each platform comes from NSGo's performance monitor: run the g
 | iOS | iPhone XR (`iPhone11,8`, Apple A12, iOS 18.7, physical) | 60 Hz | 22–23 fps before tilemap atlas batching and idle `touch-canvas` skip; **59–60 fps** after 1 minute (0% dropped, tick 16.66 ms / p95 16.73 ms, main 0.06 ms, app 0.44 ms, core 0.04 ms, 1012 sprites, CPU 91%, MEM 83 MB) |
 | Android | Google Pixel 3 XL (Android 12) | 60 Hz | **59–60 fps** (0% dropped, frame 0.24–0.35 ms, 60 commits/s) |
 
-Every target holds its display rate (or 60 fps on phones) with the 1000-firefly swarm running for a minute ([#64](https://github.com/nsgo-dev/game/issues/64), [#8](https://github.com/nsgo-dev/game/issues/8)).
+Every target holds its display rate (or 60 fps on phones) with the 1000-firefly swarm running for a minute ([#64](https://github.com/nsgo-dev/nsgo-game/issues/64), [#8](https://github.com/nsgo-dev/nsgo-game/issues/8)).
 
 ## Tests
 

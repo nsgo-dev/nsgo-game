@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/entities"
-	"github.com/nsgo-dev/game/pkg/gameplugin"
-	"github.com/nsgo-dev/game/pkg/mcp"
-	"github.com/nsgo-dev/game/pkg/random"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/playtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/entities"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/mcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/playtest"
 )
 
 type stubBot struct{ tag string }
@@ -297,7 +297,7 @@ func TestInstallValidationErrors(t *testing.T) {
 // TestNoEditorImport verifies that pkg/gameplugin/devplugin does not directly or transitively import pkg/editor.
 func TestNoEditorImport(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", "..", ".."))
-	const modPrefix = "github.com/nsgo-dev/game/"
+	const modPrefix = "github.com/nsgo-dev/nsgo-game/"
 	const forbidden = modPrefix + "pkg/editor"
 
 	visited := map[string]bool{}

@@ -8,7 +8,7 @@ order: 129
 `game/pkg/online/netplay/wire` 定义了供 `pkg/online/netplay` 与游戏自定义二进制负载（如带类型的 `EntityState.Props`）使用的 YAML 线路消息 Schema 格式、纯整数浮点量化辅助函数、MSB 优先位打包，以及由 `game wire` 驱动的确定性零分配 Go 编解码代码生成器。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/netplay/wire"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 ```
 
 ## 为什么采用 YAML Schema 加二进制编解码器

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard"
 )
 
 const canonical = `version: 1

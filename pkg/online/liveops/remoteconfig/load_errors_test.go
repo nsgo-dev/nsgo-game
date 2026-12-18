@@ -3,8 +3,8 @@ package remoteconfig_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/online/liveops/remoteconfig"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/remoteconfig"
 )
 
 func TestLoadErrors(t *testing.T) {

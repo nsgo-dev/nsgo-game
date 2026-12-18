@@ -3,8 +3,8 @@ package lightning_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/lightning"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/lightning"
 )
 
 // Importing the package registers its effects; render a zap hit's frames for a sprite sheet.

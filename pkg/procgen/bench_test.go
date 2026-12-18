@@ -3,8 +3,8 @@ package procgen_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/procgen"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 func BenchmarkBSP80x50(b *testing.B) {

@@ -3,8 +3,8 @@ package loot
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/internal/detmath"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // MaxMisses is the largest value a pity miss counter holds; counting saturates there, and SetState refuses larger values.

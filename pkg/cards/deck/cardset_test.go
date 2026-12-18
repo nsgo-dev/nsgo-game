@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/cards/deck"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards/deck"
 )
 
 func TestCardSetRoundTripAndValidation(t *testing.T) {

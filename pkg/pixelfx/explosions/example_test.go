@@ -3,8 +3,8 @@ package explosions_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/explosions"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/explosions"
 )
 
 // A bigger, greener blast: the explosion's own options, over its defaults.

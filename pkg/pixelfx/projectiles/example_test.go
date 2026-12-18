@@ -3,8 +3,8 @@ package projectiles_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/projectiles"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/projectiles"
 )
 
 // Importing the package registers its effects; render the arrow's frames for a sprite sheet.

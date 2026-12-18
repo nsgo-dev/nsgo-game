@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 // TestSceneSchemaDescriptionsMatchPublished checks that SceneSchema, built from the doc comments schemadocs embeds rather than from the package sources, describes every type and field the published scene.v4.json describes, with the same text.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/tooling/credits"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
 )
 
 // creditedGameYAML declares an atlas of art/ui, an audio target and the manifest of the assets folder, which also holds a font written by hand, and the release's output folder.

@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="版本" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Go 參考文件" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="版本" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Go 參考文件" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="授權條款" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   面向 <a href="https://nsgo.dev">NSGo</a> 的純 Go 2D/3D 遊戲引擎與即時 3D 工具組 — 一套程式碼涵蓋 macOS、iOS、Windows、Linux、Android 與 Web。
 </p>
 
-**NSGo Game**（`github.com/nsgo-dev/game`）讓你在單一 NSGo 檢視中繪製遊戲畫面，同時將 HUD、選單與對話框保留為原生 NSGo 檢視。每個套件均可獨立匯入，僅使用 NSGo 公開 API，無手寫 C 程式碼。
+**NSGo Game**（`github.com/nsgo-dev/nsgo-game`）讓你在單一 NSGo 檢視中繪製遊戲畫面，同時將 HUD、選單與對話框保留為原生 NSGo 檢視。每個套件均可獨立匯入，僅使用 NSGo 公開 API，無手寫 C 程式碼。
 
 [官網](https://nsgo.games) · [文件](https://nsgo.games/zh/docs/) · [演練場](https://nsgo.games/playground/) · [作品展示](https://nsgo.games/showcase/) · [API 參考](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@
 
 ```sh
 # 1. 建立新專案（使用 -template <name> 從 27 個範本中選擇）
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. 原生熱重載執行
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-亦可從 [GitHub Releases](https://github.com/nsgo-dev/game/releases/latest) 下載獨立桌面版 **NSGo Game Editor**、透過 Go 直接啟動，或安裝智能體技能：
+亦可從 [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest) 下載獨立桌面版 **NSGo Game Editor**、透過 Go 直接啟動，或安裝智能體技能：
 
 ```sh
 # 安裝獨立版 NSGo Game Editor（macOS / Linux）
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # 或直接透過 Go 啟動場景編輯器
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # 安裝智能體技能
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 閱讀[快速開始](../../docs/public/zh/getting-started.md)或 9 章[教學：Star Catcher](../../docs/public/zh/tutorial.md)，從零打造完整遊戲。
 
 ## 套件概覽
 
-依需求從 `github.com/nsgo-dev/game/pkg/<name>` 匯入。於 [nsgo.games/packages](https://nsgo.games/packages/) 瀏覽完整目錄，或查閱 [API 穩定性](../../docs/public/zh/stability.md)。
+依需求從 `github.com/nsgo-dev/nsgo-game/pkg/<name>` 匯入。於 [nsgo.games/packages](https://nsgo.games/packages/) 瀏覽完整目錄，或查閱 [API 穩定性](../../docs/public/zh/stability.md)。
 
 | 領域 | 核心套件 |
 | --- | --- |
@@ -94,7 +94,7 @@ bunx skills add nsgo-dev/game
 
 ## 範本與範例
 
-執行 `go run github.com/nsgo-dev/game/cmd/game@latest new -list` 查看 27 個開箱即用的遊戲範本（平台跳躍、RPG、Roguelike、塔防、RTS、倖存者、回滾格鬥、連線合作、3D 動作、FPS、賽車、卡牌、音遊、視覺小說等），詳見[範本說明](../../docs/public/zh/templates.md)。
+執行 `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` 查看 27 個開箱即用的遊戲範本（平台跳躍、RPG、Roguelike、塔防、RTS、倖存者、回滾格鬥、連線合作、3D 動作、FPS、賽車、卡牌、音遊、視覺小說等），詳見[範本說明](../../docs/public/zh/templates.md)。
 
 使用 `go tool nsgo dev ./examples/<name>` 本機執行範例，或於[演練場](https://nsgo.games/playground/)直接體驗：
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-問題、提案與計畫工作統一於 [GitHub Issues](https://github.com/nsgo-dev/game/issues) 追蹤，版本歷史見 [GitHub Releases](https://github.com/nsgo-dev/game/releases)。
+問題、提案與計畫工作統一於 [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues) 追蹤，版本歷史見 [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases)。
 
 ## 授權條款
 

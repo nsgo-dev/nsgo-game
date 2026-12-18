@@ -9,7 +9,7 @@ order: 23
 
 ```go
 import (
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
 )
 ```
@@ -351,7 +351,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/sound"
+	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -458,7 +458,7 @@ func startAdaptiveMusic(mixer *sound.Mixer, lib *resource.Library) (*sound.Inter
 }
 ```
 
-Where `audio.CanSchedule` is true and clip sources fit within the engine's `audio.SoundLimits`, `InteractiveMusic` schedules switches, `via` stingers, and lockstep stems on `audio.Now` with `audio.Voice.StartAt` so transitions land on the exact beat/bar and every stem starts on the same sample time. Where `audio.CanSchedule` is false (or a long track exceeds `SoundLimits`), playback falls back seamlessly to `audio.Player` on the nearest engine frame and participates in `Blocked()` / `Mixer.Unblock()`. Use `FadeStemVolume` to crossfade individual stems smoothly, `PlayPlaylist` / `SetPlaylistSeed` for deterministic sequential or seeded-shuffle playlists with crossfade (no immediate repeats across cycles), and `SetTiming` (or `InteractiveOptions.Timing`) to supply a variable-tempo/variable-meter `*rhythm.Timing`. See [`examples/adaptivemusic`](https://github.com/nsgo-dev/game/tree/main/examples/adaptivemusic) for a runnable scene switching exploration and combat music.
+Where `audio.CanSchedule` is true and clip sources fit within the engine's `audio.SoundLimits`, `InteractiveMusic` schedules switches, `via` stingers, and lockstep stems on `audio.Now` with `audio.Voice.StartAt` so transitions land on the exact beat/bar and every stem starts on the same sample time. Where `audio.CanSchedule` is false (or a long track exceeds `SoundLimits`), playback falls back seamlessly to `audio.Player` on the nearest engine frame and participates in `Blocked()` / `Mixer.Unblock()`. Use `FadeStemVolume` to crossfade individual stems smoothly, `PlayPlaylist` / `SetPlaylistSeed` for deterministic sequential or seeded-shuffle playlists with crossfade (no immediate repeats across cycles), and `SetTiming` (or `InteractiveOptions.Timing`) to supply a variable-tempo/variable-meter `*rhythm.Timing`. See [`examples/adaptivemusic`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/adaptivemusic) for a runnable scene switching exploration and combat music.
 
 Pausing (`SetPaused`, backgrounding, `Suspend`, or a group volume of 0) treats the two playback paths differently. A clip played through `audio.Player` pauses at its position, and its beat clock, queued transitions, `next` handoffs and playlist advance freeze with it and pick up where they stopped on resume. A scheduled clip cannot pause, because `audio.Playback` has no pause or seek, so it plays on in silence the way effects do: its beat clock, queued transitions, stinger handoffs and playlist advance keep running in step with the silent audio, and on resume the music is heard from where the audio has reached, not from where it was paused. `OnBeat` and `OnBar` callbacks are not delivered while the group is silenced; beats that pass in silence are skipped rather than replayed on resume.
 

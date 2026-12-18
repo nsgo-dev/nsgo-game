@@ -3,7 +3,7 @@ package editor
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // TestClearBuiltinShadingAllowsShader pins that the Material Editor's Shader field clears every built-in field resource.Material.Validate refuses next to a shader, so setting a shader on a fully built-in material is never rejected.

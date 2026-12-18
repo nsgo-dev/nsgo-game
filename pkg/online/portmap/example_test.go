@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/portmap"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/portmap"
 )
 
 // provider stands in for a UPnP, NAT-PMP or PCP implementation; a real one sends the request to the gateway.

@@ -25,16 +25,16 @@ Run `go tool nsgo doctor` inside a project to check what toolchains this machine
 Create the project with the `game` command's `new` subcommand ([Command Line](cli.md#install)). It writes the starter into a new directory and has Go add the game layer and the `game` tool to its `go.mod`, beside the `nsgo` tool the starter already has:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 cd mygame
 go tool nsgo dev
 ```
 
 Inside the created project, `go tool game <command>` runs the module's pinned `game` tool (for example `go tool game check` or `go tool game generate`). Run `go tool game doctor` to check the project before you build or release it.
 
-The starter includes an animated sprite, tap-to-score input, and tests. Its settings live in `game.yaml`, the [project file](project.md), which `nsgo.yaml` mirrors. `new` names the game after its directory in both files' `name` and `id` and in the module path; `-name` and `-module` choose others, such as `-module example.com/mygame`. [Command Line](cli.md#new) describes every flag, and `-template` starts from another of the [templates](templates.md), which `new -list` lists. Change the identifier to your own before you ship the game: edit the game's name and identifier in `game.yaml`, then run `go run github.com/nsgo-dev/game/cmd/game project sync` to write them into `nsgo.yaml`.
+The starter includes an animated sprite, tap-to-score input, and tests. Its settings live in `game.yaml`, the [project file](project.md), which `nsgo.yaml` mirrors. `new` names the game after its directory in both files' `name` and `id` and in the module path; `-name` and `-module` choose others, such as `-module example.com/mygame`. [Command Line](cli.md#new) describes every flag, and `-template` starts from another of the [templates](templates.md), which `new -list` lists. Change the identifier to your own before you ship the game: edit the game's name and identifier in `game.yaml`, then run `go run github.com/nsgo-dev/nsgo-game/cmd/game project sync` to write them into `nsgo.yaml`.
 
-NSGo's own command writes the same starter from the template module, without the `game` tool: `nsgo init -template github.com/nsgo-dev/game/template -module example.com/mygame mygame`, with an NSGo command that supports [Go module templates](https://nsgo.dev/docs/getting-started/#templates-from-go-modules), such as the installed `nsgo` of v0.4.0 or later. Its `game.yaml` and `nsgo.yaml` name the game `Starter Game` until you edit them.
+NSGo's own command writes the same starter from the template module, without the `game` tool: `nsgo init -template github.com/nsgo-dev/nsgo-game/template -module example.com/mygame mygame`, with an NSGo command that supports [Go module templates](https://nsgo.dev/docs/getting-started/#templates-from-go-modules), such as the installed `nsgo` of v0.4.0 or later. Its `game.yaml` and `nsgo.yaml` name the game `Starter Game` until you edit them.
 
 From a checkout of this repository, `go run ./cmd/game new ../mygame` creates a project from the starter in `template/template/`; a command built from a checkout has no version of its own, so the project requires the game layer on the `main` branch, which is never older than the templates in the checkout, unless `-version` names another. From the checkout itself, run the original starter with `go tool nsgo dev ./template/template`.
 
@@ -91,7 +91,7 @@ go tool nsgo dev -target android
 
 Add `-fps` to any `nsgo dev` command to show NSGo's performance monitor over the running game.
 
-To also reload atlases, images and data files in the running game when you save them under `resources/`, run it with `go tool game dev` (after `go get -tool github.com/nsgo-dev/game/cmd/game`) and start a watcher on them with `hotreload.NewDevWatcher`, as [Reloading on save](assets.md#reloading-on-save) shows.
+To also reload atlases, images and data files in the running game when you save them under `resources/`, run it with `go tool game dev` (after `go get -tool github.com/nsgo-dev/nsgo-game/cmd/game`) and start a watcher on them with `hotreload.NewDevWatcher`, as [Reloading on save](assets.md#reloading-on-save) shows.
 
 ## Draw a sprite on a fixed-step loop
 
@@ -107,8 +107,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
-	"github.com/nsgo-dev/game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -273,7 +273,7 @@ if jump != nil {
 - Follow the [tutorial](tutorial.md), which builds a whole game, Star Catcher, from an empty project to release builds in nine chapters.
 - Read the package guides for [Loop](loop.md), [sprite](sprite.md) and [sound](sound.md), or the [Core packages](packages.md) summary and the package guides linked from [API Stability](stability.md).
 - If more than one person will edit the project, read [Working as a team](teams.md) before the first clone or scene merge.
-- Play and read [Cave Run](https://github.com/nsgo-dev/game/tree/main/examples/caverun), the sample platformer: the loop, input actions on the keyboard, game controllers and on-screen touch controls, a sprite batch, a Tiled map with a camera and a hidden polyline collision layer, scenes, sound groups and a native HUD and pause menu, with a 1000-sprite stress mode and headless tests that play its level to the end.
-- Explore [Lantern 3D](https://github.com/nsgo-dev/game/tree/main/examples/lantern3d), the 3D glTF scene example: an embedded binary glTF 2.0 diorama loaded with `game/gltf`, uploaded with `render3d.UploadMesh` and `render3d.UploadTexture`, lit through a `render3d.LightRig` (a directional key light, an orbiting warm point light, the shrine's glow and ambient) with render3d's metallic-roughness PBR shading on NSGo's `gpu.View`, with a `scene3d.OrbitController` camera and a native `scene.HUD3D` overlay.
-- Walk around [Showcase 3D](https://github.com/nsgo-dev/game/tree/main/examples/showcase3d), a town square built from Kenney's CC0 glTF models with a scene file: skinned characters animated by `anim3d.Player`, a physical sky and sun that follow a time of day, cascaded shadows, fog and bloom through `scenemodel.Renderer` and `scenemodel.PostTarget`, GPU-simulated fireflies and embers, keyboard, game controller and touch input, and a deterministic attract mode for recording videos.
+- Play and read [Cave Run](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/caverun), the sample platformer: the loop, input actions on the keyboard, game controllers and on-screen touch controls, a sprite batch, a Tiled map with a camera and a hidden polyline collision layer, scenes, sound groups and a native HUD and pause menu, with a 1000-sprite stress mode and headless tests that play its level to the end.
+- Explore [Lantern 3D](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/lantern3d), the 3D glTF scene example: an embedded binary glTF 2.0 diorama loaded with `game/gltf`, uploaded with `render3d.UploadMesh` and `render3d.UploadTexture`, lit through a `render3d.LightRig` (a directional key light, an orbiting warm point light, the shrine's glow and ambient) with render3d's metallic-roughness PBR shading on NSGo's `gpu.View`, with a `scene3d.OrbitController` camera and a native `scene.HUD3D` overlay.
+- Walk around [Showcase 3D](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/showcase3d), a town square built from Kenney's CC0 glTF models with a scene file: skinned characters animated by `anim3d.Player`, a physical sky and sun that follow a time of day, cascaded shadows, fog and bloom through `scenemodel.Renderer` and `scenemodel.PostTarget`, GPU-simulated fireflies and embers, keyboard, game controller and touch input, and a deterministic attract mode for recording videos.
 - When you are ready to verify all targets and produce release builds for macOS, Windows, Linux, the web, iOS and Android, read [Building and Shipping](shipping.md).

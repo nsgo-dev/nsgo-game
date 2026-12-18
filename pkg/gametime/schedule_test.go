@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gametime"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
 )
 
 func TestScheduleResolveRoutinesAndShopHours(t *testing.T) {

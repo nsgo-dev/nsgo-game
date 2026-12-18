@@ -5,11 +5,11 @@ import (
 	"os"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind3d/navbake3d"
-	"github.com/nsgo-dev/game/pkg/physics3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d/navbake3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // The reference level is 20 by 20 metres: a floor slab (a glTF box) for z in [0, 10], rolling terrain (a world3d heightmap) for z in [10, 20], and on the floor, as physics3d static boxes, a flight of stairs up to a platform with a bridge over the floor to a second platform, a flight of steps too tall to climb, a ceiling too low to walk under, and a wall.

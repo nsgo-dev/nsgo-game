@@ -16,10 +16,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/nsgo-dev/game/pkg/editor"
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/editor/editormcp"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editormcp"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -635,10 +635,10 @@ func TestGameMCPPrompt(t *testing.T) {
 		args []string
 		want []string
 	}{
-		{[]string{"mcp", "prompt"}, []string{"`go tool game mcp`", "`go tool nsgo mcp`", "bunx skills add nsgo-dev/game"}},
-		{[]string{"mcp", "prompt", "-host", "other"}, []string{"`go tool game mcp`", "`go tool nsgo mcp`", "bunx skills add nsgo-dev/game"}},
+		{[]string{"mcp", "prompt"}, []string{"`go tool game mcp`", "`go tool nsgo mcp`", "bunx skills add nsgo-dev/nsgo-game"}},
+		{[]string{"mcp", "prompt", "-host", "other"}, []string{"`go tool game mcp`", "`go tool nsgo mcp`", "bunx skills add nsgo-dev/nsgo-game"}},
 		{[]string{"mcp", "prompt", "-host", "claude"}, []string{"/plugin install nsgo-game@nsgo-dev", ".mcp.json", "claude mcp add nsgo-game -- go tool nsgo mcp"}},
-		{[]string{"mcp", "-host", "codex", "prompt"}, []string{"`nsgo-dev/game` repository as a plugin marketplace", ".codex/config.toml", "codex mcp add nsgo-game -- go tool nsgo mcp"}},
+		{[]string{"mcp", "-host", "codex", "prompt"}, []string{"`nsgo-dev/nsgo-game` repository as a plugin marketplace", ".codex/config.toml", "codex mcp add nsgo-game -- go tool nsgo mcp"}},
 	} {
 		a, stdout, stderr := newTestApp(t)
 		if code := run(tc.args, a); code != 0 {

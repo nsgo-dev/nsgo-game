@@ -3,7 +3,7 @@ package playtest
 import (
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // ProfileIdle is the built-in no-input bot used by idle-loss baselines.

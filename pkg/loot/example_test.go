@@ -3,7 +3,7 @@ package loot_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/loot"
+	"github.com/nsgo-dev/nsgo-game/pkg/loot"
 )
 
 func Example() {

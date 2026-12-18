@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/internal/cors"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/internal/cors"
 )
 
 func okAuth(*http.Request) (Caller, error) {

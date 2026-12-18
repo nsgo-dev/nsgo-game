@@ -1,6 +1,6 @@
 # Cave Run — Asset Credits & Licenses
 
-All art, tilemap, font, and audio assets in `examples/caverun/assets/` (embedded title font) and `examples/caverun/resources/` (streamed level group) are **100% original works** created specifically for the `github.com/nsgo-dev/game` repository. They are deterministically generated from scratch using only the Go standard library by [`tools/genassets/main.go`](tools/genassets/main.go), with zero third-party artwork, fonts, or audio samples.
+All art, tilemap, font, and audio assets in `examples/caverun/assets/` (embedded title font) and `examples/caverun/resources/` (streamed level group) are **100% original works** created specifically for the `github.com/nsgo-dev/nsgo-game` repository. They are deterministically generated from scratch using only the Go standard library by [`tools/genassets/main.go`](tools/genassets/main.go), with zero third-party artwork, fonts, or audio samples.
 
 ## Asset Inventory
 

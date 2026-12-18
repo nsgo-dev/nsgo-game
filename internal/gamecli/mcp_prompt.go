@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // mcpPromptHosts lists the agents `game mcp prompt -host` accepts, in the order its usage error names them.

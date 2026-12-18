@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/storetest"
 )
 
 func openSQLite(t *testing.T) *sqlstore.Store {

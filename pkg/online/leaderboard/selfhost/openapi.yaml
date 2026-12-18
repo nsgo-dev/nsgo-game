@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   summary: Cross-platform leaderboards with periodic resets and optional server-signed score proofs.
   description: >-
-    HTTP API served by github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost.
+    HTTP API served by github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost.
     Every endpoint except GET /v1/openapi.yaml requires a bearer token issued by
     the account service (pkg/online/accounts), verified offline with Options.Tokens.
     JSON request bodies refuse unknown fields and trailing data, and are bounded

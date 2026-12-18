@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
 )
 
 // Fixtures computed independently with `openssl dgst -sha256 -hmac <key>` over the exact strings below.

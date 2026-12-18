@@ -3,8 +3,8 @@ package bench_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/tooling/bench"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/bench"
 )
 
 func TestFormatConformance(t *testing.T) {

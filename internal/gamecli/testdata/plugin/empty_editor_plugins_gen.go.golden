@@ -4,7 +4,7 @@
 
 package main
 
-import "github.com/nsgo-dev/game/pkg/editor"
+import "github.com/nsgo-dev/nsgo-game/pkg/editor"
 
 // editorPlugins are the editor plugins enabled in game.yaml, in project order.
 var editorPlugins = []editor.Plugin{}

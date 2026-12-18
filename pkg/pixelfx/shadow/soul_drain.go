@@ -5,7 +5,7 @@ package shadow
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // SoulDrain tears pale souls loose on the right and drags them down a funnel of streaks into a black crystal vessel, which flares violet as each one lands. It is registered as "shadow/soul-drain".

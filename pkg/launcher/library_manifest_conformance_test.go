@@ -3,7 +3,7 @@ package launcher
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
 )
 
 func TestInstalledLibraryManifestFormatConformance(t *testing.T) {

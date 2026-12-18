@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay"
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/storeverify/wechatpay/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/storeverify/wechatpay/storetest"
 )
 
 func openSQLite(t *testing.T, path string) *sqlstore.Store {

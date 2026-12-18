@@ -5,7 +5,7 @@ package ui
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // DamageNumber punches a red "-27" out of a hit spark, arcs up, lands with a squash and a hop, then fades as it lifts away. It is registered as "ui/damage-number".

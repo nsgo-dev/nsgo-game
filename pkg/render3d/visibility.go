@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/scene3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
 // ErrInvalidVisibilityRange is wrapped by errors returned from [VisibilityRange.Validate].

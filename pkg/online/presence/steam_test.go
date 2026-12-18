@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/pkg/online/presence"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/presence"
 )
 
 type steamCall struct {

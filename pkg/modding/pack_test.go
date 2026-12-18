@@ -3,7 +3,7 @@ package modding_test
 import (
 	"archive/zip"
 	"errors"
-	"github.com/nsgo-dev/game/pkg/modding"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 	"os"
 	"path/filepath"
 	"testing"

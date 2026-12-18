@@ -6,7 +6,7 @@ order: 104
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/vehicle3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/vehicle3d"
 ```
 
 Raycast cars on a [`physics3d`](physics3d.md) world: wheel colliders, spring-damper suspension, longitudinal and lateral tire friction and a car controller, plus race checkpoints, lap times and ghost replays.

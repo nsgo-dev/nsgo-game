@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
 )
 
 // deLocale is a German locale in its canonical form, as EncodeLocale writes it.

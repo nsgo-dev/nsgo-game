@@ -6,7 +6,7 @@ order: 143
 ---
 
 ```go
-import "github.com/nsgo-dev/game/pkg/online/presence"
+import "github.com/nsgo-dev/nsgo-game/pkg/online/presence"
 ```
 
 `presence` publishes what the player is doing (level, game mode, party size, timestamps, artwork, and custom localization tokens) to Steam, Epic Online Services and Discord friend lists through a single provider-neutral API. All built-in providers are pure Go with no cgo or hand-written C: `Discord` speaks Discord's local IPC v1 protocol directly over Unix domain sockets or Windows named pipes, `Steam` dynamically loads the Steamworks shared library through `purego` to call `ISteamFriends::SetRichPresence` and `ClearRichPresence`, and `Epic` publishes rich text, join info and presence data through [`pkg/online/eos`](epic.md).

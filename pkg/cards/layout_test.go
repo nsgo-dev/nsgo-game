@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/cards"
-	"github.com/nsgo-dev/game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/cards"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 )
 
 var cardSize = math2d.Vec2{X: 60, Y: 80}

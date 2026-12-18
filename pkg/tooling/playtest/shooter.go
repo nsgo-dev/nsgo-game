@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // ProfileShooter is the built-in shoot-'em-up bot profile for shmup2d templates.

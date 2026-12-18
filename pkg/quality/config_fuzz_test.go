@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/quality"
+	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 )
 
 func FuzzParseConfig(f *testing.F) {

@@ -4,7 +4,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/nsgo-dev/game/internal/detmath"
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 const (

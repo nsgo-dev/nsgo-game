@@ -3,7 +3,7 @@ package l10n
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/fuzztest"
+	"github.com/nsgo-dev/nsgo-game/internal/fuzztest"
 )
 
 func FuzzParseYAML(f *testing.F) {

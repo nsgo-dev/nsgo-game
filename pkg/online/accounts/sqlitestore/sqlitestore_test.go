@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/accounts"
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/accounts/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/accounts/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/storetest"
 )
 
 func TestContractInMemory(t *testing.T) {

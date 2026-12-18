@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // SnapshotVersion is the version of DeckSnapshot, an in-memory value a game stores inside its own save slot rather than a standalone file format.

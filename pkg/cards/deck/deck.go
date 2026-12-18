@@ -6,7 +6,7 @@ package deck
 import (
 	"errors"
 	"fmt"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // Card identifies a card in a deck.

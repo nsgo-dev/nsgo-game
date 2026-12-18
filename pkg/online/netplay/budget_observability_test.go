@@ -3,7 +3,7 @@ package netplay_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/online/netplay"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 )
 
 func TestPeerBudgetReportsConfiguredRate(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/datatable"
-	"github.com/nsgo-dev/game/pkg/datatable/datatablewatch"
-	"github.com/nsgo-dev/game/pkg/tooling/hotreload"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
+	"github.com/nsgo-dev/nsgo-game/pkg/datatable/datatablewatch"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

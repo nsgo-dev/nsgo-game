@@ -16,7 +16,7 @@ order: 15
 修改 Go 代码需要 Go 编译器和 NSGo 开发服务器。安装 Go 1.27 或更高版本后，克隆仓库，并用 Web 目标的开发服务器启动示例：
 
 ```sh
-git clone https://github.com/nsgo-dev/game.git
+git clone https://github.com/nsgo-dev/nsgo-game.git
 cd game/examples/caverun
 go tool nsgo dev -target web
 ```

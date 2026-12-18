@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/liveops/crashreport"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/crashreport"
 )
 
 // A CrashReport encodes a plain error panic as its message, with the recent steps and metadata.

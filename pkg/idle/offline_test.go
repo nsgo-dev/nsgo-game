@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/idle"
+	"github.com/nsgo-dev/nsgo-game/pkg/idle"
 )
 
 var lastSeen = time.Date(2026, time.March, 14, 21, 30, 0, 0, time.UTC)

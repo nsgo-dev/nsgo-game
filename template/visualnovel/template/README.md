@@ -1,6 +1,6 @@
 # Lantern Crossing: a visual novel template
 
-A short branching visual novel built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game). A cartographer, Mira, has to get her map across a foggy river before dawn, and the ferryman, Tobin, decides how far to trust her. Three choices decide whether they reach the harbor or lose themselves in the fog.
+A short branching visual novel built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game). A cartographer, Mira, has to get her map across a foggy river before dawn, and the ferryman, Tobin, decides how far to trust her. Three choices decide whether they reach the harbor or lose themselves in the fog.
 
 It shows:
 
@@ -55,7 +55,7 @@ The keys and buttons are the input map in `game.yaml`; change them there. Saving
 - `novel.go` is the game: the title screen, the story and its menus, input, save slots and settings.
 - `ui.go` is the interface over the stage: the Auto, Skip, Log and Menu buttons, the menus, and the stage canvas's drawing.
 - `stage.go` draws the backgrounds and paints the portraits.
-- `game.yaml` is the project file: the game's name, id, version, window, input map and export presets. After editing it, run `go run github.com/nsgo-dev/game/cmd/game project sync` to update `nsgo.yaml`, and `game project check` to check it.
+- `game.yaml` is the project file: the game's name, id, version, window, input map and export presets. After editing it, run `go run github.com/nsgo-dev/nsgo-game/cmd/game project sync` to update `nsgo.yaml`, and `game project check` to check it.
 - `story_test.go` checks the story files: canonical YAML, a translation for every line, a background and strings for everything the script names, and an ending at the end of every path. `game_test.go` plays the game, and `project_test.go` checks `game.yaml`.
 
 ## Where to change it

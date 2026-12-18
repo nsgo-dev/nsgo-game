@@ -3,7 +3,7 @@ package ability_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/ability"
+	"github.com/nsgo-dev/nsgo-game/pkg/ability"
 )
 
 func Example() {

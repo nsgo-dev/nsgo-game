@@ -3,9 +3,9 @@ package assetcheck
 import (
 	"path"
 
-	"github.com/nsgo-dev/game/pkg/anim3d"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/anim3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 )
 
 // checkAnimGraph validates a *.animgraph.yaml / *.animgraph.yml 3D animation graph:

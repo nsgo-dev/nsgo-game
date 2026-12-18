@@ -3,8 +3,8 @@ package shadow_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
-	"github.com/nsgo-dev/game/pkg/pixelfx/shadow"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx/shadow"
 )
 
 // Importing the package registers its effects; render the black hole's frames for a sprite sheet.

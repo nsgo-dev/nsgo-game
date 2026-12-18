@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/tooling/audioconv"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 )
 
 // Process prepares a recording for the game: it resamples, downmixes and normalizes the peak level, all in Go without external tools.

@@ -6,7 +6,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // GraspingHands bursts shadow arms up out of a dark pool with a splash, clenches their hands into claws, strains, and drags them back under. It is registered as "shadow/grasping-hands".

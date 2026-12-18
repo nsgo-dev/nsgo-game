@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // Acceptance: the setup prompt exists per host, an unknown host is refused
@@ -17,7 +17,7 @@ func TestAgentSetupPromptHosts(t *testing.T) {
 	}{
 		{host: "claude", mention: "/plugin install nsgo-game@nsgo-dev"},
 		{host: "codex", mention: "plugin marketplace"},
-		{host: "other", mention: "bunx skills add nsgo-dev/game"},
+		{host: "other", mention: "bunx skills add nsgo-dev/nsgo-game"},
 	} {
 		prompt, err := editor.AgentSetupPrompt(tc.host)
 		if err != nil {

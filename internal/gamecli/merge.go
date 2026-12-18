@@ -13,11 +13,11 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/nsgo-dev/game/internal/scenemerge"
-	"github.com/nsgo-dev/game/internal/yamlmerge"
-	_ "github.com/nsgo-dev/game/internal/yamlmerge/allformats"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/internal/scenemerge"
+	"github.com/nsgo-dev/nsgo-game/internal/yamlmerge"
+	_ "github.com/nsgo-dev/nsgo-game/internal/yamlmerge/allformats"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 const (

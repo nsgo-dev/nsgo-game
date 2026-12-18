@@ -8,7 +8,7 @@ order: 99
 `game/world3d` 基于 [math3d](math3d.md) 提供 3D 世界构建原语：高度图地形、模块化 3D 网格 `GridMap`、带视锥与距离裁剪的程序化植被散布，以及浮点原点重置与大世界区块流式加载。[pathfind3d](pathfind3d.md) 在它的区块坐标上构建 3D 导航网格与导航智能体。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/world3d"
+import "github.com/nsgo-dev/nsgo-game/pkg/world3d"
 ```
 
 ## 高度图地形（`Heightmap`）
@@ -196,7 +196,7 @@ streamer.Update(origin.LocalToWorld(playerLocalPos))
 
 ## CSG 灰盒建模（`world3d/csg`）
 
-`github.com/nsgo-dev/game/pkg/world3d/csg` 提供纯 Go 实现的 `float64` BSP 构造实体几何布尔运算（`OpUnion`、`OpIntersection`、`OpSubtract`），通过 T 型接点修复保证封闭流形输出，保留逐面材质 ID、法线与 UV，并支持生成 `physics3d.TriMeshCollider` 以及确定性 `.glb` 导出（`EncodeGLB`）：
+`github.com/nsgo-dev/nsgo-game/pkg/world3d/csg` 提供纯 Go 实现的 `float64` BSP 构造实体几何布尔运算（`OpUnion`、`OpIntersection`、`OpSubtract`），通过 T 型接点修复保证封闭流形输出，保留逐面材质 ID、法线与 UV，并支持生成 `physics3d.TriMeshCollider` 以及确定性 `.glb` 导出（`EncodeGLB`）：
 
 ```go
 shell, _ := csg.Box(math3d.Vec3{X: 10, Y: 4, Z: 8})

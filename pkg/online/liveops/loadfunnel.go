@@ -9,8 +9,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nsgo-dev/game/internal/startuptime"
-	"github.com/nsgo-dev/game/pkg/online/liveops/analytics"
+	"github.com/nsgo-dev/nsgo-game/internal/startuptime"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/analytics"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

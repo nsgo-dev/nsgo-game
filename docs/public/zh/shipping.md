@@ -267,7 +267,7 @@ go tool game release -dry-run
 
 ## 示例游戏下载
 
-每次发布都会在 [GitHub Releases](https://github.com/nsgo-dev/game/releases) 上随版本附带由 `go tool game release` 构建的可游玩示例游戏 Cave Run（`examples/caverun`），详见[最新发布页](https://github.com/nsgo-dev/game/releases/latest)中的 **Sample game (Cave Run)** 表格：
+每次发布都会在 [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases) 上随版本附带由 `go tool game release` 构建的可游玩示例游戏 Cave Run（`examples/caverun`），详见[最新发布页](https://github.com/nsgo-dev/nsgo-game/releases/latest)中的 **Sample game (Cave Run)** 表格：
 
 - **Web**：`cave-run-<version>-web.zip`（静态 WebAssembly 包）
 - **Android**：`cave-run-<version>-android-arm64.apk`（使用固定发布密钥签名，新版本可直接覆盖安装旧版本）

@@ -3,8 +3,8 @@ package input_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/input"
 )
 
 func TestTouchLayoutFormatConformance(t *testing.T) {

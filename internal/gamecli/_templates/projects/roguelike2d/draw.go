@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/nsgo-dev/game/pkg/procgen"
+	"github.com/nsgo-dev/nsgo-game/pkg/procgen"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

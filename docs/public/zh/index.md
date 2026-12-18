@@ -8,7 +8,7 @@ order: 1
 NSGo Game 是面向 [NSGo](https://nsgo.dev/zh/) 应用的纯 Go 2D/3D 游戏引擎。游戏绘制在一个视图中，菜单和对话框仍是叠在上面的原生 NSGo 视图。一套代码可构建到 macOS、iOS、Windows、Linux、Android 和 Web。
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 cd mygame
 go tool nsgo dev
 ```
@@ -48,4 +48,4 @@ go tool nsgo dev
 - [API 稳定性](stability.md)：各版本之间可能变化的内容。
 - [排障](troubleshooting.md)：新手最常遇到的错误。
 
-要在已有的 NSGo 应用中使用本引擎，运行 `go get github.com/nsgo-dev/game`，只导入需要的包；其余部分不会被链接。
+要在已有的 NSGo 应用中使用本引擎，运行 `go get github.com/nsgo-dev/nsgo-game`，只导入需要的包；其余部分不会被链接。

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
 )
 
 // SchemaURLV1 is where the JSON Schema of version 1 stats files is published. Encode names it in a yaml-language-server comment on a version 1 file's first line, so editors and AI tools validate and complete the file as it is written.

@@ -38,4 +38,4 @@ order: 197
 
 ## 第一个项目
 
-从与你的游戏最接近的模板开始：`go run github.com/nsgo-dev/game/cmd/game@latest new -template platformer2d mygame` 会写出一个带房间、角色控制器和检查点的平台跳跃游戏（[指南](template-platformer2d.md)），`new -list` 会列出其他模板（[项目模板](templates.md)）。用 `go tool game editor` 打开项目：它的 2D 视口就是房间编辑器，检查器编辑对象的组件和属性，它保存的文件就是游戏加载的那份 YAML。
+从与你的游戏最接近的模板开始：`go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template platformer2d mygame` 会写出一个带房间、角色控制器和检查点的平台跳跃游戏（[指南](template-platformer2d.md)），`new -list` 会列出其他模板（[项目模板](templates.md)）。用 `go tool game editor` 打开项目：它的 2D 视口就是房间编辑器，检查器编辑对象的组件和属性，它保存的文件就是游戏加载的那份 YAML。

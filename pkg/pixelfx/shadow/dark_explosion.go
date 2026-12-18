@@ -8,7 +8,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // DarkExplosion swirls motes into a pulsing core, cuts a black star across a violet-white flash, and burns a black sphere at the rim that throws lit shards and smoke before collapsing. It is registered as "shadow/dark-explosion".

@@ -11,9 +11,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nsgo-dev/game/pkg/editor/editorcmd"
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/refs"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
 )
 
 // mvCommand moves a file or directory of a project and rewrites every reference to it, as refs.PlanMove plans, renames a localization text key with -text-key, or renames a gameplay tag with -tag.

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/project"
-	"github.com/nsgo-dev/game/pkg/tooling/library"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/library"
 )
 
 // libraryKeygen writes a publisher's key files to out: a new root key, unless root names an existing one, and a release key with the root's certificate for it, valid from now for valid. It refuses to overwrite a file, and prints the publishers entry the index lists.

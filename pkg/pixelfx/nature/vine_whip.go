@@ -7,7 +7,7 @@ package nature
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // VineWhip is a thorny vine that bursts from the floor, rears back coiled, lashes out right with a whip crack that sprays sap and tears off leaves, then slides back into the ground. It is registered as "nature/vine-whip".

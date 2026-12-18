@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nsgo-dev/game/internal/gotoolchain"
-	"github.com/nsgo-dev/game/internal/templateresidue"
+	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
+	"github.com/nsgo-dev/nsgo-game/internal/templateresidue"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -48,7 +48,7 @@ type ProjectTemplate struct {
 	PlayersMax int
 	// Default marks the template selected initially.
 	Default bool
-	// Module is the template's Go module path (such as "github.com/nsgo-dev/game/template/cards2d"), used with Files to check template residue warnings in the Problems panel and MCP game_check tool.
+	// Module is the template's Go module path (such as "github.com/nsgo-dev/nsgo-game/template/cards2d"), used with Files to check template residue warnings in the Problems panel and MCP game_check tool.
 	Module string
 	// Files holds the template's root filesystem for template residue comparison; nil disables residue checks for this template.
 	Files fs.FS

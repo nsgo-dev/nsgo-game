@@ -3,7 +3,7 @@ package liveops
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

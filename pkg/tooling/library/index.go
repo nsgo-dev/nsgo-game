@@ -10,10 +10,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/internal/semver"
-	pluginmanifest "github.com/nsgo-dev/game/pkg/gameplugin/manifest"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
+	pluginmanifest "github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/module"
 )
@@ -40,7 +40,7 @@ const IndexSchemaURLV2 = "https://nsgo.games/schemas/library.v2.json"
 const IndexSchemaCommentV2 = "# yaml-language-server: $schema=" + IndexSchemaURLV2
 
 // DefaultIndex is the shared library's index, in this repository's library directory, which the game library command reads unless told otherwise.
-const DefaultIndex = "https://raw.githubusercontent.com/nsgo-dev/game/main/library/index.yaml"
+const DefaultIndex = "https://raw.githubusercontent.com/nsgo-dev/nsgo-game/main/library/index.yaml"
 
 // Index is a library's versioned index file.
 type Index struct {
@@ -98,7 +98,7 @@ type PluginEntry struct {
 	Module string `yaml:"module" schema:"required"`
 	// Version is the latest version of the module the index offers, a semantic version without a leading v, such as 1.2.0; the version a project builds with stays the one its go.mod requires.
 	Version string `yaml:"version" schema:"required"`
-	// Engine is the semantic version constraint on github.com/nsgo-dev/game that the plugin's plugin.yaml states at Version, such as ">=0.4.0 <0.5.0".
+	// Engine is the semantic version constraint on github.com/nsgo-dev/nsgo-game that the plugin's plugin.yaml states at Version, such as ">=0.4.0 <0.5.0".
 	Engine string `yaml:"engine" schema:"required"`
 	// Description says in one line what the plugin does.
 	Description string `yaml:"description" schema:"required"`

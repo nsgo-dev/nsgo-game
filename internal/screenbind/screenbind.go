@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nsgo-dev/game/pkg/gameui"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameui"
 )
 
 const (
@@ -357,7 +357,7 @@ func Generate(doc *gameui.ScreenDoc, opts Options) ([]byte, error) {
 	if needFmt || needMaps {
 		fmt.Fprintf(&b, "\n")
 	}
-	fmt.Fprintf(&b, "\t\"github.com/nsgo-dev/game/pkg/gameui\"\n")
+	fmt.Fprintf(&b, "\t\"github.com/nsgo-dev/nsgo-game/pkg/gameui\"\n")
 	fmt.Fprintf(&b, ")\n\n")
 
 	fmt.Fprintf(&b, "// %s holds typed widget references built from %s.\n", screenType, source)

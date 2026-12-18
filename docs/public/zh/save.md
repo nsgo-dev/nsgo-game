@@ -8,7 +8,7 @@ order: 30
 `game/save` 将游戏存档槽以带版本号的 JSON 信封存储在 `core.Storage` 或本地目录（如 `cx.DataDir()`）中，支持逐版本数据结构迁移与原子备份恢复。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/save"
+import "github.com/nsgo-dev/nsgo-game/pkg/save"
 ```
 
 ## 选择存储方式
@@ -241,7 +241,7 @@ sceneformat.CapturePersistence(doc, world, spawned, persistence, "scenes/cave.sc
 在测试中使用 `savetest.RoundTrip` 可尽早发现遗漏字段或未能正确恢复的部件：
 
 ```go
-import "github.com/nsgo-dev/game/pkg/save/savetest"
+import "github.com/nsgo-dev/nsgo-game/pkg/save/savetest"
 
 func TestSaveRoundTrip(t *testing.T) {
 	g := newTestGame(t)

@@ -1,7 +1,7 @@
 package render3d_test
 
 import (
-	"github.com/nsgo-dev/game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"testing"
 )

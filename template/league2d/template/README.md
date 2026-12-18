@@ -1,6 +1,6 @@
 # League 2D template
 
-Score League is a portrait arcade score-chaser with online leaderboards, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game). A marker sweeps along a track; press while it is in the green zone to score. Each hit in a row raises the combo, speeds the marker up and narrows the zone, and a miss breaks the combo. A round lasts 60 seconds, then the results show the score, the best on this device, and two boards, all time and this week, each with its top ten and the player's own rank when it is below them.
+Score League is a portrait arcade score-chaser with online leaderboards, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game). A marker sweeps along a track; press while it is in the green zone to score. Each hit in a row raises the combo, speeds the marker up and narrows the zone, and a miss breaks the combo. A round lasts 60 seconds, then the results show the score, the best on this device, and two boards, all time and this week, each with its top ten and the player's own rank when it is below them.
 
 Players are guests: the first round that reaches the server creates an account, and the platform's keychain keeps its session, so there is no sign-in screen. Without a server the round still plays, the best still saves, and the boards offer to retry; the scores made offline go up on the next sync that reaches the server, at the latest on the next start.
 
@@ -38,8 +38,8 @@ The boards trust the client: anyone can post any score with a guest's token. Bef
 The game's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 Debug the game's Go code with [Delve](https://github.com/go-delve/delve) (`dlv` on `PATH`):

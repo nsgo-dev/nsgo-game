@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/tooling/sizecheck"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
 // MeasureWasm reports a WebAssembly binary's raw and gzipped sizes; EvaluateBudget checks them against a budget such as benchmarks/web-budget.json.

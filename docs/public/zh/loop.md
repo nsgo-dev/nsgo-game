@@ -8,7 +8,7 @@ order: 18
 `gameloop.Loop` 在 NSGo 作用域的显示帧上驱动固定步长更新与插值绘制，并在应用进入后台时自动暂停。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/gameloop"
+import "github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 ```
 
 ## 固定步长如何工作
@@ -154,7 +154,7 @@ loop.Run(cx)
 - **`PausedUpdate`**：在 `Paused` 为 `true` 时按 `Rate` 和未缩放的显示时间运行，忽略 `TimeScale`（同样受 `MaxSteps` 限制）。配合 `entities.Scheduler.StepPaused` 使用，即可在玩法冻结期间运行 `ProcessWhenPaused` 与 `ProcessAlways` 系统。
 - **`RealUpdate`**：无论循环是否暂停或设置了 `TimeScale`，始终按 `Rate` 和未缩放的显示时间运行（同样受 `MaxSteps` 限制）。配合 `flow.Timers.UpdateReal` 使用，可让 `flow.ClockReal` 计时器（如顿帧恢复或界面冷却）按真实显示秒数计时。
 - **执行顺序与确定性**：每一帧的显示时间更新都在 `Update` 之前执行，因此在 `RealUpdate` 中触发暂停会立刻阻止当前帧的 `Update`，而在 `Update` 中排入的 `ClockReal` 顿帧计时器也能从下一帧起获得完整时长。`Loop.Steps()` 和 `Loop.Elapsed()` 只统计 `Update` 步数（未暂停缩放步或显式 `Step`/`StepNow`），不会影响确定性与回放。
-- **示例**：参见 [`examples/hitstop`](https://github.com/nsgo-dev/game/tree/main/examples/hitstop)，展示顿帧、相机震动、慢动作与覆盖在实时场景上的暂停界面的完整组合。
+- **示例**：参见 [`examples/hitstop`](https://github.com/nsgo-dev/nsgo-game/tree/main/examples/hitstop)，展示顿帧、相机震动、慢动作与覆盖在实时场景上的暂停界面的完整组合。
 
 ```go
 loop := &gameloop.Loop{
@@ -319,7 +319,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gameloop"
+	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

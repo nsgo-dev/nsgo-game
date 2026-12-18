@@ -3,8 +3,8 @@ package rooms_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/rooms"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/rooms"
 )
 
 func TestFormatConformance(t *testing.T) {

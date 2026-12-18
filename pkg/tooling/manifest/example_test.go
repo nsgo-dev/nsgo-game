@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/nsgo-dev/game/pkg/tooling/manifest"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/manifest"
 )
 
 // Scan lists a game's assets with the typed Go names the generated manifest gives them, so code refers to assets by checked identifiers instead of strings; Verify reports references to files that are missing.

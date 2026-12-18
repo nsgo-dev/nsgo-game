@@ -6,8 +6,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/online/cloudsave"
-	"github.com/nsgo-dev/game/pkg/online/cloudsave/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/cloudsave/sqlitestore"
 )
 
 // Open creates the SQLite schema and returns a cloudsave.Store; Append adds a version to a slot when its precondition holds.

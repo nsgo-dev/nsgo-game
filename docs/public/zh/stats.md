@@ -8,7 +8,7 @@ order: 65
 `game/stats` 保存实体的玩法属性与确定性玩法效果：带名字的基础值、加法/乘法/覆盖修饰符、瞬时与周期性基础值变化、叠层规则、授予玩法标签、免疫、持续条件抑制以及随机概率。任何改动都会立即重新计算数值，所有计时均按固定步数计数，使暂停、回放与回滚保持精确一致。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/stats"
+import "github.com/nsgo-dev/nsgo-game/pkg/stats"
 ```
 
 ## 属性表

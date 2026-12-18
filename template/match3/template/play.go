@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/match3"
-	"github.com/nsgo-dev/game/pkg/progression"
-	"github.com/nsgo-dev/game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/match3"
+	"github.com/nsgo-dev/nsgo-game/pkg/progression"
+	"github.com/nsgo-dev/nsgo-game/pkg/random"
 )
 
 // leftoverMoveBonus is what each move left when a level is won adds to its final score, which the stars are counted from.

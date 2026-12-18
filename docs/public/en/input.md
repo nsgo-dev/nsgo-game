@@ -12,7 +12,7 @@ order: 22
 `GestureRecognizer` recognizes taps, double taps, long presses, directional swipes, two-finger pinches and two-finger panning from touches and can trigger actions bound to them (see [Touch gestures](#touch-gestures)), and `tilemap.Camera.ApplyPinchPan` drives a camera with the recognizer's two-finger state.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/input"
+import "github.com/nsgo-dev/nsgo-game/pkg/input"
 ```
 
 All `Actions` methods run on the engine's goroutine, alongside `core.View` callbacks and `gameloop.Loop.Update`.

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/nsgo-dev/game/pkg/gltf"
-	"github.com/nsgo-dev/game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 )
 
 // TestLoadFSReportsFileThatIsNotGLB checks that a .glb file without a complete GLB header, such as an HTML page or a download cut short, is reported as not being a GLB file that names the file, not as a JSON syntax error in a binary file.

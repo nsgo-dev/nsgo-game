@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/game/internal/modelclient"
-	"github.com/nsgo-dev/game/pkg/editor/keychain"
-	"github.com/nsgo-dev/game/pkg/loaderr"
-	"github.com/nsgo-dev/game/pkg/tooling/genparams"
+	"github.com/nsgo-dev/nsgo-game/internal/modelclient"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/keychain"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/genparams"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )

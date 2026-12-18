@@ -5,9 +5,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
-	"github.com/nsgo-dev/game/pkg/pathfind3d"
-	"github.com/nsgo-dev/game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
 // NavTileRebakerConfig configures a NavTileRebaker that keeps a TiledNavMesh in step with a changing Geometry.

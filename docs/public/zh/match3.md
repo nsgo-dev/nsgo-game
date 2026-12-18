@@ -8,7 +8,7 @@ order: 90
 `pkg/match3` 提供基于 `random.Stream` 的确定性三消棋盘，包含版本化 YAML 关卡、匹配形状识别（`line3`、`line4`、`line5`、`L` 与 `T`）、可扩展的特殊棋子与交换组合规则、多血量障碍物（`jelly`、`ice`、`chain`、`crate`）、跨空洞与绕过障碍物的重力下落、逐步级联结算、按分数排序的提示、基于种子的死局洗牌、可存档快照以及无头难度模拟与求解工具。
 
 ```go
-import "github.com/nsgo-dev/game/pkg/match3"
+import "github.com/nsgo-dev/nsgo-game/pkg/match3"
 ```
 
 > **稳定性**：`pkg/match3` 处于实验阶段；见[API 稳定性](stability.md)。

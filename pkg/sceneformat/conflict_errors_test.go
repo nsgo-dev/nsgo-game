@@ -3,8 +3,8 @@ package sceneformat_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
 func TestParseConflictLoadErrors(t *testing.T) {

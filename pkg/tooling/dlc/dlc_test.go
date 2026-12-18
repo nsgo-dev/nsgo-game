@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/assets/remote"
+	"github.com/nsgo-dev/nsgo-game/pkg/assets/remote"
 )
 
 func TestBuildIsDeterministicAndVerifies(t *testing.T) {

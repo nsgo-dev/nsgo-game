@@ -1,6 +1,6 @@
 # Comet Catch
 
-An NSGo app with a game as one of its pages, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game), made from the `shell2d` template.
+An NSGo app with a game as one of its pages, built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game), made from the `shell2d` template.
 
 Home, Settings, Stats and Credits are ordinary NSGo pages on a `base.Nav` stack, made of NSGo's `ui` controls in its dark theme. Play pushes the game: steer a ship along the bottom of the arena, catch the falling stars and dodge the comets, which come faster the longer a run lasts. A comet ends the run, which counts in Stats.
 
@@ -30,8 +30,8 @@ The game's bindings are the input map in `game.yaml`, and the player rebinds the
 The app's settings live in `game.yaml`, its project file. Edit the name and identifier there before shipping it, then write them into `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
 ## Running and testing

@@ -8,10 +8,10 @@ order: 187
 `league2d` is Score League, a portrait arcade score-chaser with online leaderboards: a 60-second round, a local best, and two boards, all time and this week, with the top ten and the player's own rank. Players are guests whose accounts are created on their first round, the game plays offline, and the same binary runs the server. Create a project from it with:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template league2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template league2d mygame
 ```
 
-or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/game/template/league2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
+or with NSGo's own command, `nsgo init -template github.com/nsgo-dev/nsgo-game/template/league2d -module example.com/mygame mygame`. [Templates](templates.md) lists the others.
 
 ## Running it
 

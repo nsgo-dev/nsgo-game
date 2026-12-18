@@ -8,8 +8,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/resource"
-	"github.com/nsgo-dev/game/pkg/tooling/texseam"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/texseam"
 )
 
 func TestSRGBTableMatchesTheTransferFunction(t *testing.T) {

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlitestore"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/sqlstore"
-	"github.com/nsgo-dev/game/pkg/online/leaderboard/selfhost/storetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlitestore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/sqlstore"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost/storetest"
 )
 
 func TestSQLiteRankerContract(t *testing.T) {

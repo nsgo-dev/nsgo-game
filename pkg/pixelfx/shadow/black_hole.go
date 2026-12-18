@@ -7,7 +7,7 @@ package shadow
 import (
 	"math"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // BlackHole is a tilted disk of banded rings turning round a black hole, its far side bent up over the top and under the bottom; debris spirals in, stretches and is swallowed. It is registered as "shadow/black-hole".

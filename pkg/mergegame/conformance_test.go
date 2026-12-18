@@ -3,8 +3,8 @@ package mergegame_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/formattest"
-	"github.com/nsgo-dev/game/pkg/mergegame"
+	"github.com/nsgo-dev/nsgo-game/internal/formattest"
+	"github.com/nsgo-dev/nsgo-game/pkg/mergegame"
 )
 
 func TestFormatConformance(t *testing.T) {

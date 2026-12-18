@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/editor"
+	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 )
 
 // A running automation reaches the editor through tool calls. While the automation waits, the person can change settings, answer its Ask step, keep another task and dismiss a task that is Ready to review.

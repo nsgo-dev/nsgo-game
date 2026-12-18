@@ -5,11 +5,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/save"
-	"github.com/nsgo-dev/game/pkg/save/savepart"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 )
 
-// Compile-time structural compatibility with github.com/nsgo-dev/game/pkg/save.
+// Compile-time structural compatibility with github.com/nsgo-dev/nsgo-game/pkg/save.
 var (
 	_ save.Part           = savepart.Part(nil)
 	_ save.StagedPart     = savepart.StagedPart(nil)

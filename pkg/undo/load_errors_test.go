@@ -3,8 +3,8 @@ package undo_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/internal/loaderrtest"
-	"github.com/nsgo-dev/game/pkg/undo"
+	"github.com/nsgo-dev/nsgo-game/internal/loaderrtest"
+	"github.com/nsgo-dev/nsgo-game/pkg/undo"
 )
 
 func TestDecodeLogLoadErrors(t *testing.T) {

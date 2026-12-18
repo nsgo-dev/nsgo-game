@@ -1,6 +1,6 @@
 # Action Adventure
 
-A third-person 3D action adventure built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/game`](https://github.com/nsgo-dev/game). A knight crosses a walled courtyard, fights the guards, jumps onto a ledge for the key, and the key opens the gate to the shrine. Reaching the shrine wins; losing all health loses.
+A third-person 3D action adventure built with [NSGo](https://github.com/nsgo-dev/nsgo) and [`github.com/nsgo-dev/nsgo-game`](https://github.com/nsgo-dev/nsgo-game). A knight crosses a walled courtyard, fights the guards, jumps onto a ledge for the key, and the key opens the gate to the shrine. Reaching the shrine wins; losing all health loses.
 
 It shows:
 
@@ -46,7 +46,7 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 
 - `game.yaml` — the project file: name, id, window, the input map (actions, axes and game controller sticks, including the pause and restart actions), the scene and data files to autoload, and export presets.
 - `controls.touch.yaml` — the on-screen touch layout (`input.TouchControls`): floating move and camera sticks, and Attack and Jump buttons anchored inside the safe area.
-- `scenes/keep.scene.yaml` — the level, a scene file the scene editor opens (`go run github.com/nsgo-dev/game/cmd/game editor .`). Each object's `x`, `y` (up) and `posZ` place it in meters, its scale sizes a box, and its components say what it is: `block`, `spawn`, `enemy`, `key`, `door`, `goal` or `lamp`. Objects sit at the top of their layer, not inside one another, and only the spawn is rotated, by `rotY`. The `connections` at the end wire the key's `collected` event to the door's `unlock` handler.
+- `scenes/keep.scene.yaml` — the level, a scene file the scene editor opens (`go run github.com/nsgo-dev/nsgo-game/cmd/game editor .`). Each object's `x`, `y` (up) and `posZ` place it in meters, its scale sizes a box, and its components say what it is: `block`, `spawn`, `enemy`, `key`, `door`, `goal` or `lamp`. Objects sit at the top of their layer, not inside one another, and only the spawn is rotated, by `rotY`. The `connections` at the end wire the key's `collected` event to the door's `unlock` handler.
 - `data/actors.yaml` — the hero's and the enemies' tuning (health, speed, jump, reach, damage, swing speed, knockback and colors), the rig of boxes both share, and the animation clips in degrees and seconds. `actors.go` defines and checks its format.
 - `level.go` — the level's component types and how a scene becomes boxes, spawns and lamps.
 - `game.go` — the simulation: the physics world, hero and enemy rules, the key, the door and winning and losing. It knows nothing of devices or the GPU.
@@ -62,16 +62,16 @@ Attach from VS Code with the `Attach to game` configuration in `.vscode/launch.j
 - Tune the fight in `data/actors.yaml`: slower enemy swings (`attackSpeed`), more health or a longer `reach` change the difficulty without touching code.
 - Add an animation by adding a clip to `data/actors.yaml` and a state to `newAnimator` in `rig.go`.
 - Add a component type in `levelComponents` (`level.go`), such as a moving platform, and read it in `buildLevel`.
-- Replace the boxes with glTF models: install the `cc0-adventurers` library pack (`go run github.com/nsgo-dev/game/cmd/game library install cc0-adventurers`) for two CC0 rigged characters (`knight.gltf`, `mage.gltf`) sharing twelve clips (`Attack`, `AttackHeavy`, `Block`, `Death`, `Defeat`, `Dodge`, `Hit`, `Idle`, `Jump`, `Run`, `Victory`, `Walk`) and an `adventurer.animgraph.yaml` locomotion graph; verify with `game check` and `game credits`, add `packs` to the `//go:embed` directive in `project.go`, load with `gltf.LoadFS` and `anim3d.LoadGraph`, and draw skinned meshes with `render3d.UploadMesh` in `renderer.draw`.
+- Replace the boxes with glTF models: install the `cc0-adventurers` library pack (`go run github.com/nsgo-dev/nsgo-game/cmd/game library install cc0-adventurers`) for two CC0 rigged characters (`knight.gltf`, `mage.gltf`) sharing twelve clips (`Attack`, `AttackHeavy`, `Block`, `Death`, `Defeat`, `Dodge`, `Hit`, `Idle`, `Jump`, `Run`, `Victory`, `Walk`) and an `adventurer.animgraph.yaml` locomotion graph; verify with `game check` and `game credits`, add `packs` to the `//go:embed` directive in `project.go`, load with `gltf.LoadFS` and `anim3d.LoadGraph`, and draw skinned meshes with `render3d.UploadMesh` in `renderer.draw`.
 
 After editing `game.yaml`, write the name and id it shares with `nsgo.yaml` and check the project:
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game project sync
-go run github.com/nsgo-dev/game/cmd/game project check
+go run github.com/nsgo-dev/nsgo-game/cmd/game project sync
+go run github.com/nsgo-dev/nsgo-game/cmd/game project check
 ```
 
-After moving or adding files, `go run github.com/nsgo-dev/game/cmd/game index` keeps `game.index.yaml`, the project's index of stable file IDs, up to date.
+After moving or adding files, `go run github.com/nsgo-dev/nsgo-game/cmd/game index` keeps `game.index.yaml`, the project's index of stable file IDs, up to date.
 
 ## Git setup
 

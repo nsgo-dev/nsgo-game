@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
 // MorphTarget holds per-vertex displacement deltas for a single morph target.
 // Positions and Normals are optional: each is either empty or holds one delta
-// per base vertex. A [github.com/nsgo-dev/game/pkg/gltf.MorphTarget]
+// per base vertex. A [github.com/nsgo-dev/nsgo-game/pkg/gltf.MorphTarget]
 // maps directly to these fields.
 type MorphTarget struct {
 	Positions []math3d.Vec3

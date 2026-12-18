@@ -7,7 +7,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/nsgo-dev/game/pkg/pixelfx"
+	"github.com/nsgo-dev/nsgo-game/pkg/pixelfx"
 )
 
 // NecroSkulls orbits spectral skulls around a cold green flame on a tilted path, passing behind and before it, eyes lit, trailing curls of ghost smoke. It is registered as "shadow/necro-skulls".

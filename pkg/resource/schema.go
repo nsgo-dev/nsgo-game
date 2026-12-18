@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/jsonschema"
-	"github.com/nsgo-dev/game/pkg/jsonschema/schemadocs"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema"
+	"github.com/nsgo-dev/nsgo-game/pkg/jsonschema/schemadocs"
 )
 
 // SchemaURL is where the JSON Schema of version 1 resource files is published. Encode names it in a yaml-language-server comment on a file's first line, so editors and AI tools validate and complete resource files as they are written.

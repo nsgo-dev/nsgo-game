@@ -10,13 +10,13 @@ order: 169
 The level is the scene file `scenes/level1.scene.yaml`, the main scene `game.yaml` autoloads, so a project made from the template opens in the [editor](editor.md) on it with its tiles paintable and its objects selectable, and the game plays what the scene holds.
 
 ```sh
-go run github.com/nsgo-dev/game/cmd/game@latest new -template platformer2d mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -template platformer2d mygame
 cd mygame
 go tool nsgo dev
 go tool game playtest
 ```
 
-`nsgo init -template github.com/nsgo-dev/game/template/platformer2d` writes the same project, as [Templates](templates.md) describes.
+`nsgo init -template github.com/nsgo-dev/nsgo-game/template/platformer2d` writes the same project, as [Templates](templates.md) describes.
 
 ## What it shows
 

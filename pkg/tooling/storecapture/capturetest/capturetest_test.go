@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/game/pkg/gametest"
-	"github.com/nsgo-dev/game/pkg/replay"
-	"github.com/nsgo-dev/game/pkg/tooling/storecapture"
-	"github.com/nsgo-dev/game/pkg/tooling/storecapture/capturetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
+	"github.com/nsgo-dev/nsgo-game/pkg/replay"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/storecapture"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/storecapture/capturetest"
 	"github.com/nsgo-dev/nsgo/core"
 )
 

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/nsgo-dev/game/pkg/save"
-	"github.com/nsgo-dev/game/pkg/save/savetest"
+	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savetest"
 )
 
 type wallet struct {

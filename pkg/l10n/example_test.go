@@ -3,7 +3,7 @@ package l10n_test
 import (
 	"fmt"
 
-	"github.com/nsgo-dev/game/pkg/l10n"
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
 
 // A Catalog looks up a message for a locale, falling back along the locale's parents to the fallback locale, and fills in named parameters.

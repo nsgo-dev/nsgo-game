@@ -2,7 +2,7 @@
 
 package gamedebug
 
-import "github.com/nsgo-dev/game/pkg/sprite"
+import "github.com/nsgo-dev/nsgo-game/pkg/sprite"
 
 var _ sprite.MemoryReporter = (*MemoryTracker)(nil)
 

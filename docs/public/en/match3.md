@@ -8,7 +8,7 @@ order: 90
 `pkg/match3` implements deterministic match-3 puzzle boards backed by a `random.Stream`, with versioned YAML levels, shape detection (`line3`, `line4`, `line5`, `L`, and `T`), extensible special pieces and swap combinations, multi-hit blockers (`jelly`, `ice`, `chain`, and `crate`), gravity across holes and past blockers, step-by-step cascade resolutions, score-ranked hints, seeded reshuffles, saveable snapshots, and headless difficulty simulation and solving.
 
 ```go
-import "github.com/nsgo-dev/game/pkg/match3"
+import "github.com/nsgo-dev/nsgo-game/pkg/match3"
 ```
 
 > **Stability**: `pkg/match3` is experimental; see [API stability](stability.md).

@@ -3,7 +3,7 @@ package mempool_test
 import (
 	"testing"
 
-	"github.com/nsgo-dev/game/pkg/mempool"
+	"github.com/nsgo-dev/nsgo-game/pkg/mempool"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 

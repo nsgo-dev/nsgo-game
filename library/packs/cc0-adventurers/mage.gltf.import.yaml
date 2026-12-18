@@ -29,7 +29,7 @@ model:
     - from: Walk
       loop: true
 credit:
-  author: nsgo-dev/game contributors
+  author: nsgo-dev/nsgo-game contributors
   license: CC0-1.0
-  source: https://github.com/nsgo-dev/game/tree/main/library/packs/cc0-adventurers
-  notice: Original low-poly rigged character created for nsgo-dev/game; shares the 12-clip adventurer contract so KayKit Adventurers or other CC0 models can swap in under the same names.
+  source: https://github.com/nsgo-dev/nsgo-game/tree/main/library/packs/cc0-adventurers
+  notice: Original low-poly rigged character created for nsgo-dev/nsgo-game; shares the 12-clip adventurer contract so KayKit Adventurers or other CC0 models can swap in under the same names.

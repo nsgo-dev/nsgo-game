@@ -24,8 +24,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nsgo-dev/game/releases/latest"><img alt="Rilis" src="https://img.shields.io/github/v/release/nsgo-dev/game"></a>
-  <a href="https://pkg.go.dev/github.com/nsgo-dev/game"><img alt="Referensi Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/game.svg"></a>
+  <a href="https://github.com/nsgo-dev/nsgo-game/releases/latest"><img alt="Rilis" src="https://img.shields.io/github/v/release/nsgo-dev/nsgo-game"></a>
+  <a href="https://pkg.go.dev/github.com/nsgo-dev/nsgo-game"><img alt="Referensi Go" src="https://pkg.go.dev/badge/github.com/nsgo-dev/nsgo-game.svg"></a>
   <a href="../../LICENSE"><img alt="Lisensi" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
 </p>
 
@@ -33,7 +33,7 @@
   Engine game 2D/3D dan toolkit 3D real-time murni Go untuk <a href="https://nsgo.dev">NSGo</a> — satu basis kode untuk macOS, iOS, Windows, Linux, Android, dan Web.
 </p>
 
-**NSGo Game** (`github.com/nsgo-dev/game`) menggambar game di satu tampilan NSGo sambil menjaga HUD, menu, dan dialog tetap menjadi tampilan asli NSGo. Setiap paket diimpor secara independen melalui API publik NSGo tanpa kode C manual.
+**NSGo Game** (`github.com/nsgo-dev/nsgo-game`) menggambar game di satu tampilan NSGo sambil menjaga HUD, menu, dan dialog tetap menjadi tampilan asli NSGo. Setiap paket diimpor secara independen melalui API publik NSGo tanpa kode C manual.
 
 [Situs Web](https://nsgo.games) · [Dokumentasi](https://nsgo.games/docs/) · [Playground](https://nsgo.games/playground/) · [Etalase](https://nsgo.games/showcase/) · [Referensi API](https://nsgo.games/docs/api/) · [llms.txt](https://nsgo.games/llms.txt)
 
@@ -52,7 +52,7 @@ Memerlukan **Go 1.27.5+** dan **NSGo `v0.7.0+`** (build iOS memerlukan macOS dan
 
 ```sh
 # 1. Buat proyek baru (-template <name> untuk memilih dari 27 templat)
-go run github.com/nsgo-dev/game/cmd/game@latest new mygame
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new mygame
 
 # 2. Jalankan native dengan hot reload
 cd mygame
@@ -62,24 +62,24 @@ go tool nsgo dev
 go tool nsgo dev -target web
 ```
 
-Unduh **NSGo Game Editor** mandiri di [GitHub Releases](https://github.com/nsgo-dev/game/releases/latest), jalankan lewat Go, atau pasang skill agen:
+Unduh **NSGo Game Editor** mandiri di [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases/latest), jalankan lewat Go, atau pasang skill agen:
 
 ```sh
 # Pasang NSGo Game Editor mandiri (macOS / Linux)
-curl -fsSL https://github.com/nsgo-dev/game/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/nsgo-dev/nsgo-game/releases/latest/download/install.sh | sh
 
 # Atau jalankan editor langsung lewat Go
-go run github.com/nsgo-dev/game/cmd/game@latest editor
+go run github.com/nsgo-dev/nsgo-game/cmd/game@latest editor
 
 # Pasang Agent Skill
-bunx skills add nsgo-dev/game
+bunx skills add nsgo-dev/nsgo-game
 ```
 
 Ikuti [Getting Started](../../docs/public/en/getting-started.md) atau tutorial 9 bab [Star Catcher](../../docs/public/en/tutorial.md).
 
 ## Ringkasan paket
 
-Impor hanya yang dibutuhkan dari `github.com/nsgo-dev/game/pkg/<name>`. Lihat katalog di [nsgo.games/packages](https://nsgo.games/packages/) atau [API Stability](../../docs/public/en/stability.md).
+Impor hanya yang dibutuhkan dari `github.com/nsgo-dev/nsgo-game/pkg/<name>`. Lihat katalog di [nsgo.games/packages](https://nsgo.games/packages/) atau [API Stability](../../docs/public/en/stability.md).
 
 | Area | Paket utama |
 | --- | --- |
@@ -94,7 +94,7 @@ Impor hanya yang dibutuhkan dari `github.com/nsgo-dev/game/pkg/<name>`. Lihat ka
 
 ## Templat dan contoh
 
-Buat proyek awal dari 27 templat (platformer 2D, RPG, roguelike, tower defense, RTS, survivors, pertarungan rollback, co-op jaringan, aksi 3D, FPS, balapan, kartu, ritme, novel visual, dll.) dengan `go run github.com/nsgo-dev/game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
+Buat proyek awal dari 27 templat (platformer 2D, RPG, roguelike, tower defense, RTS, survivors, pertarungan rollback, co-op jaringan, aksi 3D, FPS, balapan, kartu, ritme, novel visual, dll.) dengan `go run github.com/nsgo-dev/nsgo-game/cmd/game@latest new -list` ([Templates](../../docs/public/en/templates.md)).
 
 Jalankan contoh dengan `go tool nsgo dev ./examples/<name>` atau coba di [Playground](https://nsgo.games/playground/):
 
@@ -136,7 +136,7 @@ go tool nsgo check
 go tool nsgo test ./...
 ```
 
-Laporkan bug, usulan, dan rencana di [GitHub Issues](https://github.com/nsgo-dev/game/issues), dan riwayat rilis di [GitHub Releases](https://github.com/nsgo-dev/game/releases).
+Laporkan bug, usulan, dan rencana di [GitHub Issues](https://github.com/nsgo-dev/nsgo-game/issues), dan riwayat rilis di [GitHub Releases](https://github.com/nsgo-dev/nsgo-game/releases).
 
 ## Lisensi
 
