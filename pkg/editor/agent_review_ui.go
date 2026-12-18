@@ -126,13 +126,13 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 							Size:    ui.SizeSmall,
 							Text:    ed.T("agent.revert"),
 							Label:   ed.T("agentReview.revertItem", l10n.Param("title", chg.Title)),
-							Color:   func() core.Color { return p.LineRaised },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 500,
 								Color:      p.TextPrimary,
 							},
 							Style: core.Style{
+								Background:   p.LineRaised,
 								Height:       core.Pt(28),
 								Padding:      core.Symmetric(0, 12),
 								CornerRadius: 6,
@@ -258,13 +258,13 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 										Size:    ui.SizeSmall,
 										Text:    ed.T("review.deleteThisFile"),
 										Label:   ed.T("review.deleteThisFile") + " " + del.Path,
-										Color:   func() core.Color { return p.Removed.Fill },
 										TextStyle: core.Style{
 											FontSize:   12,
 											FontWeight: 600,
 											Color:      p.TextPrimary,
 										},
 										Style: core.Style{
+											Background:   p.Removed.Fill,
 											Height:       core.Pt(30),
 											Padding:      core.Symmetric(0, 12),
 											CornerRadius: 8,
@@ -282,13 +282,13 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 										Size:    ui.SizeSmall,
 										Text:    ed.T("review.keepTheFile"),
 										Label:   ed.T("review.keepTheFile") + " " + del.Path,
-										Color:   func() core.Color { return p.LineRaised },
 										TextStyle: core.Style{
 											FontSize:   12,
 											FontWeight: 500,
 											Color:      p.TextPrimary,
 										},
 										Style: core.Style{
+											Background:   p.LineRaised,
 											Height:       core.Pt(30),
 											Padding:      core.Symmetric(0, 12),
 											CornerRadius: 8,
@@ -316,7 +316,6 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 									Size:      ui.SizeSmall,
 									Text:      ed.T("agentTurn.undo"),
 									Label:     ed.T("agentReview.undoConfirmDeletion"),
-									Color:     func() core.Color { return core.Transparent },
 									TextStyle: core.Style{FontSize: 12, FontWeight: 500, Color: p.Accent.Fg},
 									Style:     core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 6, FocusVisible: focusRing},
 									OnPress:   func() { ed.ResetProposedDeletion(delPath) },
@@ -338,7 +337,6 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 									Size:      ui.SizeSmall,
 									Text:      ed.T("agentTurn.undo"),
 									Label:     ed.T("agentReview.undoKeepFile"),
-									Color:     func() core.Color { return core.Transparent },
 									TextStyle: core.Style{FontSize: 12, FontWeight: 500, Color: p.Accent.Fg},
 									Style:     core.Style{Height: core.Pt(28), Padding: core.Symmetric(0, 8), CornerRadius: 6, FocusVisible: focusRing},
 									OnPress:   func() { ed.ResetProposedDeletion(delPath) },
@@ -464,13 +462,13 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 									Size:    ui.SizeSmall,
 									Text:    ed.T("review.revertAll"),
 									Label:   ed.T("review.revertAll"),
-									Color:   func() core.Color { return p.LineRaised },
 									TextStyle: core.Style{
 										FontSize:   12,
 										FontWeight: 500,
 										Color:      p.TextPrimary,
 									},
 									Style: core.Style{
+										Background:   p.LineRaised,
 										Height:       core.Pt(30),
 										Padding:      core.Symmetric(0, 12),
 										CornerRadius: 8,
@@ -486,13 +484,13 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 									Size:    ui.SizeSmall,
 									Text:    keepLabel,
 									Label:   keepLabel,
-									Color:   func() core.Color { return p.Accent.Fg },
 									TextStyle: core.Style{
 										FontSize:   12,
 										FontWeight: 600,
 										Color:      p.Accent.OnFill,
 									},
 									Style: core.Style{
+										Background:   p.Accent.Fg,
 										Height:       core.Pt(30),
 										Padding:      core.Symmetric(0, 12),
 										CornerRadius: 8,
@@ -509,7 +507,6 @@ func AgentReviewPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) 
 									Size:    ui.SizeSmall,
 									Text:    "×",
 									Label:   ed.T("agentReview.closePanel"),
-									Color:   func() core.Color { return core.Transparent },
 									TextStyle: core.Style{
 										FontSize:   14,
 										FontWeight: 600,

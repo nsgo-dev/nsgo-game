@@ -278,13 +278,13 @@ func referencesHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, refsRev *
 					Text:    ed.T("usages.cancel"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.Raised },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.Raised,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 14),
@@ -301,13 +301,13 @@ func referencesHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, refsRev *
 					Variant:  ui.ButtonGhost,
 					Size:     ui.SizeSmall,
 					Disabled: func() bool { return !valid },
-					Color:    func() core.Color { return applyBg },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 600,
 						Color:      applyFg,
 					},
 					Style: core.Style{
+						Background:   applyBg,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 14),
@@ -327,13 +327,13 @@ func referencesHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, refsRev *
 					Text:    ed.T("usages.undo"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.Raised },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.Raised,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 14),
@@ -349,13 +349,13 @@ func referencesHeaderView(cx *core.Scope, p theme.Palette, ed *Editor, refsRev *
 					Text:    backLabel,
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.TextPrimary },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 600,
 						Color:      p.OnTextPrimary,
 					},
 					Style: core.Style{
+						Background:   p.TextPrimary,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 14),
@@ -1103,7 +1103,7 @@ func referencesDoneProblemsCard(p theme.Palette, ed *Editor, problems []SafeRena
 					Text:    ed.T("usages.inspect"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.LineRaised },
+					Style:   core.Style{Background: p.LineRaised},
 					TextStyle: core.Style{
 						FontSize: 11,
 						Color:    p.TextSecondary,

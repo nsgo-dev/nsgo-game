@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# Puts the files nsgo build downloads by a pinned SHA-256 into nsgo's download cache, $DOWNLOADS, under the names nsgo looks for, so its pinned.fetch (cmd/nsgo/updates.go in NSGo) finds them and makes no request. A file already there with the right SHA-256, as restored from the Actions cache, is kept; a missing one is fetched with curl's retries, as nsgo itself makes one GET and fails the build on any answer but 200.
+# Puts the files nsgo build downloads by a pinned SHA-256 into nsgo's download cache, $DOWNLOADS, under the names nsgo looks for, so its pinned.fetch (cmd/nsgo/pinned.go in NSGo) finds them and makes no request. A file already there with the right SHA-256, as restored from the Actions cache, is kept; a missing one is fetched with curl's retries, as nsgo itself makes one GET and fails the build on any answer but 200.
 #
 # Environment: NSGO_VERSION, the NSGo version the build uses; DOWNLOADS, nsgo's download directory; FILES, the space-separated pins below to make ready ("appimage-runtime" is the one for the runner's architecture).
 set -euo pipefail
 
-# The pins of the NSGo version in go.mod: name nsgo caches the file as, URL and SHA-256, from cmd/nsgo/appimage.go (appImageRuntimes) and cmd/nsgo/updates.go (sparkleRelease, winSparkleRelease). Checked below against that version's source, so an NSGo update that moves a pin fails here and names the line to change instead of silently going back to nsgo's single request.
+# The pins of the NSGo version in go.mod: name nsgo caches the file as, URL and SHA-256, from cmd/nsgo/appimage.go (appImageRuntimes). Checked below against that version's source, so an NSGo update that moves a pin fails here and names the line to change instead of silently going back to nsgo's single request.
 pin() {
 	case "$1" in
 	appimage-runtime-x86_64) echo "appimage-runtime-20251108-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d" ;;
 	appimage-runtime-aarch64) echo "appimage-runtime-20251108-aarch64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444" ;;
-	sparkle) echo "Sparkle-2.10.1.tar.xz https://github.com/sparkle-project/Sparkle/releases/download/2.10.1/Sparkle-2.10.1.tar.xz 1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27" ;;
-	winsparkle) echo "WinSparkle-0.9.4.zip https://github.com/vslavik/winsparkle/releases/download/v0.9.4/WinSparkle-0.9.4.zip 6037df37fc263bd1650a1c4949681a9d40ffe991d01f35892a406cb5d103c976" ;;
 	*) return 1 ;;
 	esac
 }

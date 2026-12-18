@@ -343,8 +343,7 @@ func playModeBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 									}
 									return ed.T("playMarks.markWithKey", l10n.Param("key", key))
 								},
-								Color: func() core.Color { return pal.Raised },
-								Tint:  func() core.Color { return pal.TextSecondary },
+								Tint: func() core.Color { return pal.TextSecondary },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: 500,
@@ -371,7 +370,6 @@ func playModeBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 								Label:   ed.T("playMarks.askButtonLabel", l10n.Param("key", cx.KeyLabel("mod+l"))),
 								Size:    ui.SizeSmall,
 								Variant: ui.ButtonGhost,
-								Color:   func() core.Color { return pal.Raised },
 								Tint:    func() core.Color { return pal.Agent.Fg },
 								TextStyle: core.Style{
 									FontSize:   12,
@@ -398,7 +396,6 @@ func playModeBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 								Label:   ed.T("playMarks.stopLabel"),
 								Size:    ui.SizeSmall,
 								Variant: ui.ButtonGhost,
-								Color:   func() core.Color { return pal.TextPrimary },
 								Tint:    func() core.Color { return pal.OnTextPrimary },
 								TextStyle: core.Style{
 									FontSize:   12,
@@ -857,7 +854,6 @@ func playAskFrozenFrameDialog(cx *core.Scope, ed *Editor, rev *core.Signal[uint6
 								Text:    ed.T("playMarks.ask"),
 								Size:    ui.SizeSmall,
 								Variant: ui.ButtonGhost,
-								Color:   func() core.Color { return pal.Accent.Fg },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: core.FontWeightSemibold,
@@ -1203,7 +1199,6 @@ func playAgentPanelView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				Disabled: func() bool {
 					return unsentCount == 0
 				},
-				Color: func() core.Color { return pal.Raised },
 				TextStyle: core.Style{
 					FontSize: 12,
 					Color:    pal.TextSecondary,
@@ -1438,7 +1433,6 @@ func outputPanicCardView(cx *core.Scope, ed *Editor, p *PanicReport, runtimeExpa
 						Text:    ed.T("playMarks.panicAskFix"),
 						Size:    ui.SizeSmall,
 						Variant: ui.ButtonGhost,
-						Color:   func() core.Color { return pal.Accent.Fg },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: core.FontWeightSemibold,
@@ -1464,7 +1458,6 @@ func outputPanicCardView(cx *core.Scope, ed *Editor, p *PanicReport, runtimeExpa
 						Disabled: func() bool {
 							return !canReplay
 						},
-						Color: func() core.Color { return pal.Raised },
 						TextStyle: core.Style{
 							FontSize: 12,
 							Color:    pal.TextSecondary,

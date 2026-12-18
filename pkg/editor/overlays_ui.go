@@ -368,7 +368,7 @@ func viewportOverlaysBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 									return ed.ActivePlan() != nil && !ed.HistoryPreviewActive()
 								},
 								Then: func(cx *core.Scope) core.Node {
-									return ui.Button{
+									return filledButton(ui.Button{
 										TestID: "viewport-plan-ghosts-toggle",
 										TextFunc: func() string {
 											_ = rev.Get()
@@ -380,13 +380,6 @@ func viewportOverlaysBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 										},
 										Size:    ui.SizeSmall,
 										Variant: ui.ButtonGhost,
-										Color: func() core.Color {
-											_ = rev.Get()
-											if ed.PlanGhostsVisible() {
-												return p.Agent.Fill
-											}
-											return core.Transparent
-										},
 										TextStyle: core.Style{
 											FontSize:   12,
 											FontWeight: 500,
@@ -402,7 +395,13 @@ func viewportOverlaysBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 										OnPress: func() {
 											ed.TogglePlanGhosts()
 										},
-									}
+									}, func() core.Color {
+										_ = rev.Get()
+										if ed.PlanGhostsVisible() {
+											return p.Agent.Fill
+										}
+										return core.Transparent
+									})
 								},
 							},
 							barDivider(),
@@ -433,14 +432,7 @@ func viewportOverlaysBarView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64
 									Size:     ui.SizeSmall,
 									Variant:  ui.ButtonGhost,
 									IconSize: 14,
-									Color: func() core.Color {
-										_ = rev.Get()
-										if ed.OverlaysPopoverOpen() {
-											return p.LineRaised
-										}
-										return core.Transparent
-									},
-									Tint: func() core.Color { return p.TextPrimary },
+									Tint:     func() core.Color { return p.TextPrimary },
 									TextStyle: core.Style{
 										FontSize:   12,
 										FontWeight: 500,

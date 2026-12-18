@@ -84,5 +84,5 @@ git push origin vX.Y.Z
 1. 运行 `go run ./tools/changelog check` 与 `verify-release`，使用 `tools/changelog notes` 提取发布说明（控制在 GitHub 正文字数限制内），并附上与上一标签对比的 `apidiffcheck` 报告。
 2. 在 Linux、macOS、Windows 上运行完整的 `go tool nsgo test ./...` 矩阵，并对所有构建目标（含 iOS）运行 `go tool nsgo check`。
 3. 检查每个模板的 `go.mod.tmpl` 都固定为已发布的语义化版本（不含伪版本），且可通过 `proxy.golang.org` 与 `sum.golang.org` 解析。
-4. 构建、签名、公证（macOS）并扫描（`internal/pkgscan`）NSGo Game Editor 安装包与带签名的更新 appcast。
+4. 构建、签名、公证（macOS）并扫描（`internal/pkgscan`）NSGo Game Editor 安装包、带签名的更新清单（`nsgo-update.yaml`），以及基于 NSGo v0.6 构建的编辑器用来更新的旧版 appcast。
 5. 发布 GitHub Release，并在发布后针对公共 Go 模块代理对所有模板执行 `game new` 冒烟测试。

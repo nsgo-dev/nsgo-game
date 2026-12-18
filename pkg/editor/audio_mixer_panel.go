@@ -1459,13 +1459,13 @@ func audioMixerPanel(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.
 					}
 					return ed.T("audioMixer.audition")
 				},
-				Color: func() core.Color { return pal.Accent.Fg },
 				TextStyle: core.Style{
 					FontSize:   12,
 					FontWeight: 600,
 					Color:      pal.Accent.OnFill,
 				},
 				Style: core.Style{
+					Background:   pal.Accent.Fg,
 					Height:       core.Pt(28),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 12),
@@ -1714,19 +1714,13 @@ func mixerBusRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], pal theme
 			core.View{
 				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 				Children: []core.Node{
-					ui.Button{
+					filledButton(ui.Button{
 						TestID:  fmt.Sprintf("mixer-bus-%d-select", idx),
 						Text:    busName,
 						Label:   ed.T("audioMixer.selectBusLabel", l10n.Param("bus", busName)),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
 						Flex:    1,
-						Color: func() core.Color {
-							if selectedBus.Get() == busName {
-								return activeNav
-							}
-							return pal.Panel
-						},
 						TextStyle: core.Style{
 							FontSize:   12.5,
 							FontWeight: 600,
@@ -1742,7 +1736,12 @@ func mixerBusRow(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], pal theme
 						OnPress: func() {
 							ed.SelectAudioBus(busName)
 						},
-					},
+					}, func() core.Color {
+						if selectedBus.Get() == busName {
+							return activeNav
+						}
+						return pal.Panel
+					}),
 					core.Text{
 						ContentFunc: func() string {
 							_ = rev.Get()

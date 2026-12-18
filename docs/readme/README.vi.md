@@ -48,7 +48,7 @@
 
 ## Bắt đầu nhanh
 
-Yêu cầu **Go 1.27.5+** và **NSGo `v0.6.0+`** (build iOS yêu cầu macOS và Xcode).
+Yêu cầu **Go 1.27.5+** và **NSGo `v0.7.0+`** (build iOS yêu cầu macOS và Xcode).
 
 ```sh
 # 1. Tạo dự án mới (-template <name> chọn từ 27 mẫu)
@@ -123,7 +123,7 @@ Chạy ví dụ bằng `go tool nsgo dev ./examples/<name>` hoặc thử trên [
 
 | `game` | Go | NSGo | Nền tảng build |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS, iOS, Windows, Linux, Android, Web ([ma trận](../../docs/public/en/platforms.md)) |
+| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([ma trận](../../docs/public/en/platforms.md)) |
 
 Hệ máy console (Nintendo Switch, PlayStation, Xbox) nằm ngoài phạm vi do NDA và yêu cầu toolchain C. Xem [Platform Support](../../docs/public/en/platforms.md) và [Building & Shipping](../../docs/public/en/shipping.md).
 

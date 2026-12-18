@@ -15,10 +15,10 @@ require (
 	github.com/hschendel/stl v1.0.5
 	github.com/huin/goupnp v1.3.1
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/nsgo-dev/game/pkg/launcher/launcherassets v0.0.0-20261209232507-3ba4ed21c954
-	github.com/nsgo-dev/nsgo v0.6.0
-	github.com/nsgo-dev/nsgo-tsx v0.0.0-20261209112431-ae58df1c4950
+	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo-tsx v0.1.1-0.20261218050904-6898e313426d
 	github.com/pb33f/libopenapi v0.44.0
 	github.com/pb33f/libopenapi-validator v0.16.5
 	github.com/quic-go/quic-go v0.66.0
@@ -26,11 +26,11 @@ require (
 	github.com/udhos/gwob v1.1.0
 	github.com/xuri/excelize/v2 v2.11.1
 	go.yaml.in/yaml/v3 v3.0.6
-	golang.org/x/crypto v0.60.0
-	golang.org/x/image v0.48.0
-	golang.org/x/mod v0.43.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/image v0.49.0
+	golang.org/x/mod v0.44.0
 	golang.org/x/net v0.64.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 	modernc.org/sqlite v1.63.0
 )
 
@@ -79,8 +79,8 @@ require (
 	github.com/yuin/goldmark v1.8.7 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/term v0.48.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	modernc.org/libc v1.80.1 // indirect

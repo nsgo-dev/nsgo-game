@@ -1,11 +1,11 @@
 name: NSGo pinned downloads
-description: Restores the files nsgo build downloads by a pinned SHA-256 (the AppImage runtimes, Sparkle, WinSparkle) into nsgo's download cache, fetching any that are missing with retries, so a build never depends on one live request to GitHub's release storage.
+description: Restores the files nsgo build downloads by a pinned SHA-256 (the AppImage runtimes) into nsgo's download cache, fetching any that are missing with retries, so a build never depends on one live request to GitHub's release storage.
 
-# nsgo's pinned.fetch (cmd/nsgo/updates.go in NSGo) downloads each file with a single GET and fails the build on any answer but 200; a file already in <user cache>/nsgo/downloads with the pinned SHA-256 is used without a request. This action fills that directory before the build. Go must already be set up, as the action reads the pins from the NSGo module the build uses.
+# nsgo's pinned.fetch (cmd/nsgo/pinned.go in NSGo) downloads each file with a single GET and fails the build on any answer but 200; a file already in <user cache>/nsgo/downloads with the pinned SHA-256 is used without a request. This action fills that directory before the build. Go must already be set up, as the action reads the pins from the NSGo module the build uses.
 
 inputs:
   files:
-    description: Space-separated files to make ready, by the names prefetch.sh pins (appimage-runtime for the runner's architecture, appimage-runtime-x86_64, appimage-runtime-aarch64, sparkle, winsparkle).
+    description: Space-separated files to make ready, by the names prefetch.sh pins (appimage-runtime for the runner's architecture, appimage-runtime-x86_64, appimage-runtime-aarch64).
     required: true
   go-mod:
     description: The go.mod (or go.mod.tmpl) whose NSGo requirement the build uses; its version keys the cache and selects the source the pins are checked against.

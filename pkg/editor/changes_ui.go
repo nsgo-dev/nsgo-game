@@ -252,9 +252,9 @@ func changesHeaderView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uint64]
 							Label:   ed.T("changes.refreshLabel"),
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return p.Raised },
 							Tint:    func() core.Color { return p.TextMuted },
 							Style: core.Style{
+								Background:   p.Raised,
 								Height:       core.Pt(30),
 								CornerRadius: 8,
 								Padding:      core.Symmetric(0, 8),
@@ -274,14 +274,14 @@ func changesHeaderView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uint64]
 							Disabled: func() bool {
 								return ed.ChangesBusy()
 							},
-							Color: func() core.Color { return p.LineRaised },
-							Tint:  func() core.Color { return p.TextSecondary },
+							Tint: func() core.Color { return p.TextSecondary },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 500,
 								Color:      p.TextSecondary,
 							},
 							Style: core.Style{
+								Background:   p.LineRaised,
 								Height:       core.Pt(30),
 								CornerRadius: 8,
 								Padding:      core.Symmetric(0, 12),
@@ -296,7 +296,6 @@ func changesHeaderView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uint64]
 							Icon:    lucide.Play,
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return p.TextPrimary },
 							Tint:    func() core.Color { return p.OnTextPrimary },
 							TextStyle: core.Style{
 								FontSize:   12,
@@ -304,6 +303,7 @@ func changesHeaderView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uint64]
 								Color:      p.OnTextPrimary,
 							},
 							Style: core.Style{
+								Background:   p.TextPrimary,
 								Height:       core.Pt(30),
 								CornerRadius: 8,
 								Padding:      core.Symmetric(0, 14),
@@ -674,13 +674,13 @@ func changesCenterView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cha
 						Text:    label,
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return bg },
 						TextStyle: core.Style{
 							FontSize:   11.5,
 							FontWeight: 500,
 							Color:      fg,
 						},
 						Style: core.Style{
+							Background:   bg,
 							Height:       core.Pt(26),
 							CornerRadius: 6,
 							Padding:      core.Symmetric(0, 10),
@@ -780,13 +780,13 @@ func changesCenterView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cha
 					Text:    ed.T("changes.openInEditor"),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.LineRaised },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.LineRaised,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
 						Padding:      core.Symmetric(0, 12),
@@ -834,10 +834,10 @@ func changesCenterView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cha
 							Icon:      lucide.LockOpen,
 							Variant:   ui.ButtonGhost,
 							Size:      ui.SizeSmall,
-							Color:     func() core.Color { return p.LineRaised },
 							Tint:      func() core.Color { return p.TextSecondary },
 							TextStyle: core.Style{FontSize: 12, FontWeight: 500, Color: p.TextSecondary},
 							Style: core.Style{
+								Background:   p.LineRaised,
 								Height:       core.Pt(30),
 								CornerRadius: 8,
 								Padding:      core.Symmetric(0, 12),
@@ -854,10 +854,10 @@ func changesCenterView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cha
 						Icon:      lucide.Lock,
 						Variant:   ui.ButtonGhost,
 						Size:      ui.SizeSmall,
-						Color:     func() core.Color { return p.LineRaised },
 						Tint:      func() core.Color { return p.TextSecondary },
 						TextStyle: core.Style{FontSize: 12, FontWeight: 500, Color: p.TextSecondary},
 						Style: core.Style{
+							Background:   p.LineRaised,
 							Height:       core.Pt(30),
 							CornerRadius: 8,
 							Padding:      core.Symmetric(0, 12),
@@ -972,7 +972,6 @@ func changesCenterView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cha
 							Icon:    lucide.GitBranch,
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return p.Accent.Fill },
 							Tint:    func() core.Color { return p.TextPrimary },
 							TextStyle: core.Style{
 								FontSize:   11.5,
@@ -980,6 +979,7 @@ func changesCenterView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], cha
 								Color:      p.TextPrimary,
 							},
 							Style: core.Style{
+								Background:   p.Accent.Fill,
 								Height:       core.Pt(24),
 								CornerRadius: 6,
 								Padding:      core.Symmetric(0, 8),
@@ -1389,12 +1389,12 @@ func changesTextDiffView(cx *core.Scope, p theme.Palette, ed *Editor, sess *Chan
 				Disabled: func() bool {
 					return ed.ChangesBusy()
 				},
-				Color: func() core.Color { return p.Raised },
 				TextStyle: core.Style{
 					FontSize: 11.5,
 					Color:    p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   p.Raised,
 					Height:       core.Pt(24),
 					CornerRadius: 6,
 					Padding:      core.Symmetric(0, 10),
@@ -1638,9 +1638,9 @@ func changesAudioCompareView(p theme.Palette, ed *Editor, f *ChangedFile) core.N
 								Label:   playLabel,
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.TextPrimary },
 								Tint:    func() core.Color { return p.OnTextPrimary },
 								Style: core.Style{
+									Background:     p.TextPrimary,
 									Width:          core.Pt(32),
 									Height:         core.Pt(32),
 									CornerRadius:   8,
@@ -1978,19 +1978,13 @@ func changesCommitPaneView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uin
 			bodyChildren = append(bodyChildren, core.View{
 				Style: core.Style{Direction: core.Row, Gap: 8},
 				Children: []core.Node{
-					ui.Button{
+					filledButton(ui.Button{
 						TestID:  "changes-commit",
 						Text:    commitText,
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
 						Disabled: func() bool {
 							return !canCommitNow()
-						},
-						Color: func() core.Color {
-							if canCommitNow() {
-								return p.Accent.Fg
-							}
-							return p.Line
 						},
 						TextStyle: core.Style{
 							FontSize:   12,
@@ -2008,7 +2002,12 @@ func changesCommitPaneView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uin
 							_, err := ed.CommitSelectedChanges()
 							ed.report(err)
 						},
-					},
+					}, func() core.Color {
+						if canCommitNow() {
+							return p.Accent.Fg
+						}
+						return p.Line
+					}),
 					ui.Button{
 						TestID:  "changes-commit-push",
 						Text:    ed.T("changes.commitAndPush"),
@@ -2017,13 +2016,13 @@ func changesCommitPaneView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uin
 						Disabled: func() bool {
 							return !canCommitNow()
 						},
-						Color: func() core.Color { return p.LineRaised },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: 500,
 							Color:      p.TextSecondary,
 						},
 						Style: core.Style{
+							Background:   p.LineRaised,
 							Height:       core.Pt(32),
 							CornerRadius: 8,
 							Padding:      core.Symmetric(0, 12),
@@ -2049,14 +2048,14 @@ func changesCommitPaneView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uin
 					Disabled: func() bool {
 						return busy
 					},
-					Color: func() core.Color { return p.Raised },
-					Tint:  func() core.Color { return p.Accent.Fg },
+					Tint: func() core.Color { return p.Accent.Fg },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextPrimary,
 					},
 					Style: core.Style{
+						Background:   p.Raised,
 						AlignSelf:    core.AlignStart,
 						Height:       core.Pt(30),
 						CornerRadius: 8,
@@ -2132,14 +2131,14 @@ func changesCommitPaneView(cx *core.Scope, ed *Editor, changesRev *core.Memo[uin
 					Disabled: func() bool {
 						return busy
 					},
-					Color: func() core.Color { return p.Accent.Fg },
-					Tint:  func() core.Color { return p.Accent.OnFill },
+					Tint: func() core.Color { return p.Accent.OnFill },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 600,
 						Color:      p.Accent.OnFill,
 					},
 					Style: core.Style{
+						Background:   p.Accent.Fg,
 						AlignSelf:    core.AlignStart,
 						Height:       core.Pt(30),
 						CornerRadius: 8,

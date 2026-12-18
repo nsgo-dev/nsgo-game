@@ -9,7 +9,7 @@ No released NSGo Game Editor offered an update. `cmd/editor/nsgo.yaml` sets `bui
 ## Decision
 
 - The `meta` job of `release.yml` derives the build number from the release version and passes it to `go tool nsgo build -build-number`: `X.Y.Z` is `X*1000000 + Y*10000 + Z*100 + 99`, and a prerelease `X.Y.Z-<name>.N`, with `N` from 1 to 98, ends in `N` instead of 99, so a release candidate sorts below its release and above the release before it (0.3.0 is 30099, 0.3.1-rc.1 is 30101, 0.3.1 is 30199). A version outside that shape, a minor or patch number over 99, or a prerelease number outside 1–98 fails the job before anything builds. `nsgo.yaml` keeps `build_number: 1` for local builds.
-- The editor registers `CmdCheckForUpdates` (`help.checkForUpdates`), listed last in the Help menu and in the Command Palette, which calls `updater.Check` on the editor's scope. NSGo shows the answer: Sparkle's and WinSparkle's windows, an alert that installs the signed package on Linux, or the reason a development copy does not update.
+- The editor registers `CmdCheckForUpdates` (`help.checkForUpdates`), listed last in the Help menu and in the Command Palette, which calls `updater.Check` on the editor's scope. NSGo shows the answer: an alert of its own that installs the signed package on macOS, Windows and Linux, or the reason a development copy does not update.
 
 Every number is above 1, so installed copies of 0.1.0 to 0.3.0, whose build is 1 and which already read the latest release's appcast (`SUFeedURL` is `https://github.com/nsgo-dev/game/releases/latest/download/appcast-<target>.xml`), update to the first release built this way without reinstalling.
 

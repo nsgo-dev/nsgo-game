@@ -359,9 +359,9 @@ func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 									}
 									return ed.T("settings.models.apiKeySet")
 								},
-								Color:     func() core.Color { return p.Raised },
 								TextStyle: core.Style{FontSize: 12, FontWeight: 600, Color: p.TextSecondary},
 								Style: core.Style{
+									Background:   p.Raised,
 									Height:       core.Pt(28),
 									CornerRadius: 8,
 									BorderWidth:  1,
@@ -410,7 +410,6 @@ func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 		Flex:    1,
 		Text:    ed.T("settings.connectAnother"),
 		Label:   ed.T("settings.connectAnother"),
-		Color:   func() core.Color { return p.Bg },
 		TextStyle: core.Style{
 			FontSize:   12.5,
 			FontWeight: 500,
@@ -418,6 +417,7 @@ func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 			TextAlign:  core.TextAlignLeft,
 		},
 		Style: core.Style{
+			Background:   p.Bg,
 			FlexGrow:     1,
 			FlexBasis:    core.Pt(0),
 			MinHeight:    core.Pt(82),
@@ -863,13 +863,13 @@ func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 										Size:    ui.SizeSmall,
 										Text:    modelID,
 										Label:   modelID,
-										Color:   func() core.Color { return p.Raised },
 										TextStyle: core.Style{
 											FontSize:   11.5,
 											FontFamily: core.FontMonospace,
 											Color:      p.TextSecondary,
 										},
 										Style: core.Style{
+											Background:   p.Raised,
 											Height:       core.Pt(24),
 											CornerRadius: 6,
 											BorderWidth:  1,
@@ -1459,7 +1459,6 @@ func settingsToolsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 						Size:    ui.SizeSmall,
 						Text:    ed.T("settings.tools.addButton"),
 						Label:   ed.T("settings.tools.addButton"),
-						Color:   func() core.Color { return p.Bg },
 						TextStyle: core.Style{
 							FontSize:   12.5,
 							FontWeight: 500,
@@ -1467,6 +1466,7 @@ func settingsToolsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64],
 							TextAlign:  core.TextAlignLeft,
 						},
 						Style: core.Style{
+							Background:   p.Bg,
 							Width:        core.Pct(100),
 							Height:       core.Pt(38),
 							CornerRadius: 10,

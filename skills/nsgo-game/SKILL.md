@@ -41,7 +41,7 @@ Follow these defaults before writing game code (see [references/architecture-and
 
 ## Quick-start workflow
 
-1. **Scaffold a project:** Create a project from outside a module with `go run github.com/nsgo-dev/game/cmd/game@latest new my-game` (nothing to install; templates require NSGo v0.6.0). Inside the created module, `go.mod` declares `tool github.com/nsgo-dev/game/cmd/game` and `tool github.com/nsgo-dev/nsgo/cmd/nsgo`, so run the pinned CLI with `go tool game <command>` and NSGo with `go tool nsgo <command>`:
+1. **Scaffold a project:** Create a project from outside a module with `go run github.com/nsgo-dev/game/cmd/game@latest new my-game` (nothing to install; templates require NSGo v0.7.0). Inside the created module, `go.mod` declares `tool github.com/nsgo-dev/game/cmd/game` and `tool github.com/nsgo-dev/nsgo/cmd/nsgo`, so run the pinned CLI with `go tool game <command>` and NSGo with `go tool nsgo <command>`:
 
    ```sh
    go run github.com/nsgo-dev/game/cmd/game@latest new my-game

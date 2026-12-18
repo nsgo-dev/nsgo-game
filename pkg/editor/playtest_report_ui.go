@@ -114,13 +114,13 @@ func playtestEmptyStateView(ed *Editor, p theme.Palette) core.Node {
 				Text:    ed.T("playtestReport.backToSceneEditor"),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.Raised },
 				TextStyle: core.Style{
 					FontSize:   12.5,
 					FontWeight: 500,
 					Color:      p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   p.Raised,
 					Height:       core.Pt(32),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 14),
@@ -176,9 +176,9 @@ func playtestHeaderView(ed *Editor, sess *PlaytestReportSession, entry *Playtest
 				Label:   ed.T("playtestReport.backToSceneEditor"),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.Raised },
 				Tint:    func() core.Color { return p.TextMuted },
 				Style: core.Style{
+					Background:   p.Raised,
 					Width:        core.Pt(30),
 					Height:       core.Pt(30),
 					CornerRadius: 8,
@@ -215,13 +215,13 @@ func playtestHeaderView(ed *Editor, sess *PlaytestReportSession, entry *Playtest
 				Variant:  ui.ButtonGhost,
 				Size:     ui.SizeSmall,
 				Disabled: func() bool { return !hasRecording },
-				Color:    func() core.Color { return p.Raised },
 				TextStyle: core.Style{
 					FontSize:   12.5,
 					FontWeight: 500,
 					Color:      p.TextSecondary,
 				},
 				Style: core.Style{
+					Background:   p.Raised,
 					Height:       core.Pt(32),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 12),
@@ -238,13 +238,13 @@ func playtestHeaderView(ed *Editor, sess *PlaytestReportSession, entry *Playtest
 				Text:    ed.T("playtestReport.askAgentToTune"),
 				Variant: ui.ButtonGhost,
 				Size:    ui.SizeSmall,
-				Color:   func() core.Color { return p.Accent.Fg },
 				TextStyle: core.Style{
 					FontSize:   12.5,
 					FontWeight: 600,
 					Color:      p.Accent.OnFill,
 				},
 				Style: core.Style{
+					Background:   p.Accent.Fg,
 					Height:       core.Pt(32),
 					CornerRadius: 8,
 					Padding:      core.Symmetric(0, 16),
@@ -288,13 +288,13 @@ func playtestBotProfileView(ed *Editor, sess *PlaytestReportSession, entry *Play
 			Label:   ed.T("playtestReport.botProfileItemLabel", l10n.Param("profile", label)),
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return bg },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: 500,
 				Color:      fg,
 			},
 			Style: core.Style{
+				Background:   bg,
 				Height:       core.Pt(28),
 				CornerRadius: 6,
 				Padding:      core.Symmetric(0, 12),
@@ -360,13 +360,13 @@ func playtestBotProfileView(ed *Editor, sess *PlaytestReportSession, entry *Play
 		Label:   ed.T("playtestReport.openFileLabel", l10n.Param("file", configFile)),
 		Variant: ui.ButtonGhost,
 		Size:    ui.SizeSmall,
-		Color:   func() core.Color { return p.Raised },
 		TextStyle: core.Style{
 			FontSize:   12,
 			FontWeight: 500,
 			Color:      p.Accent.Fg,
 		},
 		Style: core.Style{
+			Background:   p.Raised,
 			Height:       core.Pt(28),
 			CornerRadius: 6,
 			Padding:      core.Symmetric(0, 10),
@@ -441,13 +441,13 @@ func playtestBotProfileView(ed *Editor, sess *PlaytestReportSession, entry *Play
 					Label:   ed.T("playtestReport.reviewProposedMetricLabel", l10n.Param("metric", prop.MetricName)),
 					Variant: ui.ButtonGhost,
 					Size:    ui.SizeSmall,
-					Color:   func() core.Color { return p.Raised },
 					TextStyle: core.Style{
 						FontSize:   11.5,
 						FontWeight: 500,
 						Color:      p.TextSecondary,
 					},
 					Style: core.Style{
+						Background:   p.Raised,
 						Height:       core.Pt(22),
 						MinWidth:     core.Pt(28),
 						CornerRadius: 6,
@@ -575,13 +575,13 @@ func playtestDrawersView(ed *Editor, sess *PlaytestReportSession, p theme.Palett
 								Text:    ed.T("playtestReport.dismiss"),
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.LineRaised },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: 500,
 									Color:      p.TextSecondary,
 								},
 								Style: core.Style{
+									Background:   p.LineRaised,
 									Height:       core.Pt(28),
 									CornerRadius: 6,
 									Padding:      core.Symmetric(0, 10),
@@ -596,13 +596,13 @@ func playtestDrawersView(ed *Editor, sess *PlaytestReportSession, p theme.Palett
 								Text:    ed.T("playtestReport.applyToFile", l10n.Param("file", prop.File)),
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.Accent.Fg },
 								TextStyle: core.Style{
 									FontSize:   12,
 									FontWeight: 600,
 									Color:      p.Accent.OnFill,
 								},
 								Style: core.Style{
+									Background:   p.Accent.Fg,
 									Height:       core.Pt(28),
 									CornerRadius: 6,
 									Padding:      core.Symmetric(0, 12),
@@ -618,9 +618,9 @@ func playtestDrawersView(ed *Editor, sess *PlaytestReportSession, p theme.Palett
 								Label:   ed.T("playtestReport.closeReview"),
 								Variant: ui.ButtonGhost,
 								Size:    ui.SizeSmall,
-								Color:   func() core.Color { return p.Panel },
 								Tint:    func() core.Color { return p.TextMuted },
 								Style: core.Style{
+									Background:   p.Panel,
 									Width:        core.Pt(28),
 									Height:       core.Pt(28),
 									CornerRadius: 6,
@@ -697,13 +697,13 @@ func playtestDrawersView(ed *Editor, sess *PlaytestReportSession, p theme.Palett
 							Text:    ed.T("playtestReport.close"),
 							Variant: ui.ButtonGhost,
 							Size:    ui.SizeSmall,
-							Color:   func() core.Color { return p.LineRaised },
 							TextStyle: core.Style{
 								FontSize:   12,
 								FontWeight: 500,
 								Color:      p.TextSecondary,
 							},
 							Style: core.Style{
+								Background:   p.LineRaised,
 								Height:       core.Pt(28),
 								CornerRadius: 6,
 								Padding:      core.Symmetric(0, 10),

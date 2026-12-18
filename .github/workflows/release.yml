@@ -3,7 +3,7 @@ name: Release
 # Runs the full test and cross-target check suite on release tags, builds signed desktop
 # installers for NSGo Game Editor (macOS signed & notarized with the org's Developer ID,
 # Linux .deb / .pkg.tar.gz / .AppImage + install scripts, Windows -setup.exe installers,
-# plus signed update appcasts via NSGO_UPDATES_KEY), NSGo Launcher (macOS signed &
+# plus the update manifest and legacy appcasts signed with NSGO_UPDATES_KEY), NSGo Launcher (macOS signed &
 # notarized, Linux .deb / .pkg.tar.gz / .AppImage + install-launcher scripts, Windows
 # -setup.exe installers), and playable Cave Run sample builds (web .zip, signed Android
 # .apk, Windows, Linux, signed & notarized macOS, and CREDITS.md), then publishes them on
@@ -108,7 +108,7 @@ jobs:
               has_launcher="true"
             fi
           fi
-          # The editor's updater compares the appcast's sparkle:version, the build number, with the running copy's CFBundleVersion, so every release needs a larger one than the last; nsgo.yaml's build_number is fixed, so derive it from the version: X.Y.Z is X*1000000+Y*10000+Z*100+99, and a prerelease X.Y.Z-<name>.N (N 1-98) is X*1000000+Y*10000+Z*100+N, below its release.
+          # The editor's updater compares the release's build number (the update manifest's build, the legacy appcast's sparkle:version) with the running copy's, so every release needs a larger one than the last; nsgo.yaml's build_number is fixed, so derive it from the version: X.Y.Z is X*1000000+Y*10000+Z*100+99, and a prerelease X.Y.Z-<name>.N (N 1-98) is X*1000000+Y*10000+Z*100+N, below its release.
           if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z-]+\.([0-9]+))?$ ]]; then
             echo "::error::Version '$version' is not X.Y.Z or X.Y.Z-<name>.N, so no build number can be derived from it."
             exit 1
@@ -445,7 +445,7 @@ jobs:
             os: macos-15
             targets: macos_arm64,macos_x64
             installers: ".dmg"
-            downloads: sparkle
+            downloads: ""
           - name: Linux
             os: ubuntu-24.04
             targets: linux_x64,linux_arm64
@@ -456,7 +456,7 @@ jobs:
             os: ubuntu-24.04
             targets: windows_x64,windows_arm64
             installers: "-setup.exe"
-            downloads: winsparkle
+            downloads: ""
     env:
       MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
     steps:
@@ -485,8 +485,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      # The updaters and AppImage runtimes nsgo build bundles, fetched with retries and cached rather than by nsgo's single request.
+      # The AppImage runtimes nsgo build bundles, fetched with retries and cached rather than by nsgo's single request.
       - name: Make NSGo's pinned downloads ready
+        if: matrix.downloads != ''
         uses: ./.github/actions/nsgo-downloads
         with:
           files: ${{ matrix.downloads }}
@@ -621,6 +622,7 @@ jobs:
           SCRIPTS: ${{ matrix.scripts && 'true' || '' }}
           REQUIRE_APPCAST: ${{ needs.meta.outputs.mode != 'check' }}
           HAS_LAUNCHER: ${{ needs.meta.outputs.has_launcher }}
+          PART: ${{ matrix.name }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/packages/releases"
@@ -640,6 +642,10 @@ jobs:
               exit 1
             fi
           done
+          if [ "$REQUIRE_APPCAST" = "true" ] && [ ! -f nsgo-update.yaml ]; then
+            echo "::error::nsgo build made no nsgo-update.yaml"
+            exit 1
+          fi
           if [ -n "$SCRIPTS" ] && { [ ! -f install.sh ] || [ ! -f install.ps1 ]; }; then
             echo "::error::nsgo build made no install.sh or install.ps1"
             exit 1
@@ -650,6 +656,12 @@ jobs:
             [ -f "$file" ] || continue
             case "$file" in
               install.sh | install.ps1) [ -n "$SCRIPTS" ] || continue ;;
+              # Each runner's manifest lists only its own targets; the release job merges them into one nsgo-update.yaml and writes its checksum.
+              nsgo-update.yaml)
+                cp -- "$file" "$out/nsgo-update.${PART}.yaml"
+                continue
+                ;;
+              nsgo-update.yaml.sha256) continue ;;
             esac
             cp -- "$file" "$out/"
           done
@@ -1065,6 +1077,10 @@ jobs:
               [ -f "$file" ] || continue
               base=$(basename "$file")
               if [ -e "$assets/$base" ]; then
+                # Every editor runner writes the same long release notes beside its update manifest.
+                case "$base" in
+                  nsgo-update-notes-*) cmp -s -- "$file" "$assets/$base" && continue ;;
+                esac
                 echo "::error::Duplicate release asset name: $base"
                 exit 1
               fi
@@ -1118,6 +1134,22 @@ jobs:
             fi
           done
           ls -lh "$assets"
+      # The macOS, Linux and Windows editor runners each wrote a signed nsgo-update.yaml of their own targets; the editor reads one manifest of every target at releases/latest/download/nsgo-update.yaml.
+      - name: Merge the editor's update manifests
+        env:
+          NSGO_UPDATES_KEY: ${{ secrets.NSGO_UPDATES_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/assets"
+          shopt -s nullglob
+          parts=(nsgo-update.*.yaml)
+          if [ "${#parts[@]}" -ne 3 ]; then
+            echo "::error::Expected the macOS, Linux and Windows editor update manifests, found ${#parts[@]}: ${parts[*]}"
+            exit 1
+          fi
+          go tool nsgo sign updates -o nsgo-update.yaml "${parts[@]}"
+          rm -- "${parts[@]}"
+          sha256sum nsgo-update.yaml > nsgo-update.yaml.sha256
       # The second, publishing-side scan: the packages are unpacked again here, after the checksums are verified and before anything is uploaded, so an artifact that changed between the two runners still cannot publish.
       - name: Scan the packages for private data
         run: go run ./internal/pkgscan "$RUNNER_TEMP"/assets/*

@@ -908,13 +908,13 @@ func AgentStatusChipView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) c
 						Label:   ed.T("agentUI.openUsageSettings"),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return p.Panel },
 						TextStyle: core.Style{
 							FontSize:   11.5,
 							FontWeight: 500,
 							Color:      p.Accent.Fg,
 						},
 						Style: core.Style{
+							Background:   p.Panel,
 							Height:       core.Pt(24),
 							Padding:      core.Symmetric(0, 8),
 							CornerRadius: 6,
@@ -2146,13 +2146,13 @@ func agentModelErrorCard(ed *Editor, turnIdx int, turnID string, me *AgentModelE
 			Label:   ed.T("agentUI.retryNow"),
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return p.Raised },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: 500,
 				Color:      p.TextSecondary,
 			},
 			Style: core.Style{
+				Background:   p.Raised,
 				Height:       core.Pt(30),
 				Padding:      core.Symmetric(0, 12),
 				CornerRadius: 8,
@@ -2173,13 +2173,13 @@ func agentModelErrorCard(ed *Editor, turnIdx int, turnID string, me *AgentModelE
 			Label:   switchLabel,
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return p.Removed.Fill },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: 500,
 				Color:      p.TextMuted,
 			},
 			Style: core.Style{
+				Background:   p.Removed.Fill,
 				Height:       core.Pt(30),
 				Padding:      core.Symmetric(0, 12),
 				CornerRadius: 8,
@@ -2371,8 +2371,8 @@ func agentQueuedRequestsView(ed *Editor, queued []AgentQueuedRequest, limitReach
 			Label:   ed.T("agentUI.removeFromQueue", l10n.Param("prompt", fmt.Sprintf("%q", item.Prompt))),
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return p.Raised },
 			Style: core.Style{
+				Background:   p.Raised,
 				Width:        core.Pt(28),
 				Height:       core.Pt(28),
 				CornerRadius: 6,

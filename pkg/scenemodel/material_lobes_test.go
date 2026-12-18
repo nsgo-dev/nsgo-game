@@ -169,6 +169,25 @@ func pixelsDiffering(a, b *image.RGBA, tol int) int {
 	return n
 }
 
+// lobeSphereCurvature is how far the unit normal of buildLobeSphere's sphere, of radius 0.5, turns per scene unit: the curvature the feature shader takes from screen-space derivatives on every device that has them, the software one included.
+const lobeSphereCurvature = 2
+
+// curvedSubsurface moves want, a CPU reference that wraps a solid subsurface by the fixed width render3d.ShadePoint and ShadeClusteredPoint use where the curvature is unknown, to the wrap at curvature. shade is the reference under the one light whose n·l is ndotl, without ambient light; the subsurface term is the part of it the subsurface tint adds, linear in the wrap's term, so it is rescaled from the fixed wrap's term to the curved one's.
+func curvedSubsurface(want math3d.Vec3, mat render3d.PBRMaterial, ndotl, curvature float32, shade func(render3d.PBRMaterial) math3d.Vec3) math3d.Vec3 {
+	if mat.Subsurface.Amount <= 0 || mat.Subsurface.Radius <= 0 {
+		return want
+	}
+	term := func(wrap float32) float32 { return max(ndotl+wrap, 0) / ((1 + wrap) * (1 + wrap)) }
+	fixed := term(render3d.SubsurfaceWrap(mat.Subsurface.Radius, -1))
+	if fixed <= 0 {
+		return want
+	}
+	untinted := mat
+	untinted.Subsurface.Color = [3]float32{}
+	ss := shade(mat).Sub(shade(untinted))
+	return want.Add(ss.Scale(term(render3d.SubsurfaceWrap(mat.Subsurface.Radius, curvature))/fixed - 1))
+}
+
 // checkLobeGolden renders the lobe material and the same material without it on the GPU view (full and NoGPUCompute) and the software renderer, checks the lobe changes the picture visibly on each, matches the CPU reference at the given surface normals, and compares the GPU view's image with the golden.
 func checkLobeGolden(t *testing.T, golden, plainMat, lobeMat string, rig render3d.LightRig, normals []math3d.Vec3) {
 	t.Helper()
@@ -203,7 +222,14 @@ func checkLobeGolden(t *testing.T, golden, plainMat, lobeMat string, rig render3
 			for _, n := range normals {
 				p := n.Scale(0.5)
 				px, py := projectToPixel(cam, p, w, h)
-				want := render3d.ShadePoint(p, n, cam.Pos.Sub(p).Norm(), cpuMat, rig)
+				v := cam.Pos.Sub(p).Norm()
+				want := render3d.ShadePoint(p, n, v, cpuMat, rig)
+				if len(rig.Directional) == 1 {
+					direct := render3d.LightRig{Directional: rig.Directional}
+					want = curvedSubsurface(want, cpuMat, -n.Dot(rig.Directional[0].Direction), lobeSphereCurvature, func(m render3d.PBRMaterial) math3d.Vec3 {
+						return render3d.ShadePoint(p, n, v, m, direct)
+					})
+				}
 				checkChannelClose(t, fmt.Sprintf("normal %.2f", n), img.RGBAAt(px, py), want, 6)
 			}
 			assertReference(t, gametest.GoldenPath("", golden), img)
@@ -352,7 +378,12 @@ environment:
 					img := renderFeatureApp(t, built, cam, nil, w, h, prof.opts...)
 					for _, n := range normals {
 						p := n.Scale(0.5)
-						want := render3d.ShadeClusteredPoint(p, n, cam.Pos.Sub(p).Norm(), cpuMat, rig, local)
+						v := cam.Pos.Sub(p).Norm()
+						want := render3d.ShadeClusteredPoint(p, n, v, cpuMat, rig, local)
+						// The subsurface lobe sees an area light as light from its center.
+						want = curvedSubsurface(want, cpuMat, n.Dot(local[0].Position.Sub(p).Norm()), lobeSphereCurvature, func(m render3d.PBRMaterial) math3d.Vec3 {
+							return render3d.ShadeClusteredPoint(p, n, v, m, render3d.LightRig{}, local)
+						})
 						lit = lit || want.X > 0.02
 						px, py := projectToPixel(cam, p, w, h)
 						checkChannelClose(t, fmt.Sprintf("normal %.2f", n), img.RGBAAt(px, py), want, 6)

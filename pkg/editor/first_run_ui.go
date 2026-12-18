@@ -2099,13 +2099,13 @@ func firstRunReviewView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 			Text:    label,
 			Variant: ui.ButtonGhost,
 			Size:    ui.SizeSmall,
-			Color:   func() core.Color { return bg },
 			TextStyle: core.Style{
 				FontSize:   12,
 				FontWeight: core.FontWeightMedium,
 				Color:      fg,
 			},
 			Style: core.Style{
+				Background:   bg,
 				Height:       core.Pt(26),
 				CornerRadius: specRadiusControl,
 				Padding:      core.Symmetric(0, 10),

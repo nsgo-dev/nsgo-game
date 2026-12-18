@@ -84,5 +84,5 @@ Pushing a `v*` tag triggers `.github/workflows/release.yml`, which automatically
 1. Runs `go run ./tools/changelog check` and `verify-release`, extracts GitHub release notes with `tools/changelog notes` (staying under GitHub's body limit), and appends an `apidiffcheck` report against the previous tag.
 2. Runs the full `go tool nsgo test ./...` matrix (Linux, macOS, Windows) and `go tool nsgo check` across all targets (including iOS).
 3. Verifies every template `go.mod.tmpl` pins a published semver version (no pseudo-versions) resolvable through `proxy.golang.org` and `sum.golang.org`.
-4. Builds, signs, notarizes (macOS), and privacy-scans (`internal/pkgscan`) the NSGo Game Editor installers and signed update appcasts.
+4. Builds, signs, notarizes (macOS), and privacy-scans (`internal/pkgscan`) the NSGo Game Editor installers, their signed update manifest (`nsgo-update.yaml`), and the legacy appcasts that editors built with NSGo v0.6 update through.
 5. Publishes the GitHub Release and runs post-publish `game new` smoke tests for every template against the public Go module proxy.

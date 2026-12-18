@@ -48,7 +48,7 @@
 
 ## Быстрый старт
 
-Требуются **Go 1.27.5+** и **NSGo `v0.6.0+`** (для iOS нужны macOS и Xcode).
+Требуются **Go 1.27.5+** и **NSGo `v0.7.0+`** (для iOS нужны macOS и Xcode).
 
 ```sh
 # 1. Создать проект (-template <name> для выбора из 27 шаблонов)
@@ -123,7 +123,7 @@ bunx skills add nsgo-dev/game
 
 | `game` | Go | NSGo | Целевые платформы |
 | --- | --- | --- | --- |
-| `v0.5.4` | `1.27.5+` | `v0.6.0+` | macOS, iOS, Windows, Linux, Android, Web ([матрица](../../docs/public/en/platforms.md)) |
+| `v0.5.4` | `1.27.5+` | `v0.7.0+` | macOS, iOS, Windows, Linux, Android, Web ([матрица](../../docs/public/en/platforms.md)) |
 
 Консоли (Nintendo Switch, PlayStation, Xbox) не поддерживаются из-за NDA и требований C-тулчейнов. См. [Platform Support](../../docs/public/en/platforms.md) и [Building & Shipping](../../docs/public/en/shipping.md).
 

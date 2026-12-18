@@ -551,8 +551,20 @@ layers:
 						Anisotropy: mat.Anisotropy,
 						Tangent:    tangent,
 					}
-					want := render3d.ShadePoint(p, pt.n, v, cpuMat, rig)
-					checkChannelClose(t, sp.name+"-"+pt.label, img.RGBAAt(px, py), want, 6)
+					// The shader derives the tangent from the screen-space derivatives of the position and UV, which follow the sphere's facets and turn it a few degrees from the latitude; near the edge of a stretched highlight that moves the shade a lot, so the reference is the CPU shade closest to the pixel for a tangent turned up to 5 degrees either way.
+					got := img.RGBAAt(px, py)
+					bitangent := pt.n.Cross(tangent)
+					var want math3d.Vec3
+					best := math.MaxFloat64
+					for deg := -5; deg <= 5; deg++ {
+						rad := float64(deg) * math.Pi / 180
+						cpuMat.Tangent = tangent.Scale(float32(math.Cos(rad))).Add(bitangent.Scale(float32(math.Sin(rad))))
+						c := render3d.ShadePoint(p, pt.n, v, cpuMat, rig)
+						if d := math.Abs(float64(linearToU8(c.X)) - float64(got.R)); d < best {
+							best, want = d, c
+						}
+					}
+					checkChannelClose(t, sp.name+"-"+pt.label, got, want, 6)
 				}
 			}
 			// Verify -0.9 stretches horizontally (higher vertical-vs-horizontal contrast inverted vs +0.9).

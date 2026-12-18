@@ -148,18 +148,11 @@ func (s *sample) tree() core.Node {
 }
 
 func (s *sample) toggle(id, label string, on *core.Signal[bool], press func()) core.Node {
-	return ui.Button{
-		Text:    label,
-		Variant: ui.ButtonSecondary,
-		Size:    ui.SizeSmall,
-		TestID:  id,
-		Color: func() core.Color {
-			if on.Get() {
-				return core.RGB(0xe07a5f)
-			}
-			return core.RGB(0x3b4b6b)
-		},
-		OnPress: func() {
+	return ui.ToggleButton{
+		Text:   label,
+		TestID: id,
+		On:     on.Get,
+		OnChange: func(bool) {
 			press()
 			s.sync()
 		},

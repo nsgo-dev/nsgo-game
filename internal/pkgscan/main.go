@@ -15,8 +15,8 @@ import (
 	"github.com/nsgo-dev/game/internal/repocheck"
 )
 
-// looseExtensions are the files shipped beside the packages that are plain text, not archives: the install scripts, the checksums and the appcasts.
-var looseExtensions = []string{".sha256", ".sh", ".ps1", ".md", ".xml"}
+// looseExtensions are the files shipped beside the packages that are plain text, not archives: the install scripts, the checksums, the update manifest and its notes, and the legacy appcasts.
+var looseExtensions = []string{".sha256", ".sh", ".ps1", ".md", ".xml", ".yaml"}
 
 func main() {
 	if len(os.Args) < 2 {

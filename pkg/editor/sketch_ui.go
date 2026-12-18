@@ -53,13 +53,6 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 						Label:   fmt.Sprintf("%s · %s", label, key),
 						Size:    ui.SizeSmall,
 						Variant: ui.ButtonGhost,
-						Color: func() core.Color {
-							_ = rev.Get()
-							if ed.SketchTool() == t {
-								return p.LineRaised
-							}
-							return core.Transparent
-						},
 						Tint: func() core.Color {
 							_ = rev.Get()
 							if ed.SketchTool() == t {
@@ -88,7 +81,13 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 					} else {
 						btn.Text = textFallback
 					}
-					return btn
+					return filledButton(btn, func() core.Color {
+						_ = rev.Get()
+						if ed.SketchTool() == t {
+							return p.LineRaised
+						}
+						return core.Transparent
+					})
 				}
 
 				selectedMarkKey := core.NewMemo(cx, func() int {
@@ -152,7 +151,7 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 										ed.UndoLastSketchMark()
 									},
 								},
-								ui.Button{
+								filledButton(ui.Button{
 									TestID:   "sketch-toggle-marks",
 									Icon:     lucide.Eye,
 									IconSize: 15,
@@ -165,13 +164,6 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 									},
 									Size:    ui.SizeSmall,
 									Variant: ui.ButtonGhost,
-									Color: func() core.Color {
-										_ = rev.Get()
-										if ed.SketchMarksHidden() {
-											return p.LineRaised
-										}
-										return core.Transparent
-									},
 									Tint: func() core.Color {
 										_ = rev.Get()
 										if ed.SketchMarksHidden() {
@@ -188,7 +180,13 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 									OnPress: func() {
 										ed.ToggleSketchMarksHidden()
 									},
-								},
+								}, func() core.Color {
+									_ = rev.Get()
+									if ed.SketchMarksHidden() {
+										return p.LineRaised
+									}
+									return core.Transparent
+								}),
 								core.Text{
 									TestID: "sketch-bar-count",
 									ContentFunc: func() string {
@@ -233,13 +231,13 @@ func viewportSketchOverlayView(cx *core.Scope, ed *Editor, rev *core.Signal[uint
 									Label:   ed.T("sketch.done"),
 									Size:    ui.SizeSmall,
 									Variant: ui.ButtonGhost,
-									Color:   func() core.Color { return p.TextPrimary },
 									TextStyle: core.Style{
 										FontSize:   12,
 										FontWeight: 600,
 										Color:      p.OnTextPrimary,
 									},
 									Style: core.Style{
+										Background:   p.TextPrimary,
 										Height:       core.Pt(28),
 										Padding:      core.Symmetric(0, 12),
 										CornerRadius: 6,
@@ -907,13 +905,13 @@ func sketchReadingCardView(ed *Editor, p theme.Palette, rd *SketchReading) core.
 					Label:   ed.T("sketchExtra.goAhead"),
 					Size:    ui.SizeSmall,
 					Variant: ui.ButtonGhost,
-					Color:   func() core.Color { return p.TextPrimary },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 600,
 						Color:      p.OnTextPrimary,
 					},
 					Style: core.Style{
+						Background:   p.TextPrimary,
 						Height:       core.Pt(30),
 						Padding:      core.Symmetric(0, 12),
 						CornerRadius: 8,
@@ -929,13 +927,13 @@ func sketchReadingCardView(ed *Editor, p theme.Palette, rd *SketchReading) core.
 					Label:   ed.T("sketchExtra.correctMark"),
 					Size:    ui.SizeSmall,
 					Variant: ui.ButtonGhost,
-					Color:   func() core.Color { return p.LineRaised },
 					TextStyle: core.Style{
 						FontSize:   12,
 						FontWeight: 500,
 						Color:      p.TextPrimary,
 					},
 					Style: core.Style{
+						Background:   p.LineRaised,
 						Height:       core.Pt(30),
 						Padding:      core.Symmetric(0, 12),
 						CornerRadius: 8,
@@ -1073,7 +1071,6 @@ func sketchReviewCardView(ed *Editor, p theme.Palette) core.Node {
 						Label:    ed.T("sketchExtra.toggleSketchOverlay"),
 						Size:     ui.SizeSmall,
 						Variant:  ui.ButtonGhost,
-						Color:    func() core.Color { return overlayBg },
 						Tint:     func() core.Color { return overlayFg },
 						TextStyle: core.Style{
 							FontSize:   11.5,
@@ -1081,6 +1078,7 @@ func sketchReviewCardView(ed *Editor, p theme.Palette) core.Node {
 							Color:      overlayFg,
 						},
 						Style: core.Style{
+							Background:   overlayBg,
 							Height:       core.Pt(28),
 							Padding:      core.Symmetric(0, 8),
 							CornerRadius: 6,
@@ -1111,13 +1109,13 @@ func sketchReviewCardView(ed *Editor, p theme.Palette) core.Node {
 						Label:   ed.T("sketchExtra.keepAndClear"),
 						Size:    ui.SizeSmall,
 						Variant: ui.ButtonGhost,
-						Color:   func() core.Color { return p.Accent.Fg },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: 600,
 							Color:      p.Accent.OnFill,
 						},
 						Style: core.Style{
+							Background:   p.Accent.Fg,
 							FlexGrow:     1,
 							Height:       core.Pt(30),
 							CornerRadius: 8,
@@ -1133,13 +1131,13 @@ func sketchReviewCardView(ed *Editor, p theme.Palette) core.Node {
 						Label:   ed.T("sketchExtra.revertAndKeep"),
 						Size:    ui.SizeSmall,
 						Variant: ui.ButtonGhost,
-						Color:   func() core.Color { return p.LineRaised },
 						TextStyle: core.Style{
 							FontSize:   12,
 							FontWeight: 500,
 							Color:      p.TextSecondary,
 						},
 						Style: core.Style{
+							Background:   p.LineRaised,
 							Height:       core.Pt(30),
 							Padding:      core.Symmetric(0, 12),
 							CornerRadius: 8,
@@ -1374,7 +1372,7 @@ func sketchComposerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p 
 							Gap:        4,
 						},
 						Children: []core.Node{
-							ui.Button{
+							filledButton(ui.Button{
 								TestID:   "sketch-composer-sketch-btn",
 								Icon:     lucide.Pencil,
 								IconSize: 14,
@@ -1382,13 +1380,6 @@ func sketchComposerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p 
 								Size:     ui.SizeSmall,
 								Variant:  ui.ButtonGhost,
 								Side:     28,
-								Color: func() core.Color {
-									_ = rev.Get()
-									if ed.SketchActive() {
-										return p.LineRaised
-									}
-									return core.Transparent
-								},
 								Tint: func() core.Color {
 									_ = rev.Get()
 									if ed.SketchActive() {
@@ -1403,7 +1394,13 @@ func sketchComposerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p 
 								OnPress: func() {
 									ed.ToggleSketch()
 								},
-							},
+							}, func() core.Color {
+								_ = rev.Get()
+								if ed.SketchActive() {
+									return p.LineRaised
+								}
+								return core.Transparent
+							}),
 							core.View{Style: core.Style{FlexGrow: 1}},
 							ui.Button{
 								TestID:   "sketch-composer-send",
@@ -1420,9 +1417,9 @@ func sketchComposerView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64], p 
 									}
 									return !ed.SketchAttached() || ed.SketchMarkCount() == 0
 								},
-								Color: func() core.Color { return p.TextPrimary },
-								Tint:  func() core.Color { return p.OnTextPrimary },
+								Tint: func() core.Color { return p.OnTextPrimary },
 								Style: core.Style{
+									Background:   p.TextPrimary,
 									CornerRadius: 8,
 									FocusVisible: p.FocusRing(2),
 								},

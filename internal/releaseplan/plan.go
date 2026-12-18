@@ -506,7 +506,7 @@ type Options struct {
 	Keystore string
 	// KeyAlias is -key-alias, the alias of the Android keystore key overriding nsgo.yaml's sign.key_alias.
 	KeyAlias string
-	// Notes is -release-notes, a Markdown file nsgo build puts in the appcasts.
+	// Notes is -release-notes, a Markdown file nsgo build puts in the update manifest and appcasts.
 	Notes string
 	// Jobs is -jobs, how many targets build at once; 0 leaves nsgo's default.
 	Jobs int

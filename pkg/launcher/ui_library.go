@@ -140,13 +140,13 @@ func libraryGridViewLive(cx *core.Scope, rev *core.Signal[uint64], l *Launcher) 
 				TestID:  "lib-action-" + cur.ID,
 				Text:    actTxt,
 				Variant: ui.ButtonGhost,
-				Color:   func() core.Color { return btnBg },
 				TextStyle: core.Style{
 					FontSize:   14,
 					FontWeight: 600,
 					Color:      btnFg,
 				},
 				Style: core.Style{
+					Background:   btnBg,
 					Width:        core.Pct(100),
 					Height:       core.Pt(38),
 					CornerRadius: 8,

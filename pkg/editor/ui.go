@@ -536,13 +536,13 @@ func playReplayBannerView(ed *Editor, rev *core.Signal[uint64]) core.Node {
 						Text:    ed.T("chromeExtra.backToPlaytest"),
 						Variant: ui.ButtonGhost,
 						Size:    ui.SizeSmall,
-						Color:   func() core.Color { return spec.Raised },
 						TextStyle: core.Style{
 							FontSize:   11.5,
 							FontWeight: 500,
 							Color:      spec.TextSecondary,
 						},
 						Style: core.Style{
+							Background:   spec.Raised,
 							Height:       core.Pt(24),
 							CornerRadius: 6,
 							Padding:      core.Symmetric(0, 10),

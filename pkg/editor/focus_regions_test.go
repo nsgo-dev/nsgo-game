@@ -1055,14 +1055,14 @@ func TestFocusSpecLightCaptureGuardsUnmountTypingAndScrub(t *testing.T) {
 	app.Settle()
 
 	// Toggling appearance while Command Palette is open remounts workspace; closing and opening a fresh dialog must still restore focus cleanly.
+	// The close is its own update: a dialog that mounts open and closes in the same update keeps its modal in NSGo.
 	app.Focus("id:toolbar-palette")
 	app.Settle()
 	app.Key("enter")
 	app.Settle()
-	app.Post(func() {
-		_ = ed.SetAppearance(editor.AppearanceDark)
-		ed.SetCommandPaletteOpen(false)
-	})
+	app.Post(func() { _ = ed.SetAppearance(editor.AppearanceDark) })
+	app.Settle()
+	app.Post(func() { ed.SetCommandPaletteOpen(false) })
 	app.Advance(250 * time.Millisecond)
 	app.Settle()
 
