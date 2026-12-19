@@ -8,6 +8,8 @@ on:
     branches:
       - main
   pull_request:
+    # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
   workflow_call:
 
@@ -22,6 +24,7 @@ jobs:
   # Classifies the change once (internal/ciscope): a pull request against its base, a push against the commit main was at before it, and any other run (a manual run, the nightly run) as full with every example. A documentation-only change runs only Test (Linux), in its light lane; the examples list selects the example modules the change can affect, and windows and windows_tools the packages Test (Windows) tests.
   scope:
     name: Classify change scope
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

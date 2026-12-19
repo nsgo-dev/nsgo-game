@@ -18,6 +18,8 @@ on:
     tags:
       - "v*"
   pull_request:
+    # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - ".github/workflows/release.yml"
       - ".github/actions/nsgo-downloads/**"
@@ -41,6 +43,7 @@ permissions:
 jobs:
   meta:
     name: Resolve version and release notes
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -1014,6 +1017,7 @@ jobs:
       - template-pins
     if: >-
       always() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
       needs.meta.result == 'success' &&
       needs.editor.result == 'success' &&
       needs.samples.result == 'success' &&

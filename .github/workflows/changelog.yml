@@ -3,16 +3,19 @@ name: Changelog
 # Ensures pull requests that touch user-visible paths add a fragment under .github/changelog.d (.github/changelog.d/README.md), unless labeled skip-changelog, that no pull request but a release adds lines to CHANGELOG.md's Unreleased section, and that every fragment is valid.
 on:
   pull_request:
+    # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
     types:
       - opened
       - synchronize
       - reopened
+      - ready_for_review
+      - converted_to_draft
       - labeled
       - unlabeled
 
 concurrency:
   group: changelog-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -20,6 +23,7 @@ permissions:
 jobs:
   changelog:
     name: Check changelog fragments
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

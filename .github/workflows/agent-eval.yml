@@ -60,6 +60,8 @@ on:
       - "skills/nsgo-game/**"
       - ".github/workflows/agent-eval.yml"
   pull_request:
+    # A draft starts no job: its skipped checks count as passed, and marking it ready for review starts them. Converting it back to a draft cancels a run in progress.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - "tools/agenteval/**"
       - "!tools/agenteval/README.md"
@@ -78,7 +80,7 @@ permissions:
 jobs:
   eval:
     name: Agent evaluation suite (reference)
-    if: github.event_name != 'workflow_dispatch' || inputs.mode == '' || inputs.mode == 'auto' || inputs.mode == 'reference'
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (github.event_name != 'workflow_dispatch' || inputs.mode == '' || inputs.mode == 'auto' || inputs.mode == 'reference') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
