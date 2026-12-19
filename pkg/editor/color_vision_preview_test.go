@@ -164,6 +164,16 @@ nodes:
 	if !hasColor(app.Find("id:hud-multisize-canvas").Drawing.Ops, core.RGB(0x22aa22)) {
 		t.Fatal("expected normal HUD canvas to draw original green background #22aa22")
 	}
+
+	// An unrelated editor notification, such as the problem check OpenProject started finishing in the background, must not remount the mode buttons: one landing while a press is in flight would send the press to a view that is gone.
+	protID := app.Find("id:hud-color-vision-protanopia").ID
+	ed.CheckProblems()
+	ed.WaitForProblems()
+	app.Settle()
+	if got := app.Find("id:hud-color-vision-protanopia").ID; got != protID {
+		t.Fatalf("hud-color-vision-protanopia remounted on a background problem check: id %v -> %v", protID, got)
+	}
+
 	app.Press("id:hud-color-vision-protanopia")
 	app.Settle()
 
