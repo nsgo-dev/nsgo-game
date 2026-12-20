@@ -11,7 +11,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
@@ -38,7 +37,7 @@ type DayNightStop struct {
 	Hour float64 `yaml:"hour" schema:"required,minimum=0"`
 	// Ambient is the 2D ambient darkness/tint color parsed by core.ParseColor (for example "#0d1633b8" at night or "#ffffff00" at noon).
 	Ambient string `yaml:"ambient" schema:"required"`
-	// SunColor is the optional 3D directional sun light sRGB color parsed by core.ParseColor (defaults to "#ffffff"); converted to linear RGB when sampled for render3d.DirectionalLight.
+	// SunColor is the optional 3D directional sun light sRGB color parsed by core.ParseColor (defaults to "#ffffff"); converted to linear RGB when sampled.
 	SunColor string `yaml:"sunColor,omitempty"`
 	// SunDirection is the world-space travel direction [x, y, z] of directional sunlight rays (for example [0, -1, 0] shining straight down). Must be finite and non-zero.
 	SunDirection [3]float32 `yaml:"sunDirection,flow" schema:"required"`
@@ -58,7 +57,7 @@ type DayNight struct {
 	Stops []DayNightStop `yaml:"stops" schema:"required"`
 }
 
-// DayNightSample is the interpolated lighting state at one moment in the day cycle, ready to apply to [lights2d.Scene.Ambient], [render3d.DirectionalLight], or [render3d.LightRig].
+// DayNightSample is the interpolated lighting state at one moment in the day cycle. [DayNightSample.Apply2D] applies it to a [lights2d.Scene]; package daynight3d applies it to 3D directional and ambient lights.
 type DayNightSample struct {
 	// Hour is the sampled hour wrapped into [0, HoursPerDay).
 	Hour float64
@@ -68,11 +67,11 @@ type DayNightSample struct {
 	AmbientLinear math3d.Vec3
 	// AmbientIntensity is the interpolated 3D ambient fill intensity.
 	AmbientIntensity float32
-	// SunColor is the interpolated linear RGB directional light tint for render3d.DirectionalLight.Color.
+	// SunColor is the interpolated linear RGB directional sunlight tint.
 	SunColor math3d.Vec3
-	// SunDirection is the interpolated unit travel direction of directional sunlight for render3d.DirectionalLight.Direction.
+	// SunDirection is the interpolated unit world-space travel direction of directional sunlight.
 	SunDirection math3d.Vec3
-	// Intensity is the interpolated directional light intensity for render3d.DirectionalLight.Intensity.
+	// Intensity is the interpolated directional sunlight intensity.
 	Intensity float32
 }
 
@@ -391,39 +390,6 @@ func (s DayNightSample) Apply2D(scene *lights2d.Scene) {
 		return
 	}
 	scene.Ambient = s.Ambient
-}
-
-// Apply3D writes s.SunDirection, s.SunColor, and s.Intensity to light, ensuring finite non-zero direction and finite non-negative color and intensity. Passing a nil light is a no-op.
-func (s DayNightSample) Apply3D(light *render3d.DirectionalLight) {
-	if light == nil {
-		return
-	}
-	light.Direction = safeNormVec3(s.SunDirection)
-	light.Color = math3d.Vec3{
-		X: float32(safeNonNeg(s.SunColor.X)),
-		Y: float32(safeNonNeg(s.SunColor.Y)),
-		Z: float32(safeNonNeg(s.SunColor.Z)),
-	}
-	light.Intensity = float32(safeNonNeg(s.Intensity))
-}
-
-// ApplyLightRig updates rig's primary directional light (appending one if rig.Directional is empty) and sets rig.Ambient from s.AmbientLinear and s.AmbientIntensity. Passing a nil rig is a no-op.
-func (s DayNightSample) ApplyLightRig(rig *render3d.LightRig) {
-	if rig == nil {
-		return
-	}
-	if len(rig.Directional) == 0 {
-		rig.Directional = make([]render3d.DirectionalLight, 1)
-	}
-	s.Apply3D(&rig.Directional[0])
-	rig.Ambient = render3d.AmbientLight{
-		Color: math3d.Vec3{
-			X: float32(safeNonNeg(s.AmbientLinear.X)),
-			Y: float32(safeNonNeg(s.AmbientLinear.Y)),
-			Z: float32(safeNonNeg(s.AmbientLinear.Z)),
-		},
-		Intensity: float32(safeNonNeg(s.AmbientIntensity)),
-	}
 }
 
 func parseColorFallback(raw string, fallback core.Color) core.Color {

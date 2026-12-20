@@ -1,6 +1,6 @@
 # Day-night lighting tint feature example
 
-This sample drives `lights2d.Scene.Ambient` and `render3d.DirectionalLight` from a `gametime.Clock` and `gametime.DefaultDayNight()` without external assets. See the [gametime guide](../../../docs/public/en/gametime.md) for calendar, schedule, and lighting schemas.
+This sample drives `lights2d.Scene.Ambient` and, through `daynight3d.ApplyDirectional`, `render3d.DirectionalLight` from a `gametime.Clock` and `gametime.DefaultDayNight()` without external assets. See the [gametime guide](../../../docs/public/en/gametime.md) for calendar, schedule, and lighting schemas.
 
 ```go
 cal := gametime.DefaultCalendar()
@@ -19,7 +19,7 @@ var sun render3d.DirectionalLight
 clk.SkipTo(12)
 sample := dn.SampleClock(clk)
 sample.Apply2D(scene2d)
-sample.Apply3D(&sun)
+daynight3d.ApplyDirectional(sample, &sun)
 
 // Sunset (17:30) and midnight (00:00): warm amber dusk then deep indigo night over point lights.
 clk.SkipToTime(17, 30)
