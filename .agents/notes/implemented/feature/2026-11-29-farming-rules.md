@@ -16,4 +16,4 @@ Using `time.Now` inside crop or calendar logic would make saves and tests depend
 
 ## Consequences
 
-Future farm templates can layer YAML loading, maps, tools, schedules, and persistence over a small deterministic rules core. Save formats and NPC schedules remain follow-up work.
+Future farm templates can layer YAML loading, maps, tools, schedules, and persistence over a small deterministic rules core. Save formats and NPC schedules remain follow-up work. The calendar half is superseded by `gametime.Clock`; see [Drop the farming calendar in favor of gametime](../simplification/2026-12-20-farming-drop-calendar.md).

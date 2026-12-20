@@ -142,7 +142,7 @@ Import a package as `github.com/nsgo-dev/nsgo-game/pkg/<name>`; an app links onl
 | `framedata` | `github.com/nsgo-dev/nsgo-game/pkg/framedata` | [framedata](framedata.md) | Fighting game hitboxes, hurtboxes, hitstun and cancel windows per frame in YAML, resolved deterministically each step |
 | `vehicle3d` | `github.com/nsgo-dev/nsgo-game/pkg/vehicle3d` | [vehicle3d](vehicle3d.md) | Raycast cars on `physics3d`: wheel suspension, tire friction and a car controller, race checkpoints and laps, and YAML car files and lap ghosts |
 | `deck` | `github.com/nsgo-dev/nsgo-game/pkg/cards/deck` | [cards](cards.md) | Cards deck and pile helpers |
-| `farming` | `github.com/nsgo-dev/nsgo-game/pkg/farming` | [farming](farming.md) | Deterministic farming calendar and crop rules |
+| `farming` | `github.com/nsgo-dev/nsgo-game/pkg/farming` | [farming](farming.md) | Deterministic crop growth rules |
 | `gametime` | `github.com/nsgo-dev/nsgo-game/pkg/gametime` | [gametime](gametime.md) | Deterministic game-time calendar clock, YAML schedules, timed events, day-night lighting, and flow variables |
 | `hostbridge` | `github.com/nsgo-dev/nsgo-game/pkg/hostbridge` | [shipping](shipping.md) | Web host embedding bridge |
 | `match3` | `github.com/nsgo-dev/nsgo-game/pkg/match3` | [match3](match3.md) | Deterministic match-3 board and level rules |

@@ -142,7 +142,7 @@ order: 200
 | `framedata` | `github.com/nsgo-dev/nsgo-game/pkg/framedata` | [framedata](framedata.md) | 以 YAML 编写的格斗游戏逐帧攻击框、受击框、硬直与取消窗口，每步确定性解析 |
 | `vehicle3d` | `github.com/nsgo-dev/nsgo-game/pkg/vehicle3d` | [vehicle3d](vehicle3d.md) | 基于 `physics3d` 的射线车辆：车轮悬挂、轮胎摩擦与车辆控制器，比赛检查点与圈数，以及 YAML 车辆文件和单圈幽灵 |
 | `deck` | `github.com/nsgo-dev/nsgo-game/pkg/cards/deck` | [cards](cards.md) | Cards deck and pile helpers |
-| `farming` | `github.com/nsgo-dev/nsgo-game/pkg/farming` | [farming](farming.md) | Deterministic farming calendar and crop rules |
+| `farming` | `github.com/nsgo-dev/nsgo-game/pkg/farming` | [farming](farming.md) | Deterministic crop growth rules |
 | `gametime` | `github.com/nsgo-dev/nsgo-game/pkg/gametime` | [gametime](gametime.md) | 确定性游戏日历时钟、YAML 日程、定时事件、昼夜光照与 flow 变量 |
 | `hostbridge` | `github.com/nsgo-dev/nsgo-game/pkg/hostbridge` | [shipping](shipping.md) | Web host embedding bridge |
 | `match3` | `github.com/nsgo-dev/nsgo-game/pkg/match3` | [match3](match3.md) | Deterministic match-3 board and level rules |
