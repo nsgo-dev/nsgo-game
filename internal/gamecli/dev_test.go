@@ -246,6 +246,15 @@ func TestProjectDevTarget(t *testing.T) {
 	if got := projectDevTarget(newProject(t, "android", "")); got != "android" {
 		t.Fatalf("android project: %q", got)
 	}
+	if got := projectDevTarget(newProject(t, "tvos_simulator", "")); got != "tvos_simulator" {
+		t.Fatalf("tvos_simulator project: %q", got)
+	}
+	if got := projectDevTarget(newProject(t, "' web '", "")); got != "web" {
+		t.Fatalf("padded web project: %q", got)
+	}
+	if got := projectDevTarget(newProject(t, "macos_arm64", "")); got != "native" {
+		t.Fatalf("project naming a build target: %q, want native", got)
+	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "nsgo.yaml"), []byte("name: [broken"), 0o644); err != nil {
 		t.Fatal(err)

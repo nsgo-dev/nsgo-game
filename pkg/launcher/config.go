@@ -12,6 +12,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -322,8 +323,8 @@ func ValidateConfig(cfg *Config) error {
 		if p.Kind != "" && !p.Kind.Valid() {
 			return loaderr.Errorf(prefix+".kind", "set kind to game or app", "launcher: config: %s: unsupported kind %q", prefix, p.Kind)
 		}
-		if p.DevTarget != "" && !validDevTarget(p.DevTarget) {
-			return loaderr.Errorf(prefix+".devTarget", "set devTarget to native, web, ios, ios_simulator, or android", "launcher: config: %s: unsupported devTarget %q", prefix, p.DevTarget)
+		if p.DevTarget != "" && !project.ValidDevTarget(p.DevTarget) {
+			return loaderr.Errorf(prefix+".devTarget", "set devTarget to a target nsgo dev -target accepts, such as native, web, ios_simulator, or android", "launcher: config: %s: unsupported devTarget %q", prefix, p.DevTarget)
 		}
 		for j, tgt := range p.Targets {
 			if !validTarget(tgt) {
@@ -417,10 +418,6 @@ func validTarget(t TargetPlatform) bool {
 	return slices.Contains([]TargetPlatform{
 		TargetMacOS, TargetWindows, TargetLinux, TargetWeb, TargetAndroid, TargetIOS,
 	}, t)
-}
-
-func validDevTarget(t string) bool {
-	return slices.Contains([]string{"native", "web", "ios", "ios_simulator", "android"}, t)
 }
 
 func validatePlainText(field, s string) error {

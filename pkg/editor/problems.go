@@ -727,25 +727,16 @@ func isNSGoMismatchProblem(p assetcheck.Problem) bool {
 
 // importNSGoBuildIntoExport converts build.output and build.targets from an existing nsgo.yaml into a valid project.Export block so syncing does not discard build settings when game.yaml omits export.
 func importNSGoBuildIntoExport(nsgoYAML []byte) (*project.Export, bool) {
-	var parsed struct {
-		Build struct {
-			Output  string   `yaml:"output"`
-			Targets []string `yaml:"targets"`
-		} `yaml:"build"`
-	}
-	if err := yaml.Unmarshal(nsgoYAML, &parsed); err != nil {
+	nsgo, err := project.ParseNSGoSettings(nsgoYAML)
+	if err != nil {
 		return nil, false
 	}
 	exp := &project.Export{}
-	if out := strings.TrimSpace(parsed.Build.Output); out != "" && out != "." && fs.ValidPath(out) && !strings.ContainsAny(out, `\:`) {
+	if out := nsgo.BuildOutput; out != "" && out != "." && fs.ValidPath(out) && !strings.ContainsAny(out, `\:`) {
 		exp.Output = out
 	}
-	presetIdx := make(map[string]int, len(parsed.Build.Targets))
-	for _, raw := range parsed.Build.Targets {
-		t := strings.TrimSpace(raw)
-		if t == "" {
-			continue
-		}
+	presetIdx := make(map[string]int, len(nsgo.BuildTargets))
+	for _, t := range nsgo.BuildTargets {
 		platform, _, hasSub := strings.Cut(t, "_")
 		if !slices.Contains(project.Platforms, platform) {
 			continue
