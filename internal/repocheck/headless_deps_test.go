@@ -184,3 +184,25 @@ func TestRuntimePackagesDoNotLinkTesting(t *testing.T) {
 		}
 	}
 }
+
+// TestTextDoesNotLink3D fails when pkg/text, which 2D games and headless layout tools use, links the 3D scene, save, sound, GPU or audio packages again; world-space text takes a text.WorldView, which render3d.TextView builds from a camera (#4193).
+func TestTextDoesNotLink3D(t *testing.T) {
+	forbidden := []string{
+		"github.com/nsgo-dev/nsgo-game/pkg/scene3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/save",
+		"github.com/nsgo-dev/nsgo-game/pkg/sound",
+		"github.com/nsgo-dev/nsgo/gpu",
+		"github.com/nsgo-dev/nsgo/audio",
+	}
+	cmd := exec.Command("go", "list", "-deps", "./pkg/text")
+	cmd.Env = append(os.Environ(), "GOFLAGS=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps ./pkg/text: %v\n%s", err, out)
+	}
+	for line := range strings.Lines(string(out)) {
+		if dep := strings.TrimSpace(line); slices.Contains(forbidden, dep) {
+			t.Errorf("./pkg/text links %s", dep)
+		}
+	}
+}
