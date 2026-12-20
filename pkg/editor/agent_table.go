@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"go.yaml.in/yaml/v3"
 )
@@ -108,7 +109,7 @@ func SaveAgentDefinitions(path string, agents []AgentDefinition) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	return atomicfile.Write(path, data, 0o600)
 }
 
 // ParseAgentDefinitions decodes an agents.yaml document. It refuses unknown fields, a missing or unsupported version, a second document and invalid rows, with a *loaderr.Error that names the field.

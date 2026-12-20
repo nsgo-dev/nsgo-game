@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/cutscene"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -709,9 +710,8 @@ func listProjectTree(root string) ([]ProjectFile, error) {
 		if d.IsDir() && skippedProjectDir(d.Name()) {
 			return fs.SkipDir
 		}
-		// Skip transient atomic-write temp files created by writeFileAtomic so diskWatchTick
-		// never spuriously reports the editor's own saves as external tree changes.
-		if !d.IsDir() && strings.HasPrefix(d.Name(), ".scene-") && strings.HasSuffix(d.Name(), ".tmp") {
+		// Skip transient atomic-write temp files (atomicfile's, and the .scene-*.tmp files earlier versions staged) so diskWatchTick never spuriously reports the editor's own saves as external tree changes.
+		if !d.IsDir() && (atomicfile.IsTemp(d.Name()) || strings.HasPrefix(d.Name(), ".scene-") && strings.HasSuffix(d.Name(), ".tmp")) {
 			return nil
 		}
 		out = append(out, ProjectFile{Path: p, Dir: d.IsDir()})

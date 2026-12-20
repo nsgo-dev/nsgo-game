@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 )
 
 // NewsCacheVersion is the schema version of the JSON cache file liveops.News writes to the app's data directory or core.Storage.
@@ -57,7 +59,9 @@ type NewsOptions struct {
 	Locale string
 	// HTTPClient sends requests; http.DefaultClient when nil. A copy that refuses redirects is used.
 	HTTPClient *http.Client
-	// Now overrides the clock for tests; defaults to time.Now.
+	// Now is ignored.
+	//
+	// Deprecated: News no longer reads the clock, so Now has no effect.
 	Now func() time.Time
 }
 
@@ -180,7 +184,6 @@ type News struct {
 	appVersion string
 	locale     string
 	http       *http.Client
-	now        func() time.Time
 
 	mu    sync.RWMutex
 	etag  string
@@ -222,11 +225,6 @@ func NewNews(opts NewsOptions) (*News, error) {
 			platform = runtime.GOOS
 		}
 	}
-	now := opts.Now
-	if now == nil {
-		now = time.Now
-	}
-
 	n := &News{
 		base:       u,
 		cachePath:  cachePath,
@@ -236,7 +234,6 @@ func NewNews(opts NewsOptions) (*News, error) {
 		appVersion: opts.AppVersion,
 		locale:     opts.Locale,
 		http:       &noRedirect,
-		now:        now,
 		read:       make(map[string]bool),
 	}
 	n.loadCache()
@@ -301,15 +298,7 @@ func (n *News) saveCacheLocked() error {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		tmp := fmt.Sprintf("%s.tmp.%d", n.cachePath, n.now().UnixNano())
-		if err := os.WriteFile(tmp, data, 0o644); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, n.cachePath); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		return nil
+		return atomicfile.Write(n.cachePath, data, 0o644)
 	}
 	return n.storage.SetItem(n.storageKey, string(data))
 }

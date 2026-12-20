@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/internal/l10nkeys"
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 )
@@ -345,31 +346,7 @@ func runL10nExport(a *app, cfg l10nConfig) error {
 }
 
 func writeFileAtomicPath(dst string, data []byte) error {
-	dir := filepath.Dir(dst)
-	tmp, err := os.CreateTemp(dir, ".l10n-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return atomicfile.Write(dst, data, 0o644)
 }
 
 func collectPOReferences(fsys fs.FS) map[string][]string {

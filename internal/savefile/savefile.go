@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 )
 
 // StaleTempAge is how old a .save-*.tmp file must be before SweepStaleTemps
@@ -46,24 +46,20 @@ func WriteTemp(dir string, data []byte) (string, error) {
 	return name, nil
 }
 
-// WriteAtomic writes data to target inside dir by staging a synced temporary
-// file, renaming it over target, and syncing dir.
+// WriteAtomic writes data to target inside dir by staging a synced temporary file, replacing target with it through atomicfile.Replace, and syncing dir.
 func WriteAtomic(dir, target string, data []byte) error {
 	tmpName, err := WriteTemp(dir, data)
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, target); err != nil {
+	if err := atomicfile.Replace(tmpName, target); err != nil {
 		_ = os.Remove(tmpName)
 		return err
 	}
 	return SyncDir(dir)
 }
 
-// WriteStaged stages data into a synced temporary file in dir, runs
-// beforeRename (if non-nil) before touching primary, atomically renames the
-// temporary file over primary, and syncs dir. If staging, beforeRename, or
-// rename fails, the staged temporary file is removed and primary is unchanged.
+// WriteStaged stages data into a synced temporary file in dir, runs beforeRename (if non-nil) before touching primary, atomically replaces primary with the temporary file through atomicfile.Replace, and syncs dir. If staging, beforeRename, or rename fails, the staged temporary file is removed and primary is unchanged.
 func WriteStaged(dir, primary string, data []byte, beforeRename func() error) error {
 	tmpName, err := WriteTemp(dir, data)
 	if err != nil {
@@ -80,7 +76,7 @@ func WriteStaged(dir, primary string, data []byte, beforeRename func() error) er
 			return err
 		}
 	}
-	if err := os.Rename(tmpName, primary); err != nil {
+	if err := atomicfile.Replace(tmpName, primary); err != nil {
 		return err
 	}
 	renamed = true
@@ -127,35 +123,11 @@ func SweepStaleTemps(dir string) {
 	}
 }
 
-// SyncDir flushes directory metadata after a rename or removal so the change
-// survives a crash. Windows cannot sync a directory handle and needs no
-// separate sync for renames, so it is skipped there; anywhere else a failure
-// is returned, except that a file system that cannot sync a directory at all
-// (EINVAL or ENOTSUP, as on some network and FUSE mounts) is treated as having
-// nothing to sync.
-func SyncDir(dir string) error {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("sync directory: %w", err)
-	}
-	err = d.Sync()
-	if cerr := d.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil && !DirSyncUnsupported(err) {
-		return fmt.Errorf("sync directory: %w", err)
-	}
-	return nil
-}
+// SyncDir forwards to atomicfile.SyncDir: it flushes directory metadata after a rename or removal so the change survives a crash.
+func SyncDir(dir string) error { return atomicfile.SyncDir(dir) }
 
-// DirSyncUnsupported reports whether err from syncing a directory means the
-// file system does not support it rather than that it failed.
-func DirSyncUnsupported(err error) bool {
-	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, errors.ErrUnsupported)
-}
+// DirSyncUnsupported forwards to atomicfile.DirSyncUnsupported: it reports whether err from syncing a directory means the file system does not support it rather than that it failed.
+func DirSyncUnsupported(err error) bool { return atomicfile.DirSyncUnsupported(err) }
 
 // ValidateName rejects empty names, overly long names, path separators,
 // traversal sequences, leading or trailing dots or spaces, control characters,

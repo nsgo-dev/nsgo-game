@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -3412,39 +3413,12 @@ func (e *Editor) resolveSafeReviewWritePath(relPath string) (string, error) {
 	return abs, nil
 }
 
-// writeReviewFileAtomic writes data to a temporary file beside absPath and replaces absPath with it through replaceAtomicFile, so on Windows a background reader that has the file open, such as the problem check, does not make a Keep, Revert or their Undo fail with "Access is denied", as a plain os.Rename would.
+// writeReviewFileAtomic creates absPath's directory and replaces absPath with data through atomicfile.Write, so on Windows a background reader that has the file open, such as the problem check, does not make a Keep, Revert or their Undo fail with "Access is denied", as a plain os.Rename would.
 func writeReviewFileAtomic(absPath string, data []byte) error {
-	dir := filepath.Dir(absPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".nsgo-review-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := replaceAtomicFile(tmpName, absPath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return atomicfile.Write(absPath, data, 0o644)
 }
 
 // KeepTurnReview applies all non-reverted changes across every touched file as ONE History undo step,

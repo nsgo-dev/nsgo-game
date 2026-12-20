@@ -12,6 +12,7 @@ import (
 //
 // Stable packages whose exported APIs take NSGo core or sound types (pkg/save, pkg/math2d, pkg/physics, pkg/tilemap) cannot drop those signatures without a prior deprecation cycle; headless gameplay packages depend on their NSGo-free peers (such as pkg/save/savepart, pkg/spatial/index, pkg/quality/qualitylevel, pkg/physics3d, pkg/world3d) instead.
 var headlessPackages = []string{
+	"./internal/atomicfile",
 	"./internal/flashcolor",
 	"./internal/savefile",
 	"./pkg/online/gameserver/...",
