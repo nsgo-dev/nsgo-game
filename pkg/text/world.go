@@ -4,7 +4,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -17,6 +16,29 @@ const (
 	// FacingFixed lays the text in a plane of the world that WorldText.Rot sets, as a sign on a wall is: seen from the side it is foreshortened, seen from behind it is mirrored unless CullBackFace is set.
 	FacingFixed
 )
+
+// WorldView is the camera data world-space text is projected through, so that text does not depend on a 3D scene package; render3d.TextView builds one from a scene3d.Camera. The zero WorldView is no camera: LayoutWorld and DrawWorld show nothing through it, and AppendWorldQuads culls no back faces.
+type WorldView struct {
+	// ViewProj maps world positions to clip space, as a camera's view-projection matrix does.
+	ViewProj math3d.Mat4
+	// Proj is the camera's projection matrix; its Proj[5] (the vertical scale) sizes world-sized billboards.
+	Proj math3d.Mat4
+	// Pos is the camera's position in the world.
+	Pos math3d.Vec3
+	// Forward is the unit direction the camera looks along.
+	Forward math3d.Vec3
+	// Orthographic reports a parallel projection, so CullBackFace tests a face against Forward rather than against the direction to Pos.
+	Orthographic bool
+}
+
+// facesAway reports whether a face at pos with the given normal is seen from behind through v.
+func (v WorldView) facesAway(pos, normal math3d.Vec3) bool {
+	toCam := v.Pos.Sub(pos)
+	if v.Orthographic {
+		toCam = v.Forward.Scale(-1)
+	}
+	return normal.Dot(toCam) <= 0
+}
 
 // WorldText is text placed in a 3D world, drawn by SDFFont.DrawWorld.
 type WorldText struct {
@@ -63,12 +85,12 @@ type WorldLayout struct {
 // minClipW is the smallest homogeneous w a projected point may have: nearer to the camera's plane than this, it is behind the camera.
 const minClipW = 1e-5
 
-// LayoutWorld projects t through cam onto viewport, the camera's view in the drawing's points (as render3d.ProjectSegment's), and reports whether any of it is visible.
+// LayoutWorld projects t through view onto viewport, the camera's view in the drawing's points (as render3d.ProjectSegment's), and reports whether any of it is visible.
 //
 // FacingBillboard text is hidden as a whole when its anchor is outside the camera's near and far planes. FacingFixed text is hidden glyph by glyph: a glyph reaching behind the near plane or past the far plane is left out. Glyphs wholly outside the viewport are left out of both.
-func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t WorldText) (WorldLayout, bool) {
+func (f *SDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t WorldText) (WorldLayout, bool) {
 	out := WorldLayout{Options: t.Options}
-	if f == nil || cam == nil || t.Text == "" || t.Options.Alpha < 0 || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
+	if f == nil || view == (WorldView{}) || t.Text == "" || t.Options.Alpha < 0 || viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
 		return out, false
 	}
 	screenSized := t.Facing == FacingBillboard && t.ScreenSize > 0
@@ -99,8 +121,8 @@ func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t World
 		return out, false
 	}
 
-	vp := cam.ViewProj()
-	view := viewRect{x: float32(viewport.Origin.X), y: float32(viewport.Origin.Y), w: float32(viewport.Size.Width), h: float32(viewport.Size.Height)}
+	vp := view.ViewProj
+	screen := viewRect{x: float32(viewport.Origin.X), y: float32(viewport.Origin.Y), w: float32(viewport.Size.Width), h: float32(viewport.Size.Height)}
 	anchor := vp.MulVec4(t.Pos.Vec4(1))
 	anchorIn := anchor.W > minClipW && anchor.Z >= 0 && anchor.Z <= anchor.W
 	if anchorIn {
@@ -117,15 +139,8 @@ func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t World
 		var depthSum float32
 		right := rot.RotateVec3(math3d.Vec3Right())
 		up := rot.RotateVec3(math3d.Vec3Up())
-		if t.CullBackFace {
-			normal := rot.RotateVec3(math3d.Vec3UnitZ())
-			toCam := cam.Pos.Sub(t.Pos)
-			if cam.Projection.Kind == scene3d.ProjectionOrthographic {
-				toCam = cam.Forward().Scale(-1)
-			}
-			if normal.Dot(toCam) <= 0 {
-				return out, false
-			}
+		if t.CullBackFace && view.facesAway(t.Pos, rot.RotateVec3(math3d.Vec3UnitZ())) {
+			return out, false
 		}
 		// world returns the world position of the text's atlas point (x, y), y down its lines.
 		world := func(x, y float32) math3d.Vec3 {
@@ -134,16 +149,16 @@ func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t World
 		for _, p := range placements {
 			w, h := p.W, p.H
 			c := world(p.X+w/2, p.Y+h/2)
-			cs, depth, ok := view.project(vp, c, true)
+			cs, depth, ok := screen.project(vp, c, true)
 			if !ok {
 				continue
 			}
 			rx := right.Scale(w / 2 * unit)
 			uy := up.Scale(h / 2 * unit)
-			r0, _, ok0 := view.project(vp, c.Sub(rx), false)
-			r1, _, ok1 := view.project(vp, c.Add(rx), false)
-			d0, _, ok2 := view.project(vp, c.Add(uy), false)
-			d1, _, ok3 := view.project(vp, c.Sub(uy), false)
+			r0, _, ok0 := screen.project(vp, c.Sub(rx), false)
+			r1, _, ok1 := screen.project(vp, c.Add(rx), false)
+			d0, _, ok2 := screen.project(vp, c.Add(uy), false)
+			d1, _, ok3 := screen.project(vp, c.Sub(uy), false)
 			if !ok0 || !ok1 || !ok2 || !ok3 {
 				continue
 			}
@@ -154,7 +169,7 @@ func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t World
 				Tx: cs.X - jx.X*w/2 - jy.X*h/2,
 				Ty: cs.Y - jx.Y*w/2 - jy.Y*h/2,
 			}
-			if view.overlaps(m, p.Glyph) {
+			if screen.overlaps(m, p.Glyph) {
 				out.Glyphs = append(out.Glyphs, WorldGlyph{Glyph: p.Glyph, Transform: m})
 				depthSum += depth
 			}
@@ -166,15 +181,15 @@ func (f *SDFFont) LayoutWorld(cam *scene3d.Camera, viewport core.Bounds, t World
 		if !anchorIn {
 			return out, false
 		}
-		s, _, _ := view.project(vp, t.Pos, false)
+		s, _, _ := screen.project(vp, t.Pos, false)
 		k := unit
 		if !screenSized {
 			// An offset along the camera's up keeps the anchor's w, so it moves proj[5]/w in NDC per world unit.
-			k = unit * cam.ProjMatrix()[5] * 0.5 * view.h / anchor.W
+			k = unit * view.Proj[5] * 0.5 * screen.h / anchor.W
 		}
 		for _, p := range placements {
 			m := math2d.Affine{A: k, D: k, Tx: s.X + k*p.X, Ty: s.Y + k*p.Y}
-			if view.overlaps(m, p.Glyph) {
+			if screen.overlaps(m, p.Glyph) {
 				out.Glyphs = append(out.Glyphs, WorldGlyph{Glyph: p.Glyph, Transform: m})
 			}
 		}
@@ -213,9 +228,9 @@ func (f *SDFFont) DrawLayout(d *core.Drawing, l WorldLayout) {
 	f.endAlpha(d, l.Options.Alpha)
 }
 
-// DrawWorld projects t through cam onto viewport, as LayoutWorld does, and draws it into d. To draw overlapping labels back to front, lay them out with LayoutWorld, sort them by Depth and draw them with DrawLayout instead.
-func (f *SDFFont) DrawWorld(d *core.Drawing, cam *scene3d.Camera, viewport core.Bounds, t WorldText) {
-	if l, ok := f.LayoutWorld(cam, viewport, t); ok {
+// DrawWorld projects t through view onto viewport, as LayoutWorld does, and draws it into d. To draw overlapping labels back to front, lay them out with LayoutWorld, sort them by Depth and draw them with DrawLayout instead.
+func (f *SDFFont) DrawWorld(d *core.Drawing, view WorldView, viewport core.Bounds, t WorldText) {
+	if l, ok := f.LayoutWorld(view, viewport, t); ok {
 		f.DrawLayout(d, l)
 	}
 }
@@ -254,9 +269,9 @@ type WorldQuad struct {
 
 // AppendWorldQuads lays out t and appends one [WorldQuad] per visible glyph (plus drop-shadow quads when Options.Effects.Shadow is set) to dst for depth-tested GPU SDF rendering, returning the extended slice.
 //
-// FacingFixed text with CullBackFace set and a non-nil cam is skipped when seen from behind, matching [SDFFont.LayoutWorld].
+// FacingFixed text with CullBackFace set is skipped, unless view is the zero WorldView, when seen from behind, matching [SDFFont.LayoutWorld].
 // The existing [SDFFont.DrawWorld] remains available for 2D overlays.
-func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, cam *scene3d.Camera, t WorldText) []WorldQuad {
+func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t WorldText) []WorldQuad {
 	if f == nil || t.Text == "" || !finite32(t.Options.Alpha) || t.Options.Alpha < 0 ||
 		!finite32(t.AnchorX) || !finite32(t.AnchorY) || !finite32(t.Options.MaxWidth) ||
 		!(f.Size > 0) || !finite32(f.Size) || !(f.DistanceRange > 0) || !finite32(f.DistanceRange) ||
@@ -279,15 +294,8 @@ func (f *SDFFont) AppendWorldQuads(dst []WorldQuad, cam *scene3d.Camera, t World
 		if t.Rot != (math3d.Quat{}) {
 			rot = t.Rot.Norm()
 		}
-		if t.CullBackFace && cam != nil {
-			normal := rot.RotateVec3(math3d.Vec3UnitZ())
-			toCam := cam.Pos.Sub(t.Pos)
-			if cam.Projection.Kind == scene3d.ProjectionOrthographic {
-				toCam = cam.Forward().Scale(-1)
-			}
-			if normal.Dot(toCam) <= 0 {
-				return dst
-			}
+		if t.CullBackFace && view != (WorldView{}) && view.facesAway(t.Pos, rot.RotateVec3(math3d.Vec3UnitZ())) {
+			return dst
 		}
 	}
 

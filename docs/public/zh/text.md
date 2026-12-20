@@ -120,11 +120,13 @@ NSGo 的 `core.Drawing` 没有逐次绘制的着色器，因此阈值处理在 C
 
 ## 3D 世界空间中的文字
 
-`font.DrawWorld(d, cam, viewport, t)` 通过 `scene3d.Camera` 把 `WorldText` 绘制到画布中，`viewport` 是相机视图在画布中的范围（单位为点，与 `render3d.ProjectSegment` 相同）：
+`font.DrawWorld(d, view, viewport, t)` 通过 `text.WorldView` 把 `WorldText` 绘制到画布中，`viewport` 是相机视图在画布中的范围（单位为点，与 `render3d.ProjectSegment` 相同）。`WorldView` 携带相机的视图投影矩阵、投影矩阵、位置、朝向以及是否为正交投影，因此 `text` 不链接任何 3D 包；`render3d.TextView(cam)` 由 `scene3d.Camera` 构造它：
 
 ```go
+view := render3d.TextView(cam)
+
 // 朝向镜头、随距离缩小的伤害数字。
-font.DrawWorld(d, cam, viewport, text.WorldText{
+font.DrawWorld(d, view, viewport, text.WorldText{
 	Text:    "128",
 	Pos:     enemy.Pos.Add(math3d.Vec3{Y: 2}),
 	Size:    0.5, // 每 em 的世界单位
@@ -133,7 +135,7 @@ font.DrawWorld(d, cam, viewport, text.WorldText{
 })
 
 // 固定在墙上、只能从正面阅读的标牌。
-font.DrawWorld(d, cam, viewport, text.WorldText{
+font.DrawWorld(d, view, viewport, text.WorldText{
 	Text:         "ARMORY",
 	Pos:          math3d.Vec3{X: 4, Y: 3},
 	Facing:       text.FacingFixed,
@@ -156,7 +158,7 @@ font.DrawWorld(d, cam, viewport, text.WorldText{
 
 要在 2D 叠层中从后往前绘制互相重叠的标签，先用 `font.LayoutWorld` 布局每个标签，按 `Depth` 从大到小排序 `WorldLayout`，再用 `font.DrawLayout` 绘制。`Depth` 取锚点的深度；固定文字的锚点在镜头后方或远裁剪面之外时，取其可见字形中心深度的平均值。
 
-需要与 3D 场景深度缓冲协同绘制（例如被墙体正确遮挡）时，调用 `font.AppendWorldQuads(dst, cam, t)` 输出 `WorldQuad` 记录（包含每个字形的锚点、尺寸、相对枢轴、图集 UV 矩形、填充色、描边色、归一化描边宽度、投影、朝向与 `FixedSize` 标志），并通过 `font.PageCount`、`font.PageSize`、`font.PageImage` 将距离场图集页上传到 `render3d.GPUSDFTextAtlas` 与 `render3d.GPUSDFTextBatch`（或直接使用 `render3d.Label3D`）。原有的 `DrawWorld` 仍保留用于 2D 叠层。
+需要与 3D 场景深度缓冲协同绘制（例如被墙体正确遮挡）时，调用 `font.AppendWorldQuads(dst, view, t)` 输出 `WorldQuad` 记录（包含每个字形的锚点、尺寸、相对枢轴、图集 UV 矩形、填充色、描边色、归一化描边宽度、投影、朝向与 `FixedSize` 标志），并通过 `font.PageCount`、`font.PageSize`、`font.PageImage` 将距离场图集页上传到 `render3d.GPUSDFTextAtlas` 与 `render3d.GPUSDFTextBatch`（或直接使用 `render3d.Label3D`）。原有的 `DrawWorld` 仍保留用于 2D 叠层。
 
 ## 使用 DrawPlatform 绘制平台文本
 

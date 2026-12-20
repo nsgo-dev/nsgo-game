@@ -92,12 +92,26 @@ func (l Label3D) WorldText() text.WorldText {
 	}
 }
 
-// AppendQuads appends l's laid-out SDF glyph quads to dst via [text.SDFFont.AppendWorldQuads].
+// TextView returns the camera data [text.SDFFont.LayoutWorld], [text.SDFFont.DrawWorld] and [text.SDFFont.AppendWorldQuads] project world-space text through. A nil cam returns the zero [text.WorldView].
+func TextView(cam *scene3d.Camera) text.WorldView {
+	if cam == nil {
+		return text.WorldView{}
+	}
+	return text.WorldView{
+		ViewProj:     cam.ViewProj(),
+		Proj:         cam.ProjMatrix(),
+		Pos:          cam.Pos,
+		Forward:      cam.Forward(),
+		Orthographic: cam.Projection.Kind == scene3d.ProjectionOrthographic,
+	}
+}
+
+// AppendQuads appends l's laid-out SDF glyph quads to dst via [text.SDFFont.AppendWorldQuads], seen through cam; a nil cam culls no back faces.
 func (l Label3D) AppendQuads(dst []text.WorldQuad, cam *scene3d.Camera) []text.WorldQuad {
 	if l.Font == nil {
 		return dst
 	}
-	return l.Font.AppendWorldQuads(dst, cam, l.WorldText())
+	return l.Font.AppendWorldQuads(dst, TextView(cam), l.WorldText())
 }
 
 // SDFTextUploadOptions configures how [AppendSDFGlyphData] and [GPUSDFTextBatch.UploadQuads]

@@ -17,6 +17,17 @@ import (
 // The test view is 200x200 points through a 90° camera: at 10 world units an em of 2 world units is 20 points, 1.25 points an atlas pixel.
 var testView = core.Bounds{Size: core.Size{Width: 200, Height: 200}}
 
+// viewOf is the text.WorldView of cam, as render3d.TextView builds it; text's tests cannot import render3d, which imports text.
+func viewOf(cam *scene3d.Camera) text.WorldView {
+	return text.WorldView{
+		ViewProj:     cam.ViewProj(),
+		Proj:         cam.ProjMatrix(),
+		Pos:          cam.Pos,
+		Forward:      cam.Forward(),
+		Orthographic: cam.Projection.Kind == scene3d.ProjectionOrthographic,
+	}
+}
+
 func cameraAt(pos math3d.Vec3) *scene3d.Camera {
 	cam := scene3d.NewPerspectiveCamera(pos, math.Pi/2, 1, 0.1, 1000)
 	if pos != (math3d.Vec3{Z: pos.Z}) {
@@ -36,7 +47,7 @@ func sameAffine(t *testing.T, what string, got, want math2d.Affine, eps float32)
 
 func layoutWorld(t *testing.T, f *text.SDFFont, cam *scene3d.Camera, wt text.WorldText) text.WorldLayout {
 	t.Helper()
-	l, ok := f.LayoutWorld(cam, testView, wt)
+	l, ok := f.LayoutWorld(viewOf(cam), testView, wt)
 	if !ok {
 		t.Fatalf("%q at %+v is not visible", wt.Text, wt.Pos)
 	}
@@ -145,15 +156,15 @@ func TestFixedTextSeenFromBehindIsMirroredOrCulled(t *testing.T) {
 		t.Fatalf("seen from behind: %+v, want a mirrored transform", m)
 	}
 	back.CullBackFace = true
-	if _, ok := f.LayoutWorld(cam, testView, back); ok {
+	if _, ok := f.LayoutWorld(viewOf(cam), testView, back); ok {
 		t.Fatal("culled text seen from behind is visible")
 	}
 	back.Rot = math3d.Quat{}
-	if _, ok := f.LayoutWorld(cam, testView, back); !ok {
+	if _, ok := f.LayoutWorld(viewOf(cam), testView, back); !ok {
 		t.Fatal("culled text seen from the front is hidden")
 	}
 	ortho := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 10}, 20, 1, 0.1, 100)
-	if _, ok := f.LayoutWorld(ortho, testView, back); !ok {
+	if _, ok := f.LayoutWorld(viewOf(ortho), testView, back); !ok {
 		t.Fatal("culled text seen from the front by an orthographic camera is hidden")
 	}
 }
@@ -182,15 +193,19 @@ func TestWorldTextOutOfViewIsHidden(t *testing.T) {
 			if wt.Size == 0 {
 				wt.Size = 2
 			}
-			if l, ok := f.LayoutWorld(cam, testView, wt); ok || len(l.Glyphs) != 0 {
+			if l, ok := f.LayoutWorld(viewOf(cam), testView, wt); ok || len(l.Glyphs) != 0 {
 				t.Fatalf("visible with %d glyphs", len(l.Glyphs))
 			}
 			d := &core.Drawing{}
-			f.DrawWorld(d, cam, testView, wt)
+			f.DrawWorld(d, viewOf(cam), testView, wt)
 			if len(d.Ops) != 0 {
 				t.Fatalf("drew %d ops", len(d.Ops))
 			}
 		})
+	}
+	// The zero WorldView is no camera, through which nothing is visible.
+	if l, ok := f.LayoutWorld(text.WorldView{}, testView, text.WorldText{Text: "IO", Size: 2}); ok || len(l.Glyphs) != 0 {
+		t.Fatalf("visible through the zero WorldView with %d glyphs", len(l.Glyphs))
 	}
 	// Of a sign the camera stands in front of, only the glyphs in view are kept.
 	sign := text.WorldText{Text: "IIIIIIIIII", Size: 2, Pos: math3d.Vec3{X: 5}, Facing: text.FacingFixed}
@@ -254,12 +269,12 @@ func TestDrawWorldDrawsBillboardsPlainAndTurnedTextTransformed(t *testing.T) {
 	f := loadTestSDF(t)
 	cam := cameraAt(math3d.Vec3{Z: 10})
 	d := &core.Drawing{}
-	f.DrawWorld(d, cam, testView, text.WorldText{Text: "IO", Size: 2})
+	f.DrawWorld(d, viewOf(cam), testView, text.WorldText{Text: "IO", Size: 2})
 	if len(d.Ops) != 2 || d.Ops[0].Kind != core.DrawImage || d.Ops[1].Kind != core.DrawImage {
 		t.Fatalf("billboard ops = %+v, want two plain images", d.Ops)
 	}
 	d = &core.Drawing{}
-	f.DrawWorld(d, cam, testView, text.WorldText{Text: "I", Size: 2, Facing: text.FacingFixed, Rot: math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), 0.5), Options: text.SDFOptions{Alpha: 0.5}})
+	f.DrawWorld(d, viewOf(cam), testView, text.WorldText{Text: "I", Size: 2, Facing: text.FacingFixed, Rot: math3d.QuatFromAxisAngle(math3d.Vec3UnitZ(), 0.5), Options: text.SDFOptions{Alpha: 0.5}})
 	kinds := make([]core.DrawKind, len(d.Ops))
 	for i, op := range d.Ops {
 		kinds[i] = op.Kind
@@ -295,7 +310,7 @@ func BenchmarkSDFDrawWorldCached(b *testing.B) {
 	for b.Loop() {
 		d.Ops = d.Ops[:0]
 		for _, l := range labels {
-			f.DrawWorld(d, cam, testView, l)
+			f.DrawWorld(d, viewOf(cam), testView, l)
 		}
 	}
 }
@@ -318,8 +333,8 @@ func FuzzLoadSDFFont(f *testing.F) {
 		font.CacheBytes = 1 << 20
 		d := &core.Drawing{}
 		font.Draw(d, "IO O\nI", 3, 4, text.SDFOptions{Size: 24, Outline: 0.1, OutlineColor: core.RGB(0), MaxWidth: 40})
-		font.DrawWorld(d, cam, testView, text.WorldText{Text: "IO", Size: 1, Facing: text.FacingFixed, Rot: math3d.QuatFromAxisAngle(math3d.Vec3Up(), 0.7)})
-		font.DrawWorld(d, cam, testView, text.WorldText{Text: "OI", Size: 1})
+		font.DrawWorld(d, viewOf(cam), testView, text.WorldText{Text: "IO", Size: 1, Facing: text.FacingFixed, Rot: math3d.QuatFromAxisAngle(math3d.Vec3Up(), 0.7)})
+		font.DrawWorld(d, viewOf(cam), testView, text.WorldText{Text: "OI", Size: 1})
 	})
 }
 
@@ -331,15 +346,17 @@ func ExampleSDFFont_DrawWorld() {
 	}
 	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 2, Z: 8}, math3d.DegToRad(60), 16.0/9, 0.1, 100)
 	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	// render3d.TextView(cam) builds the same view.
+	view := text.WorldView{ViewProj: cam.ViewProj(), Proj: cam.ProjMatrix(), Pos: cam.Pos, Forward: cam.Forward()}
 	viewport := core.Bounds{Size: core.Size{Width: 640, Height: 360}}
 
 	// In a core.Canvas's Draw: a damage number over an enemy's head, and a sign on a wall.
 	d := &core.Drawing{}
-	font.DrawWorld(d, cam, viewport, text.WorldText{
+	font.DrawWorld(d, view, viewport, text.WorldText{
 		Text: "IO", Pos: math3d.Vec3{Y: 1.5}, Size: 0.5, AnchorX: 0.5, AnchorY: 1,
 		Options: text.SDFOptions{Color: core.RGB(0xffd23f), Outline: 0.08, OutlineColor: core.RGB(0x000000), PixelScale: 2},
 	})
-	font.DrawWorld(d, cam, viewport, text.WorldText{
+	font.DrawWorld(d, view, viewport, text.WorldText{
 		Text: "OI", Pos: math3d.Vec3{X: 2, Y: 1}, Size: 0.4, Facing: text.FacingFixed,
 		Rot: math3d.QuatFromAxisAngle(math3d.Vec3Up(), -math.Pi/4), CullBackFace: true,
 	})
@@ -394,7 +411,7 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 			OutlineColor: core.RGB(0x102030),
 		},
 	}
-	quads := f.AppendWorldQuads(nil, cam, wt)
+	quads := f.AppendWorldQuads(nil, viewOf(cam), wt)
 	if len(quads) != 2 {
 		t.Fatalf("len(quads) = %d, want 2", len(quads))
 	}
@@ -420,7 +437,7 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 	}
 
 	// Screen-sized fixed label sets FixedSize=true and sizes in points.
-	fixed := f.AppendWorldQuads(nil, cam, text.WorldText{
+	fixed := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{
 		Text:       "I",
 		Pos:        math3d.Vec3{Z: -5},
 		ScreenSize: 24,
@@ -437,7 +454,7 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 
 	// FacingFixed + CullBackFace skips quads when viewed from behind.
 	backCam := cameraAt(math3d.Vec3{Z: -10})
-	culled := f.AppendWorldQuads(nil, backCam, text.WorldText{
+	culled := f.AppendWorldQuads(nil, viewOf(backCam), text.WorldText{
 		Text:         "I",
 		Size:         2,
 		Facing:       text.FacingFixed,
@@ -446,7 +463,7 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 	if len(culled) != 0 {
 		t.Fatalf("culled fixed quads = %d, want 0", len(culled))
 	}
-	uncull := f.AppendWorldQuads(nil, backCam, text.WorldText{
+	uncull := f.AppendWorldQuads(nil, viewOf(backCam), text.WorldText{
 		Text:         "I",
 		Size:         2,
 		Facing:       text.FacingFixed,
@@ -455,9 +472,13 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 	if len(uncull) != 1 || uncull[0].Facing != text.FacingFixed {
 		t.Fatalf("uncull fixed quads = %+v, want 1 FacingFixed quad", uncull)
 	}
+	// The zero WorldView is no camera, so no face is culled.
+	if got := f.AppendWorldQuads(nil, text.WorldView{}, text.WorldText{Text: "I", Size: 2, Facing: text.FacingFixed, Rot: math3d.QuatFromAxisAngle(math3d.Vec3Up(), math.Pi), CullBackFace: true}); len(got) != 1 {
+		t.Fatalf("zero WorldView culled fixed quads = %d, want 1", len(got))
+	}
 
 	// Shadow effect prepends shadow quads before foreground quads.
-	shadowed := f.AppendWorldQuads(nil, cam, text.WorldText{
+	shadowed := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{
 		Text: "IO",
 		Size: 2,
 		Options: text.SDFOptions{
@@ -478,28 +499,28 @@ func TestAppendWorldQuadsMatchesWorldTextOptions(t *testing.T) {
 	// Invalid inputs append nothing.
 	nan := float32(math.NaN())
 	var nilFont *text.SDFFont
-	if got := nilFont.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: 2}); len(got) != 0 {
+	if got := nilFont.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: 2}); len(got) != 0 {
 		t.Fatalf("nil font emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "", Size: 2}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "", Size: 2}); len(got) != 0 {
 		t.Fatalf("empty text emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: -1}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: -1}); len(got) != 0 {
 		t.Fatalf("negative size emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: nan}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: nan}); len(got) != 0 {
 		t.Fatalf("NaN size emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: 2, Options: text.SDFOptions{Alpha: -0.1}}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: 2, Options: text.SDFOptions{Alpha: -0.1}}); len(got) != 0 {
 		t.Fatalf("negative alpha emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: 2, Options: text.SDFOptions{Alpha: nan}}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: 2, Options: text.SDFOptions{Alpha: nan}}); len(got) != 0 {
 		t.Fatalf("NaN alpha emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: 2, AnchorX: nan}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: 2, AnchorX: nan}); len(got) != 0 {
 		t.Fatalf("NaN AnchorX emitted %d quads", len(got))
 	}
-	if got := f.AppendWorldQuads(nil, cam, text.WorldText{Text: "I", Size: 2, Facing: text.FacingFixed, Rot: math3d.Quat{W: nan}}); len(got) != 0 {
+	if got := f.AppendWorldQuads(nil, viewOf(cam), text.WorldText{Text: "I", Size: 2, Facing: text.FacingFixed, Rot: math3d.Quat{W: nan}}); len(got) != 0 {
 		t.Fatalf("NaN Rot emitted %d quads", len(got))
 	}
 }

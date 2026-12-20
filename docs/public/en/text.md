@@ -120,11 +120,13 @@ NSGo's `core.Drawing` has no per-draw shader, so the threshold runs on the CPU: 
 
 ## Text in 3D world space
 
-`font.DrawWorld(d, cam, viewport, t)` draws a `WorldText` through a `scene3d.Camera` into a canvas, with `viewport` the camera's view in the canvas's points (as `render3d.ProjectSegment`'s):
+`font.DrawWorld(d, view, viewport, t)` draws a `WorldText` through a `text.WorldView` into a canvas, with `viewport` the camera's view in the canvas's points (as `render3d.ProjectSegment`'s). A `WorldView` carries the camera's view-projection and projection matrices, position, forward direction and whether it is orthographic, so `text` links no 3D package; `render3d.TextView(cam)` builds one from a `scene3d.Camera`:
 
 ```go
+view := render3d.TextView(cam)
+
 // A damage number that faces the camera and shrinks with distance.
-font.DrawWorld(d, cam, viewport, text.WorldText{
+font.DrawWorld(d, view, viewport, text.WorldText{
 	Text:    "128",
 	Pos:     enemy.Pos.Add(math3d.Vec3{Y: 2}),
 	Size:    0.5, // world units an em
@@ -133,7 +135,7 @@ font.DrawWorld(d, cam, viewport, text.WorldText{
 })
 
 // A sign fixed on a wall, read from the wall's front only.
-font.DrawWorld(d, cam, viewport, text.WorldText{
+font.DrawWorld(d, view, viewport, text.WorldText{
 	Text:         "ARMORY",
 	Pos:          math3d.Vec3{X: 4, Y: 3},
 	Facing:       text.FacingFixed,
@@ -156,7 +158,7 @@ A billboard is hidden when its anchor is behind the camera or past the far plane
 
 To draw overlapping labels back to front in a 2D overlay, lay each out with `font.LayoutWorld`, sort the `WorldLayout`s by `Depth` (highest first) and draw them with `font.DrawLayout`. `Depth` is the anchor's, or, for fixed text whose anchor is behind the camera or past the far plane, the mean of its visible glyphs' centers.
 
-For depth-tested 3D GPU text (occluded cleanly behind walls and geometry), call `font.AppendWorldQuads(dst, cam, t)` to emit `WorldQuad` records carrying each glyph's anchor, size, quad-relative pivot, atlas UV rectangle, fill color, outline color, normalized outline width, drop shadow, facing, and `FixedSize` flag, and upload the font's distance-field pages via `font.PageCount`, `font.PageSize`, and `font.PageImage` into `render3d.GPUSDFTextAtlas` and `render3d.GPUSDFTextBatch` (or wrap them with `render3d.Label3D`). `DrawWorld` remains available for 2D overlays.
+For depth-tested 3D GPU text (occluded cleanly behind walls and geometry), call `font.AppendWorldQuads(dst, view, t)` to emit `WorldQuad` records carrying each glyph's anchor, size, quad-relative pivot, atlas UV rectangle, fill color, outline color, normalized outline width, drop shadow, facing, and `FixedSize` flag, and upload the font's distance-field pages via `font.PageCount`, `font.PageSize`, and `font.PageImage` into `render3d.GPUSDFTextAtlas` and `render3d.GPUSDFTextBatch` (or wrap them with `render3d.Label3D`). `DrawWorld` remains available for 2D overlays.
 
 ## Platform text with DrawPlatform
 

@@ -407,3 +407,19 @@ func TestLabel3DFixedSizeGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestTextViewCarriesTheCameraWorldTextNeeds(t *testing.T) {
+	if got := render3d.TextView(nil); got != (text.WorldView{}) {
+		t.Fatalf("TextView(nil) = %+v, want the zero WorldView", got)
+	}
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{X: 1, Y: 2, Z: 8}, math3d.DegToRad(60), 16.0/9, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	want := text.WorldView{ViewProj: cam.ViewProj(), Proj: cam.ProjMatrix(), Pos: cam.Pos, Forward: cam.Forward()}
+	if got := render3d.TextView(cam); got != want {
+		t.Fatalf("TextView(perspective) = %+v, want %+v", got, want)
+	}
+	ortho := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 10}, 20, 1, 0.1, 100)
+	if got := render3d.TextView(ortho); !got.Orthographic || got.Forward != ortho.Forward() {
+		t.Fatalf("TextView(orthographic) = %+v, want Orthographic with the camera's Forward", got)
+	}
+}
