@@ -1,14 +1,6 @@
-// Package savepart is experimental: its API and documented formats may change in a minor release; see https://nsgo.games/docs/stability/.
+// Package savepart defines the JSON-backed save-part interfaces and typed function adapters shared by headless gameplay packages (such as stats, inventory, ability, quest, flow and dialogue) and save.Game without importing NSGo's UI or audio runtime.
 //
-// Package savepart defines the JSON-backed save-part interfaces and typed
-// function adapters shared by headless gameplay packages (such as stats,
-// inventory and ability) and save.Game without importing NSGo's UI or
-// audio runtime.
-//
-// Every Part, StagedPart and Resetter returned here structurally satisfies the
-// matching interface in github.com/nsgo-dev/nsgo-game/pkg/save, so gameplay
-// subsystems can register their SavePart directly on save.Game while keeping
-// their own dependency graph NSGo-free.
+// Every Part, StagedPart and Resetter returned here structurally satisfies the matching interface in github.com/nsgo-dev/nsgo-game/pkg/save, so gameplay subsystems can register their parts directly on save.Game while keeping their own dependency graph NSGo-free.
 package savepart
 
 import "encoding/json"

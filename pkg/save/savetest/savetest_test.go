@@ -122,8 +122,8 @@ abilities:
 	g.Register("quests", 1, quests.SavePart())
 	g.Register("stats", 1, sheet.SavePart())
 	g.Register("abilities", 1, caster.SavePart())
-	g.Register("machine", 1, mach.SavePart())
-	g.Register("dialogue", 1, runner.SavePart())
+	g.Register("machine", 1, mach.Part())
+	g.Register("dialogue", 1, runner.Part())
 	g.Register("world", 1, world.SavePart())
 	g.Register("persistence", 1, pers)
 

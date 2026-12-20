@@ -4,13 +4,19 @@ import (
 	"errors"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 )
 
-// SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and
-// restores m through save.Game. Loading validates the snapshot before mutating m, and resets m to
-// its unstarted initial state when loading an older save slot that omits this part.
+// SavePart returns m.Part as a save.Part.
+//
+// Deprecated: Use Machine.Part, which returns the same part without linking pkg/save.
 func (m *Machine[S]) SavePart() save.Part {
-	return save.StagedFuncPart(
+	return m.Part()
+}
+
+// Part returns a savepart.Part (structurally implementing save.Part, save.StagedPart and save.Resetter) that saves and restores m through save.Game. Loading validates the snapshot before mutating m, and resets m to its unstarted initial state when loading an older save slot that omits this part.
+func (m *Machine[S]) Part() savepart.Part {
+	return savepart.StagedFuncPart(
 		func() (MachineSnapshot[S], error) {
 			if m == nil {
 				return MachineSnapshot[S]{}, errors.New("flow: nil machine")
@@ -31,11 +37,16 @@ func (m *Machine[S]) SavePart() save.Part {
 	)
 }
 
-// SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and
-// restores r through save.Game. Loading validates the snapshot against r's document before mutating r,
-// and resets r to idle with empty self switches and variables when loading an older save slot.
+// SavePart returns r.Part as a save.Part.
+//
+// Deprecated: Use EventRunner.Part, which returns the same part without linking pkg/save.
 func (r *EventRunner) SavePart() save.Part {
-	return save.StagedFuncPart(
+	return r.Part()
+}
+
+// Part returns a savepart.Part (structurally implementing save.Part, save.StagedPart and save.Resetter) that saves and restores r through save.Game. Loading validates the snapshot against r's document before mutating r, and resets r to idle with empty self switches and variables when loading an older save slot.
+func (r *EventRunner) Part() savepart.Part {
+	return savepart.StagedFuncPart(
 		func() (EventSnapshot, error) {
 			if r == nil {
 				return EventSnapshot{}, errors.New("flow: nil event runner")

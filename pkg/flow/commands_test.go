@@ -487,22 +487,22 @@ pages:
 		t.Fatalf("state mutated on failed Restore: %+v", r.Snapshot())
 	}
 
-	// SavePart round-trip through save.Game.
+	// Part round-trip through save.Game.
 	store := save.NewFileStore(t.TempDir())
 	g := save.NewGame()
-	g.Register("chest", 1, r.SavePart())
+	g.Register("chest", 1, r.Part())
 	if err := g.Save(store, "slot1"); err != nil {
 		t.Fatalf("save.Game.Save: %v", err)
 	}
 
 	r2 := flow.NewEventRunner(doc)
 	g2 := save.NewGame()
-	g2.Register("chest", 1, r2.SavePart())
+	g2.Register("chest", 1, r2.Part())
 	if err := g2.Load(store, "slot1"); err != nil {
 		t.Fatalf("save.Game.Load: %v", err)
 	}
 	if !r2.Running() || r2.Snapshot().Waiting != 600*time.Millisecond {
-		t.Fatalf("restored SavePart = %+v, want waiting=600ms", r2.Snapshot())
+		t.Fatalf("restored Part = %+v, want waiting=600ms", r2.Snapshot())
 	}
 	if !r2.Update(600 * time.Millisecond) {
 		t.Fatal("expected completion after remaining 600ms")

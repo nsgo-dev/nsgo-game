@@ -297,7 +297,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/rpgdata` | Experimental | [rpgdata](rpgdata.md) |
 | `game/pkg/rts` | Experimental | [rts](rts.md) |
 | `game/pkg/save` | Stable | [save](save.md) |
-| `game/pkg/save/savepart` | Experimental | [save](save.md) |
+| `game/pkg/save/savepart` | Stable | [save](save.md) |
 | `game/pkg/save/savetest` | Experimental | [save](save.md) |
 | `game/pkg/scene` | Stable | [scene](scene.md) |
 | `game/pkg/scene3d` | Experimental | [scene3d](scene3d.md) |

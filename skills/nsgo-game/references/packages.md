@@ -160,7 +160,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | Package | Status | Purpose |
 | --- | --- | --- |
 | `game/pkg/save` | Stable | Versioned JSON save slots, schema migrations, player settings, part registries and scene object persistence |
-| `game/pkg/save/savepart` | Experimental | NSGo-free `Part`, `StagedPart`, `Resetter`, `FuncPart` and `StagedFuncPart` interfaces/adapters structurally compatible with `save.Game` |
+| `game/pkg/save/savepart` | Stable | NSGo-free `Part`, `StagedPart`, `Resetter`, `FuncPart` and `StagedFuncPart` interfaces/adapters structurally compatible with `save.Game` |
 | `game/pkg/save/savetest` | Experimental | Round-trip test helpers for `save.Game` registries |
 | `game/pkg/online/netplay` | Experimental | Cross-target WebSocket/UDP/loopback transports with per-peer congestion pacing/coalescing/piggyback ACKs, `NewListenHost` listen-server host-and-play wrapper, snapshot replication, lockstep/rollback |
 | `game/pkg/online/netplay/lagcomp` | Experimental | Bounded server-side 2D and 3D lag-compensated raycast, shape/sphere cast, and overlap queries over recent hit-volume snapshots |
