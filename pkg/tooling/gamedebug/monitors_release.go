@@ -4,7 +4,6 @@ package gamedebug
 
 import (
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
-	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
@@ -50,12 +49,3 @@ func MonitorRigidPhysics(*Monitors, *physics.RigidWorld) {}
 
 // MonitorPhysics3D is a no-op in release builds.
 func MonitorPhysics3D(*Monitors, *physics3d.World) {}
-
-// MonitorNet is a no-op in release builds.
-func MonitorNet(*Monitors, func() netplay.ReplicationStats) {}
-
-// MonitorNetBandwidth is a no-op in release builds.
-func MonitorNetBandwidth(*Monitors, *NetMonitor) {}
-
-// MonitorRollback is a no-op in release builds.
-func MonitorRollback(*Monitors, func() netplay.RollbackStats) {}

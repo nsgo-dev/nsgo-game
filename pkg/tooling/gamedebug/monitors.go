@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
-	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
@@ -258,86 +257,5 @@ func MonitorPhysics3D(m *Monitors, w *physics3d.World) {
 			}
 		}
 		return float64(awake)
-	})
-}
-
-// MonitorNet registers built-in netplay replication monitors ("net/bytes_sent",
-// "net/bytes_per_tick", "net/packets_sent", "net/snapshots_sent", and
-// "net/snapshots_deferred") sampled from stats.
-func MonitorNet(m *Monitors, stats func() netplay.ReplicationStats) {
-	if m == nil || stats == nil {
-		return
-	}
-	m.Add(MonitorNameNetBytesSent, "bytes", func() float64 {
-		return float64(stats().BytesSent)
-	})
-	m.Add(MonitorNameNetBytesPerTick, "bytes/tick", func() float64 {
-		return stats().AvgBytesPerTick
-	})
-	m.Add(MonitorNameNetPacketsSent, "count", func() float64 {
-		return float64(stats().PacketsSent)
-	})
-	m.Add(MonitorNameNetSnapshotsSent, "count", func() float64 {
-		return float64(stats().SnapshotsSent)
-	})
-	m.Add(MonitorNameNetSnapshotsDeferred, "count", func() float64 {
-		return float64(stats().SnapshotsDeferred)
-	})
-}
-
-// MonitorNetBandwidth registers built-in transport bandwidth monitors
-// ("net/bytes_out", "net/bytes_in", "net/packets_out", and "net/packets_in")
-// sampled from nm's zero-allocation snapshot.
-func MonitorNetBandwidth(m *Monitors, nm *NetMonitor) {
-	if m == nil || nm == nil {
-		return
-	}
-	m.Add(MonitorNameNetBytesOut, "bytes/s", func() float64 {
-		var total float64
-		for _, ch := range nm.Snapshot().Channels {
-			total += ch.SendBytesPerSec
-		}
-		return total
-	})
-	m.Add(MonitorNameNetBytesIn, "bytes/s", func() float64 {
-		var total float64
-		for _, ch := range nm.Snapshot().Channels {
-			total += ch.RecvBytesPerSec
-		}
-		return total
-	})
-	m.Add(MonitorNameNetPacketsOut, "packets/s", func() float64 {
-		var total float64
-		for _, ch := range nm.Snapshot().Channels {
-			total += ch.SendPacketsPerSec
-		}
-		return total
-	})
-	m.Add(MonitorNameNetPacketsIn, "packets/s", func() float64 {
-		var total float64
-		for _, ch := range nm.Snapshot().Channels {
-			total += ch.RecvPacketsPerSec
-		}
-		return total
-	})
-}
-
-// MonitorRollback registers built-in rollback netcode monitors ("net/rollbacks",
-// "net/rollback_depth", "net/mispredictions", and "net/desyncs") sampled from stats.
-func MonitorRollback(m *Monitors, stats func() netplay.RollbackStats) {
-	if m == nil || stats == nil {
-		return
-	}
-	m.Add(MonitorNameNetRollbacks, "count", func() float64 {
-		return float64(stats().Rollbacks)
-	})
-	m.Add(MonitorNameNetRollbackDepth, "frames", func() float64 {
-		return float64(stats().MaxRollbackDepth)
-	})
-	m.Add(MonitorNameNetMispredictions, "count", func() float64 {
-		return float64(stats().Mispredictions)
-	})
-	m.Add(MonitorNameNetDesyncs, "count", func() float64 {
-		return float64(stats().Desyncs)
 	})
 }

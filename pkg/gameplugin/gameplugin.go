@@ -18,7 +18,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
-	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 )
 
 // APIVersion is the runtime plugin API contract version supported by this engine build.
@@ -202,6 +201,14 @@ type codecEntry struct {
 	fn     func(*entities.World) error
 }
 
+// Console is the developer console [Host.Console] registers plugin commands on. *gamedebug.Console implements it in both debug and release builds; taking an interface keeps this runtime package from linking pkg/tooling/gamedebug.
+type Console interface {
+	// RegisterCommand adds or replaces the command name.
+	RegisterCommand(name, help string, fn func(args []string) (string, error))
+	// HasCommand reports whether name is already a registered or built-in command.
+	HasCommand(name string) bool
+}
+
 // Host holds the runtime registries that [Install] wires plugins into. Any nil registry field skips that kind of contribution.
 type Host struct {
 	// Components receives plugin scene component types (including ComponentType.Spawn) when non-nil.
@@ -211,7 +218,7 @@ type Host struct {
 	// DataTables receives plugin data-table row types when non-nil.
 	DataTables *datatable.Registry
 	// Console receives plugin console commands when non-nil.
-	Console *gamedebug.Console
+	Console Console
 
 	installed    []Installed
 	installedSet map[string]struct{}
@@ -349,15 +356,6 @@ func Install(h *Host, ps ...Plugin) error {
 	var resourceKindPlan []resourceKindItem
 	var busEffectPlan []busEffectItem
 
-	var existingConsole map[string]struct{}
-	if h.Console != nil {
-		cmds := h.Console.Commands()
-		existingConsole = make(map[string]struct{}, len(cmds))
-		for _, c := range cmds {
-			existingConsole[c.Name] = struct{}{}
-		}
-	}
-
 	// Phase 1: pre-flight validation of all plugins and non-global contributions.
 	for _, p := range ps {
 		if err := manifest.ValidateName(p.Name); err != nil {
@@ -490,10 +488,8 @@ func Install(h *Host, ps ...Plugin) error {
 			if prev, dup := batchConsole[cmd.Name]; dup {
 				return fmt.Errorf("plugin %q: %w: console command %q already declared by plugin %q", p.Name, ErrConflict, cmd.Name, prev)
 			}
-			if existingConsole != nil {
-				if _, exists := existingConsole[cmd.Name]; exists {
-					return fmt.Errorf("plugin %q: %w: console command %q is already registered on console", p.Name, ErrConflict, cmd.Name)
-				}
+			if h.Console != nil && h.Console.HasCommand(cmd.Name) {
+				return fmt.Errorf("plugin %q: %w: console command %q is already registered on console", p.Name, ErrConflict, cmd.Name)
 			}
 			batchConsole[cmd.Name] = p.Name
 		}

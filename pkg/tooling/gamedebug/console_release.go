@@ -50,6 +50,9 @@ func (*Console) SetTunable(string, any, bool) (TunableChange, error) {
 	return TunableChange{}, errors.New("gamedebug: console disabled in release builds")
 }
 
+// HasCommand always returns false in release builds.
+func (*Console) HasCommand(string) bool { return false }
+
 // Commands always returns nil in release builds.
 func (*Console) Commands() []CommandInfo { return nil }
 

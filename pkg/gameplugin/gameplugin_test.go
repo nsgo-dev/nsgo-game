@@ -290,7 +290,7 @@ func TestInstallCollisionLeavesNothingRegistered(t *testing.T) {
 			}
 			beforeComps := h.Components.Names()
 			beforeOrder := h.Scheduler.Order()
-			beforeCmds := h.Console.Commands()
+			beforeCmds := h.Console.(*gamedebug.Console).Commands()
 
 			err := Install(h, tc.plugins...)
 			if !errors.Is(err, ErrConflict) {
@@ -302,8 +302,8 @@ func TestInstallCollisionLeavesNothingRegistered(t *testing.T) {
 			if !reflect.DeepEqual(h.Scheduler.Order(), beforeOrder) {
 				t.Fatalf("Scheduler mutated: got %v, want %v", h.Scheduler.Order(), beforeOrder)
 			}
-			if !reflect.DeepEqual(h.Console.Commands(), beforeCmds) {
-				t.Fatalf("Console mutated: got %v, want %v", h.Console.Commands(), beforeCmds)
+			if !reflect.DeepEqual(h.Console.(*gamedebug.Console).Commands(), beforeCmds) {
+				t.Fatalf("Console mutated: got %v, want %v", h.Console.(*gamedebug.Console).Commands(), beforeCmds)
 			}
 			if _, ok := h.DataTables.Lookup("fresh.yaml"); ok {
 				t.Fatal("DataTables mutated with fresh.yaml")
@@ -605,7 +605,7 @@ func TestInstallRowTypesConsoleAndEscapeHatch(t *testing.T) {
 	if h.DataTables.Match("data/items.yaml") != itemRT {
 		t.Fatal("DataTables did not match registered row type")
 	}
-	out, err := h.Console.Exec("grant 100")
+	out, err := h.Console.(*gamedebug.Console).Exec("grant 100")
 	if err != nil || out != "granted 100" {
 		t.Fatalf("Console.Exec = %q, %v", out, err)
 	}

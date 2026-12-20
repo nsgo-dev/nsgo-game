@@ -169,20 +169,20 @@ monitors := overlay.Monitors()
 gamedebug.MonitorEntities(monitors, world)
 gamedebug.MonitorParticles(monitors, func() []*particles.Emitter { return emitters })
 gamedebug.MonitorPhysics(monitors, physWorld)
-gamedebug.MonitorNet(monitors, serverWorld.Stats)
+netdebug.MonitorNet(monitors, serverWorld.Stats)
 monitors.Add("game/enemies_alive", "count", func() float64 { return float64(enemiesAlive) })
 ```
 
-Built-in registration helpers attach stable, prefix-grouped monitor names (also exported as `MonitorName*` constants):
+Built-in registration helpers attach stable, prefix-grouped monitor names (also exported as `MonitorName*` constants). The three `net/` helpers live in `pkg/tooling/gamedebug/netdebug`, so games that never use netplay, and every release build, do not link it:
 
 - **`MonitorEntities(m, world)`**: `entities/alive` (`count`)
 - **`MonitorParticles(m, emitters)`**: `particles/active` (`count`), `particles/emitters` (`count`)
 - **`MonitorPhysics(m, world)`**: `physics/bodies` (`count`), `physics/triggers` (`count`)
 - **`MonitorRigidPhysics(m, world)`**: `physics/rigid_bodies` (`count`), `physics/rigid_awake` (`count`), `physics/joints` (`count`)
 - **`MonitorPhysics3D(m, world)`**: `physics3d/bodies` (`count`), `physics3d/awake` (`count`)
-- **`MonitorNet(m, stats)`**: `net/bytes_sent` (`bytes`), `net/bytes_per_tick` (`bytes/tick`), `net/packets_sent` (`count`), `net/snapshots_sent` (`count`), `net/snapshots_deferred` (`count`)
-- **`MonitorNetBandwidth(m, netMon)`**: `net/bytes_out` (`bytes/s`), `net/bytes_in` (`bytes/s`), `net/packets_out` (`packets/s`), `net/packets_in` (`packets/s`)
-- **`MonitorRollback(m, stats)`**: `net/rollbacks` (`count`), `net/rollback_depth` (`frames`), `net/mispredictions` (`count`), `net/desyncs` (`count`)
+- **`netdebug.MonitorNet(m, stats)`**: `net/bytes_sent` (`bytes`), `net/bytes_per_tick` (`bytes/tick`), `net/packets_sent` (`count`), `net/snapshots_sent` (`count`), `net/snapshots_deferred` (`count`)
+- **`netdebug.MonitorNetBandwidth(m, netMon)`**: `net/bytes_out` (`bytes/s`), `net/bytes_in` (`bytes/s`), `net/packets_out` (`packets/s`), `net/packets_in` (`packets/s`)
+- **`netdebug.MonitorRollback(m, stats)`**: `net/rollbacks` (`count`), `net/rollback_depth` (`frames`), `net/mispredictions` (`count`), `net/desyncs` (`count`)
 
 `monitors.Series()` returns registration-ordered snapshots with the latest value and chronological samples, `monitors.Get(name)` fetches one series, and `monitors.Reset()` clears samples while preserving registrations. Monitor callbacks run once per recorded frame and should return a scalar without mutating game state or allocating. [`game/mcp`](mcp.md)'s `game_perf_readout` includes latest monitor values, `game_perf_monitor` returns one series' history, and the [editor's Profiler panel](editor.md#profiler-panel-and-frame-time-strip-912) charts them in its **Monitors** tab and exports them as counter events. The registry, built-in helpers, and sampling compile to no-ops under `-tags release`.
 
@@ -312,12 +312,12 @@ Under `-tags release`, `gamedebug.Enabled()` returns `false`, `Overlay.View(cx)`
 
 ## Network inspector
 
-Pass `Options.Net func() NetSnapshot` (or push snapshots with `Overlay.SetNet`) to show a live network panel inside the overlay. The panel displays per-channel and per-peer bytes/s and packets/s, per-peer RTT and packet loss from `netplay.LinkReporter` (`NetPeerStats.Link` when `HasLink` is true), the transport's `netplay.InboxStats` counters (highlighting dropped unreliable packets, refused reliable packets, or an active reliable backlog), and the most recent decoded wire message types.
+Pass `Options.Net func() NetSnapshot` (or push snapshots with `Overlay.SetNet`) to show a live network panel inside the overlay. The panel displays per-channel and per-peer bytes/s and packets/s, per-peer RTT and packet loss from `netplay.LinkReporter` (`NetPeerStats.Link` when `HasLink` is true), the transport's inbox counters (`NetSnapshot.Inbox`, a copy of `netplay.InboxStats`) (highlighting dropped unreliable packets, refused reliable packets, or an active reliable backlog), and the most recent decoded wire message types.
 
-To feed the panel without per-frame heap allocations, wrap your `netplay.Transport` with `gamedebug.NewNetMonitor` and call `SampleFrame(dt)` once per frame:
+To feed the panel without per-frame heap allocations, wrap your `netplay.Transport` with `netdebug.NewNetMonitor` from `pkg/tooling/gamedebug/netdebug` and call `SampleFrame(dt)` once per frame:
 
 ```go
-netMon := gamedebug.NewNetMonitor(12)
+netMon := netdebug.NewNetMonitor(12)
 transport = netMon.Wrap(transport)
 
 overlay := gamedebug.New(gamedebug.Options{
@@ -325,7 +325,7 @@ overlay := gamedebug.New(gamedebug.Options{
 })
 ```
 
-`NetMonitor` decodes sent and received packets using the generated `pkg/online/netplay/wire` codecs into reused struct buffers, so steady-state packet observation, rate sampling, and `Overlay.RecordFrame` perform zero heap allocations. Under `-tags release`, `NewNetMonitor` returns a no-op stub and `Wrap` returns the inner transport unchanged.
+`NetMonitor` decodes sent and received packets using the generated `pkg/online/netplay/wire` codecs into reused struct buffers, so steady-state packet observation, rate sampling, and `Overlay.RecordFrame` perform zero heap allocations. Under `-tags release`, `NewNetMonitor` returns a no-op stub and `Wrap` returns the inner transport unchanged. The snapshot types (`NetChannel`, `NetPeer`, `NetLinkStats`, `NetInboxStats`) mirror their netplay counterparts so `gamedebug` itself never imports netplay.
 
 The overlay's own pause, step and time scale controls are in [Pausing, stepping and scaling the loop](#pausing-stepping-and-scaling-the-loop).
 

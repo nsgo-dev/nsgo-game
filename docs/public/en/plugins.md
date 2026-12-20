@@ -44,7 +44,7 @@ A `gameplugin.Host` groups the registries a game wants plugins to populate; any 
 - `Host.Components` (`*sceneformat.ComponentRegistry`): merges each plugin's `Components` (preserving `ComponentType.Spawn`) in plugin and slice order.
 - `Host.Scheduler` (`*entities.Scheduler`): ensures the four standard stage anchor pairs exist once per scheduler, then registers each plugin's `Systems` in plugin and slice order.
 - `Host.DataTables` (`*datatable.Registry`): registers each plugin's `RowTypes` in sorted file-pattern order.
-- `Host.Console` (`*gamedebug.Console`): registers each plugin's `Console` commands in slice order, refusing collisions with built-in or previously registered commands.
+- `Host.Console` (a `gameplugin.Console`, such as `*gamedebug.Console`): registers each plugin's `Console` commands in slice order, refusing collisions with built-in or previously registered commands. Taking an interface keeps `gameplugin` from linking `pkg/tooling/gamedebug`.
 - `Host.OnWorld(w)` runs every installed plugin's `Codecs` callback on `w` in installation order. Call `OnWorld` on every `entities.World` the game creates (including fresh worlds restored from save snapshots).
 - `Host.Plugins()` returns installed plugin metadata (`Name`, `Module`, and `Version` resolved from `runtime/debug.ReadBuildInfo`, returning `"(devel)"` for local builds or replace directives without a version). `Host.Has(name)` reports whether a plugin is installed.
 

@@ -318,7 +318,7 @@ func MeasureAllocs(runs int, fn func()) float64 {
 }
 
 // AssertZeroAllocs fails t if fn allocates on the heap during runs iterations, for use in CI hot-path regression tests.
-func AssertZeroAllocs(t testing.TB, runs int, fn func()) {
+func AssertZeroAllocs(t TB, runs int, fn func()) {
 	t.Helper()
 	if runs <= 0 {
 		runs = 100

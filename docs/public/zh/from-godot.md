@@ -75,7 +75,7 @@ order: 193
 | `RigidBody2D`、关节 | `physics.RigidWorld`、`RigidBody`、关节 | [2D 刚体](physics2d-rigid.md) |
 | `CharacterBody3D`、`RigidBody3D` | `physics3d.CharacterController`、`physics3d.World` | [physics3d](physics3d.md) |
 | `UndoRedo`（`MergeMode`、`max_steps`、`get_version`、保存的版本） | `undo.History` 的 `DoMerge` 与 `EndMerge`、`Limit`、`Version`、`MarkSaved` 与 `Dirty` | [undo](undo.md) |
-| `Performance` 监视器、`add_custom_monitor()`、分析器 Monitors 标签页 | `gamedebug.Monitors`（`Overlay.Monitors()`）、内置 `MonitorEntities`/`MonitorParticles`/`MonitorPhysics`/`MonitorPhysics3D`/`MonitorNet`、分析器面板 **监视器** 标签页与 MCP `game_perf_monitor` | [gamedebug](gamedebug.md#命名监视器)、[编辑器](editor.md#性能分析器面板与帧耗时条912) |
+| `Performance` 监视器、`add_custom_monitor()`、分析器 Monitors 标签页 | `gamedebug.Monitors`（`Overlay.Monitors()`）、内置 `MonitorEntities`/`MonitorParticles`/`MonitorPhysics`/`MonitorPhysics3D`、`netdebug.MonitorNet`、分析器面板 **监视器** 标签页与 MCP `game_perf_monitor` | [gamedebug](gamedebug.md#命名监视器)、[编辑器](editor.md#性能分析器面板与帧耗时条912) |
 | `Expression`（`parse`、`execute`） | `expr.Parse` / `expr.ParseVars` 与 `Expr.Eval`，由 `dialogue`、`gamedebug.Console` 与 `datatable` 共用 | [表达式](expr.md) |
 | `TranslationServer.format_number`、`get_percent_sign` | `l10n.FormatNumber`、`FormatInteger`、`FormatPercent`、`FormatCompact`、`FormatList`、`FormatDuration` 以及字符串表中的 `{name, style[, option]}` 占位符 | [l10n](l10n.md#区域格式化) |
 | `TranslationServer.get_language_name`、`get_locale_name` | `l10n.LanguageName` 与 `l10n.LanguageNameIn`（`gameui.SettingsMenu` 亦用其补全空白的 `SettingsLocale.Label`） | [l10n](l10n.md#区域格式化) |

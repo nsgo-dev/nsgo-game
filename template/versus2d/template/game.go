@@ -151,12 +151,7 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 	g.touch[0].BindActions(g.players.Player(0).Actions())
 	g.players.WatchKeys(cx)
 	g.players.WatchGamepads(cx)
-	gamedebug.MonitorRollback(g.monitors, func() netplay.RollbackStats {
-		if g.online == nil {
-			return netplay.RollbackStats{}
-		}
-		return g.online.Stats()
-	})
+	g.monitorRollback()
 	g.loop = &gameloop.Loop{
 		Rate:   Rules.cfg.TickRate,
 		Update: g.update,
@@ -167,6 +162,20 @@ func newVersusGame(cx *core.Scope, l Launch) *versusGame {
 	g.loop.Run(cx)
 	cx.Cleanup(g.dispose)
 	return g
+}
+
+// monitorRollback registers the rollback counters on the profiler's Monitors tab, under the names gamedebug exports for them.
+func (g *versusGame) monitorRollback() {
+	stats := func() netplay.RollbackStats {
+		if g.online == nil {
+			return netplay.RollbackStats{}
+		}
+		return g.online.Stats()
+	}
+	g.monitors.Add(gamedebug.MonitorNameNetRollbacks, "count", func() float64 { return float64(stats().Rollbacks) })
+	g.monitors.Add(gamedebug.MonitorNameNetRollbackDepth, "frames", func() float64 { return float64(stats().MaxRollbackDepth) })
+	g.monitors.Add(gamedebug.MonitorNameNetMispredictions, "count", func() float64 { return float64(stats().Mispredictions) })
+	g.monitors.Add(gamedebug.MonitorNameNetDesyncs, "count", func() float64 { return float64(stats().Desyncs) })
 }
 
 // mirrorLayout turns player 1's layout on the left half into player 2's on the right half, bound to p2_'s actions and axes.

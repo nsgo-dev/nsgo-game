@@ -47,13 +47,13 @@ const (
 	// MonitorNameNetSnapshotsDeferred counts snapshots deferred due to peer bandwidth budgets.
 	MonitorNameNetSnapshotsDeferred = "net/snapshots_deferred"
 
-	// MonitorNameNetBytesOut measures aggregate outbound transport throughput in bytes/s from NetMonitor.
+	// MonitorNameNetBytesOut measures aggregate outbound transport throughput in bytes/s from netdebug.NetMonitor.
 	MonitorNameNetBytesOut = "net/bytes_out"
-	// MonitorNameNetBytesIn measures aggregate inbound transport throughput in bytes/s from NetMonitor.
+	// MonitorNameNetBytesIn measures aggregate inbound transport throughput in bytes/s from netdebug.NetMonitor.
 	MonitorNameNetBytesIn = "net/bytes_in"
-	// MonitorNameNetPacketsOut measures aggregate outbound transport throughput in packets/s from NetMonitor.
+	// MonitorNameNetPacketsOut measures aggregate outbound transport throughput in packets/s from netdebug.NetMonitor.
 	MonitorNameNetPacketsOut = "net/packets_out"
-	// MonitorNameNetPacketsIn measures aggregate inbound transport throughput in packets/s from NetMonitor.
+	// MonitorNameNetPacketsIn measures aggregate inbound transport throughput in packets/s from netdebug.NetMonitor.
 	MonitorNameNetPacketsIn = "net/packets_in"
 
 	// MonitorNameNetRollbacks counts cumulative rollbacks from netplay.RollbackSession.

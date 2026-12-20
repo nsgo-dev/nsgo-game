@@ -33,7 +33,7 @@ go tool nsgo dev -- -room <code>
 - **数据。** `data/versus.yaml` 存放回合数、计时、开场和收尾、场地、重力、摩擦、打击停顿、削血、网络同步设置（`inputDelay`、`maxRollback`、`checksumInterval` 和 `disconnectTimeout`），以及两名角色的生命值、速度和必杀技位移。`ParseVersusConfig` 拒绝未知字段和比赛无法运行的值。`data/moves.yaml` 是两名角色共用的招式表，`data/<fighter>.frames.yaml` 是各自 [framedata](framedata.md) 格式的帧数据。
 - **网络同步。** `online.go` 中的 `Online` 是房间里一名玩家的一侧，可运行在任何以房间成员为对端的 `netplay.Transport` 上。它把第一个其他成员当作对手，通过 `netplay.Router` 的控制消息完成准备确认；每场比赛在自己的路由视图上作为 `netplay.RollbackSession` 运行，这个视图在玩家宣布准备好之前就已注册，使用双方 ID，并以较小的 ID 作为 `Host`。`SuggestedWait` 通过 `SetTimeScale` 放慢游戏循环，`ErrRollbackStalled` 显示点名对手的等待横幅，对手的输入缺失超过 `disconnectTimeout` 即判负；获胜方通过控制消息告知对手，双方的结果一致，而自己与中继的连接断开的玩家会看到断线提示，不会被判获胜。`OnDesync` 记录 tick 和双方校验和，并在开发构建中以不同步画面结束比赛。比赛的最后一个 tick 由双方输入确认后比赛才算结束；新对手会在新的路由上从大厅重新开始比赛计数。
 - **中继。** `serve.go` 中的 `ListenRelay` 用 `netplay.ListenWebSocket` 监听并运行 `netplay.NewRelay`，它的 `Join` 把客户端连接时带的房间码变成其中继会话，拒绝第三名玩家（`MaxSessionPeers: 2`）和格式错误的房间码。`DialRelay` 用 `netplay.DialWebSocket` 连接并包进 `netplay.NewRelayTransport`。房间在有人时才存在，所以创建房间就是加入一个新的随机房间码。
-- **画面。** `game.go` 有标题画面（**Local versus**、**Create room** 和按房间码加入）；房间画面（房间码、邀请链接和在 Web 上复制它的按钮、对手和准备确认）；战斗画面（回合胜场、计时、横幅、离开按钮和网络同步面板：来自中继传输 `LinkStats` 的往返时间、输入延迟，以及来自 `Stats` 的回滚次数、最大回滚深度、预测失误和不同步次数，`gamedebug.MonitorRollback` 也会采样它们）；以及带再战和离开按钮的结果画面。`draw.go` 绘制场地、由受击框画出的角色和由生效攻击框画出的出招、击中火花和血条。
+- **画面。** `game.go` 有标题画面（**Local versus**、**Create room** 和按房间码加入）；房间画面（房间码、邀请链接和在 Web 上复制它的按钮、对手和准备确认）；战斗画面（回合胜场、计时、横幅、离开按钮和网络同步面板：来自中继传输 `LinkStats` 的往返时间、输入延迟，以及来自 `Stats` 的回滚次数、最大回滚深度、预测失误和不同步次数，分析器的 `net/` 监视器也会采样它们）；以及带再战和离开按钮的结果画面。`draw.go` 绘制场地、由受击框画出的角色和由生效攻击框画出的出招、击中火花和血条。
 
 ## 验证
 

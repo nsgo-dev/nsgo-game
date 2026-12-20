@@ -1,11 +1,11 @@
 package gamedebug
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
-	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
@@ -303,10 +303,95 @@ type SteeringDebug struct {
 	Colors SteeringColors
 }
 
-// NetChannelStats reports live throughput rates for one netplay.Channel.
+// TB is the part of testing.TB that AssertZeroAllocs uses; *testing.T, *testing.B and testing.TB satisfy it, so release builds do not link the testing package.
+type TB interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+// NetChannel mirrors netplay.Channel so the overlay's network types do not link netplay; pkg/tooling/gamedebug/netdebug converts between them.
+type NetChannel uint8
+
+const (
+	// NetChannelReliableOrdered mirrors netplay.ChannelReliableOrdered.
+	NetChannelReliableOrdered NetChannel = 0
+	// NetChannelUnreliable mirrors netplay.ChannelUnreliable.
+	NetChannelUnreliable NetChannel = 1
+	// NetChannelUnreliableSequenced mirrors netplay.ChannelUnreliableSequenced.
+	NetChannelUnreliableSequenced NetChannel = 2
+
+	netFirstReliableLane NetChannel = 3
+	netMaxReliableLanes             = 64
+)
+
+// String returns the same name netplay.Channel.String returns for the same value.
+func (c NetChannel) String() string {
+	switch c {
+	case NetChannelReliableOrdered:
+		return "reliable-ordered"
+	case NetChannelUnreliable:
+		return "unreliable"
+	case NetChannelUnreliableSequenced:
+		return "unreliable-sequenced"
+	default:
+		if c >= netFirstReliableLane && int(c-netFirstReliableLane) < netMaxReliableLanes {
+			return "reliable-lane-" + strconv.Itoa(int(c-netFirstReliableLane))
+		}
+		return "unknown"
+	}
+}
+
+// NetPeer mirrors netplay.PeerID.
+type NetPeer uint32
+
+// NetPeerBroadcast mirrors netplay.PeerBroadcast, the peer recorded for broadcast sends.
+const NetPeerBroadcast NetPeer = 0
+
+// NetCaptureDirection mirrors netplay.CaptureDirection.
+type NetCaptureDirection string
+
+const (
+	// NetCaptureSend marks a packet passed to Transport.Send ("send").
+	NetCaptureSend NetCaptureDirection = "send"
+	// NetCaptureRecv marks a packet returned by Transport.Recv ("recv").
+	NetCaptureRecv NetCaptureDirection = "recv"
+)
+
+// NetLinkStats mirrors netplay.LinkStats field for field, so netdebug converts one to the other with a plain type conversion.
+type NetLinkStats struct {
+	RTT, RTTVar                                    time.Duration
+	Loss                                           float64
+	BytesSent, BytesRecv, PacketsSent, PacketsRecv uint64
+	// SendRate is the current congestion-controlled send rate in bytes per second (zero if the transport does not pace).
+	SendRate int64
+	// QueuedBytes is the payload bytes waiting in the peer's outbound pacing queue.
+	QueuedBytes int64
+	// DrainTime is how long QueuedBytes will take to leave at SendRate.
+	DrainTime time.Duration
+}
+
+// NetInboxStats mirrors netplay.InboxStats field for field, so netdebug converts one to the other with a plain type conversion.
+type NetInboxStats struct {
+	// Unreliable is the number of unreliable packets waiting for Recv.
+	Unreliable int
+	// Reliable is the number of reliable ordered packets waiting for Recv.
+	Reliable int
+	// UnreliableDropped counts the unreliable packets dropped by the inbox limit.
+	UnreliableDropped uint64
+	// ReliableRefused counts the reliable packets refused by the inbox limit.
+	ReliableRefused uint64
+	// ReliableWarnings counts the times the reliable backlog grew past its warning threshold.
+	ReliableWarnings uint64
+	// ReliableBacklog is true while the reliable backlog is above its warning threshold.
+	ReliableBacklog bool
+	// DecompressionRefused counts incoming compressed packets dropped as malformed or oversized.
+	DecompressionRefused uint64
+}
+
+// NetChannelStats reports live throughput rates for one transport channel.
 type NetChannelStats struct {
-	// Channel is the transport delivery channel (ChannelReliableOrdered or ChannelUnreliable).
-	Channel netplay.Channel
+	// Channel is the transport delivery channel.
+	Channel NetChannel
 	// BytesPerSec is the combined send and receive byte rate on this channel.
 	BytesPerSec float64
 	// PacketsPerSec is the combined send and receive packet rate on this channel.
@@ -323,8 +408,8 @@ type NetChannelStats struct {
 
 // NetPeerStats reports live throughput rates for one remote peer.
 type NetPeerStats struct {
-	// Peer identifies the remote peer (or netplay.PeerBroadcast for broadcast sends).
-	Peer netplay.PeerID
+	// Peer identifies the remote peer (or NetPeerBroadcast for broadcast sends).
+	Peer NetPeer
 	// BytesPerSec is the combined send and receive byte rate with this peer.
 	BytesPerSec float64
 	// PacketsPerSec is the combined send and receive packet rate with this peer.
@@ -338,19 +423,19 @@ type NetPeerStats struct {
 	// RecvPacketsPerSec is the inbound packet rate from this peer.
 	RecvPacketsPerSec float64
 	// Link holds the transport's per-peer RTT, jitter, loss, and cumulative counters when HasLink is true.
-	Link netplay.LinkStats
-	// HasLink reports whether the wrapped transport reported LinkStats for this peer.
+	Link NetLinkStats
+	// HasLink reports whether the wrapped transport reported link stats for this peer.
 	HasLink bool
 }
 
 // NetMessageEvent records one recently sent or received packet's decoded wire message type.
 type NetMessageEvent struct {
-	// Dir is netplay.CaptureSend ("send") or netplay.CaptureRecv ("recv").
-	Dir netplay.CaptureDirection
+	// Dir is NetCaptureSend ("send") or NetCaptureRecv ("recv").
+	Dir NetCaptureDirection
 	// Peer is the remote peer ID.
-	Peer netplay.PeerID
+	Peer NetPeer
 	// Channel is the transport delivery channel.
-	Channel netplay.Channel
+	Channel NetChannel
 	// Type is the decoded wire message type (such as "replication.delta", "rollback.single_input", "relay.members", or "raw").
 	Type string
 	// Bytes is the payload size in bytes.
@@ -359,8 +444,8 @@ type NetMessageEvent struct {
 
 // NetSnapshot describes live network traffic rates, inbox counters, and recent message types for the debug overlay panel.
 type NetSnapshot struct {
-	// Inbox holds the transport's InboxStats counters.
-	Inbox netplay.InboxStats
+	// Inbox holds the transport's inbox counters.
+	Inbox NetInboxStats
 	// Channels holds per-channel throughput rates.
 	Channels []NetChannelStats
 	// Peers holds per-peer throughput rates.
