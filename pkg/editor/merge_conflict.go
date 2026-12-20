@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path"
@@ -361,7 +360,7 @@ func (e *Editor) OpenMergeConflictSession(cfg MergeConflictSessionConfig) error 
 				if !errors.Is(serr, ErrNoAgentConnected) {
 					fallbackNote = e.draftFallbackNote(serr)
 				}
-			} else if verr := validateMergeSuggestion(&items[i], &sug, res.Doc); verr != nil {
+			} else if verr := validateMergeSuggestion(&items[i], &sug, res.Doc, e.objectParseOptions()); verr != nil {
 				sug = DefaultMergeSuggestion(req)
 				fallbackNote = e.draftFallbackNote(verr)
 			} else {
@@ -570,7 +569,7 @@ func (e *Editor) SetMergeAgentSuggestion(id string, sug MergeSuggestion) error {
 					fieldSide = item.Agent.fieldSide
 				}
 			} else if obj == nil && !deleted && item.Scope == "object" && strings.TrimSpace(sug.YAML) != "" {
-				parsed, del, err := parseCustomObjectYAML(item, sug.YAML, sess.BaseMergedDoc)
+				parsed, del, err := parseCustomObjectYAML(item, sug.YAML, sess.BaseMergedDoc, e.objectParseOptions())
 				if err != nil {
 					return err
 				}
@@ -717,21 +716,21 @@ func (e *Editor) ApplyMergeCustomYAML(id, raw string) error {
 				e.notify()
 				return err
 			}
-			obj, deleted, err := parseCustomObjectYAML(item, raw, sess.BaseMergedDoc)
+			obj, deleted, err := parseCustomObjectYAML(item, raw, sess.BaseMergedDoc, e.objectParseOptions())
 			if err != nil {
 				item.CustomErr = err.Error()
 				e.merge.rev++
 				e.notify()
 				return err
 			}
-			// Dry-run into the full scene to guarantee sceneformat.Validate passes with this edit.
+			// Dry-run into the full scene to guarantee it still opens with the project's checks after this edit.
 			prevChoice, prevObj, prevDel := item.Choice, item.customObj, item.customDeleted
 			item.Choice = MergeChoiceCustom
 			item.customObj = obj
 			item.customDeleted = deleted
 			doc, rerr := sess.BuildResultDoc()
 			if rerr == nil {
-				rerr = sceneformat.Validate(doc)
+				rerr = validateSceneWith(doc, e.objectParseOptions())
 			}
 			if rerr != nil {
 				item.Choice, item.customObj, item.customDeleted = prevChoice, prevObj, prevDel
@@ -866,7 +865,7 @@ func (e *Editor) FinishMerge() error {
 		e.notify()
 		return err
 	}
-	if err := sceneformat.Validate(doc); err != nil {
+	if err := validateSceneWith(doc, e.objectParseOptions()); err != nil {
 		sess.VerifyErr = "Scene validation failed: " + err.Error()
 		e.merge.rev++
 		e.notify()
@@ -2890,57 +2889,16 @@ func initialCustomYAMLForItem(item *MergeConflictItem, mergedDoc *sceneformat.Sc
 	return strings.TrimRight(buf.String(), "\n")
 }
 
-func parseCustomObjectYAML(item *MergeConflictItem, raw string, mergedDoc *sceneformat.SceneDoc) (*sceneformat.ObjectDoc, bool, error) {
+func parseCustomObjectYAML(item *MergeConflictItem, raw string, mergedDoc *sceneformat.SceneDoc, opts sceneformat.ParseOptions) (*sceneformat.ObjectDoc, bool, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || isCommentOnlyYAML(trimmed) {
 		return nil, true, nil
 	}
-
-	// Accept either a single YAML mapping (`id: door\nx: 580`) or a 1-element sequence (`- id: door\n  x: 580`).
-	// Reject multi-document YAML streams so trailing documents cannot be smuggled past validation.
-	rawDec := yaml.NewDecoder(strings.NewReader(raw))
-	var root yaml.Node
-	if err := rawDec.Decode(&root); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, true, nil
-		}
-		return nil, false, fmt.Errorf("invalid YAML: %w", err)
+	parsed, err := sceneformat.ParseObjectYAML([]byte(raw), opts)
+	if err != nil {
+		return nil, false, err
 	}
-	var extraDoc yaml.Node
-	if err := rawDec.Decode(&extraDoc); !errors.Is(err, io.EOF) {
-		return nil, false, errors.New("expected a single YAML document for the object")
-	}
-	if root.Kind == 0 || len(root.Content) == 0 {
-		return nil, true, nil
-	}
-	docNode := root.Content[0]
-	if docNode.Kind == yaml.SequenceNode {
-		if len(docNode.Content) == 0 {
-			return nil, true, nil
-		}
-		if len(docNode.Content) > 1 {
-			return nil, false, errors.New("expected a single object YAML entry, got multiple items")
-		}
-		docNode = docNode.Content[0]
-	}
-	if docNode.Kind != yaml.MappingNode {
-		return nil, false, errors.New("expected a YAML mapping for the object")
-	}
-
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(docNode); err != nil {
-		return nil, false, fmt.Errorf("invalid YAML object: %w", err)
-	}
-	_ = enc.Close()
-
-	dec := yaml.NewDecoder(bytes.NewReader(buf.Bytes()))
-	dec.KnownFields(true)
-	var obj sceneformat.ObjectDoc
-	if err := dec.Decode(&obj); err != nil && !errors.Is(err, io.EOF) {
-		return nil, false, fmt.Errorf("invalid object YAML: %w", err)
-	}
+	obj := *parsed
 	if obj.ID == "" {
 		obj.ID = item.ObjectID
 	}

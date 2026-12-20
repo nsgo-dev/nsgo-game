@@ -349,10 +349,10 @@ func (e *Editor) AgentMergeSuggestion(ctx context.Context, req MergeSuggestReque
 	if err != nil {
 		return MergeSuggestion{}, err
 	}
-	return parseMergeSuggestAnswer(req, raw, lastMsg)
+	return parseMergeSuggestAnswer(req, raw, lastMsg, e.objectParseOptions())
 }
 
-func parseMergeSuggestAnswer(req MergeSuggestRequest, raw, lastMsg string) (MergeSuggestion, error) {
+func parseMergeSuggestAnswer(req MergeSuggestRequest, raw, lastMsg string, opts sceneformat.ParseOptions) (MergeSuggestion, error) {
 	ans, err := decodeAgentDraftReply[agentMergeSuggestionJSON](raw, lastMsg)
 	if err != nil {
 		return MergeSuggestion{}, err
@@ -389,13 +389,13 @@ func parseMergeSuggestAnswer(req MergeSuggestRequest, raw, lastMsg string) (Merg
 		Deleted:   ans.Deleted,
 		FieldSide: fieldSide,
 	}
-	if err := validateMergeSuggestion(&req.Item, &sug, req.MergedDoc); err != nil {
+	if err := validateMergeSuggestion(&req.Item, &sug, req.MergedDoc, opts); err != nil {
 		return MergeSuggestion{}, err
 	}
 	return sug, nil
 }
 
-func validateMergeSuggestion(item *MergeConflictItem, sug *MergeSuggestion, mergedDoc *sceneformat.SceneDoc) error {
+func validateMergeSuggestion(item *MergeConflictItem, sug *MergeSuggestion, mergedDoc *sceneformat.SceneDoc, opts sceneformat.ParseOptions) error {
 	if item == nil || sug == nil {
 		return fmt.Errorf("%w: nil merge suggestion", ErrMalformedAgentDraft)
 	}
@@ -439,7 +439,7 @@ func validateMergeSuggestion(item *MergeConflictItem, sug *MergeSuggestion, merg
 		if strings.TrimSpace(sug.YAML) == "" {
 			return fmt.Errorf("%w: object merge suggestion requires yaml or deleted=true", ErrMalformedAgentDraft)
 		}
-		parsed, del, err := parseCustomObjectYAML(item, sug.YAML, mergedDoc)
+		parsed, del, err := parseCustomObjectYAML(item, sug.YAML, mergedDoc, opts)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrMalformedAgentDraft, err)
 		}
@@ -457,14 +457,14 @@ func validateMergeSuggestion(item *MergeConflictItem, sug *MergeSuggestion, merg
 	}
 
 	if mergedDoc != nil && sug.Object != nil {
-		if err := validateMergedObjectCandidate(mergedDoc, item, sug.Object); err != nil {
+		if err := validateMergedObjectCandidate(mergedDoc, item, sug.Object, opts); err != nil {
 			return fmt.Errorf("%w: %v", ErrMalformedAgentDraft, err)
 		}
 	}
 	return nil
 }
 
-func validateMergedObjectCandidate(mergedDoc *sceneformat.SceneDoc, item *MergeConflictItem, obj *sceneformat.ObjectDoc) error {
+func validateMergedObjectCandidate(mergedDoc *sceneformat.SceneDoc, item *MergeConflictItem, obj *sceneformat.ObjectDoc, opts sceneformat.ParseOptions) error {
 	doc := mergedDoc.Clone()
 	replaced := replaceObjectInScene(doc, item.ObjectID, obj)
 	if !replaced {
@@ -481,7 +481,7 @@ func validateMergedObjectCandidate(mergedDoc *sceneformat.SceneDoc, item *MergeC
 			doc.Layers[0].Objects = append(doc.Layers[0].Objects, *mergeCloneObjectDocPtr(obj))
 		}
 	}
-	return sceneformat.Validate(doc)
+	return validateSceneWith(doc, opts)
 }
 
 func replaceObjectInScene(doc *sceneformat.SceneDoc, objectID string, replacement *sceneformat.ObjectDoc) bool {

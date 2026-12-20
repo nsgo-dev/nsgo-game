@@ -11,7 +11,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/refs"
-	"go.yaml.in/yaml/v3"
 )
 
 // maxObjectYAMLBytes caps object YAML payloads pasted from the clipboard or MCP to prevent unbounded allocations.
@@ -356,10 +355,7 @@ func (e *Editor) parsePastedObjectYAML(yamlText string) (sceneformat.ObjectDoc, 
 }
 
 func (e *Editor) parseObjectYAML(raw []byte) (sceneformat.ObjectDoc, string, error) {
-	opts := sceneformat.ParseOptions{
-		Components:    e.components,
-		PhysicsLayers: e.PhysicsLayers(),
-	}
+	opts := e.objectParseOptions()
 	if doc, err := sceneformat.ParseWith(raw, opts); err == nil {
 		for li := range doc.Layers {
 			if len(doc.Layers[li].Objects) > 0 {
@@ -367,79 +363,16 @@ func (e *Editor) parseObjectYAML(raw []byte) (sceneformat.ObjectDoc, string, err
 			}
 		}
 		return sceneformat.ObjectDoc{}, "", errors.New("editor: pasted scene YAML contains no objects")
-	} else {
-		// Fall back to parsing a bare ObjectDoc mapping by wrapping it inside a minimal SceneDoc
-		// so sceneformat still validates every field, component, and unknown key strictly.
-		var node yaml.Node
-		if uErr := yaml.Unmarshal(raw, &node); uErr != nil || node.Kind != yaml.DocumentNode || len(node.Content) == 0 {
-			return sceneformat.ObjectDoc{}, "", err
-		}
-		item := node.Content[0]
-		if item.Kind != yaml.MappingNode {
-			return sceneformat.ObjectDoc{}, "", err
-		}
-		hasID := false
-		var bareName string
-		for i := 0; i+1 < len(item.Content); i += 2 {
-			switch item.Content[i].Value {
-			case "id":
-				if strings.TrimSpace(item.Content[i+1].Value) != "" {
-					hasID = true
-				}
-			case "name":
-				if item.Content[i+1].Kind == yaml.ScalarNode {
-					bareName = item.Content[i+1].Value
-				}
-			}
-		}
-		if !hasID {
-			itemCopy := *item
-			itemCopy.Content = append([]*yaml.Node(nil), item.Content...)
-			itemCopy.Content = append(itemCopy.Content,
-				&yaml.Node{Kind: yaml.ScalarNode, Value: "id"},
-				&yaml.Node{Kind: yaml.ScalarNode, Value: sanitizeObjectIDBase(bareName)},
-			)
-			item = &itemCopy
-		}
-		wrapped := &yaml.Node{
-			Kind: yaml.MappingNode,
-			Content: []*yaml.Node{
-				{Kind: yaml.ScalarNode, Value: "version"},
-				{Kind: yaml.ScalarNode, Tag: "!!int", Value: fmt.Sprintf("%d", sceneformat.CurrentVersion)},
-				{Kind: yaml.ScalarNode, Value: "layers"},
-				{
-					Kind: yaml.SequenceNode,
-					Content: []*yaml.Node{
-						{
-							Kind: yaml.MappingNode,
-							Content: []*yaml.Node{
-								{Kind: yaml.ScalarNode, Value: "name"},
-								{Kind: yaml.ScalarNode, Value: "paste"},
-								{Kind: yaml.ScalarNode, Value: "objects"},
-								{Kind: yaml.SequenceNode, Content: []*yaml.Node{item}},
-							},
-						},
-					},
-				},
-			},
-		}
-		var buf bytes.Buffer
-		enc := yaml.NewEncoder(&buf)
-		enc.SetIndent(2)
-		if eErr := enc.Encode(wrapped); eErr != nil {
-			_ = enc.Close()
-			return sceneformat.ObjectDoc{}, "", err
-		}
-		_ = enc.Close()
-		doc2, err2 := sceneformat.ParseWith(buf.Bytes(), opts)
-		if err2 != nil {
-			return sceneformat.ObjectDoc{}, "", err2
-		}
-		if len(doc2.Layers) == 0 || len(doc2.Layers[0].Objects) == 0 {
-			return sceneformat.ObjectDoc{}, "", err
-		}
-		return doc2.Layers[0].Objects[0], "", nil
 	}
+	// Not a whole scene: a single object, as a mapping or as an entry of a layer's objects.
+	obj, err := sceneformat.ParseObjectYAML(raw, opts)
+	if err != nil {
+		return sceneformat.ObjectDoc{}, "", err
+	}
+	if strings.TrimSpace(obj.ID) == "" {
+		obj.ID = sanitizeObjectIDBase(obj.Name)
+	}
+	return *obj, "", nil
 }
 
 func sanitizeObjectIDBase(raw string) string {

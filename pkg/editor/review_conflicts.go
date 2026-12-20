@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"go.yaml.in/yaml/v3"
 )
@@ -428,12 +428,8 @@ func (e *Editor) SetReviewYAMLDraft(changeID, raw string) error {
 	}
 
 	ch.HandEditYAML = raw
-	var baseDoc *sceneformat.SceneDoc
-	if fs != nil {
-		baseDoc = fs.beforeDoc
-	}
 
-	parsedObj, yamlErr := parseReviewObjectYAML(raw, startLine, ch.ObjectID, ch.handEditBaseObj, e.components, baseDoc)
+	parsedObj, yamlErr := parseReviewObjectYAML(raw, startLine, ch.ObjectID, ch.handEditBaseObj, e.objectParseOptions())
 	if yamlErr != nil {
 		ch.YAMLError = yamlErr
 		e.refreshReviewChangeYAMLLines(fs, ch)
@@ -1202,7 +1198,7 @@ var (
 	reReviewLeadingTabErr = &lazyRegexp{pattern: `^\t+`}
 )
 
-func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj *sceneformat.ObjectDoc, reg *sceneformat.ComponentRegistry, baseDoc *sceneformat.SceneDoc) (*sceneformat.ObjectDoc, *ReviewYAMLError) {
+func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj *sceneformat.ObjectDoc, opts sceneformat.ParseOptions) (*sceneformat.ObjectDoc, *ReviewYAMLError) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, &ReviewYAMLError{
 			Line:      startLine,
@@ -1238,79 +1234,20 @@ func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj
 		}
 	}
 
+	// Syntax errors and colon-less lines folded into a plain scalar get one-step fixes before the object is checked.
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(raw), &root); err != nil {
 		return nil, diagnoseReviewYAMLParseError(raw, rawLines, startLine, err)
 	}
-	if root.Kind == 0 || len(root.Content) == 0 {
-		return nil, &ReviewYAMLError{
-			Line:      startLine,
-			LocalLine: 1,
-			Title:     fmt.Sprintf("Line %d isn't valid YAML", startLine),
-			Message:   "Expected a YAML mapping for the object. Keep stays off until the file parses.",
-		}
-	}
-	docNode := root.Content[0]
-	if docNode.Kind == yaml.SequenceNode {
-		if len(docNode.Content) != 1 {
-			return nil, &ReviewYAMLError{
-				Line:      startLine,
-				LocalLine: 1,
-				Title:     fmt.Sprintf("Line %d isn't valid YAML", startLine),
-				Message:   "Expected a single object entry. Keep stays off until the file parses.",
-			}
-		}
-		docNode = docNode.Content[0]
-	}
-	if docNode.Kind != yaml.MappingNode {
-		if fixErr := detectReviewMissingColonInLines(rawLines, startLine, 0); fixErr != nil {
-			return nil, fixErr
-		}
-		return nil, &ReviewYAMLError{
-			Line:      startLine,
-			LocalLine: 1,
-			Title:     fmt.Sprintf("Line %d isn't valid YAML", startLine),
-			Message:   "Expected key: value fields for the object. Keep stays off until the file parses.",
-		}
-	}
-
-	// Refuse duplicate mapping keys deterministically.
-	if dupErr := checkDuplicateYAMLMappingKeys(docNode, startLine); dupErr != nil {
-		return nil, dupErr
-	}
-
-	// Guard against YAML folding a colon-less line (`x 444`) into the preceding plain string scalar!
 	if fixErr := detectReviewFoldedMissingColon(&root, rawLines, startLine); fixErr != nil {
 		return nil, fixErr
 	}
 
-	// Re-encode the mapping node and decode strictly with KnownFields(true) so unknown fields are refused.
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(docNode); err != nil {
-		return nil, diagnoseReviewYAMLParseError(raw, rawLines, startLine, err)
+	parsed, err := sceneformat.ParseObjectYAML([]byte(raw), opts)
+	if err != nil {
+		return nil, reviewObjectYAMLError(rawLines, startLine, err)
 	}
-	_ = enc.Close()
-
-	dec := yaml.NewDecoder(bytes.NewReader(buf.Bytes()))
-	dec.KnownFields(true)
-	var obj sceneformat.ObjectDoc
-	if err := dec.Decode(&obj); err != nil && !errors.Is(err, io.EOF) {
-		localLine := extractReviewYAMLErrorLine(err.Error(), len(rawLines))
-		sceneLine := startLine + localLine - 1
-		if fixErr := detectReviewMissingColonInLines(rawLines, startLine, localLine-1); fixErr != nil {
-			return nil, fixErr
-		}
-		return nil, &ReviewYAMLError{
-			Line:        sceneLine,
-			LocalLine:   localLine,
-			Title:       fmt.Sprintf("Line %d isn't valid YAML", sceneLine),
-			Message:     cleanReviewYAMLErrorText(err.Error()) + ". Keep stays off until the file parses.",
-			RawParseErr: err.Error(),
-		}
-	}
-
+	obj := *parsed
 	if obj.ID == "" {
 		obj.ID = expectedID
 	}
@@ -1323,27 +1260,6 @@ func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj
 		}
 	}
 
-	// Validate component fields if a component registry is available.
-	if reg != nil && len(obj.Components) > 0 {
-		testScene := &sceneformat.SceneDoc{
-			Version: sceneformat.CurrentVersion,
-			Layers:  []sceneformat.LayerDoc{{Name: "check", Objects: []sceneformat.ObjectDoc{obj}}},
-		}
-		if baseDoc != nil && baseDoc.Version > 0 {
-			testScene.Version = baseDoc.Version
-		}
-		if encoded, err := sceneformat.Encode(testScene); err == nil {
-			if _, perr := sceneformat.ParseWith(encoded, sceneformat.ParseOptions{Components: reg}); perr != nil {
-				return nil, &ReviewYAMLError{
-					Line:      startLine,
-					LocalLine: 1,
-					Title:     fmt.Sprintf("Line %d isn't valid YAML", startLine),
-					Message:   perr.Error() + ". Keep stays off until the file parses.",
-				}
-			}
-		}
-	}
-
 	// Preserve existing children if not explicitly edited.
 	if len(obj.Children) == 0 && baseObj != nil && len(baseObj.Children) > 0 {
 		obj.Children = cloneObjectSlice(baseObj.Children)
@@ -1351,40 +1267,35 @@ func parseReviewObjectYAML(raw string, startLine int, expectedID string, baseObj
 	return &obj, nil
 }
 
-func checkDuplicateYAMLMappingKeys(n *yaml.Node, startLine int) *ReviewYAMLError {
-	if n == nil {
-		return nil
-	}
-	if n.Kind == yaml.MappingNode {
-		seen := make(map[string]bool, len(n.Content)/2)
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			k := n.Content[i]
-			v := n.Content[i+1]
-			if k.Kind == yaml.ScalarNode {
-				if seen[k.Value] {
-					localLine := max(k.Line, 1)
-					sceneLine := startLine + localLine - 1
-					return &ReviewYAMLError{
-						Line:      sceneLine,
-						LocalLine: localLine,
-						Title:     fmt.Sprintf("Line %d isn't valid YAML", sceneLine),
-						Message:   fmt.Sprintf("Duplicate key %q on line %d. Keep stays off until the file parses.", k.Value, sceneLine),
-					}
-				}
-				seen[k.Value] = true
-			}
-			if err := checkDuplicateYAMLMappingKeys(v, startLine); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	for _, child := range n.Content {
-		if err := checkDuplicateYAMLMappingKeys(child, startLine); err != nil {
-			return err
+// reviewObjectYAMLError maps a sceneformat.ParseObjectYAML error, whose line is relative to the hand-edited object, onto the scene file's lines.
+func reviewObjectYAMLError(rawLines []string, startLine int, err error) *ReviewYAMLError {
+	localLine, msg := 1, err.Error()
+	var ce *sceneformat.ComponentError
+	var le *loaderr.Error
+	switch {
+	case errors.As(err, &ce):
+		localLine = ce.Line
+	case errors.As(err, &le):
+		localLine, msg = le.Line, le.Problem
+		if le.Field != "" {
+			msg = le.Field + ": " + msg
 		}
 	}
-	return nil
+	localLine = min(max(localLine, 1), max(len(rawLines), 1))
+	if ce == nil {
+		if fixErr := detectReviewMissingColonInLines(rawLines, startLine, localLine-1); fixErr != nil {
+			fixErr.RawParseErr = err.Error()
+			return fixErr
+		}
+	}
+	sceneLine := startLine + localLine - 1
+	return &ReviewYAMLError{
+		Line:        sceneLine,
+		LocalLine:   localLine,
+		Title:       fmt.Sprintf("Line %d isn't valid YAML", sceneLine),
+		Message:     cleanReviewYAMLErrorText(msg) + ". Keep stays off until the file parses.",
+		RawParseErr: err.Error(),
+	}
 }
 
 func diagnoseReviewYAMLParseError(raw string, rawLines []string, startLine int, err error) *ReviewYAMLError {
