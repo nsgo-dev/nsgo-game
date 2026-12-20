@@ -3668,6 +3668,7 @@
 		"layerHint": "layerHint is where a dragged layer would land on the row of name: before it when before is set, else after it.",
 		"lazyRegexp": "lazyRegexp defers regexp.MustCompile until first match so importing pkg/editor pays zero regex NFA allocation at startup.",
 		"lfsLockJSON": "lfsLockJSON is one lock as `git lfs locks --json` writes it.",
+		"localAgentProbe": "localAgentProbe is one pass of local agent discovery: the agent table, how a row's binary is found and asked for its version, the cache file (empty for none) and the time the pass runs at.",
 		"localAgentRunner": "localAgentRunner runs a request with the agent table row AgentRequest.AgentKind names, or with the first row that is not ExplicitOnly and whose binary is installed when it names none: CLIAgentRunner for the claude and codex adapters, ACPAgentRunner for the acp adapter.",
 		"localAgentRunner.acpCommand": "acpCommand, when set, starts ACP agents in place of exec.CommandContext.",
 		"localAgentRunner.definitions": "definitions returns the agent table.",
