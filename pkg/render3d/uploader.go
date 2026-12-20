@@ -862,7 +862,7 @@ func (u *Uploader) runDecode(job *uploadJob) error {
 		}
 		job.vertexCount = uint32(len(m.Positions))
 		job.indexCount = uint32(len(m.Indices))
-		job.indexFormat = m.IndexFormat()
+		job.indexFormat = MeshIndexFormat(m)
 		job.bounds = m.Bounds()
 		job.vertexBytes = m.AppendVertexData(nil)
 		if m.Indexed() {

@@ -94,7 +94,7 @@ func (m ColoredMesh) VertexCount() int { return len(m.Positions) }
 func (m ColoredMesh) Indexed() bool { return len(m.Indices) != 0 }
 
 // IndexFormat returns [gpu.IndexUint16] when every vertex fits below 0xFFFF (kept free for WebGL 2 primitive restart), otherwise [gpu.IndexUint32].
-func (m ColoredMesh) IndexFormat() gpu.IndexFormat { return m.Mesh().IndexFormat() }
+func (m ColoredMesh) IndexFormat() gpu.IndexFormat { return MeshIndexFormat(m.Mesh()) }
 
 // Bounds returns the axis-aligned box around m's positions, or [math3d.AABBEmpty] when m has none.
 func (m ColoredMesh) Bounds() math3d.AABB { return m.Mesh().Bounds() }

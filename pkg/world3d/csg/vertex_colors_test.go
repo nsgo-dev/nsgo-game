@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
@@ -17,7 +17,7 @@ func redToBlue(p math3d.Vec3) math3d.Vec4 {
 }
 
 // coloredBoxMesh is a 2-unit box mesh with redToBlue vertex colors.
-func coloredBoxMesh(t *testing.T) render3d.Mesh {
+func coloredBoxMesh(t *testing.T) mesh3d.Mesh {
 	t.Helper()
 	box, err := csg.Box(math3d.Vec3{X: 2, Y: 2, Z: 2})
 	if err != nil {

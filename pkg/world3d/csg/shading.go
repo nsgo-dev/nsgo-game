@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 )
 
 // ShadingMode controls how normals are computed on a triangulated CSG Result.
@@ -59,7 +59,7 @@ func (r Result) Shade(mode ShadingMode, angleDeg float32) Result {
 	if mode == ShadingAuto || len(r.Mesh.Positions) == 0 || len(r.Mesh.Indices) == 0 {
 		return r
 	}
-	mesh := render3d.Mesh{
+	mesh := mesh3d.Mesh{
 		Positions:    slices.Clone(r.Mesh.Positions),
 		Normals:      slices.Clone(r.Mesh.Normals),
 		UVs:          slices.Clone(r.Mesh.UVs),

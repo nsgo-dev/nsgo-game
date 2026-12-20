@@ -271,8 +271,8 @@ func TestMeshDrawsWithUint32Indices(t *testing.T) {
 		idx[i] = v + uint32(base)
 	}
 	big := render3d.Mesh{Positions: pos, Normals: nrm, UVs: uvs, Indices: idx}
-	if big.IndexFormat() != gpu.IndexUint32 {
-		t.Fatalf("IndexFormat = %v, want uint32", big.IndexFormat())
+	if render3d.MeshIndexFormat(big) != gpu.IndexUint32 {
+		t.Fatalf("IndexFormat = %v, want uint32", render3d.MeshIndexFormat(big))
 	}
 	img, gms := drawSoftware(t, 32, big)
 	wantPixel(t, img, 1, 1, meshClear)
@@ -521,8 +521,8 @@ func TestMeshIndexData(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := render3d.Mesh{Positions: make([]math3d.Vec3, tt.vertices), Indices: tt.indices}
-			if m.IndexFormat() != tt.format || m.IndexDataSize() != tt.size {
-				t.Fatalf("format=%v size=%d, want %v %d", m.IndexFormat(), m.IndexDataSize(), tt.format, tt.size)
+			if render3d.MeshIndexFormat(m) != tt.format || m.IndexDataSize() != tt.size {
+				t.Fatalf("format=%v size=%d, want %v %d", render3d.MeshIndexFormat(m), m.IndexDataSize(), tt.format, tt.size)
 			}
 			dirty := []byte{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}
 			data := m.AppendIndexData(dirty[:1])
@@ -644,7 +644,7 @@ func FuzzMeshData(f *testing.F) {
 				t.Fatalf("vertex %d uv = %v", i, v[6:])
 			}
 		}
-		for i, idx := range decodeIndices(id, m.IndexFormat(), len(m.Indices)) {
+		for i, idx := range decodeIndices(id, render3d.MeshIndexFormat(m), len(m.Indices)) {
 			if idx != m.Indices[i] {
 				t.Fatalf("index %d = %d, want %d", i, idx, m.Indices[i])
 			}

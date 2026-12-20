@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
@@ -81,12 +81,12 @@ func TestFromMeshPartialUVs(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct {
-		m     render3d.Mesh
+		m     mesh3d.Mesh
 		hasUV []bool
 	}{
 		"short hasUV":   {m, hasUV[1:]},
 		"hasUV, no UVs": {bare, hasUV},
-		"invalid mesh":  {render3d.Mesh{Positions: m.Positions, Indices: []uint32{0, 1, uint32(len(m.Positions))}}, nil},
+		"invalid mesh":  {mesh3d.Mesh{Positions: m.Positions, Indices: []uint32{0, 1, uint32(len(m.Positions))}}, nil},
 	} {
 		if _, err := csg.FromMeshPartialUVs(tc.m, tc.hasUV, 0); !errors.Is(err, csg.ErrInvalidInput) {
 			t.Errorf("%s: error = %v, want ErrInvalidInput", name, err)

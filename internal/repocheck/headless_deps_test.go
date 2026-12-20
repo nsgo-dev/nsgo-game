@@ -58,6 +58,38 @@ func TestHeadlessPackagesDoNotDependOnNSGo(t *testing.T) {
 	}
 }
 
+// cpuGeometryPackages build and process meshes on the CPU, for level, collision and lightmap bakers and servers. They may depend on nsgo/core, because mesh3d.Mesh.Colors is a core.Color, so they cannot join headlessPackages, but they must link neither the GPU renderer nor the audio stack.
+var cpuGeometryPackages = []string{
+	"./pkg/mesh3d",
+	"./pkg/world3d/csg",
+}
+
+// cpuGeometryForbiddenDeps are the packages a CPU geometry package must not link.
+var cpuGeometryForbiddenDeps = []string{
+	"github.com/nsgo-dev/nsgo/gpu",
+	"github.com/nsgo-dev/nsgo/audio",
+	"github.com/nsgo-dev/nsgo-game/pkg/render3d",
+}
+
+// TestCPUGeometryPackagesDoNotDependOnRenderer fails when a CPU geometry package pulls the renderer back in, for example by spelling render3d.Mesh instead of mesh3d.Mesh (#4201).
+func TestCPUGeometryPackagesDoNotDependOnRenderer(t *testing.T) {
+	for _, pattern := range cpuGeometryPackages {
+		out, err := exec.Command("go", "list", "-deps", pattern).CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps %s: %v\n%s", pattern, err, out)
+		}
+		var deps []string
+		for line := range strings.Lines(string(out)) {
+			if dep := strings.TrimSpace(line); slices.Contains(cpuGeometryForbiddenDeps, dep) {
+				deps = append(deps, dep)
+			}
+		}
+		if len(deps) > 0 {
+			t.Errorf("%s must not depend on the GPU renderer or audio, but pulls in: %s", pattern, strings.Join(deps, ", "))
+		}
+	}
+}
+
 // TestRuntimePackagesDoNotDependOnExcelize verifies that github.com/xuri/excelize/v2 stays
 // scoped to the CLI import helper (internal/gamecli/internal/datatablexlsx) and is never
 // linked by games, pkg/datatable, or pkg/editor.

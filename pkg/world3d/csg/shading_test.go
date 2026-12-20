@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -336,7 +336,7 @@ func TestShadeAutoByteIdenticalAndNonMutating(t *testing.T) {
 }
 
 func TestShadePreservesExtendedVertexAttributes(t *testing.T) {
-	mesh := render3d.Mesh{
+	mesh := mesh3d.Mesh{
 		Positions: []math3d.Vec3{{X: -1, Y: 0, Z: -1}, {X: 1, Y: 0, Z: -1}, {X: 1, Y: 0, Z: 1}, {X: -1, Y: 0, Z: 1}},
 		Normals:   []math3d.Vec3{{Y: 1}, {Y: 1}, {Y: 1}, {Y: 1}},
 		UVs:       []math3d.Vec2{{X: 0}, {X: 1}, {X: 1, Y: 1}, {Y: 1}},

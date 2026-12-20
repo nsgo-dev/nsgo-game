@@ -1,0 +1,231 @@
+package mesh3d
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+// Interleaved vertex layout written by [Mesh.AppendVertexData], which [github.com/nsgo-dev/nsgo-game/pkg/render3d.MeshVertexLayout] describes to the GPU. Every mesh uses the same layout; a missing normal or UV is written as zeros.
+const (
+	// VertexStride is the byte size of one interleaved vertex: position (12 bytes), normal (12 bytes) and UV (8 bytes).
+	VertexStride = 32
+
+	// PositionOffset is the byte offset of the float32x3 position inside a vertex.
+	PositionOffset = 0
+	// NormalOffset is the byte offset of the float32x3 normal inside a vertex.
+	NormalOffset = 12
+	// UVOffset is the byte offset of the float32x2 texture coordinate inside a vertex.
+	UVOffset = 24
+)
+
+// maxUint16Vertices is the largest vertex count whose indices are written as uint16. Index 0xFFFF is left unused because WebGL 2 always treats it as a primitive restart.
+const maxUint16Vertices = math.MaxUint16
+
+// ErrInvalidMesh is wrapped by every error [Mesh.Validate] and the geometry operations return for malformed geometry.
+var ErrInvalidMesh = errors.New("mesh3d: invalid mesh")
+
+// Mesh is indexed or non-indexed triangle-list geometry kept on the CPU, which [github.com/nsgo-dev/nsgo-game/pkg/render3d.UploadMesh] uploads to a GPU view's buffers.
+//
+// Positions is required. Normals and UVs are optional: each is either empty or holds one entry per position. Indices is optional: when empty, every three consecutive positions form a triangle; otherwise every three indices do, and each index must be less than len(Positions). Triangles are counter-clockwise when front-facing, matching glTF and [math3d]. A glTF triangle primitive maps directly: Positions, Normals, TexCoords0 and Indices of [github.com/nsgo-dev/nsgo-game/pkg/gltf.Primitive] have these types.
+type Mesh struct {
+	Positions []math3d.Vec3
+	Normals   []math3d.Vec3
+	UVs       []math3d.Vec2
+	Indices   []uint32
+	// Colors, LinearColors, Tangents and UV2s are optional per-vertex data for CPU mesh generation, geometry operations and extended layouts.
+	// Colors holds 8-bit packed sRGB colors; LinearColors holds linear RGBA float32 colors (matching glTF COLOR_0 and scenemodel.Part.VertexColors).
+	Colors       []core.Color
+	LinearColors []math3d.Vec4
+	Tangents     []math3d.Vec4
+	UV2s         []math3d.Vec2
+	// Custom holds application-specific per-vertex attributes by name, such as a baked dirt or wind mask, which glTF writes as accessors named with a leading underscore (_DIRT, _WIND). Each name must start with an underscore. The GPU draw paths ignore them; [Mesh.GenerateNormals] and render3d.SplitMeshSpatialXZ carry them to the vertices they make, while [Mesh.Subdivide], render3d.SimplifyMesh and the other operations that build new vertices drop them.
+	Custom map[string]VertexAttribute
+}
+
+// Validate reports whether m can be uploaded: at least one triangle, normals, UVs, colors, linear colors, tangents and UV2s that are each empty or match the position count, finite attribute values, custom attributes that [VertexAttribute.Validate] accepts for the position count under names starting with an underscore, an index count (or, without indices, a vertex count) that is a multiple of three, and every index in range. Every error wraps [ErrInvalidMesh].
+func (m Mesh) Validate() error {
+	n := len(m.Positions)
+	if n == 0 {
+		return fmt.Errorf("%w: no positions", ErrInvalidMesh)
+	}
+	if uint64(n) > math.MaxUint32 {
+		return fmt.Errorf("%w: %d positions exceed the uint32 index range", ErrInvalidMesh, n)
+	}
+	if len(m.Normals) != 0 && len(m.Normals) != n {
+		return fmt.Errorf("%w: %d normals for %d positions", ErrInvalidMesh, len(m.Normals), n)
+	}
+	if len(m.UVs) != 0 && len(m.UVs) != n {
+		return fmt.Errorf("%w: %d UVs for %d positions", ErrInvalidMesh, len(m.UVs), n)
+	}
+	if len(m.Colors) != 0 && len(m.Colors) != n {
+		return fmt.Errorf("%w: %d colors for %d positions", ErrInvalidMesh, len(m.Colors), n)
+	}
+	if len(m.LinearColors) != 0 && len(m.LinearColors) != n {
+		return fmt.Errorf("%w: %d linear colors for %d positions", ErrInvalidMesh, len(m.LinearColors), n)
+	}
+	if len(m.Tangents) != 0 && len(m.Tangents) != n {
+		return fmt.Errorf("%w: %d tangents for %d positions", ErrInvalidMesh, len(m.Tangents), n)
+	}
+	if len(m.UV2s) != 0 && len(m.UV2s) != n {
+		return fmt.Errorf("%w: %d UV2s for %d positions", ErrInvalidMesh, len(m.UV2s), n)
+	}
+	for i, p := range m.Positions {
+		if !finite3(p) {
+			return fmt.Errorf("%w: position %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, v := range m.Normals {
+		if !finite3(v) {
+			return fmt.Errorf("%w: normal %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, uv := range m.UVs {
+		if !finite(uv.X) || !finite(uv.Y) {
+			return fmt.Errorf("%w: UV %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, c := range m.LinearColors {
+		if !finite(c.X) || !finite(c.Y) || !finite(c.Z) || !finite(c.W) {
+			return fmt.Errorf("%w: linear color %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, t := range m.Tangents {
+		if !finite(t.X) || !finite(t.Y) || !finite(t.Z) || !finite(t.W) {
+			return fmt.Errorf("%w: tangent %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for i, uv := range m.UV2s {
+		if !finite(uv.X) || !finite(uv.Y) {
+			return fmt.Errorf("%w: UV2 %d is not finite", ErrInvalidMesh, i)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Custom)) {
+		a := m.Custom[name]
+		if !strings.HasPrefix(name, "_") {
+			return fmt.Errorf("%w: custom attribute %q does not start with an underscore", ErrInvalidMesh, name)
+		}
+		if err := a.Validate(n); err != nil {
+			return fmt.Errorf("custom attribute %q: %w", name, err)
+		}
+	}
+	if len(m.Indices) == 0 {
+		if n%3 != 0 {
+			return fmt.Errorf("%w: %d non-indexed vertices are not whole triangles", ErrInvalidMesh, n)
+		}
+		return nil
+	}
+	if len(m.Indices)%3 != 0 {
+		return fmt.Errorf("%w: %d indices are not whole triangles", ErrInvalidMesh, len(m.Indices))
+	}
+	if uint64(len(m.Indices)) > math.MaxUint32 {
+		return fmt.Errorf("%w: %d indices exceed the uint32 draw range", ErrInvalidMesh, len(m.Indices))
+	}
+	for i, idx := range m.Indices {
+		if uint64(idx) >= uint64(n) {
+			return fmt.Errorf("%w: index %d is %d, out of range for %d positions", ErrInvalidMesh, i, idx, n)
+		}
+	}
+	return nil
+}
+
+// VertexCount returns the number of vertices, len(m.Positions).
+func (m Mesh) VertexCount() int { return len(m.Positions) }
+
+// Indexed reports whether m has an index list.
+func (m Mesh) Indexed() bool { return len(m.Indices) != 0 }
+
+// Uses32BitIndices reports whether [Mesh.AppendIndexData] writes 32-bit indices: false when every vertex fits below 0xFFFF (kept free because WebGL 2 always restarts primitives on it), so indices are written as uint16, and true otherwise.
+func (m Mesh) Uses32BitIndices() bool {
+	return len(m.Positions) > maxUint16Vertices
+}
+
+// Bounds returns the axis-aligned box around m's positions, or [math3d.AABBEmpty] when m has none.
+func (m Mesh) Bounds() math3d.AABB {
+	b := math3d.AABBEmpty()
+	for _, p := range m.Positions {
+		b = b.ExpandPoint(p)
+	}
+	return b
+}
+
+// VertexDataSize returns the byte length [Mesh.AppendVertexData] appends.
+func (m Mesh) VertexDataSize() int { return len(m.Positions) * VertexStride }
+
+// IndexDataSize returns the byte length [Mesh.AppendIndexData] appends: the indices at the width [Mesh.Uses32BitIndices] selects, padded with zeros to a multiple of four bytes as WebGPU requires for buffer sizes. It is zero for a non-indexed mesh.
+func (m Mesh) IndexDataSize() int {
+	n := len(m.Indices)
+	if m.Uses32BitIndices() {
+		return n * 4
+	}
+	return (n*2 + 3) &^ 3
+}
+
+// AppendVertexData appends m's vertices to dst in the little-endian interleaved layout of [VertexStride] bytes per vertex at [PositionOffset], [NormalOffset] and [UVOffset] and returns the extended slice. Missing normals and UVs are written as zeros. It allocates only when dst lacks capacity for [Mesh.VertexDataSize] more bytes. It does not validate m: call [Mesh.Validate] first, because for a mesh that fails it the bytes written are unspecified (normals or UVs whose count does not match the positions, for example, are written as zeros).
+func (m Mesh) AppendVertexData(dst []byte) []byte {
+	start := len(dst)
+	dst = grow(dst, m.VertexDataSize())
+	out := dst[start:]
+	hasNormals := len(m.Normals) == len(m.Positions)
+	hasUVs := len(m.UVs) == len(m.Positions)
+	for i, p := range m.Positions {
+		v := out[i*VertexStride : (i+1)*VertexStride]
+		putVec3(v[PositionOffset:], p)
+		if hasNormals {
+			putVec3(v[NormalOffset:], m.Normals[i])
+		} else {
+			clear(v[NormalOffset:UVOffset])
+		}
+		if hasUVs {
+			binary.LittleEndian.PutUint32(v[UVOffset:], math.Float32bits(m.UVs[i].X))
+			binary.LittleEndian.PutUint32(v[UVOffset+4:], math.Float32bits(m.UVs[i].Y))
+		} else {
+			clear(v[UVOffset:VertexStride])
+		}
+	}
+	return dst
+}
+
+// AppendIndexData appends m's indices to dst at the width [Mesh.Uses32BitIndices] selects, little-endian and zero-padded to [Mesh.IndexDataSize], and returns the extended slice. It appends nothing for a non-indexed mesh and allocates only when dst lacks capacity. It does not validate m: call [Mesh.Validate] first, because for a mesh that fails it the bytes written are unspecified (an out-of-range index is truncated to the index width, for example).
+func (m Mesh) AppendIndexData(dst []byte) []byte {
+	start := len(dst)
+	dst = grow(dst, m.IndexDataSize())
+	out := dst[start:]
+	if m.Uses32BitIndices() {
+		for i, idx := range m.Indices {
+			binary.LittleEndian.PutUint32(out[i*4:], idx)
+		}
+		return dst
+	}
+	for i, idx := range m.Indices {
+		binary.LittleEndian.PutUint16(out[i*2:], uint16(idx))
+	}
+	clear(out[len(m.Indices)*2:])
+	return dst
+}
+
+func grow(dst []byte, n int) []byte {
+	if cap(dst)-len(dst) < n {
+		next := make([]byte, len(dst), len(dst)+n)
+		copy(next, dst)
+		dst = next
+	}
+	return dst[:len(dst)+n]
+}
+
+func putVec3(b []byte, v math3d.Vec3) {
+	binary.LittleEndian.PutUint32(b[0:], math.Float32bits(v.X))
+	binary.LittleEndian.PutUint32(b[4:], math.Float32bits(v.Y))
+	binary.LittleEndian.PutUint32(b[8:], math.Float32bits(v.Z))
+}
+
+func finite(f float32) bool { return !math.IsNaN(float64(f)) && !math.IsInf(float64(f), 0) }
+
+func finite3(v math3d.Vec3) bool { return finite(v.X) && finite(v.Y) && finite(v.Z) }

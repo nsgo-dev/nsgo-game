@@ -636,3 +636,18 @@ func shadowAABBInFrustum(f math3d.Frustum, bmin, bmax math3d.Vec3) bool {
 	}
 	return true
 }
+
+// gatherCustom returns attrs with each attribute gathered from src (see [VertexAttribute.Gather]), leaving out any whose length does not match the vertex count, or nil when none remains. It is a copy of pkg/mesh3d's, which [Mesh.GenerateNormals] uses the same way.
+func gatherCustom(attrs map[string]VertexAttribute, vertices int, src []uint32) map[string]VertexAttribute {
+	var out map[string]VertexAttribute
+	for name, a := range attrs {
+		if a.Components < 1 || len(a.Data) != a.Components*vertices {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]VertexAttribute, len(attrs))
+		}
+		out[name] = a.Gather(src)
+	}
+	return out
+}

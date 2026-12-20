@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
@@ -25,7 +25,7 @@ func buildText(t *testing.T, txt csg.Text) (*csg.Solid, csg.Result) {
 	return s, res
 }
 
-func meshBounds(m render3d.Mesh) (minX, minY, minZ, maxX, maxY, maxZ float64) {
+func meshBounds(m mesh3d.Mesh) (minX, minY, minZ, maxX, maxY, maxZ float64) {
 	minX, minY, minZ = math.Inf(1), math.Inf(1), math.Inf(1)
 	maxX, maxY, maxZ = math.Inf(-1), math.Inf(-1), math.Inf(-1)
 	for _, p := range m.Positions {

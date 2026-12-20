@@ -8,7 +8,7 @@ A scene could describe hard-surface geometry with a built-in `mesh` primitive or
 
 ## Decision
 
-`render3d.Mesh.Subdivide(levels)` (`pkg/render3d/subdivide.go`) implements Loop subdivision on triangle meshes, 1 to `MaxSubdivideLevels` (3) levels.
+`render3d.Mesh.Subdivide(levels)` (`pkg/mesh3d/subdivide.go`, surface in `internal/loopsubdiv`) implements Loop subdivision on triangle meshes, 1 to `MaxSubdivideLevels` (3) levels.
 
 - **Topology after welding**: positions are welded on a 1e-5 grid (the grid `healTJunctions` in `pkg/world3d/csg/bsp.go` uses) before edges are built, so a flat-shaded primitive whose faces have their own vertices (`boxMesh`) is one connected surface. Between levels the welded indices are carried, not re-welded.
 - **Rules**: an edge shared by exactly two triangles uses Loop's interior rules (Loop's beta for even vertices, 3/8 and 1/8 for edge points). Every other edge, open border, unhealed CSG seam (`ToMesh` skips healing above 50000 triangles) or non-manifold edge, is a crease with the boundary rules (3/4 and 1/8 for even vertices, the midpoint for edge points). A vertex on other than two creases, or where its two creases turn by more than 45 degrees, stays in place, so `plane` keeps its corners.
