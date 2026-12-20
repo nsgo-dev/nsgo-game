@@ -7,7 +7,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 func ExampleClock() {
@@ -98,13 +97,11 @@ func ExampleDayNight_SampleClock() {
 	sample := dn.SampleClock(clk)
 
 	var scene2d lights2d.Scene
-	var sun render3d.DirectionalLight
 	sample.Apply2D(&scene2d)
-	sample.Apply3D(&sun)
 
-	fmt.Printf("hour=%.0f intensity=%.2f valid3d=%v\n", sample.Hour, sun.Intensity, sun.Validate() == nil)
+	fmt.Printf("hour=%.0f intensity=%.2f\n", sample.Hour, sample.Intensity)
 	// Output:
-	// hour=12 intensity=1.35 valid3d=true
+	// hour=12 intensity=1.35
 }
 
 func ExampleClock_BindVars() {

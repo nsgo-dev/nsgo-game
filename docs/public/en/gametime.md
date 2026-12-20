@@ -123,7 +123,7 @@ Parse with `gametime.ParseSchedules` or `gametime.LoadSchedulesFS`, optionally v
 
 ## Day-night lighting for 2D and 3D
 
-A `DayNight` gradient holds ascending hour stops (`https://nsgo.games/schemas/daynight.v1.json`) for 2D ambient tint/darkness, 3D directional sun color, sun ray direction, and light intensities. `SampleClock(clk)` interpolates smoothly around the clock (including sub-minute `Partial` progress and wrap-around across midnight; when the calendar's `hoursPerDay` differs from the gradient's, the clock hour is rescaled so the same fraction of the day lands on the same stop) and applies directly to `lights2d.Scene.Ambient`, `render3d.DirectionalLight`, or `render3d.LightRig`:
+A `DayNight` gradient holds ascending hour stops (`https://nsgo.games/schemas/daynight.v1.json`) for 2D ambient tint/darkness, 3D directional sun color, sun ray direction, and light intensities. `SampleClock(clk)` interpolates smoothly around the clock (including sub-minute `Partial` progress and wrap-around across midnight; when the calendar's `hoursPerDay` differs from the gradient's, the clock hour is rescaled so the same fraction of the day lands on the same stop) and applies directly to `lights2d.Scene.Ambient`. The 3D adapters live in `pkg/gametime/daynight3d`, so a 2D game, simulation or server that imports only `gametime` does not link the 3D renderer: `daynight3d.ApplyDirectional` sets a `render3d.DirectionalLight` and `daynight3d.ApplyLightRig` sets a `render3d.LightRig`:
 
 ```go
 clk, _ := gametime.NewClock(gametime.DefaultCalendar())
@@ -137,8 +137,8 @@ var sun render3d.DirectionalLight
 var rig render3d.LightRig
 
 sample.Apply2D(&scene2d)
-sample.Apply3D(&sun)
-sample.ApplyLightRig(&rig)
+daynight3d.ApplyDirectional(sample, &sun)
+daynight3d.ApplyLightRig(sample, &rig)
 ```
 
 [`examples/features/day-night`](../../../examples/features/day-night/README.md) shows the rendered 2D day-night ambient tint at noon, sunset, and midnight without external assets.

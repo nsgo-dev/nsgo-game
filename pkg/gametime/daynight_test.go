@@ -13,17 +13,16 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestDayNightSampleAndApply2D3D(t *testing.T) {
+func TestDayNightSampleAndApply2D(t *testing.T) {
 	dn := gametime.DefaultDayNight()
 	if err := gametime.ValidateDayNight(dn); err != nil {
 		t.Fatalf("ValidateDayNight(DefaultDayNight): %v", err)
 	}
 
-	// Noon vs midnight brightness and 3D light validation across the entire 24h cycle.
+	// Noon vs midnight brightness.
 	noon := dn.Sample(12)
 	midnight := dn.Sample(0)
 
@@ -40,35 +39,24 @@ func TestDayNightSampleAndApply2D3D(t *testing.T) {
 	}
 
 	// Check every 15 minutes around the clock including wrap-around past 24h and negative hours.
-	var dirLight render3d.DirectionalLight
-	var rig render3d.LightRig
 	var scene2d lights2d.Scene
 	for step := -16; step <= 112; step++ {
 		h := float64(step) * 0.25
 		s := dn.Sample(h)
 		s.Apply2D(&scene2d)
-		s.Apply3D(&dirLight)
-		s.ApplyLightRig(&rig)
-		if err := dirLight.Validate(); err != nil {
-			t.Fatalf("hour %v: DirectionalLight.Validate: %v", h, err)
+		if scene2d.Ambient != s.Ambient {
+			t.Fatalf("hour %v: Apply2D set ambient %v, want %v", h, scene2d.Ambient, s.Ambient)
 		}
-		if err := rig.Validate(); err != nil {
-			t.Fatalf("hour %v: LightRig.Validate: %v", h, err)
-		}
-		if math.Abs(float64(dirLight.Direction.Len())-1.0) > 1e-4 {
-			t.Fatalf("hour %v: non-unit sun direction %+v", h, dirLight.Direction)
+		if math.Abs(float64(s.SunDirection.Len())-1.0) > 1e-4 {
+			t.Fatalf("hour %v: non-unit sun direction %+v", h, s.SunDirection)
 		}
 	}
 
-	// NaN, Inf, and tiny negative wrap-around inputs must produce finite valid lights with Hour in [0, 24).
+	// NaN, Inf, and tiny negative wrap-around inputs must produce Hour in [0, 24).
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -1e-17, -math.SmallestNonzeroFloat64, -24.0} {
 		s := dn.Sample(bad)
 		if s.Hour < 0 || s.Hour >= 24 || math.Signbit(s.Hour) {
 			t.Fatalf("Sample(%v).Hour = %v (signbit=%v), want in [0, 24) without -0", bad, s.Hour, math.Signbit(s.Hour))
-		}
-		s.Apply3D(&dirLight)
-		if err := dirLight.Validate(); err != nil {
-			t.Fatalf("bad hour %v produced invalid DirectionalLight: %v", bad, err)
 		}
 	}
 
@@ -101,8 +89,6 @@ func TestDayNightSampleAndApply2D3D(t *testing.T) {
 	var nilDN *gametime.DayNight
 	sNil := nilDN.SampleClock(nil)
 	sNil.Apply2D(nil)
-	sNil.Apply3D(nil)
-	sNil.ApplyLightRig(nil)
 }
 
 func renderDayNightVillageScene(w, h int, hour float64) *image.RGBA {

@@ -123,7 +123,7 @@ actors:
 
 ## 2D 与 3D 昼夜光照
 
-`DayNight` 渐变按升序小时关键帧（`https://nsgo.games/schemas/daynight.v1.json`）定义 2D 环境暗度/色调、3D 方向光太阳颜色、光线方向与光照强度。`SampleClock(clk)` 依据时钟平滑插值（包含分钟内的 `Partial` 进度与跨午夜循环；日历的 `hoursPerDay` 与渐变的不同时，会按一天中的比例换算时钟小时，使同一时刻落在渐变的同一位置），并可直接应用到 `lights2d.Scene.Ambient`、`render3d.DirectionalLight` 或 `render3d.LightRig`：
+`DayNight` 渐变按升序小时关键帧（`https://nsgo.games/schemas/daynight.v1.json`）定义 2D 环境暗度/色调、3D 方向光太阳颜色、光线方向与光照强度。`SampleClock(clk)` 依据时钟平滑插值（包含分钟内的 `Partial` 进度与跨午夜循环；日历的 `hoursPerDay` 与渐变的不同时，会按一天中的比例换算时钟小时，使同一时刻落在渐变的同一位置），并可直接应用到 `lights2d.Scene.Ambient`。3D 适配函数位于 `pkg/gametime/daynight3d`，因此只导入 `gametime` 的 2D 游戏、模拟或服务器不会链接 3D 渲染器：`daynight3d.ApplyDirectional` 设置 `render3d.DirectionalLight`，`daynight3d.ApplyLightRig` 设置 `render3d.LightRig`：
 
 ```go
 clk, _ := gametime.NewClock(gametime.DefaultCalendar())
@@ -137,8 +137,8 @@ var sun render3d.DirectionalLight
 var rig render3d.LightRig
 
 sample.Apply2D(&scene2d)
-sample.Apply3D(&sun)
-sample.ApplyLightRig(&rig)
+daynight3d.ApplyDirectional(sample, &sun)
+daynight3d.ApplyLightRig(sample, &rig)
 ```
 
 [`examples/features/day-night`](../../../examples/features/day-night/README.md) 无需外部素材即可展示正午、日落与午夜的 2D 昼夜色调对比截图。
