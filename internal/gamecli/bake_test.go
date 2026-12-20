@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
-	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3dgltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
@@ -76,9 +76,9 @@ layers:
 	if len(modelDoc.Meshes) != 1 || len(modelDoc.Meshes[0].Primitives) == 0 {
 		t.Fatalf("baked GLB has %d meshes", len(modelDoc.Meshes))
 	}
-	cols, err := physics3d.BuildGLTFColliders(modelDoc, physics3d.GLTFColliderOptions{})
+	cols, err := physics3dgltf.BuildColliders(modelDoc, physics3dgltf.ColliderOptions{})
 	if err != nil {
-		t.Fatalf("BuildGLTFColliders: %v", err)
+		t.Fatalf("BuildColliders: %v", err)
 	}
 	if len(cols.TriMeshes) != 1 || cols.TriMeshes[0].Layer != 1 || cols.TriMeshes[0].Mask != 3 {
 		t.Fatalf("baked GLB colliders = %+v", cols.TriMeshes)

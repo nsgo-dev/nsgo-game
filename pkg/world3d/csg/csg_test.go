@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3dgltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
@@ -577,9 +578,9 @@ func TestDeterminismAndGLBRoundTrip(t *testing.T) {
 	if len(doc.Materials) != 2 || doc.Materials[0].Name != "plaster" || doc.Materials[1].Name != "trim" {
 		t.Fatalf("loaded materials = %+v", doc.Materials)
 	}
-	cols, err := physics3d.BuildGLTFColliders(doc, physics3d.GLTFColliderOptions{})
+	cols, err := physics3dgltf.BuildColliders(doc, physics3dgltf.ColliderOptions{})
 	if err != nil {
-		t.Fatalf("BuildGLTFColliders: %v", err)
+		t.Fatalf("BuildColliders: %v", err)
 	}
 	if len(cols.TriMeshes) != 1 || cols.TriMeshes[0].Tag != "blockout" || cols.TriMeshes[0].Layer != 1 || cols.TriMeshes[0].Mask != 3 {
 		t.Fatalf("baked GLB colliders = %+v", cols.TriMeshes)

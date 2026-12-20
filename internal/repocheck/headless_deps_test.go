@@ -207,3 +207,24 @@ func TestTextDoesNotLink3D(t *testing.T) {
 		}
 	}
 }
+
+// TestPhysics3DDoesNotDependOnGLTF fails when pkg/physics3d, or a package that builds on it without reading models itself, links the glTF loader or the mesh readers behind it again. Building colliders from glTF lives in pkg/physics3d/physics3dgltf (#4187).
+func TestPhysics3DDoesNotDependOnGLTF(t *testing.T) {
+	forbidden := []string{"github.com/nsgo-dev/nsgo-game/pkg/gltf", "github.com/hschendel/stl", "github.com/udhos/gwob"}
+	for _, pattern := range []string{"./pkg/physics3d", "./pkg/world3d", "./pkg/vehicle3d", "./pkg/pathfind3d"} {
+		out, err := exec.Command("go", "list", "-deps", pattern).CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps %s: %v\n%s", pattern, err, out)
+		}
+		var deps []string
+		for line := range strings.Lines(string(out)) {
+			line = strings.TrimSpace(line)
+			if slices.ContainsFunc(forbidden, func(p string) bool { return line == p || strings.HasPrefix(line, p+"/") }) {
+				deps = append(deps, line)
+			}
+		}
+		if len(deps) > 0 {
+			t.Errorf("%s must not depend on glTF or mesh file loaders (use pkg/physics3d/physics3dgltf), but pulls in: %s", pattern, strings.Join(deps, ", "))
+		}
+	}
+}

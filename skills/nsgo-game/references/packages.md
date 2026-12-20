@@ -98,6 +98,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/anim3d` | Experimental | 3D pose state machines, 1D/2D blend spaces, bone masks, clip events, IK, skeleton modifier stack (look-at, two-bone/chain CCD & FABRIK IK with joint limits, foot placement, Verlet spring bones and `VRMC_springBone` import), YAML graphs, root motion |
 | `game/pkg/physics3d` | Experimental | NSGo-free 3D rigid bodies, shapes, raycasts, sweeps, soft bodies and character movement |
 | `game/pkg/physics3d/physics3ddebug` | Experimental | NSGo `core.Drawing` wireframe/contact/ray/soft-body debug overlay and `Project` for `physics3d` (no-op under `-tags release`) |
+| `game/pkg/physics3d/physics3dgltf` | Experimental | Static colliders, triangle meshes and one body's compound shape built from `gltf` collider nodes for `physics3d` |
 | `game/pkg/world3d` | Experimental | NSGo-free heightmap terrain, 3D `GridMap`, foliage and floating-origin chunk streaming |
 | `game/pkg/world3d/csg` | Experimental | Pure-Go BSP CSG booleans (`union`, `intersection`, `subtract`), parametric shapes, polygon Depth/Spin/Path extrusion, `TriMeshCollider` and `.glb` baking |
 | `game/pkg/world3d/tilemapstream` | Experimental | Bridges `world3d.ChunkStreamer` onto sparse chunked `tilemap.TileLayer`s with background loading and persistence |
