@@ -1,5 +1,7 @@
 package index
 
+// This quadtree has a float32, core.Bounds twin in pkg/spatial/quadtree.go. Port every fix to both files: TestQuadtreeMatchesIndexQuadtree in pkg/spatial/quadtree_diff_test.go fails while the two answer any query differently.
+
 const (
 	defaultQuadtreeMaxItems = 8
 	defaultQuadtreeMaxDepth = 8

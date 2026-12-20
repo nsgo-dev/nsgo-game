@@ -2,6 +2,8 @@ package spatial
 
 import "github.com/nsgo-dev/nsgo/core"
 
+// This quadtree has a float64, core-free twin in pkg/spatial/index/quadtree.go. Port every fix to both files: TestQuadtreeMatchesIndexQuadtree in quadtree_diff_test.go fails while the two answer any query differently.
+
 const (
 	defaultQuadtreeMaxItems = 8
 	defaultQuadtreeMaxDepth = 8
@@ -229,16 +231,13 @@ func (qt *Quadtree[ID]) QueryCircle(center core.Point, radius float32, out []ID)
 	if qt.count == 0 || !isFinitePoint(center) || !isFiniteFloat(radius) || radius < 0 {
 		return out
 	}
-	area := core.Bounds{Origin: core.Point{X: center.X - core.Points(radius), Y: center.Y - core.Points(radius)}, Size: core.Size{Width: core.Points(radius * 2), Height: core.Points(radius * 2)}}
 	r2 := float64(radius) * float64(radius)
-	return qt.queryCircleNode(0, area, center, r2, out)
+	return qt.queryCircleNode(0, center, r2, out)
 }
 
-func (qt *Quadtree[ID]) queryCircleNode(nodeIdx int32, area core.Bounds, center core.Point, radiusSquared float64, out []ID) []ID {
+func (qt *Quadtree[ID]) queryCircleNode(nodeIdx int32, center core.Point, radiusSquared float64, out []ID) []ID {
 	n := &qt.nodes[nodeIdx]
-	if !Intersects(n.bounds, area) {
-		return out
-	}
+	// A root item may lie outside the world. Only descendants can be excluded using a quadrant's bounds.
 	for _, eIdx := range n.items {
 		if circleIntersectsBounds(center, radiusSquared, qt.entries[eIdx].bounds) {
 			out = append(out, qt.entries[eIdx].id)
@@ -246,7 +245,9 @@ func (qt *Quadtree[ID]) queryCircleNode(nodeIdx int32, area core.Bounds, center 
 	}
 	if n.divided {
 		for _, child := range n.children {
-			out = qt.queryCircleNode(child, area, center, radiusSquared, out)
+			if circleIntersectsBounds(center, radiusSquared, qt.nodes[child].bounds) {
+				out = qt.queryCircleNode(child, center, radiusSquared, out)
+			}
 		}
 	}
 	return out
@@ -294,6 +295,9 @@ func (qt *Quadtree[ID]) insertInto(nodeIdx, eIdx int32) {
 
 func (qt *Quadtree[ID]) subdivide(nodeIdx int32) {
 	b := qt.nodes[nodeIdx].bounds
+	if !validNonEmptyBounds(b) {
+		return
+	}
 	hw := core.Points(float32(b.Size.Width) * 0.5)
 	hh := core.Points(float32(b.Size.Height) * 0.5)
 	if hw <= 0 || hh <= 0 {
