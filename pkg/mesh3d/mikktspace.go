@@ -1,4 +1,4 @@
-package render3d
+package mesh3d
 
 // This file is a Go port of the triangle path of mikktspace.c, the MikkTSpace reference implementation, altered from the original: quads, the angular threshold parameter and the per-corner callbacks are left out, and the result is written per vertex with glTF's handedness. The original carries this notice:
 //

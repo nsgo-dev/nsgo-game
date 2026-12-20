@@ -10,13 +10,13 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
 // meshTopology welds vertices within eps and computes (V, E, F, euler = V-E+F, boundaryEdges, nonManifoldEdges).
-func meshTopology(m render3d.Mesh) (vCount, eCount, fCount, euler, boundary, nonManifold int) {
+func meshTopology(m mesh3d.Mesh) (vCount, eCount, fCount, euler, boundary, nonManifold int) {
 	const quant = 1e4
 	type qKey struct{ x, y, z int64 }
 	weld := make(map[qKey]int)
@@ -731,10 +731,10 @@ func TestNumericalSafetyAndHardening(t *testing.T) {
 	}
 
 	// ColliderFromMesh handles empty, NaN vertices, non-finite transform, and singular transform safely.
-	if c := csg.ColliderFromMesh(render3d.Mesh{}, math3d.Mat4Identity()); len(c.Triangles) != 0 {
+	if c := csg.ColliderFromMesh(mesh3d.Mesh{}, math3d.Mat4Identity()); len(c.Triangles) != 0 {
 		t.Errorf("empty ColliderFromMesh triangles = %d, want 0", len(c.Triangles))
 	}
-	nanMesh := render3d.Mesh{
+	nanMesh := mesh3d.Mesh{
 		Positions: []math3d.Vec3{{X: float32(math.NaN()), Y: 0, Z: 0}, {X: 1, Y: 0, Z: 0}, {X: 0, Y: 1, Z: 0}},
 		Indices:   []uint32{0, 1, 2},
 	}

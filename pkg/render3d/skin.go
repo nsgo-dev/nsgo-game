@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/internal/loopsubdiv"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
@@ -210,20 +211,7 @@ type SkinnedMesh struct {
 
 // NormalizeSkinWeights normalizes non-negative joint weights so their sum equals 1. The weights are divided by their largest component before summing, so large finite weights such as 4 x 3e38 normalize to (0.25, 0.25, 0.25, 0.25) instead of overflowing. If a weight is not finite or the sum is zero or negative, it falls back to (1, 0, 0, 0) so vertices stay rigidly attached to their first joint instead of collapsing to the origin.
 func NormalizeSkinWeights(w math3d.Vec4) math3d.Vec4 {
-	if !finite(w.X) || !finite(w.Y) || !finite(w.Z) || !finite(w.W) {
-		return math3d.Vec4{X: 1}
-	}
-	largest := max(w.X, w.Y, w.Z, w.W)
-	if largest <= 0 {
-		return math3d.Vec4{X: 1}
-	}
-	x, y, z, ww := w.X/largest, w.Y/largest, w.Z/largest, w.W/largest
-	sum := x + y + z + ww
-	if sum <= 0 {
-		return math3d.Vec4{X: 1}
-	}
-	inv := 1 / sum
-	return math3d.Vec4{X: x * inv, Y: y * inv, Z: z * inv, W: ww * inv}
+	return loopsubdiv.NormalizeWeights(w)
 }
 
 // MaxSkinInfluences is the number of joint influences a skinned vertex keeps: one glTF JOINTS_n / WEIGHTS_n set.

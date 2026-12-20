@@ -1,4 +1,4 @@
-package render3d
+package mesh3d
 
 import (
 	"fmt"

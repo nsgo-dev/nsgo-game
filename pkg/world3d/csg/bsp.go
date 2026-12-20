@@ -7,8 +7,8 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 )
 
 // Op identifies a boolean constructive-solid-geometry operation.
@@ -924,18 +924,18 @@ func (s *Solid) Intersect(other *Solid) (*Solid, error) {
 	return &Solid{polys: out}, nil
 }
 
-// FromMesh builds a Solid from an arbitrary render3d.Mesh, assigning matID to
+// FromMesh builds a Solid from an arbitrary mesh3d.Mesh, assigning matID to
 // all triangles. Degenerate zero-area triangles are skipped; missing normals
 // are computed from triangle winding and missing UVs default to planar
 // projections. The mesh's LinearColors, when it has one per position, are
 // kept as vertex colors and interpolated where faces are split; ToMesh
 // returns them, with opaque white on faces from solids without colors.
-func FromMesh(m render3d.Mesh, matID int) (*Solid, error) {
+func FromMesh(m mesh3d.Mesh, matID int) (*Solid, error) {
 	return FromMeshPartialUVs(m, nil, matID)
 }
 
 // FromMeshPartialUVs is FromMesh for a mesh whose UVs only some vertices have. hasUV holds one entry per position: a vertex whose entry is true keeps its UV from m.UVs, and every other vertex gets the planar projection FromMesh gives a mesh without UVs, so its triangle corners match those of the same mesh without UVs exactly. m must then have one UV per position; the UVs of vertices without one are ignored. A nil hasUV makes it FromMesh.
-func FromMeshPartialUVs(m render3d.Mesh, hasUV []bool, matID int) (*Solid, error) {
+func FromMeshPartialUVs(m mesh3d.Mesh, hasUV []bool, matID int) (*Solid, error) {
 	if len(m.Positions) == 0 {
 		return Empty(), nil
 	}
@@ -1023,8 +1023,8 @@ func boxProjectUV(pos, n v3) v2 {
 // Result holds the triangulated mesh and per-triangle material IDs produced by
 // Solid.ToMesh.
 type Result struct {
-	// Mesh is the combined indexed render3d.Mesh with Positions, Normals, UVs, and Indices, plus LinearColors when a mesh passed to FromMesh had colors that are not all opaque white.
-	Mesh render3d.Mesh
+	// Mesh is the combined indexed mesh3d.Mesh with Positions, Normals, UVs, and Indices, plus LinearColors when a mesh passed to FromMesh had colors that are not all opaque white.
+	Mesh mesh3d.Mesh
 	// MaterialIDs holds one material ID per triangle in Mesh (len(MaterialIDs) == len(Mesh.Indices)/3).
 	MaterialIDs []int
 }
@@ -1032,7 +1032,7 @@ type Result struct {
 // SubMesh is the slice of a Result belonging to a single material ID.
 type SubMesh struct {
 	MaterialID int
-	Mesh       render3d.Mesh
+	Mesh       mesh3d.Mesh
 }
 
 // SubMeshes partitions r into one SubMesh per distinct material ID, ordered by
@@ -1055,7 +1055,7 @@ func (r Result) SubMeshes() []SubMesh {
 	parts := make([]SubMesh, 0, len(ids))
 	for _, mid := range ids {
 		tris := byMat[mid]
-		var sm render3d.Mesh
+		var sm mesh3d.Mesh
 		remap := make(map[uint32]uint32, len(tris)*3)
 		for _, ti := range tris {
 			ia, ib, ic := r.Mesh.Indices[ti*3], r.Mesh.Indices[ti*3+1], r.Mesh.Indices[ti*3+2]
@@ -1413,11 +1413,11 @@ func (s *Solid) Collider() *physics3d.TriMeshCollider {
 	return ColliderFromMesh(res.Mesh, math3d.Mat4Identity())
 }
 
-// ColliderFromMesh builds a physics3d.TriMeshCollider from a render3d.Mesh
+// ColliderFromMesh builds a physics3d.TriMeshCollider from a mesh3d.Mesh
 // transformed into world space by worldTransform. When worldTransform has a
 // negative 3x3 determinant, triangle winding is reversed to preserve outward
 // normals. Non-finite or degenerate triangles are skipped safely.
-func ColliderFromMesh(m render3d.Mesh, worldTransform math3d.Mat4) *physics3d.TriMeshCollider {
+func ColliderFromMesh(m mesh3d.Mesh, worldTransform math3d.Mat4) *physics3d.TriMeshCollider {
 	if len(m.Positions) == 0 {
 		return physics3d.NewTriMeshCollider(nil, nil)
 	}

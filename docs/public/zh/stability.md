@@ -162,6 +162,7 @@ order: 204
 | `game/pkg/mcp/mcpui` | 实验性 | [mcp](mcp.md) |
 | `game/pkg/mempool` | 实验性 | [mempool](mempool.md) |
 | `game/pkg/mergegame` | 实验性 | [mergegame](mergegame.md) |
+| `game/pkg/mesh3d` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/modding` | 实验性 | [modding](modding.md) |
 | `game/pkg/modding/modtest` | 实验性 | [modding](modding.md) |
 | `game/pkg/motion` | 实验性 | [scene](scene.md) |

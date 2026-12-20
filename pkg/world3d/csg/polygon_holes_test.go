@@ -7,12 +7,12 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d/csg"
 )
 
 // assertClosedConsistentlyWound checks that every welded edge is shared by exactly two faces with opposite half-edge directions.
-func assertClosedConsistentlyWound(t *testing.T, label string, m render3d.Mesh) (euler int) {
+func assertClosedConsistentlyWound(t *testing.T, label string, m mesh3d.Mesh) (euler int) {
 	t.Helper()
 	_, _, _, euler, boundary, nonManifold := meshTopology(m)
 	if boundary != 0 || nonManifold != 0 {
