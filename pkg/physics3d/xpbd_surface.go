@@ -128,8 +128,8 @@ func (c *surfaceContacts) resolve(sw *SoftWorld, pos []vec3d, rigid []int, a, b 
 		}
 		speed, mass := 0., 0.
 		for k, s := range weights {
-			speed += s * normal.dot(delta[k])
-			mass += inv[k] * s * s
+			speed += float64(s * normal.dot(delta[k]))
+			mass += float64(inv[k] * s * s)
 		}
 		if mass == 0 || speed == 0 {
 			continue
@@ -137,7 +137,7 @@ func (c *surfaceContacts) resolve(sw *SoftWorld, pos []vec3d, rigid []int, a, b 
 		// Stop closing motion at the entry plane and leave the two tangent components unchanged.
 		// Leave a scale-relative gap so rounding positions to float32 cannot put the next substep on the opposite side.
 		margin := min(t*math.Abs(speed), 1e-4*p[2].sub(p[1]).len())
-		correction := normal.scale(-((1-t)*speed + math.Copysign(margin, speed)) / mass)
+		correction := normal.scale(-(float64((1-t)*speed) + math.Copysign(margin, speed)) / mass)
 		for k, i := range ids {
 			pos[i] = pos[i].add(correction.scale(inv[k] * weights[k]))
 		}
@@ -161,7 +161,7 @@ func surfaceRoots(a, b, c, d float64) ([3]float64, int) {
 		if c != 0 {
 			add(-b / (2 * c))
 		}
-	} else if disc := c*c - 3*d*b; disc > 0 {
+	} else if disc := float64(c*c) - float64(3*d*b); disc > 0 {
 		q := -c - math.Copysign(math.Sqrt(disc), c)
 		add(q / (3 * d))
 		add(b / q)
@@ -170,7 +170,7 @@ func surfaceRoots(a, b, c, d float64) ([3]float64, int) {
 		}
 	}
 	cuts[n] = 1
-	eval := func(t float64) float64 { return ((d*t+c)*t+b)*t + a }
+	eval := func(t float64) float64 { return float64((float64((float64(d*t)+c)*t)+b)*t) + a }
 	count := 0
 	for i := range n {
 		lo, hi := cuts[i], cuts[i+1]

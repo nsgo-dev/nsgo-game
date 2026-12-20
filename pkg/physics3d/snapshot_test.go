@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
 
@@ -400,6 +401,75 @@ func TestGoldenTrajectory3D(t *testing.T) {
 	}
 }
 
+// TestGoldenSoftWorld3D pins a SoftWorld trajectory that exercises cloth bending and continuous surface contact, a volume-preserving soft box with restitution, a rope tied to a spinning crate through a compliant attachment, and a rigid body whose hull is built at run time, so the macOS arm64 and Ubuntu amd64 jobs compare the XPBD solver and hull building as well as the rigid world (#4189).
+func TestGoldenSoftWorld3D(t *testing.T) {
+	// Cross-architecture golden hash (must match identically on amd64 and arm64).
+	const wantGolden uint64 = 0x4219a287004cdbed
+
+	world := physics3d.NewWorld()
+	world.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 10, Y: 0.5, Z: 10}}), physics3d.Vec3{Y: -0.5}))
+	world.AddBody(physics3d.NewStaticBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.6}), physics3d.Vec3{X: 3, Y: 0.6}))
+	hull, err := physics3d.NewConvexHull([]physics3d.Vec3{
+		{X: 0.31, Y: 0.02, Z: -0.17}, {X: -0.28, Y: 0.05, Z: 0.21}, {X: 0.04, Y: 0.36, Z: 0.03}, {X: -0.02, Y: -0.33, Z: -0.05},
+		{X: 0.19, Y: 0.21, Z: 0.24}, {X: -0.23, Y: -0.18, Z: -0.26}, {X: 0.26, Y: -0.22, Z: 0.11}, {X: -0.17, Y: 0.27, Z: -0.22},
+		{X: 0.07, Y: 0.11, Z: 0.34}, {X: -0.09, Y: -0.04, Z: -0.35}, {X: 0.12, Y: -0.29, Z: -0.21}, {X: -0.3, Y: 0.14, Z: 0.08},
+	}, 0)
+	if err != nil {
+		t.Fatalf("NewConvexHull: %v", err)
+	}
+	rock := world.AddBody(physics3d.NewDynamicBody(physics3d.ConvexHullShape(hull.Recentered()), physics3d.Vec3{X: -2, Y: 1.2, Z: 0.5}, 2))
+	rock.AngVel = physics3d.Vec3{X: 0.7, Y: 1.3}
+	crate := world.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.2, Z: 0.2}}), physics3d.Vec3{X: 1.6, Y: 4.8, Z: -1}, 4))
+	crate.AngVel = physics3d.Vec3{Y: 2, Z: 0.5}
+
+	sw := physics3d.NewSoftWorld()
+	sw.World = world
+	sw.Wind = physics3d.Vec3{X: 0.3, Z: -0.2}
+	sw.Damping = 0.05
+	sw.SelfContact = true
+
+	rope := sw.AddRope(physics3d.RopeConfig{
+		Start: physics3d.Vec3{Y: 5, Z: -1}, End: physics3d.Vec3{X: 1.6, Y: 5, Z: -1},
+		Segments: 8, TotalMass: 0.4, ParticleRadius: 0.03, Compliance: 1e-6, PinStart: true,
+	})
+	sw.AttachBody(rope[len(rope)-1], crate, physics3d.Vec3{Y: 0.2}, 1e-5)
+
+	sw.AddCloth(physics3d.ClothConfig{
+		Origin: physics3d.Vec3{X: 2.2, Y: 1.8, Z: -0.8},
+		Width:  1.6, Height: 1.6, Cols: 5, Rows: 5,
+		BendCompliance: 0.02, MeshSelfContact: true,
+		PinTopLeft: true, PinTopRight: true,
+	})
+
+	box := sw.AddSoftBox(physics3d.SoftBoxConfig{
+		Center: physics3d.Vec3{X: -0.5, Y: 2, Z: 1}, HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.25, Z: 0.35},
+		TotalMass: 1.2, ParticleRadius: 0.05, VolumeCompliance: 1e-4, Restitution: 0.4,
+	})
+	for _, i := range box {
+		sw.Particles[i].Vel = physics3d.Vec3{X: 0.5, Y: -1}
+	}
+
+	const dt = time.Second / 60
+	for range 180 {
+		world.Step(dt)
+		sw.Step(dt)
+	}
+
+	h := detmath.NewHasher()
+	h.WriteUint64(world.Checksum())
+	h.WriteInt(len(sw.Particles))
+	for _, p := range sw.Particles {
+		for _, v := range []physics3d.Vec3{p.Pos, p.PrevPos, p.Vel} {
+			h.WriteFloat32(v.X)
+			h.WriteFloat32(v.Y)
+			h.WriteFloat32(v.Z)
+		}
+	}
+	if got := h.Sum64(); got != wantGolden {
+		t.Fatalf("physics3d.SoftWorld golden checksum = %#016x, want %#016x", got, wantGolden)
+	}
+}
+
 // buildConvexWorld3D drops convex hulls, rotated hulls and cylinders onto a box floor (#808).
 func buildConvexWorld3D(t *testing.T) *physics3d.World {
 	t.Helper()
@@ -414,7 +484,7 @@ func buildConvexWorld3D(t *testing.T) *physics3d.World {
 		h.Center = physics3d.Vec3{}
 		s := physics3d.ConvexHullShape(h)
 		s.Rot = physics3d.QuatFromAxisAngle(physics3d.Vec3{X: 1, Z: 1}.Norm(), 0.3*float32(i+1))
-		b := w.AddBody(physics3d.NewDynamicBody(s, physics3d.Vec3{X: float32(i) * 0.4, Y: 0.8 + float32(i)*0.9}, 2))
+		b := w.AddBody(physics3d.NewDynamicBody(s, physics3d.Vec3{X: float32(i) * 0.4, Y: 0.8 + float32(float32(i)*0.9)}, 2))
 		b.AngVel = physics3d.Vec3{Y: 0.5}
 	}
 	w.AddBody(physics3d.NewDynamicBody(physics3d.CylinderShape(physics3d.VerticalCylinder(physics3d.Vec3{}, 0.3, 0.9)), physics3d.Vec3{X: 2, Y: 0.6}, 3))

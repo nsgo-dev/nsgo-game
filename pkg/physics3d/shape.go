@@ -52,7 +52,7 @@ type Capsule struct {
 // radius and total height. If height is less than 2*radius, the capsule
 // degenerates to a sphere of the given radius at center.
 func VerticalCapsule(center Vec3, radius, height float32) Capsule {
-	halfSeg := height*0.5 - radius
+	halfSeg := float32(height*0.5) - radius
 	if halfSeg < 0 {
 		halfSeg = 0
 	}
