@@ -585,6 +585,23 @@ func (c *Console) SetTunable(name string, value any, clamp bool) (TunableChange,
 	return TunableChange{Old: old, Tunable: t.info(), Clamped: clamped}, nil
 }
 
+// HasCommand reports whether name is a built-in or registered console command, the same names Commands lists.
+func (c *Console) HasCommand(name string) bool {
+	if c == nil {
+		return false
+	}
+	for _, b := range builtinHelp {
+		if b.name == name {
+			return true
+		}
+	}
+	c.mu.Lock()
+	reg := c.commands
+	c.mu.Unlock()
+	_, ok := reg.Lookup(name)
+	return ok
+}
+
 // Commands returns all built-in and registered console commands sorted by name.
 func (c *Console) Commands() []CommandInfo {
 	if c == nil {

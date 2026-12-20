@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
-	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
@@ -109,28 +108,6 @@ func TestMonitorsSampleZeroAllocs(t *testing.T) {
 	p3d.AddBody(physics3d.Body{Mass: 1})
 	MonitorPhysics3D(m, p3d)
 
-	repl := netplay.ReplicationStats{
-		BytesSent:         1024,
-		PacketsSent:       12,
-		SnapshotsSent:     6,
-		AvgBytesPerTick:   64,
-		SnapshotsDeferred: 1,
-	}
-	MonitorNet(m, func() netplay.ReplicationStats { return repl })
-
-	nm := NewNetMonitor(8)
-	nm.ObserveSend(1, netplay.ChannelReliableOrdered, make([]byte, 100))
-	nm.SampleFrame(time.Second / 60)
-	MonitorNetBandwidth(m, nm)
-
-	rb := netplay.RollbackStats{
-		Rollbacks:        3,
-		MaxRollbackDepth: 2,
-		Mispredictions:   4,
-		Desyncs:          0,
-	}
-	MonitorRollback(m, func() netplay.RollbackStats { return rb })
-
 	// Warm up once, then verify steady-state sampling allocates nothing.
 	m.Sample()
 	AssertZeroAllocs(t, 200, func() {
@@ -169,55 +146,19 @@ func TestBuiltinMonitorSourcesValues(t *testing.T) {
 	p3d.AddBody(physics3d.Body{Static: true})
 	MonitorPhysics3D(m, p3d)
 
-	repl := netplay.ReplicationStats{
-		BytesSent:         2048,
-		PacketsSent:       16,
-		SnapshotsSent:     8,
-		AvgBytesPerTick:   128,
-		SnapshotsDeferred: 2,
-	}
-	MonitorNet(m, func() netplay.ReplicationStats { return repl })
-
-	nm := NewNetMonitor(8)
-	nm.ObserveSend(1, netplay.ChannelReliableOrdered, make([]byte, 120))
-	nm.ObserveRecv(netplay.Packet{From: 1, Channel: netplay.ChannelUnreliable, Payload: make([]byte, 60)})
-	nm.SampleFrame(time.Second)
-	MonitorNetBandwidth(m, nm)
-
-	rb := netplay.RollbackStats{
-		Rollbacks:        5,
-		MaxRollbackDepth: 3,
-		Mispredictions:   7,
-		Desyncs:          1,
-	}
-	MonitorRollback(m, func() netplay.RollbackStats { return rb })
-
 	m.Sample()
 
 	want := map[string]float64{
-		MonitorNameEntitiesAlive:        2,
-		MonitorNameParticlesActive:      7,
-		MonitorNameParticlesEmitters:    1,
-		MonitorNamePhysicsBodies:        2,
-		MonitorNamePhysicsTriggers:      1,
-		MonitorNamePhysicsRigidBodies:   1,
-		MonitorNamePhysicsRigidAwake:    1,
-		MonitorNamePhysicsJoints:        0,
-		MonitorNamePhysics3DBodies:      2,
-		MonitorNamePhysics3DAwake:       1,
-		MonitorNameNetBytesSent:         2048,
-		MonitorNameNetBytesPerTick:      128,
-		MonitorNameNetPacketsSent:       16,
-		MonitorNameNetSnapshotsSent:     8,
-		MonitorNameNetSnapshotsDeferred: 2,
-		MonitorNameNetBytesOut:          120,
-		MonitorNameNetBytesIn:           60,
-		MonitorNameNetPacketsOut:        1,
-		MonitorNameNetPacketsIn:         1,
-		MonitorNameNetRollbacks:         5,
-		MonitorNameNetRollbackDepth:     3,
-		MonitorNameNetMispredictions:    7,
-		MonitorNameNetDesyncs:           1,
+		MonitorNameEntitiesAlive:      2,
+		MonitorNameParticlesActive:    7,
+		MonitorNameParticlesEmitters:  1,
+		MonitorNamePhysicsBodies:      2,
+		MonitorNamePhysicsTriggers:    1,
+		MonitorNamePhysicsRigidBodies: 1,
+		MonitorNamePhysicsRigidAwake:  1,
+		MonitorNamePhysicsJoints:      0,
+		MonitorNamePhysics3DBodies:    2,
+		MonitorNamePhysics3DAwake:     1,
 	}
 	for name, expected := range want {
 		got, ok := m.Get(name)

@@ -17,6 +17,30 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
+func TestConsoleHasCommandMatchesCommands(t *testing.T) {
+	var zero *gamedebug.Console
+	if zero.HasCommand("help") {
+		t.Fatal("nil Console.HasCommand(help) = true")
+	}
+	c := gamedebug.NewConsole()
+	if c.HasCommand("grant") {
+		t.Fatal("HasCommand(grant) = true before RegisterCommand")
+	}
+	c.RegisterCommand("grant", "grant gold", func([]string) (string, error) { return "", nil })
+	cmds := c.Commands()
+	for _, cmd := range cmds {
+		if !c.HasCommand(cmd.Name) {
+			t.Errorf("HasCommand(%q) = false for a listed command", cmd.Name)
+		}
+	}
+	if !slices.ContainsFunc(cmds, func(ci gamedebug.CommandInfo) bool { return ci.Name == "grant" }) || !c.HasCommand("grant") {
+		t.Fatal("registered command grant missing from Commands or HasCommand")
+	}
+	if c.HasCommand("missing") {
+		t.Fatal("HasCommand(missing) = true")
+	}
+}
+
 func TestConsoleCommandsAndQuotedArgs(t *testing.T) {
 	c := gamedebug.NewConsole()
 	var gotArgs []string

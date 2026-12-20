@@ -1,6 +1,6 @@
 //go:build !release
 
-package gamedebug_test
+package netdebug_test
 
 import (
 	"slices"
@@ -11,9 +11,12 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay/wire"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug/netdebug"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestNetMonitorZeroAllocsAndOverlayUpdate(t *testing.T) {
 	hub := netplay.NewLoopbackHub(netplay.LoopbackConfig{
@@ -22,7 +25,7 @@ func TestNetMonitorZeroAllocsAndOverlayUpdate(t *testing.T) {
 	p1Raw := hub.AddPeer(1)
 	p2Raw := hub.AddPeer(2)
 
-	mon := gamedebug.NewNetMonitor(8)
+	mon := netdebug.NewNetMonitor(8)
 	p1 := mon.Wrap(p1Raw)
 	_ = p1
 	_ = p2Raw
@@ -118,7 +121,7 @@ func TestOverlayNetPanelRendersAndUpdates(t *testing.T) {
 	p1Raw := hub.AddPeer(1)
 	p2Raw := hub.AddPeer(2)
 
-	mon := gamedebug.NewNetMonitor(8)
+	mon := netdebug.NewNetMonitor(8)
 	p1 := mon.Wrap(p1Raw)
 
 	ackPayload := wire.AppendReplicationMessage(nil, &wire.ReplicationMessage{
@@ -191,5 +194,78 @@ func TestOverlayNetPanelRendersAndUpdates(t *testing.T) {
 	app2.Settle()
 	if app2.Exists("debug-net-inspector") {
 		t.Fatal("debug-net-inspector still mounted after ClearNet")
+	}
+}
+
+func TestNetChannelNamesMatchNetplay(t *testing.T) {
+	for v := range 256 {
+		if got, want := gamedebug.NetChannel(v).String(), netplay.Channel(v).String(); got != want {
+			t.Fatalf("NetChannel(%d).String() = %q, netplay.Channel(%d).String() = %q", v, got, v, want)
+		}
+	}
+	if gamedebug.NetPeerBroadcast != gamedebug.NetPeer(netplay.PeerBroadcast) {
+		t.Fatal("NetPeerBroadcast differs from netplay.PeerBroadcast")
+	}
+	if gamedebug.NetCaptureSend != gamedebug.NetCaptureDirection(netplay.CaptureSend) || gamedebug.NetCaptureRecv != gamedebug.NetCaptureDirection(netplay.CaptureRecv) {
+		t.Fatal("NetCaptureDirection values differ from netplay.CaptureDirection")
+	}
+}
+
+func TestNetMonitorsZeroAllocSampling(t *testing.T) {
+	m := gamedebug.NewMonitors(4)
+	repl := netplay.ReplicationStats{BytesSent: 1024, PacketsSent: 12, SnapshotsSent: 6, AvgBytesPerTick: 64, SnapshotsDeferred: 1}
+	netdebug.MonitorNet(m, func() netplay.ReplicationStats { return repl })
+	nm := netdebug.NewNetMonitor(8)
+	nm.ObserveSend(1, netplay.ChannelReliableOrdered, make([]byte, 100))
+	nm.SampleFrame(time.Second / 60)
+	netdebug.MonitorNetBandwidth(m, nm)
+	rb := netplay.RollbackStats{Rollbacks: 3, MaxRollbackDepth: 2, Mispredictions: 4}
+	netdebug.MonitorRollback(m, func() netplay.RollbackStats { return rb })
+
+	// Warm up once, then verify steady-state sampling allocates nothing.
+	m.Sample()
+	gamedebug.AssertZeroAllocs(t, 200, func() {
+		m.Sample()
+	})
+}
+
+func TestNetMonitorsSourceValues(t *testing.T) {
+	m := gamedebug.NewMonitors(8)
+	repl := netplay.ReplicationStats{BytesSent: 2048, PacketsSent: 16, SnapshotsSent: 8, AvgBytesPerTick: 128, SnapshotsDeferred: 2}
+	netdebug.MonitorNet(m, func() netplay.ReplicationStats { return repl })
+	nm := netdebug.NewNetMonitor(8)
+	nm.ObserveSend(1, netplay.ChannelReliableOrdered, make([]byte, 120))
+	nm.ObserveRecv(netplay.Packet{From: 1, Channel: netplay.ChannelUnreliable, Payload: make([]byte, 60)})
+	nm.SampleFrame(time.Second)
+	netdebug.MonitorNetBandwidth(m, nm)
+	rb := netplay.RollbackStats{Rollbacks: 5, MaxRollbackDepth: 3, Mispredictions: 7, Desyncs: 1}
+	netdebug.MonitorRollback(m, func() netplay.RollbackStats { return rb })
+
+	m.Sample()
+
+	want := map[string]float64{
+		gamedebug.MonitorNameNetBytesSent:         2048,
+		gamedebug.MonitorNameNetBytesPerTick:      128,
+		gamedebug.MonitorNameNetPacketsSent:       16,
+		gamedebug.MonitorNameNetSnapshotsSent:     8,
+		gamedebug.MonitorNameNetSnapshotsDeferred: 2,
+		gamedebug.MonitorNameNetBytesOut:          120,
+		gamedebug.MonitorNameNetBytesIn:           60,
+		gamedebug.MonitorNameNetPacketsOut:        1,
+		gamedebug.MonitorNameNetPacketsIn:         1,
+		gamedebug.MonitorNameNetRollbacks:         5,
+		gamedebug.MonitorNameNetRollbackDepth:     3,
+		gamedebug.MonitorNameNetMispredictions:    7,
+		gamedebug.MonitorNameNetDesyncs:           1,
+	}
+	for name, expected := range want {
+		got, ok := m.Get(name)
+		if !ok {
+			t.Errorf("missing netdebug monitor %q", name)
+			continue
+		}
+		if got.Latest != expected {
+			t.Errorf("monitor %q latest = %v, want %v", name, got.Latest, expected)
+		}
 	}
 }

@@ -169,20 +169,20 @@ monitors := overlay.Monitors()
 gamedebug.MonitorEntities(monitors, world)
 gamedebug.MonitorParticles(monitors, func() []*particles.Emitter { return emitters })
 gamedebug.MonitorPhysics(monitors, physWorld)
-gamedebug.MonitorNet(monitors, serverWorld.Stats)
+netdebug.MonitorNet(monitors, serverWorld.Stats)
 monitors.Add("game/enemies_alive", "count", func() float64 { return float64(enemiesAlive) })
 ```
 
-内置注册辅助函数提供稳定且按前缀分组的监视器名称（同时导出为 `MonitorName*` 常量）：
+内置注册辅助函数提供稳定且按前缀分组的监视器名称（同时导出为 `MonitorName*` 常量）。三个 `net/` 辅助函数位于 `pkg/tooling/gamedebug/netdebug`，因此不使用 netplay 的游戏以及所有发布构建都不会链接它：
 
 - **`MonitorEntities(m, world)`**：`entities/alive`（`count`）
 - **`MonitorParticles(m, emitters)`**：`particles/active`（`count`）、`particles/emitters`（`count`）
 - **`MonitorPhysics(m, world)`**：`physics/bodies`（`count`）、`physics/triggers`（`count`）
 - **`MonitorRigidPhysics(m, world)`**：`physics/rigid_bodies`（`count`）、`physics/rigid_awake`（`count`）、`physics/joints`（`count`）
 - **`MonitorPhysics3D(m, world)`**：`physics3d/bodies`（`count`）、`physics3d/awake`（`count`）
-- **`MonitorNet(m, stats)`**：`net/bytes_sent`（`bytes`）、`net/bytes_per_tick`（`bytes/tick`）、`net/packets_sent`（`count`）、`net/snapshots_sent`（`count`）、`net/snapshots_deferred`（`count`）
-- **`MonitorNetBandwidth(m, netMon)`**：`net/bytes_out`（`bytes/s`）、`net/bytes_in`（`bytes/s`）、`net/packets_out`（`packets/s`）、`net/packets_in`（`packets/s`）
-- **`MonitorRollback(m, stats)`**：`net/rollbacks`（`count`）、`net/rollback_depth`（`frames`）、`net/mispredictions`（`count`）、`net/desyncs`（`count`）
+- **`netdebug.MonitorNet(m, stats)`**：`net/bytes_sent`（`bytes`）、`net/bytes_per_tick`（`bytes/tick`）、`net/packets_sent`（`count`）、`net/snapshots_sent`（`count`）、`net/snapshots_deferred`（`count`）
+- **`netdebug.MonitorNetBandwidth(m, netMon)`**：`net/bytes_out`（`bytes/s`）、`net/bytes_in`（`bytes/s`）、`net/packets_out`（`packets/s`）、`net/packets_in`（`packets/s`）
+- **`netdebug.MonitorRollback(m, stats)`**：`net/rollbacks`（`count`）、`net/rollback_depth`（`frames`）、`net/mispredictions`（`count`）、`net/desyncs`（`count`）
 
 `monitors.Series()` 返回按注册顺序排列的快照（包含最新值和按时间顺序排列的采样），`monitors.Get(name)` 查询单个序列，`monitors.Reset()` 清空采样但保留注册。监视器回调每个记录帧执行一次，应返回标量且不修改游戏状态或分配堆内存。[`game/mcp`](mcp.md) 的 `game_perf_readout` 会包含各监视器的最新值，`game_perf_monitor` 返回单个序列的历史采样，[编辑器性能分析器面板](editor.md#性能分析器面板与帧耗时条912)在 **监视器（Monitors）** 标签页中绘制它们，并在导出追踪时写入计数器事件。使用 `-tags release` 时注册表、内置辅助函数及采样都会编译为空操作。
 
@@ -312,12 +312,12 @@ go build -tags release ./...
 
 ## 网络检查面板
 
-传入 `Options.Net func() NetSnapshot`（或通过 `Overlay.SetNet` 推送快照）可在调试浮层中显示实时网络面板，展示各通道与各对等端的字节/秒与包/秒速率、来自 `netplay.LinkReporter` 的对等端 RTT 与丢包率（`HasLink` 为 true 时的 `NetPeerStats.Link`）、传输层的 `netplay.InboxStats` 计数器（并在出现不可靠丢包、可靠拒收或可靠积压告警时高亮），以及最近解码的线协议消息类型。
+传入 `Options.Net func() NetSnapshot`（或通过 `Overlay.SetNet` 推送快照）可在调试浮层中显示实时网络面板，展示各通道与各对等端的字节/秒与包/秒速率、来自 `netplay.LinkReporter` 的对等端 RTT 与丢包率（`HasLink` 为 true 时的 `NetPeerStats.Link`）、传输层的收件箱计数器（`NetSnapshot.Inbox`，即 `netplay.InboxStats` 的副本）（并在出现不可靠丢包、可靠拒收或可靠积压告警时高亮），以及最近解码的线协议消息类型。
 
-如需在不增加每帧堆分配的前提下驱动该面板，可用 `gamedebug.NewNetMonitor` 包装 `netplay.Transport` 并在每帧调用 `SampleFrame(dt)`：
+如需在不增加每帧堆分配的前提下驱动该面板，可用 `pkg/tooling/gamedebug/netdebug` 的 `netdebug.NewNetMonitor` 包装 `netplay.Transport` 并在每帧调用 `SampleFrame(dt)`：
 
 ```go
-netMon := gamedebug.NewNetMonitor(12)
+netMon := netdebug.NewNetMonitor(12)
 transport = netMon.Wrap(transport)
 
 overlay := gamedebug.New(gamedebug.Options{
@@ -325,7 +325,7 @@ overlay := gamedebug.New(gamedebug.Options{
 })
 ```
 
-`NetMonitor` 使用 `pkg/online/netplay/wire` 生成的编解码器解码到复用的结构体缓冲区中，因此稳态下的收发观测、速率采样以及 `Overlay.RecordFrame` 均为零堆分配。在 `-tags release` 构建下，`NewNetMonitor` 返回空实现，`Wrap` 直接返回原始传输。
+`NetMonitor` 使用 `pkg/online/netplay/wire` 生成的编解码器解码到复用的结构体缓冲区中，因此稳态下的收发观测、速率采样以及 `Overlay.RecordFrame` 均为零堆分配。在 `-tags release` 构建下，`NewNetMonitor` 返回空实现，`Wrap` 直接返回原始传输。快照类型（`NetChannel`、`NetPeer`、`NetLinkStats`、`NetInboxStats`）与 netplay 中对应的类型一一对应，因此 `gamedebug` 本身从不导入 netplay。
 
 浮层的暂停、单步与时间缩放控制见[暂停、单步与缩放循环](#暂停单步与缩放循环)。
 

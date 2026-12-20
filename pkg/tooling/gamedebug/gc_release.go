@@ -2,10 +2,7 @@
 
 package gamedebug
 
-import (
-	"testing"
-	"time"
-)
+import "time"
 
 var releaseGCMonitor GCMonitor
 
@@ -55,4 +52,4 @@ func (*GCMonitor) Latest() GCFrameSample { return GCFrameSample{} }
 func MeasureAllocs(int, func()) float64 { return 0 }
 
 // AssertZeroAllocs is a no-op in release builds.
-func AssertZeroAllocs(testing.TB, int, func()) {}
+func AssertZeroAllocs(TB, int, func()) {}

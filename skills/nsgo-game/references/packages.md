@@ -248,6 +248,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | --- | --- | --- |
 | `game/pkg/tooling/gamedebug` | Experimental | Frame-time `Overlay`, gameplay debugger `Category`/`CategoryDrawer`, three-finger tap toggle, `VLog` JSONL visual log, `Profiler`, `GCMonitor`, `MemoryTracker`, `Console` tunables, wireframe debug draw (`-tags release` stripped) |
 | `game/pkg/tooling/gamedebug/categories` | Experimental | Built-in `gamedebug.Category` adapters for `ability.Caster`, `stats.Sheet`, `ai.Perception`, `perception3d.Perception`, `pathfind.NavAgent`, and `pathfind3d.NavAgent` (`-tags release` stripped) |
+| `game/pkg/tooling/gamedebug/netdebug` | Experimental | `NetMonitor` transport wrapper feeding the overlay network inspector, plus `MonitorNet`, `MonitorNetBandwidth` and `MonitorRollback` netplay monitors (`-tags release` stripped) |
 | `game/pkg/mcp` | Experimental | `Bridge` registering game MCP tools with `nsgo/automation` for `nsgo mcp` and `nsgotest` |
 | `game/pkg/mcp/mcp3d` | Experimental | Optional 3D MCP tools (`mcp3d.Attach`) over `scene3d`, `physics3d`, `scenemodel`, `world3d`, and `render3d` wireframe screenshots (`game3d_nodes_list`, `game3d_node_inspect`, `game3d_camera`, `game3d_raycast`, `game3d_bodies_list`, `game3d_screenshot`; `-tags release` no-op) |
 | `game/pkg/mcp/mcpui` | Experimental | Optional game UI MCP tools (`mcpui.Attach`) over `gameui` (`Root`, `BuiltScreen`, `SettingsMenu`) for `game_ui_tree` and `game_ui_activate` through widget handlers (`-tags release` no-op) |

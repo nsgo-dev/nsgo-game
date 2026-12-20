@@ -18,7 +18,6 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
 	"github.com/nsgo-dev/nsgo-game/pkg/framedata"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
-	"github.com/nsgo-dev/nsgo-game/pkg/online/netplay"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
@@ -229,8 +228,8 @@ func TestReleaseBuildIsDisabledZeroCostStub(t *testing.T) {
 	if out, err := c.Exec("eval double(f)"); out != "" || err != nil {
 		t.Fatalf("Console.Exec(eval) in release = (%q, %v)", out, err)
 	}
-	if len(c.Tunables()) != 0 || len(c.Commands()) != 0 {
-		t.Fatal("Console Tunables/Commands returned data in release build")
+	if len(c.Tunables()) != 0 || len(c.Commands()) != 0 || c.HasCommand("help") {
+		t.Fatal("Console Tunables/Commands/HasCommand returned data in release build")
 	}
 	if _, ok := c.Tunable("f"); ok {
 		t.Fatal("Console.Tunable returned true in release build")
@@ -313,9 +312,6 @@ func TestReleaseBuildIsDisabledZeroCostStub(t *testing.T) {
 	gamedebug.MonitorPhysics(monitors, &physics.World{})
 	gamedebug.MonitorRigidPhysics(monitors, &physics.RigidWorld{})
 	gamedebug.MonitorPhysics3D(monitors, physics3d.NewWorld())
-	gamedebug.MonitorNet(monitors, func() netplay.ReplicationStats { return netplay.ReplicationStats{} })
-	gamedebug.MonitorNetBandwidth(monitors, gamedebug.NewNetMonitor(4))
-	gamedebug.MonitorRollback(monitors, func() netplay.RollbackStats { return netplay.RollbackStats{} })
 	monitors.Sample()
 	if monitors.Len() != 0 {
 		t.Fatalf("Monitors.Len in release = %d, want 0", monitors.Len())

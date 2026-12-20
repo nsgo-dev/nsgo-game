@@ -2,14 +2,20 @@ package replay
 
 import (
 	"reflect"
-	"testing"
 	"time"
 )
+
+// TB is the part of testing.TB that Run and AssertEndState use; *testing.T, *testing.B and testing.TB satisfy it, so games that link this package do not link the testing package.
+type TB interface {
+	Helper()
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+}
 
 // Run plays rec from start to finish against the simulation returned by makeSim and returns its end state.
 //
 // makeSim receives rec.Seed and a *Player as its ActionSource, and returns the per-step update function and a function returning the current state. Run calls step rec.TotalSteps times with rec.StepDuration(), matching gameloop.Loop's fixed dt; step is expected to call src.Step() once per update, just as a live gameloop.Loop.Update does with *input.Actions.
-func Run[S any](t testing.TB, rec *Recording, makeSim func(seed uint64, src ActionSource) (step func(dt time.Duration), state func() S)) S {
+func Run[S any](t TB, rec *Recording, makeSim func(seed uint64, src ActionSource) (step func(dt time.Duration), state func() S)) S {
 	t.Helper()
 	if rec == nil {
 		t.Fatal("replay.Run: recording is nil")
@@ -36,7 +42,7 @@ func Run[S any](t testing.TB, rec *Recording, makeSim func(seed uint64, src Acti
 }
 
 // AssertEndState plays rec with Run and fails t with a diagnostic if the end state does not match want according to equal (or reflect.DeepEqual when equal is nil). It returns the end state produced by the run.
-func AssertEndState[S any](t testing.TB, rec *Recording, want S, equal func(a, b S) bool, makeSim func(seed uint64, src ActionSource) (step func(dt time.Duration), state func() S)) S {
+func AssertEndState[S any](t TB, rec *Recording, want S, equal func(a, b S) bool, makeSim func(seed uint64, src ActionSource) (step func(dt time.Duration), state func() S)) S {
 	t.Helper()
 	got := Run(t, rec, makeSim)
 	var ok bool
