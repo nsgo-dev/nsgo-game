@@ -2427,6 +2427,7 @@
 		"FirstRunAgentOption.ExecutablePath": "ExecutablePath holds the resolved binary path when Detected is true.",
 		"FirstRunAgentOption.Kind": "Kind is \"claude\", \"codex\", or \"apikey\".",
 		"FirstRunAgentOption.Name": "Name is the display label (such as \"Claude Code\", \"Codex\", or \"An API key\").",
+		"FirstRunAgentOption.Version": "Version is the version number the local agent's --version printed, when Detected is true and it printed one.",
 		"FirstRunBuildEvent": "FirstRunBuildEvent is emitted by FirstRunBuilder as stages and object placements advance.",
 		"FirstRunBuildFixProposal": "FirstRunBuildFixProposal is shown when the Check stage fails before entering the first review.",
 		"FirstRunBuildLogEntry": "FirstRunBuildLogEntry is one item in the Building agent panel log.",

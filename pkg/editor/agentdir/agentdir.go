@@ -52,9 +52,9 @@ type Info struct {
 	Checked time.Time   `yaml:"checked"`
 }
 
-// isSafeModelID matches ^[A-Za-z0-9._:/@+-]{1,128}$ without compiling a 128-state regexp NFA at init.
+// isSafeModelID matches ^[A-Za-z0-9._:/@+][A-Za-z0-9._:/@+-]{0,127}$ without compiling a 128-state regexp NFA at init. A leading '-' is refused because an agent would read the value as another flag.
 func isSafeModelID(v string) bool {
-	if len(v) == 0 || len(v) > 128 {
+	if len(v) == 0 || len(v) > 128 || v[0] == '-' {
 		return false
 	}
 	for i := 0; i < len(v); i++ {
@@ -68,7 +68,7 @@ func isSafeModelID(v string) bool {
 	return true
 }
 
-// ValidateModelID reports an error unless v is a model ID safe to pass to an agent's command line: 1 to 128 letters, digits and the characters . _ : / @ + -.
+// ValidateModelID reports an error unless v is a model ID safe to pass to an agent's command line: 1 to 128 letters, digits and the characters . _ : / @ + -, not starting with -. It is the one rule the editor's agent runners check a model ID and a reasoning-effort level against.
 func ValidateModelID(v string) error {
 	if !isSafeModelID(v) {
 		return fmt.Errorf("agentdir: invalid model id %q", v)
@@ -175,4 +175,4 @@ func validateCache(c Cache) error {
 }
 
 // fixModelID is the fix a refused model ID or effort level gets.
-const fixModelID = "use 1 to 128 letters, digits and . _ : / @ + -, or delete the cache so the editor probes the agents again"
+const fixModelID = "use 1 to 128 letters, digits and . _ : / @ + -, not starting with -, or delete the cache so the editor probes the agents again"

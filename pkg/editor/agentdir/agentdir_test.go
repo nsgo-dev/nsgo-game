@@ -84,3 +84,16 @@ func TestProbeReportsVersionButNotSignIn(t *testing.T) {
 		t.Errorf("Checked = %v, want UTC whole seconds", info.Checked)
 	}
 }
+
+func TestValidateModelIDRefusesFlagShapedValues(t *testing.T) {
+	for _, v := range []string{"gpt-5", "claude-opus-4", "vendor/model@2025+beta", "o3:high", "a", strings.Repeat("x", 128), "x-"} {
+		if err := ValidateModelID(v); err != nil {
+			t.Errorf("ValidateModelID(%q) = %v, want nil", v, err)
+		}
+	}
+	for _, v := range []string{"", "-x", "--flag", "--dangerously-skip-permissions", "-", "bad model", "gpt;rm", "a\"b", "a=b", strings.Repeat("x", 129)} {
+		if err := ValidateModelID(v); err == nil {
+			t.Errorf("ValidateModelID(%q) = nil, want an error", v)
+		}
+	}
+}

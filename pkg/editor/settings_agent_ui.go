@@ -230,7 +230,11 @@ func settingsModelsPageView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]
 					var detected []string
 					for _, opt := range ed.DetectedLocalAgents() {
 						if opt.Kind != "apikey" && opt.Detected {
-							detected = append(detected, opt.Name)
+							name := opt.Name
+							if opt.Version != "" {
+								name += " " + opt.Version
+							}
+							detected = append(detected, name)
 						}
 					}
 					if len(detected) > 0 {

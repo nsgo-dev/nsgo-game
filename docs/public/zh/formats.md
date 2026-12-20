@@ -4870,7 +4870,7 @@ entries:
 | --- | --- | --- | --- |
 | 编辑器保存的本机编程智能体缓存 | `version: 1` | `agentdir.DecodeCache`、`agentdir.EncodeCache` | [编辑器](editor.md) |
 
-`agents` 列出 `agentdir.Probe` 找到的每个智能体程序：`name` 与 `path`、它输出的 `version`、登录状态（`signed_in`、`signed_out` 或 `unknown`）、它提供的 `models` 及其推理强度，以及检查时间 `checked`。未知字段、第二个 YAML 文档、1 以外的版本、其他登录状态，以及不是 1 到 128 个字母、数字与 `. _ : / @ + -` 的模型 ID 或推理强度都会被拒绝，`EncodeCache` 与 `DecodeCache` 都是如此；`EncodeCache` 按 `name` 排序列出智能体。
+`agents` 列出 `agentdir.Probe` 找到的每个智能体程序：`name` 与 `path`、它输出的 `version`、登录状态（`signed_in`、`signed_out` 或 `unknown`）、它提供的 `models` 及其推理强度，以及检查时间 `checked`。未知字段、第二个 YAML 文档、1 以外的版本、其他登录状态，以及不是 1 到 128 个字母、数字与 `. _ : / @ + -`、或以 `-` 开头的模型 ID 或推理强度都会被拒绝，`EncodeCache` 与 `DecodeCache` 都是如此；`EncodeCache` 按 `name` 排序列出智能体。
 
 ```yaml
 version: 1
