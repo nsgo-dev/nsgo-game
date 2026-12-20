@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/nsgo/core"
@@ -132,7 +133,7 @@ func renderCanvasOps(t *testing.T, w, h core.Points, draw func(d *core.Drawing))
 	return app.Find("debug").Ops
 }
 
-func TestMat4AndProjectPerspective(t *testing.T) {
+func TestProjectPerspective(t *testing.T) {
 	vp := core.Bounds{
 		Origin: core.Point{X: 100, Y: 50},
 		Size:   core.Size{Width: 800, Height: 600},
@@ -140,116 +141,118 @@ func TestMat4AndProjectPerspective(t *testing.T) {
 	aspect := float32(800.0 / 600.0)
 	fovY := float32(math.Pi / 2)
 	near, far := float32(0.5), float32(100)
-
-	proj := physics3d.Mat4Perspective(fovY, aspect, near, far)
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 0, Z: 10},
-		physics3d.Vec3{X: 0, Y: 0, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 0, Y: 0, Z: 10},
+		math3d.Vec3{X: 0, Y: 0, Z: 0},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
-	viewProj := physics3d.Mat4Mul(proj, view)
 
-	if got := physics3d.Mat4Mul(physics3d.Mat4Identity(), viewProj); got != viewProj {
-		t.Fatalf("Identity * M != M")
-	}
+	for _, m := range depthModes {
+		t.Run(m.name, func(t *testing.T) {
+			viewProj := m.perspective(fovY, aspect, near, far).Mul(view)
 
-	pt, ndcZ, ok := physics3ddebug.Project(viewProj, vp, physics3d.Vec3{})
-	if !ok {
-		t.Fatal("origin should project inside frustum")
-	}
-	if !approx(float32(pt.X), 500, 1e-3) || !approx(float32(pt.Y), 350, 1e-3) {
-		t.Fatalf("origin projected to (%v, %v), want (500, 350)", pt.X, pt.Y)
-	}
-	if ndcZ <= -1 || ndcZ >= 1 {
-		t.Fatalf("origin ndcZ = %v, want in (-1, 1)", ndcZ)
-	}
-
-	cases := []struct {
-		name         string
-		p            physics3d.Vec3
-		wantX, wantY float32
-	}{
-		{"top", physics3d.Vec3{X: 0, Y: 10, Z: 0}, 500, 50},
-		{"bottom", physics3d.Vec3{X: 0, Y: -10, Z: 0}, 500, 650},
-		{"right", physics3d.Vec3{X: 10 * aspect, Y: 0, Z: 0}, 900, 350},
-		{"left", physics3d.Vec3{X: -10 * aspect, Y: 0, Z: 0}, 100, 350},
-		{"half_up_right", physics3d.Vec3{X: 5 * aspect, Y: 5, Z: 0}, 700, 200},
-		{"on_near", physics3d.Vec3{X: 0, Y: 0, Z: 9.5}, 500, 350},
-		{"on_far", physics3d.Vec3{X: 0, Y: 0, Z: -90}, 500, 350},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, _, ok := physics3ddebug.Project(viewProj, vp, tc.p)
+			pt, ndcZ, ok := m.project(viewProj, vp, physics3d.Vec3{})
 			if !ok {
-				t.Fatalf("point %v should be visible", tc.p)
+				t.Fatal("origin should project inside frustum")
 			}
-			if !approx(float32(got.X), tc.wantX, 1e-2) || !approx(float32(got.Y), tc.wantY, 1e-2) {
-				t.Fatalf("Project(%v) = (%v, %v), want (%v, %v)", tc.p, got.X, got.Y, tc.wantX, tc.wantY)
+			if !approx(float32(pt.X), 500, 1e-3) || !approx(float32(pt.Y), 350, 1e-3) {
+				t.Fatalf("origin projected to (%v, %v), want (500, 350)", pt.X, pt.Y)
+			}
+			if ndcZ <= m.minZ || ndcZ >= 1 {
+				t.Fatalf("origin ndcZ = %v, want in (%v, 1)", ndcZ, m.minZ)
+			}
+
+			cases := []struct {
+				name         string
+				p            physics3d.Vec3
+				wantX, wantY float32
+			}{
+				{"top", physics3d.Vec3{X: 0, Y: 10, Z: 0}, 500, 50},
+				{"bottom", physics3d.Vec3{X: 0, Y: -10, Z: 0}, 500, 650},
+				{"right", physics3d.Vec3{X: 10 * aspect, Y: 0, Z: 0}, 900, 350},
+				{"left", physics3d.Vec3{X: -10 * aspect, Y: 0, Z: 0}, 100, 350},
+				{"half_up_right", physics3d.Vec3{X: 5 * aspect, Y: 5, Z: 0}, 700, 200},
+				{"on_near", physics3d.Vec3{X: 0, Y: 0, Z: 9.5}, 500, 350},
+				{"on_far", physics3d.Vec3{X: 0, Y: 0, Z: -90}, 500, 350},
+			}
+			for _, tc := range cases {
+				got, _, ok := m.project(viewProj, vp, tc.p)
+				if !ok {
+					t.Fatalf("%s: point %v should be visible", tc.name, tc.p)
+				}
+				if !approx(float32(got.X), tc.wantX, 1e-2) || !approx(float32(got.Y), tc.wantY, 1e-2) {
+					t.Fatalf("%s: project(%v) = (%v, %v), want (%v, %v)", tc.name, tc.p, got.X, got.Y, tc.wantX, tc.wantY)
+				}
+			}
+
+			clipped := []struct {
+				name string
+				p    physics3d.Vec3
+			}{
+				{"behind_eye", physics3d.Vec3{X: 0, Y: 0, Z: 15}},
+				{"at_eye", physics3d.Vec3{X: 0, Y: 0, Z: 10}},
+				{"between_eye_and_near", physics3d.Vec3{X: 0, Y: 0, Z: 9.8}},
+				{"beyond_far", physics3d.Vec3{X: 0, Y: 0, Z: -95}},
+			}
+			for _, tc := range clipped {
+				if _, _, ok := m.project(viewProj, vp, tc.p); ok {
+					t.Fatalf("%s: point %v should be clipped", tc.name, tc.p)
+				}
+			}
+
+			if _, _, ok := m.project(math3d.Mat4Identity(), core.Bounds{}, physics3d.Vec3{}); ok {
+				t.Fatal("zero viewport should not project")
 			}
 		})
-	}
-
-	clipped := []struct {
-		name string
-		p    physics3d.Vec3
-	}{
-		{"behind_eye", physics3d.Vec3{X: 0, Y: 0, Z: 15}},
-		{"at_eye", physics3d.Vec3{X: 0, Y: 0, Z: 10}},
-		{"between_eye_and_near", physics3d.Vec3{X: 0, Y: 0, Z: 9.8}},
-		{"beyond_far", physics3d.Vec3{X: 0, Y: 0, Z: -95}},
-	}
-	for _, tc := range clipped {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, _, ok := physics3ddebug.Project(viewProj, vp, tc.p); ok {
-				t.Fatalf("point %v should be clipped", tc.p)
-			}
-		})
-	}
-
-	if _, _, ok := physics3ddebug.Project(physics3d.Mat4Identity(), core.Bounds{}, physics3d.Vec3{}); ok {
-		t.Fatal("zero viewport should not project")
 	}
 }
 
-func TestMat4AndProjectOrtho(t *testing.T) {
+func TestProjectOrtho(t *testing.T) {
 	vp := core.Bounds{
 		Origin: core.Point{X: 20, Y: 40},
 		Size:   core.Size{Width: 400, Height: 200},
 	}
-	proj := physics3d.Mat4Ortho(-10, 10, -5, 5, 1, 50)
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 0, Z: 10},
-		physics3d.Vec3{X: 0, Y: 0, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 0, Y: 0, Z: 10},
+		math3d.Vec3{X: 0, Y: 0, Z: 0},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
-	viewProj := physics3d.Mat4Mul(proj, view)
 
-	for _, z := range []float32{9, 0, -20, -40} {
-		for _, tc := range []struct {
-			x, y         float32
-			wantX, wantY float32
-		}{
-			{-10, 5, 20, 40},
-			{10, 5, 420, 40},
-			{-10, -5, 20, 240},
-			{10, -5, 420, 240},
-			{5, -2.5, 320, 190},
-		} {
-			got, _, ok := physics3ddebug.Project(viewProj, vp, physics3d.Vec3{X: tc.x, Y: tc.y, Z: z})
-			if !ok {
-				t.Fatalf("ortho point (%v,%v,%v) unexpectedly clipped", tc.x, tc.y, z)
-			}
-			if !approx(float32(got.X), tc.wantX, 1e-3) || !approx(float32(got.Y), tc.wantY, 1e-3) {
-				t.Fatalf("ortho Project(%v,%v,%v) = (%v,%v), want (%v,%v)", tc.x, tc.y, z, got.X, got.Y, tc.wantX, tc.wantY)
-			}
-		}
-	}
+	for _, m := range depthModes {
+		t.Run(m.name, func(t *testing.T) {
+			viewProj := m.ortho(-10, 10, -5, 5, 1, 50).Mul(view)
 
-	if _, _, ok := physics3ddebug.Project(viewProj, vp, physics3d.Vec3{Z: 9.5}); ok {
-		t.Fatal("ortho point in front of near plane should be clipped")
-	}
-	if _, _, ok := physics3ddebug.Project(viewProj, vp, physics3d.Vec3{Z: -45}); ok {
-		t.Fatal("ortho point beyond far plane should be clipped")
+			for _, z := range []float32{9, 0, -20, -40} {
+				for _, tc := range []struct {
+					x, y         float32
+					wantX, wantY float32
+				}{
+					{-10, 5, 20, 40},
+					{10, 5, 420, 40},
+					{-10, -5, 20, 240},
+					{10, -5, 420, 240},
+					{5, -2.5, 320, 190},
+				} {
+					got, _, ok := m.project(viewProj, vp, physics3d.Vec3{X: tc.x, Y: tc.y, Z: z})
+					if !ok {
+						t.Fatalf("ortho point (%v,%v,%v) unexpectedly clipped", tc.x, tc.y, z)
+					}
+					if !approx(float32(got.X), tc.wantX, 1e-3) || !approx(float32(got.Y), tc.wantY, 1e-3) {
+						t.Fatalf("ortho project(%v,%v,%v) = (%v,%v), want (%v,%v)", tc.x, tc.y, z, got.X, got.Y, tc.wantX, tc.wantY)
+					}
+				}
+			}
+
+			if _, _, ok := m.project(viewProj, vp, physics3d.Vec3{Z: 9.5}); ok {
+				t.Fatal("ortho point in front of near plane should be clipped")
+			}
+			if _, _, ok := m.project(viewProj, vp, physics3d.Vec3{Z: 30}); ok {
+				t.Fatal("ortho point behind the camera should be clipped")
+			}
+			if _, _, ok := m.project(viewProj, vp, physics3d.Vec3{Z: -45}); ok {
+				t.Fatal("ortho point beyond far plane should be clipped")
+			}
+		})
 	}
 }
 
@@ -258,40 +261,44 @@ func TestNearPlaneClipping(t *testing.T) {
 		Origin: core.Point{X: 0, Y: 0},
 		Size:   core.Size{Width: 800, Height: 600},
 	}
-	proj := physics3d.Mat4Perspective(float32(math.Pi/2), 800.0/600.0, 1.0, 100.0)
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 0, Z: 0},
-		physics3d.Vec3{X: 0, Y: 0, Z: -1},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 0, Y: 0, Z: 0},
+		math3d.Vec3{X: 0, Y: 0, Z: -1},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
-	viewProj := physics3d.Mat4Mul(proj, view)
 
-	a := physics3d.Vec3{X: 0.4, Y: 0.4, Z: 3}
-	b := physics3d.Vec3{X: 0.4, Y: 0.4, Z: -5}
+	for _, m := range depthModes {
+		t.Run(m.name, func(t *testing.T) {
+			viewProj := m.perspective(float32(math.Pi/2), 800.0/600.0, 1.0, 100.0).Mul(view)
 
-	ops := renderCanvasOps(t, 800, 600, func(d *core.Drawing) {
-		physics3ddebug.DrawLine3D(d, viewProj, vp, a, b, core.RGB(0xFF0000), 2)
-	})
-	segs := extractSegments(t, ops)
-	if len(segs) != 1 {
-		t.Fatalf("got %d clipped segments, want 1", len(segs))
-	}
-	s := segs[0]
-	if !approx(s.x0, 520, 1e-2) || !approx(s.y0, 180, 1e-2) {
-		t.Fatalf("near-clipped start = (%v, %v), want (520, 180)", s.x0, s.y0)
-	}
-	if !approx(s.x1, 424, 1e-2) || !approx(s.y1, 276, 1e-2) {
-		t.Fatalf("far end = (%v, %v), want (424, 276)", s.x1, s.y1)
-	}
+			a := physics3d.Vec3{X: 0.4, Y: 0.4, Z: 3}
+			b := physics3d.Vec3{X: 0.4, Y: 0.4, Z: -5}
 
-	behindOps := renderCanvasOps(t, 800, 600, func(d *core.Drawing) {
-		physics3ddebug.DrawLine3D(d, viewProj, vp,
-			physics3d.Vec3{X: -1, Y: 0, Z: 2},
-			physics3d.Vec3{X: 1, Y: 1, Z: 5},
-			core.RGB(0xFF0000), 2)
-	})
-	if len(behindOps) != 0 {
-		t.Fatalf("segment behind camera emitted %d ops, want 0", len(behindOps))
+			ops := renderCanvasOps(t, 800, 600, func(d *core.Drawing) {
+				m.line(d, viewProj, vp, a, b, core.RGB(0xFF0000), 2)
+			})
+			segs := extractSegments(t, ops)
+			if len(segs) != 1 {
+				t.Fatalf("got %d clipped segments, want 1", len(segs))
+			}
+			s := segs[0]
+			if !approx(s.x0, 520, 1e-2) || !approx(s.y0, 180, 1e-2) {
+				t.Fatalf("near-clipped start = (%v, %v), want (520, 180)", s.x0, s.y0)
+			}
+			if !approx(s.x1, 424, 1e-2) || !approx(s.y1, 276, 1e-2) {
+				t.Fatalf("far end = (%v, %v), want (424, 276)", s.x1, s.y1)
+			}
+
+			behindOps := renderCanvasOps(t, 800, 600, func(d *core.Drawing) {
+				m.line(d, viewProj, vp,
+					physics3d.Vec3{X: -1, Y: 0, Z: 2},
+					physics3d.Vec3{X: 1, Y: 1, Z: 5},
+					core.RGB(0xFF0000), 2)
+			})
+			if len(behindOps) != 0 {
+				t.Fatalf("segment behind camera emitted %d ops, want 0", len(behindOps))
+			}
+		})
 	}
 }
 
@@ -300,22 +307,22 @@ func TestWireframesAlignWithProjectedMeshVertices(t *testing.T) {
 		Origin: core.Point{X: 40, Y: 20},
 		Size:   core.Size{Width: 640, Height: 480},
 	}
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 4, Y: 3, Z: 8},
-		physics3d.Vec3{X: 0, Y: 0.5, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 4, Y: 3, Z: 8},
+		math3d.Vec3{X: 0, Y: 0.5, Z: 0},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
 	cameras := []struct {
 		name     string
-		viewProj physics3d.Mat4
+		viewProj math3d.Mat4
 	}{
 		{
 			name:     "perspective",
-			viewProj: physics3d.Mat4Mul(physics3d.Mat4Perspective(float32(60*math.Pi/180), 640.0/480.0, 0.1, 100), view),
+			viewProj: math3d.Perspective(float32(60*math.Pi/180), 640.0/480.0, 0.1, 100).Mul(view),
 		},
 		{
 			name:     "orthographic",
-			viewProj: physics3d.Mat4Mul(physics3d.Mat4Ortho(-6, 6, -4.5, 4.5, 0.1, 100), view),
+			viewProj: math3d.Ortho(-6, 6, -4.5, 4.5, 0.1, 100).Mul(view),
 		},
 	}
 
@@ -377,12 +384,12 @@ func TestDrawWorldCharacterContactAndRaycast(t *testing.T) {
 		Origin: core.Point{X: 0, Y: 0},
 		Size:   core.Size{Width: 800, Height: 600},
 	}
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 2, Z: 10},
-		physics3d.Vec3{X: 0, Y: 0, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 0, Y: 2, Z: 10},
+		math3d.Vec3{X: 0, Y: 0, Z: 0},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
-	viewProj := physics3d.Mat4Mul(physics3d.Mat4Perspective(float32(60*math.Pi/180), 800.0/600.0, 0.1, 100), view)
+	viewProj := math3d.Perspective(float32(60*math.Pi/180), 800.0/600.0, 0.1, 100).Mul(view)
 	style := physics3ddebug.DefaultDebugStyle()
 	style.SphereSegments = 12
 
@@ -502,9 +509,9 @@ func TestCompoundDebugDraw(t *testing.T) {
 	b := w.AddBody(physics3d.NewDynamicBody(shape, physics3d.Vec3{}, 5))
 
 	vp := core.Bounds{Size: core.Size{Width: 800, Height: 600}}
-	view := physics3d.Mat4LookAt(physics3d.Vec3{X: 0, Y: 3, Z: 8}, physics3d.Vec3{}, physics3d.Vec3{Y: 1})
-	proj := physics3d.Mat4Perspective(math.Pi/3, 800.0/600.0, 0.1, 100)
-	viewProj := physics3d.Mat4Mul(proj, view)
+	view := math3d.LookAt(math3d.Vec3{X: 0, Y: 3, Z: 8}, math3d.Vec3{}, math3d.Vec3{Y: 1})
+	proj := math3d.Perspective(math.Pi/3, 800.0/600.0, 0.1, 100)
+	viewProj := proj.Mul(view)
 	style := physics3ddebug.DefaultDebugStyle()
 
 	shapeOps := renderCanvasOps(t, 800, 600, func(d *core.Drawing) {
@@ -535,15 +542,12 @@ func TestCompoundDebugDraw(t *testing.T) {
 
 func TestDrawSoftWorld3D(t *testing.T) {
 	vp := core.Bounds{Size: core.Size{Width: 640, Height: 480}}
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 2, Z: 8},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 0, Y: 2, Z: 8},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
-	viewProj := physics3d.Mat4Mul(
-		physics3d.Mat4Perspective(float32(60*math.Pi/180), 640.0/480.0, 0.1, 100),
-		view,
-	)
+	viewProj := math3d.Perspective(float32(60*math.Pi/180), 640.0/480.0, 0.1, 100).Mul(view)
 
 	world := physics3d.NewWorld()
 	crate := world.AddBody(physics3d.NewDynamicBody(

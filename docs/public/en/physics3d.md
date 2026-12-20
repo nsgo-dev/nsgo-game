@@ -307,12 +307,11 @@ The controller is not a body in the `World`, so dynamic bodies do not collide wi
 
 `physics3ddebug.DrawWorld`, `DrawBody`, `DrawShape`, `DrawCharacter`, `DrawContact` and `DrawRaycast` draw collider wireframes, contacts and rays onto a `core.Drawing` through a view-projection matrix, styled by `physics3ddebug.DebugStyle`; `physics3ddebug.DrawLine3D` draws one segment and `physics3ddebug.Project` projects a world-space point into a `core.Bounds` viewport. Convex hulls draw every hull edge in `HullColor`, cylinders draw a ring around each cap and four side lines in `CylinderColor`, and compound shapes draw every child in its primitive's color (with `DrawWorld` marking contacts per colliding child pair); `physics3d.ConvexHullEdges` and `physics3d.CylinderEdges` return those segments for other renderers. Release builds compile them to no-ops.
 
-Segments are clipped to the camera frustum before projection. By default the near plane is clip `z >= -w`, which matches `physics3d.Mat4Perspective` and `physics3d.Mat4Ortho` (`[-1, 1]` depth). For a `[0, 1]` depth projection, such as `math3d.Perspective`, `math3d.Ortho` or a `render3d` camera, set `DebugStyle.DepthZO` (and use `physics3ddebug.DrawLine3DZO` for single segments): it clips at `z >= 0`, as `render3d.ProjectSegment` does. Without it an orthographic `[0, 1]` camera, whose `w` is 1 everywhere, draws colliders behind the camera.
+Segments are clipped to the camera frustum before projection. `viewProj` is a `math3d.Mat4`, and by default the near plane is clip `z >= 0`, which matches `math3d.Perspective`, `math3d.Ortho` and the `render3d` cameras (`[0, 1]` depth), as `render3d.ProjectSegment` does. For an OpenGL-style `[-1, 1]` projection, such as `math3d.PerspectiveNO` or `math3d.OrthoNO`, set `DebugStyle.DepthNO` (and use `physics3ddebug.DrawLine3DNO` and `physics3ddebug.ProjectNO` for single segments and points): it clips at `z >= -w`. Setting it for a `[0, 1]` orthographic camera, whose `w` is 1 everywhere, draws colliders behind the camera.
 
 ```go
-style := physics3ddebug.DefaultDebugStyle()
-style.DepthZO = true // viewProj comes from math3d.Perspective or math3d.Ortho
-physics3ddebug.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
+viewProj := math3d.Perspective(fovY, aspect, near, far).Mul(math3d.LookAt(eye, target, math3d.Vec3Up()))
+physics3ddebug.DrawWorld(d, viewProj, viewport, world, physics3ddebug.DefaultDebugStyle())
 ```
 
 ## Ropes, Cloth, and Soft Bodies (XPBD)

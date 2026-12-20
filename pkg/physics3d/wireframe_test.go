@@ -1,34 +1,10 @@
 package physics3d_test
 
 import (
-	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 )
-
-func TestMat4DegenerateInputs(t *testing.T) {
-	if got := physics3d.Mat4Perspective(0, 1, 0.1, 10); got != physics3d.Mat4Identity() {
-		t.Fatalf("zero fov perspective = %v, want identity", got)
-	}
-	if got := physics3d.Mat4Perspective(1, 1, 10, 5); got != physics3d.Mat4Identity() {
-		t.Fatalf("near >= far perspective = %v, want identity", got)
-	}
-	if got := physics3d.Mat4Ortho(1, 1, -1, 1, 0.1, 10); got != physics3d.Mat4Identity() {
-		t.Fatalf("degenerate ortho = %v, want identity", got)
-	}
-	// Camera looking straight down along -Y with world up +Y must stay finite.
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 10, Z: 0},
-		physics3d.Vec3{X: 0, Y: 0, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
-	)
-	for i, v := range view {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			t.Fatalf("top-down LookAt[%d] = %v", i, v)
-		}
-	}
-}
 
 func TestBoxEdges(t *testing.T) {
 	b := physics3d.Box{

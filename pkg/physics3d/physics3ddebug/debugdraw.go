@@ -5,6 +5,7 @@ package physics3ddebug
 import (
 	"math"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -47,8 +48,8 @@ func resolveDebugStyle(s DebugStyle) DebugStyle {
 	return s
 }
 
-// clipSegment4D clips the 3D segment [a, b] in homogeneous clip space against all six frustum planes (near, far, left, right, bottom, top) so segments crossing behind the camera clip cleanly to the near plane without inverting or producing NaN/Inf coordinates. The near plane is clip z >= 0 when depthZO is set ([0, 1] depth) and z >= -w otherwise ([-1, 1] depth).
-func clipSegment4D(viewProj physics3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, depthZO bool) (core.Point, core.Point, bool) {
+// clipSegment4D clips the 3D segment [a, b] in homogeneous clip space against all six frustum planes (near, far, left, right, bottom, top) so segments crossing behind the camera clip cleanly to the near plane without inverting or producing NaN/Inf coordinates. The near plane is clip z >= -w when depthNO is set ([-1, 1] depth) and z >= 0 otherwise ([0, 1] depth).
+func clipSegment4D(viewProj math3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, depthNO bool) (core.Point, core.Point, bool) {
 	if viewport.Size.Width <= 0 || viewport.Size.Height <= 0 {
 		return core.Point{}, core.Point{}, false
 	}
@@ -89,10 +90,10 @@ func clipSegment4D(viewProj physics3d.Mat4, viewport core.Bounds, a, b physics3d
 		return t0 <= t1
 	}
 
-	// Clip against near (z >= -w, or z >= 0 for [0, 1] depth), far (z <= w), left (x >= -w), right (x <= w), bottom (y >= -w), and top (y <= w).
-	nearA, nearB := ca.z+ca.w, cb.z+cb.w
-	if depthZO {
-		nearA, nearB = ca.z, cb.z
+	// Clip against near (z >= 0, or z >= -w for [-1, 1] depth), far (z <= w), left (x >= -w), right (x <= w), bottom (y >= -w), and top (y <= w).
+	nearA, nearB := ca.z, cb.z
+	if depthNO {
+		nearA, nearB = ca.z+ca.w, cb.z+cb.w
 	}
 	if !clipPlane(nearA, nearB) ||
 		!clipPlane(ca.w-ca.z, cb.w-cb.z) ||
@@ -130,21 +131,21 @@ func clipSegment4D(viewProj physics3d.Mat4, viewport core.Bounds, a, b physics3d
 
 // DrawLine3D projects and strokes a 3D line segment [a, b] onto d using viewProj and viewport, clipping cleanly against the camera frustum and near plane. It leaves d's graphics state unchanged.
 //
-// The near plane is clip z >= -w, right for a [-1, 1] depth projection such as physics3d.Mat4Perspective or physics3d.Mat4Ortho. Use [DrawLine3DZO] for a [0, 1] projection such as math3d.Perspective or math3d.Ortho.
-func DrawLine3D(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, col core.Color, lineWidth float32) {
+// The near plane is clip z >= 0, right for a [0, 1] depth projection such as math3d.Perspective, math3d.Ortho or a render3d camera, as render3d.ProjectSegment does. Use [DrawLine3DNO] for an OpenGL-style [-1, 1] projection such as math3d.PerspectiveNO or math3d.OrthoNO.
+func DrawLine3D(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, col core.Color, lineWidth float32) {
 	drawLine3D(d, viewProj, viewport, a, b, col, lineWidth, false)
 }
 
-// DrawLine3DZO is [DrawLine3D] for a [0, 1] depth projection such as math3d.Perspective, math3d.Ortho or a render3d camera: it clips at clip z >= 0, as render3d.ProjectSegment does. DrawLine3D used with a [0, 1] orthographic projection would draw segments behind the camera, because w is 1 there everywhere (#546).
-func DrawLine3DZO(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, col core.Color, lineWidth float32) {
+// DrawLine3DNO is [DrawLine3D] for an OpenGL-style [-1, 1] depth projection such as math3d.PerspectiveNO or math3d.OrthoNO: it clips at clip z >= -w, as render3d.ProjectSegmentNO does. Used with a [0, 1] orthographic projection it would draw segments behind the camera, because w is 1 there everywhere (#546).
+func DrawLine3DNO(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, col core.Color, lineWidth float32) {
 	drawLine3D(d, viewProj, viewport, a, b, col, lineWidth, true)
 }
 
-func drawLine3D(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, col core.Color, lineWidth float32, depthZO bool) {
+func drawLine3D(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, a, b physics3d.Vec3, col core.Color, lineWidth float32, depthNO bool) {
 	if d == nil {
 		return
 	}
-	p0, p1, ok := clipSegment4D(viewProj, viewport, a, b, depthZO)
+	p0, p1, ok := clipSegment4D(viewProj, viewport, a, b, depthNO)
 	if !ok {
 		return
 	}
@@ -161,7 +162,7 @@ func drawLine3D(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, 
 	d.Restore()
 }
 
-func drawEdges(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, edges [][2]physics3d.Vec3, col core.Color, lineWidth float32, depthZO bool) {
+func drawEdges(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, edges [][2]physics3d.Vec3, col core.Color, lineWidth float32, depthNO bool) {
 	if d == nil || len(edges) == 0 {
 		return
 	}
@@ -170,7 +171,7 @@ func drawEdges(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, e
 	}
 	started := false
 	for _, e := range edges {
-		p0, p1, ok := clipSegment4D(viewProj, viewport, e[0], e[1], depthZO)
+		p0, p1, ok := clipSegment4D(viewProj, viewport, e[0], e[1], depthNO)
 		if !ok {
 			continue
 		}
@@ -218,7 +219,7 @@ func childCount(b *physics3d.Body) int {
 }
 
 // DrawShape draws a 3D wireframe of s projected into viewport onto d.
-func DrawShape(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, s physics3d.Shape, style DebugStyle) {
+func DrawShape(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, s physics3d.Shape, style DebugStyle) {
 	if d == nil {
 		return
 	}
@@ -229,15 +230,15 @@ func DrawShape(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, s
 		if r, ok := orientedBox(s); ok {
 			edges = physics3d.OrientedBoxEdges(s.Box, r)
 		}
-		drawEdges(d, viewProj, viewport, edges[:], st.BoxColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, edges[:], st.BoxColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeSphere:
-		drawEdges(d, viewProj, viewport, physics3d.SphereEdges(s.Sphere, st.SphereSegments), st.SphereColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, physics3d.SphereEdges(s.Sphere, st.SphereSegments), st.SphereColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeCapsule:
-		drawEdges(d, viewProj, viewport, physics3d.CapsuleEdges(s.Capsule, st.SphereSegments), st.CapsuleColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, physics3d.CapsuleEdges(s.Capsule, st.SphereSegments), st.CapsuleColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeConvexHull:
-		drawEdges(d, viewProj, viewport, physics3d.ConvexHullEdges(s.Hull, s.Rot), st.HullColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, physics3d.ConvexHullEdges(s.Hull, s.Rot), st.HullColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeCylinder:
-		drawEdges(d, viewProj, viewport, physics3d.CylinderEdges(s.Cylinder, st.SphereSegments), st.CylinderColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, physics3d.CylinderEdges(s.Cylinder, st.SphereSegments), st.CylinderColor, st.LineWidth, st.DepthNO)
 	case physics3d.ShapeCompound:
 		for _, c := range s.Children {
 			DrawShape(d, viewProj, viewport, c.LocalShape(), st)
@@ -246,7 +247,7 @@ func DrawShape(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, s
 }
 
 // DrawBody draws the world-space collider wireframe of b onto d.
-func DrawBody(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, b *physics3d.Body, style DebugStyle) {
+func DrawBody(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, b *physics3d.Body, style DebugStyle) {
 	if d == nil || b == nil {
 		return
 	}
@@ -255,7 +256,7 @@ func DrawBody(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, b 
 
 // DrawCharacter draws the kinematic capsule wireframe of c onto d, along with
 // its ground normal when grounded.
-func DrawCharacter(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, c *physics3d.CharacterController, style DebugStyle) {
+func DrawCharacter(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, c *physics3d.CharacterController, style DebugStyle) {
 	if d == nil || c == nil {
 		return
 	}
@@ -263,18 +264,18 @@ func DrawCharacter(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bound
 	DrawShape(d, viewProj, viewport, c.Shape(), st)
 	if c.Grounded && c.GroundNormal.LenSq() > 0 {
 		tip := c.Pos.Add(c.GroundNormal.Scale(st.NormalLength))
-		drawLine3D(d, viewProj, viewport, c.Pos, tip, st.NormalColor, st.LineWidth, st.DepthZO)
+		drawLine3D(d, viewProj, viewport, c.Pos, tip, st.NormalColor, st.LineWidth, st.DepthNO)
 	}
 }
 
 // DrawContact draws a contact point marker and its surface normal arrow onto d.
 // Non-hitting contacts are ignored.
-func DrawContact(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, c physics3d.Contact, style DebugStyle) {
+func DrawContact(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, c physics3d.Contact, style DebugStyle) {
 	if d == nil || !c.Hit {
 		return
 	}
 	st := resolveDebugStyle(style)
-	if pt, ndcZ, ok := Project(viewProj, viewport, c.Point); ok && (!st.DepthZO || ndcZ >= 0) && pointInBounds(viewport, pt) {
+	if pt, _, ok := project(viewProj, viewport, c.Point, st.DepthNO); ok && pointInBounds(viewport, pt) {
 		r := st.LineWidth * 2
 		if r < 3 {
 			r = 3
@@ -288,7 +289,7 @@ func DrawContact(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds,
 	}
 	if c.Normal.LenSq() > 0 {
 		tip := c.Point.Add(c.Normal.Scale(st.NormalLength))
-		drawLine3D(d, viewProj, viewport, c.Point, tip, st.NormalColor, st.LineWidth, st.DepthZO)
+		drawLine3D(d, viewProj, viewport, c.Point, tip, st.NormalColor, st.LineWidth, st.DepthNO)
 	}
 }
 
@@ -299,7 +300,7 @@ func pointInBounds(b core.Bounds, p core.Point) bool {
 
 // DrawWorld draws the wireframes of every body in w in deterministic order,
 // followed by contact markers and normals for any currently overlapping pairs.
-func DrawWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, w *physics3d.World, style DebugStyle) {
+func DrawWorld(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, w *physics3d.World, style DebugStyle) {
 	if d == nil || w == nil {
 		return
 	}
@@ -359,7 +360,7 @@ func DrawWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, w
 // DrawRaycast draws a 3D ray segment onto d. When hitOK is true, the ray is
 // drawn from ray.Origin to hit.Point and the hit point and outward normal are
 // drawn as a contact; otherwise the full ray up to ray.MaxDist is drawn.
-func DrawRaycast(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, ray physics3d.Ray, hit physics3d.RaycastHit, hitOK bool, style DebugStyle) {
+func DrawRaycast(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, ray physics3d.Ray, hit physics3d.RaycastHit, hitOK bool, style DebugStyle) {
 	if d == nil || ray.MaxDist <= 0 {
 		return
 	}
@@ -372,7 +373,7 @@ func DrawRaycast(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds,
 	if hitOK {
 		end = hit.Point
 	}
-	drawLine3D(d, viewProj, viewport, ray.Origin, end, st.RayColor, st.LineWidth, st.DepthZO)
+	drawLine3D(d, viewProj, viewport, ray.Origin, end, st.RayColor, st.LineWidth, st.DepthNO)
 	if hitOK {
 		DrawContact(d, viewProj, viewport, physics3d.Contact{
 			Hit:    true,
