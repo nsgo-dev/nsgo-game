@@ -522,7 +522,7 @@ func (q *quickhull) assign(points []int, from int) {
 		for k := split; k < write; k++ {
 			fi := alive[k]
 			f := &faces[fi]
-			d := f.n.x*pt.x + f.n.y*pt.y + f.n.z*pt.z - f.d
+			d := float64(f.n.x*pt.x) + float64(f.n.y*pt.y) + float64(f.n.z*pt.z) - f.d
 			if d > tol {
 				ptNext[p] = -1
 				if f.head < 0 {
@@ -547,7 +547,7 @@ func (q *quickhull) assign(points []int, from int) {
 		for k := 0; k < split; k++ {
 			fi := alive[k]
 			f := &faces[fi]
-			d := f.n.x*pt.x + f.n.y*pt.y + f.n.z*pt.z - f.d
+			d := float64(f.n.x*pt.x) + float64(f.n.y*pt.y) + float64(f.n.z*pt.z) - f.d
 			if d > tol {
 				ptNext[p] = -1
 				if f.head < 0 {
@@ -618,7 +618,7 @@ func (q *quickhull) addPoint(fi, eye int) {
 			}
 			nf := &q.faces[nb]
 			// A neighbour goes when eye is outside it at all, not only by the tolerance: kept, a face eye is slightly outside of would fold the hull inward at the horizon, which a thin new face can magnify into a large dent. A face whose plane eye lies on, to rounding, goes too, or eye in line with one of its edges would make a face of zero area.
-			if nf.n.x*eyePt.x+nf.n.y*eyePt.y+nf.n.z*eyePt.z-nf.d > negEps {
+			if float64(nf.n.x*eyePt.x)+float64(nf.n.y*eyePt.y)+float64(nf.n.z*eyePt.z)-nf.d > negEps {
 				faceSeen[nb] = gen
 				visible = append(visible, nb)
 				continue

@@ -22,17 +22,18 @@ func effectiveWorldMat4(m math3d.Mat4) math3d.Mat4 {
 	return m
 }
 
+// mat4Det3x3 and mat4AxisScales use this package's Vec3, whose products are contraction-free, so collider shapes built from a glTF scene match on amd64 and arm64.
 func mat4Det3x3(m math3d.Mat4) float32 {
-	c0 := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
-	c1 := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
-	c2 := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
+	c0 := Vec3{X: m[0], Y: m[1], Z: m[2]}
+	c1 := Vec3{X: m[4], Y: m[5], Z: m[6]}
+	c2 := Vec3{X: m[8], Y: m[9], Z: m[10]}
 	return c0.Dot(c1.Cross(c2))
 }
 
 func mat4AxisScales(m math3d.Mat4) (sx, sy, sz float32) {
-	c0 := math3d.Vec3{X: m[0], Y: m[1], Z: m[2]}
-	c1 := math3d.Vec3{X: m[4], Y: m[5], Z: m[6]}
-	c2 := math3d.Vec3{X: m[8], Y: m[9], Z: m[10]}
+	c0 := Vec3{X: m[0], Y: m[1], Z: m[2]}
+	c1 := Vec3{X: m[4], Y: m[5], Z: m[6]}
+	c2 := Vec3{X: m[8], Y: m[9], Z: m[10]}
 	return c0.Len(), c1.Len(), c2.Len()
 }
 
@@ -417,8 +418,8 @@ func buildCapsuleColliderBody(nc gltf.NodeCollider, localBounds math3d.AABB, has
 		if nc.HasHeight {
 			localH = nc.Height
 		}
-		r := localR * max(sx, sz)
-		h := localH * sy
+		r := float32(localR * max(sx, sz))
+		h := float32(localH * sy)
 		if r <= 0 {
 			return nil
 		}
@@ -430,9 +431,9 @@ func buildCapsuleColliderBody(nc gltf.NodeCollider, localBounds math3d.AABB, has
 		if hasBounds {
 			localHalf = localBounds.HalfExtents()
 		}
-		seX := localHalf.X * sx
-		seY := localHalf.Y * sy
-		seZ := localHalf.Z * sz
+		seX := float32(localHalf.X * sx)
+		seY := float32(localHalf.Y * sy)
+		seZ := float32(localHalf.Z * sz)
 
 		axis := 1 // Y default
 		if seX > seY && seX >= seZ {

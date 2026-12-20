@@ -160,7 +160,7 @@ func NewHeightfieldFromImage(img image.Image, opts HeightfieldImageOptions) (*He
 					norm = sampleImageChannel(img, px, py, opts.Channel)
 				}
 			}
-			heights[cz*cols+cx] = float32(float64(minH) + norm*spanH)
+			heights[cz*cols+cx] = float32(float64(minH) + float64(norm*spanH))
 		}
 	}
 
@@ -210,9 +210,9 @@ func sampleImageBilinear(img image.Image, b image.Rectangle, u, v float64, ch He
 	s01 := sampleImageChannel(img, b.Min.X+x0, b.Min.Y+y1, ch)
 	s11 := sampleImageChannel(img, b.Min.X+x1, b.Min.Y+y1, ch)
 
-	top := s00 + (s10-s00)*tx
-	bot := s01 + (s11-s01)*tx
-	return top + (bot-top)*ty
+	top := s00 + float64((s10-s00)*tx)
+	bot := s01 + float64((s11-s01)*tx)
+	return top + float64((bot-top)*ty)
 }
 
 func sampleImageChannel(img image.Image, x, y int, ch HeightmapChannel) float64 {

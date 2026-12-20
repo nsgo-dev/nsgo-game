@@ -167,7 +167,7 @@ func (c *softContacts) sweep(sw *SoftWorld, pos, prev []vec3d, rigid []int) {
 func impactNormal(start, end vec3d, r float64) (vec3d, bool) {
 	v := end.sub(start)
 	approach := -start.dot(v)
-	gap := start.lenSq() - r*r
+	gap := start.lenSq() - float64(r*r)
 	if approach <= 0 {
 		return vec3d{}, false
 	}
@@ -176,7 +176,7 @@ func impactNormal(start, end vec3d, r float64) (vec3d, bool) {
 		return start.scale(1 / start.len()), true
 	}
 	// The cross product avoids subtracting two large, nearly equal terms on long paths.
-	disc := r*r*v.lenSq() - start.cross(v).lenSq()
+	disc := float64(r*r*v.lenSq()) - start.cross(v).lenSq()
 	if disc <= 0 {
 		return vec3d{}, false
 	}

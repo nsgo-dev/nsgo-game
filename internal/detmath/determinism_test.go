@@ -139,7 +139,7 @@ var fmaInstruction = regexp.MustCompile(`\sFN?M(ADD|SUB)[DS]\s`)
 var objdumpHeader = regexp.MustCompile(`^TEXT (.+)\(SB\) (.+\.go)$`)
 var objdumpLine = regexp.MustCompile(`^\s+\S+\.go:\d+\s`)
 
-// TestNoFusedMultiplyAddOnArm64 disassembles the gameplay helper packages, the 2D vector math, RTS crowd and fog of war packages, and internal/detmath on arm64, where the compiler may contract multiply-add expressions into FMADD/FMSUB instructions, and fails on any contraction in non-test code or in this golden driver. A check's drawOnly files hold drawing code that never feeds simulation state, so they are not checked.
+// TestNoFusedMultiplyAddOnArm64 disassembles the gameplay helper packages, the 2D vector math, RTS crowd, fog of war and 3D vehicle packages, and internal/detmath on arm64, where the compiler may contract multiply-add expressions into FMADD/FMSUB instructions, and fails on any contraction in non-test code or in this golden driver. A check's drawOnly files hold drawing code that never feeds simulation state, so they are not checked.
 func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 	if runtime.GOARCH != "arm64" {
 		t.Skipf("FMA contraction is checked on arm64, not %s", runtime.GOARCH)
@@ -170,6 +170,7 @@ func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 		{"pkg/math2d", `^github\.com/nsgo-dev/nsgo-game/pkg/math2d\.`, "math2d.Affine.Invert(SB)", nil},
 		{"pkg/rts", `^github\.com/nsgo-dev/nsgo-game/pkg/rts\.`, "rts.(*Crowd).steer(SB)", []string{"draw.go"}},
 		{"pkg/fog", `^github\.com/nsgo-dev/nsgo-game/pkg/fog\.`, "fog.(*Fog).cellAt(SB)", []string{"draw.go"}},
+		{"pkg/vehicle3d", `^github\.com/nsgo-dev/nsgo-game/pkg/vehicle3d(_test)?\.`, "vehicle3d.(*Vehicle).Step(SB)", nil},
 	}
 	for _, check := range checks {
 		pkg := check.pkg

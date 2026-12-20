@@ -3,6 +3,8 @@ package physics3d
 import (
 	"math"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/internal/detmath"
 )
 
 const (
@@ -155,7 +157,7 @@ func (q quatd) toQuat() Quat {
 }
 
 func (q quatd) norm() quatd {
-	ls := q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w
+	ls := float64(q.x*q.x) + float64(q.y*q.y) + float64(q.z*q.z) + float64(q.w*q.w)
 	if ls <= 1e-18 {
 		return quatd{w: 1}
 	}
@@ -165,10 +167,10 @@ func (q quatd) norm() quatd {
 
 func (q quatd) mul(b quatd) quatd {
 	return quatd{
-		x: q.w*b.x + q.x*b.w + q.y*b.z - q.z*b.y,
-		y: q.w*b.y - q.x*b.z + q.y*b.w + q.z*b.x,
-		z: q.w*b.z + q.x*b.y - q.y*b.x + q.z*b.w,
-		w: q.w*b.w - q.x*b.x - q.y*b.y - q.z*b.z,
+		x: float64(q.w*b.x) + float64(q.x*b.w) + float64(q.y*b.z) - float64(q.z*b.y),
+		y: float64(q.w*b.y) - float64(q.x*b.z) + float64(q.y*b.w) + float64(q.z*b.x),
+		z: float64(q.w*b.z) + float64(q.x*b.y) - float64(q.y*b.x) + float64(q.z*b.w),
+		w: float64(q.w*b.w) - float64(q.x*b.x) - float64(q.y*b.y) - float64(q.z*b.z),
 	}
 }
 
@@ -184,8 +186,8 @@ func integrateQuatd(q quatd, rotVec vec3d) quatd {
 		return q
 	}
 	half := angle * 0.5
-	s := math.Sin(half) / angle
-	c := math.Cos(half)
+	sin, c := detmath.Sincos(half)
+	s := sin / angle
 	dq := quatd{x: rotVec.x * s, y: rotVec.y * s, z: rotVec.z * s, w: c}
 	return dq.mul(q).norm()
 }
@@ -221,7 +223,7 @@ func (tb *trackedBody3D) generalizedInvMass(r, n vec3d) float64 {
 		return 0
 	}
 	rxn := r.cross(n)
-	return tb.invMass + tb.invInertia*rxn.lenSq()
+	return tb.invMass + float64(tb.invInertia*rxn.lenSq())
 }
 
 func (tb *trackedBody3D) applyPosImpulse(p, r vec3d) {
@@ -890,9 +892,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				dQ = quatd{-dQ.x, -dQ.y, -dQ.z, -dQ.w}
 			}
 			var stepDRot vec3d
-			sinHalf := math.Sqrt(dQ.x*dQ.x + dQ.y*dQ.y + dQ.z*dQ.z)
+			sinHalf := math.Sqrt(float64(dQ.x*dQ.x) + float64(dQ.y*dQ.y) + float64(dQ.z*dQ.z))
 			if sinHalf > 1e-12 {
-				ang := 2.0 * math.Atan2(sinHalf, dQ.w)
+				ang := 2.0 * detmath.Atan2(sinHalf, dQ.w)
 				scale := (ang / float64(substeps)) / sinHalf
 				stepDRot = vec3d{dQ.x * scale, dQ.y * scale, dQ.z * scale}
 			}
@@ -938,7 +940,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 	extAccel := toVec3d(sw.Gravity).add(toVec3d(sw.Wind))
 	dampFactor := 1.0
 	if sw.Damping > 0 {
-		dampFactor = 1.0 / (1.0 + float64(sw.Damping)*h)
+		dampFactor = 1.0 / (1.0 + float64(float64(sw.Damping)*h))
 	}
 
 	surface := newSurfaceContacts(sw)
@@ -1105,7 +1107,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 				preVN := preHitVel[i].dot(hits[i].normal)
 				if -preVN > restThresh {
 					curVN := vel[i].dot(hits[i].normal)
-					targetVN := -hits[i].rest * preVN
+					targetVN := float64(-hits[i].rest * preVN)
 					if targetVN > curVN {
 						vel[i] = vel[i].add(hits[i].normal.scale(targetVN - curVN))
 					}
@@ -1209,12 +1211,12 @@ func (sw *SoftWorld) solveDistance3D(
 		wB = pb.effectiveInvMass()
 	}
 
-	alphaTilde := float64(c.Compliance) * invHSq
+	alphaTilde := float64(float64(c.Compliance) * invHSq)
 	denom := wA + wB + alphaTilde
 	if denom <= 1e-12 {
 		return
 	}
-	dLambda := (-err - alphaTilde*c.lambda) / denom
+	dLambda := (-err - float64(alphaTilde*c.lambda)) / denom
 	if c.MaxOnly {
 		newLambda := c.lambda + dLambda
 		if newLambda > 0 {
@@ -1263,7 +1265,7 @@ func dihedralAngle3D(a, b, c, d vec3d) (float64, bool) {
 	eHat := e.scale(1.0 / eLen)
 	sinA := u1.cross(u2).dot(eHat)
 	cosA := u1.dot(u2)
-	return math.Atan2(sinA, cosA), true
+	return detmath.Atan2(sinA, cosA), true
 }
 
 func wrapAngle3D(a float64) float64 {
@@ -1309,7 +1311,7 @@ func (sw *SoftWorld) solveBending3D(c *BendingConstraint, pos []vec3d, invHSq fl
 	u1 := n1.scale(1.0 / math.Sqrt(n1LenSq))
 	u2 := n2.scale(1.0 / math.Sqrt(n2LenSq))
 	eHat := e.scale(1.0 / eLen)
-	phi := math.Atan2(u1.cross(u2).dot(eHat), u1.dot(u2))
+	phi := detmath.Atan2(u1.cross(u2).dot(eHat), u1.dot(u2))
 	err := wrapAngle3D(phi - float64(c.RestAngle))
 
 	// Exact singularity-free gradients of the signed dihedral angle (Bridson 2003 / XPBD).
@@ -1320,12 +1322,12 @@ func (sw *SoftWorld) solveBending3D(c *BendingConstraint, pos []vec3d, invHSq fl
 	gB := gC.scale(-t1).add(gD.scale(-t2))
 	gA := gC.scale(t1 - 1.0).add(gD.scale(t2 - 1.0))
 
-	alphaTilde := float64(c.Compliance) * invHSq
-	denom := wA*gA.lenSq() + wB*gB.lenSq() + wC*gC.lenSq() + wD*gD.lenSq() + alphaTilde
+	alphaTilde := float64(float64(c.Compliance) * invHSq)
+	denom := float64(wA*gA.lenSq()) + float64(wB*gB.lenSq()) + float64(wC*gC.lenSq()) + float64(wD*gD.lenSq()) + alphaTilde
 	if denom <= 1e-12 {
 		return
 	}
-	dLambda := (-err - alphaTilde*c.lambda) / denom
+	dLambda := (-err - float64(alphaTilde*c.lambda)) / denom
 	c.lambda += dLambda
 
 	if wA > 0 {
@@ -1372,12 +1374,12 @@ func (sw *SoftWorld) solveVolume3D(c *VolumeConstraint, pos []vec3d, invHSq floa
 	vol := gD.dot(ad)
 	err := vol - float64(c.RestVolume)
 
-	alphaTilde := float64(c.Compliance) * invHSq
-	denom := wA*gA.lenSq() + wB*gB.lenSq() + wC*gC.lenSq() + wD*gD.lenSq() + alphaTilde
+	alphaTilde := float64(float64(c.Compliance) * invHSq)
+	denom := float64(wA*gA.lenSq()) + float64(wB*gB.lenSq()) + float64(wC*gC.lenSq()) + float64(wD*gD.lenSq()) + alphaTilde
 	if denom <= 1e-12 {
 		return
 	}
-	dLambda := (-err - alphaTilde*c.lambda) / denom
+	dLambda := (-err - float64(alphaTilde*c.lambda)) / denom
 	c.lambda += dLambda
 
 	if wA > 0 {
@@ -1409,12 +1411,12 @@ func (sw *SoftWorld) solveCompliantAttachment3D(att *RigidAttachment, tb *tracke
 
 	wP := p.effectiveInvMass()
 	wB := tb.generalizedInvMass(r, n)
-	alphaTilde := float64(att.Compliance) * invHSq
+	alphaTilde := float64(float64(att.Compliance) * invHSq)
 	denom := wP + wB + alphaTilde
 	if denom <= 1e-12 {
 		return
 	}
-	dLambda := (-dist - alphaTilde*att.lambda) / denom
+	dLambda := (-dist - float64(alphaTilde*att.lambda)) / denom
 	att.lambda += dLambda
 
 	if wP > 0 {
