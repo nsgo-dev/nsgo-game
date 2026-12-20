@@ -3,32 +3,17 @@ package accounts
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/accountwire"
 )
 
 // MaxSuspensionReasonBytes bounds a suspension's public reason.
 const MaxSuspensionReasonBytes = 500
 
 // SuspendedError is the error a sign-in or refresh of a suspended account returns. errors.Is(err, ErrSuspended) reports it.
-type SuspendedError struct {
-	// Until is when the suspension ends; zero means it lasts until an operator lifts it.
-	Until time.Time
-	// Reason is the reason shown to the player, empty for none.
-	Reason string
-}
-
-// Error implements error.
-func (e *SuspendedError) Error() string {
-	if e.Until.IsZero() {
-		return ErrSuspended.Error()
-	}
-	return fmt.Sprintf("%v until %s", ErrSuspended, e.Until.Format(time.RFC3339))
-}
-
-// Is reports whether target is ErrSuspended.
-func (e *SuspendedError) Is(target error) bool { return target == ErrSuspended }
+type SuspendedError = accountwire.SuspendedError
 
 // suspendedError is the error for a suspension in force; sp may be nil when the suspension was lifted after the store refused a session.
 func suspendedError(sp *Suspension) error {

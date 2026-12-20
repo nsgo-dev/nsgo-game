@@ -209,6 +209,7 @@ Every non-internal package under `github.com/nsgo-dev` (shown relative to that p
 | `game/pkg/online/storeverify/wechatpay/storetest` | Experimental | Conformance test suite for `game/pkg/online/storeverify/wechatpay` delivery stores |
 | `game/pkg/online/accounts` | Experimental | Self-hosted player accounts, guest upgrades, OAuth/email, argon2id passwords |
 | `game/apps/accountsd` | Experimental | Self-hosted accounts daemon |
+| `game/pkg/online/accounts/accountwire` | Experimental | Account wire types, `Secret` and error sentinels shared by `game/online/accounts` and `liveops.Account`, standard library only |
 | `game/pkg/online/accounts/authtoken` | Experimental | Ed25519 account tokens verified offline by game servers |
 | `game/pkg/online/accounts/identity` | Experimental | OIDC and Sign in with Apple JWT verification (`OIDC`) and redacted exchange adapters for Steam and mini-program providers |
 | `game/pkg/online/accounts/pgstore` | Experimental | PostgreSQL store backend for `game/online/accounts` |

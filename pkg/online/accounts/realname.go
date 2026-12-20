@@ -9,21 +9,22 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/accountwire"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction"
 )
 
 // RealNameStatus is the state of an account's mainland China real-name verification.
-type RealNameStatus string
+type RealNameStatus = accountwire.RealNameStatus
 
 const (
 	// RealNameUnverified indicates the account has not completed real-name verification.
-	RealNameUnverified RealNameStatus = ""
+	RealNameUnverified = accountwire.RealNameUnverified
 	// RealNamePending indicates verification was submitted and is awaiting authority confirmation.
-	RealNamePending RealNameStatus = "pending"
+	RealNamePending = accountwire.RealNamePending
 	// RealNameVerified indicates the account's real-name verification succeeded.
-	RealNameVerified RealNameStatus = "verified"
+	RealNameVerified = accountwire.RealNameVerified
 	// RealNameFailed indicates the account's real-name verification failed.
-	RealNameFailed RealNameStatus = "failed"
+	RealNameFailed = accountwire.RealNameFailed
 )
 
 const (
@@ -45,7 +46,7 @@ var (
 	// ErrGuestTrialExpired reports an unverified player's refresh refused after their guest trial window ended.
 	ErrGuestTrialExpired = errors.New("accounts: guest trial expired")
 	// ErrSpendCapExceeded reports a purchase that exceeds the player's statutory per-payment or monthly spending cap.
-	ErrSpendCapExceeded = errors.New("accounts: spending cap exceeded")
+	ErrSpendCapExceeded = accountwire.ErrSpendCapExceeded
 	// ErrPaymentNotAllowed reports a purchase attempt by an unverified player or a minor under 8.
 	ErrPaymentNotAllowed = errors.New("accounts: payments are not allowed for unverified or under-8 players")
 	// ErrInvalidSpendAmount reports a non-positive spend amount in fen.
@@ -70,18 +71,7 @@ func (e *PlayWindowError) Error() string {
 func (e *PlayWindowError) Is(target error) bool { return target == ErrPlayWindowClosed }
 
 // RealName holds an account's real-name verification metadata. It never stores the player's plaintext legal name or Resident ID number—only verification status, birth year and month (for age-band calculation), the pseudonymized authority identifier PI (excluded from player-facing JSON), and the verification timestamp.
-type RealName struct {
-	// Status is RealNamePending, RealNameVerified, or RealNameFailed.
-	Status RealNameStatus `json:"status"`
-	// BirthYear is the player's 4-digit birth year, 0 when unknown.
-	BirthYear int `json:"birthYear,omitempty"`
-	// BirthMonth is the player's birth month (1-12), 0 when unknown.
-	BirthMonth int `json:"birthMonth,omitempty"`
-	// PI is the pseudonymized identifier issued by the verification authority (such as NPPA's pi). Excluded from player-facing JSON and data exports.
-	PI string `json:"-"`
-	// VerifiedAt is when the verification status was recorded, to the millisecond.
-	VerifiedAt time.Time `json:"verifiedAt,omitempty"`
-}
+type RealName = accountwire.RealName
 
 // RealNameResult is the outcome returned by a RealNameVerifier.
 type RealNameResult struct {

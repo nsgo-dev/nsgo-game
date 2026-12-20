@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/accountwire"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/antiaddiction"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/miniprogram"
@@ -126,7 +126,7 @@ func (e miniGameSpendLimitError) Error() string {
 }
 
 func (e miniGameSpendLimitError) Unwrap() []error {
-	return []error{antiaddiction.ErrSpendCapExceeded, accounts.ErrSpendCapExceeded, e.err}
+	return []error{antiaddiction.ErrSpendCapExceeded, accountwire.ErrSpendCapExceeded, e.err}
 }
 
 func mapMiniGamePaymentError(err error) error {
