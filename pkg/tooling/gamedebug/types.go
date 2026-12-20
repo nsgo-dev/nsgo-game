@@ -321,8 +321,10 @@ const (
 	NetChannelUnreliableSequenced NetChannel = 2
 
 	netFirstReliableLane NetChannel = 3
-	netMaxReliableLanes             = 64
 )
+
+// netMaxReliableLanes mirrors netplay.MaxReliableLanes.
+const netMaxReliableLanes = 64
 
 // String returns the same name netplay.Channel.String returns for the same value.
 func (c NetChannel) String() string {
