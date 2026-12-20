@@ -22,6 +22,6 @@
 // seams; removed coordinates come back from the next remesh as Empty() meshes,
 // and a *[Chunk] held for a replaced or removed coordinate is detached. Call
 // [Mesher.RemeshDirty] (or [World.RemeshDirty]) each frame to rebuild only
-// affected chunks into [render3d.Mesh] (or [ChunkMesh.ColoredMesh] for
-// vertex-shaded [render3d.ColoredMesh]) buffers.
+// affected chunks into [github.com/nsgo-dev/nsgo-game/pkg/mesh3d.Mesh] buffers,
+// with [ChunkMesh.VertexColors] for vertex-shaded render3d.ColoredMesh uploads.
 package voxel

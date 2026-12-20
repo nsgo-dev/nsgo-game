@@ -162,7 +162,7 @@ func unpackBlock(b uint8) uint8 { return b & 0x0F }
 // LightFactor converts a discrete sky or block light level (0..15) into a
 // linear-space brightness multiplier in [0, 1]. Using a quadratic curve in
 // linear space produces a perceptually even gradient after sRGB encoding in
-// [render3d].
+// render3d.
 func LightFactor(level uint8) float32 {
 	if level == 0 {
 		return 0

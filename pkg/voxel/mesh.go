@@ -4,7 +4,7 @@ import (
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
-	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/mesh3d"
 )
 
 // UVMode controls how texture coordinates are assigned to merged voxel quads.
@@ -28,8 +28,8 @@ type MeshOptions struct {
 	AmbientOcclusion bool
 	// Lighting samples per-voxel sky and block light levels (0..15) across chunk
 	// boundaries into ChunkMesh.SkyLight, ChunkMesh.BlockLight, and linear RGBA
-	// vertex colors in ChunkMesh.Colors (ready for ChunkMesh.ColoredMesh and
-	// render3d). Greedy meshing merges faces only when lighting matches.
+	// vertex colors in ChunkMesh.Colors (returned by ChunkMesh.VertexColors).
+	// Greedy meshing merges faces only when lighting matches.
 	Lighting bool
 	// SmoothLighting enables 4-voxel corner light averaging when Lighting is
 	// true, eliminating per-block lighting stair-steps across faces and chunk
@@ -62,9 +62,10 @@ type SubMesh struct {
 	IndexCount uint32
 }
 
-// ChunkMesh holds the triangulated geometry generated for one chunk, ready to
-// upload with [render3d.UploadMesh] or (with vertex light/AO colors)
-// [render3d.UploadColoredMesh] via [ChunkMesh.ColoredMesh].
+// ChunkMesh holds the triangulated geometry generated for one chunk. Mesh is a
+// [mesh3d.Mesh], the same type as render3d.Mesh, so it uploads with
+// render3d.UploadMesh; for vertex light and AO shading, build a
+// render3d.ColoredMesh from Mesh and [ChunkMesh.VertexColors].
 type ChunkMesh struct {
 	// Coord is the chunk's grid coordinate.
 	Coord ChunkCoord
@@ -75,7 +76,7 @@ type ChunkMesh struct {
 	Bounds math3d.AABB
 	// Mesh holds CCW front-facing indexed triangle geometry compatible with
 	// render3d.UploadMesh.
-	Mesh render3d.Mesh
+	Mesh mesh3d.Mesh
 	// SubMeshes partitions Mesh.Indices by BlockDef.MaterialID in ascending
 	// MaterialID order.
 	SubMeshes []SubMesh
@@ -100,31 +101,26 @@ func (cm ChunkMesh) Empty() bool {
 	return len(cm.Mesh.Positions) == 0
 }
 
-// ColoredMesh returns a [render3d.ColoredMesh] ready for
-// [render3d.UploadColoredMesh] and colored [render3d] pipelines (such as
-// [render3d.NewUnlitPipeline] or [render3d.NewMaterialPipeline] with
-// VertexColors: true).
+// VertexColors returns per-vertex linear RGBA shading colors for Mesh, such as
+// the Colors of a render3d.ColoredMesh uploaded with render3d.UploadColoredMesh.
 //
-// When [ChunkMesh.Colors] is populated (from MeshOptions.Lighting), it is used
-// directly. Otherwise, if [ChunkMesh.AO] is populated, grayscale linear AO
-// colors are generated; if neither is populated, Colors is nil (which render3d
-// uploads as linear white).
-func (cm ChunkMesh) ColoredMesh() render3d.ColoredMesh {
-	colors := cm.Colors
-	if len(colors) == 0 && len(cm.AO) == len(cm.Mesh.Positions) && len(cm.AO) > 0 {
-		colors = make([]math3d.Vec4, len(cm.AO))
-		for i, ao := range cm.AO {
-			f := AOFactor(ao)
-			colors[i] = math3d.Vec4{X: f, Y: f, Z: f, W: 1}
-		}
+// When [ChunkMesh.Colors] is populated (from MeshOptions.Lighting), it is
+// returned directly. Otherwise, if [ChunkMesh.AO] is populated, grayscale
+// linear AO colors are generated; if neither is populated, it returns nil
+// (which render3d uploads as linear white).
+func (cm ChunkMesh) VertexColors() []math3d.Vec4 {
+	if len(cm.Colors) > 0 {
+		return cm.Colors
 	}
-	return render3d.ColoredMesh{
-		Positions: cm.Mesh.Positions,
-		Normals:   cm.Mesh.Normals,
-		UVs:       cm.Mesh.UVs,
-		Colors:    colors,
-		Indices:   cm.Mesh.Indices,
+	if len(cm.AO) == 0 || len(cm.AO) != len(cm.Mesh.Positions) {
+		return nil
 	}
+	colors := make([]math3d.Vec4, len(cm.AO))
+	for i, ao := range cm.AO {
+		f := AOFactor(ao)
+		colors[i] = math3d.Vec4{X: f, Y: f, Z: f, W: 1}
+	}
+	return colors
 }
 
 // AOFactor converts a discrete ambient occlusion level (0..3) into a linear
@@ -314,7 +310,7 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 		indices = append(indices, bucket...)
 	}
 
-	mesh := render3d.Mesh{
+	mesh := mesh3d.Mesh{
 		Positions: positions,
 		Normals:   normals,
 		UVs:       uvs,
