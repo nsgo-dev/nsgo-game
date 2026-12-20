@@ -18,7 +18,6 @@ func TestRunnerPartRoundTripsThroughGame(t *testing.T) {
 		part func(*dialogue.Runner) save.Part
 	}{
 		{"Part", func(r *dialogue.Runner) save.Part { return r.Part() }},
-		//lint:ignore SA1019 the deprecated method must keep working until it is removed
 		{"SavePart", func(r *dialogue.Runner) save.Part { return r.SavePart() }},
 	}
 	for _, tc := range cases {
