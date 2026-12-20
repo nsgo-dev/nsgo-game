@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/nsgo-dev/nsgo-game/internal/semver"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/schedule"
 )
@@ -319,7 +319,7 @@ func validateNewsAudience(prefix string, a NewsAudience) error {
 		seenPlat[norm] = struct{}{}
 	}
 	if a.MinAppVersion != "" {
-		if _, ok := parseSemver(a.MinAppVersion); !ok {
+		if _, ok := parseAppVersion(a.MinAppVersion); !ok {
 			return loaderr.Errorf(prefix+".minAppVersion", `set minAppVersion to a semantic version such as "1.2.0"`, "inbox: invalid minAppVersion %q", a.MinAppVersion)
 		}
 	}
@@ -487,9 +487,9 @@ func audienceMatches(a NewsAudience, q NewsQuery) bool {
 		}
 	}
 	if a.MinAppVersion != "" {
-		minV, okMin := parseSemver(a.MinAppVersion)
-		clientV, okClient := parseSemver(q.AppVersion)
-		if !okMin || !okClient || compareSemver(clientV, minV) < 0 {
+		minV, okMin := parseAppVersion(a.MinAppVersion)
+		clientV, okClient := parseAppVersion(q.AppVersion)
+		if !okMin || !okClient || clientV.Compare(minV) < 0 {
 			return false
 		}
 	}
@@ -501,78 +501,21 @@ func audienceMatches(a NewsAudience, q NewsQuery) bool {
 	return true
 }
 
-type semver struct {
-	major int
-	minor int
-	patch int
-	pre   string
-}
-
-func parseSemver(s string) (semver, bool) {
+// parseAppVersion parses a client or minimum app version with internal/semver, padding a partial core such as "1" or "1.2" with ".0" so it compares as 1.0.0 or 1.2.0.
+func parseAppVersion(s string) (semver.Version, bool) {
 	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "v")
-	if s == "" {
-		return semver{}, false
+	core, suffix := s, ""
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		core, suffix = s[:idx], s[idx:]
 	}
-	if idx := strings.IndexByte(s, '+'); idx >= 0 {
-		s = s[:idx]
+	switch strings.Count(core, ".") {
+	case 0:
+		core += ".0.0"
+	case 1:
+		core += ".0"
 	}
-	var pre string
-	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		pre = s[idx+1:]
-		s = s[:idx]
-		if pre == "" {
-			return semver{}, false
-		}
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) < 1 || len(parts) > 3 {
-		return semver{}, false
-	}
-	var nums [3]int
-	for i, part := range parts {
-		if part == "" {
-			return semver{}, false
-		}
-		n, err := strconv.Atoi(part)
-		if err != nil || n < 0 {
-			return semver{}, false
-		}
-		nums[i] = n
-	}
-	return semver{major: nums[0], minor: nums[1], patch: nums[2], pre: pre}, true
-}
-
-func compareSemver(a, b semver) int {
-	if a.major != b.major {
-		if a.major < b.major {
-			return -1
-		}
-		return 1
-	}
-	if a.minor != b.minor {
-		if a.minor < b.minor {
-			return -1
-		}
-		return 1
-	}
-	if a.patch != b.patch {
-		if a.patch < b.patch {
-			return -1
-		}
-		return 1
-	}
-	// Release > prerelease.
-	if a.pre == b.pre {
-		return 0
-	}
-	if a.pre == "" {
-		return 1
-	}
-	if b.pre == "" {
-		return -1
-	}
-	return strings.Compare(a.pre, b.pre)
+	v, err := semver.Parse(core + suffix)
+	return v, err == nil
 }
 
 func localeListMatches(allowed []string, client string) bool {

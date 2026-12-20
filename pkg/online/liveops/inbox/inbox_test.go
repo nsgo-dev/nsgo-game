@@ -182,6 +182,58 @@ posts:
 	}
 }
 
+func TestNewsMinAppVersionUsesSemverPrecedence(t *testing.T) {
+	newsCfg, err := inbox.ParseNews([]byte(`version: 1
+posts:
+  - id: rc2
+    titleKey: t
+    bodyKey: b
+    audience:
+      minAppVersion: 1.0.0-rc.2
+  - id: release
+    titleKey: t
+    bodyKey: b
+    audience:
+      minAppVersion: 1.2.0
+  - id: partial
+    titleKey: t
+    bodyKey: b
+    audience:
+      minAppVersion: "1.2"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		version string
+		want    []string
+	}{
+		// Numeric pre-release identifiers compare numerically, so rc.10 is newer than rc.2.
+		{"1.0.0-rc.10", []string{"rc2"}},
+		{"1.0.0-rc.2", []string{"rc2"}},
+		{"1.0.0-rc.1", nil},
+		{"1.0.0-beta", nil},
+		// Partial and v-prefixed client versions keep matching.
+		{"1.2", []string{"rc2", "release", "partial"}},
+		{"1", []string{"rc2"}},
+		{"v1.2.0", []string{"rc2", "release", "partial"}},
+		{"1.2.0+build.7", []string{"rc2", "release", "partial"}},
+		{"1.2.0-beta.1", []string{"rc2"}},
+		{"not-a-version", nil},
+	}
+	for _, tc := range cases {
+		got := inbox.FilterNews(newsCfg, nil, inbox.NewsQuery{AppVersion: tc.version}, now)
+		var ids []string
+		for _, item := range got {
+			ids = append(ids, item.ID)
+		}
+		if strings.Join(ids, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("AppVersion %q = %v, want %v", tc.version, ids, tc.want)
+		}
+	}
+}
+
 func TestHTTPNewsETagInboxCodesAndAdminCommands(t *testing.T) {
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	pKey, err := authtoken.GenerateKey(nil)
