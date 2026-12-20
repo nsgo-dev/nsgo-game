@@ -24,7 +24,6 @@ func DrawDebug(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, m *M
 	if style.LineWidth <= 0 {
 		style.LineWidth = def.LineWidth
 	}
-	vp := physics3d.Mat4(viewProj)
 	lift := math3d.Vec3{Y: style.Lift}
 	lines := m.DebugLines(style.HideDetail)
 	outlines := len(m.DebugLines(true))
@@ -34,6 +33,6 @@ func DrawDebug(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, m *M
 			col = style.DetailColor
 		}
 		a, b := l[0].Add(lift), l[1].Add(lift)
-		physics3ddebug.DrawLine3DZO(d, vp, viewport, physics3d.Vec3{X: a.X, Y: a.Y, Z: a.Z}, physics3d.Vec3{X: b.X, Y: b.Y, Z: b.Z}, col, style.LineWidth)
+		physics3ddebug.DrawLine3D(d, viewProj, viewport, physics3d.Vec3{X: a.X, Y: a.Y, Z: a.Z}, physics3d.Vec3{X: b.X, Y: b.Y, Z: b.Z}, col, style.LineWidth)
 	}
 }

@@ -307,12 +307,11 @@ loop := &gameloop.Loop{
 
 `physics3ddebug.DrawWorld`、`DrawBody`、`DrawShape`、`DrawCharacter`、`DrawContact` 和 `DrawRaycast` 通过视图投影矩阵把碰撞体线框、接触和射线画到 `core.Drawing` 上，样式由 `physics3ddebug.DebugStyle` 决定；`physics3ddebug.DrawLine3D` 绘制单条线段，`physics3ddebug.Project` 将世界空间点投影到 `core.Bounds` 视口。凸包以 `HullColor` 绘制每一条棱，圆柱体以 `CylinderColor` 绘制两端端盖的圆环和四条侧边线，复合形状则按各自基本形状的颜色绘制每一个子碰撞体（`DrawWorld` 也会为每对碰撞中的子形状绘制接触标记）；`physics3d.ConvexHullEdges` 和 `physics3d.CylinderEdges` 返回这些线段，供其他渲染器使用。release 构建中它们编译为空操作。
 
-线段在投影前先按相机视锥裁剪。默认的近平面是裁剪空间 `z >= -w`，与 `physics3d.Mat4Perspective` 和 `physics3d.Mat4Ortho`（`[-1, 1]` 深度）一致。对于 `[0, 1]` 深度的投影，例如 `math3d.Perspective`、`math3d.Ortho` 或 `render3d` 的相机，请设置 `DebugStyle.DepthZO`（单条线段用 `physics3ddebug.DrawLine3DZO`）：它在 `z >= 0` 处裁剪，与 `render3d.ProjectSegment` 相同。不设置时，`w` 处处为 1 的 `[0, 1]` 正交相机会画出相机背后的碰撞体。
+线段在投影前先按相机视锥裁剪。`viewProj` 是 `math3d.Mat4`，默认的近平面是裁剪空间 `z >= 0`，与 `math3d.Perspective`、`math3d.Ortho` 和 `render3d` 的相机（`[0, 1]` 深度）一致，与 `render3d.ProjectSegment` 相同。对于 OpenGL 风格的 `[-1, 1]` 深度投影，例如 `math3d.PerspectiveNO` 或 `math3d.OrthoNO`，请设置 `DebugStyle.DepthNO`（单条线段和单个点分别用 `physics3ddebug.DrawLine3DNO` 和 `physics3ddebug.ProjectNO`）：它在 `z >= -w` 处裁剪。对 `w` 处处为 1 的 `[0, 1]` 正交相机设置它，会画出相机背后的碰撞体。
 
 ```go
-style := physics3ddebug.DefaultDebugStyle()
-style.DepthZO = true // viewProj 来自 math3d.Perspective 或 math3d.Ortho
-physics3ddebug.DrawWorld(d, physics3d.Mat4(viewProj), viewport, world, style)
+viewProj := math3d.Perspective(fovY, aspect, near, far).Mul(math3d.LookAt(eye, target, math3d.Vec3Up()))
+physics3ddebug.DrawWorld(d, viewProj, viewport, world, physics3ddebug.DefaultDebugStyle())
 ```
 
 ## 绳索、布料与软体（XPBD）

@@ -21,8 +21,8 @@ type DebugStyle struct {
 	LineWidth      float32
 	SphereSegments int
 	NormalLength   float32
-	// DepthZO clips at the near plane of a [0, 1] depth projection (clip z >= 0), such as math3d.Perspective, math3d.Ortho and the render3d cameras, as render3d.ProjectSegment does. By default lines clip at clip z >= -w, the near plane of physics3d's [-1, 1] Mat4Perspective and Mat4Ortho; with a [0, 1] orthographic projection, where w is 1 everywhere, that keeps geometry behind the camera (#546).
-	DepthZO bool
+	// DepthNO clips at the near plane of an OpenGL-style [-1, 1] depth projection (clip z >= -w), such as math3d.PerspectiveNO or math3d.OrthoNO, as render3d.ProjectSegmentNO does. By default lines and markers clip for [0, 1] depth (clip z >= 0), matching math3d.Perspective, math3d.Ortho and the render3d cameras.
+	DepthNO bool
 }
 
 // DefaultDebugStyle returns a high-contrast DebugStyle suitable for overlaying

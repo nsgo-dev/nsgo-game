@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3ddebug"
 	"github.com/nsgo-dev/nsgo/core"
@@ -19,15 +20,12 @@ func TestDebugDrawReleaseNoOp(t *testing.T) {
 		Origin: core.Point{X: 0, Y: 0},
 		Size:   core.Size{Width: 800, Height: 600},
 	}
-	view := physics3d.Mat4LookAt(
-		physics3d.Vec3{X: 0, Y: 2, Z: 10},
-		physics3d.Vec3{X: 0, Y: 0, Z: 0},
-		physics3d.Vec3{X: 0, Y: 1, Z: 0},
+	view := math3d.LookAt(
+		math3d.Vec3{X: 0, Y: 2, Z: 10},
+		math3d.Vec3{X: 0, Y: 0, Z: 0},
+		math3d.Vec3{X: 0, Y: 1, Z: 0},
 	)
-	viewProj := physics3d.Mat4Mul(
-		physics3d.Mat4Perspective(float32(60*math.Pi/180), 800.0/600.0, 0.1, 100),
-		view,
-	)
+	viewProj := math3d.Perspective(float32(60*math.Pi/180), 800.0/600.0, 0.1, 100).Mul(view)
 	style := physics3ddebug.DefaultDebugStyle()
 
 	world := physics3d.NewWorld()
@@ -68,6 +66,7 @@ func TestDebugDrawReleaseNoOp(t *testing.T) {
 			Style:  core.Style{Width: core.Pt(800), Height: core.Pt(600)},
 			Draw: func(d *core.Drawing, _ core.Size) {
 				physics3ddebug.DrawLine3D(d, viewProj, vp, physics3d.Vec3{X: -1}, physics3d.Vec3{X: 1}, style.BoxColor, 2)
+				physics3ddebug.DrawLine3DNO(d, viewProj, vp, physics3d.Vec3{X: -1}, physics3d.Vec3{X: 1}, style.BoxColor, 2)
 				physics3ddebug.DrawShape(d, viewProj, vp, physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1, Y: 1, Z: 1}}), style)
 				physics3ddebug.DrawShape(d, viewProj, vp, physics3d.SphereShape(physics3d.Sphere{Radius: 1}), style)
 				physics3ddebug.DrawShape(d, viewProj, vp, physics3d.CapsuleShape(ch.Capsule()), style)

@@ -90,6 +90,11 @@ func abs32(x float32) float32 {
 	return x
 }
 
+func isFinite32(v float32) bool {
+	f := float64(v)
+	return !math.IsNaN(f) && !math.IsInf(f, 0)
+}
+
 func clamp32(x, lo, hi float32) float32 {
 	if x < lo {
 		return lo

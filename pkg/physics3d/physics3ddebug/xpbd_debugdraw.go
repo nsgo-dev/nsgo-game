@@ -5,6 +5,7 @@ package physics3ddebug
 import (
 	"math"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -18,8 +19,8 @@ func normalizedQuat(q physics3d.Quat) physics3d.Quat {
 
 // DrawSoftWorld projects and draws XPBD structural constraint wireframes, rigid
 // attachments, and pinned particle markers from sw onto d using viewProj, viewport,
-// and style (respecting style.DepthZO). Release builds compile this to a no-op.
-func DrawSoftWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bounds, sw *physics3d.SoftWorld, style DebugStyle) {
+// and style (respecting style.DepthNO). Release builds compile this to a no-op.
+func DrawSoftWorld(d *core.Drawing, viewProj math3d.Mat4, viewport core.Bounds, sw *physics3d.SoftWorld, style DebugStyle) {
 	if d == nil || sw == nil || len(sw.Particles) == 0 {
 		return
 	}
@@ -28,7 +29,7 @@ func DrawSoftWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bound
 	// 1. Structural distance constraint edges.
 	edges := sw.Edges()
 	if len(edges) > 0 {
-		drawEdges(d, viewProj, viewport, edges, st.SphereColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, edges, st.SphereColor, st.LineWidth, st.DepthNO)
 	}
 
 	// 2. Rigid-body attachments.
@@ -41,7 +42,7 @@ func DrawSoftWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bound
 		attEdges = append(attEdges, [2]physics3d.Vec3{sw.Particles[att.Particle].Pos, anchor})
 	}
 	if len(attEdges) > 0 {
-		drawEdges(d, viewProj, viewport, attEdges, st.RayColor, st.LineWidth, st.DepthZO)
+		drawEdges(d, viewProj, viewport, attEdges, st.RayColor, st.LineWidth, st.DepthNO)
 	}
 
 	// 3. Pinned particle markers.
@@ -55,8 +56,8 @@ func DrawSoftWorld(d *core.Drawing, viewProj physics3d.Mat4, viewport core.Bound
 		if !p.IsPinned() {
 			continue
 		}
-		pt, ndcZ, ok := Project(viewProj, viewport, p.Pos)
-		if !ok || (st.DepthZO && ndcZ < 0) || !pointInBounds(viewport, pt) {
+		pt, _, ok := project(viewProj, viewport, p.Pos, st.DepthNO)
+		if !ok || !pointInBounds(viewport, pt) {
 			continue
 		}
 		if !pinStarted {
