@@ -1921,9 +1921,9 @@ func (r *builtInAgentRunner) openAIToolDefs(ctx context.Context, task AgentTaskK
 	return tools, nil
 }
 
-// knownBuiltInEditorTools is the catalog of built-in editormcp tool names trimmed per task kind
-// so small tasks (such as Ask in place or Playtest analysis) do not pay input tokens for unrelated schemas.
-// Custom or plugin tools not listed here stay available whenever enabled in Settings › Tools.
+// knownBuiltInEditorTools is the catalog of built-in editormcp tool names trimmed per task kind so small tasks (such as Ask in place or Playtest analysis) do not pay input tokens for unrelated schemas. Custom or plugin tools not listed here stay available whenever enabled in Settings › Tools.
+//
+// editormcp imports this package, so its tool names are copied here; TestBuiltInToolCatalogCoversEditorMCPTools fails when a tool editormcp registers is missing, so a new tool is classified in the same change.
 var knownBuiltInEditorTools = map[string]bool{
 	"agent_report_step":          true,
 	"agent_turn_get":             true,
@@ -1947,7 +1947,9 @@ var knownBuiltInEditorTools = map[string]bool{
 	"file_edit":                  true,
 	"game_check":                 true,
 	"game_delete_file":           true,
+	"game_frame_capture":         true,
 	"game_playtest":              true,
+	"gridmap_create":             true,
 	"history_list":               true,
 	"merge_abort":                true,
 	"merge_finish":               true,
@@ -1989,6 +1991,7 @@ var knownBuiltInEditorTools = map[string]bool{
 	"review_notes_get":           true,
 	"review_redo":                true,
 	"review_status":              true,
+	"rig_create":                 true,
 	"rules_edit":                 true,
 	"scene_edit":                 true,
 	"scene_read":                 true,
@@ -2011,12 +2014,15 @@ var knownBuiltInEditorTools = map[string]bool{
 	"tile_review_revert_all":     true,
 	"tile_review_revert_region":  true,
 	"tile_review_status":         true,
+	"tileset_create":             true,
 	"tileset_edit":               true,
 	"tileset_read":               true,
 	"turn_end":                   true,
 	"turn_start":                 true,
 	"turn_status":                true,
 	"viewport_image":             true,
+	"visual_log_query":           true,
+	"visual_log_scrub":           true,
 }
 
 var taskAllowedBuiltInTools = map[AgentTaskKind]map[string]bool{
@@ -2067,6 +2073,8 @@ var taskAllowedBuiltInTools = map[AgentTaskKind]map[string]bool{
 		"scene_read":          true,
 		"selection_get":       true,
 		"viewport_image":      true,
+		"visual_log_query":    true,
+		"visual_log_scrub":    true,
 	},
 	AgentTaskProblems: {
 		"agent_report_step":        true,
@@ -2103,6 +2111,8 @@ var taskAllowedBuiltInTools = map[AgentTaskKind]map[string]bool{
 		"turn_end":                 true,
 		"turn_start":               true,
 		"turn_status":              true,
+		"visual_log_query":         true,
+		"visual_log_scrub":         true,
 	},
 	AgentTaskArtSound: {
 		"agent_report_step": true,
