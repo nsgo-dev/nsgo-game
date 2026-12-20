@@ -1764,6 +1764,27 @@ func (e *Editor) PhysicsLayers() *sceneformat.PhysicsLayerTable {
 	return e.physicsLayers
 }
 
+// objectParseOptions returns the checks parseSceneFile gives a scene the editor opens, the component registry and the physics layers, for object YAML a person or agent writes and for a scene the editor writes from it.
+func (e *Editor) objectParseOptions() sceneformat.ParseOptions {
+	return sceneformat.ParseOptions{Components: e.components, PhysicsLayers: e.PhysicsLayers()}
+}
+
+// validateSceneWith checks doc with sceneformat.Validate and, when opts holds a component registry or layer tables, encodes it and parses it with opts, so a scene that passes opens again under the same checks.
+func validateSceneWith(doc *sceneformat.SceneDoc, opts sceneformat.ParseOptions) error {
+	if err := sceneformat.Validate(doc); err != nil {
+		return err
+	}
+	if opts.Components == nil && opts.PhysicsLayers == nil && opts.VisibilityLayers == nil {
+		return nil
+	}
+	data, err := sceneformat.Encode(doc)
+	if err != nil {
+		return err
+	}
+	_, err = sceneformat.ParseWith(data, opts)
+	return err
+}
+
 // SetShowPhysicsDebug toggles collider and trigger debug drawing in the 2D and 3D viewports.
 func (e *Editor) SetShowPhysicsDebug(show bool) {
 	if e == nil || e.ShowPhysicsDebug == show {
