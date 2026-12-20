@@ -68,6 +68,14 @@
         }
       ]
     },
+    "assets": {
+      "description": "Assets holds the limits the editor's asset generator checks generated images, models, tilesets and sounds against.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/BriefAssets"
+        }
+      ]
+    },
     "changes": {
       "description": "Changes records explicit edits to brief intent in deterministic order.",
       "type": "array",
@@ -125,6 +133,174 @@
       "required": [
         "path"
       ],
+      "additionalProperties": false
+    },
+    "BriefAssetArt": {
+      "description": "BriefAssetArt holds the limits for generated images, listed under assets.art in brief.yaml.",
+      "type": "object",
+      "properties": {
+        "pixelGrid": {
+          "description": "PixelGrid is the pixel-art grid size in pixels that generated images are checked against (default 16).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "maxColors": {
+          "description": "MaxColors is the number of shading colours a generated image may use besides its outline colours (default 4).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "outlineColors": {
+          "description": "OutlineColors is the number of outline colours allowed besides MaxColors (default 1); 0 allows none.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "minContrast": {
+          "description": "MinContrast is the minimum WCAG contrast ratio of a generated image against the preview backdrop (default 3).",
+          "type": "number",
+          "minimum": 0
+        },
+        "backgrounds": {
+          "description": "Backgrounds lists the preview backdrops offered for generated images, in display order; the first is selected by default.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BriefAssetBackground"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "BriefAssetAudio": {
+      "description": "BriefAssetAudio holds the loudness targets for generated sounds, listed under assets.audio in brief.yaml.",
+      "type": "object",
+      "properties": {
+        "targetLoudnessDB": {
+          "description": "TargetLoudnessDB is the target RMS loudness in dBFS (default -14).",
+          "type": "number",
+          "maximum": 0
+        },
+        "maxPeakDB": {
+          "description": "MaxPeakDB is the highest allowed peak in dBFS (default -0.5).",
+          "type": "number",
+          "maximum": 0
+        },
+        "toleranceDB": {
+          "description": "ToleranceDB is the allowed deviation in dB from the target loudness or a reference sound (default 3).",
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "BriefAssetBackground": {
+      "description": "BriefAssetBackground is one preview backdrop for generated images, listed under assets.art.backgrounds in brief.yaml.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "ID identifies the backdrop; IDs are unique within backgrounds.",
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "description": "Label is the backdrop's button label (default the ID).",
+          "type": "string"
+        },
+        "color": {
+          "description": "Color is the backdrop colour as a CSS colour such as \"#20242c\"; empty uses the editor's raised panel tint.",
+          "type": "string"
+        },
+        "checker": {
+          "description": "Checker draws a transparency checkerboard over the colour.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "BriefAssetModels": {
+      "description": "BriefAssetModels holds the budgets for generated 3D models, listed under assets.models in brief.yaml.",
+      "type": "object",
+      "properties": {
+        "maxTriangles": {
+          "description": "MaxTriangles is the triangle budget of a generated model (default 10000).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "maxTextures": {
+          "description": "MaxTextures is the number of textures a generated model may embed (default 4).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "maxTextureSize": {
+          "description": "MaxTextureSize is the largest width or height in pixels of an embedded texture (default 1024).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "maxBounds": {
+          "description": "MaxBounds is the largest extent in world units of a generated model along any axis (default 10).",
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "BriefAssetTiles": {
+      "description": "BriefAssetTiles holds the defaults for generated tilesets, listed under assets.tiles in brief.yaml.",
+      "type": "object",
+      "properties": {
+        "tileSize": {
+          "description": "TileSize is the tile width and height in pixels (default assets.art.pixelGrid, else 16).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        }
+      },
+      "additionalProperties": false
+    },
+    "BriefAssets": {
+      "description": "BriefAssets holds the limits the editor's asset generator checks generated candidates against, listed under assets in brief.yaml. An omitted or zero limit keeps the generator's default.",
+      "type": "object",
+      "properties": {
+        "art": {
+          "description": "Art holds the pixel grid, palette, contrast and preview backdrops for generated images.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BriefAssetArt"
+            }
+          ]
+        },
+        "models": {
+          "description": "Models holds the triangle, texture and bounds budgets for generated 3D models.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BriefAssetModels"
+            }
+          ]
+        },
+        "tiles": {
+          "description": "Tiles holds the tile size for generated tilesets.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BriefAssetTiles"
+            }
+          ]
+        },
+        "audio": {
+          "description": "Audio holds the loudness and peak targets for generated sounds.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BriefAssetAudio"
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "BriefChange": {

@@ -73,6 +73,13 @@ feel:
       summary: 2–4 deaths on floor 3
       min: 2
       max: 4
+assets:
+  art:
+    pixelGrid: 16
+    maxColors: 4
+    outlineColors: 1
+  audio:
+    targetLoudnessDB: -14
 ```
 
 The brief's art direction is also the shared style anchor for editor asset generation. Generated image and sound prompts append the deterministic style summary before the kind-specific framing constraint, so separate generator calls retain the same direction. Reference-byte integrations can use `editor.AssetReferenceHash` to record the lowercase SHA-256 digest of the exact bytes submitted.

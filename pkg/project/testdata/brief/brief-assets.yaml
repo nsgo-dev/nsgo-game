@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/brief.v1.json
+version: 1
+pitch: A short dungeon crawler whose props, tiles and sounds come from asset generators.
+artDirection: 16 px pixel art, 4-colour shading, cold stone with warm torch light.
+assets:
+  art:
+    pixelGrid: 16
+    maxColors: 4
+    outlineColors: 0
+    minContrast: 3.5
+    backgrounds:
+      - id: floor
+        label: Floor
+        color: '#20242c'
+      - id: checker
+        checker: true
+  models:
+    maxTriangles: 2000
+    maxTextures: 2
+    maxTextureSize: 512
+    maxBounds: 4.5
+  tiles:
+    tileSize: 16
+  audio:
+    targetLoudnessDB: -16
+    maxPeakDB: -1
+    toleranceDB: 2.5

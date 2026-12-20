@@ -81,7 +81,7 @@ func TestAssetGeneratorMacOSScreenshots(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte("version: 2\nname: dungeon-run\nid: dev.example.dungeon\nappVersion: 0.1.0\nwindow: {width: 640, height: 360}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "brief.yaml"), []byte("art:\n  summary: \"16 px pixel art, 4-colour shading, cold stone with warm torch light. 1 px dark outline on characters.\"\n  pixelGrid: 16\n  maxColors: 4\n  outlineColors: 1\n  minContrast: 3.0\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "brief.yaml"), []byte("version: 1\nart:\n  direction: \"16 px pixel art, 4-colour shading, cold stone with warm torch light. 1 px dark outline on characters.\"\nassets:\n  art:\n    pixelGrid: 16\n    maxColors: 4\n    outlineColors: 1\n    minContrast: 3.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(dir, "art", "characters"), 0o755); err != nil {
@@ -274,7 +274,7 @@ func TestAssetGenerator3DScreenshots(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte("version: 1\nname: dungeon-run\nid: dev.example.dungeon\nappVersion: 0.1.0\nwindow: {width: 640, height: 360}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "brief.yaml"), []byte("art:\n  summary: \"Stylized low-poly dungeon props, cold stone and warm torchlight.\"\n  pixelGrid: 16\n  maxColors: 4\nmodels:\n  maxTriangles: 100\n  maxTextures: 2\n  maxTextureSize: 512\n  maxBounds: 4.0\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "brief.yaml"), []byte("version: 1\nart:\n  direction: \"Stylized low-poly dungeon props, cold stone and warm torchlight.\"\nassets:\n  art:\n    pixelGrid: 16\n    maxColors: 4\n  models:\n    maxTriangles: 100\n    maxTextures: 2\n    maxTextureSize: 512\n    maxBounds: 4.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

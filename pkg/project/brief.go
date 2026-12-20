@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -76,6 +77,8 @@ type Brief struct {
 	ToneAndAudio string `yaml:"toneAndAudio,omitempty"`
 	// Feel describes game feel, difficulty pacing, and structured playtest targets.
 	Feel *BriefFeel `yaml:"feel,omitempty"`
+	// Assets holds the limits the editor's asset generator checks generated images, models, tilesets and sounds against.
+	Assets *BriefAssets `yaml:"assets,omitempty"`
 	// Changes records explicit edits to brief intent in deterministic order.
 	Changes []BriefChange `yaml:"changes,omitempty"`
 }
@@ -112,6 +115,73 @@ type BriefArtReference struct {
 	Note string `yaml:"note,omitempty"`
 }
 
+// BriefAssets holds the limits the editor's asset generator checks generated candidates against, listed under assets in brief.yaml.
+// An omitted or zero limit keeps the generator's default.
+type BriefAssets struct {
+	// Art holds the pixel grid, palette, contrast and preview backdrops for generated images.
+	Art *BriefAssetArt `yaml:"art,omitempty"`
+	// Models holds the triangle, texture and bounds budgets for generated 3D models.
+	Models *BriefAssetModels `yaml:"models,omitempty"`
+	// Tiles holds the tile size for generated tilesets.
+	Tiles *BriefAssetTiles `yaml:"tiles,omitempty"`
+	// Audio holds the loudness and peak targets for generated sounds.
+	Audio *BriefAssetAudio `yaml:"audio,omitempty"`
+}
+
+// BriefAssetArt holds the limits for generated images, listed under assets.art in brief.yaml.
+type BriefAssetArt struct {
+	// PixelGrid is the pixel-art grid size in pixels that generated images are checked against (default 16).
+	PixelGrid int `yaml:"pixelGrid,omitempty" schema:"minimum=0"`
+	// MaxColors is the number of shading colours a generated image may use besides its outline colours (default 4).
+	MaxColors int `yaml:"maxColors,omitempty" schema:"minimum=0"`
+	// OutlineColors is the number of outline colours allowed besides MaxColors (default 1); 0 allows none.
+	OutlineColors *int `yaml:"outlineColors,omitempty" schema:"minimum=0"`
+	// MinContrast is the minimum WCAG contrast ratio of a generated image against the preview backdrop (default 3).
+	MinContrast float64 `yaml:"minContrast,omitempty" schema:"minimum=0"`
+	// Backgrounds lists the preview backdrops offered for generated images, in display order; the first is selected by default.
+	Backgrounds []BriefAssetBackground `yaml:"backgrounds,omitempty"`
+}
+
+// BriefAssetBackground is one preview backdrop for generated images, listed under assets.art.backgrounds in brief.yaml.
+type BriefAssetBackground struct {
+	// ID identifies the backdrop; IDs are unique within backgrounds.
+	ID string `yaml:"id" schema:"required,minLength=1"`
+	// Label is the backdrop's button label (default the ID).
+	Label string `yaml:"label,omitempty"`
+	// Color is the backdrop colour as a CSS colour such as "#20242c"; empty uses the editor's raised panel tint.
+	Color string `yaml:"color,omitempty"`
+	// Checker draws a transparency checkerboard over the colour.
+	Checker bool `yaml:"checker,omitempty"`
+}
+
+// BriefAssetModels holds the budgets for generated 3D models, listed under assets.models in brief.yaml.
+type BriefAssetModels struct {
+	// MaxTriangles is the triangle budget of a generated model (default 10000).
+	MaxTriangles int `yaml:"maxTriangles,omitempty" schema:"minimum=0"`
+	// MaxTextures is the number of textures a generated model may embed (default 4).
+	MaxTextures int `yaml:"maxTextures,omitempty" schema:"minimum=0"`
+	// MaxTextureSize is the largest width or height in pixels of an embedded texture (default 1024).
+	MaxTextureSize int `yaml:"maxTextureSize,omitempty" schema:"minimum=0"`
+	// MaxBounds is the largest extent in world units of a generated model along any axis (default 10).
+	MaxBounds float64 `yaml:"maxBounds,omitempty" schema:"minimum=0"`
+}
+
+// BriefAssetTiles holds the defaults for generated tilesets, listed under assets.tiles in brief.yaml.
+type BriefAssetTiles struct {
+	// TileSize is the tile width and height in pixels (default assets.art.pixelGrid, else 16).
+	TileSize int `yaml:"tileSize,omitempty" schema:"minimum=0"`
+}
+
+// BriefAssetAudio holds the loudness targets for generated sounds, listed under assets.audio in brief.yaml.
+type BriefAssetAudio struct {
+	// TargetLoudnessDB is the target RMS loudness in dBFS (default -14).
+	TargetLoudnessDB float64 `yaml:"targetLoudnessDB,omitempty" schema:"maximum=0"`
+	// MaxPeakDB is the highest allowed peak in dBFS (default -0.5).
+	MaxPeakDB float64 `yaml:"maxPeakDB,omitempty" schema:"maximum=0"`
+	// ToleranceDB is the allowed deviation in dB from the target loudness or a reference sound (default 3).
+	ToleranceDB float64 `yaml:"toleranceDB,omitempty" schema:"minimum=0"`
+}
+
 // BriefFeel describes game feel, difficulty expectations, and machine-readable playtest targets.
 type BriefFeel struct {
 	// Basis records where the feel summary comes from: locked, target or assumption.
@@ -146,7 +216,7 @@ type BriefPlaytestTarget struct {
 func Float64(v float64) *float64 { return &v }
 
 const (
-	fixBrief        = "write brief.yaml as version: 1 with pitch, genre, tags, platforms, artDirection, art, toneAndAudio, and feel"
+	fixBrief        = "write brief.yaml as version: 1 with pitch, genre, tags, platforms, artDirection, art, toneAndAudio, feel, and assets"
 	fixBriefVersion = "set version: 1"
 	fixBriefYAMLRef = "write values directly without YAML anchors, aliases, or merge keys"
 )
@@ -393,6 +463,9 @@ func ValidateBrief(b *Brief) error {
 			seen[key] = struct{}{}
 		}
 	}
+	if err := validateBriefAssets(b.Assets); err != nil {
+		return err
+	}
 	for i, change := range b.Changes {
 		at := loaderr.Path("changes", i)
 		if _, err := time.Parse(time.DateOnly, change.Date); err != nil {
@@ -467,6 +540,75 @@ func validateBriefArtReference(at string, ref BriefArtReference) error {
 	}
 	if ref.Note != "" && (strings.TrimSpace(ref.Note) != ref.Note || strings.IndexFunc(ref.Note, unicode.IsControl) >= 0) {
 		return loaderr.Errorf(loaderr.Join(at, "note"), "use a single-line note without surrounding spaces or control characters", "project: brief art reference note %q is invalid", ref.Note)
+	}
+	return nil
+}
+
+func validateBriefAssets(a *BriefAssets) error {
+	if a == nil {
+		return nil
+	}
+	if art := a.Art; art != nil {
+		for _, f := range []struct {
+			name  string
+			value int
+		}{{"pixelGrid", art.PixelGrid}, {"maxColors", art.MaxColors}} {
+			if f.value < 0 {
+				return loaderr.Errorf(loaderr.Join("assets.art", f.name), "use 0 or a positive number", "project: brief assets.art.%s %d is negative", f.name, f.value)
+			}
+		}
+		if art.OutlineColors != nil && *art.OutlineColors < 0 {
+			return loaderr.Errorf("assets.art.outlineColors", "use 0 or a positive number", "project: brief assets.art.outlineColors %d is negative", *art.OutlineColors)
+		}
+		if !isFinite64(art.MinContrast) || art.MinContrast < 0 {
+			return loaderr.Errorf("assets.art.minContrast", "use a finite number of at least 0", "project: brief assets.art.minContrast %v is invalid", art.MinContrast)
+		}
+		seen := make(map[string]struct{}, len(art.Backgrounds))
+		for i, bg := range art.Backgrounds {
+			at := loaderr.Path("assets", "art", "backgrounds", i)
+			if bg.ID == "" || strings.TrimSpace(bg.ID) != bg.ID || strings.IndexFunc(bg.ID, unicode.IsControl) >= 0 {
+				return loaderr.Errorf(loaderr.Join(at, "id"), "set id to a name without surrounding spaces or control characters", "project: brief asset background id %q is invalid", bg.ID)
+			}
+			if _, dup := seen[bg.ID]; dup {
+				return loaderr.Errorf(loaderr.Join(at, "id"), "give each background its own id", "project: duplicate brief asset background id %q", bg.ID)
+			}
+			seen[bg.ID] = struct{}{}
+			if bg.Label != "" && (strings.TrimSpace(bg.Label) != bg.Label || strings.IndexFunc(bg.Label, unicode.IsControl) >= 0) {
+				return loaderr.Errorf(loaderr.Join(at, "label"), "use a single-line label without surrounding spaces or control characters", "project: brief asset background label %q is invalid", bg.Label)
+			}
+			if bg.Color != "" {
+				if _, err := core.ParseColor(bg.Color); err != nil || strings.TrimSpace(bg.Color) != bg.Color {
+					return loaderr.Errorf(loaderr.Join(at, "color"), "use a CSS colour such as #20242c", "project: brief asset background color %q is invalid", bg.Color)
+				}
+			}
+		}
+	}
+	if m := a.Models; m != nil {
+		for _, f := range []struct {
+			name  string
+			value int
+		}{{"maxTriangles", m.MaxTriangles}, {"maxTextures", m.MaxTextures}, {"maxTextureSize", m.MaxTextureSize}} {
+			if f.value < 0 {
+				return loaderr.Errorf(loaderr.Join("assets.models", f.name), "use 0 or a positive number", "project: brief assets.models.%s %d is negative", f.name, f.value)
+			}
+		}
+		if !isFinite64(m.MaxBounds) || m.MaxBounds < 0 {
+			return loaderr.Errorf("assets.models.maxBounds", "use a finite number of at least 0", "project: brief assets.models.maxBounds %v is invalid", m.MaxBounds)
+		}
+	}
+	if t := a.Tiles; t != nil && t.TileSize < 0 {
+		return loaderr.Errorf("assets.tiles.tileSize", "use 0 or a positive number", "project: brief assets.tiles.tileSize %d is negative", t.TileSize)
+	}
+	if au := a.Audio; au != nil {
+		if !isFinite64(au.TargetLoudnessDB) || au.TargetLoudnessDB > 0 {
+			return loaderr.Errorf("assets.audio.targetLoudnessDB", "use a finite dBFS value of at most 0, such as -14", "project: brief assets.audio.targetLoudnessDB %v is invalid", au.TargetLoudnessDB)
+		}
+		if !isFinite64(au.MaxPeakDB) || au.MaxPeakDB > 0 {
+			return loaderr.Errorf("assets.audio.maxPeakDB", "use a finite dBFS value of at most 0, such as -0.5", "project: brief assets.audio.maxPeakDB %v is invalid", au.MaxPeakDB)
+		}
+		if !isFinite64(au.ToleranceDB) || au.ToleranceDB < 0 {
+			return loaderr.Errorf("assets.audio.toleranceDB", "use a finite number of at least 0", "project: brief assets.audio.toleranceDB %v is invalid", au.ToleranceDB)
+		}
 	}
 	return nil
 }
@@ -563,6 +705,43 @@ func normalizeBrief(b *Brief) {
 		if b.Feel.Basis == "" && b.Feel.Summary == "" && len(b.Feel.Targets) == 0 {
 			b.Feel = nil
 		}
+	}
+	normalizeBriefAssets(b)
+}
+
+func normalizeBriefAssets(b *Brief) {
+	a := b.Assets
+	if a == nil {
+		return
+	}
+	if art := a.Art; art != nil {
+		art.MinContrast = cleanZero64(art.MinContrast)
+		if len(art.Backgrounds) == 0 {
+			art.Backgrounds = nil
+		}
+		if art.PixelGrid == 0 && art.MaxColors == 0 && art.OutlineColors == nil && art.MinContrast == 0 && art.Backgrounds == nil {
+			a.Art = nil
+		}
+	}
+	if m := a.Models; m != nil {
+		m.MaxBounds = cleanZero64(m.MaxBounds)
+		if *m == (BriefAssetModels{}) {
+			a.Models = nil
+		}
+	}
+	if t := a.Tiles; t != nil && *t == (BriefAssetTiles{}) {
+		a.Tiles = nil
+	}
+	if au := a.Audio; au != nil {
+		au.TargetLoudnessDB = cleanZero64(au.TargetLoudnessDB)
+		au.MaxPeakDB = cleanZero64(au.MaxPeakDB)
+		au.ToleranceDB = cleanZero64(au.ToleranceDB)
+		if *au == (BriefAssetAudio{}) {
+			a.Audio = nil
+		}
+	}
+	if *a == (BriefAssets{}) {
+		b.Assets = nil
 	}
 }
 
@@ -690,6 +869,26 @@ func (b *Brief) Clone() *Brief {
 			}
 		}
 		cp.Feel = &f
+	}
+	cp.Assets = b.Assets.Clone()
+	return &cp
+}
+
+// Clone returns a deep copy of a, or nil when a is nil.
+func (a *BriefAssets) Clone() *BriefAssets {
+	if a == nil {
+		return nil
+	}
+	cp := BriefAssets{
+		Models: clonePtr(a.Models),
+		Tiles:  clonePtr(a.Tiles),
+		Audio:  clonePtr(a.Audio),
+	}
+	if a.Art != nil {
+		art := *a.Art
+		art.OutlineColors = clonePtr(a.Art.OutlineColors)
+		art.Backgrounds = slices.Clone(a.Art.Backgrounds)
+		cp.Art = &art
 	}
 	return &cp
 }

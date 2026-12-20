@@ -306,3 +306,95 @@ func TestBriefArtReferencesRoundTripAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestBriefAssetsRoundTripAndValidation(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "brief", "brief-assets.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := project.ParseBrief(raw)
+	if err != nil {
+		t.Fatalf("ParseBrief: %v", err)
+	}
+	a := b.Assets
+	if a == nil || a.Art == nil || a.Models == nil || a.Tiles == nil || a.Audio == nil {
+		t.Fatalf("assets sections missing: %+v", a)
+	}
+	if a.Art.PixelGrid != 16 || a.Art.MaxColors != 4 || a.Art.OutlineColors == nil || *a.Art.OutlineColors != 0 || a.Art.MinContrast != 3.5 {
+		t.Fatalf("assets.art = %+v", a.Art)
+	}
+	if len(a.Art.Backgrounds) != 2 || a.Art.Backgrounds[0] != (project.BriefAssetBackground{ID: "floor", Label: "Floor", Color: "#20242c"}) || !a.Art.Backgrounds[1].Checker {
+		t.Fatalf("assets.art.backgrounds = %+v", a.Art.Backgrounds)
+	}
+	if *a.Models != (project.BriefAssetModels{MaxTriangles: 2000, MaxTextures: 2, MaxTextureSize: 512, MaxBounds: 4.5}) {
+		t.Fatalf("assets.models = %+v", a.Models)
+	}
+	if a.Tiles.TileSize != 16 || *a.Audio != (project.BriefAssetAudio{TargetLoudnessDB: -16, MaxPeakDB: -1, ToleranceDB: 2.5}) {
+		t.Fatalf("assets.tiles = %+v, assets.audio = %+v", a.Tiles, a.Audio)
+	}
+	out, err := project.EncodeBrief(b)
+	if err != nil {
+		t.Fatalf("EncodeBrief: %v", err)
+	}
+	if !bytes.Equal(out, raw) {
+		t.Fatalf("round-trip mismatch:\n%s\nvs\n%s", out, raw)
+	}
+
+	cp := b.Clone()
+	*cp.Assets.Art.OutlineColors = 3
+	cp.Assets.Art.Backgrounds[0].ID = "changed"
+	cp.Assets.Models.MaxTriangles = 1
+	if *b.Assets.Art.OutlineColors != 0 || b.Assets.Art.Backgrounds[0].ID != "floor" || b.Assets.Models.MaxTriangles != 2000 {
+		t.Fatalf("Clone shares assets with the original: %+v", b.Assets)
+	}
+
+	empty, err := project.ParseBrief([]byte("version: 1\npitch: Cave Run\nassets:\n  art: {}\n  tiles: {}\n"))
+	if err != nil {
+		t.Fatalf("ParseBrief empty assets: %v", err)
+	}
+	if empty.Assets != nil {
+		t.Fatalf("empty assets section kept: %+v", empty.Assets)
+	}
+
+	invalid := []struct {
+		name     string
+		yaml     string
+		wantLine int
+		wantText string
+	}{
+		{"old dialect pixelGrid under art", "version: 1\nart:\n  pixelGrid: 16\n", 3, "pixelGrid"},
+		{"old dialect snake case", "version: 1\nassets:\n  art:\n    pixel_grid: 16\n", 4, "pixel_grid"},
+		{"old dialect top-level models", "version: 1\nmodels:\n  maxTriangles: 100\n", 2, "models"},
+		{"negative pixel grid", "version: 1\nassets:\n  art:\n    pixelGrid: -1\n", 4, "pixelGrid"},
+		{"negative outline colors", "version: 1\nassets:\n  art:\n    outlineColors: -1\n", 4, "outlineColors"},
+		{"negative contrast", "version: 1\nassets:\n  art:\n    minContrast: -2\n", 4, "minContrast"},
+		{"background without id", "version: 1\nassets:\n  art:\n    backgrounds:\n      - label: Floor\n", 5, "id"},
+		{"duplicate background", "version: 1\nassets:\n  art:\n    backgrounds:\n      - id: floor\n      - id: floor\n", 6, "duplicate"},
+		{"bad background color", "version: 1\nassets:\n  art:\n    backgrounds:\n      - id: floor\n        color: not-a-colour\n", 6, "color"},
+		{"negative triangles", "version: 1\nassets:\n  models:\n    maxTriangles: -5\n", 4, "maxTriangles"},
+		{"infinite bounds", "version: 1\nassets:\n  models:\n    maxBounds: .inf\n", 4, "maxBounds"},
+		{"negative tile size", "version: 1\nassets:\n  tiles:\n    tileSize: -16\n", 4, "tileSize"},
+		{"positive loudness", "version: 1\nassets:\n  audio:\n    targetLoudnessDB: 3\n", 4, "targetLoudnessDB"},
+		{"positive peak", "version: 1\nassets:\n  audio:\n    maxPeakDB: 1\n", 4, "maxPeakDB"},
+		{"negative tolerance", "version: 1\nassets:\n  audio:\n    toleranceDB: -1\n", 4, "toleranceDB"},
+		{"NaN tolerance", "version: 1\nassets:\n  audio:\n    toleranceDB: .nan\n", 4, "toleranceDB"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := project.ParseBrief([]byte(tc.yaml))
+			if err == nil {
+				t.Fatalf("ParseBrief accepted %s", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.wantText) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantText)
+			}
+			le, ok := loaderr.As(err)
+			if !ok {
+				t.Fatalf("error %T is not a *loaderr.Error: %v", err, err)
+			}
+			if le.Line != tc.wantLine {
+				t.Fatalf("line = %d, want %d (err: %v)", le.Line, tc.wantLine, err)
+			}
+		})
+	}
+}

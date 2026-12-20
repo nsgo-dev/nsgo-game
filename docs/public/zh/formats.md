@@ -73,6 +73,13 @@ feel:
       summary: 2–4 deaths on floor 3
       min: 2
       max: 4
+assets:
+  art:
+    pixelGrid: 16
+    maxColors: 4
+    outlineColors: 1
+  audio:
+    targetLoudnessDB: -14
 ```
 
 简报中的美术方向也是编辑器生成资源时共享的风格锚点。生成图片和声音的提示会在资源类型的构图约束前追加确定性的风格摘要，使独立的生成器调用保持同一方向。参考字节集成可以使用 `editor.AssetReferenceHash` 记录实际提交字节的小写 SHA-256 摘要。

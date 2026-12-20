@@ -30,11 +30,12 @@ import (
 	"unicode"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
-	"go.yaml.in/yaml/v3"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/theme"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
+	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/audioconv"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/credits"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/genjob"
@@ -387,6 +388,7 @@ type assetGenState struct {
 	previewBGID       string
 	brief             AssetStyleBrief
 	briefLoaded       bool
+	briefErr          string
 	licenses          []credits.GeneratedAssetLicense
 	licenseScanErr    string
 	approvalAuthor    string
@@ -461,6 +463,7 @@ func (e *Editor) resetAssetGenForProject() {
 	e.assetGen.previewBGID = ""
 	e.assetGen.brief = DefaultAssetStyleBrief()
 	e.assetGen.briefLoaded = false
+	e.assetGen.briefErr = ""
 	e.assetGen.licenses = nil
 	e.assetGen.licenseScanErr = ""
 	e.assetGen.playingReqID = ""
@@ -671,178 +674,159 @@ func (e *Editor) AssetStyleBrief() AssetStyleBrief {
 	return b
 }
 
-// LoadAssetStyleBrief reads brief.yaml from the open project root when present, falling back to DefaultAssetStyleBrief for omitted fields.
+// LoadAssetStyleBrief reads brief.yaml from the open project root through project.ParseBrief when present, falling back to DefaultAssetStyleBrief for omitted limits.
+// A brief that does not parse leaves the defaults in place and is reported by AssetStyleBriefError and in the generator's style panel.
 func (e *Editor) LoadAssetStyleBrief() AssetStyleBrief {
-	brief := DefaultAssetStyleBrief()
 	if e == nil || e.ProjectPath == "" {
 		return e.AssetStyleBrief()
 	}
 	root := filepath.Dir(e.ProjectPath)
-	briefPath := filepath.Join(root, "brief.yaml")
+	briefPath := filepath.Join(root, project.BriefFileName)
 	var data []byte
 	var err error
-	if err = verifyAssetGenReadPath(root, briefPath, "brief.yaml"); err == nil {
+	if err = verifyAssetGenReadPath(root, briefPath, project.BriefFileName); err == nil {
 		data, err = readBoundedAssetFile(briefPath, maxGeneratedBriefBytes)
 	}
 	if err != nil {
 		e.assetGen.mu.Lock()
 		e.ensureAssetGenLocked()
 		if !e.assetGen.briefLoaded {
-			e.assetGen.brief = brief
+			e.assetGen.brief = DefaultAssetStyleBrief()
 			e.assetGen.briefLoaded = true
 		}
 		out := e.assetGen.brief
 		out.Backgrounds = slices.Clone(out.Backgrounds)
 		e.assetGen.mu.Unlock()
+		if errors.Is(err, fs.ErrNotExist) {
+			e.setAssetStyleBriefError(nil)
+		} else {
+			e.setAssetStyleBriefError(err)
+		}
 		return out
 	}
-	parsed := parseBriefStyleYAML(data, brief)
+	b, err := project.ParseBrief(data)
+	if err != nil {
+		e.SetAssetStyleBrief(DefaultAssetStyleBrief())
+		e.setAssetStyleBriefError(loaderr.WithFile(err, project.BriefFileName))
+		return e.AssetStyleBrief()
+	}
+	parsed := assetStyleBriefFromProject(b)
 	e.SetAssetStyleBrief(parsed)
-	return parsed
+	e.setAssetStyleBriefError(nil)
+	return e.AssetStyleBrief()
 }
 
-func parseBriefStyleYAML(data []byte, base AssetStyleBrief) AssetStyleBrief {
-	var doc struct {
-		Summary      string `yaml:"summary"`
-		Pitch        string `yaml:"pitch"`
-		ArtDirection string `yaml:"artDirection"`
-		Art          struct {
-			Summary       string  `yaml:"summary"`
-			Style         string  `yaml:"style"`
-			Direction     string  `yaml:"direction"`
-			PixelGrid     int     `yaml:"pixelGrid"`
-			PixelGridAlt  int     `yaml:"pixel_grid"`
-			MaxColors     int     `yaml:"maxColors"`
-			MaxColorsAlt  int     `yaml:"max_colors"`
-			OutlineColors *int    `yaml:"outlineColors"`
-			MinContrast   float64 `yaml:"minContrast"`
-			MinContrastA  float64 `yaml:"min_contrast"`
-			MaxTriangles  int     `yaml:"maxTriangles"`
-			MaxTextures   int     `yaml:"maxTextures"`
-			MaxTextureDim int     `yaml:"maxTextureSize"`
-			MaxBounds     float64 `yaml:"maxBounds"`
-			TileSize      int     `yaml:"tileSize"`
-			Backgrounds   []struct {
-				ID      string `yaml:"id"`
-				Label   string `yaml:"label"`
-				Color   string `yaml:"color"`
-				Checker bool   `yaml:"checker"`
-			} `yaml:"backgrounds"`
-		} `yaml:"art"`
-		Models struct {
-			MaxTriangles  int     `yaml:"maxTriangles"`
-			MaxTextures   int     `yaml:"maxTextures"`
-			MaxTextureDim int     `yaml:"maxTextureSize"`
-			MaxBounds     float64 `yaml:"maxBounds"`
-		} `yaml:"models"`
-		Tiles struct {
-			TileSize int `yaml:"tileSize"`
-		} `yaml:"tiles"`
-		Audio struct {
-			TargetLoudDB float64 `yaml:"targetLoudnessDB"`
-			TargetLUFS   float64 `yaml:"targetLUFS"`
-			MaxPeakDB    float64 `yaml:"maxPeakDB"`
-			ToleranceDB  float64 `yaml:"toleranceDB"`
-		} `yaml:"audio"`
+// AssetStyleBriefError returns why brief.yaml could not be read for the asset generator, or "" when it loaded or does not exist.
+func (e *Editor) AssetStyleBriefError() string {
+	if e == nil {
+		return ""
 	}
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return base
+	e.assetGen.mu.Lock()
+	defer e.assetGen.mu.Unlock()
+	return e.assetGen.briefErr
+}
+
+func (e *Editor) setAssetStyleBriefError(err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
 	}
-	if s := strings.TrimSpace(doc.Art.Summary); s != "" {
-		base.Summary = s
-	} else if s := strings.TrimSpace(doc.Art.Style); s != "" {
-		base.Summary = s
-	} else if s := strings.TrimSpace(doc.Art.Direction); s != "" {
-		base.Summary = s
-	} else if s := strings.TrimSpace(doc.ArtDirection); s != "" {
-		base.Summary = s
-	} else if s := strings.TrimSpace(doc.Summary); s != "" {
-		base.Summary = s
-	} else if s := strings.TrimSpace(doc.Pitch); s != "" {
-		base.Summary = s
+	e.assetGen.mu.Lock()
+	changed := e.assetGen.briefErr != msg
+	e.assetGen.briefErr = msg
+	if changed {
+		e.assetGen.rev++
 	}
-	if doc.Art.PixelGrid > 0 {
-		base.PixelGrid = doc.Art.PixelGrid
-	} else if doc.Art.PixelGridAlt > 0 {
-		base.PixelGrid = doc.Art.PixelGridAlt
+	e.assetGen.mu.Unlock()
+	if changed {
+		e.notify()
 	}
-	if doc.Art.MaxColors > 0 {
-		base.MaxColors = doc.Art.MaxColors
-	} else if doc.Art.MaxColorsAlt > 0 {
-		base.MaxColors = doc.Art.MaxColorsAlt
+}
+
+// assetStyleBriefFromProject maps a parsed brief onto DefaultAssetStyleBrief: the summary comes from art.direction, then artDirection, then pitch, and each limit under assets replaces its default when set.
+func assetStyleBriefFromProject(b *project.Brief) AssetStyleBrief {
+	out := DefaultAssetStyleBrief()
+	if b == nil {
+		return out
 	}
-	if doc.Art.OutlineColors != nil && *doc.Art.OutlineColors >= 0 {
-		base.OutlineColors = *doc.Art.OutlineColors
+	var artDirection string
+	if b.Art != nil {
+		artDirection = b.Art.Direction
 	}
-	if doc.Art.MinContrast > 0 {
-		base.MinContrast = doc.Art.MinContrast
-	} else if doc.Art.MinContrastA > 0 {
-		base.MinContrast = doc.Art.MinContrastA
-	}
-	if len(doc.Art.Backgrounds) > 0 {
-		var bgs []AssetPreviewBackground
-		for _, bg := range doc.Art.Backgrounds {
-			if strings.TrimSpace(bg.ID) == "" {
-				continue
-			}
-			c := theme.CompositeOver(ui.Alpha(theme.Dark().Accent.Fg, 0.12), theme.Dark().Raised)
-			if parsedCol, err := core.ParseColor(strings.TrimSpace(bg.Color)); err == nil {
-				c = parsedCol
-			}
-			label := strings.TrimSpace(bg.Label)
-			if label == "" {
-				label = bg.ID
-			}
-			bgs = append(bgs, AssetPreviewBackground{
-				ID:      strings.TrimSpace(bg.ID),
-				Label:   label,
-				Color:   c,
-				Checker: bg.Checker,
-			})
-		}
-		if len(bgs) > 0 {
-			base.Backgrounds = bgs
+	for _, s := range []string{artDirection, b.ArtDirection, b.Pitch} {
+		if s = strings.TrimSpace(s); s != "" {
+			out.Summary = s
+			break
 		}
 	}
-	if doc.Audio.TargetLoudDB < 0 {
-		base.TargetLoudDB = doc.Audio.TargetLoudDB
-	} else if doc.Audio.TargetLUFS < 0 {
-		base.TargetLoudDB = doc.Audio.TargetLUFS
+	tileSize := 0
+	if a := b.Assets; a != nil {
+		if art := a.Art; art != nil {
+			if art.PixelGrid > 0 {
+				out.PixelGrid = art.PixelGrid
+			}
+			if art.MaxColors > 0 {
+				out.MaxColors = art.MaxColors
+			}
+			if art.OutlineColors != nil {
+				out.OutlineColors = *art.OutlineColors
+			}
+			if art.MinContrast > 0 {
+				out.MinContrast = art.MinContrast
+			}
+			if len(art.Backgrounds) > 0 {
+				bgs := make([]AssetPreviewBackground, 0, len(art.Backgrounds))
+				for _, bg := range art.Backgrounds {
+					c := theme.CompositeOver(ui.Alpha(theme.Dark().Accent.Fg, 0.12), theme.Dark().Raised)
+					if bg.Color != "" {
+						if parsed, err := core.ParseColor(bg.Color); err == nil {
+							c = parsed
+						}
+					}
+					label := bg.Label
+					if label == "" {
+						label = bg.ID
+					}
+					bgs = append(bgs, AssetPreviewBackground{ID: bg.ID, Label: label, Color: c, Checker: bg.Checker})
+				}
+				out.Backgrounds = bgs
+			}
+		}
+		if m := a.Models; m != nil {
+			if m.MaxTriangles > 0 {
+				out.MaxModelTriangles = m.MaxTriangles
+			}
+			if m.MaxTextures > 0 {
+				out.MaxModelTextures = m.MaxTextures
+			}
+			if m.MaxTextureSize > 0 {
+				out.MaxModelTextureDim = m.MaxTextureSize
+			}
+			if m.MaxBounds > 0 {
+				out.MaxModelBounds = m.MaxBounds
+			}
+		}
+		if a.Tiles != nil {
+			tileSize = a.Tiles.TileSize
+		}
+		if au := a.Audio; au != nil {
+			if au.TargetLoudnessDB < 0 {
+				out.TargetLoudDB = au.TargetLoudnessDB
+			}
+			if au.MaxPeakDB < 0 {
+				out.MaxPeakDB = au.MaxPeakDB
+			}
+			if au.ToleranceDB > 0 {
+				out.LoudnessTolDB = au.ToleranceDB
+			}
+		}
 	}
-	if doc.Audio.MaxPeakDB < 0 {
-		base.MaxPeakDB = doc.Audio.MaxPeakDB
+	if tileSize > 0 {
+		out.TileSize = tileSize
+	} else if out.PixelGrid > 0 {
+		out.TileSize = out.PixelGrid
 	}
-	if doc.Audio.ToleranceDB > 0 {
-		base.LoudnessTolDB = doc.Audio.ToleranceDB
-	}
-	if doc.Models.MaxTriangles > 0 {
-		base.MaxModelTriangles = doc.Models.MaxTriangles
-	} else if doc.Art.MaxTriangles > 0 {
-		base.MaxModelTriangles = doc.Art.MaxTriangles
-	}
-	if doc.Models.MaxTextures > 0 {
-		base.MaxModelTextures = doc.Models.MaxTextures
-	} else if doc.Art.MaxTextures > 0 {
-		base.MaxModelTextures = doc.Art.MaxTextures
-	}
-	if doc.Models.MaxTextureDim > 0 {
-		base.MaxModelTextureDim = doc.Models.MaxTextureDim
-	} else if doc.Art.MaxTextureDim > 0 {
-		base.MaxModelTextureDim = doc.Art.MaxTextureDim
-	}
-	if doc.Models.MaxBounds > 0 {
-		base.MaxModelBounds = doc.Models.MaxBounds
-	} else if doc.Art.MaxBounds > 0 {
-		base.MaxModelBounds = doc.Art.MaxBounds
-	}
-	if doc.Tiles.TileSize > 0 {
-		base.TileSize = doc.Tiles.TileSize
-	} else if doc.Art.TileSize > 0 {
-		base.TileSize = doc.Art.TileSize
-	} else if base.PixelGrid > 0 {
-		base.TileSize = base.PixelGrid
-	}
-	return base
+	return out
 }
 
 func hasPreviewBG(bgs []AssetPreviewBackground, id string) bool {

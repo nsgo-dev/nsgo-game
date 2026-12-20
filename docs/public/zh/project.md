@@ -346,6 +346,15 @@ go tool game migrate -check    # 在 CI 中检查是否仍为 v1（需要迁移�
 
 将 `brief.yaml` 放在 `game.yaml` 旁即可共享游戏的设计意图。简报记录简介、美术方向和手感目标，可为简报本身、美术和手感章节以及单个目标设置依据。在游戏简报页面编辑这些值。试玩报告会保留已保存的依据，并将未测量的目标标为 `pending`。[游戏简报设置](editor.md#游戏简报与项目规则1026) · [试玩报告](playtest.md#无头运行与回放)
 
+可选的 `assets` 章节设定编辑器“生成资源”界面检查候选资源时使用的限制；省略或为零的限制沿用编辑器默认值。该界面通过 `project.ParseBrief` 读取简报，因此未通过校验的简报会保留默认值，并在界面上显示错误。
+
+| 键 | 限制 |
+| --- | --- |
+| `assets.art` | `pixelGrid`、`maxColors`、`outlineColors`、`minContrast`（WCAG 对比度）以及预览背景 `backgrounds`（`id`、`label`、CSS `color`、`checker`） |
+| `assets.models` | `maxTriangles`、`maxTextures`、`maxTextureSize`（像素）、`maxBounds`（世界单位） |
+| `assets.tiles` | `tileSize`（像素，默认取 `pixelGrid`） |
+| `assets.audio` | `targetLoudnessDB` 与 `maxPeakDB`（dBFS，不大于 0）、`toleranceDB` |
+
 ## 稳定引用
 
 `refs.MergeIndex` 按路径对 `game.index.yaml` 做确定性的三方合并。独立新增和单边修改会合并；两条分支同时修改同一路径时返回 `IndexMergeConflict`，并暂时保留 ours 值，之后可运行 `game index` 重建索引。如果合并结果把同一个 UID 给了两个路径（例如两条分支把同一个文件移到不同位置），会保留 ours 中该 UID 的路径，并把另一个路径作为冲突报告，而不是直接失败。

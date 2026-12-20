@@ -346,6 +346,15 @@ For each name in `editor.plugins`, `game migrate` looks for an imported Go modul
 
 Keep `brief.yaml` next to `game.yaml` to share the game's design intent. The brief records the pitch, art direction and feel targets, with optional provenance on the brief, its art and feel sections, and individual targets. Edit those values on the Game brief page. Playtest reports include the saved basis and mark targets with no measurement `pending`. [Game brief settings](editor.md#game-brief-and-project-rules-1026) · [Playtest reports](playtest.md#running-headless-and-replaying-runs)
 
+The optional `assets` section sets the limits the editor's Generated Assets screen checks candidates against; an omitted or zero limit keeps the editor's default. The screen reads the brief through `project.ParseBrief`, so a brief that does not validate leaves the defaults in place and the screen shows the error.
+
+| Key | Limits |
+| --- | --- |
+| `assets.art` | `pixelGrid`, `maxColors`, `outlineColors`, `minContrast` (WCAG ratio), and preview `backgrounds` (`id`, `label`, CSS `color`, `checker`) |
+| `assets.models` | `maxTriangles`, `maxTextures`, `maxTextureSize` (pixels), `maxBounds` (world units) |
+| `assets.tiles` | `tileSize` (pixels, default `pixelGrid`) |
+| `assets.audio` | `targetLoudnessDB` and `maxPeakDB` (dBFS, at most 0), `toleranceDB` |
+
 ## Stable references
 
 The `refs.MergeIndex` helper performs a deterministic three-way merge of `game.index.yaml` files by path. Independent additions and one-sided edits are joined, while a same-path edit on both branches is reported in `IndexMergeConflict` and keeps the ours value for `game index` to rebuild. When the merge gives one UID to two paths, as when both branches move the same file to different places, it keeps the path ours gives that UID and reports the other path as a conflict instead of failing.

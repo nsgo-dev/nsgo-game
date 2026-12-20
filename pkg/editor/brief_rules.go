@@ -162,15 +162,15 @@ func (e *Editor) syncAssetStyleBriefFromAgentDocs() {
 	}
 	if !e.agentDocs.briefExists || e.agentDocs.brief == nil {
 		e.SetAssetStyleBrief(DefaultAssetStyleBrief())
+		e.setAssetStyleBriefError(e.agentDocs.briefLoadErr)
 		return
 	}
 	if e.ProjectPath != "" && e.OnSaveBrief == nil {
 		e.LoadAssetStyleBrief()
 		return
 	}
-	if len(e.agentDocs.briefSaved) > 0 {
-		e.SetAssetStyleBrief(parseBriefStyleYAML(e.agentDocs.briefSaved, DefaultAssetStyleBrief()))
-	}
+	e.SetAssetStyleBrief(assetStyleBriefFromProject(e.agentDocs.brief))
+	e.setAssetStyleBriefError(nil)
 }
 
 func (e *Editor) loadAgentDocsForProject(projectDir string) {
