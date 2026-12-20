@@ -21,7 +21,6 @@ func TestMachinePartRoundTripsThroughGame(t *testing.T) {
 		part func(*flow.Machine[string]) save.Part
 	}{
 		{"Part", func(m *flow.Machine[string]) save.Part { return m.Part() }},
-		//lint:ignore SA1019 the deprecated method must keep working until it is removed
 		{"SavePart", func(m *flow.Machine[string]) save.Part { return m.SavePart() }},
 	}
 	for _, tc := range cases {
