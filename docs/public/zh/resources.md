@@ -63,7 +63,7 @@ roughness: 0.9
 
 ### curve
 
-随时间变化的数值，例如缓动或粒子在生命周期内的大小。关键帧按 `time` 严格递增排列，`interp` 决定从当前关键帧到下一个关键帧的过渡方式：`linear`（默认）、`step`、`smooth`、`bezier`（由可选的 `[dt, dv]` `out` 手柄与下一关键帧的 `in` 手柄控制的三次贝塞尔曲线，要求时间单调），或具名缓动曲线（`sine`、`quad`、`cubic`、`expo`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 组合，例如 `back_out` 或 `expo_out`）。`resource.Interps()` 返回全部支持的值，`Interp.Eval(t)` 在 `[0, 1]` 上求值，`EvalBezierSegment` 负责贝塞尔手柄求值。
+随时间变化的数值，例如缓动或粒子在生命周期内的大小。关键帧按 `time` 严格递增排列，`interp` 决定从当前关键帧到下一个关键帧的过渡方式：`linear`（默认）、`step`、`smooth`、`bezier`（由可选的 `[dt, dv]` `out` 手柄与下一关键帧的 `in` 手柄控制的三次贝塞尔曲线，要求时间单调），或具名缓动曲线（`sine`、`quad`、`cubic`、`expo`、`back`、`bounce`、`elastic` 与 `_in`、`_out`、`_in_out` 组合，例如 `back_out` 或 `expo_out`）。`resource.Interps()` 返回全部支持的值，`Interp.Eval(t)` 在 `[0, 1]` 上求值，`EvalBezierSegment` 负责贝塞尔手柄求值。`resource.Interp` 是 `pkg/resource/interp` 中 `interp.Interp` 的别名，该包只依赖标准库，因此 `camera` 等运行时包可以直接使用具名缓动，而不必链接所有资源类型。
 
 ```yaml
 type: curve

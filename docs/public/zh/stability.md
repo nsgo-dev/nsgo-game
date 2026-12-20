@@ -288,6 +288,7 @@ order: 204
 | `game/pkg/render3d/lightbake` | 实验性 | [render3d](render3d.md) |
 | `game/pkg/replay` | 实验性 | [replay](replay.md) |
 | `game/pkg/resource` | 实验性 | [resources](resources.md) |
+| `game/pkg/resource/interp` | 实验性 | [resources](resources.md) |
 | `game/pkg/rhythm` | 实验性 | [rhythm](rhythm.md) |
 | `game/pkg/rooms` | 实验性 | [rooms](rooms.md) |
 | `game/pkg/rpgdata` | 实验性 | [rpgdata](rpgdata.md) |

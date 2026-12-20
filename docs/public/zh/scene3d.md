@@ -229,7 +229,7 @@ layers:
 `game/camera` 提供类似 Cinemachine 的虚拟相机（`*camera.VirtualCamera`），由 `camera.Director` 统一调度并在每步将最终位姿写入 `*scene3d.Camera`：
 
 - **优先级仲裁与 Solo**：用 `dir.Add(vcam, priority)` 注册虚拟相机，并用 `SetPriority`、`SetEnabled` 或 `Solo(vcam)` 动态切换优先级（`Active()` 返回当前胜出者，`NextActive` 返回下一顺位后备相机）；优先级相同时按 `Add` 顺序确定性裁决。
-- **可中断过渡**：通过 `Director.DefaultBlend` 及 `SetBlendOverride` / `SetBlendOverrideByName` 配置 `BlendCut`、`BlendLinear`、`BlendSmooth`、`BlendEaseIn`、`BlendEaseOut`、`BlendEaseInOut`、任意 `resource.Interp` 或 `*resource.Curve`。在过渡中途被打断时，新过渡会直接从当前已混合的位姿平滑衔接，不会产生跳变。
+- **可中断过渡**：通过 `Director.DefaultBlend` 及 `SetBlendOverride` / `SetBlendOverrideByName` 配置 `BlendCut`、`BlendLinear`、`BlendSmooth`、`BlendEaseIn`、`BlendEaseOut`、`BlendEaseInOut`、任意 `resource.Interp`，或 `*resource.Curve` 等 `camera.BlendCurve`。在过渡中途被打断时，新过渡会直接从当前已混合的位姿平滑衔接，不会产生跳变。
 - **3D 虚拟相机类型**：可包装 `scene3d` 控制器（`NewOrbit3D`、`NewFPS3D`、`NewThirdPerson3D`）、固定或朝向机位（`NewFixed3D`、`NewLookAt3D`）、样条轨道机位（`NewDolly3D`，支持 `math3d.Curve3D` 与 `camera.NewPath3D`，可选切线/朝向/固定姿态及目标跟随）、多目标取景（`NewGroup3D`，支持 `GroupFrameDistance`、`GroupFrameFOV`、`GroupFrameBoth` 及各自权重与半径）以及自定义回调（`NewFunc3D`）。
 - **3D 边界约束（Confiner3D）**：使用轴对齐包围盒（`NewBoxConfiner3D`）、有向包围盒（`NewOrientedBoxConfiner3D`）或凸平面/凸包（`NewConvexConfiner3D` / `NewConvexHullConfiner3D`）对相机位置做钳位或平滑阻尼约束。
 - **混合后脉冲震动与减弱动态效**：调用 `dir.Impulse(source, strength)` 触发可叠加的确定性噪声脉冲（可通过 `ImpulseSource.HasPosition` 与 `MaxDistance` 做距离衰减）。脉冲在相机混合之后叠加，并随 `Director.Assist`（`a11y.Assist`）、`Director.Scope`（`core.Scope.Env().ReduceMotion()`）或 `Director.ReduceMotion` / `ReducedMotionImpulseScale` 自动缩放。
