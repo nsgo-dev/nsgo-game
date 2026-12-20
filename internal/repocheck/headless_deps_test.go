@@ -58,7 +58,7 @@ func TestHeadlessPackagesDoNotDependOnNSGo(t *testing.T) {
 	}
 }
 
-// cpuGeometryPackages build and process meshes on the CPU, for level, collision and lightmap bakers and servers. They may depend on nsgo/core, because mesh3d.Mesh.Colors is a core.Color, so they cannot join headlessPackages, but they must link neither the GPU renderer nor the audio stack.
+// cpuGeometryPackages build and process meshes on the CPU, for level, collision and lightmap bakers and servers. They may depend on nsgo/core, because mesh3d.Mesh.Colors is a core.Color, so they cannot join headlessPackages, but they must link neither the GPU renderer nor the audio stack. They can join headlessPackages once NSGo publishes its color and geometry values outside nsgo/core (https://github.com/nsgo-dev/nsgo/issues/5190).
 var cpuGeometryPackages = []string{
 	"./pkg/mesh3d",
 	"./pkg/world3d/csg",
