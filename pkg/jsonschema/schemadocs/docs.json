@@ -6877,7 +6877,7 @@
 		"NewsOptions.CachePath": "CachePath is the explicit JSON cache file path. Takes precedence over CacheDir.",
 		"NewsOptions.HTTPClient": "HTTPClient sends requests; http.DefaultClient when nil. A copy that refuses redirects is used.",
 		"NewsOptions.Locale": "Locale is the client's BCP 47 locale tag sent as the locale query parameter (for example \"en-US\", \"zh-Hans\").",
-		"NewsOptions.Now": "Now overrides the clock for tests; defaults to time.Now.",
+		"NewsOptions.Now": "Now is ignored.\n\nDeprecated: News no longer reads the clock, so Now has no effect.",
 		"NewsOptions.Platform": "Platform identifies the client platform (\"ios\", \"android\", \"darwin\", \"linux\", \"windows\", \"web\"). Defaults to \"web\" on js/wasm and runtime.GOOS otherwise.",
 		"NewsOptions.Storage": "Storage optionally persists the JSON cache in core.Storage when CachePath and CacheDir are empty (for example on web builds without a local filesystem).",
 		"NewsOptions.StorageKey": "StorageKey is the core.Storage key when Storage is used; defaults to DefaultNewsCacheKey.",
