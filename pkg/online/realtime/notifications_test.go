@@ -2,9 +2,11 @@ package realtime_test
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/realtime/storetest"
 )
@@ -48,6 +50,19 @@ func TestEnvelopeStrictCodec(t *testing.T) {
 	}
 	if err := realtime.DecodeBody(json.RawMessage(`{"accounts":["bob"],"unknown":1}`), &body); err == nil {
 		t.Fatal("DecodeBody accepted unknown field")
+	}
+}
+
+// TestValidateAccountFollowsTheTokenSubjectRule checks that ValidateAccount takes the account IDs authtoken.ValidSubject takes, as every online service does.
+func TestValidateAccountFollowsTheTokenSubjectRule(t *testing.T) {
+	longest := strings.Repeat("a", authtoken.MaxSubjectBytes)
+	if err := realtime.ValidateAccount(longest); err != nil {
+		t.Fatalf("ValidateAccount(%d-byte account) = %v", len(longest), err)
+	}
+	for _, bad := range []string{longest + "a", "\xff", "a\x01b", "a\u0085b"} {
+		if err := realtime.ValidateAccount(bad); !errors.Is(err, realtime.ErrInvalidAccount) {
+			t.Errorf("ValidateAccount(%q) = %v, want ErrInvalidAccount", bad, err)
+		}
 	}
 }
 

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 var (
@@ -21,15 +23,15 @@ var (
 	ErrTooManySlots = errors.New("cloudsave: too many slots")
 	// ErrInvalidSlot reports a slot name ValidateSlot refuses.
 	ErrInvalidSlot = errors.New("cloudsave: invalid slot name")
-	// ErrInvalidAccount reports an empty account ID or one longer than MaxAccountBytes.
+	// ErrInvalidAccount reports an account ID authtoken.ValidSubject refuses.
 	ErrInvalidAccount = errors.New("cloudsave: invalid account id")
 )
 
 // MaxSlotNameBytes is the longest slot name, in bytes; it matches the limit of save.ValidateSlot.
 const MaxSlotNameBytes = 200
 
-// MaxAccountBytes is the longest account ID, in bytes, the service files slots under.
-const MaxAccountBytes = 256
+// MaxAccountBytes is the longest account ID, in bytes, the service files slots under: the longest token subject.
+const MaxAccountBytes = authtoken.MaxSubjectBytes
 
 // ValidateSlot checks that slot is a name the service stores: 1 to MaxSlotNameBytes bytes of UTF-8 with no control characters and no '/', other than "." and "..", which are not path segments a URL can carry. Every name save.ValidateSlot accepts passes.
 func ValidateSlot(slot string) error {
@@ -44,8 +46,9 @@ func ValidateSlot(slot string) error {
 	return nil
 }
 
+// validateAccount checks account by the token subject rule, authtoken.ValidSubject, which every online service shares.
 func validateAccount(account string) error {
-	if account == "" || len(account) > MaxAccountBytes {
+	if authtoken.ValidSubject(account) != nil {
 		return fmt.Errorf("%w: %q", ErrInvalidAccount, account)
 	}
 	return nil

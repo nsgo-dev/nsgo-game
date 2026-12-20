@@ -112,7 +112,7 @@ if err != nil { /* 拒绝该玩家 */ }
 player := claims.Subject // 账号 ID
 ```
 
-`NewVerifier` 接受密钥集的受众，即游戏服务器的受众。代表玩家行事的服务则用 `authtoken.NewVerifierFor(ks, "cloudsave")` 校验自己的受众。`Verify` 检查签名、签发方、受众和有效期，错误包装 `ErrMalformed`、`ErrUnknownKey`、`ErrSignature`、`ErrIssuer`、`ErrAudience`、`ErrExpired` 或 `ErrNotYetValid`。长于 `MaxLength` 的令牌在做任何处理前就被拒绝。被吊销的会话无法再换取新令牌，但已签发的令牌在过期前仍然有效，所以 `tokenTTL` 要设得短一些。
+`NewVerifier` 接受密钥集的受众，即游戏服务器的受众。代表玩家行事的服务则用 `authtoken.NewVerifierFor(ks, "cloudsave")` 校验自己的受众。`Verify` 检查签名、签发方、受众和有效期，错误包装 `ErrMalformed`、`ErrUnknownKey`、`ErrSignature`、`ErrIssuer`、`ErrAudience`、`ErrExpired` 或 `ErrNotYetValid`。长于 `MaxLength` 的令牌在做任何处理前就被拒绝。subject 须为 1 到 `MaxSubjectBytes`（128）字节、不含控制字符（U+0000 至 U+001F、U+007F 至 U+009F）的合法 UTF-8，由 `authtoken.ValidSubject` 检查：`Signer.IssueFor` 拒绝其他 subject，`Verify` 把携带这种 subject 的令牌报告为 `ErrMalformed`。云存档、实时、经济、收件箱、社交与自托管排行榜都按同一规则接受账号 ID（服务自留的 ID 除外），所以游戏服务器自行签发的 subject（如 `steam:<id>`）要么在所有这些服务中都可用，要么都不可用。被吊销的会话无法再换取新令牌，但已签发的令牌在过期前仍然有效，所以 `tokenTTL` 要设得短一些。
 
 密钥集文件：
 

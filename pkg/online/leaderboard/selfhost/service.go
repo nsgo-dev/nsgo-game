@@ -11,7 +11,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
@@ -24,8 +23,8 @@ const (
 	MaxRadius = 50
 	// MaxFriends is the most accounts one Friends query looks up.
 	MaxFriends = 200
-	// MaxAccountLength is the longest account ID, in bytes, the service ranks.
-	MaxAccountLength = 128
+	// MaxAccountLength is the longest account ID, in bytes, the service ranks: the longest token subject.
+	MaxAccountLength = authtoken.MaxSubjectBytes
 )
 
 // Errors the service returns; the HTTP handler maps each to a status and an error code.
@@ -810,17 +809,9 @@ func (s *Service) Boards(ctx context.Context) []BoardInfo {
 	return out
 }
 
-// validAccount reports whether id can be ranked: 1 to MaxAccountLength bytes of UTF-8 with no control characters.
+// validAccount reports whether id can be ranked: it passes the token subject rule every online service shares, authtoken.ValidSubject, so 1 to MaxAccountLength bytes of UTF-8 with no control characters.
 func validAccount(id string) bool {
-	if id == "" || len(id) > MaxAccountLength || !utf8.ValidString(id) {
-		return false
-	}
-	for _, r := range id {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-			return false
-		}
-	}
-	return true
+	return authtoken.ValidSubject(id) == nil
 }
 
 // inNanoRange reports whether t fits in int64 Unix nanoseconds, the form entries keep it in.

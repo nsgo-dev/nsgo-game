@@ -410,11 +410,9 @@ type storedUniqueCode struct {
 	RedeemedAt *time.Time `json:"redeemedAt,omitempty"`
 }
 
+// validateAccount checks account by the token subject rule every online service shares, authtoken.ValidSubject, and refuses both system owners.
 func validateAccount(account string) error {
-	if len(account) == 0 || len(account) > economy.MaxAccountLength || !utf8.ValidString(account) || account == economy.SystemOwner || account == SystemOwner {
-		return ErrInvalidAccount
-	}
-	if hasControlChar(account) {
+	if account == economy.SystemOwner || account == SystemOwner || authtoken.ValidSubject(account) != nil {
 		return ErrInvalidAccount
 	}
 	return nil

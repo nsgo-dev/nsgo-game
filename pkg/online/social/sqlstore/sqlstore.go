@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
@@ -612,16 +613,9 @@ func (s *Store) wrap(op string, err error) error {
 	return fmt.Errorf("social sqlstore (%s) %s: %w", s.d.Name, op, err)
 }
 
+// validAccount reports whether id passes the token subject rule every online service shares, authtoken.ValidSubject, as the social package's own check does.
 func validAccount(id string) bool {
-	if id == "" || len(id) > social.MaxAccountLength || !utf8.ValidString(id) {
-		return false
-	}
-	for _, r := range id {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-			return false
-		}
-	}
-	return true
+	return authtoken.ValidSubject(id) == nil
 }
 
 func validatePair(a, b string) error {

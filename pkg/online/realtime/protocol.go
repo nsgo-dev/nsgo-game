@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 // Protocol constants for the realtime WebSocket envelope and limits.
@@ -36,8 +38,9 @@ const (
 	// connection is closed due to authentication or authorization failure.
 	CloseUnauthorized = 4001
 
-	// MaxAccountBytes is the maximum length of an account ID in bytes.
-	MaxAccountBytes = 256
+	// MaxAccountBytes is the maximum length of an account ID in bytes: the
+	// longest token subject.
+	MaxAccountBytes = authtoken.MaxSubjectBytes
 
 	// MaxDeviceBytes is the maximum length of a device ID in bytes.
 	MaxDeviceBytes = 128

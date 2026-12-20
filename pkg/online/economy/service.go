@@ -21,8 +21,8 @@ import (
 
 // Limits of service requests and queries.
 const (
-	// MaxAccountLength is the longest account ID in bytes.
-	MaxAccountLength = 128
+	// MaxAccountLength is the longest account ID in bytes: the longest token subject.
+	MaxAccountLength = authtoken.MaxSubjectBytes
 	// MaxKeyLength is the longest idempotency key in bytes.
 	MaxKeyLength = 128
 	// MaxReasonLength is the longest reason string in bytes.
@@ -297,14 +297,10 @@ type mutationSpec struct {
 	grantItem []Amount
 }
 
+// validateAccount checks account by the token subject rule every online service shares, authtoken.ValidSubject, and refuses SystemOwner.
 func validateAccount(account string) error {
-	if len(account) == 0 || len(account) > MaxAccountLength || !utf8.ValidString(account) || account == SystemOwner {
+	if account == SystemOwner || authtoken.ValidSubject(account) != nil {
 		return ErrInvalidAccount
-	}
-	for _, r := range account {
-		if r < 0x20 || r == 0x7f {
-			return ErrInvalidAccount
-		}
 	}
 	return nil
 }
