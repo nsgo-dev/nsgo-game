@@ -1,4 +1,4 @@
-package physics3d_test
+package physics3dgltf_test
 
 import (
 	"bytes"
@@ -12,7 +12,16 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3dgltf"
 )
+
+func approx(a, b, tol float32) bool {
+	return float32(math.Abs(float64(a-b))) <= tol
+}
+
+func approxVec(a, b physics3d.Vec3, tol float32) bool {
+	return approx(a.X, b.X, tol) && approx(a.Y, b.Y, tol) && approx(a.Z, b.Z, tol)
+}
 
 func buildBoxPrimitive(minV, maxV math3d.Vec3, indexed bool) gltf.Primitive {
 	// 8 corners of an AABB, 12 CCW outward triangles.
@@ -136,7 +145,7 @@ func buildGLTFJSONWithBoxMesh(t *testing.T, nodes []map[string]any, roots []int)
 	return data
 }
 
-func TestNewTriMeshFromGLTFPrimitiveModesAndTransforms(t *testing.T) {
+func TestNewTriMeshFromPrimitiveModesAndTransforms(t *testing.T) {
 	// 1. Indexed vs non-indexed box primitives under parent*child transform.
 	indexedPrim := buildBoxPrimitive(math3d.Vec3{X: -1, Y: -1, Z: -1}, math3d.Vec3{X: 1, Y: 1, Z: 1}, true)
 	nonIndexedPrim := buildBoxPrimitive(math3d.Vec3{X: -1, Y: -1, Z: -1}, math3d.Vec3{X: 1, Y: 1, Z: 1}, false)
@@ -147,8 +156,8 @@ func TestNewTriMeshFromGLTFPrimitiveModesAndTransforms(t *testing.T) {
 		math3d.Vec3{X: 2, Y: 0.5, Z: 3},
 	)
 
-	tmIdx := physics3d.NewTriMeshFromGLTFPrimitive(indexedPrim, world)
-	tmNonIdx := physics3d.NewTriMeshFromGLTFPrimitive(nonIndexedPrim, world)
+	tmIdx := physics3dgltf.NewTriMeshFromPrimitive(indexedPrim, world)
+	tmNonIdx := physics3dgltf.NewTriMeshFromPrimitive(nonIndexedPrim, world)
 	if len(tmIdx.Triangles) != 12 || len(tmNonIdx.Triangles) != 12 {
 		t.Fatalf("tri counts = (%d, %d), want (12, 12)", len(tmIdx.Triangles), len(tmNonIdx.Triangles))
 	}
@@ -174,7 +183,7 @@ func TestNewTriMeshFromGLTFPrimitiveModesAndTransforms(t *testing.T) {
 			{X: 2, Y: 0, Z: 2},
 		},
 	}
-	tmStrip := physics3d.NewTriMeshFromGLTFPrimitive(strip, math3d.Mat4Identity())
+	tmStrip := physics3dgltf.NewTriMeshFromPrimitive(strip, math3d.Mat4Identity())
 	if len(tmStrip.Triangles) != 2 {
 		t.Fatalf("strip triangles = %d, want 2", len(tmStrip.Triangles))
 	}
@@ -194,14 +203,14 @@ func TestNewTriMeshFromGLTFPrimitiveModesAndTransforms(t *testing.T) {
 			{X: 2, Y: 0, Z: 0},
 		},
 	}
-	tmFan := physics3d.NewTriMeshFromGLTFPrimitive(fan, math3d.Mat4Identity())
+	tmFan := physics3dgltf.NewTriMeshFromPrimitive(fan, math3d.Mat4Identity())
 	if len(tmFan.Triangles) != 2 {
 		t.Fatalf("fan triangles = %d, want 2", len(tmFan.Triangles))
 	}
 
 	// 3. Mirrored (negative determinant) transform flips winding so outward normals stay +Y.
 	mirror := math3d.Scale(math3d.Vec3{X: -1, Y: 1, Z: 1})
-	tmMirror := physics3d.NewTriMeshFromGLTFPrimitive(strip, mirror)
+	tmMirror := physics3dgltf.NewTriMeshFromPrimitive(strip, mirror)
 	for i, tri := range tmMirror.Triangles {
 		if tri.Normal().Y < 0.99 {
 			t.Fatalf("mirrored tri[%d] normal = %v, want +Y", i, tri.Normal())
@@ -213,7 +222,7 @@ func TestNewTriMeshFromGLTFPrimitiveModesAndTransforms(t *testing.T) {
 		Mode:      gltf.ModeLines,
 		Positions: []math3d.Vec3{{X: 0}, {X: 1}, {X: 2}, {X: 3}},
 	}
-	if tmLines := physics3d.NewTriMeshFromGLTFPrimitive(lines, math3d.Mat4Identity()); len(tmLines.Triangles) != 0 {
+	if tmLines := physics3dgltf.NewTriMeshFromPrimitive(lines, math3d.Mat4Identity()); len(tmLines.Triangles) != 0 {
 		t.Fatalf("expected 0 triangles for ModeLines, got %d", len(tmLines.Triangles))
 	}
 }
@@ -283,9 +292,9 @@ func TestGLTFLevelColOnlyWalkableAndExcludedFromDrawables(t *testing.T) {
 	}
 
 	world := physics3d.NewWorld()
-	col, err := world.AddGLTFColliders(doc, physics3d.GLTFColliderOptions{})
+	col, err := physics3dgltf.AddColliders(world, doc, physics3dgltf.ColliderOptions{})
 	if err != nil {
-		t.Fatalf("AddGLTFColliders failed: %v", err)
+		t.Fatalf("AddColliders failed: %v", err)
 	}
 	if len(col.TriMeshes) != 2 {
 		t.Fatalf("TriMeshes = %d, want 2 (Floor-colonly + Ramp-col)", len(col.TriMeshes))
@@ -406,9 +415,9 @@ func TestGLTFAllColliderShapesWithTransformsAndExtras(t *testing.T) {
 	}
 
 	world := physics3d.NewWorld()
-	col, err := world.AddGLTFColliders(doc, physics3d.GLTFColliderOptions{TagPrefix: "lvl:"})
+	col, err := physics3dgltf.AddColliders(world, doc, physics3dgltf.ColliderOptions{TagPrefix: "lvl:"})
 	if err != nil {
-		t.Fatalf("AddGLTFColliders: %v", err)
+		t.Fatalf("AddColliders: %v", err)
 	}
 	if len(col.Bodies) != 6 || len(col.TriMeshes) != 0 {
 		t.Fatalf("got %d bodies, %d trimeshes; want 6 bodies, 0 trimeshes", len(col.Bodies), len(col.TriMeshes))
@@ -494,72 +503,7 @@ func TestGLTFAllColliderShapesWithTransformsAndExtras(t *testing.T) {
 	}
 }
 
-func TestMergeBoxesGreedy3D(t *testing.T) {
-	// 1. Solid 4x2x3 block of unit cubes -> merges along X, then Z, then Y into 1 single box.
-	var solid []physics3d.Box
-	for y := range 2 {
-		for z := range 3 {
-			for x := range 4 {
-				solid = append(solid, physics3d.BoxFromMinMax(
-					physics3d.Vec3{X: float32(x), Y: float32(y), Z: float32(z)},
-					physics3d.Vec3{X: float32(x + 1), Y: float32(y + 1), Z: float32(z + 1)},
-				))
-			}
-		}
-	}
-	merged := physics3d.MergeBoxes(solid, 0)
-	if len(merged) != 1 {
-		t.Fatalf("4x2x3 solid merged into %d boxes, want 1: %+v", len(merged), merged)
-	}
-	if !approxVec(merged[0].Min(), physics3d.Vec3{X: 0, Y: 0, Z: 0}, 1e-5) ||
-		!approxVec(merged[0].Max(), physics3d.Vec3{X: 4, Y: 2, Z: 3}, 1e-5) {
-		t.Fatalf("merged solid bounds = [%v, %v], want [(0,0,0), (4,2,3)]", merged[0].Min(), merged[0].Max())
-	}
-
-	// 2. Wall with doorway: 3x3 wall missing (1,0,0) and (1,1,0) -> 7 cells merge to 3 boxes.
-	var wall []physics3d.Box
-	for y := range 3 {
-		for x := range 3 {
-			if x == 1 && y < 2 {
-				continue
-			}
-			wall = append(wall, physics3d.BoxFromMinMax(
-				physics3d.Vec3{X: float32(x), Y: float32(y), Z: 0},
-				physics3d.Vec3{X: float32(x + 1), Y: float32(y + 1), Z: 1},
-			))
-		}
-	}
-	// Reverse input order to verify determinism.
-	rev := make([]physics3d.Box, len(wall))
-	for i := range wall {
-		rev[i] = wall[len(wall)-1-i]
-	}
-	m1 := physics3d.MergeBoxes(wall, 0)
-	m2 := physics3d.MergeBoxes(rev, 0)
-	if len(m1) != 3 {
-		t.Fatalf("doorway wall merged into %d boxes, want 3: %+v", len(m1), m1)
-	}
-	if len(m2) != len(m1) {
-		t.Fatalf("order-dependent merge count: %d vs %d", len(m1), len(m2))
-	}
-	for i := range m1 {
-		if m1[i] != m2[i] {
-			t.Fatalf("order-dependent merge box[%d]: %+v vs %+v", i, m1[i], m2[i])
-		}
-	}
-
-	// 3. Floating-point jitter within eps still merges cleanly.
-	jitter := []physics3d.Box{
-		physics3d.BoxFromMinMax(physics3d.Vec3{X: 0, Y: 0, Z: 0}, physics3d.Vec3{X: 1.0000001, Y: 1, Z: 1}),
-		physics3d.BoxFromMinMax(physics3d.Vec3{X: 0.9999999, Y: 0.00001, Z: -0.00001}, physics3d.Vec3{X: 2, Y: 1.00001, Z: 0.99999}),
-	}
-	mj := physics3d.MergeBoxes(jitter, 1e-4)
-	if len(mj) != 1 {
-		t.Fatalf("jittered adjacent boxes merged into %d boxes, want 1", len(mj))
-	}
-}
-
-func TestBuildGLTFBodyShapeGathersNodesOntoOneBody(t *testing.T) {
+func TestBuildBodyShapeGathersNodesOntoOneBody(t *testing.T) {
 	nodes := []map[string]any{
 		{"name": "Left-convcolonly", "mesh": 0, "translation": []float32{-1, 0, 0}},
 		{"name": "Right-convcolonly", "mesh": 0, "translation": []float32{1, 0, 0}, "extras": map[string]any{"collider": map[string]any{"trigger": true, "layer": 4}}},
@@ -576,7 +520,7 @@ func TestBuildGLTFBodyShapeGathersNodesOntoOneBody(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	static := physics3d.BuildGLTFBodyShape(doc, ncs, physics3d.GLTFBodyShapeOptions{})
+	static := physics3dgltf.BuildBodyShape(doc, ncs, physics3dgltf.BodyShapeOptions{})
 	if len(static.Children) != 4 || len(static.ConcaveIndices) != 36 {
 		t.Fatalf("static: %d children, %d concave indices; want 4 and 36", len(static.Children), len(static.ConcaveIndices))
 	}
@@ -599,17 +543,17 @@ func TestBuildGLTFBodyShapeGathersNodesOntoOneBody(t *testing.T) {
 		t.Fatalf("static Shape() = %+v, %v; want a compound of 4", shape, ok)
 	}
 
-	moving := physics3d.BuildGLTFBodyShape(doc, ncs, physics3d.GLTFBodyShapeOptions{ConcaveAsHull: true})
+	moving := physics3dgltf.BuildBodyShape(doc, ncs, physics3dgltf.BodyShapeOptions{ConcaveAsHull: true})
 	if len(moving.Children) != 5 || len(moving.ConcaveIndices) != 0 || moving.Children[4].Shape.Kind != physics3d.ShapeConvexHull {
 		t.Fatalf("moving: %d children, %d concave indices; want 5 hulls/primitives and no concave triangles", len(moving.Children), len(moving.ConcaveIndices))
 	}
 
-	one := physics3d.BuildGLTFBodyShape(doc, ncs[:1], physics3d.GLTFBodyShapeOptions{})
+	one := physics3dgltf.BuildBodyShape(doc, ncs[:1], physics3dgltf.BodyShapeOptions{})
 	if shape, ok := one.Shape(); !ok || shape.Kind != physics3d.ShapeConvexHull || !approxVec(shape.Hull.Center, physics3d.Vec3{X: -1}, 1e-5) {
 		t.Fatalf("single Shape() = %+v, %v; want the hull itself centered at x -1", shape, ok)
 	}
-	if _, ok := (physics3d.GLTFBodyShape{}).Shape(); ok {
-		t.Fatal("empty GLTFBodyShape reported a shape")
+	if _, ok := (physics3dgltf.BodyShape{}).Shape(); ok {
+		t.Fatal("empty BodyShape reported a shape")
 	}
 
 	// A dynamic body with the compound falls and rests on its lowest child, the sphere, on a floor at y = -3.

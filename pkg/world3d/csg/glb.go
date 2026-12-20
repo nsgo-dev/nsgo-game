@@ -22,7 +22,7 @@ type GLBMaterial struct {
 }
 
 // GLBCollider records optional extras.collider metadata on the baked GLB node
-// so physics3d.BuildGLTFColliders recreates a TriMeshCollider after baking.
+// so physics3dgltf.BuildColliders recreates a TriMeshCollider after baking.
 type GLBCollider struct {
 	Enabled bool
 	Tag     string

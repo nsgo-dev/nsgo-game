@@ -249,6 +249,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/physics` | Stable | [physics](physics.md) |
 | `game/pkg/physics3d` | Experimental | [physics3d](physics3d.md) |
 | `game/pkg/physics3d/physics3ddebug` | Experimental | [physics3d](physics3d.md) |
+| `game/pkg/physics3d/physics3dgltf` | Experimental | [physics3d](physics3d.md) |
 | `game/pkg/pixelfx` | Experimental | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/arcane` | Experimental | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/critters` | Experimental | [pixelfx](pixelfx.md) |

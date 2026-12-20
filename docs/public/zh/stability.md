@@ -249,6 +249,7 @@ order: 204
 | `game/pkg/physics` | 稳定 | [physics](physics.md) |
 | `game/pkg/physics3d` | 实验性 | [physics3d](physics3d.md) |
 | `game/pkg/physics3d/physics3ddebug` | 实验性 | [physics3d](physics3d.md) |
+| `game/pkg/physics3d/physics3dgltf` | 实验性 | [physics3d](physics3d.md) |
 | `game/pkg/pixelfx` | 实验性 | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/arcane` | 实验性 | [pixelfx](pixelfx.md) |
 | `game/pkg/pixelfx/critters` | 实验性 | [pixelfx](pixelfx.md) |

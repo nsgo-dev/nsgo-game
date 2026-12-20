@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics3d/physics3dgltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 )
 
@@ -705,17 +706,17 @@ func buildCompoundShape3D(o *ObjectDoc, compName string, entries []map[string]an
 }
 
 // modelBodyShape3D builds the shape of a body whose object names a model with glTF collider nodes and no collider3d: the nodes an object drawing the model shows, in the object's frame and scaled by sx, sy and sz. Triangle-mesh nodes stay concave only for a static body. With skipJointNodes, the nodes under a skin joint that modelHitboxes3D makes hitboxes of are left out. ok is false, with no error, when the object draws no model nodes (no model, or modelMesh), the resolver cannot load models, or the model has no collider nodes that make a shape.
-func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *physics3DAssetCache, skipJointNodes bool) (physics3d.GLTFBodyShape, bool, error) {
+func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *physics3DAssetCache, skipJointNodes bool) (physics3dgltf.BodyShape, bool, error) {
 	if o.Model == "" || o.ModelMesh != "" || !cache.loadsModels() {
-		return physics3d.GLTFBodyShape{}, false, nil
+		return physics3dgltf.BodyShape{}, false, nil
 	}
 	doc, err := cache.model(o.Model)
 	if err != nil {
-		return physics3d.GLTFBodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+		return physics3dgltf.BodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
 	}
 	nodes, groups, err := modelColliderNodesByJoint(doc, o.Model, o.ModelNode, skipJointNodes)
 	if err != nil {
-		return physics3d.GLTFBodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
+		return physics3dgltf.BodyShape{}, false, fmt.Errorf("sceneformat: object %q model colliders: %w", o.ID, err)
 	}
 	scale := math3d.TRS(math3d.Vec3{}, math3d.QuatIdentity(), math3d.Vec3{X: sx, Y: sy, Z: sz})
 	for _, g := range groups {
@@ -728,14 +729,14 @@ func modelBodyShape3D(o *ObjectDoc, kind string, sx, sy, sz float32, cache *phys
 		}
 	}
 	if len(nodes) == 0 {
-		return physics3d.GLTFBodyShape{}, false, nil
+		return physics3dgltf.BodyShape{}, false, nil
 	}
 	for i := range nodes {
 		nodes[i].WorldMatrix = scale.Mul(nodes[i].WorldMatrix)
 	}
-	bs := physics3d.BuildGLTFBodyShape(doc, nodes, physics3d.GLTFBodyShapeOptions{ConcaveAsHull: kind != "static"})
+	bs := physics3dgltf.BuildBodyShape(doc, nodes, physics3dgltf.BodyShapeOptions{ConcaveAsHull: kind != "static"})
 	if len(bs.Children) == 0 && len(bs.ConcaveIndices) == 0 {
-		return physics3d.GLTFBodyShape{}, false, nil
+		return physics3dgltf.BodyShape{}, false, nil
 	}
 	return bs, true, nil
 }
@@ -803,7 +804,7 @@ func modelHitboxes3D(col *physics3DCollector, o *ObjectDoc, world math3d.Transfo
 			n.WorldMatrix = jointScale.Mul(n.WorldMatrix)
 			nodes[i] = n
 		}
-		shape, ok := physics3d.BuildGLTFBodyShape(doc, nodes, physics3d.GLTFBodyShapeOptions{ConcaveAsHull: true}).Shape()
+		shape, ok := physics3dgltf.BuildBodyShape(doc, nodes, physics3dgltf.BodyShapeOptions{ConcaveAsHull: true}).Shape()
 		if !ok {
 			continue
 		}

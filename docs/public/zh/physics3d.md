@@ -205,10 +205,10 @@ loop := &gameloop.Loop{
 
 ## glTF、GridMap 与高度图碰撞体
 
-无需手动拷贝顶点或逐格创建包围盒，即可直接从 glTF 场景、`world3d` 网格地图和标准 Go 高度图图像构建静态关卡碰撞体：
+无需手动拷贝顶点或逐格创建包围盒，即可直接从 glTF 场景、`world3d` 网格地图和标准 Go 高度图图像构建静态关卡碰撞体；glTF 构建函数位于 `game/pkg/physics3d/physics3dgltf`，因此只导入 `pkg/physics3d` 不会链接任何模型加载器：
 
-- **glTF 三角网格**：`NewTriMeshFromGLTFPrimitive(prim, worldMat)`、`NewTriMeshFromGLTFMesh(mesh, worldMat)` 与 `NewTriMeshFromGLTFNode(doc, nodeIdx)` 从带索引或无索引的 `Triangles`、`TriangleStrip`、`TriangleFan` 图元构建带 BVH 加速的 `*TriMeshCollider`，自动应用节点完整世界变换并在负行列式镜像变换时翻转绕序以保持外法线朝向。
-- **glTF 碰撞节点约定（`-colonly` 与 `extras.collider`）**：`World.AddGLTFColliders(doc, opts)` 与 `BuildGLTFColliders(doc, opts)` 识别碰撞节点名后缀（`-col`、`-colonly`、`-boxcol`、`-boxcolonly`、`-spherecol`、`-spherecolonly`、`-capsulecol`、`-capsulecolonly`、`-convcol`、`-convcolonly`，不区分大小写并兼容 Blender 的 `.001` 复制编号）以及 `node.Extras`（`{"collider": "box" | true | {"shape", "draw", "only", "trigger", "tag", "center", "halfExtents"|"size", "radius", "height", "friction", "restitution", "layer", "mask"}}`）。盒体与胶囊体完整保留节点旋转（定向盒体与旋转胶囊体）；`-convcol` / `-convcolonly` 构建静态 `ConvexHull` 刚体（网格不构成体积时退回 `TriMeshCollider`），顶点数上限由 `GLTFColliderOptions.MaxHullVertices` 控制。每个节点各自成为一个静态刚体；`BuildGLTFBodyShape(doc, nodes, opts)` 则把放置在刚体坐标系中的节点合成一个形状（多个时为 `ShapeCompound`），供会运动的刚体使用，`ConcaveAsHull` 会把三角网格节点转为凸包。渲染器可通过 [`game/gltf`](3d-models-blender.md#碰撞节点-colonly-与-extrascollider) 的 `doc.DrawableNodes()` 或 `node.IsDrawable()` 跳过仅碰撞节点；卸载流式关卡时调用 `GLTFColliders.RemoveFromWorld(world)` 即可一键移除。
+- **glTF 三角网格**：`physics3dgltf.NewTriMeshFromPrimitive(prim, worldMat)`、`NewTriMeshFromMesh(mesh, worldMat)` 与 `NewTriMeshFromNode(doc, nodeIdx)` 从带索引或无索引的 `Triangles`、`TriangleStrip`、`TriangleFan` 图元构建带 BVH 加速的 `*TriMeshCollider`，自动应用节点完整世界变换并在负行列式镜像变换时翻转绕序以保持外法线朝向。
+- **glTF 碰撞节点约定（`-colonly` 与 `extras.collider`）**：`physics3dgltf.AddColliders(world, doc, opts)` 与 `BuildColliders(doc, opts)` 识别碰撞节点名后缀（`-col`、`-colonly`、`-boxcol`、`-boxcolonly`、`-spherecol`、`-spherecolonly`、`-capsulecol`、`-capsulecolonly`、`-convcol`、`-convcolonly`，不区分大小写并兼容 Blender 的 `.001` 复制编号）以及 `node.Extras`（`{"collider": "box" | true | {"shape", "draw", "only", "trigger", "tag", "center", "halfExtents"|"size", "radius", "height", "friction", "restitution", "layer", "mask"}}`）。盒体与胶囊体完整保留节点旋转（定向盒体与旋转胶囊体）；`-convcol` / `-convcolonly` 构建静态 `ConvexHull` 刚体（网格不构成体积时退回 `TriMeshCollider`），顶点数上限由 `ColliderOptions.MaxHullVertices` 控制。每个节点各自成为一个静态刚体；`BuildBodyShape(doc, nodes, opts)` 则把放置在刚体坐标系中的节点合成一个形状（多个时为 `ShapeCompound`），供会运动的刚体使用，`ConcaveAsHull` 会把三角网格节点转为凸包。渲染器可通过 [`game/gltf`](3d-models-blender.md#碰撞节点-colonly-与-extrascollider) 的 `doc.DrawableNodes()` 或 `node.IsDrawable()` 跳过仅碰撞节点；卸载流式关卡时调用 `Colliders.RemoveFromWorld(world)` 即可一键移除。
 - **3D 贪心合并盒体与 `GridMap` 刚体**：`MergeBoxes(boxes, eps)` 按 X → Z → Y 顺序在容差 `eps`（默认 `1e-4`）内贪心合并相邻对齐的轴对齐盒体，输出完全等价的确定性合并结果。对 [`world3d.GridMap`](world3d.md#模块化-3d-gridmap) 调用 `grid.AddCollidersToWorld(world, opts)` 可提取所有格子的 `ColliderBoxes` 并自动合并相邻格子为更少的静态刚体（设置 `DisableMerge: true` 可按单格创建）。
 - **从 `image.Image` 构建高度场**：`NewHeightfieldFromImage(img, HeightfieldImageOptions{...})` 支持任意 8 位/16 位灰度或彩色 `image.Image`（可选 `HeightmapLuminance`、`HeightmapRed`、`HeightmapGreen`、`HeightmapBlue`、`HeightmapAlpha` 通道），可配置 `CellSize` 或 `WorldWidth`/`WorldDepth`、`MinHeight`/`MaxHeight`、`Origin`、`FlipZ`，以及可选的 `(Cols, Rows)` 重采样（设置 `Bilinear: true` 启用双线性插值）。已有 `world3d.Heightmap` 时可直接调用 `hm.Collider()`。
 
@@ -217,7 +217,7 @@ doc, err := gltf.LoadFS(assetsFS, "levels/courtyard.glb")
 if err != nil {
 	return err
 }
-levelCols, err := world.AddGLTFColliders(doc, physics3d.GLTFColliderOptions{})
+levelCols, err := physics3dgltf.AddColliders(world, doc, physics3dgltf.ColliderOptions{})
 if err != nil {
 	return err
 }
