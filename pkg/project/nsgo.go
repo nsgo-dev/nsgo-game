@@ -8,13 +8,15 @@ import (
 
 	"github.com/nsgo-dev/nsgo/targets"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/nsgo-dev/nsgo-game/internal/assetformat"
 )
 
 // NSGoFileName is NSGo's own project file, beside game.yaml.
 const NSGoFileName = "nsgo.yaml"
 
 // Platforms are the export preset platforms, each a name nsgo build -target accepts.
-var Platforms = []string{"macos", "windows", "linux", "ios", "tvos", "watchos", "android", "harmonyos", "web", "miniprogram", "minigame"}
+var Platforms = assetformat.Platforms
 
 // nsgoTargets are the targets nsgo build accepts whose platform is an export preset platform, in NSGo's build order; the tui_* targets have no preset.
 var nsgoTargets = func() []string {
