@@ -525,16 +525,7 @@ func (e *Editor) reviewKeepShortcutAllowed() bool {
 	}
 	return !e.Playing() &&
 		!e.AskInPlaceOpen() &&
-		!e.StartScreenOpen() &&
-		!e.FirstRunFullScreenOpen() &&
-		!e.MergeConflictOpen() &&
-		!e.ChangesOpen() &&
-		!e.BuildReleaseScreenOpen() &&
-		!e.UsagesScreenOpen() &&
-		!e.PlaytestReportOpen() &&
-		!e.AssetGeneratorOpen() &&
-		!e.HUDLayoutOpen() &&
-		!e.CutsceneOpen() &&
+		!e.fullWindowScreenOpen() &&
 		!e.SketchActive()
 }
 

@@ -371,10 +371,9 @@ func (e *Editor) composerKeysBlocked() bool {
 		e.AgentRewindOpenTurnID() != "" ||
 		e.AskInPlaceOpen() || e.contextMenu.open ||
 		e.PermissionsDraftOpen() ||
-		e.StartScreenOpen() || e.MergeConflictOpen() || e.PlaytestReportOpen() ||
-		e.UsagesScreenOpen() || e.ChangesOpen() || e.CodeReviewOpen() || e.HUDLayoutOpen() ||
-		e.SettingsOpen() || e.ShortcutsSheetOpen() || e.BuildReleaseScreenOpen() ||
-		e.ConnectDialogOpen() || e.AssetGeneratorOpen() || e.CommandPaletteOpen() ||
+		e.fullWindowScreenOpen() ||
+		e.SettingsOpen() || e.ShortcutsSheetOpen() ||
+		e.ConnectDialogOpen() || e.CommandPaletteOpen() ||
 		e.PendingTurnPromptOpen()
 }
 

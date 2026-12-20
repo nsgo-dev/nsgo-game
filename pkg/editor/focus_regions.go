@@ -445,18 +445,8 @@ func (e *Editor) regionCyclingBlocked() bool {
 	}
 	return e.shortcutCaptureActive ||
 		e.AskInPlaceOpen() ||
-		e.StartScreenOpen() ||
-		e.ReviewOpen() ||
-		e.MergeConflictOpen() ||
-		e.PlaytestReportOpen() ||
-		e.UsagesScreenOpen() ||
-		e.ChangesOpen() ||
-		e.CodeReviewOpen() ||
-		e.HUDLayoutOpen() ||
-		e.BuildReleaseScreenOpen() ||
-		e.AssetGeneratorOpen() ||
-		e.SettingsOpen() ||
-		(e.CutsceneOpen() && !e.Playing())
+		e.fullWindowScreenOpen() ||
+		e.SettingsOpen()
 }
 
 func (c *focusRegionController) cycleRegion(ed *Editor, delta int) EditorRegion {
