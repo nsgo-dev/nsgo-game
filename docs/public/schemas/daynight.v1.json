@@ -43,7 +43,7 @@
           "type": "string"
         },
         "sunColor": {
-          "description": "SunColor is the optional 3D directional sun light sRGB color parsed by core.ParseColor (defaults to \"#ffffff\"); converted to linear RGB when sampled for render3d.DirectionalLight.",
+          "description": "SunColor is the optional 3D directional sun light sRGB color parsed by core.ParseColor (defaults to \"#ffffff\"); converted to linear RGB when sampled.",
           "type": "string"
         },
         "sunDirection": {
