@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"time"
-	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 // Query and identifier limits.
 const (
-	// MaxAccountLength is the longest account ID, in bytes, accepted by the social store and service.
-	MaxAccountLength = 128
+	// MaxAccountLength is the longest account ID, in bytes, accepted by the social store and service: the longest token subject.
+	MaxAccountLength = authtoken.MaxSubjectBytes
 	// MaxFriendsPageLimit is the largest page size Friends returns in one call.
 	MaxFriendsPageLimit = 200
 	// DefaultFriendsPageLimit is the page size Friends uses when limit is omitted or zero on HTTP.
@@ -121,17 +122,9 @@ type Store interface {
 	AccountByFriendCode(ctx context.Context, code string) (string, error)
 }
 
-// validAccount reports whether id is 1 to MaxAccountLength bytes of valid UTF-8 with no control characters.
+// validAccount reports whether id passes the token subject rule every online service shares, authtoken.ValidSubject: 1 to MaxAccountLength bytes of valid UTF-8 with no control characters.
 func validAccount(id string) bool {
-	if id == "" || len(id) > MaxAccountLength || !utf8.ValidString(id) {
-		return false
-	}
-	for _, r := range id {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-			return false
-		}
-	}
-	return true
+	return authtoken.ValidSubject(id) == nil
 }
 
 func validatePair(account, other string) error {

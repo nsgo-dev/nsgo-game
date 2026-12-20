@@ -23,10 +23,14 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxLength is the longest token Verify decodes; a longer string is refused before any work.
 const MaxLength = 4096
+
+// MaxSubjectBytes is the longest token subject, in bytes. A subject is the account ID the token stands for.
+const MaxSubjectBytes = 128
 
 var (
 	// ErrMalformed reports a token that is not a well-formed token of this package.
@@ -43,7 +47,27 @@ var (
 	ErrExpired = errors.New("authtoken: expired")
 	// ErrNotYetValid reports a token issued after the verifier's current time.
 	ErrNotYetValid = errors.New("authtoken: not yet valid")
+	// ErrInvalidSubject reports a subject ValidSubject refuses.
+	ErrInvalidSubject = errors.New("authtoken: invalid subject")
 )
+
+// ValidSubject checks that s can be a token's subject: 1 to MaxSubjectBytes bytes of valid UTF-8 with no control character (U+0000 to U+001F and U+007F to U+009F). Signer.IssueFor refuses any other subject and Verifier.Verify refuses a token carrying one, and every online service of this module that takes an account ID from a token applies this same rule, apart from IDs a service reserves for itself, so a token one of them accepts the others accept too. Errors wrap ErrInvalidSubject.
+func ValidSubject(s string) error {
+	switch {
+	case s == "":
+		return fmt.Errorf("%w: empty", ErrInvalidSubject)
+	case len(s) > MaxSubjectBytes:
+		return fmt.Errorf("%w: %d bytes is longer than %d", ErrInvalidSubject, len(s), MaxSubjectBytes)
+	case !utf8.ValidString(s):
+		return fmt.Errorf("%w: not valid UTF-8", ErrInvalidSubject)
+	}
+	for _, r := range s {
+		if r < 0x20 || r >= 0x7f && r < 0xa0 {
+			return fmt.Errorf("%w: control character %U", ErrInvalidSubject, r)
+		}
+	}
+	return nil
+}
 
 // b64 is the strict unpadded base64url encoding of JWTs; Strict refuses non-canonical trailing bits, so one token has one spelling.
 var b64 = base64.RawURLEncoding.Strict()
@@ -139,10 +163,10 @@ func (s *Signer) Issue(subject string) (string, Claims, error) {
 	return s.IssueFor(subject, s.audience)
 }
 
-// IssueFor returns a token for subject meant for audience instead of the signer's own, valid from now for the signer's TTL, and its claims. Only a verifier built for that audience (NewVerifierFor) accepts it.
+// IssueFor returns a token for subject meant for audience instead of the signer's own, valid from now for the signer's TTL, and its claims. Only a verifier built for that audience (NewVerifierFor) accepts it. A subject ValidSubject refuses is an error wrapping ErrInvalidSubject.
 func (s *Signer) IssueFor(subject, audience string) (string, Claims, error) {
-	if subject == "" {
-		return "", Claims{}, errors.New("authtoken: empty subject")
+	if err := ValidSubject(subject); err != nil {
+		return "", Claims{}, err
 	}
 	if audience == "" {
 		return "", Claims{}, errors.New("token: empty audience")
@@ -231,7 +255,7 @@ const AccountServiceAudience = "accounts"
 // AdminAudience is the audience of operator bearer tokens, which only the services' admin listeners accept (package admin). The account service never issues a player a token for it: its configuration refuses "admin" as the game's audience or as one of the audiences RefreshFor serves, and the cloud save and leaderboard services refuse it as theirs.
 const AdminAudience = "admin"
 
-// Verify checks tok and returns its claims. Errors wrap ErrMalformed, ErrUnknownKey, ErrSignature, ErrIssuer, ErrAudience, ErrExpired or ErrNotYetValid.
+// Verify checks tok and returns its claims. Errors wrap ErrMalformed, ErrUnknownKey, ErrSignature, ErrIssuer, ErrAudience, ErrExpired or ErrNotYetValid; a signed token whose subject ValidSubject refuses wraps both ErrMalformed and ErrInvalidSubject.
 func (v *Verifier) Verify(tok string) (Claims, error) {
 	if len(tok) > MaxLength {
 		return Claims{}, fmt.Errorf("%w: longer than %d bytes", ErrMalformed, MaxLength)
@@ -271,6 +295,9 @@ func (v *Verifier) Verify(tok string) (Claims, error) {
 	}
 	if c.Sub == "" || c.Jti == "" || c.Exp <= c.Iat {
 		return Claims{}, fmt.Errorf("%w: incomplete claims", ErrMalformed)
+	}
+	if err := ValidSubject(c.Sub); err != nil {
+		return Claims{}, fmt.Errorf("%w: %w", ErrMalformed, err)
 	}
 	if subtle.ConstantTimeCompare([]byte(c.Iss), []byte(v.issuer)) != 1 {
 		return Claims{}, ErrIssuer

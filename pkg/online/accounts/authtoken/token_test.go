@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -441,5 +442,81 @@ func TestVerifierForAnotherAudience(t *testing.T) {
 	}
 	if !game.AcceptsGameServerTokens() || !gameFor.AcceptsGameServerTokens() || saves.AcceptsGameServerTokens() {
 		t.Errorf("AcceptsGameServerTokens = %v, %v, %v; want true, true, false", game.AcceptsGameServerTokens(), gameFor.AcceptsGameServerTokens(), saves.AcceptsGameServerTokens())
+	}
+}
+
+// subjectCases are the account IDs every online service that takes one from a token judges the same way: true means accepted.
+func subjectCases() map[string]bool {
+	longest := strings.Repeat("a", authtoken.MaxSubjectBytes)
+	return map[string]bool{
+		"acct-1":                           true,
+		"0123456789abcdef0123456789abcdef": true,
+		"steam:76561198000000000":          true,
+		"プレイヤー":                            true,
+		"a\u00a0b":                         true,
+		longest:                            true,
+		"":                                 false,
+		longest + "a":                      false,
+		"\xff":                             false,
+		"a\x00b":                           false,
+		"a\x01b":                           false,
+		"a\x7fb":                           false,
+		"a\u0085b":                         false,
+		"a\u009fb":                         false,
+	}
+}
+
+func TestValidSubject(t *testing.T) {
+	for s, ok := range subjectCases() {
+		err := authtoken.ValidSubject(s)
+		if ok && err != nil || !ok && !errors.Is(err, authtoken.ErrInvalidSubject) {
+			t.Errorf("ValidSubject(%q) = %v, want ok %v", s, err, ok)
+		}
+	}
+}
+
+func TestIssueForRefusesInvalidSubjects(t *testing.T) {
+	s, v, _ := newPair(t, time.Minute)
+	for sub, ok := range subjectCases() {
+		tok, _, err := s.IssueFor(sub, "my-game")
+		if !ok {
+			if !errors.Is(err, authtoken.ErrInvalidSubject) {
+				t.Errorf("IssueFor(%q) = %v, want ErrInvalidSubject", sub, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("IssueFor(%q) = %v", sub, err)
+			continue
+		}
+		if c, err := v.Verify(tok); err != nil || c.Subject != sub {
+			t.Errorf("Verify(token for %q) = %+v, %v", sub, c, err)
+		}
+	}
+}
+
+// TestVerifyRefusesInvalidSubjects signs tokens by hand, as a signer outside this package could, to check that verification applies the subject rule too.
+func TestVerifyRefusesInvalidSubjects(t *testing.T) {
+	s, v, _ := newPair(t, time.Minute)
+	enc := base64.RawURLEncoding
+	head := enc.EncodeToString([]byte(`{"alg":"EdDSA","kid":"` + s.KeyID() + `","typ":"JWT"}`))
+	sign := func(sub string) string {
+		p, err := json.Marshal(map[string]any{"iss": "https://accounts.example.com", "sub": sub, "aud": "my-game", "iat": t0.Unix(), "exp": t0.Unix() + 60, "jti": "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed := head + "." + enc.EncodeToString(p)
+		return signed + "." + enc.EncodeToString(ed25519.Sign(seedKey(1), []byte(signed)))
+	}
+	longest := strings.Repeat("a", authtoken.MaxSubjectBytes)
+	if c, err := v.Verify(sign(longest)); err != nil || c.Subject != longest {
+		t.Fatalf("Verify(%d-byte subject) = %+v, %v", len(longest), c, err)
+	}
+	// JSON cannot carry invalid UTF-8 (the decoder turns it into U+FFFD), so the hand-signed cases are the length and control-character ones.
+	for _, sub := range []string{longest + "a", "a\x00b", "a\x01b", "a\x7fb", "a\u0085b"} {
+		_, err := v.Verify(sign(sub))
+		if !errors.Is(err, authtoken.ErrMalformed) || !errors.Is(err, authtoken.ErrInvalidSubject) {
+			t.Errorf("Verify(subject %q) = %v, want ErrMalformed and ErrInvalidSubject", sub, err)
+		}
 	}
 }

@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/social"
 )
 
@@ -498,6 +500,16 @@ func testInvalidInputs(t *testing.T, s social.Store) {
 	}
 	if err := s.Block(ctx, "ana", "ana", now); !errors.Is(err, social.ErrInvalidAccount) {
 		t.Fatalf("self Block = %v, want ErrInvalidAccount", err)
+	}
+	// Account IDs follow the token subject rule every online service shares, authtoken.ValidSubject.
+	longest := strings.Repeat("a", authtoken.MaxSubjectBytes)
+	if _, err := s.Friends(ctx, longest, "", "", 10); err != nil {
+		t.Fatalf("Friends of a %d-byte account = %v", len(longest), err)
+	}
+	for _, bad := range []string{longest + "a", "\xff", "a\x01b", "a\u0085b"} {
+		if _, err := s.Friends(ctx, bad, "", "", 10); !errors.Is(err, social.ErrInvalidAccount) {
+			t.Fatalf("Friends of account %q = %v, want ErrInvalidAccount", bad, err)
+		}
 	}
 	if _, err := s.Friends(ctx, "ana", social.EdgeState("bogus"), "", 10); !errors.Is(err, social.ErrInvalidQuery) {
 		t.Fatalf("bogus state = %v, want ErrInvalidQuery", err)

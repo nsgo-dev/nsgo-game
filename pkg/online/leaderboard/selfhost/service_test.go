@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/leaderboard/selfhost"
 )
 
@@ -143,7 +144,12 @@ func TestBestScoreCountsAndTiesGoToTheFirst(t *testing.T) {
 	if _, err := svc.Submit(context.Background(), selfhost.Submission{Board: "nope", Account: "ada", Score: 1}); !errors.Is(err, selfhost.ErrUnknownBoard) {
 		t.Errorf("unknown board: %v", err)
 	}
-	for _, acct := range []string{"", "a\x00b", "tab\there", string(bytes.Repeat([]byte{'x'}, selfhost.MaxAccountLength+1)), "\xff"} {
+	// Account IDs follow the token subject rule every online service shares, authtoken.ValidSubject.
+	longest := string(bytes.Repeat([]byte{'x'}, authtoken.MaxSubjectBytes))
+	if _, err := svc.Submit(context.Background(), selfhost.Submission{Board: "high-score", Account: longest, Score: 1}); err != nil {
+		t.Errorf("%d-byte account: %v", len(longest), err)
+	}
+	for _, acct := range []string{"", "a\x00b", "a\x01b", "tab\there", longest + "x", "\xff", "a\u0085b"} {
 		if _, err := svc.Submit(context.Background(), selfhost.Submission{Board: "high-score", Account: acct, Score: 1}); !errors.Is(err, selfhost.ErrInvalidAccount) {
 			t.Errorf("account %q: %v", acct, err)
 		}

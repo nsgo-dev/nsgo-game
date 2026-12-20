@@ -426,6 +426,21 @@ func TestValidateSlot(t *testing.T) {
 	}
 }
 
+// TestAccountIDsFollowTheTokenSubjectRule checks that the service takes the account IDs authtoken.ValidSubject takes, as every online service does.
+func TestAccountIDsFollowTheTokenSubjectRule(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	longest := strings.Repeat("a", authtoken.MaxSubjectBytes)
+	if _, err := f.svc.Save(ctx, longest, "main", []byte("{}"), cloudsave.MatchAny); err != nil {
+		t.Fatalf("Save for a %d-byte account = %v", len(longest), err)
+	}
+	for _, bad := range []string{longest + "a", "\xff", "a\x01b", "a\u0085b"} {
+		if _, err := f.svc.Save(ctx, bad, "main", []byte("{}"), cloudsave.MatchAny); !errors.Is(err, cloudsave.ErrInvalidAccount) {
+			t.Errorf("Save for account %q = %v, want ErrInvalidAccount", bad, err)
+		}
+	}
+}
+
 func BenchmarkHTTPSaveLoad(b *testing.B) {
 	key, _ := authtoken.GenerateKey(nil)
 	signer, _ := authtoken.NewSigner(key, "https://accounts.example.com", "bench", time.Hour)

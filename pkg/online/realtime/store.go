@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 // Sentinel errors returned by realtime stores, services, and buses.
@@ -77,16 +79,12 @@ type Store interface {
 	Delete(ctx context.Context, account string, id uint64) error
 }
 
-// ValidateAccount checks that account is a non-empty UTF-8 identifier of at
-// most MaxAccountBytes bytes without ASCII control characters.
+// ValidateAccount checks that account passes the token subject rule every
+// online service shares, authtoken.ValidSubject: 1 to MaxAccountBytes bytes of
+// UTF-8 without control characters.
 func ValidateAccount(account string) error {
-	if account == "" || len(account) > MaxAccountBytes || !utf8.ValidString(account) {
+	if authtoken.ValidSubject(account) != nil {
 		return fmt.Errorf("%w: %q", ErrInvalidAccount, account)
-	}
-	for _, r := range account {
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
-			return fmt.Errorf("%w: %q", ErrInvalidAccount, account)
-		}
 	}
 	return nil
 }
