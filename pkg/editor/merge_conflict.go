@@ -790,7 +790,9 @@ func (s *MergeConflictSession) BuildResultDoc() (*sceneformat.SceneDoc, error) {
 			applyObjectResolution(doc, item)
 			continue
 		}
-		applyNonObjectResolution(doc, s.MineDoc, s.TheirsDoc, item)
+		if err := applyNonObjectResolution(doc, s.MineDoc, s.TheirsDoc, item); err != nil {
+			return nil, err
+		}
 	}
 	return doc, nil
 }
@@ -1532,12 +1534,12 @@ func DefaultMergeSuggestion(req MergeSuggestRequest) MergeSuggestion {
 			}
 			fieldSides[c.Field] = MergeChoiceMine
 			choseMine = true
-		case len(theirsUnique) > len(mineUnique):
-			applyConflictingFieldFrom(suggestedObj, item.TheirsObj, c.Field)
+		case len(theirsUnique) > len(mineUnique) && sceneformat.ApplyObjectConflictField(suggestedObj, item.TheirsObj, c.Field) == nil:
 			fieldSides[c.Field] = MergeChoiceTheirs
 			choseTheirs = true
 		default:
-			applyConflictingFieldFrom(suggestedObj, item.MineObj, c.Field)
+			// suggestedObj starts from the merged object, which keeps mine on a conflicted field, so a path that cannot be copied still leaves mine in place.
+			_ = sceneformat.ApplyObjectConflictField(suggestedObj, item.MineObj, c.Field)
 			fieldSides[c.Field] = MergeChoiceMine
 			choseMine = true
 		}
@@ -2344,175 +2346,6 @@ func applyCamera3DFieldFrom(dst **sceneformat.Camera3DDoc, src *sceneformat.Came
 	}
 }
 
-func applyCameraFollowFieldFrom(dst **sceneformat.CameraDoc, src *sceneformat.CameraDoc, sub string) {
-	if src == nil || src.Follow == nil {
-		if *dst != nil {
-			(*dst).Follow = nil
-		}
-		return
-	}
-	if *dst == nil {
-		*dst = &sceneformat.CameraDoc{}
-	}
-	if sub == "" || (*dst).Follow == nil {
-		(*dst).Follow = src.Follow.Clone()
-		return
-	}
-	f := (*dst).Follow
-	sf := src.Follow
-	switch {
-	case sub == "offsetX":
-		f.OffsetX = sf.OffsetX
-	case sub == "offsetY":
-		f.OffsetY = sf.OffsetY
-	case sub == "deadZone":
-		f.DeadZone = sf.DeadZone.Clone()
-	case strings.HasPrefix(sub, "deadZone."):
-		if sf.DeadZone == nil {
-			f.DeadZone = nil
-			return
-		}
-		if f.DeadZone == nil {
-			f.DeadZone = &sceneformat.CameraDeadZoneDoc{}
-		}
-		switch strings.TrimPrefix(sub, "deadZone.") {
-		case "left":
-			f.DeadZone.Left = sf.DeadZone.Left
-		case "right":
-			f.DeadZone.Right = sf.DeadZone.Right
-		case "top":
-			f.DeadZone.Top = sf.DeadZone.Top
-		case "bottom":
-			f.DeadZone.Bottom = sf.DeadZone.Bottom
-		default:
-			f.DeadZone = sf.DeadZone.Clone()
-		}
-	case sub == "lookAheadX":
-		f.LookAheadX = sf.LookAheadX
-	case sub == "lookAheadY":
-		f.LookAheadY = sf.LookAheadY
-	case sub == "maxLookAhead":
-		f.MaxLookAhead = sf.MaxLookAhead
-	case sub == "positionSpeed":
-		f.PositionSpeed = sf.PositionSpeed
-	case sub == "rotationSpeed":
-		f.RotationSpeed = sf.RotationSpeed
-	case sub == "zoomSpeed":
-		f.ZoomSpeed = sf.ZoomSpeed
-	case sub == "limitSpeed":
-		f.LimitSpeed = sf.LimitSpeed
-	case sub == "followRotation":
-		f.FollowRotation = sf.FollowRotation
-	default:
-		(*dst).Follow = sf.Clone()
-	}
-}
-
-func applyCameraShakeFieldFrom(dst **sceneformat.CameraDoc, src *sceneformat.CameraDoc, sub string) {
-	if src == nil || src.Shake == nil {
-		if *dst != nil {
-			(*dst).Shake = nil
-		}
-		return
-	}
-	if *dst == nil {
-		*dst = &sceneformat.CameraDoc{}
-	}
-	if sub == "" || (*dst).Shake == nil {
-		(*dst).Shake = src.Shake.Clone()
-		return
-	}
-	s := (*dst).Shake
-	ss := src.Shake
-	switch sub {
-	case "maxOffset":
-		s.MaxOffset = ss.MaxOffset
-	case "maxRoll":
-		s.MaxRoll = ss.MaxRoll
-	case "frequency":
-		s.Frequency = ss.Frequency
-	case "decay":
-		s.Decay = ss.Decay
-	case "seed":
-		s.Seed = ss.Seed
-	default:
-		(*dst).Shake = ss.Clone()
-	}
-}
-
-func applyEnvironmentFieldFrom(dst **sceneformat.EnvironmentDoc, src *sceneformat.EnvironmentDoc, sub string) {
-	if sub == "" || src == nil || *dst == nil {
-		*dst = src.Clone()
-		return
-	}
-	switch {
-	case sub == "sky":
-		(*dst).Sky = src.Sky.Clone()
-	case strings.HasPrefix(sub, "sky."):
-		if src.Sky == nil || (*dst).Sky == nil {
-			(*dst).Sky = src.Sky.Clone()
-			return
-		}
-		switch strings.TrimPrefix(sub, "sky.") {
-		case "color":
-			(*dst).Sky.Color = src.Sky.Color
-		case "zenith":
-			(*dst).Sky.Zenith = src.Sky.Zenith
-		case "horizon":
-			(*dst).Sky.Horizon = src.Sky.Horizon
-		case "ground":
-			(*dst).Sky.Ground = src.Sky.Ground
-		case "hdr":
-			(*dst).Sky.HDR = src.Sky.HDR
-		default:
-			(*dst).Sky = src.Sky.Clone()
-		}
-	case sub == "ambientColor":
-		(*dst).AmbientColor = src.AmbientColor
-	case sub == "ambientIntensity":
-		(*dst).AmbientIntensity = cloneFloat32Ptr(src.AmbientIntensity)
-	case sub == "iblIntensity":
-		(*dst).IBLIntensity = cloneFloat32Ptr(src.IBLIntensity)
-	case sub == "fog":
-		(*dst).Fog = src.Fog.Clone()
-	case strings.HasPrefix(sub, "fog."):
-		if src.Fog == nil || (*dst).Fog == nil {
-			(*dst).Fog = src.Fog.Clone()
-			return
-		}
-		switch strings.TrimPrefix(sub, "fog.") {
-		case "mode":
-			(*dst).Fog.Mode = src.Fog.Mode
-		case "color":
-			(*dst).Fog.Color = src.Fog.Color
-		case "start":
-			(*dst).Fog.Start = src.Fog.Start
-		case "end":
-			(*dst).Fog.End = src.Fog.End
-		case "density":
-			(*dst).Fog.Density = src.Fog.Density
-		case "maxOpacity":
-			(*dst).Fog.MaxOpacity = cloneFloat32Ptr(src.Fog.MaxOpacity)
-		case "heightEnabled":
-			(*dst).Fog.HeightEnabled = src.Fog.HeightEnabled
-		case "heightBase":
-			(*dst).Fog.HeightBase = src.Fog.HeightBase
-		case "heightFalloff":
-			(*dst).Fog.HeightFalloff = src.Fog.HeightFalloff
-		case "heightDensity":
-			(*dst).Fog.HeightDensity = src.Fog.HeightDensity
-		default:
-			(*dst).Fog = src.Fog.Clone()
-		}
-	case sub == "tonemapping":
-		(*dst).Tonemapping = src.Tonemapping
-	case sub == "exposure":
-		(*dst).Exposure = cloneFloat32Ptr(src.Exposure)
-	default:
-		*dst = src.Clone()
-	}
-}
-
 func applyObjectOverrideFieldFrom(dst, src *sceneformat.ObjectOverride, field string) {
 	if dst == nil || src == nil {
 		return
@@ -2637,9 +2470,9 @@ func mergeConnectionLabels(conns []sceneformat.ConnectionDoc) []string {
 	return labels
 }
 
-func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, item MergeConflictItem) {
+func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, item MergeConflictItem) error {
 	if doc == nil {
-		return
+		return nil
 	}
 	sideDoc := func(field string) *sceneformat.SceneDoc {
 		switch item.Choice {
@@ -2666,7 +2499,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 	}
 	defaultSrc := sideDoc("")
 	if defaultSrc == nil {
-		return
+		return nil
 	}
 
 	switch item.Scope {
@@ -2676,125 +2509,12 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			if src == nil {
 				continue
 			}
-			switch c.Field {
-			case "version":
-				doc.Version = src.Version
-			case "name":
-				doc.Name = src.Name
-			case "virtualWidth":
-				doc.VirtualWidth = src.VirtualWidth
-			case "virtualHeight":
-				doc.VirtualHeight = src.VirtualHeight
-			case "backgroundColor":
-				doc.BackgroundColor = src.BackgroundColor
-			case "ambientColor":
-				doc.AmbientColor = src.AmbientColor
-			case "modulate":
-				doc.Modulate = src.Modulate
-			case "navMesh":
-				doc.NavMesh = src.NavMesh
-			case "inherits":
-				doc.Inherits = src.Inherits
-			case "uid":
-				doc.UID = src.UID
-			case "camera":
-				doc.Camera = cloneCameraDoc(src.Camera)
-			case "camera.x":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.X = src.Camera.X
-				}
-			case "camera.y":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.Y = src.Camera.Y
-				}
-			case "camera.zoom":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.Zoom = cloneFloat32Ptr(src.Camera.Zoom)
-				}
-			case "camera.rotation":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.Rotation = src.Camera.Rotation
-				}
-			case "camera.bounds":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.Bounds = cloneBoundsDoc(src.Camera.Bounds)
-				}
-			case "camera.bounds.x", "camera.bounds.y", "camera.bounds.width", "camera.bounds.height":
-				if src.Camera == nil || src.Camera.Bounds == nil {
-					if doc.Camera != nil {
-						doc.Camera.Bounds = nil
-					}
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					if doc.Camera.Bounds == nil {
-						doc.Camera.Bounds = &sceneformat.BoundsDoc{}
-					}
-					switch c.Field {
-					case "camera.bounds.x":
-						doc.Camera.Bounds.X = src.Camera.Bounds.X
-					case "camera.bounds.y":
-						doc.Camera.Bounds.Y = src.Camera.Bounds.Y
-					case "camera.bounds.width":
-						doc.Camera.Bounds.Width = src.Camera.Bounds.Width
-					case "camera.bounds.height":
-						doc.Camera.Bounds.Height = src.Camera.Bounds.Height
-					}
-				}
-			case "camera.follow":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.Follow = src.Camera.Follow.Clone()
-				}
-			case "camera.shake":
-				if src.Camera == nil {
-					doc.Camera = nil
-				} else {
-					if doc.Camera == nil {
-						doc.Camera = &sceneformat.CameraDoc{}
-					}
-					doc.Camera.Shake = src.Camera.Shake.Clone()
-				}
-			case "environment":
-				doc.Environment = src.Environment.Clone()
-			default:
-				if strings.HasPrefix(c.Field, "camera.follow.") {
-					applyCameraFollowFieldFrom(&doc.Camera, src.Camera, strings.TrimPrefix(c.Field, "camera.follow."))
-				} else if strings.HasPrefix(c.Field, "camera.shake.") {
-					applyCameraShakeFieldFrom(&doc.Camera, src.Camera, strings.TrimPrefix(c.Field, "camera.shake."))
-				} else if strings.HasPrefix(c.Field, "environment.") {
-					applyEnvironmentFieldFrom(&doc.Environment, src.Environment, strings.TrimPrefix(c.Field, "environment."))
-				}
+			if c.Kind == sceneformat.ConflictValidation {
+				// A validation conflict names no side to copy; FinishMerge validates the result instead.
+				continue
+			}
+			if err := sceneformat.ApplyConflictField(doc, src, c); err != nil {
+				return fmt.Errorf("editor: resolve scene conflict: %w", err)
 			}
 		}
 
@@ -2818,12 +2538,12 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			if foundIdx >= 0 {
 				doc.Layers = append(doc.Layers[:foundIdx], doc.Layers[foundIdx+1:]...)
 			}
-			return
+			return nil
 		}
 		if foundIdx < 0 {
 			// Restore layer deleted on ours.
 			doc.Layers = append(doc.Layers, cloneLayerDoc(srcLayer))
-			return
+			return nil
 		}
 		for _, c := range item.Conflicts {
 			switch {
@@ -2880,7 +2600,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 					doc.Tilemaps = nil
 				}
 			}
-			return
+			return nil
 		}
 		if doc.Tilemaps == nil {
 			doc.Tilemaps = make(map[string]*sceneformat.TilemapDoc)
@@ -2888,7 +2608,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 		cur, exists := doc.Tilemaps[key]
 		if !exists || cur == nil {
 			doc.Tilemaps[key] = mergeCloneTilemapDoc(srcTM)
-			return
+			return nil
 		}
 		for _, c := range item.Conflicts {
 			applyTilemapFieldFrom(&cur, srcTM, c.Field)
@@ -2905,7 +2625,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 					doc.LayerOverrides = nil
 				}
 			}
-			return
+			return nil
 		}
 		if doc.LayerOverrides == nil {
 			doc.LayerOverrides = make(map[string]sceneformat.LayerOverride)
@@ -2913,7 +2633,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 		cur, exists := doc.LayerOverrides[key]
 		if !exists {
 			doc.LayerOverrides[key] = mergeCloneLayerOverride(srcLO)
-			return
+			return nil
 		}
 		for _, c := range item.Conflicts {
 			switch {
@@ -2971,7 +2691,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 					doc.Overrides = nil
 				}
 			}
-			return
+			return nil
 		}
 		if doc.Overrides == nil {
 			doc.Overrides = make(map[string]sceneformat.ObjectOverride)
@@ -2979,7 +2699,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 		cur, exists := doc.Overrides[key]
 		if !exists {
 			doc.Overrides[key] = mergeCloneObjectOverride(srcOO)
-			return
+			return nil
 		}
 		for _, c := range item.Conflicts {
 			applyObjectOverrideFieldFrom(&cur, &srcOO, c.Field)
@@ -3009,11 +2729,11 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			if foundIdx >= 0 {
 				doc.Connections = append(doc.Connections[:foundIdx], doc.Connections[foundIdx+1:]...)
 			}
-			return
+			return nil
 		}
 		if foundIdx < 0 {
 			doc.Connections = append(doc.Connections, *srcConn)
-			return
+			return nil
 		}
 		for _, c := range item.Conflicts {
 			switch {
@@ -3030,6 +2750,7 @@ func applyNonObjectResolution(doc, mineDoc, theirsDoc *sceneformat.SceneDoc, ite
 			}
 		}
 	}
+	return nil
 }
 
 func hasMoveConflict(conflicts []sceneformat.MergeConflict) bool {
@@ -3417,143 +3138,6 @@ func objectReferencesAnyID(o *sceneformat.ObjectDoc, ids map[string]bool) bool {
 		return false
 	}
 	return scan(o.Properties) || scan(o.Components)
-}
-
-func applyConflictingFieldFrom(dst, src *sceneformat.ObjectDoc, field string) {
-	if dst == nil || src == nil {
-		return
-	}
-	switch field {
-	case "name":
-		dst.Name = src.Name
-	case "prefab":
-		dst.Prefab = src.Prefab
-	case "x":
-		dst.X = src.X
-	case "y":
-		dst.Y = src.Y
-	case "posZ":
-		dst.PosZ = src.PosZ
-	case "originX":
-		dst.OriginX = src.OriginX
-	case "originY":
-		dst.OriginY = src.OriginY
-	case "z":
-		dst.Z = src.Z
-	case "rotation":
-		dst.Rotation = src.Rotation
-	case "rotX":
-		dst.RotX = src.RotX
-	case "rotY":
-		dst.RotY = src.RotY
-	case "rotZ":
-		dst.RotZ = src.RotZ
-	case "scaleX":
-		dst.ScaleX = cloneFloat32Ptr(src.ScaleX)
-	case "scaleY":
-		dst.ScaleY = cloneFloat32Ptr(src.ScaleY)
-	case "scaleZ":
-		dst.ScaleZ = cloneFloat32Ptr(src.ScaleZ)
-	case "depth":
-		dst.Depth = src.Depth
-	case "mesh":
-		dst.Mesh = src.Mesh
-	case "model":
-		dst.Model = src.Model
-	case "modelNode":
-		dst.ModelNode = src.ModelNode
-	case "modelMesh":
-		dst.ModelMesh = src.ModelMesh
-	case "modelLights":
-		dst.ModelLights = src.ModelLights
-	case "modelLightIntensity":
-		dst.ModelLightIntensity = cloneFloat32Ptr(src.ModelLightIntensity)
-	case "gridMap":
-		dst.GridMap = src.GridMap
-	case "occluder":
-		dst.Occluder = cloneOccluderDoc(src.Occluder)
-	case "alpha":
-		dst.Alpha = cloneFloat32Ptr(src.Alpha)
-	case "modulate":
-		dst.Modulate = src.Modulate
-	case "selfModulate":
-		dst.SelfModulate = src.SelfModulate
-	case "visible":
-		dst.Visible = cloneBoolPtr(src.Visible)
-	case "visibilityLayers":
-		dst.VisibilityLayers = slices.Clone(src.VisibilityLayers)
-	case "lightMask":
-		dst.LightMask = clonePtr(src.LightMask)
-	case "flipX":
-		dst.FlipX = src.FlipX
-	case "flipY":
-		dst.FlipY = src.FlipY
-	case "sprite":
-		dst.Sprite = cloneSprite(src.Sprite)
-	case "material":
-		dst.Material = src.Material
-	case "particles":
-		dst.Particles = cloneParticlesRef(src.Particles)
-	case "light":
-		dst.Light = src.Light.Clone()
-	case "camera":
-		dst.Camera = src.Camera.Clone()
-	case "scene":
-		dst.Scene = src.Scene
-	case "components":
-		dst.Components = cloneMap(src.Components)
-	case "properties":
-		dst.Properties = cloneMap(src.Properties)
-	case "overrides":
-		if len(src.Overrides) == 0 {
-			dst.Overrides = nil
-		} else {
-			dst.Overrides = make(map[string]sceneformat.ObjectOverride, len(src.Overrides))
-			for k, v := range src.Overrides {
-				dst.Overrides[k] = mergeCloneObjectOverride(v)
-			}
-		}
-	default:
-		switch {
-		case strings.HasPrefix(field, "occluder."):
-			applyOccluderFieldFrom(&dst.Occluder, src.Occluder, strings.TrimPrefix(field, "occluder."))
-		case strings.HasPrefix(field, "sprite."):
-			applySpriteFieldFrom(&dst.Sprite, src.Sprite, strings.TrimPrefix(field, "sprite."))
-		case strings.HasPrefix(field, "particles."):
-			applyParticlesFieldFrom(&dst.Particles, src.Particles, strings.TrimPrefix(field, "particles."))
-		case strings.HasPrefix(field, "light."):
-			applyLightFieldFrom(&dst.Light, src.Light, strings.TrimPrefix(field, "light."))
-		case strings.HasPrefix(field, "camera."):
-			applyCamera3DFieldFrom(&dst.Camera, src.Camera, strings.TrimPrefix(field, "camera."))
-		case strings.HasPrefix(field, "properties."):
-			applyAnyMapPathFrom(&dst.Properties, src.Properties, strings.TrimPrefix(field, "properties."))
-		case strings.HasPrefix(field, "components."):
-			applyAnyMapPathFrom(&dst.Components, src.Components, strings.TrimPrefix(field, "components."))
-		case strings.HasPrefix(field, "overrides."):
-			rest := strings.TrimPrefix(field, "overrides.")
-			target, subField, _ := strings.Cut(rest, ".")
-			srcOO, hasSrc := src.Overrides[target]
-			if !hasSrc {
-				if dst.Overrides != nil {
-					delete(dst.Overrides, target)
-					if len(dst.Overrides) == 0 {
-						dst.Overrides = nil
-					}
-				}
-				return
-			}
-			if dst.Overrides == nil {
-				dst.Overrides = make(map[string]sceneformat.ObjectOverride)
-			}
-			cur, exists := dst.Overrides[target]
-			if !exists || subField == "" {
-				dst.Overrides[target] = mergeCloneObjectOverride(srcOO)
-				return
-			}
-			applyObjectOverrideFieldFrom(&cur, &srcOO, subField)
-			dst.Overrides[target] = cur
-		}
-	}
 }
 
 func formatChangedObjectYAML(id string, base, side *sceneformat.ObjectDoc, conflicts []sceneformat.MergeConflict, _ MergeChoice) string {
