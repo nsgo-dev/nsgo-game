@@ -242,8 +242,10 @@ jobs:
             shard: packages 3/4
           - os: windows-2025
             shard: packages 4/4
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 150 || 75 }}
+    # NSGO_WINDOWS_RUNNER (cirun-windows) moves the Windows shards to GCP Spot VMs, as in ci.yml; unset, they stay on the hosted windows-2025.
+    runs-on: ${{ matrix.os == 'windows-2025' && vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || matrix.os }}
+    # Over the last 5 to 10 releases macOS took at most 88 minutes, Linux 60 and a Windows shard 34.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || matrix.os == 'ubuntu-24.04' && 75 || 50 }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -344,7 +346,8 @@ jobs:
     needs: meta
     if: needs.meta.outputs.mode != 'check'
     runs-on: macos-15
-    timeout-minutes: 60
+    # At most 14 minutes over the last 16 runs.
+    timeout-minutes: 30
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -439,7 +442,8 @@ jobs:
     name: Build Editor & Launcher (${{ matrix.name }})
     needs: meta
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 90 || 60 }}
+    # At most 22 (macOS), 20 (Linux) and 13 (Windows) minutes over the last 15 to 19 runs.
+    timeout-minutes: ${{ matrix.name == 'macOS' && 45 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -748,7 +752,8 @@ jobs:
     name: Build Cave Run (${{ matrix.name }})
     needs: meta
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.name == 'macOS' && 60 || 30 }}
+    # At most 11 (macOS) and 12 (cross-platform) minutes over the last 25 to 32 runs.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

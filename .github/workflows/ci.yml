@@ -32,6 +32,9 @@ jobs:
       examples: ${{ steps.scope.outputs.examples }}
       windows: ${{ steps.scope.outputs.windows }}
       windows_tools: ${{ steps.scope.outputs.windows_tools }}
+      # The packages of windows and windows_tools whose tests Test (Windows) runs; on a pull request only the ones holding a changed file, the rest it only builds. Empty means all of them.
+      windows_run: ${{ steps.narrow.outputs.windows_run }}
+      windows_tools_run: ${{ steps.narrow.outputs.windows_tools_run }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +52,45 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: go run ./internal/ciscope -examples -windows
+      # Test (Windows) took 67 minutes at the median on pull requests (59 runs, 2026-12-17 to 12-19), because a Windows-facing file selects every package whose tests load it, and that is often most of the suite. On a pull request it now builds the test binaries of every selected package but runs the tests of only those that hold a changed file (a golden under testdata counts for the package above it); pushes to main, manual runs and the nightly run still test every package, and Test (Linux) runs everything on every pull request. Setting the repository variable NSGO_PR_FULL_DESKTOP_TESTS to true runs every selected package's tests on pull requests again.
+      - name: Narrow Test (Windows) to the changed packages
+        id: narrow
+        if: github.event_name == 'pull_request' && vars.NSGO_PR_FULL_DESKTOP_TESTS != 'true'
+        env:
+          WINDOWS: ${{ steps.scope.outputs.windows }}
+          WINDOWS_TOOLS: ${{ steps.scope.outputs.windows_tools }}
+        run: |
+          set -euo pipefail
+          # The module a directory's package belongs to: . for the root module, tools for the tools module, anything else for a nested module, whose packages Test (Windows) does not test.
+          module_of() {
+            local dir=$1
+            while [ "$dir" != . ] && [ ! -f "$dir/go.mod" ]; do dir=$(dirname "$dir"); done
+            echo "$dir"
+          }
+          root=() tools=()
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            dir=$(dirname "$path")
+            case /$dir/ in */testdata/*) dir=${dir%%testdata*}; dir=${dir%/}; dir=${dir:-.} ;; esac
+            compgen -G "$dir/*_test.go" >/dev/null || continue
+            case $(module_of "$dir") in
+            .) if [ "$dir" = . ]; then root+=(.); else root+=("./$dir"); fi ;;
+            tools) if [ "$dir" = tools ]; then tools+=(.); else tools+=("./${dir#tools/}"); fi ;;
+            esac
+          done < <(git diff --no-renames --name-only HEAD^1 HEAD | sort -u)
+          # Of the changed packages, those the scope selected; a selection of ./... takes them all.
+          pick() {
+            local selected=$1
+            shift
+            printf '%s\n' "$@" | jq -R . | jq -sc --argjson sel "$selected" 'map(select(. != "")) | unique | map(select(. as $p | $sel | any(. == "./..." or . == $p)))'
+          }
+          windows_run=$(pick "$WINDOWS" "${root[@]}")
+          windows_tools_run=$(pick "$WINDOWS_TOOLS" "${tools[@]}")
+          {
+            echo "windows_run=$windows_run"
+            echo "windows_tools_run=$windows_tools_run"
+          } >> "$GITHUB_OUTPUT"
+          echo "Test (Windows) builds the tests of $WINDOWS (tools: $WINDOWS_TOOLS) and runs those of $windows_run (tools: $windows_tools_run); main tests every package. Set the repository variable NSGO_PR_FULL_DESKTOP_TESTS=true to run them all here." >> "$GITHUB_STEP_SUMMARY"
 
   linux:
     name: Test (Linux)
@@ -297,7 +339,8 @@ jobs:
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && vars.NSGO_LINUX_RUNNER && format('{0}--{1}', vars.NSGO_LINUX_RUNNER, github.run_id) || 'ubuntu-24.04' }}
-    timeout-minutes: 150
+    # Pull requests and pushes took at most 61 and 93 minutes (88 runs, 2026-12-17 to 12-19); nightly.yml's call checks every example and took up to 131.
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 120 || 150 }}
     permissions:
       contents: read
       issues: write
@@ -545,7 +588,8 @@ jobs:
     name: Test (Windows)
     needs: scope
     if: needs.scope.outputs.full == 'true'
-    runs-on: windows-2025
+    # NSGO_WINDOWS_RUNNER (cirun-windows, as in nsgo and headless-kiln) moves this job to a GCP Spot VM defined in nsgo-dev/.cirun, outside the organization's twenty shared runners; unset, it stays on the hosted windows-2025, and fork pull requests get no repository variables.
+    runs-on: ${{ vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || 'windows-2025' }}
     # Windows runs the suite several times more slowly than Linux, mostly in internal/gamecli and pkg/editor, whose tests run one at a time, and in pkg/scenemodel, whose hardware test compiles every shader variant on Direct3D. Test (Linux) runs both modules' whole suites on every change, so a pull request tests here only the packages scope selects (internal/ciscope/windows.go): those whose tests load a changed Go file that can behave differently on Windows (built for only one of Windows and Linux, or importing the file system, processes, the runtime, sockets or NSGo's GPU and system packages), or everything when the toolchain, a dependency, this workflow, an action or the classifier changes. Pushes to main, manual runs and the nightly run test every package.
     timeout-minutes: 120
     defaults:
@@ -571,20 +615,41 @@ jobs:
           GAME_CHECK_ISSUE_LINKS: "1"
           GITHUB_TOKEN: ${{ github.token }}
           PACKAGES: ${{ needs.scope.outputs.windows }}
+          RUN: ${{ needs.scope.outputs.windows_run }}
         run: |
           set -euo pipefail
           mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
-          echo "Testing ${#packages[@]} pattern(s): ${packages[*]}"
-          go tool nsgo test "${packages[@]}" -- -timeout=60m
+          if [ -z "$RUN" ]; then
+            echo "Testing ${#packages[@]} pattern(s): ${packages[*]}"
+            go tool nsgo test "${packages[@]}" -- -timeout=60m
+            exit
+          fi
+          # A pull request: build every selected package's tests, run only the changed packages' (the scope job's Narrow step).
+          echo "Building the tests of ${#packages[@]} pattern(s): ${packages[*]}"
+          go tool nsgo test "${packages[@]}" -- '-run=^$'
+          mapfile -t run < <(jq -r '.[]' <<<"$RUN" | tr -d '\r')
+          if [ "${#run[@]}" -gt 0 ]; then
+            echo "Testing ${#run[@]} changed package(s): ${run[*]}"
+            go tool nsgo test "${run[@]}" -- -timeout=60m
+          fi
       - name: Test the tools module
         if: ${{ !cancelled() && needs.scope.outputs.windows_tools != '[]' }}
         working-directory: tools
         env:
           PACKAGES: ${{ needs.scope.outputs.windows_tools }}
+          RUN: ${{ needs.scope.outputs.windows_tools_run }}
         run: |
           set -euo pipefail
           mapfile -t packages < <(jq -r '.[]' <<<"$PACKAGES" | tr -d '\r')
-          go tool nsgo test "${packages[@]}"
+          if [ -z "$RUN" ]; then
+            go tool nsgo test "${packages[@]}"
+            exit
+          fi
+          go tool nsgo test "${packages[@]}" -- '-run=^$'
+          mapfile -t run < <(jq -r '.[]' <<<"$RUN" | tr -d '\r')
+          if [ "${#run[@]}" -gt 0 ]; then
+            go tool nsgo test "${run[@]}"
+          fi
       # A template's .gitattributes keeps canonical YAML files on LF when a Windows teammate clones a project created with game new under Git for Windows' default core.autocrlf=true, so the template is committed into a fresh repository and cloned that way.
       - name: Test a template cloned with core.autocrlf=true
         if: ${{ !cancelled() }}
@@ -626,7 +691,8 @@ jobs:
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: macos-15
-    timeout-minutes: 45
+    # At most 22 minutes over 73 runs (2026-12-17 to 12-19), nightly's call included.
+    timeout-minutes: 30
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
