@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/internal/gamecli/internal/datatablexlsx"
 	"github.com/nsgo-dev/nsgo-game/pkg/datatable"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/editorcmd"
@@ -559,31 +560,9 @@ func runDataTableImport(a *app, opts dataTableImportOptions) error {
 	return nil
 }
 
-func writeFileAtomicPerm(path string, content []byte, perm os.FileMode) (err error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+func writeFileAtomicPerm(path string, content []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err = tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err = tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return atomicfile.Write(path, content, perm)
 }

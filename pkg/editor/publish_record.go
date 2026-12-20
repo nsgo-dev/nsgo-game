@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 )
 
 const publishRecordVersion = 1
@@ -144,24 +146,7 @@ func SavePublishRecord(projectDir string, rec PublishRecord) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".publish-*.yaml")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, PublishRecordPath(projectDir, rec.Destination))
+	return atomicfile.Write(PublishRecordPath(projectDir, rec.Destination), b, 0o600)
 }
 
 // RecordUpload records a successful artifact upload and clears per-version confirmations.

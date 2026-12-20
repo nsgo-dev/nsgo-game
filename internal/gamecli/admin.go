@@ -9,11 +9,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/admin"
 )
 
@@ -237,20 +237,7 @@ func readNewPassword(a *app) (string, error) {
 	return admin.HashPassword(password, rand.Reader)
 }
 
-// writeFileAtomic replaces path with data through a temporary file in the same directory and a rename, so a service reloading the file never reads half of it.
-func writeFileAtomic(path string, data []byte, perm fs.FileMode) (err error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, os.Remove(tmp.Name()))
-		}
-	}()
-	_, werr := tmp.Write(data)
-	if err := errors.Join(werr, tmp.Chmod(perm), tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+// writeFileAtomic replaces path with data through atomicfile.Write, so a service reloading the file never reads half of it.
+func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
+	return atomicfile.Write(path, data, perm)
 }

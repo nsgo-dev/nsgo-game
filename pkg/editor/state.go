@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/internal/releaseplan"
 	"github.com/nsgo-dev/nsgo-game/pkg/a11y"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
@@ -2027,32 +2027,9 @@ func (e *Editor) SaveFile(path string) error {
 	return nil
 }
 
-// writeFileAtomic writes data to a temporary file beside path and renames it
-// over path, so a crash or a failed write never truncates the previous scene.
+// writeFileAtomic replaces path with data through atomicfile.Write, so a crash or a failed write never truncates the previous scene and, on Windows, a background reader holding the file does not make the save fail.
 func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".scene-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }()
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Chmod(0o644); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return replaceAtomicFile(tmp, path)
+	return atomicfile.Write(path, data, 0o644)
 }
 
 func (e *Editor) canUndo() bool {

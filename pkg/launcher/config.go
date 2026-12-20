@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin/manifest"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"go.yaml.in/yaml/v3"
@@ -388,28 +389,9 @@ func SaveConfig(path string, cfg *Config) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("launcher: config: mkdir %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".launcher-*.yaml")
-	if err != nil {
-		return fmt.Errorf("launcher: config: temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return fmt.Errorf("launcher: config: write: %w", err)
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("launcher: config: close: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("launcher: config: rename: %w", err)
-	}
-	cleanup = false
 	return nil
 }
 

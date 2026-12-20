@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameloop"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/liveops/crashreport"
 )
@@ -408,24 +409,7 @@ func persistCrashReport(dir string, rep CrashReport) error {
 		return err
 	}
 	name := fmt.Sprintf("%020d-%d.json", rep.Timestamp.UnixNano(), rep.Step)
-	tmp, err := os.CreateTemp(dir, ".crash-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, filepath.Join(dir, name))
+	return atomicfile.Write(filepath.Join(dir, name), data, 0o600)
 }
 
 // LoadQueuedReports reads persisted JSON reports in lexical order. Invalid files are skipped.

@@ -1,9 +1,6 @@
 package gamecli
 
 import (
-	"crypto/rand"
-	"encoding/hex"
-	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -13,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/atomicfile"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d/lightbake"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
@@ -258,37 +256,17 @@ func runBakeLightmaps(a *app, inDir, outArg, scenePath string, opts lightbake.Op
 	return nil
 }
 
-// writeRootFileAtomic writes data to rel inside root via a sibling temporary
-// file and atomic rename, ensuring parent directories exist within root.
-func writeRootFileAtomic(root *os.Root, rel string, data []byte, perm os.FileMode) (err error) {
+// writeRootFileAtomic replaces rel inside root with data through atomicfile.WriteIn, ensuring parent directories exist within root.
+func writeRootFileAtomic(root *os.Root, rel string, data []byte, perm os.FileMode) error {
 	if !fs.ValidPath(rel) {
 		return fmt.Errorf("invalid project path %q", rel)
 	}
-	dir := path.Dir(rel)
-	if dir != "." {
+	if dir := path.Dir(rel); dir != "." {
 		if err := root.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return err
-	}
-	tmpRel := path.Join(dir, "."+path.Base(rel)+".tmp-"+hex.EncodeToString(suffix[:]))
-	f, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, root.Remove(tmpRel))
-		}
-	}()
-	_, werr := f.Write(data)
-	if cerr := f.Close(); werr != nil || cerr != nil {
-		return errors.Join(werr, cerr)
-	}
-	return root.Rename(tmpRel, rel)
+	return atomicfile.WriteIn(root, rel, data, perm)
 }
 
 func findSceneObject(doc *sceneformat.SceneDoc, id string) *sceneformat.ObjectDoc {

@@ -1,4 +1,4 @@
-package editor
+package atomicfile
 
 import (
 	"errors"
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestWriteFileAtomicWaitsForWindowsReader(t *testing.T) {
+func TestWriteWaitsForWindowsReader(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "room.yaml")
 	if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
@@ -33,7 +33,7 @@ func TestWriteFileAtomicWaitsForWindowsReader(t *testing.T) {
 		// Release the real Windows handle only after the save begins waiting.
 		release := time.AfterFunc(100*time.Millisecond, func() { _ = reader.Close() })
 		defer release.Stop()
-		if err := writeFileAtomic(path, []byte("after")); err != nil {
+		if err := Write(path, []byte("after"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -43,7 +43,7 @@ func TestWriteFileAtomicWaitsForWindowsReader(t *testing.T) {
 	}
 }
 
-func TestWriteFileAtomicKeepsWindowsDestinationWhenBlocked(t *testing.T) {
+func TestWriteKeepsWindowsDestinationWhenBlocked(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "room.yaml")
 	if err := os.WriteFile(path, []byte("before"), 0o644); err != nil {
@@ -54,7 +54,7 @@ func TestWriteFileAtomicKeepsWindowsDestinationWhenBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reader.Close()
-	if err := writeFileAtomic(path, []byte("after")); !errors.Is(err, errorSharingViolation) && !errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
+	if err := Write(path, []byte("after"), 0o644); !errors.Is(err, errorSharingViolation) && !errors.Is(err, syscall.ERROR_ACCESS_DENIED) {
 		t.Fatalf("save with a persistent reader: %v", err)
 	}
 	data, err := os.ReadFile(path)
