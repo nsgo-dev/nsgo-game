@@ -15,6 +15,7 @@ var headlessPackages = []string{
 	"./internal/atomicfile",
 	"./internal/flashcolor",
 	"./internal/savefile",
+	"./pkg/online/accounts/accountwire",
 	"./pkg/online/gameserver/...",
 	"./pkg/online/leaderboard/selfhost/client",
 	"./pkg/online/admin",
@@ -87,6 +88,29 @@ func TestCPUGeometryPackagesDoNotDependOnRenderer(t *testing.T) {
 		}
 		if len(deps) > 0 {
 			t.Errorf("%s must not depend on the GPU renderer or audio, but pulls in: %s", pattern, strings.Join(deps, ", "))
+		}
+	}
+}
+
+// TestGameClientsDoNotLinkAccountService fails when the game-side liveops SDK links the account service again: it shares only the wire types and errors in accounts/accountwire, so games do not ship the operator admin listener, the audit log, the health handlers or argon2 password hashing (#4182).
+func TestGameClientsDoNotLinkAccountService(t *testing.T) {
+	forbidden := []string{
+		"github.com/nsgo-dev/nsgo-game/pkg/online/accounts",
+		"github.com/nsgo-dev/nsgo-game/pkg/online/admin",
+		"github.com/nsgo-dev/nsgo-game/pkg/online/audit",
+		"github.com/nsgo-dev/nsgo-game/pkg/online/servicehealth",
+		"github.com/nsgo-dev/nsgo-game/pkg/online/internal/passhash",
+		"golang.org/x/crypto/argon2",
+	}
+	for _, pattern := range []string{"./pkg/online/liveops", "./pkg/online/accounts/accountwire"} {
+		out, err := exec.Command("go", "list", "-deps", pattern).CombinedOutput()
+		if err != nil {
+			t.Fatalf("go list -deps %s: %v\n%s", pattern, err, out)
+		}
+		for line := range strings.Lines(string(out)) {
+			if dep := strings.TrimSpace(line); slices.Contains(forbidden, dep) {
+				t.Errorf("%s links %s; import the shared account values from pkg/online/accounts/accountwire instead", pattern, dep)
+			}
 		}
 	}
 }

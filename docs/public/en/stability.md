@@ -168,6 +168,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/modding/modtest` | Experimental | [modding](modding.md) |
 | `game/pkg/motion` | Experimental | [scene](scene.md) |
 | `game/pkg/online/accounts` | Experimental | [accounts](accounts.md) |
+| `game/pkg/online/accounts/accountwire` | Experimental | [accounts](accounts.md) |
 | `game/pkg/online/accounts/authtoken` | Experimental | [accounts](accounts.md) |
 | `game/pkg/online/accounts/identity` | Experimental | [accounts](accounts.md) |
 | `game/pkg/online/accounts/pgstore` | Experimental | [accounts](accounts.md) |

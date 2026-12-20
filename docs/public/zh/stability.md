@@ -168,6 +168,7 @@ order: 204
 | `game/pkg/modding/modtest` | 实验性 | [modding](modding.md) |
 | `game/pkg/motion` | 实验性 | [scene](scene.md) |
 | `game/pkg/online/accounts` | 实验性 | [accounts](accounts.md) |
+| `game/pkg/online/accounts/accountwire` | 实验性 | [accounts](accounts.md) |
 | `game/pkg/online/accounts/authtoken` | 实验性 | [accounts](accounts.md) |
 | `game/pkg/online/accounts/identity` | 实验性 | [accounts](accounts.md) |
 | `game/pkg/online/accounts/pgstore` | 实验性 | [accounts](accounts.md) |

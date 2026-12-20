@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts"
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/accountwire"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -120,13 +120,13 @@ type Account struct {
 	opts         AccountOptions
 	cx           *core.Scope
 	scopeCtx     context.Context
-	profileSig   *core.Signal[accounts.Profile]
+	profileSig   *core.Signal[accountwire.Profile]
 	signedInSig  *core.Signal[bool]
-	session      accounts.Secret
+	session      accountwire.Secret
 	accountID    string
-	profile      accounts.Profile
+	profile      accountwire.Profile
 	appleUser    string
-	token        accounts.Secret
+	token        accountwire.Secret
 	expires      time.Time
 	gen          uint64
 	signedOut    bool
@@ -153,7 +153,7 @@ func NewAccount(opts AccountOptions) *Account {
 	}
 	if opts.Secrets != nil && opts.SecretsKey != "" {
 		if raw, ok := opts.Secrets.Get(opts.SecretsKey); ok && raw != "" {
-			a.session = accounts.NewSecret(raw)
+			a.session = accountwire.NewSecret(raw)
 		}
 		if appleKey := a.appleUserKey(); appleKey != "" {
 			if user, ok := opts.Secrets.Get(appleKey); ok && user != "" {
@@ -179,7 +179,7 @@ func NewAccountForScope(cx *core.Scope, opts AccountOptions) *Account {
 	a := NewAccount(opts)
 	a.cx = cx
 	a.scopeCtx = cx.Context()
-	a.profileSig = core.NewSignalFunc(cx, accounts.Profile{}, profileEqual)
+	a.profileSig = core.NewSignalFunc(cx, accountwire.Profile{}, profileEqual)
 	a.signedInSig = core.NewSignal(cx, !a.session.IsZero())
 
 	a.checkAppleCredentialOnScope()
@@ -202,7 +202,7 @@ func (s coreSecretStore) Get(key string) (string, bool) { v, ok, _ := s.secrets.
 func (s coreSecretStore) Set(key, value string) error   { return s.secrets.Set(key, value) }
 func (s coreSecretStore) Delete(key string) error       { return s.secrets.Delete(key) }
 
-func profileEqual(a, b accounts.Profile) bool {
+func profileEqual(a, b accountwire.Profile) bool {
 	return a.ID == b.ID &&
 		a.Email == b.Email &&
 		a.Created.Equal(b.Created) &&
@@ -253,7 +253,7 @@ func (a *Account) syncSignals() {
 	})
 }
 
-func cloneProfile(p accounts.Profile) accounts.Profile {
+func cloneProfile(p accountwire.Profile) accountwire.Profile {
 	p.Identities = slices.Clone(p.Identities)
 	return p
 }
@@ -316,12 +316,12 @@ func (a *Account) ProfileID() string {
 }
 
 // ProfileSignal returns the reactive signal holding the current account profile for NSGo views, or nil when Account was created without a *core.Scope.
-func (a *Account) ProfileSignal() *core.Signal[accounts.Profile] {
+func (a *Account) ProfileSignal() *core.Signal[accountwire.Profile] {
 	return a.profileSig
 }
 
 // CurrentProfile returns the currently cached account profile. On a scope-backed Account it reads ProfileSignal so views and effects update on sign-in, linking, conflict switches and sign-out.
-func (a *Account) CurrentProfile() accounts.Profile {
+func (a *Account) CurrentProfile() accountwire.Profile {
 	if a.profileSig != nil {
 		return cloneProfile(a.profileSig.Get())
 	}
@@ -484,11 +484,11 @@ func (a *Account) createGuestAndToken(ctx context.Context, gen uint64) (tok stri
 	}
 
 	a.mu.Lock()
-	a.session = accounts.NewSecret(c.Session)
+	a.session = accountwire.NewSecret(c.Session)
 	a.accountID = c.Account
-	a.profile = accounts.Profile{Account: accounts.Account{ID: c.Account}}
+	a.profile = accountwire.Profile{Account: accountwire.Account{ID: c.Account}}
 	a.appleUser = ""
-	a.token = accounts.NewSecret(outTok)
+	a.token = accountwire.NewSecret(outTok)
 	a.expires = outExpires
 	a.signedOut = false
 	a.gen++
@@ -526,10 +526,10 @@ func (a *Account) refresh(ctx context.Context, session string, gen uint64) (tok 
 	updated := false
 	a.accountID = out.Account
 	if a.profile.ID != out.Account {
-		a.profile = accounts.Profile{Account: accounts.Account{ID: out.Account}}
+		a.profile = accountwire.Profile{Account: accountwire.Account{ID: out.Account}}
 		updated = true
 	}
-	a.token = accounts.NewSecret(out.Token)
+	a.token = accountwire.NewSecret(out.Token)
 	a.expires = out.Expires
 	a.mu.Unlock()
 	if updated {
@@ -551,7 +551,7 @@ func (a *Account) CreateGuest(ctx context.Context) error {
 	if err := a.request(ctx, "/v1/guest", map[string]string{}, &c); err != nil {
 		return err
 	}
-	_, err := a.accept(c, "", accounts.Profile{})
+	_, err := a.accept(c, "", accountwire.Profile{})
 	return err
 }
 
@@ -565,7 +565,7 @@ func (a *Account) SignInEmail(ctx context.Context, email, password string) error
 	if err := a.request(ctx, "/v1/signin/email", map[string]string{"email": email, "password": password}, &c); err != nil {
 		return err
 	}
-	_, err := a.accept(c, "", accounts.Profile{})
+	_, err := a.accept(c, "", accountwire.Profile{})
 	return err
 }
 
@@ -579,7 +579,7 @@ func (a *Account) Register(ctx context.Context, email, password string) error {
 	if err := a.request(ctx, "/v1/register", map[string]string{"email": email, "password": password}, &c); err != nil {
 		return err
 	}
-	_, err := a.accept(c, "", accounts.Profile{})
+	_, err := a.accept(c, "", accountwire.Profile{})
 	return err
 }
 
@@ -589,7 +589,7 @@ func (a *Account) SignInIdentity(ctx context.Context, provider, credential strin
 	if err := a.request(ctx, "/v1/signin/identity", map[string]string{"provider": provider, "credential": credential}, &c); err != nil {
 		return err
 	}
-	_, err := a.accept(c, "", accounts.Profile{})
+	_, err := a.accept(c, "", accountwire.Profile{})
 	return err
 }
 
@@ -611,7 +611,7 @@ func (a *Account) SignInWithApple(ctx context.Context, opts core.AppleSignInOpti
 	}, &c); err != nil {
 		return err
 	}
-	_, err = a.accept(c, cred.User, accounts.Profile{})
+	_, err = a.accept(c, cred.User, accountwire.Profile{})
 	return err
 }
 
@@ -628,7 +628,7 @@ func (a *Account) SignInMiniProgram(ctx context.Context, opts core.MiniProgramSi
 	}, &c); err != nil {
 		return err
 	}
-	_, err = a.accept(c, "", accounts.Profile{})
+	_, err = a.accept(c, "", accountwire.Profile{})
 	return err
 }
 
@@ -709,7 +709,7 @@ func (a *Account) linkIdentity(ctx context.Context, provider, credential, appleU
 	if conflict.state == nil {
 		conflict.state = &conflictState{}
 	}
-	conflict.state.credential = accounts.NewSecret(credential)
+	conflict.state.credential = accountwire.NewSecret(credential)
 	conflict.state.appleUser = appleUser
 	if !conflict.state.probe {
 		return conflict
@@ -732,17 +732,17 @@ func (a *Account) linkIdentity(ctx context.Context, provider, credential, appleU
 	var existingCreds credentials
 	if serr := a.request(ctx, "/v1/signin/identity", map[string]string{"provider": provider, "credential": credential}, &existingCreds); serr == nil && existingCreds.Session != "" {
 		conflict.state.existingAccount = existingCreds.Account
-		conflict.state.existingSession = accounts.NewSecret(existingCreds.Session)
-		conflict.state.existingToken = accounts.NewSecret(existingCreds.Token)
+		conflict.state.existingSession = accountwire.NewSecret(existingCreds.Session)
+		conflict.state.existingToken = accountwire.NewSecret(existingCreds.Token)
 		conflict.state.existingExpires = existingCreds.Expires
 		var existingSvc credentials
-		if rerr := a.request(ctx, "/v1/refresh", map[string]string{"session": existingCreds.Session, "audience": accounts.ServiceAudience}, &existingSvc); rerr == nil && existingSvc.Token != "" {
+		if rerr := a.request(ctx, "/v1/refresh", map[string]string{"session": existingCreds.Session, "audience": accountwire.ServiceAudience}, &existingSvc); rerr == nil && existingSvc.Token != "" {
 			if existingProf, perr := a.fetchProfileWithToken(ctx, existingSvc.Token); perr == nil {
 				conflict.Existing = existingProf
 			}
 		}
 		if conflict.Existing.ID == "" {
-			conflict.Existing = accounts.Profile{Account: accounts.Account{ID: existingCreds.Account}}
+			conflict.Existing = accountwire.Profile{Account: accountwire.Account{ID: existingCreds.Account}}
 		}
 	}
 	return conflict
@@ -788,9 +788,9 @@ func (a *Account) ResolveConflict(ctx context.Context, conflict *AccountConflict
 		st.resolving = false
 		if committed {
 			st.resolved = true
-			st.existingSession = accounts.Secret{}
-			st.existingToken = accounts.Secret{}
-			st.credential = accounts.Secret{}
+			st.existingSession = accountwire.Secret{}
+			st.existingToken = accountwire.Secret{}
+			st.credential = accountwire.Secret{}
 		}
 		st.mu.Unlock()
 	}
@@ -861,11 +861,11 @@ func (a *Account) signOutLocal(expectGen uint64, checkGen bool, expectAppleUser 
 	}
 	wasSignedIn := !a.session.IsZero()
 	sess := a.session.Reveal()
-	a.session = accounts.Secret{}
-	a.token = accounts.Secret{}
+	a.session = accountwire.Secret{}
+	a.token = accountwire.Secret{}
 	a.expires = time.Time{}
 	a.accountID = ""
-	a.profile = accounts.Profile{}
+	a.profile = accountwire.Profile{}
 	a.appleUser = ""
 	a.signedOut = true
 	a.gen++
@@ -990,12 +990,12 @@ func (a *Account) requestMiniProgramCredential(ctx context.Context, opts core.Mi
 	}
 }
 
-func (a *Account) accept(c credentials, appleUser string, prof accounts.Profile) (string, error) {
+func (a *Account) accept(c credentials, appleUser string, prof accountwire.Profile) (string, error) {
 	if c.Session == "" || c.Token == "" {
 		return "", errors.New("liveops: account service returned incomplete credentials")
 	}
 	if prof.ID == "" {
-		prof = accounts.Profile{Account: accounts.Account{ID: c.Account}}
+		prof = accountwire.Profile{Account: accountwire.Account{ID: c.Account}}
 	}
 	a.secretsMu.Lock()
 	if err := a.persistSessionLocked(c.Session, appleUser); err != nil {
@@ -1004,7 +1004,7 @@ func (a *Account) accept(c credentials, appleUser string, prof accounts.Profile)
 	}
 	a.mu.Lock()
 	prevSession := a.session.Reveal()
-	a.session = accounts.NewSecret(c.Session)
+	a.session = accountwire.NewSecret(c.Session)
 	a.accountID = c.Account
 	a.profile = cloneProfile(prof)
 	a.appleUser = appleUser
@@ -1013,10 +1013,10 @@ func (a *Account) accept(c credentials, appleUser string, prof accounts.Profile)
 	a.flight = nil
 	// A sign-in returns a token for the game servers' audience. Keep it only when that is the audience Token hands out; otherwise the first Token call refreshes for opts.Audience, since a service such as cloudsave refuses a game-server token.
 	if a.opts.Audience == "" {
-		a.token = accounts.NewSecret(c.Token)
+		a.token = accountwire.NewSecret(c.Token)
 		a.expires = c.Expires
 	} else {
-		a.token = accounts.Secret{}
+		a.token = accountwire.Secret{}
 		a.expires = time.Time{}
 	}
 	a.mu.Unlock()
@@ -1052,10 +1052,10 @@ type credentials struct {
 type conflictState struct {
 	probe           bool
 	existingAccount string
-	existingSession accounts.Secret
-	existingToken   accounts.Secret
+	existingSession accountwire.Secret
+	existingToken   accountwire.Secret
 	existingExpires time.Time
-	credential      accounts.Secret
+	credential      accountwire.Secret
 	appleUser       string
 	mu              sync.Mutex
 	resolving       bool
@@ -1066,8 +1066,8 @@ type conflictState struct {
 // Current holds the currently signed-in account's profile and Existing holds the profile of the account that already owns the identity.
 type AccountConflict struct {
 	Provider string
-	Current  accounts.Profile
-	Existing accounts.Profile
+	Current  accountwire.Profile
+	Existing accountwire.Profile
 
 	state *conflictState
 }
@@ -1078,31 +1078,31 @@ func (e *AccountConflict) Error() string {
 }
 
 // Profile returns the signed-in account profile from the account service and updates the cached profile signal.
-func (a *Account) Profile(ctx context.Context) (accounts.Profile, error) {
+func (a *Account) Profile(ctx context.Context) (accountwire.Profile, error) {
 	tok, gen, err := a.serviceToken(ctx)
 	if err != nil {
-		return accounts.Profile{}, err
+		return accountwire.Profile{}, err
 	}
 	p, err := a.fetchProfileWithToken(ctx, tok)
 	if err != nil {
-		return accounts.Profile{}, err
+		return accountwire.Profile{}, err
 	}
 	a.storeCachedProfile(p, gen)
 	return p, nil
 }
 
-func (a *Account) fetchProfileWithToken(ctx context.Context, token string) (accounts.Profile, error) {
+func (a *Account) fetchProfileWithToken(ctx context.Context, token string) (accountwire.Profile, error) {
 	var out struct {
 		Account, Email, Created string
 		Guest                   bool
-		Identities              []accounts.Identity
+		Identities              []accountwire.Identity
 	}
 	if err := a.requestWithToken(ctx, "/v1/me", nil, &out, token); err != nil {
-		return accounts.Profile{}, err
+		return accountwire.Profile{}, err
 	}
 	created, _ := time.Parse(time.RFC3339Nano, out.Created)
-	return accounts.Profile{
-		Account:    accounts.Account{ID: out.Account, Email: out.Email, Created: created},
+	return accountwire.Profile{
+		Account:    accountwire.Account{ID: out.Account, Email: out.Email, Created: created},
 		Identities: out.Identities,
 	}, nil
 }
@@ -1113,7 +1113,7 @@ func (a *Account) refreshCachedProfile(ctx context.Context, token string, gen ui
 	}
 }
 
-func (a *Account) storeCachedProfile(p accounts.Profile, gen uint64) {
+func (a *Account) storeCachedProfile(p accountwire.Profile, gen uint64) {
 	a.mu.Lock()
 	updated := a.gen == gen
 	if updated {
@@ -1135,7 +1135,7 @@ func (a *Account) serviceToken(ctx context.Context) (string, uint64, error) {
 		return "", 0, ErrSignedOut
 	}
 	var c credentials
-	if err := a.request(ctx, "/v1/refresh", map[string]string{"session": session, "audience": accounts.ServiceAudience}, &c); err != nil {
+	if err := a.request(ctx, "/v1/refresh", map[string]string{"session": session, "audience": accountwire.ServiceAudience}, &c); err != nil {
 		if errors.Is(err, ErrSignedOut) {
 			a.signOutLocal(gen, true, "", SignOutSessionRevoked)
 		}
@@ -1208,7 +1208,7 @@ func decodeAccountError(path string, body any, statusCode int, status string, ra
 	if statusCode == http.StatusConflict && path == "/v1/link/identity" {
 		switch errResp.Error {
 		case "already_linked":
-			return fmt.Errorf("liveops: account service: %w", accounts.ErrAlreadyLinked)
+			return fmt.Errorf("liveops: account service: %w", accountwire.ErrAlreadyLinked)
 		case "taken":
 			provider, _ := body.(map[string]string)
 			return &AccountConflict{Provider: provider["provider"], state: &conflictState{probe: true}}
@@ -1220,9 +1220,9 @@ func decodeAccountError(path string, body any, statusCode int, status string, ra
 
 	switch errResp.Error {
 	case "guests_disabled":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrGuestsDisabled)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrGuestsDisabled)
 	case "suspended":
-		sus := &accounts.SuspendedError{Reason: errResp.Reason}
+		sus := &accountwire.SuspendedError{Reason: errResp.Reason}
 		if errResp.Until != "" {
 			if t, err := time.Parse(time.RFC3339Nano, errResp.Until); err == nil {
 				sus.Until = t
@@ -1230,21 +1230,21 @@ func decodeAccountError(path string, body any, statusCode int, status string, ra
 		}
 		return sus
 	case "not_found":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrNotFound)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrNotFound)
 	case "taken":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrTaken)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrTaken)
 	case "already_linked":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrAlreadyLinked)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrAlreadyLinked)
 	case "last_credential":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrLastCredential)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrLastCredential)
 	case "invalid_email":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrInvalidEmail)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrInvalidEmail)
 	case "weak_password":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrWeakPassword)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrWeakPassword)
 	case "unknown_provider":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrUnknownProvider)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrUnknownProvider)
 	case "unknown_audience":
-		return fmt.Errorf("liveops: account service: %w", accounts.ErrUnknownAudience)
+		return fmt.Errorf("liveops: account service: %w", accountwire.ErrUnknownAudience)
 	}
 	if errResp.Error != "" {
 		return fmt.Errorf("liveops: account service: %s (%s)", status, errResp.Error)

@@ -20,11 +20,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/accountwire"
 	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/authtoken"
 )
 
 // ServiceAudience is the audience of tokens for the account service itself: GET /v1/me and the link endpoints accept only these, so a game server that holds a player's game token cannot read or change the account. A device gets one with RefreshFor.
-const ServiceAudience = authtoken.AccountServiceAudience
+const ServiceAudience = accountwire.ServiceAudience
 
 // IdentityVerifier checks a credential a device got from an identity provider and returns the provider's stable subject for the player. A verifier for Game Center checks the signed identity against Apple's certificate, one for Play Games exchanges the server auth code, one for Steam authenticates the session ticket with the Steam Web API, and one for an OAuth provider verifies the OpenID Connect ID token.
 //
@@ -114,11 +115,7 @@ type Credentials struct {
 }
 
 // Profile is an account with its linked identities.
-type Profile struct {
-	Account
-	// Identities are the account's linked identities, sorted by provider.
-	Identities []Identity
-}
+type Profile = accountwire.Profile
 
 // Export is the portable account data document returned by DataExport and GET /v1/me/export: {"account": {"id", "email", "created"}, "identities": [{"provider", "subject"}]}, email omitted for none and identities sorted by provider. It intentionally excludes session secrets and password hashes.
 type Export struct {
@@ -151,9 +148,6 @@ func (s *Service) DeleteAccount(ctx context.Context, accountID string) error {
 	s.log.InfoContext(ctx, "accounts: account deleted", "account", accountID)
 	return nil
 }
-
-// Guest reports whether the account has neither an email address nor an identity, so only its sessions can sign in to it.
-func (p Profile) Guest() bool { return p.Email == "" && len(p.Identities) == 0 }
 
 // New returns a service with the configuration and options. The token signer is built from cfg's issuer, audience and TTL and opts.Key.
 func New(cfg Config, opts Options) (*Service, error) {

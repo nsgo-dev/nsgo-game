@@ -4,31 +4,33 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/accounts/accountwire"
 )
 
 var (
 	// ErrNotFound reports an account, session or identity that does not exist.
-	ErrNotFound = errors.New("accounts: not found")
+	ErrNotFound = accountwire.ErrNotFound
 	// ErrTaken reports an email address or identity that belongs to another account.
-	ErrTaken = errors.New("accounts: already belongs to another account")
+	ErrTaken = accountwire.ErrTaken
 	// ErrAlreadyLinked reports an account that already has an email address, or already has an identity of the provider.
-	ErrAlreadyLinked = errors.New("accounts: account already linked")
+	ErrAlreadyLinked = accountwire.ErrAlreadyLinked
 	// ErrInvalidCredentials reports a wrong email address or password, an unknown or revoked session, or an identity credential its verifier refused. It never says which.
 	ErrInvalidCredentials = errors.New("accounts: invalid credentials")
 	// ErrInvalidEmail reports an email address that is not a plain address.
-	ErrInvalidEmail = errors.New("accounts: invalid email address")
+	ErrInvalidEmail = accountwire.ErrInvalidEmail
 	// ErrWeakPassword reports a password shorter than the configured minimum or longer than MaxPasswordBytes.
-	ErrWeakPassword = errors.New("accounts: password too short or too long")
+	ErrWeakPassword = accountwire.ErrWeakPassword
 	// ErrUnknownProvider reports an identity provider the service has no verifier for.
-	ErrUnknownProvider = errors.New("accounts: unknown identity provider")
+	ErrUnknownProvider = accountwire.ErrUnknownProvider
 	// ErrUnknownAudience reports a token request for an audience that is neither the game's, ServiceAudience nor one of Config.Audiences.
-	ErrUnknownAudience = errors.New("accounts: unknown token audience")
+	ErrUnknownAudience = accountwire.ErrUnknownAudience
 	// ErrGuestsDisabled reports CreateGuest on a service configured with DisableGuests.
-	ErrGuestsDisabled = errors.New("accounts: guest accounts are disabled")
+	ErrGuestsDisabled = accountwire.ErrGuestsDisabled
 	// ErrLastCredential reports an attempt to remove the account's last way to sign in.
-	ErrLastCredential = errors.New("accounts: cannot remove the last sign-in method")
+	ErrLastCredential = accountwire.ErrLastCredential
 	// ErrSuspended reports a sign-in or refresh of a suspended account. The service returns it as a *SuspendedError, which carries the suspension's end and public reason.
-	ErrSuspended = errors.New("accounts: account suspended")
+	ErrSuspended = accountwire.ErrSuspended
 	// ErrInvalidSearchLimit reports a SearchAccounts limit outside 1 to MaxSearchLimit.
 	ErrInvalidSearchLimit = errors.New("accounts: search limit must be from 1 to 1000")
 	// ErrInvalidCode reports an unknown, expired, already-used or malformed verification or password-reset code. It never says which.
@@ -45,37 +47,10 @@ var (
 const MaxSearchLimit = 1000
 
 // Account is one player's account.
-type Account struct {
-	// ID is the account's permanent random ID, the key of everything the game keeps for the player.
-	ID string `json:"id"`
-	// Email is the account's normalized email address, empty for none.
-	Email string `json:"email,omitempty"`
-	// EmailVerified reports whether the account's email address has been verified.
-	EmailVerified bool `json:"emailVerified,omitempty"`
-	// Created is when the account was created, to the millisecond.
-	Created time.Time `json:"created"`
-	// Suspension is the account's suspension, nil for none. It is left out of the account's JSON, and so out of the player's data export.
-	Suspension *Suspension `json:"-"`
-	// RealName is the account's real-name verification metadata (status, birth year/month, verification time), nil when unverified. It never holds a plaintext legal name or Resident ID number.
-	RealName *RealName `json:"realName,omitempty"`
-}
+type Account = accountwire.Account
 
 // Suspension keeps an account from signing in and refreshing its sessions until it ends. Its sessions are kept, so they refresh again once it is lifted or over; tokens issued before it began stay valid until they expire.
-type Suspension struct {
-	// Since is when the suspension was set, to the millisecond.
-	Since time.Time
-	// Until is when the suspension ends, to the millisecond; zero means it lasts until an operator lifts it.
-	Until time.Time
-	// Reason is the reason shown to the player, empty for none.
-	Reason string
-	// Actor names who set the suspension, such as "op:ada".
-	Actor string
-}
-
-// ActiveAt reports whether the suspension is in force at t: it has no end or ends after t. A nil suspension is never active.
-func (s *Suspension) ActiveAt(t time.Time) bool {
-	return s != nil && (s.Until.IsZero() || s.Until.After(t))
-}
+type Suspension = accountwire.Suspension
 
 // AccountQuery selects the accounts SearchAccounts returns. Every field set must match; a zero query matches every account.
 type AccountQuery struct {
@@ -102,12 +77,7 @@ type AccountPage struct {
 }
 
 // Identity is an account's identity at a provider, such as a Game Center player or a Steam user.
-type Identity struct {
-	// Provider names the provider, such as "gamecenter", "playgames", "steam" or "google".
-	Provider string `json:"provider"`
-	// Subject is the provider's stable ID for the player.
-	Subject string `json:"subject"`
-}
+type Identity = accountwire.Identity
 
 // Session is one signed-in device. The store keeps only a hash of the session's secret.
 type Session struct {

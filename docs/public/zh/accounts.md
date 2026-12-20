@@ -12,6 +12,7 @@ order: 136
 | 包 | 内容 |
 | --- | --- |
 | `accounts` | `Service`、`Config`、`Store` 接口、`MemoryStore`、argon2id 密码哈希与 HTTP `Handler` |
+| `accounts/accountwire` | 服务与 `liveops.Account` 共用的账号、资料与身份类型、`Secret`、`ServiceAudience` 和错误哨兵；只依赖标准库 |
 | `accounts/authtoken` | Ed25519 令牌 `Signer` 与离线 `Verifier`、`KeySet` YAML 文件和 PEM 签名密钥 |
 | `accounts/sqlitestore` | 存于 SQLite 文件的 `Store`（纯 Go，无 cgo）；本地开发、测试或带持久卷的单节点 |
 | `accounts/pgstore` | 存于 Postgres 的 `Store`，可供多个服务进程共享（生产环境） |

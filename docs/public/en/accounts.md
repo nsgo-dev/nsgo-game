@@ -12,6 +12,7 @@ The service is server-side code in its own packages. A game client or game serve
 | Package | What it holds |
 | --- | --- |
 | `accounts` | `Service`, `Config`, the `Store` interface, `MemoryStore`, argon2id password hashing and the HTTP `Handler` |
+| `accounts/accountwire` | The account, profile and identity types, `Secret`, `ServiceAudience` and the error sentinels the service and `liveops.Account` share; standard library only |
 | `accounts/authtoken` | Ed25519 token `Signer` and offline `Verifier`, the `KeySet` YAML file and PEM signing keys |
 | `accounts/sqlitestore` | A `Store` in a SQLite file (pure Go, no cgo); local development, tests, or a single durable node |
 | `accounts/pgstore` | A `Store` in Postgres, shared by several service processes (production) |
