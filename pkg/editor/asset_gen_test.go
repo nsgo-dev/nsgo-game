@@ -286,16 +286,19 @@ window: {width: 640, height: 360}
 	if err := os.WriteFile(filepath.Join(dir, "game.yaml"), []byte(gameYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	briefYAML := `art:
-  summary: "16 px pixel art, 4-colour shading, cold stone with warm torch light. 1 px dark outline on characters."
-  pixelGrid: 16
-  maxColors: 4
-  outlineColors: 1
-  minContrast: 3.0
-audio:
-  targetLoudnessDB: -14.0
-  maxPeakDB: -0.5
-  toleranceDB: 3.0
+	briefYAML := `version: 1
+art:
+  direction: "16 px pixel art, 4-colour shading, cold stone with warm torch light. 1 px dark outline on characters."
+assets:
+  art:
+    pixelGrid: 16
+    maxColors: 4
+    outlineColors: 1
+    minContrast: 3.0
+  audio:
+    targetLoudnessDB: -14.0
+    maxPeakDB: -0.5
+    toleranceDB: 3.0
 `
 	if err := os.WriteFile(filepath.Join(dir, "brief.yaml"), []byte(briefYAML), 0o644); err != nil {
 		t.Fatal(err)
@@ -827,7 +830,7 @@ func TestAssetGeneratorPathTraversalAndSymlinkContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 	outsideBrief := filepath.Join(outsideDir, "outside_brief.yaml")
-	if err := os.WriteFile(outsideBrief, []byte("art:\n  summary: ESCAPED_BRIEF\n  pixelGrid: 8\n"), 0o644); err != nil {
+	if err := os.WriteFile(outsideBrief, []byte("version: 1\nart:\n  direction: ESCAPED_BRIEF\nassets:\n  art:\n    pixelGrid: 8\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1385,4 +1388,94 @@ func TestAssetGeneratorComposesPromptOncePerCall(t *testing.T) {
 	if src.Prompt != "ice slime, frost on top" {
 		t.Fatalf("source.yaml prompt = %q, want the person's refined prompt %q", src.Prompt, "ice slime, frost on top")
 	}
+}
+
+// brief.yaml has one reader: the asset generator takes its limits from the typed assets section project.ParseBrief accepts, and a brief that section's schema refuses is reported instead of silently replaced by defaults.
+func TestAssetGeneratorReadsBriefAssetsAndReportsSchemaErrors(t *testing.T) {
+	ed, dir := newAssetGenTestProject(t)
+	defer ed.DisconnectAllAssetGenerators()
+	briefPath := filepath.Join(dir, "brief.yaml")
+
+	typed := `version: 1
+pitch: Pitch only used when no art direction is written.
+artDirection: Chunky low-poly props.
+assets:
+  art:
+    pixelGrid: 8
+    maxColors: 6
+    outlineColors: 0
+    minContrast: 4.5
+    backgrounds:
+      - id: night
+        label: Night
+        color: '#101820'
+  models:
+    maxTriangles: 300
+    maxTextures: 1
+    maxTextureSize: 256
+    maxBounds: 2.5
+  audio:
+    targetLoudnessDB: -18
+    maxPeakDB: -1
+    toleranceDB: 2
+`
+	if err := os.WriteFile(briefPath, []byte(typed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := ed.LoadAssetStyleBrief()
+	if msg := ed.AssetStyleBriefError(); msg != "" {
+		t.Fatalf("AssetStyleBriefError() = %q for a valid brief", msg)
+	}
+	if got.Summary != "Chunky low-poly props." || got.PixelGrid != 8 || got.MaxColors != 6 || got.OutlineColors != 0 || got.MinContrast != 4.5 {
+		t.Fatalf("art limits = %+v", got)
+	}
+	if got.MaxModelTriangles != 300 || got.MaxModelTextures != 1 || got.MaxModelTextureDim != 256 || got.MaxModelBounds != 2.5 {
+		t.Fatalf("model limits = %+v", got)
+	}
+	if got.TileSize != 8 {
+		t.Fatalf("TileSize = %d, want the pixel grid 8 when assets.tiles is omitted", got.TileSize)
+	}
+	if got.TargetLoudDB != -18 || got.MaxPeakDB != -1 || got.LoudnessTolDB != 2 {
+		t.Fatalf("audio limits = %+v", got)
+	}
+	night, err := core.ParseColor("#101820")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Backgrounds) != 1 || got.Backgrounds[0].ID != "night" || got.Backgrounds[0].Label != "Night" || got.Backgrounds[0].Color != night {
+		t.Fatalf("Backgrounds = %+v", got.Backgrounds)
+	}
+
+	if err := os.WriteFile(briefPath, []byte("version: 1\nart:\n  direction: Old dialect\n  pixelGrid: 8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = ed.LoadAssetStyleBrief()
+	msg := ed.AssetStyleBriefError()
+	if !strings.Contains(msg, "brief.yaml") || !strings.Contains(msg, "pixelGrid") {
+		t.Fatalf("AssetStyleBriefError() = %q, want the schema error naming brief.yaml and pixelGrid", msg)
+	}
+	def := editor.DefaultAssetStyleBrief()
+	if got.Summary != def.Summary || got.PixelGrid != def.PixelGrid {
+		t.Fatalf("brief after schema error = %+v, want defaults", got)
+	}
+	ed.SetAssetGeneratorOpen(true)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return editor.EditorView(cx, ed)
+	}, nsgotest.Size(1440, 900), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
+	if app.Find("id:asset-gen-brief-error") == nil {
+		t.Fatal("asset-gen-brief-error not rendered for a brief the schema refuses")
+	}
+
+	if err := os.WriteFile(briefPath, []byte("version: 1\nassets:\n  art:\n    pixelGrid: 8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.Post(func() { ed.LoadAssetStyleBrief() })
+	app.Settle()
+	if msg := ed.AssetStyleBriefError(); msg != "" {
+		t.Fatalf("AssetStyleBriefError() = %q after fixing brief.yaml", msg)
+	}
+	if app.Exists("id:asset-gen-brief-error") {
+		t.Fatal("asset-gen-brief-error still rendered after fixing brief.yaml")
+	}
+	ed.CloseAssetGenerator()
 }

@@ -186,6 +186,7 @@ type assetGenViewSnapshot struct {
 	selectedCand    *GeneratedCandidate
 	selectedReq     *AssetGenerationRequest
 	brief           AssetStyleBrief
+	briefErr        string
 	bg              AssetPreviewBackground
 	licenses        []credits.GeneratedAssetLicense
 	licenseScanErr  string
@@ -225,6 +226,7 @@ func (e *Editor) snapshotAssetGenView() assetGenViewSnapshot {
 	activeSndID := e.assetGen.activeSoundReqID
 	brief := e.assetGen.brief
 	brief.Backgrounds = slicesCopy(brief.Backgrounds)
+	briefErr := e.assetGen.briefErr
 	bg := currentPreviewBGLocked(&e.assetGen)
 	licenses := slicesCopy(e.assetGen.licenses)
 	licScanErr := e.assetGen.licenseScanErr
@@ -289,6 +291,7 @@ func (e *Editor) snapshotAssetGenView() assetGenViewSnapshot {
 		selectedCand:    selectedCand,
 		selectedReq:     selectedReq,
 		brief:           brief,
+		briefErr:        briefErr,
 		bg:              bg,
 		licenses:        licenses,
 		licenseScanErr:  licScanErr,
@@ -1766,6 +1769,24 @@ func assetGenRightInspectorBody(ed *Editor, snap assetGenViewSnapshot, onBeginEd
 			},
 		},
 	)
+	if snap.briefErr != "" {
+		styleNodes = append(styleNodes, core.View{
+			TestID: "asset-gen-brief-error",
+			Style: core.Style{
+				Padding:      core.Symmetric(8, 10),
+				CornerRadius: 8,
+				Background:   p.Raised,
+				BorderWidth:  1.5,
+				BorderColor:  p.Removed.Fg,
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: snap.briefErr,
+					Style:   core.Style{FontSize: 11.5, Color: p.Removed.Fg},
+				},
+			},
+		})
+	}
 	if snap.selectedCand != nil {
 		for _, sc := range snap.selectedCand.Checks {
 			sym := lucide.Check
