@@ -577,7 +577,7 @@ jobs:
         if: ${{ !cancelled() && contains(fromJSON(needs.scope.outputs.examples), 'fieldmedic') }}
         run: |
           set -euo pipefail
-          for pkg in ./pkg/tooling/gamedebug ./pkg/tooling/hotreload ./pkg/tooling/devstate; do
+          for pkg in ./pkg/tooling/gamedebug ./pkg/tooling/gamedebug/netdebug ./pkg/tooling/hotreload ./pkg/tooling/devstate; do
             GOFLAGS=-tags=release go tool nsgo test "$pkg"
           done
           for pkg in ./pkg/physics ./pkg/physics3d/physics3ddebug; do
