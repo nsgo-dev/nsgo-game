@@ -195,7 +195,7 @@ saver := save.NewGame()
 saver.Register("bag", 1, bag.SavePart())
 saver.Register("gear", 1, gear.SavePart())
 saver.Register("quests", 1, quests.SavePart())
-saver.Register("dialogue", 1, dialogueRunner.SavePart())
+saver.Register("dialogue", 1, dialogueRunner.Part())
 saver.Register("persistence", 1, persistence)
 saver.Register("player", 1, save.ValuePart(&player))
 
@@ -208,7 +208,7 @@ if err := saver.Load(store, "slot1"); err != nil {
 ```
 
 - **Slot layout**: `Game.Save` writes `{"parts": {"<name>": {"version": N, "data": ...}}}` inside the `Store` envelope, with part keys in deterministic order.
-- **Built-in `SavePart()` adapters**: `inventory.Container`, `inventory.Equipment`, `quest.Log`, `stats.Sheet`, `ability.Caster`, `flow.Machine[S]`, `dialogue.Runner`, and `entities.World` each expose `SavePart() save.Part`. `save.Persistence` implements `save.Part`, `save.StagedPart`, and `save.Resetter` directly.
+- **Built-in adapters**: `inventory.Container`, `inventory.Equipment`, `quest.Log`, `stats.Sheet`, `ability.Caster`, and `entities.World` each expose `SavePart()`, and `flow.Machine[S]`, `flow.EventRunner`, and `dialogue.Runner` expose `Part()`. Every adapter except `entities.World`'s returns a `savepart.Part`, which satisfies `save.Part` without linking `pkg/save`, so headless code can use those packages without NSGo; `flow` and `dialogue` still keep their deprecated `SavePart() save.Part`. `save.Persistence` implements `save.Part`, `save.StagedPart`, and `save.Resetter` directly.
 - **Custom parts**: wrap a pointer with `save.ValuePart(&state)`, a save/load pair with `save.FuncPart(saveFn, loadFn, resetFn...)`, or a two-phase validate-then-apply pair with `save.StagedFuncPart(saveFn, prepareFn, resetFn...)`.
 - **All-or-nothing loads**: `Game.Load` runs through `Store.LoadChecked`, validates and migrates every part before mutating live state, and applies all parts in registration order. Every built-in adapter implements `save.StagedPart` (`PrepareLoad`), so a failure never touches any subsystem; plain `save.Part` implementations are snapshotted before commit and rolled back on failure. If the primary copy fails part validation, `Store.LoadChecked` automatically tries the backup copy.
 - **Per-part versions, migrations, and newly added parts**: bump an individual part's version and pass `save.WithPartMigration(from, fn)` (or `saver.RegisterMigration(name, from, fn)`). When an older slot omits a part added in a newer build, `Game.Load` initializes it from `save.WithPartDefault(v)` if given, calls `ResetState()` if the part implements `save.Resetter` (as all built-in adapters do), or leaves it untouched. A part with a newer version than registered returns `ErrFutureVersion`, and a missing step returns `ErrMissingMigration`, both without downgrading to an older backup.

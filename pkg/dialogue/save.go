@@ -5,11 +5,19 @@ import (
 	"maps"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/save/savepart"
 )
 
-// SavePart returns a save.Part (implementing save.StagedPart and save.Resetter) that saves and restores r's variables and node visit counts through save.Game. Loading stages the maps before mutating r, and clears variables and visit counts when loading an older save slot that omits it.
+// SavePart returns r.Part as a save.Part.
+//
+// Deprecated: Use Runner.Part, which returns the same part without linking pkg/save.
 func (r *Runner) SavePart() save.Part {
-	return save.StagedFuncPart(
+	return r.Part()
+}
+
+// Part returns a savepart.Part (structurally implementing save.Part, save.StagedPart and save.Resetter) that saves and restores r's variables and node visit counts through save.Game. Loading stages the maps before mutating r, and clears variables and visit counts when loading an older save slot that omits it.
+func (r *Runner) Part() savepart.Part {
+	return savepart.StagedFuncPart(
 		func() (State, error) {
 			if r == nil {
 				return State{}, errors.New("dialogue: nil runner")

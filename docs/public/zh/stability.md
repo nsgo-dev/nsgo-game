@@ -292,7 +292,7 @@ order: 204
 | `game/pkg/rpgdata` | 实验性 | [rpgdata](rpgdata.md) |
 | `game/pkg/rts` | 实验性 | [rts](rts.md) |
 | `game/pkg/save` | 稳定 | [save](save.md) |
-| `game/pkg/save/savepart` | 实验性 | [save](save.md) |
+| `game/pkg/save/savepart` | 稳定 | [save](save.md) |
 | `game/pkg/save/savetest` | 实验性 | [save](save.md) |
 | `game/pkg/scene` | 稳定 | [scene](scene.md) |
 | `game/pkg/scene3d` | 实验性 | [scene3d](scene3d.md) |
