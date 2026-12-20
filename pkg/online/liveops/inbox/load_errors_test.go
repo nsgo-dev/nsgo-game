@@ -30,6 +30,18 @@ posts:
 		_, err := inbox.ParseNews(data)
 		loaderrtest.ExpectField(t, err, "", data, "posts[0].audience.minAppVersion")
 	})
+	t.Run("empty prerelease identifier in minAppVersion", func(t *testing.T) {
+		data := []byte(`version: 1
+posts:
+  - id: p1
+    titleKey: t
+    bodyKey: b
+    audience:
+      minAppVersion: 1.0.0-rc..1
+`)
+		_, err := inbox.ParseNews(data)
+		loaderrtest.ExpectField(t, err, "", data, "posts[0].audience.minAppVersion")
+	})
 	t.Run("end before start", func(t *testing.T) {
 		data := []byte(`version: 1
 posts:
