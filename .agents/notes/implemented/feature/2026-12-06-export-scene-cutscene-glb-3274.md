@@ -12,9 +12,11 @@ Three components implement animated GLB export on top of a shared `internal/glb`
 
 ### Shared GLB framing and accessor builder (`internal/glb`)
 
-`internal/glb` owns the 12-byte GLB header, 4-byte space-padded JSON chunk, optional 4-byte zero-padded BIN chunk (`Write`/`Encode`), and `BufferBuilder` (`AddBufferView`, `AddScalars`, `AddVec2`, `AddVec3`, `AddQuats`, `AddIndicesUint32`, `AddIndicesCompact`). Both `pkg/world3d/csg/glb.go` and `pkg/scenemodel/encode_glb.go` delegate binary packing and container framing to `internal/glb`, avoiding a second GLB encoder while keeping `csg.EncodeGLB` deterministic and compatible with existing bake tests. Negative zero (`-0.0`) is canonicalized to `+0.0` before writing binary floats or JSON.
+`internal/glb` owns the 12-byte GLB header, 4-byte space-padded JSON chunk, optional 4-byte zero-padded BIN chunk (`Write`/`Encode`), and `BufferBuilder` (`AddBufferView`, `AddScalars`, `AddVec2`, `AddVec3`, `AddQuats`, `AddIndicesUint32`, `AddIndicesCompact`). `pkg/world3d/csg/glb.go` delegates binary packing and container framing to `internal/glb` (as `scenemodel.EncodeGLB` did until it became an `ExportGLB` wrapper in nsgo-dev/nsgo-game#4179, [EncodeGLB as an ExportGLB wrapper](../simplification/2026-12-20-encodeglb-exportglb-wrapper-4179.md)), avoiding a second GLB encoder while keeping `csg.EncodeGLB` deterministic and compatible with existing bake tests. Negative zero (`-0.0`) is canonicalized to `+0.0` before writing binary floats or JSON.
 
 ### Built scene GLB encoder (`scenemodel.EncodeGLB`)
+
+Since nsgo-dev/nsgo-game#4179 `EncodeGLB` wraps `ExportGLB` with the node tree and names below and is deprecated; [EncodeGLB as an ExportGLB wrapper](../simplification/2026-12-20-encodeglb-exportglb-wrapper-4179.md) records the change.
 
 `scenemodel.EncodeGLB(b *Built, opts GLBExportOptions) ([]byte, error)` walks every `scene3d.Node` reachable from `Built.Layers` in deterministic document order (recovered from the shared parent's `Children()` slice with lexicographic fallback for detached layers):
 

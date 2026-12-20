@@ -770,15 +770,17 @@ app.Progress("id:cutscene", 3*time.Second, 3*time.Second) // done 收到 Finishe
 
 ## 将 3D 时间轴过场动画导出为 GLB
 
-`cutscene.SampleGLTFAnimation(player, built, fps)` 按固定帧率（`fps` 取值 `1..240`）对 3D `TimelinePlayer` 采样，返回可供 `scenemodel.ExportGLB`（通过 `ExportOptions.Animations`，连同场景的蒙皮与纹理）或 `scenemodel.EncodeGLB` 嵌入确定性 `.glb` 文件的 `scenemodel.GLBAnimation`：
+`cutscene.SampleGLTFAnimation(player, built, fps)` 按固定帧率（`fps` 取值 `1..240`）对 3D `TimelinePlayer` 采样，返回 `scenemodel.GLBAnimation`，`scenemodel.ExportGLB` 通过 `ExportOptions.Animations` 将其连同场景的蒙皮与纹理嵌入确定性 `.glb` 文件：
 
 ```go
 anim, err := cutscene.SampleGLTFAnimation(tl, built3D, 30)
 if err != nil {
 	return err
 }
-glbBytes, err := scenemodel.EncodeGLB(built3D, scenemodel.GLBExportOptions{
+var buf bytes.Buffer
+err = scenemodel.ExportGLB(built3D, &buf, scenemodel.ExportOptions{
 	Animations: []scenemodel.GLBAnimation{anim},
+	Cameras:    true,
 })
 ```
 

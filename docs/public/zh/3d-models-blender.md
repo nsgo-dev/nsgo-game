@@ -230,7 +230,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 
 两种解码器在分配之前，就把输出和工作内存与未压缩数据计入同一份单次加载预算（默认 `gltf.DefaultMaxDecodedBytes`，即 128 MiB），因此声明了巨大数量或大量宽属性的小数据流会立即失败；格式错误的数据流返回错误而不会 panic。加载大型受信任资产时，可通过 `gltf.LoadWithOptions` 或 `gltf.LoadFSWithOptions` 传入 `gltf.LoadOptions{MaxDecodedBytes: ...}` 调高上限。`EXT_meshopt_compression` 文件只能使用该扩展定义的内容：属性编码第 0 版，且不能用 `COLOR` 过滤器。不受支持的必需扩展（如 `EXT_texture_webp`）在加载时会被拒绝。
 
-要写出 meshopt，可把 `.glb` 交给 `gltf.CompressGLB`，或在 `scenemodel.ExportOptions`、`GLBExportOptions` 中设置 `Meshopt`。它像 `gltfpack -c` 一样按 accessor 选择编码与滤波器：位置保留浮点数并落在共享指数网格上，法线与切线改为 octahedral 归一化整数（同时加入 `KHR_mesh_quantization`），旋转关键帧使用 quaternion 滤波器，三角形列表使用三角形编码，其余数据使用无损属性编码。`MeshoptOptions` 设置各滤波器的位数，并在更多查看器支持的 `EXT_meshopt_compression` 与使用更紧凑的属性编码第 1 版的 `KHR_meshopt_compression` 之间选择。输出在所有架构上逐字节一致；未压缩数据移入一个不含字节的回退 buffer，因此文件需要支持 meshopt 的读取器。
+要写出 meshopt，可把 `.glb` 交给 `gltf.CompressGLB`，或在 `scenemodel.ExportOptions` 中设置 `Meshopt`。它像 `gltfpack -c` 一样按 accessor 选择编码与滤波器：位置保留浮点数并落在共享指数网格上，法线与切线改为 octahedral 归一化整数（同时加入 `KHR_mesh_quantization`），旋转关键帧使用 quaternion 滤波器，三角形列表使用三角形编码，其余数据使用无损属性编码。`MeshoptOptions` 设置各滤波器的位数，并在更多查看器支持的 `EXT_meshopt_compression` 与使用更紧凑的属性编码第 1 版的 `KHR_meshopt_compression` 之间选择。输出在所有架构上逐字节一致；未压缩数据移入一个不含字节的回退 buffer，因此文件需要支持 meshopt 的读取器。
 
 ## 纹理变换与材质变体
 

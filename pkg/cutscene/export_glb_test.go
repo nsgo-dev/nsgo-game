@@ -104,16 +104,9 @@ func TestSampleGLTFAnimationSpinRepro(t *testing.T) {
 	}
 
 	// Encode and check determinism.
-	glb1, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
-	if err != nil {
-		t.Fatalf("EncodeGLB(1): %v", err)
-	}
-	glb2, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
-	if err != nil {
-		t.Fatalf("EncodeGLB(2): %v", err)
-	}
-	if !bytes.Equal(glb1, glb2) {
-		t.Fatal("animated EncodeGLB output is not deterministic")
+	glb1 := exportAnimatedGLB(t, built, anim)
+	if glb2 := exportAnimatedGLB(t, built, anim); !bytes.Equal(glb1, glb2) {
+		t.Fatal("animated ExportGLB output is not deterministic")
 	}
 
 	reloaded, err := gltf.Load(glb1, nil)
@@ -234,11 +227,7 @@ tracks:
 	if err != nil {
 		t.Fatalf("SampleGLTFAnimation: %v", err)
 	}
-	glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
-	if err != nil {
-		t.Fatalf("EncodeGLB: %v", err)
-	}
-	reloaded, err := gltf.Load(glbBytes, nil)
+	reloaded, err := gltf.Load(exportAnimatedGLB(t, built, anim), nil)
 	if err != nil {
 		t.Fatalf("gltf.Load: %v", err)
 	}
@@ -347,11 +336,7 @@ tracks:
 	if len(zoomAnim.Skipped) != 1 || zoomAnim.Skipped[0].Target != cutscene.CutsceneCameraNodeName {
 		t.Fatalf("Skipped = %+v for a camera clip zooming from 45 to 70 degrees, want one entry on %s", zoomAnim.Skipped, cutscene.CutsceneCameraNodeName)
 	}
-	glbBytes, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{anim}})
-	if err != nil {
-		t.Fatalf("EncodeGLB: %v", err)
-	}
-	reloaded, err := gltf.Load(glbBytes, nil)
+	reloaded, err := gltf.Load(exportAnimatedGLB(t, built, anim), nil)
 	if err != nil {
 		t.Fatalf("gltf.Load: %v", err)
 	}
@@ -535,6 +520,16 @@ tracks:
 	if _, err := cutscene.SampleGLTFAnimation(player2D, built, 30); err == nil {
 		t.Error("2D player succeeded, want error")
 	}
+}
+
+// exportAnimatedGLB writes built with its cameras and anim through scenemodel.ExportGLB.
+func exportAnimatedGLB(t *testing.T, built *scenemodel.Built, anim scenemodel.GLBAnimation) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := scenemodel.ExportGLB(built, &buf, scenemodel.ExportOptions{Cameras: true, Animations: []scenemodel.GLBAnimation{anim}}); err != nil {
+		t.Fatalf("ExportGLB: %v", err)
+	}
+	return buf.Bytes()
 }
 
 func applyChannelSamples(nodeIdx int, samples []gltf.ChannelSample) math3d.Transform {

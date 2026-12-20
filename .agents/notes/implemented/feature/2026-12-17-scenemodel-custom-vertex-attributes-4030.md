@@ -23,5 +23,5 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: a GLB with `_MASK` round-trips through `Build` and `ExportGLB` with identical values and component type, and a mesh built in code exports its attributes directly, per instance.
-- **Costs and known limits**: GPU draw paths ignore `Custom`; generated LOD levels and subdivided meshes lose it; `EncodeGLB` and Draco-compressed primitives do not carry it.
+- **Costs and known limits**: GPU draw paths ignore `Custom`; generated LOD levels and subdivided meshes lose it; Draco-compressed primitives do not carry it.
 - **Verification**: `pkg/scenemodel/export_glb_custom_test.go` (`TestExportGLBRoundTripsCustomAttributes`, `TestExportGLBWritesCodeBuiltCustomAttributes`), `pkg/gltf/custom_attribute_test.go` (`TestLoadDecodesCustomAttributes`), and `pkg/render3d/vertex_attribute_test.go` (`TestMeshValidateCustomAttributes`, `TestGenerateNormalsKeepsCustomAttributes`, `TestSplitMeshSpatialXZKeepsCustomAttributes`) plus `ExampleVertexAttribute`.
