@@ -398,6 +398,17 @@ func TestNSGoAppInspectionWorkspaceAndLifecycle(t *testing.T) {
 		t.Fatalf("expected 3 mapped targets (mac/web/ios), got %v", insp.Targets)
 	}
 
+	// Every target nsgo dev -target accepts is kept, the same table game dev reads.
+	if err := os.WriteFile(filepath.Join(appDir, "nsgo.yaml"), []byte(strings.Replace(nsgoYAML, "target: web", "target: tvos_simulator", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if insp, err := launcher.InspectProjectDir(appDir); err != nil || insp.DevTarget != "tvos_simulator" {
+		t.Fatalf("tvos_simulator dev target: %+v, %v", insp, err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "nsgo.yaml"), []byte(nsgoYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// 2. Workspace filtering, dev preview, check, dev target, and creating/importing NSGo Apps.
 	cfgPath := filepath.Join(t.TempDir(), "launcher.yaml")
 	var devCalls, checkCalls int

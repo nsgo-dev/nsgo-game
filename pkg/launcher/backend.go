@@ -105,34 +105,28 @@ func InspectProjectDir(dir string) (*ProjectInspection, error) {
 	var nsgoTargets []TargetPlatform
 	if data, err := os.ReadFile(filepath.Join(expanded, project.NSGoFileName)); err == nil {
 		res.HasNSGoYAML = true
-		var nsgoDoc struct {
-			Name    string    `yaml:"name"`
-			ID      string    `yaml:"id"`
-			Version string    `yaml:"version"`
-			Icon    yaml.Node `yaml:"icon"`
-			Dev     struct {
-				Target string `yaml:"target"`
-			} `yaml:"dev"`
-			Build struct {
-				Targets []string `yaml:"targets"`
-			} `yaml:"build"`
-		}
-		if yaml.Unmarshal(data, &nsgoDoc) == nil {
-			if !res.HasGameYAML && strings.TrimSpace(nsgoDoc.Name) != "" {
-				res.Name = nsgoDoc.Name
+		if nsgo, err := project.ParseNSGoSettings(data); err == nil {
+			if !res.HasGameYAML && nsgo.Name != "" {
+				res.Name = nsgo.Name
 			}
-			if strings.TrimSpace(nsgoDoc.ID) != "" {
-				res.AppID = nsgoDoc.ID
+			if nsgo.ID != "" {
+				res.AppID = nsgo.ID
 			}
-			if !res.HasGameYAML && strings.TrimSpace(nsgoDoc.Version) != "" {
-				res.Version = nsgoDoc.Version
+			if !res.HasGameYAML && nsgo.Version != "" {
+				res.Version = nsgo.Version
 			}
-			if validDevTarget(nsgoDoc.Dev.Target) {
-				res.DevTarget = nsgoDoc.Dev.Target
+			if project.ValidDevTarget(nsgo.Dev) {
+				res.DevTarget = nsgo.Dev
 			}
-			nsgoTargets = mapNSGoBuildTargets(nsgoDoc.Build.Targets)
-			if p := resolveManifestIconPath(expanded, &nsgoDoc.Icon); p != "" {
-				res.IconPath = p
+			nsgoTargets = mapNSGoBuildTargets(nsgo.BuildTargets)
+			// The icon is the launcher's alone, a path or a map of them, so it is read here rather than in project.NSGoSettings.
+			var iconDoc struct {
+				Icon yaml.Node `yaml:"icon"`
+			}
+			if yaml.Unmarshal(data, &iconDoc) == nil {
+				if p := resolveManifestIconPath(expanded, &iconDoc.Icon); p != "" {
+					res.IconPath = p
+				}
 			}
 		}
 	}

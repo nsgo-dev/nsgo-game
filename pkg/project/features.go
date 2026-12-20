@@ -114,7 +114,7 @@ func runtimeTarget(platform, goarch string) string {
 
 // BuiltinFeatures returns every built-in platform, target, category, and build-mode feature name accepted in game.yaml overrides without being declared on a preset.
 func BuiltinFeatures() []string {
-	out := []string{"desktop", "mobile", "web", "debug", "release", "macos_universal"}
+	out := []string{"desktop", "mobile", "web", "debug", "release"}
 	for _, p := range Platforms {
 		if !slices.Contains(out, p) {
 			out = append(out, p)

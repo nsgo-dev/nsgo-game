@@ -362,17 +362,16 @@ func ReadNSGoSettings(dir string) (NSGoSettings, error) {
 }
 
 func parseNSGoSettings(path string, data []byte) (NSGoSettings, error) {
+	shared, err := project.ParseNSGoSettings(data)
+	if err != nil {
+		return NSGoSettings{}, fmt.Errorf("%s: %w", path, err)
+	}
+	// The release-only sections; project.ParseNSGoSettings reads the rest.
 	var file struct {
-		Name        string `yaml:"name"`
-		ID          string `yaml:"id"`
-		Version     string `yaml:"version"`
 		BuildNumber string `yaml:"build_number"`
 		Updates     struct {
 			Channel string `yaml:"channel"`
 		} `yaml:"updates"`
-		Build struct {
-			Output string `yaml:"output"`
-		} `yaml:"build"`
 		Itch struct {
 			Project  string            `yaml:"project"`
 			Channels map[string]string `yaml:"channels"`
@@ -405,12 +404,12 @@ func parseNSGoSettings(path string, data []byte) (NSGoSettings, error) {
 		}
 	}
 	return NSGoSettings{
-		Name:         file.Name,
-		ID:           file.ID,
-		Version:      file.Version,
+		Name:         shared.Name,
+		ID:           shared.ID,
+		Version:      shared.Version,
 		BuildNumber:  strings.TrimSpace(file.BuildNumber),
 		Channel:      strings.TrimSpace(file.Updates.Channel),
-		Output:       strings.TrimSpace(file.Build.Output),
+		Output:       shared.BuildOutput,
 		ItchProject:  strings.TrimSpace(file.Itch.Project),
 		ItchChannels: itchChannels,
 		Icon:         file.Icon,

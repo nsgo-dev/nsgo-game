@@ -838,7 +838,7 @@ func TestLoadAutoloads(t *testing.T) {
 }
 
 func TestTargetsOf(t *testing.T) {
-	if got := project.TargetsOf("macos"); !reflect.DeepEqual(got, []string{"macos_arm64", "macos_x64"}) {
+	if got := project.TargetsOf("macos"); !reflect.DeepEqual(got, []string{"macos_arm64", "macos_x64", "macos_universal"}) {
 		t.Fatalf("TargetsOf(macos) = %v", got)
 	}
 	if got := project.TargetsOf("ios"); !reflect.DeepEqual(got, []string{"ios", "ios_simulator"}) {

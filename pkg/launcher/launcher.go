@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 )
 
 var (
@@ -1774,7 +1776,7 @@ func (l *Launcher) RunAppCheck(id string) {
 
 // SetProjectDevTarget updates the preferred `nsgo dev -target` for an NSGo App project.
 func (l *Launcher) SetProjectDevTarget(id, target string) {
-	if !validDevTarget(target) {
+	if !project.ValidDevTarget(target) {
 		return
 	}
 	l.mu.Lock()

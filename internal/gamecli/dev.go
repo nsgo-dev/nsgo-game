@@ -13,9 +13,9 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/gotoolchain"
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/scriptplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/hotreload"
-	"go.yaml.in/yaml/v3"
 )
 
 // devCommand runs the game under nsgo dev and points it at its asset directory, which the game watches to reload assets while it runs.
@@ -301,21 +301,13 @@ func passedTarget(args []string) (target string, androidHost bool) {
 	return target, androidHost
 }
 
-// projectDevTarget returns the dev.target of the nsgo.yaml in dir, "native" (nsgo dev's default) when it names none or cannot be read.
+// projectDevTarget returns the dev.target of the nsgo.yaml in dir, "native" (nsgo dev's default) when it names none, names one nsgo dev does not accept, or cannot be read.
 func projectDevTarget(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "nsgo.yaml"))
-	if err != nil {
+	s, err := project.ReadNSGoSettings(dir)
+	if err != nil || !project.ValidDevTarget(s.DevTarget()) {
 		return "native"
 	}
-	var cfg struct {
-		Dev struct {
-			Target string `yaml:"target"`
-		} `yaml:"dev"`
-	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil || cfg.Dev.Target == "" {
-		return "native"
-	}
-	return cfg.Dev.Target
+	return s.DevTarget()
 }
 
 // runNSGoDev runs go with run's arguments in this terminal until it exits. An interrupt, Control+C, reaches nsgo dev from the terminal, which stops the app and exits, so game dev waits for it instead of exiting first.
