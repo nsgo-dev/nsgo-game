@@ -11,11 +11,12 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/random"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource/interp"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Interp is how a key's value moves to the next key's.
-type Interp string
+type Interp = interp.Interp
 
 // Extrapolate controls how keyed values continue before the first key and after the last key.
 type Extrapolate string
@@ -45,244 +46,67 @@ func (e Extrapolate) Valid() bool {
 
 const (
 	// InterpLinear moves in a straight line; it is the default when a key leaves interp empty.
-	InterpLinear Interp = "linear"
+	InterpLinear = interp.Linear
 	// InterpStep holds the key's value until the next key.
-	InterpStep Interp = "step"
+	InterpStep = interp.Step
 	// InterpSmooth eases in and out with a smoothstep.
-	InterpSmooth Interp = "smooth"
+	InterpSmooth = interp.Smooth
 	// InterpBezier moves along a cubic Bezier segment shaped by this key's Out handle and the next key's In handle.
-	InterpBezier Interp = "bezier"
+	InterpBezier = interp.Bezier
 
 	// InterpSineIn starts slowly and accelerates along a quarter sine wave.
-	InterpSineIn Interp = "sine_in"
+	InterpSineIn = interp.SineIn
 	// InterpSineOut decelerates smoothly along a quarter sine wave.
-	InterpSineOut Interp = "sine_out"
+	InterpSineOut = interp.SineOut
 	// InterpSineInOut eases in and out along a half sine wave.
-	InterpSineInOut Interp = "sine_in_out"
+	InterpSineInOut = interp.SineInOut
 
 	// InterpQuadIn accelerates quadratically from zero velocity.
-	InterpQuadIn Interp = "quad_in"
+	InterpQuadIn = interp.QuadIn
 	// InterpQuadOut decelerates quadratically to zero velocity.
-	InterpQuadOut Interp = "quad_out"
+	InterpQuadOut = interp.QuadOut
 	// InterpQuadInOut accelerates quadratically for the first half and decelerates for the second.
-	InterpQuadInOut Interp = "quad_in_out"
+	InterpQuadInOut = interp.QuadInOut
 
 	// InterpCubicIn accelerates cubically from zero velocity.
-	InterpCubicIn Interp = "cubic_in"
+	InterpCubicIn = interp.CubicIn
 	// InterpCubicOut decelerates cubically to zero velocity.
-	InterpCubicOut Interp = "cubic_out"
+	InterpCubicOut = interp.CubicOut
 	// InterpCubicInOut accelerates cubically for the first half and decelerates for the second.
-	InterpCubicInOut Interp = "cubic_in_out"
+	InterpCubicInOut = interp.CubicInOut
 
 	// InterpExpoIn stays near the start and accelerates sharply near the end.
-	InterpExpoIn Interp = "expo_in"
+	InterpExpoIn = interp.ExpoIn
 	// InterpExpoOut shoots out quickly and settles exponentially at the target.
-	InterpExpoOut Interp = "expo_out"
+	InterpExpoOut = interp.ExpoOut
 	// InterpExpoInOut accelerates and decelerates exponentially around the midpoint.
-	InterpExpoInOut Interp = "expo_in_out"
+	InterpExpoInOut = interp.ExpoInOut
 
 	// InterpBackIn pulls slightly past the start before accelerating toward the target.
-	InterpBackIn Interp = "back_in"
+	InterpBackIn = interp.BackIn
 	// InterpBackOut overshoots the target slightly and settles back onto it.
-	InterpBackOut Interp = "back_out"
+	InterpBackOut = interp.BackOut
 	// InterpBackInOut pulls back at the start and overshoots at the end.
-	InterpBackInOut Interp = "back_in_out"
+	InterpBackInOut = interp.BackInOut
 
 	// InterpBounceIn bounces away from the start before accelerating into the target.
-	InterpBounceIn Interp = "bounce_in"
+	InterpBounceIn = interp.BounceIn
 	// InterpBounceOut bounces off the target until settling onto it.
-	InterpBounceOut Interp = "bounce_out"
+	InterpBounceOut = interp.BounceOut
 	// InterpBounceInOut bounces at both the start and the end.
-	InterpBounceInOut Interp = "bounce_in_out"
+	InterpBounceInOut = interp.BounceInOut
 
 	// InterpElasticIn oscillates with growing amplitude before snapping toward the target.
-	InterpElasticIn Interp = "elastic_in"
+	InterpElasticIn = interp.ElasticIn
 	// InterpElasticOut overshoots the target and oscillates with decaying amplitude onto it.
-	InterpElasticOut Interp = "elastic_out"
+	InterpElasticOut = interp.ElasticOut
 	// InterpElasticInOut oscillates elastically at both the start and the end.
-	InterpElasticInOut Interp = "elastic_in_out"
+	InterpElasticInOut = interp.ElasticInOut
 )
-
-var allInterps = []Interp{
-	InterpLinear,
-	InterpSmooth,
-	InterpStep,
-	InterpBezier,
-	InterpSineIn,
-	InterpSineOut,
-	InterpSineInOut,
-	InterpQuadIn,
-	InterpQuadOut,
-	InterpQuadInOut,
-	InterpCubicIn,
-	InterpCubicOut,
-	InterpCubicInOut,
-	InterpExpoIn,
-	InterpExpoOut,
-	InterpExpoInOut,
-	InterpBackIn,
-	InterpBackOut,
-	InterpBackInOut,
-	InterpBounceIn,
-	InterpBounceOut,
-	InterpBounceInOut,
-	InterpElasticIn,
-	InterpElasticOut,
-	InterpElasticInOut,
-}
 
 // Interps returns every supported key interpolation mode in canonical display order.
 func Interps() []Interp {
-	return slices.Clone(allInterps)
-}
-
-// Valid reports whether interp is one of the recognized interpolation modes (not empty).
-func (interp Interp) Valid() bool {
-	switch interp {
-	case InterpLinear, InterpStep, InterpSmooth, InterpBezier,
-		InterpSineIn, InterpSineOut, InterpSineInOut,
-		InterpQuadIn, InterpQuadOut, InterpQuadInOut,
-		InterpCubicIn, InterpCubicOut, InterpCubicInOut,
-		InterpExpoIn, InterpExpoOut, InterpExpoInOut,
-		InterpBackIn, InterpBackOut, InterpBackInOut,
-		InterpBounceIn, InterpBounceOut, InterpBounceInOut,
-		InterpElasticIn, InterpElasticOut, InterpElasticInOut:
-		return true
-	default:
-		return false
-	}
-}
-
-// Eases reports whether interp is a recognized mode that Eval evaluates on its own: every Valid mode but InterpBezier, whose shape comes from a key pair's handles. A curve named without keys, such as a camera blend's, takes only these.
-func (interp Interp) Eases() bool {
-	return interp != InterpBezier && interp.Valid()
-}
-
-const (
-	interpBackS     = 1.70158
-	interpElasticC4 = 2 * math.Pi / 3
-)
-
-// Eval evaluates interp at normalized segment progress t in [0, 1], pinning endpoints exactly
-// so Eval(0) == 0 and Eval(1) == 1 (including for InterpStep, which holds 0 for t < 1 and steps to 1 at t >= 1).
-// An empty or unrecognized interp evaluates as InterpLinear.
-func (interp Interp) Eval(t float64) float64 {
-	if t <= 0 || math.IsNaN(t) {
-		return 0
-	}
-	if t >= 1 {
-		return 1
-	}
-	switch interp {
-	case InterpStep:
-		return 0
-	case InterpSmooth:
-		return t * t * (3 - 2*t)
-	case InterpSineIn:
-		return evalSineIn(t)
-	case InterpSineOut:
-		return 1 - evalSineIn(1-t)
-	case InterpSineInOut:
-		return evalInOut(t, evalSineIn, func(u float64) float64 { return 1 - evalSineIn(1-u) })
-	case InterpQuadIn:
-		return evalQuadIn(t)
-	case InterpQuadOut:
-		return 1 - evalQuadIn(1-t)
-	case InterpQuadInOut:
-		return evalInOut(t, evalQuadIn, func(u float64) float64 { return 1 - evalQuadIn(1-u) })
-	case InterpCubicIn:
-		return evalCubicIn(t)
-	case InterpCubicOut:
-		return 1 - evalCubicIn(1-t)
-	case InterpCubicInOut:
-		return evalInOut(t, evalCubicIn, func(u float64) float64 { return 1 - evalCubicIn(1-u) })
-	case InterpExpoIn:
-		return evalExpoIn(t)
-	case InterpExpoOut:
-		return evalExpoOut(t)
-	case InterpExpoInOut:
-		return evalInOut(t, evalExpoIn, evalExpoOut)
-	case InterpBackIn:
-		return t * t * ((interpBackS+1)*t - interpBackS)
-	case InterpBackOut:
-		u := t - 1
-		return 1 + u*u*((interpBackS+1)*u+interpBackS)
-	case InterpBackInOut:
-		const c2 = interpBackS * 1.525
-		if t < 0.5 {
-			x := 2 * t
-			return 0.5 * x * x * ((c2+1)*x - c2)
-		}
-		x := 2*t - 2
-		return 0.5*x*x*((c2+1)*x+c2) + 1
-	case InterpBounceIn:
-		return evalBounceIn(t)
-	case InterpBounceOut:
-		return evalBounceOut(t)
-	case InterpBounceInOut:
-		return evalInOut(t, evalBounceIn, evalBounceOut)
-	case InterpElasticIn:
-		return evalElasticIn(t)
-	case InterpElasticOut:
-		return evalElasticOut(t)
-	case InterpElasticInOut:
-		return evalInOut(t, evalElasticIn, evalElasticOut)
-	default:
-		return t
-	}
-}
-
-func evalInOut(t float64, in, out func(float64) float64) float64 {
-	if t < 0.5 {
-		return 0.5 * in(2*t)
-	}
-	return 0.5 + 0.5*out(2*t-1)
-}
-
-func evalSineIn(t float64) float64  { return 1 - math.Cos(t*math.Pi/2) }
-func evalQuadIn(t float64) float64  { return t * t }
-func evalCubicIn(t float64) float64 { return t * t * t }
-func evalExpoIn(t float64) float64 {
-	if t <= 0 {
-		return 0
-	}
-	return math.Pow(2, 10*(t-1))
-}
-func evalExpoOut(t float64) float64 {
-	if t >= 1 {
-		return 1
-	}
-	return 1 - math.Pow(2, -10*t)
-}
-func evalBounceOut(t float64) float64 {
-	const n1 = 7.5625
-	const d1 = 2.75
-	switch {
-	case t < 1/d1:
-		return n1 * t * t
-	case t < 2/d1:
-		t -= 1.5 / d1
-		return n1*t*t + 0.75
-	case t < 2.5/d1:
-		t -= 2.25 / d1
-		return n1*t*t + 0.9375
-	default:
-		t -= 2.625 / d1
-		return n1*t*t + 0.984375
-	}
-}
-func evalBounceIn(t float64) float64 { return 1 - evalBounceOut(1-t) }
-func evalElasticIn(t float64) float64 {
-	if t <= 0 || t >= 1 {
-		return t
-	}
-	return -math.Pow(2, 10*(t-1)) * math.Sin((10*t-10.75)*interpElasticC4)
-}
-func evalElasticOut(t float64) float64 {
-	if t <= 0 || t >= 1 {
-		return t
-	}
-	return math.Pow(2, -10*t)*math.Sin((10*t-0.75)*interpElasticC4) + 1
+	return interp.Interps()
 }
 
 // Key is one keyed value on a Curve or a numeric animation Track.
@@ -694,6 +518,14 @@ func (c *Curve) Eval(t float32) float32 {
 		return 0
 	}
 	return evalKeys(c.Keys, c.Extrapolate, t)
+}
+
+// KeySpan returns the times of the curve's first and last keys. ok is false for a nil curve or one without keys.
+func (c *Curve) KeySpan() (start, end float32, ok bool) {
+	if c == nil || len(c.Keys) == 0 {
+		return 0, 0, false
+	}
+	return c.Keys[0].Time, c.Keys[len(c.Keys)-1].Time, true
 }
 
 // Animation is a clip of property tracks keyed over its length, played on a scene object or node.

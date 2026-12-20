@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/resource/interp"
 )
 
 // BlendStyle selects the easing curve used when transitioning between virtual cameras.
@@ -45,19 +45,27 @@ func (s BlendStyle) String() string {
 	}
 }
 
+// BlendCurve is a keyed easing curve a BlendDef samples across its key span, such as a *resource.Curve.
+type BlendCurve interface {
+	// Eval returns the curve's value at time t.
+	Eval(t float32) float32
+	// KeySpan returns the times of the first and last keys; ok is false when the curve has no keys.
+	KeySpan() (start, end float32, ok bool)
+}
+
 // BlendDef defines how the Director transitions from one virtual camera to another.
 //
 // Evaluation precedence for a positive Duration:
-//  1. Curve, if non-nil (sampled across its key time span for progress u in [0, 1]).
-//  2. Interp, if non-empty (using resource.Interp.Eval).
+//  1. Curve, if it has keys (sampled across its key time span for progress u in [0, 1]).
+//  2. Interp, if non-empty (using interp.Interp.Eval; resource.Interp is the same type).
 //  3. Style (BlendLinear, BlendSmooth, BlendEaseIn, BlendEaseOut, BlendEaseInOut; BlendCut cuts immediately).
 //
-// When Duration <= 0 or Style == BlendCut (with nil Curve and empty Interp), the transition is an instant cut.
+// A nil Curve, including a nil *resource.Curve, or one without keys counts as absent. When Duration <= 0 or Style == BlendCut (with no Curve and empty Interp), the transition is an instant cut.
 type BlendDef struct {
 	Duration time.Duration
 	Style    BlendStyle
-	Interp   resource.Interp
-	Curve    *resource.Curve
+	Interp   interp.Interp
+	Curve    BlendCurve
 }
 
 // DefaultBlend returns a smooth 300ms ease-in-out blend definition.
@@ -73,7 +81,19 @@ func (b BlendDef) IsCut() bool {
 	if b.Duration <= 0 {
 		return true
 	}
-	return b.Style == BlendCut && b.Interp == "" && b.Curve == nil
+	if b.Style != BlendCut || b.Interp != "" {
+		return false
+	}
+	_, _, ok := b.curveSpan()
+	return !ok
+}
+
+// curveSpan returns the Curve's key span; ok is false when Curve is nil, holds a nil pointer, or has no keys.
+func (b BlendDef) curveSpan() (t0, t1 float32, ok bool) {
+	if b.Curve == nil {
+		return 0, 0, false
+	}
+	return b.Curve.KeySpan()
 }
 
 // Eval evaluates b at normalized linear progress t in [0, 1].
@@ -84,10 +104,8 @@ func (b BlendDef) Eval(t float64) float64 {
 	if t >= 1 || b.IsCut() {
 		return 1
 	}
-	if b.Curve != nil && len(b.Curve.Keys) > 0 {
-		keys := b.Curve.Keys
-		t0 := float64(keys[0].Time)
-		t1 := float64(keys[len(keys)-1].Time)
+	if start, end, ok := b.curveSpan(); ok {
+		t0, t1 := float64(start), float64(end)
 		sampleT := t
 		if t1 > t0 {
 			sampleT = t0 + (t1-t0)*t
@@ -111,11 +129,11 @@ func (b BlendDef) Eval(t float64) float64 {
 	case BlendSmooth:
 		return t * t * (3 - 2*t)
 	case BlendEaseIn:
-		return resource.InterpCubicIn.Eval(t)
+		return interp.CubicIn.Eval(t)
 	case BlendEaseOut:
-		return resource.InterpCubicOut.Eval(t)
+		return interp.CubicOut.Eval(t)
 	case BlendEaseInOut:
-		return resource.InterpCubicInOut.Eval(t)
+		return interp.CubicInOut.Eval(t)
 	default:
 		return t
 	}

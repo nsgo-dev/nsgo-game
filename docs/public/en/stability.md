@@ -287,6 +287,7 @@ Every package starts experimental. An experimental row means its exported API, d
 | `game/pkg/render3d/lightbake` | Experimental | [render3d](render3d.md) |
 | `game/pkg/replay` | Experimental | [replay](replay.md) |
 | `game/pkg/resource` | Experimental | [resources](resources.md) |
+| `game/pkg/resource/interp` | Experimental | [resources](resources.md) |
 | `game/pkg/rhythm` | Experimental | [rhythm](rhythm.md) |
 | `game/pkg/rooms` | Experimental | [rooms](rooms.md) |
 | `game/pkg/rpgdata` | Experimental | [rpgdata](rpgdata.md) |

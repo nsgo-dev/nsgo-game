@@ -63,7 +63,7 @@ roughness: 0.9
 
 ### curve
 
-A value keyed over time, such as an easing or a particle's size over its life. Keys are in strictly increasing `time` order, and `interp` is how a key's value moves to the next: `linear` (the default), `step`, `smooth`, `bezier` (cubic Bezier shaped by optional `[dt, dv]` `out` and next-key `in` handles that stay monotonic in time), or a named ease (`sine`, `quad`, `cubic`, `expo`, `back`, `bounce`, `elastic`, each with `_in`, `_out`, or `_in_out`, such as `back_out` or `expo_out`). `resource.Interps()` lists every supported value, `Interp.Eval(t)` evaluates it on `[0, 1]`, and `EvalBezierSegment` evaluates Bezier handles.
+A value keyed over time, such as an easing or a particle's size over its life. Keys are in strictly increasing `time` order, and `interp` is how a key's value moves to the next: `linear` (the default), `step`, `smooth`, `bezier` (cubic Bezier shaped by optional `[dt, dv]` `out` and next-key `in` handles that stay monotonic in time), or a named ease (`sine`, `quad`, `cubic`, `expo`, `back`, `bounce`, `elastic`, each with `_in`, `_out`, or `_in_out`, such as `back_out` or `expo_out`). `resource.Interps()` lists every supported value, `Interp.Eval(t)` evaluates it on `[0, 1]`, and `EvalBezierSegment` evaluates Bezier handles. `resource.Interp` is an alias of `interp.Interp` from `pkg/resource/interp`, which imports only the standard library, so runtime packages such as `camera` can name an easing without linking every resource kind.
 
 ```yaml
 type: curve

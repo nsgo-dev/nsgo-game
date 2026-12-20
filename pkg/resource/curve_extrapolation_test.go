@@ -175,3 +175,21 @@ tracks:
 		t.Fatalf("round trip changed the file or dropped extrapolate:\n%s\n---\n%s", out, out2)
 	}
 }
+
+func TestCurveKeySpan(t *testing.T) {
+	for name, tc := range map[string]struct {
+		c          *resource.Curve
+		start, end float32
+		ok         bool
+	}{
+		"nil":      {c: nil},
+		"keyless":  {c: &resource.Curve{}},
+		"one key":  {c: &resource.Curve{Keys: []resource.Key{{Time: 3}}}, start: 3, end: 3, ok: true},
+		"two keys": {c: &resource.Curve{Keys: []resource.Key{{Time: -1}, {Time: 2.5}}}, start: -1, end: 2.5, ok: true},
+	} {
+		start, end, ok := tc.c.KeySpan()
+		if start != tc.start || end != tc.end || ok != tc.ok {
+			t.Errorf("%s: KeySpan() = (%v, %v, %v), want (%v, %v, %v)", name, start, end, ok, tc.start, tc.end, tc.ok)
+		}
+	}
+}
