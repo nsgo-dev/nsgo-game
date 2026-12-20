@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/agentdir"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetcheck"
@@ -91,6 +92,8 @@ type FirstRunAgentOption struct {
 	Detected bool
 	// ExecutablePath holds the resolved binary path when Detected is true.
 	ExecutablePath string
+	// Version is the version number the local agent's --version printed, when Detected is true and it printed one.
+	Version string
 }
 
 // FirstRunConnectStatus describes the current state of the Connect in place card.
@@ -762,35 +765,32 @@ func firstRunAgentDisplayName(kind string) string {
 	}
 }
 
+// detectLocalAgents looks for the agent table's binaries on desktop, reusing their versions from agents-cache.yaml for a day, and lists the claude and codex rows the Connect step can start, then the API key.
 func detectLocalAgents() []FirstRunAgentOption {
-	var claudePath, codexPath string
+	var found map[string]agentdir.Info
 	if canRunGameDesktop {
-		claudePath, _ = resolveLocalAgentBinary("claude")
-		codexPath, _ = resolveLocalAgentBinary("codex")
+		found = defaultLocalAgentProbe().run(context.Background())
 	}
-	claudeDesc := "Not installed"
-	if claudePath != "" {
-		claudeDesc = "Found on this computer"
-	}
-	codexDesc := "Not installed"
-	if codexPath != "" {
-		codexDesc = "Found on this computer"
+	return firstRunAgentOptions(found)
+}
+
+// firstRunAgentOptions lists Claude Code, Codex and the API key, describing each local agent found (by row ID) with the version it printed.
+func firstRunAgentOptions(found map[string]agentdir.Info) []FirstRunAgentOption {
+	local := func(kind, name string) FirstRunAgentOption {
+		info, ok := found[kind]
+		if !ok {
+			return FirstRunAgentOption{Kind: kind, Name: name, Description: "Not installed"}
+		}
+		version := agentVersionLabel(info.Version)
+		desc := "Found on this computer"
+		if version != "" {
+			desc += " · " + version
+		}
+		return FirstRunAgentOption{Kind: kind, Name: name, Description: desc, Detected: true, ExecutablePath: info.Path, Version: version}
 	}
 	return []FirstRunAgentOption{
-		{
-			Kind:           "claude",
-			Name:           "Claude Code",
-			Description:    claudeDesc,
-			Detected:       claudePath != "",
-			ExecutablePath: claudePath,
-		},
-		{
-			Kind:           "codex",
-			Name:           "Codex",
-			Description:    codexDesc,
-			Detected:       codexPath != "",
-			ExecutablePath: codexPath,
-		},
+		local("claude", "Claude Code"),
+		local("codex", "Codex"),
 		{
 			Kind:        "apikey",
 			Name:        "An API key",

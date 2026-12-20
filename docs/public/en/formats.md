@@ -4870,7 +4870,7 @@ entries:
 | --- | --- | --- | --- |
 | The editor's cache of the coding agents found on this machine | `version: 1` | `agentdir.DecodeCache`, `agentdir.EncodeCache` | [Editor](editor.md) |
 
-`agents` lists each agent binary `agentdir.Probe` found: its `name` and `path`, the `version` it printed, whether it is signed in (`signed_in`, `signed_out` or `unknown`), the `models` it offers with their reasoning-effort levels, and when it was `checked`. Unknown fields, a second YAML document, any version other than 1, any other sign-in state, and a model ID or effort level that is not 1 to 128 letters, digits and `. _ : / @ + -` are refused, by `EncodeCache` as well as `DecodeCache`, which lists the agents sorted by `name`.
+`agents` lists each agent binary `agentdir.Probe` found: its `name` and `path`, the `version` it printed, whether it is signed in (`signed_in`, `signed_out` or `unknown`), the `models` it offers with their reasoning-effort levels, and when it was `checked`. Unknown fields, a second YAML document, any version other than 1, any other sign-in state, and a model ID or effort level that is not 1 to 128 letters, digits and `. _ : / @ + -`, or that starts with `-`, are refused, by `EncodeCache` as well as `DecodeCache`, which lists the agents sorted by `name`.
 
 ```yaml
 version: 1

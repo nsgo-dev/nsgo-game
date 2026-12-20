@@ -29,6 +29,16 @@ func TestDecodeCacheLoadErrors(t *testing.T) {
 		_, err := agentdir.DecodeCache(data)
 		loaderrtest.ExpectField(t, err, "", data, "id")
 	})
+	t.Run("model id that reads as a flag", func(t *testing.T) {
+		data := []byte("version: 1\nagents:\n  - name: codex\n    path: /bin/codex\n    signIn: unknown\n    models:\n      - id: \"--dangerously-skip-permissions\"\n    checked: 2026-11-29T10:00:00Z\n")
+		_, err := agentdir.DecodeCache(data)
+		loaderrtest.ExpectField(t, err, "", data, "id")
+	})
+	t.Run("effort level that reads as a flag", func(t *testing.T) {
+		data := []byte("version: 1\nagents:\n  - name: codex\n    path: /bin/codex\n    signIn: unknown\n    models:\n      - id: gpt-5\n        effort:\n          - \"-x\"\n    checked: 2026-11-29T10:00:00Z\n")
+		_, err := agentdir.DecodeCache(data)
+		loaderrtest.ExpectField(t, err, "", data, "effort")
+	})
 	t.Run("effort level over the length limit", func(t *testing.T) {
 		data := []byte("version: 1\nagents:\n  - name: codex\n    path: /bin/codex\n    signIn: unknown\n    models:\n      - id: gpt-5\n        effort:\n          - " + strings.Repeat("x", 129) + "\n    checked: 2026-11-29T10:00:00Z\n")
 		_, err := agentdir.DecodeCache(data)

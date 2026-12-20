@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/editor/agentdir"
 )
 
 const maxCLISstderrBytes = 256 * 1024
@@ -443,13 +445,10 @@ func validateCLIModelValue(label, value string) error {
 	if len(value) > 128 {
 		return fmt.Errorf("agent runner: %s is too long", label)
 	}
-	// The value follows --model or sits inside a -c override; a leading '-' would be read as another flag.
-	if strings.HasPrefix(value, "-") {
-		return fmt.Errorf("agent runner: invalid %s %q: must not start with '-'", label, value)
-	}
-	for _, r := range value {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("._:-/", r) {
-			continue
+	// The value follows --model or sits inside a -c override, so it must pass the same rule as a model ID read from agents-cache.yaml, which also refuses a leading '-' an agent would read as another flag.
+	if agentdir.ValidateModelID(value) != nil {
+		if strings.HasPrefix(value, "-") {
+			return fmt.Errorf("agent runner: invalid %s %q: must not start with '-'", label, value)
 		}
 		return fmt.Errorf("agent runner: invalid %s %q", label, value)
 	}
