@@ -376,19 +376,8 @@ func (e *Editor) sketchBlockedByScreen() bool {
 	return e.playing ||
 		e.HistoryPreviewActive() ||
 		e.PermissionsDraftOpen() ||
-		e.StartScreenOpen() ||
-		e.FirstRunFullScreenOpen() ||
-		e.ReviewOpen() ||
-		e.DataTableReviewOpen() ||
-		e.CodeReviewOpen() ||
+		e.fullWindowScreenOpen() ||
 		e.SettingsOpen() ||
-		e.MergeConflictOpen() ||
-		e.ChangesOpen() ||
-		e.BuildReleaseScreenOpen() ||
-		e.UsagesScreenOpen() ||
-		e.PlaytestReportOpen() ||
-		e.AssetGeneratorOpen() ||
-		e.HUDLayoutOpen() ||
 		e.PendingTurnPromptOpen()
 }
 

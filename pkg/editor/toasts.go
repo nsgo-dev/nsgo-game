@@ -864,20 +864,7 @@ func (e *Editor) viewportVisibleOnScreen() bool {
 	if e == nil {
 		return false
 	}
-	if e.StartScreenOpen() ||
-		e.FirstRunFullScreenOpen() ||
-		e.ReviewOpen() ||
-		e.MergeConflictOpen() ||
-		e.DataTableReviewOpen() ||
-		e.ChangesOpen() ||
-		e.CodeReviewOpen() ||
-		e.BuildReleaseScreenOpen() ||
-		e.UsagesScreenOpen() ||
-		e.PlaytestReportOpen() ||
-		e.AssetGeneratorOpen() ||
-		e.HUDLayoutOpen() ||
-		(e.CutsceneOpen() && !e.Playing()) ||
-		(e.SettingsOpen() && !e.Playing()) {
+	if e.fullWindowScreenOpen() || (e.SettingsOpen() && !e.Playing()) {
 		return false
 	}
 	return true

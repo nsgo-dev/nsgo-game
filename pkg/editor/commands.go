@@ -387,16 +387,16 @@ func (e *Editor) initBuiltinCommands() {
 		return
 	}
 	notPlaying := func() bool {
-		return !e.StartScreenOpen() && !e.FirstRunFullScreenOpen() && !e.ReviewOpen() && !e.MergeConflictOpen() && !e.ChangesOpen() && !e.CodeReviewOpen() && !e.PlaytestReportOpen() && !e.UsagesScreenOpen() && !e.Playing()
+		return !e.fullWindowScreenOpen() && !e.Playing()
 	}
 	canEdit := func() bool {
 		return notPlaying() && !e.HistoryPreviewActive()
 	}
 	inEditor := func() bool {
-		return !e.StartScreenOpen() && !e.FirstRunFullScreenOpen() && !e.ReviewOpen() && !e.MergeConflictOpen() && !e.ChangesOpen() && !e.CodeReviewOpen() && !e.PlaytestReportOpen() && !e.UsagesScreenOpen()
+		return !e.fullWindowScreenOpen()
 	}
 	hasProject := func() bool {
-		return !e.StartScreenOpen() && !e.FirstRunFullScreenOpen() && !e.ReviewOpen() && !e.MergeConflictOpen() && !e.ChangesOpen() && !e.CodeReviewOpen() && !e.PlaytestReportOpen() && !e.UsagesScreenOpen() && e.Project != nil
+		return !e.fullWindowScreenOpen() && e.Project != nil
 	}
 
 	e.commands = []EditorCommand{
@@ -1779,7 +1779,7 @@ func (e *Editor) initBuiltinCommands() {
 			Scope:       ScopeGlobal,
 			Shortcut:    "mod+1",
 			Enabled: func() bool {
-				return inEditor() && !e.Playing() && !e.SettingsOpen() && !e.AssetGeneratorOpen() && !e.ConnectDialogOpen() && e.AgentMode() != AgentModeNone
+				return inEditor() && !e.Playing() && !e.SettingsOpen() && !e.ConnectDialogOpen() && e.AgentMode() != AgentModeNone
 			},
 			Checked: func() bool { return e.RightRailTab() == RightTabAgent },
 			Run: func() error {
@@ -1797,7 +1797,7 @@ func (e *Editor) initBuiltinCommands() {
 			Scope:       ScopeGlobal,
 			Shortcut:    "mod+2",
 			Enabled: func() bool {
-				return inEditor() && !e.Playing() && !e.SettingsOpen() && !e.AssetGeneratorOpen() && !e.ConnectDialogOpen()
+				return inEditor() && !e.Playing() && !e.SettingsOpen() && !e.ConnectDialogOpen()
 			},
 			Checked: func() bool { return e.RightRailTab() == RightTabInspector },
 			Run: func() error {
@@ -2436,7 +2436,7 @@ func (e *Editor) initBuiltinCommands() {
 			Keywords:    []string{"agent", "chat", "composer", "mcp", "inspector"},
 			Scope:       ScopeGlobal,
 			Enabled: func() bool {
-				return !e.StartScreenOpen() && !e.FirstRunFullScreenOpen() && !e.ReviewOpen() && !e.SettingsOpen() && !e.AssetGeneratorOpen() && !e.MergeConflictOpen() && !e.ChangesOpen() && !e.CodeReviewOpen() && !e.BuildReleaseScreenOpen() && !e.UsagesScreenOpen() && !e.PlaytestReportOpen() && !e.HUDLayoutOpen() && e.AgentMode() != AgentModeNone
+				return !e.fullWindowScreenOpen() && !e.SettingsOpen() && e.AgentMode() != AgentModeNone
 			},
 			Checked: func() bool { return e.AgentPanelOpen() },
 			Run: func() error {
@@ -2896,10 +2896,9 @@ func (e *Editor) initBuiltinCommands() {
 			Scope:       ScopeGlobal,
 			Shortcut:    "mod+enter",
 			Enabled: func() bool {
-				if !notPlaying() || e.PermissionsDraftOpen() || e.StartScreenOpen() || e.FirstRunFullScreenOpen() ||
-					e.ReviewOpen() || e.MergeConflictOpen() || e.DataTableReviewOpen() || e.UsagesScreenOpen() || e.AgentReviewOpen() ||
-					e.SettingsOpen() || e.AssetGeneratorOpen() || e.ConnectDialogOpen() || e.PendingTurnPromptOpen() ||
-					e.BuildReleaseScreenOpen() || e.SketchActive() || e.SketchHoldActive() || e.SketchReviewOpen() || e.agentTurn == nil {
+				if !notPlaying() || e.PermissionsDraftOpen() || e.AgentReviewOpen() ||
+					e.SettingsOpen() || e.ConnectDialogOpen() || e.PendingTurnPromptOpen() ||
+					e.SketchActive() || e.SketchHoldActive() || e.SketchReviewOpen() || e.agentTurn == nil {
 					return false
 				}
 				return e.agentTurn.status == AgentTurnPending || e.agentTurn.status == AgentTurnStopped
@@ -2915,10 +2914,9 @@ func (e *Editor) initBuiltinCommands() {
 			Scope:       ScopeGlobal,
 			Shortcut:    "mod+backspace",
 			Enabled: func() bool {
-				if !notPlaying() || e.PermissionsDraftOpen() || e.StartScreenOpen() || e.FirstRunFullScreenOpen() ||
-					e.ReviewOpen() || e.MergeConflictOpen() || e.DataTableReviewOpen() || e.UsagesScreenOpen() || e.AgentReviewOpen() ||
-					e.SettingsOpen() || e.AssetGeneratorOpen() || e.ConnectDialogOpen() || e.PendingTurnPromptOpen() ||
-					e.BuildReleaseScreenOpen() || e.SketchActive() || e.SketchHoldActive() || e.SketchReviewOpen() || e.agentTurn == nil {
+				if !notPlaying() || e.PermissionsDraftOpen() || e.AgentReviewOpen() ||
+					e.SettingsOpen() || e.ConnectDialogOpen() || e.PendingTurnPromptOpen() ||
+					e.SketchActive() || e.SketchHoldActive() || e.SketchReviewOpen() || e.agentTurn == nil {
 					return false
 				}
 				return e.agentTurn.status == AgentTurnPending || e.agentTurn.status == AgentTurnStopped

@@ -211,18 +211,7 @@ func (e *Editor) ApplicationMenu() []desktop.MenuItem {
 	)
 
 	// View > Panels submenu (show/hide built-in panels, active plugin panels, and Reset Layout)
-	dockHidden := e.StartScreenOpen() ||
-		e.FirstRunFullScreenOpen() ||
-		e.ReviewOpen() ||
-		e.MergeConflictOpen() ||
-		e.DataTableReviewOpen() ||
-		e.ChangesOpen() ||
-		e.BuildReleaseScreenOpen() ||
-		e.UsagesScreenOpen() ||
-		e.PlaytestReportOpen() ||
-		e.AssetGeneratorOpen() ||
-		e.HUDLayoutOpen() ||
-		(e.CutsceneOpen() && !e.Playing()) ||
+	dockHidden := e.fullWindowScreenOpen() ||
 		(e.SettingsOpen() && !e.Playing()) ||
 		e.LeftRailMode() == LeftRailAssets
 	var builtinPanelItems []desktop.MenuItem

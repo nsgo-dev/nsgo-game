@@ -199,21 +199,7 @@ func EditorView(cx *core.Scope, ed *Editor) core.Node {
 		}
 	})
 
-	fullWindowScreenOpen := func() bool {
-		return ed.StartScreenOpen() ||
-			ed.FirstRunFullScreenOpen() ||
-			ed.ReviewOpen() ||
-			ed.MergeConflictOpen() ||
-			ed.DataTableReviewOpen() ||
-			ed.ChangesOpen() ||
-			ed.CodeReviewOpen() ||
-			ed.BuildReleaseScreenOpen() ||
-			ed.UsagesScreenOpen() ||
-			ed.PlaytestReportOpen() ||
-			ed.AssetGeneratorOpen() ||
-			ed.HUDLayoutOpen() ||
-			(ed.CutsceneOpen() && !ed.Playing())
-	}
+	fullWindowScreenOpen := ed.fullWindowScreenOpen
 	settingsOpen := func() bool {
 		_ = rev.Get()
 		return ed.SettingsOpen() && !ed.Playing()
@@ -561,12 +547,28 @@ func playReplayBannerView(ed *Editor, rev *core.Signal[uint64]) core.Node {
 	}
 }
 
+// fullWindowScreenOpen reports whether a full-window screen covers the scene, dock, and rails. It is the one list of those screens: gates for scene editing, the dock, the agent composer, and other scene-level input call it and add their own modal conditions (Settings, dialogs, prompts) next to it.
+func (e *Editor) fullWindowScreenOpen() bool {
+	return e.StartScreenOpen() ||
+		e.FirstRunFullScreenOpen() ||
+		e.ReviewOpen() ||
+		e.MergeConflictOpen() ||
+		e.DataTableReviewOpen() ||
+		e.ChangesOpen() ||
+		e.CodeReviewOpen() ||
+		e.BuildReleaseScreenOpen() ||
+		e.UsagesScreenOpen() ||
+		e.PlaytestReportOpen() ||
+		e.AssetGeneratorOpen() ||
+		e.HUDLayoutOpen() ||
+		(e.CutsceneOpen() && !e.Playing())
+}
+
 func (e *Editor) handleGlobalModEnter() {
 	// Trust boundary (#1015): ⌘↵ NEVER applies a You-only permissions draft, and must not fire over full-screen modes, modals, or a focused permission card.
 	if e.shortcutCaptureActive || e.CapturingKey() || e.PermissionsDraftOpen() || e.PendingAgentPermissionCardFocused() ||
-		e.StartScreenOpen() || e.FirstRunFullScreenOpen() || e.ReviewOpen() || e.CodeReviewOpen() || e.MergeConflictOpen() ||
-		e.DataTableReviewOpen() || e.UsagesScreenOpen() || e.SettingsOpen() || e.AssetGeneratorOpen() ||
-		e.ConnectDialogOpen() || e.PluginConsentOpen() || e.PendingTurnPromptOpen() || e.BuildReleaseScreenOpen() {
+		e.fullWindowScreenOpen() || e.SettingsOpen() ||
+		e.ConnectDialogOpen() || e.PluginConsentOpen() || e.PendingTurnPromptOpen() {
 		return
 	}
 	if e.AgentReviewOpen() && !e.Playing() {
