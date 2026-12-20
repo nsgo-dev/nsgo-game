@@ -1,21 +1,10 @@
 package farming_test
 
 import (
-	"github.com/nsgo-dev/nsgo-game/pkg/farming"
 	"testing"
-	"time"
-)
 
-func TestCalendarAdvancesAcrossSeason(t *testing.T) {
-	c := farming.Calendar{Seasons: []farming.Season{{ID: "spring", Days: 2}, {ID: "summer", Days: 3}}, Day: 2, Hour: 23}
-	days, err := c.Advance(2 * time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if days != 1 || c.Season != 1 || c.Day != 1 || c.Hour != 1 {
-		t.Fatalf("calendar = %#v, days=%d", c, days)
-	}
-}
+	"github.com/nsgo-dev/nsgo-game/pkg/farming"
+)
 
 func TestCropAdvancesOnlyWhenWatered(t *testing.T) {
 	k := farming.CropKind{ID: "turnip", Stages: 3, DaysPerStage: 2}

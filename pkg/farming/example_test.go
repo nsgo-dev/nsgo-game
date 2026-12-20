@@ -2,28 +2,39 @@ package farming_test
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/farming"
+	"github.com/nsgo-dev/nsgo-game/pkg/gametime"
 )
 
-func ExampleCalendar() {
-	c := farming.Calendar{
-		Seasons: []farming.Season{{ID: "spring", Days: 2}, {ID: "summer", Days: 3}},
-		Day:     2,
-		Hour:    23,
+func Example_clock() {
+	// gametime owns the day clock and seasons; farming only grows crops once per watered day.
+	clock, err := gametime.NewClock(nil)
+	if err != nil {
+		fmt.Println(err)
+		return
 	}
-	for _, d := range []time.Duration{2 * time.Hour, 48 * time.Hour} {
-		days, err := c.Advance(d)
+	turnip := farming.CropKind{ID: "turnip", Stages: 3, DaysPerStage: 2}
+	crop := farming.Crop{Kind: "turnip"}
+	if _, err := clock.Every(1, func(d gametime.Date) {
+		ripe, err := crop.WateredDay(turnip)
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
-		fmt.Printf("crossed %d: %s day %d hour %.0f\n", days, c.Seasons[c.Season].ID, c.Day, c.Hour)
+		fmt.Printf("%s day %d: stage %d ripe %t\n", d.SeasonName, d.Day, crop.Stage, ripe)
+	}); err != nil {
+		fmt.Println(err)
+		return
+	}
+	for range 4 {
+		clock.Step(clock.DayLength)
 	}
 	// Output:
-	// crossed 1: summer day 1 hour 1
-	// crossed 2: summer day 3 hour 1
+	// spring day 2: stage 0 ripe false
+	// spring day 3: stage 1 ripe false
+	// spring day 4: stage 1 ripe false
+	// spring day 5: stage 2 ripe true
 }
 
 func ExampleCrop_WateredDay() {

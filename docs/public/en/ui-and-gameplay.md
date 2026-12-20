@@ -65,7 +65,7 @@ Import only the packages your game needs; [Genres](genres.md) lists them for eac
 | [rts](rts.md) | Select, group and move many units with flow fields and formations. |
 | [rhythm](rhythm.md) | Beat maps, a clock that follows the music, timing windows and calibration. |
 | [idle](idle.md) | Big numbers, generators, upgrades, offline progress and prestige. |
-| [Farming rules](farming.md) | Seasons and crops that grow when watered. |
+| [Farming rules](farming.md) | Crops that grow when watered. |
 | [Match-3 boards](match3.md) | A match-3 board with specials, blockers, hints and moves that replay. |
 | [Match-3 levels](match3-levels.md) | Write match-3 levels, goals and blockers in YAML. |
 | [Merge games](mergegame.md) | A merge board with chains, generators, orders and energy. |
