@@ -128,6 +128,11 @@ func TestFullWindowScreensDisableSceneEditing(t *testing.T) {
 				t.Fatalf("slime_01 deleted behind the %s screen", sc.name)
 			}
 
+			if sc.name == "hud layout" {
+				if err := ed.ExecuteCommand(CmdHUDLayout); err != nil || ed.HUDLayoutOpen() {
+					t.Fatalf("CmdHUDLayout did not close HUD Layout: err=%v open=%v", err, ed.HUDLayoutOpen())
+				}
+			}
 			sc.set(ed, false)
 			if ed.fullWindowScreenOpen() {
 				t.Fatalf("fullWindowScreenOpen() = true after closing the %s screen", sc.name)
