@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo-game/internal/assetformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
-	"github.com/nsgo-dev/nsgo-game/pkg/project"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -820,22 +820,22 @@ func (im *Image) validate() error {
 	if im.Filter != "" && !slices.Contains(Filters, im.Filter) {
 		return loaderr.Errorf("image.filter", fmt.Sprintf("set image.filter to %s", strings.Join(Filters, " or ")), "importsettings: image: filter %q must be %s", im.Filter, strings.Join(Filters, " or "))
 	}
-	if im.Format != "" && !slices.Contains(project.TextureFormats, im.Format) {
-		return loaderr.Errorf("image.format", fmt.Sprintf("set image.format to one of %s", strings.Join(project.TextureFormats, ", ")), "importsettings: image: format %q must be %s", im.Format, strings.Join(project.TextureFormats, ", "))
+	if im.Format != "" && !slices.Contains(assetformat.TextureFormats, im.Format) {
+		return loaderr.Errorf("image.format", fmt.Sprintf("set image.format to one of %s", strings.Join(assetformat.TextureFormats, ", ")), "importsettings: image: format %q must be %s", im.Format, strings.Join(assetformat.TextureFormats, ", "))
 	}
 	if err := validateMaxSize("image.maxSize", im.MaxSize); err != nil {
 		return err
 	}
 	for _, platform := range slices.Sorted(maps.Keys(im.Targets)) {
 		o, field := im.Targets[platform], "image.targets."+platform
-		if !slices.Contains(project.Platforms, platform) {
-			return loaderr.Errorf(field, "key image.targets by an export platform: "+strings.Join(project.Platforms, ", "), "importsettings: image: targets: platform %q is not one of %s", platform, strings.Join(project.Platforms, ", "))
+		if !slices.Contains(assetformat.Platforms, platform) {
+			return loaderr.Errorf(field, "key image.targets by an export platform: "+strings.Join(assetformat.Platforms, ", "), "importsettings: image: targets: platform %q is not one of %s", platform, strings.Join(assetformat.Platforms, ", "))
 		}
 		if o.Filter != "" && !slices.Contains(Filters, o.Filter) {
 			return loaderr.Errorf(field+".filter", fmt.Sprintf("set filter to %s", strings.Join(Filters, " or ")), "importsettings: image: targets: %s: filter %q must be %s", platform, o.Filter, strings.Join(Filters, " or "))
 		}
-		if o.Format != "" && !slices.Contains(project.TextureFormats, o.Format) {
-			return loaderr.Errorf(field+".format", fmt.Sprintf("set format to one of %s", strings.Join(project.TextureFormats, ", ")), "importsettings: image: targets: %s: format %q must be %s", platform, o.Format, strings.Join(project.TextureFormats, ", "))
+		if o.Format != "" && !slices.Contains(assetformat.TextureFormats, o.Format) {
+			return loaderr.Errorf(field+".format", fmt.Sprintf("set format to one of %s", strings.Join(assetformat.TextureFormats, ", ")), "importsettings: image: targets: %s: format %q must be %s", platform, o.Format, strings.Join(assetformat.TextureFormats, ", "))
 		}
 		if err := validateMaxSize(field+".maxSize", o.MaxSize); err != nil {
 			return err
@@ -1044,30 +1044,30 @@ func (fo *Font) normalize() {
 }
 
 func (fo *Font) validate() error {
-	if err := project.ValidateFontSize(fo.Size); err != nil {
+	if err := assetformat.ValidateFontSize(fo.Size); err != nil {
 		return loaderr.Errorf("font.size", "set font.size to 0 (inherit target) or an integer in [1, 2048]", "importsettings: font: %w", err)
 	}
 	if fo.Padding != nil && *fo.Padding < 0 {
 		return loaderr.Errorf("font.padding", "set font.padding to 0 or a positive integer", "importsettings: font: padding %d must not be negative", *fo.Padding)
 	}
-	if err := project.ValidateFontChars(fo.Chars); err != nil {
+	if err := assetformat.ValidateFontChars(fo.Chars); err != nil {
 		return loaderr.Errorf("font.chars", "remove duplicate or invalid characters from font.chars", "importsettings: font: %w", err)
 	}
-	if err := project.ValidateFontCharsFrom(fo.CharsFrom); err != nil {
+	if err := assetformat.ValidateFontCharsFrom(fo.CharsFrom); err != nil {
 		return loaderr.Errorf("font.charsFrom", "set each font.charsFrom entry to a unique slash-separated relative file path inside the project", "importsettings: font: %w", err)
 	}
-	if err := project.ValidateFontCharsFile(fo.CharsFile); err != nil {
+	if err := assetformat.ValidateFontCharsFile(fo.CharsFile); err != nil {
 		return loaderr.Errorf("font.charsFile", "set font.charsFile to a slash-separated relative file path inside the project", "importsettings: font: %w", err)
 	}
 	return nil
 }
 
 func (m *Model) validate() error {
-	if err := project.ValidateModelScale(m.Scale); err != nil {
+	if err := assetformat.ValidateModelScale(m.Scale); err != nil {
 		return loaderr.Errorf("model.scale", "set model.scale to 0 (inherit target) or a finite positive number", "importsettings: model: %w", err)
 	}
-	if err := project.ValidateModelTextureFormat(m.TextureFormat); err != nil {
-		return loaderr.Errorf("model.textureFormat", "set model.textureFormat to "+strings.Join(project.ModelTextureFormats, " or "), "importsettings: model: %w", err)
+	if err := assetformat.ValidateModelTextureFormat(m.TextureFormat); err != nil {
+		return loaderr.Errorf("model.textureFormat", "set model.textureFormat to "+strings.Join(assetformat.ModelTextureFormats, " or "), "importsettings: model: %w", err)
 	}
 	if math.IsNaN(float64(m.LODHysteresis)) || math.IsInf(float64(m.LODHysteresis), 0) || m.LODHysteresis < 0 || m.LODHysteresis > 0.5 {
 		return loaderr.Errorf("model.lodHysteresis", "set model.lodHysteresis to a finite number in [0, 0.5]", "importsettings: model: lodHysteresis %v must be finite and in [0, 0.5]", m.LODHysteresis)
@@ -1243,8 +1243,8 @@ func (a *Audio) normalize() {
 }
 
 func (a *Audio) validate() error {
-	if a.Format != "" && !slices.Contains(project.AudioFormats, a.Format) {
-		return loaderr.Errorf("audio.format", fmt.Sprintf("set audio.format to one of %s", strings.Join(project.AudioFormats, ", ")), "importsettings: audio: format %q must be %s", a.Format, strings.Join(project.AudioFormats, ", "))
+	if a.Format != "" && !slices.Contains(assetformat.AudioFormats, a.Format) {
+		return loaderr.Errorf("audio.format", fmt.Sprintf("set audio.format to one of %s", strings.Join(assetformat.AudioFormats, ", ")), "importsettings: audio: format %q must be %s", a.Format, strings.Join(assetformat.AudioFormats, ", "))
 	}
 	if a.Rate < 0 {
 		return loaderr.Errorf("audio.rate", "set audio.rate to 0 (inherit target) or a positive sample rate in Hz", "importsettings: audio: rate %d must not be negative", a.Rate)
