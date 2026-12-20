@@ -2204,8 +2204,9 @@ func (e *Editor) initBuiltinCommands() {
 			Category:    "Project",
 			Keywords:    []string{"hud", "menu", "ui", "screen", "layout", "safe area", "anchors", "locale", "overflow"},
 			Shortcut:    "mod+shift+u",
-			Enabled:     notPlaying,
-			Checked:     func() bool { return e.HUDLayoutOpen() },
+			// HUD Layout is itself a full-window screen, so the toggle stays enabled while it is open to close it.
+			Enabled: func() bool { return notPlaying() || (e.HUDLayoutOpen() && !e.Playing()) },
+			Checked: func() bool { return e.HUDLayoutOpen() },
 			Run: func() error {
 				e.SetHUDLayoutOpen(!e.HUDLayoutOpen())
 				return nil
