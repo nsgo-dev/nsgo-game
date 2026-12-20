@@ -110,17 +110,23 @@ for _, cm := range mesher.RemeshDirty(w, opts) {
 		releaseChunkGPU(cm.Coord)
 		continue
 	}
-	// cm.Mesh is a CCW render3d.Mesh ready for render3d.UploadMesh.
-	// cm.ColoredMesh() returns a render3d.ColoredMesh with linear RGBA light+AO
-	// vertex colors ready for render3d.UploadColoredMesh and colored render3d pipelines.
+	// cm.Mesh is a CCW mesh3d.Mesh, the same type as render3d.Mesh, ready for render3d.UploadMesh.
+	// cm.VertexColors() returns its linear RGBA light+AO vertex colors (nil without Lighting or AO).
+	colored := render3d.ColoredMesh{
+		Positions: cm.Mesh.Positions,
+		Normals:   cm.Mesh.Normals,
+		UVs:       cm.Mesh.UVs,
+		Colors:    cm.VertexColors(),
+		Indices:   cm.Mesh.Indices,
+	}
 	// cm.SubMeshes partitions cm.Mesh.Indices by BlockDef.MaterialID.
-	uploadChunkGPU(cm.Coord, cm.Origin, cm.ColoredMesh(), cm.SubMeshes)
+	uploadChunkGPU(cm.Coord, cm.Origin, colored, cm.SubMeshes)
 }
 ```
 
 Key options in `MeshOptions`:
 - `AmbientOcclusion`: computes per-vertex AO levels (`0..3`) in `ChunkMesh.AO` (convert with `AOFactor`) across chunk boundaries, flips quad diagonals to avoid interpolation seams, and merges faces only when all four AO corners match.
-- `Lighting` / `SmoothLighting` / `LightStyle`: populates per-vertex `ChunkMesh.SkyLight` (`0..15`), `ChunkMesh.BlockLight` (`0..15`), and linear RGBA `ChunkMesh.Colors` (combining `LightFactor` of sky/block light tinted by `LightStyle` with `AOFactor` when AO is enabled). Greedy meshing merges faces only when lighting matches so there are no chunk-border seams. Call `cm.ColoredMesh()` to hand the mesh straight to `render3d.UploadColoredMesh` (compatible with `render3d.NewUnlitPipeline` and `render3d.NewMaterialPipeline` with `VertexColors: true`).
+- `Lighting` / `SmoothLighting` / `LightStyle`: populates per-vertex `ChunkMesh.SkyLight` (`0..15`), `ChunkMesh.BlockLight` (`0..15`), and linear RGBA `ChunkMesh.Colors` (combining `LightFactor` of sky/block light tinted by `LightStyle` with `AOFactor` when AO is enabled). Greedy meshing merges faces only when lighting matches so there are no chunk-border seams. Build a `render3d.ColoredMesh` from `cm.Mesh` and `cm.VertexColors()`, as above, for `render3d.UploadColoredMesh` (compatible with `render3d.NewUnlitPipeline` and `render3d.NewMaterialPipeline` with `VertexColors: true`).
 - `WorldSpace`: emits vertices offset by `ChunkMesh.Origin` instead of chunk-local `[0, ChunkSize*VoxelSize]`.
 - `UVMode`: `UVWorld` (default) scales UVs by merged quad width and height for seamless texture tiling; `UVUnit` assigns `[0, 1]` per quad.
 - `DisableGreedy` / `IgnoreNeighbors`: disable greedy rectangle merging or cross-chunk culling/lighting for debugging or comparisons.

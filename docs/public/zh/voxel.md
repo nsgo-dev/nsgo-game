@@ -108,17 +108,23 @@ for _, cm := range mesher.RemeshDirty(w, opts) {
 		releaseChunkGPU(cm.Coord)
 		continue
 	}
-	// cm.Mesh 是逆时针正面的 render3d.Mesh，可直接传给 render3d.UploadMesh。
-	// cm.ColoredMesh() 返回携带线性 RGBA 光照+AO 顶点色的 render3d.ColoredMesh，
-	// 可直接传给 render3d.UploadColoredMesh 与支持顶点色的 render3d 管线。
+	// cm.Mesh 是逆时针正面的 mesh3d.Mesh（与 render3d.Mesh 是同一类型），可直接传给 render3d.UploadMesh。
+	// cm.VertexColors() 返回其线性 RGBA 光照+AO 顶点色（未启用 Lighting 与 AO 时为 nil）。
+	colored := render3d.ColoredMesh{
+		Positions: cm.Mesh.Positions,
+		Normals:   cm.Mesh.Normals,
+		UVs:       cm.Mesh.UVs,
+		Colors:    cm.VertexColors(),
+		Indices:   cm.Mesh.Indices,
+	}
 	// cm.SubMeshes 按 BlockDef.MaterialID 划分 cm.Mesh.Indices 区间。
-	uploadChunkGPU(cm.Coord, cm.Origin, cm.ColoredMesh(), cm.SubMeshes)
+	uploadChunkGPU(cm.Coord, cm.Origin, colored, cm.SubMeshes)
 }
 ```
 
 `MeshOptions` 的主要选项：
 - `AmbientOcclusion`：跨区块计算逐顶点 AO 等级（`0..3`，存入 `ChunkMesh.AO`，可用 `AOFactor` 换算为亮度系数），自动翻转四边形对角线避免插值接缝，且仅在四个角 AO 全部一致时合并面。
-- `Lighting` / `SmoothLighting` / `LightStyle`：跨区块采样逐顶点 `ChunkMesh.SkyLight`（`0..15`）、`ChunkMesh.BlockLight`（`0..15`）以及线性 RGBA `ChunkMesh.Colors`（结合 `LightFactor`、`LightStyle` 与启用时的 `AOFactor`）。贪婪合并仅在光照一致时合并面，避免跨区块接缝；调用 `cm.ColoredMesh()` 即可直接交给 `render3d.UploadColoredMesh`（兼容 `render3d.NewUnlitPipeline` 及启用 `VertexColors: true` 的 `render3d.NewMaterialPipeline`）。
+- `Lighting` / `SmoothLighting` / `LightStyle`：跨区块采样逐顶点 `ChunkMesh.SkyLight`（`0..15`）、`ChunkMesh.BlockLight`（`0..15`）以及线性 RGBA `ChunkMesh.Colors`（结合 `LightFactor`、`LightStyle` 与启用时的 `AOFactor`）。贪婪合并仅在光照一致时合并面，避免跨区块接缝；如上用 `cm.Mesh` 与 `cm.VertexColors()` 构造 `render3d.ColoredMesh` 后交给 `render3d.UploadColoredMesh`（兼容 `render3d.NewUnlitPipeline` 及启用 `VertexColors: true` 的 `render3d.NewMaterialPipeline`）。
 - `WorldSpace`：顶点坐标加上 `ChunkMesh.Origin` 偏移，输出世界空间位置；默认 `false` 输出区块局部坐标 `[0, ChunkSize*VoxelSize]`。
 - `UVMode`：默认 `UVWorld` 按合并后四边形的宽高（体素单位）缩放 UV 以无缝平铺纹理；`UVUnit` 为每个四边形分配 `[0, 1]`。
 - `DisableGreedy` / `IgnoreNeighbors`：关闭贪婪合并或跨区块面剔除与光照采样，便于调试与性能对比。

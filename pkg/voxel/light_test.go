@@ -641,8 +641,8 @@ func TestMeshVertexLightAndRender3DColoredMesh(t *testing.T) {
 		t.Fatal("expected glowstone block faces to carry BlockLight == 15")
 	}
 
-	// Verify render3d.ColoredMesh compatibility and packed GPU vertex buffer layout.
-	colored := cm.ColoredMesh()
+	// Verify that Mesh plus VertexColors builds a valid render3d.ColoredMesh with the expected packed GPU vertex buffer layout.
+	colored := coloredChunkMesh(cm)
 	if err := colored.Validate(); err != nil {
 		t.Fatalf("render3d.ColoredMesh.Validate failed: %v", err)
 	}
@@ -662,13 +662,39 @@ func TestMeshVertexLightAndRender3DColoredMesh(t *testing.T) {
 		t.Fatalf("packed GPU color = (%v,%v,%v,%v), want %+v", r, g, b, a, cm.Colors[0])
 	}
 
-	// Verify Lighting: false leaves SkyLight/BlockLight/Colors nil, while ColoredMesh() still validates with AO.
+	// Verify Lighting: false leaves SkyLight/BlockLight/Colors nil, while VertexColors still yields grayscale AO colors that validate.
 	aoOnly := w.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{AmbientOcclusion: true})
 	if aoOnly.SkyLight != nil || aoOnly.BlockLight != nil || aoOnly.Colors != nil {
 		t.Fatal("expected nil SkyLight/BlockLight/Colors when Lighting is false")
 	}
-	if err := aoOnly.ColoredMesh().Validate(); err != nil {
+	aoColors := aoOnly.VertexColors()
+	if len(aoColors) != len(aoOnly.Mesh.Positions) {
+		t.Fatalf("AO-only VertexColors length = %d, want %d", len(aoColors), len(aoOnly.Mesh.Positions))
+	}
+	for i, c := range aoColors {
+		f := voxel.AOFactor(aoOnly.AO[i])
+		if c != (math3d.Vec4{X: f, Y: f, Z: f, W: 1}) {
+			t.Fatalf("AO-only vertex %d color = %+v, want gray %v", i, c, f)
+		}
+	}
+	if err := coloredChunkMesh(aoOnly).Validate(); err != nil {
 		t.Fatalf("AO-only ColoredMesh.Validate failed: %v", err)
+	}
+
+	// Without Lighting or AO there is nothing to shade, so VertexColors is nil.
+	if plain := w.MeshChunk(voxel.ChunkCoord{}, voxel.MeshOptions{}); plain.VertexColors() != nil {
+		t.Fatal("expected nil VertexColors without Lighting or AmbientOcclusion")
+	}
+}
+
+// coloredChunkMesh builds the render3d.ColoredMesh the voxel guide shows from a chunk mesh and its vertex colors.
+func coloredChunkMesh(cm voxel.ChunkMesh) render3d.ColoredMesh {
+	return render3d.ColoredMesh{
+		Positions: cm.Mesh.Positions,
+		Normals:   cm.Mesh.Normals,
+		UVs:       cm.Mesh.UVs,
+		Colors:    cm.VertexColors(),
+		Indices:   cm.Mesh.Indices,
 	}
 }
 
