@@ -27,6 +27,8 @@ import (
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
+const defaultGLBGenerator = "nsgo-dev/game scenemodel"
+
 // ExportOptions configures [ExportGLB].
 type ExportOptions struct {
 	// IncludeHidden includes nodes whose EffectiveVisible() or EffectiveEnabled() is false (including hidden layers). When false (the default), hidden and disabled subtrees are skipped, matching Built.AppendDrawItems.
@@ -47,6 +49,8 @@ type ExportOptions struct {
 	LODs bool
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
 	Meshopt *gltf.MeshoptOptions
+	// Generator overrides asset.generator when non-empty (defaults to "nsgo-dev/game scenemodel").
+	Generator string
 	// WeightFormat picks the component type of skinned meshes' WEIGHTS_0 accessors. The default, WeightFloat, writes FLOAT; WeightUnsignedByte and WeightUnsignedShort write normalized integers, a quarter or half the size, as mobile and web targets often ship them.
 	WeightFormat WeightFormat
 }
@@ -104,21 +108,7 @@ func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
 	if w == nil {
 		return errors.New("scenemodel: nil writer")
 	}
-	if opts.Report != nil {
-		*opts.Report = ExportReport{}
-	}
-
-	exp := newGLBExporter(b, opts)
-	if err := exp.build(); err != nil {
-		return err
-	}
-	if err := exp.write(w); err != nil {
-		return err
-	}
-	if opts.Report != nil {
-		*opts.Report = exp.report
-	}
-	return nil
+	return newGLBExporter(b, opts).export(w)
 }
 
 type exportGLTFAsset struct {
@@ -456,6 +446,10 @@ type glbExporter struct {
 	lodSiblings map[int][]int
 	// splitTransformNodes maps the source name of each glTF-sourced skinned node split into a mesh root and a transform node to the transform node's index, so a channel naming it targets the transform node.
 	splitTransformNodes map[string]int
+	// keepLayerTree, which only the deprecated EncodeGLB sets, exports every node reached from Built.Layers, with each layer node as a scene root, under the names layerTree records.
+	keepLayerTree bool
+	// layerTree holds, with keepLayerTree, the export name of each node reached from Built.Layers.
+	layerTree map[*scene3d.Node]layerTreeName
 
 	report ExportReport
 }
@@ -496,6 +490,23 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 	}
 }
 
+// export builds the GLB and writes it to w, resetting opts.Report first and filling it after a successful write.
+func (e *glbExporter) export(w io.Writer) error {
+	if e.opts.Report != nil {
+		*e.opts.Report = ExportReport{}
+	}
+	if err := e.build(); err != nil {
+		return err
+	}
+	if err := e.write(w); err != nil {
+		return err
+	}
+	if e.opts.Report != nil {
+		*e.opts.Report = e.report
+	}
+	return nil
+}
+
 func (e *glbExporter) build() error {
 	if e.opts.Flatten && len(e.opts.Animations) > 0 {
 		return errors.New("scenemodel: ExportOptions.Animations cannot be combined with Flatten, because animation channels hold local transforms")
@@ -508,7 +519,13 @@ func (e *glbExporter) build() error {
 	if s := e.opts.LightIntensityScale; !isFinite(s) || s < 0 {
 		return fmt.Errorf("scenemodel: ExportOptions.LightIntensityScale %v must be finite and non-negative", s)
 	}
-	roots, err := e.prepareRequiredNodes(e.orderedExportRoots())
+	var roots []*scene3d.Node
+	if e.keepLayerTree {
+		roots = e.prepareLayerTree()
+	} else {
+		roots = e.orderedExportRoots()
+	}
+	roots, err := e.prepareRequiredNodes(roots)
 	if err != nil {
 		return err
 	}
@@ -564,7 +581,7 @@ func (e *glbExporter) write(w io.Writer) error {
 	root := exportGLTFRoot{
 		Asset: exportGLTFAsset{
 			Version:   "2.0",
-			Generator: "nsgo-dev/game scenemodel",
+			Generator: cmp.Or(e.opts.Generator, defaultGLBGenerator),
 		},
 		ExtensionsUsed: extUsed,
 		Scene:          0,
@@ -708,6 +725,84 @@ func orderedMapNodes(m map[string]*scene3d.Node) []*scene3d.Node {
 		}
 	}
 	return out
+}
+
+// layerTreeName is the export name keepLayerTree gives a node: name, or, for an unnamed node inside object owner, "<owner>/node_<index>".
+type layerTreeName struct {
+	name  string
+	owner string
+}
+
+// prepareLayerTree records the export name of every node reached from Built.Layers and returns the included layer nodes in document order as the export roots. A node is named after its Built.Objects ID (the first in sorted order), a layer node after its Built.Layers key, and any other node inside an object, or carrying a drawable of one, "<object ID>/<node name>"; nodes outside every object keep their own names.
+func (e *glbExporter) prepareLayerTree() []*scene3d.Node {
+	objectIDs := make(map[*scene3d.Node]string, len(e.built.Objects))
+	for _, id := range slices.Sorted(maps.Keys(e.built.Objects)) {
+		if n := e.built.Objects[id]; n != nil {
+			if _, ok := objectIDs[n]; !ok {
+				objectIDs[n] = id
+			}
+		}
+	}
+	layerNames := make(map[*scene3d.Node]string, len(e.built.Layers))
+	for _, name := range slices.Sorted(maps.Keys(e.built.Layers)) {
+		if n := e.built.Layers[name]; n != nil {
+			if _, ok := layerNames[n]; !ok {
+				layerNames[n] = name
+			}
+		}
+	}
+	e.layerTree = make(map[*scene3d.Node]layerTreeName)
+	var walk func(n *scene3d.Node, layer bool, owner string)
+	walk = func(n *scene3d.Node, layer bool, owner string) {
+		if n == nil || !e.nodeIncluded(n) {
+			return
+		}
+		if _, seen := e.layerTree[n]; seen {
+			return
+		}
+		var entry layerTreeName
+		if id, ok := objectIDs[n]; ok {
+			entry.name, owner = id, id
+		} else if layer {
+			entry.name, owner = layerNames[n], ""
+		} else {
+			if d := e.drawableByNode[n]; owner == "" && d != nil {
+				owner = d.Object
+			}
+			switch {
+			case owner == "":
+				entry.name = n.Name
+			case n.Name == "":
+				entry.owner = owner
+			default:
+				entry.name = owner + "/" + n.Name
+			}
+		}
+		e.layerTree[n] = entry
+		for _, c := range n.Children() {
+			walk(c, false, owner)
+		}
+	}
+	var roots []*scene3d.Node
+	for _, ln := range orderedMapNodes(e.built.Layers) {
+		if e.nodeIncluded(ln) {
+			walk(ln, true, "")
+			roots = append(roots, ln)
+		}
+	}
+	return roots
+}
+
+// exportNodeName returns the name n is written under as the next node: its layerTree name with keepLayerTree, otherwise its own name.
+func (e *glbExporter) exportNodeName(n *scene3d.Node) string {
+	entry, ok := e.layerTree[n]
+	switch {
+	case !ok:
+		return n.Name
+	case entry.owner != "":
+		return fmt.Sprintf("%s/node_%d", entry.owner, len(e.nodes))
+	}
+	return entry.name
 }
 
 func (e *glbExporter) nodeIncluded(n *scene3d.Node) bool {
@@ -1326,13 +1421,16 @@ func (e *glbExporter) nodeAnimated(n *scene3d.Node) bool {
 	return e.animatedNodes[n] || e.animatedNames[n.Name]
 }
 
-// gltfSkinOnRoot reports that n draws a glTF-sourced skin and has nothing else to export: no exported children, camera, animation channel, joint or ancestor role. Such a node leaves the hierarchy, and exportGLTFSkinRoots writes it as a root with no transform under its own name, which glTF 2.0 evaluates the same since it ignores a skinned mesh node's transform.
+// gltfSkinOnRoot reports that n draws a glTF-sourced skin and has nothing else to export: no exported children, camera, animation channel, joint or ancestor role, and no place in a kept layer tree. Such a node leaves the hierarchy, and exportGLTFSkinRoots writes it as a root with no transform under its own name, which glTF 2.0 evaluates the same since it ignores a skinned mesh node's transform.
 func (e *glbExporter) gltfSkinOnRoot(n *scene3d.Node) bool {
 	if !e.nodeIncluded(n) {
 		return false
 	}
 	d := e.drawableByNode[n]
 	if d == nil || len(d.Parts) == 0 || !drawableHasSkin(d) || d.Skin.WorldSpace {
+		return false
+	}
+	if _, kept := e.layerTree[n]; kept {
 		return false
 	}
 	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] || e.carriesCameraOrLight(n) || e.nodeAnimated(n) {
@@ -1380,6 +1478,9 @@ func (e *glbExporter) subtreeNeeded(n *scene3d.Node) bool {
 	if n == nil {
 		return false
 	}
+	if _, kept := e.layerTree[n]; kept {
+		return true
+	}
 	if e.requiredJoints[n] || e.requiredNodes[n] || e.requiredAncestors[n] {
 		return true
 	}
@@ -1413,7 +1514,8 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 
 	localTransform := n.Local
 	splitMesh := false
-	nodeName, meshName := n.Name, n.Name
+	nodeName := e.exportNodeName(n)
+	meshName := nodeName
 	switch {
 	case hasSkin && drawable.Skin.WorldSpace:
 		if root && !hasExportedChild && !e.requiredJoints[n] && !e.carriesCameraOrLight(n) && !e.nodeAnimated(n) {

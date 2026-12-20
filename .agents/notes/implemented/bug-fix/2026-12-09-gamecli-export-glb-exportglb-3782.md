@@ -11,7 +11,7 @@ Status: implemented
 - `runExportGLB` calls `scenemodel.ExportGLB` with `Cameras: true`, the sampled cutscene clip in `Animations` and a `Report`, so the asset carries what `ExportGLB` writes and the cameras the command documented before.
 - Each `ExportReport.Skipped` entry is printed to stderr as `export glb: skipped <kind> <target>: <detail>`, after the file is written. The command has no `-json` output, so stderr is the only channel.
 - The command still exits 0 on skipped items: the partial asset is valid, and the skipped list is informational. No strict flag was added; nobody asked for one yet.
-- The weights-channel filtering lived in `EncodeGLB`, which the command no longer calls; `EncodeGLB` keeps it because it writes no morph targets.
+- The weights-channel filtering lived in `EncodeGLB`, which the command no longer calls; since nsgo-dev/nsgo-game#4179 `EncodeGLB` wraps `ExportGLB` and writes weights channels too ([EncodeGLB as an ExportGLB wrapper](../simplification/2026-12-20-encodeglb-exportglb-wrapper-4179.md)).
 
 ## Alternatives considered
 

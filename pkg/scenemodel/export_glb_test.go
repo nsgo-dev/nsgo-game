@@ -2268,7 +2268,7 @@ layers:
 	}
 }
 
-// TestExportGLBMorphWeightsChannelErrors checks that a weights channel with the wrong count per key is an error, one on a node without morph targets is reported and left out, and EncodeGLB, which writes no morph targets, leaves weights channels out (#3762).
+// TestExportGLBMorphWeightsChannelErrors checks that a weights channel with the wrong count per key is an error, one on a node without morph targets is reported and left out, and EncodeGLB, which wraps ExportGLB, writes weights channels too (#3762, #4179).
 func TestExportGLBMorphWeightsChannelErrors(t *testing.T) {
 	dir := filepath.Join("..", "gltf", "testdata", "khronos", "AnimatedMorphCube", "glTF")
 	doc, err := sceneformat.Parse([]byte("version: 4\nlayers:\n  - name: world\n    objects:\n      - id: cube\n        model: AnimatedMorphCube.gltf\n      - id: box\n        x: 3\n        mesh: box\n"))
@@ -2313,16 +2313,15 @@ func TestExportGLBMorphWeightsChannelErrors(t *testing.T) {
 	}
 
 	weightsOnly := scenemodel.GLBAnimation{Name: "w", Times: times, Channels: []scenemodel.GLBChannel{{Node: cube.Node, Path: scenemodel.GLBPathWeights, Weights: [][]float32{{0, 1}, {1, 0}}}}}
-	plain, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	withWeights, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Animations: []scenemodel.GLBAnimation{weightsOnly}})
 	if err != nil {
 		t.Fatalf("EncodeGLB with a weights channel: %v", err)
 	}
-	if !bytes.Equal(plain, withWeights) {
-		t.Fatal("EncodeGLB wrote something for an animation with only a weights channel")
+	if loaded, err = gltf.Load(withWeights, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Animations) != 1 || len(loaded.Animations[0].Channels) != 1 || loaded.Animations[0].Channels[0].Path != gltf.PathWeights {
+		t.Fatalf("EncodeGLB animations = %+v, want the weights channel", loaded.Animations)
 	}
 }
 

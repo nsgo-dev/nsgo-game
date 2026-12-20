@@ -11,7 +11,7 @@ The glTF loader reads `TEXCOORD_1` into `render3d.Mesh.UV2s`, which lightmaps sa
 - `exportPartGeometry` writes `UV2s` as a `VEC2` float `TEXCOORD_1` accessor when the mesh has both UV sets for every vertex. It sits in the geometry accessors cached per `MeshID`, so parts drawing the same mesh share it like the other attributes; lightmap sidecars that assign UV2s already give the part a unique `MeshID`.
 - glTF numbers `TEXCOORD_n` sets from 0 without gaps, so a mesh with `UV2s` but no `UVs` keeps neither and `exportDrawableMesh` records a `texcoord_1` entry per part in `ExportReport.Skipped`.
 - Meshes without `UV2s` produce the same bytes as before; the export goldens do not change.
-- `EncodeGLB`, the legacy encoder without textures, still writes only `TEXCOORD_0`.
+- `EncodeGLB` wraps `ExportGLB` since nsgo-dev/nsgo-game#4179 ([EncodeGLB as an ExportGLB wrapper](../simplification/2026-12-20-encodeglb-exportglb-wrapper-4179.md)), so it writes `TEXCOORD_1` the same way.
 
 ## Alternatives considered
 

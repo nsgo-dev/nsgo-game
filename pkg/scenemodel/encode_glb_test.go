@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"image"
 	"math"
+	"slices"
 	"testing"
 	"testing/fstest"
 
@@ -628,6 +629,66 @@ layers:
 		t.Fatal("EncodeGLB with NaN node translation succeeded, want error")
 	}
 	cube.Local = origLocal
+}
+
+// TestEncodeGLBKeepsLayerTree checks that EncodeGLB, which wraps ExportGLB, keeps the layer, empty and hidden nodes ExportGLB leaves out under their layer and object names, and that both write the requested asset.generator (#4179).
+func TestEncodeGLBKeepsLayerTree(t *testing.T) {
+	doc, err := sceneformat.Parse([]byte(`
+version: 4
+name: Tree
+layers:
+  - name: main
+    objects:
+      - id: group
+        x: 1
+        children:
+          - id: cube
+            mesh: box
+      - id: marker
+        "y": 2
+      - id: ghost
+        visible: false
+        mesh: box
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewNode("root"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := scenemodel.EncodeGLB(built, scenemodel.GLBExportOptions{Generator: "tree-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := gltf.Load(encoded, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Asset.Generator != "tree-test" {
+		t.Errorf("EncodeGLB asset.generator = %q, want tree-test", got.Asset.Generator)
+	}
+	if names := nodeNames(got); !slices.Equal(names, []string{"main", "group", "cube", "marker", "ghost"}) {
+		t.Fatalf("EncodeGLB nodes = %v, want main, group, cube, marker, ghost", names)
+	}
+	if len(got.Scenes) != 1 || !slices.Equal(got.Scenes[0].Roots, []int{0}) {
+		t.Fatalf("EncodeGLB scenes = %+v, want the main layer as the only root", got.Scenes)
+	}
+	assertChildOf(t, got, "group", "main")
+	assertChildOf(t, got, "cube", "group")
+	assertChildOf(t, got, "marker", "main")
+	assertChildOf(t, got, "ghost", "main")
+
+	exported, err := gltf.Load(exportBytes(t, built, scenemodel.ExportOptions{Generator: "tree-test"}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exported.Asset.Generator != "tree-test" {
+		t.Errorf("ExportGLB asset.generator = %q, want tree-test", exported.Asset.Generator)
+	}
+	if names := nodeNames(exported); !slices.Equal(names, []string{"group", "cube"}) {
+		t.Fatalf("ExportGLB nodes = %v, want group, cube", names)
+	}
 }
 
 // validateGLBSpec performs Khronos glTF 2.0 structural checks on raw GLB bytes.
