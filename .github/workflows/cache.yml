@@ -21,16 +21,19 @@ on:
 permissions:
   contents: read
 
+# A newer push to main changes the inputs the caches are built from, so it cancels an older push's run, which would only save caches no run restores; the nightly schedule and manual runs have their own group and are never cancelled, as the schedule's last job starts Nightly.
 concurrency:
-  group: cache-${{ github.ref }}
-  cancel-in-progress: false
+  group: cache-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   hosted:
     name: Go (${{ matrix.job }})
     if: github.ref == 'refs/heads/main'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # NSGO_WINDOWS_RUNNER (cirun-windows) builds the Windows cache on the VM Test (Windows) then runs on, as ci.yml does; unset, the hosted windows-2025.
+    runs-on: ${{ matrix.job == 'windows' && vars.NSGO_WINDOWS_RUNNER && format('{0}--{1}', vars.NSGO_WINDOWS_RUNNER, github.run_id) || matrix.os }}
+    # At most 36 (macOS), 20 (Windows) and 1 (scope) minutes over the last 6 runs.
+    timeout-minutes: ${{ matrix.job == 'macos' && 60 || 45 }}
     permissions:
       contents: read
       actions: write
