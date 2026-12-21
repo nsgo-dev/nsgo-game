@@ -1506,7 +1506,7 @@ func snapshotRigidJoint(
 			GroundAnchorBY:   float32(jt.GroundAnchorB.Y),
 			LengthA:          jt.LengthA,
 			LengthB:          jt.LengthB,
-			Ratio:            jt.Ratio,
+			Ratio:            float32(jt.effectiveRatio()),
 			Constant:         jt.Constant,
 			BreakForce:       jt.BreakForce,
 			BreakTorque:      jt.BreakTorque,
@@ -1533,7 +1533,29 @@ func snapshotRigidJoint(
 	}
 }
 
-func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount, jointCount, selfIdx int, allowGear bool, label string) error {
+func allFinite32(vals ...float32) bool {
+	for _, v := range vals {
+		if !isFinite32(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func allFinite64(vals ...float64) bool {
+	for _, v := range vals {
+		if !isFinite64(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func isGearSubJointKind(kind string) bool {
+	return kind == "revolute" || kind == "prismatic"
+}
+
+func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount int, allJoints []RigidJointSnapshot, selfIdx int, allowGear bool, label string) error {
 	switch js.Kind {
 	case "distance", "spring", "revolute", "prismatic", "weld", "wheel", "mouse", "motor", "friction", "pulley":
 	case "gear":
@@ -1554,40 +1576,97 @@ func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount, jointCount, se
 			return fmt.Errorf("physics: %s of kind %q cannot have detached sub-joints", label, js.Kind)
 		}
 	}
+	if !allFinite32(js.BreakForce, js.BreakTorque) ||
+		!allFinite64(js.StepImpulseX, js.StepImpulseY, js.StepAngImpulse, js.LastDt, js.Dt) {
+		return fmt.Errorf("physics: %s has non-finite reaction or timing state", label)
+	}
 	switch js.Kind {
-	case "revolute", "prismatic":
-		if js.EnableDrive {
-			if !isFinite32(js.DriveTarget) || !isFinite32(js.DriveStiffness) || !isFinite32(js.DriveDamping) || !isFinite32(js.DriveMax) {
-				return fmt.Errorf("physics: %s has non-finite drive parameters", label)
-			}
-			if js.DriveStiffness < 0 || js.DriveDamping < 0 {
-				return fmt.Errorf("physics: %s has negative drive stiffness or damping", label)
-			}
+	case "revolute":
+		if !allFinite32(
+			js.AnchorAX, js.AnchorAY, js.AnchorBX, js.AnchorBY,
+			js.ReferenceAngle, js.Softness.Hertz, js.Softness.DampingRatio,
+			js.LowerAngle, js.UpperAngle, js.MotorSpeed, js.MaxMotorTorque,
+			js.DriveTarget, js.DriveStiffness, js.DriveDamping, js.DriveMax,
+		) || !allFinite64(
+			js.RAX, js.RAY, js.RBX, js.RBY,
+			js.M11, js.M12, js.M22,
+			js.MotorMass, js.MotorImpulse,
+			js.DriveMass, js.DriveGamma, js.DriveBias, js.DriveImpulse,
+			js.LimitImpulse,
+		) {
+			return fmt.Errorf("physics: %s has non-finite revolute parameters or solver state", label)
+		}
+		if js.DriveStiffness < 0 || js.DriveDamping < 0 || js.DriveMax < 0 {
+			return fmt.Errorf("physics: %s has negative drive stiffness, damping, or max torque", label)
+		}
+	case "prismatic":
+		if !allFinite32(
+			js.AnchorAX, js.AnchorAY, js.AnchorBX, js.AnchorBY,
+			js.LocalAxisAX, js.LocalAxisAY, js.ReferenceAngle,
+			js.LowerTranslation, js.UpperTranslation, js.MotorSpeed, js.MaxMotorForce,
+			js.DriveTarget, js.DriveStiffness, js.DriveDamping, js.DriveMax,
+		) || !allFinite64(
+			js.AX, js.AY, js.PX, js.PY, js.S1, js.S2, js.A1, js.A2,
+			js.M11, js.M12, js.M22,
+			js.MotorMass, js.MotorImpulse,
+			js.DriveMass, js.DriveGamma, js.DriveBias, js.DriveImpulse,
+			js.LimitImpulse,
+		) {
+			return fmt.Errorf("physics: %s has non-finite prismatic parameters or solver state", label)
+		}
+		if js.DriveStiffness < 0 || js.DriveDamping < 0 || js.DriveMax < 0 {
+			return fmt.Errorf("physics: %s has negative drive stiffness, damping, or max force", label)
 		}
 	case "motor":
-		if !isFinite32(js.CorrectionFactor) || !isFinite32(js.MaxForce) || !isFinite32(js.MaxTorque) {
-			return fmt.Errorf("physics: %s has non-finite motor parameters", label)
+		if !allFinite32(
+			js.LinearOffsetX, js.LinearOffsetY, js.AngularOffset,
+			js.MaxForce, js.MaxTorque, js.CorrectionFactor,
+		) || !allFinite64(
+			js.RAX, js.RAY, js.BiasX, js.BiasY, js.BiasAng,
+			js.M11, js.M12, js.M22, js.MotorMass,
+			js.ImpulseX, js.ImpulseY, js.AngImpulse,
+		) {
+			return fmt.Errorf("physics: %s has non-finite motor parameters or solver state", label)
 		}
 	case "friction":
-		if !isFinite32(js.MaxForce) || !isFinite32(js.MaxTorque) {
-			return fmt.Errorf("physics: %s has non-finite friction parameters", label)
+		if !allFinite32(
+			js.AnchorAX, js.AnchorAY, js.AnchorBX, js.AnchorBY,
+			js.MaxForce, js.MaxTorque,
+		) || !allFinite64(
+			js.RAX, js.RAY, js.RBX, js.RBY,
+			js.M11, js.M12, js.M22, js.MotorMass,
+			js.ImpulseX, js.ImpulseY, js.AngImpulse,
+		) {
+			return fmt.Errorf("physics: %s has non-finite friction parameters or solver state", label)
 		}
 	case "pulley":
-		if !isFinite32(js.Ratio) || js.Ratio < 0 || !isFinite32(js.Constant) {
-			return fmt.Errorf("physics: %s has invalid pulley ratio %v or constant %v", label, js.Ratio, js.Constant)
+		if !allFinite32(
+			js.AnchorAX, js.AnchorAY, js.AnchorBX, js.AnchorBY,
+			js.GroundAnchorAX, js.GroundAnchorAY, js.GroundAnchorBX, js.GroundAnchorBY,
+			js.LengthA, js.LengthB, js.Ratio, js.Constant,
+		) || !allFinite64(
+			js.UX, js.UY, js.UBX, js.UBY,
+			js.RAX, js.RAY, js.RBX, js.RBY,
+			js.RatioState, js.EffMass, js.AccImpulse,
+		) || !(js.Ratio > 0) {
+			return fmt.Errorf("physics: %s has invalid pulley parameters or solver state", label)
 		}
 	case "gear":
-		if !isFinite32(js.Ratio) || !isFinite32(js.Constant) {
-			return fmt.Errorf("physics: %s has non-finite gear ratio or constant", label)
+		if !allFinite32(js.Ratio, js.Constant) || js.Ratio == 0 ||
+			!allFinite64(js.EffMass, js.AccImpulse) {
+			return fmt.Errorf("physics: %s has invalid gear ratio, constant, or solver state", label)
 		}
-		if js.Joint1Index < -1 || js.Joint1Index >= jointCount {
+		if js.Joint1Index < -1 || js.Joint1Index >= len(allJoints) {
 			return fmt.Errorf("physics: %s has out-of-range joint1 index %d", label, js.Joint1Index)
 		}
-		if js.Joint2Index < -1 || js.Joint2Index >= jointCount {
+		if js.Joint2Index < -1 || js.Joint2Index >= len(allJoints) {
 			return fmt.Errorf("physics: %s has out-of-range joint2 index %d", label, js.Joint2Index)
 		}
 		if selfIdx >= 0 && (js.Joint1Index == selfIdx || js.Joint2Index == selfIdx) {
 			return fmt.Errorf("physics: %s cannot reference itself", label)
+		}
+		if js.Joint1Index >= 0 && js.Joint1Index == js.Joint2Index {
+			return fmt.Errorf("physics: %s cannot couple a joint to itself (index %d)", label, js.Joint1Index)
 		}
 		if js.Joint1Index >= 0 && js.DetachedJoint1 != nil {
 			return fmt.Errorf("physics: %s specifies both joint1Index and detachedJoint1", label)
@@ -1595,13 +1674,25 @@ func validateRigidJointSnapshot(js RigidJointSnapshot, bodyCount, jointCount, se
 		if js.Joint2Index >= 0 && js.DetachedJoint2 != nil {
 			return fmt.Errorf("physics: %s specifies both joint2Index and detachedJoint2", label)
 		}
+		if js.Joint1Index >= 0 && !isGearSubJointKind(allJoints[js.Joint1Index].Kind) {
+			return fmt.Errorf("physics: %s joint1 index %d has unsupported kind %q", label, js.Joint1Index, allJoints[js.Joint1Index].Kind)
+		}
+		if js.Joint2Index >= 0 && !isGearSubJointKind(allJoints[js.Joint2Index].Kind) {
+			return fmt.Errorf("physics: %s joint2 index %d has unsupported kind %q", label, js.Joint2Index, allJoints[js.Joint2Index].Kind)
+		}
 		if js.DetachedJoint1 != nil {
-			if err := validateRigidJointSnapshot(*js.DetachedJoint1, bodyCount, jointCount, -1, false, label+".detachedJoint1"); err != nil {
+			if !isGearSubJointKind(js.DetachedJoint1.Kind) {
+				return fmt.Errorf("physics: %s detachedJoint1 has unsupported kind %q", label, js.DetachedJoint1.Kind)
+			}
+			if err := validateRigidJointSnapshot(*js.DetachedJoint1, bodyCount, allJoints, -1, false, label+".detachedJoint1"); err != nil {
 				return err
 			}
 		}
 		if js.DetachedJoint2 != nil {
-			if err := validateRigidJointSnapshot(*js.DetachedJoint2, bodyCount, jointCount, -1, false, label+".detachedJoint2"); err != nil {
+			if !isGearSubJointKind(js.DetachedJoint2.Kind) {
+				return fmt.Errorf("physics: %s detachedJoint2 has unsupported kind %q", label, js.DetachedJoint2.Kind)
+			}
+			if err := validateRigidJointSnapshot(*js.DetachedJoint2, bodyCount, allJoints, -1, false, label+".detachedJoint2"); err != nil {
 				return err
 			}
 		}
@@ -2034,13 +2125,13 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		return fmt.Errorf("physics: unsupported RigidWorldSnapshot version %d (want %d to %d)", snap.Version, oldestSnapshotVersion, SnapshotVersion)
 	}
 	for i, js := range snap.Joints {
-		if err := validateRigidJointSnapshot(js, len(snap.Bodies), len(snap.Joints), i, true, fmt.Sprintf("joints[%d]", i)); err != nil {
+		if err := validateRigidJointSnapshot(js, len(snap.Bodies), snap.Joints, i, true, fmt.Sprintf("joints[%d]", i)); err != nil {
 			return err
 		}
 	}
 	for i, ev := range snap.JointBreakEvents {
 		if ev.Joint != nil {
-			if err := validateRigidJointSnapshot(*ev.Joint, len(snap.Bodies), len(snap.Joints), -1, true, fmt.Sprintf("jointBreakEvents[%d].joint", i)); err != nil {
+			if err := validateRigidJointSnapshot(*ev.Joint, len(snap.Bodies), snap.Joints, -1, true, fmt.Sprintf("jointBreakEvents[%d].joint", i)); err != nil {
 				return err
 			}
 		}
@@ -2840,7 +2931,7 @@ func hashRigidJoint(h *detmath.Hasher, j Joint, hashBodyRef func(*RigidBody), ha
 		h.WriteFloat32(float32(jt.LocalAnchorB.Y))
 		h.WriteFloat32(jt.LengthA)
 		h.WriteFloat32(jt.LengthB)
-		h.WriteFloat32(jt.Ratio)
+		h.WriteFloat32(float32(jt.effectiveRatio()))
 		h.WriteFloat32(jt.Constant)
 		h.WriteFloat32(jt.BreakForce)
 		h.WriteFloat32(jt.BreakTorque)

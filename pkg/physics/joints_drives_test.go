@@ -956,6 +956,39 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 		}
 	}
 
+	// PulleyJoint struct literal with zero Ratio must save with a valid positive ratio and round-trip identically.
+	{
+		pw := &physics.RigidWorld{GravityY: 300}
+		a := physics.NewRigidBox(100, 140, 16, 16, 1)
+		b := physics.NewRigidBox(200, 140, 16, 16, 1)
+		pw.AddBody(a, b)
+		pj := &physics.PulleyJoint{
+			A:             a,
+			B:             b,
+			GroundAnchorA: core.Point{X: 100, Y: 40},
+			GroundAnchorB: core.Point{X: 200, Y: 40},
+		}
+		pw.AddJoint(pj)
+		snap := pw.Save()
+		wantHash := pw.Checksum()
+		fresh := &physics.RigidWorld{}
+		if err := fresh.Restore(snap); err != nil {
+			t.Fatalf("PulleyJoint zero-ratio Save/Restore failed: %v", err)
+		}
+		if fresh.Checksum() != wantHash {
+			t.Fatalf("PulleyJoint zero-ratio checksum = %#x, want %#x", fresh.Checksum(), wantHash)
+		}
+	}
+
+	// Populate rw with real state so every failed Restore verifies atomic pre-mutation rollback (Checksum unchanged).
+	rw, _, _ = buildNewJointsMultiIslandWorld(1)
+	rw.Step(time.Second / 60)
+	beforeHash := rw.Checksum()
+
+	nan32 := float32(math.NaN())
+	inf32 := float32(math.Inf(1))
+	nan64 := math.NaN()
+
 	cases := []struct {
 		name string
 		snap physics.RigidWorldSnapshot
@@ -975,6 +1008,63 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 				Version: physics.SnapshotVersion,
 				Joints: []physics.RigidJointSnapshot{
 					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: 0, Joint2Index: -1, Ratio: 1},
+				},
+			},
+		},
+		{
+			name: "gearSameSubJointIndex",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "revolute", BodyAIndex: -1, BodyBIndex: -1},
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: 0, Joint2Index: 0, Ratio: 1},
+				},
+			},
+		},
+		{
+			name: "gearTargetingUnsupportedKind",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "distance", BodyAIndex: -1, BodyBIndex: -1},
+					{Kind: "revolute", BodyAIndex: -1, BodyBIndex: -1},
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: 0, Joint2Index: 1, Ratio: 1},
+				},
+			},
+		},
+		{
+			name: "gearCycleTwoGears",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: 1, Joint2Index: -1, Ratio: 1},
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: 0, Joint2Index: -1, Ratio: 1},
+				},
+			},
+		},
+		{
+			name: "gearDetachedUnsupportedKind",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{
+						Kind:           "gear",
+						BodyAIndex:     -1,
+						BodyBIndex:     -1,
+						Joint1Index:    -1,
+						Joint2Index:    -1,
+						DetachedJoint1: &physics.RigidJointSnapshot{Kind: "distance", BodyAIndex: -1, BodyBIndex: -1},
+						Ratio:          1,
+					},
+				},
+			},
+		},
+		{
+			name: "gearZeroRatio",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: -1, Joint2Index: -1, Ratio: 0},
 				},
 			},
 		},
@@ -1007,7 +1097,7 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 						BodyBIndex:     -1,
 						Joint1Index:    -1,
 						Joint2Index:    -1,
-						DetachedJoint1: &physics.RigidJointSnapshot{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: -1, Joint2Index: -1},
+						DetachedJoint1: &physics.RigidJointSnapshot{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: -1, Joint2Index: -1, Ratio: 1},
 						Ratio:          1,
 					},
 				},
@@ -1028,11 +1118,29 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 			},
 		},
 		{
+			name: "pulleyZeroRatio",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "pulley", BodyAIndex: -1, BodyBIndex: -1, Ratio: 0},
+				},
+			},
+		},
+		{
 			name: "pulleyNegativeRatio",
 			snap: physics.RigidWorldSnapshot{
 				Version: physics.SnapshotVersion,
 				Joints: []physics.RigidJointSnapshot{
 					{Kind: "pulley", BodyAIndex: -1, BodyBIndex: -1, Ratio: -1},
+				},
+			},
+		},
+		{
+			name: "pulleyNonFiniteGroundAnchor",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "pulley", BodyAIndex: -1, BodyBIndex: -1, Ratio: 1, GroundAnchorAX: nan32},
 				},
 			},
 		},
@@ -1046,6 +1154,15 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 			},
 		},
 		{
+			name: "revoluteDisabledNonFiniteDriveField",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "revolute", BodyAIndex: -1, BodyBIndex: -1, EnableDrive: false, DriveTarget: nan32},
+				},
+			},
+		},
+		{
 			name: "prismaticNegativeDriveDamping",
 			snap: physics.RigidWorldSnapshot{
 				Version: physics.SnapshotVersion,
@@ -1055,11 +1172,56 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 			},
 		},
 		{
+			name: "prismaticNonFiniteDriveImpulse",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "prismatic", BodyAIndex: -1, BodyBIndex: -1, DriveImpulse: nan64},
+				},
+			},
+		},
+		{
+			name: "motorNonFiniteLinearOffset",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "motor", BodyAIndex: -1, BodyBIndex: -1, LinearOffsetX: inf32},
+				},
+			},
+		},
+		{
+			name: "motorNonFiniteImpulse",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "motor", BodyAIndex: -1, BodyBIndex: -1, ImpulseX: nan64},
+				},
+			},
+		},
+		{
+			name: "frictionNonFiniteAnchor",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "friction", BodyAIndex: -1, BodyBIndex: -1, AnchorAX: nan32},
+				},
+			},
+		},
+		{
 			name: "gearNonFiniteRatio",
 			snap: physics.RigidWorldSnapshot{
 				Version: physics.SnapshotVersion,
 				Joints: []physics.RigidJointSnapshot{
-					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: -1, Joint2Index: -1, Ratio: float32(math.Inf(1))},
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: -1, Joint2Index: -1, Ratio: inf32},
+				},
+			},
+		},
+		{
+			name: "gearNonFiniteAccImpulse",
+			snap: physics.RigidWorldSnapshot{
+				Version: physics.SnapshotVersion,
+				Joints: []physics.RigidJointSnapshot{
+					{Kind: "gear", BodyAIndex: -1, BodyBIndex: -1, Joint1Index: -1, Joint2Index: -1, Ratio: 1, AccImpulse: nan64},
 				},
 			},
 		},
@@ -1070,6 +1232,378 @@ func TestSnapshotValidationNewJointsAndOldVersions(t *testing.T) {
 			if err := rw.Restore(tc.snap); err == nil {
 				t.Fatalf("expected Restore error for %s, got nil", tc.name)
 			}
+			if got := rw.Checksum(); got != beforeHash {
+				t.Fatalf("failed Restore (%s) mutated RigidWorld: checksum %#x != %#x", tc.name, got, beforeHash)
+			}
 		})
 	}
+}
+
+func assertBodiesFinite(t *testing.T, label string, bodies ...*physics.RigidBody) {
+	t.Helper()
+	for i, b := range bodies {
+		vals := []float32{b.X, b.Y, b.VX, b.VY, b.Angle, b.AngularVel}
+		for _, v := range vals {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("%s: body[%d] poisoned with non-finite state: pos=(%v,%v) vel=(%v,%v) ang=%v av=%v",
+					label, i, b.X, b.Y, b.VX, b.VY, b.Angle, b.AngularVel)
+			}
+		}
+	}
+}
+
+func TestNonFiniteParametersGuardedAcrossNewJointsAndDrives(t *testing.T) {
+	const dt = time.Second / 60
+	nan32 := float32(math.NaN())
+	posInf32 := float32(math.Inf(1))
+	negInf32 := float32(math.Inf(-1))
+
+	for _, bad := range []struct {
+		name string
+		val  float32
+	}{
+		{"NaN", nan32},
+		{"PosInf", posInf32},
+		{"NegInf", negInf32},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			var rw physics.RigidWorld
+			rw.EnablePositionCleanup = true
+
+			g := physics.NewStaticRigidBox(100, 100, 12, 12)
+			b1 := physics.NewRigidBox(140, 100, 20, 20, 1)
+			b2 := physics.NewRigidBox(200, 100, 20, 20, 1)
+			b3 := physics.NewRigidBox(260, 100, 20, 20, 1)
+			b4 := physics.NewRigidBox(320, 100, 20, 20, 1)
+			b5 := physics.NewRigidBox(380, 100, 20, 20, 1)
+			b6 := physics.NewRigidBox(440, 100, 20, 20, 1)
+			b1.VX, b2.VX, b3.VX, b4.VX = 20, 20, 20, 20
+			rw.AddBody(g, b1, b2, b3, b4, b5, b6)
+
+			// MotorJoint with non-finite fields.
+			mj := physics.NewMotorJoint(g, b1, bad.val, 500)
+			mj.LinearOffset = core.Point{X: core.Points(bad.val), Y: 0}
+			mj.AngularOffset = bad.val
+			mj.CorrectionFactor = bad.val
+
+			// FrictionJoint with non-finite fields.
+			fj := physics.NewFrictionJoint(g, b2, core.Point{X: 200, Y: 100}, bad.val, bad.val)
+			fj.AnchorA = core.Point{X: core.Points(bad.val), Y: 0}
+
+			// PulleyJoint with non-finite fields and non-finite constructor ratio.
+			pj := physics.NewPulleyJoint(
+				b3, b4,
+				core.Point{X: 260, Y: 40},
+				core.Point{X: 320, Y: 40},
+				core.Point{X: 260, Y: 100},
+				core.Point{X: 320, Y: 100},
+				bad.val,
+			)
+			if math.IsNaN(float64(pj.Ratio)) || math.IsInf(float64(pj.Ratio), 0) || pj.Ratio <= 0 {
+				t.Fatalf("NewPulleyJoint did not sanitize non-finite ratio %v -> got %v", bad.val, pj.Ratio)
+			}
+			pj.GroundAnchorA = core.Point{X: core.Points(bad.val), Y: 40}
+			pj.Constant = bad.val
+
+			// RevoluteJoint & PrismaticJoint with non-finite drive parameters + GearJoint with non-finite Constant.
+			rev := physics.NewRevoluteJoint(g, b5, core.Point{X: 380, Y: 100})
+			rev.EnableDrive = true
+			rev.DriveTarget = bad.val
+			rev.DriveStiffness = bad.val
+			rev.DriveDamping = bad.val
+			rev.DriveMax = bad.val
+
+			pris := physics.NewPrismaticJoint(g, b6, core.Point{X: 440, Y: 100}, core.Point{X: 1, Y: 0})
+			pris.EnableDrive = true
+			pris.DriveTarget = bad.val
+			pris.DriveStiffness = 100
+			pris.DriveDamping = bad.val
+			pris.DriveMax = bad.val
+
+			gearBadConst := physics.NewGearJoint(rev, pris, 1)
+			gearBadConst.Constant = bad.val
+
+			rw.AddJoint(mj, fj, pj, rev, pris, gearBadConst)
+			for range 10 {
+				rw.Step(dt)
+				assertBodiesFinite(t, bad.name, b1, b2, b3, b4, b5, b6)
+			}
+		})
+	}
+}
+
+func TestGearJointEdgeCasesCrossWorldBrokenZeroRatioAndFourDynamicBodies(t *testing.T) {
+	const dt = time.Second / 60
+
+	// 1. Ratio == 0 cleanly deactivates GearJoint.
+	t.Run("zeroRatioDeactivates", func(t *testing.T) {
+		var rw physics.RigidWorld
+		g := physics.NewStaticRigidBox(100, 100, 10, 10)
+		b1 := physics.NewRigidCircle(80, 100, 12, 1)
+		b2 := physics.NewRigidCircle(130, 100, 12, 1)
+		rw.AddBody(g, b1, b2)
+
+		r1 := physics.NewRevoluteJoint(g, b1, core.Point{X: 80, Y: 100})
+		r1.EnableMotor = true
+		r1.MotorSpeed = 3
+		r1.MaxMotorTorque = 20000
+		r2 := physics.NewRevoluteJoint(g, b2, core.Point{X: 130, Y: 100})
+		gear := physics.NewGearJoint(r1, r2, 0)
+		rw.AddJoint(r1, r2, gear)
+
+		for range 30 {
+			rw.Step(dt)
+		}
+		if math.Abs(float64(b2.Angle)) > 1e-4 {
+			t.Fatalf("Ratio==0 GearJoint moved b2: angle=%v", b2.Angle)
+		}
+		if math.Abs(float64(b1.Angle)) < 0.5 {
+			t.Fatalf("Ratio==0 GearJoint locked b1: angle=%v", b1.Angle)
+		}
+	})
+
+	// 2. Cross-world sub-joint with matching world.stamp and slice index must be rejected by jointInWorld.
+	t.Run("crossWorldStampCollision", func(t *testing.T) {
+		var w1, w2 physics.RigidWorld
+		g1 := physics.NewStaticRigidBox(100, 100, 10, 10)
+		b1 := physics.NewRigidCircle(80, 100, 12, 1)
+		w1.AddBody(g1, b1)
+		r1 := physics.NewRevoluteJoint(g1, b1, core.Point{X: 80, Y: 100})
+		r1.EnableMotor = true
+		r1.MotorSpeed = 4
+		r1.MaxMotorTorque = 20000
+
+		g2 := physics.NewStaticRigidBox(100, 100, 10, 10)
+		b2 := physics.NewRigidCircle(130, 100, 12, 1)
+		w2.AddBody(g2, b2)
+		r2 := physics.NewRevoluteJoint(g2, b2, core.Point{X: 130, Y: 100})
+
+		// Put r1 at index 0 of w1 and r2 at index 0 of w2, then add a gear in w1 pointing to r2 in w2.
+		gearCross := physics.NewGearJoint(r1, r2, 1.0)
+		w1.AddJoint(r1, gearCross)
+		w2.AddJoint(r2)
+
+		// Step both worlds in lockstep so w1.stamp == w2.stamp every step.
+		for range 30 {
+			w2.Step(dt)
+			w1.Step(dt)
+		}
+		if math.Abs(float64(b2.Angle)) > 1e-4 {
+			t.Fatalf("cross-world GearJoint leaked impulse into w2 body: b2.Angle=%v", b2.Angle)
+		}
+	})
+
+	// 3. Broken sub-joint deactivates GearJoint on subsequent steps; same-step sub-joint + gear break preserves BodyA/BodyB and wakes all 4 bodies.
+	t.Run("sameStepSubJointAndGearBreak", func(t *testing.T) {
+		var rw physics.RigidWorld
+		rw.SolverIterations = 12
+		a1 := physics.NewRigidBox(80, 100, 20, 20, 4)
+		b1 := physics.NewRigidBox(100, 100, 20, 20, 1)
+		a2 := physics.NewRigidBox(200, 100, 20, 20, 4)
+		b2 := physics.NewRigidBox(220, 100, 20, 20, 1)
+		rw.AddBody(a1, b1, a2, b2)
+
+		r1 := physics.NewRevoluteJoint(a1, b1, core.Point{X: 90, Y: 100})
+		r1.EnableMotor = true
+		r1.MotorSpeed = 8
+		r1.MaxMotorTorque = 50000
+		r1.BreakTorque = 500 // breaks immediately
+		r2 := physics.NewRevoluteJoint(a2, b2, core.Point{X: 210, Y: 100})
+		gear := physics.NewGearJoint(r1, r2, 1.0)
+		gear.BreakTorque = 500 // also breaks in the same step, after r1 in w.Joints
+		rw.AddJoint(r1, r2, gear)
+
+		rw.Step(dt)
+		evs := rw.JointBreakEvents()
+		var gearEv *physics.JointBreakEvent
+		for i := range evs {
+			if evs[i].Joint == gear {
+				gearEv = &evs[i]
+			}
+		}
+		if !r1.Broken() || !gear.Broken() || gearEv == nil {
+			t.Fatalf("expected both r1 and gear to break in same step: r1=%v gear=%v events=%d",
+				r1.Broken(), gear.Broken(), len(evs))
+		}
+		if gearEv.BodyA == nil || gearEv.BodyB == nil {
+			t.Fatalf("same-step GearJoint break event lost BodyA/BodyB: %+v", *gearEv)
+		}
+		if a1.Sleeping() || b1.Sleeping() || a2.Sleeping() || b2.Sleeping() {
+			t.Fatalf("expected all 4 bodies awake after GearJoint break")
+		}
+
+		// Also verify a GearJoint whose sub-joint broke (while GearJoint itself did not break) deactivates cleanly.
+		var rw2 physics.RigidWorld
+		g := physics.NewStaticRigidBox(100, 100, 10, 10)
+		c1 := physics.NewRigidCircle(80, 100, 12, 1)
+		c2 := physics.NewRigidCircle(130, 100, 12, 1)
+		rw2.AddBody(g, c1, c2)
+		sr1 := physics.NewRevoluteJoint(g, c1, core.Point{X: 80, Y: 100})
+		sr1.EnableMotor = true
+		sr1.MotorSpeed = 6
+		sr1.MaxMotorTorque = 40000
+		sr1.BreakTorque = 500
+		sr2 := physics.NewRevoluteJoint(g, c2, core.Point{X: 130, Y: 100})
+		sg := physics.NewGearJoint(sr1, sr2, 1.0)
+		rw2.AddJoint(sr1, sr2, sg)
+		rw2.Step(dt) // sr1 breaks
+		if !sr1.Broken() {
+			t.Fatalf("expected sr1 to break")
+		}
+		c2.AngularVel = 0
+		angBefore := c2.Angle
+		for range 15 {
+			rw2.Step(dt)
+		}
+		if math.Abs(float64(c2.Angle-angBefore)) > 1e-4 {
+			t.Fatalf("GearJoint stayed active after sub-joint broke: before=%v after=%v", angBefore, c2.Angle)
+		}
+	})
+
+	// 4. Four distinct dynamic bodies coupled by GearJoint + a second independent island: Workers=1 vs Workers=4 bit-identical.
+	t.Run("fourDistinctDynamicBodiesParallelBitIdentical", func(t *testing.T) {
+		build := func(workers int) *physics.RigidWorld {
+			rw := &physics.RigidWorld{GravityY: 0, SolverIterations: 12, Workers: workers}
+			a1 := physics.NewRigidBox(80, 100, 24, 16, 3)
+			b1 := physics.NewRigidBox(110, 100, 20, 14, 1)
+			a2 := physics.NewRigidBox(200, 100, 24, 16, 3)
+			b2 := physics.NewRigidBox(230, 100, 20, 14, 1)
+			// Independent second island so multi-worker dispatch actually partitions islands.
+			s := physics.NewStaticRigidBox(400, 100, 10, 10)
+			orb := physics.NewRigidCircle(440, 100, 12, 1)
+			orb.VY = 60
+			rw.AddBody(a1, b1, a2, b2, s, orb)
+
+			r1 := physics.NewRevoluteJoint(a1, b1, core.Point{X: 95, Y: 100})
+			r1.EnableMotor = true
+			r1.MotorSpeed = 3.0
+			r1.MaxMotorTorque = 15000
+			r2 := physics.NewRevoluteJoint(a2, b2, core.Point{X: 215, Y: 100})
+			gear := physics.NewGearJoint(r1, r2, 1.25)
+			rod := physics.NewDistanceJoint(s, orb, core.Point{}, core.Point{}, 40)
+			rw.AddJoint(r1, r2, gear, rod)
+			return rw
+		}
+		seq := build(1)
+		par := build(4)
+		for range 60 {
+			seq.Step(dt)
+			par.Step(dt)
+		}
+		assertRigidWorldsBitIdentical(t, "4-dynamic-body GearJoint 1 vs 4 workers", par, seq)
+	})
+}
+
+func TestStaticPairsSingleSideZeroPulleyKinematicPositionAndSimultaneousDriveMotor(t *testing.T) {
+	const dt = time.Second / 60
+
+	// 1. Static-static pairs for MotorJoint, FrictionJoint, PulleyJoint must be safe no-ops.
+	t.Run("staticStaticPairs", func(t *testing.T) {
+		var rw physics.RigidWorld
+		rw.EnablePositionCleanup = true
+		s1 := physics.NewStaticRigidBox(100, 100, 20, 20)
+		s2 := physics.NewStaticRigidBox(200, 100, 20, 20)
+		rw.AddBody(s1, s2)
+		rw.AddJoint(
+			physics.NewMotorJoint(s1, s2, 500, 500),
+			physics.NewFrictionJoint(s1, s2, core.Point{X: 150, Y: 100}, 500, 500),
+			physics.NewPulleyJoint(s1, s2, core.Point{X: 100, Y: 40}, core.Point{X: 200, Y: 40}, core.Point{X: 100, Y: 100}, core.Point{X: 200, Y: 100}, 1),
+		)
+		for range 10 {
+			rw.Step(dt)
+		}
+		assertBodiesFinite(t, "staticStatic", s1, s2)
+	})
+
+	// 2. PulleyJoint with single-side zero-length (lenA == 0, lenB > 0) and kinematic body under EnablePositionCleanup.
+	t.Run("pulleySingleSideZeroAndKinematicCleanup", func(t *testing.T) {
+		var rw physics.RigidWorld
+		rw.GravityY = 300
+		rw.EnablePositionCleanup = true
+
+		a := physics.NewRigidBox(100, 50, 16, 16, 1) // coincides with GroundAnchorA -> lenA == 0
+		b := physics.NewRigidBox(220, 130, 16, 16, 1)
+		rw.AddBody(a, b)
+		pj := physics.NewPulleyJoint(
+			a, b,
+			core.Point{X: 100, Y: 50},
+			core.Point{X: 220, Y: 50},
+			core.Point{X: 100, Y: 50},
+			core.Point{X: 220, Y: 130},
+			1,
+		)
+		rw.AddJoint(pj)
+		for range 20 {
+			rw.Step(dt)
+			assertBodiesFinite(t, "singleSideZeroPulley", a, b)
+		}
+
+		// Kinematic body A must never be moved by PulleyJoint.solvePosition under EnablePositionCleanup.
+		var rw2 physics.RigidWorld
+		rw2.GravityY = 400
+		rw2.EnablePositionCleanup = true
+		ka := physics.NewRigidBox(100, 120, 16, 16, 1)
+		ka.Kinematic = true
+		db := physics.NewRigidBox(220, 160, 16, 16, 1)
+		rw2.AddBody(ka, db)
+		pj2 := physics.NewPulleyJoint(
+			ka, db,
+			core.Point{X: 100, Y: 40},
+			core.Point{X: 220, Y: 40},
+			core.Point{X: 100, Y: 120},
+			core.Point{X: 220, Y: 160},
+			1,
+		)
+		pj2.Constant = 100 // deliberate initial error to exercise solvePosition
+		rw2.AddJoint(pj2)
+		for range 10 {
+			rw2.Step(dt)
+		}
+		if ka.X != 100 || ka.Y != 120 || ka.Angle != 0 {
+			t.Fatalf("PulleyJoint.solvePosition moved kinematic body: (%v,%v,%v)", ka.X, ka.Y, ka.Angle)
+		}
+	})
+
+	// 3. RevoluteJoint & PrismaticJoint with DriveMax == 0 (unlimited) and simultaneous EnableMotor + EnableDrive.
+	t.Run("unlimitedDriveAndSimultaneousMotor", func(t *testing.T) {
+		var rw physics.RigidWorld
+		rw.SolverIterations = 12
+		hub := physics.NewStaticRigidBox(100, 100, 10, 10)
+		arm := physics.NewRigidBox(130, 100, 60, 10, 1)
+		rail := physics.NewStaticRigidBox(260, 100, 12, 12)
+		car := physics.NewRigidBox(260, 100, 20, 16, 1)
+		rw.AddBody(hub, arm, rail, car)
+
+		rev := physics.NewRevoluteJoint(hub, arm, core.Point{X: 100, Y: 100})
+		rev.EnableMotor = true
+		rev.MotorSpeed = 0.5
+		rev.MaxMotorTorque = 200 // weak motor bias
+		rev.EnableDrive = true
+		rev.DriveTarget = 0.8
+		rev.DriveStiffness = 40000
+		rev.DriveDamping = 12000
+		rev.DriveMax = 0 // unlimited
+
+		pris := physics.NewPrismaticJoint(rail, car, core.Point{X: 260, Y: 100}, core.Point{X: 1, Y: 0})
+		pris.EnableMotor = true
+		pris.MotorSpeed = 5
+		pris.MaxMotorForce = 20 // weak motor bias
+		pris.EnableDrive = true
+		pris.DriveTarget = 30
+		pris.DriveStiffness = 400
+		pris.DriveDamping = 60
+		pris.DriveMax = 0 // unlimited
+
+		rw.AddJoint(rev, pris)
+		for range 150 {
+			rw.Step(dt)
+			assertBodiesFinite(t, "unlimitedDriveAndMotor", arm, car)
+		}
+		if !near(rev.JointAngle(), 0.8, 0.05) {
+			t.Fatalf("unlimited RevoluteJoint drive with weak motor did not settle near 0.8: got %v", rev.JointAngle())
+		}
+		if !near(pris.JointTranslation(), 30, 0.5) {
+			t.Fatalf("unlimited PrismaticJoint drive with weak motor did not settle near 30: got %v", pris.JointTranslation())
+		}
+	})
 }
