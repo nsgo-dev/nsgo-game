@@ -11,4 +11,5 @@
 //   - PBR metallic-roughness materials, textures, samplers, PNG/JPEG/WebP image decoding, KHR_materials_unlit, VRMC_materials_mtoon, KHR_texture_transform, and KHR_materials_variants
 //   - Mesh primitives with bounds, morph targets with CPU position/normal blending, skins with inverse bind matrices, and STEP/LINEAR/CUBICSPLINE keyframe animations, including KHR_animation_pointer channels for material, light and camera properties
 //   - Compressed geometry: KHR_draco_mesh_compression primitives (Draco bitstream 2.2, sequential and edgebreaker connectivity), EXT_meshopt_compression and KHR_meshopt_compression buffer views (attribute, triangle and index codecs with the octahedral, quaternion, exponential and color filters, never fetching fallback buffers), and KHR_mesh_quantization; every reader returns the decoded data
+//   - Physics: collider node name suffixes and extras.collider (ParseNodeCollider), and the draft KHR_physics_rigid_bodies extension with KHR_implicit_shapes (Document.PhysicsRigidBodies), which physics3dgltf.BuildPhysics turns into bodies, colliders and joints
 package gltf

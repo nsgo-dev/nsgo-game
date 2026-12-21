@@ -498,6 +498,8 @@ func buildCapsuleColliderBody(nc gltf.NodeCollider, localBounds math3d.AABB, has
 //
 // Node transforms are read from Node.WorldMatrix (computed automatically by
 // gltf.Load / gltf.LoadFS and refreshed by doc.ComputeWorldMatrices).
+//
+// It ignores KHR_physics_rigid_bodies; BuildPhysics builds those bodies, colliders and joints along with everything this builds.
 func BuildColliders(doc *gltf.Document, opts ColliderOptions) (*Colliders, error) {
 	out := &Colliders{}
 	if doc == nil {
@@ -521,64 +523,7 @@ func BuildColliders(doc *gltf.Document, opts ColliderOptions) (*Colliders, error
 	annotatedSet := make(map[int]struct{}, len(annotated))
 	for _, nc := range annotated {
 		annotatedSet[nc.NodeIndex] = struct{}{}
-		tag, friction, restitution, layer, mask := resolveColliderProps(nc, opts)
-
-		var mesh *gltf.Mesh
-		var localBounds math3d.AABB
-		hasBounds := false
-		if nc.MeshIndex >= 0 && nc.MeshIndex < len(doc.Meshes) {
-			mesh = &doc.Meshes[nc.MeshIndex]
-			localBounds, hasBounds = gltfMeshLocalBounds(*mesh)
-		}
-
-		switch nc.Kind {
-		case gltf.ColliderTriMesh, gltf.ColliderConvex:
-			if mesh == nil {
-				continue
-			}
-			if nc.Kind == gltf.ColliderConvex {
-				// A convex node becomes a ConvexHull body; one whose mesh spans no volume keeps the triangle mesh it was before native hulls.
-				if hull, center, err := newGLTFHull(*mesh, effectiveWorldMat4(nc.WorldMatrix), opts.MaxHullVertices); err == nil {
-					b := physics3d.NewStaticBody(physics3d.ConvexHullShape(hull), center)
-					b.Tag = tag
-					b.Friction = friction
-					b.Restitution = restitution
-					b.Layer = layer
-					b.Mask = mask
-					b.IsTrigger = nc.IsTrigger
-					out.Bodies = append(out.Bodies, &b)
-					continue
-				}
-			}
-			tm := NewTriMeshFromMesh(*mesh, nc.WorldMatrix)
-			if len(tm.Triangles) == 0 {
-				continue
-			}
-			tm.Tag = tag
-			tm.Friction = friction
-			tm.Restitution = restitution
-			tm.Layer = layer
-			tm.Mask = mask
-			out.TriMeshes = append(out.TriMeshes, tm)
-
-		case gltf.ColliderBox:
-			b, tm := buildBoxColliderBody(nc, localBounds, hasBounds, mesh, tag, friction, restitution, layer, mask)
-			if b != nil {
-				out.Bodies = append(out.Bodies, b)
-			} else if tm != nil {
-				out.TriMeshes = append(out.TriMeshes, tm)
-			}
-
-		case gltf.ColliderSphere:
-			if b := buildSphereColliderBody(nc, localBounds, hasBounds, tag, friction, restitution, layer, mask); b != nil {
-				out.Bodies = append(out.Bodies, b)
-			}
-
-		case gltf.ColliderCapsule:
-			if b := buildCapsuleColliderBody(nc, localBounds, hasBounds, tag, friction, restitution, layer, mask); b != nil {
-				out.Bodies = append(out.Bodies, b)
-			}
-		}
+		appendNodeCollider(out, doc, nc, opts)
 	}
 
 	if opts.IncludeUnmarked {
@@ -620,6 +565,68 @@ func BuildColliders(doc *gltf.Document, opts ColliderOptions) (*Colliders, error
 	return out, nil
 }
 
+// appendNodeCollider appends to out the static collider BuildColliders builds for the annotated node nc: a body, a TriMeshCollider, or nothing when the node lacks the mesh its shape needs.
+func appendNodeCollider(out *Colliders, doc *gltf.Document, nc gltf.NodeCollider, opts ColliderOptions) {
+	tag, friction, restitution, layer, mask := resolveColliderProps(nc, opts)
+
+	var mesh *gltf.Mesh
+	var localBounds math3d.AABB
+	hasBounds := false
+	if nc.MeshIndex >= 0 && nc.MeshIndex < len(doc.Meshes) {
+		mesh = &doc.Meshes[nc.MeshIndex]
+		localBounds, hasBounds = gltfMeshLocalBounds(*mesh)
+	}
+
+	switch nc.Kind {
+	case gltf.ColliderTriMesh, gltf.ColliderConvex:
+		if mesh == nil {
+			return
+		}
+		if nc.Kind == gltf.ColliderConvex {
+			// A convex node becomes a ConvexHull body; one whose mesh spans no volume keeps the triangle mesh it was before native hulls.
+			if hull, center, err := newGLTFHull(*mesh, effectiveWorldMat4(nc.WorldMatrix), opts.MaxHullVertices); err == nil {
+				b := physics3d.NewStaticBody(physics3d.ConvexHullShape(hull), center)
+				b.Tag = tag
+				b.Friction = friction
+				b.Restitution = restitution
+				b.Layer = layer
+				b.Mask = mask
+				b.IsTrigger = nc.IsTrigger
+				out.Bodies = append(out.Bodies, &b)
+				return
+			}
+		}
+		tm := NewTriMeshFromMesh(*mesh, nc.WorldMatrix)
+		if len(tm.Triangles) == 0 {
+			return
+		}
+		tm.Tag = tag
+		tm.Friction = friction
+		tm.Restitution = restitution
+		tm.Layer = layer
+		tm.Mask = mask
+		out.TriMeshes = append(out.TriMeshes, tm)
+
+	case gltf.ColliderBox:
+		b, tm := buildBoxColliderBody(nc, localBounds, hasBounds, mesh, tag, friction, restitution, layer, mask)
+		if b != nil {
+			out.Bodies = append(out.Bodies, b)
+		} else if tm != nil {
+			out.TriMeshes = append(out.TriMeshes, tm)
+		}
+
+	case gltf.ColliderSphere:
+		if b := buildSphereColliderBody(nc, localBounds, hasBounds, tag, friction, restitution, layer, mask); b != nil {
+			out.Bodies = append(out.Bodies, b)
+		}
+
+	case gltf.ColliderCapsule:
+		if b := buildCapsuleColliderBody(nc, localBounds, hasBounds, tag, friction, restitution, layer, mask); b != nil {
+			out.Bodies = append(out.Bodies, b)
+		}
+	}
+}
+
 // AddColliders builds static colliders from doc and adds them to w.
 func AddColliders(w *physics3d.World, doc *gltf.Document, opts ColliderOptions) (*Colliders, error) {
 	col, err := BuildColliders(doc, opts)
@@ -650,7 +657,11 @@ func gltfHullPoints(mesh gltf.Mesh, m math3d.Mat4) []physics3d.Vec3 {
 
 // newGLTFHull returns the convex hull of mesh's triangles transformed by m, with its local origin moved to the middle of its bounds, and that middle point in m's frame, so the hull sits where the mesh does when placed at it.
 func newGLTFHull(mesh gltf.Mesh, m math3d.Mat4, maxVertices int) (physics3d.ConvexHull, physics3d.Vec3, error) {
-	pts := gltfHullPoints(mesh, m)
+	return newCenteredHull(gltfHullPoints(mesh, m), maxVertices)
+}
+
+// newCenteredHull returns the convex hull of pts with its local origin moved to the middle of their bounds, and that middle point. It shifts pts in place.
+func newCenteredHull(pts []physics3d.Vec3, maxVertices int) (physics3d.ConvexHull, physics3d.Vec3, error) {
 	if len(pts) == 0 {
 		return physics3d.ConvexHull{}, physics3d.Vec3{}, physics3d.ErrDegenerateHull
 	}
