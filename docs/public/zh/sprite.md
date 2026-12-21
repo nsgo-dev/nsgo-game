@@ -191,6 +191,8 @@ hero.X, hero.Y = 120, 200
 | `Mask` | 可选的 `*Mask`，将精灵裁剪到矩形（`RectMask`）、圆角矩形（`RoundRectMask`）、圆形（`CircleMask`）、椭圆（`EllipseMask`）、多边形（`PolygonMask`）、任意 `*core.Path`（`PathMask`）或柔和透明通道纹理（`AlphaMask`，经 `core.OffscreenCanvas` 与 `CompositeDestinationIn` 合成）。设置 `Inverse: true` 或调用 `InvertMask(m)` 可改为反向镂空挖洞（几何遮罩使用 `EvenOdd` 外框反向裁剪，透明纹理与反向 `NonZero` 路径遮罩使用 `CompositeDestinationOut`）。 |
 | `Z` | 批次中的前后顺序；`Z` 越大越靠前绘制。 |
 
+`NewSprite` 把原点设在帧的轴心。场景对象的精灵始终使用当前所显示帧的轴心，因此各帧轴心不同的动画也能保持脚下不动；对象的 `originX` 或 `originY` 会取代轴心，`sprite.ignorePivot: true` 则在两者都为 0 时仍使用它们。
+
 着色只改变精灵自身的像素：它通过 NSGo 的 `DrawTintedImageFrom` 绘制，先把图像各通道与着色相乘，再以默认的 source-over 模式合成，因此透明像素不会改变精灵下方已有的内容。`Tint` 可以与 `Alpha`、`Blend` 和 `Mask` 在同一次绘制中组合使用：
 
 ```go

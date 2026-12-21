@@ -1083,8 +1083,8 @@ func (s *BuiltScene) objectExtents(bo *BuiltObject) (left, top, right, bottom fl
 		sy := math.Abs(float64(bo.Doc.EffectiveScaleY()))
 		w := float64(bo.Sprite.Frame.Width) * sx
 		h := float64(bo.Sprite.Frame.Height) * sy
-		ox := float64(bo.Doc.OriginX) * sx
-		oy := float64(bo.Doc.OriginY) * sy
+		ox := float64(bo.Sprite.OriginX) * sx
+		oy := float64(bo.Sprite.OriginY) * sy
 		return max(0, ox), max(0, oy), max(0, w-ox), max(0, h-oy)
 	}
 	if s.Physics != nil {

@@ -272,7 +272,7 @@ func (e *Editor) screenFrameWorldCorners(pts []math2d.Vec2) []math2d.Vec2 {
 // objectOutline returns bo's outline in its local space: its sprite frame less its origin, or the default marker box for an object without a sprite.
 func objectOutline(bo *sceneformat.BuiltObject) (x, y, w, h float32) {
 	if bo.Sprite != nil && bo.Sprite.Frame.Width > 0 && bo.Sprite.Frame.Height > 0 {
-		return -bo.Doc.OriginX, -bo.Doc.OriginY, bo.Sprite.Frame.Width, bo.Sprite.Frame.Height
+		return -bo.Sprite.OriginX, -bo.Sprite.OriginY, bo.Sprite.Frame.Width, bo.Sprite.Frame.Height
 	}
 	return -defaultMarkerHalfSize, -defaultMarkerHalfSize, defaultMarkerHalfSize * 2, defaultMarkerHalfSize * 2
 }

@@ -4860,13 +4860,13 @@
           "maximum": 3.4028234663852886e+38
         },
         "originX": {
-          "description": "OriginX and OriginY are the pivot point inside the sprite's untrimmed frame.",
+          "description": "OriginX and OriginY are the pivot point inside the sprite's untrimmed frame. When both are 0 a sprite draws about its current frame's pivot (sprite.Frame.PivotX and PivotY) instead, unless SpriteRef.IgnorePivot is set (ObjectDoc.SpriteOrigin).",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
         },
         "originY": {
-          "description": "OriginX and OriginY are the pivot point inside the sprite's untrimmed frame.",
+          "description": "OriginX and OriginY are the pivot point inside the sprite's untrimmed frame. When both are 0 a sprite draws about its current frame's pivot (sprite.Frame.PivotX and PivotY) instead, unless SpriteRef.IgnorePivot is set (ObjectDoc.SpriteOrigin).",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "maximum": 3.4028234663852886e+38
@@ -7940,6 +7940,10 @@
           "description": "Frame names the frame inside the atlas.",
           "type": "string",
           "minLength": 1
+        },
+        "ignorePivot": {
+          "description": "IgnorePivot draws the sprite about the object's originX and originY even when both are 0, rather than about the frame's pivot. Version 4.",
+          "type": "boolean"
         }
       },
       "required": [

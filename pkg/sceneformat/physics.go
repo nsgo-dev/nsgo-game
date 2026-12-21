@@ -1292,8 +1292,8 @@ func (ps *PhysicsScene) buildObject2D(
 		if bo.Sprite != nil && bo.Sprite.Frame.Width > 0 && bo.Sprite.Frame.Height > 0 && asx > 0 && asy > 0 {
 			w = float32(bo.Sprite.Frame.Width) * asx
 			h = float32(bo.Sprite.Frame.Height) * asy
-			offX = w*0.5 - bo.Doc.OriginX*asx
-			offY = h*0.5 - bo.Doc.OriginY*asy
+			offX = w*0.5 - bo.Sprite.OriginX*asx
+			offY = h*0.5 - bo.Sprite.OriginY*asy
 		}
 		shape := physics.BoxShape(physics.Box{X: wx + offX - w*0.5, Y: wy + offY - h*0.5, W: w, H: h})
 		b := &physics.Body{

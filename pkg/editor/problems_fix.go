@@ -796,7 +796,11 @@ func (e *Editor) simulateFixEdit(doc *sceneformat.SceneDoc, rawYAML []byte, edit
 		if atlas == "" && frame == "" {
 			loc.obj.Sprite = nil
 		} else {
-			loc.obj.Sprite = &sceneformat.SpriteRef{Atlas: atlas, Frame: frame}
+			ref := &sceneformat.SpriteRef{Atlas: atlas, Frame: frame}
+			if loc.obj.Sprite != nil {
+				ref.IgnorePivot = loc.obj.Sprite.IgnorePivot
+			}
+			loc.obj.Sprite = ref
 		}
 		if err := e.validateSimulatedScene(next); err != nil {
 			return nil, "", err
@@ -1023,6 +1027,9 @@ func (e *Editor) applyFixEditUndoable(fix ProposedProblemFix) error {
 		}
 		if atlas != "" || frame != "" {
 			ref = &sceneformat.SpriteRef{Atlas: atlas, Frame: frame}
+			if obj != nil && obj.Sprite != nil {
+				ref.IgnorePivot = obj.Sprite.IgnorePivot
+			}
 		}
 		return e.SetObjectSprite(edit.ObjectID, ref)
 

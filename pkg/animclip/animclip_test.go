@@ -483,6 +483,61 @@ func TestBindSceneKeepsSpritesInStep(t *testing.T) {
 	}
 }
 
+func TestBindSceneFrameTrackAppliesEachFramePivot(t *testing.T) {
+	atlas := &sprite.Atlas{Image: core.ImageSource{URI: "asset:hero.png"}, Frames: map[string]sprite.Frame{
+		"stand": {Name: "stand", W: 16, H: 32, Width: 16, Height: 32, PivotX: 8, PivotY: 32},
+		"lunge": {Name: "lunge", X: 16, W: 40, H: 30, Width: 40, Height: 30, PivotX: 12, PivotY: 30},
+	}}
+	doc := &sceneformat.SceneDoc{Version: 4, Layers: []sceneformat.LayerDoc{{Name: "main", Objects: []sceneformat.ObjectDoc{
+		{ID: "hero", X: 100, Y: 50, Sprite: &sceneformat.SpriteRef{Atlas: "hero", Frame: "stand"}},
+		{ID: "fixed", X: 100, Y: 50, OriginX: 2, OriginY: 3, Sprite: &sceneformat.SpriteRef{Atlas: "hero", Frame: "stand"}},
+	}}}}
+	built, err := sceneformat.Build(doc, resolver{atlas: atlas})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clip := parseClip(t, `type: animation
+version: 1
+length: 1
+loop: true
+tracks:
+  - property: sprite.frame
+    frames:
+      - {time: 0, frame: stand}
+      - {time: 0.5, frame: lunge}
+`)
+	hero, fixed := built.Object("hero"), built.Object("fixed")
+	heroPlayer, err := animclip.NewPlayer(clip, nil, animclip.BindScene(built, "hero"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedPlayer, err := animclip.NewPlayer(clip, nil, animclip.BindScene(built, "fixed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		at             time.Duration
+		frame          string
+		pivotX, pivotY float32
+	}{
+		{750 * time.Millisecond, "lunge", 12, 30},
+		{250 * time.Millisecond, "stand", 8, 32},
+		{600 * time.Millisecond, "lunge", 12, 30},
+	} {
+		heroPlayer.Seek(step.at)
+		fixedPlayer.Seek(step.at)
+		if hero.Doc.Sprite.Frame != step.frame || hero.Sprite.Frame.Name != step.frame {
+			t.Fatalf("at %v hero shows %q (document %q), want %q", step.at, hero.Sprite.Frame.Name, hero.Doc.Sprite.Frame, step.frame)
+		}
+		if hero.Sprite.OriginX != step.pivotX || hero.Sprite.OriginY != step.pivotY || hero.Sprite.X != 100 || hero.Sprite.Y != 50 {
+			t.Fatalf("at %v hero draws origin (%v, %v) at (%v, %v), want %q's pivot (%v, %v) at (100, 50)", step.at, hero.Sprite.OriginX, hero.Sprite.OriginY, hero.Sprite.X, hero.Sprite.Y, step.frame, step.pivotX, step.pivotY)
+		}
+		if fixed.Sprite.Frame.Name != step.frame || fixed.Sprite.OriginX != 2 || fixed.Sprite.OriginY != 3 {
+			t.Fatalf("at %v the object with originX/originY shows %q about (%v, %v), want %q about (2, 3)", step.at, fixed.Sprite.Frame.Name, fixed.Sprite.OriginX, fixed.Sprite.OriginY, step.frame)
+		}
+	}
+}
+
 type resolver struct {
 	atlas *sprite.Atlas
 	mat   *resource.Material

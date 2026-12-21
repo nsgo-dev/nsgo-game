@@ -222,8 +222,7 @@ func BindScene(scene *sceneformat.BuiltScene, self string) Binder {
 				if idx < 0 || idx >= len(frames) {
 					return
 				}
-				bo.Doc.Sprite.Frame = frames[idx].Name
-				bo.Sprite.Frame = frames[idx]
+				bo.SetSpriteFrame(frames[idx])
 			}, nil
 		}
 		if p.bindMeta != nil {

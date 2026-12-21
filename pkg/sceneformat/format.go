@@ -23,12 +23,13 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
 
-// CurrentVersion is the newest scene format schema version, the one new documents are written in. Version 2 adds scene instancing (ObjectDoc.Scene and ObjectDoc.Overrides), inheritance (SceneDoc.Inherits, SceneDoc.Overrides and SceneDoc.LayerOverrides) and glTF models (ObjectDoc.Model, ObjectDoc.ModelNode and ObjectDoc.ModelMesh). Version 3 adds parallax and repeating layers (LayerDoc.ParallaxX, LayerDoc.ParallaxY, LayerDoc.RepeatX, LayerDoc.RepeatY, LayerDoc.RepeatWidth and LayerDoc.RepeatHeight, and the matching fields on LayerOverride) and tilemap offsets (TilemapDoc.OffsetX and TilemapDoc.OffsetY). Version 4 adds 3D lights (ObjectDoc.Light), 3D cameras (ObjectDoc.Camera), 3D reflection probes (ObjectDoc.ReflectionProbe), 3D light probe grids (ObjectDoc.LightProbeGrid), 3D terrains (ObjectDoc.Terrain), Loop subdivision of primitives and CSG roots (ObjectDoc.Subdivide), automatic envelope mesh skinning (ObjectDoc.Skin) and scene environment settings (SceneDoc.Environment).
+// CurrentVersion is the newest scene format schema version, the one new documents are written in. Version 2 adds scene instancing (ObjectDoc.Scene and ObjectDoc.Overrides), inheritance (SceneDoc.Inherits, SceneDoc.Overrides and SceneDoc.LayerOverrides) and glTF models (ObjectDoc.Model, ObjectDoc.ModelNode and ObjectDoc.ModelMesh). Version 3 adds parallax and repeating layers (LayerDoc.ParallaxX, LayerDoc.ParallaxY, LayerDoc.RepeatX, LayerDoc.RepeatY, LayerDoc.RepeatWidth and LayerDoc.RepeatHeight, and the matching fields on LayerOverride) and tilemap offsets (TilemapDoc.OffsetX and TilemapDoc.OffsetY). Version 4 adds 3D lights (ObjectDoc.Light), 3D cameras (ObjectDoc.Camera), 3D reflection probes (ObjectDoc.ReflectionProbe), 3D light probe grids (ObjectDoc.LightProbeGrid), 3D terrains (ObjectDoc.Terrain), Loop subdivision of primitives and CSG roots (ObjectDoc.Subdivide), automatic envelope mesh skinning (ObjectDoc.Skin), scene environment settings (SceneDoc.Environment) and sprites drawn about their object's origin rather than their frame's pivot (SpriteRef.IgnorePivot).
 const CurrentVersion = 4
 
 // MinVersion is the oldest scene format schema version this package still reads. A version 1, 2 or 3 document is read and written unchanged, and may not use any field added by a newer version.
@@ -1544,7 +1545,7 @@ type ObjectDoc struct {
 	Y float32 `yaml:"y,omitempty"`
 	// PosZ is the optional 3D Z coordinate (depth in 3D scenes) in its parent's space, distinct from 2D draw order Z.
 	PosZ float32 `yaml:"posZ,omitempty"`
-	// OriginX and OriginY are the pivot point inside the sprite's untrimmed frame.
+	// OriginX and OriginY are the pivot point inside the sprite's untrimmed frame. When both are 0 a sprite draws about its current frame's pivot (sprite.Frame.PivotX and PivotY) instead, unless SpriteRef.IgnorePivot is set (ObjectDoc.SpriteOrigin).
 	OriginX float32 `yaml:"originX,omitempty"`
 	OriginY float32 `yaml:"originY,omitempty"`
 	// Rotation turns the object clockwise in radians about its origin in 2D space.
@@ -2025,6 +2026,16 @@ type SpriteRef struct {
 	Atlas string `yaml:"atlas" schema:"required,minLength=1"`
 	// Frame names the frame inside the atlas.
 	Frame string `yaml:"frame" schema:"required,minLength=1"`
+	// IgnorePivot draws the sprite about the object's originX and originY even when both are 0, rather than about the frame's pivot. Version 4.
+	IgnorePivot bool `yaml:"ignorePivot,omitempty"`
+}
+
+// SpriteOrigin returns the point of frame, in points of its untrimmed picture, that o's sprite draws at the object's position: (OriginX, OriginY) when either is non-zero or the sprite sets IgnorePivot, and otherwise the frame's pivot, so an animation whose frames carry different pivots keeps each pivot in place.
+func (o *ObjectDoc) SpriteOrigin(frame sprite.Frame) (x, y float32) {
+	if o.OriginX != 0 || o.OriginY != 0 || (o.Sprite != nil && o.Sprite.IgnorePivot) {
+		return o.OriginX, o.OriginY
+	}
+	return frame.PivotX, frame.PivotY
 }
 
 // GridMapCollidersMode selects the static colliders a grid map object gets when the scene's 3D physics is built (ObjectDoc.GridMapColliders).
@@ -2807,7 +2818,7 @@ func isSimpleValidObject(version int, o *ObjectDoc, inCSGCombiner bool) bool {
 	if o.ScaleZ != nil && !isFinite(*o.ScaleZ) {
 		return false
 	}
-	if o.Sprite != nil && (o.Sprite.Atlas == "" || o.Sprite.Frame == "") {
+	if o.Sprite != nil && (o.Sprite.Atlas == "" || o.Sprite.Frame == "" || (o.Sprite.IgnorePivot && version < 4)) {
 		return false
 	}
 	return version >= 1
@@ -3365,6 +3376,9 @@ func validateObject(version int, path []string, where string, o *ObjectDoc) erro
 	if o.Sprite != nil {
 		if o.Sprite.Atlas == "" || o.Sprite.Frame == "" {
 			return fieldErr(at(path, "sprite"), "sceneformat: %s sprite requires both atlas and frame", where)
+		}
+		if o.Sprite.IgnorePivot && version < 4 {
+			return fieldErr(at(path, "sprite", "ignorePivot"), "sceneformat: %s sprite ignorePivot needs version 4, not %d", where, version)
 		}
 	}
 	if o.ClipChildren != "" {
