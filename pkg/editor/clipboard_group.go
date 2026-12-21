@@ -256,6 +256,7 @@ func (e *Editor) ViewportPointer2DWorld() (x, y float32, ok bool) {
 
 func (e *Editor) cancelActiveObjectDrags() {
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelMarquee2D()
 	e.CancelInspectorScrub()
 	e.CancelShapeDrag2D()

@@ -21,6 +21,8 @@ const (
 	rulerMinMinorSpacingPx float64 = 6
 	// maxRulerTicksPerAxis caps ticks emitted per ruler axis so extreme zoom values never hang.
 	maxRulerTicksPerAxis = 512
+	// MaxGuidesPerAxis2D caps the number of horizontal or vertical 2D guides stored per scene.
+	MaxGuidesPerAxis2D = 256
 	// guidePickTolerancePx is how close in canvas points a pointer must be to hit an existing 2D guide line.
 	guidePickTolerancePx float32 = 5
 	// smartSnapTolerancePx is the magnetic snap radius in canvas points for 2D guide lines and sibling object edges/centers.
@@ -93,6 +95,10 @@ func (g Guides2D) canonical() *Guides2D {
 			return nil
 		}
 		slices.Sort(out)
+		out = slices.Compact(out)
+		if len(out) > MaxGuidesPerAxis2D {
+			out = out[:MaxGuidesPerAxis2D]
+		}
 		return out
 	}
 	h := norm(g.Horizontal)
@@ -292,6 +298,9 @@ func formatRulerLabel2D(world, major float64) string {
 		if rounded == 0 {
 			return "0"
 		}
+		if math.Abs(rounded) >= 1e18 {
+			return strconv.FormatFloat(rounded, 'g', 4, 64)
+		}
 		return strconv.FormatInt(int64(rounded), 10)
 	}
 	// Choose minimal decimal places for fractional major steps (e.g. 0.5, 0.25, 0.1).
@@ -341,6 +350,9 @@ func (e *Editor) RulerTicks2D(axis int) []RulerTick2D {
 	}
 	v := e.View2D()
 	if !(v.Zoom > 0) || !isFiniteFloat32(v.Zoom) || !isFiniteFloat32(v.X) || !isFiniteFloat32(v.Y) {
+		return nil
+	}
+	if !isFiniteFloat32(v.Rotation) || math.Abs(float64(v.Rotation)) > 1e-5 {
 		return nil
 	}
 	var startPx, endPx, halfSpan, viewCenter float64
@@ -421,9 +433,9 @@ func (e *Editor) RulerTicks2D(axis int) []RulerTick2D {
 }
 
 // RulerCursor2D returns the live cursor marker position on the 2D rulers in canvas points,
-// or false when rulers are hidden, Play mode is active, or the pointer is outside the 2D viewport.
+// or false when rulers are hidden, Play mode or history preview is active, or the pointer is outside the 2D viewport.
 func (e *Editor) RulerCursor2D() (canvasX, canvasY float32, ok bool) {
-	if e == nil || e.playing || e.ViewMode != ViewMode2D || !e.ShowRulers || !e.hasPointer2D {
+	if e == nil || e.playing || e.HistoryPreviewActive() || e.ViewMode != ViewMode2D || !e.ShowRulers || !e.hasPointer2D {
 		return 0, 0, false
 	}
 	return e.pointer2D.X, e.pointer2D.Y, true
@@ -449,7 +461,7 @@ func (e *Editor) PickRuler2D(x, y float32) GuideAxis2D {
 
 // pointInRulerChrome2D reports whether (x, y) lies anywhere on the top ruler, left ruler, or top-left corner square.
 func (e *Editor) pointInRulerChrome2D(x, y float32) bool {
-	if e == nil || e.playing || e.ViewMode != ViewMode2D || !e.ShowRulers || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
+	if e == nil || e.playing || e.HistoryPreviewActive() || e.ViewMode != ViewMode2D || !e.ShowRulers || !isFiniteFloat32(x) || !isFiniteFloat32(y) {
 		return false
 	}
 	return x >= 0 && y >= 0 && (x <= RulerThickness2D || y <= RulerThickness2D)
@@ -595,7 +607,8 @@ func (e *Editor) hasGuides2D() bool {
 }
 
 // AddGuide2D adds a horizontal (Y) or vertical (X) guide line in world coordinates for the active scene.
-// Returns the new guide's index, or -1 if axis is invalid or worldCoord is not finite.
+// If a guide already exists at worldCoord on axis, it returns the existing guide's index without adding a duplicate.
+// Returns -1 if axis is invalid, worldCoord is not finite, or MaxGuidesPerAxis2D has been reached.
 // Guides are editor viewstate persisted in .game/editor.yaml and never mark the scene dirty.
 func (e *Editor) AddGuide2D(axis GuideAxis2D, worldCoord float32) int {
 	if e == nil || !isFiniteFloat32(worldCoord) {
@@ -604,23 +617,32 @@ func (e *Editor) AddGuide2D(axis GuideAxis2D, worldCoord float32) int {
 	if worldCoord == 0 {
 		worldCoord = 0
 	}
-	var idx int
+	var list *[]float32
 	switch axis {
 	case GuideHorizontal:
-		idx = len(e.guides2D.Horizontal)
-		e.guides2D.Horizontal = append(e.guides2D.Horizontal, worldCoord)
+		list = &e.guides2D.Horizontal
 	case GuideVertical:
-		idx = len(e.guides2D.Vertical)
-		e.guides2D.Vertical = append(e.guides2D.Vertical, worldCoord)
+		list = &e.guides2D.Vertical
 	default:
 		return -1
 	}
+	for i, existing := range *list {
+		if existing == worldCoord {
+			return i
+		}
+	}
+	if len(*list) >= MaxGuidesPerAxis2D {
+		return -1
+	}
+	idx := len(*list)
+	*list = append(*list, worldCoord)
 	e.saveViewStateQuietly()
 	e.notify()
 	return idx
 }
 
 // SetGuide2D moves the guide line at index along axis to worldCoord.
+// If another guide on axis already sits at worldCoord, the moved guide coalesces with it (removing the duplicate).
 // Returns false if axis or index is out of range or worldCoord is not finite.
 func (e *Editor) SetGuide2D(axis GuideAxis2D, index int, worldCoord float32) bool {
 	if e == nil || !isFiniteFloat32(worldCoord) || index < 0 {
@@ -629,26 +651,30 @@ func (e *Editor) SetGuide2D(axis GuideAxis2D, index int, worldCoord float32) boo
 	if worldCoord == 0 {
 		worldCoord = 0
 	}
+	var list *[]float32
 	switch axis {
 	case GuideHorizontal:
-		if index >= len(e.guides2D.Horizontal) {
-			return false
-		}
-		if e.guides2D.Horizontal[index] == worldCoord {
-			return true
-		}
-		e.guides2D.Horizontal[index] = worldCoord
+		list = &e.guides2D.Horizontal
 	case GuideVertical:
-		if index >= len(e.guides2D.Vertical) {
-			return false
-		}
-		if e.guides2D.Vertical[index] == worldCoord {
-			return true
-		}
-		e.guides2D.Vertical[index] = worldCoord
+		list = &e.guides2D.Vertical
 	default:
 		return false
 	}
+	if index >= len(*list) {
+		return false
+	}
+	if (*list)[index] == worldCoord {
+		return true
+	}
+	for i, existing := range *list {
+		if i != index && existing == worldCoord {
+			*list = slices.Delete(*list, index, index+1)
+			e.saveViewStateQuietly()
+			e.notify()
+			return true
+		}
+	}
+	(*list)[index] = worldCoord
 	e.saveViewStateQuietly()
 	e.notify()
 	return true
@@ -868,9 +894,19 @@ func (e *Editor) EndGuideDrag2D() bool {
 		return false
 	}
 	if st.creating {
-		return e.AddGuide2D(st.axis, st.curCoord) >= 0
+		before := len(e.guides2D.Horizontal) + len(e.guides2D.Vertical)
+		idx := e.AddGuide2D(st.axis, st.curCoord)
+		changed := idx >= 0 && (len(e.guides2D.Horizontal)+len(e.guides2D.Vertical)) != before
+		if !changed {
+			e.notify()
+		}
+		return changed
 	}
-	return e.SetGuide2D(st.axis, st.index, st.curCoord)
+	changed := e.SetGuide2D(st.axis, st.index, st.curCoord) && st.curCoord != st.origCoord
+	if !changed {
+		e.notify()
+	}
+	return changed
 }
 
 // CancelGuideDrag2D aborts an active guide drag without modifying the scene's guides.

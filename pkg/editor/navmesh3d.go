@@ -173,6 +173,7 @@ func (e *Editor) SetSceneNavMesh(navPath string) error {
 		return ErrPlaying
 	}
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelCameraDrag()
 	navPath = strings.TrimSpace(navPath)
 	if err := e.validateSceneEdit(func(d *sceneformat.SceneDoc) {

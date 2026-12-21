@@ -452,6 +452,7 @@ func (e *Editor) SelectRoom(id string) bool {
 	}
 	if e.rooms.selectedRoomID != id || e.SelectedID != "" || e.inspectLayer || e.inspectAssetFile || e.connPick != nil {
 		e.CancelDrag2D()
+		e.CancelGuideDrag2D()
 		e.CancelCameraDrag()
 		e.CancelCameraBoundsDrag()
 		e.CancelRoomDrag()
@@ -503,6 +504,7 @@ func (e *Editor) SetRoomCreateMode(on bool) {
 	e.CancelCameraDrag()
 	e.CancelCameraBoundsDrag()
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.rooms.createMode = on
 	if on {
 		e.Status = "Draw Room: drag in the 2D viewport to create a room"

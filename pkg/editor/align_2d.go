@@ -192,6 +192,9 @@ func (e *Editor) AlignObjects2D(mode AlignMode2D) error {
 	if e.HistoryPreviewActive() {
 		return ErrHistoryPreview
 	}
+	if e.ViewMode != ViewMode2D {
+		return errors.New("editor: 2D align requires 2D view mode")
+	}
 	if mode < AlignLeft || mode > AlignBottom {
 		return fmt.Errorf("editor: invalid 2D align mode %d", mode)
 	}
@@ -274,6 +277,9 @@ func (e *Editor) DistributeObjects2D(axis DistributeAxis2D) error {
 	}
 	if e.HistoryPreviewActive() {
 		return ErrHistoryPreview
+	}
+	if e.ViewMode != ViewMode2D {
+		return errors.New("editor: 2D distribute requires 2D view mode")
 	}
 	if axis != DistributeHorizontal && axis != DistributeVertical {
 		return fmt.Errorf("editor: invalid 2D distribute axis %d", axis)
