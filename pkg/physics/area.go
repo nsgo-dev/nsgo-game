@@ -505,11 +505,12 @@ func (w *RigidWorld) evaluateRigidBodyAreas(b *RigidBody, entries []activeAreaEn
 			matching = append(matching, e.tr)
 		}
 	}
+	pivX, pivY := b.solverPivot()
 	return resolveMatchedAreas(
 		matching,
 		baseGX, baseGY,
 		baseLin, baseAng,
-		float64(b.X), float64(b.Y),
+		pivX, pivY,
 		bMinX, bMinY, bMaxX, bMaxY,
 		shapeArea2D(b.Shape),
 		float64(b.InvMass),

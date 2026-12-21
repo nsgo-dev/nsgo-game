@@ -8,28 +8,38 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot. Restore still reads version 1 through 6 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
-const SnapshotVersion = 7
+// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot; version 8 added RigidBody LockRotation, AllowSleep, custom CenterOfMass, directional OneWay normal/margin (on both RigidBody and Body), pair collision exceptions (IgnoredPairs), and RigidWorld one-way pass-through tracking (OneWayPassThrough). Restore still reads version 1 through 7 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
+const SnapshotVersion = 8
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
 
 // BodySnapshot is a JSON-serializable snapshot of one physics.Body.
 type BodySnapshot struct {
-	ID          int       `json:"id"`
-	InternalID  uint64    `json:"internalID,omitempty"`
-	Tag         string    `json:"tag,omitempty"`
-	Shape       Shape     `json:"shape"`
-	VX          float32   `json:"vx"`
-	VY          float32   `json:"vy"`
-	Layer       LayerMask `json:"layer"`
-	Mask        LayerMask `json:"mask"`
-	Grounded    bool      `json:"grounded,omitempty"`
-	OnCeiling   bool      `json:"onCeiling,omitempty"`
-	OnLeftWall  bool      `json:"onLeftWall,omitempty"`
-	OnRightWall bool      `json:"onRightWall,omitempty"`
-	OneWay      bool      `json:"oneWay,omitempty"`
-	OneWayDrop  bool      `json:"oneWayDrop,omitempty"`
+	ID            int       `json:"id"`
+	InternalID    uint64    `json:"internalID,omitempty"`
+	Tag           string    `json:"tag,omitempty"`
+	Shape         Shape     `json:"shape"`
+	VX            float32   `json:"vx"`
+	VY            float32   `json:"vy"`
+	Layer         LayerMask `json:"layer"`
+	Mask          LayerMask `json:"mask"`
+	Grounded      bool      `json:"grounded,omitempty"`
+	OnCeiling     bool      `json:"onCeiling,omitempty"`
+	OnLeftWall    bool      `json:"onLeftWall,omitempty"`
+	OnRightWall   bool      `json:"onRightWall,omitempty"`
+	OneWay        bool      `json:"oneWay,omitempty"`
+	OneWayNormalX float32   `json:"oneWayNormalX,omitempty"`
+	OneWayNormalY float32   `json:"oneWayNormalY,omitempty"`
+	OneWayMargin  float32   `json:"oneWayMargin,omitempty"`
+	OneWayDrop    bool      `json:"oneWayDrop,omitempty"`
+}
+
+// IgnoredPairSnapshot captures one canonical body-pair collision exception
+// (BodyAIndex < BodyBIndex, indexing into the snapshot's Bodies slice).
+type IgnoredPairSnapshot struct {
+	BodyAIndex int `json:"bodyAIndex"`
+	BodyBIndex int `json:"bodyBIndex"`
 }
 
 // TriggerSnapshot is a JSON-serializable snapshot of one physics.Trigger (excluding callbacks and UserData).
@@ -111,6 +121,7 @@ type WorldSnapshot struct {
 	Bodies        []BodySnapshot               `json:"bodies,omitempty"`
 	Triggers      []TriggerSnapshot            `json:"triggers,omitempty"`
 	TriggerActive []WorldTriggerActiveSnapshot `json:"triggerActive,omitempty"`
+	IgnoredPairs  []IgnoredPairSnapshot        `json:"ignoredPairs,omitempty"`
 	Grid          *GridSnapshot                `json:"grid,omitempty"`
 }
 
@@ -173,10 +184,22 @@ type RigidBodySnapshot struct {
 	TargetY       float32 `json:"targetY,omitempty"`
 	TargetAngle   float32 `json:"targetAngle,omitempty"`
 	// TargetDriven reports that the last Step moved the body to a target with velocity (TargetVX, TargetVY, TargetAngularVel), which the next Step stops unless a new target is set.
-	TargetDriven     bool    `json:"targetDriven,omitempty"`
-	TargetVX         float32 `json:"targetVX,omitempty"`
-	TargetVY         float32 `json:"targetVY,omitempty"`
-	TargetAngularVel float32 `json:"targetAngularVel,omitempty"`
+	TargetDriven       bool    `json:"targetDriven,omitempty"`
+	TargetVX           float32 `json:"targetVX,omitempty"`
+	TargetVY           float32 `json:"targetVY,omitempty"`
+	TargetAngularVel   float32 `json:"targetAngularVel,omitempty"`
+	LockRotation       bool    `json:"lockRotation,omitempty"`
+	AllowSleep         bool    `json:"allowSleep,omitempty"`
+	AllowSleepSet      bool    `json:"allowSleepSet,omitempty"`
+	CenterOfMassX      float32 `json:"centerOfMassX,omitempty"`
+	CenterOfMassY      float32 `json:"centerOfMassY,omitempty"`
+	CustomCenterOfMass bool    `json:"customCenterOfMass,omitempty"`
+	DerivedCOMX        float32 `json:"derivedCOMX,omitempty"`
+	DerivedCOMY        float32 `json:"derivedCOMY,omitempty"`
+	OneWay             bool    `json:"oneWay,omitempty"`
+	OneWayNormalX      float32 `json:"oneWayNormalX,omitempty"`
+	OneWayNormalY      float32 `json:"oneWayNormalY,omitempty"`
+	OneWayMargin       float32 `json:"oneWayMargin,omitempty"`
 }
 
 // RigidContactPointSnapshot captures the impulses one contact point ended a step with, which warm-start the next step.
@@ -384,6 +407,10 @@ type RigidWorldSnapshot struct {
 	// Touching and Sensing are the contacts and sensor overlaps the next Step compares its own with to report ContactEvents and SensorEvents. Entries with a body outside Bodies are not saved, so the end of such a contact is not reported after Restore.
 	Touching []RigidTouchSnapshot `json:"touching,omitempty"`
 	Sensing  []RigidSenseSnapshot `json:"sensing,omitempty"`
+	// IgnoredPairs holds canonical body-pair collision exceptions registered via IgnoreCollision.
+	IgnoredPairs []IgnoredPairSnapshot `json:"ignoredPairs,omitempty"`
+	// OneWayPassThrough holds canonical body pairs currently passing through a OneWay rigid body from behind.
+	OneWayPassThrough []IgnoredPairSnapshot `json:"oneWayPassThrough,omitempty"`
 }
 
 func snapshotBody(b *Body) BodySnapshot {
@@ -392,20 +419,23 @@ func snapshotBody(b *Body) BodySnapshot {
 		internalID = b.internalID
 	}
 	return BodySnapshot{
-		ID:          b.ID,
-		InternalID:  internalID,
-		Tag:         b.Tag,
-		Shape:       cloneShape(b.Shape),
-		VX:          b.VX,
-		VY:          b.VY,
-		Layer:       b.Layer,
-		Mask:        b.Mask,
-		Grounded:    b.Grounded,
-		OnCeiling:   b.OnCeiling,
-		OnLeftWall:  b.OnLeftWall,
-		OnRightWall: b.OnRightWall,
-		OneWay:      b.OneWay,
-		OneWayDrop:  b.OneWayDrop,
+		ID:            b.ID,
+		InternalID:    internalID,
+		Tag:           b.Tag,
+		Shape:         cloneShape(b.Shape),
+		VX:            b.VX,
+		VY:            b.VY,
+		Layer:         b.Layer,
+		Mask:          b.Mask,
+		Grounded:      b.Grounded,
+		OnCeiling:     b.OnCeiling,
+		OnLeftWall:    b.OnLeftWall,
+		OnRightWall:   b.OnRightWall,
+		OneWay:        b.OneWay,
+		OneWayNormalX: b.OneWayNormalX,
+		OneWayNormalY: b.OneWayNormalY,
+		OneWayMargin:  b.OneWayMargin,
+		OneWayDrop:    b.OneWayDrop,
 	}
 }
 
@@ -416,21 +446,24 @@ func applyBodySnapshot(dst *Body, src BodySnapshot) {
 		internalID = src.InternalID
 	}
 	*dst = Body{
-		ID:          src.ID,
-		Tag:         src.Tag,
-		Shape:       cloneShape(src.Shape),
-		VX:          src.VX,
-		VY:          src.VY,
-		Layer:       src.Layer,
-		Mask:        src.Mask,
-		Grounded:    src.Grounded,
-		OnCeiling:   src.OnCeiling,
-		OnLeftWall:  src.OnLeftWall,
-		OnRightWall: src.OnRightWall,
-		OneWay:      src.OneWay,
-		OneWayDrop:  src.OneWayDrop,
-		UserData:    ud,
-		internalID:  internalID,
+		ID:            src.ID,
+		Tag:           src.Tag,
+		Shape:         cloneShape(src.Shape),
+		VX:            src.VX,
+		VY:            src.VY,
+		Layer:         src.Layer,
+		Mask:          src.Mask,
+		Grounded:      src.Grounded,
+		OnCeiling:     src.OnCeiling,
+		OnLeftWall:    src.OnLeftWall,
+		OnRightWall:   src.OnRightWall,
+		OneWay:        src.OneWay,
+		OneWayNormalX: src.OneWayNormalX,
+		OneWayNormalY: src.OneWayNormalY,
+		OneWayMargin:  src.OneWayMargin,
+		OneWayDrop:    src.OneWayDrop,
+		UserData:      ud,
+		internalID:    internalID,
 	}
 }
 
@@ -532,6 +565,7 @@ func (w *World) Save() WorldSnapshot {
 		}
 	}
 
+	snap.IgnoredPairs = canonicalIgnoredWorldPairs(w.userIgnored, bodyIdx)
 	snap.Grid = snapshotGrid(w.Tiles)
 	return snap
 }
@@ -553,6 +587,14 @@ func (w *World) Restore(snap WorldSnapshot) error {
 	for i, bs := range snap.Bodies {
 		if err := validateShapeSnapshot(bs.Shape, fmt.Sprintf("bodies[%d].shape", i)); err != nil {
 			return err
+		}
+		if !allFinite32(bs.OneWayNormalX, bs.OneWayNormalY, bs.OneWayMargin) {
+			return fmt.Errorf("physics: bodies[%d] has non-finite one-way settings", i)
+		}
+	}
+	for i, ip := range snap.IgnoredPairs {
+		if ip.BodyAIndex < 0 || ip.BodyAIndex >= len(snap.Bodies) || ip.BodyBIndex < 0 || ip.BodyBIndex >= len(snap.Bodies) || ip.BodyAIndex == ip.BodyBIndex {
+			return fmt.Errorf("physics: ignoredPairs[%d] has out-of-range bodies %d and %d", i, ip.BodyAIndex, ip.BodyBIndex)
 		}
 	}
 	for i, ts := range snap.Triggers {
@@ -680,11 +722,22 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 
+	var restoredIgnored map[[2]*Body]struct{}
+	if len(snap.IgnoredPairs) > 0 {
+		restoredIgnored = make(map[[2]*Body]struct{}, len(snap.IgnoredPairs)*2)
+		for _, ip := range snap.IgnoredPairs {
+			a, b := restoredBodies[ip.BodyAIndex], restoredBodies[ip.BodyBIndex]
+			restoredIgnored[[2]*Body{a, b}] = struct{}{}
+			restoredIgnored[[2]*Body{b, a}] = struct{}{}
+		}
+	}
+
 	w.GravityX = snap.GravityX
 	w.GravityY = snap.GravityY
 	w.Bodies = restoredBodies
 	w.Triggers = restoredTriggers
 	w.triggerActive = restoredActive
+	w.userIgnored = restoredIgnored
 
 	if snap.Grid != nil {
 		w.Tiles = restoreGrid(w.Tiles, snap.Grid)
@@ -762,6 +815,14 @@ func (w *World) Checksum() uint64 {
 	} else {
 		h.WriteBool(false)
 	}
+	if pairs := canonicalIgnoredWorldPairs(w.userIgnored, bodyIdx); len(pairs) > 0 {
+		h.WriteString("physics.World.ignored-pairs")
+		h.WriteInt(len(pairs))
+		for _, p := range pairs {
+			h.WriteInt(p.BodyAIndex)
+			h.WriteInt(p.BodyBIndex)
+		}
+	}
 	return h.Sum64()
 }
 
@@ -771,45 +832,57 @@ func snapshotRigidBody(b *RigidBody) RigidBodySnapshot {
 		internalID = b.internalID
 	}
 	s := RigidBodySnapshot{
-		ID:                b.ID,
-		InternalID:        internalID,
-		Tag:               b.Tag,
-		Shape:             cloneShape(b.Shape),
-		X:                 b.X,
-		Y:                 b.Y,
-		VX:                b.VX,
-		VY:                b.VY,
-		Angle:             b.Angle,
-		AngularVel:        b.AngularVel,
-		Mass:              b.Mass,
-		InvMass:           b.InvMass,
-		Inertia:           b.Inertia,
-		InvInertia:        b.InvInertia,
-		Restitution:       b.Restitution,
-		Friction:          b.Friction,
-		LinearDamping:     b.LinearDamping,
-		AngularDamping:    b.AngularDamping,
-		SurfaceVX:         b.SurfaceVX,
-		SurfaceVY:         b.SurfaceVY,
-		SurfaceAngularVel: b.SurfaceAngularVel,
-		GravityScale:      b.GravityScale,
-		GravityScaleSet:   b.gravityScaleSet,
-		Static:            b.Static,
-		Layer:             b.Layer,
-		Mask:              b.Mask,
-		ForceX:            b.forceX,
-		ForceY:            b.forceY,
-		Torque:            b.torque,
-		DerivedInertia:    b.derivedInertia,
-		Bullet:            b.Bullet,
-		Sleeping:          b.sleeping,
-		SleepTime:         b.sleepTime,
-		RestValid:         b.restValid,
-		RestX:             b.restX,
-		RestY:             b.restY,
-		RestAngle:         b.restAngle,
-		Kinematic:         b.Kinematic,
-		Sensor:            b.Sensor,
+		ID:                 b.ID,
+		InternalID:         internalID,
+		Tag:                b.Tag,
+		Shape:              cloneShape(b.Shape),
+		X:                  b.X,
+		Y:                  b.Y,
+		VX:                 b.VX,
+		VY:                 b.VY,
+		Angle:              b.Angle,
+		AngularVel:         b.AngularVel,
+		Mass:               b.Mass,
+		InvMass:            b.InvMass,
+		Inertia:            b.Inertia,
+		InvInertia:         b.InvInertia,
+		Restitution:        b.Restitution,
+		Friction:           b.Friction,
+		LinearDamping:      b.LinearDamping,
+		AngularDamping:     b.AngularDamping,
+		SurfaceVX:          b.SurfaceVX,
+		SurfaceVY:          b.SurfaceVY,
+		SurfaceAngularVel:  b.SurfaceAngularVel,
+		GravityScale:       b.GravityScale,
+		GravityScaleSet:    b.gravityScaleSet,
+		Static:             b.Static,
+		Layer:              b.Layer,
+		Mask:               b.Mask,
+		ForceX:             b.forceX,
+		ForceY:             b.forceY,
+		Torque:             b.torque,
+		DerivedInertia:     b.derivedInertia,
+		Bullet:             b.Bullet,
+		Sleeping:           b.sleeping,
+		SleepTime:          b.sleepTime,
+		RestValid:          b.restValid,
+		RestX:              b.restX,
+		RestY:              b.restY,
+		RestAngle:          b.restAngle,
+		Kinematic:          b.Kinematic,
+		Sensor:             b.Sensor,
+		LockRotation:       b.LockRotation,
+		AllowSleep:         b.AllowSleep,
+		AllowSleepSet:      b.allowSleepSet,
+		CenterOfMassX:      float32(b.CenterOfMass.X),
+		CenterOfMassY:      float32(b.CenterOfMass.Y),
+		CustomCenterOfMass: b.customCenterOfMass,
+		DerivedCOMX:        float32(b.derivedCOM.X),
+		DerivedCOMY:        float32(b.derivedCOM.Y),
+		OneWay:             b.OneWay,
+		OneWayNormalX:      b.OneWayNormalX,
+		OneWayNormalY:      b.OneWayNormalY,
+		OneWayMargin:       b.OneWayMargin,
 	}
 	if b.targetPending {
 		s.TargetPending = true
@@ -834,55 +907,71 @@ func snapshotRigidBody(b *RigidBody) RigidBodySnapshot {
 	return s
 }
 
-func applyRigidBodySnapshot(dst *RigidBody, src RigidBodySnapshot) {
+func applyRigidBodySnapshot(dst *RigidBody, src RigidBodySnapshot, snapVersion int) {
 	ud := dst.UserData
 	var internalID uint64
 	if src.ID == 0 {
 		internalID = src.InternalID
 	}
+	allowSleep := src.AllowSleep
+	allowSleepSet := src.AllowSleepSet
+	if snapVersion < 8 || (!allowSleep && !allowSleepSet) {
+		allowSleep = true
+		allowSleepSet = true
+	}
 	*dst = RigidBody{
-		ID:                src.ID,
-		Tag:               src.Tag,
-		Shape:             cloneShape(src.Shape),
-		X:                 src.X,
-		Y:                 src.Y,
-		VX:                src.VX,
-		VY:                src.VY,
-		Angle:             src.Angle,
-		AngularVel:        src.AngularVel,
-		Mass:              src.Mass,
-		InvMass:           src.InvMass,
-		Inertia:           src.Inertia,
-		InvInertia:        src.InvInertia,
-		Restitution:       src.Restitution,
-		Friction:          src.Friction,
-		LinearDamping:     src.LinearDamping,
-		AngularDamping:    src.AngularDamping,
-		SurfaceVX:         src.SurfaceVX,
-		SurfaceVY:         src.SurfaceVY,
-		SurfaceAngularVel: src.SurfaceAngularVel,
-		GravityScale:      src.GravityScale,
-		Static:            src.Static,
-		Layer:             src.Layer,
-		Mask:              src.Mask,
-		UserData:          ud,
-		gravityScaleSet:   src.GravityScaleSet,
-		forceX:            src.ForceX,
-		forceY:            src.ForceY,
-		torque:            src.Torque,
-		derivedInertia:    src.DerivedInertia,
-		Bullet:            src.Bullet,
-		sleeping:          src.Sleeping,
-		sleepTime:         src.SleepTime,
-		restValid:         src.RestValid,
-		restX:             src.RestX,
-		restY:             src.RestY,
-		restAngle:         src.RestAngle,
-		Kinematic:         src.Kinematic,
-		Sensor:            src.Sensor,
-		targetPending:     src.TargetPending,
-		targetDriven:      src.TargetDriven,
-		internalID:        internalID,
+		ID:                 src.ID,
+		Tag:                src.Tag,
+		Shape:              cloneShape(src.Shape),
+		X:                  src.X,
+		Y:                  src.Y,
+		VX:                 src.VX,
+		VY:                 src.VY,
+		Angle:              src.Angle,
+		AngularVel:         src.AngularVel,
+		Mass:               src.Mass,
+		InvMass:            src.InvMass,
+		Inertia:            src.Inertia,
+		InvInertia:         src.InvInertia,
+		Restitution:        src.Restitution,
+		Friction:           src.Friction,
+		LinearDamping:      src.LinearDamping,
+		AngularDamping:     src.AngularDamping,
+		SurfaceVX:          src.SurfaceVX,
+		SurfaceVY:          src.SurfaceVY,
+		SurfaceAngularVel:  src.SurfaceAngularVel,
+		GravityScale:       src.GravityScale,
+		Static:             src.Static,
+		Layer:              src.Layer,
+		Mask:               src.Mask,
+		LockRotation:       src.LockRotation,
+		AllowSleep:         allowSleep,
+		CenterOfMass:       core.Point{X: core.Points(src.CenterOfMassX), Y: core.Points(src.CenterOfMassY)},
+		OneWay:             src.OneWay,
+		OneWayNormalX:      src.OneWayNormalX,
+		OneWayNormalY:      src.OneWayNormalY,
+		OneWayMargin:       src.OneWayMargin,
+		UserData:           ud,
+		gravityScaleSet:    src.GravityScaleSet,
+		allowSleepSet:      allowSleepSet,
+		customCenterOfMass: src.CustomCenterOfMass,
+		derivedCOM:         core.Point{X: core.Points(src.DerivedCOMX), Y: core.Points(src.DerivedCOMY)},
+		forceX:             src.ForceX,
+		forceY:             src.ForceY,
+		torque:             src.Torque,
+		derivedInertia:     src.DerivedInertia,
+		Bullet:             src.Bullet,
+		sleeping:           src.Sleeping,
+		sleepTime:          src.SleepTime,
+		restValid:          src.RestValid,
+		restX:              src.RestX,
+		restY:              src.RestY,
+		restAngle:          src.RestAngle,
+		Kinematic:          src.Kinematic,
+		Sensor:             src.Sensor,
+		targetPending:      src.TargetPending,
+		targetDriven:       src.TargetDriven,
+		internalID:         internalID,
 	}
 	if src.TargetPending {
 		dst.target = rigidPose{x: src.TargetX, y: src.TargetY, angle: src.TargetAngle}
@@ -969,6 +1058,9 @@ func validateRigidBodySnapshot(bs RigidBodySnapshot, label string) error {
 		if err := validateShapeSnapshot(*bs.Local, label+".local"); err != nil {
 			return err
 		}
+	}
+	if !allFinite32(bs.CenterOfMassX, bs.CenterOfMassY, bs.DerivedCOMX, bs.DerivedCOMY, bs.OneWayNormalX, bs.OneWayNormalY, bs.OneWayMargin) {
+		return fmt.Errorf("physics: %s has non-finite center-of-mass or one-way settings", label)
 	}
 	return nil
 }
@@ -1113,6 +1205,8 @@ func (w *RigidWorld) Save() RigidWorldSnapshot {
 			snap.Sensing = append(snap.Sensing, RigidSenseSnapshot{SensorIndex: is, VisitorIndex: iv})
 		}
 	}
+	snap.IgnoredPairs = canonicalIgnoredRigidPairs(w.userIgnored, bodyIdx)
+	snap.OneWayPassThrough = canonicalIgnoredRigidPairs(w.oneWayPassThrough, bodyIdx)
 	return snap
 }
 
@@ -2297,6 +2391,16 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 			return fmt.Errorf("physics: sensing[%d] has out-of-range bodies %d and %d", i, ss.SensorIndex, ss.VisitorIndex)
 		}
 	}
+	for i, ip := range snap.IgnoredPairs {
+		if !validPair(ip.BodyAIndex, ip.BodyBIndex, false) {
+			return fmt.Errorf("physics: ignoredPairs[%d] has out-of-range bodies %d and %d", i, ip.BodyAIndex, ip.BodyBIndex)
+		}
+	}
+	for i, op := range snap.OneWayPassThrough {
+		if !validPair(op.BodyAIndex, op.BodyBIndex, false) {
+			return fmt.Errorf("physics: oneWayPassThrough[%d] has out-of-range bodies %d and %d", i, op.BodyAIndex, op.BodyBIndex)
+		}
+	}
 
 	existingBodiesByID := make(map[int]*RigidBody, len(w.Bodies))
 	existingBodiesByInternalID := make(map[uint64]*RigidBody, len(w.Bodies))
@@ -2333,7 +2437,7 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 			dst = new(RigidBody)
 		}
 		existingBodiesUsed[dst] = true
-		applyRigidBodySnapshot(dst, bs)
+		applyRigidBodySnapshot(dst, bs, snap.Version)
 		w.ensureBodyID(dst)
 		restoredBodies[i] = dst
 	}
@@ -2344,7 +2448,7 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 		}
 		if det != nil {
 			b := new(RigidBody)
-			applyRigidBodySnapshot(b, *det)
+			applyRigidBodySnapshot(b, *det, snap.Version)
 			if b.ID == 0 && b.internalID > w.nextBodyID {
 				w.nextBodyID = b.internalID
 			}
@@ -2521,8 +2625,29 @@ func (w *RigidWorld) Restore(snap RigidWorldSnapshot) error {
 	for _, ss := range snap.Sensing {
 		w.sensing = append(w.sensing, rigidSense{sensor: restoredBodies[ss.SensorIndex], visitor: restoredBodies[ss.VisitorIndex]})
 	}
+	if len(snap.IgnoredPairs) > 0 {
+		w.userIgnored = make(map[[2]*RigidBody]struct{}, len(snap.IgnoredPairs)*2)
+		for _, ip := range snap.IgnoredPairs {
+			a, b := restoredBodies[ip.BodyAIndex], restoredBodies[ip.BodyBIndex]
+			w.userIgnored[[2]*RigidBody{a, b}] = struct{}{}
+			w.userIgnored[[2]*RigidBody{b, a}] = struct{}{}
+		}
+	} else {
+		w.userIgnored = nil
+	}
+	if len(snap.OneWayPassThrough) > 0 {
+		w.oneWayPassThrough = make(map[[2]*RigidBody]struct{}, len(snap.OneWayPassThrough)*2)
+		for _, op := range snap.OneWayPassThrough {
+			a, b := restoredBodies[op.BodyAIndex], restoredBodies[op.BodyBIndex]
+			w.oneWayPassThrough[[2]*RigidBody{a, b}] = struct{}{}
+			w.oneWayPassThrough[[2]*RigidBody{b, a}] = struct{}{}
+		}
+	} else {
+		w.oneWayPassThrough = nil
+	}
 	w.contactEvents = nil
 	w.sensorEvents = nil
+	w.allSleepingStable = false
 	w.bp.reset()
 	return nil
 }
@@ -2660,6 +2785,22 @@ func (w *RigidWorld) Checksum() uint64 {
 		}
 	}
 	w.hashTilesAndEvents(&h, bodyIdx)
+	if pairs := canonicalIgnoredRigidPairs(w.userIgnored, bodyIdx); len(pairs) > 0 {
+		h.WriteString("physics.RigidWorld.ignored-pairs")
+		h.WriteInt(len(pairs))
+		for _, p := range pairs {
+			h.WriteInt(p.BodyAIndex)
+			h.WriteInt(p.BodyBIndex)
+		}
+	}
+	if pass := canonicalIgnoredRigidPairs(w.oneWayPassThrough, bodyIdx); len(pass) > 0 {
+		h.WriteString("physics.RigidWorld.oneway-pass")
+		h.WriteInt(len(pass))
+		for _, p := range pass {
+			h.WriteInt(p.BodyAIndex)
+			h.WriteInt(p.BodyBIndex)
+		}
+	}
 	return h.Sum64()
 }
 
@@ -3191,6 +3332,12 @@ func hashBody(h *detmath.Hasher, b *Body) {
 	if b.OneWay {
 		h.WriteBool(true)
 	}
+	if b.OneWayNormalX != 0 || b.OneWayNormalY != 0 || b.OneWayMargin != 0 {
+		h.WriteString("body.oneway-dir")
+		h.WriteFloat32(b.OneWayNormalX)
+		h.WriteFloat32(b.OneWayNormalY)
+		h.WriteFloat32(b.OneWayMargin)
+	}
 }
 
 func hashTrigger(h *detmath.Hasher, tr *Trigger) {
@@ -3262,6 +3409,20 @@ func hashRigidBody(h *detmath.Hasher, b *RigidBody) {
 			h.WriteFloat32(b.targetVY)
 			h.WriteFloat32(b.targetAV)
 		}
+	}
+	// Extended body controls are hashed only when non-default so bodies not using them keep their existing checksums.
+	if b.LockRotation || !b.allowsSleep() || b.customCenterOfMass || b.CenterOfMass != (core.Point{}) ||
+		b.OneWay || b.OneWayNormalX != 0 || b.OneWayNormalY != 0 || b.OneWayMargin != 0 {
+		h.WriteString("rigid.controls")
+		h.WriteBool(b.LockRotation)
+		h.WriteBool(b.allowsSleep())
+		h.WriteBool(b.customCenterOfMass)
+		h.WriteFloat32(float32(b.CenterOfMass.X))
+		h.WriteFloat32(float32(b.CenterOfMass.Y))
+		h.WriteBool(b.OneWay)
+		h.WriteFloat32(b.OneWayNormalX)
+		h.WriteFloat32(b.OneWayNormalY)
+		h.WriteFloat32(b.OneWayMargin)
 	}
 	// Shape-derived state is hashed only when it carries information beyond the fields above, so Box and Circle bodies with derived inertia keep the digest they had before free shapes existed.
 	if !b.hasLocal && b.derivedInertia == b.Inertia {

@@ -178,8 +178,14 @@ func (w *RigidWorld) touchLasts(t *rigidTouch, ignoredPairs map[[2]*RigidBody]st
 			return false
 		}
 	}
-	if ignoredPairs != nil {
-		if _, skip := ignoredPairs[[2]*RigidBody{a, b}]; skip {
+	if w.isPairIgnored(a, b, ignoredPairs) || w.isOneWayPassThrough(a, b) {
+		return false
+	}
+	if !w.isTileBody(b) && !w.shouldCollidePair(a, b) {
+		return false
+	}
+	if len(w.scratch.preSolveDisabled) > 0 {
+		if _, dis := w.scratch.preSolveDisabled[rigidTouchKey{a: a, b: b}]; dis {
 			return false
 		}
 	}
@@ -501,6 +507,9 @@ func (w *RigidWorld) updateSensorEvents() {
 		}
 		for _, key := range w.bp.collectSensorPairs(w) {
 			a, b := w.Bodies[int(key>>32)], w.Bodies[int(uint32(key))]
+			if w.isPairIgnored(a, b, nil) || !w.shouldCollidePair(a, b) {
+				continue
+			}
 			if a.Shape.Kind != ShapeCompound && b.Shape.Kind != ShapeCompound {
 				if a.Sensor == b.Sensor {
 					continue

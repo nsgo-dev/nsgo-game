@@ -489,10 +489,12 @@ func (j *DistanceJoint) preStep(dt float64) {
 		j.ux, j.uy = 1, 0
 	}
 
-	j.rAx = float64(pA.X) - float64(j.A.X)
-	j.rAy = float64(pA.Y) - float64(j.A.Y)
-	j.rBx = float64(pB.X) - float64(j.B.X)
-	j.rBy = float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	j.rAx = float64(pA.X) - pivAX
+	j.rAy = float64(pA.Y) - pivAY
+	j.rBx = float64(pB.X) - pivBX
+	j.rBy = float64(pB.Y) - pivBY
 
 	rnA := float64(j.rAx*j.uy) - float64(j.rAy*j.ux)
 	rnB := float64(j.rBx*j.uy) - float64(j.rBy*j.ux)
@@ -604,10 +606,12 @@ func (j *DistanceJoint) solvePushOut(deltas []rigidBodyDelta, _ bool) {
 	if dist > 1e-8 {
 		ux, uy = dx/dist, dy/dist
 	}
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 
 	rnA := float64(rAx*uy) - float64(rAy*ux)
 	rnB := float64(rBx*uy) - float64(rBy*ux)
@@ -690,10 +694,12 @@ func (j *DistanceJoint) solvePosition() {
 		ux, uy = dx/dist, dy/dist
 	}
 
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 
 	rnA := float64(rAx*uy) - float64(rAy*ux)
 	rnB := float64(rBx*uy) - float64(rBy*ux)
@@ -710,16 +716,12 @@ func (j *DistanceJoint) solvePosition() {
 	px, py := float64(lambda*ux), float64(lambda*uy)
 
 	if !j.A.Static {
-		j.A.X = float32(float64(j.A.X) - float64(px*float64(j.A.InvMass)))
-		j.A.Y = float32(float64(j.A.Y) - float64(py*float64(j.A.InvMass)))
 		crossA := float64(rAx*py) - float64(rAy*px)
-		j.A.Angle = float32(float64(j.A.Angle) - float64(crossA*float64(j.A.InvInertia)))
+		j.A.applyPositionDelta(-float64(px*float64(j.A.InvMass)), -float64(py*float64(j.A.InvMass)), -float64(crossA*float64(j.A.InvInertia)))
 	}
 	if !j.B.Static {
-		j.B.X = float32(float64(j.B.X) + float64(px*float64(j.B.InvMass)))
-		j.B.Y = float32(float64(j.B.Y) + float64(py*float64(j.B.InvMass)))
 		crossB := float64(rBx*py) - float64(rBy*px)
-		j.B.Angle = float32(float64(j.B.Angle) + float64(crossB*float64(j.B.InvInertia)))
+		j.B.applyPositionDelta(float64(px*float64(j.B.InvMass)), float64(py*float64(j.B.InvMass)), float64(crossB*float64(j.B.InvInertia)))
 	}
 }
 
@@ -793,10 +795,12 @@ func (j *SpringJoint) preStep(dt float64) {
 		ux, uy = 1, 0
 	}
 
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 
 	vAx := float64(j.A.VX) - float64(float64(j.A.AngularVel)*rAy)
 	vAy := float64(j.A.VY) + float64(float64(j.A.AngularVel)*rAx)
@@ -985,10 +989,12 @@ func (j *RevoluteJoint) preStep(dt float64) {
 	}
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	j.rAx = float64(pA.X) - float64(j.A.X)
-	j.rAy = float64(pA.Y) - float64(j.A.Y)
-	j.rBx = float64(pB.X) - float64(j.B.X)
-	j.rBy = float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	j.rAx = float64(pA.X) - pivAX
+	j.rAy = float64(pA.Y) - pivAY
+	j.rBx = float64(pB.X) - pivBX
+	j.rBy = float64(pB.Y) - pivBY
 
 	invMA, invIA := float64(j.A.InvMass), float64(j.A.InvInertia)
 	invMB, invIB := float64(j.B.InvMass), float64(j.B.InvInertia)
@@ -1188,10 +1194,12 @@ func (j *RevoluteJoint) solvePushOut(deltas []rigidBodyDelta, skipAnchor bool) {
 	if float64(cx*cx)+float64(cy*cy) <= 1e-12 {
 		return
 	}
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	m11, m12, m22, ok := revoluteEffMass(j.A, j.B, rAx, rAy, rBx, rBy)
 	if !ok {
 		return
@@ -1299,10 +1307,12 @@ func (j *RevoluteJoint) solvePosition() {
 		return
 	}
 
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 
 	m11, m12, m22, ok := revoluteEffMass(j.A, j.B, rAx, rAy, rBx, rBy)
 	if !ok {
@@ -1312,16 +1322,12 @@ func (j *RevoluteJoint) solvePosition() {
 	py := -(float64(m12*cx) + float64(m22*cy))
 
 	if !j.A.Static {
-		j.A.X = float32(float64(j.A.X) - float64(px*float64(j.A.InvMass)))
-		j.A.Y = float32(float64(j.A.Y) - float64(py*float64(j.A.InvMass)))
 		crossA := float64(rAx*py) - float64(rAy*px)
-		j.A.Angle = float32(float64(j.A.Angle) - float64(crossA*float64(j.A.InvInertia)))
+		j.A.applyPositionDelta(-float64(px*float64(j.A.InvMass)), -float64(py*float64(j.A.InvMass)), -float64(crossA*float64(j.A.InvInertia)))
 	}
 	if !j.B.Static {
-		j.B.X = float32(float64(j.B.X) + float64(px*float64(j.B.InvMass)))
-		j.B.Y = float32(float64(j.B.Y) + float64(py*float64(j.B.InvMass)))
 		crossB := float64(rBx*py) - float64(rBy*px)
-		j.B.Angle = float32(float64(j.B.Angle) + float64(crossB*float64(j.B.InvInertia)))
+		j.B.applyPositionDelta(float64(px*float64(j.B.InvMass)), float64(py*float64(j.B.InvMass)), float64(crossB*float64(j.B.InvInertia)))
 	}
 }
 
@@ -1419,10 +1425,12 @@ func (j *PrismaticJoint) JointSpeed() float32 {
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
 	ax, ay := bodyWorldDir(j.A, j.LocalAxisA, 1, 0)
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	dx := float64(pB.X) - float64(pA.X)
 	dy := float64(pB.Y) - float64(pA.Y)
 	a1 := float64((rAx+dx)*ay) - float64((rAy+dy)*ax)
@@ -1470,10 +1478,12 @@ func (j *PrismaticJoint) preStep(dt float64) {
 
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	dx := float64(pB.X) - float64(pA.X)
 	dy := float64(pB.Y) - float64(pA.Y)
 
@@ -1638,10 +1648,12 @@ func (j *PrismaticJoint) solvePosition() {
 	}
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	dx := float64(pB.X) - float64(pA.X)
 	dy := float64(pB.Y) - float64(pA.Y)
 
@@ -1668,14 +1680,10 @@ func (j *PrismaticJoint) solvePosition() {
 			}
 			pLx, pLy := float64(lamPerp*px), float64(lamPerp*py)
 			if !j.A.Static {
-				j.A.X = float32(float64(j.A.X) - float64(pLx*invMA))
-				j.A.Y = float32(float64(j.A.Y) - float64(pLy*invMA))
-				j.A.Angle = float32(float64(j.A.Angle) - float64((float64(lamPerp*s1)+lamAng)*invIA))
+				j.A.applyPositionDelta(-float64(pLx*invMA), -float64(pLy*invMA), -float64((float64(lamPerp*s1)+lamAng)*invIA))
 			}
 			if !j.B.Static {
-				j.B.X = float32(float64(j.B.X) + float64(pLx*invMB))
-				j.B.Y = float32(float64(j.B.Y) + float64(pLy*invMB))
-				j.B.Angle = float32(float64(j.B.Angle) + float64((float64(lamPerp*s2)+lamAng)*invIB))
+				j.B.applyPositionDelta(float64(pLx*invMB), float64(pLy*invMB), float64((float64(lamPerp*s2)+lamAng)*invIB))
 			}
 		}
 	}
@@ -1684,10 +1692,12 @@ func (j *PrismaticJoint) solvePosition() {
 	if j.EnableLimit && j.LowerTranslation <= j.UpperTranslation {
 		pA = j.A.LocalToWorld(j.AnchorA)
 		pB = j.B.LocalToWorld(j.AnchorB)
-		rAx = float64(pA.X) - float64(j.A.X)
-		rAy = float64(pA.Y) - float64(j.A.Y)
-		rBx = float64(pB.X) - float64(j.B.X)
-		rBy = float64(pB.Y) - float64(j.B.Y)
+		pivAX, pivAY = j.A.solverPivot()
+		pivBX, pivBY = j.B.solverPivot()
+		rAx = float64(pA.X) - pivAX
+		rAy = float64(pA.Y) - pivAY
+		rBx = float64(pB.X) - pivBX
+		rBy = float64(pB.Y) - pivBY
 		dx = float64(pB.X) - float64(pA.X)
 		dy = float64(pB.Y) - float64(pA.Y)
 		ax, ay = bodyWorldDir(j.A, j.LocalAxisA, 1, 0)
@@ -1710,14 +1720,10 @@ func (j *PrismaticJoint) solvePosition() {
 				lam := -err / kAxis
 				lx, ly := float64(lam*ax), float64(lam*ay)
 				if !j.A.Static {
-					j.A.X = float32(float64(j.A.X) - float64(lx*invMA))
-					j.A.Y = float32(float64(j.A.Y) - float64(ly*invMA))
-					j.A.Angle = float32(float64(j.A.Angle) - float64(float64(lam*a1)*invIA))
+					j.A.applyPositionDelta(-float64(lx*invMA), -float64(ly*invMA), -float64(float64(lam*a1)*invIA))
 				}
 				if !j.B.Static {
-					j.B.X = float32(float64(j.B.X) + float64(lx*invMB))
-					j.B.Y = float32(float64(j.B.Y) + float64(ly*invMB))
-					j.B.Angle = float32(float64(j.B.Angle) + float64(float64(lam*a2)*invIB))
+					j.B.applyPositionDelta(float64(lx*invMB), float64(ly*invMB), float64(float64(lam*a2)*invIB))
 				}
 			}
 		}
@@ -1811,10 +1817,12 @@ func (j *WeldJoint) preStep(dt float64) {
 
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	j.rAx = float64(pA.X) - float64(j.A.X)
-	j.rAy = float64(pA.Y) - float64(j.A.Y)
-	j.rBx = float64(pB.X) - float64(j.B.X)
-	j.rBy = float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	j.rAx = float64(pA.X) - pivAX
+	j.rAy = float64(pA.Y) - pivAY
+	j.rBx = float64(pB.X) - pivBX
+	j.rBy = float64(pB.Y) - pivBY
 
 	invMSum := float64(j.A.InvMass) + float64(j.B.InvMass)
 	invISum := float64(j.A.InvInertia) + float64(j.B.InvInertia)
@@ -1912,10 +1920,12 @@ func (j *WeldJoint) solvePosition() {
 		return
 	}
 
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	km := weldMassMatrix(j.A, j.B, rAx, rAy, rBx, rBy, 0, 0)
 
 	px, py, l, ok := km.solve(-cx, -cy, -cAng)
@@ -1931,16 +1941,12 @@ func (j *WeldJoint) solvePosition() {
 	}
 
 	if !j.A.Static {
-		j.A.X = float32(float64(j.A.X) - float64(px*float64(j.A.InvMass)))
-		j.A.Y = float32(float64(j.A.Y) - float64(py*float64(j.A.InvMass)))
 		crossA := float64(rAx*py) - float64(rAy*px) + l
-		j.A.Angle = float32(float64(j.A.Angle) - float64(crossA*float64(j.A.InvInertia)))
+		j.A.applyPositionDelta(-float64(px*float64(j.A.InvMass)), -float64(py*float64(j.A.InvMass)), -float64(crossA*float64(j.A.InvInertia)))
 	}
 	if !j.B.Static {
-		j.B.X = float32(float64(j.B.X) + float64(px*float64(j.B.InvMass)))
-		j.B.Y = float32(float64(j.B.Y) + float64(py*float64(j.B.InvMass)))
 		crossB := float64(rBx*py) - float64(rBy*px) + l
-		j.B.Angle = float32(float64(j.B.Angle) + float64(crossB*float64(j.B.InvInertia)))
+		j.B.applyPositionDelta(float64(px*float64(j.B.InvMass)), float64(py*float64(j.B.InvMass)), float64(crossB*float64(j.B.InvInertia)))
 	}
 }
 
@@ -2050,10 +2056,12 @@ func (j *WheelJoint) preStep(dt float64) {
 
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	dx := float64(pB.X) - float64(pA.X)
 	dy := float64(pB.Y) - float64(pA.Y)
 
@@ -2216,10 +2224,12 @@ func (j *WheelJoint) solvePosition() {
 	if j.EnableLimit && j.LowerTranslation <= j.UpperTranslation {
 		pA := j.A.LocalToWorld(j.AnchorA)
 		pB := j.B.LocalToWorld(j.AnchorB)
-		rAx := float64(pA.X) - float64(j.A.X)
-		rAy := float64(pA.Y) - float64(j.A.Y)
-		rBx := float64(pB.X) - float64(j.B.X)
-		rBy := float64(pB.Y) - float64(j.B.Y)
+		pivAX, pivAY := j.A.solverPivot()
+		pivBX, pivBY := j.B.solverPivot()
+		rAx := float64(pA.X) - pivAX
+		rAy := float64(pA.Y) - pivAY
+		rBx := float64(pB.X) - pivBX
+		rBy := float64(pB.Y) - pivBY
 		dx := float64(pB.X) - float64(pA.X)
 		dy := float64(pB.Y) - float64(pA.Y)
 		ax, ay := bodyWorldDir(j.A, j.LocalAxisA, 0, 1)
@@ -2241,14 +2251,10 @@ func (j *WheelJoint) solvePosition() {
 				lam := -err / kAxis
 				lx, ly := float64(lam*ax), float64(lam*ay)
 				if !j.A.Static {
-					j.A.X = float32(float64(j.A.X) - float64(lx*invMA))
-					j.A.Y = float32(float64(j.A.Y) - float64(ly*invMA))
-					j.A.Angle = float32(float64(j.A.Angle) - float64(float64(lam*a1)*invIA))
+					j.A.applyPositionDelta(-float64(lx*invMA), -float64(ly*invMA), -float64(float64(lam*a1)*invIA))
 				}
 				if !j.B.Static {
-					j.B.X = float32(float64(j.B.X) + float64(lx*invMB))
-					j.B.Y = float32(float64(j.B.Y) + float64(ly*invMB))
-					j.B.Angle = float32(float64(j.B.Angle) + float64(float64(lam*a2)*invIB))
+					j.B.applyPositionDelta(float64(lx*invMB), float64(ly*invMB), float64(float64(lam*a2)*invIB))
 				}
 			}
 		}
@@ -2257,10 +2263,12 @@ func (j *WheelJoint) solvePosition() {
 	// 2. Perpendicular alignment projection.
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	rAx := float64(pA.X) - float64(j.A.X)
-	rAy := float64(pA.Y) - float64(j.A.Y)
-	rBx := float64(pB.X) - float64(j.B.X)
-	rBy := float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx := float64(pA.X) - pivAX
+	rAy := float64(pA.Y) - pivAY
+	rBx := float64(pB.X) - pivBX
+	rBy := float64(pB.Y) - pivBY
 	dx := float64(pB.X) - float64(pA.X)
 	dy := float64(pB.Y) - float64(pA.Y)
 	ax, ay := bodyWorldDir(j.A, j.LocalAxisA, 0, 1)
@@ -2278,14 +2286,10 @@ func (j *WheelJoint) solvePosition() {
 	lam := -cPerp / kPerp
 	pLx, pLy := float64(lam*px), float64(lam*py)
 	if !j.A.Static {
-		j.A.X = float32(float64(j.A.X) - float64(pLx*invMA))
-		j.A.Y = float32(float64(j.A.Y) - float64(pLy*invMA))
-		j.A.Angle = float32(float64(j.A.Angle) - float64(float64(lam*sAx)*invIA))
+		j.A.applyPositionDelta(-float64(pLx*invMA), -float64(pLy*invMA), -float64(float64(lam*sAx)*invIA))
 	}
 	if !j.B.Static {
-		j.B.X = float32(float64(j.B.X) + float64(pLx*invMB))
-		j.B.Y = float32(float64(j.B.Y) + float64(pLy*invMB))
-		j.B.Angle = float32(float64(j.B.Angle) + float64(float64(lam*sBx)*invIB))
+		j.B.applyPositionDelta(float64(pLx*invMB), float64(pLy*invMB), float64(float64(lam*sBx)*invIB))
 	}
 }
 
@@ -2383,8 +2387,9 @@ func (j *MouseJoint) preStep(dt float64) {
 	}
 	_, by, _ := softSpringParams64(kSpr, cSpr, cy, dt)
 
-	j.rX = float64(p.X) - float64(j.Body.X)
-	j.rY = float64(p.Y) - float64(j.Body.Y)
+	pivX, pivY := j.Body.solverPivot()
+	j.rX = float64(p.X) - pivX
+	j.rY = float64(p.Y) - pivY
 
 	k11 := invM + float64(float64(invI*j.rY)*j.rY) + g
 	k12 := float64(-invI*j.rX) * j.rY
@@ -2528,12 +2533,14 @@ func (j *MotorJoint) preStep(dt float64) {
 	}
 
 	pTarget := j.A.LocalToWorld(j.LinearOffset)
-	j.rAx = float64(pTarget.X) - float64(j.A.X)
-	j.rAy = float64(pTarget.Y) - float64(j.A.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	j.rAx = float64(pTarget.X) - pivAX
+	j.rAy = float64(pTarget.Y) - pivAY
 
 	cf := j.effectiveCorrectionFactor()
-	errX := float64(j.B.X) - float64(pTarget.X)
-	errY := float64(j.B.Y) - float64(pTarget.Y)
+	errX := pivBX - float64(pTarget.X)
+	errY := pivBY - float64(pTarget.Y)
 	errAng := wrapAnglePi((float64(j.B.Angle) - float64(j.A.Angle)) - float64(j.AngularOffset))
 
 	// Scale CorrectionFactor against the full step duration when available so
@@ -2687,10 +2694,12 @@ func (j *FrictionJoint) preStep(dt float64) {
 
 	pA := j.A.LocalToWorld(j.AnchorA)
 	pB := j.B.LocalToWorld(j.AnchorB)
-	j.rAx = float64(pA.X) - float64(j.A.X)
-	j.rAy = float64(pA.Y) - float64(j.A.Y)
-	j.rBx = float64(pB.X) - float64(j.B.X)
-	j.rBy = float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	j.rAx = float64(pA.X) - pivAX
+	j.rAy = float64(pA.Y) - pivAY
+	j.rBx = float64(pB.X) - pivBX
+	j.rBy = float64(pB.Y) - pivBY
 
 	j.m11, j.m12, j.m22, j.linMassValid = revoluteEffMass(j.A, j.B, j.rAx, j.rAy, j.rBx, j.rBy)
 
@@ -2865,10 +2874,12 @@ func pulleyGeometry(j *PulleyJoint) (lenA, lenB, uAx, uAy, uBx, uBy, rAx, rAy, r
 		uBx, uBy = dBx/lenB, dBy/lenB
 	}
 
-	rAx = float64(pA.X) - float64(j.A.X)
-	rAy = float64(pA.Y) - float64(j.A.Y)
-	rBx = float64(pB.X) - float64(j.B.X)
-	rBy = float64(pB.Y) - float64(j.B.Y)
+	pivAX, pivAY := j.A.solverPivot()
+	pivBX, pivBY := j.B.solverPivot()
+	rAx = float64(pA.X) - pivAX
+	rAy = float64(pA.Y) - pivAY
+	rBx = float64(pB.X) - pivBX
+	rBy = float64(pB.Y) - pivBY
 
 	ruA := float64(rAx*uAy) - float64(rAy*uAx)
 	ruB := float64(rBx*uBy) - float64(rBy*uBx)
@@ -3018,16 +3029,12 @@ func (j *PulleyJoint) solvePosition() {
 	pBx, pBy := float64(impB*uBx), float64(impB*uBy)
 
 	if !j.A.fixed() {
-		j.A.X = float32(float64(j.A.X) + float64(pAx*float64(j.A.InvMass)))
-		j.A.Y = float32(float64(j.A.Y) + float64(pAy*float64(j.A.InvMass)))
 		crossA := float64(rAx*pAy) - float64(rAy*pAx)
-		j.A.Angle = float32(float64(j.A.Angle) + float64(crossA*float64(j.A.InvInertia)))
+		j.A.applyPositionDelta(float64(pAx*float64(j.A.InvMass)), float64(pAy*float64(j.A.InvMass)), float64(crossA*float64(j.A.InvInertia)))
 	}
 	if !j.B.fixed() {
-		j.B.X = float32(float64(j.B.X) + float64(pBx*float64(j.B.InvMass)))
-		j.B.Y = float32(float64(j.B.Y) + float64(pBy*float64(j.B.InvMass)))
 		crossB := float64(rBx*pBy) - float64(rBy*pBx)
-		j.B.Angle = float32(float64(j.B.Angle) + float64(crossB*float64(j.B.InvInertia)))
+		j.B.applyPositionDelta(float64(pBx*float64(j.B.InvMass)), float64(pBy*float64(j.B.InvMass)), float64(crossB*float64(j.B.InvInertia)))
 	}
 }
 
@@ -3265,10 +3272,12 @@ func addGearSubJointJacobian(terms *[4]gearTerm, count *int, sub Joint, scale fl
 		pA := s.A.LocalToWorld(s.AnchorA)
 		pB := s.B.LocalToWorld(s.AnchorB)
 		ax, ay = bodyWorldDir(s.A, s.LocalAxisA, 1, 0)
-		rAx := float64(pA.X) - float64(s.A.X)
-		rAy := float64(pA.Y) - float64(s.A.Y)
-		rBx := float64(pB.X) - float64(s.B.X)
-		rBy := float64(pB.Y) - float64(s.B.Y)
+		pivAX, pivAY := s.A.solverPivot()
+		pivBX, pivBY := s.B.solverPivot()
+		rAx := float64(pA.X) - pivAX
+		rAy := float64(pA.Y) - pivAY
+		rBx := float64(pB.X) - pivBX
+		rBy := float64(pB.Y) - pivBY
 		dx := float64(pB.X) - float64(pA.X)
 		dy := float64(pB.Y) - float64(pA.Y)
 		coord = float64(dx*ax) + float64(dy*ay)
@@ -3477,12 +3486,16 @@ func (j *GearJoint) solvePosition() {
 		}
 		invM := float64(b.InvMass)
 		invI := float64(b.InvInertia)
+		var dx, dy, da float64
 		if t.jvx != 0 || t.jvy != 0 {
-			b.X = float32(float64(b.X) + float64(float64(lam*t.jvx)*invM))
-			b.Y = float32(float64(b.Y) + float64(float64(lam*t.jvy)*invM))
+			dx = float64(float64(lam*t.jvx) * invM)
+			dy = float64(float64(lam*t.jvy) * invM)
 		}
 		if t.jw != 0 {
-			b.Angle = float32(float64(b.Angle) + float64(float64(lam*t.jw)*invI))
+			da = float64(float64(lam*t.jw) * invI)
+		}
+		if dx != 0 || dy != 0 || da != 0 {
+			b.applyPositionDelta(dx, dy, da)
 		}
 	}
 }

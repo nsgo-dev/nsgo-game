@@ -76,6 +76,7 @@ type World struct {
 
 	triggerActive   map[*Trigger][]*Body
 	slideCollisions []SlideCollision
+	userIgnored     map[[2]*Body]struct{}
 	nextBodyID      uint64
 	nextTriggerID   uint64
 }
@@ -114,11 +115,12 @@ func (w *World) Add(bodies ...*Body) {
 	}
 }
 
-// Remove deletes the first occurrence of b from w.Bodies, preserving the order of remaining bodies.
+// Remove deletes the first occurrence of b from w.Bodies, preserving the order of remaining bodies, and cleans up any pair collision exceptions referencing b.
 func (w *World) Remove(b *Body) bool {
 	for i, existing := range w.Bodies {
 		if existing == b {
 			w.Bodies = append(w.Bodies[:i], w.Bodies[i+1:]...)
+			w.cleanupBodyPairs(b)
 			return true
 		}
 	}

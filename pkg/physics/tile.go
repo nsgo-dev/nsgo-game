@@ -228,8 +228,12 @@ type Body struct {
 	OnCeiling   bool
 	OnLeftWall  bool
 	OnRightWall bool
-	// OneWay marks this body as a one-way platform collider: during World.MoveAndSlide (and CharacterBody.Move when using a World), it blocks movement only from its upward-facing side when the moving body starts outside on that side and does not have OneWayDrop set.
+	// OneWay marks this body as a one-way platform collider: during World.MoveAndSlide (and CharacterBody.Move when using a World), it blocks movement only from the front of its blocking normal (OneWayNormalX/Y, defaulting to MoveOptions.Up) when the moving body starts outside (or within OneWayMargin) on that side and does not have OneWayDrop set.
 	OneWay bool
+	// OneWayNormalX and OneWayNormalY optionally specify the world-space blocking normal of a OneWay body. When both are 0 or non-finite, World.MoveAndSlideWith uses MoveOptions.Up (default (0, -1)).
+	OneWayNormalX, OneWayNormalY float32
+	// OneWayMargin optionally sets the grazing penetration margin (in pixels) for a OneWay body during World.MoveAndSlideWith. Values <= 0 or non-finite use the default margin.
+	OneWayMargin float32
 	// OneWayDrop lets the body fall through TileOneWay platforms, OneWay bodies and OneWay moving platforms during movement.
 	OneWayDrop bool
 	UserData   any

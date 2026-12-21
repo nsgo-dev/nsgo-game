@@ -630,9 +630,7 @@ func (w *RigidWorld) solveIslandAllSubstepsLocal(sp *rigidIslandSpan, ws *rigidW
 		for _, bi := range islBodies {
 			b := w.Bodies[bi]
 			d := &deltas[bi]
-			b.X = float32(float64(b.X) + float64((float64(b.VX)+d.pvx)*subH))
-			b.Y = float32(float64(b.Y) + float64((float64(b.VY)+d.pvy)*subH))
-			b.Angle = float32(float64(b.Angle) + float64((float64(b.AngularVel)+d.pav)*subH))
+			b.integrateStepPose(float64(b.VX)+d.pvx, float64(b.VY)+d.pvy, float64(b.AngularVel)+d.pav, subH)
 			updateBodyDelta(d, b, starts[bi])
 		}
 
@@ -867,9 +865,7 @@ func (w *RigidWorld) solveIslandPreRelax(sp *rigidIslandSpan, sub int, ws *joint
 	for _, bi := range islBodies {
 		b := w.Bodies[bi]
 		d := &deltas[bi]
-		b.X = float32(float64(b.X) + float64((float64(b.VX)+d.pvx)*subH))
-		b.Y = float32(float64(b.Y) + float64((float64(b.VY)+d.pvy)*subH))
-		b.Angle = float32(float64(b.Angle) + float64((float64(b.AngularVel)+d.pav)*subH))
+		b.integrateStepPose(float64(b.VX)+d.pvx, float64(b.VY)+d.pvy, float64(b.AngularVel)+d.pav, subH)
 		updateBodyDelta(d, b, starts[bi])
 	}
 }
@@ -1056,9 +1052,7 @@ func (w *RigidWorld) solveSubstepsParallel(
 		for range substeps {
 			w.integrateBodyVelocity2D(b, activeAreas, gx, gy, subH)
 			d.pvx, d.pvy, d.pav = 0, 0, 0
-			b.X = float32(float64(b.X) + float64((float64(b.VX)+d.pvx)*subH))
-			b.Y = float32(float64(b.Y) + float64((float64(b.VY)+d.pvy)*subH))
-			b.Angle = float32(float64(b.Angle) + float64((float64(b.AngularVel)+d.pav)*subH))
+			b.integrateStepPose(float64(b.VX)+d.pvx, float64(b.VY)+d.pvy, float64(b.AngularVel)+d.pav, subH)
 			updateBodyDelta(d, b, starts[bi])
 		}
 		b.forceX = 0
