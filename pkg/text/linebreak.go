@@ -478,9 +478,11 @@ func wrapParagraphArbitrary(para string, maxWidth float32, measure func(string) 
 		if measure(cand) <= maxWidth {
 			cur.WriteString(cl)
 		} else {
-			lines = append(lines, cur.String())
+			lines = append(lines, trimRightCollapsibleSpace(cur.String()))
 			cur.Reset()
-			cur.WriteString(cl)
+			if cl != " " && cl != "\t" {
+				cur.WriteString(cl)
+			}
 		}
 	}
 	if cur.Len() > 0 || len(lines) == 0 {
@@ -609,6 +611,9 @@ func wrapParagraphUAX14(para string, maxWidth float32, wrap Wrap, style LineBrea
 			lines = append(lines, vis)
 			softBreaks = append(softBreaks, false)
 		}
+	}
+	if len(softBreaks) > 0 {
+		softBreaks[len(softBreaks)-1] = false
 	}
 	return lines, softBreaks, overflow
 }

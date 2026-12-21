@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -59,7 +60,7 @@ type Font struct {
 	Kernings map[KerningPair]float32
 
 	missing   *missingGlyphState
-	drawCache *bitmapDrawCache
+	drawCache atomic.Pointer[bitmapDrawCache]
 }
 
 // Kerning returns the horizontal kerning adjustment when second follows first,

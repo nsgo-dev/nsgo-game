@@ -220,7 +220,7 @@ func (f *SDFFont) glyphImageGradient(g Glyph, scale float32, st sdfStyle, t0, dt
 	qDtY := dtY * scaleRatio
 	key := glyphKey{
 		r: g.ID, page: g.Page, frame: [4]float32{g.Frame.X, g.Frame.Y, g.Frame.W, g.Frame.H},
-		step: step, color: st.color, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
+		step: step, outlineColor: st.outlineColor, outline: math.Float32bits(st.outline),
 		field: f.Field, size: math.Float32bits(f.Size), rng: math.Float32bits(f.DistanceRange), middle: math.Float32bits(f.DistanceRangeMiddle),
 		gradHash: ng.hash,
 		gradT0:   quantizeGradParam(t0),

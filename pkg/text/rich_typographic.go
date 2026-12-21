@@ -394,7 +394,7 @@ func layoutRichItemsBitmapVertical(font *Font, items []indexedRichToken, opts Ri
 			clH := (startY + penY) - clStartY
 			if clH > 0 {
 				if clLink >= 0 {
-					appendRichLinkRect(&layout.linkRects, clLink, colX, clStartY, colW, clH)
+					appendRichLinkRect(&layout.linkRects, clLink, colIdx, true, colX, clStartY, colW, clH)
 				}
 				if !clIsEllipsis && clRuneStart >= 0 {
 					layout.glyphCells = append(layout.glyphCells, richGlyphCell{
@@ -703,7 +703,7 @@ func layoutRichItemsPlatformVertical(
 			clH := (startY + penY) - clStartY
 			if clH > 0 {
 				if clLink >= 0 {
-					appendRichLinkRect(&layout.linkRects, clLink, colX, clStartY, colW, clH)
+					appendRichLinkRect(&layout.linkRects, clLink, colIdx, true, colX, clStartY, colW, clH)
 				}
 				if !clIsEllipsis && clRuneStart >= 0 {
 					layout.glyphCells = append(layout.glyphCells, richGlyphCell{

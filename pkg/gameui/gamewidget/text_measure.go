@@ -3,6 +3,7 @@ package gamewidget
 import (
 	"math"
 	"reflect"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
@@ -83,12 +84,12 @@ func measureSingleLineDrawing(d *core.Drawing, s string, f core.Font) (float32, 
 }
 
 type textMeasureKey struct {
-	text     string
-	family   string
-	size     core.Points
-	weight   core.FontWeight
-	italic   bool
-	language string
+	text      string
+	family    string
+	size      core.Points
+	weight    core.FontWeight
+	italic    bool
+	language  string
 	maxWidth  uint32
 	maxHeight uint32
 	wrap      text.Wrap
@@ -251,7 +252,7 @@ func measureTextBoxFit(s string, font core.Font, maxWidth, maxHeight float32, wr
 
 	measureAt := func(f core.Font, ov text.Overrun) textBoxMeasurement {
 		var r textBoxMeasurement
-		if effWrap == text.WrapNone && ov == text.OverrunNone && maxLines <= 0 {
+		if effWrap == text.WrapNone && ov == text.OverrunNone && maxLines <= 0 && !strings.ContainsAny(s, "\n\r") {
 			var w, h float32
 			switch kind {
 			case measureSourceCustom:

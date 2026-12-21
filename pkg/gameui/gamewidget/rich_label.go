@@ -383,8 +383,10 @@ func (r *RichLabel) buildRichOptions(maxW, maxH float32, theme *Theme, font core
 	}
 	effFX := resolveTextEffects(r.Effects, themeFX)
 	effMaxH := r.MaxHeight
-	if effMaxH <= 0 && r.FitToBox {
-		effMaxH = maxH
+	if r.FitToBox && maxH > 0 {
+		if effMaxH <= 0 || maxH < effMaxH {
+			effMaxH = maxH
+		}
 	}
 	richOpts := text.RichOptions{
 		Options: text.Options{

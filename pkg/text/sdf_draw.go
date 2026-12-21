@@ -180,7 +180,7 @@ func (f *SDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDFOptions)
 	if emSize <= 0 {
 		emSize = f.Size
 	}
-	c := &bitmapDrawCache{}
+	c := &bitmapDrawScratch{}
 	lf.layoutIntoCacheResolved(c, s, x, y, lo, effScale, effSpacing, effTC, maxW, maxH)
 	placements := c.placements
 	fx := opts.Effects

@@ -2124,6 +2124,7 @@ func offsetRichLayoutInto(dst *RichLayout, src RichLayout, dx, dy float32) {
 		dst.bgRects = append(dst.bgRects, bg)
 	}
 	for _, lr := range src.linkRects {
+		lr.line += baseLine
 		lr.bounds.Origin.X += core.Points(dx)
 		lr.bounds.Origin.Y += core.Points(dy)
 		dst.linkRects = append(dst.linkRects, lr)
@@ -2488,8 +2489,12 @@ func wrapRichArbitrary(para []indexedRichToken, maxWidth float32, measure func([
 		if measure(cand) <= maxWidth {
 			cur = cand
 		} else {
-			lines = append(lines, cur)
-			cur = append([]indexedRichToken(nil), cl...)
+			lines = append(lines, trimRightRichSpace(cur))
+			if len(cl) == 1 && isRichSpace(cl[0].token) {
+				cur = nil
+			} else {
+				cur = append([]indexedRichToken(nil), cl...)
+			}
 		}
 	}
 	if len(cur) > 0 || len(lines) == 0 {
@@ -2619,6 +2624,9 @@ func wrapRichParagraphUAX14(para []indexedRichToken, maxWidth float32, wrap Wrap
 			lines = append(lines, vis)
 			softBreaks = append(softBreaks, false)
 		}
+	}
+	if len(softBreaks) > 0 {
+		softBreaks[len(softBreaks)-1] = false
 	}
 	return lines, softBreaks, overflow
 }
@@ -2986,6 +2994,9 @@ func layoutRichResolved(font *Font, rt RichText, opts RichOptions) RichLayout {
 		if tbl.hasAlign {
 			tableAlign = tbl.align
 		}
+		if tableAlign == AlignJustify {
+			tableAlign = AlignStart
+		}
 		tableDir := resolveBaseDirection(dir, tableAutoDirection(blk.cells))
 		tableOriginX := indentPx + alignedX(0, tableW, availW, resolveAlign(tableAlign, tableDir))
 		if tableDir == l10n.DirRTL && opts.MaxWidth > 0 {
@@ -3013,6 +3024,7 @@ func layoutRichResolved(font *Font, rt RichText, opts RichOptions) RichLayout {
 		rows := (len(blk.cells) + cols - 1) / cols
 		for r := 0; r < rows; r++ {
 			if opts.MaxLines > 0 && usedLines >= opts.MaxLines {
+				layout.overflow = true
 				break
 			}
 			if r > 0 {
@@ -3037,6 +3049,9 @@ func layoutRichResolved(font *Font, rt RichText, opts RichOptions) RichLayout {
 					cellOpts.Wrap = WrapWordSmart
 				}
 				sub := layoutRichItemsBitmap(font, blk.cells[ci], cellOpts, baseScale, indentStep, dir)
+				if sub.overflow {
+					layout.overflow = true
+				}
 				rowLayouts[c] = sub
 				if float32(sub.Size.Height) > rowH {
 					rowH = float32(sub.Size.Height)
@@ -3386,7 +3401,7 @@ func layoutRichItemsBitmap(font *Font, items []indexedRichToken, opts RichOption
 			clusterW := (startX + penX) - clusterStartX
 			if clusterW > 0 {
 				if clusterLink >= 0 {
-					appendRichLinkRect(&layout.linkRects, clusterLink, clusterStartX, curY, clusterW, lineH)
+					appendRichLinkRect(&layout.linkRects, clusterLink, lineIdx, false, clusterStartX, curY, clusterW, lineH)
 				}
 				if !clusterIsEllipsis && clusterRuneStart >= 0 {
 					layout.glyphCells = append(layout.glyphCells, richGlyphCell{
@@ -3748,6 +3763,9 @@ func layoutRichPlatformResolved(d *core.Drawing, rt RichText, style PlatformStyl
 		if tbl.hasAlign {
 			tableAlign = tbl.align
 		}
+		if tableAlign == AlignJustify {
+			tableAlign = AlignStart
+		}
 		tableDir := resolveBaseDirection(dir, tableAutoDirection(blk.cells))
 		tableOriginX := indentPx + alignedX(0, tableW, availW, resolveAlign(tableAlign, tableDir))
 		if tableDir == l10n.DirRTL && maxWidth > 0 {
@@ -4038,7 +4056,7 @@ func layoutRichItemsPlatform(
 				tabW := item.width
 				appendRichBgRect(&layout.bgRects, penX, curY, tabW, lineH, tabTok.token.Style.BgColor, tabTok.index)
 				if tabTok.linkIndex >= 0 {
-					appendRichLinkRect(&layout.linkRects, tabTok.linkIndex, penX, curY, tabW, lineH)
+					appendRichLinkRect(&layout.linkRects, tabTok.linkIndex, lineIdx, false, penX, curY, tabW, lineH)
 				}
 				if !tabTok.isEllipsis && tabTok.runeStart >= 0 && tabW > 0 {
 					layout.glyphCells = append(layout.glyphCells, richGlyphCell{
@@ -4075,7 +4093,7 @@ func layoutRichItemsPlatform(
 					}
 					appendRichBgRect(&layout.bgRects, cx, curY, cellW, lineH, cl.style.BgColor, cl.index)
 					if cl.linkIndex >= 0 {
-						appendRichLinkRect(&layout.linkRects, cl.linkIndex, cx, curY, cellW, lineH)
+						appendRichLinkRect(&layout.linkRects, cl.linkIndex, lineIdx, false, cx, curY, cellW, lineH)
 					}
 					if !cl.isEllipsis && cl.runeStart >= 0 && cellW > 0 {
 						layout.glyphCells = append(layout.glyphCells, richGlyphCell{
@@ -4127,7 +4145,7 @@ func layoutRichItemsPlatform(
 			iw, ih, _, bOff := resolveIconMetrics(icon, tok, itemScale)
 			appendRichBgRect(&layout.bgRects, penX, curY, item.width+exGap, lineH, tok.Style.BgColor, item.icon.index)
 			if item.icon.linkIndex >= 0 {
-				appendRichLinkRect(&layout.linkRects, item.icon.linkIndex, penX, curY, item.width+exGap, lineH)
+				appendRichLinkRect(&layout.linkRects, item.icon.linkIndex, lineIdx, false, penX, curY, item.width+exGap, lineH)
 			}
 			if iw > 0 && ih > 0 {
 				layout.Placements = append(layout.Placements, RichPlacement{
@@ -4306,21 +4324,46 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 		frame := p.Glyph.Frame
 		if stampFallback && outlinePts > 0 {
 			for _, dir := range bitmapOutlineFallbackDirs {
+				if !p.Rotated {
+					d.DrawTintedImageFrom(
+						atlas.Image, col,
+						frame.X, frame.Y, frame.W, frame.H,
+						ox+p.X+dx+dir[0]*outlinePts, oy+p.Y+dy+dir[1]*outlinePts,
+						p.W, p.H,
+					)
+				} else {
+					cx := ox + p.X + dx + dir[0]*outlinePts + p.W*0.5
+					cy := oy + p.Y + dy + dir[1]*outlinePts + p.H*0.5
+					d.Save().Translate(cx, cy).Rotate(math.Pi/2).
+						DrawTintedImageFrom(atlas.Image, col, frame.X, frame.Y, frame.W, frame.H, -p.W*0.5, -p.H*0.5, p.W, p.H).
+						Restore()
+				}
+			}
+		} else {
+			if !p.Rotated {
 				d.DrawTintedImageFrom(
 					atlas.Image, col,
 					frame.X, frame.Y, frame.W, frame.H,
-					ox+p.X+dx+dir[0]*outlinePts, oy+p.Y+dy+dir[1]*outlinePts,
+					ox+p.X+dx, oy+p.Y+dy,
 					p.W, p.H,
 				)
+			} else {
+				cx := ox + p.X + dx + p.W*0.5
+				cy := oy + p.Y + dy + p.H*0.5
+				d.Save().Translate(cx, cy).Rotate(math.Pi/2).
+					DrawTintedImageFrom(atlas.Image, col, frame.X, frame.Y, frame.W, frame.H, -p.W*0.5, -p.H*0.5, p.W, p.H).
+					Restore()
 			}
-		} else {
-			d.DrawTintedImageFrom(
-				atlas.Image, col,
-				frame.X, frame.Y, frame.W, frame.H,
-				ox+p.X+dx, oy+p.Y+dy,
-				p.W, p.H,
-			)
 		}
+	}
+
+	useGrad := opts.Gradient.Active()
+	var ng normalizedGradient
+	var globalGradBox gradientBox
+	var lineGradBoxes map[int]gradientBox
+	if useGrad {
+		ng = normalizeGradient(opts.Gradient)
+		globalGradBox, lineGradBoxes = richPlacementsGradientBoxes(layout.Placements, ox, oy, opts.Gradient.PerLine)
 	}
 
 	drawRichBitmapDecorations := func(mode uint8) {
@@ -4342,6 +4385,7 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 			dx, dy, colOverride := evalPlacementEffect(p, opts.Elapsed)
 			var col core.Color
 			var offX, offY, pad float32
+			applyGrad := false
 			switch mode {
 			case 0:
 				if !fx.hasShadow() {
@@ -4359,12 +4403,53 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 				col = fx.OutlineColor
 				pad = fx.Outline
 			default:
-				col = resolvePlacementColor(p, opts.Color, colOverride)
-				if col == 0 {
-					col = core.RGB(0xffffff)
+				if useGrad && p.Style.Color == 0 && colOverride == nil {
+					applyGrad = true
+				} else {
+					col = resolvePlacementColor(p, opts.Color, colOverride)
+					if col == 0 {
+						col = core.RGB(0xffffff)
+					}
 				}
 			}
-			if col&0xff == 0 {
+			if !applyGrad && col&0xff == 0 {
+				continue
+			}
+			d.Save()
+			if baseAlpha < 1 {
+				d.SetAlpha(baseAlpha)
+			}
+			if applyGrad {
+				box := globalGradBox
+				if opts.Gradient.PerLine {
+					if lb, ok := lineGradBoxes[p.Line]; ok && lb.valid() {
+						box = lb
+					}
+				}
+				if box.valid() {
+					d.SetFillGradient(box.toCanvasLinear(ng))
+				} else {
+					d.SetFillColor(core.RGB(0xffffff))
+				}
+			} else {
+				d.SetFillColor(col)
+			}
+			if layout.vertical {
+				dm := bitmapDecorationMetrics(oy+p.Y+dy, p.Font.LineHeight, p.Font.Base, p.Scale)
+				colX, colW := ox+p.X+dx, p.W
+				if p.Line >= 0 && p.Line < len(layout.Lines) {
+					colX = ox + layout.Lines[p.Line].X + dx
+					colW = layout.Lines[p.Line].Width
+				}
+				slotH := max(p.H, p.Font.LineHeight*p.Scale)
+				slotY := oy + p.BaselineY - slotH*0.5 + dy
+				if fx.Underline {
+					d.FillRect(colX+colW+offX-pad, slotY+offY-pad, dm.thickness+2*pad, slotH+2*pad)
+				}
+				if fx.Strike {
+					d.FillRect(colX+colW*0.5-dm.thickness*0.5+offX-pad, slotY+offY-pad, dm.thickness+2*pad, slotH+2*pad)
+				}
+				d.Restore()
 				continue
 			}
 			lineTop := oy + p.BaselineY - p.Font.Base*p.Scale + dy
@@ -4377,11 +4462,6 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 				spanW = p.W
 			}
 			spanX := ox + p.X - p.Glyph.XOffset*p.Scale + dx
-			d.Save()
-			if baseAlpha < 1 {
-				d.SetAlpha(baseAlpha)
-			}
-			d.SetFillColor(col)
 			if fx.Underline {
 				d.FillRect(spanX+offX-pad, dm.underlineY+offY-pad, spanW+2*pad, dm.thickness+2*pad)
 			}
@@ -4447,15 +4527,6 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 		drawRichBitmapDecorations(1)
 	}
 
-	useGrad := opts.Gradient.Active()
-	var ng normalizedGradient
-	var globalGradBox gradientBox
-	var lineGradBoxes map[int]gradientBox
-	if useGrad {
-		ng = normalizeGradient(opts.Gradient)
-		globalGradBox, lineGradBoxes = richPlacementsGradientBoxes(layout.Placements, ox, oy, opts.Gradient.PerLine)
-	}
-
 	var curBatch *sprite.Batch
 	flushBatch := func() {
 		if curBatch != nil && len(curBatch.Sprites) > 0 {
@@ -4510,7 +4581,7 @@ func drawBitmapRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, op
 				} else {
 					cx := float64(px) + float64(p.W)*0.5
 					cy := float64(py) + float64(p.H)*0.5
-					col := opts.Gradient.Sample(float32(box.projectT(ng, cx, cy)))
+					col := ng.sampleColor(box.projectT(ng, cx, cy))
 					frame := p.Glyph.Frame
 					if !p.Rotated {
 						d.DrawTintedImageFrom(atlas.Image, col, frame.X, frame.Y, frame.W, frame.H, px, py, p.W, p.H)
@@ -4656,6 +4727,7 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 
 	drawPlatformSpan := func(txt string, sx, baseY, spanW float32, pf core.Font, col core.Color, fx TextEffects, rotated bool, applyGrad bool, lineIdx int) {
 		var spanGrad *core.CanvasGradient
+		var spanGradBox gradientBox
 		if applyGrad {
 			box := globalGradBox
 			if grad.PerLine {
@@ -4664,6 +4736,7 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 				}
 			}
 			if box.valid() {
+				spanGradBox = box
 				spanGrad = box.toCanvasLinear(ng)
 			}
 		}
@@ -4682,9 +4755,19 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 		hasOutline := fx.hasOutline()
 		hasLines := fx.Underline || fx.Strike
 		var dm lineDecorationMetrics
+		var vertSlotH float32
 		if hasLines {
 			m := d.TextMetrics("Mg", pf)
 			dm = platformDecorationMetrics(baseY, m.Ascent, m.Descent, float32(pf.Size))
+			if layout.vertical {
+				vertSlotH = m.LineHeight
+				if vertSlotH <= 0 {
+					vertSlotH = m.Ascent + m.Descent
+				}
+				if vertSlotH <= 0 {
+					vertSlotH = float32(pf.Size) * 1.2
+				}
+			}
 		}
 		if hasShadow {
 			blur := fx.ShadowBlur
@@ -4698,6 +4781,9 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 				d.Save().Translate(sx, baseY).Rotate(math.Pi / 2).
 					SetTextAlign(core.TextAlignCenter).
 					SetTextBaseline(core.BaselineMiddle)
+				if !stroke && spanGrad != nil && spanGradBox.valid() {
+					d.SetFillGradient(spanGradBox.toCanvasLinearRotated(ng, sx, baseY))
+				}
 				if stroke {
 					d.StrokeText(txt, 0, 0, pf)
 				} else {
@@ -4712,34 +4798,54 @@ func drawPlatformRichLayout(d *core.Drawing, layout RichLayout, pos core.Point, 
 				d.FillText(txt, sx, baseY, pf)
 			}
 		}
+		drawSpanDecos := func(pad float32, overrideColor core.Color) {
+			if !hasLines {
+				return
+			}
+			if overrideColor != 0 {
+				d.Save().SetFillColor(overrideColor)
+				defer d.Restore()
+			}
+			if layout.vertical {
+				colX, colW := sx, vertSlotH
+				if lineIdx >= 0 && lineIdx < len(layout.Lines) {
+					colX = ox + layout.Lines[lineIdx].X
+					colW = layout.Lines[lineIdx].Width
+				}
+				slotY := baseY - vertSlotH*0.5
+				if !rotated {
+					slotY = baseY - vertSlotH*0.8
+				}
+				if fx.Underline {
+					d.FillRect(colX+colW-pad, slotY-pad, dm.thickness+2*pad, vertSlotH+2*pad)
+				}
+				if fx.Strike {
+					d.FillRect(colX+colW*0.5-dm.thickness*0.5-pad, slotY-pad, dm.thickness+2*pad, vertSlotH+2*pad)
+				}
+				return
+			}
+			if spanW <= 0 {
+				return
+			}
+			if fx.Underline {
+				d.FillRect(sx-pad, dm.underlineY-pad, spanW+2*pad, dm.thickness+2*pad)
+			}
+			if fx.Strike {
+				d.FillRect(sx-pad, dm.strikeY-pad, spanW+2*pad, dm.thickness+2*pad)
+			}
+		}
 		if hasOutline {
 			d.SetStrokeColor(fx.OutlineColor).
 				SetLineWidth(fx.Outline * 2).
 				SetLineJoin(core.JoinRound)
 			drawOp(true)
-			if hasLines && spanW > 0 && !rotated {
-				d.Save().SetFillColor(fx.OutlineColor)
-				if fx.Underline {
-					d.FillRect(sx-fx.Outline, dm.underlineY-fx.Outline, spanW+2*fx.Outline, dm.thickness+2*fx.Outline)
-				}
-				if fx.Strike {
-					d.FillRect(sx-fx.Outline, dm.strikeY-fx.Outline, spanW+2*fx.Outline, dm.thickness+2*fx.Outline)
-				}
-				d.Restore()
-			}
+			drawSpanDecos(fx.Outline, fx.OutlineColor)
 			if hasShadow {
 				d.SetShadow(core.Transparent, 0, 0, 0)
 			}
 		}
 		drawOp(false)
-		if hasLines && spanW > 0 && !rotated {
-			if fx.Underline {
-				d.FillRect(sx, dm.underlineY, spanW, dm.thickness)
-			}
-			if fx.Strike {
-				d.FillRect(sx, dm.strikeY, spanW, dm.thickness)
-			}
-		}
+		drawSpanDecos(0, 0)
 		d.Restore()
 	}
 

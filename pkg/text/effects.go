@@ -5,6 +5,8 @@ import (
 	"image"
 	imagedraw "image/draw"
 	"math"
+	"sync"
+	"sync/atomic"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
@@ -210,7 +212,7 @@ type bitmapLineSpan struct {
 	lineIdx  int
 }
 
-type bitmapDrawCache struct {
+type bitmapDrawScratch struct {
 	lines          []string
 	lineDirs       []l10n.Direction
 	lineSoftBreaks []bool
@@ -221,7 +223,12 @@ type bitmapDrawCache struct {
 	batch          sprite.Batch
 	pageOrder      []int
 	batches        map[int]*sprite.Batch
+}
 
+type bitmapDrawCache struct {
+	mu           sync.Mutex
+	scratchInUse atomic.Bool
+	scratch      bitmapDrawScratch
 	decodedPages map[decodedPageKey]*image.RGBA
 	glyphs       map[bitmapGlyphEffectKey]*bitmapGlyphEffectEntry
 	glyphBytes   int
@@ -230,24 +237,50 @@ type bitmapDrawCache struct {
 }
 
 func (f *Font) ensureDrawCache() *bitmapDrawCache {
-	if f.drawCache == nil {
-		f.drawCache = &bitmapDrawCache{
-			decodedPages: make(map[decodedPageKey]*image.RGBA),
-			glyphs:       make(map[bitmapGlyphEffectKey]*bitmapGlyphEffectEntry),
-		}
+	if c := f.drawCache.Load(); c != nil {
+		return c
 	}
-	return f.drawCache
+	nc := &bitmapDrawCache{
+		decodedPages: make(map[decodedPageKey]*image.RGBA),
+		glyphs:       make(map[bitmapGlyphEffectKey]*bitmapGlyphEffectEntry),
+		gradGlyphs:   make(map[bitmapGradientGlyphKey]*bitmapGlyphEffectEntry),
+	}
+	if f.drawCache.CompareAndSwap(nil, nc) {
+		return nc
+	}
+	return f.drawCache.Load()
+}
+
+func (c *bitmapDrawCache) acquireScratch() (*bitmapDrawScratch, bool) {
+	if c.scratchInUse.CompareAndSwap(false, true) {
+		return &c.scratch, true
+	}
+	return &bitmapDrawScratch{}, false
+}
+
+func (c *bitmapDrawCache) releaseScratch(owned bool) {
+	if owned {
+		c.scratchInUse.Store(false)
+	}
 }
 
 // cachedEffectGlyphCount reports how many outline/shadow glyph images f currently caches.
 func (f *Font) cachedEffectGlyphCount() int {
-	if f == nil || f.drawCache == nil {
+	if f == nil {
 		return 0
 	}
-	return len(f.drawCache.glyphs)
+	c := f.drawCache.Load()
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	n := len(c.glyphs)
+	c.mu.Unlock()
+	return n
 }
 
-func atlasPageRGBA(c *bitmapDrawCache, atlas *sprite.Atlas) (*image.RGBA, decodedPageKey, bool) {
+// atlasPageRGBALocked resolves atlas's RGBA pixels. Caller must hold c.mu.
+func atlasPageRGBALocked(c *bitmapDrawCache, atlas *sprite.Atlas) (*image.RGBA, decodedPageKey, bool) {
 	if atlas == nil {
 		return nil, decodedPageKey{}, false
 	}
@@ -304,7 +337,9 @@ func (f *Font) cachedGlyphSilhouette(atlas *sprite.Atlas, g Glyph, radius int, c
 		radius = maxBitmapOutlineRadius
 	}
 	c := f.ensureDrawCache()
-	srcRGBA, dk, ok := atlasPageRGBA(c, atlas)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	srcRGBA, dk, ok := atlasPageRGBALocked(c, atlas)
 	if !ok {
 		return nil, false
 	}
