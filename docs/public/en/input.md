@@ -267,7 +267,7 @@ What the layer does:
 - **Idle fade.** With `idleAfter` set, the controls fade to `idleAlpha` once no finger has touched them for that long, and return to full opacity on the next press. An `idleAlpha` of 0, the default, fades them out of sight while they still take touches and still name themselves for screen readers. The idle time runs whether or not the game draws the controls, so call `Wake` when they come back into view, such as when play resumes from a menu, or they first appear already faded.
 - **Left-handed play.** `mirrored: true`, or `SetMirrored(true)` at run time, swaps every control between the left and right of the screen; the directions keep their meaning.
 - **Haptics.** With `Haptics` set, each press plays a selection tick: a touch-down on a button, a finger sliding onto another button, or a d-pad rocking into a new direction.
-- **Accessibility.** `Draw` names each control as a canvas node with its `label`, the role of a button for buttons, and the test ID `touch-` followed by its `id`, so screen readers and `nsgotest` find them, at any opacity. `Controls` lists each control's ID, kind, label and frame.
+- **Accessibility.** `Draw` names each control as a canvas node with its `label`, the role of a button for buttons, and the test ID `touch-` followed by its `id`, so screen readers and `nsgotest` find them, at any opacity. `DrawNodes` names them without drawing, for a game that draws the controls itself from `Controls`, which lists each control's ID, kind, label and frame.
 - **Player edits.** `Layout` returns the layout, `SetLayout` applies an edited one, and `Save` and `Load` keep it in `core.Storage` as the same YAML; `Load` leaves the layout as it is and returns a `*loaderr.Error` naming the key when the saved one does not parse.
 
 ### Control kinds
@@ -278,13 +278,52 @@ What the layer does:
 | `dpad` | `VirtualDPad` | `up`, `down`, `left`, `right` actions, `axisX` and `axisY` axes, `ways` (4 or 8), `deadZone` |
 | `stick` | `VirtualStick` with `UpPositive` | `axisX` and `axisY` axes, `deadZone`, `floating`, `radius` |
 
-Every kind takes `id`, `kind`, `anchor`, `offset`, `size` and `label`; the three kinds above refuse a field they do not take. Button modes:
+Every kind takes `id`, `kind`, `anchor`, `offset`, `size`, `label` and `skin`; the three kinds above refuse a field they do not take. Button modes:
 
 - `hold` presses the action while a finger is on the button.
 - `toggle` flips it on each touch-down and keeps it after the finger lifts, until the next touch-down or `Reset`.
 - `tap` presses it for exactly one `Actions.Step` per touch-down, however long the finger stays.
 
 A d-pad belongs to one finger as a whole: the thumb rocks or slides between directions without lifting, and leaving the circle keeps steering. With `ways: 8` a diagonal presses both of its directions. `axisY` reads `+1` up, as a controller's d-pad does. Inside the layer a finger that slides off one button onto another presses the second one, so a thumb rocks between neighbouring buttons; a toggle button is never entered that way.
+
+### Skins
+
+A control with a `skin` draws regions of a sprite atlas, such as the one `kiln touchkit` exports, in place of its vector shape. The layout's `atlas` names the atlas JSON relative to the layout file; the game loads it and hands its regions to `SetSkinRegions`, which refuses a region the atlas lacks by its field, as `SetLayout` and `Load` then do too. Until then, the controls draw their vector shapes.
+
+```yaml
+atlas: touchkit.json
+controls:
+  - id: move
+    kind: stick
+    anchor: bottomLeft
+    size: {width: 150, height: 150}
+    axisX: move_x
+    axisY: move_y
+    skin:
+      idle: stick-base
+      knobIdle: stick-knob
+      knobPressed: stick-knob-pressed
+```
+
+```go
+atlas, err := sprite.LoadAtlas(img, touchkitJSON)
+if err != nil {
+	return err
+}
+err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
+	f, ok := atlas.Frames[name]
+	return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height}, ok
+})
+```
+
+| Kind | Regions |
+| --- | --- |
+| `button` | `idle`, `pressed` while held or toggled on, stretched over its frame; its `text` or `icon` draws on top |
+| `dpad` | `idle`, `pressed` while a finger owns it, and `up`, `down`, `left`, `right` drawn over it while selected |
+| `stick` | `idle` and `pressed` for the base, `knobIdle` (required) and `knobPressed` for the knob, each over its circle where it is |
+| a plugin's | `idle`, `pressed` while it presses an action, over its frame; the factory reads the others it documents |
+
+Every skin needs `idle`; a missing `pressed`, `knobPressed` or direction keeps the idle picture.
 
 ### Plugin control kinds
 
@@ -313,7 +352,7 @@ func init() {
 
 `options` values are strings. Quote a value YAML would otherwise read as a number, a boolean or null, as `gain` above; `ParseTouchLayout` refuses an unquoted one at its line, since it would read back as a string and save quoted, changing the file.
 
-`VirtualControl` has `Claim` (take a finger that touches down at a point), `Move` and `Release` (follow it until it lifts), `Reset`, `ActionNames`, `ActionPressed` and `AxisValues` (what it drives), and `Draw`; `TouchControl` adds `Place`, which receives the frame and scale `TouchControls` computes. `ParseTouchLayout` accepts any kind, so a layout parses before the plugin that defines its kind is imported; `NewTouchControls` refuses a kind no one registered, and reports a factory's `*loaderr.Error` against the control's own field. `RegisterTouchIcon` adds an icon a button's `icon` can name, beside the built-in `arrowUp`, `arrowDown`, `arrowLeft` and `arrowRight`. Both panic on an empty or repeated name.
+`VirtualControl` has `Claim` (take a finger that touches down at a point), `Move` and `Release` (follow it until it lifts), `Reset`, `ActionNames`, `ActionPressed` and `AxisValues` (what it drives), and `Draw`; `TouchControl` adds `Place`, which receives the frame and scale `TouchControls` computes. `ParseTouchLayout` accepts any kind, so a layout parses before the plugin that defines its kind is imported; `NewTouchControls` refuses a kind no one registered, and reports a factory's `*loaderr.Error` against the control's own field. `RegisterTouchIcon` adds an icon a button's `icon` can name, beside the built-in `arrowUp`, `arrowDown`, `arrowLeft` and `arrowRight`; a button naming an icon no one registered draws its `text`, or its `label` without one, and `Warnings` reports it. Both panic on an empty or repeated name.
 
 Two optional interfaces give a plugin's control what the built-in kinds get:
 

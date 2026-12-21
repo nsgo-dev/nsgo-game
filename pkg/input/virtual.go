@@ -469,7 +469,7 @@ func (b *VirtualButton) Draw(d *core.Drawing, style VirtualStyle) {
 	}
 	st := style.resolved()
 	fill := st.ButtonFill
-	if b.Held() || (b.Mode == ButtonToggle && b.toggled) {
+	if b.lit() {
 		fill = st.ButtonPressedFill
 	}
 
@@ -506,10 +506,21 @@ func (b *VirtualButton) Draw(d *core.Drawing, style VirtualStyle) {
 			SetLineWidth(st.ButtonStrokeWidth).
 			Stroke()
 	}
+	b.drawCaption(d, st, b.frame(), lx, ly)
+	d.Restore()
+}
+
+// lit reports whether the button draws as pressed: held, or a toggle switched on.
+func (b *VirtualButton) lit() bool {
+	return b.Held() || (b.Mode == ButtonToggle && b.toggled)
+}
+
+// drawCaption draws the button's icon inside frame, or else its label centered on (lx, ly), in st's label color; it leaves the fill color, text alignment and baseline set for a label.
+func (b *VirtualButton) drawCaption(d *core.Drawing, st VirtualStyle, frame core.Bounds, lx, ly float32) {
 	switch {
 	case b.Icon != nil:
 		d.Save()
-		b.Icon(d, insetFrame(b.frame(), 0.25), st.LabelColor)
+		b.Icon(d, insetFrame(frame, 0.25), st.LabelColor)
 		d.Restore()
 	case b.Label != "":
 		d.SetFillColor(st.LabelColor).
@@ -517,7 +528,6 @@ func (b *VirtualButton) Draw(d *core.Drawing, style VirtualStyle) {
 			SetTextBaseline(core.BaselineMiddle).
 			FillText(b.Label, lx, ly, st.LabelFont)
 	}
-	d.Restore()
 }
 
 // insetFrame shrinks f by fraction of its width and height on each side.

@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/touchlayout.v1.json
+version: 1
+reference: {width: 844, height: 390}
+atlas: touchkit.json
+controls:
+  - id: move
+    kind: stick
+    anchor: bottomLeft
+    offset: {x: 24, "y": 24}
+    size: {width: 150, height: 150}
+    label: Move
+    axisX: move_x
+    axisY: move_y
+    skin:
+      idle: stick-base
+      pressed: stick-base-pressed
+      knobIdle: stick-knob
+      knobPressed: stick-knob-pressed
+  - id: dash
+    kind: dpad
+    anchor: left
+    offset: {x: 24}
+    size: {width: 120, height: 120}
+    label: Dash
+    up: dash_up
+    down: dash_down
+    left: dash_left
+    right: dash_right
+    skin:
+      idle: dpad
+      up: dpad-up
+      down: dpad-down
+      left: dpad-left
+      right: dpad-right
+  - id: jump
+    kind: button
+    anchor: bottomRight
+    offset: {x: 32, "y": 32}
+    size: {width: 96, height: 96}
+    label: Jump
+    action: jump
+    skin:
+      idle: button-a
+      pressed: button-a-pressed
+  - id: pause
+    kind: button
+    anchor: topRight
+    offset: {x: 16, "y": 16}
+    size: {width: 48, height: 48}
+    label: Pause
+    action: pause
+    mode: tap
+    shape: rect
+    skin:
+      idle: pause
+      pressed: pause-pressed

@@ -94,7 +94,7 @@ func TouchControlKinds() []string {
 	return slices.Sorted(maps.Keys(touchRegistry.kinds))
 }
 
-// RegisterTouchIcon makes name an icon a button's spec can name in its icon field. This package registers arrowUp, arrowDown, arrowLeft and arrowRight. It panics when name is empty, icon is nil or name is already registered.
+// RegisterTouchIcon makes name an icon a button's spec can name in its icon field. This package registers arrowUp, arrowDown, arrowLeft and arrowRight. Register an icon before building the controls that name it: a button naming an icon no one registered draws its text, or its label without one, and TouchControls.Warnings reports it. It panics when name is empty, icon is nil or name is already registered.
 func RegisterTouchIcon(name string, icon VirtualIcon) {
 	if name == "" || icon == nil {
 		panic("input: RegisterTouchIcon needs a name and an icon")
@@ -132,11 +132,12 @@ func newTouchButton(spec TouchControlSpec) (TouchControl, error) {
 		b.Mode = ButtonTap
 	}
 	if spec.Icon != "" {
-		icon, ok := TouchIcon(spec.Icon)
-		if !ok {
-			return nil, loaderr.Errorf("icon", "name an icon registered with RegisterTouchIcon, such as arrowLeft", "unknown icon %q", spec.Icon)
+		// An icon this build does not register, such as one a layout written for another game names, falls back to the text, or the label without one; TouchControls.Warnings reports it.
+		if icon, ok := TouchIcon(spec.Icon); ok {
+			b.Icon = icon
+		} else if b.Label == "" {
+			b.Label = spec.Label
 		}
-		b.Icon = icon
 	}
 	return &touchButton{VirtualButton: b, rect: spec.Shape == TouchShapeRect}, nil
 }
@@ -279,6 +280,28 @@ type touchEntry struct {
 	frame   core.Bounds
 }
 
+// TouchSkinRegion is the picture an atlas region holds, as a skinned control draws it: the part X, Y, W, H of Image, which a packer may have trimmed of a transparent border. Its fields match sprite.Frame's, so a game copies a frame of a sprite.Atlas into one.
+type TouchSkinRegion struct {
+	// Image is the atlas's packed image.
+	Image core.ImageSource
+	// X, Y, W and H are the part of Image the region draws, in the image's points.
+	X, Y, W, H float32
+	// OffsetX and OffsetY are where that part sits in the untrimmed picture, 0 for a region packed untrimmed.
+	OffsetX, OffsetY float32
+	// Width and Height are the untrimmed picture's size, which TouchControls stretches over the control; 0 uses W and H.
+	Width, Height float32
+}
+
+// TouchSkinRegions finds the region an atlas holds under name, reporting false when it holds none. A game backs it with the atlas a layout's atlas field names:
+//
+//	atlas, err := sprite.LoadAtlas(img, data)
+//	// ...
+//	err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
+//		f, ok := atlas.Frames[name]
+//		return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height}, ok
+//	})
+type TouchSkinRegions func(name string) (TouchSkinRegion, bool)
+
 // TouchControls is a layer of on-screen controls built from a TouchLayout: it places them in the safe area at a size that follows the screen, drives the same named actions and axes as the keyboard and game controllers through Actions, shows itself when the player touches the screen and hides when they type or use a controller, fades when idle, mirrors for left-handed play, and saves a player's edited layout.
 //
 // Call BindActions with the game's Actions, which routes the view's touches to the controls, Attach on the game's view after Actions.Attach, Resize whenever the view's size or safe area changes, Update once per gameloop.Loop step after Actions.Step, and Draw from the game's Canvas. Controls work in the view's points, so they ignore Actions.MapPoint.
@@ -294,6 +317,8 @@ type TouchControls struct {
 
 	layout   TouchLayout
 	entries  []touchEntry
+	regions  TouchSkinRegions
+	warnings []*loaderr.Error
 	pad      *VirtualPad
 	tracker  *DeviceTracker
 	actions  *Actions
@@ -307,7 +332,7 @@ type TouchControls struct {
 	padsUsed bool
 }
 
-// NewTouchControls builds the controls layout declares. It returns an error, a *loaderr.Error naming the control's field, when layout is invalid, names a kind no one registered, or a kind's factory refuses a control.
+// NewTouchControls builds the controls layout declares. It returns an error, a *loaderr.Error naming the control's field, when layout is invalid, names a kind no one registered, or a kind's factory refuses a control. A button naming an icon no one registered is built with its text in place of the icon, and Warnings reports it.
 //
 // The controls start visible when cx's primary pointer is coarse (Env.Pointer is core.PointerCoarse, as on phones and tablets) and hidden otherwise, until the player touches the screen; a nil cx starts them hidden. They are placed on a screen of layout's reference size until the first Resize.
 func NewTouchControls(cx *core.Scope, layout TouchLayout) (*TouchControls, error) {
@@ -330,17 +355,37 @@ func NewTouchControls(cx *core.Scope, layout TouchLayout) (*TouchControls, error
 	return t, nil
 }
 
-// build validates l and replaces t's controls with those it declares.
+// build validates l, and its skins against t's skin regions when set, and replaces t's controls with those it declares.
 func (t *TouchControls) build(l TouchLayout) error {
 	if err := ValidateTouchLayout(l); err != nil {
 		return err
 	}
+	if err := checkSkinRegions(l, t.regions); err != nil {
+		return err
+	}
 	ensureTouchRegistryDefaults()
 	entries := make([]touchEntry, 0, len(l.Controls))
+	var warnings []*loaderr.Error
 	for i, spec := range l.Controls {
 		touchRegistry.RLock()
 		factory := touchRegistry.kinds[spec.Kind]
+		_, iconKnown := touchRegistry.icons[spec.Icon]
 		touchRegistry.RUnlock()
+		if spec.Kind == TouchKindButton && spec.Icon != "" && !iconKnown {
+			fallback := "draws no caption"
+			switch {
+			case spec.Text != "":
+				fallback = fmt.Sprintf("draws its text %q", spec.Text)
+			case spec.Label != "":
+				fallback = fmt.Sprintf("draws its label %q", spec.Label)
+			}
+			warnings = append(warnings, &loaderr.Error{
+				Field:    loaderr.Path("controls", i, "icon"),
+				Problem:  fmt.Sprintf("unknown icon %q; the button %s in its place", spec.Icon, fallback),
+				Expected: "an icon registered with RegisterTouchIcon, such as arrowLeft",
+				Fix:      "register the icon with RegisterTouchIcon before building the controls, or name a registered one",
+			})
+		}
 		if factory == nil {
 			return &loaderr.Error{Field: loaderr.Path("controls", i, "kind"), Problem: fmt.Sprintf("unknown kind %q", spec.Kind), Expected: "button, dpad, stick or a kind registered with RegisterTouchControlKind", Fix: "correct the kind, or import the package that registers it"}
 		}
@@ -370,8 +415,49 @@ func (t *TouchControls) build(l TouchLayout) error {
 	}
 	t.layout = cloneTouchLayout(l)
 	t.entries = entries
+	t.warnings = warnings
 	t.syncActions()
 	return nil
+}
+
+// checkSkinRegions returns a *loaderr.Error naming the first skin region of l that regions does not find; a nil regions finds every one.
+func checkSkinRegions(l TouchLayout, regions TouchSkinRegions) error {
+	if regions == nil {
+		return nil
+	}
+	for i, c := range l.Controls {
+		var err error
+		c.Skin.regions(func(field, name string) bool {
+			if _, ok := regions(name); !ok {
+				err = &loaderr.Error{
+					Field:    loaderr.Path("controls", i, "skin", field),
+					Problem:  fmt.Sprintf("the atlas has no region %q", name),
+					Expected: "the name of a frame in the atlas",
+					Fix:      "name a frame the atlas holds, or export the atlas again with it",
+				}
+			}
+			return err == nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetSkinRegions makes Draw draw every control whose spec has a skin with the regions regions finds, in place of its vector shape; a nil regions, as before the first call, draws every control's vector shape. It returns a *loaderr.Error naming the first skin field of t's layout whose region regions does not find, and then keeps the regions it had. While regions is set, SetLayout and Load refuse a layout naming a region it does not find.
+func (t *TouchControls) SetSkinRegions(regions TouchSkinRegions) error {
+	if err := checkSkinRegions(t.layout, regions); err != nil {
+		return err
+	}
+	t.regions = regions
+	t.notifyWake()
+	return nil
+}
+
+// Warnings returns what the last layout t built needed a fallback for, such as a button naming an icon no one registered, as *loaderr.Error values naming the field; nil when it needed none.
+func (t *TouchControls) Warnings() []*loaderr.Error {
+	return slices.Clone(t.warnings)
 }
 
 // Layout returns a copy of the layout t shows, mirrored or not as SetMirrored last set it.
@@ -662,7 +748,7 @@ func gamepadInUse(a *Actions) (string, bool) {
 	return "", false
 }
 
-// Draw draws the visible controls into d at their current opacity, leaving d's state unchanged, and names each one as a canvas node for assistive technology and tests, with its label and the test ID "touch-" followed by its id: a ButtonControl as a button selected while pressed, an AccessibleControl with the role it reports, and any other control as a group. The nodes are named whatever the opacity, so controls an idleAlpha of 0 fades out of sight still reach screen readers and tests while they take touches. d is the drawing of a Canvas that covers the view t is placed on.
+// Draw draws the visible controls into d at their current opacity, leaving d's state unchanged, and then names them for assistive technology as DrawNodes does. A control whose spec has a skin draws the skin's regions once SetSkinRegions has set them, and its vector shape in Style otherwise, as every other control does. The nodes are named whatever the opacity, so controls an idleAlpha of 0 fades out of sight still reach screen readers and tests while they take touches. d is the drawing of a Canvas that covers the view t is placed on.
 func (t *TouchControls) Draw(d *core.Drawing) {
 	if d == nil || !t.visible {
 		return
@@ -670,8 +756,16 @@ func (t *TouchControls) Draw(d *core.Drawing) {
 	if t.alpha > 0 {
 		d.Save()
 		d.SetAlpha(t.alpha)
-		t.pad.Draw(d, t.Style)
+		t.drawControls(d)
 		d.Restore()
+	}
+	t.DrawNodes(d)
+}
+
+// DrawNodes names each visible control as a canvas node in d for assistive technology and tests, with its label and the test ID "touch-" followed by its id: a ButtonControl as a button selected while pressed, an AccessibleControl with the role it reports, and any other control as a group. It draws nothing, so a game that draws the controls itself, such as from Controls, calls it in place of Draw to keep them reachable by screen readers.
+func (t *TouchControls) DrawNodes(d *core.Drawing) {
+	if d == nil || !t.visible {
+		return
 	}
 	for _, e := range t.entries {
 		node := core.CanvasNode{Bounds: e.frame, Role: core.RoleGroup, Label: e.spec.Label, TestID: "touch-" + e.spec.ID}
@@ -684,6 +778,131 @@ func (t *TouchControls) Draw(d *core.Drawing) {
 		}
 		d.Node(node)
 	}
+}
+
+// drawControls draws the pad's controls in the order VirtualPad.Draw does, each of t's own with its skin when it has one t can draw.
+func (t *TouchControls) drawControls(d *core.Drawing) {
+	if t.regions == nil {
+		t.pad.Draw(d, t.Style)
+		return
+	}
+	p := t.pad
+	for _, s := range p.Sticks {
+		if s != nil {
+			s.Draw(d, t.Style)
+		}
+	}
+	for i, c := range p.Controls {
+		if c == nil {
+			continue
+		}
+		// build adds t's controls to the pad first and in layout order; a control the game added through Pad follows them.
+		if i < len(t.entries) && t.drawSkin(d, &t.entries[i]) {
+			continue
+		}
+		c.Draw(d, t.Style)
+	}
+	for _, b := range p.Buttons {
+		if b != nil {
+			b.Draw(d, t.Style)
+		}
+	}
+}
+
+// drawSkin draws e with its skin's regions and reports whether it did; it draws nothing and returns false when e has no skin or t's regions lack the one for e's current state.
+func (t *TouchControls) drawSkin(d *core.Drawing, e *touchEntry) bool {
+	skin := e.spec.Skin
+	if skin == nil {
+		return false
+	}
+	pick := func(pressed bool, idle, active string) string {
+		if pressed && active != "" {
+			return active
+		}
+		return idle
+	}
+	switch c := e.control.(type) {
+	case *touchStick:
+		s := c.VirtualStick
+		if s.Radius <= 0 {
+			return true
+		}
+		knobR := s.Radius * t.Style.resolved().KnobRadiusRatio
+		base, ok := t.regions(pick(s.Active(), skin.Idle, skin.Pressed))
+		if !ok {
+			return false
+		}
+		knob, ok := t.regions(pick(s.Active(), skin.KnobIdle, skin.KnobPressed))
+		if !ok {
+			return false
+		}
+		drawSkinRegion(d, base, squareAround(s.BasePosition(), s.Radius))
+		drawSkinRegion(d, knob, squareAround(s.KnobPosition(), knobR))
+	case *touchDPad:
+		p := c.VirtualDPad
+		if p.Radius <= 0 {
+			return true
+		}
+		frame := squareAround(p.Center, p.Radius)
+		base, ok := t.regions(pick(p.Active(), skin.Idle, skin.Pressed))
+		if !ok {
+			return false
+		}
+		drawSkinRegion(d, base, frame)
+		for _, dir := range [...]struct {
+			dir    DPadDirection
+			region string
+		}{{DPadUp, skin.Up}, {DPadDown, skin.Down}, {DPadLeft, skin.Left}, {DPadRight, skin.Right}} {
+			if dir.region == "" || !p.Direction().Has(dir.dir) {
+				continue
+			}
+			if r, ok := t.regions(dir.region); ok {
+				drawSkinRegion(d, r, frame)
+			}
+		}
+	case ButtonControl:
+		b := c.Button()
+		frame := b.frame()
+		if frame.Size.Width <= 0 || frame.Size.Height <= 0 {
+			frame = e.frame
+		}
+		r, ok := t.regions(pick(b.lit(), skin.Idle, skin.Pressed))
+		if !ok {
+			return false
+		}
+		drawSkinRegion(d, r, frame)
+		mid := frameCenter(frame)
+		d.Save()
+		b.drawCaption(d, t.Style.resolved(), frame, float32(mid.X), float32(mid.Y))
+		d.Restore()
+	default:
+		r, ok := t.regions(pick(pressedMask(c) != 0, skin.Idle, skin.Pressed))
+		if !ok {
+			return false
+		}
+		drawSkinRegion(d, r, e.frame)
+	}
+	return true
+}
+
+// squareAround returns the square of a circle of radius r centered on c.
+func squareAround(c core.Point, r float32) core.Bounds {
+	rp := core.Points(r)
+	return core.Bounds{Origin: core.Point{X: c.X - rp, Y: c.Y - rp}, Size: core.Size{Width: 2 * rp, Height: 2 * rp}}
+}
+
+// drawSkinRegion stretches r's untrimmed picture over frame, drawing its trimmed part where it sits in that picture.
+func drawSkinRegion(d *core.Drawing, r TouchSkinRegion, frame core.Bounds) {
+	pw, ph := r.Width, r.Height
+	if pw <= 0 || ph <= 0 {
+		pw, ph = r.W, r.H
+	}
+	if pw <= 0 || ph <= 0 || r.W <= 0 || r.H <= 0 {
+		return
+	}
+	sx, sy := float32(frame.Size.Width)/pw, float32(frame.Size.Height)/ph
+	x, y := float32(frame.Origin.X)+r.OffsetX*sx, float32(frame.Origin.Y)+r.OffsetY*sy
+	d.DrawImageFrom(r.Image, r.X, r.Y, r.W, r.H, x, y, r.W*sx, r.H*sy)
 }
 
 // Controls describes every control in layout order, with where it is on screen.
@@ -807,6 +1026,10 @@ func (t *TouchControls) syncActions() {
 
 func cloneTouchSpec(s TouchControlSpec) TouchControlSpec {
 	s.Options = maps.Clone(s.Options)
+	if s.Skin != nil {
+		skin := *s.Skin
+		s.Skin = &skin
+	}
 	return s
 }
 
