@@ -3431,6 +3431,7 @@ var droppedMaterialProperties = []struct {
 	{"heightMap", func(m Material) bool {
 		return pbrFeatureMaterial(m) && !m.Triplanar && m.HeightTexture != nil && m.Height.Scale != 0
 	}},
+	{"tintMask", func(m Material) bool { return pbrFeatureMaterial(m) && m.TintMaskTexture != nil }},
 	{"uv.triplanar", func(m Material) bool { return m.Triplanar }},
 	{"alpha.hash", func(m Material) bool { return m.AlphaHash }},
 	{"blend", func(m Material) bool { return m.AlphaMode == render3d.AlphaBlend && m.Blend != MaterialBlendNormal }},

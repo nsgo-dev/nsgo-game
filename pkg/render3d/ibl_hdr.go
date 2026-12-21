@@ -75,7 +75,7 @@ const materialIBLFragmentHeadWGSL = `
 @fragment
 fn fs_main(in: MaterialVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
 	// Sample every map and compute screen-space derivatives in uniform control flow before any alpha-mask discard.
-	let base_sample = textureSample(base_color_tex, base_color_samp, in.uv);
+	let base_sample = material_sample_base_color(in.uv);
 	let mr_sample = textureSample(metallic_roughness_tex, metallic_roughness_samp, in.uv);
 	let norm_sample = textureSample(normal_tex, normal_samp, in.uv);
 	let occ_sample = textureSample(occlusion_tex, occlusion_samp, in.uv);

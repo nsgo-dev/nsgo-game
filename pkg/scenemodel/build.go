@@ -254,6 +254,10 @@ type Material struct {
 	HeightTexture *Texture
 	// Height holds the depth (Scale, in repeats of the textures it shifts) and the MinLayers and MaxLayers steps HeightTexture is shaded with; a zero Scale disables parallax, and zero layer counts take render3d.DefaultHeightMinLayers and DefaultHeightMaxLayers. Texture and Sampler are not used by Renderer.
 	Height render3d.HeightFeature
+	// TintMaskTexture is the channel-packed tint mask, linear RGBA, whose red, green, blue and alpha weight how much TintMask's four colors tint the base color texel at the same UVs (render3d.TintMaskFeature), or nil for none. Renderer draws a lit part with one on its feature pipeline, as it does rim or sheen, carrying the mask in the part's lobe map array, so the base color is tinted before lighting, shadows, image-based light and probes; that pipeline shades no clear coat. Unlit, toon, transmissive and lightmapped parts, terrain, the path tracer and ExportGLB ignore it.
+	TintMaskTexture *Texture
+	// TintMask holds the linear RGB colors of TintMaskTexture's four regions, each channel in [0, 1]; the zero value is black, so set every region (render3d.WhiteTintColors leaves them untinted). Renderer reads them on every draw, so changing them recolors a registered part without registering it again. Texture and Sampler are not used by Renderer.
+	TintMask render3d.TintMaskFeature
 	// OcclusionStrength blends the occlusion map in from 0 (none) to 1 (full), as glTF's occlusionTexture.strength; it is 0 when OcclusionTexture is nil.
 	OcclusionStrength float32
 	// AlphaMode says how the base color's alpha is used: ignored, a cutout at AlphaCutoff, or blended over what is behind.
@@ -474,9 +478,9 @@ func (m Material) LobeUniform() render3d.MaterialLobeUniform {
 	return render3d.MaterialLobeUniform{Sheen: m.Sheen, Subsurface: m.Subsurface}
 }
 
-// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen or subsurface).
+// HasFeatures reports whether m enables any optional lit-pass shading feature (rim, backlight, anisotropy, sheen, subsurface or a tint mask).
 func (m Material) HasFeatures() bool {
-	return m.FeatureUniform().Enabled() || m.LobeUniform().Enabled()
+	return m.FeatureUniform().Enabled() || m.LobeUniform().Enabled() || m.TintMaskTexture != nil
 }
 
 // HasOutline reports whether m draws an inverted-hull outline: no custom Shader, opaque, cutout or alpha-hashed mode (not AlphaBlend), finite positive OutlineWidth, and positive finite OutlineColor alpha.
@@ -3773,7 +3777,7 @@ func (b *builder) fileMaterialLocal(path string) (Material, uint32, materialKey,
 	return m, b.materialID(key), key, nil
 }
 
-// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) and subsurface (its amount, its color converted to linear light, defaulting to white, and its radius), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands and toon.faceShadow's axes, node and smoothness (Build loads its texture) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
+// MaterialFromFile converts a material file into a Material without its texture: the base color, emissive, backlight and outline CSS colors converted from sRGB to linear light, the base color's alpha times the opacity, the alpha mode from alpha.mode (when omitted, render3d.AlphaBlend when that alpha is below 1 and render3d.AlphaOpaque otherwise; opaque stays render3d.AlphaOpaque even below 1; cutout sets render3d.AlphaMask with alpha.cutoff defaulting to 0.5; hash sets AlphaHash on the opaque pipeline; blend sets render3d.AlphaBlend even at alpha 1; alpha.cutoff is ignored outside cutout), the metalness, roughness, clearcoat, clearcoat roughness, transmission, IOR, double-sidedness, rim, backlight and anisotropy as written, sheen (its color, sRGB converted to linear light, times its strength, and its roughness, defaulting to white, 1 and resource.DefaultSheenRoughness) subsurface (its amount, its color converted to linear light, defaulting to white, and its radius) and tintMask's colors (sRGB converted to linear light, white for a region without one) as TintMask.Colors (Build loads its texture), Unlit when unlit is true or shading is "unlit", Shading MaterialToon when shading is "toon" with toon.bands (0 becoming render3d.DefaultToonBands), toon.rim, toon.smoothness, toon.threshold, toon.shadowColor and toon.specular (sRGB converted to linear light), toon.shadowColorKeyOnly, toon.specularSize, toon.specularSmoothness, toon.specularStrands and toon.faceShadow's axes, node and smoothness (Build loads its texture) as Toon, cull ("back" clears DoubleSided, "front" sets CullFront and DoubleSided, "none" sets DoubleSided), depth.write ("auto", "on", "off") and depth.test (false sets NoDepthTest), uv.scale and uv.offset as the UVTransform, an unset scale being [1, 1], uv.triplanar as Triplanar, vertexColors as VertexColors, outline.color, outline.width and outline.space as OutlineColor, OutlineWidth and OutlineScreen, and outline.widthVertexChannel and outline.widthMap.channel as OutlineWidthSource's channels. blend sets Blend and render3d.AlphaBlend whatever alpha.mode says (lighter is MaterialBlendAdd, multiply MaterialBlendMultiply and screen MaterialBlendScreen; every other 2D blend mode leaves MaterialBlendNormal). It leaves Shader nil: Build resolves a custom shader through ShaderResolver and compile-checks it.
 func MaterialFromFile(rm *resource.Material) Material {
 	r, g, bl, a := rm.Color().Components()
 	m := Material{
@@ -3929,6 +3933,12 @@ func MaterialFromFile(rm *resource.Material) Material {
 			Samples:  ao.Samples,
 		}
 	}
+	if rm.TintMask != nil {
+		for i, c := range rm.TintMask.ParsedColors() {
+			tr, tg, tb, _ := c.Components()
+			m.TintMask.Colors[i] = [3]float32{srgbToLinear(tr), srgbToLinear(tg), srgbToLinear(tb)}
+		}
+	}
 	return m
 }
 
@@ -4032,6 +4042,13 @@ func (b *builder) materialFromFile(rm *resource.Material) (Material, error) {
 		m.HeightTexture = tex
 		minLayers, maxLayers := rm.HeightMap.EffectiveLayers()
 		m.Height = render3d.HeightFeature{Scale: rm.HeightMap.EffectiveScale(), MinLayers: uint32(minLayers), MaxLayers: uint32(maxLayers)}
+	}
+	if rm.TintMask != nil {
+		tex, err := b.fileTexture(rm.TintMask.Texture, opts, mips, explicitFilter)
+		if err != nil {
+			return Material{}, fmt.Errorf("tintMask %q: %w", rm.TintMask.Texture, err)
+		}
+		m.TintMaskTexture = tex
 	}
 	if rm.ORMMap != "" {
 		tex, err := b.fileTexture(rm.ORMMap, opts, mips, explicitFilter)

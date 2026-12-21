@@ -34,6 +34,9 @@ const (
 	MaterialOcclusionSamplerBinding         uint32 = 8
 	MaterialEmissiveTextureBinding          uint32 = 9
 	MaterialEmissiveSamplerBinding          uint32 = 10
+	MaterialTintMaskTextureBinding          uint32 = 11
+	MaterialTintMaskSamplerBinding          uint32 = 12
+	MaterialTintBinding                     uint32 = 13
 )
 
 // minPBRRoughness clamps effective glTF metallic-roughness values away from zero so GGX microfacet specular evaluation remains finite and numerically stable even on mirror surfaces.
@@ -458,7 +461,7 @@ func (u *MaterialUniforms) Encode(dst []byte) []byte {
 	return dst
 }
 
-// MaterialBindGroupLayout creates the uniform [MaterialGroup] bind group layout shared by every [GPUMaterial]: one fragment uniform buffer at binding 0 followed by five sampled 2D texture/sampler pairs (base color, metallic-roughness, normal, occlusion, emissive) at bindings 1..10.
+// MaterialBindGroupLayout creates the uniform [MaterialGroup] bind group layout shared by every [GPUMaterial]: one fragment uniform buffer at binding 0 followed by five sampled 2D texture/sampler pairs (base color, metallic-roughness, normal, occlusion, emissive) at bindings 1..10, the [TintMaskFeature] mask and its sampler at bindings 11 and 12, and its tint colour uniform at binding 13.
 func MaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -477,6 +480,9 @@ func MaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLay
 			{Binding: MaterialOcclusionSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
 			{Binding: MaterialEmissiveTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 			{Binding: MaterialEmissiveSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: MaterialTintMaskTextureBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: MaterialTintMaskSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: MaterialTintBinding, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
 		},
 	})
 }
@@ -684,15 +690,17 @@ type MaterialUpload struct {
 	Retained bool
 }
 
-// GPUMaterial is a scope-owned metallic-roughness material bound to [MaterialGroup]: one uniform buffer storing [MaterialUniforms] plus one [gpu.BindGroup] wiring the uniform buffer and all five texture/sampler slots (using [MaterialDefaults] for omitted maps).
+// GPUMaterial is a scope-owned metallic-roughness material bound to [MaterialGroup]: one uniform buffer storing [MaterialUniforms], one storing its [TintMaskFeature] colours, and one [gpu.BindGroup] wiring both and all six texture/sampler slots (using [MaterialDefaults] for omitted maps).
 //
 // Like [GPUTexture], GPUMaterial does not cache a [*gpu.Device] pointer so retained materials remain updatable through [GPUMaterial.Update] after a device loss and restore.
 type GPUMaterial struct {
-	uniforms *gpu.Buffer
-	group    *gpu.BindGroup
-	material Material
-	scratch  [MaterialUniformSize]byte
-	trackID  uint64
+	uniforms    *gpu.Buffer
+	tint        *gpu.Buffer
+	group       *gpu.BindGroup
+	material    Material
+	scratch     [MaterialUniformSize]byte
+	tintScratch [MaterialTintUniformSize]byte
+	trackID     uint64
 }
 
 // NewGPUMaterial validates m and creates its uniform buffer and [MaterialGroup] bind group on dev, owned by cx. Omitted textures and samplers fall back to defaults. Invalid parameters or handles return an error wrapping [ErrInvalidMaterial] before any GPU object is created.
@@ -725,6 +733,18 @@ func NewGPUMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefaults,
 	if err != nil {
 		return nil, err
 	}
+	var tintBytes [MaterialTintUniformSize]byte
+	tintBuf, err := dev.CreateBuffer(cx, gpu.BufferDesc{
+		Label:    label + ".tint",
+		Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
+		Data:     EncodeTintColors(tintBytes[:], m.TintColors()),
+		Retained: opts.Retained,
+	})
+	if err != nil {
+		_ = buf.Close()
+		return nil, err
+	}
+	tintMask, tintSampler := tintMaskBindings(m)
 
 	pickTex := func(t, fallback *GPUTexture) *gpu.Texture {
 		if t != nil {
@@ -754,9 +774,13 @@ func NewGPUMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefaults,
 			{Binding: MaterialOcclusionSamplerBinding, Sampler: pickSamp(m.OcclusionSampler)},
 			{Binding: MaterialEmissiveTextureBinding, Texture: pickTex(m.EmissiveTexture, defaults.Black())},
 			{Binding: MaterialEmissiveSamplerBinding, Sampler: pickSamp(m.EmissiveSampler)},
+			{Binding: MaterialTintMaskTextureBinding, Texture: pickTex(tintMask, defaults.WhiteLinear())},
+			{Binding: MaterialTintMaskSamplerBinding, Sampler: pickSamp(tintSampler)},
+			{Binding: MaterialTintBinding, Buffer: tintBuf, Size: MaterialTintUniformSize},
 		},
 	})
 	if err != nil {
+		_ = tintBuf.Close()
 		_ = buf.Close()
 		return nil, err
 	}
@@ -764,20 +788,21 @@ func NewGPUMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefaults,
 	trackID := trackGPUResource(cx, GPUResource{
 		Label: label + ".uniforms",
 		Kind:  GPUResourceBuffer,
-		Bytes: buf.Size(),
+		Bytes: buf.Size() + tintBuf.Size(),
 		Owner: "material",
 	})
 	return &GPUMaterial{
 		uniforms: buf,
+		tint:     tintBuf,
 		group:    bg,
 		material: m,
 		trackID:  trackID,
 	}, nil
 }
 
-// Update validates m and writes its updated uniform parameters into g's uniform buffer without reallocating the bind group.
+// Update validates m and writes its updated uniform parameters and [TintMaskFeature] colours into g's uniform buffers without reallocating the bind group.
 //
-// Texture and sampler pointers must match those g was created with (to rebind textures or samplers, create a new [GPUMaterial]). Pass the active [*gpu.Device] so retained materials continue updating cleanly after a device loss and restore.
+// Texture and sampler pointers, the tint mask's included, must match those g was created with (to rebind textures or samplers, create a new [GPUMaterial]). Pass the active [*gpu.Device] so retained materials continue updating cleanly after a device loss and restore.
 func (g *GPUMaterial) Update(dev *gpu.Device, m Material) error {
 	if !g.Valid() {
 		return fmt.Errorf("%w: material is not valid", ErrInvalidMaterial)
@@ -793,12 +818,32 @@ func (g *GPUMaterial) Update(dev *gpu.Device, m Material) error {
 	}
 	u := m.Uniforms()
 	dev.WriteBuffer(g.uniforms, 0, u.Encode(g.scratch[:]))
+	dev.WriteBuffer(g.tint, 0, EncodeTintColors(g.tintScratch[:], m.TintColors()))
 	g.material = m
 	return nil
 }
 
+// tintMaskBindings returns m's tint mask texture and sampler, nil when it has no tint mask.
+func tintMaskBindings(m Material) (*GPUTexture, *GPUSampler) {
+	if t := m.Features.TintMask; t != nil {
+		return t.Texture, t.Sampler
+	}
+	return nil, nil
+}
+
+// TintColors returns the tint colours m's shaders apply: Features.TintMask's when it has a Texture, and [WhiteTintColors] otherwise, so a material without a mask is never tinted.
+func (m Material) TintColors() [MaxTintColors][3]float32 {
+	if t := m.Features.TintMask; t != nil && t.Texture != nil {
+		return t.Colors
+	}
+	return WhiteTintColors()
+}
+
 func sameMaterialBindings(a, b Material) bool {
-	return a.BaseColorTexture == b.BaseColorTexture &&
+	aMask, aSamp := tintMaskBindings(a)
+	bMask, bSamp := tintMaskBindings(b)
+	return aMask == bMask && aSamp == bSamp &&
+		a.BaseColorTexture == b.BaseColorTexture &&
 		a.BaseColorSampler == b.BaseColorSampler &&
 		a.MetallicRoughnessTexture == b.MetallicRoughnessTexture &&
 		a.MetallicRoughnessSampler == b.MetallicRoughnessSampler &&
@@ -855,17 +900,21 @@ func (g *GPUMaterial) DoubleSided() bool {
 	return g != nil && g.material.DoubleSided
 }
 
-// ByteSize returns the GPU buffer memory owned by g's uniform buffer (for [RenderStats] and [Budget] accounting). Bound textures are accounted for separately through [GPUTexture.ByteSize].
+// ByteSize returns the GPU buffer memory owned by g's uniform buffers (for [RenderStats] and [Budget] accounting). Bound textures are accounted for separately through [GPUTexture.ByteSize].
 func (g *GPUMaterial) ByteSize() uint64 {
 	if g == nil || g.uniforms == nil {
 		return 0
 	}
-	return g.uniforms.Size()
+	n := g.uniforms.Size()
+	if g.tint != nil {
+		n += g.tint.Size()
+	}
+	return n
 }
 
-// Valid reports whether g's uniform buffer and bind group are open on a live device.
+// Valid reports whether g's uniform buffers and bind group are open on a live device.
 func (g *GPUMaterial) Valid() bool {
-	return g != nil && g.uniforms != nil && g.uniforms.Valid() && g.group != nil && g.group.Valid()
+	return g != nil && g.uniforms != nil && g.uniforms.Valid() && g.tint != nil && g.tint.Valid() && g.group != nil && g.group.Valid()
 }
 
 // Close releases g's bind group and uniform buffer now instead of waiting for scope disposal. Safe to call on nil or more than once.
@@ -878,6 +927,9 @@ func (g *GPUMaterial) Close() error {
 	var err error
 	if g.group != nil {
 		err = errors.Join(err, g.group.Close())
+	}
+	if g.tint != nil {
+		err = errors.Join(err, g.tint.Close())
 	}
 	if g.uniforms != nil {
 		err = errors.Join(err, g.uniforms.Close())
@@ -1059,7 +1111,7 @@ func NewMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, matLayout *
 	return pipe, nil
 }
 
-// MaterialBindingsWGSL declares [MaterialGroup] (group 1) uniform/texture/sampler bindings together with portable glTF 2.0 metallic-roughness Cook-Torrance GGX shading and cotangent-frame normal-mapping helpers. Prepend [CameraWGSL] and MaterialBindingsWGSL to build custom lighting shaders that share [GPUMaterial].
+// MaterialBindingsWGSL declares [MaterialGroup] (group 1) uniform/texture/sampler bindings together with portable glTF 2.0 metallic-roughness Cook-Torrance GGX shading and cotangent-frame normal-mapping helpers, and material_sample_base_color(uv), the base colour texel with its [TintMaskFeature] tint applied. Prepend [CameraWGSL] and MaterialBindingsWGSL to build custom lighting shaders that share [GPUMaterial].
 const MaterialBindingsWGSL = `struct MaterialUniforms {
 	base_color_factor: vec4<f32>,
 	emissive_factor: vec4<f32>,
@@ -1079,6 +1131,22 @@ const MaterialBindingsWGSL = `struct MaterialUniforms {
 @group(1) @binding(8) var occlusion_samp: sampler;
 @group(1) @binding(9) var emissive_tex: texture_2d<f32>;
 @group(1) @binding(10) var emissive_samp: sampler;
+
+struct MaterialTint {
+	colors: array<vec4<f32>, 4>,
+}
+
+@group(1) @binding(11) var tint_mask_tex: texture_2d<f32>;
+@group(1) @binding(12) var tint_mask_samp: sampler;
+@group(1) @binding(13) var<uniform> material_tint: MaterialTint;
+` + TintMaskWGSL + `
+// material_sample_base_color samples the base colour map and the tint mask at uv, so call it in uniform control flow, and returns the texel with the tint colours applied to its RGB.
+fn material_sample_base_color(uv: vec2<f32>) -> vec4<f32> {
+	let texel = textureSample(base_color_tex, base_color_samp, uv);
+	let mask = textureSample(tint_mask_tex, tint_mask_samp, uv);
+	let c = material_tint.colors;
+	return vec4<f32>(apply_tint_mask(texel.rgb, mask, c[0].rgb, c[1].rgb, c[2].rgb, c[3].rgb), texel.a);
+}
 
 fn mat_apply_depth_layer(clip: vec4<f32>, proj: mat4x4<f32>, layer: f32) -> vec4<f32> {
 	if (layer == 0.0 || clip.w <= 0.0 || clip.z < 0.0 || clip.z > clip.w) {
@@ -1344,7 +1412,7 @@ fn fs_main(in: MaterialColoredVertexOut, @builtin(front_facing) front_facing: bo
 
 // materialFragmentSampleWGSL samples every material texture and computes screen-space derivatives in uniform control flow before any alpha-mask discard.
 const materialFragmentSampleWGSL = `	// Sample every map and compute screen-space derivatives in uniform control flow before any alpha-mask discard.
-	let base_sample = textureSample(base_color_tex, base_color_samp, in.uv);
+	let base_sample = material_sample_base_color(in.uv);
 	let mr_sample = textureSample(metallic_roughness_tex, metallic_roughness_samp, in.uv);
 	let norm_sample = textureSample(normal_tex, normal_samp, in.uv);
 	let occ_sample = textureSample(occlusion_tex, occlusion_samp, in.uv);
@@ -1480,6 +1548,8 @@ type MaterialEvalInput struct {
 	HasClearcoatNormalSample    bool
 	TransmissionSample          float32 // glTF transmissionTexture R channel
 	HasTransmissionSample       bool
+	TintMaskSample              [MaxTintColors]float32 // linear RGBA tint mask sample, weighting Material.Features.TintMask's colours when HasTintMaskSample is set
+	HasTintMaskSample           bool
 	BackgroundColor             [3]float32 // linear RGB opaque scene background sampled behind a transmissive surface
 
 	WorldPos    math3d.Vec3   // optional world-space fragment position evaluated against Material.ClipPlanes
@@ -1501,12 +1571,16 @@ type MaterialEvalResult struct {
 	Discarded bool        // true when AlphaMode == AlphaMask and effective alpha < AlphaCutoff
 }
 
-// EvaluateMaterial evaluates the glTF 2.0 metallic-roughness Cook-Torrance GGX shading model on the CPU, matching [MaterialWGSL] (and [MaterialColoredWGSL] when [MaterialEvalInput].HasVertexColor is set) so tests and tools can verify GPU renders against an exact pure-Go reference.
+// EvaluateMaterial evaluates the glTF 2.0 metallic-roughness Cook-Torrance GGX shading model on the CPU, matching [MaterialWGSL] (and [MaterialColoredWGSL] when [MaterialEvalInput].HasVertexColor is set) so tests and tools can verify GPU renders against an exact pure-Go reference. With Material.Features.TintMask set and [MaterialEvalInput].HasTintMaskSample, the base colour sample is tinted by [ApplyTintMask] first, as material_sample_base_color does; a [GPUMaterial] whose tint mask has no Texture samples no mask, which HasTintMaskSample false reproduces.
 func EvaluateMaterial(in MaterialEvalInput) MaterialEvalResult {
 	m := in.Material
 	baseSample := [4]float32{1, 1, 1, 1}
 	if in.HasBaseColorSample {
 		baseSample = in.BaseColorSample
+	}
+	if t := m.Features.TintMask; t != nil && in.HasTintMaskSample {
+		tinted := ApplyTintMask(math3d.Vec3{X: baseSample[0], Y: baseSample[1], Z: baseSample[2]}, in.TintMaskSample, t.Colors)
+		baseSample[0], baseSample[1], baseSample[2] = tinted.X, tinted.Y, tinted.Z
 	}
 	vertexColor := [4]float32{1, 1, 1, 1}
 	if in.HasVertexColor {

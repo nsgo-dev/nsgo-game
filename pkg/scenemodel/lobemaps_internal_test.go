@@ -73,7 +73,7 @@ func TestLobeMappedFeatureShadersCompile(t *testing.T) {
 // TestLobeTexturesFollowTheShadedLobes checks that Renderer samples a lobe texture only for a lobe it shades: a sheen map needs a sheen color, subsurface maps an amount, a thickness map a solid subsurface, and none of them a transmissive part.
 func TestLobeTexturesFollowTheShadedLobes(t *testing.T) {
 	tex := func(name string) *Texture { return &Texture{Name: name, Image: image.NewNRGBA(image.Rect(0, 0, 1, 1))} }
-	sheenC, sheenR, ss, ssC, thick := tex("sheen color"), tex("sheen roughness"), tex("subsurface"), tex("subsurface color"), tex("thickness")
+	sheenC, sheenR, ss, ssC, thick, mask := tex("sheen color"), tex("sheen roughness"), tex("subsurface"), tex("subsurface color"), tex("thickness"), tex("tint mask")
 	all := Material{SheenColorTexture: sheenC, SheenRoughnessTexture: sheenR, SubsurfaceTexture: ss, SubsurfaceColorTexture: ssC, ThicknessTexture: thick}
 	sheen := render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: 0.5}
 	thin := render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 1, 1}}
@@ -85,12 +85,14 @@ func TestLobeTexturesFollowTheShadedLobes(t *testing.T) {
 		want   [lobeTexCount]*Texture
 		layers [lobeLayerCount]int
 	}{
-		{"no lobes", func(m *Material) { m.Rim.Amount = 0.5 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1}},
-		{"sheen", func(m *Material) { m.Sheen = sheen }, [lobeTexCount]*Texture{sheenC, sheenR, nil, nil, nil}, [lobeLayerCount]int{0, -1, -1}},
-		{"thin subsurface", func(m *Material) { m.Subsurface = thin }, [lobeTexCount]*Texture{nil, nil, ss, ssC, nil}, [lobeLayerCount]int{-1, 0, -1}},
-		{"solid subsurface", func(m *Material) { m.Subsurface = solid }, [lobeTexCount]*Texture{nil, nil, ss, ssC, thick}, [lobeLayerCount]int{-1, 0, 1}},
-		{"both", func(m *Material) { m.Sheen, m.Subsurface = sheen, solid }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick}, [lobeLayerCount]int{0, 1, 2}},
-		{"transmissive", func(m *Material) { m.Sheen, m.Subsurface, m.Transmission = sheen, solid, 1 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1}},
+		{"no lobes", func(m *Material) { m.Rim.Amount = 0.5 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1}},
+		{"sheen", func(m *Material) { m.Sheen = sheen }, [lobeTexCount]*Texture{sheenC, sheenR, nil, nil, nil}, [lobeLayerCount]int{0, -1, -1, -1}},
+		{"thin subsurface", func(m *Material) { m.Subsurface = thin }, [lobeTexCount]*Texture{nil, nil, ss, ssC, nil}, [lobeLayerCount]int{-1, 0, -1, -1}},
+		{"solid subsurface", func(m *Material) { m.Subsurface = solid }, [lobeTexCount]*Texture{nil, nil, ss, ssC, thick}, [lobeLayerCount]int{-1, 0, 1, -1}},
+		{"both", func(m *Material) { m.Sheen, m.Subsurface = sheen, solid }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick}, [lobeLayerCount]int{0, 1, 2, -1}},
+		{"tint mask", func(m *Material) { m.TintMaskTexture = mask }, [lobeTexCount]*Texture{lobeTexTintMask: mask}, [lobeLayerCount]int{-1, -1, -1, 0}},
+		{"both and a tint mask", func(m *Material) { m.Sheen, m.Subsurface, m.TintMaskTexture = sheen, solid, mask }, [lobeTexCount]*Texture{sheenC, sheenR, ss, ssC, thick, mask}, [lobeLayerCount]int{0, 1, 2, 3}},
+		{"transmissive", func(m *Material) { m.Sheen, m.Subsurface, m.TintMaskTexture, m.Transmission = sheen, solid, mask, 1 }, [lobeTexCount]*Texture{}, [lobeLayerCount]int{-1, -1, -1, -1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := all
@@ -237,7 +239,7 @@ layers:
 	if lm == nil {
 		t.Fatal("no material holds lobe maps")
 	}
-	if lm.layers != [lobeLayerCount]float32{1, 0, 0} {
+	if lm.layers != [lobeLayerCount]float32{1, 0, 0, 0} {
 		t.Errorf("layers = %v, want the sheen in layer 1 alone", lm.layers)
 	}
 	if lm.bytes == 0 || mappedR.residentTextureBytes < lm.bytes {

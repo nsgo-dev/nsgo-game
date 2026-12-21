@@ -747,6 +747,9 @@ func (p *Project) readYAML(name string, asScene bool) bool {
 			if hm := field(doc, "heightMap"); hm != nil {
 				p.ref(f, field(hm, "texture"), FieldTexture)
 			}
+			if tm := field(doc, "tintMask"); tm != nil {
+				p.ref(f, field(tm, "texture"), FieldTexture)
+			}
 			if wm := field(field(doc, "outline"), "widthMap"); wm != nil {
 				p.ref(f, field(wm, "texture"), FieldTexture)
 			}

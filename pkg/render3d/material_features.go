@@ -253,11 +253,12 @@ type MaterialFeatures struct {
 	Specular      *SpecularFeature
 	Iridescence   *IridescenceFeature
 	Dispersion    *DispersionFeature
+	TintMask      *TintMaskFeature
 }
 
 // Enabled reports whether any optional material feature is set.
 func (f MaterialFeatures) Enabled() bool {
-	return f.Rim != nil || f.Backlight != nil || f.Anisotropy != nil || f.Detail != nil || f.Height != nil || f.DistanceFade != nil || f.ProximityFade != nil || f.AlphaHash != nil || f.Stencil != nil || f.HasOpticalFeatures()
+	return f.Rim != nil || f.Backlight != nil || f.Anisotropy != nil || f.Detail != nil || f.Height != nil || f.DistanceFade != nil || f.ProximityFade != nil || f.AlphaHash != nil || f.Stencil != nil || f.TintMask != nil || f.HasOpticalFeatures()
 }
 
 // HasOpticalFeatures reports whether any physical optical extension (Volume, Specular, Iridescence, or Dispersion) is set.
@@ -388,6 +389,11 @@ func (f MaterialFeatures) Validate() error {
 	if f.Dispersion != nil {
 		if !finite(f.Dispersion.Dispersion) || f.Dispersion.Dispersion < 0 {
 			return fmt.Errorf("%w: dispersion must be finite and >= 0", ErrInvalidMaterial)
+		}
+	}
+	if f.TintMask != nil {
+		if err := f.TintMask.validate(); err != nil {
+			return err
 		}
 	}
 	return nil

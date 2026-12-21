@@ -101,7 +101,7 @@
           "type": "boolean"
         },
         "shader": {
-          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
+          "description": "Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).",
           "type": "string"
         },
         "params": {
@@ -145,6 +145,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/HeightMap"
+            }
+          ]
+        },
+        "tintMask": {
+          "description": "TintMask optionally recolours regions of a lit 3D surface's base color by a channel-packed mask and up to four colors.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TintMask"
             }
           ]
         },
@@ -665,6 +673,25 @@
               "type": "number",
               "minimum": -3.4028234663852886e+38,
               "maximum": 3.4028234663852886e+38
+            }
+          },
+          "additionalProperties": false
+        },
+        "TintMask": {
+          "description": "TintMask recolours regions of a lit 3D surface's base color: each channel of the mask image (red, green, blue, alpha) weights how much the matching color tints a texel, so one greyscale base texture serves every team color, dye or paint.",
+          "type": "object",
+          "properties": {
+            "texture": {
+              "description": "Texture is the slash-separated path, relative to the project root, to the RGBA mask image, read as linear data. A mask without an alpha channel reads alpha 1, so the fourth color then tints every texel.",
+              "type": "string"
+            },
+            "colors": {
+              "description": "Colors are up to MaxTintColors CSS colors parsed with core.ParseColor, sRGB converted to linear light, for the mask's red, green, blue and alpha regions in that order; a region without a color is left white (untinted), and the colors' alpha is ignored.",
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "string"
+              }
             }
           },
           "additionalProperties": false
@@ -6616,6 +6643,25 @@
       "required": [
         "base"
       ],
+      "additionalProperties": false
+    },
+    "TintMask": {
+      "description": "TintMask recolours regions of a lit 3D surface's base color: each channel of the mask image (red, green, blue, alpha) weights how much the matching color tints a texel, so one greyscale base texture serves every team color, dye or paint.",
+      "type": "object",
+      "properties": {
+        "texture": {
+          "description": "Texture is the slash-separated path, relative to the project root, to the RGBA mask image, read as linear data. A mask without an alpha channel reads alpha 1, so the fourth color then tints every texel.",
+          "type": "string"
+        },
+        "colors": {
+          "description": "Colors are up to MaxTintColors CSS colors parsed with core.ParseColor, sRGB converted to linear light, for the mask's red, green, blue and alpha regions in that order; a region without a color is left white (untinted), and the colors' alpha is ignored.",
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
       "additionalProperties": false
     },
     "ToonFaceShadowSettings": {

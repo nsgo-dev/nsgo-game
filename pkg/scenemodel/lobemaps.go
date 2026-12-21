@@ -10,10 +10,11 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo/gpu"
 )
 
-// A part whose sheen or subsurface samples textures draws with the lobe-mapped variant of its feature pipeline, which adds one texture array and its sampler after the feature uniform: @group(3) @binding(9) and (10), or (14) and (15) next to a normal map. One array keeps the lit fragment stage within WebGPU's 16 sampled textures per stage, which the normal-mapped feature variant with lit decals already nearly fills, and the variant is compiled only for parts that need it, so other feature parts keep their bindings and cost.
+// A part whose sheen or subsurface samples textures, or whose base color has a tint mask, draws with the lobe-mapped variant of its feature pipeline, which adds one texture array and its sampler after the feature uniform: @group(3) @binding(9) and (10), or (14) and (15) next to a normal map. One array keeps the lit fragment stage within WebGPU's 16 sampled textures per stage, which the normal-mapped feature variant with lit decals already nearly fills, and the variant is compiled only for parts that need it, so other feature parts keep their bindings and cost.
 
 // The lobe textures of a Material, in the order lobeTextures returns them.
 const (
@@ -22,18 +23,20 @@ const (
 	lobeTexSubsurface
 	lobeTexSubsurfaceColor
 	lobeTexThickness
+	lobeTexTintMask
 	lobeTexCount
 )
 
-// The layers of a lobe map array, each RGBA8 sRGB so color sits in RGB and linear data in alpha: sheen color and roughness, subsurface color and amount, and thickness in alpha.
+// The layers of a lobe map array, each RGBA8 sRGB so color sits in RGB and linear data in alpha: sheen color and roughness, subsurface color and amount, thickness in alpha, and the tint mask, whose linear red, green and blue are stored sRGB encoded (lobeMaskSRGB) so the array's decoding gives them back.
 const (
 	lobeLayerSheen = iota
 	lobeLayerSubsurface
 	lobeLayerThickness
+	lobeLayerTint
 	lobeLayerCount
 )
 
-// lobeTextures returns the sheen color, sheen roughness, subsurface, subsurface color and thickness textures Renderer samples for m: those of the lobes m shades on its feature pipeline, nil for the rest. A thickness map only matters to a solid subsurface.
+// lobeTextures returns the sheen color, sheen roughness, subsurface, subsurface color, thickness and tint mask textures Renderer samples for m: those of the lobes m shades on its feature pipeline and its tint mask, nil for the rest. A thickness map only matters to a solid subsurface.
 func lobeTextures(m *Material) [lobeTexCount]*Texture {
 	var ts [lobeTexCount]*Texture
 	if !drawsFeatures(m) {
@@ -48,6 +51,7 @@ func lobeTextures(m *Material) [lobeTexCount]*Texture {
 			ts[lobeTexThickness] = m.ThicknessTexture
 		}
 	}
+	ts[lobeTexTintMask] = m.TintMaskTexture
 	return ts
 }
 
@@ -65,7 +69,7 @@ func drawsLobeMaps(m *Material) bool {
 type lobeMapArray struct {
 	tex     *gpu.Texture
 	sampler *sharedSampler
-	// layers is each lobe's layer plus one, 0 when the lobe has no map, as SceneMaterialFeatures.subsurface_radius.yzw carries them.
+	// layers is each lobe's layer plus one, 0 when the lobe has no map, as SceneMaterialFeatures.subsurface_radius.yzw carries the sheen, subsurface and thickness layers and backlight.w the tint mask's.
 	layers [lobeLayerCount]float32
 	bytes  uint64
 }
@@ -76,6 +80,7 @@ func lobeLayerSources(ts [lobeTexCount]*Texture) (layers [lobeLayerCount]int, n 
 		lobeLayerSheen:      ts[lobeTexSheenColor] != nil || ts[lobeTexSheenRoughness] != nil,
 		lobeLayerSubsurface: ts[lobeTexSubsurface] != nil || ts[lobeTexSubsurfaceColor] != nil,
 		lobeLayerThickness:  ts[lobeTexThickness] != nil,
+		lobeLayerTint:       ts[lobeTexTintMask] != nil,
 	}
 	for i, p := range present {
 		layers[i] = -1
@@ -156,6 +161,15 @@ func (r *Renderer) createLobeMaps(obj string, m *Material) (*lobeMapArray, error
 	}
 	if l := layerOf[lobeLayerThickness]; l >= 0 {
 		copyChannel(lobeTexThickness, l, 1, 3)
+	}
+	if l := layerOf[lobeLayerTint]; l >= 0 {
+		for c := range 4 {
+			copyChannel(lobeTexTintMask, l, c, c)
+		}
+		out := layers[l]
+		for p := 0; p < len(out); p += 4 {
+			out[p], out[p+1], out[p+2] = lobeMaskSRGB[out[p]], lobeMaskSRGB[out[p+1]], lobeMaskSRGB[out[p+2]]
+		}
 	}
 	levels := uint32(1)
 	if mips {
@@ -250,16 +264,39 @@ func lobeMapPixels(img image.Image, w, h int) []byte {
 	return dst
 }
 
-// encodeLobeMapLayers writes lm's layer numbers into the y, z and w of SceneMaterialFeatures.subsurface_radius in the feature uniform enc, which render3d.MaterialLobeUniform.Encode leaves zero.
+// encodeLobeMapLayers writes lm's sheen, subsurface and thickness layer numbers into the y, z and w of SceneMaterialFeatures.subsurface_radius in the feature uniform enc, which render3d.MaterialLobeUniform.Encode leaves zero, and its tint mask layer into backlight.w, which render3d.MaterialFeatureUniform.Encode leaves zero.
 func encodeLobeMapLayers(enc []byte, lm *lobeMapArray) {
 	if lm == nil {
 		return
 	}
 	off := render3d.MaterialFeatureUniformSize + 36
-	for i, l := range lm.layers {
+	for i, l := range lm.layers[:lobeLayerTint] {
 		binary.LittleEndian.PutUint32(enc[off+4*i:], math.Float32bits(l))
 	}
+	binary.LittleEndian.PutUint32(enc[28:], math.Float32bits(lm.layers[lobeLayerTint]))
 }
+
+// lobeMaskSRGB maps a linear mask byte to the sRGB-encoded byte whose decoded value is nearest to it, so a tint mask stored in a lobe map array's sRGB red, green and blue samples back as its linear weights: exactly at 0 and 1, and within half an sRGB step between them.
+var lobeMaskSRGB = func() (lut [256]uint8) {
+	var decoded [256]float64
+	for e := range decoded {
+		c := float64(e) / 255
+		if c <= 0.04045 {
+			decoded[e] = c / 12.92
+		} else {
+			decoded[e] = math.Pow((c+0.055)/1.055, 2.4)
+		}
+	}
+	e := 0
+	for v := range lut {
+		want := float64(v) / 255
+		for e < 255 && math.Abs(decoded[e+1]-want) <= math.Abs(decoded[e]-want) {
+			e++
+		}
+		lut[v] = uint8(e)
+	}
+	return lut
+}()
 
 // lobeMapBinding returns the binding of the lobe map array in a feature layout, its sampler following it: after the feature uniform, which follows the normal and height maps on a normal-mapped layout.
 func lobeMapBinding(normalMapped bool) uint32 {
@@ -352,6 +389,7 @@ const lobeMapsWGSL = `struct SceneLobeMaps {
 	sheen: vec4<f32>,
 	subsurface: vec4<f32>,
 	thickness: f32,
+	tint: vec4<f32>,
 }
 
 // sample_lobe_layer reads layer - 1 of the lobe map array at the UVs or by the triplanar projection the other maps use, or white when layer is 0.
@@ -367,31 +405,67 @@ fn sample_lobe_layer(layer: f32, uv: vec2<f32>, local_pos: vec3<f32>, local_norm
 	return select(vec4<f32>(1.0), s, layer > 0.5);
 }
 
+// sample_lobe_maps reads every lobe layer, and the tint mask, which is 0 (no tint) when the material has none.
 fn sample_lobe_maps(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> SceneLobeMaps {
 	let l = mat_features.subsurface_radius;
-	return SceneLobeMaps(sample_lobe_layer(l.y, uv, local_pos, local_normal), sample_lobe_layer(l.z, uv, local_pos, local_normal), sample_lobe_layer(l.w, uv, local_pos, local_normal).a);
+	let tint_layer = mat_features.backlight.w;
+	let tint = select(vec4<f32>(0.0), sample_lobe_layer(tint_layer, uv, local_pos, local_normal), tint_layer > 0.5);
+	return SceneLobeMaps(sample_lobe_layer(l.y, uv, local_pos, local_normal), sample_lobe_layer(l.z, uv, local_pos, local_normal), sample_lobe_layer(l.w, uv, local_pos, local_normal).a, tint);
 }
 `
 
-// lobeMappedFeaturesWGSL turns a lit feature shader from featureLitShader into its lobe-mapped variant, before normalMappedFeaturesWGSL when the part is also normal-mapped: it declares the lobe map array at lobeMapBinding(normalMapped) and multiplies the sheen and subsurface uniforms by their maps, and the solid subsurface radius by the thickness map.
+// lobeMappedFeaturesWGSL turns a lit feature shader from featureLitShader into its lobe-mapped variant, before normalMappedFeaturesWGSL when the part is also normal-mapped: it declares the lobe map array at lobeMapBinding(normalMapped), multiplies the sheen and subsurface uniforms by their maps and the solid subsurface radius by the thickness map, and tints the base color texel by the tint mask layer and the per-draw tint colors, which it declares after the PBR draw uniform (tintDrawUniformSize).
 func lobeMappedFeaturesWGSL(src string, normalMapped bool) (string, error) {
 	const binding = "@group(3) @binding(8) var<uniform> mat_features: SceneMaterialFeatures;\n"
 	const oldWrap = "\tlet ss_wrap = material_subsurface_wrap_curved(mat_features.subsurface_radius.x, ss_curvature);\n"
-	const newWrap = `	// Sample the lobe maps in uniform control flow too: sheen color and roughness, subsurface color and amount, and the thickness that makes a solid subsurface thin where it is 0.
+	const newWrap = `	// Sample the lobe maps in uniform control flow too: sheen color and roughness, subsurface color and amount, the thickness that makes a solid subsurface thin where it is 0, and the tint mask.
 	let lobe_maps = sample_lobe_maps(in.uv, in.local_pos, in.local_normal);
 	let lobe_sheen = mat_features.sheen * lobe_maps.sheen;
 	let lobe_subsurface = mat_features.subsurface * lobe_maps.subsurface;
 	let ss_wrap = material_subsurface_wrap_curved(mat_features.subsurface_radius.x * lobe_maps.thickness, ss_curvature);
 `
 	const oldLobes = "mat_features.sheen, mat_features.subsurface, ss_wrap"
+	const oldBase = "\tlet base = pbr_draw.base_color * texel"
+	const newBase = "\tlet tinted_texel = vec4<f32>(apply_tint_mask(texel.rgb, lobe_maps.tint, pbr_draw.tint[0].rgb, pbr_draw.tint[1].rgb, pbr_draw.tint[2].rgb, pbr_draw.tint[3].rgb), texel.a);\n\tlet base = pbr_draw.base_color * tinted_texel"
 	for _, s := range []string{binding, oldWrap, oldLobes} {
 		if !strings.Contains(src, s) {
 			return "", fmt.Errorf("scenemodel: lobe-mapped feature shader: missing %q", s)
 		}
 	}
+	for _, s := range []string{drawUniformTailWGSL, oldBase} {
+		if strings.Count(src, s) != 1 {
+			return "", fmt.Errorf("scenemodel: lobe-mapped feature shader: %q occurs %d times, not once", s, strings.Count(src, s))
+		}
+	}
 	b := lobeMapBinding(normalMapped)
 	decl := fmt.Sprintf("@group(3) @binding(%d) var lobe_maps_tex: texture_2d_array<f32>;\n@group(3) @binding(%d) var lobe_maps_samp: sampler;\n", b, b+1)
-	src = strings.Replace(src, binding, binding+decl+lobeMapsWGSL, 1)
+	src = strings.Replace(src, drawUniformTailWGSL, tintDrawUniformTailWGSL, 1)
+	src = strings.Replace(src, binding, binding+decl+lobeMapsWGSL+render3d.TintMaskWGSL, 1)
 	src = strings.Replace(src, oldWrap, newWrap, 1)
+	src = strings.Replace(src, oldBase, newBase, 1)
 	return strings.ReplaceAll(src, oldLobes, "lobe_sheen, lobe_subsurface, ss_wrap"), nil
+}
+
+// drawUniformTailWGSL closes the PBRDrawUniform struct every lit scene shader declares; tintDrawUniformTailWGSL adds the four tint colors of a lobe-mapped part after it, at render3d.PBRDrawUniformSize, where encodeTintDrawUniform writes them.
+const (
+	drawUniformTailWGSL     = "\tuv_transform: vec4<f32>,\n\text_params: vec4<f32>,\n}\n"
+	tintDrawUniformTailWGSL = "\tuv_transform: vec4<f32>,\n\text_params: vec4<f32>,\n\ttint: array<vec4<f32>, 4>,\n}\n"
+)
+
+// tintDrawUniformSize is the byte size of a lobe-mapped part's draw uniform: the PBR draw uniform followed by its tint colors.
+const tintDrawUniformSize = render3d.PBRDrawUniformSize + render3d.MaterialTintUniformSize
+
+// tintColors returns the tint colors Renderer draws m with: its TintMask colors when it has a TintMaskTexture, white otherwise.
+func tintColors(m *Material) [render3d.MaxTintColors][3]float32 {
+	if m.TintMaskTexture == nil {
+		return render3d.WhiteTintColors()
+	}
+	return m.TintMask.Colors
+}
+
+// encodeTintDrawUniform encodes u into dst as encodePartDrawUniform does, followed by m's tint colors, and returns dst[:tintDrawUniformSize].
+func encodeTintDrawUniform(dst []byte, u *render3d.PBRDrawUniform, m *Material, faceNode *scene3d.Node) []byte {
+	encodePartDrawUniform(u, m, faceNode, dst[:render3d.PBRDrawUniformSize])
+	render3d.EncodeTintColors(dst[render3d.PBRDrawUniformSize:tintDrawUniformSize], tintColors(m))
+	return dst[:tintDrawUniformSize]
 }

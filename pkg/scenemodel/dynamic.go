@@ -374,6 +374,8 @@ type partRecord struct {
 	softTopo uint64
 	// trans records whether the part was registered as transmissive (drawsTransmission), which sizes its draw buffer for the transmissive uniform and routes it through DrawTransmissive.
 	trans bool
+	// tinted records whether the part was registered as lobe-mapped (drawsLobeMaps), which sizes its draw buffer for the tint colors its feature pipeline reads after the draw uniform (tintDrawUniformSize).
+	tinted bool
 	// faceNode is the node whose axes the part's toon face shadow reads its head axes from (toonFaceNode), resolved for faceName, the face shadow's Node it was resolved for.
 	faceNode *scene3d.Node
 	faceName string
@@ -823,15 +825,20 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 			u := drawUniform(d, p, d.Node.Layer, 1)
 			trans := drawsTransmission(&p.Material)
+			// A lobe-mapped part's feature pipeline reads the tint colors after its draw uniform, so its buffer carries them whether or not it has a tint mask.
+			tinted := drawsLobeMaps(&p.Material)
 			faceNode := toonFaceNode(d.Node, p.Material.Toon.FaceShadow.Node)
 			drawData := encodePartDrawUniform(&u, &p.Material, faceNode, r.drawScratch[:])
-			if trans {
+			switch {
+			case trans:
 				drawData = encodeTransDrawUniform(r.transDrawScratch[:], &u, &p.Material)
+			case tinted:
+				drawData = encodeTintDrawUniform(r.tintDrawScratch[:], &u, &p.Material, faceNode)
 			}
 			r.tagDecalOwner(drawData, d.Object, r.handles[slot].isBase)
 			drawBuf, err := r.dev.CreateBuffer(nil, gpu.BufferDesc{
 				Label:    fmt.Sprintf("%s.draw.%d.%d.%d", r.label, slot, di, pi),
-				Size:     drawUniformSize(trans),
+				Size:     drawUniformSize(trans, tinted),
 				Usage:    gpu.UsageUniform | gpu.UsageCopyDst,
 				Data:     drawData,
 				Retained: r.opts.Retained,
@@ -871,7 +878,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				r.releaseMaterial(matSlot)
 				return rollback(fmt.Errorf("scenemodel: object %q draw bind group: %w", d.Object, err))
 			}
-			r.residentBufferBytes += drawUniformSize(trans) + render3d.ProbeIBLUniformSize
+			r.residentBufferBytes += drawUniformSize(trans, tinted) + render3d.ProbeIBLUniformSize
 
 			if matPending {
 				r.handles[slot].pending++
@@ -912,6 +919,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 				softRev:    softRev,
 				softTopo:   softTopo,
 				trans:      trans,
+				tinted:     tinted,
 				faceNode:   faceNode,
 				faceName:   p.Material.Toon.FaceShadow.Node,
 				lodSrc:     lodSrc,
@@ -1016,7 +1024,7 @@ func (r *Renderer) releasePart(pr *partRecord) {
 	if pr.draw.drawBuf != nil {
 		_ = pr.draw.drawBuf.Close()
 		pr.draw.drawBuf = nil
-		if size := drawUniformSize(pr.trans); r.residentBufferBytes >= size {
+		if size := drawUniformSize(pr.trans, pr.tinted); r.residentBufferBytes >= size {
 			r.residentBufferBytes -= size
 		} else {
 			r.residentBufferBytes = 0

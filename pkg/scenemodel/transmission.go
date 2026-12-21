@@ -47,10 +47,13 @@ fn fs_copy(in: CopyVertexOut) -> @location(0) vec4<f32> {
 }
 `
 
-// drawUniformSize returns the size of a part's draw uniform buffer: the transmissive layout for a part registered as transmissive, render3d's PBR draw uniform otherwise.
-func drawUniformSize(trans bool) uint64 {
-	if trans {
+// drawUniformSize returns the size of a part's draw uniform buffer: the transmissive layout for a part registered as transmissive, the PBR draw uniform and its tint colors for one registered as lobe-mapped (tinted), render3d's PBR draw uniform otherwise.
+func drawUniformSize(trans, tinted bool) uint64 {
+	switch {
+	case trans:
 		return sceneTransDrawUniformSize
+	case tinted:
+		return tintDrawUniformSize
 	}
 	return render3d.PBRDrawUniformSize
 }
