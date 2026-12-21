@@ -266,10 +266,14 @@ func (m *Tilemap) SetTileAlt(layerIndex, col, row int, gid uint32, alt int) {
 	}
 	oldGID := l.Data[idx]
 	oldAlt := l.AltAt(col, row)
-	if oldGID == gid && oldAlt == alt {
+	alphaChanged := idx < len(l.TileAlphas) && l.tileAlphaAtIndex(idx) != 1
+	if oldGID == gid && oldAlt == alt && !alphaChanged {
 		return
 	}
 	l.Data[idx] = gid
+	if idx < len(l.TileAlphas) {
+		l.TileAlphas[idx] = 1
+	}
 	l.setAlt(col, row, alt)
 	m.InvalidateLayerCache(layerIndex)
 	m.recordTileEdit(col, row)

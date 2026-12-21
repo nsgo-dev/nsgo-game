@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"runtime"
 	"strings"
 	"testing"
@@ -1628,5 +1629,196 @@ func TestLoadLDtkTileAlpha(t *testing.T) {
 	}
 	if !hasAlphaQuarter {
 		t.Fatalf("YSort draw with TileAlphas did not emit SetAlpha(0.25): %+v", dYSort.Ops)
+	}
+}
+
+func TestLoadLDtkExternalRelPathValidation(t *testing.T) {
+	badPaths := []struct {
+		name string
+		rel  string
+	}{
+		{name: "parent_traversal", rel: `../escape.ldtkl`},
+		{name: "nested_parent_traversal", rel: `sub/../../escape.ldtkl`},
+		{name: "absolute_unix", rel: `/etc/passwd`},
+		{name: "windows_drive_backslash", rel: `C:\\levels\\L0.ldtkl`},
+		{name: "windows_drive_slash", rel: `C:/levels/L0.ldtkl`},
+		{name: "backslash_separator", rel: `sub\\L0.ldtkl`},
+		{name: "nul_byte", rel: `world/L0\u0000.ldtkl`},
+		{name: "dot", rel: `.`},
+		{name: "dotdot", rel: `..`},
+	}
+	for _, tc := range badPaths {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"defaultGridSize":16,"externalLevels":true,"levels":[{"identifier":"L0","pxWid":16,"pxHei":16,"externalRelPath":"` + tc.rel + `","layerInstances":null}]}`)
+			called := false
+			_, err := tilemap.LoadLDtkWith(raw, "L0", tilemap.LDtkOptions{
+				LoadExternalLevel: func(string) ([]byte, error) {
+					called = true
+					return []byte(`{"identifier":"L0","pxWid":16,"pxHei":16,"layerInstances":[]}`), nil
+				},
+			})
+			if err == nil {
+				t.Fatalf("LoadLDtkWith(%q) succeeded, want error", tc.rel)
+			}
+			if called {
+				t.Fatalf("LoadExternalLevel callback was invoked for invalid path %q", tc.rel)
+			}
+			le, ok := loaderr.As(err)
+			if !ok || le.Field != "levels[0].externalRelPath" || le.Fix == "" {
+				t.Fatalf("error = %v (loaderr=%+v), want loaderr on levels[0].externalRelPath", err, le)
+			}
+		})
+	}
+}
+
+func TestLoadLDtkOmittedLayerDefUIDFallsBackToName(t *testing.T) {
+	raw := []byte(`{
+		"defaultGridSize": 16,
+		"defs": {
+			"tilesets": [{"uid": 1, "identifier": "T", "relPath": "t.png", "pxWid": 16, "pxHei": 16, "tileGridSize": 16, "__cWid": 1, "__cHei": 1}],
+			"layers": [
+				{"uid": 0, "identifier": "WrongZeroUID", "type": "Tiles", "gridSize": 16, "parallaxFactorX": 0.9, "parallaxFactorY": 0.9},
+				{"uid": 5, "identifier": "Target", "type": "Tiles", "gridSize": 16, "parallaxFactorX": 0.25, "parallaxFactorY": 0.5}
+			]
+		},
+		"levels": [
+			{
+				"identifier": "L0",
+				"pxWid": 16,
+				"pxHei": 16,
+				"layerInstances": [
+					{
+						"__identifier": "Target",
+						"__type": "Tiles",
+						"__cWid": 1,
+						"__cHei": 1,
+						"__gridSize": 16,
+						"__tilesetDefUid": 1,
+						"visible": true,
+						"gridTiles": [{"px": [0, 0], "src": [0, 0], "f": 0, "t": 0}]
+					}
+				]
+			}
+		]
+	}`)
+	m, err := tilemap.LoadLDtk(raw, "L0", nil)
+	if err != nil {
+		t.Fatalf("LoadLDtk: %v", err)
+	}
+	l := m.Layer("Target")
+	if l == nil || l.ParallaxX != 0.75 || l.ParallaxY != 0.5 {
+		t.Fatalf("Target parallax = %+v, want (0.75, 0.5) from name fallback rather than uid 0", l)
+	}
+}
+
+func TestTileAlphasResetOnOverwriteAndBoundsAndClamping(t *testing.T) {
+	ts := tilemap.NewGridTileset(1, core.ImageSource{URI: "asset:t.png"}, 16, 16, 2, 2)
+	m := tilemap.New(3, 2, 16, 16, ts)
+	l := tilemap.NewTileLayer("g", 3, 2, []uint32{1, 1, 1, 1, 1, 1})
+	l.TileAlphas = []float32{0.5, 0.25, 0.4, float32(math.NaN()), -0.5, 1.5, 0.1} // extra element to test row>=Height guard
+	m.Layers = []tilemap.TileLayer{l}
+
+	// Clamping and bounds/overflow guards on TileAlphaAt.
+	if got := m.Layers[0].TileAlphaAt(0, 1); got != 1 {
+		t.Fatalf("TileAlphaAt(NaN) = %v, want 1", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(1, 1); got != 0 {
+		t.Fatalf("TileAlphaAt(-0.5) = %v, want 0", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(2, 1); got != 1 {
+		t.Fatalf("TileAlphaAt(1.5) = %v, want 1", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(0, 2); got != 1 {
+		t.Fatalf("TileAlphaAt(row>=Height) = %v, want 1", got)
+	}
+	if got := m.Layers[0].TileAlphaAt(0, math.MaxInt); got != 1 {
+		t.Fatalf("TileAlphaAt(MaxInt) = %v, want 1", got)
+	}
+
+	// SetTile with SAME GID must still reset TileAlphas[0] to 1 and bump TileRevision.
+	rev0 := m.TileRevision()
+	m.SetTile(0, 0, 0, 1)
+	if m.Layers[0].TileAlphaAt(0, 0) != 1 || m.TileRevision() <= rev0 {
+		t.Fatalf("SetTile same GID: alpha=%v rev=%d (prev %d)", m.Layers[0].TileAlphaAt(0, 0), m.TileRevision(), rev0)
+	}
+
+	// SetTileAlt and SetTileCell with SAME GID/Alt must reset TileAlphas[1] to 1 and bump TileRevision.
+	rev1 := m.TileRevision()
+	m.SetTileAlt(0, 1, 0, 1, 0)
+	if m.Layers[0].TileAlphaAt(1, 0) != 1 || m.TileRevision() <= rev1 {
+		t.Fatalf("SetTileAlt same GID: alpha=%v rev=%d (prev %d)", m.Layers[0].TileAlphaAt(1, 0), m.TileRevision(), rev1)
+	}
+	m.Layers[0].TileAlphas[1] = 0.3
+	rev1b := m.TileRevision()
+	m.SetTileCell(0, 1, 0, tilemap.TileCell{GID: 1, Alt: 0})
+	if m.Layers[0].TileAlphaAt(1, 0) != 1 || m.TileRevision() <= rev1b {
+		t.Fatalf("SetTileCell same GID: alpha=%v rev=%d (prev %d)", m.Layers[0].TileAlphaAt(1, 0), m.TileRevision(), rev1b)
+	}
+
+	// FillRect with SAME GID must reset TileAlphas[2] to 1 and bump TileRevision.
+	rev2 := m.TileRevision()
+	m.FillRect(0, 2, 0, 1, 1, 1)
+	if m.Layers[0].TileAlphaAt(2, 0) != 1 || m.TileRevision() <= rev2 {
+		t.Fatalf("FillRect same GID: alpha=%v rev=%d (prev %d)", m.Layers[0].TileAlphaAt(2, 0), m.TileRevision(), rev2)
+	}
+}
+
+func TestTileAlphasProjectedAndZAlternativeLayers(t *testing.T) {
+	img := core.ImageSource{URI: "asset:t.png"}
+	ts := tilemap.NewGridTileset(1, img, 16, 16, 2, 2)
+	ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+		0: {1: {Alt: 1, Z: 2}},
+	}
+
+	// 1. Isometric projected layer with TileAlphas (live and atlasBatching).
+	iso := tilemap.New(2, 1, 16, 16, ts)
+	iso.Orientation = tilemap.OrientationIsometric
+	isoLayer := tilemap.NewTileLayer("iso", 2, 1, []uint32{1, 2})
+	isoLayer.Opacity = 0.5
+	isoLayer.TileAlphas = []float32{0.5, 0}
+	iso.Layers = []tilemap.TileLayer{isoLayer}
+
+	for _, batched := range []bool{false, true} {
+		iso.SetAtlasBatching(batched)
+		var d core.Drawing
+		iso.Draw(&d, nil)
+		gotAlpha, draws := float32(0), 0
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawAlpha {
+				gotAlpha = op.A
+			}
+			if op.Kind == core.DrawImage {
+				draws++
+			}
+		}
+		if gotAlpha != 0.25 || draws != 1 {
+			t.Fatalf("iso batched=%v: gotAlpha=%v draws=%d (ops=%+v), want alpha=0.25 draws=1", batched, gotAlpha, draws, d.Ops)
+		}
+	}
+
+	// 2. Z-alternative layer (drawLayerFilterZ) with TileAlphas (live and atlasBatching).
+	zm := tilemap.New(2, 1, 16, 16, ts)
+	zLayer := tilemap.NewTileLayer("z", 2, 1, []uint32{1, 2})
+	zLayer.Opacity = 0.5
+	zm.Layers = []tilemap.TileLayer{zLayer}
+	zm.SetTileAlt(0, 0, 0, 1, 1) // Z=2 triggers drawLayerFilterZ
+	zm.Layers[0].TileAlphas = []float32{0.5, 0}
+
+	for _, batched := range []bool{false, true} {
+		zm.SetAtlasBatching(batched)
+		var d core.Drawing
+		zm.Draw(&d, nil)
+		gotAlpha, draws := float32(0), 0
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawAlpha {
+				gotAlpha = op.A
+			}
+			if op.Kind == core.DrawImage {
+				draws++
+			}
+		}
+		if gotAlpha != 0.25 || draws != 1 {
+			t.Fatalf("altZ batched=%v: gotAlpha=%v draws=%d (ops=%+v), want alpha=0.25 draws=1", batched, gotAlpha, draws, d.Ops)
+		}
 	}
 }

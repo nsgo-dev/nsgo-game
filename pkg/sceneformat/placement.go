@@ -266,7 +266,11 @@ func extractTilemapForPlacement(doc *SceneDoc, tm *TilemapDoc, fsys fs.FS) (*til
 		case ".ldtk":
 			return tilemap.LoadLDtkWith(data, tm.Level, tilemap.LDtkOptions{
 				LoadExternalLevel: func(rel string) ([]byte, error) {
-					return fs.ReadFile(fsys, path.Join(dir, rel))
+					p, perr := joinProjectRelPath(dir, rel)
+					if perr != nil {
+						return nil, perr
+					}
+					return fs.ReadFile(fsys, p)
 				},
 			})
 		default:

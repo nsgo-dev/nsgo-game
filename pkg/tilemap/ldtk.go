@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -120,7 +121,7 @@ func levelNotFound(field, identifier string) *loaderr.Error {
 }
 
 // LoadLDtkAll parses an LDtk JSON project and builds a Tilemap for every level, keyed by level identifier.
-// For Free and GridVania layouts, each Tilemap carries its world Origin (worldX, worldY) and Neighbours list.
+// For Free and GridVania layouts, each Tilemap carries its world Origin (worldX, worldY); for LinearHorizontal and LinearVertical layouts, levels are placed contiguously from (0, 0); Neighbours are populated from __neighbours.
 // Its errors are *loaderr.Error values, as LoadLDtk's are.
 func LoadLDtkAll(data []byte, resolveImage func(relPath string) core.ImageSource) (map[string]*Tilemap, error) {
 	return LoadLDtkAllWith(data, LDtkOptions{ResolveImage: resolveImage})
@@ -407,6 +408,15 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 	var extFile string
 	var extData []byte
 	if lvl.ExternalRelPath != "" && len(lvl.LayerInstances) == 0 {
+		if err := validateLDtkExternalRelPath(lvl.ExternalRelPath); err != nil {
+			return nil, loaderr.Errorf(
+				loaderr.Join(projAt, "externalRelPath"),
+				"use a relative slash-separated path inside the project directory for externalRelPath",
+				"invalid external level path %q: %w",
+				lvl.ExternalRelPath,
+				err,
+			)
+		}
 		if opts.LoadExternalLevel == nil {
 			return nil, loaderr.Errorf(
 				loaderr.Join(projAt, "externalRelPath"),
@@ -724,7 +734,11 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 		ox := float32(li.PxTotalOffsetX)
 		oy := float32(li.PxTotalOffsetY)
 
-		ldef, hasLDef := layerDefsByUID[li.LayerDefUID]
+		var ldef ldtkLayerDef
+		var hasLDef bool
+		if li.LayerDefUID != nil {
+			ldef, hasLDef = layerDefsByUID[*li.LayerDefUID]
+		}
 		if !hasLDef {
 			ldef, hasLDef = layerDefsByName[li.Identifier]
 		}
@@ -792,7 +806,10 @@ func buildLDtkLevel(proj *ldtkProject, levels []ldtkLevel, layout *string, level
 			addLDtkTileLayers(li.AutoLayerTiles)
 
 		case "IntGrid":
-			valDefs := intGridDefsByUID[li.LayerDefUID]
+			var valDefs map[int]ldtkIntGridEntry
+			if li.LayerDefUID != nil {
+				valDefs = intGridDefsByUID[*li.LayerDefUID]
+			}
 			if valDefs == nil {
 				valDefs = intGridDefsByName[li.Identifier]
 			}
@@ -968,6 +985,26 @@ func countLDtkTileStackDepth(tiles []ldtkTileInstance, lw, lh, gridSize int, ts 
 		}
 	}
 	return maxDepth
+}
+
+func validateLDtkExternalRelPath(rel string) error {
+	if strings.ContainsRune(rel, 0) {
+		return errors.New("path contains NUL byte")
+	}
+	if strings.ContainsRune(rel, '\\') {
+		return errors.New("path must use forward slashes")
+	}
+	if strings.HasPrefix(rel, "/") {
+		return errors.New("path must be relative, not absolute")
+	}
+	if len(rel) >= 2 && ((rel[0] >= 'a' && rel[0] <= 'z') || (rel[0] >= 'A' && rel[0] <= 'Z')) && rel[1] == ':' {
+		return errors.New("path must be relative, not a drive-qualified path")
+	}
+	cleaned := path.Clean(rel)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return errors.New("path must stay within the project directory")
+	}
+	return nil
 }
 
 func mergeExternalLDtkLevel(dst, src *ldtkLevel) {
@@ -1286,7 +1323,6 @@ type ldtkProject struct {
 	DefaultGridSize     int         `json:"defaultGridSize"`
 	ExternalLevels      bool        `json:"externalLevels"`
 	DefaultLevelBgColor string      `json:"defaultLevelBgColor"`
-	BgColor             string      `json:"bgColor"`
 	WorldLayout         *string     `json:"worldLayout"`
 	Defs                ldtkDefs    `json:"defs"`
 	Levels              []ldtkLevel `json:"levels"`
@@ -1395,7 +1431,7 @@ type ldtkLayerInstance struct {
 	PxTotalOffsetY     int                  `json:"__pxTotalOffsetY"`
 	TilesetDefUID      *int                 `json:"__tilesetDefUid"`
 	OverrideTilesetUID *int                 `json:"overrideTilesetUid"`
-	LayerDefUID        int                  `json:"layerDefUid"`
+	LayerDefUID        *int                 `json:"layerDefUid"`
 	Visible            *bool                `json:"visible"`
 	IntGridCSV         []int                `json:"intGridCsv"`
 	GridTiles          []ldtkTileInstance   `json:"gridTiles"`

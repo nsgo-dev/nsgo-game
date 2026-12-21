@@ -206,15 +206,17 @@ func collectTilemapDeps(
 				add(DependencyImage, p)
 				return core.ImageSource{URI: p}
 			}
-			if opts.LoadExternalLevel == nil {
-				opts.LoadExternalLevel = func(rel string) ([]byte, error) {
-					p, perr := joinProjectRelPath(dir, rel)
-					if perr != nil {
-						return nil, perr
-					}
-					add(DependencyTilemap, p)
-					return fr.ReadFile(p)
+			prevLoadExternal := opts.LoadExternalLevel
+			opts.LoadExternalLevel = func(rel string) ([]byte, error) {
+				p, perr := joinProjectRelPath(dir, rel)
+				if perr != nil {
+					return nil, perr
 				}
+				add(DependencyTilemap, p)
+				if prevLoadExternal != nil {
+					return prevLoadExternal(rel)
+				}
+				return fr.ReadFile(p)
 			}
 			if _, err := tilemap.LoadLDtkWith(data, tm.Level, opts); err != nil {
 				return loaderr.WithFile(err, tm.Source)
