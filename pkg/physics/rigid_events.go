@@ -170,7 +170,7 @@ func (w *RigidWorld) updateContactEvents(manifolds []rigidManifold, ignoredPairs
 // touchLasts reports whether contact t, which this step's manifolds do not name, still holds: both bodies are in the world and may still collide (neither is a sensor, they are not both static or kinematic, their layers interact, no joint keeps them apart, and a body touching Tiles is dynamic), and either neither is awake and dynamic, so the step did not test them and a sleeping contact carries over, or they are still within contactEndGap of each other, so a contact the solver lets drift a hair apart, or one continuous collision began at a gap, does not end and begin again.
 func (w *RigidWorld) touchLasts(t *rigidTouch, ignoredPairs map[[2]*RigidBody]struct{}) bool {
 	a, b := t.a, t.b
-	if !w.inWorld(a) || !w.inWorld(b) || a.Sensor || b.Sensor || !rigidPairCandidate(a, b) || !CanCollideRigid(a, b) {
+	if !w.inWorld(a) || !w.inWorld(b) || a.Sensor || b.Sensor || !rigidPairCandidate(a, b) || !bodiesMayCollide(a, b) {
 		return false
 	}
 	if w.isTileBody(b) {
@@ -194,6 +194,9 @@ const contactEndGap = 0.25
 
 // touchNear reports whether body a is within contactEndGap of body b, or of a solid tile or the top of a one-way tile when b stands for Tiles, without their cores overlapping.
 func (w *RigidWorld) touchNear(a, b *RigidBody) bool {
+	if a.Shape.Kind == ShapeCompound || b.Shape.Kind == ShapeCompound {
+		return w.touchNearCompound(a, b)
+	}
 	if a.Shape.Kind == ShapeChain {
 		a, b = b, a
 	}
@@ -262,6 +265,192 @@ func (w *RigidWorld) touchNear(a, b *RigidBody) bool {
 	return ok && hb.finite() && near(&hb)
 }
 
+func (w *RigidWorld) touchNearCompound(a, b *RigidBody) bool {
+	if w.isTileBody(b) {
+		grid, g, ok := w.tileSlotFor(b)
+		if !ok {
+			return false
+		}
+		children, px, py, ang, ok := a.rigidCompoundChildren()
+		if !ok {
+			return false
+		}
+		cellLayers, hasCellLayers := grid.(TileGridCellLayers)
+		for i := range children {
+			c := children[i]
+			if c.Sensor || c.Shape.Empty() {
+				continue
+			}
+			la := childEffectiveLayer(c.Layer, a.Layer)
+			ma := childEffectiveMask(c.Mask, a.Mask)
+			if !layersInteract(la, ma, b.Layer, b.Mask) {
+				continue
+			}
+			ha, valid := childHullAt(c, px, py, ang)
+			if !valid || !ha.hasArea() {
+				continue
+			}
+			minX, minY, maxX, maxY := ha.bounds()
+			minCol, minRow, maxCol, maxRow, ok := g.cellRange(minX-contactEndGap, minY-contactEndGap, maxX+contactEndGap, maxY+contactEndGap)
+			if !ok {
+				continue
+			}
+			for row := minRow; row <= maxRow; row++ {
+				for col := minCol; col <= maxCol; col++ {
+					if hasCellLayers {
+						cl, cm := cellLayers.TileLayersAt(col, row)
+						if !layersInteract(la, ma, cl, cm) {
+							continue
+						}
+					}
+					flags := grid.TileFlagsAt(col, row)
+					if flags&TileSolid == 0 && flags&TileOneWay == 0 {
+						continue
+					}
+					th := g.cellHull(col, row)
+					sep, n, _, _, ok := hullSeparation(&ha, &th)
+					if !ok || sep > contactEndGap {
+						continue
+					}
+					if flags&TileSolid != 0 || n.y > 1-tileNormalTolerance {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	var singleA, singleB [1]CompoundChild
+	var childrenA, childrenB []CompoundChild
+	var pxA, pyA, angA, pxB, pyB, angB float64
+	isCompA := a.Shape.Kind == ShapeCompound
+	isCompB := b.Shape.Kind == ShapeCompound
+	if isCompA {
+		var ok bool
+		childrenA, pxA, pyA, angA, ok = a.rigidCompoundChildren()
+		if !ok {
+			return false
+		}
+	} else {
+		childrenA = singleA[:]
+	}
+	if isCompB {
+		var ok bool
+		childrenB, pxB, pyB, angB, ok = b.rigidCompoundChildren()
+		if !ok {
+			return false
+		}
+	} else {
+		childrenB = singleB[:]
+	}
+	nearHullChain := func(h *hull, ch *Chain) bool {
+		if ch.Empty() {
+			return false
+		}
+		for i := range ch.SegmentCount() {
+			p0, p1 := ch.Points[i], ch.Points[(i+1)%len(ch.Points)]
+			if seg := segmentHull(vec2{float64(p0.X), float64(p0.Y)}, vec2{float64(p1.X), float64(p1.Y)}, 0); seg.finite() {
+				if sep, _, _, _, ok := hullSeparation(h, &seg); ok && sep <= contactEndGap {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for ia := range childrenA {
+		var la, ma LayerMask
+		var ha hull
+		var chainA *Chain
+		if isCompA {
+			ca := childrenA[ia]
+			if ca.Sensor || ca.Shape.Empty() {
+				continue
+			}
+			la, ma = childEffectiveLayer(ca.Layer, a.Layer), childEffectiveMask(ca.Mask, a.Mask)
+			if ca.Shape.Kind == ShapeChain {
+				wx, wy, wa := composeChildPose(pxA, pyA, angA, float64(ca.OffsetX), float64(ca.OffsetY), float64(ca.Angle))
+				chainA = ca.Shape.transformed(wx, wy, wa).Chain
+			} else {
+				var ok bool
+				if ha, ok = childHullAt(ca, pxA, pyA, angA); !ok {
+					continue
+				}
+			}
+		} else {
+			la, ma = effectiveLayer(a.Layer), effectiveLayer(a.Mask)
+			if a.Shape.Kind == ShapeChain {
+				if a.hasLocal {
+					s, _ := a.poseShape()
+					chainA = s.Chain
+				}
+			} else {
+				var ok bool
+				if ha, ok = a.rigidHull(); !ok || !ha.finite() {
+					continue
+				}
+			}
+		}
+		for ib := range childrenB {
+			var lb, mb LayerMask
+			var hb hull
+			var chainB *Chain
+			if isCompB {
+				cb := childrenB[ib]
+				if cb.Sensor || cb.Shape.Empty() {
+					continue
+				}
+				lb, mb = childEffectiveLayer(cb.Layer, b.Layer), childEffectiveMask(cb.Mask, b.Mask)
+				if (la&mb) == 0 || (lb&ma) == 0 {
+					continue
+				}
+				if cb.Shape.Kind == ShapeChain {
+					wx, wy, wa := composeChildPose(pxB, pyB, angB, float64(cb.OffsetX), float64(cb.OffsetY), float64(cb.Angle))
+					chainB = cb.Shape.transformed(wx, wy, wa).Chain
+				} else {
+					var ok bool
+					if hb, ok = childHullAt(cb, pxB, pyB, angB); !ok {
+						continue
+					}
+				}
+			} else {
+				lb, mb = effectiveLayer(b.Layer), effectiveLayer(b.Mask)
+				if (la&mb) == 0 || (lb&ma) == 0 {
+					continue
+				}
+				if b.Shape.Kind == ShapeChain {
+					if b.hasLocal {
+						s, _ := b.poseShape()
+						chainB = s.Chain
+					}
+				} else {
+					var ok bool
+					if hb, ok = b.rigidHull(); !ok || !hb.finite() {
+						continue
+					}
+				}
+			}
+			switch {
+			case chainA != nil && chainB != nil:
+				continue
+			case chainA != nil:
+				if nearHullChain(&hb, chainA) {
+					return true
+				}
+			case chainB != nil:
+				if nearHullChain(&ha, chainB) {
+					return true
+				}
+			default:
+				if sep, _, _, _, ok := hullSeparation(&ha, &hb); ok && sep <= contactEndGap {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // bodyB returns t's second body, or nil when it is a sentinel body that stands for Tiles or TileLayers.
 func (t *rigidTouch) bodyB(w *RigidWorld) *RigidBody {
 	if w.isTileBody(t.b) {
@@ -276,7 +465,7 @@ func (w *RigidWorld) updateSensorEvents() {
 	anySensor := len(w.bp.sensorList) > 0
 	if !anySensor {
 		for _, b := range w.Bodies {
-			if b != nil && b.Sensor {
+			if b != nil && b.hasAnySensor() {
 				anySensor = true
 				break
 			}
@@ -302,24 +491,36 @@ func (w *RigidWorld) updateSensorEvents() {
 	next := w.scratch.sensing[:0]
 	if anySensor {
 		buf := w.scratch.pairManifolds[:0]
-		for _, key := range w.bp.collectSensorPairs(w) {
-			a, b := w.Bodies[int(key>>32)], w.Bodies[int(uint32(key))]
-			if a.Sensor == b.Sensor {
-				continue
-			}
-			if buf = collideRigidPair(a, b, buf[:0]); len(buf) == 0 {
-				continue
-			}
-			s := rigidSense{sensor: a, visitor: b}
-			if b.Sensor {
-				s = rigidSense{sensor: b, visitor: a}
-			}
+		recordSense := func(s rigidSense) {
 			if pi, ok := index[s]; ok {
 				matched[pi] = true
 			} else {
 				events = append(events, SensorEvent{Kind: ContactBegin, Sensor: s.sensor, Visitor: s.visitor})
 			}
 			next = append(next, s)
+		}
+		for _, key := range w.bp.collectSensorPairs(w) {
+			a, b := w.Bodies[int(key>>32)], w.Bodies[int(uint32(key))]
+			if a.Shape.Kind != ShapeCompound && b.Shape.Kind != ShapeCompound {
+				if a.Sensor == b.Sensor {
+					continue
+				}
+				if buf = collideRigidPair(a, b, buf[:0]); len(buf) == 0 {
+					continue
+				}
+				s := rigidSense{sensor: a, visitor: b}
+				if b.Sensor {
+					s = rigidSense{sensor: b, visitor: a}
+				}
+				recordSense(s)
+				continue
+			}
+			if a.hasAnySensor() && b.hasAnySolid() && rigidSensorOverlaps(a, b) {
+				recordSense(rigidSense{sensor: a, visitor: b})
+			}
+			if b.hasAnySensor() && a.hasAnySolid() && rigidSensorOverlaps(b, a) {
+				recordSense(rigidSense{sensor: b, visitor: a})
+			}
 		}
 		w.scratch.pairManifolds = buf
 	}

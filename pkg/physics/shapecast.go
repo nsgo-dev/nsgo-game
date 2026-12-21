@@ -50,9 +50,41 @@ func shapeValid2D(s Shape) bool {
 	case ShapeCircle:
 		return isFinite32(s.Circle.X) && isFinite32(s.Circle.Y) &&
 			isFinite32(s.Circle.R) && s.Circle.R > 0
+	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain:
+		return !s.Empty() && primitiveShapeFinite(s)
+	case ShapeCompound:
+		return !s.Empty() && compoundShapeValid2D(s.Compound, 0)
 	default:
 		return false
 	}
+}
+
+func compoundShapeValid2D(c *Compound, depth int) bool {
+	if c == nil || len(c.Children) == 0 || depth > MaxCompoundDepth {
+		return false
+	}
+	hasAny := false
+	for i := range c.Children {
+		ch := c.Children[i]
+		if !compoundChildMetaValid(ch) {
+			return false
+		}
+		if ch.Shape.Empty() {
+			continue
+		}
+		if ch.Shape.Kind == ShapeCompound {
+			if !compoundShapeValid2D(ch.Shape.Compound, depth+1) {
+				return false
+			}
+			hasAny = true
+			continue
+		}
+		if !primitiveShapeFinite(ch.Shape) {
+			return false
+		}
+		hasAny = true
+	}
+	return hasAny
 }
 
 // ShapeCastShape sweeps moving by (dx, dy) against stationary target and returns the exact
@@ -110,10 +142,10 @@ func (w *World) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOptions
 
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b == opts.IgnoreBody || !shapeValid2D(b.Shape) || (b.layer()&layerMask) == 0 {
+			if b == nil || b == opts.IgnoreBody || !shapeValid2D(b.Shape) {
 				continue
 			}
-			if h, ok := sweepShapeVsShape(shape, fx, fy, b.Shape); ok {
+			if h, ok := sweepShapeVsWorldBody(shape, fx, fy, b, layerMask); ok {
 				if !hasBest || h.Fraction < best.Fraction {
 					h.Body = b
 					best = h
@@ -153,10 +185,10 @@ func (w *World) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCastOpti
 	var hits []ShapeCastHit
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b == opts.IgnoreBody || !shapeValid2D(b.Shape) || (b.layer()&layerMask) == 0 {
+			if b == nil || b == opts.IgnoreBody || !shapeValid2D(b.Shape) {
 				continue
 			}
-			if h, ok := sweepShapeVsShape(shape, fx, fy, b.Shape); ok {
+			if h, ok := sweepShapeVsWorldBody(shape, fx, fy, b, layerMask); ok {
 				h.Body = b
 				hits = append(hits, h)
 			}
@@ -203,7 +235,7 @@ func (w *RigidWorld) ShapeCastWith(shape Shape, dx, dy float32, opts ShapeCastOp
 		if b == opts.IgnoreRigidBody || !queryMatches(b, mask, layerMask) || !shapeValid2D(b.Shape) {
 			continue
 		}
-		if h, ok := sweepShapeVsRigidBody(shape, fx, fy, b); ok {
+		if h, ok := sweepShapeVsRigidBodyFiltered(shape, fx, fy, b, mask, layerMask); ok {
 			if !hasBest || h.Fraction < best.Fraction {
 				h.RigidBody = b
 				best = h
@@ -238,7 +270,7 @@ func (w *RigidWorld) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCas
 		if b == opts.IgnoreRigidBody || !queryMatches(b, mask, layerMask) || !shapeValid2D(b.Shape) {
 			continue
 		}
-		if h, ok := sweepShapeVsRigidBody(shape, fx, fy, b); ok {
+		if h, ok := sweepShapeVsRigidBodyFiltered(shape, fx, fy, b, mask, layerMask); ok {
 			h.RigidBody = b
 			hits = append(hits, h)
 		}
@@ -252,7 +284,62 @@ func (w *RigidWorld) ShapeCastAllWith(shape Shape, dx, dy float32, opts ShapeCas
 	return hits
 }
 
+func sweepShapeVsWorldBody(moving Shape, dx, dy float64, b *Body, layerMask LayerMask) (ShapeCastHit, bool) {
+	if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
+		var best ShapeCastHit
+		found := false
+		for i := range b.Shape.Compound.Children {
+			ch := b.Shape.Compound.Children[i]
+			if ch.Shape.Empty() || (childEffectiveLayer(ch.Layer, b.Layer)&layerMask) == 0 {
+				continue
+			}
+			if h, ok := sweepShapeVsShape(moving, dx, dy, ch.LocalShape()); ok && (!found || h.Fraction < best.Fraction) {
+				best, found = h, true
+			}
+		}
+		return best, found
+	}
+	if (b.layer() & layerMask) == 0 {
+		return ShapeCastHit{}, false
+	}
+	return sweepShapeVsShape(moving, dx, dy, b.Shape)
+}
+
 func sweepShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit, bool) {
+	if moving.Kind == ShapeCompound {
+		if moving.Compound == nil {
+			return ShapeCastHit{}, false
+		}
+		var best ShapeCastHit
+		found := false
+		for i := range moving.Compound.Children {
+			ch := moving.Compound.Children[i]
+			if ch.Shape.Empty() {
+				continue
+			}
+			if h, ok := sweepShapeVsShape(ch.LocalShape(), dx, dy, target); ok && (!found || h.Fraction < best.Fraction) {
+				best, found = h, true
+			}
+		}
+		return best, found
+	}
+	if target.Kind == ShapeCompound {
+		if target.Compound == nil {
+			return ShapeCastHit{}, false
+		}
+		var best ShapeCastHit
+		found := false
+		for i := range target.Compound.Children {
+			ch := target.Compound.Children[i]
+			if ch.Shape.Empty() {
+				continue
+			}
+			if h, ok := sweepShapeVsShape(moving, dx, dy, ch.LocalShape()); ok && (!found || h.Fraction < best.Fraction) {
+				best, found = h, true
+			}
+		}
+		return best, found
+	}
 	switch moving.Kind {
 	case ShapeBox:
 		switch target.Kind {
@@ -269,7 +356,69 @@ func sweepShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit
 			return sweepCircleVsCircle2D(moving.Circle, dx, dy, target.Circle)
 		}
 	}
-	return ShapeCastHit{}, false
+	return sweepGeneralShapeVsShape(moving, dx, dy, target)
+}
+
+func sweepGeneralShapeVsShape(moving Shape, dx, dy float64, target Shape) (ShapeCastHit, bool) {
+	if c := TestShapes(moving, target); c.Hit {
+		return ShapeCastHit{
+			Fraction: 0,
+			Point:    core.Point{X: core.Points(c.PointX), Y: core.Points(c.PointY)},
+			NormalX:  c.NormalX,
+			NormalY:  c.NormalY,
+		}, true
+	}
+	dLen := detmath.Hypot(dx, dy)
+	if dLen == 0 {
+		return ShapeCastHit{}, false
+	}
+	ha, ok := shapeHull(moving)
+	if !ok || !ha.hasArea() {
+		return ShapeCastHit{}, false
+	}
+	sh := sweepHullVsShape(&ha, target, dx, dy, dLen, false, slideConfig{})
+	if !sh.hit {
+		return ShapeCastHit{}, false
+	}
+	nx, ny := float32(sh.nx), float32(sh.ny)
+	if nx == 0 {
+		nx = 0
+	}
+	if ny == 0 {
+		ny = 0
+	}
+	return ShapeCastHit{
+		Fraction: float32(sh.t),
+		Point:    core.Point{X: core.Points(sh.posX), Y: core.Points(sh.posY)},
+		NormalX:  nx,
+		NormalY:  ny,
+	}, true
+}
+
+func sweepShapeVsRigidBodyFiltered(moving Shape, dx, dy float64, b *RigidBody, mask QueryMask, layerMask LayerMask) (ShapeCastHit, bool) {
+	if !isFinite32(b.X) || !isFinite32(b.Y) || !isFinite32(b.Angle) {
+		return ShapeCastHit{}, false
+	}
+	if b.Shape.Kind == ShapeCompound {
+		children, px, py, ang, ok := b.rigidCompoundChildren()
+		if !ok {
+			return ShapeCastHit{}, false
+		}
+		var best ShapeCastHit
+		found := false
+		for i := range children {
+			c := children[i]
+			if !childMatchesQuery(b, c, mask, layerMask) {
+				continue
+			}
+			ws := c.WorldShape(float32(px), float32(py), float32(ang))
+			if h, ok := sweepShapeVsShape(moving, dx, dy, ws); ok && (!found || h.Fraction < best.Fraction) {
+				best, found = h, true
+			}
+		}
+		return best, found
+	}
+	return sweepShapeVsRigidBody(moving, dx, dy, b)
 }
 
 func sweepShapeVsRigidBody(moving Shape, dx, dy float64, b *RigidBody) (ShapeCastHit, bool) {
@@ -298,7 +447,11 @@ func sweepShapeVsRigidBody(moving Shape, dx, dy float64, b *RigidBody) (ShapeCas
 			return sweepCircleVsOBB2D(moving.Circle, dx, dy, float64(b.X), float64(b.Y), float64(w)*0.5, float64(h)*0.5, float64(b.Angle))
 		case ShapeBox:
 			return sweepBoxVsOBB2D(moving.Box, dx, dy, float64(b.X), float64(b.Y), float64(w)*0.5, float64(h)*0.5, float64(b.Angle))
+		default:
+			return sweepShapeVsShape(moving, dx, dy, b.WorldShape())
 		}
+	case ShapePolygon, ShapeCapsule, ShapeSegment, ShapeChain:
+		return sweepShapeVsShape(moving, dx, dy, b.WorldShape())
 	}
 	return ShapeCastHit{}, false
 }

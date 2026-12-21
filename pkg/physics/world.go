@@ -150,7 +150,26 @@ func (w *World) QueryOverlapLayer(shape Shape, mask QueryMask, layerMask LayerMa
 
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b.Shape.Empty() || (b.layer()&layerMask) == 0 {
+			if b == nil || b.Shape.Empty() {
+				continue
+			}
+			if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
+				var best Contact
+				for i := range b.Shape.Compound.Children {
+					ch := b.Shape.Compound.Children[i]
+					if ch.Shape.Empty() || (childEffectiveLayer(ch.Layer, b.Layer)&layerMask) == 0 {
+						continue
+					}
+					if c := TestShapes(shape, ch.LocalShape()); c.Hit && (!best.Hit || c.Depth > best.Depth) {
+						best = c
+					}
+				}
+				if best.Hit {
+					hits = append(hits, OverlapHit{Body: b, Contact: best})
+				}
+				continue
+			}
+			if (b.layer() & layerMask) == 0 {
 				continue
 			}
 			if c := TestShapes(shape, b.Shape); c.Hit {
@@ -228,7 +247,20 @@ func (w *World) QueryPointLayer(x, y float32, layerMask LayerMask) []*Body {
 	layerMask = effectiveLayer(layerMask)
 	var hits []*Body
 	for _, b := range w.Bodies {
-		if b != nil && (b.layer()&layerMask) != 0 && b.Shape.Contains(x, y) {
+		if b == nil || b.Shape.Empty() {
+			continue
+		}
+		if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
+			for i := range b.Shape.Compound.Children {
+				ch := b.Shape.Compound.Children[i]
+				if (childEffectiveLayer(ch.Layer, b.Layer)&layerMask) != 0 && ch.LocalShape().Contains(x, y) {
+					hits = append(hits, b)
+					break
+				}
+			}
+			continue
+		}
+		if (b.layer()&layerMask) != 0 && b.Shape.Contains(x, y) {
 			hits = append(hits, b)
 		}
 	}
@@ -255,10 +287,10 @@ func (w *World) RaycastLayer(from, to core.Point, mask QueryMask, layerMask Laye
 	var hits []RaycastHit
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b.Shape.Empty() || (b.layer()&layerMask) == 0 {
+			if b == nil || b.Shape.Empty() {
 				continue
 			}
-			if h, ok := raycastShape(fx, fy, dx, dy, b.Shape); ok {
+			if h, ok := raycastBodyFiltered(fx, fy, dx, dy, b, layerMask); ok {
 				h.Body = b
 				hits = append(hits, h)
 			}
@@ -309,10 +341,10 @@ func (w *World) RaycastFirstLayer(from, to core.Point, mask QueryMask, layerMask
 
 	if mask&QueryBodies != 0 {
 		for _, b := range w.Bodies {
-			if b == nil || b.Shape.Empty() || (b.layer()&layerMask) == 0 {
+			if b == nil || b.Shape.Empty() {
 				continue
 			}
-			if h, ok := raycastShape(fx, fy, dx, dy, b.Shape); ok {
+			if h, ok := raycastBodyFiltered(fx, fy, dx, dy, b, layerMask); ok {
 				if !hasBest || h.T < best.T {
 					h.Body = b
 					best = h
@@ -368,6 +400,27 @@ func tileMatchesRay(flags TileFlags, mask QueryMask, ny float32) bool {
 	return false
 }
 
+func raycastBodyFiltered(fx, fy, dx, dy float64, b *Body, layerMask LayerMask) (RaycastHit, bool) {
+	if b.Shape.Kind == ShapeCompound && b.Shape.Compound != nil {
+		var best RaycastHit
+		found := false
+		for i := range b.Shape.Compound.Children {
+			ch := b.Shape.Compound.Children[i]
+			if ch.Shape.Empty() || (childEffectiveLayer(ch.Layer, b.Layer)&layerMask) == 0 {
+				continue
+			}
+			if h, ok := raycastShape(fx, fy, dx, dy, ch.LocalShape()); ok && (!found || h.T < best.T) {
+				best, found = h, true
+			}
+		}
+		return best, found
+	}
+	if (b.layer() & layerMask) == 0 {
+		return RaycastHit{}, false
+	}
+	return raycastShape(fx, fy, dx, dy, b.Shape)
+}
+
 func raycastShape(fx, fy, dx, dy float64, s Shape) (RaycastHit, bool) {
 	switch s.Kind {
 	case ShapeBox:
@@ -376,6 +429,8 @@ func raycastShape(fx, fy, dx, dy float64, s Shape) (RaycastHit, bool) {
 		return raycastCircle(fx, fy, dx, dy, s.Circle)
 	case ShapeChain:
 		return raycastChain(fx, fy, dx, dy, s.Chain)
+	case ShapeCompound:
+		return raycastCompound(fx, fy, dx, dy, s.Compound)
 	default:
 		h, ok := shapeHull(s)
 		if !ok {

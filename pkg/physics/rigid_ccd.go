@@ -72,25 +72,119 @@ func hullSeparation(a, b *hull) (sep float64, n, pa, pb vec2, ok bool) {
 	return dist - a.r - b.r, n, pa, pb, true
 }
 
-// ccdHit is the earliest impact a sweep found.
-type ccdHit struct {
-	t      float64
-	n      vec2
-	point  vec2
-	target *RigidBody
-	sub    int
+// hullMetrics returns the reach from (x, y) to the farthest core vertex of h and its half thickness about its own core center (or (x, y) for centered shapes).
+func hullReachAndHalf(h *hull, x, y float64) (reach, half float64) {
+	half = h.r
+	if h.count >= 3 {
+		var cx, cy float64
+		for _, v := range h.v[:h.count] {
+			cx += v.x
+			cy += v.y
+		}
+		invC := 1.0 / float64(h.count)
+		cx = float64(cx * invC)
+		cy = float64(cy * invC)
+		face := math.Inf(1)
+		for i := range h.count {
+			face = min(face, dot2(h.n[i], vec2{h.v[i].x - cx, h.v[i].y - cy}))
+		}
+		half += max(0, face)
+	}
+	for _, v := range h.v[:h.count] {
+		reach = max(reach, detmath.Hypot(v.x-x, v.y-y))
+	}
+	return reach, half
 }
 
-// ccdCandidate is one convex piece of a static body a sweep may hit: the whole body, or one segment of a chain.
+// sweepChildHull returns the rounded hull of solid child idx of b at pose
+// (x, y, angle), or b.sweepHull when b is not a compound body.
+func (b *RigidBody) sweepChildHull(idx int, x, y, angle float64) (h hull, reach, half float64, ok bool) {
+	if b.Shape.Kind != ShapeCompound {
+		return b.sweepHull(x, y, angle)
+	}
+	children, _, _, _, valid := b.rigidCompoundChildren()
+	if !valid || idx < 0 || idx >= len(children) {
+		return hull{}, 0, 0, false
+	}
+	c := children[idx]
+	if c.Sensor || c.Shape.Empty() || c.Shape.Kind == ShapeChain {
+		return hull{}, 0, 0, false
+	}
+	h, ok = childHullAt(c, x, y, angle)
+	if !ok || !h.finite() || !h.hasArea() {
+		return hull{}, 0, 0, false
+	}
+	reach, half = hullReachAndHalf(&h, x, y)
+	return h, reach, half, true
+}
+
+// sweepBodyMetrics returns the overall reach, minimum half thickness, maximum
+// bounding radius, and start bottom Y across all solid children of b (or its
+// single hull for non-compound bodies).
+func (b *RigidBody) sweepBodyMetrics(x, y, angle float64) (reach, half, bound float64, ok bool) {
+	if b.Shape.Kind != ShapeCompound {
+		_, reach, half, ok = b.sweepHull(x, y, angle)
+		if !ok {
+			return 0, 0, 0, false
+		}
+		return reach, half, reach + float64(b.boundingRadius()), true
+	}
+	children, _, _, _, valid := b.rigidCompoundChildren()
+	if !valid {
+		return 0, 0, 0, false
+	}
+	half = math.Inf(1)
+	found := false
+	for i := range children {
+		c := children[i]
+		if c.Sensor || c.Shape.Empty() || c.Shape.Kind == ShapeChain {
+			continue
+		}
+		h, r, hf, cok := b.sweepChildHull(i, x, y, angle)
+		if !cok {
+			continue
+		}
+		reach = max(reach, r)
+		half = min(half, hf)
+		bound = max(bound, r+h.r)
+		found = true
+	}
+	if !found {
+		return 0, 0, 0, false
+	}
+	return reach, half, bound, true
+}
+
+// ccdHit is the earliest impact a sweep found.
+type ccdHit struct {
+	t        float64
+	n        vec2
+	point    vec2
+	target   *RigidBody
+	sub      int
+	childA   int
+	childB   int
+	hasRestA bool
+	restA    float64
+	hasRestB bool
+	restB    float64
+}
+
+// ccdCandidate is one convex piece of a static body a sweep may hit: the whole body, one segment of a chain, or one solid child of a compound.
 type ccdCandidate struct {
-	st  *RigidBody
-	sub int
-	h   hull
+	st          *RigidBody
+	sub         int
+	childIdx    int
+	layer, mask LayerMask
+	hasRest     bool
+	rest        float64
+	h           hull
 }
 
 // ccdContact is a contact this step's manifolds give a dynamic body with a static one, with the unit normal from the dynamic body toward the static one.
 type ccdContact struct {
 	body, st *RigidBody
+	childIdx int
 	sub      int
 	n        vec2
 }
@@ -141,9 +235,9 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			m := &manifolds[mi]
 			switch {
 			case m.b.Static && m.a.awakeDynamic():
-				contacts = append(contacts, ccdContact{body: m.a, st: m.b, sub: m.sub, n: vec2{m.nx, m.ny}})
+				contacts = append(contacts, ccdContact{body: m.a, st: m.b, childIdx: m.childB, sub: m.sub, n: vec2{m.nx, m.ny}})
 			case m.a.Static && m.b.awakeDynamic():
-				contacts = append(contacts, ccdContact{body: m.b, st: m.a, sub: m.sub, n: vec2{-m.nx, -m.ny}})
+				contacts = append(contacts, ccdContact{body: m.b, st: m.a, childIdx: m.childA, sub: m.sub, n: vec2{-m.nx, -m.ny}})
 			}
 		}
 		w.scratch.ccdContacts = contacts
@@ -182,7 +276,7 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				}
 			}
 		}
-		_, reach, half, ok := b.sweepHull(x1, y1, a1)
+		reach, half, bound, ok := b.sweepBodyMetrics(x1, y1, a1)
 		if !ok {
 			continue
 		}
@@ -197,18 +291,39 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 		if !ensurePrepared() {
 			return
 		}
-		startHull, _, _, ok := b.sweepHull(x0, y0, a0)
-		if !ok {
-			continue
+		var startHull hull
+		var startBottom float64
+		if b.Shape.Kind != ShapeCompound {
+			startHull, _, _, ok = b.sweepHull(x0, y0, a0)
+			if !ok {
+				continue
+			}
+			_, _, _, startBottom = startHull.bounds()
+		} else {
+			startBottom = math.Inf(-1)
+			children, _, _, _, valid := b.rigidCompoundChildren()
+			if !valid {
+				continue
+			}
+			hasAny := false
+			for ci := range children {
+				if h, _, _, cok := b.sweepChildHull(ci, x0, y0, a0); cok {
+					_, _, _, btm := h.bounds()
+					startBottom = max(startBottom, btm)
+					hasAny = true
+				}
+			}
+			if !hasAny {
+				continue
+			}
 		}
 		// The swept box holds the body's bounding circle along its whole path.
-		bound := reach + float64(b.boundingRadius())
 		minX, maxX := min(x0, x1)-bound, max(x0, x1)+bound
 		minY, maxY := min(y0, y1)-bound, max(y0, y1)+bound
 		candidates := w.scratch.ccdCandidates[:0]
 		for _, si := range statics {
 			st := w.Bodies[si]
-			if !CanCollideRigid(b, st) {
+			if !bodiesMayCollide(b, st) {
 				continue
 			}
 			if ignoredPairs != nil {
@@ -222,7 +337,7 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 			}
 			candidates = appendStaticPieces(st, minX, minY, maxX, maxY, candidates)
 		}
-		candidates = w.appendTilePieces(b, &startHull, dy, minX, minY, maxX, maxY, candidates)
+		candidates = w.appendTilePieces(b, startBottom, dy, minX, minY, maxX, maxY, candidates)
 		w.scratch.ccdCandidates = candidates
 		// A support is a static surface the body touches at the start of the step and does not drive more than half its thickness into: one its manifolds name, or one within speculativeDistance of it.
 		supports := w.scratch.ccdSupports[:0]
@@ -234,31 +349,79 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				if c.body != b || !shallow(c.n, 0) {
 					continue
 				}
-				if h, ok := w.staticPiece(c.st, c.sub); ok {
+				if h, ok := w.staticPieceChild(c.st, c.childIdx, c.sub); ok {
 					supports = append(supports, ccdSupport{n: c.n, d: nearOffset(&h, c.n)})
 				}
 			}
-			for ci := range candidates {
-				c := &candidates[ci]
-				sep, n, _, _, ok := hullSeparation(&startHull, &c.h)
-				if ok && sep <= speculativeDistance && shallow(n, sep) {
-					supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
+			if b.Shape.Kind != ShapeCompound {
+				for ci := range candidates {
+					c := &candidates[ci]
+					sep, n, _, _, ok := hullSeparation(&startHull, &c.h)
+					if ok && sep <= speculativeDistance && shallow(n, sep) {
+						supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
+					}
+				}
+			} else {
+				children, _, _, _, _ := b.rigidCompoundChildren()
+				for bi := range children {
+					bh, _, _, cok := b.sweepChildHull(bi, x0, y0, a0)
+					if !cok {
+						continue
+					}
+					bl := childEffectiveLayer(children[bi].Layer, b.Layer)
+					bm := childEffectiveMask(children[bi].Mask, b.Mask)
+					for ci := range candidates {
+						c := &candidates[ci]
+						if (bl&c.mask) == 0 || (c.layer&bm) == 0 {
+							continue
+						}
+						sep, n, _, _, ok := hullSeparation(&bh, &c.h)
+						if ok && sep <= speculativeDistance && shallow(n, sep) {
+							supports = append(supports, ccdSupport{n: n, d: nearOffset(&c.h, n)})
+						}
+					}
 				}
 			}
 		}
 		w.scratch.ccdSupports = supports
 		best := ccdHit{t: math.Inf(1)}
-		for ci := range candidates {
-			c := &candidates[ci]
-			if behindSupport(&c.h, supports) {
-				continue
+		if b.Shape.Kind != ShapeCompound {
+			bl, bm := effectiveLayer(b.Layer), effectiveLayer(b.Mask)
+			for ci := range candidates {
+				c := &candidates[ci]
+				if (bl&c.mask) == 0 || (c.layer&bm) == 0 || behindSupport(&c.h, supports) {
+					continue
+				}
+				sweepChildAgainst(b, 0, false, 0, &c.h, c.st, c.childIdx, c.sub, c.hasRest, c.rest, x0, y0, a0, dx, dy, da, reach, half, &best)
 			}
-			sweepHullAgainst(b, &c.h, c.st, c.sub, x0, y0, a0, dx, dy, da, reach, half, &best)
+		} else {
+			children, _, _, _, _ := b.rigidCompoundChildren()
+			for bi := range children {
+				ch := children[bi]
+				if ch.Sensor || ch.Shape.Empty() || ch.Shape.Kind == ShapeChain {
+					continue
+				}
+				_, cReach, cHalf, cok := b.sweepChildHull(bi, x1, y1, a1)
+				if !cok {
+					continue
+				}
+				bl := childEffectiveLayer(ch.Layer, b.Layer)
+				bm := childEffectiveMask(ch.Mask, b.Mask)
+				hasRA := ch.HasRestitution && isFinite32(ch.Restitution)
+				rA := max(0, float64(ch.Restitution))
+				for ci := range candidates {
+					c := &candidates[ci]
+					if (bl&c.mask) == 0 || (c.layer&bm) == 0 || behindSupport(&c.h, supports) {
+						continue
+					}
+					sweepChildAgainst(b, bi, hasRA, rA, &c.h, c.st, c.childIdx, c.sub, c.hasRest, c.rest, x0, y0, a0, dx, dy, da, cReach, cHalf, &best)
+				}
+			}
 		}
 		if b.Bullet {
 			for _, oi := range movers {
 				o := w.Bodies[oi]
-				if o == b || !CanCollideRigid(b, o) {
+				if o == b || !bodiesMayCollide(b, o) {
 					continue
 				}
 				if ignoredPairs != nil {
@@ -270,32 +433,48 @@ func (w *RigidWorld) sweepFastBodies(starts []rigidPose, manifolds []rigidManifo
 				ox0, oy0, oa0 := float64(os.x), float64(os.y), float64(os.angle)
 				ox1, oy1, oa1 := float64(o.X), float64(o.Y), float64(o.Angle)
 				odx, ody, oda := ox1-ox0, oy1-oy0, oa1-oa0
-				if odx == 0 && ody == 0 && oda == 0 {
-					oMinX, oMinY, oMaxX, oMaxY := o.worldAABB()
+				if b.Shape.Kind != ShapeCompound && o.Shape.Kind != ShapeCompound {
+					if odx == 0 && ody == 0 && oda == 0 {
+						oMinX, oMinY, oMaxX, oMaxY := o.worldAABB()
+						if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
+							continue
+						}
+						oh, ok := o.rigidHull()
+						if !ok || !oh.finite() {
+							continue
+						}
+						sweepChildAgainst(b, 0, false, 0, &oh, o, 0, 0, false, 0, x0, y0, a0, dx, dy, da, reach, half, &best)
+						continue
+					}
+					_, oReach, _, ok := o.sweepHull(ox1, oy1, oa1)
+					if !ok {
+						continue
+					}
+					if math.IsNaN(odx) || math.IsInf(odx, 0) || math.IsNaN(ody) || math.IsInf(ody, 0) || math.IsNaN(oda) || math.IsInf(oda, 0) {
+						continue
+					}
+					oBound := oReach + float64(o.boundingRadius())
+					oMinX, oMaxX := min(ox0, ox1)-oBound, max(ox0, ox1)+oBound
+					oMinY, oMaxY := min(oy0, oy1)-oBound, max(oy0, oy1)+oBound
 					if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
 						continue
 					}
-					oh, ok := o.rigidHull()
-					if !ok || !oh.finite() {
-						continue
-					}
-					sweepHullAgainst(b, &oh, o, 0, x0, y0, a0, dx, dy, da, reach, half, &best)
-					continue
-				}
-				_, oReach, _, ok := o.sweepHull(ox1, oy1, oa1)
-				if !ok {
+					sweepChildAgainstMoving(b, 0, false, 0, o, 0, false, 0, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach, &best)
 					continue
 				}
 				if math.IsNaN(odx) || math.IsInf(odx, 0) || math.IsNaN(ody) || math.IsInf(ody, 0) || math.IsNaN(oda) || math.IsInf(oda, 0) {
 					continue
 				}
-				oBound := oReach + float64(o.boundingRadius())
+				oReach, _, oBound, ok := o.sweepBodyMetrics(ox1, oy1, oa1)
+				if !ok {
+					continue
+				}
 				oMinX, oMaxX := min(ox0, ox1)-oBound, max(ox0, ox1)+oBound
 				oMinY, oMaxY := min(oy0, oy1)-oBound, max(oy0, oy1)+oBound
 				if oMaxX < minX || maxX < oMinX || oMaxY < minY || maxY < oMinY {
 					continue
 				}
-				sweepHullAgainstMoving(b, o, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach, &best)
+				sweepCompoundAgainstMoving(b, o, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach, &best)
 			}
 		}
 		if best.target == nil {
@@ -372,11 +551,57 @@ func behindSupport(h *hull, supports []ccdSupport) bool {
 	return false
 }
 
-// appendStaticPieces appends to dst the convex pieces of static body st that overlap the box (minX, minY)-(maxX, maxY): each segment of a chain, or the body's whole hull.
+// appendStaticPieces appends to dst the convex pieces of static body st that overlap the box (minX, minY)-(maxX, maxY): each segment of a chain, each solid child of a compound, or the body's whole hull.
 func appendStaticPieces(st *RigidBody, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
+	if st.Shape.Kind == ShapeCompound {
+		children, px, py, ang, ok := st.rigidCompoundChildren()
+		if !ok {
+			return dst
+		}
+		for ci := range children {
+			c := children[ci]
+			if c.Sensor || c.Shape.Empty() {
+				continue
+			}
+			cl := childEffectiveLayer(c.Layer, st.Layer)
+			cm := childEffectiveMask(c.Mask, st.Mask)
+			hasR := c.HasRestitution && isFinite32(c.Restitution)
+			rest := max(0, float64(c.Restitution))
+			if c.Shape.Kind == ShapeChain {
+				wx, wy, wa := composeChildPose(px, py, ang, float64(c.OffsetX), float64(c.OffsetY), float64(c.Angle))
+				ch := c.Shape.transformed(wx, wy, wa).Chain
+				if ch.Empty() {
+					continue
+				}
+				n := len(ch.Points)
+				for i := range ch.SegmentCount() {
+					p0, p1 := ch.Points[i], ch.Points[(i+1)%n]
+					if float64(max(p0.X, p1.X)) < minX || maxX < float64(min(p0.X, p1.X)) || float64(max(p0.Y, p1.Y)) < minY || maxY < float64(min(p0.Y, p1.Y)) {
+						continue
+					}
+					seg := segmentHull(vec2{float64(p0.X), float64(p0.Y)}, vec2{float64(p1.X), float64(p1.Y)}, 0)
+					if seg.finite() {
+						dst = append(dst, ccdCandidate{st: st, childIdx: ci, sub: i, layer: cl, mask: cm, hasRest: hasR, rest: rest, h: seg})
+					}
+				}
+				continue
+			}
+			h, valid := childHullAt(c, px, py, ang)
+			if !valid {
+				continue
+			}
+			cMinX, cMinY, cMaxX, cMaxY := h.bounds()
+			if cMaxX < minX || maxX < cMinX || cMaxY < minY || maxY < cMinY {
+				continue
+			}
+			dst = append(dst, ccdCandidate{st: st, childIdx: ci, layer: cl, mask: cm, hasRest: hasR, rest: rest, h: h})
+		}
+		return dst
+	}
+	sl, sm := effectiveLayer(st.Layer), effectiveLayer(st.Mask)
 	if st.Shape.Kind != ShapeChain {
 		if h, ok := staticPiece(st, 0); ok {
-			dst = append(dst, ccdCandidate{st: st, h: h})
+			dst = append(dst, ccdCandidate{st: st, layer: sl, mask: sm, h: h})
 		}
 		return dst
 	}
@@ -396,16 +621,37 @@ func appendStaticPieces(st *RigidBody, minX, minY, maxX, maxY float64, dst []ccd
 		}
 		seg := segmentHull(vec2{float64(p0.X), float64(p0.Y)}, vec2{float64(p1.X), float64(p1.Y)}, 0)
 		if seg.finite() {
-			dst = append(dst, ccdCandidate{st: st, sub: i, h: seg})
+			dst = append(dst, ccdCandidate{st: st, sub: i, layer: sl, mask: sm, h: seg})
 		}
 	}
 	return dst
 }
 
-// staticPiece returns piece sub of static body st: segment sub of a chain, the tile sub names when st stands for w's tiles, or the body's whole hull.
-func (w *RigidWorld) staticPiece(st *RigidBody, sub int) (hull, bool) {
+// staticPieceChild returns piece (childIdx, sub) of static body st.
+func (w *RigidWorld) staticPieceChild(st *RigidBody, childIdx, sub int) (hull, bool) {
 	if w.isTileBody(st) {
 		return w.tileHullAtFor(st, sub)
+	}
+	if st.Shape.Kind == ShapeCompound {
+		children, px, py, ang, ok := st.rigidCompoundChildren()
+		if !ok || childIdx < 0 || childIdx >= len(children) {
+			return hull{}, false
+		}
+		c := children[childIdx]
+		if c.Sensor || c.Shape.Empty() {
+			return hull{}, false
+		}
+		if c.Shape.Kind == ShapeChain {
+			wx, wy, wa := composeChildPose(px, py, ang, float64(c.OffsetX), float64(c.OffsetY), float64(c.Angle))
+			ch := c.Shape.transformed(wx, wy, wa).Chain
+			if ch.Empty() || sub < 0 || sub >= ch.SegmentCount() {
+				return hull{}, false
+			}
+			p0, p1 := ch.Points[sub], ch.Points[(sub+1)%len(ch.Points)]
+			h := segmentHull(vec2{float64(p0.X), float64(p0.Y)}, vec2{float64(p1.X), float64(p1.Y)}, 0)
+			return h, h.finite()
+		}
+		return childHullAt(c, px, py, ang)
 	}
 	return staticPiece(st, sub)
 }
@@ -429,15 +675,15 @@ func staticPiece(st *RigidBody, sub int) (hull, bool) {
 	return h, h.finite()
 }
 
-// sweepHullAgainst runs conservative advancement of b along its motion against target and records an impact earlier than best. The time advances by the gap over the fastest approach along the normal, the translation's component plus the most rotation can bring a core point closer, so it never passes the surface.
-func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0, a0, dx, dy, da, reach, half float64, best *ccdHit) {
+// sweepChildAgainst runs conservative advancement of child childA of b along its motion against target and records an impact earlier than best.
+func sweepChildAgainst(b *RigidBody, childA int, hasRestA bool, restA float64, target *hull, st *RigidBody, childB, sub int, hasRestB bool, restB float64, x0, y0, a0, dx, dy, da, reach, half float64, best *ccdHit) {
 	spin := float64(math.Abs(da) * reach)
 	t := 0.0
 	tPrev := 0.0
 	var lastN, lastPt vec2
 	havePrev := false
 	for iter := range ccdMaxIterations {
-		h, _, _, ok := b.sweepHull(x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
+		h, _, _, ok := b.sweepChildHull(childA, x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
 		if !ok {
 			return
 		}
@@ -446,7 +692,7 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 			// Cores overlapping at start: the regular contacts own this pair.
 			// If a numerical overshoot happened after a separated step, stop at the last separated pose.
 			if havePrev && tPrev < best.t {
-				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: st, sub: sub}
+				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -456,7 +702,7 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 				return
 			}
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -467,7 +713,7 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 				return
 			}
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: st, sub: sub, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -485,8 +731,8 @@ func sweepHullAgainst(b *RigidBody, target *hull, st *RigidBody, sub int, x0, y0
 	}
 }
 
-// sweepHullAgainstMoving runs conservative advancement of Bullet b against a moving dynamic or kinematic body o, interpolating both bodies from their start poses to their end poses.
-func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach float64, best *ccdHit) {
+// sweepChildAgainstMoving runs conservative advancement of child childA of Bullet b against child childB of moving dynamic or kinematic body o.
+func sweepChildAgainstMoving(b *RigidBody, childA int, hasRestA bool, restA float64, o *RigidBody, childB int, hasRestB bool, restB float64, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach float64, best *ccdHit) {
 	rdx, rdy := dx-odx, dy-ody
 	spin := float64(math.Abs(da)*reach) + float64(math.Abs(oda)*oReach)
 	t := 0.0
@@ -494,18 +740,18 @@ func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half
 	var lastN, lastPt vec2
 	havePrev := false
 	for iter := range ccdMaxIterations {
-		h, _, _, ok := b.sweepHull(x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
+		h, _, _, ok := b.sweepChildHull(childA, x0+float64(dx*t), y0+float64(dy*t), a0+float64(da*t))
 		if !ok {
 			return
 		}
-		oh, _, _, ok := o.sweepHull(ox0+float64(odx*t), oy0+float64(ody*t), oa0+float64(oda*t))
+		oh, _, _, ok := o.sweepChildHull(childB, ox0+float64(odx*t), oy0+float64(ody*t), oa0+float64(oda*t))
 		if !ok {
 			return
 		}
 		sep, n, pa, _, ok := hullSeparation(&h, &oh)
 		if !ok {
 			if havePrev && tPrev < best.t {
-				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: o}
+				*best = ccdHit{t: tPrev, n: lastN, point: lastPt, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -515,14 +761,14 @@ func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half
 				return
 			}
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
 		approach := relLin + spin
 		if sep <= ccdTargetSeparation+ccdTolerance || iter == ccdMaxIterations-1 {
 			if t < best.t {
-				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o}
+				*best = ccdHit{t: t, n: n, point: vec2{pa.x + float64(n.x*h.r), pa.y + float64(n.y*h.r)}, target: o, childA: childA, childB: childB, hasRestA: hasRestA, restA: restA, hasRestB: hasRestB, restB: restB}
 			}
 			return
 		}
@@ -536,6 +782,65 @@ func sweepHullAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half
 		t += (sep - ccdTargetSeparation) / approach
 		if t >= 1 || t >= best.t {
 			return
+		}
+	}
+}
+
+func sweepCompoundAgainstMoving(b, o *RigidBody, x0, y0, a0, dx, dy, da, reach, half, ox0, oy0, oa0, odx, ody, oda, oReach float64, best *ccdHit) {
+	nA := 1
+	var childrenA []CompoundChild
+	if b.Shape.Kind == ShapeCompound {
+		childrenA, _, _, _, _ = b.rigidCompoundChildren()
+		nA = len(childrenA)
+	}
+	nB := 1
+	var childrenB []CompoundChild
+	if o.Shape.Kind == ShapeCompound {
+		childrenB, _, _, _, _ = o.rigidCompoundChildren()
+		nB = len(childrenB)
+	}
+	for ia := range nA {
+		la, ma := effectiveLayer(b.Layer), effectiveLayer(b.Mask)
+		var hasRA bool
+		var rA float64
+		cReach, cHalf := reach, half
+		if b.Shape.Kind == ShapeCompound {
+			ca := childrenA[ia]
+			if ca.Sensor || ca.Shape.Empty() || ca.Shape.Kind == ShapeChain {
+				continue
+			}
+			la, ma = childEffectiveLayer(ca.Layer, b.Layer), childEffectiveMask(ca.Mask, b.Mask)
+			hasRA = ca.HasRestitution && isFinite32(ca.Restitution)
+			rA = max(0, float64(ca.Restitution))
+			var ok bool
+			_, cReach, cHalf, ok = b.sweepChildHull(ia, x0+dx, y0+dy, a0+da)
+			if !ok {
+				continue
+			}
+		}
+		for ib := range nB {
+			lb, mb := effectiveLayer(o.Layer), effectiveLayer(o.Mask)
+			var hasRB bool
+			var rB float64
+			coReach := oReach
+			if o.Shape.Kind == ShapeCompound {
+				cb := childrenB[ib]
+				if cb.Sensor || cb.Shape.Empty() || cb.Shape.Kind == ShapeChain {
+					continue
+				}
+				lb, mb = childEffectiveLayer(cb.Layer, o.Layer), childEffectiveMask(cb.Mask, o.Mask)
+				hasRB = cb.HasRestitution && isFinite32(cb.Restitution)
+				rB = max(0, float64(cb.Restitution))
+				var ok bool
+				_, coReach, _, ok = o.sweepChildHull(ib, ox0+odx, oy0+ody, oa0+oda)
+				if !ok {
+					continue
+				}
+			}
+			if (la&mb) == 0 || (lb&ma) == 0 {
+				continue
+			}
+			sweepChildAgainstMoving(b, ia, hasRA, rA, o, ib, hasRB, rB, x0, y0, a0, dx, dy, da, cReach, cHalf, ox0, oy0, oa0, odx, ody, oda, coReach, best)
 		}
 	}
 }
@@ -562,8 +867,16 @@ type ccdImpactPoint struct {
 func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPose, candidates []ccdCandidate, supports []ccdSupport, restitutionThresh float64) (float64, vec2) {
 	pts := w.scratch.ccdPoints[:0]
 	kept := w.scratch.ccdManifolds[:0]
-	e := max(0, max(float64(b.Restitution), float64(hit.target.Restitution)))
-	if bh, _, _, ok := b.sweepHull(float64(b.X), float64(b.Y), float64(b.Angle)); ok {
+	rA := float64(b.Restitution)
+	if hit.hasRestA {
+		rA = hit.restA
+	}
+	rB := float64(hit.target.Restitution)
+	if hit.hasRestB {
+		rB = hit.restB
+	}
+	e := max(0, max(rA, rB))
+	if bh, _, _, ok := b.sweepChildHull(hit.childA, float64(b.X), float64(b.Y), float64(b.Angle)); ok {
 		// Moved this far along the normal, the body overlaps every piece that shares the impact, so their manifolds give the points its face meets them at.
 		shift := ccdImpactGap + 0.01
 		moved := bh
@@ -571,9 +884,16 @@ func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPos
 			moved.v[i] = vec2{moved.v[i].x + float64(hit.n.x*shift), moved.v[i].y + float64(hit.n.y*shift)}
 		}
 		if hit.target.Static {
+			bl, bm := effectiveLayer(b.Layer), effectiveLayer(b.Mask)
+			if b.Shape.Kind == ShapeCompound {
+				if children, _, _, _, valid := b.rigidCompoundChildren(); valid && hit.childA >= 0 && hit.childA < len(children) {
+					bl = childEffectiveLayer(children[hit.childA].Layer, b.Layer)
+					bm = childEffectiveMask(children[hit.childA].Mask, b.Mask)
+				}
+			}
 			for ci := range candidates {
 				c := &candidates[ci]
-				if behindSupport(&c.h, supports) {
+				if (bl&c.mask) == 0 || (c.layer&bm) == 0 || behindSupport(&c.h, supports) {
 					continue
 				}
 				sep, n, _, _, ok := hullSeparation(&bh, &c.h)
@@ -585,12 +905,16 @@ func (w *RigidWorld) resolveImpact(b *RigidBody, hit ccdHit, targetPose rigidPos
 					continue
 				}
 				kept = append(kept, m)
-				ce := max(0, max(float64(b.Restitution), float64(c.st.Restitution)))
+				crB := float64(c.st.Restitution)
+				if c.hasRest {
+					crB = c.rest
+				}
+				ce := max(0, max(rA, crB))
 				for _, mp := range m.points[:m.count] {
 					pts = append(pts, ccdImpactPoint{p: vec2{mp.x - float64(hit.n.x*shift), mp.y - float64(hit.n.y*shift)}, n: vec2{-m.nx, -m.ny}, target: c.st, bias: ce})
 				}
 			}
-		} else if oh, _, _, ok := hit.target.sweepHull(float64(targetPose.x), float64(targetPose.y), float64(targetPose.angle)); ok {
+		} else if oh, _, _, ok := hit.target.sweepChildHull(hit.childB, float64(targetPose.x), float64(targetPose.y), float64(targetPose.angle)); ok {
 			m := collideHullsWithin(&oh, &moved, speculativeDistance)
 			for _, mp := range m.points[:m.count] {
 				pts = append(pts, ccdImpactPoint{p: vec2{mp.x - float64(hit.n.x*shift), mp.y - float64(hit.n.y*shift)}, n: vec2{-m.nx, -m.ny}, target: hit.target, bias: e})

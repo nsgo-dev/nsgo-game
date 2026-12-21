@@ -27,10 +27,12 @@ type rigidBodyDelta struct {
 	rev           uint32
 }
 
-// rigidPairKey names one contact manifold across steps: the pair of bodies, in the order the broadphase reports them, and the manifold's index within the pair.
+// rigidPairKey names one contact manifold across steps: the pair of bodies, in the order the broadphase reports them, the compound child indices (0 for non-compound bodies), and the manifold's index within the pair.
 type rigidPairKey struct {
-	a, b *RigidBody
-	sub  int
+	a, b   *RigidBody
+	sub    int
+	childA int
+	childB int
 }
 
 // rigidCachedPoint is the accumulated normal and friction impulse of one contact point, named by its feature id.
@@ -492,7 +494,7 @@ func (w *RigidWorld) warmStart(manifolds []rigidManifold, subH float64) {
 	ratio := subH / w.lastDt
 	for mi := range manifolds {
 		m := &manifolds[mi]
-		ci, ok := index[rigidPairKey{a: m.a, b: m.b, sub: m.sub}]
+		ci, ok := index[rigidPairKey{a: m.a, b: m.b, sub: m.sub, childA: m.childA, childB: m.childB}]
 		if !ok {
 			continue
 		}
@@ -529,7 +531,7 @@ func (w *RigidWorld) storeContacts(manifolds []rigidManifold, h float64) {
 	next := w.scratch.contacts[:0]
 	for mi := range manifolds {
 		m := &manifolds[mi]
-		c := rigidCachedManifold{key: rigidPairKey{a: m.a, b: m.b, sub: m.sub}, count: m.count}
+		c := rigidCachedManifold{key: rigidPairKey{a: m.a, b: m.b, sub: m.sub, childA: m.childA, childB: m.childB}, count: m.count}
 		for i := range m.count {
 			c.points[i] = rigidCachedPoint{id: m.points[i].id, pn: m.points[i].cachePn, pt: m.points[i].cachePt}
 		}
@@ -562,7 +564,7 @@ func (w *RigidWorld) wakePostStep(starts []rigidPose, ignoredPairs map[[2]*Rigid
 	bodies := w.Bodies
 	checkPair := func(ia, ib int) {
 		a, b := bodies[ia], bodies[ib]
-		if a.Sensor || b.Sensor || !CanCollideRigid(a, b) {
+		if a.Sensor || b.Sensor || !bodiesMayCollide(a, b) {
 			return
 		}
 		var sleeper *RigidBody

@@ -335,6 +335,11 @@ func (s Shape) Area() float32 {
 	case ShapePolygon, ShapeCapsule:
 		area, _, _, _ := s.massProperties()
 		return float32(area)
+	case ShapeCompound:
+		if s.Compound == nil {
+			return 0
+		}
+		return ComputeCompoundMassProperties(s.Compound.Children, 0).Area
 	default:
 		return 0
 	}
@@ -378,6 +383,19 @@ func (s Shape) Centroid() (x, y float32) {
 			return float32(p.X), float32(p.Y)
 		}
 		return float32(sx / sumL), float32(sy / sumL)
+	case ShapeCompound:
+		if s.Compound == nil || len(s.Compound.Children) == 0 {
+			return 0, 0
+		}
+		props := compoundResolvedMassProps(s.Compound.Children)
+		if props.Mass > 0 {
+			return float32(props.CenterOfMass.X), float32(props.CenterOfMass.Y)
+		}
+		b := s.Bounds()
+		if b.W > 0 || b.H > 0 {
+			return b.Center()
+		}
+		return 0, 0
 	default:
 		return 0, 0
 	}
@@ -408,6 +426,15 @@ func (s Shape) MomentOfInertia(mass float32) float32 {
 			return 0
 		}
 		return float32(m * unitInertia / area)
+	case ShapeCompound:
+		if s.Compound == nil || len(s.Compound.Children) == 0 {
+			return 0
+		}
+		props := compoundResolvedMassProps(s.Compound.Children)
+		if !(props.Mass > 0) || !(props.Inertia > 0) {
+			return 0
+		}
+		return float32(m * float64(props.Inertia) / float64(props.Mass))
 	default:
 		return 0
 	}
@@ -515,11 +542,43 @@ func (s Shape) transformed(x, y, angle float64) Shape {
 			out.Points[i] = core.Point{X: core.Points(wx), Y: core.Points(wy)}
 		}
 		s.Chain = out
+	case ShapeCompound:
+		if s.Compound == nil {
+			return s
+		}
+		out := &Compound{Children: make([]CompoundChild, len(s.Compound.Children))}
+		for i, c := range s.Compound.Children {
+			c.Shape = cloneShape(c.Shape)
+			wx, wy := tf(float64(c.OffsetX), float64(c.OffsetY))
+			c.OffsetX = float32(wx)
+			c.OffsetY = float32(wy)
+			c.Angle = float32(float64(c.Angle) + angle)
+			out.Children[i] = c
+		}
+		s.Compound = out
 	}
 	return s
 }
 
 // toLocal is the inverse of transformed: it expresses world-space s relative to a body at (x, y) rotated by angle.
 func (s Shape) toLocal(x, y, angle float64) Shape {
+	if s.Kind == ShapeCompound {
+		if s.Compound == nil {
+			return s
+		}
+		sn, cs := detmath.Sincos(-angle)
+		out := &Compound{Children: make([]CompoundChild, len(s.Compound.Children))}
+		for i, c := range s.Compound.Children {
+			c.Shape = cloneShape(c.Shape)
+			dx := float64(c.OffsetX) - x
+			dy := float64(c.OffsetY) - y
+			c.OffsetX = float32(float64(dx*cs) - float64(dy*sn))
+			c.OffsetY = float32(float64(dx*sn) + float64(dy*cs))
+			c.Angle = float32(float64(c.Angle) - angle)
+			out.Children[i] = c
+		}
+		s.Compound = out
+		return s
+	}
 	return s.transformed(-x, -y, 0).transformed(0, 0, -angle)
 }

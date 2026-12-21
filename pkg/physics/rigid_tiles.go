@@ -250,7 +250,7 @@ func (w *RigidWorld) tileHullAtFor(tb *RigidBody, sub int) (hull, bool) {
 
 // collidesWithTileSlot reports whether b is a body tile sentinel tb pushes this step: awake, dynamic, not a sensor, and in layers that interact with tb.
 func collidesWithTileSlot(b, tb *RigidBody) bool {
-	return b.awakeDynamic() && !b.Sensor && !b.Shape.Empty() && CanCollideRigid(b, tb)
+	return b.awakeDynamic() && !b.Sensor && !b.Shape.Empty() && bodiesMayCollide(b, tb)
 }
 
 // detectTileContacts appends to manifolds the contacts of every awake dynamic body with Tiles and TileLayers, prepared for solving, in body order and, for each body, in grid then row-major tile order.
@@ -274,8 +274,8 @@ func (w *RigidWorld) detectTileContacts(manifolds []rigidManifold, h, subH float
 			return
 		}
 		first := len(manifolds)
-		manifolds = w.collideTilesOn(grid, tb, g, b, manifolds, func(sub int, depth float64) bool {
-			return held(rigidPairKey{a: b, b: tb, sub: sub}) || depth <= fall+oneWayTileMargin
+		manifolds = w.collideTilesOn(grid, tb, g, b, manifolds, func(childIdx, sub int, depth float64) bool {
+			return held(rigidPairKey{a: b, b: tb, sub: sub, childA: childIdx}) || depth <= fall+oneWayTileMargin
 		})
 		for k := first; k < len(manifolds); k++ {
 			prepareManifold(&manifolds[k], h, subH)
@@ -313,11 +313,51 @@ func (w *RigidWorld) indexContacts() {
 }
 
 // collideTilesOn appends to out the contact manifolds of body b with the tiles of grid it overlaps, in row-major order, with normals pointing from b toward the tile and each tile's cell as sub. Each manifold leaves the tile through a face no solid neighbour covers (tileFaceOn), and a point a manifold earlier in the row-major order already reports with the same normal, such as the corner two floor tiles share, is dropped. A one-way tile only pushes up, and only when oneWay accepts its cell and the depth of its deepest point.
-func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGeom, b *RigidBody, out []rigidManifold, oneWay func(sub int, depth float64) bool) []rigidManifold {
+func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGeom, b *RigidBody, out []rigidManifold, oneWay func(childIdx, sub int, depth float64) bool) []rigidManifold {
+	if b.Shape.Kind == ShapeCompound {
+		children, px, py, ang, ok := b.rigidCompoundChildren()
+		if !ok {
+			return out
+		}
+		for ia := range children {
+			ca := children[ia]
+			if ca.Sensor || ca.Shape.Empty() {
+				continue
+			}
+			la := childEffectiveLayer(ca.Layer, b.Layer)
+			ma := childEffectiveMask(ca.Mask, b.Mask)
+			if !layersInteract(la, ma, tb.Layer, tb.Mask) {
+				continue
+			}
+			bh, valid := childHullAt(ca, px, py, ang)
+			if !valid || !bh.hasArea() {
+				continue
+			}
+			first := len(out)
+			out = w.collideHullTilesOn(grid, tb, g, b, ia, la, ma, &bh, out, oneWay)
+			if ca.HasFriction || ca.HasRestitution {
+				for k := first; k < len(out); k++ {
+					if ca.HasFriction && isFinite32(ca.Friction) {
+						out[k].hasFrictionA = true
+						out[k].frictionA = max(0, float64(ca.Friction))
+					}
+					if ca.HasRestitution && isFinite32(ca.Restitution) {
+						out[k].hasRestitutionA = true
+						out[k].restitutionA = max(0, float64(ca.Restitution))
+					}
+				}
+			}
+		}
+		return out
+	}
 	bh, ok := b.rigidHull()
 	if !ok || !bh.finite() || !bh.hasArea() {
 		return out
 	}
+	return w.collideHullTilesOn(grid, tb, g, b, 0, b.Layer, b.Mask, &bh, out, oneWay)
+}
+
+func (w *RigidWorld) collideHullTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGeom, b *RigidBody, childIdx int, bodyLayer, bodyMask LayerMask, bh *hull, out []rigidManifold, oneWay func(childIdx, sub int, depth float64) bool) []rigidManifold {
 	minX, minY, maxX, maxY := bh.bounds()
 	minCol, minRow, maxCol, maxRow, ok := g.cellRange(minX, minY, maxX, maxY)
 	if !ok {
@@ -331,7 +371,7 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 		for col := minCol; col <= maxCol; col++ {
 			if hasCellLayers {
 				cl, cm := cellLayers.TileLayersAt(col, row)
-				if !layersInteract(b.Layer, b.Mask, cl, cm) {
+				if !layersInteract(bodyLayer, bodyMask, cl, cm) {
 					continue
 				}
 			}
@@ -341,15 +381,15 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 				continue
 			}
 			th := g.cellHull(col, row)
-			m := collideHullsWithin(&th, &bh, speculativeDistance)
+			m := collideHullsWithin(&th, bh, speculativeDistance)
 			if m.count == 0 {
 				continue
 			}
-			if m, ok = tileFaceOn(grid, g, cellLayers, b.Layer, b.Mask, m, col, row, !solid, &th, &bh); !ok {
+			if m, ok = tileFaceOn(grid, g, cellLayers, bodyLayer, bodyMask, m, col, row, !solid, &th, bh); !ok {
 				continue
 			}
 			sub := g.cell(col, row)
-			if !solid && !oneWay(sub, m.maxDepth()) {
+			if !solid && !oneWay(childIdx, sub, m.maxDepth()) {
 				continue
 			}
 			if m = withoutReportedPoints(m, kept); m.count == 0 {
@@ -359,6 +399,7 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 			m.nx, m.ny = -m.nx, -m.ny
 			m.sub = sub
 			cur := rigidManifoldFrom(m, b, tb)
+			cur.childA = childIdx
 			if hasSurface {
 				surf := surfaceGrid.TileSurfaceAt(col, row)
 				cur.tileSurf = surf
@@ -382,7 +423,7 @@ func (w *RigidWorld) collideTilesOn(grid TileGrid, tb *RigidBody, g *rigidTileGe
 			}
 			if merged := mergeCoplanarTileManifold(g, out[first:], &cur, col, row); merged {
 				// Keep a zero-point sentinel so storeContacts still records this tile cell and wakes a sleeping body if the tile is later removed.
-				out = append(out, rigidManifold{a: b, b: tb, sub: sub, nx: cur.nx, ny: cur.ny})
+				out = append(out, rigidManifold{a: b, b: tb, sub: sub, childA: childIdx, nx: cur.nx, ny: cur.ny})
 				continue
 			}
 			out = append(out, cur)
@@ -404,7 +445,7 @@ func mergeCoplanarTileManifold(g *rigidTileGeom, prev []rigidManifold, cur *rigi
 	}
 	for i := range prev {
 		dst := &prev[i]
-		if dst.count == 0 {
+		if dst.count == 0 || dst.childA != cur.childA {
 			continue
 		}
 		if dst.tileSurf != cur.tileSurf {
@@ -507,10 +548,10 @@ func tileFaceOn(grid TileGrid, g *rigidTileGeom, cellLayers TileGridCellLayers, 
 	return forced, forced.count > 0
 }
 
-// appendTilePieces appends to dst the tiles of Tiles and TileLayers a sweep of b inside the box (minX, minY)-(maxX, maxY) may hit: every solid tile with an open face, and every one-way tile whose top b starts above, moving down by dy. start is b's hull at the start of the step.
-func (w *RigidWorld) appendTilePieces(b *RigidBody, start *hull, dy, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
+// appendTilePieces appends to dst the tiles of Tiles and TileLayers a sweep of b inside the box (minX, minY)-(maxX, maxY) may hit: every solid tile with an open face, and every one-way tile whose top b starts above, moving down by dy. startBottom is b's lowest Y coordinate at the start of the step.
+func (w *RigidWorld) appendTilePieces(b *RigidBody, startBottom, dy, minX, minY, maxX, maxY float64, dst []ccdCandidate) []ccdCandidate {
 	appendSlot := func(grid TileGrid, tb *RigidBody, g *rigidTileGeom) {
-		if grid == nil || !g.valid || !CanCollideRigid(b, tb) {
+		if grid == nil || !g.valid || !bodiesMayCollide(b, tb) {
 			return
 		}
 		minCol, minRow, maxCol, maxRow, ok := g.cellRange(minX, minY, maxX, maxY)
@@ -518,12 +559,12 @@ func (w *RigidWorld) appendTilePieces(b *RigidBody, start *hull, dy, minX, minY,
 			return
 		}
 		cellLayers, hasCellLayers := grid.(TileGridCellLayers)
-		_, _, _, startBottom := start.bounds()
+		bodyLayer, bodyMask := bodyAggregateLayers(b)
 		for row := minRow; row <= maxRow; row++ {
 			for col := minCol; col <= maxCol; col++ {
 				if hasCellLayers {
 					cl, cm := cellLayers.TileLayersAt(col, row)
-					if !layersInteract(b.Layer, b.Mask, cl, cm) {
+					if !layersInteract(bodyLayer, bodyMask, cl, cm) {
 						continue
 					}
 				}
@@ -531,10 +572,10 @@ func (w *RigidWorld) appendTilePieces(b *RigidBody, start *hull, dy, minX, minY,
 				switch {
 				case flags&TileSolid != 0:
 					// A tile whose every face a neighbour covers can only be reached through a neighbour.
-					if solidTileOn(grid, g, cellLayers, b.Layer, b.Mask, col, row-1) &&
-						solidTileOn(grid, g, cellLayers, b.Layer, b.Mask, col+1, row) &&
-						solidTileOn(grid, g, cellLayers, b.Layer, b.Mask, col, row+1) &&
-						solidTileOn(grid, g, cellLayers, b.Layer, b.Mask, col-1, row) {
+					if solidTileOn(grid, g, cellLayers, bodyLayer, bodyMask, col, row-1) &&
+						solidTileOn(grid, g, cellLayers, bodyLayer, bodyMask, col+1, row) &&
+						solidTileOn(grid, g, cellLayers, bodyLayer, bodyMask, col, row+1) &&
+						solidTileOn(grid, g, cellLayers, bodyLayer, bodyMask, col-1, row) {
 						continue
 					}
 				case flags&TileOneWay != 0:
@@ -546,7 +587,13 @@ func (w *RigidWorld) appendTilePieces(b *RigidBody, start *hull, dy, minX, minY,
 					continue
 				}
 				if h := g.cellHull(col, row); h.finite() {
-					dst = append(dst, ccdCandidate{st: tb, sub: g.cell(col, row), h: h})
+					var cl, cm LayerMask
+					if hasCellLayers {
+						cl, cm = cellLayers.TileLayersAt(col, row)
+					} else {
+						cl, cm = tb.Layer, tb.Mask
+					}
+					dst = append(dst, ccdCandidate{st: tb, sub: g.cell(col, row), h: h, layer: effectiveLayer(cl), mask: effectiveLayer(cm)})
 				}
 			}
 		}

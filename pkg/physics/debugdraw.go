@@ -320,6 +320,13 @@ func drawShape(d *core.Drawing, s Shape, st resolvedStyle) {
 			d.ClosePath()
 		}
 		d.Stroke()
+	case ShapeCompound:
+		if s.Compound == nil {
+			return
+		}
+		for i := range s.Compound.Children {
+			drawShape(d, s.Compound.Children[i].LocalShape(), st)
+		}
 	}
 }
 
