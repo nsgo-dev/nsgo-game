@@ -922,6 +922,8 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 					}
 					key.occluderCount++
 					mix32(occ.LightMask)
+					mix32(uint32(effectiveCullMode(occ.CullMode)))
+					mixBool(occ.Open)
 					mix32(uint32(len(occ.Vertices)))
 					for _, pt := range occ.Vertices {
 						mixF32(float32(pt.X))

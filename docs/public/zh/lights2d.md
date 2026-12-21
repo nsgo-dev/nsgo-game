@@ -45,14 +45,14 @@ lighting.Draw(d, worldBounds)
 ```
 
 - **Overlay 叠加（`Mode: lights2d.Overlay`，零值即默认）**：不使用离屏缓冲，直接以 source-over 把 `Ambient` 作为暗场色调绘制，再叠加各光源，节省内存与填充率，适合低功耗设备。在 `Overlay` 模式下，当 `Scene.LightComposite` 未设置（零值 `0`）时默认使用加法混合 `core.CompositeLighter`；可直接赋值 `core.CompositeScreen` 或调用 `lighting.SetLightComposite(core.CompositeSourceOver)` 自定义，并用 `lighting.EffectiveLightComposite()` 查询当前生效模式。
-- **乘法光照缓冲（`Mode: lights2d.Multiply`，需显式启用）**：`Scene.Draw` 将 `Ambient`（作为按其 Alpha 缩放的不透明基底光色，因此 `Ambient` 为零时光照范围以外全黑）与全部活跃光源渲染到按内容哈希缓存的离屏光照缓冲（`core.OffscreenCanvas`），再用 `core.CompositeMultiply` 叠乘到受光图层上。色彩相乘表现真实（红光照在蓝墙上保持暗沉而非泛粉白），且静态帧直接复用缓存离屏表面无需重绘。可设置 `Scene.BufferScale`（如 `0.5`）在移动 GPU 上以半分辨率渲染光照缓冲。由 `*.scene.yaml` 构建的场景保持 `Overlay` 默认值，其 `ambientColor` 仍表示暗场色调；如需启用，在 Go 中设置 `built.Lights2D.Mode = lights2d.Multiply`（`SyncLights2D` 会保留该模式）。
+- **乘法光照缓冲（`Mode: lights2d.Multiply`，需显式启用）**：`Scene.Draw` 将 `Ambient`（作为按其 Alpha 缩放的不透明基底光色，因此 `Ambient` 为零时光照范围以外全黑）与全部活跃光源渲染到按内容哈希缓存的离屏光照缓冲（`core.OffscreenCanvas`），再用 `core.CompositeMultiply` 叠乘到受光图层上。色彩相乘表现真实（红光照在蓝墙上保持暗沉而非泛粉白），且静态帧直接复用缓存离屏表面无需重绘。可设置 `Scene.BufferScale`（如 `0.5`）在移动 GPU 上以半分辨率渲染光照缓冲。由 `*.scene.yaml` 构建的场景保持 `Overlay` 默认值，除非通过 `lighting2d:` 配置了 `mode: multiply`、`bufferScale` 或 `lightComposite`（在 `Doc.Lighting2D` 未变更时，`SyncLights2D` 会保留 Go 侧运行时覆盖）。
 - **点光源、聚光灯、贴图光源与平行方向光**：
   - `NewLight(x, y, radius, color)` 创建默认启用的全向点光源，`Intensity: 1`，二次衰减 `Falloff: 2`。
   - 将 `ConeSpread` 设为 `(0, 2*math.Pi)` 即可变为方向聚光灯，沿 `ConeAngle` 做 smoothstep 角度衰减（以 16 层同心嵌套径向渐变扇形近似）。
-  - 设置 `Light.Texture` 可用投影贴图（cookie）替代解析径向渐变，以 `(X, Y)` 为中心、按 `ConeAngle` 旋转、受 `Color` 与 `Intensity` 染色，并按 `TextureScale` 缩放（`<= 0` 默认为 `1`）。
+  - 设置 `Light.Texture` 可用投影贴图（cookie）替代解析径向渐变，中心位于 `(X, Y)` 加上光源局部偏移 `Light.TextureOffset`（随 `ConeAngle` 旋转），受 `Color` 与 `Intensity` 染色并按 `TextureScale` 缩放（`<= 0` 默认为 `1`）；阴影仍从 `(X, Y)` 投射，与 `TextureOffset` 相互独立。
   - `DirectionalLight{Angle, Color, Energy, MaxDistance}` 沿 `Angle`（弧度：`0 = +X`、`pi/2 = +Y`）照亮整个视口，并在遮挡体后方投射最长 `MaxDistance`（`<= 0` 时覆盖视口对角线）的平行阴影。设置 `Disabled: true` 可关闭平行光，零值结构体字面量默认即生效。
 - **混合模式（`Blend`）**：可将 `Light.Blend` 或 `DirectionalLight.Blend` 设为 `BlendAdd`（默认加法）、`BlendSubtract`（减法扣暗，下限钳制在 `0`）或 `BlendMix`（按源覆盖混合至光源色）。
-- 可通过 `light.AttenuationAt(x, y)`、`scene.EvaluateAt(x, y)` 或 `scene.EvaluateAtMask(x, y, itemMask)` 在 CPU 侧查询任意世界坐标的精确照度。
+- 可通过 `light.AttenuationAt(x, y)`、`scene.EvaluateAt(x, y)`、`scene.EvaluateAtMask(x, y, itemMask)` 或 `scene.EvaluateAtRange(x, y, itemMask, rf)` 在 CPU 侧查询任意世界坐标的精确照度。
 
 | 改造前（`Mode: Overlay`） | 改造后（`Mode: Multiply` 光照缓冲） |
 | --- | --- |
@@ -64,25 +64,30 @@ lighting.Draw(d, worldBounds)
 
 - **`scene.Layer.LightMask`**（通过 `NewLayer`、`NewParallaxLayer` 或未显式设置的结构体字面量默认为 `1`）：调用 `layer.SetLightMask(0)` 可显式将图层设为**不受光**，调用 `layer.SetLightMask(1 << 1)` 可分配自定义掩码位。`scene.Scene.DrawLit(d, drawLight)` 按图层原有顺序绘制：`EffectiveLightMask()` 相同的相邻世界图层绘制完后一起受光，不受光世界图层（`EffectiveLightMask() == 0`）与 `SpaceScreen` 屏幕图层保持原位且不受光照。位于不受光内容或前一组受光图层之上的一组图层会在离屏表面中受光（相机有尺寸时），光照不会压暗其下方已绘制的内容。
 - **`Light.ItemMask` / `DirectionalLight.ItemMask`**：为 `0` 时照亮全部受光图层；非零时仅照亮掩码有公共位的图层/对象（`Scene.DrawMask(d, bounds, mask)`）。
+- **图层与 Z 范围边界（`RangeLayerMin`/`RangeLayerMax`、`RangeZMin`/`RangeZMax`）**：`Light` 与 `DirectionalLight` 均支持可选 `*int` 闭区间范围边界（`nil` 表示该侧无界，因此 `0` 与负数均为合法边界；可配合 `SetLayerRange` / `SetZRange` 便捷设置）。向 `Scene.DrawMaskRange` / `Scene.EvaluateAtRange`（或 `scene.Scene.DrawLitRange` 与 `sceneformat.BuiltScene.Draw` / `DrawLayersLit` / `DrawLayersLitRange`）传入 `lights2d.RangeFilter`，即可在不占用 `ItemMask` 位的前提下按深度范围限定光照。
 - **`Light.ShadowMask` / `DirectionalLight.ShadowMask`** 与 **`Occluder.LightMask`**：遮挡体的零值 `LightMask` 默认为 `DefaultLightMask`（`1`）。光源 `ShadowMask == 0` 时测试所有遮挡体；非零时仅测试有效 `LightMask` 有公共位的遮挡体。
 - 在 `*.scene.yaml` 中，可在图层与对象上设置 `lightMask`（场景 `version: 4`；对象设为 `0` 表示不受光，并在所在图层的光照之后立即绘制，如发光符文），也可在 `occluder2d` 组件上设置（组件 `version: 2`）。`BuiltScene.Draw` 与编辑器的光照预览按与 `DrawLit` 相同的方式保持图层顺序。
 
 ## 可见性多边形阴影遮挡体、阴影着色与柔化阴影
 
-通过 `RectOccluder`、`PolygonOccluder` 或 `SegmentOccluder` 将墙体、柱子或瓦片碰撞体加入 `Scene.Occluders`：
+通过 `RectOccluder`、`PolygonOccluder`、`PolylineOccluder` 或 `SegmentOccluder` 将墙体、柱子、围栏或瓦片碰撞体加入 `Scene.Occluders`：
 
 ```go
 wall := lights2d.RectOccluder(core.Bounds{Origin: core.Point{X: 200, Y: 90}, Size: core.Size{Width: 48, Height: 64}})
 wall.LightMask = 1
+wall.CullMode = lights2d.CullCounterClockwise // 照亮墙体迎光面，同时由背面在墙后投下阴影
 
-lighting.Occluders = []lights2d.Occluder{
-	wall,
-	lights2d.SegmentOccluder(lights2d.Segment{
-		A: core.Point{X: 80, Y: 180},
-		B: core.Point{X: 160, Y: 180},
-	}),
-}
+fence := lights2d.PolylineOccluder(
+	core.Point{X: 80, Y: 180},
+	core.Point{X: 140, Y: 180},
+	core.Point{X: 160, Y: 210},
+)
+
+lighting.Occluders = []lights2d.Occluder{wall, fence}
 ```
+
+- **单面遮挡体面剔除（`Occluder.CullMode`）**：`CullDisabled`（默认）将所有边视为双面；`CullClockwise` 与 `CullCounterClockwise` 在 Y 轴向下的 2D 坐标系中按相对光源的顺/逆时针缠绕剔除边，并在 `VisibilityPolygon`、`Visible`、`EvaluateAt`、方向光阴影四边形、1D 阴影贴图与 `NormalSprite` 全路径保持一致。对顺时针矩形（如 `RectOccluder`），`CullCounterClockwise` 会让光线照亮墙体迎光面及内部、由背面在墙后投下精确阴影（逆时针多边形则使用 `CullClockwise`）。
+- **开放折线遮挡体（`Occluder.Open` / `PolylineOccluder`）**：设置 `Open: true`（或用 `PolylineOccluder` 构造）会在所有阴影、可见性与 SDF 路径中省略末顶点回连首顶点的闭合边。
 
 对于瓦片地图，[`tileshape.View`](tileshape.md) 会把实心格子与逐瓦片碰撞形状合并为遮挡体，投下相同的阴影而线段少得多：设置 `lighting.Occluders = view.Occluders()`，地图改变后再设置一次。
 
@@ -123,4 +128,4 @@ knight.Draw(d, lighting)
 
 ## 在场景文件中编排光源与遮挡体
 
-可以直接在 `*.scene.yaml` 场景文件中声明 `ambientColor`、图层与对象 `lightMask`、`light2d` 第 2 版组件（点光源、聚光灯、贴图光源、平行光、混合模式、阴影颜色与柔化、法线高度、物体/阴影掩码）以及带 `lightMask` 的 `occluder2d` 矩形/多边形/瓦片地图遮挡体，并在 [`game/editor`](editor.md#内置-2d-光照与遮挡体组件887) 中通过实时光照预览与交互手柄进行编辑。现有 `version: 1` 的 `light2d` 组件保持向后兼容。`sceneformat.Build` 会将其构建为 `BuiltScene.Lights2D`，`BuiltScene.Draw` 按每个世界图层的 `LightMask` 施加光照，并在光照之后绘制不受光图层与不受光对象。
+可以直接在 `*.scene.yaml` 场景文件中声明 `ambientColor`、`lighting2d`（`mode: overlay | multiply`、`(0, 2]` 范围的 `bufferScale`、`lightComposite: lighter | screen | sourceOver`）、图层与对象 `lightMask`、`light2d` 第 2 版组件（点光源、聚光灯、带 `textureOffsetX`/`textureOffsetY` 的贴图光源、平行光、混合模式、阴影颜色与柔化、法线高度、物体/阴影掩码及可选 `rangeLayerMin`/`rangeLayerMax`/`rangeZMin`/`rangeZMax`）以及带 `lightMask`、`cullMode` 与 `closed` 的 `occluder2d` 矩形/多边形/开放折线/瓦片地图遮挡体，并在 [`game/editor`](editor.md#内置-2d-光照与遮挡体组件887) 中通过实时光照预览与交互手柄进行编辑。现有 `version: 1` 的 `light2d` 与 `occluder2d` 组件保持向后兼容。`sceneformat.Build` 会将其构建为 `BuiltScene.Lights2D`，`BuiltScene.Draw` 按每个世界图层的 `LightMask` 与光源的图层/Z 范围施加光照，并在光照之后绘制不受光图层与不受光对象。

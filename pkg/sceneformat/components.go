@@ -531,6 +531,11 @@ func validateObjectComponents(o *ObjectDoc, reg *ComponentRegistry, objIDs map[s
 				return err
 			}
 		}
+		if n == Light2DComponentName || n == Occluder2DComponentName {
+			if err := checkLights2DCrossFields(o.ID, n, o.Components[n]); err != nil {
+				return err
+			}
+		}
 		if objIDs != nil {
 			if err := validateComponentObjectRefs(o.ID, n, o.Components[n], reg, objIDs); err != nil {
 				return err

@@ -50,6 +50,14 @@
       "description": "AmbientColor is an optional CSS color string parsed with core.ParseColor (for example \"rgba(12, 16, 30, 0.85)\" or \"#0c101ed8\") that sets the 2D lighting ambient darkness tint (lights2d.Scene.Ambient). Both versions accept it.",
       "type": "string"
     },
+    "lighting2d": {
+      "description": "Lighting2D optionally configures scene-wide 2D lighting settings (lights2d.Scene.Mode, BufferScale, and LightComposite).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Lighting2DDoc"
+        }
+      ]
+    },
     "modulate": {
       "description": "Modulate is an optional hex color (\"#rrggbb\" or \"#rrggbbaa\") multiplying every layer of the scene; empty leaves the scene untinted.",
       "type": "string"
@@ -2292,6 +2300,16 @@
           "default": 1,
           "minimum": 0
         },
+        "textureOffsetX": {
+          "description": "Local horizontal offset of the cookie texture relative to the shadow-casting origin (version 2).",
+          "type": "number",
+          "default": 0
+        },
+        "textureOffsetY": {
+          "description": "Local vertical offset of the cookie texture relative to the shadow-casting origin (version 2).",
+          "type": "number",
+          "default": 0
+        },
         "blend": {
           "description": "Light buffer blend mode: \"add\", \"subtract\", or \"mix\" (version 2).",
           "type": "string",
@@ -2338,6 +2356,22 @@
           "minimum": 0,
           "maximum": 4294967295
         },
+        "rangeLayerMin": {
+          "description": "Optional minimum layer order illuminated by this light (version 2; omitted leaves the lower bound open).",
+          "type": "integer"
+        },
+        "rangeLayerMax": {
+          "description": "Optional maximum layer order illuminated by this light (version 2; omitted leaves the upper bound open).",
+          "type": "integer"
+        },
+        "rangeZMin": {
+          "description": "Optional minimum item/object Z order illuminated by this light (version 2; omitted leaves the lower bound open).",
+          "type": "integer"
+        },
+        "rangeZMax": {
+          "description": "Optional maximum item/object Z order illuminated by this light (version 2; omitted leaves the upper bound open).",
+          "type": "integer"
+        },
         "enabled": {
           "description": "Turns the light on or off.",
           "type": "boolean",
@@ -2352,6 +2386,37 @@
           "description": "Local vertical offset from the object origin.",
           "type": "number",
           "default": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Lighting2DDoc": {
+      "description": "Lighting2DDoc configures scene-wide 2D lighting settings (lights2d.Scene.Mode, BufferScale, and LightComposite) on SceneDoc.Lighting2D.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Mode selects how 2D lighting composites onto lit world layers: \"overlay\" (default) or \"multiply\".",
+          "type": "string",
+          "enum": [
+            "overlay",
+            "multiply"
+          ]
+        },
+        "bufferScale": {
+          "description": "BufferScale sets the backing pixel scale of the offscreen light buffer in multiply mode, in (0, 2]; nil defaults to 1 (for example 0.5 for half-resolution lighting).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 2
+        },
+        "lightComposite": {
+          "description": "LightComposite selects how additive light glows composite in overlay mode: \"lighter\" (default), \"screen\", or \"sourceOver\".",
+          "type": "string",
+          "enum": [
+            "lighter",
+            "screen",
+            "sourceOver"
+          ]
         }
       },
       "additionalProperties": false
@@ -3558,7 +3623,7 @@
               ]
             },
             "occluder2d": {
-              "description": "2D shadow-casting occluder: a local rectangle, closed polygon, or tilemap collision geometry.",
+              "description": "2D shadow-casting occluder: a local rectangle, closed polygon, open polyline, or tilemap collision geometry.",
               "allOf": [
                 {
                   "$ref": "#/definitions/Occluder2DComponent"
@@ -4324,7 +4389,7 @@
       "type": "string"
     },
     "Occluder2DComponent": {
-      "description": "2D shadow-casting occluder: a local rectangle, closed polygon, or tilemap collision geometry.",
+      "description": "2D shadow-casting occluder: a local rectangle, closed polygon, open polyline, or tilemap collision geometry.",
       "type": "object",
       "properties": {
         "version": {
@@ -4335,12 +4400,13 @@
           "maximum": 2
         },
         "shape": {
-          "description": "Occluder geometry: \"rect\", \"polygon\", or \"tilemap\" (taken from tile collision via tileshape).",
+          "description": "Occluder geometry: \"rect\", \"polygon\", \"polyline\" (version 2), or \"tilemap\" (taken from tile collision via tileshape).",
           "type": "string",
           "default": "rect",
           "enum": [
             "rect",
             "polygon",
+            "polyline",
             "tilemap"
           ]
         },
@@ -4357,17 +4423,17 @@
           "minimum": 0
         },
         "offsetX": {
-          "description": "Local horizontal offset from the object origin (rect and polygon).",
+          "description": "Local horizontal offset from the object origin (rect, polygon, and polyline).",
           "type": "number",
           "default": 0
         },
         "offsetY": {
-          "description": "Local vertical offset from the object origin (rect and polygon).",
+          "description": "Local vertical offset from the object origin (rect, polygon, and polyline).",
           "type": "number",
           "default": 0
         },
         "points": {
-          "description": "Local [x, y] vertices of a closed polygon (shape: polygon).",
+          "description": "Local [x, y] vertices of a polygon or open polyline (shape: polygon or polyline).",
           "type": "array",
           "items": {
             "type": "array",
@@ -4377,6 +4443,21 @@
               "type": "number"
             }
           }
+        },
+        "closed": {
+          "description": "Closes the edge from the last polygon vertex back to the first when true; false leaves an open polyline (version 2; shape: polygon).",
+          "type": "boolean",
+          "default": true
+        },
+        "cullMode": {
+          "description": "One-sided shadow face culling in Y-down 2D coordinates: \"disabled\" (double-sided), \"clockwise\", or \"counterClockwise\" (version 2).",
+          "type": "string",
+          "default": "disabled",
+          "enum": [
+            "disabled",
+            "clockwise",
+            "counterClockwise"
+          ]
         },
         "layer": {
           "description": "Scene layer whose tilemap provides collision occluders (shape: tilemap; empty uses this object's layer or all visible tilemap layers).",

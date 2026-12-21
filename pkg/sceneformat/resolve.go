@@ -155,6 +155,7 @@ func (r *sceneResolver) resolve(doc *SceneDoc, path string) (*SceneDoc, error) {
 		VirtualHeight:   doc.VirtualHeight,
 		BackgroundColor: doc.BackgroundColor,
 		AmbientColor:    doc.AmbientColor,
+		Lighting2D:      doc.Lighting2D.Clone(),
 		Modulate:        doc.Modulate,
 		Camera:          cloneCamera(doc.Camera),
 		Environment:     doc.Environment.Clone(),
@@ -236,6 +237,9 @@ func (r *sceneResolver) inherit(doc, own *SceneDoc) (*SceneDoc, error) {
 	}
 	if own.AmbientColor != "" {
 		out.AmbientColor = own.AmbientColor
+	}
+	if own.Lighting2D != nil {
+		out.Lighting2D = own.Lighting2D
 	}
 	if own.Modulate != "" {
 		out.Modulate = own.Modulate
@@ -903,6 +907,7 @@ func (doc *SceneDoc) Clone() *SceneDoc {
 		return nil
 	}
 	out := *doc
+	out.Lighting2D = doc.Lighting2D.Clone()
 	out.Camera = cloneCamera(doc.Camera)
 	out.Environment = doc.Environment.Clone()
 	out.Tilemaps = cloneTilemaps(doc.Tilemaps)

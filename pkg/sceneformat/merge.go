@@ -132,6 +132,7 @@ func (m *sceneMerger) run() *MergeResult {
 	out.VirtualHeight = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "virtualHeight", m.base.VirtualHeight, m.ours.VirtualHeight, m.theirs.VirtualHeight)
 	out.BackgroundColor = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "backgroundColor", m.base.BackgroundColor, m.ours.BackgroundColor, m.theirs.BackgroundColor)
 	out.AmbientColor = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "ambientColor", m.base.AmbientColor, m.ours.AmbientColor, m.theirs.AmbientColor)
+	out.Lighting2D = m.mergeLighting2D(&sceneSide, m.base.Lighting2D, m.ours.Lighting2D, m.theirs.Lighting2D)
 	out.Modulate = mergeScalar(m, &sceneSide, conflictCtx{scope: "scene"}, "modulate", m.base.Modulate, m.ours.Modulate, m.theirs.Modulate)
 	out.Camera = m.mergeCamera(&sceneSide, m.base.Camera, m.ours.Camera, m.theirs.Camera)
 	out.Environment = m.mergeEnvironment(&sceneSide, m.base.Environment, m.ours.Environment, m.theirs.Environment)
@@ -372,6 +373,49 @@ func mergeScene3DPtr[T any](m *sceneMerger, st *sideTracker, ctx conflictCtx, fi
 	}
 	m.addConflict(MergeConflict{Kind: ConflictField, Scope: ctx.scope, Layer: ctx.layer, Object: ctx.object, Target: ctx.target, Field: field, Base: toYAMLValue(baseVal), Ours: toYAMLValue(oursVal), Theirs: toYAMLValue(theirsVal)})
 	return clone(ours)
+}
+
+func (m *sceneMerger) mergeLighting2D(st *sideTracker, base, ours, theirs *Lighting2DDoc) *Lighting2DDoc {
+	if lighting2DEqual(ours, theirs) {
+		if !lighting2DEqual(ours, base) {
+			st.mark(true, true)
+		}
+		return ours.Clone()
+	}
+	if lighting2DEqual(ours, base) {
+		st.mark(false, true)
+		return theirs.Clone()
+	}
+	if lighting2DEqual(theirs, base) {
+		st.mark(true, false)
+		return ours.Clone()
+	}
+	if base != nil && (ours == nil || theirs == nil) {
+		msg := "deleted on ours, modified on theirs"
+		if theirs == nil {
+			msg = "modified on ours, deleted on theirs"
+		}
+		m.addConflict(MergeConflict{
+			Kind:    ConflictDeleteModify,
+			Scope:   "scene",
+			Field:   "lighting2d",
+			Message: msg,
+			Base:    toYAMLValue(base),
+			Ours:    toYAMLValue(ours),
+			Theirs:  toYAMLValue(theirs),
+		})
+		return ours.Clone()
+	}
+	b := base
+	if b == nil {
+		b = &Lighting2DDoc{}
+	}
+	ctx := conflictCtx{scope: "scene"}
+	return &Lighting2DDoc{
+		Mode:           mergeScalar(m, st, ctx, "lighting2d.mode", b.Mode, ours.Mode, theirs.Mode),
+		BufferScale:    mergePtr(m, st, ctx, "lighting2d.bufferScale", b.BufferScale, ours.BufferScale, theirs.BufferScale),
+		LightComposite: mergeScalar(m, st, ctx, "lighting2d.lightComposite", b.LightComposite, ours.LightComposite, theirs.LightComposite),
+	}
 }
 
 func (m *sceneMerger) mergeCamera(st *sideTracker, base, ours, theirs *CameraDoc) *CameraDoc {
@@ -3383,6 +3427,15 @@ func cameraShakeEqual(a, b *CameraShakeDoc) bool {
 		return a == b
 	}
 	return *a == *b
+}
+
+func lighting2DEqual(a, b *Lighting2DDoc) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Mode == b.Mode &&
+		ptrEqual(a.BufferScale, b.BufferScale) &&
+		a.LightComposite == b.LightComposite
 }
 
 func boundsEqual(a, b *BoundsDoc) bool {

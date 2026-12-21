@@ -196,23 +196,24 @@ type BuiltScene struct {
 	listener2DLastComp   sound.Listener2D
 
 	// Runtime instancing, deferred free, and incremental subsystem ownership state.
-	groups           map[string][]*BuiltObject
-	visTable         *VisibilityLayerTable
-	prefixCounters   map[string]int
-	stepping         int
-	flushingFrees    bool
-	pendingFrees     []string
-	instantiateDepth int
-	instantiateStack []string
-	instantiateDocs  []*SceneDoc
-	boundSignals     []*Signals
-	lightResolver    AssetResolver
-	lightByObj       map[string]*lights2d.Light
-	dirLightByObj    map[string]*lights2d.DirectionalLight
-	occluderOwner    []string
-	lights2DSpare    *lights2d.Scene
-	litOffBase       uint64
-	entityByObj      map[string]entities.Entity
+	groups            map[string][]*BuiltObject
+	visTable          *VisibilityLayerTable
+	prefixCounters    map[string]int
+	stepping          int
+	flushingFrees     bool
+	pendingFrees      []string
+	instantiateDepth  int
+	instantiateStack  []string
+	instantiateDocs   []*SceneDoc
+	boundSignals      []*Signals
+	lightResolver     AssetResolver
+	lightByObj        map[string]*lights2d.Light
+	dirLightByObj     map[string]*lights2d.DirectionalLight
+	occluderOwner     []string
+	lights2DSpare     *lights2d.Scene
+	appliedLighting2D *Lighting2DDoc
+	litOffBase        uint64
+	entityByObj       map[string]entities.Entity
 	// resolver is the AssetResolver Build received. Scene connection handlers use it when they spawn assets.
 	resolver AssetResolver
 	// Runtime data layer state and standalone blueprints.
@@ -726,6 +727,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		return nil, err
 	}
 	built.Lights2D = lights
+	built.appliedLighting2D = doc.Lighting2D.Clone()
 	built.lightByObj = lightByObj
 	built.dirLightByObj = dirLightByObj
 	built.occluderOwner = occluderOwner
@@ -1746,7 +1748,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		d.Save().SetFillColor(s.BackgroundColor).FillRect(0, 0, vw, vh).Restore()
 	}
 
-	drawOneLayer := func(dst *core.Drawing, layer *BuiltLayer, filter objectLightFilter) {
+	drawOneLayerZ := func(dst *core.Drawing, layer *BuiltLayer, filter objectLightFilter, hasZ bool, targetZ int) {
 		scale := layer.effectiveScale()
 		if !isFinite(scale) || scale == 0 || !isFinite(layer.Rotation) {
 			return
@@ -1756,7 +1758,7 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		}
 		view := s.tileView(layer.Space, vw, vh)
 		if layer.Space == SpaceWorld && s.Camera != nil {
-			s.drawWithCameraFiltered(dst, vw, vh, layer, view, scale, filter)
+			s.drawWithCameraFilteredZ(dst, vw, vh, layer, view, scale, filter, hasZ, targetZ)
 			return
 		}
 		hasXform := layer.OffsetX != 0 || layer.OffsetY != 0 || layer.Rotation != 0 || scale != 1
@@ -1772,10 +1774,13 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 				dst.Scale(scale, scale)
 			}
 		}
-		layer.drawWithModulateFiltered(dst, view, s.Modulate, s.CullMask, filter)
+		layer.drawWithModulateFilteredZ(dst, view, s.Modulate, s.CullMask, filter, hasZ, targetZ)
 		if hasXform {
 			dst.Restore()
 		}
+	}
+	drawOneLayer := func(dst *core.Drawing, layer *BuiltLayer, filter objectLightFilter) {
+		drawOneLayerZ(dst, layer, filter, false, 0)
 	}
 
 	if s.SkipLights2D || s.Lights2D == nil {
@@ -1796,12 +1801,24 @@ func (s *BuiltScene) Draw(d *core.Drawing) {
 		visible = append(visible, layer)
 	}
 	hasMasks := s.lights2DHasItemMasks()
-	s.DrawLayersLit(d, visible, vw, vh, drawOneLayer, func(dst *core.Drawing, mask uint32) {
+	hasLayerRange := s.Lights2D.HasLayerRangeBounds()
+	hasZRange := s.Lights2D.HasZRangeBounds()
+	if !hasLayerRange && !hasZRange {
+		s.DrawLayersLit(d, visible, vw, vh, drawOneLayer, func(dst *core.Drawing, mask uint32) {
+			if hasMasks {
+				s.drawLights2DMask(dst, vw, vh, mask)
+			} else {
+				s.drawLights2D(dst, vw, vh)
+			}
+		})
+		return
+	}
+	s.DrawLayersLitRange(d, visible, vw, vh, true, hasZRange, drawOneLayerZ, func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter) {
+		effMask := ^uint32(0)
 		if hasMasks {
-			s.drawLights2DMask(dst, vw, vh, mask)
-		} else {
-			s.drawLights2D(dst, vw, vh)
+			effMask = mask
 		}
+		s.drawLights2DMaskRange(dst, vw, vh, effMask, rf)
 	})
 }
 
@@ -1823,7 +1840,7 @@ func (s *BuiltScene) lights2DHasItemMasks() bool {
 	return false
 }
 
-// DrawLayersLit draws layers into d in the given order with 2D lighting split by light mask; Draw uses it for the scene's visible layers, and the editor for its lighting preview. Consecutive world-space layers with the same non-zero LightMask form a run: drawLayer draws the run, then drawLights(dst, mask) lights it. Screen-space layers, world layers with LightMask 0, and objects with LightMask 0 (drawn with LightPartUnlit right after their layer's run) keep their place in the order and are never lit. When unlit content or an earlier run was already drawn, a run is lit in an offscreen surface of width by height points so the light pass does not darken what lies beneath; with no size it is lit in place. When layers has no world-space layer, drawLights(d, all bits) runs first, as before any layer.
+// DrawLayersLit draws layers into d in the given order with 2D lighting split by light mask (and by Layer.Order when s.Lights2D carries layer range bounds); Draw uses it for the scene's visible layers, and the editor for its lighting preview. Consecutive world-space layers with the same non-zero LightMask (and the same Order when layer range bounds are active) form a run: drawLayer draws the run, then drawLights(dst, mask) lights it. Screen-space layers, world layers with LightMask 0, and objects with LightMask 0 (drawn with LightPartUnlit right after their layer's run) keep their place in the order and are never lit. When unlit content or an earlier run was already drawn, a run is lit in an offscreen surface of width by height points so the light pass does not darken what lies beneath; with no size it is lit in place. When layers has no world-space layer, drawLights(d, all bits) runs first, as before any layer.
 func (s *BuiltScene) DrawLayersLit(d *core.Drawing, layers []*BuiltLayer, width, height float32, drawLayer func(dst *core.Drawing, layer *BuiltLayer, part LightPart), drawLights func(dst *core.Drawing, mask uint32)) {
 	if s == nil || d == nil || drawLayer == nil {
 		return
@@ -1831,6 +1848,34 @@ func (s *BuiltScene) DrawLayersLit(d *core.Drawing, layers []*BuiltLayer, width,
 	if drawLights == nil {
 		for _, l := range layers {
 			drawLayer(d, l, LightPartAll)
+		}
+		return
+	}
+	splitLayer := s.Lights2D != nil && s.Lights2D.HasLayerRangeBounds()
+	s.DrawLayersLitRange(d, layers, width, height, splitLayer, false,
+		func(dst *core.Drawing, layer *BuiltLayer, part LightPart, _ bool, _ int) {
+			drawLayer(dst, layer, part)
+		},
+		func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter) {
+			if splitLayer && (rf.HasLayer || rf.HasZ) {
+				s.Lights2D.WithRange(rf, func() {
+					drawLights(dst, mask)
+				})
+				return
+			}
+			drawLights(dst, mask)
+		},
+	)
+}
+
+// DrawLayersLitRange draws layers into d in the given order with 2D lighting split by light mask, optional Layer.Order boundaries (splitLayer), and optional ascending Z slices within each lit world layer (splitZ).
+func (s *BuiltScene) DrawLayersLitRange(d *core.Drawing, layers []*BuiltLayer, width, height float32, splitLayer, splitZ bool, drawLayer func(dst *core.Drawing, layer *BuiltLayer, part LightPart, hasZ bool, z int), drawLights func(dst *core.Drawing, mask uint32, rf lights2d.RangeFilter)) {
+	if s == nil || d == nil || drawLayer == nil {
+		return
+	}
+	if drawLights == nil {
+		for _, l := range layers {
+			drawLayer(d, l, LightPartAll, false, 0)
 		}
 		return
 	}
@@ -1843,7 +1888,7 @@ func (s *BuiltScene) DrawLayersLit(d *core.Drawing, layers []*BuiltLayer, width,
 		}
 	}
 	if !hasWorld {
-		drawLights(d, ^uint32(0))
+		drawLights(d, ^uint32(0), lights2d.RangeFilter{})
 	}
 	canIsolate := width > 0 && height > 0
 	drewBelow := false
@@ -1851,34 +1896,83 @@ func (s *BuiltScene) DrawLayersLit(d *core.Drawing, layers []*BuiltLayer, width,
 	for i := 0; i < len(layers); {
 		l := layers[i]
 		if l.Space != SpaceWorld || l.LightMask == 0 {
-			drawLayer(d, l, LightPartAll)
+			drawLayer(d, l, LightPartAll, false, 0)
 			drewBelow = true
 			i++
 			continue
 		}
 		mask := l.LightMask
+		if splitZ {
+			zs := l.distinctZs()
+			if len(zs) == 0 {
+				rf := lights2d.RangeFilter{HasLayer: splitLayer, Layer: l.Order, HasZ: true, Z: 0}
+				drawGroup := func(dst *core.Drawing) {
+					drawLayer(dst, l, LightPartAll, true, 0)
+				}
+				if drewBelow && canIsolate {
+					s.drawIsolatedLitRun(d, width, height, runIdx, drawGroup, func(dst *core.Drawing) { drawLights(dst, mask, rf) })
+				} else {
+					drawGroup(d)
+					drawLights(d, mask, rf)
+				}
+				drewBelow = true
+				runIdx++
+				i++
+				continue
+			}
+			for _, z := range zs {
+				hasLit, hasUnlit := l.hasLitOrUnlitAtZ(z)
+				if hasLit {
+					part := LightPartAll
+					if hasUnlit {
+						part = LightPartLit
+					}
+					rf := lights2d.RangeFilter{HasLayer: splitLayer, Layer: l.Order, HasZ: true, Z: z}
+					drawSlice := func(dst *core.Drawing) {
+						drawLayer(dst, l, part, true, z)
+					}
+					if drewBelow && canIsolate {
+						s.drawIsolatedLitRun(d, width, height, runIdx, drawSlice, func(dst *core.Drawing) { drawLights(dst, mask, rf) })
+					} else {
+						drawSlice(d)
+						drawLights(d, mask, rf)
+					}
+					drewBelow = true
+					runIdx++
+				}
+				if hasUnlit {
+					drawLayer(d, l, LightPartUnlit, true, z)
+					drewBelow = true
+				}
+			}
+			i++
+			continue
+		}
+
+		order := l.Order
 		end := i + 1
-		for end < len(layers) && !unlitObjs[end-1] && layers[end].Space == SpaceWorld && layers[end].LightMask == mask {
+		for end < len(layers) && !unlitObjs[end-1] && layers[end].Space == SpaceWorld && layers[end].LightMask == mask && (!splitLayer || layers[end].Order == order) {
 			end++
 		}
 		group, groupUnlit := layers[i:end], unlitObjs[i:end]
+		rf := lights2d.RangeFilter{HasLayer: splitLayer, Layer: order}
 		drawGroup := func(dst *core.Drawing) {
 			for j, gl := range group {
 				part := LightPartAll
 				if groupUnlit[j] {
 					part = LightPartLit
 				}
-				drawLayer(dst, gl, part)
+				drawLayer(dst, gl, part, false, 0)
 			}
 		}
 		if drewBelow && canIsolate {
-			s.drawIsolatedLitRun(d, width, height, runIdx, drawGroup, func(dst *core.Drawing) { drawLights(dst, mask) })
+			s.drawIsolatedLitRun(d, width, height, runIdx, drawGroup, func(dst *core.Drawing) { drawLights(dst, mask, rf) })
 		} else {
 			drawGroup(d)
-			drawLights(d, mask)
+			drawLights(d, mask, rf)
 		}
 		if groupUnlit[len(group)-1] {
-			drawLayer(d, group[len(group)-1], LightPartUnlit)
+			drawLayer(d, group[len(group)-1], LightPartUnlit, false, 0)
 		}
 		drewBelow = true
 		runIdx++
@@ -2001,6 +2095,10 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 }
 
 func (s *BuiltScene) drawWithCameraFiltered(d *core.Drawing, vw, vh float32, layer *BuiltLayer, view *tilemap.Camera, scale float32, lightFilter objectLightFilter) {
+	s.drawWithCameraFilteredZ(d, vw, vh, layer, view, scale, lightFilter, false, 0)
+}
+
+func (s *BuiltScene) drawWithCameraFilteredZ(d *core.Drawing, vw, vh float32, layer *BuiltLayer, view *tilemap.Camera, scale float32, lightFilter objectLightFilter, hasZ bool, targetZ int) {
 	cam := s.Camera
 	zoom := cam.EffectiveZoom()
 	cx, cy := vw/2, vh/2
@@ -2035,7 +2133,7 @@ func (s *BuiltScene) drawWithCameraFiltered(d *core.Drawing, vw, vh float32, lay
 
 	// Identity camera and layer transform without repeat needs no Save/Restore wrapper.
 	if zoom == 1 && cam.Rotation == 0 && cx-pcamX == 0 && cy-pcamY == 0 && layer.Rotation == 0 && scale == 1 && !rx && !ry {
-		layer.drawWithModulateFiltered(d, layerView, s.Modulate, s.CullMask, lightFilter)
+		layer.drawWithModulateFilteredZ(d, layerView, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 		return
 	}
 
@@ -2065,7 +2163,7 @@ func (s *BuiltScene) drawWithCameraFiltered(d *core.Drawing, vw, vh float32, lay
 		d.Scale(scale, scale)
 	}
 	if !rx && !ry {
-		layer.drawWithModulateFiltered(d, layerView, s.Modulate, s.CullMask, lightFilter)
+		layer.drawWithModulateFilteredZ(d, layerView, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 	} else {
 		for row := minRow; row <= maxRow; row++ {
 			var ty float32
@@ -2088,7 +2186,7 @@ func (s *BuiltScene) drawWithCameraFiltered(d *core.Drawing, vw, vh float32, lay
 					d.Save()
 					d.Translate(tx, ty)
 				}
-				layer.drawWithModulateFiltered(d, tileView, s.Modulate, s.CullMask, lightFilter)
+				layer.drawWithModulateFilteredZ(d, tileView, s.Modulate, s.CullMask, lightFilter, hasZ, targetZ)
 				if tx != 0 || ty != 0 {
 					d.Restore()
 				}

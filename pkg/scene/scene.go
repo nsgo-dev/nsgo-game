@@ -381,6 +381,19 @@ func (s *Scene) Draw(d *core.Drawing) {
 	}
 }
 
+// LitRange describes the light mask, layer order, and optional item Z value of
+// a lighting pass invoked by Scene.DrawLitRange.
+type LitRange struct {
+	// Mask is the layer's effective 32-bit light mask (always non-zero).
+	Mask uint32
+	// Layer is the Layer.Order of the layer being lit.
+	Layer int
+	// HasZ reports whether this pass is scoped to a single Z slice inside the layer.
+	HasZ bool
+	// Z is the draw Z value of the slice when HasZ is true.
+	Z int
+}
+
 // DrawLit draws visible layers in order with per-layer 2D lighting partitioned by Layer.EffectiveLightMask. Consecutive world-space layers with the same non-zero mask form a run, and drawLight(d, mask) lights each run right after it draws. Unlit world-space layers (EffectiveLightMask() == 0) and screen-space layers keep their place in the order and are never lit: when unlit content or an earlier run was already drawn, a run is lit in an offscreen surface (when Camera carries positive Width and Height) so the light pass does not darken what lies beneath. When drawLight is nil, DrawLit behaves like Draw.
 func (s *Scene) DrawLit(d *core.Drawing, drawLight func(d *core.Drawing, mask uint32)) {
 	if s == nil || d == nil {
@@ -421,12 +434,15 @@ func (s *Scene) DrawLit(d *core.Drawing, drawLight func(d *core.Drawing, mask ui
 			end++
 		}
 		group := visible[i:end]
-		if drewBelow && canIsolate {
-			s.drawIsolatedLitRun(d, group, mask, runIdx, drawLight)
-		} else {
+		drawGroup := func(dst *core.Drawing) {
 			for _, gl := range group {
-				gl.drawWithStatsAndTint(d, s.Camera, s.Stats, s.Tint)
+				gl.drawWithStatsAndTint(dst, s.Camera, s.Stats, s.Tint)
 			}
+		}
+		if drewBelow && canIsolate {
+			s.drawIsolatedLitRunFunc(d, runIdx, drawGroup, func(dst *core.Drawing) { drawLight(dst, mask) })
+		} else {
+			drawGroup(d)
 			drawLight(d, mask)
 		}
 		drewBelow = true
@@ -435,7 +451,203 @@ func (s *Scene) DrawLit(d *core.Drawing, drawLight func(d *core.Drawing, mask ui
 	}
 }
 
-func (s *Scene) drawIsolatedLitRun(d *core.Drawing, group []*Layer, mask uint32, runIdx int, drawLight func(d *core.Drawing, mask uint32)) {
+// DrawLitRange draws visible layers in order with per-layer and optional per-Z
+// 2D lighting so lights with layer-order or Z range bounds affect only matching
+// layers and items.
+//
+// When splitZ is false, consecutive world-space layers sharing both
+// EffectiveLightMask() and Order form a run and drawLight receives
+// LitRange{Mask, Layer}. When splitZ is true, each lit world-space layer is
+// split into ascending Z slices (by Item.Z / Drawable.Z, or Sprite.Z when a
+// Batch item's Z is 0) and drawLight receives LitRange{Mask, Layer, HasZ: true, Z}
+// for each slice. Unlit world-space layers (EffectiveLightMask() == 0) and
+// screen-space layers keep their place in the order and are never lit. When
+// drawLight is nil, DrawLitRange behaves like Draw.
+func (s *Scene) DrawLitRange(d *core.Drawing, splitZ bool, drawLight func(d *core.Drawing, r LitRange)) {
+	if s == nil || d == nil {
+		return
+	}
+	if drawLight == nil {
+		s.Draw(d)
+		return
+	}
+	if s.Tint != 0 && s.Tint&0xff == 0 {
+		return
+	}
+	layers := s.sortedLayers()
+	defer clear(s.order)
+
+	var visible []*Layer
+	for _, l := range layers {
+		if l == nil || !l.Visible || !layerVisibleForMask(l.VisibilityLayers, s.CullMask) {
+			continue
+		}
+		visible = append(visible, l)
+	}
+
+	canIsolate := s.Camera != nil && s.Camera.Width > 0 && s.Camera.Height > 0
+	drewBelow := false
+	runIdx := 0
+	for i := 0; i < len(visible); {
+		l := visible[i]
+		mask := l.EffectiveLightMask()
+		if l.Space == SpaceScreen || mask == 0 {
+			l.drawWithStatsAndTint(d, s.Camera, s.Stats, s.Tint)
+			drewBelow = true
+			i++
+			continue
+		}
+		if !splitZ {
+			order := l.Order
+			end := i + 1
+			for end < len(visible) && visible[end].Space != SpaceScreen && visible[end].EffectiveLightMask() == mask && visible[end].Order == order {
+				end++
+			}
+			group := visible[i:end]
+			r := LitRange{Mask: mask, Layer: order}
+			drawGroup := func(dst *core.Drawing) {
+				for _, gl := range group {
+					gl.drawWithStatsAndTint(dst, s.Camera, s.Stats, s.Tint)
+				}
+			}
+			if drewBelow && canIsolate {
+				s.drawIsolatedLitRunFunc(d, runIdx, drawGroup, func(dst *core.Drawing) { drawLight(dst, r) })
+			} else {
+				drawGroup(d)
+				drawLight(d, r)
+			}
+			drewBelow = true
+			runIdx++
+			i = end
+			continue
+		}
+
+		zs := l.distinctZs()
+		if len(zs) == 0 {
+			zs = []int{0}
+		}
+		for _, z := range zs {
+			r := LitRange{Mask: mask, Layer: l.Order, HasZ: true, Z: z}
+			drawSlice := func(dst *core.Drawing) {
+				l.drawWithStatsAndTintZ(dst, s.Camera, s.Stats, s.Tint, z)
+			}
+			if drewBelow && canIsolate {
+				s.drawIsolatedLitRunFunc(d, runIdx, drawSlice, func(dst *core.Drawing) { drawLight(dst, r) })
+			} else {
+				drawSlice(d)
+				drawLight(d, r)
+			}
+			drewBelow = true
+			runIdx++
+		}
+		i++
+	}
+}
+
+func (l *Layer) distinctZs() []int {
+	if l == nil || len(l.Items) == 0 {
+		return nil
+	}
+	var zs []int
+	for _, it := range l.Items {
+		if it.Tilemap != nil {
+			zs = append(zs, it.z())
+		}
+		if it.Batch != nil {
+			if it.Z != 0 || len(it.Batch.Sprites) == 0 {
+				zs = append(zs, it.Z)
+			} else {
+				added := false
+				for _, sp := range it.Batch.Sprites {
+					if sp != nil {
+						zs = append(zs, sp.Z)
+						added = true
+					}
+				}
+				if !added {
+					zs = append(zs, 0)
+				}
+			}
+		}
+		if it.Drawable != nil {
+			zs = append(zs, it.z())
+		}
+	}
+	if len(zs) <= 1 {
+		return zs
+	}
+	slices.Sort(zs)
+	return slices.Compact(zs)
+}
+
+func (l *Layer) drawWithStatsAndTintZ(d *core.Drawing, cam *tilemap.Camera, stats *sprite.DrawCounter, sceneTint core.Color, targetZ int) {
+	if l == nil || !l.Visible || len(l.Items) == 0 {
+		return
+	}
+	filtered := make([]Item, 0, len(l.Items))
+	for _, it := range l.Items {
+		var out Item
+		out.Z = it.Z
+		keep := false
+		if it.Tilemap != nil && it.z() == targetZ {
+			out.Tilemap = it.Tilemap
+			out.TileLayer = it.TileLayer
+			keep = true
+		}
+		if it.Drawable != nil && it.z() == targetZ {
+			out.Drawable = it.Drawable
+			keep = true
+		}
+		if it.Batch != nil {
+			if it.Z != 0 {
+				if it.Z == targetZ {
+					out.Batch = it.Batch
+					keep = true
+				}
+			} else {
+				allMatch := true
+				matchCount := 0
+				for _, sp := range it.Batch.Sprites {
+					if sp == nil {
+						continue
+					}
+					if sp.Z == targetZ {
+						matchCount++
+					} else {
+						allMatch = false
+					}
+				}
+				if matchCount > 0 {
+					if allMatch {
+						out.Batch = it.Batch
+					} else {
+						cp := *it.Batch
+						cp.Sprites = make([]*sprite.Sprite, 0, matchCount)
+						for _, sp := range it.Batch.Sprites {
+							if sp != nil && sp.Z == targetZ {
+								cp.Sprites = append(cp.Sprites, sp)
+							}
+						}
+						out.Batch = &cp
+					}
+					keep = true
+				}
+			}
+		}
+		if keep {
+			filtered = append(filtered, out)
+		}
+	}
+	if len(filtered) == 0 {
+		return
+	}
+	orig := l.Items
+	l.Items = filtered
+	defer func() { l.Items = orig }()
+	l.drawWithStatsAndTint(d, cam, stats, sceneTint)
+}
+
+func (s *Scene) drawIsolatedLitRunFunc(d *core.Drawing, runIdx int, drawGroup, drawLight func(dst *core.Drawing)) {
 	vw, vh := s.Camera.Width, s.Camera.Height
 	size := core.Size{Width: core.Points(vw), Height: core.Points(vh)}
 	if s.litOffBase == 0 {
@@ -446,9 +658,7 @@ func (s *Scene) drawIsolatedLitRun(d *core.Drawing, group []*Layer, mask uint32,
 	litID := s.litOffBase ^ (uint64(runIdx)*0x9e3779b97f4a7c15 + 2)
 
 	layerDraw := core.NewDrawing(nil)
-	for _, l := range group {
-		l.drawWithStatsAndTint(layerDraw, s.Camera, s.Stats, s.Tint)
-	}
+	drawGroup(layerDraw)
 	layerOff := &core.OffscreenCanvas{ID: layerID, Version: ver, Size: size, Scale: 1, Drawing: layerDraw}
 	layerSrc := core.ImageSource{Offscreen: layerOff, Size: size, Version: ver}
 
@@ -457,7 +667,7 @@ func (s *Scene) drawIsolatedLitRun(d *core.Drawing, group []*Layer, mask uint32,
 	litDraw.SetFillColor(core.Color(0x000000ff))
 	litDraw.FillRect(0, 0, vw, vh)
 	litDraw.DrawImageIn(layerSrc, 0, 0, vw, vh)
-	drawLight(litDraw, mask)
+	drawLight(litDraw)
 	litDraw.SetComposite(core.CompositeDestinationIn)
 	litDraw.DrawImageIn(layerSrc, 0, 0, vw, vh)
 

@@ -11,6 +11,58 @@ import (
 // layers, objects, and occluders when no explicit mask is configured.
 const DefaultLightMask uint32 = 1
 
+// CullMode controls which side of an occluder's directed edges blocks light in
+// Y-down 2D screen coordinates (+X right, +Y down), matching Godot 4's
+// OccluderPolygon2D.cull_mode.
+//
+// For a directed edge A -> B relative to a point light at L (or a directional
+// light traveling along unit vector dir, equivalent to L at -∞ * dir), the
+// signed 2D cross product cross = (A.x - L.x)*(B.y - L.y) - (A.y - L.y)*(B.x - L.x)
+// (limit dirCross = (B.y - A.y)*dir.x - (B.x - A.x)*dir.y) is positive when
+// triangle (L, A, B) is wound clockwise on screen and negative when wound
+// counter-clockwise:
+//   - CullDisabled blocks light from both sides (default).
+//   - CullClockwise culls edges whose (L, A, B) triangle is clockwise
+//     (cross >= 0), letting light pass through the front face of a
+//     counter-clockwise polygon while its back edges cast shadows behind it.
+//   - CullCounterClockwise culls edges whose (L, A, B) triangle is
+//     counter-clockwise (cross <= 0), letting light pass through the front face
+//     of a clockwise polygon (such as RectOccluder) while its back edges cast
+//     shadows behind it.
+type CullMode uint8
+
+const (
+	// CullDisabled treats all occluder edges as double-sided (default).
+	CullDisabled CullMode = iota
+	// CullClockwise culls edges oriented clockwise relative to the light in
+	// Y-down 2D coordinates.
+	CullClockwise
+	// CullCounterClockwise culls edges oriented counter-clockwise relative to
+	// the light in Y-down 2D coordinates.
+	CullCounterClockwise
+)
+
+// String returns "disabled", "clockwise", or "counterClockwise".
+func (c CullMode) String() string {
+	switch c {
+	case CullClockwise:
+		return "clockwise"
+	case CullCounterClockwise:
+		return "counterClockwise"
+	default:
+		return "disabled"
+	}
+}
+
+func effectiveCullMode(c CullMode) CullMode {
+	switch c {
+	case CullClockwise, CullCounterClockwise:
+		return c
+	default:
+		return CullDisabled
+	}
+}
+
 // Segment is a 2D line segment from A to B that blocks light.
 type Segment struct {
 	A, B core.Point
@@ -18,18 +70,24 @@ type Segment struct {
 
 // Occluder blocks light along its edges.
 //
-// Vertices form a closed polygon (each consecutive pair of vertices, plus the
-// edge from the last vertex back to the first when there are at least three
-// vertices). Segments are additional explicit line segments. An Occluder may
-// populate Vertices, Segments, or both.
+// Vertices form a closed polygon by default (each consecutive pair of vertices,
+// plus the closing edge from the last vertex back to the first when there are
+// at least three vertices). Setting Open to true leaves Vertices as an open
+// polyline that omits the closing edge. Segments are additional explicit line
+// segments. An Occluder may populate Vertices, Segments, or both.
 //
 // LightMask is a 32-bit bitmask matched against Light.ShadowMask and
 // DirectionalLight.ShadowMask. A zero LightMask defaults to DefaultLightMask
 // (bit 0).
+//
+// CullMode optionally enables one-sided face culling relative to each light's
+// origin or travel direction (zero is CullDisabled, double-sided).
 type Occluder struct {
 	Vertices  []core.Point
 	Segments  []Segment
 	LightMask uint32
+	CullMode  CullMode
+	Open      bool
 }
 
 // EffectiveLightMask returns the occluder's effective 32-bit shadow mask,
@@ -84,15 +142,32 @@ func RectOccluder(b core.Bounds) Occluder {
 
 // PolygonOccluder returns a closed polygon Occluder from vertices.
 func PolygonOccluder(vertices ...core.Point) Occluder {
-	cp := make([]core.Point, len(vertices))
-	copy(cp, vertices)
+	var cp []core.Point
+	if len(vertices) > 0 {
+		cp = make([]core.Point, len(vertices))
+		copy(cp, vertices)
+	}
 	return Occluder{Vertices: cp}
+}
+
+// PolylineOccluder returns an open polyline Occluder from vertices, omitting
+// the closing edge from the last vertex back to the first.
+func PolylineOccluder(vertices ...core.Point) Occluder {
+	var cp []core.Point
+	if len(vertices) > 0 {
+		cp = make([]core.Point, len(vertices))
+		copy(cp, vertices)
+	}
+	return Occluder{Vertices: cp, Open: true}
 }
 
 // SegmentOccluder returns an Occluder built from explicit line segments.
 func SegmentOccluder(segments ...Segment) Occluder {
-	cp := make([]Segment, len(segments))
-	copy(cp, segments)
+	var cp []Segment
+	if len(segments) > 0 {
+		cp = make([]Segment, len(segments))
+		copy(cp, segments)
+	}
 	return Occluder{Segments: cp}
 }
 
@@ -103,6 +178,51 @@ type seg64 struct {
 	maxX   float64
 	minY   float64
 	maxY   float64
+	cull   CullMode
+}
+
+// blocksPoint reports whether s blocks a point/spot light at (ox, oy) under
+// s.cull in Y-down 2D coordinates (+X right, +Y down).
+func (s seg64) blocksPoint(ox, oy float64) bool {
+	if s.cull == CullDisabled {
+		return true
+	}
+	// Signed area * 2 of triangle (L, A, B): > 0 is CW, < 0 is CCW in Y-down.
+	ax, ay := s.ax-ox, s.ay-oy
+	bx, by := s.bx-ox, s.by-oy
+	cross := ax*by - ay*bx
+	segLen := math.Hypot(s.bx-s.ax, s.by-s.ay)
+	dist := math.Max(1.0, math.Hypot(ax, ay))
+	eps := 1e-9 * segLen * dist
+	switch s.cull {
+	case CullClockwise:
+		return cross < -eps
+	case CullCounterClockwise:
+		return cross > eps
+	default:
+		return true
+	}
+}
+
+// blocksDirection reports whether s blocks a directional light traveling in
+// direction (dx, dy) under s.cull in Y-down 2D coordinates (+X right, +Y down).
+func (s seg64) blocksDirection(dx, dy float64) bool {
+	if s.cull == CullDisabled {
+		return true
+	}
+	// Limit of cross(A - t*dir, A, B) / t as t -> +inf:
+	// (by - ay)*dx - (bx - ax)*dy. > 0 is CW, < 0 is CCW in Y-down.
+	ex, ey := s.bx-s.ax, s.by-s.ay
+	dirCross := ey*dx - ex*dy
+	eps := 1e-9 * math.Hypot(ex, ey) * math.Max(1.0, math.Hypot(dx, dy))
+	switch s.cull {
+	case CullClockwise:
+		return dirCross < -eps
+	case CullCounterClockwise:
+		return dirCross > eps
+	default:
+		return true
+	}
 }
 
 func isFinite32(v float32) bool {
@@ -113,7 +233,7 @@ func isFinite64(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-func makeSeg64(ax, ay, bx, by float64) (seg64, bool) {
+func makeSeg64(ax, ay, bx, by float64, cull CullMode) (seg64, bool) {
 	if !isFinite64(ax) || !isFinite64(ay) || !isFinite64(bx) || !isFinite64(by) {
 		return seg64{}, false
 	}
@@ -128,7 +248,19 @@ func makeSeg64(ax, ay, bx, by float64) (seg64, bool) {
 		maxX: math.Max(ax, bx),
 		minY: math.Min(ay, by),
 		maxY: math.Max(ay, by),
+		cull: effectiveCullMode(cull),
 	}, true
+}
+
+func occluderVertexEdgeCount(occ Occluder) int {
+	n := len(occ.Vertices)
+	if n < 2 {
+		return 0
+	}
+	if n == 2 || occ.Open {
+		return n - 1
+	}
+	return n
 }
 
 func appendOccluderSegments(dst []seg64, occluders []Occluder) []seg64 {
@@ -140,23 +272,18 @@ func appendOccluderSegmentsForMask(dst []seg64, occluders []Occluder, shadowMask
 		if !occluderMatchesMask(occ.LightMask, shadowMask) {
 			continue
 		}
+		cull := effectiveCullMode(occ.CullMode)
 		n := len(occ.Vertices)
-		if n == 2 {
-			a, b := occ.Vertices[0], occ.Vertices[1]
-			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok {
+		edges := occluderVertexEdgeCount(occ)
+		for i := range edges {
+			a := occ.Vertices[i]
+			b := occ.Vertices[(i+1)%n]
+			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y), cull); ok {
 				dst = append(dst, s)
-			}
-		} else if n >= 3 {
-			for i := range n {
-				a := occ.Vertices[i]
-				b := occ.Vertices[(i+1)%n]
-				if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok {
-					dst = append(dst, s)
-				}
 			}
 		}
 		for _, seg := range occ.Segments {
-			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)); ok {
+			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y), cull); ok {
 				dst = append(dst, s)
 			}
 		}
@@ -169,25 +296,19 @@ func appendOccluderSegmentsForMaskInBox(dst []seg64, occluders []Occluder, shado
 		if !occluderMatchesMask(occ.LightMask, shadowMask) {
 			continue
 		}
+		cull := effectiveCullMode(occ.CullMode)
 		n := len(occ.Vertices)
-		if n == 2 {
-			a, b := occ.Vertices[0], occ.Vertices[1]
-			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok &&
+		edges := occluderVertexEdgeCount(occ)
+		for i := range edges {
+			a := occ.Vertices[i]
+			b := occ.Vertices[(i+1)%n]
+			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y), cull); ok &&
 				!(s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY) {
 				dst = append(dst, s)
 			}
-		} else if n >= 3 {
-			for i := range n {
-				a := occ.Vertices[i]
-				b := occ.Vertices[(i+1)%n]
-				if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok &&
-					!(s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY) {
-					dst = append(dst, s)
-				}
-			}
 		}
 		for _, seg := range occ.Segments {
-			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)); ok &&
+			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y), cull); ok &&
 				!(s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY) {
 				dst = append(dst, s)
 			}
@@ -240,23 +361,18 @@ func appendOccluderSegmentsForDirCorridor(dst []seg64, occluders []Occluder, sha
 		if !occluderMatchesMask(occ.LightMask, shadowMask) {
 			continue
 		}
+		cull := effectiveCullMode(occ.CullMode)
 		n := len(occ.Vertices)
-		if n == 2 {
-			a, b := occ.Vertices[0], occ.Vertices[1]
-			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok && inCorridor(s) {
+		edges := occluderVertexEdgeCount(occ)
+		for i := range edges {
+			a := occ.Vertices[i]
+			b := occ.Vertices[(i+1)%n]
+			if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y), cull); ok && inCorridor(s) {
 				dst = append(dst, s)
-			}
-		} else if n >= 3 {
-			for i := range n {
-				a := occ.Vertices[i]
-				b := occ.Vertices[(i+1)%n]
-				if s, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok && inCorridor(s) {
-					dst = append(dst, s)
-				}
 			}
 		}
 		for _, seg := range occ.Segments {
-			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)); ok && inCorridor(s) {
+			if s, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y), cull); ok && inCorridor(s) {
 				dst = append(dst, s)
 			}
 		}
@@ -353,14 +469,23 @@ func VisibilityPolygon(origin core.Point, radius float32, occluders []Occluder) 
 		{minX, maxY, minX, minY},
 	}
 	for _, bs := range bboxSegs {
-		if s, ok := makeSeg64(bs[0], bs[1], bs[2], bs[3]); ok {
+		if s, ok := makeSeg64(bs[0], bs[1], bs[2], bs[3], CullDisabled); ok {
 			segs = append(segs, s)
 		}
 	}
 
-	// Collect occluder segments that overlap the light's bounding box directly without intermediate slice.
+	// Collect occluder segments that overlap the light's bounding box and pass
+	// one-sided face culling relative to origin.
 	occStart := len(segs)
 	segs = appendOccluderSegmentsForMaskInBox(segs, occluders, 0, minX, minY, maxX, maxY)
+	kept := occStart
+	for i := occStart; i < len(segs); i++ {
+		if segs[i].blocksPoint(ox, oy) {
+			segs[kept] = segs[i]
+			kept++
+		}
+	}
+	segs = segs[:kept]
 
 	// Gather critical ray angles to bounding-box corners, occluder endpoints
 	// inside the bounding box, and segment intersections.
@@ -553,6 +678,9 @@ func visibleSegments(ox, oy, tx, ty float64, segs []seg64) bool {
 	minY, maxY := math.Min(oy, ty), math.Max(oy, ty)
 
 	for _, s := range segs {
+		if !s.blocksPoint(ox, oy) {
+			continue
+		}
 		if s.maxX < minX || s.minX > maxX || s.maxY < minY || s.minY > maxY {
 			continue
 		}
@@ -585,6 +713,9 @@ func directionalVisible(px, py, dx, dy, maxDist float64, segs []seg64) bool {
 	// Trace backwards toward the light source along (-dx, -dy).
 	rx, ry := -dx, -dy
 	for _, s := range segs {
+		if !s.blocksDirection(dx, dy) {
+			continue
+		}
 		if t, ok := raySegmentIntersect(px, py, rx, ry, s); ok && t > 1e-6 {
 			if maxDist <= 0 || t <= maxDist {
 				return false

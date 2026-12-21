@@ -18,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/expr"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -115,6 +116,8 @@ type SceneDoc struct {
 	BackgroundColor string `yaml:"backgroundColor,omitempty"`
 	// AmbientColor is an optional CSS color string parsed with core.ParseColor (for example "rgba(12, 16, 30, 0.85)" or "#0c101ed8") that sets the 2D lighting ambient darkness tint (lights2d.Scene.Ambient). Both versions accept it.
 	AmbientColor string `yaml:"ambientColor,omitempty"`
+	// Lighting2D optionally configures scene-wide 2D lighting settings (lights2d.Scene.Mode, BufferScale, and LightComposite).
+	Lighting2D *Lighting2DDoc `yaml:"lighting2d,omitempty"`
 	// Modulate is an optional hex color ("#rrggbb" or "#rrggbbaa") multiplying every layer of the scene; empty leaves the scene untinted.
 	Modulate string `yaml:"modulate,omitempty"`
 	// Camera holds the default camera transform for world-space layers. Nil leaves world space untransformed.
@@ -139,6 +142,82 @@ type SceneDoc struct {
 	Layers []LayerDoc `yaml:"layers,omitempty"`
 	// Connections connect events of the scene's objects to handlers of its objects, so a button can open a door with no Go code that wires the two. Connect binds them to the handlers a ComponentRegistry declares, and Resolve carries the connections of instanced and inherited scenes into the scene that uses them.
 	Connections []ConnectionDoc `yaml:"connections,omitempty"`
+}
+
+// Lighting2DMode selects how 2D lighting composites onto lit layers in a YAML scene (Lighting2DDoc.Mode).
+type Lighting2DMode string
+
+const (
+	// Lighting2DOverlay draws ambient darkness and lights directly onto the canvas without an offscreen light buffer (lights2d.Overlay, default).
+	Lighting2DOverlay Lighting2DMode = "overlay"
+	// Lighting2DMultiply renders ambient illumination and lights into an offscreen light buffer and composites it with core.CompositeMultiply (lights2d.Multiply).
+	Lighting2DMultiply Lighting2DMode = "multiply"
+)
+
+// Lighting2DComposite selects how additive light glows composite onto the canvas in overlay mode (Lighting2DDoc.LightComposite).
+type Lighting2DComposite string
+
+const (
+	// Lighting2DCompositeLighter composites additive glows with core.CompositeLighter (default).
+	Lighting2DCompositeLighter Lighting2DComposite = "lighter"
+	// Lighting2DCompositeScreen composites additive glows with core.CompositeScreen.
+	Lighting2DCompositeScreen Lighting2DComposite = "screen"
+	// Lighting2DCompositeSourceOver composites additive glows with core.CompositeSourceOver.
+	Lighting2DCompositeSourceOver Lighting2DComposite = "sourceOver"
+)
+
+// Lighting2DDoc configures scene-wide 2D lighting settings (lights2d.Scene.Mode, BufferScale, and LightComposite) on SceneDoc.Lighting2D.
+type Lighting2DDoc struct {
+	// Mode selects how 2D lighting composites onto lit world layers: "overlay" (default) or "multiply".
+	Mode Lighting2DMode `yaml:"mode,omitempty" schema:"enum=overlay|multiply"`
+	// BufferScale sets the backing pixel scale of the offscreen light buffer in multiply mode, in (0, 2]; nil defaults to 1 (for example 0.5 for half-resolution lighting).
+	BufferScale *float32 `yaml:"bufferScale,omitempty" schema:"exclusiveMinimum=0,maximum=2"`
+	// LightComposite selects how additive light glows composite in overlay mode: "lighter" (default), "screen", or "sourceOver".
+	LightComposite Lighting2DComposite `yaml:"lightComposite,omitempty" schema:"enum=lighter|screen|sourceOver"`
+}
+
+// Clone returns a deep copy of l, or nil when l is nil.
+func (l *Lighting2DDoc) Clone() *Lighting2DDoc {
+	if l == nil {
+		return nil
+	}
+	out := *l
+	if l.BufferScale != nil {
+		s := *l.BufferScale
+		out.BufferScale = &s
+	}
+	return &out
+}
+
+// EffectiveMode returns the lights2d.Mode configured by l, defaulting to lights2d.Overlay.
+func (l *Lighting2DDoc) EffectiveMode() lights2d.Mode {
+	if l != nil && l.Mode == Lighting2DMultiply {
+		return lights2d.Multiply
+	}
+	return lights2d.Overlay
+}
+
+// EffectiveBufferScale returns l.BufferScale, defaulting to 1 when nil.
+func (l *Lighting2DDoc) EffectiveBufferScale() float32 {
+	if l == nil || l.BufferScale == nil {
+		return 1
+	}
+	return *l.BufferScale
+}
+
+// EffectiveLightComposite returns the core.CompositeOp configured by l and whether it was explicitly set.
+func (l *Lighting2DDoc) EffectiveLightComposite() (core.CompositeOp, bool) {
+	if l == nil || l.LightComposite == "" {
+		return core.CompositeLighter, false
+	}
+	switch l.LightComposite {
+	case Lighting2DCompositeScreen:
+		return core.CompositeScreen, true
+	case Lighting2DCompositeSourceOver:
+		return core.CompositeSourceOver, true
+	default:
+		return core.CompositeLighter, true
+	}
 }
 
 // ConnectionDoc connects an event that one object emits to a handler of another object, of the same object, or of the built-in "game" target (SceneDoc.Connections). Signals.Emit calls the handler each time the object emits the event.
@@ -2209,6 +2288,11 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 			return fieldErr([]string{"ambientColor"}, "sceneformat: ambientColor %q: %w", doc.AmbientColor, err)
 		}
 	}
+	if doc.Lighting2D != nil {
+		if err := validateLighting2D(doc.Lighting2D); err != nil {
+			return err
+		}
+	}
 	if doc.Modulate != "" {
 		if _, err := parseHexColor(doc.Modulate); err != nil {
 			return fieldErr([]string{"modulate"}, "sceneformat: modulate %w", err)
@@ -2490,6 +2574,27 @@ func validateObjects(version int, path []string, layer, parent string, parentWor
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func validateLighting2D(l *Lighting2DDoc) error {
+	lp := []string{"lighting2d"}
+	switch l.Mode {
+	case "", Lighting2DOverlay, Lighting2DMultiply:
+	default:
+		return fieldErr(at(lp, "mode"), "sceneformat: lighting2d mode %q is invalid (want %q or %q)", l.Mode, Lighting2DOverlay, Lighting2DMultiply)
+	}
+	if l.BufferScale != nil {
+		s := *l.BufferScale
+		if !isFinite(s) || s <= 0 || s > 2 {
+			return fieldErr(at(lp, "bufferScale"), "sceneformat: lighting2d bufferScale %v must be finite and in (0, 2]", s)
+		}
+	}
+	switch l.LightComposite {
+	case "", Lighting2DCompositeLighter, Lighting2DCompositeScreen, Lighting2DCompositeSourceOver:
+	default:
+		return fieldErr(at(lp, "lightComposite"), "sceneformat: lighting2d lightComposite %q is invalid (want %q, %q, or %q)", l.LightComposite, Lighting2DCompositeLighter, Lighting2DCompositeScreen, Lighting2DCompositeSourceOver)
 	}
 	return nil
 }

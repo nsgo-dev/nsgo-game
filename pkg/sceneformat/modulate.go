@@ -552,11 +552,98 @@ func (l *BuiltLayer) hasUnlitObjects() bool {
 	return walk(l.Objects)
 }
 
+func (l *BuiltLayer) distinctZs() []int {
+	if l == nil {
+		return nil
+	}
+	var zs []int
+	if l.Tilemap != nil {
+		zs = append(zs, 0)
+	}
+	if l.Map != nil {
+		if l.Map.HasAltZ() {
+			zs = append(zs, l.Map.DistinctZs()...)
+		} else {
+			zs = append(zs, 0)
+		}
+	}
+	for _, dr := range l.drawables {
+		zs = append(zs, dr.z)
+	}
+	if len(zs) <= 1 {
+		return zs
+	}
+	slices.Sort(zs)
+	return slices.Compact(zs)
+}
+
+func drawableObject(dr layerDrawable) *BuiltObject {
+	switch {
+	case dr.sprite != nil:
+		return dr.sprite
+	case dr.emitter != nil:
+		return dr.emitter
+	case dr.effect != nil:
+		return dr.effect
+	case dr.skel != nil:
+		return dr.skel
+	case dr.line != nil:
+		return dr.line
+	case dr.poly != nil:
+		return dr.poly
+	case dr.tiling != nil:
+		return dr.tiling
+	case dr.nineSlice != nil:
+		return dr.nineSlice
+	default:
+		return nil
+	}
+}
+
+func (l *BuiltLayer) hasLitOrUnlitAtZ(targetZ int) (hasLit, hasUnlit bool) {
+	if l == nil {
+		return false, false
+	}
+	if l.LightMask != 0 {
+		if l.Tilemap != nil && targetZ == 0 {
+			hasLit = true
+		}
+		if l.Map != nil {
+			if l.Map.HasAltZ() {
+				if slices.Contains(l.Map.DistinctZs(), targetZ) {
+					hasLit = true
+				}
+			} else if targetZ == 0 {
+				hasLit = true
+			}
+		}
+	}
+	for _, dr := range l.drawables {
+		if dr.z != targetZ {
+			continue
+		}
+		bo := drawableObject(dr)
+		if bo == nil {
+			continue
+		}
+		if bo.LightMask == 0 {
+			hasUnlit = true
+		} else {
+			hasLit = true
+		}
+	}
+	return hasLit, hasUnlit
+}
+
 func (l *BuiltLayer) drawWithModulate(d *core.Drawing, view *tilemap.Camera, sceneMod core.Color, cullMask uint32) {
 	l.drawWithModulateFiltered(d, view, sceneMod, cullMask, lightFilterAll)
 }
 
 func (l *BuiltLayer) drawWithModulateFiltered(d *core.Drawing, view *tilemap.Camera, sceneMod core.Color, cullMask uint32, lightFilter objectLightFilter) {
+	l.drawWithModulateFilteredZ(d, view, sceneMod, cullMask, lightFilter, false, 0)
+}
+
+func (l *BuiltLayer) drawWithModulateFilteredZ(d *core.Drawing, view *tilemap.Camera, sceneMod core.Color, cullMask uint32, lightFilter objectLightFilter, hasZ bool, targetZ int) {
 	if l == nil || d == nil {
 		return
 	}
@@ -565,6 +652,75 @@ func (l *BuiltLayer) drawWithModulateFiltered(d *core.Drawing, view *tilemap.Cam
 		return
 	}
 	modActive := tinted || alpha < 1
+
+	if hasZ {
+		drawTilemaps := lightFilter != lightFilterUnlitOnly
+		if drawTilemaps {
+			if l.Tilemap != nil && targetZ == 0 {
+				if !modActive {
+					l.Tilemap.Draw(d)
+				} else {
+					drawBatchWithModulate(l.Tilemap, d, tintRGB, alpha, tinted)
+				}
+			}
+			if l.Map != nil {
+				if l.Map.HasAltZ() {
+					if slices.Contains(l.Map.DistinctZs(), targetZ) {
+						if !modActive {
+							l.Map.DrawZ(d, view, targetZ)
+						} else {
+							drawTilemapZWithModulate(l.Map, d, view, targetZ, tintRGB, alpha, tinted)
+						}
+					}
+				} else if targetZ == 0 {
+					if !modActive {
+						l.Map.Draw(d, view)
+					} else {
+						drawTilemapWithModulate(l.Map, d, view, tintRGB, alpha, tinted)
+					}
+				}
+			}
+		}
+		for _, dr := range l.drawables {
+			if dr.z != targetZ {
+				continue
+			}
+			switch {
+			case dr.sprite != nil:
+				bo := dr.sprite
+				if bo.Sprite == nil || bo.Atlas == nil || !bo.WorldVisible || !visibilityMatches(bo.VisibilityLayers, cullMask) || !objectMatchesLightFilter(bo, lightFilter) {
+					continue
+				}
+				b := sprite.Batch{Atlas: bo.Atlas, Sprites: []*sprite.Sprite{bo.Sprite}}
+				if !modActive {
+					b.Draw(d)
+				} else {
+					drawBatchWithModulate(&b, d, tintRGB, alpha, tinted)
+				}
+			case dr.emitter != nil:
+				drawEmitterWithModulate(dr.emitter, d, cullMask, lightFilter, tintRGB, alpha, modActive)
+			case dr.effect != nil:
+				if dr.effect.Effect != nil && dr.effect.WorldVisible && visibilityMatches(dr.effect.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.effect, lightFilter) {
+					dr.effect.Effect.Draw(d)
+				}
+			case dr.skel != nil:
+				drawSkeletonWithModulate(dr.skel, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.poly != nil:
+				if dr.poly.Polygon != nil && dr.poly.WorldVisible && visibilityMatches(dr.poly.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.poly, lightFilter) {
+					drawMesh2DObject(d, dr.poly, dr.poly.Polygon.Draw)
+				}
+			case dr.line != nil:
+				if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
+					drawMesh2DObject(d, dr.line, dr.line.Line.Draw)
+				}
+			case dr.tiling != nil:
+				drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			case dr.nineSlice != nil:
+				drawNineSliceWithModulate(dr.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+			}
+		}
+		return
+	}
 
 	// Suppress objects culled by cullMask or excluded by lightFilter for this draw call.
 	type savedSprite struct {

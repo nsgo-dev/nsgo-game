@@ -292,18 +292,7 @@ func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetR
 					return err
 				}
 				if ok && occ.Enabled && occ.LightMask != 0 {
-					var occs []lights2d.Occluder
-					switch occ.Shape {
-					case "rect", "polygon":
-						if len(occ.WorldVertices) >= 2 {
-							po := lights2d.PolygonOccluder(occ.WorldVertices...)
-							po.LightMask = occ.LightMask
-							occs = []lights2d.Occluder{po}
-						}
-					case "tilemap":
-						occs = appendTilemapOccluders(nil, s, bl, occ.Layer, occ.TileLayers, occ.LightMask)
-					}
-					if len(occs) > 0 {
+					if occs := occludersFromDebug(occ, s, bl); len(occs) > 0 {
 						stagedOccs = append(stagedOccs, stagedOcc{id: bo.ID, occs: occs})
 					}
 				}

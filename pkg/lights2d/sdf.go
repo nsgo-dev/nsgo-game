@@ -123,7 +123,7 @@ func (s *Scene) BuildOccluderSDF(bounds core.Bounds, resolution int) *OccluderSD
 		// closed polygons (>= 3 finite vertices with non-zero signed area).
 		if len(occ.Vertices) == 2 {
 			a, b := occ.Vertices[0], occ.Vertices[1]
-			if sg, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y)); ok {
+			if sg, ok := makeSeg64(float64(a.X), float64(a.Y), float64(b.X), float64(b.Y), CullDisabled); ok {
 				segs = append(segs, sg)
 			}
 		} else if len(occ.Vertices) >= 3 {
@@ -136,8 +136,16 @@ func (s *Scene) BuildOccluderSDF(bounds core.Bounds, resolution int) *OccluderSD
 			}
 			n := len(verts)
 			if n == 2 {
-				if sg, ok := makeSeg64(verts[0][0], verts[0][1], verts[1][0], verts[1][1]); ok {
+				if sg, ok := makeSeg64(verts[0][0], verts[0][1], verts[1][0], verts[1][1], CullDisabled); ok {
 					segs = append(segs, sg)
+				}
+			} else if n >= 3 && occ.Open {
+				for i := range n - 1 {
+					a := verts[i]
+					b := verts[i+1]
+					if sg, ok := makeSeg64(a[0], a[1], b[0], b[1], CullDisabled); ok {
+						segs = append(segs, sg)
+					}
 				}
 			} else if n >= 3 {
 				minX, maxX := math.Inf(1), math.Inf(-1)
@@ -159,7 +167,7 @@ func (s *Scene) BuildOccluderSDF(bounds core.Bounds, resolution int) *OccluderSD
 						maxY = a[1]
 					}
 					area2 += a[0]*b[1] - b[0]*a[1]
-					if sg, ok := makeSeg64(a[0], a[1], b[0], b[1]); ok {
+					if sg, ok := makeSeg64(a[0], a[1], b[0], b[1], CullDisabled); ok {
 						segs = append(segs, sg)
 					}
 				}
@@ -180,7 +188,7 @@ func (s *Scene) BuildOccluderSDF(bounds core.Bounds, resolution int) *OccluderSD
 		}
 
 		for _, seg := range occ.Segments {
-			if sg, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)); ok {
+			if sg, ok := makeSeg64(float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y), CullDisabled); ok {
 				segs = append(segs, sg)
 			}
 		}

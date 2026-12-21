@@ -214,6 +214,9 @@ func buildPolarShadowRow(lx, ly, reach float64, segs []seg64) polarShadowRow {
 	const binsPerRad = float64(shadowMapWidth) / twoPi
 
 	for _, s := range segs {
+		if !s.blocksPoint(lx, ly) {
+			continue
+		}
 		ax := s.ax - lx
 		ay := s.ay - ly
 		bx := s.bx - lx
@@ -472,6 +475,9 @@ func buildDirectionalShadowData(angle, maxDist float64, minX, minY, maxX, maxY f
 	// Expand forward range upwind to encompass relevant occluders so shadow
 	// start/end coordinates fit inside [0, 1] with full 16-bit precision.
 	for _, s := range segs {
+		if !s.blocksDirection(cosA, sinA) {
+			continue
+		}
 		pA := s.ax*px + s.ay*py
 		pB := s.bx*px + s.by*py
 		if math.Max(pA, pB) < pMin || math.Min(pA, pB) > pMax {
@@ -530,6 +536,9 @@ func buildDirectionalShadowData(angle, maxDist float64, minX, minY, maxX, maxY f
 	invCellP := float64(shadowMapWidth) / pSpan
 
 	for _, s := range segs {
+		if !s.blocksDirection(cosA, sinA) {
+			continue
+		}
 		pA := s.ax*px + s.ay*py
 		pB := s.bx*px + s.by*py
 		fA := s.ax*cosA + s.ay*sinA
@@ -686,6 +695,7 @@ var LightPosRadiusFalloff vec4
 var LightColorScale vec4
 var ConeParams vec4
 var CookieParams vec4
+var CookieOffset vec2
 var ShadowParams vec4
 
 func wrapAngle(a float) float {
@@ -805,8 +815,8 @@ func Fragment(dst vec4, pos vec2) vec4 {
 
 	if ConeParams.z > 0.5 {
 		// Textured cookie light pass.
-		lx := dxy.x*CookieParams.z - dxy.y*CookieParams.w
-		ly := dxy.x*CookieParams.w + dxy.y*CookieParams.z
+		lx := dxy.x*CookieParams.z - dxy.y*CookieParams.w - CookieOffset.x
+		ly := dxy.x*CookieParams.w + dxy.y*CookieParams.z - CookieOffset.y
 		uv := vec2(lx*CookieParams.x+0.5, ly*CookieParams.y+0.5)
 		if uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 {
 			return vec4(0.0)
@@ -990,7 +1000,7 @@ func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Lig
 
 	hasCookie := float32(0)
 	cookieTex := defaultWhitePixelSource()
-	var invCW, invCH float32
+	var invCW, invCH, cookieOffX, cookieOffY float32
 	cosNeg, sinNeg := float32(1), float32(0)
 	if !l.Texture.Empty() {
 		cw, ch := l.textureDimensions()
@@ -999,6 +1009,7 @@ func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Lig
 			cookieTex = l.Texture
 			invCW = 1.0 / cw
 			invCH = 1.0 / ch
+			cookieOffX, cookieOffY = l.effectiveTextureOffset()
 			if isFinite32(l.ConeAngle) {
 				sn, cs := math.Sincos(-float64(l.ConeAngle))
 				cosNeg = float32(cs)
@@ -1025,6 +1036,7 @@ func drawPointLightFilteredGPU(d *core.Drawing, prog *core.ShaderProgram, l *Lig
 			"LightColorScale":       []float32{r, g, b, a},
 			"ConeParams":            []float32{coneAngle, coneSpread, hasCookie, tintMode},
 			"CookieParams":          []float32{invCW, invCH, cosNeg, sinNeg},
+			"CookieOffset":          []float32{cookieOffX, cookieOffY},
 			"ShadowParams":          []float32{float32(filter), smooth, bias, reach},
 		}
 		return prog.Paint(u, shadowTex, cookieTex)
@@ -1112,13 +1124,15 @@ func drawPointLightFilteredCPU(d *core.Drawing, l *Light, reach, lx0, ly0, w, h 
 	scaleY := float64(h) / float64(rh)
 
 	hasCookie := !l.Texture.Empty() && l.Texture.Pixels != nil && !l.Texture.Pixels.Rect.Empty()
-	var cw, ch, invCW, invCH float64
+	var cw, ch, invCW, invCH, cookieOffX, cookieOffY float64
 	cosNeg, sinNeg := 1.0, 0.0
 	if hasCookie {
 		cw32, ch32 := l.textureDimensions()
 		if cw32 > 0 && ch32 > 0 {
 			cw, ch = float64(cw32), float64(ch32)
 			invCW, invCH = 1.0/cw, 1.0/ch
+			tx32, ty32 := l.effectiveTextureOffset()
+			cookieOffX, cookieOffY = float64(tx32), float64(ty32)
 			if isFinite32(l.ConeAngle) {
 				sinNeg, cosNeg = math.Sincos(-float64(l.ConeAngle))
 			}
@@ -1189,8 +1203,8 @@ func drawPointLightFilteredCPU(d *core.Drawing, l *Light, reach, lx0, ly0, w, h 
 				}
 
 				if hasCookie {
-					rx := dx*cosNeg - dy*sinNeg
-					ry := dx*sinNeg + dy*cosNeg
+					rx := dx*cosNeg - dy*sinNeg - cookieOffX
+					ry := dx*sinNeg + dy*cosNeg - cookieOffY
 					uvx := rx*invCW + 0.5
 					uvy := ry*invCH + 0.5
 					if uvx < 0 || uvx > 1 || uvy < 0 || uvy > 1 {
