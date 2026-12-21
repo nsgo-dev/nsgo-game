@@ -355,3 +355,70 @@ func TestSpatialQueriesAndBVHZeroAllocSteadyState(t *testing.T) {
 		t.Fatalf("DynamicBVH queries + fat-AABB Update allocs = %v, want 0", got)
 	}
 }
+
+func TestSpatialReviewRegressions(t *testing.T) {
+	// 1. spatial.Hash(1).QueryConvex at x=1e20 must not wrap int32 loop (MaxInt32+1 -> MinInt32).
+	//    Use height=0.5 so minY==maxY==0 (1 cell <= len(entries)) enters the cell loop directly.
+	{
+		sh := spatial.NewHash[int](1)
+		sh.Insert(1, nearestBounds(1e20, 0, 1e14, 0.5))
+		poly := []core.Point{
+			{X: 1e20, Y: 0},
+			{X: 1e20 + 1e14, Y: 0},
+			{X: 1e20, Y: 0.5},
+		}
+		if got := sh.QueryConvex(poly, nil); !slices.Equal(got, []int{1}) {
+			t.Fatalf("Hash(1).QueryConvex at x=1e20 = %v, want [1]", got)
+		}
+		if got := sh.Query(nearestBounds(1e20, 0, 1e14, 0.5), nil); !slices.Equal(got, []int{1}) {
+			t.Fatalf("Hash(1).Query at x=1e20 = %v, want [1]", got)
+		}
+		sh.Remove(1)
+		if sh.Len() != 0 {
+			t.Fatalf("Len after Remove at x=1e20 = %d, want 0", sh.Len())
+		}
+	}
+
+	// 2. Touching-only boxes must emit 0 pairs in Hash, Quadtree, and DynamicBVH.
+	for _, tc := range []struct {
+		name string
+		idx  spatialQueryIndex
+	}{
+		{"hash", spatial.NewHash[int](10)},
+		{"quadtree", spatial.NewQuadtree[int](nearestBounds(0, 0, 100, 100), 2, 4)},
+		{"bvh", spatial.NewDynamicBVH[int]()},
+	} {
+		tc.idx.Insert(1, nearestBounds(0, 0, 10, 10))
+		tc.idx.Insert(2, nearestBounds(10, 0, 10, 10))
+		tc.idx.Insert(3, nearestBounds(0, 10, 10, 10))
+		tc.idx.Insert(4, nearestBounds(10, 10, 10, 10))
+		tc.idx.QueryPairs(func(a, b int) {
+			t.Fatalf("%s emitted touching-only pair (%d, %d)", tc.name, a, b)
+		})
+	}
+
+	// 3. DynamicBVH duplicate Insert order preservation, Remove all -> zero Bounds, KNearest edge cases.
+	{
+		bvh := spatial.NewDynamicBVH[int]()
+		bvh.Insert(1, nearestBounds(10, 0, 2, 2))
+		bvh.Insert(2, nearestBounds(10, 0, 2, 2))
+		bvh.Insert(1, nearestBounds(10, 0, 2, 2))
+		if bvh.Len() != 2 {
+			t.Fatalf("Len = %d, want 2", bvh.Len())
+		}
+		if hits := bvh.QueryRay(core.Point{X: 0, Y: 1}, core.Point{X: 1, Y: 0}, 50, nil); len(hits) != 2 || hits[0].ID != 1 || hits[1].ID != 2 {
+			t.Fatalf("duplicate Insert order = %+v, want [1, 2]", hits)
+		}
+		if got := bvh.KNearest(core.Point{X: 0, Y: 1}, 0, 50, nil, nil); len(got) != 0 {
+			t.Fatalf("KNearest(k=0) = %v, want empty", got)
+		}
+		if got := bvh.KNearest(core.Point{X: 0, Y: 1}, 10, 50, nil, nil); !slices.Equal(got, []int{1, 2}) {
+			t.Fatalf("KNearest(k>Len) = %v, want [1 2]", got)
+		}
+		bvh.Remove(1)
+		bvh.Remove(2)
+		if bvh.Len() != 0 || bvh.Bounds() != (core.Bounds{}) {
+			t.Fatalf("after removing all: Len=%d Bounds=%+v", bvh.Len(), bvh.Bounds())
+		}
+	}
+}

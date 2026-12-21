@@ -30,8 +30,11 @@ func pointXY(p Point) (float64, float64) {
 
 // QueryRay appends all items hit by the ray starting at origin in direction dir
 // up to distance maxDist (which may be +Inf), ordered by ascending T with ties
-// broken by insertion order. Pass out[:0] to reuse a buffer with 0 allocations
-// in steady state.
+// broken by insertion order. Direction dir is normalized so T and maxDist are
+// in world Euclidean distance units. Rays starting strictly inside an item's
+// bounds report T == 0 with zero normal (0, 0). Non-finite inputs, zero-length
+// dir, or maxDist <= 0 return out unchanged. Pass out[:0] to reuse a buffer
+// with 0 allocations in steady state.
 func (sh *Hash[ID]) QueryRay(origin, dir Point, maxDist float64, out []RayHit[ID]) []RayHit[ID] {
 	if sh.count == 0 || !sh.hasOccupied {
 		return out
@@ -122,8 +125,11 @@ func (sh *Hash[ID]) scanRayHits(r spatialcore.Ray, gen uint64, skipVisited bool,
 
 // QueryRayFirst returns the closest item hit by the ray starting at origin in
 // direction dir up to maxDist (which may be +Inf), along with its hit distance
-// and outward face normal. Ties at equal distance favor earlier insertions.
-// DDA stepping terminates early once no closer hit is possible.
+// and outward face normal. Direction dir is normalized so T and maxDist are in
+// world Euclidean distance units. Rays starting strictly inside an item's
+// bounds report T == 0 with zero normal (0, 0). Non-finite inputs, zero-length
+// dir, or maxDist <= 0 return ok = false. Ties at equal distance favor earlier
+// insertions. DDA stepping terminates early once no closer hit is possible.
 func (sh *Hash[ID]) QueryRayFirst(origin, dir Point, maxDist float64) (ID, float64, Point, bool) {
 	var zero ID
 	if sh.count == 0 || !sh.hasOccupied {
@@ -181,7 +187,7 @@ func (sh *Hash[ID]) QueryRayFirst(origin, dir Point, maxDist float64) (ID, float
 				if !ok {
 					break
 				}
-				if hasBest && tMin > bestT+1e-11*max(1.0, math.Abs(bestT)) {
+				if hasBest && tMin > bestT+1e-11*max(sh.cellSize, math.Abs(bestT)) {
 					break
 				}
 				if bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]; exists {
@@ -357,7 +363,10 @@ func (sh *Hash[ID]) QueryConvex(verts []Point, out []ID) []ID {
 
 // QueryRay appends all items hit by the ray starting at origin in direction dir
 // up to maxDist (which may be +Inf), ordered by ascending T with ties broken by
-// insertion order.
+// insertion order. Direction dir is normalized so T and maxDist are in world
+// Euclidean distance units. Rays starting strictly inside an item's bounds
+// report T == 0 with zero normal (0, 0). Non-finite inputs, zero-length dir, or
+// maxDist <= 0 return out unchanged.
 func (qt *Quadtree[ID]) QueryRay(origin, dir Point, maxDist float64, out []RayHit[ID]) []RayHit[ID] {
 	if qt.count == 0 {
 		return out
@@ -414,8 +423,11 @@ type qtRayBest struct {
 
 // QueryRayFirst returns the closest item hit by the ray starting at origin in
 // direction dir up to maxDist (which may be +Inf), using slab-ordered
-// branch-and-bound early termination. Ties at equal distance favor earlier
-// insertions.
+// branch-and-bound early termination. Direction dir is normalized so T and
+// maxDist are in world Euclidean distance units. Rays starting strictly inside
+// an item's bounds report T == 0 with zero normal (0, 0). Non-finite inputs,
+// zero-length dir, or maxDist <= 0 return ok = false. Ties at equal distance
+// favor earlier insertions.
 func (qt *Quadtree[ID]) QueryRayFirst(origin, dir Point, maxDist float64) (ID, float64, Point, bool) {
 	var zero ID
 	if qt.count == 0 {

@@ -17,6 +17,7 @@ type DDA struct {
 	ox, oy           float64
 	ux, uy           float64
 	cellSize         float64
+	minStepT         float64
 	tMaxX, tMaxY     float64
 	tEnd             float64
 	// Pending corner-adjacent cells queued when tMaxX and tMaxY nearly tie.
@@ -46,20 +47,41 @@ const (
 // InitDDA prepares a DDA over cells [occMinX, occMaxX] x [occMinY, occMaxY] for
 // cellSize and ray r.
 func InitDDA(r Ray, cellSize float64, occMinX, occMaxX, occMinY, occMaxY int64) (DDA, DDAResult) {
-	worldMinX := float64(occMinX) * cellSize
-	worldMaxX := float64(occMaxX+1) * cellSize
-	worldMinY := float64(occMinY) * cellSize
-	worldMaxY := float64(occMaxY+1) * cellSize
+	// Pad the occupied world box by 2 ULPs outward so non-power-of-two cell sizes
+	// (e.g. cellSize=0.1, x=1.7 where 17*0.1 > 1.7) never falsely reject boundary
+	// rays in RayAABBInterval.
+	worldMinX := math.Nextafter(math.Nextafter(float64(occMinX)*cellSize, math.Inf(-1)), math.Inf(-1))
+	worldMaxX := math.Nextafter(math.Nextafter(float64(occMaxX+1)*cellSize, math.Inf(1)), math.Inf(1))
+	worldMinY := math.Nextafter(math.Nextafter(float64(occMinY)*cellSize, math.Inf(-1)), math.Inf(-1))
+	worldMaxY := math.Nextafter(math.Nextafter(float64(occMaxY+1)*cellSize, math.Inf(1)), math.Inf(1))
 	if !IsFinite(worldMinX) || !IsFinite(worldMaxX) || !IsFinite(worldMinY) || !IsFinite(worldMaxY) {
 		return DDA{}, DDAFallback
 	}
 	worldBox := AABB{MinX: worldMinX, MinY: worldMinY, MaxX: worldMaxX, MaxY: worldMaxY}
-	tStart, tEnd, ok := RayAABBInterval(r, worldBox, r.MaxDist)
+	// Pad maxLimit conservatively so 1-ULP rounding in normalized ray vs segment
+	// endpoints never skips the final occupied cell; per-item exact tests filter.
+	maxLimit := r.MaxDist
+	if IsFinite(maxLimit) {
+		maxLimit += 1e-12 * max(cellSize, math.Abs(maxLimit))
+	}
+	tStart, tEnd, ok := RayAABBInterval(r, worldBox, maxLimit)
 	if !ok {
 		return DDA{}, DDAMiss
 	}
-	if tEnd > r.MaxDist {
-		tEnd = r.MaxDist
+	if tEnd > maxLimit {
+		tEnd = maxLimit
+	}
+
+	// Fall back when coordinate magnitudes relative to cellSize exceed reliable
+	// grid-stepping precision.
+	maxCoord := max(
+		math.Abs(r.OX), math.Abs(r.OY),
+		math.Abs(worldMinX), math.Abs(worldMaxX),
+		math.Abs(worldMinY), math.Abs(worldMaxY),
+		tStart,
+	)
+	if maxCoord > 1e9*cellSize {
+		return DDA{}, DDAFallback
 	}
 
 	startX := r.OX + r.UX*tStart
@@ -131,6 +153,19 @@ func InitDDA(r Ray, cellSize float64, occMinX, occMaxX, occMinY, occMaxY int64) 
 		tMaxY = math.Inf(1)
 	}
 
+	tDeltaX := math.Inf(1)
+	if r.UX != 0 {
+		tDeltaX = math.Abs(cellSize / r.UX)
+	}
+	tDeltaY := math.Inf(1)
+	if r.UY != 0 {
+		tDeltaY = math.Abs(cellSize / r.UY)
+	}
+	minStepT := min(tDeltaX, tDeltaY)
+	if !IsFinite(minStepT) || !(minStepT > 0) {
+		minStepT = cellSize
+	}
+
 	d := DDA{
 		CX:       cx,
 		CY:       cy,
@@ -145,6 +180,7 @@ func InitDDA(r Ray, cellSize float64, occMinX, occMaxX, occMinY, occMaxY int64) 
 		ux:       r.UX,
 		uy:       r.UY,
 		cellSize: cellSize,
+		minStepT: minStepT,
 		tMaxX:    tMaxX,
 		tMaxY:    tMaxY,
 		tEnd:     tEnd,
@@ -174,11 +210,11 @@ func (d *DDA) Next() (cx, cy int64, tMin float64, ok bool) {
 		d.done = true
 		return cx, cy, tMin, true
 	}
-	// Allow a small tolerance past tEnd so boxes touching tEnd on a grid boundary
-	// are always visited.
+	// Allow a small scale-aware tolerance past tEnd so boxes touching tEnd on a
+	// grid boundary are always visited.
 	endLimit := d.tEnd
 	if IsFinite(endLimit) {
-		endLimit += 1e-12 * max(1.0, math.Abs(endLimit))
+		endLimit += 1e-12 * max(d.cellSize, math.Abs(endLimit))
 	}
 	if tNext > endLimit {
 		d.done = true
@@ -186,7 +222,9 @@ func (d *DDA) Next() (cx, cy int64, tMin float64, ok bool) {
 	}
 
 	d.TCell = max(d.TCell, tNext)
-	tol := 1e-12 * max(1.0, math.Abs(tNext))
+	// Bound corner-tie tolerance strictly below a single cell step so non-45-deg
+	// rays cannot drift diagonally at small cellSize or large t.
+	tol := min(1e-12*max(d.cellSize, math.Abs(tNext)), 1e-6*d.minStepT)
 	if d.stepX != 0 && d.stepY != 0 && math.Abs(d.tMaxX-d.tMaxY) <= tol {
 		nx := d.CX + d.stepX
 		ny := d.CY + d.stepY
