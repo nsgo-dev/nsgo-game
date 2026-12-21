@@ -74,6 +74,25 @@
           "items": {
             "$ref": "#/definitions/Effect"
           }
+        },
+        "art": {
+          "description": "Art is the card's image: a slash-separated path relative to the card set's directory, such as art/strike.png, which LoadCardSetFS checks exists. Deck's rules ignore it.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Text is the card's rules text or the localization key of it, such as \"Deal {amount} damage.\" or card.strike.text. Its {name} placeholders name the card's effect arguments as TextArgs lists them, so an upgrade that changes an amount keeps its text in step. Deck's rules ignore it.",
+          "type": "string"
+        },
+        "flavor": {
+          "description": "Flavor is the card's flavour text or the localization key of it. Deck's rules ignore it.",
+          "type": "string"
+        },
+        "attrs": {
+          "description": "Attrs are game-defined attributes, such as faction, set or artist, for the game and its tools to read. Deck's rules ignore them.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       },
       "required": [

@@ -142,4 +142,6 @@ slots:
 
 牌定义写在带版本号的卡牌定义集 YAML 文档中，格式见[文件格式](formats.md)页面，Schema 为 `https://nsgo.games/schemas/cardset.v1.json`。`deck.ParseCardSet` 会拒绝未知字段、重复的 id、负的费用、不支持的目标、未注册的效果操作、`upgrade` 指向集合中不存在的牌，以及尾随文档。`EncodeCardSet` 输出稳定格式，便于审阅并保持字节级往返不变。定义可以声明 `damage`、`block`、`draw` 或 `apply` 效果，由游戏分发处理。
 
+定义还描述牌面显示的内容，`Deck` 的规则不读取它们：`art` 是相对卡牌定义集所在目录的图片路径；`text` 是规则文本，`flavor` 是风味文本，两者与 `name` 一样可以是显示文本或本地化键；`attrs` 是游戏自定义的字符串属性，如阵营或画师。`deck.LoadCardSetFS` 从 `fs.FS` 解析卡牌定义集，并在对应行报告在其中找不到文件的 `art`；`Definition.ArtPath` 解析出图片路径。`text` 中的 `{amount}` 占位符指第一个带该名称参数的效果，`{2.amount}` 指第二个效果的参数，升级牌改了数值后文本随之同步：`Definition.FormatText` 填充显示文本，本地化文本的游戏把 `Definition.TextArgs` 作为 `l10n.Param` 传给本地化目录。解析器拒绝不指向任何参数的占位符；字面大括号写作 `{{` 或 `}}`。
+
 使用 `Deck.StartTurn` 刷新能量并抽取手牌，使用 `Deck.Play` 支付牌的费用，使用 `Deck.Snapshot`/`Restore` 保存并重放确定性状态。`StartTurn` 和 `SetEnergy` 会启用能量，此后 `Play` 拒绝费用超过剩余能量的牌，因此获得 0 点能量的回合只能打出 0 费牌；从未启用能量的牌堆打出任何牌都不花费能量。`DeckSnapshot` 是内存中的值（版本为 `deck.SnapshotVersion`），由游戏存入自己的存档槽，包含各牌堆、手牌上限、能量及能量是否启用，以及随机数流状态。恢复前会验证完整状态，失败时不会修改牌堆。
