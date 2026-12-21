@@ -88,9 +88,21 @@ func (b *Batch) recordSingleBreak(s *Sprite) {
 	}
 }
 
+func (b *Batch) recordSingleReason(reason string) {
+	if b.Stats != nil {
+		b.Stats.Single(reason)
+	}
+}
+
 func (b *Batch) recordAlphaChange() {
 	if b.Stats != nil {
 		b.Stats.Break(BreakAlphaChange)
+	}
+}
+
+func (b *Batch) recordShaderChange() {
+	if b.Stats != nil {
+		b.Stats.Break(BreakShaderChange)
 	}
 }
 
@@ -117,6 +129,8 @@ func (s *Sprite) atlasBreakReason() string {
 		return BreakMask
 	case s.effectActive():
 		return BreakEffect
+	case s.Filters != nil && s.Filters.Active():
+		return BreakFilter
 	}
 	if m := s.Transform(); m.A*m.D-m.B*m.C < 0 {
 		return BreakMirror

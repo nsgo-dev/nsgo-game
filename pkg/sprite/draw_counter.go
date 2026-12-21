@@ -20,6 +20,10 @@ const (
 	BreakLone = "lone"
 	// BreakImageChange reports a run split because the source image or tileset changed.
 	BreakImageChange = "imageChange"
+	// BreakShaderChange reports a run split because the active shader or color matrix changed.
+	BreakShaderChange = "shaderChange"
+	// BreakFilter reports a sprite with an active per-sprite FilterStack.
+	BreakFilter = "filter"
 )
 
 // DrawCounter counts the draw submissions of the batches, tilemaps, particle emitters and scenes it is attached to, and why runs left the one-call atlas path. Draw only adds to it; call Reset once per frame for per-frame figures. A nil counter costs nothing, and under -tags release every recording method compiles to a no-op.

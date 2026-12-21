@@ -296,7 +296,7 @@ func (e *Effect) Apply(src image.Image, frame Frame) (out *image.RGBA, pad int) 
 	pad = fx.Outline.padding()
 	dst := image.NewRGBA(image.Rect(0, 0, srcW+2*pad, srcH+2*pad))
 	var scratch effectScratch
-	applyEffectInto(dst, &scratch, rgba, sx0, sy0, srcW, srcH, pad, 0, fx, fx.ReduceFlashes != nil && fx.ReduceFlashes())
+	applyEffectInto(dst, &scratch, rgba, sx0, sy0, srcW, srcH, pad, 0, fx, fx.ReduceFlashes != nil && fx.ReduceFlashes(), nil)
 	return dst, pad
 }
 
@@ -306,6 +306,67 @@ type effectScratch struct {
 	edtV  []int
 	edtFV []int
 	edtZ  []int
+}
+
+// effectNoiseCache caches the premultiplied RGBA conversion of a Dissolve.Noise
+// image across frames so animated GPU dissolve does not reallocate each frame.
+type effectNoiseCache struct {
+	kind    uint8
+	ptr     any
+	bounds  image.Rectangle
+	rgba    *image.RGBA
+	version uint64
+}
+
+func (c *effectNoiseCache) resolve(img image.Image) (core.ImageSource, bool) {
+	if img == nil {
+		return core.ImageSource{}, false
+	}
+	b := img.Bounds()
+	if b.Empty() {
+		return core.ImageSource{}, false
+	}
+	var kind uint8
+	var ptr any
+	comparable := true
+	switch n := img.(type) {
+	case *image.RGBA:
+		kind, ptr = 1, n
+	case *image.NRGBA:
+		kind, ptr = 2, n
+	case *image.Gray:
+		kind, ptr = 3, n
+	case *image.Alpha:
+		kind, ptr = 4, n
+	case *image.Paletted:
+		kind, ptr = 5, n
+	default:
+		comparable = false
+	}
+	if comparable && c != nil && c.rgba != nil && c.kind == kind && c.ptr == ptr && c.bounds == b {
+		return core.ImageSource{
+			Pixels:  c.rgba,
+			Version: c.version,
+			Size:    core.Size{Width: core.Points(c.rgba.Rect.Dx()), Height: core.Points(c.rgba.Rect.Dy())},
+		}, true
+	}
+	rgba := imageToPremulRGBA(img)
+	if rgba == nil {
+		return core.ImageSource{}, false
+	}
+	ver := nextEffectVersion.Add(1)
+	if comparable && c != nil {
+		c.kind = kind
+		c.ptr = ptr
+		c.bounds = b
+		c.rgba = rgba
+		c.version = ver
+	}
+	return core.ImageSource{
+		Pixels:  rgba,
+		Version: ver,
+		Size:    core.Size{Width: core.Points(rgba.Rect.Dx()), Height: core.Points(rgba.Rect.Dy())},
+	}, true
 }
 
 // effectSlot holds reusable per-sprite pixel scratch storage inside a Batch so
@@ -340,6 +401,8 @@ type effectCacheKey struct {
 	noiseBounds    image.Rectangle
 	swapTolerance  uint8
 	swapCount      int
+	hasCM          bool
+	cm             [20]uint32
 }
 
 func normF32Bits(v float64) uint32 {
@@ -350,14 +413,14 @@ func normF32Bits(v float64) uint32 {
 	return math.Float32bits(f)
 }
 
-func makeEffectCacheKey(src *image.RGBA, srcVersion uint64, sx0, sy0, srcW, srcH int, tint core.Color, fx *Effect, reduceFlashes bool) (effectCacheKey, bool) {
-	if fx.Custom != nil {
+func makeEffectCacheKey(src *image.RGBA, srcVersion uint64, sx0, sy0, srcW, srcH int, tint core.Color, fx *Effect, reduceFlashes bool, cm *ColorMatrix) (effectCacheKey, bool) {
+	if fx != nil && fx.Custom != nil {
 		return effectCacheKey{}, false
 	}
 	var noiseKind uint8
 	var noisePtr any
 	var noiseBounds image.Rectangle
-	if fx.Dissolve.Noise != nil {
+	if fx != nil && fx.Dissolve.Noise != nil {
 		noiseBounds = fx.Dissolve.Noise.Bounds()
 		switch n := fx.Dissolve.Noise.(type) {
 		case *image.RGBA:
@@ -378,31 +441,41 @@ func makeEffectCacheKey(src *image.RGBA, srcVersion uint64, sx0, sy0, srcW, srcH
 	if tint == untinted {
 		tint = 0
 	}
-	_, flashColor, flashStrength := effectiveFlash(fx, reduceFlashes)
-	return effectCacheKey{
-		src:            src,
-		srcVersion:     srcVersion,
-		sx0:            sx0,
-		sy0:            sy0,
-		srcW:           srcW,
-		srcH:           srcH,
-		tint:           tint,
-		flashColor:     flashColor,
-		flashStrength:  normF32Bits(flashStrength),
-		outlineColor:   fx.Outline.Color,
-		outlineThick:   normF32Bits(fx.Outline.thickness()),
-		outlineThresh:  fx.Outline.thresholdByte(),
-		dissolveThresh: normF32Bits(fx.Dissolve.threshold()),
-		dissolveEdgeW:  normF32Bits(fx.Dissolve.edgeWidth()),
-		dissolveEdgeC:  fx.Dissolve.EdgeColor,
-		dissolveSeed:   fx.Dissolve.Seed,
-		dissolveScale:  normF32Bits(fx.Dissolve.scale()),
-		noiseKind:      noiseKind,
-		noisePtr:       noisePtr,
-		noiseBounds:    noiseBounds,
-		swapTolerance:  fx.PaletteSwap.Tolerance,
-		swapCount:      len(fx.PaletteSwap.Entries),
-	}, true
+	key := effectCacheKey{
+		src:         src,
+		srcVersion:  srcVersion,
+		sx0:         sx0,
+		sy0:         sy0,
+		srcW:        srcW,
+		srcH:        srcH,
+		tint:        tint,
+		noiseKind:   noiseKind,
+		noisePtr:    noisePtr,
+		noiseBounds: noiseBounds,
+	}
+	if fx != nil {
+		_, flashColor, flashStrength := effectiveFlash(fx, reduceFlashes)
+		key.flashColor = flashColor
+		key.flashStrength = normF32Bits(flashStrength)
+		key.outlineColor = fx.Outline.Color
+		key.outlineThick = normF32Bits(fx.Outline.thickness())
+		key.outlineThresh = fx.Outline.thresholdByte()
+		key.dissolveThresh = normF32Bits(fx.Dissolve.threshold())
+		key.dissolveEdgeW = normF32Bits(fx.Dissolve.edgeWidth())
+		key.dissolveEdgeC = fx.Dissolve.EdgeColor
+		key.dissolveSeed = fx.Dissolve.Seed
+		key.dissolveScale = normF32Bits(fx.Dissolve.scale())
+		key.swapTolerance = fx.PaletteSwap.Tolerance
+		key.swapCount = len(fx.PaletteSwap.Entries)
+	}
+	if cm != nil {
+		key.hasCM = true
+		scm := sanitizeColorMatrix(*cm)
+		for i := range scm {
+			key.cm[i] = math.Float32bits(scm[i])
+		}
+	}
+	return key, true
 }
 
 func (b *Batch) nextEffectSlot(idx *int) *effectSlot {
@@ -495,21 +568,35 @@ func atlasPixelScale(img core.ImageSource, src *image.RGBA) (pxPerPtX, pxPerPtY 
 	return 1, 1
 }
 
-// drawEffect renders s with its active Effect into d using a reused per-slot
-// pixel buffer when atlas pixels are readable, or falls back to per-draw
-// tinting on URI-only atlases.
-func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, slot *effectSlot, batchReduceFlashes bool) {
+// drawEffect renders s with its active Effect (and optional composed ColorMatrix)
+// into d. When GPU shaders are available and the effect uses only GPU-supported
+// stages (Custom == nil and len(PaletteSwap.Entries) <= MaxShaderPaletteEntries),
+// it executes via EffectProgram and Drawing.SetShader (working on URI-only atlases
+// too). Otherwise it falls back to the reused CPU effectSlot pixel path.
+func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, img core.ImageSource, slot *effectSlot, noiseSlot *effectNoiseCache, batchReduceFlashes bool, cm *ColorMatrix) {
 	if s.hidden() {
 		return
 	}
+	if prog, ok := canRunEffectOnGPU(s.Effect); ok {
+		s.drawEffectGPU(d, atlas, img, prog, batchReduceFlashes, cm, noiseSlot)
+		return
+	}
+	s.drawEffectCPU(d, atlas, slot, batchReduceFlashes, cm)
+}
+
+func (s *Sprite) drawEffectCPU(d *core.Drawing, atlas *Atlas, slot *effectSlot, batchReduceFlashes bool, cm *ColorMatrix) {
 	fx := s.Effect
 	reduceFlashes := batchReduceFlashes
-	if fx.ReduceFlashes != nil {
+	if fx != nil && fx.ReduceFlashes != nil {
 		reduceFlashes = fx.ReduceFlashes()
 	}
 	src, srcVer, ok := resolveAtlasPixels(atlas)
 	if !ok {
-		s.drawEffectFallback(d, atlas.Image, reduceFlashes)
+		if fx != nil {
+			s.drawEffectFallback(d, atlas.Image, reduceFlashes)
+		} else {
+			s.drawVisible(d, atlas.Image)
+		}
 		return
 	}
 
@@ -523,15 +610,20 @@ func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, slot *effectSlot, bat
 		return
 	}
 
-	pad := fx.Outline.padding()
+	pad := 0
+	var swapEntries []PaletteEntry
+	if fx != nil {
+		pad = fx.Outline.padding()
+		swapEntries = fx.PaletteSwap.Entries
+	}
 	outW, outH := srcW+2*pad, srcH+2*pad
 
 	var tint core.Color
 	if s.tinted() {
 		tint = s.Tint
 	}
-	key, cacheable := makeEffectCacheKey(src, srcVer, sx0, sy0, srcW, srcH, tint, fx, reduceFlashes)
-	hit := cacheable && slot.valid && slot.key == key && slices.Equal(slot.entries, fx.PaletteSwap.Entries) &&
+	key, cacheable := makeEffectCacheKey(src, srcVer, sx0, sy0, srcW, srcH, tint, fx, reduceFlashes, cm)
+	hit := cacheable && slot.valid && slot.key == key && slices.Equal(slot.entries, swapEntries) &&
 		slot.pixels != nil && slot.pixels.Rect.Dx() == outW && slot.pixels.Rect.Dy() == outH
 	if !hit {
 		wantRect := image.Rect(0, 0, outW, outH)
@@ -543,10 +635,14 @@ func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, slot *effectSlot, bat
 			slot.pixels.Stride = outW * 4
 			slot.pixels.Rect = wantRect
 		}
-		applyEffectInto(slot.pixels, &slot.scratch, src, sx0, sy0, srcW, srcH, pad, tint, fx, reduceFlashes)
+		effFX := fx
+		if effFX == nil {
+			effFX = &Effect{}
+		}
+		applyEffectInto(slot.pixels, &slot.scratch, src, sx0, sy0, srcW, srcH, pad, tint, effFX, reduceFlashes, cm)
 		slot.version = nextEffectVersion.Add(1)
 		slot.key = key
-		slot.entries = append(slot.entries[:0], fx.PaletteSwap.Entries...)
+		slot.entries = append(slot.entries[:0], swapEntries...)
 		slot.valid = cacheable
 	}
 
@@ -647,7 +743,7 @@ const (
 	dissolveNoiseGeneric
 )
 
-func applyEffectInto(dst *image.RGBA, scratch *effectScratch, src *image.RGBA, sx0, sy0, srcW, srcH, pad int, tint core.Color, fx *Effect, reduceFlashes bool) {
+func applyEffectInto(dst *image.RGBA, scratch *effectScratch, src *image.RGBA, sx0, sy0, srcW, srcH, pad int, tint core.Color, fx *Effect, reduceFlashes bool, cm *ColorMatrix) {
 	outW, outH := srcW+2*pad, srcH+2*pad
 	clear(dst.Pix)
 
@@ -973,6 +1069,34 @@ func applyEffectInto(dst *image.RGBA, scratch *effectScratch, src *image.RGBA, s
 				dst.Pix[i+1] = toByte8(min(clampUnit(float64(ng)), ca))
 				dst.Pix[i+2] = toByte8(min(clampUnit(float64(nb)), ca))
 				dst.Pix[i+3] = toByte8(ca)
+			}
+		}
+	}
+
+	// Stage 7: Optional ColorMatrix (unpremultiplied straight RGBA -> re-premultiplied).
+	if cm != nil {
+		scm := sanitizeColorMatrix(*cm)
+		hasAlphaOffset := scm[19] != 0
+		dstPix := dst.Pix
+		for oy := range outH {
+			row := oy * dst.Stride
+			for ox := range outW {
+				i := row + ox*4
+				pa := dstPix[i+3]
+				if pa == 0 && !hasAlphaOffset {
+					continue
+				}
+				nr, ng, nb, na := applyColorMatrixPremul(
+					float64(dstPix[i+0])/255,
+					float64(dstPix[i+1])/255,
+					float64(dstPix[i+2])/255,
+					float64(pa)/255,
+					scm,
+				)
+				dstPix[i+0] = toByte8(nr)
+				dstPix[i+1] = toByte8(ng)
+				dstPix[i+2] = toByte8(nb)
+				dstPix[i+3] = toByte8(na)
 			}
 		}
 	}

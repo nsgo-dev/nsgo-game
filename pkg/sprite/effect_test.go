@@ -2,10 +2,13 @@ package sprite_test
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
@@ -13,6 +16,67 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
+
+var (
+	spriteShaderProbeOnce sync.Once
+	spriteShaderProbeOK   bool
+	spriteShaderProbeErr  error
+)
+
+func canRenderCanvasShaders(t *testing.T) bool {
+	t.Helper()
+	if !hasShaderCompiler {
+		return false
+	}
+	spriteShaderProbeOnce.Do(func() {
+		prog, err := core.CompileShader(`package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	return vec4(1, 0, 0, 1)
+}
+`)
+		if err != nil {
+			if errors.Is(err, errors.ErrUnsupported) {
+				return
+			}
+			spriteShaderProbeErr = err
+			return
+		}
+		d := core.NewDrawing(nil)
+		d.DrawShader(prog.Paint(nil), 0, 0, 4, 4)
+		img, err := nsgotest.Render(d, core.Size{Width: 4, Height: 4}, 1)
+		if err != nil {
+			if !errors.Is(err, nsgotest.ErrNoPlayer) {
+				spriteShaderProbeErr = err
+			}
+			return
+		}
+		c := img.RGBAAt(2, 2)
+		spriteShaderProbeOK = c.R > 200 && c.A > 200
+	})
+	if spriteShaderProbeErr != nil {
+		t.Fatalf("probe windowless canvas shader support: %v", spriteShaderProbeErr)
+	}
+	if !spriteShaderProbeOK && runtime.GOOS == "darwin" {
+		t.Fatal("nsgotest.Render failed to execute DrawShader on macOS")
+	}
+	return spriteShaderProbeOK
+}
+
+func renderDrawing(t *testing.T, w, h int, d *core.Drawing) *image.RGBA {
+	t.Helper()
+	if d.Shaded() {
+		if !canRenderCanvasShaders(t) {
+			t.Skip("windowless GPU canvas shader player unavailable on this target")
+		}
+		img, err := nsgotest.Render(d, core.Size{Width: core.Points(w), Height: core.Points(h)}, 1)
+		if err != nil {
+			t.Fatalf("nsgotest.Render: %v", err)
+		}
+		return img
+	}
+	return gametest.RenderOps(w, h, d)
+}
 
 // makeEffectAtlas builds a 32x16 atlas with two 16x16 frames packed edge to
 // edge (no gutter) so outline tests also catch any neighbor-frame bleed:
@@ -92,14 +156,15 @@ func diffOutside(a, b *image.RGBA, excl image.Rectangle) int {
 	return n
 }
 
-func renderBatchScene(atlas *sprite.Atlas, sprites []*sprite.Sprite, w, h int, bg core.Color) *image.RGBA {
+func renderBatchScene(t *testing.T, atlas *sprite.Atlas, sprites []*sprite.Sprite, w, h int, bg core.Color) *image.RGBA {
+	t.Helper()
 	batch := &sprite.Batch{Atlas: atlas, Sprites: sprites}
 	var d core.Drawing
 	if bg != 0 {
 		d.SetFillColor(bg).FillRect(0, 0, float32(w), float32(h))
 	}
 	batch.Draw(&d)
-	return gametest.RenderOps(w, h, &d)
+	return renderDrawing(t, w, h, &d)
 }
 
 func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
@@ -111,7 +176,8 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	bgRGBA := color.RGBA{R: 0x1b, G: 0x26, B: 0x3b, A: 0xff}
 
 	atlas, _ := makeEffectAtlas()
-	makeScene := func(midEffect *sprite.Effect) (*image.RGBA, image.Rectangle, image.Rectangle, image.Rectangle) {
+	makeScene := func(t *testing.T, midEffect *sprite.Effect) (*image.RGBA, image.Rectangle, image.Rectangle, image.Rectangle) {
+		t.Helper()
 		left := sprite.NewSprite(atlas.Frames["hero"])
 		left.X, left.Y = 4, 12
 
@@ -122,17 +188,17 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 		right := sprite.NewSprite(atlas.Frames["gem"])
 		right.X, right.Y = 76, 12
 
-		img := renderBatchScene(atlas, []*sprite.Sprite{&left, &mid, &right}, canvasW, canvasH, bg)
+		img := renderBatchScene(t, atlas, []*sprite.Sprite{&left, &mid, &right}, canvasW, canvasH, bg)
 		leftRect := image.Rect(4, 12, 20, 28)
 		midRect := image.Rect(40, 12, 56, 28)
 		rightRect := image.Rect(76, 12, 92, 28)
 		return img, leftRect, midRect, rightRect
 	}
 
-	baseline, leftRect, midRect, rightRect := makeScene(nil)
+	baseline, leftRect, midRect, rightRect := makeScene(t, nil)
 
 	t.Run("flash_half_white", func(t *testing.T) {
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Flash: sprite.Flash{Color: core.RGB(0xffffff), Strength: 0.5},
 		})
 		if n := diffOutside(got, baseline, midRect); n != 0 {
@@ -161,7 +227,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	})
 
 	t.Run("silhouette", func(t *testing.T) {
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Flash: sprite.Silhouette(core.RGB(0x00ff80)),
 		})
 		if n := diffOutside(got, baseline, midRect); n != 0 {
@@ -188,7 +254,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	t.Run("outline_1px", func(t *testing.T) {
 		outlineColor := core.RGB(0xffdd00)
 		wantOutline := color.RGBA{R: 0xff, G: 0xdd, B: 0x00, A: 0xff}
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Outline: sprite.Outline{Color: outlineColor, Thickness: 1},
 		})
 		padded := midRect.Inset(-1)
@@ -220,14 +286,14 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 		right := sprite.NewSprite(atlas.Frames["gem"])
 		right.X, right.Y = 76, 12
 
-		baseTight := renderBatchScene(atlas, []*sprite.Sprite{&left, &mid, &right}, canvasW, canvasH, bg)
+		baseTight := renderBatchScene(t, atlas, []*sprite.Sprite{&left, &mid, &right}, canvasW, canvasH, bg)
 
 		outlineColor := core.RGB(0xff00aa)
 		wantOutline := color.RGBA{R: 0xff, G: 0x00, B: 0xaa, A: 0xff}
 		mid.Effect = &sprite.Effect{
 			Outline: sprite.Outline{Color: outlineColor, Thickness: 2},
 		}
-		gotTight := renderBatchScene(atlas, []*sprite.Sprite{&left, &mid, &right}, canvasW, canvasH, bg)
+		gotTight := renderBatchScene(t, atlas, []*sprite.Sprite{&left, &mid, &right}, canvasW, canvasH, bg)
 
 		// "tight" occupies [44, 52) x [15, 25); with 2px pad -> [42, 54) x [13, 27).
 		padded := image.Rect(42, 13, 54, 27)
@@ -246,7 +312,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	t.Run("dissolve_partial_with_edge_glow", func(t *testing.T) {
 		edgeColor := core.RGB(0xff6600)
 		edgeRGBA := color.RGBA{R: 0xff, G: 0x66, B: 0x00, A: 0xff}
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Dissolve: sprite.Dissolve{
 				Threshold: 0.45,
 				EdgeWidth: 0.2,
@@ -277,7 +343,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	})
 
 	t.Run("dissolve_full", func(t *testing.T) {
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Dissolve: sprite.Dissolve{Threshold: 1},
 		})
 		if n := diffOutside(got, baseline, midRect); n != 0 {
@@ -304,7 +370,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 				noise.SetGray(x, y, color.Gray{Y: v})
 			}
 		}
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Dissolve: sprite.Dissolve{Threshold: 0.5, Noise: noise},
 		})
 		if n := diffOutside(got, baseline, midRect); n != 0 {
@@ -321,7 +387,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	})
 
 	t.Run("palette_swap", func(t *testing.T) {
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			PaletteSwap: sprite.PaletteSwap{
 				Entries: []sprite.PaletteEntry{
 					{From: core.RGB(0xff0000), To: core.RGB(0x00e0ff)},
@@ -350,7 +416,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	})
 
 	t.Run("custom_pixel_hook", func(t *testing.T) {
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			Custom: func(x, y, w, h int, r, g, b, a float32) (float32, float32, float32, float32) {
 				if a <= 0 {
 					return 0, 0, 0, 0
@@ -369,7 +435,7 @@ func TestPerSpriteEffectsLeaveNeighborsAndBackgroundUnchanged(t *testing.T) {
 	})
 
 	t.Run("combined_stages", func(t *testing.T) {
-		got, _, _, _ := makeScene(&sprite.Effect{
+		got, _, _, _ := makeScene(t, &sprite.Effect{
 			PaletteSwap: sprite.PaletteSwap{
 				Entries: []sprite.PaletteEntry{{From: core.RGB(0xff0000), To: core.RGB(0x00ff00)}},
 			},
@@ -425,39 +491,53 @@ func TestEffectParametersChangeEveryFrameWithoutLeaks(t *testing.T) {
 		if len(draws) != 2 {
 			t.Fatalf("frame %d: got %d image draws, want 2", frame, len(draws))
 		}
-		v := draws[0].Image.Version
-		if v <= prevVersion {
-			t.Fatalf("frame %d: ImageSource.Version did not advance (%d <= %d)", frame, v, prevVersion)
+		if hasShaderCompiler {
+			// GPU path binds the atlas directly via Drawing.SetShader with zero CPU buffer upload.
+			if !d.Shaded() {
+				t.Fatalf("frame %d: expected GPU shaded Drawing for Dissolve", frame)
+			}
+			if draws[0].Image.Pixels != atlas.Image.Pixels || draws[0].Image.Version != atlas.Image.Version {
+				t.Fatalf("frame %d: GPU effect unexpectedly allocated/uploaded CPU buffer (ver=%d, want %d)", frame, draws[0].Image.Version, atlas.Image.Version)
+			}
+		} else {
+			v := draws[0].Image.Version
+			if v <= prevVersion {
+				t.Fatalf("frame %d: ImageSource.Version did not advance (%d <= %d)", frame, v, prevVersion)
+			}
+			prevVersion = v
 		}
-		prevVersion = v
 
-		rendered := gametest.RenderOps(64, 32, &d)
-		opaque := 0
-		for y := 8; y < 24; y++ {
-			for x := 8; x < 24; x++ {
-				if rendered.RGBAAt(x, y).A > 0 {
-					opaque++
+		if !d.Shaded() || canRenderCanvasShaders(t) {
+			rendered := renderDrawing(t, 64, 32, &d)
+			opaque := 0
+			for y := 8; y < 24; y++ {
+				for x := 8; x < 24; x++ {
+					if rendered.RGBAAt(x, y).A > 0 {
+						opaque++
+					}
 				}
 			}
+			if opaque > prevOpaque {
+				t.Fatalf("frame %d: dissolve opaque pixel count increased from %d to %d", frame, prevOpaque, opaque)
+			}
+			prevOpaque = opaque
 		}
-		if opaque > prevOpaque {
-			t.Fatalf("frame %d: dissolve opaque pixel count increased from %d to %d", frame, prevOpaque, opaque)
-		}
-		prevOpaque = opaque
 	}
-	if prevOpaque >= 100 {
+	if (!hasShaderCompiler || canRenderCanvasShaders(t)) && prevOpaque >= 100 {
 		t.Fatalf("expected dissolve to erode pixels over 20 frames, still had %d opaque pixels", prevOpaque)
 	}
 
-	// Unchanged parameters across consecutive frames must reuse the exact same Version (no re-render / upload).
-	d.Reset()
-	batch.Draw(&d)
-	vSame := gametest.ImageDraws(&d)[0].Image.Version
-	if vSame != prevVersion {
-		t.Fatalf("unchanged effect bumped Version from %d to %d", prevVersion, vSame)
+	if !hasShaderCompiler {
+		// Unchanged parameters across consecutive frames must reuse the exact same Version (no re-render / upload).
+		d.Reset()
+		batch.Draw(&d)
+		vSame := gametest.ImageDraws(&d)[0].Image.Version
+		if vSame != prevVersion {
+			t.Fatalf("unchanged effect bumped Version from %d to %d", prevVersion, vSame)
+		}
 	}
 
-	// Animate Flash.Strength every frame and verify steady-state buffer reuse (0 pixel-buffer allocs).
+	// Animate Flash.Strength every frame and verify steady-state buffer reuse (0 pixel-buffer allocs on CPU path, 0 uploads on GPU path).
 	fx.Dissolve = sprite.Dissolve{}
 	fx.Flash = sprite.Flash{Color: core.RGB(0xffffff), Strength: 0.5}
 	d.Reset()
@@ -470,17 +550,19 @@ func TestEffectParametersChangeEveryFrameWithoutLeaks(t *testing.T) {
 		batch.Draw(&d)
 		draws := gametest.ImageDraws(&d)
 		if draws[0].Image.Pixels != firstBuf {
-			t.Fatalf("frame %d allocated a new *image.RGBA instead of reusing the slot buffer", i)
+			t.Fatalf("frame %d allocated a new *image.RGBA instead of reusing the buffer", i)
 		}
-		rendered := gametest.RenderOps(64, 32, &d)
-		// Black pixel at local (5, 11) -> canvas (13, 19) grows brighter every frame.
-		b := rendered.RGBAAt(13, 19).R
-		if b < prevBrightness {
-			t.Fatalf("frame %d brightness decreased (%d < %d)", i, b, prevBrightness)
+		if !d.Shaded() || canRenderCanvasShaders(t) {
+			rendered := renderDrawing(t, 64, 32, &d)
+			// Black pixel at local (5, 11) -> canvas (13, 19) grows brighter every frame.
+			b := rendered.RGBAAt(13, 19).R
+			if b < prevBrightness {
+				t.Fatalf("frame %d brightness decreased (%d < %d)", i, b, prevBrightness)
+			}
+			prevBrightness = b
 		}
-		prevBrightness = b
 	}
-	if prevBrightness != 255 {
+	if (!hasShaderCompiler || canRenderCanvasShaders(t)) && prevBrightness != 255 {
 		t.Fatalf("final flash strength=1 brightness = %d, want 255", prevBrightness)
 	}
 
@@ -506,7 +588,7 @@ func TestMultipleEffectedSpritesInSameBatchDoNotClobberBuffers(t *testing.T) {
 	plain := sprite.NewSprite(atlas.Frames["hero"])
 	plain.X, plain.Y = 52, 4
 
-	got := renderBatchScene(atlas, []*sprite.Sprite{&redFlash, &greenFlash, &plain}, 76, 24, 0)
+	got := renderBatchScene(t, atlas, []*sprite.Sprite{&redFlash, &greenFlash, &plain}, 76, 24, 0)
 
 	if p := got.RGBAAt(9, 15); p != (color.RGBA{R: 0xff, G: 0x20, B: 0x20, A: 0xff}) {
 		t.Fatalf("first effected sprite pixel = %v, want red silhouette", p)
@@ -583,7 +665,7 @@ func TestEffectFromEncodedPNGData(t *testing.T) {
 	sp.X, sp.Y = 4, 4
 	sp.Effect = &sprite.Effect{Flash: sprite.Silhouette(core.RGB(0x4080ff))}
 
-	got := renderBatchScene(atlas, []*sprite.Sprite{&sp}, 24, 24, 0)
+	got := renderBatchScene(t, atlas, []*sprite.Sprite{&sp}, 24, 24, 0)
 	want := color.RGBA{R: 0x40, G: 0x80, B: 0xff, A: 0xff}
 	if p := got.RGBAAt(9, 15); p != want {
 		t.Fatalf("encoded PNG silhouette pixel = %v, want %v", p, want)
@@ -614,27 +696,61 @@ func TestEffectURIOnlyFallback(t *testing.T) {
 	outlined.X = 60
 	outlined.Effect = &sprite.Effect{Outline: sprite.Outline{Color: core.RGB(0xffffff), Thickness: 1}}
 
-	batch := &sprite.Batch{Atlas: uriAtlas, Sprites: []*sprite.Sprite{&plain, &silhouette, &gone, &outlined}}
+	trailingPlain := sprite.NewSprite(uriAtlas.Frames["hero"])
+	trailingPlain.X = 80
+
+	batch := &sprite.Batch{Atlas: uriAtlas, Sprites: []*sprite.Sprite{&plain, &silhouette, &gone, &outlined, &trailingPlain}}
 	var d core.Drawing
 	batch.Draw(&d)
 
 	draws := gametest.ImageDraws(&d)
-	if len(draws) != 3 {
-		t.Fatalf("got %d image draws, want 3 (fully dissolved skipped)", len(draws))
+	if len(draws) != 4 {
+		t.Fatalf("got %d image draws, want 4 (fully dissolved skipped)", len(draws))
 	}
-	if draws[0].Tinted {
-		t.Fatalf("plain sprite should not be tinted")
-	}
-	if !draws[1].Tinted || draws[1].Tint != core.RGB(0x000000) {
-		t.Fatalf("black silhouette URI fallback got tinted=%v tint=%#x, want black tint", draws[1].Tinted, draws[1].Tint)
-	}
-	if draws[2].Tinted {
-		t.Fatalf("outline-only URI fallback should draw sprite untinted")
+	if hasShaderCompiler {
+		// On GPU builds, URI-only atlases run EffectProgram via Drawing.SetShader without leaking shader state.
+		if !d.Shaded() {
+			t.Fatal("expected URI-only atlas Effect to use GPU Drawing.SetShader when shaders are available")
+		}
+		var imgOps []core.DrawOp
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawImage {
+				imgOps = append(imgOps, op)
+			}
+		}
+		if len(imgOps) != 4 {
+			t.Fatalf("got %d DrawImage ops, want 4", len(imgOps))
+		}
+		if imgOps[0].Shader != (core.ShaderPaint{}) {
+			t.Fatal("plain sprite unexpectedly had Shader set")
+		}
+		if imgOps[1].Shader == (core.ShaderPaint{}) {
+			t.Fatal("silhouette on URI-only atlas missing GPU ShaderPaint")
+		}
+		if imgOps[2].Shader == (core.ShaderPaint{}) {
+			t.Fatal("outline on URI-only atlas missing GPU ShaderPaint")
+		}
+		if imgOps[3].Shader != (core.ShaderPaint{}) {
+			t.Fatal("shader state leaked to trailing plain sprite")
+		}
+	} else {
+		if d.Shaded() {
+			t.Fatal("nsgo_noshader build must not record shaded ops")
+		}
+		if draws[0].Tinted {
+			t.Fatalf("plain sprite should not be tinted")
+		}
+		if !draws[1].Tinted || draws[1].Tint != core.RGB(0x000000) {
+			t.Fatalf("black silhouette URI fallback got tinted=%v tint=%#x, want black tint", draws[1].Tinted, draws[1].Tint)
+		}
+		if draws[2].Tinted {
+			t.Fatalf("outline-only URI fallback should draw sprite untinted")
+		}
 	}
 	// No canvas-wide composite op was mutated.
 	for _, op := range d.Ops {
 		if op.Kind == core.DrawComposite {
-			t.Fatalf("URI fallback unexpectedly set composite %v", op.Composite)
+			t.Fatalf("URI effect unexpectedly set composite %v", op.Composite)
 		}
 	}
 }
@@ -685,6 +801,12 @@ func TestEffectApplyHelperAndEdgeCases(t *testing.T) {
 
 func TestEffectShaderProgramCompilesAndBindsUniforms(t *testing.T) {
 	prog, err := sprite.EffectProgram()
+	if !hasShaderCompiler {
+		if !errors.Is(err, errors.ErrUnsupported) || prog != nil {
+			t.Fatalf("nsgo_noshader EffectProgram() = (%v, %v), want (nil, ErrUnsupported)", prog, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("EffectProgram() failed: %v", err)
 	}
@@ -802,7 +924,7 @@ func TestSpriteFlashReduceFlashes(t *testing.T) {
 	drawAndRead := func() color.RGBA {
 		var d core.Drawing
 		batch.Draw(&d)
-		rendered := gametest.RenderOps(4, 4, &d)
+		rendered := renderDrawing(t, 4, 4, &d)
 		return rendered.RGBAAt(1, 1)
 	}
 	reducedPx := drawAndRead()

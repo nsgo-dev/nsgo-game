@@ -536,6 +536,9 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 	var runAtlas *sprite.Atlas
 	var runBatchStats *sprite.DrawCounter
 	var runEffStats *sprite.DrawCounter
+	var runShader core.ShaderPaint
+	var runColorMatrix *sprite.ColorMatrix
+	var runReduceFlashes func() bool
 	var runPrevZ int
 	l.scratchSprites = l.scratchSprites[:0]
 
@@ -552,6 +555,9 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 		}
 		l.scratchBatch.Atlas = runAtlas
 		l.scratchBatch.Sprites = l.scratchSprites
+		l.scratchBatch.Shader = runShader
+		l.scratchBatch.ColorMatrix = runColorMatrix
+		l.scratchBatch.ReduceFlashes = runReduceFlashes
 		drawScratchBatchWithStats(&l.scratchBatch, d, runBatchStats, stats)
 		if mod.active {
 			for i := len(l.savedSprites) - 1; i >= 0; i-- {
@@ -566,9 +572,15 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 		l.scratchSprites = l.scratchSprites[:0]
 		l.scratchBatch.Sprites = nil
 		l.scratchBatch.Atlas = nil
+		l.scratchBatch.Shader = core.ShaderPaint{}
+		l.scratchBatch.ColorMatrix = nil
+		l.scratchBatch.ReduceFlashes = nil
 		runAtlas = nil
 		runBatchStats = nil
 		runEffStats = nil
+		runShader = core.ShaderPaint{}
+		runColorMatrix = nil
+		runReduceFlashes = nil
 	}
 
 	for i := range entries {
@@ -589,13 +601,18 @@ func (l *Layer) drawEntries(d *core.Drawing, entries []drawEntry, tmCam *tilemap
 			if effStats == nil {
 				effStats = stats
 			}
-			if len(l.scratchSprites) > 0 && (e.batch.Atlas != runAtlas || effStats != runEffStats || e.sprite.Z < runPrevZ || (mod.active && slices.Contains(l.scratchSprites, e.sprite))) {
+			sameCM := (e.batch.ColorMatrix == nil && runColorMatrix == nil) ||
+				(e.batch.ColorMatrix != nil && runColorMatrix != nil && *e.batch.ColorMatrix == *runColorMatrix)
+			if len(l.scratchSprites) > 0 && (e.batch.Atlas != runAtlas || effStats != runEffStats || e.batch.Shader != runShader || !sameCM || e.sprite.Z < runPrevZ || (mod.active && slices.Contains(l.scratchSprites, e.sprite))) {
 				flushSprites()
 			}
 			if len(l.scratchSprites) == 0 {
 				runAtlas = e.batch.Atlas
 				runBatchStats = e.batch.Stats
 				runEffStats = effStats
+				runShader = e.batch.Shader
+				runColorMatrix = e.batch.ColorMatrix
+				runReduceFlashes = e.batch.ReduceFlashes
 			}
 			runPrevZ = e.sprite.Z
 			l.scratchSprites = append(l.scratchSprites, e.sprite)
