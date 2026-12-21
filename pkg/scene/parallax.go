@@ -146,30 +146,79 @@ func (l *Layer) parallaxCamera(cam *tilemap.Camera) tilemap.Camera {
 	return pcam
 }
 
-func (l *Layer) repeatRanges(vb core.Bounds) (minCol, maxCol, minRow, maxRow int, repeatX, repeatY bool) {
-	if l.RepeatX && l.RepeatWidth > 0 && vb.Size.Width > 0 {
-		w := float64(l.RepeatWidth)
-		minX := float64(vb.Origin.X)
-		maxX := minX + float64(vb.Size.Width)
-		minCol = int(math.Floor(minX / w))
-		maxCol = int(math.Ceil(maxX/w)) - 1
-		if maxCol < minCol {
-			maxCol = minCol
-		}
-		repeatX = true
+// maxRepeatContentSpan bounds how many copies a layer's content bounds may add beyond the view's own repeat cells on each side of an axis, so content far wider than its repeat period cannot stall drawing or hit testing.
+const maxRepeatContentSpan = 128
+
+// RepeatRanges returns the inclusive column and row ranges of the copies a SpaceWorld layer draws to cover view, a rectangle in the layer's content space (after parallax, OffsetX/OffsetY, Rotation and Scale), and whether each axis repeats. Copy (col, row) is the layer's content shifted by (col*RepeatWidth, row*RepeatHeight).
+//
+// The ranges hold every copy whose content overlaps view. The content bounds are the repeat cell [0, RepeatWidth) × [0, RepeatHeight) joined with the bounds of the layer's sprites and tilemaps, so content placed anywhere, such as a backdrop centred on the origin, tiles without gaps; a custom Drawable has no bounds and is assumed to lie inside the cell. A layer whose content lies inside the cell gets the cells view touches, and content much wider than its period adds at most 128 copies on each side.
+func (l *Layer) RepeatRanges(view core.Bounds) (minCol, maxCol, minRow, maxRow int, repeatX, repeatY bool) {
+	if l == nil {
+		return 0, 0, 0, 0, false, false
 	}
-	if l.RepeatY && l.RepeatHeight > 0 && vb.Size.Height > 0 {
-		h := float64(l.RepeatHeight)
-		minY := float64(vb.Origin.Y)
-		maxY := minY + float64(vb.Size.Height)
-		minRow = int(math.Floor(minY / h))
-		maxRow = int(math.Ceil(maxY/h)) - 1
-		if maxRow < minRow {
-			maxRow = minRow
-		}
-		repeatY = true
+	repeatX = l.RepeatX && l.RepeatWidth > 0 && view.Size.Width > 0
+	repeatY = l.RepeatY && l.RepeatHeight > 0 && view.Size.Height > 0
+	if !repeatX && !repeatY {
+		return 0, 0, 0, 0, false, false
+	}
+	cb := l.repeatContentBounds()
+	if repeatX {
+		minX := float64(view.Origin.X)
+		minCol, maxCol = repeatAxisRange(minX, minX+float64(view.Size.Width), cb.minX, cb.maxX, float64(l.RepeatWidth))
+	}
+	if repeatY {
+		minY := float64(view.Origin.Y)
+		minRow, maxRow = repeatAxisRange(minY, minY+float64(view.Size.Height), cb.minY, cb.maxY, float64(l.RepeatHeight))
 	}
 	return minCol, maxCol, minRow, maxRow, repeatX, repeatY
+}
+
+// repeatAxisRange returns the inclusive range of copy indices along one axis whose content [cMin, cMax], shifted by index*period, overlaps the view [vMin, vMax]. Because cMin <= 0 and cMax >= period, the range always holds the view's own cells floor(vMin/period) through ceil(vMax/period)-1, which is exactly the range when the content lies inside [0, period).
+func repeatAxisRange(vMin, vMax, cMin, cMax, period float64) (lo, hi int) {
+	cellLo := math.Floor(vMin / period)
+	cellHi := math.Max(cellLo, math.Ceil(vMax/period)-1)
+	loF := math.Min(math.Floor((vMin-(cMax-period))/period), cellLo)
+	hiF := math.Max(math.Ceil((vMax-cMin)/period)-1, cellHi)
+	loF = math.Max(loF, cellLo-maxRepeatContentSpan)
+	hiF = math.Min(hiF, cellHi+maxRepeatContentSpan)
+	return int(loF), int(hiF)
+}
+
+// contentBounds accumulates an axis-aligned rectangle in float64.
+type contentBounds struct {
+	minX, minY, maxX, maxY float64
+}
+
+// add grows b to hold the rectangle (x, y, w, h), ignoring empty and non-finite rectangles.
+func (b *contentBounds) add(x, y, w, h float32) {
+	if !(w > 0) || !(h > 0) || !isFinite32(x) || !isFinite32(y) || !isFinite32(w) || !isFinite32(h) {
+		return
+	}
+	x0, y0 := float64(x), float64(y)
+	b.minX = math.Min(b.minX, x0)
+	b.minY = math.Min(b.minY, y0)
+	b.maxX = math.Max(b.maxX, x0+float64(w))
+	b.maxY = math.Max(b.maxY, y0+float64(h))
+}
+
+// repeatContentBounds returns the repeat cell [0, RepeatWidth] × [0, RepeatHeight] joined with the content-space bounds of the layer's sprites and tilemaps.
+func (l *Layer) repeatContentBounds() contentBounds {
+	b := contentBounds{maxX: float64(max(l.RepeatWidth, 0)), maxY: float64(max(l.RepeatHeight, 0))}
+	for _, it := range l.Items {
+		if it.Batch != nil {
+			for _, sp := range it.Batch.Sprites {
+				if sp != nil {
+					r := sp.Bounds()
+					b.add(r.X, r.Y, r.W, r.H)
+				}
+			}
+		}
+		if it.Tilemap != nil {
+			wb := it.Tilemap.WorldBounds()
+			b.add(float32(wb.Origin.X), float32(wb.Origin.Y), float32(wb.Size.Width), float32(wb.Size.Height))
+		}
+	}
+	return b
 }
 
 // contentCamera adjusts pcam into the layer's rotated/scaled content space for repeat range and tilemap culling.
@@ -235,7 +284,7 @@ func (l *Layer) drawWithParallaxMod(d *core.Drawing, cam *tilemap.Camera, stats 
 		}
 
 		cc := l.contentCamera(pcam, scale)
-		minCol, maxCol, minRow, maxRow, rx, ry := l.repeatRanges(cc.VisibleBounds())
+		minCol, maxCol, minRow, maxRow, rx, ry := l.RepeatRanges(cc.VisibleBounds())
 		drawWorldContent := func(dst *core.Drawing) {
 			if !rx && !ry {
 				if l.CacheAsTexture {
