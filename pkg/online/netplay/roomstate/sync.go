@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	msgFull     byte = 1
-	msgDelta    byte = 2
-	msgAck      byte = 3
-	msgResync   byte = 4
-	msgFullPart byte = 5
+	msgFull          byte = 1
+	msgDelta         byte = 2
+	msgAck           byte = 3
+	msgResync        byte = 4
+	msgFullPart      byte = 5
+	msgAuthoritative byte = 6
 
 	wireHeaderSize      = 1 + 4
 	minSnapshotSize     = 256
@@ -188,19 +189,39 @@ func (s *Server[T]) Snapshot(tick uint32, viewer Viewer) []byte {
 	return s.encodeFullPacket(s.recordHistory(tick), tick, viewer)
 }
 
-// RestoreSnapshot validates and applies a full-state snapshot packet (produced
-// by Server.Snapshot) onto s.State(), clears baseline history and per-peer
+// AuthoritativeSnapshot encodes the complete live room state (including
+// ViewAll, ViewOwner, ViewTeam, and ViewServer fields) without caching into the
+// tick baseline history, suitable for HostMigrator checkpoints and
+// Server.RestoreSnapshot.
+func (s *Server[T]) AuthoritativeSnapshot() ([]byte, error) {
+	if s == nil || isNilDocument(s.state) {
+		return nil, ErrMalformedPacket
+	}
+	body, err := encodeAuthoritativeDocument(s.state)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 0, wireHeaderSize+8+len(body))
+	buf = appendHeader(buf, msgAuthoritative, 0)
+	buf = binary.LittleEndian.AppendUint64(buf, s.state.SchemaHash())
+	buf = append(buf, body...)
+	return buf, nil
+}
+
+// RestoreSnapshot validates and applies either an AuthoritativeSnapshot (which
+// preserves ViewAll, ViewOwner, ViewTeam, and ViewServer fields) or a full
+// wire Snapshot packet onto s.State(), clears baseline history and per-peer
 // acknowledgements, and switches the server to newEpoch so surviving clients
 // resynchronize cleanly after a host migration.
 func (s *Server[T]) RestoreSnapshot(payload []byte, newEpoch uint32) error {
-	typ, version, _, body, status := readHeader(payload)
+	if s == nil || isNilDocument(s.state) {
+		return ErrMalformedPacket
+	}
+	typ, version, _, body, status := readRestoreHeader(payload)
 	switch status {
 	case headerOtherVersion:
 		return versionMismatchErr(0, version)
 	case headerNotRoomState:
-		return ErrMalformedPacket
-	}
-	if typ != msgFull {
 		return ErrMalformedPacket
 	}
 	if len(body) < 8 {
@@ -210,24 +231,43 @@ func (s *Server[T]) RestoreSnapshot(payload []byte, newEpoch uint32) error {
 	if hash != s.state.SchemaHash() {
 		return fmt.Errorf("%w: got 0x%016x, want 0x%016x", ErrSchemaMismatch, hash, s.state.SchemaHash())
 	}
-	rawTick, n, err := ReadUvarint(body[8:])
-	if err != nil || rawTick > math.MaxUint32 {
-		if err == nil {
-			err = ErrMalformedPacket
+
+	switch typ {
+	case msgAuthoritative:
+		stateBytes := body[8:]
+		// Validate atomically into an empty clone before mutating live server state.
+		target := s.state.CloneDocument()
+		target.ResetDocument(false)
+		if err := decodeAuthoritativeDocument(stateBytes, target); err != nil {
+			return err
 		}
-		return err
+		s.state.ResetDocument(false)
+		if err := decodeAuthoritativeDocument(stateBytes, s.state); err != nil {
+			return err
+		}
+	case msgFull:
+		rawTick, n, err := ReadUvarint(body[8:])
+		if err != nil || rawTick > math.MaxUint32 {
+			if err == nil {
+				err = ErrMalformedPacket
+			}
+			return err
+		}
+		stateBytes := body[8+n:]
+		// Validate atomically into an empty clone before mutating live server state.
+		target := s.state.CloneDocument()
+		target.ResetDocument(false)
+		if _, err := target.ApplyFull(stateBytes); err != nil {
+			return err
+		}
+		s.state.ResetDocument(false)
+		if _, err := s.state.ApplyFull(stateBytes); err != nil {
+			return err
+		}
+	default:
+		return ErrMalformedPacket
 	}
-	stateBytes := body[8+n:]
-	// Validate atomically into an empty clone before mutating live server state.
-	target := s.state.CloneDocument()
-	target.ResetDocument(false)
-	if _, err := target.ApplyFull(stateBytes); err != nil {
-		return err
-	}
-	s.state.ResetDocument(false)
-	if _, err := s.state.ApplyFull(stateBytes); err != nil {
-		return err
-	}
+
 	s.epoch = newEpoch
 	s.historyOrder = nil
 	s.history = make(map[uint32]Document)
@@ -238,6 +278,23 @@ func (s *Server[T]) RestoreSnapshot(payload []byte, newEpoch uint32) error {
 		ps.sentViewers = nil
 	}
 	return nil
+}
+
+func readRestoreHeader(b []byte) (typ byte, version int, epoch uint32, body []byte, status headerStatus) {
+	if len(b) == 0 {
+		return 0, 0, 0, nil, headerNotRoomState
+	}
+	typ, version = b[0]&0x0f, int(b[0]>>4)
+	if typ != msgFull && typ != msgAuthoritative {
+		return 0, 0, 0, nil, headerNotRoomState
+	}
+	if version != ProtocolVersion {
+		return typ, version, 0, nil, headerOtherVersion
+	}
+	if len(b) < wireHeaderSize {
+		return 0, 0, 0, nil, headerNotRoomState
+	}
+	return typ, version, binary.LittleEndian.Uint32(b[1:wireHeaderSize]), b[wireHeaderSize:], headerCurrent
 }
 
 // RecordSnapshot records that peer already received Snapshot(tick, viewer) out of band (for example via gameserver.Rooms.Snapshot), so once peer acknowledges tick the server sends only deltas from that baseline.
@@ -547,6 +604,7 @@ type Client[T Document] struct {
 	epoch        uint32
 	hasEpoch     bool
 	epochRetired bool
+	hostRebound  bool
 	retired      []uint32
 	strayEpoch   uint32
 	strays       int
@@ -589,10 +647,15 @@ func (c *Client[T]) ServerID() netplay.PeerID { return c.serverID }
 // Rebind updates the authoritative server PeerID and optionally replaces the
 // underlying Transport (when transport is non-nil) during host migration,
 // clearing in-progress split-snapshot assemblies and resync throttling while
-// preserving the current room state until the new host's snapshot arrives.
+// preserving the current room state until the new host's full snapshot arrives.
+// When serverID changes, the next full snapshot from the new host resets prior
+// tick baselines cleanly without retiring the new host's epoch.
 func (c *Client[T]) Rebind(transport netplay.Transport, serverID netplay.PeerID) {
 	if transport != nil {
 		c.transport = transport
+	}
+	if serverID != c.serverID {
+		c.hostRebound = true
 	}
 	c.serverID = serverID
 	c.assembly = nil
@@ -622,7 +685,7 @@ func (c *Client[T]) Err() error { return c.err }
 // Reset clears the client's replicated state (firing removal callbacks for any known fields), baseline history, epoch, and error.
 func (c *Client[T]) Reset() {
 	c.forget(true)
-	c.epoch, c.hasEpoch, c.epochRetired = 0, false, false
+	c.epoch, c.hasEpoch, c.epochRetired, c.hostRebound = 0, false, false, false
 	c.err = nil
 }
 
@@ -670,7 +733,7 @@ func (c *Client[T]) acceptEpoch(epoch uint32) bool {
 
 func (c *Client[T]) switchEpoch(epoch uint32) {
 	if c.hasEpoch {
-		if !slices.Contains(c.retired, c.epoch) {
+		if c.epoch != epoch && !slices.Contains(c.retired, c.epoch) {
 			if len(c.retired) == maxRetiredEpochs {
 				c.retired = slices.Delete(c.retired, 0, 1)
 			}
@@ -678,7 +741,7 @@ func (c *Client[T]) switchEpoch(epoch uint32) {
 		}
 		c.forget(true)
 	}
-	c.epoch, c.hasEpoch, c.epochRetired = epoch, true, false
+	c.epoch, c.hasEpoch, c.epochRetired, c.hostRebound = epoch, true, false, false
 	c.strays = 0
 }
 
@@ -752,7 +815,7 @@ func (c *Client[T]) applyFullPayload(epoch, tick uint32, stateBytes []byte, epoc
 	if !epochAccepted && !c.acceptEpoch(epoch) {
 		return nil
 	}
-	sameEpoch := c.hasEpoch && epoch == c.epoch && !c.epochRetired
+	sameEpoch := c.hasEpoch && epoch == c.epoch && !c.epochRetired && !c.hostRebound
 	if sameEpoch && c.hasLatest && !tickAfter(tick, c.latestTick) {
 		if tick == c.latestTick {
 			c.sendAck(epoch, tick)
@@ -852,7 +915,7 @@ func (c *Client[T]) handleFullPart(epoch uint32, body []byte) {
 		if !c.acceptEpoch(epoch) {
 			return
 		}
-		if c.hasEpoch && epoch == c.epoch && !c.epochRetired && c.hasLatest && !tickAfter(tick, c.latestTick) {
+		if c.hasEpoch && epoch == c.epoch && !c.epochRetired && !c.hostRebound && c.hasLatest && !tickAfter(tick, c.latestTick) {
 			return
 		}
 		// Never let a delayed older tick clobber an in-progress assembly for a newer tick in the same epoch.
@@ -921,7 +984,7 @@ func (c *Client[T]) handleDelta(epoch uint32, body []byte) {
 	if !c.acceptEpoch(epoch) {
 		return
 	}
-	if !c.hasEpoch || epoch != c.epoch || c.epochRetired || !c.hasLatest {
+	if !c.hasEpoch || epoch != c.epoch || c.epochRetired || c.hostRebound || !c.hasLatest {
 		c.sendResync(epoch, tick)
 		return
 	}

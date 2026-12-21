@@ -140,8 +140,12 @@ func readServerChannelConfig(srv Transport) ChannelConfig {
 }
 
 func (h *ListenHost) channels() ChannelConfig {
-	if h.srv != nil {
-		switch s := h.srv.(type) {
+	h.mu.Lock()
+	srv := h.srv
+	cfg := h.chCfg
+	h.mu.Unlock()
+	if srv != nil {
+		switch s := srv.(type) {
 		case *LoopbackTransport:
 			if s.hub != nil {
 				return s.hub.Config().Channels
@@ -152,9 +156,6 @@ func (h *ListenHost) channels() ChannelConfig {
 			return s.channelConfig()
 		}
 	}
-	h.mu.Lock()
-	cfg := h.chCfg
-	h.mu.Unlock()
 	return cfg
 }
 
@@ -221,16 +222,15 @@ func (h *ListenHost) CloseWithReason(reason string) error {
 
 // Detach closes the in-process ListenHost wrapper without kicking remote peers
 // or closing the wrapped server transport, returning the underlying Transport.
+// Returns nil when the ListenHost was already closed or detached.
 // Use Detach when transferring host authority to another peer while remaining
 // in the session as a regular client over the same transport (for example on a
 // RelayTransport or Router SubTransport).
 func (h *ListenHost) Detach() Transport {
 	h.mu.Lock()
 	if h.closed {
-		srv := h.srv
-		h.srv = nil
 		h.mu.Unlock()
-		return srv
+		return nil
 	}
 	h.closed = true
 	if h.localOpen {

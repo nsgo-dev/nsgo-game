@@ -31,6 +31,8 @@ const (
 	MaxMigrationEndpointLen = 256
 	// MaxMigrationParts caps the number of wire chunks in one fragmented checkpoint.
 	MaxMigrationParts = 1024
+	// maxMigrationEvents caps queued unread MigrationEvents drained by NextEvent.
+	maxMigrationEvents = 64
 
 	// DefaultCheckpointInterval is how often the active host captures and replicates
 	// an authoritative checkpoint when HostMigrationConfig.CheckpointInterval is zero.
@@ -274,14 +276,12 @@ func EncodeCheckpoint(cp MigrationCheckpoint, maxSize int) ([]byte, error) {
 	}
 
 	// Quick lower-bound size check before allocating a huge buffer.
-	if len(cp.RoomState)+len(cp.SimState) > maxSize {
+	if len(cp.RoomState) > maxSize || len(cp.SimState) > maxSize || len(cp.RoomState)+len(cp.SimState) > maxSize {
 		return nil, ErrCheckpointTooLarge
 	}
 
-	est := 1 + 6*4 + 16 + len(cp.Roster)*16 + len(entities)*24 + len(cp.RoomState) + len(cp.SimState)
-	if est > maxSize {
-		est = maxSize
-	}
+	est64 := uint64(1+6*4+16) + uint64(len(cp.Roster))*16 + uint64(len(entities))*24 + uint64(len(cp.RoomState)) + uint64(len(cp.SimState))
+	est := int(min(est64, uint64(maxSize)))
 	buf := make([]byte, 0, est)
 	buf = append(buf, HostMigrationVersion)
 	buf = binary.LittleEndian.AppendUint32(buf, cp.Epoch)
@@ -293,6 +293,9 @@ func EncodeCheckpoint(cp MigrationCheckpoint, maxSize int) ([]byte, error) {
 
 	buf = binary.AppendUvarint(buf, uint64(len(cp.Roster)))
 	for _, r := range cp.Roster {
+		if len(r.Endpoint) > maxSize || len(buf)+12+len(r.Endpoint) > maxSize {
+			return nil, ErrCheckpointTooLarge
+		}
 		buf = binary.LittleEndian.AppendUint32(buf, uint32(r.Peer))
 		buf = binary.LittleEndian.AppendUint32(buf, r.JoinSeq)
 		buf = binary.LittleEndian.AppendUint32(buf, r.RTTMicros)
@@ -306,6 +309,9 @@ func EncodeCheckpoint(cp MigrationCheckpoint, maxSize int) ([]byte, error) {
 	buf = binary.AppendUvarint(buf, uint64(len(entities)))
 	var zero EntityState
 	for _, e := range entities {
+		if len(e.Props) > maxSize || len(buf)+len(e.Props) > maxSize {
+			return nil, ErrCheckpointTooLarge
+		}
 		mask := diffEntityMask(zero, e)
 		buf = appendEntityFields(buf, e.ID, mask, e)
 		if len(buf) > maxSize {
@@ -314,13 +320,13 @@ func EncodeCheckpoint(cp MigrationCheckpoint, maxSize int) ([]byte, error) {
 	}
 
 	buf = binary.AppendUvarint(buf, uint64(len(cp.RoomState)))
-	if len(buf)+len(cp.RoomState) > maxSize {
+	if len(buf) > maxSize || len(cp.RoomState) > maxSize-len(buf) {
 		return nil, ErrCheckpointTooLarge
 	}
 	buf = append(buf, cp.RoomState...)
 
 	buf = binary.AppendUvarint(buf, uint64(len(cp.SimState)))
-	if len(buf)+len(cp.SimState) > maxSize {
+	if len(buf) > maxSize || len(cp.SimState) > maxSize-len(buf) {
 		return nil, ErrCheckpointTooLarge
 	}
 	buf = append(buf, cp.SimState...)
@@ -568,13 +574,17 @@ type checkpointAssembly struct {
 
 // MigrationPromotion describes a local promotion to authoritative host.
 type MigrationPromotion struct {
-	OldHost        PeerID
-	OldHostLocal   PeerID
-	NewHost        PeerID
-	OldEpoch       uint32
-	NewEpoch       uint32
-	Checkpoint     MigrationCheckpoint
-	Graceful       bool
+	OldHost      PeerID
+	OldHostLocal PeerID
+	NewHost      PeerID
+	OldEpoch     uint32
+	NewEpoch     uint32
+	Checkpoint   MigrationCheckpoint
+	Graceful     bool
+	// PrevHostLeft is true when the previous host departed (LeaveGracefully or abrupt
+	// disconnect) and false when the previous host transferred authority via TransferHost
+	// while remaining in the match as a client.
+	PrevHostLeft   bool
 	SurvivingPeers []PeerID
 }
 
@@ -704,8 +714,11 @@ type HostMigrationConfig struct {
 // election, graceful host handover, and abrupt disconnect failover for player-hosted
 // ListenHost and P2P/RelayTransport sessions.
 //
-// HostMigrator is safe for concurrent inspection and control; call Step(tick) once
-// per simulation tick on the game loop (or Poll() when driving reception separately).
+// Inspection getters and roster/metric setters are mutex-guarded for concurrent use.
+// When a ServerWorld or CaptureRoomState/CaptureSimState callback is attached on the
+// host, drive Step, CheckpointNow, LeaveGracefully, TransferHost, and RestoreServerWorld
+// from the same game-loop goroutine that owns the ServerWorld (ServerWorld is not
+// safe for concurrent access).
 type HostMigrator struct {
 	mu sync.Mutex
 
@@ -719,11 +732,14 @@ type HostMigrator struct {
 	electionPolicy  ElectionPolicy
 	ownershipPolicy OwnershipPolicy
 
-	epoch        uint32
-	prevEpoch    uint32
-	hasPrevEpoch bool
-	cpSeq        uint32
-	lastTick     uint32
+	epoch                uint32
+	prevEpoch            uint32
+	hasPrevEpoch         bool
+	currentEpochGraceful bool
+	lastPromotePrevLeft  bool
+	lastClaimMsg         []byte
+	cpSeq                uint32
+	lastTick             uint32
 
 	checkpointInterval time.Duration
 	heartbeatInterval  time.Duration
@@ -752,6 +768,7 @@ type HostMigrator struct {
 	seenPeers        map[PeerID]bool
 	hostDisconnected bool
 	lastHostContact  time.Time
+	hasHostContact   bool
 	lastHeartbeatAt  time.Time
 	lastCheckpointAt time.Time
 
@@ -820,7 +837,7 @@ func NewHostMigrator(cfg HostMigrationConfig) *HostMigrator {
 		hostTO = DefaultHostTimeout
 	}
 	elecTO := cfg.ElectionTimeout
-	if elecTO == 0 {
+	if elecTO <= 0 {
 		elecTO = DefaultElectionTimeout
 	}
 	maxCP := cfg.MaxCheckpointSize
@@ -841,39 +858,40 @@ func NewHostMigrator(cfg HostMigrationConfig) *HostMigrator {
 	}
 
 	m := &HostMigrator{
-		transport:          cfg.Transport,
-		localID:            localID,
-		host:               initialHost,
-		hostLocalPeer:      hostLocal,
-		localEndpoint:      clampEndpoint(cfg.LocalEndpoint),
-		role:               role,
-		state:              MigrationIdle,
-		electionPolicy:     cfg.ElectionPolicy,
-		ownershipPolicy:    cfg.OwnershipPolicy,
-		epoch:              epoch,
-		checkpointInterval: cpInt,
-		heartbeatInterval:  hbInt,
-		hostTimeout:        hostTO,
-		electionTimeout:    elecTO,
-		maxCheckpointSize:  maxCP,
-		maxPartSize:        maxPart,
-		now:                nowFn,
-		customClock:        customClock,
-		world:              cfg.ServerWorld,
-		captureRoomState:   cfg.CaptureRoomState,
-		captureSimState:    cfg.CaptureSimState,
-		onCheckpoint:       cfg.OnCheckpoint,
-		onPromote:          cfg.OnPromote,
-		onHostChanged:      cfg.OnHostChanged,
-		onEnded:            cfg.OnEnded,
-		rttOverrides:       make(map[PeerID]uint32),
-		seenPeers:          make(map[PeerID]bool),
-		excluded:           make(map[PeerID]bool),
-		ackedPeers:         make(map[PeerID]bool),
+		transport:           cfg.Transport,
+		localID:             localID,
+		host:                initialHost,
+		hostLocalPeer:       hostLocal,
+		localEndpoint:       clampEndpoint(cfg.LocalEndpoint),
+		role:                role,
+		state:               MigrationIdle,
+		electionPolicy:      cfg.ElectionPolicy,
+		ownershipPolicy:     cfg.OwnershipPolicy,
+		epoch:               epoch,
+		lastPromotePrevLeft: true,
+		checkpointInterval:  cpInt,
+		heartbeatInterval:   hbInt,
+		hostTimeout:         hostTO,
+		electionTimeout:     elecTO,
+		maxCheckpointSize:   maxCP,
+		maxPartSize:         maxPart,
+		now:                 nowFn,
+		customClock:         customClock,
+		world:               cfg.ServerWorld,
+		captureRoomState:    cfg.CaptureRoomState,
+		captureSimState:     cfg.CaptureSimState,
+		onCheckpoint:        cfg.OnCheckpoint,
+		onPromote:           cfg.OnPromote,
+		onHostChanged:       cfg.OnHostChanged,
+		onEnded:             cfg.OnEnded,
+		rttOverrides:        make(map[PeerID]uint32),
+		seenPeers:           make(map[PeerID]bool),
+		excluded:            make(map[PeerID]bool),
+		ackedPeers:          make(map[PeerID]bool),
 	}
 
 	for _, p := range cfg.InitialRoster {
-		if p == 0 || m.inRosterLocked(p) {
+		if p == 0 || m.inRosterLocked(p) || len(m.roster) >= MaxMigrationRosterPeers {
 			continue
 		}
 		ep := ""
@@ -887,7 +905,7 @@ func NewHostMigrator(cfg HostMigrationConfig) *HostMigrator {
 			Endpoint: ep,
 		})
 	}
-	if initialHost != 0 && !m.inRosterLocked(initialHost) {
+	if initialHost != 0 && !m.inRosterLocked(initialHost) && len(m.roster) < MaxMigrationRosterPeers {
 		m.nextJoinSeq++
 		ep := ""
 		if initialHost == localID {
@@ -899,7 +917,7 @@ func NewHostMigrator(cfg HostMigrationConfig) *HostMigrator {
 			Endpoint: ep,
 		})
 	}
-	if localID != 0 && !m.inRosterLocked(localID) {
+	if localID != 0 && !m.inRosterLocked(localID) && len(m.roster) < MaxMigrationRosterPeers {
 		m.nextJoinSeq++
 		m.roster = append(m.roster, RosterEntry{
 			Peer:     localID,
@@ -909,6 +927,7 @@ func NewHostMigrator(cfg HostMigrationConfig) *HostMigrator {
 	}
 
 	m.lastHostContact = m.clockLocked()
+	m.hasHostContact = true
 	return m
 }
 
@@ -1099,7 +1118,8 @@ func (m *HostMigrator) SetPeerRTT(peer PeerID, rtt time.Duration) {
 	}
 }
 
-// AddRosterPeer explicitly adds peer to the ordered roster if not already present.
+// AddRosterPeer explicitly adds peer to the ordered roster if not already present
+// and below MaxMigrationRosterPeers.
 func (m *HostMigrator) AddRosterPeer(peer PeerID, endpoint string) {
 	if peer == 0 {
 		return
@@ -1107,7 +1127,7 @@ func (m *HostMigrator) AddRosterPeer(peer PeerID, endpoint string) {
 	endpoint = clampEndpoint(endpoint)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.inRosterLocked(peer) {
+	if m.inRosterLocked(peer) || len(m.roster) >= MaxMigrationRosterPeers {
 		return
 	}
 	m.nextJoinSeq++
@@ -1171,8 +1191,10 @@ func (m *HostMigrator) ReportPeerLeft(peer PeerID) {
 }
 
 // RestoreServerWorld restores authoritative entities and NextEntityID from cp into
-// w, applies HostMigrator's OwnershipPolicy to entities owned by the departed host
-// (cp.Host and cp.HostLocalPeer), and sets w's epoch to HostMigrator.Epoch().
+// w, applies HostMigrator's OwnershipPolicy to entities owned by departed peers
+// (skipped when the previous host transferred authority via TransferHost while
+// staying in the match, and never applied to the new host's own entities), and
+// sets w's epoch to HostMigrator.Epoch().
 func (m *HostMigrator) RestoreServerWorld(w *ServerWorld, cp MigrationCheckpoint) error {
 	if w == nil {
 		return fmt.Errorf("%w: nil ServerWorld", ErrInvalidCheckpoint)
@@ -1180,9 +1202,17 @@ func (m *HostMigrator) RestoreServerWorld(w *ServerWorld, cp MigrationCheckpoint
 	m.mu.Lock()
 	epoch := m.epoch
 	policy := m.ownershipPolicy
+	localID := m.localID
 	newOwner := m.hostLocalPeer
 	if newOwner == 0 {
 		newOwner = m.localID
+	}
+	prevLeft := m.lastPromotePrevLeft
+	rosterSet := make(map[PeerID]bool, len(m.roster))
+	for _, r := range m.roster {
+		if r.Peer != 0 {
+			rosterSet[r.Peer] = true
+		}
 	}
 	m.mu.Unlock()
 
@@ -1191,21 +1221,24 @@ func (m *HostMigrator) RestoreServerWorld(w *ServerWorld, cp MigrationCheckpoint
 	if oldHostLocal == 0 {
 		oldHostLocal = oldHost
 	}
-	restored := applyOwnershipPolicy(cp.Entities, oldHost, oldHostLocal, newOwner, policy)
+	restored := applyOwnershipPolicy(cp.Entities, oldHost, oldHostLocal, localID, newOwner, rosterSet, prevLeft, policy)
 	w.Restore(restored, cp.NextEntityID)
 	w.SetEpoch(epoch)
 	return nil
 }
 
-func applyOwnershipPolicy(entities []EntityState, oldHost, oldHostLocal, newOwner PeerID, policy OwnershipPolicy) []EntityState {
+func applyOwnershipPolicy(entities []EntityState, oldHost, oldHostLocal, localID, newOwner PeerID, rosterSet map[PeerID]bool, prevLeft bool, policy OwnershipPolicy) []EntityState {
 	if oldHostLocal == 0 {
 		oldHostLocal = oldHost
 	}
-	isDepartedHost := func(owner PeerID) bool {
-		if owner == 0 {
+	isDepartedOwner := func(owner PeerID) bool {
+		if !prevLeft || owner == 0 || owner == localID || owner == newOwner {
 			return false
 		}
-		return owner == oldHost || owner == oldHostLocal
+		if owner == oldHost || owner == oldHostLocal {
+			return true
+		}
+		return len(rosterSet) > 0 && !rosterSet[owner]
 	}
 	out := make([]EntityState, 0, len(entities))
 	for _, e := range entities {
@@ -1213,7 +1246,7 @@ func applyOwnershipPolicy(entities []EntityState, oldHost, oldHostLocal, newOwne
 			continue
 		}
 		ec := e.Clone()
-		if isDepartedHost(ec.Owner) {
+		if isDepartedOwner(ec.Owner) {
 			switch policy {
 			case OwnershipTransferToNewHost:
 				ec.Owner = newOwner
@@ -1229,19 +1262,21 @@ func applyOwnershipPolicy(entities []EntityState, oldHost, oldHostLocal, newOwne
 }
 
 // RebindClientWorld rebinds c to HostMigrator's current host (and optional new
-// transport when non-nil) and retires the previous replication epoch so stale
-// old-epoch snapshots are rejected immediately.
+// transport when non-nil). When the epoch advanced, it retires the previous
+// epoch so stale old-epoch snapshots are rejected immediately; on a same-epoch
+// split-brain handover it rebinds without retiring the winning host's epoch.
 func (m *HostMigrator) RebindClientWorld(c *ClientWorld, transport Transport) error {
 	if c == nil {
 		return fmt.Errorf("%w: nil ClientWorld", ErrInvalidCheckpoint)
 	}
 	m.mu.Lock()
 	host := m.host
+	epoch := m.epoch
 	hasPrev := m.hasPrevEpoch
 	prevEpoch := m.prevEpoch
 	m.mu.Unlock()
 
-	if hasPrev {
+	if hasPrev && prevEpoch != epoch {
 		c.RetireEpoch(prevEpoch)
 	}
 	c.Rebind(transport, host)
@@ -1349,7 +1384,7 @@ func (m *HostMigrator) LeaveGracefully(tick uint32) (PeerID, error) {
 	target, ok := ElectNextHost(m.roster, excluded, m.electionPolicy)
 	if !ok {
 		m.state = MigrationEnded
-		m.events.push(MigrationEvent{Kind: MigrationEventEnded, OldHost: m.host, OldEpoch: m.epoch, Err: ErrNoMigrationCandidate})
+		m.pushEventLocked(MigrationEvent{Kind: MigrationEventEnded, OldHost: m.host, OldEpoch: m.epoch, Err: ErrNoMigrationCandidate})
 		onEnded := m.onEnded
 		m.mu.Unlock()
 		if onEnded != nil {
@@ -1369,7 +1404,8 @@ func (m *HostMigrator) LeaveGracefully(tick uint32) (PeerID, error) {
 	oldHost := m.host
 	oldEpoch := m.epoch
 	m.state = MigrationEnded
-	m.events.push(MigrationEvent{
+	m.lastClaimMsg = nil
+	m.pushEventLocked(MigrationEvent{
 		Kind:     MigrationEventEnded,
 		OldHost:  oldHost,
 		NewHost:  target,
@@ -1447,9 +1483,10 @@ func (m *HostMigrator) TransferHost(tick uint32, target PeerID) (PeerID, error) 
 	m.electionStartedAt = m.clockLocked()
 	m.gracefulPending = true
 	m.gracefulPrevLeft = false
+	m.lastClaimMsg = nil
 	clear(m.excluded)
 	clear(m.ackedPeers)
-	m.events.push(MigrationEvent{
+	m.pushEventLocked(MigrationEvent{
 		Kind:      MigrationEventStepDown,
 		OldHost:   oldHost,
 		NewHost:   target,
@@ -1561,6 +1598,12 @@ func (m *HostMigrator) Step(tick uint32) error {
 		m.syncHostRosterWithLiveLocked(livePeers, liveSet)
 		if m.heartbeatInterval > 0 && (m.lastHeartbeatAt.IsZero() || now.Sub(m.lastHeartbeatAt) >= m.heartbeatInterval) {
 			m.sendToRemotePeersLocked(encodeMigHeartbeat(m.epoch, tick, m.host))
+			// Re-send our latest HostClaim to remote roster peers that have not yet
+			// acknowledged this epoch, so peers whose transport membership notification
+			// lagged behind the initial claim converge promptly without waiting for ElectionTimeout.
+			if len(m.lastClaimMsg) > 0 {
+				m.resendUnackedClaimLocked()
+			}
 			m.lastHeartbeatAt = now
 		}
 		if m.rosterDirty || (m.checkpointInterval > 0 && (m.lastCheckpointAt.IsZero() || now.Sub(m.lastCheckpointAt) >= m.checkpointInterval)) {
@@ -1569,8 +1612,8 @@ func (m *HostMigrator) Step(tick uint32) error {
 		}
 
 	case m.role == RoleClient && m.state == MigrationIdle:
-		hostGone := m.host != 0 && m.seenPeers[m.host] && !liveSet[m.host]
-		hostTimedOut := m.hostTimeout > 0 && !m.lastHostContact.IsZero() && now.Sub(m.lastHostContact) >= m.hostTimeout
+		hostGone := liveSet != nil && m.host != 0 && m.seenPeers[m.host] && !liveSet[m.host]
+		hostTimedOut := m.hostTimeout > 0 && m.hasHostContact && now.Sub(m.lastHostContact) >= m.hostTimeout
 		if hostGone || hostTimedOut || m.hostDisconnected {
 			m.hostDisconnected = false
 			m.beginFailoverLocked(now, false, true, &cbs)
@@ -1580,7 +1623,7 @@ func (m *HostMigrator) Step(tick uint32) error {
 		if m.candidate == m.localID {
 			m.promoteLocked(now, m.electionBaseEpoch+m.electionRound, m.gracefulPending, m.gracefulPrevLeft, &cbs)
 		} else {
-			candGone := m.candidate != 0 && m.seenPeers[m.candidate] && !liveSet[m.candidate]
+			candGone := liveSet != nil && m.candidate != 0 && m.seenPeers[m.candidate] && !liveSet[m.candidate]
 			candExcluded := m.candidate != 0 && m.excluded[m.candidate]
 			candTimedOut := m.electionTimeout > 0 && now.Sub(m.electionStartedAt) >= m.electionTimeout
 			if candGone || candExcluded || candTimedOut {
@@ -1642,6 +1685,7 @@ func (m *HostMigrator) handlePacketLocked(pkt Packet, cbs *pendingCallbacks) boo
 			return false
 		}
 		m.lastHostContact = now
+		m.hasHostContact = true
 		m.lastTick = tick
 		return true
 
@@ -1674,8 +1718,8 @@ func (m *HostMigrator) handleCheckpointPartLocked(from PeerID, epoch uint32, bod
 		m.stats.MalformedMessages++
 		return false
 	}
-	// Reject stale epochs or checkpoints forged by non-host peers.
-	if tickBefore(epoch, m.epoch) || tickAfter(epoch, m.epoch) || m.role != RoleClient || from != m.host {
+	// Reject stale epochs, mid-election old-host checkpoints, or checkpoints forged by non-host peers.
+	if tickBefore(epoch, m.epoch) || tickAfter(epoch, m.epoch) || m.role != RoleClient || m.state != MigrationIdle || from != m.host {
 		m.stats.StaleMessagesRejected++
 		return false
 	}
@@ -1694,10 +1738,13 @@ func (m *HostMigrator) handleCheckpointPartLocked(from PeerID, epoch uint32, bod
 		return false
 	}
 
-	m.lastHostContact = now
-
 	if partTotal == 1 {
-		return m.commitDecodedCheckpointLocked(from, epoch, seq, chunk, cbs)
+		if !m.commitDecodedCheckpointLocked(from, epoch, seq, chunk, cbs) {
+			return false
+		}
+		m.lastHostContact = now
+		m.hasHostContact = true
+		return true
 	}
 
 	a := m.assembly
@@ -1741,7 +1788,12 @@ func (m *HostMigrator) handleCheckpointPartLocked(from PeerID, epoch uint32, bod
 		blob = append(blob, p...)
 	}
 	m.assembly = nil
-	return m.commitDecodedCheckpointLocked(from, epoch, seq, blob, cbs)
+	if !m.commitDecodedCheckpointLocked(from, epoch, seq, blob, cbs) {
+		return false
+	}
+	m.lastHostContact = now
+	m.hasHostContact = true
+	return true
 }
 
 func (m *HostMigrator) commitDecodedCheckpointLocked(from PeerID, epoch, seq uint32, blob []byte, cbs *pendingCallbacks) bool {
@@ -1778,7 +1830,7 @@ func (m *HostMigrator) commitDecodedCheckpointLocked(from PeerID, epoch, seq uin
 	}
 	m.stats.CheckpointsReceived++
 	cpCopy := cp.Clone()
-	m.events.push(MigrationEvent{
+	m.pushEventLocked(MigrationEvent{
 		Kind:       MigrationEventCheckpoint,
 		NewHost:    cp.Host,
 		NewEpoch:   cp.Epoch,
@@ -1825,7 +1877,7 @@ func (m *HostMigrator) handleHandoverLocked(from PeerID, epoch uint32, body []by
 	if !wasElecting {
 		m.stats.ElectionsStarted++
 	}
-	m.events.push(MigrationEvent{
+	m.pushEventLocked(MigrationEvent{
 		Kind:      MigrationEventElecting,
 		OldHost:   m.host,
 		OldEpoch:  m.epoch,
@@ -1874,12 +1926,61 @@ func (m *HostMigrator) handleHostClaimLocked(from PeerID, claimEpoch uint32, bod
 			// Idempotent duplicate claim from active host.
 			m.sendToPeerLocked(from, encodeMigClaimAck(claimEpoch))
 			m.lastHostContact = now
+			m.hasHostContact = true
 			return true
 		}
-		// Same-epoch split-brain resolution: higher deterministic election priority wins.
-		if !m.peerOutranksLocked(from, m.host) {
+		// Same-epoch split-brain resolution: graceful TransferHost/LeaveGracefully
+		// claims outrank racing timeout claims; equal gracefulness resolves by
+		// deterministic election priority.
+		switch {
+		case graceful && !m.currentEpochGraceful:
+		case !graceful && m.currentEpochGraceful:
 			m.stats.StaleMessagesRejected++
 			return false
+		default:
+			if !m.peerOutranksLocked(from, m.host) {
+				m.stats.StaleMessagesRejected++
+				return false
+			}
+		}
+	} else {
+		// Bound forward epoch jumps to the number of election rounds possible for the roster.
+		maxJump := uint32(max(len(m.roster), 1) + 1)
+		if claimEpoch-m.epoch > maxJump {
+			m.stats.StaleMessagesRejected++
+			return false
+		}
+		// Fence against rogue or minority-partition claims while this peer is healthy and idle.
+		if m.state == MigrationIdle {
+			if m.role == RoleHost {
+				m.stats.StaleMessagesRejected++
+				return false
+			}
+			// On a client in MigrationIdle, only accept an unannounced HostClaim when
+			// the current host has actually disconnected or timed out; otherwise wait
+			// for the host's handover notice or disappearance (the promoted host
+			// re-sends HostClaim to unacked peers on its heartbeat cadence).
+			hostAlive := !m.hostDisconnected && (m.hostTimeout <= 0 || !m.hasHostContact || now.Sub(m.lastHostContact) < m.hostTimeout)
+			if hostAlive && m.transport != nil {
+				hostAlive = slices.Contains(m.transport.Peers(), m.host)
+			}
+			if hostAlive {
+				m.stats.StaleMessagesRejected++
+				return false
+			}
+		} else if m.state == MigrationElecting {
+			expectedEpoch := m.electionBaseEpoch + m.electionRound
+			if claimEpoch == expectedEpoch && m.candidate != 0 && from != m.candidate {
+				candDead := m.excluded[m.candidate]
+				if !candDead && m.transport != nil && m.seenPeers[m.candidate] {
+					candDead = !slices.Contains(m.transport.Peers(), m.candidate)
+				}
+				outranks := (graceful && !m.gracefulPending) || (!m.gracefulPending && m.peerOutranksLocked(from, m.candidate))
+				if !candDead && !outranks {
+					m.stats.StaleMessagesRejected++
+					return false
+				}
+			}
 		}
 	}
 
@@ -1892,6 +1993,8 @@ func (m *HostMigrator) handleHostClaimLocked(from PeerID, claimEpoch uint32, bod
 	m.prevEpoch = oldEpoch
 	m.hasPrevEpoch = true
 	m.epoch = claimEpoch
+	m.currentEpochGraceful = graceful
+	m.lastClaimMsg = nil
 	m.host = from
 	m.hostLocalPeer = from
 	m.candidate = 0
@@ -1904,13 +2007,15 @@ func (m *HostMigrator) handleHostClaimLocked(from PeerID, claimEpoch uint32, bod
 	clear(m.ackedPeers)
 	m.assembly = nil
 	m.lastHostContact = now
+	m.hasHostContact = true
 	if tickAfter(tick, m.lastTick) || !m.hasLatest {
 		m.lastTick = tick
 	}
 
-	if prevLeft && prevHost != 0 && prevHost != from {
+	// Only evict the actual departing previous host (never localID or arbitrary roster peers).
+	if prevLeft && prevHost != 0 && prevHost == oldHost && prevHost != from && prevHost != m.localID {
 		m.removeFromRosterLocked(prevHost)
-		if m.hasLatest && m.latest.Host == prevHost && m.latest.HostLocalPeer != 0 && m.latest.HostLocalPeer != from {
+		if m.hasLatest && m.latest.Host == oldHost && m.latest.HostLocalPeer != 0 && m.latest.HostLocalPeer != from && m.latest.HostLocalPeer != m.localID {
 			m.removeFromRosterLocked(m.latest.HostLocalPeer)
 		}
 	}
@@ -1921,7 +2026,7 @@ func (m *HostMigrator) handleHostClaimLocked(from PeerID, claimEpoch uint32, bod
 	cp := m.latest.Clone()
 	ep := m.peerEndpointLocked(from)
 	if wasHost {
-		m.events.push(MigrationEvent{
+		m.pushEventLocked(MigrationEvent{
 			Kind:       MigrationEventStepDown,
 			OldHost:    oldHost,
 			NewHost:    from,
@@ -1931,7 +2036,7 @@ func (m *HostMigrator) handleHostClaimLocked(from PeerID, claimEpoch uint32, bod
 			Checkpoint: &cp,
 		})
 	}
-	m.events.push(MigrationEvent{
+	m.pushEventLocked(MigrationEvent{
 		Kind:       MigrationEventHostChanged,
 		OldHost:    oldHost,
 		NewHost:    from,
@@ -2014,7 +2119,7 @@ func (m *HostMigrator) selectCandidateLocked(now time.Time, liveSet map[PeerID]b
 		if !ok {
 			m.candidate = 0
 			m.state = MigrationEnded
-			m.events.push(MigrationEvent{
+			m.pushEventLocked(MigrationEvent{
 				Kind:     MigrationEventEnded,
 				OldHost:  m.host,
 				OldEpoch: m.epoch,
@@ -2034,7 +2139,7 @@ func (m *HostMigrator) selectCandidateLocked(now time.Time, liveSet map[PeerID]b
 		}
 		m.candidate = cand
 		m.electionStartedAt = now
-		m.events.push(MigrationEvent{
+		m.pushEventLocked(MigrationEvent{
 			Kind:      MigrationEventElecting,
 			OldHost:   m.host,
 			OldEpoch:  m.epoch,
@@ -2103,6 +2208,8 @@ func (m *HostMigrator) promoteLocked(now time.Time, newEpoch uint32, graceful, p
 	m.prevEpoch = oldEpoch
 	m.hasPrevEpoch = true
 	m.epoch = newEpoch
+	m.currentEpochGraceful = graceful
+	m.lastPromotePrevLeft = prevLeft
 	m.host = m.localID
 	m.hostLocalPeer = m.localID
 	m.candidate = 0
@@ -2127,7 +2234,15 @@ func (m *HostMigrator) promoteLocked(now time.Time, newEpoch uint32, graceful, p
 		flags |= claimFlagPrevHostLeft
 	}
 	claimMsg := encodeMigHostClaim(newEpoch, oldHost, cp.Seq, cp.Tick, flags)
+	m.lastClaimMsg = claimMsg
 	m.sendToRemotePeersLocked(claimMsg)
+
+	rosterSet := make(map[PeerID]bool, len(m.roster))
+	for _, r := range m.roster {
+		if r.Peer != 0 {
+			rosterSet[r.Peer] = true
+		}
+	}
 
 	// Replicate a baseline checkpoint under the new epoch with the updated roster
 	// and post-promotion entity ownership so surviving peers immediately hold
@@ -2139,9 +2254,7 @@ func (m *HostMigrator) promoteLocked(now time.Time, newEpoch uint32, graceful, p
 	promotedCP.Host = m.localID
 	promotedCP.HostLocalPeer = m.localID
 	promotedCP.Roster = slices.Clone(m.roster)
-	if prevLeft {
-		promotedCP.Entities = applyOwnershipPolicy(cp.Entities, oldHost, oldHostLocal, m.localID, m.ownershipPolicy)
-	}
+	promotedCP.Entities = applyOwnershipPolicy(cp.Entities, oldHost, oldHostLocal, m.localID, m.localID, rosterSet, prevLeft, m.ownershipPolicy)
 	_ = m.broadcastCheckpointLocked(promotedCP)
 
 	survivors := make([]PeerID, 0, len(m.roster))
@@ -2155,12 +2268,13 @@ func (m *HostMigrator) promoteLocked(now time.Time, newEpoch uint32, graceful, p
 		NewHost:        m.localID,
 		OldEpoch:       oldEpoch,
 		NewEpoch:       newEpoch,
-		Checkpoint:     cp.Clone(),
+		Checkpoint:     promotedCP.Clone(),
 		Graceful:       graceful,
+		PrevHostLeft:   prevLeft,
 		SurvivingPeers: survivors,
 	}
-	cpForEvent := cp.Clone()
-	m.events.push(MigrationEvent{
+	cpForEvent := promotedCP.Clone()
+	m.pushEventLocked(MigrationEvent{
 		Kind:       MigrationEventPromoted,
 		OldHost:    oldHost,
 		NewHost:    m.localID,
@@ -2210,7 +2324,7 @@ func (m *HostMigrator) syncHostRosterWithLiveLocked(livePeers []PeerID, liveSet 
 			if m.hostLocalPeer != 0 && m.hostLocalPeer != m.localID && p == m.hostLocalPeer {
 				continue
 			}
-			if !m.inRosterLocked(p) {
+			if !m.inRosterLocked(p) && len(m.roster) < MaxMigrationRosterPeers {
 				m.nextJoinSeq++
 				m.roster = append(m.roster, RosterEntry{
 					Peer:      p,
@@ -2413,6 +2527,44 @@ func (m *HostMigrator) removeFromRosterLocked(peer PeerID) bool {
 		}
 	}
 	return false
+}
+
+func (m *HostMigrator) resendUnackedClaimLocked() {
+	if m.transport == nil || len(m.lastClaimMsg) == 0 {
+		return
+	}
+	var targets []PeerID
+	for _, r := range m.roster {
+		if r.Peer == 0 || r.Peer == m.localID || m.ackedPeers[r.Peer] {
+			continue
+		}
+		if m.hostLocalPeer != 0 && m.hostLocalPeer != m.localID && r.Peer == m.hostLocalPeer {
+			continue
+		}
+		targets = append(targets, r.Peer)
+	}
+	if len(targets) == 0 {
+		m.lastClaimMsg = nil
+		return
+	}
+	_, _ = SendMany(m.transport, targets, ChannelReliableOrdered, m.lastClaimMsg)
+}
+
+func (m *HostMigrator) pushEventLocked(ev MigrationEvent) {
+	// Coalesce unread checkpoint events so callers using callbacks instead of
+	// draining NextEvent never accumulate historical multi-megabyte snapshots.
+	if ev.Kind == MigrationEventCheckpoint {
+		for i := m.events.head; i < len(m.events.buf); i++ {
+			if m.events.buf[i].Kind == MigrationEventCheckpoint {
+				m.events.buf[i] = ev
+				return
+			}
+		}
+	}
+	for m.events.len() >= maxMigrationEvents {
+		_, _ = m.events.pop()
+	}
+	m.events.push(ev)
 }
 
 func (m *HostMigrator) peerEndpointLocked(peer PeerID) string {

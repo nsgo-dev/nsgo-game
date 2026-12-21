@@ -189,7 +189,7 @@ type LockstepConfig struct {
 	Peers            []PeerID
 	ChecksumInterval int
 	OnDesync         func(DesyncEvent)
-	// Host is the peer that admits and removes peers while the match runs, with AddPeer and RemovePeer. Zero means the lowest ID of Peers, leaving out the local peer when Join is set; a joining session that finds no other peer there, or that names itself, takes the lowest other ID the transport reports on each Poll until its join state arrives. Set it explicitly when joining over a relay, whose peer list may still be empty or include other newcomers. Every peer of a match must name the same host, and the host stays for the whole match.
+	// Host is the peer that admits and removes peers while the match runs, with AddPeer and RemovePeer. Zero means the lowest ID of Peers, leaving out the local peer when Join is set; a joining session that finds no other peer there, or that names itself, takes the lowest other ID the transport reports on each Poll until its join state arrives. Set it explicitly when joining over a relay, whose peer list may still be empty or include other newcomers. Every peer of a match must name the same host; call SetHost on all surviving peers to transfer membership authority during host migration.
 	Host PeerID
 	// Join starts the session as a peer joining a match already running. It takes no part until the host's join state arrives with the tick it joins at, the peers and the simulation's state, which it loads into Sim; until then Step does nothing and Active reports false. Peers then only serves to find the host when Host is zero.
 	Join bool
@@ -256,16 +256,31 @@ func (s *LockstepSession) Host() PeerID {
 }
 
 // SetHost updates the session's membership host PeerID after a host migration.
-// It returns ErrUnknownPeer when host is 0 or is not an active member of a joined session.
+// It returns ErrUnknownPeer when host is 0, equals LocalID on a peer still
+// waiting to join, is not an active member of a joined session, or already has
+// a leave scheduled. Changing host while waiting to join clears any partial
+// join-state assembly from the previous host, and stepping down from host clears
+// unsent pending joins.
 func (s *LockstepSession) SetHost(host PeerID) error {
 	if host == 0 {
 		return ErrUnknownPeer
 	}
-	if s.joined {
-		mm := s.member(host)
-		if mm == nil || (mm.hasLeave && !tickBefore(s.tick, mm.until)) {
+	if !s.joined {
+		if host == s.localID {
 			return ErrUnknownPeer
 		}
+		if host != s.host {
+			s.assembly = joinAssembly{}
+		}
+		s.host = host
+		return nil
+	}
+	mm := s.member(host)
+	if mm == nil || mm.hasLeave {
+		return ErrUnknownPeer
+	}
+	if s.isHost() && host != s.localID {
+		s.pending = nil
 	}
 	s.host = host
 	return nil
@@ -673,7 +688,7 @@ type RollbackConfig struct {
 	InputDelay       int
 	ChecksumInterval int
 	OnDesync         func(DesyncEvent)
-	// Host is the peer that admits and removes peers while the match runs, with AddPeer and RemovePeer. Zero means the lowest ID of Peers, leaving out the local peer when Join is set; a joining session that finds no other peer there, or that names itself, takes the lowest other ID the transport reports on each Poll until its join state arrives. Set it explicitly when joining over a relay, whose peer list may still be empty or include other newcomers. Every peer of a match must name the same host, and the host stays for the whole match.
+	// Host is the peer that admits and removes peers while the match runs, with AddPeer and RemovePeer. Zero means the lowest ID of Peers, leaving out the local peer when Join is set; a joining session that finds no other peer there, or that names itself, takes the lowest other ID the transport reports on each Poll until its join state arrives. Set it explicitly when joining over a relay, whose peer list may still be empty or include other newcomers. Every peer of a match must name the same host; call SetHost on all surviving peers to transfer membership authority during host migration.
 	Host PeerID
 	// Join starts the session as a peer joining a match already running. It takes no part until the host's join state arrives with the tick it joins at, the peers and the simulation's state, which it loads into Sim; until then Step only polls and Active reports false. Peers then only serves to find the host when Host is zero.
 	Join bool
@@ -1455,16 +1470,31 @@ func (s *RollbackSession) Host() PeerID {
 }
 
 // SetHost updates the session's membership host PeerID after a host migration.
-// It returns ErrUnknownPeer when host is 0 or is not an active member of a joined session.
+// It returns ErrUnknownPeer when host is 0, equals LocalID on a peer still
+// waiting to join, is not an active member of a joined session, or already has
+// a leave scheduled. Changing host while waiting to join clears any partial
+// join-state assembly from the previous host, and stepping down from host clears
+// unsent pending joins.
 func (s *RollbackSession) SetHost(host PeerID) error {
 	if host == 0 {
 		return ErrUnknownPeer
 	}
-	if s.joined {
-		mm := s.member(host)
-		if mm == nil || (mm.hasLeave && !tickBefore(s.currentTick, mm.until)) {
+	if !s.joined {
+		if host == s.localID {
 			return ErrUnknownPeer
 		}
+		if host != s.host {
+			s.assembly = joinAssembly{}
+		}
+		s.host = host
+		return nil
+	}
+	mm := s.member(host)
+	if mm == nil || mm.hasLeave {
+		return ErrUnknownPeer
+	}
+	if s.isHost() && host != s.localID {
+		s.pending = nil
 	}
 	s.host = host
 	return nil
