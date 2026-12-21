@@ -2,7 +2,6 @@ package tilemap
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -279,7 +278,7 @@ func (s *ChunkStream) layer() (*TileLayer, *chunkGrid, bool) {
 	return l, l.ensureChunks(), true
 }
 
-// CenterChunk returns the ChunkCoord containing worldPos in s's layer.
+// CenterChunk returns the ChunkCoord containing worldPos in s's layer, honoring the map's Orientation and Origin.
 func (s *ChunkStream) CenterChunk(worldPos core.Point) ChunkCoord {
 	_, g, ok := s.layer()
 	if !ok {
@@ -289,12 +288,9 @@ func (s *ChunkStream) CenterChunk(worldPos core.Point) ChunkCoord {
 	if m.TileWidth <= 0 || m.TileHeight <= 0 {
 		return ChunkCoord{}
 	}
-	chunkW := float64(g.size) * float64(m.TileWidth)
-	chunkH := float64(g.size) * float64(m.TileHeight)
-	return ChunkCoord{
-		X: int(math.Floor(float64(worldPos.X-m.Origin.X) / chunkW)),
-		Y: int(math.Floor(float64(worldPos.Y-m.Origin.Y) / chunkH)),
-	}
+	col, row := m.WorldToTile(worldPos)
+	coord, _, _ := g.tileToChunk(col, row)
+	return coord
 }
 
 func chunkChebyshevDist(a, b ChunkCoord) int {

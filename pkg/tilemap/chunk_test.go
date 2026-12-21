@@ -658,3 +658,61 @@ func TestChunkWalkerBenchHelperSanity(t *testing.T) {
 		t.Fatalf("chunked WorldBounds = %+v, want origin (-64,-64) size 64x64", wb)
 	}
 }
+
+func TestChunkStreamCenterChunkAndUpdateAllOrientationsAndOrigin(t *testing.T) {
+	cases := []struct {
+		name         string
+		orientation  tilemap.Orientation
+		staggerAxis  tilemap.StaggerAxis
+		staggerIndex tilemap.StaggerIndex
+		tw, th, side float32
+		origin       core.Point
+	}{
+		{"orthogonal", tilemap.OrientationOrthogonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 16, 0, core.Point{X: 120, Y: -80}},
+		{"isometric", tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: -200, Y: 150}},
+		{"staggered_y_odd", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: 90, Y: 40}},
+		{"staggered_x_even", tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerEven, 64, 32, 0, core.Point{X: -60, Y: -90}},
+		{"hex_pointy_odd", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 36, 14, core.Point{X: 50, Y: -35}},
+		{"hex_flat_even", tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerEven, 36, 32, 16, core.Point{X: -75, Y: 60}},
+	}
+
+	const chunkSize = 8
+	targetTiles := [][2]int{{0, 0}, {10, 5}, {-12, 9}, {-1, -1}, {19, -20}}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tilemap.NewInfinite(tc.tw, tc.th)
+			m.Orientation = tc.orientation
+			m.StaggerAxis = tc.staggerAxis
+			m.StaggerIndex = tc.staggerIndex
+			m.HexSideLength = tc.side
+			m.Origin = tc.origin
+			m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", chunkSize)}
+
+			stream := tilemap.NewChunkStream(tilemap.ChunkStreamConfig{
+				Map:          m,
+				LayerIndex:   0,
+				LoadRadius:   1,
+				UnloadRadius: 2,
+				Generator: func(coord tilemap.ChunkCoord, ch *tilemap.Chunk) error {
+					ch.Tiles[0] = 1
+					return nil
+				},
+			})
+			defer func() { _ = stream.Close() }()
+
+			for _, cell := range targetTiles {
+				worldPos := m.TileToWorld(cell[0], cell[1])
+				wantCoord, _, _ := tilemap.TileToChunk(cell[0], cell[1], chunkSize)
+
+				if got := stream.CenterChunk(worldPos); got != wantCoord {
+					t.Fatalf("cell (%d,%d) worldPos=%+v: CenterChunk=%+v, want %+v", cell[0], cell[1], worldPos, got, wantCoord)
+				}
+				stream.Update(worldPos)
+				if m.ChunkAt(0, wantCoord) == nil {
+					t.Fatalf("cell (%d,%d) worldPos=%+v: expected chunk %+v to be loaded after Update", cell[0], cell[1], worldPos, wantCoord)
+				}
+			}
+		})
+	}
+}

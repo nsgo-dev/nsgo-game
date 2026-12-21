@@ -177,6 +177,65 @@ func TestTilemapStreamerAsyncWorkersAndNonSquareTiles(t *testing.T) {
 	}
 }
 
+func TestTilemapStreamerAllOrientationsAndNonZeroOrigin(t *testing.T) {
+	cases := []struct {
+		name         string
+		orientation  tilemap.Orientation
+		staggerAxis  tilemap.StaggerAxis
+		staggerIndex tilemap.StaggerIndex
+		tw, th, side float32
+		origin       core.Point
+	}{
+		{"orthogonal", tilemap.OrientationOrthogonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 16, 0, core.Point{X: 140, Y: -95}},
+		{"isometric", tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: -220, Y: 160}},
+		{"staggered_y_odd", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: 85, Y: 45}},
+		{"staggered_x_even", tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerEven, 64, 32, 0, core.Point{X: -55, Y: -110}},
+		{"hex_pointy_odd", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 36, 14, core.Point{X: 65, Y: -40}},
+		{"hex_flat_even", tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerEven, 36, 32, 16, core.Point{X: -80, Y: 75}},
+	}
+
+	const chunkSize = 8
+	targetTiles := [][2]int{{0, 0}, {11, 6}, {-13, 10}, {-1, -1}, {18, -19}}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tilemap.NewInfinite(tc.tw, tc.th)
+			m.Orientation = tc.orientation
+			m.StaggerAxis = tc.staggerAxis
+			m.StaggerIndex = tc.staggerIndex
+			m.HexSideLength = tc.side
+			m.Origin = tc.origin
+			m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", chunkSize)}
+
+			streamer, err := tilemapstream.New(tilemapstream.Config{
+				Map:          m,
+				LayerIndex:   0,
+				LoadRadius:   1,
+				UnloadRadius: 2,
+				Workers:      0,
+				Generator: func(_ context.Context, _ tilemap.ChunkCoord, ch *tilemap.Chunk) error {
+					ch.Tiles[0] = 1
+					return nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("tilemapstream.New: %v", err)
+			}
+			defer streamer.Close()
+
+			for _, cell := range targetTiles {
+				worldPos := m.TileToWorld(cell[0], cell[1])
+				wantCoord, _, _ := tilemap.TileToChunk(cell[0], cell[1], chunkSize)
+
+				streamer.Update(float64(worldPos.X), float64(worldPos.Y))
+				if m.ChunkAt(0, wantCoord) == nil {
+					t.Fatalf("cell (%d,%d) worldPos=%+v: expected chunk %+v loaded", cell[0], cell[1], worldPos, wantCoord)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkWorld3DTilemapStreamerWalker10000(b *testing.B) {
 	ts := tilemap.NewGridTileset(1, core.ImageSource{URI: "asset:tiles.png"}, 16, 16, 4, 16)
 	m := tilemap.NewInfinite(16, 16, ts)

@@ -327,8 +327,8 @@ m.ClearCellFlags(10, 6)
 Query the grid without allocating unnecessary geometry:
 
 - `FlagsAt(col, row)` returns the combined `TileFlags` across all layers (or the cell override if set).
-- `TilesInRect(r, mask)` returns every cell overlapping `r` matching `mask` (or any non-empty cell when `mask == 0`) in row-major order as `[]TileHit`. Cells are half-open `[col*TileWidth, (col+1)*TileWidth) × [row*TileHeight, (row+1)*TileHeight)`.
-- `Raycast(from, to, mask)` traces the segment `from -> to` and returns the first matching `RaycastHit` (`Col`, `Row`, `TileID`, `Flags`, `Point`, `Normal`, and fraction `T` in `[0, 1]`).
+- `TilesInRect(r, mask)` returns every cell overlapping `r` matching `mask` (or any non-empty cell when `mask == 0`) in row-major order as `[]TileHit`, honoring `Orientation` and `Origin` (half-open rectangles on orthogonal maps, diamonds on isometric and staggered maps, and hexagons on hexagonal maps).
+- `Raycast(from, to, mask)` traces the segment `from -> to` and returns the first matching `RaycastHit` (`Col`, `Row`, `TileID`, `Flags`, `Point`, `Normal`, and fraction `T` in `[0, 1]`), honoring `Orientation` and `Origin`.
 
 ```go
 if hit, ok := m.Raycast(enemyEye, playerPos, tilemap.TileSolid); ok {
@@ -341,7 +341,7 @@ if hit, ok := m.Raycast(enemyEye, playerPos, tilemap.TileSolid); ok {
 
 Set `Orientation` (`OrientationOrthogonal`, `OrientationIsometric`, `OrientationStaggered`, or `OrientationHexagonal`) together with `StaggerAxis` (`StaggerY` / `StaggerX`), `StaggerIndex` (`StaggerOdd` / `StaggerEven`), and `HexSideLength` to project and draw diamond isometric, staggered isometric, and pointy-top or flat-top hexagonal maps:
 
-- `TileOrigin(col, row)` and `TileToWorld(col, row)` return each cell's bounding-box origin and center in world coordinates, and `WorldToTile(p)` round-trips any interior world point back to `(col, row)`.
+- `TileOrigin(col, row)` and `TileToWorld(col, row)` return each cell's bounding-box origin and center in world coordinates, `WorldToTile(p)` round-trips any interior world point back to `(col, row)`, and `TilesInRect`, `Raycast`, `ChunkStream`, and `world3d/tilemapstream.Streamer` honor the active projection and `Origin`.
 - `HexNeighbors(col, row)` and `HexDistance(c1, r1, c2, r2)` compute exact 6-neighbor adjacency and cube distance for both stagger axes and indices, and `OffsetToAxial(col, row)` and `AxialToOffset(q, r)` convert a cell between the offset coordinates tiles are indexed by and axial coordinates, such as [placement](placement.md)'s hex cells.
 - For pathfinding and tactics movement ranges on these projections, pass `pathfind.TopologyFromTilemap(m)` to [`game/pathfind`](pathfind.md#hexagonal-and-staggered-topologies) (`AStar.Topology`, `AStar.MovementRange`, `ReachableCells`), or wrap a hex map directly with `pathfind.NewHexGrid(m)` for [`pathfind.GraphSearch`](pathfind.md#generic-graph-search-hex-adapters-and-waypoint-graphs) (including reconstructed paths to every cell in range).
 - For line-of-sight visibility and tile-aligned fog rendering over isometric, staggered, and hex maps, build a [`game/fog`](fog.md) with `fog.NewFromTilemap(m, tilemap.TileSolid)`.
