@@ -735,6 +735,42 @@ func TestLDtkExternalLevelBuildsAndReportsDependencies(t *testing.T) {
 	}
 }
 
+// An error inside a file the map pulls in, such as an external LDtk level (.ldtkl) or Tiled tileset, names that file by its project path rather than by its path relative to the map.
+func TestTilemapExternalFileErrorsNameProjectPath(t *testing.T) {
+	const ldtkProject = `{"defaultGridSize":16,"externalLevels":true,"levels":[{"identifier":"Level_0","pxWid":32,"pxHei":16,"externalRelPath":"caves/Level_0.ldtkl","layerInstances":null}]}`
+	const tiledMap = `{"width":1,"height":1,"tilewidth":16,"tileheight":16,"orientation":"orthogonal","layers":[],"tilesets":[{"firstgid":1,"source":"tiles/bad.tsj"}]}`
+	fsys := fstest.MapFS{
+		"maps/caves.ldtk":          {Data: []byte(ldtkProject)},
+		"maps/caves/Level_0.ldtkl": {Data: []byte("{\n\"identifier\": \"Level_0\",,\n}")},
+		"maps/level.tmj":           {Data: []byte(tiledMap)},
+		"maps/tiles/bad.tsj":       {Data: []byte("{\n\"name\": \"bad\",,\n}")},
+	}
+	for _, tc := range []struct {
+		source, level, want string
+	}{
+		{"maps/caves.ldtk", "Level_0", "maps/caves/Level_0.ldtkl"},
+		{"maps/level.tmj", "", "maps/tiles/bad.tsj"},
+	} {
+		t.Run(tc.source, func(t *testing.T) {
+			scene := "version: 2\nlayers:\n  - name: world\n    tilemap:\n      source: " + tc.source + "\n"
+			if tc.level != "" {
+				scene += "      level: " + tc.level + "\n"
+			}
+			doc, err := sceneformat.Parse([]byte(scene))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, buildErr := sceneformat.Build(doc, sceneformat.FSAssets{FS: fsys})
+			_, depsErr := sceneformat.Dependencies(doc, sceneformat.FSAssets{FS: fsys})
+			for name, err := range map[string]error{"Build": buildErr, "Dependencies": depsErr} {
+				if le, ok := loaderr.As(err); !ok || le.File != tc.want || le.Line != 2 {
+					t.Errorf("%s error = %v, want a loaderr.Error at %s:2", name, err, tc.want)
+				}
+			}
+		})
+	}
+}
+
 type customLDtkDepsResolver struct {
 	sceneformat.FSAssets
 	customCalled bool

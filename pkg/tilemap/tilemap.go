@@ -791,7 +791,7 @@ type Tilemap struct {
 	BackgroundColor core.Color
 	// Neighbours lists adjacent or overlapping levels in a multi-level world (populated by LDtk loaders).
 	Neighbours []LevelNeighbour
-	// ParallaxOrigin, when not nil, is the map-local point (relative to Origin) at which parallax layers sit unshifted: a layer moves by (camera center - (Origin + ParallaxOrigin)) * (1 - parallax). When nil, the displacement is measured from world (0, 0). LDtk loaders set it to the level center.
+	// ParallaxOrigin, when not nil, is the map-local point (relative to Origin) at which parallax layers sit unshifted: a layer moves by (camera center - (Origin + ParallaxOrigin)) * (1 - parallax). When nil, the displacement is measured from world (0, 0). LDtk loaders set it to the level center, LoadTiled sets it from a map's non-zero parallaxoriginx and parallaxoriginy, and EncodeTiled writes it back.
 	ParallaxOrigin *core.Point
 	// Stats, when not nil, counts draw submissions and batch-break reasons for Draw, DrawLayer, DrawImageLayer, and DrawObjectLayer. Draw methods only add to it; call Reset once per frame for per-frame figures. Compiled to nothing under -tags release.
 	Stats *sprite.DrawCounter

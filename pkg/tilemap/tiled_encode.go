@@ -58,6 +58,10 @@ func EncodeTiled(m *Tilemap) ([]byte, error) {
 	if m.Orientation == OrientationHexagonal && m.HexSideLength != 0 {
 		out.HexSideLength = m.HexSideLength
 	}
+	if m.ParallaxOrigin != nil {
+		out.ParallaxOrgX = float32(m.ParallaxOrigin.X)
+		out.ParallaxOrgY = float32(m.ParallaxOrigin.Y)
+	}
 
 	for _, ts := range m.Tilesets {
 		if ts == nil {
@@ -690,6 +694,8 @@ type tmjMap struct {
 	StaggerIndex  string        `json:"staggerindex,omitempty"`
 	HexSideLength float32       `json:"hexsidelength,omitempty"`
 	Infinite      bool          `json:"infinite"`
+	ParallaxOrgX  float32       `json:"parallaxoriginx,omitempty"`
+	ParallaxOrgY  float32       `json:"parallaxoriginy,omitempty"`
 	Properties    []tmjProperty `json:"properties,omitempty"`
 	Tilesets      []tmjTileset  `json:"tilesets"`
 	Layers        []tmjLayer    `json:"layers"`

@@ -369,6 +369,9 @@ func buildTiledMap(raw tiledMap, resolve TilesetLoader) (*Tilemap, error) {
 		Infinite:      raw.Infinite,
 		Properties:    props,
 	}
+	if raw.ParallaxOrgX != 0 || raw.ParallaxOrgY != 0 {
+		m.ParallaxOrigin = &core.Point{X: core.Points(raw.ParallaxOrgX), Y: core.Points(raw.ParallaxOrgY)}
+	}
 
 	ctx := tiledLoadCtx{
 		m:       m,
@@ -1795,6 +1798,8 @@ type tiledMap struct {
 	StaggerIndex  string            `json:"staggerindex"`
 	HexSideLength float32           `json:"hexsidelength"`
 	Infinite      bool              `json:"infinite"`
+	ParallaxOrgX  float32           `json:"parallaxoriginx"`
+	ParallaxOrgY  float32           `json:"parallaxoriginy"`
 	Layers        []tiledLayer      `json:"layers"`
 	Tilesets      []tiledTilesetRef `json:"tilesets"`
 	Properties    []tiledProperty   `json:"properties"`
