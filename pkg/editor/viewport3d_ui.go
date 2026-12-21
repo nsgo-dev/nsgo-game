@@ -1742,6 +1742,8 @@ type multiPane3DCallbacks struct {
 	vHeld          func() bool
 	snapInvertHeld func() bool
 	in3DGridMap    func() bool
+	// press runs the viewport canvas's press routing (remote pick, Space, GridMap, sketch, selection) for a press on the active pane.
+	press          func(ev core.PressEvent)
 	onPointer      func(pane int, pos core.Point)
 	onRightMove    func(moved bool)
 	onContextMenu  func(x, y float32) bool
@@ -1790,13 +1792,7 @@ func viewport3DMultiPaneView(
 					return
 				}
 				ed.SetActiveViewport3DPane(paneIdx)
-				pw, ph := ed.viewport3DPaneSize(paneIdx)
-				shift := ev.Modifiers.Shift || cb.shiftHeld()
-				mod := ev.Modifiers.Platform || ev.Modifiers.Control || cb.modHeld()
-				alt := ev.Modifiers.Alt || cb.altHeld()
-				ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || cb.snapInvertHeld(), func() {
-					ed.HandleViewport3DPressWithModifiers(float32(ev.Position.X), float32(ev.Position.Y), pw, ph, shift, mod, alt)
-				})
+				cb.press(ev)
 			},
 			Draw: func(d *core.Drawing, size core.Size) {
 				_ = rev.Get()

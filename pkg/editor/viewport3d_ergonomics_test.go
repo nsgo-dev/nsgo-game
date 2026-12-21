@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestMarquee3DFrustumPerspectiveAndOrthographic(t *testing.T) {
@@ -1397,5 +1398,20 @@ func TestMultiPaneViewStateTabSwitchingOpenProjectDemoAndSettings(t *testing.T) 
 	}
 	if parsed.Snap == nil || !parsed.Snap.Vertex {
 		t.Fatalf("EditorSettings snap.vertex did not round-trip: %+v", parsed.Snap)
+	}
+}
+
+func TestViewport3DQuadPanePressPaintsGridMapCell(t *testing.T) {
+	_, ed := setupGridMapProject(t)
+	ed.Camera3D = editor.OrbitCamera3D{Target: [3]float32{2, 0, 2}, Yaw: 0.4, Pitch: 1.1, Distance: 20, FOV: float32(math.Pi / 3), Near: 0.5, Far: 1000}
+	// A window large enough that the viewport HUD leaves pane 0's middle uncovered.
+	app := start3DViewport(t, ed, nsgotest.Size(2560, 1600))
+	app.Post(func() { ed.SetViewport3DLayout(editor.Viewport3DLayoutQuad) })
+	app.Settle()
+
+	// A tap on a pane goes through the viewport's press routing, so the Paint tool paints a cell instead of selecting.
+	app.Press("id:editor-viewport-pane-0")
+	if got := ed.GridMap().Count(); got != 1 {
+		t.Fatalf("pressing the active Quad pane with the Paint tool painted %d cells, want 1", got)
 	}
 }

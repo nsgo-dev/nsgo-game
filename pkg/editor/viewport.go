@@ -1699,6 +1699,81 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 			ed.ResetView2D()
 		}
 	})
+	// canvasPress routes a press on the viewport canvas, or on the active Split or Quad 3D pane in its own coordinates, once no gesture has claimed it.
+	canvasPress := func(ev core.PressEvent) {
+		// A press with Space held ends a Space-drag that did not move, which navigates rather than edits.
+		if spaceHeld() {
+			return
+		}
+		if ed.RemoteConnected() && ed.RemotePickMode() {
+			alt := ev.Modifiers.Alt || altHeld()
+			px, py, space := ed.remotePickPointFromCanvas(float32(ev.Position.X), float32(ev.Position.Y))
+			ed.dispatchRemoteAction(cx, func() error {
+				_, err := ed.remotePickAtSpace(px, py, space, alt)
+				return err
+			})
+			return
+		}
+		if ed.ViewMode == ViewMode2D && !ev.Keyboard {
+			// The mouse button or finger that completes the press drew a stroke already, which edits the cell, or is still drawing one.
+			if _, ok := ed.TileStrokeActive(); ok || strokeTookPress {
+				strokeTookPress = false
+				return
+			}
+		}
+		if in3DGridMap() && !ev.Keyboard {
+			if _, ok := ed.GridMapStrokeActive(); ok || strokeTookPress {
+				strokeTookPress = false
+				return
+			}
+		}
+		x, y := float32(ev.Position.X), float32(ev.Position.Y)
+		if ed.pointInRulerChrome2D(x, y) {
+			return
+		}
+		if ed.SketchActive() {
+			if ed.SketchTool() == SketchToolText {
+				if hit := ed.HitTestSketchMark(x, y); hit > 0 {
+					ed.SelectSketchMark(hit)
+				} else {
+					wx, wy := ed.CanvasToWorld(x, y)
+					ed.AddSketchText(wx, wy, "")
+				}
+			} else if hit := ed.HitTestSketchMark(x, y); hit > 0 {
+				ed.SelectSketchMark(hit)
+			}
+			return
+		}
+		if ev.Modifiers.Alt && ed.ViewMode == ViewMode2D && !ed.Playing() && !ed.PickingConnectionTarget() {
+			if ed.handleShapePress2D(x, y, true) {
+				return
+			}
+		}
+		// A press no pointer drew a stroke for, such as an accessibility action, makes the stroke of one cell unless picking a connection target.
+		if !ed.PickingConnectionTarget() && !ed.HistoryPreviewActive() {
+			if mode, ok := ed.toolStrokeMode(false, ev.Modifiers.Alt); ok && ed.ViewMode == ViewMode2D && ed.BeginTileStroke(mode, x, y) {
+				ed.EndTileStroke()
+				return
+			}
+			if in3DGridMap() {
+				cw, ch := ed.CanvasSize()
+				tool := ed.GridMapTool()
+				if ev.Modifiers.Alt {
+					tool = GridMapToolPick
+				}
+				if ed.BeginGridMapStroke(tool, x, y, cw, ch) {
+					ed.EndGridMapStroke()
+				}
+				return
+			}
+		}
+		shift := ev.Modifiers.Shift || shiftHeld()
+		mod := ev.Modifiers.Platform || ev.Modifiers.Control || modHeld()
+		alt := ev.Modifiers.Alt || altHeld()
+		ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || snapInvertHeld(), func() {
+			ed.HandleCanvasPressWithModifiers(x, y, shift, mod, alt)
+		})
+	}
 	canvas := core.Canvas{
 		TestID: "editor-viewport",
 		Label:  "Scene Viewport",
@@ -1717,78 +1792,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 				g3.suppressPress = false
 				return
 			}
-			// A press with Space held ends a Space-drag that did not move, which navigates rather than edits.
-			if spaceHeld() {
-				return
-			}
-			if ed.RemoteConnected() && ed.RemotePickMode() {
-				alt := ev.Modifiers.Alt || altHeld()
-				px, py, space := ed.remotePickPointFromCanvas(float32(ev.Position.X), float32(ev.Position.Y))
-				ed.dispatchRemoteAction(cx, func() error {
-					_, err := ed.remotePickAtSpace(px, py, space, alt)
-					return err
-				})
-				return
-			}
-			if ed.ViewMode == ViewMode2D && !ev.Keyboard {
-				// The mouse button or finger that completes the press drew a stroke already, which edits the cell, or is still drawing one.
-				if _, ok := ed.TileStrokeActive(); ok || strokeTookPress {
-					strokeTookPress = false
-					return
-				}
-			}
-			if in3DGridMap() && !ev.Keyboard {
-				if _, ok := ed.GridMapStrokeActive(); ok || strokeTookPress {
-					strokeTookPress = false
-					return
-				}
-			}
-			x, y := float32(ev.Position.X), float32(ev.Position.Y)
-			if ed.pointInRulerChrome2D(x, y) {
-				return
-			}
-			if ed.SketchActive() {
-				if ed.SketchTool() == SketchToolText {
-					if hit := ed.HitTestSketchMark(x, y); hit > 0 {
-						ed.SelectSketchMark(hit)
-					} else {
-						wx, wy := ed.CanvasToWorld(x, y)
-						ed.AddSketchText(wx, wy, "")
-					}
-				} else if hit := ed.HitTestSketchMark(x, y); hit > 0 {
-					ed.SelectSketchMark(hit)
-				}
-				return
-			}
-			if ev.Modifiers.Alt && ed.ViewMode == ViewMode2D && !ed.Playing() && !ed.PickingConnectionTarget() {
-				if ed.handleShapePress2D(x, y, true) {
-					return
-				}
-			}
-			// A press no pointer drew a stroke for, such as an accessibility action, makes the stroke of one cell unless picking a connection target.
-			if !ed.PickingConnectionTarget() && !ed.HistoryPreviewActive() {
-				if mode, ok := ed.toolStrokeMode(false, ev.Modifiers.Alt); ok && ed.ViewMode == ViewMode2D && ed.BeginTileStroke(mode, x, y) {
-					ed.EndTileStroke()
-					return
-				}
-				if in3DGridMap() {
-					cw, ch := ed.CanvasSize()
-					tool := ed.GridMapTool()
-					if ev.Modifiers.Alt {
-						tool = GridMapToolPick
-					}
-					if ed.BeginGridMapStroke(tool, x, y, cw, ch) {
-						ed.EndGridMapStroke()
-					}
-					return
-				}
-			}
-			shift := ev.Modifiers.Shift || shiftHeld()
-			mod := ev.Modifiers.Platform || ev.Modifiers.Control || modHeld()
-			alt := ev.Modifiers.Alt || altHeld()
-			ed.withSnapInvert(ev.Modifiers.Control || ev.Modifiers.Platform || snapInvertHeld(), func() {
-				ed.HandleCanvasPressWithModifiers(x, y, shift, mod, alt)
-			})
+			canvasPress(ev)
 		},
 		Draw: func(d *core.Drawing, size core.Size) {
 			_ = rev.Get()
@@ -2450,6 +2454,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 										vHeld:          vHeld,
 										snapInvertHeld: snapInvertHeld,
 										in3DGridMap:    in3DGridMap,
+										press:          canvasPress,
 										onPointer: func(_ int, pos core.Point) {
 											lastPointer, lastPointerMode, hasPointer = pos, ViewMode3D, true
 										},
