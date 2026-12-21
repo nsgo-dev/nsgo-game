@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
+	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -296,7 +299,7 @@ func TestAssetDrawerUnifiedKindsDiskCacheAndSelectiveInvalidation(t *testing.T) 
 	}
 
 	wantKinds := map[string]editor.AssetDrawerKind{
-		"models/crate.glb":             editor.AssetKindModels,
+		"models/crate.glb":              editor.AssetKindModels,
 		"materials/steel.material.yaml": editor.AssetKindMaterials,
 		"materials/clay.material.yaml":  editor.AssetKindMaterials,
 		"vfx/sparks.particles.yaml":     editor.AssetKindParticles,
@@ -317,6 +320,13 @@ func TestAssetDrawerUnifiedKindsDiskCacheAndSelectiveInvalidation(t *testing.T) 
 		}
 		if !rgbaHasVisiblePixels(it.Image.Pixels) {
 			t.Errorf("%q has empty thumbnail pixels (expected rendered/decoded RGBA)", rel)
+		}
+	}
+
+	// Verify .nsgo/cache/thumbs/*.png files are NEVER leaked into AssetDrawerSnapshot.
+	for _, it := range snap.AllItems {
+		if strings.HasPrefix(it.Path, ".nsgo/") || strings.Contains(it.Path, "/.nsgo/") {
+			t.Fatalf("disk cache file leaked into AssetDrawerSnapshot: %q", it.Path)
 		}
 	}
 
@@ -422,7 +432,7 @@ func TestAssetDrawerKindTabsLivePreviewsAnd3DDrop(t *testing.T) {
 	app.Press("id:asset-kind-all")
 	app.Settle()
 
-	// 1. Model right-panel turntable orbit preview.
+	// 1. Model right-panel turntable orbit preview (off-thread worker + pan drag).
 	app.Post(func() { ed.SelectAssetPath("models/crate.glb") })
 	app.Settle()
 	if !app.Exists("id:asset-preview-orbit-controls") || !app.Exists("id:asset-preview-turntable") || !app.Exists("id:asset-preview-orbit-reset") {
@@ -435,8 +445,17 @@ func TestAssetDrawerKindTabsLivePreviewsAnd3DDrop(t *testing.T) {
 	if yaw1 == yaw0 || pitch1 == pitch0 {
 		t.Fatalf("OrbitAssetPreview did not update orbit: (%v,%v) -> (%v,%v)", yaw0, pitch0, yaw1, pitch1)
 	}
+	_ = ed.AssetLivePreviewImage()
+	ed.WaitAssetLivePreview()
 	if !rgbaHasVisiblePixels(ed.AssetLivePreviewImage()) {
-		t.Fatal("expected non-empty live 3D model preview image")
+		t.Fatal("expected non-empty live 3D model preview image after WaitAssetLivePreview")
+	}
+	// Multi-step pan on preview box must accumulate smoothly across redraws (40 * 0.015 = 0.6 rad).
+	app.Pan("id:asset-preview-box", core.Point{X: 20, Y: 5}, core.Point{X: 40, Y: 10})
+	app.Settle()
+	yawAfterPan, _ := ed.AssetPreviewOrbit()
+	if math.Abs(float64(yawAfterPan-(yaw1+0.6))) > 0.05 {
+		t.Fatalf("pan on asset-preview-box yaw = %v, want ~%v (accumulated across both pan deltas)", yawAfterPan, yaw1+0.6)
 	}
 	app.Press("id:asset-preview-orbit-reset")
 	app.Settle()
@@ -451,8 +470,10 @@ func TestAssetDrawerKindTabsLivePreviewsAnd3DDrop(t *testing.T) {
 	if !app.Exists("id:asset-preview-orbit-controls") || !app.Exists("id:asset-preview-open-material") {
 		t.Fatal("expected orbit controls and Edit Material button for selected PBR material")
 	}
+	_ = ed.AssetLivePreviewImage()
+	ed.WaitAssetLivePreview()
 	if !rgbaHasVisiblePixels(ed.AssetLivePreviewImage()) {
-		t.Fatal("expected non-empty live PBR material shader-ball preview image")
+		t.Fatal("expected non-empty live PBR material shader-ball preview image after WaitAssetLivePreview")
 	}
 
 	// 3. 2D & 3D particle right-panel play/scrub preview.
@@ -468,8 +489,10 @@ func TestAssetDrawerKindTabsLivePreviewsAnd3DDrop(t *testing.T) {
 		if ed.AssetParticlePreviewTime() == t0 {
 			t.Fatalf("scrub next did not advance particle preview time for %q", pPath)
 		}
+		_ = ed.AssetLivePreviewImage()
+		ed.WaitAssetLivePreview()
 		if !rgbaHasVisiblePixels(ed.AssetLivePreviewImage()) {
-			t.Fatalf("expected non-empty live particle preview image for %q", pPath)
+			t.Fatalf("expected non-empty live particle preview image for %q after WaitAssetLivePreview", pPath)
 		}
 		app.Press("id:asset-particle-reset")
 		app.Settle()
@@ -547,4 +570,141 @@ func TestAssetDrawerKindTabsLivePreviewsAnd3DDrop(t *testing.T) {
 		}
 	})
 	app.Settle()
+}
+
+// TestDropAssetAt3DAndLivePreviewEdgeCases verifies all edge cases for 3D drop placement,
+// drag state cleanup, registered prefab PosZ preservation, screen/locked layer refusals,
+// 2D refusals for 3D kinds, orbit yaw wrapping/NaN/no-op guards, and O(1) particle wrap.
+func TestDropAssetAt3DAndLivePreviewEdgeCases(t *testing.T) {
+	dir := writeUnifiedThumbsFixture(t)
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ed.Close() })
+	ed.ProjectAssets = true
+	if err := ed.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	ed.SetViewMode(editor.ViewMode3D)
+	ed.SetCanvasSize(640, 360)
+
+	// 1. OrbitAssetPreview wraps yaw into [-pi, pi], ignores NaN/Inf and (0,0) no-ops without notifying.
+	notified := 0
+	unsub := ed.Subscribe(func() { notified++ })
+	ed.OrbitAssetPreview(0, 0)
+	ed.OrbitAssetPreview(float32(math.NaN()), 0.1)
+	ed.OrbitAssetPreview(0.1, float32(math.Inf(1)))
+	if notified != 0 {
+		t.Fatalf("no-op / non-finite OrbitAssetPreview notified %d times, want 0", notified)
+	}
+	ed.OrbitAssetPreview(float32(10*math.Pi+0.25), 0)
+	yaw, _ := ed.AssetPreviewOrbit()
+	if yaw < -float32(math.Pi)-1e-4 || yaw > float32(math.Pi)+1e-4 {
+		t.Fatalf("OrbitAssetPreview did not wrap yaw into [-pi, pi]: got %v", yaw)
+	}
+	unsub()
+
+	// 2. StepAssetParticlePreview handles extreme math.MinInt64 / math.MaxInt64 in O(1) without overflow or hang.
+	ed.SetAssetParticlePreviewTime(-5 * time.Second)
+	if got := ed.AssetParticlePreviewTime(); got != 0 {
+		t.Fatalf("negative SetAssetParticlePreviewTime = %v, want 0", got)
+	}
+	ed.SetAssetParticlePreviewTime(999 * time.Hour)
+	if got, dur := ed.AssetParticlePreviewTime(), ed.AssetParticlePreviewDuration(); got != dur {
+		t.Fatalf("huge SetAssetParticlePreviewTime = %v, want clamped %v", got, dur)
+	}
+	for _, dt := range []time.Duration{time.Duration(math.MinInt64), time.Duration(math.MaxInt64), -100 * time.Hour, 0} {
+		ed.StepAssetParticlePreview(dt)
+		got := ed.AssetParticlePreviewTime()
+		dur := ed.AssetParticlePreviewDuration()
+		if got < 0 || got >= dur {
+			t.Fatalf("StepAssetParticlePreview(%v) = %v, out of [0, %v)", dt, got, dur)
+		}
+	}
+
+	// 3. DropAssetAt3D clears AssetDragActive() on both success and error.
+	vw, vh := ed.CanvasSize()
+	sx, sy, _, vis := ed.Camera3D.Project([3]float32{2, 0, -1.5}, vw, vh)
+	if !vis {
+		sx, sy = vw/2, vh/2
+	}
+	if err := ed.BeginAssetDrag("prefabs/pillar.prefab.yaml"); err != nil {
+		t.Fatalf("BeginAssetDrag prefab: %v", err)
+	}
+	// Register the prefab in ed.Prefabs so we specifically test PosZ preservation for registered prefabs!
+	ed.Prefabs["pillar"] = editor.Prefab{Name: "PillarReg", Mesh: "cylinder"}
+	pid, updated, err := ed.DropAssetAt3D("prefabs/pillar.prefab.yaml", sx, sy, vw, vh)
+	if err != nil || updated || pid == "" {
+		t.Fatalf("DropAssetAt3D registered prefab = (%q, %v, %v)", pid, updated, err)
+	}
+	if ed.AssetDragActive() {
+		t.Fatal("DropAssetAt3D left AssetDragActive() == true after success")
+	}
+	obj, _, _ := ed.FindObject(pid)
+	if obj == nil || obj.Prefab != "pillar" || obj.Name != "PillarReg" {
+		t.Fatalf("registered prefab drop object = %+v", obj)
+	}
+	if math.Abs(float64(obj.PosZ-(-1.5))) > 0.25 {
+		t.Fatalf("registered prefab PosZ = %v, want near -1.5 (3D placement Z must not be dropped)", obj.PosZ)
+	}
+	// Undo & Redo registered prefab drop.
+	if !ed.Undo() {
+		t.Fatal("Undo failed after DropAssetAt3D")
+	}
+	if found, _, _ := ed.FindObject(pid); found != nil {
+		t.Fatal("Undo did not remove dropped 3D prefab")
+	}
+	if !ed.Redo() {
+		t.Fatal("Redo failed after DropAssetAt3D")
+	}
+	if found, _, _ := ed.FindObject(pid); found == nil {
+		t.Fatal("Redo did not restore dropped 3D prefab")
+	}
+
+	// 4. DropAssetAt3D refuses invalid/escaping paths, 2D-only assets, locked layers, and screen-space layers (and clears drag state).
+	if err := ed.BeginAssetDrag("textures/steel_albedo.png"); err != nil {
+		t.Fatalf("BeginAssetDrag sprite: %v", err)
+	}
+	if _, _, err := ed.DropAssetAt3D("textures/steel_albedo.png", sx, sy, vw, vh); err == nil {
+		t.Fatal("DropAssetAt3D accepted 2D sprite asset")
+	}
+	if ed.AssetDragActive() {
+		t.Fatal("DropAssetAt3D left AssetDragActive() == true after refusal")
+	}
+	for _, bad := range []string{"../escape.prefab.yaml", "prefabs/missing.prefab.yaml", "vfx/missing.particles3d.yaml"} {
+		if _, _, err := ed.DropAssetAt3D(bad, sx, sy, vw, vh); err == nil {
+			t.Fatalf("DropAssetAt3D(%q) succeeded, want error", bad)
+		}
+	}
+
+	// Screen-space layer refusal.
+	ed.Doc.Layers = append(ed.Doc.Layers, sceneformat.LayerDoc{Name: "HUD", Space: sceneformat.SpaceScreen, Order: 1})
+	ed.Rebuild()
+	ed.SetActiveLayer("HUD")
+	if _, _, err := ed.DropAssetAt3D("vfx/flame.particles3d.yaml", sx, sy, vw, vh); err == nil {
+		t.Fatal("DropAssetAt3D accepted screen-space layer for 3D particles")
+	}
+	if _, _, err := ed.DropAssetAt3D("prefabs/pillar.prefab.yaml", sx, sy, vw, vh); err == nil {
+		t.Fatal("DropAssetAt3D accepted screen-space layer for 3D prefab")
+	}
+	ed.SetActiveLayer("World")
+
+	// Locked layer refusal.
+	if err := ed.SetLayerLocked("World", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ed.DropAssetAt3D("vfx/flame.particles3d.yaml", sx, sy, vw, vh); err == nil {
+		t.Fatal("DropAssetAt3D accepted locked layer")
+	}
+	_ = ed.SetLayerLocked("World", false)
+
+	// 5. 2D DropAssetAt refuses 3D models and 3D particles cleanly.
+	ed.SetViewMode(editor.ViewMode2D)
+	if _, _, err := ed.DropAssetAt("models/crate.glb", 100, 100); err == nil {
+		t.Fatal("2D DropAssetAt accepted 3D model .glb")
+	}
+	if _, _, err := ed.DropAssetAt("vfx/flame.particles3d.yaml", 100, 100); err == nil {
+		t.Fatal("2D DropAssetAt accepted 3D particles .particles3d.yaml")
+	}
 }

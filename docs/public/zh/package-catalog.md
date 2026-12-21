@@ -20,6 +20,7 @@ order: 200
 | `launcher` | `github.com/nsgo-dev/nsgo-game/pkg/launcher` | [启动器](launcher.md) | NSGo Game 启动器桌面工作台：项目管理、引擎版本管理、Kiln 3D 建模工作区、示例源码导读、模板目录、离线文档、游戏库与带版本号的 `launcher.yaml` 配置持久化 |
 | `editor/theme` | `github.com/nsgo-dev/nsgo-game/pkg/editor/theme` | [设计令牌](editor.md#设计令牌1002) | 编辑器的设计令牌：内嵌的 YAML 主题、深色与浅色调色板、字号、间距、形状与动效常量，以及每套调色板都要满足的 WCAG 2.2 对比度表 |
 | `editor/keychain` | `github.com/nsgo-dev/nsgo-game/pkg/editor/keychain` | [构建与发布界面](editor.md#构建与发布界面10481050) | 编辑器的系统密钥存储：以同一个 `Store` 封装 macOS Keychain、Linux Secret Service 与 Windows Credential Manager，并提供测试用的内存实现 `Memory` |
+| `editor/thumbcache` | `github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache` | [场景编辑器](editor.md) | 独立于 UI 线程的资源缩略图渲染服务与内容哈希磁盘缓存（`thumbcache.Service`），支持 3D glTF 模型、PBR 材质、2D/3D 粒子、预制体、Aseprite、KTX2、WebP 与位图 |
 | `motion` | `github.com/nsgo-dev/nsgo-game/pkg/motion` | [scene](scene.md#场景文件中的运动行为组件) | 步率无关的确定性 2D 运动辅助类型（`Bullet`、`Sine`、`Rotate`、`Orbit`、`MoveTo`、`Wrap`、`Bound`、`DestroyOutside`、`Fade`、`Flash`），与场景行为组件共享数学实现 |
 | `physics` | `github.com/nsgo-dev/nsgo-game/pkg/physics` | [physics](physics.md) | `Box`/`Circle` 重叠检测、`MoveAndSlide` 瓦片滑动解析与 `World` 空间查询 |
 | `physics3d` | `github.com/nsgo-dev/nsgo-game/pkg/physics3d` | [physics3d](physics3d.md) | 确定性的 3D 碰撞检测、射线检测、刚体动力学与运动学角色控制器 |

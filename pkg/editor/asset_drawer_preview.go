@@ -6,6 +6,8 @@ import (
 	"math"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache"
@@ -13,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
 	"github.com/nsgo-dev/nsgo/core"
@@ -24,38 +27,105 @@ const (
 	defaultAssetOrbitYaw        = float32(0.58)
 	defaultAssetOrbitPitch      = float32(0.38)
 	defaultAssetParticleLoopDur = 2 * time.Second
+	maxLivePreviewYAMLBytes     = 4 << 20
 )
 
-// assetLivePreviewState caches interactive turntable / particle scrub state and a reused
-// software GPU renderer for the Assets-mode right-panel preview.
-type assetLivePreviewState struct {
-	// Turntable orbit state for 3D models, PBR materials, and 3D particles.
-	orbitInit  bool
-	yaw        float32
-	pitch      float32
-	turntable  bool
-	orbitStop  func()
-	livePath   string
-	liveKey    string
-	liveImg    *image.RGBA
-	sr         *gpu.SoftwareRenderer
-	modelKey   string
-	modelBuilt *scenemodel.Built
-	modelBBox  math3d.AABB
-	matKey     string
-	matVal     resource.Material
-	matOK      bool
+type livePreviewJob struct {
+	key          string
+	projectRoot  string
+	rel          string
+	kind         AssetDrawerKind
+	filesRev     uint64
+	assetsRev    uint64
+	yaw          float32
+	pitch        float32
+	particleTime time.Duration
+	gen          uint64
+}
 
-	// Particle scrub/playback state for 2D & 3D particles.
-	particlePath string
-	particle3D   bool
+// assetLivePreviewState holds interactive turntable / particle scrub UI state and manages
+// a dedicated latest-wins background worker that performs all file I/O and software-GPU
+// rendering off the UI goroutine.
+type assetLivePreviewState struct {
+	// UI-goroutine interactive state.
+	orbitInit    bool
+	yaw          float32
+	pitch        float32
+	turntable    bool
+	orbitStop    func()
 	particleTime time.Duration
 	particleDur  time.Duration
-	cfg2D        particles.Config
-	cfg2DOK      bool
-	cfg3D        particles.Emitter3DConfig
-	cfg3DOK      bool
-	cfgKey       string
+	particleInit string
+
+	// Worker-synchronized rendering state (protected by mu).
+	mu          sync.Mutex
+	cond        *sync.Cond
+	idleCond    *sync.Cond
+	gen         uint64
+	resetCache  bool
+	pending     *livePreviewJob
+	inFlight    bool
+	running     bool
+	stop        bool
+	renderedKey string
+	renderedPth string
+	renderedImg *image.RGBA
+	wg          sync.WaitGroup
+
+	// Atomic revision bumped when a background live preview frame finishes.
+	readyRev atomic.Uint64
+}
+
+// livePreviewWorkerCache belongs exclusively to the live preview worker goroutine (no lock needed).
+type livePreviewWorkerCache struct {
+	sr          *gpu.SoftwareRenderer
+	modelKey    string
+	modelBuilt  *scenemodel.Built
+	modelBBox   math3d.AABB
+	modelRend   *scenemodel.Renderer
+	matKey      string
+	matBuilt    *scenemodel.Built
+	matRend     *scenemodel.Renderer
+	matUnlit    bool
+	particleKey string
+	cfg2D       particles.Config
+	cfg2DOK     bool
+	cfg3D       particles.Emitter3DConfig
+	cfg3DOK     bool
+}
+
+func (c *livePreviewWorkerCache) clearRenderers() {
+	if c.modelRend != nil {
+		_ = c.modelRend.Close()
+		c.modelRend = nil
+	}
+	if c.matRend != nil {
+		_ = c.matRend.Close()
+		c.matRend = nil
+	}
+	c.modelKey = ""
+	c.modelBuilt = nil
+	c.matKey = ""
+	c.matBuilt = nil
+	c.matUnlit = false
+	c.particleKey = ""
+	c.cfg2DOK = false
+	c.cfg3DOK = false
+}
+
+func (c *livePreviewWorkerCache) closeAll() {
+	c.clearRenderers()
+	if c.sr != nil {
+		c.sr.Close()
+		c.sr = nil
+	}
+}
+
+func (c *livePreviewWorkerCache) ensureSR() *gpu.SoftwareRenderer {
+	if c.sr == nil {
+		c.sr = gpu.NewSoftwareRenderer(assetLivePreviewSize, assetLivePreviewSize, viewport3DDepthFormat)
+	}
+	return c.sr
 }
 
 func (e *Editor) ensureAssetPreviewOrbitDefaults() {
@@ -77,12 +147,17 @@ func (e *Editor) AssetPreviewOrbit() (yaw, pitch float32) {
 }
 
 // OrbitAssetPreview adjusts the right-panel 3D turntable camera by (dyaw, dpitch) radians.
+// Non-finite or zero deltas are ignored without triggering a notification.
 func (e *Editor) OrbitAssetPreview(dyaw, dpitch float32) {
-	if e == nil || !isFiniteFloat32(dyaw) || !isFiniteFloat32(dpitch) {
+	if e == nil || !isFiniteFloat32(dyaw) || !isFiniteFloat32(dpitch) || (dyaw == 0 && dpitch == 0) {
 		return
 	}
 	e.ensureAssetPreviewOrbitDefaults()
-	e.assetDrawer.live.yaw += dyaw
+	rawYaw := float64(e.assetDrawer.live.yaw) + float64(dyaw)
+	wrappedYaw := float32(math.Remainder(rawYaw, 2*math.Pi))
+	if !isFiniteFloat32(wrappedYaw) {
+		return
+	}
 	p := e.assetDrawer.live.pitch + dpitch
 	const maxPitch = float32(math.Pi/2 - 0.08)
 	if p > maxPitch {
@@ -91,8 +166,11 @@ func (e *Editor) OrbitAssetPreview(dyaw, dpitch float32) {
 	if p < -maxPitch {
 		p = -maxPitch
 	}
+	if wrappedYaw == e.assetDrawer.live.yaw && p == e.assetDrawer.live.pitch {
+		return
+	}
+	e.assetDrawer.live.yaw = wrappedYaw
 	e.assetDrawer.live.pitch = p
-	e.assetDrawer.live.liveKey = ""
 	e.assetDrawer.previewRev++
 	e.notify()
 }
@@ -107,7 +185,6 @@ func (e *Editor) ResetAssetPreviewOrbit() {
 	e.assetDrawer.live.yaw = defaultAssetOrbitYaw
 	e.assetDrawer.live.pitch = defaultAssetOrbitPitch
 	e.assetDrawer.live.orbitInit = true
-	e.assetDrawer.live.liveKey = ""
 	e.assetDrawer.previewRev++
 	e.notify()
 }
@@ -195,7 +272,6 @@ func (e *Editor) SetAssetParticlePreviewTime(t time.Duration) {
 		t = dur
 	}
 	e.assetDrawer.live.particleTime = t
-	e.assetDrawer.live.liveKey = ""
 	if e.assetDrawer.previewPlaying {
 		e.assetDrawer.previewPlaying = false
 		e.stopAssetPreviewLoop()
@@ -204,21 +280,27 @@ func (e *Editor) SetAssetParticlePreviewTime(t time.Duration) {
 	e.notify()
 }
 
-// StepAssetParticlePreview advances (or rewinds) the selected particle preview by dt, wrapping around.
+// StepAssetParticlePreview advances (or rewinds) the selected particle preview by dt in O(1),
+// wrapping safely into [0, dur) without int64 overflow even for extreme dt values.
 func (e *Editor) StepAssetParticlePreview(dt time.Duration) {
 	if e == nil {
 		return
 	}
 	dur := e.AssetParticlePreviewDuration()
-	next := e.assetDrawer.live.particleTime + dt
-	for next < 0 {
+	if dur <= 0 {
+		dur = defaultAssetParticleLoopDur
+	}
+	// Reduce dt modulo dur first so adding cur cannot overflow int64 (even for dt == math.MinInt64).
+	cur := e.assetDrawer.live.particleTime % dur
+	if cur < 0 {
+		cur += dur
+	}
+	rem := dt % dur
+	next := (cur + rem) % dur
+	if next < 0 {
 		next += dur
 	}
-	if next > dur {
-		next %= dur
-	}
 	e.assetDrawer.live.particleTime = next
-	e.assetDrawer.live.liveKey = ""
 	e.assetDrawer.previewRev++
 	e.notify()
 }
@@ -233,12 +315,21 @@ func (e *Editor) resetAssetLivePreviewSelection() {
 	lp.yaw = defaultAssetOrbitYaw
 	lp.pitch = defaultAssetOrbitPitch
 	lp.orbitInit = true
-	lp.livePath = ""
-	lp.liveKey = ""
-	lp.liveImg = nil
-	lp.particlePath = ""
 	lp.particleTime = 0
 	lp.particleDur = defaultAssetParticleLoopDur
+	lp.particleInit = ""
+
+	lp.mu.Lock()
+	lp.gen++
+	lp.resetCache = true
+	lp.pending = nil
+	lp.renderedKey = ""
+	lp.renderedPth = ""
+	lp.renderedImg = nil
+	if lp.cond != nil {
+		lp.cond.Signal()
+	}
+	lp.mu.Unlock()
 }
 
 func (e *Editor) closeAssetLivePreview() {
@@ -247,26 +338,48 @@ func (e *Editor) closeAssetLivePreview() {
 	}
 	e.stopAssetTurntableLoop()
 	lp := &e.assetDrawer.live
-	if lp.sr != nil {
-		lp.sr.Close()
-		lp.sr = nil
-	}
-	lp.livePath = ""
-	lp.liveKey = ""
-	lp.liveImg = nil
-	lp.modelKey = ""
-	lp.modelBuilt = nil
-	lp.matKey = ""
-	lp.matOK = false
-	lp.cfgKey = ""
-	lp.cfg2DOK = false
-	lp.cfg3DOK = false
 	lp.turntable = false
+
+	lp.mu.Lock()
+	lp.gen++
+	lp.stop = true
+	lp.pending = nil
+	lp.renderedKey = ""
+	lp.renderedPth = ""
+	lp.renderedImg = nil
+	if lp.cond != nil {
+		lp.cond.Broadcast()
+	}
+	if lp.idleCond != nil {
+		lp.idleCond.Broadcast()
+	}
+	lp.mu.Unlock()
+
+	lp.wg.Wait()
+
+	lp.mu.Lock()
+	lp.stop = false
+	lp.mu.Unlock()
 }
 
-// AssetLivePreviewImage renders (and caches) an interactive live preview image for the selected
-// 3D model, PBR material, or 2D/3D particle emitter in Assets mode. It returns nil for non-interactive
-// asset kinds or when the selected asset is missing or invalid.
+// WaitAssetLivePreview blocks until any pending or in-flight right-panel live preview render completes.
+func (e *Editor) WaitAssetLivePreview() {
+	if e == nil {
+		return
+	}
+	lp := &e.assetDrawer.live
+	lp.mu.Lock()
+	for lp.running && !lp.stop && (lp.pending != nil || lp.inFlight) {
+		lp.idleCond.Wait()
+	}
+	lp.mu.Unlock()
+}
+
+// AssetLivePreviewImage returns the latest rendered interactive live preview image for the
+// selected 3D model, PBR material, or 2D/3D particle emitter without blocking the UI goroutine.
+// When the requested camera angle or particle timestamp has not been rendered yet, it coalesces
+// a latest-wins background render job and returns the most recent frame for the same asset (or
+// nil while the first frame renders, so the caller falls back to the cached thumbnail).
 func (e *Editor) AssetLivePreviewImage() *image.RGBA {
 	if e == nil || e.Project == nil || e.ProjectPath == "" {
 		return nil
@@ -276,82 +389,198 @@ func (e *Editor) AssetLivePreviewImage() *image.RGBA {
 		return nil
 	}
 	sel := snap.Selected
-	switch sel.Kind {
+	if !isAssetLiveInteractive(*sel) {
+		return nil
+	}
+	e.ensureAssetPreviewOrbitDefaults()
+
+	lp := &e.assetDrawer.live
+	if sel.Kind == AssetKindParticles && lp.particleInit != sel.Path {
+		lp.particleInit = sel.Path
+		if lp.particleTime == 0 {
+			lp.particleTime = 500 * time.Millisecond
+		}
+	}
+
+	root := filepath.Dir(e.ProjectPath)
+	yaw, pitch := lp.yaw, lp.pitch
+	ptTime := lp.particleTime
+	jobKey := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%d\x00%.4f\x00%.4f\x00%d",
+		sel.Kind, root, sel.Path, e.filesRev, e.assetsRev, yaw, pitch, ptTime)
+
+	lp.mu.Lock()
+	if lp.renderedKey == jobKey && lp.renderedImg != nil {
+		img := lp.renderedImg
+		lp.mu.Unlock()
+		return img
+	}
+	if lp.cond == nil {
+		lp.cond = sync.NewCond(&lp.mu)
+		lp.idleCond = sync.NewCond(&lp.mu)
+	}
+	if !lp.stop {
+		job := livePreviewJob{
+			key:          jobKey,
+			projectRoot:  root,
+			rel:          sel.Path,
+			kind:         sel.Kind,
+			filesRev:     e.filesRev,
+			assetsRev:    e.assetsRev,
+			yaw:          yaw,
+			pitch:        pitch,
+			particleTime: ptTime,
+			gen:          lp.gen,
+		}
+		lp.pending = &job
+		if !lp.running {
+			lp.running = true
+			lp.wg.Add(1)
+			go e.livePreviewWorkerLoop()
+		}
+		lp.cond.Signal()
+	}
+	var fallback *image.RGBA
+	if lp.renderedPth == sel.Path {
+		fallback = lp.renderedImg
+	}
+	lp.mu.Unlock()
+	return fallback
+}
+
+func (e *Editor) livePreviewWorkerLoop() {
+	lp := &e.assetDrawer.live
+	defer lp.wg.Done()
+	var cache livePreviewWorkerCache
+	defer cache.closeAll()
+
+	for {
+		lp.mu.Lock()
+		for !lp.stop && lp.pending == nil && !lp.resetCache {
+			lp.cond.Wait()
+		}
+		if lp.stop {
+			lp.running = false
+			lp.inFlight = false
+			lp.idleCond.Broadcast()
+			lp.mu.Unlock()
+			return
+		}
+		needReset := lp.resetCache
+		lp.resetCache = false
+		job := lp.pending
+		lp.pending = nil
+		if job != nil {
+			lp.inFlight = true
+		}
+		lp.mu.Unlock()
+
+		if needReset {
+			cache.clearRenderers()
+		}
+		if job == nil {
+			continue
+		}
+
+		img := renderLivePreviewJobSafe(job, &cache)
+
+		notify := false
+		lp.mu.Lock()
+		lp.inFlight = false
+		if !lp.stop && job.gen == lp.gen && img != nil {
+			lp.renderedKey = job.key
+			lp.renderedPth = job.rel
+			lp.renderedImg = img
+			notify = true
+		}
+		if lp.pending == nil && !lp.inFlight {
+			lp.idleCond.Broadcast()
+		}
+		lp.mu.Unlock()
+
+		if notify {
+			lp.readyRev.Add(1)
+			if post := e.getThumbPost(); post != nil {
+				post(func() {
+					e.assetDrawer.previewRev++
+					e.notify()
+				})
+			}
+		}
+	}
+}
+
+func renderLivePreviewJobSafe(job *livePreviewJob, cache *livePreviewWorkerCache) (out *image.RGBA) {
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
+	switch job.kind {
 	case AssetKindModels:
-		return e.renderAssetLiveModel(sel.Path)
+		return renderLiveModelOffThread(job, cache)
 	case AssetKindMaterials:
-		return e.renderAssetLiveMaterial(sel.Path)
+		return renderLiveMaterialOffThread(job, cache)
 	case AssetKindParticles:
-		return e.renderAssetLiveParticles(sel.Path)
+		return renderLiveParticlesOffThread(job, cache)
 	default:
 		return nil
 	}
 }
 
-func (e *Editor) ensureLivePreviewSR() *gpu.SoftwareRenderer {
-	if e.assetDrawer.live.sr == nil {
-		e.assetDrawer.live.sr = gpu.NewSoftwareRenderer(assetLivePreviewSize, assetLivePreviewSize, viewport3DDepthFormat)
+func renderLiveModelOffThread(job *livePreviewJob, cache *livePreviewWorkerCache) *image.RGBA {
+	m := ModelEntry{Path: job.rel}
+	if err := m.valid(); err != nil {
+		return nil
 	}
-	return e.assetDrawer.live.sr
-}
-
-func (e *Editor) renderAssetLiveModel(rel string) *image.RGBA {
-	e.ensureAssetPreviewOrbitDefaults()
-	lp := &e.assetDrawer.live
-	yaw, pitch := lp.yaw, lp.pitch
-	renderKey := fmt.Sprintf("model\x00%s\x00%s\x00%d\x00%d\x00%.4f\x00%.4f", e.ProjectPath, rel, e.filesRev, e.assetsRev, yaw, pitch)
-	if lp.liveKey == renderKey && lp.liveImg != nil {
-		return lp.liveImg
+	if _, err := thumbcache.VerifyWithinRoot(job.projectRoot, job.rel); err != nil {
+		return nil
 	}
-
-	buildKey := fmt.Sprintf("%s\x00%s\x00%d\x00%d", e.ProjectPath, rel, e.filesRev, e.assetsRev)
-	if lp.modelKey != buildKey || lp.modelBuilt == nil {
-		m := ModelEntry{Path: rel}
-		if err := m.valid(); err != nil {
-			return nil
-		}
-		root := filepath.Dir(e.ProjectPath)
-		if _, err := thumbcache.VerifyWithinRoot(root, rel); err != nil {
-			return nil
+	sr := cache.ensureSR()
+	buildKey := fmt.Sprintf("%s\x00%s\x00%d\x00%d", job.projectRoot, job.rel, job.filesRev, job.assetsRev)
+	if cache.modelKey != buildKey || cache.modelRend == nil {
+		if cache.modelRend != nil {
+			_ = cache.modelRend.Close()
+			cache.modelRend = nil
 		}
 		assets := scene3DAssets{
-			models:   e.ModelResolver,
-			resolver: e.Resolver,
-			files:    scenemodel.NewAssets(newConfinedProjectDirFS(root)),
+			files: scenemodel.NewAssets(newConfinedProjectDirFS(job.projectRoot)),
 		}
 		built, bounds, err := buildModelWith3D(m, assets)
 		if err != nil || bounds.Empty() {
+			cache.modelKey = ""
+			cache.modelBuilt = nil
 			return nil
 		}
-		lp.modelKey = buildKey
-		lp.modelBuilt = built
-		lp.modelBBox = bounds
+		rend, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+			Label:       "editor.asset.liveModel",
+			DepthFormat: viewport3DDepthFormat,
+		})
+		if err != nil {
+			cache.modelKey = ""
+			cache.modelBuilt = nil
+			return nil
+		}
+		cache.modelKey = buildKey
+		cache.modelBuilt = built
+		cache.modelBBox = bounds
+		cache.modelRend = rend
 	}
 
-	sr := e.ensureLivePreviewSR()
-	c := lp.modelBBox.Center()
-	ext := lp.modelBBox.Size()
+	c := cache.modelBBox.Center()
+	ext := cache.modelBBox.Size()
 	radius := math.Max(0.5*math.Sqrt(float64(ext.X*ext.X+ext.Y*ext.Y+ext.Z*ext.Z)), 1e-3)
 	fov := math.Pi / 4
 	dist := radius / math.Sin(fov/2) * 1.08
 	near := math.Max(dist-radius*1.6, dist*1e-3)
 	far := dist + radius*1.6
-	cam := thumbcache.OrbitCamera([3]float32{c.X, c.Y, c.Z}, yaw, pitch, float32(dist), float32(near), float32(far), 1)
+	cam := thumbcache.OrbitCamera([3]float32{c.X, c.Y, c.Z}, job.yaw, job.pitch, float32(dist), float32(near), float32(far), 1)
 
 	dev := sr.Device()
-	r, err := scenemodel.NewRenderer(nil, dev, lp.modelBuilt, scenemodel.RendererOptions{
-		Label:       "editor.asset.liveModel",
-		DepthFormat: viewport3DDepthFormat,
-	})
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = r.Close() }()
-	if _, err := r.Prepare(cam, thumbcache.DefaultLights()); err != nil {
+	if _, err := cache.modelRend.Prepare(cam, thumbcache.DefaultLights()); err != nil {
 		return nil
 	}
 	enc := dev.BeginEncoder()
-	if err := r.RecordTransmissionBackground(enc, core.Color(0), noSky); err != nil {
+	if err := cache.modelRend.RecordTransmissionBackground(enc, core.Color(0), noSky); err != nil {
 		return nil
 	}
 	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
@@ -359,7 +588,7 @@ func (e *Editor) renderAssetLiveModel(rel string) *image.RGBA {
 		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.Color(0)}},
 		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
 	})
-	r.Draw(pass)
+	cache.modelRend.Draw(pass)
 	pass.End()
 	dev.Submit(enc.Finish())
 	sr.WaitIdle()
@@ -369,116 +598,138 @@ func (e *Editor) renderAssetLiveModel(rel string) *image.RGBA {
 	src := sr.Image()
 	out := image.NewRGBA(src.Bounds())
 	copy(out.Pix, src.Pix)
-	lp.livePath = rel
-	lp.liveKey = renderKey
-	lp.liveImg = out
 	return out
 }
 
-func (e *Editor) renderAssetLiveMaterial(rel string) *image.RGBA {
-	e.ensureAssetPreviewOrbitDefaults()
-	lp := &e.assetDrawer.live
-	yaw, pitch := lp.yaw, lp.pitch
-	renderKey := fmt.Sprintf("mat\x00%s\x00%s\x00%d\x00%d\x00%.4f\x00%.4f", e.ProjectPath, rel, e.filesRev, e.assetsRev, yaw, pitch)
-	if lp.liveKey == renderKey && lp.liveImg != nil {
-		return lp.liveImg
+func renderLiveMaterialOffThread(job *livePreviewJob, cache *livePreviewWorkerCache) *image.RGBA {
+	abs, err := thumbcache.VerifyWithinRoot(job.projectRoot, job.rel)
+	if err != nil {
+		return nil
 	}
-
-	root := filepath.Dir(e.ProjectPath)
-	matKey := fmt.Sprintf("%s\x00%s\x00%d\x00%d", e.ProjectPath, rel, e.filesRev, e.assetsRev)
-	if lp.matKey != matKey || !lp.matOK {
-		abs, err := thumbcache.VerifyWithinRoot(root, rel)
-		if err != nil {
-			return nil
+	sr := cache.ensureSR()
+	matKey := fmt.Sprintf("%s\x00%s\x00%d\x00%d", job.projectRoot, job.rel, job.filesRev, job.assetsRev)
+	if cache.matKey != matKey || cache.matRend == nil {
+		if cache.matRend != nil {
+			_ = cache.matRend.Close()
+			cache.matRend = nil
 		}
-		raw, err := readFileLimited(abs, 4<<20)
+		raw, err := readFileLimited(abs, maxLivePreviewYAMLBytes)
 		if err != nil {
+			cache.matKey = ""
 			return nil
 		}
 		mat, err := resource.ParseAs[*resource.Material](raw)
 		if err != nil || mat == nil {
+			cache.matKey = ""
 			return nil
 		}
-		lp.matKey = matKey
-		lp.matVal = *mat
-		lp.matOK = true
+		doc := &sceneformat.SceneDoc{
+			Version: sceneformat.CurrentVersion,
+			Layers: []sceneformat.LayerDoc{{
+				Name: "preview",
+				Objects: []sceneformat.ObjectDoc{{
+					ID:       "ball",
+					Mesh:     sceneformat.MeshSphere,
+					Material: materialPreviewPath,
+				}},
+			}},
+		}
+		world := scene3d.NewScene()
+		assets := materialPreviewAssets{
+			mat:    *mat,
+			assets: scene3DAssets{files: scenemodel.NewAssets(newConfinedProjectDirFS(job.projectRoot))},
+		}
+		built, err := scenemodel.Build(doc, world.Root(), assets)
+		if err != nil {
+			cache.matKey = ""
+			return nil
+		}
+		rend, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{
+			Label:       "editor.asset.liveMaterial",
+			DepthFormat: viewport3DDepthFormat,
+		})
+		if err != nil {
+			cache.matKey = ""
+			return nil
+		}
+		if mat.Unlit {
+			if err := rend.SetShading(scenemodel.ShadingUnlit); err != nil {
+				_ = rend.Close()
+				cache.matKey = ""
+				return nil
+			}
+		}
+		cache.matKey = matKey
+		cache.matBuilt = built
+		cache.matRend = rend
+		cache.matUnlit = mat.Unlit
 	}
 
-	sr := e.ensureLivePreviewSR()
-	img, err := thumbcache.RenderMaterialBallWithSR(sr, assetLivePreviewSize, root, lp.matVal, yaw, pitch)
-	if err != nil || img == nil {
+	cam := thumbcache.OrbitCamera([3]float32{0, 0, 0}, job.yaw, job.pitch, 1.95, 0.1, 20, 1)
+	dev := sr.Device()
+	if _, err := cache.matRend.Prepare(cam, thumbcache.DefaultLights()); err != nil {
 		return nil
 	}
-	lp.livePath = rel
-	lp.liveKey = renderKey
-	lp.liveImg = img
-	return img
+	enc := dev.BeginEncoder()
+	if err := cache.matRend.RecordTransmissionBackground(enc, core.Color(0), noSky); err != nil {
+		return nil
+	}
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		Label:            "editor.asset.liveMaterial",
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.Color(0)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	cache.matRend.Draw(pass)
+	pass.End()
+	dev.Submit(enc.Finish())
+	sr.WaitIdle()
+	if sr.LastError() != nil {
+		return nil
+	}
+	src := sr.Image()
+	out := image.NewRGBA(src.Bounds())
+	copy(out.Pix, src.Pix)
+	return out
 }
 
-func (e *Editor) renderAssetLiveParticles(rel string) *image.RGBA {
-	e.ensureAssetPreviewOrbitDefaults()
-	lp := &e.assetDrawer.live
-	is3D := isParticles3DFilePath(rel)
-	cfgKey := fmt.Sprintf("pt\x00%s\x00%s\x00%d\x00%d", e.ProjectPath, rel, e.filesRev, e.assetsRev)
-	if lp.cfgKey != cfgKey {
-		root := filepath.Dir(e.ProjectPath)
-		abs, err := thumbcache.VerifyWithinRoot(root, rel)
+func renderLiveParticlesOffThread(job *livePreviewJob, cache *livePreviewWorkerCache) *image.RGBA {
+	is3D := isParticles3DFilePath(job.rel)
+	cfgKey := fmt.Sprintf("pt\x00%s\x00%s\x00%d\x00%d", job.projectRoot, job.rel, job.filesRev, job.assetsRev)
+	if cache.particleKey != cfgKey {
+		abs, err := thumbcache.VerifyWithinRoot(job.projectRoot, job.rel)
 		if err != nil {
 			return nil
 		}
-		raw, err := readFileLimited(abs, 4<<20)
+		raw, err := readFileLimited(abs, maxLivePreviewYAMLBytes)
 		if err != nil {
 			return nil
 		}
-		lp.cfgKey = cfgKey
-		lp.particlePath = rel
-		lp.particle3D = is3D
-		lp.cfg2DOK = false
-		lp.cfg3DOK = false
+		cache.particleKey = cfgKey
+		cache.cfg2DOK = false
+		cache.cfg3DOK = false
 		if is3D {
 			cfg, err := particles.UnmarshalConfig3DYAML(raw)
 			if err != nil {
 				return nil
 			}
-			lp.cfg3D = cfg
-			lp.cfg3DOK = true
-			mid := thumbcache.MidLifetime3D(cfg)
-			lp.particleDur = max(defaultAssetParticleLoopDur, mid*3)
-			if lp.particleTime == 0 {
-				lp.particleTime = mid
-			}
+			cache.cfg3D = cfg
+			cache.cfg3DOK = true
 		} else {
 			cfg, err := particles.UnmarshalConfigYAML(raw)
 			if err != nil {
 				return nil
 			}
-			lp.cfg2D = cfg
-			lp.cfg2DOK = true
-			mid := thumbcache.MidLifetime2D(cfg)
-			lp.particleDur = max(defaultAssetParticleLoopDur, mid*3)
-			if lp.particleTime == 0 {
-				lp.particleTime = mid
-			}
+			cache.cfg2D = cfg
+			cache.cfg2DOK = true
 		}
 	}
-
-	renderKey := fmt.Sprintf("pt\x00%s\x00%d\x00%.4f\x00%.4f", cfgKey, lp.particleTime, lp.yaw, lp.pitch)
-	if lp.liveKey == renderKey && lp.liveImg != nil {
-		return lp.liveImg
+	if is3D && cache.cfg3DOK {
+		return thumbcache.RenderParticles3DAt(cache.cfg3D, job.particleTime, job.yaw, job.pitch, assetLivePreviewSize)
 	}
-
-	var img *image.RGBA
-	if is3D && lp.cfg3DOK {
-		img = thumbcache.RenderParticles3DAt(lp.cfg3D, lp.particleTime, lp.yaw, lp.pitch, assetLivePreviewSize)
-	} else if !is3D && lp.cfg2DOK {
-		img = thumbcache.RenderParticles2DAt(lp.cfg2D, lp.particleTime, assetLivePreviewSize)
-	} else {
-		return nil
+	if !is3D && cache.cfg2DOK {
+		return thumbcache.RenderParticles2DAt(cache.cfg2D, job.particleTime, assetLivePreviewSize)
 	}
-	lp.livePath = rel
-	lp.liveKey = renderKey
-	lp.liveImg = img
-	return img
+	return nil
 }
 
 func isParticles3DFilePath(rel string) bool {

@@ -99,7 +99,8 @@ func frameBoundsCamera(bounds math3d.AABB, yaw, pitch float32, size int) *scene3
 }
 
 type confinedAssets struct {
-	files *scenemodel.Assets
+	rootDir string
+	files   *scenemodel.Assets
 }
 
 func (a confinedAssets) Model(p string) (*gltf.Document, error) {
@@ -117,10 +118,14 @@ func (a confinedAssets) Material(p string) (*resource.Material, error) {
 }
 
 func (a confinedAssets) Image(p string) (image.Image, error) {
-	if a.files == nil {
+	if a.rootDir == "" {
 		return nil, fmt.Errorf("thumbcache: no project directory for image %q", p)
 	}
-	return a.files.Image(p)
+	raw, err := readConfinedFileLimited(a.rootDir, p, maxImageFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	return decodeBoundedImage(p, raw)
 }
 
 func (a confinedAssets) KTX2(p string) ([]byte, error) {
@@ -158,7 +163,10 @@ func buildAssetsForRoot(rootDir string) confinedAssets {
 	if rootDir == "" {
 		return confinedAssets{}
 	}
-	return confinedAssets{files: scenemodel.NewAssets(newConfinedDirFS(rootDir))}
+	return confinedAssets{
+		rootDir: rootDir,
+		files:   scenemodel.NewAssets(newConfinedDirFS(rootDir)),
+	}
 }
 
 func drawBuiltWithSoftwareRenderer(sr *gpu.SoftwareRenderer, built *scenemodel.Built, cam *scene3d.Camera, lights render3d.LightRig, unlit bool) (*image.RGBA, error) {
@@ -268,6 +276,7 @@ func RenderMaterialBallWithSR(sr *gpu.SoftwareRenderer, size int, rootDir string
 func parseTopLevelPrefabFields(data []byte) (fields map[string]string, hasLayers bool, err error) {
 	fields = make(map[string]string)
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 0, 64*1024), int(maxYAMLFileBytes)+1)
 	validTop := 0
 	for sc.Scan() {
 		raw := sc.Text()

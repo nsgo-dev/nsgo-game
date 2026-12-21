@@ -13,12 +13,15 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/editor/thumbcache"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 func makeSolidRGBA(w, h int, c color.RGBA) *image.RGBA {
@@ -158,15 +161,15 @@ func makeAsepriteFile(t *testing.T, w, h int, col color.RGBA) []byte {
 
 	// Build Cel chunk (0x2005): layer 0, x=0, y=0, opacity=255, type=2 (compressed).
 	var celPayload bytes.Buffer
-	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(0))   // layer index
-	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))    // x
-	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))    // y
-	celPayload.WriteByte(255)                                       // opacity
-	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(2))   // cel type = compressed
-	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))    // z-index
-	celPayload.Write([]byte{0, 0, 0, 0, 0})                         // reserved 5 bytes
-	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(w))   // width
-	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(h))   // height
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(0)) // layer index
+	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))  // x
+	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))  // y
+	celPayload.WriteByte(255)                                     // opacity
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(2)) // cel type = compressed
+	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))  // z-index
+	celPayload.Write([]byte{0, 0, 0, 0, 0})                       // reserved 5 bytes
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(w)) // width
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(h)) // height
 	celPayload.Write(zbuf.Bytes())
 
 	wrapChunk := func(cType uint16, payload []byte) []byte {
@@ -668,4 +671,393 @@ func TestRenderParticlesAtDeterministic(t *testing.T) {
 		t.Fatal("RenderParticles3DAt produced empty image")
 	}
 	_ = math.Pi
+}
+
+func TestNormalizePathEdgeCases(t *testing.T) {
+	bad := []string{
+		"",
+		"   ",
+		".",
+		"..",
+		"../a.png",
+		"a/../../b.png",
+		"/etc/passwd",
+		`\windows\system32\a.png`,
+		"C:/foo/bar.png",
+		`C:\foo\bar.png`,
+		"art/coin\x00.png",
+		"\x00",
+	}
+	for _, p := range bad {
+		if got, err := thumbcache.NormalizePath(p); err == nil {
+			t.Errorf("NormalizePath(%q) = %q, want error", p, got)
+		}
+	}
+	good := map[string]string{
+		`art\sprites\hero.png`: "art/sprites/hero.png",
+		"models/crate.glb":     "models/crate.glb",
+	}
+	for in, want := range good {
+		got, err := thumbcache.NormalizePath(in)
+		if err != nil || got != want {
+			t.Errorf("NormalizePath(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+}
+
+func TestSymlinkParentDirDependencyEscapesAndBombTexture(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	write := func(base, rel string, data []byte) string {
+		full := filepath.Join(base, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+
+	write(outside, "secret.png", encodePNGBytes(t, makeSolidRGBA(8, 8, color.RGBA{R: 255, A: 255})))
+	write(outside, "secret.bin", make([]byte, 128))
+
+	// Decompression-bomb PNG referenced by a material texture (5000x5000 IHDR).
+	bombPNG := encodePNGBytes(t, makeSolidRGBA(4, 4, color.RGBA{R: 255, A: 255}))
+	binary.BigEndian.PutUint32(bombPNG[16:20], 5000)
+	binary.BigEndian.PutUint32(bombPNG[20:24], 5000)
+	write(dir, "textures/bomb.png", bombPNG)
+	write(dir, "materials/bomb_tex.material.yaml", []byte("type: material\nversion: 1\nname: Bomb\ntexture: textures/bomb.png\n"))
+
+	// glTF with parent-traversing buffer URI.
+	write(dir, "models/escape_dep.gltf", []byte(`{
+  "asset": {"version": "2.0"},
+  "scene": 0,
+  "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0}],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+  "buffers": [{"uri": "../../outside/secret.bin", "byteLength": 36}],
+  "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+  "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}]
+}`))
+
+	// Material with parent-traversing texture path.
+	write(dir, "materials/escape_tex.material.yaml", []byte("type: material\nversion: 1\nname: Escape\ntexture: ../outside/secret.png\n"))
+
+	hasSymlinks := true
+	if err := os.Symlink(outside, filepath.Join(dir, "linked_dir")); err != nil {
+		hasSymlinks = false
+	}
+
+	svc := thumbcache.New(thumbcache.Config{
+		ProjectRoot: dir,
+		CacheDir:    filepath.Join(dir, ".nsgo", "cache", "thumbs"),
+		Size:        64,
+		Workers:     2,
+	})
+	defer func() { _ = svc.Close() }()
+
+	// Symlinked parent directory escape must fail cleanly.
+	if hasSymlinks {
+		req := thumbcache.Request{Path: "linked_dir/secret.png", Kind: thumbcache.KindImage}
+		_, _ = svc.Lookup(req)
+		svc.Wait()
+		if res, ok := svc.Lookup(req); !ok || res.Err == nil || res.Image != nil {
+			t.Fatalf("symlinked parent dir asset succeeded: ok=%v err=%v img=%v", ok, res.Err, res.Image != nil)
+		}
+	}
+
+	// Escaping glTF buffer dependency must fail cleanly without reading outside root.
+	reqGLTF := thumbcache.Request{Path: "models/escape_dep.gltf", Kind: thumbcache.KindModel}
+	_, _ = svc.Lookup(reqGLTF)
+	svc.Wait()
+	if res, ok := svc.Lookup(reqGLTF); !ok || res.Err == nil || res.Image != nil {
+		t.Fatalf("escaping glTF dependency succeeded: ok=%v err=%v img=%v", ok, res.Err, res.Image != nil)
+	}
+
+	// Material referencing a decompression-bomb texture must fail boundedly without OOM.
+	reqBomb := thumbcache.Request{Path: "materials/bomb_tex.material.yaml", Kind: thumbcache.KindMaterial}
+	_, _ = svc.Lookup(reqBomb)
+	svc.Wait()
+	if res, ok := svc.Lookup(reqBomb); !ok || res.Err == nil || res.Image != nil {
+		t.Fatalf("bomb texture material succeeded: ok=%v err=%v img=%v", ok, res.Err, res.Image != nil)
+	}
+
+	// Material referencing an escaping texture path must fail cleanly.
+	reqEscMat := thumbcache.Request{Path: "materials/escape_tex.material.yaml", Kind: thumbcache.KindMaterial}
+	_, _ = svc.Lookup(reqEscMat)
+	svc.Wait()
+	if res, ok := svc.Lookup(reqEscMat); !ok || res.Err == nil || res.Image != nil {
+		t.Fatalf("escaping material texture succeeded: ok=%v err=%v img=%v", ok, res.Err, res.Image != nil)
+	}
+}
+
+func TestAsepriteCumulativeMultiCelBombRejected(t *testing.T) {
+	dir := t.TempDir()
+	// Build a valid-looking .aseprite file containing 260 tiny compressed cels (exceeds maxAsepriteCels = 256).
+	raw := []byte{255, 0, 0, 255}
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write(raw)
+	_ = zw.Close()
+
+	var celPayload bytes.Buffer
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(0))
+	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))
+	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))
+	celPayload.WriteByte(255)
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&celPayload, binary.LittleEndian, int16(0))
+	celPayload.Write([]byte{0, 0, 0, 0, 0})
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&celPayload, binary.LittleEndian, uint16(1))
+	celPayload.Write(zbuf.Bytes())
+
+	var oneChunk bytes.Buffer
+	_ = binary.Write(&oneChunk, binary.LittleEndian, uint32(6+celPayload.Len()))
+	_ = binary.Write(&oneChunk, binary.LittleEndian, uint16(0x2005))
+	oneChunk.Write(celPayload.Bytes())
+
+	const celCount = 260
+	var frame bytes.Buffer
+	_ = binary.Write(&frame, binary.LittleEndian, uint32(16+celCount*oneChunk.Len()))
+	_ = binary.Write(&frame, binary.LittleEndian, uint16(0xF1FA))
+	_ = binary.Write(&frame, binary.LittleEndian, uint16(0xFFFF))
+	_ = binary.Write(&frame, binary.LittleEndian, uint16(100))
+	frame.Write([]byte{0, 0})
+	_ = binary.Write(&frame, binary.LittleEndian, uint32(celCount))
+	for range celCount {
+		frame.Write(oneChunk.Bytes())
+	}
+
+	header := make([]byte, 128)
+	binary.LittleEndian.PutUint32(header[0:4], uint32(128+frame.Len()))
+	binary.LittleEndian.PutUint16(header[4:6], 0xA5E0)
+	binary.LittleEndian.PutUint16(header[6:8], 1)
+	binary.LittleEndian.PutUint16(header[8:10], 4)
+	binary.LittleEndian.PutUint16(header[10:12], 4)
+	binary.LittleEndian.PutUint16(header[12:14], 32)
+	asePath := filepath.Join(dir, "art", "many_cels.aseprite")
+	if err := os.MkdirAll(filepath.Dir(asePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(asePath, append(header, frame.Bytes()...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := thumbcache.New(thumbcache.Config{ProjectRoot: dir, Size: 64, Workers: 1})
+	defer func() { _ = svc.Close() }()
+	req := thumbcache.Request{Path: "art/many_cels.aseprite", Kind: thumbcache.KindImage}
+	_, _ = svc.Lookup(req)
+	svc.Wait()
+	if res, ok := svc.Lookup(req); !ok || res.Err == nil || res.Image != nil {
+		t.Fatalf("multi-cel aseprite bomb succeeded: ok=%v err=%v", ok, res.Err)
+	}
+}
+
+func TestDiskCacheOrphanCleanupCorruptRecoveryAndTrueLRU(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, ".nsgo", "cache", "thumbs")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Corrupt manifest + orphan PNG must be purged on startup.
+	orphanPath := filepath.Join(cacheDir, "orphan_deadbeef.png")
+	if err := os.WriteFile(orphanPath, []byte("stale-png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "manifest.json"), []byte("{not-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc0 := thumbcache.New(thumbcache.Config{ProjectRoot: dir, CacheDir: cacheDir, Size: 64, Workers: 1})
+	_ = svc0.Close()
+	if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+		t.Fatalf("expected corrupt manifest startup to purge orphan PNG, stat err = %v", err)
+	}
+
+	// 2) RendererVersion mismatch + orphan PNG must also be purged on startup.
+	if err := os.WriteFile(orphanPath, []byte("old-ver-png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "manifest.json"), []byte(`{"version":1,"rendererVersion":"old.v0","entries":[]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svcVer := thumbcache.New(thumbcache.Config{ProjectRoot: dir, CacheDir: cacheDir, Size: 64, Workers: 1})
+	_ = svcVer.Close()
+	if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+		t.Fatalf("expected version-mismatch startup to purge orphan PNG, stat err = %v", err)
+	}
+
+	// 3) True LRU ordering: populate A, B -> refresh A -> add C under 2-entry byte budget -> B evicted, A & C remain!
+	writeImg := func(rel string, col color.RGBA) {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+		for y := range 32 {
+			for x := range 32 {
+				// Distinct pixel pattern so each PNG has ~200+ bytes.
+				img.SetRGBA(x, y, color.RGBA{
+					R: uint8((int(col.R) + x*7) & 0xff),
+					G: uint8((int(col.G) + y*11) & 0xff),
+					B: uint8((int(col.B) + (x^y)*5) & 0xff),
+					A: 255,
+				})
+			}
+		}
+		if err := os.WriteFile(full, encodePNGBytes(t, img), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeImg("art/a.png", color.RGBA{R: 200, G: 30, B: 30, A: 255})
+	writeImg("art/b.png", color.RGBA{R: 30, G: 200, B: 30, A: 255})
+	writeImg("art/c.png", color.RGBA{R: 30, G: 30, B: 200, A: 255})
+
+	// Measure single cached PNG size by caching A first.
+	svcProbe := thumbcache.New(thumbcache.Config{ProjectRoot: dir, CacheDir: cacheDir, Size: 32, Workers: 1})
+	reqA := thumbcache.Request{Path: "art/a.png", Kind: thumbcache.KindImage}
+	reqB := thumbcache.Request{Path: "art/b.png", Kind: thumbcache.KindImage}
+	reqC := thumbcache.Request{Path: "art/c.png", Kind: thumbcache.KindImage}
+	_, _ = svcProbe.Lookup(reqA)
+	svcProbe.Wait()
+	resA, _ := svcProbe.Lookup(reqA)
+	infoA, err := os.Stat(filepath.Join(cacheDir, resA.Hash+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	_, _ = svcProbe.Lookup(reqB)
+	svcProbe.Wait()
+	resB, _ := svcProbe.Lookup(reqB)
+	_ = svcProbe.Close()
+
+	// Reopen with a budget that fits ~2 entries (2.3x single PNG), touch A via disk hit to refresh its LRU timestamp, then add C.
+	budget := infoA.Size()*2 + infoA.Size()/3
+	svcLRU := thumbcache.New(thumbcache.Config{ProjectRoot: dir, CacheDir: cacheDir, Size: 32, Workers: 1, MaxDiskBytes: budget})
+	time.Sleep(5 * time.Millisecond)
+	_, _ = svcLRU.Lookup(reqA) // Disk hit refreshes A's LastUsedUnixNano!
+	svcLRU.Wait()
+	time.Sleep(5 * time.Millisecond)
+	_, _ = svcLRU.Lookup(reqC) // Triggers eviction of B (oldest)!
+	svcLRU.Wait()
+	_ = svcLRU.Close()
+
+	if _, err := os.Stat(filepath.Join(cacheDir, resB.Hash+".png")); !os.IsNotExist(err) {
+		t.Fatalf("expected least-recently-used entry B (%s.png) to be evicted from disk, stat err = %v", resB.Hash, err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, resA.Hash+".png")); err != nil {
+		t.Fatalf("expected recently-hit entry A (%s.png) to remain on disk: %v", resA.Hash, err)
+	}
+
+	// 4) Corrupt cached PNG on disk recovers cleanly by re-rendering instead of crashing.
+	if err := os.WriteFile(filepath.Join(cacheDir, resA.Hash+".png"), []byte("corrupt-png-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svcRecover := thumbcache.New(thumbcache.Config{ProjectRoot: dir, CacheDir: cacheDir, Size: 32, Workers: 1})
+	defer func() { _ = svcRecover.Close() }()
+	_, _ = svcRecover.Lookup(reqA)
+	svcRecover.Wait()
+	resRecover, ok := svcRecover.Lookup(reqA)
+	if !ok || resRecover.Err != nil || !hasNonEmptyPixels(resRecover.Image) {
+		t.Fatalf("corrupt cached PNG did not recover cleanly: ok=%v err=%v", ok, resRecover.Err)
+	}
+}
+
+func TestCircularPrefabsLongYAMLLineMarkAllStaleAndConcurrentClose(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := filepath.Join(dir, ".nsgo", "cache", "thumbs")
+	write := func(rel string, data []byte) {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Circular prefabs + missing dependency + >64 KiB YAML line.
+	longComment := strings.Repeat("x", 70*1024)
+	write("prefabs/a.prefab.yaml", []byte("version: 1\nname: A\ninherits: prefabs/b.prefab.yaml\nmaterial: materials/missing.material.yaml\n"))
+	write("prefabs/b.prefab.yaml", []byte("version: 1\nname: B\ninherits: prefabs/a.prefab.yaml\nnote: \""+longComment+"\"\n"))
+	for i := range 8 {
+		write(filepath.Join("art", string(rune('a'+i))+".png"), encodePNGBytes(t, makeSolidRGBA(16, 16, color.RGBA{R: uint8(30 * (i + 1)), G: 120, B: 200, A: 255})))
+	}
+
+	svc := thumbcache.New(thumbcache.Config{ProjectRoot: dir, CacheDir: cacheDir, Size: 64, Workers: 4})
+	reqA := thumbcache.Request{Path: "prefabs/a.prefab.yaml", Kind: thumbcache.KindPrefab}
+	reqB := thumbcache.Request{Path: "prefabs/b.prefab.yaml", Kind: thumbcache.KindPrefab}
+	_, _ = svc.Lookup(reqA)
+	_, _ = svc.Lookup(reqB)
+	for i := range 8 {
+		_, _ = svc.Lookup(thumbcache.Request{Path: "art/" + string(rune('a'+i)) + ".png", Kind: thumbcache.KindImage})
+	}
+	// MarkAllStale while jobs are queued/in-flight must bump generation cleanly without losing updates.
+	svc.MarkAllStale()
+	_, _ = svc.Lookup(reqA)
+	_, _ = svc.Lookup(reqB)
+	for i := range 8 {
+		_, _ = svc.Lookup(thumbcache.Request{Path: "art/" + string(rune('a'+i)) + ".png", Kind: thumbcache.KindImage})
+	}
+	svc.Wait()
+
+	for _, r := range []thumbcache.Request{reqA, reqB} {
+		res, ok := svc.Lookup(r)
+		if !ok || res.Err != nil || !hasNonEmptyPixels(res.Image) {
+			t.Fatalf("circular prefab %s failed: ok=%v err=%v", r.Path, ok, res.Err)
+		}
+	}
+
+	// Verify concurrent manifest writes left valid JSON containing all cached paths.
+	rawManifest, err := os.ReadFile(filepath.Join(cacheDir, "manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(rawManifest, &parsed); err != nil {
+		t.Fatalf("manifest.json corrupted under concurrent writers: %v", err)
+	}
+
+	// Concurrent Close() callers must all wait cleanly without panic or race.
+	var cwg sync.WaitGroup
+	for range 4 {
+		cwg.Add(1)
+		go func() {
+			defer cwg.Done()
+			_ = svc.Close()
+		}()
+	}
+	cwg.Wait()
+
+	// Lookup and Wait after Close must return immediately without blocking.
+	if _, ok := svc.Lookup(reqA); ok {
+		t.Fatal("Lookup after Close returned ok=true")
+	}
+	svc.Wait()
+}
+
+func TestRenderParticlesRespectsTransparentAlphaStop(t *testing.T) {
+	// Explicit alpha-0 color (0xff000000: R=255, G=0, B=0, A=0) must NOT be forced opaque.
+	cfg := particles.Config{
+		Rate:         40,
+		MaxParticles: 32,
+		LifetimeMin:  500 * time.Millisecond,
+		LifetimeMax:  500 * time.Millisecond,
+		SpeedMin:     10,
+		SpeedMax:     20,
+		ColorCurve: particles.ColorCurve{
+			{T: 0, Color: core.Color(0xff000000)},
+			{T: 1, Color: core.Color(0xff000000)},
+		},
+		Seed: 1,
+	}
+	img := thumbcache.RenderParticles2DAt(cfg, 250*time.Millisecond, 64)
+	// Backdrop max red channel is <= 24; if alpha-0 had been overridden to 1, red splats would exceed 100.
+	for i := 0; i < len(img.Pix); i += 4 {
+		if img.Pix[i] > 40 {
+			t.Fatalf("alpha-0 particle color stop bled red=%d onto backdrop", img.Pix[i])
+		}
+	}
 }

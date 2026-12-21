@@ -21,15 +21,22 @@ const (
 	maxImageFileBytes    int64 = 16 << 20
 	maxModelFileBytes    int64 = 32 << 20
 	maxYAMLFileBytes     int64 = 4 << 20
+	maxDiskPNGBytes      int64 = 4 << 20
+	maxDiskManifestBytes int64 = 16 << 20
+	maxDiskPNGDim              = 1024
 	maxImagePixels       int64 = 16_777_216 // e.g. 4096x4096
 	maxAsepriteRawBytes  int64 = 64 << 20
+	maxAsepriteCels            = 256
 	maxDependencyFiles         = 64
 	maxDependencyDepth         = 4
 )
 
 // NormalizePath validates and cleans a slash-separated project-relative asset path.
-// It rejects empty paths, ".", parent traversals (".."), absolute paths, and Windows drive prefixes.
+// It rejects empty paths, NUL bytes, ".", parent traversals (".."), absolute paths, and Windows drive prefixes.
 func NormalizePath(rel string) (string, error) {
+	if strings.IndexByte(rel, 0) >= 0 {
+		return "", errors.New("thumbcache: asset path contains NUL byte")
+	}
 	trimmed := strings.TrimSpace(rel)
 	if trimmed == "" {
 		return "", errors.New("thumbcache: empty asset path")
@@ -54,7 +61,7 @@ func NormalizePath(rel string) (string, error) {
 }
 
 // VerifyWithinRoot checks that rel resolves strictly inside rootDir after evaluating symlinks,
-// returning the cleaned absolute path. It rejects traversal and symlink escapes.
+// returning the cleaned absolute path. It rejects traversal, NUL bytes, and symlink escapes.
 func VerifyWithinRoot(rootDir, rel string) (string, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return "", errors.New("thumbcache: empty project root")
@@ -85,12 +92,10 @@ func VerifyWithinRoot(rootDir, rel string) (string, error) {
 	return abs, nil
 }
 
-// confinedDirFS wraps os.DirFS(root) and refuses opening any path whose resolved real path
-// escapes root via symlinks or traversal.
+// confinedDirFS serves files strictly inside root using os.OpenRoot to enforce
+// kernel-level symlink and traversal confinement without TOCTOU races.
 type confinedDirFS struct {
-	root     string
-	realRoot string
-	base     fs.FS
+	root string
 }
 
 func newConfinedDirFS(root string) fs.FS {
@@ -98,54 +103,66 @@ func newConfinedDirFS(root string) fs.FS {
 	if err != nil {
 		rootAbs = filepath.Clean(root)
 	}
-	realRoot, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		realRoot = rootAbs
-	}
-	return confinedDirFS{
-		root:     rootAbs,
-		realRoot: realRoot,
-		base:     os.DirFS(rootAbs),
-	}
+	return confinedDirFS{root: rootAbs}
 }
 
 func (c confinedDirFS) Open(name string) (fs.File, error) {
-	if !fs.ValidPath(name) || name == "." {
+	clean, err := NormalizePath(name)
+	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
-	abs := filepath.Join(c.root, filepath.FromSlash(name))
-	realTarget, err := filepath.EvalSymlinks(abs)
+	r, err := os.OpenRoot(c.root)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := filepath.Rel(c.realRoot, realTarget)
-	if err != nil || rel == "." || rel == ".." ||
-		strings.HasPrefix(rel, ".."+string(filepath.Separator)) ||
-		filepath.IsAbs(rel) {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+	f, err := r.Open(filepath.FromSlash(clean))
+	_ = r.Close()
+	if err != nil {
+		return nil, err
 	}
-	return c.base.Open(name)
+	return f, nil
 }
 
 func readConfinedFileLimited(rootDir, rel string, maxBytes int64) ([]byte, error) {
-	abs, err := VerifyWithinRoot(rootDir, rel)
+	if strings.TrimSpace(rootDir) == "" {
+		return nil, errors.New("thumbcache: empty project root")
+	}
+	cleanRel, err := NormalizePath(rel)
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(abs)
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.Open(filepath.FromSlash(cleanRel))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	return readFileHandleLimited(f, cleanRel, maxBytes)
+}
+
+func readFileBounded(absPath string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return readFileHandleLimited(f, absPath, maxBytes)
+}
+
+func readFileHandleLimited(f *os.File, label string, maxBytes int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if info.IsDir() {
-		return nil, fmt.Errorf("thumbcache: %q is a directory", rel)
+		return nil, fmt.Errorf("thumbcache: %q is a directory", label)
 	}
 	if maxBytes > 0 && info.Size() > maxBytes {
-		return nil, fmt.Errorf("thumbcache: %q exceeds size limit (%d bytes)", rel, maxBytes)
+		return nil, fmt.Errorf("thumbcache: %q exceeds size limit (%d bytes)", label, maxBytes)
 	}
 	if maxBytes <= 0 {
 		return io.ReadAll(f)
@@ -155,7 +172,7 @@ func readConfinedFileLimited(rootDir, rel string, maxBytes int64) ([]byte, error
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("thumbcache: %q exceeds size limit (%d bytes)", rel, maxBytes)
+		return nil, fmt.Errorf("thumbcache: %q exceeds size limit (%d bytes)", label, maxBytes)
 	}
 	return data, nil
 }

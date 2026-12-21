@@ -360,9 +360,6 @@ func unpackCoreColor(c core.Color) (r, g, b, a float64) {
 	g = float64((v>>16)&0xff) / 255.0
 	b = float64((v>>8)&0xff) / 255.0
 	a = float64(v&0xff) / 255.0
-	if a == 0 {
-		a = 1
-	}
 	return r, g, b, a
 }
 

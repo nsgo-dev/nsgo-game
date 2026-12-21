@@ -136,8 +136,6 @@ func (e *Editor) ensureThumbCache() *thumbcache.Service {
 			e.thumbReadyRev.Add(1)
 			if post := e.getThumbPost(); post != nil {
 				post(func() {
-					e.assetDrawer.drawerRev++
-					e.assetDrawer.cacheKey = ""
 					e.thumbs.notifyReady()
 					e.notify()
 				})

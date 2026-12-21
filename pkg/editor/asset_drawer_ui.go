@@ -1326,10 +1326,12 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 		isOrbit3D := !sel.Missing && (sel.Kind == AssetKindModels || sel.Kind == AssetKindMaterials)
 		isParticles := !sel.Missing && sel.Kind == AssetKindParticles
 		isParticles3D := isParticles && isParticles3DFilePath(sel.Path)
+		var lastPan core.Point
+		var panActive bool
 
-		// Isolate preview box & clip/audio/live playback controls into a preview-keyed Dynamic so
-		// 8 Hz clip ticks only update preview nodes and 60 Hz drag moves trigger zero rebuilds.
-		previewSection := core.Dynamic(func(cx *core.Scope) core.Node {
+		// Keep previewBox (with TestID and OnPan) stable outside the preview-keyed Dynamic so
+		// orbit/frame redraws never destroy the active gesture target view mid-drag.
+		previewBoxBody := core.Dynamic(func(cx *core.Scope) core.Node {
 			cur := ed.Palette(cx)
 			bgOverlay := ui.Alpha(cur.Bg, 0.92)
 			_ = previewKeyMemo.Get()
@@ -1450,47 +1452,65 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 					},
 				})
 			}
-
-			previewBox := core.View{
-				TestID: "asset-preview-box",
+			return core.View{
 				Style: core.Style{
-					Height:       core.Pt(168),
-					FlexShrink:   core.NoShrink,
-					CornerRadius: 12,
-					Position:     core.Relative,
-					BorderWidth:  1,
-					BorderColor:  cur.LineRaised,
-					Overflow:     core.Hidden,
+					Width:    core.Pct(100),
+					Height:   core.Pct(100),
+					Position: core.Relative,
 				},
 				Children: previewChildren,
 			}
-			if isOrbit3D || isParticles3D {
-				var lastPan core.Point
-				var panActive bool
-				previewBox.OnPan = func(ev core.PanEvent) {
-					switch ev.Phase {
-					case core.GestureBegan:
-						lastPan = ev.Position
-						panActive = true
-					case core.GestureChanged:
-						if !panActive {
-							lastPan = ev.Position
-							panActive = true
-							return
-						}
-						dx := float32(ev.Position.X - lastPan.X)
-						dy := float32(ev.Position.Y - lastPan.Y)
-						lastPan = ev.Position
-						if dx != 0 || dy != 0 {
-							ed.OrbitAssetPreview(dx*0.015, dy*0.015)
-						}
-					default:
-						panActive = false
+		})
+
+		previewBox := core.View{
+			TestID: "asset-preview-box",
+			Style: core.Style{
+				Height:       core.Pt(168),
+				FlexShrink:   core.NoShrink,
+				CornerRadius: 12,
+				Position:     core.Relative,
+				BorderWidth:  1,
+				BorderColor:  p.LineRaised,
+				Overflow:     core.Hidden,
+			},
+			Children: []core.Node{previewBoxBody},
+		}
+		if isOrbit3D || isParticles3D {
+			previewBox.OnPan = func(ev core.PanEvent) {
+				switch ev.Phase {
+				case core.GestureBegan:
+					lastPan = ev.Translation
+					panActive = true
+					if ev.Translation.X != 0 || ev.Translation.Y != 0 {
+						ed.OrbitAssetPreview(float32(ev.Translation.X)*0.015, float32(ev.Translation.Y)*0.015)
 					}
+				case core.GestureChanged:
+					if !panActive {
+						lastPan = ev.Translation
+						panActive = true
+						return
+					}
+					dx := float32(ev.Translation.X - lastPan.X)
+					dy := float32(ev.Translation.Y - lastPan.Y)
+					lastPan = ev.Translation
+					if dx != 0 || dy != 0 {
+						ed.OrbitAssetPreview(dx*0.015, dy*0.015)
+					}
+				default:
+					panActive = false
 				}
 			}
+		}
 
-			secNodes := []core.Node{previewBox}
+		previewControls := core.Dynamic(func(cx *core.Scope) core.Node {
+			cur := ed.Palette(cx)
+			_ = previewKeyMemo.Get()
+			clip := activePreviewClip(&sel, ed.AssetPreviewClip())
+			frameIdx := ed.AssetPreviewFrame()
+			if hasClips && len(clip.Frames) > 0 && frameIdx >= len(clip.Frames) {
+				frameIdx = frameIdx % len(clip.Frames)
+			}
+			var secNodes []core.Node
 
 			// Interactive turntable orbit controls for 3D models & PBR materials.
 			if isOrbit3D {
@@ -1820,6 +1840,15 @@ func AssetInspectorView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) co
 				Children: secNodes,
 			}
 		})
+
+		previewSecNodes := []core.Node{previewBox}
+		if isOrbit3D || isParticles || hasClips {
+			previewSecNodes = append(previewSecNodes, previewControls)
+		}
+		previewSection := core.View{
+			Style:    core.Style{Gap: 16},
+			Children: previewSecNodes,
+		}
 
 		bodyNodes := []core.Node{previewSection}
 
