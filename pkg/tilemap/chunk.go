@@ -589,6 +589,8 @@ func (m *Tilemap) PutChunk(layerIndex int, chunk *Chunk) error {
 		if alt < 0 {
 			return fmt.Errorf("tilemap: put chunk: alt at index %d must be non-negative, got %d", idx, alt)
 		}
+	}
+	for idx, alt := range chunk.Alts {
 		if alt == 0 || chunk.Tiles[idx]&TileIDMask == 0 {
 			delete(chunk.Alts, idx)
 		}

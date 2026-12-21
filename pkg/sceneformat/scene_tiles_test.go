@@ -768,6 +768,13 @@ layers:
 	if math.Abs(float64(flame1.World.Tx-28)) > 1e-3 || math.Abs(float64(flame1.World.Ty-7)) > 1e-3 {
 		t.Fatalf("props/1_0/flame flipped pos = (%v, %v), want (28, 7)", flame1.World.Tx, flame1.World.Ty)
 	}
+	// Lights2D for flipped alt=1 torch at (1,0) must also be built at the flipped world position (28, 7).
+	if len(built.Lights2D.Lights) < 2 {
+		t.Fatalf("Lights2D count = %d, want >= 2", len(built.Lights2D.Lights))
+	}
+	if math.Abs(float64(built.Lights2D.Lights[1].X-28)) > 1e-3 || math.Abs(float64(built.Lights2D.Lights[1].Y-7)) > 1e-3 {
+		t.Fatalf("flipped torch Lights2D[1] pos = (%v, %v), want (28, 7)", built.Lights2D.Lights[1].X, built.Lights2D.Lights[1].Y)
+	}
 	if flame1.WorldModulate != core.Color(0x4080c0ff) || flame1.Sprite.Tint != core.Color(0x4080c0ff) {
 		t.Fatalf("props/1_0/flame modulate/tint = (%#x, %#x), want 0x4080c0ff", flame1.WorldModulate, flame1.Sprite.Tint)
 	}
@@ -1079,4 +1086,355 @@ layers:
 			m.RemoveChunk(0, coord)
 		}
 	}
+}
+
+func TestSceneTileReviewRegressions(t *testing.T) {
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "atlas:reg.png"},
+		Frames: map[string]sprite.Frame{
+			"prop": {Name: "prop", X: 0, Y: 0, W: 16, H: 16, Width: 16, Height: 16},
+		},
+	}
+
+	// 1. Initial BuildWithPersistence -> SpawnConnected -> ECS Destroy/SetLocal -> CaptureSceneTileState & clearing position override on return to orig.
+	t.Run("initial_scene_tile_ecs_destroy_move_and_clear_override", func(t *testing.T) {
+		tilesetYAML := `version: 2
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - {id: 0, scene: scenes/enemy.scene.yaml}
+  - {id: 1, scene: scenes/guard.scene.yaml}
+`
+		enemyYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: goblin
+        x: 4
+        y: 4
+        sprite: {atlas: reg, frame: prop}
+`
+		guardYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: knight
+        x: 4
+        y: 4
+        sprite: {atlas: reg, frame: prop}
+`
+		levelYAML := `version: 4
+name: arena
+layers:
+  - name: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 2
+      height: 1
+      tilesetFile: tilesets/reg.tileset.yaml
+      tileLayers:
+        - name: props
+          rows:
+            - "0 1"
+`
+		fsys := fstest.MapFS{
+			"tilesets/reg.tileset.yaml": {Data: []byte(tilesetYAML)},
+			"scenes/enemy.scene.yaml":   {Data: []byte(enemyYAML)},
+			"scenes/guard.scene.yaml":   {Data: []byte(guardYAML)},
+		}
+		assets := sceneformat.FSAssets{FS: fsys, Atlases: sceneformat.AtlasMap{"reg": atlas}}
+		doc, err := sceneformat.Parse([]byte(levelYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		persist := save.NewPersistence()
+		built, err := sceneformat.BuildWithPersistence(doc, assets, persist, "scenes/arena.scene.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		world := entities.NewWorld()
+		reg := sceneformat.NewComponentRegistry()
+		_, sig, err := sceneformat.SpawnConnected(built.Doc, world, reg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		built.Signals = sig
+
+		// Destroy initial enemy root in ECS world and move initial guard child in ECS world.
+		enemyEnt, ok := sig.Entity("props/0_0")
+		if !ok {
+			t.Fatal("missing ECS entity for initial scene tile props/0_0")
+		}
+		guardEnt, ok := sig.Entity("props/1_0/knight")
+		if !ok {
+			t.Fatal("missing ECS entity for initial scene tile props/1_0/knight")
+		}
+		world.Destroy(enemyEnt)
+		world.Hierarchy2D().SetLocal(guardEnt, entities.Transform2D{X: 40, Y: 55, ScaleX: 1, ScaleY: 1})
+
+		built.CaptureSceneTileState()
+		if !persist.IsDestroyed("scenes/arena.scene.yaml", "props/0_0") {
+			t.Fatal("CaptureSceneTileState missed ECS world.Destroy on initial scene tile root")
+		}
+		gx, gy, ok := persist.Position("scenes/arena.scene.yaml", "props/1_0/knight")
+		if !ok || gx != 40 || gy != 55 {
+			t.Fatalf("CaptureSceneTileState guard pos = (%v, %v, %v), want (40, 55, true)", gx, gy, ok)
+		}
+
+		// Verify a fresh BuildWithPersistence honors both the destroyed enemy and moved guard.
+		built2, err := sceneformat.BuildWithPersistence(doc, assets, persist, "scenes/arena.scene.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if built2.Object("props/0_0") != nil {
+			t.Fatal("BuildWithPersistence respawned ECS-destroyed initial enemy")
+		}
+		knight2 := built2.Object("props/1_0/knight")
+		if knight2 == nil || knight2.Doc.X != 40 || knight2.Doc.Y != 55 {
+			t.Fatalf("BuildWithPersistence guard = %+v, want (40, 55)", knight2)
+		}
+
+		// Unload dense tiles cleanly while guard is still alive (preserving (40,55)), then switch to chunked layer and PutChunk.
+		m := built.Layer("world").Map
+		m.SetTile(0, 0, 0, 0)
+		m.SetTile(0, 1, 0, 0)
+		m.Infinite = true
+		m.Layers[0] = tilemap.NewChunkedTileLayer("props", 4)
+		ch := tilemap.NewChunk(tilemap.ChunkCoord{X: 0, Y: 0}, 4)
+		ch.SetTile(0, 0, 1) // enemy
+		ch.SetTile(1, 0, 2) // guard
+		if err := m.PutChunk(0, ch); err != nil {
+			t.Fatal(err)
+		}
+		if built.Object("props/0_0") != nil {
+			t.Fatal("destroyed initial enemy respawned on PutChunk")
+		}
+		knightBO := built.Object("props/1_0/knight")
+		if knightBO == nil || knightBO.Doc.X != 40 || knightBO.Doc.Y != 55 {
+			t.Fatalf("reloaded guard = %+v, want (40, 55)", knightBO)
+		}
+		// Move guard BACK to original position (4, 4) in ECS world; RemoveChunk must clear the persisted position override!
+		knightEnt, ok := sig.Entity("props/1_0/knight")
+		if !ok {
+			t.Fatal("reloaded guard missing from Signals")
+		}
+		world.Hierarchy2D().SetLocal(knightEnt, entities.Transform2D{X: 4, Y: 4, ScaleX: 1, ScaleY: 1})
+		m.RemoveChunk(0, tilemap.ChunkCoord{X: 0, Y: 0})
+		if _, _, stillHas := persist.Position("scenes/arena.scene.yaml", "props/1_0/knight"); stillHas {
+			t.Fatal("moving ECS entity back to orig did not clear persisted position override")
+		}
+	})
+
+	// 2. Disambiguate object & persistence IDs across duplicate tile layer names and multiple tilemap BuiltLayers.
+	t.Run("disambiguate_ids_across_duplicate_and_multi_map_layers", func(t *testing.T) {
+		tilesetYAML := `version: 2
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - {id: 0, scene: scenes/prop.scene.yaml}
+`
+		propYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: item
+        x: 0
+        y: 0
+        sprite: {atlas: reg, frame: prop}
+`
+		multiMapYAML := `version: 4
+name: multi
+layers:
+  - name: floorA
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 1
+      height: 1
+      tilesetFile: tilesets/reg.tileset.yaml
+      tileLayers:
+        - name: props
+          rows: ["0"]
+  - name: floorB
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 1
+      height: 1
+      tilesetFile: tilesets/reg.tileset.yaml
+      tileLayers:
+        - name: props
+          rows: ["0"]
+`
+		fsys := fstest.MapFS{
+			"tilesets/reg.tileset.yaml": {Data: []byte(tilesetYAML)},
+			"scenes/prop.scene.yaml":    {Data: []byte(propYAML)},
+		}
+		assets := sceneformat.FSAssets{FS: fsys, Atlases: sceneformat.AtlasMap{"reg": atlas}}
+		doc, err := sceneformat.Parse([]byte(multiMapYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := sceneformat.Build(doc, assets)
+		if err != nil {
+			t.Fatalf("Build multi-map scene with same tileLayer name: %v", err)
+		}
+		if built.Object("floorA/props/0_0/item") == nil || built.Object("floorB/props/0_0/item") == nil {
+			t.Fatalf("expected floorA/props/0_0/item and floorB/props/0_0/item; objects=%v", built.Objects)
+		}
+
+		// Two tile layers with duplicate names inside one tilemap (via runtime chunked layer) must not collide.
+		m := built.Layer("floorA").Map
+		m.Infinite = true
+		m.Layers = []tilemap.TileLayer{
+			tilemap.NewChunkedTileLayer("dup", 4),
+			tilemap.NewChunkedTileLayer("dup", 4),
+		}
+		m.SetTile(0, 1, 0, 1)
+		m.SetTile(1, 1, 0, 1)
+		if err := built.LastSceneTileError(); err != nil {
+			t.Fatalf("duplicate tile layer names caused scene tile error: %v", err)
+		}
+		if built.Object("floorA/dup#0/1_0/item") == nil || built.Object("floorA/dup#1/1_0/item") == nil {
+			t.Fatalf("expected floorA/dup#0/1_0/item and floorA/dup#1/1_0/item")
+		}
+	})
+
+	// 3. Flipped & hidden scene tile ECS Transform2D preserves ScaleX, ScaleY, and Hidden;
+	//    internal FieldObject refs produce zero spurious persistence diffs;
+	//    in-place distinct tile replacement does not inherit stale persistence.
+	t.Run("ecs_scale_hidden_prefixed_baseline_and_replace_clears_persistence", func(t *testing.T) {
+		tilesetYAML := `version: 2
+tileWidth: 16
+tileHeight: 16
+scenes:
+  - {id: 0, scene: scenes/linked.scene.yaml, align: center}
+  - {id: 1, scene: scenes/other.scene.yaml}
+`
+		linkedYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: anchor
+        x: 0
+        y: 0
+        sprite: {atlas: reg, frame: prop}
+      - id: follower
+        x: 2
+        y: 0
+        sprite: {atlas: reg, frame: prop}
+        components:
+          link:
+            target: anchor
+`
+		otherYAML := `version: 4
+layers:
+  - name: main
+    objects:
+      - id: badge
+        x: 0
+        y: 0
+        sprite: {atlas: reg, frame: prop}
+`
+		levelYAML := `version: 4
+name: regtest
+layers:
+  - name: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      width: 1
+      height: 1
+      tilesetFile: tilesets/reg.tileset.yaml
+      tileLayers:
+        - name: props
+          rows: ["."]
+`
+		fsys := fstest.MapFS{
+			"tilesets/reg.tileset.yaml": {Data: []byte(tilesetYAML)},
+			"scenes/linked.scene.yaml":  {Data: []byte(linkedYAML)},
+			"scenes/other.scene.yaml":   {Data: []byte(otherYAML)},
+		}
+		assets := sceneformat.FSAssets{FS: fsys, Atlases: sceneformat.AtlasMap{"reg": atlas}}
+		doc, err := sceneformat.Parse([]byte(levelYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		persist := save.NewPersistence()
+		built, err := sceneformat.BuildWithPersistence(doc, assets, persist, "scenes/regtest.scene.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := sceneformat.NewComponentRegistry()
+		reg.MustRegister(sceneformat.ComponentType{
+			Name:   "link",
+			Fields: []sceneformat.Field{{Name: "target", Kind: sceneformat.FieldObject}},
+		})
+		world := entities.NewWorld()
+		_, sig, err := sceneformat.SpawnConnected(built.Doc, world, reg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		built.Signals = sig
+
+		m := built.Layer("world").Map
+		m.Infinite = true
+		hiddenLayer := tilemap.NewChunkedTileLayer("props", 4)
+		hiddenLayer.Visible = false
+		m.Layers[0] = hiddenLayer
+
+		// Place flipped scene tile on hidden tile layer.
+		m.SetTile(0, 0, 0, tilemap.FlipHorizontal|1)
+		if err := built.LastSceneTileError(); err != nil {
+			t.Fatalf("SetTile flipped on hidden layer: %v", err)
+		}
+		rootEnt, ok := sig.Entity("props/0_0")
+		if !ok {
+			t.Fatal("missing ECS entity for props/0_0")
+		}
+		tr, ok := entities.Get[entities.Transform2D](world, rootEnt)
+		if !ok || tr == nil {
+			t.Fatal("missing Transform2D on props/0_0")
+		}
+		if tr.ScaleX != -1 || tr.ScaleY != 1 || !tr.Hidden {
+			t.Fatalf("ECS Transform2D for flipped+hidden scene tile = %+v, want ScaleX=-1 ScaleY=1 Hidden=true", *tr)
+		}
+
+		// Untouched scene tile with internal FieldObject ref ("anchor" -> "props/0_0/anchor") must produce ZERO persistence diff!
+		built.CaptureSceneTileState()
+		if got := persist.Scene("scenes/regtest.scene.yaml"); len(got) != 0 {
+			t.Fatalf("untouched scene tile with internal FieldObject ref recorded spurious persistence: %+v", got)
+		}
+		m.RemoveChunk(0, tilemap.ChunkCoord{X: 0, Y: 0})
+		if got := persist.Scene("scenes/regtest.scene.yaml"); len(got) != 0 {
+			t.Fatalf("RemoveChunk on untouched scene tile recorded spurious persistence: %+v", got)
+		}
+
+		// Re-add tile A (GID 1), destroy it, unload so Destroyed=true is recorded, reload, then replace in-place with distinct tile B (GID 2).
+		m.Layers[0].Visible = true
+		m.SetTile(0, 0, 0, 1)
+		built.Free("props/0_0")
+		m.RemoveChunk(0, tilemap.ChunkCoord{X: 0, Y: 0})
+		if !persist.IsDestroyed("scenes/regtest.scene.yaml", "props/0_0") {
+			t.Fatal("expected props/0_0 marked destroyed after Free + RemoveChunk")
+		}
+		ch := tilemap.NewChunk(tilemap.ChunkCoord{X: 0, Y: 0}, 4)
+		ch.SetTile(0, 0, 1)
+		_ = m.PutChunk(0, ch)
+		if built.Object("props/0_0") != nil {
+			t.Fatal("destroyed tile A should stay absent on reload")
+		}
+		// Now replace cell (0,0) in-place with distinct tile B (GID 2): must clear A's stale persistence and spawn B!
+		m.SetTile(0, 0, 0, 2)
+		if err := built.LastSceneTileError(); err != nil {
+			t.Fatalf("in-place replace error: %v", err)
+		}
+		if built.Object("props/0_0/badge") == nil {
+			t.Fatal("in-place replacement with distinct tile B inherited A's destroyed persistence")
+		}
+		if persist.IsDestroyed("scenes/regtest.scene.yaml", "props/0_0") {
+			t.Fatal("in-place replacement did not clear tile A's stale Destroyed state")
+		}
+	})
 }

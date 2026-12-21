@@ -158,6 +158,9 @@ func (m *Tilemap) SetTile(layerIndex, col, row int, gid uint32) {
 	}
 	l := &m.Layers[layerIndex]
 	if l.IsChunked() {
+		if gid&TileIDMask == 0 {
+			gid = 0
+		}
 		oldGID := l.tileAtChunked(col, row)
 		oldAlt := l.AltAt(col, row)
 		gidChanged, altChanged := l.setTileAltChunked(col, row, gid, 0, true)

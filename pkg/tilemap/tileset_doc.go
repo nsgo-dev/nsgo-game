@@ -1981,7 +1981,7 @@ func validateOverrideMap(path string, tileID int, m map[string]any) error {
 
 func validateOverrideValue(path string, tileID int, v any) error {
 	switch x := v.(type) {
-	case nil, bool, int, string:
+	case nil, bool, int, int32, int64, uint, uint32, uint64, string:
 		return nil
 	case float64:
 		if !isFinite64(x) {

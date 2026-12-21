@@ -119,6 +119,10 @@ func (s *BuiltScene) compactBehaviors() {
 //
 // Nothing in s, s.Doc, opts.World, or opts.Signals changes if validation, resolution, asset loading, component spawning, or connection wiring fails. Cyclic scene references (static or recursive runtime instancing) and nesting deeper than MaxSceneNesting are refused.
 func (s *BuiltScene) Instantiate(doc *SceneDoc, resolver AssetResolver, opts InstanceOptions) (*Instance, error) {
+	return s.instantiateWithRootTransform(doc, resolver, opts, nil)
+}
+
+func (s *BuiltScene) instantiateWithRootTransform(doc *SceneDoc, resolver AssetResolver, opts InstanceOptions, configureRoot func(*ObjectDoc)) (*Instance, error) {
 	if s == nil || s.Doc == nil {
 		return nil, errors.New("sceneformat: instantiate on nil BuiltScene")
 	}
@@ -224,6 +228,9 @@ func (s *BuiltScene) Instantiate(doc *SceneDoc, resolver AssetResolver, opts Ins
 	}
 
 	rootDoc, conns := buildPrefixedInstanceDoc(resolved, prefix, opts.X, opts.Y, origIDs, compReg)
+	if configureRoot != nil {
+		configureRoot(&rootDoc)
+	}
 
 	// Build and validate every runtime piece into temporary state before mutating s.
 	getters := makeAssetGetters(resolver)
@@ -1745,7 +1752,7 @@ func createSubtreeEntities(
 			Rotation: o.Rotation,
 			ScaleX:   o.EffectiveScaleX(),
 			ScaleY:   o.EffectiveScaleY(),
-			Hidden:   hidden && bo == root && pEnt == entities.Zero,
+			Hidden:   (hidden && bo == root && pEnt == entities.Zero) || !o.IsVisible(),
 		})
 		refs.Set(e, ObjectRef{ID: o.ID, Layer: bl.Name, Entity: e})
 		if len(o.Groups) > 0 {
