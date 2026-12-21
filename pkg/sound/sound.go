@@ -535,6 +535,8 @@ type Effect struct {
 	sound   *audio.Sound
 	pcm     *rtPCM
 	stream  *PCMStream
+	// pool is the voice limit the effect shares with the other effects of a Cue (CueOptions.Limit), nil when it shares none.
+	pool *voicePool
 	// live are the active non-fading playbacks that have not ended, oldest first.
 	live []*playback
 	// caption and captionLabel are the optional callback SetCaption installs for positional plays.
@@ -792,7 +794,7 @@ type oneShotSpatial3D struct {
 	elevationDeg float32
 }
 
-// playInternal runs the full concurrency, retrigger, per-effect Limit, global voice budget, ducking, and playback pipeline.
+// playInternal runs the full concurrency, retrigger, per-effect Limit, shared cue Limit, global voice budget, ducking, and playback pipeline.
 // When spatial3D or spatial2D is non-nil, it supplies distance, gain, base pan, and (when Doppler is enabled) effective rate.
 func (s *Effect) playInternal(v audio.Voice, dist float32, spatial3D *Playback3D, spatial2D *Playback2D, opts PlayOptions) (*playback, bool) {
 	return s.playInternalWithOneShot3D(v, dist, spatial3D, spatial2D, nil, opts)
@@ -920,6 +922,11 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 				excluded[p] = struct{}{}
 			}
 		}
+	}
+	// 3b. Shared cue Limit across every Effect of the cue s belongs to (excluding voices already planned to stop).
+	for _, v := range s.pool.victims(m, excluded) {
+		effectVictims = append(effectVictims, v)
+		excluded[v.pb] = struct{}{}
 	}
 
 	// 4. Global voice budget check (priority stealing across all groups).

@@ -17,4 +17,4 @@ Add a versioned `sound` resource with deterministic mode, weighted source varian
 
 ## Consequences
 
-Editors and scene/audio systems can reference one stable sound resource. Runtime cue loading and audio playback integration remain follow-up work.
+Editors and scene/audio systems can reference one stable sound resource. `resource.Sound.LoadCue` and `NewCue` load it into a `sound.Cue`, with `limit` capping the whole sound; see [Sound resource cues and the shared voice limit](../feature/2026-12-21-sound-cue-from-resource-4243.md).

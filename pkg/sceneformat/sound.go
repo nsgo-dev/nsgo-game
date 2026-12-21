@@ -378,10 +378,7 @@ type SoundEmitterSpec struct {
 	SourceRadius       float32
 }
 
-// SoundAsset is a resolved playable sound returned by SoundResolver for a scene emitter.
-// Supply either Effect or Cue (if both are set, Cue takes precedence). Resource optionally
-// provides defaults from the parsed .sound.yaml file (spatial attenuation, cone, cutoff, doppler, and accessibility caption).
-// An emitter play is captioned with the played Effect's own Caption, else the Cue's Caption, else the Resource's caption.
+// SoundAsset is a resolved playable sound returned by SoundResolver for a scene emitter. Supply either Effect or Cue (if both are set, Cue takes precedence); resource.Sound.LoadCue builds the Cue a .sound.yaml file describes. Resource optionally provides defaults from the parsed .sound.yaml file (spatial attenuation, cone, cutoff, doppler, and accessibility caption). An emitter play is captioned with the played Effect's own Caption, else the Cue's Caption, else the Resource's caption.
 type SoundAsset struct {
 	Effect   *sound.Effect
 	Cue      *sound.Cue
