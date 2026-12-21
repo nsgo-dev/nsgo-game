@@ -157,6 +157,10 @@ type BuiltScene struct {
 	EventPlayerID string
 	// EventAction names the Input action that triggers facing/overlapping "action" map_event components (defaults to DefaultMapEventAction).
 	EventAction string
+	// Persistence, when non-nil, records and restores per-object save.ObjectState overrides for streamed scene-tile instances across RemoveChunk/PutChunk cycles under PersistenceScenePath (defaulting to Doc.Name or "scene").
+	Persistence *save.Persistence
+	// PersistenceScenePath identifies this BuiltScene inside Persistence for scene-tile state capture and restoration (defaulting to Doc.Name or "scene" when empty).
+	PersistenceScenePath string
 
 	// DrawAllTiles makes Draw draw every tile of the layers' maps (BuiltLayer.Map). By default Draw culls them to the scene's view, its virtual viewport through the camera, which a view that shows more of the world, such as an editor's panned past the camera, sets it to avoid.
 	DrawAllTiles bool
@@ -222,7 +226,7 @@ type BuiltScene struct {
 	// Scene tile runtime instancing and SetTile synchronization state.
 	sceneTileResolver  AssetResolver
 	sceneTileDocs      map[string]*SceneDoc
-	sceneTileInstances map[sceneTileKey]string
+	sceneTileInstances map[sceneTileKey]*sceneTileInstance
 	pendingSceneTiles  []pendingSceneTile
 	lastSceneTileErr   error
 }
@@ -427,6 +431,10 @@ func (bo *BuiltObject) isDead() bool {
 
 // Build validates doc, resolves its referenced atlases and tilemaps through resolver, and returns a BuiltScene ready to draw. A single grid of atlas frames becomes a sprite batch (BuiltLayer.Tilemap); a layered grid, with the YAML tileset it names read through a FileResolver, and a Tiled or LDtk source, read through a TilemapResolver when the resolver implements one and otherwise through a FileResolver, become a tilemap.Tilemap (BuiltLayer.Map). A scene that instances or inherits other scene files (SceneDoc.RefersToScenes) is first resolved with Resolve, which loads them through resolver when it implements SceneResolver.
 func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
+	return buildScene(doc, resolver, nil, "")
+}
+
+func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence, persistScenePath string) (*BuiltScene, error) {
 	if err := Validate(doc); err != nil {
 		return nil, err
 	}
@@ -451,12 +459,14 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 
 	totalObjs, totalSprites, totalChildRefs := countDocObjects(doc)
 	built := &BuiltScene{
-		Doc:               doc,
-		Modulate:          opaqueWhite,
-		Objects:           make(map[string]*BuiltObject, totalObjs),
-		visTable:          visTable,
-		resolver:          resolver,
-		sceneTileResolver: resolver,
+		Doc:                  doc,
+		Modulate:             opaqueWhite,
+		Objects:              make(map[string]*BuiltObject, totalObjs),
+		Persistence:          persist,
+		PersistenceScenePath: persistScenePath,
+		visTable:             visTable,
+		resolver:             resolver,
+		sceneTileResolver:    resolver,
 	}
 	var objAlloc buildSlab
 	if totalObjs > 0 {

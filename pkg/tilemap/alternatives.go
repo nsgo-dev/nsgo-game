@@ -34,6 +34,16 @@ type CustomDataLayer struct {
 	HasDefault bool
 }
 
+// SceneTileAlign constants control how a SceneTile's instanced scene origin aligns within its tile cell.
+const (
+	// SceneTileAlignTopLeft aligns the scene origin to the tile cell's top-left corner (default when unset).
+	SceneTileAlignTopLeft = "topLeft"
+	// SceneTileAlignCenter aligns the scene origin to the tile cell's center.
+	SceneTileAlignCenter = "center"
+	// SceneTileAlignBottomCenter aligns the scene origin to the tile cell's bottom-center.
+	SceneTileAlignBottomCenter = "bottomCenter"
+)
+
 // SceneTile describes one scene tile declared on a Tileset: a local tile ID that instances a scene file when placed on a tile layer.
 type SceneTile struct {
 	// LocalID is the tile's 0-based local ID within its tileset.
@@ -42,6 +52,13 @@ type SceneTile struct {
 	Scene string
 	// DisplayFrame optionally names an atlas or icon frame shown in tile palettes.
 	DisplayFrame string
+	// Align controls how the instanced scene's origin aligns inside the tile cell: "" or "topLeft", "center", or "bottomCenter".
+	Align string
+	// OffsetX and OffsetY add an optional placement offset in points after Align.
+	OffsetX float32
+	OffsetY float32
+	// Overrides holds optional per-object field, property, and component overrides keyed by object ID inside Scene.
+	Overrides map[string]map[string]any
 }
 
 // TileAlternative holds the runtime overrides of one alternative variant of a tile in a Tileset.
@@ -162,10 +179,42 @@ func composeFlipFlags(altFlags, cellFlags uint32) uint32 {
 
 // AltAt returns the alternative tile ID stored at (col, row) in l, or 0 for the base tile or an unset cell.
 func (l *TileLayer) AltAt(col, row int) int {
-	if l == nil || len(l.alts) == 0 {
+	if l == nil {
+		return 0
+	}
+	if l.IsChunked() {
+		if l.chunks == nil {
+			return 0
+		}
+		coord, lx, ly := l.chunks.tileToChunk(col, row)
+		ch := l.chunks.chunks[coord]
+		if ch == nil || len(ch.Alts) == 0 {
+			return 0
+		}
+		return ch.Alts[ly*l.chunks.size+lx]
+	}
+	if len(l.alts) == 0 {
 		return 0
 	}
 	return l.alts[cellKey{col: col, row: row}]
+}
+
+func (l *TileLayer) hasAlts() bool {
+	if l == nil {
+		return false
+	}
+	if l.IsChunked() {
+		if l.chunks == nil {
+			return false
+		}
+		for _, ch := range l.chunks.chunks {
+			if ch != nil && len(ch.Alts) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	return len(l.alts) > 0
 }
 
 func (l *TileLayer) setAlt(col, row, alt int) bool {
@@ -189,17 +238,6 @@ func (l *TileLayer) setAlt(col, row, alt int) bool {
 	}
 	l.alts[k] = alt
 	return true
-}
-
-func (l *TileLayer) clearAltsInRect(x0, y0, x1, y1 int) {
-	if l == nil || len(l.alts) == 0 {
-		return
-	}
-	for k := range l.alts {
-		if k.col >= x0 && k.col < x1 && k.row >= y0 && k.row < y1 {
-			delete(l.alts, k)
-		}
-	}
 }
 
 // OnTileChange registers fn to be called whenever a cell changes via SetTile, SetTileAlt, SetTileCell, SetPattern, FillRect, PutChunk, or RemoveChunk.
@@ -258,15 +296,8 @@ func (m *Tilemap) SetTileAlt(layerIndex, col, row int, gid uint32, alt int) {
 	if l.IsChunked() {
 		oldGID := l.tileAtChunked(col, row)
 		oldAlt := l.AltAt(col, row)
-		gidChanged := l.setTileChunked(col, row, gid, true)
-		altChanged := l.setAlt(col, row, alt)
+		gidChanged, altChanged := l.setTileAltChunked(col, row, gid, alt, true)
 		if gidChanged || altChanged {
-			if altChanged && !gidChanged {
-				// Mark the owning chunk dirty so cached chunk images refresh on alt-only changes.
-				if coord, ok := m.ChunkCoordForTile(layerIndex, col, row); ok {
-					m.InvalidateChunkCache(layerIndex, coord)
-				}
-			}
 			m.recordTileEdit(col, row)
 			m.notifyTileChange(layerIndex, col, row, TileCell{GID: oldGID, Alt: oldAlt}, TileCell{GID: gid, Alt: alt})
 		}
@@ -722,7 +753,7 @@ func (m *Tilemap) HasAltZ() bool {
 	}
 	for i := range m.Layers {
 		l := &m.Layers[i]
-		if !l.Visible || l.Opacity <= 0 || len(l.alts) == 0 {
+		if !l.Visible || l.Opacity <= 0 || !l.hasAlts() {
 			continue
 		}
 		if m.layerHasAltZ(l) {
@@ -733,31 +764,42 @@ func (m *Tilemap) HasAltZ() bool {
 }
 
 func (m *Tilemap) layerHasAltZ(l *TileLayer) bool {
-	if m == nil || l == nil || len(l.alts) == 0 {
+	if m == nil || l == nil || !l.hasAlts() {
 		return false
 	}
-	chunked := l.IsChunked()
-	lw, lh := 0, 0
-	if !chunked {
-		lw, lh = m.layerSize(l)
+	if l.IsChunked() {
+		for _, ch := range l.chunks.chunks {
+			if ch == nil || len(ch.Alts) == 0 {
+				continue
+			}
+			for idx, alt := range ch.Alts {
+				if alt <= 0 || idx < 0 || idx >= len(ch.Tiles) {
+					continue
+				}
+				gid := ch.Tiles[idx]
+				if gid == 0 {
+					continue
+				}
+				if a, ok := m.TileAlternative(gid, alt); ok && a.Z != 0 {
+					return true
+				}
+			}
+		}
+		return false
 	}
+	lw, lh := m.layerSize(l)
 	for k, alt := range l.alts {
 		if alt <= 0 {
 			continue
 		}
-		var gid uint32
-		if chunked {
-			gid = l.tileAtChunked(k.col, k.row)
-		} else {
-			if k.col < 0 || k.row < 0 || k.col >= lw || k.row >= lh {
-				continue
-			}
-			idx := k.row*lw + k.col
-			if idx >= len(l.Data) {
-				continue
-			}
-			gid = l.Data[idx]
+		if k.col < 0 || k.row < 0 || k.col >= lw || k.row >= lh {
+			continue
 		}
+		idx := k.row*lw + k.col
+		if idx >= len(l.Data) {
+			continue
+		}
+		gid := l.Data[idx]
 		if gid == 0 {
 			continue
 		}
@@ -781,31 +823,42 @@ func (m *Tilemap) DistinctZs() []int {
 	}
 	for i := range m.Layers {
 		l := &m.Layers[i]
-		if !l.Visible || l.Opacity <= 0 || len(l.alts) == 0 {
+		if !l.Visible || l.Opacity <= 0 || !l.hasAlts() {
 			continue
 		}
-		chunked := l.IsChunked()
-		lw, lh := 0, 0
-		if !chunked {
-			lw, lh = m.layerSize(l)
+		if l.IsChunked() {
+			for _, ch := range l.chunks.chunks {
+				if ch == nil || len(ch.Alts) == 0 {
+					continue
+				}
+				for idx, alt := range ch.Alts {
+					if alt <= 0 || idx < 0 || idx >= len(ch.Tiles) {
+						continue
+					}
+					gid := ch.Tiles[idx]
+					if gid == 0 {
+						continue
+					}
+					if a, ok := m.TileAlternative(gid, alt); ok {
+						seen[a.Z] = struct{}{}
+					}
+				}
+			}
+			continue
 		}
+		lw, lh := m.layerSize(l)
 		for k, alt := range l.alts {
 			if alt <= 0 {
 				continue
 			}
-			var gid uint32
-			if chunked {
-				gid = l.tileAtChunked(k.col, k.row)
-			} else {
-				if k.col < 0 || k.row < 0 || k.col >= lw || k.row >= lh {
-					continue
-				}
-				idx := k.row*lw + k.col
-				if idx >= len(l.Data) {
-					continue
-				}
-				gid = l.Data[idx]
+			if k.col < 0 || k.row < 0 || k.col >= lw || k.row >= lh {
+				continue
 			}
+			idx := k.row*lw + k.col
+			if idx >= len(l.Data) {
+				continue
+			}
+			gid := l.Data[idx]
 			if gid == 0 {
 				continue
 			}

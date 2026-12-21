@@ -394,7 +394,7 @@ func NewStreamer(cfg StreamerConfig) (*Streamer, error) {
 	}
 
 	effectiveAlways := ApplyPersistence(alwaysDoc, persist, scenePath)
-	built, err := Build(effectiveAlways, cfg.Resolver)
+	built, err := buildScene(effectiveAlways, cfg.Resolver, persist, scenePath)
 	if err != nil {
 		return nil, fmt.Errorf("sceneformat: build always-loaded scene: %w", err)
 	}
