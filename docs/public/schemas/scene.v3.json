@@ -6499,10 +6499,47 @@
           }
         },
         "fps": {
-          "description": "FPS is the animation rate in frames per second through the grid's cells, left to right and top to bottom, looping; 0 shows the first cell. Must be finite and non-negative.",
+          "description": "FPS is the animation rate in frames per second through the cells Range selects, in reading order (left to right and top to bottom), looping unless Loop is false; 0 shows the first of them. Must be finite and non-negative.",
           "type": "number",
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
+        },
+        "range": {
+          "description": "Range is [first, count]: the animation plays count cells from cell first, numbered in reading order within each view direction's part of the grid (the whole grid without Directions). Nil, the default, plays every cell; otherwise it requires Frames, first must be non-negative, count positive, and first+count at most the cells of one direction.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -9223372036854776000,
+            "maximum": 9223372036854776000
+          }
+        },
+        "loop": {
+          "description": "Loop set to false plays Range once and holds its last cell; nil or true wraps back to its first.",
+          "type": "boolean"
+        },
+        "directions": {
+          "description": "Directions is the number of view directions the sheet holds, for a sprite drawn as the camera sees the object from around its local Y axis (an 8-direction character, or the yaw views of an impostor). Each frame the renderer picks direction round(yaw / (2π/Directions)) modulo Directions, with yaw the camera's angle around the object's Y axis, measured from the object's local +Z side (direction 0, the side a fixed sprite and a glTF model face) toward its local +X side, minus DirectionOffset; rotating the camera counterclockwise seen from above visits the directions in increasing order. 0 or 1 is a sheet without directions; at least 2 requires Frames, whose rows (or columns, per DirectionAxis) split evenly into one band per stored direction.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "directionAxis": {
+          "description": "DirectionAxis selects how the sheet lays out the directions: \"rows\" (the default) gives each direction an equal band of rows, the first at the top, and \"columns\" an equal band of columns, the first at the left. It requires Directions of at least 2.",
+          "type": "string",
+          "enum": [
+            "rows",
+            "columns"
+          ]
+        },
+        "directionOffset": {
+          "description": "DirectionOffset is the yaw, in radians, at which direction 0 is centered; it requires Directions of at least 2 and must be finite.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "mirror": {
+          "description": "Mirror stores only directions 0 through Directions/2 in the sheet and draws each direction d past Directions/2 as direction Directions-d flipped horizontally, so 8 directions need 5 bands. It requires an even Directions of at least 2.",
+          "type": "boolean"
         },
         "pixelSize": {
           "description": "PixelSize is the world size of one texture pixel; must be finite and non-negative, and 0 uses 0.01.",

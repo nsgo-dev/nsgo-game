@@ -376,7 +376,7 @@ func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
 			if !r.billboardVisible(s.Node, layerMask) {
 				continue
 			}
-			spr, ok := s.Value()
+			spr, ok := s.ValueFor(cam)
 			if !ok {
 				continue
 			}

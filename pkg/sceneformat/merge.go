@@ -4728,6 +4728,10 @@ func cloneScene3D[T any](v *T) *T {
 		am.Absorption = clonePtr(am.Absorption)
 		am.LowPassHz = clonePtr(am.LowPassHz)
 		out = any(am).(T)
+	} else if s, ok := any(out).(Sprite3DDoc); ok {
+		s.Range = clonePtr(s.Range)
+		s.Loop = clonePtr(s.Loop)
+		out = any(s).(T)
 	}
 	return &out
 }
