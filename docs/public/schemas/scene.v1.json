@@ -1541,6 +1541,34 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854776000
+        },
+        "angleFade": {
+          "description": "AngleFade is the [start, end] angle in degrees, with 0 <= start <= end, 0 < end <= 90, between a receiving surface's normal and the direction back up the projection: the decal is full within start, fades out between them, and leaves surfaces at or past end, such as the second face of a corner, bare. Omitted, it fades from 60 to 85 degrees.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "opacity": {
+          "description": "Opacity, from 0 to 1, scales the decal's contribution; omitted means 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tint": {
+          "description": "Tint is an optional CSS color string parsed with core.ParseColor (such as \"#ff4040\" or \"rgba(255, 64, 64, 0.5)\") multiplied into the texture's color, its alpha into the opacity; empty leaves the texture's color.",
+          "type": "string"
+        },
+        "region": {
+          "description": "Region is the [u, v, width, height] part of the texture and normal map the box maps onto, in texture coordinates from 0 to 1 with a top-left origin, so each decal of an atlas or sheet projects its own cell; width and height are positive and the region lies inside the texture. Omitted, the box maps the whole texture.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         }
       },
       "required": [

@@ -78,6 +78,8 @@ type Decal struct {
 	// TextureID is an optional caller-defined texture or atlas identifier used
 	// to group draw batches and select textures in [GPUDecalRenderer].
 	TextureID uint32
+	// Region is the part of the texture the box maps onto, as (u, v, width, height) in texture coordinates with a top-left origin, so decals sharing one atlas or sheet each project their own cell; it applies to the normal map too. All zero, or any value [Decal.EffectiveRegion] rejects, maps the whole texture.
+	Region [4]float32
 
 	// Opacity scales overall visibility in [0, 1].
 	Opacity float32
@@ -183,6 +185,23 @@ func (d Decal) AngleFade(surfaceNormal math3d.Vec3) float32 {
 // AngleFadeCosines returns the cosines [Decal.AngleFade] compares a unit surface normal's alignment with the opposite projection axis against: full opacity at or above start, none at or below end, and a smoothstep between. A shader that projects decals per pixel uses them to fade as [ProjectDecal] does.
 func (d Decal) AngleFadeCosines() (start, end float32) {
 	return d.effectiveAngleCosines()
+}
+
+// EffectiveRegion returns d.Region when it is a finite rectangle of positive width and height inside the unit texture square, and the whole texture (0, 0, 1, 1) otherwise.
+func (d Decal) EffectiveRegion() [4]float32 {
+	r := d.Region
+	full := [4]float32{0, 0, 1, 1}
+	for _, v := range r {
+		if !finite32(v) {
+			return full
+		}
+	}
+	// The tolerance accepts a region whose decimal edges, such as 0.3 + 0.7, round just past 1.
+	const eps = 1e-5
+	if r[0] < 0 || r[1] < 0 || !(r[2] > 0) || !(r[3] > 0) || r[0]+r[2] > 1+eps || r[1]+r[3] > 1+eps {
+		return full
+	}
+	return r
 }
 
 // WorldToBox returns the affine matrix taking a world-space point into d's projection box, which spans [-0.5, 0.5] on each axis, and false when d's box is empty or not finite. A point p it maps to the box takes the texture coordinate (p.X + 0.5, 0.5 - p.Y), as [ProjectDecal]'s vertices do.
@@ -460,8 +479,10 @@ type DecalVertex struct {
 	Pos math3d.Vec3
 	// Normal is the unit world-space surface normal.
 	Normal math3d.Vec3
-	// UV is the projected texture coordinate in [0, 1] with top-left origin.
+	// UV is the projected texture coordinate in [0, 1] with top-left origin, inside the decal's Region.
 	UV math3d.Vec2
+	// Region is the decal's [Decal.EffectiveRegion], (0, 0, 1, 1) for the whole texture. [DecalGeometry.AppendVertexData] does not write it; [GPUDecalRenderer.Upload] uses it to keep linear filtering inside a smaller region, so a cell of an atlas never blends in its neighbours' texels.
+	Region [4]float32
 	// Color holds the linear RGBA tint (R, G, B in [0, 1]) with opacity,
 	// age fade, normal-angle fade, and depth fade folded into W (alpha).
 	Color math3d.Vec4
@@ -713,6 +734,7 @@ type decalProjection struct {
 	depthFade   float32
 	bias        float32
 	color       math3d.Vec4
+	region      [4]float32
 }
 
 func prepareDecalProjection(d Decal) (decalProjection, bool) {
@@ -751,6 +773,7 @@ func prepareDecalProjection(d Decal) (decalProjection, bool) {
 		depthFade:   df,
 		bias:        bias,
 		color:       math3d.Vec4{X: r, Y: g, Z: b, W: a},
+		region:      d.EffectiveRegion(),
 	}, true
 }
 
@@ -919,9 +942,10 @@ func (p *decalProjection) projectTriangle(p0, p1, p2, n0, n1, n2 math3d.Vec3, wo
 			Pos:    v.worldPos.Add(n.Scale(p.bias)),
 			Normal: n,
 			UV: math3d.Vec2{
-				X: clamp01(v.localPos.X + 0.5),
-				Y: clamp01(0.5 - v.localPos.Y),
+				X: p.region[0] + clamp01(v.localPos.X+0.5)*p.region[2],
+				Y: p.region[1] + clamp01(0.5-v.localPos.Y)*p.region[3],
 			},
+			Region: p.region,
 			Color: math3d.Vec4{
 				X: p.color.X,
 				Y: p.color.Y,

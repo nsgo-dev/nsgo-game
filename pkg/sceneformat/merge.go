@@ -5179,6 +5179,11 @@ func cloneScene3D[T any](v *T) *T {
 		s.Range = clonePtr(s.Range)
 		s.Loop = clonePtr(s.Loop)
 		out = any(s).(T)
+	} else if d, ok := any(out).(DecalDoc); ok {
+		d.AngleFade = clonePtr(d.AngleFade)
+		d.Opacity = clonePtr(d.Opacity)
+		d.Region = clonePtr(d.Region)
+		out = any(d).(T)
 	}
 	return &out
 }

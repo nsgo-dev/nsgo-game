@@ -146,6 +146,7 @@ if hit, ok := scene3d.Pick(sc, cam, pointerX, pointerY, viewW, viewH, scene3d.La
 使用 `Decal`、`DecalPool`、`ProjectDecal` 与 `GPUDecalRenderer` 在场景几何体表面投射弹痕、焦痕、圆形脚底阴影（blob shadow）与溅射贴花。贴花沿自身局部 `-Z` 方向投射到朝向 `+Z` 的表面，借助 BVH 盒体重叠查询与 6 平面 Sutherland–Hodgman 多边形裁剪直接生成前向渲染三角形网格——无需延迟渲染 G-Buffer、计算着色器或深度缓冲回读，因此在 WebGPU、Metal、Vulkan、OpenGL ES 3.0 和 WebGL 2 上行为完全一致。
 
 - **法线约束与角度淡出**：法线夹角在 `AngleFadeStart` 以内的表面保持完整不透明度；介于 `AngleFadeStart` 与 `AngleFadeEnd` 之间按表面法线平滑淡出；垂直或背面三角形会被直接剔除，防止贴花穿透到侧壁或墙背。`DepthFade` 用于在投影盒前后两端平滑衰减。
+- **图集区域与染色**：`Decal.Region` 将投影盒映射到贴图及其法线贴图中的一个 `(u, v, width, height)` 格子，让多个痕迹共用一张图集；`Decal.Albedo` 与贴图颜色相乘，其 alpha 与 `Opacity` 相乘，让同一张贴图换色复用。`GPUDecalRenderer.Upload` 会把较小区域的 UV 向内收半个纹素，使线性过滤不会混入相邻格子；请在 `Upload` 之前绑定贴图。
 - **图层掩码过滤**：`Decal.LayerMask` 按位匹配节点的 `Node.Layer`（`LayerAll` 匹配全部非零图层，`0` 排除全部对象），并自动跳过隐藏或禁用子树。挂载 `*MeshCollider` 或 `DecalReceiver`（如 `node.SetDecalReceiver(&scene3d.DecalReceiverMesh{...})`）的节点均可接收贴花。
 - **定容对象池**：`NewDecalPool(maxDecals)` 严格限制存活贴花数量，满容量时按确定性规则淘汰（优先淘汰 `SortOrder` 最低者，同优先级淘汰最早生成者）；`Step(dt)` 推进年龄、计算 `FadeIn`/`FadeOut` 并自动清理过期贴花，稳态下的 `Spawn`、`Step` 与 `BuildGeometry` 复用内部缓存，实现零堆分配。
 

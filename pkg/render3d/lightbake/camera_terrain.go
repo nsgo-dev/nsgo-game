@@ -319,6 +319,7 @@ type cameraDecal struct {
 	negForward, tangent math3d.Vec3
 	color               math3d.Vec3
 	opacity, depthFade  float32
+	region              [4]float32
 	tex, normal         *cameraTex
 	node                *scene3d.Node
 	bounds              math3d.AABB
@@ -368,6 +369,7 @@ func cameraDecals(built *scenemodel.Built, cache map[cameraTexKey]*rgbaTexture) 
 			color:      math3d.Vec3{X: srgb8ToLinearLUT[col>>24&0xff], Y: srgb8ToLinearLUT[col>>16&0xff], Z: srgb8ToLinearLUT[col>>8&0xff]},
 			opacity:    opacity,
 			depthFade:  math3d.Clamp(v.DepthFade, 0, 1),
+			region:     v.EffectiveRegion(),
 			tex:        tex,
 			normal:     newCameraTex(cachedTexture(d.Normal, false, cache), clamp),
 			node:       d.Node,
@@ -401,7 +403,7 @@ func (cd *cameraDecal) apply(sp *shadingPoint, hit *Hit, tri *bvhTriangle) {
 		return
 	}
 	uv := math3d.Vec2{X: math3d.Clamp(l.X+0.5, 0, 1), Y: math3d.Clamp(0.5-l.Y, 0, 1)}
-	c := cd.tex.sample(uv)
+	c := cd.tex.sample(cd.regionUV(uv, cd.tex))
 	a := c.W * cd.opacity * cd.value.AngleFade(hit.Normal) * decalDepthFade(l.Z, cd.depthFade)
 	// The rasterizer discards fragments this faint.
 	if a <= 0.001 {
@@ -419,13 +421,26 @@ func (cd *cameraDecal) apply(sp *shadingPoint, hit *Hit, tri *bvhTriangle) {
 	}
 	t = t.Norm()
 	b := n.Cross(t)
-	s := cd.normal.sample(uv)
+	s := cd.normal.sample(cd.regionUV(uv, cd.normal))
 	bumped := t.Scale(s.X*2 - 1).Add(b.Scale(s.Y*2 - 1)).Add(n.Scale(s.Z*2 - 1))
 	if bumped.LenSq() < 1e-8 {
 		return
 	}
 	if blended := n.Add(bumped.Norm().Sub(n).Scale(a)); blended.LenSq() > 1e-12 {
 		sp.n = blended.Norm()
+	}
+}
+
+// regionUV maps uv, over the whole box, into the decal's texture region of t, clamped half a texel inside it so bilinear filtering reads only the region's texels, as the lit shaders' scene_decal_fetch does.
+func (cd *cameraDecal) regionUV(uv math3d.Vec2, t *cameraTex) math3d.Vec2 {
+	r := cd.region
+	if r == ([4]float32{0, 0, 1, 1}) {
+		return uv
+	}
+	hx, hy := 0.5/float32(t.w), 0.5/float32(t.h)
+	return math3d.Vec2{
+		X: r[0] + min(max(uv.X*r[2], hx), r[2]-hx),
+		Y: r[1] + min(max(uv.Y*r[3], hy), r[3]-hy),
 	}
 }
 

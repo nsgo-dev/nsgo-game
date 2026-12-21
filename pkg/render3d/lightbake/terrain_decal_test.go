@@ -311,3 +311,43 @@ func TestRenderCameraAppliesDecals(t *testing.T) {
 		}
 	}
 }
+
+// regionDecalYAML is a white plane under a sun with a black sky, no ambient light and no tone mapping, and a 2 m decal projecting straight down whose region is the top-right cell of fx/sheet.png.
+const regionDecalYAML = `version: 4
+environment:
+  sky: {kind: color, color: "#000000"}
+  ambientIntensity: 0
+  tonemapping: none
+layers:
+  - name: world
+    objects:
+      - {id: ground, mesh: plane, scaleX: 4, scaleZ: 4, material: materials/white.material.yaml}
+      - {id: mark, "y": 0.5, rotX: -1.5708, decal: {texture: fx/sheet.png, size: [2, 2, 2], region: [0.5, 0, 0.5, 0.5]}}
+      - {id: sun, rotX: -0.9, light: {kind: directional, intensity: 2}}
+`
+
+// TestRenderCameraAppliesDecalRegion checks that a decal's region path-traces as the rasterizer draws it (#4219): every part of the box takes the top-right cell of a 2x2 sheet of one-texel cells, with no bilinear blend from the other cells.
+func TestRenderCameraAppliesDecalRegion(t *testing.T) {
+	sheet := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	sheet.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
+	sheet.SetNRGBA(1, 0, color.NRGBA{G: 255, A: 255})
+	sheet.SetNRGBA(0, 1, color.NRGBA{B: 255, A: 255})
+	sheet.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	mfs := fstest.MapFS{"fx/sheet.png": {Data: encodePNG(t, sheet)}}
+	for k, v := range whiteMatteFS {
+		mfs[k] = v
+	}
+	built := buildTestScene(t, regionDecalYAML, mfs)
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Y: 5}, math3d.DegToRad(50), 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3{Z: -1})
+	const w, h = 48, 48
+	img, err := lightbake.RenderCamera(built, cam, lightbake.CameraRenderOptions{Width: w, Height: h, Samples: 4, DirectOnly: true, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []math3d.Vec3{{}, {X: -0.8, Z: -0.8}, {X: 0.8, Z: -0.8}, {X: -0.8, Z: 0.8}, {X: 0.8, Z: 0.8}} {
+		if c := blockMean(t, cam, w, h, 0, p, img.At); !(c.Y > 0.05 && c.Y > 20*c.X && c.Y > 20*c.Z) {
+			t.Errorf("decal at %v path-traces %.4f, want the top-right cell's green", p, c)
+		}
+	}
+}
