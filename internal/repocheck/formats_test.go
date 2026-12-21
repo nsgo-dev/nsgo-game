@@ -363,6 +363,7 @@ var formatVersions = map[string]string{
 	"stats.MinVersion":                              "stats",
 	"tags.Version":                                  "tags",
 	"tilemap.ChunkFormatVersion":                    "tilemap#chunk",
+	"tilemap.PatternFormatVersion":                  "tilemap#pattern",
 	"tilemap.TilesetCurrentVersion":                 "tilemap#tileset",
 	"tilemap.TilesetFormatVersion":                  "tilemap#tileset",
 	"internal/apiref.Version":                       "internal/apiref",

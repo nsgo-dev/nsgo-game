@@ -45,6 +45,7 @@ var schemaDocs = map[string][]string{
 	"render3d#lightprobes":        {"https://nsgo.games/schemas/lightprobes.v1.json"},
 	"render3d#lightmaps":          {"https://nsgo.games/schemas/lightmaps.v1.json"},
 	"tilemap#tileset":             {"https://nsgo.games/schemas/tileset.v1.json"},
+	"tilemap#pattern":             {"https://nsgo.games/schemas/tilepattern.v1.json"},
 	"resource":                    {"https://nsgo.games/schemas/resource.v1.json"},
 	"animclip":                    {"https://nsgo.games/schemas/states.v1.json"},
 	"particles":                   {"https://nsgo.games/schemas/particles.v1.json"},

@@ -200,6 +200,8 @@ var tilesetV2Fields = map[string]bool{
 	"Data":             true,
 	"YSortOriginY":     true,
 	"Alternatives":     true,
+	"AnimationSpeed":   true,
+	"AnimationMode":    true,
 }
 
 // tilesetV1Field maps a tileset document field as jsonschema.YAMLField does, skipping the physics/navigation layer fields version 2 added.
@@ -317,6 +319,13 @@ var formats = []format{
 		pkg:     "tilemap",
 		version: tilemap.TilesetCurrentVersion,
 		types:   durationStringTypes,
+	},
+	{
+		url:     tilemap.PatternSchemaURL,
+		title:   "NSGo game tile pattern (version 1)",
+		typ:     reflect.TypeFor[tilemap.TilePatternDoc](),
+		pkg:     "tilemap",
+		version: tilemap.PatternFormatVersion,
 	},
 	{
 		url:       importsettings.SchemaURL,

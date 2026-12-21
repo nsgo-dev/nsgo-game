@@ -1516,7 +1516,7 @@ objects:
 
 | 文件 | 版本 | 读写函数 | 字段 |
 | --- | --- | --- | --- |
-| `*.tileset.yaml`，如 `tilesets/cave.tileset.yaml`，由场景的内联或分层瓦片地图（`tilesetFile`）引用 | `version: 1`，或 `version: 2`（含碰撞层、掩码、材质与表面速度的物理层；导航层与逐瓦片导航多边形；类型化 `customData` 数据层；`scenes` 场景瓦片；逐瓦片 `data`、`ySortOriginY` 以及带翻转、`tint`、`z`、`ySortOriginY` 与纹理原点的 `alternatives`） | `tilemap.ParseTileset`、`tilemap.EncodeTileset`、`tilemap.LoadTilesetFS`；由 `Tilemap.AddTilesetDoc` 构建 | [tilemap](tilemap.md#yaml-图块集)；Schema 为 `https://nsgo.games/schemas/tileset.v1.json` 和 `tileset.v2.json` |
+| `*.tileset.yaml`，如 `tilesets/cave.tileset.yaml`，由场景的内联或分层瓦片地图（`tilesetFile`）引用 | `version: 1`，或 `version: 2`（含碰撞层、掩码、材质与表面速度的物理层；导航层与逐瓦片导航多边形；类型化 `customData` 数据层；`scenes` 场景瓦片；逐瓦片 `data`、`ySortOriginY`、`animationSpeed`、`animationMode` 以及带翻转、`tint`、`z`、`ySortOriginY`、纹理原点与 `weight` 的 `alternatives`） | `tilemap.ParseTileset`、`tilemap.EncodeTileset`、`tilemap.LoadTilesetFS`；由 `Tilemap.AddTilesetDoc` 构建 | [tilemap](tilemap.md#yaml-图块集)；Schema 为 `https://nsgo.games/schemas/tileset.v1.json` 和 `tileset.v2.json` |
 
 ```yaml
 # yaml-language-server: $schema=https://nsgo.games/schemas/tileset.v1.json
@@ -5253,6 +5253,34 @@ runs:
   - "2147483650"
   - 3*4
   - 0*5
+```
+
+<!-- format: tilemap#pattern -->
+### 瓦片图样
+
+| 文件 | 版本 | 读写函数 | 字段 |
+| --- | --- | --- | --- |
+| `*.pattern.yaml`，可复用的稀疏多格瓦片印章 | `version: 1` | `tilemap.DecodePatternYAML`、`tilemap.EncodePatternYAML` | [tilemap](tilemap.md#瓦片图样)；Schema 为 `https://nsgo.games/schemas/tilepattern.v1.json` |
+
+```yaml
+# yaml-language-server: $schema=https://nsgo.games/schemas/tilepattern.v1.json
+version: 1
+name: arch_door
+width: 2
+height: 2
+cells:
+  - x: 0
+    "y": 0
+    gid: 5
+    flipH: true
+    alt: 1
+  - x: 1
+    "y": 0
+    gid: 5
+  - x: 0
+    "y": 1
+    gid: 6
+    flipD: true
 ```
 
 ## JSON 文件

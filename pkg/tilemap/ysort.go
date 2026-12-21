@@ -606,7 +606,7 @@ func (m *Tilemap) AppendYSortTiles(dst []YSortTile, layer *TileLayer, cam *Camer
 		if ts == nil {
 			return
 		}
-		frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRect(localID)
+		frameLocalID, sx, sy, sw, sh, ox, oy, tw, th, ok := ts.tileSourceRectAt(localID, col, row)
 		if !ok {
 			return
 		}

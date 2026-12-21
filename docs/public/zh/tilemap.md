@@ -244,17 +244,19 @@ tiles:
 | `properties` | 自定义属性，每个值为布尔、整数、数字或字符串，即 `TileProperties` 返回的内容；图块集本身也有 `properties` |
 | `data`（`version: 2`） | 按顶层 `customData` 中声明的名称索引的类型化自定义数据（`int`、`float`、`bool`、`string`，可选 `enum` 与 `default`）；加载时严格校验并返回带字段路径的 `*loaderr.Error` |
 | `ySortOriginY`（`version: 2`） | 可选的垂直 Y 轴排序原点偏移（单位：点，相对于单元格底边），用于启用 Y-sort 时的深度排序 |
-| `alternatives`（`version: 2`） | 按 `alt`（>= 1）升序排列的备选瓦片变体，每项可配置 `flipH`、`flipV`、`flipD`、`tint`（`#rrggbb` 或 `#rrggbbaa`）、`z`、`ySortOriginY`、`textureOriginX`/`textureOriginY`、自定义 `data` 覆盖与碰撞 `shapes` 覆盖 |
+| `alternatives`（`version: 2`） | 按 `alt`（>= 1）升序排列的备选瓦片变体，每项可配置 `flipH`、`flipV`、`flipD`、`tint`（`#rrggbb` 或 `#rrggbbaa`）、`z`、`ySortOriginY`、`textureOriginX`/`textureOriginY`、`weight`（非负，省略默认 `1`，`0` 从加权抽取中排除）、自定义 `data` 覆盖与碰撞 `shapes` 覆盖 |
 | `shapes` | 瓦片坐标中的碰撞形状：`rect` 和 `ellipse` 由 `x`、`y`、`width`、`height` 给出，`polygon`（至少 3 个点）和 `polyline`（至少 2 个点）由 `points` 给出，均可带 `name`、`type` 和 `properties`；它们与 Tiled 碰撞编辑器画出的形状一样载入 `Tileset.Shapes`，供 [tileshape](tileshape.md) 使用 |
 | `physics`（`version: 2`） | 按顶层 `physicsLayers` 中声明的名称索引的逐物理层碰撞映射：每项包含 `shapes`、可选 `oneWay`、用于传送带或旋转瓦片的恒定表面速度（`velocityX`、`velocityY`、`angularVelocity`），以及可覆盖物理层默认值的可选 `material` 路径 |
 | `navigation`（`version: 2`） | 按顶层 `navigationLayers` 中声明的名称索引的逐导航层可行走 `polygon`（瓦片坐标下至少 3 个点）及可选 `area`、`flags` 覆盖，供 [`navbake.FromTilemapLayers`](navbake.md#从-tilemap-烘焙) 消费 |
 | `animation` | 由 `tile` 和正的 `duration`（如 `150ms`）组成的帧，`Update` 循环播放 |
+| `animationSpeed`（`version: 2`） | 可选的非负动画播放速度倍率（省略默认 `1.0`，`0` 初始暂停） |
+| `animationMode`（`version: 2`） | 可选的动画相位模式：`default`（所有单元格同步播放）或 `random_start`（按 `(col, row)` 确定性错开起始相位） |
 | `terrain`, `neighbors` | 瓦片所属的 `terrains` 中的地形集，以及同一地形的单元格与它相邻的方向（`north`、`east`、`south`、`west`，`blob` 地形还可以有 `northeast`、`southeast`、`southwest`、`northwest`）；角方向只有在它两侧的边方向都列出时才能列出（`northeast` 需要 `north` 和 `east`），因为只有两侧的边都匹配时角才会匹配 |
 
 版本 2 图块集（`version: 2`，Schema 为 `https://nsgo.games/schemas/tileset.v2.json`）在顶层新增了 `physicsLayers`（`name`、`layer`、`mask`、默认 `material`）、`navigationLayers`（`name`、`flags`）、类型化自定义数据层 `customData`（`name`、`type`、可选 `enum` 与 `default`）以及场景瓦片 `scenes`（`id`、`scene`、可选 `displayFrame`），并在逐瓦片定义中新增 `data`、`ySortOriginY` 与 `alternatives`。既有版本 1 图块集保持完全兼容并拒绝版本 2 字段。仅声明 `scenes` 的版本 2 图块集可以省略 `image` 与 `atlas`。
 
 - **类型化自定义数据**：`m.CustomDataLayers()`、`m.CustomDataLayer(name)`、`m.TileData(gid, name)`（以及类型化查询 `TileDataInt`、`TileDataFloat`、`TileDataBool`、`TileDataString`）、`m.TileCellData(cell, name)` 与 `m.TileDataAt(layerIndex, col, row, name)` 依次解析备选瓦片覆盖、基础瓦片 `data` 与层声明的 `default`。无类型的 `properties` 仍保留用于自由扩展字段。
-- **备选瓦片**：通过 `m.SetTileAlt(layerIndex, col, row, gid, alt)` 或 `m.SetTileCell`（或在场景瓦片层行文本中使用 `12a1` / `12hva1`）放置备选瓦片。绘制时按 D4 群合成备选翻转与单元格翻转，将备选 `tint` 与图层着色及场景 `modulate` 相乘，按 `textureOriginX`/`textureOriginY` 偏移绘制位置，按 `z` 排序（在 `sceneformat` 中通过 `m.HasAltZ()` / `m.DistinctZs()` / `m.DrawZ` 与同层对象交错），并在 Y-sort 时生效 `ySortOriginY`（`m.TileCellSortOriginY`、`m.TileCellShapes`）。
+- **备选瓦片**：通过 `m.SetTileAlt(layerIndex, col, row, gid, alt)` 或 `m.SetTileCell`（或在场景瓦片层行文本中使用 `12a1` / `12hva1`）放置备选瓦片，或通过 `ts.PickWeightedAlt(localID, rng)` 与 `ts.PickWeightedTile(localID, rng)` 按权重确定性抽取变体（遵循基础瓦片 `TileProbability` 与备选瓦片 `Probability`，排除权重 `0`，兼容 `*random.Stream` / `TerrainRand`）。绘制时按 D4 群合成备选翻转与单元格翻转，将备选 `tint` 与图层着色及场景 `modulate` 相乘，按 `textureOriginX`/`textureOriginY` 偏移绘制位置，按 `z` 排序（在 `sceneformat` 中通过 `m.HasAltZ()` / `m.DistinctZs()` / `m.DrawZ` 与同层对象交错），并在 Y-sort 时生效 `ySortOriginY`（`m.TileCellSortOriginY`、`m.TileCellShapes`）。
 - **场景瓦片**：`m.SceneTile(gid)` 与 `m.HasSceneTiles()` 用于查询已声明的场景瓦片；`m.OnTileChange(fn)` 在 `SetTile`、`SetTileAlt`、`FillRect`、`PutChunk` 或 `RemoveChunk` 改动单元格时通知监听者。经由 `sceneformat.Build` 构建时，场景瓦片会以 `<layer>/<col>_<row>` 作为 ID 实例化为瓦片层的子对象，使其组件、2D 光照与连接生效，且运行时调用 `Tilemap.SetTile` 会动态增删对应实例。
 - **物理层与导航层**：调用 `m.AddTilesetDoc(doc, firstGID, assets)` 构建图块集时，可通过 `TilesetAssets.LayerMask` 将命名物理层/掩码解析为 `physics.LayerMask` 位掩码，通过 `TilesetAssets.PhysicsMaterial` 将材质路径解析为 `TileMaterial` 的摩擦与弹性值。运行时，`m.PhysicsLayers()`、`m.PhysicsLayer(name)`、`m.TilePhysics(gid, layer)`、`m.NavigationLayers()`、`m.NavigationLayer(name)` 与 `m.TileNavigation(gid, layer)` 会返回已按 GID 翻转位变换后的形状、多边形与表面速度。
 
@@ -278,15 +280,32 @@ m.SetTerrainTile(0, 4, 3, "rock", true)
 
 每个地形成为 `Tileset.Terrains` 中的一个 `Terrain`（也可通过 `doc.Terrain(name, firstGID)` 直接从 `TilesetDoc` 构建），它的 `Autotile` 把邻居掩码映射到 GID，供 `ApplyAutotile` 和 `SetAutotile` 使用，`Contains` 判断一个瓦片是否属于它。`ApplyTerrain` 和 `SetTerrainTile` 按名称查找地形并直接执行 `ApplyAutotile` / `SetAutotile`。`ValidTerrainMask`、`ToggleTerrainMask`、`TerrainMaskNeighbors` 和 `TerrainNeighborsMask` 在保持 4 位和 8 位角门控规则的前提下转换和编辑邻居掩码。`TilesetFrame(doc, atlas, id)` 给出瓦片在图片中的位置，编辑器的调色板就用它显示瓦片。
 
+## 瓦片图样
+
+`TilePattern` 是可复用的稀疏多格瓦片印章（`Width`、`Height`、`Cells`），在稠密与稀疏分块图层上均完整保留原始 GID、D4 翻转位与 `Alt` 编号：
+
+- **捕获与盖印**：`m.CopyRect(layerIndex, col, row, w, h)` 按指定 `w × h` 边框复制矩形区域，`m.CopyPattern(layerIndex, cells)` 复制任意 `[col, row]` 坐标集合并归一化到 `(0, 0)`，`m.SetPattern(layerIndex, originCol, originRow, pat)` 仅写入 `pat` 中包含的单元格（保留稀疏空隙不变），同时触发 `OnTileChange`、递增 `TileRevision` 并失效受影响的静态缓存。
+- **D4 变换**：`pat.FlipH()`、`pat.FlipV()`、`pat.RotateCW()` 与 `pat.RotateCCW()` 返回新的变换后图样，同时按 D4 群合成单元格坐标 `(X, Y)` 与逐瓦片 `FlipMask` 翻转位（`FlipHorizontal`、`FlipVertical`、`FlipDiagonal`）。
+- **确定性 YAML**：`EncodePatternYAML` 与 `DecodePatternYAML` 以带版本号（`PatternFormatVersion = 1`）并经 Schema 校验的 `*.pattern.yaml` 文档（`TilePatternDoc`，Schema 为 `https://nsgo.games/schemas/tilepattern.v1.json`）读写图样，按规范行主序 `(y, x)` 排列单元格。
+
+```go
+pat := m.CopyRect(0, 2, 1, 3, 2)
+m.SetPattern(0, 8, 4, pat.RotateCW().FlipH())
+```
+
 ## 动画瓦片
 
-Tiled 瓦片动画会加载到 `Tileset.Animations`（以 0 起始的本地瓦片 ID 为键）。在每个 `gameloop.Loop.Update` 步长调用 `m.Update(dt)` 即可推进全部动画瓦片：
+Tiled 与 YAML 瓦片动画会加载到 `Tileset.Animations`（以 0 起始的本地瓦片 ID 为键）。在每个 `gameloop.Loop.Update` 步长调用 `m.Update(dt)` 即可推进全部动画瓦片：
 
 ```go
 m.Update(dt)
 ```
 
-也可以手动给图块集配置 `ts.Animations[localID] = &tilemap.TileAnimation{Frames: ...}`。
+也可以直接挂载或控制 `TileAnimation`：
+
+- `SpeedScale` 缩放 `dt`（为兼容零值结构体，`0` 按 `1.0×` 播放），`Paused` 暂停推进而不重置位置，`RandomStart` 按单元格 `(col, row)` 坐标在 `[0, Duration())` 内确定性错开相位，在正交、分块、投影与 Y-sort 绘制路径中均为零稳态分配。
+- `Duration()` 返回单周期总时长，`Seek(t)` 可跳转到任意回绕位置（暂停时同样生效），`TileIDAt(offset)` 返回当前位置偏移 `offset` 处的本地瓦片 ID。
+- 在 `version: 2` YAML 图块集中，可与 `animation` 一并配置可选字段 `animationSpeed`（`0` 初始暂停）和 `animationMode`（`default` 或 `random_start`）。
 
 ## 瓦片与精灵的 Y 轴排序
 

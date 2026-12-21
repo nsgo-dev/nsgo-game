@@ -51,6 +51,12 @@ func TilesetSchemaCommentFor(version int) string {
 // MaxTilesetTiles is the most tiles one YAML tileset may define, its TileCount or the length of its Frames.
 const MaxTilesetTiles = 1 << 24
 
+// AnimationModeDefault plays all grid cells using an animated tile in lockstep.
+const AnimationModeDefault = "default"
+
+// AnimationModeRandomStart staggers each grid cell's animation phase deterministically from its (col, row) coordinates.
+const AnimationModeRandomStart = "random_start"
+
 // fixTilesetDoc is the fix for a tileset document error that has no more specific one.
 const fixTilesetDoc = "correct the tileset to match its schema in https://nsgo.games/docs/tilemap/"
 
@@ -137,6 +143,8 @@ type TileAlternativeDoc struct {
 	// TextureOriginX and TextureOriginY shift where the tile's texture draws in points relative to its cell placement.
 	TextureOriginX float32 `yaml:"textureOriginX,omitempty"`
 	TextureOriginY float32 `yaml:"textureOriginY,omitempty"`
+	// Weight is the alternative's optional relative selection weight for weighted alternative picking (>= 0; omitted defaults to 1, 0 excludes it from weighted picks).
+	Weight *float64 `yaml:"weight,omitempty" schema:"minimum=0"`
 	// Data optionally overrides declared customData layer values for this alternative; omitted keys inherit from the base tile and then the layer's Default.
 	Data map[string]any `yaml:"data,omitempty"`
 	// Shapes optionally overrides the base tile's collision shapes for this alternative.
@@ -228,6 +236,10 @@ type TileDoc struct {
 	Navigation map[string]TileNavigationDoc `yaml:"navigation,omitempty"`
 	// Animation, when set, makes the tile cycle through these frames in a loop as Tilemap.Update advances time.
 	Animation []TileFrameDoc `yaml:"animation,omitempty"`
+	// AnimationSpeed optionally scales the tile's animation playback speed (version 2; >= 0, omitted defaults to 1.0, 0 starts paused). Requires Animation.
+	AnimationSpeed *float64 `yaml:"animationSpeed,omitempty" schema:"minimum=0"`
+	// AnimationMode optionally selects how grid cells phase this tile's animation (version 2; "default" or "random_start"). Requires Animation.
+	AnimationMode string `yaml:"animationMode,omitempty" schema:"enum=default|random_start"`
 	// Terrain names the entry of TilesetDoc.Terrains the tile belongs to.
 	Terrain string `yaml:"terrain,omitempty"`
 	// Neighbors lists the directions in which a cell of the same terrain lies next to a cell this tile fills: north, east, south and west, and for a blob terrain also northeast, southeast, southwest and northwest, each only with both edges beside it (northeast with north and east), since a corner matches only when they do. No two tiles of one terrain list the same set, and the tile that lists none is the terrain's default. It requires Terrain.
@@ -415,6 +427,10 @@ func (doc *TilesetDoc) Clone() *TilesetDoc {
 						v := *a.YSortOriginY
 						a.YSortOriginY = &v
 					}
+					if a.Weight != nil {
+						w := *a.Weight
+						a.Weight = &w
+					}
 					if a.Data != nil {
 						a.Data = maps.Clone(a.Data)
 					}
@@ -454,6 +470,10 @@ func (doc *TilesetDoc) Clone() *TilesetDoc {
 			}
 			if tile.Animation != nil {
 				tile.Animation = slices.Clone(tile.Animation)
+			}
+			if tile.AnimationSpeed != nil {
+				s := *tile.AnimationSpeed
+				tile.AnimationSpeed = &s
 			}
 			if tile.Neighbors != nil {
 				tile.Neighbors = slices.Clone(tile.Neighbors)
@@ -944,6 +964,12 @@ func ValidateTileset(doc *TilesetDoc) error {
 			if tile.Alternatives != nil {
 				return loaderr.Errorf(loaderr.Join(tp, "alternatives"), "set version: 2 to declare tile alternatives, or remove alternatives", "tilemap: tileset: tile %d alternatives require version 2", tile.ID)
 			}
+			if tile.AnimationSpeed != nil {
+				return loaderr.Errorf(loaderr.Join(tp, "animationSpeed"), "set version: 2 to set animationSpeed, or remove animationSpeed", "tilemap: tileset: tile %d animationSpeed requires version 2", tile.ID)
+			}
+			if tile.AnimationMode != "" {
+				return loaderr.Errorf(loaderr.Join(tp, "animationMode"), "set version: 2 to set animationMode, or remove animationMode", "tilemap: tileset: tile %d animationMode requires version 2", tile.ID)
+			}
 		}
 		if err := validateTileCustomData(loaderr.Join(tp, "data"), tile.ID, tile.Data, customData); err != nil {
 			return err
@@ -978,6 +1004,11 @@ func ValidateTileset(doc *TilesetDoc) error {
 			}
 			if !finite32(a.TextureOriginY) {
 				return loaderr.Errorf(loaderr.Join(ap, "textureOriginY"), "use a finite number", "tilemap: tileset: tile %d alternative %d textureOriginY is not finite", tile.ID, a.Alt)
+			}
+			if a.Weight != nil {
+				if math.IsNaN(*a.Weight) || math.IsInf(*a.Weight, 0) || *a.Weight < 0 {
+					return loaderr.Errorf(loaderr.Join(ap, "weight"), "set weight to a finite number 0 or greater", "tilemap: tileset: tile %d alternative %d weight %v must be finite and non-negative", tile.ID, a.Alt, *a.Weight)
+				}
 			}
 			if err := validateTileCustomData(loaderr.Join(ap, "data"), tile.ID, a.Data, customData); err != nil {
 				return err
@@ -1033,6 +1064,27 @@ func ValidateTileset(doc *TilesetDoc) error {
 			}
 			if f.Duration <= 0 {
 				return loaderr.Errorf(loaderr.Join(fp, "duration"), "give the frame a positive duration such as 150ms", "tilemap: tileset: tile %d animation frame %d has duration %v", tile.ID, j, f.Duration)
+			}
+		}
+		if tile.AnimationSpeed != nil {
+			if len(tile.Animation) == 0 {
+				return loaderr.Errorf(loaderr.Join(tp, "animationSpeed"), "add animation frames or remove animationSpeed", "tilemap: tileset: tile %d sets animationSpeed without animation frames", tile.ID)
+			}
+			if math.IsNaN(*tile.AnimationSpeed) || math.IsInf(*tile.AnimationSpeed, 0) || *tile.AnimationSpeed < 0 {
+				return loaderr.Errorf(loaderr.Join(tp, "animationSpeed"), "set animationSpeed to a finite number 0 or greater", "tilemap: tileset: tile %d animationSpeed %v must be finite and non-negative", tile.ID, *tile.AnimationSpeed)
+			}
+		}
+		if tile.AnimationMode != "" {
+			if len(tile.Animation) == 0 {
+				return loaderr.Errorf(loaderr.Join(tp, "animationMode"), "add animation frames or remove animationMode", "tilemap: tileset: tile %d sets animationMode without animation frames", tile.ID)
+			}
+			if tile.AnimationMode != AnimationModeDefault && tile.AnimationMode != AnimationModeRandomStart {
+				return &loaderr.Error{
+					Field:    loaderr.Join(tp, "animationMode"),
+					Problem:  fmt.Sprintf("tilemap: tileset: tile %d has unknown animationMode %q", tile.ID, tile.AnimationMode),
+					Expected: `"default" or "random_start"`,
+					Fix:      `set animationMode to "default" or "random_start"`,
+				}
 			}
 		}
 		if tile.Terrain == "" {
@@ -1451,6 +1503,10 @@ func (m *Tilemap) AddTilesetDoc(doc *TilesetDoc, firstGID uint32, assets Tileset
 					rt.YSortOriginY = *a.YSortOriginY
 					rt.HasYSortOrigin = true
 				}
+				if a.Weight != nil {
+					rt.Probability = *a.Weight
+					rt.HasProbability = true
+				}
 				if len(a.Data) > 0 {
 					ad := make(map[string]any, len(a.Data))
 					for k, v := range a.Data {
@@ -1534,7 +1590,18 @@ func (m *Tilemap) AddTilesetDoc(doc *TilesetDoc, firstGID uint32, assets Tileset
 			for i, f := range tile.Animation {
 				frames[i] = TileAnimFrame{TileID: uint32(f.Tile), Duration: f.Duration}
 			}
-			ts.Animations[local] = &TileAnimation{Frames: frames}
+			anim := &TileAnimation{
+				Frames:      frames,
+				RandomStart: tile.AnimationMode == AnimationModeRandomStart,
+			}
+			if tile.AnimationSpeed != nil {
+				if *tile.AnimationSpeed == 0 {
+					anim.Paused = true
+				} else {
+					anim.SpeedScale = *tile.AnimationSpeed
+				}
+			}
+			ts.Animations[local] = anim
 		}
 	}
 

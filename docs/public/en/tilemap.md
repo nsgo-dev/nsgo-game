@@ -244,17 +244,19 @@ tiles:
 | `properties` | Custom properties, each a bool, an integer, a number or a string, as `TileProperties` returns them; the tileset has its own `properties` too |
 | `data` (`version: 2`) | Typed custom data map keyed by names declared in top-level `customData` (`int`, `float`, `bool`, `string` with optional `enum` and `default`); validated on load with located `*loaderr.Error` field paths |
 | `ySortOriginY` (`version: 2`) | Optional vertical Y-sort origin offset in points relative to the cell's bottom edge when Y-sorting is enabled |
-| `alternatives` (`version: 2`) | Alternative variants of the tile in ascending `alt` (>= 1) order, each with optional `flipH`, `flipV`, `flipD`, `tint` (`#rrggbb` or `#rrggbbaa`), `z`, `ySortOriginY`, `textureOriginX`/`textureOriginY`, `data` overrides, and `shapes` overrides |
+| `alternatives` (`version: 2`) | Alternative variants of the tile in ascending `alt` (>= 1) order, each with optional `flipH`, `flipV`, `flipD`, `tint` (`#rrggbb` or `#rrggbbaa`), `z`, `ySortOriginY`, `textureOriginX`/`textureOriginY`, `weight` (non-negative, omitted defaults to 1, `0` excluded from weighted picks), `data` overrides, and `shapes` overrides |
 | `shapes` | Collision shapes in the tile's coordinates: `rect` and `ellipse` by `x`, `y`, `width` and `height`, `polygon` (3 points or more) and `polyline` (2 or more) by `points`, each with optional `name`, `type` and `properties`; they load into `Tileset.Shapes` as Tiled's collision editor's do, for [tileshape](tileshape.md) |
 | `physics` (`version: 2`) | Per-physics-layer collision map keyed by a name declared in top-level `physicsLayers`: each entry holds `shapes`, optional `oneWay`, constant surface velocity (`velocityX`, `velocityY`, `angularVelocity`) for conveyor or spinning tiles, and an optional `material` path overriding the layer default |
 | `navigation` (`version: 2`) | Per-navigation-layer walkable `polygon` (in tile coordinates, 3+ points) with optional `area` and `flags` overrides, keyed by a name declared in top-level `navigationLayers`, consumed by [`navbake.FromTilemapLayers`](navbake.md#baking-from-a-tilemap) |
 | `animation` | Frames of `tile` and positive `duration` (such as `150ms`) that `Update` cycles through |
+| `animationSpeed` (`version: 2`) | Optional non-negative playback speed multiplier for `animation` (omitted defaults to `1.0`, `0` starts paused) |
+| `animationMode` (`version: 2`) | Optional phase mode for `animation`: `default` (lockstep across cells) or `random_start` (deterministic per-cell `(col, row)` phase offset) |
 | `terrain`, `neighbors` | The terrain set from `terrains` the tile belongs to, and the directions (`north`, `east`, `south`, `west`, and for a `blob` terrain also `northeast`, `southeast`, `southwest`, `northwest`) in which a cell of the same terrain lies next to it; a corner is listed only with both edges beside it (`northeast` with `north` and `east`), since it matches only when they do |
 
 Version 2 tilesets (`version: 2`, schema `https://nsgo.games/schemas/tileset.v2.json`) add top-level `physicsLayers` (`name`, `layer`, `mask`, default `material`), `navigationLayers` (`name`, `flags`), typed `customData` (`name`, `type`, optional `enum`, optional `default`), and `scenes` (`id`, `scene`, optional `displayFrame`) alongside per-tile `data`, `ySortOriginY`, and `alternatives`. Existing version 1 tilesets stay valid unchanged and refuse version 2 keys. A version 2 tileset that defines only `scenes` may omit `image` and `atlas`.
 
 - **Typed custom data**: `m.CustomDataLayers()`, `m.CustomDataLayer(name)`, `m.TileData(gid, name)` (plus typed `TileDataInt`, `TileDataFloat`, `TileDataBool`, `TileDataString`), `m.TileCellData(cell, name)`, and `m.TileDataAt(layerIndex, col, row, name)` resolve alternative overrides first, then the base tile's `data`, then the layer's declared `default`. Untyped `properties` stay available for free-form extras.
-- **Alternative tiles**: place cells with `m.SetTileAlt(layerIndex, col, row, gid, alt)` or `m.SetTileCell` (or `12a1` / `12hva1` cell text in scene tile layers). Rendering composes alternative flips with cell flips in D4, multiplies alternative `tint` with layer tint and scene modulate, shifts placement by `textureOriginX`/`textureOriginY`, sorts by `z` (and interleaves with layer objects in `sceneformat` via `m.HasAltZ()` / `m.DistinctZs()` / `m.DrawZ`), and applies `ySortOriginY` during Y-sorting (`m.TileCellSortOriginY`, `m.TileCellShapes`).
+- **Alternative tiles**: place cells with `m.SetTileAlt(layerIndex, col, row, gid, alt)` or `m.SetTileCell` (or `12a1` / `12hva1` cell text in scene tile layers), or pick weighted variants deterministically with `ts.PickWeightedAlt(localID, rng)` and `ts.PickWeightedTile(localID, rng)` (honoring base `TileProbability` and alternative `Probability`, excluding weight `0`, and working with `*random.Stream` / `TerrainRand`). Rendering composes alternative flips with cell flips in D4, multiplies alternative `tint` with layer tint and scene modulate, shifts placement by `textureOriginX`/`textureOriginY`, sorts by `z` (and interleaves with layer objects in `sceneformat` via `m.HasAltZ()` / `m.DistinctZs()` / `m.DrawZ`), and applies `ySortOriginY` during Y-sorting (`m.TileCellSortOriginY`, `m.TileCellShapes`).
 - **Scene tiles**: `m.SceneTile(gid)` and `m.HasSceneTiles()` inspect declared scene tiles; `m.OnTileChange(fn)` notifies listeners when `SetTile`, `SetTileAlt`, `FillRect`, `PutChunk`, or `RemoveChunk` updates cells. When built through `sceneformat.Build`, scene tiles are instanced as `<layer>/<col>_<row>` child objects with working components, lights, and connections, and `Tilemap.SetTile` adds and removes them dynamically at run time.
 - **Physics and navigation layers**: when building a tileset with `m.AddTilesetDoc(doc, firstGID, assets)`, supply `TilesetAssets.LayerMask` to resolve named physics layer/mask strings into `physics.LayerMask` bitmasks and `TilesetAssets.PhysicsMaterial` to resolve material paths into `TileMaterial` friction/restitution values. At runtime, `m.PhysicsLayers()`, `m.PhysicsLayer(name)`, `m.TilePhysics(gid, layer)`, `m.NavigationLayers()`, `m.NavigationLayer(name)`, and `m.TileNavigation(gid, layer)` query these layers with GID flip bits already applied to shapes, polygons, and surface velocities.
 
@@ -278,15 +280,32 @@ m.SetTerrainTile(0, 4, 3, "rock", true)
 
 Each terrain becomes a `Terrain` in `Tileset.Terrains` (also buildable directly from a `TilesetDoc` via `doc.Terrain(name, firstGID)`), whose `Autotile` maps neighbour masks to GIDs for `ApplyAutotile` and `SetAutotile` and whose `Contains` tells its tiles apart. `ApplyTerrain` and `SetTerrainTile` look up the named terrain on the map and run `ApplyAutotile` / `SetAutotile` directly. `ValidTerrainMask`, `ToggleTerrainMask`, `TerrainMaskNeighbors` and `TerrainNeighborsMask` convert and edit neighbour bitmasks while preserving 4-bit and 8-bit corner-gating rules. `TilesetFrame(doc, atlas, id)` gives where a tile lies in its image, as an editor's palette shows it.
 
+## Tile patterns
+
+`TilePattern` is a reusable sparse multi-cell stamp (`Width`, `Height`, `Cells`) that preserves raw GIDs, D4 flip bits, and `Alt` IDs across both dense and sparse chunked layers:
+
+- **Capture and stamp**: `m.CopyRect(layerIndex, col, row, w, h)` copies a rectangular region keeping its exact `w × h` frame, `m.CopyPattern(layerIndex, cells)` copies arbitrary `[col, row]` coordinates normalized to `(0, 0)`, and `m.SetPattern(layerIndex, originCol, originRow, pat)` stamps every cell in `pat` while leaving sparse gaps untouched, firing `OnTileChange`, updating `TileRevision`, and invalidating affected static caches.
+- **D4 transforms**: `pat.FlipH()`, `pat.FlipV()`, `pat.RotateCW()`, and `pat.RotateCCW()` return new transformed patterns composing both cell offsets `(X, Y)` and per-tile D4 `FlipMask` flags (`FlipHorizontal`, `FlipVertical`, `FlipDiagonal`).
+- **Deterministic YAML**: `EncodePatternYAML` and `DecodePatternYAML` persist patterns as versioned (`PatternFormatVersion = 1`), schema-validated `*.pattern.yaml` documents (`TilePatternDoc`, schema `https://nsgo.games/schemas/tilepattern.v1.json`) with canonical row-major `(y, x)` cell ordering.
+
+```go
+pat := m.CopyRect(0, 2, 1, 3, 2)
+m.SetPattern(0, 8, 4, pat.RotateCW().FlipH())
+```
+
 ## Animated tiles
 
-Tiled tile animations load into `Tileset.Animations`, keyed by 0-based local tile ID. Call `m.Update(dt)` on every `gameloop.Loop.Update` step to advance all animated tiles cleanly across cycles:
+Tiled and YAML tile animations load into `Tileset.Animations`, keyed by 0-based local tile ID. Call `m.Update(dt)` on every `gameloop.Loop.Update` step to advance all animated tiles cleanly across cycles:
 
 ```go
 m.Update(dt)
 ```
 
-You can also attach a `TileAnimation` manually to a tileset by setting `ts.Animations[localID] = &tilemap.TileAnimation{Frames: ...}`.
+You can also attach or control a `TileAnimation` directly:
+
+- `SpeedScale` scales `dt` (`0` plays at `1.0×` for zero-value struct compatibility), `Paused` halts advancement without resetting position, and `RandomStart` staggers each grid cell's phase deterministically from its `(col, row)` coordinates in `[0, Duration())` with zero steady-state allocations across orthogonal, chunked, projected, and Y-sorted drawing.
+- `Duration()` returns one cycle's total length, `Seek(t)` jumps to any wrapped position (even while paused), and `TileIDAt(offset)` resolves the local tile ID at the current position shifted by `offset`.
+- In `version: 2` YAML tilesets, set optional `animationSpeed` (`0` starts paused) and `animationMode` (`default` or `random_start`) alongside `animation`.
 
 ## Y-sorting tiles with sprites
 

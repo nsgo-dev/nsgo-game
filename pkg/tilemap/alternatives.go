@@ -3,6 +3,7 @@ package tilemap
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -16,7 +17,7 @@ type TileCell struct {
 	Alt int
 }
 
-// TileChangeFunc is called when a cell changes through SetTile, SetTileAlt, SetTileCell, FillRect, PutChunk, or RemoveChunk.
+// TileChangeFunc is called when a cell changes through SetTile, SetTileAlt, SetTileCell, SetPattern, FillRect, PutChunk, or RemoveChunk.
 // oldCell and newCell carry the cell's previous and updated GID and Alt values.
 type TileChangeFunc func(layerIndex, col, row int, oldCell, newCell TileCell)
 
@@ -61,10 +62,28 @@ type TileAlternative struct {
 	// TextureOriginX and TextureOriginY shift where the tile's texture draws in points relative to its cell placement.
 	TextureOriginX float32
 	TextureOriginY float32
+	// Probability is the relative selection weight used by Tileset.PickWeightedAlt and Tileset.PickWeightedTile.
+	// When HasProbability is false and Probability is 0, the effective weight defaults to 1.0;
+	// when HasProbability is true and Probability is 0, the alternative is excluded from weighted picks.
+	Probability    float64
+	HasProbability bool
 	// Data holds optional per-alternative typed custom data overrides keyed by custom data layer name.
 	Data map[string]any
 	// Shapes holds optional collision shapes overriding the base tile's Shapes for this alternative.
 	Shapes []TileShape
+}
+
+func (a TileAlternative) weight() float64 {
+	if math.IsNaN(a.Probability) || math.IsInf(a.Probability, 0) || a.Probability < 0 {
+		return 0
+	}
+	if a.Probability > 0 {
+		return a.Probability
+	}
+	if a.HasProbability {
+		return 0
+	}
+	return 1
 }
 
 // parseHexColor parses a strict "#rrggbb" or "#rrggbbaa" hex color into core.Color (0xRRGGBBAA).
@@ -183,7 +202,7 @@ func (l *TileLayer) clearAltsInRect(x0, y0, x1, y1 int) {
 	}
 }
 
-// OnTileChange registers fn to be called whenever a cell changes via SetTile, SetTileAlt, SetTileCell, FillRect, PutChunk, or RemoveChunk.
+// OnTileChange registers fn to be called whenever a cell changes via SetTile, SetTileAlt, SetTileCell, SetPattern, FillRect, PutChunk, or RemoveChunk.
 func (m *Tilemap) OnTileChange(fn TileChangeFunc) {
 	if m == nil || fn == nil {
 		return
@@ -312,6 +331,128 @@ func tileAlternativeFor(ts *Tileset, localID uint32, alt int) (TileAlternative, 
 	}
 	a, ok := byAlt[alt]
 	return a, ok
+}
+
+func sanitizeTileWeight(w float64) float64 {
+	if math.IsNaN(w) || math.IsInf(w, 0) || w <= 0 {
+		return 0
+	}
+	return w
+}
+
+func (ts *Tileset) hasTile(localID uint32) bool {
+	if ts == nil || localID > TileIDMask {
+		return false
+	}
+	if _, ok := ts.SceneTiles[localID]; ok {
+		return true
+	}
+	if len(ts.TileImages) > 0 {
+		_, ok := ts.TileImages[localID]
+		return ok
+	}
+	if len(ts.Frames) > 0 {
+		return int(localID) < len(ts.Frames)
+	}
+	if ts.TileCount > 0 {
+		return int(localID) < ts.TileCount
+	}
+	return true
+}
+
+// PickWeightedAlt selects an alternative tile ID for localID (0 for the base tile, or a declared positive Alt ID)
+// weighted by the base tile's TileProbability(localID) and each alternative's Probability (defaulting to 1.0 when unset,
+// 0 excluded). When rng is nil, it deterministically returns the lowest-ID candidate with positive weight (or 0 if none).
+// Returns 0 when ts is nil, localID has no alternatives, localID is unknown, or all weights are 0.
+func (ts *Tileset) PickWeightedAlt(localID uint32, rng TerrainRand) int {
+	if !ts.hasTile(localID) || len(ts.TileAlternatives) == 0 {
+		return 0
+	}
+	byAlt := ts.TileAlternatives[localID]
+	if len(byAlt) == 0 {
+		return 0
+	}
+
+	var stack [16]int
+	altIDs := stack[:0]
+	for id := range byAlt {
+		if id > 0 {
+			altIDs = append(altIDs, id)
+		}
+	}
+	if len(altIDs) == 0 {
+		return 0
+	}
+	slices.Sort(altIDs)
+
+	baseW := sanitizeTileWeight(ts.TileProbability(localID))
+	total := baseW
+	firstPos := -1
+	if baseW > 0 {
+		firstPos = 0
+	}
+	for _, id := range altIDs {
+		w := byAlt[id].weight()
+		if w > 0 {
+			if firstPos < 0 {
+				firstPos = id
+			}
+			total += w
+		}
+	}
+	if total <= 0 || math.IsInf(total, 0) {
+		return 0
+	}
+	if rng == nil {
+		return firstPos
+	}
+
+	u := rng.Float64()
+	if math.IsNaN(u) || u < 0 {
+		u = 0
+	} else if u >= 1 {
+		u = math.Nextafter(1, 0)
+	}
+	target := u * total
+	acc := 0.0
+	lastPos := firstPos
+	if baseW > 0 {
+		acc += baseW
+		if target < acc {
+			return 0
+		}
+	}
+	for _, id := range altIDs {
+		w := byAlt[id].weight()
+		if w <= 0 {
+			continue
+		}
+		lastPos = id
+		acc += w
+		if target < acc {
+			return id
+		}
+	}
+	return lastPos
+}
+
+// PickWeightedTile selects a weighted TileCell (global tile ID and Alt ID) for localID using PickWeightedAlt.
+// Returns an empty TileCell{} when ts is nil, localID is unknown in ts, or the resulting GID exceeds TileIDMask.
+func (ts *Tileset) PickWeightedTile(localID uint32, rng TerrainRand) TileCell {
+	if !ts.hasTile(localID) {
+		return TileCell{}
+	}
+	firstGID := ts.FirstGID
+	if firstGID == 0 {
+		firstGID = 1
+	}
+	if firstGID > TileIDMask || localID > TileIDMask-firstGID {
+		return TileCell{}
+	}
+	return TileCell{
+		GID: firstGID + localID,
+		Alt: ts.PickWeightedAlt(localID, rng),
+	}
 }
 
 // SceneTile returns the SceneTile declared for gid on its tileset (ignoring flip bits), and whether gid is a scene tile.
