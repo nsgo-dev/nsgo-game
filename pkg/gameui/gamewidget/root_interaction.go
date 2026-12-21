@@ -473,6 +473,14 @@ func (r *Root) handlePointerDragMove(windowPt, virtualPt core.Point, inViewport 
 			r.scrollBoxDrag.cancelDrag()
 			r.scrollBoxDrag = nil
 		}
+		if r.splitDrag != nil {
+			r.splitDrag.cancelDrag()
+			r.splitDrag = nil
+		}
+		if r.colorDrag != nil {
+			r.colorDrag.cancelDrag()
+			r.colorDrag = nil
+		}
 		if src := r.dragState.Source(); src != nil && src.OnDragStart != nil {
 			src.OnDragStart(r.dragState.Data())
 		}
@@ -709,7 +717,7 @@ func findTooltipWidget(w Widget, p core.Point) (owner Widget, spec Tooltip, bloc
 	children := w.childWidgets()
 	skipChildren := false
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			skipChildren = true
 		}
 	}
@@ -755,7 +763,7 @@ func findDragSourceWalk(w Widget, p core.Point) (Widget, *DragSource, bool) {
 	children := w.childWidgets()
 	skipChildren := false
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			skipChildren = true
 		}
 	}
@@ -801,7 +809,7 @@ func findDropTargetWalk(w Widget, p core.Point) (Widget, *DropTarget, bool) {
 	children := w.childWidgets()
 	skipChildren := false
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			skipChildren = true
 		}
 	}

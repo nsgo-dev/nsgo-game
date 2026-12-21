@@ -44,6 +44,9 @@ type Transform struct {
 // Float32 returns a pointer to v for initializing optional float32 fields such as Transform.Alpha or Transform.ScaleX.
 func Float32(v float32) *float32 { return &v }
 
+// Bool returns a pointer to v for initializing optional bool fields such as SplitContainer.Draggable, TreeItem.Selectable, SpinBox.Editable, or ColorPicker.ShowHex.
+func Bool(v bool) *bool { return &v }
+
 // EffectiveAlpha returns the transform's opacity clamped into [0, 1], defaulting to 1 when nil or NaN.
 func (t *Transform) EffectiveAlpha() float32 {
 	if t == nil || t.Alpha == nil || math.IsNaN(float64(*t.Alpha)) {

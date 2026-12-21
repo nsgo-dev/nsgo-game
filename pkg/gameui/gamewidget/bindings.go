@@ -168,13 +168,13 @@ func bindingPropertySupported(nodeType ScreenNodeType, property string) bool {
 	case "visible":
 		return true
 	case "enabled":
-		return nodeType == NodeButton || nodeType == NodeTouchButton || nodeType == NodeSlider || nodeType == NodeToggle || nodeType == NodeTextField || nodeType == NodeViewport3D
+		return nodeType == NodeButton || nodeType == NodeTouchButton || nodeType == NodeColorButton || nodeType == NodeSlider || nodeType == NodeSpinBox || nodeType == NodeSplitContainer || nodeType == NodeToggle || nodeType == NodeTextField || nodeType == NodeViewport3D
 	case "text":
-		return nodeType == NodeLabel || nodeType == NodeButton || nodeType == NodeTouchButton
+		return nodeType == NodeLabel || nodeType == NodeButton || nodeType == NodeTouchButton || nodeType == NodeColorButton
 	case "count":
 		return nodeType == NodeSpriteRow
 	case "value":
-		return nodeType == NodeImageProgress || nodeType == NodeProgressBar || nodeType == NodeSlider
+		return nodeType == NodeImageProgress || nodeType == NodeProgressBar || nodeType == NodeSlider || nodeType == NodeSpinBox
 	case "state":
 		return nodeType == NodeToggle
 	default:

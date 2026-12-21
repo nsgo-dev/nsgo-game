@@ -372,6 +372,13 @@ func (n *SpatialNavigator) Move(dir NavAction) bool {
 	if n.Root.popupOpen() {
 		return n.Root.popup.handleAction(dir)
 	}
+	if n.Root.colorPopupOpen() {
+		dx, dy, ok := navActionVector(dir)
+		if !ok {
+			return false
+		}
+		return n.Root.colorPopup.Picker().adjustActive(float32(dx), float32(dy), false)
+	}
 	if n.Root.oskOpen() {
 		return n.Root.OnScreenKeyboard.HandleAction(dir)
 	}
@@ -432,6 +439,16 @@ func (n *SpatialNavigator) Move(dir NavAction) bool {
 			return true
 		}
 	}
+	if tr, ok := cur.(*Tree); ok {
+		if tr.stepFocus(dx, dy) {
+			return true
+		}
+	}
+	if cp, ok := cur.(*ColorPicker); ok {
+		if cp.adjustActive(float32(dx), float32(dy), false) {
+			return true
+		}
+	}
 
 	// 2. True 2D spatial navigation over laid-out widget centers and rects.
 	cb := cur.Bounds()
@@ -481,6 +498,15 @@ func (n *SpatialNavigator) Confirm() bool {
 	if n.Root.popupOpen() {
 		return n.Root.popup.handleAction(NavConfirm)
 	}
+	if n.Root.colorPopupOpen() {
+		p := n.Root.colorPopup.Picker()
+		if p.editingHex {
+			p.commitHexEdit()
+		} else {
+			p.cyclePart(1)
+		}
+		return true
+	}
 	if n.Root.oskOpen() {
 		return n.Root.OnScreenKeyboard.HandleAction(NavConfirm)
 	}
@@ -501,6 +527,15 @@ func (n *SpatialNavigator) Back() bool {
 	}
 	if n.Root != nil && n.Root.popupOpen() {
 		return n.Root.popup.back()
+	}
+	if n.Root != nil && n.Root.colorPopupOpen() {
+		p := n.Root.colorPopup.Picker()
+		if p.editingHex {
+			p.cancelHexEdit()
+			return true
+		}
+		n.Root.closeColorPopup()
+		return true
 	}
 	if n.Root != nil && n.Root.oskOpen() {
 		return n.Root.OnScreenKeyboard.HandleAction(NavBack)
@@ -523,13 +558,40 @@ func (n *SpatialNavigator) HandleAction(action NavAction) bool {
 	if n.Root.popupOpen() {
 		return n.Root.popup.handleAction(action)
 	}
+	if n.Root.colorPopupOpen() {
+		switch action {
+		case NavUp, NavDown, NavLeft, NavRight:
+			return n.Move(action)
+		case NavConfirm:
+			return n.Confirm()
+		case NavBack:
+			return n.Back()
+		case NavPrevTab:
+			n.Root.colorPopup.Picker().cyclePart(-1)
+			return true
+		case NavNextTab:
+			n.Root.colorPopup.Picker().cyclePart(1)
+			return true
+		default:
+			return true
+		}
+	}
 	if n.Root.oskOpen() {
 		return n.Root.OnScreenKeyboard.HandleAction(action)
 	}
 	switch action {
 	case NavUp, NavDown:
+		n.Root.syncFocusables()
 		if n.Root.tryCustomNav(action) {
 			return true
+		}
+		if n.Root.hasFocus {
+			if sc, ok := n.Root.focused.(*SplitContainer); ok && sc.Orientation == SplitVertical && n.resolveOverride(sc, action) == nil {
+				if action == NavUp {
+					return sc.StepSplit(-1)
+				}
+				return sc.StepSplit(1)
+			}
 		}
 		return n.Move(action)
 	case NavLeft:
@@ -537,9 +599,20 @@ func (n *SpatialNavigator) HandleAction(action NavAction) bool {
 		if n.Root.tryCustomNav(NavLeft) {
 			return true
 		}
-		if n.SliderSteps && n.Root.hasFocus {
-			if _, ok := n.Root.focused.(*Slider); ok && n.resolveOverride(n.Root.focused, NavLeft) == nil {
-				return n.Root.Adjust(-1)
+		if n.Root.hasFocus && n.resolveOverride(n.Root.focused, NavLeft) == nil {
+			switch w := n.Root.focused.(type) {
+			case *Slider:
+				if n.SliderSteps {
+					return n.Root.Adjust(-1)
+				}
+			case *SpinBox:
+				if n.SliderSteps {
+					return n.Root.Adjust(-1)
+				}
+			case *SplitContainer:
+				if w.Orientation == SplitHorizontal {
+					return w.StepSplit(-1)
+				}
 			}
 		}
 		return n.Move(NavLeft)
@@ -548,9 +621,20 @@ func (n *SpatialNavigator) HandleAction(action NavAction) bool {
 		if n.Root.tryCustomNav(NavRight) {
 			return true
 		}
-		if n.SliderSteps && n.Root.hasFocus {
-			if _, ok := n.Root.focused.(*Slider); ok && n.resolveOverride(n.Root.focused, NavRight) == nil {
-				return n.Root.Adjust(1)
+		if n.Root.hasFocus && n.resolveOverride(n.Root.focused, NavRight) == nil {
+			switch w := n.Root.focused.(type) {
+			case *Slider:
+				if n.SliderSteps {
+					return n.Root.Adjust(1)
+				}
+			case *SpinBox:
+				if n.SliderSteps {
+					return n.Root.Adjust(1)
+				}
+			case *SplitContainer:
+				if w.Orientation == SplitHorizontal {
+					return w.StepSplit(1)
+				}
 			}
 		}
 		return n.Move(NavRight)
@@ -567,6 +651,16 @@ func (n *SpatialNavigator) HandleAction(action NavAction) bool {
 	case NavPrevTab, NavNextTab:
 		if n.Root.tryCustomNav(action) {
 			return true
+		}
+		if n.Root.hasFocus {
+			if cp, ok := n.Root.focused.(*ColorPicker); ok && !cp.Disabled {
+				if action == NavPrevTab {
+					cp.cyclePart(-1)
+				} else {
+					cp.cyclePart(1)
+				}
+				return true
+			}
 		}
 		return n.Root.handleTabAction(action)
 	default:
@@ -824,6 +918,16 @@ func widgetNavOverrides(w Widget) NavOverrides {
 	case *Custom:
 		return v.Nav
 	case *SubViewport3D:
+		return v.Nav
+	case *SplitContainer:
+		return v.Nav
+	case *Tree:
+		return v.Nav
+	case *SpinBox:
+		return v.Nav
+	case *ColorPicker:
+		return v.Nav
+	case *ColorButton:
 		return v.Nav
 	default:
 		return NavOverrides{}

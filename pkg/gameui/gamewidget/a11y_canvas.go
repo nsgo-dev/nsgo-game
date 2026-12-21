@@ -106,12 +106,18 @@ func (s *BuiltScreen) HandleCanvasAccessibilityAction(ev core.CanvasActionEvent)
 				if slider, ok := rec.widget.(*Slider); ok && !slider.Disabled {
 					return slider.SetValue(ev.Value)
 				}
+				if spin, ok := rec.widget.(*SpinBox); ok && !spin.Disabled {
+					return spin.SetValue(float64(ev.Value))
+				}
 			}
 			return s.Root.Adjust(1)
 		case core.ActionDecrement:
 			if ev.HasValue {
 				if slider, ok := rec.widget.(*Slider); ok && !slider.Disabled {
 					return slider.SetValue(ev.Value)
+				}
+				if spin, ok := rec.widget.(*SpinBox); ok && !spin.Disabled {
+					return spin.SetValue(float64(ev.Value))
 				}
 			}
 			return s.Root.Adjust(-1)
@@ -145,6 +151,12 @@ func canvasNodeForWidget(w Widget) (core.CanvasNode, bool) {
 		n.Role, n.Label, n.Disabled = core.RoleAdjustable, v.Label, v.Disabled
 		min, max := v.boundsRange()
 		n.Value, n.Min, n.Max, n.Step = v.Value, min, max, v.effectiveStep()
+	case *SpinBox:
+		n.Role, n.Label, n.Disabled = core.RoleAdjustable, v.DisplayText(), v.Disabled
+		minV, maxV := v.boundsRange()
+		n.Value, n.Min, n.Max, n.Step = float32(v.clampedValue()), float32(minV), float32(maxV), float32(v.effectiveStep())
+	case *ColorButton:
+		n.Role, n.Label, n.Disabled = core.RoleButton, v.displayLabel(), v.Disabled
 	case *ProgressBar:
 		n.Role, n.Label = core.RoleProgressBar, v.Label
 		n.Min, n.Max = progressBounds(v.Min, v.Max)

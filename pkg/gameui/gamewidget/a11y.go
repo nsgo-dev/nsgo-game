@@ -40,11 +40,11 @@ func AccessibleNodeForScreenNode(n ScreenNodeDoc, localizedText string) Accessib
 	switch n.Type {
 	case NodeLabel:
 		role = AccessibleLabel
-	case NodeButton, NodeTouchButton:
+	case NodeButton, NodeTouchButton, NodeColorButton:
 		role = AccessibleButton
 	case NodeToggle:
 		role = AccessibleCheckbox
-	case NodeSlider, NodeProgressBar, NodeImageProgress:
+	case NodeSlider, NodeProgressBar, NodeImageProgress, NodeSpinBox:
 		role = AccessibleSlider
 	case NodeList:
 		role = AccessibleListItem

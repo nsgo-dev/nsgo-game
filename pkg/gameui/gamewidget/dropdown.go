@@ -846,7 +846,7 @@ func (r *Root) findContextMenuHandler(w Widget, p core.Point) func(core.Point) {
 	children := w.childWidgets()
 	skipChildren := false
 	if cl, ok := w.(childClipper); ok {
-		if cb, _, want := cl.childClipBounds(); want && !cb.Contains(local) {
+		if cb, cr, want := cl.childClipBounds(); want && !pointInClipBounds(cb, cr, local) {
 			skipChildren = true
 		}
 	}

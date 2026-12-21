@@ -33,13 +33,14 @@
       "maximum": 3.4028234663852886e+38
     },
     "scaleMode": {
-      "description": "ScaleMode controls how the screen scales to different window sizes: fit (default), fill, stretch, or integer.",
+      "description": "ScaleMode controls how the screen scales to different window sizes: fit (default), fill, stretch, integer, or expand.",
       "type": "string",
       "enum": [
         "fit",
         "fill",
         "stretch",
-        "integer"
+        "integer",
+        "expand"
       ]
     },
     "orientation": {
@@ -311,6 +312,7 @@
             "aspect_box",
             "scroll",
             "tabs",
+            "split_container",
             "label",
             "button",
             "rich_label",
@@ -327,6 +329,8 @@
             "image",
             "progress_bar",
             "slider",
+            "spin_box",
+            "color_button",
             "toggle",
             "list",
             "custom",
@@ -618,12 +622,15 @@
           "type": "string"
         },
         "scale": {
-          "description": "Scale selects how an image node draws its sprite: simple (default), nine_slice, or tile.",
+          "description": "Scale selects how an image node draws its sprite: simple (default), nine_slice, tile, keep_aspect, keep_aspect_centered, or keep_aspect_covered.",
           "type": "string",
           "enum": [
             "simple",
             "nine_slice",
-            "tile"
+            "tile",
+            "keep_aspect",
+            "keep_aspect_centered",
+            "keep_aspect_covered"
           ]
         },
         "spriteCount": {
@@ -943,6 +950,68 @@
             4
           ]
         },
+        "clipContents": {
+          "description": "ClipContents clips overflowing child drawing and pointer hit-testing to container bounds on vbox, hbox, grid, flow, container, and split_container nodes.",
+          "type": "boolean"
+        },
+        "splitRatio": {
+          "description": "SplitRatio sets the initial First pane fraction in [0, 1] on a split_container node (0 defaults to 0.5).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "minFirst": {
+          "description": "MinFirst sets the minimum First pane size in virtual points on a split_container node.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minSecond": {
+          "description": "MinSecond sets the minimum Second pane size in virtual points on a split_container node.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "grabberWidth": {
+          "description": "GrabberWidth sets the divider thickness in virtual points on a split_container node (0 defaults to 8).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "draggable": {
+          "description": "Draggable enables pointer and keyboard divider dragging on a split_container node (nil defaults to true).",
+          "type": "boolean"
+        },
+        "collapsed": {
+          "description": "Collapsed collapses a split_container node to its primary visible pane and hides the divider.",
+          "type": "boolean"
+        },
+        "precision": {
+          "description": "Precision sets the decimal digit count formatted on a spin_box node (0 to 8).",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "prefix": {
+          "description": "Prefix sets an optional string displayed before the number on a spin_box node.",
+          "type": "string"
+        },
+        "suffix": {
+          "description": "Suffix sets an optional string displayed after the number on a spin_box node.",
+          "type": "string"
+        },
+        "editable": {
+          "description": "Editable enables direct keyboard text entry on a spin_box node (nil defaults to true).",
+          "type": "boolean"
+        },
+        "showAlpha": {
+          "description": "ShowAlpha enables alpha selection and display on a color_button node.",
+          "type": "boolean"
+        },
+        "showHex": {
+          "description": "ShowHex displays the hex color code on a color_button node when textKey is omitted.",
+          "type": "boolean"
+        },
         "overrides": {
           "description": "Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as \"label\" or nested \"badge/count\"). Requires Screen (version 2).",
           "type": "object",
@@ -1078,12 +1147,15 @@
           "type": "string"
         },
         "scale": {
-          "description": "Scale overrides how an image node draws its sprite: simple, nine_slice, or tile.",
+          "description": "Scale overrides how an image node draws its sprite: simple, nine_slice, tile, keep_aspect, keep_aspect_centered, or keep_aspect_covered.",
           "type": "string",
           "enum": [
             "simple",
             "nine_slice",
-            "tile"
+            "tile",
+            "keep_aspect",
+            "keep_aspect_centered",
+            "keep_aspect_covered"
           ]
         },
         "spriteCount": {
@@ -1327,6 +1399,10 @@
         },
         "transparentBackground": {
           "description": "TransparentBackground overrides whether a viewport3d clears to transparent alpha for compositing over UI frames.",
+          "type": "boolean"
+        },
+        "clipContents": {
+          "description": "ClipContents overrides whether a container node clips overflowing child drawing and pointer hit-testing to its bounds.",
           "type": "boolean"
         },
         "msaa": {

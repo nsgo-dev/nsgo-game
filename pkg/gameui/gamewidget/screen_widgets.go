@@ -227,7 +227,9 @@ func (s *SpriteRow) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 	}
 }
 
-// Image displays a sprite image or atlas frame stretched (ImageScaleSimple), nine-sliced (ImageScaleNineSlice), or tiled (ImageScaleTile).
+// Image displays a sprite image or atlas frame stretched (ImageScaleSimple), nine-sliced (ImageScaleNineSlice),
+// tiled (ImageScaleTile), or aspect-fitted/covered (ImageScaleKeepAspect, ImageScaleKeepAspectCentered, ImageScaleKeepAspectCovered).
+// When HasImage is true and Color != 0, Color tints the drawn image multiplicatively.
 type Image struct {
 	SpritePath  string
 	SpriteFrame string
@@ -324,6 +326,23 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	drawImage := func(d *core.Drawing) {
 		sx, sy, sw, sh := im.naturalSrc()
+		hasSrc := im.Src.Size.Width > 0 && im.Src.Size.Height > 0
+		tint := im.Color
+		drawSubRect := func(dx, dy, dw, dh float32) {
+			if tint != 0 {
+				if hasSrc {
+					d.DrawTintedImageFrom(im.Image, tint, sx, sy, sw, sh, dx, dy, dw, dh)
+				} else {
+					d.DrawTintedImageIn(im.Image, tint, dx, dy, dw, dh)
+				}
+				return
+			}
+			if hasSrc {
+				d.DrawImageFrom(im.Image, sx, sy, sw, sh, dx, dy, dw, dh)
+			} else {
+				d.DrawImageIn(im.Image, dx, dy, dw, dh)
+			}
+		}
 		switch im.Scale {
 		case ImageScaleNineSlice:
 			if sw > 0 && sh > 0 {
@@ -338,22 +357,46 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 					Right:      im.Insets.Right,
 					Bottom:     im.Insets.Bottom,
 					TileCenter: im.TileCenter,
-				}.Draw(d, b)
+				}.drawTinted(d, b, tint)
 			} else {
-				d.DrawImageIn(im.Image, x, y, w, h)
+				drawSubRect(x, y, w, h)
 			}
 		case ImageScaleTile:
 			if sw > 0 && sh > 0 {
-				tileImageRect(d, im.Image, sx, sy, sw, sh, x, y, w, h)
+				tileImageRectTinted(d, im.Image, tint, sx, sy, sw, sh, x, y, w, h)
 			} else {
-				d.DrawImageIn(im.Image, x, y, w, h)
+				drawSubRect(x, y, w, h)
+			}
+		case ImageScaleKeepAspect, ImageScaleKeepAspectCentered:
+			if sw > 0 && sh > 0 {
+				scale := min(w/sw, h/sh)
+				dw := sw * scale
+				dh := sh * scale
+				dx, dy := x, y
+				if im.Scale == ImageScaleKeepAspectCentered {
+					dx = x + (w-dw)/2
+					dy = y + (h-dh)/2
+				}
+				drawSubRect(dx, dy, dw, dh)
+			} else {
+				drawSubRect(x, y, w, h)
+			}
+		case ImageScaleKeepAspectCovered:
+			if sw > 0 && sh > 0 {
+				scale := max(w/sw, h/sh)
+				dw := sw * scale
+				dh := sh * scale
+				dx := x + (w-dw)/2
+				dy := y + (h-dh)/2
+				d.Save()
+				d.ClipPath(rectPath(x, y, w, h, 0), core.NonZero)
+				drawSubRect(dx, dy, dw, dh)
+				d.Restore()
+			} else {
+				drawSubRect(x, y, w, h)
 			}
 		default:
-			if im.Src.Size.Width > 0 && im.Src.Size.Height > 0 {
-				d.DrawImageFrom(im.Image, sx, sy, sw, sh, x, y, w, h)
-			} else {
-				d.DrawImageIn(im.Image, x, y, w, h)
-			}
+			drawSubRect(x, y, w, h)
 		}
 	}
 	if im.Material != nil && im.Material.Mode != UIMaterialFill && im.Material.drawShaded(d, b, state, 0, false, CornerRadii{}, im.Color, theme, drawImage) {
@@ -603,7 +646,9 @@ type ScreenCanvas struct {
 	Flex      float32
 	Align     Align
 	Hidden    bool
-	Transform Transform
+	// ClipContents clips child drawing and pointer hit-testing to the canvas's bounds and CornerRadius.
+	ClipContents bool
+	Transform    Transform
 	// PointerFilter controls whether the canvas consumes a pointer hit.
 	PointerFilter PointerFilter
 	Tooltip       *Tooltip
@@ -709,6 +754,13 @@ func (c *ScreenCanvas) focusable() bool        { return false }
 func (c *ScreenCanvas) childWidgets() []Widget { return c.ChildWidgets() }
 func (c *ScreenCanvas) setBounds(r core.Bounds) {
 	c.bounds = r
+}
+
+func (c *ScreenCanvas) childClipBounds() (core.Bounds, float32, bool) {
+	if !c.ClipContents || c.bounds.Size.Width <= 0 || c.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, false
+	}
+	return c.bounds, max(0, c.CornerRadius), true
 }
 
 func (c *ScreenCanvas) draw(d *core.Drawing, theme *Theme, state WidgetState) {

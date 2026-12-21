@@ -33,19 +33,21 @@ func GridRects(count, columns int, bounds core.Bounds, spacing float32) []core.B
 // When no visible child sets Flex > 0, all cells share equal widths and heights (matching GridRects);
 // when any visible child sets Flex > 0, columns and rows with Flex distribute remaining space proportionally.
 type Grid struct {
-	Children     []Widget
-	Columns      int
-	Spacing      float32
-	HSpacing     float32
-	VSpacing     float32
-	Padding      core.Edges
-	Width        float32
-	Height       float32
-	MinWidth     float32
-	MinHeight    float32
-	Flex         float32
-	Align        Align
-	Hidden       bool
+	Children  []Widget
+	Columns   int
+	Spacing   float32
+	HSpacing  float32
+	VSpacing  float32
+	Padding   core.Edges
+	Width     float32
+	Height    float32
+	MinWidth  float32
+	MinHeight float32
+	Flex      float32
+	Align     Align
+	Hidden    bool
+	// ClipContents clips child drawing and pointer hit-testing to the grid's bounds.
+	ClipContents bool
 	Background   core.Color
 	Border       core.Color
 	CornerRadius float32
@@ -64,7 +66,21 @@ type Grid struct {
 	Drag          *DragSource
 	Drop          *DropTarget
 
-	bounds core.Bounds
+	bounds            core.Bounds
+	themeCornerRadius float32
+}
+
+func (g *Grid) childClipBounds() (core.Bounds, float32, bool) {
+	if !g.ClipContents || g.bounds.Size.Width <= 0 || g.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, false
+	}
+	var r float32
+	if g.CornerRadius > 0 {
+		r = g.CornerRadius
+	} else if g.CornerRadius == 0 && (g.Background != 0 || g.Border != 0 || g.Backdrop.Active()) {
+		r = max(0, g.themeCornerRadius)
+	}
+	return g.bounds, r, true
 }
 
 // Bounds returns the grid's laid-out rectangle.
@@ -234,6 +250,11 @@ func resolveGridTracks(count int, avail, spacing float32, prefs, flexes, mins []
 
 func (g *Grid) layout(bounds core.Bounds, theme *Theme) {
 	g.bounds = bounds
+	if theme != nil {
+		g.themeCornerRadius = theme.CornerRadius
+	} else {
+		g.themeCornerRadius = 0
+	}
 	bx, by, bw, bh := sanitizeBounds(bounds)
 	padL := nonNegFinite32(float32(g.Padding.Left))
 	padR := nonNegFinite32(float32(g.Padding.Right))

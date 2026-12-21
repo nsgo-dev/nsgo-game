@@ -37,15 +37,17 @@ func ParseToggleStyle(s string) (ToggleStyle, bool) {
 
 // Panel frames a single optional Child with padding, background fill, and border.
 type Panel struct {
-	Child        Widget
-	Padding      core.Edges
-	Align        Align
-	Width        float32
-	Height       float32
-	MinWidth     float32
-	MinHeight    float32
-	Flex         float32
-	Hidden       bool
+	Child     Widget
+	Padding   core.Edges
+	Align     Align
+	Width     float32
+	Height    float32
+	MinWidth  float32
+	MinHeight float32
+	Flex      float32
+	Hidden    bool
+	// ClipContents clips child drawing and pointer hit-testing to the panel's bounds and CornerRadius.
+	ClipContents bool
 	Background   core.Color
 	Border       core.Color
 	CornerRadius float32 // 0 uses Theme.CornerRadius; < 0 uses square corners.
@@ -72,7 +74,15 @@ type Panel struct {
 	Drag *DragSource
 	Drop *DropTarget
 
-	bounds core.Bounds
+	bounds            core.Bounds
+	themeCornerRadius float32
+}
+
+func (p *Panel) childClipBounds() (core.Bounds, float32, bool) {
+	if !p.ClipContents || p.bounds.Size.Width <= 0 || p.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, false
+	}
+	return p.bounds, resolveRadius(p.CornerRadius, p.themeCornerRadius), true
 }
 
 // Bounds returns the panel's laid-out rectangle.
@@ -114,13 +124,15 @@ type VBox struct {
 	Align    Align
 	Justify  Justify
 	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
-	Variation      string
-	Width          float32
-	Height         float32
-	MinWidth       float32
-	MinHeight      float32
-	Flex           float32
-	Hidden         bool
+	Variation string
+	Width     float32
+	Height    float32
+	MinWidth  float32
+	MinHeight float32
+	Flex      float32
+	Hidden    bool
+	// ClipContents clips child drawing and pointer hit-testing to the VBox's bounds.
+	ClipContents   bool
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
@@ -139,6 +151,13 @@ type VBox struct {
 	bounds             core.Bounds
 	screenBG           core.Color
 	screenCornerRadius float32
+}
+
+func (b *VBox) childClipBounds() (core.Bounds, float32, bool) {
+	if !b.ClipContents || b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, false
+	}
+	return b.bounds, max(0, b.screenCornerRadius), true
 }
 
 // Bounds returns the VBox's laid-out rectangle.
@@ -173,13 +192,15 @@ type HBox struct {
 	Align    Align
 	Justify  Justify
 	// Variation names a panel variation in Theme.Styles drawn as this container's frame; empty leaves it transparent.
-	Variation      string
-	Width          float32
-	Height         float32
-	MinWidth       float32
-	MinHeight      float32
-	Flex           float32
-	Hidden         bool
+	Variation string
+	Width     float32
+	Height    float32
+	MinWidth  float32
+	MinHeight float32
+	Flex      float32
+	Hidden    bool
+	// ClipContents clips child drawing and pointer hit-testing to the HBox's bounds.
+	ClipContents   bool
 	DrawBackground func(*core.Drawing, core.Bounds)
 	FrameDrawer    FrameDrawer
 	NineSlice      *NineSlice
@@ -198,6 +219,13 @@ type HBox struct {
 	bounds             core.Bounds
 	screenBG           core.Color
 	screenCornerRadius float32
+}
+
+func (b *HBox) childClipBounds() (core.Bounds, float32, bool) {
+	if !b.ClipContents || b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, false
+	}
+	return b.bounds, max(0, b.screenCornerRadius), true
 }
 
 // Bounds returns the HBox's laid-out rectangle.

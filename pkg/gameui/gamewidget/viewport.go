@@ -20,6 +20,9 @@ const (
 	// ScaleInteger uniformly scales by the largest integer factor >= 1 that fits inside the window,
 	// falling back to ScaleFit when the window is smaller than the virtual resolution.
 	ScaleInteger
+	// ScaleExpand uniformly scales to match the virtual canvas along the tighter axis and expands
+	// the virtual canvas along the wider axis to fill the window with no letterbox bars or cropping.
+	ScaleExpand
 
 	// ScaleLetterbox is an alias for ScaleFit.
 	ScaleLetterbox = ScaleFit
@@ -76,8 +79,45 @@ func (v Viewport) effectiveVirtualSize() (vw, vh float32) {
 	return vw, vh
 }
 
-// VirtualBounds returns the layout rectangle in virtual coordinates: (0, 0, VirtualWidth, VirtualHeight).
+func (v Viewport) expandLayout() (scale, outW, outH float32, ok bool) {
+	winW, winH := float64(v.WindowWidth), float64(v.WindowHeight)
+	virW, virH := float64(v.VirtualWidth), float64(v.VirtualHeight)
+	if virW <= 0 {
+		virW = winW
+	}
+	if virH <= 0 {
+		virH = winH
+	}
+	if winW <= 0 || winH <= 0 || virW <= 0 || virH <= 0 {
+		return 0, 0, 0, false
+	}
+	sx := winW / virW
+	sy := winH / virH
+	cross := winW*virH - winH*virW
+	var s, w, h float64
+	if cross > 0 {
+		s = sy
+		w, h = winW/sy, virH
+	} else if cross < 0 {
+		s = sx
+		w, h = virW, winH/sx
+	} else {
+		s = sx
+		w, h = virW, virH
+	}
+	return float32(s), float32(w), float32(h), true
+}
+
+// VirtualBounds returns the layout rectangle in virtual coordinates: (0, 0, VirtualWidth, VirtualHeight),
+// or the expanded virtual canvas bounds when ScaleMode is ScaleExpand and the window size is positive.
 func (v Viewport) VirtualBounds() core.Bounds {
+	if v.ScaleMode == ScaleExpand {
+		if _, outW, outH, ok := v.expandLayout(); ok {
+			return core.Bounds{
+				Size: core.Size{Width: core.Points(outW), Height: core.Points(outH)},
+			}
+		}
+	}
 	vw, vh := v.effectiveVirtualSize()
 	if vw <= 0 || vh <= 0 {
 		return core.Bounds{}
@@ -89,6 +129,12 @@ func (v Viewport) VirtualBounds() core.Bounds {
 
 // ScaleXY returns the horizontal and vertical scale factors from virtual coordinates to window coordinates.
 func (v Viewport) ScaleXY() (sx, sy float32) {
+	if v.ScaleMode == ScaleExpand {
+		if s, _, _, ok := v.expandLayout(); ok {
+			return s, s
+		}
+		return 0, 0
+	}
 	vw, vh := v.effectiveVirtualSize()
 	ww, wh := v.WindowWidth, v.WindowHeight
 	if vw <= 0 || vh <= 0 || ww <= 0 || wh <= 0 {
@@ -123,6 +169,14 @@ func (v Viewport) Scale() float32 {
 // Rect returns the projected virtual canvas rectangle in physical window coordinates.
 // For ScaleFill, Rect may extend outside [0, WindowWidth] x [0, WindowHeight].
 func (v Viewport) Rect() core.Bounds {
+	if v.ScaleMode == ScaleExpand {
+		if _, _, _, ok := v.expandLayout(); !ok {
+			return core.Bounds{}
+		}
+		return core.Bounds{
+			Size: core.Size{Width: core.Points(v.WindowWidth), Height: core.Points(v.WindowHeight)},
+		}
+	}
 	vw, vh := v.effectiveVirtualSize()
 	sx, sy := v.ScaleXY()
 	if sx <= 0 || sy <= 0 {
@@ -225,7 +279,8 @@ func (v Viewport) WindowToVirtual(p core.Point) (core.Point, bool) {
 	if sx <= 0 || sy <= 0 {
 		return core.Point{}, false
 	}
-	vw, vh := v.effectiveVirtualSize()
+	vb := v.VirtualBounds()
+	vw, vh := float32(vb.Size.Width), float32(vb.Size.Height)
 	r := v.Rect()
 	px := float32(p.X)
 	py := float32(p.Y)
@@ -358,6 +413,10 @@ func (ns NineSlice) hasImage() bool {
 // Draw renders the 9-patch image stretched into dst.
 // Corner insets clamp proportionally if dst is smaller than Left+Right or Top+Bottom.
 func (ns NineSlice) Draw(d *core.Drawing, dst core.Bounds) {
+	ns.drawTinted(d, dst, 0)
+}
+
+func (ns NineSlice) drawTinted(d *core.Drawing, dst core.Bounds, tint core.Color) {
 	if d == nil || dst.Size.Width <= 0 || dst.Size.Height <= 0 {
 		return
 	}
@@ -417,14 +476,22 @@ func (ns NineSlice) Draw(d *core.Drawing, dst core.Bounds) {
 				continue
 			}
 			if ns.TileCenter && row == 1 && col == 1 {
-				tileImageRect(d, ns.Image, srcX[1], srcY[1], srcW[1], srcH[1], dstX[1], dstY[1], dstW[1], dstH[1])
+				tileImageRectTinted(d, ns.Image, tint, srcX[1], srcY[1], srcW[1], srcH[1], dstX[1], dstY[1], dstW[1], dstH[1])
 				continue
 			}
-			d.DrawImageFrom(
-				ns.Image,
-				srcX[col], srcY[row], srcW[col], srcH[row],
-				dstX[col], dstY[row], dstW[col], dstH[row],
-			)
+			if tint != 0 {
+				d.DrawTintedImageFrom(
+					ns.Image, tint,
+					srcX[col], srcY[row], srcW[col], srcH[row],
+					dstX[col], dstY[row], dstW[col], dstH[row],
+				)
+			} else {
+				d.DrawImageFrom(
+					ns.Image,
+					srcX[col], srcY[row], srcW[col], srcH[row],
+					dstX[col], dstY[row], dstW[col], dstH[row],
+				)
+			}
 		}
 	}
 }
@@ -432,6 +499,10 @@ func (ns NineSlice) Draw(d *core.Drawing, dst core.Bounds) {
 // tileImageRect repeats the source rectangle (sx, sy, sw, sh) across the destination rectangle (dx, dy, dw, dh),
 // cropping the final column and row to fit.
 func tileImageRect(d *core.Drawing, img core.ImageSource, sx, sy, sw, sh, dx, dy, dw, dh float32) {
+	tileImageRectTinted(d, img, 0, sx, sy, sw, sh, dx, dy, dw, dh)
+}
+
+func tileImageRectTinted(d *core.Drawing, img core.ImageSource, tint core.Color, sx, sy, sw, sh, dx, dy, dw, dh float32) {
 	if d == nil || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
 		return
 	}
@@ -439,7 +510,11 @@ func tileImageRect(d *core.Drawing, img core.ImageSource, sx, sy, sw, sh, dx, dy
 		th := min(sh, dh-ty)
 		for tx := float32(0); tx < dw; {
 			tw := min(sw, dw-tx)
-			d.DrawImageFrom(img, sx, sy, tw, th, dx+tx, dy+ty, tw, th)
+			if tint != 0 {
+				d.DrawTintedImageFrom(img, tint, sx, sy, tw, th, dx+tx, dy+ty, tw, th)
+			} else {
+				d.DrawImageFrom(img, sx, sy, tw, th, dx+tx, dy+ty, tw, th)
+			}
 			nextX := tx + sw
 			if nextX <= tx {
 				break

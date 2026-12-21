@@ -106,6 +106,12 @@ const (
 	NodeCustom ScreenNodeType = "custom"
 	// NodeViewport3D embeds a bounded live 3D SubViewport3D (hardware GPU or software fallback) with optional camera preset and turntable/orbit controls.
 	NodeViewport3D ScreenNodeType = "viewport3d"
+	// NodeSplitContainer arranges up to two child panes separated by a draggable divider grabber.
+	NodeSplitContainer ScreenNodeType = "split_container"
+	// NodeSpinBox displays a focusable numeric stepper with -/+ buttons and optional keyboard entry.
+	NodeSpinBox ScreenNodeType = "spin_box"
+	// NodeColorButton displays a focusable color swatch trigger that opens an interactive ColorPicker popup.
+	NodeColorButton ScreenNodeType = "color_button"
 )
 
 // ImageScale selects how an image screen node fills its laid-out bounds.
@@ -118,6 +124,12 @@ const (
 	ImageScaleNineSlice ImageScale = "nine_slice"
 	// ImageScaleTile repeats the image or frame at its natural size across the node's bounds, clipping the final row and column.
 	ImageScaleTile ImageScale = "tile"
+	// ImageScaleKeepAspect scales uniformly to fit inside the node's bounds preserving aspect ratio, anchored at top-left.
+	ImageScaleKeepAspect ImageScale = "keep_aspect"
+	// ImageScaleKeepAspectCentered scales uniformly to fit inside the node's bounds preserving aspect ratio, centered.
+	ImageScaleKeepAspectCentered ImageScale = "keep_aspect_centered"
+	// ImageScaleKeepAspectCovered scales uniformly to cover the node's bounds preserving aspect ratio, centered and clipped to bounds.
+	ImageScaleKeepAspectCovered ImageScale = "keep_aspect_covered"
 )
 
 // ScreenAnchor positions a node against one of nine reference points or fills its parent bounds.
@@ -168,6 +180,8 @@ const (
 	ScreenScaleStretch ScreenScaleMode = "stretch"
 	// ScreenScaleInteger uniformly scales by the largest integer factor >= 1 that fits.
 	ScreenScaleInteger ScreenScaleMode = "integer"
+	// ScreenScaleExpand scales uniformly on the tighter axis and expands the virtual canvas along the wider axis to fill the window.
+	ScreenScaleExpand ScreenScaleMode = "expand"
 )
 
 // ScreenOrientation declares which display orientations a screen is designed for.
@@ -194,8 +208,8 @@ type ScreenDoc struct {
 	DesignWidth float32 `yaml:"designWidth" schema:"required,exclusiveMinimum=0"`
 	// DesignHeight is the authored reference canvas height in virtual points (for example 360).
 	DesignHeight float32 `yaml:"designHeight" schema:"required,exclusiveMinimum=0"`
-	// ScaleMode controls how the screen scales to different window sizes: fit (default), fill, stretch, or integer.
-	ScaleMode ScreenScaleMode `yaml:"scaleMode,omitempty" schema:"enum=fit|fill|stretch|integer"`
+	// ScaleMode controls how the screen scales to different window sizes: fit (default), fill, stretch, integer, or expand.
+	ScaleMode ScreenScaleMode `yaml:"scaleMode,omitempty" schema:"enum=fit|fill|stretch|integer|expand"`
 	// Orientation declares which display orientations the screen supports: any (default when omitted), landscape, or portrait.
 	Orientation ScreenOrientation `yaml:"orientation,omitempty" schema:"enum=any|landscape|portrait"`
 	// Theme is an optional project-relative path to the *.theme.yaml the screen draws with (such as themes/forest.theme.yaml), followed by refs and game mv. BuildScreen loads it through ScreenBuildOptions.Themes; instanced fragments and list items draw with the theme of the screen that instances them.
@@ -279,8 +293,8 @@ type ScreenNodeOverride struct {
 	Sprite *string `yaml:"sprite,omitempty"`
 	// SpriteFrame overrides the frame name inside a sprite atlas for sprite_row and image nodes.
 	SpriteFrame *string `yaml:"spriteFrame,omitempty"`
-	// Scale overrides how an image node draws its sprite: simple, nine_slice, or tile.
-	Scale *ImageScale `yaml:"scale,omitempty" schema:"enum=simple|nine_slice|tile"`
+	// Scale overrides how an image node draws its sprite: simple, nine_slice, tile, keep_aspect, keep_aspect_centered, or keep_aspect_covered.
+	Scale *ImageScale `yaml:"scale,omitempty" schema:"enum=simple|nine_slice|tile|keep_aspect|keep_aspect_centered|keep_aspect_covered"`
 	// SpriteCount overrides the number of repeated icons in a sprite_row node.
 	SpriteCount *int `yaml:"spriteCount,omitempty" schema:"minimum=0"`
 	// Under overrides the image_progress background layer image path.
@@ -363,6 +377,8 @@ type ScreenNodeOverride struct {
 	Interaction *string `yaml:"interaction,omitempty" schema:"enum=none|turntable|orbit"`
 	// TransparentBackground overrides whether a viewport3d clears to transparent alpha for compositing over UI frames.
 	TransparentBackground *bool `yaml:"transparentBackground,omitempty"`
+	// ClipContents overrides whether a container node clips overflowing child drawing and pointer hit-testing to its bounds.
+	ClipContents *bool `yaml:"clipContents,omitempty"`
 	// MSAA overrides the multi-sample antialiasing sample count on viewport3d nodes (0, 1, 2, or 4).
 	MSAA *int `yaml:"msaa,omitempty" schema:"enum=0|1|2|4"`
 }
@@ -426,6 +442,7 @@ func (ov ScreenNodeOverride) IsEmpty() bool {
 		ov.RefreshRate == nil &&
 		ov.Interaction == nil &&
 		ov.TransparentBackground == nil &&
+		ov.ClipContents == nil &&
 		ov.MSAA == nil
 }
 
@@ -442,7 +459,7 @@ type ScreenNodeDoc struct {
 	// ID uniquely identifies this node within the screen. Authored IDs must not contain "/"; ResolveScreen prefixes instanced node IDs with "<instanceID>/".
 	ID string `yaml:"id" schema:"required,minLength=1"`
 	// Type selects the widget or container kind. Required unless Screen names a reusable screen fragment (version 2).
-	Type ScreenNodeType `yaml:"type,omitempty" schema:"enum=vbox|hbox|grid|flow|aspect_box|scroll|tabs|label|button|rich_label|sprite_row|color_rect|touch_stick|touch_button|container|image_progress|controller_reconnect|prompt|action_bar|text_field|image|progress_bar|slider|toggle|list|custom|viewport3d"`
+	Type ScreenNodeType `yaml:"type,omitempty" schema:"enum=vbox|hbox|grid|flow|aspect_box|scroll|tabs|split_container|label|button|rich_label|sprite_row|color_rect|touch_stick|touch_button|container|image_progress|controller_reconnect|prompt|action_bar|text_field|image|progress_bar|slider|spin_box|color_button|toggle|list|custom|viewport3d"`
 	// Kind names the game-registered custom widget builder in ScreenBuildOptions.Custom for custom nodes.
 	Kind string `yaml:"kind,omitempty" schema:"minLength=1"`
 	// Screen optionally names another *.screen.yaml file to instance at this node (slash-separated project-relative path, version 2). Instanced nodes receive IDs prefixed with "<id>/". Mutually exclusive with Type.
@@ -535,8 +552,8 @@ type ScreenNodeDoc struct {
 	Sprite string `yaml:"sprite,omitempty"`
 	// SpriteFrame optionally names a frame inside a sprite atlas when Sprite points to an atlas JSON file on a sprite_row or image node.
 	SpriteFrame string `yaml:"spriteFrame,omitempty"`
-	// Scale selects how an image node draws its sprite: simple (default), nine_slice, or tile.
-	Scale ImageScale `yaml:"scale,omitempty" schema:"enum=simple|nine_slice|tile"`
+	// Scale selects how an image node draws its sprite: simple (default), nine_slice, tile, keep_aspect, keep_aspect_centered, or keep_aspect_covered.
+	Scale ImageScale `yaml:"scale,omitempty" schema:"enum=simple|nine_slice|tile|keep_aspect|keep_aspect_centered|keep_aspect_covered"`
 	// SpriteCount is the number of repeated icons in a sprite_row (defaults to 1 when Sprite is set).
 	SpriteCount int `yaml:"spriteCount,omitempty" schema:"minimum=0"`
 	// Direction selects the primary axis of a list node (vertical default, or horizontal) or flow node (horizontal default, or vertical).
@@ -639,6 +656,32 @@ type ScreenNodeDoc struct {
 	TransparentBackground bool `yaml:"transparentBackground,omitempty"`
 	// MSAA sets the multi-sample antialiasing sample count on a viewport3d node (0 or 1 for off, 2 or 4 for MSAA).
 	MSAA int `yaml:"msaa,omitempty" schema:"enum=0|1|2|4"`
+	// ClipContents clips overflowing child drawing and pointer hit-testing to container bounds on vbox, hbox, grid, flow, container, and split_container nodes.
+	ClipContents bool `yaml:"clipContents,omitempty"`
+	// SplitRatio sets the initial First pane fraction in [0, 1] on a split_container node (0 defaults to 0.5).
+	SplitRatio float32 `yaml:"splitRatio,omitempty" schema:"minimum=0,maximum=1"`
+	// MinFirst sets the minimum First pane size in virtual points on a split_container node.
+	MinFirst float32 `yaml:"minFirst,omitempty" schema:"minimum=0"`
+	// MinSecond sets the minimum Second pane size in virtual points on a split_container node.
+	MinSecond float32 `yaml:"minSecond,omitempty" schema:"minimum=0"`
+	// GrabberWidth sets the divider thickness in virtual points on a split_container node (0 defaults to 8).
+	GrabberWidth float32 `yaml:"grabberWidth,omitempty" schema:"minimum=0"`
+	// Draggable enables pointer and keyboard divider dragging on a split_container node (nil defaults to true).
+	Draggable *bool `yaml:"draggable,omitempty"`
+	// Collapsed collapses a split_container node to its primary visible pane and hides the divider.
+	Collapsed bool `yaml:"collapsed,omitempty"`
+	// Precision sets the decimal digit count formatted on a spin_box node (0 to 8).
+	Precision int `yaml:"precision,omitempty" schema:"minimum=0,maximum=8"`
+	// Prefix sets an optional string displayed before the number on a spin_box node.
+	Prefix string `yaml:"prefix,omitempty"`
+	// Suffix sets an optional string displayed after the number on a spin_box node.
+	Suffix string `yaml:"suffix,omitempty"`
+	// Editable enables direct keyboard text entry on a spin_box node (nil defaults to true).
+	Editable *bool `yaml:"editable,omitempty"`
+	// ShowAlpha enables alpha selection and display on a color_button node.
+	ShowAlpha bool `yaml:"showAlpha,omitempty"`
+	// ShowHex displays the hex color code on a color_button node when textKey is omitted.
+	ShowHex bool `yaml:"showHex,omitempty"`
 	// Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as "label" or nested "badge/count"). Requires Screen (version 2).
 	Overrides map[string]ScreenNodeOverride `yaml:"overrides,omitempty"`
 	// States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.
@@ -683,6 +726,8 @@ func (doc *ScreenDoc) EffectiveScaleMode() ScaleMode {
 		return ScaleStretch
 	case ScreenScaleInteger:
 		return ScaleInteger
+	case ScreenScaleExpand:
+		return ScaleExpand
 	default:
 		return ScaleFit
 	}
@@ -918,7 +963,7 @@ func checkScreenYAMLNode(item *yaml.Node, nodePath []any) error {
 		switch k.Value {
 		case "min":
 			if !nodeSupportsRange(effType) {
-				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support min", id, effType), Fix: "remove min; only image_progress, progress_bar, and slider nodes support min"}
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support min", id, effType), Fix: "remove min; only image_progress, progress_bar, slider, and spin_box nodes support min"}
 			}
 			var parsed float64
 			if v.Decode(&parsed) == nil && !math.IsNaN(parsed) {
@@ -926,7 +971,7 @@ func checkScreenYAMLNode(item *yaml.Node, nodePath []any) error {
 			}
 		case "max":
 			if !nodeSupportsRange(effType) {
-				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support max", id, effType), Fix: "remove max; only image_progress, progress_bar, and slider nodes support max"}
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support max", id, effType), Fix: "remove max; only image_progress, progress_bar, slider, and spin_box nodes support max"}
 			}
 			var parsed float64
 			if v.Decode(&parsed) == nil && !math.IsNaN(parsed) {
@@ -934,11 +979,11 @@ func checkScreenYAMLNode(item *yaml.Node, nodePath []any) error {
 			}
 		case "value":
 			if !nodeSupportsRange(effType) {
-				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support value", id, effType), Fix: "remove value; only image_progress, progress_bar, and slider nodes support value"}
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support value", id, effType), Fix: "remove value; only image_progress, progress_bar, slider, and spin_box nodes support value"}
 			}
 		case "step":
-			if effType != NodeSlider {
-				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support step", id, effType), Fix: "remove step; only slider nodes support step"}
+			if effType != NodeSlider && effType != NodeSpinBox {
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support step", id, effType), Fix: "remove step; only slider and spin_box nodes support step"}
 			}
 		case "fillColor":
 			if effType != NodeProgressBar {
@@ -955,6 +1000,10 @@ func checkScreenYAMLNode(item *yaml.Node, nodePath []any) error {
 		case "group":
 			if effType != NodeToggle {
 				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support group", id, effType), Fix: "remove group; only toggle nodes support group"}
+			}
+		case "clipContents":
+			if !nodeSupportsClipContents(effType) {
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support clipContents", id, effType), Fix: "remove clipContents; only vbox, hbox, grid, flow, container, and split_container nodes support clipContents"}
 			}
 		case "children":
 			if v.Kind == yaml.SequenceNode {
@@ -1166,7 +1215,7 @@ func validateScreen(doc *ScreenDoc, allowResolvedIDs bool) error {
 		return loaderr.Errorf("designHeight", "set designHeight to a positive number such as 360", "gameui: designHeight must be positive, got %v", doc.DesignHeight)
 	}
 	if doc.ScaleMode != "" && !isValidScaleMode(doc.ScaleMode) {
-		return loaderr.Errorf("scaleMode", "use one of fit, fill, stretch, or integer", "gameui: unknown scaleMode %q", doc.ScaleMode)
+		return loaderr.Errorf("scaleMode", "use one of fit, fill, stretch, integer, or expand", "gameui: unknown scaleMode %q", doc.ScaleMode)
 	}
 	if doc.Orientation != "" && !isValidOrientation(doc.Orientation) {
 		return loaderr.Errorf("orientation", "use one of any, landscape, or portrait", "gameui: unknown orientation %q", doc.Orientation)
@@ -1930,7 +1979,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			return fail(loaderr.Errorf(fieldPath("scale"), "remove scale; only image nodes support scale", "gameui: node %q of type %q does not support scale", n.ID, effType))
 		}
 		if !isValidImageScale(n.Scale) {
-			return fail(loaderr.Errorf(fieldPath("scale"), "use one of simple, nine_slice, or tile", "gameui: node %q has unknown scale %q", n.ID, n.Scale))
+			return fail(loaderr.Errorf(fieldPath("scale"), "use one of simple, nine_slice, tile, keep_aspect, keep_aspect_centered, or keep_aspect_covered", "gameui: node %q has unknown scale %q", n.ID, n.Scale))
 		}
 		if n.Scale == ImageScaleNineSlice && n.Sprite == "" {
 			return fail(loaderr.Errorf(fieldPath("scale"), "set sprite to an image or atlas when scale is nine_slice", "gameui: node %q sets scale %q without sprite", n.ID, n.Scale))
@@ -1968,8 +2017,8 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			return fail(loaderr.Errorf(fieldPath("item"), "remove item; only list nodes support item", "gameui: node %q of type %q does not support item", n.ID, effType))
 		}
 		if n.Direction != "" {
-			if effType != NodeFlow {
-				return fail(loaderr.Errorf(fieldPath("direction"), "remove direction; only list and flow nodes support direction", "gameui: node %q of type %q does not support direction", n.ID, effType))
+			if effType != NodeFlow && effType != NodeSplitContainer {
+				return fail(loaderr.Errorf(fieldPath("direction"), "remove direction; only list, flow, and split_container nodes support direction", "gameui: node %q of type %q does not support direction", n.ID, effType))
 			}
 			if _, ok := ParseScrollDirection(n.Direction); !ok {
 				return fail(loaderr.Errorf(fieldPath("direction"), "use vertical or horizontal", "gameui: node %q has unknown direction %q", n.ID, n.Direction))
@@ -2043,8 +2092,8 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 	if !isFinite32(n.Max) {
 		return fail(loaderr.Errorf(fieldPath("max"), "set max to a finite number", "gameui: node %q max must be finite, got %v", n.ID, n.Max))
 	}
-	if n.Step != 0 && effType != NodeSlider {
-		return fail(loaderr.Errorf(fieldPath("step"), "remove step; only slider nodes support step", "gameui: node %q of type %q does not support step", n.ID, effType))
+	if n.Step != 0 && effType != NodeSlider && effType != NodeSpinBox {
+		return fail(loaderr.Errorf(fieldPath("step"), "remove step; only slider and spin_box nodes support step", "gameui: node %q of type %q does not support step", n.ID, effType))
 	}
 	if !isNonNegFinite32(n.Step) {
 		return fail(loaderr.Errorf(fieldPath("step"), "set step to a non-negative finite number (0 defaults to (max - min) / 10)", "gameui: node %q step must be non-negative, got %v", n.ID, n.Step))
@@ -2293,6 +2342,69 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			return fail(loaderr.Errorf(fieldPath("msaa"), "set msaa to 0, 1, 2, or 4", "gameui: node %q msaa must be 0, 1, 2, or 4, got %d", n.ID, n.MSAA))
 		}
 	}
+	if n.ClipContents && !nodeSupportsClipContents(effType) {
+		return fail(loaderr.Errorf(fieldPath("clipContents"), "remove clipContents; only vbox, hbox, grid, flow, container, and split_container nodes support clipContents", "gameui: node %q of type %q does not support clipContents", n.ID, effType))
+	}
+	if effType != NodeSplitContainer {
+		for _, sf := range []struct {
+			name string
+			set  bool
+		}{
+			{"splitRatio", n.SplitRatio != 0},
+			{"minFirst", n.MinFirst != 0},
+			{"minSecond", n.MinSecond != 0},
+			{"grabberWidth", n.GrabberWidth != 0},
+			{"draggable", n.Draggable != nil},
+			{"collapsed", n.Collapsed},
+		} {
+			if sf.set {
+				return fail(loaderr.Errorf(fieldPath(sf.name), fmt.Sprintf("remove %s; only split_container nodes support %s", sf.name, sf.name), "gameui: node %q of type %q does not support %s", n.ID, effType, sf.name))
+			}
+		}
+	} else {
+		if len(n.Children) > 2 {
+			return fail(loaderr.Errorf(fieldPath("children"), "provide at most two child panes in split_container", "gameui: split_container node %q accepts at most 2 children, got %d", n.ID, len(n.Children)))
+		}
+		if !isNonNegFinite32(n.SplitRatio) || n.SplitRatio > 1 {
+			return fail(loaderr.Errorf(fieldPath("splitRatio"), "set splitRatio to a number in [0, 1]", "gameui: node %q splitRatio must be in [0, 1], got %v", n.ID, n.SplitRatio))
+		}
+		if !isNonNegFinite32(n.MinFirst) {
+			return fail(loaderr.Errorf(fieldPath("minFirst"), "set minFirst to a non-negative number", "gameui: node %q minFirst must be non-negative, got %v", n.ID, n.MinFirst))
+		}
+		if !isNonNegFinite32(n.MinSecond) {
+			return fail(loaderr.Errorf(fieldPath("minSecond"), "set minSecond to a non-negative number", "gameui: node %q minSecond must be non-negative, got %v", n.ID, n.MinSecond))
+		}
+		if !isNonNegFinite32(n.GrabberWidth) {
+			return fail(loaderr.Errorf(fieldPath("grabberWidth"), "set grabberWidth to a non-negative number", "gameui: node %q grabberWidth must be non-negative, got %v", n.ID, n.GrabberWidth))
+		}
+	}
+	if effType != NodeSpinBox {
+		for _, sf := range []struct {
+			name string
+			set  bool
+		}{
+			{"precision", n.Precision != 0},
+			{"prefix", n.Prefix != ""},
+			{"suffix", n.Suffix != ""},
+			{"editable", n.Editable != nil},
+		} {
+			if sf.set {
+				return fail(loaderr.Errorf(fieldPath(sf.name), fmt.Sprintf("remove %s; only spin_box nodes support %s", sf.name, sf.name), "gameui: node %q of type %q does not support %s", n.ID, effType, sf.name))
+			}
+		}
+	} else {
+		if n.Precision < 0 || n.Precision > 8 {
+			return fail(loaderr.Errorf(fieldPath("precision"), "set precision to an integer between 0 and 8", "gameui: node %q precision must be in [0, 8], got %d", n.ID, n.Precision))
+		}
+	}
+	if effType != NodeColorButton {
+		if n.ShowAlpha {
+			return fail(loaderr.Errorf(fieldPath("showAlpha"), "remove showAlpha; only color_button nodes support showAlpha", "gameui: node %q of type %q does not support showAlpha", n.ID, effType))
+		}
+		if n.ShowHex {
+			return fail(loaderr.Errorf(fieldPath("showHex"), "remove showHex; only color_button nodes support showHex", "gameui: node %q of type %q does not support showHex", n.ID, effType))
+		}
+	}
 	return effClasses, nil
 }
 
@@ -2318,7 +2430,11 @@ func nodeSupportsSizeMode(t ScreenNodeType) bool {
 }
 
 func nodeSupportsPadding(t ScreenNodeType) bool {
-	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeAspectBox || t == NodeScroll || t == NodeTabs || t == NodeLabel || t == NodeButton || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeList
+	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeAspectBox || t == NodeScroll || t == NodeTabs || t == NodeSplitContainer || t == NodeLabel || t == NodeButton || t == NodeColorButton || t == NodeSpinBox || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeList
+}
+
+func nodeSupportsClipContents(t ScreenNodeType) bool {
+	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeContainer || t == NodeSplitContainer
 }
 
 func nodeSupportsSpacing(t ScreenNodeType) bool {
@@ -2330,11 +2446,11 @@ func nodeSupportsSingleChild(t ScreenNodeType) bool {
 }
 
 func nodeSupportsText(t ScreenNodeType) bool {
-	return t == NodeLabel || t == NodeButton || t == NodeTouchButton || t == NodeProgressBar || t == NodeSlider || t == NodeToggle || t == NodeRichLabel
+	return t == NodeLabel || t == NodeButton || t == NodeTouchButton || t == NodeColorButton || t == NodeProgressBar || t == NodeSlider || t == NodeToggle || t == NodeRichLabel
 }
 
 func nodeSupportsTextStyle(t ScreenNodeType) bool {
-	return (nodeSupportsText(t) && t != NodeRichLabel) || t == NodePrompt || t == NodeActionBar || t == NodeTextField
+	return (nodeSupportsText(t) && t != NodeRichLabel) || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeSpinBox
 }
 
 // nodeSupportsFontSize also covers rich_label, which sizes its markup from fontSize but does not draw outline, shadow, underline or strike effects.
@@ -2375,7 +2491,7 @@ func screenStyleType(t ScreenNodeType) string {
 	switch t {
 	case NodeLabel, NodeRichLabel:
 		return StyleTypeLabel
-	case NodeButton:
+	case NodeButton, NodeColorButton:
 		return StyleTypeButton
 	case NodeToggle:
 		return StyleTypeToggle
@@ -2385,9 +2501,9 @@ func screenStyleType(t ScreenNodeType) string {
 		return StyleTypeList
 	case NodeProgressBar:
 		return StyleTypeProgressBar
-	case NodeTextField:
+	case NodeTextField, NodeSpinBox:
 		return StyleTypeTextField
-	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeContainer:
+	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeSplitContainer, NodeContainer:
 		return StyleTypePanel
 	}
 	return ""
@@ -2406,7 +2522,7 @@ func nodeSupportsFocusOrder(t ScreenNodeType) bool {
 }
 
 func nodeSupportsTouchHitSize(t ScreenNodeType) bool {
-	return t == NodeButton || t == NodeTouchStick || t == NodeTouchButton || t == NodeSlider || t == NodeToggle
+	return t == NodeButton || t == NodeTouchStick || t == NodeTouchButton || t == NodeColorButton || t == NodeSlider || t == NodeToggle
 }
 
 func nodeSupportsSprite(t ScreenNodeType) bool {
@@ -2418,7 +2534,7 @@ func nodeSupportsImageProgress(t ScreenNodeType) bool {
 }
 
 func nodeSupportsRange(t ScreenNodeType) bool {
-	return t == NodeImageProgress || t == NodeProgressBar || t == NodeSlider
+	return t == NodeImageProgress || t == NodeProgressBar || t == NodeSlider || t == NodeSpinBox
 }
 
 func nodeSupportsBackground(t ScreenNodeType) bool {
@@ -2426,7 +2542,7 @@ func nodeSupportsBackground(t ScreenNodeType) bool {
 }
 
 func nodeSupportsCornerRadius(t ScreenNodeType) bool {
-	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeAspectBox || t == NodeScroll || t == NodeTabs || t == NodeContainer || t == NodeLabel || t == NodeButton || t == NodeColorRect || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeList || t == NodeViewport3D
+	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeAspectBox || t == NodeScroll || t == NodeTabs || t == NodeSplitContainer || t == NodeContainer || t == NodeLabel || t == NodeButton || t == NodeColorButton || t == NodeSpinBox || t == NodeColorRect || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeList || t == NodeViewport3D
 }
 
 func formatDeviceClasses(classes []DeviceClass) string {
@@ -2439,12 +2555,12 @@ func formatDeviceClasses(classes []DeviceClass) string {
 
 // IsContainer reports whether t can hold child nodes.
 func (t ScreenNodeType) IsContainer() bool {
-	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeContainer
+	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeSplitContainer || t == NodeContainer
 }
 
 func isValidNodeType(t ScreenNodeType) bool {
 	switch t {
-	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeLabel, NodeButton, NodeRichLabel, NodeSpriteRow, NodeColorRect, NodeTouchStick, NodeTouchButton, NodeContainer, NodeImageProgress, NodeControllerReconnect, NodePrompt, NodeActionBar, NodeTextField, NodeImage, NodeProgressBar, NodeSlider, NodeToggle, NodeList, NodeCustom, NodeViewport3D:
+	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeSplitContainer, NodeLabel, NodeButton, NodeRichLabel, NodeSpriteRow, NodeColorRect, NodeTouchStick, NodeTouchButton, NodeContainer, NodeImageProgress, NodeControllerReconnect, NodePrompt, NodeActionBar, NodeTextField, NodeImage, NodeProgressBar, NodeSlider, NodeSpinBox, NodeColorButton, NodeToggle, NodeList, NodeCustom, NodeViewport3D:
 		return true
 	default:
 		return false
@@ -2453,7 +2569,7 @@ func isValidNodeType(t ScreenNodeType) bool {
 
 func isValidImageScale(s ImageScale) bool {
 	switch s {
-	case ImageScaleSimple, ImageScaleNineSlice, ImageScaleTile:
+	case ImageScaleSimple, ImageScaleNineSlice, ImageScaleTile, ImageScaleKeepAspect, ImageScaleKeepAspectCentered, ImageScaleKeepAspectCovered:
 		return true
 	default:
 		return false
@@ -2498,7 +2614,7 @@ func deviceClassRank(c DeviceClass) int {
 
 func isValidScaleMode(m ScreenScaleMode) bool {
 	switch m {
-	case ScreenScaleFit, ScreenScaleFill, ScreenScaleStretch, ScreenScaleInteger:
+	case ScreenScaleFit, ScreenScaleFill, ScreenScaleStretch, ScreenScaleInteger, ScreenScaleExpand:
 		return true
 	default:
 		return false
@@ -2590,6 +2706,14 @@ func cloneScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 	if n.Inertia != nil {
 		v := *n.Inertia
 		out.Inertia = &v
+	}
+	if n.Draggable != nil {
+		v := *n.Draggable
+		out.Draggable = &v
+	}
+	if n.Editable != nil {
+		v := *n.Editable
+		out.Editable = &v
 	}
 	if n.Padding != nil {
 		pad := *n.Padding
@@ -2719,6 +2843,7 @@ func cloneScreenOverride(ov ScreenNodeOverride) ScreenNodeOverride {
 		RefreshRate:           clonePtrVal(ov.RefreshRate),
 		Interaction:           clonePtrVal(ov.Interaction),
 		TransparentBackground: clonePtrVal(ov.TransparentBackground),
+		ClipContents:          clonePtrVal(ov.ClipContents),
 		MSAA:                  clonePtrVal(ov.MSAA),
 	}
 	if ov.DeviceClasses != nil {

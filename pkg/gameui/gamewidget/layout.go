@@ -445,6 +445,11 @@ func (l *List) measure(theme *Theme) core.Size {
 func (p *Panel) layout(bounds core.Bounds, theme *Theme) {
 	theme = scopeTheme(p.Theme, theme)
 	p.bounds = bounds
+	if theme != nil {
+		p.themeCornerRadius = theme.CornerRadius
+	} else {
+		p.themeCornerRadius = 0
+	}
 	if p.Child == nil {
 		return
 	}
