@@ -68,6 +68,15 @@ type Text struct {
 	Align TextAlign
 	// LineSpacing is the distance between baselines in world units; 0 uses the font's line height at Size.
 	LineSpacing float32
+	// BevelThickness is the axial bevel extension along +Z and -Z on each cap in world units.
+	// Both BevelThickness and BevelSize must be positive to enable beveling; zero disables beveling.
+	BevelThickness float32
+	// BevelSize is the radial XY bevel expansion in world units from each glyph cap outline to its side wall.
+	BevelSize float32
+	// BevelSegments is the number of bevel steps per cap (0 defaults to 4, clamped to 8; 1 gives a flat chamfer).
+	BevelSegments int
+	// BevelOffset shifts the starting XY offset of each beveled glyph cap outline in world units.
+	BevelOffset float32
 }
 
 // DefaultFont returns the Go Regular font (golang.org/x/image/font/gofont/goregular), parsed once and shared. Its methods are safe for concurrent use when each caller passes its own sfnt.Buffer or nil.
@@ -141,6 +150,10 @@ func (t Text) Build() (*Solid, error) {
 	if err := CheckTextRunes(t.Font, t.Text); err != nil {
 		return nil, err
 	}
+	bSpec, hasBevel, err := parseBevel(t.BevelThickness, t.BevelSize, t.BevelOffset, t.BevelSegments, "text")
+	if err != nil {
+		return nil, err
+	}
 	steps := t.Segments
 	if steps <= 0 {
 		steps = defaultTextSegments
@@ -209,13 +222,20 @@ func (t Text) Build() (*Solid, error) {
 		}
 	}
 	ex := textExtruder{
-		scale: scale,
-		tol:   tol,
-		h:     float64(t.Depth) * 0.5,
-		minX:  minX,
-		minY:  minY,
-		invW:  1 / max(maxX-minX, 1),
-		invH:  1 / max(maxY-minY, 1),
+		scale:    scale,
+		tol:      tol,
+		h:        float64(t.Depth) * 0.5,
+		minX:     minX,
+		minY:     minY,
+		invW:     1 / max(maxX-minX, 1),
+		invH:     1 / max(maxY-minY, 1),
+		hasBevel: hasBevel,
+		bevel: bevelSpec{
+			thickness: bSpec.thickness,
+			size:      bSpec.size / scale,
+			offset:    bSpec.offset / scale,
+			segments:  bSpec.segments,
+		},
 	}
 	for _, g := range glyphs {
 		if err := ex.glyph(g); err != nil {
@@ -349,6 +369,8 @@ func pointInContour(p v2, pts []v2) bool {
 type textExtruder struct {
 	scale, h, tol          float64
 	minX, minY, invW, invH float64
+	hasBevel               bool
+	bevel                  bevelSpec
 	polys                  []*poly
 }
 
@@ -402,14 +424,25 @@ func (ex *textExtruder) parent(contours []textContour, depth []int, j int) int {
 
 // region triangulates the counter-clockwise outline outer with its clockwise holes and adds the front and back caps and the side walls of every contour.
 func (ex *textExtruder) region(outer []v2, holes [][]v2) error {
-	pts := slices.Clone(outer)
-	ring := make([]int, len(outer))
+	var rings [][][]v2
+	capOuter, capHoles := outer, holes
+	if ex.hasBevel {
+		var err error
+		rings, err = buildBevelRings(outer, holes, ex.bevel, 1e-7/ex.scale, "text")
+		if err != nil {
+			return err
+		}
+		capOuter = rings[0][0]
+		capHoles = rings[0][1:]
+	}
+	pts := slices.Clone(capOuter)
+	ring := make([]int, len(capOuter))
 	for i := range ring {
 		ring[i] = i
 	}
 	loops := [][]int{slices.Clone(ring)}
-	holeRings := make([][]int, len(holes))
-	for k, h := range holes {
+	holeRings := make([][]int, len(capHoles))
+	for k, h := range capHoles {
 		base := len(pts)
 		pts = append(pts, h...)
 		holeRings[k] = make([]int, len(h))
@@ -437,8 +470,12 @@ func (ex *textExtruder) region(outer []v2, holes [][]v2) error {
 		return err
 	}
 
-	world := func(p v2, z float64) v3 { return v3{p.x * ex.scale, p.y * ex.scale, z} }
 	capUV := func(p v2) v2 { return v2{(p.x - ex.minX) * ex.invW, (p.y - ex.minY) * ex.invH} }
+	if ex.hasBevel {
+		ex.polys, err = appendBeveledExtrusion(ex.polys, pts, tris, rings, ex.h, ex.bevel, ex.scale, capUV, "text")
+		return err
+	}
+	world := func(p v2, z float64) v3 { return v3{p.x * ex.scale, p.y * ex.scale, z} }
 	frontN, backN := v3{0, 0, 1}, v3{0, 0, -1}
 	for _, tr := range tris {
 		a, b, c := pts[tr[0]], pts[tr[1]], pts[tr[2]]

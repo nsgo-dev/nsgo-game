@@ -1,0 +1,31 @@
+# Agent Note: Procedural CPU mesh generators in `mesh3d` and beveled CSG `Polygon`/`Text`
+
+Status: implemented
+
+## Problem
+
+Built-in 3D geometry generation in `nsgo-game` was limited to 5 fixed-tessellation unit primitives in `pkg/scenemodel` and closed BSP solids in `pkg/world3d/csg`. Callers lacked parameterized pure-CPU `Mesh` builders (subdivided planes/boxes, circles/rings, partial-arc spheres/cylinders/cones, Platonic solids with detail subdivision, torus knots, open 2D lathe profiles, arbitrary parametric surfaces, flat 2D shapes with holes, and unbounded renderable 3D convex hulls without `physics3d`'s 256-vertex collision cap), and `csg.Polygon` (`PolygonDepth`) and `csg.Text` lacked bevel options comparable to `csg.RoundedBox` (#4259).
+
+## Decision
+
+- **Canonical CPU placement**: All procedural and parametric `Mesh` generators live in `pkg/mesh3d` (see [the CPU mesh package note](../../implemented/architecture/2026-12-20-mesh3d-cpu-mesh-package-4201.md)), keeping `pkg/mesh3d` free of `nsgo/gpu`, `nsgo/audio`, and `pkg/render3d`. `pkg/mesh3d` imports `pkg/math2d` (which depends only on stdlib and `nsgo/core`, already imported by `pkg/mesh3d`) so `ShapeMesh` and `Shape2DMesh` reuse `math2d.TriangulatePolygon` directly without duplicating hole-bridging ear clipping. No duplicate free-function wrappers are added to `pkg/render3d`, since `render3d.Mesh` is already an alias for `mesh3d.Mesh`.
+- **Generators and validation**:
+  - `PlaneMesh`, `BoxMesh`, `CircleMesh` (`CircleOptions`), `RingMesh` (`RingOptions`), `SphereMesh` (`SphereOptions`), `CylinderMesh` (`CylinderOptions`), `ConeMesh` (`ConeOptions`), `TetrahedronMesh`, `OctahedronMesh`, `DodecahedronMesh`, `IcosahedronMesh`, `TorusKnotMesh`, `LatheMesh` (`LatheOptions`), `ParametricMesh`, `ShapeMesh`, `Shape2DMesh`, and `ConvexMesh` all return `(Mesh, error)` with errors wrapping `ErrInvalidMesh`.
+  - Required sizes and segment counts reject non-finite, zero, or negative inputs; optional angular sweeps default to full revolution when length is 0 and reject negative or over-range sweeps. Every output passes `Mesh.Validate()`, carries unit outward normals and finite UVs, and uses deterministic IEEE-754 arithmetic (symmetric barycentric edge subdivision for Platonic solids and FMA-free orientation predicates for `ConvexMesh`).
+  - `ParametricMesh` computes `O(h^2)` partial-derivative normals strictly inside `[0, 1]` (`h = 1e-3`), probing slightly inward at boundary poles and falling back to area-weighted face normals, and rejects zero-area degenerate surfaces.
+  - `ConvexMesh` runs an unbounded pure-Go 3D quickhull (no 256-vertex cap), collecting horizon loops strictly after completing the visible-face flood fill with pinched-vertex absorption so large point clouds remain watertight manifold surfaces (Euler = 2) with flat outward normals and AABB-normalized box-projected UVs.
+- **Beveled `csg.Polygon` (`PolygonDepth`) and `csg.Text`**:
+  - Both `csg.Polygon` and `csg.Text` gain `BevelThickness`, `BevelSize`, `BevelSegments`, and `BevelOffset`. When `BevelThickness`, `BevelSize`, and `BevelOffset` are all zero, both follow their exact existing unbeveled code paths. Beveling in `PolygonSpin` or `PolygonPath`, negative/non-finite parameters, setting only one of `BevelThickness`/`BevelSize`, or setting `BevelOffset` without active bevel returns `ErrInvalidInput`. `BevelSegments` defaults to 4 and caps at 8, matching `csg.RoundedBox` (see [the CSG box bevel note](./2026-12-05-csg-box-bevel-3203.md)).
+  - `pkg/world3d/csg/bevel.go` offsets each contour loop (CCW outer, CW holes) along miter-limited outward bisectors across a quarter-ellipse profile from `z = ±(Depth/2 + BevelThickness)` at offset `BevelOffset` to `z = ±Depth/2` at offset `BevelOffset + BevelSize`. Every offset ring is validated for edge non-inversion (`dot(offsetEdge, origEdge) > 0`), positive/negative area preservation, non-self-intersection, and hole containment; invalid or excessive bevels return `ErrInvalidInput` rather than producing folded or non-manifold geometry.
+  - Every bevel strip quad is emitted as two planar triangles (with alternate-diagonal fallback if a miter corner makes one diagonal degenerate) so `newPoly` never silently drops a face, guaranteeing watertight manifold output (`boundary = 0`, `nonManifold = 0`, Euler `2 - 2*H`).
+
+## Alternatives considered
+
+- **Expose duplicate wrapper functions in `pkg/render3d`**: would make `render3d.PlaneMesh` etc. spellable without importing `mesh3d`. Rejected because `#4201` established `pkg/mesh3d` as the canonical home for CPU geometry operations while `pkg/render3d` only preserves source-compatible aliases for pre-existing symbols; duplicating 17 functions across both packages bloats API docs and encourages linking the renderer from CPU-only tools.
+- **Reuse `physics3d.NewConvexHull` for `ConvexMesh`**: avoids a second quickhull implementation. Rejected because `physics3d` caps hulls at 256 vertices (`MaxHullVertices`) for collision stability, whereas renderable `ConvexMesh` must handle unbounded point clouds and emit triangle meshes with normals and UVs.
+- **Allow offset self-intersection repair (2D straight-skeleton / boolean clipping) for arbitrarily large CSG bevels**: handles extreme bevel radii on complex glyphs without returning an error. Rejected for this scope because a full straight-skeleton/polygon-offsetting engine adds substantial complexity and changes vertex counts across bevel rings; rejecting self-intersecting offsets mirrors `csg.RoundedBox`'s explicit limit check while keeping watertight guarantees simple and deterministic.
+
+## Consequences
+
+- **Benefits**: CPU geometry tools, headless servers, and renderers share 17 parameterized pure-Go mesh generators without linking `nsgo/gpu` or `nsgo/audio`; `ConvexMesh` scales past 256 hull vertices; `csg.Polygon` and `csg.Text` produce watertight chamfered or rounded extrusions compatible with CSG booleans.
+- **Costs**: `pkg/mesh3d` now depends on `pkg/math2d` (still zero GPU/audio/renderer dependencies). Bevels on `csg.Polygon` and `csg.Text` that are large enough to collapse a thin stroke, invert an edge, or merge a hole with an outline return `ErrInvalidInput` instead of auto-trimming via a straight skeleton.

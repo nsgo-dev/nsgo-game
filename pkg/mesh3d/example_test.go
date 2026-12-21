@@ -21,3 +21,13 @@ func ExampleMesh_GenerateNormals() {
 	// 4 {0 1 0}
 	// false 12
 }
+
+func ExampleIcosahedronMesh() {
+	m, err := mesh3d.IcosahedronMesh(1, 1)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(m.Indices)/3, m.Validate() == nil)
+	// Output:
+	// 80 true
+}

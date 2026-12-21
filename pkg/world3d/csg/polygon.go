@@ -97,6 +97,15 @@ type Polygon struct {
 	Rotation PathRotation
 	// Joined connects the last cross-section back to the first without end caps for PolygonPath.
 	Joined bool
+	// BevelThickness is the axial bevel extension along +Z and -Z on each cap for PolygonDepth.
+	// Both BevelThickness and BevelSize must be positive to enable beveling; zero disables beveling.
+	BevelThickness float32
+	// BevelSize is the radial XY bevel expansion from the cap outline to the straight side wall for PolygonDepth.
+	BevelSize float32
+	// BevelSegments is the number of bevel steps per cap for PolygonDepth (0 defaults to 4, clamped to 8; 1 gives a flat chamfer).
+	BevelSegments int
+	// BevelOffset shifts the starting XY offset of the beveled cap outline (negative insets the cap, positive expands it).
+	BevelOffset float32
 }
 
 // Tube describes a round cross-section swept along a 3D curve into a closed Solid: a pipe, cable or rope. It sweeps a regular polygon of Segments sides with the same frames as Polygon in PolygonPath mode, but gives each side vertex the radial normal of its frame, so the side is smooth-shaded instead of faceted.
@@ -175,6 +184,16 @@ func (p Polygon) Build() (*Solid, error) {
 	outline, holes, err := normalizePolygon(p.Points, p.Holes, p.Mode)
 	if err != nil {
 		return nil, err
+	}
+	spec, hasBevel, err := parseBevel(p.BevelThickness, p.BevelSize, p.BevelOffset, p.BevelSegments, "polygon")
+	if err != nil {
+		return nil, err
+	}
+	if hasBevel && p.Mode != PolygonDepth {
+		return nil, fmt.Errorf("%w: polygon bevel is only supported in PolygonDepth mode", ErrInvalidInput)
+	}
+	if p.Mode == PolygonDepth && hasBevel {
+		return extrudeDepthBeveled(outline, holes, p.Depth, spec)
 	}
 	var (
 		capPts []v2
@@ -520,6 +539,42 @@ func extrudeDepth(pts []v2, loops [][]v2, tris [][3]int, depth float32) (*Solid,
 				polys = append(polys, p)
 			}
 		}
+	}
+	return &Solid{polys: polys}, nil
+}
+
+func extrudeDepthBeveled(outline []v2, holes [][]v2, depth float32, spec bevelSpec) (*Solid, error) {
+	if !isFinite32(depth) || depth <= 0 {
+		return nil, fmt.Errorf("%w: polygon depth %v must be finite and positive", ErrInvalidInput, depth)
+	}
+	rings, err := buildBevelRings(outline, holes, spec, 1e-7, "polygon")
+	if err != nil {
+		return nil, err
+	}
+	capOuter := rings[0][0]
+	capHoles := rings[0][1:]
+	var (
+		capPts  []v2
+		capTris [][3]int
+	)
+	if len(capHoles) == 0 {
+		capTris, err = triangulate2D(capOuter)
+		if err != nil {
+			return nil, err
+		}
+		capPts = capOuter
+	} else {
+		capPts, capTris, err = triangulateWithHoles(capOuter, capHoles)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	minX, minY, invW, invH := polygonUVBounds(rings[spec.segments][0])
+	capUV := func(p v2) v2 { return v2{(p.x - minX) * invW, (p.y - minY) * invH} }
+	polys, err := appendBeveledExtrusion(nil, capPts, capTris, rings, float64(depth)*0.5, spec, 1.0, capUV, "polygon")
+	if err != nil {
+		return nil, err
 	}
 	return &Solid{polys: polys}, nil
 }
