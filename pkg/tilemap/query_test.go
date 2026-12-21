@@ -999,3 +999,344 @@ func TestRaycastProjectedDistantSparseChunk(t *testing.T) {
 		})
 	}
 }
+
+func TestRaycastHexBrickWallCorners(t *testing.T) {
+	// Pointy-top brick wall (32x32, HexSideLength=32): row 0 unshifted, row 1 shifted right by 16.
+	// Cell (1, 1) has TileOrigin = (48, 32), center = (64, 48), corners (48,32), (80,32), (80,64), (48,64).
+	// Rays from (64, 48) -> (32, 16) exit top-left corner (48, 32) where edges 0, 4, 5 all tie.
+	// Rays from (64, 48) -> (32, 80) exit bottom-left corner (48, 64) where edges 2, 3, 4 all tie.
+	pointy := tilemap.New(4, 4, 32, 32)
+	pointy.Orientation = tilemap.OrientationHexagonal
+	pointy.StaggerAxis = tilemap.StaggerY
+	pointy.StaggerIndex = tilemap.StaggerOdd
+	pointy.HexSideLength = 32
+	pointy.SetFlags(1, tilemap.TileSolid)
+	pointy.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 4, 4, make([]uint32, 16))}
+	// Place solid bricks diagonally beyond the 4 corners of empty cell (1, 1):
+	// (1, 0) spans [32,64)x[0,32) (top-left of (1,1) meets its bottom edge at (48,32));
+	// (2, 0) spans [64,96)x[0,32) (top-right of (1,1) meets its bottom edge at (80,32));
+	// (1, 2) spans [32,64)x[64,96) (bottom-left of (1,1) meets its top edge at (48,64));
+	// (2, 2) spans [64,96)x[64,96) (bottom-right of (1,1) meets its top edge at (80,64)).
+	pointy.SetTile(0, 1, 0, 1)
+	pointy.SetTile(0, 2, 0, 1)
+	pointy.SetTile(0, 1, 2, 1)
+	pointy.SetTile(0, 2, 2, 1)
+
+	for _, tc := range []struct {
+		name     string
+		from, to core.Point
+		wantCol  int
+		wantRow  int
+		wantPt   core.Point
+		wantNorm core.Point
+		wantT    float32
+	}{
+		{"pointy top-left corner repro", core.Point{X: 64, Y: 48}, core.Point{X: 32, Y: 16},
+			1, 0, core.Point{X: 48, Y: 32}, core.Point{X: 0, Y: 1}, 0.5},
+		{"pointy bottom-left corner repro", core.Point{X: 64, Y: 48}, core.Point{X: 32, Y: 80},
+			1, 2, core.Point{X: 48, Y: 64}, core.Point{X: 0, Y: -1}, 0.5},
+		{"pointy top-right corner", core.Point{X: 64, Y: 48}, core.Point{X: 96, Y: 16},
+			2, 0, core.Point{X: 80, Y: 32}, core.Point{X: 0, Y: 1}, 0.5},
+		{"pointy bottom-right corner", core.Point{X: 64, Y: 48}, core.Point{X: 96, Y: 80},
+			2, 2, core.Point{X: 80, Y: 64}, core.Point{X: 0, Y: -1}, 0.5},
+	} {
+		hit, ok := pointy.Raycast(tc.from, tc.to, tilemap.TileSolid)
+		if !ok || hit.Col != tc.wantCol || hit.Row != tc.wantRow ||
+			!nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) ||
+			math.Abs(float64(hit.T-tc.wantT)) > 1e-4 {
+			t.Fatalf("%s: got (%+v, %v), want (%d,%d) pt=%+v norm=%+v T=%g",
+				tc.name, hit, ok, tc.wantCol, tc.wantRow, tc.wantPt, tc.wantNorm, tc.wantT)
+		}
+	}
+
+	// Flat-top brick wall (32x32, HexSideLength=32): col 1 shifted down by 16.
+	// Cell (1, 1) has TileOrigin = (32, 48), center = (48, 64), corners (32,48), (64,48), (64,80), (32,80).
+	flat := tilemap.New(4, 4, 32, 32)
+	flat.Orientation = tilemap.OrientationHexagonal
+	flat.StaggerAxis = tilemap.StaggerX
+	flat.StaggerIndex = tilemap.StaggerOdd
+	flat.HexSideLength = 32
+	flat.SetFlags(1, tilemap.TileSolid)
+	flat.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 4, 4, make([]uint32, 16))}
+	// (0, 1) spans [0,32)x[32,64); (0, 2) spans [0,32)x[64,96);
+	// (2, 1) spans [64,96)x[32,64); (2, 2) spans [64,96)x[64,96).
+	flat.SetTile(0, 0, 1, 1)
+	flat.SetTile(0, 0, 2, 1)
+	flat.SetTile(0, 2, 1, 1)
+	flat.SetTile(0, 2, 2, 1)
+
+	for _, tc := range []struct {
+		name     string
+		from, to core.Point
+		wantCol  int
+		wantRow  int
+		wantPt   core.Point
+		wantNorm core.Point
+		wantT    float32
+	}{
+		{"flat top-left corner", core.Point{X: 48, Y: 64}, core.Point{X: 16, Y: 32},
+			0, 1, core.Point{X: 32, Y: 48}, core.Point{X: 1, Y: 0}, 0.5},
+		{"flat bottom-left corner", core.Point{X: 48, Y: 64}, core.Point{X: 16, Y: 96},
+			0, 2, core.Point{X: 32, Y: 80}, core.Point{X: 1, Y: 0}, 0.5},
+		{"flat top-right corner", core.Point{X: 48, Y: 64}, core.Point{X: 80, Y: 32},
+			2, 1, core.Point{X: 64, Y: 48}, core.Point{X: -1, Y: 0}, 0.5},
+		{"flat bottom-right corner", core.Point{X: 48, Y: 64}, core.Point{X: 80, Y: 96},
+			2, 2, core.Point{X: 64, Y: 80}, core.Point{X: -1, Y: 0}, 0.5},
+	} {
+		hit, ok := flat.Raycast(tc.from, tc.to, tilemap.TileSolid)
+		if !ok || hit.Col != tc.wantCol || hit.Row != tc.wantRow ||
+			!nearPt(hit.Point, tc.wantPt, 1e-3) || !nearPt(hit.Normal, tc.wantNorm, 1e-3) ||
+			math.Abs(float64(hit.T-tc.wantT)) > 1e-4 {
+			t.Fatalf("%s: got (%+v, %v), want (%d,%d) pt=%+v norm=%+v T=%g",
+				tc.name, hit, ok, tc.wantCol, tc.wantRow, tc.wantPt, tc.wantNorm, tc.wantT)
+		}
+	}
+}
+
+func TestRaycastDiamondExitFaceOutwardMiss(t *testing.T) {
+	// 1x1 isometric and staggered maps with non-power-of-two tile size 70x35 so (45, 30) evaluates to
+	// a0 = 10/70 + 30/35 = 1 - 1.11e-16 (within eps inside the exit face a=1) while moving outward (da > 0).
+	for _, orient := range []tilemap.Orientation{tilemap.OrientationIsometric, tilemap.OrientationStaggered} {
+		m := tilemap.New(1, 1, 70, 35)
+		m.Orientation = orient
+		m.SetFlags(1, tilemap.TileSolid)
+		m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 1, 1, []uint32{1})}
+
+		// Exiting bottom-right face a=1 (a0 = 1 - 1.11e-16, da > 0) must MISS.
+		if hit, ok := m.Raycast(core.Point{X: 45, Y: 30}, core.Point{X: 80, Y: 40}, tilemap.TileSolid); ok {
+			t.Fatalf("orient=%d exit a=1 outward spuriously hit %+v", orient, hit)
+		}
+		// Exiting bottom-left face b=1: (25, 30) gives b0 = 30/35 - (-10)/70 = 1 - 1.11e-16, moving down-left (db > 0) must MISS.
+		if hit, ok := m.Raycast(core.Point{X: 25, Y: 30}, core.Point{X: 0, Y: 40}, tilemap.TileSolid); ok {
+			t.Fatalf("orient=%d exit b=1 outward spuriously hit %+v", orient, hit)
+		}
+		// Exiting top-left face a=0: (25, 5) gives a0 = -10/70 + 5/35 = 0, moving up-left (da < 0) must MISS.
+		if hit, ok := m.Raycast(core.Point{X: 25, Y: 5}, core.Point{X: 0, Y: -5}, tilemap.TileSolid); ok {
+			t.Fatalf("orient=%d exit a=0 outward spuriously hit %+v", orient, hit)
+		}
+		// Exiting top-right face b=0: (45, 5) gives b0 = 5/35 - 10/70 = 0, moving up-right (db < 0) must MISS.
+		if hit, ok := m.Raycast(core.Point{X: 45, Y: 5}, core.Point{X: 80, Y: -5}, tilemap.TileSolid); ok {
+			t.Fatalf("orient=%d exit b=0 outward spuriously hit %+v", orient, hit)
+		}
+		// Moving INWARD from (45, 30) into (0, 0) must HIT at T=0 with bottom-right outward normal.
+		if hit, ok := m.Raycast(core.Point{X: 45, Y: 30}, core.Point{X: 35, Y: 17.5}, tilemap.TileSolid); !ok || hit.Col != 0 || hit.Row != 0 || hit.T != 0 || hit.Normal.X <= 0 || hit.Normal.Y <= 0 {
+			t.Fatalf("orient=%d inward from exit face = (%+v, %v), want T=0 hit with (+,+) normal", orient, hit, ok)
+		}
+	}
+}
+
+func TestRaycastHexOversizedSideLength(t *testing.T) {
+	// Oversized HexSideLength > TileHeight (pointy) / TileWidth (flat) creates empty gaps between rows/columns.
+	oversizedCases := []projectionCase{
+		{"hex_pointy_odd_oversized", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 36, 56},
+		{"hex_pointy_even_oversized", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerEven, 32, 36, 60},
+		{"hex_flat_odd_oversized", tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerOdd, 36, 32, 56},
+		{"hex_flat_even_oversized", tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerEven, 36, 32, 60},
+	}
+	angles := []float64{0.05, 0.37, 0.79, 1.21, 1.57, 2.09, 2.61, 3.14, 3.71, 4.33, 5.01, 5.82}
+
+	for _, pc := range oversizedCases {
+		for _, chunked := range []bool{false, true} {
+			name := pc.name
+			if chunked {
+				name += "/chunked"
+			}
+			t.Run(name, func(t *testing.T) {
+				m, minC, minR, maxC, maxR := makeProjectedTestMap(pc, chunked, core.Point{X: -30, Y: 15})
+				wb := m.WorldBounds()
+
+				// 1. Explicit gap tests: ray starting in gap between row minR and minR+1 (or col minC and minC+1).
+				o0 := m.TileOrigin(minC, minR)
+				o1 := m.TileOrigin(minC, minR+1)
+				if pc.staggerAxis == tilemap.StaggerX {
+					o1 = m.TileOrigin(minC+1, minR)
+					// Horizontal gap sits at x in (o0.X + tw, o1.X).
+					gapX := (o0.X + core.Points(pc.tw) + o1.X) / 2
+					// Vertical ray strictly inside the gap must MISS.
+					if hit, ok := m.Raycast(core.Point{X: gapX, Y: wb.Origin.Y - 20}, core.Point{X: gapX, Y: wb.Origin.Y + wb.Size.Height + 20}, tilemap.TileSolid); ok {
+						t.Fatalf("vertical ray in flat-top gap unexpectedly hit %+v", hit)
+					}
+					// Ray starting inside gap and stopping inside gap must MISS.
+					if hit, ok := m.Raycast(core.Point{X: gapX, Y: o0.Y + 4}, core.Point{X: gapX + 1, Y: o0.Y + 8}, tilemap.TileSolid); ok {
+						t.Fatalf("short ray inside flat-top gap unexpectedly hit %+v", hit)
+					}
+				} else {
+					// Vertical gap sits at y in (o0.Y + th, o1.Y).
+					gapY := (o0.Y + core.Points(pc.th) + o1.Y) / 2
+					// Horizontal ray strictly inside the gap must MISS.
+					if hit, ok := m.Raycast(core.Point{X: wb.Origin.X - 20, Y: gapY}, core.Point{X: wb.Origin.X + wb.Size.Width + 20, Y: gapY}, tilemap.TileSolid); ok {
+						t.Fatalf("horizontal ray in pointy-top gap unexpectedly hit %+v", hit)
+					}
+					// Ray starting inside gap and stopping inside gap must MISS.
+					if hit, ok := m.Raycast(core.Point{X: o0.X + 4, Y: gapY}, core.Point{X: o0.X + 8, Y: gapY + 1}, tilemap.TileSolid); ok {
+						t.Fatalf("short ray inside pointy-top gap unexpectedly hit %+v", hit)
+					}
+				}
+
+				// 2. Full brute-force polygon oracle sweep (including rays starting inside gaps and inside solid tiles).
+				cx := float64(wb.Origin.X) + float64(wb.Size.Width)/2 + 1.3
+				cy := float64(wb.Origin.Y) + float64(wb.Size.Height)/2 - 0.9
+				radius := math.Hypot(float64(wb.Size.Width), float64(wb.Size.Height)) * 0.65
+				for ai, ang := range angles {
+					dx := math.Cos(ang) * radius
+					dy := math.Sin(ang) * radius
+					pairs := [][2]core.Point{
+						{{X: core.Points(cx - dx), Y: core.Points(cy - dy)}, {X: core.Points(cx + dx), Y: core.Points(cy + dy)}},
+						{{X: core.Points(cx), Y: core.Points(cy)}, {X: core.Points(cx + dx), Y: core.Points(cy + dy)}},
+					}
+					for pi, rp := range pairs {
+						got, gotOK := m.Raycast(rp[0], rp[1], tilemap.TileSolid)
+						bestOK := false
+						bestT := math.Inf(1)
+						bestCol, bestRow := 0, 0
+						var bestNorm [2]float64
+						for r := minR; r <= maxR; r++ {
+							for c := minC; c <= maxC; c++ {
+								if m.FlagsAt(c, r)&tilemap.TileSolid == 0 {
+									continue
+								}
+								th, norm, ok := raycastConvexPolyOracle(rp[0], rp[1], cellPolygonWorld(m, c, r))
+								if ok && (!bestOK || th < bestT) {
+									bestOK = true
+									bestT = th
+									bestCol, bestRow = c, r
+									bestNorm = norm
+								}
+							}
+						}
+						if gotOK != bestOK {
+							t.Fatalf("ang %d pair %d (%+v -> %+v): gotOK=%v (%+v), wantOK=%v (cell (%d,%d) T=%g)",
+								ai, pi, rp[0], rp[1], gotOK, got, bestOK, bestCol, bestRow, bestT)
+						}
+						if !gotOK {
+							continue
+						}
+						if got.Col != bestCol || got.Row != bestRow || math.Abs(float64(got.T)-bestT) > 1e-3 {
+							t.Fatalf("ang %d pair %d: got (%d,%d) T=%g, want (%d,%d) T=%g",
+								ai, pi, got.Col, got.Row, got.T, bestCol, bestRow, bestT)
+						}
+						wantNorm := core.Point{X: core.Points(bestNorm[0]), Y: core.Points(bestNorm[1])}
+						if !nearPt(got.Normal, wantNorm, 1e-2) {
+							t.Fatalf("ang %d pair %d: normal=%+v, want %+v", ai, pi, got.Normal, wantNorm)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRaycastHexSharedEdgeIntoSolidVertex(t *testing.T) {
+	// Pointy-top hex (32x36, HexSideLength=18, StaggerOdd):
+	// Row 1 is shifted right by 16 -> (0, 1) and (1, 1) are empty and share the vertical edge x=48, y in [36, 54].
+	// Below that shared edge at (48, 54) sits the TOP VERTEX V0 of solid hex (1, 2) (origin (32, 54), center (48, 72)).
+	// A downward ray along x=48 from (48, 38) to (48, 70) must hit (1, 2) at (48, 54) with exact vertex normal (0, -1).
+	hexP := tilemap.New(3, 3, 32, 36)
+	hexP.Orientation = tilemap.OrientationHexagonal
+	hexP.StaggerAxis = tilemap.StaggerY
+	hexP.StaggerIndex = tilemap.StaggerOdd
+	hexP.HexSideLength = 18
+	hexP.SetFlags(1, tilemap.TileSolid)
+	hexP.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 3, 3, make([]uint32, 9))}
+	hexP.SetTile(0, 1, 2, 1)
+
+	if hit, ok := hexP.Raycast(core.Point{X: 48, Y: 38}, core.Point{X: 48, Y: 70}, tilemap.TileSolid); !ok ||
+		hit.Col != 1 || hit.Row != 2 || !nearPt(hit.Point, core.Point{X: 48, Y: 54}, 1e-3) ||
+		!nearPt(hit.Normal, core.Point{X: 0, Y: -1}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		t.Fatalf("pointy shared-edge into vertex = (%+v, %v), want (1,2) pt=(48,54) norm=(0,-1) T=0.5", hit, ok)
+	}
+
+	// Flat-top hex (36x32, HexSideLength=18, StaggerOdd):
+	// Col 1 is shifted down by 16 -> (1, 0) and (1, 1) are empty and share horizontal edge y=48, x in [36, 54].
+	// To the right at (54, 48) sits the LEFT VERTEX V5 of solid hex (2, 1) (origin (54, 32), center (72, 48)).
+	hexF := tilemap.New(3, 3, 36, 32)
+	hexF.Orientation = tilemap.OrientationHexagonal
+	hexF.StaggerAxis = tilemap.StaggerX
+	hexF.StaggerIndex = tilemap.StaggerOdd
+	hexF.HexSideLength = 18
+	hexF.SetFlags(1, tilemap.TileSolid)
+	hexF.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 3, 3, make([]uint32, 9))}
+	hexF.SetTile(0, 2, 1, 1)
+
+	if hit, ok := hexF.Raycast(core.Point{X: 38, Y: 48}, core.Point{X: 70, Y: 48}, tilemap.TileSolid); !ok ||
+		hit.Col != 2 || hit.Row != 1 || !nearPt(hit.Point, core.Point{X: 54, Y: 48}, 1e-3) ||
+		!nearPt(hit.Normal, core.Point{X: -1, Y: 0}, 1e-3) || math.Abs(float64(hit.T-0.5)) > 1e-4 {
+		t.Fatalf("flat shared-edge into vertex = (%+v, %v), want (2,1) pt=(54,48) norm=(-1,0) T=0.5", hit, ok)
+	}
+}
+
+func TestRaycastHexTinySideLength(t *testing.T) {
+	// Degenerate tiny HexSideLength (1e-12) pinches vertical/horizontal hex edges to zero length,
+	// exercising >=3-edge vertex tie resolution via clipRay against neighbors.
+	for _, axis := range []tilemap.StaggerAxis{tilemap.StaggerY, tilemap.StaggerX} {
+		m := tilemap.New(4, 4, 32, 32)
+		m.Orientation = tilemap.OrientationHexagonal
+		m.StaggerAxis = axis
+		m.StaggerIndex = tilemap.StaggerOdd
+		m.HexSideLength = 1e-12
+		m.SetFlags(1, tilemap.TileSolid)
+		m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 4, 4, make([]uint32, 16))}
+		m.SetTile(0, 2, 1, 1)
+		m.SetTile(0, 1, 2, 1)
+
+		c0 := m.TileToWorld(0, 1)
+		cTarget := m.TileToWorld(2, 1)
+		hit, ok := m.Raycast(c0, cTarget, tilemap.TileSolid)
+		if !ok || hit.Col != 2 || hit.Row != 1 {
+			t.Fatalf("tiny hex axis=%d horizontal ray = (%+v, %v), want hit at (2,1)", axis, hit, ok)
+		}
+		cTop := m.TileToWorld(1, 0)
+		cBot := m.TileToWorld(1, 2)
+		hit2, ok2 := m.Raycast(cTop, cBot, tilemap.TileSolid)
+		if !ok2 || hit2.Col != 1 || hit2.Row != 2 {
+			t.Fatalf("tiny hex axis=%d vertical ray = (%+v, %v), want hit at (1,2)", axis, hit2, ok2)
+		}
+	}
+}
+
+func TestQueriesNonFiniteAndDegenerateInputs(t *testing.T) {
+	nan := core.Points(float32(math.NaN()))
+	posInf := core.Points(float32(math.Inf(1)))
+	negInf := core.Points(float32(math.Inf(-1)))
+
+	orientations := []tilemap.Orientation{
+		tilemap.OrientationOrthogonal,
+		tilemap.OrientationIsometric,
+		tilemap.OrientationStaggered,
+		tilemap.OrientationHexagonal,
+	}
+	for _, orient := range orientations {
+		m := tilemap.New(3, 3, 32, 32)
+		m.Orientation = orient
+		m.SetFlags(1, tilemap.TileSolid)
+		m.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("g", 3, 3, []uint32{1, 1, 1, 1, 1, 1, 1, 1, 1})}
+
+		badRects := []core.Bounds{
+			{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 0, Height: 10}},
+			{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 10, Height: 0}},
+			{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: -5, Height: 10}},
+			{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: 10, Height: -5}},
+			{Origin: core.Point{X: nan, Y: 10}, Size: core.Size{Width: 10, Height: 10}},
+			{Origin: core.Point{X: 10, Y: posInf}, Size: core.Size{Width: 10, Height: 10}},
+			{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: nan, Height: 10}},
+			{Origin: core.Point{X: 10, Y: 10}, Size: core.Size{Width: posInf, Height: 10}},
+		}
+		for i, r := range badRects {
+			if hits := m.TilesInRect(r, 0); len(hits) != 0 {
+				t.Fatalf("orient=%d badRect[%d]=%+v returned %+v, want nil", orient, i, r, hits)
+			}
+		}
+
+		badRays := [][2]core.Point{
+			{{X: nan, Y: 16}, {X: 48, Y: 16}},
+			{{X: 16, Y: 16}, {X: 48, Y: nan}},
+			{{X: posInf, Y: 16}, {X: 48, Y: 16}},
+			{{X: 16, Y: 16}, {X: negInf, Y: 16}},
+		}
+		for i, rp := range badRays {
+			if hit, ok := m.Raycast(rp[0], rp[1], 0); ok {
+				t.Fatalf("orient=%d badRay[%d]=%+v returned hit %+v, want miss", orient, i, rp, hit)
+			}
+		}
+	}
+}

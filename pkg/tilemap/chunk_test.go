@@ -671,6 +671,8 @@ func TestChunkStreamCenterChunkAndUpdateAllOrientationsAndOrigin(t *testing.T) {
 		{"orthogonal", tilemap.OrientationOrthogonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 16, 0, core.Point{X: 120, Y: -80}},
 		{"isometric", tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: -200, Y: 150}},
 		{"staggered_y_odd", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: 90, Y: 40}},
+		{"staggered_y_even", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerEven, 64, 32, 0, core.Point{X: -45, Y: 70}},
+		{"staggered_x_odd", tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: 110, Y: -30}},
 		{"staggered_x_even", tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerEven, 64, 32, 0, core.Point{X: -60, Y: -90}},
 		{"hex_pointy_odd", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 36, 14, core.Point{X: 50, Y: -35}},
 		{"hex_flat_even", tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerEven, 36, 32, 16, core.Point{X: -75, Y: 60}},

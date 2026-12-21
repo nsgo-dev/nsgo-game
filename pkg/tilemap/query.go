@@ -262,7 +262,9 @@ func (m *Tilemap) cellMatchUnbounded(col, row int, mask TileFlags) (tileID uint3
 // Cells are tested against their exact projected geometry (half-open rectangles for orthogonal maps, diamonds for isometric and staggered maps,
 // and hexagons for hexagonal maps), so a rectangle merely touching an adjacent tile's edge or vertex does not include it.
 func (m *Tilemap) TilesInRect(r core.Bounds, mask TileFlags) []TileHit {
-	if m.TileWidth <= 0 || m.TileHeight <= 0 || !(r.Size.Width > 0 && r.Size.Height > 0) {
+	if m.TileWidth <= 0 || m.TileHeight <= 0 || !(r.Size.Width > 0 && r.Size.Height > 0) ||
+		!isFinitePoint(r.Origin) || math.IsInf(float64(r.Size.Width), 0) || math.IsInf(float64(r.Size.Height), 0) ||
+		!isFinitePoint(m.Origin) {
 		return nil
 	}
 	unbounded := m.hasChunkedLayer()
@@ -334,7 +336,7 @@ func (m *Tilemap) TilesInRect(r core.Bounds, mask TileFlags) []TileHit {
 // Raycast honors the map's Orientation (orthogonal, isometric, staggered, and hexagonal), StaggerAxis, StaggerIndex, HexSideLength, and Origin,
 // returning the world-space hit point, outward unit edge normal, and segment fraction T in [0, 1].
 func (m *Tilemap) Raycast(from, to core.Point, mask TileFlags) (RaycastHit, bool) {
-	if m.TileWidth <= 0 || m.TileHeight <= 0 {
+	if m.TileWidth <= 0 || m.TileHeight <= 0 || !isFinitePoint(from) || !isFinitePoint(to) || !isFinitePoint(m.Origin) {
 		return RaycastHit{}, false
 	}
 	unbounded := m.hasChunkedLayer()
@@ -634,9 +636,6 @@ func slabInterval(from, dir, minB, maxB float64) (t0, t1 float64, ok bool) {
 }
 
 func (m *Tilemap) tilesInRectProjected(r core.Bounds, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) []TileHit {
-	if !isFinitePoint(r.Origin) || math.IsInf(float64(r.Size.Width), 0) || math.IsInf(float64(r.Size.Height), 0) {
-		return nil
-	}
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)
 	hw, hh := tw/2, th/2
 	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
@@ -785,9 +784,6 @@ func (m *Tilemap) diamondLatticeToCell(a, b int) (col, row int) {
 }
 
 func (m *Tilemap) raycastDiamond(from, to core.Point, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) (RaycastHit, bool) {
-	if !isFinitePoint(from) || !isFinitePoint(to) {
-		return RaycastHit{}, false
-	}
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)
 	hw := tw / 2
 	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
@@ -936,7 +932,9 @@ func (m *Tilemap) raycastDiamond(from, to core.Point, mask TileFlags, unbounded 
 		} else {
 			a = int(math.Floor(pa))
 		}
-		a = min(max(a, minLatA), maxLatA)
+		if a < minLatA || a > maxLatA {
+			return RaycastHit{}, false
+		}
 	}
 
 	if m.Orientation == OrientationIsometric && tEnter > 0 && t0b >= t0a-eps {
@@ -961,7 +959,9 @@ func (m *Tilemap) raycastDiamond(from, to core.Point, mask TileFlags, unbounded 
 		} else {
 			b = int(math.Floor(pb))
 		}
-		b = min(max(b, minLatB), maxLatB)
+		if b < minLatB || b > maxLatB {
+			return RaycastHit{}, false
+		}
 	}
 
 	if col, row := m.diamondLatticeToCell(a, b); inBounds(col, row) {
@@ -1101,6 +1101,7 @@ type hexRayGeom struct {
 	flatTop    bool
 	staggerEvn bool
 	collinear  bool
+	hasGaps    bool
 }
 
 func (m *Tilemap) newHexRayGeom() hexRayGeom {
@@ -1115,6 +1116,7 @@ func (m *Tilemap) newHexRayGeom() hexRayGeom {
 		staggerEvn: m.StaggerIndex == StaggerEven,
 	}
 	if g.flatTop {
+		g.hasGaps = rawSide > tw+1e-12
 		s := min(rawSide, tw)
 		hx := (tw - s) / 2
 		g.collinear = hx <= 1e-12
@@ -1140,6 +1142,7 @@ func (m *Tilemap) newHexRayGeom() hexRayGeom {
 		}
 		return g
 	}
+	g.hasGaps = rawSide > th+1e-12
 	s := min(rawSide, th)
 	hy := (th - s) / 2
 	g.collinear = hy <= 1e-12
@@ -1276,10 +1279,213 @@ func (g *hexRayGeom) clipRay(q, r int, p0x, p0y, dx, dy, posEps, dirEps, tEps fl
 	return uIn, uOut, entryMask, true
 }
 
-func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) (RaycastHit, bool) {
-	if !isFinitePoint(from) || !isFinitePoint(to) {
+func (g *hexRayGeom) entryNormal(mask uint8) core.Point {
+	if g.collinear {
+		// Deduplicate collinear edge pairs that share the same outward normal so vertex corners are not double-weighted.
+		if g.flatTop {
+			if mask&(1<<1) != 0 && mask&(1<<2) != 0 {
+				mask &^= 1 << 2
+			}
+			if mask&(1<<4) != 0 && mask&(1<<5) != 0 {
+				mask &^= 1 << 5
+			}
+		} else {
+			if mask&(1<<0) != 0 && mask&(1<<5) != 0 {
+				mask &^= 1 << 0
+			}
+			if mask&(1<<2) != 0 && mask&(1<<3) != 0 {
+				mask &^= 1 << 3
+			}
+		}
+	}
+	var nx, ny float64
+	for e := range 6 {
+		if mask&(1<<e) != 0 {
+			nx += g.normals[e][0]
+			ny += g.normals[e][1]
+		}
+	}
+	return normalizeVec2(nx, ny)
+}
+
+func (g *hexRayGeom) enteredHexNormal(q, r int, hitLocalX, hitLocalY, dx, dy, posEps, dirEps float64, fallback core.Point) core.Point {
+	cx, cy := g.center(q, r)
+	lx, ly := hitLocalX-cx, hitLocalY-cy
+	var mask uint8
+	for e := range 6 {
+		n := g.normals[e]
+		if dx*n[0]+dy*n[1] >= -dirEps {
+			continue
+		}
+		if math.Abs(g.dists[e]-(lx*n[0]+ly*n[1])) <= posEps {
+			mask |= 1 << e
+		}
+	}
+	if mask != 0 {
+		return g.entryNormal(mask)
+	}
+	return fallback
+}
+
+// filterCollinearExitEdges drops the non-touching half of any collinear brick-wall edge pair at (hitLX, hitLY).
+func (g *hexRayGeom) filterCollinearExitEdges(exitEdges *[6]int, exitCount int, hitLX, hitLY, posEps float64) int {
+	if !g.collinear || exitCount < 2 {
+		return exitCount
+	}
+	var dropMask uint8
+	if !g.flatTop {
+		if hitLX < -posEps {
+			dropMask = (1 << 0) | (1 << 2)
+		} else if hitLX > posEps {
+			dropMask = (1 << 5) | (1 << 3)
+		}
+	} else {
+		if hitLY < -posEps {
+			dropMask = (1 << 2) | (1 << 4)
+		} else if hitLY > posEps {
+			dropMask = (1 << 1) | (1 << 5)
+		}
+	}
+	if dropMask == 0 {
+		return exitCount
+	}
+	kept := 0
+	for i := range exitCount {
+		if dropMask&(1<<exitEdges[i]) == 0 {
+			exitEdges[kept] = exitEdges[i]
+			kept++
+		}
+	}
+	if kept == 0 {
+		return exitCount
+	}
+	return kept
+}
+
+func (m *Tilemap) raycastHexGapped(g *hexRayGeom, fromX, fromY, ox, oy, dx, dy, tEnter, tExit, posEps, dirEps, tEps float64, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) (RaycastHit, bool) {
+	inBounds := func(col, row int) bool {
+		return col >= boundMinCol && col <= boundMaxCol && row >= boundMinRow && row <= boundMaxRow
+	}
+	var best RaycastHit
+	bestT := math.Inf(1)
+	hasBest := false
+	tryCell := func(col, row int) {
+		if !inBounds(col, row) {
+			return
+		}
+		id, flags, ok := m.cellMatch(col, row, mask, unbounded)
+		if !ok {
+			return
+		}
+		q, r := m.OffsetToAxial(col, row)
+		uIn, uOut, entryMask, hit := g.clipRay(q, r, fromX, fromY, dx, dy, posEps, dirEps, tEps)
+		if !hit || uIn > 1.0+tEps || uOut <= max(0.0, uIn)+tEps {
+			return
+		}
+		tHit := max(0.0, min(1.0, uIn))
+		if hasBest && tHit >= bestT-tEps {
+			return
+		}
+		var norm core.Point
+		if uIn >= -tEps && entryMask != 0 {
+			norm = g.entryNormal(entryMask)
+		}
+		best = RaycastHit{
+			Col: col, Row: row, TileID: id, Flags: flags,
+			Point:  core.Point{X: core.Points(ox + fromX + tHit*dx), Y: core.Points(oy + fromY + tHit*dy)},
+			Normal: norm,
+			T:      float32(tHit),
+		}
+		bestT = tHit
+		hasBest = true
+	}
+
+	if g.flatTop {
+		colW := (g.tw + g.rawSide) / 2
+		xA, xB := fromX+tEnter*dx, fromX+tExit*dx
+		xMin, xMax := min(xA, xB), max(xA, xB)
+		minCol := max(boundMinCol, int(math.Floor((xMin-g.tw)/colW)))
+		maxCol := min(boundMaxCol, int(math.Floor(xMax/colW)))
+		if minCol > maxCol {
+			return RaycastHit{}, false
+		}
+		colStart, colEnd, colStep := minCol, maxCol, 1
+		if dx < 0 {
+			colStart, colEnd, colStep = maxCol, minCol, -1
+		}
+		for col := colStart; ; col += colStep {
+			cx0 := float64(col) * colW
+			tb0, tb1, okB := slabInterval(fromX, dx, cx0, cx0+g.tw)
+			if okB {
+				bt0 := max(tEnter, tb0)
+				bt1 := min(tExit, tb1)
+				if bt0 <= bt1+tEps {
+					yOff := 0.0
+					if isStaggered(col, m.StaggerIndex) {
+						yOff = g.th / 2
+					}
+					yA, yB := fromY+bt0*dy, fromY+bt1*dy
+					yMin, yMax := min(yA, yB), max(yA, yB)
+					minRow := max(boundMinRow, int(math.Floor((yMin-yOff)/g.th))-1)
+					maxRow := min(boundMaxRow, int(math.Floor((yMax-yOff)/g.th))+1)
+					for row := minRow; row <= maxRow; row++ {
+						tryCell(col, row)
+					}
+					if hasBest {
+						return best, true
+					}
+				}
+			}
+			if col == colEnd {
+				break
+			}
+		}
 		return RaycastHit{}, false
 	}
+
+	rowH := (g.th + g.rawSide) / 2
+	yA, yB := fromY+tEnter*dy, fromY+tExit*dy
+	yMin, yMax := min(yA, yB), max(yA, yB)
+	minRow := max(boundMinRow, int(math.Floor((yMin-g.th)/rowH)))
+	maxRow := min(boundMaxRow, int(math.Floor(yMax/rowH)))
+	if minRow > maxRow {
+		return RaycastHit{}, false
+	}
+	rowStart, rowEnd, rowStep := minRow, maxRow, 1
+	if dy < 0 {
+		rowStart, rowEnd, rowStep = maxRow, minRow, -1
+	}
+	for row := rowStart; ; row += rowStep {
+		ry0 := float64(row) * rowH
+		tb0, tb1, okB := slabInterval(fromY, dy, ry0, ry0+g.th)
+		if okB {
+			bt0 := max(tEnter, tb0)
+			bt1 := min(tExit, tb1)
+			if bt0 <= bt1+tEps {
+				xOff := 0.0
+				if isStaggered(row, m.StaggerIndex) {
+					xOff = g.tw / 2
+				}
+				xA, xB := fromX+bt0*dx, fromX+bt1*dx
+				xMin, xMax := min(xA, xB), max(xA, xB)
+				minCol := max(boundMinCol, int(math.Floor((xMin-xOff)/g.tw))-1)
+				maxCol := min(boundMaxCol, int(math.Floor((xMax-xOff)/g.tw))+1)
+				for col := minCol; col <= maxCol; col++ {
+					tryCell(col, row)
+				}
+				if hasBest {
+					return best, true
+				}
+			}
+		}
+		if row == rowEnd {
+			break
+		}
+	}
+	return RaycastHit{}, false
+}
+
+func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) (RaycastHit, bool) {
 	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
 	fromX, fromY := float64(from.X)-ox, float64(from.Y)-oy
 	dx := float64(to.X) - float64(from.X)
@@ -1348,6 +1554,10 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 
 	const tEps = 1e-11
 	dirEps := math.Hypot(dx, dy) * 1e-12
+	if g.hasGaps {
+		return m.raycastHexGapped(&g, fromX, fromY, ox, oy, dx, dy, tEnter, tExit, posEps, dirEps, tEps, mask, unbounded, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
+	}
+
 	p0x := fromX + tEnter*dx
 	p0y := fromY + tEnter*dy
 
@@ -1387,14 +1597,7 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 		if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
 			var norm core.Point
 			if startUIn >= -tEps && startMask != 0 {
-				var nx, ny float64
-				for e := range 6 {
-					if startMask&(1<<e) != 0 {
-						nx += g.normals[e][0]
-						ny += g.normals[e][1]
-					}
-				}
-				norm = normalizeVec2(nx, ny)
+				norm = g.entryNormal(startMask)
 			}
 			return RaycastHit{
 				Col: col, Row: row, TileID: id, Flags: flags,
@@ -1406,6 +1609,7 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 	}
 
 	tCurr := tEnter
+	zeroSteps := 0
 	for {
 		cx, cy := g.center(q, r)
 		curX := fromX + tCurr*dx
@@ -1434,61 +1638,30 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 		if exitCount == 0 || math.IsInf(uNext, 1) {
 			return RaycastHit{}, false
 		}
-		if uNext < 0 {
+		if uNext <= 0 {
 			uNext = 0
+			zeroSteps++
+			if zeroSteps > 8 {
+				return RaycastHit{}, false
+			}
+		} else {
+			zeroSteps = 0
 		}
 		tNext := tCurr + uNext
 		if tNext > tExit+tEps {
 			return RaycastHit{}, false
 		}
 		tc := min(tNext, 1.0)
+		hitLocalX := fromX + tNext*dx
+		hitLocalY := fromY + tNext*dy
 		hitPt := core.Point{
 			X: core.Points(ox + fromX + tc*dx),
 			Y: core.Points(oy + fromY + tc*dy),
 		}
 
-		// When s >= th (pointy) or s >= tw (flat), two adjacent edges are collinear; disambiguate interior points from the shared vertex.
-		if exitCount == 2 && g.collinear {
-			a, b := exitEdges[0], exitEdges[1]
-			e1, e2 := a, b
-			if a == 0 && b == 5 {
-				e1, e2 = 5, 0
-			}
-			hitLX := (fromX + tNext*dx) - cx
-			hitLY := (fromY + tNext*dy) - cy
-			if !g.flatTop && ((e1 == 5 && e2 == 0) || (e1 == 2 && e2 == 3)) {
-				if hitLX < -posEps {
-					if e1 == 5 {
-						exitEdges[0] = 5
-					} else {
-						exitEdges[0] = 3
-					}
-					exitCount = 1
-				} else if hitLX > posEps {
-					if e1 == 5 {
-						exitEdges[0] = 0
-					} else {
-						exitEdges[0] = 2
-					}
-					exitCount = 1
-				}
-			} else if g.flatTop && ((e1 == 1 && e2 == 2) || (e1 == 4 && e2 == 5)) {
-				if hitLY < -posEps {
-					if e1 == 1 {
-						exitEdges[0] = 1
-					} else {
-						exitEdges[0] = 5
-					}
-					exitCount = 1
-				} else if hitLY > posEps {
-					if e1 == 1 {
-						exitEdges[0] = 2
-					} else {
-						exitEdges[0] = 4
-					}
-					exitCount = 1
-				}
-			}
+		// When s >= th (pointy) or s >= tw (flat), two adjacent edges are collinear; filter non-touching halves for any multi-edge tie.
+		if exitCount >= 2 && g.collinear {
+			exitCount = g.filterCollinearExitEdges(&exitEdges, exitCount, hitLocalX-cx, hitLocalY-cy, posEps)
 		}
 
 		if exitCount == 1 {
@@ -1499,10 +1672,11 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 			if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
 				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
 					n := g.normals[e]
+					fallback := core.Point{X: core.Points(-n[0]), Y: core.Points(-n[1])}
 					return RaycastHit{
 						Col: col, Row: row, TileID: id, Flags: flags,
 						Point:  hitPt,
-						Normal: core.Point{X: core.Points(-n[0]), Y: core.Points(-n[1])},
+						Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
 						T:      float32(tc),
 					}, true
 				}
@@ -1510,11 +1684,80 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 			continue
 		}
 
-		// Two adjacent exit edges tied at a vertex: order (e1, e2) clockwise so e2 == (e1+1)%6.
-		e1, e2 := exitEdges[0], exitEdges[1]
-		if e1 == 0 && e2 == 5 {
-			e1, e2 = 5, 0
+		// Handle degenerate >=3-edge ties (e.g., tiny HexSideLength) or non-adjacent 2-edge ties via exact clipRay against neighbors.
+		adjacentPair := false
+		var e1, e2 int
+		if exitCount == 2 {
+			e1, e2 = exitEdges[0], exitEdges[1]
+			if e1 == 0 && e2 == 5 {
+				e1, e2 = 5, 0
+			}
+			adjacentPair = (e1+1)%6 == e2
 		}
+		if !adjacentPair {
+			nextFound := false
+			for i := range exitCount {
+				e := exitEdges[i]
+				nq, nr := q+g.steps[e][0], r+g.steps[e][1]
+				uIn, uOut, entryMask, ok := g.clipRay(nq, nr, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, tEps)
+				if !ok || uIn > tEps || uOut <= tEps {
+					continue
+				}
+				q, r = nq, nr
+				tCurr = tNext
+				nextFound = true
+				if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
+					if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+						n := g.normals[e]
+						fallback := core.Point{X: core.Points(-n[0]), Y: core.Points(-n[1])}
+						if entryMask != 0 {
+							fallback = g.entryNormal(entryMask)
+						}
+						return RaycastHit{
+							Col: col, Row: row, TileID: id, Flags: flags,
+							Point:  hitPt,
+							Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
+							T:      float32(tc),
+						}, true
+					}
+				}
+				break
+			}
+			if !nextFound {
+				for e := range 6 {
+					nq, nr := q+g.steps[e][0], r+g.steps[e][1]
+					uIn, uOut, entryMask, ok := g.clipRay(nq, nr, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, tEps)
+					if !ok || uIn > tEps || uOut <= tEps {
+						continue
+					}
+					q, r = nq, nr
+					tCurr = tNext
+					nextFound = true
+					if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
+						if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+							n := g.normals[e]
+							fallback := core.Point{X: core.Points(-n[0]), Y: core.Points(-n[1])}
+							if entryMask != 0 {
+								fallback = g.entryNormal(entryMask)
+							}
+							return RaycastHit{
+								Col: col, Row: row, TileID: id, Flags: flags,
+								Point:  hitPt,
+								Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
+								T:      float32(tc),
+							}, true
+						}
+					}
+					break
+				}
+			}
+			if !nextFound {
+				return RaycastHit{}, false
+			}
+			continue
+		}
+
+		// Two adjacent exit edges tied at a vertex: (e1, e2) ordered clockwise so e2 == (e1+1)%6.
 		qB, rB := q+g.steps[e1][0], r+g.steps[e1][1]
 		qC, rC := q+g.steps[e2][0], r+g.steps[e2][1]
 		nBC := g.normals[(e1+2)%6]
@@ -1526,10 +1769,11 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 			if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
 				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
 					n1 := g.normals[e1]
+					fallback := normalizeVec2(-n1[0]+nBC[0], -n1[1]+nBC[1])
 					return RaycastHit{
 						Col: col, Row: row, TileID: id, Flags: flags,
 						Point:  hitPt,
-						Normal: normalizeVec2(-n1[0]+nBC[0], -n1[1]+nBC[1]),
+						Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
 						T:      float32(tc),
 					}, true
 				}
@@ -1540,10 +1784,11 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 			if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
 				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
 					n2 := g.normals[e2]
+					fallback := normalizeVec2(-n2[0]-nBC[0], -n2[1]-nBC[1])
 					return RaycastHit{
 						Col: col, Row: row, TileID: id, Flags: flags,
 						Point:  hitPt,
-						Normal: normalizeVec2(-n2[0]-nBC[0], -n2[1]-nBC[1]),
+						Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
 						T:      float32(tc),
 					}, true
 				}
@@ -1581,10 +1826,11 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 				tCurr = tNext
 				if hitB {
 					n1 := g.normals[e1]
+					fallback := core.Point{X: core.Points(-n1[0]), Y: core.Points(-n1[1])}
 					return RaycastHit{
 						Col: bCol, Row: bRow, TileID: idB, Flags: flagsB,
 						Point:  hitPt,
-						Normal: core.Point{X: core.Points(-n1[0]), Y: core.Points(-n1[1])},
+						Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
 						T:      float32(tc),
 					}, true
 				}
@@ -1593,10 +1839,11 @@ func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool
 				tCurr = tNext
 				if hitC {
 					n2 := g.normals[e2]
+					fallback := core.Point{X: core.Points(-n2[0]), Y: core.Points(-n2[1])}
 					return RaycastHit{
 						Col: cCol, Row: cRow, TileID: idC, Flags: flagsC,
 						Point:  hitPt,
-						Normal: core.Point{X: core.Points(-n2[0]), Y: core.Points(-n2[1])},
+						Normal: g.enteredHexNormal(q, r, hitLocalX, hitLocalY, dx, dy, posEps, dirEps, fallback),
 						T:      float32(tc),
 					}, true
 				}
