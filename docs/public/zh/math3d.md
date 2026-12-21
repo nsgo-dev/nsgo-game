@@ -22,7 +22,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/math3d"
 | 变换顺序 | `TRS`（`T * R * S`） | 先缩放、再旋转、最后平移 |
 | 裁剪空间深度（NDC） | 默认 `[0, 1]`（`ZO`） | 适配 WebGPU / Metal / Vulkan；`[-1, 1]` 可用 `*NO` 变体 |
 | 四元数 | `(X, Y, Z, W)` | 单位四元数 `{0, 0, 0, 1}`；与 glTF 2.0 `[x, y, z, w]` 一致 |
-| 欧拉角顺序 | 默认内旋 `YXZ` | `Ry(yaw) * Rx(pitch) * Rz(roll)`；`XYZ` 可用 `*XYZ` 变体 |
+| 欧拉角顺序 | 默认内旋 `YXZ`；支持全部 6 种 | `QuatFromEuler`（`YXZ`）、`*XYZ`，或 `EulerOrder`（`XYZ`、`YXZ`、`ZXY`、`ZYX`、`YZX`、`XZY`） |
 
 ## 坐标系
 
@@ -94,17 +94,20 @@ mvp := proj.Mul(view).Mul(model)
 
 - **双覆盖等价**：`q` 与 `-q` 表示同一个 3D 旋转。`Slerp` 与 `Nlerp` 会在 `q.Dot(b) < 0` 时自动取反目标四元数，确保始终沿**最短弧**插值。
 - **乘法组合**：`q1.Mul(q2)` 先应用 `q2` 再应用 `q1`，与 `q1.ToMat4().Mul(q2.ToMat4())` 完全一致。
-- **欧拉角**：`QuatFromEuler(pitch, yaw, roll)` 与 `ToEuler()` 采用相机与角色常用的内旋 **YXZ** 顺序（`Ry(yaw) * Rx(pitch) * Rz(roll)`）；需要内旋 **XYZ** 顺序（`Rx(x) * Ry(y) * Rz(z)`）时可使用 `QuatFromEulerXYZ` 与 `ToEulerXYZ`。两者都以 float64 提取，偏航与横滚在接近 ±90° 万向节极点时仍能分开，只有恰好锁死时才把横滚并入偏航。
+- **欧拉角**：`QuatFromEuler(pitch, yaw, roll)` 与 `ToEuler()` 采用相机与角色常用的内旋 **YXZ** 顺序（`Ry(yaw) * Rx(pitch) * Rz(roll)`）；需要内旋 **XYZ** 顺序（`Rx(x) * Ry(y) * Rz(z)`）时可使用 `QuatFromEulerXYZ` 与 `ToEulerXYZ`。全部六种内旋顺序（`EulerXYZ`、`EulerYXZ`、`EulerZXY`、`EulerZYX`、`EulerYZX`、`EulerXZY`）均可通过 `Euler`、`QuatFromEulerOrder`、`ToEulerOrder` 与 `Mat4FromEulerOrder` 使用，其中 `Euler{X, Y, Z}` 始终分别对应绕 X、Y、Z 轴的旋转角。所有提取都以 float64 计算，外侧两轴在接近 ±90° 万向节极点时仍能分开，只有恰好锁死时才把第三轴并入第一轴。
+- **最短弧对齐**：`QuatFromUnitVectors(from, to)` 构造将方向 `from` 旋到 `to` 的最短弧旋转（内部归一化，反向向量使用确定的正交轴做 180° 旋转）。`Quat.AngleTo` 与 `Quat.RotateTowards` 用于度量与按步长逼近最短弧角度。
 - **朝向与视图矩阵**：`LookRotation(forward, up)` 构造一个世界朝向四元数，使物体局部 `-Z` 对齐 `forward`、局部 `+Y` 尽量朝向 `up`。对于位于 `eye`、看向 `target` 的相机，`Transform{Pos: eye, Rot: LookRotation(target.Sub(eye), up), Scale: Vec3One()}.ToMat4()` 恰好是 `LookAt(eye, target, up)` 的逆矩阵。
 
 `Transform` 组合了 `Pos`、`Rot` 与 `Scale`，用于场景层级与插值（`Lerp` 对位置和缩放线性插值，对旋转使用 `Slerp`）。`parent.Mul(child)` 直接组合父子 TRS；若父节点含非均匀缩放且子节点带旋转（会产生切变），请转为 `Mat4` 相乘。同样，`t.Inverse()` 在 `Mul` 意义下抵消 `t`，但只有刚体变换、均匀缩放或不带旋转的变换才是几何意义上的逆：旋转下的非均匀缩放，其逆会产生切变，不是 TRS。`t.InverseMat4()` 对任何变换都返回精确的逆矩阵（缩放分量为零或逆矩阵会超出 `float32` 范围时返回 `false`），需要把世界坐标点变回非均匀缩放的局部空间时请使用它。
 
 ## 包围体、射线、平面与视锥体
 
-- **`AABB`**：轴对齐包围盒 `{Min, Max}`。通过 `AABBEmpty()` 创建空包围盒并用 `ExpandPoint` / `Union` 扩展，`Transform(m)` 可计算变换后的紧凑包围盒。
-- **`Sphere`**：包围球 `{Center, Radius}`，支持 `Contains`、`IntersectsSphere` 与 `IntersectsAABB`。
-- **`Plane`**：平面 `{Normal, D}`，满足 `Normal · p + D = 0`。经 `Normalized()` 归一化后，`SignedDist(p)` 返回有符号欧氏距离（法线指向的一侧为正）。
-- **`Ray`**：射线 `P(t) = Origin + t * Dir`（`t >= 0`），提供 `IntersectAABB`（slab 算法）、`IntersectSphere`、`IntersectPlane` 与 `IntersectTriangle`（双面 Möller–Trumbore 算法，返回 `(t, u, v, hit)`）。平行判定按向量长度取相对阈值，很小的三角形和很短的射线方向也能命中。
+- **`AABB`**：轴对齐包围盒 `{Min, Max}`。通过 `AABBEmpty()` 创建空包围盒并用 `ExpandPoint` / `Union` 扩展，支持 `Intersect`、`ClampPoint` / `ClosestPoint`、`BoundingSphere` 与紧凑世界空间变换 `Transform(m)`。
+- **`Sphere`**：包围球 `{Center, Radius}`，支持 `Contains`、`IntersectsSphere`、`IntersectsAABB`、`ExpandPoint`、`Union` 与 `Transform`。
+- **`Plane`**：平面 `{Normal, D}`，满足 `Normal · p + D = 0`，可由 `PlaneFromPointNormal` 或逆时针三点 `PlaneFromCoplanarPoints` 构造。经 `Normalized()` 归一化后，`SignedDist(p)` 返回有符号欧氏距离（法线指向的一侧为正），并提供 `ProjectPoint`、`IntersectLine` 与 `Transform`。
+- **`Ray`**：射线 `P(t) = Origin + t * Dir`（`t >= 0`），提供 `IntersectAABB`（slab 算法）、`IntersectSphere`、`IntersectPlane`、`IntersectTriangle`（双面 Möller–Trumbore 算法，返回 `(t, u, v, hit)`）、`ClosestPointToPoint`、`DistanceSqToSegment` 以及保持参数 `t` 不变的仿射 `Transform`。平行判定按向量长度取相对阈值，很小的三角形和很短的射线方向也能命中。
+- **`Triangle` 与 `Line3`**：`Triangle{A, B, C}` 采用逆时针正面绕序（`Normal`、`Area`、`Midpoint`、`IsFrontFacing`、`Barycoord`、投影到平面的 `ContainsPoint` 与 `ClosestPoint`）。`Line3{Start, End}` 提供 `Delta`、`Distance`、`At` 以及可选钳制到线段的 `ClosestPointToPoint` / `ClosestPointToPointParameter`。
+- **`Spherical` 与 `Cylindrical`**：右手 Y 轴向上的球坐标与柱坐标转换（`SphericalFromVec3`/`ToVec3`、`CylindricalFromVec3`/`ToVec3`）。`Spherical{Radius, Phi, Theta}` 中极角 `Phi` 从 `+Y` 起算、范围为 `[0, π]`，方位角 `Theta` 绕 `+Y` 从 `+Z` 转向 `+X`，`ClampPoles()` 可避免轨道相机贴近 ±Y 极点。`Cylindrical{Radius, Theta, Y}` 中 `Radius` 为 XZ 平面内的水平半径，方位角 `Theta` 从 `+Z` 转向 `+X`，`Y` 为高度。
 - **`Frustum`**：由 6 个指向内部、已归一化的平面（`FrustumLeft` 至 `FrustumFar`）组成的视锥体，使用 Gribb–Hartmann 算法从任意透视或正交视图投影矩阵提取（`[0, 1]` 用 `FrustumFromMat4`，`[-1, 1]` 用 `FrustumFromMat4NO`），支持 `ContainsPoint`、`IntersectsSphere` 与 `IntersectsAABB`。恰好落在平面上的点视为在内部，并按平面到原点的距离留出少量余量，避免浮点舍入把远处远平面上的几何体剔除。
 
 ```go

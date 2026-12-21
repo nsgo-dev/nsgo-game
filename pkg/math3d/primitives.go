@@ -88,12 +88,8 @@ func (t Triangle) ClosestPoint(p Vec3) Vec3 {
 
 	// Edge region of AB.
 	vc := d1*d4 - d3*d2
-	if vc <= 0 && d1 >= 0 && d3 <= 0 {
-		denom := d1 - d3
-		if denom == 0 {
-			return t.A
-		}
-		v := d1 / denom
+	if vc <= 0 && d1 >= 0 && d3 <= 0 && d1 > d3 {
+		v := d1 / (d1 - d3)
 		return Vec3{
 			float32(ax + v*abx),
 			float32(ay + v*aby),
@@ -111,12 +107,8 @@ func (t Triangle) ClosestPoint(p Vec3) Vec3 {
 
 	// Edge region of AC.
 	vb := d5*d2 - d1*d6
-	if vb <= 0 && d2 >= 0 && d6 <= 0 {
-		denom := d2 - d6
-		if denom == 0 {
-			return t.A
-		}
-		w := d2 / denom
+	if vb <= 0 && d2 >= 0 && d6 <= 0 && d2 > d6 {
+		w := d2 / (d2 - d6)
 		return Vec3{
 			float32(ax + w*acx),
 			float32(ay + w*acy),
@@ -126,12 +118,8 @@ func (t Triangle) ClosestPoint(p Vec3) Vec3 {
 
 	// Edge region of BC.
 	va := d3*d6 - d5*d4
-	if va <= 0 && (d4-d3) >= 0 && (d5-d6) >= 0 {
-		denom := (d4 - d3) + (d5 - d6)
-		if denom == 0 {
-			return t.B
-		}
-		w := (d4 - d3) / denom
+	if va <= 0 && (d4-d3) >= 0 && (d5-d6) >= 0 && (d4-d3)+(d5-d6) > 0 {
+		w := (d4 - d3) / ((d4 - d3) + (d5 - d6))
 		return Vec3{
 			float32(bx + w*(cx-bx)),
 			float32(by + w*(cy-by)),
@@ -226,14 +214,15 @@ type Spherical struct {
 // SphericalFromVec3 converts Cartesian coordinates v into right-handed Y-up
 // spherical coordinates. At the origin, the zero Spherical is returned.
 func SphericalFromVec3(v Vec3) Spherical {
-	r := v.Len()
+	vx, vy, vz := float64(v.X), float64(v.Y), float64(v.Z)
+	r := math.Sqrt(vx*vx + vy*vy + vz*vz)
 	if r == 0 {
 		return Spherical{}
 	}
 	return Spherical{
-		Radius: r,
-		Phi:    float32(math.Acos(float64(Clamp(v.Y/r, -1, 1)))),
-		Theta:  float32(math.Atan2(float64(v.X), float64(v.Z))),
+		Radius: float32(r),
+		Phi:    float32(math.Atan2(math.Hypot(vx, vz), vy)),
+		Theta:  float32(math.Atan2(vx, vz)),
 	}
 }
 
