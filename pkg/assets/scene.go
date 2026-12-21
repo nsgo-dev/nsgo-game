@@ -42,6 +42,18 @@ type scenePlan struct {
 	depSpecs  []string
 	subScenes []string
 	deps      []sceneformat.Dependency
+	// chunkDirs are the chunk directories of the scene's streamed tilemaps (sceneformat.DependencyChunks), whose files Build and the built scene read as they stream rather than at load.
+	chunkDirs []string
+}
+
+// streamsFile reports whether p is a file in one of the plan's chunk directories.
+func (p *scenePlan) streamsFile(file string) bool {
+	for _, dir := range p.chunkDirs {
+		if strings.HasPrefix(file, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 type groupSceneState struct {
@@ -385,6 +397,10 @@ func (s *groupSceneState) startScene(gen uint64, loadCtx context.Context, readFn
 			for _, dep := range deps {
 				if dep.Kind == sceneformat.DependencyScene {
 					plan.subScenes = append(plan.subScenes, dep.Path)
+					continue
+				}
+				if dep.Kind == sceneformat.DependencyChunks {
+					plan.chunkDirs = append(plan.chunkDirs, dep.Path)
 					continue
 				}
 				plan.deps = append(plan.deps, dep)
@@ -866,7 +882,28 @@ func (r *memSceneResolver) ReadFile(p string) ([]byte, error) {
 	if data, ok := r.s.g.bytes[p]; ok {
 		return data, nil
 	}
+	if r.plan != nil && r.plan.streamsFile(p) {
+		return r.s.g.readStreamedFile(p)
+	}
 	return nil, fmt.Errorf("file %q not preloaded", p)
+}
+
+// readStreamedFile reads p, a chunk file a scene's streamed tilemap reads as it runs (sceneformat.DependencyChunks), from the group's file system, or else the manager's (WithFS). Streaming reads it synchronously on the engine goroutine, where the app's resources, which arrive on that goroutine, cannot be read, so it needs one of them. A file neither holds is fs.ErrNotExist, an empty chunk.
+func (g *Group) readStreamedFile(p string) ([]byte, error) {
+	var err error
+	for _, fsys := range [...]fs.FS{g.fs, g.m.fs} {
+		if fsys == nil {
+			continue
+		}
+		var data []byte
+		if data, err = fs.ReadFile(fsys, p); !errors.Is(err, fs.ErrNotExist) {
+			return data, err
+		}
+	}
+	if err == nil {
+		return nil, fmt.Errorf("streaming chunk file %q needs a file system to read it from: mount one with Group.SetFS or WithFS", p)
+	}
+	return nil, err
 }
 
 func (r *memSceneResolver) Image(p string) (core.ImageSource, error) {
@@ -1122,6 +1159,7 @@ type sceneReloadJob struct {
 	rawBytes        int64
 	subScenes       []string
 	deps            []sceneformat.Dependency
+	chunkDirs       []string
 	stagedAtlases   map[string]*sprite.Atlas
 	stagedAtlasMeta map[string]sceneAtlasPaths
 	stagedImages    map[string]core.ImageSource
@@ -1452,6 +1490,10 @@ func (j *sceneReloadJob) fetch(ctx context.Context) {
 			j.subScenes = append(j.subScenes, dep.Path)
 			continue
 		}
+		if dep.Kind == sceneformat.DependencyChunks {
+			j.chunkDirs = append(j.chunkDirs, dep.Path)
+			continue
+		}
 		j.deps = append(j.deps, dep)
 	}
 
@@ -1667,6 +1709,7 @@ func (j *sceneReloadJob) apply(m *Manager, replacedExplicit map[explicitAssetKey
 		resolved:  j.resolved,
 		subScenes: j.subScenes,
 		deps:      j.deps,
+		chunkDirs: j.chunkDirs,
 	}
 
 	// Temporarily update existing *sprite.Atlas pointers in place so sceneformat.Build

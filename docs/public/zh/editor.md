@@ -64,6 +64,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 - **外部地图（`source`）**：从项目根目录起以斜杠分隔的路径，指向 Tiled 地图（`.tmj` 或 `.tmx`）或 LDtk 项目（`.ldtk`）；对 LDtk，`level` 指定要构建的关卡（版本 2），不写则构建项目的第一个关卡。
 - **内联网格**：包含 `tileWidth`、`tileHeight`、`width`、`height`，以及 `tileset`（帧名按从 1 开始的瓦片 ID `"1"`、`"2"`…… 索引的图集名）或 `tilesetFile`（版本 2+，YAML 图块集 `*.tileset.yaml` 的路径）、可选的 `offsetX` / `offsetY`（版本 3，以图层点数偏移 `(0, 0)` 单元格），配合长度为 `width * height` 的行主序 `data`（`0` 表示空瓦片；使用 `tilesetFile` 时，ID `n` 放置局部瓦片 `n - 1`）。
 - **分层网格**（版本 2）：包含 `tileWidth`、`tileHeight`、`width`、`height`、可选的 `offsetX` / `offsetY`（版本 3）、`tilesetFile`（YAML 图块集 `*.tileset.yaml` 的路径，见 [YAML 图块集](tilemap.md#yaml-图块集)，单元格放置的就是它的瓦片），以及 `tileLayers`：最多 `MaxTileLayers` 个按顺序绘制的命名瓦片图层。
+- **流式网格**（版本 2）：用 `chunks` 代替 `width`、`height` 和各图层 `rows` 的分层网格，用于大到无法一次载入的地图。
 
 分层网格的图块集只定义一次每个瓦片的标志、属性、碰撞形状、动画和地形，地图只负责放置瓦片。每个瓦片图层有 `name`、可选的 `visible`（默认 `true`）和 `opacity`（默认 `1`），以及 `rows`：从上到下共 `height` 行，每行 `width` 个以空格分隔的单元格。单元格为空时写 `.`，否则写瓦片在图块集中的局部 ID（`0`、`1`……），后面可以跟 `h`、`v`、`d` 中的任意几个，分别表示水平、垂直和沿对角线翻转，与 Tiled 的翻转位相同，因此 `3hv` 是旋转了半圈的瓦片 3。一行可以用多余的空格对齐单元格，字母也可以任意顺序书写；`Encode` 统一写成单个空格、字母按 `h`、`v`、`d` 的顺序，于是每一行在 diff 中都是一行。
 
@@ -96,6 +97,21 @@ layers:
 `TileLayerDoc.Cell`、`SetCell` 和 `Cells` 以瓦片值读写图层的单元格，即构建后它们的 GID：空单元格为 `0`，否则为局部 ID 加 1，并带上 `tilemap.FlipHorizontal`、`FlipVertical` 和 `FlipDiagonal` 翻转位；`ParseTileRow` 和 `FormatTileRow` 对单独一行做同样的事。单元格还支持在 `h`、`v`、`d` 之外附带可选的正整数备选瓦片后缀 `a<alt>`（例如 `12a1` 或 `12hva1`，`Encode` 会规范化为按 `h`、`v`、`d` 排序后再接 `a<alt>`）；`TileLayerDoc.TileCell`、`SetTileCell`、`TileCells`、`ParseTileRowCells` 与 `FormatTileRowCells` 读写同时包含 GID 与备选 ID 的 `tilemap.TileCell`。
 
 `Build` 把图集帧组成的单一网格变成精灵批次（`BuiltLayer.Tilemap`），把分层网格、引用 `tilesetFile` 的单层内联网格或外部地图变成 `tilemap.Tilemap`（`BuiltLayer.Map`）。这个地图带有图块集的标志、属性、类型化自定义数据、备选瓦片、形状、动画和地形，因此在图层坐标中可以回答 `FlagsAt`、`TileProperties`、`TileData`、`TilesInRect` 和 `Raycast`，可以直接交给 `physics.MoveAndSlide` 参与碰撞，也可以交给 `tileshape.New` 生成斜坡与遮挡体。当版本 2 图块集声明了 `scenes` 时，`Build` 会把每个放置的场景瓦片实例化为图层的子对象，ID 为 `<layer>/<col>_<row>`（使其组件、光照与连接正常工作），并挂接 `Tilemap.SetTile` 在运行时动态增删场景瓦片实例；带有非零 `z` 的备选瓦片会按 Z 顺序与同层对象交错绘制，并把自身 `tint` 与图层着色及场景 `modulate` 相乘。`BuiltScene.Draw` 只绘制虚拟视口内的地图瓦片（世界坐标图层按相机看到的范围），除非场景没有虚拟尺寸或设置了 `DrawAllTiles`，编辑器的编辑视图就会设置它；`BuiltScene.Update(dt)` 推进动画瓦片。
+
+流式网格的 `chunks` 包含：`dir`，从项目根目录起的文件夹，其中每个瓦片图层一个以图层名命名的子文件夹；`size`，区块边长（瓦片数，2 到 256 之间的 2 的幂）；可选的 `format`，`yaml`（默认）或 `json`；以及可选的 `radius`，在视野覆盖的区块之外再保持载入多少圈区块（0 到 `MaxChunkRadius`）。每个子文件夹存放 `chunk_<x>_<y>.yaml` 文件，格式为 `tilemap.DirChunkStore` 写出的 `tilemap.ChunkDoc`，其中 GID `n + 1` 放置 `tilesetFile` 的局部瓦片 `n`；没有文件的区块为空。`Build` 把每个瓦片图层变成 `BuiltLayer.Map` 中的分块图层，并在 `BuiltLayer.ChunkStreams` 中为它建立一个 `tilemap.ChunkStream`，然后载入场景视野覆盖的区块，因此损坏的区块文件会让构建失败；`BuiltScene.Update` 随相机移动或缩放载入、卸载区块，保留游戏编辑过的区块，之后载入失败的区块文件由 `LastChunkError` 报告。瓦片标志和碰撞形状来自图块集，因此随瓦片一起流式载入；场景的对象、光照、导航区域和遮挡体仍留在场景中。`sceneformat.Dependencies` 把该文件夹列为 `chunks` 依赖，`game check` 检查其中每个区块文件，`assets` 在流式载入时通过分组或管理器的文件系统（`Group.SetFS` 或 `WithFS`）读取这些文件。
+
+```yaml
+layers:
+  - name: world
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      tilesetFile: tilesets/cave.tileset.yaml
+      chunks: {dir: maps/world.chunks, size: 16, radius: 1}
+      tileLayers:
+        - name: floor   # maps/world.chunks/floor/chunk_<x>_<y>.yaml
+        - name: deco
+```
 
 `Build` 通过解析器的 `FileResolver`（`ReadFile`）读取 YAML 图块集、Tiled 地图及其外部图块集和 LDtk 项目，Tiled 或 LDtk 文件中的路径相对于该文件所在目录；图片在解析器实现了 `ImageResolver`（`Image`）时由它加载，否则按路径命名（`core.ImageSource{URI: path}`）。`FSAssets` 从 `fs.FS` 读取项目文件，因此引用 `.tmj`、`.ldtk` 或 `.tileset.yaml` 的场景无需游戏自己编写解析器即可构建。实现了 `TilemapResolver` 的解析器仍会像以前一样自行把每个 `source` 加载为 `TilemapDoc`，但指定了 LDtk `level` 的 source 除外：`Tilemap(source)` 无法接收关卡名，因此 `Build` 通过 `FileResolver` 读取它。
 

@@ -2030,6 +2030,7 @@ func mergeCloneTilemapDoc(t *sceneformat.TilemapDoc) *sceneformat.TilemapDoc {
 	}
 	cp := *t
 	cp.Data = slices.Clone(t.Data)
+	cp.Chunks = clonePtr(t.Chunks)
 	if len(t.TileLayers) > 0 {
 		cp.TileLayers = make([]sceneformat.TileLayerDoc, len(t.TileLayers))
 		for i, tl := range t.TileLayers {
@@ -2153,6 +2154,8 @@ func applyTilemapFieldFrom(dst **sceneformat.TilemapDoc, src *sceneformat.Tilema
 		} else {
 			(*dst).TileLayers = nil
 		}
+	case "chunks":
+		(*dst).Chunks = clonePtr(src.Chunks)
 	}
 }
 

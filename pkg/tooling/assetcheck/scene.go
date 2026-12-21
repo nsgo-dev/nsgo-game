@@ -1860,7 +1860,7 @@ func (s *sceneCheck) pos(steps ...string) (int, int) {
 	return line, col
 }
 
-// tilemap checks a tilemap definition at steps: an external source must be a Tiled map or LDtk project that checks, with the level it names, an inline grid's tileset atlas must have a frame for every tile ID it uses, and a layered grid's YAML tileset must check and hold every tile its cells place.
+// tilemap checks a tilemap definition at steps: an external source must be a Tiled map or LDtk project that checks, with the level it names, an inline grid's tileset atlas must have a frame for every tile ID it uses, a layered grid's YAML tileset must check and hold every tile its cells place, and a streamed grid's chunk files must check (sceneCheck.chunks).
 func (s *sceneCheck) tilemap(tm *sceneformat.TilemapDoc, steps ...string) {
 	switch {
 	case tm.IsExternal():
@@ -1901,6 +1901,10 @@ func (s *sceneCheck) tilemap(tm *sceneformat.TilemapDoc, steps ...string) {
 		}
 		doc := s.checkYAMLTileset(p)
 		if doc == nil {
+			return
+		}
+		if tm.IsStreamed() {
+			s.chunks(tm, doc, p, steps...)
 			return
 		}
 		count := doc.Count()

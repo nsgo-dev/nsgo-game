@@ -1034,3 +1034,69 @@ layers:
 		t.Fatalf("ReloadAsset rebuilt viewer=%v owner=%v, want both", viewerAfter != viewerBefore, ownerAfter != ownerBefore)
 	}
 }
+
+const sceneTestStreamedYAML = `version: 2
+name: World
+virtualWidth: 32
+virtualHeight: 32
+camera:
+  x: 16
+  "y": 16
+layers:
+  - name: terrain
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      tilesetFile: tiles/ground.tileset.yaml
+      chunks:
+        dir: maps/world.chunks
+        size: 2
+      tileLayers:
+        - name: floor
+`
+
+func TestGroupAddSceneStreamsChunkFiles(t *testing.T) {
+	files := sceneTestFiles()
+	files["scenes/world.scene.yaml"] = &fstest.MapFile{Data: []byte(sceneTestStreamedYAML)}
+	files["maps/world.chunks/floor/chunk_0_0.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nx: 0\n\"y\": 0\nsize: 2\nruns: [\"2*4\"]\n")}
+	files["maps/world.chunks/floor/chunk_5_0.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nx: 5\n\"y\": 0\nsize: 2\nruns: [\"3*4\"]\n")}
+
+	load := func(t *testing.T, opt assets.Option) (*assets.Group, *nsgotest.App, error) {
+		var group *assets.Group
+		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			group = assets.NewManager(cx, opt).Group("world").AddScene("world", "scenes/world.scene.yaml", nil)
+			return core.View{}
+		})
+		done := make(chan error, 1)
+		app.Post(func() { group.Load(func(err error) { done <- err }) })
+		app.WaitUntil(2*time.Second, func() bool { return len(done) > 0 })
+		return group, app, <-done
+	}
+
+	group, app, err := load(t, assets.WithFS(files))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	built, ok := group.Scene("world")
+	if !ok {
+		t.Fatal("scene missing after Load")
+	}
+	m := built.Layer("terrain").Map
+	if got := m.TileAt(0, 1, 1); got != 2 {
+		t.Fatalf("cell (1, 1) = %d, want 2 from the chunk file read at Build", got)
+	}
+	app.Post(func() {
+		built.Camera.X = 16 + 32*5
+		built.Update(0)
+	})
+	app.WaitUntil(2*time.Second, func() bool { return m.TileAt(0, 10, 0) == 3 })
+	if err := built.LastChunkError(); err != nil {
+		t.Fatalf("LastChunkError = %v", err)
+	}
+
+	// Without a file system, the app's resources cannot be read on the engine goroutine, so the scene fails to load with a reason.
+	read := assets.WithReadAsset(func(_ context.Context, uri string) ([]byte, error) { return fs.ReadFile(files, uri) })
+	if _, _, err := load(t, read); err == nil || !strings.Contains(err.Error(), "needs a file system") {
+		t.Fatalf("Load without a file system: %v", err)
+	}
+}

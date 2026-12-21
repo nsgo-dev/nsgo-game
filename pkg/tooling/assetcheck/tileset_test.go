@@ -288,3 +288,78 @@ layers:
 		t.Fatalf("unknown alternative problems:\n%s", problems(r))
 	}
 }
+
+// streamedScene streams the floor and deco layers of caveTilesetYAML tiles from 2 by 2 chunk files in maps/cave.chunks.
+const streamedScene = `version: 2
+layers:
+  - name: ground
+    tilemap:
+      tileWidth: 16
+      tileHeight: 16
+      tilesetFile: tilesets/cave.tileset.yaml
+      chunks:
+        dir: maps/cave.chunks
+        size: 2
+      tileLayers:
+        - name: floor
+        - name: deco
+`
+
+// streamedProject is tilesetProject with streamedScene and its chunk files.
+func streamedProject(t *testing.T) fstest.MapFS {
+	fsys := tilesetProject(t)
+	fsys["scenes/streamed.scene.yaml"] = &fstest.MapFile{Data: []byte(streamedScene)}
+	fsys["maps/cave.chunks/floor/chunk_0_0.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nx: 0\n\"y\": 0\nsize: 2\nruns:\n  - 1*2\n  - 0\n  - 4\n")}
+	fsys["maps/cave.chunks/floor/chunk_-1_3.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nx: -1\n\"y\": 3\nsize: 2\nruns:\n  - 2*4\n")}
+	fsys["maps/cave.chunks/floor/notes.txt"] = &fstest.MapFile{Data: []byte("not a chunk")}
+	fsys["maps/cave.chunks/deco/chunk_0_0.yaml"] = &fstest.MapFile{Data: []byte("version: 1\nx: 0\n\"y\": 0\nsize: 2\nruns:\n  - 0*4\n")}
+	return fsys
+}
+
+func TestStreamedTilemapChunkFiles(t *testing.T) {
+	r := mustCheck(t, streamedProject(t))
+	if !r.OK() || len(r.Warnings) != 0 {
+		t.Fatalf("problems in a clean project:\n%s", problems(r))
+	}
+
+	cases := []struct {
+		name, file, old, new  string
+		wantFile, marker, msg string
+	}{
+		{"missing chunks dir", "scenes/streamed.scene.yaml", "dir: maps/cave.chunks", "dir: maps/rock.chunks", "scenes/streamed.scene.yaml", "dir: maps/rock.chunks", `chunks dir "maps/rock.chunks": not found`},
+		{"chunks dir is a file", "scenes/streamed.scene.yaml", "dir: maps/cave.chunks", "dir: maps/cave.chunks/floor/notes.txt", "scenes/streamed.scene.yaml", "dir: maps/cave.chunks", `is not a folder`},
+		{"tile outside the tileset", "maps/cave.chunks/floor/chunk_0_0.yaml", "  - 4\n", "  - 5\n", "maps/cave.chunks/floor/chunk_0_0.yaml", "runs:", `chunk row 1 column 1 places tile 4, but tileset "tilesets/cave.tileset.yaml" (tilesets/cave.tileset.yaml) has 4 tiles`},
+		{"chunk named for another coordinate", "maps/cave.chunks/floor/chunk_-1_3.yaml", "x: -1", "x: 7", "maps/cave.chunks/floor/chunk_-1_3.yaml", "x: 7", `chunk file holds chunk (7, 3), but its name says (-1, 3)`},
+		{"chunk of another size", "maps/cave.chunks/deco/chunk_0_0.yaml", "size: 2\nruns:\n  - 0*4", "size: 4\nruns:\n  - 0*16", "maps/cave.chunks/deco/chunk_0_0.yaml", "size: 4", `chunk size 4 is not the scene's chunks size 2`},
+		{"undecodable chunk", "maps/cave.chunks/deco/chunk_0_0.yaml", "  - 0*4", "  - 0*3", "maps/cave.chunks/deco/chunk_0_0.yaml", "", `runs`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fsys := streamedProject(t)
+			text := string(fsys[tc.file].Data)
+			if !strings.Contains(text, tc.old) {
+				t.Fatalf("%s does not contain %q", tc.file, tc.old)
+			}
+			fsys[tc.file] = &fstest.MapFile{Data: []byte(strings.Replace(text, tc.old, tc.new, 1))}
+			r := mustCheck(t, fsys)
+			if len(r.Problems) != 1 {
+				t.Fatalf("%d problems, want 1:\n%s", len(r.Problems), problems(r))
+			}
+			p := r.Problems[0]
+			want := 0
+			if tc.marker != "" {
+				want = lineOf(t, string(fsys[tc.wantFile].Data), tc.marker)
+			}
+			if p.File != tc.wantFile || (tc.marker != "" && p.Line != want) || !strings.Contains(p.Message, tc.msg) {
+				t.Fatalf("problem %q, want %s:%d with %q", p, tc.wantFile, want, tc.msg)
+			}
+		})
+	}
+
+	fsys := streamedProject(t)
+	delete(fsys, "maps/cave.chunks/deco/chunk_0_0.yaml")
+	r = mustCheck(t, fsys)
+	if !r.OK() || len(r.Warnings) != 1 || r.Warnings[0].File != "scenes/streamed.scene.yaml" || r.Warnings[0].Line != lineOf(t, streamedScene, "- name: deco") || !strings.Contains(r.Warnings[0].Message, `tile layer "deco" has no folder`) {
+		t.Fatalf("a layer with no folder: problems %s, warnings %+v", problems(r), r.Warnings)
+	}
+}

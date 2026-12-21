@@ -623,7 +623,7 @@ func (l *LayerDoc) EffectiveScale() float32 {
 	return *l.Scale
 }
 
-// TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers).
+// TilemapDoc describes a tilemap in one of three modes: a reference to a named top-level tilemap (Ref), an external Tiled or LDtk map (Source), or an inline grid. An inline grid is either a single grid of atlas frame numbers (Tileset and Data) or, in version 2, a layered grid that places the tiles of a YAML tileset (TilesetFile and TileLayers), holding them in its layers' rows or streaming them from chunk files (Chunks).
 type TilemapDoc struct {
 	// Ref names an entry in SceneDoc.Tilemaps. Only valid on a layer's Tilemap.
 	Ref string `yaml:"ref,omitempty"`
@@ -646,12 +646,63 @@ type TilemapDoc struct {
 	TilesetFile string `yaml:"tilesetFile,omitempty"`
 	// Data holds a single grid's Width*Height row-major tile IDs; 0 is an empty cell.
 	Data []int `yaml:"data,omitempty,flow"`
+	// Chunks makes a layered grid stream its tiles from chunk files instead of holding them in its tile layers' rows, for a map too large to load at once. Such a grid is unbounded: it leaves Width, Height and every tile layer's Rows empty. Version 2.
+	Chunks *TilemapChunksDoc `yaml:"chunks,omitempty"`
 	// TileLayers are a layered grid's tile layers, drawn in order, each Width by Height cells, at most MaxTileLayers of them. Version 2.
 	TileLayers []TileLayerDoc `yaml:"tileLayers,omitempty"`
 }
 
 // MaxTileLayers is the most tile layers one layered grid may hold (TilemapDoc.TileLayers).
 const MaxTileLayers = 64
+
+// MaxChunkRadius is the largest TilemapChunksDoc.Radius, and the most chunks a streamed tile layer keeps loaded on each side of the chunk under its view's centre.
+const MaxChunkRadius = 32
+
+// Chunk file encodings of TilemapChunksDoc.Format.
+const (
+	// ChunkFormatYAML names YAML chunk files (chunk_<x>_<y>.yaml), the default.
+	ChunkFormatYAML = "yaml"
+	// ChunkFormatJSON names JSON chunk files (chunk_<x>_<y>.json).
+	ChunkFormatJSON = "json"
+)
+
+// TilemapChunksDoc names the chunk files a streamed layered grid (TilemapDoc.Chunks) reads its tiles from. Each tile layer reads the folder named after it inside Dir, which holds one tilemap chunk document (tilemap.ChunkDoc, as tilemap.DirChunkStore and tilemap.EncodeChunkYAML write it) per chunk, named chunk_<x>_<y>.yaml (or .json) after its chunk coordinates. A chunk's tiles are GIDs whose tileset starts at GID 1: 0 is empty, and local tile n of TilesetFile is n + 1 with tilemap's flip bits. A chunk with no file is empty. The tileset's flags and collision shapes stream with the tiles; the scene's objects, lights and navigation regions stay in the scene and are not streamed.
+type TilemapChunksDoc struct {
+	// Dir is the slash-separated path from the project root of the directory holding one folder of chunk files per tile layer, named after the layer.
+	Dir string `yaml:"dir" schema:"required,minLength=1"`
+	// Size is every chunk's edge length in tiles, a power of two from 2 to 256 that each chunk file's size must equal.
+	Size int `yaml:"size" schema:"required,minimum=2,maximum=256"`
+	// Format is the chunk files' encoding: "yaml" (the default) or "json".
+	Format string `yaml:"format,omitempty" schema:"enum=yaml|json"`
+	// Radius is how many chunks beyond those the view covers stay loaded on each side of it, up to MaxChunkRadius, so tiles are in memory before they scroll into view; 0 loads only the chunks the view covers. A chunk unloads once it is more than one chunk beyond that.
+	Radius int `yaml:"radius,omitempty" schema:"minimum=0,maximum=32"`
+}
+
+// EffectiveFormat returns Format, defaulting to ChunkFormatYAML when empty.
+func (c *TilemapChunksDoc) EffectiveFormat() string {
+	if c == nil || c.Format == "" {
+		return ChunkFormatYAML
+	}
+	return c.Format
+}
+
+// LayerDir returns the slash-separated path from the project root of the folder holding the chunk files of the tile layer named layer.
+func (c *TilemapChunksDoc) LayerDir(layer string) string {
+	return path.Join(c.Dir, layer)
+}
+
+// ChunkFile returns the slash-separated path from the project root of the chunk file at coord of the tile layer named layer.
+func (c *TilemapChunksDoc) ChunkFile(layer string, coord tilemap.ChunkCoord) string {
+	return path.Join(c.Dir, layer, tilemap.ChunkFileName(coord, c.tilemapFormat()))
+}
+
+// tilemapFormat returns the tilemap.ChunkFormat of c's effective format.
+func (c *TilemapChunksDoc) tilemapFormat() tilemap.ChunkFormat {
+	if c.EffectiveFormat() == ChunkFormatJSON {
+		return tilemap.ChunkFormatJSON
+	}
+	return tilemap.ChunkFormatYAML
+}
 
 // TileLayerDoc is one named layer of tiles of a layered grid (TilemapDoc.TileLayers).
 type TileLayerDoc struct {
@@ -908,9 +959,14 @@ func (t *TilemapDoc) IsRef() bool { return t != nil && t.Ref != "" }
 // IsExternal reports whether t references an external tilemap source file.
 func (t *TilemapDoc) IsExternal() bool { return t != nil && t.Source != "" }
 
-// IsInline reports whether t carries an inline tile grid, single or layered.
+// IsInline reports whether t carries an inline tile grid, single, layered or streamed.
 func (t *TilemapDoc) IsInline() bool {
 	return t != nil && (t.TileWidth != 0 || t.TileHeight != 0 || t.Width != 0 || t.Height != 0 || t.Tileset != "" || len(t.Data) > 0 || t.HasTilesetFile() || t.IsLayered())
+}
+
+// IsStreamed reports whether t is a layered grid that streams its tiles from chunk files (Chunks).
+func (t *TilemapDoc) IsStreamed() bool {
+	return t != nil && t.Chunks != nil
 }
 
 // HasTilesetFile reports whether t names a YAML tileset file (TilesetFile), either in a layered grid (TileLayers) or in place of a sprite atlas on a single inline grid (Data).
@@ -918,9 +974,9 @@ func (t *TilemapDoc) HasTilesetFile() bool {
 	return t != nil && t.TilesetFile != ""
 }
 
-// IsLayered reports whether t is a layered grid, one that holds tile layers (TileLayers) or names a YAML tileset (TilesetFile) without flat Data.
+// IsLayered reports whether t is a layered grid, one that holds tile layers (TileLayers), streams them (Chunks) or names a YAML tileset (TilesetFile) without flat Data.
 func (t *TilemapDoc) IsLayered() bool {
-	return t != nil && (len(t.TileLayers) > 0 || (t.TilesetFile != "" && len(t.Data) == 0))
+	return t != nil && (len(t.TileLayers) > 0 || t.Chunks != nil || (t.TilesetFile != "" && len(t.Data) == 0))
 }
 
 // TileLayer returns the tile layer of a layered grid named name, or nil.
@@ -2886,9 +2942,11 @@ func validateTilemap(version int, path []string, where string, tm *TilemapDoc, a
 			field = "tilesetFile"
 		case len(tm.TileLayers) > 0:
 			field = "tileLayers"
+		case tm.Chunks != nil:
+			field = "chunks"
 		}
 		if field != "" {
-			return fieldErr(at(path, field), "sceneformat: %s: level, tilesetFile and tileLayers need version 2, not %d", where, version)
+			return fieldErr(at(path, field), "sceneformat: %s: level, tilesetFile, tileLayers and chunks need version 2, not %d", where, version)
 		}
 	}
 	if version < 3 && (tm.OffsetX != 0 || tm.OffsetY != 0) {
@@ -2974,6 +3032,9 @@ func validateInlineTilemap(path []string, where string, tm *TilemapDoc) error {
 		}
 		return fieldErr(at(path, field), "sceneformat: %s tileWidth (%d) and tileHeight (%d) must be positive", where, tm.TileWidth, tm.TileHeight)
 	}
+	if tm.IsStreamed() {
+		return validateStreamedTilemap(path, where, tm)
+	}
 	if tm.Width <= 0 || tm.Height <= 0 {
 		field := "height"
 		if tm.Width <= 0 {
@@ -3053,6 +3114,59 @@ func validateLayeredTilemap(path []string, where string, tm *TilemapDoc) error {
 			if len(cells) != tm.Width {
 				return fieldErr(at(lp, "rows", strconv.Itoa(r)), "sceneformat: %s tile layer %q row %d has %d cells, want %d", where, l.Name, r, len(cells), tm.Width)
 			}
+		}
+	}
+	return nil
+}
+
+// validateStreamedTilemap checks the streamed layered grid tm, whose tile sizes are already checked, as validateInlineTilemap does: it names a tileset and its chunk files, and its tile layers, whose names are the folders their chunk files are in, hold no rows.
+func validateStreamedTilemap(path []string, where string, tm *TilemapDoc) error {
+	c := tm.Chunks
+	cp := at(path, "chunks")
+	switch {
+	case tm.Tileset != "":
+		return fieldErr(at(path, "tileset"), "sceneformat: %s streams chunks, so it cannot have a tileset atlas; name a tilesetFile", where)
+	case len(tm.Data) > 0:
+		return fieldErr(at(path, "data"), "sceneformat: %s streams chunks, so it cannot have data", where)
+	case tm.Width != 0 || tm.Height != 0:
+		field := "height"
+		if tm.Width != 0 {
+			field = "width"
+		}
+		return fieldErr(at(path, field), "sceneformat: %s streams chunks, so it is unbounded and cannot set width or height", where)
+	case tm.TilesetFile == "":
+		return fieldErr(at(path, "tilesetFile"), "sceneformat: %s requires a tilesetFile", where)
+	case !validFilePath(tm.TilesetFile):
+		return fieldErr(at(path, "tilesetFile"), "sceneformat: %s tilesetFile %q must be a slash-separated path relative to the project root", where, tm.TilesetFile)
+	case c.Dir == "" || !validFilePath(c.Dir):
+		return fieldErr(at(cp, "dir"), "sceneformat: %s chunks dir %q must be a slash-separated path relative to the project root", where, c.Dir)
+	case !tilemap.ValidChunkSize(c.Size):
+		return fieldErr(at(cp, "size"), "sceneformat: %s chunks size %d must be a power of two from %d to %d", where, c.Size, tilemap.MinChunkSize, tilemap.MaxChunkSize)
+	case c.Format != "" && c.Format != ChunkFormatYAML && c.Format != ChunkFormatJSON:
+		return fieldErr(at(cp, "format"), "sceneformat: %s chunks format %q must be %q or %q", where, c.Format, ChunkFormatYAML, ChunkFormatJSON)
+	case c.Radius < 0 || c.Radius > MaxChunkRadius:
+		return fieldErr(at(cp, "radius"), "sceneformat: %s chunks radius %d must be from 0 to %d", where, c.Radius, MaxChunkRadius)
+	case len(tm.TileLayers) == 0:
+		return fieldErr(at(path, "tileLayers"), "sceneformat: %s requires at least one tile layer", where)
+	case len(tm.TileLayers) > MaxTileLayers:
+		return fieldErr(at(path, "tileLayers"), "sceneformat: %s has %d tile layers, more than %d", where, len(tm.TileLayers), MaxTileLayers)
+	}
+	names := make(map[string]struct{}, len(tm.TileLayers))
+	for i := range tm.TileLayers {
+		l := &tm.TileLayers[i]
+		lp := at(path, "tileLayers", strconv.Itoa(i))
+		if !validFilePath(l.Name) || strings.ContainsAny(l.Name, "/\\") {
+			return fieldErr(at(lp, "name"), "sceneformat: %s tile layer %q must be a folder name inside chunks dir %q, without slashes", where, l.Name, c.Dir)
+		}
+		if _, dup := names[l.Name]; dup {
+			return fieldErr(at(lp, "name"), "sceneformat: %s has two tile layers named %q", where, l.Name)
+		}
+		names[l.Name] = struct{}{}
+		if l.Opacity != nil && (!isFinite(*l.Opacity) || *l.Opacity < 0 || *l.Opacity > 1) {
+			return fieldErr(at(lp, "opacity"), "sceneformat: %s tile layer %q opacity %v must be in [0, 1]", where, l.Name, *l.Opacity)
+		}
+		if len(l.Rows) > 0 {
+			return fieldErr(at(lp, "rows"), "sceneformat: %s tile layer %q streams its tiles from chunks dir %q, so it cannot have rows", where, l.Name, c.Dir)
 		}
 	}
 	return nil
