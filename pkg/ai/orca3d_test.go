@@ -297,15 +297,14 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 		obstacles := []ai.ORCAObstacle3DVolume{
 			ai.NewORCAAABBObstacle(boxMin, boxMax, 0),
 		}
-		// Approach box from outside along X with slight Y offset.
-		agent := ai.ORCAAgent3D{
+		// 1. Angled slide past the top edge of the AABB must stay clear AND reach goal.
+		agents := []ai.ORCAAgent3D{{
 			ID:       1,
-			Pos:      ai.Vec3{X: -3, Y: 0.8, Z: 0},
+			Pos:      ai.Vec3{X: -3, Y: 1.2, Z: 0},
 			Radius:   0.5,
 			MaxSpeed: 4.0,
-		}
-		goal := ai.Vec3{X: 3, Y: 0.8, Z: 0}
-		agents := []ai.ORCAAgent3D{agent}
+		}}
+		goal := ai.Vec3{X: 3, Y: 1.2, Z: 0}
 		for step := range 400 {
 			agents[0].PrefVel = prefToward3D(agents[0].Pos, goal, agents[0].MaxSpeed, 0.5)
 			solver.Step3D(agents, obstacles, orcaStep)
@@ -321,8 +320,26 @@ func TestORCA3DStaticObstacles(t *testing.T) {
 				break
 			}
 		}
+		if d := vec3Dist(agents[0].Pos, goal); d > 0.25 {
+			t.Fatalf("agent sliding past AABB did not reach goal: pos=%v dist=%.3f", agents[0].Pos, d)
+		}
 
-		// Starting inside AABB must push outward through nearest face (+Y face at Y=1).
+		// 2. Dead-on perpendicular approach toward center of flat -X face stops smoothly without penetrating.
+		headOn := []ai.ORCAAgent3D{{
+			ID:       3,
+			Pos:      ai.Vec3{X: -3, Y: 0, Z: 0},
+			Radius:   0.5,
+			MaxSpeed: 4.0,
+		}}
+		for step := range 180 {
+			headOn[0].PrefVel = ai.Vec3{X: 4, Y: 0, Z: 0}
+			solver.Step3D(headOn, obstacles, orcaStep)
+			if headOn[0].Pos.X > boxMin.X-headOn[0].Radius+0.05 {
+				t.Fatalf("step %d: head-on agent penetrated AABB flat face: pos=%v", step, headOn[0].Pos)
+			}
+		}
+
+		// 3. Starting inside AABB must push outward through nearest face (+Y face at Y=1).
 		inside := ai.ORCAAgent3D{
 			ID:       2,
 			Pos:      ai.Vec3{X: 0, Y: 0.8, Z: 0},
@@ -409,7 +426,7 @@ func TestORCA3DDeterminismAndPrepareMatchesBatch(t *testing.T) {
 		ai.NewORCAAABBObstacle(ai.Vec3{X: 2, Y: -2, Z: 1}, ai.Vec3{X: 4, Y: 2, Z: 3}, 0),
 	}
 	obstaclesPerm := []ai.ORCAObstacle3DVolume{
-		ai.NewORCAAABBObstacle(ai.Vec3{X: 4, Y: 2, Z: 3}, ai.Vec3{X: 2, Y: -2, Z: 1}, 0), // reversed AABB corners
+		ai.NewORCAAABBObstacle(ai.Vec3{X: 4, Y: 2, Z: 3}, ai.Vec3{X: 2, Y: -2, Z: 1}, 0),           // reversed AABB corners
 		ai.NewORCACapsuleObstacle(ai.Vec3{X: -2, Y: 3, Z: 2}, ai.Vec3{X: -2, Y: -3, Z: 2}, 0.8, 0), // reversed capsule endpoints
 		ai.NewORCASphereObstacle(ai.Vec3{X: 1, Y: 0, Z: -1}, 1.2, 0),
 	}
@@ -549,4 +566,101 @@ func TestORCA3DEdgeCasesNaNInfAndCoincident(t *testing.T) {
 		t.Fatalf("expected zero velocity for dt<0, got %v", v)
 	}
 	nilSolver.Step3D(agents, obstacles, orcaStep)
+}
+
+func TestORCA3DAdversarialRegressions(t *testing.T) {
+	// 1. Nearly anti-parallel planes (~1e-5 rad) in LP4 infeasible fallback must NOT be silently dropped:
+	// two stationary blockers on opposite sides of X with a tiny 1e-5 rad Y tilt push agent into
+	// an infeasible slab where LP4 must keep velocity balanced near X ~= 0 instead of slamming into one blocker.
+	t.Run("lp4_nearly_antiparallel_planes", func(t *testing.T) {
+		solver := ai.NewORCASolver(ai.ORCAConfig{TimeHorizon: 2.0})
+		center := ai.ORCAAgent3D{
+			ID:       1,
+			Pos:      ai.Vec3{X: 0, Y: 0, Z: 0},
+			PrefVel:  ai.Vec3{X: 4, Y: 0, Z: 0},
+			Radius:   0.6,
+			MaxSpeed: 4.0,
+		}
+		// Place two overlapping stationary agents on +/-X with a tiny 1e-5 rad angle perturbation.
+		neighbors := []ai.ORCAAgent3D{
+			{ID: 2, Pos: ai.Vec3{X: 0.8, Y: 0, Z: 0}, Radius: 0.6, MaxSpeed: 4, Stationary: true},
+			{ID: 3, Pos: ai.Vec3{X: -0.8, Y: 1e-5, Z: 0}, Radius: 0.6, MaxSpeed: 4, Stationary: true},
+		}
+		v := solver.SolveAgent3D(center, neighbors, nil, orcaStep)
+		if !isFiniteVec3Test(v) {
+			t.Fatalf("non-finite LP4 velocity: %v", v)
+		}
+		// Balanced penetration between the two nearly anti-parallel planes keeps |v.X| small rather than +4.
+		if math.Abs(float64(v.X)) > 0.5 {
+			t.Fatalf("LP4 dropped nearly anti-parallel constraint: expected |v.X| <= 0.5, got v=%v", v)
+		}
+	})
+
+	// 2. Cross-mode Prepare/PrepareXZ/Prepare3D guards prevent SolveIndex* from reading wrong hash mode.
+	t.Run("cross_mode_prepare_guards", func(t *testing.T) {
+		solver := ai.NewORCASolver(ai.ORCAConfig{})
+		a3 := []ai.ORCAAgent3D{{ID: 1, Pos: ai.Vec3{}, PrefVel: ai.Vec3{X: 2}, Radius: 0.5, MaxSpeed: 4}}
+		a2 := []ai.ORCAAgent{{ID: 1, PrefVel: struct{ X, Y float32 }{X: 2}, Radius: 0.5, MaxSpeed: 4}}
+
+		solver.Prepare3D(a3)
+		if v := solver.SolveIndex(0, a2, nil, orcaStep); v.X != 0 || v.Y != 0 {
+			t.Fatalf("SolveIndex after Prepare3D must return zero, got %v", v)
+		}
+		if v := solver.SolveIndexXZ(0, nil, orcaStep); v != (ai.Vec3{}) {
+			t.Fatalf("SolveIndexXZ after Prepare3D must return zero, got %v", v)
+		}
+		solver.Prepare(a2)
+		if v := solver.SolveIndex3D(0, a3, nil, orcaStep); v != (ai.Vec3{}) {
+			t.Fatalf("SolveIndex3D after Prepare must return zero, got %v", v)
+		}
+		solver.PrepareXZ(a3)
+		if v := solver.SolveIndex3D(0, a3, nil, orcaStep); v != (ai.Vec3{}) {
+			t.Fatalf("SolveIndex3D after PrepareXZ must return zero, got %v", v)
+		}
+	})
+
+	// 3. Degenerate capsule (A == B) matches sphere; negative obstacle radius is ignored cleanly;
+	// >32 candidates and >32 obstacles exercise slices.SortFunc paths deterministically.
+	t.Run("degenerate_capsule_negative_radius_and_large_sort", func(t *testing.T) {
+		solver := ai.NewORCASolver(ai.ORCAConfig{MaxNeighbors: 48, NeighborDist: 20, TimeHorizonObst: 1.5})
+		ag := ai.ORCAAgent3D{ID: 1, Pos: ai.Vec3{X: -3}, Vel: ai.Vec3{X: 3}, PrefVel: ai.Vec3{X: 3}, Radius: 0.5, MaxSpeed: 4}
+		vSph := solver.SolveAgent3D(ag, nil, []ai.ORCAObstacle3DVolume{
+			ai.NewORCASphereObstacle(ai.Vec3{X: 0}, 1.0, 0),
+		}, orcaStep)
+		vCap := solver.SolveAgent3D(ag, nil, []ai.ORCAObstacle3DVolume{
+			ai.NewORCACapsuleObstacle(ai.Vec3{X: 0}, ai.Vec3{X: 0}, 1.0, 0),
+		}, orcaStep)
+		if vSph != vCap {
+			t.Fatalf("degenerate capsule A==B should match sphere: cap=%v sph=%v", vCap, vSph)
+		}
+
+		// Negative radius obstacle is skipped cleanly.
+		vNeg := solver.SolveAgent3D(ag, nil, []ai.ORCAObstacle3DVolume{
+			ai.NewORCASphereObstacle(ai.Vec3{X: 0}, -1.0, 0),
+		}, orcaStep)
+		if vec3Dist(vNeg, ag.PrefVel) > 1e-4 {
+			t.Fatalf("negative radius obstacle should be ignored, got %v", vNeg)
+		}
+
+		// >32 neighbors and >32 obstacles (exercises slices.SortFunc branch).
+		neighbors := make([]ai.ORCAAgent3D, 40)
+		obstacles := make([]ai.ORCAObstacle3DVolume, 40)
+		for i := range 40 {
+			ang := float64(i) * (2 * math.Pi / 40)
+			neighbors[i] = ai.ORCAAgent3D{
+				ID:       uint64(i + 10),
+				Pos:      ai.Vec3{X: float32(4 * math.Cos(ang)), Y: float32(i%5 - 2), Z: float32(4 * math.Sin(ang))},
+				Radius:   0.3,
+				MaxSpeed: 3.0,
+			}
+			obstacles[i] = ai.NewORCASphereObstacle(
+				ai.Vec3{X: float32(6 * math.Cos(ang)), Y: float32(i%3 - 1), Z: float32(6 * math.Sin(ang))},
+				0.4, 0,
+			)
+		}
+		vLarge := solver.SolveAgent3D(ag, neighbors, obstacles, orcaStep)
+		if !isFiniteVec3Test(vLarge) || vec3Len(vLarge) > float64(ag.MaxSpeed)+1e-3 {
+			t.Fatalf("large >32 neighbor/obstacle solve produced invalid velocity: %v", vLarge)
+		}
+	})
 }

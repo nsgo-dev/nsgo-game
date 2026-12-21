@@ -45,10 +45,81 @@ func BakeNavVolume(g *Geometry, cfg pathfind3d.NavVolumeConfig, layerMask uint32
 	return pathfind3d.BuildNavVolumeFromTriangles(cfg, verts, nil)
 }
 
-// BakeNavVolumeFromPhysicsWorld builds a 3D Sparse Voxel Octree navigation volume from the
-// static colliders, triangle meshes, heightfields, and bounded voxel colliders of w matching
-// layerMask (0 selects LayerAll). Static box, sphere, and capsule bodies are voxelized as filled
-// solids (not hollow surface shells) so flying or underwater paths never enter sealed colliders.
+type navVolSolidShape struct {
+	shape  physics3d.Shape
+	bounds math3d.AABB
+}
+
+func appendWorldPhysicsShapes(dst []navVolSolidShape, s physics3d.Shape, pos physics3d.Vec3, rot physics3d.Quat, parentLayer physics3d.LayerMask, layerMask uint32) []navVolSolidShape {
+	if rot != (physics3d.Quat{}) {
+		rot = rot.Norm()
+	} else {
+		rot = physics3d.QuatIdentity()
+	}
+	if s.Kind == physics3d.ShapeCompound {
+		for _, child := range s.Children {
+			if child.Trigger {
+				continue
+			}
+			effLayer := child.EffectiveLayer(parentLayer)
+			l := uint32(effLayer)
+			if l == 0 {
+				l = LayerAll
+			}
+			if l&layerMask == 0 {
+				continue
+			}
+			if child.Shape.Kind == physics3d.ShapeCompound {
+				cRot := child.Rot
+				if cRot == (physics3d.Quat{}) {
+					cRot = physics3d.QuatIdentity()
+				} else {
+					cRot = cRot.Norm()
+				}
+				childWorldPos := rot.RotateVec(child.Offset).Add(pos)
+				childWorldRot := rot.Mul(cRot).Norm()
+				dst = appendWorldPhysicsShapes(dst, child.Shape, childWorldPos, childWorldRot, effLayer, layerMask)
+			} else {
+				ws := child.WorldShape(pos, rot)
+				dst = appendNormalizedPrimitive(dst, ws)
+			}
+		}
+		return dst
+	}
+	l := uint32(parentLayer)
+	if l == 0 {
+		l = LayerAll
+	}
+	if l&layerMask == 0 {
+		return dst
+	}
+	ws := s.Transformed(pos, rot)
+	return appendNormalizedPrimitive(dst, ws)
+}
+
+func appendNormalizedPrimitive(dst []navVolSolidShape, ws physics3d.Shape) []navVolSolidShape {
+	if ws.Rot != (physics3d.Quat{}) {
+		ws.Rot = ws.Rot.Norm()
+	}
+	b := ws.Bounds()
+	minV := vec(b.Min())
+	maxV := vec(b.Max())
+	if !finiteVec(minV) || !finiteVec(maxV) {
+		return dst
+	}
+	aabb := math3d.AABB{Min: minV, Max: maxV}
+	if aabb.Empty() || (aabb.Min.X == aabb.Max.X && aabb.Min.Y == aabb.Max.Y && aabb.Min.Z == aabb.Max.Z) {
+		return dst
+	}
+	return append(dst, navVolSolidShape{shape: ws, bounds: aabb})
+}
+
+// BakeNavVolumeFromPhysicsWorld builds a 3D Sparse Voxel Octree navigation volume from all
+// static non-trigger colliders of w matching layerMask (0 selects LayerAll): boxes (axis-aligned
+// and oriented), spheres, capsules, convex hulls, cylinders, tapered capsules, tapered cylinders,
+// compound shapes (respecting per-child triggers and layers), triangle meshes, heightfields, and
+// bounded voxel colliders. Static solid colliders are filled rather than hollow shells, and
+// large solid interiors collapse at coarse octree levels without depth-0 voxelization.
 func BakeNavVolumeFromPhysicsWorld(w *physics3d.World, cfg pathfind3d.NavVolumeConfig, layerMask uint32) (*pathfind3d.NavVolume, error) {
 	if layerMask == 0 {
 		layerMask = LayerAll
@@ -65,25 +136,19 @@ func BakeNavVolumeFromPhysicsWorld(w *physics3d.World, cfg pathfind3d.NavVolumeC
 		return l&layerMask != 0
 	}
 
-	type solidShape struct {
-		shape  physics3d.Shape
-		bounds math3d.AABB
-	}
-	var solids []solidShape
+	var solids []navVolSolidShape
 	var triVerts []math3d.Vec3
 	autoBounds := math3d.AABBEmpty()
 
 	for _, b := range w.Bodies() {
-		if !b.Static || b.IsTrigger || !pick(b.Layer) {
+		if !b.Static || b.IsTrigger {
 			continue
 		}
-		s := b.WorldShape()
-		sb := physicsShapeBounds(s)
-		if sb.Empty() {
-			continue
+		startLen := len(solids)
+		solids = appendWorldPhysicsShapes(solids, b.Shape, b.Pos, b.Rot, b.Layer, layerMask)
+		for i := startLen; i < len(solids); i++ {
+			autoBounds = autoBounds.Union(solids[i].bounds)
 		}
-		solids = append(solids, solidShape{shape: s, bounds: sb})
-		autoBounds = autoBounds.Union(sb)
 	}
 	for _, tm := range w.TriMeshes() {
 		if !pick(tm.Layer) {
@@ -119,9 +184,9 @@ func BakeNavVolumeFromPhysicsWorld(w *physics3d.World, cfg pathfind3d.NavVolumeC
 		}
 		bounds := physics3d.BoxFromMinMax(lo.Add(vc.Origin), hi.Add(vc.Origin))
 		vc.QueryBlocks(bounds, func(_, _, _ int, box physics3d.Box) {
-			s := physics3d.Shape{Kind: physics3d.ShapeBox, Box: box, Rot: physics3d.QuatIdentity()}
-			sb := physicsShapeBounds(s)
-			solids = append(solids, solidShape{shape: s, bounds: sb})
+			s := physics3d.BoxShape(box)
+			sb := math3d.AABB{Min: vec(box.Min()), Max: vec(box.Max())}
+			solids = append(solids, navVolSolidShape{shape: s, bounds: sb})
 			autoBounds = autoBounds.Union(sb)
 		})
 	}
@@ -142,24 +207,6 @@ func BakeNavVolumeFromPhysicsWorld(w *physics3d.World, cfg pathfind3d.NavVolumeC
 		}
 	}
 
-	// Build from triangles first (fast triangle SAT pruning), then overlay filled solid shapes
-	// via predicate if any solid bodies exist; or build directly from predicate when no triangles.
-	if len(triVerts) == 0 {
-		return pathfind3d.BuildNavVolume(cfg, func(box math3d.AABB) bool {
-			for i := range solids {
-				if !box.Intersects(solids[i].bounds) {
-					continue
-				}
-				if physicsShapeIntersectsAABB(solids[i].shape, box) {
-					return true
-				}
-			}
-			return false
-		})
-	}
-
-	// Combine both solid colliders and triangles in a single BuildNavVolume pass so AgentRadius
-	// clearance is applied uniformly across both.
 	triBounds := make([]math3d.AABB, len(triVerts)/3)
 	for i := range triBounds {
 		a, b, c := triVerts[3*i], triVerts[3*i+1], triVerts[3*i+2]
@@ -168,129 +215,119 @@ func BakeNavVolumeFromPhysicsWorld(w *physics3d.World, cfg pathfind3d.NavVolumeC
 			Max: a.Max(b).Max(c),
 		}
 	}
-	return pathfind3d.BuildNavVolume(cfg, func(box math3d.AABB) bool {
+
+	return pathfind3d.BuildNavVolumeClassified(cfg, func(nodeBox, expandedBox math3d.AABB) pathfind3d.NavVolumeCellState {
+		hitAny := false
 		for i := range solids {
-			if !box.Intersects(solids[i].bounds) {
+			if !strictOverlapAABB(expandedBox, solids[i].bounds) {
 				continue
 			}
-			if physicsShapeIntersectsAABB(solids[i].shape, box) {
-				return true
+			// Fast coarse solid early-out: if nodeBox is wholly contained inside a solid convex
+			// shape, the entire octree cell is blocked without subdividing to depth 0.
+			if physicsShapeContainsBox(solids[i].shape, nodeBox) {
+				return pathfind3d.NavVolumeCellBlocked
 			}
+			if !hitAny && physicsShapeOverlapsBoxStrict(solids[i].shape, expandedBox) {
+				hitAny = true
+			}
+		}
+		if hitAny {
+			return pathfind3d.NavVolumeCellPartial
 		}
 		for i := range triBounds {
-			if !box.Intersects(triBounds[i]) {
+			if !expandedBox.Intersects(triBounds[i]) {
 				continue
 			}
-			if triIntersectsAABB(triVerts[3*i], triVerts[3*i+1], triVerts[3*i+2], box) {
-				return true
+			if triIntersectsAABB(triVerts[3*i], triVerts[3*i+1], triVerts[3*i+2], expandedBox) {
+				return pathfind3d.NavVolumeCellPartial
 			}
 		}
-		return false
+		return pathfind3d.NavVolumeCellFree
 	})
 }
 
-func physicsShapeBounds(s physics3d.Shape) math3d.AABB {
-	switch s.Kind {
-	case physics3d.ShapeBox:
-		c := vec(s.Box.Center)
-		h := vec(s.Box.HalfExtents)
-		q := quat(s.Rot)
-		if q == math3d.QuatIdentity() {
-			return math3d.AABB{Min: c.Sub(h), Max: c.Add(h)}
-		}
-		ax := q.RotateVec3(math3d.Vec3{X: h.X})
-		ay := q.RotateVec3(math3d.Vec3{Y: h.Y})
-		az := q.RotateVec3(math3d.Vec3{Z: h.Z})
-		ext := math3d.Vec3{
-			X: float32(math.Abs(float64(ax.X)) + math.Abs(float64(ay.X)) + math.Abs(float64(az.X))),
-			Y: float32(math.Abs(float64(ax.Y)) + math.Abs(float64(ay.Y)) + math.Abs(float64(az.Y))),
-			Z: float32(math.Abs(float64(ax.Z)) + math.Abs(float64(ay.Z)) + math.Abs(float64(az.Z))),
-		}
-		return math3d.AABB{Min: c.Sub(ext), Max: c.Add(ext)}
-	case physics3d.ShapeSphere:
-		c := vec(s.Sphere.Center)
-		r := math3d.Vec3{X: s.Sphere.Radius, Y: s.Sphere.Radius, Z: s.Sphere.Radius}
-		return math3d.AABB{Min: c.Sub(r), Max: c.Add(r)}
-	case physics3d.ShapeCapsule:
-		a, b := vec(s.Capsule.A), vec(s.Capsule.B)
-		r := math3d.Vec3{X: s.Capsule.Radius, Y: s.Capsule.Radius, Z: s.Capsule.Radius}
-		return math3d.AABB{Min: a.Min(b).Sub(r), Max: a.Max(b).Add(r)}
-	default:
-		return math3d.AABBEmpty()
-	}
+func strictOverlapAABB(a, b math3d.AABB) bool {
+	return a.Min.X < b.Max.X && a.Max.X > b.Min.X &&
+		a.Min.Y < b.Max.Y && a.Max.Y > b.Min.Y &&
+		a.Min.Z < b.Max.Z && a.Max.Z > b.Min.Z
 }
 
-func physicsShapeIntersectsAABB(s physics3d.Shape, box math3d.AABB) bool {
+func physicsShapeOverlapsBoxStrict(s physics3d.Shape, box math3d.AABB) bool {
+	pBox := physics3d.BoxShape(physics3d.BoxFromMinMax(
+		physics3d.Vec3{X: box.Min.X, Y: box.Min.Y, Z: box.Min.Z},
+		physics3d.Vec3{X: box.Max.X, Y: box.Max.Y, Z: box.Max.Z},
+	))
+	c := physics3d.TestShapes(s, pBox)
+	return c.Hit && c.Depth > 1e-6
+}
+
+// physicsShapeContainsBox reports whether convex solid s completely contains box (all 8 corners
+// inside s), allowing coarse octree cells inside large static colliders to terminate immediately.
+func physicsShapeContainsBox(s physics3d.Shape, box math3d.AABB) bool {
 	switch s.Kind {
 	case physics3d.ShapeBox:
 		c := vec(s.Box.Center)
 		h := vec(s.Box.HalfExtents)
 		q := quat(s.Rot)
 		if q == math3d.QuatIdentity() {
-			return box.Intersects(math3d.AABB{Min: c.Sub(h), Max: c.Add(h)})
+			return c.X-h.X <= box.Min.X && c.X+h.X >= box.Max.X &&
+				c.Y-h.Y <= box.Min.Y && c.Y+h.Y >= box.Max.Y &&
+				c.Z-h.Z <= box.Min.Z && c.Z+h.Z >= box.Max.Z
 		}
-		// OBB vs AABB SAT test in box's local space (conservative check via local AABB + rotated axes).
 		invQ := q.Inverse()
 		boxCenter := box.Center()
 		boxHalf := box.HalfExtents()
 		relC := invQ.RotateVec3(boxCenter.Sub(c))
-		// Transform AABB half extents into OBB local frame.
 		r0 := invQ.RotateVec3(math3d.Vec3{X: 1})
 		r1 := invQ.RotateVec3(math3d.Vec3{Y: 1})
 		r2 := invQ.RotateVec3(math3d.Vec3{Z: 1})
 		projX := float32(math.Abs(float64(r0.X))*float64(boxHalf.X) + math.Abs(float64(r1.X))*float64(boxHalf.Y) + math.Abs(float64(r2.X))*float64(boxHalf.Z))
 		projY := float32(math.Abs(float64(r0.Y))*float64(boxHalf.X) + math.Abs(float64(r1.Y))*float64(boxHalf.Y) + math.Abs(float64(r2.Y))*float64(boxHalf.Z))
 		projZ := float32(math.Abs(float64(r0.Z))*float64(boxHalf.X) + math.Abs(float64(r1.Z))*float64(boxHalf.Y) + math.Abs(float64(r2.Z))*float64(boxHalf.Z))
-		return float32(math.Abs(float64(relC.X))) <= h.X+projX &&
-			float32(math.Abs(float64(relC.Y))) <= h.Y+projY &&
-			float32(math.Abs(float64(relC.Z))) <= h.Z+projZ
+		return float32(math.Abs(float64(relC.X)))+projX <= h.X &&
+			float32(math.Abs(float64(relC.Y)))+projY <= h.Y &&
+			float32(math.Abs(float64(relC.Z)))+projZ <= h.Z
 
 	case physics3d.ShapeSphere:
 		c := vec(s.Sphere.Center)
-		clamped := box.ClampPoint(c)
-		return clamped.DistSq(c) <= s.Sphere.Radius*s.Sphere.Radius
+		dx := max(math.Abs(float64(c.X-box.Min.X)), math.Abs(float64(c.X-box.Max.X)))
+		dy := max(math.Abs(float64(c.Y-box.Min.Y)), math.Abs(float64(c.Y-box.Max.Y)))
+		dz := max(math.Abs(float64(c.Z-box.Min.Z)), math.Abs(float64(c.Z-box.Max.Z)))
+		r := float64(s.Sphere.Radius)
+		return dx*dx+dy*dy+dz*dz <= r*r
 
 	case physics3d.ShapeCapsule:
 		a, b := vec(s.Capsule.A), vec(s.Capsule.B)
+		ab := b.Sub(a)
+		abLenSq := float64(ab.LenSq())
 		rSq := float64(s.Capsule.Radius) * float64(s.Capsule.Radius)
-		return segmentDistSqToAABB(a, b, box) <= rSq
+		xs := [2]float32{box.Min.X, box.Max.X}
+		ys := [2]float32{box.Min.Y, box.Max.Y}
+		zs := [2]float32{box.Min.Z, box.Max.Z}
+		for _, x := range xs {
+			for _, y := range ys {
+				for _, z := range zs {
+					p := math3d.Vec3{X: x, Y: y, Z: z}
+					var closest math3d.Vec3
+					if abLenSq <= 1e-18 {
+						closest = a
+					} else {
+						t := float64(p.Sub(a).Dot(ab)) / abLenSq
+						t = min(max(t, 0), 1)
+						closest = a.Add(ab.Scale(float32(t)))
+					}
+					d := p.Sub(closest)
+					if float64(d.X)*float64(d.X)+float64(d.Y)*float64(d.Y)+float64(d.Z)*float64(d.Z) > rSq {
+						return false
+					}
+				}
+			}
+		}
+		return true
+
 	default:
 		return false
 	}
-}
-
-func segmentDistSqToAABB(a, b math3d.Vec3, box math3d.AABB) float64 {
-	// Closest distance between segment a..b and AABB using sampled golden-section minimization
-	// over the convex function d^2(t) = distSq(a + t*(b-a), clamp(a + t*(b-a), box)).
-	eval := func(t float64) float64 {
-		px := float64(a.X) + t*float64(b.X-a.X)
-		py := float64(a.Y) + t*float64(b.Y-a.Y)
-		pz := float64(a.Z) + t*float64(b.Z-a.Z)
-		cx := min(max(px, float64(box.Min.X)), float64(box.Max.X))
-		cy := min(max(py, float64(box.Min.Y)), float64(box.Max.Y))
-		cz := min(max(pz, float64(box.Min.Z)), float64(box.Max.Z))
-		dx, dy, dz := px-cx, py-cy, pz-cz
-		return dx*dx + dy*dy + dz*dz
-	}
-	lo, hi := 0.0, 1.0
-	const phi = 0.6180339887498949
-	x1 := hi - phi*(hi-lo)
-	x2 := lo + phi*(hi-lo)
-	f1, f2 := eval(x1), eval(x2)
-	for range 24 {
-		if f1 < f2 {
-			hi = x2
-			x2, f2 = x1, f1
-			x1 = hi - phi*(hi-lo)
-			f1 = eval(x1)
-		} else {
-			lo = x1
-			x1, f1 = x2, f2
-			x2 = lo + phi*(hi-lo)
-			f2 = eval(x2)
-		}
-	}
-	return min(min(eval(0), eval(1)), min(f1, f2))
 }
 
 func triIntersectsAABB(a, b, c math3d.Vec3, box math3d.AABB) bool {
@@ -322,12 +359,13 @@ func triIntersectsAABB(a, b, c math3d.Vec3, box math3d.AABB) bool {
 	nx := e0y*e1z - e0z*e1y
 	ny := e0z*e1x - e0x*e1z
 	nz := e0x*e1y - e0y*e1x
-	if nx*nx+ny*ny+nz*nz > 1e-24 {
-		d := nx*p0x + ny*p0y + nz*p0z
-		r := hx*math.Abs(nx) + hy*math.Abs(ny) + hz*math.Abs(nz)
-		if math.Abs(d) > r {
-			return false
-		}
+	if nx*nx+ny*ny+nz*nz <= 1e-24 {
+		return false
+	}
+	d := nx*p0x + ny*p0y + nz*p0z
+	r := hx*math.Abs(nx) + hy*math.Abs(ny) + hz*math.Abs(nz)
+	if math.Abs(d) > r {
+		return false
 	}
 
 	edges := [3][3]float64{{e0x, e0y, e0z}, {e1x, e1y, e1z}, {e2x, e2y, e2z}}

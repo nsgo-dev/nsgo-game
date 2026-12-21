@@ -190,4 +190,4 @@ rebaker.MarkDirty(tiles...)
 
 ## 烘焙三维导航体积（`NavVolume`）
 
-对于需要三维稀疏体素八叉树而非可行走地面的飞行或水下导航，`BakeNavVolume` 从 `Geometry` 中匹配 `layerMask` 的三角形构建 `*pathfind3d.NavVolume`，`BakeNavVolumeFromPhysicsWorld` 则直接从 `physics3d.World` 的静态盒体（含旋转 OBB）、球体、胶囊体、三角形网格、高度场与有界体素碰撞体构建，并将静态碰撞体内部填充为实心阻塞区域而非空壳。当 `cfg.Bounds` 为空时，包围盒会根据选中几何体自动推导并按 `AgentRadius + VoxelSize` 向外留白。
+对于需要三维稀疏体素八叉树而非可行走地面的飞行或水下导航，`BakeNavVolume` 从 `Geometry` 中匹配 `layerMask` 的三角形构建 `*pathfind3d.NavVolume`，`BakeNavVolumeFromPhysicsWorld` 则直接从 `physics3d.World` 的静态盒体（含旋转 OBB）、球体、胶囊体、凸包、圆柱、锥形胶囊、锥形圆柱、复合形状（遵循子形状的触发器与层级过滤）、三角形网格、高度场与有界体素碰撞体构建，并将静态碰撞体内部填充为实心阻塞区域而非空壳。当 `cfg.Bounds` 为空时，包围盒会根据选中几何体自动推导并按 `AgentRadius + VoxelSize` 向外留白。

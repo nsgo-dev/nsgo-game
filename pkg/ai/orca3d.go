@@ -74,8 +74,8 @@ type orcaLine3D struct {
 }
 
 type orcaObst3DCand struct {
-	distSq float64
-	kind   ORCAObstacle3DKind
+	distSq     float64
+	kind       ORCAObstacle3DKind
 	ax, ay, az float64
 	bx, by, bz float64
 	radius     float64
@@ -663,11 +663,11 @@ func normalizeObstacle3D(o ORCAObstacle3DVolume) (orcaObst3DBound, bool) {
 		r := float64(o.Radius)
 		ax, ay, az := float64(o.A.X), float64(o.A.Y), float64(o.A.Z)
 		return orcaObst3DBound{
-			valid:  true,
-			kind:   ORCAObstacle3DSphere,
-			minX:   ax - r, minY: ay - r, minZ: az - r,
-			maxX:   ax + r, maxY: ay + r, maxZ: az + r,
-			ax:     ax, ay: ay, az: az,
+			valid: true,
+			kind:  ORCAObstacle3DSphere,
+			minX:  ax - r, minY: ay - r, minZ: az - r,
+			maxX: ax + r, maxY: ay + r, maxZ: az + r,
+			ax: ax, ay: ay, az: az,
 			radius: r,
 			layer:  effectiveObstacleLayer(o.Layer),
 		}, true
@@ -683,12 +683,12 @@ func normalizeObstacle3D(o ORCAObstacle3DVolume) (orcaObst3DBound, bool) {
 		}
 		r := float64(o.Radius)
 		return orcaObst3DBound{
-			valid:  true,
-			kind:   ORCAObstacle3DCapsule,
-			minX:   min(a.x, b.x) - r, minY: min(a.y, b.y) - r, minZ: min(a.z, b.z) - r,
-			maxX:   max(a.x, b.x) + r, maxY: max(a.y, b.y) + r, maxZ: max(a.z, b.z) + r,
-			ax:     a.x, ay: a.y, az: a.z,
-			bx:     b.x, by: b.y, bz: b.z,
+			valid: true,
+			kind:  ORCAObstacle3DCapsule,
+			minX:  min(a.x, b.x) - r, minY: min(a.y, b.y) - r, minZ: min(a.z, b.z) - r,
+			maxX: max(a.x, b.x) + r, maxY: max(a.y, b.y) + r, maxZ: max(a.z, b.z) + r,
+			ax: a.x, ay: a.y, az: a.z,
+			bx: b.x, by: b.y, bz: b.z,
 			radius: r,
 			layer:  effectiveObstacleLayer(o.Layer),
 		}, true
@@ -704,9 +704,9 @@ func normalizeObstacle3D(o ORCAObstacle3DVolume) (orcaObst3DBound, bool) {
 			valid: true,
 			kind:  ORCAObstacle3DAABB,
 			minX:  minX, minY: minY, minZ: minZ,
-			maxX:  maxX, maxY: maxY, maxZ: maxZ,
-			ax:    minX, ay: minY, az: minZ,
-			bx:    maxX, by: maxY, bz: maxZ,
+			maxX: maxX, maxY: maxY, maxZ: maxZ,
+			ax: minX, ay: minY, az: minZ,
+			bx: maxX, by: maxY, bz: maxZ,
 			layer: effectiveObstacleLayer(o.Layer),
 		}, true
 	default:
@@ -794,7 +794,7 @@ func (s *ORCASolver) testObstacle3DBound(pos vec3, reach, reachSq float64, agent
 		distSq: surfaceDistSq,
 		kind:   b.kind,
 		ax:     b.ax, ay: b.ay, az: b.az,
-		bx:     b.bx, by: b.by, bz: b.bz,
+		bx: b.bx, by: b.by, bz: b.bz,
 		radius: b.radius,
 		layer:  b.layer,
 	})
@@ -1482,20 +1482,26 @@ func linearProgram4D(planes []orcaPlane3D, numObstPlanes, beginPlane int, radius
 		projBuf = append(projBuf[:0], planes[:numObstPlanes]...)
 		for j := numObstPlanes; j < i; j++ {
 			crossVec := planes[i].normal.cross(planes[j].normal)
+			crossLenSq := crossVec.lenSq()
 			var pt vec3
-			if crossVec.lenSq() <= orcaEps*orcaEps {
+			if crossLenSq <= orcaEps*orcaEps {
 				if planes[i].normal.dot(planes[j].normal) > 0 {
 					continue
 				}
 				pt = planes[i].point.add(planes[j].point).scale(0.5)
 			} else {
-				lineNormal := crossVec.cross(planes[i].normal)
+				lineDir := crossVec.scale(1 / math.Sqrt(crossLenSq))
+				lineNormal := lineDir.cross(planes[i].normal)
 				denom := lineNormal.dot(planes[j].normal)
 				if math.Abs(denom) <= orcaEps {
-					continue
+					if planes[i].normal.dot(planes[j].normal) > 0 {
+						continue
+					}
+					pt = planes[i].point.add(planes[j].point).scale(0.5)
+				} else {
+					t := planes[j].point.sub(planes[i].point).dot(planes[j].normal) / denom
+					pt = planes[i].point.add(lineNormal.scale(t))
 				}
-				t := planes[j].point.sub(planes[i].point).dot(planes[j].normal) / denom
-				pt = planes[i].point.add(lineNormal.scale(t))
 			}
 			diff := planes[j].normal.sub(planes[i].normal)
 			dl := diff.len()
