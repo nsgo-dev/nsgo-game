@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -72,6 +74,8 @@ type TouchLayout struct {
 	IdleAlpha float64 `yaml:"idleAlpha,omitempty" schema:"minimum=0,maximum=1"`
 	// Mirrored swaps every control between the left and right of the screen, for left-handed play.
 	Mirrored bool `yaml:"mirrored,omitempty"`
+	// Atlas is the slash-separated path, relative to the layout file, of the sprite atlas (a TexturePacker or Aseprite JSON export) whose regions the controls' skins name. The game loads it, such as with sprite.LoadAtlas, and hands its regions to TouchControls.SetSkinRegions; this package does not read it.
+	Atlas string `yaml:"atlas,omitempty"`
 	// Controls lists the controls, drawn in order; a later control draws over an earlier one.
 	Controls []TouchControlSpec `yaml:"controls,omitempty"`
 }
@@ -128,8 +132,42 @@ type TouchControlSpec struct {
 	Floating bool `yaml:"floating,omitempty"`
 	// Radius is a stick's knob travel in reference points; 0 uses half the smaller side of Size.
 	Radius float64 `yaml:"radius,omitempty" schema:"minimum=0"`
+	// Skin names the atlas regions TouchControls draws the control with in place of its vector shape, once TouchControls.SetSkinRegions resolves them.
+	Skin *TouchSkin `yaml:"skin,omitempty"`
 	// Options holds settings for a kind a plugin registers, as strings: a value the YAML would read as a number, boolean or null is written quoted, such as speed: "3", so it reads back the same. The kinds this package registers refuse it.
 	Options map[string]string `yaml:"options,omitempty"`
+}
+
+// TouchSkin names the atlas regions a control draws in each state. TouchControls stretches each region over the control: a button's or plugin control's region over its frame, a d-pad's over its circle's square, and a stick's base and knob regions over the squares of its base and knob circles where they are. A button still draws its text or icon over its region, so a layout leaves both out when the art carries its own caption.
+type TouchSkin struct {
+	// Idle is the region the control draws at rest: a stick's base, or a button's, d-pad's or plugin control's whole picture.
+	Idle string `yaml:"idle" schema:"required,minLength=1"`
+	// Pressed is the region drawn in place of Idle while the control is pressed: a button held or toggled on, a d-pad or stick a finger owns, or a plugin control pressing one of its actions; empty keeps Idle.
+	Pressed string `yaml:"pressed,omitempty"`
+	// KnobIdle is the region of a stick's knob at rest; a stick's skin needs it.
+	KnobIdle string `yaml:"knobIdle,omitempty"`
+	// KnobPressed is the region of a stick's knob while a finger moves it; empty keeps KnobIdle.
+	KnobPressed string `yaml:"knobPressed,omitempty"`
+	// Up, Down, Left and Right are regions a d-pad draws over its base while that direction is selected, both of a diagonal's on an 8-way pad; an empty one draws nothing.
+	Up    string `yaml:"up,omitempty"`
+	Down  string `yaml:"down,omitempty"`
+	Left  string `yaml:"left,omitempty"`
+	Right string `yaml:"right,omitempty"`
+}
+
+// regions calls yield with the field name and region of every region s names, in the schema's field order, until yield returns false.
+func (s *TouchSkin) regions(yield func(field, region string) bool) {
+	if s == nil {
+		return
+	}
+	for _, r := range [...]struct{ field, region string }{
+		{"idle", s.Idle}, {"pressed", s.Pressed}, {"knobIdle", s.KnobIdle}, {"knobPressed", s.KnobPressed},
+		{"up", s.Up}, {"down", s.Down}, {"left", s.Left}, {"right", s.Right},
+	} {
+		if r.region != "" && !yield(r.field, r.region) {
+			return
+		}
+	}
 }
 
 const fixTouchLayout = "correct the field as the touch layout schema describes (version 1, at https://nsgo.games/schemas/touchlayout.v1.json)"
@@ -243,7 +281,7 @@ func EncodeTouchLayout(l TouchLayout) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// ValidateTouchLayout checks that l follows the version 1 schema: the version, a positive reference size, a valid fade, and controls with unique IDs, known anchors, positive sizes and, for the kinds this package registers, only the fields their kind takes. A kind no one registered is accepted here and refused by NewTouchControls, so a layout parses before the plugins that define its kinds load.
+// ValidateTouchLayout checks that l follows the version 1 schema: the version, a positive reference size, a valid fade, a relative atlas path, and controls with unique IDs, known anchors, positive sizes, skins with an idle region and, for the kinds this package registers, only the fields and skin regions their kind takes. A kind no one registered is accepted here and refused by NewTouchControls, so a layout parses before the plugins that define its kinds load.
 //
 // Errors are *loaderr.Error values naming the field.
 func ValidateTouchLayout(l TouchLayout) error {
@@ -261,6 +299,9 @@ func ValidateTouchLayout(l TouchLayout) error {
 	}
 	if !finite(l.IdleAlpha) || l.IdleAlpha < 0 || l.IdleAlpha > 1 {
 		return loaderr.Errorf("idleAlpha", "write an opacity from 0 to 1", "idleAlpha %v is outside [0, 1]", l.IdleAlpha)
+	}
+	if strings.Contains(l.Atlas, `\`) || strings.HasPrefix(l.Atlas, "/") || strings.TrimSpace(l.Atlas) != l.Atlas || (l.Atlas != "" && path.Clean(l.Atlas) == ".") {
+		return loaderr.Errorf("atlas", "write the atlas JSON's path relative to the layout file with / separators, such as touchkit.json", "atlas %q is not a relative slash-separated path", l.Atlas)
 	}
 	ids := make(map[string]int, len(l.Controls))
 	for i, c := range l.Controls {
@@ -333,6 +374,9 @@ func validateTouchControl(c TouchControlSpec, i int) error {
 		}
 		takes = map[string]bool{"axisX": true, "axisY": true, "deadZone": true, "floating": true, "radius": true}
 	}
+	if err := validateTouchSkin(c, i); err != nil {
+		return err
+	}
 	if takes == nil {
 		return nil
 	}
@@ -349,6 +393,40 @@ func validateTouchControl(c TouchControlSpec, i int) error {
 		}
 	}
 	return nil
+}
+
+// validateTouchSkin checks c's skin: an idle region, and for the kinds this package registers only the regions the kind draws, with a knob for a stick.
+func validateTouchSkin(c TouchControlSpec, i int) error {
+	s := c.Skin
+	if s == nil {
+		return nil
+	}
+	field := func(name string) string { return loaderr.Path("controls", i, "skin", name) }
+	if s.Idle == "" {
+		return loaderr.Errorf(field("idle"), "name the atlas region the control draws at rest", "a skin needs idle")
+	}
+	var takes map[string]bool
+	switch c.Kind {
+	case TouchKindButton:
+		takes = map[string]bool{"idle": true, "pressed": true}
+	case TouchKindDPad:
+		takes = map[string]bool{"idle": true, "pressed": true, "up": true, "down": true, "left": true, "right": true}
+	case TouchKindStick:
+		if s.KnobIdle == "" {
+			return loaderr.Errorf(field("knobIdle"), "name the atlas region of the stick's knob at rest", "a stick's skin needs knobIdle")
+		}
+		takes = map[string]bool{"idle": true, "pressed": true, "knobIdle": true, "knobPressed": true}
+	default:
+		return nil
+	}
+	var err error
+	s.regions(func(name, _ string) bool {
+		if !takes[name] {
+			err = loaderr.Errorf(field(name), "remove the region; this kind does not draw it", "a %s's skin does not take %s", c.Kind, name)
+		}
+		return err == nil
+	})
+	return err
 }
 
 func validateTouchSize(s TouchSize, field string) error {

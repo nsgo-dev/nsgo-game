@@ -268,7 +268,7 @@ touch.Wake()
 - **闲置淡出。** 设置了 `idleAfter` 时，手指离开控件超过这段时间后控件淡到 `idleAlpha`，下次按下时恢复完全不透明。`idleAlpha` 为默认的 0 时控件会完全淡出视野，但仍接收触摸，也仍向读屏软件报告自己。无论游戏是否在绘制控件，闲置时间都在累计，所以控件重新出现时（例如从菜单回到游戏）要调用 `Wake`，否则它们一出现就已经是淡出状态。
 - **左手模式。** `mirrored: true`，或运行时调用 `SetMirrored(true)`，把每个控件在屏幕左右两侧互换；方向含义不变。
 - **触觉反馈。** 设置了 `Haptics` 时，每次按下都会轻触一下：在按钮上按下、手指滑到另一个按钮上，或方向键摇到新方向。
-- **无障碍。** `Draw` 把每个控件命名为画布节点，带上它的 `label`、按钮的按钮角色，以及测试 ID `touch-` 加上它的 `id`，读屏软件和 `nsgotest` 都能找到它们，与透明度无关。`Controls` 列出每个控件的 ID、种类、标签和位置。
+- **无障碍。** `Draw` 把每个控件命名为画布节点，带上它的 `label`、按钮的按钮角色，以及测试 ID `touch-` 加上它的 `id`，读屏软件和 `nsgotest` 都能找到它们，与透明度无关。`DrawNodes` 只命名、不绘制，供根据 `Controls` 自己绘制控件的游戏使用；`Controls` 列出每个控件的 ID、种类、标签和位置。
 - **玩家编辑。** `Layout` 返回布局，`SetLayout` 应用编辑后的布局，`Save` 和 `Load` 以同样的 YAML 存进 `core.Storage`；保存的布局解析失败时，`Load` 保持现有布局不变，并返回指明该键的 `*loaderr.Error`。
 
 ### 控件种类
@@ -279,13 +279,52 @@ touch.Wake()
 | `dpad` | `VirtualDPad` | `up`、`down`、`left`、`right` 动作，`axisX` 和 `axisY` 轴，`ways`（4 或 8），`deadZone` |
 | `stick` | 设置了 `UpPositive` 的 `VirtualStick` | `axisX` 和 `axisY` 轴，`deadZone`，`floating`，`radius` |
 
-所有种类都接受 `id`、`kind`、`anchor`、`offset`、`size` 和 `label`；上面三种会拒绝它们不接受的字段。按钮模式：
+所有种类都接受 `id`、`kind`、`anchor`、`offset`、`size`、`label` 和 `skin`；上面三种会拒绝它们不接受的字段。按钮模式：
 
 - `hold`：手指按在按钮上时按下动作。
 - `toggle`：每次按下切换一次，手指抬起后保持，直到下次按下或 `Reset`。
 - `tap`：每次按下只让动作按下一个 `Actions.Step`，与手指停留多久无关。
 
 方向键整体归一根手指所有：拇指不抬起就能在方向间摇动、滑动，滑出圆形后仍继续控制。`ways: 8` 时斜向会同时按下两个方向。`axisY` 向上为 `+1`，与手柄方向键一致。在这一层里，手指从一个按钮滑到另一个按钮上会按下后者，拇指因此可以在相邻按钮间摇动；切换按钮不会以这种方式被按下。
+
+### 皮肤
+
+带 `skin` 的控件绘制精灵图集（例如 `kiln touchkit` 导出的图集）中的区域，取代矢量图形。布局的 `atlas` 给出图集 JSON 相对于布局文件的路径；游戏加载它，再把其中的区域交给 `SetSkinRegions`。图集缺少某个区域时，`SetSkinRegions` 按字段拒绝，此后 `SetLayout` 和 `Load` 也一样。在此之前，控件绘制矢量图形。
+
+```yaml
+atlas: touchkit.json
+controls:
+  - id: move
+    kind: stick
+    anchor: bottomLeft
+    size: {width: 150, height: 150}
+    axisX: move_x
+    axisY: move_y
+    skin:
+      idle: stick-base
+      knobIdle: stick-knob
+      knobPressed: stick-knob-pressed
+```
+
+```go
+atlas, err := sprite.LoadAtlas(img, touchkitJSON)
+if err != nil {
+	return err
+}
+err = touch.SetSkinRegions(func(name string) (input.TouchSkinRegion, bool) {
+	f, ok := atlas.Frames[name]
+	return input.TouchSkinRegion{Image: atlas.Image, X: f.X, Y: f.Y, W: f.W, H: f.H, OffsetX: f.OffsetX, OffsetY: f.OffsetY, Width: f.Width, Height: f.Height}, ok
+})
+```
+
+| 种类 | 区域 |
+| --- | --- |
+| `button` | `idle`，按住或切换为开时用 `pressed`，拉伸铺满它的位置；`text` 或 `icon` 画在上面 |
+| `dpad` | `idle`，被手指占有时用 `pressed`，选中某个方向时在上面叠加 `up`、`down`、`left`、`right` |
+| `stick` | 底座用 `idle` 和 `pressed`，摇杆头用 `knobIdle`（必填）和 `knobPressed`，各自铺满当前位置的圆 |
+| 插件种类 | `idle`，按下某个动作时用 `pressed`，铺满它的位置；其余区域由工厂按自己的文档读取 |
+
+每个皮肤都需要 `idle`；缺少 `pressed`、`knobPressed` 或某个方向时沿用静止时的图。
 
 ### 插件控件种类
 
@@ -314,7 +353,7 @@ func init() {
 
 `options` 的值都是字符串。YAML 会读成数字、布尔值或 null 的值要加引号，如上面的 `gain`；`ParseTouchLayout` 会在所在行拒绝没加引号的值，因为它会被读成字符串、保存时又加上引号，从而改动文件。
 
-`VirtualControl` 包含 `Claim`（接管在某点按下的手指）、`Move` 和 `Release`（跟随手指直到抬起）、`Reset`、`ActionNames`、`ActionPressed` 和 `AxisValues`（它驱动的内容），以及 `Draw`；`TouchControl` 再加上 `Place`，接收 `TouchControls` 算出的位置和缩放。`ParseTouchLayout` 接受任何种类，所以布局可以在定义其种类的插件导入之前解析；`NewTouchControls` 拒绝没有注册的种类，并把工厂返回的 `*loaderr.Error` 报告到该控件自己的字段上。`RegisterTouchIcon` 加入按钮的 `icon` 可以引用的图标，内置的有 `arrowUp`、`arrowDown`、`arrowLeft` 和 `arrowRight`。两者遇到空名称或重复名称都会 panic。
+`VirtualControl` 包含 `Claim`（接管在某点按下的手指）、`Move` 和 `Release`（跟随手指直到抬起）、`Reset`、`ActionNames`、`ActionPressed` 和 `AxisValues`（它驱动的内容），以及 `Draw`；`TouchControl` 再加上 `Place`，接收 `TouchControls` 算出的位置和缩放。`ParseTouchLayout` 接受任何种类，所以布局可以在定义其种类的插件导入之前解析；`NewTouchControls` 拒绝没有注册的种类，并把工厂返回的 `*loaderr.Error` 报告到该控件自己的字段上。`RegisterTouchIcon` 加入按钮的 `icon` 可以引用的图标，内置的有 `arrowUp`、`arrowDown`、`arrowLeft` 和 `arrowRight`；引用未注册图标的按钮改为绘制它的 `text`，没有时绘制 `label`，并由 `Warnings` 报告。两者遇到空名称或重复名称都会 panic。
 
 两个可选接口让插件控件得到内置种类拥有的能力：
 
