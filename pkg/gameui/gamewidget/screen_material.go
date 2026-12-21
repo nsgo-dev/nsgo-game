@@ -354,11 +354,16 @@ func buildScreenMaterial(nodeID string, doc *ScreenMaterialDoc, opts ScreenBuild
 		mat.FallbackColor = c
 	}
 	if len(doc.Textures) > 0 && opts.Sprites != nil {
-		mat.Images = make([]core.ImageSource, 0, len(doc.Textures))
-		for _, tex := range doc.Textures {
+		imgs := make([]core.ImageSource, len(doc.Textures))
+		anyResolved := false
+		for i, tex := range doc.Textures {
 			if img, _, ok := opts.Sprites(tex, ""); ok {
-				mat.Images = append(mat.Images, img)
+				imgs[i] = img
+				anyResolved = true
 			}
+		}
+		if anyResolved {
+			mat.Images = imgs
 		}
 	}
 	if doc.Preset != "" {

@@ -97,7 +97,7 @@ func (c *ColorRect) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	r := max(0, c.CornerRadius)
-	if c.Material != nil && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Color, theme) {
+	if c.Material != nil && c.Material.Mode != UIMaterialShade && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Color, theme) {
 		return
 	}
 	col := c.Color
@@ -350,7 +350,7 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			}
 		}
 	}
-	if im.Material != nil && im.Material.drawShaded(d, b, state, 0, false, CornerRadii{}, im.Color, theme, drawImage) {
+	if im.Material != nil && im.Material.Mode != UIMaterialFill && im.Material.drawShaded(d, b, state, 0, false, CornerRadii{}, im.Color, theme, drawImage) {
 		return
 	}
 	drawImage(d)
@@ -709,7 +709,7 @@ func (c *ScreenCanvas) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		return
 	}
 	r := max(0, c.CornerRadius)
-	if c.Material != nil && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Background, theme) {
+	if c.Material != nil && c.Material.Mode != UIMaterialShade && c.Material.drawFill(d, b, state, 0, false, UniformCorners(r), c.Background, theme) {
 		return
 	}
 	bg := c.Background

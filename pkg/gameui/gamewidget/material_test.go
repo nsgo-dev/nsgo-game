@@ -40,6 +40,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `)
 		if err != nil {
+			if errors.Is(err, errors.ErrUnsupported) {
+				return
+			}
 			windowlessCanvasShaderErr = err
 			return
 		}
@@ -59,9 +62,23 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		t.Fatalf("probe windowless canvas shader support: %v", windowlessCanvasShaderErr)
 	}
 	if !windowlessCanvasShaderOK && runtime.GOOS == "darwin" {
-		t.Fatal("nsgotest.Render failed to execute DrawShader on macOS")
+		if _, err := gamewidget.PresetShader(gamewidget.PresetSheenSweep); !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatal("nsgotest.Render failed to execute DrawShader on macOS")
+		}
 	}
 	return windowlessCanvasShaderOK
+}
+
+func shadersCompiled(t *testing.T) bool {
+	t.Helper()
+	_, err := gamewidget.PresetShader(gamewidget.PresetSheenSweep)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("PresetShader(sheen_sweep): %v", err)
+	}
+	return true
 }
 
 func makeSolidImage(w, h int, c color.RGBA) core.ImageSource {
@@ -123,10 +140,17 @@ func TestBuiltinShaderPresetsCompile(t *testing.T) {
 		if !ok || src == "" {
 			t.Fatalf("PresetShaderSource(%q) missing", preset)
 		}
-		if _, err := core.CompileShader(src); err != nil {
-			t.Fatalf("core.CompileShader(%q): %v", preset, err)
-		}
+		_, compileErr := core.CompileShader(src)
 		prog, err := gamewidget.PresetShader(preset)
+		if errors.Is(compileErr, errors.ErrUnsupported) {
+			if prog != nil || !errors.Is(err, errors.ErrUnsupported) {
+				t.Fatalf("nsgo_noshader PresetShader(%q) = (%v, %v), want (nil, ErrUnsupported)", preset, prog, err)
+			}
+			continue
+		}
+		if compileErr != nil {
+			t.Fatalf("core.CompileShader(%q): %v", preset, compileErr)
+		}
 		if err != nil || prog == nil {
 			t.Fatalf("PresetShader(%q) = (%v, %v)", preset, prog, err)
 		}
@@ -155,50 +179,54 @@ func TestStyleBoxShaderOpsAndFallback(t *testing.T) {
 	sprite := makeSolidImage(8, 8, color.RGBA{R: 200, G: 100, B: 50, A: 255})
 	d.DrawImageIn(sprite, 0, 0, 8, 8)
 
-	drawShaders, shadedImages, plainImages, saves, restores := countDrawOps(d)
-	if drawShaders != 1 || shadedImages != 0 || plainImages != 1 {
-		t.Fatalf("StyleBoxShader fill ops: drawShaders=%d shadedImages=%d plainImages=%d, want 1/0/1", drawShaders, shadedImages, plainImages)
-	}
-	if saves != restores || saves == 0 {
-		t.Fatalf("unbalanced Save/Restore: saves=%d restores=%d", saves, restores)
-	}
-	var shaderOp core.DrawOp
-	for _, op := range d.Ops {
-		if op.Kind == core.DrawShader {
-			shaderOp = op
-			break
+	if shadersCompiled(t) {
+		drawShaders, shadedImages, plainImages, saves, restores := countDrawOps(d)
+		if drawShaders != 1 || shadedImages != 0 || plainImages != 1 {
+			t.Fatalf("StyleBoxShader fill ops: drawShaders=%d shadedImages=%d plainImages=%d, want 1/0/1", drawShaders, shadedImages, plainImages)
 		}
-	}
-	if shaderOp.X != 4 || shaderOp.Y != 14 || shaderOp.W != 92 || shaderOp.H != 52 {
-		t.Fatalf("expanded DrawShader rect = (%v,%v,%v,%v), want (4,14,92,52)", shaderOp.X, shaderOp.Y, shaderOp.W, shaderOp.H)
-	}
+		if saves != restores || saves == 0 {
+			t.Fatalf("unbalanced Save/Restore: saves=%d restores=%d", saves, restores)
+		}
+		var shaderOp core.DrawOp
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawShader {
+				shaderOp = op
+				break
+			}
+		}
+		if shaderOp.X != 4 || shaderOp.Y != 14 || shaderOp.W != 92 || shaderOp.H != 52 {
+			t.Fatalf("expanded DrawShader rect = (%v,%v,%v,%v), want (4,14,92,52)", shaderOp.X, shaderOp.Y, shaderOp.W, shaderOp.H)
+		}
 
-	// StyleBoxShader with NineSlice auto-switches to SetShader/ClearShader.
-	imgBox := &gamewidget.StyleBox{
-		Kind: gamewidget.StyleBoxShader,
-		Image: gamewidget.NineSlice{
-			Image: sprite,
-			Src:   core.Bounds{Size: core.Size{Width: 8, Height: 8}},
-			Left:  2, Top: 2, Right: 2, Bottom: 2,
-		},
-		Material: gamewidget.SheenSweep(core.Uniforms{"Time": 0.4}),
-	}
-	dImg := &core.Drawing{}
-	imgBox.Draw(dImg, bounds)
-	dImg.DrawImageIn(sprite, 0, 0, 8, 8)
-	drawShaders, shadedImages, plainImages, saves, restores = countDrawOps(dImg)
-	if drawShaders != 0 || shadedImages == 0 || plainImages != 1 {
-		t.Fatalf("StyleBoxShader nine-slice ops: drawShaders=%d shadedImages=%d plainImages=%d, want 0/>0/1", drawShaders, shadedImages, plainImages)
-	}
-	if saves != restores {
-		t.Fatalf("unbalanced Save/Restore on nine-slice StyleBoxShader: saves=%d restores=%d", saves, restores)
+		// StyleBoxShader with NineSlice auto-switches to SetShader/ClearShader.
+		imgBox := &gamewidget.StyleBox{
+			Kind: gamewidget.StyleBoxShader,
+			Image: gamewidget.NineSlice{
+				Image: sprite,
+				Src:   core.Bounds{Size: core.Size{Width: 8, Height: 8}},
+				Left:  2, Top: 2, Right: 2, Bottom: 2,
+			},
+			Material: gamewidget.SheenSweep(core.Uniforms{"Time": 0.4}),
+		}
+		dImg := &core.Drawing{}
+		imgBox.Draw(dImg, bounds)
+		dImg.DrawImageIn(sprite, 0, 0, 8, 8)
+		drawShaders, shadedImages, plainImages, saves, restores = countDrawOps(dImg)
+		if drawShaders != 0 || shadedImages == 0 || plainImages != 1 {
+			t.Fatalf("StyleBoxShader nine-slice ops: drawShaders=%d shadedImages=%d plainImages=%d, want 0/>0/1", drawShaders, shadedImages, plainImages)
+		}
+		if saves != restores {
+			t.Fatalf("unbalanced Save/Restore on nine-slice StyleBoxShader: saves=%d restores=%d", saves, restores)
+		}
+	} else if d.Shaded() {
+		t.Fatal("nsgo_noshader StyleBoxShader must fall back cleanly without shading")
 	}
 
 	// Fallback when Material is disabled draws flat Fill/Border and emits zero shader ops.
 	mat.Disabled = true
 	dFallback := &core.Drawing{}
 	box.Draw(dFallback, bounds)
-	drawShaders, shadedImages, _, saves, restores = countDrawOps(dFallback)
+	drawShaders, shadedImages, _, saves, restores := countDrawOps(dFallback)
 	if drawShaders != 0 || shadedImages != 0 || saves != restores {
 		t.Fatalf("disabled StyleBoxShader emitted shaders: drawShaders=%d shadedImages=%d saves=%d restores=%d", drawShaders, shadedImages, saves, restores)
 	}
@@ -282,14 +310,18 @@ func TestWidgetMaterialsEmitOpsAndRestoreState(t *testing.T) {
 	d.DrawImageIn(sprite, 0, 0, 8, 8)
 
 	drawShaders, shadedImages, plainImages, saves, restores := countDrawOps(d)
-	if drawShaders != 4 {
-		t.Fatalf("DrawShader ops = %d, want 4 (Panel, Button, ProgressBar, ColorRect)", drawShaders)
-	}
-	if shadedImages < 2 {
-		t.Fatalf("shaded image ops = %d, want >= 2 (ImageProgress NineSlice + Image)", shadedImages)
-	}
-	if plainImages != 1 {
-		t.Fatalf("trailing plain image ops = %d, want 1 (state must be restored cleanly)", plainImages)
+	if shadersCompiled(t) {
+		if drawShaders != 4 {
+			t.Fatalf("DrawShader ops = %d, want 4 (Panel, Button, ProgressBar, ColorRect)", drawShaders)
+		}
+		if shadedImages < 2 {
+			t.Fatalf("shaded image ops = %d, want >= 2 (ImageProgress NineSlice + Image)", shadedImages)
+		}
+		if plainImages != 1 {
+			t.Fatalf("trailing plain image ops = %d, want 1 (state must be restored cleanly)", plainImages)
+		}
+	} else if d.Shaded() {
+		t.Fatal("nsgo_noshader widgets must not mark drawing as shaded")
 	}
 	if saves != restores {
 		t.Fatalf("unbalanced Save/Restore: saves=%d restores=%d", saves, restores)
@@ -313,6 +345,9 @@ func TestWidgetMaterialsEmitOpsAndRestoreState(t *testing.T) {
 }
 
 func TestUIMaterialAnimatedNodeBindsSlot(t *testing.T) {
+	if !shadersCompiled(t) {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
 	var drawSlots int
 	var shaded bool
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -527,8 +562,12 @@ func TestScreenMaterialRoundTripValidationAndBuild(t *testing.T) {
 	d := &core.Drawing{}
 	built.Draw(d, core.Bounds{Size: core.Size{Width: 640, Height: 360}})
 	drawShaders, shadedImages, _, saves, restores := countDrawOps(d)
-	if drawShaders < 3 || shadedImages < 1 || saves != restores {
-		t.Fatalf("built screen shader ops: drawShaders=%d shadedImages=%d saves=%d restores=%d", drawShaders, shadedImages, saves, restores)
+	if shadersCompiled(t) {
+		if drawShaders < 3 || shadedImages < 1 || saves != restores {
+			t.Fatalf("built screen shader ops: drawShaders=%d shadedImages=%d saves=%d restores=%d", drawShaders, shadedImages, saves, restores)
+		}
+	} else if saves != restores || d.Shaded() {
+		t.Fatalf("nsgo_noshader built screen: shaded=%v saves=%d restores=%d", d.Shaded(), saves, restores)
 	}
 
 	// Strict YAML validation refusals.
@@ -631,7 +670,7 @@ func TestScreenMaterialRoundTripValidationAndBuild(t *testing.T) {
 }
 
 func TestScreenMaterialCustomShaderAndV2Override(t *testing.T) {
-	customProg := core.MustCompileShader(`package main
+	customProg, err := core.CompileShader(`package main
 
 var Tint vec4
 var Scale float
@@ -640,6 +679,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	return vec4(Tint.rgb*Tint.a*clamp(Scale, 0, 1), Tint.a)
 }
 `)
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
+	if err != nil {
+		t.Fatalf("CompileShader: %v", err)
+	}
 	fsys := fstest.MapFS{
 		"part.screen.yaml": &fstest.MapFile{
 			Data: []byte("version: 1\ndesignWidth: 200\ndesignHeight: 100\nnodes:\n  - id: card\n    type: color_rect\n    width: 100\n    height: 40\n"),
@@ -734,7 +779,7 @@ func TestUIMaterialEdgeCasesClipRadiusAndStyleBoxKinds(t *testing.T) {
 	}
 
 	// Custom ShaderMaterial safely ignores undeclared and mismatched uniforms without panicking.
-	prog := core.MustCompileShader(`package main
+	prog, err := core.CompileShader(`package main
 
 var Amount float
 
@@ -743,6 +788,12 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	return vec4(v, 0, 1-v, 1)
 }
 `)
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
+	if err != nil {
+		t.Fatalf("CompileShader: %v", err)
+	}
 	mat := gamewidget.NewShaderMaterial(prog, core.Uniforms{
 		"Amount":      0.8,
 		"Undeclared":  123,
@@ -811,5 +862,357 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		if center := img.RGBAAt(24, 24); center.R < 200 || center.A < 200 {
 			t.Errorf("ClipRadius center pixel = %v, want opaque red", center)
 		}
+	}
+}
+
+func TestImageProgressRadialCooldownShadeAtZero(t *testing.T) {
+	if !shadersCompiled(t) {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
+	sprite := makeSolidImage(16, 16, color.RGBA{R: 120, G: 200, B: 255, A: 255})
+	ns := &gamewidget.NineSlice{
+		Image: sprite,
+		Src:   core.Bounds{Size: core.Size{Width: 16, Height: 16}},
+		Left:  2, Top: 2, Right: 2, Bottom: 2,
+	}
+	mat := gamewidget.RadialCooldownGlow()
+	mat.Mode = gamewidget.UIMaterialShade
+	ip := &gamewidget.ImageProgress{
+		Min:      0,
+		Max:      1,
+		Value:    0, // frac == 0 must still draw full shaded cooldown sector
+		Progress: ns,
+		Width:    48,
+		Height:   48,
+		Material: mat,
+	}
+	root := gamewidget.NewRoot(ip)
+	d := &core.Drawing{}
+	root.Draw(d, core.Bounds{Size: core.Size{Width: 48, Height: 48}})
+	drawShaders, shadedImages, _, saves, restores := countDrawOps(d)
+	if drawShaders != 0 || shadedImages == 0 || saves != restores {
+		t.Fatalf("ImageProgress RadialCooldownGlow Mode=Shade Value=0 ops: drawShaders=%d shadedImages=%d saves=%d restores=%d", drawShaders, shadedImages, saves, restores)
+	}
+	// Mode=Fill at Value=0 must emit DrawShader over the full rect.
+	mat.Mode = gamewidget.UIMaterialFill
+	dFill := &core.Drawing{}
+	root.Draw(dFill, core.Bounds{Size: core.Size{Width: 48, Height: 48}})
+	drawShaders, shadedImages, _, saves, restores = countDrawOps(dFill)
+	if drawShaders != 1 || shadedImages != 0 || saves != restores {
+		t.Fatalf("ImageProgress RadialCooldownGlow Mode=Fill Value=0 ops: drawShaders=%d shadedImages=%d saves=%d restores=%d", drawShaders, shadedImages, saves, restores)
+	}
+}
+
+func TestStyleBoxShadowNotDoubleDrawnOrLeakedOnFallback(t *testing.T) {
+	bounds := core.Bounds{Origin: core.Point{X: 12, Y: 12}, Size: core.Size{Width: 48, Height: 32}}
+	shadowColor := core.RGB(0x112233)
+	countShadowFills := func(d *core.Drawing) int {
+		var cur core.Color
+		n := 0
+		for _, op := range d.Ops {
+			switch op.Kind {
+			case core.DrawFillColor:
+				cur = op.Color
+			case core.DrawFill:
+				if cur == shadowColor {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	// StyleBoxShader with nil program falls back to drawFlat: shadow must draw exactly once (not twice).
+	flatFallback := &gamewidget.StyleBox{
+		Kind:     gamewidget.StyleBoxShader,
+		Fill:     core.RGB(0x223344),
+		Shadow:   gamewidget.BoxShadow{Color: shadowColor, Size: 2, Offset: core.Point{X: 2, Y: 2}},
+		Material: &gamewidget.UIMaterial{}, // nil program -> prepareFill returns false
+	}
+	d1 := &core.Drawing{}
+	flatFallback.Draw(d1, bounds)
+	if got := countShadowFills(d1); got != 1 {
+		t.Fatalf("StyleBoxShader flat fallback shadow fills = %d, want 1", got)
+	}
+
+	// StyleBoxFlat with nil-program Material falls back to drawFlat: shadow must draw exactly once.
+	flatBox := &gamewidget.StyleBox{
+		Kind:     gamewidget.StyleBoxFlat,
+		Fill:     core.RGB(0x223344),
+		Shadow:   gamewidget.BoxShadow{Color: shadowColor, Size: 2, Offset: core.Point{X: 2, Y: 2}},
+		Material: &gamewidget.UIMaterial{},
+	}
+	d2 := &core.Drawing{}
+	flatBox.Draw(d2, bounds)
+	if got := countShadowFills(d2); got != 1 {
+		t.Fatalf("StyleBoxFlat fallback shadow fills = %d, want 1", got)
+	}
+
+	// StyleBoxShader with FallbackColor-only and empty Material with non-finite/collapsed Padding: zero shadow leaked.
+	collapsed := &gamewidget.StyleBox{
+		Kind:   gamewidget.StyleBoxShader,
+		Shadow: gamewidget.BoxShadow{Color: shadowColor, Size: 2},
+		Material: &gamewidget.UIMaterial{
+			Preset:        gamewidget.PresetSheenSweep,
+			Padding:       core.Edges{Left: -100, Right: -100}, // collapses expanded width <= 0
+			FallbackColor: core.RGB(0x334455),
+		},
+	}
+	d3 := &core.Drawing{}
+	collapsed.Draw(d3, bounds)
+	if got := countShadowFills(d3); got != 1 {
+		t.Fatalf("collapsed StyleBoxShader shadow fills = %d, want 1 (from drawFlat fallback only)", got)
+	}
+	if d3.Shaded() {
+		t.Fatal("collapsed StyleBoxShader must not emit DrawShader")
+	}
+}
+
+func TestUIMaterialSanitizesTypedNilNonFiniteAndMismatchedUniforms(t *testing.T) {
+	nan32 := float32(math.NaN())
+	inf32 := float32(math.Inf(1))
+	nan64 := math.NaN()
+	inf64 := math.Inf(-1)
+
+	prog, err := core.CompileShader(`package main
+
+var Scalar float
+var Arr3 [3]float
+var Tint vec4
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	return vec4(Tint.rgb*Tint.a, Tint.a)
+}
+`)
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skip("shaders unavailable under nsgo_noshader")
+	}
+	if err != nil {
+		t.Fatalf("CompileShader: %v", err)
+	}
+
+	// Typed-nil AnimatedNode, NaN/Inf uniforms, NaN/Inf Padding/ClipRadius, and Color -> [3]float mismatch must not panic.
+	var typedNil *core.AnimatedValue
+	mat := gamewidget.NewShaderMaterial(prog, core.Uniforms{
+		"Scalar": typedNil,
+		"Arr3":   core.RGB(0xff0000), // 4-lane Color on non-vec3 [3]float would panic in core without guard
+		"Tint":   core.RGB(0x22c55e),
+	})
+	mat.Padding = core.Edges{Left: core.Points(nan32), Top: core.Points(inf32)}
+	mat.ClipRadius = gamewidget.CornerRadii{TopLeft: nan32, TopRight: inf32, BottomRight: -5, BottomLeft: 4}
+	d := &core.Drawing{}
+	if !mat.Draw(d, core.Bounds{Size: core.Size{Width: 40, Height: 20}}) || !d.Shaded() {
+		t.Fatal("UIMaterial with typed-nil/mismatched/non-finite fields should degrade gracefully and still draw valid uniforms")
+	}
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawShader {
+			if math.IsNaN(float64(op.X)) || math.IsInf(float64(op.X), 0) ||
+				math.IsNaN(float64(op.Y)) || math.IsInf(float64(op.Y), 0) ||
+				math.IsNaN(float64(op.W)) || math.IsInf(float64(op.W), 0) ||
+				math.IsNaN(float64(op.H)) || math.IsInf(float64(op.H), 0) {
+				t.Fatalf("DrawShader emitted non-finite rect: %+v", op)
+			}
+		}
+	}
+
+	// NaN/Inf scalar and slice uniforms are skipped without panicking.
+	matNaN := gamewidget.NewShaderMaterial(prog, core.Uniforms{
+		"Scalar": nan64,
+		"Arr3":   []float64{1, inf64, 3},
+		"Tint":   []float32{1, nan32, 0, 1},
+	})
+	if _, ok := matNaN.ShaderPaint(core.Bounds{Size: core.Size{Width: 20, Height: 20}}, gamewidget.WidgetState{}, nan32); !ok {
+		t.Fatal("ShaderPaint with NaN/Inf uniforms should skip invalid entries and succeed")
+	}
+
+	// Color AnimatedNode bound to a scalar float uniform must not panic.
+	var painted bool
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		v := core.NewAnimatedValue(cx, 0)
+		colorNode := core.Interpolate(v, core.Interpolation{
+			Input:  []float64{0, 1},
+			Colors: []core.Color{core.RGB(0xff0000), core.RGB(0x0000ff)},
+		})
+		m := gamewidget.NewShaderMaterial(prog, core.Uniforms{
+			"Scalar": colorNode, // 4-channel color node on 1-lane float
+			"Tint":   core.RGB(0x38bdf8),
+		})
+		_, painted = m.ShaderPaint(core.Bounds{Size: core.Size{Width: 20, Height: 20}}, gamewidget.WidgetState{}, 0)
+		return core.View{}
+	})
+	if !painted {
+		t.Fatal("color AnimatedNode mismatched on scalar float should drop only that uniform and still paint")
+	}
+}
+
+func TestMaterialModeRespectedOnColorRectScreenCanvasImageAndProgressBar(t *testing.T) {
+	sprite := makeSolidImage(16, 16, color.RGBA{R: 80, G: 160, B: 240, A: 255})
+
+	// ColorRect with Mode=UIMaterialShade must NOT emit DrawShader; falls back to flat Color.
+	shadeMat := gamewidget.SheenSweep()
+	shadeMat.Mode = gamewidget.UIMaterialShade
+	cr := &gamewidget.ColorRect{Color: core.RGB(0xef4444), Width: 32, Height: 24, Material: shadeMat}
+	dCR := &core.Drawing{}
+	gamewidget.NewRoot(cr).Draw(dCR, core.Bounds{Size: core.Size{Width: 32, Height: 24}})
+	if dCR.Shaded() {
+		t.Fatal("ColorRect with Mode=UIMaterialShade must not emit DrawShader")
+	}
+
+	// ScreenCanvas with Mode=UIMaterialShade must NOT emit DrawShader.
+	sc := &gamewidget.ScreenCanvas{Background: core.RGB(0x112233), Width: 32, Height: 24, Material: shadeMat}
+	dSC := &core.Drawing{}
+	gamewidget.NewRoot(sc).Draw(dSC, core.Bounds{Size: core.Size{Width: 32, Height: 24}})
+	if dSC.Shaded() {
+		t.Fatal("ScreenCanvas with Mode=UIMaterialShade must not emit DrawShader")
+	}
+
+	// Image with Mode=UIMaterialFill and failing drawFill (nil program) must draw plain image, NOT SetShader.
+	badFillMat := &gamewidget.UIMaterial{Mode: gamewidget.UIMaterialFill}
+	im := &gamewidget.Image{Image: sprite, HasImage: true, Width: 32, Height: 24, Material: badFillMat}
+	dIm := &core.Drawing{}
+	gamewidget.NewRoot(im).Draw(dIm, core.Bounds{Size: core.Size{Width: 32, Height: 24}})
+	ds, si, pi, _, _ := countDrawOps(dIm)
+	if ds != 0 || si != 0 || pi != 1 {
+		t.Fatalf("Image with failing Mode=Fill ops: drawShaders=%d shadedImages=%d plainImages=%d, want 0/0/1", ds, si, pi)
+	}
+
+	// ProgressBar with shaded NineSlice track must use theme.Accent (NOT Material.FallbackColor) for the fill bar.
+	if shadersCompiled(t) {
+		ns := &gamewidget.NineSlice{
+			Image: sprite,
+			Src:   core.Bounds{Size: core.Size{Width: 16, Height: 16}},
+			Left:  2, Top: 2, Right: 2, Bottom: 2,
+		}
+		pbMat := gamewidget.SheenSweep()
+		pbMat.FallbackColor = core.RGB(0xff00ff)
+		pb := &gamewidget.ProgressBar{
+			Min: 0, Max: 100, Value: 50, Width: 100, Height: 20,
+			NineSlice: ns,
+			Material:  pbMat,
+		}
+		th := gamewidget.DefaultTheme()
+		th.Accent = core.RGB(0x00cc44)
+		r := gamewidget.NewRoot(pb)
+		r.Theme = &th
+		dPB := &core.Drawing{}
+		r.Draw(dPB, core.Bounds{Size: core.Size{Width: 100, Height: 20}})
+		var cur core.Color
+		for _, op := range dPB.Ops {
+			switch op.Kind {
+			case core.DrawFillColor:
+				cur = op.Color
+			case core.DrawFill:
+				if cur == pbMat.FallbackColor {
+					t.Fatal("ProgressBar used Material.FallbackColor for fill bar even though shadedTrack succeeded")
+				}
+			}
+		}
+	}
+}
+
+func TestScreenMaterialPreservesTextureSlotsAndVBoxHBoxPrecedence(t *testing.T) {
+	// 1. Auxiliary texture slot preservation when an earlier texture lookup misses.
+	texDoc, err := gamewidget.ParseScreen([]byte(`version: 1
+designWidth: 320
+designHeight: 180
+nodes:
+  - id: card
+    type: color_rect
+    width: 80
+    height: 40
+    material:
+      preset: dissolve
+      textures:
+        - art/ui/missing.png
+        - art/ui/present.png
+`))
+	if err != nil {
+		t.Fatalf("ParseScreen textures: %v", err)
+	}
+	present := makeGradientNoiseImage(8, 8)
+	builtTex, err := gamewidget.BuildScreen(texDoc, gamewidget.ScreenBuildOptions{
+		Sprites: func(path, _ string) (core.ImageSource, core.Bounds, bool) {
+			if path == "art/ui/present.png" {
+				return present, core.Bounds{Size: core.Size{Width: 8, Height: 8}}, true
+			}
+			return core.ImageSource{}, core.Bounds{}, false
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildScreen textures: %v", err)
+	}
+	mat := builtTex.Material("card")
+	if mat == nil || len(mat.Images) != 2 || mat.Images[0].Pixels != nil || mat.Images[1].Pixels == nil {
+		t.Fatalf("texture slots not preserved: %+v", mat.Images)
+	}
+
+	// 2. VBox/HBox DrawBackground takes precedence over Material (matching Panel).
+	called := false
+	vb := &gamewidget.VBox{
+		Width:    60,
+		Height:   30,
+		Material: gamewidget.SheenSweep(),
+		DrawBackground: func(d *core.Drawing, b core.Bounds) {
+			called = true
+			d.SetFillColor(core.RGB(0x112233)).FillRect(float32(b.Origin.X), float32(b.Origin.Y), float32(b.Size.Width), float32(b.Size.Height))
+		},
+	}
+	dVB := &core.Drawing{}
+	gamewidget.NewRoot(vb).Draw(dVB, core.Bounds{Size: core.Size{Width: 60, Height: 30}})
+	if !called || dVB.Shaded() {
+		t.Fatalf("VBox DrawBackground precedence: called=%v shaded=%v, want true/false", called, dVB.Shaded())
+	}
+
+	// 3. YAML vbox/hbox with background + cornerRadius + material draws shader (not swallowed by DrawBackground)
+	// and falls back to background when Theme.DisableShaders is true.
+	boxDoc, err := gamewidget.ParseScreen([]byte(`version: 1
+designWidth: 320
+designHeight: 180
+nodes:
+  - id: vpanel
+    type: vbox
+    width: 80
+    height: 40
+    background: '#114422'
+    cornerRadius: 6
+    material:
+      preset: sheen_sweep
+  - id: hpanel
+    type: hbox
+    width: 80
+    height: 40
+    background: '#442211'
+    cornerRadius: 6
+    material:
+      preset: sheen_sweep
+`))
+	if err != nil {
+		t.Fatalf("ParseScreen vbox/hbox material: %v", err)
+	}
+	builtBoxes, err := gamewidget.BuildScreen(boxDoc, gamewidget.ScreenBuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildScreen vbox/hbox material: %v", err)
+	}
+	dBoxes := &core.Drawing{}
+	builtBoxes.Draw(dBoxes, core.Bounds{Size: core.Size{Width: 320, Height: 180}})
+	if shadersCompiled(t) {
+		ds, _, _, _, _ := countDrawOps(dBoxes)
+		if ds != 2 {
+			t.Fatalf("YAML vbox/hbox with background+material emitted %d DrawShader ops, want 2", ds)
+		}
+	}
+	th := gamewidget.DefaultTheme()
+	th.DisableShaders = true
+	builtBoxes.Root.Theme = &th
+	dFB := &core.Drawing{}
+	builtBoxes.Draw(dFB, core.Bounds{Size: core.Size{Width: 320, Height: 180}})
+	if dFB.Shaded() {
+		t.Fatal("disabled YAML vbox/hbox must fall back without shading")
+	}
+	fbImg := gametest.RenderOps(320, 180, dFB, gametest.RenderOptions{Background: color.RGBA{A: 255}})
+	hb := builtBoxes.Widget("hpanel").Bounds()
+	got := fbImg.RGBAAt(int(hb.Origin.X+hb.Size.Width/2), int(hb.Origin.Y+hb.Size.Height/2))
+	if got != (color.RGBA{R: 0x44, G: 0x22, B: 0x11, A: 255}) {
+		t.Fatalf("disabled YAML hbox fallback pixel = %v, want #442211", got)
 	}
 }
