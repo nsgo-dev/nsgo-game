@@ -694,7 +694,7 @@ func (hf *HeightfieldCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, b
 	bestCX, bestCZ := -1, -1
 	found := false
 
-	hf.queryCellTriangles(swept, func(cx, cz int, tri Triangle) {
+	hf.queryCellTriangles(swept, func(cx, cz, _ int, tri Triangle) {
 		if !aabbOverlap(swept, tri.Bounds()) {
 			return
 		}

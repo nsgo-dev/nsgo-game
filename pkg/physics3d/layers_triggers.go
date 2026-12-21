@@ -58,11 +58,13 @@ const (
 	ContactExit
 )
 
-// ContactEvent describes a deterministic contact or trigger transition between BodyA and BodyB (canonicalized so BodyA.ID <= BodyB.ID).
+// ContactEvent describes a deterministic contact or trigger transition between BodyA and BodyB (canonicalized so BodyA.ID <= BodyB.ID), or between BodyA and a static collider.
 //
-// Normal points from BodyB toward BodyA (matching TestShapes(BodyA, BodyB)). ChildIndexA and ChildIndexB report the zero-based compound child indices on BodyA and BodyB, or -1 for non-compound bodies.
+// Normal points from BodyB, or from the static collider, toward BodyA (matching TestShapes(BodyA, BodyB)). ChildIndexA and ChildIndexB report the zero-based compound child indices on BodyA and BodyB, or -1 for non-compound bodies and static colliders.
 //
-// NormalImpulse (N*s) is the normal impulse the solver applied to the pair over the whole Step: the sum over every manifold point and every substep, including restitution and continuous-collision impacts. BodyA received Normal*NormalImpulse and BodyB its negation. TangentImpulse (N*s) is the friction impulse BodyA received over the same Step; BodyB received its negation. Both are set on solid ContactEnter and ContactStay events and are zero on ContactExit, on trigger events, and when the solver did not run for the pair during the Step (both bodies static, kinematic or sleeping).
+// NormalImpulse (N*s) is the normal impulse the solver applied to the pair over the whole Step: the sum over every manifold point and every substep, including restitution and continuous-collision impacts. BodyA received Normal*NormalImpulse and BodyB its negation. TangentImpulse (N*s) is the friction impulse BodyA received over the same Step; BodyB received its negation. Both are set on solid ContactEnter and ContactStay events and are zero on ContactExit, on trigger events, and when the solver did not run for the pair during the Step (both bodies static, kinematic or sleeping, or a static collider touched by a kinematic or sleeping body).
+//
+// BodyB is nil when BodyA touches a static collider: exactly one of TriMesh, Heightfield and Voxel then names it, and Feature locates the deepest touched part of it. Each body (or compound child) and static collider pair is one contact however many triangles, cells or voxels it touches, so it emits one ContactEnter, a ContactStay every step it persists (also while the body sleeps on it), and one ContactExit when it ends or the static collider is removed (on the next Step). As for body pairs, a step in which World.PreSolve disables every manifold of the contact does not count as touching.
 type ContactEvent struct {
 	Kind           ContactEventKind
 	BodyA          *Body
@@ -75,7 +77,31 @@ type ContactEvent struct {
 	NormalImpulse  float32
 	TangentImpulse Vec3
 	IsTrigger      bool
+	TriMesh        *TriMeshCollider
+	Heightfield    *HeightfieldCollider
+	Voxel          *VoxelCollider
+	Feature        StaticFeature
 }
+
+// StaticFeature locates the touched part of the static collider in a ContactEvent.
+type StaticFeature struct {
+	// Triangle is the index into TriMeshCollider.Triangles, or 0 or 1 for the first or second triangle of heightfield cell (X, Z).
+	Triangle int `json:"triangle,omitempty"`
+	// X, Y and Z are the heightfield cell column (X) and row (Z), or the voxel's grid coordinate.
+	X int `json:"x,omitempty"`
+	Y int `json:"y,omitempty"`
+	Z int `json:"z,omitempty"`
+}
+
+// staticKind identifies the static collider kind on the B side of a contactKey; staticNone means BodyB is a Body.
+type staticKind uint8
+
+const (
+	staticNone staticKind = iota
+	staticTriMesh
+	staticHeightfield
+	staticVoxel
+)
 
 type activeContactRecord struct {
 	a, b           *Body
@@ -87,11 +113,84 @@ type activeContactRecord struct {
 	normalImpulse  float32
 	tangentImpulse Vec3
 	isTrigger      bool
+	triMesh        *TriMeshCollider
+	heightfield    *HeightfieldCollider
+	voxel          *VoxelCollider
+	feature        StaticFeature
 }
 
+// event returns the ContactEvent of kind for rec; exits report zero depth and impulses.
+func (rec *activeContactRecord) event(kind ContactEventKind) ContactEvent {
+	ev := ContactEvent{
+		Kind:           kind,
+		BodyA:          rec.a,
+		BodyB:          rec.b,
+		ChildIndexA:    rec.childA,
+		ChildIndexB:    rec.childB,
+		Point:          rec.point,
+		Normal:         rec.normal,
+		Depth:          rec.depth,
+		NormalImpulse:  rec.normalImpulse,
+		TangentImpulse: rec.tangentImpulse,
+		IsTrigger:      rec.isTrigger,
+		TriMesh:        rec.triMesh,
+		Heightfield:    rec.heightfield,
+		Voxel:          rec.voxel,
+		Feature:        rec.feature,
+	}
+	if kind == ContactExit {
+		ev.Depth, ev.NormalImpulse, ev.TangentImpulse = 0, 0, Vec3{}
+	}
+	return ev
+}
+
+// colliderKind reports which static collider rec names, or staticNone for a body pair.
+func (rec *activeContactRecord) colliderKind() staticKind {
+	switch {
+	case rec.triMesh != nil:
+		return staticTriMesh
+	case rec.heightfield != nil:
+		return staticHeightfield
+	case rec.voxel != nil:
+		return staticVoxel
+	}
+	return staticNone
+}
+
+// contactKey identifies a tracked contact: bodies a and b with their compound child indices, or, when bKind is not staticNone, body a and the static collider with ID b (childB is then -1).
 type contactKey struct {
 	a, b           int
 	childA, childB int
+	bKind          staticKind
+}
+
+// staticContactKey returns the contactKey of body bodyID (compound child, or -1) touching the static collider of kind with ID id.
+func staticContactKey(bodyID, child int, kind staticKind, id int) contactKey {
+	return contactKey{a: bodyID, b: id, childA: child, childB: -1, bKind: kind}
+}
+
+// involvesBody reports whether k names body id on either side.
+func (k contactKey) involvesBody(id int) bool {
+	return k.a == id || (k.bKind == staticNone && k.b == id)
+}
+
+// eventContactKey returns the contactKey ev was dispatched for, or false when ev names no body.
+func eventContactKey(ev *ContactEvent) (contactKey, bool) {
+	if ev.BodyA == nil {
+		return contactKey{}, false
+	}
+	switch {
+	case ev.TriMesh != nil:
+		return staticContactKey(ev.BodyA.ID, ev.ChildIndexA, staticTriMesh, ev.TriMesh.ID), true
+	case ev.Heightfield != nil:
+		return staticContactKey(ev.BodyA.ID, ev.ChildIndexA, staticHeightfield, ev.Heightfield.ID), true
+	case ev.Voxel != nil:
+		return staticContactKey(ev.BodyA.ID, ev.ChildIndexA, staticVoxel, ev.Voxel.ID), true
+	case ev.BodyB != nil:
+		k, _ := canonicalContactKey(ev.BodyA.ID, ev.ChildIndexA, ev.BodyB.ID, ev.ChildIndexB)
+		return k, true
+	}
+	return contactKey{}, false
 }
 
 type pendingContactEvent struct {
@@ -123,6 +222,9 @@ func comparePairKeys(x, y pairKey) int {
 
 func compareContactKeys(x, y contactKey) int {
 	if c := cmp.Compare(x.a, y.a); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(x.bKind, y.bKind); c != 0 {
 		return c
 	}
 	if c := cmp.Compare(x.b, y.b); c != 0 {
@@ -581,7 +683,7 @@ func (w *World) ContactEvents() []ContactEvent {
 	return w.contactEvents
 }
 
-// ActiveContacts returns a deterministic snapshot of every currently active solid and trigger contact pair tracked by w, ordered by body and compound child IDs. Each entry carries Kind ContactStay and the impulses the solver applied to the pair during the most recent Step.
+// ActiveContacts returns a deterministic snapshot of every currently active solid and trigger contact pair tracked by w, including contacts with static colliders, ordered by BodyA ID, then body pairs before triangle-mesh, heightfield and voxel contacts, then BodyB or collider ID and compound child indices. Each entry carries Kind ContactStay and the impulses the solver applied to the contact during the most recent Step.
 func (w *World) ActiveContacts() []ContactEvent {
 	if w == nil || len(w.activeContacts) == 0 {
 		return nil
@@ -594,19 +696,7 @@ func (w *World) ActiveContacts() []ContactEvent {
 	out := make([]ContactEvent, 0, len(keys))
 	for _, k := range keys {
 		rec := w.activeContacts[k]
-		out = append(out, ContactEvent{
-			Kind:           ContactStay,
-			BodyA:          rec.a,
-			BodyB:          rec.b,
-			ChildIndexA:    rec.childA,
-			ChildIndexB:    rec.childB,
-			Point:          rec.point,
-			Normal:         rec.normal,
-			Depth:          rec.depth,
-			NormalImpulse:  rec.normalImpulse,
-			TangentImpulse: rec.tangentImpulse,
-			IsTrigger:      rec.isTrigger,
-		})
+		out = append(out, rec.event(ContactStay))
 	}
 	return out
 }
@@ -712,8 +802,10 @@ func (w *World) bodyRemovedDuringDispatch(key contactKey) bool {
 	if _, ok := w.removedDuringDispatch[key.a]; ok {
 		return true
 	}
-	if _, ok := w.removedDuringDispatch[key.b]; ok {
-		return true
+	if key.bKind == staticNone {
+		if _, ok := w.removedDuringDispatch[key.b]; ok {
+			return true
+		}
 	}
 	return false
 }
@@ -744,93 +836,19 @@ func (w *World) reconcileContactEvents(current map[contactKey]activeContactRecor
 		cur := current[k]
 		if prev, existed := w.activeContacts[k]; existed {
 			if prev.isTrigger != cur.isTrigger {
-				pending = append(pending, pendingContactEvent{
-					key: k,
-					ev: ContactEvent{
-						Kind:        ContactExit,
-						BodyA:       prev.a,
-						BodyB:       prev.b,
-						ChildIndexA: prev.childA,
-						ChildIndexB: prev.childB,
-						Point:       prev.point,
-						Normal:      prev.normal,
-						Depth:       0,
-						IsTrigger:   prev.isTrigger,
-					},
-				})
-				pending = append(pending, pendingContactEvent{
-					key: k,
-					rec: cur,
-					ev: ContactEvent{
-						Kind:           ContactEnter,
-						BodyA:          cur.a,
-						BodyB:          cur.b,
-						ChildIndexA:    cur.childA,
-						ChildIndexB:    cur.childB,
-						Point:          cur.point,
-						Normal:         cur.normal,
-						Depth:          cur.depth,
-						NormalImpulse:  cur.normalImpulse,
-						TangentImpulse: cur.tangentImpulse,
-						IsTrigger:      cur.isTrigger,
-					},
-				})
+				pending = append(pending, pendingContactEvent{key: k, ev: prev.event(ContactExit)})
+				pending = append(pending, pendingContactEvent{key: k, rec: cur, ev: cur.event(ContactEnter)})
 			} else {
-				pending = append(pending, pendingContactEvent{
-					key: k,
-					rec: cur,
-					ev: ContactEvent{
-						Kind:           ContactStay,
-						BodyA:          cur.a,
-						BodyB:          cur.b,
-						ChildIndexA:    cur.childA,
-						ChildIndexB:    cur.childB,
-						Point:          cur.point,
-						Normal:         cur.normal,
-						Depth:          cur.depth,
-						NormalImpulse:  cur.normalImpulse,
-						TangentImpulse: cur.tangentImpulse,
-						IsTrigger:      cur.isTrigger,
-					},
-				})
+				pending = append(pending, pendingContactEvent{key: k, rec: cur, ev: cur.event(ContactStay)})
 			}
 		} else {
-			pending = append(pending, pendingContactEvent{
-				key: k,
-				rec: cur,
-				ev: ContactEvent{
-					Kind:           ContactEnter,
-					BodyA:          cur.a,
-					BodyB:          cur.b,
-					ChildIndexA:    cur.childA,
-					ChildIndexB:    cur.childB,
-					Point:          cur.point,
-					Normal:         cur.normal,
-					Depth:          cur.depth,
-					NormalImpulse:  cur.normalImpulse,
-					TangentImpulse: cur.tangentImpulse,
-					IsTrigger:      cur.isTrigger,
-				},
-			})
+			pending = append(pending, pendingContactEvent{key: k, rec: cur, ev: cur.event(ContactEnter)})
 		}
 	}
 
 	for _, k := range exitKeys {
 		prev := w.activeContacts[k]
-		pending = append(pending, pendingContactEvent{
-			key: k,
-			ev: ContactEvent{
-				Kind:        ContactExit,
-				BodyA:       prev.a,
-				BodyB:       prev.b,
-				ChildIndexA: prev.childA,
-				ChildIndexB: prev.childB,
-				Point:       prev.point,
-				Normal:      prev.normal,
-				Depth:       0,
-				IsTrigger:   prev.isTrigger,
-			},
-		})
+		pending = append(pending, pendingContactEvent{key: k, ev: prev.event(ContactExit)})
 	}
 
 	// current is w.nextActiveContacts; clear it now that pending holds this
@@ -881,7 +899,7 @@ func (w *World) emitRemovedBodyExits(removedID int) {
 	}
 	var exitKeys []contactKey
 	for k := range w.activeContacts {
-		if k.a == removedID || k.b == removedID {
+		if k.involvesBody(removedID) {
 			exitKeys = append(exitKeys, k)
 		}
 	}
@@ -898,17 +916,7 @@ func (w *World) emitRemovedBodyExits(removedID int) {
 			continue
 		}
 		delete(w.activeContacts, k)
-		ev := ContactEvent{
-			Kind:        ContactExit,
-			BodyA:       prev.a,
-			BodyB:       prev.b,
-			ChildIndexA: prev.childA,
-			ChildIndexB: prev.childB,
-			Point:       prev.point,
-			Normal:      prev.normal,
-			Depth:       0,
-			IsTrigger:   prev.isTrigger,
-		}
+		ev := prev.event(ContactExit)
 		w.contactEvents = append(w.contactEvents, ev)
 		w.emitContactEvent(ev)
 	}

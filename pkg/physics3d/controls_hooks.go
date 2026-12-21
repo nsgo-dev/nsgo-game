@@ -411,7 +411,7 @@ func sanitizeRestitution(v float32) float32 {
 
 // runPreSolve invokes w.PreSolve once per sorted contiguous contact manifold
 // span, filtering out disabled contacts, sanitizing per-contact overrides, and
-// recording non-disabled body-body pairs into currentPairs.
+// recording non-disabled body-body pairs and static-collider contacts into currentPairs.
 func (w *World) runPreSolve(contacts []solverContact, currentPairs map[contactKey]activeContactRecord) []solverContact {
 	if w.PreSolve == nil || len(contacts) == 0 {
 		return contacts
@@ -513,9 +513,30 @@ func (w *World) runPreSolve(contacts []solverContact, currentPairs map[contactKe
 				tangentImpulse: prev.tangentImpulse,
 				isTrigger:      false,
 			}
+		} else if c0.b == nil && currentPairs != nil {
+			w.keepStaticCandidate(c0, currentPairs)
 		}
 		start = end
 	}
 	clear(contacts[len(dst):])
 	return dst
+}
+
+// keepStaticCandidate moves the static-collider contact that the enabled manifold c belongs to from w.staticCandidates into currentPairs, so a static contact whose every manifold PreSolve disables emits no events.
+func (w *World) keepStaticCandidate(c *solverContact, currentPairs map[contactKey]activeContactRecord) {
+	var k contactKey
+	switch {
+	case c.triMesh != nil:
+		k = staticContactKey(c.a.ID, c.childA, staticTriMesh, c.triMesh.ID)
+	case c.heightfield != nil:
+		k = staticContactKey(c.a.ID, c.childA, staticHeightfield, c.heightfield.ID)
+	case c.voxel != nil:
+		k = staticContactKey(c.a.ID, c.childA, staticVoxel, c.voxel.ID)
+	default:
+		return
+	}
+	if rec, ok := w.staticCandidates[k]; ok {
+		currentPairs[k] = rec
+		delete(w.staticCandidates, k)
+	}
 }

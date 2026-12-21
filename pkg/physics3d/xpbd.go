@@ -2146,7 +2146,7 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 		if !aabbOverlap(pBounds, hf.Bounds) {
 			continue
 		}
-		hf.queryCellTriangles(pBounds, func(cx, cz int, tri Triangle) {
+		hf.queryCellTriangles(pBounds, func(cx, cz, _ int, tri Triangle) {
 			if !aabbOverlap(pBounds, tri.Bounds()) {
 				return
 			}

@@ -1671,12 +1671,16 @@ func (hf *HeightfieldCollider) raycastOpt(ray Ray, backfaceCulling bool) (Raycas
 
 // QueryTriangles visits every terrain triangle overlapping the XZ footprint of bounds.
 func (hf *HeightfieldCollider) QueryTriangles(bounds Box, visit func(tri Triangle)) {
-	hf.queryCellTriangles(bounds, func(_, _ int, tri Triangle) {
-		visit(tri)
-	})
+	hf.queryCellTriangles(bounds, func(_, _, _ int, tri Triangle) { visit(tri) })
 }
 
-func (hf *HeightfieldCollider) queryCellTriangles(bounds Box, visit func(cx, cz int, tri Triangle)) {
+// triangleIndex returns the linear index of triangle half (0 or 1) of cell (cx, cz), increasing in the order queryCellTriangles visits triangles.
+func (hf *HeightfieldCollider) triangleIndex(cx, cz, half int) int {
+	return 2*(cz*(hf.Cols-1)+cx) + half
+}
+
+// queryCellTriangles visits, like QueryTriangles, every terrain triangle overlapping the XZ footprint of bounds together with its cell column cx, row cz and half (0 or 1, the order cellTriangles returns them in).
+func (hf *HeightfieldCollider) queryCellTriangles(bounds Box, visit func(cx, cz, half int, tri Triangle)) {
 	if !hf.valid() || !aabbOverlap(bounds, hf.Bounds) {
 		return
 	}
@@ -1705,8 +1709,8 @@ func (hf *HeightfieldCollider) queryCellTriangles(bounds Box, visit func(cx, cz 
 				continue
 			}
 			t0, t1 := hf.cellTriangles(cx, cz)
-			visit(cx, cz, t0)
-			visit(cx, cz, t1)
+			visit(cx, cz, 0, t0)
+			visit(cx, cz, 1, t1)
 		}
 	}
 }
@@ -1868,7 +1872,7 @@ func (hf *HeightfieldCollider) testShapeWithMaterial(s Shape) (Contact, int) {
 	var best Contact
 	bestCX, bestCZ := -1, -1
 	sb := s.Bounds()
-	hf.queryCellTriangles(sb, func(cx, cz int, tri Triangle) {
+	hf.queryCellTriangles(sb, func(cx, cz, _ int, tri Triangle) {
 		if !aabbOverlap(sb, tri.Bounds()) {
 			return
 		}

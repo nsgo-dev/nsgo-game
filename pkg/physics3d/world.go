@@ -598,6 +598,7 @@ type World struct {
 	curKeysBuf            []contactKey
 	exitKeysBuf           []contactKey
 	pendingEventsBuf      []pendingContactEvent
+	staticCandidates      map[contactKey]activeContactRecord // a substep's static-collider contacts while PreSolve is set, until runPreSolve keeps those with an enabled manifold
 	dispatchingContacts   bool
 	removedDuringDispatch map[int]struct{}
 	islandStamp           uint64
@@ -922,11 +923,8 @@ func (w *World) trySkipSleepingStep() bool {
 			}
 		}()
 		for _, ev := range w.contactEvents {
-			if ev.BodyA != nil && ev.BodyB != nil {
-				k, _ := canonicalContactKey(ev.BodyA.ID, ev.ChildIndexA, ev.BodyB.ID, ev.ChildIndexB)
-				if w.bodyRemovedDuringDispatch(k) {
-					continue
-				}
+			if k, ok := eventContactKey(&ev); ok && w.bodyRemovedDuringDispatch(k) {
+				continue
 			}
 			w.emitContactEvent(ev)
 		}
@@ -1410,7 +1408,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 	// or static) bodies whose pairs were skipped by findBodyPairs.
 	if !w.bp.bruteForce && len(w.activeContacts) > 0 {
 		keepActive := func(k contactKey, rec activeContactRecord) {
-			if rec.isTrigger {
+			if rec.isTrigger || k.bKind != staticNone {
 				return
 			}
 			if _, already := currentPairs[k]; already {
@@ -1465,10 +1463,61 @@ func (w *World) stepSubstep(dt time.Duration) {
 			}
 		}
 	}
+	// The static-collider pass below skips sleeping bodies, so keep the static-collider contacts of bodies still asleep on them; a body woken this step is tested again instead.
+	if len(w.activeContacts) > 0 && (len(w.triMeshes) > 0 || len(w.heightfields) > 0 || len(w.voxels) > 0) {
+		for k, rec := range w.activeContacts {
+			if k.bKind == staticNone {
+				continue
+			}
+			if _, already := currentPairs[k]; already {
+				continue
+			}
+			a := rec.a
+			if !w.inWorld(a) || !a.Sleeping || a.Static || a.Kinematic || a.IsTrigger || a.movedSinceStep() {
+				continue
+			}
+			layerA, maskA, trigA := a.childEffective(rec.childA)
+			if trigA {
+				continue
+			}
+			var layerB, maskB LayerMask
+			switch k.bKind {
+			case staticTriMesh:
+				if !slices.Contains(w.triMeshes, rec.triMesh) {
+					continue
+				}
+				layerB, maskB = rec.triMesh.Layer, rec.triMesh.Mask
+			case staticHeightfield:
+				if !slices.Contains(w.heightfields, rec.heightfield) {
+					continue
+				}
+				layerB, maskB = rec.heightfield.Layer, rec.heightfield.Mask
+			case staticVoxel:
+				if !slices.Contains(w.voxels, rec.voxel) {
+					continue
+				}
+				layerB, maskB = rec.voxel.Layer, rec.voxel.Mask
+			}
+			if !canCollideMasks(layerA, maskA, layerB, maskB) {
+				continue
+			}
+			currentPairs[k] = rec
+		}
+	}
 	w.bp.clearChanged()
 
 	// 2b. Narrowphase against static triangle-mesh, heightfield, and voxel colliders.
 	if len(w.triMeshes) > 0 || len(w.heightfields) > 0 || len(w.voxels) > 0 {
+		// Each body (or compound child) and static collider is one tracked contact, keeping its deepest point; with PreSolve set it waits in staticCandidates until a manifold of it survives the hook, as body pairs do.
+		staticPairs := currentPairs
+		if w.PreSolve != nil {
+			if w.staticCandidates == nil {
+				w.staticCandidates = make(map[contactKey]activeContactRecord)
+			} else {
+				clear(w.staticCandidates)
+			}
+			staticPairs = w.staticCandidates
+		}
 		hasStaticMeshesOrHF := len(w.triMeshes) > 0 || len(w.heightfields) > 0
 		for _, pid := range w.bp.dynamicList {
 			p := &w.bp.proxies[pid]
@@ -1492,6 +1541,8 @@ func (w *World) stepSubstep(dt time.Duration) {
 					if !aabbOverlap(childBounds, tm.Bounds) {
 						continue
 					}
+					var deepest activeContactRecord
+					touched := false
 					tm.queryTrianglesIndexed(childBounds, func(triIdx int, tri Triangle) {
 						if !aabbOverlap(childBounds, tri.Bounds()) {
 							return
@@ -1499,6 +1550,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 						c := testShapeTriangleSolid(childShape, tri)
 						if !c.Hit {
 							return
+						}
+						if !touched || c.Depth > deepest.depth {
+							touched = true
+							deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: triIdx}}
 						}
 						invRotA := normalizedQuat(a.Rot).Conjugate()
 						w.manifoldBuf = buildTriangleManifold(childShape, tri, c, false, w.manifoldBuf[:0])
@@ -1541,6 +1596,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 							contacts = append(contacts, sc)
 						}
 					})
+					if touched {
+						deepest.a, deepest.childA, deepest.childB, deepest.triMesh = a, ci, -1, tm
+						staticPairs[staticContactKey(a.ID, ci, staticTriMesh, tm.ID)] = deepest
+					}
 				}
 				for _, hf := range hfs {
 					if !canCollideMasks(layerA, maskA, hf.Layer, hf.Mask) || w.isStaticIgnored(a.ID, hf.ID) {
@@ -1549,7 +1608,9 @@ func (w *World) stepSubstep(dt time.Duration) {
 					if !aabbOverlap(childBounds, hf.Bounds) {
 						continue
 					}
-					hf.queryCellTriangles(childBounds, func(cx, cz int, tri Triangle) {
+					var deepest activeContactRecord
+					touched := false
+					hf.queryCellTriangles(childBounds, func(cx, cz, half int, tri Triangle) {
 						if !aabbOverlap(childBounds, tri.Bounds()) {
 							return
 						}
@@ -1557,6 +1618,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 						c := testShapeHeightfieldTriangleSolid(childShape, tri)
 						if !c.Hit {
 							return
+						}
+						if !touched || c.Depth > deepest.depth {
+							touched = true
+							deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{Triangle: half, X: cx, Z: cz}}
 						}
 						flipped := rawC.Hit && rawC.Normal.Y < 0
 						invRotA := normalizedQuat(a.Rot).Conjugate()
@@ -1600,13 +1665,23 @@ func (w *World) stepSubstep(dt time.Duration) {
 							contacts = append(contacts, sc)
 						}
 					})
+					if touched {
+						deepest.a, deepest.childA, deepest.childB, deepest.heightfield = a, ci, -1, hf
+						staticPairs[staticContactKey(a.ID, ci, staticHeightfield, hf.ID)] = deepest
+					}
 				}
 				for _, vc := range w.voxels {
 					if !canCollideMasks(layerA, maskA, vc.Layer, vc.Mask) || w.isStaticIgnored(a.ID, vc.ID) {
 						continue
 					}
+					var deepest activeContactRecord
+					touched := false
 					vc.forEachContact(childShape, func(vx, vy, vz int, c Contact) {
 						a.restingOnVoxel = true
+						if !touched || c.Depth > deepest.depth {
+							touched = true
+							deepest = activeContactRecord{point: c.Point, normal: c.Normal, depth: c.Depth, feature: StaticFeature{X: vx, Y: vy, Z: vz}}
+						}
 						rA := c.Point.Sub(comA)
 						vn := pointVel(a, rA).Dot(c.Normal)
 						friction, staticFriction, restitution := combineSurfaces(childSurface, vc.surface())
@@ -1635,6 +1710,10 @@ func (w *World) stepSubstep(dt time.Duration) {
 							staticID:       vc.ID,
 						})
 					})
+					if touched {
+						deepest.a, deepest.childA, deepest.childB, deepest.voxel = a, ci, -1, vc
+						staticPairs[staticContactKey(a.ID, ci, staticVoxel, vc.ID)] = deepest
+					}
 				}
 			}
 
@@ -1926,9 +2005,13 @@ func (w *World) stepSubstep(dt time.Duration) {
 
 	// 7. A sleeping body whose solid contact (or active area trigger overlap) ended this step lost a support or force zone, so it wakes instead of hanging in place.
 	// For compound bodies with multiple child contacts against the same neighbor, only wake when the body pair has no remaining solid contact on any child, so a slightly recessed child lifting clear on the first sleeping step does not cause a sleep/wake loop.
+	// Static-collider contacts are tracked for events only: removing a static collider already wakes every dynamic body.
 	var currentSolidPairs map[pairKey]struct{}
 	wokeEnded := false
 	for k, rec := range w.activeContacts {
+		if k.bKind != staticNone {
+			continue
+		}
 		if _, still := currentPairs[k]; still {
 			continue
 		}
@@ -1942,7 +2025,7 @@ func (w *World) stepSubstep(dt time.Duration) {
 			if currentSolidPairs == nil {
 				currentSolidPairs = make(map[pairKey]struct{}, len(currentPairs))
 				for ck, crec := range currentPairs {
-					if !crec.isTrigger {
+					if !crec.isTrigger && ck.bKind == staticNone {
 						currentSolidPairs[pairKey{a: ck.a, b: ck.b}] = struct{}{}
 					}
 				}

@@ -207,3 +207,27 @@ func ExampleAeroSurface() {
 	// Output:
 	// downwind=true moving=true after 10s
 }
+
+// Contacts with level geometry such as a TriMeshCollider leave BodyB nil and name the collider instead, so a landing on the level can trigger an impact sound.
+func ExampleContactEvent() {
+	w := physics3d.NewWorld()
+	level := w.AddTriMesh(physics3d.NewTriMeshCollider(
+		[]physics3d.Vec3{{X: -5, Z: -5}, {X: 5, Z: -5}, {X: 5, Z: 5}, {X: -5, Z: 5}},
+		[]uint32{0, 2, 1, 0, 3, 2},
+	))
+	level.Tag = "level"
+	w.AddBody(physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{X: 1, Y: 2, Z: 2}, 1))
+	w.OnContact = func(e physics3d.ContactEvent) {
+		if e.Kind == physics3d.ContactEnter && e.BodyB == nil && e.TriMesh != nil {
+			fmt.Printf("crate hit %s, triangle %d\n", e.TriMesh.Tag, e.Feature.Triangle)
+		}
+	}
+	for range 120 {
+		w.Step(time.Second / 60)
+	}
+	rest := w.ActiveContacts()[0]
+	fmt.Println(rest.Kind == physics3d.ContactStay, rest.TriMesh.Tag)
+	// Output:
+	// crate hit level, triangle 1
+	// true level
+}

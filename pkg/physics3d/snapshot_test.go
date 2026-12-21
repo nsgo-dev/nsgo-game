@@ -225,7 +225,16 @@ func buildTestWorld3D() (*physics3d.World, *[]string, *physics3d.Body, *physics3
 
 	var log []string
 	w.OnContact = func(ev physics3d.ContactEvent) {
-		log = append(log, fmt.Sprintf("contact:%d:%d:%d", ev.Kind, ev.BodyA.ID, ev.BodyB.ID))
+		switch {
+		case ev.TriMesh != nil:
+			log = append(log, fmt.Sprintf("contact:%d:%d:mesh%d:%+v", ev.Kind, ev.BodyA.ID, ev.TriMesh.ID, ev.Feature))
+		case ev.Heightfield != nil:
+			log = append(log, fmt.Sprintf("contact:%d:%d:hf%d:%+v", ev.Kind, ev.BodyA.ID, ev.Heightfield.ID, ev.Feature))
+		case ev.Voxel != nil:
+			log = append(log, fmt.Sprintf("contact:%d:%d:voxel%d:%+v", ev.Kind, ev.BodyA.ID, ev.Voxel.ID, ev.Feature))
+		default:
+			log = append(log, fmt.Sprintf("contact:%d:%d:%d", ev.Kind, ev.BodyA.ID, ev.BodyB.ID))
+		}
 	}
 	w.OnTrigger = func(ev physics3d.ContactEvent) {
 		log = append(log, fmt.Sprintf("trigger:%d:%d:%d", ev.Kind, ev.BodyA.ID, ev.BodyB.ID))
@@ -389,7 +398,7 @@ func TestWorldSnapshotValidation(t *testing.T) {
 
 func TestGoldenTrajectory3D(t *testing.T) {
 	// Cross-architecture golden trajectory hash (must match identically on amd64 and arm64).
-	const wantGolden uint64 = 0xfd66c9bdbaf17294
+	const wantGolden uint64 = 0x047a6cbb791b1b2d
 
 	w, _, kin, _ := buildTestWorld3D()
 	for step := 0; step < 200; step++ {
