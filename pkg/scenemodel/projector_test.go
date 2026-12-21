@@ -616,16 +616,20 @@ layers:
 		return img.RGBAAt(x, y)
 	}
 
-	for _, shadowed := range []bool{false, true} {
-		built.Lights[0].Doc.Shadows = shadowed
-		mode := "clustered"
-		if shadowed {
-			mode = "shadowed-rig"
-		}
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		shadowed bool
+		opts     []nsgotest.Option
+	}{
+		{"clustered-full", false, nil},
+		{"clustered-no-gpu-compute", false, []nsgotest.Option{nsgotest.NoGPUCompute()}},
+		{"shadowed-rig", true, nil},
+	} {
+		built.Lights[0].Doc.Shadows = tc.shadowed
+		t.Run(tc.name, func(t *testing.T) {
 			// 1) rotX = -1.42 (|dir.Y| < 0.99): right half of cookie lights world +X.
 			spotNode.Local.Rot = math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, -1.42)
-			imgTilt, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+			imgTilt, _ := renderProjectorSceneProfile(t, built, w, h, cam, tc.opts...)
 			dirTilt := spotNode.Local.Rot.RotateVec3(math3d.Vec3Forward())
 			centerTilt := math3d.Vec3{Y: 2}.Add(dirTilt.Scale(-2 / dirTilt.Y))
 			tiltPosX := sampleWorld(imgTilt, centerTilt.Add(math3d.Vec3{X: 0.6}))
@@ -637,7 +641,7 @@ layers:
 			// 2) rotX = -pi/2 (|dir.Y| = 1.0 > 0.99): right half MUST stay on world +X (no 180-deg flip).
 			qDown := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, float32(-math.Pi/2))
 			spotNode.Local.Rot = qDown
-			imgDown, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+			imgDown, _ := renderProjectorSceneProfile(t, built, w, h, cam, tc.opts...)
 			downPosX := sampleWorld(imgDown, math3d.Vec3{X: 0.6})
 			downNegX := sampleWorld(imgDown, math3d.Vec3{X: -0.6})
 			if downPosX.R < 140 || downNegX.R > 35 {
@@ -648,12 +652,111 @@ layers:
 			// local +X rotates to local +Y = world -Z, so the lit half moves from +X to -Z.
 			qRolled := qDown.Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, float32(math.Pi/2)))
 			spotNode.Local.Rot = qRolled
-			imgRoll, _ := renderProjectorSceneProfile(t, built, w, h, cam)
+			imgRoll, _ := renderProjectorSceneProfile(t, built, w, h, cam, tc.opts...)
 			rollNegZ := sampleWorld(imgRoll, math3d.Vec3{Z: -0.6})
 			rollPosZ := sampleWorld(imgRoll, math3d.Vec3{Z: 0.6})
 			if rollNegZ.R < 140 || rollPosZ.R > 35 {
 				t.Errorf("rolled +90 deg: -Z=%v (want bright), +Z=%v (want dark)", rollNegZ, rollPosZ)
 			}
+		})
+	}
+}
+
+func TestSpotProjectorParentTransformUpOrthonormalAndFinite(t *testing.T) {
+	const src = `version: 4
+name: SpotParentScale
+layers:
+  - name: world
+    objects:
+      - id: rig_parent
+        children:
+          - id: spot
+            "y": 3
+            rotX: -1.5707964
+            light:
+              kind: spot
+              color: '#ffffff'
+              intensity: 10
+              range: 12
+              outerCone: 45
+              shadows: true
+`
+	doc, err := sceneformat.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	parent := built.Lights[0].Node.Parent()
+	if parent == nil {
+		t.Fatal("missing rig_parent node")
+	}
+
+	checkAxes := func(t *testing.T, label string, dir, up math3d.Vec3) {
+		t.Helper()
+		for _, v := range []math3d.Vec3{dir, up} {
+			if math.IsNaN(float64(v.X)) || math.IsNaN(float64(v.Y)) || math.IsNaN(float64(v.Z)) ||
+				math.IsInf(float64(v.X), 0) || math.IsInf(float64(v.Y), 0) || math.IsInf(float64(v.Z), 0) {
+				t.Fatalf("%s: non-finite axis dir=%v up=%v", label, dir, up)
+			}
+		}
+		if math.Abs(float64(dir.Len()-1)) > 1e-5 {
+			t.Errorf("%s: |dir| = %v, want 1 (dir=%v)", label, dir.Len(), dir)
+		}
+		if math.Abs(float64(up.Len()-1)) > 1e-5 {
+			t.Errorf("%s: |up| = %v, want 1 (up=%v)", label, up.Len(), up)
+		}
+		if math.Abs(float64(dir.Dot(up))) > 1e-5 {
+			t.Errorf("%s: dir.Dot(up) = %v, want 0 (dir=%v, up=%v)", label, dir.Dot(up), dir, up)
+		}
+	}
+
+	cases := []struct {
+		name  string
+		rot   math3d.Quat
+		scale math3d.Vec3
+	}{
+		{"rotated", math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.7).Mul(math3d.QuatFromAxisAngle(math3d.Vec3{Z: 1}, 0.4)), math3d.Vec3One()},
+		{"non-uniform-scale", math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5), math3d.Vec3{X: 2, Y: 1, Z: 1}},
+		{"mirrored-scale", math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5), math3d.Vec3{X: -1, Y: 1, Z: 1}},
+		{"zero-y-scale", math3d.QuatFromAxisAngle(math3d.Vec3{Y: 1}, 0.5), math3d.Vec3{X: 1, Y: 0, Z: 1}},
+		{"zero-all-scale", math3d.QuatIdentity(), math3d.Vec3Zero()},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parent.Local.Rot = tc.rot
+			parent.Local.Scale = tc.scale
+
+			// Shadowed path: LightRig, SceneLights (rig.Spot), and ShadowLights.
+			built.Lights[0].Doc.Shadows = true
+			rig := built.LightRig()
+			if len(rig.Spot) != 1 {
+				t.Fatalf("LightRig len(Spot) = %d, want 1", len(rig.Spot))
+			}
+			checkAxes(t, "LightRig", rig.Spot[0].Direction, rig.Spot[0].Up)
+
+			sRig, _ := built.SceneLights()
+			if len(sRig.Spot) != 1 {
+				t.Fatalf("SceneLights (shadowed) len(Spot) = %d, want 1", len(sRig.Spot))
+			}
+			checkAxes(t, "SceneLights.rig", sRig.Spot[0].Direction, sRig.Spot[0].Up)
+
+			_, _, shSpot := built.ShadowLights()
+			if shSpot == nil {
+				t.Fatal("ShadowLights spot is nil")
+			}
+			checkAxes(t, "ShadowLights", shSpot.Direction, shSpot.Up)
+
+			// Unshadowed clustered path: SceneLights local ClusterLight.
+			built.Lights[0].Doc.Shadows = false
+			_, local := built.SceneLights()
+			if len(local) != 1 {
+				t.Fatalf("SceneLights (unshadowed) len(local) = %d, want 1", len(local))
+			}
+			checkAxes(t, "SceneLights.local", local[0].Direction, local[0].Up)
 		})
 	}
 }

@@ -952,16 +952,18 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 			}
 		}
 
-		// Non-finite, zero, and collinear/nearly-collinear Up must all fall back cleanly with no NaNs.
+		// Non-finite, zero, tiny, and collinear/nearly-collinear Up must all fall back cleanly with no NaNs.
 		fallbackUps := []math3d.Vec3{
 			{},
 			{X: nan, Y: 1, Z: 0},
 			{X: 0, Y: posInf, Z: 0},
 			{X: 0, Y: 0, Z: negInf},
+			{X: 0, Y: 0, Z: -1e-20},
 			dir,
 			dir.Neg(),
 			dir.Scale(5),
 			dir.Add(math3d.Vec3{X: 1e-8}),
+			dir.Add(math3d.Vec3{X: 1e-7}),
 		}
 		for idx, badUp := range fallbackUps {
 			s := base
@@ -1020,6 +1022,68 @@ func TestSpotCookieUpFallbacksAndUnchangedPaths(t *testing.T) {
 	negSample := render3d.EvaluateSpotCookie(negSpot, math3d.Vec3{X: -0.8, Y: 0, Z: 0.8})
 	if math.Abs(float64(posSample.X-negSample.X)) > 1e-4 || math.Abs(float64(posSample.Y-negSample.Y)) > 1e-4 || math.Abs(float64(posSample.Z-negSample.Z)) > 1e-4 {
 		t.Errorf("negative Up 180-deg sample = %v, want %v", negSample, posSample)
+	}
+
+	// Zero, non-finite, and huge Direction vectors must produce finite SpotCookieViewProj matrices (falling back to (0, -1, 0) when degenerate/non-finite) without NaN leaks.
+	downFallback := render3d.SpotCookieViewProj(render3d.SpotLight{
+		Position:       math3d.Vec3{Y: 4},
+		Direction:      math3d.Vec3{Y: -1},
+		Up:             math3d.Vec3{Z: -1},
+		Color:          math3d.Vec3One(),
+		Intensity:      10,
+		Range:          12,
+		InnerConeAngle: 0.2,
+		OuterConeAngle: math3d.DegToRad(35),
+		Projector:      cookie,
+	})
+	for idx, testDir := range []math3d.Vec3{
+		{},
+		{X: nan, Y: -1, Z: 0},
+		{X: 0, Y: posInf, Z: 0},
+		{X: 0, Y: negInf, Z: 0},
+		{X: 0, Y: -1e20, Z: 0},
+	} {
+		s := render3d.SpotLight{
+			Position:       math3d.Vec3{Y: 4},
+			Direction:      testDir,
+			Up:             math3d.Vec3{Z: -1},
+			Color:          math3d.Vec3One(),
+			Intensity:      10,
+			Range:          12,
+			InnerConeAngle: 0.2,
+			OuterConeAngle: math3d.DegToRad(35),
+			Projector:      cookie,
+		}
+		got := render3d.SpotCookieViewProj(s)
+		for i, f := range got {
+			if math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) {
+				t.Fatalf("dirCase[%d] (Direction=%v): VP[%d] = %v, want finite", idx, testDir, i, f)
+			}
+			if math.Abs(float64(f-downFallback[i])) > 1e-5 {
+				t.Errorf("dirCase[%d] (Direction=%v): VP[%d] = %v, want (0,-1,0) VP %v", idx, testDir, i, f, downFallback[i])
+				break
+			}
+		}
+		c := render3d.EvaluateSpotCookie(s, math3d.Vec3{X: 0.5, Y: 0, Z: -0.5})
+		if math.IsNaN(float64(c.X)) || math.IsNaN(float64(c.Y)) || math.IsNaN(float64(c.Z)) {
+			t.Fatalf("dirCase[%d] (Direction=%v): EvaluateSpotCookie returned NaN %v", idx, testDir, c)
+		}
+	}
+
+	// Non-finite Position or worldPos must return (0, 0, 0) instead of sampling texel (0, 0) (which is red).
+	for idx, badPos := range []math3d.Vec3{
+		{X: nan, Y: 4},
+		{Y: posInf},
+		{Z: negInf},
+	} {
+		badLight := unitSpot
+		badLight.Position = badPos
+		if got := render3d.EvaluateSpotCookie(badLight, math3d.Vec3{X: 0.5, Y: 0, Z: -0.5}); got != (math3d.Vec3{}) {
+			t.Errorf("non-finite Position[%d] (%v): EvaluateSpotCookie = %v, want zero", idx, badPos, got)
+		}
+		if got := render3d.EvaluateSpotCookie(unitSpot, badPos); got != (math3d.Vec3{}) {
+			t.Errorf("non-finite worldPos[%d] (%v): EvaluateSpotCookie = %v, want zero", idx, badPos, got)
+		}
 	}
 
 	// Shadow maps and unprojected spot lights must be completely unchanged by Up.

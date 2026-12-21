@@ -36,32 +36,51 @@ func resolveCookieTileSize(size uint32) uint32 {
 
 // SpotCookieViewProj returns the perspective view-projection matrix used to project a 2D cookie texture across light's cone with a square field of view of 2 * OuterConeAngle (clamped to [MaxSpotShadowConeAngle] so a 90-degree cone stays finite). When light.Up is finite and not collinear with light.Direction, it orients the projector's up axis (and Direction x Up its right axis) so rolling the light rotates its cookie; otherwise it falls back to (0, 1, 0), or (0, 0, 1) when |unitDir.Y| > 0.99, matching [SpotShadowViewProj].
 func SpotCookieViewProj(light SpotLight) math3d.Mat4 {
-	dir, ok := spotUnitDirection(light)
-	if !ok {
-		dir = math3d.Vec3{Y: -1}
-	}
-	return spotCookieViewProjParams(light.Position, dir, light.Up, light.OuterConeAngle, light.Range)
+	return spotCookieViewProjParams(light.Position, spotCookieUnitDir(light.Direction), light.Up, light.OuterConeAngle, light.Range)
 }
 
 func clusterSpotCookieViewProj(l ClusterLight) math3d.Mat4 {
 	outer := float32(math.Acos(float64(math3d.Clamp(l.OuterConeCos, -1, 1))))
-	return spotCookieViewProjParams(l.Position, l.normalizedDir(), l.Up, outer, l.Range)
+	return spotCookieViewProjParams(l.Position, spotCookieUnitDir(l.Direction), l.Up, outer, l.Range)
 }
 
-// spotCookieUp resolves a well-conditioned up vector for math3d.LookAt along unitDir. A finite, non-zero upHint not nearly collinear with unitDir is orthonormalized via Gram-Schmidt so LookAt's right axis (unitDir x up) never degenerates; otherwise it falls back to the legacy +Y / +Z choice used by SpotShadowViewProj.
+// spotCookieUnitDir normalizes dir in float64 (preventing float32 length-squared overflow on huge vectors) and falls back to (0, -1, 0) when dir is non-finite or degenerate.
+func spotCookieUnitDir(dir math3d.Vec3) math3d.Vec3 {
+	if finite3(dir) {
+		dx, dy, dz := float64(dir.X), float64(dir.Y), float64(dir.Z)
+		if lenSq := dx*dx + dy*dy + dz*dz; lenSq > minLightDirLenSq {
+			invLen := 1.0 / math.Sqrt(lenSq)
+			return math3d.Vec3{
+				X: float32(dx * invLen),
+				Y: float32(dy * invLen),
+				Z: float32(dz * invLen),
+			}
+		}
+	}
+	return math3d.Vec3{Y: -1}
+}
+
+// spotCookieUp resolves a well-conditioned up vector for math3d.LookAt along unitDir. A finite, non-zero upHint not nearly collinear with unitDir is normalized and Gram-Schmidt projected in float64 so LookAt's right axis (unitDir x up) never degenerates; otherwise it falls back to the legacy +Y / +Z choice used by SpotShadowViewProj.
 func spotCookieUp(unitDir, upHint math3d.Vec3) math3d.Vec3 {
 	if finite3(upHint) {
-		lenSq := float64(upHint.X)*float64(upHint.X) + float64(upHint.Y)*float64(upHint.Y) + float64(upHint.Z)*float64(upHint.Z)
-		if lenSq > minLightDirLenSq {
+		ux, uy, uz := float64(upHint.X), float64(upHint.Y), float64(upHint.Z)
+		if lenSq := ux*ux + uy*uy + uz*uz; lenSq > minLightDirLenSq {
 			invLen := 1.0 / math.Sqrt(lenSq)
-			u := math3d.Vec3{
-				X: float32(float64(upHint.X) * invLen),
-				Y: float32(float64(upHint.Y) * invLen),
-				Z: float32(float64(upHint.Z) * invLen),
-			}
-			perp := u.Sub(unitDir.Scale(u.Dot(unitDir)))
-			if perpLenSq := perp.LenSq(); finite(perpLenSq) && perpLenSq > minLightDirLenSq {
-				perp = perp.Scale(float32(1.0 / math.Sqrt(float64(perpLenSq))))
+			ux *= invLen
+			uy *= invLen
+			uz *= invLen
+			dx, dy, dz := float64(unitDir.X), float64(unitDir.Y), float64(unitDir.Z)
+			dot := ux*dx + uy*dy + uz*dz
+			px := ux - dx*dot
+			py := uy - dy*dot
+			pz := uz - dz*dot
+			if perpLenSq := px*px + py*py + pz*pz; perpLenSq > minLightDirLenSq {
+				invPerp := 1.0 / math.Sqrt(perpLenSq)
+				perp := math3d.Vec3{
+					X: float32(px * invPerp),
+					Y: float32(py * invPerp),
+					Z: float32(pz * invPerp),
+				}
 				if r := unitDir.Cross(perp); finite3(r) && r.LenSq() > minLightDirLenSq {
 					return perp
 				}
@@ -108,13 +127,13 @@ func evaluateClusterSpotCookie(l ClusterLight, worldPos math3d.Vec3) math3d.Vec3
 
 func sampleCookieProjected(tex *GPUTexture, vp math3d.Mat4, worldPos math3d.Vec3) math3d.Vec3 {
 	clip := vp.MulVec4(worldPos.Vec4(1))
-	if clip.W <= 1e-6 {
+	if !finite(clip.W) || !(clip.W > 1e-6) {
 		return math3d.Vec3{}
 	}
 	invW := 1.0 / clip.W
 	u := clip.X*invW*0.5 + 0.5
 	v := 0.5 - clip.Y*invW*0.5
-	if u < 0 || u > 1 || v < 0 || v > 1 {
+	if !(u >= 0 && u <= 1 && v >= 0 && v <= 1) {
 		return math3d.Vec3{}
 	}
 	return tex.sampleLinearRGB(u, v)
