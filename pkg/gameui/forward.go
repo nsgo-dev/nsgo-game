@@ -5,8 +5,10 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
 	"github.com/nsgo-dev/nsgo-game/pkg/input"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/progression"
 	"github.com/nsgo-dev/nsgo-game/pkg/save"
+	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/screen"
 	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
@@ -361,6 +363,9 @@ type ScreenAnchor = gamewidget.ScreenAnchor
 // ScreenBackdropDoc is [gamewidget.ScreenBackdropDoc].
 type ScreenBackdropDoc = gamewidget.ScreenBackdropDoc
 
+// ScreenCamera3DDoc is [gamewidget.ScreenCamera3DDoc].
+type ScreenCamera3DDoc = gamewidget.ScreenCamera3DDoc
+
 // ScreenBuildOptions is [gamewidget.ScreenBuildOptions].
 type ScreenBuildOptions = gamewidget.ScreenBuildOptions
 
@@ -492,6 +497,39 @@ type StateStyle = gamewidget.StateStyle
 
 // StyleBox is [gamewidget.StyleBox].
 type StyleBox = gamewidget.StyleBox
+
+// SubViewport3D is [gamewidget.SubViewport3D].
+type SubViewport3D = gamewidget.SubViewport3D
+
+// SubViewport3DCameraPreset is [gamewidget.SubViewport3DCameraPreset].
+type SubViewport3DCameraPreset = gamewidget.SubViewport3DCameraPreset
+
+// SubViewport3DGPURenderer is [gamewidget.SubViewport3DGPURenderer].
+type SubViewport3DGPURenderer = gamewidget.SubViewport3DGPURenderer
+
+// SubViewport3DInteraction is [gamewidget.SubViewport3DInteraction].
+type SubViewport3DInteraction = gamewidget.SubViewport3DInteraction
+
+// SubViewport3DMode is [gamewidget.SubViewport3DMode].
+type SubViewport3DMode = gamewidget.SubViewport3DMode
+
+// SubViewport3DOrbit is [gamewidget.SubViewport3DOrbit].
+type SubViewport3DOrbit = gamewidget.SubViewport3DOrbit
+
+// SubViewport3DOverlay is [gamewidget.SubViewport3DOverlay].
+type SubViewport3DOverlay = gamewidget.SubViewport3DOverlay
+
+// SubViewport3DRegion is [gamewidget.SubViewport3DRegion].
+type SubViewport3DRegion = gamewidget.SubViewport3DRegion
+
+// SubViewport3DRenderConfig is [gamewidget.SubViewport3DRenderConfig].
+type SubViewport3DRenderConfig = gamewidget.SubViewport3DRenderConfig
+
+// SubViewport3DRenderer is [gamewidget.SubViewport3DRenderer].
+type SubViewport3DRenderer = gamewidget.SubViewport3DRenderer
+
+// SubViewport3DUpdateMode is [gamewidget.SubViewport3DUpdateMode].
+type SubViewport3DUpdateMode = gamewidget.SubViewport3DUpdateMode
 
 // StyleBoxKind is [gamewidget.StyleBoxKind].
 type StyleBoxKind = gamewidget.StyleBoxKind
@@ -1030,6 +1068,9 @@ const NodeControllerReconnect = gamewidget.NodeControllerReconnect
 // NodeCustom is [gamewidget.NodeCustom].
 const NodeCustom = gamewidget.NodeCustom
 
+// NodeViewport3D is [gamewidget.NodeViewport3D].
+const NodeViewport3D = gamewidget.NodeViewport3D
+
 // NodeFlow is [gamewidget.NodeFlow].
 const NodeFlow = gamewidget.NodeFlow
 
@@ -1346,6 +1387,39 @@ const StyleTypeTextField = gamewidget.StyleTypeTextField
 // StyleTypeToggle is [gamewidget.StyleTypeToggle].
 const StyleTypeToggle = gamewidget.StyleTypeToggle
 
+// SubViewport3DAuto is [gamewidget.SubViewport3DAuto].
+const SubViewport3DAuto = gamewidget.SubViewport3DAuto
+
+// SubViewport3DGPU is [gamewidget.SubViewport3DGPU].
+const SubViewport3DGPU = gamewidget.SubViewport3DGPU
+
+// SubViewport3DInteractionNone is [gamewidget.SubViewport3DInteractionNone].
+const SubViewport3DInteractionNone = gamewidget.SubViewport3DInteractionNone
+
+// SubViewport3DInteractionOrbit is [gamewidget.SubViewport3DInteractionOrbit].
+const SubViewport3DInteractionOrbit = gamewidget.SubViewport3DInteractionOrbit
+
+// SubViewport3DInteractionTurntable is [gamewidget.SubViewport3DInteractionTurntable].
+const SubViewport3DInteractionTurntable = gamewidget.SubViewport3DInteractionTurntable
+
+// SubViewport3DPresetCustom is [gamewidget.SubViewport3DPresetCustom].
+const SubViewport3DPresetCustom = gamewidget.SubViewport3DPresetCustom
+
+// SubViewport3DPresetMinimap is [gamewidget.SubViewport3DPresetMinimap].
+const SubViewport3DPresetMinimap = gamewidget.SubViewport3DPresetMinimap
+
+// SubViewport3DPresetTurntable is [gamewidget.SubViewport3DPresetTurntable].
+const SubViewport3DPresetTurntable = gamewidget.SubViewport3DPresetTurntable
+
+// SubViewport3DSoftware is [gamewidget.SubViewport3DSoftware].
+const SubViewport3DSoftware = gamewidget.SubViewport3DSoftware
+
+// SubViewport3DUpdateAlways is [gamewidget.SubViewport3DUpdateAlways].
+const SubViewport3DUpdateAlways = gamewidget.SubViewport3DUpdateAlways
+
+// SubViewport3DUpdateOnDemand is [gamewidget.SubViewport3DUpdateOnDemand].
+const SubViewport3DUpdateOnDemand = gamewidget.SubViewport3DUpdateOnDemand
+
 // ToggleCheckbox is [gamewidget.ToggleCheckbox].
 const ToggleCheckbox = gamewidget.ToggleCheckbox
 
@@ -1451,6 +1525,11 @@ func DefaultParentalGateText() gamewidget.ParentalGateText {
 // DefaultSettingsText calls [gamewidget.DefaultSettingsText].
 func DefaultSettingsText() gamewidget.SettingsText {
 	return gamewidget.DefaultSettingsText()
+}
+
+// DefaultSubViewport3DOrbit calls [gamewidget.DefaultSubViewport3DOrbit].
+func DefaultSubViewport3DOrbit() gamewidget.SubViewport3DOrbit {
+	return gamewidget.DefaultSubViewport3DOrbit()
 }
 
 // DefaultTheme calls [gamewidget.DefaultTheme].
@@ -1628,6 +1707,21 @@ func NewBackdropOverlay(cx *core.Scope) *gamewidget.BackdropOverlay {
 	return gamewidget.NewBackdropOverlay(cx)
 }
 
+// NewMinimapCamera calls [gamewidget.NewMinimapCamera].
+func NewMinimapCamera(target math3d.Vec3, height, orthoHeight, aspect float32) *scene3d.Camera {
+	return gamewidget.NewMinimapCamera(target, height, orthoHeight, aspect)
+}
+
+// NewSubViewport3D calls [gamewidget.NewSubViewport3D].
+func NewSubViewport3D(renderer gamewidget.SubViewport3DRenderer) *gamewidget.SubViewport3D {
+	return gamewidget.NewSubViewport3D(renderer)
+}
+
+// NewSubViewport3DOverlay calls [gamewidget.NewSubViewport3DOverlay].
+func NewSubViewport3DOverlay(cx *core.Scope) *gamewidget.SubViewport3DOverlay {
+	return gamewidget.NewSubViewport3DOverlay(cx)
+}
+
 // NewBindings calls [gamewidget.NewBindings].
 func NewBindings() *gamewidget.Bindings {
 	return gamewidget.NewBindings()
@@ -1746,6 +1840,26 @@ func ParseAspectStretch(s string) (gamewidget.AspectStretch, bool) {
 // ParseBackdropMaterial calls [gamewidget.ParseBackdropMaterial].
 func ParseBackdropMaterial(s string) (core.BackdropMaterial, bool) {
 	return gamewidget.ParseBackdropMaterial(s)
+}
+
+// ParseSubViewport3DCameraPreset calls [gamewidget.ParseSubViewport3DCameraPreset].
+func ParseSubViewport3DCameraPreset(s string) (gamewidget.SubViewport3DCameraPreset, bool) {
+	return gamewidget.ParseSubViewport3DCameraPreset(s)
+}
+
+// ParseSubViewport3DInteraction calls [gamewidget.ParseSubViewport3DInteraction].
+func ParseSubViewport3DInteraction(s string) (gamewidget.SubViewport3DInteraction, bool) {
+	return gamewidget.ParseSubViewport3DInteraction(s)
+}
+
+// ParseSubViewport3DMode calls [gamewidget.ParseSubViewport3DMode].
+func ParseSubViewport3DMode(s string) (gamewidget.SubViewport3DMode, bool) {
+	return gamewidget.ParseSubViewport3DMode(s)
+}
+
+// ParseSubViewport3DUpdateMode calls [gamewidget.ParseSubViewport3DUpdateMode].
+func ParseSubViewport3DUpdateMode(s string) (gamewidget.SubViewport3DUpdateMode, bool) {
+	return gamewidget.ParseSubViewport3DUpdateMode(s)
 }
 
 // ParseBindingToken calls [gamewidget.ParseBindingToken].

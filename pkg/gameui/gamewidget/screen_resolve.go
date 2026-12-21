@@ -413,6 +413,25 @@ func validateScreenOverrideForType(nodeID, targetID string, effType ScreenNodeTy
 	if ov.Backdrop != nil && !nodeSupportsBackdrop(effType) {
 		return loaderr.Errorf(ovPath("backdrop"), "remove backdrop; only container, vbox, hbox, grid, flow, aspect_box, scroll, tabs, button, and color_rect nodes support backdrop", "gameui: node %q override %q of type %q does not support backdrop", nodeID, targetID, effType)
 	}
+	if effType != NodeViewport3D {
+		for _, vf := range []struct {
+			name string
+			set  bool
+		}{
+			{"scene", ov.Scene != nil},
+			{"camera", ov.Camera != nil},
+			{"renderMode", ov.RenderMode != nil},
+			{"updateMode", ov.UpdateMode != nil},
+			{"refreshRate", ov.RefreshRate != nil},
+			{"interaction", ov.Interaction != nil},
+			{"transparentBackground", ov.TransparentBackground != nil},
+			{"msaa", ov.MSAA != nil},
+		} {
+			if vf.set {
+				return loaderr.Errorf(ovPath(vf.name), fmt.Sprintf("remove %s; only viewport3d nodes support %s", vf.name, vf.name), "gameui: node %q override %q of type %q does not support %s", nodeID, targetID, effType, vf.name)
+			}
+		}
+	}
 	return nil
 }
 
@@ -575,6 +594,30 @@ func (ov *ScreenNodeOverride) applyTo(n *ScreenNodeDoc) {
 	}
 	if ov.Backdrop != nil {
 		n.Backdrop = cloneScreenBackdrop(ov.Backdrop)
+	}
+	if ov.Scene != nil {
+		n.Scene = *ov.Scene
+	}
+	if ov.Camera != nil {
+		n.Camera = cloneScreenCamera3D(ov.Camera)
+	}
+	if ov.RenderMode != nil {
+		n.RenderMode = *ov.RenderMode
+	}
+	if ov.UpdateMode != nil {
+		n.UpdateMode = *ov.UpdateMode
+	}
+	if ov.RefreshRate != nil {
+		n.RefreshRate = *ov.RefreshRate
+	}
+	if ov.Interaction != nil {
+		n.Interaction = *ov.Interaction
+	}
+	if ov.TransparentBackground != nil {
+		n.TransparentBackground = *ov.TransparentBackground
+	}
+	if ov.MSAA != nil {
+		n.MSAA = *ov.MSAA
 	}
 }
 

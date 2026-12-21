@@ -104,6 +104,8 @@ const (
 	NodeList ScreenNodeType = "list"
 	// NodeCustom mounts a game-registered CustomWidget built by ScreenBuildOptions.Custom[Kind].
 	NodeCustom ScreenNodeType = "custom"
+	// NodeViewport3D embeds a bounded live 3D SubViewport3D (hardware GPU or software fallback) with optional camera preset and turntable/orbit controls.
+	NodeViewport3D ScreenNodeType = "viewport3d"
 )
 
 // ImageScale selects how an image screen node fills its laid-out bounds.
@@ -347,6 +349,22 @@ type ScreenNodeOverride struct {
 	Material *ScreenMaterialDoc `yaml:"material,omitempty"`
 	// Backdrop overrides the node's real-time backdrop blur and frosted-glass effect on supported nodes.
 	Backdrop *ScreenBackdropDoc `yaml:"backdrop,omitempty"`
+	// Scene overrides the project-relative *.scene.yaml path on viewport3d nodes.
+	Scene *string `yaml:"scene,omitempty"`
+	// Camera overrides the 3D camera, orbit, or minimap preset configuration on viewport3d nodes.
+	Camera *ScreenCamera3DDoc `yaml:"camera,omitempty"`
+	// RenderMode overrides the rendering mode on viewport3d nodes: auto, gpu, or software.
+	RenderMode *string `yaml:"renderMode,omitempty" schema:"enum=auto|gpu|software"`
+	// UpdateMode overrides the refresh cadence on viewport3d nodes: on_demand or always.
+	UpdateMode *string `yaml:"updateMode,omitempty" schema:"enum=on_demand|always"`
+	// RefreshRate overrides the maximum software refresh rate in Hz on viewport3d nodes (0 renders immediately when dirty).
+	RefreshRate *float32 `yaml:"refreshRate,omitempty" schema:"minimum=0"`
+	// Interaction overrides the pointer and gamepad camera interaction mode on viewport3d nodes: none, turntable, or orbit.
+	Interaction *string `yaml:"interaction,omitempty" schema:"enum=none|turntable|orbit"`
+	// TransparentBackground overrides whether a viewport3d clears to transparent alpha for compositing over UI frames.
+	TransparentBackground *bool `yaml:"transparentBackground,omitempty"`
+	// MSAA overrides the multi-sample antialiasing sample count on viewport3d nodes (0, 1, 2, or 4).
+	MSAA *int `yaml:"msaa,omitempty" schema:"minimum=0,maximum=4"`
 }
 
 // IsEmpty reports whether ov sets no override fields.
@@ -400,7 +418,15 @@ func (ov ScreenNodeOverride) IsEmpty() bool {
 		ov.Rotation == nil &&
 		ov.Pivot == nil &&
 		ov.Material == nil &&
-		ov.Backdrop == nil
+		ov.Backdrop == nil &&
+		ov.Scene == nil &&
+		ov.Camera == nil &&
+		ov.RenderMode == nil &&
+		ov.UpdateMode == nil &&
+		ov.RefreshRate == nil &&
+		ov.Interaction == nil &&
+		ov.TransparentBackground == nil &&
+		ov.MSAA == nil
 }
 
 // ScreenTabDoc defines one tab entry inside a tabs node in a *.screen.yaml document.
@@ -416,7 +442,7 @@ type ScreenNodeDoc struct {
 	// ID uniquely identifies this node within the screen. Authored IDs must not contain "/"; ResolveScreen prefixes instanced node IDs with "<instanceID>/".
 	ID string `yaml:"id" schema:"required,minLength=1"`
 	// Type selects the widget or container kind. Required unless Screen names a reusable screen fragment (version 2).
-	Type ScreenNodeType `yaml:"type,omitempty" schema:"enum=vbox|hbox|grid|flow|aspect_box|scroll|tabs|label|button|rich_label|sprite_row|color_rect|touch_stick|touch_button|container|image_progress|controller_reconnect|prompt|action_bar|text_field|image|progress_bar|slider|toggle|list|custom"`
+	Type ScreenNodeType `yaml:"type,omitempty" schema:"enum=vbox|hbox|grid|flow|aspect_box|scroll|tabs|label|button|rich_label|sprite_row|color_rect|touch_stick|touch_button|container|image_progress|controller_reconnect|prompt|action_bar|text_field|image|progress_bar|slider|toggle|list|custom|viewport3d"`
 	// Kind names the game-registered custom widget builder in ScreenBuildOptions.Custom for custom nodes.
 	Kind string `yaml:"kind,omitempty" schema:"minLength=1"`
 	// Screen optionally names another *.screen.yaml file to instance at this node (slash-separated project-relative path, version 2). Instanced nodes receive IDs prefixed with "<id>/". Mutually exclusive with Type.
@@ -597,6 +623,22 @@ type ScreenNodeDoc struct {
 	Material *ScreenMaterialDoc `yaml:"material,omitempty"`
 	// Backdrop optionally configures real-time backdrop blur and frosted-glass rendering behind this node (container, vbox, hbox, grid, flow, aspect_box, scroll, tabs, button, color_rect).
 	Backdrop *ScreenBackdropDoc `yaml:"backdrop,omitempty"`
+	// Scene optionally names a project-relative *.scene.yaml file rendered by a viewport3d node.
+	Scene string `yaml:"scene,omitempty"`
+	// Camera optionally configures the 3D camera, orbit controls, or orthographic top-down minimap preset of a viewport3d node.
+	Camera *ScreenCamera3DDoc `yaml:"camera,omitempty"`
+	// RenderMode selects how a viewport3d node renders: auto (default), gpu, or software.
+	RenderMode string `yaml:"renderMode,omitempty" schema:"enum=auto|gpu|software"`
+	// UpdateMode selects how often a viewport3d node re-renders: on_demand (default) or always.
+	UpdateMode string `yaml:"updateMode,omitempty" schema:"enum=on_demand|always"`
+	// RefreshRate caps software re-renders of a viewport3d node in Hz (0 renders immediately when dirty).
+	RefreshRate float32 `yaml:"refreshRate,omitempty" schema:"minimum=0"`
+	// Interaction selects built-in pointer and gamepad camera controls on a viewport3d node: none (default), turntable, or orbit.
+	Interaction string `yaml:"interaction,omitempty" schema:"enum=none|turntable|orbit"`
+	// TransparentBackground clears a viewport3d node to transparent alpha so 3D geometry composites over UI panels and frames.
+	TransparentBackground bool `yaml:"transparentBackground,omitempty"`
+	// MSAA sets the multi-sample antialiasing sample count on a viewport3d node (0 or 1 for off, 2 or 4 for MSAA).
+	MSAA int `yaml:"msaa,omitempty" schema:"minimum=0,maximum=4"`
 	// Overrides customizes nodes inside an instanced Screen fragment by their IDs in that fragment (such as "label" or nested "badge/count"). Requires Screen (version 2).
 	Overrides map[string]ScreenNodeOverride `yaml:"overrides,omitempty"`
 	// States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.
@@ -1020,6 +1062,27 @@ func checkScreenYAMLPositiveSingleNode(item *yaml.Node, nodePath []any) error {
 					Fix:     "set ratio to a positive width/height ratio (such as 1.777 or 0.716), or omit it",
 				}
 			}
+		case "camera":
+			if err := checkScreenYAMLPositiveCamera3D(v, append(slices.Clone(nodePath), "camera")); err != nil {
+				return err
+			}
+		case "overrides":
+			if v.Kind == yaml.MappingNode {
+				for oi := 0; oi+1 < len(v.Content); oi += 2 {
+					ovKey := v.Content[oi].Value
+					ovNode := v.Content[oi+1]
+					if ovNode.Kind != yaml.MappingNode {
+						continue
+					}
+					for oj := 0; oj+1 < len(ovNode.Content); oj += 2 {
+						if ovNode.Content[oj].Value == "camera" {
+							if err := checkScreenYAMLPositiveCamera3D(ovNode.Content[oj+1], append(slices.Clone(nodePath), "overrides", ovKey, "camera")); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
 		case "children":
 			children = v
 		case "child":
@@ -1215,7 +1278,7 @@ func validateScreenNode(version int, allowResolvedIDs bool, n *ScreenNodeDoc, pa
 			return loaderr.Errorf(fieldPath("overrides"), "set screen to the fragment file to override, or remove overrides", "gameui: node %q sets overrides without screen", n.ID)
 		}
 		if !isValidNodeType(n.Type) {
-			return loaderr.Errorf(fieldPath("type"), "use one of vbox, hbox, grid, flow, aspect_box, scroll, tabs, label, button, sprite_row, color_rect, touch_stick, touch_button, container, image_progress, controller_reconnect, prompt, action_bar, text_field, image, progress_bar, slider, toggle, list, or custom", "gameui: node %q has unknown type %q", n.ID, n.Type)
+			return loaderr.Errorf(fieldPath("type"), "use one of vbox, hbox, grid, flow, aspect_box, scroll, tabs, label, button, rich_label, sprite_row, color_rect, touch_stick, touch_button, container, image_progress, controller_reconnect, prompt, action_bar, text_field, image, progress_bar, slider, toggle, list, custom, or viewport3d", "gameui: node %q has unknown type %q", n.ID, n.Type)
 		}
 		effType = n.Type
 	}
@@ -1460,6 +1523,35 @@ func validateScreenOverrides(nodeID string, overrides map[string]ScreenNodeOverr
 				return err
 			}
 		}
+		if ov.Scene != nil && *ov.Scene != "" && !validScreenAssetPath(*ov.Scene) {
+			return loaderr.Errorf(ovPath("scene"), "set scene to a slash-separated project-relative path such as scenes/hero.scene.yaml", "gameui: node %q override %q has invalid scene path %q", nodeID, targetID, *ov.Scene)
+		}
+		if ov.Camera != nil {
+			if err := validateScreenCamera3D(nodeID+"/"+targetID, ov.Camera, ovPath); err != nil {
+				return err
+			}
+		}
+		if ov.RenderMode != nil && *ov.RenderMode != "" {
+			if _, ok := ParseSubViewport3DMode(*ov.RenderMode); !ok {
+				return loaderr.Errorf(ovPath("renderMode"), "use one of auto, gpu, or software", "gameui: node %q override %q has unknown renderMode %q", nodeID, targetID, *ov.RenderMode)
+			}
+		}
+		if ov.UpdateMode != nil && *ov.UpdateMode != "" {
+			if _, ok := ParseSubViewport3DUpdateMode(*ov.UpdateMode); !ok {
+				return loaderr.Errorf(ovPath("updateMode"), "use on_demand or always", "gameui: node %q override %q has unknown updateMode %q", nodeID, targetID, *ov.UpdateMode)
+			}
+		}
+		if ov.RefreshRate != nil && !isNonNegFinite32(*ov.RefreshRate) {
+			return loaderr.Errorf(ovPath("refreshRate"), "set refreshRate to a non-negative finite rate in Hz", "gameui: node %q override %q refreshRate must be non-negative, got %v", nodeID, targetID, *ov.RefreshRate)
+		}
+		if ov.Interaction != nil && *ov.Interaction != "" {
+			if _, ok := ParseSubViewport3DInteraction(*ov.Interaction); !ok {
+				return loaderr.Errorf(ovPath("interaction"), "use one of none, turntable, or orbit", "gameui: node %q override %q has unknown interaction %q", nodeID, targetID, *ov.Interaction)
+			}
+		}
+		if ov.MSAA != nil && !parseSubViewport3DMSAA(*ov.MSAA) {
+			return loaderr.Errorf(ovPath("msaa"), "set msaa to 0, 1, 2, or 4", "gameui: node %q override %q msaa must be 0, 1, 2, or 4, got %d", nodeID, targetID, *ov.MSAA)
+		}
 	}
 	return nil
 }
@@ -1490,6 +1582,14 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			{"pivot", n.Pivot != nil},
 			{"material", n.Material != nil},
 			{"backdrop", n.Backdrop != nil},
+			{"scene", n.Scene != ""},
+			{"camera", n.Camera != nil},
+			{"renderMode", n.RenderMode != ""},
+			{"updateMode", n.UpdateMode != ""},
+			{"refreshRate", n.RefreshRate != 0},
+			{"interaction", n.Interaction != ""},
+			{"transparentBackground", n.TransparentBackground},
+			{"msaa", n.MSAA != 0},
 			{"states", len(n.States) > 0},
 		} {
 			if field.set {
@@ -1773,7 +1873,7 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 		return fail(loaderr.Errorf(fieldPath("tooltipKey"), "set tooltipKey to a localization key without surrounding spaces or control characters", "gameui: node %q has invalid tooltipKey %q", n.ID, n.TooltipKey))
 	}
 	if n.FocusOrder != 0 && !nodeSupportsFocusOrder(effType) {
-		return fail(loaderr.Errorf(fieldPath("focusOrder"), "remove focusOrder; only button, touch_button, text_field, slider, toggle, list, scroll, tabs, and custom nodes support focusOrder", "gameui: node %q of type %q does not support focusOrder", n.ID, effType))
+		return fail(loaderr.Errorf(fieldPath("focusOrder"), "remove focusOrder; only button, touch_button, text_field, slider, toggle, list, scroll, tabs, custom, and viewport3d nodes support focusOrder", "gameui: node %q of type %q does not support focusOrder", n.ID, effType))
 	}
 	if n.FocusOrder < 0 {
 		return fail(loaderr.Errorf(fieldPath("focusOrder"), "set focusOrder to a positive integer (1, 2, ...) or omit it", "gameui: node %q focusOrder must be non-negative, got %d", n.ID, n.FocusOrder))
@@ -2144,6 +2244,55 @@ func validateScreenNodeFields(n *ScreenNodeDoc, effType ScreenNodeType, fieldPat
 			return fail(err)
 		}
 	}
+	if effType != NodeViewport3D {
+		for _, vf := range []struct {
+			name string
+			set  bool
+		}{
+			{"scene", n.Scene != ""},
+			{"camera", n.Camera != nil},
+			{"renderMode", n.RenderMode != ""},
+			{"updateMode", n.UpdateMode != ""},
+			{"refreshRate", n.RefreshRate != 0},
+			{"interaction", n.Interaction != ""},
+			{"transparentBackground", n.TransparentBackground},
+			{"msaa", n.MSAA != 0},
+		} {
+			if vf.set {
+				return fail(loaderr.Errorf(fieldPath(vf.name), fmt.Sprintf("remove %s; only viewport3d nodes support %s", vf.name, vf.name), "gameui: node %q of type %q does not support %s", n.ID, effType, vf.name))
+			}
+		}
+	} else {
+		if n.Scene != "" && !validScreenAssetPath(n.Scene) {
+			return fail(loaderr.Errorf(fieldPath("scene"), "set scene to a slash-separated project-relative path such as scenes/hero.scene.yaml", "gameui: node %q has invalid scene path %q", n.ID, n.Scene))
+		}
+		if n.Camera != nil {
+			if err := validateScreenCamera3D(n.ID, n.Camera, fieldPath); err != nil {
+				return fail(err)
+			}
+		}
+		if n.RenderMode != "" {
+			if _, ok := ParseSubViewport3DMode(n.RenderMode); !ok {
+				return fail(loaderr.Errorf(fieldPath("renderMode"), "use one of auto, gpu, or software", "gameui: node %q has unknown renderMode %q", n.ID, n.RenderMode))
+			}
+		}
+		if n.UpdateMode != "" {
+			if _, ok := ParseSubViewport3DUpdateMode(n.UpdateMode); !ok {
+				return fail(loaderr.Errorf(fieldPath("updateMode"), "use on_demand or always", "gameui: node %q has unknown updateMode %q", n.ID, n.UpdateMode))
+			}
+		}
+		if !isNonNegFinite32(n.RefreshRate) {
+			return fail(loaderr.Errorf(fieldPath("refreshRate"), "set refreshRate to a non-negative finite rate in Hz", "gameui: node %q refreshRate must be non-negative, got %v", n.ID, n.RefreshRate))
+		}
+		if n.Interaction != "" {
+			if _, ok := ParseSubViewport3DInteraction(n.Interaction); !ok {
+				return fail(loaderr.Errorf(fieldPath("interaction"), "use one of none, turntable, or orbit", "gameui: node %q has unknown interaction %q", n.ID, n.Interaction))
+			}
+		}
+		if !parseSubViewport3DMSAA(n.MSAA) {
+			return fail(loaderr.Errorf(fieldPath("msaa"), "set msaa to 0, 1, 2, or 4", "gameui: node %q msaa must be 0, 1, 2, or 4, got %d", n.ID, n.MSAA))
+		}
+	}
 	return effClasses, nil
 }
 
@@ -2277,7 +2426,7 @@ func nodeSupportsBackground(t ScreenNodeType) bool {
 }
 
 func nodeSupportsCornerRadius(t ScreenNodeType) bool {
-	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeAspectBox || t == NodeScroll || t == NodeTabs || t == NodeContainer || t == NodeLabel || t == NodeButton || t == NodeColorRect || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeList
+	return t == NodeVBox || t == NodeHBox || t == NodeGrid || t == NodeFlow || t == NodeAspectBox || t == NodeScroll || t == NodeTabs || t == NodeContainer || t == NodeLabel || t == NodeButton || t == NodeColorRect || t == NodePrompt || t == NodeActionBar || t == NodeTextField || t == NodeList || t == NodeViewport3D
 }
 
 func formatDeviceClasses(classes []DeviceClass) string {
@@ -2295,7 +2444,7 @@ func (t ScreenNodeType) IsContainer() bool {
 
 func isValidNodeType(t ScreenNodeType) bool {
 	switch t {
-	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeLabel, NodeButton, NodeRichLabel, NodeSpriteRow, NodeColorRect, NodeTouchStick, NodeTouchButton, NodeContainer, NodeImageProgress, NodeControllerReconnect, NodePrompt, NodeActionBar, NodeTextField, NodeImage, NodeProgressBar, NodeSlider, NodeToggle, NodeList, NodeCustom:
+	case NodeVBox, NodeHBox, NodeGrid, NodeFlow, NodeAspectBox, NodeScroll, NodeTabs, NodeLabel, NodeButton, NodeRichLabel, NodeSpriteRow, NodeColorRect, NodeTouchStick, NodeTouchButton, NodeContainer, NodeImageProgress, NodeControllerReconnect, NodePrompt, NodeActionBar, NodeTextField, NodeImage, NodeProgressBar, NodeSlider, NodeToggle, NodeList, NodeCustom, NodeViewport3D:
 		return true
 	default:
 		return false
@@ -2468,6 +2617,7 @@ func cloneScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 	}
 	out.Material = cloneScreenMaterial(n.Material)
 	out.Backdrop = cloneScreenBackdrop(n.Backdrop)
+	out.Camera = cloneScreenCamera3D(n.Camera)
 	if len(n.DeviceClasses) > 0 {
 		out.DeviceClasses = slices.Clone(n.DeviceClasses)
 	}
@@ -2513,55 +2663,63 @@ func clonePtrVal[T any](p *T) *T {
 
 func cloneScreenOverride(ov ScreenNodeOverride) ScreenNodeOverride {
 	out := ScreenNodeOverride{
-		SizeMode:       clonePtrVal(ov.SizeMode),
-		Width:          clonePtrVal(ov.Width),
-		Height:         clonePtrVal(ov.Height),
-		Padding:        clonePtrVal(ov.Padding),
-		Spacing:        clonePtrVal(ov.Spacing),
-		TextKey:        clonePtrVal(ov.TextKey),
-		PlaceholderKey: clonePtrVal(ov.PlaceholderKey),
-		Label:          clonePtrVal(ov.Label),
-		TitleKey:       clonePtrVal(ov.TitleKey),
-		MessageKey:     clonePtrVal(ov.MessageKey),
-		FocusOrder:     clonePtrVal(ov.FocusOrder),
-		TouchHitSize:   clonePtrVal(ov.TouchHitSize),
-		Sprite:         clonePtrVal(ov.Sprite),
-		SpriteFrame:    clonePtrVal(ov.SpriteFrame),
-		Scale:          clonePtrVal(ov.Scale),
-		SpriteCount:    clonePtrVal(ov.SpriteCount),
-		Under:          clonePtrVal(ov.Under),
-		Progress:       clonePtrVal(ov.Progress),
-		Over:           clonePtrVal(ov.Over),
-		Min:            clonePtrVal(ov.Min),
-		Max:            clonePtrVal(ov.Max),
-		Step:           clonePtrVal(ov.Step),
-		Value:          clonePtrVal(ov.Value),
-		FillColor:      clonePtrVal(ov.FillColor),
-		Style:          clonePtrVal(ov.Style),
-		Variation:      clonePtrVal(ov.Variation),
-		Checked:        clonePtrVal(ov.Checked),
-		Group:          clonePtrVal(ov.Group),
-		FontSize:       clonePtrVal(ov.FontSize),
-		TextColor:      clonePtrVal(ov.TextColor),
-		Outline:        clonePtrVal(ov.Outline),
-		OutlineColor:   clonePtrVal(ov.OutlineColor),
-		Shadow:         clonePtrVal(ov.Shadow),
-		ShadowColor:    clonePtrVal(ov.ShadowColor),
-		ShadowBlur:     clonePtrVal(ov.ShadowBlur),
-		Underline:      clonePtrVal(ov.Underline),
-		Strike:         clonePtrVal(ov.Strike),
-		Wrap:           clonePtrVal(ov.Wrap),
-		Overrun:        clonePtrVal(ov.Overrun),
-		MaxLines:       clonePtrVal(ov.MaxLines),
-		Background:     clonePtrVal(ov.Background),
-		CornerRadius:   clonePtrVal(ov.CornerRadius),
-		Alpha:          clonePtrVal(ov.Alpha),
-		ScaleX:         clonePtrVal(ov.ScaleX),
-		ScaleY:         clonePtrVal(ov.ScaleY),
-		Rotation:       clonePtrVal(ov.Rotation),
-		Pivot:          clonePtrVal(ov.Pivot),
-		Material:       cloneScreenMaterial(ov.Material),
-		Backdrop:       cloneScreenBackdrop(ov.Backdrop),
+		SizeMode:              clonePtrVal(ov.SizeMode),
+		Width:                 clonePtrVal(ov.Width),
+		Height:                clonePtrVal(ov.Height),
+		Padding:               clonePtrVal(ov.Padding),
+		Spacing:               clonePtrVal(ov.Spacing),
+		TextKey:               clonePtrVal(ov.TextKey),
+		PlaceholderKey:        clonePtrVal(ov.PlaceholderKey),
+		Label:                 clonePtrVal(ov.Label),
+		TitleKey:              clonePtrVal(ov.TitleKey),
+		MessageKey:            clonePtrVal(ov.MessageKey),
+		FocusOrder:            clonePtrVal(ov.FocusOrder),
+		TouchHitSize:          clonePtrVal(ov.TouchHitSize),
+		Sprite:                clonePtrVal(ov.Sprite),
+		SpriteFrame:           clonePtrVal(ov.SpriteFrame),
+		Scale:                 clonePtrVal(ov.Scale),
+		SpriteCount:           clonePtrVal(ov.SpriteCount),
+		Under:                 clonePtrVal(ov.Under),
+		Progress:              clonePtrVal(ov.Progress),
+		Over:                  clonePtrVal(ov.Over),
+		Min:                   clonePtrVal(ov.Min),
+		Max:                   clonePtrVal(ov.Max),
+		Step:                  clonePtrVal(ov.Step),
+		Value:                 clonePtrVal(ov.Value),
+		FillColor:             clonePtrVal(ov.FillColor),
+		Style:                 clonePtrVal(ov.Style),
+		Variation:             clonePtrVal(ov.Variation),
+		Checked:               clonePtrVal(ov.Checked),
+		Group:                 clonePtrVal(ov.Group),
+		FontSize:              clonePtrVal(ov.FontSize),
+		TextColor:             clonePtrVal(ov.TextColor),
+		Outline:               clonePtrVal(ov.Outline),
+		OutlineColor:          clonePtrVal(ov.OutlineColor),
+		Shadow:                clonePtrVal(ov.Shadow),
+		ShadowColor:           clonePtrVal(ov.ShadowColor),
+		ShadowBlur:            clonePtrVal(ov.ShadowBlur),
+		Underline:             clonePtrVal(ov.Underline),
+		Strike:                clonePtrVal(ov.Strike),
+		Wrap:                  clonePtrVal(ov.Wrap),
+		Overrun:               clonePtrVal(ov.Overrun),
+		MaxLines:              clonePtrVal(ov.MaxLines),
+		Background:            clonePtrVal(ov.Background),
+		CornerRadius:          clonePtrVal(ov.CornerRadius),
+		Alpha:                 clonePtrVal(ov.Alpha),
+		ScaleX:                clonePtrVal(ov.ScaleX),
+		ScaleY:                clonePtrVal(ov.ScaleY),
+		Rotation:              clonePtrVal(ov.Rotation),
+		Pivot:                 clonePtrVal(ov.Pivot),
+		Material:              cloneScreenMaterial(ov.Material),
+		Backdrop:              cloneScreenBackdrop(ov.Backdrop),
+		Scene:                 clonePtrVal(ov.Scene),
+		Camera:                cloneScreenCamera3D(ov.Camera),
+		RenderMode:            clonePtrVal(ov.RenderMode),
+		UpdateMode:            clonePtrVal(ov.UpdateMode),
+		RefreshRate:           clonePtrVal(ov.RefreshRate),
+		Interaction:           clonePtrVal(ov.Interaction),
+		TransparentBackground: clonePtrVal(ov.TransparentBackground),
+		MSAA:                  clonePtrVal(ov.MSAA),
 	}
 	if ov.DeviceClasses != nil {
 		dc := slices.Clone(*ov.DeviceClasses)
@@ -2594,6 +2752,7 @@ func canonicalizeScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 	}
 	out.Material = canonicalizeScreenMaterial(out.Material)
 	out.Backdrop = canonicalizeScreenBackdrop(out.Backdrop)
+	out.Camera = canonicalizeScreenCamera3D(out.Camera)
 	if len(out.DeviceClasses) > 1 {
 		slices.SortFunc(out.DeviceClasses, func(a, b DeviceClass) int {
 			return deviceClassRank(a) - deviceClassRank(b)
@@ -2608,6 +2767,7 @@ func canonicalizeScreenNode(n ScreenNodeDoc) ScreenNodeDoc {
 			}
 			ov.Material = canonicalizeScreenMaterial(ov.Material)
 			ov.Backdrop = canonicalizeScreenBackdrop(ov.Backdrop)
+			ov.Camera = canonicalizeScreenCamera3D(ov.Camera)
 			out.Overrides[k] = ov
 		}
 	}

@@ -82,6 +82,11 @@ type Theme struct {
 	backdropMat backdropAff2D
 	// hasBackdropMat reports whether backdropMat is active for BackdropFallback sampling.
 	hasBackdropMat bool
+	// nativeSubViewport3D is set on internal resolved Theme copies during Draw when a native SubViewport3DOverlay handles GPU sub-viewports.
+	nativeSubViewport3D bool
+	// activeClip tracks the current accumulated clip rectangle in window coordinates during Draw for culling off-screen SubViewport3D widgets.
+	activeClip    core.Bounds
+	hasActiveClip bool
 }
 
 type themeSource struct {
