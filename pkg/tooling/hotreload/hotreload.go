@@ -34,10 +34,11 @@ type Watcher struct {
 	watches  []*fileWatch
 	patterns []*patternWatch
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
-	stopped  atomic.Bool
+	stopOnce  sync.Once
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	stopped   atomic.Bool
+	walkCount atomic.Int64
 }
 
 type fileFingerprint struct {
@@ -320,14 +321,18 @@ func (w *Watcher) poll(now time.Time) time.Duration {
 		considerPending(fw.entry)
 	}
 
-	for _, pw := range patterns {
-		if w.stopped.Load() {
-			return nextDelay
+	if len(patterns) > 0 && !w.stopped.Load() {
+		seen := make([]map[string]struct{}, len(patterns))
+		for i, pw := range patterns {
+			seen[i] = make(map[string]struct{}, len(pw.files))
 		}
-		seen := make(map[string]struct{}, len(pw.files))
+		w.walkCount.Add(1)
 		_ = filepath.WalkDir(w.dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || w.stopped.Load() {
+			if err != nil {
 				return nil
+			}
+			if w.stopped.Load() {
+				return filepath.SkipAll
 			}
 			if d.IsDir() {
 				if path != w.dir && d.Name() == ".git" {
@@ -335,39 +340,60 @@ func (w *Watcher) poll(now time.Time) time.Duration {
 				}
 				return nil
 			}
-			if !matchesExt(d.Name(), pw.ext) {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
-				return nil
-			}
-			rel, err := filepath.Rel(w.dir, path)
-			if err != nil {
-				return nil
-			}
-			slashRel := filepath.ToSlash(rel)
-			seen[slashRel] = struct{}{}
-			entry, ok := pw.files[slashRel]
-			if !ok {
-				entry = &fileEntry{
-					fullPath: path,
-					relPath:  slashRel,
+			var (
+				name     = d.Name()
+				info     fs.FileInfo
+				infoErr  error
+				gotInfo  bool
+				slashRel string
+				relOK    bool
+			)
+			for i, pw := range patterns {
+				if w.stopped.Load() {
+					return filepath.SkipAll
 				}
-				pw.files[slashRel] = entry
+				if !matchesExt(name, pw.ext) {
+					continue
+				}
+				if !gotInfo {
+					info, infoErr = d.Info()
+					gotInfo = true
+					if infoErr == nil {
+						if rel, rerr := filepath.Rel(w.dir, path); rerr == nil {
+							slashRel = filepath.ToSlash(rel)
+							relOK = true
+						}
+					}
+				}
+				if infoErr != nil || !relOK {
+					break
+				}
+				seen[i][slashRel] = struct{}{}
+				entry, ok := pw.files[slashRel]
+				if !ok {
+					entry = &fileEntry{
+						fullPath: path,
+						relPath:  slashRel,
+					}
+					pw.files[slashRel] = entry
+				}
+				if data, changed := w.checkEntry(entry, info, now); changed {
+					cb := pw.onChange
+					relCopy := slashRel
+					w.deliver(func() { cb(relCopy, data) })
+				}
+				considerPending(entry)
 			}
-			if data, changed := w.checkEntry(entry, info, now); changed {
-				cb := pw.onChange
-				relCopy := slashRel
-				w.deliver(func() { cb(relCopy, data) })
-			}
-			considerPending(entry)
 			return nil
 		})
-		for rel, entry := range pw.files {
-			if _, ok := seen[rel]; !ok {
-				entry.delivered = fileFingerprint{}
-				entry.hasPending = false
+		if !w.stopped.Load() {
+			for i, pw := range patterns {
+				for rel, entry := range pw.files {
+					if _, ok := seen[i][rel]; !ok {
+						entry.delivered = fileFingerprint{}
+						entry.hasPending = false
+					}
+				}
 			}
 		}
 	}

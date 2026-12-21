@@ -163,6 +163,7 @@ func TestAssetsListAndAtlasHotReload(t *testing.T) {
 		func(a *nsgotest.App) {
 			a.AudioDurations = map[string]time.Duration{
 				"asset:sounds/jump.wav": 200 * time.Millisecond,
+				"jump-wav-v2":           350 * time.Millisecond,
 			}
 			a.ImageSizes = map[string]core.Size{
 				"asset:sprites/hero.png": {Width: 32, Height: 16},
@@ -290,9 +291,9 @@ func TestAssetsListAndAtlasHotReload(t *testing.T) {
 	groupRes := callTool[mcp.AssetsReloadGroupResult](t, app, cx, mcp.ToolAssetsReloadGroup, map[string]any{
 		"group": "level1",
 	})
-	// "bg" names asset:images/bg.png, which is not in dir, and "jump" is a sound, so both are skipped rather than failed while hero, config and table reload.
+	// "bg" names asset:images/bg.png and "jump" names asset:sounds/jump.wav; neither is in dir yet, so both are skipped with SkippedNoFile rather than failed while hero, config and table reload.
 	if groupRes.Group != "level1" || groupRes.Count != 3 || groupRes.Failed != 0 || groupRes.Skipped != 2 || !groupRes.Reloaded {
-		t.Fatalf("group reload (with missing bg file) = %+v", groupRes)
+		t.Fatalf("group reload (with missing bg and jump files) = %+v", groupRes)
 	}
 	skipped := map[string]string{}
 	for _, it := range groupRes.Items {
@@ -300,18 +301,18 @@ func TestAssetsListAndAtlasHotReload(t *testing.T) {
 			skipped[it.Key] = it.Skipped
 		}
 	}
-	if skipped["bg"] != assets.SkippedNoFile || skipped["jump"] != assets.SkippedSound {
+	if skipped["bg"] != assets.SkippedNoFile || skipped["jump"] != assets.SkippedNoFile {
 		t.Fatalf("group reload skipped = %v", skipped)
 	}
 
-	// Reloading the missing image by key reports the read error, and reloading the sound by key reports it as skipped, not reloaded.
+	// Reloading a missing image or sound by key reports the read error.
 	bgRes := callTool[mcp.AssetReloadResult](t, app, cx, mcp.ToolAssetReload, map[string]any{"key": "bg"})
 	if bgRes.Reloaded || bgRes.Error == "" {
 		t.Fatalf("reload missing bg = %+v, want an error", bgRes)
 	}
 	jumpRes := callTool[mcp.AssetReloadResult](t, app, cx, mcp.ToolAssetReload, map[string]any{"key": "jump"})
-	if jumpRes.Reloaded || jumpRes.Error != "" || len(jumpRes.Items) != 1 || jumpRes.Items[0].Skipped != assets.SkippedSound {
-		t.Fatalf("reload jump = %+v, want skipped without error", jumpRes)
+	if jumpRes.Reloaded || jumpRes.Error == "" {
+		t.Fatalf("reload missing jump = %+v, want an error", jumpRes)
 	}
 	if len(liveAtlas.Frames) != 2 || liveAtlas.Frames["idle.png"].W != 16 {
 		t.Fatalf("liveAtlas after group reload = %+v, want V1 (2 frames, 16x16)", liveAtlas.Frames)
@@ -332,14 +333,25 @@ func TestAssetsListAndAtlasHotReload(t *testing.T) {
 		t.Fatalf("custom table after group reload = %v, want LEVEL-1-REMASTERED", gotTable)
 	}
 
-	// Provide images/bg.png on disk and verify the group reload now replaces bg too.
+	// Provide images/bg.png and sounds/jump.wav on disk and verify the group reload replaces all 5 assets including the sound.
 	writeDiskFile(t, dir, "images/bg.png", "bg-png-v2")
+	writeDiskFile(t, dir, "sounds/jump.wav", "jump-wav-v2")
 	cleanGroupRes := callTool[mcp.AssetsReloadGroupResult](t, app, cx, mcp.ToolAssetsReloadGroup, map[string]any{
 		"group": "level1",
 	})
-	if !cleanGroupRes.Reloaded || cleanGroupRes.Failed != 0 || cleanGroupRes.Count != 4 || cleanGroupRes.Skipped != 1 || cleanGroupRes.Error != "" {
+	if !cleanGroupRes.Reloaded || cleanGroupRes.Failed != 0 || cleanGroupRes.Count != 5 || cleanGroupRes.Skipped != 0 || cleanGroupRes.Error != "" {
 		t.Fatalf("clean group reload = %+v", cleanGroupRes)
 	}
+	app.WaitUntil(time.Second, func() bool {
+		var dur time.Duration
+		app.Post(func() {
+			if snd, ok := mgr.Sound("jump"); ok && snd != nil {
+				dur = snd.Duration()
+			}
+		})
+		app.Settle()
+		return dur == 350*time.Millisecond
+	})
 }
 
 // TestShadersMaterialsResourcesAndCustomAtlasReload verifies MCP listing and reloading across hotreload.ShaderReloader, hotreload.MaterialReloader, resource.Library, standalone RegisterAtlas, and Config.ReloadAsset fallback hook.

@@ -46,3 +46,34 @@ func ExampleGroup() {
 	// Made with NSGo [wall wall door]
 	// after release: false
 }
+
+// Manager.Reload updates loaded assets (including custom loaders, sounds, and scenes) in place on the engine goroutine and increments Revision so views redraw.
+func ExampleManager_Reload() {
+	posted := make(chan func(), 16)
+	root := core.NewRoot(core.RootOptions{Post: func(fn func()) { posted <- fn }})
+	defer root.Dispose()
+
+	files := fstest.MapFS{
+		"models/prop.txt": {Data: []byte("mesh-v1")},
+	}
+	m := assets.NewManager(root, assets.WithFS(files))
+	g := m.Group("world").AddCustom("prop", "asset:models/prop.txt", func(b []byte) (any, error) {
+		return strings.ToUpper(string(b)), nil
+	}, func(v any) {
+		fmt.Println("released:", v)
+	})
+
+	done := false
+	g.Load(func(error) { done = true })
+	for !done {
+		(<-posted)()
+	}
+
+	names, err := m.Reload("asset:models/prop.txt", []byte("mesh-v2"))
+	got, _ := m.Get("prop")
+	fmt.Println("reloaded:", names, err, got, "rev:", m.Revision())
+	// Output:
+	// released: MESH-V1
+	// reloaded: [prop] <nil> MESH-V2 rev: 1
+	// released: MESH-V2
+}

@@ -1,14 +1,19 @@
 package assets_test
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/assets"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/gamedebug"
+	"github.com/nsgo-dev/nsgo/audio"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -330,4 +335,292 @@ func mustAtlas(t *testing.T, app *nsgotest.App, mgr *assets.Manager) *sprite.Atl
 		t.Fatal("hero atlas not loaded")
 	}
 	return atlas
+}
+
+type reloadTestStepper struct {
+	steps int
+	done  int
+	val   any
+	err   error
+}
+
+func (s *reloadTestStepper) Step(time.Duration) bool {
+	s.done++
+	return s.done >= s.steps
+}
+
+func (s *reloadTestStepper) Result() (any, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.val, nil
+}
+
+func TestReloadCustomSizedAndSteppedAssets(t *testing.T) {
+	const (
+		glbURI  = "asset:models/crate.glb"
+		meshURI = "asset:models/hero.mesh"
+		ktxURI  = "asset:textures/albedo.ktx2"
+	)
+	fsys := fstest.MapFS{
+		"models/crate.glb":     {Data: []byte("GLB-v1")},
+		"models/hero.mesh":     {Data: []byte("MESH-v1")},
+		"textures/albedo.ktx2": {Data: []byte("KTX2-v1")},
+	}
+	pack := fstest.MapFS{
+		"models/crate.glb": {Data: []byte("PACK-GLB")},
+	}
+	var (
+		mu       sync.Mutex
+		released []string
+		tracker  = gamedebug.NewMemoryTracker()
+		mgr      *assets.Manager
+	)
+	recordRelease := func(v any) {
+		mu.Lock()
+		released = append(released, v.(string))
+		mu.Unlock()
+	}
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(fsys), assets.WithMemoryTracker(tracker), assets.WithStepBudget(0))
+		mgr.Group("world").
+			AddCustom("crate", glbURI, func(b []byte) (any, error) {
+				if string(b) == "CORRUPT" {
+					return nil, errors.New("bad glb header")
+				}
+				return "model:" + string(b), nil
+			}, recordRelease).
+			AddCustomSized("heroMesh", meshURI, func(b []byte) (any, int64, error) {
+				if string(b) == "CORRUPT" {
+					return nil, 0, errors.New("bad mesh")
+				}
+				return "mesh:" + string(b), int64(len(b)) * 100, nil
+			}, recordRelease).
+			AddStepped("albedo", ktxURI, func(_ context.Context, b []byte) (assets.Stepper, error) {
+				// SteppedLoader must run on the engine goroutine.
+				_ = cx.Env().PixelRatio()
+				if string(b) == "CORRUPT" {
+					return &reloadTestStepper{steps: 1, err: errors.New("bad ktx2")}, nil
+				}
+				return &reloadTestStepper{steps: 2, val: "ktx2:" + string(b)}, nil
+			}, recordRelease)
+		mgr.Group("dlc").SetFS(pack).
+			AddCustom("packCrate", glbURI, func(b []byte) (any, error) {
+				return "pack:" + string(b), nil
+			}, recordRelease)
+		for _, g := range []string{"world", "dlc"} {
+			mgr.LoadGroup(g, func(err error) {
+				if err != nil {
+					t.Errorf("LoadGroup(%s): %v", g, err)
+				}
+			})
+		}
+		return core.View{}
+	})
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("world").Done() && mgr.Group("dlc").Done() })
+
+	var (
+		names                   []string
+		err                     error
+		gotCrate, gotMesh, gotK any
+		gotPack                 any
+		rev                     int
+	)
+	app.Post(func() {
+		names, err = mgr.Reload(glbURI, []byte("GLB-v2"))
+		if err != nil {
+			return
+		}
+		if !slices.Equal(names, []string{"crate"}) {
+			t.Errorf("Reload(glb) = %v, want [crate] (packCrate must stay on pack FS)", names)
+		}
+		names, err = mgr.Reload(meshURI, []byte("MESH-v2-longer"))
+		if err != nil {
+			return
+		}
+		if !slices.Equal(names, []string{"heroMesh"}) {
+			t.Errorf("Reload(mesh) = %v, want [heroMesh]", names)
+		}
+		names, err = mgr.Reload(ktxURI, []byte("KTX2-v2"))
+		if err != nil {
+			return
+		}
+		if !slices.Equal(names, []string{"albedo"}) {
+			t.Errorf("Reload(ktx2) = %v, want [albedo]", names)
+		}
+		gotCrate, _ = mgr.Get("crate")
+		gotMesh, _ = mgr.Get("heroMesh")
+		gotK, _ = mgr.Get("albedo")
+		gotPack, _ = mgr.Get("packCrate")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCrate != "model:GLB-v2" || gotMesh != "mesh:MESH-v2-longer" || gotK != "ktx2:KTX2-v2" || gotPack != "pack:PACK-GLB" {
+		t.Fatalf("after reload: crate=%v mesh=%v ktx2=%v pack=%v", gotCrate, gotMesh, gotK, gotPack)
+	}
+	if rev != 3 {
+		t.Fatalf("Revision = %d, want 3", rev)
+	}
+	mu.Lock()
+	gotReleased := slices.Clone(released)
+	mu.Unlock()
+	if !slices.Equal(gotReleased, []string{"model:GLB-v1", "mesh:MESH-v1", "ktx2:KTX2-v1"}) {
+		t.Fatalf("released = %v, want old v1 values disposed", gotReleased)
+	}
+
+	// Corrupt payloads fail cleanly, keep previous values intact, do not release them, and do not bump Revision.
+	for _, tc := range []struct {
+		uri  string
+		want string
+	}{
+		{glbURI, "bad glb header"},
+		{meshURI, "bad mesh"},
+		{ktxURI, "bad ktx2"},
+	} {
+		app.Post(func() {
+			names, err = mgr.Reload(tc.uri, []byte("CORRUPT"))
+			rev = mgr.Revision()
+		})
+		app.Settle()
+		if err == nil || !strings.Contains(err.Error(), tc.want) || len(names) != 0 || rev != 3 {
+			t.Fatalf("corrupt Reload(%s) = (%v, %v) rev=%d, want error %q and rev=3", tc.uri, names, err, rev, tc.want)
+		}
+	}
+	app.Post(func() {
+		gotCrate, _ = mgr.Get("crate")
+		gotMesh, _ = mgr.Get("heroMesh")
+		gotK, _ = mgr.Get("albedo")
+	})
+	app.Settle()
+	if gotCrate != "model:GLB-v2" || gotMesh != "mesh:MESH-v2-longer" || gotK != "ktx2:KTX2-v2" {
+		t.Fatalf("corrupt reloads mutated live values: crate=%v mesh=%v ktx2=%v", gotCrate, gotMesh, gotK)
+	}
+	mu.Lock()
+	afterCorrupt := len(released)
+	mu.Unlock()
+	if afterCorrupt != 3 {
+		t.Fatalf("corrupt reloads invoked release hook (%d total, want 3)", afterCorrupt)
+	}
+}
+
+func TestReloadSoundAsyncSwapCleanupAndErrorPreservation(t *testing.T) {
+	fsys := fstest.MapFS{
+		"sounds/click.wav": {Data: []byte("wav-disk-v1")},
+	}
+	var mgr *assets.Manager
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr = assets.NewManager(cx, assets.WithFS(fsys))
+		mgr.Group("sfx").
+			AddSound("click", audio.Source{URI: clickURI}).
+			AddSound("inline", audio.Source{Data: []byte("inline-v1")}).
+			AddSound("platformOnly", audio.Source{URI: jumpURI})
+		mgr.LoadGroup("sfx", func(err error) {
+			if err != nil {
+				t.Errorf("LoadGroup: %v", err)
+			}
+		})
+		return core.View{}
+	},
+		nsgotest.Environment(playsAudio),
+		func(a *nsgotest.App) {
+			a.AudioDurations = map[string]time.Duration{
+				clickURI:      100 * time.Millisecond,
+				jumpURI:       150 * time.Millisecond,
+				"inline-v1":   80 * time.Millisecond,
+				"wav-v2":      250 * time.Millisecond,
+				"wav-disk-v2": 400 * time.Millisecond,
+			}
+		},
+	)
+	app.WaitUntil(time.Second, func() bool { return mgr.Group("sfx").Done() })
+
+	var firstSound *audio.Sound
+	app.Post(func() { firstSound, _ = mgr.Sound("click") })
+	app.Settle()
+	if firstSound == nil || firstSound.Duration() != 100*time.Millisecond {
+		t.Fatalf("initial sound = %v, want 100ms", firstSound)
+	}
+
+	// Live reload via Manager.Reload decodes asynchronously, swaps the sound, closes the old one, and bumps Revision.
+	var (
+		names []string
+		err   error
+	)
+	app.Post(func() { names, err = mgr.Reload(clickURI, []byte("wav-v2")) })
+	app.Settle()
+	if err != nil || !slices.Equal(names, []string{"click"}) {
+		t.Fatalf("Reload(click) = (%v, %v), want [click], nil", names, err)
+	}
+	var (
+		secondSound *audio.Sound
+		rev         int
+	)
+	app.Post(func() {
+		secondSound, _ = mgr.Sound("click")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if secondSound == nil || secondSound == firstSound || secondSound.Duration() != 250*time.Millisecond {
+		t.Fatalf("reloaded sound = %v (dur %v), want new 250ms sound", secondSound, secondSound.Duration())
+	}
+	if rev != 1 {
+		t.Fatalf("Revision after sound reload = %d, want 1", rev)
+	}
+
+	// Corrupt/undecodable sound bytes preserve the previous working sound and leave Revision unchanged.
+	app.Post(func() { _, err = mgr.Reload(clickURI, []byte("corrupt-wav-not-in-durations")) })
+	app.Settle()
+	if err != nil {
+		t.Fatalf("unexpected sync error: %v", err)
+	}
+	var afterCorrupt *audio.Sound
+	app.Post(func() {
+		afterCorrupt, _ = mgr.Sound("click")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if afterCorrupt != secondSound || rev != 1 {
+		t.Fatalf("corrupt sound reload replaced sound (%v != %v) or bumped rev=%d", afterCorrupt, secondSound, rev)
+	}
+
+	// Empty sound file fails immediately and keeps previous sound.
+	app.Post(func() { names, err = mgr.Reload(clickURI, nil) })
+	app.Settle()
+	if err == nil || len(names) != 0 {
+		t.Fatalf("empty sound Reload = (%v, %v), want error", names, err)
+	}
+
+	// ReloadAsset and ReloadGroup reload file-backed sounds, skip inline-only sounds, and skip missing-file sounds on ReloadGroup.
+	fsys["sounds/click.wav"] = &fstest.MapFile{Data: []byte("wav-disk-v2")}
+	var groupRes []assets.ReloadedAsset
+	app.Post(func() { groupRes, err = mgr.ReloadGroup(context.Background(), "sfx") })
+	app.Settle()
+	if err != nil || len(groupRes) != 3 {
+		t.Fatalf("ReloadGroup(sfx) = (%+v, %v)", groupRes, err)
+	}
+	if groupRes[0].Name != "click" || groupRes[0].Skipped != "" || groupRes[0].Err != nil {
+		t.Fatalf("click reload item = %+v", groupRes[0])
+	}
+	if groupRes[1].Name != "inline" || groupRes[1].Skipped != assets.SkippedNoFile {
+		t.Fatalf("inline reload item = %+v, want SkippedNoFile", groupRes[1])
+	}
+	if groupRes[2].Name != "platformOnly" || groupRes[2].Skipped != assets.SkippedNoFile {
+		t.Fatalf("platformOnly reload item = %+v, want SkippedNoFile", groupRes[2])
+	}
+	var thirdSound *audio.Sound
+	app.Post(func() {
+		thirdSound, _ = mgr.Sound("click")
+		rev = mgr.Revision()
+	})
+	app.Settle()
+	if thirdSound == nil || thirdSound == secondSound || thirdSound.Duration() != 400*time.Millisecond {
+		t.Fatalf("ReloadGroup sound = %v (dur %v), want new 400ms sound", thirdSound, thirdSound.Duration())
+	}
+	if rev != 2 {
+		t.Fatalf("Revision after ReloadGroup sound = %d, want 2", rev)
+	}
 }

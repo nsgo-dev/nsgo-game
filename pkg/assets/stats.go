@@ -131,6 +131,9 @@ func (g *Group) assetStats(spec assetSpec) AssetStats {
 		if s, ok := g.sounds[spec.name]; ok && s != nil {
 			as.Loaded = true
 			bytes := int64(len(spec.sound.Data))
+			if rb := g.rawBytes[spec.name]; rb > bytes {
+				bytes = rb
+			}
 			if d := s.Duration(); d > 0 {
 				// Decoded 44.1 kHz 16-bit stereo PCM estimate.
 				if pcm := int64(math.Round(d.Seconds() * 44100 * 4)); pcm > bytes {

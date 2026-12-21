@@ -902,10 +902,13 @@
 		"memSceneResolver": "memSceneResolver serves sceneformat.Build purely from assets already loaded into memory on the Group (or Manager), so Build never performs synchronous file I/O on the engine goroutine.",
 		"netError": "netError matches net.Error (including *net.DNSError and *net.OpError) structurally so pkg/assets does not have to import net or net/http.",
 		"overlayFS": "overlayFS is an immutable in-memory fs.FS backed by clean relative paths.",
-		"reloadJob": "reloadJob is one asset ReloadAsset or ReloadGroup reloads. planReload fills the plan on the engine goroutine, fetch fills the fetched fields off it, and apply swaps the result in on the engine goroutine.",
+		"reloadJob": "reloadJob is one asset Reload, ReloadAsset, or ReloadGroup reloads. planReload fills the plan on the engine goroutine, fetch fills the fetched fields off it, and apply swaps the result in on the engine goroutine.",
 		"resourceHook": "resourceHook decouples AddResource from Group's core load, lookup, stats, and release paths so binaries that never call AddResource dead-code-eliminate pkg/resource from assets.Group.",
-		"sceneHook": "sceneHook decouples AddScene from Group's core load, lookup, stats, and release paths so binaries that never call AddScene dead-code-eliminate sceneformat.Build and its transitive 3D, skeletal, and tilemap packages.",
-		"sceneWorkerResolver": "sceneWorkerResolver runs off the engine goroutine to parse, resolve, and collect dependencies of a scene file while respecting context cancellation."
+		"sceneHook": "sceneHook decouples AddScene from Group's core load, lookup, stats, reload, and release paths so binaries that never call AddScene dead-code-eliminate sceneformat.Build and its transitive 3D, skeletal, and tilemap packages.",
+		"sceneReloadJob.existingPlan": "Captured immutable snapshots from the engine goroutine.",
+		"sceneReloadJob.resolved": "Outputs populated off the engine goroutine by fetch.",
+		"sceneWorkerResolver": "sceneWorkerResolver runs off the engine goroutine to parse, resolve, and collect dependencies of a scene file while respecting context cancellation.",
+		"stagedSceneResolver": "stagedSceneResolver serves newly fetched scene dependencies ahead of the group's existing preloaded maps during sceneformat.Build, leaving existing maps untouched if Build fails."
 	},
 	"battle": {
 		"Action": "Action is a skill, an attack, a guard, an escape attempt or an item use.",
