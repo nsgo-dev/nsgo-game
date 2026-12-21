@@ -6853,6 +6853,7 @@
 		"Option.Rarity": "Rarity, optional, names the option's rarity tier. It must be set and declared in RarityCurve whenever RarityCurve is non-empty.",
 		"Option.Requires": "Requires lists other options that must be held at least at the given rank before this option can be offered or taken.",
 		"Option.Weight": "Weight is the option's positive relative weight (within its rarity when RarityCurve is set, or across the pool otherwise). When Copies is positive, effective weight scales with remaining copies in stock.",
+		"Pick": "Pick is one weighted pick a traced roll made: the table it picked from, the index of the picked entry in that table's Entries (document order, the order Library.Chances uses), and, when a hard pity rule forced the pick, Forced and that rule's name. A soft pity ramp only shifts the weights, so a pick it favoured still has Forced false.",
 		"Pity": "Pity is a rule that raises the chance of one entry of its table after a run of picks without it. Exactly one of Item and Table names the target entry, and at least one of GuaranteeAt and SoftFrom is set.",
 		"Pity.GuaranteeAt": "GuaranteeAt, when positive, forces the target on the GuaranteeAt-th pick since it was last picked. When several rules of a table force a pick at once, the first one in order wins and the others keep counting.",
 		"Pity.Item": "Item names the target entry by its Item.",
