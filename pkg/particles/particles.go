@@ -236,7 +236,7 @@ type Emitter struct {
 	Attractors []Attractor2D
 	// Turbulence configures deterministic seeded divergence-free 2D curl-noise turbulence applied during Update.
 	Turbulence Turbulence2D
-	// Tint multiplies every drawn particle's sRGB and alpha channels (on top of ColorCurve and AlphaCurve), as sprite.Sprite.Tint does.
+	// Tint multiplies every drawn particle's sRGB and alpha channels (on top of ColorCurve and AlphaCurve), as sprite.Sprite.Tint does, and every trail color, gradient stop included; a textured trail, which takes only the alpha of its own colors, takes only the tint's alpha.
 	// The zero value and opaque white leave particles untinted; any other tint with alpha 0 draws nothing.
 	Tint core.Color
 	// Collision configures optional particle collision detection and response against a Collider.
@@ -319,14 +319,10 @@ func (e *Emitter) update(dt time.Duration, emit bool) {
 		e.X, e.Y = e.attachFn()
 	}
 
-	// Advance existing child sub-emitters before triggering new bursts from this step's events.
+	// Advance existing child sub-emitters before triggering new bursts from this step's events. Children emit only the bursts their parent triggers, so their own Rate and Bursts stay off.
 	for _, ch := range e.children {
 		if ch != nil {
-			if emit {
-				ch.Update(dt)
-			} else {
-				ch.Advance(dt)
-			}
+			ch.update(dt, false)
 		}
 	}
 
@@ -1085,12 +1081,13 @@ func (e *Emitter) Draw(d *core.Drawing) {
 		return
 	}
 	tintAlpha := float32(1)
+	var trailTint core.Color
 	if tinted {
 		tintAlpha = float32(e.Tint&0xff) / 255
+		trailTint = e.Tint
 	}
 
 	if len(e.fadingTrails) > 0 || len(e.particleTrails) > 0 {
-		trailStart := len(d.Ops)
 		reduceFlashes := e.ReduceFlashes != nil && e.ReduceFlashes()
 		localTrail := e.Space == SpaceLocal
 		if localTrail && e.hasAnchoredTrails() {
@@ -1107,7 +1104,7 @@ func (e *Emitter) Draw(d *core.Drawing) {
 				if e.Rotation != 0 {
 					d.Rotate(e.Rotation)
 				}
-				tr.draw(d, reduceFlashes)
+				tr.draw(d, trailTint, reduceFlashes)
 				d.Restore()
 			}
 			for _, tr := range e.fadingTrails {
@@ -1126,25 +1123,16 @@ func (e *Emitter) Draw(d *core.Drawing) {
 			}
 			for _, tr := range e.fadingTrails {
 				if tr != nil {
-					tr.draw(d, reduceFlashes)
+					tr.draw(d, trailTint, reduceFlashes)
 				}
 			}
 			for _, tr := range e.particleTrails {
 				if tr != nil {
-					tr.draw(d, reduceFlashes)
+					tr.draw(d, trailTint, reduceFlashes)
 				}
 			}
 			if localTrail {
 				d.Restore()
-			}
-		}
-		if tinted {
-			for i := trailStart; i < len(d.Ops); i++ {
-				op := &d.Ops[i]
-				switch op.Kind {
-				case core.DrawFillColor, core.DrawStrokeColor:
-					op.Color = multiplyColorRGBA(op.Color, e.Tint)
-				}
 			}
 		}
 	}
