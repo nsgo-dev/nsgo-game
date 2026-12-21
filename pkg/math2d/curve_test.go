@@ -285,6 +285,127 @@ func TestTriangulatePolygonEdgeCases(t *testing.T) {
 	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{{math2d.V2(20, 20), math2d.V2(21, 20), math2d.V2(21, 21)}}); err == nil {
 		t.Error("expected error for hole outside outline")
 	}
+	// Left-exterior, bottom-exterior, and top-exterior holes must all be rejected.
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{{math2d.V2(-5, 2), math2d.V2(-1, 2), math2d.V2(-1, 6), math2d.V2(-5, 6)}}); err == nil {
+		t.Error("expected error for left-exterior hole")
+	}
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{{math2d.V2(2, -5), math2d.V2(6, -5), math2d.V2(6, -1), math2d.V2(2, -1)}}); err == nil {
+		t.Error("expected error for bottom-exterior hole")
+	}
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{{math2d.V2(2, 11), math2d.V2(6, 11), math2d.V2(6, 14), math2d.V2(2, 14)}}); err == nil {
+		t.Error("expected error for top-exterior hole")
+	}
+	// Nested holes (in both orders) must be rejected.
+	bigHole := []math2d.Vec2{math2d.V2(1, 1), math2d.V2(9, 1), math2d.V2(9, 9), math2d.V2(1, 9)}
+	smallHole := []math2d.Vec2{math2d.V2(3, 3), math2d.V2(7, 3), math2d.V2(7, 7), math2d.V2(3, 7)}
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{bigHole, smallHole}); err == nil {
+		t.Error("expected error for nested holes (outer then inner)")
+	}
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{smallHole, bigHole}); err == nil {
+		t.Error("expected error for nested holes (inner then outer)")
+	}
+	// Touching outer outline or touching another hole must be rejected.
+	touchOuter := []math2d.Vec2{math2d.V2(0, 2), math2d.V2(3, 2), math2d.V2(3, 5), math2d.V2(0, 5)}
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{touchOuter}); err == nil {
+		t.Error("expected error for hole touching outer outline")
+	}
+	touchA := []math2d.Vec2{math2d.V2(1, 1), math2d.V2(4, 1), math2d.V2(4, 4), math2d.V2(1, 4)}
+	touchB := []math2d.Vec2{math2d.V2(4, 2), math2d.V2(7, 2), math2d.V2(7, 5), math2d.V2(4, 5)}
+	if _, _, err := math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{touchA, touchB}); err == nil {
+		t.Error("expected error for two holes touching each other")
+	}
+
+	// Collinear boundary vertices (simple and with hole).
+	collinearOuter := []math2d.Vec2{
+		math2d.V2(0, 0), math2d.V2(5, 0), math2d.V2(10, 0),
+		math2d.V2(10, 5), math2d.V2(10, 10),
+		math2d.V2(5, 10), math2d.V2(0, 10), math2d.V2(0, 5),
+	}
+	verts, tris, err = math2d.TriangulatePolygon(collinearOuter, nil)
+	if err != nil {
+		t.Fatalf("collinear outer: %v", err)
+	}
+	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-100.0) > 1e-4 {
+		t.Fatalf("collinear outer area=%v ok=%v, want 100", area, ok)
+	}
+	verts, tris, err = math2d.TriangulatePolygon(collinearOuter, [][]math2d.Vec2{holeCCW1})
+	if err != nil {
+		t.Fatalf("collinear outer with hole: %v", err)
+	}
+	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-91.0) > 1e-4 {
+		t.Fatalf("collinear outer with hole area=%v ok=%v, want 91", area, ok)
+	}
+
+	// Multi-hole diagonal-bridge crossing: right hole bridges diagonally to (10, 10),
+	// and left hole's +X ray crosses that earlier diagonal bridge.
+	rightHole := []math2d.Vec2{math2d.V2(6, 1), math2d.V2(8, 1), math2d.V2(8, 3), math2d.V2(6, 3)}
+	leftHole := []math2d.Vec2{math2d.V2(1, 5), math2d.V2(3, 5), math2d.V2(3, 7), math2d.V2(1, 7)}
+	verts, tris, err = math2d.TriangulatePolygon(outerCW, [][]math2d.Vec2{rightHole, leftHole})
+	if err != nil {
+		t.Fatalf("multi-hole diagonal bridge crossing: %v", err)
+	}
+	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-(100.0-4.0-4.0)) > 1e-4 {
+		t.Fatalf("multi-hole diagonal bridge area=%v ok=%v, want 92", area, ok)
+	}
+
+	// Vertical dx==0 tie-breaker in findHoleBridge2D: two reflex vertices directly above mPt=(4, 2).
+	notchOuter := []math2d.Vec2{
+		math2d.V2(0, 0), math2d.V2(10, 0), math2d.V2(10, 10),
+		math2d.V2(4, 8), math2d.V2(6, 6), math2d.V2(4, 5), math2d.V2(6, 4),
+		math2d.V2(0, 10),
+	}
+	smallInner := []math2d.Vec2{math2d.V2(2, 1), math2d.V2(4, 2), math2d.V2(2, 3)}
+	verts, tris, err = math2d.TriangulatePolygon(notchOuter, [][]math2d.Vec2{smallInner})
+	if err != nil {
+		t.Fatalf("vertical reflex tie-breaker: %v", err)
+	}
+	wantNotch := math.Abs(signedArea2D(notchOuter)) - math.Abs(signedArea2D(smallInner))
+	if area, ok := triangulatedArea2D(verts, tris); !ok || math.Abs(area-wantNotch) > 1e-3 {
+		t.Fatalf("vertical reflex tie-breaker area=%v ok=%v, want %v", area, ok, wantNotch)
+	}
+}
+
+func TestShape2DUnclosedSpacedPointsAndSplineEdgeCases(t *testing.T) {
+	// Unclosed Shape2D and unclosed hole must keep t=1 in SpacedPoints / SpacedHolePoints.
+	openShape := math2d.NewShape2D().
+		MoveTo(0, 0).
+		LineTo(4, 0).
+		LineTo(4, 4).
+		AddHole(math2d.NewPath2D().MoveTo(1, 1).LineTo(2, 1).LineTo(2, 2))
+	pts := openShape.SpacedPoints(4)
+	if len(pts) != 5 {
+		t.Fatalf("unclosed Shape2D.SpacedPoints(4) len = %d, want 5", len(pts))
+	}
+	if !pts[0].ApproxEqual(math2d.V2(0, 0), 1e-5) || !pts[4].ApproxEqual(math2d.V2(4, 4), 1e-5) {
+		t.Fatalf("unclosed Shape2D.SpacedPoints endpoints = %v .. %v", pts[0], pts[4])
+	}
+	hpts := openShape.SpacedHolePoints(2)
+	if len(hpts) != 1 || len(hpts[0]) != 3 || !hpts[0][2].ApproxEqual(math2d.V2(2, 2), 1e-5) {
+		t.Fatalf("unclosed SpacedHolePoints = %v", hpts)
+	}
+
+	// SplineCurve2D with 0 points, 1 point, and consecutive duplicate points (open and closed).
+	sp0 := math2d.NewSplineCurve2D(nil, false)
+	if sp0.Length() != 0 || sp0.SegmentCount() != 0 || sp0.Point(0.5) != (math2d.Vec2{}) {
+		t.Fatalf("empty spline unexpected: len=%v segs=%d pt=%v", sp0.Length(), sp0.SegmentCount(), sp0.Point(0.5))
+	}
+	sp1 := math2d.NewSplineCurve2D([]math2d.Vec2{math2d.V2(3, 4)}, true)
+	if sp1.Length() != 0 || sp1.SegmentCount() != 0 || !sp1.Point(0.5).ApproxEqual(math2d.V2(3, 4), 1e-5) {
+		t.Fatalf("single-point spline unexpected: len=%v segs=%d pt=%v", sp1.Length(), sp1.SegmentCount(), sp1.Point(0.5))
+	}
+	dupPts := []math2d.Vec2{math2d.V2(0, 0), math2d.V2(2, 2), math2d.V2(2, 2), math2d.V2(4, 0)}
+	for _, closed := range []bool{false, true} {
+		spDup := math2d.NewSplineCurve2D(dupPts, closed)
+		if spDup.Length() <= 0 {
+			t.Fatalf("duplicate-point spline (closed=%v) length = %v, want > 0", closed, spDup.Length())
+		}
+		for i := 0; i <= 16; i++ {
+			p := spDup.Point(float32(i) / 16)
+			if math.IsNaN(float64(p.X)) || math.IsNaN(float64(p.Y)) {
+				t.Fatalf("duplicate-point spline (closed=%v) NaN at step %d", closed, i)
+			}
+		}
+	}
 }
 
 func approx(a, b, eps float32) bool {

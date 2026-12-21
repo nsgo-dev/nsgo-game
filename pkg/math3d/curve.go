@@ -783,19 +783,24 @@ func (p *CurvePath3D) rebuild() {
 			} else {
 				samples[k].tan = samples[k].tan.Norm()
 			}
-			samples[k].up = doubleReflectionStep(
-				prev.pos, prev.tan, prev.up,
-				samples[k].pos, samples[k].tan,
-			)
+			if i > 0 && k == 0 {
+				samples[k].up = junctionTransport(prev.tan, samples[k].tan, prev.up)
+			} else {
+				samples[k].up = doubleReflectionStep(
+					prev.pos, prev.tan, prev.up,
+					samples[k].pos, samples[k].tan,
+				)
+			}
 			prev = samples[k]
 		}
 	}
 
 	// Closed-loop holonomy twist correction so FrameAt(1) matches FrameAt(0)
-	// (transporting across the closing junction in case of a corner).
+	// (transporting across the closing junction by tangent rotation so tiny
+	// float32 endpoint gaps cannot trigger a 180-degree double-reflection flip).
 	if p.closed {
 		first := active[0].samples[0]
-		uEnd := doubleReflectionStep(prev.pos, prev.tan, prev.up, first.pos, first.tan)
+		uEnd := junctionTransport(prev.tan, first.tan, prev.up)
 		uEnd = uEnd.Sub(p.baseTan0.Scale(p.baseTan0.Dot(uEnd)))
 		if uEnd.LenSq() > 1e-12 {
 			uEnd = uEnd.Norm()
@@ -806,6 +811,20 @@ func (p *CurvePath3D) rebuild() {
 	}
 
 	p.active = active
+}
+
+// junctionTransport parallel-transports u0 from tangent t0 to t1 by shortest-arc
+// rotation followed by Gram-Schmidt orthogonalization against t1. Using pure
+// tangent rotation at segment junctions and closing seams avoids the 180-degree
+// reflection flip that Double Reflection produces on tiny perpendicular float32
+// endpoint gaps.
+func junctionTransport(t0, t1, u0 Vec3) Vec3 {
+	u1 := shortestArcTransport(t0, t1, u0)
+	u1 = u1.Sub(t1.Scale(t1.Dot(u1)))
+	if u1.LenSq() < 1e-12 {
+		return orthoUp(t1, u0)
+	}
+	return u1.Norm()
 }
 
 func (p *CurvePath3D) normalizeT(t float32) float32 {
@@ -907,12 +926,7 @@ func (p *CurvePath3D) DistanceToT(dist float32) float32 {
 	return Clamp(float32(p.normalizeDist64(dist)/p.total), 0, 1)
 }
 
-func (p *CurvePath3D) pointAtDist64(d float64) Vec3 {
-	if len(p.active) == 0 {
-		return p.fallbackPoint
-	}
-	idx, localD := p.locateDist64(d)
-	seg := p.active[idx]
+func pointOnSeg(seg curvePathSeg, localD float64) Vec3 {
 	if localD <= 0 {
 		return seg.curve.Point(0)
 	}
@@ -922,12 +936,7 @@ func (p *CurvePath3D) pointAtDist64(d float64) Vec3 {
 	return seg.curve.PointAtDistance(float32(localD))
 }
 
-func (p *CurvePath3D) tangentAtDist64(d float64) Vec3 {
-	if len(p.active) == 0 {
-		return Vec3Zero()
-	}
-	idx, localD := p.locateDist64(d)
-	seg := p.active[idx]
+func tangentOnSeg(seg curvePathSeg, localD float64) Vec3 {
 	var tan Vec3
 	switch {
 	case localD <= 0:
@@ -948,6 +957,22 @@ func (p *CurvePath3D) tangentAtDist64(d float64) Vec3 {
 		k = steps
 	}
 	return seg.samples[k].tan
+}
+
+func (p *CurvePath3D) pointAtDist64(d float64) Vec3 {
+	if len(p.active) == 0 {
+		return p.fallbackPoint
+	}
+	idx, localD := p.locateDist64(d)
+	return pointOnSeg(p.active[idx], localD)
+}
+
+func (p *CurvePath3D) tangentAtDist64(d float64) Vec3 {
+	if len(p.active) == 0 {
+		return Vec3Zero()
+	}
+	idx, localD := p.locateDist64(d)
+	return tangentOnSeg(p.active[idx], localD)
 }
 
 // Point evaluates the 3D position at arc-length fraction t in [0, 1].
@@ -1007,8 +1032,8 @@ func (p *CurvePath3D) frameAtDist64(d float64, worldUp Vec3) CurveFrame {
 
 	idx, localD := p.locateDist64(d)
 	seg := p.active[idx]
-	pos := p.pointAtDist64(d)
-	tan := p.tangentAtDist64(d)
+	pos := pointOnSeg(seg, localD)
+	tan := tangentOnSeg(seg, localD)
 	if tan.LenSq() < 1e-12 {
 		up := orthoUp(Vec3Forward(), worldUp)
 		return CurveFrame{
