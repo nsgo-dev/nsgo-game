@@ -807,7 +807,7 @@ reservations.Release(agentID)
 
 - **瓦片地图与网格生成**：`GenerateCoverFromTilemap(m, opts)` 合并连续的实心瓦片外露边缘（支持 `HalfCoverMask`、`HeightFunc` 或瓦片属性 `"cover": "half"|"full"`），并校验生成点落在可通行格内；`GenerateCoverFromGrid(g, origin, cellW, cellH, opts)` 可直接基于任意 `pathfind.Grid` 生成掩体点。
 - **2D 与 3D 碰撞体生成**：`GenerateCoverFromBoxes`、`GenerateCoverFromWorld`（支持 `physics.Box`、`physics.Circle` 柱体与 `World.Tiles`）以及 `GenerateCoverFromSegments` 从 2D 碰撞边缘生成掩体点，并剔除嵌入相邻障碍物内部的候选点。在 3D 场景中，`github.com/nsgo-dev/nsgo-game/pkg/ai/cover3d` 的 `cover3d.FromWorld(w, opts)`（或对一组刚体调用 `cover3d.FromBodies(bodies, opts)`）将轴对齐盒、定向盒（OBB）、球体、胶囊体与竖立的圆柱体的竖直侧面投影到 XZ 平面（凸包与横躺的圆柱体不生成掩体），按高度自动区分 `CoverHalf`/`CoverFull` 并保留地面 `Elevation`。
-- **场景 YAML 编排**：通过 `sceneformat.RegisterCoverPoint(reg)` 注册内置 `"cover_point"` 组件（含 `height`、`facingX`、`facingY`、`tags` 字段），再用 `sceneformat.ExtractCoverPoints(doc)` 或 `sceneformat.ExtractBuiltCoverPoints(built)` 提取已应用父子变换的 `[]ai.CoverPoint`。
+- **场景 YAML 编排**：通过 `sceneformat.RegisterCoverPoint(reg)` 注册内置 `"cover_point"` 组件（含 `height`、`facingX`、`facingY`、`tags` 字段），再用 `sceneformat.ExtractCoverPoints(doc)` 或 `sceneformat.ExtractBuiltCoverPoints(built)` 提取已应用父子变换的 `[]ai.CoverPoint`。在 Y 轴朝上的 3D 场景中，`sceneformat.ExtractCoverPoints3D` / `ExtractBuiltCoverPoints3D` 读取对象的 3D 变换，按 `cover3d` 的约定返回掩体点（`Pos` 存世界 X 与 Z，`Elevation` 存 Y，朝向为随对象旋转的 `(facingX, 0, facingY)`），可直接与 `cover3d.FromWorld` 的结果合并，或用 `tactical3d.CoverPointsFrom2D` 提升为 3D 掩体点。
 
 ### 候选点生成器与有序测试
 
@@ -1021,7 +1021,7 @@ if !objects.Use(current) {
 
 ### 场景组件与编辑器
 
-`sceneformat.SmartObjectComponent`（`smart_object`，版本 `1`）允许策划在 `*.scene.yaml` 中编写智能对象及其交互槽位（`enabled`、`tags` 以及含 `id`、`offset`、`offsetZ`、`facing`、`tags`、`behavior`、`params` 的 `slots`）。`sceneformat.ExtractSmartObjects` 与 `sceneformat.PopulateSmartObjects` 会组合父级变换并把场景中编写的智能对象载入 `*ai.SmartObjects`。当项目声明了 `tags.yaml` 时，`game check` 会校验每个 `smart_object` 的对象与槽位标签是否已注册。
+`sceneformat.SmartObjectComponent`（`smart_object`，版本 `1`）允许策划在 `*.scene.yaml` 中编写智能对象及其交互槽位（`enabled`、`tags` 以及含 `id`、`offset`、`offsetZ`、`facing`、`tags`、`behavior`、`params` 的 `slots`）。`sceneformat.ExtractSmartObjects` 与 `sceneformat.PopulateSmartObjects` 会组合父级变换并把场景中编写的智能对象载入 `*ai.SmartObjects`。在 Y 轴朝上的 3D 场景中，`sceneformat.ExtractSmartObjects3D` 与 `PopulateSmartObjects3D` 按对象的 3D 变换把它们载入 `*smart3d.SmartObjects`，槽位偏移为 `(offset[0], offset[1], offsetZ)`，即 `offset[1]` 是槽位高度。当项目声明了 `tags.yaml` 时，`game check` 会校验每个 `smart_object` 的对象与槽位标签是否已注册。
 
 在 2D 场景编辑器中，`smart_object` 组件会在视口中绘制槽位标记、连接虚线、朝向箭头与槽位标签；选中对象后可直接拖拽槽位偏移手柄（`Handle2DSmartSlot`）与朝向手柄（`Handle2DSmartSlotFacing`），也可在属性检查器中通过“添加槽位”按钮增补槽位。macOS 实机截图：[添加前](../../screenshots/smart-object-slots/smart-object-slots-before.png)、[添加后](../../screenshots/smart-object-slots/smart-object-slots-after.png)。
 

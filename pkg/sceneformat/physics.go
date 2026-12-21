@@ -3307,6 +3307,26 @@ func builtObjectWorldTransform3D(bo *BuiltObject) math3d.Transform {
 	return composeTransform3D(builtObjectWorldTransform3D(bo.Parent), local)
 }
 
+// syncMovedObject3D keeps bo's 3D kinematic bodies and triggers at bo's 3D world transform after a controller moves bo, so the next Step does not pull bo back to where they were. Dynamic and static bodies are left alone.
+func (ps *PhysicsScene) syncMovedObject3D(bo *BuiltObject) {
+	if ps == nil || bo == nil || bo.Doc == nil {
+		return
+	}
+	var world math3d.Transform
+	resolved := false
+	for _, b3 := range ps.bindings3D {
+		if b3.bo != bo || b3.body == nil || (b3.kind != "kinematic" && !b3.isTrigger) {
+			continue
+		}
+		if !resolved {
+			world = builtObjectWorldTransform3D(bo)
+			resolved = true
+		}
+		b3.body.Pos = physics3d.Vec3{X: world.Pos.X, Y: world.Pos.Y, Z: world.Pos.Z}
+		b3.body.Rot = physics3d.Quat{X: world.Rot.X, Y: world.Rot.Y, Z: world.Rot.Z, W: world.Rot.W}
+	}
+}
+
 func syncBuiltObject3D(bo *BuiltObject, pos physics3d.Vec3, rot physics3d.Quat) {
 	if bo == nil || bo.Doc == nil {
 		return

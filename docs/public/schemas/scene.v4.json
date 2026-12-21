@@ -8268,7 +8268,7 @@
           "minimum": 0
         },
         "rotateObject": {
-          "description": "When true, rotates the object to face its movement velocity.",
+          "description": "When true, rotates the object to face its movement velocity (in 3D, turns it about +Y so its -Z forward faces the horizontal velocity).",
           "type": "boolean",
           "default": true
         },

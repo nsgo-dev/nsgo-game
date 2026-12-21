@@ -6,7 +6,9 @@ import (
 	"math"
 	"slices"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
 	"github.com/nsgo-dev/nsgo/core"
 )
@@ -23,12 +25,16 @@ type ControllerSnapshot struct {
 	MapEvents          []MapEventObjectSnapshot   `yaml:"mapEvents,omitempty" json:"mapEvents,omitempty"`
 }
 
-// ObjectControllerSnapshot holds one object's transform and attached controller runtime snapshots.
+// ObjectControllerSnapshot holds one object's transform and attached controller runtime snapshots. PosZ, RotX, RotY and RotZ complete the transform of an object whose path_agent runs in a 3D scene; they are 0 for every other object.
 type ObjectControllerSnapshot struct {
 	ID             string                            `yaml:"id" json:"id"`
 	X              float32                           `yaml:"x,omitempty" json:"x,omitempty"`
 	Y              float32                           `yaml:"y,omitempty" json:"y,omitempty"`
 	Rotation       float32                           `yaml:"rotation,omitempty" json:"rotation,omitempty"`
+	PosZ           float32                           `yaml:"posZ,omitempty" json:"posZ,omitempty"`
+	RotX           float32                           `yaml:"rotX,omitempty" json:"rotX,omitempty"`
+	RotY           float32                           `yaml:"rotY,omitempty" json:"rotY,omitempty"`
+	RotZ           float32                           `yaml:"rotZ,omitempty" json:"rotZ,omitempty"`
 	Platform       *PlatformControllerSnapshot       `yaml:"platform,omitempty" json:"platform,omitempty"`
 	EightDirection *EightDirectionControllerSnapshot `yaml:"eightDirection,omitempty" json:"eightDirection,omitempty"`
 	TileMovement   *TileMovementControllerSnapshot   `yaml:"tileMovement,omitempty" json:"tileMovement,omitempty"`
@@ -115,7 +121,7 @@ type LineOfSightControllerSnapshot struct {
 	SeenTargets []string `yaml:"seenTargets,omitempty" json:"seenTargets,omitempty"`
 }
 
-// PathAgentControllerSnapshot is the serializable state of a "path_agent" controller.
+// PathAgentControllerSnapshot is the serializable state of a "path_agent" controller. The Z and follow fields are set only in a 3D scene.
 type PathAgentControllerSnapshot struct {
 	Enabled          bool    `yaml:"enabled" json:"enabled"`
 	HasTarget        bool    `yaml:"hasTarget,omitempty" json:"hasTarget,omitempty"`
@@ -126,6 +132,16 @@ type PathAgentControllerSnapshot struct {
 	State            string  `yaml:"state,omitempty" json:"state,omitempty"`
 	AvoidanceEnabled *bool   `yaml:"avoidanceEnabled,omitempty" json:"avoidanceEnabled,omitempty"`
 	Stationary       *bool   `yaml:"stationary,omitempty" json:"stationary,omitempty"`
+	TargetZ          float32 `yaml:"targetZ,omitempty" json:"targetZ,omitempty"`
+	VelocityZ        float32 `yaml:"velocityZ,omitempty" json:"velocityZ,omitempty"`
+	// Follow is the ID of the object whose path3d the agent follows, or empty.
+	Follow string `yaml:"follow,omitempty" json:"follow,omitempty"`
+	// Waypoint is the agent's position along its follow route: the index of the path3d point it walks toward, or the point count while it returns to the first point of a closed path.
+	Waypoint int `yaml:"waypoint,omitempty" json:"waypoint,omitempty"`
+	// Loop reports whether the follow route repeats.
+	Loop bool `yaml:"loop,omitempty" json:"loop,omitempty"`
+	// FollowPending reports that the agent has not yet been sent toward Waypoint.
+	FollowPending bool `yaml:"followPending,omitempty" json:"followPending,omitempty"`
 }
 
 // Snapshot returns a versioned, deterministic, YAML/JSON-serializable snapshot of all live
@@ -155,6 +171,9 @@ func (s *BuiltScene) Snapshot() ControllerSnapshot {
 			X:        od.X,
 			Y:        od.Y,
 			Rotation: od.Rotation,
+		}
+		if oc.hasPathAgent && oc.pathAgent.is3D {
+			osnap.PosZ, osnap.RotX, osnap.RotY, osnap.RotZ = od.PosZ, od.RotX, od.RotY, od.RotZ
 		}
 		if oc.hasPlatform {
 			pr := &oc.platform
@@ -245,7 +264,9 @@ func (s *BuiltScene) Snapshot() ControllerSnapshot {
 				SeenTargets: slices.Clone(los.seenIDs),
 			}
 		}
-		if oc.hasPathAgent {
+		if oc.hasPathAgent && oc.pathAgent.is3D {
+			osnap.PathAgent = s.snapshotPathAgent3D(oc)
+		} else if oc.hasPathAgent {
 			pa := &oc.pathAgent
 			agent := pa.ensureAgent(s, bo)
 			avoid := pa.avoidanceEnabled
@@ -303,7 +324,8 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 		}
 		seen[osnap.ID] = struct{}{}
 
-		if !finiteFloat32(osnap.X) || !finiteFloat32(osnap.Y) || !finiteFloat32(osnap.Rotation) {
+		if !finiteFloat32(osnap.X) || !finiteFloat32(osnap.Y) || !finiteFloat32(osnap.Rotation) ||
+			!finiteFloat32(osnap.PosZ) || !finiteFloat32(osnap.RotX) || !finiteFloat32(osnap.RotY) || !finiteFloat32(osnap.RotZ) {
 			return fmt.Errorf("sceneformat: snapshot object %q has non-finite transform", osnap.ID)
 		}
 		oc := s.controllerByID[osnap.ID]
@@ -384,7 +406,13 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 			if !oc.hasPathAgent {
 				return fmt.Errorf("sceneformat: snapshot object %q has path_agent state but object has no path_agent component", osnap.ID)
 			}
-			for _, v := range []float32{pa.TargetX, pa.TargetY, pa.VelocityX, pa.VelocityY} {
+			if (pa.Follow != "" || pa.TargetZ != 0 || pa.VelocityZ != 0) && !oc.pathAgent.is3D {
+				return fmt.Errorf("sceneformat: snapshot object %q has 3D path_agent state but the scene is 2D", osnap.ID)
+			}
+			if pa.Waypoint < 0 {
+				return fmt.Errorf("sceneformat: snapshot object %q path_agent has negative waypoint %d", osnap.ID, pa.Waypoint)
+			}
+			for _, v := range []float32{pa.TargetX, pa.TargetY, pa.VelocityX, pa.VelocityY, pa.TargetZ, pa.VelocityZ} {
 				if !finiteFloat32(v) {
 					return fmt.Errorf("sceneformat: snapshot object %q path_agent has non-finite value", osnap.ID)
 				}
@@ -415,9 +443,16 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 		od.X = osnap.X
 		od.Y = osnap.Y
 		od.Rotation = osnap.Rotation
+		is3DAgent := oc.hasPathAgent && oc.pathAgent.is3D
+		if is3DAgent {
+			od.PosZ, od.RotX, od.RotY, od.RotZ = osnap.PosZ, osnap.RotX, osnap.RotY, osnap.RotZ
+		}
 		bo.Sync()
 		if s.Physics != nil {
 			s.Physics.syncMovedObject2D(bo)
+			if is3DAgent {
+				s.Physics.syncMovedObject3D(bo)
+			}
 		}
 
 		if ps := osnap.Platform; ps != nil {
@@ -510,7 +545,9 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 			slices.Sort(seen)
 			oc.lineOfSight.seenIDs = slices.Compact(seen)
 		}
-		if pa := osnap.PathAgent; pa != nil {
+		if pa := osnap.PathAgent; pa != nil && oc.pathAgent.is3D {
+			s.restorePathAgent3D(oc, pa)
+		} else if pa != nil {
 			pr := &oc.pathAgent
 			pr.enabled = pa.Enabled
 			if pa.AvoidanceEnabled != nil {
@@ -553,4 +590,76 @@ func (s *BuiltScene) Restore(snap ControllerSnapshot) error {
 		}
 	}
 	return nil
+}
+
+func (s *BuiltScene) snapshotPathAgent3D(oc *objectControllers) *PathAgentControllerSnapshot {
+	pa := &oc.pathAgent
+	avoid := pa.avoidanceEnabled
+	stat := pa.stationary
+	ps := &PathAgentControllerSnapshot{
+		Enabled:          pa.enabled,
+		State:            pathfind3d.NavAgentIdle.String(),
+		AvoidanceEnabled: &avoid,
+		Stationary:       &stat,
+		Follow:           pa.follow,
+		Loop:             pa.loop,
+		FollowPending:    pa.follow != "" && pa.followPending,
+	}
+	if pa.follow != "" {
+		ps.Waypoint = pa.waypoint
+	}
+	if agent := pa.ensureAgent3D(s, oc.bo); agent != nil {
+		tgt := agent.Target()
+		vel := agent.Vel()
+		ps.HasTarget = agent.HasTarget()
+		ps.TargetX, ps.TargetY, ps.TargetZ = tgt.X, tgt.Y, tgt.Z
+		ps.VelocityX, ps.VelocityY, ps.VelocityZ = vel.X, vel.Y, vel.Z
+		ps.State = agent.State().String()
+	} else if pa.hasPending {
+		ps.HasTarget = true
+		ps.TargetX, ps.TargetY, ps.TargetZ = pa.pendingX, pa.pendingY, pa.pendingZ
+	}
+	return ps
+}
+
+func (s *BuiltScene) restorePathAgent3D(oc *objectControllers, ps *PathAgentControllerSnapshot) {
+	pa := &oc.pathAgent
+	pa.enabled = ps.Enabled
+	if ps.AvoidanceEnabled != nil {
+		pa.avoidanceEnabled = *ps.AvoidanceEnabled
+	}
+	if ps.Stationary != nil {
+		pa.stationary = *ps.Stationary
+	}
+	pa.follow = ps.Follow
+	pa.loop = ps.Loop
+	pa.waypoint = 0
+	pa.followPending = false
+	if ps.Follow != "" {
+		pa.waypoint = ps.Waypoint
+		pa.followPending = ps.FollowPending
+	}
+	pa.hasPending = false
+	pa.awaitArrival = false
+	agent := pa.ensureAgent3D(s, oc.bo)
+	if agent == nil {
+		if ps.HasTarget && ps.Follow == "" {
+			pa.hasPending = true
+			pa.pendingX, pa.pendingY, pa.pendingZ = ps.TargetX, ps.TargetY, ps.TargetZ
+		}
+		if ps.HasTarget && ps.Follow != "" {
+			// Without a mesh the agent cannot hold the target yet; resend it toward the waypoint once one is set.
+			pa.followPending = true
+		}
+		return
+	}
+	agent.SetPosition(builtObjectWorldTransform3D(oc.bo).Pos)
+	if ps.HasTarget {
+		agent.SetTarget(math3d.Vec3{X: ps.TargetX, Y: ps.TargetY, Z: ps.TargetZ})
+		agent.SetVelocity(math3d.Vec3{X: ps.VelocityX, Y: ps.VelocityY, Z: ps.VelocityZ})
+		// A snapshot is taken between steps, so a target the agent had arrived at was already reported.
+		pa.awaitArrival = ps.State != pathfind3d.NavAgentArrived.String()
+	} else {
+		agent.ClearTarget()
+	}
 }

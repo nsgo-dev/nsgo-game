@@ -12,7 +12,9 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/platformer"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
@@ -39,7 +41,7 @@ const (
 	TurretComponentName = "turret"
 	// LineOfSightComponentName checks range, sight cone and physics line of sight to objects.
 	LineOfSightComponentName = "line_of_sight"
-	// PathAgentComponentName drives an object along BuiltScene.NavMesh2D via pathfind.NavAgent.
+	// PathAgentComponentName drives an object along BuiltScene.NavMesh2D via pathfind.NavAgent, or in a 3D scene along BuiltScene.NavMesh3D via pathfind3d.NavAgent.
 	PathAgentComponentName = "path_agent"
 )
 
@@ -134,12 +136,32 @@ type LineOfSightEvent struct {
 	Distance float32
 }
 
-// PathAgentArrivedEvent is emitted with "path_agent.arrived" when a path_agent reaches its navigation target.
+// PathAgentArrivedEvent is emitted with "path_agent.arrived" when a path_agent reaches its moveTo target. Z and TargetZ are 0 in a 2D scene.
 type PathAgentArrivedEvent struct {
 	ObjectID string
 	X, Y     float32
 	TargetX  float32
 	TargetY  float32
+	Z        float32
+	TargetZ  float32
+}
+
+// PathAgentWaypointEvent is emitted with "path_agent.waypoint" when a 3D path_agent following a path3d reaches one of its points.
+type PathAgentWaypointEvent struct {
+	ObjectID string
+	// Path is the ID of the object whose path3d the agent follows.
+	Path string
+	// Index is the reached point's index in the path3d's points.
+	Index   int
+	X, Y, Z float32
+}
+
+// PathAgentFinishedEvent is emitted with "path_agent.finished" when a 3D path_agent that follows a path3d without loop reaches the route's last point.
+type PathAgentFinishedEvent struct {
+	ObjectID string
+	// Path is the ID of the object whose path3d the agent followed.
+	Path    string
+	X, Y, Z float32
 }
 
 // Typed runtime state views returned by BuiltScene accessors.
@@ -219,7 +241,7 @@ type LineOfSightRuntimeState struct {
 	SeenTargets []string
 }
 
-// PathAgentRuntimeState is the readable runtime state of an object's "path_agent" controller.
+// PathAgentRuntimeState is the readable runtime state of an object's "path_agent" controller. In a 3D scene State holds the pathfind3d.NavAgentState of the same value, and the Z fields are set; they are 0 in a 2D scene.
 type PathAgentRuntimeState struct {
 	Enabled          bool
 	State            pathfind.NavAgentState
@@ -231,6 +253,14 @@ type PathAgentRuntimeState struct {
 	VelocityY        float32
 	AvoidanceEnabled bool
 	Stationary       bool
+	TargetZ          float32
+	VelocityZ        float32
+	// Follow is the ID of the object whose path3d the agent follows, or empty.
+	Follow string
+	// Waypoint is the index in the path3d's points of the point the agent walks toward while it follows one.
+	Waypoint int
+	// Loop reports whether the follow route repeats.
+	Loop bool
 }
 
 func controllerVersionField() Field {
@@ -437,42 +467,56 @@ func LineOfSightComponent() ComponentType {
 func PathAgentComponent() ComponentType {
 	return ComponentType{
 		Name: PathAgentComponentName,
-		Doc:  "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events.",
+		Doc:  "Navigates BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D via BuiltScene's ai.NavCrowd with ORCA local avoidance, navigation filters/costs, and arrival/link/unreachable events; in a 3D scene it walks BuiltScene.NavMesh3D via pathfind3d.NavAgent and can patrol a path3d.",
 		Fields: []Field{
 			controllerVersionField(),
-			{Name: "maxSpeed", Kind: FieldFloat, Default: 80.0, Min: Float64(0), Step: 10, Doc: "Maximum navigation speed in points per second (>= 0; 0 defaults to 100 in pathfind.NavAgentConfig)."},
-			{Name: "maxAcceleration", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 20, Doc: "Maximum velocity acceleration in points/s^2 (>= 0; 0 defaults to 4 * maxSpeed)."},
-			{Name: "radius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent body radius in world units (>= 0; 0 defaults to 0.5)."},
+			{Name: "maxSpeed", Kind: FieldFloat, Default: 80.0, Min: Float64(0), Step: 10, Doc: "Maximum navigation speed in world units per second (>= 0; 0 defaults to 100 in 2D and 5 in 3D)."},
+			{Name: "maxAcceleration", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 20, Doc: "Maximum velocity acceleration in world units/s^2 (>= 0; 0 defaults to 4 * maxSpeed)."},
+			{Name: "radius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Agent body radius in world units (>= 0; 0 defaults to 0.5 in 2D and 0.4 in 3D)."},
 			{Name: "stoppingDistance", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance from target at which the agent counts as arrived (>= 0; 0 defaults to max(radius, 0.25))."},
 			{Name: "arrivalRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance from target inside which the agent decelerates smoothly (>= 0; 0 derives from stoppingDistance and braking distance)."},
-			{Name: "rotateObject", Kind: FieldBool, Default: true, Doc: "When true, rotates the object to face its movement velocity."},
-			{Name: "avoidanceEnabled", Kind: FieldBool, Default: false, Doc: "When true, participates in BuiltScene's ai.NavCrowd ORCA local avoidance and surface overlap separation."},
-			{Name: "avoidanceLayer", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Avoidance layer bitmask occupied by this agent (uint32; 0 defaults to ai.ORCALayerDefault)."},
-			{Name: "avoidanceMask", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Avoidance layer bitmask avoided by this agent (uint32; 0 defaults to ai.ORCAMaskAll)."},
-			{Name: "avoidancePriority", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Reciprocal ORCA avoidance priority (>= 0; higher yields less, equal priorities split 50/50)."},
-			{Name: "stationary", Kind: FieldBool, Default: false, Doc: "When true, holds position with zero velocity so avoiding neighbors steer around this agent."},
+			{Name: "rotateObject", Kind: FieldBool, Default: true, Doc: "When true, rotates the object to face its movement velocity (in 3D, turns it about +Y so its -Z forward faces the horizontal velocity)."},
+			{Name: "avoidanceEnabled", Kind: FieldBool, Default: false, Doc: "When true, participates in BuiltScene's ai.NavCrowd ORCA local avoidance and surface overlap separation (2D only)."},
+			{Name: "avoidanceLayer", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Avoidance layer bitmask occupied by this agent (uint32; 0 defaults to ai.ORCALayerDefault; 2D only)."},
+			{Name: "avoidanceMask", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Avoidance layer bitmask avoided by this agent (uint32; 0 defaults to ai.ORCAMaskAll; 2D only)."},
+			{Name: "avoidancePriority", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Reciprocal ORCA avoidance priority (>= 0; higher yields less, equal priorities split 50/50; 2D only)."},
+			{Name: "stationary", Kind: FieldBool, Default: false, Doc: "When true, holds position with zero velocity so avoiding neighbors steer around this agent (2D only)."},
 			{Name: "includeFlags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional required traversal flag bitmask (pathfind.NavFlags; 0 defaults to NavFlagAll)."},
 			{Name: "excludeFlags", Kind: FieldInt, Default: 0, Min: Float64(0), Max: Float64(math.MaxUint32), Step: 1, Doc: "Optional forbidden traversal flag bitmask (pathfind.NavFlags; NavFlagDisabled is always excluded)."},
 			{Name: "areaCosts", Kind: FieldMap, Doc: "Optional mapping of navigation area ID (0..255) or name (default, road, grass, mud, water, door, hazard, jump, climb, teleport) to non-negative traversal cost multiplier (0 forbids that area)."},
 			{Name: "areaEnterCosts", Kind: FieldMap, Doc: "Optional mapping of navigation area ID (0..255) or name to non-negative flat additive entry penalty added on transitions into that area."},
+			{Name: "follow", Kind: FieldObject, Default: "", Doc: "Optional object whose path3d the agent patrols in a 3D scene, walking to each path point in order on BuiltScene.NavMesh3D and back to the first point when the path is closed."},
+			{Name: "loop", Kind: FieldBool, Default: false, Doc: "When true, repeats the follow route forever instead of stopping after its last point."},
 			controllerEnabledField(),
 		},
 		Events: []Event{
 			{Name: "arrived", Doc: "Emitted when the agent reaches its moveTo target."},
 			{Name: "unreachable", Doc: "Emitted when no valid navigation path exists to the requested moveTo target."},
 			{Name: "link_entered", Doc: "Emitted when the agent enters a nav_link or flagged navigation portal (payload carries linkID, area, flags, userData, start, end)."},
+			{Name: "waypoint", Doc: "Emitted when a following agent reaches a point of its path3d."},
+			{Name: "finished", Doc: "Emitted when a following agent without loop reaches the last point of its route."},
 		},
 		Handlers: []Handler{
 			{
 				Name: "moveTo",
-				Doc:  "Commands the navigation agent to walk to (x, y) on BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D.",
+				Doc:  "Commands the navigation agent to walk to (x, y) on BuiltScene.NavMesh2D or BuiltScene.TiledNavMesh2D, or in a 3D scene to (x, y, z) on BuiltScene.NavMesh3D, and stops following a path.",
 				Params: []Field{
 					{Name: "x", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Destination X coordinate."},
 					{Name: "y", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Destination Y coordinate."},
+					{Name: "z", Kind: FieldFloat, Default: 0.0, Step: 1, Doc: "Destination Z coordinate in a 3D scene."},
 				},
 				Func: handlePathAgentMoveTo,
 			},
-			{Name: "stop", Doc: "Stops navigation and clears the active target.", Func: handlePathAgentStop},
+			{
+				Name: "follow",
+				Doc:  "Starts patrolling the path3d of an object in a 3D scene from its first point.",
+				Params: []Field{
+					{Name: "path", Kind: FieldString, Default: "", Doc: "ID of the object whose path3d to follow."},
+					{Name: "loop", Kind: FieldBool, Default: false, Doc: "When true, repeats the route forever."},
+				},
+				Func: handlePathAgentFollow,
+			},
+			{Name: "stop", Doc: "Stops navigation, clears the active target and stops following a path.", Func: handlePathAgentStop},
 			{
 				Name: "setAvoidance",
 				Doc:  "Enables or disables ORCA local avoidance for this navigation agent.",
@@ -664,6 +708,21 @@ type pathAgentRuntime struct {
 	unreachableEmitted    bool
 	lastUnreachableTarget core.Point
 	lastUnreachableRev    uint64
+	pendingZ              float32
+
+	// is3D selects BuiltScene.NavMesh3D and pathfind3d.NavAgent; it is fixed when the controller is built.
+	is3D    bool
+	mesh3D  *pathfind3d.NavMesh
+	agent3D *pathfind3d.NavAgent
+
+	// awaitArrival is set while agent3D walks toward a target whose arrival has not been handled yet, so a target the agent already stands on still counts as reached.
+	awaitArrival bool
+
+	// follow is the ID of the path3d object the agent patrols, or empty; waypoint indexes its route (see pathRouteLen), and followPending asks the next step to send the agent toward it.
+	follow        string
+	loop          bool
+	waypoint      int
+	followPending bool
 }
 
 // objectControllers holds all built-in input-driven controller states attached to one BuiltObject.
@@ -770,6 +829,17 @@ func extractControllers(built *BuiltScene, resolver AssetResolver) ([]*objectCon
 			if err != nil {
 				walkErr = err
 				return false
+			}
+			if oc != nil && oc.hasPathAgent && oc.pathAgent.follow != "" {
+				if _, _, ok := built.pathPoints3D(oc.pathAgent.follow); !ok {
+					walkErr = &ComponentError{
+						Object:    o.ID,
+						Component: PathAgentComponentName,
+						Field:     "follow",
+						Msg:       fmt.Sprintf("object %q has no path3d", oc.pathAgent.follow),
+					}
+					return false
+				}
 			}
 			if oc != nil {
 				list = append(list, oc)
@@ -978,10 +1048,26 @@ func extractObjectControllers(built *BuiltScene, bo *BuiltObject, resolver Asset
 		if err != nil {
 			return nil, err
 		}
+		is3D := built != nil && built.Doc.Has3D()
+		if spec.follow != "" && !is3D {
+			return nil, &ComponentError{
+				Object:    o.ID,
+				Component: PathAgentComponentName,
+				Field:     "follow",
+				Msg:       fmt.Sprintf("following path %q requires a 3D scene", spec.follow),
+			}
+		}
 		c := ensure()
 		c.hasPathAgent = true
 		c.pathAgent = newPathAgentRuntimeFromSpec(spec)
-		if built != nil && (built.TiledNavMesh2D != nil || built.NavMesh2D != nil) {
+		c.pathAgent.is3D = is3D
+		if spec.follow != "" {
+			c.pathAgent.startFollow(spec.follow, spec.loop)
+		}
+		switch {
+		case is3D && built.NavMesh3D != nil:
+			c.pathAgent.ensureAgent3D(built, bo)
+		case !is3D && built != nil && (built.TiledNavMesh2D != nil || built.NavMesh2D != nil):
 			c.pathAgent.ensureAgent(built, bo)
 		}
 	}
@@ -2328,7 +2414,18 @@ func handlePathAgentMoveTo(c Call) {
 	}
 	x, _ := c.Args["x"].(float64)
 	y, _ := c.Args["y"].(float64)
-	bs.pathAgentMoveToOn(oc, x, y)
+	z, _ := c.Args["z"].(float64)
+	bs.pathAgentMoveToOn(oc, x, y, z)
+}
+
+func handlePathAgentFollow(c Call) {
+	bs, oc := resolveControllerScene(c)
+	if bs == nil || oc == nil || !oc.hasPathAgent {
+		return
+	}
+	path, _ := c.Args["path"].(string)
+	loop, _ := c.Args["loop"].(bool)
+	bs.pathAgentFollowOn(oc, path, loop)
 }
 
 func handlePathAgentStop(c Call) {
@@ -2336,14 +2433,7 @@ func handlePathAgentStop(c Call) {
 	if oc == nil || !oc.hasPathAgent {
 		return
 	}
-	oc.pathAgent.hasPending = false
-	oc.pathAgent.arrivedEmitted = false
-	oc.pathAgent.unreachableEmitted = false
-	oc.pathAgent.inLink = false
-	oc.pathAgent.pendingLinks = oc.pathAgent.pendingLinks[:0]
-	if oc.pathAgent.agent != nil {
-		oc.pathAgent.agent.ClearTarget()
-	}
+	oc.pathAgent.stop()
 }
 
 func (s *BuiltScene) setControllerEnabledOn(oc *objectControllers, compName string, enabled bool) bool {
@@ -2479,12 +2569,15 @@ func (oc *objectControllers) simulateControl(compName, action string) bool {
 	}
 }
 
-func (s *BuiltScene) pathAgentMoveToOn(oc *objectControllers, x, y float64) bool {
+func (s *BuiltScene) pathAgentMoveToOn(oc *objectControllers, x, y, z float64) bool {
 	if !oc.hasPathAgent || oc.bo.isDead() || oc.bo.Doc == nil {
 		return false
 	}
-	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) {
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) || math.IsNaN(z) || math.IsInf(z, 0) {
 		return false
+	}
+	if oc.pathAgent.is3D {
+		return s.pathAgentMoveTo3DOn(oc, math3d.Vec3{X: float32(x), Y: float32(y), Z: float32(z)})
 	}
 	pa := &oc.pathAgent
 	pa.arrivedEmitted = false
@@ -2536,7 +2629,7 @@ func (s *BuiltScene) SimulateControl(objectID, component, action string) bool {
 	return oc.simulateControl(component, action)
 }
 
-// PathAgentMoveTo commands objectID's "path_agent" component to walk to (x, y) on BuiltScene.NavMesh2D.
+// PathAgentMoveTo commands objectID's "path_agent" component to walk to (x, y) on BuiltScene.NavMesh2D; in a 3D scene it walks to (x, y, 0) on BuiltScene.NavMesh3D, as PathAgentMoveTo3D does.
 func (s *BuiltScene) PathAgentMoveTo(objectID string, x, y float64) bool {
 	if s == nil || s.controllerByID == nil {
 		return false
@@ -2545,7 +2638,7 @@ func (s *BuiltScene) PathAgentMoveTo(objectID string, x, y float64) bool {
 	if oc == nil || oc.bo.isDead() || !oc.hasPathAgent {
 		return false
 	}
-	return s.pathAgentMoveToOn(oc, x, y)
+	return s.pathAgentMoveToOn(oc, x, y, 0)
 }
 
 // PathAgentStop clears objectID's "path_agent" target.
@@ -2557,14 +2650,7 @@ func (s *BuiltScene) PathAgentStop(objectID string) bool {
 	if oc == nil || oc.bo.isDead() || !oc.hasPathAgent {
 		return false
 	}
-	oc.pathAgent.hasPending = false
-	oc.pathAgent.arrivedEmitted = false
-	oc.pathAgent.unreachableEmitted = false
-	oc.pathAgent.inLink = false
-	oc.pathAgent.pendingLinks = oc.pathAgent.pendingLinks[:0]
-	if oc.pathAgent.agent != nil {
-		oc.pathAgent.agent.ClearTarget()
-	}
+	oc.pathAgent.stop()
 	return true
 }
 
@@ -2770,6 +2856,9 @@ func (s *BuiltScene) PathAgentState(objectID string) (PathAgentRuntimeState, boo
 		return PathAgentRuntimeState{}, false
 	}
 	pa := &oc.pathAgent
+	if pa.is3D {
+		return s.pathAgentState3D(oc), true
+	}
 	agent := pa.ensureAgent(s, oc.bo)
 	if agent == nil {
 		return PathAgentRuntimeState{

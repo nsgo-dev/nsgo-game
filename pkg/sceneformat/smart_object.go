@@ -8,7 +8,9 @@ import (
 	"sync"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ai"
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/smart3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
@@ -23,11 +25,11 @@ const SmartObjectComponentName = "smart_object"
 type SmartSlotDoc struct {
 	// ID uniquely identifies this slot within its owning smart object.
 	ID string `yaml:"id"`
-	// Offset is the slot's local [x, y] position relative to the object origin.
+	// Offset is the slot's local [x, y] position relative to the object origin; in a Y-up 3D scene (ExtractSmartObjects3D) y is the slot's height above the origin.
 	Offset [2]float64 `yaml:"offset,omitempty"`
-	// OffsetZ is an optional local Z offset for 3D smart objects.
+	// OffsetZ is the slot's optional local Z offset, read only by ExtractSmartObjects3D.
 	OffsetZ float64 `yaml:"offsetZ,omitempty"`
-	// Facing is the slot's local facing angle in radians (0 = +X, pi/2 = +Y), added to the object's rotation.
+	// Facing is the slot's local facing angle in radians (0 = +X, pi/2 = +Y, or +Z in a 3D scene), added to the object's rotation.
 	Facing float64 `yaml:"facing,omitempty"`
 	// Tags are optional slot-level gameplay activity tags.
 	Tags []string `yaml:"tags,omitempty"`
@@ -113,18 +115,18 @@ func ParseSmartSlots(v any) ([]SmartSlotDoc, error) {
 	return slots, nil
 }
 
-// ExtractSmartObject resolves a "smart_object" component from o at world (or o's local transform when world is nil).
-func ExtractSmartObject(o *ObjectDoc, world *math2d.Affine) (SmartObjectDebug, bool, error) {
+// resolveSmartObjectComponent validates o's "smart_object" component and returns its resolved fields, or false when o has none.
+func resolveSmartObjectComponent(o *ObjectDoc) (map[string]any, bool, error) {
 	if o == nil || len(o.Components) == 0 {
-		return SmartObjectDebug{}, false, nil
+		return nil, false, nil
 	}
 	raw, ok := o.Components[SmartObjectComponentName]
 	if !ok {
-		return SmartObjectDebug{}, false, nil
+		return nil, false, nil
 	}
 	m, ok := raw.(map[string]any)
 	if !ok {
-		return SmartObjectDebug{}, false, &ComponentError{
+		return nil, false, &ComponentError{
 			Object:    o.ID,
 			Component: SmartObjectComponentName,
 			Msg:       fmt.Sprintf("must be a mapping of fields, got %s", describeValue(raw)),
@@ -135,6 +137,15 @@ func ExtractSmartObject(o *ObjectDoc, world *math2d.Affine) (SmartObjectDebug, b
 		if ce, ok := err.(*ComponentError); ok {
 			ce.Object = o.ID
 		}
+		return nil, false, err
+	}
+	return res, true, nil
+}
+
+// ExtractSmartObject resolves a "smart_object" component from o at world (or o's local transform when world is nil).
+func ExtractSmartObject(o *ObjectDoc, world *math2d.Affine) (SmartObjectDebug, bool, error) {
+	res, ok, err := resolveSmartObjectComponent(o)
+	if !ok || err != nil {
 		return SmartObjectDebug{}, false, err
 	}
 
@@ -247,6 +258,89 @@ func PopulateSmartObjects(scene *BuiltScene, reg *ai.SmartObjects) error {
 		enabled := o.Enabled
 		reg.Register(o)
 		if !enabled {
+			reg.Disable(o.ID)
+		}
+	}
+	return nil
+}
+
+// ExtractSmartObjects3D extracts all authored "smart_object" components from a Y-up 3D scene in deterministic document order as smart3d objects, placing each at its object's composed 3D world transform (x, y, posZ, rotX, rotY, rotZ and scale, as ObjectLocalTransform3D reads them) instead of the 2D transform ExtractSmartObjects uses.
+//
+// A slot's local offset is (offset[0], offset[1], offsetZ) in the object's frame, so offset[1] is its height above the object's origin, and its facing angle turns from +X toward +Z about the object's local up axis: local facing (cos facing, 0, sin facing). Object scale is folded into each slot's Offset and Facing, since a smart3d object has only a position and a rotation.
+func ExtractSmartObjects3D(doc *SceneDoc) ([]smart3d.Object, error) {
+	if doc == nil {
+		return nil, nil
+	}
+	var out []smart3d.Object
+	err := walkObjectsWorld3D(doc, func(o *ObjectDoc, world math3d.Transform) error {
+		res, ok, err := resolveSmartObjectComponent(o)
+		if !ok || err != nil {
+			return err
+		}
+		if !world.Pos.IsFinite() {
+			return fmt.Errorf("sceneformat: object %q component %q world origin overflows float32", o.ID, SmartObjectComponentName)
+		}
+		enabled, _ := res["enabled"].(bool)
+		objTags, _ := res["tags"].([]string)
+		slotDocs, _ := res["slots"].([]SmartSlotDoc)
+		obj := smart3d.Object{
+			ID:       o.ID,
+			Pos:      world.Pos,
+			Rotation: world.Rot,
+			Tags:     slices.Clone(objTags),
+			Enabled:  enabled,
+			Slots:    make([]smart3d.Slot, len(slotDocs)),
+		}
+		for i, sl := range slotDocs {
+			offset := world.Scale.Mul(math3d.Vec3{X: float32(sl.Offset[0]), Y: float32(sl.Offset[1]), Z: float32(sl.OffsetZ)})
+			if !offset.IsFinite() {
+				return fmt.Errorf("sceneformat: object %q component %q slot %q offset overflows float32", o.ID, SmartObjectComponentName, sl.ID)
+			}
+			local := math3d.Vec3{X: float32(math.Cos(sl.Facing)), Z: float32(math.Sin(sl.Facing))}
+			facing := world.Scale.Mul(local)
+			if l := facing.Len(); l > 1e-6 && !math.IsInf(float64(l), 0) {
+				facing = facing.Scale(1 / l)
+			} else {
+				facing = local
+			}
+			obj.Slots[i] = smart3d.Slot{
+				ID:       sl.ID,
+				Offset:   offset,
+				Facing:   facing,
+				Tags:     slices.Clone(sl.Tags),
+				Behavior: sl.Behavior,
+				Params:   cloneSmartParamMap(sl.Params),
+			}
+		}
+		out = append(out, obj)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ExtractBuiltSmartObjects3D extracts all authored "smart_object" components from a resolved 3D BuiltScene, as ExtractSmartObjects3D does.
+func ExtractBuiltSmartObjects3D(scene *BuiltScene) ([]smart3d.Object, error) {
+	if scene == nil || scene.Doc == nil {
+		return nil, nil
+	}
+	return ExtractSmartObjects3D(scene.Doc)
+}
+
+// PopulateSmartObjects3D extracts all "smart_object" components from a 3D scene and registers them on reg, disabling any whose authored enabled flag is false.
+func PopulateSmartObjects3D(scene *BuiltScene, reg *smart3d.SmartObjects) error {
+	if scene == nil || reg == nil {
+		return nil
+	}
+	objs, err := ExtractBuiltSmartObjects3D(scene)
+	if err != nil {
+		return err
+	}
+	for _, o := range objs {
+		reg.Register(o)
+		if !o.Enabled {
 			reg.Disable(o.ID)
 		}
 	}

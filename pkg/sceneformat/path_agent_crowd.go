@@ -66,6 +66,8 @@ type pathAgentSpec struct {
 	avoidancePriority float32
 	stationary        bool
 	filter            *pathfind.NavFilter
+	follow            string
+	loop              bool
 }
 
 func normalizeNavAreaMap(v any) (map[string]any, string) {
@@ -296,6 +298,7 @@ func buildPathAgentSpec(objID string, res map[string]any) (pathAgentSpec, error)
 		filter = &f
 	}
 
+	follow, _ := res["follow"].(ObjectRef)
 	return pathAgentSpec{
 		enabled:           res["enabled"].(bool),
 		maxSpeed:          maxSpeed,
@@ -310,6 +313,8 @@ func buildPathAgentSpec(objID string, res map[string]any) (pathAgentSpec, error)
 		avoidancePriority: priority,
 		stationary:        res["stationary"].(bool),
 		filter:            filter,
+		follow:            follow.ID,
+		loop:              res["loop"].(bool),
 	}, nil
 }
 
@@ -476,7 +481,7 @@ func (pa *pathAgentRuntime) ensureAgent(s *BuiltScene, bo *BuiltObject) *pathfin
 }
 
 func (pa *pathAgentRuntime) ensureAgentWithSwitch(s *BuiltScene, bo *BuiltObject) (*pathfind.NavAgent, bool) {
-	if s == nil || bo == nil || bo.Doc == nil {
+	if s == nil || bo == nil || bo.Doc == nil || pa.is3D {
 		return nil, false
 	}
 	tiled := s.TiledNavMesh2D
@@ -620,6 +625,11 @@ func (s *BuiltScene) stepPathAgents(dt time.Duration) {
 		pa := &oc.pathAgent
 		if bo.isDead() || bo.Doc == nil || !bo.Active() || !pa.enabled || s.onScreenPaused(bo, onScreenPauseControllers) {
 			s.detachPathAgentFromCrowd(pa)
+			continue
+		}
+		if pa.is3D {
+			// A 3D agent walks BuiltScene.NavMesh3D on its own; the 2D crowd does not include it.
+			s.stepPathAgent3D(oc, dt)
 			continue
 		}
 		agent, meshSwitched := pa.ensureAgentWithSwitch(s, bo)
