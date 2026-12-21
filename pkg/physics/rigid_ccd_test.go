@@ -86,10 +86,18 @@ func TestRigidFastBodiesOfEveryShapeStopAtThinFloor(t *testing.T) {
 			b.VY = 6000
 			b.AngularVel = 20
 			w.AddBody(floor, b)
-			for i := range 120 {
+			// A body landing on a corner at this speed spins hard and bounces before it settles, so it has 5 s. It must never sit in one pose while it still moves, as a body stopped at the start of every step did (#4238).
+			stillSince := 0
+			for i := range 300 {
+				x, y, angle := b.X, b.Y, b.Angle
 				w.Step(step)
 				if b.Y > 300 {
 					t.Fatalf("body fell through the floor at step %d: y=%v", i, b.Y)
+				}
+				if b.X != x || b.Y != y || b.Angle != angle {
+					stillSince = i + 1
+				} else if moving := math.Abs(float64(b.VX)) + math.Abs(float64(b.VY)) + math.Abs(float64(b.AngularVel)); i-stillSince >= 30 && moving > 1 {
+					t.Fatalf("body held at (%v, %v, %v) since step %d while moving at (%v, %v) spin %v", b.X, b.Y, b.Angle, stillSince, b.VX, b.VY, b.AngularVel)
 				}
 			}
 			if b.Y < 280 {
@@ -184,6 +192,73 @@ func TestRigidPointBlankShotStopsAtThinWall(t *testing.T) {
 				t.Fatalf("gap %v bullet %v: ball keeps VX=%v into the wall", gap, bullet, ball.VX)
 			}
 		}
+	}
+}
+
+func TestRigidThinBodyLandingOnCornerComesToRest(t *testing.T) {
+	// A thin wedge that lands on a corner pivots on it: its center falls faster than half its thickness a step while the corner barely moves. Taken for a body driven into the floor, it used to be stopped at the start of every step, frozen in its landing pose while gravity and the impact kept adding to its velocity and spin (#4238).
+	wedge := []core.Point{{X: -2.2051, Y: -6.6987}, {X: -1.5099, Y: -6.7337}, {X: 3.2474, Y: 1.8385}, {X: 3.4295, Y: 2.8780}, {X: 3.4612, Y: 3.1724}, {X: -1.6222, Y: 4.8657}}
+	cases := []struct {
+		name   string
+		mass   float32
+		bullet bool
+		// platformVX lands the wedge on a kinematic platform moving at that speed instead of the floor, which a Bullet is swept against as a moving body.
+		platformVX float32
+	}{
+		{"plain", 0.0481, false, 0},
+		{"bullet", 0.0481, true, 0},
+		{"heavy", 0.0481 * 200, false, 0},
+		{"bullet on moving platform", 0.0481, true, 40},
+	}
+	const floorTop = 60
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &physics.RigidWorld{GravityY: 600}
+			if tc.platformVX != 0 {
+				platform := physics.NewRigidBox(0, 70, 10000, 20, 1)
+				platform.Kinematic = true
+				platform.VX = tc.platformVX
+				w.AddBody(platform)
+			} else {
+				w.AddBody(physics.NewStaticRigidBox(0, 70, 10000, 20))
+			}
+			moved := make([]core.Point, len(wedge))
+			for i, p := range wedge {
+				moved[i] = core.Point{X: p.X, Y: p.Y + 50}
+			}
+			poly, ok := physics.NewPolygon(moved, 0)
+			if !ok {
+				t.Fatal("NewPolygon rejected the wedge")
+			}
+			body := physics.NewRigidBody(physics.PolygonShape(poly), tc.mass)
+			body.Bullet = tc.bullet
+			body.VY = 250
+			w.AddBody(body)
+			stillSince := 0
+			for i := range 120 {
+				x, y, angle := body.X, body.Y, body.Angle
+				w.Step(step)
+				speed := math.Hypot(float64(body.VX), float64(body.VY))
+				spin := math.Abs(float64(body.AngularVel))
+				if math.IsNaN(speed) || math.IsNaN(spin) || speed > 300 || spin > 60 {
+					t.Fatalf("step %d: velocity (%v, %v) spin %v, want finite and no faster than the fall", i, body.VX, body.VY, body.AngularVel)
+				}
+				if bottom := body.Shape.Bounds().Bottom(); bottom > floorTop+1 {
+					t.Fatalf("step %d: wedge reaches y=%v, %v px into the floor", i, bottom, bottom-floorTop)
+				}
+				if body.X != x || body.Y != y || body.Angle != angle {
+					stillSince = i + 1
+				} else if i-stillSince >= 10 && speed+spin > 1 {
+					t.Fatalf("wedge held at (%v, %v, %v) since step %d while moving at (%v, %v) spin %v", body.X, body.Y, body.Angle, stillSince, body.VX, body.VY, body.AngularVel)
+				}
+			}
+			if rel := math.Abs(float64(body.VX-tc.platformVX)) + math.Abs(float64(body.VY)) + math.Abs(float64(body.AngularVel)); rel > 1 || (tc.platformVX == 0 && !body.Sleeping()) {
+				t.Fatalf("wedge not at rest after 2 s at (%v, %v, %v) moving at (%v, %v) spin %v", body.X, body.Y, body.Angle, body.VX, body.VY, body.AngularVel)
+			}
+			if bottom := body.Shape.Bounds().Bottom(); math.Abs(float64(bottom-floorTop)) > 1 {
+				t.Fatalf("wedge rests with its bottom at y=%v, want on the floor at %v", bottom, floorTop)
+			}
+		})
 	}
 }
 

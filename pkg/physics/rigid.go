@@ -99,7 +99,7 @@ type RigidBody struct {
 	// arriving on the front face of a OneWay collider is caught rather than
 	// passing through. Values <= 0 or non-finite use the default margin.
 	OneWayMargin float32
-	// Bullet sweeps the body against static, kinematic and dynamic bodies and tiles on every step and stops it at the first surface it reaches, so it never passes into or through thin geometry, except that a surface it already touches at the start of a step and is driven into by no more than half its half thickness is left to the regular contacts. Without it the body is swept only on steps where a point of it moves farther than half its thickness, against static bodies and tiles only, and a shallow overlap is left to the regular contacts.
+	// Bullet sweeps the body against static, kinematic and dynamic bodies and tiles on every step and stops it at the first surface it reaches, so it never passes into or through thin geometry, except that a surface it already touches at the start of a step and is driven into by no more than half its half thickness is left to the regular contacts, and one it pivots on, driving its center in but not the point it touches, stops it only when another of its points strikes. Without it the body is swept only on steps where a point of it moves farther than half its thickness, against static bodies and tiles only, and a shallow overlap is left to the regular contacts.
 	Bullet   bool
 	UserData any
 
