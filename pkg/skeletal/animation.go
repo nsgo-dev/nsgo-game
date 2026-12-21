@@ -11,6 +11,10 @@ import (
 // Skeleton (track indices 0 through MaxTracks-1).
 const MaxTracks = 32
 
+// maxEventLoopWraps caps the number of loop wrap passes fireTrackEvents emits
+// in a single Update step so an extreme TimeScale on a looping clip cannot hang.
+const maxEventLoopWraps = 64
+
 // BlendMode selects how an animation track combines with lower tracks.
 type BlendMode uint8
 
@@ -47,8 +51,10 @@ type TrackConfig struct {
 	TimeScale float32
 	// BoneMask restricts this track to the named bones; empty allows all bones.
 	// When SlotMask is empty and BoneMask is non-empty, only slots attached to masked bones are affected.
+	// Animation DrawOrder timelines reorder all slots regardless of BoneMask or SlotMask.
 	BoneMask []string
 	// SlotMask restricts this track to the named slots; empty allows all slots (filtered by BoneMask when set).
+	// Animation DrawOrder timelines reorder all slots regardless of BoneMask or SlotMask.
 	SlotMask []string
 }
 
@@ -91,16 +97,33 @@ type animTrack struct {
 	hasSlotMask bool
 	slotMask    []bool
 
+	// Outgoing track weight and masks preserved while crossfading without a snapshot.
+	outgoingWeight      float32
+	outgoingHasBoneMask bool
+	outgoingBoneMask    []bool
+	outgoingHasSlotMask bool
+	outgoingSlotMask    []bool
+
+	// Per-track crossfade snapshot buffers and per-channel effective weights
+	// (allocated lazily on configure, never during Update).
 	snapBones        []BoneTransform
 	snapBoneCh       []uint8
+	snapBoneTrW      []float32
+	snapBoneRotW     []float32
+	snapBoneScW      []float32
 	snapAlpha        []float32
 	snapColor        []rgbaColor
 	snapFrame        []string
 	snapHasFrame     []bool
 	snapDeform       [][]float32
 	snapSlotCh       []uint8
+	snapSlotAlphaW   []float32
+	snapSlotColorW   []float32
+	snapSlotAttachW  []float32
+	snapSlotDeformW  []float32
 	snapDrawOrder    []int
 	snapHasDrawOrder bool
+	snapDrawOrderW   float32
 }
 
 func (tr *animTrack) allowsBone(bi int) bool {
@@ -117,12 +140,32 @@ func (tr *animTrack) allowsSlot(data *SkeletonData, si int) bool {
 	return true
 }
 
+func (tr *animTrack) outgoingAllowsBone(bi int) bool {
+	return !tr.outgoingHasBoneMask || tr.outgoingBoneMask[bi]
+}
+
+func (tr *animTrack) outgoingAllowsSlot(data *SkeletonData, si int) bool {
+	if tr.outgoingHasSlotMask {
+		return tr.outgoingSlotMask[si]
+	}
+	if tr.outgoingHasBoneMask {
+		return tr.outgoingBoneMask[data.slotBone[si]]
+	}
+	return true
+}
+
 func (tr *animTrack) ensureMasks(nb, ns int) {
 	if len(tr.boneMask) != nb {
 		tr.boneMask = make([]bool, nb)
 	}
 	if len(tr.slotMask) != ns {
 		tr.slotMask = make([]bool, ns)
+	}
+	if len(tr.outgoingBoneMask) != nb {
+		tr.outgoingBoneMask = make([]bool, nb)
+	}
+	if len(tr.outgoingSlotMask) != ns {
+		tr.outgoingSlotMask = make([]bool, ns)
 	}
 }
 
@@ -132,6 +175,9 @@ func (tr *animTrack) ensureSnapshot(data *SkeletonData) {
 	if len(tr.snapBones) != nb {
 		tr.snapBones = make([]BoneTransform, nb)
 		tr.snapBoneCh = make([]uint8, nb)
+		tr.snapBoneTrW = make([]float32, nb)
+		tr.snapBoneRotW = make([]float32, nb)
+		tr.snapBoneScW = make([]float32, nb)
 	}
 	if len(tr.snapAlpha) != ns {
 		tr.snapAlpha = make([]float32, ns)
@@ -139,6 +185,10 @@ func (tr *animTrack) ensureSnapshot(data *SkeletonData) {
 		tr.snapFrame = make([]string, ns)
 		tr.snapHasFrame = make([]bool, ns)
 		tr.snapSlotCh = make([]uint8, ns)
+		tr.snapSlotAlphaW = make([]float32, ns)
+		tr.snapSlotColorW = make([]float32, ns)
+		tr.snapSlotAttachW = make([]float32, ns)
+		tr.snapSlotDeformW = make([]float32, ns)
 		tr.snapDrawOrder = make([]int, ns)
 		tr.snapDeform = make([][]float32, ns)
 		for i, n := range data.slotMaxMeshFloats {
@@ -350,8 +400,9 @@ func (s *Skeleton) SetTrack(track int, anim string, cfg TrackConfig) error {
 
 // CrossfadeTrack smoothly crossfades track (0 <= track < MaxTracks) from its
 // current state into anim over duration using cfg. If duration <= 0, it switches
-// immediately like SetTrack. On an inactive higher track (track > 0), the
-// animation fades in smoothly from weight 0 to cfg.Weight over duration.
+// immediately like SetTrack. On an inactive higher track (or on track 0 while
+// higher tracks are already active), the animation fades in smoothly from
+// weight 0 to cfg.Weight over duration.
 func (s *Skeleton) CrossfadeTrack(track int, anim string, duration time.Duration, cfg TrackConfig) error {
 	a, weight, timeScale, err := s.validateTrackArgs(track, anim, cfg)
 	if err != nil {
@@ -362,20 +413,35 @@ func (s *Skeleton) CrossfadeTrack(track int, anim string, duration time.Duration
 	}
 
 	tr := &s.tracks[track]
+	tr.ensureMasks(len(s.data.Bones), len(s.data.Slots))
 	if tr.blending {
-		// Snapshot this track's current blended pose so interrupting a crossfade never pops.
+		// Snapshot this track's current blended pose and effective per-channel weights
+		// so interrupting a crossfade (even with a new mask or weight) never pops.
 		s.snapshotTrackBlend(tr)
 		tr.outgoing = trackState{}
 		tr.outgoingSnapshot = true
 	} else if tr.active && tr.current.anim != nil {
 		tr.outgoing = tr.current
+		tr.outgoingWeight = tr.weight
+		tr.outgoingHasBoneMask = tr.hasBoneMask
+		if tr.hasBoneMask {
+			copy(tr.outgoingBoneMask, tr.boneMask)
+		}
+		tr.outgoingHasSlotMask = tr.hasSlotMask
+		if tr.hasSlotMask {
+			copy(tr.outgoingSlotMask, tr.slotMask)
+		}
 		tr.outgoingSnapshot = false
-	} else if track == 0 {
-		// Track 0 had no animation playing yet: blend out of the current pose (bind pose or SetLocalBone).
+	} else if track == 0 && !s.hasActiveTrack {
+		// Track 0 had no animation playing and no higher track is active:
+		// blend out of the current pose (bind pose or manual SetLocalBone).
 		tr.ensureSnapshot(s.data)
 		copy(tr.snapBones, s.localBones)
 		for i := range tr.snapBoneCh {
 			tr.snapBoneCh[i] = boneChAll
+			tr.snapBoneTrW[i] = 1
+			tr.snapBoneRotW[i] = 1
+			tr.snapBoneScW[i] = 1
 		}
 		copy(tr.snapAlpha, s.slotAlpha)
 		copy(tr.snapColor, s.slotColor)
@@ -384,21 +450,34 @@ func (s *Skeleton) CrossfadeTrack(track int, anim string, duration time.Duration
 		copyDeform(tr.snapDeform, s.slotDeform)
 		for i := range tr.snapSlotCh {
 			ch := slotChAlpha | slotChColor
+			tr.snapSlotAlphaW[i] = 1
+			tr.snapSlotColorW[i] = 1
 			if s.slotAnimHasFrame[i] {
 				ch |= slotChAttach
+				tr.snapSlotAttachW[i] = 1
+			} else {
+				tr.snapSlotAttachW[i] = 0
 			}
 			if s.slotHasDeform[i] {
 				ch |= slotChDeform
+				tr.snapSlotDeformW[i] = 1
+			} else {
+				tr.snapSlotDeformW[i] = 0
 			}
 			tr.snapSlotCh[i] = ch
 		}
 		copy(tr.snapDrawOrder, s.drawOrder)
 		tr.snapHasDrawOrder = true
+		tr.snapDrawOrderW = 1
 		tr.outgoing = trackState{}
 		tr.outgoingSnapshot = true
 	} else {
-		// Higher track had no animation yet: fade in smoothly from empty outgoing state.
+		// Inactive higher track (or track 0 while higher tracks are active):
+		// fade in smoothly from empty outgoing state without capturing higher tracks.
 		tr.outgoing = trackState{}
+		tr.outgoingWeight = 0
+		tr.outgoingHasBoneMask = false
+		tr.outgoingHasSlotMask = false
 		tr.outgoingSnapshot = false
 	}
 
@@ -440,8 +519,11 @@ func (s *Skeleton) ClearTrack(track int) {
 	tr.blendElapsed = 0
 	tr.blendDuration = 0
 	tr.weight = 0
+	tr.outgoingWeight = 0
 	tr.hasBoneMask = false
 	tr.hasSlotMask = false
+	tr.outgoingHasBoneMask = false
+	tr.outgoingHasSlotMask = false
 	s.recomputeActiveTracks()
 	if s.hasActiveTrack {
 		s.evaluateTracks()
@@ -635,13 +717,13 @@ func (s *Skeleton) evaluateTracks() {
 	s.resetPoseToBind(s.localBones, s.slotAlpha, s.slotColor, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform, s.drawOrder)
 	for k := 0; k <= s.maxActiveTrack; k++ {
 		tr := &s.tracks[k]
-		if !tr.active || tr.weight <= 0 {
+		if !tr.active {
 			continue
 		}
 		if tr.blending {
 			cf := float32(tr.blendElapsed) / float32(tr.blendDuration)
 			s.applyTrackBlend(tr, cf)
-		} else {
+		} else if tr.weight > 0 {
 			s.applyTrackDirect(tr)
 		}
 	}
@@ -772,6 +854,7 @@ func (s *Skeleton) sampleTrackInto(
 ) (hasDrawOrder bool) {
 	clear(boneCh)
 	clear(slotCh)
+	clear(hasFrame)
 	if ts.anim == nil {
 		return false
 	}
@@ -814,11 +897,7 @@ func (s *Skeleton) sampleTrackInto(
 				frames[si] = f
 				hasFrame[si] = true
 				ch |= slotChAttach
-			} else {
-				hasFrame[si] = false
 			}
-		} else {
-			hasFrame[si] = false
 		}
 		if len(st.tl.Deform) > 0 && len(deform[si]) > 0 {
 			sampleDeform(deform[si], st.tl.Deform, t)
@@ -835,9 +914,41 @@ func (s *Skeleton) sampleTrackInto(
 	return false
 }
 
+func weightedBlendScalar(fromVal, toVal, wF, wT, ew float32) float32 {
+	if wF <= 0 {
+		return toVal
+	}
+	if wT <= 0 {
+		return fromVal
+	}
+	return lerp(fromVal, toVal, wT/ew)
+}
+
+func weightedBlendAngle(fromVal, toVal, wF, wT, ew float32) float32 {
+	if wF <= 0 {
+		return toVal
+	}
+	if wT <= 0 {
+		return fromVal
+	}
+	return lerpAngle(fromVal, toVal, wT/ew)
+}
+
+func weightedBlendRGBA(fromVal, toVal rgbaColor, wF, wT, ew float32) rgbaColor {
+	if wF <= 0 {
+		return toVal
+	}
+	if wT <= 0 {
+		return fromVal
+	}
+	return lerpRGBA(fromVal, toVal, wT/ew)
+}
+
 func (s *Skeleton) snapshotTrackBlend(tr *animTrack) {
 	tr.ensureSnapshot(s.data)
 	cf := float32(tr.blendElapsed) / float32(tr.blendDuration)
+	oneMinusCF := 1 - cf
+	additive := tr.blendMode == BlendAdditive
 
 	var (
 		fromBones        []BoneTransform
@@ -891,119 +1002,223 @@ func (s *Skeleton) snapshotTrackBlend(tr *animTrack) {
 		s.toDrawOrder,
 	)
 
+	wToTrack := tr.weight
+	wFromTrack := tr.outgoingWeight
+
 	for bi, bind := range s.data.Bones {
+		fromAllowed := tr.outgoingSnapshot || tr.outgoingAllowsBone(bi)
+		toAllowed := tr.allowsBone(bi)
 		fc, tc := fromBoneCh[bi], s.toBoneCh[bi]
-		ch := fc | tc
-		tr.snapBoneCh[bi] = ch
-		if ch == 0 {
-			continue
+		var outCh uint8
+
+		// Translate.
+		var wF, wT float32
+		if fromAllowed && fc&boneChTranslate != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapBoneTrW[bi] * oneMinusCF
+			} else {
+				wF = wFromTrack * oneMinusCF
+			}
 		}
-		if ch&boneChTranslate != 0 {
-			fx, fy := bind.X, bind.Y
-			if fc&boneChTranslate != 0 {
-				fx, fy = fromBones[bi].X, fromBones[bi].Y
-			}
-			tx, ty := bind.X, bind.Y
-			if tc&boneChTranslate != 0 {
-				tx, ty = s.toBones[bi].X, s.toBones[bi].Y
-			}
-			tr.snapBones[bi].X = lerp(fx, tx, cf)
-			tr.snapBones[bi].Y = lerp(fy, ty, cf)
+		if toAllowed && tc&boneChTranslate != 0 {
+			wT = wToTrack * cf
 		}
-		if ch&boneChRotate != 0 {
-			fr := bind.Rotation
-			if fc&boneChRotate != 0 {
-				fr = fromBones[bi].Rotation
-			}
-			tor := bind.Rotation
-			if tc&boneChRotate != 0 {
-				tor = s.toBones[bi].Rotation
-			}
-			tr.snapBones[bi].Rotation = lerpAngle(fr, tor, cf)
+		if ew := wF + wT; ew > 0 {
+			tr.snapBones[bi].X = weightedBlendScalar(fromBones[bi].X, s.toBones[bi].X, wF, wT, ew)
+			tr.snapBones[bi].Y = weightedBlendScalar(fromBones[bi].Y, s.toBones[bi].Y, wF, wT, ew)
+			tr.snapBoneTrW[bi] = ew
+			outCh |= boneChTranslate
+		} else {
+			tr.snapBoneTrW[bi] = 0
 		}
-		if ch&boneChScale != 0 {
-			fsx, fsy := bind.ScaleX, bind.ScaleY
-			if fc&boneChScale != 0 {
-				fsx, fsy = fromBones[bi].ScaleX, fromBones[bi].ScaleY
+
+		// Rotate.
+		wF, wT = 0, 0
+		if fromAllowed && fc&boneChRotate != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapBoneRotW[bi] * oneMinusCF
+			} else {
+				wF = wFromTrack * oneMinusCF
 			}
-			tsx, tsy := bind.ScaleX, bind.ScaleY
-			if tc&boneChScale != 0 {
-				tsx, tsy = s.toBones[bi].ScaleX, s.toBones[bi].ScaleY
-			}
-			tr.snapBones[bi].ScaleX = lerp(fsx, tsx, cf)
-			tr.snapBones[bi].ScaleY = lerp(fsy, tsy, cf)
 		}
+		if toAllowed && tc&boneChRotate != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			if additive {
+				var delta float32
+				if wF > 0 {
+					delta += (fromBones[bi].Rotation - bind.Rotation) * wF
+				}
+				if wT > 0 {
+					delta += (s.toBones[bi].Rotation - bind.Rotation) * wT
+				}
+				tr.snapBones[bi].Rotation = bind.Rotation + delta/ew
+			} else {
+				tr.snapBones[bi].Rotation = weightedBlendAngle(fromBones[bi].Rotation, s.toBones[bi].Rotation, wF, wT, ew)
+			}
+			tr.snapBoneRotW[bi] = ew
+			outCh |= boneChRotate
+		} else {
+			tr.snapBoneRotW[bi] = 0
+		}
+
+		// Scale.
+		wF, wT = 0, 0
+		if fromAllowed && fc&boneChScale != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapBoneScW[bi] * oneMinusCF
+			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&boneChScale != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			tr.snapBones[bi].ScaleX = weightedBlendScalar(fromBones[bi].ScaleX, s.toBones[bi].ScaleX, wF, wT, ew)
+			tr.snapBones[bi].ScaleY = weightedBlendScalar(fromBones[bi].ScaleY, s.toBones[bi].ScaleY, wF, wT, ew)
+			tr.snapBoneScW[bi] = ew
+			outCh |= boneChScale
+		} else {
+			tr.snapBoneScW[bi] = 0
+		}
+
+		tr.snapBoneCh[bi] = outCh
 	}
 
-	for si, sl := range s.data.Slots {
+	for si := range s.data.Slots {
+		fromAllowed := tr.outgoingSnapshot || tr.outgoingAllowsSlot(s.data, si)
+		toAllowed := tr.allowsSlot(s.data, si)
 		fc, tc := fromSlotCh[si], s.toSlotCh[si]
-		ch := fc | tc
-		tr.snapSlotCh[si] = ch
-		if ch&slotChAlpha != 0 {
-			fa := sl.Alpha
-			if fc&slotChAlpha != 0 {
-				fa = fromAlpha[si]
+		var outCh uint8
+
+		// Alpha.
+		var wF, wT float32
+		if fromAllowed && fc&slotChAlpha != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapSlotAlphaW[si] * oneMinusCF
+			} else {
+				wF = wFromTrack * oneMinusCF
 			}
-			ta := sl.Alpha
-			if tc&slotChAlpha != 0 {
-				ta = s.toAlpha[si]
-			}
-			tr.snapAlpha[si] = lerp(fa, ta, cf)
 		}
-		if ch&slotChColor != 0 {
-			bindC := s.data.slotBindColor[si]
-			fcol := bindC
-			if fc&slotChColor != 0 {
-				fcol = fromColor[si]
-			}
-			tcol := bindC
-			if tc&slotChColor != 0 {
-				tcol = s.toColor[si]
-			}
-			tr.snapColor[si] = lerpRGBA(fcol, tcol, cf)
+		if toAllowed && tc&slotChAlpha != 0 {
+			wT = wToTrack * cf
 		}
-		if cf < 0.5 {
-			tr.snapFrame[si] = fromFrame[si]
-			tr.snapHasFrame[si] = fromHasFrame[si]
+		if ew := wF + wT; ew > 0 {
+			tr.snapAlpha[si] = weightedBlendScalar(fromAlpha[si], s.toAlpha[si], wF, wT, ew)
+			tr.snapSlotAlphaW[si] = ew
+			outCh |= slotChAlpha
 		} else {
-			tr.snapFrame[si] = s.toFrame[si]
-			tr.snapHasFrame[si] = s.toHasFrame[si]
+			tr.snapSlotAlphaW[si] = 0
 		}
-		if ch&slotChDeform != 0 && len(tr.snapDeform[si]) > 0 {
-			dst := tr.snapDeform[si]
-			hasF := fc&slotChDeform != 0
-			hasT := tc&slotChDeform != 0
-			for j := range dst {
-				var fv, tv float32
-				if hasF {
-					fv = fromDeform[si][j]
-				}
-				if hasT {
-					tv = s.toDeform[si][j]
-				}
-				dst[j] = lerp(fv, tv, cf)
+
+		// Color.
+		wF, wT = 0, 0
+		if fromAllowed && fc&slotChColor != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapSlotColorW[si] * oneMinusCF
+			} else {
+				wF = wFromTrack * oneMinusCF
 			}
 		}
+		if toAllowed && tc&slotChColor != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			tr.snapColor[si] = weightedBlendRGBA(fromColor[si], s.toColor[si], wF, wT, ew)
+			tr.snapSlotColorW[si] = ew
+			outCh |= slotChColor
+		} else {
+			tr.snapSlotColorW[si] = 0
+		}
+
+		// Attachment.
+		wF, wT = 0, 0
+		if fromAllowed && fc&slotChAttach != 0 && fromHasFrame[si] {
+			if tr.outgoingSnapshot {
+				wF = tr.snapSlotAttachW[si] * oneMinusCF
+			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&slotChAttach != 0 && s.toHasFrame[si] {
+			wT = wToTrack * cf
+		}
+		if wT >= wF && wT > 0 {
+			tr.snapFrame[si] = s.toFrame[si]
+			tr.snapHasFrame[si] = true
+			tr.snapSlotAttachW[si] = wT
+			outCh |= slotChAttach
+		} else if wF > 0 {
+			tr.snapFrame[si] = fromFrame[si]
+			tr.snapHasFrame[si] = true
+			tr.snapSlotAttachW[si] = wF
+			outCh |= slotChAttach
+		} else {
+			tr.snapFrame[si] = ""
+			tr.snapHasFrame[si] = false
+			tr.snapSlotAttachW[si] = 0
+		}
+
+		// Deform.
+		wF, wT = 0, 0
+		if len(tr.snapDeform[si]) > 0 {
+			if fromAllowed && fc&slotChDeform != 0 {
+				if tr.outgoingSnapshot {
+					wF = tr.snapSlotDeformW[si] * oneMinusCF
+				} else {
+					wF = wFromTrack * oneMinusCF
+				}
+			}
+			if toAllowed && tc&slotChDeform != 0 {
+				wT = wToTrack * cf
+			}
+		}
+		if ew := wF + wT; ew > 0 {
+			dst := tr.snapDeform[si]
+			from := fromDeform[si]
+			to := s.toDeform[si]
+			for j := range dst {
+				dst[j] = weightedBlendScalar(from[j], to[j], wF, wT, ew)
+			}
+			tr.snapSlotDeformW[si] = ew
+			outCh |= slotChDeform
+		} else {
+			tr.snapSlotDeformW[si] = 0
+		}
+
+		tr.snapSlotCh[si] = outCh
 	}
 
-	if cf < 0.5 {
-		if fromHasDrawOrder {
-			copy(tr.snapDrawOrder, fromDrawOrder)
-			tr.snapHasDrawOrder = true
+	// DrawOrder.
+	var dwF, dwT float32
+	if fromHasDrawOrder {
+		if tr.outgoingSnapshot {
+			dwF = tr.snapDrawOrderW * oneMinusCF
 		} else {
-			tr.snapHasDrawOrder = false
+			dwF = wFromTrack * oneMinusCF
 		}
+	}
+	if toHasDrawOrder {
+		dwT = wToTrack * cf
+	}
+	if dwT >= dwF && dwT > 0 {
+		copy(tr.snapDrawOrder, s.toDrawOrder)
+		tr.snapHasDrawOrder = true
+		tr.snapDrawOrderW = dwT
+	} else if dwF > 0 {
+		copy(tr.snapDrawOrder, fromDrawOrder)
+		tr.snapHasDrawOrder = true
+		tr.snapDrawOrderW = dwF
 	} else {
-		if toHasDrawOrder {
-			copy(tr.snapDrawOrder, s.toDrawOrder)
-			tr.snapHasDrawOrder = true
-		} else {
-			tr.snapHasDrawOrder = false
-		}
+		tr.snapHasDrawOrder = false
+		tr.snapDrawOrderW = 0
 	}
 }
 
 func (s *Skeleton) applyTrackBlend(tr *animTrack, cf float32) {
+	oneMinusCF := 1 - cf
 	var (
 		fromBones        []BoneTransform
 		fromBoneCh       []uint8
@@ -1056,82 +1271,102 @@ func (s *Skeleton) applyTrackBlend(tr *animTrack, cf float32) {
 		s.toDrawOrder,
 	)
 
-	w := tr.weight
+	wToTrack := tr.weight
+	wFromTrack := tr.outgoingWeight
 	additive := tr.blendMode == BlendAdditive
 
 	for bi, bind := range s.data.Bones {
-		if !tr.allowsBone(bi) {
+		fromAllowed := tr.outgoingSnapshot || tr.outgoingAllowsBone(bi)
+		toAllowed := tr.allowsBone(bi)
+		if !fromAllowed && !toAllowed {
 			continue
 		}
 		fc, tc := fromBoneCh[bi], s.toBoneCh[bi]
 		if fc|tc == 0 {
 			continue
 		}
+
 		// Translate channel.
-		hf, ht := fc&boneChTranslate != 0, tc&boneChTranslate != 0
-		if hf || ht {
-			var tx, ty, ew float32
-			switch {
-			case hf && ht:
-				tx = lerp(fromBones[bi].X, s.toBones[bi].X, cf)
-				ty = lerp(fromBones[bi].Y, s.toBones[bi].Y, cf)
-				ew = w
-			case hf:
-				tx, ty = fromBones[bi].X, fromBones[bi].Y
-				ew = w * (1 - cf)
-			default:
-				tx, ty = s.toBones[bi].X, s.toBones[bi].Y
-				ew = w * cf
-			}
-			if additive {
-				s.localBones[bi].X += (tx - bind.X) * ew
-				s.localBones[bi].Y += (ty - bind.Y) * ew
+		var wF, wT float32
+		if fromAllowed && fc&boneChTranslate != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapBoneTrW[bi] * oneMinusCF
 			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&boneChTranslate != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			if additive {
+				if wF > 0 {
+					s.localBones[bi].X += (fromBones[bi].X - bind.X) * wF
+					s.localBones[bi].Y += (fromBones[bi].Y - bind.Y) * wF
+				}
+				if wT > 0 {
+					s.localBones[bi].X += (s.toBones[bi].X - bind.X) * wT
+					s.localBones[bi].Y += (s.toBones[bi].Y - bind.Y) * wT
+				}
+			} else {
+				tx := weightedBlendScalar(fromBones[bi].X, s.toBones[bi].X, wF, wT, ew)
+				ty := weightedBlendScalar(fromBones[bi].Y, s.toBones[bi].Y, wF, wT, ew)
 				s.localBones[bi].X = lerp(s.localBones[bi].X, tx, ew)
 				s.localBones[bi].Y = lerp(s.localBones[bi].Y, ty, ew)
 			}
 		}
+
 		// Rotate channel.
-		hf, ht = fc&boneChRotate != 0, tc&boneChRotate != 0
-		if hf || ht {
-			var trot, ew float32
-			switch {
-			case hf && ht:
-				trot = lerpAngle(fromBones[bi].Rotation, s.toBones[bi].Rotation, cf)
-				ew = w
-			case hf:
-				trot = fromBones[bi].Rotation
-				ew = w * (1 - cf)
-			default:
-				trot = s.toBones[bi].Rotation
-				ew = w * cf
-			}
-			if additive {
-				s.localBones[bi].Rotation += shortestAngleDelta(bind.Rotation, trot) * ew
+		wF, wT = 0, 0
+		if fromAllowed && fc&boneChRotate != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapBoneRotW[bi] * oneMinusCF
 			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&boneChRotate != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			if additive {
+				if wF > 0 {
+					s.localBones[bi].Rotation += (fromBones[bi].Rotation - bind.Rotation) * wF
+				}
+				if wT > 0 {
+					s.localBones[bi].Rotation += (s.toBones[bi].Rotation - bind.Rotation) * wT
+				}
+			} else {
+				trot := weightedBlendAngle(fromBones[bi].Rotation, s.toBones[bi].Rotation, wF, wT, ew)
 				s.localBones[bi].Rotation = lerpAngle(s.localBones[bi].Rotation, trot, ew)
 			}
 		}
+
 		// Scale channel.
-		hf, ht = fc&boneChScale != 0, tc&boneChScale != 0
-		if hf || ht {
-			var tsx, tsy, ew float32
-			switch {
-			case hf && ht:
-				tsx = lerp(fromBones[bi].ScaleX, s.toBones[bi].ScaleX, cf)
-				tsy = lerp(fromBones[bi].ScaleY, s.toBones[bi].ScaleY, cf)
-				ew = w
-			case hf:
-				tsx, tsy = fromBones[bi].ScaleX, fromBones[bi].ScaleY
-				ew = w * (1 - cf)
-			default:
-				tsx, tsy = s.toBones[bi].ScaleX, s.toBones[bi].ScaleY
-				ew = w * cf
-			}
-			if additive {
-				s.localBones[bi].ScaleX += (tsx - bind.ScaleX) * ew
-				s.localBones[bi].ScaleY += (tsy - bind.ScaleY) * ew
+		wF, wT = 0, 0
+		if fromAllowed && fc&boneChScale != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapBoneScW[bi] * oneMinusCF
 			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&boneChScale != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			if additive {
+				if wF > 0 {
+					s.localBones[bi].ScaleX += (fromBones[bi].ScaleX - bind.ScaleX) * wF
+					s.localBones[bi].ScaleY += (fromBones[bi].ScaleY - bind.ScaleY) * wF
+				}
+				if wT > 0 {
+					s.localBones[bi].ScaleX += (s.toBones[bi].ScaleX - bind.ScaleX) * wT
+					s.localBones[bi].ScaleY += (s.toBones[bi].ScaleY - bind.ScaleY) * wT
+				}
+			} else {
+				tsx := weightedBlendScalar(fromBones[bi].ScaleX, s.toBones[bi].ScaleX, wF, wT, ew)
+				tsy := weightedBlendScalar(fromBones[bi].ScaleY, s.toBones[bi].ScaleY, wF, wT, ew)
 				s.localBones[bi].ScaleX = lerp(s.localBones[bi].ScaleX, tsx, ew)
 				s.localBones[bi].ScaleY = lerp(s.localBones[bi].ScaleY, tsy, ew)
 			}
@@ -1139,124 +1374,160 @@ func (s *Skeleton) applyTrackBlend(tr *animTrack, cf float32) {
 	}
 
 	for si, sl := range s.data.Slots {
-		if !tr.allowsSlot(s.data, si) {
+		fromAllowed := tr.outgoingSnapshot || tr.outgoingAllowsSlot(s.data, si)
+		toAllowed := tr.allowsSlot(s.data, si)
+		if !fromAllowed && !toAllowed {
 			continue
 		}
 		fc, tc := fromSlotCh[si], s.toSlotCh[si]
 		if fc|tc == 0 {
 			continue
 		}
+
 		// Alpha channel.
-		hf, ht := fc&slotChAlpha != 0, tc&slotChAlpha != 0
-		if hf || ht {
-			var ta, ew float32
-			switch {
-			case hf && ht:
-				ta = lerp(fromAlpha[si], s.toAlpha[si], cf)
-				ew = w
-			case hf:
-				ta = fromAlpha[si]
-				ew = w * (1 - cf)
-			default:
-				ta = s.toAlpha[si]
-				ew = w * cf
-			}
-			if additive {
-				s.slotAlpha[si] = clamp01(s.slotAlpha[si] + (ta-sl.Alpha)*ew)
+		var wF, wT float32
+		if fromAllowed && fc&slotChAlpha != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapSlotAlphaW[si] * oneMinusCF
 			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&slotChAlpha != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			if additive {
+				var da float32
+				if wF > 0 {
+					da += (fromAlpha[si] - sl.Alpha) * wF
+				}
+				if wT > 0 {
+					da += (s.toAlpha[si] - sl.Alpha) * wT
+				}
+				s.slotAlpha[si] = clamp01(s.slotAlpha[si] + da)
+			} else {
+				ta := weightedBlendScalar(fromAlpha[si], s.toAlpha[si], wF, wT, ew)
 				s.slotAlpha[si] = lerp(s.slotAlpha[si], ta, ew)
 			}
 		}
+
 		// Color channel.
-		hf, ht = fc&slotChColor != 0, tc&slotChColor != 0
-		if hf || ht {
-			var tcol rgbaColor
-			var ew float32
-			switch {
-			case hf && ht:
-				tcol = lerpRGBA(fromColor[si], s.toColor[si], cf)
-				ew = w
-			case hf:
-				tcol = fromColor[si]
-				ew = w * (1 - cf)
-			default:
-				tcol = s.toColor[si]
-				ew = w * cf
-			}
-			if additive {
-				s.slotColor[si] = addRGBA(s.slotColor[si], s.data.slotBindColor[si], tcol, ew)
+		wF, wT = 0, 0
+		if fromAllowed && fc&slotChColor != 0 {
+			if tr.outgoingSnapshot {
+				wF = tr.snapSlotColorW[si] * oneMinusCF
 			} else {
+				wF = wFromTrack * oneMinusCF
+			}
+		}
+		if toAllowed && tc&slotChColor != 0 {
+			wT = wToTrack * cf
+		}
+		if ew := wF + wT; ew > 0 {
+			if additive {
+				bindC := s.data.slotBindColor[si]
+				cur := s.slotColor[si]
+				if wF > 0 {
+					fc := fromColor[si]
+					cur.r += (fc.r - bindC.r) * wF
+					cur.g += (fc.g - bindC.g) * wF
+					cur.b += (fc.b - bindC.b) * wF
+					cur.a += (fc.a - bindC.a) * wF
+				}
+				if wT > 0 {
+					tc := s.toColor[si]
+					cur.r += (tc.r - bindC.r) * wT
+					cur.g += (tc.g - bindC.g) * wT
+					cur.b += (tc.b - bindC.b) * wT
+					cur.a += (tc.a - bindC.a) * wT
+				}
+				s.slotColor[si] = rgbaColor{r: clamp01(cur.r), g: clamp01(cur.g), b: clamp01(cur.b), a: clamp01(cur.a)}
+			} else {
+				tcol := weightedBlendRGBA(fromColor[si], s.toColor[si], wF, wT, ew)
 				s.slotColor[si] = lerpRGBA(s.slotColor[si], tcol, ew)
 			}
 		}
+
 		// Attachment channel.
-		if !additive && w >= 0.5 && (fc|tc)&slotChAttach != 0 {
-			if cf < 0.5 {
-				if fromHasFrame[si] {
-					s.slotAnimFrame[si] = fromFrame[si]
-					s.slotAnimHasFrame[si] = true
+		if !additive && (fc|tc)&slotChAttach != 0 {
+			wF, wT = 0, 0
+			if fromAllowed && fc&slotChAttach != 0 && fromHasFrame[si] {
+				if tr.outgoingSnapshot {
+					wF = tr.snapSlotAttachW[si] * oneMinusCF
+				} else {
+					wF = wFromTrack * oneMinusCF
 				}
-			} else {
-				if s.toHasFrame[si] {
+			}
+			if toAllowed && tc&slotChAttach != 0 && s.toHasFrame[si] {
+				wT = wToTrack * cf
+			}
+			if wT >= wF {
+				if wT >= 0.5 {
 					s.slotAnimFrame[si] = s.toFrame[si]
 					s.slotAnimHasFrame[si] = true
 				}
+			} else if wF >= 0.5 {
+				s.slotAnimFrame[si] = fromFrame[si]
+				s.slotAnimHasFrame[si] = true
 			}
 		}
+
 		// Deform channel.
-		hf, ht = fc&slotChDeform != 0, tc&slotChDeform != 0
-		if (hf || ht) && len(s.slotDeform[si]) > 0 {
+		wF, wT = 0, 0
+		if len(s.slotDeform[si]) > 0 {
+			if fromAllowed && fc&slotChDeform != 0 {
+				if tr.outgoingSnapshot {
+					wF = tr.snapSlotDeformW[si] * oneMinusCF
+				} else {
+					wF = wFromTrack * oneMinusCF
+				}
+			}
+			if toAllowed && tc&slotChDeform != 0 {
+				wT = wToTrack * cf
+			}
+		}
+		if ew := wF + wT; ew > 0 {
 			dst := s.slotDeform[si]
-			switch {
-			case hf && ht:
-				from, to := fromDeform[si], s.toDeform[si]
-				if additive {
-					for j := range dst {
-						dst[j] += lerp(from[j], to[j], cf) * w
+			from := fromDeform[si]
+			to := s.toDeform[si]
+			if additive {
+				for j := range dst {
+					if wF > 0 {
+						dst[j] += from[j] * wF
 					}
-				} else {
-					for j := range dst {
-						dst[j] = lerp(dst[j], lerp(from[j], to[j], cf), w)
-					}
-				}
-			case hf:
-				from := fromDeform[si]
-				ew := w * (1 - cf)
-				if additive {
-					for j := range dst {
-						dst[j] += from[j] * ew
-					}
-				} else {
-					for j := range dst {
-						dst[j] = lerp(dst[j], from[j], ew)
+					if wT > 0 {
+						dst[j] += to[j] * wT
 					}
 				}
-			default:
-				to := s.toDeform[si]
-				ew := w * cf
-				if additive {
-					for j := range dst {
-						dst[j] += to[j] * ew
-					}
-				} else {
-					for j := range dst {
-						dst[j] = lerp(dst[j], to[j], ew)
-					}
+			} else {
+				for j := range dst {
+					v := weightedBlendScalar(from[j], to[j], wF, wT, ew)
+					dst[j] = lerp(dst[j], v, ew)
 				}
 			}
 			s.slotHasDeform[si] = true
 		}
 	}
 
-	if !additive && w >= 0.5 {
-		if cf < 0.5 {
-			if fromHasDrawOrder {
-				copy(s.drawOrder, fromDrawOrder)
+	if !additive {
+		var dwF, dwT float32
+		if fromHasDrawOrder {
+			if tr.outgoingSnapshot {
+				dwF = tr.snapDrawOrderW * oneMinusCF
+			} else {
+				dwF = wFromTrack * oneMinusCF
 			}
-		} else {
-			if toHasDrawOrder {
+		}
+		if toHasDrawOrder {
+			dwT = wToTrack * cf
+		}
+		if dwT >= dwF {
+			if dwT >= 0.5 {
 				copy(s.drawOrder, s.toDrawOrder)
 			}
+		} else if dwF >= 0.5 {
+			copy(s.drawOrder, fromDrawOrder)
 		}
 	}
 }
@@ -1488,8 +1759,9 @@ func lerpAngle(from, to, t float32) float32 {
 
 // fireTrackEvents calls OnEvent for every event of p.anim crossed during the
 // playback interval [p.from, p.from+p.scaledDt) (forward) or (p.from+p.scaledDt, p.from]
-// (reverse). Events fire in playback time order and stop immediately if OnEvent
-// mutates or clears track p.trackIdx.
+// (reverse). Looping clips emit at most maxEventLoopWraps wrap passes per step.
+// Events fire in playback time order and stop immediately if OnEvent clears
+// Skeleton.OnEvent or mutates/clears track p.trackIdx.
 func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 	a := p.anim
 	if s.OnEvent == nil || a == nil || len(a.Events) == 0 || a.Duration <= 0 || p.scaledDt == 0 {
@@ -1505,18 +1777,20 @@ func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 			for _, ev := range a.Events {
 				if ev.Time >= p.from && (ev.Time < end || end >= a.Duration) {
 					s.OnEvent(a.Name, ev.Name)
-					if !tr.active || tr.gen != p.gen || tr.current.anim != a {
+					if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
 						return
 					}
 				}
 			}
 			return
 		}
-		for base := time.Duration(0); base < end; base += a.Duration {
+		wraps := 0
+		for base := time.Duration(0); base < end && wraps < maxEventLoopWraps; base += a.Duration {
+			wraps++
 			for _, ev := range a.Events {
 				if t := base + ev.Time; t >= p.from && t < end {
 					s.OnEvent(a.Name, ev.Name)
-					if !tr.active || tr.gen != p.gen || tr.current.anim != a {
+					if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
 						return
 					}
 				}
@@ -1531,19 +1805,21 @@ func (s *Skeleton) fireTrackEvents(p pendingTrackEvents) {
 			ev := a.Events[i]
 			if ev.Time <= p.from && (ev.Time > end || end <= 0) {
 				s.OnEvent(a.Name, ev.Name)
-				if !tr.active || tr.gen != p.gen || tr.current.anim != a {
+				if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
 					return
 				}
 			}
 		}
 		return
 	}
-	for base := time.Duration(0); base+a.Duration > end; base -= a.Duration {
+	wraps := 0
+	for base := time.Duration(0); base+a.Duration > end && wraps < maxEventLoopWraps; base -= a.Duration {
+		wraps++
 		for i := len(a.Events) - 1; i >= 0; i-- {
 			ev := a.Events[i]
 			if t := base + ev.Time; t <= p.from && t > end {
 				s.OnEvent(a.Name, ev.Name)
-				if !tr.active || tr.gen != p.gen || tr.current.anim != a {
+				if s.OnEvent == nil || !tr.active || tr.gen != p.gen || tr.current.anim != a {
 					return
 				}
 			}

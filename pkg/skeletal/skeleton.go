@@ -296,8 +296,11 @@ func (s *Skeleton) ResetToBindPose() {
 		tr.blendElapsed = 0
 		tr.blendDuration = 0
 		tr.weight = 0
+		tr.outgoingWeight = 0
 		tr.hasBoneMask = false
 		tr.hasSlotMask = false
+		tr.outgoingHasBoneMask = false
+		tr.outgoingHasSlotMask = false
 	}
 	s.hasActiveTrack = false
 	s.maxActiveTrack = -1
@@ -831,12 +834,16 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 	popClip()
 }
 
+func (s *Skeleton) tintTransparent() bool {
+	return s.Tint != 0 && s.Tint&0xff == 0
+}
+
 // Bounds returns the axis-aligned bounding rectangle covering all visible slots
 // in the drawing's coordinates, using deformed world-space vertices for mesh
 // attachments and sprite bounds for rigid attachments. Returns the zero Rect
 // when the skeleton has no visible geometry.
 func (s *Skeleton) Bounds() math2d.Rect {
-	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
+	if s == nil || s.data == nil || s.Alpha <= 0 || s.tintTransparent() || s.ScaleX == 0 || s.ScaleY == 0 {
 		return math2d.Rect{}
 	}
 	s.ensureWorldTransforms()
@@ -929,7 +936,7 @@ func (s *Skeleton) Bounds() math2d.Rect {
 // rectangles; clipping attachments themselves are non-hittable masks. It
 // returns the hit slot's name and true, or ("", false) when nothing is hit.
 func (s *Skeleton) HitTest(x, y float32) (string, bool) {
-	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 || !finite(x) || !finite(y) {
+	if s == nil || s.data == nil || s.Alpha <= 0 || s.tintTransparent() || s.ScaleX == 0 || s.ScaleY == 0 || !finite(x) || !finite(y) {
 		return "", false
 	}
 	s.ensureWorldTransforms()
@@ -1066,7 +1073,7 @@ func (s *Skeleton) HitTest(x, y float32) (string, bool) {
 // (nil, nil, false) when slot does not exist, is hidden, or has no mesh
 // attachment.
 func (s *Skeleton) DeformedMesh(slot string, dst []float32) ([]float32, []uint16, bool) {
-	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
+	if s == nil || s.data == nil || s.Alpha <= 0 || s.tintTransparent() || s.ScaleX == 0 || s.ScaleY == 0 {
 		return nil, nil, false
 	}
 	i, ok := s.data.slotIndex[slot]
