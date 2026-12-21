@@ -208,6 +208,43 @@ func TestTiledNavMeshQueryParityZeroAllocsAndConcurrentReads(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("TiledNavMeshQuery.FindCorridorWithFilterInto allocs = %v, want 0", allocs)
 	}
+	// Single-polygon FindCorridorWithFilterInto must also stay 0 allocs/op.
+	singleGoal := math3d.Vec3{X: 4, Y: 0, Z: 6}
+	corridorBuf, ok = q.FindCorridorWithFilterInto(corridorBuf, start, singleGoal, filter)
+	if !ok || len(corridorBuf) != 1 {
+		t.Fatalf("single-poly FindCorridorWithFilterInto failed: ok=%v len=%d", ok, len(corridorBuf))
+	}
+	corridorBuf = corridorBuf[:0]
+	if allocs := testing.AllocsPerRun(50, func() {
+		c, ok := q.FindCorridorWithFilterInto(corridorBuf, start, singleGoal, filter)
+		if !ok || len(c) != 1 {
+			t.Fatal("single-poly FindCorridorWithFilterInto failed")
+		}
+		corridorBuf = c[:0]
+	}); allocs != 0 {
+		t.Fatalf("TiledNavMeshQuery.FindCorridorWithFilterInto (single poly) allocs = %v, want 0", allocs)
+	}
+	// Mixed walking-only and off-mesh-link workload must preserve q.pathLinks capacity at 0 allocs/op.
+	walkGoal := math3d.Vec3{X: 28, Y: 0, Z: 5}
+	wr := q.FindPathWithFilterAndOptionsInto(pathBuf, start, walkGoal, filter, opts)
+	if !wr.Found || len(wr.Links) != 0 {
+		t.Fatalf("walking-only FindPath failed: %+v", wr)
+	}
+	pathBuf = wr.Path[:0]
+	if allocs := testing.AllocsPerRun(50, func() {
+		rWalk := q.FindPathWithFilterAndOptionsInto(pathBuf, start, walkGoal, filter, opts)
+		if !rWalk.Found || len(rWalk.Links) != 0 {
+			t.Fatal("mixed walking FindPath failed")
+		}
+		pathBuf = rWalk.Path[:0]
+		rLink := q.FindPathWithFilterAndOptionsInto(pathBuf, start, goal, filter, opts)
+		if !rLink.Found || len(rLink.Links) != 1 {
+			t.Fatal("mixed off-mesh FindPath failed")
+		}
+		pathBuf = rLink.Path[:0]
+	}); allocs != 0 {
+		t.Fatalf("TiledNavMeshQuery mixed walking/off-mesh allocs = %v, want 0", allocs)
+	}
 	if allocs := testing.AllocsPerRun(50, func() {
 		mr, ok := q.MoveAlongSurfaceWithFilterInto(visitedBuf, math3d.Vec3{X: 2, Y: 0, Z: 5}, math3d.Vec3{X: 28, Y: 0, Z: 8}, filter)
 		if !ok {

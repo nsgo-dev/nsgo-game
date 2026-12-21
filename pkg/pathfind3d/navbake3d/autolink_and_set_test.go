@@ -302,6 +302,86 @@ func TestAutoLinkConfigDetectsGapJumpsAndRejectsWideOrBlocked(t *testing.T) {
 		}
 	})
 
+	t.Run("drop_and_bidirectional_jump_preserves_bidirectional", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		// Upper platform at y=3, lower platform at y=2 separated by a small gap so both
+		// drop-down and bidirectional gap-jump probes discover the same A->B span.
+		addStaticBox(w, physics3d.Vec3{X: 0, Y: 0, Z: 0}, physics3d.Vec3{X: 8, Y: 3, Z: 8})
+		addStaticBox(w, physics3d.Vec3{X: 8.6, Y: 0, Z: 0}, physics3d.Vec3{X: 16.6, Y: 2, Z: 8})
+		var g navbake3d.Geometry
+		g.AddPhysicsWorld(w, navbake3d.LayerAll)
+
+		combined := navbake3d.Settings{
+			CellSize:   0.25,
+			CellHeight: 0.2,
+			AutoLinks: navbake3d.AutoLinkConfig{
+				MaxDropHeight:      3.0,
+				MaxJumpDistance:    3.5,
+				MaxJumpHeight:      1.5,
+				SampleSpacing:      2.0,
+				BidirectionalJumps: true,
+			},
+		}
+		m, err := navbake3d.BakeMesh(&g, combined, agent)
+		if err != nil {
+			t.Fatalf("BakeMesh: %v", err)
+		}
+		hasBidir := false
+		for _, l := range m.Links {
+			if l.Bidirectional {
+				hasBidir = true
+				break
+			}
+		}
+		if !hasBidir {
+			t.Fatalf("expected same-direction dedup to upgrade link to Bidirectional=true, got %+v", m.Links)
+		}
+		tm := m.TiledNavMesh(10)
+		upper := math3d.Vec3{X: 2, Y: 3, Z: 4}
+		lower := math3d.Vec3{X: 14, Y: 2, Z: 4}
+		if r := tm.FindPathWithOptions(upper, lower, pathfind.PathOptions{}); !r.Found || len(r.Links) == 0 {
+			t.Fatalf("downward path failed: %+v", r)
+		}
+		if r := tm.FindPathWithOptions(lower, upper, pathfind.PathOptions{}); !r.Found || len(r.Links) == 0 {
+			t.Fatalf("upward jump-back path failed: %+v", r)
+		}
+	})
+
+	t.Run("jump_down_voxel_quantization_tolerance", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		// 1.5m gap (beyond dropReach) with 2.1m geometric drop; with CellHeight=0.2 and
+		// minY=-1.0 the upper top quantizes to 2.2m (2.2m span drop vs MaxDropHeight=2.1m).
+		addStaticBox(w, physics3d.Vec3{X: 0, Y: -1, Z: 0}, physics3d.Vec3{X: 8, Y: 2.1, Z: 8})
+		addStaticBox(w, physics3d.Vec3{X: 9.5, Y: -1, Z: 0}, physics3d.Vec3{X: 18, Y: 0, Z: 8})
+		var g navbake3d.Geometry
+		g.AddPhysicsWorld(w, navbake3d.LayerAll)
+
+		tolSettings := navbake3d.Settings{
+			CellSize:   0.25,
+			CellHeight: 0.2,
+			AutoLinks: navbake3d.AutoLinkConfig{
+				MaxDropHeight:   2.1,
+				MaxJumpDistance: 3.5,
+				MaxJumpHeight:   0.5,
+				SampleSpacing:   2.0,
+			},
+		}
+		m, err := navbake3d.BakeMesh(&g, tolSettings, agent)
+		if err != nil {
+			t.Fatalf("BakeMesh: %v", err)
+		}
+		foundJumpDown := false
+		for _, l := range m.Links {
+			if l.UserData == "jump" && l.Start[1] > 1.8 && l.End[1] < 0.3 {
+				foundJumpDown = true
+				break
+			}
+		}
+		if !foundJumpDown {
+			t.Fatalf("expected jump-down link within ch*0.5 quantization tolerance, got %+v", m.Links)
+		}
+	})
+
 	t.Run("validation_rejects_negative", func(t *testing.T) {
 		var g navbake3d.Geometry
 		g.AddTriangle(math3d.Vec3{X: 0, Z: 0}, math3d.Vec3{X: 0, Z: 5}, math3d.Vec3{X: 5, Z: 0}, navbake3d.LayerAll)

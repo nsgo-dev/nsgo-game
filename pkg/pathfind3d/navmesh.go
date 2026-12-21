@@ -762,6 +762,7 @@ func (nm *NavMesh) RemoveOffMeshLink(id int) bool {
 	for i := range nm.offMeshLinks {
 		if !nm.offMeshLinks[i].removed && nm.offMeshLinks[i].link.ID == id {
 			nm.offMeshLinks[i].removed = true
+			nm.offMeshLinks[i].link.UserData = nil
 			removedAny = true
 		}
 	}

@@ -401,3 +401,81 @@ func TestNavAgent3DTiledOffMeshOnLinkCallback(t *testing.T) {
 		t.Fatalf("tiled NavAgent default off-mesh traversal did not arrive: state=%v pos=%v", agentAuto.State(), agentAuto.Pos())
 	}
 }
+
+func TestTiledNavMesh3DOffMeshSharedEdgeReturnAndAStarCycleSafety(t *testing.T) {
+	// Polygon A ([0,0..20,10]), adjacent Polygon B ([20,0..30,10]) sharing X=20,
+	// and Polygon C ([0,10..20,20]) sharing Z=10 with A.
+	// A cheap off-mesh teleport from A (1,0,1) to B (20.5,0,9.5) makes A -> B (off-mesh) ->
+	// A (shared edge at X=20) -> C (shared edge at Z=10) much cheaper than walking straight across A.
+	tm := pathfind3d.BuildTiledNavMesh([][]math3d.Vec3{
+		quadXZ(0, 0, 20, 10, 0),
+		quadXZ(20, 0, 30, 10, 0),
+		quadXZ(0, 10, 20, 20, 0),
+	}, math3d.DegToRad(45), 10)
+
+	if !tm.AddOffMeshLink(pathfind3d.NavOffMeshLink{
+		Start: math3d.Vec3{X: 1, Y: 0, Z: 1},
+		End:   math3d.Vec3{X: 20.5, Y: 0, Z: 9.5},
+		Cost:  0.5,
+		Area:  pathfind3d.NavAreaTeleport,
+		Flags: uint32(pathfind3d.NavFlagTeleport),
+		ID:    91,
+	}) {
+		t.Fatal("AddOffMeshLink failed")
+	}
+
+	start := math3d.Vec3{X: 1, Y: 0, Z: 1}
+	goal := math3d.Vec3{X: 19, Y: 0, Z: 11}
+	res := tm.FindPathWithOptions(start, goal, pathfind.PathOptions{})
+	if !res.Found {
+		t.Fatal("expected path using teleport A->B and shared-edge return B->A->C")
+	}
+	if len(res.Links) != 1 || res.Links[0].LinkID != 91 {
+		t.Fatalf("expected optimal path to cross teleport 91 and return across shared edge, got links=%+v path=%v", res.Links, res.Path)
+	}
+
+	// Verify cycle-free termination across competing cheap/expensive multi-tile links and area transitions.
+	tmArea := pathfind3d.BuildTiledNavMeshWithAreas([]pathfind3d.NavPolygonInput{
+		{Vertices: quadXZ(0, 0, 10, 10, 0), Area: pathfind3d.NavAreaMud},
+		{Vertices: quadXZ(10, 0, 20, 10, 0), Area: pathfind3d.NavAreaMud},
+		{Vertices: quadXZ(20, 0, 30, 10, 0), Area: pathfind3d.NavAreaMud},
+		{Vertices: quadXZ(0, 10, 10, 20, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(10, 10, 20, 20, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(20, 10, 30, 20, 0), Area: pathfind3d.NavAreaRoad},
+		{Vertices: quadXZ(0, 20, 10, 30, 0), Area: pathfind3d.NavAreaGrass},
+		{Vertices: quadXZ(10, 20, 20, 30, 0), Area: pathfind3d.NavAreaGrass},
+		{Vertices: quadXZ(20, 20, 30, 30, 0), Area: pathfind3d.NavAreaGrass},
+	}, math3d.DegToRad(45), 10)
+	tmArea.AddOffMeshLink(pathfind3d.NavOffMeshLink{
+		Start:         math3d.Vec3{X: 5, Y: 0, Z: 5},
+		End:           math3d.Vec3{X: 15, Y: 0, Z: 15},
+		Bidirectional: true,
+		Cost:          1,
+		ID:            1,
+	})
+	tmArea.AddOffMeshLink(pathfind3d.NavOffMeshLink{
+		Start:         math3d.Vec3{X: 15, Y: 0, Z: 5},
+		End:           math3d.Vec3{X: 25, Y: 0, Z: 25},
+		Bidirectional: true,
+		Cost:          1,
+		ID:            2,
+	})
+	filter := pathfind3d.DefaultNavFilter()
+	filter.SetAreaCost(pathfind3d.NavAreaRoad, 0.3)
+	filter.SetAreaCost(pathfind3d.NavAreaMud, 8.0)
+	pts := []math3d.Vec3{
+		{X: 2, Y: 0, Z: 2},
+		{X: 28, Y: 0, Z: 2},
+		{X: 2, Y: 0, Z: 28},
+		{X: 28, Y: 0, Z: 28},
+		{X: 15, Y: 0, Z: 15},
+	}
+	for _, s := range pts {
+		for _, g := range pts {
+			r := tmArea.FindPathWithFilterAndOptions(s, g, filter, pathfind.PathOptions{})
+			if !r.Found || len(r.Path) == 0 || len(r.Corridor) == 0 {
+				t.Fatalf("FindPath(%v -> %v) failed: %+v", s, g, r)
+			}
+		}
+	}
+}
