@@ -277,7 +277,7 @@ func encodeAnimation(name string, anim *Animation) (rawAnimation, error) {
 	if len(anim.Events) > 0 {
 		ra.Events = make([]rawEvent, len(anim.Events))
 		for i, ev := range anim.Events {
-			ra.Events[i] = rawEvent{Time: durationToSeconds(ev.Time), Name: ev.Name}
+			ra.Events[i] = rawEvent{Time: durationToSeconds(ev.Time), Name: ev.Name, Int: eventInt(ev.Int), Float: ev.Float, String: ev.String}
 		}
 	}
 	return ra, nil

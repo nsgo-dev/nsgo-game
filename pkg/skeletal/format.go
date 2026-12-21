@@ -129,12 +129,20 @@ const (
 	CurveBezier
 )
 
-// AnimationEvent marks a moment in an animation at which Skeleton.OnEvent is called, such as a footstep or a hit frame.
+// AnimationEvent marks a moment in an animation at which Skeleton.OnEvent and Skeleton.OnEventData are called, such as a footstep or a hit frame.
+//
+// Int, Float and String are optional payloads, named as Spine names them, that carry data gameplay reads when the event fires: which foot stepped, a hit's damage multiplier, a sound's clip. Their zero values mean no payload and are left out of the file.
 type AnimationEvent struct {
 	// Time is when the event fires, from 0 to the animation's Duration.
 	Time time.Duration
-	// Name is passed to Skeleton.OnEvent; it must not be empty, and several events may share it.
+	// Name is passed to Skeleton.OnEvent and Skeleton.OnEventData; it must not be empty, and several events may share it.
 	Name string
+	// Int is an optional integer payload, such as a hitbox ID.
+	Int int32
+	// Float is an optional finite number payload, such as a damage multiplier or a volume.
+	Float float32
+	// String is an optional text payload, such as "left" on a footstep or a sound clip's name.
+	String string
 }
 
 // Animation holds the bone, slot, draw-order and event timelines for one named motion.
@@ -1080,12 +1088,34 @@ type rawDrawOrderOffset struct {
 	Offset int `yaml:"offset" schema:"required"`
 }
 
-// rawEvent marks a moment in an animation at which Skeleton.OnEvent is called.
+// rawEvent marks a moment in an animation at which Skeleton.OnEvent and Skeleton.OnEventData are called.
 type rawEvent struct {
 	// Time is when the event fires in seconds, from 0 to the animation's duration.
 	Time float64 `yaml:"time" schema:"required"`
-	// Name is passed to Skeleton.OnEvent; it must not be empty.
+	// Name is passed to Skeleton.OnEvent and Skeleton.OnEventData; it must not be empty.
 	Name string `yaml:"name" schema:"required"`
+	// Int is an optional 32-bit integer payload passed to Skeleton.OnEventData, such as a hitbox ID.
+	Int eventInt `yaml:"int,omitempty"`
+	// Float is an optional finite number payload passed to Skeleton.OnEventData, such as a damage multiplier.
+	Float float32 `yaml:"float,omitempty"`
+	// String is an optional text payload passed to Skeleton.OnEventData, such as which foot stepped.
+	String string `yaml:"string,omitempty"`
+}
+
+// eventInt is an event's integer payload. Unlike a plain int32 it refuses a fractional number such as 1.5, which yaml.v3 would truncate to 1 and so lose on the next save.
+type eventInt int32
+
+// UnmarshalYAML decodes a 32-bit integer scalar and refuses any other value.
+func (i *eventInt) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
+		return fmt.Errorf("event int %q is not a whole number", n.Value)
+	}
+	var v int32
+	if err := n.Decode(&v); err != nil {
+		return err
+	}
+	*i = eventInt(v)
+	return nil
 }
 
 // rawBoneTimeline holds the optional transform tracks for one bone, applied relative to its bind pose: translate and rotate add; scale multiplies.
@@ -1385,7 +1415,10 @@ func decodeAnimation(name string, ra rawAnimation) (*Animation, error) {
 			if err != nil {
 				return nil, loaderr.Errorf(loaderr.Path("animations", name, "events", i, "time"), "give events times of 0 or more seconds, in increasing order", "%w", err)
 			}
-			anim.Events[i] = AnimationEvent{Time: t, Name: re.Name}
+			if err := checkFinite(re.Float); err != nil {
+				return nil, loaderr.Errorf(loaderr.Path("animations", name, "events", i, "float"), fixFinite, "skeletal: animation %q event %d: %w", name, i, err)
+			}
+			anim.Events[i] = AnimationEvent{Time: t, Name: re.Name, Int: int32(re.Int), Float: re.Float, String: re.String}
 		}
 	}
 

@@ -363,6 +363,7 @@ func FuzzLoadEncodeRoundTrip(f *testing.F) {
 	f.Add([]byte("version: 1\nbones: [{name: a}, {name: b, parent: a, scaleX: 0}]\nslots: [{name: s, bone: b, alpha: 0.25}]\nskins: {default: {s: {frame: \"\"}}}\nanimations: {x: {bones: {b: {scale: [{time: 0.1234567891, x: 2}]}}, slots: {s: {alpha: [{time: 0, value: 1, curve: bezier, bezier: [0.1, -3, 0.9, 4]}]}}}}\n"))
 	f.Add([]byte(`{"version": 1, "bones": [{"name": "root", "rotation": 1e-7}], "animations": {"a": {"duration": 999999.999999999}}}`))
 	f.Add([]byte(capeRigYAML))
+	f.Add([]byte(`{"version": 1, "bones": [{"name": "root"}], "animations": {"a": {"duration": 0.5, "events": [{"time": 0.25, "name": "footstep", "int": -1, "float": 0.5, "string": "left"}]}}}`))
 	f.Fuzz(func(t *testing.T, doc []byte) {
 		data, err := skeletal.Load(doc)
 		if err != nil {

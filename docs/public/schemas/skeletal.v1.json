@@ -633,7 +633,7 @@
       "additionalProperties": false
     },
     "rawEvent": {
-      "description": "rawEvent marks a moment in an animation at which Skeleton.OnEvent is called.",
+      "description": "rawEvent marks a moment in an animation at which Skeleton.OnEvent and Skeleton.OnEventData are called.",
       "type": "object",
       "properties": {
         "time": {
@@ -641,7 +641,23 @@
           "type": "number"
         },
         "name": {
-          "description": "Name is passed to Skeleton.OnEvent; it must not be empty.",
+          "description": "Name is passed to Skeleton.OnEvent and Skeleton.OnEventData; it must not be empty.",
+          "type": "string"
+        },
+        "int": {
+          "description": "Int is an optional 32-bit integer payload passed to Skeleton.OnEventData, such as a hitbox ID.",
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "float": {
+          "description": "Float is an optional finite number payload passed to Skeleton.OnEventData, such as a damage multiplier.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "string": {
+          "description": "String is an optional text payload passed to Skeleton.OnEventData, such as which foot stepped.",
           "type": "string"
         }
       },
