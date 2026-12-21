@@ -180,3 +180,147 @@ func TestBody3DControlsRejectInvalidTypesAndUnknownFields(t *testing.T) {
 		})
 	}
 }
+
+func TestBody3DAllowSleepDefaultVsExplicitFalse(t *testing.T) {
+	const raw = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: floor
+        y: -0.5
+        components:
+          body3d:
+            version: 1
+            kind: static
+          collider3d:
+            version: 1
+            shape: box
+            width: 20
+            height: 1
+            depth: 20
+      - id: sleeper
+        x: -2
+        y: 0.5
+        components:
+          body3d:
+            version: 1
+            kind: dynamic
+            mass: 1.0
+          collider3d:
+            version: 1
+            shape: box
+            width: 1
+            height: 1
+            depth: 1
+      - id: insomniac
+        x: 2
+        y: 0.5
+        components:
+          body3d:
+            version: 1
+            kind: dynamic
+            mass: 1.0
+            allowSleep: false
+          collider3d:
+            version: 1
+            shape: box
+            width: 1
+            height: 1
+            depth: 1
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	sleeper := ps.Bodies3D["sleeper"]
+	insomniac := ps.Bodies3D["insomniac"]
+	if !sleeper.AllowSleep {
+		t.Fatal("omitted allowSleep did not default to true")
+	}
+	if insomniac.AllowSleep {
+		t.Fatal("explicit allowSleep: false did not disable AllowSleep")
+	}
+	const dt = time.Second / 60
+	for range 90 {
+		ps.Step(dt)
+	}
+	if !sleeper.Sleeping {
+		t.Fatal("body with omitted allowSleep did not fall asleep")
+	}
+	if insomniac.Sleeping {
+		t.Fatal("body with allowSleep: false fell asleep")
+	}
+}
+
+func TestBody3DTriMeshSurfaceVelWiringAcrossBuilders(t *testing.T) {
+	const raw = `version: 4
+layers:
+  - name: main
+    objects:
+      - id: beltMesh
+        mesh: box
+        y: -0.5
+        scaleX: 10
+        scaleY: 1
+        scaleZ: 4
+        components:
+          body3d:
+            version: 1
+            kind: static
+            friction: 0.85
+            surfaceVelX: 4.5
+            surfaceVelZ: -1.0
+            surfaceAngVy: 0.3
+          collider3d:
+            version: 1
+            shape: trimesh
+`
+	doc, err := sceneformat.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if err := sceneformat.ValidateComponents(doc, sceneformat.PhysicsComponentRegistry()); err != nil {
+		t.Fatalf("ValidateComponents: %v", err)
+	}
+	wantSV := physics3d.Vec3{X: 4.5, Z: -1.0}
+	wantSAV := physics3d.Vec3{Y: 0.3}
+
+	// 1. BuildPhysics path.
+	built, err := sceneformat.Build(doc, nil)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	ps, err := sceneformat.BuildPhysics(built, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildPhysics: %v", err)
+	}
+	if tms := ps.World3D.TriMeshes(); len(tms) != 1 || tms[0].SurfaceVel != wantSV || tms[0].SurfaceAngularVel != wantSAV {
+		t.Fatalf("BuildPhysics TriMesh surface vel mismatch: %+v", tms)
+	}
+
+	// 2. Cloth3D BuildStaticColliders3D path.
+	sc, err := sceneformat.BuildStaticColliders3D(doc, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("BuildStaticColliders3D: %v", err)
+	}
+	if len(sc.TriMeshes) != 1 || sc.TriMeshes[0].SurfaceVel != wantSV || sc.TriMeshes[0].SurfaceAngularVel != wantSAV {
+		t.Fatalf("BuildStaticColliders3D TriMesh surface vel mismatch: %+v", sc.TriMeshes)
+	}
+
+	// 3. Ragdoll AddStaticColliders3D path.
+	wRag := physics3d.NewWorld()
+	if err := sceneformat.AddStaticColliders3D(wRag, doc, sceneformat.StaticColliders3DOptions{}); err != nil {
+		t.Fatalf("AddStaticColliders3D: %v", err)
+	}
+	if tms := wRag.TriMeshes(); len(tms) != 1 || tms[0].SurfaceVel != wantSV || tms[0].SurfaceAngularVel != wantSAV {
+		t.Fatalf("AddStaticColliders3D TriMesh surface vel mismatch: %+v", tms)
+	}
+}

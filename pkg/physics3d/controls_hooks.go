@@ -157,7 +157,7 @@ func activeLinearInvMassAlong(b *Body, d Vec3) float32 {
 		return 0
 	}
 	md := maskLinearVec(d, locks)
-	return invM * md.LenSq()
+	return float32(invM * md.LenSq())
 }
 
 // activeLinearInvMassPairAlong returns the combined linear inverse effective
@@ -467,6 +467,16 @@ func (w *World) runPreSolve(contacts []solverContact, currentPairs map[contactKe
 			sc.friction = fric
 			sc.restitution = rest
 			sc.tangentVel = tvel
+			if fric == 0 {
+				sc.tangentImpulse = Vec3{}
+			} else if fric < c0.friction {
+				maxT := fric * sc.normalImpulse
+				if maxT <= 0 {
+					sc.tangentImpulse = Vec3{}
+				} else if tLenSq := sc.tangentImpulse.LenSq(); tLenSq > float32(maxT*maxT) {
+					sc.tangentImpulse = sc.tangentImpulse.Scale(maxT / sqrt32(tLenSq))
+				}
+			}
 			if restChanged {
 				vn := pointVel(sc.a, sc.rA).Sub(pointVel(sc.b, sc.rB)).Dot(sc.normal)
 				if vn < -restitutionVelThreshold {

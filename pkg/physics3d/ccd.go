@@ -612,192 +612,230 @@ func (w *World) sweepFastBody(
 	}
 	supportSlop := max(float64(ext*0.05), ccdSupportSlopMin3D)
 
-	targetSep, _ := ccdTargetSep3D(ext)
-	var best ccdHit3D
-	best.t = math.Inf(1)
+	defer func() {
+		clear(candBodies)
+		clear(candTMs)
+		clear(candHFs)
+		clear(candVoxels)
+		w.ccd.candBodies = candBodies[:0]
+		w.ccd.candTMs = candTMs[:0]
+		w.ccd.candHFs = candHFs[:0]
+		w.ccd.candVoxels = candVoxels[:0]
+		w.ccd.supports = supports[:0]
+	}()
 
-	sweepPiece := func(childIdx int, childShape Shape, childOffset Vec3, childRot Quat, childReach, childExt float64, layerA, maskA LayerMask) {
-		cTargetSep, cTol := ccdTargetSep3D(childExt)
-		if cTargetSep < targetSep {
-			targetSep = cTargetSep
-		}
-		evalA := func(t float64) cvx {
-			p, r := mot.poseAt(t)
-			if childIdx < 0 {
-				return toCvx(childShape.Transformed(p, r))
-			}
-			cc := CompoundChild{Shape: childShape, Offset: childOffset, Rot: childRot}
-			return toCvx(cc.WorldShape(p, r))
-		}
-		var childStartShape Shape
-		if childIdx < 0 {
-			childStartShape = childShape.Transformed(pos0, rot0)
-		} else {
-			cc := CompoundChild{Shape: childShape, Offset: childOffset, Rot: childRot}
-			childStartShape = cc.WorldShape(pos0, rot0)
-		}
-		childBounds0 := childStartShape.Bounds()
-		var childSwept Box
-		if !mot.hasRot {
-			childSwept = unionBounds(childBounds0, childBounds0.Translated(mot.pos1.Sub(mot.pos0)))
-		} else {
-			childSwept = sweptBounds
-		}
-
-		// 1. Candidate bodies.
-		for i := range candBodies {
-			cb := &candBodies[i]
-			o := cb.body
-			if !aabbOverlap(childSwept, cb.bounds) {
+	type ccdDisabledTarget struct {
+		kind     ccdHitKind
+		targetID int
+		childA   int
+		childB   int
+	}
+	var disabled []ccdDisabledTarget
+	isDisabled := func(kind ccdHitKind, targetID, childA, childB int) bool {
+		for _, d := range disabled {
+			if d.kind != kind || d.targetID != targetID {
 				continue
 			}
-			var oMot ccdMotion3D
-			var oReach float64
-			if cb.moves {
-				oMot = makeCCDMotion3D(o, cb.pos0, cb.rot0, dtSec)
-				oReach, _ = shapeCoreReach(o.Shape, o.CenterOfMass)
+			if kind != ccdHitBody || (d.childA == childA && d.childB == childB) {
+				return true
 			}
-			testTargetChild := func(childB int, targetLocal Shape, targetOff Vec3, targetRot Quat, targetWorld Shape, layerB, maskB LayerMask) {
-				if !canCollideMasks(layerA, maskA, layerB, maskB) {
-					return
+		}
+		return false
+	}
+
+	var targetSep float64
+	var best ccdHit3D
+	var overrideRest float32
+	hasOverrideRest := false
+
+	const maxCCDPreSolveSkips = 64
+	for range maxCCDPreSolveSkips + 1 {
+		targetSep, _ = ccdTargetSep3D(ext)
+		best = ccdHit3D{t: math.Inf(1)}
+
+		sweepPiece := func(childIdx int, childShape Shape, childOffset Vec3, childRot Quat, childReach, childExt float64, layerA, maskA LayerMask) {
+			cTargetSep, cTol := ccdTargetSep3D(childExt)
+			if cTargetSep < targetSep {
+				targetSep = cTargetSep
+			}
+			evalA := func(t float64) cvx {
+				p, r := mot.poseAt(t)
+				if childIdx < 0 {
+					return toCvx(childShape.Transformed(p, r))
 				}
-				if !cb.moves {
-					if !aabbOverlap(childSwept, targetWorld.Bounds()) {
+				cc := CompoundChild{Shape: childShape, Offset: childOffset, Rot: childRot}
+				return toCvx(cc.WorldShape(p, r))
+			}
+			var childStartShape Shape
+			if childIdx < 0 {
+				childStartShape = childShape.Transformed(pos0, rot0)
+			} else {
+				cc := CompoundChild{Shape: childShape, Offset: childOffset, Rot: childRot}
+				childStartShape = cc.WorldShape(pos0, rot0)
+			}
+			childBounds0 := childStartShape.Bounds()
+			var childSwept Box
+			if !mot.hasRot {
+				childSwept = unionBounds(childBounds0, childBounds0.Translated(mot.pos1.Sub(mot.pos0)))
+			} else {
+				childSwept = sweptBounds
+			}
+
+			// 1. Candidate bodies.
+			for i := range candBodies {
+				cb := &candBodies[i]
+				o := cb.body
+				if !aabbOverlap(childSwept, cb.bounds) {
+					continue
+				}
+				var oMot ccdMotion3D
+				var oReach float64
+				if cb.moves {
+					oMot = makeCCDMotion3D(o, cb.pos0, cb.rot0, dtSec)
+					oReach, _ = shapeCoreReach(o.Shape, o.CenterOfMass)
+				}
+				testTargetChild := func(childB int, targetLocal Shape, targetOff Vec3, targetRot Quat, targetWorld Shape, layerB, maskB LayerMask) {
+					if len(disabled) > 0 && isDisabled(ccdHitBody, o.ID, childIdx, childB) {
 						return
 					}
-					oCvx := toCvx(targetWorld)
-					if !oCvx.valid() {
+					if !canCollideMasks(layerA, maskA, layerB, maskB) {
 						return
 					}
-					if o.Static && behindSupport3D(&oCvx, supports, supportSlop) {
+					if !cb.moves {
+						if !aabbOverlap(childSwept, targetWorld.Bounds()) {
+							return
+						}
+						oCvx := toCvx(targetWorld)
+						if !oCvx.valid() {
+							return
+						}
+						if o.Static && behindSupport3D(&oCvx, supports, supportSlop) {
+							return
+						}
+						if t, n, pt, hit := sweepConvexVsStatic3D(b.Bullet, evalA, &oCvx, &mot, childReach, childExt, cTargetSep, cTol, best.t); hit {
+							cand := ccdHit3D{
+								found:    true,
+								t:        t,
+								n:        n,
+								point:    pt,
+								kind:     ccdHitBody,
+								targetID: o.ID,
+								childA:   childIdx,
+								childB:   childB,
+								body:     o,
+							}
+							if cand.betterThan(best) {
+								best = cand
+							}
+						}
 						return
 					}
-					if t, n, pt, hit := sweepConvexVsStatic3D(b.Bullet, evalA, &oCvx, &mot, childReach, childExt, cTargetSep, cTol, best.t); hit {
+					evalB := func(t float64) cvx {
+						p, r := oMot.poseAt(t)
+						if childB < 0 {
+							return toCvx(targetLocal.Transformed(p, r))
+						}
+						cc := CompoundChild{Shape: targetLocal, Offset: targetOff, Rot: targetRot}
+						return toCvx(cc.WorldShape(p, r))
+					}
+					if t, n, pt, hit := sweepConvexVsMoving3D(b.Bullet, evalA, evalB, &mot, &oMot, childReach, oReach, childExt, cTargetSep, cTol, best.t); hit {
 						cand := ccdHit3D{
-							found:    true,
-							t:        t,
-							n:        n,
-							point:    pt,
-							kind:     ccdHitBody,
-							targetID: o.ID,
-							childA:   childIdx,
-							childB:   childB,
-							body:     o,
+							found:       true,
+							t:           t,
+							n:           n,
+							point:       pt,
+							kind:        ccdHitBody,
+							targetID:    o.ID,
+							childA:      childIdx,
+							childB:      childB,
+							body:        o,
+							targetPos0:  cb.pos0,
+							targetRot0:  cb.rot0,
+							targetMoves: true,
 						}
 						if cand.betterThan(best) {
 							best = cand
 						}
 					}
-					return
 				}
-				evalB := func(t float64) cvx {
-					p, r := oMot.poseAt(t)
-					if childB < 0 {
-						return toCvx(targetLocal.Transformed(p, r))
-					}
-					cc := CompoundChild{Shape: targetLocal, Offset: targetOff, Rot: targetRot}
-					return toCvx(cc.WorldShape(p, r))
-				}
-				if t, n, pt, hit := sweepConvexVsMoving3D(b.Bullet, evalA, evalB, &mot, &oMot, childReach, oReach, childExt, cTargetSep, cTol, best.t); hit {
-					cand := ccdHit3D{
-						found:       true,
-						t:           t,
-						n:           n,
-						point:       pt,
-						kind:        ccdHitBody,
-						targetID:    o.ID,
-						childA:      childIdx,
-						childB:      childB,
-						body:        o,
-						targetPos0:  cb.pos0,
-						targetRot0:  cb.rot0,
-						targetMoves: true,
-					}
-					if cand.betterThan(best) {
-						best = cand
+
+				if o.Shape.Kind != ShapeCompound {
+					testTargetChild(-1, o.Shape, Vec3{}, Quat{}, cb.shape, o.Layer, o.Mask)
+				} else {
+					for cj, oc := range o.Shape.Children {
+						if oc.Trigger {
+							continue
+						}
+						layerB, maskB, _ := o.childEffective(cj)
+						var tw Shape
+						if !cb.moves && cj < len(cb.shape.Children) {
+							tw = cb.shape.Children[cj].LocalShape()
+						} else if !cb.moves {
+							tw = oc.WorldShape(o.Pos, o.Rot)
+						}
+						testTargetChild(cj, oc.Shape, oc.Offset, oc.Rot, tw, layerB, maskB)
 					}
 				}
 			}
 
-			if o.Shape.Kind != ShapeCompound {
-				testTargetChild(-1, o.Shape, Vec3{}, Quat{}, cb.shape, o.Layer, o.Mask)
-			} else {
-				for cj, oc := range o.Shape.Children {
-					if oc.Trigger {
-						continue
-					}
-					layerB, maskB, _ := o.childEffective(cj)
-					var tw Shape
-					if !cb.moves && cj < len(cb.shape.Children) {
-						tw = cb.shape.Children[cj].LocalShape()
-					} else if !cb.moves {
-						tw = oc.WorldShape(o.Pos, o.Rot)
-					}
-					testTargetChild(cj, oc.Shape, oc.Offset, oc.Rot, tw, layerB, maskB)
+			// 2. Candidate triangle meshes (BVH-accelerated, ray-pruned when translating).
+			for _, tm := range candTMs {
+				if len(disabled) > 0 && isDisabled(ccdHitTriMesh, tm.ID, childIdx, -1) {
+					continue
 				}
+				if !canCollideMasks(layerA, maskA, tm.Layer, tm.Mask) || !aabbOverlap(childSwept, tm.Bounds) || len(tm.nodes) == 0 {
+					continue
+				}
+				sweepTriMeshCCD(b.Bullet, tm, evalA, &mot, childBounds0, childSwept, childReach, childExt, cTargetSep, cTol, supports, supportSlop, childIdx, &best)
+			}
+
+			// 3. Candidate heightfields.
+			for _, hf := range candHFs {
+				if len(disabled) > 0 && isDisabled(ccdHitHeightfield, hf.ID, childIdx, -1) {
+					continue
+				}
+				if !canCollideMasks(layerA, maskA, hf.Layer, hf.Mask) || !aabbOverlap(childSwept, hf.Bounds) {
+					continue
+				}
+				sweepHeightfieldCCD(b.Bullet, hf, evalA, &mot, childBounds0, childSwept, childReach, childExt, cTargetSep, cTol, supports, supportSlop, childIdx, &best)
+			}
+
+			// 4. Candidate voxel colliders.
+			for _, vc := range candVoxels {
+				if len(disabled) > 0 && isDisabled(ccdHitVoxel, vc.ID, childIdx, -1) {
+					continue
+				}
+				if !canCollideMasks(layerA, maskA, vc.Layer, vc.Mask) {
+					continue
+				}
+				sweepVoxelCCD(b.Bullet, vc, evalA, &mot, childBounds0, childSwept, childReach, childExt, cTargetSep, cTol, supports, supportSlop, childIdx, &best)
 			}
 		}
 
-		// 2. Candidate triangle meshes (BVH-accelerated, ray-pruned when translating).
-		for _, tm := range candTMs {
-			if !canCollideMasks(layerA, maskA, tm.Layer, tm.Mask) || !aabbOverlap(childSwept, tm.Bounds) || len(tm.nodes) == 0 {
-				continue
+		if !bIsCompound {
+			sweepPiece(-1, b.Shape, Vec3{}, Quat{}, reach, ext, b.Layer, b.Mask)
+		} else {
+			for ci, c := range b.Shape.Children {
+				if c.Trigger {
+					continue
+				}
+				ce := shapeMinExtent(c.Shape)
+				if ce <= 0 {
+					continue
+				}
+				cr, _ := shapeCoreReach(c.LocalShape(), b.CenterOfMass)
+				layerA, maskA, _ := b.childEffective(ci)
+				sweepPiece(ci, c.Shape, c.Offset, c.Rot, cr, float64(ce), layerA, maskA)
 			}
-			sweepTriMeshCCD(b.Bullet, tm, evalA, &mot, childBounds0, childSwept, childReach, childExt, cTargetSep, cTol, supports, supportSlop, childIdx, &best)
 		}
 
-		// 3. Candidate heightfields.
-		for _, hf := range candHFs {
-			if !canCollideMasks(layerA, maskA, hf.Layer, hf.Mask) || !aabbOverlap(childSwept, hf.Bounds) {
-				continue
-			}
-			sweepHeightfieldCCD(b.Bullet, hf, evalA, &mot, childBounds0, childSwept, childReach, childExt, cTargetSep, cTol, supports, supportSlop, childIdx, &best)
+		if !best.found {
+			return
+		}
+		if w.PreSolve == nil {
+			break
 		}
 
-		// 4. Candidate voxel colliders.
-		for _, vc := range candVoxels {
-			if !canCollideMasks(layerA, maskA, vc.Layer, vc.Mask) {
-				continue
-			}
-			sweepVoxelCCD(b.Bullet, vc, evalA, &mot, childBounds0, childSwept, childReach, childExt, cTargetSep, cTol, supports, supportSlop, childIdx, &best)
-		}
-	}
-
-	if !bIsCompound {
-		sweepPiece(-1, b.Shape, Vec3{}, Quat{}, reach, ext, b.Layer, b.Mask)
-	} else {
-		for ci, c := range b.Shape.Children {
-			if c.Trigger {
-				continue
-			}
-			ce := shapeMinExtent(c.Shape)
-			if ce <= 0 {
-				continue
-			}
-			cr, _ := shapeCoreReach(c.LocalShape(), b.CenterOfMass)
-			layerA, maskA, _ := b.childEffective(ci)
-			sweepPiece(ci, c.Shape, c.Offset, c.Rot, cr, float64(ce), layerA, maskA)
-		}
-	}
-
-	// Clear pointer references in scratch slices before returning.
-	clear(candBodies)
-	clear(candTMs)
-	clear(candHFs)
-	clear(candVoxels)
-	w.ccd.candBodies = candBodies[:0]
-	w.ccd.candTMs = candTMs[:0]
-	w.ccd.candHFs = candHFs[:0]
-	w.ccd.candVoxels = candVoxels[:0]
-	w.ccd.supports = supports[:0]
-
-	if !best.found {
-		return
-	}
-
-	var overrideRest float32
-	hasOverrideRest := false
-	if w.PreSolve != nil {
 		var defFric, defRest float32
 		switch {
 		case best.body != nil:
@@ -841,11 +879,22 @@ func (w *World) sweepFastBody(
 			Restitution: defRest,
 		}
 		w.PreSolve(&psc)
-		if psc.disabled {
-			return
+		if !psc.disabled {
+			overrideRest = sanitizeRestitution(psc.Restitution)
+			hasOverrideRest = true
+			break
 		}
-		overrideRest = sanitizeRestitution(psc.Restitution)
-		hasOverrideRest = true
+		disabled = append(disabled, ccdDisabledTarget{
+			kind:     best.kind,
+			targetID: best.targetID,
+			childA:   best.childA,
+			childB:   best.childB,
+		})
+		best = ccdHit3D{}
+	}
+
+	if !best.found {
+		return
 	}
 
 	// Place b at the earliest time of impact (already separated by targetSep).

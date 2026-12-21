@@ -8,10 +8,18 @@ func DiagSymMat3(diag Vec3) SymMat3 {
 }
 
 // Solve solves the symmetric linear system m * x = rhs in float64 without FMA
-// contraction, returning the zero vector when m is singular or non-finite.
+// contraction. When m is rank-deficient (e.g. due to partial AllowedDOFs locks
+// on a joint mass or inverse inertia matrix), it solves the active rank-2 or
+// rank-1 principal submatrix (minimum-norm pseudoinverse) and leaves locked
+// directions at 0. Returns the zero vector when all diagonals vanish or inputs
+// are non-finite.
 func (m SymMat3) Solve(rhs Vec3) Vec3 {
+	if !isFiniteSymMat3(m) || !isFiniteVec(rhs) {
+		return Vec3{}
+	}
 	a, b, c := float64(m.XX), float64(m.XY), float64(m.XZ)
 	d, e, f := float64(m.YY), float64(m.YZ), float64(m.ZZ)
+	rx, ry, rz := float64(rhs.X), float64(rhs.Y), float64(rhs.Z)
 
 	c00 := float64(d*f) - float64(e*e)
 	c01 := float64(c*e) - float64(b*f)
@@ -21,15 +29,134 @@ func (m SymMat3) Solve(rhs Vec3) Vec3 {
 	c22 := float64(a*d) - float64(b*b)
 
 	det := float64(float64(a*c00)+float64(b*c01)) + float64(c*c02)
-	if math.IsNaN(det) || math.IsInf(det, 0) || math.Abs(det) <= 1e-18 {
+	if math.IsNaN(det) || math.IsInf(det, 0) {
 		return Vec3{}
 	}
-	invDet := 1.0 / det
-	rx, ry, rz := float64(rhs.X), float64(rhs.Y), float64(rhs.Z)
-	out := Vec3{
-		X: float32((float64(float64(c00*rx)+float64(c01*ry)) + float64(c02*rz)) * invDet),
-		Y: float32((float64(float64(c01*rx)+float64(c11*ry)) + float64(c12*rz)) * invDet),
-		Z: float32((float64(float64(c02*rx)+float64(c12*ry)) + float64(c22*rz)) * invDet),
+	if math.Abs(det) > 1e-18 {
+		invDet := 1.0 / det
+		out := Vec3{
+			X: float32((float64(float64(c00*rx)+float64(c01*ry)) + float64(c02*rz)) * invDet),
+			Y: float32((float64(float64(c01*rx)+float64(c11*ry)) + float64(c12*rz)) * invDet),
+			Z: float32((float64(float64(c02*rx)+float64(c12*ry)) + float64(c22*rz)) * invDet),
+		}
+		if !isFiniteVec(out) {
+			return Vec3{}
+		}
+		return out
+	}
+
+	// Rank-2 fallback: choose the best-conditioned 2x2 principal submatrix whose
+	// active diagonals exceed 1e-12. When all three diagonals are active (oblique
+	// nullspace), project rhs onto the column space using the cofactor nullspace
+	// vector and remove the nullspace component from x for the minimum-norm solve.
+	const diagEps = 1e-12
+	const det2Eps = 1e-18
+	ax, ay, az := a > diagEps, d > diagEps, f > diagEps
+	bestK := -1
+	bestMinor := det2Eps
+	if ay && az && math.Abs(c00) > bestMinor {
+		bestK = 0
+		bestMinor = math.Abs(c00)
+	}
+	if ax && az && math.Abs(c11) > bestMinor {
+		bestK = 1
+		bestMinor = math.Abs(c11)
+	}
+	if ax && ay && math.Abs(c22) > bestMinor {
+		bestK = 2
+	}
+	if bestK >= 0 {
+		var nx, ny, nz float64
+		switch bestK {
+		case 0:
+			nx, ny, nz = c00, c01, c02
+		case 1:
+			nx, ny, nz = c01, c11, c12
+		case 2:
+			nx, ny, nz = c02, c12, c22
+		}
+		nLenSq := float64(float64(nx*nx)+float64(ny*ny)) + float64(nz*nz)
+		px, py, pz := rx, ry, rz
+		useNullProj := ax && ay && az && nLenSq > 1e-30
+		if useNullProj {
+			invNLenSq := 1.0 / nLenSq
+			dotRN := (float64(float64(rx*nx)+float64(ry*ny)) + float64(rz*nz)) * invNLenSq
+			px = rx - float64(dotRN*nx)
+			py = ry - float64(dotRN*ny)
+			pz = rz - float64(dotRN*nz)
+		}
+		var x, y, z float64
+		switch bestK {
+		case 0:
+			invD2 := 1.0 / c00
+			y = (float64(f*py) - float64(e*pz)) * invD2
+			z = (float64(d*pz) - float64(e*py)) * invD2
+		case 1:
+			invD2 := 1.0 / c11
+			x = (float64(f*px) - float64(c*pz)) * invD2
+			z = (float64(a*pz) - float64(c*px)) * invD2
+		case 2:
+			invD2 := 1.0 / c22
+			x = (float64(d*px) - float64(b*py)) * invD2
+			y = (float64(a*py) - float64(b*px)) * invD2
+		}
+		if useNullProj {
+			invNLenSq := 1.0 / nLenSq
+			dotXN := (float64(float64(x*nx)+float64(y*ny)) + float64(z*nz)) * invNLenSq
+			x = x - float64(dotXN*nx)
+			y = y - float64(dotXN*ny)
+			z = z - float64(dotXN*nz)
+		}
+		out := Vec3{X: float32(x), Y: float32(y), Z: float32(z)}
+		if !isFiniteVec(out) {
+			return Vec3{}
+		}
+		return out
+	}
+
+	// Rank-1 fallback: axis-aligned single active diagonal or oblique rank-1 PSD
+	// matrix M = v*v^T where M^+ * rhs = (M * rhs) / tr(M)^2.
+	activeCount := 0
+	if ax {
+		activeCount++
+	}
+	if ay {
+		activeCount++
+	}
+	if az {
+		activeCount++
+	}
+	if activeCount == 0 {
+		return Vec3{}
+	}
+	var out Vec3
+	if activeCount == 1 {
+		switch {
+		case ax:
+			out.X = float32(rx / a)
+		case ay:
+			out.Y = float32(ry / d)
+		case az:
+			out.Z = float32(rz / f)
+		}
+	} else {
+		tr := float64(a+d) + f
+		if tr <= diagEps {
+			return Vec3{}
+		}
+		invTr2 := 1.0 / float64(tr*tr)
+		mx := float64(float64(a*rx)+float64(b*ry)) + float64(c*rz)
+		my := float64(float64(b*rx)+float64(d*ry)) + float64(e*rz)
+		mz := float64(float64(c*rx)+float64(e*ry)) + float64(f*rz)
+		if ax {
+			out.X = float32(mx * invTr2)
+		}
+		if ay {
+			out.Y = float32(my * invTr2)
+		}
+		if az {
+			out.Z = float32(mz * invTr2)
+		}
 	}
 	if !isFiniteVec(out) {
 		return Vec3{}

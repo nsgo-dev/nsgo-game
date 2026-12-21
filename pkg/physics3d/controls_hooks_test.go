@@ -937,3 +937,406 @@ func TestSnapshotV8RoundTripAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedDOFsPartialLocksAllSevenJointTypes(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("BallJoint with partial linear+angular lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		anchor := w.AddBody(physics3d.NewStaticBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{Y: 5}))
+		bobDef := physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.3}), physics3d.Vec3{X: 2, Y: 5}, 1.0)
+		bobDef.AllowedDOFs = physics3d.LockLinearZ | physics3d.LockAngularX | physics3d.LockAngularY
+		bob := w.AddBody(bobDef)
+		w.AddJoint(physics3d.NewBallJoint(anchor, bob, physics3d.Vec3{}, physics3d.Vec3{X: -2}))
+		for range 45 {
+			w.Step(dt)
+		}
+		if math.Abs(float64(bob.Pos.Z)) > 1e-4 {
+			t.Fatalf("BallJoint bob drifted in locked Z: %v", bob.Pos.Z)
+		}
+		dist := bob.Pos.Sub(anchor.Pos).Len()
+		if math.Abs(float64(dist-2.0)) > 0.12 {
+			t.Fatalf("BallJoint did not hold anchor distance on partial lock: dist=%v pos=%+v", dist, bob.Pos)
+		}
+		if bob.Pos.Y > 4.6 {
+			t.Fatalf("BallJoint bob failed to swing under gravity: pos=%+v", bob.Pos)
+		}
+	})
+
+	t.Run("FixedJoint with partial angular lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		base := w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{}))
+		armDef := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{X: 1.5}, 1.0)
+		armDef.AllowedDOFs = physics3d.LockAngularX
+		arm := w.AddBody(armDef)
+		w.AddJoint(physics3d.NewFixedJoint(base, arm, physics3d.Vec3{X: 0.75}, physics3d.Vec3{X: -0.75}))
+		arm.ApplyTorque(physics3d.Vec3{Y: 20, Z: 20})
+		for range 30 {
+			w.Step(dt)
+		}
+		// Orientation must stay tightly aligned on unlocked Y/Z axes (rank-deficient SymMat3.Solve).
+		fwd := arm.Rot.RotateVec(physics3d.Vec3{X: 1})
+		if fwd.X < 0.98 || math.Abs(float64(arm.Pos.X-1.5)) > 0.08 {
+			t.Fatalf("FixedJoint broke under partial angular lock: fwd=%+v pos=%+v angVel=%+v", fwd, arm.Pos, arm.AngVel)
+		}
+	})
+
+	t.Run("HingeJoint with single-axis perpendicular angular lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		frame := w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.5, Z: 0.2}}), physics3d.Vec3{}))
+		doorDef := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 1.0, Y: 0.5, Z: 0.1}}), physics3d.Vec3{X: 1.0}, 1.0)
+		// Hinge axis is Z; locking X makes the 2x2 perpendicular (X,Y) block singular while Y must remain locked by the hinge.
+		doorDef.AllowedDOFs = physics3d.LockAngularX
+		doorDef.AngVel = physics3d.Vec3{Y: 6.0, Z: 2.0}
+		door := w.AddBody(doorDef)
+		w.AddJoint(physics3d.NewHingeJoint(frame, door, physics3d.Vec3{}, physics3d.Vec3{X: -1.0}, physics3d.Vec3{Z: 1}))
+		for range 20 {
+			w.Step(dt)
+		}
+		if math.Abs(float64(door.AngVel.Y)) > 0.25 {
+			t.Fatalf("HingeJoint failed to kill perpendicular AngVel.Y when X was locked: AngVel=%+v", door.AngVel)
+		}
+		if math.Abs(float64(door.AngVel.Z)) < 0.5 {
+			t.Fatalf("HingeJoint stopped unlocked Z hinge spin: AngVel=%+v", door.AngVel)
+		}
+	})
+
+	t.Run("SliderJoint with partial angular and linear lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{X: 6.0, Y: -9.81, Z: 4.0}
+		rail := w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{}))
+		carDef := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}}), physics3d.Vec3{}, 1.0)
+		carDef.AllowedDOFs = physics3d.LockLinearZ | physics3d.LockAngularX
+		car := w.AddBody(carDef)
+		w.AddJoint(physics3d.NewSliderJoint(rail, car, physics3d.Vec3{}, physics3d.Vec3{}, physics3d.Vec3{X: 1}))
+		for range 30 {
+			w.Step(dt)
+		}
+		if car.Pos.X < 0.4 || math.Abs(float64(car.Pos.Y)) > 0.08 || math.Abs(float64(car.Pos.Z)) > 1e-4 {
+			t.Fatalf("SliderJoint misbehaved under partial locks: pos=%+v", car.Pos)
+		}
+	})
+
+	t.Run("SixDOFJoint with partial angular and linear lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{Y: -9.81}
+		base := w.AddBody(physics3d.NewStaticBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}), physics3d.Vec3{}))
+		partDef := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.4, Y: 0.4, Z: 0.4}}), physics3d.Vec3{X: 1.0}, 1.0)
+		partDef.AllowedDOFs = physics3d.LockLinearZ | physics3d.LockAngularX
+		part := w.AddBody(partDef)
+		j := physics3d.NewSixDOFJoint(base, part, physics3d.Vec3{X: 1.0}, physics3d.Vec3{})
+		for i := range 3 {
+			j.Linear[i].Mode = physics3d.AxisLocked
+			j.Angular[i].Mode = physics3d.AxisLocked
+		}
+		w.AddJoint(j)
+		part.ApplyTorque(physics3d.Vec3{Y: 15, Z: 15})
+		for range 30 {
+			w.Step(dt)
+		}
+		if math.Abs(float64(part.Pos.Y)) > 0.1 || math.Abs(float64(part.Pos.Z)) > 1e-4 {
+			t.Fatalf("SixDOFJoint drifted under partial locks: pos=%+v", part.Pos)
+		}
+	})
+
+	t.Run("SwingTwistJoint with partial angular lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{Y: -9.81}
+		anchor := w.AddBody(physics3d.NewStaticBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.2}), physics3d.Vec3{Y: 4}))
+		limbDef := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.2, Y: 0.6, Z: 0.2}}), physics3d.Vec3{X: 1.0, Y: 4}, 1.0)
+		limbDef.AllowedDOFs = physics3d.LockLinearZ | physics3d.LockAngularX
+		limb := w.AddBody(limbDef)
+		j := physics3d.NewSwingTwistJoint(anchor, limb, physics3d.Vec3{}, physics3d.Vec3{X: -1.0}, physics3d.Vec3{X: 1})
+		j.EnableSwingLimits = true
+		j.SwingMin1, j.SwingMax1 = -0.2, 0.2
+		j.SwingMin2, j.SwingMax2 = -0.2, 0.2
+		j.MotorTargetVel = physics3d.Vec3{Y: 2.0}
+		j.MotorMaxTorque = 20
+		w.AddJoint(j)
+		for range 30 {
+			w.Step(dt)
+		}
+		dist := limb.Pos.Sub(anchor.Pos).Len()
+		if math.Abs(float64(dist-1.0)) > 0.12 || math.Abs(float64(limb.Pos.Z)) > 1e-4 {
+			t.Fatalf("SwingTwistJoint anchor broke under partial lock: dist=%v pos=%+v", dist, limb.Pos)
+		}
+	})
+
+	t.Run("PathJoint with partial linear and angular lock", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{X: 5.0, Y: -9.81}
+		track := w.AddBody(physics3d.NewStaticBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.1}), physics3d.Vec3{}))
+		cartDef := physics3d.NewDynamicBody(physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.3, Y: 0.3, Z: 0.3}}), physics3d.Vec3{X: 1, Y: 0}, 1.0)
+		cartDef.AllowedDOFs = physics3d.LockLinearZ | physics3d.LockAngularX
+		cart := w.AddBody(cartDef)
+		pj, err := physics3d.NewPathJoint(track, cart, physics3d.Vec3{}, []physics3d.Vec3{{X: 0}, {X: 5}}, false)
+		if err != nil {
+			t.Fatalf("NewPathJoint: %v", err)
+		}
+		w.AddJoint(pj)
+		for range 30 {
+			w.Step(dt)
+		}
+		if cart.Pos.X < 1.3 || math.Abs(float64(cart.Pos.Y)) > 0.1 || math.Abs(float64(cart.Pos.Z)) > 1e-4 {
+			t.Fatalf("PathJoint failed under partial locks: pos=%+v", cart.Pos)
+		}
+	})
+}
+
+func TestShouldCollideSleepWakeAndAreaFilter(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("flipping ShouldCollide false wakes sleeping resting body on step 1", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		floor := w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 0.5, Z: 5}}),
+			physics3d.Vec3{Y: -0.5},
+		))
+		box := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+			physics3d.Vec3{Y: 0.5},
+			1.0,
+		))
+		allow := true
+		w.ShouldCollide = func(a, b *physics3d.Body) bool {
+			if (a == floor && b == box) || (a == box && b == floor) {
+				return allow
+			}
+			return true
+		}
+		for range 90 {
+			w.Step(dt)
+		}
+		if !box.Sleeping {
+			t.Fatalf("expected box to fall asleep on floor, Vel=%+v", box.Vel)
+		}
+		restY := box.Pos.Y
+
+		allow = false
+		w.Step(dt)
+		if box.Sleeping {
+			t.Fatal("box stayed asleep on step 1 after ShouldCollide flipped false")
+		}
+		if box.Pos.Y >= restY {
+			t.Fatalf("box did not begin falling on step 1: restY=%v nowY=%v", restY, box.Pos.Y)
+		}
+	})
+
+	t.Run("ShouldCollide filters active Area trigger gravity and wakes sleepers on flip", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		areaDef := physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 5, Z: 5}}),
+			physics3d.Vec3{Y: 2},
+		)
+		areaDef.IsTrigger = true
+		areaDef.Area = physics3d.AreaSettings{
+			GravityMode: physics3d.AreaOverrideReplace,
+			Gravity:     physics3d.Vec3{Y: 20},
+		}
+		area := w.AddBody(areaDef)
+		ball := w.AddBody(physics3d.NewDynamicBody(
+			physics3d.SphereShape(physics3d.Sphere{Radius: 0.4}),
+			physics3d.Vec3{Y: 2},
+			1.0,
+		))
+
+		w.ShouldCollide = func(a, b *physics3d.Body) bool {
+			return !((a == area && b == ball) || (a == ball && b == area))
+		}
+		for range 20 {
+			w.Step(dt)
+		}
+		if ball.Pos.Y >= 2.0 || ball.Vel.Y >= 0 {
+			t.Fatalf("filtered Area trigger still pushed ball upward: Pos=%+v Vel=%+v", ball.Pos, ball.Vel)
+		}
+	})
+}
+
+func TestRuntimeAllowedDOFsAndLockRotationUnlockWakesAllSleepingStable(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("unlocking AllowedDOFs wakes allSleepingStable midair body", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		boxDef := physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+			physics3d.Vec3{Y: 5},
+			1.0,
+		)
+		boxDef.AllowedDOFs = physics3d.LockLinearAll
+		box := w.AddBody(boxDef)
+		for range 90 {
+			w.Step(dt)
+		}
+		if !box.Sleeping {
+			t.Fatal("expected LockLinearAll midair box to fall asleep")
+		}
+		// Step a few extra frames so allSleepingStable fast path is definitely engaged.
+		for range 5 {
+			w.Step(dt)
+		}
+
+		box.AllowedDOFs = physics3d.DOFsAll
+		w.Step(dt)
+		if box.Sleeping {
+			t.Fatal("box stayed asleep after AllowedDOFs was unlocked")
+		}
+		if box.Pos.Y >= 5.0 {
+			t.Fatalf("box did not fall after unlocking AllowedDOFs: Pos=%+v", box.Pos)
+		}
+	})
+
+	t.Run("unlocking LockRotation wakes allSleepingStable body", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 5, Y: 0.5, Z: 5}}),
+			physics3d.Vec3{Y: -0.5},
+		))
+		boxDef := physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+			physics3d.Vec3{Y: 0.5},
+			1.0,
+		)
+		boxDef.LockRotation = true
+		box := w.AddBody(boxDef)
+		for range 90 {
+			w.Step(dt)
+		}
+		if !box.Sleeping {
+			t.Fatal("expected LockRotation resting box to sleep")
+		}
+		for range 5 {
+			w.Step(dt)
+		}
+
+		box.LockRotation = false
+		w.Step(dt)
+		if box.Sleeping {
+			t.Fatal("box stayed asleep after LockRotation was cleared")
+		}
+	})
+}
+
+func TestPreSolveWarmStartFrictionZeroCCDBehindDisabledAndSurfaceVelSymmetry(t *testing.T) {
+	const dt = time.Second / 60
+
+	t.Run("PreSolve zeroing Friction clears warm-started tangentImpulse", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 0.5, Z: 20}}),
+			physics3d.Vec3{Y: -0.5},
+		))
+		boxDef := physics3d.NewDynamicBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+			physics3d.Vec3{Y: 0.5},
+			1.0,
+		)
+		boxDef.Friction = 1.0
+		boxDef.LinearDamping = 0
+		boxDef.Vel = physics3d.Vec3{X: 6.0}
+		box := w.AddBody(boxDef)
+
+		// Step a couple frames with high friction to populate warm-start tangentImpulse.
+		for range 3 {
+			w.Step(dt)
+		}
+		// Now halt horizontal speed and zero friction via PreSolve; stale tangentImpulse must not accelerate the box backward.
+		box.Vel.X = 0
+		box.AngVel = physics3d.Vec3{}
+		w.PreSolve = func(c *physics3d.PreSolveContact) {
+			c.Friction = 0
+		}
+		w.Step(dt)
+		if math.Abs(float64(box.Vel.X)) > 1e-4 {
+			t.Fatalf("stale warm-start tangentImpulse accelerated zero-friction body: Vel=%+v", box.Vel)
+		}
+	})
+
+	t.Run("CCD PreSolve Disable continues sweep to hit solid wall behind shield", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		w.Gravity = physics3d.Vec3{}
+		shield := w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.05, Y: 2, Z: 2}}),
+			physics3d.Vec3{X: 0},
+		))
+		wall := w.AddBody(physics3d.NewStaticBody(
+			physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.1, Y: 2, Z: 2}}),
+			physics3d.Vec3{X: 1.5},
+		))
+		bulletDef := physics3d.NewDynamicBody(
+			physics3d.SphereShape(physics3d.Sphere{Radius: 0.15}),
+			physics3d.Vec3{X: -1.5},
+			1.0,
+		)
+		bulletDef.Bullet = true
+		bulletDef.Vel = physics3d.Vec3{X: 300}
+		bulletDef.LinearDamping = 0
+		bullet := w.AddBody(bulletDef)
+
+		hitShield := false
+		hitWall := false
+		w.PreSolve = func(c *physics3d.PreSolveContact) {
+			if c.BodyA == shield || c.BodyB == shield {
+				hitShield = true
+				c.Disable()
+			}
+			if c.BodyA == wall || c.BodyB == wall {
+				hitWall = true
+			}
+		}
+		w.Step(dt)
+		if !hitShield || !hitWall {
+			t.Fatalf("expected CCD PreSolve on both shield and wall: hitShield=%v hitWall=%v pos=%+v", hitShield, hitWall, bullet.Pos)
+		}
+		if bullet.Pos.X <= 0 || bullet.Pos.X >= 1.5 {
+			t.Fatalf("bullet did not pass shield and stop at wall behind it: Pos.X=%v", bullet.Pos.X)
+		}
+	})
+
+	t.Run("SurfaceVel symmetry when conveyor is BodyA vs BodyB", func(t *testing.T) {
+		run := func(conveyorFirst bool) (float32, float32) {
+			w := physics3d.NewWorld()
+			beltDef := physics3d.NewStaticBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 20, Y: 0.5, Z: 5}}),
+				physics3d.Vec3{Y: -0.5},
+			)
+			beltDef.Friction = 0.9
+			beltDef.SurfaceVel = physics3d.Vec3{X: 4.0}
+			crateDef := physics3d.NewDynamicBody(
+				physics3d.BoxShape(physics3d.Box{HalfExtents: physics3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5}}),
+				physics3d.Vec3{Y: 0.52},
+				1.0,
+			)
+			crateDef.Friction = 0.9
+			crateDef.LinearDamping = 0
+			var crate *physics3d.Body
+			if conveyorFirst {
+				w.AddBody(beltDef)
+				crate = w.AddBody(crateDef)
+			} else {
+				crate = w.AddBody(crateDef)
+				w.AddBody(beltDef)
+			}
+			for range 60 {
+				w.Step(dt)
+			}
+			return crate.Pos.X, crate.Vel.X
+		}
+		pos1, vel1 := run(true)
+		pos2, vel2 := run(false)
+		if pos1 < 2.0 || pos2 < 2.0 || math.Abs(float64(pos1-pos2)) > 1e-3 || math.Abs(float64(vel1-vel2)) > 1e-3 {
+			t.Fatalf("SurfaceVel asymmetric between BodyA/BodyB order: first=(%v,%v) second=(%v,%v)", pos1, vel1, pos2, vel2)
+		}
+	})
+
+	t.Run("ApplyImpulseAtPoint guards non-finite cross-product overflow", func(t *testing.T) {
+		w := physics3d.NewWorld()
+		b := w.AddBody(physics3d.NewDynamicBody(physics3d.SphereShape(physics3d.Sphere{Radius: 0.5}), physics3d.Vec3{}, 1.0))
+		b.ApplyImpulseAtPoint(physics3d.Vec3{X: 1e30}, physics3d.Vec3{Y: 1e30})
+		if math.IsNaN(float64(b.Vel.X)) || math.IsInf(float64(b.Vel.X), 0) ||
+			math.IsNaN(float64(b.AngVel.Z)) || math.IsInf(float64(b.AngVel.Z), 0) {
+			t.Fatalf("ApplyImpulseAtPoint overflow poisoned body: Vel=%+v AngVel=%+v", b.Vel, b.AngVel)
+		}
+	})
+}
