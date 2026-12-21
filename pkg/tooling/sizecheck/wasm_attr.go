@@ -102,7 +102,7 @@ func AttributeWasm(wasm []byte, topPackages, topSymbols int) (WasmAttribution, e
 		totalCode     int64
 		totalData     int64
 		dataSegs      []wasmDataSegment
-		nameSection   map[int]string
+		nameSection   map[uint64]string
 	)
 
 	for pos < len(wasm) {
@@ -156,14 +156,14 @@ func AttributeWasm(wasm []byte, topPackages, topSymbols int) (WasmAttribution, e
 	}
 
 	var funcNames []string
-	if names := extractPclntabFuncNames(dataSegs, len(wasm)); len(names) > 0 {
+	if names := extractPclntabFuncNames(dataSegs, len(wasm), len(codeSizes)); len(names) > 0 {
 		attr.Source = "pclntab"
 		funcNames = names
 	} else if len(nameSection) > 0 {
 		attr.Source = "name_section"
 		funcNames = make([]string, len(codeSizes))
 		for i := range codeSizes {
-			if name, ok := nameSection[importedFuncs+i]; ok {
+			if name, ok := nameSection[uint64(importedFuncs)+uint64(i)]; ok {
 				funcNames[i] = name
 			}
 		}
@@ -257,6 +257,9 @@ func PackageFromSymbol(sym string) string {
 	if idx := strings.IndexByte(head, '['); idx >= 0 {
 		head = head[:idx]
 	}
+	if head == "" {
+		return "<unknown>"
+	}
 	lastSlash := strings.LastIndexByte(head, '/')
 	rest := head
 	prefixLen := 0
@@ -323,6 +326,9 @@ func readULEB128(data []byte, pos int) (uint64, int, error) {
 		}
 		b := data[pos]
 		pos++
+		if shift == 63 && b > 1 {
+			return 0, pos, errors.New("ULEB128 overflow")
+		}
 		val |= uint64(b&0x7f) << shift
 		if b&0x80 == 0 {
 			return val, pos, nil
@@ -343,6 +349,9 @@ func readSLEB128(data []byte, pos int) (int64, int, error) {
 		}
 		b := data[pos]
 		pos++
+		if shift == 63 && b != 0x00 && b != 0x7f {
+			return 0, pos, errors.New("SLEB128 overflow")
+		}
 		val |= int64(b&0x7f) << shift
 		shift += 7
 		if b&0x80 == 0 {
@@ -464,7 +473,7 @@ func parseWasmCodeSection(sec []byte) ([]int64, int64, error) {
 	return sizes, total, nil
 }
 
-func parseWasmNameSection(sec []byte) (map[int]string, bool) {
+func parseWasmNameSection(sec []byte) (map[uint64]string, bool) {
 	nameLen, p, err := readULEB128(sec, 0)
 	if err != nil || nameLen > uint64(len(sec)-p) {
 		return nil, false
@@ -473,7 +482,7 @@ func parseWasmNameSection(sec []byte) (map[int]string, bool) {
 		return nil, false
 	}
 	p += int(nameLen)
-	names := make(map[int]string)
+	names := make(map[uint64]string)
 	for p < len(sec) {
 		subID := sec[p]
 		p++
@@ -499,7 +508,7 @@ func parseWasmNameSection(sec []byte) (map[int]string, bool) {
 			if err != nil || fnLen > uint64(len(sub)-q3) {
 				break
 			}
-			names[int(fidx)] = string(sub[q3 : q3+int(fnLen)])
+			names[fidx] = string(sub[q3 : q3+int(fnLen)])
 			q = q3 + int(fnLen)
 		}
 	}
@@ -568,7 +577,7 @@ func parseWasmDataSection(sec []byte) ([]wasmDataSegment, error) {
 
 // extractPclntabFuncNames reconstructs the active WASM linear memory image (within a safe cap)
 // and parses Go 1.20+ pclntab (magic 0xfffffff1) to recover the ordered list of Go function names.
-func extractPclntabFuncNames(segs []wasmDataSegment, wasmLen int) []string {
+func extractPclntabFuncNames(segs []wasmDataSegment, wasmLen, expectedFuncs int) []string {
 	if len(segs) == 0 {
 		return nil
 	}
@@ -581,13 +590,10 @@ func extractPclntabFuncNames(segs []wasmDataSegment, wasmLen int) []string {
 	}
 	var maxEnd int64
 	for _, s := range segs {
-		if s.addr < 0 {
+		if s.addr < 0 || s.addr > maxCap || int64(len(s.data)) > maxCap-s.addr {
 			return nil
 		}
 		end := s.addr + int64(len(s.data))
-		if end > maxCap {
-			return nil
-		}
 		if end > maxEnd {
 			maxEnd = end
 		}
@@ -599,11 +605,12 @@ func extractPclntabFuncNames(segs []wasmDataSegment, wasmLen int) []string {
 	for _, s := range segs {
 		copy(mem[s.addr:], s.data)
 	}
-	return parseGo120PclntabFuncNames(mem)
+	return parseGo120PclntabFuncNames(mem, expectedFuncs)
 }
 
-func parseGo120PclntabFuncNames(mem []byte) []string {
+func parseGo120PclntabFuncNames(mem []byte, expectedFuncs int) []string {
 	// Search for a valid Go 1.20+ pclntab header (72 bytes: 8-byte magic/meta + eight uint64 offsets).
+	// Requiring nfunc == expectedFuncs avoids false positives from magic bytes inside user data.
 	offset := 0
 	for {
 		rel := bytes.Index(mem[offset:], go120PclntabMagic)
@@ -619,6 +626,9 @@ func parseGo120PclntabFuncNames(mem []byte) []string {
 		funcnameOff := binary.LittleEndian.Uint64(mem[idx+32:])
 		pclnOff := binary.LittleEndian.Uint64(mem[idx+64:])
 		if nfunc == 0 || nfunc > 1<<20 {
+			continue
+		}
+		if expectedFuncs > 0 && nfunc != uint64(expectedFuncs) {
 			continue
 		}
 		if funcnameOff >= uint64(len(mem)-idx) || pclnOff >= uint64(len(mem)-idx) {

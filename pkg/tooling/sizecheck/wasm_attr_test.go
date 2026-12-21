@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,8 +195,11 @@ func TestPackageFromSymbol(t *testing.T) {
 		"github.com/nsgo-dev/nsgo-game/pkg/entities.(*Set[github.com/a/b.C]).Add":      "github.com/nsgo-dev/nsgo-game/pkg/entities",
 		"type:.eq.github.com/nsgo-dev/nsgo-game/pkg/render3d.Mesh":                     "type:",
 		"go:buildid": "go:",
-		"<func#12>":  "<unnamed>",
-		"":           "<unknown>",
+		"github.com/nsgo-dev/nsgo-game/pkg/render3d.init.func1":           "github.com/nsgo-dev/nsgo-game/pkg/render3d",
+		"github.com/nsgo-dev/nsgo-game/pkg/render3d.(*Grid).Assign.func1": "github.com/nsgo-dev/nsgo-game/pkg/render3d",
+		"[foo]":     "<unknown>",
+		"<func#12>": "<unnamed>",
+		"":          "<unknown>",
 	}
 	for sym, want := range cases {
 		if got := PackageFromSymbol(sym); got != want {
@@ -263,6 +267,158 @@ func TestAttributeWasmPclntabAndNameSection(t *testing.T) {
 	if _, err := AttributeWasm(bad, 10, 10); err == nil {
 		t.Fatal("expected error for truncated wasm section")
 	}
+}
+
+func TestAttributeWasmEdgeCasesAndSecurityGuards(t *testing.T) {
+	// Crafted i64.const math.MaxInt64 active data segment must not overflow or panic.
+	t.Run("i64 MaxInt64 data segment does not panic", func(t *testing.T) {
+		var mod []byte
+		mod = append(mod, wasmMagicHeader...)
+		var codeSec []byte
+		codeSec = appendULEB128(codeSec, 1)
+		codeSec = appendULEB128(codeSec, 2)
+		codeSec = append(codeSec, 0x01, 0x0b)
+		mod = appendWasmSection(mod, 10, codeSec)
+
+		var dataSec []byte
+		dataSec = appendULEB128(dataSec, 1)
+		dataSec = appendULEB128(dataSec, 0) // active
+		dataSec = append(dataSec, 0x42)     // i64.const
+		dataSec = appendSLEB128(dataSec, math.MaxInt64)
+		dataSec = append(dataSec, 0x0b) // end
+		dataSec = appendULEB128(dataSec, 8)
+		dataSec = append(dataSec, go120PclntabMagic...)
+		mod = appendWasmSection(mod, 11, dataSec)
+
+		attr, err := AttributeWasm(mod, 10, 10)
+		if err != nil {
+			t.Fatalf("AttributeWasm(MaxInt64 data): %v", err)
+		}
+		if attr.Source != "none" || attr.TotalFunctions != 1 {
+			t.Fatalf("unexpected attr = %+v", attr)
+		}
+	})
+
+	// LEB128 10th-byte overflow rejection and valid 64-bit boundary values.
+	t.Run("LEB128 overflow and boundary values", func(t *testing.T) {
+		maxU := appendULEB128(nil, math.MaxUint64)
+		if v, _, err := readULEB128(maxU, 0); err != nil || v != math.MaxUint64 {
+			t.Fatalf("readULEB128(MaxUint64) = %d, %v", v, err)
+		}
+		badU := append(bytes.Repeat([]byte{0xff}, 9), 0x02)
+		if _, _, err := readULEB128(badU, 0); err == nil {
+			t.Fatal("expected ULEB128 overflow error for 10th byte 0x02")
+		}
+		maxS := appendSLEB128(nil, math.MaxInt64)
+		if v, _, err := readSLEB128(maxS, 0); err != nil || v != math.MaxInt64 {
+			t.Fatalf("readSLEB128(MaxInt64) = %d, %v", v, err)
+		}
+		minS := appendSLEB128(nil, math.MinInt64)
+		if v, _, err := readSLEB128(minS, 0); err != nil || v != math.MinInt64 {
+			t.Fatalf("readSLEB128(MinInt64) = %d, %v", v, err)
+		}
+		for _, b10 := range []byte{0x01, 0x7e, 0x80} {
+			badS := append(bytes.Repeat([]byte{0x80}, 9), b10)
+			if _, _, err := readSLEB128(badS, 0); err == nil {
+				t.Errorf("expected SLEB128 overflow error for 10th byte 0x%02x", b10)
+			}
+		}
+	})
+
+	// Empty code section returns Source="none" with 0 functions.
+	t.Run("empty code section", func(t *testing.T) {
+		var mod []byte
+		mod = append(mod, wasmMagicHeader...)
+		mod = appendWasmSection(mod, 10, []byte{0x00})
+		attr, err := AttributeWasm(mod, 10, 10)
+		if err != nil {
+			t.Fatalf("AttributeWasm(empty code): %v", err)
+		}
+		if attr.Source != "none" || attr.TotalFunctions != 0 || attr.TotalCodeBytes != 0 {
+			t.Fatalf("unexpected empty code attr: %+v", attr)
+		}
+	})
+
+	// Deterministic tie-breaking on equal CodeBytes for packages and symbols.
+	t.Run("deterministic tie-breaking", func(t *testing.T) {
+		syms := []struct {
+			name     string
+			bodySize int
+		}{
+			{"pkg/z.Fn", 100},
+			{"pkg/a.Fn", 100},
+			{"pkg/m.Fn", 100},
+		}
+		mod := buildSyntheticWasmWithPclntab(t, syms)
+		attr, err := AttributeWasm(mod, 10, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(attr.TopPackages) != 3 || attr.TopPackages[0].Package != "pkg/a" || attr.TopPackages[1].Package != "pkg/m" || attr.TopPackages[2].Package != "pkg/z" {
+			t.Fatalf("package tie-breaking not alphabetical: %+v", attr.TopPackages)
+		}
+		if len(attr.TopSymbols) != 3 || attr.TopSymbols[0].Name != "pkg/a.Fn" || attr.TopSymbols[1].Name != "pkg/m.Fn" || attr.TopSymbols[2].Name != "pkg/z.Fn" {
+			t.Fatalf("symbol tie-breaking not alphabetical: %+v", attr.TopSymbols)
+		}
+	})
+
+	// Embedded pclntab magic whose nfunc does not match code section count is ignored.
+	t.Run("mismatched pclntab nfunc is ignored", func(t *testing.T) {
+		var mod []byte
+		mod = append(mod, wasmMagicHeader...)
+		var codeSec []byte
+		codeSec = appendULEB128(codeSec, 2)
+		for range 2 {
+			codeSec = appendULEB128(codeSec, 4)
+			codeSec = append(codeSec, 0x01, 0x01, 0x01, 0x0b)
+		}
+		mod = appendWasmSection(mod, 10, codeSec)
+
+		fakePcln := buildSyntheticGoPclntab([]string{"fake.OnlyOne"})
+		var dataSec []byte
+		dataSec = appendULEB128(dataSec, 1)
+		dataSec = appendULEB128(dataSec, 0)
+		dataSec = append(dataSec, 0x41)
+		dataSec = appendSLEB128(dataSec, 1024)
+		dataSec = append(dataSec, 0x0b)
+		dataSec = appendULEB128(dataSec, uint64(len(fakePcln)))
+		dataSec = append(dataSec, fakePcln...)
+		mod = appendWasmSection(mod, 11, dataSec)
+
+		attr, err := AttributeWasm(mod, 10, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attr.Source != "none" {
+			t.Fatalf("expected mismatched pclntab to be ignored (Source=none), got %+v", attr)
+		}
+	})
+
+	// Truncated import, code, and malformed name/data sections.
+	t.Run("truncated sections", func(t *testing.T) {
+		truncImport := appendWasmSection(append([]byte{}, wasmMagicHeader...), 2, []byte{0x01, 0x05, 'a'})
+		if _, err := AttributeWasm(truncImport, 10, 10); err == nil {
+			t.Error("expected error on truncated import section")
+		}
+		truncCode := appendWasmSection(append([]byte{}, wasmMagicHeader...), 10, []byte{0x01, 0x10, 0x00})
+		if _, err := AttributeWasm(truncCode, 10, 10); err == nil {
+			t.Error("expected error on truncated code section")
+		}
+		var mod []byte
+		mod = append(mod, wasmMagicHeader...)
+		mod = appendWasmSection(mod, 10, []byte{0x01, 0x01, 0x0b})
+		mod = appendWasmSection(mod, 0, []byte{0x04, 'n', 'a', 'm', 'e', 0x01, 0x20, 0x01})
+		if attr, err := AttributeWasm(mod, 10, 10); err != nil || attr.Source != "none" {
+			t.Errorf("truncated name section = %+v, %v; want Source=none, nil", attr, err)
+		}
+		var modData []byte
+		modData = append(modData, wasmMagicHeader...)
+		modData = appendWasmSection(modData, 10, []byte{0x01, 0x01, 0x0b})
+		modData = appendWasmSection(modData, 11, []byte{0x01, 0x00, 0x41})
+		if attr, err := AttributeWasm(modData, 10, 10); err != nil || attr.Source != "none" {
+			t.Errorf("truncated data section = %+v, %v; want Source=none, nil", attr, err)
+		}
+	})
 }
 
 func TestBrotliBudgetMiniGameCapAndAttributionDeltas(t *testing.T) {

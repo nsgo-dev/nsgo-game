@@ -302,7 +302,7 @@ go tool game size [flags] [package]
 | `-abi-budget-mb MiB` |  | override the per-ABI native library budget in MiB for Android packages (> 0) |
 | `-baseline file` |  | optional path to a previous game size -json report file to show size deltas against |
 | `-budget file` |  | path to the budget JSON file (for wasm defaults to benchmarks/web-budget.json; for mobile and minigame packages defaults to the platform's built-in budget) |
-| `-budget-mb MiB` |  | override the total package size budget in MiB (> 0) |
+| `-budget-mb MiB` |  | override the size budget in MiB (> 0): raw bytes for wasm, main-package bytes for minigame, or total archive bytes for mobile packages |
 | `-file archive` |  | path to the package archive (.aab, .apk, .ipa, .wasm, or mini-game directory); may also be passed as the positional argument |
 | `-json` |  | output the report as JSON |
 | `-kind kind` |  | package kind: aab, apk, ipa, minigame, or wasm (inferred from the file extension when omitted, defaults to wasm) |

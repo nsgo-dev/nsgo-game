@@ -22,22 +22,24 @@ func BenchmarkScenemodelPrepareSkinnedSteadyState(b *testing.B) {
 
 	built, r := skinCullRenderer(b, at)
 	bones := make([]*scene3d.Node, len(at))
+	baseRots := make([]math3d.Quat, len(at))
 	for i := range at {
 		n := built.Objects[fmt.Sprintf("c%d", i)].FindByName("Bone.001")
 		if n == nil {
 			b.Fatalf("c%d missing Bone.001", i)
 		}
 		bones[i] = n
+		baseRots[i] = n.Local.Rot.Norm()
 	}
 
 	step := 0
 	frame := func() {
 		step++
-		angle := 0.01 * float32(step%7+1)
+		angle := 0.01 * float32(step%360+1)
 		dq := math3d.QuatFromAxisAngle(math3d.Vec3{X: 1}, angle)
-		for _, n := range bones {
+		for i, n := range bones {
 			local := n.Local
-			local.Rot = local.Rot.Mul(dq)
+			local.Rot = baseRots[i].Mul(dq).Norm()
 			n.SetLocal(local)
 		}
 		if _, err := r.PrepareScene(cam); err != nil {

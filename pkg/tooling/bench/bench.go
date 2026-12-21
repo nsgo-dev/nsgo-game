@@ -163,7 +163,7 @@ func (b *Baseline) Validate() error {
 	return nil
 }
 
-// Update sets the baseline of every benchmark in run to its measured metrics, leaving the others as they were, and records run's CPU as the baseline's, "" when run does not name one. Existing per-benchmark GC-pause and frame-allocation ceilings are preserved. Record every benchmark of a baseline on one machine, since the CPU stands for all of them.
+// Update sets the baseline of every benchmark in run to its measured metrics, leaving the others as they were, and records run's CPU as the baseline's, "" when run does not name one. Existing per-benchmark GC-pause and frame-allocation policy ceilings are preserved verbatim (including nil), and newly added benchmarks leave them nil. Record every benchmark of a baseline on one machine, since the CPU stands for all of them.
 func (b *Baseline) Update(run Run) {
 	if b.Benchmarks == nil {
 		b.Benchmarks = make(map[string]Metrics, len(run.Benchmarks))
@@ -171,23 +171,14 @@ func (b *Baseline) Update(run Run) {
 	for name, m := range run.Benchmarks {
 		prev, existed := b.Benchmarks[name]
 		next := Metrics{
-			NsPerOp:           m.NsPerOp,
-			BytesPerOp:        m.BytesPerOp,
-			AllocsPerOp:       m.AllocsPerOp,
-			P99GCPauseUs:      cloneFloatPtr(m.P99GCPauseUs),
-			MaxGCPauseUs:      cloneFloatPtr(m.MaxGCPauseUs),
-			MaxAllocsPerFrame: cloneFloatPtr(m.MaxAllocsPerFrame),
+			NsPerOp:     m.NsPerOp,
+			BytesPerOp:  m.BytesPerOp,
+			AllocsPerOp: m.AllocsPerOp,
 		}
 		if existed {
-			if prev.P99GCPauseUs != nil {
-				next.P99GCPauseUs = cloneFloatPtr(prev.P99GCPauseUs)
-			}
-			if prev.MaxGCPauseUs != nil {
-				next.MaxGCPauseUs = cloneFloatPtr(prev.MaxGCPauseUs)
-			}
-			if prev.MaxAllocsPerFrame != nil {
-				next.MaxAllocsPerFrame = cloneFloatPtr(prev.MaxAllocsPerFrame)
-			}
+			next.P99GCPauseUs = cloneFloatPtr(prev.P99GCPauseUs)
+			next.MaxGCPauseUs = cloneFloatPtr(prev.MaxGCPauseUs)
+			next.MaxAllocsPerFrame = cloneFloatPtr(prev.MaxAllocsPerFrame)
 		}
 		b.Benchmarks[name] = next
 	}
@@ -994,7 +985,12 @@ func (r Report) String() string {
 			fmt.Fprintf(&b, " | max_gc_us: %s", formatCeilingMetric(res.Measured.MaxGCPauseUs, res.Baseline.MaxGCPauseUs))
 		}
 		if res.Measured.MaxAllocsPerFrame != nil || res.Baseline.MaxAllocsPerFrame != nil {
-			fmt.Fprintf(&b, " | allocs/frame: %s", formatCeilingMetric(res.Measured.MaxAllocsPerFrame, res.Baseline.MaxAllocsPerFrame))
+			measuredAllocs := res.Measured.MaxAllocsPerFrame
+			if measuredAllocs == nil && res.Baseline.MaxAllocsPerFrame != nil {
+				v := res.Measured.AllocsPerOp
+				measuredAllocs = &v
+			}
+			fmt.Fprintf(&b, " | allocs/frame: %s", formatCeilingMetric(measuredAllocs, res.Baseline.MaxAllocsPerFrame))
 		}
 		b.WriteByte('\n')
 		for _, msg := range res.Regressions {
