@@ -22,7 +22,7 @@ A game here is Go code inside an NSGo component rather than C# scripts attached 
 | `Transform` hierarchy | `scene3d.Node` tree | [scene3d](scene3d.md) |
 | Cinemachine virtual cameras, Brain, Confiner, Impulse | `camera.Director`, `camera.VirtualCamera`, `Confiner3D`, `ImpulseSource`, `vcam` / `vcam_trigger` | [scene3d](scene3d.md#virtual-cameras-and-director), [tilemap](tilemap.md#virtual-cameras-cameradirector) |
 | Prefab, `Instantiate`, `Destroy` | `entities.Prefab`, `World.Spawn`, `World.Destroy` | [Entities](entities.md) |
-| `Resources.Load`, Addressables | `"asset:"` URIs for images and sounds, `assets.Manager` groups over an embedded file system; `Acquire*` handles for reference-counted `Addressables.LoadAssetAsync` and `Release` | [assets](assets.md#sharing-one-asset-through-handles) |
+| `Resources.Load`, Addressables | `"asset:"` URIs for images and sounds, `assets.Manager` groups over an embedded file system; `Acquire*` handles for reference-counted `Addressables.LoadAssetAsync` and `Release`; `assets/groups.yaml` labels loaded with `Manager.LoadLabel` for `LoadAssetsAsync(label)` | [assets](assets.md#sharing-one-asset-through-handles) |
 | C# events, `UnityEvent` | `flow.Bus`; `core.Signal` for UI state | [flow](flow.md) |
 | Coroutines, `Invoke`, `InvokeRepeating` | `flow.Seq`, `flow.Timers.After` and `Every` | [flow](flow.md) |
 | Input System action maps | `input.Actions` | [input](input.md) |

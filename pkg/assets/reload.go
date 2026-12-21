@@ -116,6 +116,7 @@ func (m *Manager) Reload(uri string, data []byte) ([]string, error) {
 				if _, ok := g.bytes[spec.name]; !ok || !matchURI(spec.uri, uri) || g.readsFromPack(spec.uri) {
 					continue
 				}
+				g.dropSharedHandle(spec.name)
 				g.bytes[spec.name] = data
 				g.m.trackReloadedMemory(g, spec)
 				replacedExplicit[explicitAssetKey{group: g.name, name: spec.name}] = true
@@ -1020,6 +1021,7 @@ func (j *reloadJob) apply(ctx context.Context, m *Manager, replacedExplicit map[
 		g.images[spec.name] = j.img
 		g.rawBytes[spec.name] = int64(len(j.img.Data))
 	case kindBytes:
+		g.dropSharedHandle(spec.name)
 		g.bytes[spec.name] = j.data
 	case kindSound:
 		g.startSoundReload(spec.name, j.data, "")

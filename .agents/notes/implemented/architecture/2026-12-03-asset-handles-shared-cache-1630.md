@@ -20,7 +20,7 @@ Entries live only on the engine goroutine, like groups, so the cache has no lock
 
 ## Not yet built on this
 
-Groups still keep their own maps and load an asset listed in two groups twice; the public `Load*` still return owned copies; the `assets/groups.yaml` file, labels and `Manager` stats per shared asset are not implemented. Those parts of #1630 build on this cache.
+Groups built in code still keep their own maps and load an asset listed in two groups twice; the public `Load*` still return owned copies; `Manager` stats per shared asset are not implemented. Groups registered from `assets/groups.yaml` hold their files through this cache and load by label ([asset groups manifest loading](../feature/2026-12-21-asset-groups-manifest-loading-4169.md)).
 
 ## Alternatives considered
 

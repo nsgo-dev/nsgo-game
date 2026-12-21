@@ -15,7 +15,19 @@ import "github.com/nsgo-dev/nsgo-game/pkg/assets"
 
 `Manager` 与 `Group` 的方法均在引擎 goroutine 上调用；文件读取与解析在后台执行，并通过 `core.Scope.Post` 回到引擎 goroutine，确保动画与 `gameloop.Loop` 不会卡顿。
 
-资源组清单是有版本的 `assets/groups.yaml` 文件。`assets.ParseGroups` 与 `assets.EncodeGroups` 会校验并往返读写资源组，资源组用相对路径的 include 和 exclude glob 选择构建资源，并用 labels 让游戏按逻辑集合请求资源。解析器会拒绝未知字段、重复的组名、同一组内重复的标签，以及格式错误或不是资源目录内规范相对路径的 glob；不同的组可以共用标签。目录匹配和共享引用计数加载属于后续的 manager 工作，可以继续使用同一清单。
+资源组清单是有版本的 `assets/groups.yaml` 文件。`assets.ParseGroups` 与 `assets.EncodeGroups` 会校验并往返读写资源组，资源组用相对路径的 include 和 exclude glob 选择构建资源，并用 labels 让游戏按逻辑集合请求资源。解析器会拒绝未知字段、重复的组名、同一组内重复的标签，以及格式错误或不是资源目录内规范相对路径的 glob；不同的组可以共用标签。glob 按 `path.Match` 的规则逐段匹配路径，单独一段 `**` 可匹配任意层文件夹。
+
+`Manager.LoadGroupsFile(f, fsys)` 列出构建资源目录 `fsys`，为清单中的每个组注册一个 `Group`，组内每个选中的文件以原始字节保存，地址为 `asset:<path>`（`Group.Bytes`、`Manager.Bytes`）。在无法列出资源的平台上（例如 Web），`LoadGroupsFileURIs(f, genassets.All)` 使用生成的资源包中的列表；该包同时把清单嵌入为 `GroupsYAML`，若其中某个 glob 匹配不到任何资源，`go tool game assets` 会失败。glob 匹配不到任何构建资源，或某个组被 exclude 排除到一个文件不剩时，注册会失败并报出该组的名字。`Manager.LoadLabel` 把带某个标签的所有组作为一个 `GroupSet` 加载，提供合并后的 `Progress`、`Done` 和 `Err`。两个已加载标签共用的组只加载一次，直到最后一个 `GroupSet.Release` 才释放；两个组都选中的文件只读取一次并共享：
+
+```go
+f, err := assets.ParseGroups([]byte(genassets.GroupsYAML))
+if err == nil {
+	err = mgr.LoadGroupsFileURIs(f, genassets.All)
+}
+level1 := mgr.LoadLabel("level1", func(err error) { /* 开始关卡 */ })
+// 关卡结束时：
+level1.Release()
+```
 
 ## 创建 Manager 并定义资源组
 

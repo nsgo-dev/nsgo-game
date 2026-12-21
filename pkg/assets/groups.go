@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -16,6 +18,9 @@ const GroupsVersion = 1
 
 // GroupsSchemaURL is where the JSON Schema of version 1 asset groups manifests is published.
 const GroupsSchemaURL = "https://nsgo.games/schemas/assets-groups.v1.json"
+
+// GroupsFileName is the name of the asset groups manifest at the root of a project's assets folder.
+const GroupsFileName = "groups.yaml"
 
 // GroupsSchemaComment is the first line EncodeGroups writes, which points YAML editors at GroupsSchemaURL.
 const GroupsSchemaComment = "# yaml-language-server: $schema=" + GroupsSchemaURL
@@ -82,6 +87,86 @@ func EncodeGroups(f *GroupsFile) ([]byte, error) {
 		return nil, fmt.Errorf("assets: encode groups: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// Expand returns, for each group of f in manifest order, the sorted paths out of paths that the group holds: those at least one of its include globs matches and none of its exclude globs matches. paths are clean, relative, slash-separated paths inside the assets folder, such as ui/button.png; a path listed twice counts once. A glob matches path elements with path.Match, and a ** element matches any number of folders, so ui/**/*.png selects every PNG under ui.
+//
+// Expand fails, naming the group, when an include or exclude glob matches none of paths, which usually means an asset was renamed or removed, or when a group's exclude globs leave out everything its include globs select.
+func (f *GroupsFile) Expand(paths []string) ([][]string, error) {
+	if err := validateGroups(f); err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		if !fs.ValidPath(p) || p == "." {
+			return nil, fmt.Errorf("assets: asset path %q is not a clean relative slash-separated path", p)
+		}
+	}
+	paths = slices.Compact(slices.Sorted(slices.Values(paths)))
+	out := make([][]string, len(f.Groups))
+	for i := range f.Groups {
+		g := &f.Groups[i]
+		base := loaderr.Path("groups", i)
+		includeHit := make([]bool, len(g.Include))
+		excludeHit := make([]bool, len(g.Exclude))
+		for _, p := range paths {
+			included := false
+			for j, pattern := range g.Include {
+				if matchGlob(pattern, p) {
+					includeHit[j] = true
+					included = true
+				}
+			}
+			excluded := false
+			for j, pattern := range g.Exclude {
+				if matchGlob(pattern, p) {
+					excludeHit[j] = true
+					excluded = true
+				}
+			}
+			if included && !excluded {
+				out[i] = append(out[i], p)
+			}
+		}
+		for _, field := range []struct {
+			name     string
+			patterns []string
+			hit      []bool
+		}{{"include", g.Include, includeHit}, {"exclude", g.Exclude, excludeHit}} {
+			for j, hit := range field.hit {
+				if !hit {
+					return nil, loaderr.Errorf(loaderr.Join(loaderr.Join(base, field.name), j), "fix the glob to match a built asset, or remove it", "assets: group %q %s glob %q matches no built asset", g.Name, field.name, field.patterns[j])
+				}
+			}
+		}
+		if len(out[i]) == 0 {
+			return nil, loaderr.Errorf(loaderr.Join(base, "exclude"), "narrow the exclude globs so the group keeps at least one asset", "assets: group %q holds no asset: its exclude globs leave out everything its include globs select", g.Name)
+		}
+	}
+	return out, nil
+}
+
+// matchGlob reports whether the slash-separated pattern matches name element by element: each element matches with path.Match, and a ** element matches zero or more elements.
+func matchGlob(pattern, name string) bool {
+	segs := strings.Split(name, "/")
+	// matched[j] reports whether the pattern elements seen so far match segs[:j].
+	matched := make([]bool, len(segs)+1)
+	next := make([]bool, len(segs)+1)
+	matched[0] = true
+	for elem := range strings.SplitSeq(pattern, "/") {
+		clear(next)
+		for j := range next {
+			if elem == "**" {
+				next[j] = matched[j] || j > 0 && next[j-1]
+				continue
+			}
+			if j > 0 && matched[j-1] {
+				ok, _ := path.Match(elem, segs[j-1])
+				next[j] = ok
+			}
+		}
+		matched, next = next, matched
+	}
+	return matched[len(segs)]
 }
 
 func validateGroups(f *GroupsFile) error {

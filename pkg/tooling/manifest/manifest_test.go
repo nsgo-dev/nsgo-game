@@ -3,6 +3,7 @@ package manifest_test
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
@@ -612,4 +613,100 @@ func TestScanEmbedRejectsUnembeddableNames(t *testing.T) {
 			}
 		}
 	})
+}
+
+// generatedConst returns the value of the string constant name declared in the generated source src.
+func generatedConst(t *testing.T, src []byte, name string) (string, bool) {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "manifest_gen.go", src, 0)
+	if err != nil {
+		t.Fatalf("generated source does not parse: %v\n%s", err, src)
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, id := range vs.Names {
+				if id.Name != name {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok {
+					t.Fatalf("%s is not a literal", name)
+				}
+				v, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
+func TestGenerateEmbedsTheGroupsManifest(t *testing.T) {
+	for _, tt := range []struct{ name, groups string }{
+		{"raw literal", "# yaml-language-server: $schema=https://nsgo.games/schemas/assets-groups.v1.json\nversion: 1\ngroups:\n  - name: level1\n    include: [levels/1/**]\n    labels: [level1]\n"},
+		{"backquote in a comment", "# the `level1` group\nversion: 1\ngroups:\n  - name: level1\n    include: [levels/1/*]\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTestFile(t, filepath.Join(dir, "levels", "1", "map.tmj"), "{}")
+			writeTestFile(t, filepath.Join(dir, "groups.yaml"), tt.groups)
+			src, err := manifest.Generate(dir, manifest.DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := generatedConst(t, src, "GroupsYAML"); !ok || got != tt.groups {
+				t.Fatalf("GroupsYAML = %q (declared %v), want the file unchanged", got, ok)
+			}
+			entries, err := manifest.Scan(dir, manifest.DefaultOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Path != "levels/1/map.tmj" {
+				t.Fatalf("entries = %+v, want only the map: the groups manifest is not an asset", entries)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "hero.png"), "png")
+	src, err := manifest.Generate(dir, manifest.DefaultOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := generatedConst(t, src, "GroupsYAML"); ok {
+		t.Fatal("a folder without groups.yaml declared GroupsYAML")
+	}
+}
+
+func TestGenerateRefusesAGroupsGlobThatMatchesNoAsset(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "levels", "1", "map.tmj"), "{}")
+	writeTestFile(t, filepath.Join(dir, "levels", "2", "map.tmj"), "{}")
+	writeTestFile(t, filepath.Join(dir, "groups.yaml"), "version: 1\ngroups:\n  - name: level1\n    include: [levels/1/*]\n  - name: level3\n    include: [levels/3/*]\n")
+	_, err := manifest.Generate(dir, manifest.DefaultOptions())
+	if err == nil || !strings.Contains(err.Error(), `group "level3" include glob "levels/3/*" matches no built asset`) || !strings.Contains(err.Error(), "groups.yaml:6") {
+		t.Fatalf("err = %v, want the level3 glob located at groups.yaml:6", err)
+	}
+
+	// A filter that drops level2's files makes its glob match nothing too, since the generated All list no longer holds them.
+	writeTestFile(t, filepath.Join(dir, "groups.yaml"), "version: 1\ngroups:\n  - name: level1\n    include: [levels/1/*]\n  - name: level2\n    include: [levels/2/*]\n")
+	if _, err := manifest.Generate(dir, manifest.DefaultOptions()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = manifest.GenerateFilter(dir, manifest.DefaultOptions(), func(rel string) bool { return !strings.HasPrefix(rel, "levels/2/") })
+	if err == nil || !strings.Contains(err.Error(), `group "level2"`) {
+		t.Fatalf("filtered err = %v", err)
+	}
+
+	writeTestFile(t, filepath.Join(dir, "groups.yaml"), "version: 1\ngroups: []\n")
+	if _, err := manifest.Generate(dir, manifest.DefaultOptions()); err == nil || !strings.Contains(err.Error(), "groups.yaml") {
+		t.Fatalf("invalid manifest err = %v", err)
+	}
 }

@@ -49,8 +49,10 @@ type assetSpec struct {
 	steppedLoader SteppedLoader
 	release       func(any)
 	generated     bool
-	sceneData     any
-	resourceData  any
+	// shared marks raw bytes the group reads through the Manager's cache (Manager.AcquireBytes), so every group holding the same URI shares one read.
+	shared       bool
+	sceneData    any
+	resourceData any
 }
 
 // resourceHook decouples AddResource from Group's core load, lookup, stats, and
@@ -104,8 +106,10 @@ type Group struct {
 	m         *Manager
 	name      string
 	evictable bool
-	fs        fs.FS
-	ownedFS   io.Closer // closer owned by the group when mounted via MountFS
+	// setRefs counts the GroupSets holding the group; the last one to release it releases the group.
+	setRefs int
+	fs      fs.FS
+	ownedFS io.Closer // closer owned by the group when mounted via MountFS
 
 	specs []assetSpec
 	index map[string]int
@@ -128,6 +132,7 @@ type Group struct {
 	retiredSounds  map[string][]*audio.Sound
 	images         map[string]core.ImageSource
 	bytes          map[string][]byte
+	handles        map[string]*Handle[[]byte]
 	custom         map[string]customEntry
 	scene          sceneHook
 	resource       resourceHook
@@ -351,6 +356,11 @@ func (g *Group) AddStepped(name, uri string, load SteppedLoader, release func(an
 	})
 }
 
+// addSharedBytes adds the raw bytes uri reads to as an asset named uri, read through the Manager's cache so every group holding uri shares one read and the bytes stay loaded until the last holder releases them.
+func (g *Group) addSharedBytes(uri string) *Group {
+	return g.addSpec(assetSpec{name: uri, kind: kindBytes, uri: uri, shared: true})
+}
+
 func (g *Group) addSpec(spec assetSpec) *Group {
 	if i, ok := g.index[spec.name]; ok {
 		g.specs[i] = spec
@@ -372,6 +382,7 @@ func (g *Group) addSpec(spec assetSpec) *Group {
 }
 
 func (g *Group) releaseSpecValue(name string) {
+	g.dropSharedHandle(name)
 	if s, ok := g.sounds[name]; ok {
 		if s != nil {
 			s.Close()
@@ -744,6 +755,11 @@ func (g *Group) startSpecs(gen uint64, loadCtx context.Context, ratio, atlasScal
 
 	for _, spec := range specs {
 		if g.loadedSpecs[spec.name] {
+			continue
+		}
+		// A file system mounted on the group, such as a DLC pack, may hold a different file under the same URI, so its bytes are the group's own rather than the Manager's shared copy.
+		if spec.shared && g.fs == nil {
+			g.startSharedBytes(gen, spec)
 			continue
 		}
 		g.startSpec(gen, loadCtx, readFn, ratio, atlasScale, g.m.resolveSpec(spec))
@@ -1392,6 +1408,39 @@ func (g *Group) startBytes(gen uint64, loadCtx context.Context, readFn func(cont
 	}()
 }
 
+// startSharedBytes takes a reference to spec's bytes in the Manager's cache, which reads them unless another holder already has. The group keeps the handle until it releases the asset; a handle left by an earlier load that failed elsewhere is replaced only after the new one holds the entry, so the bytes are not read again.
+func (g *Group) startSharedBytes(gen uint64, spec assetSpec) {
+	name := spec.name
+	var h *Handle[[]byte]
+	h = g.m.AcquireBytes(spec.uri, func(data []byte, err error) {
+		if !g.isActive(gen) || g.handles[name] != h {
+			return
+		}
+		if err != nil {
+			g.dropSharedHandle(name)
+			g.failLoad(gen, err)
+			return
+		}
+		g.bytes[name] = data
+		g.m.trackBytesMemory(g, spec)
+		g.completeItem(gen, name)
+	})
+	old := g.handles[name]
+	if g.handles == nil {
+		g.handles = map[string]*Handle[[]byte]{}
+	}
+	g.handles[name] = h
+	old.Release()
+}
+
+// dropSharedHandle releases the group's reference to the shared bytes named name, if it holds one. Reload calls it before replacing the bytes, so the group stops holding the stale shared copy.
+func (g *Group) dropSharedHandle(name string) {
+	if h, ok := g.handles[name]; ok {
+		delete(g.handles, name)
+		h.Release()
+	}
+}
+
 func (m *Manager) effectiveStepBudget() time.Duration {
 	if m != nil && m.hasStepBudget {
 		return m.stepBudget
@@ -1742,6 +1791,10 @@ func (g *Group) releaseLoadedValues() {
 	g.soundReloadGen = nil
 	g.images = nil
 	g.bytes = nil
+	for _, h := range g.handles {
+		h.Release()
+	}
+	g.handles = nil
 	g.custom = nil
 	if g.scene != nil {
 		g.scene.releaseAll()
