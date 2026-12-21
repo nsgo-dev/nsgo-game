@@ -836,7 +836,7 @@ func (c *checker) checkCutscene(p string) {
 					if partPath, ok := c.fileRef(p, line, proj, cl.Particles3D, "cutscene particles3d"); ok {
 						c.checked[partPath] = true
 						if raw, rerr := fs.ReadFile(c.fsys, partPath); rerr == nil {
-							if perr := c.parseParticles3D(raw); perr != nil {
+							if perr := c.parseParticles3D(partPath, raw); perr != nil {
 								c.problem(p, line, "cutscene particles3d %q: %v", cl.Particles3D, loaderr.WithFile(perr, partPath))
 							}
 						}

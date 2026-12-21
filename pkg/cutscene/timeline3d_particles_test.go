@@ -928,3 +928,48 @@ func TestControlParticles3DLoadsPointCache(t *testing.T) {
 		t.Fatalf("missing cache: err = %v, want one naming fx/sparks.pcache", err)
 	}
 }
+
+// triangleModelGLTF is a .gltf model of one unit right triangle in the XZ plane.
+const triangleModelGLTF = `{"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+"meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+"accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 0, 1]}],
+"bufferViews": [{"buffer": 0, "byteLength": 36}],
+"buffers": [{"byteLength": 36, "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA/AACAPwAAAAAAAAAA"}]}`
+
+// TestControlParticles3DMeshShapeLoadsModelFromFS checks that a particles3d clip read from TimelineTarget.FS loads its mesh shape's surface from the model in FS and names the model when it is missing (#4135).
+func TestControlParticles3DMeshShapeLoadsModelFromFS(t *testing.T) {
+	c, err := cutscene.Parse([]byte(reproStrikeCutsceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	meshDef := strings.Replace(reproSparks3DYAML, "shape:\n  kind: sphere\n  radius: 0.05\n", "shape:\n  kind: mesh\n  meshPath: models/tri.gltf\n", 1)
+	fsys := fstest.MapFS{
+		"fx/sparks.particles3d.yaml": {Data: []byte(meshDef)},
+		"models/tri.gltf":            {Data: []byte(triangleModelGLTF)},
+	}
+	newPlayer := func() (*cutscene.TimelinePlayer, error) {
+		doc3D, err := sceneformat.Parse([]byte(reproSparkSceneYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		built, err := scenemodel.Build(doc3D, scene3d.NewNode("root"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc3D}, FS: fsys})
+	}
+	tl, err := newPlayer()
+	if err != nil {
+		t.Fatalf("NewTimelinePlayer: %v", err)
+	}
+	tl.Seek(time.Second)
+	ems := tl.ActiveParticleEmitters3D()
+	if len(ems) != 1 || ems[0].Shape.Surface().TriangleCount() != 1 {
+		t.Fatalf("active 3D emitters = %d, want one emitting from the model's triangle", len(ems))
+	}
+
+	delete(fsys, "models/tri.gltf")
+	if _, err := newPlayer(); err == nil || !strings.Contains(err.Error(), `"models/tri.gltf"`) {
+		t.Fatalf("NewTimelinePlayer without the model: error = %v, want one naming models/tri.gltf", err)
+	}
+}

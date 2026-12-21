@@ -59,7 +59,7 @@ type TimelineTarget struct {
 	LoadCutscene func(path string) (Cutscene, error)
 	// LoadParticles, when non-nil, loads a particles.Config for a "control" track particle clip; when nil, FS is read and parsed with particles.UnmarshalConfigYAML.
 	LoadParticles func(path string) (particles.Config, error)
-	// LoadParticles3D, when non-nil, loads a particles.Emitter3DConfig for a "control" track particles3d clip; when nil, FS is read and parsed with particles.UnmarshalConfig3DYAML.
+	// LoadParticles3D, when non-nil, loads a particles.Emitter3DConfig for a "control" track particles3d clip; when nil, FS is read and parsed with particles.UnmarshalConfig3DYAMLWith, which loads the surface of a "mesh" emission shape from the model its meshPath names in FS.
 	LoadParticles3D func(path string) (particles.Emitter3DConfig, error)
 	// OnActorState is called whenever an actor track's active state changes (and with "" when leaving a state clip).
 	OnActorState func(actorID, state string)

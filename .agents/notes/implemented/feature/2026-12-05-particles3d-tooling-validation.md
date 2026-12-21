@@ -8,7 +8,7 @@ Scene files could name a `particles3d.file`, but asset checking only validated 2
 
 ## Decision
 
-`pkg/tooling/assetcheck` parses every scene object's `particles3d.file`, nested children included, with `particles.UnmarshalConfig3DYAML` after resolving it through the existing project-relative file checks. Parse failures are reported against the scene field so the author can fix the reference. `pkg/tooling/refs` records the same field as `FieldParticles3D` in scenes, scene-level and object-level overrides, prefabs, and nested objects, allowing `game mv` to rewrite it in place.
+`pkg/tooling/assetcheck` parses every scene object's `particles3d.file`, nested children included, with `particles.UnmarshalConfig3DYAMLWith` after resolving it through the existing project-relative file checks; a mesh shape's `meshPath` must name a model under the project root that loads and holds triangles ([mesh path resolution](../bug-fix/2026-12-21-particles3d-mesh-path-resolution-4135.md)). Parse failures are reported against the scene field so the author can fix the reference. `pkg/tooling/refs` records the same field as `FieldParticles3D` in scenes, scene-level and object-level overrides, prefabs, and nested objects, allowing `game mv` to rewrite it in place.
 
 The editor's move follow-up in `pkg/editor/refs.go` (`moveScenePaths` and `moveOverrides`) moves `ObjectDoc.Particles3D.File` and `ObjectOverride.Particles3D.File` too. Once refs rewrites a field on disk, the editor must apply the same rewrite to open scene tabs and their saved snapshots, otherwise the tab keeps the old path, still counts as clean, and its next save writes the stale path back. Every field refs learns to rewrite needs the matching case there.
 

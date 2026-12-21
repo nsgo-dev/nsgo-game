@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/ai"
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/flow"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
@@ -748,6 +749,28 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 	getSkeleton := makeSkeletonLoader(resolver)
 	tiles := &tilemapBuilder{doc: doc, resolver: resolver, getAtlas: getAtlas, tilesets: make(map[string]*tilemap.TilesetDoc)}
 
+	meshSurfaces := make(map[string]*particles.MeshSurface3D)
+	getMeshSurface := func(file string) (*particles.MeshSurface3D, error) {
+		if s, ok := meshSurfaces[file]; ok {
+			return s, nil
+		}
+		var doc *gltf.Document
+		var err error
+		if mr, ok := resolver.(ModelResolver); ok {
+			doc, err = mr.Model(file)
+		} else if fr, ok := resolver.(FileResolver); ok {
+			doc, err = gltf.LoadModelFS(fileResolverFS{fr: fr}, file)
+		} else {
+			return nil, errors.New("sceneformat: loading a particle mesh requires a ModelResolver or FileResolver (such as FSAssets)")
+		}
+		if err != nil {
+			return nil, err
+		}
+		s := particles.NewMeshSurface3D(doc.DrawableTriangles())
+		meshSurfaces[file] = s
+		return s, nil
+	}
+
 	particle3DConfigs := make(map[string]particles.Emitter3DConfig)
 	getParticles3D := func(file string) (particles.Emitter3DConfig, error) {
 		if cfg, ok := particle3DConfigs[file]; ok {
@@ -761,7 +784,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		if err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: read 3D particles %q: %w", file, err)
 		}
-		cfg, err := particles.UnmarshalConfig3DYAML(data)
+		cfg, err := particles.UnmarshalConfig3DYAMLWith(data, particles.Config3DOptions{ResolveMeshSurface: getMeshSurface})
 		if err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("sceneformat: parse 3D particles %q: %w", file, loaderr.WithFile(err, file))
 		}
@@ -878,7 +901,7 @@ func buildScene(doc *SceneDoc, resolver AssetResolver, persist *save.Persistence
 		layerObjs, _, _ := countObjectsRec(ld.Objects)
 		drawables := make([]layerDrawable, 0, layerObjs)
 		for j := range ld.Objects {
-			bo, err := buildObject(built, bl, nil, &ld.Objects[j], &objAlloc, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, &drawables)
+			bo, err := buildObject(built, bl, nil, &ld.Objects[j], &objAlloc, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getMeshSurface, getEffect, getSkeleton, &drawables)
 			if err != nil {
 				return nil, locateObjectField(err, func(id string) []string { return docObjectPath(pathDoc, idx, id) })
 			}
@@ -1054,7 +1077,7 @@ func (bo *BuiltObject) computeWorldZ() int {
 }
 
 // buildObject builds od under parent (nil for a top-level object), composing its world transform, then builds its children. It records every built object in built.Objects and appends the ones with a sprite, particle emitter, or skeletal rig to drawables in depth-first order, each parent before its children.
-func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, slab *buildSlab, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
+func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *ObjectDoc, slab *buildSlab, resolver AssetResolver, getAtlas func(string) (*sprite.Atlas, error), getMaterial func(string) (*resource.Material, error), getParticles func(string) (particles.Config, error), getParticles3D func(string) (particles.Emitter3DConfig, error), getMeshSurface func(string) (*particles.MeshSurface3D, error), getEffect func(string) (*particles.Effect, error), getSkeleton func(string) (*skeletal.SkeletonData, error), drawables *[]layerDrawable) (*BuiltObject, error) {
 	bo := slab.newObject()
 	*bo = BuiltObject{
 		Doc:            od,
@@ -1148,7 +1171,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 			}
 		}
 		// ReadFile lets the effect's inline 3D emitters load the point caches their shapes name; it stays nil without a FileResolver, which NewEffectPlayer reports only when a point cache needs it.
-		files := particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D}
+		files := particles.EffectFiles{Particle2D: getParticles, Particle3D: getParticles3D, MeshSurface3D: getMeshSurface}
 		if fr, ok := resolver.(FileResolver); ok {
 			files.ReadFile = fr.ReadFile
 		}
@@ -1246,7 +1269,7 @@ func buildObject(built *BuiltScene, bl *BuiltLayer, parent *BuiltObject, od *Obj
 	if len(od.Children) > 0 {
 		bo.Children = slab.allocChildren(len(od.Children))
 		for i := range od.Children {
-			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getEffect, getSkeleton, childDrawables)
+			child, err := buildObject(built, bl, bo, &od.Children[i], slab, resolver, getAtlas, getMaterial, getParticles, getParticles3D, getMeshSurface, getEffect, getSkeleton, childDrawables)
 			if err != nil {
 				return nil, err
 			}

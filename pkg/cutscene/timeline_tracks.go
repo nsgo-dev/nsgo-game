@@ -13,6 +13,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/csscolor"
 	"github.com/nsgo-dev/nsgo-game/pkg/animclip"
+	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
@@ -398,7 +399,14 @@ func (p *TimelinePlayer) loadParticle3DConfig(relPath string) (particles.Emitter
 		if err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("read 3D particles %q: %w", relPath, err)
 		}
-		cfg, err := particles.UnmarshalConfig3DYAML(data)
+		fsys := p.target.FS
+		cfg, err := particles.UnmarshalConfig3DYAMLWith(data, particles.Config3DOptions{ResolveMeshSurface: func(meshPath string) (*particles.MeshSurface3D, error) {
+			doc, err := gltf.LoadModelFS(fsys, meshPath)
+			if err != nil {
+				return nil, err
+			}
+			return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
+		}})
 		if err != nil {
 			return particles.Emitter3DConfig{}, fmt.Errorf("parse 3D particles %q: %w", relPath, err)
 		}

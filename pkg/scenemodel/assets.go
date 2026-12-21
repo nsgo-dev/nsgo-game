@@ -185,7 +185,7 @@ func (a *Assets) Model(path string) (*gltf.Document, error) {
 	return doc, nil
 }
 
-// Particles3D loads the particles3d YAML definition at path.
+// Particles3D loads the particles3d YAML definition at path, loading the surface of a "mesh" emission shape from the model its meshPath names through Model.
 func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
 	if err := a.check(path); err != nil {
 		return particles.Emitter3DConfig{}, err
@@ -194,7 +194,7 @@ func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
 	if err != nil {
 		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: 3D particles %s: %w", path, err)
 	}
-	cfg, err := particles.UnmarshalConfig3DYAML(data)
+	cfg, err := particles.UnmarshalConfig3DYAMLWith(data, particles.Config3DOptions{ResolveMeshSurface: a.ParticleMeshSurface})
 	if err != nil {
 		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: parse 3D particles %s: %w", path, err)
 	}
@@ -203,6 +203,15 @@ func (a *Assets) Particles3D(path string) (particles.Emitter3DConfig, error) {
 		return particles.Emitter3DConfig{}, fmt.Errorf("scenemodel: 3D particles %s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// ParticleMeshSurface loads the model at path through Model and returns the world-space triangles of its default scene's drawable nodes as a particle emission surface, for particles.Config3DOptions.ResolveMeshSurface and particles.EffectFiles.MeshSurface3D.
+func (a *Assets) ParticleMeshSurface(path string) (*particles.MeshSurface3D, error) {
+	doc, err := a.Model(path)
+	if err != nil {
+		return nil, err
+	}
+	return particles.NewMeshSurface3D(doc.DrawableTriangles()), nil
 }
 
 // Scene reads and parses the scene or prefab YAML file at path on first use and returns the same document after that. It lets Assets serve as a sceneformat.SceneResolver for BuildPrefab and sceneformat.Resolve.

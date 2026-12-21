@@ -282,10 +282,25 @@ func MarshalConfig3DYAML(cfg Emitter3DConfig) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Config3DOptions controls how a 3D emitter definition is loaded.
+type Config3DOptions struct {
+	// ResolveMeshSurface returns the emission surface of the mesh asset that a "mesh" shape names by its project-relative meshPath, in the shape's own top-level or sub-emitter definition. Loading a definition with a mesh shape fails, naming the path, when it is nil, returns an error, or returns a surface without triangles.
+	ResolveMeshSurface func(path string) (*MeshSurface3D, error)
+}
+
 // UnmarshalConfig3DYAML decodes a versioned YAML 3D emitter definition into an [Emitter3DConfig].
 // It refuses unknown fields, keys with no value, trailing YAML documents, unsupported versions, fractions in integer fields, shape fields that do not apply to the shape kind, excessive sub-emitter depth, and non-finite numbers.
+// It also refuses a "mesh" shape, whose surface only a resolver can load; use [UnmarshalConfig3DYAMLWith] for those.
 func UnmarshalConfig3DYAML(data []byte) (Emitter3DConfig, error) {
+	return UnmarshalConfig3DYAMLWith(data, Config3DOptions{})
+}
+
+// UnmarshalConfig3DYAMLWith is [UnmarshalConfig3DYAML] that loads the surface of every "mesh" shape through opts.ResolveMeshSurface.
+func UnmarshalConfig3DYAMLWith(data []byte, opts Config3DOptions) (Emitter3DConfig, error) {
 	cfg, err := unmarshalConfig3DYAML(data)
+	if err == nil {
+		err = resolveMeshShapes3D(&cfg, opts.ResolveMeshSurface, "")
+	}
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.Locate(err, "", data, fixConfig)
 	}
@@ -338,8 +353,17 @@ func MarshalConfig3DJSON(cfg Emitter3DConfig) ([]byte, error) {
 }
 
 // UnmarshalConfig3DJSON decodes the versioned JSON form of a 3D emitter definition into an [Emitter3DConfig].
+// Like [UnmarshalConfig3DYAML], it refuses a "mesh" shape; use [UnmarshalConfig3DJSONWith] for those.
 func UnmarshalConfig3DJSON(data []byte) (Emitter3DConfig, error) {
+	return UnmarshalConfig3DJSONWith(data, Config3DOptions{})
+}
+
+// UnmarshalConfig3DJSONWith is [UnmarshalConfig3DJSON] that loads the surface of every "mesh" shape through opts.ResolveMeshSurface.
+func UnmarshalConfig3DJSONWith(data []byte, opts Config3DOptions) (Emitter3DConfig, error) {
 	cfg, err := unmarshalConfig3DJSON(data)
+	if err == nil {
+		err = resolveMeshShapes3D(&cfg, opts.ResolveMeshSurface, "")
+	}
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.Locate(err, "", data, fixConfig)
 	}
@@ -370,12 +394,18 @@ func unmarshalConfig3DJSON(data []byte) (Emitter3DConfig, error) {
 }
 
 // LoadConfig3DFile reads and decodes a versioned YAML 3D emitter definition file from disk, loading the point caches its points shapes name relative to the working directory, the asset root of a game run from its project directory.
+// Like [UnmarshalConfig3DYAML], it refuses a "mesh" shape; use [LoadConfig3DFileWith] for those.
 func LoadConfig3DFile(path string) (Emitter3DConfig, error) {
+	return LoadConfig3DFileWith(path, Config3DOptions{})
+}
+
+// LoadConfig3DFileWith is [LoadConfig3DFile] that loads the surface of every "mesh" shape through opts.ResolveMeshSurface.
+func LoadConfig3DFileWith(path string, opts Config3DOptions) (Emitter3DConfig, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.Locate(err, path, nil, fixReadConfig)
 	}
-	cfg, err := UnmarshalConfig3DYAML(data)
+	cfg, err := UnmarshalConfig3DYAMLWith(data, opts)
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.WithFile(err, path)
 	}
@@ -387,7 +417,13 @@ func LoadConfig3DFile(path string) (Emitter3DConfig, error) {
 }
 
 // LoadConfig3DFS reads and decodes a versioned YAML 3D emitter definition file from fsys, loading the point caches its points shapes name from fsys too.
+// Like [UnmarshalConfig3DYAML], it refuses a "mesh" shape; use [LoadConfig3DFSWith] for those.
 func LoadConfig3DFS(fsys fs.FS, name string) (Emitter3DConfig, error) {
+	return LoadConfig3DFSWith(fsys, name, Config3DOptions{})
+}
+
+// LoadConfig3DFSWith is [LoadConfig3DFS] that loads the surface of every "mesh" shape through opts.ResolveMeshSurface.
+func LoadConfig3DFSWith(fsys fs.FS, name string, opts Config3DOptions) (Emitter3DConfig, error) {
 	if fsys == nil {
 		return Emitter3DConfig{}, loaderr.WithFile(loaderr.Errorf("", "pass a non-nil fs.FS", "particles: nil fs.FS"), name)
 	}
@@ -395,7 +431,7 @@ func LoadConfig3DFS(fsys fs.FS, name string) (Emitter3DConfig, error) {
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.Locate(err, name, nil, fixReadConfig)
 	}
-	cfg, err := UnmarshalConfig3DYAML(data)
+	cfg, err := UnmarshalConfig3DYAMLWith(data, opts)
 	if err != nil {
 		return Emitter3DConfig{}, loaderr.WithFile(err, name)
 	}
@@ -1666,10 +1702,11 @@ func shape3DToDoc(s Shape3D, at string) (*shape3DDoc, error) {
 			}
 		}
 	case shape3DMesh:
-		d.Kind = "mesh"
-		if s.mesh != nil {
-			d.MeshPath = s.mesh.meshPath
+		if s.mesh == nil || s.mesh.meshPath == "" {
+			return nil, loaderr.Errorf(loaderr.Join(at, "meshPath"), "build the shape with MeshShape3D(path, surface) so the definition names the mesh it emits from", "particles: a mesh shape without meshPath cannot be saved")
 		}
+		d.Kind = "mesh"
+		d.MeshPath = s.mesh.meshPath
 	default:
 		d.Kind = "point"
 	}
@@ -1828,6 +1865,9 @@ func shape3DFromDoc(d *shape3DDoc, at string) (Shape3D, error) {
 		if d.Radius != 0 || d.Angle != 0 || d.Length != 0 || d.Width != 0 || d.Height != 0 || d.Depth != 0 || hasPointAttrs {
 			return Shape3D{}, shapeErr("particles: a mesh shape takes only meshPath")
 		}
+		if d.MeshPath == "" {
+			return Shape3D{}, loaderr.Errorf(loaderr.Join(at, "meshPath"), "set meshPath to the project-relative path of the model to emit from", "particles: a mesh shape needs meshPath")
+		}
 		out = MeshShape3D(d.MeshPath, nil)
 	default:
 		return Shape3D{}, shapeErr("particles: unknown 3D shape kind %q", d.Kind)
@@ -1965,4 +2005,29 @@ func parseDrawPass3DKind(s string) (DrawPass3DKind, error) {
 	default:
 		return DrawPass3DQuad, fmt.Errorf("particles: unknown 3D draw pass kind %q", s)
 	}
+}
+
+// resolveMeshShapes3D loads the surface of every mesh shape in cfg and its sub-emitters that names a meshPath but has no surface yet, reporting problems at the shape's meshPath under the field path at.
+func resolveMeshShapes3D(cfg *Emitter3DConfig, resolve func(path string) (*MeshSurface3D, error), at string) error {
+	if s := cfg.Shape; s.kind == shape3DMesh && s.mesh != nil && s.mesh.surface == nil && s.mesh.meshPath != "" {
+		field := loaderr.Join(at, "shape", "meshPath")
+		p := s.mesh.meshPath
+		if resolve == nil {
+			return loaderr.Errorf(field, "load the definition with Config3DOptions.ResolveMeshSurface set, as scenemodel.Assets does", "particles: mesh shape %q needs a mesh resolver to load its surface", p)
+		}
+		surf, err := resolve(p)
+		if err != nil {
+			return loaderr.Errorf(field, "point meshPath at a model file in the project", "particles: mesh shape %q: %w", p, err)
+		}
+		if surf.TriangleCount() == 0 {
+			return loaderr.Errorf(field, "point meshPath at a model with triangle geometry", "particles: mesh shape %q has no triangles to emit from", p)
+		}
+		cfg.Shape = MeshShape3D(p, surf)
+	}
+	for i := range cfg.SubEmitters {
+		if err := resolveMeshShapes3D(&cfg.SubEmitters[i].Config, resolve, loaderr.Join(at, "subEmitters", i, "config")); err != nil {
+			return err
+		}
+	}
+	return nil
 }

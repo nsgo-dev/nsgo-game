@@ -71,7 +71,7 @@ type EffectEmitter struct {
 type EffectEmitter3D struct {
 	// File is the slash-separated path of a 3D particle emitter definition, relative to the asset root.
 	File string
-	// Config is an inline 3D emitter definition, in the schema of a 3D emitter file without its version.
+	// Config is an inline 3D emitter definition, in the schema of a 3D emitter file without its version. UnmarshalEffectYAML leaves a "mesh" shape in it with only its meshPath; NewEffectPlayer loads the surface through EffectFiles.MeshSurface3D.
 	Config *Emitter3DConfig
 	// OffsetX, OffsetY and OffsetZ move the emitter from the effect's origin.
 	OffsetX, OffsetY, OffsetZ float32
