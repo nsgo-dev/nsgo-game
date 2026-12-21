@@ -4,8 +4,10 @@ package particles
 
 import "github.com/nsgo-dev/nsgo/core"
 
-func (e *Emitter) syncBatchStats() {
-	e.batch.Stats = e.Stats
+func (e *Emitter) recordDrawStats(visibleParticles int) {
+	if e.Stats != nil && visibleParticles > 0 {
+		e.Stats.Atlas(visibleParticles)
+	}
 }
 
 func (e *Emitter) drawChild(d *core.Drawing, ch *Emitter) {

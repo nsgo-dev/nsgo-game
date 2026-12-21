@@ -210,17 +210,30 @@ func TestModulateAppliesToSkeletonsAndParticleEmitters(t *testing.T) {
 	built.Draw(d)
 
 	wantTint := core.RGB(0xff8040)
-	imgCount := 0
-	for _, op := range d.Ops {
-		if op.Kind == core.DrawImage {
-			imgCount++
+	drawCount := 0
+	for i := range d.Ops {
+		op := &d.Ops[i]
+		switch op.Kind {
+		case core.DrawImage:
+			drawCount++
 			if !op.Tinted || op.Color != wantTint {
-				t.Fatalf("draw op %d tint = (tinted=%v, color=%#08x), want (true, %#08x)", imgCount, op.Tinted, uint32(op.Color), uint32(wantTint))
+				t.Fatalf("draw op %d tint = (tinted=%v, color=%#08x), want (true, %#08x)", drawCount, op.Tinted, uint32(op.Color), uint32(wantTint))
+			}
+		case core.DrawVertices:
+			drawCount++
+			verts := d.MeshVertices(op)
+			if len(verts) == 0 {
+				t.Fatalf("draw op %d emitted empty DrawVertices", drawCount)
+			}
+			for _, v := range verts {
+				if v.Color != wantTint {
+					t.Fatalf("draw op %d vertex color = %#08x, want %#08x", drawCount, uint32(v.Color), uint32(wantTint))
+				}
 			}
 		}
 	}
-	if imgCount != 2 {
-		t.Fatalf("drawn images (emitter + skeleton) = %d, want 2", imgCount)
+	if drawCount != 2 {
+		t.Fatalf("drawn items (emitter + skeleton) = %d, want 2", drawCount)
 	}
 }
 

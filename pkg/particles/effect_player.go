@@ -311,6 +311,11 @@ func validateAtlasFramesForConfig(a *sprite.Atlas, cfg Config, slotIndex int) er
 			return fmt.Errorf("particles: effect emitter %d: atlas has no frame %q", slotIndex, name)
 		}
 	}
+	for _, name := range cfg.Flipbook.FrameNames {
+		if _, ok := a.Frames[name]; !ok {
+			return fmt.Errorf("particles: effect emitter %d: atlas has no flipbook frame %q", slotIndex, name)
+		}
+	}
 	for _, sub := range cfg.SubEmitters {
 		if err := validateAtlasFramesForConfig(a, sub.Config, slotIndex); err != nil {
 			return err
@@ -323,8 +328,14 @@ func applyAtlasToEmitter(em *Emitter, a *sprite.Atlas, cfg Config) {
 	em.Atlas = a
 	if a == nil {
 		em.Frames = nil
-	} else if len(cfg.FrameNames) > 0 {
-		em.Frames = resolveAtlasFrames(a, cfg.FrameNames)
+		em.Flipbook.Frames = nil
+	} else {
+		if len(cfg.FrameNames) > 0 {
+			em.Frames = resolveAtlasFrames(a, cfg.FrameNames)
+		}
+		if len(cfg.Flipbook.FrameNames) > 0 {
+			em.Flipbook.Frames = resolveAtlasFrames(a, cfg.Flipbook.FrameNames)
+		}
 	}
 	for i, ch := range em.children {
 		if ch != nil && i < len(cfg.SubEmitters) {

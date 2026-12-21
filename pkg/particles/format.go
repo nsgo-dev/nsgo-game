@@ -16,6 +16,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
@@ -230,10 +231,60 @@ type colorStopDoc struct {
 }
 
 type shapeDoc struct {
-	Kind   string  `json:"kind,omitempty" yaml:"kind,omitempty"`
-	Radius float32 `json:"radius,omitempty" yaml:"radius,omitempty"`
-	Width  float32 `json:"width,omitempty" yaml:"width,omitempty"`
-	Height float32 `json:"height,omitempty" yaml:"height,omitempty"`
+	Kind        string  `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Radius      float32 `json:"radius,omitempty" yaml:"radius,omitempty"`
+	InnerRadius float32 `json:"innerRadius,omitempty" yaml:"innerRadius,omitempty"`
+	Width       float32 `json:"width,omitempty" yaml:"width,omitempty"`
+	Height      float32 `json:"height,omitempty" yaml:"height,omitempty"`
+	Length      float32 `json:"length,omitempty" yaml:"length,omitempty"`
+}
+
+type vec2Doc struct {
+	X float32 `json:"x,omitempty" yaml:"x,omitempty"`
+	Y float32 `json:"y,omitempty" yaml:"y,omitempty"`
+}
+
+type vectorField2DDoc struct {
+	Min     *vec2Doc  `json:"min,omitempty" yaml:"min,omitempty"`
+	Max     *vec2Doc  `json:"max,omitempty" yaml:"max,omitempty"`
+	SizeX   docInt    `json:"sizeX,omitempty" yaml:"sizeX,omitempty"`
+	SizeY   docInt    `json:"sizeY,omitempty" yaml:"sizeY,omitempty"`
+	Vectors []vec2Doc `json:"vectors,omitempty" yaml:"vectors,omitempty"`
+}
+
+type attractor2DDoc struct {
+	Kind           string            `json:"kind,omitempty" yaml:"kind,omitempty"`
+	X              float32           `json:"x,omitempty" yaml:"x,omitempty"`
+	Y              float32           `json:"y,omitempty" yaml:"y,omitempty"`
+	Rotation       float32           `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Radius         float32           `json:"radius,omitempty" yaml:"radius,omitempty"`
+	Width          float32           `json:"width,omitempty" yaml:"width,omitempty"`
+	Height         float32           `json:"height,omitempty" yaml:"height,omitempty"`
+	Strength       float32           `json:"strength,omitempty" yaml:"strength,omitempty"`
+	RadialStrength float32           `json:"radialStrength,omitempty" yaml:"radialStrength,omitempty"`
+	Attenuation    float32           `json:"attenuation,omitempty" yaml:"attenuation,omitempty"`
+	DirectionX     float32           `json:"directionX,omitempty" yaml:"directionX,omitempty"`
+	DirectionY     float32           `json:"directionY,omitempty" yaml:"directionY,omitempty"`
+	Directionality float32           `json:"directionality,omitempty" yaml:"directionality,omitempty"`
+	VectorField    *vectorField2DDoc `json:"vectorField,omitempty" yaml:"vectorField,omitempty"`
+}
+
+type turbulence2DDoc struct {
+	Strength float32   `json:"strength,omitempty" yaml:"strength,omitempty"`
+	Scale    float32   `json:"scale,omitempty" yaml:"scale,omitempty"`
+	Speed    float32   `json:"speed,omitempty" yaml:"speed,omitempty"`
+	Seed     docUint64 `json:"seed,omitempty" yaml:"seed,omitempty"`
+}
+
+type flipbook2DDoc struct {
+	Enabled     bool     `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Columns     docInt   `json:"columns,omitempty" yaml:"columns,omitempty"`
+	Rows        docInt   `json:"rows,omitempty" yaml:"rows,omitempty"`
+	FPS         float32  `json:"fps,omitempty" yaml:"fps,omitempty"`
+	Offset      float32  `json:"offset,omitempty" yaml:"offset,omitempty"`
+	Loop        bool     `json:"loop,omitempty" yaml:"loop,omitempty"`
+	RandomStart bool     `json:"randomStart,omitempty" yaml:"randomStart,omitempty"`
+	FrameNames  []string `json:"frameNames,omitempty" yaml:"frameNames,omitempty"`
 }
 
 type collisionDoc struct {
@@ -270,43 +321,51 @@ type burstDoc struct {
 }
 
 type configDoc struct {
-	Version            docInt          `json:"version,omitempty" yaml:"version,omitempty"`
-	X                  float32         `json:"x,omitempty" yaml:"x,omitempty"`
-	Y                  float32         `json:"y,omitempty" yaml:"y,omitempty"`
-	Rotation           float32         `json:"rotation,omitempty" yaml:"rotation,omitempty"`
-	Space              string          `json:"space,omitempty" yaml:"space,omitempty"`
-	Shape              *shapeDoc       `json:"shape,omitempty" yaml:"shape,omitempty"`
-	Rate               float32         `json:"rate,omitempty" yaml:"rate,omitempty"`
-	Bursts             []burstDoc      `json:"bursts,omitempty" yaml:"bursts,omitempty"`
-	MaxParticles       docInt          `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
-	LifetimeMin        docDuration     `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
-	LifetimeMax        docDuration     `json:"lifetimeMax,omitempty" yaml:"lifetimeMax,omitempty"`
-	SpeedMin           float32         `json:"speedMin,omitempty" yaml:"speedMin,omitempty"`
-	SpeedMax           float32         `json:"speedMax,omitempty" yaml:"speedMax,omitempty"`
-	AngleMin           float32         `json:"angleMin,omitempty" yaml:"angleMin,omitempty"`
-	AngleMax           float32         `json:"angleMax,omitempty" yaml:"angleMax,omitempty"`
-	GravityX           float32         `json:"gravityX,omitempty" yaml:"gravityX,omitempty"`
-	GravityY           float32         `json:"gravityY,omitempty" yaml:"gravityY,omitempty"`
-	DampingMin         float32         `json:"dampingMin,omitempty" yaml:"dampingMin,omitempty"`
-	DampingMax         float32         `json:"dampingMax,omitempty" yaml:"dampingMax,omitempty"`
-	RadialAccelMin     float32         `json:"radialAccelMin,omitempty" yaml:"radialAccelMin,omitempty"`
-	RadialAccelMax     float32         `json:"radialAccelMax,omitempty" yaml:"radialAccelMax,omitempty"`
-	TangentialAccelMin float32         `json:"tangentialAccelMin,omitempty" yaml:"tangentialAccelMin,omitempty"`
-	TangentialAccelMax float32         `json:"tangentialAccelMax,omitempty" yaml:"tangentialAccelMax,omitempty"`
-	InitialRotationMin float32         `json:"initialRotationMin,omitempty" yaml:"initialRotationMin,omitempty"`
-	InitialRotationMax float32         `json:"initialRotationMax,omitempty" yaml:"initialRotationMax,omitempty"`
-	RotationSpeedMin   float32         `json:"rotationSpeedMin,omitempty" yaml:"rotationSpeedMin,omitempty"`
-	RotationSpeedMax   float32         `json:"rotationSpeedMax,omitempty" yaml:"rotationSpeedMax,omitempty"`
-	SizeCurve          []floatStopDoc  `json:"sizeCurve,omitempty" yaml:"sizeCurve,omitempty"`
-	AlphaCurve         []floatStopDoc  `json:"alphaCurve,omitempty" yaml:"alphaCurve,omitempty"`
-	RotationCurve      []floatStopDoc  `json:"rotationCurve,omitempty" yaml:"rotationCurve,omitempty"`
-	ColorCurve         []colorStopDoc  `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
-	Seed               docUint64       `json:"seed,omitempty" yaml:"seed,omitempty"`
-	Z                  docInt          `json:"z,omitempty" yaml:"z,omitempty"`
-	FrameNames         []string        `json:"frameNames,omitempty" yaml:"frameNames,omitempty"`
-	Collision          *collisionDoc   `json:"collision,omitempty" yaml:"collision,omitempty"`
-	Trail              *trailDoc       `json:"trail,omitempty" yaml:"trail,omitempty"`
-	SubEmitters        []subEmitterDoc `json:"subEmitters,omitempty" yaml:"subEmitters,omitempty"`
+	Version            docInt           `json:"version,omitempty" yaml:"version,omitempty"`
+	X                  float32          `json:"x,omitempty" yaml:"x,omitempty"`
+	Y                  float32          `json:"y,omitempty" yaml:"y,omitempty"`
+	Rotation           float32          `json:"rotation,omitempty" yaml:"rotation,omitempty"`
+	Space              string           `json:"space,omitempty" yaml:"space,omitempty"`
+	Shape              *shapeDoc        `json:"shape,omitempty" yaml:"shape,omitempty"`
+	Rate               float32          `json:"rate,omitempty" yaml:"rate,omitempty"`
+	Bursts             []burstDoc       `json:"bursts,omitempty" yaml:"bursts,omitempty"`
+	MaxParticles       docInt           `json:"maxParticles,omitempty" yaml:"maxParticles,omitempty"`
+	LifetimeMin        docDuration      `json:"lifetimeMin,omitempty" yaml:"lifetimeMin,omitempty"`
+	LifetimeMax        docDuration      `json:"lifetimeMax,omitempty" yaml:"lifetimeMax,omitempty"`
+	SpeedMin           float32          `json:"speedMin,omitempty" yaml:"speedMin,omitempty"`
+	SpeedMax           float32          `json:"speedMax,omitempty" yaml:"speedMax,omitempty"`
+	AngleMin           float32          `json:"angleMin,omitempty" yaml:"angleMin,omitempty"`
+	AngleMax           float32          `json:"angleMax,omitempty" yaml:"angleMax,omitempty"`
+	GravityX           float32          `json:"gravityX,omitempty" yaml:"gravityX,omitempty"`
+	GravityY           float32          `json:"gravityY,omitempty" yaml:"gravityY,omitempty"`
+	DampingMin         float32          `json:"dampingMin,omitempty" yaml:"dampingMin,omitempty"`
+	DampingMax         float32          `json:"dampingMax,omitempty" yaml:"dampingMax,omitempty"`
+	RadialAccelMin     float32          `json:"radialAccelMin,omitempty" yaml:"radialAccelMin,omitempty"`
+	RadialAccelMax     float32          `json:"radialAccelMax,omitempty" yaml:"radialAccelMax,omitempty"`
+	TangentialAccelMin float32          `json:"tangentialAccelMin,omitempty" yaml:"tangentialAccelMin,omitempty"`
+	TangentialAccelMax float32          `json:"tangentialAccelMax,omitempty" yaml:"tangentialAccelMax,omitempty"`
+	InitialRotationMin float32          `json:"initialRotationMin,omitempty" yaml:"initialRotationMin,omitempty"`
+	InitialRotationMax float32          `json:"initialRotationMax,omitempty" yaml:"initialRotationMax,omitempty"`
+	RotationSpeedMin   float32          `json:"rotationSpeedMin,omitempty" yaml:"rotationSpeedMin,omitempty"`
+	RotationSpeedMax   float32          `json:"rotationSpeedMax,omitempty" yaml:"rotationSpeedMax,omitempty"`
+	SizeCurve          []floatStopDoc   `json:"sizeCurve,omitempty" yaml:"sizeCurve,omitempty"`
+	AlphaCurve         []floatStopDoc   `json:"alphaCurve,omitempty" yaml:"alphaCurve,omitempty"`
+	RotationCurve      []floatStopDoc   `json:"rotationCurve,omitempty" yaml:"rotationCurve,omitempty"`
+	ColorCurve         []colorStopDoc   `json:"colorCurve,omitempty" yaml:"colorCurve,omitempty"`
+	Seed               docUint64        `json:"seed,omitempty" yaml:"seed,omitempty"`
+	Z                  docInt           `json:"z,omitempty" yaml:"z,omitempty"`
+	Blend              string           `json:"blend,omitempty" yaml:"blend,omitempty"`
+	AlignToVelocity    bool             `json:"alignToVelocity,omitempty" yaml:"alignToVelocity,omitempty"`
+	VelocityStretch    float32          `json:"velocityStretch,omitempty" yaml:"velocityStretch,omitempty"`
+	StretchMin         float32          `json:"stretchMin,omitempty" yaml:"stretchMin,omitempty"`
+	StretchMax         float32          `json:"stretchMax,omitempty" yaml:"stretchMax,omitempty"`
+	Flipbook           *flipbook2DDoc   `json:"flipbook,omitempty" yaml:"flipbook,omitempty"`
+	Attractors         []attractor2DDoc `json:"attractors,omitempty" yaml:"attractors,omitempty"`
+	Turbulence         *turbulence2DDoc `json:"turbulence,omitempty" yaml:"turbulence,omitempty"`
+	FrameNames         []string         `json:"frameNames,omitempty" yaml:"frameNames,omitempty"`
+	Collision          *collisionDoc    `json:"collision,omitempty" yaml:"collision,omitempty"`
+	Trail              *trailDoc        `json:"trail,omitempty" yaml:"trail,omitempty"`
+	SubEmitters        []subEmitterDoc  `json:"subEmitters,omitempty" yaml:"subEmitters,omitempty"`
 }
 
 // MarshalConfigYAML encodes cfg as a versioned YAML emitter definition (version: 1) with fixed key order and 2-space indentation, so saving the same Config always yields the same bytes.
@@ -509,6 +568,13 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 	if err := validateConfigFloats(cfg); err != nil {
 		return nil, err
 	}
+	if err := validateConfigFeatures2D(cfg, ""); err != nil {
+		return nil, err
+	}
+	blendStr, err := blend2DName(cfg.Blend)
+	if err != nil {
+		return nil, err
+	}
 	bursts, err := burstsToDoc(cfg.Bursts)
 	if err != nil {
 		return nil, err
@@ -546,7 +612,42 @@ func configToDoc(cfg Config, includeVersion bool, depth int) (*configDoc, error)
 		ColorCurve:         colorCurveToDoc(cfg.ColorCurve),
 		Seed:               docUint64(cfg.Seed),
 		Z:                  docInt(cfg.Z),
+		Blend:              blendStr,
+		AlignToVelocity:    cfg.AlignToVelocity,
+		VelocityStretch:    cfg.VelocityStretch,
+		StretchMin:         cfg.StretchMin,
+		StretchMax:         cfg.StretchMax,
 		FrameNames:         append([]string(nil), cfg.FrameNames...),
+	}
+	if cfg.Flipbook.Active() {
+		doc.Flipbook = &flipbook2DDoc{
+			Enabled:     cfg.Flipbook.Enabled,
+			Columns:     docInt(cfg.Flipbook.Columns),
+			Rows:        docInt(cfg.Flipbook.Rows),
+			FPS:         cfg.Flipbook.FPS,
+			Offset:      cfg.Flipbook.Offset,
+			Loop:        cfg.Flipbook.Loop,
+			RandomStart: cfg.Flipbook.RandomStart,
+			FrameNames:  append([]string(nil), cfg.Flipbook.FrameNames...),
+		}
+	}
+	if len(cfg.Attractors) > 0 {
+		doc.Attractors = make([]attractor2DDoc, len(cfg.Attractors))
+		for i, att := range cfg.Attractors {
+			ad, err := attractor2DToDoc(att, loaderr.Join("", "attractors", i))
+			if err != nil {
+				return nil, err
+			}
+			doc.Attractors[i] = ad
+		}
+	}
+	if cfg.Turbulence != (Turbulence2D{}) {
+		doc.Turbulence = &turbulence2DDoc{
+			Strength: cfg.Turbulence.Strength,
+			Scale:    cfg.Turbulence.Scale,
+			Speed:    cfg.Turbulence.Speed,
+			Seed:     docUint64(cfg.Turbulence.Seed),
+		}
 	}
 	if includeVersion {
 		doc.Version = FormatVersion
@@ -615,11 +716,48 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	}
 	shape, err := shapeFromDoc(doc.Shape)
 	if err != nil {
-		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "shape"), Problem: err.Error(), Fix: "use one of the shape kinds point, circle, ring or rect, with only the sizes that kind takes", Err: err}
+		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "shape"), Problem: err.Error(), Fix: "use one of the shape kinds point, circle, ring, rect or line, with only the sizes that kind takes", Err: err}
+	}
+	blend, err := parseBlend2D(doc.Blend)
+	if err != nil {
+		return Config{}, &loaderr.Error{Field: loaderr.Join(at, "blend"), Problem: err.Error(), Expected: `"alpha", "additive", "multiply" or "screen"`, Fix: "set blend to alpha, additive, multiply or screen, or remove it for alpha", Err: err}
 	}
 	bursts, err := burstsFromDoc(doc.Bursts, at)
 	if err != nil {
 		return Config{}, err
+	}
+	var flipbook Flipbook2D
+	if doc.Flipbook != nil {
+		flipbook = Flipbook2D{
+			Enabled:     doc.Flipbook.Enabled,
+			Columns:     int(doc.Flipbook.Columns),
+			Rows:        int(doc.Flipbook.Rows),
+			FPS:         doc.Flipbook.FPS,
+			Offset:      doc.Flipbook.Offset,
+			Loop:        doc.Flipbook.Loop,
+			RandomStart: doc.Flipbook.RandomStart,
+			FrameNames:  append([]string(nil), doc.Flipbook.FrameNames...),
+		}
+	}
+	var attractors []Attractor2D
+	if len(doc.Attractors) > 0 {
+		attractors = make([]Attractor2D, len(doc.Attractors))
+		for i := range doc.Attractors {
+			a, err := attractor2DFromDoc(&doc.Attractors[i], loaderr.Join(at, "attractors", i))
+			if err != nil {
+				return Config{}, err
+			}
+			attractors[i] = a
+		}
+	}
+	var turbulence Turbulence2D
+	if doc.Turbulence != nil {
+		turbulence = Turbulence2D{
+			Strength: doc.Turbulence.Strength,
+			Scale:    doc.Turbulence.Scale,
+			Speed:    doc.Turbulence.Speed,
+			Seed:     uint64(doc.Turbulence.Seed),
+		}
 	}
 	cfg := Config{
 		X:                  doc.X,
@@ -654,6 +792,14 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 		ColorCurve:         colorCurveFromDoc(doc.ColorCurve),
 		Seed:               uint64(doc.Seed),
 		Z:                  int(doc.Z),
+		Blend:              blend,
+		AlignToVelocity:    doc.AlignToVelocity,
+		VelocityStretch:    doc.VelocityStretch,
+		StretchMin:         doc.StretchMin,
+		StretchMax:         doc.StretchMax,
+		Flipbook:           flipbook,
+		Attractors:         attractors,
+		Turbulence:         turbulence,
 		FrameNames:         append([]string(nil), doc.FrameNames...),
 	}
 
@@ -715,7 +861,179 @@ func configFromDoc(doc *configDoc, depth int, at string) (Config, error) {
 	if err := validateConfigFloats(cfg); err != nil {
 		return Config{}, loaderr.Errorf(at, "use finite numbers throughout the emitter definition", "%w", err)
 	}
+	if err := validateConfigFeatures2D(cfg, at); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+func validateConfigFeatures2D(cfg Config, at string) error {
+	if cfg.VelocityStretch < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "velocityStretch"), "set velocityStretch to 0 or greater", "particles: velocityStretch must not be negative")
+	}
+	if cfg.StretchMin < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "stretchMin"), "set stretchMin to 0 or greater", "particles: stretchMin must not be negative")
+	}
+	if cfg.StretchMax < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "stretchMax"), "set stretchMax to 0 or greater", "particles: stretchMax must not be negative")
+	}
+	if cfg.StretchMin > 0 && cfg.StretchMax > 0 && cfg.StretchMax < cfg.StretchMin {
+		return loaderr.Errorf(loaderr.Join(at, "stretchMax"), "set stretchMax >= stretchMin or 0 for uncapped", "particles: stretchMax %g must not be less than stretchMin %g", cfg.StretchMax, cfg.StretchMin)
+	}
+	if cfg.Flipbook.Columns < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "flipbook", "columns"), "set flipbook columns to a non-negative integer", "particles: flipbook columns must not be negative")
+	}
+	if cfg.Flipbook.Rows < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "flipbook", "rows"), "set flipbook rows to a non-negative integer", "particles: flipbook rows must not be negative")
+	}
+	if cfg.Flipbook.FPS < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "flipbook", "fps"), "set flipbook fps to 0 or greater", "particles: flipbook fps must not be negative")
+	}
+	if cfg.Flipbook.Offset < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "flipbook", "offset"), "set flipbook offset to 0 or greater", "particles: flipbook offset must not be negative")
+	}
+	if cfg.Turbulence.Strength < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "turbulence", "strength"), "set turbulence strength to 0 or greater", "particles: turbulence strength must not be negative")
+	}
+	if cfg.Turbulence.Scale < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "turbulence", "scale"), "set turbulence scale to 0 or greater", "particles: turbulence scale must not be negative")
+	}
+	if cfg.Shape.kind == shapeLine && cfg.Shape.length < 0 {
+		return loaderr.Errorf(loaderr.Join(at, "shape", "length"), "set line length to 0 or greater", "particles: line shape length must not be negative")
+	}
+	if (cfg.Shape.kind == shapeCircle || cfg.Shape.kind == shapeRing) && cfg.Shape.innerRadius != 0 {
+		if cfg.Shape.innerRadius < 0 {
+			return loaderr.Errorf(loaderr.Join(at, "shape", "innerRadius"), "set innerRadius to 0 or greater", "particles: shape innerRadius must not be negative")
+		}
+		if cfg.Shape.radius <= 0 || cfg.Shape.innerRadius > cfg.Shape.radius {
+			return loaderr.Errorf(loaderr.Join(at, "shape", "innerRadius"), "set innerRadius <= radius", "particles: shape innerRadius %g must not exceed radius %g", cfg.Shape.innerRadius, cfg.Shape.radius)
+		}
+	}
+	return nil
+}
+
+func vec2ToDoc(v math2d.Vec2) *vec2Doc {
+	if v == (math2d.Vec2{}) {
+		return nil
+	}
+	return &vec2Doc{X: v.X, Y: v.Y}
+}
+
+func vec2FromDoc(d *vec2Doc) math2d.Vec2 {
+	if d == nil {
+		return math2d.Vec2{}
+	}
+	return math2d.Vec2{X: d.X, Y: d.Y}
+}
+
+func validateVectorField2D(f *VectorField2D, at string) error {
+	if f.SizeX < 2 || f.SizeY < 2 {
+		return loaderr.Errorf(at, "set vectorField sizeX and sizeY to at least 2", "particles: vectorField dimensions must be at least 2")
+	}
+	if isBadFloat(f.Min.X) || isBadFloat(f.Min.Y) || isBadFloat(f.Max.X) || isBadFloat(f.Max.Y) || !(f.Max.X > f.Min.X && f.Max.Y > f.Min.Y) {
+		return loaderr.Errorf(at, "set finite vectorField min < max bounds", "particles: vectorField bounds must be finite with min < max")
+	}
+	n := len(f.Vectors)
+	if f.SizeX > n/f.SizeY || f.SizeX*f.SizeY != n {
+		return loaderr.Errorf(at, "provide exactly sizeX*sizeY vectors", "particles: vectorField vector count %d does not match %dx%d", n, f.SizeX, f.SizeY)
+	}
+	for _, v := range f.Vectors {
+		if isBadFloat(v.X) || isBadFloat(v.Y) {
+			return loaderr.Errorf(at, "use finite vectors in vectorField", "particles: vectorField contains NaN or Inf")
+		}
+	}
+	return nil
+}
+
+func attractor2DToDoc(a Attractor2D, at string) (attractor2DDoc, error) {
+	if a.Radius < 0 || isBadFloat(a.Radius) {
+		return attractor2DDoc{}, loaderr.Errorf(at, "set radius to a finite number >= 0", "particles: attractor radius must be finite and non-negative")
+	}
+	if a.Width < 0 || a.Height < 0 || isBadFloat(a.Width) || isBadFloat(a.Height) {
+		return attractor2DDoc{}, loaderr.Errorf(at, "set width and height to finite numbers >= 0", "particles: attractor width and height must be finite and non-negative")
+	}
+	if a.Attenuation < 0 || isBadFloat(a.Attenuation) {
+		return attractor2DDoc{}, loaderr.Errorf(at, "set attenuation to a finite number >= 0", "particles: attractor attenuation must be finite and non-negative")
+	}
+	if a.Directionality < 0 || a.Directionality > 1 || isBadFloat(a.Directionality) {
+		return attractor2DDoc{}, loaderr.Errorf(at, "set directionality in [0, 1]", "particles: attractor directionality must be in [0, 1]")
+	}
+	for _, v := range []float32{a.X, a.Y, a.Rotation, a.Strength, a.RadialStrength, a.DirectionX, a.DirectionY} {
+		if isBadFloat(v) {
+			return attractor2DDoc{}, loaderr.Errorf(at, "use finite numbers in attractor definitions", "particles: attractor contains NaN or Inf")
+		}
+	}
+	d := attractor2DDoc{
+		Kind:           a.Kind.String(),
+		X:              a.X,
+		Y:              a.Y,
+		Rotation:       a.Rotation,
+		Radius:         a.Radius,
+		Width:          a.Width,
+		Height:         a.Height,
+		Strength:       a.Strength,
+		RadialStrength: a.RadialStrength,
+		Attenuation:    a.Attenuation,
+		DirectionX:     a.DirectionX,
+		DirectionY:     a.DirectionY,
+		Directionality: a.Directionality,
+	}
+	if a.VectorField != nil {
+		if err := validateVectorField2D(a.VectorField, loaderr.Join(at, "vectorField")); err != nil {
+			return attractor2DDoc{}, err
+		}
+		vecs := make([]vec2Doc, len(a.VectorField.Vectors))
+		for i, v := range a.VectorField.Vectors {
+			vecs[i] = vec2Doc{X: v.X, Y: v.Y}
+		}
+		d.VectorField = &vectorField2DDoc{
+			Min:     vec2ToDoc(a.VectorField.Min),
+			Max:     vec2ToDoc(a.VectorField.Max),
+			SizeX:   docInt(a.VectorField.SizeX),
+			SizeY:   docInt(a.VectorField.SizeY),
+			Vectors: vecs,
+		}
+	}
+	return d, nil
+}
+
+func attractor2DFromDoc(d *attractor2DDoc, at string) (Attractor2D, error) {
+	k, err := parseAttractor2DKind(d.Kind)
+	if err != nil {
+		return Attractor2D{}, &loaderr.Error{Field: loaderr.Join(at, "kind"), Problem: err.Error(), Expected: `"point", "vortex", "box" or "vectorField"`, Fix: "set attractor kind to point, vortex, box or vectorField", Err: err}
+	}
+	a := Attractor2D{
+		Kind:           k,
+		X:              d.X,
+		Y:              d.Y,
+		Rotation:       d.Rotation,
+		Radius:         d.Radius,
+		Width:          d.Width,
+		Height:         d.Height,
+		Strength:       d.Strength,
+		RadialStrength: d.RadialStrength,
+		Attenuation:    d.Attenuation,
+		DirectionX:     d.DirectionX,
+		DirectionY:     d.DirectionY,
+		Directionality: d.Directionality,
+	}
+	if d.VectorField != nil {
+		vecs := make([]math2d.Vec2, len(d.VectorField.Vectors))
+		for i, vd := range d.VectorField.Vectors {
+			vecs[i] = math2d.Vec2{X: vd.X, Y: vd.Y}
+		}
+		a.VectorField = &VectorField2D{
+			Min:     vec2FromDoc(d.VectorField.Min),
+			Max:     vec2FromDoc(d.VectorField.Max),
+			SizeX:   int(d.VectorField.SizeX),
+			SizeY:   int(d.VectorField.SizeY),
+			Vectors: vecs,
+		}
+	}
+	if _, err := attractor2DToDoc(a, at); err != nil {
+		return Attractor2D{}, err
+	}
+	return a, nil
 }
 
 func validateConfigFloats(cfg Config) error {
@@ -728,7 +1046,10 @@ func validateConfigFloats(cfg Config) error {
 		cfg.TangentialAccelMin, cfg.TangentialAccelMax,
 		cfg.InitialRotationMin, cfg.InitialRotationMax,
 		cfg.RotationSpeedMin, cfg.RotationSpeedMax,
-		cfg.Shape.radius, cfg.Shape.width, cfg.Shape.height,
+		cfg.VelocityStretch, cfg.StretchMin, cfg.StretchMax,
+		cfg.Flipbook.FPS, cfg.Flipbook.Offset,
+		cfg.Turbulence.Strength, cfg.Turbulence.Scale, cfg.Turbulence.Speed,
+		cfg.Shape.radius, cfg.Shape.innerRadius, cfg.Shape.width, cfg.Shape.height, cfg.Shape.length,
 		cfg.Collision.Bounce, cfg.Collision.Friction, cfg.Collision.Radius,
 	}
 	for _, v := range floats {
@@ -776,11 +1097,13 @@ func validateConfigFloats(cfg Config) error {
 func shapeToDoc(s Shape) *shapeDoc {
 	switch s.kind {
 	case shapeCircle:
-		return &shapeDoc{Kind: "circle", Radius: s.radius}
+		return &shapeDoc{Kind: "circle", Radius: s.radius, InnerRadius: s.innerRadius}
 	case shapeRing:
-		return &shapeDoc{Kind: "ring", Radius: s.radius}
+		return &shapeDoc{Kind: "ring", Radius: s.radius, InnerRadius: s.innerRadius}
 	case shapeRect:
 		return &shapeDoc{Kind: "rect", Width: s.width, Height: s.height}
+	case shapeLine:
+		return &shapeDoc{Kind: "line", Length: s.length}
 	default:
 		return &shapeDoc{Kind: "point"}
 	}
@@ -793,23 +1116,28 @@ func shapeFromDoc(js *shapeDoc) (Shape, error) {
 	// A size that does not apply to the kind would be dropped on the next save, so it is refused instead.
 	switch js.Kind {
 	case "", "point":
-		if js.Radius != 0 || js.Width != 0 || js.Height != 0 {
-			return Shape{}, errors.New("particles: a point shape takes no radius, width or height")
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 || js.Length != 0 {
+			return Shape{}, errors.New("particles: a point shape takes no radius, innerRadius, width, height or length")
 		}
 		return Point(), nil
 	case "circle", "ring":
-		if js.Width != 0 || js.Height != 0 {
-			return Shape{}, fmt.Errorf("particles: a %s shape takes radius, not width or height", js.Kind)
+		if js.Width != 0 || js.Height != 0 || js.Length != 0 {
+			return Shape{}, fmt.Errorf("particles: a %s shape takes radius (and optional innerRadius), not width, height or length", js.Kind)
 		}
 		if js.Kind == "circle" {
-			return Circle(js.Radius), nil
+			return Shape{kind: shapeCircle, radius: js.Radius, innerRadius: js.InnerRadius}, nil
 		}
-		return Ring(js.Radius), nil
+		return Shape{kind: shapeRing, radius: js.Radius, innerRadius: js.InnerRadius}, nil
 	case "rect":
-		if js.Radius != 0 {
-			return Shape{}, errors.New("particles: a rect shape takes width and height, not radius")
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Length != 0 {
+			return Shape{}, errors.New("particles: a rect shape takes width and height, not radius, innerRadius or length")
 		}
 		return Rect(js.Width, js.Height), nil
+	case "line":
+		if js.Radius != 0 || js.InnerRadius != 0 || js.Width != 0 || js.Height != 0 {
+			return Shape{}, errors.New("particles: a line shape takes length, not radius, innerRadius, width or height")
+		}
+		return Line(js.Length), nil
 	default:
 		return Shape{}, fmt.Errorf("particles: unknown shape kind %q", js.Kind)
 	}
@@ -992,10 +1320,23 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	e.ColorCurve = cloned.ColorCurve
 	e.Seed = cloned.Seed
 	e.Z = cloned.Z
+	e.Blend = cloned.Blend
+	e.AlignToVelocity = cloned.AlignToVelocity
+	e.VelocityStretch = cloned.VelocityStretch
+	e.StretchMin = cloned.StretchMin
+	e.StretchMax = cloned.StretchMax
+	e.Flipbook = cloned.Flipbook
+	e.Attractors = cloned.Attractors
+	e.Turbulence = cloned.Turbulence
 
 	if e.Atlas != nil && len(cloned.FrameNames) > 0 {
 		if resolved := resolveAtlasFrames(e.Atlas, cloned.FrameNames); len(resolved) > 0 {
 			e.Frames = resolved
+		}
+	}
+	if e.Atlas != nil && len(cloned.Flipbook.FrameNames) > 0 {
+		if resolved := resolveAtlasFrames(e.Atlas, cloned.Flipbook.FrameNames); len(resolved) > 0 {
+			e.Flipbook.Frames = resolved
 		}
 	}
 
@@ -1020,8 +1361,8 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	for i := range e.children {
 		if e.children[i] != nil && i < len(e.SubEmitters) {
 			e.children[i].ReloadConfig(e.SubEmitters[i].Config)
-			if e.Atlas != nil && len(e.SubEmitters[i].Config.FrameNames) > 0 {
-				e.bindChildAtlas(e.children[i], e.SubEmitters[i].Config.FrameNames)
+			if e.Atlas != nil && (len(e.SubEmitters[i].Config.FrameNames) > 0 || len(e.SubEmitters[i].Config.Flipbook.FrameNames) > 0) {
+				e.bindChildAtlas(e.children[i], e.SubEmitters[i].Config.FrameNames, e.SubEmitters[i].Config.Flipbook.FrameNames)
 			}
 		}
 	}
@@ -1329,6 +1670,12 @@ func tryMarshalConfigYAMLFast(cfg Config) ([]byte, bool, error) {
 func appendConfigYAML(dst []byte, cfg Config, includeVersion bool, depth, indent int) ([]byte, bool, error) {
 	if depth > maxConfigSubDepth {
 		return nil, false, fmt.Errorf("particles: sub-emitter nesting exceeds max depth %d", maxConfigSubDepth)
+	}
+	if cfg.Blend != core.CompositeSourceOver || cfg.AlignToVelocity || cfg.VelocityStretch != 0 ||
+		cfg.StretchMin != 0 || cfg.StretchMax != 0 || cfg.Flipbook.Active() ||
+		len(cfg.Attractors) > 0 || cfg.Turbulence != (Turbulence2D{}) ||
+		cfg.Shape.kind == shapeLine || cfg.Shape.innerRadius != 0 {
+		return nil, false, nil
 	}
 	if err := validateConfigFloats(cfg); err != nil {
 		return nil, false, err

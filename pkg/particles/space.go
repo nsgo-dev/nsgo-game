@@ -116,6 +116,14 @@ type Config struct {
 	ColorCurve         ColorCurve
 	Seed               uint64
 	Z                  int
+	Blend              core.CompositeOp
+	AlignToVelocity    bool
+	VelocityStretch    float32
+	StretchMin         float32
+	StretchMax         float32
+	Flipbook           Flipbook2D
+	Attractors         []Attractor2D
+	Turbulence         Turbulence2D
 	FrameNames         []string
 	Collision          CollisionConfig
 	Trail              *TrailConfig
@@ -141,6 +149,13 @@ func (c Config) clone() Config {
 	}
 	if len(c.FrameNames) > 0 {
 		out.FrameNames = append([]string(nil), c.FrameNames...)
+	}
+	out.Flipbook = c.Flipbook.clone()
+	if len(c.Attractors) > 0 {
+		out.Attractors = make([]Attractor2D, len(c.Attractors))
+		for i := range c.Attractors {
+			out.Attractors[i] = c.Attractors[i].clone()
+		}
 	}
 	if c.Trail != nil {
 		tc := c.Trail.clone()
@@ -197,6 +212,14 @@ func (e *Emitter) Config() Config {
 		ColorCurve:         e.ColorCurve,
 		Seed:               e.Seed,
 		Z:                  e.Z,
+		Blend:              e.Blend,
+		AlignToVelocity:    e.AlignToVelocity,
+		VelocityStretch:    e.VelocityStretch,
+		StretchMin:         e.StretchMin,
+		StretchMax:         e.StretchMax,
+		Flipbook:           e.Flipbook,
+		Attractors:         e.Attractors,
+		Turbulence:         e.Turbulence,
 		Collision:          e.Collision,
 		Trail:              e.Trail,
 		SubEmitters:        e.SubEmitters,
@@ -207,6 +230,13 @@ func (e *Emitter) Config() Config {
 			cfg.FrameNames[i] = f.Name
 		}
 	}
+	if len(cfg.Flipbook.FrameNames) == 0 && len(e.Flipbook.Frames) > 0 {
+		cfg.Flipbook.FrameNames = make([]string, len(e.Flipbook.Frames))
+		for i, f := range e.Flipbook.Frames {
+			cfg.Flipbook.FrameNames[i] = f.Name
+		}
+	}
+	cfg.Flipbook.Frames = nil
 	return cfg.clone()
 }
 
@@ -335,18 +365,21 @@ func (e *Emitter) ensureChildEmitter(idx int, rule SubEmitterRule) *Emitter {
 		}
 		ch = NewEmitter(cfg)
 		ch.subDepth = e.subDepth + 1
-		e.bindChildAtlas(ch, rule.Config.FrameNames)
+		e.bindChildAtlas(ch, rule.Config.FrameNames, rule.Config.Flipbook.FrameNames)
 		e.children[idx] = ch
 	} else if ch.Atlas == nil && e.Atlas != nil {
-		e.bindChildAtlas(ch, rule.Config.FrameNames)
+		e.bindChildAtlas(ch, rule.Config.FrameNames, rule.Config.Flipbook.FrameNames)
 	}
 	return ch
 }
 
-func (e *Emitter) bindChildAtlas(ch *Emitter, frameNames []string) {
+func (e *Emitter) bindChildAtlas(ch *Emitter, frameNames, flipbookFrameNames []string) {
 	ch.Atlas = e.Atlas
 	if ch.Atlas != nil && len(frameNames) > 0 {
 		ch.Frames = resolveAtlasFrames(ch.Atlas, frameNames)
+	}
+	if ch.Atlas != nil && len(flipbookFrameNames) > 0 {
+		ch.Flipbook.Frames = resolveAtlasFrames(ch.Atlas, flipbookFrameNames)
 	}
 	if len(ch.Frames) == 0 && len(e.Frames) > 0 {
 		ch.Frames = append([]sprite.Frame(nil), e.Frames...)

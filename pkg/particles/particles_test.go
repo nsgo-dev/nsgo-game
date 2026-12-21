@@ -579,32 +579,33 @@ func TestVelocityGravityAndDrawOps(t *testing.T) {
 		t.Fatalf("got pos=(%v,%v) vel=(%v,%v), want pos=(60,30) vel=(100,20)", p.X, p.Y, p.VX, p.VY)
 	}
 
-	expected := sprite.NewSprite(sheet.Frames["spark"])
-	expected.X, expected.Y = 60, 30
-	expected.OriginX, expected.OriginY = 4, 4
-	expected.ScaleX, expected.ScaleY = 2, 2
-	expected.Alpha = 0.5
-	expected.Rotation = math.Pi / 2
-	batch := &sprite.Batch{Atlas: sheet, Sprites: []*sprite.Sprite{&expected}}
-
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return core.View{Children: []core.Node{
-			core.Canvas{TestID: "emitter", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)}, Draw: func(d *core.Drawing, _ core.Size) {
-				e.Draw(d)
-			}},
-			core.Canvas{TestID: "batch", Style: core.Style{Width: core.Pt(200), Height: core.Pt(200)}, Draw: func(d *core.Drawing, _ core.Size) {
-				batch.Draw(d)
-			}},
-		}}
-	})
-
-	got := app.Find("emitter").Ops
-	want := app.Find("batch").Ops
-	if len(got) == 0 {
-		t.Fatal("emitter drew nothing")
+	var d core.Drawing
+	e.Draw(&d)
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices {
+		t.Fatalf("expected 1 DrawVertices op, got %+v", d.Ops)
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("emitter ops != batch ops:\ngot:  %+v\nwant: %+v", got, want)
+	verts := d.MeshVertices(&d.Ops[0])
+	if len(verts) != 6 {
+		t.Fatalf("vertex count = %d, want 6", len(verts))
+	}
+	// Spark is 8x8 centered at (60, 30), scaled 2x -> 16x16 (half-extent 8), rotated pi/2 clockwise:
+	// TL (-8, -8) -> (+8, -8) -> (68, 22); TR (+8, -8) -> (+8, +8) -> (68, 38);
+	// BR (+8, +8) -> (-8, +8) -> (52, 38); BL (-8, +8) -> (-8, -8) -> (52, 22).
+	wantPos := [4][2]float32{{68, 22}, {68, 38}, {52, 38}, {52, 22}}
+	wantUV := [4][2]float32{{0, 0}, {8, 0}, {8, 8}, {0, 8}}
+	indices := [6]int{0, 1, 2, 0, 2, 3}
+	wantColor := core.Color(0xffffff80)
+	for vi, ci := range indices {
+		v := verts[vi]
+		if !near(float32(v.Position.X), wantPos[ci][0]) || !near(float32(v.Position.Y), wantPos[ci][1]) {
+			t.Fatalf("vert[%d] pos = (%v, %v), want (%v, %v)", vi, v.Position.X, v.Position.Y, wantPos[ci][0], wantPos[ci][1])
+		}
+		if !near(float32(v.TexCoord.X), wantUV[ci][0]) || !near(float32(v.TexCoord.Y), wantUV[ci][1]) {
+			t.Fatalf("vert[%d] uv = (%v, %v), want (%v, %v)", vi, v.TexCoord.X, v.TexCoord.Y, wantUV[ci][0], wantUV[ci][1])
+		}
+		if v.Color != wantColor {
+			t.Fatalf("vert[%d] color = %#08x, want %#08x", vi, uint32(v.Color), uint32(wantColor))
+		}
 	}
 }
 
@@ -687,33 +688,23 @@ func TestColorCurveTintsParticleSprites(t *testing.T) {
 		t.Fatalf("Color = %#08x, Alpha = %v, want 0x80008080, %v", uint32(p.Color), p.Alpha, float32(0x80)/255)
 	}
 
-	expected := sprite.NewSprite(sheet.Frames["spark"])
-	expected.X, expected.Y = p.X, p.Y
-	expected.OriginX, expected.OriginY = 4, 4
-	expected.Alpha = p.Alpha
-	expected.Tint = core.RGB(0x800080)
-	batch := &sprite.Batch{Atlas: sheet, Sprites: []*sprite.Sprite{&expected}}
-
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return core.View{Children: []core.Node{
-			core.Canvas{TestID: "emitter", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) { e.Draw(d) }},
-			core.Canvas{TestID: "batch", Style: core.Style{Width: core.Pt(100), Height: core.Pt(100)}, Draw: func(d *core.Drawing, _ core.Size) { batch.Draw(d) }},
-		}}
-	})
-	got, want := app.Find("emitter").Ops, app.Find("batch").Ops
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("emitter ops != batch ops:\ngot:  %+v\nwant: %+v", got, want)
+	var d core.Drawing
+	e.Draw(&d)
+	if len(d.Ops) != 1 || d.Ops[0].Kind != core.DrawVertices {
+		t.Fatalf("expected 1 DrawVertices op, got %+v", d.Ops)
 	}
-	var tinted bool
-	for _, op := range got {
-		tinted = tinted || op.Kind == core.DrawImage && op.Tinted && op.Color == core.RGB(0x800080)
+	verts := d.MeshVertices(&d.Ops[0])
+	if len(verts) != 6 {
+		t.Fatalf("vertex count = %d, want 6", len(verts))
 	}
-	if !tinted {
-		t.Fatalf("the particle drew untinted: %+v", got)
+	for i, v := range verts {
+		if v.Color != core.Color(0x80008080) {
+			t.Fatalf("vert[%d] color = %#08x, want 0x80008080", i, uint32(v.Color))
+		}
 	}
 }
 
-// BenchmarkEmitter5000UpdateDraw measures one fixed step and one frame's draw of 5000 live rotating, fading particles through the emitter's sprite.Batch. Its ColorCurve tints every particle, so it measures the path where each particle keeps its own image draw rather than joining a DrawAtlas run.
+// BenchmarkEmitter5000UpdateDraw measures one fixed step and one frame's draw of 5000 live rotating, fading, tinted particles submitted in a single DrawVertices call.
 func BenchmarkEmitter5000UpdateDraw(b *testing.B) {
 	const count = 5000
 	e := newConfiguredEmitter(7)
@@ -722,7 +713,7 @@ func BenchmarkEmitter5000UpdateDraw(b *testing.B) {
 	e.LifetimeMin, e.LifetimeMax = time.Hour, time.Hour
 	e.Burst(count)
 	step := time.Second / 60
-	d := core.Drawing{Ops: make([]core.DrawOp, 0, 8*count)}
+	var d core.Drawing
 	e.Update(step)
 	e.Draw(&d)
 
@@ -734,7 +725,7 @@ func BenchmarkEmitter5000UpdateDraw(b *testing.B) {
 		if n := e.Count(); n < count {
 			e.Burst(count - n)
 		}
-		d.Ops = d.Ops[:0]
+		d.Reset()
 		e.Draw(&d)
 	}
 	if e.Count() != count {

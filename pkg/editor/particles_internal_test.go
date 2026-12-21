@@ -207,7 +207,7 @@ func TestParticleViewportDrawParallaxAlignmentAndHiddenEmitter(t *testing.T) {
 	hasPaintOp := func(ops []core.DrawOp) bool {
 		for _, op := range ops {
 			switch op.Kind {
-			case core.DrawFill, core.DrawStroke, core.DrawRect, core.DrawImage, core.DrawAtlas, core.DrawArc, core.DrawEllipse:
+			case core.DrawFill, core.DrawStroke, core.DrawRect, core.DrawImage, core.DrawAtlas, core.DrawVertices, core.DrawArc, core.DrawEllipse:
 				return true
 			}
 		}

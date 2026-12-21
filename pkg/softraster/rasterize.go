@@ -273,7 +273,7 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 				segs = append(segs, pathSeg2D{x0: penX, y0: penY, x1: px, y1: py})
 				penX, penY = px, py
 			}
-		case core.DrawRoundRect, core.DrawEllipse, core.DrawFillText, core.DrawStrokeText, core.DrawFillGradient, core.DrawStrokeGradient, core.DrawVertices:
+		case core.DrawRoundRect, core.DrawEllipse, core.DrawFillText, core.DrawStrokeText, core.DrawFillGradient, core.DrawStrokeGradient:
 			skipped.op(op.Kind)
 		case core.DrawComposite:
 			if op.Composite != core.CompositeSourceOver {
@@ -417,6 +417,21 @@ func Rasterize(d *core.Drawing, width, height int, bg core.Color) (*image.RGBA, 
 				sw, sh := float64(s.Rect.Size.Width), float64(s.Rect.Size.Height)
 				drawTransformedImage2D(dst, cur.clip, m, ri.img, float64(s.Rect.Origin.X)*ri.ppx, float64(s.Rect.Origin.Y)*ri.ppy, sw*ri.ppx, sh*ri.ppy, 0, 0, sw, sh, cur.alpha, true, c)
 			}
+		case core.DrawVertices:
+			vertices := d.MeshVertices(&op)
+			if cur.alpha <= 0 || cur.clip.Empty() || len(vertices) < 3 {
+				continue
+			}
+			ri, ok := resolveImage(d.Image(&op))
+			if !ok {
+				skipped.Images++
+				continue
+			}
+			b := ri.img.Bounds()
+			ptsW := float64(b.Dx()) / ri.ppx
+			ptsH := float64(b.Dy()) / ri.ppy
+			m := affine{a: cur.m.a, b: cur.m.b, c: cur.m.c, d: cur.m.d, e: cur.m.e, f: cur.m.f}
+			drawVerticesMesh(dst, cur.clip, m, ri.img, ptsW, ptsH, vertices, cur.alpha, op.Sampling == core.ImageSamplingNearest, core.CompositeSourceOver)
 		}
 	}
 

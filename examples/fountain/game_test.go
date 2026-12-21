@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsgo-dev/nsgo-game/pkg/gametest"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -101,20 +100,37 @@ func TestViewDrawsEveryParticle(t *testing.T) {
 	visible := 0
 	for _, e := range c.Scene.Emitters {
 		for _, p := range e.Particles() {
-			if p.Alpha > 0 && p.Size != 0 {
+			// DrawVertices quantizes particle alpha to 8 bits and skips quads whose 8-bit alpha rounds to 0.
+			if p.Alpha > 0 && uint32(min(p.Alpha, 1)*255+0.5) > 0 && p.Size != 0 {
 				visible++
 			}
 		}
 	}
-	// sprite.Batch draws runs of particles with one DrawAtlas, so count the images drawn rather than the ops.
-	images := gametest.ImageDraws(app.Find("fountain-canvas").Drawing)
-	for _, im := range images {
-		if im.Image.Pixels == nil {
-			t.Fatalf("image draw without the procedural atlas: %+v", im)
+	// Each 2D particle emitter batches all live particles into one DrawVertices op (6 vertices per quad).
+	d := app.Find("fountain-canvas").Drawing
+	drawnParticles := 0
+	vertexOps := 0
+	for i := range d.Ops {
+		op := &d.Ops[i]
+		if op.Kind != core.DrawVertices {
+			continue
 		}
+		vertexOps++
+		src := d.Image(op)
+		if src == nil || src.Pixels == nil {
+			t.Fatalf("DrawVertices op without the procedural atlas: %+v", op)
+		}
+		verts := d.MeshVertices(op)
+		if len(verts)%6 != 0 {
+			t.Fatalf("DrawVertices vertex count %d not a multiple of 6", len(verts))
+		}
+		drawnParticles += len(verts) / 6
 	}
-	if len(images) != visible || visible < DefaultTarget*9/10 {
-		t.Fatalf("drew %d images for %d visible of %d particles", len(images), visible, DefaultTarget)
+	if vertexOps != len(c.Scene.Emitters) {
+		t.Fatalf("DrawVertices op count = %d, want %d (one per emitter)", vertexOps, len(c.Scene.Emitters))
+	}
+	if drawnParticles != visible || visible < DefaultTarget*9/10 {
+		t.Fatalf("drew %d particles for %d visible of %d particles", drawnParticles, visible, DefaultTarget)
 	}
 	if got := app.Find("hud-count").Text; got != "5000 particles" {
 		t.Fatalf("hud-count = %q, want %q", got, "5000 particles")

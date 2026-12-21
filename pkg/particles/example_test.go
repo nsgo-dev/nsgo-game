@@ -96,3 +96,39 @@ func ExampleMarshalConfigJSON() {
 	// Output:
 	// true 7 1s
 }
+
+// Attractors and Turbulence2D add deterministic world-space force fields and divergence-free curl-noise turbulence to a 2D Emitter.
+func ExampleAttractor2D() {
+	e := particles.NewEmitter(particles.Config{
+		X:           10,
+		Y:           0,
+		Shape:       particles.Line(20),
+		LifetimeMin: time.Second,
+		LifetimeMax: time.Second,
+		Attractors: []particles.Attractor2D{
+			particles.VortexAttractor2D(0, 0, 100, 40, 0),
+			particles.BoxWindAttractor2D(0, 0, 200, 200, 1, 0, 20, 0),
+		},
+		Turbulence: particles.Turbulence2D{Strength: 15, Scale: 0.05, Seed: 3},
+		Seed:       42,
+	})
+	e.Burst(4)
+	e.Update(100 * time.Millisecond)
+	p := e.Particles()[0]
+	fmt.Println(e.Count(), p.VX != 0 || p.VY != 0)
+	// Output:
+	// 4 true
+}
+
+// Flipbook2D animates a grid atlas or frame sequence over each particle's age or lifetime.
+func ExampleFlipbook2D() {
+	fb := particles.Flipbook2D{Columns: 4, Rows: 2, FPS: 10, Loop: true}
+	for _, age := range []float32{0, 0.1, 0.5, 0.8} {
+		fmt.Println(fb.FrameIndex(age, 0, 0, fb.GridFrames()))
+	}
+	// Output:
+	// 0
+	// 1
+	// 5
+	// 0
+}
