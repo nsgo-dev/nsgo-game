@@ -281,6 +281,8 @@ func TestExportGLBRejectsInvalidClearcoatAndIOR(t *testing.T) {
 		{scenemodel.Material{BaseColor: white, Clearcoat: 1, ClearcoatNormalTexture: &scenemodel.Texture{Name: "ccn"}, ClearcoatNormalScale: float32(math.NaN())}, "clearcoatNormalScale"},
 		{scenemodel.Material{BaseColor: white, UVRotation: float32(math.Inf(1))}, "UVRotation"},
 		{scenemodel.Material{BaseColor: white, UVTexCoord: -1}, "UVTexCoord"},
+		{scenemodel.Material{BaseColor: white, UVTexCoord: 2}, "UVTexCoord"},
+		{scenemodel.Material{BaseColor: white, UVTexCoord: 1}, "TEXCOORD_1"},
 		{scenemodel.Material{BaseColor: white, IOR: 0.5}, "ior"},
 		{scenemodel.Material{BaseColor: white, Sheen: render3d.SheenFeature{Color: [3]float32{1.5, 1, 1}}}, "sheen color"},
 		{scenemodel.Material{BaseColor: white, Sheen: render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: 2}}, "sheen roughness"},

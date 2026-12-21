@@ -196,15 +196,14 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 			k.lobeMaps[i] = makeTextureResKey(t, false)
 		}
 	}
-	for i, t := range clearcoatMapTextures(mat) {
+	ccTex := clearcoatMapTextures(mat)
+	for i, t := range ccTex {
 		if t != nil {
 			k.clearcoatMaps[i] = makeTextureResKey(t, false)
 		}
 	}
-	if mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil {
-		if scale := effectiveNormalScale(mat.ClearcoatNormalScale); scale != 0 {
-			k.clearcoatNormalScale = math.Float32bits(scale)
-		}
+	if ccTex[clearcoatTexNormal] != nil {
+		k.clearcoatNormalScale = math.Float32bits(effectiveNormalScale(mat.ClearcoatNormalScale))
 	}
 	return k
 }

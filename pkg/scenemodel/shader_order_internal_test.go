@@ -125,6 +125,20 @@ func sceneShaderVariants(t *testing.T) map[string]string {
 					}
 					add(name, lobe, withSceneDecalsWGSL)
 				}
+				for _, normalMapped := range []bool{false, true} {
+					cc, err := clearcoatMappedWGSL(lit, normalMapped)
+					if err != nil {
+						t.Fatal(err)
+					}
+					name := "clearcoat-mapped" + ctag
+					if normalMapped {
+						if cc, err = applyNormalMapWGSLEdits(cc, colored); err != nil {
+							t.Fatal(err)
+						}
+						name = "clearcoat-mapped normal-mapped" + ctag
+					}
+					add(name, cc, withSceneDecalsWGSL)
+				}
 				add("toon"+ctag, toonShaderWGSL(fallback, linear, colored), withSceneDecalsWGSL)
 			}
 			add("transmissive"+tag, transmissiveShaderWGSLFor(fallback, linear), withSceneDecalsWGSL)

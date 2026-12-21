@@ -1294,14 +1294,159 @@ layers:
 
 	// 3. Tilted ClearcoatNormalTexture shifts the coat highlight away from the unperturbed peak.
 	tiltedCoat := renderWith(func(m *scenemodel.Material) {
-		m.ClearcoatNormalTexture = solidTex("cc_tilt", color.NRGBA{R: 245, G: 128, B: 165, A: 255})
+		m.ClearcoatNormalTexture = solidTex("cc_tilt", color.NRGBA{R: 200, G: 128, B: 230, A: 255})
 		m.ClearcoatNormalScale = 1
 	})
 	tiltedPeak, tiltX, tiltY := peakAndPos(tiltedCoat)
-	if tiltedPeak < 30 {
-		t.Fatalf("tilted ClearcoatNormalTexture peak luma = %.1f, want visible highlight >= 30", tiltedPeak)
+	if tiltedPeak < 50 {
+		t.Fatalf("tilted ClearcoatNormalTexture peak luma = %.1f, want visible highlight >= 50", tiltedPeak)
 	}
 	if math.Abs(float64(tiltX-fullX))+math.Abs(float64(tiltY-fullY)) < 3 {
 		t.Fatalf("ClearcoatNormalTexture did not move highlight: tilted=(%d,%d) vs full=(%d,%d)", tiltX, tiltY, fullX, fullY)
+	}
+
+	// 4. ClearcoatNormalScale == 0 disables coat normal perturbation (matches unperturbed coat).
+	zeroScaleCoat := renderWith(func(m *scenemodel.Material) {
+		m.ClearcoatNormalTexture = solidTex("cc_tilt_zero", color.NRGBA{R: 200, G: 128, B: 230, A: 255})
+		m.ClearcoatNormalScale = 0
+	})
+	if !bytes.Equal(zeroScaleCoat.Pix, fullCoat.Pix) {
+		t.Fatal("ClearcoatNormalScale=0 did not match unperturbed clearcoat byte-for-byte")
+	}
+
+	// 5. ClearcoatNormalTexture + base NormalTexture simultaneously perturb coat and base independently.
+	bothNormals := renderWith(func(m *scenemodel.Material) {
+		m.NormalTexture = solidTex("base_tilt", color.NRGBA{R: 56, G: 128, B: 230, A: 255})
+		m.NormalScale = 1
+		m.ClearcoatNormalTexture = solidTex("cc_tilt_both", color.NRGBA{R: 200, G: 128, B: 230, A: 255})
+		m.ClearcoatNormalScale = 1
+	})
+	bothPeak, bothX, bothY := peakAndPos(bothNormals)
+	if bothPeak < 50 {
+		t.Fatalf("combined base+clearcoat normal peak luma = %.1f, want >= 50", bothPeak)
+	}
+	// On a black fully rough base, the specular peak comes purely from the coat and must stay at the coat normal's shifted position.
+	if math.Abs(float64(bothX-tiltX))+math.Abs(float64(bothY-tiltY)) > 1 {
+		t.Fatalf("combined normal highlight at (%d,%d), want coat-shifted (%d,%d)", bothX, bothY, tiltX, tiltY)
+	}
+}
+
+// TestBuildGeneratesTangentsForClearcoatNormalTextureWithoutBaseNormal checks that
+// scenemodel.Build generates MikkTSpace tangents automatically when a glTF material
+// sets clearcoatNormalTexture without a base normalTexture or authored TANGENT attribute.
+func TestBuildGeneratesTangentsForClearcoatNormalTextureWithoutBaseNormal(t *testing.T) {
+	sphere := clearcoatSphereMesh(math3d.Vec3{}, 0.6, 12, 16)
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, solidNRGBAImage(2, 2, color.NRGBA{R: 245, G: 128, B: 165, A: 255})); err != nil {
+		t.Fatal(err)
+	}
+	doc := &gltf.Document{
+		Scene:       0,
+		Scenes:      []gltf.Scene{{Roots: []int{0}}},
+		Buffers:     []gltf.Buffer{{ByteLength: pngBuf.Len(), Data: pngBuf.Bytes()}},
+		BufferViews: []gltf.BufferView{{Buffer: 0, ByteOffset: 0, ByteLength: pngBuf.Len()}},
+		Images:      []gltf.Image{{Name: "cc_norm", MimeType: "image/png", BufferView: 0}},
+		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
+		Materials: []gltf.Material{{
+			Name:            "CoatNormalOnly",
+			BaseColorFactor: math3d.Vec4{X: 0, Y: 0, Z: 0, W: 1},
+			RoughnessFactor: 1,
+			Clearcoat: &gltf.Clearcoat{
+				Factor:          1,
+				RoughnessFactor: 0.05,
+				NormalTexture:   &gltf.TextureRef{TextureIndex: 0, Scale: 1},
+			},
+		}},
+		Meshes: []gltf.Mesh{{
+			Name: "Sphere",
+			Primitives: []gltf.Primitive{{
+				Mode:       gltf.ModeTriangles,
+				Material:   0,
+				Positions:  sphere.Positions,
+				Normals:    sphere.Normals,
+				TexCoords0: sphere.UVs,
+				Indices:    sphere.Indices,
+				Bounds:     sphere.Bounds(),
+			}},
+		}},
+		Nodes: []gltf.Node{{
+			Name:        "SphereNode",
+			Parent:      -1,
+			Mesh:        0,
+			Skin:        -1,
+			Camera:      -1,
+			Light:       -1,
+			Scale:       math3d.Vec3One(),
+			Rotation:    math3d.QuatIdentity(),
+			LocalMatrix: math3d.Mat4Identity(),
+			WorldMatrix: math3d.Mat4Identity(),
+		}},
+	}
+	sceneDoc, err := sceneformat.Parse([]byte(`version: 4
+layers:
+  - name: main
+    objects:
+      - id: sun
+        rotX: -0.7
+        rotY: 0.45
+        light:
+          kind: directional
+          intensity: 4
+      - id: cam
+        posZ: 3.2
+        camera:
+          fov: 35
+          current: true
+      - id: coated
+        model: models/coat_norm.glb
+`))
+	if err != nil {
+		t.Fatalf("sceneformat.Parse: %v", err)
+	}
+	built, err := scenemodel.Build(sceneDoc, scene3d.NewScene().Root(), &mapModelResolver{models: map[string]*gltf.Document{"models/coat_norm.glb": doc}})
+	if err != nil {
+		t.Fatalf("scenemodel.Build: %v", err)
+	}
+	if len(built.Drawables) != 1 || len(built.Drawables[0].Parts) != 1 {
+		t.Fatalf("drawables = %d, want 1 drawable with 1 part", len(built.Drawables))
+	}
+	part := built.Drawables[0].Parts[0]
+	if part.Material.NormalTexture != nil {
+		t.Fatal("expected nil base NormalTexture")
+	}
+	if part.Material.ClearcoatNormalTexture == nil || part.Material.ClearcoatNormalScale != 1 {
+		t.Fatalf("ClearcoatNormalTexture=%v scale=%v, want non-nil with scale 1", part.Material.ClearcoatNormalTexture, part.Material.ClearcoatNormalScale)
+	}
+	if len(part.Mesh.Tangents) != len(part.Mesh.Positions) {
+		t.Fatalf("auto-generated tangents = %d, want %d", len(part.Mesh.Tangents), len(part.Mesh.Positions))
+	}
+
+	// Verify Renderer draws it cleanly on the software GPU without manual tangent generation.
+	sr := gpu.NewSoftwareRenderer(64, 64, gpu.FormatDepth24Plus)
+	defer sr.Close()
+	r, err := scenemodel.NewRenderer(nil, sr.Device(), built, scenemodel.RendererOptions{Label: "coat-auto-tan", DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	r.SetViewport(64, 64)
+	cam, ok := built.ActiveCamera(1)
+	if !ok {
+		t.Fatal("missing active camera")
+	}
+	if _, err := r.PrepareScene(cam); err != nil {
+		t.Fatalf("PrepareScene: %v", err)
+	}
+	enc := sr.Device().BeginEncoder()
+	pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+		ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(0x000000)}},
+		DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+	})
+	r.Draw(pass)
+	pass.End()
+	sr.Device().Submit(enc.Finish())
+	sr.WaitIdle()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("software renderer: %v", err)
 	}
 }
