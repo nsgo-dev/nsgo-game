@@ -78,6 +78,10 @@ type Theme struct {
 	backdropFallback *BackdropFallback
 	// backdropRoot maps local widget bounds to physical window bounds during BackdropFallback rendering.
 	backdropRoot *Root
+	// backdropMat tracks the current accumulated affine matrix (viewport + ancestor Transforms) during Draw.
+	backdropMat backdropAff2D
+	// hasBackdropMat reports whether backdropMat is active for BackdropFallback sampling.
+	hasBackdropMat bool
 }
 
 type themeSource struct {
@@ -168,6 +172,8 @@ func resolveTheme(t *Theme) Theme {
 			refreshed.nativeBackdrop = out.nativeBackdrop
 			refreshed.backdropFallback = out.backdropFallback
 			refreshed.backdropRoot = out.backdropRoot
+			refreshed.backdropMat = out.backdropMat
+			refreshed.hasBackdropMat = out.hasBackdropMat
 			out = refreshed
 		}
 	}

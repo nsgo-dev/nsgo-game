@@ -40,18 +40,31 @@ func validateScreenBackdrop(nodeID string, b *ScreenBackdropDoc, fieldPath func(
 	if !isNonNegFinite32(b.Saturation) {
 		return loaderr.Errorf(fieldPath("backdrop", "saturation"), "set backdrop.saturation to a non-negative number (0 or 1 leaves saturation unchanged)", "gameui: node %q backdrop saturation must be non-negative, got %v", nodeID, b.Saturation)
 	}
+	var tint core.Color
 	if b.Tint != "" {
-		if _, err := core.ParseColor(b.Tint); err != nil {
+		c, err := core.ParseColor(b.Tint)
+		if err != nil {
 			return loaderr.Errorf(fieldPath("backdrop", "tint"), "write backdrop.tint as a CSS color such as rgba(15,23,42,0.55) or #0f172a88", "gameui: node %q backdrop has invalid tint %q: %v", nodeID, b.Tint, err)
 		}
+		tint = c
 	}
+	var mat core.BackdropMaterial
 	if b.Material != "" {
-		if _, ok := ParseBackdropMaterial(b.Material); !ok {
+		m, ok := ParseBackdropMaterial(b.Material)
+		if !ok {
 			return loaderr.Errorf(fieldPath("backdrop", "material"), "use one of ultra_thin, thin, regular, thick, or chrome", "gameui: node %q backdrop has unknown material %q", nodeID, b.Material)
 		}
+		mat = m
 	}
-	if b.BlurRadius == 0 && b.Saturation == 0 && b.Tint == "" && b.Material == "" && !b.GlassEffect {
-		return loaderr.Errorf(fieldPath("backdrop"), "set at least one of blurRadius, saturation, tint, material, or glassEffect, or remove backdrop", "gameui: node %q backdrop must configure at least one effect property", nodeID)
+	eff := BackdropEffect{
+		BlurRadius:  b.BlurRadius,
+		Saturation:  b.Saturation,
+		Tint:        tint,
+		Material:    mat,
+		GlassEffect: b.GlassEffect,
+	}
+	if !eff.Active() {
+		return loaderr.Errorf(fieldPath("backdrop"), "set at least one effective property (blurRadius > 0, saturation != 1, visible tint, material other than ultra_thin, or glassEffect: true), or remove backdrop", "gameui: node %q backdrop must configure at least one active effect property", nodeID)
 	}
 	return nil
 }

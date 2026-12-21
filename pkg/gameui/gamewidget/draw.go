@@ -255,7 +255,7 @@ func (b *VBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		d.SetFillColor(bg).FillPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
 		return
 	}
-	if b.Variation != "" && theme != nil {
+	if !b.Backdrop.Active() && b.Variation != "" && theme != nil {
 		if box := theme.widgetStyle(StyleTypePanel, b.Variation, state).box; box != nil {
 			box.drawWithState(d, b.bounds, state, theme)
 		}
@@ -306,7 +306,7 @@ func (b *HBox) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		d.SetFillColor(bg).FillPath(boxPath(new(core.Path), x, y, w, h, clipR), core.NonZero)
 		return
 	}
-	if b.Variation != "" && theme != nil {
+	if !b.Backdrop.Active() && b.Variation != "" && theme != nil {
 		if box := theme.widgetStyle(StyleTypePanel, b.Variation, state).box; box != nil {
 			box.drawWithState(d, b.bounds, state, theme)
 		}
@@ -431,7 +431,7 @@ func (b *Button) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	}
 	if !frameDrawn {
 		var box *StyleBox
-		if b.Background == 0 {
+		if b.Background == 0 && !b.Backdrop.Active() {
 			box = style.box
 		}
 		if !drawStyledFrame(d, rect, state, theme, box, theme.ButtonFrame, theme.FrameDrawer) {

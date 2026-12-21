@@ -7,6 +7,13 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
+const (
+	maxFallbackBlurRadius float32 = 1024
+	maxFallbackSaturation float32 = 10
+	maxFallbackPixRadius          = 512
+	defaultMaterialBlur   float32 = 12
+)
+
 type backdropBlurKey struct {
 	radiusHalf int // blur radius quantized to 0.5pt increments
 	satTwent   int // saturation quantized to 0.05 increments
@@ -109,9 +116,13 @@ func (fb *BackdropFallback) BlurImage(src *image.RGBA, radius, saturation float3
 	}
 	if !isPositiveFinite32(radius) {
 		radius = 0
+	} else if radius > maxFallbackBlurRadius {
+		radius = maxFallbackBlurRadius
 	}
 	if !isPositiveFinite32(saturation) {
 		saturation = 0
+	} else if saturation > maxFallbackSaturation {
+		saturation = maxFallbackSaturation
 	}
 	if radius == 0 && (saturation == 0 || saturation == 1) {
 		return nil
@@ -123,9 +134,16 @@ func (fb *BackdropFallback) BlurImage(src *image.RGBA, radius, saturation float3
 		pixScale = float32(src.Bounds().Dx()) / float32(fb.SourceSize.Width)
 	}
 	down := downsampleRGBA(src, ds, nil)
+	db := down.Bounds()
+	maxPix := min(max(db.Dx(), db.Dy()), maxFallbackPixRadius)
 	pixRadius := 0
-	if radius > 0 {
-		pixRadius = max(1, int(math.Round(float64(radius*pixScale)/float64(ds))))
+	if radius > 0 && maxPix > 0 {
+		raw := math.Round(float64(radius) * float64(pixScale) / float64(ds))
+		if raw >= float64(maxPix) {
+			pixRadius = maxPix
+		} else {
+			pixRadius = max(1, int(raw))
+		}
 	}
 	out := image.NewRGBA(down.Bounds())
 	copy(out.Pix, down.Pix)
@@ -145,9 +163,13 @@ func (fb *BackdropFallback) blurredFor(radius, saturation float32) (core.ImageSo
 	}
 	if !isPositiveFinite32(radius) {
 		radius = 0
+	} else if radius > maxFallbackBlurRadius {
+		radius = maxFallbackBlurRadius
 	}
 	if !isPositiveFinite32(saturation) {
 		saturation = 0
+	} else if saturation > maxFallbackSaturation {
+		saturation = maxFallbackSaturation
 	}
 	if radius == 0 && (saturation == 0 || saturation == 1) {
 		return core.ImageSource{}, false
@@ -200,11 +222,22 @@ func (fb *BackdropFallback) blurredFor(radius, saturation float32) (core.ImageSo
 		if fb.SourceSize.Width > 0 {
 			pixScale = float32(fb.source.Bounds().Dx()) / float32(fb.SourceSize.Width)
 		}
-		pixRadius := max(1, int(math.Round(float64(radius*pixScale)/float64(ds))))
-		if entry.scratch == nil || entry.scratch.Bounds() != b {
-			entry.scratch = image.NewRGBA(b)
+		maxPix := min(max(b.Dx(), b.Dy()), maxFallbackPixRadius)
+		pixRadius := 0
+		if maxPix > 0 {
+			raw := math.Round(float64(radius) * float64(pixScale) / float64(ds))
+			if raw >= float64(maxPix) {
+				pixRadius = maxPix
+			} else {
+				pixRadius = max(1, int(raw))
+			}
 		}
-		separableBoxBlurRGBA(entry.img, entry.scratch, pixRadius, passes)
+		if pixRadius > 0 {
+			if entry.scratch == nil || entry.scratch.Bounds() != b {
+				entry.scratch = image.NewRGBA(b)
+			}
+			separableBoxBlurRGBA(entry.img, entry.scratch, pixRadius, passes)
+		}
 	}
 	if saturation > 0 && saturation != 1 {
 		applySaturationRGBA(entry.img, saturation)
@@ -232,31 +265,43 @@ func (fb *BackdropFallback) drawBlurred(d *core.Drawing, localBounds, winBounds 
 	}
 	blurRadius := eff.BlurRadius
 	if blurRadius <= 0 && (eff.GlassEffect || eff.Material != 0) {
-		blurRadius = 12
+		blurRadius = defaultMaterialBlur
 	}
 	img, ok := fb.blurredFor(blurRadius, eff.Saturation)
 	if !ok {
 		return false
 	}
-	bw := float32(img.Size.Width)
-	bh := float32(img.Size.Height)
-	sx := clampf(float32(winBounds.Origin.X)/srcW*bw, 0, bw)
-	sy := clampf(float32(winBounds.Origin.Y)/srcH*bh, 0, bh)
-	sx1 := clampf((float32(winBounds.Origin.X)+float32(winBounds.Size.Width))/srcW*bw, 0, bw)
-	sy1 := clampf((float32(winBounds.Origin.Y)+float32(winBounds.Size.Height))/srcH*bh, 0, bh)
-	sw := sx1 - sx
-	sh := sy1 - sy
-	if sw <= 0 || sh <= 0 {
+	wx0, wy0 := float32(winBounds.Origin.X), float32(winBounds.Origin.Y)
+	ww, wh := float32(winBounds.Size.Width), float32(winBounds.Size.Height)
+	if ww <= 0 || wh <= 0 {
 		return false
 	}
+	cx0 := clampf(wx0, 0, srcW)
+	cy0 := clampf(wy0, 0, srcH)
+	cx1 := clampf(wx0+ww, 0, srcW)
+	cy1 := clampf(wy0+wh, 0, srcH)
+	cw, ch := cx1-cx0, cy1-cy0
+	if cw <= 0 || ch <= 0 {
+		return false
+	}
+	bw := float32(img.Size.Width)
+	bh := float32(img.Size.Height)
+	sx := cx0 / srcW * bw
+	sy := cy0 / srcH * bh
+	sw := cw / srcW * bw
+	sh := ch / srcH * bh
 
 	x, y := float32(localBounds.Origin.X), float32(localBounds.Origin.Y)
+	dx := x + (cx0-wx0)/ww*lw
+	dy := y + (cy0-wy0)/wh*lh
+	dw := cw / ww * lw
+	dh := ch / wh * lh
 	d.Save()
 	d.ClipPath(boxPath(new(core.Path), x, y, lw, lh, radius), core.NonZero)
 	if opacity < 1 {
 		d.SetAlpha(opacity)
 	}
-	d.DrawImageFrom(img, sx, sy, sw, sh, x, y, lw, lh)
+	d.DrawImageFrom(img, sx, sy, sw, sh, dx, dy, dw, dh)
 	if visibleColor(eff.Tint) {
 		d.SetFillColor(eff.Tint).FillPath(boxPath(new(core.Path), x, y, lw, lh, radius), core.NonZero)
 	}
@@ -295,7 +340,9 @@ func drawBackdropSurface(d *core.Drawing, theme *Theme, localBounds core.Bounds,
 	eff := effect.Normalized()
 	if theme != nil && theme.backdropFallback != nil && eff.HasBlur() {
 		winBounds := localBounds
-		if theme.backdropRoot != nil {
+		if theme.hasBackdropMat {
+			winBounds, _, _, _ = theme.backdropMat.mapRect(localBounds)
+		} else if theme.backdropRoot != nil {
 			winBounds = theme.backdropRoot.widgetWindowBounds(localBounds)
 		}
 		if theme.backdropFallback.drawBlurred(d, localBounds, winBounds, radius, eff, opacity) {
@@ -372,6 +419,10 @@ func separableBoxBlurRGBA(img, scratch *image.RGBA, radius, passes int) {
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	if w <= 1 && h <= 1 {
 		return
+	}
+	maxR := min(max(w, h), maxFallbackPixRadius)
+	if radius > maxR {
+		radius = maxR
 	}
 	div := uint32(2*radius + 1)
 	half := div / 2
@@ -459,20 +510,24 @@ func applySaturationRGBA(img *image.RGBA, sat float32) {
 			r := float32(img.Pix[off+0])
 			g := float32(img.Pix[off+1])
 			b := float32(img.Pix[off+2])
+			a := float32(img.Pix[off+3])
 			luma := 0.2126*r + 0.7152*g + 0.0722*b
-			img.Pix[off+0] = clampByte(luma + (r-luma)*sat)
-			img.Pix[off+1] = clampByte(luma + (g-luma)*sat)
-			img.Pix[off+2] = clampByte(luma + (b-luma)*sat)
+			img.Pix[off+0] = clampByteMax(luma+(r-luma)*sat, a)
+			img.Pix[off+1] = clampByteMax(luma+(g-luma)*sat, a)
+			img.Pix[off+2] = clampByteMax(luma+(b-luma)*sat, a)
 		}
 	}
 }
 
-func clampByte(v float32) uint8 {
+func clampByteMax(v, maxVal float32) uint8 {
 	if v <= 0 {
 		return 0
 	}
-	if v >= 255 {
-		return 255
+	if v >= maxVal {
+		if maxVal >= 255 {
+			return 255
+		}
+		return uint8(maxVal + 0.5)
 	}
 	return uint8(v + 0.5)
 }

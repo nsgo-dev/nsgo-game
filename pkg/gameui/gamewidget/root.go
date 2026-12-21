@@ -271,8 +271,11 @@ func (r *Root) layoutWithDrawing(bounds core.Bounds, d *core.Drawing) {
 // When Viewport is set, Draw renders letterbox bars and transforms d into the virtual resolution.
 // Caller drawing state (transform, colors, stroke settings, alpha, text align/baseline, and current path) is preserved.
 func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
-	if d == nil || r.Child == nil {
-		if r != nil && r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
+	if r == nil || d == nil {
+		return
+	}
+	if r.Child == nil {
+		if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
 			r.BackdropOverlay.Sync(nil)
 		}
 		return
@@ -296,10 +299,27 @@ func (r *Root) Draw(d *core.Drawing, bounds core.Bounds) {
 		th.backdropFallback = r.BackdropFallback
 	}
 	th.backdropRoot = r
+	shiftY := float32(r.KeyboardOffset())
+	if r.Viewport != nil {
+		sx, sy := r.Viewport.ScaleXY()
+		vr := r.Viewport.Rect()
+		th.backdropMat = backdropAff2D{
+			a:  float64(sx),
+			d:  float64(sy),
+			tx: float64(bounds.Origin.X) + float64(vr.Origin.X),
+			ty: float64(bounds.Origin.Y) + float64(vr.Origin.Y) - float64(shiftY),
+		}
+	} else {
+		th.backdropMat = backdropAff2D{
+			a:  1,
+			d:  1,
+			ty: -float64(shiftY),
+		}
+	}
+	th.hasBackdropMat = true
 	if r.BackdropOverlay != nil && (r.layers == nil || !r.layers.drawing) {
 		r.SyncBackdrops()
 	}
-	shiftY := float32(r.KeyboardOffset())
 	if r.Viewport != nil {
 		d.Save()
 		if bounds.Origin.X != 0 || bounds.Origin.Y != 0 {
@@ -395,6 +415,11 @@ func (r *Root) drawWidget(d *core.Drawing, w Widget, theme *Theme, parentAlpha f
 		saved = true
 		if tr.HasSpatialTransform() {
 			tr.applyToDrawing(d, w.Bounds())
+			if theme != nil && theme.hasBackdropMat {
+				scoped := *theme
+				scoped.backdropMat = scoped.backdropMat.applyWidgetTransform(tr, w.Bounds())
+				theme = &scoped
+			}
 		}
 		if localAlpha < 1 {
 			d.SetAlpha(alpha)
