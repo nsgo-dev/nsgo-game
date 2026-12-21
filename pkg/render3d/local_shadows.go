@@ -916,6 +916,7 @@ type localShadowResources struct {
 	depthPipeDoubleSided *gpu.Pipeline
 	mirror               *mirroredCasterPipeline
 	cutout               *shadowCutoutCasters
+	custom               *shadowCustomCasters
 	curPipe              *gpu.Pipeline
 	tracked              trackedResourceSet
 	cutoutScratch        [localCutoutCasterSize]byte
@@ -1049,6 +1050,7 @@ func newLocalShadowResources(cx *core.Scope, dev *gpu.Device, label string, widt
 		r.mirror = newMirroredCasterPipeline(cx, pipeDesc)
 	}
 	r.cutout = newShadowCutoutCasters(cx, label, localCutoutCasterWGSL, r.casterBuf, localCutoutCasterSize, pipeDesc)
+	r.custom = newShadowCustomCasters(cx, label, r.casterBuf, pipeDesc)
 	return r, nil
 }
 
@@ -1088,6 +1090,7 @@ func (r *localShadowResources) close() error {
 		r.mirror.pipe = nil
 	}
 	err = errors.Join(err, r.cutout.close())
+	err = errors.Join(err, r.custom.close())
 	if r.depthPipeDoubleSided != nil {
 		closeOne(r.depthPipeDoubleSided)
 	}
@@ -1140,6 +1143,15 @@ func (r *localShadowResources) drawCutoutCaster(dev *gpu.Device, pass *gpu.Rende
 	encodeShadowCutout(r.cutoutScratch[localShadowCasterDataSize:], cut)
 	dev.WriteBuffer(r.casterBuf, offset, r.cutoutScratch[:])
 	mesh.Draw(pass)
+	return true
+}
+
+// drawCustomCaster records mesh through mat's shadow entry with the light camera cam written into caster slot, and reports false, drawing nothing, when its pipeline or caster group cannot be bound.
+func (r *localShadowResources) drawCustomCaster(dev *gpu.Device, pass *gpu.RenderPass, slot uint32, cam CameraUniform, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if !r.custom.bind(dev, pass, &r.curPipe, c, mode, mirrored, uint64(slot)*localShadowCasterSlotStride, cam) {
+		return false
+	}
+	drawMeshWithInputs(pass, c.Mesh, c.Inputs)
 	return true
 }
 
@@ -1339,6 +1351,22 @@ func (s *SpotShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutout
 		return false
 	}
 	if !s.res.drawCutoutCaster(s.passDev, pass, s.casterSlot, s.uniforms.ViewProj, model, mesh, cut, mode, mirrored) {
+		return false
+	}
+	s.casterSlot++
+	return true
+}
+
+// DrawCustomCaster records c.Mesh through c.Material's shadow entry ([CustomMaterial.ShadowEntry]) inside the pass started by [SpotShadowMap.BeginShadowPass], so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the spot light at group 0 as [CustomShaderDesc].ShadowEntry describes, with the caster's frame block when the material reads one, the material's (or the caster's instance's) parameters at group 1 and its inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. mode and mirrored select face culling as for [SpotShadowMap.DrawCasterWithWinding], and the call takes one of the pass's [SpotShadowMap.MaxCasters] slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), [SpotShadowMap.Update] has not been called yet, the slots are exhausted, or the pipeline cannot be created.
+func (s *SpotShadowMap) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if s == nil || pass == nil || s.passDev == nil || !s.updated || !s.Valid() || !customCasterArgsValid(c, mode) {
+		return false
+	}
+	if s.casterSlot >= s.cfg.MaxCasters {
+		return false
+	}
+	cam := lightCamera(s.uniforms.ViewProj, perspectiveLightEye(s.uniforms.ViewProj))
+	if !s.res.drawCustomCaster(s.passDev, pass, s.casterSlot, cam, c, mode, mirrored) {
 		return false
 	}
 	s.casterSlot++
@@ -1604,6 +1632,25 @@ func (p *PointShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCutou
 	}
 	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]
 	if !p.res.drawCutoutCaster(p.passDev, pass, slot, p.faceViewProj[face], model, mesh, cut, mode, mirrored) {
+		return false
+	}
+	p.faceSlot[face]++
+	return true
+}
+
+// DrawCustomCaster records c.Mesh through c.Material's shadow entry ([CustomMaterial.ShadowEntry]) into the face pass most recently started by [PointShadowMap.BeginFacePass], so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the face's light at group 0 as [CustomShaderDesc].ShadowEntry describes, with the caster's frame block when the material reads one, the material's (or the caster's instance's) parameters at group 1 and its inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. mode and mirrored select face culling as for [PointShadowMap.DrawCasterWithWinding], and the call takes one of the face's [PointShadowMap.MaxCasters] slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), [PointShadowMap.Update] has not been called yet, the slots are exhausted, or the pipeline cannot be created.
+func (p *PointShadowMap) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if p == nil || pass == nil || p.passDev == nil || !p.updated || !p.Valid() || !customCasterArgsValid(c, mode) {
+		return false
+	}
+	face := p.activeFace
+	if p.faceSlot[face] >= p.cfg.MaxCasters {
+		return false
+	}
+	slot := uint32(face)*p.cfg.MaxCasters + p.faceSlot[face]
+	pos := p.uniforms.Position
+	cam := lightCamera(p.faceViewProj[face], math3d.Vec4{X: pos.X, Y: pos.Y, Z: pos.Z, W: 1})
+	if !p.res.drawCustomCaster(p.passDev, pass, slot, cam, c, mode, mirrored) {
 		return false
 	}
 	p.faceSlot[face]++

@@ -788,6 +788,7 @@ type DirectionalShadowMap struct {
 	depthPipeDoubleSided *gpu.Pipeline
 	mirror               *mirroredCasterPipeline
 	cutout               *shadowCutoutCasters
+	custom               *shadowCustomCasters
 	casterBuf            *gpu.Buffer
 	casterLayout         *gpu.BindGroupLayout
 	casterBG             *gpu.BindGroup
@@ -825,8 +826,9 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 		label = "render3d.shadow"
 	}
 	maxCasters := opts.effectiveMaxCasters()
+	// A slot holds a caster's matrix, a cutout caster's matrix and cutout block, or a custom caster's light camera, whichever is largest.
 	align := uint64(dev.Limits().MinUniformBufferAlignment)
-	if align < directionalCutoutCasterSize {
+	if align < CameraUniformSize {
 		align = 256
 	}
 	casterBufSize := uint64(maxCasters) * align
@@ -943,6 +945,7 @@ func NewDirectionalShadowMap(cx *core.Scope, dev *gpu.Device, opts ShadowMapOpti
 		sm.mirror = newMirroredCasterPipeline(cx, depthPipeDesc)
 	}
 	sm.cutout = newShadowCutoutCasters(cx, label, directionalCutoutCasterWGSL, sm.casterBuf, directionalCutoutCasterSize, depthPipeDesc)
+	sm.custom = newShadowCustomCasters(cx, label, sm.casterBuf, depthPipeDesc)
 
 	sm.uniformBuf, err = dev.CreateBuffer(cx, gpu.BufferDesc{
 		Label:    label + " uniforms",
@@ -1299,6 +1302,24 @@ func (s *DirectionalShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh Shado
 	return true
 }
 
+// DrawCustomCaster records c.Mesh as a shadow caster drawn through c.Material's shadow entry ([CustomMaterial.ShadowEntry]), so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the light at group 0 as [CustomShaderDesc].ShadowEntry describes, with the caster's frame block when the material reads one, the material's (or the caster's instance's) parameters at group 1 and its inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass, so the shadow entry reads the same model transform. mode and mirrored select face culling as for [DirectionalShadowMap.DrawCasterWithWinding]. The light takes one of the pass's [DirectionalShadowMap.MaxCasters] slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), the slots are exhausted, or the pipeline cannot be created.
+func (s *DirectionalShadowMap) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if s == nil || pass == nil || s.passDev == nil || !s.Valid() || !customCasterArgsValid(c, mode) {
+		return false
+	}
+	if s.casterSlot >= s.maxCasters {
+		return false
+	}
+	offset := uint64(s.casterSlot) * s.casterAlign
+	cam := lightCamera(s.uniforms.LightViewProj, directionalLightEye(s.uniforms.LightDirection))
+	if !s.custom.bind(s.passDev, pass, &s.curPipe, c, mode, mirrored, offset, cam) {
+		return false
+	}
+	s.casterSlot++
+	drawMeshWithInputs(pass, c.Mesh, c.Inputs)
+	return true
+}
+
 // Close releases all GPU resources owned by s now rather than waiting for its scope to be disposed. Safe to call on a nil receiver or more than once.
 func (s *DirectionalShadowMap) Close() error {
 	if s == nil {
@@ -1335,6 +1356,7 @@ func (s *DirectionalShadowMap) Close() error {
 		s.mirror.pipe = nil
 	}
 	err = errors.Join(err, s.cutout.close())
+	err = errors.Join(err, s.custom.close())
 	if s.depthPipeDoubleSided != nil {
 		closeOne(s.depthPipeDoubleSided)
 	}

@@ -146,6 +146,13 @@
             }
           ]
         },
+        "vertexInputs": {
+          "description": "VertexInputs lists the extra mesh vertex attributes a .wgsl Shader reads, in order, at @location(3) onward after position, normal and UV0: uv1 (vec2<f32>, glTF TEXCOORD_1), color0 (vec4<f32>, linear COLOR_0), joints0 (vec4<u32>), weights0 (vec4<f32>) or custom:_NAME (vec4<f32>, a glTF custom attribute); at most 8, each once, and it requires a .wgsl Shader.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "normalMap": {
           "description": "NormalMap is an optional tangent-space normal map.",
           "allOf": [

@@ -262,6 +262,10 @@ func (r *Renderer) recordVSMShadows(target render3d.ShadowPassTarget, passTarget
 			}
 			it := &r.items[i]
 			mirrored := it.PipelineID&mirroredPipeline != 0
+			if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+				r.vsmShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+				continue
+			}
 			r.vsmShadow.DrawCasterWithWinding(pass, gm, it.Transform, it.Shadow, mirrored)
 		}
 		for ti := range r.terrains {

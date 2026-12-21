@@ -750,6 +750,28 @@ func (a *PointShadowAtlas) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCut
 	return true
 }
 
+// DrawCustomCaster records c.Mesh through c.Material's shadow entry ([CustomMaterial.ShadowEntry]) into the (tile, face) pass most recently started by [PointShadowAtlas.BeginTileFacePass], so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the face's light at group 0 as [CustomShaderDesc].ShadowEntry describes, with c.Frame's frame block when the material reads one, the material's (or c.Instance's) parameters at group 1 and c.Inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. mode and mirrored select face culling as for [PointShadowAtlas.DrawCasterWithWinding], and the call takes one of the face's caster slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), the atlas has not been updated, the active tile is not active, the slots are exhausted, or the pipeline cannot be created.
+func (a *PointShadowAtlas) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if a == nil || pass == nil || a.passDev == nil || a.passDev.IsLost() || !a.updated || !a.Valid() || !customCasterArgsValid(c, mode) {
+		return false
+	}
+	tile := a.activeTile
+	face := a.activeFace
+	if tile >= a.uniforms.TileCount || tile >= a.maxLights || face >= PointShadowFaceCount {
+		return false
+	}
+	if a.tileFaceSlot[tile][face] >= a.cfg.MaxCasters {
+		return false
+	}
+	slot := (tile*PointShadowFaceCount+uint32(face))*a.cfg.MaxCasters + a.tileFaceSlot[tile][face]
+	vp := a.faceViewProj[tile][face]
+	if !a.res.drawCustomCaster(a.passDev, pass, slot, lightCamera(vp, perspectiveLightEye(vp)), c, mode, mirrored) {
+		return false
+	}
+	a.tileFaceSlot[tile][face]++
+	return true
+}
+
 // DrawScalableSkinnedCaster records one GPU-skinned shadow caster into the active (tile, face) pass started by [PointShadowAtlas.BeginTileFacePass] using pipe (created via [NewLocalScalableSkinnedShadowPipeline]).
 func (a *PointShadowAtlas) DrawScalableSkinnedCaster(pass *gpu.RenderPass, pipe *gpu.Pipeline, mesh SkinnedDrawable, bones *GPUBoneTexture, model math3d.Mat4) bool {
 	if a == nil || pass == nil || a.passDev == nil || a.passDev.IsLost() || !a.updated || !a.Valid() || pipe == nil || !pipe.Valid() || mesh == nil || !mesh.Valid() || !bones.Valid() {

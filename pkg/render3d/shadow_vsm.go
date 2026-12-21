@@ -367,6 +367,7 @@ type VSMShadowMap struct {
 	casterPipe      *gpu.Pipeline
 	casterPipeDS    *gpu.Pipeline
 	mirror          *mirroredCasterPipeline
+	custom          *shadowCustomCasters
 	casterBuf       *gpu.Buffer
 	casterLayout    *gpu.BindGroupLayout
 	casterBG        *gpu.BindGroup
@@ -584,6 +585,7 @@ func NewVSMShadowMap(cx *core.Scope, dev *gpu.Device, cfg VSMShadowConfig) (*VSM
 		}
 		m.mirror = newMirroredCasterPipeline(cx, casterPipeDesc)
 	}
+	m.custom = newShadowCustomCasters(cx, label, m.casterBuf, casterPipeDesc)
 
 	m.blurLayout, err = dev.CreateBindGroupLayoutDesc(cx, gpu.BindGroupLayoutDesc{
 		Label: label + ".blur_layout",
@@ -851,6 +853,24 @@ func (m *VSMShadowMap) DrawCasterWithWinding(pass *gpu.RenderPass, mesh *GPUMesh
 	return true
 }
 
+// DrawCustomCaster records c.Mesh as a moment caster drawn through c.Material's shadow entry ([CustomMaterial.ShadowEntry]), so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the light at group 0 as [CustomShaderDesc].ShadowEntry describes, with c.Frame's frame block when the material reads one, the material's (or c.Instance's) parameters at group 1 and c.Inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. The moments are written from the fragment depth. mode and mirrored select face culling as for [VSMShadowMap.DrawCasterWithWinding], and the light takes one of the pass's caster slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), the slots are exhausted, or the pipeline cannot be created.
+func (m *VSMShadowMap) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if m == nil || pass == nil || m.passDev == nil || m.passDev.IsLost() || !m.Valid() || !customCasterArgsValid(c, mode) {
+		return false
+	}
+	if m.casterSlot >= m.maxCasters {
+		return false
+	}
+	offset := uint64(m.casterSlot) * m.casterAlign
+	cam := lightCamera(m.uniforms.LightViewProj, directionalLightEye(m.uniforms.ToLight.Neg()))
+	if !m.custom.bind(m.passDev, pass, &m.curPipe, c, mode, mirrored, offset, cam) {
+		return false
+	}
+	m.casterSlot++
+	drawMeshWithInputs(pass, c.Mesh, c.Inputs)
+	return true
+}
+
 // RecordBlur records the horizontal and vertical separable 9-tap Gaussian blur passes over the moment texture on target. Call after ending the moment caster pass and before the lit render pass; it does not submit.
 func (m *VSMShadowMap) RecordBlur(dev *gpu.Device, target ShadowPassTarget) {
 	if m == nil || dev == nil || dev.IsLost() || target == nil || !m.Valid() || m.blurRadius <= 0 {
@@ -1027,6 +1047,7 @@ func (m *VSMShadowMap) Close() error {
 		m.mirror.pipe = nil
 	}
 	m.mirror = nil
+	record(m.custom.close())
 	if m.casterPipeDS != nil {
 		record(m.casterPipeDS.Close())
 		m.casterPipeDS = nil

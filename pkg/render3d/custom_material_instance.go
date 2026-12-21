@@ -240,13 +240,22 @@ func (i *CustomMaterialInstance) Bind(pass *gpu.RenderPass) {
 	pass.SetBindGroup(CustomMaterialGroup, i.group.bg)
 }
 
-// Draw binds the instance on pass and draws mesh. It records nothing if either the instance or mesh is invalid.
+// Draw binds the instance on pass and draws mesh. It records nothing if either the instance or mesh is invalid, or the material declares [CustomShaderDesc].VertexInputs, which [CustomMaterialInstance.DrawWithInputs] draws.
 func (i *CustomMaterialInstance) Draw(pass *gpu.RenderPass, mesh *GPUMesh) {
-	if pass == nil || !i.Valid() || !mesh.Valid() {
+	if pass == nil || !i.Valid() || !mesh.Valid() || len(i.mat.vertexInputs) > 0 {
 		return
 	}
 	i.Bind(pass)
 	mesh.Draw(pass)
+}
+
+// DrawWithInputs is [CustomMaterial.DrawWithInputs] with the instance's parameters: it binds the instance and inputs at [VertexInputSlot] and draws mesh, recording nothing when the instance, mesh or inputs is invalid or inputs do not hold the material's inputs for mesh. A material without inputs takes nil inputs and draws as Draw does.
+func (i *CustomMaterialInstance) DrawWithInputs(pass *gpu.RenderPass, mesh *GPUMesh, inputs *GPUVertexInputs) {
+	if pass == nil || !i.Valid() || !mesh.Valid() || !i.mat.inputsMatch(mesh, inputs) {
+		return
+	}
+	i.Bind(pass)
+	drawMeshWithInputs(pass, mesh, inputs)
 }
 
 // Valid reports whether the instance and its material are open and their GPU resources belong to a live device.

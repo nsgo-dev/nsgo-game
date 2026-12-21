@@ -464,6 +464,14 @@ type CustomShaderDesc struct {
 	// InstanceLayouts optionally declares one or more [gpu.StepInstance] vertex buffer streams bound at slots 1..N alongside slot 0. Leave empty for standard non-instanced drawing.
 	InstanceLayouts []InstanceStreamLayout
 
+	// VertexInputs lists the per-vertex attributes a ShaderWGSL vertex stage reads after the position, normal and UV of [MeshVertexLayout]: input i at @location([VertexInputFirstLocation] + i), from a second vertex buffer [VertexInputLayout] describes (see [VertexInput] for each input's WGSL type and the value a mesh without it reads). A material that declares inputs draws with [CustomMaterial.DrawWithInputs] or [CustomMaterialInstance.DrawWithInputs] and a [GPUVertexInputs] uploaded for the same inputs; Draw records nothing for it. Its texture parameters are visible to the vertex stage too, which reads them with textureSampleLevel or textureLoad. ShaderKage refuses inputs, as do InstanceLayouts and a VertexLayout other than MeshVertexLayout, whose streams take the slots inputs bind at.
+	VertexInputs []VertexInput
+
+	// ShadowEntry names the @vertex entry point shadow maps draw the material's meshes with (each map's DrawCustomCaster, such as [DirectionalShadowMap.DrawCustomCaster]) instead of their own depth shader, so a vertex stage that displaces vertices casts the shadow of the displaced shape. Empty uses "vs_shadow" when a ShaderWGSL source defines a @vertex entry of that name, and no shadow entry otherwise; a name the source does not define is refused, as is a shadow entry for ShaderKage or with InstanceLayouts or a VertexLayout other than [MeshVertexLayout] (which also leave the default unused).
+	//
+	// The shadow entry reads the material's vertex inputs and bind groups as VertexEntry does, except that @group(0) holds the light as a [CameraWGSL] Camera: view_proj is the light's view-projection, proj equals it and view is the identity, and eye is the direction toward a directional light (w = 0) or the position of a spot or point light (w = 1). With Frame, group 0 also holds the frame block the caller passes as [CustomCaster].Frame. It returns the clip position, transformed by camera.view_proj as VertexEntry transforms by the viewer's, and is drawn without a fragment stage of its own. It therefore needs the camera declared at @group(0) (CameraLayout set, or the source declaring it), with nothing else in group 0 but the frame block. While a material has a shadow entry, its texture parameters are visible to the vertex stage too.
+	ShadowEntry string
+
 	// Pipeline render state.
 	Blend        *gpu.BlendState        // nil defaults to gpu.BlendOpaque(); ignored when ColorTargets is non-empty (cannot be combined with ColorTargets)
 	Cull         gpu.CullMode           // zero value is gpu.CullNone
@@ -480,7 +488,7 @@ type CustomShaderDesc struct {
 	RenderState PipelineRenderState
 }
 
-// Clone returns a deep copy of d, cloning Params, VertexLayout, InstanceLayouts, Blend, ColorTargets, and DepthWrite pointers.
+// Clone returns a deep copy of d, cloning Params, VertexLayout, InstanceLayouts, VertexInputs, Blend, ColorTargets, and DepthWrite pointers.
 func (d CustomShaderDesc) Clone() CustomShaderDesc {
 	out := d
 	if len(d.Params) > 0 {
@@ -489,6 +497,7 @@ func (d CustomShaderDesc) Clone() CustomShaderDesc {
 			out.Params[i] = p.Clone()
 		}
 	}
+	out.VertexInputs = slices.Clone(d.VertexInputs)
 	if d.VertexLayout != nil {
 		vl := cloneVertexBufferLayout(*d.VertexLayout)
 		out.VertexLayout = &vl
@@ -560,7 +569,7 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 	if err != nil {
 		return err
 	}
-	mod, err := compilePreparedModule(desc.Label, prep)
+	mod, err := compilePreparedModule(desc.Label, &prep)
 	if err != nil {
 		return err
 	}
@@ -593,7 +602,7 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 		return nil
 	}
 	layouts := []*gpu.BindGroupLayout{g0}
-	if matEntries := materialLayoutEntries(prep.layout); len(matEntries) > 0 || desc.DrawLayout != nil {
+	if matEntries := materialLayoutEntries(prep); len(matEntries) > 0 || desc.DrawLayout != nil {
 		g1, err := dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
 			Label:   "render3d.custom.params",
 			Entries: matEntries,
@@ -621,6 +630,19 @@ func CompileCheckDesc(desc CustomShaderDesc) error {
 	pdesc := buildCustomPipelineDesc(dev, desc, prep, mod, layouts)
 	if _, err := dev.CreatePipeline(nil, pdesc); err != nil {
 		return &CustomMaterialError{Material: desc.Label, Message: "pipeline validation failed", Err: err}
+	}
+	if prep.shadowEntry != "" {
+		caster, err := dev.CreateBindGroupLayoutDesc(nil, customCasterLayoutDesc("render3d.custom.shadow-caster", desc.Frame))
+		if err != nil {
+			return &CustomMaterialError{Material: desc.Label, Message: "create shadow caster layout failed", Err: err}
+		}
+		sdesc, err := customShadowPipelineDesc(desc.Label, mod, prep.shadowEntry, prep.vertexInputs, append([]*gpu.BindGroupLayout{caster}, layouts[1:]...), customShadowCheckBase())
+		if err == nil {
+			_, err = dev.CreatePipeline(nil, sdesc)
+		}
+		if err != nil {
+			return &CustomMaterialError{Material: desc.Label, Message: fmt.Sprintf("shadow entry %q pipeline validation failed", prep.shadowEntry), Err: err}
+		}
 	}
 	return nil
 }
@@ -678,6 +700,16 @@ type CustomMaterial struct {
 	frameStarted   bool
 	retained       bool
 	closed         bool
+
+	// module is the compiled shader, which shadow pipelines are built from; layouts are the pipeline's bind group layouts, whose group 0 a shadow pipeline replaces with the shadow map's caster layout.
+	module       *gpu.ShaderModule
+	layouts      []*gpu.BindGroupLayout
+	vertexInputs []VertexInput
+	shadowEntry  string
+	// frame reports that group 0 holds the frame block ([CustomShaderDesc].Frame), which shadow pipelines then bind next to the light camera.
+	frame bool
+	// shadowPipes are the shadow pipelines built for the shadow maps that drew the material's meshes, created on first use.
+	shadowPipes []customShadowPipe
 }
 
 // customBindGroupCacheSize is how many texture/sampler/storage combinations a [CustomMaterial] keeps a bind group for, so alternating between a few resources reuses bind groups instead of creating one per change.
@@ -733,7 +765,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			Err:      err,
 		}
 	}
-	mod, err := compilePreparedModule(desc.Label, prep)
+	mod, err := compilePreparedModule(desc.Label, &prep)
 	if err != nil {
 		return nil, err
 	}
@@ -762,6 +794,10 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 		storageSlots:    make(map[string]int, prep.layout.StorageBufferNum),
 		retained:        desc.Retained,
 		renderState:     desc.RenderState.Clone(),
+		module:          mod,
+		vertexInputs:    slices.Clone(prep.vertexInputs),
+		shadowEntry:     prep.shadowEntry,
+		frame:           desc.Frame,
 	}
 	for i, p := range m.params {
 		m.byName[p.Name] = i
@@ -1124,7 +1160,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			}
 		}
 
-		matEntries := materialLayoutEntries(m.layout)
+		matEntries := materialLayoutEntries(prep)
 		var layouts []*gpu.BindGroupLayout
 		// Group 1 needs a layout (empty when the material declares no parameters) whenever a later group is used.
 		if len(matEntries) > 0 || desc.DrawLayout != nil {
@@ -1178,6 +1214,7 @@ func NewCustomMaterial(cx *core.Scope, dev *gpu.Device, desc CustomShaderDesc) (
 			return
 		}
 		m.pipelineTrackID = trackGPUPipeline(cx, pdesc.Label, "custom_material")
+		m.layouts = layouts
 		if cx != nil {
 			cx.Cleanup(func() {
 				_ = m.Close()
@@ -2205,9 +2242,9 @@ func (m *CustomMaterial) Bind(pass *gpu.RenderPass) {
 	}
 }
 
-// Draw binds the material on pass and draws mesh. It records nothing if the material or mesh is invalid, or if the material was compiled with [CustomShaderDesc].InstanceLayouts or a non-[MeshVertexLayout] [CustomShaderDesc].VertexLayout (use [CustomMaterial.DrawInstanced], [CustomMaterial.DrawColoredInstanced], [CustomMaterial.DrawInstancedGeometry], or [CustomMaterial.BindInstanced] instead).
+// Draw binds the material on pass and draws mesh. It records nothing if the material or mesh is invalid, or if the material was compiled with [CustomShaderDesc].InstanceLayouts or a non-[MeshVertexLayout] [CustomShaderDesc].VertexLayout (use [CustomMaterial.DrawInstanced], [CustomMaterial.DrawColoredInstanced], [CustomMaterial.DrawInstancedGeometry], or [CustomMaterial.BindInstanced] instead), or if it declares [CustomShaderDesc].VertexInputs, which [CustomMaterial.DrawWithInputs] draws.
 func (m *CustomMaterial) Draw(pass *gpu.RenderPass, mesh *GPUMesh) {
-	if pass == nil || !m.Valid() || !mesh.Valid() || len(m.instanceLayouts) > 0 || m.meshLayoutKind != instancedMeshStandard {
+	if pass == nil || !m.Valid() || !mesh.Valid() || len(m.instanceLayouts) > 0 || m.meshLayoutKind != instancedMeshStandard || len(m.vertexInputs) > 0 {
 		return
 	}
 	m.Bind(pass)
@@ -2472,6 +2509,47 @@ func classifyCustomMeshLayout(vb gpu.VertexBufferLayout) instancedMeshKind {
 	return instancedMeshCustom
 }
 
+// DrawWithInputs is [CustomMaterial.Draw] for a material that declares [CustomShaderDesc].VertexInputs: it binds inputs at [VertexInputSlot] and draws mesh. inputs must hold the material's inputs, in the same order, for mesh's vertex count; it records nothing when they do not, or when the material, mesh or inputs is invalid. A material without inputs takes nil inputs and draws as Draw does, so it records nothing for a material Draw does not draw either.
+func (m *CustomMaterial) DrawWithInputs(pass *gpu.RenderPass, mesh *GPUMesh, inputs *GPUVertexInputs) {
+	if pass == nil || !m.Valid() || !mesh.Valid() || len(m.instanceLayouts) > 0 || m.meshLayoutKind != instancedMeshStandard || !m.inputsMatch(mesh, inputs) {
+		return
+	}
+	m.Bind(pass)
+	drawMeshWithInputs(pass, mesh, inputs)
+}
+
+// inputsMatch reports whether inputs can feed m's declared vertex inputs for mesh: nil when m declares none, otherwise a valid buffer of the same inputs for mesh's vertex count.
+func (m *CustomMaterial) inputsMatch(mesh *GPUMesh, inputs *GPUVertexInputs) bool {
+	if len(m.vertexInputs) == 0 {
+		return inputs == nil
+	}
+	return inputs.matches(m.vertexInputs, mesh.VertexCount())
+}
+
+// drawMeshWithInputs binds inputs, when not nil, at [VertexInputSlot] and draws mesh.
+func drawMeshWithInputs(pass *gpu.RenderPass, mesh *GPUMesh, inputs *GPUVertexInputs) {
+	if inputs != nil {
+		pass.SetVertexBuffer(VertexInputSlot, inputs.buf, 0)
+	}
+	mesh.Draw(pass)
+}
+
+// VertexInputs returns a copy of the material's declared [CustomShaderDesc].VertexInputs.
+func (m *CustomMaterial) VertexInputs() []VertexInput {
+	if m == nil {
+		return nil
+	}
+	return slices.Clone(m.vertexInputs)
+}
+
+// ShadowEntry returns the @vertex entry point shadow maps draw the material's meshes with (see [CustomShaderDesc].ShadowEntry), or "" when the material has none and its meshes cast the shadow of their own vertices through the maps' depth shaders.
+func (m *CustomMaterial) ShadowEntry() string {
+	if m == nil {
+		return ""
+	}
+	return m.shadowEntry
+}
+
 // ParamOffset returns the std140 byte offset of the uniform parameter named name, or (0, false) if absent or not a uniform parameter.
 func (m *CustomMaterial) ParamOffset(name string) (int, bool) {
 	if m == nil {
@@ -2663,6 +2741,10 @@ func (m *CustomMaterial) Close() error {
 		}
 	}
 	m.retiredBGs = nil
+	for _, sp := range m.shadowPipes {
+		err = errors.Join(err, sp.pipe.Close())
+	}
+	m.shadowPipes = nil
 	for _, e := range m.bindGroups {
 		err = errors.Join(err, e.bg.Close())
 	}
@@ -2926,6 +3008,10 @@ type preparedCustomShader struct {
 	fragmentEntry   string
 	preambleLines   int
 	usesCameraGroup bool
+	vertexInputs    []VertexInput
+	// shadowEntry is the requested shadow entry point until compilePreparedModule resolves it to the name the source defines, or "" for none; shadowOptional marks the default name, which the source need not define.
+	shadowEntry    string
+	shadowOptional bool
 
 	// sourceLines maps a line of wgsl (1-based) to the Kage source line it was translated from, for ShaderKage; sourceEnd is the last wgsl line translated from Kage source; later lines are generated entry points.
 	sourceLines map[int]int
@@ -2959,6 +3045,23 @@ func prepareCustomShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 		return preparedCustomShader{}, &CustomMaterialError{
 			Material: desc.Label,
 			Message:  "ExtraLayout (group 3) requires DrawLayout (group 2)",
+		}
+	}
+	if desc.Language != ShaderWGSL && (len(desc.VertexInputs) > 0 || desc.ShadowEntry != "") {
+		return preparedCustomShader{}, &CustomMaterialError{
+			Material: desc.Label,
+			Message:  fmt.Sprintf("VertexInputs and ShadowEntry require ShaderWGSL, not %s", desc.Language),
+		}
+	}
+	if err := ValidateVertexInputs(desc.VertexInputs); err != nil {
+		return preparedCustomShader{}, &CustomMaterialError{Material: desc.Label, Message: "invalid VertexInputs", Err: err}
+	}
+	// Vertex inputs bind at VertexInputSlot next to a GPUMesh, and shadow maps draw a shadow entry from a GPUMesh, so neither combines with instance streams (also at slot 1 onward) or another slot 0 layout.
+	meshOnly := len(desc.InstanceLayouts) == 0 && (desc.VertexLayout == nil || vertexBufferLayoutEqual(*desc.VertexLayout, MeshVertexLayout()))
+	if !meshOnly && (len(desc.VertexInputs) > 0 || desc.ShadowEntry != "") {
+		return preparedCustomShader{}, &CustomMaterialError{
+			Material: desc.Label,
+			Message:  "VertexInputs and ShadowEntry require MeshVertexLayout without InstanceLayouts",
 		}
 	}
 
@@ -3006,6 +3109,16 @@ func prepareCustomShader(desc CustomShaderDesc) (preparedCustomShader, error) {
 	}
 	if err != nil {
 		return preparedCustomShader{}, err
+	}
+	if desc.Language == ShaderWGSL {
+		prep.vertexInputs = slices.Clone(desc.VertexInputs)
+		if len(prep.vertexInputs) > 0 {
+			vertexBuffers = append(vertexBuffers, VertexInputLayout(prep.vertexInputs))
+		}
+		prep.shadowEntry = desc.ShadowEntry
+		if prep.shadowEntry == "" && meshOnly {
+			prep.shadowEntry, prep.shadowOptional = DefaultShadowEntry, true
+		}
 	}
 	prep.vertexBuffers = vertexBuffers
 	return prep, nil
@@ -3192,7 +3305,8 @@ func writeParamWGSLBindingsAt(b *strings.Builder, group uint32, structName, varN
 	}
 }
 
-func compilePreparedModule(label string, prep preparedCustomShader) (*gpu.ShaderModule, error) {
+// compilePreparedModule compiles prep's WGSL, checks that it defines prep's entry points, and resolves prep.shadowEntry to the shadow entry the module defines, or "" when it has none.
+func compilePreparedModule(label string, prep *preparedCustomShader) (*gpu.ShaderModule, error) {
 	mod, err := gpu.CompileShader(gpu.ShaderDesc{
 		Label:  customMatLabel(label, "shader"),
 		Source: prep.wgsl,
@@ -3227,6 +3341,21 @@ func compilePreparedModule(label string, prep preparedCustomShader) (*gpu.Shader
 			Message:  fmt.Sprintf("shader does not define @fragment entry point %q", prep.fragmentEntry),
 		}
 	}
+	if prep.shadowEntry != "" && !mod.HasVertexEntry(prep.shadowEntry) {
+		if !prep.shadowOptional {
+			return nil, &CustomMaterialError{
+				Material: label,
+				Message:  fmt.Sprintf("shader does not define the @vertex shadow entry point %q", prep.shadowEntry),
+			}
+		}
+		prep.shadowEntry = ""
+	}
+	if prep.shadowEntry != "" && !prep.usesCameraGroup {
+		return nil, &CustomMaterialError{
+			Material: label,
+			Message:  fmt.Sprintf("shadow entry point %q needs the camera at @group(0): set CameraLayout or declare it", prep.shadowEntry),
+		}
+	}
 	return mod, nil
 }
 
@@ -3243,8 +3372,13 @@ func (p preparedCustomShader) kageLine(wgslLine int) int {
 	return 0
 }
 
-func materialLayoutEntries(layout CustomUniformLayout) []gpu.BindGroupLayoutEntry {
-	return paramLayoutEntriesAt(layout, false, gpu.StageFragment)
+// materialLayoutEntries returns the @group(1) entries of prep's parameters. Textures are visible to the fragment stage, and to the vertex stage too when prep declares vertex inputs or a shadow entry, whose vertex stages may sample them.
+func materialLayoutEntries(prep preparedCustomShader) []gpu.BindGroupLayoutEntry {
+	texStages := gpu.StageFragment
+	if len(prep.vertexInputs) > 0 || prep.shadowEntry != "" {
+		texStages |= gpu.StageVertex
+	}
+	return paramLayoutEntriesAt(prep.layout, false, texStages)
 }
 
 func paramLayoutEntriesAt(layout CustomUniformLayout, dynamicUniform bool, texVis gpu.ShaderStageFlags) []gpu.BindGroupLayoutEntry {
