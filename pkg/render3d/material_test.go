@@ -370,8 +370,8 @@ func TestMaterialDefaultsAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGPUMaterial: %v", err)
 	}
-	if !gm.Valid() || gm.ByteSize() != render3d.MaterialUniformSize {
-		t.Errorf("GPUMaterial valid=%v byteSize=%d, want true and %d", gm.Valid(), gm.ByteSize(), render3d.MaterialUniformSize)
+	if !gm.Valid() || gm.ByteSize() != render3d.MaterialUniformSize+render3d.MaterialTintUniformSize {
+		t.Errorf("GPUMaterial valid=%v byteSize=%d, want true and %d", gm.Valid(), gm.ByteSize(), render3d.MaterialUniformSize+render3d.MaterialTintUniformSize)
 	}
 	if gm.BindGroup() == nil || gm.UniformBuffer() == nil || gm.AlphaMode() != render3d.AlphaOpaque || gm.DoubleSided() {
 		t.Error("unexpected GPUMaterial accessors")

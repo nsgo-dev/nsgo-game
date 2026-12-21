@@ -1272,6 +1272,7 @@ func clearBuiltinShading(m *resource.Material) {
 	m.RoughnessMap = ""
 	m.EmissiveMap = nil
 	m.HeightMap = nil
+	m.TintMask = nil
 	m.Shading = ""
 	m.Toon = resource.ToonSettings{}
 	m.Outline = nil

@@ -44,6 +44,7 @@ func syncLocalMaterial(local, src *resource.Material, base **resource.Material) 
 	mergeLocalScalar(&local.RoughnessMap, b.RoughnessMap, src.RoughnessMap)
 	mergeLocalTextureMap(&local.EmissiveMap, b.EmissiveMap, src.EmissiveMap)
 	mergeLocalHeightMap(&local.HeightMap, b.HeightMap, src.HeightMap)
+	mergeLocalTintMask(&local.TintMask, b.TintMask, src.TintMask)
 	mergeLocalScalar(&local.Alpha.Mode, b.Alpha.Mode, src.Alpha.Mode)
 	mergeLocalPtr(&local.Alpha.Cutoff, b.Alpha.Cutoff, src.Alpha.Cutoff)
 	mergeLocalScalar(&local.Cull, b.Cull, src.Cull)
@@ -101,6 +102,7 @@ func cloneMaterialCopy(m *resource.Material) *resource.Material {
 	out.NormalMap = cloneTextureMapCopy(m.NormalMap)
 	out.EmissiveMap = cloneTextureMapCopy(m.EmissiveMap)
 	out.HeightMap = cloneHeightMapCopy(m.HeightMap)
+	out.TintMask = cloneTintMaskCopy(m.TintMask)
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)
@@ -368,6 +370,36 @@ func mergeLocalHeightMap(local **resource.HeightMap, base, src *resource.HeightM
 	}
 }
 
+// mergeLocalTintMask merges a tint mask's texture on its own and its colors as one value, since they are one palette.
+func mergeLocalTintMask(local **resource.TintMask, base, src *resource.TintMask) {
+	if tintMasksEqual(*local, base) {
+		if !tintMasksEqual(src, base) {
+			*local = cloneTintMaskCopy(src)
+		}
+		return
+	}
+	if *local != nil && base != nil && src != nil {
+		mergeLocalScalar(&(*local).Texture, base.Texture, src.Texture)
+		if slices.Equal((*local).Colors, base.Colors) && !slices.Equal(src.Colors, base.Colors) {
+			(*local).Colors = slices.Clone(src.Colors)
+		}
+	}
+}
+
+func cloneTintMaskCopy(t *resource.TintMask) *resource.TintMask {
+	if t == nil {
+		return nil
+	}
+	return &resource.TintMask{Texture: t.Texture, Colors: slices.Clone(t.Colors)}
+}
+
+func tintMasksEqual(a, b *resource.TintMask) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Texture == b.Texture && slices.Equal(a.Colors, b.Colors)
+}
+
 func mergeLocalOutline(local **resource.OutlineSettings, base, src *resource.OutlineSettings) {
 	if ptrEqual(*local, base) {
 		if !ptrEqual(src, base) {
@@ -464,6 +496,7 @@ func materialsEqual(a, b *resource.Material) bool {
 		a.RoughnessMap == b.RoughnessMap &&
 		textureMapsEqual(a.EmissiveMap, b.EmissiveMap) &&
 		heightMapsEqual(a.HeightMap, b.HeightMap) &&
+		tintMasksEqual(a.TintMask, b.TintMask) &&
 		a.Alpha.Mode == b.Alpha.Mode &&
 		ptrEqual(a.Alpha.Cutoff, b.Alpha.Cutoff) &&
 		a.Cull == b.Cull &&

@@ -480,6 +480,9 @@ func collectMaterialImageDeps(mat *resource.Material, add func(kind, p string)) 
 	if mat.HeightMap != nil && mat.HeightMap.Texture != "" {
 		add(DependencyImage, mat.HeightMap.Texture)
 	}
+	if mat.TintMask != nil && mat.TintMask.Texture != "" {
+		add(DependencyImage, mat.TintMask.Texture)
+	}
 	if mat.Outline != nil && mat.Outline.WidthMap.Texture != "" {
 		add(DependencyImage, mat.Outline.WidthMap.Texture)
 	}

@@ -1355,6 +1355,7 @@ type Renderer struct {
 	envScratch             [sceneEnvUniformSize]byte
 	drawScratch            [render3d.PBRDrawUniformSize]byte
 	transDrawScratch       [sceneTransDrawUniformSize]byte
+	tintDrawScratch        [tintDrawUniformSize]byte
 	probeScratch           [render3d.ProbeIBLUniformSize]byte
 	featureScratch         [featureUniformSize]byte
 	outlineScratch         [outlineUniformSize]byte
@@ -3012,7 +3013,7 @@ func (r *Renderer) rebindPartDraw(pd *partDraw, tex0, tex1, texSky *gpu.Texture)
 		Label:  r.label + ".draw",
 		Layout: r.drawLayout,
 		Entries: []gpu.BindGroupEntry{
-			{Binding: 0, Buffer: pd.drawBuf, Size: render3d.PBRDrawUniformSize},
+			{Binding: 0, Buffer: pd.drawBuf, Size: pd.drawBuf.Size()},
 			{Binding: 1, Buffer: pd.probeBuf, Size: render3d.ProbeIBLUniformSize},
 			{Binding: 2, Texture: tex0},
 			{Binding: 3, Texture: tex1},
@@ -5352,7 +5353,11 @@ func (r *Renderer) prepareView(cam *scene3d.Camera, lights render3d.LightRig, lo
 			if name := p.Material.Toon.FaceShadow.Node; name != pr.faceName || pr.faceNode == nil {
 				pr.faceNode, pr.faceName = toonFaceNode(d.Node, name), name
 			}
-			drawEncoded = encodePartDrawUniform(&u, &p.Material, pr.faceNode, r.drawScratch[:])
+			if pr.tinted {
+				drawEncoded = encodeTintDrawUniform(r.tintDrawScratch[:], &u, &p.Material, pr.faceNode)
+			} else {
+				drawEncoded = encodePartDrawUniform(&u, &p.Material, pr.faceNode, r.drawScratch[:])
+			}
 		}
 		hSlot, _ := splitDrawItemID(rd.ID)
 		r.tagDecalOwner(drawEncoded, d.Object, r.handles[hSlot].isBase)

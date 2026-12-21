@@ -108,6 +108,11 @@ func cloneMaterial(m *Material) *Material {
 		h.Scale = clonePtr(m.HeightMap.Scale)
 		out.HeightMap = &h
 	}
+	if m.TintMask != nil {
+		t := *m.TintMask
+		t.Colors = slices.Clone(m.TintMask.Colors)
+		out.TintMask = &t
+	}
 	out.Alpha.Cutoff = clonePtr(m.Alpha.Cutoff)
 	out.Depth.Test = clonePtr(m.Depth.Test)
 	out.Repeat = clonePtr(m.Repeat)

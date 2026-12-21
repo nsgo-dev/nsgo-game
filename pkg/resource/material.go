@@ -97,6 +97,32 @@ func (h *HeightMap) EffectiveLayers() (minLayers, maxLayers int) {
 	return minLayers, maxLayers
 }
 
+// MaxTintColors is the most colours a TintMask takes, one per channel of its mask.
+const MaxTintColors = 4
+
+// TintMask recolours regions of a lit 3D surface's base color: each channel of the mask image (red, green, blue, alpha) weights how much the matching color tints a texel, so one greyscale base texture serves every team color, dye or paint.
+type TintMask struct {
+	// Texture is the slash-separated path, relative to the project root, to the RGBA mask image, read as linear data. A mask without an alpha channel reads alpha 1, so the fourth color then tints every texel.
+	Texture string `yaml:"texture"`
+	// Colors are up to MaxTintColors CSS colors parsed with core.ParseColor, sRGB converted to linear light, for the mask's red, green, blue and alpha regions in that order; a region without a color is left white (untinted), and the colors' alpha is ignored.
+	Colors []string `yaml:"colors,omitempty,flow" schema:"maxItems=4"`
+}
+
+// ParsedColors returns the colors of the mask's four regions, opaque white for a region without a valid color.
+func (t *TintMask) ParsedColors() [MaxTintColors]core.Color {
+	var out [MaxTintColors]core.Color
+	for i := range out {
+		out[i] = core.RGB(0xffffff)
+		if t == nil || i >= len(t.Colors) {
+			continue
+		}
+		if c, err := core.ParseColor(t.Colors[i]); err == nil {
+			out[i] = c
+		}
+	}
+	return out
+}
+
 // AlphaSettings controls alpha interpretation for a 3D material.
 type AlphaSettings struct {
 	// Mode is opaque, cutout, hash or blend. When omitted, 3D materials stay opaque unless baseColor alpha times opacity is below 1, in which case they blend.
@@ -509,7 +535,7 @@ type Material struct {
 	DoubleSided bool `yaml:"doubleSided,omitempty"`
 	// Unlit draws a 3D surface in its base color without lighting.
 	Unlit bool `yaml:"unlit,omitempty"`
-	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
+	// Shader is an optional slash-separated path, relative to the project root, to a custom .wgsl or .kage shader; a material that sets it may not set the built-in PBR fields (texture, procedural, metallic, clearcoat, clearcoatRoughness, roughness, transmission, ior, emissive, unlit, the maps, heightMap, tintMask, shading, toon, outline, rim, backlight, anisotropy, sheen, subsurface, bevel, ambientOcclusion and vertexColors).
 	Shader string `yaml:"shader,omitempty"`
 	// Params contains typed values for Shader uniforms; it requires Shader.
 	Params ShaderParams `yaml:"params,omitempty"`
@@ -525,6 +551,8 @@ type Material struct {
 	EmissiveMap *TextureMap `yaml:"emissiveMap,omitempty"`
 	// HeightMap is an optional parallax height map that lit 3D shading shifts every texture lookup by, so bricks, cobbles and planks show depth at grazing angles.
 	HeightMap *HeightMap `yaml:"heightMap,omitempty"`
+	// TintMask optionally recolours regions of a lit 3D surface's base color by a channel-packed mask and up to four colors.
+	TintMask *TintMask `yaml:"tintMask,omitempty"`
 	// Alpha selects opaque, cutout, hash or blend alpha handling.
 	Alpha AlphaSettings `yaml:"alpha,omitempty"`
 	// Cull selects back, front or no face culling.
@@ -628,7 +656,7 @@ func (m *Material) Validate() error {
 			set  bool
 		}{
 			{"texture", m.Texture != ""}, {"procedural", m.Procedural != nil}, {"metallic", m.Metallic != 0}, {"clearcoat", m.Clearcoat != 0}, {"clearcoatRoughness", m.ClearcoatRoughness != 0}, {"roughness", m.Roughness != nil}, {"transmission", m.Transmission != 0}, {"ior", m.IOR != 0}, {"emissive", m.Emissive != ""}, {"unlit", m.Unlit},
-			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil},
+			{"normalMap", m.NormalMap != nil}, {"ormMap", m.ORMMap != ""}, {"metallicMap", m.MetallicMap != ""}, {"roughnessMap", m.RoughnessMap != ""}, {"emissiveMap", m.EmissiveMap != nil}, {"heightMap", m.HeightMap != nil}, {"tintMask", m.TintMask != nil},
 			{"vertexColors", m.VertexColors}, {"shading", m.Shading != ""}, {"toon", !m.Toon.isZero()}, {"outline", m.Outline != nil},
 			{"rim", m.Rim != nil}, {"backlight", m.Backlight != nil}, {"anisotropy", m.Anisotropy != nil}, {"sheen", m.Sheen != nil}, {"subsurface", m.Subsurface != nil},
 			{"bevel", m.Bevel != nil}, {"ambientOcclusion", m.AmbientOcclusion != nil},
@@ -710,6 +738,11 @@ func (m *Material) Validate() error {
 	}
 	if m.HeightMap != nil {
 		if err := validateHeightMap(m.HeightMap); err != nil {
+			return err
+		}
+	}
+	if m.TintMask != nil {
+		if err := validateTintMask(m.TintMask); err != nil {
 			return err
 		}
 	}
@@ -1040,6 +1073,21 @@ func validateTextureMap(field string, m *TextureMap) error {
 	if m.Strength != nil {
 		if err := checkNonNegative(field+".strength", "material "+field+" strength", *m.Strength); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func validateTintMask(t *TintMask) error {
+	if t.Texture == "" || !fs.ValidPath(t.Texture) || t.Texture == "." {
+		return loaderr.Errorf("tintMask.texture", "set a slash-separated texture path relative to the project root", "resource: material tintMask texture %q is invalid", t.Texture)
+	}
+	if len(t.Colors) > MaxTintColors {
+		return loaderr.Errorf("tintMask.colors", fmt.Sprintf("list at most %d colors, one per mask channel (red, green, blue, alpha)", MaxTintColors), "resource: material tintMask has %d colors, more than %d", len(t.Colors), MaxTintColors)
+	}
+	for i, c := range t.Colors {
+		if _, err := core.ParseColor(c); err != nil {
+			return loaderr.Errorf(fmt.Sprintf("tintMask.colors[%d]", i), "set each tint color to a valid CSS color such as #c03030, or #ffffff to leave its region untinted", "resource: material tintMask color %d %q: %w", i, c, err)
 		}
 	}
 	return nil

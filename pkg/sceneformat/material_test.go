@@ -1,6 +1,7 @@
 package sceneformat_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -818,5 +819,50 @@ func TestLocalMaterialHotReloadSyncsBevelAndAmbientOcclusion(t *testing.T) {
 	}
 	if a := edited.Material.AmbientOcclusion; !near(a.Radius, 0.8) || !near(a.EffectiveStrength(), 0.9) || a.Color != "#405060" || a.Samples != 16 {
 		t.Errorf("edited AmbientOcclusion = %#v, want the local strength and the file's other fields", a)
+	}
+}
+
+func TestLocalMaterialHotReloadMergesTintMask(t *testing.T) {
+	matV1 := "type: material\nversion: 1\ntintMask:\n  texture: textures/mask.png\n  colors: ['#ff0000', '#00ff00']\n"
+	matV2 := "type: material\nversion: 1\ntintMask:\n  texture: textures/mask_v2.png\n  colors: ['#0000ff', '#00ff00']\n"
+
+	lib := resource.NewLibrary(fstest.MapFS{
+		"materials/dye.material.yaml": &fstest.MapFile{Data: []byte(matV1)},
+	})
+	doc := &sceneformat.SceneDoc{
+		Version: sceneformat.CurrentVersion,
+		Name:    "DyeScene",
+		Layers: []sceneformat.LayerDoc{{
+			Name: "actors",
+			Objects: []sceneformat.ObjectDoc{
+				{ID: "untouched", Material: "materials/dye.material.yaml", LocalMaterial: true},
+				{ID: "dyed", Material: "materials/dye.material.yaml", LocalMaterial: true},
+			},
+		}},
+	}
+	built, err := sceneformat.Build(doc, materialResolver{AtlasMap: caveResolver, Library: lib})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	untouched := built.Object("untouched")
+	dyed := built.Object("dyed")
+	if untouched.Material.TintMask == dyed.Material.TintMask {
+		t.Fatal("two local materials share one tint mask")
+	}
+	dyed.Material.TintMask.Colors[0] = "#ffff00"
+	if c := untouched.Material.TintMask.Colors[0]; c != "#ff0000" {
+		t.Fatalf("dyeing one local material changed the other to %q", c)
+	}
+
+	if loaded, err := lib.Reload("materials/dye.material.yaml", []byte(matV2)); !loaded || err != nil {
+		t.Fatalf("Reload v2 = (%v, %v)", loaded, err)
+	}
+	built.SyncMaterials()
+
+	if m := untouched.Material.TintMask; m == nil || m.Texture != "textures/mask_v2.png" || !slices.Equal(m.Colors, []string{"#0000ff", "#00ff00"}) {
+		t.Fatalf("untouched TintMask = %#v, want the v2 file", m)
+	}
+	if m := dyed.Material.TintMask; m.Texture != "textures/mask_v2.png" || !slices.Equal(m.Colors, []string{"#ffff00", "#00ff00"}) {
+		t.Fatalf("dyed TintMask = %#v, want the v2 texture with its own colours kept", m)
 	}
 }
