@@ -18,7 +18,7 @@ The service is server-side code in its own packages. A game client or game serve
 | `accounts/pgstore` | A `Store` in Postgres, shared by several service processes (production) |
 | `accounts/sqlstore` | The SQL schema and queries both stores share |
 | `accounts/storetest` | The `Store` contract tests, for a store of your own |
-| `accounts/identity` | OIDC and Sign in with Apple JWT verification, plus redacted exchange adapters for Steam and mini-program providers |
+| `accounts/identity` | OIDC, Sign in with Apple, Apple Game Center, Google Play Games, and EOS Connect verifiers, plus redacted exchange adapters for Steam and mini-program providers |
 | `apps/accountsd` | A standalone HTTP server for guests and email accounts |
 | `liveops` | `Account`, the game-side client that keeps the session in `cx.Secrets()`, refreshes tokens and links platform sign-ins |
 
@@ -79,7 +79,7 @@ steam := identity.Steam(func(ctx context.Context, ticket string) (string, error)
 apple := identity.Apple("com.example.game")
 ```
 
-`accounts/identity` verifies OIDC ID tokens and Apple's signed identity tokens (RS256, ES256 or EdDSA) against a JWKS endpoint, checking issuer, audience, expiry, not-before and the signature; a token it refuses is an error wrapping `identity.ErrInvalidToken`. It does not check a nonce: a game that sends one must compare the token's `nonce` claim itself. `identity.Steam` and `identity.MiniProgram` wrap a game's server-side exchange callback and redact provider errors. Game Center and Play Games credentials still need the corresponding NSGo APIs before a built-in verifier can be added. The game supplies verifiers under provider names of its choosing (`a-z`, `0-9`, `.`, `_`, `-`, up to 32 characters).
+`accounts/identity` verifies OIDC ID tokens and Apple's signed identity tokens (RS256, ES256 or EdDSA) against a JWKS endpoint, checking issuer, audience, expiry, not-before and the signature; a token it refuses is an error wrapping `identity.ErrInvalidToken`. It does not check a nonce: a game that sends one must compare the token's `nonce` claim itself. Built-in verifiers also cover Apple Game Center public-key signatures (`identity.GameCenter`, allowlisting HTTPS `*.apple.com` certificate URLs), Google Play Games Services auth codes, ID tokens and access tokens (`identity.PlayGames`), and Epic Online Services Connect ID tokens (`identity.EOSConnect`). `identity.Steam` and `identity.MiniProgram` wrap a game's server-side exchange callback and redact provider errors. The game supplies verifiers under provider names of its choosing (`a-z`, `0-9`, `.`, `_`, `-`, up to 32 characters).
 
 Linking an identity lets a second device sign in to the same account with `SignInIdentity`. An account has at most one identity per provider, and an identity belongs to one account: linking one that another account has returns `ErrTaken`. Two devices signing in with a new identity at the same time get one account between them.
 

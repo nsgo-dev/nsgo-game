@@ -106,7 +106,7 @@ order: 200
 | `steam` | `github.com/nsgo-dev/nsgo-game/pkg/online/steam` | [steam](steam-stats.md) | Steam 成就、统计、排行榜分数与富状态的可注入 Steamworks 边界；原生 `Driver` 由游戏提供 |
 | `steamworks` | `github.com/nsgo-dev/nsgo-game/pkg/online/steamworks` | [steamworks](steamworks.md) | 进程级唯一的 Steamworks 客户端（purego）：初始化、每帧手动分发回调、Overlay、加入与大厅事件、`+connect` 启动加入、Web API 身份票据、Steam Deck 文本输入和根据 `game.yaml` 生成的 Steam Input 动作，供 `presence` 与 `modding` 共用 |
 | `liveops` | `github.com/nsgo-dev/nsgo-game/pkg/online/liveops` | [线上运营](liveops.md) | 与服务商无关的崩溃报告、经同意才收集的分析、`CloudSync` 接口，以及计入存档的应用内购买 |
-| `storeverify` | `github.com/nsgo-dev/nsgo-game/pkg/online/storeverify` | [线上运营](liveops.md) | 不依赖 NSGo 的服务端 App Store StoreKit 2 JWS 交易与 Server Notifications V2 校验（锚定 Apple Root CA - G3），以及 ES256 促销优惠签名 |
+| `storeverify` | `github.com/nsgo-dev/nsgo-game/pkg/online/storeverify` | [线上运营](liveops.md) | 不依赖 NSGo 的服务端收据校验：Apple App Store StoreKit 2 JWS 与 Notifications V2、Google Play Billing Android Publisher v3 与 Pub/Sub RTDN，以及 Steam `ISteamMicroTxn` |
 | `economy` | `github.com/nsgo-dev/nsgo-game/pkg/online/economy` | [economy](economy.md) | 基于 `records.Tx` 的自托管服务端钱包与物品栏服务（`apps/economyd`、`economy/sqlitestore`、`economy/pgstore`）：版本化 `economy.yaml`、幂等发放/消费/兑换、目录兑换、App Store 购买入账与退款撤销、只追加流水账本、运维接口与 `liveops.EconomyClient` |
 | `records` | `github.com/nsgo-dev/nsgo-game/pkg/online/records` | [records](records.md) | 按所有者、集合和键存储的服务器权威 JSON 记录：乐观版本、读取权限与全有或全无的事务 |
 | `social` | `github.com/nsgo-dev/nsgo-game/pkg/online/social` | [social](social.md) | 服务器端社交核心：好友与屏蔽关系、带角色的群组、可交接队长的队伍，以及带审核与保留期限的聊天频道 |

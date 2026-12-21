@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -222,15 +223,20 @@ func parseJWK(raw []byte) (crypto.PublicKey, string, error) {
 	dec := base64.RawURLEncoding.DecodeString
 	switch v.Kty {
 	case "RSA":
-		n, err := dec(v.N)
-		if err != nil {
-			return nil, "", err
+		nBytes, err := dec(v.N)
+		if err != nil || len(nBytes) == 0 {
+			return nil, "", errors.New("identity: invalid RSA modulus")
 		}
-		e, err := dec(v.E)
-		if err != nil {
-			return nil, "", err
+		eBytes, err := dec(v.E)
+		if err != nil || len(eBytes) == 0 || len(eBytes) > 4 {
+			return nil, "", errors.New("identity: invalid RSA exponent")
 		}
-		return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}, kid, nil
+		n := new(big.Int).SetBytes(nBytes)
+		e := int(new(big.Int).SetBytes(eBytes).Int64())
+		if n.BitLen() < 1024 || e < 3 {
+			return nil, "", errors.New("identity: invalid RSA key")
+		}
+		return &rsa.PublicKey{N: n, E: e}, kid, nil
 	case "EC":
 		if v.Crv != "P-256" {
 			return nil, "", errors.New("identity: unsupported curve")
@@ -267,4 +273,144 @@ func parseJWK(raw []byte) (crypto.PublicKey, string, error) {
 	default:
 		return nil, "", errors.New("identity: unsupported key type")
 	}
+}
+
+// jwksCache caches parsed public keys from a JWKS endpoint for one hour and
+// rate-limits refreshes for unknown key IDs to at most once every five minutes.
+type jwksCache struct {
+	mu      sync.Mutex
+	keys    map[string]crypto.PublicKey
+	fetched time.Time
+}
+
+func (c *jwksCache) key(ctx context.Context, jwksURL string, client *http.Client, now time.Time, kid string) (crypto.PublicKey, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	age := now.Sub(c.fetched)
+	k, ok := c.keys[kid]
+	if c.keys == nil || age > time.Hour || (!ok && age > 5*time.Minute) {
+		if err := c.fetchLocked(ctx, jwksURL, client, now); err != nil {
+			return nil, err
+		}
+		k, ok = c.keys[kid]
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: unknown JWKS key", ErrInvalidToken)
+	}
+	return k, nil
+}
+
+func (c *jwksCache) fetchLocked(ctx context.Context, jwksURL string, client *http.Client, now time.Time) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
+	if err != nil {
+		return fmt.Errorf("%w: invalid JWKS URL", ErrInvalidToken)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("identity: JWKS fetch failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("identity: JWKS returned %s", resp.Status)
+	}
+	raw, err := readBoundedIdentityBody(resp.Body, 1<<20)
+	if err != nil {
+		return errors.New("identity: invalid JWKS")
+	}
+	var doc struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return errors.New("identity: invalid JWKS")
+	}
+	keys := make(map[string]crypto.PublicKey, len(doc.Keys))
+	for _, entry := range doc.Keys {
+		if k, kid, err := parseJWK(entry); err == nil && kid != "" {
+			keys[kid] = k
+		}
+	}
+	c.keys, c.fetched = keys, now
+	return nil
+}
+
+func allowedAsymmetricAlg(alg string) bool {
+	switch alg {
+	case "RS256", "RS384", "RS512", "ES256", "EdDSA":
+		return true
+	default:
+		return false
+	}
+}
+
+func verifyJWTCompactSignature(alg string, key crypto.PublicKey, headPart, payloadPart, sigPart string) error {
+	sig, err := base64.RawURLEncoding.DecodeString(sigPart)
+	if err != nil {
+		return fmt.Errorf("%w: malformed JWT signature", ErrInvalidToken)
+	}
+	input := []byte(headPart + "." + payloadPart)
+	invalid := fmt.Errorf("%w: invalid JWT signature", ErrInvalidToken)
+	switch alg {
+	case "RS256":
+		k, ok := key.(*rsa.PublicKey)
+		if !ok {
+			return invalid
+		}
+		digest := sha256.Sum256(input)
+		if rsa.VerifyPKCS1v15(k, crypto.SHA256, digest[:], sig) != nil {
+			return invalid
+		}
+	case "RS384":
+		k, ok := key.(*rsa.PublicKey)
+		if !ok {
+			return invalid
+		}
+		digest := sha512.Sum384(input)
+		if rsa.VerifyPKCS1v15(k, crypto.SHA384, digest[:], sig) != nil {
+			return invalid
+		}
+	case "RS512":
+		k, ok := key.(*rsa.PublicKey)
+		if !ok {
+			return invalid
+		}
+		digest := sha512.Sum512(input)
+		if rsa.VerifyPKCS1v15(k, crypto.SHA512, digest[:], sig) != nil {
+			return invalid
+		}
+	case "ES256":
+		k, ok := key.(*ecdsa.PublicKey)
+		if !ok {
+			return invalid
+		}
+		digest := sha256.Sum256(input)
+		if len(sig) == 64 {
+			if !ecdsa.Verify(k, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+				return invalid
+			}
+		} else if !ecdsa.VerifyASN1(k, digest[:], sig) {
+			return invalid
+		}
+	case "EdDSA":
+		k, ok := key.(ed25519.PublicKey)
+		if !ok || !ed25519.Verify(k, input, sig) {
+			return invalid
+		}
+	default:
+		return fmt.Errorf("%w: unsupported JWT algorithm %q", ErrInvalidToken, alg)
+	}
+	return nil
+}
+
+func readBoundedIdentityBody(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, errors.New("identity: response body too large")
+	}
+	return raw, nil
 }
