@@ -84,6 +84,9 @@ type StateTreeDoc struct {
 	Blackboard []BTBlackboardKeyDoc `yaml:"blackboard,omitempty"`
 	// States are the root states, selected in file order.
 	States []StateDoc `yaml:"states" schema:"required,minItems=1"`
+
+	sourceFile string
+	sourceData []byte
 }
 
 // StateDoc is one state of a [StateTreeDoc]. Children keep file order, which breaks ties in selection and transitions.
@@ -153,6 +156,8 @@ func ParseStateTreeWith(data []byte, file string) (*StateTreeDoc, error) {
 	if err != nil {
 		return nil, loaderr.Locate(err, file, data, fixStateTreeDoc)
 	}
+	doc.sourceFile = file
+	doc.sourceData = bytes.Clone(data)
 	return doc, nil
 }
 

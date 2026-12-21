@@ -22,4 +22,4 @@ Keeping state machines in Go was rejected because designers and agents cannot re
 
 ## Consequences
 
-The AI inspector and a deterministic runtime can consume one validated format. Stepping with `BTBindings`, `Snapshot`/`Restore`, delayed-transition storage and the inspector view remain follow-up work on #1725, so this slice does not close the issue's runtime acceptance cases.
+The AI inspector and a deterministic runtime can consume one validated format. Stepping with `BTBindings`, `Snapshot`/`Restore`, and delayed-transition storage now live in [Runtime StateTree compiler and executor](2026-12-21-ai-statetree-runtime.md); the AI inspector view remains follow-up work.
