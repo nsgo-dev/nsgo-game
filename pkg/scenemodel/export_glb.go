@@ -2136,6 +2136,15 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 				return -1, fmt.Errorf("scenemodel: object %q part %d: material %q UVTexCoord = %d requires %s on mesh", d.Object, pi, p.MaterialExportName(), tc, attrName)
 			}
 		}
+		for vi := range p.Variants {
+			v := &p.Variants[vi]
+			if tc := v.Material.UVTexCoord; tc > 0 {
+				attrName := fmt.Sprintf("TEXCOORD_%d", tc)
+				if _, ok := acc.attrs[attrName]; !ok {
+					return -1, fmt.Errorf("scenemodel: object %q part %d: variant %d material %q UVTexCoord = %d requires %s on mesh", d.Object, pi, v.Variant, v.MaterialExportName(), tc, attrName)
+				}
+			}
+		}
 
 		if pi > 0 {
 			sig.WriteByte(';')
