@@ -124,7 +124,7 @@ type ESCConfig struct {
 	Deadzone float32 `yaml:"deadzone,omitempty"`
 	// MaxBrake is the maximum fraction of a wheel's friction limit ESC may apply as corrective braking, in (0, 1] (0 defaults to 0.8).
 	MaxBrake float32 `yaml:"maxBrake,omitempty"`
-	// MinSpeed is the forward speed in m/s below which ESC stays inactive (>= 0; 0 defaults to 3.0).
+	// MinSpeed is the planar speed in m/s below which ESC stays inactive (>= 0; 0 defaults to 3.0).
 	MinSpeed float32 `yaml:"minSpeed,omitempty"`
 }
 
@@ -215,9 +215,9 @@ type Config struct {
 	Transmission *TransmissionConfig `yaml:"transmission,omitempty"`
 	// Assists optionally configures ABS, TCS, and ESC electronic driver assists.
 	Assists *AssistsConfig `yaml:"assists,omitempty"`
-	// Track optionally enables the differential-drive tracked (tank) controller; mutually exclusive with Motorcycle.
+	// Track optionally enables the differential-drive tracked (tank) controller; mutually exclusive with Motorcycle, Differentials, and Assists.
 	Track *TrackConfig `yaml:"track,omitempty"`
-	// Motorcycle optionally enables the two-wheel lean-stabilized motorcycle controller; mutually exclusive with Track.
+	// Motorcycle optionally enables the two-wheel lean-stabilized motorcycle controller (requires exactly 2 wheels); mutually exclusive with Track.
 	Motorcycle *MotorcycleConfig `yaml:"motorcycle,omitempty"`
 }
 
@@ -375,6 +375,12 @@ func (cfg *Config) Validate() error {
 	if cfg.Track != nil && cfg.Motorcycle != nil {
 		return loaderr.Errorf("motorcycle", "configure either track or motorcycle, not both", "vehicle3d: track and motorcycle cannot both be set")
 	}
+	if cfg.Track != nil && len(cfg.Differentials) > 0 {
+		return loaderr.Errorf("differentials", "omit differentials when track is set; tracked mode uses belt differential steering", "vehicle3d: differentials cannot be combined with track")
+	}
+	if cfg.Track != nil && cfg.Assists != nil {
+		return loaderr.Errorf("assists", "omit assists when track is set; ABS/TCS/ESC apply only to wheeled vehicles", "vehicle3d: assists cannot be combined with track")
+	}
 	if err := validateDifferentials(cfg.Differentials, len(cfg.Wheels)); err != nil {
 		return err
 	}
@@ -394,7 +400,7 @@ func (cfg *Config) Validate() error {
 		}
 	}
 	if cfg.Motorcycle != nil {
-		if err := cfg.Motorcycle.validate(); err != nil {
+		if err := cfg.Motorcycle.validate(len(cfg.Wheels)); err != nil {
 			return err
 		}
 	}
@@ -624,8 +630,11 @@ func (tc *TrackConfig) validate(nWheels int) error {
 	return nil
 }
 
-func (mc *MotorcycleConfig) validate() error {
+func (mc *MotorcycleConfig) validate(nWheels int) error {
 	const base = "motorcycle"
+	if nWheels != 2 {
+		return loaderr.Errorf("wheels", "configure exactly 2 wheels (front and rear) when motorcycle is set", "vehicle3d: motorcycle requires exactly 2 wheels, got %d", nWheels)
+	}
 	if err := zeroOrInRange(loaderr.Join(base, "maxLeanAngle"), "maxLeanAngle", mc.MaxLeanAngle, 0, 65); err != nil {
 		return err
 	}

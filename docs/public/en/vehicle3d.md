@@ -116,8 +116,8 @@ wheels:
 | `differentials` | Optional axle/center differentials (`leftWheel`, `rightWheel`, `torqueSplit`, `limitedSlipRatio`, `locked`): values `<= 1` act open, `> 1` act as an LSD with that torque-bias ratio, and `locked` locks the axle |
 | `transmission` | Optional multi-gear gearbox (`mode`: `"auto"`/`"manual"`, `gearRatios`, `reverseRatio`, `finalDrive`, `minRPM`, `maxRPM`, `shiftUpRPM`, `shiftDownRPM`, `shiftUpSpeed`, `shiftDownSpeed`, `shiftTime`, `shiftCooldown`, `torqueCurve`, `peakTorque`, `efficiency`) |
 | `assists` | Optional electronic driver assists (`abs`, `tcs`, `esc`) acting on wheel slip and chassis yaw rate |
-| `track` | Optional tracked (tank) controller (`leftWheels`, `rightWheels`, `turnTorqueScale`, `pivotSpeedThreshold`, `trackInertia`, `lateralGripScale`) with coupled belt speeds and neutral-steer pivot turns; mutually exclusive with `motorcycle` |
-| `motorcycle` | Optional two-wheel motorcycle controller (`maxLeanAngle`, `leanSpring`, `leanDamping`, `leanSmoothing`, `counterSteerSpeed`, `counterSteerGain`, `minSteerFactor`) with PD roll stabilization and counter-steering; mutually exclusive with `track` |
+| `track` | Optional tracked (tank) controller (`leftWheels`, `rightWheels`, `turnTorqueScale`, `pivotSpeedThreshold`, `trackInertia`, `lateralGripScale`) with coupled belt speeds and neutral-steer pivot turns; mutually exclusive with `motorcycle`, `differentials` and `assists` |
+| `motorcycle` | Optional two-wheel motorcycle controller (`maxLeanAngle`, `leanSpring`, `leanDamping`, `leanSmoothing`, `counterSteerSpeed`, `counterSteerGain`, `minSteerFactor`) requiring exactly 2 wheels, with PD roll stabilization and counter-steering; mutually exclusive with `track` |
 
 `ReferenceConfig()` returns the reference car: a 1200 kg rear-wheel-drive hatchback with about 0.5 g of acceleration, 1 g of braking and a 40 m/s top speed. Its file is `vehicle3d/testdata/reference_car.yaml`.
 

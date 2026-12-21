@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
@@ -321,14 +322,24 @@ func TestExtendedConfigValidateRejectsInvalid(t *testing.T) {
 		"track oob wheel": func(c *vehicle3d.Config) {
 			c.Track = &vehicle3d.TrackConfig{LeftWheels: []int{0, 9}, RightWheels: []int{1, 3}}
 		},
-		"moto maxLean > 65": func(c *vehicle3d.Config) {
-			c.Motorcycle = &vehicle3d.MotorcycleConfig{MaxLeanAngle: 75}
+		"track with differentials": func(c *vehicle3d.Config) {
+			c.Track = &vehicle3d.TrackConfig{LeftWheels: []int{0, 2}, RightWheels: []int{1, 3}}
+			c.Differentials = []vehicle3d.DifferentialConfig{{LeftWheel: 2, RightWheel: 3}}
 		},
-		"moto neg spring": func(c *vehicle3d.Config) {
-			c.Motorcycle = &vehicle3d.MotorcycleConfig{LeanSpring: -10}
+		"track with assists": func(c *vehicle3d.Config) {
+			c.Track = &vehicle3d.TrackConfig{LeftWheels: []int{0, 2}, RightWheels: []int{1, 3}}
+			c.Assists = &vehicle3d.AssistsConfig{ABS: vehicle3d.ABSConfig{Enabled: true}}
 		},
-		"moto bad minSteer": func(c *vehicle3d.Config) {
-			c.Motorcycle = &vehicle3d.MotorcycleConfig{MinSteerFactor: 1.5}
+		"moto 4 wheels": func(c *vehicle3d.Config) {
+			c.Motorcycle = &vehicle3d.MotorcycleConfig{}
+		},
+		"moto 1 wheel": func(c *vehicle3d.Config) {
+			c.Wheels = c.Wheels[:1]
+			c.Motorcycle = &vehicle3d.MotorcycleConfig{}
+		},
+		"moto 3 wheels": func(c *vehicle3d.Config) {
+			c.Wheels = c.Wheels[:3]
+			c.Motorcycle = &vehicle3d.MotorcycleConfig{}
 		},
 	}
 
@@ -341,6 +352,79 @@ func TestExtendedConfigValidateRejectsInvalid(t *testing.T) {
 			}
 			if _, err := vehicle3d.EncodeConfig(cfg); err == nil {
 				t.Fatalf("%s: EncodeConfig accepted invalid config", name)
+			}
+		})
+	}
+
+	// Motorcycle field-level validation cases start from a valid 2-wheel motorcycle config.
+	motoCases := map[string]func(*vehicle3d.Config){
+		"moto maxLean > 65": func(c *vehicle3d.Config) {
+			c.Motorcycle.MaxLeanAngle = 75
+		},
+		"moto neg spring": func(c *vehicle3d.Config) {
+			c.Motorcycle.LeanSpring = -10
+		},
+		"moto bad minSteer": func(c *vehicle3d.Config) {
+			c.Motorcycle.MinSteerFactor = 1.5
+		},
+	}
+	for name, mutate := range motoCases {
+		t.Run(name, func(t *testing.T) {
+			cfg := motorcycleConfig()
+			mutate(&cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatalf("%s: Validate accepted invalid config", name)
+			}
+			if _, err := vehicle3d.EncodeConfig(cfg); err == nil {
+				t.Fatalf("%s: EncodeConfig accepted invalid config", name)
+			}
+		})
+	}
+}
+
+func TestParseConfigRejectsUnknownNestedFields(t *testing.T) {
+	carCfg := vehicle3d.ReferenceConfig()
+	carCfg.Differentials = []vehicle3d.DifferentialConfig{{LeftWheel: 2, RightWheel: 3, LimitedSlipRatio: 2}}
+	carCfg.Transmission = sampleTransmission()
+	carCfg.Assists = &vehicle3d.AssistsConfig{
+		ABS: vehicle3d.ABSConfig{Enabled: true, SlipThreshold: 0.15},
+		TCS: vehicle3d.TCSConfig{Enabled: true, SlipThreshold: 0.12},
+		ESC: vehicle3d.ESCConfig{Enabled: true, Deadzone: 0.15},
+	}
+	carYAMLBytes, err := vehicle3d.EncodeConfig(carCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carYAML := string(carYAMLBytes)
+	tankYAMLBytes, err := vehicle3d.EncodeConfig(tankConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tankYAML := string(tankYAMLBytes)
+	motoYAMLBytes, err := vehicle3d.EncodeConfig(motorcycleConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	motoYAML := string(motoYAMLBytes)
+
+	cases := map[string]string{
+		"differentials": strings.Replace(carYAML, "limitedSlipRatio: 2", "limitedSlipRatio: 2\n    bogusDiff: 1", 1),
+		"transmission":  strings.Replace(carYAML, "finalDrive: 3.7", "finalDrive: 3.7\n  bogusTrans: 1", 1),
+		"torqueCurve":   strings.Replace(carYAML, "torque: 160", "torque: 160\n      bogusPt: 1", 1),
+		"assists":       strings.Replace(carYAML, "assists:", "assists:\n  bogusAssist: true", 1),
+		"abs":           strings.Replace(carYAML, "slipThreshold: 0.15", "slipThreshold: 0.15\n    bogusABS: 1", 1),
+		"tcs":           strings.Replace(carYAML, "slipThreshold: 0.12", "slipThreshold: 0.12\n    bogusTCS: 1", 1),
+		"esc":           strings.Replace(carYAML, "deadzone: 0.15", "deadzone: 0.15\n    bogusESC: 1", 1),
+		"track":         strings.Replace(tankYAML, "trackInertia: 20", "trackInertia: 20\n  bogusTrack: 1", 1),
+		"motorcycle":    strings.Replace(motoYAML, "maxLeanAngle: 42", "maxLeanAngle: 42\n  bogusMoto: 1", 1),
+	}
+	for name, doc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if doc == carYAML || doc == tankYAML || doc == motoYAML {
+				t.Fatalf("test setup failed to inject unknown field into %s", name)
+			}
+			if _, err := vehicle3d.ParseConfig([]byte(doc)); err == nil {
+				t.Fatalf("%s: ParseConfig accepted unknown nested field", name)
 			}
 		})
 	}
@@ -1007,4 +1091,419 @@ func abs32Test(x float32) float32 {
 		return -x
 	}
 	return x
+}
+
+func TestDifferentialsAirborneWheelAndReverse(t *testing.T) {
+	t.Run("airborne rear-left wheel", func(t *testing.T) {
+		runAirborne := func(diff vehicle3d.DifferentialConfig) (speed, rightImpulse float32) {
+			w := physics3d.NewWorld()
+			// Ground covers x >= 0 so rear-right (x = +0.8) is grounded while rear-left (x = -0.8) hangs airborne.
+			// Keep front wheels supported on a strip so chassis stays level, leaving only rear-left over a pit.
+			w.AddBody(physics3d.NewStaticBody(box(100, 1, 100), physics3d.Vec3{X: 100, Y: -1}))
+			w.AddBody(physics3d.NewStaticBody(box(100, 1, 100), physics3d.Vec3{X: -100, Y: -1, Z: -100.2}))
+			cfg := vehicle3d.ReferenceConfig()
+			cfg.Differentials = []vehicle3d.DifferentialConfig{diff}
+			car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Verify wheel 2 (rear-left, anchor x=-0.8, z=+1.3) is airborne while wheel 3 (rear-right) is grounded.
+			drive(w, car, vehicle3d.Input{}, 10)
+			if car.Wheels[2].Contact || !car.Wheels[3].Contact {
+				t.Fatalf("unexpected contacts: rear-left=%v rear-right=%v", car.Wheels[2].Contact, car.Wheels[3].Contact)
+			}
+			for range 20 {
+				car.SetInput(vehicle3d.Input{Throttle: 1})
+				car.Step(w, dt)
+				rightImpulse += car.Wheels[3].DriveImpulse
+				w.Step(dt)
+			}
+			return car.Speed(), rightImpulse
+		}
+
+		openSpd, openR := runAirborne(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, LimitedSlipRatio: 1})
+		lockSpd, lockR := runAirborne(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, Locked: true})
+		if openR != 0 || openSpd > 0.05 {
+			t.Fatalf("open diff drove with airborne wheel: speed=%v rightImpulse=%v", openSpd, openR)
+		}
+		if lockR <= 50 || lockSpd < 1.0 {
+			t.Fatalf("locked diff failed to drive grounded wheel with opposite wheel airborne: speed=%v rightImpulse=%v", lockSpd, lockR)
+		}
+	})
+
+	t.Run("split-mu in reverse", func(t *testing.T) {
+		runRev := func(diff vehicle3d.DifferentialConfig) float32 {
+			w := flatGroundWorld()
+			cfg := vehicle3d.ReferenceConfig()
+			cfg.Wheels[2].Friction = 0.06
+			cfg.Wheels[3].Friction = 1.2
+			cfg.Differentials = []vehicle3d.DifferentialConfig{diff}
+			car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+			if err != nil {
+				t.Fatal(err)
+			}
+			drive(w, car, vehicle3d.Input{}, rate/2)
+			drive(w, car, vehicle3d.Input{Throttle: -1}, rate)
+			return -car.Speed()
+		}
+		openRev := runRev(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, LimitedSlipRatio: 1})
+		lsdRev := runRev(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, LimitedSlipRatio: 3})
+		lockRev := runRev(vehicle3d.DifferentialConfig{LeftWheel: 2, RightWheel: 3, Locked: true})
+		if !(openRev < lsdRev && lsdRev < lockRev) {
+			t.Fatalf("reverse split-mu speeds not monotonic: open=%v lsd=%v locked=%v", openRev, lsdRev, lockRev)
+		}
+	})
+}
+
+func TestESCReverseAndPastNinetySpinOut(t *testing.T) {
+	t.Run("ESC damps yaw error in reverse without positive feedback", func(t *testing.T) {
+		runRevYaw := func(escEnabled bool) (finalYawAbs float32, sawESC bool) {
+			w := flatGroundWorld()
+			cfg := vehicle3d.ReferenceConfig()
+			cfg.Wheels[2].Friction = 0.25
+			cfg.Wheels[3].Friction = 0.25
+			cfg.Assists = &vehicle3d.AssistsConfig{
+				ESC: vehicle3d.ESCConfig{Enabled: escEnabled, YawRateGain: 1.5, Deadzone: 0.1},
+			}
+			car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+			if err != nil {
+				t.Fatal(err)
+			}
+			drive(w, car, vehicle3d.Input{}, rate/2)
+			// Reversing along +Z (speed = -12 m/s) with an unwanted CCW yaw spin while steering straight.
+			car.Body.Vel = physics3d.Vec3{Z: 12}
+			car.Body.AngVel = physics3d.Vec3{Y: 1.8}
+			for range rate / 2 {
+				car.SetInput(vehicle3d.Input{Steer: 0})
+				car.Step(w, dt)
+				if car.Assists().ESCActive {
+					sawESC = true
+				}
+				w.Step(dt)
+			}
+			return abs32Test(car.Body.AngVel.Y), sawESC
+		}
+		offYaw, offESC := runRevYaw(false)
+		onYaw, onESC := runRevYaw(true)
+		if offESC || !onESC {
+			t.Fatalf("reverse ESCActive off=%v on=%v, want false/true", offESC, onESC)
+		}
+		if onYaw >= offYaw {
+			t.Fatalf("ESC amplified or failed to damp reverse yaw rate: off=%v on=%v", offYaw, onYaw)
+		}
+	})
+
+	t.Run("ESC damps >90 degree spin-out when sliding backward", func(t *testing.T) {
+		runBackwardSpin := func(escEnabled bool) (finalYawAbs float32, sawESC bool) {
+			w := flatGroundWorld()
+			cfg := vehicle3d.ReferenceConfig()
+			cfg.Wheels[2].Friction = 0.3
+			cfg.Wheels[3].Friction = 0.3
+			cfg.Assists = &vehicle3d.AssistsConfig{
+				ESC: vehicle3d.ESCConfig{Enabled: escEnabled, YawRateGain: 1.5, Deadzone: 0.1},
+			}
+			// Chassis rotated 135 degrees relative to travel direction (-Z) so wheelVf < 0.
+			rot := physics3d.QuatFromAxisAngle(physics3d.Vec3{Y: 1}, float32(3*math.Pi/4))
+			car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, rot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			drive(w, car, vehicle3d.Input{}, rate/2)
+			car.Body.Vel = physics3d.Vec3{Z: -16}
+			car.Body.AngVel = physics3d.Vec3{Y: 2.0}
+			for range rate / 2 {
+				car.SetInput(vehicle3d.Input{})
+				car.Step(w, dt)
+				if car.Assists().ESCActive {
+					sawESC = true
+				}
+				w.Step(dt)
+			}
+			return abs32Test(car.Body.AngVel.Y), sawESC
+		}
+		offYaw, _ := runBackwardSpin(false)
+		onYaw, onESC := runBackwardSpin(true)
+		if !onESC {
+			t.Fatal("ESC did not activate during >90 deg spin-out")
+		}
+		if onYaw >= offYaw {
+			t.Fatalf("ESC amplified >90 deg spin-out instead of damping: off=%v on=%v", offYaw, onYaw)
+		}
+	})
+}
+
+func TestABSMinSpeedStopAndSlipThreshold(t *testing.T) {
+	// 1. ABS disengages below MinSpeed so the vehicle stops cleanly to ~0 m/s.
+	w := flatGroundWorld()
+	cfg := vehicle3d.ReferenceConfig()
+	cfg.BrakeForce = 20000
+	cfg.Assists = &vehicle3d.AssistsConfig{
+		ABS: vehicle3d.ABSConfig{Enabled: true, MinSpeed: 2.0},
+	}
+	car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(w, car, vehicle3d.Input{}, rate/2)
+	car.Body.Vel = physics3d.Vec3{Z: -10}
+	drive(w, car, vehicle3d.Input{Brake: 1}, 3*rate)
+	if abs32Test(car.Speed()) > 0.05 {
+		t.Fatalf("ABS prevented full stop below MinSpeed: speed=%v", car.Speed())
+	}
+	if car.Assists().ABSActive {
+		t.Fatal("ABS stayed active at standstill")
+	}
+
+	// 2. ABSConfig.SlipThreshold measurably gates when ABS intervenes.
+	checkABS := func(slipThresh float32) bool {
+		w2 := flatGroundWorld()
+		c2 := vehicle3d.ReferenceConfig()
+		// Choose brake force slightly above tire grip (~1.25x) so estBrakeSlip ~0.20:
+		// triggers at SlipThreshold=0.10, does not trigger at SlipThreshold=0.50.
+		c2.BrakeForce = 10000
+		for i := range c2.Wheels {
+			c2.Wheels[i].Friction = 0.65
+		}
+		c2.Assists = &vehicle3d.AssistsConfig{
+			ABS: vehicle3d.ABSConfig{Enabled: true, SlipThreshold: slipThresh, MinSpeed: 1.0},
+		}
+		v2, err := vehicle3d.New(w2, c2, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+		if err != nil {
+			t.Fatal(err)
+		}
+		drive(w2, v2, vehicle3d.Input{}, rate/2)
+		v2.Body.Vel = physics3d.Vec3{Z: -12}
+		v2.SetInput(vehicle3d.Input{Brake: 1})
+		v2.Step(w2, dt)
+		return v2.Assists().ABSActive
+	}
+	lowActive := checkABS(0.10)
+	highActive := checkABS(0.50)
+	if !lowActive || highActive {
+		t.Fatalf("ABS SlipThreshold did not gate activation: low(0.10)=%v high(0.50)=%v, want true/false", lowActive, highActive)
+	}
+}
+
+func TestTCSReverseAndDriveImpulseWithBrake(t *testing.T) {
+	// TCS cuts reverse wheelspin on slippery ground.
+	w := flatGroundWorld()
+	cfg := vehicle3d.ReferenceConfig()
+	cfg.ReverseForce = 6000
+	for i := range cfg.Wheels {
+		cfg.Wheels[i].Friction = 0.15
+	}
+	cfg.Assists = &vehicle3d.AssistsConfig{
+		TCS: vehicle3d.TCSConfig{Enabled: true},
+	}
+	car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(w, car, vehicle3d.Input{}, rate/2)
+	sawTCS := false
+	for range 20 {
+		car.SetInput(vehicle3d.Input{Throttle: -1})
+		car.Step(w, dt)
+		if car.Assists().TCSActive {
+			sawTCS = true
+		}
+		w.Step(dt)
+	}
+	if !sawTCS {
+		t.Fatal("TCS did not intervene during slippery reverse launch")
+	}
+
+	// Simultaneous full throttle + heavy brake must never report DriveImpulse > maxJ or positive when brakes dominate.
+	w2 := flatGroundWorld()
+	cfg2 := vehicle3d.ReferenceConfig()
+	cfg2.Assists = &vehicle3d.AssistsConfig{}
+	car2, err := vehicle3d.New(w2, cfg2, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(w2, car2, vehicle3d.Input{}, rate/2)
+	car2.Body.Vel = physics3d.Vec3{Z: -10}
+	car2.SetInput(vehicle3d.Input{Throttle: 1, Brake: 1})
+	car2.Step(w2, dt)
+	for _, idx := range []int{2, 3} {
+		wh := car2.Wheels[idx]
+		maxJ := wh.Config.Friction * wh.SuspensionForce * float32(dt.Seconds())
+		if abs32Test(wh.DriveImpulse) > maxJ+1e-4 {
+			t.Fatalf("wheel %d DriveImpulse %v exceeded maxJ %v under throttle+brake", idx, wh.DriveImpulse, maxJ)
+		}
+		if wh.DriveImpulse > 0 {
+			t.Fatalf("wheel %d reported positive DriveImpulse %v while heavy brakes dominated", idx, wh.DriveImpulse)
+		}
+	}
+}
+
+func TestTransmissionEdgeCasesSetGearCooldownAndImmediateShift(t *testing.T) {
+	// Manual SetGear on an auto transmission with ShiftTime == 0 holds the gear for ShiftCooldown.
+	w := flatGroundWorld()
+	cfg := vehicle3d.ReferenceConfig()
+	tr := sampleTransmission()
+	tr.ShiftTime = 0
+	tr.ShiftCooldown = 0.5
+	cfg.Transmission = tr
+	car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(w, car, vehicle3d.Input{}, rate/2)
+	if !car.SetGear(3) || car.Gear() != 3 {
+		t.Fatalf("SetGear(3) failed: gear=%d", car.Gear())
+	}
+	// Step 10 ticks (~0.17s < 0.5s cooldown) at standstill: auto mode must NOT immediately downshift back to 1.
+	drive(w, car, vehicle3d.Input{Throttle: 0.2}, 10)
+	if car.Gear() != 3 {
+		t.Fatalf("auto transmission ignored ShiftCooldown after SetGear: gear=%d, want 3", car.Gear())
+	}
+
+	// Auto-brake still engages during shift cooldown when reverse throttle is applied at forward speed.
+	car.Body.Vel = physics3d.Vec3{Z: -15}
+	car.SetGear(2) // triggers cooldown
+	beforeSpeed := car.Speed()
+	drive(w, car, vehicle3d.Input{Throttle: -1}, 10)
+	if car.Speed() >= beforeSpeed-0.5 {
+		t.Fatalf("auto-brake did not slow car during shiftCooldown: before=%v after=%v", beforeSpeed, car.Speed())
+	}
+}
+
+func TestTrackedAsymmetricAirborneNeutralAndIdlerWheel(t *testing.T) {
+	// 1. Tracked vehicle with Transmission respects neutral (gear 0) during pivot and supports coasting differential turns.
+	w := flatGroundWorld()
+	cfg := tankConfig()
+	cfg.Transmission = sampleTransmission()
+	// Add an unlisted idler wheel to verify sideFlag == 0 updates its SpinSpeed.
+	cfg.Wheels = append(cfg.Wheels, vehicle3d.WheelConfig{
+		Name:       "center-idler",
+		Anchor:     [3]float32{0, -0.2, 0},
+		Radius:     0.35,
+		RestLength: 0.3,
+		Stiffness:  20000,
+		Damping:    3000,
+		Friction:   0.5,
+	})
+	tank, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.8}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(w, tank, vehicle3d.Input{}, rate/2)
+
+	// Shift to neutral in manual mode: steering alone must not pivot.
+	cfgManual := tankConfig()
+	trM := sampleTransmission()
+	trM.Mode = vehicle3d.TransmissionManual
+	cfgManual.Transmission = trM
+	wM := flatGroundWorld()
+	tankM, err := vehicle3d.New(wM, cfgManual, physics3d.Vec3{Y: 0.8}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(wM, tankM, vehicle3d.Input{}, rate/2)
+	if !tankM.SetGear(0) {
+		t.Fatal("SetGear(0) failed")
+	}
+	drive(wM, tankM, vehicle3d.Input{Steer: 1}, rate/2)
+	if abs32Test(tankM.Body.AngVel.Y) > 0.05 {
+		t.Fatalf("tracked vehicle pivoted in neutral gear: angVel.Y=%v", tankM.Body.AngVel.Y)
+	}
+
+	// Coasting turn above PivotSpeedThreshold with Transmission in gear 1 still turns via differential belts.
+	drive(w, tank, vehicle3d.Input{Throttle: 1}, rate)
+	if tank.Wheels[6].SpinSpeed <= 1 {
+		t.Fatalf("unlisted idler wheel did not spin while driving: spin=%v", tank.Wheels[6].SpinSpeed)
+	}
+	drive(w, tank, vehicle3d.Input{Throttle: 0, Steer: 1}, rate/2)
+	if tank.Body.AngVel.Y >= -0.1 {
+		t.Fatalf("coasting differential turn with transmission failed to turn right: angVel.Y=%v", tank.Body.AngVel.Y)
+	}
+
+	// 2. Asymmetric airborne road wheels on a belt keep identical coupled SpinSpeed.
+	wAir := physics3d.NewWorld()
+	// Ground ends at z = -0.5 so front road wheels (z = -1.4) hang over the edge while mid/rear stay grounded.
+	wAir.AddBody(physics3d.NewStaticBody(box(50, 1, 50), physics3d.Vec3{Y: -1, Z: 49.5}))
+	tankAir, err := vehicle3d.New(wAir, tankConfig(), physics3d.Vec3{Y: 0.8, Z: 0}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(wAir, tankAir, vehicle3d.Input{Throttle: 0.6}, 15)
+	if tankAir.Wheels[0].Contact || !tankAir.Wheels[1].Contact {
+		t.Fatalf("expected front-left airborne and mid-left grounded, got front=%v mid=%v", tankAir.Wheels[0].Contact, tankAir.Wheels[1].Contact)
+	}
+	leftSpd, _ := tankAir.TrackSpeeds()
+	if tankAir.Wheels[0].SpinSpeed != leftSpd || tankAir.Wheels[1].SpinSpeed != leftSpd {
+		t.Fatalf("airborne road wheel decoupled from belt: front=%v mid=%v belt=%v", tankAir.Wheels[0].SpinSpeed, tankAir.Wheels[1].SpinSpeed, leftSpd)
+	}
+}
+
+func TestRestoreValidationAndLegacyV1Compatibility(t *testing.T) {
+	nan := float32(math.NaN())
+	inf := float32(math.Inf(1))
+
+	// 1. Extended car rejects out-of-range gear and invalid extended floats without mutating vehicle state.
+	w := flatGroundWorld()
+	cfg := vehicle3d.ReferenceConfig()
+	cfg.Transmission = sampleTransmission()
+	car, err := vehicle3d.New(w, cfg, physics3d.Vec3{Y: 0.65}, physics3d.QuatIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive(w, car, vehicle3d.Input{Throttle: 1}, 30)
+	baseSnap := car.Save()
+	beforeHash := car.Checksum()
+
+	invalidSnaps := map[string]func(*vehicle3d.Snapshot){
+		"gear too high":  func(s *vehicle3d.Snapshot) { s.Gear = 99 },
+		"gear too low":   func(s *vehicle3d.Snapshot) { s.Gear = -2 },
+		"neg rpm":        func(s *vehicle3d.Snapshot) { s.EngineRPM = -100 },
+		"nan rpm":        func(s *vehicle3d.Snapshot) { s.EngineRPM = nan },
+		"clutch > 1":     func(s *vehicle3d.Snapshot) { s.Clutch = 1.5 },
+		"clutch < 0":     func(s *vehicle3d.Snapshot) { s.Clutch = -0.1 },
+		"neg shiftTimer": func(s *vehicle3d.Snapshot) { s.ShiftTimer = -0.1 },
+		"neg cooldown":   func(s *vehicle3d.Snapshot) { s.ShiftCooldown = -0.1 },
+		"inf trackSpeed": func(s *vehicle3d.Snapshot) { s.LeftTrackSpeed = inf },
+		"nan lean":       func(s *vehicle3d.Snapshot) { s.LeanAngle = nan },
+		"bad tcsCut":     func(s *vehicle3d.Snapshot) { s.Assists.TCSCut = 2 },
+		"nan wheelSlip":  func(s *vehicle3d.Snapshot) { s.Wheels[0].SlipRatio = nan },
+	}
+	for name, mutate := range invalidSnaps {
+		t.Run(name, func(t *testing.T) {
+			s := baseSnap
+			s.Wheels = append([]vehicle3d.WheelSnapshot(nil), baseSnap.Wheels...)
+			mutate(&s)
+			if err := car.Restore(s, w); err == nil {
+				t.Fatalf("%s: Restore accepted invalid snapshot", name)
+			}
+			if car.Checksum() != beforeHash {
+				t.Fatalf("%s: failed Restore mutated Vehicle state", name)
+			}
+		})
+	}
+
+	// Non-transmission car rejects non-zero Gear.
+	wPlain, plainCar := flatWorld(t)
+	plainSnap := plainCar.Save()
+	plainSnap.Gear = 1
+	if err := plainCar.Restore(plainSnap, wPlain); err == nil {
+		t.Fatal("Restore accepted non-zero gear on car without transmission")
+	}
+
+	// 2. Legacy v1 JSON snapshot (without extended fields) restores cleanly into an extended-config vehicle.
+	legacyJSON := `{"version":1,"bodyID":0,"rayMask":0,"input":{"Throttle":0.5,"Brake":0,"Steer":0,"Handbrake":false},"steer":0,"wheels":[{"contact":true,"contactPoint":{"X":0,"Y":0,"Z":0},"contactNormal":{"X":0,"Y":1,"Z":0},"suspensionLength":0.2,"suspensionForce":2943,"steerAngle":0,"spinSpeed":0,"spinAngle":0},{"contact":true,"contactPoint":{"X":0,"Y":0,"Z":0},"contactNormal":{"X":0,"Y":1,"Z":0},"suspensionLength":0.2,"suspensionForce":2943,"steerAngle":0,"spinSpeed":0,"spinAngle":0},{"contact":true,"contactPoint":{"X":0,"Y":0,"Z":0},"contactNormal":{"X":0,"Y":1,"Z":0},"suspensionLength":0.2,"suspensionForce":2943,"steerAngle":0,"spinSpeed":0,"spinAngle":0},{"contact":true,"contactPoint":{"X":0,"Y":0,"Z":0},"contactNormal":{"X":0,"Y":1,"Z":0},"suspensionLength":0.2,"suspensionForce":2943,"steerAngle":0,"spinSpeed":0,"spinAngle":0}]}`
+	var legacySnap vehicle3d.Snapshot
+	if err := json.Unmarshal([]byte(legacyJSON), &legacySnap); err != nil {
+		t.Fatal(err)
+	}
+	if err := car.Restore(legacySnap, w); err != nil {
+		t.Fatalf("legacy v1 snapshot failed to restore into extended car: %v", err)
+	}
+	if car.EngineRPM() != cfg.Transmission.MinRPM || car.Clutch() != 1 {
+		t.Fatalf("legacy restore did not initialize RPM/clutch: rpm=%v clutch=%v", car.EngineRPM(), car.Clutch())
+	}
+	// Stepping after legacy restore succeeds cleanly and shifts into 1st gear under throttle.
+	drive(w, car, vehicle3d.Input{Throttle: 1}, 20)
+	if car.Gear() != 1 || car.Speed() <= 0 {
+		t.Fatalf("post-legacy-restore stepping failed: gear=%d speed=%v", car.Gear(), car.Speed())
+	}
 }

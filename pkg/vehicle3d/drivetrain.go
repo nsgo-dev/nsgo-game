@@ -65,6 +65,7 @@ func (v *Vehicle) SetGear(gear int) bool {
 	if gear != v.gear {
 		v.gear = gear
 		v.shiftTimer = tr.ShiftTime
+		v.shiftCooldown = tr.ShiftCooldown
 		if v.shiftTimer > 0 {
 			v.clutch = 0
 		} else {
@@ -111,11 +112,6 @@ func (v *Vehicle) initExtended() {
 	var driveRadiusSum float32
 	driveRadiusCount := 0
 
-	inDiff := make([]bool, n)
-	for i := range v.cfg.Differentials {
-		inDiff[v.cfg.Differentials[i].LeftWheel] = true
-		inDiff[v.cfg.Differentials[i].RightWheel] = true
-	}
 	if v.cfg.Track != nil {
 		for _, idx := range v.cfg.Track.LeftWheels {
 			v.wheelTrack[idx] = -1
@@ -135,8 +131,7 @@ func (v *Vehicle) initExtended() {
 			maxZ = z
 		}
 		fricSum += wc.Friction
-		isDriven := wc.Drive || inDiff[i] || v.wheelTrack[i] != 0
-		if isDriven {
+		if v.isDrivenWheel(i) {
 			driveRadiusSum += wc.Radius
 			driveRadiusCount++
 		}
@@ -280,6 +275,16 @@ func (v *Vehicle) stepTransmission(h, speed float32, in Input) (totalDriveForce 
 	}
 	v.rpm = clampAxis(v.rpm, tr.MinRPM, tr.MaxRPM)
 
+	// Auto-brake applies whenever opposing throttle is held at speed in auto mode, even during shift timers/cooldown.
+	if autoMode {
+		switch {
+		case in.Throttle < -0.05 && speed > 0.5 && v.gear > 0:
+			autoBrake = clampAxis(-in.Throttle, 0, 1)
+		case in.Throttle > 0.05 && speed < -0.5 && v.gear < 0:
+			autoBrake = clampAxis(in.Throttle, 0, 1)
+		}
+	}
+
 	// Automatic shifting with hysteresis and shift cooldown.
 	if autoMode && v.shiftTimer == 0 && v.shiftCooldown == 0 {
 		upRPM, downRPM := tr.effectiveShiftRPMs()
@@ -289,12 +294,11 @@ func (v *Vehicle) stepTransmission(h, speed float32, in Input) (totalDriveForce 
 		case in.Throttle < -0.05 && speed <= 0.5 && v.gear >= 0:
 			nextGear = -1
 		case in.Throttle < -0.05 && speed > 0.5 && v.gear > 0:
-			// Slow down first before engaging reverse.
-			autoBrake = clampAxis(-in.Throttle, 0, 1)
+			// Slow down first before engaging reverse (autoBrake already set above).
 		case in.Throttle > 0.05 && speed >= -0.5 && v.gear <= 0:
 			nextGear = 1
 		case in.Throttle > 0.05 && speed < -0.5 && v.gear < 0:
-			autoBrake = clampAxis(in.Throttle, 0, 1)
+			// Slow down first before engaging forward (autoBrake already set above).
 		case v.gear >= 1:
 			// Check upshift first, then downshift.
 			shouldUp := false
@@ -306,7 +310,7 @@ func (v *Vehicle) stepTransmission(h, speed float32, in Input) (totalDriveForce 
 				}
 			}
 			shouldDown := false
-			if !shouldUp && v.gear > 1 {
+			if !shouldUp && v.gear > 1 && v.gear <= len(tr.GearRatios) {
 				if len(tr.ShiftDownSpeed) > 0 {
 					shouldDown = speed <= tr.ShiftDownSpeed[v.gear-2]
 				} else {
@@ -330,13 +334,17 @@ func (v *Vehicle) stepTransmission(h, speed float32, in Input) (totalDriveForce 
 				v.clutch = 1
 			}
 			ratio = gearRatio(v.gear)
-			// Recompute instantaneous coupled RPM when shift completes immediately (ShiftTime == 0).
+			// Recompute instantaneous coupled RPM when shift completes immediately (ShiftTime == 0)
+			// so both EngineRPM and the rev limiter below use the new gear on this step.
 			if v.clutch > 0 && ratio != 0 {
 				newCoupled := float32(avgWheelRad*ratio) * radSToRPM
-				if newCoupled < tr.MinRPM {
-					newCoupled = tr.MinRPM
+				if newCoupled < 0 {
+					newCoupled = 0
 				}
-				v.rpm = clampAxis(newCoupled, tr.MinRPM, tr.MaxRPM)
+				coupledRPM = newCoupled
+				v.rpm = clampAxis(max(newCoupled, tr.MinRPM), tr.MinRPM, tr.MaxRPM)
+			} else {
+				coupledRPM = 0
 			}
 		}
 	}
@@ -613,6 +621,9 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 	// Pass 1: per-wheel contact kinematics and traction capacity.
 	for i := range v.Wheels {
 		v.tires[i] = tireImpulse{}
+		v.wheelF[i] = physics3d.Vec3{}
+		v.wheelSide[i] = physics3d.Vec3{}
+		v.wheelR[i] = physics3d.Vec3{}
 		v.wheelCap[i] = 0
 		v.wheelVf[i] = 0
 		v.wheelVs[i] = 0
@@ -635,6 +646,7 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		}
 		f := wheelFwd.Sub(n.Scale(wheelFwd.Dot(n))).Norm()
 		if f.LenSq() == 0 {
+			w.SlipRatio = 0
 			continue
 		}
 		side := f.Cross(n)
@@ -708,10 +720,10 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		actualYaw := b.AngVel.Dot(up)
 		planarSpeed := hypot(b.Vel.X, b.Vel.Z)
 		var targetYaw float32
-		if speed > 0.1 {
+		if abs32(speed) > 0.1 {
 			tanSteer := float32(detmath.Tan(float64(v.steer)))
 			targetYaw = (speed / v.wheelbase) * tanSteer
-			maxYaw := float32(v.avgFriction*9.81) / max(speed, 1.0)
+			maxYaw := float32(v.avgFriction*9.81) / max(abs32(speed), 1.0)
 			targetYaw = clampAxis(targetYaw, -maxYaw, maxYaw)
 		}
 		yawErr := actualYaw - targetYaw
@@ -727,18 +739,28 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 				if !v.Wheels[i].Contact || v.wheelCap[i] <= 0 {
 					continue
 				}
+				vf := v.wheelVf[i]
+				if abs32(vf) < 0.1 {
+					continue
+				}
 				ax := cfg.Wheels[i].Anchor[0]
-				// Positive yawErr (over-rotating left/CCW) -> brake right side (ax > 0);
-				// negative yawErr (over-rotating right/CW) -> brake left side (ax < 0).
-				matchSide := (yawErr > 0 && ax > 0) || (yawErr < 0 && ax < 0)
+				// When moving forward (vf > 0), braking pushes rearward (+Z), so right wheels (ax > 0)
+				// create -Y torque to oppose positive yawErr; when moving backward (vf < 0), braking
+				// pushes forward (-Z), reversing which side opposes yawErr.
+				var matchSide bool
+				if vf > 0 {
+					matchSide = (yawErr > 0 && ax > 0) || (yawErr < 0 && ax < 0)
+				} else {
+					matchSide = (yawErr > 0 && ax < 0) || (yawErr < 0 && ax > 0)
+				}
 				if !matchSide {
 					continue
 				}
-				weight := float32(0.5)
-				if cfg.Wheels[i].Anchor[2] < 0 {
-					weight = 1.0
+				isLeading := (vf > 0 && cfg.Wheels[i].Anchor[2] < 0) || (vf < 0 && cfg.Wheels[i].Anchor[2] > 0)
+				if !isLeading {
+					continue
 				}
-				v.escBrakeJ[i] = v.wheelCap[i] * escFrac * weight
+				v.escBrakeJ[i] = v.wheelCap[i] * escFrac
 			}
 		}
 	}
@@ -769,7 +791,8 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 			if absReq > capJ && absReq > 0 {
 				estSlip = (absReq - capJ) / absReq
 			}
-			if estSlip > slipThresh || (absReq > targetJ && v.Wheels[i].SlipRatio > slipThresh) {
+			prevSlipMatch := (req > 0 && v.Wheels[i].SlipRatio > slipThresh) || (req < 0 && v.Wheels[i].SlipRatio < -slipThresh)
+			if estSlip > slipThresh || (absReq > targetJ && prevSlipMatch) {
 				cut := clampAxis((absReq-targetJ)/absReq, 0, maxCut)
 				v.driveJ[i] = req * (1 - cut)
 				v.assistState.TCSActive = true
@@ -830,6 +853,7 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 
 		// Compute wheel lockup or wheelspin kinematics and tire friction-circle allocation.
 		escActiveOnWheel := v.escBrakeJ[i] > 0
+		var wheelBrakeJ float32
 		if locked {
 			jf = stopJ
 			w.SpinSpeed = 0
@@ -840,26 +864,27 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 		} else {
 			jf = reqDrive
 			resist := float32(float32(cfg.RollingResistance*w.SuspensionForce) * h)
-			var wheelBrakeJ float32
 			if wc.Brake && effBrake > 0 {
 				wheelBrakeJ = brakePerWheel * h
 			}
 			wheelBrakeJ += v.escBrakeJ[i]
 
-			// ABS checks whether requested braking would lock the wheel above absMinSpeed.
+			// ABS checks whether impending or measured braking slip exceeds absSlipThresh above absMinSpeed.
 			absModulated := false
 			if absOn && wc.Brake && effBrake > 0 && abs32(vf) >= absMinSpeed && maxJ > 0 {
 				reqBrake := min(abs32(stopJ), wheelBrakeJ)
-				absLimit := maxJ * absRelFactor
+				availLong := maxJ
 				if absJs := abs32(js); absJs > 0 {
 					latReserve := min(absJs, maxJ*0.65)
 					availSq := max(float32(0), float32(maxJ*maxJ)-float32(latReserve*latReserve))
-					availLong := float32(math.Sqrt(float64(availSq)))
-					if availLong < absLimit {
-						absLimit = availLong
-					}
+					availLong = float32(math.Sqrt(float64(availSq)))
 				}
-				if reqBrake > absLimit {
+				var estBrakeSlip float32
+				if reqBrake > availLong && reqBrake > 0 {
+					estBrakeSlip = (reqBrake - availLong) / reqBrake
+				}
+				absLimit := min(maxJ*absRelFactor, availLong)
+				if (estBrakeSlip > absSlipThresh || w.SlipRatio < -absSlipThresh) && reqBrake > absLimit {
 					wheelBrakeJ = absLimit
 					absModulated = true
 					v.assistState.ABSActive = true
@@ -923,13 +948,12 @@ func (v *Vehicle) stepExtendedTires(b *physics3d.Body, up, fwd, com physics3d.Ve
 			w.Sliding = true
 		}
 
-		// Record delivered longitudinal drive impulse for telemetry.
-		if reqDrive != 0 && !locked {
-			if abs32(preJf) > 0 {
-				delivered := reqDrive * (jf / preJf)
-				w.DriveImpulse = delivered
-			} else {
-				w.DriveImpulse = clampAxis(reqDrive, -maxJ, maxJ)
+		// Record delivered longitudinal drive impulse (excluding active braking, scaled by friction circle and capped at maxJ).
+		if !locked && reqDrive != 0 && abs32(preJf) > 0 {
+			netDrive := reqDrive + towardZero(stopJ, wheelBrakeJ)
+			if (reqDrive > 0 && jf > 0 && netDrive > 0) || (reqDrive < 0 && jf < 0 && netDrive < 0) {
+				scale := jf / preJf
+				w.DriveImpulse = clampAxis(netDrive*scale, -maxJ, maxJ)
 			}
 		}
 		w.SlipRatio = slipRatio
@@ -985,12 +1009,30 @@ func (v *Vehicle) stepTrackTires(b *physics3d.Body, up, fwd physics3d.Vec3, h, s
 
 	// Base per-track maximum force magnitude (half of total propulsion capacity per track).
 	var maxTrackForce float32
-	if cfg.Transmission != nil {
-		if abs32(thr) > 0.05 && abs32(transForce) > 0 {
-			// Recover full-throttle drivetrain force at current gear/RPM so track commands scale it once.
-			maxTrackForce = (abs32(transForce) / abs32(thr)) * 0.5
-		} else if pivoting {
-			maxTrackForce = cfg.EngineForce * 0.5
+	if tr := cfg.Transmission; tr != nil {
+		if v.gear != 0 && v.clutch > 0 {
+			if abs32(thr) > 0.05 && abs32(transForce) > 0 {
+				// Recover full-throttle drivetrain force at current gear/RPM so track commands scale it once.
+				maxTrackForce = (abs32(transForce) / abs32(thr)) * 0.5
+			} else if abs32(st) > 0 {
+				// Neutral-steer pivot or coasting differential turn in gear uses current gear torque capacity.
+				eff := tr.Efficiency
+				if eff == 0 {
+					eff = 0.85
+				}
+				var ratio float32
+				if v.gear > 0 && v.gear <= len(tr.GearRatios) {
+					ratio = tr.GearRatios[v.gear-1] * tr.FinalDrive
+				} else if v.gear == -1 {
+					rev := tr.ReverseRatio
+					if rev == 0 {
+						rev = tr.GearRatios[0]
+					}
+					ratio = rev * tr.FinalDrive
+				}
+				torqueNm := v.torqueAtRPM(tr, v.rpm, eff)
+				maxTrackForce = ((torqueNm * v.clutch * eff * ratio) / v.avgDriveRadius) * 0.5
+			}
 		}
 	} else {
 		maxTrackForce = cfg.EngineForce * 0.5
@@ -1100,6 +1142,9 @@ func (v *Vehicle) stepTrackTires(b *physics3d.Body, up, fwd physics3d.Vec3, h, s
 		side := v.wheelSide[i]
 		r := v.wheelR[i]
 		vf := v.wheelVf[i]
+		if sideFlag == 0 {
+			w.SpinSpeed = vf / wc.Radius
+		}
 		maxJ := v.wheelCap[i]
 		stopJ := v.wheelStopJ[i]
 		js := v.wheelSideJ[i] * effLatScale
@@ -1127,7 +1172,6 @@ func (v *Vehicle) stepTrackTires(b *physics3d.Body, up, fwd physics3d.Vec3, h, s
 		denom := max(abs32(beltLinear), max(abs32(vf), 1.0))
 		w.SlipRatio = clampAxis((beltLinear-vf)/denom, -1, 1)
 
-		preJf := jf
 		if mag := hypot(jf, js); mag > maxJ {
 			if mag > 0 {
 				s := maxJ / mag
@@ -1136,12 +1180,11 @@ func (v *Vehicle) stepTrackTires(b *physics3d.Body, up, fwd physics3d.Vec3, h, s
 			}
 			w.Sliding = true
 		}
-		if wheelDriveJ != 0 {
-			if abs32(preJf) > 0 {
-				w.DriveImpulse = wheelDriveJ * (jf / preJf)
-			} else {
-				w.DriveImpulse = clampAxis(wheelDriveJ, -maxJ, maxJ)
-			}
+		switch {
+		case wheelDriveJ > 0 && jf > 0:
+			w.DriveImpulse = min(wheelDriveJ, jf)
+		case wheelDriveJ < 0 && jf < 0:
+			w.DriveImpulse = max(wheelDriveJ, jf)
 		}
 
 		v.tires[i] = tireImpulse{
