@@ -85,13 +85,18 @@ func (c *checker) validateCueParticleAsset(target, root string) {
 	if c.checked[target] {
 		return
 	}
+	lower := strings.ToLower(target)
+	if strings.HasSuffix(lower, ".particles3d.yaml") || strings.HasSuffix(lower, ".particles3d.yml") {
+		c.validateCueParticle3DAsset(target)
+		return
+	}
 	c.checked[target] = true
 	data, ok := c.readFile(target)
 	if !ok {
 		return
 	}
 	keys := yamlTopKeys(data)
-	if keys["emitters"] {
+	if keys["emitters"] || keys["emitters3d"] {
 		eff, err := particles.UnmarshalEffectYAML(data)
 		if err != nil {
 			c.reportLoadErr(target, data, err)
@@ -106,9 +111,33 @@ func (c *checker) validateCueParticleAsset(target, root string) {
 				c.validateCueParticleAsset(sub, root)
 			}
 		}
+		for i, em := range eff.Emitters3D {
+			if em.File == "" {
+				continue
+			}
+			line, _ := loaderr.FindField(data, loaderr.Path("emitters3d", i, "file"))
+			if sub, ok := c.fileRef(target, line, root, em.File, "particle effect 3D emitter"); ok {
+				c.validateCueParticle3DAsset(sub)
+			}
+		}
 		return
 	}
 	if _, err := particles.UnmarshalConfigYAML(data); err != nil {
+		c.reportLoadErr(target, data, err)
+	}
+}
+
+// validateCueParticle3DAsset checks that target parses as a 3D particle emitter definition.
+func (c *checker) validateCueParticle3DAsset(target string) {
+	if c.checked[target] {
+		return
+	}
+	c.checked[target] = true
+	data, ok := c.readFile(target)
+	if !ok {
+		return
+	}
+	if _, err := particles.UnmarshalConfig3DYAML(data); err != nil {
 		c.reportLoadErr(target, data, err)
 	}
 }

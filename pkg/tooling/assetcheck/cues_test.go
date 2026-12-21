@@ -131,6 +131,52 @@ cues:
 		}
 	})
 
+	t.Run("3D emitters and effects with emitters3d are checked as 3D", func(t *testing.T) {
+		const sparks3D = `version: 1
+shape:
+  kind: sphere
+  radius: 0.5
+rate: 20
+`
+		fsys := fstest.MapFS{
+			"fx/sparks.particles3d.yaml": {Data: []byte(sparks3D)},
+			"fx/sparks.effect.yaml":      {Data: []byte("version: 1\nemitters3d:\n  - file: fx/sparks.particles3d.yaml\n    offsetZ: 1\n")},
+			"fx/broken.effect.yaml":      {Data: []byte("version: 1\nemitters3d:\n  - file: fx/broken.particles3d.yaml\n")},
+			"fx/broken.particles3d.yaml": {Data: []byte("version: 1\nshape:\n  kind: teapot\n")},
+			"data/cues.yaml": {Data: []byte(`version: 1
+cues:
+  - tag: cue.hit.sparks
+    once: true
+    particles:
+      file: fx/sparks.particles3d.yaml
+      duration: 300ms
+  - tag: cue.hit.effect
+    once: true
+    particles:
+      file: fx/sparks.effect.yaml
+  - tag: cue.hit.broken
+    once: true
+    particles:
+      file: fx/broken.effect.yaml
+`)},
+		}
+		rep, err := assetcheck.Check(fsys)
+		if err != nil {
+			t.Fatalf("Check: %v", err)
+		}
+		var cueProblems []assetcheck.Problem
+		for _, p := range rep.Problems {
+			if p.File != "fx/broken.particles3d.yaml" {
+				t.Errorf("unexpected problem %+v", p)
+				continue
+			}
+			cueProblems = append(cueProblems, p)
+		}
+		if len(cueProblems) == 0 {
+			t.Fatalf("Problems = %+v, want the broken 3D emitter reported", rep.Problems)
+		}
+	})
+
 	t.Run("undeclared cue tags in cues.yaml, abilities.yaml and stats.yaml report suggestions", func(t *testing.T) {
 		fsys := fstest.MapFS{
 			"tags.yaml": {Data: []byte(validTags)},

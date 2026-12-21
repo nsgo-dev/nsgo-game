@@ -20,6 +20,7 @@ cues:
       offset:
         x: 0.5
         "y": -1
+      duration: 300ms
     sound:
       file: sfx/hit.yaml
     shake:
@@ -40,6 +41,8 @@ cues:
 
 Each cue has a unique dotted `tag`, sets `once`, `whileActive` or both, and names at least one handler: `particles` (an effect or emitter file, an optional attach point and offset), `sound` (a `.sound.yaml` or audio file, optionally looping), `shake` (a non-negative amplitude and a duration), `flash` (a color and a duration on the target sprite) or `animation` (an animation state). `cues.Parse` refuses unknown fields, duplicate keys, trailing documents and invalid handlers with a `*loaderr.Error` naming the field, and `cues.Encode` writes the set back unchanged. The format is listed on [File Formats](formats.md) with schema `https://nsgo.games/schemas/cues.v1.json`.
 
+`particles.file` names a 2D emitter (`.particles.yaml`), a 3D emitter (`.particles3d.yaml`) or an effect (`.effect.yaml`), whose `emitters` spawn at the target's 2D attach point and `emitters3d` at its 3D one. A `once` cue plays scheduled bursts, or one burst of `round(rate × 0.15)` particles from a continuous emitter, unless `particles.duration` (or else the effect emitter's own `duration`) says how long to emit: the emitter then emits its rate and bursts for that long, `rate × duration` particles in all. `shake.amplitude` is the peak camera displacement along each axis, in points for a 2D camera and metres for a 3D camera, fading to zero over `duration`. A flash moves each sRGB channel of the sprite's pixels toward `color` by a strength that starts at the color's alpha and falls linearly to zero over `duration`, keeping each pixel's alpha.
+
 Name cues in version 2 ability sets (`cues: [cue.hit.fire]` on an ability) and stats files (`cue: cue.status.burning` on an effect). Running `game check` validates cue files (`cues.yaml` / `*.cues.yaml`), checks cue tags across cues, abilities and stats against `tags.yaml`, and verifies that referenced particle and sound asset paths exist and parse.
 
 ## Playing cues
@@ -57,6 +60,6 @@ After a rollback, keep dispatching the re-simulated events, then call `Reconcile
 
 `github.com/nsgo-dev/nsgo-game/pkg/cues/cuefx` wires a `cues.Player` to live client presentation while keeping server builds free of particle, sprite and audio code:
 
-- `cuefx.NewRunner(set, cfg)` constructs a runner with an embedded `cues.Player`, a pooled `particles.Emitter` cache (loading `.particles.yaml` and `.effect.yaml` files from `Config.FS` or `Config.LoadParticles`), sound start/stop callbacks (`Config.PlaySound`), attach-point tracking (`Config.ResolveAttach`), deterministic camera shake (`ShakeOffset` / `Config.OnShake`), sprite flash tracking (`FlashState` / `Config.OnFlash`) and animation callbacks (`Config.OnAnimation` / `Config.OnAnimationStop`).
+- `cuefx.NewRunner(set, cfg)` constructs a runner with an embedded `cues.Player`, a pooled `particles.Emitter` and `particles.Emitter3D` cache (loading `.particles.yaml`, `.particles3d.yaml` and `.effect.yaml` files from `Config.FS`, or `Config.LoadParticles` and `Config.LoadParticles3D`), sound start/stop callbacks (`Config.PlaySound`), attach-point tracking (`Config.ResolveAttach`, `Config.ResolveAttach3D`), deterministic camera shake (`ShakeOffset`, a `camera.Director` impulse through `Config.Camera`, `Config.OnShake`), sprite flash tracking (`FlashState`, `SpriteFlash` for a `sprite.Effect`, `FlashComposite`, `Config.OnFlash`) and animation callbacks (`Config.OnAnimation` / `Config.OnAnimationStop`).
 - `Runner.WatchCaster(caster, target)` and `Runner.WatchSheet(sheet, target)` subscribe to `ability.Caster` and `stats.Sheet` events (preserving any existing callbacks) and register them so `Runner.Reconcile(step)` reconciles all watched casters and sheets in one call after rollback.
-- `Runner.Update(dt)` updates active, one-shot and draining emitters (returning finished emitters to the pool), decays camera shake and fades active target flashes. `Runner.Draw(d)` draws emitters with an atlas, or `Runner.ForEachEmitter` iterates live emitters for custom drawing.
+- `Runner.Update(dt)` updates active, one-shot and draining emitters (returning finished emitters to the pool), decays camera shake and fades active target flashes. `Runner.Draw(d)` draws 2D emitters with an atlas, or `Runner.ForEachEmitter` iterates live 2D emitters for custom drawing; `Runner.ForEachEmitter3D` iterates 3D emitters for a 3D scene to upload and draw.

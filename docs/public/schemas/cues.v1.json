@@ -76,7 +76,7 @@
       "additionalProperties": false
     },
     "Flash": {
-      "description": "Flash tints the target sprite with Color, a name or #rrggbb string the game resolves, for Duration.",
+      "description": "Flash tints the target sprite with Color, a name or #rrggbb string the game resolves, for Duration.\n\nThe flash composites by linear interpolation in sRGB: each color channel of every sprite pixel moves toward Color by a strength that starts at Color's alpha (1 unless written #rrggbbaa) and falls linearly to zero over Duration, and the pixel's own alpha is kept. At strength k a channel c becomes c + (Color - c) * k.",
       "type": "object",
       "properties": {
         "color": {
@@ -110,11 +110,11 @@
       "additionalProperties": false
     },
     "Particles": {
-      "description": "Particles names a particle effect file to spawn, optionally on an attach point of the target and at an offset from it.",
+      "description": "Particles names a particle effect file to spawn, optionally on an attach point of the target and at an offset from it.\n\nA once cue plays each emitter as a one-shot. An emitter with scheduled bursts and no stated duration plays its bursts but not its rate; an emitter with only a continuous rate and no stated duration emits one burst of round(rate * 0.15) particles. With a stated duration (Duration, or else the effect emitter's own duration), the emitter emits as authored, its rate and bursts, for that long and then stops, so a rate of r over a duration d emits r * d particles. A whileActive cue emits until the cue stops.",
       "type": "object",
       "properties": {
         "file": {
-          "description": "File is the project-relative path to a particle emitter (.particles.yaml) or effect (.effect.yaml) file.",
+          "description": "File is the project-relative path to a 2D particle emitter (.particles.yaml), a 3D particle emitter (.particles3d.yaml) or an effect (.effect.yaml) file; an effect's emitters spawn at the 2D attach point and its emitters3d at the 3D attach point.",
           "type": "string"
         },
         "attach": {
@@ -122,22 +122,26 @@
           "type": "string"
         },
         "offset": {
-          "description": "Offset shifts the emitter from the attach point in world units.",
+          "description": "Offset shifts the emitter from the attach point in world units: points for 2D emitters, metres for 3D emitters.",
           "allOf": [
             {
               "$ref": "#/definitions/Offset"
             }
           ]
+        },
+        "duration": {
+          "description": "Duration is how long a once cue's emitters emit, as a Go duration string such as 300ms; it overrides each effect emitter's own duration. It is only valid on a once cue.",
+          "type": "string"
         }
       },
       "additionalProperties": false
     },
     "Shake": {
-      "description": "Shake is a camera shake of Amplitude world units over Duration.",
+      "description": "Shake is a translational camera shake that starts at Amplitude and fades to zero over Duration.",
       "type": "object",
       "properties": {
         "amplitude": {
-          "description": "Amplitude is the shake intensity in world units (finite and non-negative).",
+          "description": "Amplitude is the peak camera displacement along each axis (finite and non-negative): points for a 2D camera, metres for a 3D camera.",
           "type": "number"
         },
         "duration": {
