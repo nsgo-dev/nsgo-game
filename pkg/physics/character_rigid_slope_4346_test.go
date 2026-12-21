@@ -1224,3 +1224,667 @@ func TestMoveAndSlideAndCharacterBodyZeroAllocsNewOptions(t *testing.T) {
 		gamedebug.AssertZeroAllocs(t, 100, step)
 	})
 }
+
+func TestMoveAndSlideFloorBlockOnWallWithFloorSnapAndBodyOrder(t *testing.T) {
+	const dt = time.Second / 60
+	dtSec := float32(dt.Seconds())
+
+	rad60 := 60 * math.Pi / 180
+	rise60 := 200 * math.Tan(rad60)
+	ramp60, ok := physics.NewPolygon([]core.Point{
+		{X: 60, Y: 200},
+		{X: 260, Y: 200},
+		{X: 260, Y: core.Points(200 - rise60)},
+	}, 0)
+	if !ok {
+		t.Fatal("failed to build 60-degree ramp")
+	}
+
+	// Subtest 1: 60-degree ramp precedes floor in World.Bodies + FloorSnapLength: 8.
+	t.Run("RampBeforeFloorInBodies", func(t *testing.T) {
+		w := &physics.World{}
+		w.Add(
+			&physics.Body{Tag: "steep-ramp", Shape: physics.PolygonShape(ramp60)},
+			physics.NewBoxBody(-40, 200, 340, 20),
+		)
+		mover := physics.NewCircleBody(40, 192, 8)
+		mover.Grounded = true
+		w.Add(mover)
+
+		opts := physics.MoveOptions{
+			FloorSnapLength:  8,
+			FloorBlockOnWall: true,
+		}
+		startY := mover.Shape.Circle.Y
+		for step := range 45 {
+			mover.VX = 120
+			mover.VY += 600 * dtSec
+			res := w.MoveAndSlideWith(mover, dt, opts)
+			if !res.OnFloor {
+				t.Fatalf("step %d: lost Grounded against 60-deg wall with FloorSnapLength=8 (pos=(%v,%v))", step, mover.Shape.Circle.X, mover.Shape.Circle.Y)
+			}
+			if startY-mover.Shape.Circle.Y > 1e-2 {
+				t.Fatalf("step %d: climbed 60-deg wall: startY=%v curY=%v", step, startY, mover.Shape.Circle.Y)
+			}
+		}
+	})
+
+	// Subtest 2: Floor is a TileGrid (tested after World.Bodies ramp) + FloorSnapLength: 8.
+	t.Run("TileGridFloorWithRampBody", func(t *testing.T) {
+		grid := physics.NewGrid(20, 16, 16, 16)
+		grid.FillRect(0, 13, 20, 3, physics.TileSolid) // floor top at Y=208
+		rampOnTiles, ok := physics.NewPolygon([]core.Point{
+			{X: 60, Y: 208},
+			{X: 260, Y: 208},
+			{X: 260, Y: core.Points(208 - rise60)},
+		}, 0)
+		if !ok {
+			t.Fatal("failed to build rampOnTiles")
+		}
+		w := &physics.World{Tiles: grid}
+		w.Add(&physics.Body{Tag: "steep-ramp", Shape: physics.PolygonShape(rampOnTiles)})
+		mover := physics.NewCircleBody(40, 200, 8) // bottom=208
+		mover.Grounded = true
+		w.Add(mover)
+
+		opts := physics.MoveOptions{
+			FloorSnapLength:  8,
+			FloorBlockOnWall: true,
+		}
+		startY := mover.Shape.Circle.Y
+		for step := range 45 {
+			mover.VX = 120
+			mover.VY += 600 * dtSec
+			res := w.MoveAndSlideWith(mover, dt, opts)
+			if !res.OnFloor {
+				t.Fatalf("step %d: lost Grounded on TileGrid floor against 60-deg wall (pos=(%v,%v))", step, mover.Shape.Circle.X, mover.Shape.Circle.Y)
+			}
+			if startY-mover.Shape.Circle.Y > 1e-2 {
+				t.Fatalf("step %d: climbed 60-deg wall on TileGrid floor: startY=%v curY=%v", step, startY, mover.Shape.Circle.Y)
+			}
+		}
+	})
+}
+
+func TestJumpOffFastDescendingPlatformDoesNotReSnap(t *testing.T) {
+	const dt = time.Second / 60
+	dtSec := float32(dt.Seconds())
+
+	// 1. World.MoveAndSlideWith: fast descending kinematic platform (pvy = +300) + jump (VY = -200) -> net VY = +100.
+	t.Run("WorldMoveAndSlideWith", func(t *testing.T) {
+		rw := &physics.RigidWorld{}
+		plat := physics.NewRigidBox(100, 120, 160, 16, 1) // top at y=112
+		plat.Kinematic = true
+		plat.VY = 300 // +5 px/frame downward
+		rw.AddBody(plat)
+
+		w := &physics.World{RigidWorld: rw}
+		player := physics.NewBoxBody(94, 96, 12, 16) // bottom=112
+		player.Grounded = true
+		w.Add(player)
+
+		opts := physics.MoveOptions{
+			CollideKinematicRigid: true,
+			FloorSnapLength:       8,
+			PlatformOnLeave:       physics.PlatformLeaveAddVelocity,
+		}
+		// Ride for 5 frames so lastPlatformVY = +300.
+		for range 5 {
+			rw.Step(dt)
+			player.VX = 0
+			player.VY += 600 * dtSec
+			res := w.MoveAndSlideWith(player, dt, opts)
+			if !res.OnFloor {
+				t.Fatal("lost fast descending platform while riding")
+			}
+		}
+
+		// Jump upward with VY = -200 (< 300 downward platform speed -> post-leave VY = +100).
+		rw.Step(dt)
+		player.VX = 0
+		player.VY = -200
+		res := w.MoveAndSlideWith(player, dt, opts)
+		if res.OnFloor || player.Grounded {
+			t.Fatalf("jumping off fast descending platform re-snapped onto floor: onFloor=%v bottom=%v platTop=%v", res.OnFloor, player.Shape.Box.Bottom(), plat.Y-8)
+		}
+		if !near(player.VY, 100, 1e-2) {
+			t.Fatalf("takeoff VY = %v, want +100 (-200 + 300)", player.VY)
+		}
+		if !(player.Shape.Box.Bottom() < plat.Y-8-2.0) {
+			t.Fatalf("expected clear gap above descending platform: bottom=%v platTop=%v", player.Shape.Box.Bottom(), plat.Y-8)
+		}
+	})
+
+	// 2. CharacterBody.MoveWorld (fast path) with fast descending kinematic platform.
+	t.Run("CharacterBodyMoveWorldFastPath", func(t *testing.T) {
+		rw := &physics.RigidWorld{}
+		plat := physics.NewRigidBox(100, 120, 160, 16, 1)
+		plat.Kinematic = true
+		plat.VY = 300
+		rw.AddBody(plat)
+
+		w := &physics.World{RigidWorld: rw}
+		ch := physics.NewCharacterBody(physics.NewBoxBody(94, 96, 12, 16))
+		ch.Grounded = true
+		ch.MoveOptions = physics.MoveOptions{
+			CollideKinematicRigid: true,
+			FloorSnapLength:       8,
+			PlatformOnLeave:       physics.PlatformLeaveAddVelocity,
+		}
+		w.Add(ch.Body)
+
+		for range 5 {
+			rw.Step(dt)
+			ch.Body.VX = 0
+			ch.Body.VY += 600 * dtSec
+			res := ch.MoveWorld(w, nil, nil, dt)
+			if !res.Grounded {
+				t.Fatal("CharacterBody fast path lost descending platform while riding")
+			}
+		}
+		rw.Step(dt)
+		ch.Body.VX = 0
+		ch.Body.VY = -200
+		res := ch.MoveWorld(w, nil, nil, dt)
+		if res.Grounded || ch.Grounded || !near(ch.Body.VY, 100, 1e-2) {
+			t.Fatalf("CharacterBody fast path re-snapped on descending jump: grounded=%v VY=%v", ch.Grounded, ch.Body.VY)
+		}
+	})
+
+	// 3. CharacterBody.Move with fast descending MovingPlatform (combined path).
+	t.Run("CharacterBodyMovingPlatform", func(t *testing.T) {
+		plat := &physics.MovingPlatform{
+			Body:   physics.NewBoxBody(40, 100, 120, 12),
+			OneWay: true,
+		}
+		ch := physics.NewCharacterBody(physics.NewBoxBody(94, 84, 12, 16))
+		ch.Grounded = true
+		ch.Riding = plat
+		ch.MoveOptions.PlatformOnLeave = physics.PlatformLeaveAddVelocity
+
+		for range 5 {
+			plat.Move(0, 5) // +300 px/s downward
+			ch.Body.VX = 0
+			ch.Body.VY += 600 * dtSec
+			res := ch.Move(nil, nil, []*physics.MovingPlatform{plat}, dt)
+			if !res.Grounded || ch.Riding != plat {
+				t.Fatal("CharacterBody lost descending MovingPlatform while riding")
+			}
+		}
+		plat.Move(0, 5)
+		ch.Body.VX = 0
+		ch.Body.VY = -200
+		res := ch.Move(nil, nil, []*physics.MovingPlatform{plat}, dt)
+		if res.Grounded || ch.Grounded || ch.Riding != nil || !near(ch.Body.VY, 100, 1e-2) {
+			t.Fatalf("CharacterBody MovingPlatform re-snapped on descending jump: grounded=%v riding=%v VY=%v", ch.Grounded, ch.Riding, ch.Body.VY)
+		}
+	})
+}
+
+func TestFloorConstantSpeedIntoVerticalWallWithoutFloorBlockOnWall(t *testing.T) {
+	const dt = time.Second / 60
+	dtSec := float32(dt.Seconds())
+
+	w, rad := makeSlopeRampWorld(t, 30)
+	w.Add(physics.NewBoxBody(160, 40, 16, 160)) // vertical 90-degree wall at x=160
+	startX := float32(140)
+	startY := float32(200-(float64(startX+12)-60)*math.Tan(rad)) - 16
+	mover := physics.NewBoxBody(startX, startY, 12, 16)
+	mover.Grounded = true
+	w.Add(mover)
+
+	opts := physics.MoveOptions{
+		FloorConstantSpeed: true,
+		FloorBlockOnWall:   false,
+		FloorSnapLength:    0,
+	}
+	hitWall := false
+	wallY := float32(0)
+	for step := range 60 {
+		mover.VX = 120
+		mover.VY += 600 * dtSec
+		res := w.MoveAndSlideWith(mover, dt, opts)
+		if res.OnRightWall {
+			if !hitWall {
+				hitWall = true
+				wallY = mover.Shape.Box.Y
+			}
+			if wallY-mover.Shape.Box.Y > 0.25 {
+				t.Fatalf("step %d: FloorConstantSpeed=true climbed vertical wall with FloorBlockOnWall=false: wallY=%v curY=%v", step, wallY, mover.Shape.Box.Y)
+			}
+		}
+	}
+	if !hitWall {
+		t.Fatal("expected mover on 30-degree slope to reach vertical wall")
+	}
+}
+
+func TestPushDynamicRigidSingleStepMaxImpulseBudgetMultiFace(t *testing.T) {
+	const dt = time.Second / 60
+
+	// Build an L-shaped compound dynamic crate in world coordinates around (100, 100):
+	// vertical arm at X=[100..120], Y=[60..120]; horizontal foot at X=[60..120], Y=[100..120].
+	lShape := physics.CompoundShape(
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 100, Y: 60, W: 20, H: 60})},
+		physics.CompoundChild{Shape: physics.BoxShape(physics.Box{X: 60, Y: 100, W: 60, H: 20})},
+	)
+	crate := physics.NewRigidBody(lShape, 4)
+	crate.LockRotation = true
+	rw := &physics.RigidWorld{}
+	rw.AddBody(crate)
+
+	w := &physics.World{RigidWorld: rw}
+	// Approach diagonally into the inner corner (X=100, Y=100) so the mover hits the vertical face (X=100),
+	// slides down, and hits the horizontal face (Y=100) of the SAME dynamic RigidBody in a single step.
+	player := physics.NewBoxBody(86, 85, 12, 12) // right=98 (2 px from X=100), bottom=97 (3 px from Y=100)
+	player.VX = 600                              // +10 px/step
+	player.VY = 600                              // +10 px/step
+	w.Add(player)
+
+	const maxImp = float32(40)
+	res := w.MoveAndSlideWith(player, dt, physics.MoveOptions{
+		PushDynamicRigid: true,
+		MaxPushImpulse:   maxImp,
+		PushMassRatio:    4.0,
+		MaxSlides:        4,
+	})
+	if len(res.Collisions) < 2 {
+		t.Fatalf("expected multi-face collision against L-shaped compound crate, got %d collisions", len(res.Collisions))
+	}
+	totalImpulse := float64(crate.Mass) * math.Hypot(float64(crate.VX), float64(crate.VY))
+	if totalImpulse > float64(maxImp)+1e-2 {
+		t.Fatalf("multi-face single-step impulse = %.3f, exceeded MaxPushImpulse = %v (cols=%d v=(%v,%v))", totalImpulse, maxImp, len(res.Collisions), crate.VX, crate.VY)
+	}
+}
+
+func TestTestMotionAndMoveAndCollideDoNotMutateSleepingDynamicRigid(t *testing.T) {
+	const dt = time.Second / 60
+
+	rw := &physics.RigidWorld{GravityY: 600}
+	floor := physics.NewStaticRigidBox(100, 160, 240, 20)
+	crate := physics.NewRigidBox(100, 140, 20, 20, 2) // left=90
+	rw.AddBody(floor, crate)
+	for range 120 {
+		rw.Step(dt)
+	}
+	if !crate.Sleeping() {
+		t.Fatal("expected crate to sleep before TestMotion/MoveAndCollide")
+	}
+
+	w := &physics.World{RigidWorld: rw}
+	mover := physics.NewBoxBody(60, 134, 12, 16)
+	w.Add(mover)
+	opts := physics.MoveOptions{PushDynamicRigid: true, MaxPushImpulse: 200}
+
+	tm, hit := w.TestMotion(mover, 50, 0, opts)
+	if !hit || tm.RigidBody != crate {
+		t.Fatalf("TestMotion PushDynamicRigid = (%+v, %v), want crate hit", tm, hit)
+	}
+	if !crate.Sleeping() || crate.VX != 0 || crate.VY != 0 || crate.AngularVel != 0 {
+		t.Fatalf("TestMotion mutated sleeping dynamic crate: sleeping=%v v=(%v,%v) av=%v", crate.Sleeping(), crate.VX, crate.VY, crate.AngularVel)
+	}
+
+	mc, hit := w.MoveAndCollide(mover, 50, 0, opts)
+	if !hit || mc.RigidBody != crate {
+		t.Fatalf("MoveAndCollide PushDynamicRigid = (%+v, %v), want crate hit", mc, hit)
+	}
+	if !crate.Sleeping() || crate.VX != 0 || crate.VY != 0 || crate.AngularVel != 0 {
+		t.Fatalf("MoveAndCollide mutated sleeping dynamic crate: sleeping=%v v=(%v,%v) av=%v", crate.Sleeping(), crate.VX, crate.VY, crate.AngularVel)
+	}
+}
+
+func TestSafeMarginTightCorridorAndSlope(t *testing.T) {
+	const dt = time.Second / 60
+	dtSec := float32(dt.Seconds())
+
+	// 1. Tight corridor: floor at y=100, ceiling at y=80 (20 px height); 12x16 box with SafeMargin=0.5 fits cleanly (16 + 2*0.5 = 17 < 20).
+	w := &physics.World{}
+	w.Add(
+		physics.NewBoxBody(0, 100, 300, 16), // floor top=100
+		physics.NewBoxBody(0, 64, 300, 16),  // ceiling bottom=80
+		physics.NewBoxBody(200, 64, 16, 52), // end wall left=200
+	)
+	mover := physics.NewBoxBody(20, 82, 12, 16) // 2 px below ceiling, 2 px above floor
+	w.Add(mover)
+	opts := physics.MoveOptions{SafeMargin: 0.5}
+	for range 120 {
+		mover.VX = 120
+		mover.VY += 600 * dtSec
+		w.MoveAndSlideWith(mover, dt, opts)
+	}
+	if !mover.OnRightWall || !mover.Grounded || !near(mover.Shape.Box.Right(), 199.5, 1e-2) || !near(mover.Shape.Box.Bottom(), 99.5, 1e-2) {
+		t.Fatalf("tight corridor SafeMargin=0.5: box=%+v grounded=%v rightWall=%v, want right=199.5 bottom=99.5", mover.Shape.Box, mover.Grounded, mover.OnRightWall)
+	}
+
+	// 2. 30-degree slope with SafeMargin=0.5 and FloorStopOnSlope + FloorConstantSpeed.
+	ws, rad := makeSlopeRampWorld(t, 30)
+	x := float32(120)
+	rampY := float32(200 - (float64(x+12)-60)*math.Tan(rad))
+	sMover := physics.NewBoxBody(x, rampY-16-2, 12, 16)
+	ws.Add(sMover)
+	sOpts := physics.MoveOptions{SafeMargin: 0.5, FloorStopOnSlope: true, FloorConstantSpeed: true}
+	for range 15 {
+		sMover.VX = 0
+		sMover.VY += 600 * dtSec
+		ws.MoveAndSlideWith(sMover, dt, sOpts)
+	}
+	if !sMover.Grounded {
+		t.Fatal("SafeMargin=0.5 on 30-deg slope failed to ground")
+	}
+	p0X, p0Y := float64(sMover.Shape.Box.X), float64(sMover.Shape.Box.Y)
+	for range 30 {
+		sMover.VX = 120
+		sMover.VY += 600 * dtSec
+		res := ws.MoveAndSlideWith(sMover, dt, sOpts)
+		if !res.OnFloor {
+			t.Fatalf("SafeMargin=0.5 lost 30-deg slope during uphill walk")
+		}
+	}
+	dist := math.Hypot(float64(sMover.Shape.Box.X)-p0X, float64(sMover.Shape.Box.Y)-p0Y)
+	if math.Abs(dist-60) > 1.0 {
+		t.Fatalf("SafeMargin=0.5 uphill dist=%.3f, want ~60", dist)
+	}
+}
+
+func TestFloorStopOnSlopeAirborneAndInvertedUpCeilingWalk(t *testing.T) {
+	const dt = time.Second / 60
+	dtSec := float32(dt.Seconds())
+
+	// 1. Airborne diagonal fall with FloorStopOnSlope: true preserves horizontal momentum.
+	wAir := &physics.World{}
+	wAir.Add(physics.NewBoxBody(0, 300, 300, 20))
+	air := physics.NewBoxBody(20, 40, 12, 16)
+	air.VX = 100
+	air.VY = 50
+	wAir.Add(air)
+	for range 10 {
+		air.VY += 600 * dtSec
+		res := wAir.MoveAndSlideWith(air, dt, physics.MoveOptions{FloorStopOnSlope: true})
+		if res.OnFloor {
+			t.Fatal("unexpected floor contact while airborne")
+		}
+		if !near(air.VX, 100, 1e-3) {
+			t.Fatalf("FloorStopOnSlope altered airborne VX=%v, want 100", air.VX)
+		}
+	}
+
+	// 2. Inverted Up (UpY = +1, ceiling walking):
+	//    - FloorStopOnSlope holds stationary on a 30-degree inverted ceiling slope under upward gravity.
+	//    - PlatformLeaveAddUpwardVelocity clamps component against Up (+Y) (i.e. clamps -Y, keeps +Y).
+	//    - CharacterBody fast-path jump takeoff (VY = +200 along UpY=+1) does not zero VY or re-ground.
+	rad30 := 30 * math.Pi / 180
+	drop30 := 200 * math.Tan(rad30)
+	ceilRamp, ok := physics.NewPolygon([]core.Point{
+		{X: 60, Y: 0},
+		{X: 260, Y: 0},
+		{X: 260, Y: core.Points(drop30)},
+	}, 0)
+	if !ok {
+		t.Fatal("failed to build inverted ceiling ramp")
+	}
+	wCeil := &physics.World{}
+	wCeil.Add(&physics.Body{Shape: physics.PolygonShape(ceilRamp)})
+	cx := float32(140)
+	rampBot := float32((float64(cx+12) - 60) * math.Tan(rad30))
+	cMover := physics.NewBoxBody(cx, rampBot+2, 12, 16)
+	wCeil.Add(cMover)
+	ceilOpts := physics.MoveOptions{UpX: 0, UpY: 1, FloorStopOnSlope: true}
+	for range 15 {
+		cMover.VX = 0
+		cMover.VY -= 600 * dtSec // gravity toward ceiling (-Y)
+		wCeil.MoveAndSlideWith(cMover, dt, ceilOpts)
+	}
+	sx, sy := cMover.Shape.Box.X, cMover.Shape.Box.Y
+	for range 45 {
+		cMover.VX = 0
+		cMover.VY -= 600 * dtSec
+		wCeil.MoveAndSlideWith(cMover, dt, ceilOpts)
+	}
+	if !cMover.Grounded || math.Abs(float64(cMover.Shape.Box.X-sx)) > 1e-3 || math.Abs(float64(cMover.Shape.Box.Y-sy)) > 1e-3 {
+		t.Fatalf("inverted UpY=+1 FloorStopOnSlope drifted: grounded=%v start=(%v,%v) end=(%v,%v)", cMover.Grounded, sx, sy, cMover.Shape.Box.X, cMover.Shape.Box.Y)
+	}
+
+	// Inverted UpY=+1 PlatformLeaveAddUpwardVelocity + CharacterBody fast path jump takeoff.
+	rw := &physics.RigidWorld{}
+	ceilPlat := physics.NewRigidBox(100, 10, 160, 16, 1) // bottom at y=18
+	ceilPlat.Kinematic = true
+	ceilPlat.VX = 90
+	ceilPlat.VY = -60 // moving into -Up (should be clamped in AddUpwardVelocity)
+	rw.AddBody(ceilPlat)
+
+	wInv := &physics.World{RigidWorld: rw}
+	ch := physics.NewCharacterBody(physics.NewBoxBody(94, 18, 12, 16)) // top=18 flush on underside
+	ch.Grounded = true
+	ch.MoveOptions = physics.MoveOptions{
+		UpX:                   0,
+		UpY:                   1,
+		CollideKinematicRigid: true,
+		FloorSnapLength:       8,
+		PlatformOnLeave:       physics.PlatformLeaveAddUpwardVelocity,
+	}
+	wInv.Add(ch.Body)
+	for range 5 {
+		rw.Step(dt)
+		ch.Body.VX = 0
+		ch.Body.VY -= 600 * dtSec
+		res := ch.MoveWorld(wInv, nil, nil, dt)
+		if !res.Grounded {
+			t.Fatal("inverted ceiling kinematic ride lost floor")
+		}
+	}
+	// Jump along +Up (VY = +200): must detach cleanly, keep VY=+200 (not pulled -60), and inherit VX=+90!
+	rw.Step(dt)
+	ch.Body.VX = 0
+	ch.Body.VY = 200
+	jRes := ch.MoveWorld(wInv, nil, nil, dt)
+	if jRes.Grounded || ch.Grounded {
+		t.Fatalf("inverted UpY=+1 CharacterBody jump re-grounded: grounded=%v VY=%v", ch.Grounded, ch.Body.VY)
+	}
+	if !near(ch.Body.VX, 90, 1e-2) || !near(ch.Body.VY, 200, 1e-2) {
+		t.Fatalf("inverted UpY=+1 AddUpwardVelocity takeoff=(%v,%v), want (90, 200)", ch.Body.VX, ch.Body.VY)
+	}
+}
+
+func TestRotatingMovingPlatformBlockedBySolidWallAndCeiling(t *testing.T) {
+	const dt = time.Second / 60
+
+	// Solid ceiling at row 5 (bottom at Y=96) and solid right wall at col 10 (left at X=160).
+	grid := physics.NewGrid(14, 10, 16, 16)
+	grid.FillRect(0, 5, 14, 1, physics.TileSolid)  // ceiling bottom Y=96
+	grid.FillRect(10, 0, 1, 10, physics.TileSolid) // wall left X=160
+
+	// Platform starts with top at Y=114; character 12x16 stands at X=144..156, Y=98..114 (2 px below ceiling, 4 px left of wall).
+	plat := &physics.MovingPlatform{
+		Body:   physics.NewBoxBody(130, 114, 40, 10),
+		PivotX: 150,
+		PivotY: 164, // 50 px below feet; clockwise rotation carries feet right (+X) and slightly up/down; counter-clockwise carries left.
+		OneWay: true,
+	}
+	// Place pivot at (100, 164) so counter-clockwise rotation (DeltaAngle < 0) carries feet UP (-Y) and LEFT,
+	// and clockwise rotation (DeltaAngle > 0) carries feet RIGHT (+X) into the wall at X=160!
+	plat.PivotX = 150
+	plat.PivotY = 164
+	ch := physics.NewCharacterBody(physics.NewBoxBody(144, 98, 12, 16))
+	ch.Grounded = true
+	ch.Riding = plat
+
+	// Push right into wall via clockwise rotation around pivot below feet (rx=0, ry=-50 -> +dAngle moves +X!).
+	for range 10 {
+		plat.DeltaX, plat.DeltaY = 0, 0
+		plat.DeltaAngle = 0.15 // arcDX = +50*sin(0.15) ~ +7.5 px/step right into X=160 wall
+		ch.Body.VX = 0
+		ch.Body.VY = 0
+		ch.Move(grid, nil, []*physics.MovingPlatform{plat}, dt)
+		if ch.Body.Shape.Box.Right() > 160.01 {
+			t.Fatalf("rotating MovingPlatform pushed character through solid wall: right=%v", ch.Body.Shape.Box.Right())
+		}
+	}
+
+	// Push upward into ceiling at Y=96 via counter-clockwise rotation around pivot to the left (rx=+50, ry=0 -> -dAngle moves -Y!).
+	ch2 := physics.NewCharacterBody(physics.NewBoxBody(120, 98, 12, 16))
+	plat2 := &physics.MovingPlatform{
+		Body:   physics.NewBoxBody(106, 114, 40, 10),
+		PivotX: 76,
+		PivotY: 114,
+		OneWay: true,
+	}
+	ch2.Grounded = true
+	ch2.Riding = plat2
+	for range 10 {
+		plat2.DeltaX, plat2.DeltaY = 0, 0
+		plat2.DeltaAngle = -0.15 // arcDY = 50*sin(-0.15) ~ -7.5 px/step up into Y=96 ceiling
+		ch2.Body.VX = 0
+		ch2.Body.VY = 0
+		ch2.Move(grid, nil, []*physics.MovingPlatform{plat2}, dt)
+		if ch2.Body.Shape.Box.Top() < 95.99 {
+			t.Fatalf("rotating MovingPlatform pushed character through solid ceiling: top=%v", ch2.Body.Shape.Box.Top())
+		}
+	}
+}
+
+func TestRestoreV9SnapshotClearsStaleLastPlatformVelocity(t *testing.T) {
+	const dt = time.Second / 60
+
+	w := &physics.World{}
+	belt := physics.NewBoxBody(0, 100, 120, 16)
+	belt.ID = 1
+	belt.VX = 110
+	player := physics.NewBoxBody(40, 84, 12, 16)
+	player.ID = 2
+	w.Add(belt, player)
+
+	// Step on belt so live player pointer holds non-zero lastPlatformVX = 110.
+	player.VY = 60
+	w.MoveAndSlideWith(player, dt, physics.MoveOptions{PlatformOnLeave: physics.PlatformLeaveAddVelocity})
+
+	// Restore a v9 snapshot (which has no LastPlatformVX/VY) reusing the live player pointer (ID=2).
+	v9Snap := physics.WorldSnapshot{
+		Version: 9,
+		Bodies: []physics.BodySnapshot{
+			{ID: 1, Shape: physics.BoxShape(physics.Box{X: 0, Y: 100, W: 120, H: 16})},
+			{ID: 2, Shape: physics.BoxShape(physics.Box{X: 40, Y: 84, W: 12, H: 16}), Grounded: true},
+		},
+	}
+	if err := w.Restore(v9Snap); err != nil {
+		t.Fatalf("Restore v9 onto live world failed: %v", err)
+	}
+	if w.Bodies[1] != player {
+		t.Fatal("expected Restore to reuse live player pointer by ID")
+	}
+
+	// Jumping after restoring v9 snapshot must NOT inherit stale VX=110.
+	player.VX = 0
+	player.VY = -200
+	w.MoveAndSlideWith(player, dt, physics.MoveOptions{PlatformOnLeave: physics.PlatformLeaveAddVelocity})
+	if !near(player.VX, 0, 1e-3) {
+		t.Fatalf("v9 Restore left stale platform velocity: takeoff VX=%v, want 0", player.VX)
+	}
+}
+
+func TestCharacterBodyTileOnlyOptionsAndCombinedPathKinematicCarry(t *testing.T) {
+	const dt = time.Second / 60
+	dtSec := float32(dt.Seconds())
+
+	// 1. Tile-only World with CharacterBody.MoveOptions (TileGridSurface conveyor + PlatformLeaveAddVelocity) and 0 allocs!
+	t.Run("TileOnlyWorldWithMoveOptions", func(t *testing.T) {
+		grid := &layeredSurfaceGrid{
+			Grid: physics.NewGrid(12, 8, 16, 16),
+			surfaces: map[[2]int]physics.TileSurface{
+				{2, 6}: {VelocityX: 75},
+				{3, 6}: {VelocityX: 75},
+				{4, 6}: {VelocityX: 75},
+				{5, 6}: {VelocityX: 75},
+			},
+		}
+		grid.FillRect(0, 6, 12, 2, physics.TileSolid) // floor top Y=96
+		w := &physics.World{Tiles: grid}              // NO other bodies, NO RigidWorld!
+
+		ch := physics.NewCharacterBody(physics.NewBoxBody(40, 80, 12, 16))
+		ch.MoveOptions = physics.MoveOptions{
+			PlatformOnLeave: physics.PlatformLeaveAddVelocity,
+			SafeMargin:      0.25,
+		}
+		w.Add(ch.Body)
+
+		var res physics.MoveResult
+		for range 5 {
+			ch.Body.VX = 0
+			ch.Body.VY = 60
+			ch.MoveWorldInto(w, nil, nil, dt, &res)
+			if !res.Grounded || !near(float32(res.PlatformVelocity.X), 75, 1e-2) {
+				t.Fatalf("tile-only conveyor ride: grounded=%v pv=%+v", res.Grounded, res.PlatformVelocity)
+			}
+		}
+
+		// Zero steady-state allocations on tile-only MoveWorldInto with MoveOptions!
+		allocStep := func() {
+			ch.Body.Shape.Box.X = 40
+			ch.Body.Shape.Box.Y = 79.75
+			ch.Body.VX = 0
+			ch.Body.VY = 60
+			ch.Grounded = true
+			ch.MoveWorldInto(w, nil, nil, dt, &res)
+		}
+		allocStep()
+		if allocs := testing.AllocsPerRun(100, allocStep); allocs != 0 {
+			t.Fatalf("tile-only CharacterBody.MoveWorldInto allocated %.2f times/run, want 0", allocs)
+		}
+
+		// Jump off tile conveyor -> inherits VX=75 once!
+		ch.Body.VX = 0
+		ch.Body.VY = -220
+		ch.MoveWorldInto(w, nil, nil, dt, &res)
+		if res.Grounded || !near(ch.Body.VX, 75, 1e-2) {
+			t.Fatalf("tile-only conveyor takeoff: grounded=%v VX=%v, want 75", res.Grounded, ch.Body.VX)
+		}
+	})
+
+	// 2. Combined path (slopes present) riding a moving kinematic RigidBody (both with gravity and VY=0 resting).
+	t.Run("CombinedPathRidesKinematicRigid", func(t *testing.T) {
+		rw := &physics.RigidWorld{}
+		plat := physics.NewRigidBox(100, 120, 80, 16, 1) // top=112
+		plat.Kinematic = true
+		plat.VX = 60
+		rw.AddBody(plat)
+
+		w := &physics.World{RigidWorld: rw}
+		ch := physics.NewCharacterBody(physics.NewBoxBody(94, 96, 12, 16))
+		ch.Grounded = true
+		ch.MoveOptions = physics.MoveOptions{
+			CollideKinematicRigid: true,
+			FloorSnapLength:       8,
+			PlatformOnLeave:       physics.PlatformLeaveAddVelocity,
+		}
+		w.Add(ch.Body)
+		// Presence of a distant slope forces the combined CharacterBody path.
+		slopes := []physics.Slope{{A: core.Point{X: 400, Y: 200}, B: core.Point{X: 500, Y: 170}}}
+
+		var res physics.MoveResult
+		// Ride for 15 frames with gravity, then 15 frames with zero VY (resting).
+		for step := range 30 {
+			rw.Step(dt)
+			ch.Body.VX = 0
+			if step < 15 {
+				ch.Body.VY += 600 * dtSec
+			} else {
+				ch.Body.VY = 0
+			}
+			ch.MoveWorldInto(w, slopes, nil, dt, &res)
+			if !res.Grounded || !near(float32(res.PlatformVelocity.X), 60, 1e-2) {
+				t.Fatalf("step %d combined-path kinematic ride: grounded=%v pv=%+v", step, res.Grounded, res.PlatformVelocity)
+			}
+		}
+		if !near(ch.Body.Shape.Box.X+6, plat.X, 0.5) {
+			t.Fatalf("combined-path kinematic carry drifted: charCenterX=%v platX=%v", ch.Body.Shape.Box.X+6, plat.X)
+		}
+
+		// Jump off kinematic platform on combined path -> inherits VX=60 once.
+		rw.Step(dt)
+		ch.Body.VX = 0
+		ch.Body.VY = -220
+		ch.MoveWorldInto(w, slopes, nil, dt, &res)
+		if res.Grounded || !near(ch.Body.VX, 60, 1e-2) {
+			t.Fatalf("combined-path kinematic takeoff: grounded=%v VX=%v, want 60", res.Grounded, ch.Body.VX)
+		}
+	})
+}

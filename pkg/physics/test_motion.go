@@ -28,7 +28,7 @@ type TestMotionResult struct {
 	Recovered bool
 	// Body is non-nil when the blocking collider is a Body in World.Bodies.
 	Body *Body
-	// RigidBody is non-nil when the blocking collider is a static RigidBody collider.
+	// RigidBody is non-nil when the blocking collider is a RigidBody collider.
 	RigidBody *RigidBody
 	// Tile is true when the blocking collider is a tile in World.Tiles or World.TileLayers at (Col, Row).
 	Tile      bool
@@ -48,9 +48,11 @@ type TestMotionResult struct {
 }
 
 // TestMotion performs a non-mutating motion test of body along displacement (dx, dy) against
-// bodies in w.Bodies, static rigid bodies in w.RigidWorld (and opts.RigidBodies), and tiles in
-// w.Tiles and w.TileLayers, honoring Layer/Mask, IgnoreCollision, OneWay, compound child layers
-// and sensors, depenetration recovery, and optional MoveOptions.SafeMargin. It never mutates body or w.
+// bodies in w.Bodies, matching rigid bodies in w.RigidWorld (and opts.RigidBodies — static by default,
+// plus kinematic and dynamic rigid bodies when MoveOptions.CollideKinematicRigid or PushDynamicRigid is set),
+// and tiles in w.Tiles and w.TileLayers, honoring Layer/Mask, IgnoreCollision, OneWay, ExcludeRigidBodies,
+// compound child layers and sensors, depenetration recovery, and optional MoveOptions.SafeMargin.
+// It never mutates body or w.
 func (w *World) TestMotion(body *Body, dx, dy float32, opts ...MoveOptions) (TestMotionResult, bool) {
 	var opt MoveOptions
 	if len(opts) > 0 {
