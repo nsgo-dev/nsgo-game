@@ -445,6 +445,7 @@ func isSVGNamespace(space string) bool {
 }
 
 func parseSVGDocument(data []byte, cfg resolvedSVGOptions) ([]SVGShape, error) {
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
 
@@ -527,7 +528,8 @@ func parseSVGDocument(data []byte, cfg resolvedSVGOptions) ([]SVGShape, error) {
 			if effAlpha <= 0 {
 				continue
 			}
-			if math.Abs(st.mat.det()) <= 1e-18 {
+			normSq := st.mat.a*st.mat.a + st.mat.b*st.mat.b + st.mat.c*st.mat.c + st.mat.d*st.mat.d
+			if normSq == 0 || math.Abs(st.mat.det()) <= 1e-15*normSq {
 				// Singular transform (e.g. scale(0)) collapses all area to zero.
 				continue
 			}
@@ -735,23 +737,24 @@ func parseSVGLength(s string) (float64, error) {
 	if s == "" {
 		return 0, fmt.Errorf("%w: empty SVG length", ErrInvalidInput)
 	}
+	low := strings.ToLower(s)
 	mult := 1.0
 	switch {
-	case strings.HasSuffix(s, "px"):
+	case strings.HasSuffix(low, "px"):
 		s = strings.TrimSpace(s[:len(s)-2])
-	case strings.HasSuffix(s, "pt"):
+	case strings.HasSuffix(low, "pt"):
 		s = strings.TrimSpace(s[:len(s)-2])
 		mult = 96.0 / 72.0
-	case strings.HasSuffix(s, "pc"):
+	case strings.HasSuffix(low, "pc"):
 		s = strings.TrimSpace(s[:len(s)-2])
 		mult = 16.0
-	case strings.HasSuffix(s, "in"):
+	case strings.HasSuffix(low, "in"):
 		s = strings.TrimSpace(s[:len(s)-2])
 		mult = 96.0
-	case strings.HasSuffix(s, "cm"):
+	case strings.HasSuffix(low, "cm"):
 		s = strings.TrimSpace(s[:len(s)-2])
 		mult = 96.0 / 2.54
-	case strings.HasSuffix(s, "mm"):
+	case strings.HasSuffix(low, "mm"):
 		s = strings.TrimSpace(s[:len(s)-2])
 		mult = 96.0 / 25.4
 	}
@@ -771,11 +774,22 @@ func parseSVGLength(s string) (float64, error) {
 func parseSVGTransform(s string) (svgMat2D, error) {
 	m := svgMatIdentity()
 	sc := svgNumScanner{s: s}
+	first := true
 	for {
-		sc.skipWSPComma()
+		sc.skipWSP()
 		if sc.eof() {
 			break
 		}
+		if !first {
+			if sc.s[sc.i] == ',' {
+				sc.i++
+				sc.skipWSP()
+				if sc.eof() {
+					return svgMat2D{}, fmt.Errorf("%w: trailing comma in SVG transform %q", ErrInvalidInput, s)
+				}
+			}
+		}
+		first = false
 		nameStart := sc.i
 		for !sc.eof() && ((sc.s[sc.i] >= 'a' && sc.s[sc.i] <= 'z') || (sc.s[sc.i] >= 'A' && sc.s[sc.i] <= 'Z')) {
 			sc.i++
@@ -898,14 +912,6 @@ func (sc *svgNumScanner) eof() bool { return sc.i >= len(sc.s) }
 func (sc *svgNumScanner) skipWSP() {
 	for sc.i < len(sc.s) && isSVGWSP(sc.s[sc.i]) {
 		sc.i++
-	}
-}
-
-func (sc *svgNumScanner) skipWSPComma() {
-	sc.skipWSP()
-	for sc.i < len(sc.s) && sc.s[sc.i] == ',' {
-		sc.i++
-		sc.skipWSP()
 	}
 }
 
@@ -1049,12 +1055,6 @@ func extractSVGRect(attrs []xml.Attr, mat svgMat2D, tolSq16 float64, budget *int
 	if err != nil {
 		return nil, err
 	}
-	if !hasW || !hasH || w == 0 || h == 0 {
-		return nil, nil
-	}
-	if w < 0 || h < 0 {
-		return nil, fmt.Errorf("%w: SVG rect width (%v) and height (%v) must be non-negative", ErrInvalidInput, w, h)
-	}
 	rx, hasRX, err := parseOptLength(attrs, "rx")
 	if err != nil {
 		return nil, err
@@ -1063,8 +1063,14 @@ func extractSVGRect(attrs []xml.Attr, mat svgMat2D, tolSq16 float64, budget *int
 	if err != nil {
 		return nil, err
 	}
-	if rx < 0 || ry < 0 {
+	if (hasW && w < 0) || (hasH && h < 0) {
+		return nil, fmt.Errorf("%w: SVG rect width (%v) and height (%v) must be non-negative", ErrInvalidInput, w, h)
+	}
+	if (hasRX && rx < 0) || (hasRY && ry < 0) {
 		return nil, fmt.Errorf("%w: SVG rect rx (%v) and ry (%v) must be non-negative", ErrInvalidInput, rx, ry)
+	}
+	if !hasW || !hasH || w == 0 || h == 0 {
+		return nil, nil
 	}
 	if hasRX && !hasRY {
 		ry = rx
@@ -1145,11 +1151,11 @@ func extractSVGCircle(attrs []xml.Attr, mat svgMat2D, tolSq16 float64, budget *i
 	if err != nil {
 		return nil, err
 	}
+	if hasR && r < 0 {
+		return nil, fmt.Errorf("%w: SVG circle radius %v must be non-negative", ErrInvalidInput, r)
+	}
 	if !hasR || r == 0 {
 		return nil, nil
-	}
-	if r < 0 {
-		return nil, fmt.Errorf("%w: SVG circle radius %v must be non-negative", ErrInvalidInput, r)
 	}
 	return buildSVGEllipseLoop(cx, cy, r, r, mat, tolSq16, budget)
 }
@@ -1171,11 +1177,11 @@ func extractSVGEllipse(attrs []xml.Attr, mat svgMat2D, tolSq16 float64, budget *
 	if err != nil {
 		return nil, err
 	}
+	if (hasRX && rx < 0) || (hasRY && ry < 0) {
+		return nil, fmt.Errorf("%w: SVG ellipse radii (%v, %v) must be non-negative", ErrInvalidInput, rx, ry)
+	}
 	if !hasRX || !hasRY || rx == 0 || ry == 0 {
 		return nil, nil
-	}
-	if rx < 0 || ry < 0 {
-		return nil, fmt.Errorf("%w: SVG ellipse radii (%v, %v) must be non-negative", ErrInvalidInput, rx, ry)
 	}
 	return buildSVGEllipseLoop(cx, cy, rx, ry, mat, tolSq16, budget)
 }
@@ -1382,14 +1388,15 @@ func (pb *svgPathBuilder) ellipseArc(center v2, rx, ry, phi, theta1, dTheta floa
 }
 
 // arcTo implements W3C SVG 1.1 Appendix F.6.5 and F.6.6 endpoint-to-center arc
-// parameterization.
+// parameterization in dimensionless normalized coordinates so both tiny-scale
+// arcs and huge-radius flat arcs remain free of underflow and overflow.
 func (pb *svgPathBuilder) arcTo(p1, p2 v2, rx, ry, xAxisRotDeg float64, largeArc, sweep bool) error {
 	if p1 == p2 {
 		return nil
 	}
 	rx = math.Abs(rx)
 	ry = math.Abs(ry)
-	if rx <= 1e-12 || ry <= 1e-12 {
+	if rx == 0 || ry == 0 {
 		// Per SVG F.6.2, zero radius draws a straight line segment.
 		return pb.lineTo(p2)
 	}
@@ -1401,33 +1408,33 @@ func (pb *svgPathBuilder) arcTo(p1, p2 v2, rx, ry, xAxisRotDeg float64, largeArc
 	x1p := cosPhi*dx2 + sinPhi*dy2
 	y1p := -sinPhi*dx2 + cosPhi*dy2
 
-	rxSq, rySq := rx*rx, ry*ry
-	x1pSq, y1pSq := x1p*x1p, y1p*y1p
-
-	// F.6.6.2–F.6.6.3: scale up radii if too small to bridge p1 and p2.
-	lambda := x1pSq/rxSq + y1pSq/rySq
+	// F.6.6.2–F.6.6.3 in normalized coordinates (u1, v1) = (x1p/rx, y1p/ry).
+	u1 := x1p / rx
+	v1 := y1p / ry
+	lambda := u1*u1 + v1*v1
+	if !isFinite64(lambda) || lambda <= 1e-30 {
+		// Radii vastly larger than endpoint distance (flat chord) or underflow.
+		return pb.lineTo(p2)
+	}
 	if lambda > 1 {
 		s := math.Sqrt(lambda)
 		rx *= s
 		ry *= s
-		rxSq, rySq = rx*rx, ry*ry
+		u1 /= s
+		v1 /= s
+		lambda = 1
 	}
 
-	// F.6.5.2: center in rotated frame.
-	den := rxSq*y1pSq + rySq*x1pSq
-	if den <= 1e-30 {
-		return pb.lineTo(p2)
-	}
-	num := rxSq*rySq - rxSq*y1pSq - rySq*x1pSq
+	// F.6.5.2: center in rotated frame using dimensionless coef = sqrt((1-lambda)/lambda).
 	coef := 0.0
-	if num > 0 {
-		coef = math.Sqrt(num / den)
+	if lambda < 1 {
+		coef = math.Sqrt((1 - lambda) / lambda)
 	}
 	if largeArc == sweep {
 		coef = -coef
 	}
-	cxp := coef * (rx * y1p / ry)
-	cyp := coef * (-ry * x1p / rx)
+	cxp := coef * rx * v1
+	cyp := -coef * ry * u1
 
 	// F.6.5.3: center in SVG user space.
 	mx := (p1.x + p2.x) * 0.5
@@ -1436,12 +1443,15 @@ func (pb *svgPathBuilder) arcTo(p1, p2 v2, rx, ry, xAxisRotDeg float64, largeArc
 		x: cosPhi*cxp - sinPhi*cyp + mx,
 		y: sinPhi*cxp + cosPhi*cyp + my,
 	}
+	if !center.finite() || !isFinite64(rx) || !isFinite64(ry) {
+		return pb.lineTo(p2)
+	}
 
-	// F.6.5.4–F.6.5.6: start angle and sweep delta via atan2(cross, dot).
-	ux := (x1p - cxp) / rx
-	uy := (y1p - cyp) / ry
-	vx := (-x1p - cxp) / rx
-	vy := (-y1p - cyp) / ry
+	// F.6.5.4–F.6.5.6: start angle and sweep delta via dimensionless vectors.
+	ux := u1 - coef*v1
+	uy := v1 + coef*u1
+	vx := -u1 - coef*v1
+	vy := -v1 + coef*u1
 	theta1 := math.Atan2(uy, ux)
 	dTheta := math.Atan2(ux*vy-uy*vx, ux*vx+uy*vy)
 	if !sweep && dTheta > 0 {
@@ -2121,6 +2131,9 @@ func parseSVGColor(raw string, currentColor math3d.Vec4) (rgba math3d.Vec4, isNo
 		}
 		fallback := strings.TrimSpace(s[end+1:])
 		if fallback != "" {
+			if strings.HasPrefix(fallback, "url(") {
+				return math3d.Vec4{}, false, false
+			}
 			return parseSVGColor(fallback, currentColor)
 		}
 		// Keep geometry of gradient/pattern-filled shapes with default opaque black.

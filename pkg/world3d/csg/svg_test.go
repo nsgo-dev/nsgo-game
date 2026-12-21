@@ -787,6 +787,270 @@ func TestSVGDeterminism(t *testing.T) {
 	}
 }
 
+func TestSVGReviewRegressions(t *testing.T) {
+	// 1. Chained url()url() fallback DoS must be rejected in O(1) without deep recursion;
+	// valid url(#grad) defaults to opaque black and url(#grad) #ff0000 uses the fallback color.
+	t.Run("url_fallback_and_dos", func(t *testing.T) {
+		chained := `<svg><rect width="4" height="4" fill="` + strings.Repeat("url()", 100000) + `"/></svg>`
+		if _, err := csg.LoadSVGBytes([]byte(chained), csg.SVGOptions{}); !errors.Is(err, csg.ErrInvalidInput) {
+			t.Fatalf("chained url() err = %v, want ErrInvalidInput", err)
+		}
+
+		svg := `<svg>
+			<rect id="grad_default" width="2" height="2" fill="url(#g1)"/>
+			<rect id="grad_fallback" width="2" height="2" fill="url(#g1) #ff0000"/>
+		</svg>`
+		shapes, err := csg.LoadSVGBytes([]byte(svg), csg.SVGOptions{})
+		if err != nil {
+			t.Fatalf("url grad LoadSVGBytes: %v", err)
+		}
+		if len(shapes) != 2 {
+			t.Fatalf("got %d shapes, want 2", len(shapes))
+		}
+		// Default opaque black.
+		assertApprox(t, "grad_default R", float64(shapes[0].FillColor.X), 0, 1e-5)
+		assertApprox(t, "grad_default G", float64(shapes[0].FillColor.Y), 0, 1e-5)
+		assertApprox(t, "grad_default B", float64(shapes[0].FillColor.Z), 0, 1e-5)
+		assertApprox(t, "grad_default A", float64(shapes[0].FillColor.W), 1, 1e-5)
+		// Fallback #ff0000.
+		assertApprox(t, "grad_fallback R", float64(shapes[1].FillColor.X), 1, 1e-5)
+		assertApprox(t, "grad_fallback G", float64(shapes[1].FillColor.Y), 0, 1e-5)
+		assertApprox(t, "grad_fallback B", float64(shapes[1].FillColor.Z), 0, 1e-5)
+		assertApprox(t, "grad_fallback A", float64(shapes[1].FillColor.W), 1, 1e-5)
+	})
+
+	// 2. Arc sweep=0 vs sweep=1 midpoint Y-sign under both KeepYDown=false and KeepYDown=true,
+	// plus tiny-scale (1e-8 scaled by 1e8) and huge-radius (1e80) flat arcs.
+	t.Run("arc_sweep_and_extreme_scales", func(t *testing.T) {
+		extremeY := func(pts []math3d.Vec2) (minY, maxY float64) {
+			minY, maxY = math.Inf(1), math.Inf(-1)
+			for _, p := range pts {
+				minY = min(minY, float64(p.Y))
+				maxY = max(maxY, float64(p.Y))
+			}
+			return
+		}
+		// Semicircle from (0,0) to (10,0) with r=5:
+		// In SVG Y-down: sweep=1 passes through (5, -5), sweep=0 passes through (5, +5).
+		// With KeepYDown=false (default Y-up): sweep=1 -> Y=+5 (>0), sweep=0 -> Y=-5 (<0).
+		for _, tc := range []struct {
+			name      string
+			d         string
+			keepYDown bool
+			wantMinY  float64
+			wantMaxY  float64
+		}{
+			{"sweep1_yup", "M 0 0 A 5 5 0 0 1 10 0 Z", false, 0, 5},
+			{"sweep0_yup", "M 0 0 A 5 5 0 0 0 10 0 Z", false, -5, 0},
+			{"sweep1_ydown", "M 0 0 A 5 5 0 0 1 10 0 Z", true, -5, 0},
+			{"sweep0_ydown", "M 0 0 A 5 5 0 0 0 10 0 Z", true, 0, 5},
+		} {
+			c, err := csg.ParseSVGPath(tc.d, csg.SVGOptions{CurveTolerance: 0.01, KeepYDown: tc.keepYDown})
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if len(c) != 1 {
+				t.Fatalf("%s: got %d contours, want 1", tc.name, len(c))
+			}
+			gotMinY, gotMaxY := extremeY(c[0].Outer)
+			assertApprox(t, tc.name+" minY", gotMinY, tc.wantMinY, 0.05)
+			assertApprox(t, tc.name+" maxY", gotMaxY, tc.wantMaxY, 0.05)
+		}
+
+		// Tiny-scale 1e-8 circle scaled up by 1e8 -> unit circle area = pi.
+		tinySVG := `<svg><g transform="scale(1e8)"><path d="M -1e-8 0 A 1e-8 1e-8 0 0 1 1e-8 0 A 1e-8 1e-8 0 0 1 -1e-8 0 Z"/></g></svg>`
+		tinyShapes, err := csg.LoadSVGBytes([]byte(tinySVG), csg.SVGOptions{CurveTolerance: 0.005})
+		if err != nil {
+			t.Fatalf("tiny arc: %v", err)
+		}
+		if len(tinyShapes) != 1 || len(tinyShapes[0].Contours) != 1 {
+			t.Fatalf("tiny arc shapes=%d, want 1", len(tinyShapes))
+		}
+		assertApprox(t, "tiny arc scaled circle area", contourNetArea(tinyShapes[0].Contours[0]), math.Pi, 0.05)
+
+		// Huge-radius (1e80) flat arc collapses cleanly to a straight chord without NaN/Inf overflow.
+		hugeArc, err := csg.ParseSVGPath("M 0 0 A 1e80 1e80 0 0 1 4 0 L 4 3 Z", csg.SVGOptions{})
+		if err != nil {
+			t.Fatalf("huge-radius arc: %v", err)
+		}
+		if len(hugeArc) != 1 {
+			t.Fatalf("huge-radius arc contours=%d, want 1", len(hugeArc))
+		}
+		assertApprox(t, "huge-radius flat arc triangle area", contourNetArea(hugeArc[0]), 6.0, 1e-3)
+	})
+
+	// 3. Path state transitions: m after Z (offset from subStart), Z followed directly
+	// by L/H/V/C/A, and S after Q / T after C reflection resets.
+	t.Run("path_state_transitions", func(t *testing.T) {
+		// m after Z is relative to previous subpath's subStart (10, 10), not (0, 0):
+		// second square starts at (16, 10) spanning X in [16, 20].
+		c, err := csg.ParseSVGPath("M 10 10 H 14 V 14 H 10 Z m 6 0 h 4 v 4 h -4 z", csg.SVGOptions{})
+		if err != nil {
+			t.Fatalf("m after Z: %v", err)
+		}
+		if len(c) != 2 {
+			t.Fatalf("m after Z contours=%d, want 2", len(c))
+		}
+		minX, maxX := math.Inf(1), math.Inf(-1)
+		for _, p := range c[1].Outer {
+			minX = min(minX, float64(p.X))
+			maxX = max(maxX, float64(p.X))
+		}
+		assertApprox(t, "m after Z second minX", minX, 16, 1e-4)
+		assertApprox(t, "m after Z second maxX", maxX, 20, 1e-4)
+
+		// Z followed directly by L, H, V, C, and A without a new M starts each subpath at subStart.
+		for _, tc := range []struct {
+			name string
+			d    string
+		}{
+			{"Z_then_L", "M 0 0 H 2 V 2 H 0 Z L -2 0 L -2 -2 Z"},
+			{"Z_then_H", "M 0 0 H 2 V 2 H 0 Z H -2 V -2 Z"},
+			{"Z_then_V", "M 0 0 H 2 V 2 H 0 Z V -2 H -2 Z"},
+			{"Z_then_C", "M 0 0 H 2 V 2 H 0 Z C -1 -2 -3 -2 -4 0 Z"},
+			{"Z_then_A", "M 0 0 H 2 V 2 H 0 Z A 2 2 0 0 1 -4 0 Z"},
+		} {
+			res, err := csg.ParseSVGPath(tc.d, csg.SVGOptions{CurveTolerance: 0.02})
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if len(res) != 2 {
+				t.Fatalf("%s: got %d contours, want 2", tc.name, len(res))
+			}
+		}
+
+		// S after Q must NOT reflect Q's control point (p1 resets to cur).
+		sAfterQ, err := csg.ParseSVGPath("M 0 0 Q 2 10 4 0 S 6 0 8 0 L 8 -4 L 0 -4 Z", csg.SVGOptions{CurveTolerance: 0.01})
+		if err != nil {
+			t.Fatalf("S after Q: %v", err)
+		}
+		sRef, err := csg.ParseSVGPath("M 0 0 Q 2 10 4 0 C 4 0 6 0 8 0 L 8 -4 L 0 -4 Z", csg.SVGOptions{CurveTolerance: 0.01})
+		if err != nil {
+			t.Fatalf("S after Q ref: %v", err)
+		}
+		assertApprox(t, "S after Q matches C(cur,...)", contourNetArea(sAfterQ[0]), contourNetArea(sRef[0]), 1e-3)
+
+		// T after C must NOT reflect C's control point (p1 resets to cur).
+		tAfterC, err := csg.ParseSVGPath("M 0 0 C 1 10 3 10 4 0 T 8 0 L 8 -4 L 0 -4 Z", csg.SVGOptions{CurveTolerance: 0.01})
+		if err != nil {
+			t.Fatalf("T after C: %v", err)
+		}
+		tRef, err := csg.ParseSVGPath("M 0 0 C 1 10 3 10 4 0 Q 4 0 8 0 L 8 -4 L 0 -4 Z", csg.SVGOptions{CurveTolerance: 0.01})
+		if err != nil {
+			t.Fatalf("T after C ref: %v", err)
+		}
+		assertApprox(t, "T after C matches Q(cur,...)", contourNetArea(tAfterC[0]), contourNetArea(tRef[0]), 1e-3)
+	})
+
+	// 4. Transform comma strictness, relative determinant threshold (scale(1e-9)*1e9),
+	// uppercase CSS length units, negative dimensions with zero/missing sibling attr.
+	t.Run("transform_units_and_negative_dims", func(t *testing.T) {
+		for _, tf := range []string{
+			", translate(1, 2)",
+			"translate(1, 2),",
+			"translate(1, 2),, scale(2)",
+		} {
+			svg := fmt.Sprintf(`<svg><g transform="%s"><rect width="2" height="2"/></g></svg>`, tf)
+			if _, err := csg.LoadSVGBytes([]byte(svg), csg.SVGOptions{}); !errors.Is(err, csg.ErrInvalidInput) {
+				t.Errorf("transform %q err = %v, want ErrInvalidInput", tf, err)
+			}
+		}
+
+		// Valid single comma and adjacent transforms without comma.
+		okTF, err := csg.LoadSVGBytes([]byte(`<svg><g transform="translate(1, 2), scale(2)translate(1, 0)"><rect width="1" height="1"/></g></svg>`), csg.SVGOptions{})
+		if err != nil || len(okTF) != 1 {
+			t.Fatalf("valid chained transform: len=%d err=%v", len(okTF), err)
+		}
+		assertApprox(t, "chained transform area", contourNetArea(okTF[0].Contours[0]), 4.0, 1e-4)
+
+		// Uniformly tiny scale (det = 1e-18) must NOT be dropped as singular when scaling 1e9 rect to unit square.
+		scaled, err := csg.LoadSVGBytes([]byte(`<svg><g transform="scale(1e-9)"><rect width="1e9" height="1e9"/></g></svg>`), csg.SVGOptions{})
+		if err != nil {
+			t.Fatalf("scale(1e-9): %v", err)
+		}
+		if len(scaled) != 1 {
+			t.Fatalf("scale(1e-9) shapes=%d, want 1", len(scaled))
+		}
+		assertApprox(t, "scale(1e-9)*1e9 rect area", contourNetArea(scaled[0].Contours[0]), 1.0, 1e-4)
+
+		// Genuinely singular scale(0, 1) is still skipped cleanly.
+		sing, err := csg.LoadSVGBytes([]byte(`<svg><g transform="scale(0, 1)"><rect width="10" height="10"/></g></svg>`), csg.SVGOptions{})
+		if err != nil || len(sing) != 0 {
+			t.Fatalf("singular scale(0,1): shapes=%d err=%v, want 0 and nil", len(sing), err)
+		}
+
+		// Uppercase / mixed-case CSS length units (10PX, 1IN, 72PT, 2.54CM, 25.4MM).
+		unitsSVG := `<svg>
+			<rect id="px_in" width="10PX" height="1IN"/>
+			<rect id="cm_mm" width="2.54Cm" height="25.4MM"/>
+		</svg>`
+		uShapes, err := csg.LoadSVGBytes([]byte(unitsSVG), csg.SVGOptions{})
+		if err != nil || len(uShapes) != 2 {
+			t.Fatalf("uppercase units: len=%d err=%v", len(uShapes), err)
+		}
+		assertApprox(t, "10PX * 1IN area", contourNetArea(uShapes[0].Contours[0]), 10*96, 1e-2)
+		assertApprox(t, "2.54Cm * 25.4MM area", contourNetArea(uShapes[1].Contours[0]), 96*96, 1e-1)
+
+		// Negative rect/ellipse/circle dimensions must fail even when sibling attr is 0 or omitted.
+		for _, bad := range []string{
+			`<svg><rect width="-5" height="0"/></svg>`,
+			`<svg><rect width="-5"/></svg>`,
+			`<svg><rect width="0" height="-5"/></svg>`,
+			`<svg><rect width="0" height="0" rx="-1"/></svg>`,
+			`<svg><ellipse rx="-2" ry="0"/></svg>`,
+			`<svg><ellipse rx="-2"/></svg>`,
+			`<svg><ellipse rx="0" ry="-2"/></svg>`,
+		} {
+			if _, err := csg.LoadSVGBytes([]byte(bad), csg.SVGOptions{}); !errors.Is(err, csg.ErrInvalidInput) {
+				t.Errorf("%s: err = %v, want ErrInvalidInput", bad, err)
+			}
+		}
+	})
+
+	// 5. UTF-8 BOM, nested <svg x y>, and invalid Extrude/ExtrudeSVGShapes inputs.
+	t.Run("bom_nested_svg_and_extrude_errors", func(t *testing.T) {
+		bomXML := append([]byte{0xEF, 0xBB, 0xBF}, []byte(`<?xml version="1.0"?><svg><svg x="10" y="5"><rect width="2" height="3"/></svg></svg>`)...)
+		shapes, err := csg.LoadSVGBytes(bomXML, csg.SVGOptions{})
+		if err != nil {
+			t.Fatalf("UTF-8 BOM + nested svg: %v", err)
+		}
+		if len(shapes) != 1 {
+			t.Fatalf("got %d shapes, want 1", len(shapes))
+		}
+		minX, maxX, minY, maxY := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+		for _, p := range shapes[0].Contours[0].Outer {
+			minX, maxX = min(minX, float64(p.X)), max(maxX, float64(p.X))
+			minY, maxY = min(minY, float64(p.Y)), max(maxY, float64(p.Y))
+		}
+		// Nested <svg x="10" y="5"> shifts [0,2]x[0,3] to [10,12]x[5,8], Y-flipped -> Y in [-8, -5].
+		assertApprox(t, "nested svg minX", minX, 10, 1e-4)
+		assertApprox(t, "nested svg maxX", maxX, 12, 1e-4)
+		assertApprox(t, "nested svg minY", minY, -8, 1e-4)
+		assertApprox(t, "nested svg maxY", maxY, -5, 1e-4)
+
+		for _, d := range []float32{0, -1, float32(math.NaN()), float32(math.Inf(1))} {
+			if _, err := shapes[0].Extrude(d); !errors.Is(err, csg.ErrInvalidInput) {
+				t.Errorf("SVGShape.Extrude(%v) err = %v, want ErrInvalidInput", d, err)
+			}
+			if _, err := csg.ExtrudeSVGShapes(shapes, d); !errors.Is(err, csg.ErrInvalidInput) {
+				t.Errorf("ExtrudeSVGShapes(%v) err = %v, want ErrInvalidInput", d, err)
+			}
+		}
+		if _, err := (csg.SVGShape{}).Extrude(1); !errors.Is(err, csg.ErrInvalidInput) {
+			t.Errorf("empty SVGShape.Extrude err = %v, want ErrInvalidInput", err)
+		}
+		if _, err := (csg.SVGShape{}).ShapeMesh(); !errors.Is(err, csg.ErrInvalidInput) {
+			t.Errorf("empty SVGShape.ShapeMesh err = %v, want ErrInvalidInput", err)
+		}
+		if _, err := csg.ExtrudeSVGShapes(nil, 1); !errors.Is(err, csg.ErrInvalidInput) {
+			t.Errorf("ExtrudeSVGShapes(nil) err = %v, want ErrInvalidInput", err)
+		}
+		if _, err := csg.ExtrudeSVGShapes([]csg.SVGShape{{}}, 1); !errors.Is(err, csg.ErrInvalidInput) {
+			t.Errorf("ExtrudeSVGShapes(empty contours) err = %v, want ErrInvalidInput", err)
+		}
+	})
+}
+
 func FuzzLoadSVG(f *testing.F) {
 	f.Add(`<svg><rect x="0" y="0" width="10" height="5" rx="1"/></svg>`, float32(1), float32(0.05), uint8(0))
 	f.Add(`<svg><path fill-rule="evenodd" d="M0 0H10V10H0ZM2 2H8V8H2Z"/></svg>`, float32(0.5), float32(0.02), uint8(1))
