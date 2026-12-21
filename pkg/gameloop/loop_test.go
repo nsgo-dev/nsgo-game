@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1905,6 +1907,21 @@ func TestHoldPauseComposesWithSetPausedAndDirectEdits(t *testing.T) {
 		if l.Paused {
 			t.Fatal("direct Paused=false before hold left loop paused after release")
 		}
+		// Nested HoldPause after direct Paused = false must not swallow the direct unpause.
+		lNested := &gameloop.Loop{}
+		lNested.SetPaused(true)
+		r1 := lNested.HoldPause()
+		lNested.Paused = false
+		r2 := lNested.HoldPause()
+		r1()
+		if !lNested.Paused {
+			t.Fatal("second hold did not keep loop paused")
+		}
+		r2()
+		if lNested.Paused {
+			t.Fatal("nested HoldPause swallowed direct Paused=false written during active hold")
+		}
+
 		// Direct Paused = false during a hold cannot defeat the hold on the next frame,
 		// and resumes once the hold is released.
 		updates := 0
@@ -1963,26 +1980,191 @@ func TestHoldPauseComposesWithSetPausedAndDirectEdits(t *testing.T) {
 		if l.Paused {
 			t.Fatal("SetPaused(false) did not clear re-entrant pause")
 		}
+
+		// Re-entrant SetPaused(false) inside OnPause(true) must deliver strictly ordered [true, false].
+		var order []bool
+		var lOrder *gameloop.Loop
+		lOrder = &gameloop.Loop{
+			OnPause: func(paused bool) {
+				order = append(order, paused)
+				if paused && len(order) == 1 {
+					lOrder.SetPaused(false)
+				}
+			},
+		}
+		lOrder.SetPaused(true)
+		if lOrder.Paused {
+			t.Fatal("re-entrant SetPaused(false) inside OnPause(true) left loop paused")
+		}
+		if !slices.Equal(order, []bool{true, false}) {
+			t.Fatalf("re-entrant SetPaused(false) OnPause order = %v, want [true false]", order)
+		}
+
+		// Re-entrant release of a hold inside OnPause(true) must deliver strictly ordered [true, false].
+		var relOrder []bool
+		var lReentRel *gameloop.Loop
+		lReentRel = &gameloop.Loop{
+			OnPause: func(paused bool) {
+				relOrder = append(relOrder, paused)
+				if paused && len(relOrder) == 1 {
+					r := lReentRel.HoldPause()
+					lReentRel.SetPaused(false)
+					r()
+				}
+			},
+		}
+		lReentRel.SetPaused(true)
+		if lReentRel.Paused {
+			t.Fatal("re-entrant HoldPause+SetPaused(false)+rel inside OnPause(true) left loop paused")
+		}
+		if !slices.Equal(relOrder, []bool{true, false}) {
+			t.Fatalf("re-entrant rel() OnPause order = %v, want [true false]", relOrder)
+		}
+
+		// A panicking OnPause must not leave pauseNotifying stuck true.
+		var afterPanic []bool
+		shouldPanic := true
+		lPanic := &gameloop.Loop{
+			OnPause: func(paused bool) {
+				if shouldPanic {
+					shouldPanic = false
+					panic("boom")
+				}
+				afterPanic = append(afterPanic, paused)
+			},
+		}
+		func() {
+			defer func() { _ = recover() }()
+			lPanic.SetPaused(true)
+		}()
+		lPanic.SetPaused(false)
+		if !slices.Equal(afterPanic, []bool{false}) {
+			t.Fatalf("OnPause after panic = %v, want [false]", afterPanic)
+		}
 	})
 
-	t.Run("concurrent_holds_race_safe", func(t *testing.T) {
-		l := &gameloop.Loop{}
+	t.Run("concurrent_holds_and_on_pause_serialized_under_race", func(t *testing.T) {
+		var (
+			active atomic.Int32
+			mu     sync.Mutex
+			events []bool
+		)
+		l := &gameloop.Loop{
+			OnPause: func(paused bool) {
+				if active.Add(1) != 1 {
+					t.Errorf("concurrent OnPause invocation detected")
+				}
+				mu.Lock()
+				events = append(events, paused)
+				mu.Unlock()
+				active.Add(-1)
+			},
+		}
 		const workers = 16
 		var wg sync.WaitGroup
 		wg.Add(workers)
-		for range workers {
-			go func() {
+		for i := range workers {
+			go func(id int) {
 				defer wg.Done()
 				for range 20 {
 					rel := l.HoldPause()
+					if id%2 == 0 {
+						l.SetPaused(true)
+						l.SetPaused(false)
+					}
 					rel()
 					rel()
 				}
-			}()
+			}(i)
 		}
 		wg.Wait()
+		l.SetPaused(false)
 		if l.Paused {
 			t.Fatal("loop stayed paused after all concurrent holds released")
+		}
+		mu.Lock()
+		got := slices.Clone(events)
+		mu.Unlock()
+		if len(got) == 0 {
+			t.Fatal("expected OnPause transitions during concurrent holds")
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i] == got[i-1] {
+				t.Fatalf("non-alternating OnPause sequence at %d: %v", i, got)
+			}
+		}
+		if got[len(got)-1] != l.Paused {
+			t.Fatalf("last OnPause = %v, want final l.Paused = %v", got[len(got)-1], l.Paused)
+		}
+	})
+
+	t.Run("concurrent_holds_with_active_run_under_race", func(t *testing.T) {
+		var (
+			active atomic.Int32
+			mu     sync.Mutex
+			events []bool
+		)
+		l := &gameloop.Loop{
+			Rate: 60,
+			OnPause: func(paused bool) {
+				if active.Add(1) != 1 {
+					t.Errorf("concurrent OnPause invocation detected")
+				}
+				mu.Lock()
+				events = append(events, paused)
+				mu.Unlock()
+				active.Add(-1)
+			},
+			Update: func(time.Duration) {},
+			Draw:   func(float64) {},
+		}
+		app := start(t, l)
+
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+						rel := l.HoldPause()
+						l.SetPaused(true)
+						l.SetPaused(false)
+						rel()
+						runtime.Gosched()
+					}
+				}
+			}()
+		}
+		for range 15 {
+			app.Advance(time.Second / 60)
+		}
+		close(done)
+		wg.Wait()
+		app.Post(func() { l.SetPaused(false) })
+		app.Settle()
+		app.Advance(time.Second / 60)
+
+		mu.Lock()
+		got := slices.Clone(events)
+		mu.Unlock()
+		for i := 1; i < len(got); i++ {
+			if got[i] == got[i-1] {
+				t.Fatalf("non-alternating OnPause sequence during active Run at %d: %v", i, got)
+			}
+		}
+		var finalPaused bool
+		app.Post(func() { finalPaused = l.Paused })
+		app.Settle()
+		if finalPaused {
+			t.Fatal("loop stayed paused after concurrent holds and active Run settled")
+		}
+		if len(got) > 0 && got[len(got)-1] != finalPaused {
+			t.Fatalf("last OnPause = %v, want %v", got[len(got)-1], finalPaused)
 		}
 	})
 }

@@ -13,7 +13,7 @@ func (l *Loop) attachWebBridge(cx *core.Scope) func() {
 		return func() {}
 	}
 	return webmcpbridge.RegisterLoop(cx.Post, webmcpbridge.LoopControl{
-		Paused:         func() bool { return l.Paused },
+		Paused:         l.isPaused,
 		SetPaused:      l.SetPaused,
 		TimeScale:      l.EffectiveTimeScale,
 		SetTimeScale:   l.SetTimeScale,

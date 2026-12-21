@@ -66,24 +66,39 @@ type Loop struct {
 	// OnLeave runs once when the scope leaves the foreground, with background true for core.LifecycleBackground, and on quit for a run that has not stopped or already handled backgrounding. It runs before PauseOnLeave pauses the loop, untracked, so the signals it reads do not subscribe the loop's lifecycle effect.
 	OnLeave func(background bool)
 
-	pendingSteps int
-	dirty        bool
-	wakeStep     bool
-	lastPaused   bool
-	pauseHolds   int
-	gamePaused   bool
-	steps        uint64
-	segRate      int
-	segSteps     uint64
-	prevElapsed  float64
-	activeRun    *loopRun
-	stopped      bool
+	pendingSteps   int
+	dirty          bool
+	wakeStep       bool
+	lastPaused     bool
+	pauseHolds     int
+	gamePaused     bool
+	pauseNotifying bool
+	steps          uint64
+	segRate        int
+	segSteps       uint64
+	prevElapsed    float64
+	activeRun      *loopRun
+	stopped        bool
 }
 
 // pauseMu guards Loop pause state (Paused, gamePaused, pauseHolds, lastPaused,
-// wakeStep, pendingSteps, activeRun) across SetPaused, HoldPause, release, and
-// syncPause without embedding a non-copyable sync.Mutex inside Loop.
+// pauseNotifying, wakeStep, pendingSteps, activeRun) across concurrent callers
+// and the active run without embedding a non-copyable sync.Mutex inside Loop.
 var pauseMu sync.Mutex
+
+func (l *Loop) isPaused() bool {
+	pauseMu.Lock()
+	p := l.Paused
+	pauseMu.Unlock()
+	return p
+}
+
+func (l *Loop) pauseSnapshot() (paused bool, pendingSteps int, wakeStep bool) {
+	pauseMu.Lock()
+	paused, pendingSteps, wakeStep = l.Paused, l.pendingSteps, l.wakeStep
+	pauseMu.Unlock()
+	return
+}
 
 // Stop aborts an in-progress StepNow call so Update can halt synchronous stepping without calling Draw.
 func (l *Loop) Stop() {
@@ -109,12 +124,12 @@ func (l *Loop) SetPaused(paused bool) {
 		l.pendingSteps = 0
 	}
 	pauseMu.Unlock()
-	l.syncPause()
+	l.syncPause(false)
 	pauseMu.Lock()
 	r := l.activeRun
 	pauseMu.Unlock()
 	if r != nil {
-		r.syncFrameRate()
+		r.postSync(false)
 	}
 }
 
@@ -128,17 +143,19 @@ func (l *Loop) HoldPause() (release func()) {
 	pauseMu.Lock()
 	if l.pauseHolds == 0 {
 		l.gamePaused = l.Paused
+	} else if !l.Paused {
+		l.gamePaused = false
 	}
 	l.pauseHolds++
 	l.Paused = true
 	l.wakeStep = false
 	pauseMu.Unlock()
-	l.syncPause()
+	l.syncPause(false)
 	pauseMu.Lock()
 	r := l.activeRun
 	pauseMu.Unlock()
 	if r != nil {
-		r.syncFrameRate()
+		r.postSync(false)
 	}
 	var once sync.Once
 	return func() {
@@ -155,18 +172,18 @@ func (l *Loop) HoldPause() (release func()) {
 				l.pendingSteps = 0
 			}
 			pauseMu.Unlock()
-			l.syncPause()
+			l.syncPause(false)
 			pauseMu.Lock()
 			r := l.activeRun
 			pauseMu.Unlock()
 			if r != nil {
-				r.syncFrameRate()
+				r.postSync(false)
 			}
 		})
 	}
 }
 
-func (l *Loop) syncPause() {
+func (l *Loop) syncPause(onRuntime bool) {
 	pauseMu.Lock()
 	if l.pauseHolds == 0 {
 		l.gamePaused = l.Paused
@@ -174,27 +191,59 @@ func (l *Loop) syncPause() {
 		l.gamePaused = false
 		l.Paused = true
 	}
-	paused := l.Paused
-	if paused == l.lastPaused {
+	if l.pauseNotifying || l.Paused == l.lastPaused {
 		pauseMu.Unlock()
 		return
 	}
-	l.lastPaused = paused
-	r := l.activeRun
-	onPause := l.OnPause
+	l.pauseNotifying = true
 	pauseMu.Unlock()
-	if r != nil {
-		r.awakeIdle = 0
-	}
-	if onPause != nil {
-		onPause(paused)
-	}
-	pauseMu.Lock()
-	r = l.activeRun
-	pauseMu.Unlock()
-	if r != nil {
-		r.syncAwake(false)
-		r.syncFrameRate()
+
+	acquired := true
+	defer func() {
+		if acquired {
+			pauseMu.Lock()
+			l.pauseNotifying = false
+			pauseMu.Unlock()
+		}
+	}()
+
+	for {
+		pauseMu.Lock()
+		if l.pauseHolds == 0 {
+			l.gamePaused = l.Paused
+		} else if !l.Paused {
+			l.gamePaused = false
+			l.Paused = true
+		}
+		paused := l.Paused
+		if paused == l.lastPaused {
+			l.pauseNotifying = false
+			acquired = false
+			pauseMu.Unlock()
+			return
+		}
+		l.lastPaused = paused
+		r := l.activeRun
+		onPause := l.OnPause
+		pauseMu.Unlock()
+
+		if onRuntime && r != nil {
+			r.awakeIdle = 0
+		}
+		if onPause != nil {
+			onPause(paused)
+		}
+		pauseMu.Lock()
+		r = l.activeRun
+		pauseMu.Unlock()
+		if r != nil {
+			if onRuntime {
+				r.syncAwake(false)
+				r.syncFrameRate()
+			} else {
+				r.postSync(true)
+			}
+		}
 	}
 }
 
@@ -206,8 +255,12 @@ func (l *Loop) SetTimeScale(scale float64) {
 // Step queues n fixed updates to run on the next display frame while Paused is true, redrawing afterward. Values at or below 0 do nothing.
 func (l *Loop) Step(n int) {
 	if n > 0 {
+		pauseMu.Lock()
 		l.pendingSteps += n
-		if r := l.activeRun; r != nil && l.Paused {
+		r := l.activeRun
+		paused := l.Paused
+		pauseMu.Unlock()
+		if r != nil && paused {
 			r.awakeIdle = 0
 			r.syncAwake(false)
 			r.syncFrameRate()
@@ -223,10 +276,13 @@ func (l *Loop) StepOnce() {
 // MarkDirty requests a Draw on the next frame when OnDemand is true. When an unpaused OnDemand loop is idle (Idle returns true), MarkDirty also queues one fixed Update step on the next frame so Update can sample newly arrived input and advance state.
 func (l *Loop) MarkDirty() {
 	l.dirty = true
+	pauseMu.Lock()
 	if l.OnDemand && !l.Paused {
 		l.wakeStep = true
 	}
-	if r := l.activeRun; r != nil && l.OnDemand {
+	r := l.activeRun
+	pauseMu.Unlock()
+	if r != nil && l.OnDemand {
 		r.awakeIdle = 0
 		r.syncAwake(false)
 		r.syncFrameRate()
@@ -307,11 +363,13 @@ func (l *Loop) StepNow(n int) int {
 		return 0
 	}
 	l.stopped = false
+	pauseMu.Lock()
 	r := l.activeRun
 	if r != nil && l.Paused {
 		l.pendingSteps = 0
 		r.acc = 0
 	}
+	pauseMu.Unlock()
 	ran := 0
 	var lastStep time.Duration
 	for range n {
@@ -327,7 +385,7 @@ func (l *Loop) StepNow(n int) int {
 			return ran
 		}
 	}
-	l.syncPause()
+	l.syncPause(true)
 	if r != nil {
 		if l.stopped || r.ended {
 			return ran
@@ -336,12 +394,14 @@ func (l *Loop) StepNow(n int) int {
 		r.syncImmersive()
 		r.syncAwake(false)
 	}
+	pauseMu.Lock()
 	l.wakeStep = false
+	pauseMu.Unlock()
 	l.dirty = true
 	if l.Draw != nil {
 		l.dirty = false
 		alpha := 0.0
-		if r != nil && !l.Paused && r.acc > 0 && lastStep > 0 {
+		if r != nil && !l.isPaused() && r.acc > 0 && lastStep > 0 {
 			alpha = float64(r.acc) / float64(lastStep)
 			if alpha >= 1 {
 				alpha = 0
@@ -373,8 +433,8 @@ func (l *Loop) recordStep(rate int) {
 // With Immersive set, the run hides the system bars while the game plays and shows them again when it is paused, stopped or disposed. Runs in the same window share the bars: they stay hidden while any of them plays with Immersive set, and come back once the last of those pauses or ends, so a scene that starts its own loop before the last scene's loop is disposed keeps them hidden.
 func (l *Loop) Run(cx *core.Scope) (stop func()) {
 	l.stopped = false
-	l.syncPause()
-	r := &loopRun{loop: l, cx: cx, env: cx.Env()}
+	l.syncPause(true)
+	r := &loopRun{loop: l, cx: cx, env: cx.Env(), canPost: tryPost(cx, func() {})}
 	pauseMu.Lock()
 	l.activeRun = r
 	pauseMu.Unlock()
@@ -444,13 +504,17 @@ type loopRun struct {
 	drawn   bool
 	// immersive says the run counts in immersiveRuns as wanting the system bars hidden; ended says stop ran or cx was disposed.
 	immersive, ended bool
+	// canPost reports whether r.cx has a host post queue (false for unhosted manual core.NewRoot scopes).
+	canPost bool
+	// syncPosted and syncResetIdle coalesce cross-goroutine postSync calls under pauseMu.
+	syncPosted, syncResetIdle bool
 	// unregisterWeb detaches the web Play-mode MCP bridge registration (no-op outside js/wasm).
 	unregisterWeb func()
 }
 
 // syncImmersive counts the run as wanting the system bars hidden while the game plays with Immersive set, hiding them when it is the first such run in its window and showing them again when the last one stops wanting them hidden.
 func (r *loopRun) syncImmersive() {
-	want := r.loop.Immersive && !r.loop.Paused && !r.ended
+	want := r.loop.Immersive && !r.loop.isPaused() && !r.ended
 	if want == r.immersive {
 		return
 	}
@@ -502,14 +566,15 @@ func (r *loopRun) syncFrameRate() {
 	}
 	// A dirty on-demand loop must receive its wake callback on the next
 	// display frame, even when its steady-state draw rate is lower.
-	if r.loop.OnDemand && (r.loop.dirty || r.loop.wakeStep) {
+	paused, pendingSteps, wakeStep := r.loop.pauseSnapshot()
+	if r.loop.OnDemand && (r.loop.dirty || wakeStep) {
 		r.cx.SetPreferredFrameRate(rate)
 		return
 	}
 	switch {
-	case r.loop.Paused && r.loop.pendingSteps == 0 && !r.loop.dirty:
+	case paused && pendingSteps == 0 && !r.loop.dirty:
 		rate = idle()
-	case r.loop.isIdle() && !r.loop.wakeStep && !r.loop.dirty:
+	case r.loop.isIdle() && !wakeStep && !r.loop.dirty:
 		rate = idle()
 	default:
 		rate = active()
@@ -517,11 +582,74 @@ func (r *loopRun) syncFrameRate() {
 	r.cx.SetPreferredFrameRate(rate)
 }
 
+// tryPost probes whether cx is attached to a host post queue. Manual scopes
+// created with core.NewRoot without RootOptions.Post have no host queue and
+// panic in cx.Post.
+func tryPost(cx *core.Scope, fn func()) (posted bool) {
+	if cx == nil {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			posted = false
+		}
+	}()
+	cx.Post(fn)
+	return true
+}
+
+// postSync marshals loopRun and Scope updates onto r.cx's runtime goroutine so
+// concurrent SetPaused / HoldPause / release callers never touch loopRun or
+// core.Scope off-goroutine. Pending posts are coalesced so high-frequency
+// pause toggles cannot flood the scope's post queue.
+func (r *loopRun) postSync(resetIdle bool) {
+	if r == nil || r.cx == nil {
+		return
+	}
+	if !r.canPost {
+		if r.ended {
+			return
+		}
+		if resetIdle {
+			r.awakeIdle = 0
+			r.syncAwake(false)
+		}
+		r.syncFrameRate()
+		return
+	}
+	pauseMu.Lock()
+	if resetIdle {
+		r.syncResetIdle = true
+	}
+	if r.syncPosted {
+		pauseMu.Unlock()
+		return
+	}
+	r.syncPosted = true
+	pauseMu.Unlock()
+	r.cx.Post(func() {
+		pauseMu.Lock()
+		reset := r.syncResetIdle
+		r.syncResetIdle = false
+		r.syncPosted = false
+		pauseMu.Unlock()
+		if r.ended {
+			return
+		}
+		if reset {
+			r.awakeIdle = 0
+			r.syncAwake(false)
+		}
+		r.syncFrameRate()
+	})
+}
+
 // syncAwake acquires or releases the display keep-awake hold to match whether the run is active in the foreground (or within PausedAwake). active is true while the current frame is executing pending Step updates or an OnDemand dirty wake/draw.
 func (r *loopRun) syncAwake(active bool) {
+	paused, pendingSteps, _ := r.loop.pauseSnapshot()
 	want := !r.ended && r.cancel != nil && (active ||
-		(!r.loop.Paused && !r.loop.isIdle()) ||
-		r.loop.pendingSteps > 0 ||
+		(!paused && !r.loop.isIdle()) ||
+		pendingSteps > 0 ||
 		(r.loop.OnDemand && r.loop.dirty) ||
 		r.awakeIdle < r.loop.PausedAwake)
 	if want {
@@ -604,7 +732,7 @@ func (r *loopRun) frame(at time.Time) {
 			return
 		}
 	}
-	r.loop.syncPause()
+	r.loop.syncPause(true)
 	if r.cancel == nil {
 		return
 	}
@@ -612,9 +740,9 @@ func (r *loopRun) frame(at time.Time) {
 	step := time.Second / time.Duration(rate)
 	steps := 0
 	stepped := false
-	wasPaused := r.loop.Paused
+	wasPaused, _, wakeStep := r.loop.pauseSnapshot()
 	wasIdle := !wasPaused && r.loop.isIdle()
-	wokeFromIdle := wasIdle && r.loop.wakeStep
+	wokeFromIdle := wasIdle && wakeStep
 	// Display-time updates (PausedUpdate and RealUpdate) run ahead of Update so a
 	// pause toggled from RealUpdate takes effect on this frame and a ClockReal
 	// hit-stop timer scheduled from Update receives its full duration starting on
@@ -623,18 +751,29 @@ func (r *loopRun) frame(at time.Time) {
 	if r.cancel == nil {
 		return
 	}
-	r.loop.syncPause()
+	r.loop.syncPause(true)
 	if r.cancel == nil {
 		return
 	}
 	if wasPaused {
+		pauseMu.Lock()
 		r.loop.wakeStep = false
-		if r.loop.Paused {
-			if n := r.loop.pendingSteps; n > 0 {
+		nowPaused := r.loop.Paused
+		n := 0
+		if nowPaused {
+			n = r.loop.pendingSteps
+			if n > 0 {
+				r.loop.pendingSteps = 0
+			}
+		} else {
+			r.loop.pendingSteps = 0
+		}
+		pauseMu.Unlock()
+		if nowPaused {
+			if n > 0 {
 				stepped = true
 				r.awakeIdle = 0
 				r.syncAwake(true)
-				r.loop.pendingSteps = 0
 				r.acc = 0
 				for range n {
 					steps++
@@ -651,24 +790,29 @@ func (r *loopRun) frame(at time.Time) {
 		} else {
 			// PausedUpdate or RealUpdate unpaused the loop; clear any queued steps and
 			// resume normal updates on the next frame without a catch-up backlog.
-			r.loop.pendingSteps = 0
 			if r.acc >= step {
 				r.acc %= step
 			}
 		}
-	} else if r.loop.Paused {
+	} else if r.loop.isPaused() {
 		// RealUpdate paused the loop on this frame; hold simulation without advancing.
+		pauseMu.Lock()
 		r.loop.wakeStep = false
+		pauseMu.Unlock()
 		if r.acc >= step {
 			r.acc %= step
 		}
 	} else if wasIdle {
+		pauseMu.Lock()
 		r.loop.pendingSteps = 0
+		pauseMu.Unlock()
 		if wokeFromIdle {
 			stepped = true
 			r.awakeIdle = 0
 			r.syncAwake(true)
+			pauseMu.Lock()
 			r.loop.wakeStep = false
+			pauseMu.Unlock()
 			r.acc = 0
 			steps++
 			r.loop.recordStep(rate)
@@ -677,19 +821,25 @@ func (r *loopRun) frame(at time.Time) {
 			if r.cancel == nil {
 				return
 			}
+			pauseMu.Lock()
 			r.loop.wakeStep = false
+			pauseMu.Unlock()
 			r.acc = 0
 		} else {
 			r.acc = 0
 		}
 	} else if r.loop.isIdle() {
+		pauseMu.Lock()
 		r.loop.pendingSteps = 0
 		r.loop.wakeStep = false
+		pauseMu.Unlock()
 		r.acc = 0
 	} else {
 		r.awakeIdle = 0
+		pauseMu.Lock()
 		r.loop.pendingSteps = 0
 		r.loop.wakeStep = false
+		pauseMu.Unlock()
 		add := scaleDuration(dt, r.loop.timeScale())
 		if add > math.MaxInt64-r.acc {
 			r.acc = math.MaxInt64
@@ -709,14 +859,16 @@ func (r *loopRun) frame(at time.Time) {
 			if r.cancel == nil {
 				return
 			}
-			if r.loop.Paused || r.loop.isIdle() {
+			if r.loop.isPaused() || r.loop.isIdle() {
 				r.acc = 0
 				break
 			}
 		}
+		pauseMu.Lock()
 		r.loop.wakeStep = false
+		pauseMu.Unlock()
 	}
-	r.loop.syncPause()
+	r.loop.syncPause(true)
 	if r.cancel == nil {
 		return
 	}
@@ -726,7 +878,8 @@ func (r *loopRun) frame(at time.Time) {
 	}
 	wasDirty := r.loop.OnDemand && r.loop.dirty
 	stillIdle := r.loop.isIdle()
-	if (!r.loop.Paused && !stillIdle) || stepped || steps > 0 || r.loop.pendingSteps > 0 || wasDirty {
+	nowPaused, pendingSteps, _ := r.loop.pauseSnapshot()
+	if (!nowPaused && !stillIdle) || stepped || steps > 0 || pendingSteps > 0 || wasDirty {
 		r.awakeIdle = 0
 	} else if dt > math.MaxInt64-r.awakeIdle {
 		r.awakeIdle = math.MaxInt64
@@ -761,7 +914,7 @@ func (r *loopRun) stepReal(dt, step time.Duration, wasPaused, wasIdle, wokeFromI
 		}
 		return 0
 	}
-	hasPaused := wasPaused && r.loop.Paused && r.loop.PausedUpdate != nil
+	hasPaused := wasPaused && r.loop.isPaused() && r.loop.PausedUpdate != nil
 	hasReal := r.loop.RealUpdate != nil
 	if !hasPaused && !hasReal {
 		r.realAcc = 0
@@ -780,7 +933,7 @@ func (r *loopRun) stepReal(dt, step time.Duration, wasPaused, wasIdle, wokeFromI
 		}
 		r.realAcc -= step
 		realSteps++
-		if wasPaused && r.loop.Paused && r.loop.PausedUpdate != nil {
+		if wasPaused && r.loop.isPaused() && r.loop.PausedUpdate != nil {
 			r.loop.PausedUpdate(step)
 			if r.cancel == nil {
 				return realSteps
@@ -792,11 +945,12 @@ func (r *loopRun) stepReal(dt, step time.Duration, wasPaused, wasIdle, wokeFromI
 				return realSteps
 			}
 		}
-		if (!wasPaused || !r.loop.Paused || r.loop.PausedUpdate == nil) && r.loop.RealUpdate == nil {
+		nowPaused := r.loop.isPaused()
+		if (!wasPaused || !nowPaused || r.loop.PausedUpdate == nil) && r.loop.RealUpdate == nil {
 			r.realAcc = 0
 			break
 		}
-		if !r.loop.Paused && r.loop.isIdle() {
+		if !nowPaused && r.loop.isIdle() {
 			r.realAcc = 0
 			break
 		}

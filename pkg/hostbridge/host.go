@@ -45,6 +45,8 @@ type Bridge struct {
 
 	mu          sync.Mutex
 	detached    bool
+	pauseGen    uint64
+	muteGen     uint64
 	hostPause   func()
 	hostMute    func()
 	nextSubID   uint64
@@ -59,14 +61,15 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	}
 	cx.OnHostEvent(EventPause, func(any) {
 		b.mu.Lock()
-		skip := b.detached || b.hostPause != nil
-		b.mu.Unlock()
-		if skip {
+		if b.detached || b.hostPause != nil {
+			b.mu.Unlock()
 			return
 		}
+		gen := b.pauseGen
+		b.mu.Unlock()
 		rel := b.HoldPause()
 		b.mu.Lock()
-		if !b.detached && b.hostPause == nil {
+		if !b.detached && b.hostPause == nil && b.pauseGen == gen {
 			b.hostPause = rel
 			b.mu.Unlock()
 			return
@@ -76,6 +79,7 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	})
 	cx.OnHostEvent(EventResume, func(any) {
 		b.mu.Lock()
+		b.pauseGen++
 		rel := b.hostPause
 		b.hostPause = nil
 		b.mu.Unlock()
@@ -85,14 +89,15 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	})
 	cx.OnHostEvent(EventMute, func(any) {
 		b.mu.Lock()
-		skip := b.detached || b.hostMute != nil
-		b.mu.Unlock()
-		if skip {
+		if b.detached || b.hostMute != nil {
+			b.mu.Unlock()
 			return
 		}
+		gen := b.muteGen
+		b.mu.Unlock()
 		rel := b.SuspendAudio()
 		b.mu.Lock()
-		if !b.detached && b.hostMute == nil {
+		if !b.detached && b.hostMute == nil && b.muteGen == gen {
 			b.hostMute = rel
 			b.mu.Unlock()
 			return
@@ -102,6 +107,7 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	})
 	cx.OnHostEvent(EventUnmute, func(any) {
 		b.mu.Lock()
+		b.muteGen++
 		rel := b.hostMute
 		b.hostMute = nil
 		b.mu.Unlock()
@@ -112,6 +118,8 @@ func Attach(cx *core.Scope, loop *gameloop.Loop, mixer *sound.Mixer) *Bridge {
 	cx.Cleanup(func() {
 		b.mu.Lock()
 		b.detached = true
+		b.pauseGen++
+		b.muteGen++
 		pauseRel := b.hostPause
 		b.hostPause = nil
 		muteRel := b.hostMute
