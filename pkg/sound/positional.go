@@ -35,17 +35,235 @@ type Listener2D struct {
 	Far float32
 	// Rolloff is how the volume falls between Near and Far.
 	Rolloff Rolloff
+	// RolloffFactor shapes the steepness of RolloffInverse (default 1 when <= 0 or non-finite)
+	// and RolloffExponential (default 2 when <= 0 or non-finite). Ignored by RolloffLinear.
+	RolloffFactor float32
 	// PanWidth is how far to the side of the listener, across the view, an effect pans fully left or right, panning in proportion closer in; 0, less or NaN takes Far, and with distance attenuation off every effect plays centered. An effect straight above or below the listener plays centered at any distance.
 	PanWidth float32
+	// HasPanningStrength selects PanningStrength even when PanningStrength is 0 (centered/mono panning).
+	// When false and PanningStrength <= 0, panning strength defaults to 1 (full panning).
+	HasPanningStrength bool
+	// PanningStrength scales stereo pan in [0, 1] after clamping lateral offset to [-1, 1], preventing
+	// harsh 100% hard-panning on off-screen 2D sounds. Positive finite values apply even when
+	// HasPanningStrength is false; set HasPanningStrength: true with PanningStrength: 0 to center all sounds.
+	PanningStrength float32
 	// SpeedOfSound is the speed of sound in world units per second used for Doppler pitch shift; <= 0 or non-finite defaults to DefaultSpeedOfSound (343).
 	SpeedOfSound float32
 	// DopplerScale scales Doppler pitch shift on Play2D sources that opt into Doppler; <= 0 or non-finite defaults to 1.
 	DopplerScale float32
 }
 
-// Pan returns where an effect at pos plays from, -1 for fully left through 0 for centered to 1 for fully right, as audio.Voice.Pan takes it: its offset across the view divided by PanWidth, clamped. A pos with a NaN coordinate plays centered.
+// Spatial2D holds the computed 2D spatialization for a source relative to a Listener2D.
+type Spatial2D struct {
+	// Gain is the combined spatial attenuation in [0, 1] (distance * source cone).
+	Gain float32
+	// Pan is the stereo pan in [-1, 1] (-1 full left, 0 centered, +1 full right).
+	Pan float32
+	// Distance is the Euclidean distance from the listener to the source in world units (0 when NaN or infinite).
+	Distance float32
+}
+
+// Spatialize2D computes 2D spatialization for a source at pos relative to l with opts.
+func Spatialize2D(l Listener2D, pos math2d.Vec2, opts Spatial2DOptions) Spatial2D {
+	return l.Spatialize(pos, opts)
+}
+
+func resolvePanningStrength(has bool, val float32) (float64, bool) {
+	v := float64(val)
+	if has {
+		if math.IsNaN(v) || math.IsInf(v, 1) {
+			return 1, true
+		}
+		if math.IsInf(v, -1) || v <= 0 {
+			return 0, true
+		}
+		return min(v, 1), true
+	}
+	if v > 0 && !math.IsNaN(v) {
+		if math.IsInf(v, 1) {
+			return 1, true
+		}
+		return min(v, 1), true
+	}
+	return 1, false
+}
+
+func (l Listener2D) effectivePanningStrength(opts Spatial2DOptions) float64 {
+	if s, ok := resolvePanningStrength(opts.HasPanningStrength, opts.PanningStrength); ok {
+		return s
+	}
+	s, _ := resolvePanningStrength(l.HasPanningStrength, l.PanningStrength)
+	return s
+}
+
+func (l Listener2D) effectivePanWidth(opts Spatial2DOptions, far float64, attenOn bool) float64 {
+	if ow := float64(opts.PanWidth); ow > 0 && !math.IsNaN(ow) && !math.IsInf(ow, 1) {
+		return ow
+	}
+	w := float64(l.PanWidth)
+	if math.IsInf(w, 1) {
+		return 0
+	}
+	if w > 0 && !math.IsNaN(w) {
+		return w
+	}
+	if attenOn {
+		return far
+	}
+	return 0
+}
+
+// Spatialize computes distance attenuation, optional directional source cone attenuation,
+// stereo pan (scaled by PanningStrength), and Euclidean distance for a source at pos relative to l.
+func (l Listener2D) Spatialize(pos math2d.Vec2, opts Spatial2DOptions) Spatial2D {
+	near, far, rolloff, factor, attenOn := l.effectiveAttenuation(opts)
+
+	dx := float64(pos.X) - float64(l.Position.X)
+	dy := float64(pos.Y) - float64(l.Position.Y)
+	d := math.Hypot(dx, dy)
+
+	var distGain float64
+	switch {
+	case !attenOn:
+		if math.IsNaN(d) {
+			distGain = 0
+		} else {
+			distGain = 1
+		}
+	case math.IsNaN(d):
+		distGain = 0
+	case d <= near:
+		distGain = 1
+	case d >= far:
+		distGain = 0
+	default:
+		distGain = rolloffGain(d, near, far, rolloff, factor)
+	}
+
+	coneFactor := 1.0
+	if distGain > 0 && !math.IsNaN(dx) && !math.IsNaN(dy) {
+		coneFactor = sourceConeGain2D(dx, dy, opts)
+	}
+	gain := distGain * coneFactor
+	if math.IsNaN(gain) {
+		gain = 0
+	} else {
+		gain = min(max(gain, 0), 1)
+	}
+
+	var dist float32
+	if !math.IsNaN(d) && !math.IsInf(d, 0) {
+		dist = float32(d)
+	}
+
+	var pan float32
+	width := l.effectivePanWidth(opts, far, attenOn)
+	if width > 0 {
+		vx, _ := l.toView(pos)
+		p := vx / width
+		if !math.IsNaN(p) {
+			p = min(max(p, -1), 1) * l.effectivePanningStrength(opts)
+			if !math.IsNaN(p) {
+				pan = float32(min(max(p, -1), 1))
+			}
+		}
+	}
+
+	return Spatial2D{
+		Gain:     float32(gain),
+		Pan:      pan,
+		Distance: dist,
+	}
+}
+
+func norm2(x, y float64) (nx, ny float64, ok bool) {
+	if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
+		return 0, 0, false
+	}
+	m := max(math.Abs(x), math.Abs(y))
+	if m <= 1e-12 {
+		return 0, 0, false
+	}
+	sx, sy := x/m, y/m
+	n := math.Hypot(sx, sy)
+	if !(n > 0) || math.IsNaN(n) {
+		return 0, 0, false
+	}
+	return sx / n, sy / n, true
+}
+
+// sourceConeGain2D returns the 2D directional emission cone gain in [0, 1].
+// (dx, dy) is the offset from listener to source, so (-dx, -dy) points from source to listener.
+func sourceConeGain2D(dx, dy float64, opts Spatial2DOptions) float64 {
+	outer := float64(opts.OuterConeAngle)
+	if !(outer > 0) || math.IsNaN(outer) || math.IsInf(outer, 0) {
+		return 1
+	}
+	fwdX, fwdY, ok := norm2(float64(opts.SourceForward.X), float64(opts.SourceForward.Y))
+	if !ok {
+		return 1
+	}
+	var dirX, dirY float64
+	if math.IsInf(dx, 0) || math.IsInf(dy, 0) {
+		var ix, iy float64
+		if math.IsInf(dx, 1) {
+			ix = 1
+		} else if math.IsInf(dx, -1) {
+			ix = -1
+		}
+		if math.IsInf(dy, 1) {
+			iy = 1
+		} else if math.IsInf(dy, -1) {
+			iy = -1
+		}
+		dirX, dirY, ok = norm2(ix, iy)
+		if !ok {
+			return 1
+		}
+	} else {
+		dirX, dirY, ok = norm2(dx, dy)
+		if !ok {
+			return 1
+		}
+	}
+	if outer > 2*math.Pi {
+		outer = 2 * math.Pi
+	}
+	inner := float64(opts.InnerConeAngle)
+	if !(inner > 0) || math.IsNaN(inner) || math.IsInf(inner, 0) {
+		inner = 0
+	} else if inner > outer {
+		inner = outer
+	}
+	outerGain := float64(opts.OuterGain)
+	if !(outerGain > 0) || math.IsNaN(outerGain) || math.IsInf(outerGain, -1) {
+		outerGain = 0
+	} else if outerGain > 1 || math.IsInf(outerGain, 1) {
+		outerGain = 1
+	}
+
+	cosAngle := min(max(fwdX*(-dirX)+fwdY*(-dirY), -1), 1)
+	angle := math.Acos(cosAngle)
+
+	innerHalf := inner * 0.5
+	outerHalf := outer * 0.5
+	switch {
+	case angle <= innerHalf:
+		return 1
+	case angle >= outerHalf:
+		return outerGain
+	default:
+		t := (angle - innerHalf) / (outerHalf - innerHalf)
+		return min(max(1+(outerGain-1)*t, 0), 1)
+	}
+}
+
+// Pan returns where an effect at pos plays from, -1 for fully left through 0 for centered to 1 for fully right, as audio.Voice.Pan takes it: its offset across the view divided by PanWidth, clamped to [-1, 1] and scaled by PanningStrength. A pos with a NaN coordinate plays centered.
 func (l Listener2D) Pan(pos math2d.Vec2) float32 {
 	width := float64(l.PanWidth)
+	if math.IsInf(width, 1) {
+		return 0
+	}
 	if !(width > 0) {
 		_, far, ok := l.span()
 		if !ok {
@@ -58,10 +276,14 @@ func (l Listener2D) Pan(pos math2d.Vec2) float32 {
 	if math.IsNaN(p) {
 		return 0
 	}
+	p = min(max(p, -1), 1) * l.effectivePanningStrength(Spatial2DOptions{})
+	if math.IsNaN(p) {
+		return 0
+	}
 	return float32(min(max(p, -1), 1))
 }
 
-// Gain returns the volume an effect at pos plays at, from 1 within Near to 0 at Far and beyond, falling by Rolloff between them. Rotation does not change it. A pos with a NaN coordinate is silent, and one with an infinite coordinate too unless attenuation is off.
+// Gain returns the volume an effect at pos plays at, from 1 within Near to 0 at Far and beyond, falling by Rolloff (shaped by RolloffFactor) between them. Rotation does not change it. A pos with a NaN coordinate is silent, and one with an infinite coordinate too unless attenuation is off.
 func (l Listener2D) Gain(pos math2d.Vec2) float32 {
 	near, far, ok := l.span()
 	if !ok {
@@ -77,7 +299,7 @@ func (l Listener2D) Gain(pos math2d.Vec2) float32 {
 	case d >= far:
 		return 0
 	}
-	return float32(rolloffGain(d, near, far, l.Rolloff, 0))
+	return float32(rolloffGain(d, near, far, l.Rolloff, float64(l.RolloffFactor)))
 }
 
 // rolloffGain returns the distance attenuation in [0, 1] for d strictly between near and far
@@ -132,6 +354,18 @@ func (l Listener2D) Voice(pos math2d.Vec2, v audio.Voice) audio.Voice {
 		v.Muted = true
 	}
 	v.Pan = l.Pan(pos)
+	return v
+}
+
+// VoiceWithOptions returns v with its volume scaled by l.Spatialize(pos, opts).Gain and its pan
+// set to l.Spatialize(pos, opts).Pan. Where the effect is silent, its volume is 0 and it is Muted.
+func (l Listener2D) VoiceWithOptions(pos math2d.Vec2, v audio.Voice, opts Spatial2DOptions) audio.Voice {
+	sp := l.Spatialize(pos, opts)
+	v.Volume = voiceVolume(v.Volume) * sp.Gain
+	if !(v.Volume > 0) {
+		v.Muted = true
+	}
+	v.Pan = sp.Pan
 	return v
 }
 
@@ -194,7 +428,8 @@ func (s *Effect) PlayAtWith(l Listener2D, pos math2d.Vec2, v audio.Voice, opts P
 }
 
 // Spatial2DOptions customizes 2D spatialization for a single live Playback2D, such as per-source
-// distance attenuation overrides, Doppler tracking, and a distance low-pass cutoff.
+// distance attenuation overrides, rolloff factor, panning strength/width, directional cones,
+// Doppler tracking, and a distance low-pass cutoff.
 type Spatial2DOptions struct {
 	// Near overrides Listener2D.Near when > 0 and finite.
 	Near float32
@@ -204,6 +439,28 @@ type Spatial2DOptions struct {
 	HasRolloff bool
 	// Rolloff overrides Listener2D.Rolloff when HasRolloff is true.
 	Rolloff Rolloff
+	// RolloffFactor overrides Listener2D.RolloffFactor when > 0 and finite.
+	RolloffFactor float32
+	// PanWidth overrides Listener2D.PanWidth when > 0 and finite.
+	PanWidth float32
+	// HasPanningStrength selects PanningStrength over Listener2D.PanningStrength even when PanningStrength is 0.
+	HasPanningStrength bool
+	// PanningStrength overrides Listener2D.PanningStrength in [0, 1] when HasPanningStrength is true or PanningStrength > 0.
+	PanningStrength float32
+
+	// SourceForward is the 2D direction a directional sound source emits toward.
+	// When zero or non-finite, or when OuterConeAngle <= 0, the source is omnidirectional.
+	SourceForward math2d.Vec2
+	// InnerConeAngle is the full cone angle in radians (in [0, 2*Pi]) within which the directional
+	// source plays at full cone gain (1). Clamped to [0, OuterConeAngle].
+	InnerConeAngle float32
+	// OuterConeAngle is the full cone angle in radians (in [0, 2*Pi]) beyond which the directional
+	// source plays at OuterGain. Between InnerConeAngle and OuterConeAngle, cone gain interpolates
+	// linearly from 1 to OuterGain. When <= 0, NaN, or infinite, directional cone attenuation is disabled.
+	OuterConeAngle float32
+	// OuterGain is the cone gain multiplier outside OuterConeAngle, clamped to [0, 1].
+	OuterGain float32
+
 	// Velocity is the source's initial 2D velocity in world units per second (used when Doppler is true).
 	Velocity math2d.Vec2
 	// Doppler enables live Doppler pitch shifting based on relative velocity between source and listener.
@@ -275,21 +532,23 @@ func (m *Mixer) Listener2D() Listener2D {
 //
 // All methods on a nil or ended Playback2D are safe no-ops.
 type Playback2D struct {
-	effect      *Effect
-	playback    voicePlayback
-	entry       *playback
-	fading      *fadingPlayback
-	listener    Listener2D
-	baseVolume  float32
-	baseRate    float32
-	dopplerRate float32
-	pos         math2d.Vec2
-	vel         math2d.Vec2
-	opts        Spatial2DOptions
-	gain        float32
-	pan         float32
-	dist        float32
-	cutoffHz    float32
+	effect            *Effect
+	playback          voicePlayback
+	entry             *playback
+	fading            *fadingPlayback
+	listener          Listener2D
+	baseVolume        float32
+	baseRate          float32
+	dopplerRate       float32
+	pos               math2d.Vec2
+	vel               math2d.Vec2
+	opts              Spatial2DOptions
+	gain              float32
+	pan               float32
+	dist              float32
+	cutoffHz          float32
+	occlusion         float32
+	occlusionCutoffHz float32
 }
 
 // Play2D starts a live 2D playback of s at pos as l hears it, returning a Playback2D handle whose
@@ -367,7 +626,7 @@ func (c *Cue) Play2DOptions(l Listener2D, pos math2d.Vec2, spatial Spatial2DOpti
 	return pick, pick.Clip.Effect.Play2DOptions(l, pos, audio.Voice{Volume: vol, Rate: float32(pick.Pitch)}, spatial, c.mergePlayOptions(pick.Clip.Effect, opts))
 }
 
-func (l Listener2D) effectiveSpan(opts Spatial2DOptions) (near, far float64, rolloff Rolloff, ok bool) {
+func (l Listener2D) effectiveAttenuation(opts Spatial2DOptions) (near, far float64, rolloff Rolloff, factor float64, ok bool) {
 	near = float64(l.Near)
 	if on := float64(opts.Near); on > 0 && !math.IsInf(on, 1) {
 		near = on
@@ -380,73 +639,47 @@ func (l Listener2D) effectiveSpan(opts Spatial2DOptions) (near, far float64, rol
 		far = of
 	}
 	if !(far > near) || math.IsInf(far, 1) {
-		return 0, 0, l.Rolloff, false
+		return 0, 0, l.Rolloff, 0, false
 	}
 	rolloff = l.Rolloff
 	if opts.HasRolloff {
 		rolloff = opts.Rolloff
 	}
-	return near, far, rolloff, true
+	factor = float64(l.RolloffFactor)
+	if of := float64(opts.RolloffFactor); of > 0 && !math.IsInf(of, 1) {
+		factor = of
+	}
+	return near, far, rolloff, factor, true
 }
 
 func (p *Playback2D) recompute() {
 	l := p.listener
-	near, far, rolloff, attenOn := l.effectiveSpan(p.opts)
+	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
 
-	dx := float64(p.pos.X) - float64(l.Position.X)
-	dy := float64(p.pos.Y) - float64(l.Position.Y)
-	d := math.Hypot(dx, dy)
-
-	var gain float64
-	switch {
-	case !attenOn:
-		if math.IsNaN(d) {
-			gain = 0
-		} else {
-			gain = 1
-		}
-	case math.IsNaN(d):
+	sp := l.Spatialize(p.pos, p.opts)
+	occ := float64(p.occlusion)
+	if math.IsNaN(occ) || occ <= 0 {
+		occ = 0
+	} else if occ >= 1 {
+		occ = 1
+	}
+	gain := float64(sp.Gain) * (1 - occ)
+	if math.IsNaN(gain) {
 		gain = 0
-	case d <= near:
-		gain = 1
-	case d >= far:
-		gain = 0
-	default:
-		gain = rolloffGain(d, near, far, rolloff, 0)
+	} else {
+		gain = min(max(gain, 0), 1)
 	}
 	p.gain = float32(gain)
-	if math.IsNaN(d) || math.IsInf(d, 0) {
-		p.dist = 0
-	} else {
-		p.dist = float32(d)
-	}
+	p.pan = sp.Pan
+	p.dist = sp.Distance
 
-	// Pan uses PanWidth, falling back to effective far when PanWidth <= 0.
-	width := float64(l.PanWidth)
-	if !(width > 0) || math.IsInf(width, 1) {
-		if attenOn {
-			width = far
-		} else {
-			width = 0
-		}
-	}
-	if width > 0 {
-		vx, _ := l.toView(p.pos)
-		pan := vx / width
-		if math.IsNaN(pan) {
-			p.pan = 0
-		} else {
-			p.pan = float32(min(max(pan, -1), 1))
-		}
-	} else {
-		p.pan = 0
-	}
-
+	var distCutoff float32
 	if attenOn {
-		p.cutoffHz = DistanceCutoffHz(float32(d), float32(near), float32(far), p.opts.FarCutoffHz)
-	} else {
-		p.cutoffHz = 0
+		dx := float64(p.pos.X) - float64(l.Position.X)
+		dy := float64(p.pos.Y) - float64(l.Position.Y)
+		distCutoff = DistanceCutoffHz(float32(math.Hypot(dx, dy)), float32(near), float32(far), p.opts.FarCutoffHz)
 	}
+	p.cutoffHz = minPositiveCutoff(distCutoff, p.occlusionCutoffHz)
 
 	if p.opts.Doppler {
 		scale := effectiveDopplerScale(l.DopplerScale, p.opts.DopplerScale)
@@ -570,12 +803,51 @@ func (p *Playback2D) SetFarCutoffHz(hz float32) {
 	p.refresh()
 }
 
-// CutoffHz returns the latest computed distance low-pass cutoff in hertz (0 when bypassed).
+// CutoffHz returns the latest computed low-pass cutoff in hertz (combining distance rolloff and
+// 2D occlusion filtering; 0 when bypassed).
 func (p *Playback2D) CutoffHz() float32 {
 	if p == nil {
 		return 0
 	}
 	return p.cutoffHz
+}
+
+// SetOcclusion sets the 2D occlusion factor in [0, 1] (0 clear, 1 fully occluded; non-finite or
+// negative clamps to 0 and > 1 clamps to 1) and an optional low-pass cutoff frequency in hertz
+// (<= 0 or non-finite disables occlusion filtering). Gain scales by (1 - factor) and CutoffHz
+// takes the lower positive cutoff between distance rolloff and occlusion, updating the underlying
+// playback live.
+func (p *Playback2D) SetOcclusion(factor, cutoffHz float32) {
+	if p == nil {
+		return
+	}
+	if !finite32(factor) || factor <= 0 {
+		factor = 0
+	} else if factor > 1 {
+		factor = 1
+	}
+	if !finite32(cutoffHz) || cutoffHz <= 0 {
+		cutoffHz = 0
+	}
+	p.occlusion = factor
+	p.occlusionCutoffHz = cutoffHz
+	p.refresh()
+}
+
+// Occlusion returns the playback's current 2D occlusion factor in [0, 1] (0 clear, 1 fully occluded).
+func (p *Playback2D) Occlusion() float32 {
+	if p == nil {
+		return 0
+	}
+	return p.occlusion
+}
+
+// OcclusionCutoffHz returns the playback's configured 2D occlusion low-pass cutoff in hertz (0 when disabled).
+func (p *Playback2D) OcclusionCutoffHz() float32 {
+	if p == nil {
+		return 0
+	}
+	return p.occlusionCutoffHz
 }
 
 // Gain returns the playback's latest computed 2D spatial gain in [0, 1].

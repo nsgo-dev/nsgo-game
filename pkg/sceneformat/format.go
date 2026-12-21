@@ -897,6 +897,16 @@ type CSGShellDoc struct {
 	Open []string `yaml:"open,omitempty" schema:"maxItems=2"`
 }
 
+// SoundConeDoc describes a directional sound emission cone on a scene sound emitter.
+type SoundConeDoc struct {
+	// Inner is the full inner cone angle in radians in [0, 2*Pi] within which the emitter plays at full cone gain.
+	Inner float32 `yaml:"inner,omitempty" schema:"minimum=0"`
+	// Outer is the full outer cone angle in radians in [0, 2*Pi] beyond which the emitter plays at OuterGain; 0 disables the cone.
+	Outer float32 `yaml:"outer,omitempty" schema:"minimum=0"`
+	// OuterGain is the cone gain multiplier in [0, 1] outside Outer.
+	OuterGain float32 `yaml:"outerGain,omitempty" schema:"minimum=0,maximum=1"`
+}
+
 // SoundEmitterDoc places a looping or one-shot sound resource in a scene.
 type SoundEmitterDoc struct {
 	// Sound is the sound resource the emitter plays, a slash-separated path relative to the project root.
@@ -909,6 +919,16 @@ type SoundEmitterDoc struct {
 	Near float32 `yaml:"near,omitempty" schema:"minimum=0"`
 	// Far is the listener distance in world units beyond which the emitter is culled; 0 sets no limit.
 	Far float32 `yaml:"far,omitempty" schema:"minimum=0"`
+	// Rolloff optionally overrides the distance attenuation curve ("linear", "inverse", or "exponential"); empty uses the sound resource or listener default.
+	Rolloff string `yaml:"rolloff,omitempty" schema:"enum=linear|inverse|exponential"`
+	// RolloffFactor overrides the listener's rolloff steepness factor when positive (0 uses listener default).
+	RolloffFactor float32 `yaml:"rolloffFactor,omitempty" schema:"minimum=0"`
+	// PanWidth overrides the 2D listener's pan width in world units when positive (0 uses listener default).
+	PanWidth float32 `yaml:"panWidth,omitempty" schema:"minimum=0"`
+	// PanningStrength scales 2D stereo panning in [0, 1]; omitted inherits the listener's setting, while explicit 0 plays centered.
+	PanningStrength *float32 `yaml:"panningStrength,omitempty" schema:"minimum=0,maximum=1"`
+	// Cone optionally overrides the directional emission cone (overrides any cone declared on the .sound.yaml resource).
+	Cone *SoundConeDoc `yaml:"cone,omitempty"`
 	// FarCutoffHz is the low-pass cutoff in hertz the emitter reaches at Far; 0 applies no distance filter.
 	FarCutoffHz float32 `yaml:"farCutoffHz,omitempty" schema:"minimum=0"`
 	// Doppler shifts the pitch with the emitter's velocity relative to the listener.
@@ -917,10 +937,21 @@ type SoundEmitterDoc struct {
 	Bus string `yaml:"bus,omitempty"`
 	// Volume scales the emitter's playback volume in [0, 1]; 0 uses 1.
 	Volume float32 `yaml:"volume,omitempty" schema:"minimum=0,maximum=1"`
-	// DisableOcclusion opts this emitter out of 3D acoustic occlusion and portal routing when true.
+	// DisableOcclusion opts this emitter out of acoustic occlusion and portal routing when true.
 	DisableOcclusion bool `yaml:"disableOcclusion,omitempty"`
 	// SourceRadius overrides the 3D emitter radius in world units for multi-ray soft-edge occlusion sampling (0 uses resource or engine default).
 	SourceRadius float32 `yaml:"sourceRadius,omitempty" schema:"minimum=0"`
+}
+
+// Clone returns a deep copy of s, or nil when s is nil.
+func (s *SoundEmitterDoc) Clone() *SoundEmitterDoc {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.PanningStrength = clonePtr(s.PanningStrength)
+	cp.Cone = clonePtr(s.Cone)
+	return &cp
 }
 
 // SoundZoneDoc changes the active bus while the listener is inside an object region.
@@ -2251,6 +2282,11 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
 		return err
 	}
+	if reg == nil {
+		if err := validateAudioListener2DComponents(doc); err != nil {
+			return err
+		}
+	}
 	if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
 		return err
 	}
@@ -2905,6 +2941,36 @@ func validateSound(p []string, where string, o *ObjectDoc) error {
 		}
 		if s.Far > 0 && s.Near > s.Far {
 			return fieldErr(at(p, "sound", "near"), "sceneformat: %s sound near %v must not exceed far %v", where, s.Near, s.Far)
+		}
+		if s.Rolloff != "" && s.Rolloff != "linear" && s.Rolloff != "inverse" && s.Rolloff != "exponential" {
+			return fieldErr(at(p, "sound", "rolloff"), "sceneformat: %s sound rolloff %q must be linear, inverse, or exponential", where, s.Rolloff)
+		}
+		if !isFinite(s.RolloffFactor) || s.RolloffFactor < 0 {
+			return fieldErr(at(p, "sound", "rolloffFactor"), "sceneformat: %s sound rolloffFactor %v must be finite and non-negative", where, s.RolloffFactor)
+		}
+		if !isFinite(s.PanWidth) || s.PanWidth < 0 {
+			return fieldErr(at(p, "sound", "panWidth"), "sceneformat: %s sound panWidth %v must be finite and non-negative", where, s.PanWidth)
+		}
+		if s.PanningStrength != nil {
+			v := *s.PanningStrength
+			if !isFinite(v) || v < 0 || v > 1 {
+				return fieldErr(at(p, "sound", "panningStrength"), "sceneformat: %s sound panningStrength %v must be in [0, 1]", where, v)
+			}
+		}
+		if c := s.Cone; c != nil {
+			const maxAngle = float32(2 * math.Pi)
+			if !isFinite(c.Inner) || c.Inner < 0 || c.Inner > maxAngle {
+				return fieldErr(at(p, "sound", "cone", "inner"), "sceneformat: %s sound cone inner %v must be in [0, 2π]", where, c.Inner)
+			}
+			if !isFinite(c.Outer) || c.Outer < 0 || c.Outer > maxAngle {
+				return fieldErr(at(p, "sound", "cone", "outer"), "sceneformat: %s sound cone outer %v must be in [0, 2π]", where, c.Outer)
+			}
+			if c.Inner > c.Outer {
+				return fieldErr(at(p, "sound", "cone", "inner"), "sceneformat: %s sound cone inner %v must not exceed outer %v", where, c.Inner, c.Outer)
+			}
+			if !isFinite(c.OuterGain) || c.OuterGain < 0 || c.OuterGain > 1 {
+				return fieldErr(at(p, "sound", "cone", "outerGain"), "sceneformat: %s sound cone outerGain %v must be in [0, 1]", where, c.OuterGain)
+			}
 		}
 		if !isFinite(s.FarCutoffHz) || s.FarCutoffHz < 0 {
 			return fieldErr(at(p, "sound", "farCutoffHz"), "sceneformat: %s sound farCutoffHz %v must be finite and non-negative", where, s.FarCutoffHz)

@@ -127,14 +127,20 @@ type BuiltScene struct {
 	Physics *PhysicsScene
 	// SoundEmitters are the 2D sound emitters built from ObjectDoc.Sound and the built-in "sound" component, in document order.
 	SoundEmitters []*SoundEmitter2D
+	// AudioListeners2D are the 2D audio listeners built from the built-in "audio_listener2d" component, in document order.
+	AudioListeners2D []*AudioListener2D
 	// SoundZones is the 2D sound zone router built from ObjectDoc.SoundZone regions, or nil when the scene defines none.
 	SoundZones *sound.ZoneRouter
 	// SoundMixer, when set, receives live 2D listener updates and zone bus crossfade weights during UpdateSounds / Update.
 	SoundMixer *sound.Mixer
 	// SoundSoftware, when set, receives zone reverb send levels during UpdateSounds / Update.
 	SoundSoftware *sound.SoftwareMixer
-	// SoundListener2D, when non-nil, supplies the 2D listener used automatically by Update / UpdateWithViews.
+	// SoundListener2D, when non-nil, overrides both AudioListeners2D and Camera as the 2D listener used automatically by Update / UpdateWithViews.
 	SoundListener2D *sound.Listener2D
+	// SoundOcclusion2D, when non-nil, evaluates 2D acoustic occlusion between the listener and each active SoundEmitter2D during UpdateSounds / Update,
+	// returning an occlusion factor in [0, 1] (0 clear, 1 fully occluded) and an optional low-pass cutoff in hertz (<= 0 disables occlusion filtering).
+	// Use PhysicsSoundOcclusion2D or Lights2DSoundOcclusion2D to build a callback from a physics.World or BuiltScene.Lights2D.
+	SoundOcclusion2D func(listenerPos, sourcePos core.Point) (factor, cutoffHz float32)
 	// Input, when non-nil, supplies named actions, axes, and vectors read by built-in input-driven controller components during Step (*input.Actions, *replay.Player, *replay.Recorder, or any replay.ActionSource).
 	Input ActionInput
 	// Pointer holds the world-space pointer state read by built-in drag_drop components during Step (update directly or call SetPointer).
@@ -175,8 +181,12 @@ type BuiltScene struct {
 	prevPointerPressed bool
 	losBodyScratch     []*physics.Body
 	// tileSolids caches tileshape views of layers with a BuiltLayer.Map for solid queries.
-	tileSolids      []*tileshape.View
-	tileSolidsReady bool
+	tileSolids        []*tileshape.View
+	tileSolidsReady   bool
+	listener2DSource  any
+	listener2DPrevPos math2d.Vec2
+	listener2DHasPrev bool
+	listener2DVel     math2d.Vec2
 
 	// Runtime instancing, deferred free, and incremental subsystem ownership state.
 	groups           map[string][]*BuiltObject
@@ -367,6 +377,8 @@ type BuiltObject struct {
 	Effect *particles.EffectPlayer
 	// SoundEmitter is the live 2D sound emitter built from Doc.Sound or the built-in "sound" component, or nil when the object has none.
 	SoundEmitter *SoundEmitter2D
+	// AudioListener2D is the live 2D audio listener built from the built-in "audio_listener2d" component, or nil when the object has none.
+	AudioListener2D *AudioListener2D
 	// Parent is the object this one is a child of, or nil for a top-level object.
 	Parent *BuiltObject
 	// Children are the object's built children in document order.
@@ -744,6 +756,11 @@ func Build(doc *SceneDoc, resolver AssetResolver) (*BuiltScene, error) {
 		return nil, err
 	}
 	built.SoundEmitters = soundEmitters
+	audioListeners2D, err := extractBuiltAudioListeners2D(built)
+	if err != nil {
+		return nil, err
+	}
+	built.AudioListeners2D = audioListeners2D
 	if zones := ExtractSoundZones2D(doc); len(zones) > 0 {
 		built.SoundZones = sound.NewZoneRouter("", zones...)
 	}
@@ -1949,19 +1966,8 @@ func (s *BuiltScene) UpdateWithViews(dt time.Duration, views ...*tilemap.Camera)
 			}
 		}
 	}
-	if len(s.SoundEmitters) > 0 || s.SoundZones != nil {
-		var l sound.Listener2D
-		if s.SoundListener2D != nil {
-			l = *s.SoundListener2D
-		} else {
-			if s.SoundMixer != nil {
-				l = s.SoundMixer.Listener2D()
-			}
-			if s.Camera != nil {
-				l.Position = math2d.V2(s.Camera.X, s.Camera.Y)
-				l.Rotation = s.Camera.Rotation
-			}
-		}
+	if len(s.SoundEmitters) > 0 || s.SoundZones != nil || len(s.AudioListeners2D) > 0 || (s.SoundMixer != nil && (s.Camera != nil || s.SoundListener2D != nil)) {
+		l := s.resolveListener2D(dt)
 		s.UpdateSounds(l, dt)
 	}
 }

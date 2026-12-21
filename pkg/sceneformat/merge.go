@@ -1604,7 +1604,7 @@ func (m *sceneMerger) mergeObjectOverrideFields(st *sideTracker, ctx conflictCtx
 		SmokeDomain:      m.mergeSmokeDomain(st, ctx, fn("smokeDomain"), b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
 		CSG:              mergeScene3DPtr(m, st, ctx, fn("csg"), b.CSG, o.CSG, t.CSG),
 		Skin:             mergeScene3DPtr(m, st, ctx, fn("skin"), b.Skin, o.Skin, t.Skin),
-		Sound:            mergePtr(m, st, ctx, fn("sound"), b.Sound, o.Sound, t.Sound),
+		Sound:            mergeScene3DPtr(m, st, ctx, fn("sound"), b.Sound, o.Sound, t.Sound),
 		SoundZone:        mergePtr(m, st, ctx, fn("soundZone"), b.SoundZone, o.SoundZone, t.SoundZone),
 		SoundPortal:      mergeScene3DPtr(m, st, ctx, fn("soundPortal"), b.SoundPortal, o.SoundPortal, t.SoundPortal),
 		AcousticMaterial: mergeScene3DPtr(m, st, ctx, fn("acousticMaterial"), b.AcousticMaterial, o.AcousticMaterial, t.AcousticMaterial),
@@ -3049,7 +3049,7 @@ func (m *sceneMerger) mergeObjectFields(st *sideTracker, ctx conflictCtx, b, o, 
 		SmokeDomain:      m.mergeSmokeDomain(st, ctx, "smokeDomain", b.SmokeDomain, o.SmokeDomain, t.SmokeDomain),
 		CSG:              mergeScene3DPtr(m, st, ctx, "csg", b.CSG, o.CSG, t.CSG),
 		Skin:             mergeScene3DPtr(m, st, ctx, "skin", b.Skin, o.Skin, t.Skin),
-		Sound:            mergePtr(m, st, ctx, "sound", b.Sound, o.Sound, t.Sound),
+		Sound:            mergeScene3DPtr(m, st, ctx, "sound", b.Sound, o.Sound, t.Sound),
 		SoundZone:        mergePtr(m, st, ctx, "soundZone", b.SoundZone, o.SoundZone, t.SoundZone),
 		SoundPortal:      mergeScene3DPtr(m, st, ctx, "soundPortal", b.SoundPortal, o.SoundPortal, t.SoundPortal),
 		AcousticMaterial: mergeScene3DPtr(m, st, ctx, "acousticMaterial", b.AcousticMaterial, o.AcousticMaterial, t.AcousticMaterial),
@@ -3835,7 +3835,7 @@ func objectOverrideEqual(a, b ObjectOverride) bool {
 		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		reflect.DeepEqual(a.Skin, b.Skin) &&
-		ptrEqual(a.Sound, b.Sound) &&
+		reflect.DeepEqual(a.Sound, b.Sound) &&
 		ptrEqual(a.SoundZone, b.SoundZone) &&
 		reflect.DeepEqual(a.SoundPortal, b.SoundPortal) &&
 		reflect.DeepEqual(a.AcousticMaterial, b.AcousticMaterial) &&
@@ -3916,7 +3916,7 @@ func objectOwnEqual(a, b *ObjectDoc) bool {
 		smokeDomainEqual(a.SmokeDomain, b.SmokeDomain) &&
 		reflect.DeepEqual(a.CSG, b.CSG) &&
 		reflect.DeepEqual(a.Skin, b.Skin) &&
-		ptrEqual(a.Sound, b.Sound) &&
+		reflect.DeepEqual(a.Sound, b.Sound) &&
 		ptrEqual(a.SoundZone, b.SoundZone) &&
 		reflect.DeepEqual(a.SoundPortal, b.SoundPortal) &&
 		reflect.DeepEqual(a.AcousticMaterial, b.AcousticMaterial) &&
@@ -4104,7 +4104,7 @@ func cloneObjectOverride(o ObjectOverride) ObjectOverride {
 		SmokeDomain:      o.SmokeDomain.Clone(),
 		CSG:              cloneScene3D(o.CSG),
 		Skin:             o.Skin.Clone(),
-		Sound:            clonePtr(o.Sound),
+		Sound:            o.Sound.Clone(),
 		SoundZone:        clonePtr(o.SoundZone),
 		SoundPortal:      o.SoundPortal.Clone(),
 		AcousticMaterial: o.AcousticMaterial.Clone(),
@@ -4153,6 +4153,10 @@ func cloneScene3D[T any](v *T) *T {
 	} else if s, ok := any(out).(SkinDoc); ok {
 		s.Joints = slices.Clone(s.Joints)
 		out = any(s).(T)
+	} else if se, ok := any(out).(SoundEmitterDoc); ok {
+		se.PanningStrength = clonePtr(se.PanningStrength)
+		se.Cone = clonePtr(se.Cone)
+		out = any(se).(T)
 	} else if sp, ok := any(out).(SoundPortalDoc); ok {
 		sp.Openness = clonePtr(sp.Openness)
 		out = any(sp).(T)
@@ -4193,7 +4197,7 @@ func cloneObjectOwn(o *ObjectDoc) *ObjectDoc {
 	cp.SmokeDomain = o.SmokeDomain.Clone()
 	cp.CSG = cloneScene3D(o.CSG)
 	cp.Skin = o.Skin.Clone()
-	cp.Sound = clonePtr(o.Sound)
+	cp.Sound = o.Sound.Clone()
 	cp.SoundZone = clonePtr(o.SoundZone)
 	cp.SoundPortal = o.SoundPortal.Clone()
 	cp.AcousticMaterial = o.AcousticMaterial.Clone()

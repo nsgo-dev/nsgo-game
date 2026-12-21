@@ -388,8 +388,12 @@ func (s *BuiltScene) Instantiate(doc *SceneDoc, resolver AssetResolver, opts Ins
 		return nil, err
 	}
 
-	// Validate and pre-build 2D sound emitters.
+	// Validate and pre-build 2D sound emitters and audio listeners.
 	soundEmitters, err := extractSubtreeSoundEmitters2D(bl.Name, []*BuiltObject{rootBO}, resolver, false)
+	if err != nil {
+		return nil, err
+	}
+	audioListeners2D, err := extractSubtreeAudioListeners2D(bl.Name, []*BuiltObject{rootBO}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -593,6 +597,12 @@ func (s *BuiltScene) Instantiate(doc *SceneDoc, resolver AssetResolver, opts Ins
 			em.Object.SoundEmitter = em
 		}
 		s.SoundEmitters = append(s.SoundEmitters, soundEmitters...)
+	}
+	if len(audioListeners2D) > 0 {
+		for _, al := range audioListeners2D {
+			al.Object.AudioListener2D = al
+		}
+		s.AudioListeners2D = append(s.AudioListeners2D, audioListeners2D...)
 	}
 
 	if len(controllers) > 0 {
@@ -876,6 +886,7 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 
 	s.removeObjectLights2D(id)
 	s.removeSoundEmitter(bo)
+	s.removeAudioListener2D(bo)
 
 	// Remove any connections referencing id from s.Doc.Connections in place.
 	if s.Doc != nil && len(s.Doc.Connections) > 0 {

@@ -169,6 +169,72 @@
       },
       "additionalProperties": false
     },
+    "AudioListener2DComponent": {
+      "description": "2D positional audio listener attached to an object; when current is true, supplies BuiltScene's active sound.Listener2D pose, velocity, and attenuation settings.",
+      "type": "object",
+      "properties": {
+        "current": {
+          "description": "Activates this 2D audio listener for the scene (when false, falls back to another current listener or the scene camera).",
+          "type": "boolean",
+          "default": false
+        },
+        "near": {
+          "description": "Distance in world units up to which effects play at full volume (0 disables near plateau).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "far": {
+          "description": "Distance in world units at and beyond which effects are silent (0 disables distance attenuation).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "rolloff": {
+          "description": "Distance attenuation curve: \"linear\" (default when empty), \"inverse\", or \"exponential\".",
+          "type": "string",
+          "default": "",
+          "enum": [
+            "",
+            "linear",
+            "inverse",
+            "exponential"
+          ]
+        },
+        "rolloffFactor": {
+          "description": "Steepness factor for inverse (default 1 when 0) and exponential (default 2 when 0) rolloff curves.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "panWidth": {
+          "description": "Lateral distance in world units for full left/right stereo pan (0 uses far).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "panningStrength": {
+          "description": "Stereo panning strength multiplier in [0, 1] (0 plays centered, 1 uses full panning).",
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "dopplerScale": {
+          "description": "Doppler pitch shift multiplier (0 uses default 1).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "speedOfSound": {
+          "description": "Speed of sound in world units per second for Doppler math (0 uses default 343).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "BoundComponent": {
       "description": "Keeps the object clamped inside the scene bounds by its edge box or origin.",
       "type": "object",
@@ -3723,6 +3789,22 @@
                 }
               ]
             },
+            "sound": {
+              "description": "Positional 2D or 3D sound emitter referencing a .sound.yaml resource or audio clip.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/SoundComponent"
+                }
+              ]
+            },
+            "audio_listener2d": {
+              "description": "2D positional audio listener attached to an object; when current is true, supplies BuiltScene's active sound.Listener2D pose, velocity, and attenuation settings.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/AudioListener2DComponent"
+                }
+              ]
+            },
             "map_event": {
               "description": "Page-based map event with conditions, triggers (action, touch, autorun, parallel), and resumable command lists.",
               "allOf": [
@@ -5224,6 +5306,150 @@
       },
       "additionalProperties": false
     },
+    "SoundComponent": {
+      "description": "Positional 2D or 3D sound emitter referencing a .sound.yaml resource or audio clip.",
+      "type": "object",
+      "properties": {
+        "sound": {
+          "description": "Project-relative path to a .sound.yaml resource or audio clip.",
+          "type": "string",
+          "default": ""
+        },
+        "autoplay": {
+          "description": "Starts playing automatically while the listener is within far range.",
+          "type": "boolean",
+          "default": false
+        },
+        "loop": {
+          "description": "Repeats playback until stopped or culled beyond far range.",
+          "type": "boolean",
+          "default": false
+        },
+        "near": {
+          "description": "Distance in world units up to which the emitter plays at full volume (0 uses resource or listener default).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "far": {
+          "description": "Maximum distance in world units beyond which the emitter stops and holds no voice (0 disables culling).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "rolloff": {
+          "description": "Optional distance attenuation curve override: \"linear\", \"inverse\", or \"exponential\" (empty uses resource or listener default).",
+          "type": "string",
+          "default": "",
+          "enum": [
+            "",
+            "linear",
+            "inverse",
+            "exponential"
+          ]
+        },
+        "rolloffFactor": {
+          "description": "Optional rolloff steepness factor override (0 uses listener default).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "panWidth": {
+          "description": "Optional 2D stereo pan width override in world units (0 uses listener default).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "panningStrength": {
+          "description": "Optional 2D stereo panning strength override in [0, 1] (0 plays centered).",
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "innerConeAngle": {
+          "description": "Optional directional inner cone angle in radians in [0, 2*Pi] (overrides resource cone).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 6.283185307179586
+        },
+        "outerConeAngle": {
+          "description": "Optional directional outer cone angle in radians in [0, 2*Pi] (0 disables cone).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 6.283185307179586
+        },
+        "outerGain": {
+          "description": "Cone gain multiplier in [0, 1] outside outerConeAngle.",
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "farCutoffHz": {
+          "description": "Distance low-pass cutoff frequency in hertz reached at far (0 disables distance filtering).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        },
+        "doppler": {
+          "description": "Enables Doppler pitch shifting based on relative velocity to the listener.",
+          "type": "boolean",
+          "default": false
+        },
+        "bus": {
+          "description": "Optional mixer bus override (empty uses the sound resource bus).",
+          "type": "string",
+          "default": ""
+        },
+        "volume": {
+          "description": "Playback volume multiplier in [0, 1].",
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 1
+        },
+        "disableOcclusion": {
+          "description": "Opts this emitter out of acoustic occlusion and portal routing when true.",
+          "type": "boolean",
+          "default": false
+        },
+        "sourceRadius": {
+          "description": "Optional 3D emitter radius in world units for multi-ray soft-edge occlusion sampling (0 uses resource or engine default).",
+          "type": "number",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SoundConeDoc": {
+      "description": "SoundConeDoc describes a directional sound emission cone on a scene sound emitter.",
+      "type": "object",
+      "properties": {
+        "inner": {
+          "description": "Inner is the full inner cone angle in radians in [0, 2*Pi] within which the emitter plays at full cone gain.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "outer": {
+          "description": "Outer is the full outer cone angle in radians in [0, 2*Pi] beyond which the emitter plays at OuterGain; 0 disables the cone.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "outerGain": {
+          "description": "OuterGain is the cone gain multiplier in [0, 1] outside Outer.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "additionalProperties": false
+    },
     "SoundEmitterDoc": {
       "description": "SoundEmitterDoc places a looping or one-shot sound resource in a scene.",
       "type": "object",
@@ -5252,6 +5478,41 @@
           "minimum": 0,
           "maximum": 3.4028234663852886e+38
         },
+        "rolloff": {
+          "description": "Rolloff optionally overrides the distance attenuation curve (\"linear\", \"inverse\", or \"exponential\"); empty uses the sound resource or listener default.",
+          "type": "string",
+          "enum": [
+            "linear",
+            "inverse",
+            "exponential"
+          ]
+        },
+        "rolloffFactor": {
+          "description": "RolloffFactor overrides the listener's rolloff steepness factor when positive (0 uses listener default).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "panWidth": {
+          "description": "PanWidth overrides the 2D listener's pan width in world units when positive (0 uses listener default).",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "panningStrength": {
+          "description": "PanningStrength scales 2D stereo panning in [0, 1]; omitted inherits the listener's setting, while explicit 0 plays centered.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cone": {
+          "description": "Cone optionally overrides the directional emission cone (overrides any cone declared on the .sound.yaml resource).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SoundConeDoc"
+            }
+          ]
+        },
         "farCutoffHz": {
           "description": "FarCutoffHz is the low-pass cutoff in hertz the emitter reaches at Far; 0 applies no distance filter.",
           "type": "number",
@@ -5273,7 +5534,7 @@
           "maximum": 1
         },
         "disableOcclusion": {
-          "description": "DisableOcclusion opts this emitter out of 3D acoustic occlusion and portal routing when true.",
+          "description": "DisableOcclusion opts this emitter out of acoustic occlusion and portal routing when true.",
           "type": "boolean"
         },
         "sourceRadius": {

@@ -7,14 +7,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/lights2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound"
 	"github.com/nsgo-dev/nsgo-game/pkg/sound/acoustics3d"
 	"github.com/nsgo-dev/nsgo/audio"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // SoundComponentName is the canonical scene YAML component key for placed 2D and 3D sound emitters.
@@ -40,14 +43,253 @@ func SoundComponent() ComponentType {
 			{Name: "loop", Kind: FieldBool, Default: false, Doc: "Repeats playback until stopped or culled beyond far range."},
 			{Name: "near", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance in world units up to which the emitter plays at full volume (0 uses resource or listener default)."},
 			{Name: "far", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Maximum distance in world units beyond which the emitter stops and holds no voice (0 disables culling)."},
+			{Name: "rolloff", Kind: FieldString, Default: "", Enum: audioListener2DRolloffs, Doc: `Optional distance attenuation curve override: "linear", "inverse", or "exponential" (empty uses resource or listener default).`},
+			{Name: "rolloffFactor", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Optional rolloff steepness factor override (0 uses listener default)."},
+			{Name: "panWidth", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Optional 2D stereo pan width override in world units (0 uses listener default)."},
+			{Name: "panningStrength", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Optional 2D stereo panning strength override in [0, 1] (0 plays centered)."},
+			{Name: "innerConeAngle", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(2 * math.Pi), Step: 0.1, Doc: "Optional directional inner cone angle in radians in [0, 2*Pi] (overrides resource cone)."},
+			{Name: "outerConeAngle", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(2 * math.Pi), Step: 0.1, Doc: "Optional directional outer cone angle in radians in [0, 2*Pi] (0 disables cone)."},
+			{Name: "outerGain", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Cone gain multiplier in [0, 1] outside outerConeAngle."},
 			{Name: "farCutoffHz", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 50, Doc: "Distance low-pass cutoff frequency in hertz reached at far (0 disables distance filtering)."},
 			{Name: "doppler", Kind: FieldBool, Default: false, Doc: "Enables Doppler pitch shifting based on relative velocity to the listener."},
 			{Name: "bus", Kind: FieldString, Default: "", Doc: "Optional mixer bus override (empty uses the sound resource bus)."},
 			{Name: "volume", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Playback volume multiplier in [0, 1]."},
-			{Name: "disableOcclusion", Kind: FieldBool, Default: false, Doc: "Opts this 3D emitter out of acoustic occlusion and portal routing when true."},
+			{Name: "disableOcclusion", Kind: FieldBool, Default: false, Doc: "Opts this emitter out of acoustic occlusion and portal routing when true."},
 			{Name: "sourceRadius", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Optional 3D emitter radius in world units for multi-ray soft-edge occlusion sampling (0 uses resource or engine default)."},
 		},
 	}
+}
+
+// AudioListener2DComponentName is the canonical scene YAML component key for a 2D positional audio listener attached to an object.
+const AudioListener2DComponentName = "audio_listener2d"
+
+var audioListener2DRolloffs = []string{"", "linear", "inverse", "exponential"}
+
+// IsAudioListener2DComponent reports whether name is the built-in "audio_listener2d" component type.
+func IsAudioListener2DComponent(name string) bool {
+	return name == AudioListener2DComponentName
+}
+
+// AudioListener2DComponent returns the ComponentType schema for the built-in "audio_listener2d" component.
+//
+// Register it on a ComponentRegistry via RegisterAudioListener2DComponent so ParseWith validates
+// listener fields and rejects unknown keys, invalid rolloff enums, or out-of-range values.
+func AudioListener2DComponent() ComponentType {
+	return ComponentType{
+		Name: AudioListener2DComponentName,
+		Doc:  "2D positional audio listener attached to an object; when current is true, supplies BuiltScene's active sound.Listener2D pose, velocity, and attenuation settings.",
+		Fields: []Field{
+			{Name: "current", Kind: FieldBool, Default: false, Doc: "Activates this 2D audio listener for the scene (when false, falls back to another current listener or the scene camera)."},
+			{Name: "near", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1, Doc: "Distance in world units up to which effects play at full volume (0 disables near plateau)."},
+			{Name: "far", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Distance in world units at and beyond which effects are silent (0 disables distance attenuation)."},
+			{Name: "rolloff", Kind: FieldString, Default: "", Enum: audioListener2DRolloffs, Doc: `Distance attenuation curve: "linear" (default when empty), "inverse", or "exponential".`},
+			{Name: "rolloffFactor", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Steepness factor for inverse (default 1 when 0) and exponential (default 2 when 0) rolloff curves."},
+			{Name: "panWidth", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Lateral distance in world units for full left/right stereo pan (0 uses far)."},
+			{Name: "panningStrength", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Stereo panning strength multiplier in [0, 1] (0 plays centered, 1 uses full panning)."},
+			{Name: "dopplerScale", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Doppler pitch shift multiplier (0 uses default 1)."},
+			{Name: "speedOfSound", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Speed of sound in world units per second for Doppler math (0 uses default 343)."},
+		},
+	}
+}
+
+// RegisterAudioListener2DComponent registers the built-in "audio_listener2d" component type on reg.
+func RegisterAudioListener2DComponent(reg *ComponentRegistry) error {
+	return reg.Register(AudioListener2DComponent())
+}
+
+// AudioListener2DComponentRegistry returns a new ComponentRegistry pre-populated with the built-in "audio_listener2d" component.
+func AudioListener2DComponentRegistry() *ComponentRegistry {
+	reg := NewComponentRegistry()
+	if err := RegisterAudioListener2DComponent(reg); err != nil {
+		panic(err)
+	}
+	return reg
+}
+
+var (
+	builtinAudioListener2DOnce sync.Once
+	builtinAudioListener2DReg  *ComponentRegistry
+)
+
+func getBuiltinAudioListener2DReg() *ComponentRegistry {
+	builtinAudioListener2DOnce.Do(func() {
+		builtinAudioListener2DReg = AudioListener2DComponentRegistry()
+	})
+	return builtinAudioListener2DReg
+}
+
+// AudioListener2DSpec is the validated, resolved configuration of an object's built-in "audio_listener2d" component.
+type AudioListener2DSpec struct {
+	Current            bool
+	Near               float32
+	Far                float32
+	Rolloff            sound.Rolloff
+	HasRolloff         bool
+	RolloffFactor      float32
+	PanWidth           float32
+	PanningStrength    float32
+	HasPanningStrength bool
+	DopplerScale       float32
+	SpeedOfSound       float32
+}
+
+// AudioListener2D is a live 2D audio listener built from an object's built-in "audio_listener2d" component.
+type AudioListener2D struct {
+	Object  *BuiltObject
+	ID      string
+	Spec    AudioListener2DSpec
+	Current bool
+}
+
+// Listener2D returns a sound.Listener2D positioned and rotated at l.Object's current world transform
+// with l.Spec's attenuation, panning, and Doppler settings.
+func (l *AudioListener2D) Listener2D() sound.Listener2D {
+	if l == nil {
+		return sound.Listener2D{}
+	}
+	var pos math2d.Vec2
+	var rot float32
+	if l.Object != nil {
+		pos = l.Object.World.TransformPoint(math2d.V2(0, 0))
+		if _, _, r, _, _, ok := decomposeTRS(l.Object.World); ok {
+			rot = r
+		} else {
+			rot = float32(math.Atan2(float64(l.Object.World.B), float64(l.Object.World.A)))
+		}
+	}
+	return sound.Listener2D{
+		Position:           pos,
+		Rotation:           rot,
+		Near:               l.Spec.Near,
+		Far:                l.Spec.Far,
+		Rolloff:            l.Spec.Rolloff,
+		RolloffFactor:      l.Spec.RolloffFactor,
+		PanWidth:           l.Spec.PanWidth,
+		HasPanningStrength: l.Spec.HasPanningStrength,
+		PanningStrength:    l.Spec.PanningStrength,
+		DopplerScale:       l.Spec.DopplerScale,
+		SpeedOfSound:       l.Spec.SpeedOfSound,
+	}
+}
+
+func checkAudioListener2DCrossFields(objID string, raw any) error {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	resolved, err := getBuiltinAudioListener2DReg().Resolve(AudioListener2DComponentName, m)
+	if err != nil {
+		return nil
+	}
+	near := float32(resolved["near"].(float64))
+	far := float32(resolved["far"].(float64))
+	if far > 0 && near > far {
+		return &ComponentError{
+			Object:    objID,
+			Component: AudioListener2DComponentName,
+			Field:     "near",
+			Msg:       fmt.Sprintf("near %v must not exceed far %v", near, far),
+		}
+	}
+	return nil
+}
+
+func resolveAudioListener2DComponent(objID string, raw any) (AudioListener2DSpec, error) {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return AudioListener2DSpec{}, &ComponentError{
+			Object:    objID,
+			Component: AudioListener2DComponentName,
+			Msg:       fmt.Sprintf("must be a mapping of fields, got %s", describeValue(raw)),
+		}
+	}
+	resolved, err := getBuiltinAudioListener2DReg().Resolve(AudioListener2DComponentName, m)
+	if err != nil {
+		var ce *ComponentError
+		if errors.As(err, &ce) {
+			ce.Object = objID
+		}
+		return AudioListener2DSpec{}, err
+	}
+	near := float32(resolved["near"].(float64))
+	far := float32(resolved["far"].(float64))
+	if far > 0 && near > far {
+		return AudioListener2DSpec{}, &ComponentError{
+			Object:    objID,
+			Component: AudioListener2DComponentName,
+			Field:     "near",
+			Msg:       fmt.Sprintf("near %v must not exceed far %v", near, far),
+		}
+	}
+	rolloff, hasRolloff := parseResourceRolloff(resolved["rolloff"].(string))
+	return AudioListener2DSpec{
+		Current:            resolved["current"].(bool),
+		Near:               near,
+		Far:                far,
+		Rolloff:            rolloff,
+		HasRolloff:         hasRolloff,
+		RolloffFactor:      float32(resolved["rolloffFactor"].(float64)),
+		PanWidth:           float32(resolved["panWidth"].(float64)),
+		PanningStrength:    float32(resolved["panningStrength"].(float64)),
+		HasPanningStrength: true,
+		DopplerScale:       float32(resolved["dopplerScale"].(float64)),
+		SpeedOfSound:       float32(resolved["speedOfSound"].(float64)),
+	}, nil
+}
+
+// ExtractAudioListener2D extracts and validates the built-in "audio_listener2d" component on o.
+// It returns ok=false when o has no "audio_listener2d" component.
+func ExtractAudioListener2D(o *ObjectDoc) (AudioListener2DSpec, bool, error) {
+	if o == nil || len(o.Components) == 0 {
+		return AudioListener2DSpec{}, false, nil
+	}
+	raw, has := o.Components[AudioListener2DComponentName]
+	if !has {
+		return AudioListener2DSpec{}, false, nil
+	}
+	spec, err := resolveAudioListener2DComponent(o.ID, raw)
+	if err != nil {
+		return AudioListener2DSpec{}, false, err
+	}
+	return spec, true, nil
+}
+
+func validateAudioListener2DComponents(doc *SceneDoc) error {
+	var visit func(layerName string, base []string, objs []ObjectDoc) error
+	visit = func(layerName string, base []string, objs []ObjectDoc) error {
+		for i := range objs {
+			o := &objs[i]
+			op := append(base, smallItoa(i))
+			if o.Components != nil {
+				if raw, has := o.Components[AudioListener2DComponentName]; has {
+					where := fmt.Sprintf("layer %q object %q", layerName, o.ID)
+					if _, err := resolveAudioListener2DComponent(o.ID, raw); err != nil {
+						var ce *ComponentError
+						if errors.As(err, &ce) {
+							if ce.Field != "" {
+								return fieldErr(at(op, "components", AudioListener2DComponentName, ce.Field), "sceneformat: %s %s.%s: %s", where, AudioListener2DComponentName, ce.Field, ce.Msg)
+							}
+							return fieldErr(at(op, "components", AudioListener2DComponentName), "sceneformat: %s %s: %s", where, AudioListener2DComponentName, ce.Msg)
+						}
+						return fieldErr(at(op, "components", AudioListener2DComponentName), "sceneformat: %s %s: %v", where, AudioListener2DComponentName, err)
+					}
+				}
+			}
+			if len(o.Children) > 0 {
+				if err := visit(layerName, append(op, "children"), o.Children); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	for li := range doc.Layers {
+		l := &doc.Layers[li]
+		if err := visit(l.Name, []string{"layers", smallItoa(li), "objects"}, l.Objects); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RegisterSoundComponent registers the built-in "sound" component type on reg.
@@ -79,17 +321,26 @@ func getBuiltinSoundReg() *ComponentRegistry {
 // SoundEmitterSpec is the validated, resolved configuration of an object's sound emitter, whether
 // authored via ObjectDoc.Sound or via the registered "sound" component.
 type SoundEmitterSpec struct {
-	Sound            string
-	Autoplay         bool
-	Loop             bool
-	Near             float32
-	Far              float32
-	FarCutoffHz      float32
-	Doppler          bool
-	Bus              string
-	Volume           float32
-	DisableOcclusion bool
-	SourceRadius     float32
+	Sound              string
+	Autoplay           bool
+	Loop               bool
+	Near               float32
+	Far                float32
+	Rolloff            string
+	RolloffFactor      float32
+	PanWidth           float32
+	HasPanningStrength bool
+	PanningStrength    float32
+	HasCone            bool
+	InnerConeAngle     float32
+	OuterConeAngle     float32
+	OuterGain          float32
+	FarCutoffHz        float32
+	Doppler            bool
+	Bus                string
+	Volume             float32
+	DisableOcclusion   bool
+	SourceRadius       float32
 }
 
 // SoundAsset is a resolved playable sound returned by SoundResolver for a scene emitter.
@@ -160,18 +411,47 @@ func resolveSoundComponent(objID string, raw any) (SoundEmitterSpec, error) {
 			Msg:       fmt.Sprintf("near %v must not exceed far %v", near, far),
 		}
 	}
+	innerCone := float32(resolved["innerConeAngle"].(float64))
+	outerCone := float32(resolved["outerConeAngle"].(float64))
+	outerGain := float32(resolved["outerGain"].(float64))
+	_, hasInner := m["innerConeAngle"]
+	_, hasOuter := m["outerConeAngle"]
+	_, hasOuterGain := m["outerGain"]
+	hasCone := hasInner || hasOuter || hasOuterGain
+	if hasCone && innerCone > outerCone {
+		return SoundEmitterSpec{}, &ComponentError{
+			Object:    objID,
+			Component: SoundComponentName,
+			Field:     "innerConeAngle",
+			Msg:       fmt.Sprintf("innerConeAngle %v must not exceed outerConeAngle %v", innerCone, outerCone),
+		}
+	}
+	_, hasPanStrength := m["panningStrength"]
+	panStrength := float32(0)
+	if hasPanStrength {
+		panStrength = float32(resolved["panningStrength"].(float64))
+	}
 	return SoundEmitterSpec{
-		Sound:            pathStr,
-		Autoplay:         resolved["autoplay"].(bool),
-		Loop:             resolved["loop"].(bool),
-		Near:             near,
-		Far:              far,
-		FarCutoffHz:      float32(resolved["farCutoffHz"].(float64)),
-		Doppler:          resolved["doppler"].(bool),
-		Bus:              resolved["bus"].(string),
-		Volume:           float32(resolved["volume"].(float64)),
-		DisableOcclusion: resolved["disableOcclusion"].(bool),
-		SourceRadius:     float32(resolved["sourceRadius"].(float64)),
+		Sound:              pathStr,
+		Autoplay:           resolved["autoplay"].(bool),
+		Loop:               resolved["loop"].(bool),
+		Near:               near,
+		Far:                far,
+		Rolloff:            resolved["rolloff"].(string),
+		RolloffFactor:      float32(resolved["rolloffFactor"].(float64)),
+		PanWidth:           float32(resolved["panWidth"].(float64)),
+		HasPanningStrength: hasPanStrength,
+		PanningStrength:    panStrength,
+		HasCone:            hasCone,
+		InnerConeAngle:     innerCone,
+		OuterConeAngle:     outerCone,
+		OuterGain:          outerGain,
+		FarCutoffHz:        float32(resolved["farCutoffHz"].(float64)),
+		Doppler:            resolved["doppler"].(bool),
+		Bus:                resolved["bus"].(string),
+		Volume:             float32(resolved["volume"].(float64)),
+		DisableOcclusion:   resolved["disableOcclusion"].(bool),
+		SourceRadius:       float32(resolved["sourceRadius"].(float64)),
 	}, nil
 }
 
@@ -199,19 +479,33 @@ func ExtractSoundEmitter(o *ObjectDoc) (SoundEmitterSpec, bool, error) {
 	if vol == 0 {
 		vol = 1
 	}
-	return SoundEmitterSpec{
+	spec := SoundEmitterSpec{
 		Sound:            o.Sound.Sound,
 		Autoplay:         o.Sound.Autoplay,
 		Loop:             o.Sound.Loop,
 		Near:             o.Sound.Near,
 		Far:              o.Sound.Far,
+		Rolloff:          o.Sound.Rolloff,
+		RolloffFactor:    o.Sound.RolloffFactor,
+		PanWidth:         o.Sound.PanWidth,
 		FarCutoffHz:      o.Sound.FarCutoffHz,
 		Doppler:          o.Sound.Doppler,
 		Bus:              o.Sound.Bus,
 		Volume:           vol,
 		DisableOcclusion: o.Sound.DisableOcclusion,
 		SourceRadius:     o.Sound.SourceRadius,
-	}, true, nil
+	}
+	if o.Sound.PanningStrength != nil {
+		spec.HasPanningStrength = true
+		spec.PanningStrength = *o.Sound.PanningStrength
+	}
+	if o.Sound.Cone != nil {
+		spec.HasCone = true
+		spec.InnerConeAngle = o.Sound.Cone.Inner
+		spec.OuterConeAngle = o.Sound.Cone.Outer
+		spec.OuterGain = o.Sound.Cone.OuterGain
+	}
+	return spec, true, nil
 }
 
 func parseResourceRolloff(name string) (sound.Rolloff, bool) {
@@ -253,6 +547,9 @@ func effectiveEmitterParams(spec SoundEmitterSpec, res *resource.Sound, listener
 	if spec.Far > 0 {
 		far = spec.Far
 	}
+	if r, ok := parseResourceRolloff(spec.Rolloff); ok {
+		rolloff, hasRolloff = r, true
+	}
 	if spec.FarCutoffHz > 0 {
 		farCutoffHz = spec.FarCutoffHz
 	}
@@ -262,23 +559,52 @@ func effectiveEmitterParams(spec SoundEmitterSpec, res *resource.Sound, listener
 	return near, far, farCutoffHz, rolloff, hasRolloff, doppler
 }
 
+func effectiveEmitterCone(spec SoundEmitterSpec, res *resource.Sound) (inner, outer, outerGain float32, ok bool) {
+	if spec.HasCone {
+		return spec.InnerConeAngle, spec.OuterConeAngle, spec.OuterGain, spec.OuterConeAngle > 0
+	}
+	if res != nil && res.Spatial != nil && res.Spatial.Cone != nil {
+		c := res.Spatial.Cone
+		return c.Inner, c.Outer, c.OuterGain, c.Outer > 0
+	}
+	return 0, 0, 0, false
+}
+
+func emitter2DForward(bo *BuiltObject) math2d.Vec2 {
+	if bo == nil {
+		return math2d.V2(1, 0)
+	}
+	fwd := bo.World.TransformVector(math2d.V2(1, 0))
+	if isFinite(fwd.X) && isFinite(fwd.Y) && math.Hypot(float64(fwd.X), float64(fwd.Y)) > 1e-6 {
+		return fwd
+	}
+	if bo.Doc != nil && isFinite(bo.Doc.Rotation) {
+		sin, cos := math.Sincos(float64(bo.Doc.Rotation))
+		return math2d.V2(float32(cos), float32(sin))
+	}
+	return math2d.V2(1, 0)
+}
+
 // SoundEmitter2D is a live 2D scene sound emitter built from ObjectDoc.Sound or components.sound.
 // Update tracks the object's world position and velocity, culls playback outside Far so culled
 // emitters hold no voice, and automatically restarts looping emitters when the listener returns.
 type SoundEmitter2D struct {
-	Object     *BuiltObject
-	ID         string
-	Spec       SoundEmitterSpec
-	Asset      SoundAsset
-	pb         *sound.Playback2D
-	active     bool
-	playedOnce bool
-	culled     bool
-	pos        math2d.Vec2
-	prevPos    math2d.Vec2
-	hasPrevPos bool
-	vel        math2d.Vec2
-	cutoffHz   float32
+	Object            *BuiltObject
+	ID                string
+	Spec              SoundEmitterSpec
+	Asset             SoundAsset
+	pb                *sound.Playback2D
+	active            bool
+	playedOnce        bool
+	culled            bool
+	pos               math2d.Vec2
+	prevPos           math2d.Vec2
+	hasPrevPos        bool
+	vel               math2d.Vec2
+	cutoffHz          float32
+	occlusion         float32
+	occlusionCutoffHz float32
+	hasSceneOcclusion bool
 }
 
 func newSoundEmitter2D(bo *BuiltObject, spec SoundEmitterSpec, asset SoundAsset) *SoundEmitter2D {
@@ -351,7 +677,8 @@ func (e *SoundEmitter2D) Velocity() math2d.Vec2 {
 	return e.vel
 }
 
-// CutoffHz returns the emitter's latest computed distance low-pass cutoff in hertz (0 when bypassed).
+// CutoffHz returns the emitter's latest computed low-pass cutoff in hertz (combining distance
+// rolloff and 2D occlusion filtering; 0 when bypassed).
 func (e *SoundEmitter2D) CutoffHz() float32 {
 	if e == nil {
 		return 0
@@ -359,10 +686,56 @@ func (e *SoundEmitter2D) CutoffHz() float32 {
 	return e.cutoffHz
 }
 
+// Occlusion returns the emitter's latest 2D occlusion factor in [0, 1] (0 clear, 1 fully occluded).
+func (e *SoundEmitter2D) Occlusion() float32 {
+	if e == nil {
+		return 0
+	}
+	return e.occlusion
+}
+
+// SetOcclusion sets a 2D occlusion factor in [0, 1] and optional low-pass cutoff frequency in hertz
+// on e and its active playback immediately.
+func (e *SoundEmitter2D) SetOcclusion(factor, cutoffHz float32) {
+	if e == nil {
+		return
+	}
+	if !isFinite(factor) || factor <= 0 {
+		factor = 0
+	} else if factor > 1 {
+		factor = 1
+	}
+	if !isFinite(cutoffHz) || cutoffHz <= 0 {
+		cutoffHz = 0
+	}
+	e.occlusion = factor
+	e.occlusionCutoffHz = cutoffHz
+	e.hasSceneOcclusion = false
+	if e.pb != nil && !e.pb.Ended() {
+		e.pb.SetOcclusion(factor, cutoffHz)
+		e.cutoffHz = e.pb.CutoffHz()
+	}
+}
+
+func (e *SoundEmitter2D) occlusionDisabled() bool {
+	if e == nil {
+		return true
+	}
+	if e.Spec.DisableOcclusion {
+		return true
+	}
+	return e.Asset.Resource != nil && e.Asset.Resource.Spatial != nil &&
+		e.Asset.Resource.Spatial.Occlusion != nil && e.Asset.Resource.Spatial.Occlusion.Disabled
+}
+
 // Update refreshes e against listener over elapsed time dt: updates world position and velocity,
 // stops and releases playback outside Far, restarts looping emitters on re-entry, and updates live
-// pan, volume, Doppler pitch, and distance low-pass cutoff.
+// pan, volume, directional cone, Doppler pitch, and distance low-pass cutoff.
 func (e *SoundEmitter2D) Update(listener sound.Listener2D, dt time.Duration) {
+	e.updateWithOcclusion(listener, dt, nil, false)
+}
+
+func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.Duration, occFn func(listenerPos, sourcePos core.Point) (factor, cutoffHz float32), fromScene bool) {
 	if e == nil {
 		return
 	}
@@ -401,6 +774,30 @@ func (e *SoundEmitter2D) Update(listener sound.Listener2D, dt time.Duration) {
 	e.culled = false
 	e.cutoffHz = sound.DistanceCutoffHz(float32(d), near, far, farCutoffHz)
 
+	if fromScene {
+		if occFn != nil && !e.occlusionDisabled() {
+			factor, cutoff := occFn(
+				core.Point{X: core.Points(listener.Position.X), Y: core.Points(listener.Position.Y)},
+				core.Point{X: core.Points(pos.X), Y: core.Points(pos.Y)},
+			)
+			if !isFinite(factor) || factor <= 0 {
+				factor = 0
+			} else if factor > 1 {
+				factor = 1
+			}
+			if !isFinite(cutoff) || cutoff <= 0 {
+				cutoff = 0
+			}
+			e.occlusion = factor
+			e.occlusionCutoffHz = cutoff
+			e.hasSceneOcclusion = true
+		} else if e.hasSceneOcclusion {
+			e.occlusion = 0
+			e.occlusionCutoffHz = 0
+			e.hasSceneOcclusion = false
+		}
+	}
+
 	if !e.active || !e.Asset.Valid() {
 		if e.pb != nil {
 			e.pb.Stop()
@@ -410,13 +807,23 @@ func (e *SoundEmitter2D) Update(listener sound.Listener2D, dt time.Duration) {
 	}
 
 	spatial := sound.Spatial2DOptions{
-		Near:        near,
-		Far:         far,
-		HasRolloff:  hasRolloff,
-		Rolloff:     rolloff,
-		Velocity:    e.vel,
-		Doppler:     doppler,
-		FarCutoffHz: farCutoffHz,
+		Near:               near,
+		Far:                far,
+		HasRolloff:         hasRolloff,
+		Rolloff:            rolloff,
+		RolloffFactor:      e.Spec.RolloffFactor,
+		PanWidth:           e.Spec.PanWidth,
+		HasPanningStrength: e.Spec.HasPanningStrength,
+		PanningStrength:    e.Spec.PanningStrength,
+		Velocity:           e.vel,
+		Doppler:            doppler,
+		FarCutoffHz:        farCutoffHz,
+	}
+	if inner, outer, outerGain, hasCone := effectiveEmitterCone(e.Spec, e.Asset.Resource); hasCone {
+		spatial.SourceForward = emitter2DForward(e.Object)
+		spatial.InnerConeAngle = inner
+		spatial.OuterConeAngle = outer
+		spatial.OuterGain = outerGain
 	}
 
 	if e.pb != nil && !e.pb.Ended() {
@@ -424,6 +831,7 @@ func (e *SoundEmitter2D) Update(listener sound.Listener2D, dt time.Duration) {
 		e.pb.SetVelocity(e.vel)
 		e.pb.SetPosition(pos)
 		e.pb.SetListener(listener)
+		e.pb.SetOcclusion(e.occlusion, e.occlusionCutoffHz)
 		e.cutoffHz = e.pb.CutoffHz()
 		return
 	}
@@ -432,6 +840,10 @@ func (e *SoundEmitter2D) Update(listener sound.Listener2D, dt time.Duration) {
 		return
 	}
 	e.start(listener, pos, spatial)
+	if e.pb != nil && !e.pb.Ended() && (e.occlusion > 0 || e.occlusionCutoffHz > 0) {
+		e.pb.SetOcclusion(e.occlusion, e.occlusionCutoffHz)
+		e.cutoffHz = e.pb.CutoffHz()
+	}
 }
 
 func (e *SoundEmitter2D) start(listener sound.Listener2D, pos math2d.Vec2, spatial sound.Spatial2DOptions) {
@@ -623,20 +1035,21 @@ func (e *SoundEmitter3D) Update(listener sound.Listener3D, dt time.Duration) {
 		Far:              far,
 		HasRolloff:       hasRolloff,
 		Rolloff:          rolloff,
+		RolloffFactor:    e.Spec.RolloffFactor,
 		Velocity:         e.vel,
 		Doppler:          doppler,
 		FarCutoffHz:      farCutoffHz,
 		DisableOcclusion: e.Spec.DisableOcclusion,
 		SourceRadius:     e.Spec.SourceRadius,
 	}
+	if inner, outer, outerGain, hasCone := effectiveEmitterCone(e.Spec, e.Asset.Resource); hasCone {
+		fwd := wt.Rot.RotateVec3(math3d.Vec3{Z: -1})
+		spatial.SourceForward = sound.Vec3(fwd)
+		spatial.InnerConeAngle = inner
+		spatial.OuterConeAngle = outer
+		spatial.OuterGain = outerGain
+	}
 	if e.Asset.Resource != nil && e.Asset.Resource.Spatial != nil {
-		if cone := e.Asset.Resource.Spatial.Cone; cone != nil {
-			fwd := wt.Rot.RotateVec3(math3d.Vec3{Z: -1})
-			spatial.SourceForward = sound.Vec3(fwd)
-			spatial.InnerConeAngle = cone.Inner
-			spatial.OuterConeAngle = cone.Outer
-			spatial.OuterGain = cone.OuterGain
-		}
 		if occ := e.Asset.Resource.Spatial.Occlusion; occ != nil {
 			if occ.Disabled {
 				spatial.DisableOcclusion = true
@@ -1342,7 +1755,7 @@ func (s *BuiltScene) UpdateSounds(listener sound.Listener2D, dt time.Duration) {
 			}
 			continue
 		}
-		em.Update(listener, dt)
+		em.updateWithOcclusion(listener, dt, s.SoundOcclusion2D, true)
 	}
 	if s.SoundZones != nil {
 		s.SoundZones.Step2D(listener.Position, dt)
@@ -1417,4 +1830,434 @@ func (s *BuiltScene) removeSoundEmitter(bo *BuiltObject) {
 	}
 	clear(s.SoundEmitters[n:])
 	s.SoundEmitters = s.SoundEmitters[:n]
+}
+
+func extractSubtreeAudioListeners2D(layerName string, objs []*BuiltObject, attach bool) ([]*AudioListener2D, error) {
+	var out []*AudioListener2D
+	var visit func(list []*BuiltObject) error
+	visit = func(list []*BuiltObject) error {
+		for _, bo := range list {
+			spec, has, err := ExtractAudioListener2D(bo.Doc)
+			if err != nil {
+				return objectErr(layerName, bo.ID, err)
+			}
+			if has {
+				al := &AudioListener2D{
+					Object:  bo,
+					ID:      bo.ID,
+					Spec:    spec,
+					Current: spec.Current,
+				}
+				if attach {
+					bo.AudioListener2D = al
+				}
+				out = append(out, al)
+			}
+			if len(bo.Children) > 0 {
+				if err := visit(bo.Children); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := visit(objs); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func extractBuiltAudioListeners2D(built *BuiltScene) ([]*AudioListener2D, error) {
+	var out []*AudioListener2D
+	for _, bl := range built.Layers {
+		ls, err := extractSubtreeAudioListeners2D(bl.Name, bl.Objects, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ls...)
+	}
+	return out, nil
+}
+
+func (s *BuiltScene) removeAudioListener2D(bo *BuiltObject) {
+	if s == nil || bo == nil || bo.AudioListener2D == nil {
+		return
+	}
+	al := bo.AudioListener2D
+	bo.AudioListener2D = nil
+	n := 0
+	for _, cur := range s.AudioListeners2D {
+		if cur == al {
+			continue
+		}
+		s.AudioListeners2D[n] = cur
+		n++
+	}
+	clear(s.AudioListeners2D[n:])
+	s.AudioListeners2D = s.AudioListeners2D[:n]
+	if s.listener2DSource == al {
+		s.resetListener2DVelocity()
+	}
+}
+
+// ActiveAudioListener2D returns the active "audio_listener2d" component marked Current on an alive,
+// active object, or nil when none is active (causing BuiltScene.Update to fall back to Camera).
+// When multiple listeners are marked Current, the first active one in document order wins.
+func (s *BuiltScene) ActiveAudioListener2D() *AudioListener2D {
+	if s == nil {
+		return nil
+	}
+	for _, al := range s.AudioListeners2D {
+		if al == nil || !al.Current || al.Object == nil || al.Object.isDead() || !al.Object.Active() {
+			continue
+		}
+		return al
+	}
+	return nil
+}
+
+// SetCurrentAudioListener2D makes the "audio_listener2d" on objectID the scene's sole current 2D
+// audio listener (or clears all listeners back to camera fallback when objectID is empty), resetting
+// velocity tracking so switching listeners never causes a Doppler teleport spike.
+// It reports whether objectID matched an existing listener (or was empty).
+func (s *BuiltScene) SetCurrentAudioListener2D(objectID string) bool {
+	if s == nil {
+		return false
+	}
+	if objectID == "" {
+		for _, al := range s.AudioListeners2D {
+			if al != nil {
+				al.Current = false
+			}
+		}
+		s.resetListener2DVelocity()
+		return true
+	}
+	found := false
+	for _, al := range s.AudioListeners2D {
+		if al == nil || al.Object == nil || al.Object.isDead() {
+			continue
+		}
+		if al.ID == objectID {
+			al.Current = true
+			found = true
+		} else {
+			al.Current = false
+		}
+	}
+	if found {
+		s.resetListener2DVelocity()
+	}
+	return found
+}
+
+type manualListener2DSource struct{}
+
+func (s *BuiltScene) resetListener2DVelocity() {
+	s.listener2DSource = nil
+	s.listener2DPrevPos = math2d.Vec2{}
+	s.listener2DHasPrev = false
+	s.listener2DVel = math2d.Vec2{}
+}
+
+func (s *BuiltScene) trackListener2DVelocity(source any, pos math2d.Vec2, dt time.Duration) math2d.Vec2 {
+	if !isFinite(pos.X) || !isFinite(pos.Y) {
+		s.resetListener2DVelocity()
+		return math2d.Vec2{}
+	}
+	if !s.listener2DHasPrev || s.listener2DSource != source {
+		s.listener2DSource = source
+		s.listener2DPrevPos = pos
+		s.listener2DHasPrev = true
+		s.listener2DVel = math2d.Vec2{}
+		return math2d.Vec2{}
+	}
+	if dt <= 0 {
+		s.listener2DPrevPos = pos
+		s.listener2DVel = math2d.Vec2{}
+		return math2d.Vec2{}
+	}
+	secs := dt.Seconds()
+	vx := (float64(pos.X) - float64(s.listener2DPrevPos.X)) / secs
+	vy := (float64(pos.Y) - float64(s.listener2DPrevPos.Y)) / secs
+	s.listener2DPrevPos = pos
+	if math.IsNaN(vx) || math.IsInf(vx, 0) || math.IsNaN(vy) || math.IsInf(vy, 0) {
+		s.listener2DVel = math2d.Vec2{}
+		return math2d.Vec2{}
+	}
+	v := math2d.V2(float32(vx), float32(vy))
+	if !isFinite(v.X) || !isFinite(v.Y) {
+		s.listener2DVel = math2d.Vec2{}
+		return math2d.Vec2{}
+	}
+	s.listener2DVel = v
+	return v
+}
+
+func (s *BuiltScene) resolveListener2D(dt time.Duration) sound.Listener2D {
+	if s.SoundListener2D != nil {
+		s.listener2DSource = manualListener2DSource{}
+		s.listener2DHasPrev = false
+		s.listener2DVel = math2d.Vec2{}
+		return *s.SoundListener2D
+	}
+	if al := s.ActiveAudioListener2D(); al != nil {
+		l := al.Listener2D()
+		l.Velocity = s.trackListener2DVelocity(al, l.Position, dt)
+		return l
+	}
+	var l sound.Listener2D
+	if s.SoundMixer != nil {
+		l = s.SoundMixer.Listener2D()
+	}
+	if s.Camera != nil {
+		l.Position = math2d.V2(s.Camera.X, s.Camera.Y)
+		l.Rotation = s.Camera.Rotation
+		l.Velocity = s.trackListener2DVelocity(s.Camera, l.Position, dt)
+	} else {
+		s.resetListener2DVelocity()
+	}
+	return l
+}
+
+const (
+	// DefaultSoundOcclusion2DFactor is the default single-wall occlusion factor in [0, 1] used by
+	// PhysicsSoundOcclusion2D and Lights2DSoundOcclusion2D when SoundOcclusion2DConfig.FactorPerWall <= 0.
+	DefaultSoundOcclusion2DFactor float32 = 0.5
+	// DefaultSoundOcclusion2DCutoffHz is the default single-wall low-pass cutoff frequency in hertz used by
+	// PhysicsSoundOcclusion2D and Lights2DSoundOcclusion2D when SoundOcclusion2DConfig.CutoffHz <= 0.
+	DefaultSoundOcclusion2DCutoffHz float32 = 1200
+)
+
+// SoundOcclusion2DConfig configures attenuation and low-pass muffling per intersected obstacle for
+// PhysicsSoundOcclusion2D and Lights2DSoundOcclusion2D.
+type SoundOcclusion2DConfig struct {
+	// FactorPerWall is the occlusion factor in [0, 1] applied for one blocking obstacle (<= 0 or
+	// non-finite defaults to DefaultSoundOcclusion2DFactor, 0.5). Multiple obstacles compound via
+	// 1 - (1 - FactorPerWall)^walls.
+	FactorPerWall float32
+	// CutoffHz is the low-pass cutoff frequency in hertz for one obstacle (<= 0 or non-finite
+	// defaults to DefaultSoundOcclusion2DCutoffHz, 1200). Additional obstacles scale by 1 / sqrt(walls),
+	// clamped to at least 120 Hz.
+	CutoffHz float32
+	// DisableLowPass disables occlusion low-pass filtering (always returning cutoffHz 0) when true.
+	DisableLowPass bool
+	// MaxWalls caps the number of obstacles counted along one listener-to-source segment (<= 0 defaults to 4).
+	MaxWalls int
+	// QueryMask selects which physics.World targets block sound in PhysicsSoundOcclusion2D
+	// (0 defaults to physics.QueryBodies|physics.QueryTiles).
+	QueryMask physics.QueryMask
+	// LayerMask selects which physics.LayerMask layers block sound in PhysicsSoundOcclusion2D
+	// (0 defaults to physics.LayerAll).
+	LayerMask physics.LayerMask
+	// LightMask selects which lights2d.Occluder masks block sound in Lights2DSoundOcclusion2D
+	// (0 matches every occluder).
+	LightMask uint32
+	// IgnoreBody optionally skips specific physics bodies in PhysicsSoundOcclusion2D (for example the
+	// listener's player collider or an emitter's own body).
+	IgnoreBody func(*physics.Body) bool
+}
+
+func computeSoundOcclusion2D(walls int, cfg SoundOcclusion2DConfig) (factor, cutoffHz float32) {
+	if walls <= 0 {
+		return 0, 0
+	}
+	maxWalls := cfg.MaxWalls
+	if maxWalls <= 0 {
+		maxWalls = 4
+	}
+	if walls > maxWalls {
+		walls = maxWalls
+	}
+	perWall := float64(cfg.FactorPerWall)
+	if math.IsNaN(perWall) || math.IsInf(perWall, 0) || perWall <= 0 {
+		perWall = float64(DefaultSoundOcclusion2DFactor)
+	} else if perWall > 1 {
+		perWall = 1
+	}
+	trans := math.Pow(1-perWall, float64(walls))
+	factor = float32(min(max(1-trans, 0), 1))
+	if cfg.DisableLowPass {
+		return factor, 0
+	}
+	baseCutoff := float64(cfg.CutoffHz)
+	if math.IsNaN(baseCutoff) || math.IsInf(baseCutoff, 0) || baseCutoff <= 0 {
+		baseCutoff = float64(DefaultSoundOcclusion2DCutoffHz)
+	}
+	cutoff := baseCutoff / math.Sqrt(float64(walls))
+	cutoffHz = float32(min(max(cutoff, 120.0), 20000.0))
+	return factor, cutoffHz
+}
+
+// PhysicsSoundOcclusion2D returns a BuiltScene.SoundOcclusion2D callback backed by world.RaycastLayer.
+// Distinct hit bodies (filtered by cfg.IgnoreBody) and solid tile hits compound occlusion gain and
+// low-pass muffling according to cfg. A nil world returns a callback that always reports unobstructed (0, 0).
+func PhysicsSoundOcclusion2D(world *physics.World, cfg SoundOcclusion2DConfig) func(listenerPos, sourcePos core.Point) (factor, cutoffHz float32) {
+	if world == nil {
+		return func(core.Point, core.Point) (float32, float32) { return 0, 0 }
+	}
+	mask := cfg.QueryMask
+	if mask == 0 {
+		mask = physics.QueryBodies | physics.QueryTiles
+	}
+	layerMask := cfg.LayerMask
+	if layerMask == 0 {
+		layerMask = physics.LayerAll
+	}
+	maxWalls := cfg.MaxWalls
+	if maxWalls <= 0 {
+		maxWalls = 4
+	}
+	return func(listenerPos, sourcePos core.Point) (float32, float32) {
+		if !isFinite(float32(listenerPos.X)) || !isFinite(float32(listenerPos.Y)) ||
+			!isFinite(float32(sourcePos.X)) || !isFinite(float32(sourcePos.Y)) {
+			return 0, 0
+		}
+		if listenerPos == sourcePos {
+			return 0, 0
+		}
+		hits := world.RaycastLayer(listenerPos, sourcePos, mask, layerMask)
+		if len(hits) == 0 {
+			return 0, 0
+		}
+		var seenBodies map[*physics.Body]struct{}
+		walls := 0
+		for _, h := range hits {
+			if h.Body != nil {
+				if cfg.IgnoreBody != nil && cfg.IgnoreBody(h.Body) {
+					continue
+				}
+				if seenBodies == nil {
+					seenBodies = make(map[*physics.Body]struct{}, 4)
+				}
+				if _, dup := seenBodies[h.Body]; dup {
+					continue
+				}
+				seenBodies[h.Body] = struct{}{}
+			}
+			walls++
+			if walls >= maxWalls {
+				break
+			}
+		}
+		return computeSoundOcclusion2D(walls, cfg)
+	}
+}
+
+// Lights2DSoundOcclusion2D returns a BuiltScene.SoundOcclusion2D callback that tests the
+// listener-to-source segment against lights.Occluders (built from built-in "occluder2d" components
+// and tilemap occluders). Each intersected occluder counts as one wall up to cfg.MaxWalls.
+// A nil lights scene returns a callback that always reports unobstructed (0, 0).
+func Lights2DSoundOcclusion2D(lights *lights2d.Scene, cfg SoundOcclusion2DConfig) func(listenerPos, sourcePos core.Point) (factor, cutoffHz float32) {
+	if lights == nil {
+		return func(core.Point, core.Point) (float32, float32) { return 0, 0 }
+	}
+	maxWalls := cfg.MaxWalls
+	if maxWalls <= 0 {
+		maxWalls = 4
+	}
+	return func(listenerPos, sourcePos core.Point) (float32, float32) {
+		if !isFinite(float32(listenerPos.X)) || !isFinite(float32(listenerPos.Y)) ||
+			!isFinite(float32(sourcePos.X)) || !isFinite(float32(sourcePos.Y)) {
+			return 0, 0
+		}
+		if listenerPos == sourcePos {
+			return 0, 0
+		}
+		walls := 0
+		for _, occ := range lights.Occluders {
+			if cfg.LightMask != 0 && (occ.EffectiveLightMask()&cfg.LightMask) == 0 {
+				continue
+			}
+			if occluderBlocksSegment2D(occ, listenerPos, sourcePos) {
+				walls++
+				if walls >= maxWalls {
+					break
+				}
+			}
+		}
+		return computeSoundOcclusion2D(walls, cfg)
+	}
+}
+
+func occluderBlocksSegment2D(occ lights2d.Occluder, from, to core.Point) bool {
+	ax, ay := float64(from.X), float64(from.Y)
+	bx, by := float64(to.X), float64(to.Y)
+	for _, seg := range occ.Segments {
+		if segmentsIntersect2D(ax, ay, bx, by, float64(seg.A.X), float64(seg.A.Y), float64(seg.B.X), float64(seg.B.Y)) {
+			return true
+		}
+	}
+	n := len(occ.Vertices)
+	if n >= 2 {
+		edges := n
+		if n == 2 {
+			edges = 1
+		}
+		for i := range edges {
+			p0 := occ.Vertices[i]
+			p1 := occ.Vertices[(i+1)%n]
+			if segmentsIntersect2D(ax, ay, bx, by, float64(p0.X), float64(p0.Y), float64(p1.X), float64(p1.Y)) {
+				return true
+			}
+		}
+		if n >= 3 && pointInPolygon2D(ax, ay, occ.Vertices) {
+			return true
+		}
+	}
+	return false
+}
+
+func orient2D(ax, ay, bx, by, cx, cy float64) float64 {
+	return (bx-ax)*(cy-ay) - (by-ay)*(cx-ax)
+}
+
+func pointOnSegment2D(px, py, ax, ay, bx, by float64) bool {
+	const eps = 1e-9
+	return px >= min(ax, bx)-eps && px <= max(ax, bx)+eps &&
+		py >= min(ay, by)-eps && py <= max(ay, by)+eps
+}
+
+func segmentsIntersect2D(ax, ay, bx, by, cx, cy, dx, dy float64) bool {
+	const eps = 1e-9
+	if max(ax, bx)+eps < min(cx, dx) || max(cx, dx)+eps < min(ax, bx) ||
+		max(ay, by)+eps < min(cy, dy) || max(cy, dy)+eps < min(ay, by) {
+		return false
+	}
+	o1 := orient2D(ax, ay, bx, by, cx, cy)
+	o2 := orient2D(ax, ay, bx, by, dx, dy)
+	o3 := orient2D(cx, cy, dx, dy, ax, ay)
+	o4 := orient2D(cx, cy, dx, dy, bx, by)
+	if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+		((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps)) {
+		return true
+	}
+	if math.Abs(o1) <= eps && pointOnSegment2D(cx, cy, ax, ay, bx, by) {
+		return true
+	}
+	if math.Abs(o2) <= eps && pointOnSegment2D(dx, dy, ax, ay, bx, by) {
+		return true
+	}
+	if math.Abs(o3) <= eps && pointOnSegment2D(ax, ay, cx, cy, dx, dy) {
+		return true
+	}
+	if math.Abs(o4) <= eps && pointOnSegment2D(bx, by, cx, cy, dx, dy) {
+		return true
+	}
+	return false
+}
+
+func pointInPolygon2D(px, py float64, verts []core.Point) bool {
+	inside := false
+	n := len(verts)
+	j := n - 1
+	for i := range n {
+		xi, yi := float64(verts[i].X), float64(verts[i].Y)
+		xj, yj := float64(verts[j].X), float64(verts[j].Y)
+		if ((yi > py) != (yj > py)) && px < (xj-xi)*(py-yi)/(yj-yi)+xi {
+			inside = !inside
+		}
+		j = i
+	}
+	return inside
 }

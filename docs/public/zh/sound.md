@@ -151,10 +151,11 @@ hit.PlayAt(listener, math2d.V2(enemy.X, enemy.Y), audio.Voice{Volume: 0.9})
 ```
 
 - `Position` 和 `Rotation` 跟随摄像机，例如取 `tilemap.Camera` 的 `X`、`Y` 和 `Rotation`，这样摄像机旋转时左右仍按画面来算。距离以世界单位计，不受摄像机缩放影响。
-- `Gain(pos)` 在 `Near` 以内为 `1`，在 `Far` 及更远处为 `0`，两者之间按 `Rolloff` 衰减：`RolloffLinear`（默认）为直线下降，`RolloffInverse` 按 `Near / 距离` 下降并重新缩放使其在 `Far` 处恰好为 `0`，`RolloffExponential` 按 `(Near / 距离)^2` 下降并重新缩放使其在 `Far` 处为 `0`。`Far` 不大于 `Near`、为无穷大或 `NaN` 时关闭距离衰减。
-- `Pan(pos)` 是音效在画面横向上的偏移除以 `PanWidth`，限制在 `[-1, 1]`；`PanWidth` 为 `0` 时取 `Far`。正上方或正下方的音效居中播放。
+- `Gain(pos)` 在 `Near` 以内为 `1`，在 `Far` 及更远处为 `0`，两者之间按 `Rolloff` 衰减：`RolloffLinear`（默认）为直线下降，`RolloffInverse` 按 `RolloffFactor`（默认 `1`）塑形并重新缩放使其在 `Far` 处恰好为 `0`，`RolloffExponential` 按 `RolloffFactor`（默认 `2`）塑形并重新缩放使其在 `Far` 处恰好为 `0`。`Far` 不大于 `Near`、为无穷大或 `NaN` 时关闭距离衰减。
+- `Pan(pos)` 是音效在画面横向上的偏移除以 `PanWidth`，先限制在 `[-1, 1]` 再乘以 `[0, 1]` 范围内的 `PanningStrength`（默认 `1`；设置 `HasPanningStrength: true, PanningStrength: 0` 可居中播放，或设为 `0.5` 等比例避免离屏声源 100% 硬声像偏移）。`PanWidth` 为 `0` 时取 `Far`。正上方或正下方的音效居中播放。
+- `Spatialize(pos, opts)` / `Spatialize2D` 与 `VoiceWithOptions(pos, v, opts)` 支持单声源 `Spatial2DOptions` 覆盖（`Near`、`Far`、`Rolloff`、`RolloffFactor`、`PanWidth`、`PanningStrength`）以及 2D 定向声锥（`SourceForward`、`InnerConeAngle`、`OuterConeAngle`、`OuterGain`）。
 - `PlayAt(l, pos, v)` 播放一次性发声，以 `v.Volume * l.Gain(pos)` 并用 `l.Pan(pos)` 替换 `v.Pan`。超出 `Far` 时返回 `false`、不播放，因此听不到的音效不会占用发声数，也不计入 `Limit`。
-- `Play2D(l, pos, v)`（以及 `Play2DWith` / `Play2DOptions`）返回实时 `*Playback2D` 句柄，可在播放期间更新位置（`SetPosition`）、速度（`SetVelocity`）、多普勒开关（`SetDoppler`）与距离低通截止频率（`SetFarCutoffHz`）。调用 `Mixer.SetListener2D(l)` 会立即刷新所有活跃 `Playback2D` 的音量、实时立体声声像（`audio.Playback.SetPan`）、多普勒速率与距离低通截止频率。
+- `Play2D(l, pos, v)`（以及 `Play2DWith` / `Play2DOptions`）返回实时 `*Playback2D` 句柄，可在播放期间更新位置（`SetPosition`）、速度（`SetVelocity`）、空间选项（`SetOptions`）、多普勒开关（`SetDoppler`）、距离低通截止频率（`SetFarCutoffHz`）以及 2D 遮挡（`SetOcclusion(factor, cutoffHz)`）。调用 `Mixer.SetListener2D(l)` 会立即刷新所有活跃 `Playback2D` 的音量、实时立体声声像（`audio.Playback.SetPan`）、多普勒速率与有效低通截止频率（距离与遮挡正截止频率中的较小值，在软件混音发声上实时生效）。
 - `Cue.PlayAt(l, pos)` 与 `Cue.Play2D(l, pos)` 选出 cue 的下一个变体，并以该变体的音量和音高在 `pos` 处播放。
 - `Voice(pos, v)` 返回 `PlayAt` 会使用的 voice，用于直接播放 `audio.Sound`。音效听不到时会设置 `Muted`，因为 `audio` 会把音量 `0` 当作满音量播放。
 - 摄像机旋转只影响声像，距离不受其影响；`Rotation` 为无穷大或 `NaN` 时按 `0` 处理。

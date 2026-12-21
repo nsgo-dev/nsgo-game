@@ -79,6 +79,8 @@ func builtinParamComponents() *ComponentRegistry {
 		_ = RegisterNavLink(reg)
 		_ = RegisterCoverPoint(reg)
 		_ = RegisterOnScreen(reg)
+		_ = RegisterSoundComponent(reg)
+		_ = RegisterAudioListener2DComponent(reg)
 		_ = RegisterMapEventComponent(reg)
 		builtinParamComponentsReg = reg
 	})
