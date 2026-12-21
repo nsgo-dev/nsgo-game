@@ -25,10 +25,13 @@ type billboardPipeKey struct {
 
 // gpuLabel3D holds the GPU resources of one Label3D: an atlas and a glyph batch for each page of its font.
 type gpuLabel3D struct {
-	src     *Label3D
-	atlases []*render3d.GPUSDFTextAtlas
-	batches []*render3d.GPUSDFTextBatch
-	quads   []text.WorldQuad
+	src      *Label3D
+	slot     uint32
+	index    int
+	atlases  []*render3d.GPUSDFTextAtlas
+	batches  []*render3d.GPUSDFTextBatch
+	pageRevs []uint64
+	quads    []text.WorldQuad
 }
 
 // gpuSprite3D holds the GPU resources of one Sprite3D.
@@ -61,21 +64,10 @@ func (r *Renderer) setupHandleBillboards(slot uint32, b *Built) error {
 		if l == nil || l.Font == nil {
 			continue
 		}
-		gl := gpuLabel3D{src: l}
-		for page := range l.Font.PageCount() {
-			label := fmt.Sprintf("%s.label3d.%d.%d.%d", r.label, slot, i, page)
-			atlas, err := render3d.NewGPUSDFTextAtlas(nil, r.dev, l.Font, page, render3d.GPUSDFTextAtlasOptions{Label: label, Retained: retained})
-			if err != nil {
-				closeLabel3D(&gl)
-				return fmt.Errorf("scenemodel: object %q label3d atlas: %w", l.Object, err)
-			}
-			gl.atlases = append(gl.atlases, atlas)
-			batch, err := render3d.NewGPUSDFTextBatch(nil, r.dev, render3d.GPUSDFTextBatchOptions{Label: label + ".glyphs", Capacity: max(len(l.Doc.Text), 1), Retained: retained})
-			if err != nil {
-				closeLabel3D(&gl)
-				return fmt.Errorf("scenemodel: object %q label3d glyph buffer: %w", l.Object, err)
-			}
-			gl.batches = append(gl.batches, batch)
+		gl := gpuLabel3D{src: l, slot: slot, index: i}
+		if err := r.syncLabel3DPages(&gl); err != nil {
+			closeLabel3D(&gl)
+			return err
 		}
 		he.labels3D = append(he.labels3D, gl)
 	}
@@ -114,6 +106,46 @@ func (r *Renderer) setupHandleBillboards(slot uint32, b *Built) error {
 	return nil
 }
 
+func (r *Renderer) syncLabel3DPages(gl *gpuLabel3D) error {
+	l := gl.src
+	if l == nil || l.Font == nil {
+		return nil
+	}
+	retained := r.opts.Retained
+	pageCount := l.Font.PageCount()
+	for page := range pageCount {
+		rev := l.Font.PageRevision(page)
+		label := fmt.Sprintf("%s.label3d.%d.%d.%d", r.label, gl.slot, gl.index, page)
+		if page >= len(gl.atlases) {
+			atlas, err := render3d.NewGPUSDFTextAtlas(nil, r.dev, l.Font, page, render3d.GPUSDFTextAtlasOptions{Label: label, Retained: retained})
+			if err != nil {
+				return fmt.Errorf("scenemodel: object %q label3d atlas: %w", l.Object, err)
+			}
+			batch, err := render3d.NewGPUSDFTextBatch(nil, r.dev, render3d.GPUSDFTextBatchOptions{Label: label + ".glyphs", Capacity: max(len(l.Doc.Text), 1), Retained: retained})
+			if err != nil {
+				_ = atlas.Close()
+				return fmt.Errorf("scenemodel: object %q label3d glyph buffer: %w", l.Object, err)
+			}
+			gl.atlases = append(gl.atlases, atlas)
+			gl.batches = append(gl.batches, batch)
+			gl.pageRevs = append(gl.pageRevs, rev)
+			continue
+		}
+		if gl.pageRevs[page] != rev {
+			atlas, err := render3d.NewGPUSDFTextAtlas(nil, r.dev, l.Font, page, render3d.GPUSDFTextAtlasOptions{Label: label, Retained: retained})
+			if err != nil {
+				return fmt.Errorf("scenemodel: object %q label3d atlas: %w", l.Object, err)
+			}
+			if gl.atlases[page] != nil {
+				_ = gl.atlases[page].Close()
+			}
+			gl.atlases[page] = atlas
+			gl.pageRevs[page] = rev
+		}
+	}
+	return nil
+}
+
 func closeLabel3D(gl *gpuLabel3D) {
 	for _, b := range gl.batches {
 		_ = b.Close()
@@ -121,7 +153,7 @@ func closeLabel3D(gl *gpuLabel3D) {
 	for _, a := range gl.atlases {
 		_ = a.Close()
 	}
-	gl.batches, gl.atlases = nil, nil
+	gl.batches, gl.atlases, gl.pageRevs = nil, nil, nil
 }
 
 func closeSprite3D(gs *gpuSprite3D) {
@@ -307,8 +339,14 @@ func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
 			if len(gl.quads) == 0 {
 				continue
 			}
+			if writeGPU {
+				if err := r.syncLabel3DPages(gl); err != nil {
+					return err
+				}
+			}
 			depth := billboardSortDepth(viewProj, lab.Position)
-			for page, batch := range gl.batches {
+			pageCount := max(len(gl.batches), l.Font.PageCount())
+			for page := range pageCount {
 				n := 0
 				for _, q := range gl.quads {
 					if q.Page == page {
@@ -319,6 +357,7 @@ func (r *Renderer) prepareBillboards(cam *scene3d.Camera, writeGPU bool) error {
 					continue
 				}
 				if writeGPU {
+					batch := gl.batches[page]
 					pipe, err := r.ensureBillboardPipeline(true)
 					if err != nil {
 						return err

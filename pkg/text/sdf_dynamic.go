@@ -8,7 +8,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/l10n"
 	"github.com/nsgo-dev/nsgo/core"
 	xfont "golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -37,6 +39,8 @@ const (
 
 	// maxDynamicKernCache bounds cached kerning pair probes so unbounded text streams cannot grow memory forever.
 	maxDynamicKernCache = 65536
+
+	softHyphenRune = '\u00AD'
 )
 
 var (
@@ -71,7 +75,6 @@ type DynamicSDFConfig struct {
 type dynamicFontSource struct {
 	sfntFont *sfnt.Font
 	face     xfont.Face
-	ascent   int
 	ppem     fixed.Int26_6
 	indices  map[rune]sfnt.GlyphIndex
 }
@@ -112,20 +115,21 @@ type DynamicSDFFont struct {
 	pageSize int
 	maxPages int
 
-	mu            sync.RWMutex
-	clock         atomic.Uint64
-	sfntBuf       sfnt.Buffer
-	sources       []*dynamicFontSource
-	pages         []*dynamicSDFPage
-	sdf           *SDFFont
-	glyphSrc      map[rune]int
-	missing       map[rune]struct{}
-	notdefRunes   map[rune]struct{}
-	notdefGlyph   Glyph
-	notdefPage    int
-	notdefValid   bool
-	kernChecked   map[KerningPair]struct{}
-	evictionCount uint64
+	mu               sync.RWMutex
+	clock            atomic.Uint64
+	sfntBuf          sfnt.Buffer
+	sources          []*dynamicFontSource
+	pages            []*dynamicSDFPage
+	sdf              *SDFFont
+	metrics          map[rune]Glyph
+	missing          map[rune]struct{}
+	missingInSources map[rune]struct{}
+	notdefRunes      map[rune]struct{}
+	notdefGlyph      Glyph
+	notdefPage       int
+	notdefValid      bool
+	kernChecked      map[KerningPair]struct{}
+	evictionCount    uint64
 }
 
 func resolveDynamicSDFConfig(cfg DynamicSDFConfig) DynamicSDFConfig {
@@ -186,7 +190,6 @@ func newDynamicFontSource(fontData []byte, glyphSize int) (*dynamicFontSource, i
 	src := &dynamicFontSource{
 		sfntFont: sf,
 		face:     face,
-		ascent:   ascent,
 		ppem:     fixed.I(glyphSize),
 		indices:  make(map[rune]sfnt.GlyphIndex),
 	}
@@ -208,19 +211,20 @@ func NewDynamicSDFFont(fontData []byte, cfg DynamicSDFConfig) (*DynamicSDFFont, 
 	}
 
 	df := &DynamicSDFFont{
-		id:          nextDynamicSDFFontID.Add(1),
-		cfg:         resolved,
-		base:        ascent,
-		glyphSz:     resolved.GlyphSize,
-		spread:      resolved.Spread,
-		pageSize:    resolved.PageSize,
-		maxPages:    resolved.MaxPages,
-		sources:     []*dynamicFontSource{primary},
-		glyphSrc:    make(map[rune]int),
-		missing:     make(map[rune]struct{}),
-		notdefRunes: make(map[rune]struct{}),
-		notdefPage:  -1,
-		kernChecked: make(map[KerningPair]struct{}),
+		id:               nextDynamicSDFFontID.Add(1),
+		cfg:              resolved,
+		base:             ascent,
+		glyphSz:          resolved.GlyphSize,
+		spread:           resolved.Spread,
+		pageSize:         resolved.PageSize,
+		maxPages:         resolved.MaxPages,
+		sources:          []*dynamicFontSource{primary},
+		metrics:          make(map[rune]Glyph),
+		missing:          make(map[rune]struct{}),
+		missingInSources: make(map[rune]struct{}),
+		notdefRunes:      make(map[rune]struct{}),
+		notdefPage:       -1,
+		kernChecked:      make(map[KerningPair]struct{}),
 	}
 	df.cfg.Fallbacks = nil
 	df.sdf = &SDFFont{
@@ -259,11 +263,12 @@ func (df *DynamicSDFFont) AddFallback(fontData []byte) error {
 	defer df.mu.Unlock()
 	df.sources = append(df.sources, src)
 	clear(df.missing)
+	clear(df.missingInSources)
 	clear(df.kernChecked)
 	if len(df.notdefRunes) > 0 {
 		for r := range df.notdefRunes {
 			delete(df.sdf.Glyphs, r)
-			delete(df.glyphSrc, r)
+			delete(df.metrics, r)
 		}
 		clear(df.notdefRunes)
 	}
@@ -390,11 +395,7 @@ func (df *DynamicSDFFont) PageImageSource(page int) (core.ImageSource, bool) {
 	}
 	p := df.pages[page]
 	if p.cachedImg == nil || p.cachedImgRev != p.revision {
-		nrgba := df.sdf.pageImageUnlocked(page)
-		if nrgba == nil {
-			return core.ImageSource{}, false
-		}
-		p.cachedImg = &image.RGBA{Pix: nrgba.Pix, Stride: nrgba.Stride, Rect: nrgba.Rect}
+		p.cachedImg = buildPremulPageRGBA(p.fp)
 		p.cachedImgRev = p.revision
 	}
 	return core.ImageSource{
@@ -424,7 +425,7 @@ func (df *DynamicSDFFont) GlyphCount() int {
 	return len(df.sdf.Glyphs)
 }
 
-// HasGlyph reports whether r is currently cached in df's glyph map without rasterizing it.
+// HasGlyph reports whether r is currently resident in df's atlas glyph map without rasterizing it.
 func (df *DynamicSDFFont) HasGlyph(r rune) bool {
 	if df == nil {
 		return false
@@ -482,11 +483,11 @@ func (df *DynamicSDFFont) EnsureString(s string) int {
 	}
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	return df.ensureStringLocked(s, false, OverrunNone)
+	return df.ensureStringLocked(s, false, OverrunNone, DirectionAuto)
 }
 
 // Kerning returns the horizontal kerning adjustment in atlas pixels when second follows first,
-// querying sfnt.Font.Kern lazily and caching the result.
+// querying sfnt.Font.Kern lazily and caching the result without rasterizing glyphs into atlas pages.
 func (df *DynamicSDFFont) Kerning(first, second rune) float32 {
 	if df == nil {
 		return 0
@@ -502,37 +503,54 @@ func (df *DynamicSDFFont) Kerning(first, second rune) float32 {
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureRuneLocked(first)
-	df.ensureRuneLocked(second)
 	df.ensureKernLocked(first, second)
 	return df.sdf.Kernings[pair]
 }
 
 // MissingRunes returns the sorted, deduplicated non-control runes in s that neither the
-// primary font nor any fallback font provides a glyph for.
+// primary font nor any fallback font provides a glyph for, without rasterizing or evicting
+// any atlas pages.
 func (df *DynamicSDFFont) MissingRunes(s string) []rune {
 	if df == nil {
 		return (*Font)(nil).MissingRunes(s)
 	}
+	if s == "" {
+		return nil
+	}
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	if s != "" {
-		df.ensureStringLocked(s, false, OverrunNone)
+	var seen map[rune]struct{}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			continue
+		}
+		if _, _, found := df.findSourceForRuneLocked(r); found {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[rune]struct{})
+		}
+		seen[r] = struct{}{}
 	}
-	return df.sdf.layoutFont().MissingRunes(s)
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]rune, 0, len(seen))
+	for r := range seen {
+		out = append(out, r)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Measure returns the bounding width and height, in points, of s laid out with opts.
 func (df *DynamicSDFFont) Measure(s string, opts SDFOptions) core.Size {
-	if df == nil || !finite32(opts.Size) || opts.Size < 0 {
-		return core.Size{}
-	}
-	if s == "" {
+	if df == nil || !finite32(opts.Size) || opts.Size < 0 || s == "" {
 		return core.Size{}
 	}
 	vertical := opts.WritingMode == WritingVerticalRL
 	df.mu.RLock()
-	if df.stringReadyRLocked(s, vertical, opts.Overrun) {
+	if df.stringReadyRLocked(s, vertical, opts.Overrun, opts.Direction) {
 		df.touchStringRLocked(s, vertical)
 		sz := df.sdf.measureUnlocked(s, opts)
 		df.mu.RUnlock()
@@ -542,7 +560,7 @@ func (df *DynamicSDFFont) Measure(s string, opts SDFOptions) core.Size {
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureStringLocked(s, vertical, opts.Overrun)
+	df.ensureStringLocked(s, vertical, opts.Overrun, opts.Direction)
 	return df.sdf.measureUnlocked(s, opts)
 }
 
@@ -553,7 +571,7 @@ func (df *DynamicSDFFont) Layout(s string, x, y float32, opts SDFOptions) []Glyp
 	}
 	vertical := opts.WritingMode == WritingVerticalRL
 	df.mu.RLock()
-	if df.stringReadyRLocked(s, vertical, opts.Overrun) {
+	if df.stringReadyRLocked(s, vertical, opts.Overrun, opts.Direction) {
 		df.touchStringRLocked(s, vertical)
 		pl := df.sdf.layoutUnlocked(s, x, y, opts)
 		df.mu.RUnlock()
@@ -563,7 +581,7 @@ func (df *DynamicSDFFont) Layout(s string, x, y float32, opts SDFOptions) []Glyp
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureStringLocked(s, vertical, opts.Overrun)
+	df.ensureStringLocked(s, vertical, opts.Overrun, opts.Direction)
 	return df.sdf.layoutUnlocked(s, x, y, opts)
 }
 
@@ -574,7 +592,7 @@ func (df *DynamicSDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDF
 	}
 	vertical := opts.WritingMode == WritingVerticalRL
 	df.mu.RLock()
-	if df.stringReadyRLocked(s, vertical, opts.Overrun) {
+	if df.stringReadyRLocked(s, vertical, opts.Overrun, opts.Direction) {
 		df.touchStringRLocked(s, vertical)
 		df.sdf.drawUnlocked(d, s, x, y, opts)
 		df.mu.RUnlock()
@@ -584,7 +602,7 @@ func (df *DynamicSDFFont) Draw(d *core.Drawing, s string, x, y float32, opts SDF
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureStringLocked(s, vertical, opts.Overrun)
+	df.ensureStringLocked(s, vertical, opts.Overrun, opts.Direction)
 	df.sdf.drawUnlocked(d, s, x, y, opts)
 }
 
@@ -598,7 +616,7 @@ func (df *DynamicSDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t Wo
 	}
 	vertical := t.Options.WritingMode == WritingVerticalRL
 	df.mu.RLock()
-	if df.stringReadyRLocked(t.Text, vertical, t.Options.Overrun) {
+	if df.stringReadyRLocked(t.Text, vertical, t.Options.Overrun, t.Options.Direction) {
 		df.touchStringRLocked(t.Text, vertical)
 		wl, ok := df.sdf.layoutWorldUnlocked(view, viewport, t)
 		df.mu.RUnlock()
@@ -608,41 +626,18 @@ func (df *DynamicSDFFont) LayoutWorld(view WorldView, viewport core.Bounds, t Wo
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureStringLocked(t.Text, vertical, t.Options.Overrun)
+	df.ensureStringLocked(t.Text, vertical, t.Options.Overrun, t.Options.Direction)
 	return df.sdf.layoutWorldUnlocked(view, viewport, t)
 }
 
-// DrawLayout draws a previously projected WorldLayout into d, re-rasterizing any glyph
-// whose atlas page was evicted since LayoutWorld ran.
+// DrawLayout draws a previously projected WorldLayout into d, re-rasterizing each glyph
+// on demand if its atlas page was evicted since LayoutWorld ran.
 func (df *DynamicSDFFont) DrawLayout(d *core.Drawing, l WorldLayout) {
 	if df == nil || d == nil || len(l.Glyphs) == 0 || !finite32(l.Options.Alpha) || l.Options.Alpha < 0 {
 		return
 	}
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	needsRefresh := false
-	for _, g := range l.Glyphs {
-		cur, ok := df.sdf.Glyphs[g.Glyph.ID]
-		if !ok || cur.Page != g.Glyph.Page || cur.Frame.X != g.Glyph.Frame.X || cur.Frame.Y != g.Glyph.Frame.Y || cur.Frame.W != g.Glyph.Frame.W || cur.Frame.H != g.Glyph.Frame.H {
-			needsRefresh = true
-			break
-		}
-		df.touchPageRLocked(cur.Page)
-	}
-	if needsRefresh {
-		refreshed := l
-		refreshed.Glyphs = slices.Clone(l.Glyphs)
-		for i := range refreshed.Glyphs {
-			r := refreshed.Glyphs[i].Glyph.ID
-			if df.ensureRuneLocked(r) {
-				if cur, ok := df.sdf.Glyphs[r]; ok {
-					refreshed.Glyphs[i].Glyph = cur
-				}
-			}
-		}
-		df.sdf.drawLayoutUnlocked(d, refreshed)
-		return
-	}
 	df.sdf.drawLayoutUnlocked(d, l)
 }
 
@@ -653,7 +648,7 @@ func (df *DynamicSDFFont) DrawWorld(d *core.Drawing, view WorldView, viewport co
 	}
 	vertical := t.Options.WritingMode == WritingVerticalRL
 	df.mu.RLock()
-	if df.stringReadyRLocked(t.Text, vertical, t.Options.Overrun) {
+	if df.stringReadyRLocked(t.Text, vertical, t.Options.Overrun, t.Options.Direction) {
 		df.touchStringRLocked(t.Text, vertical)
 		if wl, ok := df.sdf.layoutWorldUnlocked(view, viewport, t); ok {
 			df.sdf.drawLayoutUnlocked(d, wl)
@@ -665,7 +660,7 @@ func (df *DynamicSDFFont) DrawWorld(d *core.Drawing, view WorldView, viewport co
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureStringLocked(t.Text, vertical, t.Options.Overrun)
+	df.ensureStringLocked(t.Text, vertical, t.Options.Overrun, t.Options.Direction)
 	if wl, ok := df.sdf.layoutWorldUnlocked(view, viewport, t); ok {
 		df.sdf.drawLayoutUnlocked(d, wl)
 	}
@@ -678,7 +673,7 @@ func (df *DynamicSDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t Wo
 	}
 	vertical := t.Options.WritingMode == WritingVerticalRL
 	df.mu.RLock()
-	if df.stringReadyRLocked(t.Text, vertical, t.Options.Overrun) {
+	if df.stringReadyRLocked(t.Text, vertical, t.Options.Overrun, t.Options.Direction) {
 		df.touchStringRLocked(t.Text, vertical)
 		out := df.sdf.appendWorldQuadsUnlocked(dst, view, t)
 		df.mu.RUnlock()
@@ -688,7 +683,7 @@ func (df *DynamicSDFFont) AppendWorldQuads(dst []WorldQuad, view WorldView, t Wo
 
 	df.mu.Lock()
 	defer df.mu.Unlock()
-	df.ensureStringLocked(t.Text, vertical, t.Options.Overrun)
+	df.ensureStringLocked(t.Text, vertical, t.Options.Overrun, t.Options.Direction)
 	return df.sdf.appendWorldQuadsUnlocked(dst, view, t)
 }
 
@@ -710,6 +705,21 @@ func (df *DynamicSDFFont) DrawRich(d *core.Drawing, rt RichText, pos core.Point,
 
 // --- Internal helpers ---
 
+// metricsLayoutFontLocked returns a *Font backed by df.metrics (which persists across LRU
+// page evictions) so Measure/Layout/LayoutWorld/LayoutRichSDF never drop glyphs when a string
+// exceeds MaxPages.
+func (df *DynamicSDFFont) metricsLayoutFontLocked() *Font {
+	return &Font{
+		Face:       df.sdf.Face,
+		Size:       df.sdf.Size,
+		LineHeight: df.sdf.LineHeight,
+		Base:       df.sdf.Base,
+		Glyphs:     df.metrics,
+		Kernings:   df.sdf.Kernings,
+		missing:    &df.sdf.missing,
+	}
+}
+
 func (df *DynamicSDFFont) touchPageRLocked(page int) {
 	if page >= 0 && page < len(df.pages) && df.pages[page] != nil {
 		df.pages[page].lastUsed.Store(df.clock.Add(1))
@@ -722,7 +732,7 @@ func (df *DynamicSDFFont) touchCachedRuneLocked(r rune) {
 	}
 }
 
-func (df *DynamicSDFFont) runeKnownRLocked(r rune) bool {
+func (df *DynamicSDFFont) runeReadyRLocked(r rune) bool {
 	if r == '\r' || r == '\n' {
 		return true
 	}
@@ -733,15 +743,73 @@ func (df *DynamicSDFFont) runeKnownRLocked(r rune) bool {
 	return miss
 }
 
-func (df *DynamicSDFFont) stringReadyRLocked(s string, vertical bool, overrun Overrun) bool {
+func (df *DynamicSDFFont) verticalFormReadyRLocked(vf rune) bool {
+	if _, absent := df.missingInSources[vf]; absent {
+		return true
+	}
+	return df.runeReadyRLocked(vf)
+}
+
+func mirrorPairedBracket(r rune) (rune, bool) {
+	switch r {
+	case '(':
+		return ')', true
+	case ')':
+		return '(', true
+	case '[':
+		return ']', true
+	case ']':
+		return '[', true
+	case '{':
+		return '}', true
+	case '}':
+		return '{', true
+	case '<':
+		return '>', true
+	case '>':
+		return '<', true
+	case '«':
+		return '»', true
+	case '»':
+		return '«', true
+	case '‹':
+		return '›', true
+	case '›':
+		return '‹', true
+	default:
+		return 0, false
+	}
+}
+
+func mayMirrorBrackets(s string, dir RichDirection) bool {
+	if dir == DirectionRTL {
+		return true
+	}
+	for _, r := range s {
+		// Any Hebrew, Arabic, Syriac, Thaana, or RTL presentation-form code point can
+		// produce an odd BiDi embedding level where l10n.VisualOrder mirrors paired brackets.
+		if r >= 0x0590 {
+			if dir == DirectionAuto && l10n.TextDirection(s) == l10n.DirRTL {
+				return true
+			}
+			if (r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB1D && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) || r == 0x200F || r == 0x202B || r == 0x202E || r == 0x2067 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (df *DynamicSDFFont) stringReadyRLocked(s string, vertical bool, overrun Overrun, dir RichDirection) bool {
 	if hasArabicFormLetters(s) {
 		return false
 	}
 	if overrun == OverrunEllipsis || overrun == OverrunWordEllipsis {
-		if !df.runeKnownRLocked('…') || !df.runeKnownRLocked('.') {
+		if !df.runeReadyRLocked('…') || !df.runeReadyRLocked('.') {
 			return false
 		}
 	}
+	mirror := mayMirrorBrackets(s, dir)
 	var prev rune
 	hasPrev := false
 	for _, r := range s {
@@ -750,17 +818,27 @@ func (df *DynamicSDFFont) stringReadyRLocked(s string, vertical bool, overrun Ov
 			continue
 		}
 		if r == '\t' {
-			if !df.runeKnownRLocked(' ') {
+			if !df.runeReadyRLocked(' ') {
 				return false
 			}
 			hasPrev = false
 			continue
 		}
-		if !df.runeKnownRLocked(r) {
+		if r == softHyphenRune {
+			if !df.runeReadyRLocked('-') {
+				return false
+			}
+		}
+		if !df.runeReadyRLocked(r) {
 			return false
 		}
+		if mirror {
+			if m, ok := mirrorPairedBracket(r); ok && !df.runeReadyRLocked(m) {
+				return false
+			}
+		}
 		if vertical {
-			if vf, ok := verticalPresentationForm(r); ok && !df.runeKnownRLocked(vf) {
+			if vf, ok := verticalPresentationForm(r); ok && !df.verticalFormReadyRLocked(vf) {
 				return false
 			}
 		}
@@ -803,11 +881,15 @@ func (df *DynamicSDFFont) glyphIndexLocked(src *dynamicFontSource, r rune) sfnt.
 }
 
 func (df *DynamicSDFFont) findSourceForRuneLocked(r rune) (int, sfnt.GlyphIndex, bool) {
+	if _, absent := df.missingInSources[r]; absent {
+		return -1, 0, false
+	}
 	for i, src := range df.sources {
 		if gi := df.glyphIndexLocked(src, r); gi != 0 {
 			return i, gi, true
 		}
 	}
+	df.missingInSources[r] = struct{}{}
 	return -1, 0, false
 }
 
@@ -816,11 +898,21 @@ func (df *DynamicSDFFont) hasRuneInSourcesLocked(r rune) bool {
 	return ok
 }
 
-func (df *DynamicSDFFont) ensureStringLocked(s string, vertical bool, overrun Overrun) int {
+func (df *DynamicSDFFont) ensureStringLocked(s string, vertical bool, overrun Overrun, dir RichDirection) int {
+	mirror := mayMirrorBrackets(s, dir)
+
 	// First touch all already-resident runes so LRU preserves glyphs needed by this string
 	// if missing runes in the same string trigger page eviction.
 	for _, r := range s {
 		df.touchCachedRuneLocked(r)
+		if r == softHyphenRune {
+			df.touchCachedRuneLocked('-')
+		}
+		if mirror {
+			if m, ok := mirrorPairedBracket(r); ok {
+				df.touchCachedRuneLocked(m)
+			}
+		}
 		if vertical {
 			if vf, ok := verticalPresentationForm(r); ok {
 				df.touchCachedRuneLocked(vf)
@@ -869,11 +961,19 @@ func (df *DynamicSDFFont) ensureStringLocked(s string, vertical bool, overrun Ov
 			hasPrev = false
 			continue
 		}
+		if r == softHyphenRune {
+			df.ensureRuneLocked('-')
+		}
 		ok := df.ensureRuneLocked(r)
 		if _, dup := seen[r]; !dup {
 			seen[r] = struct{}{}
 			if ok {
 				resolved++
+			}
+		}
+		if mirror {
+			if m, hasMirror := mirrorPairedBracket(r); hasMirror {
+				df.ensureRuneLocked(m)
 			}
 		}
 		if vertical {
@@ -925,7 +1025,7 @@ func (df *DynamicSDFFont) ensureStringLocked(s string, vertical bool, overrun Ov
 			}
 		}
 		// Populate kerning pairs for shaped Arabic lines as well.
-		lf := df.sdf.layoutFont()
+		lf := df.metricsLayoutFontLocked()
 		for _, line := range strings.Split(s, "\n") {
 			shaped := lf.shapeArabicLine(line)
 			var p rune
@@ -948,22 +1048,17 @@ func (df *DynamicSDFFont) ensureKernLocked(first, second rune) {
 	if _, ok := df.kernChecked[pair]; ok {
 		return
 	}
+	src1, gi1, ok1 := df.findSourceForRuneLocked(first)
+	src2, gi2, ok2 := df.findSourceForRuneLocked(second)
 	if len(df.kernChecked) >= maxDynamicKernCache {
 		clear(df.kernChecked)
 	}
 	df.kernChecked[pair] = struct{}{}
 
-	src1, ok1 := df.glyphSrc[first]
-	src2, ok2 := df.glyphSrc[second]
-	if !ok1 || !ok2 || src1 != src2 || src1 < 0 || src1 >= len(df.sources) {
+	if !ok1 || !ok2 || src1 != src2 || src1 < 0 || src1 >= len(df.sources) || gi1 == 0 || gi2 == 0 {
 		return
 	}
 	src := df.sources[src1]
-	gi1 := df.glyphIndexLocked(src, first)
-	gi2 := df.glyphIndexLocked(src, second)
-	if gi1 == 0 || gi2 == 0 {
-		return
-	}
 	k, err := src.sfntFont.Kern(&df.sfntBuf, gi1, gi2, src.ppem, xfont.HintingNone)
 	if err != nil || k == 0 {
 		return
@@ -997,7 +1092,7 @@ func (df *DynamicSDFFont) ensureRuneLocked(r rune) bool {
 		return false
 	}
 	df.sdf.Glyphs[r] = g
-	df.glyphSrc[r] = srcIdx
+	df.metrics[r] = g
 	return true
 }
 
@@ -1007,6 +1102,7 @@ func (df *DynamicSDFFont) ensureNotdefLocked(r rune) bool {
 		g.ID = r
 		g.Frame.Name = glyphFrameName(r)
 		df.sdf.Glyphs[r] = g
+		df.metrics[r] = g
 		df.notdefRunes[r] = struct{}{}
 		if g.Frame.W > 0 && g.Frame.H > 0 {
 			df.touchPageRLocked(g.Page)
@@ -1037,6 +1133,7 @@ func (df *DynamicSDFFont) ensureNotdefLocked(r rune) bool {
 	g.ID = r
 	g.Frame.Name = glyphFrameName(r)
 	df.sdf.Glyphs[r] = g
+	df.metrics[r] = g
 	df.notdefRunes[r] = struct{}{}
 	return true
 }
@@ -1227,6 +1324,7 @@ func (df *DynamicSDFFont) newPageLocked() *dynamicSDFPage {
 		channels: 1,
 		pix:      make([]uint8, df.pageSize*df.pageSize),
 		rev:      1,
+		gen:      1,
 	}
 	p := &dynamicSDFPage{
 		id:       id,
@@ -1260,13 +1358,23 @@ func (df *DynamicSDFFont) evictPageLocked(p *dynamicSDFPage) {
 	for _, r := range p.runes {
 		if g, ok := df.sdf.Glyphs[r]; ok && g.Page == p.id {
 			delete(df.sdf.Glyphs, r)
-			delete(df.glyphSrc, r)
+		}
+		if m, ok := df.metrics[r]; ok && m.Page == p.id {
+			m.Page = -1
+			m.Frame.X = 0
+			m.Frame.Y = 0
+			df.metrics[r] = m
 		}
 	}
 	if df.notdefValid && df.notdefPage == p.id {
 		for r := range df.notdefRunes {
 			delete(df.sdf.Glyphs, r)
-			delete(df.glyphSrc, r)
+			if m, ok := df.metrics[r]; ok && m.Page == p.id {
+				m.Page = -1
+				m.Frame.X = 0
+				m.Frame.Y = 0
+				df.metrics[r] = m
+			}
 		}
 		clear(df.notdefRunes)
 		df.notdefValid = false
@@ -1278,6 +1386,7 @@ func (df *DynamicSDFFont) evictPageLocked(p *dynamicSDFPage) {
 	p.runes = p.runes[:0]
 	p.revision++
 	p.fp.rev = p.revision
+	p.fp.gen++
 	p.version = nextDynamicSDFPageVersion.Add(1)
 	p.evictions++
 	p.cachedImg = nil

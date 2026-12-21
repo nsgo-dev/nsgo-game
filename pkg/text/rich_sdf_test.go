@@ -339,3 +339,85 @@ func TestRichSDFConcurrentLockOrderAndRaceSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRichSDFOutlineShadowPixelsAndCrossFontTabs(t *testing.T) {
+	reg, _, _, _ := newDynamicFamily(t, 48)
+
+	// Pixel verification for [outline]: a white glyph with a red outline must produce
+	// both white fill pixels and red-dominant outline pixels in its resolved glyph image.
+	dOutline := &core.Drawing{}
+	text.DrawRich(dOutline, nil, text.ParseRich("[outline=3 color=#ff0000]O[/outline]"), core.Point{}, text.RichOptions{
+		SDFFont: reg.SDFFont(),
+		SDFSize: 36,
+		Color:   core.RGB(0xffffff),
+	})
+	olImgs := glyphImages(dOutline)
+	if len(olImgs) != 1 {
+		t.Fatalf("outline draw emitted %d images, want 1", len(olImgs))
+	}
+	var whitePx, redOutlinePx int
+	pix := olImgs[0].Pixels.Pix
+	for i := 0; i+3 < len(pix); i += 4 {
+		r, g, b, a := pix[i], pix[i+1], pix[i+2], pix[i+3]
+		if a > 200 && r > 200 && g > 200 && b > 200 {
+			whitePx++
+		}
+		if a > 50 && r > g+80 && r > b+80 {
+			redOutlinePx++
+		}
+	}
+	if whitePx == 0 || redOutlinePx == 0 {
+		t.Fatalf("expected both white fill and red outline pixels, got white=%d redOutline=%d", whitePx, redOutlinePx)
+	}
+
+	// Pixel and offset verification for [shadow]: shadow pass emits a blue-tinted glyph offset by (3, 4)
+	// before the white main glyph at (0, 0).
+	dShadow := &core.Drawing{}
+	text.DrawRich(dShadow, nil, text.ParseRich("[shadow=3,4 color=#0000ff]O[/shadow]"), core.Point{X: 10, Y: 20}, text.RichOptions{
+		SDFFont: reg.SDFFont(),
+		SDFSize: 36,
+		Color:   core.RGB(0xffffff),
+	})
+	var drawOps []core.DrawOp
+	for _, op := range dShadow.Ops {
+		if op.Kind == core.DrawImage {
+			drawOps = append(drawOps, op)
+		}
+	}
+	if len(drawOps) != 2 {
+		t.Fatalf("shadow draw emitted %d image ops, want 2 (shadow + fill)", len(drawOps))
+	}
+	if math.Abs(float64(drawOps[0].X-drawOps[1].X-3)) > 0.05 || math.Abs(float64(drawOps[0].Y-drawOps[1].Y-4)) > 0.05 {
+		t.Fatalf("shadow offset = (%v, %v), want (3, 4)", drawOps[0].X-drawOps[1].X, drawOps[0].Y-drawOps[1].Y)
+	}
+	shadowImgs := glyphImages(dShadow)
+	if len(shadowImgs) != 2 {
+		t.Fatalf("shadow draw emitted %d glyph images, want 2", len(shadowImgs))
+	}
+	blueShadowPx := 0
+	spix := shadowImgs[0].Pixels.Pix
+	for i := 0; i+3 < len(spix); i += 4 {
+		if spix[i+3] > 100 && spix[i+2] > spix[i]+80 && spix[i+2] > spix[i+1]+80 {
+			blueShadowPx++
+		}
+	}
+	if blueShadowPx == 0 {
+		t.Fatal("shadow glyph image contains no blue shadow pixels")
+	}
+
+	// Cross-font tab stop: regular font has never seen ' ' before, while '\t' appears inside [b].
+	freshReg, freshBold, _, _ := newDynamicFamily(t, 48)
+	tabLay := text.LayoutRichSDF(freshReg.SDFFont(), text.ParseRich("A[b]\tB[/b]"), text.RichOptions{
+		SDFBoldFont: freshBold.SDFFont(),
+		SDFSize:     24,
+	})
+	if !freshReg.HasGlyph(' ') {
+		t.Fatal("expected base dynamic font to lazily ensure ' ' for tab stop calculation")
+	}
+	if len(tabLay.Placements) != 2 {
+		t.Fatalf("tab placements = %d, want 2", len(tabLay.Placements))
+	}
+	if tabLay.Placements[1].X <= tabLay.Placements[0].X+tabLay.Placements[0].W+5 {
+		t.Fatalf("expected tab to advance 'B' past 'A': A=%+v B=%+v", tabLay.Placements[0], tabLay.Placements[1])
+	}
+}

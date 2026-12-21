@@ -17,9 +17,11 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 	"github.com/nsgo-dev/nsgo-game/pkg/scenemodel"
+	"github.com/nsgo-dev/nsgo-game/pkg/text"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/gpu"
 	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/gofont/goregular"
 )
 
 // billboardSheetColors are the cells of the 2x2 test sprite sheet, left to right and top to bottom.
@@ -365,5 +367,84 @@ layers:
 				t.Errorf("drew %d pixels, want the record seen edge-on", got)
 			}
 		})
+	}
+}
+
+// TestLabel3DDynamicTextMutationAndMultiPageSync verifies that mutating a dynamic Label3D's text
+// at runtime (including growing onto additional SDF atlas pages) triggers PageRevision-driven
+// GPU atlas uploads and renders the updated text cleanly.
+func TestLabel3DDynamicTextMutationAndMultiPageSync(t *testing.T) {
+	const src = `version: 4
+name: DynamicLabel
+layers:
+  - name: level
+    objects:
+      - id: label
+        label3d: {text: "A", size: 0.7, billboard: true}
+`
+	built := buildBillboardScene(t, src)
+	// Swap in a small-page DynamicSDFFont so adding characters both bumps page 0's revision
+	// and grows onto a second atlas page inside the same live Renderer.
+	df, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
+		GlyphSize: 48,
+		Spread:    6,
+		PageSize:  128,
+		MaxPages:  8,
+	})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+	df.EnsureString("A")
+	built.Labels3D[0].Font = df.SDFFont()
+
+	sr := gpu.NewSoftwareRenderer(renderWidth, renderHeight, gpu.FormatDepth24Plus)
+	t.Cleanup(sr.Close)
+	dev := sr.Device()
+	r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{Label: "dyn_label"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+
+	cam := scene3d.NewPerspectiveCamera(math3d.Vec3{Z: 6}, math3d.DegToRad(45), float32(renderWidth)/renderHeight, 0.1, 30)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	lights := render3d.LightRig{Ambient: render3d.AmbientLight{Color: math3d.Vec3{X: 1, Y: 1, Z: 1}, Intensity: 0.6}}
+
+	renderFrame := func() *image.RGBA {
+		t.Helper()
+		if _, err := r.Prepare(cam, lights); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			Label:            "dyn_label",
+			ColorAttachments: []gpu.ColorAttachment{{LoadOp: gpu.LoadClear, StoreOp: gpu.StoreStore, ClearColor: core.RGB(clearHex)}},
+			DepthStencil:     &gpu.DepthStencilAttachment{DepthLoadOp: gpu.LoadClear, DepthStoreOp: gpu.StoreDiscard, ClearDepth: 1},
+		})
+		r.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		out := image.NewRGBA(sr.Image().Bounds())
+		copy(out.Pix, sr.Image().Pix)
+		return out
+	}
+
+	frameA := renderFrame()
+	if df.PageCount() != 1 {
+		t.Fatalf("initial PageCount = %d, want 1", df.PageCount())
+	}
+
+	// Mutate label text to many distinct characters that grow past page 0 onto >= 2 pages.
+	built.Labels3D[0].Doc.Text = "BCDEFGHIJK"
+	frameMulti := renderFrame()
+	if df.PageCount() < 2 {
+		t.Fatalf("PageCount after growing label text = %d, want >= 2", df.PageCount())
+	}
+	if changed := countChanged(frameA, frameMulti); changed < 80 {
+		t.Fatalf("mutated multi-page label changed only %d pixels, want updated GPU atlas rendering", changed)
 	}
 }
