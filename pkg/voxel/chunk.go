@@ -38,25 +38,29 @@ type WorldConfig struct {
 	Registry *Registry
 }
 
-// Chunk stores a dense cubic N x N x N grid of [BlockID] values in (y, z, x)
-// order (index = (y*N + z)*N + x), alongside per-voxel sky and block light
-// levels packed into one byte per voxel (high nibble: sky 0..15, low nibble:
-// block 0..15).
+// Chunk stores a cubic N x N x N grid of [BlockID] values in (y, z, x) order
+// (index = (y*N + z)*N + x) using palette + bit-packed compression, alongside
+// per-voxel sky/scalar block light (one byte per voxel), optional 12-bit RGB
+// colored block light (allocated lazily when colored light reaches the chunk),
+// and optional per-voxel [BlockState] metadata (allocated lazily when non-zero).
 type Chunk struct {
-	coord    ChunkCoord
-	size     int
-	blocks   []BlockID
-	light    []uint8
-	nonAir   int
-	dirty    bool
-	revision uint64
+	coord         ChunkCoord
+	size          int
+	blocks        palettedBlocks
+	light         []uint8
+	rgbLight      []uint16
+	states        []BlockState
+	nonZeroStates int
+	nonAir        int
+	dirty         bool
+	revision      uint64
 }
 
 func newChunk(coord ChunkCoord, size int) *Chunk {
 	return &Chunk{
 		coord:  coord,
 		size:   size,
-		blocks: make([]BlockID, size*size*size),
+		blocks: newPalettedBlocks(size * size * size),
 		light:  newLightSlice(size),
 	}
 }
@@ -99,7 +103,7 @@ func (c *Chunk) index(lx, ly, lz int) int {
 }
 
 func (c *Chunk) getUnchecked(lx, ly, lz int) BlockID {
-	return c.blocks[(ly*c.size+lz)*c.size+lx]
+	return c.blocks.get((ly*c.size+lz)*c.size + lx)
 }
 
 // Get returns the block at chunk-local coordinates (lx, ly, lz), or [Air] if
@@ -108,7 +112,39 @@ func (c *Chunk) Get(lx, ly, lz int) BlockID {
 	if c == nil || lx < 0 || ly < 0 || lz < 0 || lx >= c.size || ly >= c.size || lz >= c.size {
 		return Air
 	}
-	return c.blocks[c.index(lx, ly, lz)]
+	return c.blocks.get(c.index(lx, ly, lz))
+}
+
+// GetState returns the per-voxel [BlockState] at chunk-local coordinates
+// (lx, ly, lz), or 0 if out of bounds or unset.
+func (c *Chunk) GetState(lx, ly, lz int) BlockState {
+	if c == nil || c.states == nil || lx < 0 || ly < 0 || lz < 0 || lx >= c.size || ly >= c.size || lz >= c.size {
+		return 0
+	}
+	return c.states[c.index(lx, ly, lz)]
+}
+
+func (c *Chunk) setStateIdx(idx int, state BlockState) bool {
+	if c.states == nil {
+		if state == 0 {
+			return false
+		}
+		c.states = make([]BlockState, c.size*c.size*c.size)
+	}
+	old := c.states[idx]
+	if old == state {
+		return false
+	}
+	c.states[idx] = state
+	if old == 0 {
+		c.nonZeroStates++
+	} else if state == 0 {
+		c.nonZeroStates--
+		if c.nonZeroStates == 0 {
+			c.states = nil
+		}
+	}
+	return true
 }
 
 // SkyLight returns the stored sky light level (0..15) at chunk-local
@@ -121,34 +157,97 @@ func (c *Chunk) SkyLight(lx, ly, lz int) uint8 {
 	return unpackSky(c.light[c.index(lx, ly, lz)])
 }
 
-// BlockLight returns the stored block light level (0..15) at chunk-local
-// coordinates (lx, ly, lz), or 0 if out of bounds. Use [World.BlockLight] for
-// cross-chunk world-coordinate queries.
+// BlockLight returns the effective block light level (0..15) at chunk-local
+// coordinates (lx, ly, lz) (the maximum of scalar block light and any colored
+// RGB channel), or 0 if out of bounds. Use [World.BlockLight] for cross-chunk
+// world-coordinate queries.
 func (c *Chunk) BlockLight(lx, ly, lz int) uint8 {
 	if c == nil || lx < 0 || ly < 0 || lz < 0 || lx >= c.size || ly >= c.size || lz >= c.size {
 		return 0
 	}
-	return unpackBlock(c.light[c.index(lx, ly, lz)])
+	idx := c.index(lx, ly, lz)
+	blk := unpackBlock(c.light[idx])
+	if c.rgbLight != nil {
+		if m := maxRGBPacked(c.rgbLight[idx]); m > blk {
+			blk = m
+		}
+	}
+	return blk
 }
 
-// Light returns both the stored sky light and block light levels (0..15 each)
-// at chunk-local coordinates (lx, ly, lz), or (0, 0) if out of bounds.
+// BlockLightRGB returns the stored 12-bit colored RGB block light (each channel
+// 0..15) at chunk-local coordinates (lx, ly, lz), or [3]uint8{0, 0, 0} if out
+// of bounds or unlit by RGB emitters.
+func (c *Chunk) BlockLightRGB(lx, ly, lz int) [3]uint8 {
+	if c == nil || c.rgbLight == nil || lx < 0 || ly < 0 || lz < 0 || lx >= c.size || ly >= c.size || lz >= c.size {
+		return [3]uint8{}
+	}
+	return unpackRGB(c.rgbLight[c.index(lx, ly, lz)])
+}
+
+// Light returns both the stored sky light and effective block light levels
+// (0..15 each) at chunk-local coordinates (lx, ly, lz), or (0, 0) if out of
+// bounds.
 func (c *Chunk) Light(lx, ly, lz int) (sky, block uint8) {
 	if c == nil || lx < 0 || ly < 0 || lz < 0 || lx >= c.size || ly >= c.size || lz >= c.size {
 		return 0, 0
 	}
-	b := c.light[c.index(lx, ly, lz)]
-	return unpackSky(b), unpackBlock(b)
+	idx := c.index(lx, ly, lz)
+	b := c.light[idx]
+	blk := unpackBlock(b)
+	if c.rgbLight != nil {
+		if m := maxRGBPacked(c.rgbLight[idx]); m > blk {
+			blk = m
+		}
+	}
+	return unpackSky(b), blk
 }
 
-// Blocks returns the chunk's underlying block slice in (y, z, x) order
-// (index = (y*N + z)*N + x). Callers should treat it as read-only; edit blocks
-// via [World.SetBlock] so dirty tracking stays accurate.
+// Blocks returns an unpacked copy of the chunk's block grid in (y, z, x) order
+// (index = (y*N + z)*N + x), or nil if c is nil or detached. Edit blocks via
+// [World.SetBlock] so dirty tracking stays accurate.
 func (c *Chunk) Blocks() []BlockID {
-	if c == nil {
+	if c == nil || c.size == 0 {
 		return nil
 	}
-	return c.blocks
+	out := make([]BlockID, c.blocks.volume)
+	c.blocks.unpackInto(out)
+	return out
+}
+
+// Compact shrinks c's palette and bit-packed block storage to the tightest
+// bit width needed for its currently present block types.
+func (c *Chunk) Compact() {
+	if c == nil || c.size == 0 {
+		return
+	}
+	c.blocks.compact()
+}
+
+// MemoryBytes returns the in-memory heap size in bytes of c's palette and
+// bit-packed block storage.
+func (c *Chunk) MemoryBytes() int {
+	if c == nil || c.size == 0 {
+		return 0
+	}
+	return c.blocks.memoryBytes()
+}
+
+// PaletteLen returns the number of distinct block IDs currently stored in c.
+func (c *Chunk) PaletteLen() int {
+	if c == nil || c.size == 0 {
+		return 0
+	}
+	return c.blocks.paletteLen()
+}
+
+// BitsPerBlock returns the current bit width per voxel used by c's block
+// storage (0 for uniform chunks, or 1, 2, 4, 8, 16).
+func (c *Chunk) BitsPerBlock() int {
+	if c == nil || c.size == 0 {
+		return 0
+	}
+	return int(c.blocks.bits)
 }
 
 // Bounds returns the world-space axis-aligned bounding box of c.
@@ -187,8 +286,9 @@ type World struct {
 	mask         int
 	voxelSize    float32
 	registry     *Registry
-	hasMinChunkY bool
-	minChunkY    int
+	hasMinChunkY  bool
+	minChunkY     int
+	rgbChunkCount int
 
 	lightAddQ     []BlockCoord
 	lightRemQ     []lightRemNode
@@ -357,13 +457,95 @@ func (w *World) watchSolidEdits(onBlock func(x, y, z int), onReset func()) func(
 	}
 }
 
+// GetState returns the per-voxel [BlockState] at world voxel coordinate pos,
+// or 0 if the chunk is unallocated or the voxel has default state.
+func (w *World) GetState(pos BlockCoord) BlockState {
+	if w == nil {
+		return 0
+	}
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	ch := w.chunks[cc]
+	if ch == nil || ch.states == nil {
+		return 0
+	}
+	return ch.states[ch.index(lx, ly, lz)]
+}
+
+// SetState sets the per-voxel [BlockState] at pos and returns whether the
+// state changed. Setting state on an [Air] voxel is a no-op and returns false.
+func (w *World) SetState(pos BlockCoord, state BlockState) bool {
+	if w == nil {
+		return false
+	}
+	cc, lx, ly, lz := w.BlockToChunk(pos)
+	ch := w.chunks[cc]
+	if ch == nil {
+		return false
+	}
+	idx := ch.index(lx, ly, lz)
+	if ch.blocks.get(idx) == Air {
+		return false
+	}
+	if !ch.setStateIdx(idx, state) {
+		return false
+	}
+	ch.revision++
+	w.markDirtyChunk(ch)
+	w.markStateBorderNeighbors(cc, lx, ly, lz)
+	return true
+}
+
+func (w *World) markStateBorderNeighbors(cc ChunkCoord, lx, ly, lz int) {
+	n := w.chunkSize
+	if lx == 0 {
+		if nch := w.chunks[cc.Add(ChunkCoord{X: -1})]; nch != nil && nch.nonAir > 0 {
+			w.markDirtyChunk(nch)
+		}
+	} else if lx == n-1 {
+		if nch := w.chunks[cc.Add(ChunkCoord{X: 1})]; nch != nil && nch.nonAir > 0 {
+			w.markDirtyChunk(nch)
+		}
+	}
+	if ly == 0 {
+		if nch := w.chunks[cc.Add(ChunkCoord{Y: -1})]; nch != nil && nch.nonAir > 0 {
+			w.markDirtyChunk(nch)
+		}
+	} else if ly == n-1 {
+		if nch := w.chunks[cc.Add(ChunkCoord{Y: 1})]; nch != nil && nch.nonAir > 0 {
+			w.markDirtyChunk(nch)
+		}
+	}
+	if lz == 0 {
+		if nch := w.chunks[cc.Add(ChunkCoord{Z: -1})]; nch != nil && nch.nonAir > 0 {
+			w.markDirtyChunk(nch)
+		}
+	} else if lz == n-1 {
+		if nch := w.chunks[cc.Add(ChunkCoord{Z: 1})]; nch != nil && nch.nonAir > 0 {
+			w.markDirtyChunk(nch)
+		}
+	}
+}
+
 // SetBlock sets the voxel at pos to id and returns whether the block changed.
 //
-// When the block changes, SetBlock updates sky and block light incrementally,
-// marks the edited chunk dirty, and marks adjacent existing chunks dirty only
-// when face visibility, cross-chunk ambient occlusion, or voxel lighting
-// changes across their boundaries.
+// When the block changes, SetBlock resets its [BlockState] to 0, updates sky
+// and block light incrementally, marks the edited chunk dirty, and marks
+// adjacent existing chunks dirty only when face visibility, cross-chunk ambient
+// occlusion, or voxel lighting changes across their boundaries.
 func (w *World) SetBlock(pos BlockCoord, id BlockID) bool {
+	return w.setBlockInternal(pos, id, 0, false)
+}
+
+// SetBlockWithState sets both the [BlockID] and [BlockState] at pos atomically
+// and returns whether either changed. If id is [Air], state is forced to 0.
+func (w *World) SetBlockWithState(pos BlockCoord, id BlockID, state BlockState) bool {
+	if id == Air {
+		state = 0
+	}
+	return w.setBlockInternal(pos, id, state, true)
+}
+
+func (w *World) setBlockInternal(pos BlockCoord, id BlockID, state BlockState, withState bool) bool {
 	if w == nil {
 		return false
 	}
@@ -375,18 +557,33 @@ func (w *World) SetBlock(pos BlockCoord, id BlockID) bool {
 		}
 		ch = newChunk(cc, w.chunkSize)
 		if al, ok := w.airLight[cc]; ok {
+			releaseLightSnap(ch.light)
 			ch.light = al.light
+			ch.rgbLight = al.rgbLight
 			delete(w.airLight, cc)
 		}
 		w.chunks[cc] = ch
 		w.invalidateLightCache()
 	}
 	idx := ch.index(lx, ly, lz)
-	oldID := ch.blocks[idx]
-	if oldID == id {
-		return false
+	oldID, blockChanged := ch.blocks.set(idx, id)
+	if !blockChanged {
+		if !withState || id == Air {
+			return false
+		}
+		if !ch.setStateIdx(idx, state) {
+			return false
+		}
+		ch.revision++
+		w.markDirtyChunk(ch)
+		w.markStateBorderNeighbors(cc, lx, ly, lz)
+		return true
 	}
-	ch.blocks[idx] = id
+	if withState && id != Air {
+		ch.setStateIdx(idx, state)
+	} else {
+		ch.setStateIdx(idx, 0)
+	}
 	skyMinChanged := false
 	if oldID == Air {
 		ch.nonAir++
@@ -716,11 +913,18 @@ func (w *World) PruneEmptyChunks() int {
 	pruned := 0
 	for cc, ch := range w.chunks {
 		if ch.nonAir == 0 && !ch.dirty {
-			if nonDef := countNonDefaultLight(ch.light); nonDef > 0 {
+			if nonDef := countNonDefaultLightAll(ch.light, ch.rgbLight); nonDef > 0 {
 				w.airLight[cc] = &airLightChunk{
 					light:      ch.light,
+					rgbLight:   ch.rgbLight,
 					nonDefault: nonDef,
 				}
+			} else {
+				if ch.rgbLight != nil {
+					releaseRGBSlice(ch.rgbLight)
+					w.rgbChunkCount--
+				}
+				releaseLightSnap(ch.light)
 			}
 			delete(w.chunks, cc)
 			w.invalidateLightCache()
@@ -760,6 +964,7 @@ func (w *World) Clear() {
 	w.lightCacheAl = nil
 	w.hasMinChunkY = false
 	w.minChunkY = 0
+	w.rgbChunkCount = 0
 	for _, sw := range w.solidWatchers {
 		if sw.onReset != nil {
 			sw.onReset()

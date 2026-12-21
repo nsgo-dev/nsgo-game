@@ -5,7 +5,7 @@ group: 3D & Real-Time
 order: 100
 ---
 
-`game/voxel` provides chunked 3D voxel worlds for sandbox games: dense cubic chunks, per-voxel sky and block light propagation (0..15) across chunk borders, greedy face meshing into [render3d](render3d.md) buffers, cross-chunk neighbor culling and ambient occlusion, minimal dirty-chunk tracking on edit, 3D DDA voxel raycasting, direct solid-block collision for [physics3d](physics3d.md) bodies and characters (plus an axis-separated AABB move-and-slide character mover), and deterministic versioned YAML saves.
+`game/voxel` provides chunked 3D voxel worlds for sandbox games: palette + bit-packed cubic chunks, per-voxel sky, scalar, and 12-bit colored RGB block light propagation (0..15 per channel) across chunk borders, greedy face meshing with multi-LOD (2x/4x/8x) downsampling and boundary skirts into [render3d](render3d.md) buffers, non-cube block shapes (slabs, stairs, cross-quad foliage, fractional fluids, and custom sub-voxel boxes/quads) with per-voxel state/orientation metadata, cross-chunk neighbor culling and ambient occlusion, minimal dirty-chunk tracking on edit, 3D DDA voxel raycasting, direct solid-block collision for [physics3d](physics3d.md) bodies and characters (plus an axis-separated AABB move-and-slide character mover), and deterministic versioned YAML saves.
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/voxel"
@@ -13,33 +13,38 @@ import "github.com/nsgo-dev/nsgo-game/pkg/voxel"
 
 ## Blocks and registry
 
-Register block types in a `Registry` to configure transparency, solidity, `MaterialID` sub-mesh grouping, `Emissive` block light level (`0..15`), and `LightOpacity` attenuation (`0..15` for transparent blocks). Block ID `0` (`voxel.Air`) is reserved for empty space; unregistered non-zero IDs default to opaque (`LightOpacity: 15`), solid, non-emissive, and `MaterialID: 0`:
+Register block types in a `Registry` to configure transparency, solidity, `MaterialID` sub-mesh grouping, `Emissive` scalar or `EmissiveRGB` colored block light (`0..15` per channel), `LightOpacity` attenuation (`0..15`), and `Shape` (`ShapeCube`, `ShapeSlab`, `ShapeStair`, `ShapeCross`, `ShapeFluid`, or `ShapeCustom` with `ShapeBoxes`/`ShapeQuads`). Block ID `0` (`voxel.Air`) is reserved for empty space; unregistered non-zero IDs default to opaque full cubes (`LightOpacity: 15`), solid, non-emissive, and `MaterialID: 0`:
 
 ```go
 reg := voxel.NewRegistry()
 stone := reg.MustRegister(voxel.BlockDef{Name: "stone", MaterialID: 0})
 grass := reg.MustRegister(voxel.BlockDef{Name: "grass", MaterialID: 1})
 glass := reg.MustRegister(voxel.BlockDef{Name: "glass", Transparent: true, MaterialID: 2})
-water := reg.MustRegister(voxel.BlockDef{Name: "water", Transparent: true, NonSolid: true, LightOpacity: 2, MaterialID: 3})
+water := reg.MustRegister(voxel.BlockDef{Name: "water", Transparent: true, NonSolid: true, LightOpacity: 2, Shape: voxel.ShapeFluid, MaterialID: 3})
 torch := reg.MustRegister(voxel.BlockDef{Name: "torch", Transparent: true, NonSolid: true, Emissive: 14, MaterialID: 4})
+ruby := reg.MustRegister(voxel.BlockDef{Name: "ruby_lamp", Transparent: true, NonSolid: true, EmissiveRGB: [3]uint8{15, 2, 2}, MaterialID: 5})
+slab := reg.MustRegister(voxel.BlockDef{Name: "stone_slab", Shape: voxel.ShapeSlab, MaterialID: 0})
+stair := reg.MustRegister(voxel.BlockDef{Name: "oak_stair", Shape: voxel.ShapeStair, MaterialID: 1})
+flower := reg.MustRegister(voxel.BlockDef{Name: "flower", Shape: voxel.ShapeCross, Transparent: true, NonSolid: true, MaterialID: 6})
 ```
 
-Face culling follows standard opaque/transparent rules:
-- Opaque blocks emit faces toward `Air` and transparent blocks.
-- Transparent blocks emit faces toward `Air` and *different* transparent block IDs, culling faces pressed against opaque blocks or identical transparent neighbors.
+Face culling follows standard opaque/transparent and shape rules:
+- Opaque full cubes emit faces toward `Air`, transparent blocks, and non-cube blocks (slabs, stairs, cross-quad foliage, fluids, and custom shapes never cull adjacent opaque cube faces).
+- Transparent cubes emit faces toward `Air` and *different* transparent block IDs, culling faces pressed against opaque full cubes or identical transparent neighbors.
+- Per-voxel orientation and metadata (`Facing`, `BlockHalf`, and `FluidLevel`) are stored via `World.SetBlockWithState` / `World.SetState` and read via `World.GetState` / `Chunk.GetState`.
 
 ## Sky and block light propagation
 
-Each voxel stores two 4-bit light channels (`0..15`, packed into one byte per voxel):
+Each voxel stores 4-bit sky light, 4-bit scalar block light, and (allocated lazily when colored emitters are present) 12-bit RGB block light (`0..15` per channel):
 
-- **Sky light**: unobstructed columns directly exposed to the sky carry level `15` straight down through `Air` and zero-opacity transparent blocks (such as glass). Hitting a light-attenuating block (`LightOpacity > 0`, or an opaque block with effective opacity `15`) shadows the column below, and sky light diffuses horizontally and vertically from brighter neighbors by `max(1, LightOpacity)` per voxel.
-- **Block light**: blocks with `Emissive > 0` (such as torches or glowstone) seed block light at their emission level and flood fill outward across chunk boundaries, attenuating by `max(1, LightOpacity)` per voxel.
+- **Sky light**: unobstructed columns directly exposed to the sky carry level `15` straight down through `Air` and zero-opacity transparent blocks (such as glass). Hitting a light-attenuating block (`LightOpacity > 0`, or an opaque full cube with effective opacity `15`) shadows the column below, and sky light diffuses horizontally and vertically from brighter neighbors by `max(1, LightOpacity)` per voxel.
+- **Scalar and colored RGB block light**: blocks with `Emissive > 0` seed scalar block light tinted globally by `LightStyle.BlockColor`; blocks with non-zero `EmissiveRGB` propagate independent 4-bit R, G, and B channels across chunk borders and blend smoothly into `ChunkMesh.BlockLightRGB` and `ChunkMesh.Colors` via `CombineLightColorRGB`.
 
-`World.SetBlock` updates both light channels incrementally using flood-fill addition and removal BFS across chunk borders—matching `World.RecomputeLight()` identically while marking only chunks whose mesh geometry or border lighting actually changed as dirty. Query light levels at any world coordinate with `w.SkyLight(pos)`, `w.BlockLight(pos)`, or `w.Light(pos)` (or locally on a chunk via `ch.SkyLight`, `ch.BlockLight`, `ch.Light`).
+`World.SetBlock` updates all light channels incrementally using flood-fill addition and removal BFS across chunk borders—matching `World.RecomputeLight()` identically while marking only chunks whose mesh geometry or border lighting actually changed as dirty. Query light levels at any world coordinate with `w.SkyLight(pos)`, `w.BlockLight(pos)`, `w.BlockLightRGB(pos)`, or `w.Light(pos)` (or locally on a chunk via `ch.SkyLight`, `ch.BlockLight`, `ch.BlockLightRGB`, `ch.Light`).
 
-## Chunked worlds and dirty tracking
+## Chunked worlds, palette storage, and dirty tracking
 
-Create a `World` with a power-of-two `ChunkSize` (`4` to `64`, default `16` for 16×16×16 chunks) and a world-space `VoxelSize` (default `1`):
+Create a `World` with a power-of-two `ChunkSize` (`4` to `64`, default `16` for 16×16×16 chunks) and a world-space `VoxelSize` (default `1`). Chunks transparently compress their block grids using a dynamic palette and bit-packed `uint64` storage (`0`-bit uniform chunks, `1`/`2`/`4`/`8`-bit palette modes, and `16`-bit direct mode), reducing RAM for uniform and low-variety `64^3` chunks by more than 8×. Call `ch.Compact()` to tighten bit width after bulk removals, and inspect storage with `ch.MemoryBytes()`, `ch.PaletteLen()`, and `ch.BitsPerBlock()`:
 
 ```go
 w, err := voxel.NewWorld(voxel.WorldConfig{
@@ -126,7 +131,8 @@ for _, cm := range mesher.RemeshDirty(w, opts) {
 
 Key options in `MeshOptions`:
 - `AmbientOcclusion`: computes per-vertex AO levels (`0..3`) in `ChunkMesh.AO` (convert with `AOFactor`) across chunk boundaries, flips quad diagonals to avoid interpolation seams, and merges faces only when all four AO corners match.
-- `Lighting` / `SmoothLighting` / `LightStyle`: populates per-vertex `ChunkMesh.SkyLight` (`0..15`), `ChunkMesh.BlockLight` (`0..15`), and linear RGBA `ChunkMesh.Colors` (combining `LightFactor` of sky/block light tinted by `LightStyle` with `AOFactor` when AO is enabled). Greedy meshing merges faces only when lighting matches so there are no chunk-border seams. Build a `render3d.ColoredMesh` from `cm.Mesh` and `cm.VertexColors()`, as above, for `render3d.UploadColoredMesh` (compatible with `render3d.NewUnlitPipeline` and `render3d.NewMaterialPipeline` with `VertexColors: true`).
+- `Lighting` / `SmoothLighting` / `LightStyle`: populates per-vertex `ChunkMesh.SkyLight` (`0..15`), `ChunkMesh.BlockLight` (`0..15`), `ChunkMesh.BlockLightRGB` (`[3]uint8`), and linear RGBA `ChunkMesh.Colors` (combining `LightFactor` of sky, scalar block, and colored RGB block light with `AOFactor` when AO is enabled). Greedy meshing merges faces only when lighting matches so there are no chunk-border seams. Build a `render3d.ColoredMesh` from `cm.Mesh` and `cm.VertexColors()`, as above, for `render3d.UploadColoredMesh` (compatible with `render3d.NewUnlitPipeline` and `render3d.NewMaterialPipeline` with `VertexColors: true`).
+- `LODLevel` / `SkirtDepth` / `DisableSkirts`: selects 1x/2x/4x/8x downsampled distant chunk meshing (`LODLevel` `0..3`, stride via `LODStep`). Downsampling picks the majority opaque block with deterministic lowest-ID tie-breaking (skipping air), preserves boundary faces unless the neighbor patch is fully opaque, and emits vertical boundary skirts (`SkirtDepth` defaults to `LODStep(LODLevel) * VoxelSize`) to eliminate T-junction cracks against adjacent LOD 0 chunks.
 - `WorldSpace`: emits vertices offset by `ChunkMesh.Origin` instead of chunk-local `[0, ChunkSize*VoxelSize]`.
 - `UVMode`: `UVWorld` (default) scales UVs by merged quad width and height for seamless texture tiling; `UVUnit` assigns `[0, 1]` per quad.
 - `DisableGreedy` / `IgnoreNeighbors`: disable greedy rectangle merging or cross-chunk culling/lighting for debugging or comparisons.

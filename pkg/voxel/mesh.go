@@ -52,6 +52,16 @@ type MeshOptions struct {
 	IgnoreNeighbors bool
 	// UVMode controls quad UV scaling (default UVWorld).
 	UVMode UVMode
+	// LODLevel selects the downsampling level for distant chunk meshing:
+	// 0 = full 1:1 resolution (default), 1 = 2x, 2 = 4x, 3 = 8x.
+	// Clamped to [MaxLODLevel] and ChunkSize.
+	LODLevel uint8
+	// SkirtDepth sets the world-space height of boundary skirt quads emitted
+	// around outer chunk edges when LODLevel > 0 to eliminate T-junction cracks.
+	// Zero defaults to one LOD cell height (LODStep(LODLevel) * VoxelSize).
+	SkirtDepth float32
+	// DisableSkirts suppresses boundary skirt quads on LOD > 0 meshes.
+	DisableSkirts bool
 }
 
 // SubMesh describes a contiguous index range in [ChunkMesh.Mesh] sharing one
@@ -86,12 +96,19 @@ type ChunkMesh struct {
 	// SkyLight holds per-vertex sky light levels in [0, 15] when
 	// MeshOptions.Lighting is true; nil otherwise.
 	SkyLight []uint8
-	// BlockLight holds per-vertex block light levels in [0, 15] when
+	// BlockLight holds per-vertex effective block light levels in [0, 15]
+	// (the maximum of scalar block light and any colored RGB channel) when
 	// MeshOptions.Lighting is true; nil otherwise.
 	BlockLight []uint8
+	// BlockLightRGB holds per-vertex 12-bit colored RGB block light (each
+	// channel in [0, 15]) when MeshOptions.Lighting is true; nil otherwise.
+	BlockLightRGB [][3]uint8
 	// Colors holds per-vertex linear RGBA shading colors combining sky light,
-	// block light, and AO when MeshOptions.Lighting is true; nil otherwise.
+	// block light, RGB block light, and AO when MeshOptions.Lighting is true;
+	// nil otherwise.
 	Colors []math3d.Vec4
+	// LODLevel is the effective LOD level (0..3) used to generate this mesh.
+	LODLevel uint8
 	// QuadCount is the number of emitted quads (len(Mesh.Indices) / 6).
 	QuadCount int
 }
@@ -145,12 +162,16 @@ const fastMatBucketCount = 64
 // A Mesher is not safe for concurrent use by multiple goroutines; give each
 // worker its own Mesher.
 type Mesher struct {
-	padSize     int
-	padded      []BlockID
-	opaque      []bool
-	paddedLight []uint8
-	mask        []uint64
-	yMin, yMax  int
+	padSize      int
+	padded       []BlockID
+	opaque       []bool
+	paddedLight  []uint8
+	paddedRGB    []uint16
+	hasPaddedRGB bool
+	hasNonCube   bool
+	mask         []uint64
+	maskRGB      []uint64
+	yMin, yMax   int
 
 	// Reusable per-material index buckets (fast direct slice for materialID < 64).
 	matFast    [fastMatBucketCount][]uint32
@@ -164,6 +185,7 @@ type Mesher struct {
 	aoBuf   []uint8
 	skyBuf  []uint8
 	blkBuf  []uint8
+	rgbBuf  [][3]uint8
 	colBuf  []math3d.Vec4
 }
 
@@ -172,17 +194,27 @@ func NewMesher() *Mesher {
 	return &Mesher{}
 }
 
-func (m *Mesher) ensureScratch(chunkSize int, needLight bool) {
-	p := chunkSize + 2
+func (m *Mesher) ensureScratch(gridSize int, needLight, needRGB bool) {
+	p := gridSize + 2
 	if m.padSize != p {
 		m.padSize = p
 		m.padded = make([]BlockID, p*p*p)
 		m.opaque = make([]bool, p*p*p)
 		m.paddedLight = nil
-		m.mask = make([]uint64, chunkSize*chunkSize)
+		m.paddedRGB = nil
+		m.mask = make([]uint64, gridSize*gridSize)
+		m.maskRGB = nil
 	}
 	if needLight && len(m.paddedLight) != p*p*p {
 		m.paddedLight = make([]uint8, p*p*p)
+	}
+	if needLight && needRGB {
+		if len(m.paddedRGB) != p*p*p {
+			m.paddedRGB = make([]uint16, p*p*p)
+		}
+		if len(m.maskRGB) != gridSize*gridSize {
+			m.maskRGB = make([]uint64, gridSize*gridSize)
+		}
 	}
 }
 
@@ -226,10 +258,19 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 	}
 
 	n := w.chunkSize
-	m.ensureScratch(n, opts.Lighting)
-	m.fillPadded(w, ch, opts)
+	effLOD, step := effectiveLODLevel(opts.LODLevel, n)
+	out.LODLevel = effLOD
+	needRGB := w.rgbChunkCount > 0
 
-	vs := w.voxelSize
+	gn := n / step
+	cellVS := float32(step) * w.voxelSize
+	m.ensureScratch(gn, opts.Lighting, needRGB)
+	if effLOD > 0 {
+		m.fillPaddedLOD(w, ch, gn, step, opts)
+	} else {
+		m.fillPadded(w, ch, opts)
+	}
+
 	var baseOffset math3d.Vec3
 	if opts.WorldSpace {
 		baseOffset = origin
@@ -251,11 +292,23 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 	m.aoBuf = m.aoBuf[:0]
 	m.skyBuf = m.skyBuf[:0]
 	m.blkBuf = m.blkBuf[:0]
+	m.rgbBuf = m.rgbBuf[:0]
 	m.colBuf = m.colBuf[:0]
+
+	emitSkirts := effLOD > 0 && !opts.DisableSkirts
+	skirtDepth := opts.SkirtDepth
+	if emitSkirts && skirtDepth <= 0 {
+		skirtDepth = cellVS
+	}
 
 	// Sweep each of the 6 face directions.
 	for face := range Face(FaceCount) {
-		m.meshFaceDir(w, face, n, vs, baseOffset, opts)
+		m.meshFaceDir(w, face, gn, cellVS, float32(step), baseOffset, opts, effLOD == 0, emitSkirts, skirtDepth)
+	}
+
+	// Emit non-cube block shapes at full resolution (LOD 0).
+	if effLOD == 0 && m.hasNonCube {
+		m.meshNonCubeBlocks(w, ch, n, w.voxelSize, baseOffset, opts)
 	}
 
 	nv := len(m.posBuf)
@@ -272,6 +325,7 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 	copy(uvs, m.uvBuf)
 
 	var aos, skyLights, blockLights []uint8
+	var blockLightRGB [][3]uint8
 	var colors []math3d.Vec4
 	if len(m.aoBuf) > 0 {
 		aos = make([]uint8, len(m.aoBuf))
@@ -282,6 +336,8 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 		copy(skyLights, m.skyBuf)
 		blockLights = make([]uint8, len(m.blkBuf))
 		copy(blockLights, m.blkBuf)
+		blockLightRGB = make([][3]uint8, len(m.rgbBuf))
+		copy(blockLightRGB, m.rgbBuf)
 		colors = make([]math3d.Vec4, len(m.colBuf))
 		copy(colors, m.colBuf)
 	}
@@ -322,6 +378,7 @@ func (m *Mesher) MeshChunk(w *World, cc ChunkCoord, opts MeshOptions) ChunkMesh 
 	out.AO = aos
 	out.SkyLight = skyLights
 	out.BlockLight = blockLights
+	out.BlockLightRGB = blockLightRGB
 	out.Colors = colors
 	out.QuadCount = len(indices) / 6
 	return out
@@ -368,9 +425,14 @@ func (m *Mesher) fillPadded(w *World, ch *Chunk, opts MeshOptions) {
 
 	clear(m.padded)
 	clear(m.opaque)
+	m.hasNonCube = false
+	m.hasPaddedRGB = false
 	if opts.Lighting {
 		for i := range m.paddedLight {
 			m.paddedLight[i] = defaultLightByte
+		}
+		if len(m.paddedRGB) > 0 {
+			clear(m.paddedRGB)
 		}
 	}
 
@@ -383,8 +445,11 @@ func (m *Mesher) fillPadded(w *World, ch *Chunk, opts MeshOptions) {
 	fastLen := len(fast)
 	padded := m.padded
 	opaque := m.opaque
-	blocks := ch.blocks
 	yMin, yMax := n, -1
+	hasChunkRGB := opts.Lighting && ch.rgbLight != nil
+	if hasChunkRGB {
+		m.hasPaddedRGB = true
+	}
 
 	for ly := range n {
 		py := ly + 1
@@ -393,21 +458,26 @@ func (m *Mesher) fillPadded(w *World, ch *Chunk, opts MeshOptions) {
 			pz := lz + 1
 			srcOff := (ly*n + lz) * n
 			dstOff := (py*p+pz)*p + 1
-			srcRow := blocks[srcOff : srcOff+n]
 			dstRow := padded[dstOff : dstOff+n]
-			copy(dstRow, srcRow)
+			ch.blocks.unpackRow(srcOff, n, dstRow)
 			if opts.Lighting {
 				copy(m.paddedLight[dstOff:dstOff+n], ch.light[srcOff:srcOff+n])
+				if hasChunkRGB {
+					copy(m.paddedRGB[dstOff:dstOff+n], ch.rgbLight[srcOff:srcOff+n])
+				}
 			}
 			opRow := opaque[dstOff : dstOff+n]
-			for lx, id := range srcRow {
+			for lx, id := range dstRow {
 				if id != Air {
 					rowHasNonAir = true
 					if int(id) >= fastLen {
 						opRow[lx] = true
 					} else {
 						e := fast[id]
-						opRow[lx] = e.flags&flagRegistered == 0 || e.flags&flagTransparent == 0
+						if e.flags&flagNonCube != 0 {
+							m.hasNonCube = true
+						}
+						opRow[lx] = e.flags&flagRegistered == 0 || e.flags&(flagTransparent|flagNonCube) == 0
 					}
 				}
 			}
@@ -533,9 +603,20 @@ func (w *World) chunkLightSlice(cc ChunkCoord) []uint8 {
 	return nil
 }
 
+func (w *World) chunkRGBSlice(cc ChunkCoord) []uint16 {
+	if ch := w.chunks[cc]; ch != nil {
+		return ch.rgbLight
+	}
+	if al := w.airLight[cc]; al != nil {
+		return al.rgbLight
+	}
+	return nil
+}
+
 func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth bool) {
 	origin := w.ChunkOrigin(cc)
 	atBottom := w.hasMinChunkY && cc.Y == w.minChunkY
+	checkRGB := w.rgbChunkCount > 0
 
 	// 6 face-adjacent light slabs.
 	if ls := w.chunkLightSlice(cc.Add(ChunkCoord{X: -1})); ls != nil {
@@ -545,10 +626,30 @@ func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth
 			}
 		}
 	}
+	if checkRGB {
+		if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{X: -1})); rs != nil {
+			m.hasPaddedRGB = true
+			for ly := range n {
+				for lz := range n {
+					m.paddedRGB[m.padIdx(0, ly+1, lz+1)] = rs[(ly*n+lz)*n+(n-1)]
+				}
+			}
+		}
+	}
 	if ls := w.chunkLightSlice(cc.Add(ChunkCoord{X: 1})); ls != nil {
 		for ly := range n {
 			for lz := range n {
 				m.paddedLight[m.padIdx(n+1, ly+1, lz+1)] = ls[(ly*n+lz)*n]
+			}
+		}
+	}
+	if checkRGB {
+		if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{X: 1})); rs != nil {
+			m.hasPaddedRGB = true
+			for ly := range n {
+				for lz := range n {
+					m.paddedRGB[m.padIdx(n+1, ly+1, lz+1)] = rs[(ly*n+lz)*n]
+				}
 			}
 		}
 	}
@@ -569,10 +670,30 @@ func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth
 			}
 		}
 	}
+	if checkRGB {
+		if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{Y: -1})); rs != nil {
+			m.hasPaddedRGB = true
+			for lz := range n {
+				for lx := range n {
+					m.paddedRGB[m.padIdx(lx+1, 0, lz+1)] = rs[((n-1)*n+lz)*n+lx]
+				}
+			}
+		}
+	}
 	if ls := w.chunkLightSlice(cc.Add(ChunkCoord{Y: 1})); ls != nil {
 		for lz := range n {
 			for lx := range n {
 				m.paddedLight[m.padIdx(lx+1, n+1, lz+1)] = ls[lz*n+lx]
+			}
+		}
+	}
+	if checkRGB {
+		if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{Y: 1})); rs != nil {
+			m.hasPaddedRGB = true
+			for lz := range n {
+				for lx := range n {
+					m.paddedRGB[m.padIdx(lx+1, n+1, lz+1)] = rs[lz*n+lx]
+				}
 			}
 		}
 	}
@@ -583,10 +704,30 @@ func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth
 			}
 		}
 	}
+	if checkRGB {
+		if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{Z: -1})); rs != nil {
+			m.hasPaddedRGB = true
+			for ly := range n {
+				for lx := range n {
+					m.paddedRGB[m.padIdx(lx+1, ly+1, 0)] = rs[(ly*n+(n-1))*n+lx]
+				}
+			}
+		}
+	}
 	if ls := w.chunkLightSlice(cc.Add(ChunkCoord{Z: 1})); ls != nil {
 		for ly := range n {
 			for lx := range n {
 				m.paddedLight[m.padIdx(lx+1, ly+1, n+1)] = ls[(ly*n)*n+lx]
+			}
+		}
+	}
+	if checkRGB {
+		if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{Z: 1})); rs != nil {
+			m.hasPaddedRGB = true
+			for ly := range n {
+				for lx := range n {
+					m.paddedRGB[m.padIdx(lx+1, ly+1, n+1)] = rs[(ly*n)*n+lx]
+				}
 			}
 		}
 	}
@@ -613,12 +754,28 @@ func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth
 					m.paddedLight[m.padIdx(px, py, lz+1)] = ls[(nly*n+lz)*n+nlx]
 				}
 			}
+			if checkRGB {
+				if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{X: dx, Y: dy})); rs != nil {
+					m.hasPaddedRGB = true
+					for lz := range n {
+						m.paddedRGB[m.padIdx(px, py, lz+1)] = rs[(nly*n+lz)*n+nlx]
+					}
+				}
+			}
 		}
 		for _, dz := range [2]int{-1, 1} {
 			pz, nlz := padSide(dz, n)
 			if ls := w.chunkLightSlice(cc.Add(ChunkCoord{X: dx, Z: dz})); ls != nil {
 				for ly := range n {
 					m.paddedLight[m.padIdx(px, ly+1, pz)] = ls[(ly*n+nlz)*n+nlx]
+				}
+			}
+			if checkRGB {
+				if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{X: dx, Z: dz})); rs != nil {
+					m.hasPaddedRGB = true
+					for ly := range n {
+						m.paddedRGB[m.padIdx(px, ly+1, pz)] = rs[(ly*n+nlz)*n+nlx]
+					}
 				}
 			}
 		}
@@ -640,6 +797,14 @@ func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth
 					m.paddedLight[m.padIdx(lx+1, py, pz)] = ls[(nly*n+nlz)*n+lx]
 				}
 			}
+			if checkRGB {
+				if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{Y: dy, Z: dz})); rs != nil {
+					m.hasPaddedRGB = true
+					for lx := range n {
+						m.paddedRGB[m.padIdx(lx+1, py, pz)] = rs[(nly*n+nlz)*n+lx]
+					}
+				}
+			}
 		}
 	}
 	for _, dx := range [2]int{-1, 1} {
@@ -656,6 +821,12 @@ func (m *Mesher) fillPaddedLightNeighbors(w *World, cc ChunkCoord, n int, smooth
 					})
 				} else if ls := w.chunkLightSlice(cc.Add(ChunkCoord{X: dx, Y: dy, Z: dz})); ls != nil {
 					m.paddedLight[m.padIdx(px, py, pz)] = ls[(nly*n+nlz)*n+nlx]
+				}
+				if checkRGB {
+					if rs := w.chunkRGBSlice(cc.Add(ChunkCoord{X: dx, Y: dy, Z: dz})); rs != nil {
+						m.hasPaddedRGB = true
+						m.paddedRGB[m.padIdx(px, py, pz)] = rs[(nly*n+nlz)*n+nlx]
+					}
 				}
 			}
 		}
@@ -706,8 +877,12 @@ func (m *Mesher) meshFaceDir(
 	face Face,
 	n int,
 	vs float32,
+	uvScale float32,
 	baseOffset math3d.Vec3,
 	opts MeshOptions,
+	skipNonCube bool,
+	emitSkirts bool,
+	skirtDepth float32,
 ) {
 	if m.yMax < m.yMin {
 		return
@@ -722,11 +897,18 @@ func (m *Mesher) meshFaceDir(
 	nStep := spec.step * dStride
 
 	mask := m.mask[:n*n]
+	useRGB := opts.Lighting && m.hasPaddedRGB
+	var maskRGB []uint64
+	if useRGB {
+		maskRGB = m.maskRGB[:n*n]
+	}
 	padded := m.padded
 	opaque := m.opaque
 	paddedLight := m.paddedLight
+	paddedRGB := m.paddedRGB
 	reg := w.registry
 	style := resolveLightStyle(opts.LightStyle)
+	hasNonCube := skipNonCube && m.hasNonCube
 
 	// Base index in padded array for local (0, 0, 0) is (1, 1, 1).
 	originPad := dStride + uStride + vStride
@@ -739,13 +921,13 @@ func (m *Mesher) meshFaceDir(
 		vStart, vEnd = m.yMin, m.yMax+1
 	}
 
-	simpleMode := !opts.AmbientOcclusion && !opts.Lighting
+	simpleMode := !opts.AmbientOcclusion && !opts.Lighting && !hasNonCube
 
 	for s := sStart; s < sEnd; s++ {
 		sliceBase := originPad + s*dStride
 		anyVisible := false
-		// Note: mask is already zeroed at the start of every slice because the
-		// greedy pass clears every non-zero cell it consumes.
+		// Note: mask (and maskRGB) are already zeroed at the start of every slice
+		// because the greedy pass clears every non-zero cell it consumes.
 
 		if simpleMode && uStride == 1 {
 			for v := vStart; v < vEnd; v++ {
@@ -797,7 +979,7 @@ func (m *Mesher) meshFaceDir(
 				curIdx := rowBase
 				for u := range n {
 					block := padded[curIdx]
-					if block == Air {
+					if block == Air || (hasNonCube && !reg.IsFullCube(block)) {
 						curIdx += uStride
 						continue
 					}
@@ -823,7 +1005,7 @@ func (m *Mesher) meshFaceDir(
 						key |= aoPacked << 16
 					}
 					if opts.Lighting {
-						selfEm := reg.Emissive(block)
+						selfEm := reg.scalarEmissive(block)
 						var l0, l1, l2, l3 uint8
 						if opts.SmoothLighting {
 							l0 = smoothVertexLight(opaque, paddedLight, nbIdx, -uStride, -vStride, selfEm)
@@ -838,6 +1020,21 @@ func (m *Mesher) meshFaceDir(
 							l0, l1, l2, l3 = lb, lb, lb, lb
 						}
 						key |= uint64(l0)<<24 | uint64(l1)<<32 | uint64(l2)<<40 | uint64(l3)<<48
+
+						if useRGB {
+							selfRGB := reg.emissiveRGBPacked(block)
+							var r0, r1, r2, r3 uint16
+							if opts.SmoothLighting {
+								r0 = smoothVertexRGB(opaque, paddedRGB, nbIdx, -uStride, -vStride, selfRGB)
+								r1 = smoothVertexRGB(opaque, paddedRGB, nbIdx, uStride, -vStride, selfRGB)
+								r2 = smoothVertexRGB(opaque, paddedRGB, nbIdx, uStride, vStride, selfRGB)
+								r3 = smoothVertexRGB(opaque, paddedRGB, nbIdx, -uStride, vStride, selfRGB)
+							} else {
+								rv := maxRGBPackedPair(paddedRGB[nbIdx], selfRGB)
+								r0, r1, r2, r3 = rv, rv, rv, rv
+							}
+							maskRGB[maskRow+u] = uint64(r0) | uint64(r1)<<12 | uint64(r2)<<24 | uint64(r3)<<36
+						}
 					}
 					mask[maskRow+u] = key
 					anyVisible = true
@@ -860,24 +1057,47 @@ func (m *Mesher) meshFaceDir(
 					u++
 					continue
 				}
+				var cellRGB uint64
+				if useRGB {
+					cellRGB = maskRGB[vRow+u]
+				}
 
 				qw := 1
 				qh := 1
 				if !opts.DisableGreedy {
-					for u+qw < n && mask[vRow+u+qw] == cell {
-						qw++
-					}
-					done := false
-					for v+qh < vEnd && !done {
-						row := (v + qh) * n
-						for k := 0; k < qw; k++ {
-							if mask[row+u+k] != cell {
-								done = true
-								break
+					if useRGB {
+						for u+qw < n && mask[vRow+u+qw] == cell && maskRGB[vRow+u+qw] == cellRGB {
+							qw++
+						}
+						done := false
+						for v+qh < vEnd && !done {
+							row := (v + qh) * n
+							for k := 0; k < qw; k++ {
+								if mask[row+u+k] != cell || maskRGB[row+u+k] != cellRGB {
+									done = true
+									break
+								}
+							}
+							if !done {
+								qh++
 							}
 						}
-						if !done {
-							qh++
+					} else {
+						for u+qw < n && mask[vRow+u+qw] == cell {
+							qw++
+						}
+						done := false
+						for v+qh < vEnd && !done {
+							row := (v + qh) * n
+							for k := 0; k < qw; k++ {
+								if mask[row+u+k] != cell {
+									done = true
+									break
+								}
+							}
+							if !done {
+								qh++
+							}
 						}
 					}
 				}
@@ -886,6 +1106,9 @@ func (m *Mesher) meshFaceDir(
 				for dv := 0; dv < qh; dv++ {
 					row := (v + dv) * n
 					clear(mask[row+u : row+u+qw])
+					if useRGB {
+						clear(maskRGB[row+u : row+u+qw])
+					}
 				}
 
 				// Emit one quad.
@@ -909,7 +1132,7 @@ func (m *Mesher) meshFaceDir(
 				)
 				m.normBuf = append(m.normBuf, normal, normal, normal, normal)
 
-				uvW, uvH := float32(qw), float32(qh)
+				uvW, uvH := float32(qw)*uvScale, float32(qh)*uvScale
 				if opts.UVMode == UVUnit {
 					uvW, uvH = 1, 1
 				}
@@ -948,12 +1171,37 @@ func (m *Mesher) meshFaceDir(
 					s1, b1 := unpackSky(l1), unpackBlock(l1)
 					s2, b2 := unpackSky(l2), unpackBlock(l2)
 					s3, b3 := unpackSky(l3), unpackBlock(l3)
+					var rgb0, rgb1, rgb2, rgb3 [3]uint8
+					eb0, eb1, eb2, eb3 := b0, b1, b2, b3
+					if useRGB {
+						p0r := uint16(cellRGB & 0xFFF)
+						p1r := uint16((cellRGB >> 12) & 0xFFF)
+						p2r := uint16((cellRGB >> 24) & 0xFFF)
+						p3r := uint16((cellRGB >> 36) & 0xFFF)
+						rgb0 = unpackRGB(p0r)
+						rgb1 = unpackRGB(p1r)
+						rgb2 = unpackRGB(p2r)
+						rgb3 = unpackRGB(p3r)
+						if m0 := maxRGBPacked(p0r); m0 > eb0 {
+							eb0 = m0
+						}
+						if m1 := maxRGBPacked(p1r); m1 > eb1 {
+							eb1 = m1
+						}
+						if m2 := maxRGBPacked(p2r); m2 > eb2 {
+							eb2 = m2
+						}
+						if m3 := maxRGBPacked(p3r); m3 > eb3 {
+							eb3 = m3
+						}
+					}
 					m.skyBuf = append(m.skyBuf, s0, s1, s2, s3)
-					m.blkBuf = append(m.blkBuf, b0, b1, b2, b3)
-					c0 := CombineLightColor(s0, b0, aoScale0, style)
-					c1 := CombineLightColor(s1, b1, aoScale1, style)
-					c2 := CombineLightColor(s2, b2, aoScale2, style)
-					c3 := CombineLightColor(s3, b3, aoScale3, style)
+					m.blkBuf = append(m.blkBuf, eb0, eb1, eb2, eb3)
+					m.rgbBuf = append(m.rgbBuf, rgb0, rgb1, rgb2, rgb3)
+					c0 := CombineLightColorRGB(s0, b0, rgb0, aoScale0, style)
+					c1 := CombineLightColorRGB(s1, b1, rgb1, aoScale1, style)
+					c2 := CombineLightColorRGB(s2, b2, rgb2, aoScale2, style)
+					c3 := CombineLightColorRGB(s3, b3, rgb3, aoScale3, style)
 					m.colBuf = append(m.colBuf, c0, c1, c2, c3)
 					// Flip diagonal across the brighter lighting/AO pair when smooth shading varies.
 					lum02 := (c0.X + c0.Y + c0.Z) + (c2.X + c2.Y + c2.Z)
@@ -996,10 +1244,54 @@ func (m *Mesher) meshFaceDir(
 				}
 				m.setMatBucket(matID, bucket)
 
+				if emitSkirts {
+					m.emitLODSkirts(face, u, v, qw, qh, n, planePos, vs, skirtDepth, uvScale, baseOffset, matID, opts, baseVert)
+				}
+
 				u += qw
 			}
 		}
 	}
+}
+
+func smoothVertexRGB(opaque []bool, paddedRGB []uint16, nbIdx, sU, sV int, selfRGB uint16) uint16 {
+	v0 := paddedRGB[nbIdx]
+	rSum := int((v0 >> 8) & 0x0F)
+	gSum := int((v0 >> 4) & 0x0F)
+	bSum := int(v0 & 0x0F)
+	count := 1
+
+	oU := opaque[nbIdx+sU]
+	oV := opaque[nbIdx+sV]
+	if !oU {
+		vu := paddedRGB[nbIdx+sU]
+		rSum += int((vu >> 8) & 0x0F)
+		gSum += int((vu >> 4) & 0x0F)
+		bSum += int(vu & 0x0F)
+		count++
+	}
+	if !oV {
+		vv := paddedRGB[nbIdx+sV]
+		rSum += int((vv >> 8) & 0x0F)
+		gSum += int((vv >> 4) & 0x0F)
+		bSum += int(vv & 0x0F)
+		count++
+	}
+	if (!oU || !oV) && !opaque[nbIdx+sU+sV] {
+		vc := paddedRGB[nbIdx+sU+sV]
+		rSum += int((vc >> 8) & 0x0F)
+		gSum += int((vc >> 4) & 0x0F)
+		bSum += int(vc & 0x0F)
+		count++
+	}
+	r := uint8((rSum + count/2) / count)
+	g := uint8((gSum + count/2) / count)
+	b := uint8((bSum + count/2) / count)
+	res := packRGB(r, g, b)
+	if selfRGB != 0 {
+		res = maxRGBPackedPair(res, selfRGB)
+	}
+	return res
 }
 
 func smoothVertexLight(opaque []bool, paddedLight []uint8, nbIdx, sU, sV int, selfEmissive uint8) uint8 {

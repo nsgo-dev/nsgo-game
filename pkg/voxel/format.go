@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -48,6 +49,22 @@ func (d *WorldDoc) EffectiveVoxelSize() float32 {
 	return d.VoxelSize
 }
 
+// ShapeBoxDoc describes one axis-aligned sub-voxel box in [0, 1]^3 for a custom block shape.
+type ShapeBoxDoc struct {
+	// Min is the [x, y, z] minimum corner in [0, 1]^3.
+	Min [3]float32 `yaml:"min" schema:"required,minItems=3,maxItems=3"`
+	// Max is the [x, y, z] maximum corner in [0, 1]^3.
+	Max [3]float32 `yaml:"max" schema:"required,minItems=3,maxItems=3"`
+}
+
+// ShapeQuadDoc describes one oriented quad in [0, 1]^3 for a custom block shape.
+type ShapeQuadDoc struct {
+	// Corners holds the 4 counter-clockwise [x, y, z] vertex positions in [0, 1]^3.
+	Corners [4][3]float32 `yaml:"corners" schema:"required,minItems=4,maxItems=4"`
+	// DoubleSided emits both front and back faces when true.
+	DoubleSided bool `yaml:"doubleSided,omitempty"`
+}
+
 // BlockDoc describes one non-air block type in a [WorldDoc] palette.
 type BlockDoc struct {
 	// ID is the non-zero numeric block ID referenced by chunk runs.
@@ -60,10 +77,18 @@ type BlockDoc struct {
 	NonSolid bool `yaml:"nonSolid,omitempty"`
 	// MaterialID groups emitted faces into SubMesh ranges when meshing.
 	MaterialID uint32 `yaml:"materialId,omitempty"`
-	// Emissive is the block light level (0..15) emitted into the block-light channel.
+	// Emissive is the scalar block light level (0..15) emitted into the block-light channel.
 	Emissive uint8 `yaml:"emissive,omitempty" schema:"minimum=0,maximum=15"`
-	// LightOpacity is the light attenuation (0..15) for transparent blocks; 0 lets direct sky light pass and attenuates propagated light by 1.
+	// EmissiveRGB is the optional per-channel RGB block light (3 integers in 0..15).
+	EmissiveRGB []int `yaml:"emissiveRGB,omitempty" schema:"minItems=3,maxItems=3"`
+	// LightOpacity is the light attenuation (0..15) for transparent or non-cube blocks; 0 lets direct sky light pass and attenuates propagated light by 1.
 	LightOpacity uint8 `yaml:"lightOpacity,omitempty" schema:"minimum=0,maximum=15"`
+	// Shape selects the block's geometry model ("cube", "slab", "stair", "cross", "fluid", "custom"); omitted defaults to "cube".
+	Shape BlockShape `yaml:"shape,omitempty" schema:"enum=cube|slab|stair|cross|fluid|custom"`
+	// ShapeBoxes lists sub-voxel boxes in [0, 1]^3 when Shape is "custom".
+	ShapeBoxes []ShapeBoxDoc `yaml:"shapeBoxes,omitempty"`
+	// ShapeQuads lists oriented quads in [0, 1]^3 when Shape is "custom".
+	ShapeQuads []ShapeQuadDoc `yaml:"shapeQuads,omitempty"`
 }
 
 // ChunkDoc stores one non-empty chunk using run-length encoded block runs in (y, z, x) order.
@@ -76,6 +101,8 @@ type ChunkDoc struct {
 	Z int `yaml:"z"`
 	// Runs holds run-length encoded block tokens ("id*count" or "id" for count 1) in (y, z, x) order whose counts sum to chunkSize^3.
 	Runs []string `yaml:"runs" schema:"required,minItems=1"`
+	// StateRuns optionally holds run-length encoded per-voxel state tokens ("state*count" or "state" for count 1, state in 0..255) in (y, z, x) order whose counts sum to chunkSize^3.
+	StateRuns []string `yaml:"stateRuns,omitempty"`
 }
 
 // Parse decodes and validates a YAML voxel world document. Unknown fields and
@@ -223,12 +250,48 @@ func Validate(doc *WorldDoc) error {
 				Fix:      fmt.Sprintf("set emissive to a value between 0 and %d", MaxLightLevel),
 			}
 		}
+		if len(b.EmissiveRGB) > 0 {
+			if len(b.EmissiveRGB) != 3 {
+				return &loaderr.Error{
+					Field:    loaderr.Path("palette", i, "emissiveRGB"),
+					Problem:  fmt.Sprintf("voxel: palette block emissiveRGB has %d channels, want 3", len(b.EmissiveRGB)),
+					Expected: "array of 3 integers in 0..15",
+					Fix:      "provide exactly 3 integer values [r, g, b] in 0..15",
+				}
+			}
+			for chIdx, v := range b.EmissiveRGB {
+				if v < 0 || v > int(MaxLightLevel) {
+					return &loaderr.Error{
+						Field:    loaderr.Path("palette", i, "emissiveRGB", chIdx),
+						Problem:  fmt.Sprintf("voxel: palette block emissiveRGB[%d] = %d out of range 0..%d", chIdx, v, MaxLightLevel),
+						Expected: fmt.Sprintf("integer in 0..%d", MaxLightLevel),
+						Fix:      fmt.Sprintf("set each emissiveRGB channel between 0 and %d", MaxLightLevel),
+					}
+				}
+			}
+		}
 		if b.LightOpacity > MaxLightLevel {
 			return &loaderr.Error{
 				Field:    loaderr.Path("palette", i, "lightOpacity"),
 				Problem:  fmt.Sprintf("voxel: palette block lightOpacity %d exceeds max %d", b.LightOpacity, MaxLightLevel),
 				Expected: fmt.Sprintf("integer in 0..%d", MaxLightLevel),
 				Fix:      fmt.Sprintf("set lightOpacity to a value between 0 and %d", MaxLightLevel),
+			}
+		}
+		if !ValidBlockShape(b.Shape) {
+			return &loaderr.Error{
+				Field:    loaderr.Path("palette", i, "shape"),
+				Problem:  fmt.Sprintf("voxel: invalid palette block shape %q", b.Shape),
+				Expected: "one of cube, slab, stair, cross, fluid, custom",
+				Fix:      "set shape to a supported block shape or omit it for cube",
+			}
+		}
+		def := blockDocToDef(b)
+		if err := validateBlockShapeDef(def.Shape, def.ShapeBoxes, def.ShapeQuads); err != nil {
+			return &loaderr.Error{
+				Field:   loaderr.Path("palette", i, "shape"),
+				Problem: fmt.Sprintf("voxel: %v", err),
+				Fix:     "fix the custom shape boxes/quads to lie within [0, 1]^3 with valid bounds",
 			}
 		}
 	}
@@ -282,6 +345,37 @@ func Validate(doc *WorldDoc) error {
 				Fix:      fmt.Sprintf("adjust run counts so they sum to %d", expectedVoxels),
 			}
 		}
+		if len(ch.StateRuns) > 0 {
+			stTotal := 0
+			for j, tok := range ch.StateRuns {
+				_, count, err := parseStateRunToken(tok)
+				if err != nil {
+					return &loaderr.Error{
+						Field:    loaderr.Path("chunks", i, "stateRuns", j),
+						Problem:  fmt.Sprintf("voxel: invalid state run token %q: %v", tok, err),
+						Expected: `"state" or "state*count" with state in 0..255 and count >= 1`,
+						Fix:      `write each state run as "state" or "state*count", such as "0*256"`,
+					}
+				}
+				stTotal += count
+				if stTotal > expectedVoxels {
+					return &loaderr.Error{
+						Field:    loaderr.Path("chunks", i, "stateRuns", j),
+						Problem:  fmt.Sprintf("voxel: chunk stateRuns exceed chunk volume (%d > %d)", stTotal, expectedVoxels),
+						Expected: fmt.Sprintf("exact total of %d voxels", expectedVoxels),
+						Fix:      fmt.Sprintf("adjust state run counts so they sum to %d", expectedVoxels),
+					}
+				}
+			}
+			if stTotal != expectedVoxels {
+				return &loaderr.Error{
+					Field:    loaderr.Path("chunks", i, "stateRuns"),
+					Problem:  fmt.Sprintf("voxel: chunk stateRuns cover %d voxels, want %d", stTotal, expectedVoxels),
+					Expected: fmt.Sprintf("exact total of %d voxels", expectedVoxels),
+					Fix:      fmt.Sprintf("adjust state run counts so they sum to %d", expectedVoxels),
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -330,7 +424,7 @@ func (w *World) ToDoc(name string) *WorldDoc {
 	if len(defs) > 0 {
 		doc.Palette = make([]BlockDoc, len(defs))
 		for i, d := range defs {
-			doc.Palette[i] = BlockDoc(d)
+			doc.Palette[i] = blockDefToDoc(d)
 		}
 	}
 
@@ -340,12 +434,16 @@ func (w *World) ToDoc(name string) *WorldDoc {
 		if ch == nil || ch.nonAir == 0 {
 			continue
 		}
-		doc.Chunks = append(doc.Chunks, ChunkDoc{
+		cd := ChunkDoc{
 			X:    cc.X,
 			Y:    cc.Y,
 			Z:    cc.Z,
-			Runs: encodeRuns(ch.blocks),
-		})
+			Runs: ch.blocks.encodeRuns(),
+		}
+		if ch.nonZeroStates > 0 && ch.states != nil {
+			cd.StateRuns = encodeStateRuns(ch.states)
+		}
+		doc.Chunks = append(doc.Chunks, cd)
 	}
 	return doc
 }
@@ -359,7 +457,7 @@ func FromDoc(doc *WorldDoc) (*World, error) {
 	}
 	reg := NewRegistry()
 	for _, b := range doc.Palette {
-		if _, err := reg.Register(BlockDef(b)); err != nil {
+		if _, err := reg.Register(blockDocToDef(b)); err != nil {
 			return nil, err
 		}
 	}
@@ -372,10 +470,13 @@ func FromDoc(doc *WorldDoc) (*World, error) {
 		return nil, err
 	}
 
+	vol := w.chunkSize * w.chunkSize * w.chunkSize
+	scratch := make([]BlockID, vol)
 	for _, cd := range doc.Chunks {
 		cc := ChunkCoord{X: cd.X, Y: cd.Y, Z: cd.Z}
-		ch := newChunk(cc, w.chunkSize)
+		clear(scratch)
 		pos := 0
+		nonAir := 0
 		for _, tok := range cd.Runs {
 			id, count, err := parseRunToken(tok)
 			if err != nil {
@@ -383,17 +484,42 @@ func FromDoc(doc *WorldDoc) (*World, error) {
 			}
 			if id != Air {
 				for k := range count {
-					ch.blocks[pos+k] = id
+					scratch[pos+k] = id
 				}
-				ch.nonAir += count
+				nonAir += count
 			}
 			pos += count
 		}
-		if ch.nonAir > 0 {
-			w.chunks[cc] = ch
-			w.invalidateLightCache()
-			w.markDirtyChunk(ch)
+		if nonAir == 0 {
+			continue
 		}
+		ch := &Chunk{
+			coord:  cc,
+			size:   w.chunkSize,
+			blocks: newPalettedBlocksFromSlice(scratch),
+			light:  newLightSlice(w.chunkSize),
+			nonAir: nonAir,
+		}
+		if len(cd.StateRuns) > 0 {
+			spos := 0
+			for _, tok := range cd.StateRuns {
+				st, count, err := parseStateRunToken(tok)
+				if err != nil {
+					return nil, err
+				}
+				if st != 0 {
+					for k := range count {
+						if scratch[spos+k] != Air {
+							ch.setStateIdx(spos+k, st)
+						}
+					}
+				}
+				spos += count
+			}
+		}
+		w.chunks[cc] = ch
+		w.invalidateLightCache()
+		w.markDirtyChunk(ch)
 	}
 	w.recomputeLightInternal(false)
 	return w, nil
@@ -422,24 +548,139 @@ func LoadYAMLWith(data []byte, file string) (*World, string, error) {
 	return w, doc.Name, nil
 }
 
-func encodeRuns(blocks []BlockID) []string {
-	if len(blocks) == 0 {
+func blockDefToDoc(d BlockDef) BlockDoc {
+	bd := BlockDoc{
+		ID:           d.ID,
+		Name:         d.Name,
+		Transparent:  d.Transparent,
+		NonSolid:     d.NonSolid,
+		MaterialID:   d.MaterialID,
+		Emissive:     d.Emissive,
+		LightOpacity: d.LightOpacity,
+	}
+	if d.EmissiveRGB != ([3]uint8{}) {
+		bd.EmissiveRGB = []int{int(d.EmissiveRGB[0]), int(d.EmissiveRGB[1]), int(d.EmissiveRGB[2])}
+	}
+	if d.Shape != "" && d.Shape != ShapeCube {
+		bd.Shape = d.Shape
+	}
+	if len(d.ShapeBoxes) > 0 {
+		bd.ShapeBoxes = make([]ShapeBoxDoc, len(d.ShapeBoxes))
+		for i, box := range d.ShapeBoxes {
+			bd.ShapeBoxes[i] = ShapeBoxDoc{
+				Min: [3]float32{box.Min.X, box.Min.Y, box.Min.Z},
+				Max: [3]float32{box.Max.X, box.Max.Y, box.Max.Z},
+			}
+		}
+	}
+	if len(d.ShapeQuads) > 0 {
+		bd.ShapeQuads = make([]ShapeQuadDoc, len(d.ShapeQuads))
+		for i, q := range d.ShapeQuads {
+			bd.ShapeQuads[i] = ShapeQuadDoc{
+				Corners: [4][3]float32{
+					{q.Corners[0].X, q.Corners[0].Y, q.Corners[0].Z},
+					{q.Corners[1].X, q.Corners[1].Y, q.Corners[1].Z},
+					{q.Corners[2].X, q.Corners[2].Y, q.Corners[2].Z},
+					{q.Corners[3].X, q.Corners[3].Y, q.Corners[3].Z},
+				},
+				DoubleSided: q.DoubleSided,
+			}
+		}
+	}
+	return bd
+}
+
+func blockDocToDef(b BlockDoc) BlockDef {
+	def := BlockDef{
+		ID:           b.ID,
+		Name:         b.Name,
+		Transparent:  b.Transparent,
+		NonSolid:     b.NonSolid,
+		MaterialID:   b.MaterialID,
+		Emissive:     b.Emissive,
+		LightOpacity: b.LightOpacity,
+		Shape:        b.Shape,
+	}
+	if len(b.EmissiveRGB) == 3 {
+		def.EmissiveRGB = [3]uint8{
+			uint8(b.EmissiveRGB[0]),
+			uint8(b.EmissiveRGB[1]),
+			uint8(b.EmissiveRGB[2]),
+		}
+	}
+	if len(b.ShapeBoxes) > 0 {
+		def.ShapeBoxes = make([]ShapeBox, len(b.ShapeBoxes))
+		for i, box := range b.ShapeBoxes {
+			def.ShapeBoxes[i] = ShapeBox{
+				Min: math3d.Vec3{X: box.Min[0], Y: box.Min[1], Z: box.Min[2]},
+				Max: math3d.Vec3{X: box.Max[0], Y: box.Max[1], Z: box.Max[2]},
+			}
+		}
+	}
+	if len(b.ShapeQuads) > 0 {
+		def.ShapeQuads = make([]ShapeQuad, len(b.ShapeQuads))
+		for i, q := range b.ShapeQuads {
+			def.ShapeQuads[i] = ShapeQuad{
+				Corners: [4]math3d.Vec3{
+					{X: q.Corners[0][0], Y: q.Corners[0][1], Z: q.Corners[0][2]},
+					{X: q.Corners[1][0], Y: q.Corners[1][1], Z: q.Corners[1][2]},
+					{X: q.Corners[2][0], Y: q.Corners[2][1], Z: q.Corners[2][2]},
+					{X: q.Corners[3][0], Y: q.Corners[3][1], Z: q.Corners[3][2]},
+				},
+				DoubleSided: q.DoubleSided,
+			}
+		}
+	}
+	return def
+}
+
+func encodeStateRuns(states []BlockState) []string {
+	if len(states) == 0 {
 		return nil
 	}
 	runs := make([]string, 0, 16)
-	cur := blocks[0]
+	cur := states[0]
 	count := 1
-	for i := 1; i < len(blocks); i++ {
-		if blocks[i] == cur {
+	for i := 1; i < len(states); i++ {
+		if states[i] == cur {
 			count++
 			continue
 		}
-		runs = append(runs, formatRunToken(cur, count))
-		cur = blocks[i]
+		runs = append(runs, formatStateRunToken(cur, count))
+		cur = states[i]
 		count = 1
 	}
-	runs = append(runs, formatRunToken(cur, count))
+	runs = append(runs, formatStateRunToken(cur, count))
 	return runs
+}
+
+func formatStateRunToken(st BlockState, count int) string {
+	if count == 1 {
+		return strconv.FormatUint(uint64(st), 10)
+	}
+	return strconv.FormatUint(uint64(st), 10) + "*" + strconv.Itoa(count)
+}
+
+func parseStateRunToken(tok string) (BlockState, int, error) {
+	stStr, countStr, hasStar := strings.Cut(tok, "*")
+	if stStr == "" {
+		return 0, 0, fmt.Errorf("missing state value")
+	}
+	stVal, err := strconv.ParseUint(stStr, 10, 8)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid state value %q", stStr)
+	}
+	if !hasStar {
+		return BlockState(stVal), 1, nil
+	}
+	if countStr == "" {
+		return 0, 0, fmt.Errorf("missing run count")
+	}
+	count, err := strconv.Atoi(countStr)
+	if err != nil || count < 1 {
+		return 0, 0, fmt.Errorf("invalid run count %q", countStr)
+	}
+	return BlockState(stVal), count, nil
 }
 
 func formatRunToken(id BlockID, count int) string {

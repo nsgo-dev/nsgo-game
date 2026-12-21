@@ -12,17 +12,25 @@ import (
 // Blocks holds ChunkSize^3 [BlockID] values in (y, z, x) order
 // (index = (y*ChunkSize + z)*ChunkSize + x). A nil or empty Blocks slice
 // represents an all-[Air] chunk.
+//
+// States optionally holds ChunkSize^3 [BlockState] values in the same order
+// (nil or empty leaves all voxel states at 0).
 type ChunkData struct {
 	Coord  ChunkCoord
 	Blocks []BlockID
+	States []BlockState
 }
 
 type preparedChunk struct {
 	coord                ChunkCoord
-	blocks               []BlockID
+	blocks               palettedBlocks
+	states               []BlockState
+	nonZeroStates        int
 	light                []uint8
+	rgbLight             []uint16
 	nonAir               int
 	hasEmissive          bool
+	hasRGBEmissive       bool
 	hasShadowedPermeable bool
 }
 
@@ -78,6 +86,9 @@ func PrepareChunks(chunkSize int, reg *Registry, chunks ...ChunkData) (*Prepared
 		if len(cd.Blocks) != 0 && len(cd.Blocks) != vol {
 			return nil, fmt.Errorf("voxel: chunk %+v has %d blocks, want 0 or %d", cd.Coord, len(cd.Blocks), vol)
 		}
+		if len(cd.States) != 0 && len(cd.States) != vol {
+			return nil, fmt.Errorf("voxel: chunk %+v has %d states, want 0 or %d", cd.Coord, len(cd.States), vol)
+		}
 	}
 
 	p := &PreparedChunks{
@@ -91,6 +102,7 @@ func PrepareChunks(chunkSize int, reg *Registry, chunks ...ChunkData) (*Prepared
 	byCoord := make(map[ChunkCoord]*preparedChunk, len(chunks))
 	hasAnyNonAir := false
 	hasAnyEmissive := false
+	hasAnyRGBEmissive := false
 
 	for i, cd := range chunks {
 		pc := &p.chunks[i]
@@ -100,27 +112,51 @@ func PrepareChunks(chunkSize int, reg *Registry, chunks ...ChunkData) (*Prepared
 		}
 		nonAir := 0
 		hasEm := false
+		hasRGB := false
 		for _, id := range cd.Blocks {
 			if id != Air {
 				nonAir++
-				if !hasEm && reg.Emissive(id) > 0 {
+				if !hasEm && reg.scalarEmissive(id) > 0 {
 					hasEm = true
+				}
+				if !hasRGB && reg.emissiveRGBPacked(id) != 0 {
+					hasRGB = true
 				}
 			}
 		}
 		if nonAir == 0 {
 			continue
 		}
-		blocks := make([]BlockID, vol)
-		copy(blocks, cd.Blocks)
-		pc.blocks = blocks
+		pc.blocks = newPalettedBlocksFromSlice(cd.Blocks)
+		if len(cd.States) > 0 {
+			nz := 0
+			for idx, st := range cd.States {
+				if st != 0 && cd.Blocks[idx] != Air {
+					nz++
+				}
+			}
+			if nz > 0 {
+				stSlice := make([]BlockState, vol)
+				for idx, st := range cd.States {
+					if st != 0 && cd.Blocks[idx] != Air {
+						stSlice[idx] = st
+					}
+				}
+				pc.states = stSlice
+				pc.nonZeroStates = nz
+			}
+		}
 		pc.light = newLightSlice(chunkSize)
 		pc.nonAir = nonAir
 		pc.hasEmissive = hasEm
+		pc.hasRGBEmissive = hasRGB
 		byCoord[cd.Coord] = pc
 		hasAnyNonAir = true
 		if hasEm {
 			hasAnyEmissive = true
+		}
+		if hasRGB {
+			hasAnyRGBEmissive = true
 		}
 	}
 
@@ -131,6 +167,9 @@ func PrepareChunks(chunkSize int, reg *Registry, chunks ...ChunkData) (*Prepared
 	prepareSkyLight(chunkSize, reg, p.chunks, byCoord)
 	if hasAnyEmissive {
 		prepareBlockLight(chunkSize, reg, p.chunks, byCoord)
+	}
+	if hasAnyRGBEmissive {
+		prepareRGBLight(chunkSize, reg, p.chunks, byCoord)
 	}
 
 	return p, nil
@@ -163,7 +202,7 @@ func prepareSkyLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[C
 		}
 		clear(blocked)
 		for _, pc := range list {
-			blocks := pc.blocks
+			blocks := &pc.blocks
 			light := pc.light
 			hasPerm := false
 			for ly := n - 1; ly >= 0; ly-- {
@@ -175,7 +214,7 @@ func prepareSkyLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[C
 						colIdx := bOff + lx
 						idx := rowOff + lx
 						if !blocked[colIdx] {
-							id := blocks[idx]
+							id := blocks.get(idx)
 							if id != Air {
 								op := reg.LightOpacity(id)
 								if op > 0 {
@@ -189,7 +228,7 @@ func prepareSkyLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[C
 						} else {
 							light[idx] = 0
 							if !hasPerm {
-								id := blocks[idx]
+								id := blocks.get(idx)
 								if id == Air || reg.LightOpacity(id) < MaxLightLevel {
 									hasPerm = true
 								}
@@ -241,7 +280,7 @@ func prepareSkyLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[C
 		baseX := pc.coord.X << shift
 		baseY := pc.coord.Y << shift
 		baseZ := pc.coord.Z << shift
-		blocks := pc.blocks
+		blocks := &pc.blocks
 		light := pc.light
 		for ly := range n {
 			wy := baseY + ly
@@ -254,7 +293,7 @@ func prepareSkyLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[C
 					if unpackSky(light[idx]) != 0 {
 						continue
 					}
-					op := reg.LightOpacity(blocks[idx])
+					op := reg.LightOpacity(blocks.get(idx))
 					if op >= MaxLightLevel {
 						continue
 					}
@@ -361,7 +400,7 @@ func prepareSkyLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[C
 				continue
 			}
 			vidx := ((v.Y&mask)*n+(v.Z&mask))*n + (v.X & mask)
-			op := reg.LightOpacity(vpc.blocks[vidx])
+			op := reg.LightOpacity(vpc.blocks.get(vidx))
 			if op >= MaxLightLevel {
 				continue
 			}
@@ -397,7 +436,7 @@ func prepareBlockLight(n int, reg *Registry, chunks []preparedChunk, byCoord map
 		baseX := pc.coord.X << shift
 		baseY := pc.coord.Y << shift
 		baseZ := pc.coord.Z << shift
-		blocks := pc.blocks
+		blocks := &pc.blocks
 		light := pc.light
 		for ly := range n {
 			wy := baseY + ly
@@ -407,11 +446,11 @@ func prepareBlockLight(n int, reg *Registry, chunks []preparedChunk, byCoord map
 				rowOff := yOff + lz*n
 				for lx := range n {
 					idx := rowOff + lx
-					id := blocks[idx]
+					id := blocks.get(idx)
 					if id == Air {
 						continue
 					}
-					em := reg.Emissive(id)
+					em := reg.scalarEmissive(id)
 					if em == 0 {
 						continue
 					}
@@ -453,7 +492,7 @@ func prepareBlockLight(n int, reg *Registry, chunks []preparedChunk, byCoord map
 				continue
 			}
 			vidx := ((v.Y&mask)*n+(v.Z&mask))*n + (v.X & mask)
-			op := reg.LightOpacity(vpc.blocks[vidx])
+			op := reg.LightOpacity(vpc.blocks.get(vidx))
 			if op >= MaxLightLevel {
 				continue
 			}
@@ -468,6 +507,116 @@ func prepareBlockLight(n int, reg *Registry, chunks []preparedChunk, byCoord map
 			if cand > unpackBlock(vpc.light[vidx]) {
 				vpc.light[vidx] = (vpc.light[vidx] & 0xF0) | cand
 				addQ = append(addQ, v)
+			}
+		}
+	}
+}
+
+func prepareRGBLight(n int, reg *Registry, chunks []preparedChunk, byCoord map[ChunkCoord]*preparedChunk) {
+	shift := uint(0)
+	for (1 << shift) < n {
+		shift++
+	}
+	mask := n - 1
+	vol := n * n * n
+
+	var seeds [3][]BlockCoord
+	for i := range chunks {
+		pc := &chunks[i]
+		if !pc.hasRGBEmissive {
+			continue
+		}
+		baseX := pc.coord.X << shift
+		baseY := pc.coord.Y << shift
+		baseZ := pc.coord.Z << shift
+		blocks := &pc.blocks
+		for ly := range n {
+			wy := baseY + ly
+			yOff := ly * n * n
+			for lz := range n {
+				wz := baseZ + lz
+				rowOff := yOff + lz*n
+				for lx := range n {
+					idx := rowOff + lx
+					id := blocks.get(idx)
+					if id == Air {
+						continue
+					}
+					rgb := reg.emissiveRGBPacked(id)
+					if rgb == 0 {
+						continue
+					}
+					if pc.rgbLight == nil {
+						pc.rgbLight = acquireRGBSlice(vol)
+					}
+					pc.rgbLight[idx] = rgb
+					pos := BlockCoord{X: baseX + lx, Y: wy, Z: wz}
+					for c := range 3 {
+						if rgbChannel(rgb, c) > 0 {
+							seeds[c] = append(seeds[c], pos)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	var lastCC ChunkCoord
+	var lastPC *preparedChunk
+	lookup := func(cc ChunkCoord) *preparedChunk {
+		if lastPC != nil && lastCC == cc {
+			return lastPC
+		}
+		pc := byCoord[cc]
+		lastCC = cc
+		lastPC = pc
+		return pc
+	}
+
+	for chIdx := range 3 {
+		addQ := seeds[chIdx]
+		for head := 0; head < len(addQ); head++ {
+			u := addQ[head]
+			ucc := ChunkCoord{X: u.X >> shift, Y: u.Y >> shift, Z: u.Z >> shift}
+			upc := lookup(ucc)
+			if upc == nil || upc.rgbLight == nil {
+				continue
+			}
+			lu := rgbChannel(upc.rgbLight[((u.Y&mask)*n+(u.Z&mask))*n+(u.X&mask)], chIdx)
+			if lu <= 1 {
+				continue
+			}
+			for _, step := range faceSteps {
+				v := u.Add(step)
+				vcc := ChunkCoord{X: v.X >> shift, Y: v.Y >> shift, Z: v.Z >> shift}
+				vpc := lookup(vcc)
+				if vpc == nil {
+					continue
+				}
+				vidx := ((v.Y&mask)*n+(v.Z&mask))*n + (v.X & mask)
+				op := reg.LightOpacity(vpc.blocks.get(vidx))
+				if op >= MaxLightLevel {
+					continue
+				}
+				c := op
+				if c < 1 {
+					c = 1
+				}
+				if lu <= c {
+					continue
+				}
+				cand := lu - c
+				var oldRGB uint16
+				if vpc.rgbLight != nil {
+					oldRGB = vpc.rgbLight[vidx]
+				}
+				if cand > rgbChannel(oldRGB, chIdx) {
+					if vpc.rgbLight == nil {
+						vpc.rgbLight = acquireRGBSlice(vol)
+					}
+					vpc.rgbLight[vidx] = setRGBChannel(oldRGB, chIdx, cand)
+					addQ = append(addQ, v)
+				}
 			}
 		}
 	}
@@ -511,6 +660,7 @@ func (w *World) SetChunks(chunks ...ChunkData) error {
 type batchEntry struct {
 	oldCh    *Chunk
 	oldLight []uint8
+	oldRGB   []uint16
 	newCh    *Chunk
 }
 
@@ -547,10 +697,13 @@ func (w *World) InsertPreparedChunks(p *PreparedChunks) error {
 			continue
 		}
 		var oldLight []uint8
+		var oldRGB []uint16
 		if oldCh != nil {
 			oldLight = oldCh.light
+			oldRGB = oldCh.rgbLight
 		} else if al := w.airLight[cc]; al != nil {
 			oldLight = al.light
+			oldRGB = al.rgbLight
 		}
 		var newCh *Chunk
 		if pc.nonAir > 0 {
@@ -559,20 +712,27 @@ func (w *World) InsertPreparedChunks(p *PreparedChunks) error {
 				rev = oldCh.revision + 1
 			}
 			newCh = &Chunk{
-				coord:    cc,
-				size:     w.chunkSize,
-				blocks:   pc.blocks,
-				light:    pc.light,
-				nonAir:   pc.nonAir,
-				revision: rev,
+				coord:         cc,
+				size:          w.chunkSize,
+				blocks:        pc.blocks,
+				states:        pc.states,
+				nonZeroStates: pc.nonZeroStates,
+				light:         pc.light,
+				rgbLight:      pc.rgbLight,
+				nonAir:        pc.nonAir,
+				revision:      rev,
 			}
 			// Ownership transferred to the chunk.
-			pc.blocks = nil
+			pc.blocks.release()
+			pc.states = nil
+			pc.nonZeroStates = 0
 			pc.light = nil
+			pc.rgbLight = nil
 		}
 		batch[cc] = &batchEntry{
 			oldCh:    oldCh,
 			oldLight: oldLight,
+			oldRGB:   oldRGB,
 			newCh:    newCh,
 		}
 	}
@@ -617,6 +777,7 @@ func (w *World) RemoveChunks(coords ...ChunkCoord) int {
 		batch[cc] = &batchEntry{
 			oldCh:    ch,
 			oldLight: ch.light,
+			oldRGB:   ch.rgbLight,
 			newCh:    nil,
 		}
 	}
@@ -657,6 +818,7 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 		}
 	}
 	w.invalidateLightCache()
+	w.recomputeRGBChunkCount()
 
 	// 2. Mark geometry/AO-affected external neighbors dirty.
 	for cc, entry := range batch {
@@ -683,9 +845,10 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 		}
 	}
 
-	// 4. Incremental block light stitching across the batch boundary.
+	// 4. Incremental block light (scalar + colored RGB) stitching across the batch boundary.
 	w.resetEditSnaps()
 	w.stitchBlockLightForBatch(batch)
+	w.stitchRGBLightForBatch(batch)
 
 	// 5. Sky light update.
 	if !w.hasMinChunkY {
@@ -693,15 +856,18 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 		// caches (and reset any remaining empty chunks' sky light to 15).
 		w.flushTrackedLightDirty()
 		for cc, al := range w.airLight {
-			delete(w.airLight, cc)
-			releaseLightSnap(al.light)
-			al.light = nil
+			w.deleteAirLightChunk(cc, al)
 		}
 		for _, ch := range w.chunks {
 			for i := range ch.light {
 				ch.light[i] = defaultLightByte
 			}
+			if ch.rgbLight != nil {
+				releaseRGBSlice(ch.rgbLight)
+				ch.rgbLight = nil
+			}
 		}
+		w.rgbChunkCount = 0
 		w.invalidateLightCache()
 	} else if skyMinChanged && hadMinChunkY {
 		// Global minChunkY shifted on a non-empty world: flush block-light dirty
@@ -722,7 +888,7 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 			prevAirLight[cc] = snap
 		}
 		w.recomputeSkyLightCore()
-		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight)
+		w.markChunksChangedFromSnapshot(prevChunkLight, prevAirLight, nil, nil)
 	} else {
 		w.stitchSkyLightForBatch(batch, hadMinChunkY)
 		w.flushTrackedLightDirty()
@@ -732,7 +898,8 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 	// chunks whose mesh vertices sample our border voxels remesh cleanly.
 	for cc, entry := range batch {
 		cur := w.chunkLightSlice(cc)
-		w.markNeighborsDirtyForLightBorderDiff(cc, entry.oldLight, cur, batch)
+		curRGB := w.chunkRGBSlice(cc)
+		w.markNeighborsDirtyForLightBorderDiff(cc, entry.oldLight, cur, entry.oldRGB, curRGB, batch)
 	}
 
 	// 7. Release replaced/removed chunk buffers immediately. A caller may still
@@ -744,15 +911,23 @@ func (w *World) applyChunkBatch(batch map[ChunkCoord]*batchEntry) {
 			releaseLightSnap(entry.oldLight)
 			entry.oldLight = nil
 		}
+		if entry.oldRGB != nil {
+			releaseRGBSlice(entry.oldRGB)
+			entry.oldRGB = nil
+		}
 		if entry.oldCh != nil {
-			entry.oldCh.blocks = nil
+			entry.oldCh.blocks.release()
+			entry.oldCh.states = nil
+			entry.oldCh.nonZeroStates = 0
 			entry.oldCh.light = nil
+			entry.oldCh.rgbLight = nil
 			entry.oldCh.size = 0
 			entry.oldCh.nonAir = 0
 			entry.oldCh.dirty = false
 			entry.oldCh = nil
 		}
 	}
+	w.recomputeRGBChunkCount()
 
 	// 8. Notify physics voxel colliders so sleeping dynamic bodies wake.
 	if len(w.solidWatchers) > 0 {
@@ -843,7 +1018,7 @@ func (w *World) stitchBlockLightForBatch(batch map[ChunkCoord]*batchEntry) {
 					w.lightAddQ = append(w.lightAddQ, u)
 				}
 				if bv > 1 && bu < bv-1 {
-					if newCh == nil || w.registry.LightOpacity(newCh.blocks[idx]) < MaxLightLevel {
+					if newCh == nil || w.registry.LightOpacity(newCh.blocks.get(idx)) < MaxLightLevel {
 						w.lightAddQ = append(w.lightAddQ, v)
 					}
 				}
@@ -874,6 +1049,141 @@ func (w *World) runBlockRemBFSExcludingInserted(batch map[ChunkCoord]*batchEntry
 				w.setBlockLightTracked(nb, 0)
 				w.lightRemQ = append(w.lightRemQ, lightRemNode{pos: nb, val: nbVal})
 				if w.blockEmissiveAt(nb) > 0 {
+					w.lightSeed = append(w.lightSeed, nb)
+				}
+			} else if uCanReceive {
+				w.lightAddQ = append(w.lightAddQ, nb)
+			}
+		}
+	}
+	w.lightRemQ = w.lightRemQ[:0]
+}
+
+func (w *World) stitchRGBLightForBatch(batch map[ChunkCoord]*batchEntry) {
+	// Skip entirely when neither the world nor the batch carries any RGB light.
+	hasRGB := w.rgbChunkCount > 0
+	if !hasRGB {
+		for _, entry := range batch {
+			if entry.oldRGB != nil || (entry.newCh != nil && entry.newCh.rgbLight != nil) {
+				hasRGB = true
+				break
+			}
+		}
+	}
+	if !hasRGB {
+		return
+	}
+
+	n := w.chunkSize
+	for chIdx := range 3 {
+		w.lightAddQ = w.lightAddQ[:0]
+		w.lightRemQ = w.lightRemQ[:0]
+		w.lightSeed = w.lightSeed[:0]
+
+		// Phase 1: remove external RGB light that depended on old blocks/light in batch.
+		for cc, entry := range batch {
+			if entry.oldRGB == nil {
+				continue
+			}
+			oldRGB := entry.oldRGB
+			origin := w.ChunkOrigin(cc)
+			for dir, step := range faceSteps {
+				ncc := cc.Add(ChunkCoord(step))
+				if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
+					continue
+				}
+				if w.chunkRGBSlice(ncc) == nil {
+					continue
+				}
+				forEachFaceLocal(n, Face(dir), func(lx, ly, lz int) {
+					oldVal := rgbChannel(oldRGB[(ly*n+lz)*n+lx], chIdx)
+					if oldVal == 0 {
+						return
+					}
+					v := BlockCoord{X: origin.X + lx + step.X, Y: origin.Y + ly + step.Y, Z: origin.Z + lz + step.Z}
+					nbVal := w.rgbChannelRaw(v, chIdx)
+					if nbVal > 0 && nbVal < oldVal {
+						w.setRGBChannelTracked(v, chIdx, 0)
+						w.lightRemQ = append(w.lightRemQ, lightRemNode{pos: v, val: nbVal})
+						if w.blockEmissiveRGBChannelAt(v, chIdx) > 0 {
+							w.lightSeed = append(w.lightSeed, v)
+						}
+					}
+				})
+			}
+		}
+
+		if len(w.lightRemQ) > 0 {
+			w.runRGBRemBFSExcludingInserted(batch, chIdx)
+		}
+
+		for _, s := range w.lightSeed {
+			em := w.blockEmissiveRGBChannelAt(s, chIdx)
+			if em > w.rgbChannelRaw(s, chIdx) {
+				w.setRGBChannelTracked(s, chIdx, em)
+				w.lightAddQ = append(w.lightAddQ, s)
+			}
+		}
+		w.lightSeed = w.lightSeed[:0]
+
+		// Phase 2: stitch RGB light in both directions across the batch boundary.
+		for cc, entry := range batch {
+			origin := w.ChunkOrigin(cc)
+			newCh := entry.newCh
+			for dir, step := range faceSteps {
+				ncc := cc.Add(ChunkCoord(step))
+				if nEntry, inBatch := batch[ncc]; inBatch && nEntry.newCh != nil {
+					continue
+				}
+				nbRGB := w.chunkRGBSlice(ncc)
+				if (newCh == nil || newCh.rgbLight == nil) && nbRGB == nil {
+					continue
+				}
+				forEachFaceLocal(n, Face(dir), func(lx, ly, lz int) {
+					idx := (ly*n+lz)*n + lx
+					var bu uint8
+					if newCh != nil && newCh.rgbLight != nil {
+						bu = rgbChannel(newCh.rgbLight[idx], chIdx)
+					}
+					u := BlockCoord{X: origin.X + lx, Y: origin.Y + ly, Z: origin.Z + lz}
+					v := u.Add(step)
+					bv := w.rgbChannelRaw(v, chIdx)
+					if bu > 1 && bv < bu-1 && w.blockOpacityAt(v) < MaxLightLevel {
+						w.lightAddQ = append(w.lightAddQ, u)
+					}
+					if bv > 1 && bu < bv-1 {
+						if newCh == nil || w.registry.LightOpacity(newCh.blocks.get(idx)) < MaxLightLevel {
+							w.lightAddQ = append(w.lightAddQ, v)
+						}
+					}
+				})
+			}
+		}
+
+		if len(w.lightAddQ) > 0 {
+			w.runRGBAddBFS(chIdx, true)
+		}
+	}
+}
+
+func (w *World) runRGBRemBFSExcludingInserted(batch map[ChunkCoord]*batchEntry, chIdx int) {
+	for head := 0; head < len(w.lightRemQ); head++ {
+		node := w.lightRemQ[head]
+		uCanReceive := w.blockOpacityAt(node.pos) < MaxLightLevel
+		for _, step := range faceSteps {
+			nb := node.pos.Add(step)
+			ncc := ChunkCoord{X: nb.X >> w.shift, Y: nb.Y >> w.shift, Z: nb.Z >> w.shift}
+			if entry, ok := batch[ncc]; ok && entry.newCh != nil {
+				continue
+			}
+			nbVal := w.rgbChannelRaw(nb, chIdx)
+			if nbVal == 0 {
+				continue
+			}
+			if nbVal < node.val {
+				w.setRGBChannelTracked(nb, chIdx, 0)
+				w.lightRemQ = append(w.lightRemQ, lightRemNode{pos: nb, val: nbVal})
+				if w.blockEmissiveRGBChannelAt(nb, chIdx) > 0 {
 					w.lightSeed = append(w.lightSeed, nb)
 				}
 			} else if uCanReceive {
@@ -983,7 +1293,7 @@ func (w *World) stitchSkyLightForBatch(batch map[ChunkCoord]*batchEntry, hadExis
 				var uOp uint8
 				if newCh != nil {
 					su = unpackSky(newCh.light[idx])
-					uOp = w.registry.LightOpacity(newCh.blocks[idx])
+					uOp = w.registry.LightOpacity(newCh.blocks.get(idx))
 				} else {
 					su = w.skyLightRaw(u)
 				}
@@ -1383,8 +1693,8 @@ func (w *World) markBatchGeometryNeighborsDirty(cc ChunkCoord, oldCh, newCh *Chu
 // markNeighborsDirtyForLightBorderDiff scans the 6 boundary faces of cc and
 // marks any external non-empty neighbor chunk dirty whose mesh lighting can
 // sample a changed border voxel.
-func (w *World) markNeighborsDirtyForLightBorderDiff(cc ChunkCoord, orig, cur []uint8, batch map[ChunkCoord]*batchEntry) {
-	if orig == nil && cur == nil {
+func (w *World) markNeighborsDirtyForLightBorderDiff(cc ChunkCoord, orig, cur []uint8, origRGB, curRGB []uint16, batch map[ChunkCoord]*batchEntry) {
+	if orig == nil && cur == nil && origRGB == nil && curRGB == nil {
 		return
 	}
 	n := w.chunkSize
@@ -1400,7 +1710,14 @@ func (w *World) markNeighborsDirtyForLightBorderDiff(cc ChunkCoord, orig, cur []
 		if cur != nil {
 			curVal = cur[idx]
 		}
-		if origVal == curVal {
+		var oR, cR uint16
+		if origRGB != nil {
+			oR = origRGB[idx]
+		}
+		if curRGB != nil {
+			cR = curRGB[idx]
+		}
+		if origVal == curVal && oR == cR {
 			return
 		}
 		var dx, dy, dz int

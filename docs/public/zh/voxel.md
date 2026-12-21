@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 100
 ---
 
-`game/voxel` 为沙盒游戏提供分块 3D 体素世界：致密立方体区块、跨区块逐体素天空光与方块光传播（`0..15`）、直接输出到 [render3d](render3d.md) 缓冲的贪婪网格合并（greedy meshing）、跨区块邻接面剔除与环境光遮蔽（AO）、编辑时的最小脏区块追踪、3D DDA 体素射线拾取、面向 [physics3d](physics3d.md) 刚体与角色的直接实体方块碰撞（以及分轴 AABB 移动滑行角色控制器），以及确定性的带版本号 YAML 存档格式。
+`game/voxel` 为沙盒游戏提供分块 3D 体素世界：调色板与位打包压缩的立方体区块、跨区块逐体素天空光、标量方块光与 12 位彩色 RGB 方块光传播（每通道 `0..15`）、直接输出到 [render3d](render3d.md) 缓冲的贪婪网格合并与多级 LOD（2x/4x/8x）远景降采样及边界裙边、带逐体素状态与朝向的非立方体方块模型（半砖、楼梯、交叉植被、分级流体与自定义子体素盒/四边形）、跨区块邻接面剔除与环境光遮蔽（AO）、编辑时的最小脏区块追踪、3D DDA 体素射线拾取、面向 [physics3d](physics3d.md) 刚体与角色的直接实体方块碰撞（以及分轴 AABB 移动滑行角色控制器），以及确定性的带版本号 YAML 存档格式。
 
 ```go
 import "github.com/nsgo-dev/nsgo-game/pkg/voxel"
@@ -13,33 +13,38 @@ import "github.com/nsgo-dev/nsgo-game/pkg/voxel"
 
 ## 方块定义与注册表
 
-在 `Registry` 中注册方块类型，配置透明性、实体性、用于子网格分组的 `MaterialID`、方块自发光等级 `Emissive`（`0..15`）以及透明方块的透光衰减 `LightOpacity`（`0..15`）。方块 ID `0`（`voxel.Air`）保留给空气；未注册的非零 ID 默认按不透明（有效透光衰减 `15`）、实体、不发光、`MaterialID: 0` 处理：
+在 `Registry` 中注册方块类型，配置透明性、实体性、用于子网格分组的 `MaterialID`、标量方块自发光 `Emissive` 或彩色 RGB 自发光 `EmissiveRGB`（每通道 `0..15`）、透光衰减 `LightOpacity`（`0..15`），以及几何形状 `Shape`（`ShapeCube`、`ShapeSlab`、`ShapeStair`、`ShapeCross`、`ShapeFluid` 或附带 `ShapeBoxes`/`ShapeQuads` 的 `ShapeCustom`）。方块 ID `0`（`voxel.Air`）保留给空气；未注册的非零 ID 默认按不透明完整立方体（有效透光衰减 `15`）、实体、不发光、`MaterialID: 0` 处理：
 
 ```go
 reg := voxel.NewRegistry()
 stone := reg.MustRegister(voxel.BlockDef{Name: "stone", MaterialID: 0})
 grass := reg.MustRegister(voxel.BlockDef{Name: "grass", MaterialID: 1})
 glass := reg.MustRegister(voxel.BlockDef{Name: "glass", Transparent: true, MaterialID: 2})
-water := reg.MustRegister(voxel.BlockDef{Name: "water", Transparent: true, NonSolid: true, LightOpacity: 2, MaterialID: 3})
+water := reg.MustRegister(voxel.BlockDef{Name: "water", Transparent: true, NonSolid: true, LightOpacity: 2, Shape: voxel.ShapeFluid, MaterialID: 3})
 torch := reg.MustRegister(voxel.BlockDef{Name: "torch", Transparent: true, NonSolid: true, Emissive: 14, MaterialID: 4})
+ruby := reg.MustRegister(voxel.BlockDef{Name: "ruby_lamp", Transparent: true, NonSolid: true, EmissiveRGB: [3]uint8{15, 2, 2}, MaterialID: 5})
+slab := reg.MustRegister(voxel.BlockDef{Name: "stone_slab", Shape: voxel.ShapeSlab, MaterialID: 0})
+stair := reg.MustRegister(voxel.BlockDef{Name: "oak_stair", Shape: voxel.ShapeStair, MaterialID: 1})
+flower := reg.MustRegister(voxel.BlockDef{Name: "flower", Shape: voxel.ShapeCross, Transparent: true, NonSolid: true, MaterialID: 6})
 ```
 
-面的可见性剔除遵循标准的不透明/透明规则：
-- 不透明方块朝向 `Air` 或透明方块时生成面。
-- 透明方块朝向 `Air` 或*不同 ID* 的透明方块时生成面；紧贴不透明方块或相同 ID 透明方块的面会被剔除。
+面的可见性剔除遵循标准的不透明/透明与形状规则：
+- 不透明完整立方体朝向 `Air`、透明方块与非立方体方块时都会生成面（半砖、楼梯、交叉植被、流体与自定义形状不会剔除相邻不透明立方体的面）。
+- 透明立方体朝向 `Air` 或*不同 ID* 的透明方块时生成面；紧贴不透明完整立方体或相同 ID 透明方块的面会被剔除。
+- 逐体素朝向与状态元数据（`Facing`、`BlockHalf` 与 `FluidLevel`）可通过 `World.SetBlockWithState` / `World.SetState` 写入，通过 `World.GetState` / `Chunk.GetState` 读取。
 
 ## 天空光与方块光传播
 
-每个体素存储两个 4 位光照通道（各 `0..15`，打包为每体素 1 字节）：
+每个体素存储 4 位天空光、4 位标量方块光，并在世界存在彩色光源时按需分配 12 位 RGB 彩色方块光（每通道 `0..15`）：
 
-- **天空光（SkyLight）**：上方无遮挡的体素列直接以等级 `15` 垂直向下穿透 `Air` 与 `LightOpacity: 0` 的透明方块（如玻璃）。遇到阻光方块（`LightOpacity > 0` 或有效衰减为 `15` 的不透明方块）后下方进入阴影区，并从更亮邻格按每步 `max(1, LightOpacity)` 向水平与垂直方向漫射。
-- **方块光（BlockLight）**：`Emissive > 0` 的方块（如火把、萤石）以自身发光等级为源，跨区块边界洪水填充传播，每经过一格衰减 `max(1, LightOpacity)`。
+- **天空光（SkyLight）**：上方无遮挡的体素列直接以等级 `15` 垂直向下穿透 `Air` 与 `LightOpacity: 0` 的透明方块（如玻璃）。遇到阻光方块（`LightOpacity > 0` 或有效衰减为 `15` 的不透明完整立方体）后下方进入阴影区，并从更亮邻格按每步 `max(1, LightOpacity)` 向水平与垂直方向漫射。
+- **标量与彩色 RGB 方块光**：`Emissive > 0` 的方块传播由 `LightStyle.BlockColor` 全局着色的标量方块光；设置非零 `EmissiveRGB` 的方块独立传播 R、G、B 三个 4 位通道，跨区块边界平滑混合并通过 `CombineLightColorRGB` 写入 `ChunkMesh.BlockLightRGB` 与 `ChunkMesh.Colors`。
 
-`World.SetBlock` 通过跨区块的增量 BFS 扩散与移除同步更新两个通道——结果与 `World.RecomputeLight()` 完全一致，且仅将几何或边界光照确实发生变化的已有区块标脏。可通过 `w.SkyLight(pos)`、`w.BlockLight(pos)`、`w.Light(pos)` 查询任意世界坐标的光照，或通过 `ch.SkyLight`、`ch.BlockLight`、`ch.Light` 查询区块局部光照。
+`World.SetBlock` 通过跨区块的增量 BFS 扩散与移除同步更新所有通道——结果与 `World.RecomputeLight()` 完全一致，且仅将几何或边界光照确实发生变化的已有区块标脏。可通过 `w.SkyLight(pos)`、`w.BlockLight(pos)`、`w.BlockLightRGB(pos)`、`w.Light(pos)` 查询任意世界坐标的光照，或通过 `ch.SkyLight`、`ch.BlockLight`、`ch.BlockLightRGB`、`ch.Light` 查询区块局部光照。
 
-## 分块世界与脏区块追踪
+## 分块世界、调色板压缩与脏区块追踪
 
-使用 2 的幂次边长 `ChunkSize`（`4` 到 `64`，默认 `16`，即 16×16×16 区块）和世界空间 `VoxelSize`（默认 `1`）创建 `World`：
+使用 2 的幂次边长 `ChunkSize`（`4` 到 `64`，默认 `16`，即 16×16×16 区块）和世界空间 `VoxelSize`（默认 `1`）创建 `World`。区块在内存中透明采用动态调色板与位打包 `uint64` 存储（单一均匀区块 `0` 位、调色板 `1`/`2`/`4`/`8` 位及直接 `16` 位模式），可将均匀或少种类 `64^3` 区块的内存占用降低 8 倍以上。批量清理后可调用 `ch.Compact()` 压缩位宽，并通过 `ch.MemoryBytes()`、`ch.PaletteLen()`、`ch.BitsPerBlock()` 查看存储占用：
 
 ```go
 w, err := voxel.NewWorld(voxel.WorldConfig{
@@ -124,7 +129,8 @@ for _, cm := range mesher.RemeshDirty(w, opts) {
 
 `MeshOptions` 的主要选项：
 - `AmbientOcclusion`：跨区块计算逐顶点 AO 等级（`0..3`，存入 `ChunkMesh.AO`，可用 `AOFactor` 换算为亮度系数），自动翻转四边形对角线避免插值接缝，且仅在四个角 AO 全部一致时合并面。
-- `Lighting` / `SmoothLighting` / `LightStyle`：跨区块采样逐顶点 `ChunkMesh.SkyLight`（`0..15`）、`ChunkMesh.BlockLight`（`0..15`）以及线性 RGBA `ChunkMesh.Colors`（结合 `LightFactor`、`LightStyle` 与启用时的 `AOFactor`）。贪婪合并仅在光照一致时合并面，避免跨区块接缝；如上用 `cm.Mesh` 与 `cm.VertexColors()` 构造 `render3d.ColoredMesh` 后交给 `render3d.UploadColoredMesh`（兼容 `render3d.NewUnlitPipeline` 及启用 `VertexColors: true` 的 `render3d.NewMaterialPipeline`）。
+- `Lighting` / `SmoothLighting` / `LightStyle`：跨区块采样逐顶点 `ChunkMesh.SkyLight`（`0..15`）、`ChunkMesh.BlockLight`（`0..15`）、`ChunkMesh.BlockLightRGB`（`[3]uint8`）以及线性 RGBA `ChunkMesh.Colors`（结合天空光、标量方块光、彩色 RGB 方块光与启用时的 `AOFactor`）。贪婪合并仅在光照一致时合并面，避免跨区块接缝；如上用 `cm.Mesh` 与 `cm.VertexColors()` 构造 `render3d.ColoredMesh` 后交给 `render3d.UploadColoredMesh`（兼容 `render3d.NewUnlitPipeline` 及启用 `VertexColors: true` 的 `render3d.NewMaterialPipeline`）。
+- `LODLevel` / `SkirtDepth` / `DisableSkirts`：启用 1x/2x/4x/8x 远景区块降采样网格（`LODLevel` `0..3`，步长由 `LODStep` 返回）。降采样优先选取多数不透明方块并按最小 `BlockID` 确定性破平（跳过空气），仅当邻区块接触面全部不透明时才剔除边界，并自动沿外边界生成垂直裙边（`SkirtDepth` 默认为 `LODStep(LODLevel) * VoxelSize`）以消除与相邻 LOD 0 区块之间的 T 型接缝裂缝。
 - `WorldSpace`：顶点坐标加上 `ChunkMesh.Origin` 偏移，输出世界空间位置；默认 `false` 输出区块局部坐标 `[0, ChunkSize*VoxelSize]`。
 - `UVMode`：默认 `UVWorld` 按合并后四边形的宽高（体素单位）缩放 UV 以无缝平铺纹理；`UVUnit` 为每个四边形分配 `[0, 1]`。
 - `DisableGreedy` / `IgnoreNeighbors`：关闭贪婪合并或跨区块面剔除与光照采样，便于调试与性能对比。
