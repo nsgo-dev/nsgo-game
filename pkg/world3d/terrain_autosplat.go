@@ -124,6 +124,28 @@ func validateAutoSplatRules(rules []AutoSplatRule) (int, error) {
 	return maxLayer + 1, nil
 }
 
+func validateHeightmapFinite(hm *Heightmap, wrapErr error) error {
+	if hm == nil || !hm.valid() {
+		return fmt.Errorf("%w: invalid or nil heightmap", wrapErr)
+	}
+	if !terrainFinite(hm.CellSize) || hm.CellSize <= 0 {
+		return fmt.Errorf("%w: heightmap CellSize = %v must be finite and > 0", wrapErr, hm.CellSize)
+	}
+	if !terrainFinite(hm.HeightScale) {
+		return fmt.Errorf("%w: heightmap HeightScale = %v must be finite", wrapErr, hm.HeightScale)
+	}
+	if !terrainFinite(hm.Origin.X) || !terrainFinite(hm.Origin.Y) || !terrainFinite(hm.Origin.Z) {
+		return fmt.Errorf("%w: heightmap Origin %v contains non-finite values", wrapErr, hm.Origin)
+	}
+	total := hm.Cols * hm.Rows
+	for i := range total {
+		if !terrainFinite(hm.Heights[i]) {
+			return fmt.Errorf("%w: heightmap Heights[%d] = %v is non-finite", wrapErr, i, hm.Heights[i])
+		}
+	}
+	return nil
+}
+
 // GenerateAutoSplatMap procedurally derives a deterministic, normalized
 // [TerrainSplatMap] (weights summing to 1.0 at every texel) over hm from rules
 // evaluated against world elevation, slope, aspect, local curvature, and
@@ -133,8 +155,8 @@ func validateAutoSplatRules(rules []AutoSplatRule) (int, error) {
 // (layer count = max(rule.LayerIndex) + 1), and sets Origin and Size to match
 // hm's world-space XZ footprint.
 func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMap, error) {
-	if hm == nil || !hm.valid() {
-		return nil, fmt.Errorf("%w: invalid or nil heightmap", ErrInvalidAutoSplat)
+	if err := validateHeightmapFinite(hm, ErrInvalidAutoSplat); err != nil {
+		return nil, err
 	}
 	layerCount, err := validateAutoSplatRules(rules)
 	if err != nil {
@@ -152,7 +174,6 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 	spanX := float32(hm.Cols-1) * hm.CellSize
 	spanZ := float32(hm.Rows-1) * hm.CellSize
 	step := hm.CellSize
-	invStepSq := float32(1.0) / (step * step)
 
 	splat0 := make([]byte, w*h*4)
 	var splat1 []byte
@@ -187,12 +208,29 @@ func GenerateAutoSplatMap(hm *Heightmap, rules []AutoSplatRule) (*TerrainSplatMa
 			// Fade aspect influence smoothly to 0 on dead-flat terrain where azimuth is undefined.
 			aspectHorizWeight := smoothstep01((horizLen - 0.01) / 0.04)
 
-			// Discrete Laplacian curvature: positive = convex ridges/peaks, negative = concave valleys/basins.
-			hL := sampleClampedHeight(wx-step, wz)
-			hR := sampleClampedHeight(wx+step, wz)
-			hD := sampleClampedHeight(wx, wz-step)
-			hU := sampleClampedHeight(wx, wz+step)
-			curvature := (4*wy - (hL + hR + hD + hU)) * invStepSq
+			// Discrete Laplacian curvature using actual clamped stencil arm lengths so
+			// boundary texels on a flat tilted plane evaluate to exact 0 curvature:
+			// positive = convex ridges/peaks, negative = concave valleys/basins.
+			xL := math3d.Clamp(wx-step, hm.Origin.X, hm.Origin.X+spanX)
+			xR := math3d.Clamp(wx+step, hm.Origin.X, hm.Origin.X+spanX)
+			zD := math3d.Clamp(wz-step, hm.Origin.Z, hm.Origin.Z+spanZ)
+			zU := math3d.Clamp(wz+step, hm.Origin.Z, hm.Origin.Z+spanZ)
+			dL := wx - xL
+			dR := xR - wx
+			dD := wz - zD
+			dU := zU - wz
+			var curvX, curvZ float32
+			if dL > 1e-6 && dR > 1e-6 {
+				hL := sampleClampedHeight(xL, wz)
+				hR := sampleClampedHeight(xR, wz)
+				curvX = -2 * ((hR-wy)/dR - (wy-hL)/dL) / (dL + dR)
+			}
+			if dD > 1e-6 && dU > 1e-6 {
+				hD := sampleClampedHeight(wx, zD)
+				hU := sampleClampedHeight(wx, zU)
+				curvZ = -2 * ((hU-wy)/dU - (wy-hD)/dD) / (dD + dU)
+			}
+			curvature := curvX + curvZ
 
 			var raw [MaxTerrainLayers]float32
 			for ri := range rules {
@@ -273,6 +311,9 @@ func smoothstep01(t float32) float32 {
 }
 
 func smoothBand(v, lo, hi, falloff float32) float32 {
+	if math.IsNaN(float64(v)) {
+		return 0
+	}
 	if v < lo {
 		if falloff <= 0 || v <= lo-falloff {
 			return 0
@@ -289,6 +330,9 @@ func smoothBand(v, lo, hi, falloff float32) float32 {
 }
 
 func smoothUpperLimit(v, limit, falloff float32) float32 {
+	if math.IsNaN(float64(v)) {
+		return 0
+	}
 	if v <= limit {
 		return 1
 	}

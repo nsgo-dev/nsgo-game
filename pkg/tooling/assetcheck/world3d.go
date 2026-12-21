@@ -142,6 +142,14 @@ func (c *checker) checkTerrain(p string) {
 	for i, sm := range doc.SplatMaps {
 		c.imageRef(p, yamlLine(&root, []string{"splatMaps", strconv.Itoa(i)}), proj, sm, "terrain splat map")
 	}
+	if doc.Macro != nil {
+		if doc.Macro.VariationAlbedo != "" {
+			c.imageRef(p, yamlLine(&root, []string{"macro", "variationAlbedo"}), proj, doc.Macro.VariationAlbedo, "terrain macro variationAlbedo")
+		}
+		if doc.Macro.VariationNormal != "" {
+			c.imageRef(p, yamlLine(&root, []string{"macro", "variationNormal"}), proj, doc.Macro.VariationNormal, "terrain macro variationNormal")
+		}
+	}
 	for i, l := range doc.Layers {
 		li := strconv.Itoa(i)
 		if l.Material != "" {

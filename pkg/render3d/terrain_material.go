@@ -955,9 +955,12 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 }
 
 // UpdateUniforms validates m and updates g's uniform buffer in place (model
-// transform, height blend contrast, triplanar parameters, and per-layer scalar
-// factors / UV scales) without reallocating textures or bind groups. The layer
-// count must match the count g was created with.
+// transform, height blend contrast, triplanar parameters, macro distance/variation
+// parameters, and per-layer scalar factors, stochastic scales, and UV/macro UV
+// scales) without reallocating textures or bind groups. The layer count must
+// match the count g was created with. Replacing layer images or
+// Macro.VariationAlbedoImage / Macro.VariationNormalImage requires recreating
+// the [GPUTerrainMaterial].
 func (g *GPUTerrainMaterial) UpdateUniforms(dev *gpu.Device, m TerrainMaterial) error {
 	if !g.Valid() {
 		return fmt.Errorf("%w: terrain material is not valid", ErrInvalidTerrainMaterial)
@@ -1374,12 +1377,25 @@ fn terrain_macro_factor(cam_dist: f32, enabled: f32, start_d: f32, end_d: f32, b
 	return s * clamp(blend_w, 0.0, 1.0);
 }
 
+fn terrain_hash_u32(v: u32) -> u32 {
+	var x = v;
+	x = (x ^ (x >> 16u)) * 0x45d9f3bu;
+	x = (x ^ (x >> 16u)) * 0x45d9f3bu;
+	return x ^ (x >> 16u);
+}
+
 fn terrain_stochastic_hash(p: vec2<f32>) -> vec3<f32> {
-	let q = p + vec2<f32>(17.0, 31.0);
-	var p3 = fract(vec3<f32>(q.x, q.y, q.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
-	let d = dot(p3, vec3<f32>(p3.y, p3.z, p3.x) + vec3<f32>(33.33, 33.33, 33.33));
-	p3 = p3 + vec3<f32>(d, d, d);
-	return fract((vec3<f32>(p3.x, p3.x, p3.y) + vec3<f32>(p3.y, p3.z, p3.z)) * vec3<f32>(p3.z, p3.y, p3.x));
+	let ix = u32(i32(p.x));
+	let iy = u32(i32(p.y));
+	let h0 = terrain_hash_u32(ix * 0x9e3779b1u ^ iy * 0x85ebca77u ^ 0x27d4eb2du);
+	let h1 = terrain_hash_u32(h0 ^ 0x165667b1u);
+	let h2 = terrain_hash_u32(h1 ^ 0x94d049bbu);
+	let inv = 1.0 / 16777216.0;
+	return vec3<f32>(
+		f32(h0 >> 8u) * inv,
+		f32(h1 >> 8u) * inv,
+		f32(h2 >> 8u) * inv,
+	);
 }
 
 fn terrain_hex_grid(uv: vec2<f32>, scale: f32) -> TerrainHexGrid {
@@ -1531,10 +1547,11 @@ fn terrain_sample_layer_normal(
 	let n1 = textureSampleGrad(terrain_normal_arr, terrain_layer_samp, uv1, lyr_idx, dx1, dy1).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
 	let n2 = textureSampleGrad(terrain_normal_arr, terrain_layer_samp, uv2, lyr_idx, dx2, dy2).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
 
-	// Un-rotate each tap's tangent-space XY normal back by -angle so shading stays consistent.
-	let u0 = vec3<f32>(c0 * n0.x + s0 * n0.y, -s0 * n0.x + c0 * n0.y, n0.z);
-	let u1 = vec3<f32>(c1 * n1.x + s1 * n1.y, -s1 * n1.x + c1 * n1.y, n1.z);
-	let u2 = vec3<f32>(c2 * n2.x + s2 * n2.y, -s2 * n2.x + c2 * n2.y, n2.z);
+	// Un-rotate each tap's tangent-space XY normal back into base (+U, -V, +N) tangent space.
+	// Conjugating R(-angle) by the glTF/OpenGL -V bitangent flip diag(1, -1) yields R(+angle).
+	let u0 = vec3<f32>(c0 * n0.x - s0 * n0.y, s0 * n0.x + c0 * n0.y, n0.z);
+	let u1 = vec3<f32>(c1 * n1.x - s1 * n1.y, s1 * n1.x + c1 * n1.y, n1.z);
+	let u2 = vec3<f32>(c2 * n2.x - s2 * n2.y, s2 * n2.x + c2 * n2.y, n2.z);
 	let blended = normalize(u0 * hg.w.x + u1 * hg.w.y + u2 * hg.w.z);
 	return blended * 0.5 + vec3<f32>(0.5, 0.5, 0.5);
 }
@@ -2023,18 +2040,27 @@ type TerrainEvalResult struct {
 
 // EvaluateTerrainMacroFactor computes the distance-driven macro detail blend
 // factor in [0, 1] matching terrain_macro_factor in [TerrainMaterialBindingsWGSL].
+// Non-finite macro parameters or NaN camDist return 0; +Inf camDist saturates
+// to BlendWeight and -Inf camDist returns 0.
 func EvaluateTerrainMacroFactor(camDist float32, mc TerrainMacro) float32 {
-	if !mc.Enabled {
+	if !mc.Enabled || math.IsNaN(float64(camDist)) {
 		return 0
 	}
 	mc = mc.normalized()
-	if mc.BlendWeight <= 0 {
+	if !finite(mc.StartDistance) || !finite(mc.EndDistance) || !finite(mc.BlendWeight) || mc.BlendWeight <= 0 {
+		return 0
+	}
+	bw := clamp01f(mc.BlendWeight)
+	if math.IsInf(float64(camDist), 1) {
+		return bw
+	}
+	if math.IsInf(float64(camDist), -1) {
 		return 0
 	}
 	span := max(mc.EndDistance-mc.StartDistance, 1e-4)
 	t := clamp01f((camDist - mc.StartDistance) / span)
 	s := t * t * (3 - 2*t)
-	return s * clamp01f(mc.BlendWeight)
+	return s * bw
 }
 
 type cpuHexGrid struct {
@@ -2042,24 +2068,24 @@ type cpuHexGrid struct {
 	w          [3]float32
 }
 
-func fract32(x float32) float32 {
-	return x - float32(math.Floor(float64(x)))
+func terrainHashU32(v uint32) uint32 {
+	x := v
+	x = (x ^ (x >> 16)) * 0x45d9f3b
+	x = (x ^ (x >> 16)) * 0x45d9f3b
+	return x ^ (x >> 16)
 }
 
 func evalTerrainStochasticHash(p math3d.Vec2) [3]float32 {
-	qx := p.X + 17.0
-	qy := p.Y + 31.0
-	p3x := fract32(qx * 0.1031)
-	p3y := fract32(qy * 0.1030)
-	p3z := fract32(qx * 0.0973)
-	d := p3x*(p3y+33.33) + p3y*(p3z+33.33) + p3z*(p3x+33.33)
-	p3x += d
-	p3y += d
-	p3z += d
+	ix := uint32(int32(p.X))
+	iy := uint32(int32(p.Y))
+	h0 := terrainHashU32(ix*0x9e3779b1 ^ iy*0x85ebca77 ^ 0x27d4eb2d)
+	h1 := terrainHashU32(h0 ^ 0x165667b1)
+	h2 := terrainHashU32(h1 ^ 0x94d049bb)
+	const inv = float32(1.0 / 16777216.0)
 	return [3]float32{
-		fract32((p3x + p3y) * p3z),
-		fract32((p3x + p3z) * p3y),
-		fract32((p3y + p3z) * p3x),
+		float32(h0>>8) * inv,
+		float32(h1>>8) * inv,
+		float32(h2>>8) * inv,
 	}
 }
 
@@ -2184,8 +2210,8 @@ func evalTerrainSampleNormalImage(img image.Image, uv math3d.Vec2, stochScale fl
 		nx := tap[0]*2 - 1
 		ny := tap[1]*2 - 1
 		nz := tap[2]*2 - 1
-		ux := cs*nx + sn*ny
-		uy := -sn*nx + cs*ny
+		ux := cs*nx - sn*ny
+		uy := sn*nx + cs*ny
 		wk := hg.w[k]
 		sum.X += ux * wk
 		sum.Y += uy * wk

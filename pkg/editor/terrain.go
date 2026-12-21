@@ -1202,6 +1202,14 @@ func cloneTerrainDoc(doc *world3d.TerrainDoc) *world3d.TerrainDoc {
 		tp := *doc.Triplanar
 		cp.Triplanar = &tp
 	}
+	if doc.Macro != nil {
+		mc := *doc.Macro
+		if doc.Macro.VariationScale != nil {
+			vs := *doc.Macro.VariationScale
+			mc.VariationScale = &vs
+		}
+		cp.Macro = &mc
+	}
 	if doc.Layers != nil {
 		cp.Layers = make([]world3d.TerrainLayerDoc, len(doc.Layers))
 		for i, l := range doc.Layers {
@@ -1221,6 +1229,10 @@ func cloneTerrainDoc(doc *world3d.TerrainDoc) *world3d.TerrainDoc {
 			if l.UVScale != nil {
 				uv := *l.UVScale
 				lc.UVScale = &uv
+			}
+			if l.MacroUVScale != nil {
+				muv := *l.MacroUVScale
+				lc.MacroUVScale = &muv
 			}
 			cp.Layers[i] = lc
 		}

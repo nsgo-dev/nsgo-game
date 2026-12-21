@@ -232,6 +232,24 @@ layers:
 			substr: "terrain foliage densityMap",
 		},
 		{
+			name: "terrain missing macro variationAlbedo",
+			change: func(fsys fstest.MapFS) {
+				fsys["terrain/alpine.terrain.yaml"].Data = []byte(sampleTerrainYAML + "macro:\n  enabled: true\n  variationAlbedo: textures/missing_macro_albedo.png\n")
+			},
+			file:   "terrain/alpine.terrain.yaml",
+			marker: "variationAlbedo:",
+			substr: "terrain macro variationAlbedo",
+		},
+		{
+			name: "terrain missing macro variationNormal",
+			change: func(fsys fstest.MapFS) {
+				fsys["terrain/alpine.terrain.yaml"].Data = []byte(sampleTerrainYAML + "macro:\n  enabled: true\n  variationNormal: textures/missing_macro_normal.png\n")
+			},
+			file:   "terrain/alpine.terrain.yaml",
+			marker: "variationNormal:",
+			substr: "terrain macro variationNormal",
+		},
+		{
 			name: "foliage unknown field",
 			change: func(fsys fstest.MapFS) {
 				fsys["terrain/meadow.foliage.yaml"].Data = []byte(sampleFoliageYAML + "unknownOpt: true\n")

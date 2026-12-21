@@ -538,3 +538,53 @@ func TestTerrainPanelAndViewport3DInteraction(t *testing.T) {
 	var drawing core.Drawing
 	ed.DrawViewport3D(&drawing, core.Size{Width: 640, Height: 360})
 }
+
+func TestCloneTerrainDocMacroDeepCopy(t *testing.T) {
+	ed, err := editor.New(nil, nil)
+	if err != nil {
+		t.Fatalf("editor.New: %v", err)
+	}
+	varScale := [2]float32{2, 3}
+	macroUV := [2]float32{4, 5}
+	doc := &world3d.TerrainDoc{
+		Version: world3d.TerrainFormatVersion,
+		Name:    "MacroTest",
+		Macro: &world3d.TerrainMacroDoc{
+			Enabled:           true,
+			UVScale:           0.25,
+			StartDistance:     20,
+			EndDistance:       100,
+			BlendWeight:       0.7,
+			VariationScale:    &varScale,
+			VariationAlbedo:   "textures/macro_a.png",
+			VariationNormal:   "textures/macro_n.png",
+			VariationStrength: 0.5,
+		},
+		Layers: []world3d.TerrainLayerDoc{
+			{
+				Name:            "grass",
+				Stochastic:      true,
+				StochasticScale: 1.5,
+				MacroUVScale:    &macroUV,
+			},
+		},
+	}
+	hm := world3d.NewHeightmap(5, 5, 1, 10)
+	if err := ed.OpenTerrain(doc, hm, nil); err != nil {
+		t.Fatalf("OpenTerrain: %v", err)
+	}
+
+	// Mutate caller's original doc pointers; editor's cloned TerrainDoc must be isolated.
+	doc.Macro.BlendWeight = 0.1
+	doc.Macro.VariationScale[0] = 99
+	doc.Layers[0].MacroUVScale[1] = 88
+
+	got := ed.TerrainDoc()
+	if got == nil || got.Macro == nil || got.Macro.VariationScale == nil || got.Layers[0].MacroUVScale == nil {
+		t.Fatalf("expected cloned TerrainDoc with Macro, VariationScale, and MacroUVScale: %+v", got)
+	}
+	if got.Macro.BlendWeight != 0.7 || got.Macro.VariationScale[0] != 2 || got.Layers[0].MacroUVScale[1] != 5 {
+		t.Fatalf("cloneTerrainDoc shallow-copied macro fields: Macro=%+v VariationScale=%v MacroUVScale=%v",
+			got.Macro, *got.Macro.VariationScale, *got.Layers[0].MacroUVScale)
+	}
+}

@@ -1675,11 +1675,15 @@ func isLightmapsName(name string) bool {
 	return strings.HasSuffix(lower, ".lightmaps.yaml") || strings.HasSuffix(lower, ".lightmaps.yml")
 }
 
-// terrainRefs records the asset references of a *.terrain.yaml document: its heightmap, splat maps, per-layer materials/weight maps/textures, and foliage meshes/materials/density maps.
+// terrainRefs records the asset references of a *.terrain.yaml document: its heightmap, splat maps, macro variation textures, per-layer materials/weight maps/textures, and foliage meshes/materials/density maps.
 func (p *Project) terrainRefs(f *File, doc *yaml.Node) {
 	p.ref(f, field(doc, "heightmap"), FieldTerrainHeightmap)
 	for _, sm := range items(field(doc, "splatMaps")) {
 		p.ref(f, sm, FieldTerrainSplatMap)
+	}
+	if mc := field(doc, "macro"); mc != nil {
+		p.ref(f, field(mc, "variationAlbedo"), FieldTerrainTexture)
+		p.ref(f, field(mc, "variationNormal"), FieldTerrainTexture)
 	}
 	for _, l := range items(field(doc, "layers")) {
 		p.ref(f, field(l, "material"), FieldMaterial)
