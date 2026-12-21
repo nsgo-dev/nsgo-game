@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -65,8 +67,9 @@ type InstallZipOptions struct {
 	MaxBytes int64
 	// MaxFileBytes caps the uncompressed size of any single file entry (defaults to [DefaultMaxZipFileBytes] when <= 0).
 	MaxFileBytes int64
-	// DestDir, when non-empty, extracts the verified mod files into DestDir using [os.OpenRoot]
-	// and installs the mod from disk. When empty, the mod is installed from an in-memory [fs.FS].
+	// DestDir, when non-empty, stages verified mod files into a sibling temporary directory using
+	// [os.OpenRoot] and atomically swaps it into DestDir (removing stale files on upgrade and
+	// rolling back on failure). When empty, the mod is installed from an in-memory [fs.FS].
 	DestDir string
 }
 
@@ -80,6 +83,17 @@ type modZipSignature struct {
 	Signature  string            `json:"signature"`
 }
 
+func validateEd25519PrivateKey(priv ed25519.PrivateKey) error {
+	if len(priv) != ed25519.PrivateKeySize {
+		return fmt.Errorf("%w: invalid Ed25519 private key length %d", ErrInvalidSignature, len(priv))
+	}
+	expected := ed25519.NewKeyFromSeed(priv[:ed25519.SeedSize])
+	if !bytes.Equal(priv, expected) {
+		return fmt.Errorf("%w: Ed25519 private key public half does not match seed", ErrInvalidSignature)
+	}
+	return nil
+}
+
 // PackDir validates mod.yaml and writes a deterministic zip containing every
 // regular non-hidden file below src with mod.yaml at the archive root. Files
 // are sorted in byte order and timestamps are zeroed. Any symlink inside src
@@ -89,13 +103,16 @@ func PackDir(src, dst string) error {
 }
 
 // PackDirWithOptions validates mod.yaml and writes a deterministic zip archive
-// containing every regular non-hidden file below src with mod.yaml at the archive
-// root. When opts.PrivateKey is set, it also signs all packed files with Ed25519
-// and writes [SignatureFile] at the archive root deterministically. Any symlink
-// inside src or any output path inside src is refused with [ErrUnsafePath].
+// containing every regular non-hidden file below src (plus explicit directory
+// entries for any empty declared contributes directories) with mod.yaml at the
+// archive root. When opts.PrivateKey is set, it also signs all packed files with
+// Ed25519 and writes [SignatureFile] at the archive root deterministically. Any
+// symlink inside src or any output path inside src is refused with [ErrUnsafePath].
 func PackDirWithOptions(src, dst string, opts PackOptions) error {
-	if len(opts.PrivateKey) != 0 && len(opts.PrivateKey) != ed25519.PrivateKeySize {
-		return fmt.Errorf("%w: invalid Ed25519 private key length %d", ErrInvalidSignature, len(opts.PrivateKey))
+	if len(opts.PrivateKey) != 0 {
+		if err := validateEd25519PrivateKey(opts.PrivateKey); err != nil {
+			return err
+		}
 	}
 
 	absSrc, err := filepath.Abs(src)
@@ -169,6 +186,39 @@ func PackDirWithOptions(src, dst string, opts PackOptions) error {
 	}
 	sort.Strings(names)
 
+	// Emit explicit directory entries for declared contributes directories that have
+	// no regular files underneath them, so content-only mods with empty scaffolded
+	// directories round-trip cleanly through PackDir -> VerifyZip/InstallZip.
+	var emptyDirs []string
+	seenEmpty := map[string]struct{}{}
+	for _, rawDir := range []string{
+		manifest.Contributes.Assets,
+		manifest.Contributes.Scenes,
+		manifest.Contributes.L10n,
+		manifest.Contributes.DataTables,
+	} {
+		if rawDir == "" {
+			continue
+		}
+		dir := path.Clean(rawDir)
+		if _, dup := seenEmpty[dir]; dup {
+			continue
+		}
+		prefix := dir + "/"
+		hasChild := false
+		for _, n := range names {
+			if strings.HasPrefix(n, prefix) {
+				hasChild = true
+				break
+			}
+		}
+		if !hasChild {
+			seenEmpty[dir] = struct{}{}
+			emptyDirs = append(emptyDirs, prefix)
+		}
+	}
+	sort.Strings(emptyDirs)
+
 	payloads := make(map[string][]byte, len(names)+1)
 	digests := make(map[string]string, len(names))
 	for _, name := range names {
@@ -192,6 +242,11 @@ func PackDirWithOptions(src, dst string, opts PackOptions) error {
 		sort.Strings(names)
 	}
 
+	allEntries := make([]string, 0, len(names)+len(emptyDirs))
+	allEntries = append(allEntries, names...)
+	allEntries = append(allEntries, emptyDirs...)
+	sort.Strings(allEntries)
+
 	if parent := filepath.Dir(absDst); parent != "." && parent != "" {
 		if err := os.MkdirAll(parent, 0o755); err != nil {
 			return err
@@ -202,7 +257,17 @@ func PackDirWithOptions(src, dst string, opts PackOptions) error {
 		return err
 	}
 	zw := zip.NewWriter(f)
-	for _, name := range names {
+	for _, name := range allEntries {
+		if strings.HasSuffix(name, "/") {
+			h := &zip.FileHeader{Name: name, Method: zip.Store, Modified: zeroTime}
+			h.SetMode(fs.ModeDir | 0o755)
+			if _, e := zw.CreateHeader(h); e != nil {
+				_ = zw.Close()
+				_ = f.Close()
+				return e
+			}
+			continue
+		}
 		h := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: zeroTime}
 		w, e := zw.CreateHeader(h)
 		if e != nil {
@@ -264,16 +329,20 @@ func canonicalZipSignaturePayload(modID, modVersion string, digests map[string]s
 }
 
 // ParsePrivateKey parses an Ed25519 private key from PKCS#8 PEM, "ed25519-secret:<base64>",
-// hex, or base64 (accepting either a 32-byte seed or a 64-byte Ed25519 private key).
+// hex, or base64 (accepting either a 32-byte seed or a 64-byte Ed25519 private key whose
+// public half matches its seed).
 func ParsePrivateKey(data []byte) (ed25519.PrivateKey, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" {
 		return nil, errors.New("modding: empty private key")
 	}
 	if strings.HasPrefix(trimmed, "-----BEGIN ") {
-		block, _ := pem.Decode([]byte(trimmed))
+		block, rest := pem.Decode([]byte(trimmed))
 		if block == nil {
 			return nil, errors.New("modding: invalid PEM private key")
+		}
+		if len(bytes.TrimSpace(rest)) != 0 {
+			return nil, errors.New("modding: trailing data after PEM private key")
 		}
 		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err != nil {
@@ -282,6 +351,9 @@ func ParsePrivateKey(data []byte) (ed25519.PrivateKey, error) {
 		priv, ok := parsed.(ed25519.PrivateKey)
 		if !ok {
 			return nil, errors.New("modding: PEM key is not an Ed25519 private key")
+		}
+		if err := validateEd25519PrivateKey(priv); err != nil {
+			return nil, err
 		}
 		return priv, nil
 	}
@@ -294,7 +366,11 @@ func ParsePrivateKey(data []byte) (ed25519.PrivateKey, error) {
 	case ed25519.SeedSize:
 		return ed25519.NewKeyFromSeed(raw), nil
 	case ed25519.PrivateKeySize:
-		return ed25519.PrivateKey(raw), nil
+		priv := ed25519.PrivateKey(raw)
+		if err := validateEd25519PrivateKey(priv); err != nil {
+			return nil, err
+		}
+		return priv, nil
 	default:
 		return nil, fmt.Errorf("modding: Ed25519 private key must be %d-byte seed or %d-byte key, got %d bytes", ed25519.SeedSize, ed25519.PrivateKeySize, len(raw))
 	}
@@ -308,9 +384,12 @@ func ParsePublicKey(data []byte) (ed25519.PublicKey, error) {
 		return nil, errors.New("modding: empty public key")
 	}
 	if strings.HasPrefix(trimmed, "-----BEGIN ") {
-		block, _ := pem.Decode([]byte(trimmed))
+		block, rest := pem.Decode([]byte(trimmed))
 		if block == nil {
 			return nil, errors.New("modding: invalid PEM public key")
+		}
+		if len(bytes.TrimSpace(rest)) != 0 {
+			return nil, errors.New("modding: trailing data after PEM public key")
 		}
 		parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
 		if err != nil {
@@ -364,14 +443,14 @@ func VerifyZip(zipPath string, opts InstallZipOptions) (ModManifest, error) {
 // VerifyZipReader verifies a zip archive from r (of byte length size) against zip-slip
 // confinement, zip-bomb bounds, Ed25519 signature requirements, and mod.yaml validation.
 func VerifyZipReader(r io.ReaderAt, size int64, opts InstallZipOptions) (ModManifest, error) {
-	manifest, _, err := readAndVerifyModZip(r, size, opts)
+	manifest, _, _, err := readAndVerifyModZip(r, size, opts)
 	return manifest, err
 }
 
 // InstallZip verifies and installs a packaged .zip mod into m without disturbing unrelated mods.
-// It rejects path traversal entries, symlinks, duplicate entries, oversized archives (zip bombs),
-// and missing or invalid Ed25519 signatures according to opts before touching disk or mutating m.
-// Call [Manager.Load] or [Manager.LoadAll] to start the installed mod.
+// It rejects path traversal entries, symlinks, duplicate or case-colliding entries, oversized
+// archives (zip bombs), and missing or invalid Ed25519 signatures according to opts before
+// touching disk or mutating m. Call [Manager.Load] or [Manager.LoadAll] to start the installed mod.
 func (m *Manager) InstallZip(zipPath string, opts InstallZipOptions) (ModManifest, error) {
 	if m.closed {
 		return ModManifest{}, errors.New("modding: manager is closed")
@@ -398,14 +477,14 @@ func (m *Manager) InstallZipReader(r io.ReaderAt, size int64, opts InstallZipOpt
 }
 
 func (m *Manager) installZipReaderWithName(r io.ReaderAt, size int64, dirName string, opts InstallZipOptions) (ModManifest, error) {
-	manifest, files, err := readAndVerifyModZip(r, size, opts)
+	manifest, files, dirs, err := readAndVerifyModZip(r, size, opts)
 	if err != nil {
 		return ModManifest{}, err
 	}
 	if dirName == "" {
 		dirName = manifest.ID
 	}
-	memFS := newZipMemFS(files)
+	memFS := newZipMemFS(files, dirs)
 	validated, err := m.validateModFS(memFS, dirName)
 	if err != nil {
 		return ModManifest{}, err
@@ -418,7 +497,7 @@ func (m *Manager) installZipReaderWithName(r io.ReaderAt, size int64, dirName st
 
 	installFS := fs.FS(memFS)
 	if strings.TrimSpace(opts.DestDir) != "" {
-		if err := extractVerifiedZipFiles(opts.DestDir, files); err != nil {
+		if err := extractVerifiedZipFiles(opts.DestDir, files, dirs); err != nil {
 			return ModManifest{}, err
 		}
 		installFS = os.DirFS(opts.DestDir)
@@ -448,15 +527,80 @@ func (m *Manager) checkInstallOrder(incoming ModManifest) error {
 	return err
 }
 
-func extractVerifiedZipFiles(destDir string, files map[string][]byte) error {
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return fmt.Errorf("modding: create extract dir %q: %w", destDir, err)
-	}
-	root, err := os.OpenRoot(destDir)
+// extractVerifiedZipFiles writes verified archive directories and files into a fresh sibling
+// staging directory via os.OpenRoot, then atomically swaps it into destDir (with backup and
+// rollback if destDir already exists) so stale files from older versions never persist and
+// failures never leave destDir half-written.
+func extractVerifiedZipFiles(destDir string, files map[string][]byte, dirs map[string]struct{}) error {
+	absDest, err := filepath.Abs(destDir)
 	if err != nil {
-		return fmt.Errorf("modding: open extract dir %q: %w", destDir, err)
+		return fmt.Errorf("modding: resolve extract dir %q: %w", destDir, err)
+	}
+	parent := filepath.Dir(absDest)
+	if parent == absDest {
+		return fmt.Errorf("%w: cannot extract directly into filesystem root %q", ErrUnsafePath, destDir)
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return fmt.Errorf("modding: create extract parent %q: %w", parent, err)
+	}
+
+	stageDir, err := os.MkdirTemp(parent, ".mod-stage-*")
+	if err != nil {
+		return fmt.Errorf("modding: create staging dir in %q: %w", parent, err)
+	}
+	swapped := false
+	defer func() {
+		if !swapped {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	if err := writeStagedZipContents(stageDir, files, dirs); err != nil {
+		return err
+	}
+
+	if _, statErr := os.Lstat(absDest); errors.Is(statErr, os.ErrNotExist) {
+		if err := os.Rename(stageDir, absDest); err != nil {
+			return fmt.Errorf("modding: finalize extract dir %q: %w", destDir, err)
+		}
+		swapped = true
+		return nil
+	} else if statErr != nil {
+		return fmt.Errorf("modding: stat extract dir %q: %w", destDir, statErr)
+	}
+
+	// Destination already exists: move it into a private sibling backup holder, swap stageDir
+	// into place, and roll back if the second rename fails.
+	backupHolder, err := os.MkdirTemp(parent, ".mod-backup-*")
+	if err != nil {
+		return fmt.Errorf("modding: create backup dir in %q: %w", parent, err)
+	}
+	backupPath := filepath.Join(backupHolder, "prev")
+	if err := os.Rename(absDest, backupPath); err != nil {
+		_ = os.RemoveAll(backupHolder)
+		return fmt.Errorf("modding: back up existing extract dir %q: %w", destDir, err)
+	}
+	if err := os.Rename(stageDir, absDest); err != nil {
+		_ = os.Rename(backupPath, absDest)
+		_ = os.RemoveAll(backupHolder)
+		return fmt.Errorf("modding: replace extract dir %q: %w", destDir, err)
+	}
+	swapped = true
+	_ = os.RemoveAll(backupHolder)
+	return nil
+}
+
+func writeStagedZipContents(stageDir string, files map[string][]byte, dirs map[string]struct{}) error {
+	root, err := os.OpenRoot(stageDir)
+	if err != nil {
+		return fmt.Errorf("modding: open staging dir: %w", err)
 	}
 	defer root.Close()
+	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("modding: extract dir %q: %w", dir, err)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if parent := path.Dir(name); parent != "." && parent != "" {
 			if err := root.MkdirAll(parent, 0o755); err != nil {
@@ -470,7 +614,7 @@ func extractVerifiedZipFiles(destDir string, files map[string][]byte) error {
 	return nil
 }
 
-func readAndVerifyModZip(r io.ReaderAt, size int64, opts InstallZipOptions) (ModManifest, map[string][]byte, error) {
+func readAndVerifyModZip(r io.ReaderAt, size int64, opts InstallZipOptions) (ModManifest, map[string][]byte, map[string]struct{}, error) {
 	maxFiles := opts.MaxFiles
 	if maxFiles <= 0 {
 		maxFiles = DefaultMaxZipFiles
@@ -489,109 +633,121 @@ func readAndVerifyModZip(r io.ReaderAt, size int64, opts InstallZipOptions) (Mod
 
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
-		return ModManifest{}, nil, fmt.Errorf("modding: open zip: %w", err)
+		return ModManifest{}, nil, nil, fmt.Errorf("modding: open zip: %w", err)
 	}
 	if len(zr.File) > maxFiles {
-		return ModManifest{}, nil, fmt.Errorf("%w: archive has %d entries (max %d)", ErrArchiveTooLarge, len(zr.File), maxFiles)
+		return ModManifest{}, nil, nil, fmt.Errorf("%w: archive has %d entries (max %d)", ErrArchiveTooLarge, len(zr.File), maxFiles)
 	}
 
 	files := make(map[string][]byte, len(zr.File))
 	dirs := make(map[string]struct{})
-	seenEntries := make(map[string]struct{}, len(zr.File))
+	seenFolded := make(map[string]string, len(zr.File))
+	foldedFiles := make(map[string]string, len(zr.File))
 	var totalBytes int64
 
 	for _, f := range zr.File {
 		cleanName, isTrailingSlash, err := validateZipEntryPath(f.Name)
 		if err != nil {
-			return ModManifest{}, nil, err
+			return ModManifest{}, nil, nil, err
 		}
 		mode := f.Mode()
 		if mode&os.ModeSymlink != 0 {
-			return ModManifest{}, nil, fmt.Errorf("%w: zip entry %q is a symlink", ErrUnsafePath, f.Name)
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: zip entry %q is a symlink", ErrUnsafePath, f.Name)
+		}
+		if mode&(os.ModeType&^os.ModeDir) != 0 {
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: zip entry %q has special file mode %v", ErrUnsafePath, f.Name, mode)
 		}
 		isDir := isTrailingSlash || mode.IsDir()
 		if !isDir && !mode.IsRegular() {
-			return ModManifest{}, nil, fmt.Errorf("%w: zip entry %q has non-regular mode %v", ErrUnsafePath, f.Name, mode)
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: zip entry %q has non-regular mode %v", ErrUnsafePath, f.Name, mode)
 		}
-		if _, dup := seenEntries[cleanName]; dup {
-			return ModManifest{}, nil, fmt.Errorf("%w: duplicate zip entry %q", ErrUnsafePath, cleanName)
+		folded := strings.ToLower(cleanName)
+		if prev, dup := seenFolded[folded]; dup {
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: duplicate or case-colliding zip entry %q (conflicts with %q)", ErrUnsafePath, cleanName, prev)
 		}
-		seenEntries[cleanName] = struct{}{}
+		seenFolded[folded] = cleanName
 
 		if isDir {
 			if f.UncompressedSize64 > 0 {
-				return ModManifest{}, nil, fmt.Errorf("%w: directory entry %q has non-zero size", ErrUnsafePath, f.Name)
+				return ModManifest{}, nil, nil, fmt.Errorf("%w: directory entry %q has non-zero size", ErrUnsafePath, f.Name)
 			}
 			dirs[cleanName] = struct{}{}
 			continue
 		}
 
 		if f.UncompressedSize64 > uint64(maxFileBytes) {
-			return ModManifest{}, nil, fmt.Errorf("%w: zip entry %q declares %d bytes (max %d)", ErrArchiveTooLarge, cleanName, f.UncompressedSize64, maxFileBytes)
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: zip entry %q declares %d bytes (max %d)", ErrArchiveTooLarge, cleanName, f.UncompressedSize64, maxFileBytes)
 		}
 		remaining := maxBytes - totalBytes
 		if remaining < 0 {
-			return ModManifest{}, nil, fmt.Errorf("%w: uncompressed archive exceeds %d bytes", ErrArchiveTooLarge, maxBytes)
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: uncompressed archive exceeds %d bytes", ErrArchiveTooLarge, maxBytes)
 		}
 		readCap := min(maxFileBytes, remaining)
+		if readCap == math.MaxInt64 {
+			readCap--
+		}
 
 		rc, err := f.Open()
 		if err != nil {
-			return ModManifest{}, nil, fmt.Errorf("modding: read zip entry %q: %w", cleanName, err)
+			return ModManifest{}, nil, nil, fmt.Errorf("modding: read zip entry %q: %w", cleanName, err)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(rc, readCap+1))
 		closeErr := rc.Close()
+		if int64(len(data)) > readCap {
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: zip entry %q exceeds size limit (max file %d, max total %d)", ErrArchiveTooLarge, cleanName, maxFileBytes, maxBytes)
+		}
 		if readErr != nil {
-			return ModManifest{}, nil, fmt.Errorf("modding: read zip entry %q: %w", cleanName, readErr)
+			return ModManifest{}, nil, nil, fmt.Errorf("modding: read zip entry %q: %w", cleanName, readErr)
 		}
 		if closeErr != nil {
-			return ModManifest{}, nil, fmt.Errorf("modding: close zip entry %q: %w", cleanName, closeErr)
-		}
-		if int64(len(data)) > readCap {
-			return ModManifest{}, nil, fmt.Errorf("%w: zip entry %q exceeds size limit (max file %d, max total %d)", ErrArchiveTooLarge, cleanName, maxFileBytes, maxBytes)
+			return ModManifest{}, nil, nil, fmt.Errorf("modding: close zip entry %q: %w", cleanName, closeErr)
 		}
 		totalBytes += int64(len(data))
 		files[cleanName] = data
+		foldedFiles[folded] = cleanName
 	}
 
-	// Refuse file-vs-directory collisions (for example "assets" as a file and "assets/hero.png").
+	// Refuse file-vs-directory collisions (including case-folded collisions on case-insensitive filesystems).
 	for name := range files {
 		for dir := path.Dir(name); dir != "." && dir != ""; dir = path.Dir(dir) {
-			if _, isFile := files[dir]; isFile {
-				return ModManifest{}, nil, fmt.Errorf("%w: zip entry %q collides with parent path %q", ErrUnsafePath, name, dir)
+			if conflict, isFile := foldedFiles[strings.ToLower(dir)]; isFile {
+				return ModManifest{}, nil, nil, fmt.Errorf("%w: zip entry %q collides with parent file %q", ErrUnsafePath, name, conflict)
 			}
 			dirs[dir] = struct{}{}
 		}
 	}
 	for d := range dirs {
-		if _, isFile := files[d]; isFile {
-			return ModManifest{}, nil, fmt.Errorf("%w: zip directory %q collides with file", ErrUnsafePath, d)
+		if conflict, isFile := foldedFiles[strings.ToLower(d)]; isFile {
+			return ModManifest{}, nil, nil, fmt.Errorf("%w: zip directory %q collides with file %q", ErrUnsafePath, d, conflict)
 		}
 	}
 
 	manifestBytes, ok := files[ManifestFile]
 	if !ok {
-		return ModManifest{}, nil, fmt.Errorf("%w: archive missing %s at root", ErrInvalidManifest, ManifestFile)
+		return ModManifest{}, nil, nil, fmt.Errorf("%w: archive missing %s at root", ErrInvalidManifest, ManifestFile)
 	}
 	manifest, err := ParseManifest(manifestBytes)
 	if err != nil {
-		return ModManifest{}, nil, err
+		return ModManifest{}, nil, nil, err
 	}
 
 	if err := verifyZipSignature(files, manifest, opts); err != nil {
-		return ModManifest{}, nil, err
+		return ModManifest{}, nil, nil, err
 	}
 
-	memFS := newZipMemFS(files)
+	memFS := newZipMemFS(files, dirs)
 	if err := validateModFiles(memFS, manifest, ManifestFile, manifestBytes); err != nil {
-		return ModManifest{}, nil, err
+		return ModManifest{}, nil, nil, err
 	}
-	return manifest, files, nil
+	return manifest, files, dirs, nil
 }
 
 func validateZipEntryPath(name string) (clean string, trailingSlash bool, err error) {
 	if name == "" {
 		return "", false, fmt.Errorf("%w: empty zip entry name", ErrUnsafePath)
+	}
+	if !utf8.ValidString(name) {
+		return "", false, fmt.Errorf("%w: zip entry %q is not valid UTF-8", ErrUnsafePath, name)
 	}
 	for i := 0; i < len(name); i++ {
 		if name[i] < 0x20 || name[i] == 0x7f {
@@ -709,7 +865,7 @@ func verifyZipSignature(files map[string][]byte, manifest ModManifest, opts Inst
 }
 
 // zipMemFS is a lightweight, concurrency-safe, read-only in-memory fs.FS backed by
-// verified zip file contents.
+// verified zip file contents and explicit directory entries.
 type zipMemFS struct {
 	files map[string][]byte
 	dirs  map[string][]string // dir path ("." for root) -> sorted child basenames
@@ -721,12 +877,11 @@ var (
 	_ fs.ReadDirFS = (*zipMemFS)(nil)
 )
 
-func newZipMemFS(files map[string][]byte) *zipMemFS {
+func newZipMemFS(files map[string][]byte, explicitDirs map[string]struct{}) *zipMemFS {
 	copied := make(map[string][]byte, len(files))
 	dirChildren := map[string]map[string]struct{}{".": {}}
-	for name, data := range files {
-		copied[name] = slices.Clone(data)
-		cur := name
+	registerPath := func(p string) {
+		cur := p
 		for {
 			parent := path.Dir(cur)
 			base := path.Base(cur)
@@ -739,6 +894,19 @@ func newZipMemFS(files map[string][]byte) *zipMemFS {
 			}
 			cur = parent
 		}
+	}
+	for dir := range explicitDirs {
+		if dir == "" || dir == "." {
+			continue
+		}
+		if dirChildren[dir] == nil {
+			dirChildren[dir] = map[string]struct{}{}
+		}
+		registerPath(dir)
+	}
+	for name, data := range files {
+		copied[name] = slices.Clone(data)
+		registerPath(name)
 	}
 	dirs := make(map[string][]string, len(dirChildren))
 	for dir, children := range dirChildren {

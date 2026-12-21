@@ -3,18 +3,23 @@ package modding_test
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -795,4 +800,585 @@ func rewriteZipWithMutation(t *testing.T, srcPath, dstPath string, mutate func(n
 	if err := os.WriteFile(dstPath, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestInstallZipDestDirAtomicUpgradeAndRollback(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build v1 signed zip with assets/old.txt and assets/shared.txt.
+	srcV1 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(srcV1, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(srcV1, "mod.yaml"), "manifestVersion: 2\nid: com.example.upgrade\nname: Upgrade\nversion: 1.0.0\ncontributes:\n  assets: assets\n")
+	writeFile(t, filepath.Join(srcV1, "assets", "old.txt"), "stale-v1")
+	writeFile(t, filepath.Join(srcV1, "assets", "shared.txt"), "v1")
+	zipV1 := filepath.Join(t.TempDir(), "v1.zip")
+	if err := modding.PackDirWithOptions(srcV1, zipV1, modding.PackOptions{PrivateKey: priv}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build v2 signed zip that removes old.txt and updates shared.txt.
+	srcV2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(srcV2, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(srcV2, "mod.yaml"), "manifestVersion: 2\nid: com.example.upgrade\nname: Upgrade\nversion: 2.0.0\ncontributes:\n  assets: assets\n")
+	writeFile(t, filepath.Join(srcV2, "assets", "shared.txt"), "v2")
+	writeFile(t, filepath.Join(srcV2, "assets", "new.txt"), "fresh-v2")
+	zipV2 := filepath.Join(t.TempDir(), "v2.zip")
+	if err := modding.PackDirWithOptions(srcV2, zipV2, modding.PackOptions{PrivateKey: priv}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build tampered v3 zip to test failure leaves v2 untouched on disk.
+	tamperedV3 := filepath.Join(t.TempDir(), "v3-bad.zip")
+	rewriteZipWithMutation(t, zipV2, tamperedV3, func(name string, data []byte) ([]byte, bool) {
+		if name == "assets/shared.txt" {
+			return []byte("corrupted"), true
+		}
+		return data, true
+	}, nil)
+
+	destDir := filepath.Join(t.TempDir(), "installed-mod")
+	opts := modding.InstallZipOptions{
+		TrustedKeys: []ed25519.PublicKey{pub},
+		DestDir:     destDir,
+	}
+
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		mgr := modding.NewManager(cx, modding.ManagerOptions{})
+		defer mgr.Close()
+
+		if _, err := mgr.InstallZip(zipV1, opts); err != nil {
+			t.Fatalf("InstallZip(v1): %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(destDir, "assets", "old.txt")); err != nil {
+			t.Fatalf("v1 old.txt missing: %v", err)
+		}
+
+		// Upgrade into the same DestDir -> old.txt MUST be removed cleanly.
+		if _, err := mgr.InstallZip(zipV2, opts); err != nil {
+			t.Fatalf("InstallZip(v2): %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(destDir, "assets", "old.txt")); !os.IsNotExist(err) {
+			t.Fatalf("stale v1 file old.txt survived upgrade into DestDir")
+		}
+		if got, err := os.ReadFile(filepath.Join(destDir, "assets", "shared.txt")); err != nil || string(got) != "v2" {
+			t.Fatalf("shared.txt after upgrade = (%q, %v), want v2", got, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(destDir, "assets", "new.txt")); err != nil || string(got) != "fresh-v2" {
+			t.Fatalf("new.txt after upgrade = (%q, %v), want fresh-v2", got, err)
+		}
+
+		// Failed install over existing DestDir must leave v2 intact on disk and in Manager.
+		if _, err := mgr.InstallZip(tamperedV3, opts); !errors.Is(err, modding.ErrInvalidSignature) {
+			t.Fatalf("InstallZip(tamperedV3) = %v, want ErrInvalidSignature", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(destDir, "assets", "shared.txt")); err != nil || string(got) != "v2" {
+			t.Fatalf("DestDir corrupted after failed install: (%q, %v)", got, err)
+		}
+		info, ok := mgr.Info("com.example.upgrade")
+		if !ok || info.Manifest.Version != "2.0.0" {
+			t.Fatalf("Manager mod altered after failed install: %+v", info)
+		}
+		return core.View{}
+	})
+}
+
+func TestInstallZipHardenedSmugglingUTF8SpecialModesSpoofedHeaderAndEmptyDirs(t *testing.T) {
+	validManifest := []byte("manifestVersion: 2\nid: test-sec\nname: Sec\nversion: 1.0.0\nentry: mod.js\n")
+
+	t.Run("case-folded duplicate rejected", func(t *testing.T) {
+		buf := buildCustomZip(t, []customZipEntry{
+			{name: "mod.yaml", data: validManifest},
+			{name: "mod.js", data: []byte("export {};")},
+			{name: "Mod.js", data: []byte("export const evil = 1;")},
+		})
+		if _, err := modding.VerifyZipReader(bytes.NewReader(buf), int64(len(buf)), modding.InstallZipOptions{}); !errors.Is(err, modding.ErrUnsafePath) {
+			t.Fatalf("VerifyZipReader(case collision) = %v, want ErrUnsafePath", err)
+		}
+	})
+
+	t.Run("non-UTF-8 entry name rejected", func(t *testing.T) {
+		buf := buildCustomZip(t, []customZipEntry{
+			{name: "mod.yaml", data: validManifest},
+			{name: "mod.js", data: []byte("export {};")},
+			{name: "bad-\xff\xfe.txt", data: []byte("x")},
+		})
+		if _, err := modding.VerifyZipReader(bytes.NewReader(buf), int64(len(buf)), modding.InstallZipOptions{}); !errors.Is(err, modding.ErrUnsafePath) {
+			t.Fatalf("VerifyZipReader(non-UTF-8) = %v, want ErrUnsafePath", err)
+		}
+	})
+
+	t.Run("trailing slash with special mode rejected", func(t *testing.T) {
+		buf := buildCustomZip(t, []customZipEntry{
+			{name: "mod.yaml", data: validManifest},
+			{name: "mod.js", data: []byte("export {};")},
+			{name: "pipe/", data: nil, mode: os.ModeNamedPipe | 0o600},
+		})
+		if _, err := modding.VerifyZipReader(bytes.NewReader(buf), int64(len(buf)), modding.InstallZipOptions{}); !errors.Is(err, modding.ErrUnsafePath) {
+			t.Fatalf("VerifyZipReader(special mode trailing slash) = %v, want ErrUnsafePath", err)
+		}
+	})
+
+	t.Run("spoofed small header zip bomb rejected without full decompression", func(t *testing.T) {
+		// Create a valid zip with a 64 KiB entry, then patch the central directory
+		// header to lie that uncompressed size is 16 bytes (< MaxFileBytes).
+		// Go's archive/zip checksumReader rejects streams exceeding declared UncompressedSize64
+		// with zip.ErrFormat before decompressing the full payload.
+		bomb := bytes.Repeat([]byte("Z"), 64<<10)
+		buf := buildCustomZip(t, []customZipEntry{
+			{name: "mod.yaml", data: validManifest},
+			{name: "mod.js", data: []byte("export {};")},
+			{name: "bomb.bin", data: bomb},
+		})
+		patched := spoofZipUncompressedSize(t, buf, "bomb.bin", 16)
+		_, err := modding.VerifyZipReader(bytes.NewReader(patched), int64(len(patched)), modding.InstallZipOptions{
+			MaxFileBytes: 4 << 10,
+			MaxBytes:     8 << 10,
+		})
+		if !errors.Is(err, zip.ErrFormat) && !errors.Is(err, modding.ErrArchiveTooLarge) {
+			t.Fatalf("VerifyZipReader(spoofed bomb) = %v, want zip.ErrFormat or ErrArchiveTooLarge", err)
+		}
+	})
+
+	t.Run("cumulative multi-file bytes rejected by streaming LimitReader", func(t *testing.T) {
+		// Each file individually fits MaxFileBytes (4 KiB), but the second file crosses
+		// the cumulative MaxBytes (4 KiB) cap via io.LimitReader during streaming read.
+		chunk := bytes.Repeat([]byte("B"), 3<<10)
+		buf := buildCustomZip(t, []customZipEntry{
+			{name: "mod.yaml", data: validManifest},
+			{name: "mod.js", data: []byte("export {};")},
+			{name: "part1.bin", data: chunk},
+			{name: "part2.bin", data: chunk},
+		})
+		_, err := modding.VerifyZipReader(bytes.NewReader(buf), int64(len(buf)), modding.InstallZipOptions{
+			MaxFileBytes: 4 << 10,
+			MaxBytes:     4 << 10,
+		})
+		if !errors.Is(err, modding.ErrArchiveTooLarge) {
+			t.Fatalf("VerifyZipReader(cumulative MaxBytes) = %v, want ErrArchiveTooLarge", err)
+		}
+	})
+
+	t.Run("empty declared contributes directory preserved through PackDir and InstallZip", func(t *testing.T) {
+		src := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(src, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(src, "mod.yaml"), "manifestVersion: 2\nid: com.example.empty-assets\nname: Empty Assets\nversion: 1.0.0\ncontributes:\n  assets: assets\n")
+
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zipPath := filepath.Join(t.TempDir(), "empty-assets.zip")
+		if err := modding.PackDirWithOptions(src, zipPath, modding.PackOptions{PrivateKey: priv}); err != nil {
+			t.Fatalf("PackDirWithOptions: %v", err)
+		}
+		dest := filepath.Join(t.TempDir(), "extracted-empty")
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr := modding.NewManager(cx, modding.ManagerOptions{})
+			defer mgr.Close()
+			if _, err := mgr.InstallZip(zipPath, modding.InstallZipOptions{
+				TrustedKeys: []ed25519.PublicKey{pub},
+				DestDir:     dest,
+			}); err != nil {
+				t.Fatalf("InstallZip(empty contributes dir): %v", err)
+			}
+			if err := mgr.LoadAll(); err != nil {
+				t.Fatalf("LoadAll: %v", err)
+			}
+			return core.View{}
+		})
+		fi, err := os.Stat(filepath.Join(dest, "assets"))
+		if err != nil || !fi.IsDir() {
+			t.Fatalf("extracted assets dir = (%v, %v), want directory", fi, err)
+		}
+	})
+}
+
+func spoofZipUncompressedSize(t *testing.T, raw []byte, targetName string, fakeSize uint32) []byte {
+	t.Helper()
+	out := slices.Clone(raw)
+	patchedCD := false
+	for i := 0; i+46 < len(out); i++ {
+		if bytes.Equal(out[i:i+4], []byte{0x50, 0x4b, 0x01, 0x02}) {
+			nameLen := int(binary.LittleEndian.Uint16(out[i+28 : i+30]))
+			if i+46+nameLen <= len(out) && string(out[i+46:i+46+nameLen]) == targetName {
+				// Patch the central directory uncompressed size (Go's zip.Writer uses bit-3
+				// data descriptors so the local header keeps size 0 while archive/zip exposes
+				// the central directory's UncompressedSize64).
+				binary.LittleEndian.PutUint32(out[i+24:i+28], fakeSize)
+				patchedCD = true
+			}
+		}
+	}
+	if !patchedCD {
+		t.Fatalf("failed to patch central directory header for %q", targetName)
+	}
+	return out
+}
+
+func TestKeyParsingAndSigningNegativeCases(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecPrivDER, _ := x509.MarshalPKCS8PrivateKey(ecKey)
+	ecPubDER, _ := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
+	edPrivDER, _ := x509.MarshalPKCS8PrivateKey(priv)
+	edPubDER, _ := x509.MarshalPKIXPublicKey(pub)
+
+	// Corrupt 64-byte private key: valid seed + mismatched public half.
+	mismatched := slices.Clone(priv)
+	mismatched[len(mismatched)-1] ^= 0xff
+
+	badPrivs := map[string][]byte{
+		"empty":              []byte("   "),
+		"invalid base64":     []byte("not!valid!base64"),
+		"wrong length":       []byte(hex.EncodeToString(make([]byte, 16))),
+		"invalid PEM":        []byte("-----BEGIN PRIVATE KEY-----\nnot-pem\n"),
+		"wrong PEM key type": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecPrivDER}),
+		"trailing PEM data":  append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: edPrivDER}), []byte("TRAILING")...),
+		"mismatched 64-byte": []byte(hex.EncodeToString(mismatched)),
+	}
+	for name, raw := range badPrivs {
+		t.Run("priv/"+name, func(t *testing.T) {
+			if _, err := modding.ParsePrivateKey(raw); err == nil {
+				t.Fatalf("ParsePrivateKey(%s) succeeded, want error", name)
+			}
+		})
+	}
+
+	// PackDirWithOptions must also refuse a mismatched 64-byte private key directly.
+	modDir := t.TempDir()
+	writeFile(t, filepath.Join(modDir, "mod.yaml"), "manifestVersion: 2\nid: k\nname: K\nversion: 1.0.0\nentry: mod.js\n")
+	writeFile(t, filepath.Join(modDir, "mod.js"), "export {};")
+	if err := modding.PackDirWithOptions(modDir, filepath.Join(t.TempDir(), "k.zip"), modding.PackOptions{PrivateKey: mismatched}); !errors.Is(err, modding.ErrInvalidSignature) {
+		t.Fatalf("PackDirWithOptions(mismatched key) = %v, want ErrInvalidSignature", err)
+	}
+
+	badPubs := map[string][]byte{
+		"empty":              []byte(""),
+		"invalid base64":     []byte("!!!"),
+		"wrong length":       []byte(base64.StdEncoding.EncodeToString(make([]byte, 16))),
+		"invalid PEM":        []byte("-----BEGIN PUBLIC KEY-----\n???\n"),
+		"wrong PEM key type": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecPubDER}),
+		"trailing PEM data":  append(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: edPubDER}), []byte("EXTRA")...),
+	}
+	for name, raw := range badPubs {
+		t.Run("pub/"+name, func(t *testing.T) {
+			if _, err := modding.ParsePublicKey(raw); err == nil {
+				t.Fatalf("ParsePublicKey(%s) succeeded, want error", name)
+			}
+		})
+	}
+}
+
+func TestSetLoadOrderStorageAtomicityPanelsAndLifecycle(t *testing.T) {
+	t.Run("storage error leaves Manager order untouched", func(t *testing.T) {
+		store := core.NewStoreWithQuota(nil, 4) // Too small for load-order JSON array
+		root := core.NewRoot(core.RootOptions{Storage: store})
+		defer root.Dispose()
+
+		fsys := modFS(map[string]string{
+			"a/mod.yaml": "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\nentry: mod.js\n",
+			"a/mod.js":   "export {};",
+			"b/mod.yaml": "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\nentry: mod.js\n",
+			"b/mod.js":   "export {};",
+		})
+		mgr := modding.NewManager(root, modding.ManagerOptions{StorageKey: "mods"})
+		defer mgr.Close()
+		if _, err := mgr.DiscoverFS(fsys); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.SetLoadOrder([]string{"mod-b", "mod-a"}); err == nil {
+			t.Fatal("SetLoadOrder expected storage quota error, got nil")
+		}
+		if got := mgr.LoadOrder(); !slices.Equal(got, []string{"mod-a", "mod-b"}) {
+			t.Fatalf("LoadOrder mutated after storage failure: %v", got)
+		}
+	})
+
+	t.Run("Panels order and persisted order across Install, InstallZip, and Reload", func(t *testing.T) {
+		modADir := t.TempDir()
+		writeFile(t, filepath.Join(modADir, "mod.yaml"), "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\nentry: mod.tsx\ncapabilities: [ui]\n")
+		writeFile(t, filepath.Join(modADir, "mod.tsx"), `import { Text } from "nsgo"; import { mountPanel } from "game"; mountPanel("pa", () => <Text>A</Text>, "hud");`)
+
+		modBDir := t.TempDir()
+		writeFile(t, filepath.Join(modBDir, "mod.yaml"), "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\nentry: mod.tsx\ncapabilities: [ui]\n")
+		writeFile(t, filepath.Join(modBDir, "mod.tsx"), `import { Text } from "nsgo"; import { mountPanel } from "game"; mountPanel("pb", () => <Text>B</Text>, "hud");`)
+		modBZip := filepath.Join(t.TempDir(), "mod-b.zip")
+		if err := modding.PackDir(modBDir, modBZip); err != nil {
+			t.Fatal(err)
+		}
+
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			opts := modding.ManagerOptions{StorageKey: "mods-panel-order"}
+			mgr := modding.NewManager(cx, opts)
+			// Persist order before installing anything.
+			if err := mgr.SetLoadOrder([]string{"mod-b", "mod-a"}); err != nil {
+				t.Fatal(err)
+			}
+			mgr.Close()
+
+			mgr2 := modding.NewManager(cx, opts)
+			defer mgr2.Close()
+			if _, err := mgr2.Install(modADir); err != nil {
+				t.Fatalf("Install(mod-a): %v", err)
+			}
+			if _, err := mgr2.InstallZip(modBZip, modding.InstallZipOptions{}); err != nil {
+				t.Fatalf("InstallZip(mod-b): %v", err)
+			}
+			if got := mgr2.LoadOrder(); !slices.Equal(got, []string{"mod-b", "mod-a"}) {
+				t.Fatalf("LoadOrder after Install+InstallZip = %v, want [mod-b mod-a]", got)
+			}
+			if err := mgr2.LoadAll(); err != nil {
+				t.Fatalf("LoadAll: %v", err)
+			}
+			panels := mgr2.Panels("hud")
+			if len(panels) != 2 || panels[0].ModID != "mod-b" || panels[1].ModID != "mod-a" {
+				t.Fatalf("Panels before reorder = %+v, want [mod-b, mod-a]", panels)
+			}
+
+			// Reorder and verify Panels() updates immediately and survives Reload.
+			if err := mgr2.SetLoadOrder([]string{"mod-a", "mod-b"}); err != nil {
+				t.Fatal(err)
+			}
+			panels = mgr2.Panels("hud")
+			if len(panels) != 2 || panels[0].ModID != "mod-a" || panels[1].ModID != "mod-b" {
+				t.Fatalf("Panels after reorder = %+v, want [mod-a, mod-b]", panels)
+			}
+			if err := mgr2.Reload("mod-a"); err != nil {
+				t.Fatalf("Reload(mod-a): %v", err)
+			}
+			if got := mgr2.LoadOrder(); !slices.Equal(got, []string{"mod-a", "mod-b"}) {
+				t.Fatalf("LoadOrder after Reload = %v, want [mod-a mod-b]", got)
+			}
+			return core.View{}
+		})
+	})
+}
+
+func TestContentMergeEdgeCasesCollisionsSymlinksAndConcurrency(t *testing.T) {
+	t.Run("duplicate datatable row key within single mod refuses merge", func(t *testing.T) {
+		fsys := modFS(map[string]string{
+			"a/mod.yaml":      "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\ncontributes:\n  datatables: dt\n",
+			"a/dt/items.yaml": "version: 1\nrows:\n  - id: sword\n    dmg: 10\n",
+			"b/mod.yaml":      "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\ncontributes:\n  datatables: dt\n  datatablesMerge: additive\n",
+			"b/dt/items.yaml": "version: 1\nrows:\n  - id: axe\n    dmg: 12\n  - id: axe\n    dmg: 15\n",
+		})
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr := modding.NewManager(cx, modding.ManagerOptions{})
+			defer mgr.Close()
+			_, _ = mgr.DiscoverFS(fsys)
+			_ = mgr.LoadAll()
+			// Merge refused -> falls back to whole-file override + whole-file conflict (Key == "").
+			conflicts := mgr.ContentConflicts()
+			if len(conflicts) != 1 || conflicts[0].Path != "datatables/items.yaml" || conflicts[0].Key != "" {
+				t.Fatalf("conflicts = %+v, want whole-file fallback conflict", conflicts)
+			}
+			data, _ := fs.ReadFile(mgr.ContentFS(), "datatables/items.yaml")
+			if strings.Contains(string(data), "sword") {
+				t.Fatalf("invalid duplicate-key layer should not merge base rows:\n%s", data)
+			}
+			return core.View{}
+		})
+	})
+
+	t.Run("l10n invalid intra-file validation and locale mismatch fallback", func(t *testing.T) {
+		badCases := map[string]string{
+			"empty key":           "version: 1\nlocale: en\nstrings:\n  \"\": Bad\n",
+			"empty plural forms":  "version: 1\nlocale: en\nplurals:\n  coins: {}\n",
+			"strings/plurals dup": "version: 1\nlocale: en\nstrings:\n  coins: Coin\nplurals:\n  coins:\n    other: Coins\n",
+			"locale mismatch":     "version: 1\nlocale: fr\nstrings:\n  b: Bonjour\n",
+		}
+		for name, badYAML := range badCases {
+			t.Run(name, func(t *testing.T) {
+				fsys := modFS(map[string]string{
+					"a/mod.yaml":     "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\ncontributes:\n  l10n: l10n\n",
+					"a/l10n/en.yaml": "version: 1\nlocale: en\nstrings:\n  a: Alpha\n",
+					"b/mod.yaml":     "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\ncontributes:\n  l10n: l10n\n  l10nMerge: additive\n",
+					"b/l10n/en.yaml": badYAML,
+				})
+				nsgotest.Start(t, func(cx *core.Scope) core.Node {
+					mgr := modding.NewManager(cx, modding.ManagerOptions{})
+					defer mgr.Close()
+					_, _ = mgr.DiscoverFS(fsys)
+					_ = mgr.LoadAll()
+					conflicts := mgr.ContentConflicts()
+					if len(conflicts) != 1 || conflicts[0].Key != "" {
+						t.Fatalf("conflicts = %+v, want whole-file fallback conflict", conflicts)
+					}
+					return core.View{}
+				})
+			})
+		}
+	})
+
+	t.Run("3-layer chain replace then additive and MergeYAML opt-out", func(t *testing.T) {
+		fsys := modFS(map[string]string{
+			"a/mod.yaml":     "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\ncontributes:\n  l10n: l10n\n",
+			"a/l10n/en.yaml": "version: 1\nlocale: en\nstrings:\n  fromA: A\n",
+			"b/mod.yaml":     "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\ncontributes:\n  l10n: l10n\n  l10nMerge: replace\n",
+			"b/l10n/en.yaml": "version: 1\nlocale: en\nstrings:\n  fromB: B\n",
+			"c/mod.yaml":     "manifestVersion: 2\nid: mod-c\nname: C\nversion: 1.0.0\ncontributes:\n  l10n: l10n\n  l10nMerge: additive\n",
+			"c/l10n/en.yaml": "version: 1\nlocale: en\nstrings:\n  fromC: C\n",
+		})
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr := modding.NewManager(cx, modding.ManagerOptions{MergeYAML: true})
+			defer mgr.Close()
+			_, _ = mgr.DiscoverFS(fsys)
+			_ = mgr.LoadAll()
+			data, err := fs.ReadFile(mgr.ContentFS(), "l10n/en.yaml")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// mod-b explicitly opted out with replace, so fromA is dropped while mod-c merges onto mod-b.
+			if strings.Contains(string(data), "fromA") || !strings.Contains(string(data), "fromB: B") || !strings.Contains(string(data), "fromC: C") {
+				t.Fatalf("unexpected 3-layer merged output:\n%s", data)
+			}
+			// Whole-file override between mod-a and mod-b is reported.
+			conflicts := mgr.ContentConflicts()
+			if len(conflicts) != 1 || conflicts[0].Winner != "mod-b" || !slices.Equal(conflicts[0].Mods, []string{"mod-a", "mod-b"}) {
+				t.Fatalf("conflicts = %+v, want whole-file override [mod-a, mod-b]", conflicts)
+			}
+			// Disabling mod-b leaves mod-a + mod-c (additive) -> zero conflicts!
+			if err := mgr.Disable("mod-b"); err != nil {
+				t.Fatal(err)
+			}
+			if got := mgr.ContentConflicts(); len(got) != 0 {
+				t.Fatalf("conflicts after Disable(mod-b) = %+v, want empty", got)
+			}
+			return core.View{}
+		})
+	})
+
+	t.Run("file vs directory collision and Unload clears conflicts", func(t *testing.T) {
+		fsys := modFS(map[string]string{
+			"a/mod.yaml":           "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\ncontributes:\n  assets: assets\n",
+			"a/assets/thing":       "file-content",
+			"b/mod.yaml":           "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\ncontributes:\n  assets: assets\n",
+			"b/assets/thing/x.txt": "dir-child",
+		})
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr := modding.NewManager(cx, modding.ManagerOptions{})
+			defer mgr.Close()
+			_, _ = mgr.DiscoverFS(fsys)
+			_ = mgr.LoadAll()
+			conflicts := mgr.ContentConflicts()
+			if len(conflicts) != 1 || conflicts[0].Path != "assets/thing" {
+				t.Fatalf("conflicts = %+v, want file-vs-dir conflict on assets/thing", conflicts)
+			}
+			if err := mgr.Unload("mod-b"); err != nil {
+				t.Fatal(err)
+			}
+			if got := mgr.ContentConflicts(); len(got) != 0 {
+				t.Fatalf("conflicts after Unload = %+v, want empty", got)
+			}
+			return core.View{}
+		})
+	})
+
+	t.Run("confined symlinked subdirectory indexed for ContentOwner and ContentConflicts", func(t *testing.T) {
+		if runtime.GOOS == "js" {
+			t.Skip("symlinks require OS filesystem")
+		}
+		modsDir := t.TempDir()
+		modA := filepath.Join(modsDir, "mod-a")
+		if err := os.MkdirAll(filepath.Join(modA, "shared"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(modA, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(modA, "mod.yaml"), "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\ncontributes:\n  assets: assets\n")
+		writeFile(t, filepath.Join(modA, "shared", "hero.txt"), "from-symlink-dir")
+		if err := os.Symlink(filepath.Join("..", "shared"), filepath.Join(modA, "assets", "sprites")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+
+		modB := filepath.Join(modsDir, "mod-b")
+		if err := os.MkdirAll(filepath.Join(modB, "assets", "sprites"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(modB, "mod.yaml"), "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\ncontributes:\n  assets: assets\n")
+		writeFile(t, filepath.Join(modB, "assets", "sprites", "hero.txt"), "from-b")
+
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr := modding.NewManager(cx, modding.ManagerOptions{})
+			defer mgr.Close()
+			if _, err := mgr.Discover(modsDir); err != nil {
+				t.Fatalf("Discover: %v", err)
+			}
+			if err := mgr.LoadAll(); err != nil {
+				t.Fatalf("LoadAll: %v", err)
+			}
+			conflicts := mgr.ContentConflicts()
+			if len(conflicts) != 1 || conflicts[0].Path != "assets/sprites/hero.txt" || !slices.Equal(conflicts[0].Mods, []string{"mod-a", "mod-b"}) {
+				t.Fatalf("conflicts with confined symlink dir = %+v", conflicts)
+			}
+			if owner, ok := mgr.ContentOwner("assets/sprites/hero.txt"); !ok || owner != "mod-b" {
+				t.Fatalf("ContentOwner = (%q, %v), want (mod-b, true)", owner, ok)
+			}
+			return core.View{}
+		})
+	})
+
+	t.Run("concurrent ContentFS reads with SetLoadOrder under race detector", func(t *testing.T) {
+		fsys := modFS(map[string]string{
+			"a/mod.yaml":     "manifestVersion: 2\nid: mod-a\nname: A\nversion: 1.0.0\ncontributes:\n  assets: assets\n  l10n: l10n\n  l10nMerge: additive\n",
+			"a/assets/x.txt": "A",
+			"a/l10n/en.yaml": "version: 1\nlocale: en\nstrings:\n  a: A\n",
+			"b/mod.yaml":     "manifestVersion: 2\nid: mod-b\nname: B\nversion: 1.0.0\ncontributes:\n  assets: assets\n  l10n: l10n\n  l10nMerge: additive\n",
+			"b/assets/x.txt": "B",
+			"b/l10n/en.yaml": "version: 1\nlocale: en\nstrings:\n  b: B\n",
+		})
+		nsgotest.Start(t, func(cx *core.Scope) core.Node {
+			mgr := modding.NewManager(cx, modding.ManagerOptions{})
+			defer mgr.Close()
+			_, _ = mgr.DiscoverFS(fsys)
+			_ = mgr.LoadAll()
+			cfs := mgr.ContentFS()
+
+			var wg sync.WaitGroup
+			stop := make(chan struct{})
+			for range 4 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for {
+						select {
+						case <-stop:
+							return
+						default:
+							_, _ = fs.ReadFile(cfs, "assets/x.txt")
+							_, _ = fs.ReadFile(cfs, "l10n/en.yaml")
+							_, _ = mgr.ContentOwner("assets/x.txt")
+							_ = mgr.ContentConflicts()
+						}
+					}
+				}()
+			}
+			for i := range 20 {
+				if i%2 == 0 {
+					_ = mgr.SetLoadOrder([]string{"mod-b", "mod-a"})
+				} else {
+					_ = mgr.SetLoadOrder([]string{"mod-a", "mod-b"})
+				}
+			}
+			close(stop)
+			wg.Wait()
+			return core.View{}
+		})
+	})
 }
