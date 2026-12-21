@@ -1124,7 +1124,7 @@ func (e *usdzExporter) exportTextureAsset(tex *Texture, needAlpha bool) (string,
 		return "", errors.New("empty texture")
 	}
 
-	pb, err := render3d.PixelBufferFromImage(img)
+	pb, err := render3d.PixelBufferFromImageRGBA8(img)
 	if err != nil {
 		return "", err
 	}

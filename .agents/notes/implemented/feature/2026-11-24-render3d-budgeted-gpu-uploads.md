@@ -12,7 +12,7 @@ Status: implemented
 
 - **Two-stage pipeline (background decode, engine-thread GPU step)**:
   - `NewUploader(cx, dev, opts)` spawns a fixed worker pool (`Workers`, defaulting to `min(runtime.GOMAXPROCS(0), 4)`, at least 1) fed by a priority min-heap (`decodeHeap`).
-  - Worker goroutines run caller decode callbacks plus all CPU-heavy preparation: `Mesh.Validate()`, vertex/index buffer packing (`AppendVertexData` / `AppendIndexData`), image conversion through `PixelBufferFromImage` (straight alpha, as `UploadTexture`), the CPU mip chain through the same `packPixelRows` / `downsamplePixelsBox(..., format.IsSRGB())` path `UploadTexturePixels` uses, and raw texture validation/repacking.
+  - Worker goroutines run caller decode callbacks plus all CPU-heavy preparation: `Mesh.Validate()`, vertex/index buffer packing (`AppendVertexData` / `AppendIndexData`), image conversion at `TextureUpload.Precision` (straight alpha, as `UploadTexture`), the CPU mip chain through the same `packPixelRows` / `downsamplePixelsBox(..., format.IsSRGB())` path `UploadTexturePixels` uses, and raw texture validation/repacking.
   - The queue methods take the synchronous uploads' own options (`MeshUpload`, `TextureUpload`) plus an `UploadPriority`, and `QueueTexture` / `QueueTexturePixels` deliver a `*GPUTexture`, so a streamed asset is a drop-in replacement for `UploadMesh` / `UploadTexture` (binds with `BindTexture`, counts in `GPUTexture.ByteSize`).
   - Completed CPU staging payloads move into a second priority heap (`uploadHeap`). Calling `Uploader.Step()` once per frame on the engine goroutine pops ready items, lazily allocates GPU resources on first touch, streams chunks up to `BytesPerFrame` (default `DefaultUploadBytesPerFrame` = 4 MiB) in increments of `ChunkBytes` (default `DefaultUploadChunkBytes` = 256 KiB), and invokes `onReady` only once all bytes are uploaded.
 - **Deterministic chunked writes across all NSGo GPU backends**:
@@ -56,7 +56,7 @@ Restricting texture uploads to whole-row minimum units is simpler and avoids tra
 - **Benefit:** Existing `render3d` types (`GPUMesh`, `MeshVertexLayout`, `Mesh.Validate`, `UploadMesh`) remain untouched; streamed `GPUMesh` and `*gpu.Texture` values render identically to synchronously uploaded ones across both full and `NoGPUCompute` (WebGL 2 / GLES 3) profiles.
 - **Cost:** Decoded CPU staging slices stay resident in memory between decode completion and final GPU chunk upload (released immediately once complete, canceled, or closed). Games streaming many huge assets should bound memory with `UploaderOptions.MaxPending`.
 - **Cost:** Callers must invoke `Uploader.Step()` every frame on the engine goroutine; forgetting to call `Step()` leaves decoded payloads queued in `uploadHeap`.
-- **Cost:** `QueueTexture` supports what `UploadTexture` supports (RGBA8 linear or sRGB, RG8, R8). BGRA or other formats go through `QueueRawTexture`.
+- **Cost:** `QueueTexture` supports what `UploadTexture` supports (RGBA8 linear or sRGB, RG8, R8, and the float formats with the same fallback). BGRA or other formats go through `QueueRawTexture`.
 - **Limit:** the byte budget bounds the upload work per frame, not its wall-clock time; tests assert the byte cap, not durations.
 
 ## Testing

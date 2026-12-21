@@ -235,6 +235,12 @@ func cloneMaterial(m resource.Material) resource.Material {
 			out.Params.Textures[k] = v
 		}
 	}
+	if m.Params.TexturePrecision != nil {
+		out.Params.TexturePrecision = make(map[string]string, len(m.Params.TexturePrecision))
+		for k, v := range m.Params.TexturePrecision {
+			out.Params.TexturePrecision[k] = v
+		}
+	}
 	out.NormalMap = cloneTextureMap(m.NormalMap)
 	out.EmissiveMap = cloneTextureMap(m.EmissiveMap)
 	if m.HeightMap != nil {

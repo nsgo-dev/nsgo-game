@@ -525,6 +525,13 @@
               "additionalProperties": {
                 "type": "string"
               }
+            },
+            "texturePrecision": {
+              "description": "TexturePrecision keeps more than 8 bits per channel for the texture parameters it names, so a 16-bit PNG or an OpenEXR data texture reaches the shader unquantised: half (TexturePrecisionHalf) or float (TexturePrecisionFloat). A texture it does not name is uploaded as 8-bit RGBA.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
             }
           },
           "additionalProperties": false
@@ -5499,6 +5506,13 @@
         },
         "texture": {
           "description": "Textures holds texture uniforms as slash-separated image paths relative to the project root.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "texturePrecision": {
+          "description": "TexturePrecision keeps more than 8 bits per channel for the texture parameters it names, so a 16-bit PNG or an OpenEXR data texture reaches the shader unquantised: half (TexturePrecisionHalf) or float (TexturePrecisionFloat). A texture it does not name is uploaded as 8-bit RGBA.",
           "type": "object",
           "additionalProperties": {
             "type": "string"

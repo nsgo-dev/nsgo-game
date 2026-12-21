@@ -446,6 +446,8 @@ type Texture struct {
 	Sampler render3d.SamplerOptions
 	// Mipmaps reports whether the texture carries or needs a mip chain.
 	Mipmaps bool
+	// Precision is how many bits per channel Renderer keeps when it uploads a 16-bit or float Image: render3d.TexturePrecision8 (the zero value) for every texture but a custom shader texture its material file's params.texturePrecision names.
+	Precision render3d.TexturePrecision
 
 	// key is the canonical texture cache key set by Build/BuildObject/BuildPrefab
 	// so Renderer shares GPU textures across dynamically added Built instances.
@@ -1358,6 +1360,8 @@ type fileTexKey struct {
 	sampler        render3d.SamplerOptions
 	mipmaps        bool
 	explicitFilter bool
+	// precision is the texture precision a custom shader's params.texturePrecision declares for the texture, zero (8-bit) for every other material texture.
+	precision render3d.TexturePrecision
 }
 
 // builder holds what one Build has loaded so far.
@@ -3922,7 +3926,7 @@ func loadFileTexture(models ModelResolver, key fileTexKey) (*Texture, error) {
 		}
 		return &Texture{Name: texPath, KTX2: &KTX2Data{Bytes: raw}, Sampler: samp, Mipmaps: h.LevelCount > 1, key: cacheKey}, nil
 	}
-	return &Texture{Name: texPath, Image: img, Sampler: key.sampler, Mipmaps: key.mipmaps, key: cacheKey}, nil
+	return &Texture{Name: texPath, Image: img, Sampler: key.sampler, Mipmaps: key.mipmaps, Precision: key.precision, key: cacheKey}, nil
 }
 
 // loadFileTextureData reads the material file texture texPath through models: its decoded image, or its encoded KTX2 bytes when it is a KTX2 container.

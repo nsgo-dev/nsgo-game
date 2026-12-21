@@ -294,7 +294,7 @@ pass.End()
 
 ### 自定义着色器材质
 
-当材质文件的 `shader` 字段指定了项目相对路径的 `.wgsl` 或 `.kage` 文件时，`Build` 会填充 `Material.Shader`（`*CustomShader`），包含着色器源码、语言（`render3d.ShaderWGSL` 或 `render3d.ShaderKage`）以及类型化参数值（`CustomShader.Params`）；其剔除与深度状态和内置材质一样取自材质的 `cull`、`doubleSided` 与 `depth` 字段。`Build` 通过 `ShaderResolver`（`Assets` 已实现）读取着色器，通过与内置材质贴图相同的纹理路径加载 `params.texture` 图片，并在返回前调用 `render3d.CompileCheckDesc` 做编译检查。缺失着色器或贴图、WGSL 编译错误，或 Kage `var` 声明与参数不匹配时，`Build` 会直接失败并返回指向对象 `material` 字段的 `*sceneformat.FieldError`，同时包装底层的 `fs.ErrNotExist` 或 `*render3d.CustomMaterialError`（包含源码行号 `Line` 与列号 `Column`），绝不会静默回退到 PBR 路径。
+当材质文件的 `shader` 字段指定了项目相对路径的 `.wgsl` 或 `.kage` 文件时，`Build` 会填充 `Material.Shader`（`*CustomShader`），包含着色器源码、语言（`render3d.ShaderWGSL` 或 `render3d.ShaderKage`）以及类型化参数值（`CustomShader.Params`）；其剔除与深度状态和内置材质一样取自材质的 `cull`、`doubleSided` 与 `depth` 字段。`Build` 通过 `ShaderResolver`（`Assets` 已实现）读取着色器，通过与内置材质贴图相同的纹理路径加载 `params.texture` 图片（`Assets` 把 OpenEXR 文件解码为 `render3d.FloatImage`，`Texture.Precision` 把 `params.texturePrecision` 带到上传），并在返回前调用 `render3d.CompileCheckDesc` 做编译检查。缺失着色器或贴图、WGSL 编译错误，或 Kage `var` 声明与参数不匹配时，`Build` 会直接失败并返回指向对象 `material` 字段的 `*sceneformat.FieldError`，同时包装底层的 `fs.ErrNotExist` 或 `*render3d.CustomMaterialError`（包含源码行号 `Line` 与列号 `Column`），绝不会静默回退到 PBR 路径。
 
 参数描述列表（`CustomShader.ShaderParamDescs()`）按固定顺序生成，确保在所有后端（包括不允许 4 字节标量紧跟在 `vec3` 之后的 Metal）上都始终被 `render3d.ComputeUniformLayout` 接受：
 

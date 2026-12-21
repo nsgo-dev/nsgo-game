@@ -28,7 +28,17 @@ type ShaderParams struct {
 	Colors map[string]string `yaml:"color,omitempty"`
 	// Textures holds texture uniforms as slash-separated image paths relative to the project root.
 	Textures map[string]string `yaml:"texture,omitempty"`
+	// TexturePrecision keeps more than 8 bits per channel for the texture parameters it names, so a 16-bit PNG or an OpenEXR data texture reaches the shader unquantised: half (TexturePrecisionHalf) or float (TexturePrecisionFloat). A texture it does not name is uploaded as 8-bit RGBA.
+	TexturePrecision map[string]string `yaml:"texturePrecision,omitempty"`
 }
+
+// Texture precisions a material's params.texturePrecision may name.
+const (
+	// TexturePrecisionHalf uploads a 16-bit or float image as half floats (11 significant bits, values up to 65504 in magnitude) on every backend.
+	TexturePrecisionHalf = "half"
+	// TexturePrecisionFloat uploads a 16-bit or float image as 32-bit floats where the device has them, and as half floats elsewhere.
+	TexturePrecisionFloat = "float"
+)
 
 // TextureMap names an optional image map and its scalar control.
 type TextureMap struct {
@@ -786,10 +796,10 @@ func (m *Material) Validate() error {
 }
 
 func (p *ShaderParams) isZero() bool {
-	return len(p.Scalars) == 0 && len(p.Vec2) == 0 && len(p.Vec3) == 0 && len(p.Vec4) == 0 && len(p.Colors) == 0 && len(p.Textures) == 0
+	return len(p.Scalars) == 0 && len(p.Vec2) == 0 && len(p.Vec3) == 0 && len(p.Vec4) == 0 && len(p.Colors) == 0 && len(p.Textures) == 0 && len(p.TexturePrecision) == 0
 }
 
-// validate checks that every parameter has a name used by one map only, numbers are finite, colors parse and texture paths stay inside the project. Names are checked in sorted order so the error is the same on every run.
+// validate checks that every parameter has a name used by one map only, numbers are finite, colors parse, texture paths stay inside the project and every texture precision names a texture parameter and a known precision. Names are checked in sorted order so the error is the same on every run.
 func (p *ShaderParams) validate() error {
 	owner := map[string]string{}
 	check := func(kind string, names []string, value func(string) error) error {
@@ -836,12 +846,24 @@ func (p *ShaderParams) validate() error {
 	}); err != nil {
 		return err
 	}
-	return check("texture", slices.Sorted(maps.Keys(p.Textures)), func(n string) error {
+	if err := check("texture", slices.Sorted(maps.Keys(p.Textures)), func(n string) error {
 		if path := p.Textures[n]; !fs.ValidPath(path) || path == "." {
 			return loaderr.Errorf("params.texture."+n, "set each texture parameter to a slash-separated path relative to the project root", "resource: material shader texture parameter %q has invalid path %q", n, path)
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	for _, n := range slices.Sorted(maps.Keys(p.TexturePrecision)) {
+		field := "params.texturePrecision." + n
+		if _, ok := p.Textures[n]; !ok {
+			return loaderr.Errorf(field, "name a parameter set in params.texture", "resource: material shader texture precision %q names no texture parameter", n)
+		}
+		if v := p.TexturePrecision[n]; v != TexturePrecisionHalf && v != TexturePrecisionFloat {
+			return loaderr.Errorf(field, "set "+TexturePrecisionHalf+" or "+TexturePrecisionFloat, "resource: material shader texture precision %q is %q, want %s or %s", n, v, TexturePrecisionHalf, TexturePrecisionFloat)
+		}
+	}
+	return nil
 }
 
 // Color returns the parsed base color, opaque white when BaseColor is empty or invalid.

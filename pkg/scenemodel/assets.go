@@ -309,7 +309,7 @@ func (a *Assets) Library() *resource.Library {
 	return a.materials
 }
 
-// Image decodes the PNG, JPEG, or WebP image at path on first use and returns the same image after that. KTX2 files return an error directing callers to [Assets.KTX2].
+// Image decodes the PNG, JPEG, or WebP image at path on first use and returns the same image after that. An OpenEXR file decodes as a [render3d.FloatImage] (see [render3d.DecodeEXRImage]). KTX2 files return an error directing callers to [Assets.KTX2].
 func (a *Assets) Image(path string) (image.Image, error) {
 	if err := a.check(path); err != nil {
 		return nil, err
@@ -335,7 +335,7 @@ func (a *Assets) Image(path string) (image.Image, error) {
 	if n == len(ktx2.Identifier) && bytes.Equal(head[:n], ktx2.Identifier[:]) {
 		return nil, fmt.Errorf("scenemodel: image %s: KTX2 texture; load it with KTX2 instead of Image", path)
 	}
-	img, _, err := image.Decode(io.MultiReader(bytes.NewReader(head[:n]), f))
+	img, err := decodeImage(head[:n], f)
 	if err != nil {
 		return nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
@@ -414,12 +414,25 @@ func (a *Assets) loadTextureData(path string) (image.Image, []byte, error) {
 		a.ktx2s[path] = raw
 		return nil, raw, nil
 	}
-	img, _, err := image.Decode(io.MultiReader(bytes.NewReader(head[:n]), f))
+	img, err := decodeImage(head[:n], f)
 	if err != nil {
 		return nil, nil, fmt.Errorf("scenemodel: image %s: %w", path, err)
 	}
 	a.images[path] = img
 	return img, nil, nil
+}
+
+// exrMagic is the OpenEXR magic number an EXR file starts with.
+var exrMagic = []byte{0x76, 0x2f, 0x31, 0x01}
+
+// decodeImage decodes the image whose first bytes are head and whose rest r holds: an OpenEXR file as a render3d.FloatImage that keeps its samples' sign and magnitude, and any format registered with package image otherwise.
+func decodeImage(head []byte, r io.Reader) (image.Image, error) {
+	src := io.MultiReader(bytes.NewReader(head), r)
+	if bytes.HasPrefix(head, exrMagic) {
+		return render3d.DecodeEXRImage(src)
+	}
+	img, _, err := image.Decode(src)
+	return img, err
 }
 
 func readBoundedFS(fsys fs.FS, path string, limit int64) ([]byte, error) {
@@ -576,7 +589,7 @@ func lutStripFromImage(img image.Image) (*image.NRGBA, error) {
 	if _, err := render3d.ValidateLUTStripDimensions(b.Dx(), b.Dy()); err != nil {
 		return nil, err
 	}
-	pb, err := render3d.PixelBufferFromImage(img)
+	pb, err := render3d.PixelBufferFromImageRGBA8(img)
 	if err != nil {
 		return nil, err
 	}

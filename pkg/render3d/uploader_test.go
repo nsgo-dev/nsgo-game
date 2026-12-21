@@ -603,6 +603,9 @@ func assertSameTexture(t *testing.T, dev *gpu.Device, sr *gpu.SoftwareRenderer, 
 	if got.Texture().Desc().Label != want.Texture().Desc().Label {
 		t.Fatalf("label = %q, want %q", got.Texture().Desc().Label, want.Texture().Desc().Label)
 	}
+	if got.RequestedFormat() != want.RequestedFormat() {
+		t.Fatalf("requested format = %s, want %s", got.RequestedFormat(), want.RequestedFormat())
+	}
 	for mip := range want.MipLevels() {
 		if g, w := readTextureSync(t, dev, sr, got.Texture(), mip), readTextureSync(t, dev, sr, want.Texture(), mip); !bytes.Equal(g, w) {
 			t.Fatalf("mip %d differs from the synchronous upload", mip)
@@ -638,6 +641,8 @@ func TestUploaderTextureMatchesUploadTexture(t *testing.T) {
 	}{
 		{"translucent rgba", translucent, render3d.TextureUpload{}},
 		{"rgba64", wide, render3d.TextureUpload{Label: "wide"}},
+		{"rgba64 float mipmapped", wide, render3d.TextureUpload{Precision: render3d.TexturePrecisionFloat, Mipmaps: true}},
+		{"rgba64 half mipmapped", wide, render3d.TextureUpload{Precision: render3d.TexturePrecisionHalf, Mipmaps: true}},
 		{"paletted", pal, render3d.TextureUpload{Mipmaps: true}},
 		{"srgb mipmapped", srgbPattern, render3d.TextureUpload{Label: "albedo", SRGB: true, Mipmaps: true}},
 		{"srgb capped mips", translucent, render3d.TextureUpload{SRGB: true, Mipmaps: true, MaxMipLevels: 2}},

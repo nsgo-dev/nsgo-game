@@ -5,8 +5,11 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"fmt"
+	"image"
 	"io"
 	"math"
+	"slices"
+	"strings"
 )
 
 // --- OpenEXR scanline panoramas ---
@@ -151,21 +154,92 @@ func parseEXRChannels(v []byte) ([]exrChannel, error) {
 	return chans, nil
 }
 
+// DecodeEXRImage decodes a single-part scanline OpenEXR image into a [FloatImage] for data textures (vertex animation positions, flow vectors, heightmaps, lookup tables), keeping every sample's sign and magnitude. It reads the R, G, B and A channels, which may be HALF or FLOAT and of which at least one must be present; a missing R, G or B channel reads as 0 and a missing A as 1. It supports the compressions [DecodeEXR] does, and refuses NaN and infinite samples. Every error wraps [ErrInvalidTexture].
+func DecodeEXRImage(r io.Reader) (*FloatImage, error) {
+	if r == nil {
+		return nil, fmt.Errorf("%w: nil EXR reader", ErrInvalidTexture)
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxEXRFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read EXR: %w", ErrInvalidTexture, err)
+	}
+	if len(data) > maxEXRFileBytes {
+		return nil, fmt.Errorf("%w: EXR file exceeds %d bytes", ErrInvalidTexture, maxEXRFileBytes)
+	}
+	var img *FloatImage
+	err = decodeEXRScanlines(data, []string{"R", "G", "B", "A"}, 16, func(width, height int, found []bool, names []string) error {
+		if !slices.Contains(found, true) {
+			return fmt.Errorf("EXR image needs an R, G, B or A channel, has %v", names)
+		}
+		img = NewFloatImage(image.Rect(0, 0, width, height))
+		if !found[3] {
+			for i := 3; i < len(img.Pix); i += 4 {
+				img.Pix[i] = 1
+			}
+		}
+		return nil
+	}, func(y, slot int, c exrChannel, samples []byte) error {
+		row := img.Pix[y*img.Stride : (y+1)*img.Stride]
+		for x := range img.Rect.Dx() {
+			v := exrSample(c, samples, x)
+			if !finite(v) {
+				return fmt.Errorf("EXR channel %q sample at (%d, %d) is %v; data textures need finite values", c.name, x, y, v)
+			}
+			row[x*4+slot] = v
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTexture, err)
+	}
+	return img, nil
+}
+
 func decodeEXR(data []byte) (*HDRImage, error) {
+	var img *HDRImage
+	err := decodeEXRScanlines(data, []string{"R", "G", "B"}, hdrPixelBytes, func(width, height int, found []bool, names []string) error {
+		if !found[0] || !found[1] || !found[2] {
+			return fmt.Errorf("EXR image needs R, G and B channels, has %v", names)
+		}
+		img = &HDRImage{Width: width, Height: height, RGB: make([][3]float32, width*height)}
+		return nil
+	}, func(y, slot int, c exrChannel, samples []byte) error {
+		dst := img.RGB[y*img.Width : (y+1)*img.Width]
+		for x := range dst {
+			dst[x][slot] = exrRadiance(exrSample(c, samples, x))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
+// exrSample returns sample x of one scanline of channel c.
+func exrSample(c exrChannel, samples []byte, x int) float32 {
+	if c.pixelType == exrHalf {
+		return float16ToFloat32(binary.LittleEndian.Uint16(samples[x*2:]))
+	}
+	return math.Float32frombits(binary.LittleEndian.Uint32(samples[x*4:]))
+}
+
+// decodeEXRScanlines decodes the single-part scanline OpenEXR file data and hands the samples of the channels named in want to emit, one scanline of one channel at a time: y counts from the top of the data window and slot is the channel's index in want. Before the first scanline it calls begin with the image size, which of want the file has, and the names of all its channels, after bounding the decoded size at outPixelBytes per pixel. A wanted channel must be HALF or FLOAT.
+func decodeEXRScanlines(data []byte, want []string, outPixelBytes int64, begin func(width, height int, found []bool, names []string) error, emit func(y, slot int, c exrChannel, samples []byte) error) error {
 	if len(data) < 8 || !isEXR(data) {
-		return nil, fmt.Errorf("missing OpenEXR magic number")
+		return fmt.Errorf("missing OpenEXR magic number")
 	}
 	version := binary.LittleEndian.Uint32(data[4:8])
 	if version&0xff != 2 {
-		return nil, fmt.Errorf("unsupported OpenEXR version %d", version&0xff)
+		return fmt.Errorf("unsupported OpenEXR version %d", version&0xff)
 	}
 	switch {
 	case version&exrFlagMultipart != 0:
-		return nil, fmt.Errorf("multi-part OpenEXR files are not supported")
+		return fmt.Errorf("multi-part OpenEXR files are not supported")
 	case version&exrFlagDeep != 0:
-		return nil, fmt.Errorf("deep OpenEXR images are not supported")
+		return fmt.Errorf("deep OpenEXR images are not supported")
 	case version&exrFlagTiled != 0:
-		return nil, fmt.Errorf("tiled OpenEXR images are not supported")
+		return fmt.Errorf("tiled OpenEXR images are not supported")
 	}
 
 	r := &exrReader{data: data, pos: 8}
@@ -178,39 +252,39 @@ func decodeEXR(data []byte) (*HDRImage, error) {
 	for {
 		name, err := r.cstring()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if name == "" {
 			break
 		}
 		typ, err := r.cstring()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		size, err := r.int32()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		v, err := r.take(int(size))
 		if err != nil {
-			return nil, fmt.Errorf("EXR attribute %q: %w", name, err)
+			return fmt.Errorf("EXR attribute %q: %w", name, err)
 		}
 		switch name {
 		case "channels":
 			if typ != "chlist" {
-				return nil, fmt.Errorf("EXR channels attribute has type %q, want chlist", typ)
+				return fmt.Errorf("EXR channels attribute has type %q, want chlist", typ)
 			}
 			if chans, err = parseEXRChannels(v); err != nil {
-				return nil, err
+				return err
 			}
 		case "compression":
 			if len(v) != 1 {
-				return nil, fmt.Errorf("EXR compression attribute has %d bytes, want 1", len(v))
+				return fmt.Errorf("EXR compression attribute has %d bytes, want 1", len(v))
 			}
 			compression = int(v[0])
 		case "dataWindow":
 			if len(v) != 16 {
-				return nil, fmt.Errorf("EXR dataWindow attribute has %d bytes, want 16", len(v))
+				return fmt.Errorf("EXR dataWindow attribute has %d bytes, want 16", len(v))
 			}
 			xMin = int32(binary.LittleEndian.Uint32(v[0:]))
 			yMin = int32(binary.LittleEndian.Uint32(v[4:]))
@@ -219,12 +293,12 @@ func decodeEXR(data []byte) (*HDRImage, error) {
 			haveWindow = true
 		case "type":
 			if s := string(bytes.TrimRight(v, "\x00")); s != "scanlineimage" {
-				return nil, fmt.Errorf("OpenEXR part type %q is not supported", s)
+				return fmt.Errorf("OpenEXR part type %q is not supported", s)
 			}
 		}
 	}
 	if chans == nil || compression < 0 || !haveWindow {
-		return nil, fmt.Errorf("EXR header lacks a channels, compression or dataWindow attribute")
+		return fmt.Errorf("EXR header lacks a channels, compression or dataWindow attribute")
 	}
 	var linesPerChunk int
 	switch compression {
@@ -235,89 +309,80 @@ func decodeEXR(data []byte) (*HDRImage, error) {
 	case exrPIZ:
 		linesPerChunk = 32
 	default:
-		return nil, fmt.Errorf("OpenEXR compression %s is not supported", exrCompressionName(byte(compression)))
+		return fmt.Errorf("OpenEXR compression %s is not supported", exrCompressionName(byte(compression)))
 	}
 	w64 := int64(xMax) - int64(xMin) + 1
 	h64 := int64(yMax) - int64(yMin) + 1
 	if w64 <= 0 || h64 <= 0 || w64 > maxHDRImageDim || h64 > maxHDRImageDim {
-		return nil, fmt.Errorf("invalid EXR dataWindow (%d, %d)-(%d, %d)", xMin, yMin, xMax, yMax)
+		return fmt.Errorf("invalid EXR dataWindow (%d, %d)-(%d, %d)", xMin, yMin, xMax, yMax)
 	}
 	width, height := int(w64), int(h64)
 	if err := validateHDRDimensions(width, height); err != nil {
-		return nil, err
+		return err
 	}
 
-	rgbIndex := [3]int{-1, -1, -1}
+	// slots maps each channel of the file to its index in want, or -1.
+	slots := make([]int, len(chans))
+	found := make([]bool, len(want))
+	names := make([]string, len(chans))
 	lineBytes := 0
 	for i, c := range chans {
 		lineBytes += width * c.bytes()
-		slot := -1
-		switch c.name {
-		case "R":
-			slot = 0
-		case "G":
-			slot = 1
-		case "B":
-			slot = 2
-		}
-		if slot >= 0 {
+		names[i] = c.name
+		slots[i] = slices.Index(want, c.name)
+		if slots[i] >= 0 {
 			if c.pixelType == exrUint {
-				return nil, fmt.Errorf("EXR channel %q is UINT; R, G and B must be HALF or FLOAT", c.name)
+				return fmt.Errorf("EXR channel %q is UINT; %s must be HALF or FLOAT", c.name, strings.Join(want, ", "))
 			}
-			rgbIndex[slot] = i
+			found[slots[i]] = true
 		}
-	}
-	if rgbIndex[0] < 0 || rgbIndex[1] < 0 || rgbIndex[2] < 0 {
-		names := make([]string, len(chans))
-		for i, c := range chans {
-			names[i] = c.name
-		}
-		return nil, fmt.Errorf("EXR image needs R, G and B channels, has %v", names)
 	}
 
 	chunks := (height + linesPerChunk - 1) / linesPerChunk
 	tableEnd := int64(r.pos) + int64(chunks)*8
 	if tableEnd > int64(len(data)) {
-		return nil, fmt.Errorf("truncated EXR offset table: need %d chunk offsets", chunks)
+		return fmt.Errorf("truncated EXR offset table: need %d chunk offsets", chunks)
 	}
 	// Bound both the decoded image and the uncompressed samples of every channel, so neither a huge window nor many unused channels allocate more than the file could plausibly expand to.
-	decoded := max(int64(width)*int64(height)*hdrPixelBytes, int64(lineBytes)*int64(height))
+	decoded := max(int64(width)*int64(height)*outPixelBytes, int64(lineBytes)*int64(height))
 	if decoded > hdrExpansionFloorBytes && decoded > int64(len(data))*hdrMaxExpansionRatio {
-		return nil, fmt.Errorf("EXR expansion ratio exceeds %dx (%d bytes decoded from %d bytes)", hdrMaxExpansionRatio, decoded, len(data))
+		return fmt.Errorf("EXR expansion ratio exceeds %dx (%d bytes decoded from %d bytes)", hdrMaxExpansionRatio, decoded, len(data))
+	}
+	if err := begin(width, height, found, names); err != nil {
+		return err
 	}
 	table := data[r.pos:tableEnd]
-	rgb := make([][3]float32, width*height)
 	raw := make([]byte, lineBytes*min(linesPerChunk, height))
 	var scratch []byte
 	var piz *pizDecoder
 	for ci := range chunks {
 		off := binary.LittleEndian.Uint64(table[ci*8:])
 		if off < uint64(tableEnd) || off > uint64(len(data))-8 {
-			return nil, fmt.Errorf("EXR chunk %d offset %d is outside the file", ci, off)
+			return fmt.Errorf("EXR chunk %d offset %d is outside the file", ci, off)
 		}
 		y := int32(binary.LittleEndian.Uint32(data[off:]))
 		size := int32(binary.LittleEndian.Uint32(data[off+4:]))
 		row := ci * linesPerChunk
 		if int64(y) != int64(yMin)+int64(row) {
-			return nil, fmt.Errorf("EXR chunk %d starts at line %d, want %d", ci, y, int64(yMin)+int64(row))
+			return fmt.Errorf("EXR chunk %d starts at line %d, want %d", ci, y, int64(yMin)+int64(row))
 		}
 		lines := min(linesPerChunk, height-row)
 		out := raw[:lineBytes*lines]
 		if size < 0 || int64(size) > int64(len(data))-int64(off)-8 {
-			return nil, fmt.Errorf("truncated EXR chunk %d: %d bytes declared", ci, size)
+			return fmt.Errorf("truncated EXR chunk %d: %d bytes declared", ci, size)
 		}
 		payload := data[off+8 : off+8+uint64(size)]
 		switch {
 		case len(payload) == len(out):
 			copy(out, payload)
 		case len(payload) > len(out) || compression == exrNone:
-			return nil, fmt.Errorf("EXR chunk %d holds %d bytes, want %d", ci, len(payload), len(out))
+			return fmt.Errorf("EXR chunk %d holds %d bytes, want %d", ci, len(payload), len(out))
 		case compression == exrPIZ:
 			if piz == nil {
 				piz = &pizDecoder{}
 			}
 			if err := piz.decode(payload, out, chans, width, lines); err != nil {
-				return nil, fmt.Errorf("EXR chunk %d: PIZ: %w", ci, err)
+				return fmt.Errorf("EXR chunk %d: PIZ: %w", ci, err)
 			}
 		default:
 			if cap(scratch) < len(out) {
@@ -331,39 +396,26 @@ func decodeEXR(data []byte) (*HDRImage, error) {
 				err = exrUnzip(payload, tmp)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("EXR chunk %d: %s: %w", ci, exrCompressionName(byte(compression)), err)
+				return fmt.Errorf("EXR chunk %d: %s: %w", ci, exrCompressionName(byte(compression)), err)
 			}
 			exrUnpredict(tmp, out)
 		}
 		for l := range lines {
 			line := out[l*lineBytes:]
-			dst := rgb[(row+l)*width : (row+l+1)*width]
 			for i, c := range chans {
 				n := width * c.bytes()
 				samples := line[:n]
 				line = line[n:]
-				slot := -1
-				for s, idx := range rgbIndex {
-					if idx == i {
-						slot = s
-					}
-				}
-				if slot < 0 {
+				if slots[i] < 0 {
 					continue
 				}
-				for x := range dst {
-					var v float32
-					if c.pixelType == exrHalf {
-						v = float16ToFloat32(binary.LittleEndian.Uint16(samples[x*2:]))
-					} else {
-						v = math.Float32frombits(binary.LittleEndian.Uint32(samples[x*4:]))
-					}
-					dst[x][slot] = exrRadiance(v)
+				if err := emit(row+l, slots[i], c, samples); err != nil {
+					return err
 				}
 			}
 		}
 	}
-	return &HDRImage{Width: width, Height: height, RGB: rgb}, nil
+	return nil
 }
 
 // exrRadiance maps an EXR sample to the finite non-negative radiance HDRImage requires.
