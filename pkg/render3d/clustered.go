@@ -86,6 +86,8 @@ type ClusterLight struct {
 	Intensity float32
 	// Direction is the world-space emission axis for [ClusterLightSpot] and [ClusterLightArea]. Normalized automatically; zero defaults to (0, -1, 0).
 	Direction math3d.Vec3
+	// Up is the optional world-space up axis orienting a [ClusterLightSpot] projector cookie around Direction (right is Direction x Up, top follows Up projected perpendicular to Direction). Zero, non-finite, or collinear values fall back to (0, 1, 0), or (0, 0, 1) when |unitDir.Y| > 0.99.
+	Up math3d.Vec3
 	// InnerConeCos and OuterConeCos are cos(innerHalfAngle) and cos(outerHalfAngle) for [ClusterLightSpot] with 1 >= InnerConeCos >= OuterConeCos >= -1.
 	InnerConeCos float32
 	OuterConeCos float32
@@ -129,6 +131,7 @@ func ClusterLightFromSpot(l SpotLight) (ClusterLight, error) {
 		Color:        l.Color,
 		Intensity:    l.Intensity,
 		Direction:    dir,
+		Up:           l.Up,
 		InnerConeCos: float32(math.Cos(float64(l.InnerConeAngle))),
 		OuterConeCos: float32(math.Cos(float64(l.OuterConeAngle))),
 		LightMask:    l.LightMask,
