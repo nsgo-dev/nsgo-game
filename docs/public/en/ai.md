@@ -828,6 +828,43 @@ Each `CoverPoint` records a world standing position (`Pos`), a unit `Facing` vec
 - **`PointReservations`**: guarantees two agents never reserve the same `CoverID` or non-cover positions closer than `MinSeparation`. `RunAndReserve` selects and reserves the best unreserved candidate while atomically replacing that agent's prior reservation; `Release(agentID)` frees a spot on death, `ReleaseCover(coverID)` frees destroyed cover, `Refresh` extends a timeout, and `Step(dt)` expires timed reservations deterministically.
 - **`QueryBudget`**: caps `MaxRaycasts` (for `LOSTest`) and `MaxPathQueries` (for `PathDistanceTest`) per simulation step across all agents sharing the budget. Before running a budgeted test, surviving candidates are ordered deterministically by preliminary score so the highest-ranked spots consume the step budget first. Call `Reset()` once per step, and use `Best`, `RunInto(dst, ctx)`, or `RunAndReserve` for zero heap allocations after warm-up.
 
+### 3D tactical queries and navmesh influence maps
+
+The experimental package `github.com/nsgo-dev/nsgo-game/pkg/ai/tactical3d` brings the EQS pipeline and influence maps to multi-floor 3D levels on `math3d.Vec3` and `pathfind3d`:
+
+- **`tactical3d.Query`**: evaluates full-3D candidates from `CoverPointGenerator` (keeping 3D `Pos`, `Facing`, and `Up`, with `CoverPointsFrom2D` for `cover3d` outputs), `RingGenerator`, `GridGenerator` (with single-floor or `ProjectAllFloors` navmesh projection), and `NavMesh3DGenerator` (static `pathfind3d.NavMesh` or `pathfind3d.TiledNavMesh`). Ordered tests include `DistanceTest`, `ElevationTest`, `DotTest`, `LOSTest` (directly accepting `perception3d.LineOfSight`), `PathDistanceTest` (with `pathfind3d.NavFilter`), `InfluenceTest`, `CoverHeightTest`, and `CustomTest`. Supports exclusive 3D `PointReservations` and both synchronous (`Best`, `RunInto`, `RunAndReserve`) and multi-frame time-sliced (`Start`, `Step`, `ReserveBest`) evaluation under `ai.QueryBudget`.
+- **`tactical3d.NavInfluenceMap`**: stores scalar influence on the polygon graph of a `pathfind3d.NavMesh` or `pathfind3d.TiledNavMesh`, stamping tracked 3D emitters via geodesic portal-graph Dijkstra and diffusing with `Spread` (`Decay`, `Momentum`, `Filter`, optional `IncludeOffMesh`) so threat flows across ramps and stairs without leaking vertically through stacked floors or ceilings. Provides `Add`, `Subtract`, `Multiply`, `Combine`, `Sample`, and `HighestInRadius` / `LowestInRadius`.
+
+```go
+import (
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/tactical3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
+)
+
+nav3d := pathfind3d.BuildNavMesh([][]math3d.Vec3{
+	{{X: 0, Y: 0, Z: 0}, {X: 8, Y: 0, Z: 0}, {X: 8, Y: 0, Z: 8}, {X: 0, Y: 0, Z: 8}},
+	{{X: 0, Y: 4, Z: 0}, {X: 8, Y: 4, Z: 0}, {X: 8, Y: 4, Z: 8}, {X: 0, Y: 4, Z: 8}},
+}, -1)
+threat3d := tactical3d.NewNavInfluenceMap(nav3d)
+threat3d.AddSource(tactical3d.InfluenceSource{Pos: math3d.Vec3{X: 2, Y: 0, Z: 2}, Strength: 10})
+threat3d.Update()
+threat3d.Spread(tactical3d.SpreadOptions{Decay: 0.15, Iterations: 2})
+
+query3d := tactical3d.NewQuery(
+	[]tactical3d.Generator{&tactical3d.NavMesh3DGenerator{NavMesh: nav3d, Spacing: 2}},
+	&tactical3d.ElevationTest{RelativeTo: ai.OriginTarget, Weight: 1.5},
+	&tactical3d.InfluenceTest{Map: threat3d, Weight: 2.0, Invert: true},
+	&tactical3d.PathDistanceTest{NavMesh: nav3d, Weight: 1.0, Invert: true},
+)
+spot3d, ok3d := query3d.Best(tactical3d.Context{
+	QuerierID:  1,
+	QuerierPos: math3d.Vec3{X: 6, Y: 4, Z: 6},
+	TargetPos:  math3d.Vec3{X: 2, Y: 0, Z: 2},
+	Budget:     ai.NewQueryBudget(16, 8),
+})
+_, _ = spot3d, ok3d
+```
+
 ## Perception
 
 A `Perception` gives one agent sight, hearing and a memory of what it sensed, so a guard can see the player right now, go to where it last heard a noise, and give up after a while. A `PerceptionSystem` steps the perceptions of many agents together on `gameloop.Loop`'s fixed steps:

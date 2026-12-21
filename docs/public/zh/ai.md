@@ -828,6 +828,43 @@ reservations.Release(agentID)
 - **`PointReservations`**：保证任意两个智能体不会同时预订同一 `CoverID`，也不会预订间距小于 `MinSeparation` 的位置。`RunAndReserve` 自动选取并预订最优未占用点，同时原子替换该智能体的旧预订；死亡时调用 `Release(agentID)`、掩体摧毁时调用 `ReleaseCover(coverID)`、`Refresh` 续期，`Step(dt)` 确定性过期超时预订。
 - **`QueryBudget`**：对共享同一预算的所有智能体严格限制单步 `MaxRaycasts`（`LOSTest`）与 `MaxPathQueries`（`PathDistanceTest`）。进入高开销测试前，存活候选会按前置低开销测试得分确定性排序，确保有限预算优先花在最优候选上。每步开始调用一次 `Reset()`；使用 `Best`、`RunInto(dst, ctx)` 或 `RunAndReserve` 在预热后每次查询零堆分配。
 
+### 3D 战术查询与导航网格影响图
+
+实验性包 `github.com/nsgo-dev/nsgo-game/pkg/ai/tactical3d` 将 EQS 管道与影响图扩展到基于 `math3d.Vec3` 和 `pathfind3d` 的多层 3D 关卡：
+
+- **`tactical3d.Query`**：评估来自 `CoverPointGenerator`（保留完整 3D `Pos`、`Facing` 与 `Up`，并提供 `CoverPointsFrom2D` 衔接 `cover3d`）、`RingGenerator`、`GridGenerator`（支持单层或 `ProjectAllFloors` 多层导航网格投影）与 `NavMesh3DGenerator`（静态 `pathfind3d.NavMesh` 或分块 `pathfind3d.TiledNavMesh`）的 3D 候选点。有序测试涵盖 `DistanceTest`、`ElevationTest`、`DotTest`、`LOSTest`（直接兼容 `perception3d.LineOfSight`）、`PathDistanceTest`（支持 `pathfind3d.NavFilter`）、`InfluenceTest`、`CoverHeightTest` 与 `CustomTest`；同时提供 3D `PointReservations` 占位预订，以及在 `ai.QueryBudget` 限制下的单步同步（`Best`、`RunInto`、`RunAndReserve`）与跨帧分片（`Start`、`Step`、`ReserveBest`）求值。
+- **`tactical3d.NavInfluenceMap`**：在 `pathfind3d.NavMesh` 或 `pathfind3d.TiledNavMesh` 的多边形图上存储标量影响值，通过传送门图测地线 Dijkstra 压印 3D 发射源并用 `Spread`（`Decay`、`Momentum`、`Filter` 与可选 `IncludeOffMesh`）扩散，使威胁沿坡道与楼梯传播而不跨楼层穿透楼板或天花板；支持 `Add`、`Subtract`、`Multiply`、`Combine`、`Sample` 以及 `HighestInRadius` / `LowestInRadius` 空间极值查询。
+
+```go
+import (
+	"github.com/nsgo-dev/nsgo-game/pkg/ai/tactical3d"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
+)
+
+nav3d := pathfind3d.BuildNavMesh([][]math3d.Vec3{
+	{{X: 0, Y: 0, Z: 0}, {X: 8, Y: 0, Z: 0}, {X: 8, Y: 0, Z: 8}, {X: 0, Y: 0, Z: 8}},
+	{{X: 0, Y: 4, Z: 0}, {X: 8, Y: 4, Z: 0}, {X: 8, Y: 4, Z: 8}, {X: 0, Y: 4, Z: 8}},
+}, -1)
+threat3d := tactical3d.NewNavInfluenceMap(nav3d)
+threat3d.AddSource(tactical3d.InfluenceSource{Pos: math3d.Vec3{X: 2, Y: 0, Z: 2}, Strength: 10})
+threat3d.Update()
+threat3d.Spread(tactical3d.SpreadOptions{Decay: 0.15, Iterations: 2})
+
+query3d := tactical3d.NewQuery(
+	[]tactical3d.Generator{&tactical3d.NavMesh3DGenerator{NavMesh: nav3d, Spacing: 2}},
+	&tactical3d.ElevationTest{RelativeTo: ai.OriginTarget, Weight: 1.5},
+	&tactical3d.InfluenceTest{Map: threat3d, Weight: 2.0, Invert: true},
+	&tactical3d.PathDistanceTest{NavMesh: nav3d, Weight: 1.0, Invert: true},
+)
+spot3d, ok3d := query3d.Best(tactical3d.Context{
+	QuerierID:  1,
+	QuerierPos: math3d.Vec3{X: 6, Y: 4, Z: 6},
+	TargetPos:  math3d.Vec3{X: 2, Y: 0, Z: 2},
+	Budget:     ai.NewQueryBudget(16, 8),
+})
+_, _ = spot3d, ok3d
+```
+
 ## 感知
 
 `Perception` 为一个智能体提供视觉、听觉以及对所感知事物的记忆：守卫能看到眼前的玩家，能走到最后听见声响的地方，也会在一段时间后放弃搜寻。`PerceptionSystem` 在 `gameloop.Loop` 的固定步长上统一推进多个智能体的感知：
