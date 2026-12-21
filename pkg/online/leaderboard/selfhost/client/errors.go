@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/httpfetch"
 )
 
 // Sentinel errors matching the self-hosted leaderboard service's HTTP error contract and client limits.
@@ -42,8 +44,8 @@ var (
 	ErrUnavailable = errors.New("leaderboard client: unavailable")
 	// ErrInternal reports HTTP 500 internal.
 	ErrInternal = errors.New("leaderboard client: internal server error")
-	// ErrResponseTooLarge reports that the server sent more bytes than Options.MaxResponseBytes allows.
-	ErrResponseTooLarge = errors.New("leaderboard client: response exceeds size limit")
+	// ErrResponseTooLarge reports that the server sent more bytes than Options.MaxResponseBytes allows. It is httpfetch.ErrResponseTooLarge, which the default transports wrap.
+	ErrResponseTooLarge = httpfetch.ErrResponseTooLarge
 )
 
 // APIError describes an error HTTP response returned by the leaderboard service or a proxy in front of it.

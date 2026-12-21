@@ -17,6 +17,7 @@ var headlessPackages = []string{
 	"./internal/savefile",
 	"./pkg/online/accounts/accountwire",
 	"./pkg/online/gameserver/...",
+	"./pkg/online/httpfetch",
 	"./pkg/online/leaderboard/selfhost/client",
 	"./pkg/online/admin",
 	"./pkg/online/antiaddiction/...",

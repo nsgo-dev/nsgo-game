@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nsgo-dev/nsgo-game/pkg/online/httpfetch"
 )
 
 // Client defaults matching the self-hosted leaderboard service contract.
@@ -20,8 +22,8 @@ const (
 	DefaultLimit = 25
 	// DefaultRadius is the number of entries Around returns on each side when AroundOptions.Radius is zero.
 	DefaultRadius = 5
-	// DefaultMaxResponseBytes is the default cap on a single HTTP response body (4 MiB).
-	DefaultMaxResponseBytes int64 = 4 << 20
+	// DefaultMaxResponseBytes is the default cap on a single HTTP response body (4 MiB, httpfetch.DefaultMaxResponseBytes).
+	DefaultMaxResponseBytes = httpfetch.DefaultMaxResponseBytes
 	// AllTimePeriod is the period ID of an all-time board.
 	AllTimePeriod = "all"
 )
