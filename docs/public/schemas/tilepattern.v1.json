@@ -27,7 +27,7 @@
       "maximum": 9223372036854776000
     },
     "cells": {
-      "description": "Cells lists the non-empty tile placements in ascending row-major (y, x) order, each (x, y) at most once.",
+      "description": "Cells lists the non-empty tile placements, each (x, y) at most once. EncodePatternYAML emits them in canonical row-major (y, x) order; DecodePatternYAML accepts any order and canonicalizes them to (y, x).",
       "type": "array",
       "items": {
         "$ref": "#/definitions/TilePatternCellDoc"
@@ -61,7 +61,7 @@
           "description": "GID is the positive global tile ID with flip bits stripped (at most TileIDMask).",
           "type": "integer",
           "minimum": 1,
-          "maximum": 4294967295
+          "maximum": 268435455
         },
         "flipH": {
           "description": "FlipH mirrors the tile horizontally.",

@@ -357,6 +357,9 @@ func (ts *Tileset) hasTile(localID uint32) bool {
 	if ts.TileCount > 0 {
 		return int(localID) < ts.TileCount
 	}
+	if len(ts.SceneTiles) > 0 {
+		return false
+	}
 	return true
 }
 
@@ -387,6 +390,7 @@ func (ts *Tileset) PickWeightedAlt(localID uint32, rng TerrainRand) int {
 
 	baseW := sanitizeTileWeight(ts.TileProbability(localID))
 	total := baseW
+	maxW := baseW
 	firstPos := -1
 	if baseW > 0 {
 		firstPos = 0
@@ -397,7 +401,24 @@ func (ts *Tileset) PickWeightedAlt(localID uint32, rng TerrainRand) int {
 			if firstPos < 0 {
 				firstPos = id
 			}
+			if w > maxW {
+				maxW = w
+			}
 			total += w
+		}
+	}
+	if maxW <= 0 {
+		return 0
+	}
+	scale := 1.0
+	if math.IsInf(total, 0) {
+		scale = maxW
+		total = baseW / scale
+		for _, id := range altIDs {
+			w := byAlt[id].weight()
+			if w > 0 {
+				total += w / scale
+			}
 		}
 	}
 	if total <= 0 || math.IsInf(total, 0) {
@@ -417,7 +438,7 @@ func (ts *Tileset) PickWeightedAlt(localID uint32, rng TerrainRand) int {
 	acc := 0.0
 	lastPos := firstPos
 	if baseW > 0 {
-		acc += baseW
+		acc += baseW / scale
 		if target < acc {
 			return 0
 		}
@@ -428,7 +449,7 @@ func (ts *Tileset) PickWeightedAlt(localID uint32, rng TerrainRand) int {
 			continue
 		}
 		lastPos = id
-		acc += w
+		acc += w / scale
 		if target < acc {
 			return id
 		}

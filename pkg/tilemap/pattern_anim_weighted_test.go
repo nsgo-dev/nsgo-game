@@ -441,7 +441,16 @@ func TestTilePatternYAMLRoundTripAndErrors(t *testing.T) {
 		{"x out of bounds", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 2, \"y\": 0, gid: 1}\n", "cells[0].x", "outside width"},
 		{"y out of bounds", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, \"y\": 2, gid: 1}\n", "cells[0].y", "outside height"},
 		{"zero gid", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, \"y\": 0, gid: 0}\n", "cells[0].gid", "invalid gid"},
+		{"gid above TileIDMask", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, \"y\": 0, gid: 268435456}\n", "cells[0].gid", "invalid gid"},
 		{"gid with flip bits", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, \"y\": 0, gid: 2147483649}\n", "cells[0].gid", "invalid gid"},
+		{"missing width", "version: 1\nheight: 2\n", "width", "missing required width"},
+		{"null width", "version: 1\nwidth: null\nheight: 2\n", "width", "missing required width"},
+		{"missing height", "version: 1\nwidth: 2\n", "height", "missing required height"},
+		{"null height", "version: 1\nwidth: 2\nheight: null\n", "height", "missing required height"},
+		{"missing cell x", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {\"y\": 0, gid: 1}\n", "cells[0].x", "missing required x"},
+		{"null cell x", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: null, \"y\": 0, gid: 1}\n", "cells[0].x", "missing required x"},
+		{"missing cell y", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, gid: 1}\n", "cells[0].y", "missing required y"},
+		{"null cell y", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, \"y\": null, gid: 1}\n", "cells[0].y", "missing required y"},
 		{"negative alt", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 0, \"y\": 0, gid: 1, alt: -1}\n", "cells[0].alt", "negative alt"},
 		{"duplicate coord", "version: 1\nwidth: 2\nheight: 2\ncells:\n  - {x: 1, \"y\": 1, gid: 1}\n  - {x: 1, \"y\": 1, gid: 2}\n", "cells[1]", "duplicates"},
 	}
@@ -1038,5 +1047,285 @@ func TestTilesetPickWeightedAltAndTile(t *testing.T) {
 	})
 	if allocs != 0 {
 		t.Fatalf("PickWeightedAlt + PickWeightedTile allocated %v times/run, want 0", allocs)
+	}
+}
+
+func TestTilePatternOverflowClearingCacheOrderAndHugeRects(t *testing.T) {
+	ts, imgs := makePatternTestTileset(t)
+
+	// 1. Dense SetPattern: cache must be invalidated BEFORE OnTileChange fires; clearing GID==0 / flip-only GID and negative Alt.
+	dense := tilemap.New(6, 6, 16, 16, ts)
+	dense.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("main", 6, 6, nil)}
+	dense.SetTileAlt(0, 1, 1, 1, 1)
+	dense.SetTileAlt(0, 2, 1, 2, 1)
+	dense.SetTileAlt(0, 3, 1, 3, 0)
+	if _, _, err := dense.CacheStaticLayer(0, imgs); err != nil {
+		t.Fatalf("CacheStaticLayer: %v", err)
+	}
+	cache := dense.LayerCache(0)
+	var sawDirtyInHook []bool
+	dense.OnTileChange(func(layerIndex, col, row int, oldCell, newCell tilemap.TileCell) {
+		sawDirtyInHook = append(sawDirtyInHook, cache.Dirty)
+	})
+	dense.SetPattern(0, 1, 1, &tilemap.TilePattern{
+		Width: 3, Height: 1,
+		Cells: []tilemap.TilePatternCell{
+			{X: 0, Y: 0, GID: 0, Alt: 2},                      // clears cell and alt
+			{X: 1, Y: 0, GID: tilemap.FlipHorizontal, Alt: 1}, // flip-only GID clears cell and alt
+			{X: 2, Y: 0, GID: 4, Alt: -5},                     // negative Alt clamped to 0
+		},
+	})
+	if len(sawDirtyInHook) != 3 {
+		t.Fatalf("OnTileChange count = %d, want 3", len(sawDirtyInHook))
+	}
+	for i, dirty := range sawDirtyInHook {
+		if !dirty {
+			t.Fatalf("dense LayerCache was still clean during OnTileChange call %d", i)
+		}
+	}
+	if got := dense.TileCellAt(0, 1, 1); got != (tilemap.TileCell{}) {
+		t.Fatalf("GID==0 cell = %+v, want empty", got)
+	}
+	if got := dense.TileCellAt(0, 2, 1); got != (tilemap.TileCell{}) {
+		t.Fatalf("flip-only GID cell = %+v, want empty", got)
+	}
+	if got := dense.TileCellAt(0, 3, 1); got != (tilemap.TileCell{GID: 4, Alt: 0}) {
+		t.Fatalf("negative Alt cell = %+v, want GID 4 Alt 0", got)
+	}
+
+	// 2. Dense CopyRect with huge out-of-bounds rectangle completes instantly and captures overlapping cells at right offsets.
+	dense.SetTileAlt(0, 0, 0, 1, 1)
+	dense.SetTileAlt(0, 5, 5, 2, 0)
+	huge := dense.CopyRect(0, -1_000_000_000, -1_000_000_000, 2_000_000_000, 2_000_000_000)
+	if huge.Width != 2_000_000_000 || huge.Height != 2_000_000_000 {
+		t.Fatalf("huge CopyRect dims = %dx%d", huge.Width, huge.Height)
+	}
+	if got, ok := huge.CellAt(1_000_000_000, 1_000_000_000); !ok || got != (tilemap.TileCell{GID: 1, Alt: 1}) {
+		t.Fatalf("huge CopyRect cell (0,0) = %+v, %v", got, ok)
+	}
+	if got, ok := huge.CellAt(1_000_000_005, 1_000_000_005); !ok || got != (tilemap.TileCell{GID: 2, Alt: 0}) {
+		t.Fatalf("huge CopyRect cell (5,5) = %+v, %v", got, ok)
+	}
+	// Completely disjoint huge rect and invalid inputs.
+	if dis := dense.CopyRect(0, math.MinInt, math.MinInt, 1_000_000_000, 1_000_000_000); !dis.Empty() {
+		t.Fatalf("disjoint minInt CopyRect = %+v, want empty cells", dis)
+	}
+	if bad := dense.CopyRect(-1, 0, 0, 2, 2); !bad.Empty() || bad.Width != 0 {
+		t.Fatalf("invalid layer CopyRect = %+v", bad)
+	}
+	if bad := dense.CopyRect(0, 0, 0, 0, 2); !bad.Empty() || bad.Width != 0 {
+		t.Fatalf("non-positive CopyRect = %+v", bad)
+	}
+	if bad := dense.CopyPattern(0, nil); !bad.Empty() {
+		t.Fatalf("empty CopyPattern = %+v", bad)
+	}
+
+	// 3. Coordinate overflow in SetPattern skips overflowing cells without corrupting live cells.
+	chunked := tilemap.NewInfinite(16, 16, ts)
+	chunked.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 4)}
+	chunked.SetTile(0, 0, 0, 1)
+	chunked.SetTile(0, math.MinInt, 0, 2)
+	chunked.SetPattern(0, math.MaxInt, 0, &tilemap.TilePattern{
+		Width: 2, Height: 1,
+		Cells: []tilemap.TilePatternCell{
+			{X: 0, Y: 0, GID: 3},
+			{X: 1, Y: 0, GID: 4}, // math.MaxInt + 1 overflows -> must be skipped, not wrap to math.MinInt!
+		},
+	})
+	if got := chunked.TileAt(0, math.MaxInt, 0); got != 3 {
+		t.Fatalf("chunked (MaxInt, 0) = %d, want 3", got)
+	}
+	if got := chunked.TileAt(0, math.MinInt, 0); got != 2 {
+		t.Fatalf("overflow wrapped and corrupted (MinInt, 0) to %d, want 2", got)
+	}
+	if got := chunked.TileAt(0, 0, 0); got != 1 {
+		t.Fatalf("(0, 0) corrupted to %d, want 1", got)
+	}
+
+	// CopyPattern with extreme span (> math.MaxInt) returns empty pattern safely.
+	if ext := chunked.CopyPattern(0, [][2]int{{math.MinInt, 0}, {math.MaxInt, 0}}); !ext.Empty() || ext.Width != 0 {
+		t.Fatalf("extreme span CopyPattern = %+v, want empty", ext)
+	}
+
+	// 4. Chunked bulk SetPattern (> 1024 cells) with extreme span falls back to recordBulkTileEdit and increments TileRevision.
+	bulk := &tilemap.TilePattern{Width: 1, Height: 1}
+	for i := range 1030 {
+		bulk.Cells = append(bulk.Cells, tilemap.TilePatternCell{X: i, Y: 0, GID: 1})
+	}
+	bulk.Cells = append(bulk.Cells, tilemap.TilePatternCell{X: math.MaxInt, Y: 0, GID: 2})
+	bulk.Cells = append(bulk.Cells, tilemap.TilePatternCell{X: math.MinInt, Y: 0, GID: 3})
+	revBefore := chunked.TileRevision()
+	chunked.SetPattern(0, 0, 0, bulk)
+	if chunked.TileRevision() <= revBefore {
+		t.Fatalf("extreme-span bulk chunked SetPattern did not advance TileRevision (%d -> %d)", revBefore, chunked.TileRevision())
+	}
+	if _, ok := chunked.TileRectChangesSince(revBefore, nil); ok {
+		t.Fatal("extreme-span bulk chunked SetPattern should fall back to full rebuild (ok=false)")
+	}
+}
+
+func TestTileAnimationEdgeCasesAndCacheRejection(t *testing.T) {
+	frames := []tilemap.TileAnimFrame{
+		{TileID: 1, Duration: 100 * time.Millisecond},
+		{TileID: 2, Duration: 100 * time.Millisecond},
+	}
+
+	// Large finite SpeedScale = 1e20 does not panic or corrupt state.
+	fast := &tilemap.TileAnimation{Frames: frames, SpeedScale: 1e20}
+	fast.Update(16 * time.Millisecond)
+	if got := fast.CurrentTileID(); got != 1 && got != 2 {
+		t.Fatalf("SpeedScale=1e20 produced invalid TileID %d", got)
+	}
+
+	// Duration() overflow saturation.
+	huge := &tilemap.TileAnimation{
+		Frames: []tilemap.TileAnimFrame{
+			{TileID: 1, Duration: math.MaxInt64 - 10},
+			{TileID: 2, Duration: 100},
+		},
+	}
+	if got := huge.Duration(); got != math.MaxInt64 {
+		t.Fatalf("saturated Duration = %v, want MaxInt64", got)
+	}
+
+	// Seek(math.MinInt64) and TileIDAt(math.MinInt64) wrap cleanly without overflow.
+	a := &tilemap.TileAnimation{Frames: frames}
+	a.Seek(math.MinInt64)
+	if got := a.CurrentTileID(); got != 1 && got != 2 {
+		t.Fatalf("Seek(MinInt64) TileID = %d", got)
+	}
+	if got := a.TileIDAt(math.MinInt64); got != 1 && got != 2 {
+		t.Fatalf("TileIDAt(MinInt64) = %d", got)
+	}
+	if a.TileIDAt(0) != a.CurrentTileID() {
+		t.Fatalf("TileIDAt(0)=%d != CurrentTileID()=%d", a.TileIDAt(0), a.CurrentTileID())
+	}
+
+	// Leading Duration <= 0 frame: CurrentTileID(), Index(), and TileIDAt(0) agree before any Update/Seek.
+	leadZero := &tilemap.TileAnimation{
+		Frames: []tilemap.TileAnimFrame{
+			{TileID: 10, Duration: 0},
+			{TileID: 11, Duration: -5 * time.Millisecond},
+			{TileID: 12, Duration: 100 * time.Millisecond},
+		},
+	}
+	if leadZero.CurrentTileID() != 12 || leadZero.Index() != 2 || leadZero.TileIDAt(0) != 12 {
+		t.Fatalf("leading zero-dur anim: CurrentTileID=%d Index=%d TileIDAt(0)=%d, want 12/2/12",
+			leadZero.CurrentTileID(), leadZero.Index(), leadZero.TileIDAt(0))
+	}
+
+	// CacheStaticLayer and CacheStaticChunk must reject RandomStart animated tiles.
+	ts, imgs := makePatternTestTileset(t)
+	ts.Animations = map[uint32]*tilemap.TileAnimation{
+		0: {RandomStart: true, Frames: frames},
+	}
+	dense := tilemap.New(2, 2, 16, 16, ts)
+	dense.Layers = []tilemap.TileLayer{tilemap.NewTileLayer("anim", 2, 2, []uint32{1, 0, 0, 0})}
+	if _, _, err := dense.CacheStaticLayer(0, imgs); err == nil || !strings.Contains(err.Error(), "animated tile") {
+		t.Fatalf("CacheStaticLayer on RandomStart animated tile err = %v, want animated tile error", err)
+	}
+	chunked := tilemap.NewInfinite(16, 16, ts)
+	chunked.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("anim", 4)}
+	chunked.SetTile(0, 0, 0, 1)
+	if _, err := chunked.CacheStaticChunk(0, tilemap.ChunkCoord{X: 0, Y: 0}, imgs); err == nil || !strings.Contains(err.Error(), "animated tile") {
+		t.Fatalf("CacheStaticChunk on RandomStart animated tile err = %v, want animated tile error", err)
+	}
+}
+
+func TestPickWeightedAltEdgeCasesOverflowManyAltsAndSceneOnly(t *testing.T) {
+	// 1. > 16 alternatives (exceeds stack fast buffer).
+	ts := tilemap.NewGridTileset(1, core.ImageSource{URI: "m.png"}, 16, 16, 4, 4)
+	ts.TileProbabilities = map[uint32]float64{
+		0: 0, // exclude base tile
+		1: 0, // exclude base tile for huge weight test
+		2: 0, // exclude base tile for invalid weight test
+	}
+	many := make(map[int]tilemap.TileAlternative, 24)
+	for i := 1; i <= 24; i++ {
+		many[i] = tilemap.TileAlternative{Alt: i, Probability: 1, HasProbability: true}
+	}
+	ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+		0: many,
+		// 2. Huge finite weights that overflow float64 sum to +Inf with excluded base tile 0.
+		1: {
+			1: {Alt: 1, Probability: 1e308, HasProbability: true},
+			2: {Alt: 2, Probability: 1e308, HasProbability: true},
+		},
+		// 3. Invalid manual Probability values (-1, NaN, +Inf, -Inf) must be safely excluded.
+		2: {
+			1: {Alt: 1, Probability: -5, HasProbability: true},
+			2: {Alt: 2, Probability: math.NaN(), HasProbability: true},
+			3: {Alt: 3, Probability: math.Inf(1), HasProbability: true},
+			4: {Alt: 4, Probability: math.Inf(-1), HasProbability: true},
+			5: {Alt: 5, Probability: 2, HasProbability: true},
+		},
+	}
+
+	seenMany := map[int]bool{}
+	rng := random.New(77)
+	for range 500 {
+		alt := ts.PickWeightedAlt(0, rng)
+		if alt < 1 || alt > 24 {
+			t.Fatalf(">16 alts picked out-of-range alt %d", alt)
+		}
+		seenMany[alt] = true
+	}
+	if len(seenMany) < 20 {
+		t.Fatalf(">16 alts poor coverage: only %d/24 alts seen", len(seenMany))
+	}
+
+	// Huge weights: must never return excluded base tile 0, and must pick both 1 and 2 ~50/50.
+	c1, c2 := 0, 0
+	rngHuge := random.New(42)
+	for range 1000 {
+		alt := ts.PickWeightedAlt(1, rngHuge)
+		switch alt {
+		case 1:
+			c1++
+		case 2:
+			c2++
+		default:
+			t.Fatalf("huge-weight PickWeightedAlt returned excluded alt %d", alt)
+		}
+	}
+	if c1 < 400 || c1 > 600 || c2 < 400 || c2 > 600 {
+		t.Fatalf("huge-weight split = (%d, %d), want ~500/500", c1, c2)
+	}
+	// Also check math.MaxFloat64 exact rescaling.
+	ts.TileAlternatives[1][1] = tilemap.TileAlternative{Alt: 1, Probability: math.MaxFloat64, HasProbability: true}
+	ts.TileAlternatives[1][2] = tilemap.TileAlternative{Alt: 2, Probability: math.MaxFloat64, HasProbability: true}
+	if got := ts.PickWeightedAlt(1, fixedRand(0.25)); got != 1 {
+		t.Fatalf("MaxFloat64 u=0.25 -> %d, want 1", got)
+	}
+	if got := ts.PickWeightedAlt(1, fixedRand(0.75)); got != 2 {
+		t.Fatalf("MaxFloat64 u=0.75 -> %d, want 2", got)
+	}
+
+	// Invalid manual probabilities excluded; only alt 5 is pickable.
+	for range 50 {
+		if got := ts.PickWeightedAlt(2, rng); got != 5 {
+			t.Fatalf("invalid-prob PickWeightedAlt = %d, want 5", got)
+		}
+	}
+
+	// 4. Scene-tiles-only v2 tileset must reject unknown localIDs and accept declared scene tiles.
+	sceneYAML := []byte("version: 2\ntileWidth: 16\ntileHeight: 16\nscenes:\n  - id: 5\n    scene: scenes/torch.scene.yaml\n")
+	doc, err := tilemap.ParseTileset(sceneYAML)
+	if err != nil {
+		t.Fatalf("ParseTileset scene-only: %v", err)
+	}
+	m := tilemap.New(2, 2, 16, 16)
+	sceneTS, err := m.AddTilesetDoc(doc, 10, tilemap.TilesetAssets{})
+	if err != nil {
+		t.Fatalf("AddTilesetDoc scene-only: %v", err)
+	}
+	if got := sceneTS.PickWeightedTile(5, rng); got != (tilemap.TileCell{GID: 15, Alt: 0}) {
+		t.Fatalf("scene-only known tile 5 = %+v, want GID 15 Alt 0", got)
+	}
+	if got := sceneTS.PickWeightedTile(0, rng); got != (tilemap.TileCell{}) {
+		t.Fatalf("scene-only unknown tile 0 = %+v, want empty TileCell", got)
+	}
+	if got := sceneTS.PickWeightedTile(99, rng); got != (tilemap.TileCell{}) {
+		t.Fatalf("scene-only unknown tile 99 = %+v, want empty TileCell", got)
 	}
 }
