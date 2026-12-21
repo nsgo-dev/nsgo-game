@@ -692,14 +692,14 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					r.releaseMaterial(matSlot)
 					return rollback(fmt.Errorf("scenemodel: object %q drawable %d part %d: %w", d.Object, di, pi, err))
 				}
-				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh}, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil && p.softBody == nil)
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshResKey{skinned: p, outlineChannel: outCh}, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			} else if p.morph != nil {
 				partMM = partMorph(p)
 				meshSlot, err = r.acquireMorphMesh(d.Object, *partMM, d.morphWeights, p.Mesh, p.VertexColors, partColored, hasOutline, &p.Material)
 			} else {
 				meshKeyVal := makeMeshResKey(b, p.meshKey, p.MeshID, partColored)
 				meshKeyVal.outlineChannel = outCh
-				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, ref, allowAsync && p.cloth == nil && p.softBody == nil)
+				meshSlot, meshPending, err = r.acquireMesh(d.Object, meshKeyVal, p.Mesh, p.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync && p.cloth == nil && p.softBody == nil)
 			}
 			if err != nil {
 				r.releaseMaterial(matSlot)
@@ -732,7 +732,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					case lv.Skin == nil || len(lv.Skin.Joints) != len(lv.Mesh.Positions) || len(lv.Skin.Weights) != len(lv.Mesh.Positions):
 						lErr = fmt.Errorf("scenemodel: object %q drawable %d part %d LOD %d: skin does not have one joint and weight entry for each of its %d vertices", d.Object, di, pi, li, len(lv.Mesh.Positions))
 					default:
-						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh}, lv.Mesh, lv.VertexColors, partColored, hasOutline, ref, allowAsync)
+						lSlot, lPending, lErr = r.acquireMesh(d.Object, meshResKey{skinned: p, skinnedLOD: li, outlineChannel: outCh}, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
 						lodSkins[li] = &partSkinState{}
 					}
 					if lErr != nil {
@@ -799,7 +799,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					} else {
 						lk := makeMeshResKey(b, lv.meshKey, lv.MeshID, partColored)
 						lk.outlineChannel = outCh
-						lSlot, lPending, lErr = r.acquireMesh(d.Object, lk, lv.Mesh, lv.VertexColors, partColored, hasOutline, ref, allowAsync)
+						lSlot, lPending, lErr = r.acquireMesh(d.Object, lk, lv.Mesh, lv.VertexColors, partColored, hasOutline, needsTangents(&p.Material), ref, allowAsync)
 					}
 					if lErr != nil {
 						for _, ls := range lodSlots {
@@ -1107,9 +1107,11 @@ func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights [
 		}
 	}
 
-	if sm.tangents, err = r.uploadTangents(slot, auxMesh); err != nil {
-		r.releaseMesh(slot, false)
-		return 0, fmt.Errorf("scenemodel: object %q morph mesh tangents: %w", obj, err)
+	if mat != nil && needsTangents(mat) {
+		if sm.tangents, err = r.uploadTangents(slot, auxMesh); err != nil {
+			r.releaseMesh(slot, false)
+			return 0, fmt.Errorf("scenemodel: object %q morph mesh tangents: %w", obj, err)
+		}
 	}
 	if colored {
 		cm := render3d.ColoredMesh{
@@ -1139,10 +1141,16 @@ func (r *Renderer) acquireMorphMesh(obj string, mm render3d.MorphMesh, weights [
 	return slot, nil
 }
 
-func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline bool, waiter handleRef, allowAsync bool) (slot uint32, pending int, err error) {
+func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, colors []math3d.Vec4, colored, needOutline, tangents bool, waiter handleRef, allowAsync bool) (slot uint32, pending int, err error) {
 	if existingSlot, ok := r.meshByKey[key]; ok {
 		sm := r.meshes[existingSlot]
 		if sm != nil && sm.state != resFailed {
+			// A slot that a part without a normal or height map created holds no tangents; the first part sharing it that draws them uploads them (#4101).
+			if tangents && sm.tangents == nil {
+				if sm.tangents, err = r.uploadTangents(existingSlot, mesh); err != nil {
+					return 0, 0, fmt.Errorf("scenemodel: object %q mesh tangents: %w", obj, err)
+				}
+			}
 			sm.refs++
 			addedWaiter := false
 			if sm.state == resPending {
@@ -1173,9 +1181,11 @@ func (r *Renderer) acquireMesh(obj string, key meshResKey, mesh render3d.Mesh, c
 		slot: slot,
 		refs: 1,
 	}
-	if sm.tangents, err = r.uploadTangents(slot, mesh); err != nil {
-		r.freeMeshSlots = append(r.freeMeshSlots, slot)
-		return 0, 0, fmt.Errorf("scenemodel: object %q mesh tangents: %w", obj, err)
+	if tangents {
+		if sm.tangents, err = r.uploadTangents(slot, mesh); err != nil {
+			r.freeMeshSlots = append(r.freeMeshSlots, slot)
+			return 0, 0, fmt.Errorf("scenemodel: object %q mesh tangents: %w", obj, err)
+		}
 	}
 
 	if colored {

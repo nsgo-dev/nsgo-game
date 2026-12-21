@@ -194,7 +194,12 @@ func skinMeshCPU(s *partSkinState, d *Drawable, mat *Material, mesh *render3d.Me
 		s.morphGen = d.morphGen
 	}
 	s.pos, s.nrm, s.bounds = skinMesh(s.pos, s.nrm, srcMesh, ps, s.joints)
-	s.tan = skinTangents(s.tan, srcMesh, s.nrm, ps, s.joints)
+	// Only a part whose material samples a tangent-space map has a tangent buffer to pose (uploadTangents), so tangents kept for export alone (#4101) are not skinned.
+	if needsTangents(mat) {
+		s.tan = skinTangents(s.tan, srcMesh, s.nrm, ps, s.joints)
+	} else {
+		s.tan = s.tan[:0]
+	}
 	s.posed = append(s.posed[:0], s.joints...)
 	s.bonesPosed = false
 	if s.jointWeight == nil {

@@ -96,6 +96,19 @@ func withNormalMapTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4
 	return m, true, nil
 }
 
+// withPrimitiveTangents returns a glTF primitive's mesh m with its tangents, and whether it has them: those withNormalMapTangents gives mat, or, when mat has no normal or height map, written, the primitive's TANGENT, as written when there is one per position and m has a normal and UV per position, so a load/export round trip keeps the attribute (#4101). Renderer uploads and skins tangents only for parts whose material needsTangents, so the kept ones cost no GPU memory.
+func withPrimitiveTangents(m render3d.Mesh, mat *Material, written []math3d.Vec4) (render3d.Mesh, bool, error) {
+	m, ok, err := withNormalMapTangents(m, mat, written)
+	if err != nil || ok || needsTangents(mat) {
+		return m, ok, err
+	}
+	if n := len(m.Positions); n == 0 || len(written) != n || len(m.Normals) != n || len(m.UVs) != n {
+		return m, false, nil
+	}
+	m.Tangents = slices.Clone(written)
+	return m, true, nil
+}
+
 // drawsNormalMap reports whether Renderer draws p with its material's normal or height map: shadesNormalMap, and p's mesh has tangents.
 func drawsNormalMap(p *Part) bool {
 	return shadesNormalMap(&p.Material) && len(p.Mesh.Tangents) > 0 && len(p.Mesh.Tangents) == len(p.Mesh.Positions)
@@ -439,7 +452,7 @@ func appendTangentData(dst []byte, tangents []math3d.Vec4) []byte {
 	return dst
 }
 
-// uploadTangents creates the tangent vertex buffer of the mesh in slot when m has tangents, and returns nil when it has none.
+// uploadTangents creates the tangent vertex buffer of the mesh in slot when m has tangents, and returns nil when it has none. Renderer calls it only for parts whose material needsTangents, the only ones whose pipelines read the buffer, so tangents a part keeps for export alone (#4101) take no GPU memory.
 func (r *Renderer) uploadTangents(slot uint32, m render3d.Mesh) (*gpu.Buffer, error) {
 	if len(m.Tangents) == 0 || len(m.Tangents) != len(m.Positions) {
 		return nil, nil

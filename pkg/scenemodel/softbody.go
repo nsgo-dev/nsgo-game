@@ -303,7 +303,7 @@ func (r *Renderer) syncSoftBodyPart(pr *partRecord, ref handleRef) error {
 	if cur, ok := r.meshByKey[key]; ok && cur == oldSlot {
 		delete(r.meshByKey, key)
 	}
-	slot, _, err := r.acquireMesh(d.Object, key, p.Mesh, p.VertexColors, key.colored, pr.hasOutline, ref, false)
+	slot, _, err := r.acquireMesh(d.Object, key, p.Mesh, p.VertexColors, key.colored, pr.hasOutline, needsTangents(&p.Material), ref, false)
 	if err != nil {
 		return fmt.Errorf("scenemodel: softBody3d %q mesh: %w", d.Object, err)
 	}
