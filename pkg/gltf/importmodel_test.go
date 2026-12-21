@@ -385,3 +385,344 @@ func encodePNG(buf *bytes.Buffer) error {
 	img.Set(1, 1, color.NRGBA{B: 255, A: 255})
 	return png.Encode(buf, img)
 }
+
+func encodeTestWebP(c color.NRGBA) []byte {
+	var bits uint64
+	var nbits uint
+	var stream []byte
+	writeBits := func(val uint32, n uint) {
+		bits |= uint64(val) << nbits
+		nbits += n
+		for nbits >= 8 {
+			stream = append(stream, byte(bits))
+			bits >>= 8
+			nbits -= 8
+		}
+	}
+	writeBits(0, 1)
+	writeBits(0, 1)
+	writeBits(0, 1)
+	for _, sym := range []uint32{uint32(c.G), uint32(c.R), uint32(c.B), uint32(c.A), 0} {
+		writeBits(1, 1)
+		writeBits(0, 1)
+		writeBits(1, 1)
+		writeBits(sym, 8)
+	}
+	if nbits > 0 {
+		stream = append(stream, byte(bits))
+	}
+	vp8l := make([]byte, 0, 5+len(stream))
+	vp8l = append(vp8l, 0x2f)
+	vp8l = binary.LittleEndian.AppendUint32(vp8l, uint32(1<<28))
+	vp8l = append(vp8l, stream...)
+	chunkPadded := len(vp8l)
+	if chunkPadded%2 != 0 {
+		chunkPadded++
+	}
+	out := make([]byte, 0, 12+8+chunkPadded)
+	out = append(out, "RIFF"...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(4+8+chunkPadded))
+	out = append(out, "WEBP"...)
+	out = append(out, "VP8L"...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(vp8l)))
+	out = append(out, vp8l...)
+	if len(vp8l)%2 != 0 {
+		out = append(out, 0)
+	}
+	return out
+}
+
+func TestLoadModelFSMTLEmissiveAndOpacityMaps(t *testing.T) {
+	makePNG := func(c color.NRGBA) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+		img.SetNRGBA(0, 0, c)
+		img.SetNRGBA(1, 0, c)
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	makeGray := func(a, b uint8) []byte {
+		img := image.NewGray(image.Rect(0, 0, 2, 1))
+		img.Pix[0], img.Pix[1] = a, b
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	fsys := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl glow\nf 1/1 2/2 3/3\nusemtl glow_tinted\nf 1/1 3/3 2/2\nusemtl cutout\nf 2/2 1/1 3/3\nusemtl alpha_only\nf 2/2 3/3 1/1\n")},
+		"m.mtl": {Data: []byte(strings.Join([]string{
+			"newmtl glow",
+			"map_Ke emit.png",
+			"newmtl glow_tinted",
+			"Ke 0.5 0.25 0",
+			"map_Ke emit.png",
+			"newmtl cutout",
+			"map_Kd albedo.png",
+			"map_d mask.png",
+			"newmtl alpha_only",
+			"Kd 0.2 0.4 0.6",
+			"map_d mask.png",
+			"",
+		}, "\n"))},
+		"emit.png":   {Data: makePNG(color.NRGBA{R: 255, G: 128, B: 0, A: 255})},
+		"albedo.png": {Data: makePNG(color.NRGBA{R: 100, G: 150, B: 200, A: 255})},
+		"mask.png":   {Data: makeGray(0, 200)},
+	}
+
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Material{}
+	for _, m := range doc.Materials {
+		byName[m.Name] = m
+	}
+
+	glow := byName["glow"]
+	if glow.EmissiveTexture == nil {
+		t.Fatal("glow missing EmissiveTexture")
+	}
+	if glow.EmissiveFactor.X != 1 || glow.EmissiveFactor.Y != 1 || glow.EmissiveFactor.Z != 1 {
+		t.Fatalf("glow EmissiveFactor = %+v, want (1,1,1) when Ke omitted", glow.EmissiveFactor)
+	}
+
+	tinted := byName["glow_tinted"]
+	if tinted.EmissiveTexture == nil || tinted.EmissiveFactor.X != 0.5 || tinted.EmissiveFactor.Y != 0.25 || tinted.EmissiveFactor.Z != 0 {
+		t.Fatalf("glow_tinted = %+v", tinted)
+	}
+
+	cutout := byName["cutout"]
+	if cutout.BaseColorTexture == nil || cutout.AlphaMode != AlphaBlend {
+		t.Fatalf("cutout = tex:%v mode:%v", cutout.BaseColorTexture, cutout.AlphaMode)
+	}
+	img, err := doc.DecodeImage(doc.Textures[cutout.BaseColorTexture.TextureIndex].ImageIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p0 := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
+	p1 := color.NRGBAModel.Convert(img.At(1, 0)).(color.NRGBA)
+	if p0 != (color.NRGBA{R: 100, G: 150, B: 200, A: 0}) || p1 != (color.NRGBA{R: 100, G: 150, B: 200, A: 200}) {
+		t.Fatalf("cutout combined pixels = %+v, %+v", p0, p1)
+	}
+
+	alphaOnly := byName["alpha_only"]
+	if alphaOnly.BaseColorTexture == nil || alphaOnly.AlphaMode != AlphaBlend {
+		t.Fatalf("alpha_only = tex:%v mode:%v", alphaOnly.BaseColorTexture, alphaOnly.AlphaMode)
+	}
+	aImg, err := doc.DecodeImage(doc.Textures[alphaOnly.BaseColorTexture.TextureIndex].ImageIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap1 := color.NRGBAModel.Convert(aImg.At(1, 0)).(color.NRGBA)
+	if ap1 != (color.NRGBA{R: 255, G: 255, B: 255, A: 200}) {
+		t.Fatalf("alpha_only pixel[1] = %+v, want white RGB with alpha 200", ap1)
+	}
+}
+
+func TestLoadModelFSMTLTextureTransformScaleOffset(t *testing.T) {
+	var pngData bytes.Buffer
+	if err := encodePNG(&pngData); err != nil {
+		t.Fatal(err)
+	}
+	fsys := fstest.MapFS{
+		"m.obj":   {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.2 0.3\nvt 1 0\nvt 0 1\nusemtl tiled\nf 1/1 2/2 3/3\n")},
+		"m.mtl":   {Data: []byte("newmtl tiled\nmap_Kd -s 2 0.5 1 -o 0.1 0.2 0 tex.png\nmap_Bump -bm 0.4 -s 3 3 -o -0.25 0.5 tex.png\n")},
+		"tex.png": {Data: pngData.Bytes()},
+	}
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasExt := false
+	for _, e := range doc.ExtensionsUsed {
+		if e == extTextureTransform {
+			hasExt = true
+		}
+	}
+	if !hasExt {
+		t.Fatalf("ExtensionsUsed = %v, want %q", doc.ExtensionsUsed, extTextureTransform)
+	}
+	prim := doc.Meshes[0].Primitives[0]
+	ref := doc.Materials[0].BaseColorTexture
+	if ref == nil || ref.Transform == nil {
+		t.Fatal("missing KHR_texture_transform on BaseColorTexture")
+	}
+	// Verify exact UV transformation matches OBJ bottom-left math converted to glTF top-left:
+	// vt = (0.2, 0.3), -s 2 0.5 -o 0.1 0.2 -> OBJ (0.5, 0.35) -> glTF (0.5, 0.65).
+	uvs, err := doc.TransformTexCoords(prim, ref, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := uvs[prim.Indices[0]]
+	if abs32(got.X-0.5) > 1e-5 || abs32(got.Y-0.65) > 1e-5 {
+		t.Fatalf("transformed UV = %+v, want (0.5, 0.65)", got)
+	}
+
+	nRef := doc.Materials[0].NormalTexture
+	if nRef == nil || nRef.Transform == nil || abs32(nRef.Scale-0.4) > 1e-5 {
+		t.Fatalf("NormalTexture = %+v", nRef)
+	}
+	if nRef.Transform.Scale != [2]float32{3, 3} || abs32(nRef.Transform.Offset[0]-(-0.25)) > 1e-5 || abs32(nRef.Transform.Offset[1]-(-2.5)) > 1e-5 {
+		t.Fatalf("NormalTexture transform = %+v", nRef.Transform)
+	}
+}
+
+func TestLoadModelFSMTLNsAndKsRoughnessFallback(t *testing.T) {
+	fsys := fstest.MapFS{
+		"m.obj": {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl ns_only\nf 1 2 3\nusemtl pr_wins\nf 1 3 2\nusemtl ns_zero_ks\nf 2 1 3\nusemtl ks_only\nf 2 3 1\n")},
+		"m.mtl": {Data: []byte(strings.Join([]string{
+			"newmtl ns_only",
+			"Ns 98",
+			"newmtl pr_wins",
+			"Ns 1000",
+			"Pr 0.75",
+			"newmtl ns_zero_ks",
+			"Ns 200",
+			"Ks 0 0 0",
+			"newmtl ks_only",
+			"Ks 0.2 0.6 0.4",
+			"",
+		}, "\n"))},
+	}
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Material{}
+	for _, m := range doc.Materials {
+		byName[m.Name] = m
+	}
+	// sqrt(2 / (98 + 2)) = sqrt(0.02) ~= 0.14142135
+	if got := byName["ns_only"].RoughnessFactor; abs32(got-0.14142135) > 1e-4 {
+		t.Fatalf("ns_only roughness = %v, want ~0.1414", got)
+	}
+	if got := byName["pr_wins"].RoughnessFactor; abs32(got-0.75) > 1e-5 {
+		t.Fatalf("pr_wins roughness = %v, want 0.75", got)
+	}
+	if got := byName["ns_zero_ks"].RoughnessFactor; abs32(got-1) > 1e-5 {
+		t.Fatalf("ns_zero_ks roughness = %v, want 1", got)
+	}
+	if got := byName["ks_only"].RoughnessFactor; abs32(got-0.4) > 1e-5 {
+		t.Fatalf("ks_only roughness = %v, want 0.4", got)
+	}
+}
+
+func TestLoadModelFSMTLWebPTextures(t *testing.T) {
+	wantColor := color.NRGBA{R: 33, G: 144, B: 222, A: 255}
+	webpBytes := encodeTestWebP(wantColor)
+	fsys := fstest.MapFS{
+		"m.obj":       {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl w\nf 1/1 2/2 3/3\n")},
+		"m.mtl":       {Data: []byte("newmtl w\nmap_Kd albedo.webp\nmap_Pr rough.webp\n")},
+		"albedo.webp": {Data: webpBytes},
+		"rough.webp":  {Data: encodeTestWebP(color.NRGBA{R: 128, G: 128, B: 128, A: 255})},
+	}
+	doc, err := LoadModelFS(fsys, "m.obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := doc.Materials[0].BaseColorTexture
+	if ref == nil {
+		t.Fatal("missing BaseColorTexture")
+	}
+	tex := doc.Textures[ref.TextureIndex]
+	if tex.WebPSource < 0 || tex.ImageIndex() != tex.WebPSource {
+		t.Fatalf("texture = %+v, want EXT_texture_webp WebPSource", tex)
+	}
+	if doc.Images[tex.ImageIndex()].MimeType != "image/webp" {
+		t.Fatalf("mime = %q, want image/webp", doc.Images[tex.ImageIndex()].MimeType)
+	}
+	img, err := doc.DecodeImage(tex.ImageIndex())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA); got != wantColor {
+		t.Fatalf("decoded WebP pixel = %+v, want %+v", got, wantColor)
+	}
+	if doc.Materials[0].MetallicRoughnessTexture == nil {
+		t.Fatal("missing MetallicRoughnessTexture from WebP map_Pr")
+	}
+
+	// Corrupt WebP must fail cleanly naming the file.
+	badFS := fstest.MapFS{
+		"m.obj":    {Data: []byte("mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl w\nf 1 2 3\n")},
+		"m.mtl":    {Data: []byte("newmtl w\nmap_Kd bad.webp\n")},
+		"bad.webp": {Data: []byte("not a webp")},
+	}
+	if _, err := LoadModelFS(badFS, "m.obj"); err == nil || !strings.Contains(err.Error(), "bad.webp") {
+		t.Fatalf("corrupt WebP err = %v, want error naming bad.webp", err)
+	}
+}
+
+func TestLoadModelFSOBJSmoothingGroups(t *testing.T) {
+	// Two perpendicular triangles sharing edge (0,0,0)-(1,0,0):
+	// Tri 1: (0,0,0), (1,0,0), (0,2,0) -> cross = (0, 0, 2) (area = 1.0)
+	// Tri 2: (0,0,0), (0,0,1), (1,0,0) -> cross = (0, 1, 0) (area = 0.5)
+	// Under s 1, shared vertices accumulate (0, 1, 2) -> normalized (0, 1/sqrt(5), 2/sqrt(5)).
+	smoothOBJ := strings.Join([]string{
+		"v 0 0 0",
+		"v 1 0 0",
+		"v 0 2 0",
+		"v 0 0 1",
+		"s 1",
+		"f 1 2 3",
+		"f 1 4 2",
+		"",
+	}, "\n")
+	doc := loadOBJ(t, smoothOBJ)
+	prim := doc.Meshes[0].Primitives[0]
+	if len(prim.Positions) != 4 {
+		t.Fatalf("smooth group should share vertices (got %d positions, want 4)", len(prim.Positions))
+	}
+	wantSharedY := float32(1.0 / 2.2360679775)
+	wantSharedZ := float32(2.0 / 2.2360679775)
+	for _, vi := range []uint32{prim.Indices[0], prim.Indices[1]} {
+		n := prim.Normals[vi]
+		if abs32(n.X) > 1e-5 || abs32(n.Y-wantSharedY) > 1e-4 || abs32(n.Z-wantSharedZ) > 1e-4 {
+			t.Fatalf("shared vertex %d normal = %+v, want area-weighted (0, %v, %v)", vi, n, wantSharedY, wantSharedZ)
+		}
+	}
+	// Unshared vertices keep their own face normal.
+	if n := prim.Normals[prim.Indices[2]]; abs32(n.Z-1) > 1e-5 {
+		t.Fatalf("unshared tri1 vertex normal = %+v, want (0,0,1)", n)
+	}
+	if n := prim.Normals[prim.Indices[4]]; abs32(n.Y-1) > 1e-5 {
+		t.Fatalf("unshared tri2 vertex normal = %+v, want (0,1,0)", n)
+	}
+
+	// Different smoothing groups (s 1 vs s 2) must split vertices and keep flat face normals.
+	splitOBJ := "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\ns 1\nf 1 2 3\ns 2\nf 1 4 2\n"
+	splitDoc := loadOBJ(t, splitOBJ)
+	sPrim := splitDoc.Meshes[0].Primitives[0]
+	if len(sPrim.Positions) != 6 {
+		t.Fatalf("different smoothing groups should split shared edge (got %d positions, want 6)", len(sPrim.Positions))
+	}
+	if n := sPrim.Normals[sPrim.Indices[0]]; abs32(n.Z-1) > 1e-5 {
+		t.Fatalf("s 1 normal = %+v, want (0,0,1)", n)
+	}
+	if n := sPrim.Normals[sPrim.Indices[3]]; abs32(n.Y-1) > 1e-5 {
+		t.Fatalf("s 2 normal = %+v, want (0,1,0)", n)
+	}
+
+	// "s on" behaves like smoothing group 1.
+	onOBJ := "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\ns on\nf 1 2 3\nf 1 4 2\n"
+	onDoc := loadOBJ(t, onOBJ)
+	onPrim := onDoc.Meshes[0].Primitives[0]
+	if len(onPrim.Positions) != 4 {
+		t.Fatalf("s on positions = %d, want 4", len(onPrim.Positions))
+	}
+	if n := onPrim.Normals[onPrim.Indices[0]]; abs32(n.Y-0.70710678) > 1e-4 || abs32(n.Z-0.70710678) > 1e-4 {
+		t.Fatalf("s on shared normal = %+v, want (0, 0.7071, 0.7071)", n)
+	}
+}
+
+func abs32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

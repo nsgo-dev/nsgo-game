@@ -5,7 +5,7 @@ group: 3D 与实时渲染
 order: 94
 ---
 
-在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件也可以直接加载 OBJ+MTL 和 STL；发布时仍推荐使用 `.glb`。
+在 Blender 4.x 中准备静态、蒙皮和带动画的 3D 模型，或将 FBX 资产转换为符合 NSGo 3D 约定的 glTF 2.0（`.glb`/`.gltf`）。场景文件与 `gltf.LoadModelFS` 也可以直接加载 OBJ+MTL、STL 和 PLY，且 `pkg/gltf` 提供纯 Go 的 `ExportOBJ`、`ExportSTL` 与 `ExportPLY` 导出器；发布时仍推荐使用 `.glb`。
 
 > NSGo 的 3D 渲染层位于[概览](index.md)中的阶段 2（[nsgo#1059](https://github.com/nsgo-dev/nsgo/issues/1059)）。本页给出统一的坐标、导出与 glTF 2.0 资产约定，便于提前制作、批量转换与校验 3D 模型，避免后续返工重导。
 
@@ -124,9 +124,9 @@ Blender 合成器中由 Ellipse Mask、Blur 和 Mix 组成的暗角，可以映�
 
 ## 从其他工具转换 FBX 与 OBJ
 
-来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。场景文件可以直接加载 OBJ 和 STL，FBX 仍需转换。
+来自 Maya、3ds Max、ZBrush、Mixamo 或素材商店的模型通常是 `.fbx` 或 `.obj`，经常带有**厘米单位**（放大了 `100×`）或 **Z-up 朝向**。条件允许时，发布前把它们转换为 `.glb`。`gltf.LoadModelFS` 可以直接解析 OBJ+MTL、STL 和 PLY（ASCII 及二进制小端/大端网格与点云），FBX 仍需转换。
 
-场景直接加载 OBJ 时，导入器会保留文件中已有的法线。如果 OBJ 没有法线，每个面都会生成自己的平直法线；共享位置会在这些角点拆开，因此相邻面仍保持硬边。这适合低多边形道具；若要平滑着色，请导出顶点法线（或先在 Blender 中转换为 glTF）。
+直接加载 OBJ 时，导入器会保留文件中已有的法线（`vn`）。如果 OBJ 省略了法线，处于同一非零平滑组（`s <group>` 或 `s on`）的面会按面积加权生成平滑顶点法线，而 `s off`、`s 0` 以及不同平滑组边界处的面会拆分为带平面法线的硬边。MTL 导入支持 `Kd`、`d`/`Tr`、`Ke`、`Pr`/`Pm`（省略 `Pr` 时自动回退到 `Ns`/`Ks` 计算粗糙度）、PNG/JPEG/WebP 贴图（`map_Kd`、`map_Ke`、与基础色 Alpha 合并的 `map_d`、带 `-bm` 的 `map_Bump`/`bump`/`norm` 以及 `map_Pr`/`map_Pm`），以及映射到 `KHR_texture_transform` 的 `-s`/`-o` UV 变换选项。需要与外部工具交换 `*gltf.Document` 资产时，可使用 `gltf.ExportOBJ`（附带 `.mtl`）、`gltf.ExportSTL`（二进制或 ASCII）或 `gltf.ExportPLY`（ASCII 或二进制小端/大端网格与点云）。
 
 ### 无头 Blender CLI 批量转换
 
