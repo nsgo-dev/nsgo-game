@@ -72,6 +72,7 @@ type Skeleton struct {
 	lastRoot         BoneTransform
 	worldValid       bool
 	slotAlpha        []float32
+	slotColor        []rgbaColor
 	slotAnimFrame    []string
 	slotAnimHasFrame []bool
 	slotOverride     []string
@@ -79,32 +80,37 @@ type Skeleton struct {
 	slotDeform       [][]float32
 	slotHasDeform    []bool
 	slotUVs          []slotUVCache
+	drawOrder        []int
+	slotClipper      []int
 
 	// Reusable scratch buffers for animation sampling and crossfading.
 	fromBones     []BoneTransform
 	toBones       []BoneTransform
+	fromBoneCh    []uint8
+	toBoneCh      []uint8
 	fromAlpha     []float32
 	toAlpha       []float32
+	fromColor     []rgbaColor
+	toColor       []rgbaColor
 	fromFrame     []string
 	fromHasFrame  []bool
 	toFrame       []string
 	toHasFrame    []bool
 	fromDeform    [][]float32
 	toDeform      [][]float32
-	fromHasDeform []bool
-	toHasDeform   []bool
+	fromSlotCh    []uint8
+	toSlotCh      []uint8
+	fromDrawOrder []int
+	toDrawOrder   []int
 
-	current          trackState
-	outgoing         trackState
-	outgoingSnapshot bool
-	blending         bool
-	blendElapsed     time.Duration
-	blendDuration    time.Duration
-	prevEventTime    time.Duration
+	tracks         [MaxTracks]animTrack
+	maxActiveTrack int
+	hasActiveTrack bool
 
 	sprites      []sprite.Sprite
 	batch        sprite.Batch
 	meshScratch  []float32
+	clipScratch  []float32
 	meshVertices []core.CanvasVertex
 }
 
@@ -139,30 +145,44 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	s.worldAffines = make([]affine2D, nb)
 	s.worldSin = make([]float32, nb)
 	s.worldCos = make([]float32, nb)
-	if data.maxMeshVertFloats > 0 {
+	if data.maxMeshVertFloats > 0 || data.hasWeightedClip {
 		s.skinMatrices = make([]affine2D, nb)
+	}
+	if data.maxMeshVertFloats > 0 {
 		s.slotUVs = make([]slotUVCache, ns)
 	}
 	s.slotAlpha = make([]float32, ns)
+	s.slotColor = make([]rgbaColor, ns)
 	s.slotAnimFrame = make([]string, ns)
 	s.slotAnimHasFrame = make([]bool, ns)
 	s.slotOverride = make([]string, ns)
 	s.slotHasOverride = make([]bool, ns)
 	s.slotDeform = make([][]float32, ns)
 	s.slotHasDeform = make([]bool, ns)
+	s.drawOrder = make([]int, ns)
+	if data.hasClipping {
+		s.slotClipper = make([]int, ns)
+	}
 
 	s.fromBones = make([]BoneTransform, nb)
 	s.toBones = make([]BoneTransform, nb)
+	s.fromBoneCh = make([]uint8, nb)
+	s.toBoneCh = make([]uint8, nb)
 	s.fromAlpha = make([]float32, ns)
 	s.toAlpha = make([]float32, ns)
+	s.fromColor = make([]rgbaColor, ns)
+	s.toColor = make([]rgbaColor, ns)
 	s.fromFrame = make([]string, ns)
 	s.fromHasFrame = make([]bool, ns)
 	s.toFrame = make([]string, ns)
 	s.toHasFrame = make([]bool, ns)
 	s.fromDeform = make([][]float32, ns)
 	s.toDeform = make([][]float32, ns)
-	s.fromHasDeform = make([]bool, ns)
-	s.toHasDeform = make([]bool, ns)
+	s.fromSlotCh = make([]uint8, ns)
+	s.toSlotCh = make([]uint8, ns)
+	s.fromDrawOrder = make([]int, ns)
+	s.toDrawOrder = make([]int, ns)
+	s.maxActiveTrack = -1
 
 	for i, n := range data.slotMaxMeshFloats {
 		if n > 0 {
@@ -180,6 +200,9 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	}
 	if data.maxMeshVertFloats > 0 {
 		s.meshScratch = make([]float32, data.maxMeshVertFloats)
+	}
+	if data.maxClipVertFloats > 0 {
+		s.clipScratch = make([]float32, data.maxClipVertFloats)
 	}
 	if data.totalMeshTriVerts > 0 {
 		s.meshVertices = make([]core.CanvasVertex, 0, data.totalMeshTriVerts)
@@ -254,20 +277,31 @@ func (s *Skeleton) ClearAttachment(slot string) {
 	s.slotHasOverride[idx] = false
 }
 
-// ResetToBindPose restores every bone and slot to its bind pose, clears any
-// active animation or crossfade, resets temporal modifier state (such as
-// SpringBone velocity), and updates world transforms.
+// ResetToBindPose restores every bone and slot to its bind pose, clears all
+// active animation tracks and crossfades, restores bind draw order, resets
+// temporal modifier state (such as SpringBone velocity), and updates world
+// transforms.
 func (s *Skeleton) ResetToBindPose() {
 	if s.data == nil {
 		return
 	}
-	s.current = trackState{}
-	s.outgoing = trackState{}
-	s.outgoingSnapshot = false
-	s.blending = false
-	s.blendElapsed = 0
-	s.blendDuration = 0
-	s.resetPoseToBind(s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform)
+	for i := range s.tracks {
+		tr := &s.tracks[i]
+		tr.active = false
+		tr.gen++
+		tr.current = trackState{}
+		tr.outgoing = trackState{}
+		tr.outgoingSnapshot = false
+		tr.blending = false
+		tr.blendElapsed = 0
+		tr.blendDuration = 0
+		tr.weight = 0
+		tr.hasBoneMask = false
+		tr.hasSlotMask = false
+	}
+	s.hasActiveTrack = false
+	s.maxActiveTrack = -1
+	s.resetPoseToBind(s.localBones, s.slotAlpha, s.slotColor, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform, s.drawOrder)
 	if s.modifiers != nil {
 		s.modifiers.Reset()
 	}
@@ -380,7 +414,7 @@ func (s *Skeleton) SetLocalBone(name string, tr BoneTransform) error {
 	return nil
 }
 
-func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frames []string, hasFrame []bool, deform [][]float32, hasDeform []bool) {
+func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, colors []rgbaColor, frames []string, hasFrame []bool, deform [][]float32, hasDeform []bool, drawOrder []int) {
 	for i, b := range s.data.Bones {
 		bones[i] = BoneTransform{
 			X:        b.X,
@@ -392,12 +426,14 @@ func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frame
 	}
 	for i, sl := range s.data.Slots {
 		alpha[i] = sl.Alpha
+		colors[i] = s.data.slotBindColor[i]
 		frames[i] = ""
 		hasFrame[i] = false
 		if len(deform[i]) > 0 {
 			clear(deform[i])
 		}
 		hasDeform[i] = false
+		drawOrder[i] = i
 	}
 }
 
@@ -529,16 +565,29 @@ func (s *Skeleton) WorldBone(name string) (BoneTransform, bool) {
 	return s.worldBones[idx], true
 }
 
-func (s *Skeleton) resolveSlot(i int) (Attachment, *compiledMesh) {
+func (s *Skeleton) resolveSlot(i int) (Attachment, *compiledMesh, *compiledClipping) {
 	if len(s.activeSkinCompiled) > i && s.activeSkinCompiled[i].present {
 		e := s.activeSkinCompiled[i]
-		return e.att, e.mesh
+		return e.att, e.mesh, e.clipping
 	}
 	if len(s.defSkinCompiled) > i && s.defSkinCompiled[i].present {
 		e := s.defSkinCompiled[i]
-		return e.att, e.mesh
+		return e.att, e.mesh, e.clipping
 	}
-	return Attachment{Frame: s.data.Slots[i].Attachment, ScaleX: 1, ScaleY: 1}, nil
+	return Attachment{Frame: s.data.Slots[i].Attachment, ScaleX: 1, ScaleY: 1}, nil, nil
+}
+
+func (s *Skeleton) evalClipping(i int, att Attachment, cc *compiledClipping) []float32 {
+	need := len(cc.clip.Vertices)
+	if cap(s.clipScratch) < need {
+		s.clipScratch = make([]float32, need)
+	}
+	if cc.weighted {
+		return deformCompiledClipping(s.clipScratch, cc, s.skinMatrices)
+	}
+	bi := s.data.slotBone[i]
+	wt := composeTransformWithAffine(s.worldBones[bi], s.worldAffines[bi], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+	return transformRigidPolygon(s.clipScratch, cc.clip.Vertices, affineFromBone(wt))
 }
 
 func (s *Skeleton) resolveSlotFrame(i int, att Attachment) string {
@@ -632,31 +681,23 @@ func meshVertexColor(tint core.Color, alpha float32) (core.Color, bool) {
 	return c, true
 }
 
-// Draw updates world transforms and draws every visible slot into d in slot
-// draw order, batching consecutive rigid slots through sprite.Batch and
-// consecutive weighted mesh attachments through core.Drawing.DrawVertices.
+// Draw updates world transforms and draws every visible slot into d in the
+// active slot draw order, applying slot colors, blend modes, and clipping
+// attachments while batching consecutive rigid slots through sprite.Batch and
+// consecutive same-blend weighted mesh attachments through Drawing.DrawVertices.
 func (s *Skeleton) Draw(d *core.Drawing) {
 	if s.data == nil || s.atlas == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 {
 		return
 	}
-	tint := s.Tint
-	tintAlpha := float32(1)
-	if tint != 0 && tint != core.RGB(0xffffff) {
-		if tint&0xff == 0 {
-			return
-		}
-		tintAlpha = float32(tint&0xff) / 255
-		tint |= 0xff
-		if tint == core.RGB(0xffffff) {
-			tint = 0
-		}
-	} else {
-		tint = 0
+	skelR, skelG, skelB, skelTintA, visible := decomposeTint(s.Tint)
+	if !visible {
+		return
 	}
 	s.ensureWorldTransforms()
 	s.batch.Atlas = s.atlas
 	s.batch.Sprites = s.batch.Sprites[:0]
 	s.meshVertices = s.meshVertices[:0]
+	meshBlend := core.CompositeSourceOver
 
 	flushSprites := func() {
 		if len(s.batch.Sprites) > 0 {
@@ -666,78 +707,128 @@ func (s *Skeleton) Draw(d *core.Drawing) {
 	}
 	flushMeshes := func() {
 		if len(s.meshVertices) > 0 {
-			d.DrawVertices(s.atlas.Image, s.meshVertices)
+			if meshBlend != core.CompositeSourceOver {
+				d.Save().SetComposite(meshBlend).DrawVertices(s.atlas.Image, s.meshVertices).Restore()
+			} else {
+				d.DrawVertices(s.atlas.Image, s.meshVertices)
+			}
 			s.meshVertices = s.meshVertices[:0]
+			meshBlend = core.CompositeSourceOver
 		}
 	}
 
-	for i := range s.data.Slots {
-		att, cm := s.resolveSlot(i)
-		frameName := s.resolveSlotFrame(i, att)
-		if frameName == "" {
-			continue
+	clipActive := false
+	clipEndSlot := -1
+	popClip := func() {
+		if clipActive {
+			flushSprites()
+			flushMeshes()
+			d.Restore()
+			clipActive = false
+			clipEndSlot = -1
 		}
-		frame, ok := s.atlas.Frames[frameName]
-		if !ok {
+	}
+
+	for _, i := range s.drawOrder {
+		att, cm, cc := s.resolveSlot(i)
+		if cc != nil {
+			if !s.slotExplicitlyHidden(i) && len(cc.clip.Vertices) >= 6 {
+				// Starting a new clipping attachment ends any prior active clip (Spine2D semantics).
+				popClip()
+				if cc.endSlotIdx != i {
+					verts := s.evalClipping(i, att, cc)
+					if len(verts) >= 6 {
+						flushSprites()
+						flushMeshes()
+						d.Save()
+						d.BeginPath()
+						d.MoveTo(verts[0], verts[1])
+						for p := 2; p+1 < len(verts); p += 2 {
+							d.LineTo(verts[p], verts[p+1])
+						}
+						d.ClosePath()
+						d.Clip().BeginPath()
+						clipActive = true
+						clipEndSlot = cc.endSlotIdx
+					}
+				}
+				continue
+			}
+			if clipActive && i == clipEndSlot {
+				popClip()
+			}
 			continue
 		}
 
-		alpha := min(max(s.Alpha*s.slotAlpha[i]*tintAlpha, 0), 1)
-		if alpha <= 0 {
-			continue
-		}
-		if cm != nil {
-			mesh := cm.mesh
-			tris := mesh.Triangles
-			if len(tris) < 3 {
-				continue
-			}
-			vColor, visible := meshVertexColor(tint, alpha)
-			if !visible {
-				continue
-			}
-			flushSprites()
-			if cap(s.meshScratch) < len(mesh.Vertices) {
-				s.meshScratch = make([]float32, len(mesh.Vertices))
-			}
-			deformed := s.deformSlot(i, cm, s.meshScratch)
-			uvs := s.remappedMeshUVs(i, mesh, frame)
-			base := len(s.meshVertices)
-			s.meshVertices = slices.Grow(s.meshVertices, len(tris))
-			s.meshVertices = s.meshVertices[:base+len(tris)]
-			dst := s.meshVertices[base:]
-			for ti, idx := range tris {
-				p := int(idx)
-				dst[ti] = core.CanvasVertex{
-					Position: core.Point{X: core.Points(deformed[2*p]), Y: core.Points(deformed[2*p+1])},
-					TexCoord: uvs[p],
-					Color:    vColor,
+		frameName := s.resolveSlotFrame(i, att)
+		if frameName != "" {
+			if frame, ok := s.atlas.Frames[frameName]; ok {
+				sc := s.slotColor[i]
+				alpha := min(max(s.Alpha*skelTintA*s.slotAlpha[i]*sc.a, 0), 1)
+				if alpha > 0 {
+					slotTint := combineRGBTint(skelR*sc.r, skelG*sc.g, skelB*sc.b)
+					slotBlend := s.data.Slots[i].Blend
+					if cm != nil {
+						mesh := cm.mesh
+						tris := mesh.Triangles
+						if len(tris) >= 3 {
+							if vColor, vis := meshVertexColor(slotTint, alpha); vis {
+								flushSprites()
+								if len(s.meshVertices) > 0 && meshBlend != slotBlend {
+									flushMeshes()
+								}
+								meshBlend = slotBlend
+								if cap(s.meshScratch) < len(mesh.Vertices) {
+									s.meshScratch = make([]float32, len(mesh.Vertices))
+								}
+								deformed := s.deformSlot(i, cm, s.meshScratch)
+								uvs := s.remappedMeshUVs(i, mesh, frame)
+								base := len(s.meshVertices)
+								s.meshVertices = slices.Grow(s.meshVertices, len(tris))
+								s.meshVertices = s.meshVertices[:base+len(tris)]
+								dst := s.meshVertices[base:]
+								for ti, idx := range tris {
+									p := int(idx)
+									dst[ti] = core.CanvasVertex{
+										Position: core.Point{X: core.Points(deformed[2*p]), Y: core.Points(deformed[2*p+1])},
+										TexCoord: uvs[p],
+										Color:    vColor,
+									}
+								}
+							}
+						}
+					} else {
+						flushMeshes()
+						bi := s.data.slotBone[i]
+						wt := composeTransformWithAffine(s.worldBones[bi], s.worldAffines[bi], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
+						sp := &s.sprites[i]
+						*sp = sprite.Sprite{
+							Frame:    frame,
+							X:        wt.X,
+							Y:        wt.Y,
+							OriginX:  att.OriginX,
+							OriginY:  att.OriginY,
+							Rotation: wt.Rotation,
+							ScaleX:   wt.ScaleX,
+							ScaleY:   wt.ScaleY,
+							Alpha:    alpha,
+							Tint:     slotTint,
+							Blend:    slotBlend,
+							Z:        s.Z,
+						}
+						s.batch.Sprites = append(s.batch.Sprites, sp)
+					}
 				}
 			}
-			continue
 		}
 
-		flushMeshes()
-		bi := s.data.slotBone[i]
-		wt := composeTransformWithAffine(s.worldBones[bi], s.worldAffines[bi], att.X, att.Y, att.Rotation, att.ScaleX, att.ScaleY)
-		sp := &s.sprites[i]
-		*sp = sprite.Sprite{
-			Frame:    frame,
-			X:        wt.X,
-			Y:        wt.Y,
-			OriginX:  att.OriginX,
-			OriginY:  att.OriginY,
-			Rotation: wt.Rotation,
-			ScaleX:   wt.ScaleX,
-			ScaleY:   wt.ScaleY,
-			Alpha:    alpha,
-			Tint:     tint,
-			Z:        s.Z,
+		if clipActive && i == clipEndSlot {
+			popClip()
 		}
-		s.batch.Sprites = append(s.batch.Sprites, sp)
 	}
 	flushSprites()
 	flushMeshes()
+	popClip()
 }
 
 // Bounds returns the axis-aligned bounding rectangle covering all visible slots
@@ -771,10 +862,13 @@ func (s *Skeleton) Bounds() math2d.Rect {
 	}
 
 	for i := range s.data.Slots {
-		if s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
+		if s.slotAlpha[i] <= 0 || s.slotColor[i].a <= 0 || s.slotExplicitlyHidden(i) {
 			continue
 		}
-		att, cm := s.resolveSlot(i)
+		att, cm, cc := s.resolveSlot(i)
+		if cc != nil {
+			continue
+		}
 		frameName := s.resolveSlotFrame(i, att)
 		if cm != nil {
 			if s.atlas != nil {
@@ -829,20 +923,70 @@ func (s *Skeleton) Bounds() math2d.Rect {
 }
 
 // HitTest tests whether drawing point (x, y) hits any visible slot of the
-// skeleton, checking slots from front to back in draw order. Mesh attachments
-// test against their deformed triangles; rigid attachments test against their
-// transformed frame rectangles. It returns the hit slot's name and true, or
-// ("", false) when nothing is hit.
+// skeleton, checking slots from front to back in the active draw order and
+// respecting active ClippingAttachments. Mesh attachments test against their
+// deformed triangles; rigid attachments test against their transformed frame
+// rectangles; clipping attachments themselves are non-hittable masks. It
+// returns the hit slot's name and true, or ("", false) when nothing is hit.
 func (s *Skeleton) HitTest(x, y float32) (string, bool) {
 	if s == nil || s.data == nil || s.Alpha <= 0 || s.ScaleX == 0 || s.ScaleY == 0 || !finite(x) || !finite(y) {
 		return "", false
 	}
 	s.ensureWorldTransforms()
-	for i := len(s.data.Slots) - 1; i >= 0; i-- {
-		if s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
+
+	hasClip := s.data.hasClipping && len(s.slotClipper) == len(s.data.Slots)
+	if hasClip {
+		activeClip := -1
+		activeEnd := -1
+		for _, i := range s.drawOrder {
+			_, _, cc := s.resolveSlot(i)
+			if cc != nil && !s.slotExplicitlyHidden(i) && len(cc.clip.Vertices) >= 6 {
+				s.slotClipper[i] = -1
+				if cc.endSlotIdx != i {
+					activeClip = i
+					activeEnd = cc.endSlotIdx
+				} else {
+					activeClip = -1
+					activeEnd = -1
+				}
+				continue
+			}
+			if cc != nil {
+				s.slotClipper[i] = -1
+			} else {
+				s.slotClipper[i] = activeClip
+			}
+			if activeClip >= 0 && i == activeEnd {
+				activeClip = -1
+				activeEnd = -1
+			}
+		}
+	}
+
+	cachedClipSlot := -1
+	cachedClipInside := true
+	for di := len(s.drawOrder) - 1; di >= 0; di-- {
+		i := s.drawOrder[di]
+		if s.slotAlpha[i] <= 0 || s.slotColor[i].a <= 0 || s.slotExplicitlyHidden(i) {
 			continue
 		}
-		att, cm := s.resolveSlot(i)
+		att, cm, cc := s.resolveSlot(i)
+		if cc != nil {
+			continue
+		}
+		if hasClip {
+			if cs := s.slotClipper[i]; cs >= 0 {
+				if cs != cachedClipSlot {
+					cAtt, _, cClip := s.resolveSlot(cs)
+					verts := s.evalClipping(cs, cAtt, cClip)
+					cachedClipInside = pointInPolygon(x, y, verts)
+					cachedClipSlot = cs
+				}
+				if !cachedClipInside {
+					continue
+				}
+			}
+		}
 		frameName := s.resolveSlotFrame(i, att)
 		if cm != nil {
 			if s.atlas != nil {
@@ -926,10 +1070,10 @@ func (s *Skeleton) DeformedMesh(slot string, dst []float32) ([]float32, []uint16
 		return nil, nil, false
 	}
 	i, ok := s.data.slotIndex[slot]
-	if !ok || s.slotAlpha[i] <= 0 || s.slotExplicitlyHidden(i) {
+	if !ok || s.slotAlpha[i] <= 0 || s.slotColor[i].a <= 0 || s.slotExplicitlyHidden(i) {
 		return nil, nil, false
 	}
-	_, cm := s.resolveSlot(i)
+	_, cm, _ := s.resolveSlot(i)
 	if cm == nil {
 		return nil, nil, false
 	}

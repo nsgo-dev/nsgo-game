@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/skeletal.v1.json
+version: 1
+name: layered_rig
+bones:
+  - {name: root}
+  - {name: torso, parent: root, y: -16, length: 16}
+  - {name: arm, parent: torso, x: 8, length: 12}
+slots:
+  - {name: back, bone: torso}
+  - {name: eye_mask, bone: torso}
+  - {name: pupil, bone: torso}
+  - {name: glow, bone: arm, color: "#ff8040", blend: additive}
+  - {name: cloak_mask, bone: root}
+  - {name: cloak, bone: root, blend: multiply}
+skins:
+  default:
+    back: {frame: back}
+    cloak: {frame: cloak}
+    cloak_mask:
+      clipping:
+        endSlot: cloak
+        vertices: [-10, -10, 10, -10, 10, 10, -10, 10]
+        weights:
+          - [{bone: root, w: 1}]
+          - [{bone: root, w: 1}]
+          - [{bone: torso, w: 1}]
+          - [{bone: torso, w: 1}]
+    eye_mask:
+      clipping:
+        endSlot: pupil
+        vertices: [-6, -4, 6, -4, 6, 4, -6, 4]
+    glow: {frame: glow}
+    pupil: {frame: pupil}
+animations:
+  pulse:
+    duration: 0.5
+    loop: true
+    slots:
+      glow:
+        color:
+          - {time: 0, color: "#ff8040"}
+          - {time: 0.25, color: "#4080ff80", curve: bezier, bezier: [0.25, 0.1, 0.25, 1]}
+          - {time: 0.5, color: "#ff8040"}
+    drawOrder:
+      - {time: 0.25, offsets: [{slot: back, offset: 3}]}
+      - {time: 0.5, offsets: []}
+    events:
+      - {time: 0.25, name: swap}

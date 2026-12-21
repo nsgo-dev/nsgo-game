@@ -61,6 +61,8 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `bone` | `string`（必填） | — | 该插槽跟随的骨骼名称。 |
 | `attachment` | `string` | `""` | 当皮肤未指定时可选的默认图集帧名。 |
 | `alpha` | `float32` | `1` | 绑定姿势下插槽的不透明度，范围 `[0, 1]`。 |
+| `color` | `string` | `""`（白色） | 可选的绑定姿势插槽染色，格式为 `"#rrggbb"` 或 `"#rrggbbaa"`。 |
+| `blend` | `string` | `"normal"` | 可选的插槽混合模式：`"normal"`、`"additive"`、`"multiply"` 或 `"screen"`。 |
 
 ### Attachment（附件，位于 `skins[skin][slot]`）
 
@@ -72,8 +74,11 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `scaleX`、`scaleY` | `float32` | `1` | 局部缩放。 |
 | `originX`、`originY` | `float32` | `0` | 未裁剪图集帧中的枢轴点（与 `sprite.Sprite` 一致）。 |
 | `mesh` | `Mesh` | — | 可选的加权三角形网格，通过 `DrawVertices` 绘制；其 `frame` 选择图集纹理。 |
+| `clipping` | `Clipping` | — | 可选的刚性或骨骼加权多边形裁剪遮罩（`{endSlot, vertices, weights}`），与 `mesh` 互斥。 |
 
 `mesh` 附件保存归一化 `uvs`、附件空间中的绑定姿势 `vertices`、以三元组排列的从 0 开始的 `triangles` 索引，以及每个顶点一到四个 `{bone, w}` `weights`（权重总和须在 `1 ± 0.001` 内）。`Skeleton.Draw` 在 CPU 上基于绑定姿势逆矩阵与当前激活的 `deform` 偏移执行线性混合蒙皮并复用顶点缓冲，再通过图集帧矩形将归一化 UV 重映射到图像点（自动处理裁剪帧的 `OffsetX`、`OffsetY`、`Width`、`Height` 并钳制在打包帧内），最后按插槽绘制顺序通过 `core.Drawing.DrawVertices` 提交三角形。
+
+`clipping` 附件保存绑定姿势的 `vertices`（扁平 `x/y` 坐标对）、可选的逐顶点 `weights`（每个顶点一到四个权重总和为 `1` 的 `{bone, w}` 项，省略时为刚性多边形）以及可选的 `endSlot`。在 `Draw` 期间，至少包含三个顶点的有效裁剪多边形会推入一条 `core.Drawing` 裁剪路径，裁剪后续插槽直至 `endSlot`（省略 `endSlot` 时裁剪至绘制顺序末尾），并在下一个裁剪附件开始前干净弹出。裁剪附件本身不可命中，且同时裁剪其覆盖范围内插槽的 `HitTest`。
 
 当前皮肤中未定义的插槽会自动回退到 `"default"` 皮肤。若要在皮肤中隐藏某个刚性插槽，显式设置 `frame: ""` 即可。
 
@@ -84,12 +89,13 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `duration` | `float64` | 最后一个关键帧时间 | 动画时长（秒）；省略时自动取所有时间轴的最大关键帧时间。 |
 | `loop` | `bool` | `false` | 文件记录的默认循环标志。 |
 | `bones` | `map[string]BoneTimeline` | — | 每个骨骼的 `translate`、`rotate`、`scale` 轨道。 |
-| `slots` | `map[string]SlotTimeline` | — | 每个插槽的 `attachment`、`alpha` 和 `deform` 轨道。 |
+| `slots` | `map[string]SlotTimeline` | — | 每个插槽的 `attachment`、`alpha`、`color` 和 `deform` 轨道。 |
+| `drawOrder` | `[]DrawOrderKeyframe` | — | 阶跃插值的 `{time, offsets: [{slot, offset}]}` 插槽绘制顺序重排关键帧。 |
 | `events` | `[]Event` | — | `{time, name}` 事件标记，按时间递增排列，时间位于 `[0, duration]` 内，`name` 不能为空。 |
 
 骨骼轨道相对于绑定姿势生效：`translate`（`x`、`y`）和 `rotate`（`angle`）叠加到绑定姿势上，`scale`（`x`、`y`，省略时默认为 `1`）与绑定姿势相乘。旋转轨道始终沿跨越 `±π` 的最短角路径插值。
 
-插槽 `attachment` 关键帧（`{time, frame}`）在到达 `time` 时立即切换帧（空字符串隐藏插槽）；`alpha` 关键帧（`{time, value}`）在 `[0, 1]` 内插值不透明度；`deform` 关键帧（`{time, offsets, curve, bezier}`）在附件空间中插值网格顶点的 x/y 偏移，空的 `offsets: []` 表示零偏移，非空时必须与该插槽在所有皮肤中的每个网格的顶点数匹配（`2 * 顶点数`），因此网格顶点数在不同皮肤间不同的插槽不能带非空的 deform 关键帧。
+插槽 `attachment` 关键帧（`{time, frame}`）在到达 `time` 时立即切换帧（空字符串隐藏插槽）；`alpha` 关键帧（`{time, value}`）在 `[0, 1]` 内插值不透明度；`color` 关键帧（`{time, color, curve, bezier}`）在刚性精灵与加权网格上平滑插值 `"#rrggbb"` / `"#rrggbbaa"` 染色（与 `Skeleton.Tint`、`Skeleton.Alpha`、`SlotData.Alpha` 组合且不重复乘以透明度）；`deform` 关键帧（`{time, offsets, curve, bezier}`）在附件空间中插值网格顶点的 x/y 偏移，空的 `offsets: []` 表示零偏移，非空时必须与该插槽在所有皮肤中的每个网格的顶点数匹配（`2 * 顶点数`），因此网格顶点数在不同皮肤间不同的插槽不能带非空的 deform 关键帧。动画的 `drawOrder` 关键帧立即切换到重排后的插槽绘制顺序（空 `offsets: []` 恢复绑定顺序），同时作用于 `Draw` 与从前到后的 `HitTest`。
 
 每个连续关键帧都可指定从该帧到下一帧的插值曲线 `curve`：
 
@@ -174,12 +180,14 @@ animations:
 - `HitTest(x, y float32) (string, bool)` 按绘制顺序从前到后检测绘图点 `(x, y)` 是否命中可见插槽（网格附件检测变形后的三角形，刚性附件检测变换后的矩形），并返回命中的插槽名。
 - `DeformedMesh(slot string, dst []float32) ([]float32, []uint16, bool)` 将指定插槽当前世界空间中的变形顶点写入 `dst`（复用底层数组），并返回顶点数组与三角形索引。
 
-### 动画与交叉淡入混合
+### 动画、多轨道分层混合与交叉淡入
 
-- `Play(anim string, loop bool) error` 从 0 时刻开始播放 `anim`，取消正在进行的混合并立即更新世界变换。
-- `Crossfade(anim string, duration time.Duration, loop bool) error` 在 `duration` 时长内从当前姿态平滑过渡到 `anim`：旋转采用最短角混合，平移、缩放、透明度与网格变形偏移采用线性混合。如果在混合中途再次调用 `Crossfade`，会先快照当前混合姿态，避免跳帧。
-- `Update(dt time.Duration)` 确定性地推进动画与混合，并自动刷新世界变换。
-- `Animation() string`、`Done() bool` 和 `Blending() bool` 用于查询当前播放状态。
+- `Play(anim string, loop bool) error`、`Crossfade(anim string, duration time.Duration, loop bool) error` 与 `Stop()` 作用于 0 号轨道，保持单轨道调用完全兼容。
+- `SetTrack(track int, anim string, cfg TrackConfig) error`、`CrossfadeTrack(track int, anim string, duration time.Duration, cfg TrackConfig) error` 与 `ClearTrack(track int)` 支持最多 `MaxTracks`（`32`）条独立动画轨道，在 `ModifierStack` 之前按轨道索引升序（`0, 1, 2, ...`）依次求值混合。
+- `TrackConfig` 配置 `Loop`、位于 `[0, 1]` 的 `Weight`（`0` 默认为 `1`）、`BlendMode`（`BlendReplace` 从累积姿态向轨道姿态插值，或 `BlendAdditive` 叠加 `(trackPose - bindPose) * Weight`）、`TimeScale`（`0` 默认为 `1`，负值倒放）、`BoneMask` 与 `SlotMask`。被遮罩排除的骨骼和未打关键帧的通道会保留低轨道姿态。
+- `SetTrackWeight(track int, weight float32) error`（允许设为 `0` 静音）与 `SetTrackTimeScale(track int, scale float32) error`（允许设为 `0` 暂停或负值倒放）可在运行时调整激活轨道。
+- `Update(dt time.Duration)` 确定性地推进所有激活轨道与交叉淡入，按轨道升序触发 `OnEvent`，零堆分配完成多轨道混合，并刷新世界变换与约束。
+- `Animation() string`、`Done() bool` 与 `Blending() bool` 查询 0 号轨道状态；`TrackAnimation(track)`、`TrackDone(track)`、`TrackBlending(track)` 与 `TrackWeight(track)` 查询任意编号轨道。
 
 ### 动画后 IK、约束与弹簧次级运动
 

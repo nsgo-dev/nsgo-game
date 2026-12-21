@@ -61,6 +61,8 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `bone` | `string` (required) | — | Name of the bone whose world transform the slot follows. |
 | `attachment` | `string` | `""` | Optional default atlas frame name when no skin supplies one. |
 | `alpha` | `float32` | `1` | Bind-pose slot opacity in `[0, 1]`. |
+| `color` | `string` | `""` (white) | Optional bind-pose slot tint as `"#rrggbb"` or `"#rrggbbaa"`. |
+| `blend` | `string` | `"normal"` | Optional slot composite mode: `"normal"`, `"additive"`, `"multiply"`, or `"screen"`. |
 
 ### Attachment (inside `skins[skin][slot]`)
 
@@ -72,8 +74,11 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `scaleX`, `scaleY` | `float32` | `1` | Local scale. |
 | `originX`, `originY` | `float32` | `0` | Pivot point in the untrimmed atlas frame (matches `sprite.Sprite`). |
 | `mesh` | `Mesh` | — | Optional weighted triangle mesh rendered with `DrawVertices`; its `frame` selects the atlas texture. |
+| `clipping` | `Clipping` | — | Optional rigid or bone-weighted polygon clipping mask (`{endSlot, vertices, weights}`); mutually exclusive with `mesh`. |
 
 A `mesh` attachment holds normalized `uvs`, bind-pose `vertices` in attachment space, zero-based `triangles` indices in triples, and one to four `{bone, w}` `weights` per vertex whose weights sum to `1` (within `±0.001`). `Skeleton.Draw` applies linear blend skinning from bind-pose inverse bone transforms plus any active `deform` offsets on the CPU into reused vertex buffers, remaps normalized UVs through the atlas frame's rectangle (accounting for trimmed frames' `OffsetX`, `OffsetY`, `Width`, and `Height` while clamping inside the packed frame), and submits triangles through `core.Drawing.DrawVertices` in exact slot draw order.
+
+A `clipping` attachment holds bind-pose `vertices` (flat `x/y` pairs), optional per-vertex `weights` (one to four `{bone, w}` entries summing to `1`; omit for a rigid polygon), and optional `endSlot`. During `Draw`, an active clipping polygon with at least three vertices pushes a `core.Drawing` clip path that masks subsequent slots through `endSlot` (or through the end of draw order when `endSlot` is omitted) and pops cleanly before any later clipping attachment starts. Clipping attachments are non-hittable masks and also clip `HitTest` for the slots they cover.
 
 When the active skin does not define an entry for a slot, the skeleton falls back to the `"default"` skin. Setting `frame: ""` explicitly hides a rigid slot in that skin.
 
@@ -84,12 +89,13 @@ When the active skin does not define an entry for a slot, the skeleton falls bac
 | `duration` | `float64` | last keyframe | Duration in seconds. Derived from the latest keyframe when omitted. |
 | `loop` | `bool` | `false` | File-level default looping preference. |
 | `bones` | `map[string]BoneTimeline` | — | Per-bone `translate`, `rotate`, and `scale` tracks. |
-| `slots` | `map[string]SlotTimeline` | — | Per-slot `attachment`, `alpha`, and `deform` tracks. |
+| `slots` | `map[string]SlotTimeline` | — | Per-slot `attachment`, `alpha`, `color`, and `deform` tracks. |
+| `drawOrder` | `[]DrawOrderKeyframe` | — | Step-interpolated `{time, offsets: [{slot, offset}]}` slot draw-order reorderings. |
 | `events` | `[]Event` | — | `{time, name}` markers in increasing time order, each within `[0, duration]` with a non-empty `name`. |
 
 Bone timelines apply relative to the bone's bind pose: `translate` (`x`, `y`) and `rotate` (`angle`) add to the bind pose, while `scale` (`x`, `y`, each defaulting to `1`) multiplies it. Rotation tracks interpolate along the shortest arc across `±π`.
 
-Slot `attachment` keyframes (`{time, frame}`) step immediately to `frame` at `time` (empty hides the slot). Slot `alpha` keyframes (`{time, value}`) interpolate opacity in `[0, 1]`. Slot `deform` keyframes (`{time, offsets, curve, bezier}`) interpolate per-vertex attachment-space x/y deltas for a mesh slot; empty `offsets: []` means zero deformation, and non-empty `offsets` must match the vertex count (`2 * vertices`) of every mesh the slot has in any skin, so a slot whose meshes differ in vertex count between skins cannot carry non-empty deform keys.
+Slot `attachment` keyframes (`{time, frame}`) step immediately to `frame` at `time` (empty hides the slot). Slot `alpha` keyframes (`{time, value}`) interpolate opacity in `[0, 1]`. Slot `color` keyframes (`{time, color, curve, bezier}`) interpolate `"#rrggbb"` / `"#rrggbbaa"` tints across both rigid sprites and weighted meshes (combining with `Skeleton.Tint`, `Skeleton.Alpha`, and `SlotData.Alpha` without double-multiplying alpha). Slot `deform` keyframes (`{time, offsets, curve, bezier}`) interpolate per-vertex attachment-space x/y deltas for a mesh slot; empty `offsets: []` means zero deformation, and non-empty `offsets` must match the vertex count (`2 * vertices`) of every mesh the slot has in any skin, so a slot whose meshes differ in vertex count between skins cannot carry non-empty deform keys. Animation `drawOrder` keyframes step immediately to the reordered slot list (empty `offsets: []` restores bind order), updating both `Draw` and front-to-back `HitTest`.
 
 Every continuous keyframe accepts an optional easing curve applied to the segment starting at that keyframe:
 
@@ -174,12 +180,14 @@ Loading a file already in this form and encoding it gives the same bytes back, a
 - `HitTest(x, y float32) (string, bool)` tests drawing point `(x, y)` front-to-back across visible slots using deformed triangles for mesh attachments and transformed rectangles for rigid attachments, returning the hit slot's name.
 - `DeformedMesh(slot string, dst []float32) ([]float32, []uint16, bool)` writes the current world-space deformed vertices of `slot`'s mesh attachment into `dst` (reusing its backing array) and returns the vertices and triangle indices.
 
-### Animation and crossfade blending
+### Animation, multi-track mixing, and crossfade blending
 
-- `Play(anim string, loop bool) error` starts `anim` at time `0`, cancels any crossfade and updates world transforms immediately.
-- `Crossfade(anim string, duration time.Duration, loop bool) error` blends smoothly from the outgoing animation pose into `anim` over `duration` using shortest-angle rotation blending and linear translation, scale, alpha and mesh deform blending. Interrupting an in-progress crossfade snapshots the current blended pose so transitions never pop.
-- `Update(dt time.Duration)` advances active playback and crossfades deterministically and refreshes world transforms.
-- `Animation() string`, `Done() bool` and `Blending() bool` report playback state.
+- `Play(anim string, loop bool) error`, `Crossfade(anim string, duration time.Duration, loop bool) error`, and `Stop()` operate on track `0` for full single-track compatibility.
+- `SetTrack(track int, anim string, cfg TrackConfig) error`, `CrossfadeTrack(track int, anim string, duration time.Duration, cfg TrackConfig) error`, and `ClearTrack(track int)` layer up to `MaxTracks` (`32`) independent animation tracks evaluated in ascending track-index order (`0, 1, 2, ...`) before `ModifierStack`.
+- `TrackConfig` configures `Loop`, `Weight` in `[0, 1]` (`0` defaults to `1`), `BlendMode` (`BlendReplace` interpolating from the accumulated pose toward the track pose, or `BlendAdditive` adding `(trackPose - bindPose) * Weight`), `TimeScale` (`0` defaults to `1`; negative plays in reverse), `BoneMask`, and `SlotMask`. Masked-out bones and unkeyed channels keep lower tracks' poses intact.
+- `SetTrackWeight(track int, weight float32) error` (allows `0` to mute) and `SetTrackTimeScale(track int, scale float32) error` (allows `0` to pause or negative to reverse) adjust active tracks at runtime.
+- `Update(dt time.Duration)` advances all active tracks and crossfades deterministically, fires `OnEvent` in ascending track order, mixes all tracks with zero per-frame allocations, and refreshes world transforms and constraints.
+- `Animation() string`, `Done() bool`, `Blending() bool` query track `0`; `TrackAnimation(track)`, `TrackDone(track)`, `TrackBlending(track)`, and `TrackWeight(track)` query any numbered track.
 
 ### Post-animation IK, constraints and spring motion
 
