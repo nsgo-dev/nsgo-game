@@ -209,6 +209,10 @@ blender --background --python tools/blender/export_glb.py -- \
   - 可用 `Document.VariantIndex(name)` 按名称查找变体索引，并通过 `Document.MaterialForPrimitive(prim, variantIndex)`、`Document.MaterialForVariant(prim, name)`、`Document.MeshMaterials(meshIndex, variantIndex)` 和 `Document.ResolveVariantMaterials(variantIndex)` 解析材质，且不修改 `Primitive.Material`。未映射的图元或越界/负值变体会自动回退到 `Primitive.Material`。
   - 加载时严格校验规范约束：`variants` 与 `mappings` 均须非空、每个变体必须有 `name`、材质与变体索引须在有效范围内，且同一图元上每个变体索引最多映射一次。
 
+## GPU 实例化
+
+带 `EXT_mesh_gpu_instancing` 的节点会把 TRANSLATION、ROTATION 和 SCALE 读入 `Node.Instances`，以 `_` 开头的属性作为自定义属性，并成为一个 `scenemodel.Drawable`，`Renderer` 按每个图元一次绘制调用画出其 `Instances`，并用 `_COLOR` 属性为每个副本着色。拾取和包围盒覆盖所有副本，`ExportGLB` 会写回该扩展。实例化部件不投射阴影，不使用顶点色、法线贴图、光照贴图、更粗的 LOD 和自定义着色器，实例化节点也不能带蒙皮。
+
 ## 材质扩展
 
 `game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的十四个材质扩展：

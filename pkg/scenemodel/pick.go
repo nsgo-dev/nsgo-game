@@ -6,7 +6,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
 )
 
-// AttachMeshColliders gives the node of every drawable in b a *scene3d.MeshCollider holding the triangles (and UV0 coordinates when present) of its parts in the node's space, so scene3d's Raycast, RaycastFirst, Pick and PickAll hit the drawn triangles instead of the node's LocalBounds. It replaces any collider those nodes had. Rigid drawables with one part share one triangle and UV slice per MeshID; drawables with several parts, skins, or morph targets get slices of their own. A skinned drawable, glTF or envelope, holds its triangles at the joints' current pose, which Built.UpdateSkinBounds refreshes after the joints move; an unskinned morphed drawable holds its live morphed triangles, which Drawable.SetMorphWeights refreshes automatically along with Node.LocalBounds. The triangles are copied from the parts' meshes, so the call costs memory in proportion to the scene's distinct geometry; BuildOptions.PickColliders calls it from BuildWith.
+// AttachMeshColliders gives the node of every drawable in b a *scene3d.MeshCollider holding the triangles (and UV0 coordinates when present) of its parts in the node's space, so scene3d's Raycast, RaycastFirst, Pick and PickAll hit the drawn triangles instead of the node's LocalBounds. It replaces any collider those nodes had. Rigid drawables with one part share one triangle and UV slice per MeshID; drawables with several parts, skins, or morph targets get slices of their own. An instanced drawable (Drawable.Instances) gets a collider of its own holding its triangles and UV0 coordinates at every instance, in its rest pose. A skinned drawable, glTF or envelope, holds its triangles at the joints' current pose, which Built.UpdateSkinBounds refreshes after the joints move; an unskinned morphed drawable holds its live morphed triangles, which Drawable.SetMorphWeights refreshes automatically along with Node.LocalBounds. The triangles are copied from the parts' meshes, so the call costs memory in proportion to the scene's distinct geometry; BuildOptions.PickColliders calls it from BuildWith.
 func (b *Built) AttachMeshColliders() {
 	if b == nil {
 		return
@@ -34,16 +34,19 @@ func attachMeshColliders(drawables []*Drawable) {
 			}
 			continue
 		}
-		if d.hasMorphTargets() {
+		if d.hasMorphTargets() && d.Instances == nil {
 			mc := &scene3d.MeshCollider{UVs: drawableUVs(d, nil)}
 			d.Node.SetCollider(mc)
 			d.syncMorphColliderAndBounds()
 			continue
 		}
-		d.Node.SetCollider(&scene3d.MeshCollider{
-			Triangles: drawableTriangles(d, soups),
-			UVs:       drawableUVs(d, uvSoups),
-		})
+		tris := drawableTriangles(d, soups)
+		uvs := drawableUVs(d, uvSoups)
+		if d.Instances != nil {
+			tris = instanceTriangles(tris, d.Instances)
+			uvs = instanceUVs(uvs, d.Instances)
+		}
+		d.Node.SetCollider(&scene3d.MeshCollider{Triangles: tris, UVs: uvs})
 	}
 }
 
@@ -86,13 +89,9 @@ func (d *Drawable) hasMorphTargets() bool {
 	return false
 }
 
-// syncMorphColliderAndBounds refreshes Node.LocalBounds and any attached
-// *scene3d.MeshCollider for an unskinned drawable after SetMorphWeights or
-// SetMorphTargets updates morph targets/weights (including restoring base
-// p.Mesh.Positions when morph targets are cleared), or when AttachMeshColliders
-// attaches a collider. Skinned drawables are synchronized via Built.UpdateSkinBounds.
+// syncMorphColliderAndBounds refreshes Node.LocalBounds and any attached *scene3d.MeshCollider for an unskinned drawable after SetMorphWeights or SetMorphTargets updates morph targets/weights (including restoring base p.Mesh.Positions when morph targets are cleared), or when AttachMeshColliders attaches a collider. Skinned drawables are synchronized via Built.UpdateSkinBounds; instanced drawables keep the rest-pose bounds and collider covering every instance, since the renderer does not apply morph weights to them.
 func (d *Drawable) syncMorphColliderAndBounds() {
-	if d == nil || d.Node == nil || d.Skin != nil || len(d.Parts) == 0 {
+	if d == nil || d.Node == nil || d.Skin != nil || d.Instances != nil || len(d.Parts) == 0 {
 		return
 	}
 	mc, hasMeshCol := d.Node.Collider.(*scene3d.MeshCollider)
@@ -230,4 +229,28 @@ func appendUVs(dst []math3d.Vec2, m render3d.Mesh) []math3d.Vec2 {
 		dst = append(dst, m.UVs[i0], m.UVs[i1], m.UVs[i2])
 	}
 	return dst
+}
+
+// instanceTriangles returns the triangle soup tris, in the space of an instanced drawable's node, placed at every instance of in.
+func instanceTriangles(tris []math3d.Vec3, in *Instances) []math3d.Vec3 {
+	out := make([]math3d.Vec3, 0, len(tris)*len(in.Transforms))
+	for i := range in.Transforms {
+		m := in.matrix(i)
+		for _, p := range tris {
+			out = append(out, m.TransformPoint(p))
+		}
+	}
+	return out
+}
+
+// instanceUVs repeats the UV0 coordinates uvs, aligned with a drawable's triangle soup, once per instance of in so they stay aligned with instanceTriangles; nil uvs stay nil.
+func instanceUVs(uvs []math3d.Vec2, in *Instances) []math3d.Vec2 {
+	if uvs == nil {
+		return nil
+	}
+	out := make([]math3d.Vec2, 0, len(uvs)*len(in.Transforms))
+	for range in.Transforms {
+		out = append(out, uvs...)
+	}
+	return out
 }

@@ -625,6 +625,8 @@ type Drawable struct {
 	SkipOcclusion bool
 	// Skin is the skeleton that deforms the parts that have a PartSkin, or nil when the drawable is rigid. Several drawables of one glTF model share the *Skin of the glTF skin they name; a scene object declaring ObjectDoc.Skin gets its own WorldSpace *Skin also recorded in Built.Skins.
 	Skin *Skin
+	// Instances holds the copies of the parts the drawable draws, from its glTF node's EXT_mesh_gpu_instancing extension, or nil when it draws them once at its node. The node's LocalBounds hold the parts at every instance.
+	Instances *Instances
 
 	// visObject is the drawable's object when it takes part in an HLOD hand-off, and visParent the HLOD parent the object names; both nil otherwise (#4086).
 	visObject, visParent *visibilityObject
@@ -2071,6 +2073,9 @@ func (b *builder) model(o *sceneformat.ObjectDoc, n *scene3d.Node) (buildErr err
 		if err := checkModelHasNoGLTFSkin(o, doc); err != nil {
 			return err
 		}
+		if slices.ContainsFunc(doc.Nodes, func(gn gltf.Node) bool { return gn.Instances != nil }) {
+			return &objectFieldError{field: "skin", err: fmt.Errorf("skin cannot be combined with model %q because it instances nodes with %s", o.Model, gltf.ExtMeshGPUInstancing)}
+		}
 	}
 	if g.occluderNode, g.hasOccluderNode, err = ownOccluderNode(o, doc, sidecarLODs); err != nil {
 		return err
@@ -2580,6 +2585,9 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 		thresholdSidecar = g.sidecarLODs
 	}
 	if drawable && gn.Mesh >= 0 && gn.Mesh < len(g.doc.Meshes) && gn.Skin >= 0 && gn.Skin < len(g.doc.Skins) {
+		if gn.Instances != nil {
+			return fmt.Errorf("model node %d (%q) is skinned and instanced with %s, which Renderer cannot draw", ni, gn.Name, gltf.ExtMeshGPUInstancing)
+		}
 		parts, err := g.meshPartsSkinned(gn.Mesh, gn.Weights, &g.doc.Skins[gn.Skin])
 		if err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
@@ -2631,7 +2639,9 @@ func (g *gltfObject) nodeWithConsumedInSocket(ni int, n *scene3d.Node, child boo
 			ratios, dists := resolveThresholds(1+len(coarseNodes), thresholdSidecar, screenCoverage)
 			attachPartLODs(parts, coarseParts, ratios, dists)
 		}
-		g.attachDrawable(g.object, at, parts)
+		if d := g.attachDrawable(g.object, at, parts); d != nil && gn.Instances != nil {
+			d.setInstances(instancesFromGLTF(gn.Instances))
+		}
 		if err := g.appendMeshLines(g.object, at, gn.Mesh); err != nil {
 			return fmt.Errorf("model node %d (%q): %w", ni, gn.Name, err)
 		}
@@ -4276,14 +4286,14 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. A drawable with Instances has no items, since a render3d.DrawItem draws one copy; Renderer draws its parts instanced. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
 	}
 	var skinMatBuf [render3d.MaxSkinJoints]math3d.Mat4
 	for di, d := range b.Drawables {
-		if !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
+		if d.Instances != nil || !d.Node.EffectiveVisible() || !d.Node.EffectiveEnabled() {
 			continue
 		}
 		var world math3d.Mat4

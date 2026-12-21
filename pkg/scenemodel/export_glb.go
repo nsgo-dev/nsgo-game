@@ -530,6 +530,8 @@ type glbExporter struct {
 	keepLayerTree bool
 	// layerTree holds, with keepLayerTree, the export name of each node reached from Built.Layers.
 	layerTree map[*scene3d.Node]layerTreeName
+	// instanceCache holds the EXT_mesh_gpu_instancing extension object written for each Instances, so a drawable's coarser LOD nodes share its accessors.
+	instanceCache map[*Instances]map[string]any
 
 	report ExportReport
 }
@@ -569,6 +571,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		nodeIndex:           make(map[*scene3d.Node]int),
 		meshNodeOf:          make(map[int]int),
 		lodSiblings:         make(map[int][]int),
+		instanceCache:       make(map[*Instances]map[string]any),
 	}
 }
 
@@ -687,6 +690,10 @@ func (e *glbExporter) write(w io.Writer) error {
 		Animations:  e.animations,
 		Accessors:   e.accessors,
 		BufferViews: e.bufferViews,
+	}
+	// EXT_mesh_gpu_instancing gives no fallback for a viewer that draws the mesh once, so the specification asks files using it to require it.
+	if e.extUsed[gltf.ExtMeshGPUInstancing] {
+		root.ExtensionsRequired = []string{gltf.ExtMeshGPUInstancing}
 	}
 	if len(e.lights) > 0 {
 		root.Extensions = withExtension(root.Extensions, extLightsPunctual, exportGLTFLights{Lights: e.lights})
@@ -1840,6 +1847,9 @@ func (e *glbExporter) visitHierarchical(n *scene3d.Node, root bool) (int, bool, 
 		if len(lods) > 0 {
 			e.lodSiblings[idx] = lods
 		}
+		if err := e.attachInstances(drawable, append([]int{idx}, lods...)); err != nil {
+			return -1, false, err
+		}
 	}
 	return idx, true, nil
 }
@@ -1931,6 +1941,9 @@ func (e *glbExporter) visitFlattened(n *scene3d.Node) error {
 				return err
 			}
 			e.rootNodes = append(e.rootNodes, lods...)
+			if err := e.attachInstances(drawable, append([]int{meshNodeIdx}, lods...)); err != nil {
+				return err
+			}
 		}
 	}
 	for _, c := range n.Children() {
@@ -4016,4 +4029,69 @@ func cleanFloat32(v float32) float32 {
 		return 0
 	}
 	return v
+}
+
+// attachInstances writes d's Instances, when it has any, as the EXT_mesh_gpu_instancing extension of the nodes at indices, the node carrying d's mesh and those of its coarser LOD levels, which share its accessors.
+func (e *glbExporter) attachInstances(d *Drawable, indices []int) error {
+	if d.Instances == nil {
+		return nil
+	}
+	ext, ok := e.instanceCache[d.Instances]
+	if !ok {
+		var err error
+		if ext, err = e.exportInstances(d.Instances); err != nil {
+			return fmt.Errorf("scenemodel: object %q: %w", d.Object, err)
+		}
+		e.instanceCache[d.Instances] = ext
+	}
+	for _, idx := range indices {
+		e.nodes[idx].Extensions = withExtension(e.nodes[idx].Extensions, gltf.ExtMeshGPUInstancing, ext)
+	}
+	e.extUsed[gltf.ExtMeshGPUInstancing] = true
+	return nil
+}
+
+// exportInstances writes the accessors of in and returns its EXT_mesh_gpu_instancing extension object: TRANSLATION, ROTATION and SCALE as FLOAT accessors, each when the source glTF node gave it or an instance differs from its default (TRANSLATION when none would be written), and every custom attribute under its name, keeping its format.
+func (e *glbExporter) exportInstances(in *Instances) (map[string]any, error) {
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
+	n := len(in.Transforms)
+	if n == 0 {
+		return nil, errors.New("instances: none to export, and a glTF accessor needs at least one element")
+	}
+	writeT, writeR, writeS := in.translations, in.rotations, in.scales
+	for _, t := range in.Transforms {
+		writeT = writeT || t.Pos != (math3d.Vec3{})
+		writeR = writeR || normalizeExportQuat(t.Rot) != math3d.QuatIdentity()
+		writeS = writeS || t.Scale != math3d.Vec3One()
+	}
+	if !writeT && !writeR && !writeS {
+		writeT = true
+	}
+	attrs := make(map[string]int, 3+len(in.Custom))
+	if writeT {
+		vals := make([]float32, 0, 3*n)
+		for _, t := range in.Transforms {
+			vals = append(vals, t.Pos.X, t.Pos.Y, t.Pos.Z)
+		}
+		attrs["TRANSLATION"] = e.addFloatAccessor(vals, n, gltf.AccessorVec3, nil, nil)
+	}
+	if writeR {
+		vals := make([]float32, 0, 4*n)
+		for _, t := range in.Transforms {
+			q := normalizeExportQuat(t.Rot)
+			vals = append(vals, q.X, q.Y, q.Z, q.W)
+		}
+		attrs["ROTATION"] = e.addFloatAccessor(vals, n, gltf.AccessorVec4, nil, nil)
+	}
+	if writeS {
+		vals := make([]float32, 0, 3*n)
+		for _, t := range in.Transforms {
+			vals = append(vals, t.Scale.X, t.Scale.Y, t.Scale.Z)
+		}
+		attrs["SCALE"] = e.addFloatAccessor(vals, n, gltf.AccessorVec3, nil, nil)
+	}
+	e.writeCustomAttributes(in.Custom, n, false, attrs)
+	return map[string]any{"attributes": attrs}, nil
 }

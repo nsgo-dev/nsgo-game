@@ -339,6 +339,9 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.loadNodes(raw.Nodes); err != nil {
 		return nil, jsonData, err
 	}
+	if err := doc.loadNodeInstancing(&decodedBytes); err != nil {
+		return nil, jsonData, err
+	}
 	if err := doc.loadLights(raw.Extensions); err != nil {
 		return nil, jsonData, err
 	}
@@ -376,7 +379,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD, ExtNodeVisibility,
 			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtVRMCVRM, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD,
-			ExtPhysicsRigidBodies, ExtImplicitShapes:
+			ExtPhysicsRigidBodies, ExtImplicitShapes, ExtMeshGPUInstancing:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
 				if _, err := doc.SpringBone(); err != nil {

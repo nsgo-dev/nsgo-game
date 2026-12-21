@@ -331,6 +331,14 @@ struct VertexOut {
 	@location(3) local_pos: vec3<f32>,
 	@location(4) local_normal: vec3<f32>,
 	@location(5) inst_fade: f32,
+	@location(6) color: vec4<f32>,
+}
+
+// instance_color_linear decodes an instance color, whose red, green and blue the renderer stores sRGB encoded in 8 bits (instance colors and white for foliage), back to linear light.
+fn instance_color_linear(c: vec4<f32>) -> vec4<f32> {
+	let lo = c.rgb / 12.92;
+	let hi = pow((c.rgb + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+	return vec4<f32>(select(hi, lo, c.rgb <= vec3<f32>(0.04045)), c.a);
 }
 
 @vertex
@@ -348,6 +356,7 @@ fn vs_main(in: FoliageVertexIn) -> VertexOut {
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
 	out.inst_fade = clamp(in.inst_custom.x, 0.0, 1.0);
+	out.color = instance_color_linear(in.inst_color);
 	return out;
 }
 `+triplanarWeightsWGSL+baseColorSampleWGSL+pbrMapsSampleWGSL, sceneUnusedWGSLFunctions...)
@@ -378,7 +387,7 @@ func foliageShadersFor(s Shading, fallback, linearOutput bool) (litSrc, litSuffi
 		case ShadingObjectID:
 			body = objectIDFragmentBodyWGSL
 		}
-		litSrc = prelude + withFoliageFadeWGSL(body)
+		litSrc = prelude + withFoliageFadeWGSL(coloredBaseExpr(body, true))
 		if fallback {
 			litSuffix = ".fallback." + s.String()
 		} else {
@@ -390,8 +399,8 @@ func foliageShadersFor(s Shading, fallback, linearOutput bool) (litSrc, litSuffi
 	if linearOutput {
 		tail = linearFragmentTailWGSL
 	}
-	litSrc = prelude + withFoliageFadeWGSL(litFragmentBodyWGSL) + tail
-	unlitSrc = prelude + withFoliageFadeWGSL(materialUnlitFragmentBodyWGSL) + tail
+	litSrc = prelude + withFoliageFadeWGSL(coloredBaseExpr(litFragmentBodyWGSL, true)) + tail
+	unlitSrc = prelude + withFoliageFadeWGSL(coloredBaseExpr(materialUnlitFragmentBodyWGSL, true)) + tail
 	switch {
 	case fallback && linearOutput:
 		litSuffix, unlitSuffix = ".fallback.linear", ".fallback.linear.mat_unlit"
@@ -464,7 +473,11 @@ func (r *Renderer) hasFoliage() bool {
 	return false
 }
 
+// hasTransparentFoliage reports whether Prepare planned alpha-blended terrain foliage or instanced drawable parts, which drawFoliage records in the transparent pass.
 func (r *Renderer) hasTransparentFoliage() bool {
+	if r.hasInstanced(true) {
+		return true
+	}
 	for i := range r.terrains {
 		for j := range r.terrains[i].foliage {
 			for k := range r.terrains[i].foliage[j].parts {
@@ -487,19 +500,8 @@ func (r *Renderer) setupTerrains(label string, opts RendererOptions) error {
 		return fmt.Errorf("scenemodel: terrain layout: %w", err)
 	}
 	if r.hasFoliage() {
-		if r.foliageDrawLayout, err = r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
-			Label: label + ".foliage.draw",
-			Entries: []gpu.BindGroupLayoutEntry{
-				{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
-				{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
-				{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-				{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-				{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
-				{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
-				{Binding: 6, Visibility: gpu.StageVertex, Type: gpu.BindingUniform},
-			},
-		}); err != nil {
-			return fmt.Errorf("scenemodel: foliage draw layout: %w", err)
+		if err := r.ensureFoliageDrawLayout(); err != nil {
+			return err
 		}
 	}
 	var zeroProbe render3d.ProbeIBLUniform
@@ -721,23 +723,6 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 	if !r.hasFoliage() {
 		return nil
 	}
-	fSrc, fSuffix, fUnlitSrc, fUnlitSuffix := foliageShadersFor(s, fallback, opts.LinearOutput)
-	fMod, err := gpu.CompileWGSL(fSrc)
-	if err != nil {
-		return fmt.Errorf("scenemodel: compile %s foliage shader: %w", s, err)
-	}
-	fUnlitMod := fMod
-	if s == ShadingLit {
-		fUnlitMod, err = gpu.CompileWGSL(fUnlitSrc)
-		if err != nil {
-			return fmt.Errorf("scenemodel: compile %s unlit-material foliage shader: %w", s, err)
-		}
-	}
-	fLayouts := make([]*gpu.BindGroupLayout, BaseColorGroup+1)
-	fLayouts[render3d.CameraGroup] = r.cam.Layout()
-	fLayouts[render3d.LightGroup] = r.sceneLayout
-	fLayouts[render3d.PBRDrawGroup] = r.foliageDrawLayout
-	fLayouts[BaseColorGroup] = r.texLayout
 	ids := []int{0, 1, 2, 3, 4, 5, 6, 7}
 	for _, t := range r.built.TerrainList {
 		if t == nil {
@@ -754,13 +739,53 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			}
 		}
 	}
+	return r.ensureFoliagePipelines(s, ids...)
+}
+
+// ensureFoliagePipelines creates the instanced pipelines of shading s that terrain foliage and instanced drawables (Drawable.Instances) draw with, for each of the PipelineIDs ids that has none yet; an ID with mirroredPipeline set gets clockwise front faces, for instances whose matrices mirror their winding.
+func (r *Renderer) ensureFoliagePipelines(s Shading, ids ...int) error {
+	if !slices.ContainsFunc(ids, func(id int) bool { return r.foliagePipes[s][id] == nil }) {
+		return nil
+	}
+	label, opts := r.label, r.opts
+	fallback := r.clustered != nil && r.clustered.IsFallback()
+	colorFormat := r.colorFormatFor(s)
+	sampleCount := r.sampleCountFor(s)
+	depthFormat := opts.DepthFormat
+	if depthFormat == gpu.FormatUndefined {
+		depthFormat = gpu.FormatDepth24Plus
+	}
+	fSrc, fSuffix, fUnlitSrc, fUnlitSuffix := foliageShadersFor(s, fallback, opts.LinearOutput)
+	fMod, err := compileCachedWGSL(fSrc)
+	if err != nil {
+		return fmt.Errorf("scenemodel: compile %s foliage shader: %w", s, err)
+	}
+	fUnlitMod := fMod
+	if s == ShadingLit {
+		fUnlitMod, err = compileCachedWGSL(fUnlitSrc)
+		if err != nil {
+			return fmt.Errorf("scenemodel: compile %s unlit-material foliage shader: %w", s, err)
+		}
+	}
+	fLayouts := make([]*gpu.BindGroupLayout, BaseColorGroup+1)
+	fLayouts[render3d.CameraGroup] = r.cam.Layout()
+	fLayouts[render3d.LightGroup] = r.sceneLayout
+	fLayouts[render3d.PBRDrawGroup] = r.foliageDrawLayout
+	fLayouts[BaseColorGroup] = r.texLayout
 	for _, id := range ids {
+		if r.foliagePipes[s][id] != nil {
+			continue
+		}
 		blend := id&2 != 0
 		mod, pipeSuffix := fMod, fSuffix
 		if id&unlitPipeline != 0 {
 			mod, pipeSuffix = fUnlitMod, fUnlitSuffix
 		}
 		cull, depth := pipelineState(id, depthFormat)
+		frontFace := gpu.FrontCCW
+		if id&mirroredPipeline != 0 {
+			frontFace = gpu.FrontCW
+		}
 		target := gpu.ColorTargetState{Format: colorFormat, WriteMask: gpu.ColorWriteAll}
 		if blend {
 			target.Blend = gpu.BlendAlpha()
@@ -771,7 +796,7 @@ func (r *Renderer) createTerrainPipelines(s Shading) error {
 			Vertex:        gpu.ShaderStage{Module: mod, EntryPoint: "vs_main"},
 			Fragment:      gpu.ShaderStage{Module: mod, EntryPoint: "fs_main"},
 			VertexBuffers: []gpu.VertexBufferLayout{render3d.MeshVertexLayout(), render3d.InstancedMeshLayout()},
-			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: gpu.FrontCCW, CullMode: cull},
+			Primitive:     gpu.PrimitiveState{Topology: gpu.TopologyTriangleList, FrontFace: frontFace, CullMode: cull},
 			DepthStencil:  depth,
 			Targets:       []gpu.ColorTargetState{target},
 			SampleCount:   sampleCount,
@@ -1300,11 +1325,19 @@ func (r *Renderer) drawTerrainsOpaque(pass *gpu.RenderPass) {
 			}
 		}
 	}
-	r.drawFoliage(pass, false)
+	r.drawTerrainFoliage(pass, false)
 	r.drawTerrainImpostors(pass)
 }
 
+// drawFoliage records the alpha-blended (transparent) or the other terrain foliage and instanced drawable parts.
 func (r *Renderer) drawFoliage(pass *gpu.RenderPass, transparent bool) {
+	r.drawTerrainFoliage(pass, transparent)
+	if transparent {
+		r.drawInstanced(pass, true)
+	}
+}
+
+func (r *Renderer) drawTerrainFoliage(pass *gpu.RenderPass, transparent bool) {
 	if len(r.terrains) == 0 || r.foliagePipes[r.shading][0] == nil {
 		return
 	}
@@ -1763,8 +1796,36 @@ func putF32Vec4(dst []byte, x, y, z, w float32) {
 	binary.LittleEndian.PutUint32(dst[12:16], math.Float32bits(w))
 }
 
+// ensureFoliageDrawLayout creates foliageDrawLayout, the PBR draw layout plus binding 6 (FoliageAnimUniform), which terrain foliage and instanced drawables (Drawable.Instances) bind, unless it exists.
+func (r *Renderer) ensureFoliageDrawLayout() error {
+	if r.foliageDrawLayout != nil {
+		return nil
+	}
+	layout, err := r.dev.CreateBindGroupLayoutDesc(nil, gpu.BindGroupLayoutDesc{
+		Label: r.label + ".foliage.draw",
+		Entries: []gpu.BindGroupLayoutEntry{
+			{Binding: 0, Visibility: gpu.StageVertex | gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: 1, Visibility: gpu.StageFragment, Type: gpu.BindingUniform},
+			{Binding: 2, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 3, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 4, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: 5, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: 6, Visibility: gpu.StageVertex, Type: gpu.BindingUniform},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("scenemodel: foliage draw layout: %w", err)
+	}
+	r.foliageDrawLayout = layout
+	return nil
+}
+
 func (r *Renderer) rebindFoliagePartDraw(gp *gpuFoliagePart, tex0, tex1, texSky *gpu.Texture) error {
-	pd := &gp.draw
+	return r.rebindFoliageDraw(&gp.draw, gp.animBuf, tex0, tex1, texSky)
+}
+
+// rebindFoliageDraw points pd's foliageDrawLayout bind group at the probe textures and animBuf, the FoliageAnimUniform, recreating it only when a texture changed.
+func (r *Renderer) rebindFoliageDraw(pd *partDraw, animBuf *gpu.Buffer, tex0, tex1, texSky *gpu.Texture) error {
 	if pd.group != nil && pd.group.Valid() && pd.tex0 == tex0 && pd.tex1 == tex1 && pd.texSky == texSky {
 		return nil
 	}
@@ -1778,7 +1839,7 @@ func (r *Renderer) rebindFoliagePartDraw(gp *gpuFoliagePart, tex0, tex1, texSky 
 			{Binding: 3, Texture: tex1},
 			{Binding: 4, Texture: texSky},
 			{Binding: 5, Sampler: r.dummyCube.Sampler()},
-			{Binding: 6, Buffer: gp.animBuf, Size: foliageAnimUniformSize},
+			{Binding: 6, Buffer: animBuf, Size: foliageAnimUniformSize},
 		},
 	})
 	if err != nil {

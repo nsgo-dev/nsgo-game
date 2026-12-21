@@ -414,6 +414,8 @@ type handleEntry struct {
 	// labels3D and sprites3D are the GPU resources setupHandleBillboards made for the handle's label3d and sprite3d objects.
 	labels3D  []gpuLabel3D
 	sprites3D []gpuSprite3D
+	// instanced are the GPU states setupHandleInstanced made for the handle's drawables with Instances, which have no parts records.
+	instanced []gpuInstanced
 }
 
 // initSharedResources initializes the fallback white texture, default sampler and
@@ -584,6 +586,7 @@ func (r *Renderer) releaseHandle(slot uint32) {
 	r.releaseHandleFurs(he)
 	r.releaseHandleLines(he)
 	r.releaseHandlePointClouds(he)
+	r.releaseHandleInstanced(he)
 	clear(he.occluders)
 	he.occluders = he.occluders[:0]
 	he.drawableCount = 0
@@ -606,7 +609,7 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 
 	totalParts := 0
 	for _, d := range b.Drawables {
-		if d != nil {
+		if d != nil && d.Instances == nil {
 			totalParts += len(d.Parts)
 		}
 	}
@@ -639,6 +642,12 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 			return rollback(fmt.Errorf("scenemodel: object %q drawable %d has a nil node", d.Object, di))
 		}
 		drawableCount++
+		if d.Instances != nil {
+			if err := r.setupHandleInstanced(slot, b, d, skyTex); err != nil {
+				return rollback(err)
+			}
+			continue
+		}
 		objIdx := r.internObjectName(d.Object)
 		firstRecord := len(r.handles[slot].parts)
 		// A part registers one record for its own material and one for each coarser level with a material of its own (lodItemPart), each drawing its levels and hidden at the others.
