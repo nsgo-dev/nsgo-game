@@ -8,5 +8,5 @@
 //
 // Request.Credentials sets the fetch credentials mode on js/wasm. The zero value is CredentialsSameOrigin, the Fetch API's default: cookies and HTTP authentication go only to the page's own origin. Native targets ignore the mode and send no cookies unless the http.Client passed to HTTPTransport has a cookie jar.
 //
-// On js/wasm, Response.Header holds only the headers the browser exposes to the page: for a cross-origin request, the CORS-safelisted response headers and those the server names in Access-Control-Expose-Headers.
+// On js/wasm, Response.Header holds only the headers the browser exposes to the page: for a cross-origin request, the CORS-safelisted response headers and those the server names in Access-Control-Expose-Headers. A fetch shim whose Headers object has get but not entries exposes only Content-Length, Content-Type and Retry-After.
 package httpfetch

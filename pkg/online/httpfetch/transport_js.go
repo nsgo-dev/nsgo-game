@@ -131,10 +131,16 @@ func (fetchTransport) Do(ctx context.Context, req Request, maxBytes int64) (Resp
 	}, nil
 }
 
-// responseHeader copies a fetch Headers object, iterated through entries() (which yields lowercase names and combines repeated headers), or reads nothing from a value that is not one.
+// getHeaderNames are the response headers read through Headers.get when the Headers object has no entries(): Content-Length for this package's size check, Retry-After for the leaderboard client, and Content-Type for callers that branch on the body's format.
+var getHeaderNames = []string{"Content-Length", "Content-Type", "Retry-After"}
+
+// responseHeader copies a fetch Headers object, iterated through entries() (which yields lowercase names and combines repeated headers). A fetch shim whose Headers has get() but not entries() yields only getHeaderNames, and a value that is neither yields nothing.
 func responseHeader(headers js.Value) ResponseHeader {
-	if headers.Type() != js.TypeObject || headers.IsNull() || headers.Get("entries").Type() != js.TypeFunction {
+	if headers.Type() != js.TypeObject || headers.IsNull() {
 		return ResponseHeader{}
+	}
+	if headers.Get("entries").Type() != js.TypeFunction {
+		return responseHeaderFromGet(headers)
 	}
 	it := headers.Call("entries")
 	if it.Type() != js.TypeObject || it.IsNull() || it.Get("next").Type() != js.TypeFunction {
@@ -155,6 +161,20 @@ func responseHeader(headers js.Value) ResponseHeader {
 			continue
 		}
 		values[name.String()] = append(values[name.String()], value.String())
+	}
+	return NewResponseHeader(values)
+}
+
+// responseHeaderFromGet reads getHeaderNames through headers.get, as the leaderboard client's transport did before #4462, or nothing when get is not a function.
+func responseHeaderFromGet(headers js.Value) ResponseHeader {
+	if headers.Get("get").Type() != js.TypeFunction {
+		return ResponseHeader{}
+	}
+	values := make(map[string][]string)
+	for _, name := range getHeaderNames {
+		if v := headers.Call("get", name); v.Type() == js.TypeString {
+			values[name] = []string{v.String()}
+		}
 	}
 	return NewResponseHeader(values)
 }
