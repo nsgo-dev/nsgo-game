@@ -21,6 +21,57 @@ type OBJExportOptions struct {
 	TextureNames map[int]string
 }
 
+func validateOBJFilename(s, label string, forbidLeadingDash bool) error {
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return fmt.Errorf("gltf: %s %q must not contain newline or NUL characters", label, s)
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return fmt.Errorf("gltf: %s must not be empty", label)
+	}
+	if forbidLeadingDash && strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("gltf: %s %q must not start with '-'", label, s)
+	}
+	return nil
+}
+
+func validateOBJMaterial(matIdx int, mat Material) error {
+	if !finite32(mat.BaseColorFactor.X) || !finite32(mat.BaseColorFactor.Y) || !finite32(mat.BaseColorFactor.Z) || !finite32(mat.BaseColorFactor.W) {
+		return fmt.Errorf("gltf: material %d baseColorFactor is not finite", matIdx)
+	}
+	if !finite32(mat.RoughnessFactor) || !finite32(mat.MetallicFactor) {
+		return fmt.Errorf("gltf: material %d roughnessFactor or metallicFactor is not finite", matIdx)
+	}
+	if !finite32(mat.EmissiveFactor.X) || !finite32(mat.EmissiveFactor.Y) || !finite32(mat.EmissiveFactor.Z) {
+		return fmt.Errorf("gltf: material %d emissiveFactor is not finite", matIdx)
+	}
+	checkRef := func(slot string, ref *TextureRef, checkScale bool) error {
+		if ref == nil {
+			return nil
+		}
+		if checkScale && !finite32(ref.Scale) {
+			return fmt.Errorf("gltf: material %d %s scale is not finite", matIdx, slot)
+		}
+		if ref.Transform != nil {
+			tr := ref.Transform
+			if !finite32(tr.Scale[0]) || !finite32(tr.Scale[1]) || !finite32(tr.Offset[0]) || !finite32(tr.Offset[1]) || !finite32(tr.Rotation) {
+				return fmt.Errorf("gltf: material %d %s texture transform is not finite", matIdx, slot)
+			}
+		}
+		return nil
+	}
+	if err := checkRef("baseColorTexture", mat.BaseColorTexture, false); err != nil {
+		return err
+	}
+	if err := checkRef("emissiveTexture", mat.EmissiveTexture, false); err != nil {
+		return err
+	}
+	if err := checkRef("normalTexture", mat.NormalTexture, true); err != nil {
+		return err
+	}
+	return nil
+}
+
 // ExportOBJ exports doc as Wavefront OBJ text and accompanying MTL text.
 // Node world transforms are baked into vertex positions and normals.
 // Texture V coordinates are flipped from glTF's top-left origin back to OBJ's
@@ -31,9 +82,20 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	mtlName := strings.TrimSpace(opt.MTLName)
-	if mtlName == "" {
-		mtlName = "materials.mtl"
+	mtlName := "materials.mtl"
+	if opt.MTLName != "" {
+		if err := validateOBJFilename(opt.MTLName, "OBJExportOptions.MTLName", false); err != nil {
+			return nil, nil, err
+		}
+		mtlName = strings.TrimSpace(opt.MTLName)
+	}
+	for imgIdx, texName := range opt.TextureNames {
+		if texName == "" {
+			continue
+		}
+		if err := validateOBJFilename(texName, fmt.Sprintf("OBJExportOptions.TextureNames[%d]", imgIdx), true); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	instances, err := collectExportInstances(doc)
@@ -77,11 +139,15 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 
 	// Assign unique sanitized MTL material names and build MTL bytes.
 	matNames := map[int]string{}
+	defaultMatName := ""
 	var mtlBuf bytes.Buffer
 	if len(usedMatOrder) > 0 {
 		taken := map[string]bool{}
 		for _, matIdx := range usedMatOrder {
 			mat := doc.Materials[matIdx]
+			if err := validateOBJMaterial(matIdx, mat); err != nil {
+				return nil, nil, err
+			}
 			base := sanitizeExportName(mat.Name, fmt.Sprintf("material_%d", matIdx))
 			name := base
 			for suffix := 1; taken[name]; suffix++ {
@@ -89,7 +155,15 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 			}
 			taken[name] = true
 			matNames[matIdx] = name
-			writeOBJMaterial(&mtlBuf, doc, name, mat, opt.TextureNames)
+			if err := writeOBJMaterial(&mtlBuf, doc, name, mat, opt.TextureNames); err != nil {
+				return nil, nil, err
+			}
+		}
+		// Reserve an undefined material name to reset usemtl back to default (-1)
+		// whenever an unmaterialed primitive follows a materialed one.
+		defaultMatName = "_default"
+		for suffix := 1; taken[defaultMatName]; suffix++ {
+			defaultMatName = fmt.Sprintf("_default_%d", suffix)
 		}
 	}
 
@@ -102,7 +176,8 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 	vOffset := uint32(1)
 	vtOffset := uint32(1)
 	vnOffset := uint32(1)
-	usedObjNames := map[string]int{}
+	takenObjNames := map[string]bool{}
+	activeMat := -1
 
 	for idx, inst := range instances {
 		mesh := doc.Meshes[inst.meshIdx]
@@ -117,10 +192,10 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 		}
 		baseName := sanitizeExportName(inst.name, fmt.Sprintf("mesh_%d", idx))
 		objName := baseName
-		if c := usedObjNames[baseName]; c > 0 {
-			objName = fmt.Sprintf("%s_%d", baseName, c)
+		for suffix := 1; takenObjNames[objName]; suffix++ {
+			objName = fmt.Sprintf("%s_%d", baseName, suffix)
 		}
-		usedObjNames[baseName]++
+		takenObjNames[objName] = true
 		fmt.Fprintf(&objBuf, "o %s\n", objName)
 
 		for _, prim := range mesh.Primitives {
@@ -152,6 +227,7 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 
 			primTris := primitiveTriangles(prim, inst.flipWinding)
 			primHasPerVertexNorm := len(prim.Normals) > 0
+			emittedVN := uint32(0)
 			if hasAnyNormals {
 				if primHasPerVertexNorm {
 					for _, n := range prim.Normals {
@@ -160,22 +236,31 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 							return nil, nil, err
 						}
 						fmt.Fprintf(&objBuf, "vn %s %s %s\n", formatFloat32(tn.X), formatFloat32(tn.Y), formatFloat32(tn.Z))
+						emittedVN++
 					}
-				} else if isTriangleMode(prim.Mode) && len(primTris) > 0 {
+				} else if isTriangleMode(prim.Mode) {
 					for _, tri := range primTris {
 						pa, pb, pc := transformedPos[tri[0]], transformedPos[tri[1]], transformedPos[tri[2]]
 						fn := faceNormal([3]float32{pa.X, pa.Y, pa.Z}, [3]float32{pb.X, pb.Y, pb.Z}, [3]float32{pc.X, pc.Y, pc.Z})
 						fmt.Fprintf(&objBuf, "vn %s %s %s\n", formatFloat32(fn[0]), formatFloat32(fn[1]), formatFloat32(fn[2]))
+						emittedVN++
 					}
 				} else {
 					for range vcount {
 						objBuf.WriteString("vn 0 1 0\n")
+						emittedVN++
 					}
 				}
 			}
 
 			if prim.Material >= 0 {
-				fmt.Fprintf(&objBuf, "usemtl %s\n", matNames[prim.Material])
+				if activeMat != prim.Material {
+					fmt.Fprintf(&objBuf, "usemtl %s\n", matNames[prim.Material])
+					activeMat = prim.Material
+				}
+			} else if activeMat >= 0 {
+				fmt.Fprintf(&objBuf, "usemtl %s\n", defaultMatName)
+				activeMat = -1
 			}
 
 			switch {
@@ -220,13 +305,7 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 			if hasAnyUVs {
 				vtOffset += uint32(vcount)
 			}
-			if hasAnyNormals {
-				if primHasPerVertexNorm || !isTriangleMode(prim.Mode) {
-					vnOffset += uint32(vcount)
-				} else {
-					vnOffset += uint32(len(primTris))
-				}
-			}
+			vnOffset += emittedVN
 		}
 	}
 
@@ -236,7 +315,7 @@ func ExportOBJ(doc *Document, opts ...OBJExportOptions) (objBytes, mtlBytes []by
 	return objBuf.Bytes(), nil, nil
 }
 
-func writeOBJMaterial(buf *bytes.Buffer, doc *Document, name string, mat Material, texNames map[int]string) {
+func writeOBJMaterial(buf *bytes.Buffer, doc *Document, name string, mat Material, texNames map[int]string) error {
 	if buf.Len() > 0 {
 		buf.WriteByte('\n')
 	}
@@ -250,29 +329,39 @@ func writeOBJMaterial(buf *bytes.Buffer, doc *Document, name string, mat Materia
 	fmt.Fprintf(buf, "d %s\n", formatFloat32(alpha))
 	fmt.Fprintf(buf, "Pr %s\n", formatFloat32(clamp01(mat.RoughnessFactor)))
 	fmt.Fprintf(buf, "Pm %s\n", formatFloat32(clamp01(mat.MetallicFactor)))
-	if mat.EmissiveFactor.X != 0 || mat.EmissiveFactor.Y != 0 || mat.EmissiveFactor.Z != 0 {
+	if mat.EmissiveFactor.X != 0 || mat.EmissiveFactor.Y != 0 || mat.EmissiveFactor.Z != 0 || mat.EmissiveTexture != nil {
 		fmt.Fprintf(buf, "Ke %s %s %s\n",
 			formatFloat32(clamp01(mat.EmissiveFactor.X)),
 			formatFloat32(clamp01(mat.EmissiveFactor.Y)),
 			formatFloat32(clamp01(mat.EmissiveFactor.Z)),
 		)
 	}
-	writeOBJMap(buf, doc, "map_Kd", mat.BaseColorTexture, 1, false, texNames)
-	writeOBJMap(buf, doc, "map_Ke", mat.EmissiveTexture, 1, false, texNames)
-	if mat.NormalTexture != nil {
-		writeOBJMap(buf, doc, "map_Bump", mat.NormalTexture, mat.NormalTexture.Scale, true, texNames)
+	if err := writeOBJMap(buf, doc, "map_Kd", mat.BaseColorTexture, 1, false, texNames); err != nil {
+		return err
 	}
+	if err := writeOBJMap(buf, doc, "map_Ke", mat.EmissiveTexture, 1, false, texNames); err != nil {
+		return err
+	}
+	if mat.NormalTexture != nil {
+		if err := writeOBJMap(buf, doc, "map_Bump", mat.NormalTexture, mat.NormalTexture.Scale, true, texNames); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func writeOBJMap(buf *bytes.Buffer, doc *Document, directive string, ref *TextureRef, bumpScale float32, isBump bool, texNames map[int]string) {
+func writeOBJMap(buf *bytes.Buffer, doc *Document, directive string, ref *TextureRef, bumpScale float32, isBump bool, texNames map[int]string) error {
 	if ref == nil || ref.TextureIndex < 0 || ref.TextureIndex >= len(doc.Textures) {
-		return
+		return nil
 	}
 	imgIdx := doc.Textures[ref.TextureIndex].ImageIndex()
 	if imgIdx < 0 || imgIdx >= len(doc.Images) {
-		return
+		return nil
 	}
-	fileName := objTextureFilename(doc.Images[imgIdx], imgIdx, texNames)
+	fileName, err := objTextureFilename(doc.Images[imgIdx], imgIdx, texNames)
+	if err != nil {
+		return err
+	}
 	buf.WriteString(directive)
 	if isBump && bumpScale != 1 && finite32(bumpScale) {
 		fmt.Fprintf(buf, " -bm %s", formatFloat32(bumpScale))
@@ -290,25 +379,35 @@ func writeOBJMap(buf *bytes.Buffer, doc *Document, directive string, ref *Textur
 		}
 	}
 	fmt.Fprintf(buf, " %s\n", fileName)
+	return nil
 }
 
-func objTextureFilename(img Image, imgIdx int, texNames map[int]string) string {
+func objTextureFilename(img Image, imgIdx int, texNames map[int]string) (string, error) {
 	if texNames != nil {
-		if custom := strings.TrimSpace(texNames[imgIdx]); custom != "" {
-			return custom
+		if custom := texNames[imgIdx]; custom != "" {
+			if err := validateOBJFilename(custom, fmt.Sprintf("OBJExportOptions.TextureNames[%d]", imgIdx), true); err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(custom), nil
 		}
 	}
 	if img.URI != "" && !strings.HasPrefix(img.URI, "data:") {
-		return img.URI
+		if err := validateOBJFilename(img.URI, fmt.Sprintf("image %d URI", imgIdx), true); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(img.URI), nil
 	}
 	ext := extForImageMime(img.MimeType)
 	if name := sanitizeExportName(img.Name, ""); name != "" {
-		if pathpkg.Ext(name) != "" {
-			return name
+		if strings.HasPrefix(name, "-") {
+			name = "tex_" + name
 		}
-		return name + ext
+		if pathpkg.Ext(name) != "" {
+			return name, nil
+		}
+		return name + ext, nil
 	}
-	return fmt.Sprintf("texture_%d%s", imgIdx, ext)
+	return fmt.Sprintf("texture_%d%s", imgIdx, ext), nil
 }
 
 func extForImageMime(mime string) string {

@@ -106,8 +106,7 @@ func ExportPLY(doc *Document, opts ...PLYExportOptions) ([]byte, error) {
 	}
 	for _, attrName := range slices.Sorted(maps.Keys(customComp)) {
 		comps := customComp[attrName]
-		base := strings.TrimPrefix(attrName, "_")
-		base = sanitizeExportName(base, attrName)
+		base := sanitizeExportName(strings.TrimPrefix(attrName, "_"), fmt.Sprintf("attr_%d", len(customCols)))
 		if comps == 1 {
 			propName := base
 			if takenProp[propName] {
@@ -144,12 +143,10 @@ func ExportPLY(doc *Document, opts ...PLYExportOptions) ([]byte, error) {
 			if len(prim.Positions) == 0 {
 				continue
 			}
-			baseVert := uint32(len(positions))
-
-			for i, p := range prim.Positions {
-				tp, err := transformExportPoint(inst.worldMat, p)
+			emitVertex := func(i int) error {
+				tp, err := transformExportPoint(inst.worldMat, prim.Positions[i])
 				if err != nil {
-					return nil, err
+					return err
 				}
 				positions = append(positions, [3]float32{tp.X, tp.Y, tp.Z})
 				if hasNormals {
@@ -157,7 +154,7 @@ func ExportPLY(doc *Document, opts ...PLYExportOptions) ([]byte, error) {
 					if len(prim.Normals) > 0 {
 						tn, err := transformExportNormal(inst.normalMat, prim.Normals[i])
 						if err != nil {
-							return nil, err
+							return err
 						}
 						n = tn
 					}
@@ -184,6 +181,29 @@ func ExportPLY(doc *Document, opts ...PLYExportOptions) ([]byte, error) {
 						val = ca.Data[i*ca.Components+col.compIndex]
 					}
 					customVals[ci] = append(customVals[ci], val)
+				}
+				return nil
+			}
+
+			if prim.Mode == ModePoints && len(prim.Indices) > 0 {
+				if uint64(len(positions))+uint64(len(prim.Indices)) > math.MaxUint32 {
+					return nil, errors.New("gltf: PLY vertex count exceeds uint32 maximum")
+				}
+				for _, idx := range prim.Indices {
+					if err := emitVertex(int(idx)); err != nil {
+						return nil, err
+					}
+				}
+				continue
+			}
+
+			if uint64(len(positions))+uint64(len(prim.Positions)) > math.MaxUint32 {
+				return nil, errors.New("gltf: PLY vertex count exceeds uint32 maximum")
+			}
+			baseVert := uint32(len(positions))
+			for i := range prim.Positions {
+				if err := emitVertex(i); err != nil {
+					return nil, err
 				}
 			}
 

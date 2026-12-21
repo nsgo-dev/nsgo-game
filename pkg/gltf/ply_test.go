@@ -297,6 +297,9 @@ func TestLoadPLYErrorsAndGuards(t *testing.T) {
 		{"binary nan", nanBin.Bytes(), "non-finite"},
 		{"binary double overflow", ovfBin.Bytes(), "overflows float32"},
 		{"binary negative list count", negList.Bytes(), "invalid vertex count"},
+		{"duplicate scalar property", []byte("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float x\nend_header\n0 0 0 0\n"), "duplicate property"},
+		{"duplicate list property", []byte("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nproperty list uchar int vertex_indices\nend_header\n"), "duplicate property"},
+		{"custom attr underscore collision", []byte("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float foo\nproperty float _foo\nend_header\n0 0 0 1 2\n"), "duplicate custom vertex attribute"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -308,6 +311,76 @@ func TestLoadPLYErrorsAndGuards(t *testing.T) {
 				t.Fatalf("error = %q, want substring %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadPLYEdgeCasesCRLFOrderObjInfoSignedColorsAndBudget(t *testing.T) {
+	// 1. CRLF (\r\n) header immediately followed by binary payload, with obj_info and face declared before vertex.
+	var crlfBuf bytes.Buffer
+	crlfBuf.WriteString("ply\r\n")
+	crlfBuf.WriteString("format binary_little_endian 1.0\r\n")
+	crlfBuf.WriteString("obj_info unit meters\r\n")
+	crlfBuf.WriteString("element face 1\r\n")
+	crlfBuf.WriteString("property list uchar int vertex_indices\r\n")
+	crlfBuf.WriteString("element vertex 3\r\n")
+	crlfBuf.WriteString("property float x\r\n")
+	crlfBuf.WriteString("property float y\r\n")
+	crlfBuf.WriteString("property float z\r\n")
+	crlfBuf.WriteString("property int8 red\r\n")
+	crlfBuf.WriteString("property int16 green\r\n")
+	crlfBuf.WriteString("property int32 blue\r\n")
+	crlfBuf.WriteString("end_header\r\n")
+	// Face record comes first!
+	crlfBuf.WriteByte(3)
+	_ = binary.Write(&crlfBuf, binary.LittleEndian, int32(0))
+	_ = binary.Write(&crlfBuf, binary.LittleEndian, int32(1))
+	_ = binary.Write(&crlfBuf, binary.LittleEndian, int32(2))
+	// 3 vertices with signed integer colors (int8=127 -> 1.0, int16=32767 -> 1.0, int32=-100 -> clamped to 0.0).
+	pts := [3][3]float32{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}
+	for _, p := range pts {
+		_ = binary.Write(&crlfBuf, binary.LittleEndian, p[0])
+		_ = binary.Write(&crlfBuf, binary.LittleEndian, p[1])
+		_ = binary.Write(&crlfBuf, binary.LittleEndian, p[2])
+		_ = binary.Write(&crlfBuf, binary.LittleEndian, int8(127))
+		_ = binary.Write(&crlfBuf, binary.LittleEndian, int16(32767))
+		_ = binary.Write(&crlfBuf, binary.LittleEndian, int32(-100))
+	}
+
+	doc, err := LoadPLYBytes(crlfBuf.Bytes())
+	if err != nil {
+		t.Fatalf("CRLF face-before-vertex PLY failed: %v", err)
+	}
+	prim := doc.Meshes[0].Primitives[0]
+	if prim.Mode != ModeTriangles || len(prim.Positions) != 3 || len(prim.Indices) != 3 {
+		t.Fatalf("prim = mode:%v pos:%d idx:%d", prim.Mode, len(prim.Positions), len(prim.Indices))
+	}
+	if prim.Positions[1] != (math3d.Vec3{X: 1, Y: 0, Z: 0}) {
+		t.Fatalf("pos[1] = %+v, want (1,0,0)", prim.Positions[1])
+	}
+	if c := prim.Colors0[0]; math.Abs(float64(c.X-1)) > 1e-6 || math.Abs(float64(c.Y-1)) > 1e-6 || c.Z != 0 || c.W != 1 {
+		t.Fatalf("signed color normalization = %+v, want (1, 1, 0, 1)", c)
+	}
+
+	// 2. Cumulative triangle-index budget DoS guard:
+	// Many large fan polygons with 3 vertices stay tiny on disk (~8 MB) if using uint8 indices,
+	// but expand to > maxPLYDecodedBytes (64 MiB) of uint32 triangle indices and must be rejected early.
+	const polyVerts = 60000
+	const faceCount = 100 // 100 * 59998 * 12 bytes ~= 71.9 MiB > 64 MiB
+	var dosBuf bytes.Buffer
+	dosBuf.WriteString("ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 100\nproperty list uint16 uint8 vertex_indices\nend_header\n")
+	for range 9 {
+		_ = binary.Write(&dosBuf, binary.LittleEndian, float32(0))
+	}
+	faceRecord := make([]byte, 2+polyVerts)
+	binary.LittleEndian.PutUint16(faceRecord[0:2], uint16(polyVerts))
+	for i := range polyVerts {
+		faceRecord[2+i] = byte(i % 3)
+	}
+	for range faceCount {
+		dosBuf.Write(faceRecord)
+	}
+	if _, err := LoadPLYBytes(dosBuf.Bytes()); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("fan-index DoS PLY err = %v, want decoded budget limit error", err)
 	}
 }
 

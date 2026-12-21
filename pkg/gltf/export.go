@@ -117,14 +117,19 @@ func collectExportInstances(doc *Document) ([]exportInstance, error) {
 
 	// Select scene roots.
 	var roots []int
-	if doc.Scene >= 0 {
-		if doc.Scene >= len(doc.Scenes) {
-			return nil, fmt.Errorf("gltf: default scene index %d out of range [0, %d)", doc.Scene, len(doc.Scenes))
+	if len(doc.Scenes) > 0 {
+		sceneIdx := doc.Scene
+		if sceneIdx < 0 {
+			sceneIdx = 0
 		}
-		roots = doc.Scenes[doc.Scene].Roots
-	} else if len(doc.Scenes) > 0 {
-		roots = doc.Scenes[0].Roots
+		if sceneIdx >= len(doc.Scenes) {
+			return nil, fmt.Errorf("gltf: default scene index %d out of range [0, %d)", sceneIdx, len(doc.Scenes))
+		}
+		roots = doc.Scenes[sceneIdx].Roots
 	} else {
+		if doc.Scene > 0 {
+			return nil, fmt.Errorf("gltf: default scene index %d out of range (document has no scenes)", doc.Scene)
+		}
 		for i := range n {
 			if parents[i] == -1 {
 				roots = append(roots, i)
