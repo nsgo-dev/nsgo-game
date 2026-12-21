@@ -22,8 +22,9 @@ import (
 // Version 10 added BodySnapshot.ChildMaterialIndices for per-child CompoundChild.Material.
 // Version 11 added NormalImpulse and TangentImpulse to ActiveContactSnapshot and ContactEventSnapshot.
 // Version 12 added static friction and friction and restitution combine modes on bodies, materials and static colliders, and WorldSnapshot.IgnoredStaticPairs.
-// Restore still reads version 1 through 11 snapshots and refuses any other version.
-const SnapshotVersion = 12
+// Version 13 added the static-collider fields (TriMeshID, HeightfieldID, VoxelID, Feature) to ActiveContactSnapshot and ContactEventSnapshot for contacts with triangle meshes, heightfields and voxel colliders.
+// Restore still reads version 1 through 12 snapshots and refuses any other version.
+const SnapshotVersion = 13
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -143,6 +144,11 @@ type ActiveContactSnapshot struct {
 	NormalImpulse  float32 `json:"normalImpulse,omitzero"`
 	TangentImpulse Vec3    `json:"tangentImpulse,omitzero"`
 	IsTrigger      bool    `json:"isTrigger,omitempty"`
+	// TriMeshID, HeightfieldID or VoxelID names the static collider BodyAID touches (KeyB is then that ID); all are zero for a body pair.
+	TriMeshID     int           `json:"triMeshID,omitempty"`
+	HeightfieldID int           `json:"heightfieldID,omitempty"`
+	VoxelID       int           `json:"voxelID,omitempty"`
+	Feature       StaticFeature `json:"feature,omitzero"`
 }
 
 // UnmarshalJSON defaults child indices to -1 when omitted in pre-compound v1 snapshots.
@@ -174,6 +180,11 @@ type ContactEventSnapshot struct {
 	NormalImpulse  float32          `json:"normalImpulse,omitzero"`
 	TangentImpulse Vec3             `json:"tangentImpulse,omitzero"`
 	IsTrigger      bool             `json:"isTrigger,omitempty"`
+	// TriMeshID, HeightfieldID or VoxelID names the static collider BodyAID touches; all are zero for a body pair.
+	TriMeshID     int           `json:"triMeshID,omitempty"`
+	HeightfieldID int           `json:"heightfieldID,omitempty"`
+	VoxelID       int           `json:"voxelID,omitempty"`
+	Feature       StaticFeature `json:"feature,omitzero"`
 }
 
 // UnmarshalJSON defaults ChildIndexA and ChildIndexB to -1 when omitted in pre-compound v1 snapshots.
@@ -1428,6 +1439,15 @@ func (w *World) Save() WorldSnapshot {
 				NormalImpulse:  rec.normalImpulse,
 				TangentImpulse: rec.tangentImpulse,
 				IsTrigger:      rec.isTrigger,
+				Feature:        rec.feature,
+			}
+			switch {
+			case rec.triMesh != nil:
+				snap.ActiveContacts[i].TriMeshID = rec.triMesh.ID
+			case rec.heightfield != nil:
+				snap.ActiveContacts[i].HeightfieldID = rec.heightfield.ID
+			case rec.voxel != nil:
+				snap.ActiveContacts[i].VoxelID = rec.voxel.ID
 			}
 		}
 	}
@@ -1447,6 +1467,15 @@ func (w *World) Save() WorldSnapshot {
 				NormalImpulse:  ev.NormalImpulse,
 				TangentImpulse: ev.TangentImpulse,
 				IsTrigger:      ev.IsTrigger,
+				Feature:        ev.Feature,
+			}
+			switch {
+			case ev.TriMesh != nil:
+				snap.ContactEvents[i].TriMeshID = ev.TriMesh.ID
+			case ev.Heightfield != nil:
+				snap.ContactEvents[i].HeightfieldID = ev.Heightfield.ID
+			case ev.Voxel != nil:
+				snap.ContactEvents[i].VoxelID = ev.Voxel.ID
 			}
 		}
 	}
@@ -2019,42 +2048,6 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		restoredCache[contactKey{a: c.BodyAID, b: c.BodyBID, childA: c.ChildA, childB: c.ChildB}] = cm
 	}
 
-	restoredActive := make(map[contactKey]activeContactRecord, len(snap.ActiveContacts))
-	for _, ac := range snap.ActiveContacts {
-		restoredActive[contactKey{a: ac.KeyA, b: ac.KeyB, childA: ac.KeyChildA, childB: ac.KeyChildB}] = activeContactRecord{
-			a:              lookupBody(ac.BodyAID),
-			b:              lookupBody(ac.BodyBID),
-			childA:         ac.ChildIndexA,
-			childB:         ac.ChildIndexB,
-			point:          ac.Point,
-			normal:         ac.Normal,
-			depth:          ac.Depth,
-			normalImpulse:  ac.NormalImpulse,
-			tangentImpulse: ac.TangentImpulse,
-			isTrigger:      ac.IsTrigger,
-		}
-	}
-
-	var restoredContactEvents []ContactEvent
-	if len(snap.ContactEvents) > 0 {
-		restoredContactEvents = make([]ContactEvent, len(snap.ContactEvents))
-		for i, ev := range snap.ContactEvents {
-			restoredContactEvents[i] = ContactEvent{
-				Kind:           ev.Kind,
-				BodyA:          lookupBody(ev.BodyAID),
-				BodyB:          lookupBody(ev.BodyBID),
-				ChildIndexA:    ev.ChildIndexA,
-				ChildIndexB:    ev.ChildIndexB,
-				Point:          ev.Point,
-				Normal:         ev.Normal,
-				Depth:          ev.Depth,
-				NormalImpulse:  ev.NormalImpulse,
-				TangentImpulse: ev.TangentImpulse,
-				IsTrigger:      ev.IsTrigger,
-			}
-		}
-	}
-
 	var restoredBreakEvents []JointBreakEvent
 	if len(snap.JointBreakEvents) > 0 {
 		restoredBreakEvents = make([]JointBreakEvent, len(snap.JointBreakEvents))
@@ -2291,6 +2284,86 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 	}
 
+	// Active contacts and events resolve their static colliders among the restored ones.
+	lookupTriMesh := func(id int) *TriMeshCollider {
+		if id == 0 {
+			return nil
+		}
+		for _, tm := range restoredTriMeshes {
+			if tm.ID == id {
+				return tm
+			}
+		}
+		return nil
+	}
+	lookupHeightfield := func(id int) *HeightfieldCollider {
+		if id == 0 {
+			return nil
+		}
+		for _, hf := range restoredHFs {
+			if hf.ID == id {
+				return hf
+			}
+		}
+		return nil
+	}
+	lookupVoxel := func(id int) *VoxelCollider {
+		if id == 0 {
+			return nil
+		}
+		for _, vc := range restoredVoxels {
+			if vc.ID == id {
+				return vc
+			}
+		}
+		return nil
+	}
+
+	restoredActive := make(map[contactKey]activeContactRecord, len(snap.ActiveContacts))
+	for _, ac := range snap.ActiveContacts {
+		rec := activeContactRecord{
+			a:              lookupBody(ac.BodyAID),
+			b:              lookupBody(ac.BodyBID),
+			childA:         ac.ChildIndexA,
+			childB:         ac.ChildIndexB,
+			point:          ac.Point,
+			normal:         ac.Normal,
+			depth:          ac.Depth,
+			normalImpulse:  ac.NormalImpulse,
+			tangentImpulse: ac.TangentImpulse,
+			isTrigger:      ac.IsTrigger,
+			triMesh:        lookupTriMesh(ac.TriMeshID),
+			heightfield:    lookupHeightfield(ac.HeightfieldID),
+			voxel:          lookupVoxel(ac.VoxelID),
+			feature:        ac.Feature,
+		}
+		restoredActive[contactKey{a: ac.KeyA, b: ac.KeyB, childA: ac.KeyChildA, childB: ac.KeyChildB, bKind: rec.colliderKind()}] = rec
+	}
+
+	var restoredContactEvents []ContactEvent
+	if len(snap.ContactEvents) > 0 {
+		restoredContactEvents = make([]ContactEvent, len(snap.ContactEvents))
+		for i, ev := range snap.ContactEvents {
+			restoredContactEvents[i] = ContactEvent{
+				Kind:           ev.Kind,
+				BodyA:          lookupBody(ev.BodyAID),
+				BodyB:          lookupBody(ev.BodyBID),
+				ChildIndexA:    ev.ChildIndexA,
+				ChildIndexB:    ev.ChildIndexB,
+				Point:          ev.Point,
+				Normal:         ev.Normal,
+				Depth:          ev.Depth,
+				NormalImpulse:  ev.NormalImpulse,
+				TangentImpulse: ev.TangentImpulse,
+				IsTrigger:      ev.IsTrigger,
+				TriMesh:        lookupTriMesh(ev.TriMeshID),
+				Heightfield:    lookupHeightfield(ev.HeightfieldID),
+				Voxel:          lookupVoxel(ev.VoxelID),
+				Feature:        ev.Feature,
+			}
+		}
+	}
+
 	w.Gravity = snap.Gravity
 	w.SolverIterations = snap.SolverIterations
 	w.Substeps = snap.Substeps
@@ -2407,6 +2480,9 @@ func (w *World) Checksum() uint64 {
 			hashVec3(&h, rec.normal)
 			h.WriteFloat32(rec.depth)
 			h.WriteBool(rec.isTrigger)
+			if k.bKind != staticNone {
+				hashStaticContact(&h, int(k.bKind), rec.feature)
+			}
 		}
 	} else {
 		h.WriteInt(0)
@@ -2425,6 +2501,10 @@ func (w *World) Checksum() uint64 {
 		hashVec3(&h, ev.Normal)
 		h.WriteFloat32(ev.Depth)
 		h.WriteBool(ev.IsTrigger)
+		if k, ok := eventContactKey(&ev); ok && k.bKind != staticNone {
+			h.WriteInt(k.b)
+			hashStaticContact(&h, int(k.bKind), ev.Feature)
+		}
 	}
 
 	h.WriteInt(len(w.jointBreakEvents))
@@ -2627,6 +2707,15 @@ func hashMaterialTable(h *detmath.Hasher, mats []*PhysicsMaterial) {
 		h.WriteFloat32(m.AngularDamping)
 		hashSurfaceExtras(h, m.StaticFriction, m.FrictionCombine, m.RestitutionCombine)
 	}
+}
+
+// hashStaticContact hashes the static collider kind and touched feature of a contact with a static collider; body pairs skip it so their checksums match snapshots from before static contacts were tracked.
+func hashStaticContact(h *detmath.Hasher, kind int, f StaticFeature) {
+	h.WriteInt(kind)
+	h.WriteInt(f.Triangle)
+	h.WriteInt(f.X)
+	h.WriteInt(f.Y)
+	h.WriteInt(f.Z)
 }
 
 func hashQuat(h *detmath.Hasher, q Quat) {

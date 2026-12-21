@@ -897,6 +897,42 @@ func (w *World) sweepFastBody(
 	// Remove approach velocity along the impact normal(s) with restitution.
 	impulse := w.resolveImpact3D(b, &best, targetSep, overrideRest, hasOverrideRest)
 
+	// Record static-collider CCD impacts so OnContact emits ContactEnter even if restitution rebounds the body clear on the same step, and add the impact impulse to the contact's event; best.n points from b toward the collider, so the event normal is its negation.
+	if best.body == nil && currentPairs != nil {
+		rec := activeContactRecord{
+			a:             b,
+			childA:        best.childA,
+			childB:        -1,
+			point:         best.point.vec3(),
+			normal:        best.n.neg().vec3().Norm(),
+			normalImpulse: impulse,
+		}
+		kind, id := staticNone, 0
+		switch {
+		case best.triMesh != nil:
+			kind, id = staticTriMesh, best.triMesh.ID
+			rec.triMesh = best.triMesh
+			rec.feature = StaticFeature{Triangle: best.subIdx}
+		case best.heightfield != nil:
+			kind, id = staticHeightfield, best.heightfield.ID
+			rec.heightfield = best.heightfield
+			rec.feature = StaticFeature{Triangle: best.subIdx % 2, X: best.cellX, Z: best.cellZ}
+		case best.voxel != nil:
+			kind, id = staticVoxel, best.voxel.ID
+			rec.voxel = best.voxel
+			rec.feature = StaticFeature{X: best.subIdx, Y: best.subY, Z: best.subZ}
+		}
+		if kind != staticNone {
+			key := staticContactKey(b.ID, best.childA, kind, id)
+			if prev, exists := currentPairs[key]; exists {
+				prev.normalImpulse += impulse
+				currentPairs[key] = prev
+			} else {
+				currentPairs[key] = rec
+			}
+		}
+	}
+
 	// Record body-body CCD impacts so OnContact emits ContactEnter even if restitution rebounds the body clear on the same step, and add the impact impulse to the pair's contact event.
 	if best.body != nil && currentPairs != nil {
 		key, swapped := canonicalContactKey(b.ID, best.childA, best.body.ID, best.childB)
@@ -1386,10 +1422,7 @@ func sweepHeightfieldCCD(
 		dir = delta.Scale(1 / dist)
 	}
 	he := bounds0.HalfExtents
-	triSeq := 0
-	hf.queryCellTriangles(swept, func(cx, cz int, tri Triangle) {
-		seq := triSeq
-		triSeq++
+	hf.queryCellTriangles(swept, func(cx, cz, half int, tri Triangle) {
 		tb := tri.Bounds()
 		if useRay {
 			maxDist := dist
@@ -1417,7 +1450,7 @@ func sweepHeightfieldCCD(
 				targetID:    hf.ID,
 				childA:      childA,
 				childB:      -1,
-				subIdx:      seq,
+				subIdx:      hf.triangleIndex(cx, cz, half),
 				heightfield: hf,
 				tri:         tri,
 				hasTri:      true,

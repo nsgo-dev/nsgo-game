@@ -276,6 +276,10 @@ func (w *World) wakeDisturbed(dtSec float32) {
 
 	if anySleeping {
 		processContact := func(rec activeContactRecord) {
+			if rec.colliderKind() != staticNone {
+				// Static-collider contacts have no partner body; removing a static collider wakes every dynamic body itself.
+				return
+			}
 			a, b := rec.a, rec.b
 			inA, inB := w.inWorld(a), w.inWorld(b)
 			if rec.isTrigger {
