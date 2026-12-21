@@ -327,8 +327,8 @@ m.ClearCellFlags(10, 6)
 网格查询方法：
 
 - `FlagsAt(col, row)` 返回该格在所有图层上合并后的 `TileFlags`（若存在单格覆盖则返回覆盖值）。
-- `TilesInRect(r, mask)` 按行主序返回所有与 `r` 重叠且满足 `mask`（`mask == 0` 表示任意非空瓦片）的 `[]TileHit`。每个格子采用半开区间 `[col*TileWidth, (col+1)*TileWidth) × [row*TileHeight, (row+1)*TileHeight)`。
-- `Raycast(from, to, mask)` 沿线段 `from -> to` 返回命中的第一个 `RaycastHit`（包含 `Col`、`Row`、`TileID`、`Flags`、`Point`、`Normal` 以及 `[0, 1]` 范围内的比例 `T`）。
+- `TilesInRect(r, mask)` 按行主序返回所有与 `r` 重叠且满足 `mask`（`mask == 0` 表示任意非空瓦片）的 `[]TileHit`，遵循 `Orientation` 与 `Origin`（正交地图采用半开矩形，等距与交错地图采用菱形，六边形地图采用六边形）。
+- `Raycast(from, to, mask)` 沿线段 `from -> to` 返回命中的第一个 `RaycastHit`（包含 `Col`、`Row`、`TileID`、`Flags`、`Point`、`Normal` 以及 `[0, 1]` 范围内的比例 `T`），遵循 `Orientation` 与 `Origin`。
 
 ```go
 if hit, ok := m.Raycast(enemyEye, playerPos, tilemap.TileSolid); ok {
@@ -341,7 +341,7 @@ if hit, ok := m.Raycast(enemyEye, playerPos, tilemap.TileSolid); ok {
 
 设置 `Orientation`（`OrientationOrthogonal`、`OrientationIsometric`、`OrientationStaggered` 或 `OrientationHexagonal`）以及 `StaggerAxis`（`StaggerY` / `StaggerX`）、`StaggerIndex`（`StaggerOdd` / `StaggerEven`）与 `HexSideLength`，即可投影并绘制菱形等距、交错等距以及尖顶/平顶六边形地图：
 
-- `TileOrigin(col, row)` 与 `TileToWorld(col, row)` 返回格子在世界空间中的包围盒原点与中心点，`WorldToTile(p)` 将格内任意世界坐标还原回 `(col, row)`。
+- `TileOrigin(col, row)` 与 `TileToWorld(col, row)` 返回格子在世界空间中的包围盒原点与中心点，`WorldToTile(p)` 将格内任意世界坐标还原回 `(col, row)`，`TilesInRect`、`Raycast`、`ChunkStream` 与 `world3d/tilemapstream.Streamer` 也统一遵循当前投影与 `Origin`。
 - `HexNeighbors(col, row)` 与 `HexDistance(c1, r1, c2, r2)` 针对两种交错轴与奇偶偏移计算精确的 6 邻格与立方距离；`OffsetToAxial(col, row)` 与 `AxialToOffset(q, r)` 在瓦片索引所用的偏移坐标与轴向坐标（如 [placement](placement.md) 的六边形格子）之间转换格子。
 - 需要在这类投影地图上做寻路或战术移动范围查询时，可将 `pathfind.TopologyFromTilemap(m)` 传入 [`game/pathfind`](pathfind.md#六边形与交错等距拓扑)（`AStar.Topology`、`AStar.MovementRange`、`ReachableCells`），或用 `pathfind.NewHexGrid(m)` 直接包装六边形地图供 [`pathfind.GraphSearch`](pathfind.md#通用图搜索六边形适配器与航点图) 使用（含范围内每格的最短路径重建）。
 - 需要在等距、交错等距与六边形地图上做视线计算与对齐瓦片轮廓的战争迷雾绘制时，可用 `fog.NewFromTilemap(m, tilemap.TileSolid)` 构建 [`game/fog`](fog.md)。

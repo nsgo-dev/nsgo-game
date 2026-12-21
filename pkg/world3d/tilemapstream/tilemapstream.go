@@ -8,9 +8,11 @@ package tilemapstream
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo-game/pkg/world3d"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // Config configures a Streamer that drives a sparse chunked tilemap.TileLayer
@@ -51,8 +53,6 @@ type Config struct {
 type Streamer struct {
 	cfg       Config
 	chunkSize int
-	chunkW    float64
-	chunkH    float64
 	streamer  *world3d.ChunkStreamer[*tilemap.Chunk]
 }
 
@@ -73,18 +73,14 @@ func New(cfg Config) (*Streamer, error) {
 		return nil, fmt.Errorf("tilemapstream: non-positive tile size %gx%g", cfg.Map.TileWidth, cfg.Map.TileHeight)
 	}
 	cs := layer.EffectiveChunkSize()
-	chunkW := float64(cs) * float64(cfg.Map.TileWidth)
-	chunkH := float64(cs) * float64(cfg.Map.TileHeight)
 
 	ts := &Streamer{
 		cfg:       cfg,
 		chunkSize: cs,
-		chunkW:    chunkW,
-		chunkH:    chunkH,
 	}
 
 	ts.streamer = world3d.NewChunkStreamer(world3d.ChunkStreamerConfig[*tilemap.Chunk]{
-		ChunkSize:               chunkW,
+		ChunkSize:               float64(cs),
 		LoadRadius:              cfg.LoadRadius,
 		UnloadRadius:            cfg.UnloadRadius,
 		MaxIntegrationsPerFrame: cfg.MaxIntegrationsPerFrame,
@@ -181,17 +177,31 @@ func (s *Streamer) saveChunk(ch *tilemap.Chunk) error {
 	return nil
 }
 
-// Update advances chunk streaming for a 2D world position (worldX, worldY) in tilemap world points.
+// Update advances chunk streaming for a 2D world position (worldX, worldY) in tilemap world points,
+// honoring the map's Orientation and Origin.
 func (s *Streamer) Update(worldX, worldY float64) {
 	if s == nil || s.streamer == nil {
 		return
 	}
-	// Scale Y into ChunkStreamer's uniform square-chunk Z axis so non-square tiles (TileWidth != TileHeight) map accurately.
-	scaledY := worldY
-	if s.chunkH > 0 && s.chunkH != s.chunkW {
-		scaledY = worldY * (s.chunkW / s.chunkH)
+	if math.IsNaN(worldX) || math.IsInf(worldX, 0) || math.IsNaN(worldY) || math.IsInf(worldY, 0) {
+		s.streamer.Update(world3d.WorldPos64{X: worldX, Z: worldY})
+		return
 	}
-	s.streamer.Update(world3d.WorldPos64{X: worldX, Z: scaledY})
+	m := s.cfg.Map
+	if m == nil || m.TileWidth <= 0 || m.TileHeight <= 0 {
+		return
+	}
+	var tx, tz float64
+	switch m.Orientation {
+	case tilemap.OrientationIsometric, tilemap.OrientationStaggered, tilemap.OrientationHexagonal:
+		col, row := m.WorldToTile(core.Point{X: core.Points(worldX), Y: core.Points(worldY)})
+		tx = float64(col) + 0.5
+		tz = float64(row) + 0.5
+	default:
+		tx = (worldX - float64(m.Origin.X)) / float64(m.TileWidth)
+		tz = (worldY - float64(m.Origin.Y)) / float64(m.TileHeight)
+	}
+	s.streamer.Update(world3d.WorldPos64{X: tx, Z: tz})
 }
 
 // Streamer returns the underlying world3d.ChunkStreamer[*tilemap.Chunk].

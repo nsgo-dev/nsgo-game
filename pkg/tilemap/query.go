@@ -259,9 +259,10 @@ func (m *Tilemap) cellMatchUnbounded(col, row int, mask TileFlags) (tileID uint3
 
 // TilesInRect returns every map cell overlapping r whose flags match mask (or every non-empty cell when mask == 0), in row-major order.
 //
-// Cells are half-open [col*TileWidth, (col+1)*TileWidth) x [row*TileHeight, (row+1)*TileHeight), so a rectangle touching an adjacent tile's edge or corner does not include it.
+// Cells are tested against their exact projected geometry (half-open rectangles for orthogonal maps, diamonds for isometric and staggered maps,
+// and hexagons for hexagonal maps), so a rectangle merely touching an adjacent tile's edge or vertex does not include it.
 func (m *Tilemap) TilesInRect(r core.Bounds, mask TileFlags) []TileHit {
-	if m.TileWidth <= 0 || m.TileHeight <= 0 || r.Size.Width <= 0 || r.Size.Height <= 0 {
+	if m.TileWidth <= 0 || m.TileHeight <= 0 || !(r.Size.Width > 0 && r.Size.Height > 0) {
 		return nil
 	}
 	unbounded := m.hasChunkedLayer()
@@ -278,6 +279,11 @@ func (m *Tilemap) TilesInRect(r core.Bounds, mask TileFlags) []TileHit {
 		}
 		boundMinCol, boundMinRow = 0, 0
 		boundMaxCol, boundMaxRow = m.Width-1, m.Height-1
+	}
+
+	switch m.Orientation {
+	case OrientationIsometric, OrientationStaggered, OrientationHexagonal:
+		return m.tilesInRectProjected(r, mask, unbounded, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
 	}
 
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)
@@ -324,6 +330,9 @@ func (m *Tilemap) TilesInRect(r core.Bounds, mask TileFlags) []TileHit {
 }
 
 // Raycast traces the line segment from -> to and returns the first tile matching mask (or any non-empty tile when mask == 0).
+//
+// Raycast honors the map's Orientation (orthogonal, isometric, staggered, and hexagonal), StaggerAxis, StaggerIndex, HexSideLength, and Origin,
+// returning the world-space hit point, outward unit edge normal, and segment fraction T in [0, 1].
 func (m *Tilemap) Raycast(from, to core.Point, mask TileFlags) (RaycastHit, bool) {
 	if m.TileWidth <= 0 || m.TileHeight <= 0 {
 		return RaycastHit{}, false
@@ -342,6 +351,13 @@ func (m *Tilemap) Raycast(from, to core.Point, mask TileFlags) (RaycastHit, bool
 		}
 		boundMinCol, boundMinRow = 0, 0
 		boundMaxCol, boundMaxRow = m.Width-1, m.Height-1
+	}
+
+	switch m.Orientation {
+	case OrientationIsometric, OrientationStaggered:
+		return m.raycastDiamond(from, to, mask, unbounded, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
+	case OrientationHexagonal:
+		return m.raycastHex(from, to, mask, unbounded, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
 	}
 
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)
@@ -578,4 +594,1013 @@ func sign32(v float64) float32 {
 		return -1
 	}
 	return 0
+}
+
+func signInt(v float64) int {
+	if v > 0 {
+		return 1
+	}
+	if v < 0 {
+		return -1
+	}
+	return 0
+}
+
+func isFinitePoint(p core.Point) bool {
+	return !math.IsNaN(float64(p.X)) && !math.IsInf(float64(p.X), 0) &&
+		!math.IsNaN(float64(p.Y)) && !math.IsInf(float64(p.Y), 0)
+}
+
+func snapInt(v, tol float64) (float64, bool) {
+	r := math.Round(v)
+	if math.Abs(v-r) <= tol {
+		return r, true
+	}
+	return v, false
+}
+
+func slabInterval(from, dir, minB, maxB float64) (t0, t1 float64, ok bool) {
+	if dir == 0 {
+		if from < minB || from >= maxB {
+			return 0, 0, false
+		}
+		return math.Inf(-1), math.Inf(1), true
+	}
+	a, b := (minB-from)/dir, (maxB-from)/dir
+	if a > b {
+		a, b = b, a
+	}
+	return a, b, true
+}
+
+func (m *Tilemap) tilesInRectProjected(r core.Bounds, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) []TileHit {
+	if !isFinitePoint(r.Origin) || math.IsInf(float64(r.Size.Width), 0) || math.IsInf(float64(r.Size.Height), 0) {
+		return nil
+	}
+	tw, th := float64(m.TileWidth), float64(m.TileHeight)
+	hw, hh := tw/2, th/2
+	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
+	minX := float64(r.Origin.X) - ox
+	maxX := minX + float64(r.Size.Width)
+	minY := float64(r.Origin.Y) - oy
+	maxY := minY + float64(r.Size.Height)
+
+	wb := m.projectedTileRangeBounds(boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
+	wbMinX := float64(wb.Origin.X)
+	wbMaxX := wbMinX + float64(wb.Size.Width)
+	wbMinY := float64(wb.Origin.Y)
+	wbMaxY := wbMinY + float64(wb.Size.Height)
+	if maxX <= wbMinX || minX >= wbMaxX || maxY <= wbMinY || minY >= wbMaxY {
+		return nil
+	}
+
+	qMinX := max(minX, wbMinX)
+	qMaxX := min(maxX, wbMaxX)
+	qMinY := max(minY, wbMinY)
+	qMaxY := min(maxY, wbMaxY)
+
+	c0, r0 := m.WorldToTile(core.Point{X: core.Points(ox + qMinX), Y: core.Points(oy + qMinY)})
+	c1, r1 := m.WorldToTile(core.Point{X: core.Points(ox + qMaxX), Y: core.Points(oy + qMinY)})
+	c2, r2 := m.WorldToTile(core.Point{X: core.Points(ox + qMinX), Y: core.Points(oy + qMaxY)})
+	c3, r3 := m.WorldToTile(core.Point{X: core.Points(ox + qMaxX), Y: core.Points(oy + qMaxY)})
+
+	candMinCol := max(boundMinCol, min(c0, c1, c2, c3)-2)
+	candMaxCol := min(boundMaxCol, max(c0, c1, c2, c3)+2)
+	candMinRow := max(boundMinRow, min(r0, r1, r2, r3)-2)
+	candMaxRow := min(boundMaxRow, max(r0, r1, r2, r3)+2)
+	if candMinCol > candMaxCol || candMinRow > candMaxRow {
+		return nil
+	}
+
+	rcx := 0.5 * (minX + maxX)
+	rcy := 0.5 * (minY + maxY)
+	rhx := 0.5 * (maxX - minX)
+	rhy := 0.5 * (maxY - minY)
+
+	// SAT slanted-axis weights (ax, ay) for the two diagonal normal directions (ax, +ay) and (ax, -ay).
+	// For diamonds: (hh, hw). For pointy-top hex: ((th-s)/2, hw). For flat-top hex: (hh, (tw-s)/2).
+	var satAX, satAY float64
+	if m.Orientation == OrientationHexagonal {
+		s := m.hexSide()
+		if m.StaggerAxis == StaggerX {
+			if s > tw {
+				s = tw
+			}
+			satAX = hh
+			satAY = (tw - s) / 2
+		} else {
+			if s > th {
+				s = th
+			}
+			satAX = (th - s) / 2
+			satAY = hw
+		}
+	} else {
+		satAX = hh
+		satAY = hw
+	}
+	satLimit := rhx*satAX + rhy*satAY + hw*hh
+	satTol := 1e-12 * satLimit
+
+	var hits []TileHit
+	for row := candMinRow; row <= candMaxRow; row++ {
+		for col := candMinCol; col <= candMaxCol; col++ {
+			tx, ty := m.tileOrigin(col, row)
+			ftx, fty := float64(tx), float64(ty)
+			if maxX <= ftx || minX >= ftx+tw || maxY <= fty || minY >= fty+th {
+				continue
+			}
+			sdx := rcx - (ftx + hw)
+			sdy := rcy - (fty + hh)
+			if math.Abs(sdx*satAX+sdy*satAY) >= satLimit-satTol || math.Abs(sdx*satAX-sdy*satAY) >= satLimit-satTol {
+				continue
+			}
+			id, flags, ok := m.cellMatch(col, row, mask, unbounded)
+			if !ok {
+				continue
+			}
+			hits = append(hits, TileHit{
+				Col:    col,
+				Row:    row,
+				TileID: id,
+				Flags:  flags,
+				Bounds: core.Bounds{
+					Origin: core.Point{
+						X: m.Origin.X + core.Points(tx),
+						Y: m.Origin.Y + core.Points(ty),
+					},
+					Size: core.Size{
+						Width:  core.Points(m.TileWidth),
+						Height: core.Points(m.TileHeight),
+					},
+				},
+			})
+		}
+	}
+	return hits
+}
+
+func (m *Tilemap) diamondLatticeOriginOffset() (offX, offY float64) {
+	if m.Orientation != OrientationStaggered || m.StaggerIndex != StaggerEven {
+		return 0, 0
+	}
+	if m.StaggerAxis == StaggerX {
+		return 0, float64(m.TileHeight) / 2
+	}
+	return float64(m.TileWidth) / 2, 0
+}
+
+func (m *Tilemap) diamondCellToLattice(col, row int) (a, b int) {
+	if m.Orientation == OrientationIsometric {
+		return col, row
+	}
+	if m.StaggerAxis == StaggerX {
+		if m.StaggerIndex == StaggerEven {
+			return row + ((col - (col & 1)) >> 1), row - ((col + (col & 1)) >> 1)
+		}
+		return row + ((col + (col & 1)) >> 1), row - ((col - (col & 1)) >> 1)
+	}
+	if m.StaggerIndex == StaggerEven {
+		return col + ((row - (row & 1)) >> 1), ((row + (row & 1)) >> 1) - col
+	}
+	return col + ((row + (row & 1)) >> 1), ((row - (row & 1)) >> 1) - col
+}
+
+func (m *Tilemap) diamondLatticeToCell(a, b int) (col, row int) {
+	if m.Orientation == OrientationIsometric {
+		return a, b
+	}
+	if m.StaggerAxis == StaggerX {
+		col = a - b
+		if m.StaggerIndex == StaggerEven {
+			return col, (a + b + (col & 1)) >> 1
+		}
+		return col, (a + b - (col & 1)) >> 1
+	}
+	row = a + b
+	if m.StaggerIndex == StaggerEven {
+		return (a - b + (row & 1)) >> 1, row
+	}
+	return (a - b - (row & 1)) >> 1, row
+}
+
+func (m *Tilemap) raycastDiamond(from, to core.Point, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) (RaycastHit, bool) {
+	if !isFinitePoint(from) || !isFinitePoint(to) {
+		return RaycastHit{}, false
+	}
+	tw, th := float64(m.TileWidth), float64(m.TileHeight)
+	hw := tw / 2
+	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
+	fromX, fromY := float64(from.X)-ox, float64(from.Y)-oy
+	dx := float64(to.X) - float64(from.X)
+	dy := float64(to.Y) - float64(from.Y)
+
+	offX, offY := m.diamondLatticeOriginOffset()
+	a0 := (fromX-offX-hw)/tw + (fromY-offY)/th
+	b0 := (fromY-offY)/th - (fromX-offX-hw)/tw
+	da := dx/tw + dy/th
+	db := dy/th - dx/tw
+
+	const eps = 1e-12
+	inBounds := func(col, row int) bool {
+		return col >= boundMinCol && col <= boundMaxCol && row >= boundMinRow && row <= boundMaxRow
+	}
+
+	if dx == 0 && dy == 0 {
+		aSnap, onA := snapInt(a0, max(1.0, math.Abs(a0))*eps)
+		bSnap, onB := snapInt(b0, max(1.0, math.Abs(b0))*eps)
+		var a, b int
+		if onA {
+			a = int(aSnap)
+		} else {
+			a = int(math.Floor(a0))
+		}
+		if onB {
+			b = int(bSnap)
+		} else {
+			b = int(math.Floor(b0))
+		}
+		col, row := m.diamondLatticeToCell(a, b)
+		if !inBounds(col, row) {
+			return RaycastHit{}, false
+		}
+		if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+			return RaycastHit{
+				Col: col, Row: row, TileID: id, Flags: flags,
+				Point: from, T: 0,
+			}, true
+		}
+		return RaycastHit{}, false
+	}
+
+	var minLatA, maxLatA, minLatB, maxLatB int
+	if m.Orientation == OrientationIsometric {
+		minLatA, maxLatA = boundMinCol, boundMaxCol
+		minLatB, maxLatB = boundMinRow, boundMaxRow
+	} else {
+		minLatA, minLatB = math.MaxInt, math.MaxInt
+		maxLatA, maxLatB = math.MinInt, math.MinInt
+		cols := [4]int{boundMinCol, min(boundMinCol+1, boundMaxCol), max(boundMaxCol-1, boundMinCol), boundMaxCol}
+		rows := [4]int{boundMinRow, min(boundMinRow+1, boundMaxRow), max(boundMaxRow-1, boundMinRow), boundMaxRow}
+		for _, r := range rows {
+			for _, c := range cols {
+				la, lb := m.diamondCellToLattice(c, r)
+				minLatA = min(minLatA, la)
+				maxLatA = max(maxLatA, la)
+				minLatB = min(minLatB, lb)
+				maxLatB = max(maxLatB, lb)
+			}
+		}
+	}
+
+	t0a, t1a, okA := slabInterval(a0, da, float64(minLatA), float64(maxLatA+1))
+	if !okA {
+		return RaycastHit{}, false
+	}
+	t0b, t1b, okB := slabInterval(b0, db, float64(minLatB), float64(maxLatB+1))
+	if !okB {
+		return RaycastHit{}, false
+	}
+	t0 := max(t0a, t0b)
+	t1 := min(t1a, t1b)
+
+	if m.Orientation == OrientationStaggered {
+		wb := m.projectedTileRangeBounds(boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
+		wbMinX := float64(wb.Origin.X)
+		wbMaxX := wbMinX + float64(wb.Size.Width)
+		wbMinY := float64(wb.Origin.Y)
+		wbMaxY := wbMinY + float64(wb.Size.Height)
+		t0x, t1x, okX := slabInterval(fromX, dx, wbMinX, wbMaxX)
+		if !okX {
+			return RaycastHit{}, false
+		}
+		t0y, t1y, okY := slabInterval(fromY, dy, wbMinY, wbMaxY)
+		if !okY {
+			return RaycastHit{}, false
+		}
+		t0 = max(t0, max(t0x, t0y))
+		t1 = min(t1, min(t1x, t1y))
+	}
+
+	if t0 >= t1 {
+		return RaycastHit{}, false
+	}
+	tEnter := max(0.0, t0)
+	tExit := min(1.0, t1)
+	if tEnter > tExit || tExit <= 0 {
+		return RaycastHit{}, false
+	}
+
+	invDiag := 1.0 / math.Hypot(tw, th)
+	nMagX := float32(th * invDiag)
+	nMagY := float32(tw * invDiag)
+	faceNormalA := func(stepA int) core.Point {
+		s := float32(stepA)
+		return core.Point{X: core.Points(-s * nMagX), Y: core.Points(-s * nMagY)}
+	}
+	faceNormalB := func(stepB int) core.Point {
+		s := float32(stepB)
+		return core.Point{X: core.Points(s * nMagX), Y: core.Points(-s * nMagY)}
+	}
+	vertexNormal := func(stepA, stepB int) core.Point {
+		if stepA == stepB {
+			return core.Point{X: 0, Y: core.Points(-stepA)}
+		}
+		return core.Point{X: core.Points(-stepA), Y: 0}
+	}
+
+	pa := a0 + tEnter*da
+	pb := b0 + tEnter*db
+	var a, b int
+	var enteredA, enteredB bool
+
+	if m.Orientation == OrientationIsometric && tEnter > 0 && t0a >= t0b-eps {
+		if da > 0 {
+			a = minLatA
+		} else {
+			a = maxLatA
+		}
+		enteredA = da != 0
+	} else {
+		paSnap, onA := snapInt(pa, max(1.0, math.Abs(pa))*eps)
+		if onA {
+			if da < 0 {
+				a = int(paSnap) - 1
+				enteredA = true
+			} else if da > 0 {
+				a = int(paSnap)
+				enteredA = true
+			} else {
+				a = int(paSnap)
+			}
+		} else {
+			a = int(math.Floor(pa))
+		}
+		a = min(max(a, minLatA), maxLatA)
+	}
+
+	if m.Orientation == OrientationIsometric && tEnter > 0 && t0b >= t0a-eps {
+		if db > 0 {
+			b = minLatB
+		} else {
+			b = maxLatB
+		}
+		enteredB = db != 0
+	} else {
+		pbSnap, onB := snapInt(pb, max(1.0, math.Abs(pb))*eps)
+		if onB {
+			if db < 0 {
+				b = int(pbSnap) - 1
+				enteredB = true
+			} else if db > 0 {
+				b = int(pbSnap)
+				enteredB = true
+			} else {
+				b = int(pbSnap)
+			}
+		} else {
+			b = int(math.Floor(pb))
+		}
+		b = min(max(b, minLatB), maxLatB)
+	}
+
+	if col, row := m.diamondLatticeToCell(a, b); inBounds(col, row) {
+		if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+			var norm core.Point
+			switch {
+			case enteredA && enteredB:
+				norm = vertexNormal(signInt(da), signInt(db))
+			case enteredA:
+				norm = faceNormalA(signInt(da))
+			case enteredB:
+				norm = faceNormalB(signInt(db))
+			}
+			return RaycastHit{
+				Col: col, Row: row, TileID: id, Flags: flags,
+				Point:  core.Point{X: core.Points(ox + fromX + tEnter*dx), Y: core.Points(oy + fromY + tEnter*dy)},
+				Normal: norm,
+				T:      float32(tEnter),
+			}, true
+		}
+	}
+
+	var stepA, stepB int
+	tDeltaA, tMaxA := math.Inf(1), math.Inf(1)
+	if da > 0 {
+		stepA = 1
+		tDeltaA = 1.0 / da
+		tMaxA = (float64(a+1) - a0) / da
+	} else if da < 0 {
+		stepA = -1
+		tDeltaA = -1.0 / da
+		tMaxA = (float64(a) - a0) / da
+	}
+
+	tDeltaB, tMaxB := math.Inf(1), math.Inf(1)
+	if db > 0 {
+		stepB = 1
+		tDeltaB = 1.0 / db
+		tMaxB = (float64(b+1) - b0) / db
+	} else if db < 0 {
+		stepB = -1
+		tDeltaB = -1.0 / db
+		tMaxB = (float64(b) - b0) / db
+	}
+
+	for {
+		t := min(tMaxA, tMaxB)
+		if t > tExit+eps {
+			return RaycastHit{}, false
+		}
+		tc := min(t, 1.0)
+		hitPt := core.Point{
+			X: core.Points(ox + fromX + tc*dx),
+			Y: core.Points(oy + fromY + tc*dy),
+		}
+
+		if math.Abs(tMaxA-tMaxB) <= eps {
+			colA, rowA := m.diamondLatticeToCell(a+stepA, b)
+			colB, rowB := m.diamondLatticeToCell(a, b+stepB)
+			var idA uint32
+			var flagsA TileFlags
+			hitA := false
+			if inBounds(colA, rowA) {
+				idA, flagsA, hitA = m.cellMatch(colA, rowA, mask, unbounded)
+			}
+			hitB := false
+			if inBounds(colB, rowB) {
+				_, _, hitB = m.cellMatch(colB, rowB, mask, unbounded)
+			}
+			if hitA && hitB {
+				return RaycastHit{
+					Col: colA, Row: rowA, TileID: idA, Flags: flagsA,
+					Point:  hitPt,
+					Normal: faceNormalA(stepA),
+					T:      float32(tc),
+				}, true
+			}
+			a += stepA
+			b += stepB
+			tMaxA += tDeltaA
+			tMaxB += tDeltaB
+			if a < minLatA || a > maxLatA || b < minLatB || b > maxLatB {
+				return RaycastHit{}, false
+			}
+			if col, row := m.diamondLatticeToCell(a, b); inBounds(col, row) {
+				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+					return RaycastHit{
+						Col: col, Row: row, TileID: id, Flags: flags,
+						Point:  hitPt,
+						Normal: vertexNormal(stepA, stepB),
+						T:      float32(tc),
+					}, true
+				}
+			}
+		} else if tMaxA < tMaxB {
+			a += stepA
+			tMaxA += tDeltaA
+			if a < minLatA || a > maxLatA {
+				return RaycastHit{}, false
+			}
+			if col, row := m.diamondLatticeToCell(a, b); inBounds(col, row) {
+				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+					return RaycastHit{
+						Col: col, Row: row, TileID: id, Flags: flags,
+						Point:  hitPt,
+						Normal: faceNormalA(stepA),
+						T:      float32(tc),
+					}, true
+				}
+			}
+		} else {
+			b += stepB
+			tMaxB += tDeltaB
+			if b < minLatB || b > maxLatB {
+				return RaycastHit{}, false
+			}
+			if col, row := m.diamondLatticeToCell(a, b); inBounds(col, row) {
+				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+					return RaycastHit{
+						Col: col, Row: row, TileID: id, Flags: flags,
+						Point:  hitPt,
+						Normal: faceNormalB(stepB),
+						T:      float32(tc),
+					}, true
+				}
+			}
+		}
+	}
+}
+
+type hexRayGeom struct {
+	normals    [6][2]float64
+	dists      [6]float64
+	steps      [6][2]int
+	tw, th     float64
+	rawSide    float64
+	flatTop    bool
+	staggerEvn bool
+	collinear  bool
+}
+
+func (m *Tilemap) newHexRayGeom() hexRayGeom {
+	tw, th := float64(m.TileWidth), float64(m.TileHeight)
+	hw, hh := tw/2, th/2
+	rawSide := m.hexSide()
+	g := hexRayGeom{
+		tw:         tw,
+		th:         th,
+		rawSide:    rawSide,
+		flatTop:    m.StaggerAxis == StaggerX,
+		staggerEvn: m.StaggerIndex == StaggerEven,
+	}
+	if g.flatTop {
+		s := min(rawSide, tw)
+		hx := (tw - s) / 2
+		g.collinear = hx <= 1e-12
+		diagLen := math.Hypot(hh, hx)
+		nxD, nyD := hh/diagLen, hx/diagLen
+		dDiag := (hw * hh) / diagLen
+		g.normals = [6][2]float64{
+			{0, -1},
+			{nxD, -nyD},
+			{nxD, nyD},
+			{0, 1},
+			{-nxD, nyD},
+			{-nxD, -nyD},
+		}
+		g.dists = [6]float64{hh, dDiag, dDiag, hh, dDiag, dDiag}
+		g.steps = [6][2]int{
+			{0, -1},
+			{1, -1},
+			{1, 0},
+			{0, 1},
+			{-1, 1},
+			{-1, 0},
+		}
+		return g
+	}
+	s := min(rawSide, th)
+	hy := (th - s) / 2
+	g.collinear = hy <= 1e-12
+	diagLen := math.Hypot(hy, hw)
+	nxD, nyD := hy/diagLen, hw/diagLen
+	dDiag := (hw * hh) / diagLen
+	g.normals = [6][2]float64{
+		{nxD, -nyD},
+		{1, 0},
+		{nxD, nyD},
+		{-nxD, nyD},
+		{-1, 0},
+		{-nxD, -nyD},
+	}
+	g.dists = [6]float64{dDiag, hw, dDiag, dDiag, hw, dDiag}
+	g.steps = [6][2]int{
+		{1, -1},
+		{1, 0},
+		{0, 1},
+		{-1, 1},
+		{-1, 0},
+		{0, -1},
+	}
+	return g
+}
+
+func (g *hexRayGeom) center(q, r int) (cx, cy float64) {
+	if g.flatTop {
+		colW := (g.tw + g.rawSide) / 2
+		y0 := g.th / 2
+		if g.staggerEvn {
+			y0 = g.th
+		}
+		return g.tw/2 + float64(q)*colW, y0 + (float64(r)+0.5*float64(q))*g.th
+	}
+	rowH := (g.th + g.rawSide) / 2
+	x0 := g.tw / 2
+	if g.staggerEvn {
+		x0 = g.tw
+	}
+	return x0 + (float64(q)+0.5*float64(r))*g.tw, g.th/2 + float64(r)*rowH
+}
+
+func (g *hexRayGeom) initialAxial(px, py float64) (q, r int) {
+	if g.flatTop {
+		colW := (g.tw + g.rawSide) / 2
+		if colW <= 0 {
+			return 0, 0
+		}
+		y0 := g.th / 2
+		if g.staggerEvn {
+			y0 = g.th
+		}
+		qf := (px - g.tw/2) / colW
+		rf := (py-y0)/g.th - 0.5*qf
+		return cubeRound(qf, rf)
+	}
+	rowH := (g.th + g.rawSide) / 2
+	if rowH <= 0 {
+		return 0, 0
+	}
+	x0 := g.tw / 2
+	if g.staggerEvn {
+		x0 = g.tw
+	}
+	rf := (py - g.th/2) / rowH
+	qf := (px-x0)/g.tw - 0.5*rf
+	return cubeRound(qf, rf)
+}
+
+func isHexOwnerEdge(n [2]float64) bool {
+	return n[1] < -1e-12 || (math.Abs(n[1]) <= 1e-12 && n[0] < 0)
+}
+
+func normalizeVec2(nx, ny float64) core.Point {
+	l := math.Hypot(nx, ny)
+	if l <= 0 {
+		return core.Point{}
+	}
+	return core.Point{X: core.Points(nx / l), Y: core.Points(ny / l)}
+}
+
+// containsPoint reports whether local point (px, py) lies inside hex (q, r) using half-open edge ownership.
+func (g *hexRayGeom) containsPoint(q, r int, px, py, posEps float64) bool {
+	cx, cy := g.center(q, r)
+	lx, ly := px-cx, py-cy
+	for e := range 6 {
+		n := g.normals[e]
+		diff := g.dists[e] - (lx*n[0] + ly*n[1])
+		if diff < -posEps {
+			return false
+		}
+		if math.Abs(diff) <= posEps && !isHexOwnerEdge(n) {
+			return false
+		}
+	}
+	return true
+}
+
+// clipRay intersects the infinite ray P(u) = (p0x + u*dx, p0y + u*dy) against hex (q, r).
+func (g *hexRayGeom) clipRay(q, r int, p0x, p0y, dx, dy, posEps, dirEps, tEps float64) (uIn, uOut float64, entryMask uint8, ok bool) {
+	cx, cy := g.center(q, r)
+	lx, ly := p0x-cx, p0y-cy
+	uIn = math.Inf(-1)
+	uOut = math.Inf(1)
+	for e := range 6 {
+		n := g.normals[e]
+		num := g.dists[e] - (lx*n[0] + ly*n[1])
+		denom := dx*n[0] + dy*n[1]
+		if math.Abs(denom) <= dirEps {
+			if num < -posEps {
+				return 0, 0, 0, false
+			}
+			if math.Abs(num) <= posEps && !isHexOwnerEdge(n) {
+				return 0, 0, 0, false
+			}
+			continue
+		}
+		u := num / denom
+		if denom < 0 {
+			if u > uIn+tEps {
+				uIn = u
+				entryMask = 1 << e
+			} else if math.Abs(u-uIn) <= tEps {
+				entryMask |= 1 << e
+			}
+		} else if u < uOut {
+			uOut = u
+		}
+	}
+	if uIn > uOut+tEps {
+		return 0, 0, 0, false
+	}
+	return uIn, uOut, entryMask, true
+}
+
+func (m *Tilemap) raycastHex(from, to core.Point, mask TileFlags, unbounded bool, boundMinCol, boundMinRow, boundMaxCol, boundMaxRow int) (RaycastHit, bool) {
+	if !isFinitePoint(from) || !isFinitePoint(to) {
+		return RaycastHit{}, false
+	}
+	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
+	fromX, fromY := float64(from.X)-ox, float64(from.Y)-oy
+	dx := float64(to.X) - float64(from.X)
+	dy := float64(to.Y) - float64(from.Y)
+
+	g := m.newHexRayGeom()
+	posEps := max(1.0, max(g.tw, g.th)) * 1e-11
+	inBounds := func(col, row int) bool {
+		return col >= boundMinCol && col <= boundMaxCol && row >= boundMinRow && row <= boundMaxRow
+	}
+
+	if dx == 0 && dy == 0 {
+		q0, r0 := g.initialAxial(fromX, fromY)
+		cands := [7][2]int{
+			{q0, r0},
+			{q0 + g.steps[0][0], r0 + g.steps[0][1]},
+			{q0 + g.steps[1][0], r0 + g.steps[1][1]},
+			{q0 + g.steps[2][0], r0 + g.steps[2][1]},
+			{q0 + g.steps[3][0], r0 + g.steps[3][1]},
+			{q0 + g.steps[4][0], r0 + g.steps[4][1]},
+			{q0 + g.steps[5][0], r0 + g.steps[5][1]},
+		}
+		for _, c := range cands {
+			if !g.containsPoint(c[0], c[1], fromX, fromY, posEps) {
+				continue
+			}
+			col, row := m.AxialToOffset(c[0], c[1])
+			if !inBounds(col, row) {
+				return RaycastHit{}, false
+			}
+			if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+				return RaycastHit{
+					Col: col, Row: row, TileID: id, Flags: flags,
+					Point: from, T: 0,
+				}, true
+			}
+			return RaycastHit{}, false
+		}
+		return RaycastHit{}, false
+	}
+
+	wb := m.projectedTileRangeBounds(boundMinCol, boundMinRow, boundMaxCol, boundMaxRow)
+	wbMinX := float64(wb.Origin.X)
+	wbMaxX := wbMinX + float64(wb.Size.Width)
+	wbMinY := float64(wb.Origin.Y)
+	wbMaxY := wbMinY + float64(wb.Size.Height)
+
+	t0x, t1x, okX := slabInterval(fromX, dx, wbMinX, wbMaxX)
+	if !okX {
+		return RaycastHit{}, false
+	}
+	t0y, t1y, okY := slabInterval(fromY, dy, wbMinY, wbMaxY)
+	if !okY {
+		return RaycastHit{}, false
+	}
+	t0 := max(t0x, t0y)
+	t1 := min(t1x, t1y)
+	if t0 >= t1 {
+		return RaycastHit{}, false
+	}
+	tEnter := max(0.0, t0)
+	tExit := min(1.0, t1)
+	if tEnter > tExit || tExit <= 0 {
+		return RaycastHit{}, false
+	}
+
+	const tEps = 1e-11
+	dirEps := math.Hypot(dx, dy) * 1e-12
+	p0x := fromX + tEnter*dx
+	p0y := fromY + tEnter*dy
+
+	// Locate the exact hex entered by the ray at tEnter among the initial guess and its 6 neighbors.
+	q0, r0 := g.initialAxial(p0x, p0y)
+	cands := [7][2]int{
+		{q0, r0},
+		{q0 + g.steps[0][0], r0 + g.steps[0][1]},
+		{q0 + g.steps[1][0], r0 + g.steps[1][1]},
+		{q0 + g.steps[2][0], r0 + g.steps[2][1]},
+		{q0 + g.steps[3][0], r0 + g.steps[3][1]},
+		{q0 + g.steps[4][0], r0 + g.steps[4][1]},
+		{q0 + g.steps[5][0], r0 + g.steps[5][1]},
+	}
+	var q, r int
+	var startUIn float64
+	var startMask uint8
+	foundStart := false
+	for _, c := range cands {
+		uIn, uOut, entryMask, ok := g.clipRay(c[0], c[1], p0x, p0y, dx, dy, posEps, dirEps, tEps)
+		if !ok {
+			continue
+		}
+		if uIn <= tEps && uOut > tEps {
+			q, r = c[0], c[1]
+			startUIn = uIn
+			startMask = entryMask
+			foundStart = true
+			break
+		}
+	}
+	if !foundStart {
+		return RaycastHit{}, false
+	}
+
+	if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
+		if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+			var norm core.Point
+			if startUIn >= -tEps && startMask != 0 {
+				var nx, ny float64
+				for e := range 6 {
+					if startMask&(1<<e) != 0 {
+						nx += g.normals[e][0]
+						ny += g.normals[e][1]
+					}
+				}
+				norm = normalizeVec2(nx, ny)
+			}
+			return RaycastHit{
+				Col: col, Row: row, TileID: id, Flags: flags,
+				Point:  core.Point{X: core.Points(ox + p0x), Y: core.Points(oy + p0y)},
+				Normal: norm,
+				T:      float32(tEnter),
+			}, true
+		}
+	}
+
+	tCurr := tEnter
+	for {
+		cx, cy := g.center(q, r)
+		curX := fromX + tCurr*dx
+		curY := fromY + tCurr*dy
+		lx, ly := curX-cx, curY-cy
+
+		uNext := math.Inf(1)
+		var exitEdges [6]int
+		exitCount := 0
+		for e := range 6 {
+			n := g.normals[e]
+			denom := dx*n[0] + dy*n[1]
+			if denom <= dirEps {
+				continue
+			}
+			u := (g.dists[e] - (lx*n[0] + ly*n[1])) / denom
+			if u < uNext-tEps {
+				uNext = u
+				exitEdges[0] = e
+				exitCount = 1
+			} else if math.Abs(u-uNext) <= tEps {
+				exitEdges[exitCount] = e
+				exitCount++
+			}
+		}
+		if exitCount == 0 || math.IsInf(uNext, 1) {
+			return RaycastHit{}, false
+		}
+		if uNext < 0 {
+			uNext = 0
+		}
+		tNext := tCurr + uNext
+		if tNext > tExit+tEps {
+			return RaycastHit{}, false
+		}
+		tc := min(tNext, 1.0)
+		hitPt := core.Point{
+			X: core.Points(ox + fromX + tc*dx),
+			Y: core.Points(oy + fromY + tc*dy),
+		}
+
+		// When s >= th (pointy) or s >= tw (flat), two adjacent edges are collinear; disambiguate interior points from the shared vertex.
+		if exitCount == 2 && g.collinear {
+			a, b := exitEdges[0], exitEdges[1]
+			e1, e2 := a, b
+			if a == 0 && b == 5 {
+				e1, e2 = 5, 0
+			}
+			hitLX := (fromX + tNext*dx) - cx
+			hitLY := (fromY + tNext*dy) - cy
+			if !g.flatTop && ((e1 == 5 && e2 == 0) || (e1 == 2 && e2 == 3)) {
+				if hitLX < -posEps {
+					if e1 == 5 {
+						exitEdges[0] = 5
+					} else {
+						exitEdges[0] = 3
+					}
+					exitCount = 1
+				} else if hitLX > posEps {
+					if e1 == 5 {
+						exitEdges[0] = 0
+					} else {
+						exitEdges[0] = 2
+					}
+					exitCount = 1
+				}
+			} else if g.flatTop && ((e1 == 1 && e2 == 2) || (e1 == 4 && e2 == 5)) {
+				if hitLY < -posEps {
+					if e1 == 1 {
+						exitEdges[0] = 1
+					} else {
+						exitEdges[0] = 5
+					}
+					exitCount = 1
+				} else if hitLY > posEps {
+					if e1 == 1 {
+						exitEdges[0] = 2
+					} else {
+						exitEdges[0] = 4
+					}
+					exitCount = 1
+				}
+			}
+		}
+
+		if exitCount == 1 {
+			e := exitEdges[0]
+			q += g.steps[e][0]
+			r += g.steps[e][1]
+			tCurr = tNext
+			if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
+				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+					n := g.normals[e]
+					return RaycastHit{
+						Col: col, Row: row, TileID: id, Flags: flags,
+						Point:  hitPt,
+						Normal: core.Point{X: core.Points(-n[0]), Y: core.Points(-n[1])},
+						T:      float32(tc),
+					}, true
+				}
+			}
+			continue
+		}
+
+		// Two adjacent exit edges tied at a vertex: order (e1, e2) clockwise so e2 == (e1+1)%6.
+		e1, e2 := exitEdges[0], exitEdges[1]
+		if e1 == 0 && e2 == 5 {
+			e1, e2 = 5, 0
+		}
+		qB, rB := q+g.steps[e1][0], r+g.steps[e1][1]
+		qC, rC := q+g.steps[e2][0], r+g.steps[e2][1]
+		nBC := g.normals[(e1+2)%6]
+		side := dx*nBC[0] + dy*nBC[1]
+
+		if side < -dirEps {
+			q, r = qB, rB
+			tCurr = tNext
+			if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
+				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+					n1 := g.normals[e1]
+					return RaycastHit{
+						Col: col, Row: row, TileID: id, Flags: flags,
+						Point:  hitPt,
+						Normal: normalizeVec2(-n1[0]+nBC[0], -n1[1]+nBC[1]),
+						T:      float32(tc),
+					}, true
+				}
+			}
+		} else if side > dirEps {
+			q, r = qC, rC
+			tCurr = tNext
+			if col, row := m.AxialToOffset(q, r); inBounds(col, row) {
+				if id, flags, ok := m.cellMatch(col, row, mask, unbounded); ok {
+					n2 := g.normals[e2]
+					return RaycastHit{
+						Col: col, Row: row, TileID: id, Flags: flags,
+						Point:  hitPt,
+						Normal: normalizeVec2(-n2[0]-nBC[0], -n2[1]-nBC[1]),
+						T:      float32(tc),
+					}, true
+				}
+			}
+		} else {
+			// Ray travels directly along the shared edge between B and C.
+			bCol, bRow := m.AxialToOffset(qB, rB)
+			cCol, cRow := m.AxialToOffset(qC, rC)
+			var idB, idC uint32
+			var flagsB, flagsC TileFlags
+			hitB, hitC := false, false
+			if inBounds(bCol, bRow) {
+				idB, flagsB, hitB = m.cellMatch(bCol, bRow, mask, unbounded)
+			}
+			if inBounds(cCol, cRow) {
+				idC, flagsC, hitC = m.cellMatch(cCol, cRow, mask, unbounded)
+			}
+			bOwns := isHexOwnerEdge(nBC)
+			if hitB && hitC {
+				n1, n2 := g.normals[e1], g.normals[e2]
+				seamNorm := normalizeVec2(-n1[0]-n2[0], -n1[1]-n2[1])
+				if bOwns {
+					return RaycastHit{
+						Col: bCol, Row: bRow, TileID: idB, Flags: flagsB,
+						Point: hitPt, Normal: seamNorm, T: float32(tc),
+					}, true
+				}
+				return RaycastHit{
+					Col: cCol, Row: cRow, TileID: idC, Flags: flagsC,
+					Point: hitPt, Normal: seamNorm, T: float32(tc),
+				}, true
+			}
+			if bOwns {
+				q, r = qB, rB
+				tCurr = tNext
+				if hitB {
+					n1 := g.normals[e1]
+					return RaycastHit{
+						Col: bCol, Row: bRow, TileID: idB, Flags: flagsB,
+						Point:  hitPt,
+						Normal: core.Point{X: core.Points(-n1[0]), Y: core.Points(-n1[1])},
+						T:      float32(tc),
+					}, true
+				}
+			} else {
+				q, r = qC, rC
+				tCurr = tNext
+				if hitC {
+					n2 := g.normals[e2]
+					return RaycastHit{
+						Col: cCol, Row: cRow, TileID: idC, Flags: flagsC,
+						Point:  hitPt,
+						Normal: core.Point{X: core.Points(-n2[0]), Y: core.Points(-n2[1])},
+						T:      float32(tc),
+					}, true
+				}
+			}
+		}
+	}
 }
