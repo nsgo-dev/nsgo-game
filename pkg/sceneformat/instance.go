@@ -925,6 +925,10 @@ func (s *BuiltScene) teardownSubtree(bo *BuiltObject, layer *BuiltLayer, keepChi
 				oc.pathAgent.agent.Close()
 				oc.pathAgent.agent = nil
 			}
+			if oc.pathAgent.agent3D != nil {
+				oc.pathAgent.agent3D.Close()
+				oc.pathAgent.agent3D = nil
+			}
 		}
 		delete(s.controllerByID, id)
 		if s.stepping == 0 {

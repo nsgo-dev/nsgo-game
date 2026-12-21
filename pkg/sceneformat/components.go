@@ -632,13 +632,14 @@ func collectObjectIDSet(doc *SceneDoc) map[string]struct{} {
 	return ids
 }
 
-// prefixObjectFieldRefs rewrites relative FieldObject component values on objs and their descendants by prepending prefix+"/". Built-in physics FieldObject references (such as joint3d.bodyA and joint3d.bodyB) are always rewritten even when reg is nil or omits them. When origSet is non-nil, only IDs present in origSet are prefixed (used by runtime Instantiate so references to outer scene objects stay untouched); when origSet is nil, every non-empty FieldObject value is prefixed (used by static ResolveWith for self-contained instanced scenes).
+// prefixObjectFieldRefs rewrites relative FieldObject component values on objs and their descendants by prepending prefix+"/". Built-in physics and controller FieldObject references (such as joint3d.bodyA, joint3d.bodyB and path_agent.follow) are always rewritten even when reg is nil or omits them. When origSet is non-nil, only IDs present in origSet are prefixed (used by runtime Instantiate so references to outer scene objects stay untouched); when origSet is nil, every non-empty FieldObject value is prefixed (used by static ResolveWith for self-contained instanced scenes).
 func prefixObjectFieldRefs(objs []ObjectDoc, prefix string, reg *ComponentRegistry, origSet map[string]struct{}) {
 	if prefix == "" {
 		return
 	}
 	builtinPhys := getBuiltinPhysicsReg()
 	builtinRemote := getBuiltinRemoteTransform2DReg()
+	builtinCtrl := getBuiltinControllerReg()
 	WalkObjects(objs, func(c, _ *ObjectDoc) bool {
 		if len(c.Components) == 0 {
 			return true
@@ -650,6 +651,9 @@ func prefixObjectFieldRefs(objs []ObjectDoc, prefix string, reg *ComponentRegist
 			}
 			if t == nil {
 				t = builtinRemote.lookup(compName)
+			}
+			if t == nil {
+				t = builtinCtrl.lookup(compName)
 			}
 			if t == nil {
 				continue

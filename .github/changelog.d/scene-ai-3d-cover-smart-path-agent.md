@@ -1,0 +1,4 @@
+### Added
+
+- `game/pkg/sceneformat`: `ExtractCoverPoints3D` / `ExtractBuiltCoverPoints3D` read `cover_point` objects from a Y-up 3D scene's transforms in `cover3d`'s XZ convention, and `ExtractSmartObjects3D` / `ExtractBuiltSmartObjects3D` / `PopulateSmartObjects3D` load `smart_object` slots into `smart3d` with their height (#4216).
+- `game/pkg/sceneformat`: in a 3D scene `path_agent` walks `BuiltScene.NavMesh3D` with `pathfind3d.NavAgent` (honoring `radius`, `maxAcceleration`, `stoppingDistance`, `arrivalRadius` and the navigation filter fields), patrols a `path3d` with `follow` and `loop` (also through the `follow` handler and `BuiltScene.PathAgentFollow`), emits `path_agent.waypoint` and `path_agent.finished`, and moves to 3D points with `moveTo`'s `z` or `BuiltScene.PathAgentMoveTo3D` (#4216).

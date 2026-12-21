@@ -367,3 +367,27 @@ func ObjectLocalTransform3D(o *ObjectDoc) math3d.Transform {
 		Scale: math3d.Vec3{X: sx, Y: sy, Z: sz},
 	}
 }
+
+// walkObjectsWorld3D calls fn for every object in doc's layers, parents before children in document order, with the object's 3D world transform composed from each layer's identity, and stops at the first error fn returns.
+func walkObjectsWorld3D(doc *SceneDoc, fn func(o *ObjectDoc, world math3d.Transform) error) error {
+	var visit func(objs []ObjectDoc, parent math3d.Transform) error
+	visit = func(objs []ObjectDoc, parent math3d.Transform) error {
+		for i := range objs {
+			o := &objs[i]
+			world := parent.Mul(ObjectLocalTransform3D(o))
+			if err := fn(o, world); err != nil {
+				return err
+			}
+			if err := visit(o.Children, world); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for li := range doc.Layers {
+		if err := visit(doc.Layers[li].Objects, math3d.TransformIdentity()); err != nil {
+			return err
+		}
+	}
+	return nil
+}

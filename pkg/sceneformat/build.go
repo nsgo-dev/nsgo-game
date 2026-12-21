@@ -24,6 +24,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind/navbake"
+	"github.com/nsgo-dev/nsgo-game/pkg/pathfind3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/physics"
 	"github.com/nsgo-dev/nsgo-game/pkg/quality"
 	"github.com/nsgo-dev/nsgo-game/pkg/resource"
@@ -112,6 +113,8 @@ type BuiltScene struct {
 	NavMesh2D *pathfind.NavMesh
 	// TiledNavMesh2D is the runtime tiled 2D navigation mesh constructed from NavBake2D when any navregion2d sets tileSize > 0 or any nav_obstacle2d component exists on a visible world-space layer, supporting incremental per-tile dynamic obstacle carving and marking.
 	TiledNavMesh2D *pathfind.TiledNavMesh
+	// NavMesh3D is the runtime 3D navigation mesh that path_agent components walk in a 3D scene (SceneDoc.Has3D). Build leaves it nil: load the scene's navMesh file with navbake3d.LoadFS and set it to the agent type's Mesh.NavMesh(); path agents pick up a replaced mesh on their next step.
+	NavMesh3D *pathfind3d.NavMesh
 	// Camera is the active camera transform for world-space layers; nil leaves world space untransformed.
 	Camera *CameraDoc
 	// Layers are the scene's layers in draw order (lowest Order first, ties in document order).
