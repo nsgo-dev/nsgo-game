@@ -202,3 +202,28 @@ func TestPanelThemeCaretPlacement(t *testing.T) {
 		t.Fatalf("caret at %d-%d, want 2: placed with the inherited theme's font instead of the panel's", start, end)
 	}
 }
+
+func TestRGBAColor(t *testing.T) {
+	cases := []struct {
+		name  string
+		hex   uint32
+		alpha float32
+		want  core.Color
+	}{
+		{"negative_alpha_clamps_to_0", 0x112233, -0.5, core.Color(0x11223300)},
+		{"zero_alpha", 0x112233, 0, core.Color(0x11223300)},
+		{"fractional_0_08", 0xffffff, 0.08, core.Color(0xffffff14)},
+		{"fractional_0_5", 0x112233, 0.5, core.Color(0x11223380)},
+		{"fractional_0_92", 0x161b26, 0.92, core.Color(0x161b26eb)},
+		{"full_alpha", 0x112233, 1, core.Color(0x112233ff)},
+		{"above_one_clamps_to_1", 0x112233, 1.5, core.Color(0x112233ff)},
+		{"high_hex_bits_shifted_like_core_RGBA", 0x12345678, 0.5, core.Color(0x34567880)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rgbaColor(tc.hex, tc.alpha); got != tc.want {
+				t.Fatalf("rgbaColor(0x%x, %g) = 0x%08x, want 0x%08x", tc.hex, tc.alpha, uint32(got), uint32(tc.want))
+			}
+		})
+	}
+}
