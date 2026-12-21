@@ -279,3 +279,66 @@ layers:
 		t.Fatal("KeepSkeleton changed a scene without skins")
 	}
 }
+
+// TestExportGLBKeepSkeletonGLTFModel keeps a non-joint bone below RiggedSimple's two-joint skin, as a glTF skeleton LOD that dropped the bone would leave it, and checks that the skinned Cylinder still leaves the hierarchy as an identity root (#4082).
+func TestExportGLBKeepSkeletonGLTFModel(t *testing.T) {
+	built := buildSkinned(t)
+	tip := scene3d.NewNode("Bone.002")
+	tip.SetPosition(math3d.Vec3{Y: 0.5})
+	if err := joint(t, built, "man", "Bone.001").AddChild(tip); err != nil {
+		t.Fatal(err)
+	}
+
+	plain, _ := exportAndLoad(t, built, scenemodel.ExportOptions{})
+	if gltfNodeByName(plain, "Bone.002") >= 0 {
+		t.Fatalf("default export kept Bone.002: %v", gltfNodeNames(plain))
+	}
+	kept, _ := exportAndLoad(t, built, scenemodel.ExportOptions{KeepSkeleton: true})
+	assertKeptNode(t, "KeepSkeleton", kept, "Bone.002", "Bone.001", math3d.Vec3{Y: 0.5})
+	if gltfNodeByName(kept, "Cylinder_transform") >= 0 {
+		t.Fatalf("KeepSkeleton split the skinned Cylinder: %v", gltfNodeNames(kept))
+	}
+	cyl := kept.Nodes[gltfNodeByName(kept, "Cylinder")]
+	if cyl.Mesh < 0 || cyl.Skin < 0 || cyl.Parent != -1 {
+		t.Fatalf("Cylinder = %+v, want the skinned mesh as a scene root", cyl)
+	}
+	var joints []string
+	for _, j := range kept.Skins[0].Joints {
+		joints = append(joints, kept.Nodes[j].Name)
+	}
+	if !slices.Equal(joints, []string{"Bone", "Bone.001"}) {
+		t.Fatalf("skin joints = %v, want [Bone Bone.001]", joints)
+	}
+	if got, want := len(kept.Nodes), len(plain.Nodes)+1; got != want {
+		t.Fatalf("KeepSkeleton wrote %d nodes %v, want %d (the default ones and Bone.002)", got, gltfNodeNames(kept), want)
+	}
+}
+
+// TestExportGLBKeepSkeletonStaysInsideBuilt exports a Built holding only a skinned drawable whose joints share the scene's layer node as their nearest common ancestor: that node lies above the export root, so only the joints' subtrees are kept and the layer's other nodes are not (#4082).
+func TestExportGLBKeepSkeletonStaysInsideBuilt(t *testing.T) {
+	full := buildKeepScene(t, `version: 4
+layers:
+  - name: main
+    objects:
+      - id: arm_l
+        x: -1
+        children: [{id: hand_l, "y": -0.5}]
+      - id: arm_r
+        x: 1
+      - id: torso
+        mesh: box
+        skin: {joints: [arm_l, arm_r]}
+      - id: prop_empty
+        x: 4
+`)
+	i := slices.IndexFunc(full.Drawables, func(d *scenemodel.Drawable) bool { return d.Object == "torso" })
+	if i < 0 {
+		t.Fatal("no torso drawable")
+	}
+	built := &scenemodel.Built{Drawables: []*scenemodel.Drawable{full.Drawables[i]}}
+	kept, _ := exportAndLoad(t, built, scenemodel.ExportOptions{KeepSkeleton: true})
+	assertKeptNode(t, "KeepSkeleton", kept, "hand_l", "arm_l", math3d.Vec3{Y: -0.5})
+	if gltfNodeByName(kept, "prop_empty") >= 0 || gltfNodeByName(kept, "main") >= 0 {
+		t.Fatalf("KeepSkeleton kept a node outside the skin's joints: %v", gltfNodeNames(kept))
+	}
+}

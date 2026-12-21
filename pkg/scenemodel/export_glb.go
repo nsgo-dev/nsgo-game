@@ -56,7 +56,7 @@ type ExportOptions struct {
 	WeightFormat WeightFormat
 	// KeepNodes, when non-nil, is called once on each node under the export roots (the nodes of Built.Layers, else of the topmost Built.Objects, else the topmost Built.Drawables) that IncludeHidden lets through, in document order. Each node it returns true for is exported with its name and transform, and with its ancestors, even when nothing under it draws, so empty socket and attachment nodes a game finds by name survive the export. A kept node that draws is exported as it would be without the option.
 	KeepNodes func(*scene3d.Node) bool
-	// KeepSkeleton exports every node of each exported skin's skeleton as KeepNodes exports a kept node, not only its joints, so a skin listing a subset of a skeleton's joints (a skeleton LOD that drops finger, face or twist joints) writes the same hierarchy as the full skin while the glTF skin still lists only the subset. The skeleton is the nearest common ancestor of the skin's joints and every node under it; when the joints share no ancestor below a Built.Layers node, it is each joint and every node under it. Hidden and disabled skeleton nodes are kept only with IncludeHidden, while the joints themselves are always exported.
+	// KeepSkeleton exports every node of each exported skin's skeleton as KeepNodes exports a kept node, not only its joints, so a skin listing a subset of a skeleton's joints (a skeleton LOD that drops finger, face or twist joints) writes the same hierarchy as the full skin while the glTF skin still lists only the subset. The skeleton is the nearest common ancestor of the skin's joints and every node under it; when that ancestor is a Built.Layers node, the parent of an export root, or above either, it is each joint and every node under it instead. Hidden and disabled skeleton nodes are kept only with IncludeHidden, while the joints themselves are always exported.
 	KeepSkeleton bool
 }
 
@@ -1024,15 +1024,24 @@ func (e *glbExporter) keepNodes(roots, required []*scene3d.Node) []*scene3d.Node
 	}
 	// KeepNodes already decided on the nodes walked above, so the skeleton walk starts afresh and keeps every node it reaches.
 	clear(walked)
-	layerTree := make(map[*scene3d.Node]bool)
+	// A layer node, an export root's parent and every node above them hold more than one skeleton, or nodes outside Built, so a skeleton root among them falls back to each joint's subtree.
+	notSkeleton := make(map[*scene3d.Node]bool)
+	markUp := func(n *scene3d.Node) {
+		for cur := n; cur != nil && !notSkeleton[cur]; cur = cur.Parent() {
+			notSkeleton[cur] = true
+		}
+	}
 	for _, ln := range e.built.Layers {
-		for cur := ln; cur != nil && !layerTree[cur]; cur = cur.Parent() {
-			layerTree[cur] = true
+		markUp(ln)
+	}
+	for _, r := range roots {
+		if r != nil {
+			markUp(r.Parent())
 		}
 	}
 	keepAll := func(*scene3d.Node) bool { return true }
 	for _, s := range e.exportedSkins {
-		if r := jointsCommonAncestor(s.Joints); r != nil && !layerTree[r] {
+		if r := jointsCommonAncestor(s.Joints); r != nil && !notSkeleton[r] {
 			walk(r, keepAll)
 			continue
 		}
