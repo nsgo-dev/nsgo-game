@@ -1097,7 +1097,6 @@ func (j *SixDOFJoint) SolveVelocity(dt float32) {
 	_, _, uA, _ := j.worldFrames()
 	rA := jointAnchorOffset(j.BodyA, rotA, j.LocalAnchorA)
 	rB := jointAnchorOffset(j.BodyB, rotB, j.LocalAnchorB)
-	invMSum := invMA + invMB
 
 	// 1. Linear 3 DOFs.
 	if j.allLinearLocked() {
@@ -1107,7 +1106,8 @@ func (j *SixDOFJoint) SolveVelocity(dt float32) {
 			axis := uA[k]
 			rAxa := rA.Cross(axis)
 			rBxa := rB.Cross(axis)
-			w := float32(invMSum+invTA.QuadForm(rAxa)) + invTB.QuadForm(rBxa)
+			invLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, axis)
+			w := float32(invLin+invTA.QuadForm(rAxa)) + invTB.QuadForm(rBxa)
 			if w <= 1e-12 {
 				continue
 			}
@@ -1237,7 +1237,6 @@ func (j *SixDOFJoint) SolvePosition(dt float32) {
 	if j.allLinearLocked() {
 		solvePointAnchorPosition(j.BodyA, j.BodyB, j.LocalAnchorA, j.LocalAnchorB, 0.8)
 	} else {
-		invMSum := invMA + invMB
 		for k := range 3 {
 			cfg := j.Linear[k]
 			if cfg.Mode == AxisFree {
@@ -1268,7 +1267,8 @@ func (j *SixDOFJoint) SolvePosition(dt float32) {
 			}
 			rAxa := rA.Cross(axis)
 			rBxa := rB.Cross(axis)
-			w := float32(invMSum+curTA.QuadForm(rAxa)) + curTB.QuadForm(rBxa)
+			invLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, axis)
+			w := float32(invLin+curTA.QuadForm(rAxa)) + curTB.QuadForm(rBxa)
 			if w <= 1e-12 {
 				continue
 			}

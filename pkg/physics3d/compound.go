@@ -749,15 +749,27 @@ func (b *Body) childEffective(idx int) (layer, mask LayerMask, isTrigger bool) {
 }
 
 // activeWorldInvInertia returns b's world-space inverse inertia tensor when b
-// is dynamic, awake, rotation-unlocked, and carries a non-zero InvInertiaTensor.
+// is dynamic, awake, rotation-unlocked on at least one axis, and carries either
+// a non-zero InvInertiaTensor or partial angular axis locks over scalar InvInertia.
 func activeWorldInvInertia(b *Body) (SymMat3, bool) {
-	if b == nil || b.Static || b.Kinematic || b.Sleeping || b.LockRotation || b.InvInertiaTensor.IsZero() {
+	if b == nil || b.Static || b.Kinematic || b.Sleeping || b.allAngularLocked() {
 		return SymMat3{}, false
 	}
-	if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor {
-		return b.invICacheWorld, true
+	angLocks := b.AllowedDOFs & LockAngularAll
+	if !b.InvInertiaTensor.IsZero() {
+		if b.invICacheValid && b.invICacheRot == b.Rot && b.invICacheLocal == b.InvInertiaTensor && b.invICacheDOFs == angLocks {
+			return b.invICacheWorld, true
+		}
+		world := b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+		if angLocks != 0 {
+			world = maskWorldInvInertia(world, angLocks)
+		}
+		return world, true
 	}
-	return b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot)), true
+	if angLocks != 0 && b.InvInertia > 0 {
+		return maskWorldInvInertia(SymMat3{XX: b.InvInertia, YY: b.InvInertia, ZZ: b.InvInertia}, angLocks), true
+	}
+	return SymMat3{}, false
 }
 
 func bodyAngularEffectiveMass(b *Body, r, d Vec3) float32 {
@@ -775,28 +787,18 @@ func bodyAngularEffectiveMass(b *Body, r, d Vec3) float32 {
 }
 
 func contactEffectiveMassBodies(a *Body, rA Vec3, b *Body, rB Vec3, d Vec3) float32 {
-	var invA, invB float32
-	if a != nil {
-		invA = activeInvMass(a)
-	}
-	if b != nil {
-		invB = activeInvMass(b)
-	}
+	invLin := activeLinearInvMassPairAlong(a, b, d)
 	tA := bodyAngularEffectiveMass(a, rA, d)
 	tB := bodyAngularEffectiveMass(b, rB, d)
-	return float32(float32(invA+invB)+tA) + tB
+	return float32(invLin+tA) + tB
 }
 
 func (b *Body) applyAngularImpulseWorld(torqueImpulse Vec3) {
-	if b == nil || b.Static || b.Kinematic || b.LockRotation {
+	if b == nil || b.Static || b.Kinematic || b.allAngularLocked() {
 		return
 	}
-	if !b.InvInertiaTensor.IsZero() {
-		invT := b.InvInertiaTensor.Rotated(normalizedQuat(b.Rot))
+	invT := b.WorldInvInertiaTensor()
+	if !invT.IsZero() {
 		b.AngVel = b.AngVel.Add(invT.MulVec(torqueImpulse))
-		return
-	}
-	if b.InvInertia > 0 {
-		b.AngVel = b.AngVel.Add(torqueImpulse.Scale(b.InvInertia))
 	}
 }

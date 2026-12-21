@@ -345,6 +345,26 @@ func pointConstraintMassMatrix(invMA float32, invTA SymMat3, rA Vec3, invMB floa
 	return m
 }
 
+func pointConstraintMassMatrixBodies(a *Body, invMA float32, invTA SymMat3, rA Vec3, b *Body, invMB float32, invTB SymMat3, rB Vec3) SymMat3 {
+	if !a.hasLinearLock() && !b.hasLinearLock() {
+		return pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
+	}
+	invAV := activeLinearInvMassVec(a)
+	invBV := activeLinearInvMassVec(b)
+	m := SymMat3{
+		XX: invAV.X + invBV.X,
+		YY: invAV.Y + invBV.Y,
+		ZZ: invAV.Z + invBV.Z,
+	}
+	if !invTA.IsZero() {
+		m = m.Add(skewTensorContrib(invTA, rA))
+	}
+	if !invTB.IsZero() {
+		m = m.Add(skewTensorContrib(invTB, rB))
+	}
+	return m
+}
+
 func bodyKinematics(b *Body) (pos Vec3, rot Quat, vel, angVel Vec3, invM float32, invT SymMat3) {
 	if b == nil {
 		return Vec3{}, QuatIdentity(), Vec3{}, Vec3{}, 0, SymMat3{}
@@ -370,7 +390,7 @@ func applySingleBodyAnchorImpulse(b *Body, r, impulse Vec3) {
 		return
 	}
 	if invM := activeInvMass(b); invM > 0 {
-		b.Vel = b.Vel.Add(impulse.Scale(invM))
+		b.Vel = b.Vel.Add(maskLinearVec(impulse, b.AllowedDOFs).Scale(invM))
 	}
 	if invT := activeWorldInvInertiaMatrix(b); !invT.IsZero() {
 		b.AngVel = b.AngVel.Add(invT.MulVec(r.Cross(impulse)))
@@ -383,7 +403,7 @@ func applySingleBodyAnchorPositionCorrection(b *Body, r, corr Vec3) {
 	}
 	var lin, ang Vec3
 	if invM := activeInvMass(b); invM > 0 {
-		lin = corr.Scale(invM)
+		lin = maskLinearVec(corr, b.AllowedDOFs).Scale(invM)
 	}
 	if invT := activeWorldInvInertiaMatrix(b); !invT.IsZero() {
 		ang = invT.MulVec(r.Cross(corr))
@@ -394,7 +414,7 @@ func applySingleBodyAnchorPositionCorrection(b *Body, r, corr Vec3) {
 func applyAnchorImpulse(a, b *Body, rA, rB, impulse Vec3) {
 	if a != nil {
 		if invM := activeInvMass(a); invM > 0 {
-			a.Vel = a.Vel.Sub(impulse.Scale(invM))
+			a.Vel = a.Vel.Sub(maskLinearVec(impulse, a.AllowedDOFs).Scale(invM))
 		}
 		if invT := activeWorldInvInertiaMatrix(a); !invT.IsZero() {
 			a.AngVel = a.AngVel.Sub(invT.MulVec(rA.Cross(impulse)))
@@ -402,7 +422,7 @@ func applyAnchorImpulse(a, b *Body, rA, rB, impulse Vec3) {
 	}
 	if b != nil {
 		if invM := activeInvMass(b); invM > 0 {
-			b.Vel = b.Vel.Add(impulse.Scale(invM))
+			b.Vel = b.Vel.Add(maskLinearVec(impulse, b.AllowedDOFs).Scale(invM))
 		}
 		if invT := activeWorldInvInertiaMatrix(b); !invT.IsZero() {
 			b.AngVel = b.AngVel.Add(invT.MulVec(rB.Cross(impulse)))
@@ -427,7 +447,7 @@ func applyAnchorPositionCorrection(a, b *Body, rA, rB, corr Vec3) {
 	if a != nil {
 		var lin, ang Vec3
 		if invM := activeInvMass(a); invM > 0 {
-			lin = corr.Scale(-invM)
+			lin = maskLinearVec(corr, a.AllowedDOFs).Scale(-invM)
 		}
 		if invT := activeWorldInvInertiaMatrix(a); !invT.IsZero() {
 			ang = invT.MulVec(rA.Cross(corr)).Neg()
@@ -437,7 +457,7 @@ func applyAnchorPositionCorrection(a, b *Body, rA, rB, corr Vec3) {
 	if b != nil {
 		var lin, ang Vec3
 		if invM := activeInvMass(b); invM > 0 {
-			lin = corr.Scale(invM)
+			lin = maskLinearVec(corr, b.AllowedDOFs).Scale(invM)
 		}
 		if invT := activeWorldInvInertiaMatrix(b); !invT.IsZero() {
 			ang = invT.MulVec(rB.Cross(corr))
@@ -465,7 +485,7 @@ func applyAngularPositionCorrection(a, b *Body, axis Vec3, angle float32) {
 func applyAnchorImpulseWithMass(a, b *Body, invMA float32, invTA SymMat3, invMB float32, invTB SymMat3, rA, rB, impulse Vec3) {
 	if a != nil {
 		if invMA > 0 {
-			a.Vel = a.Vel.Sub(impulse.Scale(invMA))
+			a.Vel = a.Vel.Sub(maskLinearVec(impulse, a.AllowedDOFs).Scale(invMA))
 		}
 		if !invTA.IsZero() {
 			a.AngVel = a.AngVel.Sub(invTA.MulVec(rA.Cross(impulse)))
@@ -473,7 +493,7 @@ func applyAnchorImpulseWithMass(a, b *Body, invMA float32, invTA SymMat3, invMB 
 	}
 	if b != nil {
 		if invMB > 0 {
-			b.Vel = b.Vel.Add(impulse.Scale(invMB))
+			b.Vel = b.Vel.Add(maskLinearVec(impulse, b.AllowedDOFs).Scale(invMB))
 		}
 		if !invTB.IsZero() {
 			b.AngVel = b.AngVel.Add(invTB.MulVec(rB.Cross(impulse)))
@@ -485,7 +505,7 @@ func applyAnchorPositionCorrectionWithMass(a, b *Body, invMA float32, invTA SymM
 	if a != nil {
 		var lin, ang Vec3
 		if invMA > 0 {
-			lin = corr.Scale(-invMA)
+			lin = maskLinearVec(corr, a.AllowedDOFs).Scale(-invMA)
 		}
 		if !invTA.IsZero() {
 			ang = invTA.MulVec(rA.Cross(corr)).Neg()
@@ -495,7 +515,7 @@ func applyAnchorPositionCorrectionWithMass(a, b *Body, invMA float32, invTA SymM
 	if b != nil {
 		var lin, ang Vec3
 		if invMB > 0 {
-			lin = corr.Scale(invMB)
+			lin = maskLinearVec(corr, b.AllowedDOFs).Scale(invMB)
 		}
 		if !invTB.IsZero() {
 			ang = invTB.MulVec(rB.Cross(corr))
@@ -515,7 +535,7 @@ func solvePointAnchorVelocity(a, b *Body, localAnchorA, localAnchorB Vec3) Vec3 
 	vA := velA.Add(angA.Cross(rA))
 	vB := velB.Add(angB.Cross(rB))
 	vRel := vB.Sub(vA)
-	k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
+	k := pointConstraintMassMatrixBodies(a, invMA, invTA, rA, b, invMB, invTB, rB)
 	j := k.Solve(vRel.Neg())
 	applyAnchorImpulseWithMass(a, b, invMA, invTA, invMB, invTB, rA, rB, j)
 	return j
@@ -554,7 +574,7 @@ func solvePointAnchorPosition(a, b *Body, localAnchorA, localAnchorB Vec3, stiff
 	if b != nil && b.CenterOfMass != (Vec3{}) {
 		rB = rotB.RotateVec(localAnchorB.Sub(b.CenterOfMass))
 	}
-	k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
+	k := pointConstraintMassMatrixBodies(a, invMA, invTA, rA, b, invMB, invTB, rB)
 	p := k.Solve(err.Scale(-stiffness))
 	applyAnchorPositionCorrectionWithMass(a, b, invMA, invTA, invMB, invTB, rA, rB, p)
 }
@@ -748,7 +768,8 @@ func (j *DistanceJoint) SolveVelocity(dt float32) {
 
 	rAxn := rA.Cross(n)
 	rBxn := rB.Cross(n)
-	w := float32(float32(invMA+invMB)+invTA.QuadForm(rAxn)) + invTB.QuadForm(rBxn)
+	invLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, n)
+	w := float32(invLin+invTA.QuadForm(rAxn)) + invTB.QuadForm(rBxn)
 	if w <= 1e-12 {
 		return
 	}
@@ -829,7 +850,8 @@ func (j *DistanceJoint) SolvePosition(dt float32) {
 	}
 	rAxn := rA.Cross(n)
 	rBxn := rB.Cross(n)
-	w := float32(float32(invMA+invMB)+invTA.QuadForm(rAxn)) + invTB.QuadForm(rBxn)
+	invLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, n)
+	w := float32(invLin+invTA.QuadForm(rAxn)) + invTB.QuadForm(rBxn)
 	if w <= 1e-12 {
 		return
 	}
@@ -1513,7 +1535,8 @@ func (j *SliderJoint) SolveVelocity(dt float32) {
 		_, _, velB, angB, _, _ = bodyKinematics(j.BodyB)
 		rAxd := rA.Cross(dir)
 		rBxd := rB.Cross(dir)
-		w := float32(invMSum+invTA.QuadForm(rAxd)) + invTB.QuadForm(rBxd)
+		invLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, dir)
+		w := float32(invLin+invTA.QuadForm(rAxd)) + invTB.QuadForm(rBxd)
 		if w <= 1e-12 {
 			return
 		}
@@ -1528,7 +1551,8 @@ func (j *SliderJoint) SolveVelocity(dt float32) {
 	solveDir(t1)
 	solveDir(t2)
 
-	if invMSum <= 0 {
+	invAxisLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, axis)
+	if invAxisLin <= 0 {
 		return
 	}
 
@@ -1538,7 +1562,7 @@ func (j *SliderJoint) SolveVelocity(dt float32) {
 		_, _, velB, angB, _, _ = bodyKinematics(j.BodyB)
 		vRel := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA)))
 		vAxis := vRel.Dot(axis)
-		dLambda := (j.MotorTargetVel - vAxis) / invMSum
+		dLambda := (j.MotorTargetVel - vAxis) / invAxisLin
 		maxImp := j.MotorMaxForce * dt
 		newAcc := clamp32(j.motorImpulse+dLambda, -maxImp, maxImp)
 		applied := newAcc - j.motorImpulse
@@ -1556,7 +1580,7 @@ func (j *SliderJoint) SolveVelocity(dt float32) {
 		_, _, velB, angB, _, _ = bodyKinematics(j.BodyB)
 		vRel := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA)))
 		vAxis := vRel.Dot(axis)
-		dLambda := -(float32(vAxis+j.driveBias) + float32(j.driveGamma*j.driveImpulse)) / (invMSum + j.driveGamma)
+		dLambda := -(float32(vAxis+j.driveBias) + float32(j.driveGamma*j.driveImpulse)) / (invAxisLin + j.driveGamma)
 		newAcc := j.driveImpulse + dLambda
 		if j.DriveMaxForce > 0 {
 			maxImp := j.DriveMaxForce * dt
@@ -1577,7 +1601,7 @@ func (j *SliderJoint) SolveVelocity(dt float32) {
 		_, _, velB, angB, _, _ = bodyKinematics(j.BodyB)
 		vRel := velB.Add(angB.Cross(rB)).Sub(velA.Add(angA.Cross(rA)))
 		vAxis := vRel.Dot(axis)
-		dLambda := solveLimitDelta(vAxis, invMSum, j.limitImpulse, j.limitGamma, j.limitBias)
+		dLambda := solveLimitDelta(vAxis, invAxisLin, j.limitImpulse, j.limitGamma, j.limitBias)
 		newAcc := j.limitImpulse + dLambda
 		if j.limitState < 0 {
 			if newAcc < 0 {
@@ -1619,14 +1643,15 @@ func (j *SliderJoint) SolvePosition(dt float32) {
 	perp := diff.Sub(axis.Scale(along))
 
 	if perp.LenSq() > 1e-10 {
-		k := pointConstraintMassMatrix(invMA, invTA, rA, invMB, invTB, rB)
+		k := pointConstraintMassMatrixBodies(j.BodyA, invMA, invTA, rA, j.BodyB, invMB, invTB, rB)
 		p := k.Solve(perp.Scale(-0.8))
 		// Keep correction perpendicular to axis so we don't fight slide translation.
 		p = p.Sub(axis.Scale(p.Dot(axis)))
 		applyAnchorPositionCorrection(j.BodyA, j.BodyB, rA, rB, p)
 	}
 
-	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation && !hasSoftLimit(j.LimitStiffness) && invMSum > 0 {
+	invAxisLin := activeLinearInvMassPairAlong(j.BodyA, j.BodyB, axis)
+	if j.EnableLimits && j.MinTranslation <= j.MaxTranslation && !hasSoftLimit(j.LimitStiffness) && invAxisLin > 0 {
 		tr := j.Translation()
 		var err float32
 		if tr < j.MinTranslation-1e-5 {
@@ -1635,7 +1660,7 @@ func (j *SliderJoint) SolvePosition(dt float32) {
 			err = tr - j.MaxTranslation
 		}
 		if err != 0 {
-			corr := axis.Scale(-err * 0.8 / invMSum)
+			corr := axis.Scale(-err * 0.8 / invAxisLin)
 			applyAnchorPositionCorrection(j.BodyA, j.BodyB, Vec3{}, Vec3{}, corr)
 		}
 	}

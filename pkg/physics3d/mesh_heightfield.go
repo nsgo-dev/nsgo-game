@@ -478,6 +478,14 @@ type TriMeshCollider struct {
 	Mask        LayerMask
 	Friction    float32
 	Restitution float32
+	// SurfaceVel adds a virtual world-space linear surface velocity (units per
+	// second) during contact friction resolution without moving the mesh —
+	// useful for static mesh conveyors and ramps.
+	SurfaceVel Vec3
+	// SurfaceAngularVel adds a virtual world-space angular surface velocity
+	// (radians per second about the world origin) during contact friction
+	// resolution without rotating the mesh.
+	SurfaceAngularVel Vec3
 	// Materials is an optional per-triangle physics material table indexed by
 	// TriangleMaterials. Entries may be shared with Body.Material pointers.
 	// When Materials is empty or a triangle's index is out of range (or nil),
@@ -1485,6 +1493,8 @@ func (w *World) AddTriMesh(tm *TriMeshCollider) *TriMeshCollider {
 	}
 	tm.Friction = clampNonNegative32(tm.Friction)
 	tm.Restitution = clampUnit32(tm.Restitution)
+	tm.SurfaceVel = finiteVecOrZero(tm.SurfaceVel)
+	tm.SurfaceAngularVel = finiteVecOrZero(tm.SurfaceAngularVel)
 	w.allSleepingStable = false
 	w.triMeshes = append(w.triMeshes, tm)
 	tm.attachWorld(w)

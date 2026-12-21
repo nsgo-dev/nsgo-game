@@ -201,6 +201,7 @@ type rigidBodyPose3D struct {
 type trackedBody3D struct {
 	body        *Body
 	staticOrKin bool
+	locks       AllowedDOFs
 	targetPos   vec3d
 	targetRot   quatd
 	stepDPos    vec3d
@@ -213,6 +214,40 @@ type trackedBody3D struct {
 	invInertia  float64
 }
 
+func maskVec3dLinear(v vec3d, locks AllowedDOFs) vec3d {
+	lin := locks & LockLinearAll
+	if lin == 0 {
+		return v
+	}
+	if lin&LockLinearX != 0 {
+		v.x = 0
+	}
+	if lin&LockLinearY != 0 {
+		v.y = 0
+	}
+	if lin&LockLinearZ != 0 {
+		v.z = 0
+	}
+	return v
+}
+
+func maskVec3dAngular(v vec3d, locks AllowedDOFs) vec3d {
+	ang := locks & LockAngularAll
+	if ang == 0 {
+		return v
+	}
+	if ang&LockAngularX != 0 {
+		v.x = 0
+	}
+	if ang&LockAngularY != 0 {
+		v.y = 0
+	}
+	if ang&LockAngularZ != 0 {
+		v.z = 0
+	}
+	return v
+}
+
 func (tb *trackedBody3D) worldAnchor(local Vec3) (anchor, r vec3d) {
 	r = tb.curRot.rotate(toVec3d(local))
 	return tb.curPos.add(r), r
@@ -222,16 +257,21 @@ func (tb *trackedBody3D) generalizedInvMass(r, n vec3d) float64 {
 	if tb.staticOrKin {
 		return 0
 	}
-	rxn := r.cross(n)
-	return tb.invMass + float64(tb.invInertia*rxn.lenSq())
+	if tb.locks == 0 {
+		rxn := r.cross(n)
+		return tb.invMass + float64(tb.invInertia*rxn.lenSq())
+	}
+	mn := maskVec3dLinear(n, tb.locks)
+	rxn := maskVec3dAngular(r.cross(n), tb.locks)
+	return float64(tb.invMass*mn.lenSq()) + float64(tb.invInertia*rxn.lenSq())
 }
 
 func (tb *trackedBody3D) applyPosImpulse(p, r vec3d) {
 	if tb.staticOrKin {
 		return
 	}
-	dp := p.scale(tb.invMass)
-	da := r.cross(p).scale(tb.invInertia)
+	dp := maskVec3dLinear(p, tb.locks).scale(tb.invMass)
+	da := maskVec3dAngular(r.cross(p), tb.locks).scale(tb.invInertia)
 	tb.curPos = tb.curPos.add(dp)
 	tb.corrPos = tb.corrPos.add(dp)
 	if da.lenSq() > 0 {
@@ -901,11 +941,12 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 
 			invM := float64(b.InvMass)
 			invI := float64(b.InvInertia)
+			locks := b.effectiveDOFLocks()
 			staticOrKin := b.Static || b.Kinematic || (invM <= 0 && invI <= 0)
 			if staticOrKin {
 				invM = 0
 				invI = 0
-			} else if b.LockRotation {
+			} else if b.allAngularLocked() {
 				invI = 0
 			}
 
@@ -913,6 +954,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			tracked = append(tracked, trackedBody3D{
 				body:        b,
 				staticOrKin: staticOrKin,
+				locks:       locks,
 				targetPos:   tPos,
 				targetRot:   tRot,
 				stepDPos:    tPos.sub(sPos).scale(1.0 / float64(substeps)),
@@ -1079,7 +1121,7 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 					if sw.Particles[i].IsPinned() || rigidAttachForParticle[i] >= 0 {
 						continue
 					}
-					sw.resolveParticleCollisions3D(i, pos, prev, worldBodies, bodyShapes, bodyBounds, attachedBodyOfParticle[i], &hits[i])
+					sw.resolveParticleCollisions3D(i, pos, prev, h, worldBodies, bodyShapes, bodyBounds, attachedBodyOfParticle[i], &hits[i])
 				}
 			}
 		}
@@ -1138,9 +1180,9 @@ func (sw *SoftWorld) Step(dt time.Duration) {
 			b.Rot = tb.curRot.toQuat()
 			if tb.corrPos.lenSq() > 0 || tb.corrAng.lenSq() > 0 {
 				b.Wake()
-				b.Vel = toVec3d(b.Vel).add(tb.corrPos.scale(invDt)).toVec3()
-				if !b.LockRotation {
-					b.AngVel = toVec3d(b.AngVel).add(tb.corrAng.scale(invDt)).toVec3()
+				b.Vel = toVec3d(b.Vel).add(maskVec3dLinear(tb.corrPos.scale(invDt), tb.locks)).toVec3()
+				if !b.allAngularLocked() {
+					b.AngVel = toVec3d(b.AngVel).add(maskVec3dAngular(tb.corrAng.scale(invDt), tb.locks)).toVec3()
 				}
 			}
 		}
@@ -1430,6 +1472,7 @@ func (sw *SoftWorld) solveCompliantAttachment3D(att *RigidAttachment, tb *tracke
 func (sw *SoftWorld) resolveParticleCollisions3D(
 	i int,
 	pos, prev []vec3d,
+	h float64,
 	worldBodies []*Body,
 	bodyShapes []Shape,
 	bodyBounds []Box,
@@ -1442,7 +1485,7 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 		r = 1e-4
 	}
 
-	applySurface := func(n vec3d, depth, surfaceFriction, surfaceRest float64) {
+	applySurface := func(n vec3d, depth, surfaceFriction, surfaceRest float64, surfVel Vec3) {
 		if depth <= 0 {
 			return
 		}
@@ -1451,6 +1494,9 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 		mu := math.Sqrt(max(0, float64(p.Friction)) * max(0, surfaceFriction))
 		if mu > 0 {
 			disp := pos[i].sub(prev[i])
+			if surfVel != (Vec3{}) {
+				disp = disp.sub(toVec3d(surfVel).scale(h))
+			}
 			vn := disp.dot(n)
 			tang := disp.sub(n.scale(vn))
 			tLen := tang.len()
@@ -1502,7 +1548,11 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 					continue
 				}
 				if c := testShapesSolid(pShape, cs); c.Hit {
-					applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()))
+					var sv Vec3
+					if b.SurfaceVel != (Vec3{}) || b.SurfaceAngularVel != (Vec3{}) {
+						sv = bodySurfacePointVel(b, c.Point.Sub(b.WorldCenterOfMass()))
+					}
+					applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()), sv)
 					pShape, pBounds = makeParticleShape()
 				}
 			}
@@ -1512,7 +1562,11 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 			continue
 		}
 		if c := TestShapes(pShape, bodyShapes[bi]); c.Hit {
-			applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()))
+			var sv Vec3
+			if b.SurfaceVel != (Vec3{}) || b.SurfaceAngularVel != (Vec3{}) {
+				sv = bodySurfacePointVel(b, c.Point.Sub(b.WorldCenterOfMass()))
+			}
+			applySurface(toVec3d(c.Normal), float64(c.Depth), float64(b.effectiveFriction()), float64(b.effectiveRestitution()), sv)
 			pShape, pBounds = makeParticleShape()
 		}
 	}
@@ -1531,7 +1585,11 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 			}
 			if c := TestSphereTriangle(pShape.Sphere, tri); c.Hit {
 				triFriction, triRestitution := tm.triangleSurface(triIdx)
-				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(triFriction), float64(triRestitution))
+				var sv Vec3
+				if tm.SurfaceVel != (Vec3{}) || tm.SurfaceAngularVel != (Vec3{}) {
+					sv = triMeshSurfacePointVel(tm, c.Point)
+				}
+				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(triFriction), float64(triRestitution), sv)
 				pShape, pBounds = makeParticleShape()
 			}
 		})
@@ -1551,7 +1609,7 @@ func (sw *SoftWorld) resolveParticleCollisions3D(
 			}
 			if c := testShapeHeightfieldTriangle(pShape, tri); c.Hit {
 				cellFriction, cellRestitution := hf.cellSurface(cx, cz)
-				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(cellFriction), float64(cellRestitution))
+				applySurface(toVec3d(c.Normal), float64(c.Depth), float64(cellFriction), float64(cellRestitution), Vec3{})
 				pShape, pBounds = makeParticleShape()
 			}
 		})

@@ -17,15 +17,16 @@ type manifoldSpan3D struct {
 // velocity solver iterations of one substep (body poses and contact levers do
 // not change during velocity iterations).
 type manifoldBlockEntry struct {
-	invA, invB float32
-	invTA      SymMat3
-	invTB      SymMat3
-	a          [maxManifoldPoints][maxManifoldPoints]float64
-	fullL      [maxManifoldPoints][maxManifoldPoints]float64
-	m          int
-	trivial    bool
-	hasFullL   bool
-	valid      bool
+	invA, invB     float32
+	locksA, locksB AllowedDOFs
+	invTA          SymMat3
+	invTB          SymMat3
+	a              [maxManifoldPoints][maxManifoldPoints]float64
+	fullL          [maxManifoldPoints][maxManifoldPoints]float64
+	m              int
+	trivial        bool
+	hasFullL       bool
+	valid          bool
 }
 
 type islandSpan3D struct {
@@ -97,22 +98,39 @@ func buildManifoldBlockEntry(group []solverContact) manifoldBlockEntry {
 	m := len(group)
 	first := &group[0]
 	invA := activeInvMass(first.a)
+	locksA := first.a.AllowedDOFs & LockLinearAll
 	invTA := activeWorldInvInertiaMatrix(first.a)
 	var invB float32
+	var locksB AllowedDOFs
 	var invTB SymMat3
 	if first.b != nil {
 		invB = activeInvMass(first.b)
+		locksB = first.b.AllowedDOFs & LockLinearAll
 		invTB = activeWorldInvInertiaMatrix(first.b)
 	}
 	entry := manifoldBlockEntry{
-		invA:  invA,
-		invB:  invB,
-		invTA: invTA,
-		invTB: invTB,
-		m:     m,
-		valid: true,
+		invA:   invA,
+		invB:   invB,
+		locksA: locksA,
+		locksB: locksB,
+		invTA:  invTA,
+		invTB:  invTB,
+		m:      m,
+		valid:  true,
 	}
-	invM := float64(invA) + float64(invB)
+	hasLinLock := locksA != 0 || locksB != 0
+	var invM float64
+	var invMX, invMY, invMZ float64
+	if !hasLinLock {
+		invM = float64(invA) + float64(invB)
+	} else {
+		av := maskLinearVec(Vec3{X: invA, Y: invA, Z: invA}, locksA)
+		bv := maskLinearVec(Vec3{X: invB, Y: invB, Z: invB}, locksB)
+		invMX = float64(av.X) + float64(bv.X)
+		invMY = float64(av.Y) + float64(bv.Y)
+		invMZ = float64(av.Z) + float64(bv.Z)
+		invM = invMX + invMY + invMZ
+	}
 	if invM == 0 && invTA.IsZero() && invTB.IsZero() {
 		entry.trivial = true
 		return entry
@@ -133,7 +151,16 @@ func buildManifoldBlockEntry(group []solverContact) manifoldBlockEntry {
 	for i := range m {
 		ni := group[i].normal
 		for j := i; j < m; j++ {
-			linTerm := float64(invM * float64(ni.Dot(group[j].normal)))
+			nj := group[j].normal
+			var linTerm float64
+			if !hasLinLock {
+				linTerm = float64(invM * float64(ni.Dot(nj)))
+			} else {
+				px := float64(float64(ni.X) * float64(nj.X))
+				py := float64(float64(ni.Y) * float64(nj.Y))
+				pz := float64(float64(ni.Z) * float64(nj.Z))
+				linTerm = float64(float64(invMX*px)+float64(invMY*py)) + float64(invMZ*pz)
+			}
 			v := linTerm + float64(rAxN[i].Dot(iArAxN[j])) + float64(rBxN[i].Dot(iBrBxN[j]))
 			entry.a[i][j] = v
 			entry.a[j][i] = v
@@ -334,14 +361,14 @@ func solveManifoldBlockNormalCached(group []solverContact, entry *manifoldBlockE
 		}
 	}
 	if entry.invA > 0 {
-		first.a.Vel = first.a.Vel.Add(totalLin.Scale(entry.invA))
+		first.a.Vel = first.a.Vel.Add(maskLinearVec(totalLin, entry.locksA).Scale(entry.invA))
 	}
 	if !entry.invTA.IsZero() {
 		first.a.AngVel = first.a.AngVel.Add(entry.invTA.MulVec(totalAngA))
 	}
 	if first.b != nil {
 		if entry.invB > 0 {
-			first.b.Vel = first.b.Vel.Sub(totalLin.Scale(entry.invB))
+			first.b.Vel = first.b.Vel.Sub(maskLinearVec(totalLin, entry.locksB).Scale(entry.invB))
 		}
 		if !entry.invTB.IsZero() {
 			first.b.AngVel = first.b.AngVel.Sub(entry.invTB.MulVec(totalAngB))
@@ -394,6 +421,7 @@ func solveSingleNormal(c *solverContact) {
 	if invA+invB+invIA+invIB == 0 && !hasTA && !hasTB {
 		return
 	}
+	invLin := activeLinearInvMassPairAlong(c.a, c.b, c.normal)
 	var kn float32
 	if hasTA || hasTB {
 		var tA, tB float32
@@ -407,9 +435,11 @@ func solveSingleNormal(c *solverContact) {
 		} else if invIB > 0 {
 			tB = float32(invIB * c.rB.Cross(c.normal).LenSq())
 		}
-		kn = float32(float32(invA+invB)+tA) + tB
+		kn = float32(invLin+tA) + tB
 	} else {
-		kn = contactEffectiveMass(invA, invIA, c.rA, invB, invIB, c.rB, c.normal)
+		tA := float32(invIA * c.rA.Cross(c.normal).LenSq())
+		tB := float32(invIB * c.rB.Cross(c.normal).LenSq())
+		kn = float32(invLin+tA) + tB
 	}
 	if kn <= 0 {
 		return
@@ -426,7 +456,7 @@ func solveSingleNormal(c *solverContact) {
 	if appliedJ != 0 {
 		impN := c.normal.Scale(appliedJ)
 		if invA > 0 {
-			c.a.Vel = c.a.Vel.Add(impN.Scale(invA))
+			c.a.Vel = c.a.Vel.Add(maskLinearVec(impN, c.a.AllowedDOFs).Scale(invA))
 		}
 		if hasTA {
 			c.a.AngVel = c.a.AngVel.Add(invTA.MulVec(c.rA.Cross(impN)))
@@ -436,7 +466,7 @@ func solveSingleNormal(c *solverContact) {
 		if c.b != nil {
 			negImp := impN.Neg()
 			if invB > 0 {
-				c.b.Vel = c.b.Vel.Add(negImp.Scale(invB))
+				c.b.Vel = c.b.Vel.Add(maskLinearVec(negImp, c.b.AllowedDOFs).Scale(invB))
 			}
 			if hasTB {
 				c.b.AngVel = c.b.AngVel.Add(invTB.MulVec(c.rB.Cross(negImp)))
@@ -451,7 +481,7 @@ func solveSingleFriction(c *solverContact) {
 	if c.friction <= 0 || c.normalImpulse <= 0 {
 		return
 	}
-	rv := pointVel(c.a, c.rA).Sub(pointVel(c.b, c.rB))
+	rv := contactRelativeFrictionVel(c)
 	vt := rv.Sub(c.normal.Scale(rv.Dot(c.normal)))
 	vtLen := vt.Len()
 	if vtLen <= 1e-9 {
@@ -468,6 +498,7 @@ func solveSingleFriction(c *solverContact) {
 		return
 	}
 	tdir := vt.Scale(1 / vtLen)
+	invLin := activeLinearInvMassPairAlong(c.a, c.b, tdir)
 	var kt float32
 	if hasTA || hasTB {
 		var tA, tB float32
@@ -481,9 +512,11 @@ func solveSingleFriction(c *solverContact) {
 		} else if invIB > 0 {
 			tB = float32(invIB * c.rB.Cross(tdir).LenSq())
 		}
-		kt = float32(float32(invA+invB)+tA) + tB
+		kt = float32(invLin+tA) + tB
 	} else {
-		kt = contactEffectiveMass(invA, invIA, c.rA, invB, invIB, c.rB, tdir)
+		tA := float32(invIA * c.rA.Cross(tdir).LenSq())
+		tB := float32(invIB * c.rB.Cross(tdir).LenSq())
+		kt = float32(invLin+tA) + tB
 	}
 	if kt <= 0 {
 		return
@@ -497,7 +530,7 @@ func solveSingleFriction(c *solverContact) {
 	appliedT := newT.Sub(c.tangentImpulse)
 	c.tangentImpulse = newT
 	if invA > 0 {
-		c.a.Vel = c.a.Vel.Add(appliedT.Scale(invA))
+		c.a.Vel = c.a.Vel.Add(maskLinearVec(appliedT, c.a.AllowedDOFs).Scale(invA))
 	}
 	if hasTA {
 		c.a.AngVel = c.a.AngVel.Add(invTA.MulVec(c.rA.Cross(appliedT)))
@@ -507,7 +540,7 @@ func solveSingleFriction(c *solverContact) {
 	if c.b != nil {
 		negT := appliedT.Neg()
 		if invB > 0 {
-			c.b.Vel = c.b.Vel.Add(negT.Scale(invB))
+			c.b.Vel = c.b.Vel.Add(maskLinearVec(negT, c.b.AllowedDOFs).Scale(invB))
 		}
 		if hasTB {
 			c.b.AngVel = c.b.AngVel.Add(invTB.MulVec(c.rB.Cross(negT)))
@@ -567,24 +600,25 @@ func solveManifoldGroupPosition(contacts []solverContact, start, end int) {
 			var lam [maxManifoldPoints]float64
 			solved := false
 			if active == 1 {
-				k := float64(invA) + float64(invB) + float64(invTA.QuadForm(activeRA[0].Cross(activeN[0]))) + float64(invTB.QuadForm(activeRB[0].Cross(activeN[0])))
+				invLin := float64(activeLinearInvMassAlong(first.a, activeN[0])) + float64(activeLinearInvMassAlong(first.b, activeN[0]))
+				k := invLin + float64(invTA.QuadForm(activeRA[0].Cross(activeN[0]))) + float64(invTB.QuadForm(activeRB[0].Cross(activeN[0])))
 				if k > 1e-12 {
 					lam[0] = activeRHS[0] / k
 					solved = true
 				}
 			} else {
-				solved = solveBlockLCP(active, invA, invTA, invB, invTB, activeN[:active], activeRA[:active], activeRB[:active], activeRHS[:active], nil, lam[:active])
+				solved = solveBlockLCPMasked(active, invA, first.a.AllowedDOFs, invTA, invB, locksOf(first.b), invTB, activeN[:active], activeRA[:active], activeRB[:active], activeRHS[:active], nil, lam[:active])
 			}
 			var linA, angA, linB, angB Vec3
 			if solved {
 				for k := range active {
 					imp := activeN[k].Scale(float32(lam[k]))
-					linA = linA.Add(imp.Scale(invA))
+					linA = linA.Add(maskLinearVec(imp, first.a.AllowedDOFs).Scale(invA))
 					if !invTA.IsZero() {
 						angA = angA.Add(invTA.MulVec(activeRA[k].Cross(imp)))
 					}
 					if first.b != nil {
-						linB = linB.Sub(imp.Scale(invB))
+						linB = linB.Sub(maskLinearVec(imp, first.b.AllowedDOFs).Scale(invB))
 						if !invTB.IsZero() {
 							angB = angB.Sub(invTB.MulVec(activeRB[k].Cross(imp)))
 						}
@@ -593,17 +627,18 @@ func solveManifoldGroupPosition(contacts []solverContact, start, end int) {
 			} else {
 				scale := 1 / float32(active)
 				for k := range active {
-					effK := float32(float32(invA+invB)+invTA.QuadForm(activeRA[k].Cross(activeN[k]))) + invTB.QuadForm(activeRB[k].Cross(activeN[k]))
+					invLin := activeLinearInvMassPairAlong(first.a, first.b, activeN[k])
+					effK := float32(invLin+invTA.QuadForm(activeRA[k].Cross(activeN[k]))) + invTB.QuadForm(activeRB[k].Cross(activeN[k]))
 					if effK <= 1e-12 {
 						continue
 					}
 					imp := activeN[k].Scale(float32(activeRHS[k]) * scale / effK)
-					linA = linA.Add(imp.Scale(invA))
+					linA = linA.Add(maskLinearVec(imp, first.a.AllowedDOFs).Scale(invA))
 					if !invTA.IsZero() {
 						angA = angA.Add(invTA.MulVec(activeRA[k].Cross(imp)))
 					}
 					if first.b != nil {
-						linB = linB.Sub(imp.Scale(invB))
+						linB = linB.Sub(maskLinearVec(imp, first.b.AllowedDOFs).Scale(invB))
 						if !invTB.IsZero() {
 							angB = angB.Sub(invTB.MulVec(activeRB[k].Cross(imp)))
 						}
@@ -620,16 +655,18 @@ func solveManifoldGroupPosition(contacts []solverContact, start, end int) {
 		return
 	}
 
-	invSum := invA + invB
-	if invSum > 0 {
+	if invA+invB > 0 {
 		cur := first.current()
 		if cur.Hit && cur.Depth > positionSlop {
-			corr := (cur.Depth - positionSlop) * positionPercent / invSum
-			if invA > 0 {
-				first.a.Pos = first.a.Pos.Add(cur.Normal.Scale(corr * invA))
-			}
-			if invB > 0 {
-				first.b.Pos = first.b.Pos.Sub(cur.Normal.Scale(corr * invB))
+			invSum := activeLinearInvMassPairAlong(first.a, first.b, cur.Normal)
+			if invSum > 0 {
+				corr := (cur.Depth - positionSlop) * positionPercent / invSum
+				if invA > 0 {
+					first.a.Pos = first.a.Pos.Add(maskLinearVec(cur.Normal, first.a.AllowedDOFs).Scale(corr * invA))
+				}
+				if invB > 0 {
+					first.b.Pos = first.b.Pos.Sub(maskLinearVec(cur.Normal, first.b.AllowedDOFs).Scale(corr * invB))
+				}
 			}
 		}
 	}

@@ -17,8 +17,9 @@ import (
 // Version 5 added WorldSnapshot.Substeps and EnablePositionCleanup for the substepped solver, and the per-substep peak impulses in JointReactionSnapshot.
 // Version 6 added GearJoint, RackAndPinionJoint, PulleyJoint, and PathJoint snapshots, SwingTwistJoint angular motors and target-orientation drives, and soft/bouncy joint limit fields.
 // Version 7 added per-triangle and per-cell material tables (MaterialIndices, TriangleMaterials, CellMaterials) and indexed TriMesh topology (VertexCount, Indices) on TriMeshSnapshot and HeightfieldSnapshot.
-// Restore still reads version 1 through 6 snapshots and refuses any other version.
-const SnapshotVersion = 7
+// Version 8 added BodySnapshot.AllowedDOFs, SurfaceVel, SurfaceAngularVel, Force, and Torque, plus TriMeshSnapshot.SurfaceVel and SurfaceAngularVel.
+// Restore still reads version 1 through 7 snapshots and refuses any other version.
+const SnapshotVersion = 8
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
@@ -40,6 +41,11 @@ type BodySnapshot struct {
 	CustomCenterOfMass bool             `json:"customCenterOfMass,omitempty"`
 	CustomInertia      bool             `json:"customInertia,omitempty"`
 	LockRotation       bool             `json:"lockRotation,omitempty"`
+	AllowedDOFs        AllowedDOFs      `json:"allowedDOFs,omitempty"`
+	SurfaceVel         Vec3             `json:"surfaceVel,omitzero"`
+	SurfaceAngularVel  Vec3             `json:"surfaceAngularVel,omitzero"`
+	Force              Vec3             `json:"force,omitzero"`
+	Torque             Vec3             `json:"torque,omitzero"`
 	Restitution        float32          `json:"restitution"`
 	Friction           float32          `json:"friction"`
 	LinearDamping      float32          `json:"linearDamping"`
@@ -333,6 +339,8 @@ type TriMeshSnapshot struct {
 	Mask              LayerMask  `json:"mask"`
 	Friction          float32    `json:"friction"`
 	Restitution       float32    `json:"restitution"`
+	SurfaceVel        Vec3       `json:"surfaceVel,omitzero"`
+	SurfaceAngularVel Vec3       `json:"surfaceAngularVel,omitzero"`
 	MaterialIndices   []int      `json:"materialIndices,omitempty"`
 	TriangleMaterials []uint16   `json:"triangleMaterials,omitempty"`
 	VertexCount       int        `json:"vertexCount,omitempty"`
@@ -422,6 +430,11 @@ func snapshotBody3D(b *Body, matIdx *int) BodySnapshot {
 		CustomCenterOfMass: b.customCenterOfMass,
 		CustomInertia:      b.customInertia,
 		LockRotation:       b.LockRotation,
+		AllowedDOFs:        b.AllowedDOFs,
+		SurfaceVel:         b.SurfaceVel,
+		SurfaceAngularVel:  b.SurfaceAngularVel,
+		Force:              b.force,
+		Torque:             b.torque,
 		Restitution:        b.Restitution,
 		Friction:           b.Friction,
 		LinearDamping:      b.LinearDamping,
@@ -470,6 +483,9 @@ func applyBody3DSnapshot(dst *Body, src BodySnapshot, mat *PhysicsMaterial, snap
 		CenterOfMass:       src.CenterOfMass,
 		InvInertiaTensor:   src.InvInertiaTensor,
 		LockRotation:       src.LockRotation,
+		AllowedDOFs:        src.AllowedDOFs,
+		SurfaceVel:         src.SurfaceVel,
+		SurfaceAngularVel:  src.SurfaceAngularVel,
 		Restitution:        src.Restitution,
 		Friction:           src.Friction,
 		LinearDamping:      src.LinearDamping,
@@ -496,6 +512,8 @@ func applyBody3DSnapshot(dst *Body, src BodySnapshot, mat *PhysicsMaterial, snap
 		lastRot:            src.LastRot,
 		havePose:           src.HavePose,
 		restingOnVoxel:     src.RestingOnVoxel,
+		force:              src.Force,
+		torque:             src.Torque,
 	}
 }
 
@@ -1444,6 +1462,8 @@ func (w *World) Save() WorldSnapshot {
 				Mask:              tm.Mask,
 				Friction:          tm.Friction,
 				Restitution:       tm.Restitution,
+				SurfaceVel:        tm.SurfaceVel,
+				SurfaceAngularVel: tm.SurfaceAngularVel,
 				MaterialIndices:   matIndices,
 				TriangleMaterials: triMats,
 				VertexCount:       vertexCount,
@@ -1686,8 +1706,20 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		if bs.MaterialIndex != nil && (*bs.MaterialIndex < 0 || *bs.MaterialIndex >= len(snap.Materials)) {
 			return fmt.Errorf("physics3d: bodies[%d] has out-of-range materialIndex %d (materials len %d)", i, *bs.MaterialIndex, len(snap.Materials))
 		}
+		if bs.AllowedDOFs&^LockAll != 0 {
+			return fmt.Errorf("physics3d: bodies[%d] has invalid allowedDOFs bitmask %#x", i, uint8(bs.AllowedDOFs))
+		}
+		if !isFiniteVec(bs.SurfaceVel) || !isFiniteVec(bs.SurfaceAngularVel) {
+			return fmt.Errorf("physics3d: bodies[%d] has non-finite surface velocity", i)
+		}
+		if !isFiniteVec(bs.Force) || !isFiniteVec(bs.Torque) {
+			return fmt.Errorf("physics3d: bodies[%d] has non-finite accumulated force or torque", i)
+		}
 	}
 	for i, tms := range snap.TriMeshes {
+		if !isFiniteVec(tms.SurfaceVel) || !isFiniteVec(tms.SurfaceAngularVel) {
+			return fmt.Errorf("physics3d: triMeshes[%d] has non-finite surface velocity", i)
+		}
 		for j, idx := range tms.MaterialIndices {
 			if idx < -1 || idx >= len(snap.Materials) {
 				return fmt.Errorf("physics3d: triMeshes[%d].materialIndices[%d] has out-of-range materialIndex %d (materials len %d)", i, j, idx, len(snap.Materials))
@@ -2004,6 +2036,8 @@ func (w *World) Restore(snap WorldSnapshot) error {
 			tm.Mask = tms.Mask
 			tm.Friction = tms.Friction
 			tm.Restitution = tms.Restitution
+			tm.SurfaceVel = tms.SurfaceVel
+			tm.SurfaceAngularVel = tms.SurfaceAngularVel
 			tm.Materials = restoreMaterialTable(tms.MaterialIndices)
 			if len(tms.TriangleMaterials) > 0 {
 				tm.TriangleMaterials = make([]uint16, len(tms.TriangleMaterials))
@@ -2299,6 +2333,11 @@ func (w *World) Checksum() uint64 {
 				h.WriteInt(int(idx))
 			}
 		}
+		if tm.SurfaceVel != (Vec3{}) || tm.SurfaceAngularVel != (Vec3{}) {
+			h.WriteUint8(2)
+			hashVec3(&h, tm.SurfaceVel)
+			hashVec3(&h, tm.SurfaceAngularVel)
+		}
 	}
 
 	h.WriteInt(len(w.heightfields))
@@ -2524,6 +2563,26 @@ func hashBody3D(h *detmath.Hasher, b *Body) {
 	}
 	if b.Bullet {
 		h.WriteUint8(5)
+	}
+	if b.AllowedDOFs != 0 {
+		h.WriteUint8(6)
+		h.WriteUint8(uint8(b.AllowedDOFs))
+	}
+	if b.SurfaceVel != (Vec3{}) {
+		h.WriteUint8(7)
+		hashVec3(h, b.SurfaceVel)
+	}
+	if b.SurfaceAngularVel != (Vec3{}) {
+		h.WriteUint8(8)
+		hashVec3(h, b.SurfaceAngularVel)
+	}
+	if b.force != (Vec3{}) {
+		h.WriteUint8(9)
+		hashVec3(h, b.force)
+	}
+	if b.torque != (Vec3{}) {
+		h.WriteUint8(10)
+		hashVec3(h, b.torque)
 	}
 }
 
