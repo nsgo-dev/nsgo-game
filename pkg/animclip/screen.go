@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget"
@@ -44,6 +45,15 @@ func BindScreen(screen *gamewidget.BuiltScreen) Binder {
 			return nil, fmt.Errorf("screen has no node %q", target)
 		}
 		if p.Name == "visible" {
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) {
+					h, ok := widgetHidden(w)
+					if !ok {
+						return 0, false
+					}
+					return boolNumber(!h), true
+				}
+			}
 			return func(v float64) {
 				screen.SetHidden(target, v < 0.5)
 			}, nil
@@ -54,16 +64,34 @@ func BindScreen(screen *gamewidget.BuiltScreen) Binder {
 		}
 		switch p.Name {
 		case "x":
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) { return float64(tr.X), true }
+			}
 			return func(v float64) { tr.X = float32(v) }, nil
 		case "y":
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) { return float64(tr.Y), true }
+			}
 			return func(v float64) { tr.Y = float32(v) }, nil
 		case "scaleX":
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) { return float64(tr.EffectiveScaleX()), true }
+			}
 			return func(v float64) { tr.SetScaleX(float32(v)) }, nil
 		case "scaleY":
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) { return float64(tr.EffectiveScaleY()), true }
+			}
 			return func(v float64) { tr.SetScaleY(float32(v)) }, nil
 		case "rotation":
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) { return float64(tr.Rotation), true }
+			}
 			return func(v float64) { tr.Rotation = float32(v) }, nil
 		case "alpha":
+			if p.bindMeta != nil {
+				p.bindMeta.read = func() (float64, bool) { return float64(tr.EffectiveAlpha()), true }
+			}
 			return func(v float64) { tr.SetAlpha(float32(v)) }, nil
 		default:
 			return nil, fmt.Errorf("unsupported screen property %q", p.Name)
@@ -108,4 +136,25 @@ func BindScreenAnimations(screen *gamewidget.BuiltScreen, clips ClipResolver) er
 		screen.SetAnimation(name, player)
 	}
 	return nil
+}
+
+func widgetHidden(w gamewidget.Widget) (bool, bool) {
+	if w == nil {
+		return false, false
+	}
+	rv := reflect.ValueOf(w)
+	if rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return false, false
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Struct {
+		return false, false
+	}
+	f := rv.FieldByName("Hidden")
+	if !f.IsValid() || f.Kind() != reflect.Bool {
+		return false, false
+	}
+	return f.Bool(), true
 }

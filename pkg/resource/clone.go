@@ -168,7 +168,14 @@ func cloneAnimation(a *Animation) *Animation {
 			out.Events[i] = ev
 		}
 	}
-	out.Sounds = slices.Clone(a.Sounds)
+	if a.Sounds != nil {
+		out.Sounds = make([]SoundKey, len(a.Sounds))
+		for i, sk := range a.Sounds {
+			sk.Volume = clonePtr(sk.Volume)
+			sk.Pitch = clonePtr(sk.Pitch)
+			out.Sounds[i] = sk
+		}
+	}
 	out.Clips = slices.Clone(a.Clips)
 	return &out
 }

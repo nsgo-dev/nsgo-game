@@ -17,8 +17,10 @@ type trackKey struct {
 }
 
 type boundChannel struct {
-	prop Property
-	set  func(float64)
+	prop     Property
+	set      func(float64)
+	read     func() (float64, bool)
+	snapshot func() (func(), bool)
 }
 
 type poseValue struct {
@@ -69,8 +71,11 @@ func (b *poseBuffer) clone() *poseBuffer {
 
 // poseCompositor wraps a caller's Binder so clip players write into per-player poseBuffers and the root StateMachine flushes the final blended and layered pose once per step.
 type poseCompositor struct {
-	bind     Binder
-	channels map[trackKey]*boundChannel
+	bind      Binder
+	channels  map[trackKey]*boundChannel
+	selfID    string
+	rmEnabled bool
+	rmTarget  string
 }
 
 func newPoseCompositor(bind Binder) *poseCompositor {
@@ -78,6 +83,14 @@ func newPoseCompositor(bind Binder) *poseCompositor {
 		bind:     bind,
 		channels: make(map[trackKey]*boundChannel),
 	}
+}
+
+func (c *poseCompositor) setRootMotion(target string, enabled bool) {
+	if c == nil {
+		return
+	}
+	c.rmEnabled = enabled
+	c.rmTarget = target
 }
 
 func (c *poseCompositor) binderFor(buf *poseBuffer) Binder {
@@ -91,6 +104,9 @@ func (c *poseCompositor) binderFor(buf *poseBuffer) Binder {
 			if realSet == nil {
 				return nil, fmt.Errorf("binder returned no setter for %q", prop.Name)
 			}
+			if prop.bindMeta != nil && prop.bindMeta.selfID != "" && c.selfID == "" {
+				c.selfID = prop.bindMeta.selfID
+			}
 			pCopy := cloneProperty(prop)
 			return func(v float64) {
 				buf.set(k, poseValue{
@@ -100,7 +116,8 @@ func (c *poseCompositor) binderFor(buf *poseBuffer) Binder {
 				})
 			}, nil
 		}
-		if _, exists := c.channels[k]; !exists {
+		ch, exists := c.channels[k]
+		if !exists {
 			realSet, err := c.bind(target, prop)
 			if err != nil {
 				return nil, err
@@ -108,10 +125,22 @@ func (c *poseCompositor) binderFor(buf *poseBuffer) Binder {
 			if realSet == nil {
 				return nil, fmt.Errorf("binder returned no setter for %q", prop.Name)
 			}
-			c.channels[k] = &boundChannel{
+			ch = &boundChannel{
 				prop: cloneProperty(prop),
 				set:  realSet,
 			}
+			if prop.bindMeta != nil {
+				ch.read = prop.bindMeta.read
+				ch.snapshot = prop.bindMeta.snapshot
+				if prop.bindMeta.selfID != "" && c.selfID == "" {
+					c.selfID = prop.bindMeta.selfID
+				}
+			}
+			c.channels[k] = ch
+		} else if prop.bindMeta != nil {
+			prop.bindMeta.read = ch.read
+			prop.bindMeta.snapshot = ch.snapshot
+			prop.bindMeta.selfID = c.selfID
 		}
 		pCopy := cloneProperty(prop)
 		return func(v float64) {
@@ -128,6 +157,9 @@ func (c *poseCompositor) flush(pose *poseBuffer) {
 		return
 	}
 	for _, k := range pose.order {
+		if c.rmEnabled && isRootMotionProp(k.property) && matchRootMotionTarget(k.target, c.selfID, c.rmTarget) {
+			continue
+		}
 		pv := pose.values[k]
 		if pv.prop.Kind == KindFrame {
 			if pv.frameSet != nil {
@@ -647,6 +679,16 @@ func (bs *blendSpaceRuntime) setPlaying(playing bool) {
 	}
 }
 
+func (bs *blendSpaceRuntime) setRootMotion(target string, enabled bool) {
+	for _, s := range bs.samples {
+		if enabled {
+			s.player.WithRootMotion(target)
+		} else {
+			s.player.ClearRootMotion()
+		}
+	}
+}
+
 func (bs *blendSpaceRuntime) enterSynced(phase float64, getFloat func(string) float64, playing bool) {
 	bs.playing = playing
 	bs.hasActive = false
@@ -698,9 +740,9 @@ func (bs *blendSpaceRuntime) enterSynced(phase float64, getFloat func(string) fl
 	bs.sampleBlendedPose()
 }
 
-func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) float64) (loopWrapped bool) {
+func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) float64) (loopWrapped bool, rm rootMotionDelta) {
 	if len(bs.samples) == 0 {
-		return false
+		return false, rootMotionDelta{}
 	}
 	x := getFloat(bs.paramX)
 	y := 0.0
@@ -744,6 +786,8 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 				loopWrapped = true
 			}
 			p.Update(dt)
+			dx, dy, dRot := p.ConsumeRootMotion()
+			rm = rootMotionDelta{dx: dx, dy: dy, dRot: dRot}
 		}
 		if length > 0 {
 			if p.Loop() {
@@ -755,7 +799,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 			}
 		}
 		bs.outPose.copyFrom(bs.samples[bs.activeIdx].pose)
-		return loopWrapped
+		return loopWrapped, rm
 	}
 
 	// Blend mode: compute weights, advance shared phase at weighted cycle speed, sample active clips, and blend poses.
@@ -789,6 +833,22 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 			bs.phase = bs.played
 		}
 		if deltaPhase > 0 {
+			var sumW float64
+			for i, w := range bs.weights {
+				if w <= 0 {
+					continue
+				}
+				d := bs.samples[i].player.extractPhaseRootMotion(prevPhase, prevPlayed, deltaPhase, bs.sampleLoop(i))
+				rm.dx += w * d.dx
+				rm.dy += w * d.dy
+				rm.dRot += w * d.dRot
+				sumW += w
+			}
+			if sumW > 0 {
+				rm.dx /= sumW
+				rm.dy /= sumW
+				rm.dRot /= sumW
+			}
 			domSample := bs.samples[dom]
 			durSec := domSample.player.Length().Seconds()
 			if durSec > 0 {
@@ -801,7 +861,7 @@ func (bs *blendSpaceRuntime) update(dt time.Duration, getFloat func(string) floa
 		}
 	}
 	bs.sampleBlendedPose()
-	return loopWrapped
+	return loopWrapped, rm
 }
 
 func (bs *blendSpaceRuntime) sampleBlendedPose() {
