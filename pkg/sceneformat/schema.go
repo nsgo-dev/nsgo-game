@@ -113,6 +113,7 @@ func builtinComponentsSchema() *jsonschema.Schema {
 	_ = RegisterSkeletalComponent(reg)
 	_ = RegisterNavRegion2DComponent(reg)
 	_ = RegisterMesh2DComponents(reg)
+	_ = RegisterSpriteComponents(reg)
 	_ = RegisterSmartObjectComponent(reg)
 	_ = RegisterBehaviorComponents(reg)
 	_ = RegisterSoundComponent(reg)

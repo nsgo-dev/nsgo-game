@@ -73,6 +73,8 @@ type Frame struct {
 
 `Sprite` 的 `OriginX`、`OriginY`、`FlipX`、`FlipY`、旋转和缩放都以未裁剪画框（`Width`、`Height`）为准。因此裁剪透明边缘绝不会让角色在切换动画帧时脚底、命名点或碰撞多边形漂移错位。
 
+使用 `Frame.SubRect(x, y, w, h)` 可在未裁剪帧坐标系（`[0, Width] × [0, Height]`）中裁剪子矩形。它会将请求矩形裁剪到未裁剪边界内、与已裁剪像素区域求交，并同步调整 `X`、`Y`、`W`、`H`、`OffsetX`、`OffsetY`、`Width` 与 `Height`，同时保留 `Name`、`FlipX` 和 `FlipY`。非有限、非正尺寸或完全越界的子矩形返回空帧。
+
 ## 碰撞多边形与命名图像点
 
 在图片的 `.import.yaml` 伴随文件中配置 `image.collision`、`image.points` 和 `image.cellPoints`（见 [assets](assets.md#图片碰撞多边形与命名图像点)），`go tool game assets` 与 `go tool game pack` 会在打包阶段使用 marching squares 追踪透明通道轮廓、将每个凸部简化到最多 `maxVertices`（默认 `8`）个顶点、把凹轮廓拆分为凸多边形，并将 `shapes` 与 `points` 写入图集 JSON。运行时绝不做图像像素追踪。
@@ -408,6 +410,66 @@ terrain.Draw(d)
 ```
 
 `sceneformat.Build` 会通过 `ImageResolver`（或回退为 URI）解析 `texture`，构建 `BuiltObject.Line` 与 `BuiltObject.Polygon`，在 `BuiltScene.Draw` 中按精确 Z 顺序并结合对象合成后的 `World` 变换与 `WorldAlpha` 绘制，同时 `sceneformat.Dependencies` 会将其纹理路径作为 `image` 依赖上报。
+
+## 平铺精灵与九宫格面板
+
+### 有界平铺精灵（`TilingSprite`）
+
+`sprite.TilingSprite` 在有界局部矩形 `[0, Width] × [0, Height]` 内重复平铺独立图片 `core.ImageSource`（当 `Frame.W == 0 && Frame.H == 0`）或打包/裁剪图集帧 `Frame`，支持独立的平铺偏移（`TileOffsetX`、`TileOffsetY`）、平铺缩放（`TileScaleX`、`TileScaleY`）、平铺旋转（`TileRotation`）、外层变换（`X`、`Y`、`OriginX`、`OriginY`、`Rotation`、`ScaleX`、`ScaleY`）以及 `Alpha`、`Tint`、`Blend` 和 `Mask`。
+
+```go
+water := sprite.NewTilingSprite(atlas.Image, atlas.Frames["water"], 160, 32)
+water.TileOffsetX = 12
+water.TileScaleX = 1.5
+water.Draw(d)
+```
+
+轴对齐平铺会在几何层面裁剪每个目标瓦片及其源子矩形，旋转或翻转平铺则严格裁剪到 `[0, Width] × [0, Height]` 并仅采样精确帧区域，确保图集中相邻帧绝不会渗色到平铺区域。超大偏移按瓦片周期取模回绕，非有限或非正尺寸/缩放跳过绘制，极端瓦片数量也有安全上限保护。
+
+### 九宫格面板（`NineSlice`）
+
+`sprite.NineSlice` 保持四个边角不缩放（当目标尺寸小于 `Left+Right` 或 `Top+Bottom` 时按比例缩小边距），并通过 `HorizontalStretch` 与 `VerticalStretch` 独立控制水平边、垂直边和中心区域的填充模式：
+
+- `StretchModeStretch`（默认）：单次拉伸填满目标跨度。
+- `StretchModeTile`：按原始尺寸重复平铺，末尾瓦片按剩余空间裁剪。
+- `StretchModeTileFit`：重复 `max(1, round(dest / src))` 个完整瓦片并均匀拉伸，避免瓦片被中途截断。
+
+`TileCenter: true` 保持向后兼容（当对应轴为 `StretchModeStretch` 时仅平铺中心格）。设置 `HideCenter: true` 可跳过中心格只绘制四边边框，并支持与 `Sprite` 一致的 `Alpha`（需要显式隐藏时可调用 `SetAlpha(0)`）、`Tint` 与 `Blend`。
+
+### 场景组件（`tiling_sprite` 与 `nineslice`）
+
+在 `*.scene.yaml` 场景文件中，可为任意 2D 对象挂载内置的 `tiling_sprite` 或 `nineslice` 组件（`version: 1`），纹理来源可以是独立 `image` 或图集 `atlas` + `frame`。`nineslice` 的边距既可内联填写（`left`、`top`、`right`、`bottom`），也可通过 `slice` 直接引用 `Atlas.Slices` 中的命名切片：
+
+```yaml
+- id: water
+  x: 16
+  y: 120
+  z: 1
+  components:
+    tiling_sprite:
+      version: 1
+      atlas: world
+      frame: water
+      width: 240
+      height: 32
+      tileScaleX: 1.5
+- id: panel
+  x: 24
+  y: 24
+  z: 2
+  components:
+    nineslice:
+      version: 1
+      atlas: ui
+      frame: frame
+      slice: panel
+      width: 160
+      height: 80
+      horizontalStretch: tile_fit
+      verticalStretch: tile
+```
+
+通过 `sceneformat.RegisterSpriteComponents(reg)`（或 `sceneformat.SpriteComponentRegistry()`）可注册这两种组件。`sceneformat.Build` 会构建 `BuiltObject.TilingSprite` 与 `BuiltObject.NineSlice`（含 `NineSliceWidth`/`NineSliceHeight`），在 `BuiltLayer` 中按精确 Z 顺序交错渲染，在 `BuiltObject.Sync` 时同步变换与调制状态，并在 `sceneformat.Dependencies` 中上报 `image` 和 `atlas` 依赖。
 
 ## 使用 nsgotest 测试
 

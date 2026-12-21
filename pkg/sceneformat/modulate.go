@@ -674,6 +674,10 @@ func (l *BuiltLayer) drawInterleavedMapAndObjects(d *core.Drawing, view *tilemap
 			if dr.line.Line != nil && dr.line.WorldVisible && visibilityMatches(dr.line.VisibilityLayers, cullMask) && objectMatchesLightFilter(dr.line, lightFilter) {
 				drawMesh2DObject(d, dr.line, dr.line.Line.Draw)
 			}
+		case dr.tiling != nil:
+			drawTilingSpriteWithModulate(dr.tiling, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+		case dr.nineSlice != nil:
+			drawNineSliceWithModulate(dr.nineSlice, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
 		}
 	}
 	if !drawTilemaps {
@@ -783,6 +787,12 @@ func (l *BuiltLayer) drawObjectsWithCullFiltered(d *core.Drawing, cullMask uint3
 		}
 		drawMesh2DObject(d, bo, bo.Line.Draw)
 	}
+	drawTiling := func(bo *BuiltObject) {
+		drawTilingSpriteWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+	}
+	drawNineSlice := func(bo *BuiltObject) {
+		drawNineSliceWithModulate(bo, d, cullMask, lightFilter, tintRGB, alpha, tinted, modActive)
+	}
 
 	if len(l.drawItems) > 0 {
 		for _, item := range l.drawItems {
@@ -798,6 +808,10 @@ func (l *BuiltLayer) drawObjectsWithCullFiltered(d *core.Drawing, cullMask uint3
 				drawPoly(item.poly)
 			} else if item.line != nil {
 				drawLine(item.line)
+			} else if item.tiling != nil {
+				drawTiling(item.tiling)
+			} else if item.nineSlice != nil {
+				drawNineSlice(item.nineSlice)
 			}
 		}
 		return
@@ -819,6 +833,12 @@ func (l *BuiltLayer) drawObjectsWithCullFiltered(d *core.Drawing, cullMask uint3
 	}
 	for _, bo := range l.Lines {
 		drawLine(bo)
+	}
+	for _, bo := range l.TilingSprites {
+		drawTiling(bo)
+	}
+	for _, bo := range l.NineSlices {
+		drawNineSlice(bo)
 	}
 }
 

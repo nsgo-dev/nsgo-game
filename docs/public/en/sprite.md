@@ -73,6 +73,8 @@ type Frame struct {
 
 `Sprite` always aligns `OriginX`, `OriginY`, `FlipX`, `FlipY`, rotation and scaling to the untrimmed box (`Width`, `Height`). Trimming never shifts a character's feet, named points, or collision polygons as animations change from frame to frame.
 
+Use `Frame.SubRect(x, y, w, h)` to crop a sub-rectangle in untrimmed frame coordinates (`[0, Width] × [0, Height]`). It clamps the rectangle to the untrimmed bounds, intersects with the trimmed pixel rectangle, and adjusts `X`, `Y`, `W`, `H`, `OffsetX`, `OffsetY`, `Width`, and `Height` while preserving `Name`, `FlipX`, and `FlipY`. Non-finite, non-positive, or out-of-bounds sub-rectangles return an empty frame.
+
 ## Collision polygons and named image points
 
 Configure `image.collision`, `image.points`, and `image.cellPoints` in an image's `.import.yaml` sidecar (see [assets](assets.md#image-collision-and-named-points)) so `go tool game assets` and `go tool game pack` trace alpha silhouettes with marching squares, simplify each convex part to at most `maxVertices` (default `8`), split concave outlines into convex polygons, and bake `shapes` and `points` directly into the packed atlas JSON. The runtime never traces images.
@@ -408,6 +410,66 @@ In `*.scene.yaml` files, attach the built-in `line2d` and `polygon2d` components
 ```
 
 `sceneformat.Build` resolves `texture` through `ImageResolver` (or as a URI), constructs `BuiltObject.Line` and `BuiltObject.Polygon`, interleaves them in exact layer Z order inside `BuiltScene.Draw` under the object's composed `World` transform and `WorldAlpha`, and reports texture paths as `image` dependencies in `sceneformat.Dependencies`.
+
+## Tiling sprites and nine-slice panels
+
+### Bounded tiling sprites (`TilingSprite`)
+
+`sprite.TilingSprite` repeats either a standalone `core.ImageSource` (when `Frame.W == 0 && Frame.H == 0`) or a packed/trimmed atlas `Frame` inside a bounded `[0, Width] × [0, Height]` local box with independent scroll offset (`TileOffsetX`, `TileOffsetY`), tile scale (`TileScaleX`, `TileScaleY`), tile rotation (`TileRotation`), outer TRS (`X`, `Y`, `OriginX`, `OriginY`, `Rotation`, `ScaleX`, `ScaleY`), `Alpha`, `Tint`, `Blend`, and `Mask`.
+
+```go
+water := sprite.NewTilingSprite(atlas.Image, atlas.Frames["water"], 160, 32)
+water.TileOffsetX = 12
+water.TileScaleX = 1.5
+water.Draw(d)
+```
+
+Axis-aligned tiling clamps every drawn destination tile and crops its source sub-rectangle algebraically inside the frame, and rotated or flipped tiling clips strictly to `[0, Width] × [0, Height]` while drawing exact frame sub-rectangles, so neighboring atlas frames never bleed into the tiled area. Huge offsets wrap modulo the tile period, non-finite or non-positive sizes/scales draw nothing, and extreme tile counts are bounded safely.
+
+### Nine-slice panels (`NineSlice`)
+
+`sprite.NineSlice` keeps the four corners unscaled (shrinking margins proportionally when the destination is smaller than `Left+Right` or `Top+Bottom`) and fills the horizontal edges, vertical edges, and center independently via `HorizontalStretch` and `VerticalStretch`:
+
+- `StretchModeStretch` (default): stretches each span once across the destination.
+- `StretchModeTile`: repeats at natural size, cropping the trailing tile to fit.
+- `StretchModeTileFit`: repeats `max(1, round(dest / src))` whole tiles stretched evenly so the span fills with no mid-tile clipping.
+
+`TileCenter: true` remains backward compatible (tiling the center cell when axis modes are `StretchModeStretch`). Set `HideCenter: true` to draw only the border corners and edges, and set `Alpha` (or `SetAlpha(0)` to hide explicitly), `Tint`, and `Blend` to match `Sprite`.
+
+### Scene components (`tiling_sprite` and `nineslice`)
+
+In `*.scene.yaml` files, attach the built-in `tiling_sprite` or `nineslice` component (`version: 1`) to any 2D object, referencing either a standalone `image` or a packed `atlas` and `frame`. For `nineslice`, supply insets inline (`left`, `top`, `right`, `bottom`) or by naming an entry in `Atlas.Slices` via `slice`:
+
+```yaml
+- id: water
+  x: 16
+  y: 120
+  z: 1
+  components:
+    tiling_sprite:
+      version: 1
+      atlas: world
+      frame: water
+      width: 240
+      height: 32
+      tileScaleX: 1.5
+- id: panel
+  x: 24
+  y: 24
+  z: 2
+  components:
+    nineslice:
+      version: 1
+      atlas: ui
+      frame: frame
+      slice: panel
+      width: 160
+      height: 80
+      horizontalStretch: tile_fit
+      verticalStretch: tile
+```
+
+Register both with `sceneformat.RegisterSpriteComponents(reg)` (or `sceneformat.SpriteComponentRegistry()`). `sceneformat.Build` populates `BuiltObject.TilingSprite` and `BuiltObject.NineSlice` (with `NineSliceWidth`/`NineSliceHeight`), interleaves them in exact layer Z order in `BuiltLayer`, syncs transforms and modulate on `BuiltObject.Sync`, and reports `image` and `atlas` references in `sceneformat.Dependencies`.
 
 ## Testing with nsgotest
 
