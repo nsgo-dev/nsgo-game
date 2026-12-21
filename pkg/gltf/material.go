@@ -342,10 +342,7 @@ func (d *Document) ResolveVariantMaterials(variantIndex int) [][]int {
 	return out
 }
 
-// PrimitiveTexCoords returns the raw texture coordinates for UV set texCoord
-// (TEXCOORD_<texCoord>) on prim. Sets 0 and 1 return prim.TexCoords0 and
-// prim.TexCoords1 directly when loaded; higher sets (TEXCOORD_2, ...) are
-// decoded on demand from prim.Attributes.
+// PrimitiveTexCoords returns the raw texture coordinates for UV set texCoord (TEXCOORD_<texCoord>) on prim. Sets 0 and 1 return prim.TexCoords0 and prim.TexCoords1 and higher sets prim.TexCoords[texCoord] directly when loaded; a set Load did not decode, such as one after a gap in the numbering, is decoded on demand from prim.Attributes.
 func (d *Document) PrimitiveTexCoords(prim Primitive, texCoord int) ([]math3d.Vec2, error) {
 	if texCoord < 0 {
 		return nil, fmt.Errorf("gltf: negative texCoord %d", texCoord)
@@ -358,6 +355,10 @@ func (d *Document) PrimitiveTexCoords(prim Primitive, texCoord int) ([]math3d.Ve
 	case 1:
 		if prim.TexCoords1 != nil {
 			return prim.TexCoords1, nil
+		}
+	default:
+		if texCoord < len(prim.TexCoords) && prim.TexCoords[texCoord] != nil {
+			return prim.TexCoords[texCoord], nil
 		}
 	}
 	attrName := fmt.Sprintf("TEXCOORD_%d", texCoord)

@@ -96,7 +96,7 @@ func (m *Mesh) generateFlatNormals() {
 		outUV2 = make([]math3d.Vec2, 0, cornerCount)
 	}
 	var src []uint32
-	if len(m.Custom) > 0 {
+	if len(m.Custom) > 0 || len(m.ExtraUVs) > 0 {
 		src = make([]uint32, 0, cornerCount)
 	}
 	m.eachTriangle(func(a, b, c uint32) {
@@ -130,6 +130,7 @@ func (m *Mesh) generateFlatNormals() {
 	})
 	if src != nil {
 		m.Custom = gatherCustom(m.Custom, len(m.Positions), src)
+		m.ExtraUVs = gatherExtraUVs(m.ExtraUVs, len(m.Positions), src)
 	}
 	m.Positions = outPos
 	m.Normals = outNrm
@@ -233,6 +234,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	hasTangents := len(m.Tangents) == len(m.Positions)
 	hasUV2 := len(m.UV2s) == len(m.Positions)
 	customKeys := customVertexKeys(m.Custom, len(m.Positions))
+	extraUVKeys := extraUVVertexKeys(m.ExtraUVs, len(m.Positions))
 
 	type vertKey struct {
 		px, py, pz         uint32
@@ -243,6 +245,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		tx, ty, tz, tw     uint32
 		u2, v2             uint32
 		custom             uint32
+		extraUV            uint32
 	}
 
 	outPos := make([]math3d.Vec3, 0, len(m.Positions))
@@ -268,7 +271,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 		outUV2 = make([]math3d.Vec2, 0, len(m.Positions))
 	}
 	var src []uint32
-	if customKeys != nil {
+	if customKeys != nil || extraUVKeys != nil {
 		src = make([]uint32, 0, len(m.Positions))
 	}
 	outIndices := make([]uint32, 0, len(tris)*3)
@@ -355,6 +358,9 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 			if customKeys != nil {
 				key.custom = customKeys[origV]
 			}
+			if extraUVKeys != nil {
+				key.extraUV = extraUVKeys[origV]
+			}
 
 			id, ok := vertMap[key]
 			if !ok {
@@ -386,6 +392,7 @@ func (m *Mesh) generateSmoothNormals(angle float32) {
 	}
 
 	m.Custom = gatherCustom(m.Custom, len(m.Positions), src)
+	m.ExtraUVs = gatherExtraUVs(m.ExtraUVs, len(m.Positions), src)
 	m.Positions = outPos
 	m.Normals = outNrm
 	m.UVs = outUV

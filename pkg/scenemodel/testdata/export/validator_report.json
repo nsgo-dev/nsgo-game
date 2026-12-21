@@ -30,6 +30,12 @@
       "byteLength": 24204,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "uv_sets.glb": {
+      "sha256": "7192078612d5a860ebf3fd43ee6b7d22143b62156cdd99d6b049c37636988b0e",
+      "byteLength": 1500,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }

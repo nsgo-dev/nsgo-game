@@ -37,9 +37,11 @@ type Primitive struct {
 	Tangents   []math3d.Vec4
 	TexCoords0 []math3d.Vec2
 	TexCoords1 []math3d.Vec2
-	Colors0    []math3d.Vec4
-	Joints0    [][4]uint16
-	Weights0   []math3d.Vec4
+	// TexCoords holds every UV set, TEXCOORD_n at index n, for n from 0 up to the last set of an unbroken run from TEXCOORD_0, as glTF 2.0 §3.7.2.1 numbers them. TexCoords[0] and TexCoords[1] are the same slices as TexCoords0 and TexCoords1, which remain for code that reads only those sets. It is nil when the primitive has no TEXCOORD_0.
+	TexCoords [][]math3d.Vec2
+	Colors0   []math3d.Vec4
+	Joints0   [][4]uint16
+	Weights0  []math3d.Vec4
 	// Joints and Weights hold every skinning set, JOINTS_n and WEIGHTS_n at index n, for n from 0 up to the last set of an unbroken run from JOINTS_0 / WEIGHTS_0; a set with only one of the two attributes has a nil entry for the other. Joints[0] and Weights[0] are the same slices as Joints0 and Weights0, which remain for code that reads only the first set. Both are nil when the primitive has neither JOINTS_0 nor WEIGHTS_0.
 	Joints          [][][4]uint16
 	Weights         [][]math3d.Vec4

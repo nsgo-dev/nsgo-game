@@ -241,7 +241,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 - **`KHR_texture_transform`**：会在所有 PBR 与材质扩展贴图槽位（`BaseColorTexture`、`MetallicRoughnessTexture`、`NormalTexture`、`OcclusionTexture`、`EmissiveTexture`、`Clearcoat.Texture`、`Clearcoat.RoughnessTexture`、`Clearcoat.NormalTexture`、`Transmission.Texture`，以及 `Sheen`、`DiffuseTransmission` 与 `Volume` 的贴图）上解析到 `TextureRef.Transform`（`*TextureTransform`）。
   - 默认值严格遵循 Khronos 规范（`offset: [0, 0]`、`rotation: 0`、`scale: [1, 1]`），并在 glTF UV 空间（`+U` 向右、`+V` 向下、正角度逆时针）中按精确的 `T * R * S` 顺序生效，可通过 `TextureTransform.Apply`、`TextureTransform.ApplyUV`、`TextureTransform.Matrix` 或 `TextureRef.ApplyUV` 计算。
   - 当 `KHR_texture_transform.texCoord` 存在时，`TextureRef.EffectiveTexCoord()` 会返回覆盖后的 UV 通道索引，而非 `TextureRef.TexCoord`。
-  - `Document.PrimitiveTexCoords(prim, set)` 会直接返回 `TEXCOORD_0`/`TEXCOORD_1`，并按需解码更高的 UV 通道（`TEXCOORD_2` 等）；`Document.TransformTexCoords(prim, ref, out)` 可将图元对应贴图槽位变换后的 UV 写入可复用的切片中。
+  - `Primitive.TexCoords` 保存从 `TEXCOORD_0` 起到第一个缺失之前的所有 UV 套；`Document.PrimitiveTexCoords(prim, set)` 会直接返回已加载的 UV 套，并按需解码断档之后的 UV 套；`Document.TransformTexCoords(prim, ref, out)` 可将图元对应贴图槽位变换后的 UV 写入可复用的切片中。
   - 加载时会拒绝格式错误的变换（非对象载荷、长度不为 2 的 `offset`/`scale`、非有限数值、负值或非整数 `texCoord`），并返回带位置信息的 `*loaderr.Error`。
 - **`KHR_materials_variants`**：顶层变体列表加载到 `Document.Variants`（`[]MaterialVariant`），逐图元映射加载到 `Primitive.VariantMappings`（`map[int]int`）。
   - 可用 `Document.VariantIndex(name)` 按名称查找变体索引，并通过 `Document.MaterialForPrimitive(prim, variantIndex)`、`Document.MaterialForVariant(prim, name)`、`Document.MeshMaterials(meshIndex, variantIndex)` 和 `Document.ResolveVariantMaterials(variantIndex)` 解析材质，且不修改 `Primitive.Material`。未映射的图元或越界/负值变体会自动回退到 `Primitive.Material`。

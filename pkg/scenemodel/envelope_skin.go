@@ -387,8 +387,9 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 		uv2s := slices.Clone(src.UV2s)
 		vcols := slices.Clone(part.VertexColors)
 		custom := cloneCustom(src.Custom)
+		extraUVs := cloneExtraUVs(src.ExtraUVs)
 		if partFlipWinding[pi] && len(src.Indices) == 0 {
-			if len(custom) > 0 {
+			if len(custom) > 0 || len(extraUVs) > 0 {
 				corners := make([]uint32, len(worldPosParts[pi]))
 				for k := range corners {
 					corners[k] = uint32(k)
@@ -397,6 +398,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 					corners[k+1], corners[k+2] = corners[k+2], corners[k+1]
 				}
 				custom = gatherCustom(src.Custom, corners)
+				extraUVs = gatherExtraUVs(src.ExtraUVs, corners)
 			}
 			if len(uvs) == len(worldPosParts[pi]) {
 				for k := 0; k+2 < len(uvs); k += 3 {
@@ -436,6 +438,7 @@ func (b *builder) buildEnvelopeSkin(ps pendingEnvelopeSkin) (*Skin, error) {
 			UVs:          uvs,
 			LinearColors: vcols,
 			UV2s:         uv2s,
+			ExtraUVs:     extraUVs,
 			Indices:      indicesParts[pi],
 			Custom:       custom,
 		}
