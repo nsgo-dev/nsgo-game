@@ -270,6 +270,27 @@ func (cs fbxCoordSystem) matrixG() mat4f64 {
 	return m
 }
 
+// matrixB returns the unit-scale 4x4 signed permutation basis matrix (without meterScale).
+func (cs fbxCoordSystem) matrixB() mat4f64 {
+	var m mat4f64
+	for row := range 3 {
+		col := cs.perm[row]
+		m[col*4+row] = cs.sign[row]
+	}
+	m[15] = 1
+	return m
+}
+
+// basisMat3ColMajor returns the orthogonal 3x3 signed permutation basis B in column-major order.
+func (cs fbxCoordSystem) basisMat3ColMajor() [9]float64 {
+	var m [9]float64
+	for row := range 3 {
+		col := cs.perm[row]
+		m[col*3+row] = cs.sign[row]
+	}
+	return m
+}
+
 func (cs fbxCoordSystem) matrixGInv() mat4f64 {
 	var m mat4f64
 	invScale := 1.0 / cs.meterScale
@@ -467,6 +488,25 @@ func composeFBXLocalMatrix(t, rotOff, rotPivot, preRot, lclRot, postRot, scaleOf
 	return m
 }
 
+// extractFBXLocalTRS extracts exact glTF TRS from an FBX node's full transform
+// chain (including pivots and offsets) in float64 precision.
+//
+// Because every pivot/offset is a pure translation and R_total sits left of S,
+// M_fbx = T * Roff * Rp * R_total * Rp^-1 * Soff * Sp * S * Sp^-1 has zero shear
+// and equals T(M_fbx[12..14]) * R_total * S(scale) identically—preserving exact
+// rotation under zero scale and exact axis signs under negative scale.
+func extractFBXLocalTRS(cs fbxCoordSystem, t, rotOff, rotPivot, preRot, lclRot, postRot, scaleOff, scalePivot, scale [3]float64, rotOrder int) (pos [3]float64, rot quatf64, scl [3]float64) {
+	rTotal := composeFBXRotation(preRot, lclRot, postRot, rotOrder)
+	var tEff [3]float64
+	if rotOff == [3]float64{} && rotPivot == [3]float64{} && scaleOff == [3]float64{} && scalePivot == [3]float64{} {
+		tEff = t
+	} else {
+		m := composeFBXLocalMatrix(t, rotOff, rotPivot, preRot, lclRot, postRot, scaleOff, scalePivot, scale, rotOrder)
+		tEff = [3]float64{m[12], m[13], m[14]}
+	}
+	return cs.transformPoint(tEff), cs.transformQuat(rTotal), cs.transformScale(scale)
+}
+
 // composeFBXGeometricMatrix builds the non-inherited mesh geometric transform:
 // T(GeometricTranslation) * R_XYZ(GeometricRotation) * S(GeometricScaling).
 func composeFBXGeometricMatrix(t, rotDeg, scale [3]float64) mat4f64 {
@@ -491,6 +531,10 @@ func triangulatePolygon(pts [][3]float64) [][3]int {
 	}
 	if n == 3 {
 		return [][3]int{{0, 1, 2}}
+	}
+	const maxEarClipVerts = 512
+	if n > maxEarClipVerts {
+		return fanTriangulate(n)
 	}
 
 	// Compute Newell polygon normal to pick the best 2D projection plane.
@@ -562,19 +606,28 @@ func triangulatePolygon(pts [][3]float64) [][3]int {
 		return c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
 	}
 
+	workBudget := n * 64
 	for len(rem) > 3 {
 		clipped := false
 		m := len(rem)
 		for i := range m {
+			if workBudget <= 0 {
+				break
+			}
 			prev := rem[(i+m-1)%m]
 			curr := rem[i]
 			next := rem[(i+1)%m]
 			a, b, c := p2[prev], p2[curr], p2[next]
 			if cross2(a, b, c) <= 1e-12 {
+				workBudget--
 				continue
 			}
 			contains := false
 			for j := range m {
+				workBudget--
+				if workBudget <= 0 {
+					break
+				}
 				idx := rem[j]
 				if idx == prev || idx == curr || idx == next {
 					continue
@@ -584,7 +637,7 @@ func triangulatePolygon(pts [][3]float64) [][3]int {
 					break
 				}
 			}
-			if contains {
+			if workBudget <= 0 || contains {
 				continue
 			}
 			tris = append(tris, [3]int{prev, curr, next})
@@ -593,7 +646,7 @@ func triangulatePolygon(pts [][3]float64) [][3]int {
 			break
 		}
 		if !clipped {
-			// Degenerate/self-intersecting polygon: fan the remaining ring.
+			// Degenerate, self-intersecting, or budget-exhausted polygon: fan the remaining ring.
 			v0 := rem[0]
 			for i := 1; i+1 < len(rem); i++ {
 				tris = append(tris, [3]int{v0, rem[i], rem[i+1]})

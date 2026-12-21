@@ -98,15 +98,26 @@ type fbxProp struct {
 	bs   []byte
 }
 
+func float64ToInt64(v float64) (int64, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < -0x1p63 || v >= 0x1p63 {
+		return 0, false
+	}
+	return int64(v), true
+}
+
+func float64ToInt32(v float64) (int32, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(v), true
+}
+
 func (p fbxProp) asInt64() (int64, bool) {
 	switch p.kind {
 	case 'Y', 'C', 'I', 'L':
 		return p.i64, true
 	case 'F', 'D':
-		if math.IsNaN(p.f64) || math.IsInf(p.f64, 0) {
-			return 0, false
-		}
-		return int64(p.f64), true
+		return float64ToInt64(p.f64)
 	default:
 		return 0, false
 	}
@@ -231,19 +242,21 @@ func (n *fbxNode) int32Array() ([]int32, bool) {
 		case 'd':
 			out := make([]int32, len(p.f64s))
 			for i, v := range p.f64s {
-				if math.IsNaN(v) || math.IsInf(v, 0) || v < math.MinInt32 || v > math.MaxInt32 {
+				iv, ok := float64ToInt32(v)
+				if !ok {
 					return nil, false
 				}
-				out[i] = int32(v)
+				out[i] = iv
 			}
 			return out, true
 		case 'f':
 			out := make([]int32, len(p.f32s))
 			for i, v := range p.f32s {
-				if !finite32(v) {
+				iv, ok := float64ToInt32(float64(v))
+				if !ok {
 					return nil, false
 				}
-				out[i] = int32(v)
+				out[i] = iv
 			}
 			return out, true
 		}
@@ -285,10 +298,11 @@ func (n *fbxNode) int64Array() ([]int64, bool) {
 		case 'd':
 			out := make([]int64, len(p.f64s))
 			for i, v := range p.f64s {
-				if math.IsNaN(v) || math.IsInf(v, 0) {
+				iv, ok := float64ToInt64(v)
+				if !ok {
 					return nil, false
 				}
-				out[i] = int64(v)
+				out[i] = iv
 			}
 			return out, true
 		}
@@ -898,9 +912,6 @@ func (p *fbxASCIIParser) parseASCIIArray(nodeName string) (fbxProp, error) {
 		return fbxProp{}, fmt.Errorf("%s: line %d: invalid array length in %q", p.prefix, p.line, nodeName)
 	}
 	count := int(count64)
-	if err := p.budget.chargeBytes(uint64(count) * 8); err != nil {
-		return fbxProp{}, fmt.Errorf("%s: line %d: %w", p.prefix, p.line, err)
-	}
 
 	p.skipWSAndComments()
 	if p.pos >= len(p.data) || p.data[p.pos] != '{' {
@@ -938,9 +949,19 @@ func (p *fbxASCIIParser) parseASCIIArray(nodeName string) (fbxProp, error) {
 		return fbxProp{kind: 'd'}, nil
 	}
 
+	// Each element needs at least one digit plus a comma separator (2*count - 1 bytes).
+	// Validate remaining input before charging or allocating to prevent tiny-input DoS.
+	if count > (len(p.data)-p.pos+1)/2 {
+		return fbxProp{}, fmt.Errorf("%s: line %d: array %q declares %d elements exceeding remaining input bytes", p.prefix, p.line, nodeName, count)
+	}
+	if err := p.budget.chargeBytes(uint64(count) * 8); err != nil {
+		return fbxProp{}, fmt.Errorf("%s: line %d: %w", p.prefix, p.line, err)
+	}
+
 	// Detect whether values are pure integers (KeyTime / PolygonVertexIndex / Indexes) or floats.
 	allInt := true
-	ints := make([]int64, 0, count)
+	initCap := min(count, 4096)
+	ints := make([]int64, 0, initCap)
 	var floats []float64
 
 	for i := range count {
@@ -954,7 +975,7 @@ func (p *fbxASCIIParser) parseASCIIArray(nodeName string) (fbxProp, error) {
 				ints = append(ints, iv)
 			} else {
 				allInt = false
-				floats = make([]float64, len(ints), count)
+				floats = make([]float64, len(ints), max(len(ints)+1, initCap))
 				for j, v := range ints {
 					floats[j] = float64(v)
 				}
@@ -968,7 +989,7 @@ func (p *fbxASCIIParser) parseASCIIArray(nodeName string) (fbxProp, error) {
 		} else {
 			if allInt {
 				allInt = false
-				floats = make([]float64, len(ints), count)
+				floats = make([]float64, len(ints), max(len(ints)+1, initCap))
 				for j, v := range ints {
 					floats[j] = float64(v)
 				}
