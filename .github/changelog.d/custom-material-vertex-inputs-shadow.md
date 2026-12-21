@@ -1,0 +1,4 @@
+### Added
+
+- `game/render3d`: WGSL `CustomMaterial`s declare extra vertex inputs (`CustomShaderDesc.VertexInputs`: `uv1`, `color0`, `joints0`, `weights0`, `custom:_NAME`) read at `@location(3)` onward from a `GPUVertexInputs` buffer drawn with `DrawWithInputs`, and a `vs_shadow` (or `ShadowEntry`) vertex entry that every shadow map draws through `DrawCustomCaster` with the material's or an instance's parameters and its frame block, so displaced geometry casts displaced shadows (#4247).
+- `game/resource`, `game/scenemodel`: material files list `vertexInputs` for `.wgsl` shaders, which `scenemodel.Renderer` fills from each part's glTF `TEXCOORD_1`, `COLOR_0`, skin and custom attributes, and it draws parts whose shader has a `vs_shadow` entry into its shadow maps with that entry and the object's `shaderParams`; local materials carry `vertexInputs` through hot reloads (#4247).

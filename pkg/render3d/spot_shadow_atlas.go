@@ -780,6 +780,24 @@ func (a *SpotShadowAtlas) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCuto
 	return true
 }
 
+// DrawCustomCaster records c.Mesh through c.Material's shadow entry ([CustomMaterial.ShadowEntry]) into the tile pass most recently started by [SpotShadowAtlas.BeginTilePass], so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the tile's spot light at group 0 as [CustomShaderDesc].ShadowEntry describes, with the caster's frame block when the material reads one, the material's (or the caster's instance's) parameters at group 1 and its inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. mode and mirrored select face culling as for [SpotShadowAtlas.DrawCasterWithWinding], and the call takes one of the tile's [SpotShadowAtlas.MaxCasters] slots. It returns false and draws nothing when an argument is invalid (see [CustomCaster]), the atlas has not been updated, the active tile is not active, the slots are exhausted, or the pipeline cannot be created.
+func (a *SpotShadowAtlas) DrawCustomCaster(pass *gpu.RenderPass, c CustomCaster, mode ShadowMode, mirrored bool) bool {
+	if a == nil || pass == nil || a.passDev == nil || !a.updated || !a.Valid() || !customCasterArgsValid(c, mode) {
+		return false
+	}
+	tile := a.activeTile
+	if tile >= a.uniforms.TileCount || tile >= MaxShadowedSpotLights || a.tileSlot[tile] >= a.cfg.MaxCasters {
+		return false
+	}
+	slot := tile*a.cfg.MaxCasters + a.tileSlot[tile]
+	vp := a.uniforms.Tiles[tile].ViewProj
+	if !a.res.drawCustomCaster(a.passDev, pass, slot, lightCamera(vp, perspectiveLightEye(vp)), c, mode, mirrored) {
+		return false
+	}
+	a.tileSlot[tile]++
+	return true
+}
+
 // Close releases all GPU resources owned by a. It is safe to call on a nil receiver or more than once.
 func (a *SpotShadowAtlas) Close() error {
 	if a == nil {

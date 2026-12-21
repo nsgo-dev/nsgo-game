@@ -1329,6 +1329,7 @@ type CascadedShadowMap struct {
 
 	depthPipe *gpu.Pipeline
 	cutout    *shadowCutoutCasters
+	custom    *shadowCustomCasters
 	// curPipe is the pipeline the open cascade pass has set and activeCascade its cascade, whose group the pass binds again after switching pipelines.
 	curPipe       *gpu.Pipeline
 	activeCascade int
@@ -1491,7 +1492,9 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 	if align < 64 {
 		align = 256
 	}
-	c.casterStride = ((csmCutoutCasterSize + align - 1) / align) * align
+	// A slot holds a caster's model matrix, a cutout caster's matrix and cutout block, or a custom caster's light camera, whichever is largest.
+	slotSize := uint64(max(csmCutoutCasterSize, CameraUniformSize))
+	c.casterStride = ((slotSize + align - 1) / align) * align
 	casterBytes := make([]byte, c.casterStride*uint64(c.maxCasters))
 	// Slot 0 is permanently Identity so world-space casters need zero writes.
 	encodeMat4Into(casterBytes[:64], math3d.Mat4Identity())
@@ -1573,6 +1576,7 @@ func NewCascadedShadowMap(cx *core.Scope, dev *gpu.Device, cfg CSMConfig) (*Casc
 		return nil, err
 	}
 	c.cutout = newShadowCutoutCasters(cx, label, csmCutoutCasterWGSL, c.casterBuf, csmCutoutCasterSize, depthDesc, c.cascadeLayout)
+	c.custom = newShadowCustomCasters(cx, label, c.casterBuf, depthDesc)
 
 	// Populate a valid initial frame so the uniform buffer starts well-defined.
 	c.frame = FitCascades(math3d.Mat4Identity(), math3d.Perspective(math3d.DegToRad(60), 1, 0.1, 100), 0.1, 100, math3d.Vec3{Y: -1}, nCfg)
@@ -1725,6 +1729,26 @@ func (c *CascadedShadowMap) DrawCutoutCaster(pass *gpu.RenderPass, mesh ShadowCu
 		}
 	}
 	mesh.Draw(pass)
+	return true
+}
+
+// DrawCustomCaster records cc.Mesh into the cascade pass opened by [CascadedShadowMap.BeginCascadePass] through cc.Material's shadow entry ([CustomMaterial.ShadowEntry]), so a material whose vertex stage displaces vertices casts the shadow of the displaced shape (#4247). It binds the active cascade's light at group 0 as [CustomShaderDesc].ShadowEntry describes, with the caster's frame block when the material reads one, the material's (or the caster's instance's) parameters at group 1 and its inputs at [VertexInputSlot]; the caller binds groups 2 and 3 when the material was created with DrawLayout or ExtraLayout, as for the main pass. The cascades cull no faces, so mode only decides whether the caster draws.
+//
+// Each call takes one slot of the caster buffer shared with [CascadedShadowMap.DrawCaster]'s [CSMConfig.MaxCasters] slots, in every cascade it is drawn into. It returns false and draws nothing when an argument is invalid, mat has no shadow entry, inputs do not match mat's inputs and mesh, every slot is taken, or the pipeline cannot be created.
+func (c *CascadedShadowMap) DrawCustomCaster(pass *gpu.RenderPass, cc CustomCaster, mode ShadowMode) bool {
+	if c == nil || pass == nil || c.dev == nil || !c.Valid() || !customCasterArgsValid(cc, mode) {
+		return false
+	}
+	if c.casterSlot >= c.maxCasters || c.activeCascade < 0 || c.activeCascade >= c.frame.CascadeCount {
+		return false
+	}
+	offset := uint64(c.casterSlot) * c.casterStride
+	cam := lightCamera(c.frame.Cascades[c.activeCascade].LightViewProj, directionalLightEye(c.frame.LightDir))
+	if !c.custom.bind(c.dev, pass, &c.curPipe, cc, mode, false, offset, cam) {
+		return false
+	}
+	c.casterSlot++
+	drawMeshWithInputs(pass, cc.Mesh, cc.Inputs)
 	return true
 }
 
@@ -1904,6 +1928,9 @@ func (c *CascadedShadowMap) Close() error {
 		}
 	}
 	if err := c.cutout.close(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := c.custom.close(); err != nil {
 		errs = append(errs, err)
 	}
 	closeIf(c.depthPipe)

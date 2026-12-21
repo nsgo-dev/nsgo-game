@@ -3,6 +3,7 @@ package resource_test
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
@@ -215,6 +216,46 @@ func TestShaderTextureRefusesInvalidForms(t *testing.T) {
 			data := []byte("type: material\nversion: 1\nshader: shaders/water.wgsl\nparams:\n  texture:\n    albedo: " + tc.texture + "\n")
 			if _, err := resource.Parse(data); err == nil {
 				t.Fatalf("Parse accepted params.texture.albedo: %s", tc.texture)
+			}
+		})
+	}
+}
+
+func TestShaderMaterialVertexInputs(t *testing.T) {
+	data := []byte("type: material\nversion: 1\nshader: shaders/sway.wgsl\nvertexInputs:\n  - uv1\n  - color0\n  - joints0\n  - weights0\n  - custom:_WIND\n")
+	m, err := resource.ParseAs[*resource.Material](data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"uv1", "color0", "joints0", "weights0", "custom:_WIND"}; !slices.Equal(m.VertexInputs, want) {
+		t.Fatalf("VertexInputs = %q, want %q", m.VertexInputs, want)
+	}
+	out, err := resource.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("vertexInputs:\n  - uv1\n")) {
+		t.Fatalf("encoded material lost vertexInputs:\n%s", out)
+	}
+	back, err := resource.ParseAs[*resource.Material](out)
+	if err != nil || !slices.Equal(back.VertexInputs, m.VertexInputs) {
+		t.Fatalf("round trip = %v, %v", back, err)
+	}
+
+	for _, tc := range []struct{ name, doc, field string }{
+		{"without shader", "vertexInputs: [uv1]\n", "vertexInputs"},
+		{"kage shader", "shader: shaders/sway.kage\nvertexInputs: [uv1]\n", "vertexInputs"},
+		{"unknown input", "shader: shaders/sway.wgsl\nvertexInputs: [uv1, tangent]\n", "vertexInputs[1]"},
+		{"custom without underscore", "shader: shaders/sway.wgsl\nvertexInputs: ['custom:WIND']\n", "vertexInputs[0]"},
+		{"custom bad rune", "shader: shaders/sway.wgsl\nvertexInputs: ['custom:_W-1']\n", "vertexInputs[0]"},
+		{"repeated", "shader: shaders/sway.wgsl\nvertexInputs: [color0, color0]\n", "vertexInputs[1]"},
+		{"too many", "shader: shaders/sway.wgsl\nvertexInputs: [uv1, color0, joints0, weights0, 'custom:_A', 'custom:_B', 'custom:_C', 'custom:_D', 'custom:_E']\n", "vertexInputs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := resource.Parse([]byte("type: material\nversion: 1\n" + tc.doc))
+			var le *loaderr.Error
+			if !errors.As(err, &le) || le.Field != tc.field {
+				t.Fatalf("Parse error = %v, want a *loaderr.Error for field %s", err, tc.field)
 			}
 		})
 	}

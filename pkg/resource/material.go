@@ -624,6 +624,8 @@ type Material struct {
 	ShaderGraph string `yaml:"shaderGraph,omitempty"`
 	// Params contains typed values for Shader or ShaderGraph uniforms; it requires Shader or ShaderGraph.
 	Params ShaderParams `yaml:"params,omitempty"`
+	// VertexInputs lists the extra mesh vertex attributes a .wgsl Shader reads, in order, at @location(3) onward after position, normal and UV0: uv1 (vec2<f32>, glTF TEXCOORD_1), color0 (vec4<f32>, linear COLOR_0), joints0 (vec4<u32>), weights0 (vec4<f32>) or custom:_NAME (vec4<f32>, a glTF custom attribute); at most 8, each once, and it requires a .wgsl Shader.
+	VertexInputs []string `yaml:"vertexInputs,omitempty"`
 	// NormalMap is an optional tangent-space normal map.
 	NormalMap *TextureMap `yaml:"normalMap,omitempty"`
 	// ORMMap is an optional occlusion-roughness-metallic map.
@@ -779,8 +781,16 @@ func (m *Material) Validate() error {
 				return loaderr.Errorf(f.name, "remove "+f.name+" or "+shaderField+": a "+shaderField+" material passes its values through params", "resource: material %s cannot be combined with the built-in field %s", shaderField, f.name)
 			}
 		}
+		if len(m.VertexInputs) > 0 && filepath.Ext(m.Shader) != ".wgsl" {
+			return loaderr.Errorf("vertexInputs", "remove vertexInputs or use a .wgsl shader: only WGSL vertex stages can declare extra vertex inputs", "resource: material vertexInputs require a .wgsl shader")
+		}
 	} else if !m.Params.isZero() {
 		return loaderr.Errorf("params", "set shader or shaderGraph to the shader the params are for, or remove params", "resource: material params require shader or shaderGraph")
+	} else if len(m.VertexInputs) > 0 {
+		return loaderr.Errorf("vertexInputs", "set shader to the .wgsl shader that reads the inputs, or remove vertexInputs", "resource: material vertexInputs require shader")
+	}
+	if err := validateVertexInputs(m.VertexInputs); err != nil {
+		return err
 	}
 	if m.BaseColor != "" {
 		if _, err := csscolor.Parse(m.BaseColor); err != nil {
@@ -1050,6 +1060,43 @@ func checkProbeSamples(field, name string, v int) error {
 		return loaderr.Errorf(field, fmt.Sprintf("set %s to an integer from 1 to %d, or remove it for the default", field, MaxMaterialProbeSamples), "resource: %s %d must be in [0, %d]", name, v, MaxMaterialProbeSamples)
 	}
 	return nil
+}
+
+// maxMaterialVertexInputs mirrors render3d.MaxVertexInputs; resource cannot import render3d, which imports it.
+const maxMaterialVertexInputs = 8
+
+// validateVertexInputs checks a material's vertexInputs with the same rules as render3d.ParseVertexInput and render3d.ValidateVertexInputs.
+func validateVertexInputs(inputs []string) error {
+	if len(inputs) > maxMaterialVertexInputs {
+		return loaderr.Errorf("vertexInputs", fmt.Sprintf("list at most %d vertex inputs", maxMaterialVertexInputs), "resource: material declares %d vertexInputs, more than %d", len(inputs), maxMaterialVertexInputs)
+	}
+	for i, in := range inputs {
+		if !validVertexInput(in) {
+			return loaderr.Errorf(fmt.Sprintf("vertexInputs[%d]", i), "use uv1, color0, joints0, weights0 or custom:_NAME, where _NAME is an underscore followed by letters, digits or underscores", "resource: material vertex input %q is not recognized", in)
+		}
+		if slices.Contains(inputs[:i], in) {
+			return loaderr.Errorf(fmt.Sprintf("vertexInputs[%d]", i), "list each vertex input once", "resource: material vertex input %q is repeated", in)
+		}
+	}
+	return nil
+}
+
+// validVertexInput reports whether s names a vertex input render3d.ParseVertexInput accepts.
+func validVertexInput(s string) bool {
+	switch s {
+	case "uv1", "color0", "joints0", "weights0":
+		return true
+	}
+	name, ok := strings.CutPrefix(s, "custom:")
+	if !ok || len(name) < 2 || name[0] != '_' {
+		return false
+	}
+	for _, r := range name[1:] {
+		if r != '_' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *ShaderParams) isZero() bool {

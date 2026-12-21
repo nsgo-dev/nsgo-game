@@ -5994,6 +5994,10 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				}
 				it := &r.items[i]
 				mirrored := it.PipelineID&mirroredPipeline != 0
+				if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+					r.dirShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+					continue
+				}
 				if cutMesh != nil {
 					r.dirShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
 					continue
@@ -6057,6 +6061,10 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 				if fc != nil && !fc.RecordDraw(r.capturedShadowDraw(r.items[i], fmt.Sprintf("shadow.cascade%d", cascade), cutMesh != nil)) {
 					continue
 				}
+				if cc, ok := r.shadowCustomCaster(pass, &r.items[i], gm); ok {
+					r.csm.DrawCustomCaster(pass, cc, r.items[i].Shadow)
+					continue
+				}
 				if cutMesh != nil {
 					if r.items[i].Shadow.CastsShadow() {
 						r.csm.DrawCutoutCaster(pass, cutMesh, r.items[i].Transform, cut)
@@ -6117,6 +6125,10 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 					}
 					it := &r.items[i]
 					mirrored := it.PipelineID&mirroredPipeline != 0
+					if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+						r.spotShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+						continue
+					}
 					if cutMesh != nil {
 						r.spotShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
 						continue
@@ -6176,6 +6188,10 @@ func (r *Renderer) RecordShadows(target render3d.ShadowPassTarget) {
 						}
 						it := &r.items[i]
 						mirrored := it.PipelineID&mirroredPipeline != 0
+						if cc, ok := r.shadowCustomCaster(pass, it, gm); ok {
+							r.pointShadow.DrawCustomCaster(pass, cc, it.Shadow, mirrored)
+							continue
+						}
 						if cutMesh != nil {
 							r.pointShadow.DrawCutoutCaster(pass, cutMesh, it.Transform, it.Shadow, mirrored, cut)
 							continue
@@ -6492,10 +6508,12 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			st.bindFrameGroup(pass, r.frame.BindGroup())
 			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
 			r.bindCustomExtraGroup(pass, mat)
+			// A material declaring vertex inputs reads them from the mesh's buffer of those inputs; DrawWithInputs draws nothing without it.
+			inputs := mesh.vertexInputsFor(mat.customDesc.VertexInputs)
 			if inst != nil {
-				inst.Draw(pass, mesh.gpu)
+				inst.DrawWithInputs(pass, mesh.gpu, inputs)
 			} else {
-				cm.Draw(pass, mesh.gpu)
+				cm.DrawWithInputs(pass, mesh.gpu, inputs)
 			}
 			st.pipe = cm.Pipeline()
 			// CustomMaterial.Draw binds @group(1) (CustomMaterialGroup == LightGroup) and may mutate stencil reference / blend constant.
@@ -7377,6 +7395,10 @@ func (r *Renderer) Close() error {
 				err = errors.Join(err, sm.tangents.Close())
 				sm.tangents = nil
 			}
+			for _, vi := range sm.vertexInputs {
+				err = errors.Join(err, vi.gpu.Close())
+			}
+			sm.vertexInputs = nil
 			if sm.outlineUpload != nil {
 				sm.outlineUpload.Cancel()
 				sm.outlineUpload = nil

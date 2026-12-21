@@ -284,6 +284,8 @@ type sharedMesh struct {
 
 	// tangents is the vertex buffer of the mesh's tangents, which the normal-mapped pipelines read at slot 1, or nil when it has none.
 	tangents *gpu.Buffer
+	// vertexInputs are the buffers of custom material vertex inputs (render3d.VertexInputSlot) the parts drawing this mesh declare, one per distinct input list.
+	vertexInputs []meshVertexInputs
 }
 
 type sharedTexture struct {
@@ -850,6 +852,15 @@ func (r *Renderer) registerBuilt(b *Built, isBase, allowAsync bool) (uint32, uin
 					}
 					r.handles[slot].pending += lPending
 				}
+			}
+
+			if err := r.attachPartVertexInputs(d.Object, p, meshSlot, lodSlots); err != nil {
+				for _, ls := range lodSlots {
+					r.releaseMesh(ls, hasOutline)
+				}
+				r.releaseMesh(meshSlot, hasOutline)
+				r.releaseMaterial(matSlot)
+				return rollback(err)
 			}
 
 			u := drawUniform(d, p, d.EffectiveLightLayer(), 1)
@@ -1590,6 +1601,7 @@ func (r *Renderer) releaseMesh(slot uint32, hadOutline bool) {
 	}
 	r.releaseTangents(sm)
 	r.releaseSurfaceMapMesh(sm)
+	r.releaseVertexInputs(sm)
 	if sm.outlineUpload != nil {
 		sm.outlineUpload.Cancel()
 		sm.outlineUpload = nil

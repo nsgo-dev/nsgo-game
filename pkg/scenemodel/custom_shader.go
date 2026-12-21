@@ -54,6 +54,8 @@ type CustomShader struct {
 	ManualBindings bool
 	// Params holds the typed parameter values in the deterministic ShaderParamDesc order (vec4, color, vec2, float, vec3, texture; sorted by name within each kind), guaranteed to satisfy render3d.ComputeUniformLayout on every backend.
 	Params []ShaderParam
+	// VertexInputs are the extra mesh vertex attributes a WGSL shader reads at @location(3) onward, in order, from the material file's vertexInputs (render3d.CustomShaderDesc.VertexInputs). Renderer uploads them per mesh from Part.Mesh (UV2s, LinearColors or Part.VertexColors, Custom) and Part.Skin.
+	VertexInputs []render3d.VertexInput
 }
 
 // Clone returns a copy of s with its own Params slice so per-object edits do not mutate shared materials.
@@ -63,6 +65,7 @@ func (s *CustomShader) Clone() *CustomShader {
 	}
 	cp := *s
 	cp.Params = slices.Clone(s.Params)
+	cp.VertexInputs = slices.Clone(s.VertexInputs)
 	return &cp
 }
 
@@ -288,6 +291,15 @@ func (b *builder) customShaderFromFile(rm *resource.Material, m *Material, opts 
 		return err
 	}
 
+	var inputs []render3d.VertexInput
+	for i, name := range rm.VertexInputs {
+		in, err := render3d.ParseVertexInput(name)
+		if err != nil {
+			return fmt.Errorf("vertexInputs[%d]: %w", i, err)
+		}
+		inputs = append(inputs, in)
+	}
+
 	source := string(raw)
 	cs := &CustomShader{
 		Path:           rm.Shader,
@@ -295,6 +307,7 @@ func (b *builder) customShaderFromFile(rm *resource.Material, m *Material, opts 
 		Source:         source,
 		ManualBindings: lang == render3d.ShaderWGSL && wgslDeclaresMaterialGroup(source),
 		Params:         params,
+		VertexInputs:   inputs,
 	}
 	m.Shader = cs
 	desc := customShaderDescFromMaterial(cs.Path, m, &compileCheckBindGroupLayout, &compileCheckBindGroupLayout, gpu.FrontCCW, gpu.FormatUndefined, gpu.FormatDepth24Plus, 1, false)
@@ -350,6 +363,7 @@ func customShaderDescFromMaterial(
 		Language:       cs.Language,
 		Source:         cs.Source,
 		Params:         cs.ShaderParamDescs(),
+		VertexInputs:   cs.VertexInputs,
 		CameraLayout:   camLayout,
 		Frame:          true,
 		DrawLayout:     drawLayout,
@@ -452,6 +466,15 @@ func customShaderKeyHash(m *Material) [32]byte {
 	// Written only when set, so materials without a blend mode keep the hash they had before Material.Blend.
 	if m.Blend != MaterialBlendNormal {
 		writeU32(uint32(m.Blend))
+	}
+
+	// Written only when declared, so materials without vertex inputs keep the hash they had before CustomShader.VertexInputs.
+	if len(cs.VertexInputs) > 0 {
+		writeStr("vertexInputs")
+		writeU32(uint32(len(cs.VertexInputs)))
+		for _, in := range cs.VertexInputs {
+			writeStr(in.String())
+		}
 	}
 
 	writeU32(uint32(len(cs.Params)))
