@@ -72,6 +72,9 @@ type effectSlot3D struct {
 //
 // Call Play once to start it, Update from the game's fixed step and Draw from the canvas callback. SetParam on the Effect it was built from changes a bound field on the player's next Update. The zero value is not usable; use NewEffectPlayer.
 type EffectPlayer struct {
+	// Tint multiplies the sRGB and alpha channels of everything the player's 2D emitters draw, on top of each emitter's own Tint, as Emitter.Tint does. The zero value and opaque white leave the player untinted; any other tint with alpha 0 draws nothing.
+	Tint core.Color
+
 	effect            *Effect
 	slots             []*effectSlot
 	slots3D           []*effectSlot3D
@@ -1199,7 +1202,7 @@ func (p *EffectPlayer) SlotZ(index int) int {
 	return p.slots[index].emitter.Z
 }
 
-// DrawSlot draws a single 2D emitter slot by index if it has started and is allowed at the current quality level.
+// DrawSlot draws a single 2D emitter slot by index if it has started and is allowed at the current quality level, tinted by Tint.
 // Scenes use DrawSlot so each emitter slot can sort and interleave with sprites at object Z + slot Z.
 func (p *EffectPlayer) DrawSlot(index int, d *core.Drawing) {
 	if p == nil || d == nil || !p.playing || p.Culled() || p.elapsed < p.effect.Delay {
@@ -1208,20 +1211,24 @@ func (p *EffectPlayer) DrawSlot(index int, d *core.Drawing) {
 	if index < 0 || index >= len(p.slots) {
 		return
 	}
-	s := p.slots[index]
-	if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
+	tinted, visible := p.drawTint()
+	if !visible {
 		return
 	}
-	s.emitter.Draw(d)
+	p.drawSlot(p.slots[index], d, tinted)
 }
 
-// Draw draws every 2D emitter that has started and is allowed at the current quality level, in stable ascending Z order (file order for equal Z).
+// Draw draws every 2D emitter that has started and is allowed at the current quality level, tinted by Tint, in stable ascending Z order (file order for equal Z).
 func (p *EffectPlayer) Draw(d *core.Drawing) {
 	if p == nil || d == nil || !p.playing || p.Culled() || p.elapsed < p.effect.Delay {
 		return
 	}
 	n := len(p.slots)
 	if n == 0 {
+		return
+	}
+	tinted, visible := p.drawTint()
+	if !visible {
 		return
 	}
 	sorted := true
@@ -1233,10 +1240,7 @@ func (p *EffectPlayer) Draw(d *core.Drawing) {
 	}
 	if sorted {
 		for _, s := range p.slots {
-			if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
-				continue
-			}
-			s.emitter.Draw(d)
+			p.drawSlot(s, d, tinted)
 		}
 		return
 	}
@@ -1252,12 +1256,37 @@ func (p *EffectPlayer) Draw(d *core.Drawing) {
 		return cmp.Compare(p.slots[a].emitter.Z, p.slots[b].emitter.Z)
 	})
 	for _, idx := range p.drawOrder {
-		s := p.slots[idx]
-		if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
-			continue
-		}
-		s.emitter.Draw(d)
+		p.drawSlot(p.slots[idx], d, tinted)
 	}
+}
+
+// drawTint reports whether Tint changes the emitters' colors and whether anything stays visible under it; a fully transparent Tint hides the effect.
+func (p *EffectPlayer) drawTint() (tinted, visible bool) {
+	const opaqueWhite = core.Color(0xffffffff)
+	tinted = p.Tint != 0 && p.Tint != opaqueWhite
+	return tinted, !tinted || p.Tint&0xff != 0
+}
+
+// drawSlot draws one slot if it has started and is allowed at the current quality level, multiplying the emitter's own Tint by the player's for the duration of the draw.
+func (p *EffectPlayer) drawSlot(s *effectSlot, d *core.Drawing, tinted bool) {
+	if !p.allows(s.min, s.hasMin) || p.elapsed < addDurationClamped(p.effect.Delay, s.delay) {
+		return
+	}
+	if !tinted {
+		s.emitter.Draw(d)
+		return
+	}
+	prev := s.emitter.Tint
+	combined := p.Tint
+	if prev != 0 {
+		combined = multiplyColorRGBA(prev, p.Tint)
+	}
+	if combined&0xff == 0 {
+		return
+	}
+	s.emitter.Tint = combined
+	s.emitter.Draw(d)
+	s.emitter.Tint = prev
 }
 
 // handleEvent filters one emitter's particle events by its opt-in flags and rate cap, then queues or reports it through OnEvent.

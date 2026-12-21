@@ -2373,7 +2373,7 @@ func (e *Emitter) ReloadConfig(cfg Config) {
 	}
 	for i := range e.children {
 		if e.children[i] != nil && i < len(e.SubEmitters) {
-			e.children[i].ReloadConfig(e.SubEmitters[i].Config)
+			e.children[i].ReloadConfig(e.childConfig(i, e.SubEmitters[i].Config))
 			if e.Atlas != nil && (len(e.SubEmitters[i].Config.FrameNames) > 0 || len(e.SubEmitters[i].Config.Flipbook.FrameNames) > 0) {
 				e.bindChildAtlas(e.children[i], e.SubEmitters[i].Config.FrameNames, e.SubEmitters[i].Config.Flipbook.FrameNames)
 			}

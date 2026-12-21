@@ -102,6 +102,8 @@ func (t SubEmitterTrigger) String() string {
 }
 
 // SubEmitterRule spawns a burst of child particles from a parent particle event.
+//
+// The child emitter emits only the bursts its parent triggers: its Config's Rate and Bursts are ignored. A zero Config.Seed derives the child's seed from the parent's Seed and the rule's index.
 type SubEmitterRule struct {
 	// Trigger selects when the sub-emitter fires.
 	Trigger SubEmitterTrigger
@@ -512,11 +514,7 @@ func (e *Emitter) ensureChildEmitter(idx int, rule SubEmitterRule) *Emitter {
 	}
 	ch := e.children[idx]
 	if ch == nil {
-		cfg := rule.Config.clone()
-		if cfg.Seed == 0 {
-			cfg.Seed = e.Seed ^ (uint64(idx+1) * pcgStream)
-		}
-		ch = NewEmitter(cfg)
+		ch = NewEmitter(e.childConfig(idx, rule.Config))
 		ch.subDepth = e.subDepth + 1
 		e.bindChildAtlas(ch, rule.Config.FrameNames, rule.Config.Flipbook.FrameNames)
 		e.children[idx] = ch
@@ -524,6 +522,15 @@ func (e *Emitter) ensureChildEmitter(idx int, rule SubEmitterRule) *Emitter {
 		e.bindChildAtlas(ch, rule.Config.FrameNames, rule.Config.Flipbook.FrameNames)
 	}
 	return ch
+}
+
+// childConfig returns a copy of the sub-emitter config at idx whose zero Seed is replaced by one derived from the parent's Seed and idx, so sibling children differ and a reload or Reset replays the same child particles.
+func (e *Emitter) childConfig(idx int, cfg Config) Config {
+	out := cfg.clone()
+	if out.Seed == 0 {
+		out.Seed = e.Seed ^ (uint64(idx+1) * pcgStream)
+	}
+	return out
 }
 
 func (e *Emitter) bindChildAtlas(ch *Emitter, frameNames, flipbookFrameNames []string) {

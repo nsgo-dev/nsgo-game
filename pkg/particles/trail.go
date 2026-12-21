@@ -266,11 +266,11 @@ func (t *Trail) EvaluateAt(u float32) (width float32, color core.Color) {
 
 // Draw builds the ribbon strip along perpendicular normals and draws it into d. Does nothing if fewer than 2 points are active.
 func (t *Trail) Draw(d *core.Drawing) {
-	t.draw(d, false)
+	t.draw(d, 0, false)
 }
 
-// draw draws the ribbon as Draw does; with reduceFlashes, every color passes through reduceFlashColor, as an emitter whose ReduceFlashes reports true requires of its particle trails.
-func (t *Trail) draw(d *core.Drawing, reduceFlashes bool) {
+// draw draws the ribbon as Draw does. With reduceFlashes, every color first passes through reduceFlashColor, as an emitter whose ReduceFlashes reports true requires of its particle trails; a non-zero tint is then multiplied into every color it draws: the solid fill, each segment's fill and gradient stops, and the alpha of textured segments.
+func (t *Trail) draw(d *core.Drawing, tint core.Color, reduceFlashes bool) {
 	n := len(t.points)
 	if d == nil || n < 2 {
 		return
@@ -282,6 +282,11 @@ func (t *Trail) draw(d *core.Drawing, reduceFlashes bool) {
 			t.colors[i] = reduceFlashColor(c)
 		}
 	}
+	if tint != 0 {
+		for i := range t.colors {
+			t.colors[i] = multiplyColorRGBA(t.colors[i], tint)
+		}
+	}
 
 	textured := !t.cfg.Texture.Empty()
 	hasGradient := len(t.cfg.ColorGradient) > 0
@@ -290,6 +295,9 @@ func (t *Trail) draw(d *core.Drawing, reduceFlashes bool) {
 		col := t.cfg.baseColor()
 		if reduceFlashes {
 			col = reduceFlashColor(col)
+		}
+		if tint != 0 {
+			col = multiplyColorRGBA(col, tint)
 		}
 		if col&0xff == 0 {
 			return

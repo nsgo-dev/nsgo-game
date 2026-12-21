@@ -2226,11 +2226,11 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	}
 	e.sorted = false
 
-	// Advance existing child sub-emitters before triggering new bursts from this step's events.
+	// Advance existing child sub-emitters before triggering new bursts from this step's events. Children emit only what their parent triggers, so their own Rate and Bursts stay off.
 	for _, ch := range e.children {
 		if ch != nil {
 			ch.inheritedReduceFlashes = e.reduceFlashesFunc()
-			ch.stepWithBudget(dt, budget, emit)
+			ch.stepWithBudget(dt, budget, false)
 		}
 	}
 
