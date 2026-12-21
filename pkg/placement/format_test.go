@@ -13,7 +13,7 @@ func TestFormatConformance(t *testing.T) {
 	formattest.Run(t, formattest.Format[*placement.Document]{
 		Decode: placement.Parse,
 		Encode: placement.Encode,
-		Files:  []string{"testdata/farm.yaml", "testdata/hex.yaml"},
+		Files:  []string{"testdata/farm.yaml", "testdata/hex.yaml", "testdata/town.yaml"},
 		Doc:    "placement",
 	})
 }
@@ -46,6 +46,14 @@ func TestParseLoadErrors(t *testing.T) {
 		{name: "rotations out of order", doc: "version: 1\nlattice: hex\nfootprints:\n  - name: a\n    mask: [xx]\n    rotations: [3, 1]\n", field: "footprints[0].rotations[1]"},
 		{name: "duplicate tag", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    adjacent: [road, road]\n", field: "footprints[0].adjacent[1]"},
 		{name: "required and forbidden", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    requires: [soil]\n    forbids: [soil]\n", field: "footprints[0].forbids[0]"},
+		{name: "unknown entrance field", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    entrances:\n      - cell: {x: 0, \"y\": 1}\n        facing: south\n", line: 8},
+		{name: "entrance on a covered cell", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [xx]\n    entrances:\n      - cell: {x: 0, \"y\": 1}\n      - cell: {x: 1, \"y\": 0}\n", field: "footprints[0].entrances[1].cell"},
+		{name: "entrance on an uncovered mask cell away from the object", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x.., ...]\n    entrances:\n      - cell: {x: 2, \"y\": 1}\n", field: "footprints[0].entrances[0].cell"},
+		{name: "entrance only diagonal to the object", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    entrances:\n      - cell: {x: 1, \"y\": 1}\n", field: "footprints[0].entrances[0].cell"},
+		{name: "hex entrance not next to the object", doc: "version: 1\nlattice: hex\nfootprints:\n  - name: a\n    mask: [x]\n    entrances:\n      - cell: {x: 1, \"y\": 1}\n", field: "footprints[0].entrances[0].cell"},
+		{name: "duplicate entrance", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    entrances:\n      - cell: {x: 0, \"y\": 1}\n        requires: [road]\n      - cell: {x: 0, \"y\": 1}\n        requires: [lit]\n", field: "footprints[0].entrances[1].cell"},
+		{name: "duplicate entrance tag", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    entrances:\n      - cell: {x: 0, \"y\": -1}\n        requires: [road, road]\n", field: "footprints[0].entrances[0].requires[1]"},
+		{name: "blank entrance tag", doc: "version: 1\nlattice: square\nfootprints:\n  - name: a\n    mask: [x]\n    entrances:\n      - cell: {x: -1, \"y\": 0}\n        requires: [\"dirt road\"]\n", field: "footprints[0].entrances[0].requires[0]"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

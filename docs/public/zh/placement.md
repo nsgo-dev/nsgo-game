@@ -27,6 +27,9 @@ footprints:
     requires: [soil]
     forbids: [water]
     adjacent: [road]
+    entrances:
+      - cell: {x: 0, "y": 2}
+        requires: [path]
 ```
 
 - `lattice` 为 `square` 或 `hex`。方格是正交和等距瓦片地图的列与行，也是 3D 网格地图的 X 与 Z 格；等距地图就是画成菱形的方格。六边形格使用轴向坐标，`x` 为 q，`y` 为 r。
@@ -34,6 +37,7 @@ footprints:
 - `pivot` 是遮罩中的一格（按列和行），物体放置时它落在目标格上，旋转也绕它进行；默认为左上角的格子，不要求被占据。
 - `rotations` 是物体允许的顺时针旋转：方格上为 0 到 3 个四分之一圈，六边形格上为 0 到 5 个六分之一圈，按升序排列。省略时只允许 0。
 - `requires` 是每个被占格子都必须有的标签，`forbids` 是任何被占格子都不能有的标签，`adjacent` 中的每个标签都必须出现在物体旁边的至少一个格子上：方格指共享一条边的四个格子，六边形格指周围的六个格子。
+- `entrances` 是物体旁边的特定格子，每个都必须带有它 `requires` 中的标签，例如门前的小路。入口的 `cell` 与 `pivot` 一样按遮罩的列和行计，必须是遮罩未占据、且紧挨某个被占格子的格子：`{x: 0, "y": 2}` 就在 farmhouse 最下一行的正下方。入口随物体一起旋转，所以 `adjacent` 在任意一侧有路即可通过，而门背对小路的 farmhouse 会被拒绝。
 
 `placement.Parse` 读取文档，`placement.Encode` 写出文档；未知字段、缺失或不支持的版本以及上述每条规则的违反都会被拒绝，并返回指明字段的 `*loaderr.Error`。格式说明见[文件格式](formats.md#建造足迹)。
 
@@ -106,11 +110,11 @@ if res.OK() {
 }
 ```
 
-- `CanPlace(footprint, cell, rotation)` 返回 `Result`：`Cells` 是物体将占据的格子，`Problems` 是被拒绝的全部原因。问题包括格子在地形之外（`Outside`）、已被其他物体占据（`Occupied`）、缺少必需标签（`MissingTag`）或带有禁止标签（`ForbiddenTag`），以及针对整个物体的缺少相邻标签（`NotAdjacent`）、足迹不允许的旋转（`RotationNotAllowed`）或未知足迹。`Blocked(c)` 报告是否有问题拒绝了格子 `c` 本身，预览可据此把它画成红色、其余画成绿色。
+- `CanPlace(footprint, cell, rotation)` 返回 `Result`：`Cells` 是物体将占据的格子，`Entrances` 是它按足迹顺序排列的入口格子，`Problems` 是被拒绝的全部原因。问题包括格子在地形之外（`Outside`）、已被其他物体占据（`Occupied`）、缺少必需标签（`MissingTag`）或带有禁止标签（`ForbiddenTag`），入口格子在地形之外或缺少入口要求的标签（`EntranceMissingTag`），以及针对整个物体的缺少相邻标签（`NotAdjacent`）、足迹不允许的旋转（`RotationNotAllowed`）或未知足迹。`Blocked(c)` 报告是否有问题拒绝了格子 `c` 本身（被占格子或入口格子），预览可据此把它画成红色、其余画成绿色。
 - 旋转可以是任意整数，按网格的旋转步数取模，因此旋转按钮可以一直加一。
 - `CanMove(id, cell, rotation)` 检查移动；物体离开的格子不会阻挡它。
 - `Place`、`Move` 和 `Remove` 修改网格。被拒绝的放置或移动返回带有 `Result` 的 `*RefusedError`；ID 已存在时返回 `ErrDuplicateID`，ID 不存在时返回 `ErrUnknownID`。
-- `At(cell)`、`Get(id)`、`Cells(id)`、`Len()` 和按 ID 顺序遍历物体的 `All()` 用于读取网格。
+- `At(cell)`、`Get(id)`、`Cells(id)`、返回已旋转入口格子以便寻路到门口的 `Entrances(id)`、`Len()` 和按 ID 顺序遍历物体的 `All()` 用于读取网格。
 
 ## 虚影
 

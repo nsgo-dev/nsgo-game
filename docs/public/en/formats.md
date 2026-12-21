@@ -3001,6 +3001,9 @@ footprints:
     requires: [soil]
     forbids: [water]
     adjacent: [road]
+    entrances:
+      - cell: {x: 0, "y": 2}
+        requires: [path]
   - name: fence
     mask:
       - xxx

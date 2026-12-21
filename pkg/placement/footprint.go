@@ -24,7 +24,7 @@ const (
 	MaxFootprints = 4096
 	// MaxMaskSize is the most rows a mask may have and the most cells a row may have.
 	MaxMaskSize = 64
-	// MaxTags is the most tags one of a footprint's requires, forbids and adjacent lists may hold.
+	// MaxTags is the most tags one of a footprint's requires, forbids and adjacent lists, or one entrance's requires, may hold.
 	MaxTags = 64
 )
 
@@ -56,6 +56,16 @@ type Footprint struct {
 	Forbids []string `yaml:"forbids,omitempty,flow"`
 	// Adjacent are tags each of which at least one cell next to the object, outside it, must have, such as road.
 	Adjacent []string `yaml:"adjacent,omitempty,flow"`
+	// Entrances are cells next to the object, outside it, that must each have their own tags, such as the road in front of a door. Unlike Adjacent, which any side of the object satisfies, an entrance is one cell, and it turns with the object.
+	Entrances []Entrance `yaml:"entrances,omitempty"`
+}
+
+// Entrance is one cell next to a footprint, such as the cell in front of a door, and the tags it must have.
+type Entrance struct {
+	// Cell is the entrance cell, by column and row of the mask, as Pivot is: a cell the mask does not cover, next to one it covers. It may lie beyond the mask's rows and columns, so row -1 is just above the mask and a row equal to the mask's height just below it.
+	Cell Cell `yaml:"cell,flow"`
+	// Requires are tags the entrance cell must have, such as road. Empty marks the cell without a rule, for Grid.Entrances.
+	Requires []string `yaml:"requires,omitempty,flow"`
 }
 
 // Parse decodes a YAML footprint document and validates it. Unknown fields, duplicate keys and trailing YAML documents are refused, with a *loaderr.Error naming the field.
@@ -93,6 +103,10 @@ func parse(data []byte) (*Document, error) {
 		f.Requires = nilIfEmpty(f.Requires)
 		f.Forbids = nilIfEmpty(f.Forbids)
 		f.Adjacent = nilIfEmpty(f.Adjacent)
+		f.Entrances = nilIfEmpty(f.Entrances)
+		for j := range f.Entrances {
+			f.Entrances[j].Requires = nilIfEmpty(f.Entrances[j].Requires)
+		}
 	}
 	return &doc, nil
 }
@@ -126,7 +140,7 @@ func encodeYAML(v any, what string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Validate checks doc against the version 1 schema: the version, a known lattice, unique names, rectangular masks of 'x' and '.' that cover at least one cell, a pivot inside the mask, rotations the lattice has, tag lists without blanks or duplicates, no tag both required and forbidden, and the size limits.
+// Validate checks doc against the version 1 schema: the version, a known lattice, unique names, rectangular masks of 'x' and '.' that cover at least one cell, a pivot inside the mask, rotations the lattice has, tag lists without blanks or duplicates, no tag both required and forbidden, entrance cells listed once each that the mask does not cover and that are next to a cell it covers, and the size limits.
 func Validate(doc *Document) error {
 	_, err := compile(doc)
 	return err
@@ -138,6 +152,7 @@ type shape struct {
 	allowed []bool   // allowed[r] reports whether rotation r is allowed
 	cells   [][]Cell // cells[r] is the cells at rotation r, in row order
 	ring    [][]Cell // ring[r] is the cells next to cells[r] and outside it, in row order
+	doors   [][]Cell // doors[r] is the entrance cells at rotation r, in the order of def.Entrances
 }
 
 // catalog is a validated document indexed by footprint name.
@@ -216,7 +231,7 @@ func compileFootprint(f *Footprint, lattice Lattice, turns int, at string) (*sha
 	}
 	// The shape keeps its own copy, so a grid's tag rules stay those it was built with when the caller later edits its document.
 	def := f.clone()
-	s := &shape{def: &def, allowed: make([]bool, turns), cells: make([][]Cell, turns), ring: make([][]Cell, turns)}
+	s := &shape{def: &def, allowed: make([]bool, turns), cells: make([][]Cell, turns), ring: make([][]Cell, turns), doors: make([][]Cell, turns)}
 	if len(f.Rotations) == 0 {
 		s.allowed[0] = true
 	}
@@ -244,7 +259,17 @@ func compileFootprint(f *Footprint, lattice Lattice, turns int, at string) (*sha
 			return nil, loaderr.Errorf(loaderr.Join(at, "forbids", i), "remove the tag from requires or from forbids", "placement: footprint %q both requires and forbids %q", f.Name, tag)
 		}
 	}
+	doors, err := compileEntrances(f, lattice, base, at)
+	if err != nil {
+		return nil, err
+	}
 	for r := range turns {
+		if len(doors) > 0 {
+			s.doors[r] = make([]Cell, len(doors))
+			for i, d := range doors {
+				s.doors[r][i] = lattice.Rotate(d, r)
+			}
+		}
 		cells := make([]Cell, len(base))
 		covered := make(map[Cell]bool, len(base))
 		for i, c := range base {
@@ -268,6 +293,36 @@ func compileFootprint(f *Footprint, lattice Lattice, turns int, at string) (*sha
 	return s, nil
 }
 
+// compileEntrances validates f's entrances against its covered cells base, relative to the pivot, and returns their cells relative to the pivot, in the order of f.Entrances.
+func compileEntrances(f *Footprint, lattice Lattice, base []Cell, at string) ([]Cell, error) {
+	if len(f.Entrances) == 0 {
+		return nil, nil
+	}
+	covered := make(map[Cell]bool, len(base))
+	for _, c := range base {
+		covered[c] = true
+	}
+	doors := make([]Cell, len(f.Entrances))
+	for i, e := range f.Entrances {
+		field := loaderr.Join(at, "entrances", i)
+		d := Cell{e.Cell.X - f.Pivot.X, e.Cell.Y - f.Pivot.Y}
+		if covered[d] {
+			return nil, loaderr.Errorf(loaderr.Join(field, "cell"), "put the entrance on a cell next to the object that the mask does not cover", "placement: footprint %q entrance (%d,%d) is a cell the mask covers", f.Name, e.Cell.X, e.Cell.Y)
+		}
+		if !slices.ContainsFunc(lattice.Neighbors(d), func(n Cell) bool { return covered[n] }) {
+			return nil, loaderr.Errorf(loaderr.Join(field, "cell"), "put the entrance on a cell next to one the mask covers", "placement: footprint %q entrance (%d,%d) is not next to a covered cell", f.Name, e.Cell.X, e.Cell.Y)
+		}
+		if slices.Contains(doors[:i], d) {
+			return nil, loaderr.Errorf(loaderr.Join(field, "cell"), "list each entrance cell once, with all its tags", "placement: footprint %q lists entrance (%d,%d) twice", f.Name, e.Cell.X, e.Cell.Y)
+		}
+		if err := validateTags(f.Name, loaderr.Join(field, "requires"), e.Requires); err != nil {
+			return nil, err
+		}
+		doors[i] = d
+	}
+	return doors, nil
+}
+
 // clone returns a copy of f that shares none of its slices.
 func (f *Footprint) clone() Footprint {
 	c := *f
@@ -276,6 +331,12 @@ func (f *Footprint) clone() Footprint {
 	c.Requires = slices.Clone(f.Requires)
 	c.Forbids = slices.Clone(f.Forbids)
 	c.Adjacent = slices.Clone(f.Adjacent)
+	if f.Entrances != nil {
+		c.Entrances = make([]Entrance, len(f.Entrances))
+		for i, e := range f.Entrances {
+			c.Entrances[i] = Entrance{Cell: e.Cell, Requires: slices.Clone(e.Requires)}
+		}
+	}
 	return c
 }
 
