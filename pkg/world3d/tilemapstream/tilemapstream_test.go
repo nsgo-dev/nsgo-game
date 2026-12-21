@@ -189,6 +189,8 @@ func TestTilemapStreamerAllOrientationsAndNonZeroOrigin(t *testing.T) {
 		{"orthogonal", tilemap.OrientationOrthogonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 16, 0, core.Point{X: 140, Y: -95}},
 		{"isometric", tilemap.OrientationIsometric, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: -220, Y: 160}},
 		{"staggered_y_odd", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: 85, Y: 45}},
+		{"staggered_y_even", tilemap.OrientationStaggered, tilemap.StaggerY, tilemap.StaggerEven, 64, 32, 0, core.Point{X: -40, Y: 80}},
+		{"staggered_x_odd", tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerOdd, 64, 32, 0, core.Point{X: 115, Y: -25}},
 		{"staggered_x_even", tilemap.OrientationStaggered, tilemap.StaggerX, tilemap.StaggerEven, 64, 32, 0, core.Point{X: -55, Y: -110}},
 		{"hex_pointy_odd", tilemap.OrientationHexagonal, tilemap.StaggerY, tilemap.StaggerOdd, 32, 36, 14, core.Point{X: 65, Y: -40}},
 		{"hex_flat_even", tilemap.OrientationHexagonal, tilemap.StaggerX, tilemap.StaggerEven, 36, 32, 16, core.Point{X: -80, Y: 75}},
