@@ -25,7 +25,7 @@ The only WebSocket client in the repository was `netplay.DialWebSocket`, which s
 ## Consequences
 
 - **Benefits**: games talk to any `ws://`/`wss://` server with one API on native and web; netplay and wsclient share one RFC 6455 implementation, so framing fixes (like the #546 slow-loris work) apply to both; netplay's public behavior is unchanged — its errors keep their identity and its tests run untouched.
-- **Costs and known limits**: no `permessage-deflate` or other extensions (left to #1447); no client-initiated ping, so a dead network is noticed only at TCP's own pace; the browser path is compile-checked (`go tool nsgo check -target web`) but has no end-to-end test, because the repository has no headless-browser harness; `MaxInbox` counts messages, not bytes, so a worst-case backlog is `MaxInbox × MaxMessage`.
+- **Costs and known limits**: no `permessage-deflate` or other extensions (left to #1447); no client-initiated ping, so a dead network is noticed only at TCP's own pace; the browser path is compile-checked (`go tool nsgo check -target web`) but has no end-to-end test against a real browser socket; its callback lifecycle is tested under Node against a stub WebSocket ([the handler release note](../bug-fix/2026-12-21-wsclient-release-on-peer-close-4369.md)); `MaxInbox` counts messages, not bytes, so a worst-case backlog is `MaxInbox × MaxMessage`.
 
 ## Verification
 

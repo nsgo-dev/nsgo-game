@@ -107,6 +107,8 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 			c.err = ErrMessageTooLarge
 			c.closeCode, c.closeReason = CloseMessageTooBig, ""
 			c.mu.Unlock()
+			// The close event that follows finds the client already Closed and would change nothing, so the callbacks are released here rather than left for a Close that is now a no-op.
+			c.release()
 			ws.Call("close", CloseMessageTooBig)
 			return nil
 		}
@@ -133,6 +135,8 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 		}
 		c.mu.Unlock()
 		fail(fmt.Errorf("net: websocket closed before it opened (code %d)", code))
+		// Close returns early on a client that is already Closed, so a server or network close is the last chance to release the callbacks; syscall/js allows releasing a Func while it runs (#4369).
+		c.release()
 		return nil
 	})
 	onError := js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -160,16 +164,22 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 	}
 }
 
-// release detaches the socket's callbacks and releases their handles.
+// release detaches the socket's callbacks and releases their handles. It runs at most once: a peer close, an oversized message, a failed or cancelled Dial and Close can each reach it, and only the first detaches the socket's handlers. The inbox, the close status and Err stay readable afterwards.
 func (c *Client) release() {
+	c.mu.Lock()
+	funcs := c.funcs
+	c.funcs = nil
+	c.mu.Unlock()
+	if funcs == nil {
+		return
+	}
 	c.ws.Set("onopen", js.Null())
 	c.ws.Set("onmessage", js.Null())
 	c.ws.Set("onclose", js.Null())
 	c.ws.Set("onerror", js.Null())
-	for _, f := range c.funcs {
+	for _, f := range funcs {
 		f.Release()
 	}
-	c.funcs = nil
 }
 
 // Send queues payload as one binary message. It returns ErrClosed once the connection is closed and ErrMessageTooLarge for a payload over Options.MaxMessage.
