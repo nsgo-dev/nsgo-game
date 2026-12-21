@@ -1621,6 +1621,7 @@ func (b *tilemapBuilder) layered(layerName string, tm *TilemapDoc, loc tilemapLo
 		return nil, loc.err(err, "tilesetFile")
 	}
 	m := tilemap.New(tm.Width, tm.Height, float32(tm.TileWidth), float32(tm.TileHeight))
+	applyTilemapProjection(m, tm)
 	if tm.OffsetX != 0 || tm.OffsetY != 0 {
 		m.Origin = core.Point{X: core.Points(tm.OffsetX), Y: core.Points(tm.OffsetY)}
 	}
@@ -1671,6 +1672,7 @@ func (b *tilemapBuilder) singleTileset(layerName string, tm *TilemapDoc, loc til
 		return nil, loc.err(err, "tilesetFile")
 	}
 	m := tilemap.New(tm.Width, tm.Height, float32(tm.TileWidth), float32(tm.TileHeight))
+	applyTilemapProjection(m, tm)
 	if tm.OffsetX != 0 || tm.OffsetY != 0 {
 		m.Origin = core.Point{X: core.Points(tm.OffsetX), Y: core.Points(tm.OffsetY)}
 	}

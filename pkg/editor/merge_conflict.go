@@ -2142,6 +2142,14 @@ func applyTilemapFieldFrom(dst **sceneformat.TilemapDoc, src *sceneformat.Tilema
 		(*dst).Width = src.Width
 	case "height":
 		(*dst).Height = src.Height
+	case "orientation":
+		(*dst).Orientation = src.Orientation
+	case "staggerAxis":
+		(*dst).StaggerAxis = src.StaggerAxis
+	case "staggerIndex":
+		(*dst).StaggerIndex = src.StaggerIndex
+	case "hexSideLength":
+		(*dst).HexSideLength = src.HexSideLength
 	case "tileset":
 		(*dst).Tileset = src.Tileset
 	case "tilesetFile":

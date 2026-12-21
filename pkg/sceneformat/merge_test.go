@@ -745,7 +745,7 @@ func TestMergeCoversAllDocumentFields(t *testing.T) {
 		reflect.TypeFor[sceneformat.GroundProjectionDoc]():       3,
 		reflect.TypeFor[sceneformat.FogDoc]():                    10,
 		reflect.TypeFor[sceneformat.LayerDoc]():                  32,
-		reflect.TypeFor[sceneformat.TilemapDoc]():                14,
+		reflect.TypeFor[sceneformat.TilemapDoc]():                18,
 		reflect.TypeFor[sceneformat.TileLayerDoc]():              4,
 		reflect.TypeFor[sceneformat.ObjectDoc]():                 98,
 		reflect.TypeFor[sceneformat.ScriptDoc]():                 3,

@@ -66,6 +66,8 @@ import "github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 - **分层网格**（版本 2）：包含 `tileWidth`、`tileHeight`、`width`、`height`、可选的 `offsetX` / `offsetY`（版本 3）、`tilesetFile`（YAML 图块集 `*.tileset.yaml` 的路径，见 [YAML 图块集](tilemap.md#yaml-图块集)，单元格放置的就是它的瓦片），以及 `tileLayers`：最多 `MaxTileLayers` 个按顺序绘制的命名瓦片图层。
 - **流式网格**（版本 2）：用 `chunks` 代替 `width`、`height` 和各图层 `rows` 的分层网格，用于大到无法一次载入的地图。
 
+版本 4 中，带 `tilesetFile` 的网格可以设置 Tiled 的地图属性：`orientation`（默认 `orthogonal`，或 `isometric`、`staggered`、`hexagonal`）；交错或六边形网格上的 `staggerAxis`（默认 `y`，或 `x`）与 `staggerIndex`（默认 `odd`，或 `even`）；六边形网格上以点为单位的 `hexSideLength`。`Build` 把它们复制到 `tilemap.Tilemap`，因此 `TileToWorld`、`WorldToTile` 和六边形辅助方法与从 `.tmx` 加载的同一张地图一致。图集帧网格始终是正交的，`ref` 或 `source` 采用所指地图的朝向；`Validate` 会拒绝正交或等距网格上的交错字段，以及非六边形网格上的 `hexSideLength`。
+
 分层网格的图块集只定义一次每个瓦片的标志、属性、碰撞形状、动画和地形，地图只负责放置瓦片。每个瓦片图层有 `name`、可选的 `visible`（默认 `true`）和 `opacity`（默认 `1`），以及 `rows`：从上到下共 `height` 行，每行 `width` 个以空格分隔的单元格。单元格为空时写 `.`，否则写瓦片在图块集中的局部 ID（`0`、`1`……），后面可以跟 `h`、`v`、`d` 中的任意几个，分别表示水平、垂直和沿对角线翻转，与 Tiled 的翻转位相同，因此 `3hv` 是旋转了半圈的瓦片 3。一行可以用多余的空格对齐单元格，字母也可以任意顺序书写；`Encode` 统一写成单个空格、字母按 `h`、`v`、`d` 的顺序，于是每一行在 diff 中都是一行。
 
 ```yaml

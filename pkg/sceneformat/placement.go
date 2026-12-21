@@ -283,6 +283,7 @@ func extractTilemapForPlacement(doc *SceneDoc, tm *TilemapDoc, fsys fs.FS) (*til
 		}
 	case len(tm.TileLayers) > 0:
 		m := tilemap.New(tm.Width, tm.Height, float32(tm.TileWidth), float32(tm.TileHeight))
+		applyTilemapProjection(m, tm)
 		if tm.TilesetFile != "" && fsys != nil {
 			tsData, err := fs.ReadFile(fsys, tm.TilesetFile)
 			if err != nil {
@@ -317,6 +318,7 @@ func extractTilemapForPlacement(doc *SceneDoc, tm *TilemapDoc, fsys fs.FS) (*til
 		return m, nil
 	case len(tm.Data) > 0 && tm.Width > 0 && tm.Height > 0:
 		m := tilemap.New(tm.Width, tm.Height, float32(tm.TileWidth), float32(tm.TileHeight))
+		applyTilemapProjection(m, tm)
 		gids := make([]uint32, len(tm.Data))
 		for i, v := range tm.Data {
 			if v > 0 {
