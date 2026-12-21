@@ -83,7 +83,7 @@ group.Update(dt)
 
 - `With` 与最后一个 `Then` 的步骤同时开始；游标推进到并行步骤中较长的那个的结束点。
 - `Loops(n)`：`n <= 0` 无限循环，`n == 1` 播放一次，更大的 `n` 额外回绕 `n-1` 次。每次循环都完全重播所有步骤，保持确定性。
-- `Timeline.SetLoops(n)` 在任意时间轴上同样有效，`Timeline.SetSpeed(s)` 缩放其步长；`Group.SetSpeed` 与 `Group.SetPaused` 统一缩放或冻结组内所有补间与时间轴（用于慢动作或随游戏暂停）。`Group.Bind(cx)` 在作用域结束时清空补间组。
+- `Timeline.SetLoops(n)` 在任意时间轴上同样有效，`Timeline.SetSpeed(s)` 缩放其步长；`Group.SetSpeed` 与 `Group.SetPaused` 统一缩放或冻结组内所有补间、时间轴与弹簧（用于慢动作或随游戏暂停）。`Group.Bind(cx)` 在作用域结束时清空补间组。
 
 ## 使用 Timeline 编排多轨动画
 

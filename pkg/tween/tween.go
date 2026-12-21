@@ -273,15 +273,30 @@ func (g *Group) AddTimeline(tls ...*Timeline) {
 	}
 }
 
-// AddSpring registers one or more non-nil springs (Spring, Spring2D, SpringAngle, or any
-// SpringStepper) to be stepped by Update. Registered springs remain in the group after
-// settling so live SetTarget and Impulse calls wake them automatically; remove them
-// explicitly with RemoveSpring or Clear.
+// AddSpring registers one or more non-nil springs (*Spring, *Spring2D, *SpringAngle, or
+// any comparable SpringStepper) to be stepped by Update. Duplicate registrations and typed
+// nil spring pointers are ignored. Registered springs remain in the group after settling
+// so live SetTarget and Impulse calls wake them automatically; remove them explicitly with
+// RemoveSpring or Clear.
 func (g *Group) AddSpring(springs ...SpringStepper) {
 	for _, sp := range springs {
-		if sp != nil {
-			g.springs = append(g.springs, sp)
+		if sp == nil || isTypedNilSpring(sp) || g.containsSpring(sp) {
+			continue
 		}
+		g.springs = append(g.springs, sp)
+	}
+}
+
+func isTypedNilSpring(sp SpringStepper) bool {
+	switch s := sp.(type) {
+	case *Spring:
+		return s == nil
+	case *Spring2D:
+		return s == nil
+	case *SpringAngle:
+		return s == nil
+	default:
+		return false
 	}
 }
 
@@ -325,17 +340,17 @@ func (g *Group) Len() int { return len(g.tweens) }
 // SpringLen returns the number of springs currently registered in the group.
 func (g *Group) SpringLen() int { return len(g.springs) }
 
-// SetPaused suspends the whole group without stopping any tween or timeline, so a game
-// can freeze tweens while its pause menu is up.
+// SetPaused suspends the whole group without stopping any tween, timeline, or spring, so
+// a game can freeze animations while its pause menu is up.
 func (g *Group) SetPaused(paused bool) { g.paused = paused }
 
 // Paused reports whether the group is suspended.
 func (g *Group) Paused() bool { return g.paused }
 
 // SetSpeed scales every step by s, so the whole group runs in slow motion (0.25) or fast
-// forward. A scale of 0 stops advancement; negative values and NaN are treated as 1.
+// forward. A scale of 0 stops advancement; negative values, NaN, and Inf are treated as 1.
 func (g *Group) SetSpeed(s float64) {
-	if math.IsNaN(s) || s < 0 {
+	if math.IsNaN(s) || math.IsInf(s, 0) || s < 0 {
 		s = 1
 	}
 	g.speed = s
@@ -353,11 +368,19 @@ func (g *Group) Bind(cx *core.Scope) {
 // Update advances every active tween, timeline, and spring in the group by dt,
 // removing finished tweens and timelines while keeping registered springs live.
 func (g *Group) Update(dt time.Duration) {
-	if g.paused {
+	if g.paused || dt <= 0 {
 		return
 	}
 	if g.speedSet {
-		dt = time.Duration(float64(dt) * g.speed)
+		scaled := float64(dt) * g.speed
+		if math.IsNaN(scaled) || scaled <= 0 {
+			return
+		}
+		if scaled >= float64(math.MaxInt64) {
+			dt = math.MaxInt64
+		} else {
+			dt = time.Duration(scaled)
+		}
 	}
 	if dt <= 0 {
 		return
