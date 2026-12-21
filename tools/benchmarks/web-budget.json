@@ -3,5 +3,6 @@
   "ldflags": "-s -w",
   "max_raw_bytes": 8200342,
   "max_gzip_bytes": 2194331,
-  "note": "WebAssembly size budget for ./internal/sizeprobe importing game, sprite, sound, and tilemap (GOOS=js GOARCH=wasm -trimpath -tags=release -ldflags=\"-s -w\"). Baseline measured 7.45 MiB raw / 1.99 MiB gzipped; budget adds 5% headroom."
+  "max_brotli_bytes": 1845449,
+  "note": "WebAssembly size budget for ./internal/sizeprobe importing game, sprite, sound, and tilemap (GOOS=js GOARCH=wasm -trimpath -tags=release -ldflags=\"-s -w\"). Baseline measured 7.41 MiB raw / 2.03 MiB gzipped / 1.68 MiB Brotli; budget adds 5% headroom."
 }

@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/tooling/sizecheck"
 )
 
-// MeasureWasm reports a WebAssembly binary's raw and gzipped sizes; EvaluateBudget checks them against a budget such as benchmarks/web-budget.json.
+// MeasureWasm reports a WebAssembly binary's raw, gzipped, and Brotli sizes; EvaluateBudget checks them against a budget such as tools/benchmarks/web-budget.json.
 func ExampleMeasureWasm() {
 	wasm := bytes.Repeat([]byte("a"), 64)
 	m, err := sizecheck.MeasureWasm(wasm)
@@ -16,10 +16,22 @@ func ExampleMeasureWasm() {
 		return
 	}
 	report := sizecheck.EvaluateBudget(sizecheck.BudgetFile{
-		Target:       "game.wasm",
-		MaxRawBytes:  m.RawBytes,
-		MaxGzipBytes: m.GzipBytes,
+		Target:         "game.wasm",
+		MaxRawBytes:    m.RawBytes,
+		MaxGzipBytes:   m.GzipBytes,
+		MaxBrotliBytes: m.BrotliBytes,
 	}, m)
-	fmt.Println(report.Passed(), m.RawBytes)
-	// Output: true 64
+	fmt.Println(report.Passed(), m.RawBytes, m.BrotliBytes > 0)
+	// Output: true 64 true
+}
+
+func ExamplePackageFromSymbol() {
+	fmt.Println(sizecheck.PackageFromSymbol("github.com/nsgo-dev/nsgo-game/pkg/render3d.(*ClusterGrid).AssignLights"))
+	// Output: github.com/nsgo-dev/nsgo-game/pkg/render3d
+}
+
+func ExampleDefaultWeChatMiniGameBudget() {
+	b := sizecheck.DefaultWeChatMiniGameBudget()
+	fmt.Println(b.Platform, b.MaxMainBytes)
+	// Output: wechat 4194304
 }

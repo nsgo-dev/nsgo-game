@@ -269,3 +269,59 @@ func TestSizeBaselineDeltas(t *testing.T) {
 		t.Fatalf("mismatched mobile baseline kind exit = %d, want 1; stderr=%s", code, stderr)
 	}
 }
+
+func TestSizeWasmBrotliAndMiniGameKind(t *testing.T) {
+	dir := t.TempDir()
+	wasmPath := filepath.Join(dir, "app.wasm")
+	if err := os.WriteFile(wasmPath, sizeTestBytes(16384), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Brotli budget violation exits 1 and emits brotli_bytes in JSON.
+	tightBrotliBudget := filepath.Join(dir, "brotli-budget.json")
+	if err := os.WriteFile(tightBrotliBudget, []byte(`{"target":"./internal/sizeprobe3d","max_raw_bytes":65536,"max_gzip_bytes":65536,"max_brotli_bytes":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, stdout, stderr := newTestApp(t)
+	if code := run([]string{"size", "-kind", "wasm", "-budget", tightBrotliBudget, "-wasm", wasmPath, "-json"}, a); code != 1 {
+		t.Fatalf("over brotli budget exit = %d, want 1; stderr=%s", code, stderr)
+	}
+	var wasmJSON struct {
+		Passed   bool                  `json:"passed"`
+		Measured sizecheck.Measurement `json:"measured"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &wasmJSON); err != nil || wasmJSON.Passed || wasmJSON.Measured.BrotliBytes <= 0 {
+		t.Fatalf("unexpected brotli wasm json: err=%v parsed=%+v raw=%s", err, wasmJSON, stdout)
+	}
+
+	// Mini-game directory passes within 4 MiB main cap and fails when main package exceeds budget.
+	mgDir := filepath.Join(dir, "minigame")
+	if err := os.MkdirAll(filepath.Join(mgDir, "nsgo-app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgDir, "game.json"), []byte(`{"subpackages":[{"name":"nsgo-app","root":"nsgo-app/"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgDir, "game.js"), sizeTestBytes(4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mgDir, "nsgo-app", "app.wasm.br"), sizeTestBytes(8192), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, stdout, stderr = newTestApp(t)
+	if code := run([]string{"size", "-kind", "minigame", "-markdown", mgDir}, a); code != 0 {
+		t.Fatalf("minigame pass exit = %d, want 0; stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout.String(), "## Mini-Game (wechat) Size Budget — PASS") {
+		t.Fatalf("unexpected minigame markdown:\n%s", stdout)
+	}
+
+	a, stdout, _ = newTestApp(t)
+	if code := run([]string{"size", "-kind", "minigame", "-budget-mb", "0.001", "-json", mgDir}, a); code != 1 {
+		t.Fatalf("minigame over main cap exit = %d, want 1", code)
+	}
+	var mgJSON sizecheck.MiniGameReport
+	if err := json.Unmarshal(stdout.Bytes(), &mgJSON); err != nil || mgJSON.Passed || len(mgJSON.Violations) == 0 {
+		t.Fatalf("unexpected minigame fail json: err=%v rep=%+v raw=%s", err, mgJSON, stdout)
+	}
+}

@@ -21,10 +21,11 @@ import (
 type PackageKind string
 
 const (
-	PackageKindWasm PackageKind = "wasm"
-	PackageKindAAB  PackageKind = "aab"
-	PackageKindAPK  PackageKind = "apk"
-	PackageKindIPA  PackageKind = "ipa"
+	PackageKindWasm     PackageKind = "wasm"
+	PackageKindAAB      PackageKind = "aab"
+	PackageKindAPK      PackageKind = "apk"
+	PackageKindIPA      PackageKind = "ipa"
+	PackageKindMiniGame PackageKind = "minigame"
 )
 
 // Content category keys for Android AAB/APK and iOS IPA packages.
@@ -205,8 +206,10 @@ func ParsePackageKind(raw string) (PackageKind, error) {
 		return PackageKindAPK, nil
 	case PackageKindIPA:
 		return PackageKindIPA, nil
+	case PackageKindMiniGame:
+		return PackageKindMiniGame, nil
 	default:
-		return "", fmt.Errorf("unsupported package kind %q (expected aab, apk, ipa, or wasm)", raw)
+		return "", fmt.Errorf("unsupported package kind %q (expected aab, apk, ipa, minigame, or wasm)", raw)
 	}
 }
 
@@ -713,36 +716,105 @@ func FormatWasmMarkdownReport(rep BudgetReport) string {
 		fmt.Fprintf(&b, "- **Budget note**: %s\n", rep.Budget.Note)
 	}
 	b.WriteString("\n")
+	writeWasmMetricRow := func(label string, measured, limit int64, deltaVal, deltaBase int64, hasDelta bool) {
+		budgetCell := "-"
+		usageCell := "-"
+		if limit > 0 {
+			budgetCell = formatBytes(limit)
+			usageCell = fmt.Sprintf("%.1f%%", pctOf(measured, limit))
+		}
+		if hasDelta {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+				label,
+				formatBytes(measured),
+				formatSignedDelta(deltaVal, deltaBase),
+				budgetCell,
+				usageCell)
+		} else {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n",
+				label,
+				formatBytes(measured),
+				budgetCell,
+				usageCell)
+		}
+	}
 	if rep.Delta != nil {
 		b.WriteString("| Metric | Measured | Delta | Budget | Usage |\n")
 		b.WriteString("| --- | ---: | ---: | ---: | ---: |\n")
-		fmt.Fprintf(&b, "| Raw `.wasm` | %s | %s | %s | %.1f%% |\n",
-			formatBytes(rep.Measured.RawBytes),
-			formatSignedDelta(rep.Delta.RawBytes, rep.Delta.Baseline.RawBytes),
-			formatBytes(rep.Budget.MaxRawBytes),
-			pctOf(rep.Measured.RawBytes, rep.Budget.MaxRawBytes))
-		fmt.Fprintf(&b, "| Gzipped `.wasm` | %s | %s | %s | %.1f%% |\n",
-			formatBytes(rep.Measured.GzipBytes),
-			formatSignedDelta(rep.Delta.GzipBytes, rep.Delta.Baseline.GzipBytes),
-			formatBytes(rep.Budget.MaxGzipBytes),
-			pctOf(rep.Measured.GzipBytes, rep.Budget.MaxGzipBytes))
+		writeWasmMetricRow("Raw `.wasm`", rep.Measured.RawBytes, rep.Budget.MaxRawBytes, rep.Delta.RawBytes, rep.Delta.Baseline.RawBytes, true)
+		writeWasmMetricRow("Gzipped `.wasm`", rep.Measured.GzipBytes, rep.Budget.MaxGzipBytes, rep.Delta.GzipBytes, rep.Delta.Baseline.GzipBytes, true)
+		if rep.Measured.BrotliBytes > 0 || rep.Budget.MaxBrotliBytes > 0 {
+			writeWasmMetricRow("Brotli `.wasm.br`", rep.Measured.BrotliBytes, rep.Budget.MaxBrotliBytes, rep.Delta.BrotliBytes, rep.Delta.Baseline.BrotliBytes, true)
+		}
 	} else {
 		b.WriteString("| Metric | Measured | Budget | Usage |\n")
 		b.WriteString("| --- | ---: | ---: | ---: |\n")
-		fmt.Fprintf(&b, "| Raw `.wasm` | %s | %s | %.1f%% |\n",
-			formatBytes(rep.Measured.RawBytes),
-			formatBytes(rep.Budget.MaxRawBytes),
-			pctOf(rep.Measured.RawBytes, rep.Budget.MaxRawBytes))
-		fmt.Fprintf(&b, "| Gzipped `.wasm` | %s | %s | %.1f%% |\n",
-			formatBytes(rep.Measured.GzipBytes),
-			formatBytes(rep.Budget.MaxGzipBytes),
-			pctOf(rep.Measured.GzipBytes, rep.Budget.MaxGzipBytes))
+		writeWasmMetricRow("Raw `.wasm`", rep.Measured.RawBytes, rep.Budget.MaxRawBytes, 0, 0, false)
+		writeWasmMetricRow("Gzipped `.wasm`", rep.Measured.GzipBytes, rep.Budget.MaxGzipBytes, 0, 0, false)
+		if rep.Measured.BrotliBytes > 0 || rep.Budget.MaxBrotliBytes > 0 {
+			writeWasmMetricRow("Brotli `.wasm.br`", rep.Measured.BrotliBytes, rep.Budget.MaxBrotliBytes, 0, 0, false)
+		}
 	}
 	b.WriteString("\n")
 	if len(rep.Violations) > 0 {
 		b.WriteString("### Budget Violations\n\n")
 		for _, v := range rep.Violations {
 			fmt.Fprintf(&b, "- %s\n", v)
+		}
+		b.WriteString("\n")
+	}
+	if rep.Attribution != nil && len(rep.Attribution.TopPackages) > 0 {
+		pkgDeltas := map[string]PackageSizeDelta{}
+		hasPkgDelta := rep.Delta != nil && len(rep.Delta.Packages) > 0
+		if hasPkgDelta {
+			for _, d := range rep.Delta.Packages {
+				pkgDeltas[d.Package] = d
+			}
+		}
+		fmt.Fprintf(&b, "### Top Go Packages (Top %d of %d functions, %s code via `%s`)\n\n",
+			len(rep.Attribution.TopPackages), rep.Attribution.TotalFunctions, formatBytes(rep.Attribution.TotalCodeBytes), rep.Attribution.Source)
+		if hasPkgDelta {
+			b.WriteString("| # | Package | Code Bytes | Delta | Symbols |\n")
+			b.WriteString("| ---: | --- | ---: | ---: | ---: |\n")
+			for i, p := range rep.Attribution.TopPackages {
+				d := pkgDeltas[p.Package]
+				fmt.Fprintf(&b, "| %d | `%s` | %s | %s | %d |\n",
+					i+1, p.Package, formatBytes(p.CodeBytes), formatSignedDelta(d.DeltaBytes, d.BaselineCodeBytes), p.SymbolCount)
+			}
+		} else {
+			b.WriteString("| # | Package | Code Bytes | Symbols |\n")
+			b.WriteString("| ---: | --- | ---: | ---: |\n")
+			for i, p := range rep.Attribution.TopPackages {
+				fmt.Fprintf(&b, "| %d | `%s` | %s | %d |\n",
+					i+1, p.Package, formatBytes(p.CodeBytes), p.SymbolCount)
+			}
+		}
+		b.WriteString("\n")
+	}
+	if rep.Attribution != nil && len(rep.Attribution.TopSymbols) > 0 {
+		symDeltas := map[string]SymbolSizeDelta{}
+		hasSymDelta := rep.Delta != nil && len(rep.Delta.Symbols) > 0
+		if hasSymDelta {
+			for _, d := range rep.Delta.Symbols {
+				symDeltas[d.Name] = d
+			}
+		}
+		fmt.Fprintf(&b, "### Top Symbols (Top %d)\n\n", len(rep.Attribution.TopSymbols))
+		if hasSymDelta {
+			b.WriteString("| # | Symbol | Code Bytes | Delta |\n")
+			b.WriteString("| ---: | --- | ---: | ---: |\n")
+			for i, s := range rep.Attribution.TopSymbols {
+				d := symDeltas[s.Name]
+				fmt.Fprintf(&b, "| %d | `%s` | %s | %s |\n",
+					i+1, s.Name, formatBytes(s.CodeBytes), formatSignedDelta(d.DeltaBytes, d.BaselineCodeBytes))
+			}
+		} else {
+			b.WriteString("| # | Symbol | Code Bytes |\n")
+			b.WriteString("| ---: | --- | ---: |\n")
+			for i, s := range rep.Attribution.TopSymbols {
+				fmt.Fprintf(&b, "| %d | `%s` | %s |\n",
+					i+1, s.Name, formatBytes(s.CodeBytes))
+			}
 		}
 		b.WriteString("\n")
 	}
@@ -763,6 +835,8 @@ func packageKindLabel(kind PackageKind) string {
 		return "iOS IPA"
 	case PackageKindWasm:
 		return "WebAssembly"
+	case PackageKindMiniGame:
+		return "Mini-Game"
 	default:
 		return string(kind)
 	}

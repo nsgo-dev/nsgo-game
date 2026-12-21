@@ -360,3 +360,38 @@ func TestBenchErrors(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 }
+
+func TestBenchGCPauseFailureDoesNotRetryAsTimingOnly(t *testing.T) {
+	dir := t.TempDir()
+	baselineYAML := `version: 1
+cpu: ` + fakeCPU + `
+max_regression_pct: {ns_per_op: 25, bytes_per_op: 25, allocs_per_op: 25}
+frame_budget: {p99_gc_pause_us: 1000, max_gc_pause_us: 2000}
+benchmarks:
+  BenchmarkFrame: {ns_per_op: 1000, bytes_per_op: 0, allocs_per_op: 0, max_allocs_per_frame: 0}
+`
+	baseline := writeFile(t, filepath.Join(dir, "frame-baseline.yaml"), baselineYAML)
+
+	// On a different CPU, ns/op is not compared even when 2x slower, while a p99_gc_pause_us breach
+	// must fail immediately without retrying as an ns/op-only regression.
+	a, stdout, _ := newTestApp(t)
+	calls := 0
+	a.nsgo = func(args []string, out, _ io.Writer) error {
+		calls++
+		ev, _ := json.Marshal(map[string]string{
+			"Action": "output",
+			"Output": "cpu: Other CPU\nBenchmarkFrame-8 100 2000 ns/op 0 B/op 0 allocs/op 0 allocs/frame 1500 p99_gc_pause_us 1800 max_gc_pause_us\n",
+		})
+		fmt.Fprintf(out, "%s\n", ev)
+		return nil
+	}
+	if code := run([]string{"bench", "-baseline", baseline, "-count", "1", "./pkg/render3d"}, a); code != 1 {
+		t.Fatalf("exit %d, want 1; stdout=%s", code, stdout)
+	}
+	if calls != 1 {
+		t.Fatalf("nsgo calls = %d, want 1 (GC pause failure must not retry as timing-only)", calls)
+	}
+	if !strings.Contains(stdout.String(), "p99_gc_pause_us exceeded budget") {
+		t.Fatalf("stdout missing GC pause violation:\n%s", stdout)
+	}
+}

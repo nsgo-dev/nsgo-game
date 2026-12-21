@@ -18,10 +18,10 @@ import (
 var sizeCommand = &command{
 	name:    "size",
 	args:    "[package]",
-	summary: "Measure a WebAssembly, Android AAB or APK, or iOS IPA package and fail when it exceeds its size budget",
+	summary: "Measure a WebAssembly, mini-game, Android AAB or APK, or iOS IPA package and fail when it exceeds its size budget",
 	define:  defineSize,
 	complete: map[string]completion{
-		"kind":     oneOf("aab", "apk", "ipa", "wasm"),
+		"kind":     oneOf("aab", "apk", "ipa", "minigame", "wasm"),
 		"file":     filePaths,
 		"budget":   filePaths,
 		"baseline": filePaths,
@@ -34,9 +34,9 @@ var sizeCommand = &command{
 const sizeBytesPerMiB = 1024 * 1024
 
 func defineSize(a *app, fs *flag.FlagSet) func() error {
-	kindFlag := fs.String("kind", "", "package `kind`: aab, apk, ipa, or wasm (inferred from the file extension when omitted, defaults to wasm)")
-	fileFlag := fs.String("file", "", "path to the package `archive` (.aab, .apk, .ipa, or .wasm); may also be passed as the positional argument")
-	budgetPath := fs.String("budget", "", "path to the budget JSON `file` (for wasm defaults to benchmarks/web-budget.json; for mobile packages defaults to the platform's built-in budget)")
+	kindFlag := fs.String("kind", "", "package `kind`: aab, apk, ipa, minigame, or wasm (inferred from the file extension when omitted, defaults to wasm)")
+	fileFlag := fs.String("file", "", "path to the package `archive` (.aab, .apk, .ipa, .wasm, or mini-game directory); may also be passed as the positional argument")
+	budgetPath := fs.String("budget", "", "path to the budget JSON `file` (for wasm defaults to benchmarks/web-budget.json; for mobile and minigame packages defaults to the platform's built-in budget)")
 	baselinePath := fs.String("baseline", "", "optional path to a previous game size -json report `file` to show size deltas against")
 	wasmPath := fs.String("wasm", "", "optional path to an already built .wasm `file`; if empty in wasm mode, builds the budget's target with GOOS=js GOARCH=wasm")
 	budgetMB := fs.Float64("budget-mb", 0, "override the total package size budget in `MiB` (> 0)")
@@ -75,6 +75,16 @@ func defineSize(a *app, fs *flag.FlagSet) func() error {
 				budgetMB:     *budgetMB,
 				asJSON:       *asJSON,
 				asMarkdown:   *asMarkdown,
+			})
+		}
+
+		if kind == sizecheck.PackageKindMiniGame {
+			return sizeMiniGame(a, sizeMiniGameOptions{
+				dirPath:    pkgPath,
+				budgetPath: *budgetPath,
+				budgetMB:   *budgetMB,
+				asJSON:     *asJSON,
+				asMarkdown: *asMarkdown,
 			})
 		}
 
@@ -131,10 +141,10 @@ func sizeWasm(a *app, opts sizeWasmOptions) error {
 
 	var (
 		hasBaseline bool
-		baseline    sizecheck.Measurement
+		baseline    sizecheck.WasmBaseline
 	)
 	if opts.baselinePath != "" {
-		baseline, err = sizecheck.LoadWasmBaseline(opts.baselinePath)
+		baseline, err = sizecheck.LoadWasmBaselineReport(opts.baselinePath)
 		if err != nil {
 			return fmt.Errorf("load baseline: %w", err)
 		}
@@ -179,25 +189,32 @@ func sizeWasm(a *app, opts sizeWasmOptions) error {
 	}
 
 	rep := sizecheck.EvaluateBudget(budget, measured)
+	if attr, aerr := sizecheck.AttributeWasm(data, budget.TopPackages, budget.TopSymbols); aerr == nil {
+		rep.Attribution = &attr
+	} else if !errors.Is(aerr, sizecheck.ErrNotWasm) {
+		return fmt.Errorf("attribute wasm: %w", aerr)
+	}
 	if hasBaseline {
-		rep = sizecheck.CompareWasm(rep, baseline)
+		rep = sizecheck.CompareWasmReport(rep, baseline)
 	}
 	switch {
 	case opts.asJSON:
 		payload := struct {
-			Kind       sizecheck.PackageKind `json:"kind"`
-			Budget     sizecheck.BudgetFile  `json:"budget"`
-			Measured   sizecheck.Measurement `json:"measured"`
-			Delta      *sizecheck.WasmDelta  `json:"delta,omitempty"`
-			Violations []string              `json:"violations,omitempty"`
-			Passed     bool                  `json:"passed"`
+			Kind        sizecheck.PackageKind      `json:"kind"`
+			Budget      sizecheck.BudgetFile       `json:"budget"`
+			Measured    sizecheck.Measurement      `json:"measured"`
+			Attribution *sizecheck.WasmAttribution `json:"attribution,omitempty"`
+			Delta       *sizecheck.WasmDelta       `json:"delta,omitempty"`
+			Violations  []string                   `json:"violations,omitempty"`
+			Passed      bool                       `json:"passed"`
 		}{
-			Kind:       sizecheck.PackageKindWasm,
-			Budget:     rep.Budget,
-			Measured:   rep.Measured,
-			Delta:      rep.Delta,
-			Violations: rep.Violations,
-			Passed:     rep.Passed(),
+			Kind:        sizecheck.PackageKindWasm,
+			Budget:      rep.Budget,
+			Measured:    rep.Measured,
+			Attribution: rep.Attribution,
+			Delta:       rep.Delta,
+			Violations:  rep.Violations,
+			Passed:      rep.Passed(),
 		}
 		if err := sizeWriteJSON(a.stdout, payload); err != nil {
 			return fmt.Errorf("encode json: %w", err)
@@ -210,6 +227,49 @@ func sizeWasm(a *app, opts sizeWasmOptions) error {
 
 	if !rep.Passed() {
 		return fmt.Errorf("%s size budget exceeded (%d violation(s))", sizecheck.PackageKindWasm, len(rep.Violations))
+	}
+	return nil
+}
+
+type sizeMiniGameOptions struct {
+	dirPath    string
+	budgetPath string
+	budgetMB   float64
+	asJSON     bool
+	asMarkdown bool
+}
+
+// sizeMiniGame checks a built mini-game directory against main-package, subpackage, and total caps.
+func sizeMiniGame(a *app, opts sizeMiniGameOptions) error {
+	if opts.dirPath == "" {
+		return usagef("-kind %s requires a mini-game directory path (via -file or the positional argument)", sizecheck.PackageKindMiniGame)
+	}
+	budget := sizecheck.DefaultWeChatMiniGameBudget()
+	if opts.budgetPath != "" {
+		loaded, err := sizecheck.LoadMiniGameBudget(opts.budgetPath)
+		if err != nil {
+			return fmt.Errorf("load minigame budget: %w", err)
+		}
+		budget = loaded
+	}
+	if opts.budgetMB > 0 {
+		budget.MaxMainBytes = sizeMBToBytes(opts.budgetMB)
+	}
+
+	rep, err := sizecheck.CheckMiniGameDir(opts.dirPath, budget)
+	var budgetErr *sizecheck.MiniGameBudgetExceededError
+	if err != nil && !errors.As(err, &budgetErr) {
+		return fmt.Errorf("inspect minigame: %w", err)
+	}
+	if opts.asJSON {
+		if err := sizeWriteJSON(a.stdout, rep); err != nil {
+			return fmt.Errorf("encode json: %w", err)
+		}
+	} else {
+		_, _ = io.WriteString(a.stdout, sizecheck.FormatMiniGameReport(rep))
+	}
+	if budgetErr != nil {
+		return fmt.Errorf("%s size budget exceeded (%d violation(s))", rep.Kind, len(rep.Violations))
 	}
 	return nil
 }
