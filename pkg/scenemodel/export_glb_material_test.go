@@ -132,7 +132,7 @@ func TestExportGLBReportsDroppedMaterialProperties(t *testing.T) {
 		{"outline", with(func(m *scenemodel.Material) { m.OutlineColor, m.OutlineWidth = white, 2 }), "outline"},
 		{"rim", with(func(m *scenemodel.Material) { m.Rim.Amount = 0.5 }), "rim"},
 		{"backlight", with(func(m *scenemodel.Material) { m.Backlight.Color = [3]float32{0.2, 0.1, 0} }), "backlight"},
-		{"anisotropy", with(func(m *scenemodel.Material) { m.Anisotropy.Strength = 0.8 }), "anisotropy"},
+		{"anisotropy", with(func(m *scenemodel.Material) { m.Anisotropy.Strength = 0.8 }), ""},
 		{"subsurface", with(func(m *scenemodel.Material) {
 			m.Subsurface = render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 0.3, 0.2}, Radius: 0.05}
 		}), ""},

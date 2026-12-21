@@ -1,0 +1,28 @@
+# Agent Note: Round-trip glTF specular, anisotropy, iridescence and dispersion
+
+Status: implemented
+
+## Problem
+
+`pkg/gltf` and `scenemodel.ExportGLB` handled unlit, emissive strength, clearcoat, transmission, IOR, sheen, diffuse transmission, volume and texture transform, but not `KHR_materials_specular`, `KHR_materials_anisotropy`, `KHR_materials_iridescence` or `KHR_materials_dispersion`. A model loaded and exported through NSGo Game, as every Kiln model command does, lost these layers silently, and re-injecting the raw extension JSON after export breaks once textures are renumbered (#4088).
+
+## Decision
+
+- **Reader**: `gltf.Material` gains `Specular`, `Anisotropy`, `Iridescence` and `Dispersion` pointers, nil when the extension is absent, filled with the Khronos defaults (specular factor 1 and a white color, iridescence IOR 1.3 and 100 to 400 nm) and range-checked at load. Their textures are `TextureRef`s, so `texCoord` and `KHR_texture_transform` load as on every other slot. `specularColorFactor` accepts channels above 1, as the extension allows. All four are accepted in `extensionsRequired`, since their data is no longer dropped.
+- **Built material**: `scenemodel.Material` carries glTF anisotropy as the existing `Anisotropy` feature, so `Renderer` draws it, plus `AnisotropyTexture`, `Specular` (`MaterialSpecular`), `Iridescence` (`MaterialIridescence`), `Dispersion` and their textures, which `Renderer` neither draws nor samples. `MaterialSpecular` has an explicit `Enabled` flag because the extension's meaningful values include the zero ones (factor 0, black), which would otherwise read as "absent"; a loaded iridescence always has an IOR of at least 1, so its zero value means none, as `MaterialVolume`'s does.
+- **Exporter**: `ExportGLB` writes each extension, with its textures through the same deduplicated PNG path and `KHR_texture_transform` as the other lobes, when `Specular.Enabled` is set, the anisotropy strength is non-zero or `AnisotropyTexture` is set, the iridescence or one of its textures is set, or `Dispersion` is above 0. A negative `Anisotropy.Strength`, which `Renderer` stretches along the bitangent, is written as its magnitude with the rotation turned by pi/2, the same GGX lobe in glTF's terms. `anisotropy` leaves `droppedMaterialProperties`, and invalid values (out-of-range factors, a specular texture without `Specular.Enabled`) fail the export as other material values do.
+- **Tangents**: glTF requires a tangent space for anisotropy, and the Khronos validator reports `MESH_PRIMITIVE_NO_TANGENT_SPACE` when a primitive has neither `TANGENT` nor a normal map. `needsTangents` therefore includes anisotropic materials, so `Build` keeps a model's written tangents or generates MikkTSpace ones for them, and `ExportGLB` writes them. `Renderer` uploads these tangents but keeps drawing anisotropy on its existing pipeline, which derives the frame itself.
+- **Asset builds**: `assetbuild` classifies `specularColorTexture` as sRGB and the specular, anisotropy and iridescence data maps as linear when it transcodes model textures to KTX2.
+
+## Alternatives considered
+
+- **Keep the raw extension JSON on the built material and splice it back on export**: no new fields, but texture indices in the JSON point at the source file's textures, which the exporter renumbers and deduplicates; this is the breakage the issue reports from Kiln.
+- **A pointer `*MaterialSpecular` instead of the `Enabled` flag**: expresses absence too, but `Material` is copied by value into every part and the other lobes are values; a shared pointer invites aliasing between parts that copy one material.
+- **Generating tangents only at export for anisotropic parts that lack them**: keeps `Build` unchanged, but the exporter shares one glTF mesh across parts by `MeshID` regardless of material, and `Build` already dropped a model's written `TANGENT` for materials without a normal map, so a Blender asset with tangents would still lose them.
+- **Rendering specular, iridescence and dispersion now**: the issue allows them to stay unrendered; shading them needs new uniform space and WGSL in `render3d` and is separate work.
+
+## Consequences
+
+- **Benefits**: GlamVelvetSofa's specular fabrics, SunglassesKhronos's iridescent lens and any brushed-metal or dispersive glass keep their layers through `Build` and `ExportGLB`, textures included, and glTF anisotropy now shades in `Renderer`.
+- **Costs and known limits**: an extension whose values have no effect is not written back (anisotropy with strength 0 and no texture, dispersion 0). Per-slot `texCoord` and `KHR_texture_transform` are kept in `gltf.Material` but, as for every other slot, `Build` bakes the base color's UV set into the mesh and `ExportGLB` writes the material's single `UVTransform`. Parts built in code with anisotropy must carry `Mesh.Tangents` themselves for the export to pass the validator. Anisotropic parts upload a tangent buffer they did not before.
+- **Verification**: `pkg/gltf/material_layers_test.go` checks defaults, full values with `texCoord` and texture transform, and rejected payloads, and loads the Khronos GlamVelvetSofa and SunglassesKhronos samples with their specular and iridescence values. `pkg/scenemodel/export_glb_material_layers_test.go` builds the crate with all four extensions and a distinct image per slot, exports it, and rebuilds it to the same factors and pixels; it also exports code-built materials (negative anisotropy, black specular, default iridescence IOR, invalid values) and round-trips both Khronos samples. `testdata/export/material_layers.glb` joins the export goldens with no other golden changing, and Khronos `gltf-validator` 2.0.0-dev.3.10 reports no errors, warnings or infos on it.

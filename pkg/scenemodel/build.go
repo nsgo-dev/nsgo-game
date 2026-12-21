@@ -301,7 +301,7 @@ type Material struct {
 	Rim render3d.RimFeature
 	// Backlight adds optional thin-surface wrapped back-face diffuse lighting in linear RGB; a zero Color disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Backlight render3d.BacklightFeature
-	// Anisotropy selects optional anisotropic GGX highlights; a zero Strength disables it. FlowMap and FlowSampler are not used by Renderer. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
+	// Anisotropy selects optional anisotropic GGX highlights (KHR_materials_anisotropy); a zero Strength disables it. FlowMap and FlowSampler are not used by Renderer. Lightmapped parts, transmissive parts, toon parts and terrain ignore it. Build gives each part with UVs that sets it, or AnisotropyTexture, Mesh.Tangents as it does for NormalTexture, since glTF requires a tangent space for the anisotropy ExportGLB writes.
 	Anisotropy render3d.AnisotropyFeature
 	// Sheen adds an optional Charlie sheen layer (KHR_materials_sheen) in linear RGB; a zero Color disables it. Lightmapped parts, transmissive parts, toon parts and terrain ignore it.
 	Sheen render3d.SheenFeature
@@ -329,6 +329,18 @@ type Material struct {
 	Bevel MaterialBevel
 	// AmbientOcclusion tints the base color where geometry is near in path-traced renders (lightbake.RenderCamera); a zero Radius or Strength disables it. Renderer ignores it.
 	AmbientOcclusion MaterialAmbientOcclusion
+	// AnisotropyTexture is glTF's anisotropyTexture, a linear image whose red and green hold the highlight direction in tangent space and whose blue multiplies Anisotropy.Strength, or nil for none. Renderer does not sample it; ExportGLB writes it back with KHR_materials_anisotropy.
+	AnisotropyTexture *Texture
+	// Specular carries KHR_materials_specular. Renderer does not draw it; Build fills it from a glTF model so ExportGLB writes it back.
+	Specular MaterialSpecular
+	// SpecularTexture is glTF's specularTexture, a linear image whose alpha multiplies Specular.Factor, and SpecularColorTexture its specularColorTexture, an sRGB image whose RGB multiplies Specular.Color; each is nil for none and needs Specular.Enabled. Renderer does not sample them.
+	SpecularTexture, SpecularColorTexture *Texture
+	// Iridescence carries KHR_materials_iridescence; the zero value means none. Renderer does not draw it; Build fills it from a glTF model so ExportGLB writes it back.
+	Iridescence MaterialIridescence
+	// IridescenceTexture is glTF's iridescenceTexture, a linear image whose red multiplies Iridescence.Factor, and IridescenceThicknessTexture its iridescenceThicknessTexture, a linear image whose green picks the film thickness between Iridescence.ThicknessMinimum and ThicknessMaximum; each is nil for none. Renderer does not sample them.
+	IridescenceTexture, IridescenceThicknessTexture *Texture
+	// Dispersion is KHR_materials_dispersion's dispersion, 20 divided by the Abbe number of the volume's material, 0 or more; 0 means none. Renderer does not draw it.
+	Dispersion float32
 }
 
 // MaterialBevel carries a material file's bevel block.
@@ -343,6 +355,26 @@ type MaterialAmbientOcclusion struct {
 	Strength float32     // From 0 to 1.
 	Color    math3d.Vec3 // Linear RGB that occluded points take.
 	Samples  int         // Occlusion rays per hit, 0 for the path tracer's default.
+}
+
+// MaterialSpecular carries KHR_materials_specular in glTF's terms. glTF draws a material without the extension as Factor 1 and a white Color, so the zero value, with Enabled false, means none.
+type MaterialSpecular struct {
+	// Enabled says the material has the extension; Factor and Color are ignored without it.
+	Enabled bool
+	// Factor is specularFactor, from 0 to 1: the strength of the dielectric specular reflection.
+	Factor float32
+	// Color is specularColorFactor, linear RGB each 0 or more, scaling the dielectric F0; glTF clamps the product to 1.
+	Color math3d.Vec3
+}
+
+// MaterialIridescence carries KHR_materials_iridescence in glTF's terms. A glTF film always has an IOR of 1 or more, so the zero value means none.
+type MaterialIridescence struct {
+	// Factor is iridescenceFactor, from 0 to 1: how much of the surface the thin film covers.
+	Factor float32
+	// IOR is iridescenceIor, the film's index of refraction, 1 or more; 0 uses glTF's default 1.3.
+	IOR float32
+	// ThicknessMinimum and ThicknessMaximum are the film's thickness range in nanometers, each 0 or more; the film is ThicknessMaximum thick without IridescenceThicknessTexture.
+	ThicknessMinimum, ThicknessMaximum float32
 }
 
 // MaterialVolume carries KHR_materials_volume parameters in their original units.
@@ -3400,6 +3432,33 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 			if err := lobeTexture(dt.ColorTexture, &m.SubsurfaceColorTexture, "diffuse transmission color texture"); err != nil {
 				return Material{}, 0, materialKey{}, err
 			}
+		}
+		if an := gm.Anisotropy; an != nil {
+			m.Anisotropy = render3d.AnisotropyFeature{Strength: an.Strength, Rotation: an.Rotation}
+			if err := lobeTexture(an.Texture, &m.AnisotropyTexture, "anisotropy texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+		}
+		if sp := gm.Specular; sp != nil {
+			m.Specular = MaterialSpecular{Enabled: true, Factor: sp.Factor, Color: sp.ColorFactor}
+			if err := lobeTexture(sp.Texture, &m.SpecularTexture, "specular texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if err := lobeTexture(sp.ColorTexture, &m.SpecularColorTexture, "specular color texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+		}
+		if ir := gm.Iridescence; ir != nil {
+			m.Iridescence = MaterialIridescence{Factor: ir.Factor, IOR: ir.IOR, ThicknessMinimum: ir.ThicknessMinimum, ThicknessMaximum: ir.ThicknessMaximum}
+			if err := lobeTexture(ir.Texture, &m.IridescenceTexture, "iridescence texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if err := lobeTexture(ir.ThicknessTexture, &m.IridescenceThicknessTexture, "iridescence thickness texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+		}
+		if dp := gm.Dispersion; dp != nil {
+			m.Dispersion = dp.Dispersion
 		}
 		if v := gm.Volume; v != nil {
 			m.Volume = MaterialVolume{ThicknessFactor: v.ThicknessFactor, AttenuationDistance: v.AttenuationDistance, AttenuationColor: v.AttenuationColor}

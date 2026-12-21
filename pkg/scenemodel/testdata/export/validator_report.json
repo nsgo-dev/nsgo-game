@@ -48,6 +48,12 @@
       "byteLength": 4852,
       "numErrors": 0,
       "numWarnings": 0
+    },
+    "material_layers.glb": {
+      "sha256": "d8c6f907942db052ac75d6eb89fd4186c2442094dd85d8de3ae8cdc2ad3395e0",
+      "byteLength": 7736,
+      "numErrors": 0,
+      "numWarnings": 0
     }
   }
 }

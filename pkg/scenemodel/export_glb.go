@@ -104,7 +104,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), KHR_materials_ior when the effective IOR is not glTF's default 1.5, KHR_materials_specular (specularFactor, specularColorFactor and their textures) when Specular.Enabled is set, KHR_materials_anisotropy (anisotropyStrength, anisotropyRotation and anisotropyTexture, a negative Strength written as the tangent turned a quarter turn, and TANGENT derived for its primitives that have normals but no tangents) when Anisotropy.Strength is not 0 or AnisotropyTexture is set, KHR_materials_iridescence (its factor, IOR, thickness range and textures) when Iridescence or one of its textures is set, and KHR_materials_dispersion when Dispersion is above 0. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface, thickness, specular, anisotropy and iridescence textures of the extensions it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. A part's Variants are written as its primitive's KHR_materials_variants mappings, their materials exported and shared as the parts' own are, and Built.Variants as the root variants list when any exported primitive has mappings, so a file without them is unchanged. A variant Build left out of Part.Variants because its material reads other UVs than the part's mesh carries is recorded as "material_variant". Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras, opts.Lights adds its lights, and opts.KeepNodes and opts.KeepSkeleton keep nodes that would otherwise be pruned, such as sockets and the skeleton joints a coarser skin dropped; with all of them unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -261,6 +261,33 @@ type exportGLTFVolume struct {
 
 type exportGLTFIOR struct {
 	IOR float32 `json:"ior"`
+}
+
+type exportGLTFSpecular struct {
+	SpecularFactor       float32                `json:"specularFactor"`
+	SpecularTexture      *exportGLTFTextureInfo `json:"specularTexture,omitempty"`
+	SpecularColorFactor  [3]float32             `json:"specularColorFactor"`
+	SpecularColorTexture *exportGLTFTextureInfo `json:"specularColorTexture,omitempty"`
+}
+
+type exportGLTFAnisotropy struct {
+	AnisotropyStrength float32                `json:"anisotropyStrength"`
+	AnisotropyRotation float32                `json:"anisotropyRotation,omitempty"`
+	AnisotropyTexture  *exportGLTFTextureInfo `json:"anisotropyTexture,omitempty"`
+}
+
+// A zero IOR is omitted so glTF's default 1.3 applies.
+type exportGLTFIridescence struct {
+	IridescenceFactor           float32                `json:"iridescenceFactor"`
+	IridescenceTexture          *exportGLTFTextureInfo `json:"iridescenceTexture,omitempty"`
+	IridescenceIOR              float32                `json:"iridescenceIor,omitempty"`
+	IridescenceThicknessMinimum float32                `json:"iridescenceThicknessMinimum"`
+	IridescenceThicknessMaximum float32                `json:"iridescenceThicknessMaximum"`
+	IridescenceThicknessTexture *exportGLTFTextureInfo `json:"iridescenceThicknessTexture,omitempty"`
+}
+
+type exportGLTFDispersion struct {
+	Dispersion float32 `json:"dispersion"`
 }
 
 type exportGLTFAnimTarget struct {
@@ -3205,6 +3232,56 @@ func (e *glbExporter) exportMaterial(id uint32, m Material, baseName string) (in
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_ior", exportGLTFIOR{IOR: ior})
 		e.extUsed["KHR_materials_ior"] = true
 	}
+	if sp := m.Specular; sp.Enabled {
+		spec := exportGLTFSpecular{
+			SpecularFactor:      cleanFloat32(sp.Factor),
+			SpecularColorFactor: [3]float32{cleanFloat32(sp.Color.X), cleanFloat32(sp.Color.Y), cleanFloat32(sp.Color.Z)},
+		}
+		var err error
+		if spec.SpecularTexture, err = lobeSlot(m.SpecularTexture, "specular texture", "specularTexture"); err != nil {
+			return -1, err
+		}
+		if spec.SpecularColorTexture, err = lobeSlot(m.SpecularColorTexture, "specular color texture", "specularColorTexture"); err != nil {
+			return -1, err
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_specular", spec)
+		e.extUsed["KHR_materials_specular"] = true
+	}
+	if an := m.Anisotropy; anisotropic(&m) {
+		strength, rotation := an.Strength, an.Rotation
+		if strength < 0 {
+			// Renderer stretches a negative strength's highlight along the bitangent, which glTF writes as the tangent turned a quarter turn.
+			strength, rotation = -strength, float32(float64(rotation)+math.Pi/2)
+		}
+		aniso := exportGLTFAnisotropy{AnisotropyStrength: cleanFloat32(strength), AnisotropyRotation: cleanFloat32(rotation)}
+		var err error
+		if aniso.AnisotropyTexture, err = lobeSlot(m.AnisotropyTexture, "anisotropy texture", "anisotropyTexture"); err != nil {
+			return -1, err
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_anisotropy", aniso)
+		e.extUsed["KHR_materials_anisotropy"] = true
+	}
+	if ir := m.Iridescence; ir != (MaterialIridescence{}) || m.IridescenceTexture != nil || m.IridescenceThicknessTexture != nil {
+		irid := exportGLTFIridescence{
+			IridescenceFactor:           cleanFloat32(ir.Factor),
+			IridescenceIOR:              cleanFloat32(ir.IOR),
+			IridescenceThicknessMinimum: cleanFloat32(ir.ThicknessMinimum),
+			IridescenceThicknessMaximum: cleanFloat32(ir.ThicknessMaximum),
+		}
+		var err error
+		if irid.IridescenceTexture, err = lobeSlot(m.IridescenceTexture, "iridescence texture", "iridescenceTexture"); err != nil {
+			return -1, err
+		}
+		if irid.IridescenceThicknessTexture, err = lobeSlot(m.IridescenceThicknessTexture, "iridescence thickness texture", "iridescenceThicknessTexture"); err != nil {
+			return -1, err
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_iridescence", irid)
+		e.extUsed["KHR_materials_iridescence"] = true
+	}
+	if m.Dispersion > 0 {
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_dispersion", exportGLTFDispersion{Dispersion: m.Dispersion})
+		e.extUsed["KHR_materials_dispersion"] = true
+	}
 	if m.Unlit {
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_unlit", struct{}{})
 		e.extUsed["KHR_materials_unlit"] = true
@@ -3237,7 +3314,6 @@ var droppedMaterialProperties = []struct {
 	{"outline", Material.HasOutline},
 	{"rim", func(m Material) bool { return pbrFeatureMaterial(m) && m.Rim.Amount != 0 }},
 	{"backlight", func(m Material) bool { return pbrFeatureMaterial(m) && m.Backlight.Color != [3]float32{} }},
-	{"anisotropy", func(m Material) bool { return pbrFeatureMaterial(m) && m.Anisotropy.Strength != 0 }},
 	{"heightMap", func(m Material) bool {
 		return pbrFeatureMaterial(m) && !m.Triplanar && m.HeightTexture != nil && m.Height.Scale != 0
 	}},
@@ -3395,6 +3471,42 @@ func validateExportMaterial(m Material, name string) error {
 	}
 	if !isFinite(m.IOR) || (m.IOR != 0 && m.IOR < 1) {
 		return fmt.Errorf("material %q ior = %v must be 0 or a finite number at least 1", name, m.IOR)
+	}
+	if sp := m.Specular; sp.Enabled {
+		if !isFinite(sp.Factor) || sp.Factor < 0 || sp.Factor > 1 {
+			return fmt.Errorf("material %q specular factor = %v must be finite in [0, 1]", name, sp.Factor)
+		}
+		for i, c := range []float32{sp.Color.X, sp.Color.Y, sp.Color.Z} {
+			if !isFinite(c) || c < 0 {
+				return fmt.Errorf("material %q specular color[%d] = %v must be finite and non-negative", name, i, c)
+			}
+		}
+	} else if m.SpecularTexture != nil || m.SpecularColorTexture != nil {
+		return fmt.Errorf("material %q has a specular texture without Specular.Enabled", name)
+	}
+	if an := m.Anisotropy; anisotropic(&m) {
+		if !isFinite(an.Strength) || an.Strength < -1 || an.Strength > 1 {
+			return fmt.Errorf("material %q anisotropy strength = %v must be finite in [-1, 1]", name, an.Strength)
+		}
+		if !isFinite(an.Rotation) {
+			return fmt.Errorf("material %q anisotropy rotation = %v must be finite", name, an.Rotation)
+		}
+	}
+	if ir := m.Iridescence; ir != (MaterialIridescence{}) || m.IridescenceTexture != nil || m.IridescenceThicknessTexture != nil {
+		if !isFinite(ir.Factor) || ir.Factor < 0 || ir.Factor > 1 {
+			return fmt.Errorf("material %q iridescence factor = %v must be finite in [0, 1]", name, ir.Factor)
+		}
+		if !isFinite(ir.IOR) || (ir.IOR != 0 && ir.IOR < 1) {
+			return fmt.Errorf("material %q iridescence ior = %v must be 0 or a finite number at least 1", name, ir.IOR)
+		}
+		for _, v := range []float32{ir.ThicknessMinimum, ir.ThicknessMaximum} {
+			if !isFinite(v) || v < 0 {
+				return fmt.Errorf("material %q iridescence thickness = %v must be finite and non-negative", name, v)
+			}
+		}
+	}
+	if !isFinite(m.Dispersion) || m.Dispersion < 0 {
+		return fmt.Errorf("material %q dispersion = %v must be finite and non-negative", name, m.Dispersion)
 	}
 	if m.OcclusionTexture != nil && (!isFinite(m.OcclusionStrength) || m.OcclusionStrength < 0 || m.OcclusionStrength > 1) {
 		return fmt.Errorf("material %q occlusionStrength = %v must be finite in [0, 1]", name, m.OcclusionStrength)

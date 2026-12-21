@@ -211,7 +211,7 @@ To write meshopt, pass a `.glb` to `gltf.CompressGLB`, or set `Meshopt` in `scen
 
 ## Material extensions
 
-`game/gltf` accepts ten material extensions in `extensionsUsed` and `extensionsRequired`:
+`game/gltf` accepts fourteen material extensions in `extensionsUsed` and `extensionsRequired`:
 
 - **`KHR_materials_unlit`**: sets `Material.Unlit`.
 - **`KHR_materials_emissive_strength`**: `Material.EmissiveStrength()` returns the multiplier for `EmissiveFactor`, 1 when the extension or its `emissiveStrength` is omitted, and an error when the payload is not an object or the value is not a finite number >= 0.
@@ -221,8 +221,14 @@ To write meshopt, pass a `.glb` to `gltf.CompressGLB`, or set `Meshopt` in `scen
 - **`KHR_materials_sheen`**: populates `Material.Sheen` (`*Sheen`) with `ColorFactor`, `RoughnessFactor`, `ColorTexture` and `RoughnessTexture`.
 - **`KHR_materials_diffuse_transmission`**: populates `Material.DiffuseTransmission` (`*DiffuseTransmission`) with `Factor`, `ColorFactor` (white by default), `Texture` and `ColorTexture`.
 - **`KHR_materials_volume`**: populates `Material.Volume` (`*Volume`) with `ThicknessFactor`, `ThicknessTexture`, `AttenuationDistance` (`+Inf` by default) and `AttenuationColor`. The built scene keeps the factors in `scenemodel.Material.Volume` and the map in `ThicknessTexture`. GLB export preserves these independently of diffuse transmission.
+- **`KHR_materials_specular`**: populates `Material.Specular` (`*Specular`) with `Factor` (1 by default), `ColorFactor` (white by default, channels may exceed 1), `Texture` and `ColorTexture`.
+- **`KHR_materials_anisotropy`**: populates `Material.Anisotropy` (`*Anisotropy`) with `Strength`, `Rotation` (radians) and `Texture`. The built scene draws `Strength` and `Rotation` as `scenemodel.Material.Anisotropy` and gives anisotropic parts tangents; the renderer does not sample the texture.
+- **`KHR_materials_iridescence`**: populates `Material.Iridescence` (`*Iridescence`) with `Factor`, `IOR` (1.3 by default), `ThicknessMinimum` and `ThicknessMaximum` (100 and 400 nm by default), `Texture` and `ThicknessTexture`.
+- **`KHR_materials_dispersion`**: populates `Material.Dispersion` (`*Dispersion`) with `Dispersion`.
 - **`KHR_materials_pbrSpecularGlossiness`** (archived, common in pre-2021 exports): a material without `pbrMetallicRoughness` is converted to metallic-roughness at load time with the Babylon.js approximation: `diffuseTexture` becomes `BaseColorTexture`, roughness is `1 - glossiness`, and metallic and base colour are solved from the diffuse and specular colours. A `specularGlossinessTexture` contributes its average specular and glossiness to those factors rather than a texture. `Material.ConvertedFrom` names the extension so tools can report the conversion.
 - **`VRMC_materials_mtoon`** (VRM 1.0, `specVersion: "1.0"`): populates `Material.MToon` (`*MToon`) with `TransparentWithZWrite`, `RenderQueueOffsetNumber` (`[-9, 9]`), `ShadeColorFactor`, `ShadeMultiplyTexture`, `ShadingShiftFactor`, `ShadingShiftTexture` (`TextureRef` + `Scale`), `ShadingToonyFactor` (default `0.9`), `GIEqualizationFactor` (default `0.9`), `MatcapFactor` (default `[1, 1, 1]`), `MatcapTexture`, `ParametricRimColorFactor`, `ParametricRimFresnelPowerFactor` (default `5.0`), `ParametricRimLiftFactor`, `RimMultiplyTexture`, `RimLightingMixFactor` (default `1.0`), `OutlineWidthMode` (`"none"`, `"worldCoordinates"`, `"screenCoordinates"`), `OutlineWidthFactor`, `OutlineWidthMultiplyTexture`, `OutlineColorFactor`, `OutlineLightingMixFactor` (default `1.0`), `UVAnimationMaskTexture`, `UVAnimationScrollXSpeedFactor`, `UVAnimationScrollYSpeedFactor`, and `UVAnimationRotationSpeedFactor`. When `scenemodel.Build` builds a glTF or `.vrm` model without an object `material` override, each MToon material becomes `MaterialToon` (taking precedence over `KHR_materials_unlit` when both are present) with full GPU evaluation of these maps and parameters.
+
+The renderer does not draw specular, iridescence or dispersion yet; the built scene keeps them in `scenemodel.Material` and GLB export writes all four back with their textures.
 
 ## Baked lightmaps
 
