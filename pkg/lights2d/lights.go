@@ -168,6 +168,14 @@ type Light struct {
 	// soften shadow edges (penumbra) by sampling visibility polygons from offset
 	// origins. Values <= 0 cast crisp hard shadows.
 	ShadowSoftness float32
+	// ShadowFilter selects GPU 1D shadow-map filtering (ShadowFilterNone,
+	// ShadowFilterPCF5, or ShadowFilterPCF13) for smooth penumbra edges without
+	// multi-pass visibility-polygon banding.
+	ShadowFilter ShadowFilter
+	// ShadowFilterSmooth controls the PCF filter spread (in 1D polar shadow-map
+	// texels per tap) when ShadowFilter is ShadowFilterPCF5 or
+	// ShadowFilterPCF13. Values <= 0 default to 1.
+	ShadowFilterSmooth float32
 	// Height is the light's virtual elevation above the 2D plane for normal-map
 	// shading. Values <= 0 fall back to the caller's default lightZ.
 	Height float32
@@ -222,6 +230,14 @@ type DirectionalLight struct {
 	// directional shadows by sampling offset directions. Values <= 0 cast hard
 	// shadows.
 	ShadowSoftness float32
+	// ShadowFilter selects GPU 1D shadow-map filtering (ShadowFilterNone,
+	// ShadowFilterPCF5, or ShadowFilterPCF13) for smooth directional penumbras
+	// in a single pass without full-viewport offscreen canvases.
+	ShadowFilter ShadowFilter
+	// ShadowFilterSmooth controls the PCF filter spread (in world points per
+	// tap) when ShadowFilter is ShadowFilterPCF5 or ShadowFilterPCF13.
+	// Values <= 0 default to 1.
+	ShadowFilterSmooth float32
 	// Height is the virtual elevation component (Z) for normal-map shading.
 	// Values <= 0 default to 0.5.
 	Height float32
@@ -546,7 +562,7 @@ func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uin
 
 	allOccs := s.shadowOccluders()
 
-	for _, l := range s.Lights {
+	for li, l := range s.Lights {
 		if l == nil || !l.Enabled || !isFinite32(l.Intensity) || l.Intensity <= 0 ||
 			!isFinite32(l.X) || !isFinite32(l.Y) {
 			continue
@@ -571,7 +587,8 @@ func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uin
 		if l.CastShadows && len(allOccs) > 0 {
 			occs = filterOccludersByMask(allOccs, l.ShadowMask)
 		}
-		drawSingleLight(d, l, reach, bounds, occs, addComp)
+		lightVer := deriveOffscreenID(parentID, uint64(li), 5) ^ version
+		drawSingleLight(d, l, reach, bounds, occs, addComp, lightVer)
 	}
 
 	// Draw directional lights.
@@ -594,7 +611,7 @@ func (s *Scene) drawLightsInto(d *core.Drawing, bounds core.Bounds, itemMask uin
 	}
 }
 
-func drawSingleLight(d *core.Drawing, l *Light, reach float32, bounds core.Bounds, occs []Occluder, addComp core.CompositeOp) {
+func drawSingleLight(d *core.Drawing, l *Light, reach float32, bounds core.Bounds, occs []Occluder, addComp core.CompositeOp, version uint64) {
 	bx := float32(bounds.Origin.X)
 	by := float32(bounds.Origin.Y)
 	bw := float32(bounds.Size.Width)
@@ -610,6 +627,10 @@ func drawSingleLight(d *core.Drawing, l *Light, reach float32, bounds core.Bound
 	}
 
 	hasShadows := len(occs) > 0
+	if hasShadows && effectiveShadowFilter(l.ShadowFilter) != ShadowFilterNone {
+		drawPointLightFiltered(d, l, reach, lx0, ly0, lx1, ly1, occs, addComp, version)
+		return
+	}
 	samples := 1
 	var origins [7]core.Point
 	if hasShadows {
@@ -842,6 +863,12 @@ func drawDirectionalLight(d *core.Drawing, dl *DirectionalLight, bounds core.Bou
 	segs := appendOccluderSegments(nil, occs)
 	if len(segs) == 0 {
 		drawUnshadowedDirectional(d, dl.Blend, rgb, eff, bx, by, bw, bh, addComp)
+		return
+	}
+
+	if effectiveShadowFilter(dl.ShadowFilter) != ShadowFilterNone {
+		dirVer := deriveOffscreenID(parentID, uint64(dlIdx), 6) ^ version
+		drawDirectionalLightFiltered(d, dl, bounds, segs, addComp, dirVer)
 		return
 	}
 
@@ -1084,15 +1111,20 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 		if l.CastShadows && len(allOccs) > 0 {
 			segs := appendOccluderSegmentsForMask(nil, allOccs, l.ShadowMask)
 			if len(segs) > 0 {
-				samples := softPointSampleCount(l.ShadowSoftness)
-				origins := softPointOffsets(l.X, l.Y, l.ShadowSoftness)
-				hits := 0
-				for i := range samples {
-					if visibleSegments(float64(origins[i].X), float64(origins[i].Y), float64(x), float64(y), segs) {
-						hits++
+				if effectiveShadowFilter(l.ShadowFilter) != ShadowFilterNone {
+					row := buildPolarShadowRow(float64(l.X), float64(l.Y), float64(l.effectiveReach()), segs)
+					vis = samplePolarShadowCPU(&row, float64(x)-float64(l.X), float64(y)-float64(l.Y), l.ShadowFilter, l.ShadowFilterSmooth)
+				} else {
+					samples := softPointSampleCount(l.ShadowSoftness)
+					origins := softPointOffsets(l.X, l.Y, l.ShadowSoftness)
+					hits := 0
+					for i := range samples {
+						if visibleSegments(float64(origins[i].X), float64(origins[i].Y), float64(x), float64(y), segs) {
+							hits++
+						}
 					}
+					vis = float64(hits) / float64(samples)
 				}
-				vis = float64(hits) / float64(samples)
 			}
 		}
 
@@ -1146,15 +1178,36 @@ func (s *Scene) EvaluateAtMask(x, y float32, itemMask uint32) (r, g, b float32) 
 		if dl.CastShadows && len(allOccs) > 0 {
 			segs := appendOccluderSegmentsForMask(nil, allOccs, dl.ShadowMask)
 			if len(segs) > 0 {
-				angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
-				hits := 0
-				for i := range count {
-					sinA, cosA := math.Sincos(angles[i])
-					if directionalVisible(float64(x), float64(y), cosA, sinA, maxDist, segs) {
-						hits++
+				if effectiveShadowFilter(dl.ShadowFilter) != ShadowFilterNone {
+					minX, maxX := float64(x)-128, float64(x)+128
+					minY, maxY := float64(y)-128, float64(y)+128
+					for _, sg := range segs {
+						if sg.minX < minX {
+							minX = sg.minX
+						}
+						if sg.maxX > maxX {
+							maxX = sg.maxX
+						}
+						if sg.minY < minY {
+							minY = sg.minY
+						}
+						if sg.maxY > maxY {
+							maxY = sg.maxY
+						}
 					}
+					data := buildDirectionalShadowData(float64(dl.Angle), maxDist, minX, minY, maxX, maxY, segs, false)
+					vis = sampleDirectionalShadowCPU(&data, float64(x), float64(y), dl.ShadowFilter, dl.ShadowFilterSmooth)
+				} else {
+					angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
+					hits := 0
+					for i := range count {
+						sinA, cosA := math.Sincos(angles[i])
+						if directionalVisible(float64(x), float64(y), cosA, sinA, maxDist, segs) {
+							hits++
+						}
+					}
+					vis = float64(hits) / float64(count)
 				}
-				vis = float64(hits) / float64(count)
 			}
 		}
 
@@ -1266,6 +1319,8 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 		mix32(uint32(l.Blend))
 		mix32(uint32(l.ShadowColor))
 		mixF32(l.ShadowSoftness)
+		mix32(uint32(l.ShadowFilter))
+		mixF32(l.ShadowFilterSmooth)
 		mix32(l.ItemMask)
 		mix32(l.ShadowMask)
 		mixBool(!l.Texture.Empty())
@@ -1301,6 +1356,8 @@ func (s *Scene) bufferHash(bounds core.Bounds, itemMask uint32) uint64 {
 		mixBool(dl.CastShadows)
 		mix32(uint32(dl.ShadowColor))
 		mixF32(dl.ShadowSoftness)
+		mix32(uint32(dl.ShadowFilter))
+		mixF32(dl.ShadowFilterSmooth)
 		mix32(dl.ItemMask)
 		mix32(dl.ShadowMask)
 		mixBool(dl.Disabled)

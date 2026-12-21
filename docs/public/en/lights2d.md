@@ -86,7 +86,9 @@ lighting.Occluders = []lights2d.Occluder{
 
 For a tilemap, a [`tileshape.View`](tileshape.md) merges solid cells and per-tile collision shapes into occluders that cast the same shadows with far fewer segments: assign `lighting.Occluders = view.Occluders()`, and again after the map changes.
 
-- **Soft shadows (`ShadowSoftness`)**: set `Light.ShadowSoftness` to a positive virtual emitter radius in world points to sample offset visibility polygons (7 origins: center plus 6 ring samples) for a smooth penumbra. On `DirectionalLight`, `ShadowSoftness` sets the angular spread in radians (5 sampled directions).
+- **Soft shadows (`ShadowSoftness`) and GPU 1D shadow-map filtering (`ShadowFilter`)**:
+  - Set `Light.ShadowFilter` or `DirectionalLight.ShadowFilter` to `ShadowFilterPCF5` (5-tap weighted PCF) or `ShadowFilterPCF13` (13-tap Gaussian PCF), tuned by `ShadowFilterSmooth` (polar shadow-map texels per tap on `Light`, world points per tap on `DirectionalLight`; values `<= 0` default to `1`). Both use compact 16-bit RG8 1D shadow-distance textures sampled in Kage shaders for smooth, banding-free penumbras (with seamless `±π` wrap-around for point/spot lights and zero per-directional-light offscreen canvases), plus deterministic CPU fallback on `nsgo_noshader` builds.
+  - Legacy `ShadowSoftness` remains supported when `ShadowFilter` is `ShadowFilterNone` (7 offset visibility polygons on `Light`, 5 offset directions on `DirectionalLight`).
 - **Colored shadows (`ShadowColor`)**: set `Light.ShadowColor` or `DirectionalLight.ShadowColor` to a non-transparent color to tint occluded regions inside the light's reach instead of leaving them black.
 - **Disabling shadows globally**: set `Scene.DisableShadows` to skip occlusion for every light without touching each light's `CastShadows`, as a low quality preset does (`lights.DisableShadows = !preset.Shadows`, see [quality](quality.md)). `Draw`, `DrawMask`, `EvaluateAt`, `EvaluateAtMask`, `ShadeNormalMap`, and `NormalSprite` all honor it.
 
@@ -98,6 +100,7 @@ You can also call the visibility geometry helpers directly for stealth, line-of-
 | `Visible(origin, target, occluders)` | Reports whether the segment from `origin` to `target` is unobstructed. |
 | `LineOfSight(&occluders)` | Returns `Visible` against the occluders as an `ai.LineOfSight`, so they block AI perception too ([ai](ai.md#perception)). |
 | `PointInPolygon(p, poly)` | Tests whether point `p` lies inside a visibility polygon. |
+| `scene.BuildOccluderSDF(bounds, resolution)` | Builds an opt-in `*OccluderSDF` encoding exact signed distances to scene occluders (negative inside closed polygons, zero on edges, positive outside; unsigned for open segments). Query on CPU with `sdf.SampleSDF(x, y)` or bind `sdf.ImageSource()` (16-bit RG8 normalized by `sdf.MaxDist()`, alpha 255) in custom Kage shaders for raymarched soft shadows, 2D AO, or 2D GI. |
 
 ## Normal-mapped sprites (GPU Kage shader and CPU fallback)
 
@@ -115,8 +118,8 @@ knight.LightZ = 48 // default Z height when Light.Height <= 0
 knight.Draw(d, lighting)
 ```
 
-- **GPU Kage shader (default)**: `NormalSprite.Draw` shades the sprite on the GPU via `NormalMapShader()` and `Drawing.SetShader`, evaluating up to `MaxGPUNormalLights` (`32`) overlapping point/spot lights (respecting per-light `Height`, `ConeAngle`, `ConeSpread`, `Falloff`, `Blend`, and `ItemMask`) plus `MaxGPUDirectionalLights` (`4`) directional lights in a single pass while uploading `Diffuse` and `NormalMap` pixels only when they change or `Invalidate()` is called. Use `scene.NormalMapPaint(normalSrc, x, y, w, h, lightZ, itemMask)` to apply the same Kage shader to atlas sprites or `core.ImageSource` images directly.
-- **Automatic CPU fallback**: on builds where shaders are unavailable (`nsgo_noshader`), when `NormalSprite.PreferCPU` is `true`, when an enabled shadow-casting light reaching the sprite's `LightMask` meets occluders in the scene (the shader does not test occluders, so `Draw` keeps such sprites on the CPU path to keep their shadows), or when calling `NormalSprite.ImageSource(scene)` / `ShadeNormalMap` / `ShadeNormalMapWithOccluders` / `scene.ShadeNormalMap` / `scene.ShadeNormalMapMask` directly, `lights2d` runs the cached CPU path (which also supports per-pixel raycast shadows against `Occluders`).
+- **GPU Kage shader (default)**: `NormalSprite.Draw` shades the sprite on the GPU via `NormalMapShader()` and `Drawing.SetShader`, evaluating up to `MaxGPUNormalLights` (`32`) overlapping point/spot lights (respecting per-light `Height`, `ConeAngle`, `ConeSpread`, `Falloff`, `Blend`, `ItemMask`, and 1D shadow-map shadows with optional `ShadowFilterPCF5`/`ShadowFilterPCF13`) plus `MaxGPUDirectionalLights` (`4`) directional lights (including 1D linear shadow maps) in a single pass via a compact 1D shadow-distance atlas bound to `image2`, while uploading `Diffuse`, `NormalMap`, and shadow-atlas pixels only when they change or `Invalidate()` is called. Use `scene.NormalMapPaint(normalSrc, x, y, w, h, lightZ, itemMask)` to apply the same Kage shader to atlas sprites or `core.ImageSource` images directly.
+- **Automatic CPU fallback**: on builds where shaders are unavailable (`nsgo_noshader`), when `NormalSprite.PreferCPU` is `true`, or when calling `NormalSprite.ImageSource(scene)` / `ShadeNormalMap` / `ShadeNormalMapWithOccluders` / `scene.ShadeNormalMap` / `scene.ShadeNormalMapMask` directly, `lights2d` runs the cached CPU path (matching hard raycast shadows and PCF5/PCF13 1D shadow-map filtering).
 
 ## Authoring lights and occluders in scenes
 

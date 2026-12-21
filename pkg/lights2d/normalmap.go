@@ -68,36 +68,44 @@ func (s *Scene) ShadeNormalMapMask(diffuse, normalMap *image.NRGBA, spriteX, spr
 }
 
 type activeNormalLight struct {
-	lx, ly        float64
-	r, invR, rSq  float64
-	falloff       float64
-	isSpot        bool
-	coneAngle     float64
-	halfSpread    float64
-	invHalfSpread float64
-	lr, lg, lb    float64
-	scale         float64
-	lz            float64
-	blend         BlendMode
-	occStart      int
-	occEnd        int
-	softSamples   int
-	invSamples    float64
-	softOrigins   [7]core.Point
+	lx, ly             float64
+	r, invR, rSq       float64
+	falloff            float64
+	isSpot             bool
+	coneAngle          float64
+	halfSpread         float64
+	invHalfSpread      float64
+	lr, lg, lb         float64
+	scale              float64
+	lz                 float64
+	blend              BlendMode
+	occStart           int
+	occEnd             int
+	softSamples        int
+	invSamples         float64
+	softOrigins        [7]core.Point
+	hasPolarShadow     bool
+	shadowFilter       ShadowFilter
+	shadowFilterSmooth float32
+	polarShadow        polarShadowRow
 }
 
 type activeNormalDirLight struct {
-	lr, lg, lb   float64
-	scale        float64
-	lx, ly, lz   float64
-	blend        BlendMode
-	maxDist      float64
-	occStart     int
-	occEnd       int
-	softCount    int
-	invSoftCount float64
-	softCos      [5]float64
-	softSin      [5]float64
+	lr, lg, lb         float64
+	scale              float64
+	lx, ly, lz         float64
+	blend              BlendMode
+	maxDist            float64
+	occStart           int
+	occEnd             int
+	softCount          int
+	invSoftCount       float64
+	softCos            [5]float64
+	softSin            [5]float64
+	hasDirShadow       bool
+	shadowFilter       ShadowFilter
+	shadowFilterSmooth float32
+	dirShadow          dirShadowData
 }
 
 func shadeNormalMapInto(dst, diffuse, normalMap *image.NRGBA, spriteX, spriteY float32, ambient core.Color, lights []*Light, dirLights []*DirectionalLight, lightZ float32, occluders []Occluder, itemMask uint32) {
@@ -187,22 +195,32 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 			blend:         l.Blend,
 		}
 		if l.CastShadows && len(occluders) > 0 {
-			var pad float64
-			if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
-				pad = float64(l.ShadowSoftness)
-			}
-			bMinX := math.Min(lx-pad, sx0)
-			bMaxX := math.Max(lx+pad, sx1)
-			bMinY := math.Min(ly-pad, sy0)
-			bMaxY := math.Max(ly+pad, sy1)
-			occStart := len(occPool)
-			occPool = appendOccluderSegmentsForMaskInBox(occPool, occluders, l.ShadowMask, bMinX, bMinY, bMaxX, bMaxY)
-			if len(occPool) > occStart {
-				al.occStart = occStart
-				al.occEnd = len(occPool)
-				al.softSamples = softPointSampleCount(l.ShadowSoftness)
-				al.invSamples = 1.0 / float64(al.softSamples)
-				al.softOrigins = softPointOffsets(l.X, l.Y, l.ShadowSoftness)
+			if effectiveShadowFilter(l.ShadowFilter) != ShadowFilterNone {
+				shadowSegs := appendOccluderSegmentsForMaskInBox(nil, occluders, l.ShadowMask, lx-r, ly-r, lx+r, ly+r)
+				if len(shadowSegs) > 0 {
+					al.hasPolarShadow = true
+					al.shadowFilter = l.ShadowFilter
+					al.shadowFilterSmooth = l.ShadowFilterSmooth
+					al.polarShadow = buildPolarShadowRow(lx, ly, r, shadowSegs)
+				}
+			} else {
+				var pad float64
+				if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
+					pad = float64(l.ShadowSoftness)
+				}
+				bMinX := math.Min(lx-pad, sx0)
+				bMaxX := math.Max(lx+pad, sx1)
+				bMinY := math.Min(ly-pad, sy0)
+				bMaxY := math.Max(ly+pad, sy1)
+				occStart := len(occPool)
+				occPool = appendOccluderSegmentsForMaskInBox(occPool, occluders, l.ShadowMask, bMinX, bMinY, bMaxX, bMaxY)
+				if len(occPool) > occStart {
+					al.occStart = occStart
+					al.occEnd = len(occPool)
+					al.softSamples = softPointSampleCount(l.ShadowSoftness)
+					al.invSamples = 1.0 / float64(al.softSamples)
+					al.softOrigins = softPointOffsets(l.X, l.Y, l.ShadowSoftness)
+				}
 			}
 		}
 		active = append(active, al)
@@ -250,25 +268,35 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 			maxDist: maxDist,
 		}
 		if dl.CastShadows && len(occluders) > 0 {
-			angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
-			ad.softCount = count
-			ad.invSoftCount = 1.0 / float64(count)
-			for i := range count {
-				s, c := math.Sincos(angles[i])
-				ad.softSin[i] = s
-				ad.softCos[i] = c
-			}
-			occStart := len(occPool)
-			if count == 1 {
-				// Exact corridor cull along reverse ray (rx, ry) = (-cosA, -sinA).
-				rx, ry := -ad.softCos[0], -ad.softSin[0]
-				occPool = appendOccluderSegmentsForDirCorridor(occPool, occluders, dl.ShadowMask, sx0, sy0, sx1, sy1, rx, ry, maxDist)
+			if effectiveShadowFilter(dl.ShadowFilter) != ShadowFilterNone {
+				dirSegs := appendOccluderSegmentsForMask(nil, occluders, dl.ShadowMask)
+				if len(dirSegs) > 0 {
+					ad.hasDirShadow = true
+					ad.shadowFilter = dl.ShadowFilter
+					ad.shadowFilterSmooth = dl.ShadowFilterSmooth
+					ad.dirShadow = buildDirectionalShadowData(float64(dl.Angle), maxDist, sx0, sy0, sx1, sy1, dirSegs, true)
+				}
 			} else {
-				occPool = appendOccluderSegmentsForMask(occPool, occluders, dl.ShadowMask)
-			}
-			if len(occPool) > occStart {
-				ad.occStart = occStart
-				ad.occEnd = len(occPool)
+				angles, count := softDirectionalAngles(dl.Angle, dl.ShadowSoftness)
+				ad.softCount = count
+				ad.invSoftCount = 1.0 / float64(count)
+				for i := range count {
+					s, c := math.Sincos(angles[i])
+					ad.softSin[i] = s
+					ad.softCos[i] = c
+				}
+				occStart := len(occPool)
+				if count == 1 {
+					// Exact corridor cull along reverse ray (rx, ry) = (-cosA, -sinA).
+					rx, ry := -ad.softCos[0], -ad.softSin[0]
+					occPool = appendOccluderSegmentsForDirCorridor(occPool, occluders, dl.ShadowMask, sx0, sy0, sx1, sy1, rx, ry, maxDist)
+				} else {
+					occPool = appendOccluderSegmentsForMask(occPool, occluders, dl.ShadowMask)
+				}
+				if len(occPool) > occStart {
+					ad.occStart = occStart
+					ad.occEnd = len(occPool)
+				}
 			}
 		}
 		activeDirs = append(activeDirs, ad)
@@ -393,7 +421,12 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 				}
 
 				vis := 1.0
-				if al.occEnd > al.occStart {
+				if al.hasPolarShadow {
+					vis = samplePolarShadowCPU(&al.polarShadow, px64-al.lx, py64-al.ly, al.shadowFilter, al.shadowFilterSmooth)
+					if vis <= 0 {
+						continue
+					}
+				} else if al.occEnd > al.occStart {
 					segs := occPool[al.occStart:al.occEnd]
 					hits := 0
 					for s := range al.softSamples {
@@ -432,7 +465,12 @@ func shadeNormalMapWithNormals(dst, diffuse, normalMap *image.NRGBA, decodedNorm
 					continue
 				}
 				vis := 1.0
-				if ad.occEnd > ad.occStart {
+				if ad.hasDirShadow {
+					vis = sampleDirectionalShadowCPU(&ad.dirShadow, px64, py64, ad.shadowFilter, ad.shadowFilterSmooth)
+					if vis <= 0 {
+						continue
+					}
+				} else if ad.occEnd > ad.occStart {
 					segs := occPool[ad.occStart:ad.occEnd]
 					hits := 0
 					for s := range ad.softCount {
@@ -699,12 +737,17 @@ func (ns *NormalSprite) ImageSource(scene *Scene) core.ImageSource {
 	}
 }
 
-// Draw shades and draws the sprite into d at (ns.X, ns.Y). When GPU shaders are available, PreferCPU is false, and no shadow-casting light could be blocked by the scene's occluders, Draw runs the Kage normal-map shader on the GPU via Drawing.SetShader; otherwise it uses the CPU ImageSource path, which raycasts per-pixel shadows against Occluders (the shader does not test occluders).
+// Draw shades and draws the sprite into d at (ns.X, ns.Y). When GPU shaders are
+// available and PreferCPU is false, Draw runs the Kage normal-map shader on the
+// GPU via Drawing.SetShader (including 1D shadow-map shadows with optional
+// PCF5/PCF13 filtering for up to MaxGPUNormalLights point/spot lights and
+// MaxGPUDirectionalLights directional lights); otherwise it falls back to the
+// cached CPU ImageSource path.
 func (ns *NormalSprite) Draw(d *core.Drawing, scene *Scene) {
 	if ns == nil || d == nil {
 		return
 	}
-	if !ns.PreferCPU && !scene.needsCPUShadows(ns.effectiveItemMask()) && ns.drawGPU(d, scene) {
+	if !ns.PreferCPU && ns.drawGPU(d, scene) {
 		return
 	}
 	src := ns.ImageSource(scene)
@@ -712,24 +755,6 @@ func (ns *NormalSprite) Draw(d *core.Drawing, scene *Scene) {
 		return
 	}
 	d.DrawImage(src, ns.X, ns.Y)
-}
-
-// needsCPUShadows reports whether an enabled shadow-casting light or directional light reaching itemMask could be blocked by s's occluders, which only the CPU shading path tests.
-func (s *Scene) needsCPUShadows(itemMask uint32) bool {
-	if s == nil || len(s.shadowOccluders()) == 0 {
-		return false
-	}
-	for _, l := range s.Lights {
-		if l != nil && l.Enabled && l.CastShadows && itemMatchesMask(itemMask, l.ItemMask) {
-			return true
-		}
-	}
-	for _, dl := range s.DirectionalLights {
-		if dl != nil && !dl.Disabled && dl.CastShadows && itemMatchesMask(itemMask, dl.ItemMask) {
-			return true
-		}
-	}
-	return false
 }
 
 func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
@@ -821,6 +846,8 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 				mixBool(l.CastShadows)
 				mix32(uint32(l.Blend))
 				mixF32(l.ShadowSoftness)
+				mix32(uint32(l.ShadowFilter))
+				mixF32(l.ShadowFilterSmooth)
 				mixF32(l.Height)
 				mix32(l.ShadowMask)
 				if l.CastShadows {
@@ -831,7 +858,9 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 						shadowMaskUnion |= l.ShadowMask
 					}
 					var pad float64
-					if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
+					if effectiveShadowFilter(l.ShadowFilter) != ShadowFilterNone {
+						pad = rad
+					} else if isFinite32(l.ShadowSoftness) && l.ShadowSoftness > 0 {
 						pad = float64(l.ShadowSoftness)
 					}
 					if lx-pad < sMinX {
@@ -866,6 +895,8 @@ func (ns *NormalSprite) cacheKey(scene *Scene) normalSpriteKey {
 				mix32(uint32(dl.Blend))
 				mixBool(dl.CastShadows)
 				mixF32(dl.ShadowSoftness)
+				mix32(uint32(dl.ShadowFilter))
+				mixF32(dl.ShadowFilterSmooth)
 				mixF32(dl.Height)
 				mix32(dl.ShadowMask)
 				if dl.CastShadows {
