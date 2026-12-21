@@ -184,7 +184,7 @@ Loading a file already in this form and encoding it gives the same bytes back, a
 ### Post-animation IK, constraints and spring motion
 
 - `Modifiers() *ModifierStack` and `SetModifiers(stack *ModifierStack)` inspect or replace the post-animation modifier stack (`NewSkeleton` populates it automatically from `SkeletonData.Constraints`). Built-in modifiers are `*TwoBoneIK`, `*ChainIK` (`FABRIK` / `CCD`), `*AimConstraint`, `*TransformConstraint`, `*PathConstraint` (accepting any `tween.Curve` or YAML points), `*SpringBone`, and custom `ModifierFunc`.
-- `SetConstraintTarget(name string, x, y float32) error`, `ClearConstraintTarget(name string)`, `SetConstraintMix(name string, weight float32) error`, and `SetConstraintCurve(name string, curve tween.Curve) error` drive named constraints at runtime and validate names and finite/range bounds.
+- `SetConstraintTarget(name string, x, y float32) error`, `ClearConstraintTarget(name string)`, `SetConstraintMix(name string, weight float32) error`, and `SetConstraintCurve(name string, curve tween.Curve) error` drive named constraints at runtime and validate names and finite/range bounds (for `PathConstraint`, `SetConstraintTarget` uses `x` as the starting arc-length `Position` and ignores `y`).
 - `LocalBone(name string) (BoneTransform, bool)` and `SetLocalBone(name string, tr BoneTransform) error` read or override a bone's pre-constraint local transform.
 - `SpringBone` advances with deterministic fixed-step implicit Euler substeps during `Update(dt)`, stays invariant across repeated `UpdateWorldTransforms()` / `Draw()` calls, and resets cleanly on `ResetToBindPose()`.
 

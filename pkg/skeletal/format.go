@@ -1497,8 +1497,8 @@ func (sd *SkeletonData) compileConstraints() error {
 			if !finite(ch.Tolerance) || ch.Tolerance < 0 {
 				return loaderr.Errorf(loaderr.Join(sub, "tolerance"), "use 0 (default) or a finite positive tolerance", "constraint %q tolerance %v must be finite and >= 0", name, ch.Tolerance)
 			}
-			inChain := make(map[int]bool, len(chain))
-			for _, ci := range chain {
+			inChain := make(map[int]bool, len(chain)-1)
+			for _, ci := range chain[:len(chain)-1] {
 				inChain[ci] = true
 			}
 			seenLim := make(map[string]bool, len(ch.Limits))
@@ -1509,6 +1509,9 @@ func (sd *SkeletonData) compileConstraints() error {
 					return loaderr.Errorf(loaderr.Join(lat, "bone"), "name a bone in the chain", "constraint %q limit %d references unknown bone %q", name, j, lim.Bone)
 				}
 				if !inChain[bi] {
+					if bi == tIdx {
+						return loaderr.Errorf(loaderr.Join(lat, "bone"), "name a rotating bone on the chain (tip is the unrotated end effector)", "constraint %q limit bone %q cannot target tip bone %q", name, lim.Bone, ch.Tip)
+					}
 					return loaderr.Errorf(loaderr.Join(lat, "bone"), "name a bone on the root-to-tip chain", "constraint %q limit bone %q is not in chain %q..%q", name, lim.Bone, ch.Root, ch.Tip)
 				}
 				if seenLim[lim.Bone] {
