@@ -2724,6 +2724,35 @@ func (r *Renderer) worldBounds() (math3d.AABB, bool) {
 		if b.Empty() {
 			continue
 		}
+		for _, fl := range t.Foliage {
+			if fl == nil || fl.Field == nil {
+				continue
+			}
+			if fb := fl.Field.Bounds(); !fb.Empty() {
+				b = b.Union(fb)
+			}
+			if len(fl.Field.Layer.Instances) > 0 {
+				rad := fl.Field.Layer.BoundingRadius
+				if rad <= 0 {
+					rad = fl.defaultRadius
+				}
+				if rad <= 0 {
+					rad = 1
+				}
+				for _, inst := range fl.Field.Layer.Instances {
+					if y, ok := t.Heightmap.HeightAt(inst.Position[0], inst.Position[1]); ok {
+						s := inst.Scale
+						if s <= 0 {
+							s = 1
+						}
+						radS := s * rad
+						p := math3d.Vec3{X: inst.Position[0], Y: y, Z: inst.Position[1]}
+						pad := math3d.Vec3{X: radS, Y: radS, Z: radS}
+						b = b.ExpandPoint(p.Sub(pad)).ExpandPoint(p.Add(pad))
+					}
+				}
+			}
+		}
 		bounds = bounds.Union(b.Transform(t.Node.WorldMatrix()))
 		any = true
 	}

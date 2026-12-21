@@ -106,6 +106,31 @@
   ],
   "additionalProperties": false,
   "definitions": {
+    "FoliageBendDoc": {
+      "description": "FoliageBendDoc configures interactive radial actor bending and trampling for a [FoliageLayerDoc].",
+      "type": "object",
+      "properties": {
+        "radius": {
+          "description": "Radius is the foliage canopy interaction radius in world units added to each runtime interactor's radius.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stiffness": {
+          "description": "Stiffness controls resistance to interactive bending in [0, 1]: 0 yields freely to interactors, 1 is completely rigid.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "strength": {
+          "description": "Strength scales bend displacement in world units; omitted defaults to 1.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "additionalProperties": false
+    },
     "FoliageInstanceDoc": {
       "description": "FoliageInstanceDoc is one deterministic hand-placed foliage transform.",
       "type": "object",
@@ -236,6 +261,26 @@
           "minimum": 0,
           "maximum": 18446744073709552000
         },
+        "wind": {
+          "description": "Wind configures procedural GPU vertex wind sway and travelling gusts for this layer.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FoliageWindDoc"
+            }
+          ]
+        },
+        "interactiveBend": {
+          "description": "InteractiveBend configures interactive radial actor bending and trampling for this layer.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FoliageBendDoc"
+            }
+          ]
+        },
+        "castShadows": {
+          "description": "CastShadows controls whether instances in this layer cast shadows; omitted defaults to true.",
+          "type": "boolean"
+        },
         "instances": {
           "description": "Instances lists hand-placed landmark instances in world X and Z, which seed, density and the density map do not move.",
           "type": "array",
@@ -248,6 +293,66 @@
         "name",
         "mesh"
       ],
+      "additionalProperties": false
+    },
+    "FoliageWindDoc": {
+      "description": "FoliageWindDoc configures GPU vertex wind sway and travelling gust waves for a [FoliageLayerDoc].",
+      "type": "object",
+      "properties": {
+        "direction": {
+          "description": "Direction is the horizontal world-space wind direction [x, z]; omitted defaults to [1, 0].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "speed": {
+          "description": "Speed is the angular oscillation rate of wind sway in radians per second.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "strength": {
+          "description": "Strength is the peak horizontal sway displacement in world units at full blade height.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "gustFrequency": {
+          "description": "GustFrequency is the temporal frequency of travelling gust waves in radians per second.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "gustScale": {
+          "description": "GustScale is the world-space spatial frequency of travelling gust waves in radians per world unit.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "gustStrength": {
+          "description": "GustStrength is the additional horizontal sway amplitude contributed by travelling gust peaks in world units.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "heightExponent": {
+          "description": "HeightExponent shapes the vertical bend curve pow(clamp(localY / maxHeight, 0, 1), heightExponent); omitted defaults to 2.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxHeight": {
+          "description": "MaxHeight is the reference mesh height in local +Y units at which wind bend reaches full amplitude; omitted derives the height from mesh bounds.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
       "additionalProperties": false
     },
     "TerrainLayerDoc": {

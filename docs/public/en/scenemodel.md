@@ -511,6 +511,10 @@ if ok && dir != nil {
 }
 ```
 
+### Living GPU foliage
+
+Instanced terrain foliage (`Terrain.Foliage`) packs each visible `world3d.FoliageInstance`'s `Fade` and deterministic `Phase` into `render3d.InstanceBuffer` custom attributes, dissolving smoothly across the distance fade band via Bayer 4x4 screen-door dithering instead of popping at `MaxDistance`. `Renderer.SetFoliageWind(FoliageWind)` drives the simulation clock and optional global wind/gust parameters (per-layer `wind` in `*.foliage.yaml` / `*.terrain.yaml` applies by default, or set `Override: true` to replace it), bending vertices smoothly by height while keeping stems rooted at `y = 0`. `Renderer.SetFoliageInteractors([]FoliageInteractor)` supplies up to `MaxFoliageInteractors` (8) world-space actor spheres or capsules (`Capsule: true` with `EndPosition`) that push foliage radially away and slightly downward, scaled by each layer's `interactiveBend` (`radius`, `stiffness`, `strength`). `RecordShadows` submits instanced foliage casters with matching vertex wind/bend deformation, alpha cutouts, alpha hashing, and Bayer fade discard to directional, CSM, spot, and point shadow passes unless a layer sets `castShadows: false` or uses `AlphaBlend`, and `RecordDepthPrepass` applies the same deformation and fade discard.
+
 ### Spot light projector cookies
 
 `Build` loads each spot light's `light.projector` path through the same `ImageResolver` / `KTX2Resolver` / `Assets` loader material textures use, storing the decoded `*Texture` on `Light.Projector` (shared across lights that name the same path). A missing or undecodable file fails `Build` with an error naming the layer, object and `light.projector` field (`sceneformat.FieldError` path `layers.<l>.objects.<o>.light.projector`).

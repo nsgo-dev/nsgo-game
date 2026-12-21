@@ -146,7 +146,7 @@ quality := world3d.DefaultQualityProfile(world3d.QualityHigh)
 visible = field.CollectVisible(camPos, frustum, quality, visible[:0])
 ```
 
-植被层也可以用第 1 版 YAML 定义（`*.foliage.yaml`，Schema 为 `https://nsgo.games/schemas/foliage.v1.json`），声明每层的 `mesh`、可选的 `material` 与 `densityMap`、`density`（每平方米候选实例数）或 `spacing`（平均世界间距，等价于 `density = 1 / spacing²`，二者择一）、缩放范围（`minScale`、`maxScale`）、`alignToNormal`、坡度范围（`minSlopeDeg`、`maxSlopeDeg`）、海拔范围（`minHeight`、`maxHeight`）、`baseMaxDistance`、`boundingRadius` 和 `seed`：
+植被层也可以用第 1 版 YAML 定义（`*.foliage.yaml`，Schema 为 `https://nsgo.games/schemas/foliage.v1.json`），声明每层的 `mesh`、可选的 `material` 与 `densityMap`、`density`（每平方米候选实例数）或 `spacing`（平均世界间距，等价于 `density = 1 / spacing²`，二者择一）、缩放范围（`minScale`、`maxScale`）、`alignToNormal`、坡度范围（`minSlopeDeg`、`maxSlopeDeg`）、海拔范围（`minHeight`、`maxHeight`）、`baseMaxDistance`、`boundingRadius`、`seed`，以及可选的 `wind`（`direction`、`speed`、`strength`、`gustFrequency`、`gustScale`、`gustStrength`、`heightExponent`、`maxHeight`）、`interactiveBend`（`radius`、`stiffness`、`strength`）和 `castShadows`（默认 `true`）：
 
 ```go
 foliageDoc, err := world3d.LoadFoliageFS(projectFS, "terrain/meadow.foliage.yaml")
@@ -164,7 +164,7 @@ fields, err := foliageDoc.ScatterAll(hm, hm.Bounds(), world3d.FoliageBuildOption
 
 `world3d.QualityLevelFor(level)` 把全局 [quality](quality.md) 档位映射到同名的植被档位，因此 `DefaultQualityProfile(QualityLevelFor(sel.Level()))` 会跟随玩家的画质预设。`QualityUltra` 仍需显式选择，高于所有预设。
 
-返回的每个 `FoliageInstance` 包含世界变换 `Transform` 以及 `[0, 1]` 范围的平滑远距淡出系数 `Fade`。将 `FoliageLayer.BoundingRadius` 设为缩放为 1 时、以网格轴心为球心并包住整个网格的球半径后，裁剪与可视距离都使用每个实例缩放后的包围球，并从球面最近点开始计算，因此大树只要有一部分在范围内就会保留。未设置时，裁剪假定网格半径为 1，距离从轴心开始计算。
+返回的每个 `FoliageInstance` 包含世界变换 `Transform`、`[0, 1]` 范围的平滑远距淡出系数 `Fade`，以及由世界 XZ 坐标确定的 `[0, 2π)` 风相位偏移 `Phase`。将 `FoliageLayer.BoundingRadius` 设为缩放为 1 时、以网格轴心为球心并包住整个网格的球半径后，裁剪与可视距离都使用每个实例缩放后的包围球，并从球面最近点开始计算，因此大树只要有一部分在范围内就会保留。未设置时，裁剪假定网格半径为 1，距离从轴心开始计算。
 
 `Heightmap.Raycast` 只遍历射线经过的格子，不会扫描整个高度网格。
 

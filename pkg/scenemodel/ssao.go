@@ -177,22 +177,23 @@ fn vs_depth(in: DepthVertexIn) -> @builtin(position) vec4<f32> {
 	return camera.view_proj * (terrain_depth.model * vec4<f32>(in.pos, 1.0));
 }
 `
-	foliageDepthPrepassWGSL = render3d.CameraWGSL + `
+	foliageDepthPrepassWGSL = render3d.CameraWGSL + foliageAnimWGSLAt(1) + `
 struct FoliageDepthVertexIn {
 	@location(0) pos: vec3<f32>,
 	@location(3) inst_m0: vec4<f32>,
 	@location(4) inst_m1: vec4<f32>,
 	@location(5) inst_m2: vec4<f32>,
 	@location(6) inst_m3: vec4<f32>,
+	@location(8) inst_custom: vec4<f32>,
 }
 
 @vertex
 fn vs_depth(in: FoliageDepthVertexIn) -> @builtin(position) vec4<f32> {
-	let world = in.inst_m0 * in.pos.x + in.inst_m1 * in.pos.y + in.inst_m2 * in.pos.z + in.inst_m3;
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
 	return camera.view_proj * world;
 }
 `
-	foliageDepthMaskPrepassWGSL = render3d.CameraWGSL + depthPBRDrawUniformWGSL + depthDiscardHelpersWGSL + `
+	foliageDepthMaskPrepassWGSL = render3d.CameraWGSL + depthPBRDrawUniformWGSL + foliageAnimWGSLAt(1) + depthDiscardHelpersWGSL + `
 @group(2) @binding(0) var base_tex: texture_2d<f32>;
 @group(2) @binding(1) var base_samp: sampler;
 
@@ -204,6 +205,7 @@ struct FoliageDepthMaskVertexIn {
 	@location(4) inst_m1: vec4<f32>,
 	@location(5) inst_m2: vec4<f32>,
 	@location(6) inst_m3: vec4<f32>,
+	@location(8) inst_custom: vec4<f32>,
 }
 
 struct FoliageDepthMaskVertexOut {
@@ -211,16 +213,18 @@ struct FoliageDepthMaskVertexOut {
 	@location(0) uv: vec2<f32>,
 	@location(1) local_pos: vec3<f32>,
 	@location(2) local_normal: vec3<f32>,
+	@location(3) inst_fade: f32,
 }
 
 @vertex
 fn vs_depth(in: FoliageDepthMaskVertexIn) -> FoliageDepthMaskVertexOut {
-	let world = in.inst_m0 * in.pos.x + in.inst_m1 * in.pos.y + in.inst_m2 * in.pos.z + in.inst_m3;
+	let world = foliage_deform_world(in.pos, in.inst_m0, in.inst_m1, in.inst_m2, in.inst_m3, in.inst_custom.y);
 	var out: FoliageDepthMaskVertexOut;
 	out.clip = camera.view_proj * world;
 	out.uv = in.uv * pbr_draw.uv_transform.xy + pbr_draw.uv_transform.zw;
 	out.local_pos = in.pos;
 	out.local_normal = in.normal;
+	out.inst_fade = clamp(in.inst_custom.x, 0.0, 1.0);
 	return out;
 }
 ` + triplanarWeightsWGSL + baseColorSampleWGSL + `
@@ -232,6 +236,9 @@ fn fs_depth_mask(in: FoliageDepthMaskVertexOut) -> @builtin(frag_depth) f32 {
 		discard;
 	}
 	if ((pbr_draw.visibility.y & 65536u) != 0u && base_a <= depth_alpha_hash_threshold(in.clip.xy)) {
+		discard;
+	}
+	if (in.inst_fade < 1.0 && in.inst_fade <= depth_visibility_dither_threshold(in.clip.xy)) {
 		discard;
 	}
 	let vis_dissolve = pbr_draw.visibility.y & 65535u;
@@ -352,7 +359,7 @@ func (r *Renderer) RecordDepthPrepass(target render3d.ShadowPassTarget) error {
 					continue
 				}
 				bit := uint8(1) << ssaoCullIndex(fp.pipelineID)
-				if fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash {
+				if fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.hasFading {
 					foliageMaskMask |= bit
 				} else {
 					foliageSolidMask |= bit
@@ -591,11 +598,15 @@ func (r *Renderer) ensureDepthPrepassPipelines(solidMask, maskMask, coloredSolid
 		}
 		return nil
 	}
-	if err := buildFoliageSet(&r.foliageDepthPipes, foliageSolidMask, "", foliageDepthPrepassWGSL, "", []*gpu.BindGroupLayout{r.cam.Layout()}); err != nil {
-		return err
-	}
-	if err := buildFoliageSet(&r.foliageDepthMaskPipes, foliageMaskMask, "_mask", foliageDepthMaskPrepassWGSL, "fs_depth_mask", maskLayouts); err != nil {
-		return err
+	if r.foliageDrawLayout != nil {
+		foliageSolidLayouts := []*gpu.BindGroupLayout{r.cam.Layout(), r.foliageDrawLayout}
+		foliageMaskLayouts := []*gpu.BindGroupLayout{r.cam.Layout(), r.foliageDrawLayout, r.texLayout}
+		if err := buildFoliageSet(&r.foliageDepthPipes, foliageSolidMask, "", foliageDepthPrepassWGSL, "", foliageSolidLayouts); err != nil {
+			return err
+		}
+		if err := buildFoliageSet(&r.foliageDepthMaskPipes, foliageMaskMask, "_mask", foliageDepthMaskPrepassWGSL, "fs_depth_mask", foliageMaskLayouts); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -747,12 +758,15 @@ func (r *Renderer) drawOpaqueFoliageDepth(pass *gpu.RenderPass) {
 					continue
 				}
 				cullID := ssaoCullIndex(fp.pipelineID)
-				masked := fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash
+				masked := fp.src.Material.AlphaMode == render3d.AlphaMask || fp.src.Material.AlphaHash || fp.hasFading
+				if fp.draw.group == nil {
+					continue
+				}
 				var pipe *gpu.Pipeline
 				var matGroup *gpu.BindGroup
 				if masked {
 					pipe = r.foliageDepthMaskPipes[cullID]
-					if fp.draw.group == nil || int(fp.matSlot) >= len(r.materials) || r.materials[fp.matSlot] == nil || r.materials[fp.matSlot].group == nil {
+					if int(fp.matSlot) >= len(r.materials) || r.materials[fp.matSlot] == nil || r.materials[fp.matSlot].group == nil {
 						continue
 					}
 					matGroup = r.materials[fp.matSlot].group
@@ -770,8 +784,8 @@ func (r *Renderer) drawOpaqueFoliageDepth(pass *gpu.RenderPass) {
 					curPipe = pipe
 					pass.SetPipeline(pipe)
 				}
+				pass.SetBindGroup(1, fp.draw.group)
 				if masked {
-					pass.SetBindGroup(1, fp.draw.group)
 					pass.SetBindGroup(2, matGroup)
 				}
 				mesh.gpu.DrawInstanced(pass, fp.instBuf, 0, fp.count)

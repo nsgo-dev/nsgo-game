@@ -511,6 +511,10 @@ if ok && dir != nil {
 }
 ```
 
+### 动态 GPU 植被
+
+地形实例化植被（`Terrain.Foliage`）将每个可见 `world3d.FoliageInstance` 的 `Fade` 与确定性相位 `Phase` 打包写入 `render3d.InstanceBuffer` 的自定义属性，在远距淡出区间内通过 4x4 Bayer 屏幕门抖动平滑溶解，避免在 `MaxDistance` 处突然跳变。`Renderer.SetFoliageWind(FoliageWind)` 驱动模拟时钟以及可选的全局风场与阵风参数（默认使用 `*.foliage.yaml` / `*.terrain.yaml` 中逐层配置的 `wind`，设置 `Override: true` 时可全局覆盖），按顶点高度权重平滑摇曳并保持根部固定在 `y = 0`。`Renderer.SetFoliageInteractors([]FoliageInteractor)` 可提供最多 `MaxFoliageInteractors`（8）个世界空间球体或胶囊体交互体（启用 `Capsule: true` 并指定 `EndPosition`），结合每层的 `interactiveBend`（`radius`、`stiffness`、`strength`）将附近植被径向推开并轻微下压。`RecordShadows` 会以一致的顶点风动与弯曲形变、alpha 裁剪、alpha-hash 与 Bayer 淡出丢弃，将实例化植被提交至方向光、级联阴影（CSM）、聚光灯与点光源阴影通道（除非图层设置 `castShadows: false` 或使用 `AlphaBlend`），`RecordDepthPrepass` 也会应用相同的形变与淡出丢弃。
+
 ### 聚光灯投影纹理（Cookie）
 
 `Build` 使用与材质纹理相同的 `ImageResolver` / `KTX2Resolver` / `Assets` 加载路径解析每个聚光灯的 `light.projector`，并将解码后的 `*Texture` 存入 `Light.Projector`（引用同一路径的多个聚光灯共享同一对象）。若文件缺失或无法解码，`Build` 返回带有图层、对象名与 `light.projector` 字段路径（`sceneformat.FieldError` 路径 `layers.<l>.objects.<o>.light.projector`）的错误。

@@ -146,7 +146,7 @@ quality := world3d.DefaultQualityProfile(world3d.QualityHigh)
 visible = field.CollectVisible(camPos, frustum, quality, visible[:0])
 ```
 
-Foliage layers can also be authored in version 1 YAML (`*.foliage.yaml`, schema `https://nsgo.games/schemas/foliage.v1.json`) specifying each layer's `mesh`, optional `material` and `densityMap`, either `density` (instances/m²) or `spacing` (average distance in meters, where `density = 1 / spacing²`), scale range (`minScale`, `maxScale`), `alignToNormal`, slope limits (`minSlopeDeg`, `maxSlopeDeg`), height limits (`minHeight`, `maxHeight`), `baseMaxDistance`, `boundingRadius`, and `seed`:
+Foliage layers can also be authored in version 1 YAML (`*.foliage.yaml`, schema `https://nsgo.games/schemas/foliage.v1.json`) specifying each layer's `mesh`, optional `material` and `densityMap`, either `density` (instances/m²) or `spacing` (average distance in meters, where `density = 1 / spacing²`), scale range (`minScale`, `maxScale`), `alignToNormal`, slope limits (`minSlopeDeg`, `maxSlopeDeg`), height limits (`minHeight`, `maxHeight`), `baseMaxDistance`, `boundingRadius`, `seed`, optional `wind` (`direction`, `speed`, `strength`, `gustFrequency`, `gustScale`, `gustStrength`, `heightExponent`, `maxHeight`), optional `interactiveBend` (`radius`, `stiffness`, `strength`), and optional `castShadows` (defaults to `true`):
 
 ```go
 foliageDoc, err := world3d.LoadFoliageFS(projectFS, "terrain/meadow.foliage.yaml")
@@ -164,7 +164,7 @@ fields, err := foliageDoc.ScatterAll(hm, hm.Bounds(), world3d.FoliageBuildOption
 
 `world3d.QualityLevelFor(level)` maps a game-wide [quality](quality.md) level to the foliage tier of the same name, so `DefaultQualityProfile(QualityLevelFor(sel.Level()))` follows the player's preset. `QualityUltra` stays an explicit choice above every preset.
 
-Each returned `FoliageInstance` provides its world `Transform` and a smooth distance `Fade` factor in `[0, 1]`. Set `FoliageLayer.BoundingRadius` to the radius of a sphere around the mesh pivot that encloses the mesh at scale 1: culling and the draw distance then use each instance's scaled sphere and measure from its nearest point, so large trees stay visible while any part of them is in range. Without it, culling assumes a unit-radius mesh and distances are measured from the pivot.
+Each returned `FoliageInstance` provides its world `Transform`, a smooth distance `Fade` factor in `[0, 1]`, and a deterministic wind `Phase` offset in `[0, 2π)` derived from world XZ coordinates. Set `FoliageLayer.BoundingRadius` to the radius of a sphere around the mesh pivot that encloses the mesh at scale 1: culling and the draw distance then use each instance's scaled sphere and measure from its nearest point, so large trees stay visible while any part of them is in range. Without it, culling assumes a unit-radius mesh and distances are measured from the pivot.
 
 `Heightmap.Raycast` walks only the cells under the ray and never scans the whole height grid.
 
