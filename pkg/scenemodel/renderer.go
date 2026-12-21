@@ -4932,18 +4932,26 @@ func (r *Renderer) prepareFrame(lights render3d.LightRig, localLights []render3d
 			}
 			if pr.cloth != nil && pr.clothRev != pr.cloth.revision {
 				if writeGPU && int(pr.meshSlot) < len(r.meshes) {
-					if sm := r.meshes[pr.meshSlot]; sm != nil && sm.gpu != nil && sm.gpu.Valid() {
-						scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
-						if err != nil {
-							return fmt.Errorf("scenemodel: cloth %q vertices: %w", d.Object, err)
+					// A cloth part drawn with vertex colors, such as a mesh cloth keeping its glTF COLOR_0, draws from the colored mesh, and from the plain one, when present, in the passes that ignore colors.
+					if sm := r.meshes[pr.meshSlot]; sm != nil && (sm.gpu != nil && sm.gpu.Valid() || sm.colored != nil && sm.colored.Valid()) {
+						if sm.gpu != nil && sm.gpu.Valid() {
+							scratch, err := sm.gpu.UpdateVertices(r.dev, p.Mesh, r.clothVertexScratch)
+							if err != nil {
+								return fmt.Errorf("scenemodel: cloth %q vertices: %w", d.Object, err)
+							}
+							r.clothVertexScratch = scratch
 						}
-						r.clothVertexScratch = scratch
+						if sm.colored != nil && sm.colored.Valid() {
+							cm := render3d.ColoredMesh{Positions: p.Mesh.Positions, Normals: p.Mesh.Normals, UVs: p.Mesh.UVs, Colors: p.VertexColors, Indices: p.Mesh.Indices}
+							r.clothVertexScratch = cm.AppendVertexData(r.clothVertexScratch[:0])
+							r.dev.WriteBuffer(sm.colored.VertexBuffer(), 0, r.clothVertexScratch)
+						}
 						if sm.outlineGPU != nil && sm.outlineGPU.Valid() {
 							outlineMesh := p.Mesh
-							if smoothed, sErr := render3d.SmoothOutlineNormals(p.Mesh); sErr == nil {
+							if smoothed, sErr := smoothOutlineMesh(p.Mesh, sm.outlineWeights); sErr == nil {
 								outlineMesh = smoothed
 							}
-							scratch, err = sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
+							scratch, err := sm.outlineGPU.UpdateVertices(r.dev, outlineMesh, r.clothVertexScratch)
 							if err != nil {
 								return fmt.Errorf("scenemodel: cloth %q outline vertices: %w", d.Object, err)
 							}

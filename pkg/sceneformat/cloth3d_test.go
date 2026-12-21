@@ -449,6 +449,36 @@ func TestCloth3DValidationReturnsLoadErrWithFileLineColumn(t *testing.T) {
 			wantSub:  `both cloth3d and terrain "terrains/a.terrain.yaml"`,
 		},
 		{
+			name:     "grid field with mesh",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            mesh: hero/Skirt\n            cols: 4\n",
+			wantLine: 9,
+			wantSub:  `field "cols": shapes a grid cloth and does not apply with mesh "hero/Skirt"`,
+		},
+		{
+			name:     "mesh field without mesh",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            maxDistanceScale: 2\n",
+			wantLine: 8,
+			wantSub:  `field "maxDistanceScale": reads the vertices of a mesh cloth and needs mesh`,
+		},
+		{
+			name:     "color attribute without channel",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            mesh: hero/Skirt\n            maxDistanceAttribute: COLOR_0\n",
+			wantLine: 9,
+			wantSub:  "must name a COLOR_0 channel",
+		},
+		{
+			name:     "standard attribute",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            mesh: hero/Skirt\n            backstopAttribute: NORMAL.x\n",
+			wantLine: 9,
+			wantSub:  "must be COLOR_0.<r|g|b|a> or an underscore attribute",
+		},
+		{
+			name:     "negative backstop scale",
+			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        components:\n          cloth3d:\n            mesh: hero/Skirt\n            backstopScale: -1\n",
+			wantLine: 9,
+			wantSub:  "below the minimum 0",
+		},
+		{
 			name:     "cloth3d combined with csg",
 			yaml:     "version: 4\nlayers:\n  - name: main\n    objects:\n      - id: s\n        csg:\n          shape: box\n          size: [1, 1, 1]\n        components:\n          cloth3d:\n            width: 1\n",
 			wantLine: 10,
@@ -491,5 +521,48 @@ func TestCloth3DValidationReturnsLoadErrWithFileLineColumn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestParseCloth3DVertexAttribute(t *testing.T) {
+	for _, tc := range []struct {
+		sel  string
+		name string
+		comp int
+	}{
+		{"COLOR_0.r", "COLOR_0", 0},
+		{"COLOR_0.a", "COLOR_0", 3},
+		{"_MAX_DISTANCE", "_MAX_DISTANCE", 0},
+		{"_CLOTH.z", "_CLOTH", 2},
+	} {
+		name, comp, err := sceneformat.ParseCloth3DVertexAttribute(tc.sel)
+		if err != nil || name != tc.name || comp != tc.comp {
+			t.Errorf("ParseCloth3DVertexAttribute(%q) = %q, %d, %v, want %q, %d", tc.sel, name, comp, err, tc.name, tc.comp)
+		}
+	}
+	for _, sel := range []string{"", "COLOR_0", "COLOR_0.x", "COLOR_1.r", "_", "_A.", "_A.r", "_A.xy", "TEXCOORD_0.x"} {
+		if _, _, err := sceneformat.ParseCloth3DVertexAttribute(sel); err == nil {
+			t.Errorf("ParseCloth3DVertexAttribute(%q) accepted an invalid selector", sel)
+		}
+	}
+}
+
+func TestResolveCloth3DMesh(t *testing.T) {
+	raw := map[string]any{
+		"mesh":                 "hero/Skirt",
+		"maxDistanceAttribute": "COLOR_0.g",
+		"maxDistanceScale":     0.25,
+		"backstopAttribute":    "_BACKSTOP",
+	}
+	cfg, err := sceneformat.ResolveCloth3D("skirt", raw, nil)
+	if err != nil {
+		t.Fatalf("ResolveCloth3D: %v", err)
+	}
+	if cfg.Mesh != "hero/Skirt" || cfg.MaxDistanceAttribute != "COLOR_0.g" || cfg.MaxDistanceScale != 0.25 || cfg.BackstopAttribute != "_BACKSTOP" || cfg.BackstopScale != 1 {
+		t.Fatalf("mesh cloth config = %+v", cfg)
+	}
+	raw["rows"] = 4
+	if _, err := sceneformat.ResolveCloth3D("skirt", raw, nil); err == nil || !strings.Contains(err.Error(), `field "rows"`) {
+		t.Fatalf("ResolveCloth3D with rows and mesh: err = %v, want the rows field refused", err)
 	}
 }

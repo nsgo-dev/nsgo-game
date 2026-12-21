@@ -52,7 +52,7 @@ func Cloth3DPinNames() []string {
 func Cloth3DComponent() ComponentType {
 	return ComponentType{
 		Name: Cloth3DComponentName,
-		Doc:  "3D XPBD cloth grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X) that simulates deterministically and draws as a double-sided deforming mesh.",
+		Doc:  "3D XPBD cloth that simulates deterministically and draws as a double-sided deforming mesh: a grid centered in the object's local XZ plane (row 0 on -Z, column 0 on -X), or with mesh, the mesh of a drawing node, which follows its skin through per-vertex max distances and backstops.",
 		Fields: []Field{
 			{Name: "version", Kind: FieldInt, Default: PhysicsComponentVersion, Min: Float64(PhysicsComponentVersion), Max: Float64(PhysicsComponentVersion), Step: 1, Doc: "Component schema version (1)."},
 			{Name: "width", Kind: FieldFloat, Default: 1.0, ExclusiveMin: Float64(0), Step: 0.1, Doc: "Cloth extent along local X in meters (> 0)."},
@@ -69,6 +69,11 @@ func Cloth3DComponent() ComponentType {
 			{Name: "meshSelfContact", Kind: FieldBool, Default: false, Doc: "Enable swept particles and continuous vertex-face and edge-edge contact on the cloth grid."},
 			{Name: "disableBending", Kind: FieldBool, Default: false, Doc: "When true, omits dihedral bending constraints."},
 			{Name: "pins", Kind: FieldStringList, Enum: cloth3DPinNames, Doc: `Pinned corners or edges: "topLeft", "topRight", "bottomLeft", "bottomRight", "top", "bottom", "left", "right".`},
+			{Name: "mesh", Kind: FieldString, Default: "", Doc: `Drawing node whose one triangle primitive the cloth simulates instead of a grid: a scene object ID or "<objectID>/<glTF node name>". Vertices at the same rest position share a particle; width, height, cols, rows and pins do not apply.`},
+			{Name: "maxDistanceAttribute", Kind: FieldString, Default: "", Doc: `Mesh cloth vertex attribute giving each vertex's max distance from its skinned position: "COLOR_0.r" (or .g, .b, .a), or an underscore attribute such as "_MAX_DISTANCE" with an optional .x, .y, .z or .w component. 0 keeps a vertex skinned; empty leaves every vertex free.`},
+			{Name: "maxDistanceScale", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.01, Doc: "Meters of max distance per unit of maxDistanceAttribute (>= 0)."},
+			{Name: "backstopAttribute", Kind: FieldString, Default: "", Doc: "Mesh cloth vertex attribute, written like maxDistanceAttribute, giving how far behind its skinned position, against the skinned normal, a vertex may move; empty disables the backstop."},
+			{Name: "backstopScale", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Step: 0.01, Doc: "Meters of backstop distance per unit of backstopAttribute (>= 0)."},
 			{Name: "friction", Kind: FieldFloat, Default: DefaultCloth3DFriction, Min: Float64(0), Step: 0.05, Doc: "Coulomb friction coefficient against static colliders (>= 0)."},
 			{Name: "layer", Kind: FieldString, Default: "", Doc: "Named collision layer declared in game.yaml physics.layers (empty matches all)."},
 			{Name: "mask", Kind: FieldStringList, Doc: "Named collision layers this cloth collides with (empty matches all)."},
@@ -114,6 +119,66 @@ type Cloth3DConfig struct {
 	Seed                uint64
 	Damping             float32
 	Rate                float64
+	// Mesh is the node path of the drawing node a mesh cloth simulates, or empty for a grid cloth.
+	Mesh string
+	// MaxDistanceAttribute and BackstopAttribute are the vertex attribute selectors of a mesh cloth (see ParseCloth3DVertexAttribute), empty when unused.
+	MaxDistanceAttribute string
+	BackstopAttribute    string
+	// MaxDistanceScale and BackstopScale convert attribute values to meters.
+	MaxDistanceScale float32
+	BackstopScale    float32
+}
+
+// cloth3DGridFields are the fields that shape a grid cloth and so cannot be written with mesh.
+var cloth3DGridFields = []string{"width", "height", "cols", "rows", "pins"}
+
+// cloth3DMeshFields are the fields that read a mesh cloth's vertices and so need mesh.
+var cloth3DMeshFields = []string{"maxDistanceAttribute", "maxDistanceScale", "backstopAttribute", "backstopScale"}
+
+// cloth3DFieldConflict returns the first field of m that does not apply to the kind of cloth m declares, with the reason, or "" when every field applies.
+func cloth3DFieldConflict(m map[string]any) (string, string) {
+	mesh, _ := m["mesh"].(string)
+	if mesh != "" {
+		for _, k := range cloth3DGridFields {
+			if _, has := m[k]; has {
+				return k, fmt.Sprintf("shapes a grid cloth and does not apply with mesh %q; remove it", mesh)
+			}
+		}
+		return "", ""
+	}
+	for _, k := range cloth3DMeshFields {
+		if _, has := m[k]; has {
+			return k, "reads the vertices of a mesh cloth and needs mesh"
+		}
+	}
+	return "", ""
+}
+
+// ParseCloth3DVertexAttribute splits a cloth3d maxDistanceAttribute or backstopAttribute selector into the glTF vertex attribute it names, "COLOR_0" or an application-specific attribute starting with an underscore, and the component it reads (0 to 3). COLOR_0 needs a channel (.r, .g, .b or .a); an underscore attribute reads .x, .y, .z or .w, or its first component without one.
+func ParseCloth3DVertexAttribute(sel string) (name string, component int, err error) {
+	name, suffix := sel, ""
+	if i := strings.LastIndexByte(sel, '.'); i >= 0 {
+		name, suffix = sel[:i], sel[i+1:]
+	}
+	switch {
+	case name == "COLOR_0":
+		component = strings.Index("rgba", suffix)
+		if len(suffix) != 1 || component < 0 {
+			return "", 0, fmt.Errorf("vertex attribute %q must name a COLOR_0 channel: COLOR_0.r, COLOR_0.g, COLOR_0.b or COLOR_0.a", sel)
+		}
+		return name, component, nil
+	case len(name) > 1 && name[0] == '_':
+		if !strings.Contains(sel, ".") {
+			return name, 0, nil
+		}
+		component = strings.Index("xyzw", suffix)
+		if len(suffix) != 1 || component < 0 {
+			return "", 0, fmt.Errorf("vertex attribute %q must end in .x, .y, .z or .w, or name no component", sel)
+		}
+		return name, component, nil
+	default:
+		return "", 0, fmt.Errorf("vertex attribute %q must be COLOR_0.<r|g|b|a> or an underscore attribute such as _MAX_DISTANCE", sel)
+	}
 }
 
 // ResolveCloth3D validates and resolves raw (the map stored under ObjectDoc.Components["cloth3d"])
@@ -182,7 +247,30 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 	if err != nil {
 		return Cloth3DConfig{}, err
 	}
-	return Cloth3DConfig{
+	if m, ok := raw.(map[string]any); ok {
+		if k, msg := cloth3DFieldConflict(m); k != "" {
+			return Cloth3DConfig{}, fmt.Errorf("sceneformat: object %q component %q field %q: %s", objID, Cloth3DComponentName, k, msg)
+		}
+	}
+	maxDistanceAttr := resolved["maxDistanceAttribute"].(string)
+	backstopAttr := resolved["backstopAttribute"].(string)
+	for _, f := range []struct{ name, sel string }{{"maxDistanceAttribute", maxDistanceAttr}, {"backstopAttribute", backstopAttr}} {
+		if f.sel == "" {
+			continue
+		}
+		if _, _, err := ParseCloth3DVertexAttribute(f.sel); err != nil {
+			return Cloth3DConfig{}, fmt.Errorf("sceneformat: object %q component %q field %q: %w", objID, Cloth3DComponentName, f.name, err)
+		}
+	}
+	maxDistanceScale, err := clothFloat32Field(objID, "maxDistanceScale", resolved["maxDistanceScale"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	backstopScale, err := clothFloat32Field(objID, "backstopScale", resolved["backstopScale"].(float64), false)
+	if err != nil {
+		return Cloth3DConfig{}, err
+	}
+	cfg := Cloth3DConfig{
 		Width:             width,
 		Height:            height,
 		Cols:              resolved["cols"].(int),
@@ -214,7 +302,11 @@ func ResolveCloth3D(objID string, raw any, layers *PhysicsLayerTable) (Cloth3DCo
 		Seed:                uint64(resolved["seed"].(int)),
 		Damping:             damping,
 		Rate:                resolved["rate"].(float64),
-	}, nil
+	}
+	cfg.Mesh = resolved["mesh"].(string)
+	cfg.MaxDistanceAttribute, cfg.MaxDistanceScale = maxDistanceAttr, maxDistanceScale
+	cfg.BackstopAttribute, cfg.BackstopScale = backstopAttr, backstopScale
+	return cfg, nil
 }
 
 func checkClothFloat32(v float64, strictPositive bool) string {
@@ -325,6 +417,9 @@ func validateCloth3DMap(comps map[string]any, base []string, where string, ct *C
 	if !ok {
 		return fieldErr(cp, "sceneformat: %s component %q must be a mapping of fields, got %s", where, Cloth3DComponentName, describeValue(raw))
 	}
+	if k, msg := cloth3DFieldConflict(m); k != "" {
+		return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, k, msg)
+	}
 	for _, k := range sortedKeys(m) {
 		f, found := ct.Field(k)
 		if !found {
@@ -346,6 +441,11 @@ func validateCloth3DMap(comps map[string]any, base []string, where string, ct *C
 		norm, msg := f.check(val)
 		if msg != "" {
 			return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %s", where, Cloth3DComponentName, k, msg)
+		}
+		if sel, ok := norm.(string); ok && sel != "" && (k == "maxDistanceAttribute" || k == "backstopAttribute") {
+			if _, _, err := ParseCloth3DVertexAttribute(sel); err != nil {
+				return fieldErr(at(cp, k), "sceneformat: %s component %q field %q: %v", where, Cloth3DComponentName, k, err)
+			}
 		}
 		if f.Kind == FieldFloat && k != "rate" {
 			if n, ok := norm.(float64); ok {
