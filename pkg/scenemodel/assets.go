@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	_ "golang.org/x/image/webp" // decode the WebP textures material files name
+
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
 	"github.com/nsgo-dev/nsgo-game/pkg/importsettings"
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
@@ -307,7 +309,7 @@ func (a *Assets) Library() *resource.Library {
 	return a.materials
 }
 
-// Image decodes the PNG or JPEG image at path on first use and returns the same image after that. KTX2 files return an error directing callers to [Assets.KTX2].
+// Image decodes the PNG, JPEG, or WebP image at path on first use and returns the same image after that. KTX2 files return an error directing callers to [Assets.KTX2].
 func (a *Assets) Image(path string) (image.Image, error) {
 	if err := a.check(path); err != nil {
 		return nil, err

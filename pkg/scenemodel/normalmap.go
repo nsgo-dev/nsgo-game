@@ -60,14 +60,14 @@ func heightLayers(mat *Material) (minLayers, maxLayers uint32) {
 	return min(minLayers, 256), min(max(maxLayers, minLayers), 256)
 }
 
-// needsTangents reports whether mat samples a map in tangent space, a normal map or a height map, so its parts with UVs get tangents.
+// needsTangents reports whether mat samples a map in tangent space (a base normal map, parallax height map, or clearcoat normal map), so its parts with UVs get tangents.
 func needsTangents(mat *Material) bool {
-	return mat.NormalTexture != nil || mat.HeightTexture != nil
+	return mat.NormalTexture != nil || mat.HeightTexture != nil || (mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil)
 }
 
-// shadesNormalMap reports whether Renderer draws mat on the normal-mapped pipelines: it is lit and has a normal map at a finite non-zero scale or a height map at a positive depth.
+// shadesNormalMap reports whether Renderer draws mat on the normal-mapped pipelines: it is lit and has a normal map at a finite non-zero scale, a height map at a positive depth, or an active clearcoat normal map.
 func shadesNormalMap(mat *Material) bool {
-	return !mat.Unlit && (mat.NormalTexture != nil && effectiveNormalScale(mat.NormalScale) != 0 || effectiveHeightScale(mat) != 0)
+	return !mat.Unlit && (mat.NormalTexture != nil && effectiveNormalScale(mat.NormalScale) != 0 || effectiveHeightScale(mat) != 0 || (mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil && effectiveNormalScale(mat.ClearcoatNormalScale) != 0))
 }
 
 // withNormalMapTangents returns m with the tangents mat's normal map is shaded with, and whether it has them: tangents as written when there is one per position (a glTF primitive's TANGENT), MikkTSpace tangents generated from m's positions, normals and UVs otherwise, as glTF specifies, so normal maps baked by other tools shade without seams. m comes back as it is when mat has no normal map or m has no UVs; that part draws unperturbed.

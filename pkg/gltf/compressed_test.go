@@ -141,7 +141,7 @@ func TestDracoKhronosSamplesMatchUncompressed(t *testing.T) {
 	for _, model := range []string{"Box", "Avocado", "CesiumMilkTruck", "MorphPrimitivesTest", "RiggedSimple", "SunglassesKhronos"} {
 		t.Run(model, func(t *testing.T) {
 			want := loadKhronos(t, model, "glTF", nil)
-			got := loadKhronos(t, model, "glTF-Draco", dropRequiredWebP)
+			got := loadKhronos(t, model, "glTF-Draco", nil)
 			if len(got.Meshes) != len(want.Meshes) {
 				t.Fatalf("%d meshes, want %d", len(got.Meshes), len(want.Meshes))
 			}
@@ -164,12 +164,6 @@ func TestDracoKhronosSamplesMatchUncompressed(t *testing.T) {
 			}
 		})
 	}
-}
-
-// dropRequiredWebP lets SunglassesKhronos's Draco variant load: it requires EXT_texture_webp for its textures, which the loader never reads while loading geometry.
-func dropRequiredWebP(doc map[string]any) {
-	req, _ := doc["extensionsRequired"].([]any)
-	doc["extensionsRequired"] = slices.DeleteFunc(req, func(v any) bool { return v == "EXT_texture_webp" })
 }
 
 func uvRange(p gltf.Primitive) float64 {

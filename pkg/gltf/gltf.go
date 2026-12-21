@@ -93,6 +93,7 @@ type Asset struct {
 	Generator  string
 	Copyright  string
 	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 }
 
 // Buffer holds resolved binary buffer bytes. For a buffer that meshopt-compressed bufferViews decode into (an EXT_meshopt_compression or KHR_meshopt_compression fallback or placeholder buffer), Data holds the decompressed views and the buffer's own URI is never fetched.
@@ -178,7 +179,9 @@ type Document struct {
 	Meshes             []Mesh
 	Skins              []Skin
 	Animations         []Animation
-	Extras             json.RawMessage
+	// XMPPackets holds the JSON-LD metadata packets declared in root extensions.KHR_xmp_json_ld.packets.
+	XMPPackets []XMPPacket
+	Extras     json.RawMessage
 	// Extensions keeps root-level glTF extension payloads by name.
 	Extensions map[string]json.RawMessage
 
@@ -187,6 +190,9 @@ type Document struct {
 }
 
 const (
+	// ExtTextureWebP is the Khronos EXT_texture_webp glTF 2.0 extension name for WebP texture images.
+	ExtTextureWebP = "EXT_texture_webp"
+
 	extTextureBasisU     = "KHR_texture_basisu"
 	extTextureTransform  = "KHR_texture_transform"
 	extMaterialsVariants = "KHR_materials_variants"
@@ -282,6 +288,7 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 			Generator:  raw.Asset.Generator,
 			Copyright:  raw.Asset.Copyright,
 			Extras:     cloneRawMessage(raw.Asset.Extras),
+			Extensions: cloneExtensions(raw.Asset.Extensions),
 		},
 		ExtensionsUsed:     raw.ExtensionsUsed,
 		ExtensionsRequired: raw.ExtensionsRequired,
@@ -348,16 +355,19 @@ func load(data []byte, resolver BufferResolver, opts LoadOptions) (*Document, []
 	if err := doc.loadAnimations(raw.Animations, &decodedBytes); err != nil {
 		return nil, jsonData, err
 	}
+	if err := doc.loadXMP(); err != nil {
+		return nil, jsonData, err
+	}
 	if err := doc.ComputeWorldMatrices(); err != nil {
 		return nil, jsonData, loaderr.Errorf("nodes", fixGLTF, "%w", err)
 	}
 	validatedSpringBone := false
 	for i, ext := range doc.ExtensionsRequired {
 		switch ext {
-		case "KHR_materials_unlit", "KHR_materials_emissive_strength", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, ExtVRMCMaterialsMToon, extTextureBasisU,
+		case "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_ior", extMaterialsClearcoat, extMaterialsTransmission, extMaterialsSheen, extMaterialsDiffuseTransmission, extMaterialsVolume, ExtVRMCMaterialsMToon, extTextureBasisU, ExtTextureWebP,
 			extTextureTransform, extMaterialsVariants, "KHR_mesh_quantization",
 			extDraco, extMeshoptEXT, extMeshoptKHR, ExtMOZLightmap, ExtLightmap, extLightsPunctual, ExtMSFTLOD,
-			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer:
+			ExtVRMCSpringBone, ExtVRMCSpringBoneExtendedCollider, ExtMaterialsPBRSpecularGlossiness, ExtAnimationPointer, ExtXMPJSONLD:
 			if (ext == ExtVRMCSpringBone || ext == ExtVRMCSpringBoneExtendedCollider) && !validatedSpringBone {
 				validatedSpringBone = true
 				if _, err := doc.SpringBone(); err != nil {
@@ -774,6 +784,7 @@ func (d *Document) loadImages(raws []rawImage) (err error) {
 			MimeType:   ri.MimeType,
 			BufferView: bvIdx,
 			Extras:     cloneRawMessage(ri.Extras),
+			Extensions: cloneExtensions(ri.Extensions),
 		}
 	}
 	return nil
@@ -799,18 +810,26 @@ func (d *Document) loadTextures(raws []rawTexture) (err error) {
 				return fmt.Errorf("gltf: texture %d references invalid image %d", i, sourceIdx)
 			}
 		}
-		basisIdx, basisErr := basisSource(rt.Extensions)
+		basisIdx, basisErr := textureExtensionSource(rt.Extensions, extTextureBasisU)
 		if basisErr != nil {
 			return fmt.Errorf("gltf: texture %d: %w", i, basisErr)
 		}
 		if basisIdx >= len(d.Images) {
 			return fmt.Errorf("gltf: texture %d references invalid Basis Universal image %d", i, basisIdx)
 		}
+		webpIdx, webpErr := textureExtensionSource(rt.Extensions, ExtTextureWebP)
+		if webpErr != nil {
+			return fmt.Errorf("gltf: texture %d: %w", i, webpErr)
+		}
+		if webpIdx >= len(d.Images) {
+			return fmt.Errorf("gltf: texture %d references invalid WebP image %d", i, webpIdx)
+		}
 		d.Textures[i] = Texture{
 			Name:        rt.Name,
 			Sampler:     samplerIdx,
 			Source:      sourceIdx,
 			BasisSource: basisIdx,
+			WebPSource:  webpIdx,
 			Extras:      cloneRawMessage(rt.Extras),
 			Extensions:  cloneExtensions(rt.Extensions),
 		}
@@ -818,26 +837,29 @@ func (d *Document) loadTextures(raws []rawTexture) (err error) {
 	return nil
 }
 
-// basisSource returns the image index a texture's KHR_texture_basisu extension selects, or -1 when the texture has no such extension. The extension requires a non-negative integer source, so one without it, or with another value, is an error rather than a texture without a Basis Universal image.
-func basisSource(exts map[string]json.RawMessage) (int, error) {
-	raw, ok := exts[extTextureBasisU]
+// textureExtensionSource returns the image index selected by a texture source
+// extension (KHR_texture_basisu or EXT_texture_webp), or -1 when the texture
+// has no such extension. Both extensions require a non-negative integer source,
+// so a missing, null, or non-integer source is an error.
+func textureExtensionSource(exts map[string]json.RawMessage, extName string) (int, error) {
+	raw, ok := exts[extName]
 	if !ok {
 		return -1, nil
 	}
 	if !isJSONObject(raw) {
-		return -1, fmt.Errorf("gltf: %s must be a JSON object with an integer source", extTextureBasisU)
+		return -1, fmt.Errorf("gltf: %s must be a JSON object with an integer source", extName)
 	}
 	var ext struct {
 		Source *int `json:"source"`
 	}
 	if err := json.Unmarshal(raw, &ext); err != nil {
-		return -1, fmt.Errorf("gltf: %s must be an object with an integer source: %w", extTextureBasisU, err)
+		return -1, fmt.Errorf("gltf: %s must be an object with an integer source: %w", extName, err)
 	}
 	if ext.Source == nil {
-		return -1, fmt.Errorf("gltf: %s has no source image", extTextureBasisU)
+		return -1, fmt.Errorf("gltf: %s has no source image", extName)
 	}
 	if *ext.Source < 0 {
-		return -1, fmt.Errorf("gltf: %s references invalid image %d", extTextureBasisU, *ext.Source)
+		return -1, fmt.Errorf("gltf: %s references invalid image %d", extName, *ext.Source)
 	}
 	return *ext.Source, nil
 }
@@ -1177,6 +1199,7 @@ func (d *Document) loadMeshes(raws []rawMesh, decodedBytes *uint64) (err error) 
 			Primitives: make([]Primitive, len(rm.Primitives)),
 			Weights:    rm.Weights,
 			Extras:     cloneRawMessage(rm.Extras),
+			Extensions: cloneExtensions(rm.Extensions),
 		}
 		for pi, rp := range rm.Primitives {
 			mode := ModeTriangles
@@ -1762,9 +1785,10 @@ func (d *Document) loadScenes(defaultScene *int, raws []rawScene) (err error) {
 			}
 		}
 		d.Scenes[i] = Scene{
-			Name:   rs.Name,
-			Roots:  rs.Nodes,
-			Extras: cloneRawMessage(rs.Extras),
+			Name:       rs.Name,
+			Roots:      rs.Nodes,
+			Extras:     cloneRawMessage(rs.Extras),
+			Extensions: cloneExtensions(rs.Extensions),
 		}
 	}
 	if defaultScene != nil {
@@ -1843,9 +1867,10 @@ func (d *Document) loadAnimations(raws []rawAnimation, decodedBytes *uint64) (er
 	for ai, ra := range raws {
 		at = ai
 		anim := Animation{
-			Name:     ra.Name,
-			Channels: make([]AnimationChannel, 0, len(ra.Channels)),
-			Extras:   cloneRawMessage(ra.Extras),
+			Name:       ra.Name,
+			Channels:   make([]AnimationChannel, 0, len(ra.Channels)),
+			Extras:     cloneRawMessage(ra.Extras),
+			Extensions: cloneExtensions(ra.Extensions),
 		}
 		for ci, rc := range ra.Channels {
 			if rc.Sampler == nil || *rc.Sampler < 0 || *rc.Sampler >= len(ra.Samplers) {
@@ -2596,17 +2621,19 @@ type rawGLTF struct {
 }
 
 type rawAsset struct {
-	Version    string          `json:"version"`
-	MinVersion string          `json:"minVersion"`
-	Generator  string          `json:"generator"`
-	Copyright  string          `json:"copyright"`
-	Extras     json.RawMessage `json:"extras"`
+	Version    string                     `json:"version"`
+	MinVersion string                     `json:"minVersion"`
+	Generator  string                     `json:"generator"`
+	Copyright  string                     `json:"copyright"`
+	Extras     json.RawMessage            `json:"extras"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 type rawScene struct {
-	Name   string          `json:"name"`
-	Nodes  []int           `json:"nodes"`
-	Extras json.RawMessage `json:"extras"`
+	Name       string                     `json:"name"`
+	Nodes      []int                      `json:"nodes"`
+	Extras     json.RawMessage            `json:"extras"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 type rawNode struct {
@@ -2724,11 +2751,12 @@ type rawSampler struct {
 }
 
 type rawImage struct {
-	Name       string          `json:"name"`
-	URI        string          `json:"uri"`
-	MimeType   string          `json:"mimeType"`
-	BufferView *int            `json:"bufferView"`
-	Extras     json.RawMessage `json:"extras"`
+	Name       string                     `json:"name"`
+	URI        string                     `json:"uri"`
+	MimeType   string                     `json:"mimeType"`
+	BufferView *int                       `json:"bufferView"`
+	Extras     json.RawMessage            `json:"extras"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 type rawTexture struct {
@@ -2795,10 +2823,11 @@ type rawVariantMapping struct {
 }
 
 type rawMesh struct {
-	Name       string          `json:"name"`
-	Primitives []rawPrimitive  `json:"primitives"`
-	Weights    []float32       `json:"weights"`
-	Extras     json.RawMessage `json:"extras"`
+	Name       string                     `json:"name"`
+	Primitives []rawPrimitive             `json:"primitives"`
+	Weights    []float32                  `json:"weights"`
+	Extras     json.RawMessage            `json:"extras"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 type rawPrimitive struct {
@@ -2820,10 +2849,11 @@ type rawSkin struct {
 }
 
 type rawAnimation struct {
-	Name     string           `json:"name"`
-	Channels []rawAnimChannel `json:"channels"`
-	Samplers []rawAnimSampler `json:"samplers"`
-	Extras   json.RawMessage  `json:"extras"`
+	Name       string                     `json:"name"`
+	Channels   []rawAnimChannel           `json:"channels"`
+	Samplers   []rawAnimSampler           `json:"samplers"`
+	Extras     json.RawMessage            `json:"extras"`
+	Extensions map[string]json.RawMessage `json:"extensions"`
 }
 
 type rawAnimChannel struct {

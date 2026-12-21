@@ -11,6 +11,8 @@ import (
 	"math"
 	"strings"
 
+	_ "golang.org/x/image/webp"
+
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -56,7 +58,7 @@ type Sampler struct {
 }
 
 // Texture binds an Image source with an optional Sampler.
-// Sampler and Source are -1 when unset.
+// Sampler, Source, BasisSource, and WebPSource are -1 when unset.
 type Texture struct {
 	Name    string
 	Sampler int
@@ -64,15 +66,22 @@ type Texture struct {
 	// BasisSource is the image selected by KHR_texture_basisu, or -1 when the
 	// texture has no Basis Universal source.
 	BasisSource int
-	Extras      json.RawMessage
-	Extensions  map[string]json.RawMessage
+	// WebPSource is the image selected by EXT_texture_webp, or -1 when the
+	// texture has no WebP source.
+	WebPSource int
+	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 }
 
 // ImageIndex returns the image source used by the texture. A KTX2 source from
-// KHR_texture_basisu takes precedence over the ordinary source.
+// KHR_texture_basisu takes precedence over an EXT_texture_webp source, which
+// takes precedence over the ordinary core source.
 func (t Texture) ImageIndex() int {
 	if t.BasisSource >= 0 {
 		return t.BasisSource
+	}
+	if t.WebPSource >= 0 {
+		return t.WebPSource
 	}
 	return t.Source
 }
@@ -85,6 +94,7 @@ type Image struct {
 	MimeType   string
 	BufferView int
 	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 }
 
 // TextureTransform represents the Khronos KHR_texture_transform extension.
@@ -438,10 +448,10 @@ func (d *Document) ImageBytes(index int) ([]byte, error) {
 
 var ktx2Magic = [12]byte{0xab, 'K', 'T', 'X', ' ', '2', '0', 0xbb, '\r', '\n', 0x1a, '\n'}
 
-// DecodeImage decodes the PNG or JPEG image at index from its bufferView,
-// data URI, or external URI (resolved via the loader's BufferResolver / fs.FS).
-// KTX2 images (KHR_texture_basisu) return an error directing callers to
-// [Document.ImageKTX2].
+// DecodeImage decodes the PNG, JPEG, or WebP image at index from its
+// bufferView, data URI, or external URI (resolved via the loader's
+// BufferResolver / fs.FS). KTX2 images (KHR_texture_basisu) return an error
+// directing callers to [Document.ImageKTX2].
 func (d *Document) DecodeImage(index int) (image.Image, error) {
 	raw, err := d.ImageBytes(index)
 	if err != nil {

@@ -1120,7 +1120,7 @@ func TestSkinModelMultiMaterialAndVertexColors(t *testing.T) {
 		Buffers:     []gltf.Buffer{{ByteLength: len(greenPNG), Data: greenPNG}},
 		BufferViews: []gltf.BufferView{{Buffer: 0, ByteOffset: 0, ByteLength: len(greenPNG)}},
 		Images:      []gltf.Image{{MimeType: "image/png", BufferView: 0}},
-		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1}},
+		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
 		Materials: []gltf.Material{
 			{
 				Name:             "UpperTexMat",

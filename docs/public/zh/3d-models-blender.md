@@ -228,7 +228,7 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 - **Draco** 对密集的静态网格压缩率最高，但解码较慢，且可能改变顶点的顺序和数量，因此与未压缩文件对比的工具必须按数值而非索引匹配。量化有损：Blender 默认 14 位的位置精度足以应付道具，大型网格请检查近景效果。
 - **meshopt** 解码快得多，保持顶点顺序，还能压缩动画数据，适合蒙皮角色和由大量小网格组成的场景。它的滤波器（octahedral、quaternion、exponential、color）有损；不加滤波器的属性流、三角形流和索引流无损。
 
-两种解码器在分配之前，就把输出和工作内存与未压缩数据计入同一份单次加载预算（默认 `gltf.DefaultMaxDecodedBytes`，即 128 MiB），因此声明了巨大数量或大量宽属性的小数据流会立即失败；格式错误的数据流返回错误而不会 panic。加载大型受信任资产时，可通过 `gltf.LoadWithOptions` 或 `gltf.LoadFSWithOptions` 传入 `gltf.LoadOptions{MaxDecodedBytes: ...}` 调高上限。`EXT_meshopt_compression` 文件只能使用该扩展定义的内容：属性编码第 0 版，且不能用 `COLOR` 过滤器。不受支持的必需扩展（如 `EXT_texture_webp`）在加载时会被拒绝。
+两种解码器在分配之前，就把输出和工作内存与未压缩数据计入同一份单次加载预算（默认 `gltf.DefaultMaxDecodedBytes`，即 128 MiB），因此声明了巨大数量或大量宽属性的小数据流会立即失败；格式错误的数据流返回错误而不会 panic。加载大型受信任资产时，可通过 `gltf.LoadWithOptions` 或 `gltf.LoadFSWithOptions` 传入 `gltf.LoadOptions{MaxDecodedBytes: ...}` 调高上限。`EXT_meshopt_compression` 文件只能使用该扩展定义的内容：属性编码第 0 版，且不能用 `COLOR` 过滤器。不受支持的必需扩展在加载时会被拒绝。
 
 要写出 meshopt，可把 `.glb` 交给 `gltf.CompressGLB`，或在 `scenemodel.ExportOptions` 中设置 `Meshopt`。它像 `gltfpack -c` 一样按 accessor 选择编码与滤波器：位置保留浮点数并落在共享指数网格上，法线与切线改为 octahedral 归一化整数（同时加入 `KHR_mesh_quantization`），旋转关键帧使用 quaternion 滤波器，三角形列表使用三角形编码，其余数据使用无损属性编码。`MeshoptOptions` 设置各滤波器的位数，并在更多查看器支持的 `EXT_meshopt_compression` 与使用更紧凑的属性编码第 1 版的 `KHR_meshopt_compression` 之间选择。输出在所有架构上逐字节一致；未压缩数据移入一个不含字节的回退 buffer，因此文件需要支持 meshopt 的读取器。
 
@@ -247,10 +247,11 @@ blender --background --python tools/convert_to_glb.py -- art/character.fbx resou
 
 ## 材质扩展
 
-`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的九个材质扩展：
+`game/gltf` 接受出现在 `extensionsUsed` 与 `extensionsRequired` 中的十个材质扩展：
 
 - **`KHR_materials_unlit`**：设置 `Material.Unlit`。
 - **`KHR_materials_emissive_strength`**：`Material.EmissiveStrength()` 返回 `EmissiveFactor` 的倍率；扩展或其 `emissiveStrength` 省略时为 1，载荷不是对象或数值不是 >= 0 的有限数时返回错误。
+- **`KHR_materials_ior`**：`Material.IOR()` 返回电介质折射率（默认 `1.5`，接受 `0` 或 `>= 1` 的有限数）。
 - **`KHR_materials_clearcoat`**：解析到 `Material.Clearcoat`（`*Clearcoat`），包含 `Factor`、`RoughnessFactor`、`Texture`、`RoughnessTexture` 与 `NormalTexture`（完整支持 `Scale`、`TexCoord` 与 `KHR_texture_transform`），加载时拒绝越界因子或无效贴图引用。
 - **`KHR_materials_transmission`**：解析到 `Material.Transmission`（`*Transmission`），包含 `Factor` 与 `Texture`（完整支持 `TexCoord` 与 `KHR_texture_transform`），加载时拒绝越界因子或无效贴图引用。
 - **`KHR_materials_sheen`**：解析到 `Material.Sheen`（`*Sheen`），包含 `ColorFactor`、`RoughnessFactor`、`ColorTexture` 与 `RoughnessTexture`。
@@ -388,9 +389,11 @@ go tool nsgo test ./pkg/placeholder/internal/samplegltf -update
 | `gltf.Load` 拒绝加载文件 | 导出器写出了规范禁止的数据：索引超出顶点数、属性或变形目标的元素数不一致、顶点数据含 NaN/Inf、`JOINTS_n` 超出蒙皮关节列表、稀疏索引未递增、GLB 含第二个 JSON 块，或 `asset.minVersion` 高于 2.0 | 修正源网格（或重新导出），并用 Khronos `gltf_validator` 检查；错误信息会指出网格、图元和元素 |
 | 节点的 `Translation`/`Rotation`/`Scale` 与 `LocalMatrix` 不一致 | 节点的 `matrix` 带有切变，TRS 无法表达，此时 `Node.MatrixNotTRS` 为 true | 使用 `LocalMatrix`，或在 Blender 中应用变换，让节点以普通 TRS 导出 |
 
-### Basis Universal 纹理
+### Basis Universal、WebP 纹理与 XMP 元数据
 
-glTF 读取器同时接受出现在 `extensionsUsed` 和 `extensionsRequired` 中的 `KHR_texture_basisu`，并拒绝格式错误的源索引。`Texture.ImageIndex()` 会优先选择扩展中的 KTX2 图像（覆盖可选的 PNG/JPEG 回退 `source`），`Document.ImageKTX2` 返回其 KTX2 字节，`Document.DecodeImage` 遇到 KTX2 图像时返回指明 `KHR_texture_basisu` 的错误。`scenemodel`（面向场景模型与 `.ktx2` 材质文件）以及 `render3d.UploadGLTFMaterials` / `UploadGLTFUnlitMaterial` 均会自动通过 `render3d.LoadKTX2` 上传 `KHR_texture_basisu` 纹理（基础色与自发光槽位使用 sRGB，法线、金属度-粗糙度与遮蔽槽位使用线性空间）。若希望在 `game assets` 打包 GLB 时把模型的 PNG/JPEG 纹理自动转为 UASTC KTX2，请在 `assets.models` 目标或模型的 `.import.yaml` 附属文件中设置 `textureFormat: uastc`；外部贴图还会遵循其自身图片附属文件的 `filter`、`mipmaps` 与 `srgb` 设置。
+glTF 读取器同时接受出现在 `extensionsUsed` 和 `extensionsRequired` 中的 `KHR_texture_basisu` 与 `EXT_texture_webp`，并对格式错误的源索引返回 `*loaderr.Error`。`Texture.ImageIndex()` 按 `BasisSource`（`KHR_texture_basisu`）优先于 `WebPSource`（`EXT_texture_webp`）优先于核心 PNG/JPEG `Source` 的顺序选择图像。`Document.DecodeImage` 解码 PNG、JPEG 与 WebP 图像（遇到 KTX2 图像时返回指明 `KHR_texture_basisu` 的错误），`Document.ImageKTX2` 返回其 KTX2 字节。`scenemodel`（面向场景模型、`.webp` 贴图与 `.ktx2` 材质文件）以及 `render3d.UploadGLTFMaterials` / `UploadGLTFUnlitMaterial` 均会自动通过 `render3d.LoadKTX2` 上传 `KHR_texture_basisu` 纹理（基础色与自发光槽位使用 sRGB，法线、金属度-粗糙度与遮蔽槽位使用线性空间）。若希望在 `game assets` 打包 GLB 时把模型的 PNG/JPEG 纹理自动转为 UASTC KTX2，请在 `assets.models` 目标或模型的 `.import.yaml` 附属文件中设置 `textureFormat: uastc`；外部贴图还会遵循其自身图片附属文件的 `filter`、`mipmaps` 与 `srgb` 设置。
+
+对于 `KHR_xmp_json_ld` 元数据，`gltf.Load` 会校验根级 `packets` 并解析为 `Document.XMPPackets`（`[]XMPPacket`），同时校验 `asset`、`scenes`、`nodes`、`meshes`、`materials`、`images` 与 `animations` 上的分组索引；可通过 `Document.AssetXMP`、`SceneXMP`、`NodeXMP`、`MeshXMP`、`MaterialXMP`、`ImageXMP` 与 `AnimationXMP` 解析。
 
 模型 sidecar 可以通过 `model.clips`、`model.materials` 与 `model.skipNodes` 声明命名动画切片、循环偏好、材质重映射和要跳过的辅助节点（[文件格式](formats.md#导入设置旁注文件)）。目前它们只做记录和校验：`game assets` 尚不会切分动画或跳过节点，`scenemodel` 也尚不会重映射材质，在此之前请在 Go 中设置循环标志。
 

@@ -1,6 +1,10 @@
 package scenemodel_test
 
 import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/color"
 	"math"
 	"slices"
 	"strings"
@@ -8,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -273,6 +278,9 @@ func TestExportGLBRejectsInvalidClearcoatAndIOR(t *testing.T) {
 	}{
 		{scenemodel.Material{BaseColor: white, Clearcoat: 1.5}, "clearcoat"},
 		{scenemodel.Material{BaseColor: white, Clearcoat: 1, ClearcoatRoughness: float32(math.NaN())}, "clearcoatRoughness"},
+		{scenemodel.Material{BaseColor: white, Clearcoat: 1, ClearcoatNormalTexture: &scenemodel.Texture{Name: "ccn"}, ClearcoatNormalScale: float32(math.NaN())}, "clearcoatNormalScale"},
+		{scenemodel.Material{BaseColor: white, UVRotation: float32(math.Inf(1))}, "UVRotation"},
+		{scenemodel.Material{BaseColor: white, UVTexCoord: -1}, "UVTexCoord"},
 		{scenemodel.Material{BaseColor: white, IOR: 0.5}, "ior"},
 		{scenemodel.Material{BaseColor: white, Sheen: render3d.SheenFeature{Color: [3]float32{1.5, 1, 1}}}, "sheen color"},
 		{scenemodel.Material{BaseColor: white, Sheen: render3d.SheenFeature{Color: [3]float32{1, 1, 1}, Roughness: 2}}, "sheen roughness"},
@@ -311,4 +319,200 @@ func singleTriangleScene(t *testing.T, m scenemodel.Material) *scenemodel.Built 
 		}},
 	})
 	return built
+}
+
+func solidNRGBAImage(w, h int, c color.NRGBA) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetNRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+// TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip verifies that ExportGLB
+// round-trips all three KHR_materials_clearcoat textures (plus ClearcoatNormalScale),
+// KHR_texture_basisu KTX2 textures, and KHR_texture_transform rotation and texCoord.
+func TestExportGLBClearcoatMapsBasisUAndTextureTransformRoundTrip(t *testing.T) {
+	ccFactorColor := color.NRGBA{R: 180, G: 20, B: 30, A: 255}
+	ccRoughColor := color.NRGBA{R: 10, G: 95, B: 40, A: 255}
+	ccNormalColor := color.NRGBA{R: 160, G: 110, B: 240, A: 255}
+	ktxBytes := encodeTestKTX2(t, ktx2CheckerImage(4, color.NRGBA{R: 200, G: 40, B: 80, A: 255}, color.NRGBA{R: 40, G: 200, B: 120, A: 255}), ktx2.FormatUASTC, false, true, "")
+
+	const rot = float32(math.Pi / 3)
+	mat := scenemodel.Material{
+		Name:                      "ClearcoatKTX",
+		BaseColor:                 math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+		Roughness:                 0.5,
+		BaseColorTexture:          &scenemodel.Texture{Name: "albedo.ktx2", KTX2: &scenemodel.KTX2Data{Bytes: ktxBytes}, Sampler: render3d.SamplerLinearRepeat()},
+		Clearcoat:                 0.85,
+		ClearcoatRoughness:        0.25,
+		ClearcoatTexture:          &scenemodel.Texture{Name: "cc_factor", Image: solidNRGBAImage(2, 2, ccFactorColor), Sampler: render3d.SamplerLinearRepeat()},
+		ClearcoatRoughnessTexture: &scenemodel.Texture{Name: "cc_rough", Image: solidNRGBAImage(2, 2, ccRoughColor), Sampler: render3d.SamplerLinearRepeat()},
+		ClearcoatNormalTexture:    &scenemodel.Texture{Name: "cc_norm", Image: solidNRGBAImage(2, 2, ccNormalColor), Sampler: render3d.SamplerLinearRepeat()},
+		ClearcoatNormalScale:      0.6,
+		UVTransform:               render3d.UVTransform{Scale: [2]float32{2, 0.5}, Offset: [2]float32{0.25, -0.1}},
+		UVRotation:                rot,
+		UVTexCoord:                1,
+	}
+	built := singleTriangleScene(t, mat)
+	built.Drawables[0].Parts[0].Mesh.UV2s = []math3d.Vec2{{X: 0, Y: 0}, {X: 1, Y: 0}, {X: 0, Y: 1}}
+
+	var report scenemodel.ExportReport
+	data := exportBytes(t, built, scenemodel.ExportOptions{Report: &report})
+	if len(report.Skipped) != 0 {
+		t.Fatalf("report.Skipped = %+v, want none", report.Skipped)
+	}
+
+	loaded, err := gltf.Load(data, nil)
+	if err != nil {
+		t.Fatalf("gltf.Load: %v", err)
+	}
+	for _, ext := range []string{"KHR_materials_clearcoat", "KHR_texture_basisu", "KHR_texture_transform"} {
+		if !slices.Contains(loaded.ExtensionsUsed, ext) {
+			t.Fatalf("extensionsUsed = %v, want %s", loaded.ExtensionsUsed, ext)
+		}
+	}
+	if !slices.Contains(loaded.ExtensionsRequired, "KHR_texture_basisu") {
+		t.Fatalf("extensionsRequired = %v, want KHR_texture_basisu", loaded.ExtensionsRequired)
+	}
+
+	gm := loaded.Materials[0]
+	if gm.BaseColorTexture == nil {
+		t.Fatal("missing BaseColorTexture")
+	}
+	baseTex := loaded.Textures[gm.BaseColorTexture.TextureIndex]
+	if baseTex.Source != -1 || baseTex.BasisSource < 0 {
+		t.Fatalf("baseColor texture = %+v, want Source=-1 BasisSource>=0", baseTex)
+	}
+	if gotKTX, err := loaded.ImageKTX2(baseTex.BasisSource); err != nil || !bytes.Equal(gotKTX, ktxBytes) {
+		t.Fatalf("ImageKTX2 err=%v len=%d, want %d bytes matching source", err, len(gotKTX), len(ktxBytes))
+	}
+
+	if gm.Clearcoat == nil {
+		t.Fatal("missing KHR_materials_clearcoat")
+	}
+	if gm.Clearcoat.Texture == nil || gm.Clearcoat.RoughnessTexture == nil || gm.Clearcoat.NormalTexture == nil {
+		t.Fatalf("clearcoat maps missing: %+v", gm.Clearcoat)
+	}
+	if math.Abs(float64(gm.Clearcoat.NormalTexture.Scale-0.6)) > 1e-5 {
+		t.Fatalf("clearcoatNormalTexture.scale = %v, want 0.6", gm.Clearcoat.NormalTexture.Scale)
+	}
+
+	checkTransform := func(label string, ref *gltf.TextureRef) {
+		t.Helper()
+		if ref.Transform == nil {
+			t.Fatalf("%s missing KHR_texture_transform", label)
+		}
+		if math.Abs(float64(ref.Transform.Offset[0]-0.25)) > 1e-5 || math.Abs(float64(ref.Transform.Offset[1]+0.1)) > 1e-5 {
+			t.Fatalf("%s offset = %v, want [0.25 -0.1]", label, ref.Transform.Offset)
+		}
+		if math.Abs(float64(ref.Transform.Scale[0]-2)) > 1e-5 || math.Abs(float64(ref.Transform.Scale[1]-0.5)) > 1e-5 {
+			t.Fatalf("%s scale = %v, want [2 0.5]", label, ref.Transform.Scale)
+		}
+		if math.Abs(float64(ref.Transform.Rotation-rot)) > 1e-5 {
+			t.Fatalf("%s rotation = %v, want %v", label, ref.Transform.Rotation, rot)
+		}
+		if ref.Transform.TexCoord == nil || *ref.Transform.TexCoord != 1 {
+			t.Fatalf("%s texCoord = %v, want 1", label, ref.Transform.TexCoord)
+		}
+	}
+	checkTransform("baseColor", gm.BaseColorTexture)
+	checkTransform("clearcoat", gm.Clearcoat.Texture)
+	checkTransform("clearcoatRoughness", gm.Clearcoat.RoughnessTexture)
+	checkTransform("clearcoatNormal", gm.Clearcoat.NormalTexture)
+
+	// Rebuild through scenemodel.Build and verify KTX2 and all three clearcoat maps round-trip.
+	rtDoc := &sceneformat.SceneDoc{Version: sceneformat.CurrentVersion, Layers: []sceneformat.LayerDoc{{Name: "world", Objects: []sceneformat.ObjectDoc{{ID: "m", Model: "m.glb"}}}}}
+	rt, err := scenemodel.Build(rtDoc, scene3d.NewScene().Root(), scenemodel.NewAssets(fstest.MapFS{"m.glb": {Data: data}}))
+	if err != nil {
+		t.Fatalf("Build exported GLB: %v", err)
+	}
+	gotMat := rt.Drawables[0].Parts[0].Material
+	if gotMat.BaseColorTexture == nil || gotMat.BaseColorTexture.KTX2 == nil || !bytes.Equal(gotMat.BaseColorTexture.KTX2.Bytes, ktxBytes) {
+		t.Fatalf("rebuilt BaseColorTexture KTX2 mismatch")
+	}
+	if gotMat.ClearcoatTexture == nil || gotMat.ClearcoatRoughnessTexture == nil || gotMat.ClearcoatNormalTexture == nil {
+		t.Fatalf("rebuilt clearcoat maps missing: factor=%v rough=%v norm=%v", gotMat.ClearcoatTexture, gotMat.ClearcoatRoughnessTexture, gotMat.ClearcoatNormalTexture)
+	}
+	if math.Abs(float64(gotMat.ClearcoatNormalScale-0.6)) > 1e-5 {
+		t.Fatalf("rebuilt ClearcoatNormalScale = %v, want 0.6", gotMat.ClearcoatNormalScale)
+	}
+	checkPixel := func(label string, tex *scenemodel.Texture, want color.NRGBA) {
+		t.Helper()
+		got := color.NRGBAModel.Convert(tex.Image.At(0, 0)).(color.NRGBA)
+		if got != want {
+			t.Fatalf("rebuilt %s pixel = %+v, want %+v", label, got, want)
+		}
+	}
+	checkPixel("clearcoat", gotMat.ClearcoatTexture, ccFactorColor)
+	checkPixel("clearcoatRoughness", gotMat.ClearcoatRoughnessTexture, ccRoughColor)
+	checkPixel("clearcoatNormal", gotMat.ClearcoatNormalTexture, ccNormalColor)
+
+	// Corrupt KTX2 bytes must fail ExportGLB cleanly.
+	badBuilt := singleTriangleScene(t, scenemodel.Material{
+		Name:             "BadKTX",
+		BaseColor:        math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},
+		BaseColorTexture: &scenemodel.Texture{Name: "bad.ktx2", KTX2: &scenemodel.KTX2Data{Bytes: []byte("not-a-ktx2")}},
+	})
+	if err := scenemodel.ExportGLB(badBuilt, &strings.Builder{}, scenemodel.ExportOptions{}); err == nil || !strings.Contains(err.Error(), "KTX2") {
+		t.Fatalf("ExportGLB with corrupt KTX2 = %v, want KTX2 error", err)
+	}
+}
+
+// TestAssetsImageDecodesWebP verifies that scenemodel.Assets.Image decodes WebP textures.
+func TestAssetsImageDecodesWebP(t *testing.T) {
+	want := color.NRGBA{R: 77, G: 188, B: 99, A: 255}
+	var bits uint64
+	var nbits uint
+	var stream []byte
+	writeBits := func(val uint32, n uint) {
+		bits |= uint64(val) << nbits
+		nbits += n
+		for nbits >= 8 {
+			stream = append(stream, byte(bits))
+			bits >>= 8
+			nbits -= 8
+		}
+	}
+	writeBits(0, 1)
+	writeBits(0, 1)
+	writeBits(0, 1)
+	for _, sym := range []uint32{uint32(want.G), uint32(want.R), uint32(want.B), uint32(want.A), 0} {
+		writeBits(1, 1)
+		writeBits(0, 1)
+		writeBits(1, 1)
+		writeBits(sym, 8)
+	}
+	if nbits > 0 {
+		stream = append(stream, byte(bits))
+	}
+	vp8l := append([]byte{0x2f}, make([]byte, 4)...)
+	binary.LittleEndian.PutUint32(vp8l[1:5], uint32(1<<28))
+	vp8l = append(vp8l, stream...)
+	padded := len(vp8l)
+	if padded%2 != 0 {
+		padded++
+	}
+	webpBytes := make([]byte, 0, 20+padded)
+	webpBytes = append(webpBytes, "RIFF"...)
+	webpBytes = binary.LittleEndian.AppendUint32(webpBytes, uint32(4+8+padded))
+	webpBytes = append(webpBytes, "WEBP"...)
+	webpBytes = append(webpBytes, "VP8L"...)
+	webpBytes = binary.LittleEndian.AppendUint32(webpBytes, uint32(len(vp8l)))
+	webpBytes = append(webpBytes, vp8l...)
+	if len(vp8l)%2 != 0 {
+		webpBytes = append(webpBytes, 0)
+	}
+
+	assets := scenemodel.NewAssets(fstest.MapFS{"textures/leaf.webp": {Data: webpBytes}})
+	img, err := assets.Image("textures/leaf.webp")
+	if err != nil {
+		t.Fatalf("Assets.Image(webp): %v", err)
+	}
+	got := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
+	if got != want {
+		t.Fatalf("decoded webp pixel = %+v, want %+v", got, want)
+	}
 }

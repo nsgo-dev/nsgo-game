@@ -20,6 +20,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/glb"
 	"github.com/nsgo-dev/nsgo-game/pkg/gltf"
+	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/scene3d"
@@ -84,7 +85,7 @@ type ExportReport struct {
 
 // ExportSkipped records one texture, material map, material property, or scene feature that [ExportGLB] did not write into the GLB.
 type ExportSkipped struct {
-	// Kind identifies the category of omitted data, such as "ktx2_texture", "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "custom_attribute", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
+	// Kind identifies the category of omitted data, such as "shader_material", "material_property", "uv_transform", "lod", "lightmap", "texcoord_1", "custom_attribute", "morph_targets", "lod_morph_targets", "animation_channel", "animation_events", "camera", "light", "terrain", "decal", "fog_volume", "particles3d", "reflection_probe", or "light_probe_grid".
 	Kind string
 	// Target names the affected material or scene object.
 	Target string
@@ -98,7 +99,7 @@ type ExportSkipped struct {
 //
 // A drawable with morph targets (Drawable.MorphWeights) writes each part's Mesh as the base geometry, so an edit to Mesh after Build that keeps its vertex count is exported with the deltas unchanged, with each target's POSITION and NORMAL deltas as primitive targets, its current weights as mesh.weights and, when any target is named, the target names as mesh.extras.targetNames, which Blender and three.js read; drawables share such a mesh only when their weights match. A drawable whose parts cannot carry the same targets, or whose geometry was expanded after Build, is exported at its built shape and recorded as "morph_targets".
 //
-// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor and clearcoatRoughnessFactor) when Clearcoat is above 0, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs with their glTF samplers and optional KHR_texture_transform for Material.UVTransform. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. KTX2-only textures, custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
+// Each material is named after its material file's path, else its source glTF material's name, else "material_<MaterialID>", with a ".001", ".002", ... suffix on a name an earlier material already took. Materials carry baseColorFactor, metallicFactor, roughnessFactor, emissiveFactor (using KHR_materials_emissive_strength when any channel exceeds 1), alphaMode, alphaCutoff (for AlphaMask), doubleSided, KHR_materials_unlit for Unlit, KHR_materials_transmission (transmissionFactor and transmissionTexture) when Transmission is above 0 or TransmissionTexture is set, KHR_materials_clearcoat (clearcoatFactor, clearcoatRoughnessFactor, clearcoatTexture, clearcoatRoughnessTexture, and clearcoatNormalTexture with scale) when Clearcoat is above 0 or any clearcoat texture is set, KHR_materials_sheen (sheenColorFactor, sheenRoughnessFactor and their textures) when Sheen.Color is not black, KHR_materials_diffuse_transmission (diffuseTransmissionFactor, diffuseTransmissionColorFactor and their textures) when Subsurface.Amount is above 0, KHR_materials_volume for an explicit Volume or a solid subsurface (using Subsurface.Radius for both distances only when Volume is absent), and KHR_materials_ior when the effective IOR is not glTF's default 1.5. Decoded BaseColorTexture, MetallicRoughnessTexture, NormalTexture (with scale), OcclusionTexture (with strength), EmissiveTexture, TransmissionTexture, clearcoat textures, and the sheen, subsurface and thickness textures of the lobes it writes are embedded as deduplicated PNGs (or KTX2 containers via KHR_texture_basisu when Texture.KTX2 is set) with their glTF samplers and optional KHR_texture_transform for Material.UVTransform, Material.UVRotation, and Material.UVTexCoord. A RoughnessTexture without a MetallicRoughnessTexture is composed into a metallic-roughness PNG with its red channel as roughness in green and 255 in blue, so metallicFactor alone carries the metalness. Custom shader materials, material settings glTF has no place for (toon shading, outlines, rim, backlight, anisotropy, parallax height, triplanar mapping, alpha hashing, non-normal blend modes, front-face culling and depth overrides, each as "material_property" with its material file key as Detail), coarser LODs, lightmaps, and non-mesh scene objects (terrains, decals, fog volumes, 3D particle emitters, probes, cameras unless opts.Cameras is set, and lights unless opts.Lights is set) are omitted and recorded in opts.Report.Skipped when opts.Report is non-nil.
 //
 // opts.Animations adds sampled clips as glTF animations, opts.Cameras adds the scene's cameras and opts.Lights adds its lights; with all three unset the output is the same as without them.
 func ExportGLB(b *Built, w io.Writer, opts ExportOptions) error {
@@ -176,14 +177,21 @@ type exportGLTFImage struct {
 	MimeType   string `json:"mimeType"`
 }
 
+type exportGLTFTextureSource struct {
+	Source int `json:"source"`
+}
+
 type exportGLTFTexture struct {
-	Sampler int `json:"sampler"`
-	Source  int `json:"source"`
+	Sampler    int            `json:"sampler"`
+	Source     *int           `json:"source,omitempty"`
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 type exportGLTFTextureTransform struct {
-	Offset *[2]float32 `json:"offset,omitempty"`
-	Scale  *[2]float32 `json:"scale,omitempty"`
+	Offset   *[2]float32 `json:"offset,omitempty"`
+	Rotation float32     `json:"rotation,omitempty"`
+	Scale    *[2]float32 `json:"scale,omitempty"`
+	TexCoord *int        `json:"texCoord,omitempty"`
 }
 
 type exportGLTFTextureInfo struct {
@@ -217,8 +225,11 @@ type exportGLTFTransmission struct {
 }
 
 type exportGLTFClearcoat struct {
-	ClearcoatFactor          float32 `json:"clearcoatFactor"`
-	ClearcoatRoughnessFactor float32 `json:"clearcoatRoughnessFactor,omitempty"`
+	ClearcoatFactor           float32                      `json:"clearcoatFactor"`
+	ClearcoatTexture          *exportGLTFTextureInfo       `json:"clearcoatTexture,omitempty"`
+	ClearcoatRoughnessFactor  float32                      `json:"clearcoatRoughnessFactor,omitempty"`
+	ClearcoatRoughnessTexture *exportGLTFTextureInfo       `json:"clearcoatRoughnessTexture,omitempty"`
+	ClearcoatNormalTexture    *exportGLTFNormalTextureInfo `json:"clearcoatNormalTexture,omitempty"`
 }
 
 type exportGLTFSheen struct {
@@ -336,23 +347,24 @@ type exportGLTFScene struct {
 }
 
 type exportGLTFRoot struct {
-	Asset          exportGLTFAsset        `json:"asset"`
-	ExtensionsUsed []string               `json:"extensionsUsed,omitempty"`
-	Scene          int                    `json:"scene"`
-	Scenes         []exportGLTFScene      `json:"scenes"`
-	Nodes          []exportGLTFNode       `json:"nodes,omitempty"`
-	Cameras        []exportGLTFCamera     `json:"cameras,omitempty"`
-	Meshes         []exportGLTFMesh       `json:"meshes,omitempty"`
-	Skins          []exportGLTFSkin       `json:"skins,omitempty"`
-	Materials      []exportGLTFMaterial   `json:"materials,omitempty"`
-	Textures       []exportGLTFTexture    `json:"textures,omitempty"`
-	Samplers       []exportGLTFSampler    `json:"samplers,omitempty"`
-	Images         []exportGLTFImage      `json:"images,omitempty"`
-	Animations     []exportGLTFAnimation  `json:"animations,omitempty"`
-	Accessors      []exportGLTFAccessor   `json:"accessors,omitempty"`
-	BufferViews    []exportGLTFBufferView `json:"bufferViews,omitempty"`
-	Buffers        []exportGLTFBuffer     `json:"buffers,omitempty"`
-	Extensions     map[string]any         `json:"extensions,omitempty"`
+	Asset              exportGLTFAsset        `json:"asset"`
+	ExtensionsUsed     []string               `json:"extensionsUsed,omitempty"`
+	ExtensionsRequired []string               `json:"extensionsRequired,omitempty"`
+	Scene              int                    `json:"scene"`
+	Scenes             []exportGLTFScene      `json:"scenes"`
+	Nodes              []exportGLTFNode       `json:"nodes,omitempty"`
+	Cameras            []exportGLTFCamera     `json:"cameras,omitempty"`
+	Meshes             []exportGLTFMesh       `json:"meshes,omitempty"`
+	Skins              []exportGLTFSkin       `json:"skins,omitempty"`
+	Materials          []exportGLTFMaterial   `json:"materials,omitempty"`
+	Textures           []exportGLTFTexture    `json:"textures,omitempty"`
+	Samplers           []exportGLTFSampler    `json:"samplers,omitempty"`
+	Images             []exportGLTFImage      `json:"images,omitempty"`
+	Animations         []exportGLTFAnimation  `json:"animations,omitempty"`
+	Accessors          []exportGLTFAccessor   `json:"accessors,omitempty"`
+	BufferViews        []exportGLTFBufferView `json:"bufferViews,omitempty"`
+	Buffers            []exportGLTFBuffer     `json:"buffers,omitempty"`
+	Extensions         map[string]any         `json:"extensions,omitempty"`
 }
 
 type exportGeomKey struct {
@@ -392,6 +404,7 @@ type exportSamplerKey struct {
 type exportTexKey struct {
 	imageIdx   int
 	samplerIdx int
+	basisU     bool
 }
 
 type glbExporter struct {
@@ -415,6 +428,7 @@ type glbExporter struct {
 	nodes       []exportGLTFNode
 	rootNodes   []int
 	extUsed     map[string]bool
+	extRequired map[string]bool
 
 	geomCache    map[exportGeomKey]exportGeomAccessors
 	meshCache    map[string]int
@@ -466,6 +480,7 @@ func newGLBExporter(b *Built, opts ExportOptions) *glbExporter {
 		opts:                opts,
 		drawableByNode:      drawableByNode,
 		extUsed:             make(map[string]bool),
+		extRequired:         make(map[string]bool),
 		geomCache:           make(map[exportGeomKey]exportGeomAccessors),
 		meshCache:           make(map[string]int),
 		matCache:            make(map[uint32]int),
@@ -578,13 +593,18 @@ func (e *glbExporter) write(w io.Writer) error {
 	if len(e.extUsed) > 0 {
 		extUsed = slices.Sorted(maps.Keys(e.extUsed))
 	}
+	var extRequired []string
+	if len(e.extRequired) > 0 {
+		extRequired = slices.Sorted(maps.Keys(e.extRequired))
+	}
 	root := exportGLTFRoot{
 		Asset: exportGLTFAsset{
 			Version:   "2.0",
 			Generator: cmp.Or(e.opts.Generator, defaultGLBGenerator),
 		},
-		ExtensionsUsed: extUsed,
-		Scene:          0,
+		ExtensionsUsed:     extUsed,
+		ExtensionsRequired: extRequired,
+		Scene:              0,
 		Scenes: []exportGLTFScene{{
 			Name:  "Scene",
 			Nodes: e.rootNodes,
@@ -2704,7 +2724,8 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	}
 
 	uvNorm := m.UVTransform.Normalized()
-	hasUVTransform := uvNorm != render3d.IdentityUVTransform()
+	uvRot := cleanFloat32(m.UVRotation)
+	hasUVTransform := uvNorm != render3d.IdentityUVTransform() || uvRot != 0 || m.UVTexCoord != 0
 	var uvExt map[string]any
 	makeUVExt := func() map[string]any {
 		if !hasUVTransform {
@@ -2717,8 +2738,15 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 			if off != [2]float32{0, 0} {
 				tr.Offset = &off
 			}
+			if uvRot != 0 {
+				tr.Rotation = uvRot
+			}
 			if sc != [2]float32{1, 1} {
 				tr.Scale = &sc
+			}
+			if m.UVTexCoord > 0 {
+				tc := m.UVTexCoord
+				tr.TexCoord = &tc
 			}
 			uvExt = map[string]any{"KHR_texture_transform": tr}
 			e.extUsed["KHR_texture_transform"] = true
@@ -2727,36 +2755,22 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	}
 
 	exportedAnyTex := false
-	var skippedKTX2 map[*Texture]bool
-	recordKTX2Skip := func(tex *Texture, fallback string) {
-		if skippedKTX2 == nil {
-			skippedKTX2 = make(map[*Texture]bool)
-		}
-		if skippedKTX2[tex] {
-			return
-		}
-		skippedKTX2[tex] = true
-		e.addSkip("ktx2_texture", name, textureDetail(tex, fallback))
-	}
-	exportSlot := func(tex *Texture, slotLabel, fallback string) (int, bool, error) {
+	exportSlot := func(tex *Texture, slotLabel string) (int, bool, error) {
 		if tex == nil {
 			return -1, false, nil
 		}
-		switch {
-		case tex.Image != nil:
-			texIdx, err := e.exportTexture(tex)
-			if err != nil {
-				return -1, false, fmt.Errorf("material %q %s: %w", name, slotLabel, err)
-			}
-			exportedAnyTex = true
-			return texIdx, true, nil
-		case tex.KTX2 != nil:
-			recordKTX2Skip(tex, fallback)
+		if tex.Image == nil && tex.KTX2 == nil {
+			return -1, false, nil
 		}
-		return -1, false, nil
+		texIdx, err := e.exportTexture(tex)
+		if err != nil {
+			return -1, false, fmt.Errorf("material %q %s: %w", name, slotLabel, err)
+		}
+		exportedAnyTex = true
+		return texIdx, true, nil
 	}
 
-	if texIdx, ok, err := exportSlot(m.BaseColorTexture, "base color texture", "baseColorTexture"); err != nil {
+	if texIdx, ok, err := exportSlot(m.BaseColorTexture, "base color texture"); err != nil {
 		return -1, err
 	} else if ok {
 		gm.PBRMetallicRoughness.BaseColorTexture = &exportGLTFTextureInfo{
@@ -2766,7 +2780,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	}
 
 	exportedMRTex := false
-	if texIdx, ok, err := exportSlot(m.MetallicRoughnessTexture, "metallic-roughness texture", "metallicRoughnessTexture"); err != nil {
+	if texIdx, ok, err := exportSlot(m.MetallicRoughnessTexture, "metallic-roughness texture"); err != nil {
 		return -1, err
 	} else if ok {
 		gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
@@ -2789,11 +2803,31 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 				Extensions: makeUVExt(),
 			}
 		case rt.KTX2 != nil:
-			recordKTX2Skip(rt, "roughnessTexture")
+			dec, err := ktx2.DecodeRGBA(rt.KTX2.Bytes, 0)
+			if err != nil {
+				return -1, fmt.Errorf("material %q roughness texture: decode KTX2: %w", name, err)
+			}
+			decoded := &Texture{
+				Name:          rt.Name,
+				Image:         dec,
+				Sampler:       rt.Sampler,
+				Mipmaps:       rt.Mipmaps,
+				gltfLabel:     rt.gltfLabel,
+				gltfImageName: rt.gltfImageName,
+			}
+			texIdx, err := e.exportTexture(e.roughnessAsMetallicRoughness(decoded))
+			if err != nil {
+				return -1, fmt.Errorf("material %q roughness texture: %w", name, err)
+			}
+			exportedAnyTex = true
+			gm.PBRMetallicRoughness.MetallicRoughnessTexture = &exportGLTFTextureInfo{
+				Index:      texIdx,
+				Extensions: makeUVExt(),
+			}
 		}
 	}
 
-	if texIdx, ok, err := exportSlot(m.NormalTexture, "normal texture", "normalTexture"); err != nil {
+	if texIdx, ok, err := exportSlot(m.NormalTexture, "normal texture"); err != nil {
 		return -1, err
 	} else if ok {
 		info := &exportGLTFNormalTextureInfo{
@@ -2806,7 +2840,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		gm.NormalTexture = info
 	}
 
-	if texIdx, ok, err := exportSlot(m.OcclusionTexture, "occlusion texture", "occlusionTexture"); err != nil {
+	if texIdx, ok, err := exportSlot(m.OcclusionTexture, "occlusion texture"); err != nil {
 		return -1, err
 	} else if ok {
 		info := &exportGLTFOcclusionTextureInfo{
@@ -2819,7 +2853,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		gm.OcclusionTexture = info
 	}
 
-	if texIdx, ok, err := exportSlot(m.EmissiveTexture, "emissive texture", "emissiveTexture"); err != nil {
+	if texIdx, ok, err := exportSlot(m.EmissiveTexture, "emissive texture"); err != nil {
 		return -1, err
 	} else if ok {
 		gm.EmissiveTexture = &exportGLTFTextureInfo{
@@ -2831,7 +2865,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 	if m.Transmission > 0 || m.TransmissionTexture != nil {
 		// glTF's default transmissionFactor is 0, which would switch a transmission texture off, so the factor is always written.
 		tr := exportGLTFTransmission{TransmissionFactor: cleanFloat32(m.Transmission)}
-		if texIdx, ok, err := exportSlot(m.TransmissionTexture, "transmission texture", "transmissionTexture"); err != nil {
+		if texIdx, ok, err := exportSlot(m.TransmissionTexture, "transmission texture"); err != nil {
 			return -1, err
 		} else if ok {
 			tr.TransmissionTexture = &exportGLTFTextureInfo{
@@ -2842,20 +2876,40 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_transmission", tr)
 		e.extUsed["KHR_materials_transmission"] = true
 	}
-	if m.Clearcoat > 0 {
-		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_clearcoat", exportGLTFClearcoat{
-			ClearcoatFactor:          cleanFloat32(m.Clearcoat),
-			ClearcoatRoughnessFactor: cleanFloat32(m.ClearcoatRoughness),
-		})
-		e.extUsed["KHR_materials_clearcoat"] = true
-	}
-	// lobeSlot exports tex as an extension's texture info, nil when it is nil or KTX2-only.
-	lobeSlot := func(tex *Texture, slotLabel, fallback string) (*exportGLTFTextureInfo, error) {
-		texIdx, ok, err := exportSlot(tex, slotLabel, fallback)
+	// lobeSlot exports tex as an extension's texture info, nil when it is nil or has no image/KTX2 payload.
+	lobeSlot := func(tex *Texture, slotLabel string) (*exportGLTFTextureInfo, error) {
+		texIdx, ok, err := exportSlot(tex, slotLabel)
 		if err != nil || !ok {
 			return nil, err
 		}
 		return &exportGLTFTextureInfo{Index: texIdx, Extensions: makeUVExt()}, nil
+	}
+	if m.Clearcoat > 0 || m.ClearcoatTexture != nil || m.ClearcoatRoughnessTexture != nil || m.ClearcoatNormalTexture != nil {
+		cc := exportGLTFClearcoat{
+			ClearcoatFactor:          cleanFloat32(m.Clearcoat),
+			ClearcoatRoughnessFactor: cleanFloat32(m.ClearcoatRoughness),
+		}
+		var err error
+		if cc.ClearcoatTexture, err = lobeSlot(m.ClearcoatTexture, "clearcoat texture"); err != nil {
+			return -1, err
+		}
+		if cc.ClearcoatRoughnessTexture, err = lobeSlot(m.ClearcoatRoughnessTexture, "clearcoat roughness texture"); err != nil {
+			return -1, err
+		}
+		if texIdx, ok, err := exportSlot(m.ClearcoatNormalTexture, "clearcoat normal texture"); err != nil {
+			return -1, err
+		} else if ok {
+			info := &exportGLTFNormalTextureInfo{
+				Index:      texIdx,
+				Extensions: makeUVExt(),
+			}
+			if sc := cleanFloat32(m.ClearcoatNormalScale); sc != 1 {
+				info.Scale = &sc
+			}
+			cc.ClearcoatNormalTexture = info
+		}
+		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_clearcoat", cc)
+		e.extUsed["KHR_materials_clearcoat"] = true
 	}
 	if m.Sheen.Color != [3]float32{} {
 		sh := exportGLTFSheen{
@@ -2863,10 +2917,10 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 			SheenRoughnessFactor: cleanFloat32(m.Sheen.Roughness),
 		}
 		var err error
-		if sh.SheenColorTexture, err = lobeSlot(m.SheenColorTexture, "sheen color texture", "sheenColorTexture"); err != nil {
+		if sh.SheenColorTexture, err = lobeSlot(m.SheenColorTexture, "sheen color texture"); err != nil {
 			return -1, err
 		}
-		if sh.SheenRoughnessTexture, err = lobeSlot(m.SheenRoughnessTexture, "sheen roughness texture", "sheenRoughnessTexture"); err != nil {
+		if sh.SheenRoughnessTexture, err = lobeSlot(m.SheenRoughnessTexture, "sheen roughness texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_sheen", sh)
@@ -2879,10 +2933,10 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 			ColorFactor: [3]float32{cleanFloat32(ss.Color[0]), cleanFloat32(ss.Color[1]), cleanFloat32(ss.Color[2])},
 		}
 		var err error
-		if dt.Texture, err = lobeSlot(m.SubsurfaceTexture, "diffuse transmission texture", "diffuseTransmissionTexture"); err != nil {
+		if dt.Texture, err = lobeSlot(m.SubsurfaceTexture, "diffuse transmission texture"); err != nil {
 			return -1, err
 		}
-		if dt.ColorTexture, err = lobeSlot(m.SubsurfaceColorTexture, "diffuse transmission color texture", "diffuseTransmissionColorTexture"); err != nil {
+		if dt.ColorTexture, err = lobeSlot(m.SubsurfaceColorTexture, "diffuse transmission color texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_diffuse_transmission", dt)
@@ -2901,7 +2955,7 @@ func (e *glbExporter) exportMaterial(p *Part) (int, error) {
 			vol.ThicknessFactor, vol.AttenuationDistance = m.Subsurface.Radius, m.Subsurface.Radius
 		}
 		var err error
-		if vol.ThicknessTexture, err = lobeSlot(m.ThicknessTexture, "thickness texture", "thicknessTexture"); err != nil {
+		if vol.ThicknessTexture, err = lobeSlot(m.ThicknessTexture, "thickness texture"); err != nil {
 			return -1, err
 		}
 		gm.Extensions = withExtension(gm.Extensions, "KHR_materials_volume", vol)
@@ -3034,13 +3088,6 @@ func (e *glbExporter) uniqueMaterialName(name string) string {
 	return unique
 }
 
-func textureDetail(t *Texture, fallback string) string {
-	if t != nil && t.Name != "" {
-		return t.Name
-	}
-	return fallback
-}
-
 func validateExportMaterial(m Material, name string) error {
 	for i, c := range []float32{m.BaseColor.X, m.BaseColor.Y, m.BaseColor.Z, m.BaseColor.W} {
 		if !isFinite(c) || c < 0 || c > 1 {
@@ -3067,8 +3114,11 @@ func validateExportMaterial(m Material, name string) error {
 	if !isFinite(m.Clearcoat) || m.Clearcoat < 0 || m.Clearcoat > 1 {
 		return fmt.Errorf("material %q clearcoat = %v must be finite in [0, 1]", name, m.Clearcoat)
 	}
-	if m.Clearcoat > 0 && (!isFinite(m.ClearcoatRoughness) || m.ClearcoatRoughness < 0 || m.ClearcoatRoughness > 1) {
+	if (m.Clearcoat > 0 || m.ClearcoatTexture != nil || m.ClearcoatRoughnessTexture != nil || m.ClearcoatNormalTexture != nil) && (!isFinite(m.ClearcoatRoughness) || m.ClearcoatRoughness < 0 || m.ClearcoatRoughness > 1) {
 		return fmt.Errorf("material %q clearcoatRoughness = %v must be finite in [0, 1]", name, m.ClearcoatRoughness)
+	}
+	if m.ClearcoatNormalTexture != nil && !isFinite(m.ClearcoatNormalScale) {
+		return fmt.Errorf("material %q clearcoatNormalScale = %v must be finite", name, m.ClearcoatNormalScale)
 	}
 	if m.Sheen.Color != [3]float32{} {
 		for i, c := range m.Sheen.Color {
@@ -3113,25 +3163,76 @@ func validateExportMaterial(m Material, name string) error {
 			return fmt.Errorf("material %q UVTransform[%d] is not finite", name, i)
 		}
 	}
+	if !isFinite(m.UVRotation) {
+		return fmt.Errorf("material %q UVRotation = %v is not finite", name, m.UVRotation)
+	}
+	if m.UVTexCoord < 0 {
+		return fmt.Errorf("material %q UVTexCoord = %d must be non-negative", name, m.UVTexCoord)
+	}
 	return nil
 }
 
 func (e *glbExporter) exportTexture(tex *Texture) (int, error) {
-	imgIdx, err := e.exportImage(tex)
+	isKTX2 := tex.Image == nil && tex.KTX2 != nil
+	var (
+		imgIdx int
+		err    error
+	)
+	if isKTX2 {
+		imgIdx, err = e.exportKTX2Image(tex)
+	} else {
+		imgIdx, err = e.exportImage(tex)
+	}
 	if err != nil {
 		return -1, err
 	}
 	sampIdx := e.exportSampler(tex.Sampler, tex.Mipmaps)
-	key := exportTexKey{imageIdx: imgIdx, samplerIdx: sampIdx}
+	key := exportTexKey{imageIdx: imgIdx, samplerIdx: sampIdx, basisU: isKTX2}
 	if idx, ok := e.texCache[key]; ok {
 		return idx, nil
 	}
 	idx := len(e.textures)
-	e.textures = append(e.textures, exportGLTFTexture{
-		Sampler: sampIdx,
-		Source:  imgIdx,
-	})
+	gt := exportGLTFTexture{Sampler: sampIdx}
+	if isKTX2 {
+		gt.Extensions = map[string]any{
+			"KHR_texture_basisu": exportGLTFTextureSource{Source: imgIdx},
+		}
+		e.extUsed["KHR_texture_basisu"] = true
+		e.extRequired["KHR_texture_basisu"] = true
+	} else {
+		src := imgIdx
+		gt.Source = &src
+	}
+	e.textures = append(e.textures, gt)
 	e.texCache[key] = idx
+	return idx, nil
+}
+
+func (e *glbExporter) exportKTX2Image(tex *Texture) (int, error) {
+	if idx, ok := e.imgPtrCache[tex]; ok {
+		return idx, nil
+	}
+	if tex.KTX2 == nil || len(tex.KTX2.Bytes) == 0 {
+		return -1, errors.New("empty KTX2 texture")
+	}
+	if _, _, err := ktx2.DecodeHeader(tex.KTX2.Bytes); err != nil {
+		return -1, fmt.Errorf("invalid KTX2 texture: %w", err)
+	}
+	hash := sha256.Sum256(tex.KTX2.Bytes)
+	if idx, ok := e.imgHashCache[hash]; ok {
+		e.imgPtrCache[tex] = idx
+		return idx, nil
+	}
+	// Per glTF 2.0 spec, bufferViews used for images must omit target.
+	bv := e.addBufferView(tex.KTX2.Bytes, 0)
+	idx := len(e.images)
+	e.images = append(e.images, exportGLTFImage{
+		Name:       textureExportName(tex),
+		BufferView: bv,
+		MimeType:   "image/ktx2",
+	})
+	e.imgPtrCache[tex] = idx
+	e.imgHashCache[hash] = idx
 	return idx, nil
 }
 

@@ -67,6 +67,7 @@ type Mesh struct {
 	Primitives []Primitive
 	Weights    []float32
 	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 	// accessorTargetNames holds optional morph target names read from target accessor names when extras.targetNames omits them.
 	accessorTargetNames []string
 }

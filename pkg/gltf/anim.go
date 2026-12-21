@@ -61,8 +61,9 @@ type Animation struct {
 	// Pointers are the KHR_animation_pointer tracks, such as material, light and camera properties, in the order the file lists them.
 	Pointers []PointerChannel
 	// Skipped lists the channels Load left out because their target path is neither a node property nor "pointer", in channel order.
-	Skipped []SkippedChannel
-	Extras  json.RawMessage
+	Skipped    []SkippedChannel
+	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 }
 
 // SkippedChannel identifies an animation channel Load left out.
