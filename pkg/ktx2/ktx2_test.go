@@ -155,6 +155,105 @@ func TestDFDColorSpaceFollowsSRGB(t *testing.T) {
 	}
 }
 
+// dfdSampleChannel is the byte offset of sample i's channelType inside a KTX2 DFD: totalSize word, 24-byte basic block header, then 16-byte samples whose fourth byte is the channel.
+func dfdSampleChannel(i int) int { return 4 + 24 + i*16 + 3 }
+
+// TestDFDSamplesMatchKhronosChannels holds each block format's DFD samples to the ones KTX-Software's createDFDCompressed writes for the same vkFormat (#4096), with channel ids from khr_df.h: ETC2_COLOR is 2 (0 is EAC R11 red), and BC1_RGBA is BC1A_ALPHAPRESENT (1).
+func TestDFDSamplesMatchKhronosChannels(t *testing.T) {
+	type sample struct {
+		offset  uint16
+		length  uint8
+		channel uint8
+	}
+	src := makeGradientImage(8, 8, true)
+	for _, tc := range []struct {
+		format ktx2.Format
+		model  uint8
+		want   []sample
+	}{
+		{ktx2.FormatBC1, ktx2.DFDModelBC1A, []sample{{0, 63, 1}}},
+		{ktx2.FormatBC3, ktx2.DFDModelBC3, []sample{{0, 63, 15}, {64, 63, 0}}},
+		{ktx2.FormatBC7, ktx2.DFDModelBC7, []sample{{0, 127, 0}}},
+		{ktx2.FormatETC2, ktx2.DFDModelETC2, []sample{{0, 63, 2}}},
+		{ktx2.FormatETC2RGBA, ktx2.DFDModelETC2, []sample{{0, 63, 15}, {64, 63, 2}}},
+		{ktx2.FormatASTC4x4, ktx2.DFDModelASTC, []sample{{0, 127, 0}}},
+	} {
+		for _, srgb := range []bool{false, true} {
+			raw, err := ktx2.Encode(src, ktx2.Options{Format: tc.format, SRGB: srgb})
+			if err != nil {
+				t.Fatalf("Encode(%s, srgb=%v): %v", tc.format, srgb, err)
+			}
+			h, _, err := ktx2.DecodeHeader(raw)
+			if err != nil {
+				t.Fatalf("DecodeHeader(%s): %v", tc.format, err)
+			}
+			dfd, err := ktx2.ParseDFD(raw[h.DFDByteOffset : h.DFDByteOffset+h.DFDByteLength])
+			if err != nil {
+				t.Fatalf("ParseDFD(%s): %v", tc.format, err)
+			}
+			if dfd.ColorModel != tc.model || len(dfd.Samples) != len(tc.want) {
+				t.Fatalf("%s srgb=%v: model %d with %d samples, want model %d with %d", tc.format, srgb, dfd.ColorModel, len(dfd.Samples), tc.model, len(tc.want))
+			}
+			for i, w := range tc.want {
+				s := dfd.Samples[i]
+				if s.BitOffset != w.offset || s.BitLength != w.length || s.ChannelType != w.channel {
+					t.Fatalf("%s srgb=%v sample %d: offset=%d length=%d channel=%d, want offset=%d length=%d channel=%d", tc.format, srgb, i, s.BitOffset, s.BitLength, s.ChannelType, w.offset, w.length, w.channel)
+				}
+			}
+		}
+	}
+}
+
+// TestDecodeAcceptsPreFixBlockChannels keeps files written before #4096, whose ETC2 colour and BC1 samples carry channel 0, loading to the same pixels: the decoder picks the block format from vkFormat, not from DFD channel ids.
+func TestDecodeAcceptsPreFixBlockChannels(t *testing.T) {
+	src := makeGradientImage(16, 16, true)
+	for _, tc := range []struct {
+		format  ktx2.Format
+		samples []int
+	}{
+		{ktx2.FormatBC1, []int{0}},
+		{ktx2.FormatETC2, []int{0}},
+		{ktx2.FormatETC2RGBA, []int{1}},
+	} {
+		raw, err := ktx2.Encode(src, ktx2.Options{Format: tc.format, SRGB: true, Mipmaps: true})
+		if err != nil {
+			t.Fatalf("Encode(%s): %v", tc.format, err)
+		}
+		want, err := ktx2.DecodeRGBA(raw, 0)
+		if err != nil {
+			t.Fatalf("DecodeRGBA(%s): %v", tc.format, err)
+		}
+		h, _, err := ktx2.DecodeHeader(raw)
+		if err != nil {
+			t.Fatalf("DecodeHeader(%s): %v", tc.format, err)
+		}
+		legacy := bytes.Clone(raw)
+		for _, i := range tc.samples {
+			legacy[int(h.DFDByteOffset)+dfdSampleChannel(i)] = 0
+		}
+		if bytes.Equal(legacy, raw) {
+			t.Fatalf("%s: patching the DFD to the pre-fix channel changed nothing", tc.format)
+		}
+		if err := ktx2.Validate(legacy); err != nil {
+			t.Fatalf("Validate(pre-fix %s): %v", tc.format, err)
+		}
+		tex, err := ktx2.Decode(legacy)
+		if err != nil {
+			t.Fatalf("Decode(pre-fix %s): %v", tc.format, err)
+		}
+		if tex.Format != tc.format || !tex.SRGB || len(tex.Levels) != 5 {
+			t.Fatalf("pre-fix %s decoded as format=%s srgb=%v levels=%d", tc.format, tex.Format, tex.SRGB, len(tex.Levels))
+		}
+		got, err := ktx2.DecodeRGBA(legacy, 0)
+		if err != nil {
+			t.Fatalf("DecodeRGBA(pre-fix %s): %v", tc.format, err)
+		}
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Fatalf("pre-fix %s decoded to different pixels", tc.format)
+		}
+	}
+}
+
 func TestMipmapGenerationSRGBVsLinearAndOddDimensions(t *testing.T) {
 	// 2x2 black & white checkerboard: linear average is 128, sRGB linear-light average is ~188!
 	checker := image.NewNRGBA(image.Rect(0, 0, 4, 4))
