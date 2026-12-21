@@ -261,3 +261,69 @@ func TestTextBevelInvalidInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestBevelReviewRegressions(t *testing.T) {
+	// 1. Off-origin beveled polygon with hole and non-zero BevelOffset stays watertight in float64.
+	const ox, oy = float32(1000), float32(1000)
+	farOuter := []math3d.Vec2{
+		{X: ox - 2, Y: oy - 2}, {X: ox + 2, Y: oy - 2},
+		{X: ox + 2, Y: oy + 2}, {X: ox - 2, Y: oy + 2},
+	}
+	farHole := []math3d.Vec2{
+		{X: ox - 0.5, Y: oy - 0.5}, {X: ox + 0.5, Y: oy - 0.5},
+		{X: ox + 0.5, Y: oy + 0.5}, {X: ox - 0.5, Y: oy + 0.5},
+	}
+	farSolid, err := csg.Polygon{
+		Points: farOuter, Holes: [][]math3d.Vec2{farHole}, Mode: csg.PolygonDepth, Depth: 1.0,
+		BevelThickness: 0.12, BevelSize: 0.12, BevelSegments: 3, BevelOffset: 0.05,
+	}.Build()
+	if err != nil {
+		t.Fatalf("off-origin beveled polygon with hole: %v", err)
+	}
+	farRes := farSolid.ToMesh()
+	assertValidMesh(t, farRes)
+	if _, _, _, euler, boundary, nonManifold := meshTopology(farRes.Mesh); boundary != 0 || nonManifold != 0 || euler != 0 {
+		t.Errorf("off-origin beveled polygon with hole: euler=%d boundary=%d nonManifold=%d, want 0/0/0", euler, boundary, nonManifold)
+	}
+
+	// 2. Acute / spike corner hitting bevelMiterLimit stays watertight.
+	spike := []math3d.Vec2{{X: 0, Y: 0}, {X: 4, Y: 0.1}, {X: 0, Y: 0.2}, {X: -1, Y: 0.1}}
+	spikeSolid, err := csg.Polygon{
+		Points: spike, Mode: csg.PolygonDepth, Depth: 0.5,
+		BevelThickness: 0.02, BevelSize: 0.02, BevelSegments: 2,
+	}.Build()
+	if err != nil {
+		t.Fatalf("acute spike beveled polygon: %v", err)
+	}
+	spikeRes := spikeSolid.ToMesh()
+	assertValidMesh(t, spikeRes)
+	if _, _, _, euler, boundary, nonManifold := meshTopology(spikeRes.Mesh); boundary != 0 || nonManifold != 0 || euler != 2 {
+		t.Errorf("acute spike beveled polygon: euler=%d boundary=%d nonManifold=%d, want 2/0/0", euler, boundary, nonManifold)
+	}
+
+	// 3. CSG OpUnion and OpIntersection on beveled Text stay watertight.
+	f := csg.DefaultFont()
+	beveledText, err := csg.Text{
+		Text: "H", Font: f, Size: 2, Depth: 0.4,
+		BevelThickness: 0.025, BevelSize: 0.015, BevelSegments: 2,
+	}.Build()
+	if err != nil {
+		t.Fatalf("beveled text H: %v", err)
+	}
+	bar, err := csg.Box(math3d.Vec3{X: 3, Y: 0.4, Z: 0.8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bar = bar.Transform(math3d.Translate(math3d.Vec3{X: 0.7, Y: 0.7, Z: 0}))
+	for _, op := range []csg.Op{csg.OpUnion, csg.OpIntersection} {
+		out, err := csg.Apply(op, beveledText, bar)
+		if err != nil {
+			t.Fatalf("beveled text %v: %v", op, err)
+		}
+		res := out.ToMesh()
+		assertValidMesh(t, res)
+		if _, _, _, euler, boundary, nonManifold := meshTopology(res.Mesh); boundary != 0 || nonManifold != 0 || euler <= 0 {
+			t.Errorf("beveled text %v: euler=%d boundary=%d nonManifold=%d, want >0/0/0", op, euler, boundary, nonManifold)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package mesh3d
 import (
 	"fmt"
 	"math"
+	"math/bits"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 )
@@ -110,12 +111,25 @@ func checkMinInt(val, minVal int, label string) error {
 	if val < minVal {
 		return fmt.Errorf("%w: %s %d must be at least %d", ErrInvalidMesh, label, val, minVal)
 	}
+	if val > maxProceduralTriangles {
+		return fmt.Errorf("%w: %s %d exceeds limit %d", ErrInvalidMesh, label, val, maxProceduralTriangles)
+	}
 	return nil
 }
 
-func checkTriangleBudget(tris int64, label string) error {
-	if tris <= 0 || tris > maxProceduralTriangles {
-		return fmt.Errorf("%w: %s triangle count %d exceeds limit %d", ErrInvalidMesh, label, tris, maxProceduralTriangles)
+func checkedMulU64(a, b uint64) (uint64, bool) {
+	hi, lo := bits.Mul64(a, b)
+	return lo, hi == 0
+}
+
+func checkedAddU64(a, b uint64) (uint64, bool) {
+	sum, carry := bits.Add64(a, b, 0)
+	return sum, carry == 0
+}
+
+func checkTriangleBudgetU64(tris uint64, ok bool, label string) error {
+	if !ok || tris == 0 || tris > maxProceduralTriangles {
+		return fmt.Errorf("%w: %s triangle count exceeds limit %d", ErrInvalidMesh, label, maxProceduralTriangles)
 	}
 	return nil
 }
@@ -132,6 +146,9 @@ func checkSweep(start, length float32, maxLen float64, startName, lenName string
 		return s, maxLen, true, nil
 	}
 	l = float64(length)
+	if l <= 1e-6 {
+		return 0, 0, false, fmt.Errorf("%w: %s %v is too small", ErrInvalidMesh, lenName, length)
+	}
 	if l > maxLen+1e-5 {
 		return 0, 0, false, fmt.Errorf("%w: %s %v exceeds %v", ErrInvalidMesh, lenName, length, maxLen)
 	}
@@ -167,7 +184,9 @@ func PlaneMesh(width, height float32, segX, segY int) (Mesh, error) {
 	if err := checkMinInt(segY, 1, "plane segY"); err != nil {
 		return Mesh{}, err
 	}
-	if err := checkTriangleBudget(int64(segX)*int64(segY)*2, "plane"); err != nil {
+	p1, ok1 := checkedMulU64(uint64(segX), uint64(segY))
+	tris, ok2 := checkedMulU64(p1, 2)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2, "plane"); err != nil {
 		return Mesh{}, err
 	}
 
@@ -220,12 +239,17 @@ func BoxMesh(width, height, depth float32, segX, segY, segZ int) (Mesh, error) {
 	if err := checkMinInt(segZ, 1, "box segZ"); err != nil {
 		return Mesh{}, err
 	}
-	tris := 4*(int64(segX)*int64(segY)+int64(segY)*int64(segZ)+int64(segZ)*int64(segX))
-	if err := checkTriangleBudget(tris, "box"); err != nil {
+	xy, ok1 := checkedMulU64(uint64(segX), uint64(segY))
+	yz, ok2 := checkedMulU64(uint64(segY), uint64(segZ))
+	zx, ok3 := checkedMulU64(uint64(segZ), uint64(segX))
+	s1, ok4 := checkedAddU64(xy, yz)
+	s2, ok5 := checkedAddU64(s1, zx)
+	tris, ok6 := checkedMulU64(s2, 4)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2 && ok3 && ok4 && ok5 && ok6, "box"); err != nil {
 		return Mesh{}, err
 	}
 
-	verts := 2*((segX+1)*(segY+1)+(segY+1)*(segZ+1)+(segZ+1)*(segX+1))
+	verts := 2 * ((segX+1)*(segY+1) + (segY+1)*(segZ+1) + (segZ+1)*(segX+1))
 	b := newMeshBuilder(verts, int(tris)*3)
 	hx, hy, hz := w*0.5, h*0.5, d*0.5
 
@@ -284,7 +308,7 @@ func CircleMesh(radius float32, segments int, opts CircleOptions) (Mesh, error) 
 	if err := checkMinInt(segments, 3, "circle segments"); err != nil {
 		return Mesh{}, err
 	}
-	if err := checkTriangleBudget(int64(segments), "circle"); err != nil {
+	if err := checkTriangleBudgetU64(uint64(segments), true, "circle"); err != nil {
 		return Mesh{}, err
 	}
 	thetaStart, thetaLen, full, err := checkSweep(opts.ThetaStart, opts.ThetaLength, twoPi, "circle thetaStart", "circle thetaLength")
@@ -336,7 +360,9 @@ func RingMesh(innerRadius, outerRadius float32, thetaSegs, phiSegs int, opts Rin
 	if err := checkMinInt(phiSegs, 1, "ring phiSegs"); err != nil {
 		return Mesh{}, err
 	}
-	if err := checkTriangleBudget(int64(thetaSegs)*int64(phiSegs)*2, "ring"); err != nil {
+	p1, ok1 := checkedMulU64(uint64(thetaSegs), uint64(phiSegs))
+	tris, ok2 := checkedMulU64(p1, 2)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2, "ring"); err != nil {
 		return Mesh{}, err
 	}
 	thetaStart, thetaLen, full, err := checkSweep(opts.ThetaStart, opts.ThetaLength, twoPi, "ring thetaStart", "ring thetaLength")
@@ -396,7 +422,9 @@ func SphereMesh(radius float32, widthSegs, heightSegs int, opts SphereOptions) (
 	if err := checkMinInt(heightSegs, 2, "sphere heightSegs"); err != nil {
 		return Mesh{}, err
 	}
-	if err := checkTriangleBudget(int64(widthSegs)*int64(heightSegs)*2, "sphere"); err != nil {
+	p1, ok1 := checkedMulU64(uint64(widthSegs), uint64(heightSegs))
+	tris, ok2 := checkedMulU64(p1, 2)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2, "sphere"); err != nil {
 		return Mesh{}, err
 	}
 	phiStart, phiLen, fullPhi, err := checkSweep(opts.PhiStart, opts.PhiLength, twoPi, "sphere phiStart", "sphere phiLength")
@@ -414,6 +442,9 @@ func SphereMesh(radius float32, widthSegs, heightSegs int, opts SphereOptions) (
 	thetaLen := maxTheta
 	if opts.ThetaLength > 0 {
 		thetaLen = float64(opts.ThetaLength)
+		if thetaLen <= 1e-6 {
+			return Mesh{}, fmt.Errorf("%w: sphere thetaLength %v is too small", ErrInvalidMesh, opts.ThetaLength)
+		}
 		if thetaLen > maxTheta+1e-5 {
 			return Mesh{}, fmt.Errorf("%w: sphere thetaStart + thetaLength exceeds pi", ErrInvalidMesh)
 		}
@@ -424,17 +455,18 @@ func SphereMesh(radius float32, widthSegs, heightSegs int, opts SphereOptions) (
 
 	b := newMeshBuilder((heightSegs+1)*(widthSegs+1), widthSegs*heightSegs*6)
 	sp0, cp0 := math.Sin(phiStart), math.Cos(phiStart)
-	rowIsPole := make([]bool, heightSegs+1)
+	// Only the first row (at north pole) and last row (at south pole) can be poles.
+	// Because heightSegs >= 2 and thetaLen > 1e-6, consecutive rows are never both poles.
+	northPole := thetaStart <= 1e-7
+	southPole := thetaStart+thetaLen >= math.Pi-1e-7
 	for iy := 0; iy <= heightSegs; iy++ {
 		v := float64(iy) / float64(heightSegs)
 		theta := thetaStart + thetaLen*v
 		sinT, cosT := math.Sin(theta), math.Cos(theta)
-		if theta <= 1e-7 {
+		if iy == 0 && northPole {
 			sinT, cosT = 0, 1
-			rowIsPole[iy] = true
-		} else if theta >= math.Pi-1e-7 {
+		} else if iy == heightSegs && southPole {
 			sinT, cosT = 0, -1
-			rowIsPole[iy] = true
 		}
 		for ix := 0; ix <= widthSegs; ix++ {
 			u := float64(ix) / float64(widthSegs)
@@ -456,8 +488,8 @@ func SphereMesh(radius float32, widthSegs, heightSegs int, opts SphereOptions) (
 
 	stride := uint32(widthSegs + 1)
 	for iy := range heightSegs {
-		topPole := rowIsPole[iy]
-		botPole := rowIsPole[iy+1]
+		topPole := iy == 0 && northPole
+		botPole := iy+1 == heightSegs && southPole
 		for ix := range widthSegs {
 			a := uint32(iy)*stride + uint32(ix)
 			d := a + 1
@@ -498,8 +530,11 @@ func CylinderMesh(radiusTop, radiusBottom, height float32, radialSegs, heightSeg
 	if err := checkMinInt(heightSegs, 1, "cylinder heightSegs"); err != nil {
 		return Mesh{}, err
 	}
-	estTris := int64(radialSegs)*int64(heightSegs)*2 + int64(radialSegs)*2
-	if err := checkTriangleBudget(estTris, "cylinder"); err != nil {
+	sideQuads, ok1 := checkedMulU64(uint64(radialSegs), uint64(heightSegs))
+	sideTris, ok2 := checkedMulU64(sideQuads, 2)
+	capTris, ok3 := checkedMulU64(uint64(radialSegs), 2)
+	estTris, ok4 := checkedAddU64(sideTris, capTris)
+	if err := checkTriangleBudgetU64(estTris, ok1 && ok2 && ok3 && ok4, "cylinder"); err != nil {
 		return Mesh{}, err
 	}
 	thetaStart, thetaLen, full, err := checkSweep(opts.ThetaStart, opts.ThetaLength, twoPi, "cylinder thetaStart", "cylinder thetaLength")

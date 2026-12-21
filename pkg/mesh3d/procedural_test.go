@@ -573,7 +573,9 @@ func TestProceduralInvalidInputs(t *testing.T) {
 		{"icosa zero radius", func() (mesh3d.Mesh, error) { return mesh3d.IcosahedronMesh(0, 0) }},
 		{"torus knot zero p", func() (mesh3d.Mesh, error) { return mesh3d.TorusKnotMesh(1, 0.2, 16, 8, 0, 3) }},
 		{"torus knot neg tube", func() (mesh3d.Mesh, error) { return mesh3d.TorusKnotMesh(1, -0.2, 16, 8, 2, 3) }},
-		{"lathe 1 point", func() (mesh3d.Mesh, error) { return mesh3d.LatheMesh([]math3d.Vec2{{X: 1, Y: 0}}, 8, mesh3d.LatheOptions{}) }},
+		{"lathe 1 point", func() (mesh3d.Mesh, error) {
+			return mesh3d.LatheMesh([]math3d.Vec2{{X: 1, Y: 0}}, 8, mesh3d.LatheOptions{})
+		}},
 		{"lathe negative X", func() (mesh3d.Mesh, error) {
 			return mesh3d.LatheMesh([]math3d.Vec2{{X: -1, Y: 0}, {X: 1, Y: 1}}, 8, mesh3d.LatheOptions{})
 		}},
@@ -610,11 +612,152 @@ func TestProceduralInvalidInputs(t *testing.T) {
 		{"convex coplanar", func() (mesh3d.Mesh, error) {
 			return mesh3d.ConvexMesh([]math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 2, Y: 0, Z: 0}, {X: 2, Y: 2, Z: 0}, {X: 0, Y: 2, Z: 0}, {X: 1, Y: 1, Z: 0}})
 		}},
+		// Overflow / budget guards across all procedural generators.
+		{"plane seg overflow", func() (mesh3d.Mesh, error) { return mesh3d.PlaneMesh(1, 1, (1<<62)+1, 2) }},
+		{"box seg overflow", func() (mesh3d.Mesh, error) { return mesh3d.BoxMesh(1, 1, 1, (1<<61)+1, 1, 1) }},
+		{"circle seg over budget", func() (mesh3d.Mesh, error) { return mesh3d.CircleMesh(1, (1<<20)+1, mesh3d.CircleOptions{}) }},
+		{"ring seg overflow", func() (mesh3d.Mesh, error) { return mesh3d.RingMesh(1, 2, (1<<62)+1, 2, mesh3d.RingOptions{}) }},
+		{"sphere seg overflow", func() (mesh3d.Mesh, error) { return mesh3d.SphereMesh(1, (1<<62)+1, 2, mesh3d.SphereOptions{}) }},
+		{"cylinder seg overflow", func() (mesh3d.Mesh, error) {
+			return mesh3d.CylinderMesh(1, 1, 1, (1<<62)+1, 2, mesh3d.CylinderOptions{})
+		}},
+		{"torus knot seg overflow", func() (mesh3d.Mesh, error) { return mesh3d.TorusKnotMesh(1, 0.2, (1<<62)+1, 4, 2, 3) }},
+		{"torus knot non-coprime 2,2", func() (mesh3d.Mesh, error) { return mesh3d.TorusKnotMesh(1, 0.2, 32, 8, 2, 2) }},
+		{"torus knot non-coprime 4,6", func() (mesh3d.Mesh, error) { return mesh3d.TorusKnotMesh(1, 0.2, 32, 8, 4, 6) }},
+		{"lathe seg overflow", func() (mesh3d.Mesh, error) {
+			return mesh3d.LatheMesh([]math3d.Vec2{{X: 1, Y: 0}, {X: 1, Y: 1}}, (1<<62)+1, mesh3d.LatheOptions{})
+		}},
+		{"parametric seg overflow", func() (mesh3d.Mesh, error) {
+			return mesh3d.ParametricMesh(func(u, v float32) math3d.Vec3 { return math3d.Vec3{X: u, Z: v} }, (1<<62)+1, 2)
+		}},
+		{"sphere tiny thetaLength at pole", func() (mesh3d.Mesh, error) {
+			return mesh3d.SphereMesh(1, 8, 2, mesh3d.SphereOptions{ThetaStart: 0, ThetaLength: 1e-8})
+		}},
+		{"shape2d huge divisions", func() (mesh3d.Mesh, error) {
+			s := math2d.NewShape2D().Arc(0, 0, 1, 0, 2*math.Pi, false).ClosePath()
+			return mesh3d.Shape2DMesh(s, 1<<30)
+		}},
 	}
 
 	for _, tc := range cases {
 		if _, err := tc.fn(); !errors.Is(err, mesh3d.ErrInvalidMesh) {
 			t.Errorf("%s: err = %v, want ErrInvalidMesh", tc.name, err)
+		}
+	}
+}
+
+func TestProceduralReviewRegressions(t *testing.T) {
+	// 1. SphereMesh small valid ThetaLength near north pole emits valid non-empty triangles.
+	polarCap, err := mesh3d.SphereMesh(1, 8, 2, mesh3d.SphereOptions{ThetaStart: 0, ThetaLength: 1e-4})
+	if err != nil {
+		t.Fatalf("SphereMesh small polar cap: %v", err)
+	}
+	assertProceduralValid(t, "SphereMesh small polar cap", polarCap)
+
+	// 2. TorusKnotMesh with tiny positive radius keeps unit normals (scale-independent frame).
+	tinyKnot, err := mesh3d.TorusKnotMesh(1e-13, 2e-14, 32, 8, 2, 3)
+	if err != nil {
+		t.Fatalf("TorusKnotMesh tiny radius: %v", err)
+	}
+	if err := tinyKnot.Validate(); err != nil {
+		t.Fatalf("TorusKnotMesh tiny Validate: %v", err)
+	}
+	for i, n := range tinyKnot.Normals {
+		if math.Abs(float64(n.Len())-1) > 1e-3 {
+			t.Fatalf("tiny TorusKnot normal[%d]=%v len=%v, want unit", i, n, n.Len())
+		}
+	}
+
+	// 3. LatheMesh with duplicate consecutive points and descending profile (inner wall).
+	dupLathe, err := mesh3d.LatheMesh([]math3d.Vec2{
+		{X: 1, Y: 1}, {X: 1, Y: 1}, {X: 1, Y: 0}, {X: 1, Y: 0}, {X: 0.5, Y: -1},
+	}, 16, mesh3d.LatheOptions{})
+	if err != nil {
+		t.Fatalf("LatheMesh duplicate/descending: %v", err)
+	}
+	assertProceduralValid(t, "LatheMesh duplicate/descending", dupLathe)
+	// Descending vertical segment (1,1)->(1,0) must have inward (-radial) normals.
+	if dupLathe.Normals[0].Dot(math3d.Vec3{X: dupLathe.Positions[0].X, Z: dupLathe.Positions[0].Z}) >= 0 {
+		t.Errorf("descending lathe profile normal %v at %v should point inward", dupLathe.Normals[0], dupLathe.Positions[0])
+	}
+
+	// 4. ParametricMesh small-scale surface (scale <= 5e-4) keeps accurate analytic normals.
+	const smallScale = float32(1e-4)
+	smallPlane := func(u, v float32) math3d.Vec3 {
+		return math3d.Vec3{X: smallScale * u, Y: smallScale * (u*u + v*v), Z: -smallScale * v}
+	}
+	sm, err := mesh3d.ParametricMesh(smallPlane, 8, 8)
+	if err != nil {
+		t.Fatalf("ParametricMesh small scale: %v", err)
+	}
+	assertProceduralValid(t, "ParametricMesh small scale", sm)
+	for i, uv := range sm.UVs {
+		// du = s*(1, 2u, 0), dv = s*(0, 2v, -1) -> du x dv = s^2*(-2u, 1, 2v)
+		wantN := math3d.Vec3{X: -2 * uv.X, Y: 1, Z: 2 * uv.Y}.Norm()
+		if sm.Normals[i].Sub(wantN).Len() > 2e-3 {
+			t.Fatalf("small-scale parametric normal[%d]=%v, want %v", i, sm.Normals[i], wantN)
+		}
+	}
+
+	// 5. ShapeMesh normalizes CW outer + CCW hole into valid +Z facing mesh.
+	cwOuter := []math3d.Vec2{{X: -2, Y: -2}, {X: -2, Y: 2}, {X: 2, Y: 2}, {X: 2, Y: -2}}
+	ccwHole := []math3d.Vec2{{X: -0.5, Y: -0.5}, {X: 0.5, Y: -0.5}, {X: 0.5, Y: 0.5}, {X: -0.5, Y: 0.5}}
+	shapeNorm, err := mesh3d.ShapeMesh(cwOuter, [][]math3d.Vec2{ccwHole})
+	if err != nil {
+		t.Fatalf("ShapeMesh CW outer + CCW hole: %v", err)
+	}
+	assertProceduralValid(t, "ShapeMesh CW outer + CCW hole", shapeNorm)
+
+	// 6. ConvexMesh on rotated float32 3x3x3 coplanar grid + duplicates.
+	rot := math3d.QuatFromEuler(0.37, 0.81, -0.53)
+	gridPts := make([]math3d.Vec3, 0, 54)
+	for ix := -1; ix <= 1; ix++ {
+		for iy := -1; iy <= 1; iy++ {
+			for iz := -1; iz <= 1; iz++ {
+				p := rot.RotateVec3(math3d.Vec3{X: float32(ix), Y: float32(iy), Z: float32(iz)})
+				gridPts = append(gridPts, p, p) // duplicate every point
+			}
+		}
+	}
+	gridHull, err := mesh3d.ConvexMesh(gridPts)
+	if err != nil {
+		t.Fatalf("ConvexMesh rotated 3x3x3 grid: %v", err)
+	}
+	gridVol := assertWatertight(t, "ConvexMesh rotated 3x3x3 grid", gridHull, 2)
+	if math.Abs(gridVol-8.0) > 1e-3 {
+		t.Errorf("ConvexMesh rotated 3x3x3 volume = %v, want 8", gridVol)
+	}
+
+	// 7. ConvexMesh on small 0.5-unit cube translated far off-origin to (1e6, 0, 0).
+	const offX = float32(1e6)
+	farCube := []math3d.Vec3{
+		{X: offX, Y: 0, Z: 0}, {X: offX + 0.5, Y: 0, Z: 0},
+		{X: offX, Y: 0.5, Z: 0}, {X: offX + 0.5, Y: 0.5, Z: 0},
+		{X: offX, Y: 0, Z: 0.5}, {X: offX + 0.5, Y: 0, Z: 0.5},
+		{X: offX, Y: 0.5, Z: 0.5}, {X: offX + 0.5, Y: 0.5, Z: 0.5},
+	}
+	farHull, err := mesh3d.ConvexMesh(farCube)
+	if err != nil {
+		t.Fatalf("ConvexMesh translated small cube: %v", err)
+	}
+	assertProceduralValid(t, "ConvexMesh translated small cube", farHull)
+	if _, _, _, euler, boundary, nonManifold, _ := meshTopology(farHull); boundary != 0 || nonManifold != 0 || euler != 2 {
+		t.Errorf("ConvexMesh translated small cube topology: euler=%d boundary=%d nonManifold=%d, want 2/0/0", euler, boundary, nonManifold)
+	}
+
+	// 8. Pole-seam UV test on Octahedron (has exact poles (0,±1,0) and seam at X=0, Z>=0):
+	// no triangle touching a pole should span > 0.5 in U.
+	octa, err := mesh3d.OctahedronMesh(1, 1)
+	if err != nil {
+		t.Fatalf("OctahedronMesh: %v", err)
+	}
+	for i := 0; i+2 < len(octa.Indices); i += 3 {
+		u0 := float64(octa.UVs[octa.Indices[i]].X)
+		u1 := float64(octa.UVs[octa.Indices[i+1]].X)
+		u2 := float64(octa.UVs[octa.Indices[i+2]].X)
+		span := max(u0, u1, u2) - min(u0, u1, u2)
+		if span > 0.55 {
+			t.Fatalf("Octahedron triangle %d UVs (%v, %v, %v) span %v across seam", i/3, u0, u1, u2, span)
 		}
 	}
 }

@@ -30,14 +30,16 @@ func LatheMesh(points []math3d.Vec2, segments int, opts LatheOptions) (Mesh, err
 	if err != nil {
 		return Mesh{}, err
 	}
-	if err := checkTriangleBudget(int64(segments)*int64(len(points)-1)*2, "lathe"); err != nil {
+	p1, ok1 := checkedMulU64(uint64(segments), uint64(len(points)-1))
+	tris, ok2 := checkedMulU64(p1, 2)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2, "lathe"); err != nil {
 		return Mesh{}, err
 	}
 
 	type profPt struct {
 		r, y float64
 	}
-	prof := make([]profPt, len(points))
+	prof := make([]profPt, 0, len(points))
 	hasPositiveR := false
 	for i, p := range points {
 		if !finite(p.X) || !finite(p.Y) {
@@ -49,7 +51,17 @@ func LatheMesh(points []math3d.Vec2, segments int, opts LatheOptions) (Mesh, err
 		if p.X > 0 {
 			hasPositiveR = true
 		}
-		prof[i] = profPt{r: float64(p.X), y: float64(p.Y)}
+		pt := profPt{r: float64(p.X), y: float64(p.Y)}
+		if len(prof) > 0 {
+			prev := prof[len(prof)-1]
+			if math.Hypot(pt.r-prev.r, pt.y-prev.y) <= 1e-12 {
+				continue
+			}
+		}
+		prof = append(prof, pt)
+	}
+	if len(prof) < 2 {
+		return Mesh{}, fmt.Errorf("%w: lathe profile requires at least 2 distinct points", ErrInvalidMesh)
 	}
 	if !hasPositiveR {
 		return Mesh{}, fmt.Errorf("%w: lathe profile requires at least one point with X > 0", ErrInvalidMesh)
@@ -187,7 +199,9 @@ func ParametricMesh(fn func(u, v float32) math3d.Vec3, slices, stacks int) (Mesh
 	if err := checkMinInt(stacks, 1, "parametric stacks"); err != nil {
 		return Mesh{}, err
 	}
-	if err := checkTriangleBudget(int64(slices)*int64(stacks)*2, "parametric"); err != nil {
+	p1, ok1 := checkedMulU64(uint64(slices), uint64(stacks))
+	tris, ok2 := checkedMulU64(p1, 2)
+	if err := checkTriangleBudgetU64(tris, ok1 && ok2, "parametric"); err != nil {
 		return Mesh{}, err
 	}
 
@@ -214,8 +228,10 @@ func ParametricMesh(fn func(u, v float32) math3d.Vec3, slices, stacks int) (Mesh
 	faceAcc := make([]vec3d, len(positions))
 	nonDegenerate := false
 	addTri := func(a, bb, c uint32) {
-		cross, _, ok := faceNormal64(positions[a], positions[bb], positions[c])
-		if ok {
+		pa, pb, pc := vec3ToD(positions[a]), vec3ToD(positions[bb]), vec3ToD(positions[c])
+		cross := pb.sub(pa).cross(pc.sub(pa))
+		l := cross.len()
+		if l > 0 && !math.IsNaN(l) && !math.IsInf(l, 0) {
 			nonDegenerate = true
 			faceAcc[a] = faceAcc[a].add(cross)
 			faceAcc[bb] = faceAcc[bb].add(cross)
@@ -302,7 +318,16 @@ func ParametricMesh(fn func(u, v float32) math3d.Vec3, slices, stacks int) (Mesh
 				z: 3*d0.z - 4*d1.z + d2.z,
 			}
 		}
-		return unitVec3d(du.cross(dv))
+		// Normalize tangent vectors individually (invariant to surface scale) before crossing.
+		duLen := du.len()
+		dvLen := dv.len()
+		if duLen <= 1e-30 || dvLen <= 1e-30 || math.IsNaN(duLen) || math.IsNaN(dvLen) || math.IsInf(duLen, 0) || math.IsInf(dvLen, 0) {
+			return vec3d{}, false
+		}
+		invU, invV := 1.0/duLen, 1.0/dvLen
+		duUnit := vec3d{x: du.x * invU, y: du.y * invU, z: du.z * invU}
+		dvUnit := vec3d{x: dv.x * invV, y: dv.y * invV, z: dv.z * invV}
+		return unitVec3d(duUnit.cross(dvUnit))
 	}
 
 	normals := make([]math3d.Vec3, len(positions))
@@ -328,7 +353,12 @@ func ParametricMesh(fn func(u, v float32) math3d.Vec3, slices, stacks int) (Mesh
 				n, ok = evalPartial(uProbe, vProbe)
 			}
 			if !ok {
-				n, ok = unitVec3d(faceAcc[idx])
+				fl := faceAcc[idx].len()
+				if fl > 1e-30 && !math.IsNaN(fl) && !math.IsInf(fl, 0) {
+					inv := 1.0 / fl
+					n = vec3d{x: faceAcc[idx].x * inv, y: faceAcc[idx].y * inv, z: faceAcc[idx].z * inv}
+					ok = true
+				}
 			}
 			if !ok {
 				n = vec3d{y: 1}
@@ -366,14 +396,27 @@ func ShapeMesh(outer []math3d.Vec2, holes [][]math3d.Vec2) (Mesh, error) {
 	return triangulateShapeMesh(outer2, holes2)
 }
 
+// maxShape2DDivisions bounds per-curve sampling subdivisions in [Shape2DMesh] to prevent unbounded allocations before triangulation.
+const maxShape2DDivisions = 4096
+
 // Shape2DMesh samples shape's outer contour and holes at divisions subdivisions per curved segment
 // and triangulates the result into a flat Mesh in the XY plane facing +Z with bounding-box UVs in [0, 1].
 func Shape2DMesh(shape *math2d.Shape2D, divisions int) (Mesh, error) {
 	if shape == nil {
 		return Mesh{}, fmt.Errorf("%w: shape is nil", ErrInvalidMesh)
 	}
-	if err := checkMinInt(divisions, 1, "shape divisions"); err != nil {
-		return Mesh{}, err
+	if divisions < 1 || divisions > maxShape2DDivisions {
+		return Mesh{}, fmt.Errorf("%w: shape divisions %d must be in [1, %d]", ErrInvalidMesh, divisions, maxShape2DDivisions)
+	}
+	// Bound total sampled points across outer contour and holes before allocating in ExtractPoints.
+	totalCurves := uint64(len(shape.Path().Curves()))
+	for _, h := range shape.Holes {
+		if h != nil {
+			totalCurves += uint64(len(h.Curves()))
+		}
+	}
+	if estPts, ok := checkedMulU64(totalCurves, uint64(divisions)); !ok || estPts > maxProceduralTriangles {
+		return Mesh{}, fmt.Errorf("%w: shape sampled point count exceeds limit %d", ErrInvalidMesh, maxProceduralTriangles)
 	}
 	outer, holes := shape.ExtractPoints(divisions)
 	return triangulateShapeMesh(outer, holes)
@@ -384,7 +427,7 @@ func triangulateShapeMesh(outer []math2d.Vec2, holes [][]math2d.Vec2) (Mesh, err
 	if err != nil {
 		return Mesh{}, fmt.Errorf("%w: %v", ErrInvalidMesh, err)
 	}
-	if err := checkTriangleBudget(int64(len(tris)), "shape"); err != nil {
+	if err := checkTriangleBudgetU64(uint64(len(tris)), true, "shape"); err != nil {
 		return Mesh{}, err
 	}
 
