@@ -356,7 +356,7 @@ func TestMaterialFromFile(t *testing.T) {
 }
 
 func TestMaterialFromFileShader(t *testing.T) {
-	m := scenemodel.MaterialFromFile(&resource.Material{Shader: "shaders/water.wgsl", Params: resource.ShaderParams{Scalars: map[string]float32{"gain": 2}, Textures: map[string]string{"noise": "textures/noise.png"}}, DoubleSided: true})
+	m := scenemodel.MaterialFromFile(&resource.Material{Shader: "shaders/water.wgsl", Params: resource.ShaderParams{Scalars: map[string]float32{"gain": 2}, Textures: map[string]resource.ShaderTexture{"noise": {Path: "textures/noise.png"}}}, DoubleSided: true})
 	if m.Shader != nil {
 		t.Fatalf("MaterialFromFile resolved shader %+v, want nil until Build resolves it", m.Shader)
 	}

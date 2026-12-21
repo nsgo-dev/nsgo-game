@@ -206,7 +206,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 				Vec3:     map[string][3]float32{"dir": {0, 1, 0}},
 				Vec4:     map[string][4]float32{"rect": {0, 0, 1, 1}},
 				Colors:   map[string]string{"edge": "#ffaa00"},
-				Textures: map[string]string{"noise": "textures/noise.png"},
+				Textures: map[string]resource.ShaderTexture{"noise": {Path: "textures/noise.png"}},
 			},
 		}
 		assertCloneEncodeAndIsolation(t, orig, func(c *resource.Material) {
@@ -216,7 +216,7 @@ func TestCloneEveryBuiltinKindAndPluginKind(t *testing.T) {
 			c.Params.Vec3["dir"] = [3]float32{1, 0, 0}
 			c.Params.Vec4["rect"] = [4]float32{1, 2, 3, 4}
 			c.Params.Colors["edge"] = "#000000"
-			c.Params.Textures["noise"] = "textures/changed.png"
+			c.Params.Textures["noise"] = resource.ShaderTexture{Path: "textures/changed.png"}
 		})
 	})
 

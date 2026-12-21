@@ -26,8 +26,8 @@ type ShaderParams struct {
 	Vec4 map[string][4]float32 `yaml:"vec4,omitempty"`
 	// Colors holds color uniforms as CSS colors parsed with core.ParseColor.
 	Colors map[string]string `yaml:"color,omitempty"`
-	// Textures holds texture uniforms as slash-separated image paths relative to the project root.
-	Textures map[string]string `yaml:"texture,omitempty"`
+	// Textures holds texture uniforms: each an image path relative to the project root, or a mapping with path and colorSpace (srgb to sample the image decoded to linear light).
+	Textures map[string]ShaderTexture `yaml:"texture,omitempty"`
 	// TexturePrecision keeps more than 8 bits per channel for the texture parameters it names, so a 16-bit PNG or an OpenEXR data texture reaches the shader unquantised: half (TexturePrecisionHalf) or float (TexturePrecisionFloat). A texture it does not name is uploaded as 8-bit RGBA.
 	TexturePrecision map[string]string `yaml:"texturePrecision,omitempty"`
 }
@@ -965,7 +965,7 @@ func (p *ShaderParams) isZero() bool {
 	return len(p.Scalars) == 0 && len(p.Vec2) == 0 && len(p.Vec3) == 0 && len(p.Vec4) == 0 && len(p.Colors) == 0 && len(p.Textures) == 0 && len(p.TexturePrecision) == 0
 }
 
-// validate checks that every parameter has a name used by one map only, numbers are finite, colors parse, texture paths stay inside the project and every texture precision names a texture parameter and a known precision. Names are checked in sorted order so the error is the same on every run.
+// validate checks that every parameter has a name used by one map only, numbers are finite, colors parse, texture paths stay inside the project with a known color space and every texture precision names a texture parameter and a known precision. Names are checked in sorted order so the error is the same on every run.
 func (p *ShaderParams) validate() error {
 	owner := map[string]string{}
 	check := func(kind string, names []string, value func(string) error) error {
@@ -1013,8 +1013,12 @@ func (p *ShaderParams) validate() error {
 		return err
 	}
 	if err := check("texture", slices.Sorted(maps.Keys(p.Textures)), func(n string) error {
-		if path := p.Textures[n]; !fs.ValidPath(path) || path == "." {
+		tex := p.Textures[n]
+		if path := tex.Path; !fs.ValidPath(path) || path == "." {
 			return loaderr.Errorf("params.texture."+n, "set each texture parameter to a slash-separated path relative to the project root", "resource: material shader texture parameter %q has invalid path %q", n, path)
+		}
+		if !tex.ColorSpace.valid() {
+			return loaderr.Errorf("params.texture."+n+".colorSpace", "set colorSpace to srgb or linear", "resource: material shader texture parameter %q has unknown color space %q", n, tex.ColorSpace)
 		}
 		return nil
 	}); err != nil {

@@ -231,7 +231,7 @@ func cloneMaterial(m resource.Material) resource.Material {
 		}
 	}
 	if m.Params.Textures != nil {
-		out.Params.Textures = make(map[string]string, len(m.Params.Textures))
+		out.Params.Textures = make(map[string]resource.ShaderTexture, len(m.Params.Textures))
 		for k, v := range m.Params.Textures {
 			out.Params.Textures[k] = v
 		}

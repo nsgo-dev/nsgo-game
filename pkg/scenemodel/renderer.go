@@ -231,7 +231,7 @@ const sceneEnvDeclWGSL = `
 struct SceneEnvUniform {
 	params: vec4<f32>,   // x=exposure, y=tonemap_op, z=has_dir_shadow, w=has_point_shadow
 	extra: vec4<f32>,    // x=has_spot_shadow, y=ShadingDepth near, z=ShadingDepth far, w=cascaded shadow strength (0 = single directional map)
-	viewport: vec4<f32>, // x=inv_viewport_w, y=inv_viewport_h, z=0, w=0
+	viewport: vec4<f32>, // x=inv_viewport_w, y=inv_viewport_h, z=sceneOutput bits for custom shaders, w=0
 }
 
 @group(1) @binding(3) var<uniform> fog: Fog;
@@ -3382,7 +3382,7 @@ func (r *Renderer) writeEnvUniform(dirShadow, ptShadow, spotShadow bool, depthNe
 	put(28, r.csmStrength)
 	put(32, invW)
 	put(36, invH)
-	put(40, 0)
+	put(40, float32(r.sceneOutputFlags(r.shading)))
 	put(44, 0)
 	r.dev.WriteBuffer(r.envBuf, 0, r.envScratch[:])
 }
@@ -6377,7 +6377,7 @@ func (r *Renderer) drawResolved(pass *gpu.RenderPass, st *drawState, rd render3d
 			}
 			st.bindFrameGroup(pass, r.frame.BindGroup())
 			pass.SetBindGroup(render3d.PBRDrawGroup, pd.group)
-			r.bindCustomDecals(pass, mat)
+			r.bindCustomExtraGroup(pass, mat)
 			if inst != nil {
 				inst.Draw(pass, mesh.gpu)
 			} else {
