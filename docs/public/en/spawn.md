@@ -19,8 +19,15 @@ points:
     x: 40
     "y": -16
 paths:
+  lane:
+    - x: 16
+      "y": 96
+    - x: 160
+      "y": 96
   road:
     - x: 16
+      "y": 48
+    - x: 160
       "y": 48
 waves:
   - name: opening
@@ -46,7 +53,10 @@ waves:
         interval: 0.8
         spawnAt:
           kind: path
-          name: road
+          names:
+            - road
+            - lane
+          pick: random
 curves:
   - name: endless
     budgets:
@@ -74,7 +84,7 @@ curves:
 - `version`: must be `1` (`spawn.CurrentVersion`).
 - `maxLive`: default maximum number of live enemies allowed at once, 1 or more.
 - `points`: optional map of named 2D spawn positions (`x`, `y`) referenced by `spawnAt.kind: point`.
-- `paths`: optional map of named waypoint lists whose first point is used by `spawnAt.kind: path`.
+- `paths`: optional map of named waypoint lists referenced by `spawnAt.kind: path`; spawns start at the first point and carry the whole list in `Spawn.Path`.
 - `waves`: optional list of timed, sequential (`allDead`), or player-called (`called`) waves.
 - `curves`: optional list of keyframed time-based spawn streams for endless modes.
 
@@ -98,8 +108,10 @@ When `spawnAt` is omitted on a group or curve, spawns are placed with `RingPosit
 
 - `kind: ring`: circle around `target` outside `view` by `margin` (`RingPosition`).
 - `kind: point`: a named point (`name` in top-level `points`) or an inline `point: {x, y}`, with optional `step: {x, y}` shifting the `k`-th spawn of the group by `(k * step.x, k * step.y)`.
-- `kind: path`: the first waypoint of a named path (`name` in top-level `paths`).
+- `kind: path`: the first waypoint of a named path (`name` in top-level `paths`); the spawn's `Path` holds all of the path's waypoints.
 - `kind: rectEdge`: a point on the perimeter of `rect` (or the stepped `view` rectangle when `rect` is omitted) expanded by `margin`, optionally restricted to `edge: top | bottom | left | right | any` (`RectEdgePosition`).
+
+To spread one group or curve over several entrances, `kind: point` and `kind: path` take `names: [a, b, c]` instead of `name`. `pick: cycle` (the default) places the `k`-th spawn at `names[k % len(names)]`; `pick: random` draws each location from the director's seeded stream, so the same seed repeats the same choices. Repeat a name to weight it. `names` does not combine with `name`, an inline `point`, or `step`.
 
 ### Endless curves (`curves`)
 
@@ -117,7 +129,7 @@ Each curve defines a piecewise-linear stream of spawns over run time:
 
 ## Running the director
 
-`Director.Step(dt, view, target)` advances elapsed time by `dt` seconds and returns due `Spawn` events (`Enemy`, `Position`, `Wave` — `-1` for curve spawns, `Curve` — `-1` for wave spawns, and `SpawnPoint`). A game that steps every frame should call `Director.AppendStep(dst, dt, view, target)` with a reused slice so fixed steps allocate nothing.
+`Director.Step(dt, view, target)` advances elapsed time by `dt` seconds and returns due `Spawn` events (`Enemy`, `Position`, `Wave` — `-1` for curve spawns, `Curve` — `-1` for wave spawns, `SpawnPoint` — the named point or path used, and `Path` — the waypoints of a path spawn, shared with the director and read-only). A game that steps every frame should call `Director.AppendStep(dst, dt, view, target)` with a reused slice so fixed steps allocate nothing.
 
 - **Live counts and caps**: every emitted spawn increments `Director.Live()` (and the wave's `WaveLive` and any budgeted enemy's `LiveKind`). Report deaths with `SetLive(n)`, `SetWaveLive(wave, n)`, and `SetLiveKind(enemy, n)` (`SetLive(0)` zeroes per-wave and per-kind counts and settles cleared waves).
 - **Runtime overrides**: `SetMaxLive(n)` overrides the document and curve caps at runtime (`0` restores the schedule's cap; `CurveMaxLive(i)` reports the active cap for curve `i`). `SetMaxPerStep(n)` caps spawns emitted per step so a refilled cap spreads across frames instead of bursting at once. `SkipDue()` drops all currently due spawns across waves and curves and returns how many it dropped. Both `MaxLive` override and `MaxPerStep` are runtime configuration and stay out of `Director.State`.

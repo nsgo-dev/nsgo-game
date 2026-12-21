@@ -24,7 +24,7 @@
       }
     },
     "paths": {
-      "description": "Paths declares named waypoint lists whose first point is used by SpawnAt specs with kind \"path\".",
+      "description": "Paths declares named waypoint lists referenced by SpawnAt specs with kind \"path\": spawns start at the first point and carry the whole list in Spawn.Path.",
       "type": "object",
       "additionalProperties": {
         "type": "array",
@@ -222,8 +222,24 @@
           "description": "Name references an entry in Document.Points (for kind \"point\") or Document.Paths (for kind \"path\").",
           "type": "string"
         },
+        "names": {
+          "description": "Names references several entries in Document.Points (for kind \"point\") or Document.Paths (for kind \"path\") instead of Name, chosen per spawn by Pick; a name may repeat to weight a random pick.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
+        "pick": {
+          "description": "Pick selects how Names chooses each spawn's location: \"cycle\" (default) or \"random\"; it applies only with Names.",
+          "type": "string",
+          "enum": [
+            "cycle",
+            "random"
+          ]
+        },
         "point": {
-          "description": "Point is an inline position for kind \"point\" when Name is omitted.",
+          "description": "Point is an inline position for kind \"point\" when Name and Names are omitted.",
           "allOf": [
             {
               "$ref": "#/definitions/Vec2"
@@ -231,7 +247,7 @@
           ]
         },
         "step": {
-          "description": "Step optionally shifts the k-th spawn of a group by (k * Step.X, k * Step.Y) for kind \"point\".",
+          "description": "Step optionally shifts the k-th spawn of a group by (k * Step.X, k * Step.Y) for kind \"point\" with Name or Point (not Names).",
           "allOf": [
             {
               "$ref": "#/definitions/Vec2"

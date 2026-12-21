@@ -4,7 +4,15 @@ points:
   gate:
     x: 40
     "y": -16
+  gate-b:
+    x: 200
+    "y": -16
 paths:
+  lane:
+    - x: 16
+      "y": 96
+    - x: 160
+      "y": 96
   road:
     - x: 16
       "y": 48
@@ -26,6 +34,15 @@ waves:
           step:
             x: 32
             "y": 0
+      - enemy: imp
+        count: 4
+        interval: 0.5
+        spawnAt:
+          kind: point
+          names:
+            - gate
+            - gate-b
+          pick: random
   - name: road-wave
     clear: called
     reward: bonus:35
@@ -36,6 +53,14 @@ waves:
         spawnAt:
           kind: path
           name: road
+      - enemy: wisp
+        count: 6
+        interval: 0.8
+        spawnAt:
+          kind: path
+          names:
+            - road
+            - lane
 curves:
   - name: endless
     budgets:

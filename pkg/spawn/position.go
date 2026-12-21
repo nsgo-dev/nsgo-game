@@ -75,14 +75,19 @@ func RectEdgePosition(s *random.Stream, rect Rect, margin float64, edge string) 
 	}
 }
 
-func (d *Director) resolvePosition(at *SpawnAt, ringRadius float64, spawnIndex int, view Rect, target Vec2) (Vec2, string) {
+// resolvePosition places the spawnIndex-th spawn of a group or curve and returns its position, the named point or path it used, and the path's waypoints for kind "path".
+func (d *Director) resolvePosition(at *SpawnAt, ringRadius float64, spawnIndex int, view Rect, target Vec2) (Vec2, string, []Vec2) {
 	if at == nil {
-		return RingPosition(d.stream, target, view, ringRadius), ""
+		return RingPosition(d.stream, target, view, ringRadius), "", nil
 	}
 	switch at.Kind {
 	case ShapeRing:
-		return RingPosition(d.stream, target, view, at.Margin), ""
+		return RingPosition(d.stream, target, view, at.Margin), "", nil
 	case ShapePoint:
+		if len(at.Names) > 0 {
+			name := d.pickName(at, spawnIndex)
+			return d.doc.Points[name], name, nil
+		}
 		var base Vec2
 		if at.Name != "" {
 			base = d.doc.Points[at.Name]
@@ -94,19 +99,33 @@ func (d *Director) resolvePosition(at *SpawnAt, ringRadius float64, spawnIndex i
 			base.X = detmath.MulAdd64(k, at.Step.X, base.X)
 			base.Y = detmath.MulAdd64(k, at.Step.Y, base.Y)
 		}
-		return base, at.Name
+		return base, at.Name, nil
 	case ShapePath:
-		if pts := d.doc.Paths[at.Name]; len(pts) > 0 {
-			return pts[0], at.Name
+		name := at.Name
+		if len(at.Names) > 0 {
+			name = d.pickName(at, spawnIndex)
 		}
-		return Vec2{}, at.Name
+		pts := d.doc.Paths[name]
+		if len(pts) == 0 {
+			return Vec2{}, name, nil
+		}
+		// The full slice expression keeps an append by the game from writing into the director's copy.
+		return pts[0], name, pts[:len(pts):len(pts)]
 	case ShapeRectEdge:
 		r := view
 		if at.Rect != nil {
 			r = *at.Rect
 		}
-		return RectEdgePosition(d.stream, r, at.Margin, at.Edge), ""
+		return RectEdgePosition(d.stream, r, at.Margin, at.Edge), "", nil
 	default:
-		return RingPosition(d.stream, target, view, ringRadius), ""
+		return RingPosition(d.stream, target, view, ringRadius), "", nil
 	}
+}
+
+// pickName chooses the entry of at.Names for the spawnIndex-th spawn: in turn for PickCycle, or one draw from the director's stream for PickRandom.
+func (d *Director) pickName(at *SpawnAt, spawnIndex int) string {
+	if at.Pick == PickRandom {
+		return at.Names[d.stream.Intn(len(at.Names))]
+	}
+	return at.Names[spawnIndex%len(at.Names)]
 }
