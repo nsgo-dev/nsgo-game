@@ -134,10 +134,31 @@ layers:
 | `tipWidth` | A strand's width at its tip in meters, 0 or more; 0, a pointed tip, when omitted. |
 | `rootColor`, `tipColor` | sRGB colors, `#rrggbb` or `#rrggbbaa`, at the root and at the tip; the color is interpolated linearly along the strand. |
 | `segments` | How many segments make up a strand, from 1 to 16; 4 when omitted. |
-| `droop` | From 0 to 1: bends each strand toward the object's local −Y as a parabola along its length. |
-| `normalJitter` | From 0 to 1: tilts each strand randomly away from the surface normal. |
+| `droop` | From 0 to 1: bends each strand toward the object's local −Y as a parabola along its length, so it turns with the object. |
+| `normalJitter` | From 0 to 1: tilts each strand randomly away from the surface normal, or from the combed direction. |
+| `comb` | `[x, y, z]`: the part tangent to the surface is added to the unit normal, so `[1, 0, 0]` tilts a strand on top of a sphere 45° toward +X and a longer vector lays it flatter. |
+| `combSpace` | `object` (default): `comb` is in the object's local axes. `tangent`: x follows the UV tangent (U growing), y the bitangent (V growing), z the normal; needs UVs. |
+| `gravity` | From 0 to 1: bends like `droop`, toward the scene's −Y as the object is oriented when the scene is built. |
+| `densityMap` | Keeps each strand with the probability its sampled value gives, so black grows none and `count` is what an all-white map keeps. |
+| `lengthMap` | Multiplies each strand's length by its sampled value; 0 grows none. |
+| `clump` | `count` (1 to 200000) and `strength` (above 0, at most 1): the first `count` strands are guides, and every other strand's points move toward the nearest-rooted guide's by `strength` times their fraction of the way to the tip. |
+| `visibilityRange` | Version 4. The strands' own camera-distance range, with the fields of the object's `visibilityRange`, replacing it for the strands only; `{fade: disabled}` alone draws them at every distance. |
 
-Validation refuses `fur` in a version 1 scene, on an object without `mesh` or `model`, with an unknown field, or with a value outside these ranges, and the returned `sceneformat.FieldError` carries the path to the field, such as `layers`, `0`, `objects`, `1`, `fur`, `count`. An override replaces an object's `fur` whole.
+A mask is `{image: textures/fur.png, channel: g}`, a PNG or JPEG sampled bilinearly at each root's UV, repeating, channel `r` (default), `g`, `b` or `a` as stored; or `{channel: vertex.r}` (`vertex.g`, `vertex.b`, `vertex.a`), the mesh's linear vertex colors interpolated at the root. An image needs a resolver that is an `ImageResolver`, such as `Assets`, and image masks and `combSpace: tangent` need UVs, and vertex masks vertex colors, on every part of the mesh; `Build` reports the field otherwise. Grooming is as deterministic as the scatter, and array copies share one set of strands unless `gravity` bends each copy its own way.
+
+```yaml
+fur:
+  count: 30000
+  length: 0.08
+  comb: [0, 0, -0.6]
+  gravity: 0.3
+  densityMap: {image: textures/fox_fur.png, channel: r}
+  lengthMap: {channel: vertex.a}
+  clump: {count: 800, strength: 0.5}
+  visibilityRange: {end: 12, endMargin: 2, fade: self}
+```
+
+Validation refuses `fur` in a version 1 scene, `fur.visibilityRange` before version 4, `fur` on an object without `mesh` or `model`, an unknown field, or a value outside these ranges, and the returned `sceneformat.FieldError` carries the path to the field, such as `layers`, `0`, `objects`, `1`, `fur`, `count`. An override replaces an object's `fur` whole.
 
 ## LOD levels and occluders (#904)
 

@@ -134,10 +134,31 @@ layers:
 | `tipWidth` | 毛发尖端的宽度（米），不小于 0；省略时为 0，即尖头。 |
 | `rootColor`、`tipColor` | 根部和尖端的 sRGB 颜色，`#rrggbb` 或 `#rrggbbaa`；沿毛发线性插值。 |
 | `segments` | 每根毛发的分段数，1 到 16；省略时为 4。 |
-| `droop` | 0 到 1：让每根毛发沿长度以抛物线向对象局部 −Y 方向弯曲。 |
-| `normalJitter` | 0 到 1：让每根毛发随机偏离表面法线。 |
+| `droop` | 0 到 1：让每根毛发沿长度以抛物线向对象局部 −Y 方向弯曲，因此随对象一起转动。 |
+| `normalJitter` | 0 到 1：让每根毛发随机偏离表面法线，或偏离梳理后的方向。 |
+| `comb` | `[x, y, z]`：其中与表面相切的部分加到单位法线上，因此 `[1, 0, 0]` 让球顶的毛发向 +X 倾斜 45°，向量越长毛发越贴伏。 |
+| `combSpace` | `object`（默认）：`comb` 位于对象局部坐标轴。`tangent`：x 沿 UV 切线（U 增大方向），y 沿副切线（V 增大方向），z 沿法线；需要 UV。 |
+| `gravity` | 0 到 1：像 `droop` 一样弯曲，但朝向构建场景时按对象朝向换算出的场景 −Y。 |
+| `densityMap` | 按采样值作为概率保留每根毛发，因此黑色处不长毛，`count` 是全白遮罩保留的根数。 |
+| `lengthMap` | 将每根毛发的长度乘以采样值；为 0 时不生长。 |
+| `clump` | `count`（1 到 200000）与 `strength`（大于 0，至多 1）：前 `count` 根毛发作为引导，其余每根毛发的各点按 `strength` 乘以其从根到尖的比例，向根部最近的引导毛发的对应点靠拢。 |
+| `visibilityRange` | 版本 4。毛发自身的相机距离范围，字段与对象的 `visibilityRange` 相同，只对毛发替换对象的范围；单独写 `{fade: disabled}` 表示在任何距离都绘制。 |
 
-在版本 1 场景中、在没有 `mesh` 或 `model` 的对象上、带有未知字段或取值超出上述范围的 `fur` 都会被校验拒绝，返回的 `sceneformat.FieldError` 带有字段路径，例如 `layers`、`0`、`objects`、`1`、`fur`、`count`。覆盖项会整体替换对象的 `fur`。
+遮罩写作 `{image: textures/fur.png, channel: g}`，即在每个根部的 UV 处双线性采样、重复平铺的 PNG 或 JPEG，通道为 `r`（默认）、`g`、`b` 或 `a`，按存储值读取；或写作 `{channel: vertex.r}`（`vertex.g`、`vertex.b`、`vertex.a`），即在根部插值的网格线性顶点色。图像需要作为 `ImageResolver` 的解析器（例如 `Assets`），图像遮罩与 `combSpace: tangent` 要求网格的每个部分都有 UV，顶点遮罩要求都有顶点色，否则 `Build` 会报告对应字段。梳理与散布同样确定，阵列副本共享同一组毛发，除非 `gravity` 让每个副本各自弯曲。
+
+```yaml
+fur:
+  count: 30000
+  length: 0.08
+  comb: [0, 0, -0.6]
+  gravity: 0.3
+  densityMap: {image: textures/fox_fur.png, channel: r}
+  lengthMap: {channel: vertex.a}
+  clump: {count: 800, strength: 0.5}
+  visibilityRange: {end: 12, endMargin: 2, fade: self}
+```
+
+在版本 1 场景中的 `fur`、版本 4 之前的 `fur.visibilityRange`、在没有 `mesh` 或 `model` 的对象上的 `fur`、未知字段或取值超出上述范围都会被校验拒绝，返回的 `sceneformat.FieldError` 带有字段路径，例如 `layers`、`0`、`objects`、`1`、`fur`、`count`。覆盖项会整体替换对象的 `fur`。
 
 ## LOD 级别与遮挡体（#904）
 

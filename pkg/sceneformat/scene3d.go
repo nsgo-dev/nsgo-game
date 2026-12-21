@@ -2045,23 +2045,23 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 		if version < 4 {
 			return fieldErr(vp, "sceneformat: %s: visibilityRange needs version 4, not %d", where, version)
 		}
-		for _, nv := range []namedFloat{
-			{"begin", vr.Begin},
-			{"end", vr.End},
-			{"beginMargin", vr.BeginMargin},
-			{"endMargin", vr.EndMargin},
-		} {
-			if !isFinite(nv.value) || nv.value < 0 {
-				return fieldErr(at(vp, nv.name), "sceneformat: %s visibilityRange %s %v must be finite and non-negative", where, nv.name, nv.value)
-			}
+		if err := validateVisibilityRange(vp, where, vr); err != nil {
+			return err
 		}
-		if vr.End > 0 && vr.End < vr.Begin {
-			return fieldErr(at(vp, "end"), "sceneformat: %s visibilityRange end %v must be >= begin %v", where, vr.End, vr.Begin)
-		}
-		switch vr.Fade {
-		case "", VisibilityFadeDisabled, VisibilityFadeSelf, VisibilityFadeDependencies:
-		default:
-			return fieldErr(at(vp, "fade"), "sceneformat: %s visibilityRange fade %q is invalid (want disabled, self or dependencies)", where, vr.Fade)
+	}
+	return nil
+}
+
+// validateVisibilityRange checks the distances and fade mode of vr at path vp.
+func validateVisibilityRange(vp []string, where string, vr *VisibilityRangeDoc) error {
+	for _, nv := range []namedFloat{
+		{"begin", vr.Begin},
+		{"end", vr.End},
+		{"beginMargin", vr.BeginMargin},
+		{"endMargin", vr.EndMargin},
+	} {
+		if !isFinite(nv.value) || nv.value < 0 {
+			return fieldErr(at(vp, nv.name), "sceneformat: %s visibilityRange %s %v must be finite and non-negative", where, nv.name, nv.value)
 		}
 		if vr.Parent != "" {
 			if vr.Fade != VisibilityFadeDependencies {
@@ -2077,6 +2077,14 @@ func validateObjectVisibility(version int, p []string, where string, o *ObjectDo
 				return fieldErr(at(vp, "endMargin"), "sceneformat: %s visibilityRange endMargin cannot be set with parent %q, whose beginMargin it takes", where, vr.Parent)
 			}
 		}
+	}
+	if vr.End > 0 && vr.End < vr.Begin {
+		return fieldErr(at(vp, "end"), "sceneformat: %s visibilityRange end %v must be >= begin %v", where, vr.End, vr.Begin)
+	}
+	switch vr.Fade {
+	case "", VisibilityFadeDisabled, VisibilityFadeSelf, VisibilityFadeDependencies:
+	default:
+		return fieldErr(at(vp, "fade"), "sceneformat: %s visibilityRange fade %q is invalid (want disabled, self or dependencies)", where, vr.Fade)
 	}
 	return nil
 }
