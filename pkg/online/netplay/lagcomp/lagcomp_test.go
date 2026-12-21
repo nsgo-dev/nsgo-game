@@ -576,10 +576,14 @@ func TestLagCompensator2DShapesShapeCastOverlapAndMultiHitbox(t *testing.T) {
 		t.Fatalf("multi-hitbox torso ray = %+v, want Entity=2 T=0.4", torsoHits)
 	}
 
-	// ShapeCast2D sweeps a circle into Entity 2's interpolated circle (center X=5, R=1) at tick 1.5.
+	// ShapeCast2D sweeps a circle (R=1 from X=0 by dx=10, reaching X=11) into Entity 2's
+	// interpolated circle (center X=5, R=1 -> Fraction=0.3) and touches Entity 3's
+	// interpolated box polygon (center X=12, W=2, left edge X=11 -> Fraction=1.0) at tick 1.5.
 	_, scHits := l.ShapeCast2D(1, 1, 0.5, 1, physics.CircleShape(physics.Circle{X: 0, Y: 0, R: 1}), 10, 0)
-	if len(scHits) != 1 || scHits[0].Entity != 2 || math.Abs(float64(scHits[0].Hit.Fraction)-0.3) > 1e-4 {
-		t.Fatalf("ShapeCast2D = %+v, want Entity=2 Fraction=0.3", scHits)
+	if len(scHits) != 2 ||
+		scHits[0].Entity != 2 || math.Abs(float64(scHits[0].Hit.Fraction)-0.3) > 1e-4 ||
+		scHits[1].Entity != 3 || math.Abs(float64(scHits[1].Hit.Fraction)-1.0) > 1e-4 {
+		t.Fatalf("ShapeCast2D = %+v, want [Entity=2 Fraction=0.3, Entity=3 Fraction=1.0]", scHits)
 	}
 
 	// Overlap2D melee swing hits interpolated Entity 2 (X=5, R=1).

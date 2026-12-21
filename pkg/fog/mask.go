@@ -89,15 +89,15 @@ func floatToU8(v float32) uint8 {
 	if v >= 1 {
 		return 255
 	}
-	return uint8(v*255.0 + 0.5)
+	return uint8(float32(v*255.0) + 0.5)
 }
 
 func blendFogColor(unseen, explored premulRGBA, expF, visF float32) (r, g, b, a uint8) {
 	invVis := 1 - visF
-	rf := (unseen.r + (explored.r-unseen.r)*expF) * invVis
-	gf := (unseen.g + (explored.g-unseen.g)*expF) * invVis
-	bf := (unseen.b + (explored.b-unseen.b)*expF) * invVis
-	af := (unseen.a + (explored.a-unseen.a)*expF) * invVis
+	rf := (unseen.r + float32((explored.r-unseen.r)*expF)) * invVis
+	gf := (unseen.g + float32((explored.g-unseen.g)*expF)) * invVis
+	bf := (unseen.b + float32((explored.b-unseen.b)*expF)) * invVis
+	af := (unseen.a + float32((explored.a-unseen.a)*expF)) * invVis
 	A := floatToU8(af)
 	R := min(floatToU8(rf), A)
 	G := min(floatToU8(gf), A)
@@ -182,10 +182,10 @@ func blurRGBA(img *image.RGBA, kernel []float32, scratch []float32) []float32 {
 				}
 				wt := kernel[k+r]
 				off := rowPix + sx*4
-				sr += float32(pix[off]) * wt
-				sg += float32(pix[off+1]) * wt
-				sb += float32(pix[off+2]) * wt
-				sa += float32(pix[off+3]) * wt
+				sr += float32(float32(pix[off]) * wt)
+				sg += float32(float32(pix[off+1]) * wt)
+				sb += float32(float32(pix[off+2]) * wt)
+				sa += float32(float32(pix[off+3]) * wt)
 			}
 			out := rowTmp + x*4
 			scratch[out] = sr
@@ -209,10 +209,10 @@ func blurRGBA(img *image.RGBA, kernel []float32, scratch []float32) []float32 {
 				}
 				wt := kernel[k+r]
 				off := (sy*w + x) * 4
-				sr += scratch[off] * wt
-				sg += scratch[off+1] * wt
-				sb += scratch[off+2] * wt
-				sa += scratch[off+3] * wt
+				sr += float32(scratch[off] * wt)
+				sg += float32(scratch[off+1] * wt)
+				sb += float32(scratch[off+2] * wt)
+				sa += float32(scratch[off+3] * wt)
 			}
 			a := clampByte(sa)
 			rv := min(clampByte(sr), a)
@@ -245,7 +245,7 @@ func stepFade(cur, target float32, mode FadeMode, speed, dt float64) (float32, b
 	}
 	var next float64
 	if mode == FadeLinear {
-		step := speed * dt
+		step := float64(speed * dt)
 		if math.IsInf(step, 0) || step >= math.Abs(diff) {
 			return target, true
 		}
@@ -256,7 +256,7 @@ func stepFade(cur, target float32, mode FadeMode, speed, dt float64) (float32, b
 		}
 	} else {
 		factor := 1 - math.Exp(-speed*dt)
-		next = float64(cur) + diff*factor
+		next = float64(cur) + float64(diff*factor)
 	}
 	if next < 0 {
 		next = 0
@@ -724,10 +724,10 @@ func (m *FogMask) ensureProjectionTable() []int32 {
 	invH := float64(wb.Size.Height) / float64(m.maskH)
 	ox, oy := float64(wb.Origin.X), float64(wb.Origin.Y)
 	for py := range m.maskH {
-		wy := oy + (float64(py)+0.5)*invH
+		wy := oy + float64((float64(py)+0.5)*invH)
 		rowOff := py * m.maskW
 		for px := range m.maskW {
-			wx := ox + (float64(px)+0.5)*invW
+			wx := ox + float64((float64(px)+0.5)*invW)
 			col, row, ok := f.CellAt(core.Point{X: core.Points(wx), Y: core.Points(wy)})
 			if ok {
 				table[rowOff+px] = int32(f.index(col, row))

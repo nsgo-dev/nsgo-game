@@ -475,7 +475,7 @@ func (f *Fog) makeFovCone(s Source) (fovCone, bool) {
 	if !isFinite32(s.Angle) {
 		return fovCone{}, false
 	}
-	half := float64(s.Spread) * 0.5
+	half := float64(float64(s.Spread) * 0.5)
 	fy, fx := math.Sincos(float64(s.Angle))
 	cosMin := math.Cos(min(half+coneAngleEps, math.Pi))
 	c := fovCone{
@@ -519,11 +519,11 @@ func (c *fovCone) contains(col, row int) bool {
 		dx = float64(p.X) - c.originWX
 		dy = float64(p.Y) - c.originWY
 	}
-	distSq := dx*dx + dy*dy
+	distSq := float64(dx*dx) + float64(dy*dy)
 	if distSq == 0 {
 		return true
 	}
-	return dx*c.fx+dy*c.fy >= c.cosMin*math.Sqrt(distSq)
+	return float64(dx*c.fx)+float64(dy*c.fy) >= c.cosMin*math.Sqrt(distSq)
 }
 
 // see sets in vis every cell s can see.

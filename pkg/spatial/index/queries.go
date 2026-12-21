@@ -187,7 +187,7 @@ func (sh *Hash[ID]) QueryRayFirst(origin, dir Point, maxDist float64) (ID, float
 				if !ok {
 					break
 				}
-				if hasBest && tMin > bestT+1e-11*max(sh.cellSize, math.Abs(bestT)) {
+				if hasBest && tMin > bestT+float64(1e-11*max(sh.cellSize, math.Abs(bestT))) {
 					break
 				}
 				if bIdx, exists := sh.cellToBucket[cellKey{cx, cy}]; exists {
