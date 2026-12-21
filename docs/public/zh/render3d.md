@@ -1505,10 +1505,11 @@ pass.SetBindGroup(render3d.ShadowGroup, shadowMap.BindGroup())
 terrainMesh.Draw(pass)
 ```
 
-- **纹理数组布局**：`GPUTerrainMaterial` 将各层反照率（sRGB）、切线空间法线以及打包的高度/粗糙度/金属度贴图装入三张 `gpu.Dim2DArray` 纹理数组（`TerrainAlbedoArrayBinding`、`TerrainNormalArrayBinding`、`TerrainMRHeightArrayBinding`），连同两张 RGBA 权重图一起绑定在 `TerrainMaterialGroup`（group 2）。片元着色器仅占用 5 个纹理槽位（加阴影为 6 个），在 WebGL 2 / GLES 3 上均留有充裕余量，且 1–8 层共享单一管线布局。
+- **纹理数组布局**：`GPUTerrainMaterial` 将各层反照率（sRGB）、切线空间法线以及打包的高度/粗糙度/金属度贴图装入三张 `gpu.Dim2DArray` 纹理数组（`TerrainAlbedoArrayBinding`、`TerrainNormalArrayBinding`、`TerrainMRHeightArrayBinding`），连同两张 RGBA 权重图与两张可选宏观变化贴图（`TerrainMacroAlbedoBinding`、`TerrainMacroNormalBinding`）一起绑定在 `TerrainMaterialGroup`（group 2）。片元着色器仅占用 7 个纹理槽位（加阴影为 8 个），在 WebGL 2 / GLES 3 上均留有充裕余量，且 1–8 层共享单一管线布局。
+- **随机去平铺与远距宏观混合**：设置 `TerrainLayer.StochasticAntiTiling`（及可选 `StochasticScale`）可开启基于六边形网格的 3 采样哈希旋转/偏移贴图采样，使用显式解析旋转梯度（`textureSampleGrad`）和切线空间法线逆旋转消除大面积重复网格感。配置 `TerrainMaterial.Macro`（`DefaultTerrainMacro()`）可在 `[StartDistance, EndDistance]` 距离区间内将各层 UV 平滑过渡到更粗粒度的 `MacroUVScale`（`EvaluateTerrainMacroFactor`），并支持叠加覆盖整块地形的 `VariationAlbedoImage` 与 `VariationNormalImage`。
 - **光照、阴影、雾效与 HDR**：`NewTerrainMaterialPipeline` 按选项编译 `TerrainMaterialWGSL`、`TerrainMaterialShadowWGSL`（`ShadowLayout`）、`TerrainMaterialCSMWGSL`（`CSMLayout`）或 `TerrainMaterialFogWGSL`（`FogLayout`），并支持配合 `HDRTarget` / `ToneMapPass` 的 `LinearOutput` 变体。
-- **动态更新与 CPU 参考**：调用 `UpdateUniforms` 可原地更新变换矩阵、高度混合对比度、三平面参数或各层因子与平铺比例而不重建纹理；调用 `UpdateSplatMaps` 可原地上传重新绘制的权重图；`EvaluateTerrainMaterial` 提供与 WGSL 着色器一致的纯 Go CPU 参考求值器。
-- **直接从 `*.terrain.yaml` 加载**：`TerrainMaterialFromDoc(fsys, doc)` 自动解码打包 RGBA `splatMaps` 或逐层灰度 `weightMap` PNG，解析可选的 `resource.Material` 材质资源及显式 PBR 覆盖项，并返回可直接交给 `NewGPUTerrainMaterial` 的已校验 `TerrainMaterial`；`MeshFromTerrainMesh` 可将 `world3d.TerrainMesh` 区块直接转换为 `render3d.Mesh`。
+- **动态更新与 CPU 参考**：调用 `UpdateUniforms` 可原地更新变换矩阵、高度混合对比度、三平面/宏观参数或各层因子与平铺比例而不重建纹理；调用 `UpdateSplatMaps` 可原地上传重新绘制的权重图；`EvaluateTerrainMaterial`（支持 `SampleMaterialTextures: true` 直接按层贴图、随机去平铺与宏观混合求值）提供与 WGSL 着色器一致的纯 Go CPU 参考求值器。
+- **直接从 `*.terrain.yaml` 加载**：`TerrainMaterialFromDoc(fsys, doc)` 自动解码打包 RGBA `splatMaps` 或逐层灰度 `weightMap` PNG，解析可选的 `resource.Material` 材质资源、各层 `stochastic` / `macroUVScale` 配置、`macro` 宏观变化贴图及显式 PBR 覆盖项，并返回可直接交给 `NewGPUTerrainMaterial` 的已校验 `TerrainMaterial`；`MeshFromTerrainMesh` 可将 `world3d.TerrainMesh` 区块直接转换为 `render3d.Mesh`。
 
 ## 深度测试 GPU 公告板、Sprite3D、AnimatedSprite3D 与 Label3D
 

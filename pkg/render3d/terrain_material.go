@@ -28,8 +28,9 @@ const (
 
 	// TerrainMaterialUniformSize is the byte size of struct TerrainMaterialUniforms
 	// in [TerrainMaterialBindingsWGSL]: model (64) + normal_matrix (64) + params (16)
-	// + triplanar_params (16) + 8 × TerrainLayerUniform (8 × 48 = 384) = 544 bytes.
-	TerrainMaterialUniformSize = 64 + 64 + 16 + 16 + MaxTerrainLayers*48
+	// + triplanar_params (16) + macro_params (16) + macro_var_params (16) +
+	// 8 × TerrainLayerUniform (8 × 64 = 512) = 704 bytes.
+	TerrainMaterialUniformSize = 64 + 64 + 16 + 16 + 16 + 16 + MaxTerrainLayers*64
 
 	// Binding indices inside [TerrainMaterialGroup] declared by
 	// [TerrainMaterialBindGroupLayout] and [TerrainMaterialBindingsWGSL].
@@ -41,15 +42,23 @@ const (
 	TerrainNormalArrayBinding   uint32 = 5
 	TerrainMRHeightArrayBinding uint32 = 6
 	TerrainLayerSamplerBinding  uint32 = 7
+	TerrainMacroAlbedoBinding   uint32 = 8
+	TerrainMacroNormalBinding   uint32 = 9
 )
 
-// Default terrain layer and triplanar constants.
+// Default terrain layer, triplanar, stochastic, and macro detail constants.
 const (
-	DefaultTerrainRoughness      float32 = 0.85
-	DefaultTerrainTriplanarSlope float32 = 0.70
-	DefaultTerrainTriplanarBlend float32 = 0.15
-	DefaultTerrainTriplanarSharp float32 = 4.0
-	DefaultTerrainTriplanarScale float32 = 0.25
+	DefaultTerrainRoughness              float32 = 0.85
+	DefaultTerrainTriplanarSlope         float32 = 0.70
+	DefaultTerrainTriplanarBlend         float32 = 0.15
+	DefaultTerrainTriplanarSharp         float32 = 4.0
+	DefaultTerrainTriplanarScale         float32 = 0.25
+	DefaultTerrainStochasticScale        float32 = 1.0
+	DefaultTerrainMacroUVScale           float32 = 0.25
+	DefaultTerrainMacroStartDistance     float32 = 25.0
+	DefaultTerrainMacroEndDistance       float32 = 120.0
+	DefaultTerrainMacroBlendWeight       float32 = 0.65
+	DefaultTerrainMacroVariationStrength float32 = 0.50
 )
 
 // ErrInvalidTerrainMaterial is wrapped by validation and construction errors
@@ -77,6 +86,16 @@ type TerrainLayer struct {
 	NormalScale            float32
 	UVScale                math3d.Vec2
 	HeightBias             float32
+	// StochasticAntiTiling enables per-layer 3-tap hex-grid stochastic texture
+	// bombing (hash-rotated and offset UVs with analytically rotated gradients
+	// and tangent-space normal un-rotation) to eliminate grid tiling repetition.
+	StochasticAntiTiling bool
+	// StochasticScale scales the hex-grid cell density relative to tiled layer
+	// UV space when StochasticAntiTiling is true (0 defaults to 1.0).
+	StochasticScale float32
+	// MacroUVScale optionally overrides the distance-blended macro UV tiling
+	// multiplier for this layer. Zero components default to UVScale * TerrainMacro.UVScale.
+	MacroUVScale math3d.Vec2
 }
 
 // DefaultTerrainLayer returns a [TerrainLayer] initialized with natural
@@ -104,6 +123,102 @@ func (l TerrainLayer) effectiveUVScale() math3d.Vec2 {
 		sy = 1
 	}
 	return math3d.Vec2{X: sx, Y: sy}
+}
+
+func (l TerrainLayer) effectiveStochasticScale() float32 {
+	if !l.StochasticAntiTiling {
+		return 0
+	}
+	if l.StochasticScale == 0 {
+		return DefaultTerrainStochasticScale
+	}
+	return l.StochasticScale
+}
+
+func (l TerrainLayer) effectiveMacroUVScale(mc TerrainMacro) math3d.Vec2 {
+	base := l.effectiveUVScale()
+	mult := mc.normalized().UVScale
+	mx := l.MacroUVScale.X
+	if mx == 0 {
+		mx = base.X * mult
+	}
+	my := l.MacroUVScale.Y
+	if my == 0 {
+		my = base.Y * mult
+	}
+	return math3d.Vec2{X: mx, Y: my}
+}
+
+// TerrainMacro configures distance-blended macro/micro detail scaling and
+// optional terrain-wide macro color and normal variation textures to eliminate
+// distant tiling repetition across open-world hillsides.
+type TerrainMacro struct {
+	// Enabled activates distance-blended macro UV sampling and optional macro variation maps.
+	Enabled bool
+	// UVScale is the default multiplier applied to each layer's UVScale to derive
+	// its macro UV scale when the layer's MacroUVScale is zero (0 defaults to 0.25).
+	UVScale float32
+	// StartDistance is the camera distance in world units where macro detail begins
+	// blending in (0 defaults to 25.0 when EndDistance is also 0).
+	StartDistance float32
+	// EndDistance is the camera distance in world units where macro detail reaches
+	// full BlendWeight (0 defaults to 120.0).
+	EndDistance float32
+	// BlendWeight is the maximum macro blend weight in [0, 1] reached at EndDistance
+	// (0 defaults to 0.65).
+	BlendWeight float32
+	// VariationUVScale is the tiling multiplier for VariationAlbedoImage and
+	// VariationNormalImage across terrain [0, 1] UVs (zero components default to 1).
+	VariationUVScale math3d.Vec2
+	// VariationAlbedoImage is an optional sRGB macro color variation texture
+	// blended multiplicatively across the terrain surface.
+	VariationAlbedoImage image.Image
+	// VariationNormalImage is an optional linear tangent-space macro normal
+	// variation texture perturbed onto the blended terrain normal.
+	VariationNormalImage image.Image
+	// VariationStrength controls the influence of VariationAlbedoImage and
+	// VariationNormalImage in [0, 1] (0 defaults to 0.5 when a variation image is set).
+	VariationStrength float32
+}
+
+// DefaultTerrainMacro returns recommended distance macro/micro blending
+// settings for open-world terrain (25 m to 120 m fade, 0.25× macro scale,
+// 0.65 peak blend weight).
+func DefaultTerrainMacro() TerrainMacro {
+	return TerrainMacro{
+		Enabled:          true,
+		UVScale:          DefaultTerrainMacroUVScale,
+		StartDistance:    DefaultTerrainMacroStartDistance,
+		EndDistance:      DefaultTerrainMacroEndDistance,
+		BlendWeight:      DefaultTerrainMacroBlendWeight,
+		VariationUVScale: math3d.Vec2{X: 1, Y: 1},
+	}
+}
+
+func (mc TerrainMacro) normalized() TerrainMacro {
+	out := mc
+	if out.UVScale == 0 {
+		out.UVScale = DefaultTerrainMacroUVScale
+	}
+	if out.StartDistance == 0 && out.EndDistance == 0 {
+		out.StartDistance = DefaultTerrainMacroStartDistance
+		out.EndDistance = DefaultTerrainMacroEndDistance
+	} else if out.EndDistance == 0 {
+		out.EndDistance = DefaultTerrainMacroEndDistance
+	}
+	if out.BlendWeight == 0 {
+		out.BlendWeight = DefaultTerrainMacroBlendWeight
+	}
+	if out.VariationUVScale.X == 0 {
+		out.VariationUVScale.X = 1
+	}
+	if out.VariationUVScale.Y == 0 {
+		out.VariationUVScale.Y = 1
+	}
+	if out.VariationStrength == 0 && (out.VariationAlbedoImage != nil || out.VariationNormalImage != nil) {
+		out.VariationStrength = DefaultTerrainMacroVariationStrength
+	}
+	return out
 }
 
 // TerrainTriplanar configures slope-driven triplanar projection on steep
@@ -169,6 +284,8 @@ type TerrainMaterial struct {
 	HeightBlendContrast float32
 	// Triplanar configures slope-driven triplanar projection on steep terrain faces.
 	Triplanar TerrainTriplanar
+	// Macro configures distance-blended macro/micro detail scaling and optional macro variation textures.
+	Macro TerrainMacro
 	// LayerTextureSize optionally sets the square texel width and height of the
 	// GPU 2D texture arrays backing the layer maps. When 0, the size is inferred
 	// from the first non-nil layer image (or 1 when all layers are solid colors).
@@ -199,6 +316,45 @@ func (m TerrainMaterial) Validate() error {
 	}
 	if m.Triplanar.Scale != 0 && (!finite(m.Triplanar.Scale) || m.Triplanar.Scale <= 0) {
 		return fmt.Errorf("%w: Triplanar.Scale = %v must be finite and > 0", ErrInvalidTerrainMaterial, m.Triplanar.Scale)
+	}
+	if m.Macro.UVScale != 0 && (!finite(m.Macro.UVScale) || m.Macro.UVScale <= 0) {
+		return fmt.Errorf("%w: Macro.UVScale = %v must be finite and > 0", ErrInvalidTerrainMaterial, m.Macro.UVScale)
+	}
+	if !finite(m.Macro.StartDistance) || m.Macro.StartDistance < 0 {
+		return fmt.Errorf("%w: Macro.StartDistance = %v must be finite and >= 0", ErrInvalidTerrainMaterial, m.Macro.StartDistance)
+	}
+	if m.Macro.EndDistance != 0 && (!finite(m.Macro.EndDistance) || m.Macro.EndDistance <= 0) {
+		return fmt.Errorf("%w: Macro.EndDistance = %v must be finite and > 0", ErrInvalidTerrainMaterial, m.Macro.EndDistance)
+	}
+	if m.Macro.StartDistance > 0 || m.Macro.EndDistance > 0 {
+		mcNorm := m.Macro.normalized()
+		if mcNorm.EndDistance <= mcNorm.StartDistance {
+			return fmt.Errorf("%w: Macro.EndDistance (%v) must be > Macro.StartDistance (%v)", ErrInvalidTerrainMaterial, mcNorm.EndDistance, mcNorm.StartDistance)
+		}
+	}
+	if !finite(m.Macro.BlendWeight) || m.Macro.BlendWeight < 0 || m.Macro.BlendWeight > 1 {
+		return fmt.Errorf("%w: Macro.BlendWeight = %v must be finite in [0, 1]", ErrInvalidTerrainMaterial, m.Macro.BlendWeight)
+	}
+	if m.Macro.VariationUVScale.X != 0 && (!finite(m.Macro.VariationUVScale.X) || m.Macro.VariationUVScale.X <= 0) {
+		return fmt.Errorf("%w: Macro.VariationUVScale.X = %v must be finite and > 0", ErrInvalidTerrainMaterial, m.Macro.VariationUVScale.X)
+	}
+	if m.Macro.VariationUVScale.Y != 0 && (!finite(m.Macro.VariationUVScale.Y) || m.Macro.VariationUVScale.Y <= 0) {
+		return fmt.Errorf("%w: Macro.VariationUVScale.Y = %v must be finite and > 0", ErrInvalidTerrainMaterial, m.Macro.VariationUVScale.Y)
+	}
+	if !finite(m.Macro.VariationStrength) || m.Macro.VariationStrength < 0 || m.Macro.VariationStrength > 1 {
+		return fmt.Errorf("%w: Macro.VariationStrength = %v must be finite in [0, 1]", ErrInvalidTerrainMaterial, m.Macro.VariationStrength)
+	}
+	if m.Macro.VariationAlbedoImage != nil {
+		b := m.Macro.VariationAlbedoImage.Bounds()
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return fmt.Errorf("%w: Macro.VariationAlbedoImage has empty bounds %v", ErrInvalidTerrainMaterial, b)
+		}
+	}
+	if m.Macro.VariationNormalImage != nil {
+		b := m.Macro.VariationNormalImage.Bounds()
+		if b.Dx() <= 0 || b.Dy() <= 0 {
+			return fmt.Errorf("%w: Macro.VariationNormalImage has empty bounds %v", ErrInvalidTerrainMaterial, b)
+		}
 	}
 	if m.LayerTextureSize < 0 {
 		return fmt.Errorf("%w: LayerTextureSize = %d must be >= 0", ErrInvalidTerrainMaterial, m.LayerTextureSize)
@@ -238,6 +394,15 @@ func (m TerrainMaterial) Validate() error {
 		}
 		if !finite(l.HeightBias) || l.HeightBias < -1 || l.HeightBias > 1 {
 			return fmt.Errorf("%w: Layers[%d].HeightBias = %v must be finite in [-1, 1]", ErrInvalidTerrainMaterial, i, l.HeightBias)
+		}
+		if l.StochasticScale != 0 && (!finite(l.StochasticScale) || l.StochasticScale <= 0) {
+			return fmt.Errorf("%w: Layers[%d].StochasticScale = %v must be finite and > 0", ErrInvalidTerrainMaterial, i, l.StochasticScale)
+		}
+		if l.MacroUVScale.X != 0 && (!finite(l.MacroUVScale.X) || l.MacroUVScale.X <= 0) {
+			return fmt.Errorf("%w: Layers[%d].MacroUVScale.X = %v must be finite and > 0", ErrInvalidTerrainMaterial, i, l.MacroUVScale.X)
+		}
+		if l.MacroUVScale.Y != 0 && (!finite(l.MacroUVScale.Y) || l.MacroUVScale.Y <= 0) {
+			return fmt.Errorf("%w: Layers[%d].MacroUVScale.Y = %v must be finite and > 0", ErrInvalidTerrainMaterial, i, l.MacroUVScale.Y)
 		}
 		for kind, img := range map[string]image.Image{
 			"AlbedoImage":            l.AlbedoImage,
@@ -309,9 +474,35 @@ func (m TerrainMaterial) EncodeUniforms(dst []byte) []byte {
 	putF32(dst[152:156], tp.Scale)
 	putF32(dst[156:160], hasSplat1)
 
+	mc := m.Macro.normalized()
+	macroEnabled := float32(0)
+	if mc.Enabled {
+		macroEnabled = 1
+	}
+	putF32(dst[160:164], macroEnabled)
+	putF32(dst[164:168], mc.StartDistance)
+	putF32(dst[168:172], mc.EndDistance)
+	putF32(dst[172:176], clamp01f(mc.BlendWeight))
+
+	varAlbStrength := float32(0)
+	varNormStrength := float32(0)
+	if mc.Enabled {
+		vs := clamp01f(mc.VariationStrength)
+		if m.Macro.VariationAlbedoImage != nil {
+			varAlbStrength = vs
+		}
+		if m.Macro.VariationNormalImage != nil {
+			varNormStrength = vs
+		}
+	}
+	putF32(dst[176:180], mc.VariationUVScale.X)
+	putF32(dst[180:184], mc.VariationUVScale.Y)
+	putF32(dst[184:188], varAlbStrength)
+	putF32(dst[188:192], varNormStrength)
+
 	for i := range layerCount {
 		l := m.Layers[i]
-		off := 160 + i*48
+		off := 192 + i*64
 		putF32(dst[off+0:off+4], l.BaseColorFactor[0])
 		putF32(dst[off+4:off+8], l.BaseColorFactor[1])
 		putF32(dst[off+8:off+12], l.BaseColorFactor[2])
@@ -334,12 +525,18 @@ func (m TerrainMaterial) EncodeUniforms(dst []byte) []byte {
 		putF32(dst[off+32:off+36], uv.X)
 		putF32(dst[off+36:off+40], uv.Y)
 		putF32(dst[off+40:off+44], hasHeight)
-		putF32(dst[off+44:off+48], 0)
+		putF32(dst[off+44:off+48], l.effectiveStochasticScale())
+
+		macroUV := l.effectiveMacroUVScale(m.Macro)
+		putF32(dst[off+48:off+52], macroUV.X)
+		putF32(dst[off+52:off+56], macroUV.Y)
+		putF32(dst[off+56:off+60], 0)
+		putF32(dst[off+60:off+64], 0)
 	}
 	return dst
 }
 
-// AppendUniformData appends m's 544-byte uniform block to dst without
+// AppendUniformData appends m's 704-byte uniform block to dst without
 // allocating when dst has sufficient spare capacity.
 func (m TerrainMaterial) AppendUniformData(dst []byte) []byte {
 	start := len(dst)
@@ -358,6 +555,8 @@ func (m TerrainMaterial) AppendUniformData(dst []byte) []byte {
 //   - binding 5: normal texture_2d_array<f32> (linear RGBA8)
 //   - binding 6: metallic-roughness-height texture_2d_array<f32> (R=height, G=roughness, B=metallic)
 //   - binding 7: layer sampler (linear repeat)
+//   - binding 8: macro albedo variation texture_2d<f32> (sRGB RGBA8)
+//   - binding 9: macro normal variation texture_2d<f32> (linear RGBA8)
 func TerrainMaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindGroupLayout, error) {
 	if dev == nil {
 		return nil, gpu.Error{Code: gpu.ErrDeviceLost, Message: "render3d: nil device"}
@@ -373,6 +572,8 @@ func TerrainMaterialBindGroupLayout(cx *core.Scope, dev *gpu.Device) (*gpu.BindG
 			{Binding: TerrainNormalArrayBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 			{Binding: TerrainMRHeightArrayBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 			{Binding: TerrainLayerSamplerBinding, Visibility: gpu.StageFragment, Type: gpu.BindingSampler},
+			{Binding: TerrainMacroAlbedoBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
+			{Binding: TerrainMacroNormalBinding, Visibility: gpu.StageFragment, Type: gpu.BindingTexture},
 		},
 	})
 }
@@ -400,6 +601,8 @@ type GPUTerrainMaterial struct {
 	normalArr   *gpu.Texture
 	mrHeightArr *gpu.Texture
 	layerSamp   *GPUSampler
+	macroAlbedo *GPUTexture
+	macroNormal *GPUTexture
 	group       *gpu.BindGroup
 	material    TerrainMaterial
 	arrWidth    uint32
@@ -694,6 +897,40 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 		uploadArrayLayerWithMips(dev, g.mrHeightArr, uint32(i), mrhPix, arrW, arrH, mipLevels, false)
 	}
 
+	uploadMacroTex := func(img image.Image, defRGBA [4]byte, srgb bool, suffix string) (*GPUTexture, error) {
+		if img != nil {
+			return UploadTexture(cx, dev, img, TextureUpload{
+				Label:    label + suffix,
+				SRGB:     srgb,
+				Mipmaps:  opts.Mipmaps,
+				Retained: opts.Retained,
+			})
+		}
+		fmtVal := gpu.FormatRGBA8Unorm
+		if srgb {
+			fmtVal = gpu.FormatRGBA8UnormSRGB
+		}
+		return UploadTexturePixels(cx, dev, PixelBuffer{
+			Width:  1,
+			Height: 1,
+			Format: fmtVal,
+			Pixels: defRGBA[:],
+		}, TextureUpload{
+			Label:    label + suffix,
+			SRGB:     srgb,
+			Mipmaps:  false,
+			Retained: opts.Retained,
+		})
+	}
+	g.macroAlbedo, err = uploadMacroTex(m.Macro.VariationAlbedoImage, [4]byte{255, 255, 255, 255}, true, ".macro_albedo")
+	if err != nil {
+		return cleanup(err)
+	}
+	g.macroNormal, err = uploadMacroTex(m.Macro.VariationNormalImage, [4]byte{128, 128, 255, 255}, false, ".macro_normal")
+	if err != nil {
+		return cleanup(err)
+	}
+
 	g.group, err = dev.CreateBindGroupDesc(cx, gpu.BindGroupDesc{
 		Label:  label,
 		Layout: g.layout,
@@ -706,6 +943,8 @@ func NewGPUTerrainMaterial(cx *core.Scope, dev *gpu.Device, m TerrainMaterial, o
 			{Binding: TerrainNormalArrayBinding, Texture: g.normalArr},
 			{Binding: TerrainMRHeightArrayBinding, Texture: g.mrHeightArr},
 			{Binding: TerrainLayerSamplerBinding, Sampler: g.layerSamp.Sampler()},
+			{Binding: TerrainMacroAlbedoBinding, Texture: g.macroAlbedo.Texture()},
+			{Binding: TerrainMacroNormalBinding, Texture: g.macroNormal.Texture()},
 		},
 	})
 	if err != nil {
@@ -813,7 +1052,7 @@ func (g *GPUTerrainMaterial) ByteSize() uint64 {
 	if g.uniforms != nil {
 		total += g.uniforms.Size()
 	}
-	total += g.splat0.ByteSize() + g.splat1.ByteSize()
+	total += g.splat0.ByteSize() + g.splat1.ByteSize() + g.macroAlbedo.ByteSize() + g.macroNormal.ByteSize()
 	// 3 RGBA8 2D array textures of identical dimensions and mip chain.
 	var perArr uint64
 	w, h := uint64(g.arrWidth), uint64(g.arrHeight)
@@ -833,6 +1072,7 @@ func (g *GPUTerrainMaterial) Valid() bool {
 		g.uniforms != nil && g.uniforms.Valid() &&
 		g.splat0.Valid() && g.splat1.Valid() &&
 		g.splatSamp.Valid() && g.layerSamp.Valid() &&
+		g.macroAlbedo.Valid() && g.macroNormal.Valid() &&
 		g.albedoArr != nil && g.albedoArr.Valid() &&
 		g.normalArr != nil && g.normalArr.Valid() &&
 		g.mrHeightArr != nil && g.mrHeightArr.Valid() &&
@@ -848,6 +1088,12 @@ func (g *GPUTerrainMaterial) Close() error {
 	var err error
 	if g.group != nil {
 		err = errors.Join(err, g.group.Close())
+	}
+	if g.macroNormal != nil {
+		err = errors.Join(err, g.macroNormal.Close())
+	}
+	if g.macroAlbedo != nil {
+		err = errors.Join(err, g.macroAlbedo.Close())
 	}
 	if g.mrHeightArr != nil {
 		err = errors.Join(err, g.mrHeightArr.Close())
@@ -1014,13 +1260,14 @@ func NewTerrainMaterialPipeline(cx *core.Scope, dev *gpu.Device, camLayout, ligh
 }
 
 // TerrainMaterialBindingsWGSL declares the [TerrainMaterialGroup] (@group(2))
-// uniform buffer, splat maps, 2D texture arrays, samplers, and portable helper
-// functions (with every helper declared before its callers for MSL/WGSL
-// compatibility).
+// uniform buffer, splat maps, 2D texture arrays, macro variation textures,
+// samplers, and portable helper functions (with every helper declared before
+// its callers for MSL/WGSL compatibility).
 const TerrainMaterialBindingsWGSL = `struct TerrainLayerUniform {
 	color_metallic: vec4<f32>,
 	pbr_params: vec4<f32>,
 	uv_params: vec4<f32>,
+	macro_uv_params: vec4<f32>,
 }
 
 struct TerrainMaterialUniforms {
@@ -1028,7 +1275,16 @@ struct TerrainMaterialUniforms {
 	normal_matrix: mat4x4<f32>,
 	params: vec4<f32>,
 	triplanar_params: vec4<f32>,
+	macro_params: vec4<f32>,
+	macro_var_params: vec4<f32>,
 	layers: array<TerrainLayerUniform, 8>,
+}
+
+struct TerrainHexGrid {
+	v0: vec2<f32>,
+	v1: vec2<f32>,
+	v2: vec2<f32>,
+	w: vec3<f32>,
 }
 
 @group(2) @binding(0) var<uniform> terrain: TerrainMaterialUniforms;
@@ -1039,6 +1295,8 @@ struct TerrainMaterialUniforms {
 @group(2) @binding(5) var terrain_normal_arr: texture_2d_array<f32>;
 @group(2) @binding(6) var terrain_mrh_arr: texture_2d_array<f32>;
 @group(2) @binding(7) var terrain_layer_samp: sampler;
+@group(2) @binding(8) var terrain_macro_albedo_tex: texture_2d<f32>;
+@group(2) @binding(9) var terrain_macro_normal_tex: texture_2d<f32>;
 
 fn terrain_splat_weight(s0: vec4<f32>, s1: vec4<f32>, idx: u32) -> f32 {
 	if (idx == 0u) {
@@ -1096,6 +1354,189 @@ fn terrain_triplanar_weights(geom_n: vec3<f32>, sharpness: f32) -> vec3<f32> {
 	let pw = pow(an, vec3<f32>(sh, sh, sh));
 	let sum = max(pw.x + pw.y + pw.z, 1e-6);
 	return pw / sum;
+}
+
+fn terrain_camera_distance(world_pos: vec3<f32>) -> f32 {
+	if (camera.eye.w > 0.5) {
+		return length(camera.eye.xyz - world_pos);
+	}
+	let view_pos = camera.view * vec4<f32>(world_pos, 1.0);
+	return max(-view_pos.z, 0.0);
+}
+
+fn terrain_macro_factor(cam_dist: f32, enabled: f32, start_d: f32, end_d: f32, blend_w: f32) -> f32 {
+	if (enabled <= 0.5 || blend_w <= 0.0) {
+		return 0.0;
+	}
+	let span = max(end_d - start_d, 1e-4);
+	let t = clamp((cam_dist - start_d) / span, 0.0, 1.0);
+	let s = t * t * (3.0 - 2.0 * t);
+	return s * clamp(blend_w, 0.0, 1.0);
+}
+
+fn terrain_stochastic_hash(p: vec2<f32>) -> vec3<f32> {
+	let q = p + vec2<f32>(17.0, 31.0);
+	var p3 = fract(vec3<f32>(q.x, q.y, q.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
+	let d = dot(p3, vec3<f32>(p3.y, p3.z, p3.x) + vec3<f32>(33.33, 33.33, 33.33));
+	p3 = p3 + vec3<f32>(d, d, d);
+	return fract((vec3<f32>(p3.x, p3.x, p3.y) + vec3<f32>(p3.y, p3.z, p3.z)) * vec3<f32>(p3.z, p3.y, p3.x));
+}
+
+fn terrain_hex_grid(uv: vec2<f32>, scale: f32) -> TerrainHexGrid {
+	let p = uv * scale;
+	let grid = vec2<f32>(p.x - p.y * 0.57735027, p.y * 1.15470054);
+	let cell = floor(grid);
+	let f = grid - cell;
+
+	var out: TerrainHexGrid;
+	var bw = vec3<f32>(0.0, 0.0, 0.0);
+	if (f.x + f.y < 1.0) {
+		out.v0 = cell;
+		out.v1 = cell + vec2<f32>(1.0, 0.0);
+		out.v2 = cell + vec2<f32>(0.0, 1.0);
+		bw = vec3<f32>(1.0 - f.x - f.y, f.x, f.y);
+	} else {
+		out.v0 = cell + vec2<f32>(1.0, 1.0);
+		out.v1 = cell + vec2<f32>(1.0, 0.0);
+		out.v2 = cell + vec2<f32>(0.0, 1.0);
+		bw = vec3<f32>(f.x + f.y - 1.0, 1.0 - f.y, 1.0 - f.x);
+	}
+	let sw = bw * bw;
+	let w_sum = max(sw.x + sw.y + sw.z, 1e-6);
+	out.w = sw / w_sum;
+	return out;
+}
+
+fn terrain_sample_layer_albedo(
+	uv: vec2<f32>,
+	duv_dx: vec2<f32>,
+	duv_dy: vec2<f32>,
+	lyr_idx: i32,
+	stoch_scale: f32,
+) -> vec3<f32> {
+	if (stoch_scale <= 0.0) {
+		return textureSampleGrad(terrain_albedo_arr, terrain_layer_samp, uv, lyr_idx, duv_dx, duv_dy).rgb;
+	}
+	let hg = terrain_hex_grid(uv, stoch_scale);
+	let h0 = terrain_stochastic_hash(hg.v0);
+	let h1 = terrain_stochastic_hash(hg.v1);
+	let h2 = terrain_stochastic_hash(hg.v2);
+
+	let a0 = h0.z * 6.2831853;
+	let c0 = cos(a0);
+	let s0 = sin(a0);
+	let uv0 = vec2<f32>(c0 * uv.x - s0 * uv.y, s0 * uv.x + c0 * uv.y) + h0.xy;
+	let dx0 = vec2<f32>(c0 * duv_dx.x - s0 * duv_dx.y, s0 * duv_dx.x + c0 * duv_dx.y);
+	let dy0 = vec2<f32>(c0 * duv_dy.x - s0 * duv_dy.y, s0 * duv_dy.x + c0 * duv_dy.y);
+
+	let a1 = h1.z * 6.2831853;
+	let c1 = cos(a1);
+	let s1 = sin(a1);
+	let uv1 = vec2<f32>(c1 * uv.x - s1 * uv.y, s1 * uv.x + c1 * uv.y) + h1.xy;
+	let dx1 = vec2<f32>(c1 * duv_dx.x - s1 * duv_dx.y, s1 * duv_dx.x + c1 * duv_dx.y);
+	let dy1 = vec2<f32>(c1 * duv_dy.x - s1 * duv_dy.y, s1 * duv_dy.x + c1 * duv_dy.y);
+
+	let a2 = h2.z * 6.2831853;
+	let c2 = cos(a2);
+	let s2 = sin(a2);
+	let uv2 = vec2<f32>(c2 * uv.x - s2 * uv.y, s2 * uv.x + c2 * uv.y) + h2.xy;
+	let dx2 = vec2<f32>(c2 * duv_dx.x - s2 * duv_dx.y, s2 * duv_dx.x + c2 * duv_dx.y);
+	let dy2 = vec2<f32>(c2 * duv_dy.x - s2 * duv_dy.y, s2 * duv_dy.x + c2 * duv_dy.y);
+
+	let t0 = textureSampleGrad(terrain_albedo_arr, terrain_layer_samp, uv0, lyr_idx, dx0, dy0).rgb;
+	let t1 = textureSampleGrad(terrain_albedo_arr, terrain_layer_samp, uv1, lyr_idx, dx1, dy1).rgb;
+	let t2 = textureSampleGrad(terrain_albedo_arr, terrain_layer_samp, uv2, lyr_idx, dx2, dy2).rgb;
+	return t0 * hg.w.x + t1 * hg.w.y + t2 * hg.w.z;
+}
+
+fn terrain_sample_layer_mrh(
+	uv: vec2<f32>,
+	duv_dx: vec2<f32>,
+	duv_dy: vec2<f32>,
+	lyr_idx: i32,
+	stoch_scale: f32,
+) -> vec4<f32> {
+	if (stoch_scale <= 0.0) {
+		return textureSampleGrad(terrain_mrh_arr, terrain_layer_samp, uv, lyr_idx, duv_dx, duv_dy);
+	}
+	let hg = terrain_hex_grid(uv, stoch_scale);
+	let h0 = terrain_stochastic_hash(hg.v0);
+	let h1 = terrain_stochastic_hash(hg.v1);
+	let h2 = terrain_stochastic_hash(hg.v2);
+
+	let a0 = h0.z * 6.2831853;
+	let c0 = cos(a0);
+	let s0 = sin(a0);
+	let uv0 = vec2<f32>(c0 * uv.x - s0 * uv.y, s0 * uv.x + c0 * uv.y) + h0.xy;
+	let dx0 = vec2<f32>(c0 * duv_dx.x - s0 * duv_dx.y, s0 * duv_dx.x + c0 * duv_dx.y);
+	let dy0 = vec2<f32>(c0 * duv_dy.x - s0 * duv_dy.y, s0 * duv_dy.x + c0 * duv_dy.y);
+
+	let a1 = h1.z * 6.2831853;
+	let c1 = cos(a1);
+	let s1 = sin(a1);
+	let uv1 = vec2<f32>(c1 * uv.x - s1 * uv.y, s1 * uv.x + c1 * uv.y) + h1.xy;
+	let dx1 = vec2<f32>(c1 * duv_dx.x - s1 * duv_dx.y, s1 * duv_dx.x + c1 * duv_dx.y);
+	let dy1 = vec2<f32>(c1 * duv_dy.x - s1 * duv_dy.y, s1 * duv_dy.x + c1 * duv_dy.y);
+
+	let a2 = h2.z * 6.2831853;
+	let c2 = cos(a2);
+	let s2 = sin(a2);
+	let uv2 = vec2<f32>(c2 * uv.x - s2 * uv.y, s2 * uv.x + c2 * uv.y) + h2.xy;
+	let dx2 = vec2<f32>(c2 * duv_dx.x - s2 * duv_dx.y, s2 * duv_dx.x + c2 * duv_dx.y);
+	let dy2 = vec2<f32>(c2 * duv_dy.x - s2 * duv_dy.y, s2 * duv_dy.x + c2 * duv_dy.y);
+
+	let t0 = textureSampleGrad(terrain_mrh_arr, terrain_layer_samp, uv0, lyr_idx, dx0, dy0);
+	let t1 = textureSampleGrad(terrain_mrh_arr, terrain_layer_samp, uv1, lyr_idx, dx1, dy1);
+	let t2 = textureSampleGrad(terrain_mrh_arr, terrain_layer_samp, uv2, lyr_idx, dx2, dy2);
+	return t0 * hg.w.x + t1 * hg.w.y + t2 * hg.w.z;
+}
+
+fn terrain_sample_layer_normal(
+	uv: vec2<f32>,
+	duv_dx: vec2<f32>,
+	duv_dy: vec2<f32>,
+	lyr_idx: i32,
+	stoch_scale: f32,
+) -> vec3<f32> {
+	if (stoch_scale <= 0.0) {
+		return textureSampleGrad(terrain_normal_arr, terrain_layer_samp, uv, lyr_idx, duv_dx, duv_dy).xyz;
+	}
+	let hg = terrain_hex_grid(uv, stoch_scale);
+	let h0 = terrain_stochastic_hash(hg.v0);
+	let h1 = terrain_stochastic_hash(hg.v1);
+	let h2 = terrain_stochastic_hash(hg.v2);
+
+	let a0 = h0.z * 6.2831853;
+	let c0 = cos(a0);
+	let s0 = sin(a0);
+	let uv0 = vec2<f32>(c0 * uv.x - s0 * uv.y, s0 * uv.x + c0 * uv.y) + h0.xy;
+	let dx0 = vec2<f32>(c0 * duv_dx.x - s0 * duv_dx.y, s0 * duv_dx.x + c0 * duv_dx.y);
+	let dy0 = vec2<f32>(c0 * duv_dy.x - s0 * duv_dy.y, s0 * duv_dy.x + c0 * duv_dy.y);
+
+	let a1 = h1.z * 6.2831853;
+	let c1 = cos(a1);
+	let s1 = sin(a1);
+	let uv1 = vec2<f32>(c1 * uv.x - s1 * uv.y, s1 * uv.x + c1 * uv.y) + h1.xy;
+	let dx1 = vec2<f32>(c1 * duv_dx.x - s1 * duv_dx.y, s1 * duv_dx.x + c1 * duv_dx.y);
+	let dy1 = vec2<f32>(c1 * duv_dy.x - s1 * duv_dy.y, s1 * duv_dy.x + c1 * duv_dy.y);
+
+	let a2 = h2.z * 6.2831853;
+	let c2 = cos(a2);
+	let s2 = sin(a2);
+	let uv2 = vec2<f32>(c2 * uv.x - s2 * uv.y, s2 * uv.x + c2 * uv.y) + h2.xy;
+	let dx2 = vec2<f32>(c2 * duv_dx.x - s2 * duv_dx.y, s2 * duv_dx.x + c2 * duv_dx.y);
+	let dy2 = vec2<f32>(c2 * duv_dy.x - s2 * duv_dy.y, s2 * duv_dy.x + c2 * duv_dy.y);
+
+	let n0 = textureSampleGrad(terrain_normal_arr, terrain_layer_samp, uv0, lyr_idx, dx0, dy0).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+	let n1 = textureSampleGrad(terrain_normal_arr, terrain_layer_samp, uv1, lyr_idx, dx1, dy1).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+	let n2 = textureSampleGrad(terrain_normal_arr, terrain_layer_samp, uv2, lyr_idx, dx2, dy2).xyz * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+
+	// Un-rotate each tap's tangent-space XY normal back by -angle so shading stays consistent.
+	let u0 = vec3<f32>(c0 * n0.x + s0 * n0.y, -s0 * n0.x + c0 * n0.y, n0.z);
+	let u1 = vec3<f32>(c1 * n1.x + s1 * n1.y, -s1 * n1.x + c1 * n1.y, n1.z);
+	let u2 = vec3<f32>(c2 * n2.x + s2 * n2.y, -s2 * n2.x + c2 * n2.y, n2.z);
+	let blended = normalize(u0 * hg.w.x + u1 * hg.w.y + u2 * hg.w.z);
+	return blended * 0.5 + vec3<f32>(0.5, 0.5, 0.5);
 }
 
 fn terrain_perturb_normal(
@@ -1213,6 +1654,14 @@ fn fs_main(in: TerrainVertexOut) -> @location(0) vec4<f32> {
 	let tri_scale = terrain.triplanar_params.z;
 	let tri_factor = terrain_triplanar_factor(geom_n, tri_enabled, terrain.params.z, terrain.params.w);
 	let tw = terrain_triplanar_weights(geom_n, terrain.triplanar_params.y);
+	let cam_dist = terrain_camera_distance(in.world_pos);
+	let macro_factor = terrain_macro_factor(
+		cam_dist,
+		terrain.macro_params.x,
+		terrain.macro_params.y,
+		terrain.macro_params.z,
+		terrain.macro_params.w,
+	);
 
 	var splat1_masked = vec4<f32>(0.0, 0.0, 0.0, 0.0);
 	if (terrain.triplanar_params.w > 0.5) {
@@ -1259,16 +1708,30 @@ fn fs_main(in: TerrainVertexOut) -> @location(0) vec4<f32> {
 			let lyr = terrain.layers[i];
 			let lyr_idx = i32(i);
 			let uv_scale = lyr.uv_params.xy;
+			let stoch_scale = lyr.uv_params.w;
 			let planar_uv = in.uv * uv_scale;
-			var h_val = textureSample(terrain_mrh_arr, terrain_layer_samp, planar_uv, lyr_idx).x;
+			let p_dx = duv1 * uv_scale;
+			let p_dy = duv2 * uv_scale;
+			var h_val = terrain_sample_layer_mrh(planar_uv, p_dx, p_dy, lyr_idx, stoch_scale).x;
+			if (macro_factor > 0.0) {
+				let m_scale = lyr.macro_uv_params.xy;
+				let h_macro = terrain_sample_layer_mrh(in.uv * m_scale, duv1 * m_scale, duv2 * m_scale, lyr_idx, stoch_scale).x;
+				h_val = mix(h_val, h_macro, macro_factor);
+			}
 			if (tri_enabled > 0.5) {
 				let ts = uv_scale * tri_scale;
 				let uv_x = vec2<f32>(in.world_pos.z, -in.world_pos.y) * ts;
 				let uv_y = vec2<f32>(in.world_pos.x, in.world_pos.z) * ts;
 				let uv_z = vec2<f32>(in.world_pos.x, -in.world_pos.y) * ts;
-				let hx = textureSample(terrain_mrh_arr, terrain_layer_samp, uv_x, lyr_idx).x;
-				let hy = textureSample(terrain_mrh_arr, terrain_layer_samp, uv_y, lyr_idx).x;
-				let hz = textureSample(terrain_mrh_arr, terrain_layer_samp, uv_z, lyr_idx).x;
+				let dx_x = vec2<f32>(dp1.z, -dp1.y) * ts;
+				let dy_x = vec2<f32>(dp2.z, -dp2.y) * ts;
+				let dx_y = vec2<f32>(dp1.x, dp1.z) * ts;
+				let dy_y = vec2<f32>(dp2.x, dp2.z) * ts;
+				let dx_z = vec2<f32>(dp1.x, -dp1.y) * ts;
+				let dy_z = vec2<f32>(dp2.x, -dp2.y) * ts;
+				let hx = terrain_sample_layer_mrh(uv_x, dx_x, dy_x, lyr_idx, stoch_scale).x;
+				let hy = terrain_sample_layer_mrh(uv_y, dx_y, dy_y, lyr_idx, stoch_scale).x;
+				let hz = terrain_sample_layer_mrh(uv_z, dx_z, dy_z, lyr_idx, stoch_scale).x;
 				let h_tri = hx * tw.x + hy * tw.y + hz * tw.z;
 				h_val = mix(h_val, h_tri, tri_factor);
 			}
@@ -1321,15 +1784,35 @@ fn fs_main(in: TerrainVertexOut) -> @location(0) vec4<f32> {
 		let lyr = terrain.layers[i];
 		let lyr_idx = i32(i);
 		let uv_scale = lyr.uv_params.xy;
+		let stoch_scale = lyr.uv_params.w;
 		let planar_uv = in.uv * uv_scale;
+		let p_dx = duv1 * uv_scale;
+		let p_dy = duv2 * uv_scale;
 
-		var alb_s = textureSample(terrain_albedo_arr, terrain_layer_samp, planar_uv, lyr_idx).rgb;
-		var mrh_s = textureSample(terrain_mrh_arr, terrain_layer_samp, planar_uv, lyr_idx);
-		let norm_p_s = textureSample(terrain_normal_arr, terrain_layer_samp, planar_uv, lyr_idx).xyz;
+		var alb_s = terrain_sample_layer_albedo(planar_uv, p_dx, p_dy, lyr_idx, stoch_scale);
+		var mrh_s = terrain_sample_layer_mrh(planar_uv, p_dx, p_dy, lyr_idx, stoch_scale);
+		var norm_p_s = terrain_sample_layer_normal(planar_uv, p_dx, p_dy, lyr_idx, stoch_scale);
+
+		if (macro_factor > 0.0) {
+			let m_scale = lyr.macro_uv_params.xy;
+			let macro_uv = in.uv * m_scale;
+			let m_dx = duv1 * m_scale;
+			let m_dy = duv2 * m_scale;
+			let m_alb = terrain_sample_layer_albedo(macro_uv, m_dx, m_dy, lyr_idx, stoch_scale);
+			let m_mrh = terrain_sample_layer_mrh(macro_uv, m_dx, m_dy, lyr_idx, stoch_scale);
+			alb_s = mix(alb_s, m_alb, macro_factor);
+			mrh_s = mix(mrh_s, m_mrh, macro_factor);
+			if (lyr.pbr_params.w > 0.5) {
+				let m_norm = terrain_sample_layer_normal(macro_uv, m_dx, m_dy, lyr_idx, stoch_scale);
+				let u_micro = norm_p_s * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+				let u_macro = m_norm * 2.0 - vec3<f32>(1.0, 1.0, 1.0);
+				norm_p_s = normalize(mix(u_micro, u_macro, macro_factor)) * 0.5 + vec3<f32>(0.5, 0.5, 0.5);
+			}
+		}
 
 		var lyr_n = geom_n;
 		if (lyr.pbr_params.w > 0.5) {
-			lyr_n = terrain_perturb_normal(geom_n, dp1, dp2, duv1 * uv_scale, duv2 * uv_scale, norm_p_s, lyr.pbr_params.y);
+			lyr_n = terrain_perturb_normal(geom_n, dp1, dp2, p_dx, p_dy, norm_p_s, lyr.pbr_params.y);
 		}
 
 		if (tri_enabled > 0.5) {
@@ -1337,23 +1820,29 @@ fn fs_main(in: TerrainVertexOut) -> @location(0) vec4<f32> {
 			let uv_x = vec2<f32>(in.world_pos.z, -in.world_pos.y) * ts;
 			let uv_y = vec2<f32>(in.world_pos.x, in.world_pos.z) * ts;
 			let uv_z = vec2<f32>(in.world_pos.x, -in.world_pos.y) * ts;
+			let dx_x = vec2<f32>(dp1.z, -dp1.y) * ts;
+			let dy_x = vec2<f32>(dp2.z, -dp2.y) * ts;
+			let dx_y = vec2<f32>(dp1.x, dp1.z) * ts;
+			let dy_y = vec2<f32>(dp2.x, dp2.z) * ts;
+			let dx_z = vec2<f32>(dp1.x, -dp1.y) * ts;
+			let dy_z = vec2<f32>(dp2.x, -dp2.y) * ts;
 
-			let alb_x = textureSample(terrain_albedo_arr, terrain_layer_samp, uv_x, lyr_idx).rgb;
-			let alb_y = textureSample(terrain_albedo_arr, terrain_layer_samp, uv_y, lyr_idx).rgb;
-			let alb_z = textureSample(terrain_albedo_arr, terrain_layer_samp, uv_z, lyr_idx).rgb;
+			let alb_x = terrain_sample_layer_albedo(uv_x, dx_x, dy_x, lyr_idx, stoch_scale);
+			let alb_y = terrain_sample_layer_albedo(uv_y, dx_y, dy_y, lyr_idx, stoch_scale);
+			let alb_z = terrain_sample_layer_albedo(uv_z, dx_z, dy_z, lyr_idx, stoch_scale);
 			let alb_tri = alb_x * tw.x + alb_y * tw.y + alb_z * tw.z;
 			alb_s = mix(alb_s, alb_tri, tri_factor);
 
-			let mrh_x = textureSample(terrain_mrh_arr, terrain_layer_samp, uv_x, lyr_idx);
-			let mrh_y = textureSample(terrain_mrh_arr, terrain_layer_samp, uv_y, lyr_idx);
-			let mrh_z = textureSample(terrain_mrh_arr, terrain_layer_samp, uv_z, lyr_idx);
+			let mrh_x = terrain_sample_layer_mrh(uv_x, dx_x, dy_x, lyr_idx, stoch_scale);
+			let mrh_y = terrain_sample_layer_mrh(uv_y, dx_y, dy_y, lyr_idx, stoch_scale);
+			let mrh_z = terrain_sample_layer_mrh(uv_z, dx_z, dy_z, lyr_idx, stoch_scale);
 			let mrh_tri = mrh_x * tw.x + mrh_y * tw.y + mrh_z * tw.z;
 			mrh_s = mix(mrh_s, mrh_tri, tri_factor);
 
-			let nx_s = textureSample(terrain_normal_arr, terrain_layer_samp, uv_x, lyr_idx).xyz;
-			let ny_s = textureSample(terrain_normal_arr, terrain_layer_samp, uv_y, lyr_idx).xyz;
-			let nz_s = textureSample(terrain_normal_arr, terrain_layer_samp, uv_z, lyr_idx).xyz;
 			if (lyr.pbr_params.w > 0.5) {
+				let nx_s = terrain_sample_layer_normal(uv_x, dx_x, dy_x, lyr_idx, stoch_scale);
+				let ny_s = terrain_sample_layer_normal(uv_y, dx_y, dy_y, lyr_idx, stoch_scale);
+				let nz_s = terrain_sample_layer_normal(uv_z, dx_z, dy_z, lyr_idx, stoch_scale);
 				let n_tri = terrain_triplanar_normal(geom_n, nx_s, ny_s, nz_s, lyr.pbr_params.y, tw);
 				lyr_n = normalize(mix(lyr_n, n_tri, tri_factor));
 			}
@@ -1370,6 +1859,19 @@ fn fs_main(in: TerrainVertexOut) -> @location(0) vec4<f32> {
 	let bn_len = length(blend_normal);
 	if (bn_len > 1e-6) {
 		n = blend_normal / bn_len;
+	}
+
+	let macro_var_scale = terrain.macro_var_params.xy;
+	let macro_var_uv = in.uv * macro_var_scale;
+	let macro_var_dx = duv1 * macro_var_scale;
+	let macro_var_dy = duv2 * macro_var_scale;
+	if (terrain.macro_var_params.z > 0.0) {
+		let mv_alb = textureSampleGrad(terrain_macro_albedo_tex, terrain_layer_samp, macro_var_uv, macro_var_dx, macro_var_dy).rgb;
+		blend_albedo = blend_albedo * mix(vec3<f32>(1.0, 1.0, 1.0), mv_alb, terrain.macro_var_params.z);
+	}
+	if (terrain.macro_var_params.w > 0.0) {
+		let mv_norm = textureSampleGrad(terrain_macro_normal_tex, terrain_layer_samp, macro_var_uv, macro_var_dx, macro_var_dy).xyz;
+		n = terrain_perturb_normal(n, dp1, dp2, macro_var_dx, macro_var_dy, mv_norm, terrain.macro_var_params.w);
 	}
 	let view_dir = normalize(camera.eye.xyz - in.world_pos * camera.eye.w);
 `
@@ -1480,18 +1982,246 @@ type TerrainEvalInput struct {
 	// ShadowVisibility attenuates directional light 0 in [0, 1] (0 defaults to 1 unless UseShadowVisibility is true).
 	ShadowVisibility    float32
 	UseShadowVisibility bool
+	// UV is the fragment terrain UV coordinate in [0, 1]^2, used when
+	// SampleMaterialTextures is true to evaluate planar, stochastic anti-tiling,
+	// macro UV, and macro variation textures directly from Material's images.
+	UV math3d.Vec2
+	// CameraDistance is the world-space distance from the camera to WorldPos used
+	// to compute the distance macro blend factor when Material.Macro.Enabled is true.
+	CameraDistance float32
+	// SampleMaterialTextures, when true, samples per-layer albedo, normal,
+	// metallic-roughness, height, and macro variation images directly from Material
+	// (applying stochastic hex-grid anti-tiling and distance macro UV blending
+	// identically to [TerrainMaterialWGSL]) whenever the corresponding manual
+	// sample is not supplied.
+	SampleMaterialTextures bool
+	// MacroSamples holds optional pre-sampled per-layer macro UV samples (indexed
+	// by layer index) blended with Samples by MacroFactor when Material.Macro.Enabled is true.
+	MacroSamples []TerrainEvalLayerSample
+	// MacroVariationAlbedo is the optional pre-sampled linear RGB macro variation
+	// albedo in [0, 1]^3 (used when HasMacroVariationAlbedo is true).
+	MacroVariationAlbedo    [3]float32
+	HasMacroVariationAlbedo bool
+	// MacroVariationNormal is the optional pre-sampled UNORM [0, 1]^3 macro
+	// tangent-space normal (used when HasMacroVariationNormal is true).
+	MacroVariationNormal    [3]float32
+	HasMacroVariationNormal bool
 }
 
 // TerrainEvalResult holds the CPU reference output from [EvaluateTerrainMaterial].
 type TerrainEvalResult struct {
 	Weights         [MaxTerrainLayers]float32
 	TriplanarFactor float32
+	MacroFactor     float32
 	BaseColor       math3d.Vec3
 	Normal          math3d.Vec3
 	Metallic        float32
 	Roughness       float32
 	Linear          math3d.Vec3
 	SRGB            math3d.Vec3
+}
+
+// EvaluateTerrainMacroFactor computes the distance-driven macro detail blend
+// factor in [0, 1] matching terrain_macro_factor in [TerrainMaterialBindingsWGSL].
+func EvaluateTerrainMacroFactor(camDist float32, mc TerrainMacro) float32 {
+	if !mc.Enabled {
+		return 0
+	}
+	mc = mc.normalized()
+	if mc.BlendWeight <= 0 {
+		return 0
+	}
+	span := max(mc.EndDistance-mc.StartDistance, 1e-4)
+	t := clamp01f((camDist - mc.StartDistance) / span)
+	s := t * t * (3 - 2*t)
+	return s * clamp01f(mc.BlendWeight)
+}
+
+type cpuHexGrid struct {
+	v0, v1, v2 math3d.Vec2
+	w          [3]float32
+}
+
+func fract32(x float32) float32 {
+	return x - float32(math.Floor(float64(x)))
+}
+
+func evalTerrainStochasticHash(p math3d.Vec2) [3]float32 {
+	qx := p.X + 17.0
+	qy := p.Y + 31.0
+	p3x := fract32(qx * 0.1031)
+	p3y := fract32(qy * 0.1030)
+	p3z := fract32(qx * 0.0973)
+	d := p3x*(p3y+33.33) + p3y*(p3z+33.33) + p3z*(p3x+33.33)
+	p3x += d
+	p3y += d
+	p3z += d
+	return [3]float32{
+		fract32((p3x + p3y) * p3z),
+		fract32((p3x + p3z) * p3y),
+		fract32((p3y + p3z) * p3x),
+	}
+}
+
+func evalTerrainHexGrid(uv math3d.Vec2, scale float32) cpuHexGrid {
+	px := uv.X * scale
+	py := uv.Y * scale
+	gx := px - py*0.57735027
+	gy := py * 1.15470054
+	cx := float32(math.Floor(float64(gx)))
+	cy := float32(math.Floor(float64(gy)))
+	fx := gx - cx
+	fy := gy - cy
+
+	var out cpuHexGrid
+	var bw [3]float32
+	if fx+fy < 1.0 {
+		out.v0 = math3d.Vec2{X: cx, Y: cy}
+		out.v1 = math3d.Vec2{X: cx + 1, Y: cy}
+		out.v2 = math3d.Vec2{X: cx, Y: cy + 1}
+		bw = [3]float32{1.0 - fx - fy, fx, fy}
+	} else {
+		out.v0 = math3d.Vec2{X: cx + 1, Y: cy + 1}
+		out.v1 = math3d.Vec2{X: cx + 1, Y: cy}
+		out.v2 = math3d.Vec2{X: cx, Y: cy + 1}
+		bw = [3]float32{fx + fy - 1.0, 1.0 - fy, 1.0 - fx}
+	}
+	sw0 := bw[0] * bw[0]
+	sw1 := bw[1] * bw[1]
+	sw2 := bw[2] * bw[2]
+	wSum := max(sw0+sw1+sw2, 1e-6)
+	out.w = [3]float32{sw0 / wSum, sw1 / wSum, sw2 / wSum}
+	return out
+}
+
+func sampleImageRepeatBilinear(img image.Image, u, v float32, srgb bool) [4]float32 {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return [4]float32{1, 1, 1, 1}
+	}
+	uf := float64(u) - math.Floor(float64(u))
+	vf := float64(v) - math.Floor(float64(v))
+	fx := uf*float64(w) - 0.5
+	fy := vf*float64(h) - 0.5
+	x0 := int(math.Floor(fx))
+	y0 := int(math.Floor(fy))
+	tx := float32(fx - float64(x0))
+	ty := float32(fy - float64(y0))
+	wrap := func(i, n int) int {
+		r := i % n
+		if r < 0 {
+			r += n
+		}
+		return r
+	}
+	ix0, ix1 := wrap(x0, w), wrap(x0+1, w)
+	iy0, iy1 := wrap(y0, h), wrap(y0+1, h)
+
+	fetch := func(x, y int) [4]float32 {
+		c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+		r := float32(c.R) / 255.0
+		g := float32(c.G) / 255.0
+		bl := float32(c.B) / 255.0
+		a := float32(c.A) / 255.0
+		if srgb {
+			r = srgbToLinearChannel(r)
+			g = srgbToLinearChannel(g)
+			bl = srgbToLinearChannel(bl)
+		}
+		return [4]float32{r, g, bl, a}
+	}
+	c00 := fetch(ix0, iy0)
+	c10 := fetch(ix1, iy0)
+	c01 := fetch(ix0, iy1)
+	c11 := fetch(ix1, iy1)
+	var out [4]float32
+	for c := range 4 {
+		top := c00[c]*(1-tx) + c10[c]*tx
+		bot := c01[c]*(1-tx) + c11[c]*tx
+		out[c] = top*(1-ty) + bot*ty
+	}
+	return out
+}
+
+func evalTerrainSampleImage(img image.Image, uv math3d.Vec2, stochScale float32, srgb bool) [4]float32 {
+	if stochScale <= 0 {
+		return sampleImageRepeatBilinear(img, uv.X, uv.Y, srgb)
+	}
+	hg := evalTerrainHexGrid(uv, stochScale)
+	verts := [3]math3d.Vec2{hg.v0, hg.v1, hg.v2}
+	var out [4]float32
+	for k := range 3 {
+		h := evalTerrainStochasticHash(verts[k])
+		ang := float64(h[2]) * 6.2831853
+		cs, sn := float32(math.Cos(ang)), float32(math.Sin(ang))
+		uk := cs*uv.X - sn*uv.Y + h[0]
+		vk := sn*uv.X + cs*uv.Y + h[1]
+		tap := sampleImageRepeatBilinear(img, uk, vk, srgb)
+		wk := hg.w[k]
+		for c := range 4 {
+			out[c] += tap[c] * wk
+		}
+	}
+	return out
+}
+
+func evalTerrainSampleNormalImage(img image.Image, uv math3d.Vec2, stochScale float32) [3]float32 {
+	if stochScale <= 0 {
+		s := sampleImageRepeatBilinear(img, uv.X, uv.Y, false)
+		return [3]float32{s[0], s[1], s[2]}
+	}
+	hg := evalTerrainHexGrid(uv, stochScale)
+	verts := [3]math3d.Vec2{hg.v0, hg.v1, hg.v2}
+	var sum math3d.Vec3
+	for k := range 3 {
+		h := evalTerrainStochasticHash(verts[k])
+		ang := float64(h[2]) * 6.2831853
+		cs, sn := float32(math.Cos(ang)), float32(math.Sin(ang))
+		uk := cs*uv.X - sn*uv.Y + h[0]
+		vk := sn*uv.X + cs*uv.Y + h[1]
+		tap := sampleImageRepeatBilinear(img, uk, vk, false)
+		nx := tap[0]*2 - 1
+		ny := tap[1]*2 - 1
+		nz := tap[2]*2 - 1
+		ux := cs*nx + sn*ny
+		uy := -sn*nx + cs*ny
+		wk := hg.w[k]
+		sum.X += ux * wk
+		sum.Y += uy * wk
+		sum.Z += nz * wk
+	}
+	if sum.LenSq() > 1e-12 {
+		sum = sum.Norm()
+	} else {
+		sum = math3d.Vec3{Z: 1}
+	}
+	return [3]float32{sum.X*0.5 + 0.5, sum.Y*0.5 + 0.5, sum.Z*0.5 + 0.5}
+}
+
+func evalTerrainLayerFromImages(lyr TerrainLayer, uv math3d.Vec2, stochScale float32) TerrainEvalLayerSample {
+	var s TerrainEvalLayerSample
+	if lyr.AlbedoImage != nil {
+		c := evalTerrainSampleImage(lyr.AlbedoImage, uv, stochScale, true)
+		s.AlbedoLinear = [3]float32{c[0], c[1], c[2]}
+		s.HasAlbedo = true
+	}
+	if lyr.MetallicRoughnessImage != nil {
+		c := evalTerrainSampleImage(lyr.MetallicRoughnessImage, uv, stochScale, false)
+		s.RoughnessSample = c[1]
+		s.MetallicSample = c[2]
+		s.HasMetallicRoughness = true
+	}
+	if lyr.NormalImage != nil {
+		s.NormalSample = evalTerrainSampleNormalImage(lyr.NormalImage, uv, stochScale)
+		s.HasNormal = true
+	}
+	if lyr.HeightImage != nil {
+		c := evalTerrainSampleImage(lyr.HeightImage, uv, stochScale, false)
+		s.HeightSample = 0.299*c[0] + 0.587*c[1] + 0.114*c[2]
+		s.HasHeight = true
+	}
+	return s
 }
 
 // EvaluateTerrainTriplanarFactor computes the slope-driven triplanar blend
@@ -1590,6 +2320,69 @@ func EvaluateTerrainMaterial(in TerrainEvalInput) TerrainEvalResult {
 	tp := in.Material.Triplanar.normalized()
 	triFactor := EvaluateTerrainTriplanarFactor(geomN, in.Material.Triplanar)
 	tw := EvaluateTerrainTriplanarWeights(geomN, tp.Sharpness)
+	mc := in.Material.Macro.normalized()
+	macroFactor := EvaluateTerrainMacroFactor(in.CameraDistance, in.Material.Macro)
+
+	resolvePlanarSample := func(i int) (albedo [3]float32, metallic, roughness float32, normal [3]float32, height float32, hasNorm bool) {
+		lyr := in.Material.Layers[i]
+		if i < len(in.Samples) {
+			albedo, metallic, roughness, normal, height = evalLayerSampleOrDefault(in.Samples, i)
+			hasNorm = lyr.NormalImage != nil || in.Samples[i].HasNormal
+			return
+		}
+		if in.SampleMaterialTextures {
+			uvScale := lyr.effectiveUVScale()
+			uv := math3d.Vec2{X: in.UV.X * uvScale.X, Y: in.UV.Y * uvScale.Y}
+			s := evalTerrainLayerFromImages(lyr, uv, lyr.effectiveStochasticScale())
+			albedo, metallic, roughness, normal, height = evalLayerSampleOrDefault([]TerrainEvalLayerSample{s}, 0)
+			hasNorm = lyr.NormalImage != nil
+			return
+		}
+		albedo, metallic, roughness, normal, height = evalLayerSampleOrDefault(nil, 0)
+		hasNorm = lyr.NormalImage != nil
+		return
+	}
+
+	resolveMacroSample := func(i int) (albedo [3]float32, metallic, roughness float32, normal [3]float32, height float32, ok bool) {
+		lyr := in.Material.Layers[i]
+		if i < len(in.MacroSamples) {
+			albedo, metallic, roughness, normal, height = evalLayerSampleOrDefault(in.MacroSamples, i)
+			return albedo, metallic, roughness, normal, height, true
+		}
+		if in.SampleMaterialTextures {
+			mScale := lyr.effectiveMacroUVScale(in.Material.Macro)
+			uv := math3d.Vec2{X: in.UV.X * mScale.X, Y: in.UV.Y * mScale.Y}
+			s := evalTerrainLayerFromImages(lyr, uv, lyr.effectiveStochasticScale())
+			albedo, metallic, roughness, normal, height = evalLayerSampleOrDefault([]TerrainEvalLayerSample{s}, 0)
+			return albedo, metallic, roughness, normal, height, true
+		}
+		return [3]float32{1, 1, 1}, 1, 1, [3]float32{0.5, 0.5, 1}, 0.5, false
+	}
+
+	resolveTriplanarSamples := func(i int) (
+		ax [3]float32, mx, rx float32, nxS [3]float32, hx float32,
+		ay [3]float32, my, ry float32, nyS [3]float32, hy float32,
+		az [3]float32, mz, rz float32, nzS [3]float32, hz float32,
+	) {
+		if i < len(in.TriplanarX) || i < len(in.TriplanarY) || i < len(in.TriplanarZ) || !in.SampleMaterialTextures {
+			ax, mx, rx, nxS, hx = evalLayerSampleOrDefault(in.TriplanarX, i)
+			ay, my, ry, nyS, hy = evalLayerSampleOrDefault(in.TriplanarY, i)
+			az, mz, rz, nzS, hz = evalLayerSampleOrDefault(in.TriplanarZ, i)
+			return
+		}
+		lyr := in.Material.Layers[i]
+		uvScale := lyr.effectiveUVScale()
+		tsX := uvScale.X * tp.Scale
+		tsY := uvScale.Y * tp.Scale
+		stoch := lyr.effectiveStochasticScale()
+		sx := evalTerrainLayerFromImages(lyr, math3d.Vec2{X: in.WorldPos.Z * tsX, Y: -in.WorldPos.Y * tsY}, stoch)
+		sy := evalTerrainLayerFromImages(lyr, math3d.Vec2{X: in.WorldPos.X * tsX, Y: in.WorldPos.Z * tsY}, stoch)
+		sz := evalTerrainLayerFromImages(lyr, math3d.Vec2{X: in.WorldPos.X * tsX, Y: -in.WorldPos.Y * tsY}, stoch)
+		ax, mx, rx, nxS, hx = evalLayerSampleOrDefault([]TerrainEvalLayerSample{sx}, 0)
+		ay, my, ry, nyS, hy = evalLayerSampleOrDefault([]TerrainEvalLayerSample{sy}, 0)
+		az, mz, rz, nzS, hz = evalLayerSampleOrDefault([]TerrainEvalLayerSample{sz}, 0)
+		return
+	}
 
 	var raw [MaxTerrainLayers]float32
 	for i := range count {
@@ -1620,12 +2413,15 @@ func EvaluateTerrainMaterial(in TerrainEvalInput) TerrainEvalResult {
 		var sc [MaxTerrainLayers]float32
 		var maxSc float32
 		for i := range count {
-			_, _, _, _, hp := evalLayerSampleOrDefault(in.Samples, i)
+			_, _, _, _, hp, _ := resolvePlanarSample(i)
 			hVal := hp
+			if macroFactor > 0 {
+				if _, _, _, _, hm, ok := resolveMacroSample(i); ok {
+					hVal = hVal*(1-macroFactor) + hm*macroFactor
+				}
+			}
 			if in.Material.Triplanar.Enabled {
-				_, _, _, _, hx := evalLayerSampleOrDefault(in.TriplanarX, i)
-				_, _, _, _, hy := evalLayerSampleOrDefault(in.TriplanarY, i)
-				_, _, _, _, hz := evalLayerSampleOrDefault(in.TriplanarZ, i)
+				_, _, _, _, hx, _, _, _, _, hy, _, _, _, _, hz := resolveTriplanarSamples(i)
 				hTri := hx*tw.X + hy*tw.Y + hz*tw.Z
 				hVal = hVal*(1-triFactor) + hTri*triFactor
 			}
@@ -1658,9 +2454,27 @@ func EvaluateTerrainMaterial(in TerrainEvalInput) TerrainEvalResult {
 
 	for i := range count {
 		lyr := in.Material.Layers[i]
-		albS, metS, roughS, normS, _ := evalLayerSampleOrDefault(in.Samples, i)
+		albS, metS, roughS, normS, _, hasNorm := resolvePlanarSample(i)
+		if macroFactor > 0 {
+			if mAlb, mMet, mRough, mNorm, _, ok := resolveMacroSample(i); ok {
+				for c := range 3 {
+					albS[c] = albS[c]*(1-macroFactor) + mAlb[c]*macroFactor
+				}
+				metS = metS*(1-macroFactor) + mMet*macroFactor
+				roughS = roughS*(1-macroFactor) + mRough*macroFactor
+				if hasNorm {
+					uMicro := math3d.Vec3{X: normS[0]*2 - 1, Y: normS[1]*2 - 1, Z: normS[2]*2 - 1}
+					uMacro := math3d.Vec3{X: mNorm[0]*2 - 1, Y: mNorm[1]*2 - 1, Z: mNorm[2]*2 - 1}
+					uMix := mixVec3(uMicro, uMacro, macroFactor)
+					if uMix.LenSq() > 1e-12 {
+						uMix = uMix.Norm()
+					}
+					normS = [3]float32{uMix.X*0.5 + 0.5, uMix.Y*0.5 + 0.5, uMix.Z*0.5 + 0.5}
+				}
+			}
+		}
+
 		lyrN := geomN
-		hasNorm := lyr.NormalImage != nil || (i < len(in.Samples) && in.Samples[i].HasNormal)
 		if hasNorm {
 			nx := (normS[0]*2 - 1) * lyr.NormalScale
 			ny := (normS[1]*2 - 1) * lyr.NormalScale
@@ -1670,9 +2484,7 @@ func EvaluateTerrainMaterial(in TerrainEvalInput) TerrainEvalResult {
 		}
 
 		if in.Material.Triplanar.Enabled {
-			ax, mx, rx, nxS, _ := evalLayerSampleOrDefault(in.TriplanarX, i)
-			ay, my, ry, nyS, _ := evalLayerSampleOrDefault(in.TriplanarY, i)
-			az, mz, rz, nzS, _ := evalLayerSampleOrDefault(in.TriplanarZ, i)
+			ax, mx, rx, nxS, _, ay, my, ry, nyS, _, az, mz, rz, nzS, _ := resolveTriplanarSamples(i)
 			for c := range 3 {
 				triC := ax[c]*tw.X + ay[c]*tw.Y + az[c]*tw.Z
 				albS[c] = albS[c]*(1-triFactor) + triC*triFactor
@@ -1702,6 +2514,42 @@ func EvaluateTerrainMaterial(in TerrainEvalInput) TerrainEvalResult {
 	if blendNormal.LenSq() > 1e-12 {
 		n = blendNormal.Norm()
 	}
+
+	if mc.Enabled {
+		vs := clamp01f(mc.VariationStrength)
+		if vs > 0 {
+			if in.HasMacroVariationAlbedo || (in.SampleMaterialTextures && in.Material.Macro.VariationAlbedoImage != nil) {
+				var mvAlb [3]float32
+				if in.HasMacroVariationAlbedo {
+					mvAlb = in.MacroVariationAlbedo
+				} else {
+					mvUV := math3d.Vec2{X: in.UV.X * mc.VariationUVScale.X, Y: in.UV.Y * mc.VariationUVScale.Y}
+					c := sampleImageRepeatBilinear(in.Material.Macro.VariationAlbedoImage, mvUV.X, mvUV.Y, true)
+					mvAlb = [3]float32{c[0], c[1], c[2]}
+				}
+				blendAlbedo.X *= 1 - vs + mvAlb[0]*vs
+				blendAlbedo.Y *= 1 - vs + mvAlb[1]*vs
+				blendAlbedo.Z *= 1 - vs + mvAlb[2]*vs
+			}
+			if in.HasMacroVariationNormal || (in.SampleMaterialTextures && in.Material.Macro.VariationNormalImage != nil) {
+				var mvNorm [3]float32
+				if in.HasMacroVariationNormal {
+					mvNorm = in.MacroVariationNormal
+				} else {
+					mvUV := math3d.Vec2{X: in.UV.X * mc.VariationUVScale.X, Y: in.UV.Y * mc.VariationUVScale.Y}
+					c := sampleImageRepeatBilinear(in.Material.Macro.VariationNormalImage, mvUV.X, mvUV.Y, false)
+					mvNorm = [3]float32{c[0], c[1], c[2]}
+				}
+				mtVec, mbVec := resolveTangentBasis(n, in.Tangent, in.Bitangent)
+				nx := (mvNorm[0]*2 - 1) * vs
+				ny := (mvNorm[1]*2 - 1) * vs
+				nz := mvNorm[2]*2 - 1
+				nTS := math3d.Vec3{X: nx, Y: ny, Z: nz}.Norm()
+				n = mtVec.Scale(nTS.X).Add(mbVec.Scale(nTS.Y)).Add(n.Scale(nTS.Z)).Norm()
+			}
+		}
+	}
+
 	vis := float32(1)
 	if in.UseShadowVisibility {
 		vis = clamp01f(in.ShadowVisibility)
@@ -1716,6 +2564,7 @@ func EvaluateTerrainMaterial(in TerrainEvalInput) TerrainEvalResult {
 	return TerrainEvalResult{
 		Weights:         ew,
 		TriplanarFactor: triFactor,
+		MacroFactor:     macroFactor,
 		BaseColor:       blendAlbedo,
 		Normal:          n,
 		Metallic:        blendMetallic,

@@ -1,0 +1,46 @@
+# Agent Note: Open-world terrain shading and authoring in render3d and world3d
+
+Status: implemented
+
+## Problem
+
+Open-world terrains built on `render3d.TerrainMaterial` and `world3d.Heightmap` (see [splat-map multi-layer terrain materials](./2026-11-25-world3d-terrain-splat-materials.md)) previously suffered from three gaps:
+
+1. **Visible distant tiling repetition**: every layer sampled a single repeating planar or triplanar UV scale, producing obvious periodic grids across large hillsides.
+2. **Manual splat authoring boilerplate**: `pkg/world3d` offered no rule-based generator mapping elevation, slope, compass aspect, curvature, and seeded noise to a normalized 8-layer `*TerrainSplatMap`.
+3. **No spline corridor stamping**: carving roads, rivers, or footpaths required hand-written loops to conform `Heightmap.Heights`, renormalize `TerrainSplatMap` weights, clear `FoliageDensity`, and compute dirty world rectangles for chunk invalidation.
+
+## Decision
+
+Extend the existing CPU/GPU terrain split without breaking backward compatibility for existing `TerrainMaterial` callers or `*.terrain.yaml` documents:
+
+- **Stochastic anti-tiling and distance macro/micro blending (`pkg/render3d/terrain_material.go`, `pkg/render3d/terrain_loader.go`, `pkg/world3d/terrain_format.go`)**:
+  - `TerrainMaterialUniformSize` grows from 544 to 704 bytes (`macro_params`, `macro_var_params`, and per-layer `macro_uv_params`, packing `stochastic_scale` into the previously unused `uv_params.w` lane).
+  - `TerrainMaterialBindGroupLayout` adds `TerrainMacroAlbedoBinding` (binding 8, sRGB 2D, 1×1 white fallback) and `TerrainMacroNormalBinding` (binding 9, linear 2D, 1×1 flat-normal fallback), reusing `terrain_layer_samp`. Fragment texture bindings increase from 5 to 7 (still well under the WebGL 2 / GLES 3 16-unit limit), and `scenemodel`'s terrain shaders pick up both bindings automatically via `TerrainMaterialBindGroupLayout`, `TerrainMaterialBindingsWGSL`, and `TerrainFragmentBlendWGSL`.
+  - Per-layer stochastic anti-tiling (`StochasticAntiTiling`, `StochasticScale`) skews UV space into a hex/triangle lattice (`terrain_hex_grid`), squares and normalizes barycentric weights for C1 edge continuity, hashes each vertex without `sin()` (`terrain_stochastic_hash` using pure IEEE754 add/mul/fract for cross-backend determinism), rotates and offsets each of the 3 taps, supplies analytically rotated `ddx`/`ddy` gradients to `textureSampleGrad` so mip selection stays artifact-free in non-uniform branches, and un-rotates tangent-space normal XY by `-angle` before blending.
+  - Distance macro blending (`TerrainMacro`, `EvaluateTerrainMacroFactor`) computes camera distance uniformly for both perspective (`camera.eye.w > 0.5`) and orthographic (`-view_pos.z`) views, smoothly cross-fades planar layer samples toward `MacroUVScale` over `[StartDistance, EndDistance]`, and optionally applies multiplicative linear albedo variation and tangent-space normal perturbation from `VariationAlbedoImage` and `VariationNormalImage`.
+  - `EvaluateTerrainMaterial` adds opt-in `SampleMaterialTextures` mode (plus `UV`, `CameraDistance`, and pre-sampled macro overrides) matching WGSL math directly while leaving existing pre-sampled callers (`lightbake`) unchanged.
+  - `TerrainDoc` gains optional `macro` and per-layer `stochastic`, `stochasticScale`, and `macroUVScale` fields with strict validation and backward-compatible defaults.
+- **Procedural auto-splat (`pkg/world3d/terrain_autosplat.go`)**:
+  - `GenerateAutoSplatMap(hm, rules)` evaluates world elevation, slope angle, compass aspect (smoothly faded to zero on dead-flat terrain where azimuth is undefined), discrete Laplacian curvature (positive convex ridges, negative concave basins), and 3-octave SplitMix64 value fBm noise at texel centers matching `TerrainSplatMap.SampleUV`.
+  - Per-texel weights are quantized into `uint8` channels summing strictly to `255` via deterministic largest-remainder apportionment so every texel sums to `1.0` without rounding drift.
+- **Spline road/river/trail stamping (`pkg/world3d/terrain_spline.go`)**:
+  - `StampSpline(hm, splat, curve, opts)` discretizes `curve` along arc length (handling zero-length and closed curves safely), projects only the local bounding window around each polyline segment onto heightmap vertices, texel-center splat coordinates, and vertex-aligned `DensityMap` coordinates, applies C1 smoothstep shoulder falloff across `SplineHeightConform` / `SplineHeightCutOnly` / `SplineHeightFillOnly` / `SplineHeightNone`, renormalizes painted splat weights with largest-remainder quantization, and returns the tight dirty `TerrainWorldRect` (`Valid == false` when completely out of bounds).
+
+## Alternatives considered
+
+- **Classic `fract(sin(dot(...)) * 43758.5453)` stochastic hash**: Shorter to write, but large-argument `sin` varies across GPU trig implementations and CPU `math.Sin`, causing GPU-vs-CPU parity drift near patch boundaries. Dave Hoskins' sine-free `fract`/dot hash uses only basic float multiply/add/fract and agrees tightly across WGSL backends and Go CPU evaluation.
+- **`textureSample` with `dpdx`/`dpdy` on rotated UVs instead of `textureSampleGrad`**: Would produce false mip-level spikes (dark seams) along hex triangle boundaries where per-vertex hashes jump discontinuously and would violate WGSL uniform control-flow rules inside per-layer branches. Passing analytically rotated derivatives to `textureSampleGrad` keeps mipmaps artifact-free and branch-safe on every backend.
+- **Naive per-channel `math.Round(w * 255)` quantization for auto-splat and spline painting**: Rounds 4 equal 0.25 weights to 64×4 = 256 (or 8 equal 0.125 weights to 32×8 = 256), breaking strict `sum == 1.0` invariants on raw texels. Deterministic largest-remainder apportionment guarantees `sum == 255` at every texel.
+
+## Consequences
+
+- **Benefits**:
+  - Eliminates visible periodic grid repetition on open-world terrains with zero shader permutations and zero regressions when disabled (`TestTerrainMaterialFourLayerShadowedGolden` passes unchanged).
+  - Enables declarative elevation/slope/aspect/curvature/noise biome texturing and single-call spline road/river/trail authoring integrated directly with `Terrain.InvalidateWorldRect`.
+- **Costs**:
+  - Enabling `StochasticAntiTiling` triples texture taps per active stochastic layer (3 taps per map instead of 1); enabling `Macro` doubles planar taps beyond `StartDistance`. Both features are opt-in and zero-cost when disabled.
+  - `TerrainMaterialUniformSize` increases from 544 to 704 bytes (+160 bytes per terrain material uniform buffer).
+- **Verification**:
+  - `pkg/render3d/terrain_material_test.go` and `terrain_loader_test.go` verify WGSL compilation and declaration order, uniform layout and validation, stochastic anti-tiling periodicity removal and GPU-vs-CPU parity (including normal un-rotation), distance macro blending and variation texture parity, and YAML loading.
+  - `pkg/world3d/terrain_autosplat_test.go`, `terrain_spline_test.go`, and `terrain_editor_format_test.go` verify determinism, strict `sum == 1.0` normalization, all terrain constraints and height modes, foliage clearing, dirty world rect bounds, YAML round-trip/rejection, and invalid-input error wrapping.

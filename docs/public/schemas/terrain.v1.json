@@ -76,6 +76,14 @@
         }
       ]
     },
+    "macro": {
+      "description": "Macro configures distance-blended macro/micro detail scaling and optional macro color and normal variation textures.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/TerrainMacroDoc"
+        }
+      ]
+    },
     "layers": {
       "description": "Layers lists 1 to 8 PBR terrain material layers in channel order (0..3 from splatMaps[0] RGBA and 4..7 from splatMaps[1] RGBA, or each driven by its own weightMap PNG).",
       "type": "array",
@@ -316,11 +324,91 @@
           "type": "number",
           "minimum": -1,
           "maximum": 1
+        },
+        "stochastic": {
+          "description": "Stochastic enables per-layer hex-grid stochastic anti-tiling (3-tap hash-rotated/offset sampling) to break visible texture repetition.",
+          "type": "boolean"
+        },
+        "stochasticScale": {
+          "description": "StochasticScale scales the hex-grid cell density in tiled UV space when stochastic is enabled; omitted or 0 defaults to 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "macroUVScale": {
+          "description": "MacroUVScale overrides the distance-blended macro UV tiling multiplier [u, v] for this layer; omitted uses uvScale multiplied by macro.uvScale.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
         }
       },
       "required": [
         "name"
       ],
+      "additionalProperties": false
+    },
+    "TerrainMacroDoc": {
+      "description": "TerrainMacroDoc configures distance-blended macro/micro detail scaling and optional terrain-wide macro color and normal variation textures in a [TerrainDoc].",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Enabled activates distance-blended macro UV sampling and optional macro variation textures.",
+          "type": "boolean"
+        },
+        "uvScale": {
+          "description": "UVScale is the default multiplier applied to each layer's uvScale to form its macro UV scale when the layer omits macroUVScale; omitted or 0 defaults to 0.25.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "startDistance": {
+          "description": "StartDistance is the camera distance in world units where macro detail begins blending in; omitted defaults to 25 when endDistance is also omitted.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "endDistance": {
+          "description": "EndDistance is the camera distance in world units where macro detail reaches full blendWeight; omitted or 0 defaults to 120.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "exclusiveMinimum": 0,
+          "maximum": 3.4028234663852886e+38
+        },
+        "blendWeight": {
+          "description": "BlendWeight is the maximum macro blend strength in [0, 1] at and beyond endDistance; omitted or 0 defaults to 0.65.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "variationScale": {
+          "description": "VariationScale is the UV repeat multiplier [u, v] for the optional macro albedo and normal variation textures; omitted defaults to [1, 1].",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "variationAlbedo": {
+          "description": "VariationAlbedo is an optional asset path to an sRGB macro albedo variation texture multiplied onto the terrain surface.",
+          "type": "string"
+        },
+        "variationNormal": {
+          "description": "VariationNormal is an optional asset path to a linear tangent-space macro normal variation texture perturbed onto the terrain normal.",
+          "type": "string"
+        },
+        "variationStrength": {
+          "description": "VariationStrength controls the influence of variationAlbedo and variationNormal in [0, 1]; omitted or 0 defaults to 0.5 when a variation texture is set.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
       "additionalProperties": false
     },
     "TerrainTriplanarDoc": {
