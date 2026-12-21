@@ -142,7 +142,7 @@ df.Draw(d, "Score: 1200 中文", 24, 24, text.SDFOptions{Size: 28, Color: core.R
 
 - **Lazy growth, kerning, and shaping**: `Measure`, `Layout`, `Draw`, `LayoutWorld`, `DrawWorld`, `AppendWorldQuads`, and rich-text layout/draw lazily rasterize missing runes, query and cache `sfnt.Font.Kern` pairs, walk `Fallbacks` / `AddFallback` when the primary font lacks a glyph (optionally falling back to `.notdef` via `FallbackNotdef`), and pre-populate Arabic presentation forms and lam-alef ligatures for the shared Arabic/RTL shaper.
 - **Bounded LRU eviction and page revisions**: glyphs pack into square pages via a deterministic shelf packer up to `MaxPages`; when full, the least-recently-used page is evicted and cleared, its `PageRevision` and `PageImageSource` `Version` advance, and evicted runes re-rasterize seamlessly on demand.
-- **Shared `*SDFFont` view and concurrency**: `DynamicSDFFont` is safe for concurrent use, and `df.SDFFont()` returns a `*SDFFont` backed by `df` so `RichOptions`, `render3d.GPUSDFTextAtlas`, and `scenemodel.Label3D` use it directly.
+- **Shared `*SDFFont` view and concurrency**: `DynamicSDFFont` is safe for concurrent use, and `df.SDFFont()` returns a `*SDFFont` backed by `df` so `RichOptions` and `scenemodel.Label3D` use it directly. `render3d.GPUSDFTextAtlas` uploads one snapshot of a page, so warm the text with `EnsureString` before creating it, and create a new atlas when `PageRevision` changes or `PageCount` grows.
 
 ## Text in 3D world space
 

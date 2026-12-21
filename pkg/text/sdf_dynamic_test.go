@@ -1064,6 +1064,49 @@ func TestDynamicSDFFontSoftHyphenAndMirroredBrackets(t *testing.T) {
 	}
 }
 
+// TestDynamicSDFFontKernsRightToLeftInVisualOrder checks that a right-to-left line is kerned by the pairs layout meets in visual order: the reversed pair inside a Hebrew run, and the pair a mirrored bracket forms at a run boundary, both on the first call and on the read-locked fast path of a later one.
+func TestDynamicSDFFontKernsRightToLeftInVisualOrder(t *testing.T) {
+	// At 1000 UPM and GlyphSize 50, -200 FUnits is -10 atlas pixels.
+	ttf := buildTestTTF(t, []synthGlyphSpec{
+		{r: 'א', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'ב', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: 'A', xMin: 50, yMin: 0, xMax: 550, yMax: 700, adv: 600},
+		{r: ':', xMin: 50, yMin: 0, xMax: 150, yMax: 500, adv: 200},
+		{r: '(', xMin: 50, yMin: 0, xMax: 300, yMax: 700, adv: 350},
+		{r: ')', xMin: 50, yMin: 0, xMax: 300, yMax: 700, adv: 350},
+	}, []synthKernSpec{
+		{left: 'ב', right: 'א', val: -200},
+		{left: '(', right: ':', val: -200},
+	})
+	cases := []struct {
+		name, s string
+		parts   []string
+	}{
+		// "אב" draws as "בא".
+		{name: "hebrew", s: "אב", parts: []string{"א", "ב"}},
+		// "A:)" in a right-to-left paragraph draws as "(:A".
+		{name: "mirrored bracket", s: "A:)", parts: []string{"A", ":", "("}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			df, err := text.NewDynamicSDFFont(ttf, text.DynamicSDFConfig{GlyphSize: 50, Spread: 4, PageSize: 256})
+			if err != nil {
+				t.Fatalf("NewDynamicSDFFont: %v", err)
+			}
+			opts := text.SDFOptions{Direction: text.DirectionRTL}
+			var want float32 = -10
+			for _, part := range tc.parts {
+				want += float32(df.Measure(part, opts).Width)
+			}
+			for call := range 2 {
+				if got := float32(df.Measure(tc.s, opts).Width); math.Abs(float64(got-want)) > 0.1 {
+					t.Fatalf("call %d: Measure(%q, RTL).Width = %v, want %v", call, tc.s, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestDynamicSDFFontVerticalFastPathJustifyAndCacheStability(t *testing.T) {
 	df, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{
 		GlyphSize: 32,
