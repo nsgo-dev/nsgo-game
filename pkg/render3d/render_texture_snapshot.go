@@ -768,6 +768,11 @@ type copyBGKey struct {
 	param *gpu.Buffer // nil for fast-path 2D mip 0
 }
 
+type copyBGEntry struct {
+	bg    *gpu.BindGroup
+	owner *core.Scope
+}
+
 // CopyColorPass copies a sampleable color [*gpu.Texture] into a renderable color attachment via a fullscreen render pass inside the active [*gpu.Encoder] or [*gpu.Frame].
 //
 // Unlike [gpu.Encoder.CopyTextureToTexture], which executes before render passes on NSGo (nsgo-dev/nsgo#3286), CopyColorPass runs strictly in render-pass order between the passes recorded before and after it.
@@ -784,7 +789,7 @@ type CopyColorPass struct {
 	paramLayout *gpu.BindGroupLayout
 	pipes       map[copyPipeKey]*gpu.Pipeline
 	paramBufs   map[copyParamKey]*gpu.Buffer
-	bindGroups  map[copyBGKey]*gpu.BindGroup
+	bindGroups  map[copyBGKey]copyBGEntry
 	closed      bool
 }
 
@@ -855,7 +860,7 @@ func (p *CopyColorPass) initBase(dev *gpu.Device) error {
 	}
 	p.pipes = make(map[copyPipeKey]*gpu.Pipeline, 4)
 	p.paramBufs = make(map[copyParamKey]*gpu.Buffer, 4)
-	p.bindGroups = make(map[copyBGKey]*gpu.BindGroup, 8)
+	p.bindGroups = make(map[copyBGKey]copyBGEntry, 8)
 	p.dev = dev
 	p.devEpoch = dev.Epoch()
 	return nil
@@ -868,10 +873,11 @@ func (p *CopyColorPass) resetResources() error {
 			first = err
 		}
 	}
-	for _, bg := range p.bindGroups {
-		if bg != nil {
-			record(bg.Close())
+	for _, entry := range p.bindGroups {
+		if entry.bg != nil {
+			record(entry.bg.Close())
 		}
+		disposeScope(entry.owner)
 	}
 	p.bindGroups = nil
 	for _, buf := range p.paramBufs {
@@ -918,7 +924,7 @@ func (p *CopyColorPass) SetDevice(dev *gpu.Device) error {
 
 // Valid reports whether p is open and its GPU resources belong to a live device.
 func (p *CopyColorPass) Valid() bool {
-	return p != nil && !p.closed && p.dev != nil && !p.dev.IsLost() && p.samp.Valid() && p.fastLayout.Valid()
+	return p != nil && !p.closed && p.dev != nil && !p.dev.IsLost() && p.samp.Valid() && p.fastLayout.Valid() && p.paramLayout.Valid()
 }
 
 // Close releases all GPU pipelines, layouts, samplers, uniform buffers, and bind groups owned by p. It is safe to call on a nil receiver or more than once.
@@ -1002,13 +1008,16 @@ func (p *CopyColorPass) ensureParamBuffer(mip, layer uint32) (*gpu.Buffer, error
 
 func (p *CopyColorPass) ensureBindGroup(src *gpu.Texture, paramBuf *gpu.Buffer) (*gpu.BindGroup, error) {
 	key := copyBGKey{tex: src, param: paramBuf}
-	if bg, ok := p.bindGroups[key]; ok && bg.Valid() {
-		return bg, nil
+	if entry, ok := p.bindGroups[key]; ok && entry.bg.Valid() {
+		return entry.bg, nil
 	}
-	// Prune stale bind groups referencing closed or lost textures so repeated resizes do not accumulate entries.
+	// Prune stale bind groups and dispose their child scopes so repeated resizes do not accumulate cleanups on p.cx (nsgo-dev/nsgo#2339).
 	for k, existing := range p.bindGroups {
-		if !k.tex.Valid() || (k.param != nil && !k.param.Valid()) || !existing.Valid() {
-			_ = existing.Close()
+		if !k.tex.Valid() || (k.param != nil && !k.param.Valid()) || !existing.bg.Valid() {
+			if existing.bg != nil {
+				_ = existing.bg.Close()
+			}
+			disposeScope(existing.owner)
 			delete(p.bindGroups, k)
 		}
 	}
@@ -1030,15 +1039,17 @@ func (p *CopyColorPass) ensureBindGroup(src *gpu.Texture, paramBuf *gpu.Buffer) 
 			{Binding: 2, Buffer: paramBuf, Size: 16},
 		}
 	}
-	bg, err := p.dev.CreateBindGroupDesc(p.cx, gpu.BindGroupDesc{
+	bgOwner := childScope(p.cx)
+	bg, err := p.dev.CreateBindGroupDesc(bgOwner, gpu.BindGroupDesc{
 		Label:   p.label + ".group",
 		Layout:  layout,
 		Entries: entries,
 	})
 	if err != nil {
+		disposeScope(bgOwner)
 		return nil, err
 	}
-	p.bindGroups[key] = bg
+	p.bindGroups[key] = copyBGEntry{bg: bg, owner: bgOwner}
 	return bg, nil
 }
 
@@ -1071,8 +1082,8 @@ func (p *CopyColorPass) CopySubresource(target RenderPassTarget, src *gpu.Textur
 	if sd.Width == 0 || sd.Height == 0 || dd.Width == 0 || dd.Height == 0 {
 		return fmt.Errorf("%w: copy texture dimensions must be positive", ErrInvalidRenderTexture)
 	}
-	if sd.Usage&gpu.TextureSampled == 0 || sd.SampleCount > 1 {
-		return fmt.Errorf("%w: copy source texture must be single-sampled with TextureSampled usage", ErrInvalidRenderTexture)
+	if sd.Usage&gpu.TextureSampled == 0 || sd.SampleCount > 1 || sd.Format.IsDepthStencil() {
+		return fmt.Errorf("%w: copy source texture must be a single-sampled color texture with TextureSampled usage", ErrInvalidRenderTexture)
 	}
 	if sd.Dimension != gpu.Dim2D && sd.Dimension != gpu.Dim2DArray {
 		return fmt.Errorf("%w: copy source texture dimension must be Dim2D or Dim2DArray", ErrInvalidRenderTexture)
@@ -1363,6 +1374,9 @@ func (s *FramebufferSnapshot) Capture(target RenderPassTarget, src *gpu.Texture)
 	}
 	if td.Format.IsDepthStencil() {
 		return fmt.Errorf("%w: snapshot source format %s must be a color format", ErrInvalidRenderTexture, td.Format)
+	}
+	if src == s.tex {
+		return fmt.Errorf("%w: snapshot source must not be the snapshot's own texture", ErrInvalidRenderTexture)
 	}
 	if err := s.ensureTexture(td.Width, td.Height, td.Format); err != nil {
 		return err

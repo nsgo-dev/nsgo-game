@@ -1041,6 +1041,8 @@ func TestRenderTextureNewValidationAndErrorPaths(t *testing.T) {
 		{X: 0, Y: 0, Width: -1, Height: 1},
 		{X: 0, Y: 0, Width: 5, Height: 1},
 		{X: 4, Y: 0, Width: 1, Height: 1},
+		{X: 1, Y: 0, Width: math.MaxInt, Height: 1},
+		{X: 0, Y: 1, Width: 1, Height: math.MaxInt},
 		{X: 2, Y: 0, Width: 1, Height: 1, MipLevel: 1}, // mip 1 is 2x2 so X=2 is OOB
 		{MipLevel: 2},
 		{ArrayLayer: 2},
@@ -1057,6 +1059,23 @@ func TestRenderTextureNewValidationAndErrorPaths(t *testing.T) {
 		t.Errorf("ReadPixels(nil dev) = %v, want ErrDeviceLost", err)
 	}
 
+	// CopyColorPass rejects depth/stencil textures as source.
+	rtDepth, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{Width: 4, Height: 4, DepthFormat: gpu.FormatDepth24Plus})
+	if err != nil {
+		t.Fatalf("NewRenderTexture depth: %v", err)
+	}
+	defer rtDepth.Close()
+	cp, err := render3d.NewCopyColorPass(nil, dev, render3d.CopyColorPassOptions{})
+	if err != nil {
+		t.Fatalf("NewCopyColorPass: %v", err)
+	}
+	defer cp.Close()
+	encDepth := dev.BeginEncoder()
+	if err := cp.Copy(encDepth, rtDepth.DepthTexture(), rtDepth.ColorTexture()); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+		t.Errorf("CopyColorPass.Copy(depth src) = %v, want ErrInvalidRenderTexture", err)
+	}
+	_ = encDepth.Finish()
+
 	// Closed RenderTexture rejects ReadPixels and GenerateMipmaps.
 	_ = rt.Close()
 	if _, err := rt.ReadPixels(dev); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
@@ -1066,7 +1085,7 @@ func TestRenderTextureNewValidationAndErrorPaths(t *testing.T) {
 		t.Errorf("GenerateMipmaps(closed) = %v, want ErrInvalidRenderTexture", err)
 	}
 
-	// FramebufferSnapshot validation and nil checks.
+	// FramebufferSnapshot validation, self-capture protection (Scale < 1), and nil checks.
 	if _, err := render3d.NewFramebufferSnapshot(nil, nil, render3d.FramebufferSnapshotOptions{}); !errors.Is(err, gpu.ErrDeviceLost) {
 		t.Errorf("NewFramebufferSnapshot(nil dev) = %v, want ErrDeviceLost", err)
 	}
@@ -1076,7 +1095,7 @@ func TestRenderTextureNewValidationAndErrorPaths(t *testing.T) {
 	if _, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{Scale: 2.0}); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
 		t.Errorf("NewFramebufferSnapshot(scale > 1) = %v, want ErrInvalidRenderTexture", err)
 	}
-	snap, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{})
+	snap, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{Scale: 0.5})
 	if err != nil {
 		t.Fatalf("NewFramebufferSnapshot: %v", err)
 	}
@@ -1089,5 +1108,398 @@ func TestRenderTextureNewValidationAndErrorPaths(t *testing.T) {
 	if err := snap.Capture(enc, nil); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
 		t.Errorf("Capture(nil src) = %v, want ErrInvalidRenderTexture", err)
 	}
+	// Self-capture with Scale < 1 must fail BEFORE reallocating/destroying the existing snapshot texture.
+	srcRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{Width: 8, Height: 8})
+	if err != nil {
+		t.Fatalf("NewRenderTexture srcRT: %v", err)
+	}
+	defer srcRT.Close()
+	if err := snap.CaptureRenderTexture(enc, srcRT); err != nil {
+		t.Fatalf("initial CaptureRenderTexture: %v", err)
+	}
+	origTex := snap.Texture()
+	origGen := snap.Generation()
+	if err := snap.Capture(enc, origTex.Texture()); !errors.Is(err, render3d.ErrInvalidRenderTexture) {
+		t.Errorf("self Capture(snap.Texture) = %v, want ErrInvalidRenderTexture", err)
+	}
+	if snap.Texture() != origTex || !snap.Texture().Valid() || snap.Width() != 4 || snap.Height() != 4 || snap.Generation() != origGen {
+		t.Errorf("self Capture corrupted existing snapshot: texSame=%v valid=%v %dx%d gen=%d", snap.Texture() == origTex, snap.Texture().Valid(), snap.Width(), snap.Height(), snap.Generation())
+	}
 	_ = enc.Finish()
+}
+
+func TestRenderTextureSRGBMipmapsAndLinearFloat32Readback(t *testing.T) {
+	feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
+	feats.MipmapGeneration = false // exercise shader-fallback mipmap generation on sRGB
+	sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+	defer sr.Close()
+	dev := sr.Device()
+
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:           "srgb_mip_rt",
+		Width:           4,
+		Height:          4,
+		ColorFormat:     gpu.FormatRGBA8UnormSRGB,
+		GenerateMipmaps: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture sRGB: %v", err)
+	}
+	defer rt.Close()
+
+	layout, pipe := newFlatColorPipeline(t, dev, gpu.FormatRGBA8UnormSRGB, gpu.FormatUndefined, 1)
+	defer pipe.Close()
+	defer layout.Close()
+	// Draw linear (0.5, 0.25, 0.125, 0.5) into sRGB target.
+	buf, bg := makeFlatColorBG(t, dev, layout, 0.5, 0.25, 0.125, 0.5)
+	defer bg.Close()
+	defer buf.Close()
+
+	enc := dev.BeginEncoder()
+	p := rt.BeginPass(enc, core.RGB(0x000000))
+	p.SetPipeline(pipe)
+	p.SetBindGroup(0, bg)
+	p.Draw(3, 0)
+	p.End()
+	dev.Submit(enc.Finish())
+
+	if err := rt.GenerateMipmaps(dev); err != nil {
+		t.Fatalf("GenerateMipmaps sRGB shader fallback: %v", err)
+	}
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("LastError: %v", err)
+	}
+
+	// Verify both mip 0 and mip 2 (1x1): ReadPixels returns sRGB-encoded bytes (~188, 137, 98, 128),
+	// while ReadPixelsFloat32 decodes sRGB back to linear light (~0.5, 0.25, 0.125, 0.5).
+	for _, mip := range []uint32{0, 2} {
+		img, err := rt.ReadPixels(dev, render3d.ReadPixelsRegion{MipLevel: mip})
+		if err != nil {
+			t.Fatalf("ReadPixels sRGB mip %d: %v", mip, err)
+		}
+		assertNRGBANear(t, img, 0, 0, color.NRGBA{188, 137, 98, 128}, 2)
+
+		f32, w, _, err := rt.ReadPixelsFloat32(dev, render3d.ReadPixelsRegion{MipLevel: mip})
+		if err != nil {
+			t.Fatalf("ReadPixelsFloat32 sRGB mip %d: %v", mip, err)
+		}
+		assertFloat4Near(t, f32, w, 0, 0, [4]float32{0.5, 0.25, 0.125, 0.5}, 0.015)
+	}
+}
+
+func TestRenderTextureOddDimensionMipmapsNativeAndShaderFallback(t *testing.T) {
+	cases := []struct {
+		name string
+		w, h uint32
+		mips uint32
+	}{
+		{"5x5", 5, 5, 3}, // 5x5 -> 2x2 -> 1x1
+		{"7x3", 7, 3, 3}, // 7x3 -> 3x1 -> 1x1
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(nativeMip bool) []*image.NRGBA {
+				feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
+				feats.MipmapGeneration = nativeMip
+				sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+				defer sr.Close()
+				dev := sr.Device()
+
+				rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+					Width:           tc.w,
+					Height:          tc.h,
+					ColorFormat:     gpu.FormatRGBA8Unorm,
+					GenerateMipmaps: true,
+				})
+				if err != nil {
+					t.Fatalf("NewRenderTexture(%dx%d): %v", tc.w, tc.h, err)
+				}
+				defer rt.Close()
+				if rt.MipLevels() != tc.mips {
+					t.Fatalf("MipLevels = %d, want %d", rt.MipLevels(), tc.mips)
+				}
+
+				layout, pipe := newFlatColorPipeline(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+				defer pipe.Close()
+				defer layout.Close()
+
+				enc := dev.BeginEncoder()
+				p := rt.BeginPass(enc, core.RGB(0x000000))
+				cleanup := drawFourQuadrants(t, dev, p, layout, pipe, int(tc.w), int(tc.h),
+					[4]float32{1, 0, 0, 1},
+					[4]float32{0, 1, 0, 1},
+					[4]float32{0, 0, 1, 1},
+					[4]float32{1, 1, 0, 1},
+				)
+				p.End()
+				dev.Submit(enc.Finish())
+				cleanup()
+
+				if err := rt.GenerateMipmaps(dev); err != nil {
+					t.Fatalf("GenerateMipmaps(native=%v): %v", nativeMip, err)
+				}
+				if err := sr.LastError(); err != nil {
+					t.Fatalf("LastError(native=%v): %v", nativeMip, err)
+				}
+
+				out := make([]*image.NRGBA, tc.mips)
+				for mip := range tc.mips {
+					img, err := rt.ReadPixels(dev, render3d.ReadPixelsRegion{MipLevel: mip})
+					if err != nil {
+						t.Fatalf("ReadPixels mip %d: %v", mip, err)
+					}
+					out[mip] = img
+				}
+				return out
+			}
+
+			nativeImgs := run(true)
+			shaderImgs := run(false)
+			for mip := range tc.mips {
+				b := nativeImgs[mip].Bounds()
+				if shaderImgs[mip].Bounds() != b {
+					t.Fatalf("mip %d bounds mismatch: native=%v shader=%v", mip, b, shaderImgs[mip].Bounds())
+				}
+				for y := range b.Dy() {
+					for x := range b.Dx() {
+						assertNRGBANear(t, shaderImgs[mip], x, y, nativeImgs[mip].NRGBAAt(x, y), 2)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRenderTextureMSAA4xMipmaps(t *testing.T) {
+	for _, nativeMip := range []bool{true, false} {
+		name := "native"
+		if !nativeMip {
+			name = "shader_fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
+			feats.MipmapGeneration = nativeMip
+			sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+			defer sr.Close()
+			dev := sr.Device()
+
+			rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+				Label:           "msaa_mip_" + name,
+				Width:           8,
+				Height:          8,
+				ColorFormat:     gpu.FormatRGBA8Unorm,
+				DepthFormat:     gpu.FormatDepth24Plus,
+				SampleCount:     4,
+				GenerateMipmaps: true,
+			})
+			if err != nil {
+				t.Fatalf("NewRenderTexture 4x MSAA mip: %v", err)
+			}
+			defer rt.Close()
+
+			if rt.MipLevels() != 4 || rt.GPUTexture().MipLevels() != 4 {
+				t.Fatalf("MipLevels = %d / %d, want 4", rt.MipLevels(), rt.GPUTexture().MipLevels())
+			}
+
+			layout, pipe := newFlatColorPipeline(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatDepth24Plus, 4)
+			defer pipe.Close()
+			defer layout.Close()
+
+			enc := dev.BeginEncoder()
+			p := rt.BeginPass(enc, core.RGB(0x000000))
+			cleanup := drawFourQuadrants(t, dev, p, layout, pipe, 8, 8,
+				[4]float32{1, 0, 0, 1},
+				[4]float32{0, 1, 0, 1},
+				[4]float32{0, 0, 1, 1},
+				[4]float32{1, 1, 1, 1},
+			)
+			p.End()
+			dev.Submit(enc.Finish())
+			cleanup()
+
+			if err := rt.GenerateMipmaps(dev); err != nil {
+				t.Fatalf("GenerateMipmaps 4x MSAA (%s): %v", name, err)
+			}
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("LastError: %v", err)
+			}
+
+			mip3, err := rt.ReadPixels(dev, render3d.ReadPixelsRegion{MipLevel: 3})
+			if err != nil {
+				t.Fatalf("ReadPixels mip 3: %v", err)
+			}
+			assertNRGBANear(t, mip3, 0, 0, color.NRGBA{128, 128, 128, 255}, 2)
+
+			// Direct rendering into mip > 0 on a 4x MSAA RenderTexture targets the single-sampled resolve texture with no depth attachment.
+			mipDesc, err := rt.PassDescFor(2, 0, "msaa_mip2", core.RGB(0x10A0E0), 1)
+			if err != nil {
+				t.Fatalf("PassDescFor(2, 0): %v", err)
+			}
+			if mipDesc.DepthStencil != nil || mipDesc.ColorAttachments[0].ResolveTarget != nil {
+				t.Fatalf("PassDescFor(mip > 0) on MSAA must omit DepthStencil and ResolveTarget")
+			}
+			enc2 := dev.BeginEncoder()
+			p2 := enc2.BeginRenderPass(mipDesc)
+			p2.End()
+			dev.Submit(enc2.Finish())
+			if err := sr.LastError(); err != nil {
+				t.Fatalf("LastError mip 2 write: %v", err)
+			}
+			mip2, err := rt.ReadPixels(dev, render3d.ReadPixelsRegion{MipLevel: 2})
+			if err != nil {
+				t.Fatalf("ReadPixels mip 2: %v", err)
+			}
+			assertNRGBANear(t, mip2, 0, 0, color.NRGBA{0x10, 0xA0, 0xE0, 255}, 1)
+		})
+	}
+}
+
+func TestFramebufferSnapshotAndCopyColorOrientation(t *testing.T) {
+	sr := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined)
+	defer sr.Close()
+	dev := sr.Device()
+
+	srcRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{Width: 8, Height: 8})
+	if err != nil {
+		t.Fatalf("NewRenderTexture src: %v", err)
+	}
+	defer srcRT.Close()
+	dstCopyRT, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{Width: 8, Height: 8})
+	if err != nil {
+		t.Fatalf("NewRenderTexture dstCopy: %v", err)
+	}
+	defer dstCopyRT.Close()
+
+	layout, pipe := newFlatColorPipeline(t, dev, gpu.FormatRGBA8Unorm, gpu.FormatUndefined, 1)
+	defer pipe.Close()
+	defer layout.Close()
+
+	snap, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{Label: "orient_snap"})
+	if err != nil {
+		t.Fatalf("NewFramebufferSnapshot: %v", err)
+	}
+	defer snap.Close()
+	cp, err := render3d.NewCopyColorPass(nil, dev, render3d.CopyColorPassOptions{Label: "orient_copy"})
+	if err != nil {
+		t.Fatalf("NewCopyColorPass: %v", err)
+	}
+	defer cp.Close()
+
+	enc := dev.BeginEncoder()
+	p := srcRT.BeginPass(enc, core.RGB(0x000000))
+	cleanup := drawFourQuadrants(t, dev, p, layout, pipe, 8, 8,
+		[4]float32{1, 0, 0, 1}, // TL = red
+		[4]float32{0, 1, 0, 1}, // TR = green
+		[4]float32{0, 0, 1, 1}, // BL = blue
+		[4]float32{1, 1, 1, 1}, // BR = white
+	)
+	p.End()
+	if err := snap.CaptureRenderTexture(enc, srcRT); err != nil {
+		t.Fatalf("CaptureRenderTexture: %v", err)
+	}
+	if err := cp.Copy(enc, srcRT.Texture(), dstCopyRT.Texture()); err != nil {
+		t.Fatalf("CopyColorPass.Copy: %v", err)
+	}
+	dev.Submit(enc.Finish())
+	cleanup()
+	if err := sr.LastError(); err != nil {
+		t.Fatalf("LastError: %v", err)
+	}
+
+	// Verify CopyColorPass preserved exact 4-quadrant orientation (no Y-flip).
+	copyImg, err := dstCopyRT.ReadPixels(dev)
+	if err != nil {
+		t.Fatalf("ReadPixels dstCopyRT: %v", err)
+	}
+	assertNRGBANear(t, copyImg, 1, 1, color.NRGBA{255, 0, 0, 255}, 1)
+	assertNRGBANear(t, copyImg, 6, 1, color.NRGBA{0, 255, 0, 255}, 1)
+	assertNRGBANear(t, copyImg, 1, 6, color.NRGBA{0, 0, 255, 255}, 1)
+	assertNRGBANear(t, copyImg, 6, 6, color.NRGBA{255, 255, 255, 255}, 1)
+
+	// Verify FramebufferSnapshot preserved exact 4-quadrant orientation (no Y-flip).
+	var snapRaw []byte
+	dev.ReadTexture(snap.Texture().Texture(), gpu.TextureRegion{Width: 8, Height: 8}, func(b []byte, err error) {
+		if err != nil {
+			t.Fatalf("ReadTexture snap: %v", err)
+		}
+		snapRaw = b
+	})
+	snapImg := &image.NRGBA{Pix: snapRaw, Stride: 8 * 4, Rect: image.Rect(0, 0, 8, 8)}
+	assertNRGBANear(t, snapImg, 1, 1, color.NRGBA{255, 0, 0, 255}, 1)
+	assertNRGBANear(t, snapImg, 6, 1, color.NRGBA{0, 255, 0, 255}, 1)
+	assertNRGBANear(t, snapImg, 1, 6, color.NRGBA{0, 0, 255, 255}, 1)
+	assertNRGBANear(t, snapImg, 6, 6, color.NRGBA{255, 255, 255, 255}, 1)
+}
+
+func TestRenderTextureMipDownsamplerAndSnapshotMipResourceLeaks(t *testing.T) {
+	baseTex, baseBuf := render3d.ResourceTotals()
+
+	feats := gpu.NewSoftwareRenderer(8, 8, gpu.FormatUndefined).Device().Features()
+	feats.MipmapGeneration = false
+	sr := gpu.NewSoftwareRendererWithFeatures(8, 8, gpu.FormatUndefined, feats)
+	defer sr.Close()
+	dev := sr.Device()
+
+	// 1. RenderTexture shader-fallback mipDownsampler + Resize + Close.
+	rt, err := render3d.NewRenderTexture(nil, dev, render3d.RenderTextureDesc{
+		Label:           "leak_mip_rt",
+		Width:           8,
+		Height:          8,
+		GenerateMipmaps: true,
+	})
+	if err != nil {
+		t.Fatalf("NewRenderTexture: %v", err)
+	}
+	enc := dev.BeginEncoder()
+	p := rt.BeginPass(enc, core.RGB(0x804020))
+	p.End()
+	dev.Submit(enc.Finish())
+	if err := rt.GenerateMipmaps(dev); err != nil {
+		t.Fatalf("GenerateMipmaps 8x8: %v", err)
+	}
+	if _, err := rt.Resize(dev, 16, 16); err != nil {
+		t.Fatalf("Resize 16x16: %v", err)
+	}
+	enc2 := dev.BeginEncoder()
+	p2 := rt.BeginPass(enc2, core.RGB(0x204080))
+	p2.End()
+	dev.Submit(enc2.Finish())
+	if err := rt.GenerateMipmaps(dev); err != nil {
+		t.Fatalf("GenerateMipmaps 16x16: %v", err)
+	}
+
+	// 2. FramebufferSnapshot with GenerateMipmaps: true + Resize + Close.
+	snap, err := render3d.NewFramebufferSnapshot(nil, dev, render3d.FramebufferSnapshotOptions{
+		Label:           "leak_mip_snap",
+		GenerateMipmaps: true,
+	})
+	if err != nil {
+		t.Fatalf("NewFramebufferSnapshot: %v", err)
+	}
+	enc3 := dev.BeginEncoder()
+	if err := snap.CaptureRenderTexture(enc3, rt); err != nil {
+		t.Fatalf("CaptureRenderTexture 16x16: %v", err)
+	}
+	dev.Submit(enc3.Finish())
+	if _, err := rt.Resize(dev, 8, 8); err != nil {
+		t.Fatalf("Resize back to 8x8: %v", err)
+	}
+	enc4 := dev.BeginEncoder()
+	if err := snap.CaptureRenderTexture(enc4, rt); err != nil {
+		t.Fatalf("CaptureRenderTexture 8x8: %v", err)
+	}
+	dev.Submit(enc4.Finish())
+
+	if err := snap.Close(); err != nil {
+		t.Fatalf("snap.Close: %v", err)
+	}
+	if err := rt.Close(); err != nil {
+		t.Fatalf("rt.Close: %v", err)
+	}
+
+	afterTex, afterBuf := render3d.ResourceTotals()
+	if afterTex != baseTex || afterBuf != baseBuf {
+		t.Fatalf("GPU resource leak after mipDownsampler & mipmapped snapshot Close: before=(%d, %d) after=(%d, %d)", baseTex, baseBuf, afterTex, afterBuf)
+	}
 }
