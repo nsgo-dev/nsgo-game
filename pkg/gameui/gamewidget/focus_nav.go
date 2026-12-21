@@ -722,27 +722,36 @@ func (n *SpatialNavigator) DrawFocusRing(d *core.Drawing) {
 			}
 		}
 	} else if n.Root.Child != nil {
-		clipToEnclosingClippers(d, n.Root.Child, focused)
+		if _, clippedEmpty := clipToEnclosingClippers(d, n.Root.Child, focused); clippedEmpty {
+			d.Restore()
+			return
+		}
 	}
 	DrawFocusRing(d, focused.Bounds(), radius, style, &th)
 	d.Restore()
 }
 
-func clipToEnclosingClippers(d *core.Drawing, root, target Widget) bool {
+func clipToEnclosingClippers(d *core.Drawing, root, target Widget) (found, clippedEmpty bool) {
 	if root == nil || target == nil || root == target {
-		return root == target
+		return root == target, false
 	}
 	for _, c := range root.childWidgets() {
-		if clipToEnclosingClippers(d, c, target) {
-			if cl, ok := root.(childClipper); ok {
+		if ok, empty := clipToEnclosingClippers(d, c, target); ok {
+			if empty {
+				return true, true
+			}
+			if cl, isClip := root.(childClipper); isClip {
 				if cb, cr, clipped := cl.childClipBounds(); clipped {
+					if cb.Size.Width <= 0 || cb.Size.Height <= 0 {
+						return true, true
+					}
 					d.ClipPath(rectPath(float32(cb.Origin.X), float32(cb.Origin.Y), float32(cb.Size.Width), float32(cb.Size.Height), cr), core.NonZero)
 				}
 			}
-			return true
+			return true, false
 		}
 	}
-	return false
+	return false, false
 }
 
 func navActionVector(dir NavAction) (dx, dy int, ok bool) {

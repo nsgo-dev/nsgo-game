@@ -71,8 +71,11 @@ type Grid struct {
 }
 
 func (g *Grid) childClipBounds() (core.Bounds, float32, bool) {
-	if !g.ClipContents || g.bounds.Size.Width <= 0 || g.bounds.Size.Height <= 0 {
+	if !g.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if g.bounds.Size.Width <= 0 || g.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	var r float32
 	if g.CornerRadius > 0 {

@@ -79,8 +79,11 @@ type Panel struct {
 }
 
 func (p *Panel) childClipBounds() (core.Bounds, float32, bool) {
-	if !p.ClipContents || p.bounds.Size.Width <= 0 || p.bounds.Size.Height <= 0 {
+	if !p.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if p.bounds.Size.Width <= 0 || p.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	return p.bounds, resolveRadius(p.CornerRadius, p.themeCornerRadius), true
 }
@@ -154,8 +157,11 @@ type VBox struct {
 }
 
 func (b *VBox) childClipBounds() (core.Bounds, float32, bool) {
-	if !b.ClipContents || b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+	if !b.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	return b.bounds, max(0, b.screenCornerRadius), true
 }
@@ -222,8 +228,11 @@ type HBox struct {
 }
 
 func (b *HBox) childClipBounds() (core.Bounds, float32, bool) {
-	if !b.ClipContents || b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+	if !b.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if b.bounds.Size.Width <= 0 || b.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	return b.bounds, max(0, b.screenCornerRadius), true
 }

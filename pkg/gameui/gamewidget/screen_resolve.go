@@ -345,7 +345,7 @@ func validateScreenOverrideForType(nodeID, targetID string, effType ScreenNodeTy
 		{"value", ov.Value != nil},
 	} {
 		if rf.set && !nodeSupportsRange(effType) {
-			return loaderr.Errorf(ovPath(rf.name), fmt.Sprintf("remove %s; only image_progress, progress_bar, and slider nodes support %s", rf.name, rf.name), "gameui: node %q override %q of type %q does not support %s", nodeID, targetID, effType, rf.name)
+			return loaderr.Errorf(ovPath(rf.name), fmt.Sprintf("remove %s; only image_progress, progress_bar, slider, and spin_box nodes support %s", rf.name, rf.name), "gameui: node %q override %q of type %q does not support %s", nodeID, targetID, effType, rf.name)
 		}
 	}
 	if ov.Step != nil && effType != NodeSlider && effType != NodeSpinBox {

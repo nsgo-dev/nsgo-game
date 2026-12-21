@@ -5398,6 +5398,8 @@
 		"Tree.Root": "Root is an optional single root node; set HideRoot to show only its children.",
 		"Tree.RowHeight": "RowHeight overrides the per-row height in points (<= 0 derives from Theme.Font and TextScale).",
 		"Tree.Variation": "Variation names a Theme.Styles entry (extending StyleTypeList) that styles tree rows.",
+		"Tree.hoveredRowOne": "1-based row index; 0 means none",
+		"Tree.pressedRowOne": "1-based row index; 0 means none",
 		"TreeItem": "TreeItem is one node in a hierarchical Tree widget.",
 		"TreeItem.Selectable": "Selectable controls whether this item can be selected; nil defaults to true.",
 		"UIMaterial": "UIMaterial binds a compiled NSGo core.ShaderProgram (or prebuilt core.ShaderPaint) with typed uniforms (including core.AnimatedNode frame-clock values), auxiliary textures, optional rounded-rect clipping, and padding for gameui widgets and StyleBoxShader.",

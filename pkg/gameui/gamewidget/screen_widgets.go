@@ -301,11 +301,11 @@ func (im *Image) setBounds(r core.Bounds)             { im.bounds = r }
 
 func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	b := im.bounds
+	x, y := float32(b.Origin.X), float32(b.Origin.Y)
 	w, h := float32(b.Size.Width), float32(b.Size.Height)
-	if d == nil || w <= 0 || h <= 0 {
+	if d == nil || !isFinite32(x) || !isFinite32(y) || !isPositiveFinite32(w) || !isPositiveFinite32(h) {
 		return
 	}
-	x, y := float32(b.Origin.X), float32(b.Origin.Y)
 	if !im.HasImage {
 		if im.Material != nil && im.Material.Mode != UIMaterialShade &&
 			im.Material.drawFill(d, b, state, 0, false, CornerRadii{}, im.Color, theme) {
@@ -345,7 +345,7 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		}
 		switch im.Scale {
 		case ImageScaleNineSlice:
-			if sw > 0 && sh > 0 {
+			if isPositiveFinite32(sw) && isPositiveFinite32(sh) {
 				NineSlice{
 					Image: im.Image,
 					Src: core.Bounds{
@@ -362,14 +362,17 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				drawSubRect(x, y, w, h)
 			}
 		case ImageScaleTile:
-			if sw > 0 && sh > 0 {
+			if isPositiveFinite32(sw) && isPositiveFinite32(sh) {
 				tileImageRectTinted(d, im.Image, tint, sx, sy, sw, sh, x, y, w, h)
 			} else {
 				drawSubRect(x, y, w, h)
 			}
 		case ImageScaleKeepAspect, ImageScaleKeepAspectCentered:
-			if sw > 0 && sh > 0 {
+			if isPositiveFinite32(sw) && isPositiveFinite32(sh) {
 				scale := min(w/sw, h/sh)
+				if !isPositiveFinite32(scale) {
+					return
+				}
 				dw := sw * scale
 				dh := sh * scale
 				dx, dy := x, y
@@ -382,8 +385,11 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				drawSubRect(x, y, w, h)
 			}
 		case ImageScaleKeepAspectCovered:
-			if sw > 0 && sh > 0 {
+			if isPositiveFinite32(sw) && isPositiveFinite32(sh) {
 				scale := max(w/sw, h/sh)
+				if !isPositiveFinite32(scale) {
+					return
+				}
 				dw := sw * scale
 				dh := sh * scale
 				dx := x + (w-dw)/2
@@ -757,8 +763,11 @@ func (c *ScreenCanvas) setBounds(r core.Bounds) {
 }
 
 func (c *ScreenCanvas) childClipBounds() (core.Bounds, float32, bool) {
-	if !c.ClipContents || c.bounds.Size.Width <= 0 || c.bounds.Size.Height <= 0 {
+	if !c.ClipContents {
 		return core.Bounds{}, 0, false
+	}
+	if c.bounds.Size.Width <= 0 || c.bounds.Size.Height <= 0 {
+		return core.Bounds{}, 0, true
 	}
 	return c.bounds, max(0, c.CornerRadius), true
 }

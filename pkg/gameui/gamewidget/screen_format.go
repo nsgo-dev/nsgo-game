@@ -1005,6 +1005,18 @@ func checkScreenYAMLNode(item *yaml.Node, nodePath []any) error {
 			if !nodeSupportsClipContents(effType) {
 				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support clipContents", id, effType), Fix: "remove clipContents; only vbox, hbox, grid, flow, container, and split_container nodes support clipContents"}
 			}
+		case "splitRatio", "minFirst", "minSecond", "grabberWidth", "draggable", "collapsed":
+			if effType != NodeSplitContainer {
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support %s", id, effType, k.Value), Fix: fmt.Sprintf("remove %s; only split_container nodes support %s", k.Value, k.Value)}
+			}
+		case "precision", "prefix", "suffix", "editable":
+			if effType != NodeSpinBox {
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support %s", id, effType, k.Value), Fix: fmt.Sprintf("remove %s; only spin_box nodes support %s", k.Value, k.Value)}
+			}
+		case "showAlpha", "showHex":
+			if effType != NodeColorButton {
+				return &loaderr.Error{Line: k.Line, Column: k.Column, Field: fp, Problem: fmt.Sprintf("gameui: node %q of type %q does not support %s", id, effType, k.Value), Fix: fmt.Sprintf("remove %s; only color_button nodes support %s", k.Value, k.Value)}
+			}
 		case "children":
 			if v.Kind == yaml.SequenceNode {
 				childPath := append(slices.Clone(nodePath), "children")
