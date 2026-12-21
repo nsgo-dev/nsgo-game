@@ -7,7 +7,6 @@ package wsclient
 
 import (
 	"errors"
-	"net/http"
 	"net/url"
 )
 
@@ -42,8 +41,8 @@ type Message struct {
 type Options struct {
 	// Protocols lists the subprotocols the client offers, in preference order; the server picks one, which Protocol reports, or none. Browsers support subprotocols on every target.
 	Protocols []string
-	// Header carries extra handshake request headers, such as an Authorization token. It is native only: the browser WebSocket API cannot set headers, so a browser Dial with a non-empty Header fails with ErrHeadersUnsupported instead of silently dropping them. Entries naming a header the handshake writes itself (Host, Upgrade, Connection, Sec-WebSocket-*) are ignored.
-	Header http.Header
+	// Header carries extra handshake request headers, such as an Authorization token. It is native only: the browser WebSocket API cannot set headers, so a browser Dial with a non-empty Header fails with ErrHeadersUnsupported instead of silently dropping them. Entries naming a header the handshake writes itself (Host, Upgrade, Connection, Sec-WebSocket-*) are ignored. Names are sent as written. An http.Header value is assignable to it; the field is a plain map so that browser builds do not link net/http and crypto/tls for a field they cannot use.
+	Header map[string][]string
 	// MaxMessage is the largest message, in bytes, the client receives or sends. Zero uses DefaultMaxMessage. A larger incoming message is refused: the connection closes and Err reports ErrMessageTooLarge.
 	MaxMessage int
 	// MaxInbox is the most received messages the client queues for Recv. Zero uses DefaultMaxInbox; a negative value removes the bound. Past the bound the oldest queued message is dropped to make room, and Dropped counts the loss.
