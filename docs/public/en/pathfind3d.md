@@ -267,3 +267,27 @@ agent.Step(16 * time.Millisecond)
 ```
 
 Call `Close` when an agent leaves the world to release its tile watcher.
+
+## 3D volumetric navigation (`NavVolume`)
+
+For flying, underwater, and zero-G agents that move freely across all three axes rather than walking on floors, `pathfind3d.NavVolume` builds a deterministic Sparse Voxel Octree (SVO) over a bounded 3D volume. Large open regions collapse into single coarse free leaves while obstacle boundaries subdivide down to `VoxelSize` precision, inflated by `AgentRadius`:
+
+```go
+vol, err := pathfind3d.BuildNavVolumeFromBoxes(pathfind3d.NavVolumeConfig{
+	Bounds:      math3d.AABB{Min: math3d.Vec3{X: 0, Y: 0, Z: 0}, Max: math3d.Vec3{X: 32, Y: 32, Z: 32}},
+	VoxelSize:   0.5,
+	AgentRadius: 0.5,
+}, obstacles)
+if err != nil {
+	return err
+}
+
+path := vol.FindPath(startPos, goalPos)
+// Schedule incrementally on a shared pathfind.PathQueue:
+search := pathfind3d.NewNavVolumeSearch(vol, startPos, goalPos, pathfind.PathOptions{MaxExpansions: 512, AllowPartial: true})
+_, _ = path, search
+```
+
+- **Builders & physics baking**: build volumes from AABBs (`BuildNavVolumeFromBoxes`), indexed or unindexed triangle geometry (`BuildNavVolumeFromTriangles`), occupancy predicates (`BuildNavVolume`), or level geometry and `physics3d.World` static colliders via `navbake3d.BakeNavVolume` and `navbake3d.BakeNavVolumeFromPhysicsWorld` ([navbake3d](navbake3d.md)). `MaxDepth` (capped at `MaxNavVolumeDepth`) and `MaxNodes` (returning `ErrNavVolumeNodeLimit`) bound memory deterministically.
+- **Queries & Lazy Theta\***: `IsFree`, `NearestFreePoint`, and zero-allocation top-down slab `Raycast` query the SVO directly. `FindPath`, `FindPathWithOptions`, and `NewNavVolumeSearch` (implementing `pathfind.IncrementalSearch`) run deterministic 3D Lazy Theta\* with collision-verified 3D raycast string-pulling.
+- **Incremental dirty-region updates**: `UpdateRegion`, `UpdateRegionBoxes`, `UpdateRegionTriangles`, and `SetBlockedBox` rebuild only intersecting octree subtrees, recycle freed 8-child node blocks, collapse uniform subtrees, and bump `Revision()`.

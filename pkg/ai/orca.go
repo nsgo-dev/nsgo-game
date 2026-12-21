@@ -196,12 +196,19 @@ type ORCASolver struct {
 	vels2D   []math2d.Vec2
 	step3D   []Vec3
 
-	// Prepared batch state for Prepare/SolveIndex and PrepareXZ/SolveIndexXZ.
+	// Prepared batch state for Prepare/SolveIndex, PrepareXZ/SolveIndexXZ, and Prepare3D/SolveIndex3D.
 	preparedCount     int
 	preparedXZ        bool
+	prepared3D        bool
 	gridOverflow      bool
 	preparedMaxRadius float64
 	preparedMaxSpeed  float64
+
+	// Volumetric 3D ORCA scratch buffers reused across calls for zero steady-state allocations.
+	planes3D     []orcaPlane3D
+	projPlanes3D []orcaPlane3D
+	obst3DCands  []orcaObst3DCand
+	obst3DBounds []orcaObst3DBound
 }
 
 // NewORCASolver creates an ORCASolver configured with cfg.
@@ -400,6 +407,7 @@ func (s *ORCASolver) prepare2D(agents []ORCAAgent, keepY bool) {
 	n := len(agents)
 	s.preparedCount = n
 	s.preparedXZ = keepY
+	s.prepared3D = false
 	s.gridOverflow = false
 	if !keepY {
 		s.agentsY = s.agentsY[:0]
@@ -453,7 +461,7 @@ func (s *ORCASolver) prepare2D(agents []ORCAAgent, keepY bool) {
 // built by the most recent Prepare(agents) call and that agent's local obstacle segments.
 // Returns zero when s is nil, index is out of range, len(agents) does not match Prepare, or dt <= 0.
 func (s *ORCASolver) SolveIndex(index int, agents []ORCAAgent, obstacles []ORCAObstacle, dt time.Duration) math2d.Vec2 {
-	if s == nil || index < 0 || index >= len(agents) || len(agents) != s.preparedCount {
+	if s == nil || s.prepared3D || index < 0 || index >= len(agents) || len(agents) != s.preparedCount {
 		return math2d.Vec2{}
 	}
 	dtSecs := dt.Seconds()

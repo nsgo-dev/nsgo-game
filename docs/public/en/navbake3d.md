@@ -187,3 +187,7 @@ rebaker.MarkDirty(tiles...)
 ## Tile query for rebakes
 
 `Geometry.TriangleIndicesInBounds` exposes the deterministic sorted candidate query used by `BakeTile`. A rebake scheduler can inspect only geometry intersecting a tile's padded bounds, queue affected tiles, and keep the returned indices isolated from later queries. The index is built as triangles are added in 32-unit XZ cells, so `BakeTile` of one 32 m tile in a level with a million unrelated triangles costs about what the same tile alone costs, including when the tile's own triangles were added after the level, as a rebake does, and when the level is a million triangles of solid colliders; the benchmark gate holds `BenchmarkBakeTileIndexed` to that for the tile's triangles added before and after the unrelated geometry.
+
+## Baking 3D navigation volumes (`NavVolume`)
+
+For flying or underwater navigation that needs a 3D Sparse Voxel Octree instead of a walkable floor mesh, `BakeNavVolume` builds a `*pathfind3d.NavVolume` from `Geometry` triangles matching `layerMask`, and `BakeNavVolumeFromPhysicsWorld` builds directly from a `physics3d.World`'s static boxes (including rotated OBBs), spheres, capsules, triangle meshes, heightfields, and bounded voxel colliders with solid collider interiors filled rather than hollow. When `cfg.Bounds` is empty, bounds are derived automatically from the selected geometry padded by `AgentRadius + VoxelSize`.
