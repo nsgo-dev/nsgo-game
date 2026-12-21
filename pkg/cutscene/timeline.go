@@ -308,10 +308,16 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 	hasScene2D := !p.mode3D && (target.Scene != nil || target.Doc != nil)
 	if !p.mode3D {
 		if target.Scene != nil {
+			if p.docParents == nil {
+				p.docParents = make(map[string]*sceneformat.ObjectDoc)
+			}
 			for id, bo := range target.Scene.Objects {
 				if bo != nil && bo.Doc != nil {
 					p.builtObjects[id] = bo
 					p.docObjects[id] = bo.Doc
+					if id != "" && bo.Parent != nil && bo.Parent.Doc != nil {
+						p.docParents[id] = bo.Parent.Doc
+					}
 					initPos := clampVec2Limits(bo.Doc.Limits, vec2{x: bo.Doc.X, y: bo.Doc.Y})
 					p.initActors[id] = initPos
 					p.curActors[id] = initPos
@@ -330,9 +336,15 @@ func newTimelinePlayer(c Cutscene, target TimelineTarget, nesting *nestingState)
 				p.initCam = camPose{zoom: 1}
 			}
 		} else if target.Doc != nil {
+			if p.docParents == nil {
+				p.docParents = make(map[string]*sceneformat.ObjectDoc)
+			}
 			for li := range target.Doc.Layers {
-				sceneformat.WalkObjects(target.Doc.Layers[li].Objects, func(o, _ *sceneformat.ObjectDoc) bool {
+				sceneformat.WalkObjects(target.Doc.Layers[li].Objects, func(o, parent *sceneformat.ObjectDoc) bool {
 					p.docObjects[o.ID] = o
+					if o.ID != "" && parent != nil {
+						p.docParents[o.ID] = parent
+					}
 					initPos := clampVec2Limits(o.Limits, vec2{x: o.X, y: o.Y})
 					p.initActors[o.ID] = initPos
 					p.curActors[o.ID] = initPos
