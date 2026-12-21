@@ -1,6 +1,7 @@
 package gamewidget
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -18,7 +19,7 @@ type ScreenCamera3DDoc struct {
 	// Preset selects how the camera is constructed: custom (default), turntable, or minimap (orthographic top-down).
 	Preset string `yaml:"preset,omitempty" schema:"enum=custom|turntable|minimap"`
 	// Target is the 3D world point [x, y, z] the camera looks at or orbits around.
-	Target *[3]float32 `yaml:"target,omitempty"`
+	Target *[3]float32 `yaml:"target,omitempty" schema:"minItems=3,maxItems=3"`
 	// Distance is the initial distance from Target in perspective modes (or altitude above Target in minimap mode).
 	Distance float32 `yaml:"distance,omitempty" schema:"exclusiveMinimum=0"`
 	// MinDistance is the closest zoom distance allowed in perspective modes.
@@ -104,8 +105,20 @@ func checkScreenYAMLPositiveCamera3D(cam *yaml.Node, camPath []any) error {
 		k := cam.Content[j]
 		v := cam.Content[j+1]
 		switch k.Value {
+		case "target":
+			if v.Kind == yaml.SequenceNode && len(v.Content) != 3 {
+				fp := append(slices.Clone(camPath), "target")
+				return &loaderr.Error{
+					Line:    v.Line,
+					Column:  v.Column,
+					Field:   loaderr.Path(fp...),
+					Problem: fmt.Sprintf("gameui: viewport3d camera.target must have 3 elements [x, y, z], got %d", len(v.Content)),
+					Fix:     "set camera.target to a 3-element array [x, y, z], or omit it",
+				}
+			}
 		case "distance", "minDistance", "maxDistance", "fov", "orthoHeight", "near", "far":
-			if fv, err := strconv.ParseFloat(v.Value, 32); err == nil && fv <= 0 {
+			fv, err := strconv.ParseFloat(v.Value, 64)
+			if (err == nil || errors.Is(err, strconv.ErrRange)) && (fv <= 0 || float32(fv) <= 0) {
 				fp := append(slices.Clone(camPath), k.Value)
 				return &loaderr.Error{
 					Line:    v.Line,
@@ -196,9 +209,13 @@ func buildSubViewport3DNode(n ScreenNodeDoc, width float32, bgColor core.Color, 
 		}
 		if n.Camera.MinDistance > 0 {
 			vp.Orbit.MinDistance = n.Camera.MinDistance
+		} else if n.Camera.Distance > 0 && n.Camera.Distance < vp.Orbit.MinDistance {
+			vp.Orbit.MinDistance = n.Camera.Distance
 		}
 		if n.Camera.MaxDistance > 0 {
 			vp.Orbit.MaxDistance = n.Camera.MaxDistance
+		} else if n.Camera.Distance > 0 && n.Camera.Distance > vp.Orbit.MaxDistance {
+			vp.Orbit.MaxDistance = n.Camera.Distance
 		}
 		vp.Orbit.Yaw = n.Camera.Yaw
 		vp.Orbit.Pitch = n.Camera.Pitch
@@ -207,6 +224,12 @@ func buildSubViewport3DNode(n ScreenNodeDoc, width float32, bgColor core.Color, 
 		}
 		if n.Camera.OrthoHeight > 0 {
 			vp.Orbit.OrthoHeight = n.Camera.OrthoHeight
+			if n.Camera.OrthoHeight < vp.Orbit.MinOrthoHeight {
+				vp.Orbit.MinOrthoHeight = n.Camera.OrthoHeight
+			}
+			if n.Camera.OrthoHeight > vp.Orbit.MaxOrthoHeight {
+				vp.Orbit.MaxOrthoHeight = n.Camera.OrthoHeight
+			}
 		}
 		if n.Camera.Near > 0 {
 			vp.Orbit.Near = n.Camera.Near

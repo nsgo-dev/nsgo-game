@@ -528,6 +528,9 @@ type SubViewport3DRenderConfig = gamewidget.SubViewport3DRenderConfig
 // SubViewport3DRenderer is [gamewidget.SubViewport3DRenderer].
 type SubViewport3DRenderer = gamewidget.SubViewport3DRenderer
 
+// SubViewport3DSampleLimiter is [gamewidget.SubViewport3DSampleLimiter].
+type SubViewport3DSampleLimiter = gamewidget.SubViewport3DSampleLimiter
+
 // SubViewport3DUpdateMode is [gamewidget.SubViewport3DUpdateMode].
 type SubViewport3DUpdateMode = gamewidget.SubViewport3DUpdateMode
 

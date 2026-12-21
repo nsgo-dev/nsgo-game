@@ -1112,6 +1112,9 @@ func (l *Layers) Update(dt time.Duration) bool {
 			if layer.root.Child != nil && updateScrolls(layer.root.Child, dt) {
 				changed = true
 			}
+			if layer.root.Child != nil && updateSubViewports3D(layer.root.Child, dt) {
+				changed = true
+			}
 		}
 	}
 	if l.hasActiveTouch && !l.touchMoved && !l.touchLongPressChecked && !l.hasActiveDrag() {
@@ -1289,7 +1292,7 @@ func (l *Layers) OnPointerMove(p core.Point) bool {
 	// Keep an active slider, ScrollList, or drag-and-drop operation smooth even if the pointer passes over a non-modal overlay.
 	for i := len(snapshot) - 1; i >= stopIdx; i-- {
 		layer := snapshot[i]
-		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && (layer.root.dragging != nil || layer.root.scrollDrag != nil || layer.root.hasPointerDrag()) {
+		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && (layer.root.dragging != nil || layer.root.scrollDrag != nil || layer.root.capturedViewport != nil || layer.root.capturedCustom != nil || layer.root.hasPointerDrag()) {
 			clearHoverIn(snapshot[:i])
 			return layer.onPointerMove(p)
 		}
@@ -1400,7 +1403,7 @@ func (l *Layers) OnPointerUp(p core.Point) bool {
 	// Finish an active press or drag on an unblocked layer even if the pointer moved over a non-modal overlay.
 	for i := len(snapshot) - 1; i >= stopIdx; i-- {
 		layer := snapshot[i]
-		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && (layer.root.pressed != nil || layer.root.dragging != nil || layer.root.hasPointerDrag()) {
+		if !layer.closed && !layer.closing && !layer.tooltipLayer && layer.root != nil && (layer.root.pressed != nil || layer.root.dragging != nil || layer.root.capturedViewport != nil || layer.root.capturedCustom != nil || layer.root.hasPointerDrag()) {
 			return layer.onPointerUp(p)
 		}
 	}

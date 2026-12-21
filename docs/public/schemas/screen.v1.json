@@ -150,6 +150,8 @@
         "target": {
           "description": "Target is the 3D world point [x, y, z] the camera looks at or orbits around.",
           "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
           "items": {
             "type": "number",
             "minimum": -3.4028234663852886e+38,
@@ -930,8 +932,12 @@
         "msaa": {
           "description": "MSAA sets the multi-sample antialiasing sample count on a viewport3d node (0 or 1 for off, 2 or 4 for MSAA).",
           "type": "integer",
-          "minimum": 0,
-          "maximum": 4
+          "enum": [
+            0,
+            1,
+            2,
+            4
+          ]
         },
         "states": {
           "description": "States declares named state sets on this node, each overriding fields of nodes in this node's subtree by ID.",

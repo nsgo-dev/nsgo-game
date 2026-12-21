@@ -215,6 +215,13 @@ type SubViewport3DGPURenderer interface {
 	CloseGPU()
 }
 
+// SubViewport3DSampleLimiter optionally caps the MSAA sample count negotiated for a SubViewport3D's
+// software render target and hardware gpu.View swapchain (for example, returning 1 when a scene
+// enables SSR, fog volumes, smoke domains, or depth of field that require single-sampled attachments).
+type SubViewport3DSampleLimiter interface {
+	ClampSampleCount(requested int) int
+}
+
 // SubViewport3DOrbit configures turntable, orbit, zoom, and orthographic top-down minimap camera parameters.
 type SubViewport3DOrbit struct {
 	// Target is the 3D world point the camera orbits around or looks down onto.
@@ -316,11 +323,10 @@ func (o SubViewport3DOrbit) pitchBounds() (minP, maxP float32) {
 	if minP > maxP {
 		minP, maxP = maxP, minP
 	}
-	if minP < -defaultSubViewportMaxPitch {
-		minP = -defaultSubViewportMaxPitch
-	}
-	if maxP > defaultSubViewportMaxPitch {
-		maxP = defaultSubViewportMaxPitch
+	minP = clampf(minP, -defaultSubViewportMaxPitch, defaultSubViewportMaxPitch)
+	maxP = clampf(maxP, -defaultSubViewportMaxPitch, defaultSubViewportMaxPitch)
+	if minP > maxP {
+		minP, maxP = maxP, minP
 	}
 	return minP, maxP
 }
@@ -553,6 +559,7 @@ type SubViewport3D struct {
 	// UpdateMode selects SubViewport3DUpdateOnDemand (default) or SubViewport3DUpdateAlways.
 	UpdateMode SubViewport3DUpdateMode
 	// RefreshRate limits software re-renders to at most RefreshRate Hz when > 0 (0 renders immediately when dirty).
+	// Call Root.Update(dt), Layers.Update(dt), or SubViewport3D.Update(dt) each frame to advance the refresh timer.
 	RefreshRate float32
 	// Interaction enables pointer drag, wheel zoom, and gamepad orbit controls when set to Turntable or Orbit.
 	Interaction SubViewport3DInteraction
@@ -561,7 +568,8 @@ type SubViewport3D struct {
 	// TransparentBackground clears the 3D render target to transparent black {0, 0, 0, 0} and suppresses sky
 	// drawing so 3D geometry composites with alpha over UI panels and frames.
 	TransparentBackground bool
-	// MSAA requests multi-sample antialiasing (0 or 1 = off; 2 or 4 = MSAA).
+	// MSAA requests multi-sample antialiasing (0 or 1 = single-sampled; 2 or 4 normalizes to 4x MSAA,
+	// falling back to 1 when the renderer or device requires single-sampled attachments).
 	MSAA int
 	// DevicePixelRatio overrides the pixel density multiplier for DPR-aware render target sizing.
 	// Zero inherits Root.DevicePixelRatio (or SubViewport3DOverlay.DevicePixelRatio, defaulting to 1).
@@ -892,15 +900,28 @@ func (v *SubViewport3D) captureInitialOrbit() {
 	}
 }
 
+func (v *SubViewport3D) renderer() SubViewport3DRenderer {
+	if v == nil {
+		return nil
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.Renderer
+}
+
 func (v *SubViewport3D) effectiveMSAA() int {
-	switch {
-	case v.MSAA >= 4:
-		return 4
-	case v.MSAA >= 2:
-		return 2
-	default:
+	samples := 1
+	if v != nil && v.MSAA >= 2 {
+		samples = 4
+	}
+	if lim, ok := v.renderer().(SubViewport3DSampleLimiter); ok && lim != nil {
+		clamped := lim.ClampSampleCount(samples)
+		if clamped >= 2 {
+			return 4
+		}
 		return 1
 	}
+	return samples
 }
 
 func (v *SubViewport3D) effectiveMaxRenderSize() int {
@@ -980,10 +1001,14 @@ func (v *SubViewport3D) renderConfig(pw, ph int, aspect float32) SubViewport3DRe
 }
 
 func (v *SubViewport3D) supportsGPU() bool {
-	if v == nil || v.Renderer == nil {
+	if v == nil {
 		return false
 	}
-	_, ok := v.Renderer.(SubViewport3DGPURenderer)
+	r := v.renderer()
+	if r == nil {
+		return false
+	}
+	_, ok := r.(SubViewport3DGPURenderer)
 	return ok
 }
 
@@ -1078,7 +1103,7 @@ func (v *SubViewport3D) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		d.SetFillColor(v.Background).FillPath(rectPath(x, y, w, h, r), core.NonZero)
 	}
 
-	if !v.usesNativeGPU(theme) && v.Renderer != nil {
+	if !v.usesNativeGPU(theme) && v.renderer() != nil {
 		scaleX, scaleY := float32(1), float32(1)
 		if theme != nil && theme.hasBackdropMat {
 			_, _, sx, sy := theme.backdropMat.mapRect(b)
@@ -1179,7 +1204,25 @@ func (v *SubViewport3D) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 // OnPointer handles turntable or orbit pointer drag in local widget coordinates (relative to Bounds().Origin).
 // Returns true when the event is consumed so it does not leak to outer widgets or scroll containers.
 func (v *SubViewport3D) OnPointer(ev PointerEvent) bool {
-	if v == nil || v.Hidden || v.Disabled || v.Interaction == SubViewport3DInteractionNone {
+	if v == nil {
+		return false
+	}
+	if ev.Kind == PointerCancel {
+		if !v.dragging {
+			return false
+		}
+		v.dragging = false
+		return true
+	}
+	if ev.Kind == PointerUp {
+		if !v.dragging {
+			return false
+		}
+		v.dragging = false
+		return true
+	}
+	if v.Hidden || v.Disabled || v.Interaction == SubViewport3DInteractionNone {
+		v.dragging = false
 		return false
 	}
 	if !isFinitePoint(ev.Position) {
@@ -1208,12 +1251,6 @@ func (v *SubViewport3D) OnPointer(ev PointerEvent) bool {
 			v.notifyCameraChanged()
 		}
 		return true
-	case PointerUp, PointerCancel:
-		if !v.dragging {
-			return false
-		}
-		v.dragging = false
-		return true
 	default:
 		return false
 	}
@@ -1233,12 +1270,8 @@ func (v *SubViewport3D) OnWheel(ev core.WheelEvent) bool {
 	if !isPositiveFinite32(sens) {
 		sens = defaultSubViewportZoomSens
 	}
-	// Normalize wheel delta: positive scroll up (negative Delta.Y on standard mice) zooms in;
-	// keep step bounded for high-precision trackpads and notched mice alike.
+	// Smooth continuous scaling matching standard 120-unit wheel notches without step discontinuities.
 	step := clampf(-dy/120, -2, 2)
-	if math.Abs(float64(dy)) < 12 {
-		step = clampf(-dy, -2, 2)
-	}
 	v.captureInitialOrbit()
 	if v.Orbit.ZoomBy(step*sens, v.Preset == SubViewport3DPresetMinimap) {
 		v.Invalidate()
@@ -1389,19 +1422,26 @@ func (v *SubViewport3D) Update(dt time.Duration) bool {
 		}
 	}
 	if isPositiveFinite32(v.RefreshRate) {
-		interval := time.Duration(float64(time.Second) / float64(v.RefreshRate))
-		if interval > 0 {
-			v.mu.Lock()
-			v.refreshAccum += dt
-			if v.refreshAccum >= interval {
-				v.refreshAccum %= interval
-				v.refreshDue = true
-				if v.dirty || v.cachedRev != v.revision || v.UpdateMode == SubViewport3DUpdateAlways {
-					changed = true
-				}
-			}
-			v.mu.Unlock()
+		periodNS := float64(time.Second) / float64(v.RefreshRate)
+		var interval time.Duration
+		if math.IsNaN(periodNS) || math.IsInf(periodNS, 0) || periodNS >= float64(math.MaxInt64) {
+			interval = math.MaxInt64
+		} else if periodNS < 1 {
+			interval = 1
+		} else {
+			interval = time.Duration(periodNS)
 		}
+		v.mu.Lock()
+		if dt >= interval || v.refreshAccum >= interval-dt {
+			v.refreshAccum = (v.refreshAccum%interval + dt%interval) % interval
+			v.refreshDue = true
+			if v.dirty || v.cachedRev != v.revision || v.UpdateMode == SubViewport3DUpdateAlways {
+				changed = true
+			}
+		} else {
+			v.refreshAccum += dt
+		}
+		v.mu.Unlock()
 	}
 	return changed
 }
@@ -1465,6 +1505,7 @@ type SubViewport3DRegion struct {
 
 type subViewport3DEntry struct {
 	id       string
+	baseID   string
 	viewport *SubViewport3D
 	region   *core.Signal[SubViewport3DRegion]
 	last     SubViewport3DRegion
@@ -1482,8 +1523,12 @@ type subViewport3DLastGPUFrame struct {
 // inside a non-blocking absolute overlay (PointerEventsNone so pointer, touch, and wheel events pass
 // straight through to the gameui core.Canvas).
 //
+// Mount View(cx) / Node(cx) above the gameui core.Canvas so transparent 3D surfaces composite over
+// canvas-drawn panel frames (note that canvas borders, tooltips, or overlays meant to appear over
+// the 3D surface should either live in a higher overlay layer or use SubViewport3DSoftware mode).
 // Call Sync (or attach to Root.SubViewport3DOverlay / Layers.SubViewport3DOverlay) each frame.
 // Hidden, zero-sized, or clipped-away widgets are removed from the overlay and automatically suspended.
+// Changing a viewport's effective MSAA remounts its gpu.View so swapchain and pipeline sample counts stay matched.
 // Unchanged geometry performs zero allocations and zero signal writes.
 type SubViewport3DOverlay struct {
 	// TestID optionally sets the TestID on the overlay container view.
@@ -1498,6 +1543,8 @@ type SubViewport3DOverlay struct {
 	cx      *core.Scope
 	order   *core.Signal[[]string]
 	ids     []string
+	baseIDs []string
+	msaa    []int
 	anon    []bool
 	entries map[string]*subViewport3DEntry
 	last    []SubViewport3DRegion
@@ -1572,12 +1619,20 @@ func (o *SubViewport3DOverlay) Sync(regions []SubViewport3DRegion) {
 	sameIDs := len(regions) == len(o.ids)
 	if sameIDs {
 		for i := range regions {
+			samples := 1
+			if regions[i].MSAA >= 2 {
+				samples = 4
+			}
+			if i >= len(o.msaa) || o.msaa[i] != samples {
+				sameIDs = false
+				break
+			}
 			if regions[i].ID == "" {
 				if i >= len(o.anon) || !o.anon[i] {
 					sameIDs = false
 					break
 				}
-			} else if regions[i].ID != o.ids[i] {
+			} else if i >= len(o.baseIDs) || regions[i].ID != o.baseIDs[i] {
 				sameIDs = false
 				break
 			}
@@ -1589,7 +1644,7 @@ func (o *SubViewport3DOverlay) Sync(regions []SubViewport3DRegion) {
 		for i := range regions {
 			reg := regions[i]
 			id := o.ids[i]
-			reg.ID = id
+			reg.ID = o.baseIDs[i]
 			if entry := o.entries[id]; entry != nil && entry.last != reg {
 				changed++
 			}
@@ -1601,7 +1656,7 @@ func (o *SubViewport3DOverlay) Sync(regions []SubViewport3DRegion) {
 			for i := range regions {
 				reg := regions[i]
 				id := o.ids[i]
-				reg.ID = id
+				reg.ID = o.baseIDs[i]
 				if entry := o.entries[id]; entry != nil && entry.last != reg {
 					if entry.viewport != nil && entry.viewport != reg.Viewport {
 						entry.viewport.setGPUSuspended(true)
@@ -1628,30 +1683,41 @@ func (o *SubViewport3DOverlay) Sync(regions []SubViewport3DRegion) {
 	apply := func() {
 		keep := make(map[string]bool, len(regions))
 		o.ids = o.ids[:0]
+		o.baseIDs = o.baseIDs[:0]
+		o.msaa = o.msaa[:0]
 		o.anon = o.anon[:0]
 		for i := range regions {
 			reg := regions[i]
-			id := reg.ID
+			baseID := reg.ID
 			isAnon := false
-			if id == "" {
-				id = "subviewport3d-" + strconv.Itoa(i)
-				reg.ID = id
+			if baseID == "" {
+				baseID = "subviewport3d-" + strconv.Itoa(i)
+				reg.ID = baseID
 				isAnon = true
 			}
-			if keep[id] {
+			samples := 1
+			if reg.MSAA >= 2 {
+				samples = 4
+			}
+			reg.MSAA = samples
+			mountID := baseID + "@" + strconv.Itoa(samples)
+			if keep[mountID] {
 				continue
 			}
-			keep[id] = true
-			o.ids = append(o.ids, id)
+			keep[mountID] = true
+			o.ids = append(o.ids, mountID)
+			o.baseIDs = append(o.baseIDs, baseID)
+			o.msaa = append(o.msaa, samples)
 			o.anon = append(o.anon, isAnon)
 			if reg.Viewport != nil {
 				reg.Viewport.setGPUSuspended(false)
 			}
-			if entry, ok := o.entries[id]; ok {
+			if entry, ok := o.entries[mountID]; ok {
 				if entry.viewport != nil && entry.viewport != reg.Viewport {
 					entry.viewport.setGPUSuspended(true)
 				}
 				entry.viewport = reg.Viewport
+				entry.baseID = baseID
 				if entry.last != reg {
 					entry.last = reg
 					if entry.region != nil {
@@ -1663,8 +1729,9 @@ func (o *SubViewport3DOverlay) Sync(regions []SubViewport3DRegion) {
 				if o.cx != nil {
 					sig = core.NewSignal(o.cx, reg)
 				}
-				o.entries[id] = &subViewport3DEntry{
-					id:       id,
+				o.entries[mountID] = &subViewport3DEntry{
+					id:       mountID,
+					baseID:   baseID,
 					viewport: reg.Viewport,
 					region:   sig,
 					last:     reg,
@@ -1674,7 +1741,16 @@ func (o *SubViewport3DOverlay) Sync(regions []SubViewport3DRegion) {
 		for id, entry := range o.entries {
 			if !keep[id] {
 				if entry != nil && entry.viewport != nil {
-					entry.viewport.setGPUSuspended(true)
+					stillActive := false
+					for _, curID := range o.ids {
+						if cur := o.entries[curID]; cur != nil && cur.viewport == entry.viewport {
+							stillActive = true
+							break
+						}
+					}
+					if !stillActive {
+						entry.viewport.setGPUSuspended(true)
+					}
 				}
 				delete(o.entries, id)
 			}
@@ -1763,7 +1839,7 @@ func (o *SubViewport3DOverlay) View(_ *core.Scope) core.View {
 						return nil
 					}
 					return core.View{
-						TestID:        "subviewport3d-clip:" + id,
+						TestID:        "subviewport3d-clip:" + entry.baseID,
 						PointerEvents: core.PointerEventsNone,
 						StyleFunc: func() core.Style {
 							reg := entry.region.Get()
@@ -1788,7 +1864,7 @@ func (o *SubViewport3DOverlay) View(_ *core.Scope) core.View {
 							}
 						},
 						Children: []core.Node{
-							mountSubViewport3DGPUView(itemCx, id, entry),
+							mountSubViewport3DGPUView(itemCx, entry.baseID, entry),
 						},
 					}
 				},
@@ -1799,15 +1875,27 @@ func (o *SubViewport3DOverlay) View(_ *core.Scope) core.View {
 
 func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEntry) core.Node {
 	var dev *gpu.Device
+	var activeGR SubViewport3DGPURenderer
 	var lastDrawn subViewport3DLastGPUFrame
 	var hasDrawn bool
+
+	initReg := entry.region.GetUntracked()
+	sampleCount := 1
+	if initReg.MSAA >= 2 {
+		sampleCount = 4
+	}
+	devSampleCount := sampleCount
 
 	drop := func(err error) {
 		dev = nil
 		hasDrawn = false
+		if activeGR != nil {
+			activeGR.CloseGPU()
+			activeGR = nil
+		}
 		reg := entry.region.GetUntracked()
 		if vp := reg.Viewport; vp != nil {
-			if gr, ok := vp.Renderer.(SubViewport3DGPURenderer); ok && gr != nil {
+			if gr, ok := vp.renderer().(SubViewport3DGPURenderer); ok && gr != nil {
 				gr.CloseGPU()
 			}
 			vp.setGPUActive(false, err)
@@ -1815,12 +1903,6 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 	}
 	if cx != nil {
 		cx.Cleanup(func() { drop(nil) })
-	}
-
-	initReg := entry.region.GetUntracked()
-	sampleCount := initReg.MSAA
-	if sampleCount <= 0 {
-		sampleCount = 1
 	}
 
 	return gpu.View(cx, gpu.ViewProps{
@@ -1833,6 +1915,10 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 		},
 		OnReady: func(d *gpu.Device) {
 			dev = d
+			devSampleCount = sampleCount
+			if devSampleCount > 1 && !d.Features().MSAA4x {
+				devSampleCount = 1
+			}
 			hasDrawn = false
 			reg := entry.region.GetUntracked()
 			if reg.Viewport != nil {
@@ -1852,10 +1938,20 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 			if vp == nil || vp.Hidden {
 				return
 			}
-			gr, ok := vp.Renderer.(SubViewport3DGPURenderer)
+			gr, ok := vp.renderer().(SubViewport3DGPURenderer)
 			if !ok || gr == nil {
+				if activeGR != nil {
+					activeGR.CloseGPU()
+					activeGR = nil
+					hasDrawn = false
+				}
 				return
 			}
+			if activeGR != nil && activeGR != gr {
+				activeGR.CloseGPU()
+				hasDrawn = false
+			}
+			activeGR = gr
 			w, h := f.Size()
 			if w <= 0 || h <= 0 {
 				return
@@ -1868,7 +1964,7 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 				rev:         vp.Revision(),
 				w:           w,
 				h:           h,
-				msaa:        vp.effectiveMSAA(),
+				msaa:        devSampleCount,
 				transparent: vp.TransparentBackground,
 				clearColor:  clearCol,
 			}
@@ -1880,6 +1976,7 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 				aspect = float32(reg.Bounds.Size.Width) / float32(reg.Bounds.Size.Height)
 			}
 			cfg := vp.renderConfig(w, h, aspect)
+			cfg.MSAA = devSampleCount
 			err := gr.RenderGPU(dev, f, cfg)
 			vp.mu.Lock()
 			vp.lastErr = err
@@ -1900,7 +1997,11 @@ func mountSubViewport3DGPUView(cx *core.Scope, id string, entry *subViewport3DEn
 		OnError: func(err gpu.Error) {
 			reg := entry.region.GetUntracked()
 			if err.Code == gpu.ErrUnsupported {
-				drop(nil)
+				var reportErr error
+				if reg.Viewport != nil && reg.Viewport.Mode == SubViewport3DGPU {
+					reportErr = err
+				}
+				drop(reportErr)
 				if reg.Viewport != nil {
 					reg.Viewport.setGPUUnsupported(true)
 				}
@@ -2084,7 +2185,7 @@ func (r *Root) collectWidgetSubViewports3D(
 	}
 
 	if vp, ok := w.(*SubViewport3D); ok {
-		eligible := vp.Mode == SubViewport3DGPU || (vp.Mode == SubViewport3DAuto && (vp.supportsGPU() || vp.Renderer == nil) && !vp.isGPUUnsupported())
+		eligible := vp.Mode == SubViewport3DGPU || (vp.Mode == SubViewport3DAuto && vp.supportsGPU() && !vp.isGPUUnsupported())
 		if eligible {
 			localRect := vp.bounds
 			if localRect.Size.Width > 0 && localRect.Size.Height > 0 {

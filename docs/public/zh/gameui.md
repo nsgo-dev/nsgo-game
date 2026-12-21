@@ -119,22 +119,26 @@ glassRoot.Draw(d, bounds)
 
 ### 嵌入式 3D 视口（`SubViewport3D`、`SubViewport3DOverlay`）
 
-`gameui.SubViewport3D`（以及 `*.screen.yaml` 中的 `viewport3d` 节点）可在常规的 `Panel`、`HBox`、`VBox`、`Grid`、`Scroll` 与 `Tabs` 布局中嵌入有界实时 3D 视图，完整参与焦点、裁剪、`Transform`、`TransparentBackground` 透明合成、MSAA 与 DPR 自适应缩放。通过统一的 `SubViewport3DRenderer`（如 `scenemodel.NewSubViewport3DRenderer` 或 `scenemodel.ScreenViewports3D`）在单一控件 API 下支持两种渲染模式：
+`gameui.SubViewport3D`（以及 `*.screen.yaml` 中的 `viewport3d` 节点）可在常规的 `Panel`、`HBox`、`VBox`、`Grid`、`Scroll` 与 `Tabs` 布局中嵌入有界实时 3D 视图，完整参与焦点、裁剪、`Transform`、`TransparentBackground` 透明合成、MSAA（`1` 或 `4`；`2` 会提升至 `4`）与 DPR 自适应缩放。通过统一的 `SubViewport3DRenderer`（如 `scenemodel.NewSubViewport3DRenderer` 或 `scenemodel.ScreenViewports3D`）在单一控件 API 下支持两种渲染模式：
 
-- **硬件 GPU 模式**（`SubViewport3DGPU`，或在挂载 `Root.SubViewport3DOverlay` / `Layers.SubViewport3DOverlay` 时的 `SubViewport3DAuto`）：将有界的 `PointerEventsNone` `gpu.View` 同步到经 `Viewport` 映射的物理窗口区域，几何未变时零分配，并在 `Hidden`、完全被裁剪或尺寸为零时自动挂起。
-- **离屏 / 软件回退**（`SubViewport3DSoftware`，或无 GPU 时的 `SubViewport3DAuto`）：按需（`SubViewport3DUpdateOnDemand`）或按固定 `RefreshRate` Hz（`SubViewport3DUpdateAlways`）渲染到缓存的 `core.ImageSource`，适用于无头测试、单画布 UI 与非 GPU 目标。
+- **硬件 GPU 模式**（`SubViewport3DGPU`，或在挂载 `Root.SubViewport3DOverlay` / `Layers.SubViewport3DOverlay` 时的 `SubViewport3DAuto`）：将有界的 `PointerEventsNone` `gpu.View` 同步到经 `Viewport` 映射的物理窗口区域，几何未变时零分配，并在 `Hidden`、完全被裁剪或尺寸为零时自动挂起。在视图树中将 `SubViewport3DOverlay.Node(cx)` 与 UI `core.Canvas` 并列挂载——画布在视口后方绘制不透明背景时挂在画布之上；需要让边框、提示框或模态层压在 3D 表面之上时，则挂在带透明镂空的画布之下。
+- **离屏 / 软件回退**（`SubViewport3DSoftware`，或无 GPU 时的 `SubViewport3DAuto`）：按需（`SubViewport3DUpdateOnDemand`）或按固定 `RefreshRate` Hz（`SubViewport3DUpdateAlways`）渲染到缓存的 `core.ImageSource`，在常规控件 Z 序内直接合成进 UI 画布，适用于无头测试、单画布 UI 与非 GPU 目标。使用 `RefreshRate > 0` 定时刷新或 `AutoRotateSpeed` 自动旋转时，请在固定循环中调用 `Root.Update(dt)`、`Layers.Update(dt)` 或 `vp.Update(dt)`。
 
 将 `Interaction` 设为 `SubViewport3DInteractionTurntable` 或 `SubViewport3DInteractionOrbit` 可开启内置指针拖拽、滚轮缩放与手柄环绕/缩放控制（`PointerHandler` / `NavHandler`），消费已处理的输入而不向外部 `Scroll` 或 `Tabs` 泄漏；调用 `UseMinimapPreset`（或 `NewMinimapCamera`）可配置正交俯视 3D 小地图相机预设。
 
 ```go
+vp3dRenderer, _ := scenemodel.NewSubViewport3DRenderer(builtScene, scenemodel.SubViewport3DOptions{})
 vp3dOverlay := gameui.NewSubViewport3DOverlay(cx)
-preview := gameui.NewSubViewport3D(nil)
+preview := gameui.NewSubViewport3D(vp3dRenderer)
 preview.Width, preview.Height = 240, 240
 preview.TransparentBackground = true
 preview.MSAA = 4
 preview.Interaction = gameui.SubViewport3DInteractionTurntable
 previewRoot := gameui.NewRoot(preview)
 previewRoot.SubViewport3DOverlay = vp3dOverlay
+// 将 vp3dOverlay.Node(cx) 与 UI Canvas 并列挂载，并在循环中调用 previewRoot.Update(dt)。
+_ = vp3dOverlay.Node(cx)
+previewRoot.Update(dt)
 previewRoot.Draw(d, bounds)
 ```
 
