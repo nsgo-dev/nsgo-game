@@ -143,13 +143,16 @@ func (w *World) testMotionCore(body *Body, dx, dy float32, opt MoveOptions) (res
 	}
 
 	cfg := resolveSlideConfig(opt)
+	exactCfg := cfg
+	exactCfg.safeMargin = 0
+	exactCfg.oneWayPad = 0
 
 	// 1. Pre-sweep depenetration recovery against solid colliders.
 	var recX, recY float64
 	recovered := false
 	var firstRecHit sweepHit
 	for range slideDepenIters {
-		ov, found := w.deepestSolidOverlapMulti(body, movers, recX, recY, cfg.mask, grid, opt.RigidBodies, opt.Exclude)
+		ov, found := w.deepestSolidOverlapMulti(body, movers, recX, recY, exactCfg, grid, opt.RigidBodies, opt.Exclude)
 		if !found || ov.pushDepth <= 0 {
 			break
 		}
@@ -166,7 +169,7 @@ func (w *World) testMotionCore(body *Body, dx, dy float32, opt MoveOptions) (res
 	}
 
 	// 2. If still overlapping after recovery (e.g. wedged between opposing colliders), stop immediately.
-	if ov, found := w.deepestSolidOverlapMulti(body, movers, recX, recY, cfg.mask, grid, opt.RigidBodies, opt.Exclude); found && ov.pushDepth > 0 {
+	if ov, found := w.deepestSolidOverlapMulti(body, movers, recX, recY, exactCfg, grid, opt.RigidBodies, opt.Exclude); found && ov.pushDepth > 0 {
 		out := testMotionResultFromHit(ov, 0, 0, 0, 0, fx, fy, recX, recY, recovered, ov.pushDepth)
 		return out, recX, recY, true
 	}
@@ -191,7 +194,7 @@ func (w *World) testMotionCore(body *Body, dx, dy float32, opt MoveOptions) (res
 	var exactHit sweepHit
 	for i := range movers {
 		cur := translateHull(&movers[i].h, recX, recY)
-		cand := w.sweepAll(body, movers[i].layer, movers[i].mask, &cur, fx, fy, cfg, grid, opt.RigidBodies, opt.Exclude)
+		cand := w.sweepAll(body, movers[i].layer, movers[i].mask, &cur, fx, fy, exactCfg, grid, opt.RigidBodies, opt.Exclude)
 		if cand.hit && (!exactHit.hit || cand.t < exactHit.t) {
 			exactHit = cand
 		}
@@ -345,7 +348,7 @@ func (w *World) deepestSolidOverlapMulti(
 	body *Body,
 	movers []compoundSlideChild,
 	offX, offY float64,
-	mask QueryMask,
+	cfg slideConfig,
 	grid TileGrid,
 	extraRigid []*RigidBody,
 	exclude []*Body,
@@ -354,7 +357,7 @@ func (w *World) deepestSolidOverlapMulti(
 	found := false
 	for i := range movers {
 		cur := translateHull(&movers[i].h, offX, offY)
-		if cand, ok := w.deepestSolidOverlapHit(body, movers[i].layer, movers[i].mask, &cur, mask, grid, extraRigid, exclude); ok && (!found || cand.pushDepth > best.pushDepth) {
+		if cand, ok := w.deepestSolidOverlapHit(body, movers[i].layer, movers[i].mask, &cur, cfg, grid, extraRigid, exclude); ok && (!found || cand.pushDepth > best.pushDepth) {
 			best, found = cand, true
 		}
 	}
@@ -429,11 +432,12 @@ func (w *World) deepestSolidOverlapHit(
 	body *Body,
 	moverLayer, moverMask LayerMask,
 	cur *hull,
-	mask QueryMask,
+	cfg slideConfig,
 	grid TileGrid,
 	extraRigid []*RigidBody,
 	exclude []*Body,
 ) (sweepHit, bool) {
+	mask := cfg.mask
 	aMinX, aMinY, aMaxX, aMaxY := cur.bounds()
 	var best sweepHit
 	found := false
@@ -502,7 +506,7 @@ func (w *World) deepestSolidOverlapHit(
 
 	if mask&QueryBodies != 0 {
 		checkRigid := func(rb *RigidBody) {
-			if rb == nil || !rb.Static || rb.Sensor || rb.OneWay || rb.Shape.Empty() {
+			if !slideAllowsRigidBody(rb, cfg) || rb.OneWay {
 				return
 			}
 			if rb.Shape.Kind == ShapeCompound {
@@ -529,7 +533,7 @@ func (w *World) deepestSolidOverlapHit(
 						continue
 					}
 					if nx, ny, cpx, cpy, depth, hit := overlapHullShapeDetailed(cur, ws); hit {
-						svx, svy := rigidSurfaceVelocityAt(rb, cpx, cpy)
+						svx, svy := rigidColliderVelocityAt(rb, cpx, cpy)
 						consider(sweepHit{
 							nx: nx, ny: ny, posX: cpx, posY: cpy, pushDepth: depth,
 							rigid: rb, surfVX: svx, surfVY: svy,
@@ -547,7 +551,7 @@ func (w *World) deepestSolidOverlapHit(
 					return
 				}
 				if nx, ny, cpx, cpy, depth, ok := overlapHullChainDetailed(cur, ch); ok {
-					svx, svy := rigidSurfaceVelocityAt(rb, cpx, cpy)
+					svx, svy := rigidColliderVelocityAt(rb, cpx, cpy)
 					consider(sweepHit{
 						nx: nx, ny: ny, posX: cpx, posY: cpy, pushDepth: depth,
 						rigid: rb, surfVX: svx, surfVY: svy,
@@ -566,7 +570,7 @@ func (w *World) deepestSolidOverlapHit(
 			m := collideHulls(cur, &hb)
 			if m.count > 0 {
 				if cpx, cpy, d := hullManifoldDeepestPoint(&m); d > 0 {
-					svx, svy := rigidSurfaceVelocityAt(rb, cpx, cpy)
+					svx, svy := rigidColliderVelocityAt(rb, cpx, cpy)
 					consider(sweepHit{
 						nx: -m.nx, ny: -m.ny, posX: cpx, posY: cpy, pushDepth: d,
 						rigid: rb, surfVX: svx, surfVY: svy,

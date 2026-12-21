@@ -15,15 +15,32 @@ const (
 	// for a surface to be classified as a floor (45 degrees, matching DefaultMaxSlopeAngle).
 	DefaultFloorMaxAngle float32 = DefaultMaxSlopeAngle
 
-	maxMinkVertices   = 2 * MaxPolygonVertices
-	slideParEps       = 1e-12
-	slideTouchEps     = 1e-9
-	slideOneWayEps    = 1e-3
-	slideDepenIters   = 4
-	slideDepenNudge   = 1e-7
-	slideAngleEps     = 1e-5
-	slideSupportTol   = 1e-4
-	slidePlaneSameCos = 1.0 - 1e-6
+	maxMinkVertices        = 2 * MaxPolygonVertices
+	slideParEps            = 1e-12
+	slideTouchEps          = 1e-9
+	slideOneWayEps         = 1e-3
+	slideDepenIters        = 4
+	slideDepenNudge        = 1e-7
+	slideAngleEps          = 1e-5
+	slideSupportTol        = 1e-4
+	slidePlaneSameCos      = 1.0 - 1e-6
+	floorStopHorizEps      = 1e-3
+	constSpeedRestProbeEps = 1e-2
+)
+
+// PlatformLeaveMode controls how World.MoveAndSlideWith and CharacterBody transfer
+// the last platform velocity to Body.VX and Body.VY when leaving a moving platform,
+// conveyor, or kinematic rigid body.
+type PlatformLeaveMode uint8
+
+const (
+	// PlatformLeaveDoNothing leaves Body.VX and Body.VY unchanged when departing a moving platform (default).
+	PlatformLeaveDoNothing PlatformLeaveMode = iota
+	// PlatformLeaveAddVelocity adds the full last platform velocity to Body.VX and Body.VY once on takeoff.
+	PlatformLeaveAddVelocity
+	// PlatformLeaveAddUpwardVelocity adds the last platform velocity once on takeoff, clamping any
+	// downward component (against Up) to zero so leaving a descending platform does not pull the body downward.
+	PlatformLeaveAddUpwardVelocity
 )
 
 // MotionMode controls how World.MoveAndSlideWith classifies contact normals into floor, wall and ceiling states.
@@ -37,7 +54,7 @@ const (
 	MotionFloating
 )
 
-// MoveOptions configures World.MoveAndSlideWith. The zero value uses MotionGrounded with Up (0, -1), FloorMaxAngle DefaultFloorMaxAngle (45 degrees), MaxSlides DefaultMaxSlides (4), and collides against World.Bodies, World.Tiles (solid and one-way), and the static RigidBody colliders in World.RigidWorld that are not sensors.
+// MoveOptions configures World.MoveAndSlideWith (and CharacterBody.MoveOptions, World.TestMotion, and World.MoveAndCollide). The zero value uses MotionGrounded with Up (0, -1), FloorMaxAngle DefaultFloorMaxAngle (45 degrees), MaxSlides DefaultMaxSlides (4), PlatformLeaveDoNothing, and collides against World.Bodies, World.Tiles (solid and one-way), and static non-sensor RigidBody colliders in World.RigidWorld.
 type MoveOptions struct {
 	// Mode selects MotionGrounded (default) or MotionFloating (top-down, every hit is a wall).
 	Mode MotionMode
@@ -50,25 +67,45 @@ type MoveOptions struct {
 	// MaxSlides is the maximum number of slide iterations per call. Values <= 0 default to DefaultMaxSlides (4).
 	MaxSlides int
 	// Mask optionally restricts which collider kinds are tested. Zero defaults to QueryAll
-	// (World.Bodies, static RigidBody colliders, TileSolid and TileOneWay tiles).
+	// (World.Bodies, matching RigidBody colliders, TileSolid and TileOneWay tiles).
 	Mask QueryMask
-	// RigidBodies supplies optional extra static RigidBody colliders to test in addition to World.RigidWorld. Dynamic, kinematic and sensor rigid bodies are ignored.
+	// RigidBodies supplies optional extra RigidBody colliders to test in addition to World.RigidWorld.
+	// Static non-sensor rigid bodies are always tested; kinematic and dynamic rigid bodies are tested
+	// only when CollideKinematicRigid or PushDynamicRigid is set.
 	RigidBodies []*RigidBody
 	// Exclude skips the listed Body pointers during movement in addition to the moving body itself.
 	Exclude []*Body
+	// ExcludeRigidBodies skips the listed RigidBody pointers during movement and motion tests.
+	ExcludeRigidBodies []*RigidBody
 	// FloorSnapLength keeps a grounded body on the floor when a step leaves it: when the body was Grounded before the call, is not moving along Up, and the step ends without a floor contact, the body is swept up to this far against Up from where the step ended and stays there if that sweep lands on a floor, such as walking down a slope or over a small step. Values <= 0, NaN or infinite disable snapping, as does MotionFloating.
 	FloorSnapLength float32
-	// SafeMargin is an optional non-negative clearance (in pixels) kept between the moving body and a blocking collider in World.TestMotion and World.MoveAndCollide so SafeFraction stops short of grazing contact. Zero leaves no extra margin beyond depenetration recovery; negative or non-finite values are rejected by TestMotion and MoveAndCollide.
+	// FloorStopOnSlope prevents a grounded body with zero horizontal motion (perpendicular to Up) from sliding downhill under gravity on a walkable slope (angle <= FloorMaxAngle). Ignored in MotionFloating mode.
+	FloorStopOnSlope bool
+	// FloorConstantSpeed preserves constant speed along the floor tangent when moving horizontally up or down a walkable slope instead of slowing uphill or accelerating downhill. Ignored in MotionFloating mode.
+	FloorConstantSpeed bool
+	// FloorBlockOnWall prevents a grounded body walking into a steep wall from sliding upward along the wall face (matching Godot 4 CharacterBody2D floor_block_on_wall). Ignored in MotionFloating mode and while jumping along Up.
+	FloorBlockOnWall bool
+	// PlatformOnLeave selects how the last floor platform's velocity is transferred to Body.VX and Body.VY once when leaving a moving platform, conveyor, or kinematic rigid body by jumping or walking off.
+	PlatformOnLeave PlatformLeaveMode
+	// SafeMargin is an optional non-negative clearance (in pixels) kept between the moving body and a blocking collider in World.MoveAndSlideWith, World.TestMotion, and World.MoveAndCollide. Zero leaves no extra margin beyond depenetration recovery; negative or non-finite values are treated as 0 by MoveAndSlideWith and rejected by TestMotion and MoveAndCollide.
 	SafeMargin float32
 	// RecoveryAsCollision, when true in World.TestMotion and World.MoveAndCollide, reports an initial overlap resolved by depenetration recovery as a collision even when the subsequent sweep encounters no obstacle.
 	RecoveryAsCollision bool
+	// CollideKinematicRigid enables colliding with and riding kinematic RigidBody colliders (!Static && Kinematic, or non-static infinite-mass rigid bodies) in World.RigidWorld and RigidBodies, inheriting linear and angular tangential velocity (v + omega x r) for PlatformVelocity and PlatformOnLeave. Zero value (false) preserves legacy behavior where non-static rigid bodies are skipped.
+	CollideKinematicRigid bool
+	// PushDynamicRigid enables colliding with and pushing dynamic RigidBody colliders (!Static && !Kinematic with positive mass) in World.RigidWorld and RigidBodies, applying bounded contact impulses and waking sleeping bodies cleanly. Zero value (false) preserves legacy behavior where non-static rigid bodies are skipped.
+	PushDynamicRigid bool
+	// MaxPushImpulse caps the contact impulse magnitude applied to a dynamic RigidBody when PushDynamicRigid is true. Values <= 0 or non-finite leave the mass-ratio impulse uncapped.
+	MaxPushImpulse float32
+	// PushMassRatio sets the character-to-rigid-body mass ratio used to compute bounded push impulses (scale = r / (1 + r)) when PushDynamicRigid is true. Values <= 0 or non-finite default to 1.
+	PushMassRatio float32
 }
 
 // SlideCollision describes one contact encountered during World.MoveAndSlide or World.MoveAndSlideWith.
 type SlideCollision struct {
 	// Body is non-nil when the collision was with a Body in World.Bodies.
 	Body *Body
-	// RigidBody is non-nil when the collision was with a static RigidBody collider.
+	// RigidBody is non-nil when the collision was with a RigidBody collider.
 	RigidBody *RigidBody
 	// Tile is true when the collision was with a tile in World.Tiles or World.TileLayers at (Col, Row).
 	Tile      bool
@@ -174,6 +211,8 @@ func (w *World) moveAndSlideCore(body *Body, dt time.Duration, opts MoveOptions,
 		return
 	}
 	wasGrounded := body.Grounded
+	prevPlatformVX := float64(body.lastPlatformVX)
+	prevPlatformVY := float64(body.lastPlatformVY)
 	body.Grounded = false
 	body.OnCeiling = false
 	body.OnLeftWall = false
@@ -198,68 +237,138 @@ func (w *World) moveAndSlideCore(body *Body, dt time.Duration, opts MoveOptions,
 	}
 
 	if w == nil && len(opts.RigidBodies) == 0 && grid == nil {
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
 		translateBodyExact(body, totalDX, totalDY)
 		if res != nil {
 			res.Travel = core.Point{X: core.Points(totalDX), Y: core.Points(totalDY)}
+			res.LastMotion = res.Travel
+			res.RealVelocity = core.Point{X: core.Points(vx), Y: core.Points(vy)}
 		}
 		return
 	}
 
 	if body.Shape.Kind == ShapeCompound {
-		w.moveAndSlideCompound(body, secs, totalDX, totalDY, vx, vy, wasGrounded, opts, grid, res, recordCollisions)
+		w.moveAndSlideCompound(body, secs, totalDX, totalDY, vx, vy, wasGrounded, prevPlatformVX, prevPlatformVY, opts, grid, res, recordCollisions)
 		return
 	}
 
 	baseHull, ok := shapeHull(body.Shape)
 	if !ok || !baseHull.hasArea() {
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
 		translateBodyExact(body, totalDX, totalDY)
 		if res != nil {
 			res.Travel = core.Point{X: core.Points(totalDX), Y: core.Points(totalDY)}
+			res.LastMotion = res.Travel
+			res.RealVelocity = core.Point{X: core.Points(vx), Y: core.Points(vy)}
 		}
 		return
 	}
 
 	cfg := resolveSlideConfig(opts)
+	rightX, rightY := -cfg.upY, cfg.upX
+	vUp := float64(vx*cfg.upX) + float64(vy*cfg.upY)
+	vHoriz := float64(vx*rightX) + float64(vy*rightY)
+
+	appliedLeave := false
+	if wasGrounded && cfg.mode != MotionFloating && vUp > 0 && opts.PlatformOnLeave != PlatformLeaveDoNothing && (prevPlatformVX != 0 || prevPlatformVY != 0) {
+		lvx, lvy := platformLeaveVel(prevPlatformVX, prevPlatformVY, opts.PlatformOnLeave, cfg.upX, cfg.upY)
+		if lvx != 0 || lvy != 0 {
+			vx += lvx
+			vy += lvy
+			totalDX = float64(vx * secs)
+			totalDY = float64(vy * secs)
+			vUp = float64(vx*cfg.upX) + float64(vy*cfg.upY)
+			vHoriz = float64(vx*rightX) + float64(vy*rightY)
+		}
+		appliedLeave = true
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
+	}
+
+	usedConstSlope := false
+	if cfg.floorConstantSpeed && cfg.mode != MotionFloating && wasGrounded && vUp <= 0 && math.Abs(vHoriz) > slideTouchEps {
+		probeCfg := cfg
+		probeCfg.noPush = true
+		if fnx, fny, ok := w.checkFloorRest(body, &baseHull, constSpeedRestProbeEps, probeCfg, grid, opts.RigidBodies, opts.Exclude); ok {
+			tRightX, tRightY := -fny, fnx
+			stepDist := float64(vHoriz * secs)
+			totalDX = float64(stepDist * tRightX)
+			totalDY = float64(stepDist * tRightY)
+			usedConstSlope = true
+		}
+	}
+
 	var scratch SlideResult
 	dst := res
 	if dst == nil {
 		dst = &scratch
 	}
 	var carry slideFloorCarry
-	offX, offY, outVX, outVY, _ := w.sweepAndSlideWithCarry(body, &baseHull, totalDX, totalDY, vx, vy, cfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &carry)
-	if snap := float64(opts.FloorSnapLength); snap > 0 && !math.IsInf(snap, 0) && wasGrounded && !dst.OnFloor && cfg.mode != MotionFloating && float64(vx*cfg.upX)+float64(vy*cfg.upY) <= 0 {
+	offX, offY, outVX, outVY, _, constSpeedActive := w.sweepAndSlideWithCarry(body, &baseHull, totalDX, totalDY, vx, vy, secs, wasGrounded, cfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &carry)
+	if snap := float64(opts.FloorSnapLength); snap > 0 && !math.IsInf(snap, 0) && wasGrounded && !dst.OnFloor && cfg.mode != MotionFloating && vUp <= 0 {
 		// Probe from where the step ended, straight against Up, without sliding along what it hits, and keep the probe's contact only when it is a floor.
 		moved := translateHull(&baseHull, offX, offY)
 		probeCfg := cfg
 		probeCfg.maxSlides = 1
+		probeCfg.floorStopOnSlope = false
+		probeCfg.floorConstantSpeed = false
+		probeCfg.floorBlockOnWall = false
+		probeCfg.noPush = true
 		before := *dst
 		n := len(dst.Collisions)
 		var snapCarry slideFloorCarry
-		snapX, snapY, _, _, _ := w.sweepAndSlideWithCarry(body, &moved, -cfg.upX*snap, -cfg.upY*snap, 0, 0, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &snapCarry)
+		snapX, snapY, _, _, _, _ := w.sweepAndSlideWithCarry(body, &moved, -cfg.upX*snap, -cfg.upY*snap, 0, 0, secs, false, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &snapCarry)
 		if dst.OnFloor {
 			offX += snapX
 			offY += snapY
 			if snapCarry.has {
+				depenX, depenY := carry.depenX, carry.depenY
 				carry = snapCarry
 				carry.remFrac = 1.0
+				carry.depenX, carry.depenY = depenX, depenY
 			}
 		} else {
 			clear(dst.Collisions[n:])
 			before.Collisions = dst.Collisions[:n]
 			*dst = before
 		}
-	} else if !dst.OnFloor && wasGrounded && cfg.mode != MotionFloating && float64(vx*cfg.upX)+float64(vy*cfg.upY) <= 0 {
-		// Minimal support probe for a standing body with zero downward velocity on a conveyor or moving surface.
+	} else if !dst.OnFloor && (wasGrounded || (cfg.collideKinematicRigid && (carry.depenX != 0 || carry.depenY != 0))) && cfg.mode != MotionFloating && vUp <= 0 {
+		// Minimal support probe for a standing body with zero downward velocity on a conveyor/moving surface,
+		// or to maintain floor contact during constant-speed slope movement and wall blocking.
 		moved := translateHull(&baseHull, offX, offY)
 		probeCfg := cfg
 		probeCfg.maxSlides = 1
+		probeCfg.floorStopOnSlope = false
+		probeCfg.floorConstantSpeed = false
+		probeCfg.floorBlockOnWall = false
+		probeCfg.noPush = true
+		probeDist := slideSupportTol
+		if usedConstSlope {
+			probeDist = constSpeedRestProbeEps
+		} else if cfg.floorBlockOnWall {
+			probeDist = 1e-3
+			probeCfg.maxSlides = 2
+		}
 		before := *dst
 		n := len(dst.Collisions)
 		var probeCarry slideFloorCarry
-		w.sweepAndSlideWithCarry(body, &moved, -cfg.upX*slideSupportTol, -cfg.upY*slideSupportTol, 0, 0, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &probeCarry)
-		if dst.OnFloor && probeCarry.has && (probeCarry.vx != 0 || probeCarry.vy != 0) {
-			carry = probeCarry
-			carry.remFrac = 1.0
+		probeX, probeY, _, _, _, _ := w.sweepAndSlideWithCarry(body, &moved, -cfg.upX*probeDist, -cfg.upY*probeDist, 0, 0, secs, false, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &probeCarry)
+		keepProbe := dst.OnFloor && ((probeCarry.has && (probeCarry.vx != 0 || probeCarry.vy != 0)) ||
+			usedConstSlope || cfg.floorStopOnSlope || cfg.floorBlockOnWall ||
+			(cfg.collideKinematicRigid && (carry.depenX != 0 || carry.depenY != 0)))
+		if keepProbe {
+			if usedConstSlope {
+				offX += probeX
+				offY += probeY
+			}
+			if probeCarry.has {
+				depenX, depenY := carry.depenX, carry.depenY
+				carry = probeCarry
+				carry.remFrac = 1.0
+				carry.depenX, carry.depenY = depenX, depenY
+			}
 		} else {
 			clear(dst.Collisions[n:])
 			before.Collisions = dst.Collisions[:n]
@@ -267,14 +376,23 @@ func (w *World) moveAndSlideCore(body *Body, dt time.Duration, opts MoveOptions,
 		}
 	}
 
+	if dst.OnFloor && constSpeedActive && cfg.floorConstantSpeed && cfg.mode != MotionFloating && vUp <= 0 && math.Abs(vHoriz) > slideTouchEps {
+		outVX = float64(vHoriz * rightX)
+		outVY = float64(vHoriz * rightY)
+	}
+
 	if dst.OnFloor && carry.has && (carry.vx != 0 || carry.vy != 0) && !math.IsNaN(carry.vx) && !math.IsInf(carry.vx, 0) && !math.IsNaN(carry.vy) && !math.IsInf(carry.vy, 0) {
 		dst.PlatformVelocity = core.Point{X: core.Points(carry.vx), Y: core.Points(carry.vy)}
-		carryDX := float64(float64(carry.vx*secs) * carry.remFrac)
-		carryDY := float64(float64(carry.vy*secs) * carry.remFrac)
+		carryDX, carryDY := resolvePlatformCarryDelta(carry, secs, dst.FloorNormal)
 		if (carryDX != 0 || carryDY != 0) && !math.IsNaN(carryDX) && !math.IsInf(carryDX, 0) && !math.IsNaN(carryDY) && !math.IsInf(carryDY, 0) {
 			moved := translateHull(&baseHull, offX, offY)
+			carryCfg := cfg
+			carryCfg.floorStopOnSlope = false
+			carryCfg.floorConstantSpeed = false
+			carryCfg.floorBlockOnWall = false
+			carryCfg.noPush = true
 			var carryRes SlideResult
-			cOffX, cOffY, _, _, _ := w.sweepAndSlideWithCarry(body, &moved, carryDX, carryDY, 0, 0, cfg, grid, opts.RigidBodies, opts.Exclude, &carryRes, false, nil)
+			cOffX, cOffY, _, _, _, _ := w.sweepAndSlideWithCarry(body, &moved, carryDX, carryDY, 0, 0, secs, false, carryCfg, grid, opts.RigidBodies, opts.Exclude, &carryRes, false, nil)
 			offX += cOffX
 			offY += cOffY
 			if carryRes.OnWall {
@@ -294,6 +412,19 @@ func (w *World) moveAndSlideCore(body *Body, dt time.Duration, opts MoveOptions,
 		}
 	}
 
+	if dst.OnFloor {
+		body.lastPlatformVX = float32(dst.PlatformVelocity.X)
+		body.lastPlatformVY = float32(dst.PlatformVelocity.Y)
+	} else {
+		if !appliedLeave && wasGrounded && cfg.mode != MotionFloating && opts.PlatformOnLeave != PlatformLeaveDoNothing && (prevPlatformVX != 0 || prevPlatformVY != 0) {
+			lvx, lvy := platformLeaveVel(prevPlatformVX, prevPlatformVY, opts.PlatformOnLeave, cfg.upX, cfg.upY)
+			outVX += lvx
+			outVY += lvy
+		}
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
+	}
+
 	translateBodyExact(body, offX, offY)
 	body.VX = float32(outVX)
 	body.VY = float32(outVY)
@@ -309,13 +440,57 @@ func (w *World) moveAndSlideCore(body *Body, dt time.Duration, opts MoveOptions,
 	}
 }
 
+func platformLeaveVel(pvx, pvy float64, mode PlatformLeaveMode, upX, upY float64) (float64, float64) {
+	if math.IsNaN(pvx) || math.IsInf(pvx, 0) || math.IsNaN(pvy) || math.IsInf(pvy, 0) {
+		return 0, 0
+	}
+	switch mode {
+	case PlatformLeaveAddVelocity:
+		return pvx, pvy
+	case PlatformLeaveAddUpwardVelocity:
+		if d := float64(pvx*upX) + float64(pvy*upY); d < 0 {
+			pvx -= float64(d * upX)
+			pvy -= float64(d * upY)
+		}
+		return pvx, pvy
+	default:
+		return 0, 0
+	}
+}
+
+func resolvePlatformCarryDelta(carry slideFloorCarry, secs float64, floorNormal core.Point) (float64, float64) {
+	carryDX := float64(float64(carry.vx*secs) * carry.remFrac)
+	carryDY := float64(float64(carry.vy*secs) * carry.remFrac)
+	if carry.rigid != nil && !carry.rigid.Static {
+		fnX, fnY := float64(floorNormal.X), float64(floorNormal.Y)
+		moveN := float64(carryDX*fnX) + float64(carryDY*fnY)
+		depenN := float64(carry.depenX*fnX) + float64(carry.depenY*fnY)
+		if moveN > 0 && depenN > 0 {
+			alreadyN := min(moveN, depenN)
+			carryDX -= float64(alreadyN * fnX)
+			carryDY -= float64(alreadyN * fnY)
+		}
+	}
+	return carryDX, carryDY
+}
+
 type slideConfig struct {
-	mode      MotionMode
-	upX, upY  float64
-	cosFloor  float64
-	maxSlides int
-	mask      QueryMask
-	oneWayPad float64
+	mode                  MotionMode
+	upX, upY              float64
+	cosFloor              float64
+	maxSlides             int
+	mask                  QueryMask
+	oneWayPad             float64
+	safeMargin            float64
+	floorStopOnSlope      bool
+	floorConstantSpeed    bool
+	floorBlockOnWall      bool
+	collideKinematicRigid bool
+	pushDynamicRigid      bool
+	maxPushImpulse        float64
+	pushMassRatio         float64
+	excludeRigid          []*RigidBody
+	noPush                bool
 }
 
 func resolveSlideConfig(opts MoveOptions) slideConfig {
@@ -346,13 +521,35 @@ func resolveSlideConfig(opts MoveOptions) slideConfig {
 	if mask == 0 {
 		mask = QueryAll
 	}
+	safeMargin := float64(opts.SafeMargin)
+	if math.IsNaN(safeMargin) || math.IsInf(safeMargin, 0) || safeMargin < 0 {
+		safeMargin = 0
+	}
+	maxPushImpulse := float64(opts.MaxPushImpulse)
+	if math.IsNaN(maxPushImpulse) || math.IsInf(maxPushImpulse, 0) || maxPushImpulse < 0 {
+		maxPushImpulse = 0
+	}
+	pushMassRatio := float64(opts.PushMassRatio)
+	if math.IsNaN(pushMassRatio) || math.IsInf(pushMassRatio, 0) || pushMassRatio <= 0 {
+		pushMassRatio = 1.0
+	}
 	return slideConfig{
-		mode:      opts.Mode,
-		upX:       upX,
-		upY:       upY,
-		cosFloor:  cosFloor,
-		maxSlides: maxSlides,
-		mask:      mask,
+		mode:                  opts.Mode,
+		upX:                   upX,
+		upY:                   upY,
+		cosFloor:              cosFloor,
+		maxSlides:             maxSlides,
+		mask:                  mask,
+		oneWayPad:             safeMargin,
+		safeMargin:            safeMargin,
+		floorStopOnSlope:      opts.FloorStopOnSlope,
+		floorConstantSpeed:    opts.FloorConstantSpeed,
+		floorBlockOnWall:      opts.FloorBlockOnWall,
+		collideKinematicRigid: opts.CollideKinematicRigid,
+		pushDynamicRigid:      opts.PushDynamicRigid,
+		maxPushImpulse:        maxPushImpulse,
+		pushMassRatio:         pushMassRatio,
+		excludeRigid:          opts.ExcludeRigidBodies,
 	}
 }
 
@@ -429,15 +626,20 @@ func (w *World) moveAndSlideCompound(
 	body *Body,
 	secs, totalDX, totalDY, vx, vy float64,
 	wasGrounded bool,
+	prevPlatformVX, prevPlatformVY float64,
 	opts MoveOptions,
 	grid TileGrid,
 	res *SlideResult,
 	recordCollisions bool,
 ) {
 	if body.Shape.Compound == nil || len(body.Shape.Compound.Children) == 0 {
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
 		translateBodyExact(body, totalDX, totalDY)
 		if res != nil {
 			res.Travel = core.Point{X: core.Points(totalDX), Y: core.Points(totalDY)}
+			res.LastMotion = res.Travel
+			res.RealVelocity = core.Point{X: core.Points(vx), Y: core.Points(vy)}
 		}
 		return
 	}
@@ -456,22 +658,59 @@ func (w *World) moveAndSlideCompound(
 		}
 	}
 	if len(children) == 0 {
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
 		translateBodyExact(body, totalDX, totalDY)
 		if res != nil {
 			res.Travel = core.Point{X: core.Points(totalDX), Y: core.Points(totalDY)}
+			res.LastMotion = res.Travel
+			res.RealVelocity = core.Point{X: core.Points(vx), Y: core.Points(vy)}
 		}
 		return
 	}
 
 	cfg := resolveSlideConfig(opts)
+	rightX, rightY := -cfg.upY, cfg.upX
+	vUp := float64(vx*cfg.upX) + float64(vy*cfg.upY)
+	vHoriz := float64(vx*rightX) + float64(vy*rightY)
+
+	appliedLeave := false
+	if wasGrounded && cfg.mode != MotionFloating && vUp > 0 && opts.PlatformOnLeave != PlatformLeaveDoNothing && (prevPlatformVX != 0 || prevPlatformVY != 0) {
+		lvx, lvy := platformLeaveVel(prevPlatformVX, prevPlatformVY, opts.PlatformOnLeave, cfg.upX, cfg.upY)
+		if lvx != 0 || lvy != 0 {
+			vx += lvx
+			vy += lvy
+			totalDX = float64(vx * secs)
+			totalDY = float64(vy * secs)
+			vUp = float64(vx*cfg.upX) + float64(vy*cfg.upY)
+			vHoriz = float64(vx*rightX) + float64(vy*rightY)
+		}
+		appliedLeave = true
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
+	}
+
+	usedConstSlope := false
+	if cfg.floorConstantSpeed && cfg.mode != MotionFloating && wasGrounded && vUp <= 0 && math.Abs(vHoriz) > slideTouchEps {
+		probeCfg := cfg
+		probeCfg.noPush = true
+		if fnx, fny, ok := w.checkFloorRestCompound(body, children, constSpeedRestProbeEps, probeCfg, grid, opts.RigidBodies, opts.Exclude); ok {
+			tRightX, tRightY := -fny, fnx
+			stepDist := float64(vHoriz * secs)
+			totalDX = float64(stepDist * tRightX)
+			totalDY = float64(stepDist * tRightY)
+			usedConstSlope = true
+		}
+	}
+
 	var scratch SlideResult
 	dst := res
 	if dst == nil {
 		dst = &scratch
 	}
 	var carry slideFloorCarry
-	offX, offY, outVX, outVY, _ := w.sweepAndSlideCompoundWithCarry(body, children, totalDX, totalDY, vx, vy, cfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &carry)
-	if snap := float64(opts.FloorSnapLength); snap > 0 && !math.IsInf(snap, 0) && wasGrounded && !dst.OnFloor && cfg.mode != MotionFloating && float64(vx*cfg.upX)+float64(vy*cfg.upY) <= 0 {
+	offX, offY, outVX, outVY, _, constSpeedActive := w.sweepAndSlideCompoundWithCarry(body, children, totalDX, totalDY, vx, vy, secs, wasGrounded, cfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &carry)
+	if snap := float64(opts.FloorSnapLength); snap > 0 && !math.IsInf(snap, 0) && wasGrounded && !dst.OnFloor && cfg.mode != MotionFloating && vUp <= 0 {
 		moved := make([]compoundSlideChild, len(children))
 		for i := range children {
 			moved[i] = children[i]
@@ -479,23 +718,29 @@ func (w *World) moveAndSlideCompound(
 		}
 		probeCfg := cfg
 		probeCfg.maxSlides = 1
+		probeCfg.floorStopOnSlope = false
+		probeCfg.floorConstantSpeed = false
+		probeCfg.floorBlockOnWall = false
+		probeCfg.noPush = true
 		before := *dst
 		n := len(dst.Collisions)
 		var snapCarry slideFloorCarry
-		snapX, snapY, _, _, _ := w.sweepAndSlideCompoundWithCarry(body, moved, -cfg.upX*snap, -cfg.upY*snap, 0, 0, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &snapCarry)
+		snapX, snapY, _, _, _, _ := w.sweepAndSlideCompoundWithCarry(body, moved, -cfg.upX*snap, -cfg.upY*snap, 0, 0, secs, false, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &snapCarry)
 		if dst.OnFloor {
 			offX += snapX
 			offY += snapY
 			if snapCarry.has {
+				depenX, depenY := carry.depenX, carry.depenY
 				carry = snapCarry
 				carry.remFrac = 1.0
+				carry.depenX, carry.depenY = depenX, depenY
 			}
 		} else {
 			clear(dst.Collisions[n:])
 			before.Collisions = dst.Collisions[:n]
 			*dst = before
 		}
-	} else if !dst.OnFloor && wasGrounded && cfg.mode != MotionFloating && float64(vx*cfg.upX)+float64(vy*cfg.upY) <= 0 {
+	} else if !dst.OnFloor && (wasGrounded || (cfg.collideKinematicRigid && (carry.depenX != 0 || carry.depenY != 0))) && cfg.mode != MotionFloating && vUp <= 0 {
 		moved := make([]compoundSlideChild, len(children))
 		for i := range children {
 			moved[i] = children[i]
@@ -503,13 +748,35 @@ func (w *World) moveAndSlideCompound(
 		}
 		probeCfg := cfg
 		probeCfg.maxSlides = 1
+		probeCfg.floorStopOnSlope = false
+		probeCfg.floorConstantSpeed = false
+		probeCfg.floorBlockOnWall = false
+		probeCfg.noPush = true
+		probeDist := slideSupportTol
+		if usedConstSlope {
+			probeDist = constSpeedRestProbeEps
+		} else if cfg.floorBlockOnWall {
+			probeDist = 1e-3
+			probeCfg.maxSlides = 2
+		}
 		before := *dst
 		n := len(dst.Collisions)
 		var probeCarry slideFloorCarry
-		w.sweepAndSlideCompoundWithCarry(body, moved, -cfg.upX*slideSupportTol, -cfg.upY*slideSupportTol, 0, 0, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &probeCarry)
-		if dst.OnFloor && probeCarry.has && (probeCarry.vx != 0 || probeCarry.vy != 0) {
-			carry = probeCarry
-			carry.remFrac = 1.0
+		probeX, probeY, _, _, _, _ := w.sweepAndSlideCompoundWithCarry(body, moved, -cfg.upX*probeDist, -cfg.upY*probeDist, 0, 0, secs, false, probeCfg, grid, opts.RigidBodies, opts.Exclude, dst, recordCollisions, &probeCarry)
+		keepProbe := dst.OnFloor && ((probeCarry.has && (probeCarry.vx != 0 || probeCarry.vy != 0)) ||
+			usedConstSlope || cfg.floorStopOnSlope || cfg.floorBlockOnWall ||
+			(cfg.collideKinematicRigid && (carry.depenX != 0 || carry.depenY != 0)))
+		if keepProbe {
+			if usedConstSlope {
+				offX += probeX
+				offY += probeY
+			}
+			if probeCarry.has {
+				depenX, depenY := carry.depenX, carry.depenY
+				carry = probeCarry
+				carry.remFrac = 1.0
+				carry.depenX, carry.depenY = depenX, depenY
+			}
 		} else {
 			clear(dst.Collisions[n:])
 			before.Collisions = dst.Collisions[:n]
@@ -517,18 +784,27 @@ func (w *World) moveAndSlideCompound(
 		}
 	}
 
+	if dst.OnFloor && constSpeedActive && cfg.floorConstantSpeed && cfg.mode != MotionFloating && vUp <= 0 && math.Abs(vHoriz) > slideTouchEps {
+		outVX = float64(vHoriz * rightX)
+		outVY = float64(vHoriz * rightY)
+	}
+
 	if dst.OnFloor && carry.has && (carry.vx != 0 || carry.vy != 0) && !math.IsNaN(carry.vx) && !math.IsInf(carry.vx, 0) && !math.IsNaN(carry.vy) && !math.IsInf(carry.vy, 0) {
 		dst.PlatformVelocity = core.Point{X: core.Points(carry.vx), Y: core.Points(carry.vy)}
-		carryDX := float64(float64(carry.vx*secs) * carry.remFrac)
-		carryDY := float64(float64(carry.vy*secs) * carry.remFrac)
+		carryDX, carryDY := resolvePlatformCarryDelta(carry, secs, dst.FloorNormal)
 		if (carryDX != 0 || carryDY != 0) && !math.IsNaN(carryDX) && !math.IsInf(carryDX, 0) && !math.IsNaN(carryDY) && !math.IsInf(carryDY, 0) {
 			moved := make([]compoundSlideChild, len(children))
 			for i := range children {
 				moved[i] = children[i]
 				moved[i].h = translateHull(&children[i].h, offX, offY)
 			}
+			carryCfg := cfg
+			carryCfg.floorStopOnSlope = false
+			carryCfg.floorConstantSpeed = false
+			carryCfg.floorBlockOnWall = false
+			carryCfg.noPush = true
 			var carryRes SlideResult
-			cOffX, cOffY, _, _, _ := w.sweepAndSlideCompoundWithCarry(body, moved, carryDX, carryDY, 0, 0, cfg, grid, opts.RigidBodies, opts.Exclude, &carryRes, false, nil)
+			cOffX, cOffY, _, _, _, _ := w.sweepAndSlideCompoundWithCarry(body, moved, carryDX, carryDY, 0, 0, secs, false, carryCfg, grid, opts.RigidBodies, opts.Exclude, &carryRes, false, nil)
 			offX += cOffX
 			offY += cOffY
 			if carryRes.OnWall {
@@ -546,6 +822,19 @@ func (w *World) moveAndSlideCompound(
 				dst.CeilingNormal = carryRes.CeilingNormal
 			}
 		}
+	}
+
+	if dst.OnFloor {
+		body.lastPlatformVX = float32(dst.PlatformVelocity.X)
+		body.lastPlatformVY = float32(dst.PlatformVelocity.Y)
+	} else {
+		if !appliedLeave && wasGrounded && cfg.mode != MotionFloating && opts.PlatformOnLeave != PlatformLeaveDoNothing && (prevPlatformVX != 0 || prevPlatformVY != 0) {
+			lvx, lvy := platformLeaveVel(prevPlatformVX, prevPlatformVY, opts.PlatformOnLeave, cfg.upX, cfg.upY)
+			outVX += lvx
+			outVY += lvy
+		}
+		body.lastPlatformVX = 0
+		body.lastPlatformVY = 0
 	}
 
 	translateBodyExact(body, offX, offY)
@@ -568,6 +857,8 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 	baseChildren []compoundSlideChild,
 	totalDX, totalDY float64,
 	vx, vy float64,
+	secs float64,
+	wasGrounded bool,
 	cfg slideConfig,
 	grid TileGrid,
 	extraRigid []*RigidBody,
@@ -575,15 +866,20 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 	res *SlideResult,
 	recordCollisions bool,
 	carry *slideFloorCarry,
-) (offX, offY, outVX, outVY float64, hitAny bool) {
+) (offX, offY, outVX, outVY float64, hitAny bool, constSpeedActive bool) {
 	outVX, outVY = vx, vy
+	rightX, rightY := -cfg.upY, cfg.upX
+	initVUp := float64(vx*cfg.upX) + float64(vy*cfg.upY)
+	initVHoriz := float64(vx*rightX) + float64(vy*rightY)
+	constSpeedActive = cfg.floorConstantSpeed && cfg.mode != MotionFloating && initVUp <= 0 && math.Abs(initVHoriz) > slideTouchEps
 
+	var depenX, depenY float64
 	for range slideDepenIters {
 		var best overlapRes
 		found := false
 		for i := range baseChildren {
 			cur := translateHull(&baseChildren[i].h, offX, offY)
-			if c, ok := w.deepestSolidOverlap(body, baseChildren[i].layer, baseChildren[i].mask, &cur, cfg.mask, grid, extraRigid, exclude); ok && c.depth > best.depth {
+			if c, ok := w.deepestSolidOverlap(body, baseChildren[i].layer, baseChildren[i].mask, &cur, cfg, grid, extraRigid, exclude); ok && c.depth > best.depth {
 				best, found = c, true
 			}
 		}
@@ -594,8 +890,16 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 		if best.nx != 0 && best.ny != 0 {
 			push += slideDepenNudge
 		}
-		offX += float64(best.nx * push)
-		offY += float64(best.ny * push)
+		dx := float64(best.nx * push)
+		dy := float64(best.ny * push)
+		offX += dx
+		offY += dy
+		depenX += dx
+		depenY += dy
+	}
+	if carry != nil {
+		carry.depenX = depenX
+		carry.depenY = depenY
 	}
 
 	remX, remY := totalDX, totalDY
@@ -614,6 +918,9 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 		var hit sweepHit
 		for i := range baseChildren {
 			cur := translateHull(&baseChildren[i].h, offX, offY)
+			if cfg.safeMargin > 0 {
+				cur.r += cfg.safeMargin
+			}
 			cand := w.sweepAll(body, baseChildren[i].layer, baseChildren[i].mask, &cur, remX, remY, cfg, grid, extraRigid, exclude)
 			if cand.hit && (!hit.hit || cand.t < hit.t) {
 				hit = cand
@@ -657,22 +964,63 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 			})
 		}
 		cfg.classify(res, hit.nx, hit.ny)
-		if carry != nil && cfg.mode != MotionFloating && float64(hit.nx*cfg.upX)+float64(hit.ny*cfg.upY) >= cfg.cosFloor {
+		upDot := float64(hit.nx*cfg.upX) + float64(hit.ny*cfg.upY)
+		isFloor := cfg.mode != MotionFloating && upDot >= cfg.cosFloor
+		isCeiling := cfg.mode != MotionFloating && -upDot >= cfg.cosFloor
+		isWall := !isFloor && !isCeiling
+
+		if carry != nil && isFloor {
 			carry.has = true
 			carry.vx = hit.surfVX
 			carry.vy = hit.surfVY
 			carry.remFrac = remTimeFrac
+			carry.rigid = hit.rigid
 		}
 
-		dot := float64(remX*hit.nx) + float64(remY*hit.ny)
-		if dot < 0 {
-			remX -= float64(dot * hit.nx)
-			remY -= float64(dot * hit.ny)
+		if cfg.pushDynamicRigid && !cfg.noPush && hit.rigid != nil && !hit.rigid.Static && !hit.rigid.Kinematic {
+			applyDynamicRigidPush(hit.rigid, outVX, outVY, hit.nx, hit.ny, hit.posX, hit.posY, cfg)
+		}
+
+		if !isFloor {
+			constSpeedActive = false
+		}
+
+		if cfg.floorStopOnSlope && isFloor {
+			remHoriz := float64(remX*rightX) + float64(remY*rightY)
+			remUp := float64(remX*cfg.upX) + float64(remY*cfg.upY)
+			curVHoriz := float64(outVX*rightX) + float64(outVY*rightY)
+			if remUp <= 0 && math.Abs(curVHoriz) <= floorStopHorizEps && math.Abs(remHoriz) <= float64(floorStopHorizEps*secs)+1e-6 {
+				remX, remY = 0, 0
+				outVX, outVY = 0, 0
+				break
+			}
+		}
+
+		if constSpeedActive && isFloor {
+			tRightX, tRightY := -hit.ny, hit.nx
+			remDist := float64(float64(initVHoriz*secs) * remTimeFrac)
+			remX = float64(remDist * tRightX)
+			remY = float64(remDist * tRightY)
+		} else {
+			dot := float64(remX*hit.nx) + float64(remY*hit.ny)
+			if dot < 0 {
+				remX -= float64(dot * hit.nx)
+				remY -= float64(dot * hit.ny)
+			}
 		}
 		vdot := float64(outVX*hit.nx) + float64(outVY*hit.ny)
 		if vdot < 0 {
 			outVX -= float64(vdot * hit.nx)
 			outVY -= float64(vdot * hit.ny)
+		}
+
+		if cfg.floorBlockOnWall && cfg.mode != MotionFloating && isWall && (wasGrounded || res.OnFloor) && initVUp <= 0 {
+			if float64(remX*cfg.upX)+float64(remY*cfg.upY) > 0 {
+				remX, remY = 0, 0
+			}
+			if float64(outVX*cfg.upX)+float64(outVY*cfg.upY) > 0 {
+				outVX, outVY = 0, 0
+			}
 		}
 
 		remAfterLen := detmath.Hypot(remX, remY)
@@ -696,7 +1044,7 @@ func (w *World) sweepAndSlideCompoundWithCarry(
 		}
 	}
 
-	return offX, offY, outVX, outVY, hitAny
+	return offX, offY, outVX, outVY, hitAny, constSpeedActive
 }
 
 func translateHull(h *hull, dx, dy float64) hull {
@@ -719,9 +1067,19 @@ func bodyExcluded(target *Body, exclude []*Body) bool {
 	return false
 }
 
-// worldHasBodyColliders reports whether w has any static/kinematic bodies or static rigid bodies
+// worldHasBodyColliders reports whether w has any static/kinematic bodies or matching rigid bodies
 // other than self and exclude.
 func (w *World) worldHasBodyColliders(self *Body, exclude []*Body) bool {
+	return w.worldHasBodyCollidersWith(self, exclude, MoveOptions{})
+}
+
+func (w *World) worldHasBodyCollidersWith(self *Body, exclude []*Body, opts MoveOptions) bool {
+	cfg := resolveSlideConfig(opts)
+	for _, rb := range opts.RigidBodies {
+		if slideAllowsRigidBody(rb, cfg) {
+			return true
+		}
+	}
 	if w == nil {
 		return false
 	}
@@ -732,7 +1090,7 @@ func (w *World) worldHasBodyColliders(self *Body, exclude []*Body) bool {
 	}
 	if w.RigidWorld != nil {
 		for _, rb := range w.RigidWorld.Bodies {
-			if rb != nil && rb.Static && !rb.Sensor && !rb.Shape.Empty() {
+			if slideAllowsRigidBody(rb, cfg) {
 				return true
 			}
 		}
@@ -740,10 +1098,66 @@ func (w *World) worldHasBodyColliders(self *Body, exclude []*Body) bool {
 	return false
 }
 
+func rigidBodyExcluded(rb *RigidBody, exclude []*RigidBody) bool {
+	for _, ex := range exclude {
+		if ex == rb {
+			return true
+		}
+	}
+	return false
+}
+
+func isKinematicRigidBody(rb *RigidBody) bool {
+	if rb == nil || rb.Static {
+		return false
+	}
+	if rb.Kinematic {
+		return true
+	}
+	if rb.InvMass == 0 && rb.Mass <= 0 {
+		if rb.Shape.Kind == ShapeCompound && rb.Shape.Compound != nil && compoundHasExplicitWeight(rb.Shape.Compound.Children) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func isDynamicRigidBody(rb *RigidBody) bool {
+	if rb == nil || rb.Static || rb.Kinematic {
+		return false
+	}
+	if rb.InvMass > 0 || rb.Mass > 0 {
+		return true
+	}
+	return rb.Shape.Kind == ShapeCompound && rb.Shape.Compound != nil && compoundHasExplicitWeight(rb.Shape.Compound.Children)
+}
+
+func slideAllowsRigidBody(rb *RigidBody, cfg slideConfig) bool {
+	if rb == nil || rb.Sensor || rb.Shape.Empty() || rigidBodyExcluded(rb, cfg.excludeRigid) {
+		return false
+	}
+	if !isFinite32(rb.X) || !isFinite32(rb.Y) || !isFinite32(rb.Angle) {
+		return false
+	}
+	if rb.Static {
+		return true
+	}
+	if cfg.collideKinematicRigid && isKinematicRigidBody(rb) {
+		return true
+	}
+	if cfg.pushDynamicRigid && isDynamicRigidBody(rb) {
+		return true
+	}
+	return false
+}
+
 type slideFloorCarry struct {
-	has     bool
-	vx, vy  float64
-	remFrac float64
+	has            bool
+	vx, vy         float64
+	remFrac        float64
+	rigid          *RigidBody
+	depenX, depenY float64
 }
 
 type sweepHit struct {
@@ -766,6 +1180,8 @@ func (w *World) sweepAndSlide(
 	baseHull *hull,
 	totalDX, totalDY float64,
 	vx, vy float64,
+	secs float64,
+	wasGrounded bool,
 	cfg slideConfig,
 	grid TileGrid,
 	extraRigid []*RigidBody,
@@ -773,7 +1189,8 @@ func (w *World) sweepAndSlide(
 	res *SlideResult,
 	recordCollisions bool,
 ) (offX, offY, outVX, outVY float64, hitAny bool) {
-	return w.sweepAndSlideWithCarry(body, baseHull, totalDX, totalDY, vx, vy, cfg, grid, extraRigid, exclude, res, recordCollisions, nil)
+	offX, offY, outVX, outVY, hitAny, _ = w.sweepAndSlideWithCarry(body, baseHull, totalDX, totalDY, vx, vy, secs, wasGrounded, cfg, grid, extraRigid, exclude, res, recordCollisions, nil)
+	return offX, offY, outVX, outVY, hitAny
 }
 
 func (w *World) sweepAndSlideWithCarry(
@@ -781,6 +1198,8 @@ func (w *World) sweepAndSlideWithCarry(
 	baseHull *hull,
 	totalDX, totalDY float64,
 	vx, vy float64,
+	secs float64,
+	wasGrounded bool,
 	cfg slideConfig,
 	grid TileGrid,
 	extraRigid []*RigidBody,
@@ -788,14 +1207,19 @@ func (w *World) sweepAndSlideWithCarry(
 	res *SlideResult,
 	recordCollisions bool,
 	carry *slideFloorCarry,
-) (offX, offY, outVX, outVY float64, hitAny bool) {
+) (offX, offY, outVX, outVY float64, hitAny bool, constSpeedActive bool) {
 	outVX, outVY = vx, vy
+	rightX, rightY := -cfg.upY, cfg.upX
+	initVUp := float64(vx*cfg.upX) + float64(vy*cfg.upY)
+	initVHoriz := float64(vx*rightX) + float64(vy*rightY)
+	constSpeedActive = cfg.floorConstantSpeed && cfg.mode != MotionFloating && initVUp <= 0 && math.Abs(initVHoriz) > slideTouchEps
 
 	// 1. Pre-sweep depenetration against solid (non-one-way) colliders so float32 rounding
 	// from a previous step or an encroaching collider does not leave the mover stuck inside.
+	var depenX, depenY float64
 	for range slideDepenIters {
 		cur := translateHull(baseHull, offX, offY)
-		c, found := w.deepestSolidOverlap(body, body.Layer, body.Mask, &cur, cfg.mask, grid, extraRigid, exclude)
+		c, found := w.deepestSolidOverlap(body, body.Layer, body.Mask, &cur, cfg, grid, extraRigid, exclude)
 		if !found || c.depth <= 0 {
 			break
 		}
@@ -804,8 +1228,16 @@ func (w *World) sweepAndSlideWithCarry(
 		if c.nx != 0 && c.ny != 0 {
 			push += slideDepenNudge
 		}
-		offX += float64(c.nx * push)
-		offY += float64(c.ny * push)
+		dx := float64(c.nx * push)
+		dy := float64(c.ny * push)
+		offX += dx
+		offY += dy
+		depenX += dx
+		depenY += dy
+	}
+	if carry != nil {
+		carry.depenX = depenX
+		carry.depenY = depenY
 	}
 
 	remX, remY := totalDX, totalDY
@@ -822,6 +1254,9 @@ func (w *World) sweepAndSlideWithCarry(
 			break
 		}
 		cur := translateHull(baseHull, offX, offY)
+		if cfg.safeMargin > 0 {
+			cur.r += cfg.safeMargin
+		}
 		hit := w.sweepAll(body, body.Layer, body.Mask, &cur, remX, remY, cfg, grid, extraRigid, exclude)
 		if !hit.hit {
 			offX += remX
@@ -862,24 +1297,65 @@ func (w *World) sweepAndSlideWithCarry(
 			})
 		}
 		cfg.classify(res, hit.nx, hit.ny)
-		if carry != nil && cfg.mode != MotionFloating && float64(hit.nx*cfg.upX)+float64(hit.ny*cfg.upY) >= cfg.cosFloor {
+		upDot := float64(hit.nx*cfg.upX) + float64(hit.ny*cfg.upY)
+		isFloor := cfg.mode != MotionFloating && upDot >= cfg.cosFloor
+		isCeiling := cfg.mode != MotionFloating && -upDot >= cfg.cosFloor
+		isWall := !isFloor && !isCeiling
+
+		if carry != nil && isFloor {
 			carry.has = true
 			carry.vx = hit.surfVX
 			carry.vy = hit.surfVY
 			carry.remFrac = remTimeFrac
+			carry.rigid = hit.rigid
+		}
+
+		if cfg.pushDynamicRigid && !cfg.noPush && hit.rigid != nil && !hit.rigid.Static && !hit.rigid.Kinematic {
+			applyDynamicRigidPush(hit.rigid, outVX, outVY, hit.nx, hit.ny, hit.posX, hit.posY, cfg)
+		}
+
+		if !isFloor {
+			constSpeedActive = false
+		}
+
+		if cfg.floorStopOnSlope && isFloor {
+			remHoriz := float64(remX*rightX) + float64(remY*rightY)
+			remUp := float64(remX*cfg.upX) + float64(remY*cfg.upY)
+			curVHoriz := float64(outVX*rightX) + float64(outVY*rightY)
+			if remUp <= 0 && math.Abs(curVHoriz) <= floorStopHorizEps && math.Abs(remHoriz) <= float64(floorStopHorizEps*secs)+1e-6 {
+				remX, remY = 0, 0
+				outVX, outVY = 0, 0
+				break
+			}
 		}
 
 		// Slide remaining displacement along the hit tangent.
-		dot := float64(remX*hit.nx) + float64(remY*hit.ny)
-		if dot < 0 {
-			remX -= float64(dot * hit.nx)
-			remY -= float64(dot * hit.ny)
+		if constSpeedActive && isFloor {
+			tRightX, tRightY := -hit.ny, hit.nx
+			remDist := float64(float64(initVHoriz*secs) * remTimeFrac)
+			remX = float64(remDist * tRightX)
+			remY = float64(remDist * tRightY)
+		} else {
+			dot := float64(remX*hit.nx) + float64(remY*hit.ny)
+			if dot < 0 {
+				remX -= float64(dot * hit.nx)
+				remY -= float64(dot * hit.ny)
+			}
 		}
 		// Slide velocity along the hit tangent.
 		vdot := float64(outVX*hit.nx) + float64(outVY*hit.ny)
 		if vdot < 0 {
 			outVX -= float64(vdot * hit.nx)
 			outVY -= float64(vdot * hit.ny)
+		}
+
+		if cfg.floorBlockOnWall && cfg.mode != MotionFloating && isWall && (wasGrounded || res.OnFloor) && initVUp <= 0 {
+			if float64(remX*cfg.upX)+float64(remY*cfg.upY) > 0 {
+				remX, remY = 0, 0
+			}
+			if float64(outVX*cfg.upX)+float64(outVY*cfg.upY) > 0 {
+				outVX, outVY = 0, 0
+			}
 		}
 
 		// 2D crease check: if sliding along the new normal pushes back into any distinct earlier
@@ -905,7 +1381,52 @@ func (w *World) sweepAndSlideWithCarry(
 		}
 	}
 
-	return offX, offY, outVX, outVY, hitAny
+	return offX, offY, outVX, outVY, hitAny, constSpeedActive
+}
+
+func applyDynamicRigidPush(rb *RigidBody, charVX, charVY, nx, ny, posX, posY float64, cfg slideConfig) {
+	if !cfg.pushDynamicRigid || !isDynamicRigidBody(rb) {
+		return
+	}
+	rb.ensureLocal()
+	rb.prepareMass()
+	if rb.fixed() || !(rb.InvMass > 0) || !isFinite32(rb.InvMass) {
+		return
+	}
+	pivX, pivY := rb.solverPivot()
+	rx := posX - pivX
+	ry := posY - pivY
+	rbVX, rbVY := rigidColliderVelocityAt(rb, posX, posY)
+	pushNX, pushNY := -nx, -ny
+	relVX := charVX - rbVX
+	relVY := charVY - rbVY
+	closing := float64(relVX*pushNX) + float64(relVY*pushNY)
+	if math.IsNaN(closing) || math.IsInf(closing, 0) || closing <= 0 {
+		return
+	}
+	invM := float64(rb.InvMass)
+	invI := float64(rb.InvInertia)
+	if !isFinite32(rb.InvInertia) || invI < 0 {
+		invI = 0
+	}
+	rnCross := float64(rx*pushNY) - float64(ry*pushNX)
+	effInvMass := invM + float64(float64(rnCross*rnCross)*invI)
+	if math.IsNaN(effInvMass) || math.IsInf(effInvMass, 0) || effInvMass <= 0 {
+		return
+	}
+	ratio := cfg.pushMassRatio
+	scale := ratio / (1.0 + ratio)
+	j := float64(closing/effInvMass) * scale
+	if cfg.maxPushImpulse > 0 && j > cfg.maxPushImpulse {
+		j = cfg.maxPushImpulse
+	}
+	if math.IsNaN(j) || math.IsInf(j, 0) || j <= 0 {
+		return
+	}
+	ix := float64(j * pushNX)
+	iy := float64(j * pushNY)
+	rb.Wake()
+	rb.applyImpulseRaw(ix, iy, rx, ry)
 }
 
 type overlapRes struct {
@@ -917,11 +1438,12 @@ func (w *World) deepestSolidOverlap(
 	body *Body,
 	moverLayer, moverMask LayerMask,
 	cur *hull,
-	mask QueryMask,
+	cfg slideConfig,
 	grid TileGrid,
 	extraRigid []*RigidBody,
 	exclude []*Body,
 ) (overlapRes, bool) {
+	mask := cfg.mask
 	aMinX, aMinY, aMaxX, aMaxY := cur.bounds()
 	var best overlapRes
 	found := false
@@ -976,7 +1498,7 @@ func (w *World) deepestSolidOverlap(
 
 	if mask&QueryBodies != 0 {
 		checkRigid := func(rb *RigidBody) {
-			if rb == nil || !rb.Static || rb.Sensor || rb.OneWay || rb.Shape.Empty() {
+			if !slideAllowsRigidBody(rb, cfg) || rb.OneWay {
 				return
 			}
 			if rb.Shape.Kind == ShapeCompound {
@@ -1215,10 +1737,10 @@ func (w *World) sweepAll(
 		}
 	}
 
-	// 2. Static RigidBody colliders (World.RigidWorld then opts.RigidBodies).
+	// 2. RigidBody colliders (World.RigidWorld then opts.RigidBodies).
 	if cfg.mask&QueryBodies != 0 {
 		checkRigid := func(rb *RigidBody) {
-			if rb == nil || !rb.Static || rb.Sensor || rb.Shape.Empty() {
+			if !slideAllowsRigidBody(rb, cfg) {
 				return
 			}
 			if rb.OneWay && body.OneWayDrop {
@@ -1256,7 +1778,7 @@ func (w *World) sweepAll(
 					cand := sweepHullVsShape(cur, ws, dx, dy, dLen, ow)
 					if cand.hit {
 						cand.rigid = rb
-						cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
+						cand.surfVX, cand.surfVY = rigidColliderVelocityAt(rb, cand.posX, cand.posY)
 						keep(cand)
 					}
 				}
@@ -1273,7 +1795,7 @@ func (w *World) sweepAll(
 				cand := sweepHullVsChain(cur, ch, dx, dy, dLen, ow)
 				if cand.hit {
 					cand.rigid = rb
-					cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
+					cand.surfVX, cand.surfVY = rigidColliderVelocityAt(rb, cand.posX, cand.posY)
 					keep(cand)
 				}
 				return
@@ -1289,7 +1811,7 @@ func (w *World) sweepAll(
 			cand := sweepHullVsHull(cur, &hb, dx, dy, dLen, ow)
 			if cand.hit {
 				cand.rigid = rb
-				cand.surfVX, cand.surfVY = rigidSurfaceVelocityAt(rb, cand.posX, cand.posY)
+				cand.surfVX, cand.surfVY = rigidColliderVelocityAt(rb, cand.posX, cand.posY)
 				keep(cand)
 			}
 		}
@@ -1423,6 +1945,34 @@ func rigidSurfaceVelocityAt(rb *RigidBody, px, py float64) (float64, float64) {
 		w := float64(rb.SurfaceAngularVel)
 		rx := px - float64(rb.X)
 		ry := py - float64(rb.Y)
+		vx -= float64(w * ry)
+		vy += float64(w * rx)
+	}
+	if math.IsNaN(vx) || math.IsInf(vx, 0) || math.IsNaN(vy) || math.IsInf(vy, 0) {
+		return 0, 0
+	}
+	return vx, vy
+}
+
+func rigidColliderVelocityAt(rb *RigidBody, px, py float64) (float64, float64) {
+	if rb == nil {
+		return 0, 0
+	}
+	if rb.Static {
+		return rigidSurfaceVelocityAt(rb, px, py)
+	}
+	var vx, vy float64
+	if isFinite32(rb.VX) {
+		vx = float64(rb.VX)
+	}
+	if isFinite32(rb.VY) {
+		vy = float64(rb.VY)
+	}
+	if rb.AngularVel != 0 && isFinite32(rb.AngularVel) {
+		w := float64(rb.AngularVel)
+		pivX, pivY := rb.solverPivot()
+		rx := px - pivX
+		ry := py - pivY
 		vx -= float64(w * ry)
 		vy += float64(w * rx)
 	}
@@ -2139,7 +2689,7 @@ func contactPointAtSweep(ha, hb *hull, nx, ny float64) (float64, float64) {
 }
 
 // checkFloorRest tests whether cur is resting flush (within restEps) on a floor-facing body,
-// static rigid body, or tile along -up, returning the floor normal and whether support was found.
+// rigid body, or tile along -up, returning the floor normal and whether support was found.
 func (w *World) checkFloorRest(
 	body *Body,
 	cur *hull,
@@ -2158,12 +2708,53 @@ func (w *World) checkFloorRest(
 	if dLen == 0 {
 		return 0, 0, false
 	}
-	hit := w.sweepAll(body, body.Layer, body.Mask, cur, dx, dy, cfg, grid, extraRigid, exclude)
+	probe := *cur
+	if cfg.safeMargin > 0 {
+		probe.r += cfg.safeMargin
+	}
+	hit := w.sweepAll(body, body.Layer, body.Mask, &probe, dx, dy, cfg, grid, extraRigid, exclude)
 	if !hit.hit {
 		return 0, 0, false
 	}
 	if float64(hit.nx*cfg.upX)+float64(hit.ny*cfg.upY) >= cfg.cosFloor {
 		return hit.nx, hit.ny, true
+	}
+	return 0, 0, false
+}
+
+func (w *World) checkFloorRestCompound(
+	body *Body,
+	children []compoundSlideChild,
+	restEps float64,
+	cfg slideConfig,
+	grid TileGrid,
+	extraRigid []*RigidBody,
+	exclude []*Body,
+) (nx, ny float64, ok bool) {
+	if cfg.mode == MotionFloating {
+		return 0, 0, false
+	}
+	dx := -float64(cfg.upX * restEps)
+	dy := -float64(cfg.upY * restEps)
+	if detmath.Hypot(dx, dy) == 0 {
+		return 0, 0, false
+	}
+	var best sweepHit
+	for i := range children {
+		probe := children[i].h
+		if cfg.safeMargin > 0 {
+			probe.r += cfg.safeMargin
+		}
+		cand := w.sweepAll(body, children[i].layer, children[i].mask, &probe, dx, dy, cfg, grid, extraRigid, exclude)
+		if cand.hit && (!best.hit || cand.t < best.t) {
+			best = cand
+		}
+	}
+	if !best.hit {
+		return 0, 0, false
+	}
+	if float64(best.nx*cfg.upX)+float64(best.ny*cfg.upY) >= cfg.cosFloor {
+		return best.nx, best.ny, true
 	}
 	return 0, 0, false
 }

@@ -8,31 +8,33 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot; version 8 added RigidBody LockRotation, AllowSleep, custom CenterOfMass, directional OneWay normal/margin (on both RigidBody and Body), pair collision exceptions (IgnoredPairs), and RigidWorld one-way pass-through tracking (OneWayPassThrough); version 9 added RigidBody.DetectSensors and WorldSnapshot.TriggerAreaActive. Restore still reads version 1 through 8 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
-const SnapshotVersion = 9
+// SnapshotVersion is the schema version stored in WorldSnapshot and RigidWorldSnapshot. Version 2 added the kinematic and sensor flags, kinematic targets, Tiles and their settings, the contact and sensor overlap state, tile entries in the contact cache and a grid's origin; version 3 added InternalID on bodies, triggers and joints so Restore matches handles strictly by identity instead of slice index; version 4 added Substeps on RigidWorldSnapshot for the substepped soft-constraint solver; version 5 added EnablePositionCleanup on RigidWorldSnapshot and Softness on distance and revolute joints; version 6 added MotorJoint, FrictionJoint, GearJoint, PulleyJoint, and position spring drives on RevoluteJoint and PrismaticJoint; version 7 added ShapeCompound and per-child warm-start cache indices (ChildA, ChildB) on RigidContactSnapshot; version 8 added RigidBody LockRotation, AllowSleep, custom CenterOfMass, directional OneWay normal/margin (on both RigidBody and Body), pair collision exceptions (IgnoredPairs), and RigidWorld one-way pass-through tracking (OneWayPassThrough); version 9 added RigidBody.DetectSensors and WorldSnapshot.TriggerAreaActive; version 10 added BodySnapshot.LastPlatformVX and LastPlatformVY for PlatformOnLeave rollback. Restore still reads version 1 through 9 snapshots and refuses any other version, so an older build refuses a newer snapshot instead of dropping what it cannot read.
+const SnapshotVersion = 10
 
 // oldestSnapshotVersion is the oldest snapshot version Restore reads.
 const oldestSnapshotVersion = 1
 
 // BodySnapshot is a JSON-serializable snapshot of one physics.Body.
 type BodySnapshot struct {
-	ID            int       `json:"id"`
-	InternalID    uint64    `json:"internalID,omitempty"`
-	Tag           string    `json:"tag,omitempty"`
-	Shape         Shape     `json:"shape"`
-	VX            float32   `json:"vx"`
-	VY            float32   `json:"vy"`
-	Layer         LayerMask `json:"layer"`
-	Mask          LayerMask `json:"mask"`
-	Grounded      bool      `json:"grounded,omitempty"`
-	OnCeiling     bool      `json:"onCeiling,omitempty"`
-	OnLeftWall    bool      `json:"onLeftWall,omitempty"`
-	OnRightWall   bool      `json:"onRightWall,omitempty"`
-	OneWay        bool      `json:"oneWay,omitempty"`
-	OneWayNormalX float32   `json:"oneWayNormalX,omitempty"`
-	OneWayNormalY float32   `json:"oneWayNormalY,omitempty"`
-	OneWayMargin  float32   `json:"oneWayMargin,omitempty"`
-	OneWayDrop    bool      `json:"oneWayDrop,omitempty"`
+	ID             int       `json:"id"`
+	InternalID     uint64    `json:"internalID,omitempty"`
+	Tag            string    `json:"tag,omitempty"`
+	Shape          Shape     `json:"shape"`
+	VX             float32   `json:"vx"`
+	VY             float32   `json:"vy"`
+	Layer          LayerMask `json:"layer"`
+	Mask           LayerMask `json:"mask"`
+	Grounded       bool      `json:"grounded,omitempty"`
+	OnCeiling      bool      `json:"onCeiling,omitempty"`
+	OnLeftWall     bool      `json:"onLeftWall,omitempty"`
+	OnRightWall    bool      `json:"onRightWall,omitempty"`
+	OneWay         bool      `json:"oneWay,omitempty"`
+	OneWayNormalX  float32   `json:"oneWayNormalX,omitempty"`
+	OneWayNormalY  float32   `json:"oneWayNormalY,omitempty"`
+	OneWayMargin   float32   `json:"oneWayMargin,omitempty"`
+	OneWayDrop     bool      `json:"oneWayDrop,omitempty"`
+	LastPlatformVX float32   `json:"lastPlatformVX,omitempty"`
+	LastPlatformVY float32   `json:"lastPlatformVY,omitempty"`
 }
 
 // IgnoredPairSnapshot captures one canonical body-pair collision exception
@@ -431,23 +433,25 @@ func snapshotBody(b *Body) BodySnapshot {
 		internalID = b.internalID
 	}
 	return BodySnapshot{
-		ID:            b.ID,
-		InternalID:    internalID,
-		Tag:           b.Tag,
-		Shape:         cloneShape(b.Shape),
-		VX:            b.VX,
-		VY:            b.VY,
-		Layer:         b.Layer,
-		Mask:          b.Mask,
-		Grounded:      b.Grounded,
-		OnCeiling:     b.OnCeiling,
-		OnLeftWall:    b.OnLeftWall,
-		OnRightWall:   b.OnRightWall,
-		OneWay:        b.OneWay,
-		OneWayNormalX: b.OneWayNormalX,
-		OneWayNormalY: b.OneWayNormalY,
-		OneWayMargin:  b.OneWayMargin,
-		OneWayDrop:    b.OneWayDrop,
+		ID:             b.ID,
+		InternalID:     internalID,
+		Tag:            b.Tag,
+		Shape:          cloneShape(b.Shape),
+		VX:             b.VX,
+		VY:             b.VY,
+		Layer:          b.Layer,
+		Mask:           b.Mask,
+		Grounded:       b.Grounded,
+		OnCeiling:      b.OnCeiling,
+		OnLeftWall:     b.OnLeftWall,
+		OnRightWall:    b.OnRightWall,
+		OneWay:         b.OneWay,
+		OneWayNormalX:  b.OneWayNormalX,
+		OneWayNormalY:  b.OneWayNormalY,
+		OneWayMargin:   b.OneWayMargin,
+		OneWayDrop:     b.OneWayDrop,
+		LastPlatformVX: b.lastPlatformVX,
+		LastPlatformVY: b.lastPlatformVY,
 	}
 }
 
@@ -458,24 +462,26 @@ func applyBodySnapshot(dst *Body, src BodySnapshot) {
 		internalID = src.InternalID
 	}
 	*dst = Body{
-		ID:            src.ID,
-		Tag:           src.Tag,
-		Shape:         cloneShape(src.Shape),
-		VX:            src.VX,
-		VY:            src.VY,
-		Layer:         src.Layer,
-		Mask:          src.Mask,
-		Grounded:      src.Grounded,
-		OnCeiling:     src.OnCeiling,
-		OnLeftWall:    src.OnLeftWall,
-		OnRightWall:   src.OnRightWall,
-		OneWay:        src.OneWay,
-		OneWayNormalX: src.OneWayNormalX,
-		OneWayNormalY: src.OneWayNormalY,
-		OneWayMargin:  src.OneWayMargin,
-		OneWayDrop:    src.OneWayDrop,
-		UserData:      ud,
-		internalID:    internalID,
+		ID:             src.ID,
+		Tag:            src.Tag,
+		Shape:          cloneShape(src.Shape),
+		VX:             src.VX,
+		VY:             src.VY,
+		Layer:          src.Layer,
+		Mask:           src.Mask,
+		Grounded:       src.Grounded,
+		OnCeiling:      src.OnCeiling,
+		OnLeftWall:     src.OnLeftWall,
+		OnRightWall:    src.OnRightWall,
+		OneWay:         src.OneWay,
+		OneWayNormalX:  src.OneWayNormalX,
+		OneWayNormalY:  src.OneWayNormalY,
+		OneWayMargin:   src.OneWayMargin,
+		OneWayDrop:     src.OneWayDrop,
+		UserData:       ud,
+		internalID:     internalID,
+		lastPlatformVX: src.LastPlatformVX,
+		lastPlatformVY: src.LastPlatformVY,
 	}
 }
 
@@ -624,6 +630,9 @@ func (w *World) Restore(snap WorldSnapshot) error {
 		}
 		if !allFinite32(bs.OneWayNormalX, bs.OneWayNormalY, bs.OneWayMargin) {
 			return fmt.Errorf("physics: bodies[%d] has non-finite one-way settings", i)
+		}
+		if !allFinite32(bs.LastPlatformVX, bs.LastPlatformVY) {
+			return fmt.Errorf("physics: bodies[%d] has non-finite platform velocity", i)
 		}
 	}
 	for i, ip := range snap.IgnoredPairs {
@@ -3423,6 +3432,11 @@ func hashBody(h *detmath.Hasher, b *Body) {
 		h.WriteFloat32(b.OneWayNormalX)
 		h.WriteFloat32(b.OneWayNormalY)
 		h.WriteFloat32(b.OneWayMargin)
+	}
+	if b.lastPlatformVX != 0 || b.lastPlatformVY != 0 {
+		h.WriteString("body.platform-vel")
+		h.WriteFloat32(b.lastPlatformVX)
+		h.WriteFloat32(b.lastPlatformVY)
 	}
 }
 

@@ -72,22 +72,31 @@ func slopeYAt(ax, ay, bx, by, x float64) float64 {
 	return ay + float64(t*(by-ay))
 }
 
-// MovingPlatform is a kinematic platform body with its per-step displacement (DeltaX, DeltaY).
-// Callers update the platform's Body position and record its displacement in DeltaX and DeltaY
-// (or call Move) before stepping CharacterBody.Move.
+// MovingPlatform is a kinematic platform body with its per-step linear displacement (DeltaX, DeltaY)
+// and optional clockwise rotation DeltaAngle (in radians, in NSGo's +X right, +Y down screen space)
+// about the start-of-step world-space pivot (PivotX, PivotY).
+// Callers update the platform's Body pose and record its per-step motion in DeltaX, DeltaY, DeltaAngle,
+// PivotX, and PivotY (or call Move for pure linear motion) before stepping CharacterBody.Move.
 type MovingPlatform struct {
 	Body           *Body
 	DeltaX, DeltaY float32
+	// DeltaAngle is the platform's per-step clockwise rotation in radians about (PivotX, PivotY).
+	DeltaAngle float32
+	// PivotX and PivotY specify the world-space rotation pivot for DeltaAngle at the start of the step
+	// (before linear DeltaX, DeltaY translation).
+	PivotX, PivotY float32
 	OneWay         bool
 }
 
-// Move records (dx, dy) as the platform's per-step displacement and translates Body accordingly.
+// Move records (dx, dy) as the platform's per-step linear displacement, clears DeltaAngle,
+// and translates Body accordingly.
 func (p *MovingPlatform) Move(dx, dy float32) {
 	if p == nil {
 		return
 	}
 	p.DeltaX = dx
 	p.DeltaY = dy
+	p.DeltaAngle = 0
 	if p.Body != nil {
 		p.Body.Translate(dx, dy)
 	}
@@ -108,6 +117,13 @@ type CharacterBody struct {
 	GroundNormal core.Point
 	// Riding is the MovingPlatform currently carrying the character, or nil.
 	Riding *MovingPlatform
+	// PlatformVelocity is the world-space velocity of the moving platform, conveyor, or kinematic rigid body
+	// carrying the character during the most recent Move or MoveWorld call.
+	PlatformVelocity core.Point
+	// MoveOptions optionally configures slope stability (FloorStopOnSlope, FloorConstantSpeed, FloorBlockOnWall),
+	// SafeMargin, PlatformOnLeave, and RigidBody interaction (CollideKinematicRigid, PushDynamicRigid,
+	// MaxPushImpulse, PushMassRatio, ExcludeRigidBodies) for Move and MoveWorld. Zero value preserves legacy behavior.
+	MoveOptions MoveOptions
 	// World is an optional physics World whose GravityX/GravityY and Triggers
 	// override gravity and damping for this character during Move.
 	World *World
@@ -149,7 +165,7 @@ func (p *MovingPlatform) isOneWay() bool {
 }
 
 func (c *CharacterBody) platformBodies(platforms []*MovingPlatform) []*Body {
-	if len(platforms) == 0 {
+	if len(platforms) == 0 && len(c.MoveOptions.Exclude) == 0 {
 		return nil
 	}
 	clear(c.excludeBuf)
@@ -159,8 +175,16 @@ func (c *CharacterBody) platformBodies(platforms []*MovingPlatform) []*Body {
 			out = append(out, p.Body)
 		}
 	}
+	out = append(out, c.MoveOptions.Exclude...)
 	c.excludeBuf = out
 	return out
+}
+
+func finiteOrZero64(v float32) float64 {
+	if !isFinite32(v) {
+		return 0
+	}
+	return float64(v)
 }
 
 // Move advances c by carrying it with any riding MovingPlatform and then moving by (Body.VX*dt, Body.VY*dt),
@@ -264,10 +288,13 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 	wasGrounded := c.Grounded
 	prevNormal := c.GroundNormal
 	prevRiding := c.Riding
+	prevPlatformVX := float64(b.lastPlatformVX)
+	prevPlatformVY := float64(b.lastPlatformVY)
 
 	c.Grounded = false
 	c.GroundNormal = core.Point{}
 	c.Riding = nil
+	c.PlatformVelocity = core.Point{}
 	b.Grounded = false
 	b.OnCeiling = false
 	b.OnLeftWall = false
@@ -299,23 +326,29 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 	}
 
 	exclude := c.platformBodies(platforms)
-	hasWorldColliders := world.worldHasBodyColliders(b, exclude)
+	hasWorldColliders := world.worldHasBodyCollidersWith(b, exclude, c.MoveOptions)
 
 	// Fast path: when using World body/rigid colliders with no separate slopes or moving platforms,
 	// sweep the body's full shape directly with World.MoveAndSlide.
 	if hasWorldColliders && len(slopes) == 0 && len(platforms) == 0 {
-		opts := MoveOptions{
-			FloorMaxAngle: c.MaxSlopeAngle,
-			Exclude:       exclude,
+		opts := c.MoveOptions
+		if opts.FloorMaxAngle <= 0 {
+			opts.FloorMaxAngle = c.MaxSlopeAngle
 		}
+		opts.Exclude = exclude
+		// Restore Grounded state for moveAndSlideCore so FloorSnapLength, FloorConstantSpeed,
+		// FloorBlockOnWall, and PlatformOnLeave see the pre-step grounded state.
+		b.Grounded = wasGrounded
 		slideRes := SlideResult{Collisions: collisions}
 		world.moveAndSlideCore(b, dt, opts, grid, &slideRes, record)
 		c.Grounded = slideRes.OnFloor
 		c.GroundNormal = slideRes.FloorNormal
+		c.PlatformVelocity = slideRes.PlatformVelocity
 		if b.VY >= 0 && !c.Grounded {
 			if cur, ok := shapeHull(b.Shape); ok && cur.hasArea() {
 				cfg := resolveSlideConfig(opts)
-				if nx, ny, ok := world.checkFloorRest(b, &cur, 1e-3, cfg, grid, nil, exclude); ok {
+				cfg.noPush = true
+				if nx, ny, ok := world.checkFloorRest(b, &cur, 1e-3, cfg, grid, opts.RigidBodies, exclude); ok {
 					c.Grounded = true
 					c.GroundNormal = core.Point{X: core.Points(nx), Y: core.Points(ny)}
 					b.Grounded = true
@@ -342,8 +375,21 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 			res.OnCeiling = slideRes.OnCeiling
 			res.OnLeftWall = slideRes.OnLeftWall
 			res.OnRightWall = slideRes.OnRightWall
+			res.PlatformVelocity = c.PlatformVelocity
 		}
 		return
+	}
+
+	appliedLeave := false
+	if wasGrounded && b.VY < 0 && c.MoveOptions.PlatformOnLeave != PlatformLeaveDoNothing && (prevPlatformVX != 0 || prevPlatformVY != 0) {
+		lvx, lvy := platformLeaveVel(prevPlatformVX, prevPlatformVY, c.MoveOptions.PlatformOnLeave, 0, -1)
+		if lvx != 0 || lvy != 0 {
+			b.VX = float32(float64(b.VX) + lvx)
+			b.VY = float32(float64(b.VY) + lvy)
+		}
+		appliedLeave = true
+		b.lastPlatformVX = 0
+		b.lastPlatformVY = 0
 	}
 
 	maxSlope := float64(c.MaxSlopeAngle)
@@ -377,13 +423,14 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 	if !baseHull.hasArea() {
 		hasBaseHull = false
 	}
-	bodySlideCfg := resolveSlideConfig(MoveOptions{
-		FloorMaxAngle: float32(maxSlope),
-		Mask:          QueryBodies,
-		Exclude:       exclude,
-	})
+	bodySlideOpts := c.MoveOptions
+	bodySlideOpts.FloorMaxAngle = float32(maxSlope)
+	bodySlideOpts.Mask = QueryBodies
+	bodySlideOpts.Exclude = exclude
+	bodySlideCfg := resolveSlideConfig(bodySlideOpts)
 
 	var onWall bool
+	var worldPlatVel core.Point
 	addContact := func(tc TileContact) {
 		if !record {
 			return
@@ -397,7 +444,11 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 		}
 		cur := translateHull(&baseHull, x-startX, y-startY)
 		sres := SlideResult{Collisions: collisions}
-		ox, oy, _, _, hitAny := world.sweepAndSlide(b, &cur, dx, dy, float64(b.VX), float64(b.VY), bodySlideCfg, nil, nil, exclude, &sres, record)
+		var bodyCarry slideFloorCarry
+		ox, oy, _, _, hitAny, _ := world.sweepAndSlideWithCarry(b, &cur, dx, dy, float64(b.VX), float64(b.VY), secs, wasGrounded, bodySlideCfg, nil, bodySlideOpts.RigidBodies, exclude, &sres, record, &bodyCarry)
+		if bodyCarry.has && (bodyCarry.vx != 0 || bodyCarry.vy != 0) && !math.IsNaN(bodyCarry.vx) && !math.IsInf(bodyCarry.vx, 0) && !math.IsNaN(bodyCarry.vy) && !math.IsInf(bodyCarry.vy, 0) {
+			worldPlatVel = core.Point{X: core.Points(bodyCarry.vx), Y: core.Points(bodyCarry.vy)}
+		}
 		collisions = sres.Collisions
 		return ox, oy, sres, hitAny
 	}
@@ -518,7 +569,7 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 		}
 		if hasWorldColliders && hasBaseHull {
 			cur := translateHull(&baseHull, tx-startX, ty-startY)
-			if c, ok := world.deepestSolidOverlap(b, b.Layer, b.Mask, &cur, QueryBodies, nil, nil, exclude); ok && c.depth > 1e-4 {
+			if c, ok := world.deepestSolidOverlap(b, b.Layer, b.Mask, &cur, bodySlideCfg, nil, bodySlideOpts.RigidBodies, exclude); ok && c.depth > 1e-4 {
 				return true
 			}
 		}
@@ -536,8 +587,20 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 		}
 	}
 	if carriedPlatform != nil && b.VY >= 0 {
-		cdx := float64(carriedPlatform.DeltaX)
-		cdy := float64(carriedPlatform.DeltaY)
+		cdx := finiteOrZero64(carriedPlatform.DeltaX)
+		cdy := finiteOrZero64(carriedPlatform.DeltaY)
+		dAngle := finiteOrZero64(carriedPlatform.DeltaAngle)
+		if dAngle != 0 && isFinite32(carriedPlatform.PivotX) && isFinite32(carriedPlatform.PivotY) {
+			footX := x + float64(w*0.5)
+			footY := y + h
+			rx := footX - float64(carriedPlatform.PivotX)
+			ry := footY - float64(carriedPlatform.PivotY)
+			sinA, cosA := detmath.Sincos(dAngle)
+			rotRX := float64(rx*cosA) - float64(ry*sinA)
+			rotRY := float64(rx*sinA) + float64(ry*cosA)
+			cdx += rotRX - rx
+			cdy += rotRY - ry
+		}
 		if !math.IsNaN(cdx) && !math.IsInf(cdx, 0) && cdx != 0 {
 			mx, my, _, _ := sweepWorldBodies(cdx, 0)
 			x += mx
@@ -612,6 +675,9 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 	}
 	if math.IsNaN(totalDY) || math.IsInf(totalDY, 0) {
 		totalDY = 0
+	}
+	if c.MoveOptions.FloorConstantSpeed && wasGrounded && b.VY >= 0 && prevNormal.X != 0 && prevNormal.Y < 0 {
+		totalDX = float64(totalDX * math.Abs(float64(prevNormal.Y)))
 	}
 
 	steps := 1
@@ -1038,7 +1104,11 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 			if x+w <= pLeft+xEps || x >= pRight-xEps {
 				return false
 			}
-			if math.Abs((y+h)-pTop) <= restEps {
+			tol := restEps
+			if p == carriedPlatform && p.DeltaAngle != 0 && isFinite32(p.DeltaAngle) {
+				tol = max(restEps, 0.5)
+			}
+			if math.Abs((y+h)-pTop) <= tol {
 				y = pTop - h
 				c.Grounded = true
 				c.GroundNormal = core.Point{X: 0, Y: -1}
@@ -1129,10 +1199,12 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 				}
 			}
 		}
-		// 3d. Check resting flush on a world body or static rigid body.
+		// 3d. Check resting flush on a world body or rigid body.
 		if !c.Grounded && hasWorldColliders && hasBaseHull {
 			cur := translateHull(&baseHull, x-startX, y-startY)
-			if nx, ny, ok := world.checkFloorRest(b, &cur, restEps, bodySlideCfg, nil, nil, exclude); ok {
+			probeCfg := bodySlideCfg
+			probeCfg.noPush = true
+			if nx, ny, ok := world.checkFloorRest(b, &cur, restEps, probeCfg, nil, bodySlideOpts.RigidBodies, exclude); ok {
 				c.Grounded = true
 				c.GroundNormal = core.Point{X: core.Points(nx), Y: core.Points(ny)}
 				b.VY = 0
@@ -1140,7 +1212,41 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 		}
 	}
 
-	// 4. Write resolved position and ground flags back to Body.
+	// 4. Write resolved position, platform velocity, PlatformOnLeave, and ground flags back to Body.
+	if c.Riding != nil && secs > 0 && !math.IsNaN(secs) && !math.IsInf(secs, 0) {
+		cdx := finiteOrZero64(c.Riding.DeltaX)
+		cdy := finiteOrZero64(c.Riding.DeltaY)
+		pvx := cdx / secs
+		pvy := cdy / secs
+		if dAngle := finiteOrZero64(c.Riding.DeltaAngle); dAngle != 0 && isFinite32(c.Riding.PivotX) && isFinite32(c.Riding.PivotY) {
+			omega := dAngle / secs
+			footX := x + float64(w*0.5)
+			footY := y + h
+			rx := footX - (float64(c.Riding.PivotX) + cdx)
+			ry := footY - (float64(c.Riding.PivotY) + cdy)
+			pvx -= float64(omega * ry)
+			pvy += float64(omega * rx)
+		}
+		if !math.IsNaN(pvx) && !math.IsInf(pvx, 0) && !math.IsNaN(pvy) && !math.IsInf(pvy, 0) {
+			c.PlatformVelocity = core.Point{X: core.Points(pvx), Y: core.Points(pvy)}
+		}
+	} else if c.Grounded && (worldPlatVel.X != 0 || worldPlatVel.Y != 0) {
+		c.PlatformVelocity = worldPlatVel
+	}
+
+	if c.Grounded {
+		b.lastPlatformVX = float32(c.PlatformVelocity.X)
+		b.lastPlatformVY = float32(c.PlatformVelocity.Y)
+	} else {
+		if !appliedLeave && wasGrounded && c.MoveOptions.PlatformOnLeave != PlatformLeaveDoNothing && (prevPlatformVX != 0 || prevPlatformVY != 0) {
+			lvx, lvy := platformLeaveVel(prevPlatformVX, prevPlatformVY, c.MoveOptions.PlatformOnLeave, 0, -1)
+			b.VX = float32(float64(b.VX) + lvx)
+			b.VY = float32(float64(b.VY) + lvy)
+		}
+		b.lastPlatformVX = 0
+		b.lastPlatformVY = 0
+	}
+
 	switch b.Shape.Kind {
 	case ShapeBox:
 		b.Shape.Box.X = float32(x)
@@ -1161,5 +1267,6 @@ func (c *CharacterBody) moveInto(world *World, grid TileGrid, slopes []Slope, pl
 		res.OnCeiling = b.OnCeiling
 		res.OnLeftWall = b.OnLeftWall
 		res.OnRightWall = b.OnRightWall
+		res.PlatformVelocity = c.PlatformVelocity
 	}
 }

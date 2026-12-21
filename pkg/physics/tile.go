@@ -3,6 +3,8 @@ package physics
 import (
 	"math"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // TileFlags marks how a tile cell participates in collision resolution and queries.
@@ -240,6 +242,9 @@ type Body struct {
 
 	// internalID is assigned by World when ID is 0 so Restore matches pointers by identity without falling back to slice index.
 	internalID uint64
+	// lastPlatformVX and lastPlatformVY remember the world-space platform velocity from the most recent grounded step for one-shot PlatformOnLeave transfer.
+	lastPlatformVX float32
+	lastPlatformVY float32
 }
 
 // NewBoxBody returns a Body whose Shape is a Box at (x, y) with size (w, h).
@@ -272,13 +277,14 @@ type TileContact struct {
 
 // MoveResult summarizes the contacts and surface flags from one MoveAndSlide or CharacterBody.Move call.
 type MoveResult struct {
-	Contacts    []TileContact
-	Collisions  []SlideCollision
-	Grounded    bool
-	OnWall      bool
-	OnCeiling   bool
-	OnLeftWall  bool
-	OnRightWall bool
+	Contacts         []TileContact
+	Collisions       []SlideCollision
+	Grounded         bool
+	OnWall           bool
+	OnCeiling        bool
+	OnLeftWall       bool
+	OnRightWall      bool
+	PlatformVelocity core.Point
 }
 
 // MoveAndSlide advances b by (VX*dt, VY*dt) and resolves axis-aligned collisions against grid, resolving X before Y. It zeroes velocity along blocked axes, updates b's Grounded, OnCeiling, OnLeftWall and OnRightWall flags, and subdivides large displacements so fast bodies do not tunnel through single-tile walls or platforms.
