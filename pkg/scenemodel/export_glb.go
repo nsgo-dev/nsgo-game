@@ -46,7 +46,7 @@ type ExportOptions struct {
 	Lights bool
 	// LightIntensityScale multiplies the intensity of each light Lights writes; 0 means 1. A scene light's intensity is a unitless scale, which the model-light import reads back unchanged at 1, while KHR_lights_punctual specifies lux for directional and candela for point and spot lights, so a caller handing the file to an engine sets the factor that maps its scene's brightness to those units. It must be finite and non-negative.
 	LightIntensityScale float32
-	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
+	// LODs writes each coarser LOD level of a drawable (Part.LODs) as a sibling of the node carrying its mesh, named after that node with an "_LOD<n>" suffix and holding the same transform and skin, so Build reads the chain back with its default thresholds. A level's mesh has a primitive for each part drawn at it, with the level's own material when it has one (PartLOD.Material); a part hidden at the level has none. Viewers that do not know the convention draw every level, so without it only level 0 is written and coarser levels are recorded as "lod".
 	LODs bool
 	// Meshopt, when non-nil, compresses the GLB with gltf.CompressGLB and these options, so viewers need EXT_meshopt_compression (or KHR_meshopt_compression) support to read it.
 	Meshopt *gltf.MeshoptOptions
@@ -2014,18 +2014,21 @@ func lodLevelName(name string, k int) string {
 	return fmt.Sprintf("%s_LOD%d", name, k)
 }
 
-// lodLevelParts returns, for level > 0, a part for each part of d with that LOD level, holding the level's geometry, skin and morph targets with the part's material and no lightmap or LODs.
+// lodLevelParts returns, for level > 0, a part for each part of d that draws something at that LOD level, holding the level's geometry, skin, morph targets and material (Part.LODMaterial), with no lightmap or LODs.
 func lodLevelParts(d *Drawable, level int) []Part {
 	var out []Part
 	for i := range d.Parts {
 		p := &d.Parts[i]
-		if level >= len(p.LODs) {
+		if level >= len(p.LODs) || p.LODs[level].hidden() {
 			continue
 		}
 		lv := &p.LODs[level]
 		lp := *p
 		lp.Mesh, lp.MeshID, lp.VertexColors, lp.meshKey = lv.Mesh, lv.MeshID, lv.VertexColors, lv.meshKey
 		lp.Skin, lp.morph, lp.Lightmap, lp.LODs, lp.lodLevels = lv.Skin, lv.morph, nil, nil, nil
+		if lv.Material != nil {
+			lp.Material, lp.MaterialID, lp.materialKey, lp.materialName = *lv.Material, lv.MaterialID, lv.materialKey, lv.materialName
+		}
 		out = append(out, lp)
 	}
 	return out
@@ -2051,7 +2054,7 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		// A generated LOD level (render3d.SimplifyMesh) has no custom attributes.
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
-			if level >= len(p.LODs) {
+			if level >= len(p.LODs) || p.LODs[level].hidden() {
 				continue
 			}
 			for _, name := range slices.Sorted(maps.Keys(p.Mesh.Custom)) {

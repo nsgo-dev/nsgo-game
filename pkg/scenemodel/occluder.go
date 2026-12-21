@@ -65,12 +65,14 @@ func (b *builder) buildObjectOccluders(o *sceneformat.ObjectDoc, n *scene3d.Node
 		for _, d := range b.built.Drawables[startDrawables:] {
 			for pi := range d.Parts {
 				p := &d.Parts[pi]
-				if p.Material.AlphaMode == render3d.AlphaBlend {
+				// The coarsest level stands for the part, with the material it draws with there; a part hidden at it, which its drawable's coarsest level replaces, adds no geometry.
+				level := max(len(p.LODs)-1, 0)
+				if mat, _ := p.LODMaterial(level); mat.AlphaMode == render3d.AlphaBlend {
 					continue
 				}
 				mesh := p.Mesh
 				if len(p.LODs) > 0 {
-					mesh = p.LODs[len(p.LODs)-1].Mesh
+					mesh = p.LODs[level].Mesh
 				}
 				base := render3d.OccluderFromMesh(mesh.Positions, mesh.Indices, math3d.Mat4Identity())
 				if len(base.Indices) < 3 {

@@ -20,6 +20,8 @@ type LODLevel struct {
 	CrossFade      float32
 	Triangles      uint32
 	Vertices       uint32
+	// Hidden marks a level at which the item draws nothing: [Queue.Build] culls the item while it selects the level, as for a part a coarser level of its object drops or draws with another item. Shadow passes draw an item's finest level, so an item whose level 0 is hidden casts no shadow ([ShouldCastShadow]).
+	Hidden bool
 }
 
 // LODCrossFadeSelection describes one or two adjacent [LODLevel] indices and

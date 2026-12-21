@@ -3818,7 +3818,7 @@ func srgbToLinear(c float64) float32 {
 	return render3d.SRGBToLinearChannel(float32(c))
 }
 
-// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose.
+// AppendDrawItems appends a render3d.DrawItem for every part of every drawable whose node is visible and enabled, in Drawables order, and returns the extended slice for render3d.Queue.Build. An item's ID holds the drawable's index in Drawables plus one in its high 32 bits and the part's index in its low 32 bits (DrawItemID), so no item's ID is 0, which render3d.Queue reads as no ID; its PipelineID is DrawPipeline of the part's material; its Transform is the node's world matrix and WorldBounds the part's bounds under it, for a skinned part a conservative box around its vertices at the joints' current pose (render3d.SkinnedBounds), so a posed character is not culled by its bind pose. A rigid part's coarser LOD level with its own material (PartLOD.Material) gets an item of its own right after the part's, with the part's ID, the level's MeshID, MaterialID and pipeline, and LODs hidden at every other level, which the part's item hides in turn, so ResolvedDraw.LODIndex and Part.LODMaterial name what a drawn item shows. When a part of a drawable is hidden at some level, every item of the drawable takes the box around all of its parts and such levels as WorldBounds, so they are culled together and switch level together.
 func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 	if b == nil {
 		return dst
@@ -3842,20 +3842,40 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 		default:
 			world = d.Node.WorldMatrix()
 		}
+		partBounds := func(pi int) math3d.AABB {
+			p := &d.Parts[pi]
+			switch {
+			case worldSkin:
+				return d.Skin.PartWorldBounds(pi, jointMats)
+			case gltfSkin && p.Skin != nil:
+				return render3d.SkinnedBounds(p.Mesh.Bounds(), jointMats).Transform(world)
+			default:
+				return p.Mesh.Bounds().Transform(world)
+			}
+		}
+		// The items of a drawable whose parts are hidden at some level share one box, around every part and every level drawn as an item of its own, so render3d.Queue culls them together and selects the same level for all of them.
+		synced := lodSynced(d)
+		var syncedBounds math3d.AABB
+		if synced {
+			syncedBounds = math3d.AABBEmpty()
+			for pi := range d.Parts {
+				syncedBounds = syncedBounds.Union(partBounds(pi))
+				for k := range d.Parts[pi].LODs {
+					if lv := &d.Parts[pi].LODs[k]; lv.drawLevels != nil {
+						syncedBounds = syncedBounds.Union(lv.Mesh.Bounds().Transform(world))
+					}
+				}
+			}
+		}
 		for pi := range d.Parts {
 			p := &d.Parts[pi]
 			tris := uint32(len(p.Mesh.Indices) / 3)
 			if len(p.Mesh.Indices) == 0 {
 				tris = uint32(len(p.Mesh.Positions) / 3)
 			}
-			var worldBounds math3d.AABB
-			switch {
-			case worldSkin:
-				worldBounds = d.Skin.PartWorldBounds(pi, jointMats)
-			case gltfSkin && p.Skin != nil:
-				worldBounds = render3d.SkinnedBounds(p.Mesh.Bounds(), jointMats).Transform(world)
-			default:
-				worldBounds = p.Mesh.Bounds().Transform(world)
+			worldBounds := syncedBounds
+			if !synced {
+				worldBounds = partBounds(pi)
 			}
 			dst = append(dst, render3d.DrawItem{
 				ID:              DrawItemID(di, pi),
@@ -3874,9 +3894,44 @@ func (b *Built) AppendDrawItems(dst []render3d.DrawItem) []render3d.DrawItem {
 				Vertices:        uint32(len(p.Mesh.Positions)),
 				LODs:            p.lodLevels,
 			})
+			for k := 1; k < len(p.LODs); k++ {
+				lv := &p.LODs[k]
+				if lv.drawLevels == nil {
+					continue
+				}
+				dst = append(dst, render3d.DrawItem{
+					ID:              DrawItemID(di, pi),
+					MeshID:          lv.MeshID,
+					MaterialID:      lv.MaterialID,
+					PipelineID:      DrawPipeline(*lv.Material),
+					Blend:           drawBlendMode(*lv.Material),
+					Shadow:          d.Shadow,
+					Layer:           d.Node.Layer,
+					ExtraCullMargin: d.ExtraCullMargin,
+					SkipOcclusion:   d.SkipOcclusion,
+					Visibility:      d.VisibilityRange,
+					Transform:       world,
+					WorldBounds:     worldBounds,
+					Triangles:       lv.Triangles,
+					Vertices:        lv.Vertices,
+					LODs:            lv.drawLevels,
+				})
+			}
 		}
 	}
 	return dst
+}
+
+// lodSynced reports whether the parts of d switch LOD level together because one of them is hidden at some level: a coarser level has fewer parts than d, or one of its levels draws with its own material as an item of its own (setPartLODLevels).
+func lodSynced(d *Drawable) bool {
+	for pi := range d.Parts {
+		for _, lv := range d.Parts[pi].lodLevels {
+			if lv.Hidden {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // DrawItemID returns the render3d.DrawItem ID AppendDrawItems gives part pi of drawable di. It is never 0: the high 32 bits hold di+1, because render3d.Queue keeps no LOD, visibility-range or Queue.Visible history for ID 0.

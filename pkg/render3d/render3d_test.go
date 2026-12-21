@@ -114,6 +114,44 @@ func TestLODOverrideKeepsTheOtherCount(t *testing.T) {
 	}
 }
 
+func TestHiddenLODLevelDrawsNothing(t *testing.T) {
+	// #4076: a part a coarser level drops is hidden at that level, and an item that draws only a coarser level casts no shadow.
+	vp, camPos := testCamera()
+	near := []render3d.LODLevel{{MeshID: 1, MaxDistance: 15}, {MeshID: 1, Hidden: true}}
+	card := []render3d.LODLevel{{MeshID: 2, MaxDistance: 15, Hidden: true}, {MeshID: 2}}
+	item := func(id uint64, z float32, levels []render3d.LODLevel) render3d.DrawItem {
+		return render3d.DrawItem{ID: id, MeshID: levels[0].MeshID, MaterialID: uint32(id), PipelineID: 1, WorldBounds: unitBoxAt(math3d.Vec3{Z: z}, 1), Triangles: 12, Vertices: 8, LODs: levels}
+	}
+	var q render3d.Queue
+	q.LODHysteresis = 0.1
+	plan := q.Build(vp, camPos, []render3d.DrawItem{item(1, 0, near), item(2, 0, card)})
+	if len(plan.Opaque) != 1 || plan.Opaque[0].ID != 1 || plan.Opaque[0].LODIndex != 0 {
+		t.Fatalf("near draws = %+v, want only item 1 at level 0", plan.Opaque)
+	}
+	plan = q.Build(vp, camPos, []render3d.DrawItem{item(1, -20, near), item(2, -20, card)})
+	if len(plan.Opaque) != 1 || plan.Opaque[0].ID != 2 || plan.Opaque[0].LODIndex != 1 || plan.Opaque[0].MeshID != 2 {
+		t.Fatalf("far draws = %+v, want only item 2 at level 1", plan.Opaque)
+	}
+	if plan.Stats.CulledItems != 1 || plan.Stats.VisibleItems != 1 {
+		t.Errorf("far stats culled %d visible %d, want 1 and 1", plan.Stats.CulledItems, plan.Stats.VisibleItems)
+	}
+	if q.Visible(1) || !q.Visible(2) {
+		t.Errorf("Visible(1) = %v, Visible(2) = %v, want false and true", q.Visible(1), q.Visible(2))
+	}
+	// The hidden level keeps the item's hysteresis history: just inside the finer level's distance the item stays hidden.
+	plan = q.Build(vp, camPos, []render3d.DrawItem{item(1, -4.5, near), item(2, -4.5, card)})
+	if len(plan.Opaque) != 1 || plan.Opaque[0].ID != 2 {
+		t.Fatalf("inside the deadband draws = %+v, want item 2 kept at its level", plan.Opaque)
+	}
+	if render3d.ShouldCastShadow(item(2, 0, card), 0) || !render3d.ShouldCastShadow(item(1, 0, near), 0) {
+		t.Error("ShouldCastShadow: want no shadow from an item hidden at level 0 and one from the other")
+	}
+	casters := q.BuildShadowCasters(vp, 0, []render3d.DrawItem{item(1, 0, near), item(2, 0, card)})
+	if len(casters) != 1 || casters[0].ID != 1 {
+		t.Errorf("shadow casters = %+v, want only item 1", casters)
+	}
+}
+
 func TestRenderStatsAddKeepsResidentMemory(t *testing.T) {
 	// Resident memory is per target, not per pass; summing it double-counts.
 	a := render3d.RenderStats{TextureBytes: 1 << 20, BufferBytes: 1 << 19}
