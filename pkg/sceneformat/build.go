@@ -966,6 +966,11 @@ func checkParticleFrames(atlas *sprite.Atlas, atlasName string, cfg particles.Co
 			return fmt.Errorf("particles atlas %q has no frame %q", atlasName, fn)
 		}
 	}
+	for _, fn := range cfg.Flipbook.FrameNames {
+		if _, ok := atlas.Frames[fn]; !ok {
+			return fmt.Errorf("particles atlas %q has no flipbook frame %q", atlasName, fn)
+		}
+	}
 	for _, sub := range cfg.SubEmitters {
 		if err := checkParticleFrames(atlas, atlasName, sub.Config); err != nil {
 			return err

@@ -113,6 +113,25 @@ func cloneParticleConfig(cfg particles.Config) particles.Config {
 	if len(cfg.FrameNames) > 0 {
 		out.FrameNames = slices.Clone(cfg.FrameNames)
 	}
+	if len(cfg.Flipbook.Frames) > 0 {
+		out.Flipbook.Frames = slices.Clone(cfg.Flipbook.Frames)
+	}
+	if len(cfg.Flipbook.FrameNames) > 0 {
+		out.Flipbook.FrameNames = slices.Clone(cfg.Flipbook.FrameNames)
+	}
+	if len(cfg.Attractors) > 0 {
+		out.Attractors = make([]particles.Attractor2D, len(cfg.Attractors))
+		for i, att := range cfg.Attractors {
+			if att.VectorField != nil {
+				vf := *att.VectorField
+				if len(att.VectorField.Vectors) > 0 {
+					vf.Vectors = slices.Clone(att.VectorField.Vectors)
+				}
+				att.VectorField = &vf
+			}
+			out.Attractors[i] = att
+		}
+	}
 	if cfg.Trail != nil {
 		tr := *cfg.Trail
 		if len(cfg.Trail.WidthCurve) > 0 {
@@ -605,12 +624,14 @@ func (e *Editor) bindParticlePreviewAtlas() {
 	if e.Resolver == nil || e.particles.previewAtlas == "" {
 		e.particles.preview.Atlas = nil
 		e.particles.preview.Frames = nil
+		e.particles.preview.Flipbook.Frames = nil
 		return
 	}
 	atlas, err := e.Resolver.Atlas(e.particles.previewAtlas)
 	if err != nil || atlas == nil {
 		e.particles.preview.Atlas = nil
 		e.particles.preview.Frames = nil
+		e.particles.preview.Flipbook.Frames = nil
 		return
 	}
 	e.particles.preview.Atlas = atlas
@@ -622,17 +643,33 @@ func (e *Editor) syncParticlePreviewFrames() {
 		return
 	}
 	em := e.particles.preview
-	if em.Atlas == nil || len(e.particles.cfg.FrameNames) == 0 {
+	if em.Atlas == nil {
 		em.Frames = nil
+		em.Flipbook.Frames = nil
 		return
 	}
-	frames := make([]sprite.Frame, 0, len(e.particles.cfg.FrameNames))
-	for _, fn := range e.particles.cfg.FrameNames {
-		if f, ok := em.Atlas.Frames[fn]; ok {
-			frames = append(frames, f)
+	if len(e.particles.cfg.FrameNames) == 0 {
+		em.Frames = nil
+	} else {
+		frames := make([]sprite.Frame, 0, len(e.particles.cfg.FrameNames))
+		for _, fn := range e.particles.cfg.FrameNames {
+			if f, ok := em.Atlas.Frames[fn]; ok {
+				frames = append(frames, f)
+			}
 		}
+		em.Frames = frames
 	}
-	em.Frames = frames
+	if len(e.particles.cfg.Flipbook.FrameNames) == 0 {
+		em.Flipbook.Frames = nil
+	} else {
+		fbFrames := make([]sprite.Frame, 0, len(e.particles.cfg.Flipbook.FrameNames))
+		for _, fn := range e.particles.cfg.Flipbook.FrameNames {
+			if f, ok := em.Atlas.Frames[fn]; ok {
+				fbFrames = append(fbFrames, f)
+			}
+		}
+		em.Flipbook.Frames = fbFrames
+	}
 }
 
 func (e *Editor) syncParticlePreviewCollider() {

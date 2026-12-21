@@ -2282,6 +2282,11 @@ func (s *sceneCheck) checkParticleFramesOn(problemFile string, line int, ref, at
 				s.problem(problemFile, line, "frame %q of particles %q is not in atlas %q (%s)", fn, ref, atlasName, atlas.path)
 			}
 		}
+		for _, fn := range c.Flipbook.FrameNames {
+			if !atlas.frames[fn] {
+				s.problem(problemFile, line, "flipbook frame %q of particles %q is not in atlas %q (%s)", fn, ref, atlasName, atlas.path)
+			}
+		}
 		for _, sub := range c.SubEmitters {
 			checkFrames(sub.Config)
 		}

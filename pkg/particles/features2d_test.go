@@ -916,3 +916,114 @@ params:
 		t.Fatal("expected error binding shape.length on rect shape")
 	}
 }
+
+func TestVectorFieldUnboundedRotatedInverseTransform(t *testing.T) {
+	// Grid spans [-10, 10] x [-10, 10]: vector is (0, 0) along X=-10 and (10, 0) along X=+10.
+	vf := &particles.VectorField2D{
+		Min:   math2d.Vec2{X: -10, Y: -10},
+		Max:   math2d.Vec2{X: 10, Y: 10},
+		SizeX: 2,
+		SizeY: 2,
+		Vectors: []math2d.Vec2{
+			{X: 0, Y: 0}, {X: 10, Y: 0},
+			{X: 0, Y: 0}, {X: 10, Y: 0},
+		},
+	}
+	// Unbounded (Width=0, Height=0) rotated +pi/2 clockwise around (0, 0):
+	// local +X maps to world +Y, so world (0, 5) inverse-rotates to local (5, 0) -> samples (7.5, 0) -> forward-rotates to (0, 7.5).
+	att := particles.VectorFieldAttractor2D(0, 0, 0, 0, vf, 1)
+	att.Rotation = math.Pi / 2
+	e := &particles.Emitter{
+		X: 0, Y: 5,
+		LifetimeMin: time.Second, LifetimeMax: time.Second,
+		Attractors: []particles.Attractor2D{att},
+	}
+	e.Burst(1)
+	e.Update(100 * time.Millisecond)
+	p := e.Particles()[0]
+	if !near(p.VX, 0) || !near(p.VY, 0.75) {
+		t.Fatalf("unbounded rotated vector field vel = (%v, %v), want (0, 0.75)", p.VX, p.VY)
+	}
+}
+
+func TestMarshalConfigYAMLRefusesNegativeFlipbookFields(t *testing.T) {
+	cases := []struct {
+		name string
+		fb   particles.Flipbook2D
+	}{
+		{"negative_columns", particles.Flipbook2D{Columns: -1}},
+		{"negative_rows", particles.Flipbook2D{Rows: -2}},
+		{"negative_fps", particles.Flipbook2D{FPS: -1}},
+		{"negative_offset", particles.Flipbook2D{Offset: -0.5}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := particles.Config{Flipbook: tc.fb}
+			if _, err := particles.MarshalConfigYAML(cfg); err == nil {
+				t.Fatalf("MarshalConfigYAML accepted %+v, want error", tc.fb)
+			}
+			if _, err := particles.MarshalConfigJSON(cfg); err == nil {
+				t.Fatalf("MarshalConfigJSON accepted %+v, want error", tc.fb)
+			}
+		})
+	}
+}
+
+func TestSubEmitterStretchMaxBindingPlaceholder(t *testing.T) {
+	// Root has StretchMin=0 while sub-emitter has StretchMin=3 and binds stretchMax to a param whose default is 0.
+	effectYAML := `version: 1
+emitters:
+  - config:
+      space: world
+      shape:
+        kind: point
+      subEmitters:
+        - trigger: death
+          burstCount: 2
+          config:
+            space: world
+            shape:
+              kind: point
+            velocityStretch: 0.02
+            stretchMin: 3
+            stretchMax: {param: subMax}
+params:
+  subMax:
+    type: float
+    float: 0
+`
+	eff, err := particles.UnmarshalEffectYAML([]byte(effectYAML))
+	if err != nil {
+		t.Fatalf("UnmarshalEffectYAML: %v", err)
+	}
+	saved, err := particles.MarshalEffectYAML(eff)
+	if err != nil {
+		t.Fatalf("MarshalEffectYAML: %v", err)
+	}
+	if string(saved) != effectYAML {
+		t.Fatalf("sub-emitter stretchMax binding round-trip changed:\n--- got ---\n%s--- want ---\n%s", saved, effectYAML)
+	}
+}
+
+func TestHotReloadGridFlipbookPreservesLiveParticleBaseFrame(t *testing.T) {
+	atlas := solidWhiteAtlas(32, 16)
+	e := &particles.Emitter{
+		Atlas:       atlas,
+		Frames:      []sprite.Frame{atlas.Frames["sheet"]},
+		LifetimeMin: time.Second,
+		LifetimeMax: time.Second,
+	}
+	e.Burst(1)
+	e.Update(250 * time.Millisecond)
+
+	// Hot-reload a 4x2 grid flipbook onto the already-live particle.
+	cfg := e.Config()
+	cfg.Flipbook = particles.Flipbook2D{Columns: 4, Rows: 2, FPS: 8}
+	e.ReloadConfig(cfg)
+
+	f := e.Particles()[0].Frame
+	// At age 0.25s * 8 FPS = frame index 2 -> col 2, row 0 -> X=16, Y=0, W=8, H=8.
+	if f.X != 16 || f.Y != 0 || f.W != 8 || f.H != 8 {
+		t.Fatalf("hot-reloaded grid flipbook frame = (%v,%v,%v,%v), want (16,0,8,8)", f.X, f.Y, f.W, f.H)
+	}
+}

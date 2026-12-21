@@ -319,16 +319,18 @@ go tool nsgo dev -fps
 
 上下方向键以 1000 为步长调整粒子数（1000 到 20000），用来找出机器跌破显示刷新率的位置；`R` 按种子重新开始场景。
 
-两个基准测试跟踪一帧中 CPU 的部分，分别对应粒子的两种绘制方式：
+三个基准测试跟踪一帧中的 CPU 开销：
 
 ```sh
-# 5000 个着色粒子执行一次 Update 和一次 Draw，每个粒子单独绘制一次图像
+# 单次 DrawVertices 绘制 10,000 个着色、加法混合、速度拉伸粒子（0 allocs/op）
+go tool nsgo test ./pkg/particles -- -run '^$' -bench Emitter10kTintedAdditiveStretchedDraw
+# 单次 DrawVertices 执行 5000 个着色粒子的 Update 与 Draw（0 allocs/op）
 go tool nsgo test ./pkg/particles -- -run '^$' -bench Emitter5000UpdateDraw
-# 喷泉场景的 5000 个未着色粒子执行一个固定步和一次绘制，按 DrawAtlas 分段绘制
+# 喷泉场景 5000 个粒子的单步更新与绘制（每个发射器一次 DrawVertices）
 cd examples/fountain && go tool nsgo test -run '^$' -bench Scene5000 .
 ```
 
-在 AMD Ryzen 9 3900X（Linux）上它们分别约需 1.7 ms（5000 次内存分配）和 1.8 ms（25 次内存分配）。这只是推进粒子并记录绘制操作的 CPU 开销：不包括平台每帧绘制约 5000 张图像的开销，对着色粒子也不包括垃圾回收器回收每次绘制所分配内存的开销，因此不能据此认为设备能保持 60 fps。macOS 上用 `--nsgo-fps` 测得的 60 fps 读数尚未记录（[nsgo-dev/nsgo-game#85](https://github.com/nsgo-dev/nsgo-game/issues/85)）。
+`Emitter10kTintedAdditiveStretchedDraw` 与 `Emitter5000UpdateDraw` 在稳态下均为 `0 B/op`、`0 allocs/op`（在 Apple Silicon 上步进与构建顶点缓冲约 1.0–1.2 ms/帧）。这仅度量推进粒子和录制 `DrawVertices` 的 CPU 开销，GPU 光栅化与呈现取决于目标设备（[nsgo-dev/nsgo-game#85](https://github.com/nsgo-dev/nsgo-game/issues/85)）。
 
 ## 3D GPU 友好粒子
 

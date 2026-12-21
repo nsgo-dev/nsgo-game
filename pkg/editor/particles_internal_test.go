@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/particles"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
+	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -256,5 +257,68 @@ func TestParticleViewportDrawParallaxAlignmentAndHiddenEmitter(t *testing.T) {
 	}
 	if !foundAtParallax {
 		t.Fatalf("emitter overlay did not draw at parallax point (%.2f, %.2f); non-parallax was (%.2f, %.2f)", wantPt.X, wantPt.Y, wrongPt.X, wrongPt.Y)
+	}
+}
+
+func TestCloneParticleConfigIsolatesFlipbookAndAttractorsAndPreviewSync(t *testing.T) {
+	orig := particles.Config{
+		FrameNames: []string{"spark"},
+		Flipbook: particles.Flipbook2D{
+			Enabled:    true,
+			FPS:        12,
+			Frames:     []sprite.Frame{{Name: "spark", W: 8, H: 8}},
+			FrameNames: []string{"spark"},
+		},
+		Attractors: []particles.Attractor2D{
+			particles.VectorFieldAttractor2D(0, 0, 10, 10, &particles.VectorField2D{
+				Min:     math2d.Vec2{X: -5, Y: -5},
+				Max:     math2d.Vec2{X: 5, Y: 5},
+				SizeX:   2,
+				SizeY:   2,
+				Vectors: []math2d.Vec2{{X: 1, Y: 0}, {X: 0, Y: 1}, {X: -1, Y: 0}, {X: 0, Y: -1}},
+			}, 10),
+		},
+	}
+
+	cloned := cloneParticleConfig(orig)
+	cloned.Flipbook.Frames[0].Name = "mutated"
+	cloned.Flipbook.FrameNames[0] = "mutated"
+	cloned.Attractors[0].Strength = 999
+	cloned.Attractors[0].VectorField.Vectors[0].X = 42
+
+	if orig.Flipbook.Frames[0].Name != "spark" || orig.Flipbook.FrameNames[0] != "spark" {
+		t.Fatalf("orig Flipbook mutated through clone: %+v", orig.Flipbook)
+	}
+	if orig.Attractors[0].Strength != 10 || orig.Attractors[0].VectorField.Vectors[0].X != 1 {
+		t.Fatalf("orig Attractors mutated through clone: %+v / %+v", orig.Attractors[0], orig.Attractors[0].VectorField.Vectors)
+	}
+
+	// Verify syncParticlePreviewFrames resolves and clears Flipbook.Frames.
+	atlas := &sprite.Atlas{
+		Image: core.ImageSource{URI: "fx.png"},
+		Frames: map[string]sprite.Frame{
+			"f0": {Name: "f0", W: 8, H: 8},
+			"f1": {Name: "f1", W: 8, H: 8},
+		},
+	}
+	ed := &Editor{
+		Resolver: &sceneformat.FSAssets{Atlases: sceneformat.AtlasMap{"fx": atlas}},
+		particles: &particleEditorState{
+			cfg: particles.Config{
+				FrameNames: []string{"f0"},
+				Flipbook:   particles.Flipbook2D{FrameNames: []string{"f0", "f1"}},
+			},
+			preview:      &particles.Emitter{},
+			previewAtlas: "fx",
+		},
+	}
+	ed.bindParticlePreviewAtlas()
+	if len(ed.particles.preview.Flipbook.Frames) != 2 || ed.particles.preview.Flipbook.Frames[1].Name != "f1" {
+		t.Fatalf("preview Flipbook.Frames = %+v, want [f0 f1]", ed.particles.preview.Flipbook.Frames)
+	}
+	ed.particles.previewAtlas = ""
+	ed.bindParticlePreviewAtlas()
+	if ed.particles.preview.Flipbook.Frames != nil {
+		t.Fatalf("preview Flipbook.Frames after detaching atlas = %+v, want nil", ed.particles.preview.Flipbook.Frames)
 	}
 }

@@ -887,13 +887,38 @@ func validateShapeBindings3D(at string, bindings []EffectBinding, cfg *Emitter3D
 	return nil
 }
 
+// configAtBinding2D walks any subEmitters[i].config prefix of field to return the owning *Config and its leaf field name.
+func configAtBinding2D(cfg *Config, field string) (*Config, string, bool) {
+	parts, err := parseFieldPath(field)
+	if err != nil || len(parts) == 0 {
+		return nil, "", false
+	}
+	leaf := parts[len(parts)-1]
+	if leaf.hasIndex {
+		return nil, "", false
+	}
+	prefix := len(parts) - 1
+	if prefix%2 != 0 {
+		return nil, "", false
+	}
+	cur := cfg
+	for i := 0; i < prefix; i += 2 {
+		if parts[i].name != "subEmitters" || !parts[i].hasIndex || parts[i+1].name != "config" || parts[i+1].hasIndex {
+			return nil, "", false
+		}
+		if parts[i].index < 0 || parts[i].index >= len(cur.SubEmitters) {
+			return nil, "", false
+		}
+		cur = &cur.SubEmitters[parts[i].index].Config
+	}
+	return cur, leaf.name, true
+}
+
 // placeholderBindingValue writes a nonzero value of the binding's kind when currently zero so the marshalled document carries the field, which replaceNodeValue then swaps for the binding.
 func placeholderBindingValue(cfg *Config, b EffectBinding) error {
-	if (b.Field == "stretchMax" || strings.HasSuffix(b.Field, ".stretchMax")) && cfg.StretchMax == 0 && cfg.StretchMin > 1 {
-		return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
-			v.SetFloat(float64(cfg.StretchMin))
-			return nil
-		})
+	if owner, leaf, ok := configAtBinding2D(cfg, b.Field); ok && leaf == "stretchMax" && owner.StretchMax == 0 && owner.StretchMin > 1 {
+		owner.StretchMax = owner.StretchMin
+		return nil
 	}
 	if sh, size, ok := shapeAtBinding2D(cfg, b.Field); ok && size == "innerRadius" && sh.innerRadius == 0 && sh.radius > 0 && sh.radius < 1 {
 		return setPathValue(reflect.ValueOf(cfg), b.Field, func(v reflect.Value) error {
