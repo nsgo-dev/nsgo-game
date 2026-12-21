@@ -28,12 +28,13 @@ const (
 	label3DFontPixels = 64
 	// label3DFontSpread is how far, in atlas pixels, the generated distance field reaches on each side of a glyph's outline: wider than Label3DOutlineWidth at label3DFontPixels, so the outline is never cut short.
 	label3DFontSpread = 8
-	// label3DMinPageSize is the side, in pixels, of the smallest atlas page Build sizes a label3d font to.
-	label3DMinPageSize = 128
+	// label3DMinPageSize is the side, in pixels, of the smallest atlas page Build sizes a label3d font to: the smallest power of two whose page count for the edit area (see label3DEditPageSize) stays within text.MaxDynamicSDFMaxPages.
+	label3DMinPageSize = 256
 	// label3DCellSize estimates the side, in pixels, of one character's packed cell at label3DFontPixels: the em plus the spread on both sides and the packer's gutter.
 	label3DCellSize = label3DFontPixels + 2*label3DFontSpread + 1
-	// label3DMaxPages bounds the atlas pages a label3d font grows to when its text changes after Build.
-	label3DMaxPages = 8
+	// label3DEditPageSize and label3DMaxPages give the atlas area a label3d font may grow to when its text changes after Build: label3DMaxPages pages of label3DEditPageSize pixels a side. A font on smaller pages may grow to as many pages as cover that area, so a label built from short text keeps room for a longer edit.
+	label3DEditPageSize = 512
+	label3DMaxPages     = 8
 )
 
 // Label3D is world-space text built from a scene object's label3d record. Renderer draws it each frame at its node's world position with the signed-distance-field text of render3d.Label3D, depth-tested against the scene and alpha-blended in back-to-front order with the scene's transparent parts.
@@ -247,7 +248,7 @@ func (b *builder) loadLabelFont(p, s string) (*text.SDFFont, error) {
 	return df.SDFFont(), nil
 }
 
-// newLabelFont rasterizes s's characters from fontData into a distance-field font whose atlas page is sized to the text, so a short label uploads a small texture and a long one never evicts a glyph its quads still point at. It starts from the smallest power-of-two page whose estimated cells hold s's distinct characters and doubles the page until the characters land on one page without an eviction. At text.MaxDynamicSDFPageSize it spreads them over up to text.MaxDynamicSDFMaxPages pages, and fails if they still do not fit. It also returns how many distinct characters resolved to glyphs.
+// newLabelFont rasterizes s's characters from fontData into a distance-field font whose atlas page is sized to the text, so a short label uploads a small texture and a long one never evicts a glyph its quads still point at. Smaller pages get more of them, so later text edits keep at least label3DMaxPages pages of label3DEditPageSize. It starts from the smallest power-of-two page whose estimated cells hold s's distinct characters and doubles the page until the characters land on one page without an eviction. At text.MaxDynamicSDFPageSize it spreads them over up to text.MaxDynamicSDFMaxPages pages, and fails if they still do not fit. It also returns how many distinct characters resolved to glyphs.
 func newLabelFont(fontData []byte, s string) (*text.DynamicSDFFont, int, error) {
 	distinct := make(map[rune]struct{})
 	for _, r := range s {
@@ -262,6 +263,9 @@ func newLabelFont(fontData []byte, s string) (*text.DynamicSDFFont, int, error) 
 	for {
 		last := side >= text.MaxDynamicSDFPageSize
 		maxPages := label3DMaxPages
+		if side < label3DEditPageSize {
+			maxPages *= (label3DEditPageSize / side) * (label3DEditPageSize / side)
+		}
 		if last {
 			maxPages = text.MaxDynamicSDFMaxPages
 		}
