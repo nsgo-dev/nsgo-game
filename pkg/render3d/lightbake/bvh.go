@@ -486,6 +486,76 @@ func (b *BVH) intersect(ray Ray, tMin, tMax float32, shadowView bool) (Hit, bool
 	return b.leafTris[bestTri].surfaceHit(ray, bestT, bestU, bestV), true
 }
 
+// intersectMat finds the closest non-effect, non-shadowOnly triangle belonging to matIdx
+// within [tMin, tMax], optionally skipping triangle origIdx == skipTriOrigIdx (pass -1 to skip none).
+// Used by volumetric random-walk subsurface scattering so internal walks stay within their own mesh.
+func (b *BVH) intersectMat(ray Ray, tMin, tMax float32, matIdx, skipTriOrigIdx int) (Hit, bool) {
+	if b == nil || len(b.nodes) == 0 {
+		return Hit{}, false
+	}
+	invDir := invRayDir(ray.Dir)
+	if _, ok := intersectAABB(b.nodes[0].bounds, ray.Origin, invDir, tMin, tMax); !ok {
+		return Hit{}, false
+	}
+	var stack [64]int
+	sp := 1
+	stack[0] = 0
+	bestT := tMax
+	bestTri := -1
+	var bestU, bestV float32
+
+	for sp > 0 {
+		sp--
+		n := &b.nodes[stack[sp]]
+		if n.triCount > 0 {
+			end := n.leftFirst + n.triCount
+			for i := n.leftFirst; i < end; i++ {
+				lt := &b.leafTris[i]
+				if lt.matIdx != matIdx || lt.origIdx == skipTriOrigIdx || lt.effect || lt.shadowOnly {
+					continue
+				}
+				if d, u, v, ok := intersectTriangle(lt, ray, tMin, bestT); ok {
+					if lt.alphaTested && b.alpha != nil && b.alpha.passes(lt, ray, u, v) {
+						continue
+					}
+					bestT = d
+					bestTri = int(i)
+					bestU = u
+					bestV = v
+				}
+			}
+			continue
+		}
+		lIdx := int(n.leftFirst)
+		rIdx := lIdx + 1
+		tl, okL := intersectAABB(b.nodes[lIdx].bounds, ray.Origin, invDir, tMin, bestT)
+		tr, okR := intersectAABB(b.nodes[rIdx].bounds, ray.Origin, invDir, tMin, bestT)
+		if okL && okR {
+			if tl < tr {
+				stack[sp] = rIdx
+				sp++
+				stack[sp] = lIdx
+				sp++
+			} else {
+				stack[sp] = lIdx
+				sp++
+				stack[sp] = rIdx
+				sp++
+			}
+		} else if okL {
+			stack[sp] = lIdx
+			sp++
+		} else if okR {
+			stack[sp] = rIdx
+			sp++
+		}
+	}
+	if bestTri < 0 {
+		return Hit{}, false
+	}
+	return b.leafTris[bestTri].surfaceHit(ray, bestT, bestU, bestV), true
+}
+
 func (t *bvhTriangle) surfaceHit(ray Ray, bestT, bestU, bestV float32) Hit {
 	w := 1 - bestU - bestV
 	n := t.n0.Scale(w).Add(t.n1.Scale(bestU)).Add(t.n2.Scale(bestV))

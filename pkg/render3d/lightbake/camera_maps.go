@@ -187,7 +187,7 @@ func newCameraMaps(m *Material, vertexColors bool, world math3d.Mat4, cache map[
 	if unitOrZero(m.Subsurface.Amount) > 0 {
 		cm.ssAmount = decode(m.SubsurfaceTexture, false, m.Samplers.Subsurface)
 		cm.ssColor = decode(m.SubsurfaceColorTexture, true, m.Samplers.SubsurfaceColor)
-		if nonNegativeOrZero(m.Subsurface.Radius) > 0 {
+		if nonNegativeOrZero(m.Subsurface.Radius) > 0 || materialHasExplicitSubsurfaceRadius(m) {
 			cm.thickness = decode(m.ThicknessTexture, false, m.Samplers.Thickness)
 		}
 	}
@@ -566,10 +566,10 @@ func (rt *rayTracer) texturedBase(hit *Hit, tri *bvhTriangle, tc *texCoord) math
 		c := tc.sample(cm.base)
 		base = math3d.Vec3{X: base.X * c.X, Y: base.Y * c.Y, Z: base.Z * c.Z}
 	}
-	base = math3d.Vec3{X: max(base.X, 0), Y: max(base.Y, 0), Z: max(base.Z, 0)}
+	base = math3d.Vec3{X: nonNegativeOrZero(base.X), Y: nonNegativeOrZero(base.Y), Z: nonNegativeOrZero(base.Z)}
 	if cm != nil && cm.vertexColors {
 		vc := cm.vertexColor(&rt.triData, tri.origIdx, 1-hit.U-hit.V, hit.U, hit.V)
-		base = math3d.Vec3{X: base.X * max(vc.X, 0), Y: base.Y * max(vc.Y, 0), Z: base.Z * max(vc.Z, 0)}
+		base = math3d.Vec3{X: nonNegativeOrZero(base.X * nonNegativeOrZero(vc.X)), Y: nonNegativeOrZero(base.Y * nonNegativeOrZero(vc.Y)), Z: nonNegativeOrZero(base.Z * nonNegativeOrZero(vc.Z))}
 	}
 	return base
 }
@@ -591,6 +591,7 @@ type shadingPoint struct {
 	occlusion           float32
 	sheen               render3d.SheenFeature
 	subsurface          render3d.SubsurfaceFeature
+	thicknessScale      float32 // ThicknessTexture sample multiplier (1 when untextured)
 	curvature           float32 // of the triangle's vertex normals, set for a solid subsurface only
 	tc                  texCoord
 }
@@ -598,7 +599,7 @@ type shadingPoint struct {
 // shade returns the textured shading inputs of hit, whose interpolated normal facing the viewer is n, on the triangle tri the ray r reached.
 func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) shadingPoint {
 	mat := &rt.materials[hit.MatIdx]
-	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1, sheen: mat.Sheen, subsurface: mat.Subsurface}
+	sp := shadingPoint{n: n, metallic: mat.Metallic, roughness: mat.Roughness, transmission: mat.Transmission, occlusion: 1, sheen: mat.Sheen, subsurface: mat.Subsurface, thicknessScale: 1}
 	cm := rt.mapsFor(hit.MatIdx)
 	if cm == nil || !cm.hasTextures {
 		sp.base = rt.texturedBase(hit, tri, &sp.tc)
@@ -639,7 +640,9 @@ func (rt *rayTracer) shade(hit *Hit, tri *bvhTriangle, r Ray, n math3d.Vec3) sha
 		sp.subsurface.Color = [3]float32{sp.subsurface.Color[0] * c.X, sp.subsurface.Color[1] * c.Y, sp.subsurface.Color[2] * c.Z}
 	}
 	if cm.thickness != nil {
-		sp.subsurface.Radius *= tc.sample(cm.thickness).Y
+		ts := tc.sample(cm.thickness).Y
+		sp.thicknessScale = ts
+		sp.subsurface.Radius *= ts
 	}
 	sp.curvature = solidCurvature(sp.subsurface, tri)
 	if cm.normal != nil && hit.TriIdx < len(rt.triData.tangents) {

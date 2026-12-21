@@ -183,8 +183,8 @@ func (rt *rayTracer) renderHardware(out *CameraImage, inv math3d.Mat4, opts Came
 	if !dev.Features().StorageBuffers {
 		return fmt.Errorf("lightbake: GPU traversal needs storage buffers")
 	}
-	// Bound the worst-case storage per pass. Fall back to CPU direct lighting when transmissive shadow rays are active on a scene containing glass.
-	shade := opts.HardwareShading && opts.HardwareShadows && !(rt.transmissiveShadows && rt.hasTransmissive) && len(rt.lights) > 0 && len(rt.lights) <= 32 && dev.SupportsFormat(gpu.FormatRGBA16Float)
+	// Bound the worst-case storage per pass. Fall back to CPU direct lighting when transmissive shadow rays or random-walk subsurface scattering are active on a matching scene.
+	shade := opts.HardwareShading && opts.HardwareShadows && !(rt.transmissiveShadows && rt.hasTransmissive) && !(rt.randomWalkSubsurface != nil && rt.hasRandomWalkSubsurface) && len(rt.lights) > 0 && len(rt.lights) <= 32 && dev.SupportsFormat(gpu.FormatRGBA16Float)
 	shader, format, stride, extra := traceWGSL, gpu.FormatRGBA8Unorm, 4, 0
 	if shade {
 		shader, format, stride, extra = lightingWGSL, gpu.FormatRGBA16Float, 8, 128+32*len(rt.lights)

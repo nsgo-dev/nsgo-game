@@ -36,8 +36,12 @@ type Material struct {
 	tangent    math3d.Vec3
 	// curvature is how far the shading normal turns per scene unit where RenderCamera shades a solid subsurface, which widens its wrap as render3d.SubsurfaceWrap says.
 	curvature float32
-	// Subsurface is the share of the diffuse light that scatters under the surface and comes back tinted, a zero Amount disabling it. RenderCamera traces it as a lobe of its own with the rasterizer's per-light weight: a thin surface (Radius 0) transmits it diffusely to its other side, and a solid one spreads it around the terminator by render3d.SubsurfaceWrap of Radius and the curvature the triangle's vertex normals describe, so light from just below the surface reaches it where shadow rays toward that light are not blocked, which the solid mesh itself usually blocks. RenderCamera only.
+	// Subsurface is the share of the diffuse light that scatters under the surface and comes back tinted, a zero Amount disabling it. RenderCamera traces it as a lobe of its own with the rasterizer's per-light weight: a thin surface (Radius 0) transmits it diffusely to its other side, and a solid one spreads it around the terminator by render3d.SubsurfaceWrap of Radius and the curvature the triangle's vertex normals describe, so light from just below the surface reaches it where shadow rays toward that light are not blocked, which the solid mesh itself usually blocks. When CameraRenderOptions.RandomWalkSubsurface is non-nil, closed solids (!DoubleSided) with a positive mean free path trace a volumetric random walk instead. RenderCamera only.
 	Subsurface render3d.SubsurfaceFeature
+	// SubsurfaceAnisotropy is the per-material Henyey-Greenstein phase function asymmetry parameter g in (-1, 1) used by random-walk subsurface scattering (0 defers to RandomWalkSubsurfaceOptions.Anisotropy; non-finite values read as 0 and magnitudes are clamped to 0.99). RenderCamera only.
+	SubsurfaceAnisotropy float32
+	// SubsurfaceRadius optionally overrides the per-channel world-space mean free path (RGB) for random-walk subsurface scattering; when all positive channels are zero, the mean free path is derived from Subsurface.Radius * Subsurface.Color (both scaled by ThicknessTexture when present). RenderCamera only.
+	SubsurfaceRadius math3d.Vec3
 	// Emissive is the linear RGB emitted radiance of the surface.
 	Emissive math3d.Vec3
 	// BaseColorTexture is an optional sRGB albedo image sampled at UV0.
@@ -940,6 +944,12 @@ type rayTracer struct {
 	transmissiveShadows bool
 	// causticMap holds the deterministic punctual-light caustic photon map when RenderCamera is called with CameraRenderOptions.Caustics.
 	causticMap *causticMap
+	// randomWalkSubsurface holds normalized random-walk SSS settings when enabled on CameraRenderOptions.
+	randomWalkSubsurface *RandomWalkSubsurfaceOptions
+	// hasRandomWalkSubsurface reports whether any mesh in the scene can run volumetric random-walk SSS.
+	hasRandomWalkSubsurface bool
+	// meshBounds stores per-mesh world-space AABBs when hasRandomWalkSubsurface is true, used to detect walks escaping open/non-closed meshes.
+	meshBounds []math3d.AABB
 }
 
 const (
