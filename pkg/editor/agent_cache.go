@@ -25,8 +25,15 @@ var (
 	// localAgentCachePath returns where detection keeps agents-cache.yaml; an error leaves the cache unread and unwritten.
 	localAgentCachePath = defaultAgentCachePath
 	// probeLocalAgent asks one agent binary for its version.
-	probeLocalAgent = agentdir.Probe
+	probeLocalAgent = probeLocalAgentBinary
+	// newLocalAgentProbe builds the pass detection runs; tests replace it to point detection at a fake agent and cache.
+	newLocalAgentProbe = defaultLocalAgentProbe
 )
+
+// probeLocalAgentBinary asks the agent binary at path for its version with the PATH the agent runners start it with (enrichedAgentEnv), so a script CLI such as Codex (#!/usr/bin/env node) finds node when the editor was launched from Finder or the Dock with launchd's minimal PATH.
+func probeLocalAgentBinary(ctx context.Context, name, path string) (agentdir.Info, error) {
+	return agentdir.ProbeEnv(ctx, name, path, enrichedAgentEnv(os.Environ(), path))
+}
 
 // defaultAgentCachePath returns the per-user agents-cache.yaml path, beside agents.yaml (DefaultAgentDefinitionsPath).
 func defaultAgentCachePath() (string, error) {
@@ -59,18 +66,13 @@ func defaultLocalAgentProbe() localAgentProbe {
 	return localAgentProbe{defs: defs, resolve: resolveLocalAgentBinary, probe: probeLocalAgent, cachePath: cachePath, now: time.Now()}
 }
 
-// run returns the table's rows whose binary resolves, keyed by row ID. A cache entry for the same row and binary checked less than agentCacheMaxAge ago is reused; every other binary is asked for its version, concurrently, and a binary that fails is kept without one so it is not asked again until its entry ages out. The cache is rewritten when what it holds changes, with mode 0600.
-func (p localAgentProbe) run(ctx context.Context) map[string]agentdir.Info {
+// lookup resolves the table's rows without running any binary, keyed by row ID, and lists the row IDs run would ask for their version. A row reuses its cache entry for the same binary; an entry checked agentCacheMaxAge ago or more still lends its version until run replaces it. It also returns the cache file's bytes (nil when there is none).
+func (p localAgentProbe) lookup() (found map[string]agentdir.Info, stale []string, oldData []byte) {
 	var cached map[string]agentdir.Info
-	var oldData []byte
 	if p.cachePath != "" {
 		oldData, cached = loadAgentCache(p.cachePath)
 	}
-	checked := p.now.UTC().Truncate(time.Second)
-	found := make(map[string]agentdir.Info)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	versions := make(map[string]string)
+	found = make(map[string]agentdir.Info)
 	for _, def := range p.defs {
 		if _, dup := found[def.ID]; dup || def.ID == "" {
 			continue
@@ -79,11 +81,30 @@ func (p localAgentProbe) run(ctx context.Context) map[string]agentdir.Info {
 		if !ok {
 			continue
 		}
-		if c, ok := cached[def.ID]; ok && c.Path == path && agentCacheFresh(c.Checked, p.now) {
+		c, ok := cached[def.ID]
+		if ok && c.Path == path {
 			found[def.ID] = c
-			continue
+			if agentCacheFresh(c.Checked, p.now) {
+				continue
+			}
+		} else {
+			found[def.ID] = agentdir.Info{Name: def.ID, Path: path, SignIn: agentdir.Unknown}
 		}
-		found[def.ID] = agentdir.Info{Name: def.ID, Path: path, SignIn: agentdir.Unknown, Checked: checked}
+		stale = append(stale, def.ID)
+	}
+	return found, stale, oldData
+}
+
+// run returns the table's rows whose binary resolves, keyed by row ID. A cache entry for the same row and binary checked less than agentCacheMaxAge ago is reused; every other binary is asked for its version, concurrently, and a binary that fails is kept without one so it is not asked again until its entry ages out. The cache is rewritten when what it holds changes, with mode 0600. It runs binaries, so the editor calls it off the UI thread (Editor.probeLocalAgentVersions).
+func (p localAgentProbe) run(ctx context.Context) map[string]agentdir.Info {
+	found, stale, oldData := p.lookup()
+	checked := p.now.UTC().Truncate(time.Second)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	versions := make(map[string]string)
+	for _, id := range stale {
+		path := found[id].Path
+		found[id] = agentdir.Info{Name: id, Path: path, SignIn: agentdir.Unknown, Checked: checked}
 		wg.Add(1)
 		go func(id, path string) {
 			defer wg.Done()
@@ -94,7 +115,7 @@ func (p localAgentProbe) run(ctx context.Context) map[string]agentdir.Info {
 			mu.Lock()
 			versions[id] = info.Version
 			mu.Unlock()
-		}(def.ID, path)
+		}(id, path)
 	}
 	wg.Wait()
 	for id, v := range versions {

@@ -434,6 +434,7 @@ type firstRunState struct {
 	connectCancel          context.CancelFunc
 	connectSeq             uint64
 	connectDone            chan struct{}
+	agentProbing           bool // a background pass is asking the local agents for their versions
 
 	// Plan state (no project folder created until Approve).
 	plan         *FirstRunPlan
@@ -765,13 +766,63 @@ func firstRunAgentDisplayName(kind string) string {
 	}
 }
 
-// detectLocalAgents looks for the agent table's binaries on desktop, reusing their versions from agents-cache.yaml for a day, and lists the claude and codex rows the Connect step can start, then the API key.
-func detectLocalAgents() []FirstRunAgentOption {
-	var found map[string]agentdir.Info
-	if canRunGameDesktop {
-		found = defaultLocalAgentProbe().run(context.Background())
+// detectAgentOptions lists the Connect step's agent choices through FirstRunDetectAgents, or through the default detection when it is unset or finds nothing. The default detection only looks the agent table's binaries up and reads agents-cache.yaml, so it is safe on the UI thread and inside render closures; it returns a non-nil probe when some binary's version is missing or a day old, which the caller starts once it has stored the options, so the versions are filled in when the background probes finish.
+func (e *Editor) detectAgentOptions() (opts []FirstRunAgentOption, probe func()) {
+	if e.FirstRunDetectAgents != nil {
+		if opts := e.FirstRunDetectAgents(); len(opts) > 0 {
+			return opts, nil
+		}
 	}
-	return firstRunAgentOptions(found)
+	if !canRunGameDesktop {
+		return firstRunAgentOptions(nil), nil
+	}
+	p := newLocalAgentProbe()
+	found, stale, _ := p.lookup()
+	if len(stale) > 0 {
+		probe = func() { e.probeLocalAgentVersions(p) }
+	}
+	return firstRunAgentOptions(found), probe
+}
+
+// probeLocalAgentVersions runs p on a background goroutine, at most one pass at a time, so the agents' --version calls never block the UI thread, then fills the versions into the listed agent options on the UI thread and notifies listeners when one changed.
+func (e *Editor) probeLocalAgentVersions(p localAgentProbe) {
+	e.firstRun.mu.Lock()
+	if e.firstRun.agentProbing {
+		e.firstRun.mu.Unlock()
+		return
+	}
+	e.firstRun.agentProbing = true
+	e.firstRun.mu.Unlock()
+	go func() {
+		probed := firstRunAgentOptions(p.run(context.Background()))
+		e.firstRunPostOrRun(func() {
+			e.firstRun.mu.Lock()
+			e.firstRun.agentProbing = false
+			changed := applyAgentVersions(e.firstRun.agentOptions, probed)
+			e.firstRun.mu.Unlock()
+			if changed {
+				e.notify()
+			}
+		})
+	}()
+}
+
+// applyAgentVersions copies the version and description of each probed local agent into the option in opts for the same kind and binary, reporting whether any option changed.
+func applyAgentVersions(opts, probed []FirstRunAgentOption) bool {
+	changed := false
+	for i := range opts {
+		for _, p := range probed {
+			if p.Kind != opts[i].Kind || !p.Detected || !opts[i].Detected || p.ExecutablePath != opts[i].ExecutablePath {
+				continue
+			}
+			if opts[i].Version != p.Version || opts[i].Description != p.Description {
+				opts[i].Version = p.Version
+				opts[i].Description = p.Description
+				changed = true
+			}
+		}
+	}
+	return changed
 }
 
 // firstRunAgentOptions lists Claude Code, Codex and the API key, describing each local agent found (by row ID) with the version it printed.
@@ -815,20 +866,16 @@ func (e *Editor) DetectedLocalAgents() []FirstRunAgentOption {
 	}
 	e.firstRun.mu.Unlock()
 
-	detector := e.FirstRunDetectAgents
-	if detector == nil {
-		detector = detectLocalAgents
-	}
-	opts := detector()
-	if len(opts) == 0 {
-		opts = detectLocalAgents()
-	}
+	opts, probe := e.detectAgentOptions()
 	e.firstRun.mu.Lock()
 	if len(e.firstRun.agentOptions) == 0 {
 		e.firstRun.agentOptions = slices.Clone(opts)
 	}
 	out := slices.Clone(e.firstRun.agentOptions)
 	e.firstRun.mu.Unlock()
+	if probe != nil {
+		probe()
+	}
 	return out
 }
 
@@ -839,14 +886,7 @@ func (e *Editor) RefreshDetectedLocalAgents() []FirstRunAgentOption {
 	if e == nil {
 		return nil
 	}
-	detector := e.FirstRunDetectAgents
-	if detector == nil {
-		detector = detectLocalAgents
-	}
-	opts := detector()
-	if len(opts) == 0 {
-		opts = detectLocalAgents()
-	}
+	opts, probe := e.detectAgentOptions()
 
 	var autoSelect string
 	e.firstRun.mu.Lock()
@@ -865,6 +905,9 @@ func (e *Editor) RefreshDetectedLocalAgents() []FirstRunAgentOption {
 		_ = e.SelectFirstRunAgent(autoSelect)
 	} else {
 		e.notify()
+	}
+	if probe != nil {
+		probe()
 	}
 	return slices.Clone(opts)
 }
@@ -900,14 +943,7 @@ func (e *Editor) StartWithAI() error {
 		return e.OpenFirstRunPlan()
 	}
 
-	detector := e.FirstRunDetectAgents
-	if detector == nil {
-		detector = detectLocalAgents
-	}
-	opts := detector()
-	if len(opts) == 0 {
-		opts = detectLocalAgents()
-	}
+	opts, probe := e.detectAgentOptions()
 
 	selected := "apikey"
 	for _, o := range opts {
@@ -936,6 +972,9 @@ func (e *Editor) StartWithAI() error {
 		e.firstRun.connectStartedAt = e.now()
 	}
 	e.firstRun.mu.Unlock()
+	if probe != nil {
+		probe()
+	}
 
 	if selected == "apikey" && existingKey != "" {
 		st := e.connectStatusForAPIKey(existingKey)

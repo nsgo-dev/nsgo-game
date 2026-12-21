@@ -59,7 +59,19 @@ func isolateUserConfig(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 }
 
-func TestFirstRunDetectionProbesAgentsAndReusesTheCacheForADay(t *testing.T) {
+// waitUntil polls cond until it holds, failing the test after ten seconds.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestFirstRunDetectionProbesAgentsOffTheUIThreadAndReusesTheCacheForADay(t *testing.T) {
 	isolateUserConfig(t)
 	bin, count := fakeAgentDir(t, "2.1.0 (Claude Code)", 0)
 	defs, err := UserAgentDefinitions()
@@ -79,26 +91,33 @@ func TestFirstRunDetectionProbesAgentsAndReusesTheCacheForADay(t *testing.T) {
 	}
 	start := time.Date(2026, 12, 20, 9, 30, 15, 500, time.UTC)
 	now := start
-	ed, err := NewDemo()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ed.Close() })
-	ed.FirstRunDetectAgents = func() []FirstRunAgentOption {
-		return firstRunAgentOptions(localAgentProbe{
+	// release holds the first --version back, so the test sees detection return before the probe finishes.
+	release := make(chan struct{})
+	prev := newLocalAgentProbe
+	newLocalAgentProbe = func() localAgentProbe {
+		return localAgentProbe{
 			defs: defs,
 			resolve: func(name string) (string, bool) {
 				return searchBinaryInDirs(name, []string{bin}, []string{""}, runtime.GOOS)
 			},
-			probe:     agentdir.Probe,
+			probe: func(ctx context.Context, name, path string) (agentdir.Info, error) {
+				<-release
+				return agentdir.Probe(ctx, name, path)
+			},
 			cachePath: cachePath,
 			now:       now,
-		}.run(context.Background()))
+		}
 	}
+	t.Cleanup(func() { newLocalAgentProbe = prev })
+	ed, err := NewDemo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ed.RunHeadless(func() { _ = ed.Close() }) })
 
-	claude := func() FirstRunAgentOption {
+	pick := func(opts []FirstRunAgentOption) FirstRunAgentOption {
 		t.Helper()
-		for _, opt := range ed.RefreshDetectedLocalAgents() {
+		for _, opt := range opts {
 			if opt.Kind == "claude" {
 				return opt
 			}
@@ -106,11 +125,31 @@ func TestFirstRunDetectionProbesAgentsAndReusesTheCacheForADay(t *testing.T) {
 		t.Fatal("no claude option")
 		return FirstRunAgentOption{}
 	}
-
-	opt := claude()
-	if !opt.Detected || opt.Version != "2.1.0" || opt.Description != "Found on this computer · 2.1.0" || opt.ExecutablePath != filepath.Join(bin, "claude") {
-		t.Fatalf("claude option = %+v", opt)
+	refresh := func() (opt FirstRunAgentOption) {
+		t.Helper()
+		ed.RunHeadless(func() { opt = pick(ed.RefreshDetectedLocalAgents()) })
+		return opt
 	}
+	shown := func() (opt FirstRunAgentOption) {
+		ed.RunHeadless(func() { opt = pick(ed.DetectedLocalAgents()) })
+		return opt
+	}
+	probing := func() bool {
+		ed.firstRun.mu.Lock()
+		defer ed.firstRun.mu.Unlock()
+		return ed.firstRun.agentProbing
+	}
+
+	opt := refresh()
+	if !opt.Detected || opt.Version != "" || opt.Description != "Found on this computer" || opt.ExecutablePath != filepath.Join(bin, "claude") {
+		t.Fatalf("claude option before the probe finished = %+v", opt)
+	}
+	close(release)
+	waitUntil(t, "the background probe to fill in the version", func() bool { return shown().Version == "2.1.0" })
+	if opt := shown(); opt.Description != "Found on this computer · 2.1.0" {
+		t.Fatalf("claude option after the probe = %+v", opt)
+	}
+	waitUntil(t, "the probe pass to finish", func() bool { return !probing() })
 	if n := probeCount(t, count); n != 1 {
 		t.Fatalf("first detection ran --version %d times, want 1", n)
 	}
@@ -139,8 +178,11 @@ func TestFirstRunDetectionProbesAgentsAndReusesTheCacheForADay(t *testing.T) {
 	}
 
 	now = start.Add(23 * time.Hour)
-	if opt := claude(); opt.Version != "2.1.0" {
+	if opt := refresh(); opt.Version != "2.1.0" {
 		t.Fatalf("claude option from the cache = %+v", opt)
+	}
+	if probing() {
+		t.Fatal("detection within a day started a probe pass")
 	}
 	if n := probeCount(t, count); n != 1 {
 		t.Fatalf("detection within a day ran --version again (%d calls)", n)
@@ -150,9 +192,35 @@ func TestFirstRunDetectionProbesAgentsAndReusesTheCacheForADay(t *testing.T) {
 	}
 
 	now = start.Add(25 * time.Hour)
-	claude()
-	if n := probeCount(t, count); n != 2 {
-		t.Fatalf("detection after a day ran --version %d times in all, want 2", n)
+	if opt := refresh(); opt.Version != "2.1.0" {
+		t.Fatalf("claude option while its day-old entry is probed again = %+v", opt)
+	}
+	waitUntil(t, "the day-old entry to be probed again", func() bool { return probeCount(t, count) == 2 && !probing() })
+}
+
+// TestLocalAgentProbeGivesScriptAgentsTheRunnersPATH runs a script agent whose interpreter sits beside it, the way nvm installs node beside codex, under launchd's minimal PATH.
+func TestLocalAgentProbeGivesScriptAgentsTheRunnersPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake agent is a shell script")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "fakenode"), []byte("#!/bin/sh\necho codex-cli 0.46.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codex := filepath.Join(dir, "codex")
+	if err := os.WriteFile(codex, []byte("#!/usr/bin/env fakenode\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	if _, err := agentdir.Probe(context.Background(), "codex", codex); err == nil {
+		t.Fatal("the script agent found its interpreter without an enriched PATH, so this test proves nothing")
+	}
+	info, err := probeLocalAgentBinary(context.Background(), "codex", codex)
+	if err != nil {
+		t.Fatalf("probe under the minimal PATH: %v", err)
+	}
+	if info.Version != "codex-cli 0.46.0" {
+		t.Fatalf("Version = %q", info.Version)
 	}
 }
 

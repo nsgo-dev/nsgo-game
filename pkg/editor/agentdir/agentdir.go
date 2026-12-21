@@ -78,12 +78,18 @@ func ValidateModelID(v string) error {
 
 // Probe runs the binary at path with --version, waiting at most three seconds, and describes it under name with the version it printed and the time it was checked (UTC, whole seconds). It never sends a prompt. A version answer says nothing about signing in, so the sign-in state is always Unknown. A binary that fails returns an Info with an unknown sign-in state and the error.
 func Probe(ctx context.Context, name, path string) (Info, error) {
+	return ProbeEnv(ctx, name, path, nil)
+}
+
+// ProbeEnv is Probe with the binary run in env, in the form os.Environ returns; a nil env runs it in the calling process's environment. A caller started from a desktop launcher passes an environment whose PATH reaches the interpreter a script agent such as a Node CLI starts with.
+func ProbeEnv(ctx context.Context, name, path string, env []string) (Info, error) {
 	if path == "" {
 		return Info{}, errors.New("agentdir: empty binary path")
 	}
 	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, path, "--version")
+	cmd.Env = env
 	out, err := cmd.Output()
 	if err != nil {
 		return Info{Name: name, Path: path, SignIn: Unknown}, err
