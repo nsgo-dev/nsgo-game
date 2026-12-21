@@ -203,8 +203,7 @@ func (s Surface) AllowedCapabilities() Capability {
 	return s.Capabilities
 }
 
-// ModSurfaceNames returns the capability, module, event, prefab, and state key identifiers
-// currently declared on s (including both HostModules and declarative Modules).
+// ModSurfaceNames returns the capability, module, event, prefab, and state key identifiers currently declared on s. Modules lists only the live bindings in HostModules: a declarative ModuleSpec in Modules summarizes a module whose binding is supplied separately, so a contributed [ModModule] of the same name pairs with it as a HostModules entry does.
 func (s *Surface) ModSurfaceNames() modsurface.Names {
 	if s == nil {
 		return modsurface.Names{}
@@ -216,20 +215,10 @@ func (s *Surface) ModSurfaceNames() modsurface.Names {
 			out.HostCapabilities[i] = hc.Name
 		}
 	}
-	if len(s.HostModules) > 0 || len(s.Modules) > 0 {
-		seen := make(map[string]struct{}, len(s.HostModules)+len(s.Modules))
-		out.Modules = make([]string, 0, len(s.HostModules)+len(s.Modules))
-		for _, hm := range s.HostModules {
-			if _, ok := seen[hm.Name]; !ok {
-				seen[hm.Name] = struct{}{}
-				out.Modules = append(out.Modules, hm.Name)
-			}
-		}
-		for _, m := range s.Modules {
-			if _, ok := seen[m.Name]; !ok {
-				seen[m.Name] = struct{}{}
-				out.Modules = append(out.Modules, m.Name)
-			}
+	if len(s.HostModules) > 0 {
+		out.Modules = make([]string, len(s.HostModules))
+		for i, hm := range s.HostModules {
+			out.Modules[i] = hm.Name
 		}
 	}
 	if len(s.Events) > 0 {
@@ -263,18 +252,6 @@ func (s *Surface) StageModContributions(c modsurface.Contributions) (func(), err
 	if c.Empty() {
 		return func() {}, nil
 	}
-	if len(c.HostModules) > 0 && len(s.Modules) > 0 {
-		existingSpecs := make(map[string]struct{}, len(s.Modules))
-		for _, m := range s.Modules {
-			existingSpecs[m.Name] = struct{}{}
-		}
-		for _, hm := range c.HostModules {
-			if _, dup := existingSpecs[hm.Name]; dup {
-				return nil, fmt.Errorf("%w: duplicate module %q", ErrInvalidSurface, hm.Name)
-			}
-		}
-	}
-
 	staged := *s
 	if len(c.HostCapabilities) > 0 {
 		staged.HostCapabilities = append(slices.Clone(s.HostCapabilities), c.HostCapabilities...)

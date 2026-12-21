@@ -45,7 +45,7 @@ func Plugin() gameplugin.Plugin {
 - `Host.Scheduler`（`*entities.Scheduler`）：为每个调度器一次性添加四组标准阶段锚点，随后按插件与切片顺序注册各插件的 `Systems`。
 - `Host.DataTables`（`*datatable.Registry`）：按文件路径模式排序依次注册每个插件的 `RowTypes`。
 - `Host.Console`（`gameplugin.Console` 接口，例如 `*gamedebug.Console`）：按切片顺序注册每个插件的 `Console` 命令，拒绝与内置命令或已有命令重名。字段类型是接口，`gameplugin` 因此不会链接 `pkg/tooling/gamedebug`。
-- `Host.ModSurface`（`gameplugin.ModSurface` 接口，例如 `*modding.Surface`）：在用 `Surface.Validate` 预校验合并结果后，按插件与切片顺序合并每个插件的 `ModCapabilities`、`ModModules`、`ModEvents`、`ModPrefabs` 与 `ModState`，使 `Surface.ManagerOptions` 与 `modding.WriteSDK` 自动包含各插件的模组绑定和 `.d.ts` 声明。通过接口与 `pkg/modding/modsurface` 中的共享声明类型（由 `pkg/modding` 以类型别名重新导出），不使用模组的游戏在导入 `gameplugin` 时不会链接 `pkg/modding`。
+- `Host.ModSurface`（`gameplugin.ModSurface` 接口，例如 `*modding.Surface`）：在用 `Surface.Validate` 预校验合并结果后，按插件与切片顺序合并每个插件的 `ModCapabilities`、`ModModules`、`ModEvents`、`ModPrefabs` 与 `ModState`，使 `Surface.ManagerOptions` 与 `modding.WriteSDK` 自动包含各插件的模组绑定和 `.d.ts` 声明。若 `ModModules` 中的模块与 `Surface.Modules` 里尚无绑定的声明同名，它会像 `Surface.HostModules` 条目一样成为该模块的绑定。通过接口与 `pkg/modding/modsurface` 中的共享声明类型（由 `pkg/modding` 以类型别名重新导出），不使用模组的游戏在导入 `gameplugin` 时不会链接 `pkg/modding`。
 - `Host.OnWorld(w)` 按安装顺序在 `w` 上执行每个已安装插件的 `Codecs` 回调。每次游戏创建新的 `entities.World`（包括从存档恢复的新世界）时都应调用 `OnWorld`。
 - `Host.Plugins()` 返回已安装插件的元数据（`Name`、`Module` 以及通过 `runtime/debug.ReadBuildInfo` 读取的 `Version`；本地构建或无版本号的 `replace` 指令返回 `"(devel)"`）。`Host.Has(name)` 报告插件是否已安装。
 

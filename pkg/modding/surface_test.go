@@ -305,23 +305,33 @@ func TestSurfaceStageModContributionsAndNames(t *testing.T) {
 	if len(names.HostCapabilities) != 1 || names.HostCapabilities[0] != "inventory.read" {
 		t.Fatalf("HostCapabilities names = %v", names.HostCapabilities)
 	}
-	if len(names.Modules) != 1 || names.Modules[0] != "dungeon/inventory" {
-		t.Fatalf("Modules names = %v", names.Modules)
+	// The declarative dungeon/inventory spec has no live binding yet, so it is not a taken module name.
+	if len(names.Modules) != 0 {
+		t.Fatalf("Modules names = %v, want none before a binding exists", names.Modules)
 	}
 
-	// Staging a conflicting declarative module must fail without mutating s.
-	_, err := s.StageModContributions(modsurface.Contributions{
-		HostModules: []modding.ModModule{{
-			Name:       "dungeon/inventory",
-			Capability: "inventory.read",
-			Funcs:      map[string]any{"countItem": func() int { return 0 }},
-		}},
-	})
-	if !errors.Is(err, modding.ErrInvalidSurface) {
-		t.Fatalf("StageModContributions(dup module) = %v, want ErrInvalidSurface", err)
+	// Staging the live binding of a declared ModuleSpec pairs with it, as setting HostModules directly does.
+	binding := modding.ModModule{
+		Name:       "dungeon/inventory",
+		Capability: "inventory.read",
+		Funcs:      map[string]any{"countItem": func() int { return 0 }},
 	}
-	if len(s.HostModules) != 0 {
-		t.Fatalf("Surface mutated after failed staging: %+v", s.HostModules)
+	paired := testGameSurface()
+	commitBinding, err := paired.StageModContributions(modsurface.Contributions{HostModules: []modding.ModModule{binding}})
+	if err != nil {
+		t.Fatalf("StageModContributions(binding for declared module): %v", err)
+	}
+	commitBinding()
+	if got := paired.ModSurfaceNames().Modules; len(got) != 1 || got[0] != "dungeon/inventory" {
+		t.Fatalf("Modules names after binding = %v", got)
+	}
+
+	// Staging a second binding of a module that already has one must fail without mutating the surface.
+	if _, err := paired.StageModContributions(modsurface.Contributions{HostModules: []modding.ModModule{binding}}); !errors.Is(err, modding.ErrInvalidSurface) {
+		t.Fatalf("StageModContributions(dup binding) = %v, want ErrInvalidSurface", err)
+	}
+	if len(paired.HostModules) != 1 {
+		t.Fatalf("Surface mutated after failed staging: %+v", paired.HostModules)
 	}
 
 	// Staging a typed-nil function export must fail without mutating s.

@@ -71,10 +71,11 @@ type StateKeySpec struct {
 // already declared on a modding surface.
 type Names struct {
 	HostCapabilities []string
-	Modules          []string
-	Events           []string
-	Prefabs          []string
-	State            []string
+	// Modules lists the modules that already have a live Go binding; a module the surface only summarizes declaratively is absent, so a contributed [ModModule] can supply its binding.
+	Modules []string
+	Events  []string
+	Prefabs []string
+	State   []string
 }
 
 // Contributions bundles declarative modding entries contributed to a host modding surface.
