@@ -228,7 +228,7 @@ type subsurfaceExit struct {
 // inward ray at hit.Pos, using balance-heuristic spectral MIS across the RGB extinction channels,
 // Henyey-Greenstein phase scattering, Russian roulette, and same-mesh boundary detection.
 // On exit it returns the outward boundary point, normals, and unbiased RGB walk throughput.
-func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, n, fn math3d.Vec3, u1, u2 float32, rng *texelRNG) subsurfaceExit {
+func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, geomN, n, fn math3d.Vec3, u1, u2 float32, rng *texelRNG) subsurfaceExit {
 	mfp, ok := subsurfaceMFP(mat, sp)
 	if !ok {
 		return subsurfaceExit{}
@@ -243,17 +243,20 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, n
 	}
 
 	posScale := max(float32(1), max(abs32(hit.Pos.X), max(abs32(hit.Pos.Y), abs32(hit.Pos.Z))))
-	geoEps := float32(1e-5) * posScale
-	minWalkMFP := float32(10) * geoEps
+	geoEps := float32(1e-6) * posScale
+	minWalkMFP := float32(5) * geoEps
 	maxMFP := max(mfp.X, max(mfp.Y, mfp.Z))
 	if maxMFP < minWalkMFP {
 		// Optically local limit (MFP below geometric precision): exits immediately at the entry point
 		// with target diffuse reflectance, avoiding float32 self-intersection or energy loss.
+		if geomN.Dot(fn) <= 0 {
+			geomN = fn
+		}
 		return subsurfaceExit{
 			pos:    hit.Pos,
 			n:      n,
 			fn:     fn,
-			geomN:  hit.Normal,
+			geomN:  geomN,
 			weight: target,
 			ok:     true,
 		}
@@ -324,7 +327,7 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, n
 			}
 		}
 
-		ut := max(1-float64(rng.float32()), 1e-7)
+		ut := min(max(1-float64(rng.float32()), 1e-7), 1-1e-7)
 		tScatter := -math.Log(ut) / sigmaT[ch]
 		if !(tScatter > 0) || math.IsNaN(tScatter) || math.IsInf(tScatter, 0) {
 			return subsurfaceExit{}
@@ -337,11 +340,17 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, n
 		var tMin float32
 		skipTri := -1
 		if step == 0 {
-			tMin = geoEps * 0.1
+			tMin = geoEps
 			skipTri = entryTri
 		}
-		exitHit, hitBoundary := rt.bvh.intersectMat(Ray{Origin: pos, Dir: dir}, tMin, tMax, matIdx, skipTri)
+		exitHit, backFace, hitBoundary := rt.bvh.intersectMat(Ray{Origin: pos, Dir: dir}, tMin, tMax, matIdx, skipTri, geoEps)
 		if hitBoundary {
+			if !backFace {
+				// Hit a front face of another shell or self-intersecting part within the same mesh
+				// rather than exiting the current closed interior: terminate cleanly instead of
+				// emitting an inverted-normal exit or crossing air.
+				return subsurfaceExit{}
+			}
 			d := float64(exitHit.T)
 			var trans [3]float64
 			var denom float64
@@ -360,10 +369,9 @@ func (rt *rayTracer) walkSubsurface(hit *Hit, mat *Material, sp *shadingPoint, n
 			if !isFiniteVec3(weight) || (weight.X <= 0 && weight.Y <= 0 && weight.Z <= 0) {
 				return subsurfaceExit{}
 			}
-			// surfaceHit flips Normal/FaceNormal against ray.Dir for double-sided back faces, so
-			// negating yields the outward boundary normals in ray.Dir's hemisphere.
-			exitFN := exitHit.FaceNormal.Scale(-1)
-			exitN := exitHit.Normal.Scale(-1)
+			// intersectMat returns the triangle's true outward FaceNormal and Normal directly.
+			exitFN := exitHit.FaceNormal
+			exitN := exitHit.Normal
 			if exitN.Dot(exitFN) <= 0 {
 				exitN = exitFN
 			}

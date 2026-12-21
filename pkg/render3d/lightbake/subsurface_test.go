@@ -812,6 +812,371 @@ func TestRandomWalkSubsurfaceGPUParity(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("explicit_subsurface_radius_and_thickness_texture", func(t *testing.T) {
+		thickImg := image.NewNRGBA(image.Rect(0, 0, 1, 1))
+		thickImg.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 192, B: 255, A: 255})
+		explicitScene := &Scene{
+			Meshes: []StaticMesh{{
+				Object: "wax_explicit",
+				Mesh:   closedBoxMesh(0.7, 0.7, 0.25),
+				World:  math3d.Mat4Identity(),
+				Material: Material{
+					BaseColor:        math3d.Vec3{X: 0.85, Y: 0.65, Z: 0.5},
+					Roughness:        0.4,
+					IOR:              1.45,
+					ThicknessTexture: thickImg,
+					Subsurface:       render3d.SubsurfaceFeature{Amount: 0.9, Color: [3]float32{0, 0, 0}, Radius: 0},
+					SubsurfaceRadius: math3d.Vec3{X: 0.5, Y: 0.15, Z: 0.05},
+				},
+			}},
+			Lights: scene.Lights,
+		}
+		cpuExplicit, err := renderSceneCamera(explicitScene, cam, baseOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAllPixelsFiniteNonNegative(t, cpuExplicit)
+		o := baseOpts
+		o.Hardware = hw
+		o.HardwareShadows = true
+		o.HardwareShading = true
+		gpuExplicit, err := renderSceneCamera(explicitScene, cam, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAllPixelsFiniteNonNegative(t, gpuExplicit)
+		var total, delta float32
+		for i, c := range cpuExplicit.Pix {
+			total += c.Len()
+			delta += c.Sub(gpuExplicit.Pix[i]).Len()
+		}
+		if !(total > 0 && delta < 0.005*total) {
+			t.Fatalf("explicit SubsurfaceRadius+ThicknessTexture GPU parity diff %v over %v", delta, total)
+		}
+	})
+}
+
+func mergeTestMeshes(a, b render3d.Mesh, offsetB math3d.Vec3) render3d.Mesh {
+	out := render3d.Mesh{
+		Positions: append([]math3d.Vec3(nil), a.Positions...),
+		Normals:   append([]math3d.Vec3(nil), a.Normals...),
+		UVs:       append([]math3d.Vec2(nil), a.UVs...),
+		Tangents:  append([]math3d.Vec4(nil), a.Tangents...),
+		Indices:   append([]uint32(nil), a.Indices...),
+	}
+	base := uint32(len(out.Positions))
+	for _, p := range b.Positions {
+		out.Positions = append(out.Positions, p.Add(offsetB))
+	}
+	out.Normals = append(out.Normals, b.Normals...)
+	out.UVs = append(out.UVs, b.UVs...)
+	if len(out.Tangents) > 0 && len(b.Tangents) == len(b.Positions) {
+		out.Tangents = append(out.Tangents, b.Tangents...)
+	} else {
+		out.Tangents = nil
+	}
+	for _, idx := range b.Indices {
+		out.Indices = append(out.Indices, base+idx)
+	}
+	return out
+}
+
+func TestRandomWalkSubsurfacePartialAmount(t *testing.T) {
+	slab := closedBoxMesh(200, 200, 100)
+	slabWorld := math3d.Translate(math3d.Vec3{Z: -100})
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 1, 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	want := math3d.Vec3{X: 0.6, Y: 0.4, Z: 0.2}
+	mat := Material{
+		BaseColor:  want,
+		Roughness:  1,
+		IOR:        1,
+		Subsurface: render3d.SubsurfaceFeature{Amount: 0.5, Color: [3]float32{1, 1, 1}, Radius: 0.5},
+	}
+
+	t.Run("white_sky", func(t *testing.T) {
+		scene := &Scene{
+			Meshes: []StaticMesh{{Object: "slab", Mesh: slab, World: slabWorld, Material: mat}},
+			Sky:    Sky{Enabled: true, SolidColor: math3d.Vec3One()},
+		}
+		img, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 256, Bounces: 2, Seed: 101,
+			RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAllPixelsFiniteNonNegative(t, img)
+		got := avgImageRadiance(img)
+		if math.Abs(float64(got.X-want.X)) > 0.025 || math.Abs(float64(got.Y-want.Y)) > 0.025 || math.Abs(float64(got.Z-want.Z)) > 0.025 {
+			t.Fatalf("partial Amount=0.5 white sky reflectance = %v, want ~%v", got, want)
+		}
+	})
+
+	for _, directOnly := range []bool{false, true} {
+		name := "directional_bounces"
+		if directOnly {
+			name = "directional_direct_only"
+		}
+		t.Run(name, func(t *testing.T) {
+			scene := &Scene{
+				Meshes: []StaticMesh{{Object: "slab", Mesh: slab, World: slabWorld, Material: mat}},
+				Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: -1}, Color: math3d.Vec3One(), Intensity: math.Pi}},
+			}
+			img, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+				Width: 4, Height: 4, Samples: 256, Bounces: 2, DirectOnly: directOnly, Seed: 103,
+				RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAllPixelsFiniteNonNegative(t, img)
+			got := avgImageRadiance(img)
+			if math.Abs(float64(got.X-want.X)) > 0.025 || math.Abs(float64(got.Y-want.Y)) > 0.025 || math.Abs(float64(got.Z-want.Z)) > 0.025 {
+				t.Fatalf("partial Amount=0.5 directOnly=%t reflectance = %v, want ~%v", directOnly, got, want)
+			}
+		})
+	}
+}
+
+func TestRandomWalkSubsurfaceZeroAndExtremeRatioMFP(t *testing.T) {
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 1, 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+	thickSlab := closedBoxMesh(200, 200, 100)
+	thickWorld := math3d.Translate(math3d.Vec3{Z: -100})
+	thinSlab := closedBoxMesh(5, 5, 0.1)
+
+	cases := []struct {
+		name string
+		ss   render3d.SubsurfaceFeature
+		rad  math3d.Vec3
+	}{
+		{"explicit_zero_gb", render3d.SubsurfaceFeature{Amount: 1}, math3d.Vec3{X: 0.5, Y: 0, Z: 0}},
+		{"color_zero_gb", render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 0, 0}, Radius: 0.5}, math3d.Vec3{}},
+		{"extreme_1e30_ratio", render3d.SubsurfaceFeature{Amount: 1}, math3d.Vec3{X: 0.5, Y: 1e-30, Z: 0}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Thick semi-infinite slab keeps target BaseColor in all channels.
+			want := math3d.Vec3{X: 0.6, Y: 0.5, Z: 0.4}
+			thickScene := &Scene{
+				Meshes: []StaticMesh{{
+					Object: "thick", Mesh: thickSlab, World: thickWorld,
+					Material: Material{BaseColor: want, Roughness: 1, IOR: 1, Subsurface: tc.ss, SubsurfaceRadius: tc.rad},
+				}},
+				Sky: Sky{Enabled: true, SolidColor: math3d.Vec3One()},
+			}
+			thickImg, err := renderSceneCamera(thickScene, cam, CameraRenderOptions{
+				Width: 4, Height: 4, Samples: 256, Bounces: 2, Seed: 107,
+				RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAllPixelsFiniteNonNegative(t, thickImg)
+			gotThick := avgImageRadiance(thickImg)
+			if math.Abs(float64(gotThick.X-want.X)) > 0.05 || math.Abs(float64(gotThick.Y-want.Y)) > 0.05 || math.Abs(float64(gotThick.Z-want.Z)) > 0.05 {
+				t.Fatalf("thick slab = %v, want ~%v", gotThick, want)
+			}
+
+			// Back-lit thin slab transmits red strongly while zero/tiny G and B channels stay ~0.
+			thinScene := &Scene{
+				Meshes: []StaticMesh{{
+					Object: "thin", Mesh: thinSlab, World: math3d.Mat4Identity(),
+					Material: Material{BaseColor: math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8}, Roughness: 1, IOR: 1, Subsurface: tc.ss, SubsurfaceRadius: tc.rad},
+				}},
+				Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3One(), Intensity: 4}},
+			}
+			thinImg, err := renderSceneCamera(thinScene, cam, CameraRenderOptions{
+				Width: 4, Height: 4, Samples: 128, Bounces: 2, Seed: 109,
+				RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAllPixelsFiniteNonNegative(t, thinImg)
+			gotThin := avgImageRadiance(thinImg)
+			if !(gotThin.X > 0.3 && gotThin.Y < 0.005 && gotThin.Z < 0.005) {
+				t.Fatalf("backlit thin slab = %v, want R > 0.3 and G,B < 0.005", gotThin)
+			}
+		})
+	}
+}
+
+func TestRandomWalkSubsurfaceSingleSidedCullingAndEmissive(t *testing.T) {
+	t.Run("backface_remains_culled", func(t *testing.T) {
+		skyColor := math3d.Vec3{X: 0.2, Y: 0.4, Z: 0.8}
+		// Single-sided quad at z = 0 with normal +Z; camera at z = -5 looking toward +Z sees its back face.
+		backCam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: -5}, 1, 1, 0.1, 100)
+		backCam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+		scene := &Scene{
+			Meshes: []StaticMesh{{
+				Object: "open_sss",
+				Mesh:   cameraQuad(10),
+				World:  math3d.Mat4Identity(),
+				Material: Material{
+					BaseColor:   math3d.Vec3{X: 0.9, Y: 0.1, Z: 0.1},
+					Roughness:   0.8,
+					DoubleSided: false,
+					Subsurface:  render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 1, 1}, Radius: 0.5},
+				},
+			}},
+			Sky: Sky{Enabled: true, SolidColor: skyColor},
+		}
+		img, err := renderSceneCamera(scene, backCam, CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 8, Bounces: 2, Seed: 113,
+			RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, c := range img.Pix {
+			if c.Sub(skyColor).Len() > 1e-5 {
+				t.Fatalf("pixel %d = %v, want background sky %v (single-sided SSS back face must stay culled)", i, c, skyColor)
+			}
+		}
+	})
+
+	t.Run("single_sided_emissive_sss_does_not_light_behind", func(t *testing.T) {
+		// Receiver at z = -2 facing +Z; single-sided emissive SSS quad at z = 0 also facing +Z (back faces receiver).
+		cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: -1}, 1, 1, 0.1, 100)
+		cam.LookAt(math3d.Vec3{Z: -2}, math3d.Vec3Up())
+		scene := &Scene{
+			Meshes: []StaticMesh{
+				{
+					Object:   "receiver",
+					Mesh:     cameraQuad(10),
+					World:    math3d.Translate(math3d.Vec3{Z: -2}),
+					Material: Material{BaseColor: math3d.Vec3One(), Roughness: 1},
+				},
+				{
+					Object: "emissive_sss",
+					Mesh:   cameraQuad(10),
+					World:  math3d.Mat4Identity(),
+					Material: Material{
+						BaseColor:   math3d.Vec3{X: 0.5, Y: 0.5, Z: 0.5},
+						Emissive:    math3d.Vec3{X: 20, Y: 5, Z: 2},
+						Roughness:   1,
+						DoubleSided: false,
+						Subsurface:  render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 1, 1}, Radius: 0.5},
+					},
+				},
+			},
+		}
+		img, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 32, Bounces: 2, Seed: 127,
+			RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if avg := avgImageRadiance(img); avg.Len() > 1e-5 {
+			t.Fatalf("receiver behind single-sided emissive SSS quad = %v, want dark", avg)
+		}
+	})
+}
+
+func TestRandomWalkSubsurfaceWorldOffset(t *testing.T) {
+	// 5 mm backlit slab translated to X = 200 with MFP = 15 mm (0.015).
+	const offsetX = float32(200)
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{X: offsetX, Z: 5}, 0.5, 0.5, 0.1, 100)
+	cam.LookAt(math3d.Vec3{X: offsetX}, math3d.Vec3Up())
+	scene := &Scene{
+		Meshes: []StaticMesh{{
+			Object: "thin_far",
+			Mesh:   closedBoxMesh(2, 2, 0.0025),
+			World:  math3d.Translate(math3d.Vec3{X: offsetX}),
+			Material: Material{
+				BaseColor:  math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8},
+				Roughness:  1,
+				IOR:        1,
+				Subsurface: render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 1, 1}, Radius: 0.015},
+			},
+		}},
+		Lights: []StaticLight{{Kind: LightDirectional, Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3One(), Intensity: 4}},
+	}
+	imgOn, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+		Width: 4, Height: 4, Samples: 128, Bounces: 2, Seed: 131,
+		RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAllPixelsFiniteNonNegative(t, imgOn)
+	if got := avgImageRadiance(imgOn); !(got.X > 0.4) {
+		t.Fatalf("5 mm backlit slab at X=200 (MFP=15 mm) transmitted %v, want > 0.4", got)
+	}
+}
+
+func TestRandomWalkSubsurfaceMultiShellSameMesh(t *testing.T) {
+	cam := scene3d.NewOrthographicCamera(math3d.Vec3{Z: 5}, 1, 1, 0.1, 100)
+	cam.LookAt(math3d.Vec3{}, math3d.Vec3Up())
+
+	t.Run("open_shell_in_front_of_closed_shell_no_air_teleport", func(t *testing.T) {
+		// One StaticMesh containing an open front quad at z = 0 (+Z normal) and a closed box behind at z in [-2, -1].
+		// A point light sits in the air gap at z = -0.5 illuminating the closed box's +Z front face.
+		// Entering the open quad at z = 0 must NOT accept hitting the front face of the rear box at z = -1 as a valid exit.
+		merged := mergeTestMeshes(cameraQuad(5), closedBoxMesh(5, 5, 0.5), math3d.Vec3{Z: -1.5})
+		scene := &Scene{
+			Meshes: []StaticMesh{{
+				Object: "multi_shell",
+				Mesh:   merged,
+				World:  math3d.Mat4Identity(),
+				Material: Material{
+					BaseColor:  math3d.Vec3{X: 0.8, Y: 0.8, Z: 0.8},
+					Roughness:  1,
+					IOR:        1,
+					Subsurface: render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 1, 1}, Radius: 5},
+				},
+			}},
+			Lights: []StaticLight{
+				{Kind: LightPoint, Position: math3d.Vec3{Z: -0.5}, Color: math3d.Vec3One(), Intensity: 50},
+				{Kind: LightDirectional, Direction: math3d.Vec3{Z: 1}, Color: math3d.Vec3One(), Intensity: 10},
+			},
+		}
+		img, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+			Width: 4, Height: 4, Samples: 64, Bounces: 2, Seed: 137,
+			RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAllPixelsFiniteNonNegative(t, img)
+		if avg := avgImageRadiance(img); avg.Len() > 1e-5 {
+			t.Fatalf("open front shell teleported across air to rear shell in same mesh: got %v, want 0", avg)
+		}
+	})
+
+	t.Run("overlapping_boxes_same_mesh", func(t *testing.T) {
+		merged := mergeTestMeshes(closedBoxMesh(1, 1, 0.5), closedBoxMesh(1, 1, 0.5), math3d.Vec3{X: 0.3, Z: -0.25})
+		scene := &Scene{
+			Meshes: []StaticMesh{{
+				Object: "overlap_same",
+				Mesh:   merged,
+				World:  math3d.Mat4Identity(),
+				Material: Material{
+					BaseColor:  math3d.Vec3{X: 0.7, Y: 0.5, Z: 0.3},
+					Roughness:  0.6,
+					IOR:        1.4,
+					Subsurface: render3d.SubsurfaceFeature{Amount: 1, Color: [3]float32{1, 0.5, 0.2}, Radius: 0.4},
+				},
+			}},
+			Sky: Sky{Enabled: true, SolidColor: math3d.Vec3One()},
+		}
+		img, err := renderSceneCamera(scene, cam, CameraRenderOptions{
+			Width: 6, Height: 6, Samples: 32, Bounces: 2, Seed: 139,
+			RandomWalkSubsurface: &RandomWalkSubsurfaceOptions{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAllPixelsFiniteNonNegative(t, img)
+		if avg := avgImageRadiance(img); avg.X > 1.005 || avg.Y > 1.005 || avg.Z > 1.005 {
+			t.Fatalf("overlapping same-mesh boxes created energy: %v > 1", avg)
+		}
+	})
 }
 
 func formatFloat(v float32) string {

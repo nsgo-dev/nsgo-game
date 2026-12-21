@@ -306,8 +306,9 @@ func renderSceneCamera(scene *Scene, cam *scene3d.Camera, opts CameraRenderOptio
 		isRandomWalkMesh := opts.RandomWalkSubsurface != nil && materialHasRandomWalkSubsurface(&mesh.Material)
 		forEachWorldTriangle(mesh.Mesh, world, mirrored, func(_ int, idx [3]uint32, tri bvhTriangle) {
 			tri.matIdx = i
-			// A transmissive or random-walk subsurface mesh bounds a solid, so rays inside it must hit its back faces to leave.
-			tri.doubleSided = mesh.Material.DoubleSided || (mesh.Material.Transmission > 0 && !mesh.Material.Unlit) || isRandomWalkMesh
+			// A transmissive mesh bounds a solid, so rays inside it must hit its back faces to leave.
+			// Random-walk subsurface walks query back faces directly via BVH.intersectMat without altering external single-sided culling, shadows, or emissive MIS.
+			tri.doubleSided = mesh.Material.DoubleSided || (mesh.Material.Transmission > 0 && !mesh.Material.Unlit)
 			tri.alphaTested = ma.alphaTested()
 			tri.effect = mesh.Material.isEffect()
 			tri.noShadow = !mesh.Material.shadow.CastsShadow()
@@ -629,7 +630,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 		}
 		if depth >= bounces {
 			if s.randomWalkSub && s.ssEntry > 0 && s.pSub > 0 {
-				if exit := rt.walkSubsurface(&hit, sm, &sp, n, fn, rng.float32(), rng.float32(), rng); exit.ok {
+				if exit := rt.walkSubsurface(&hit, sm, &sp, geomN, n, fn, rng.float32(), rng.float32(), rng); exit.ok {
 					walkT := mulVec3(throughput, exit.weight.Scale(s.ssEntry))
 					if isFiniteVec3(walkT) && (walkT.X >= 1e-4 || walkT.Y >= 1e-4 || walkT.Z >= 1e-4) {
 						exitSurf := surface{lambertExit: true, pDiffuse: 1}
@@ -716,7 +717,7 @@ func (rt *rayTracer) cameraRadiance(r Ray, bounces int, environment bool, rng *t
 			r = Ray{Origin: hit.Pos.Sub(fn.Scale(rayNormalBias)), Dir: t}
 			bsdfPdf = 0
 		} else if s.randomWalkSub && s.pSub > 0 && u < s.pTrans+s.pSub {
-			exit := rt.walkSubsurface(&hit, sm, &sp, n, fn, u1, u2, rng)
+			exit := rt.walkSubsurface(&hit, sm, &sp, geomN, n, fn, u1, u2, rng)
 			if !exit.ok {
 				break
 			}
