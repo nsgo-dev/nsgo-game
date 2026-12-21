@@ -98,4 +98,58 @@ func TestTiledNavMeshInspectAccessors(t *testing.T) {
 	if allocs != 0 {
 		t.Fatalf("AppendTileCoords/Refs/Links allocs/op = %v, want 0", allocs)
 	}
+
+	// Off-mesh link Area and FilterFlags metadata on both NavMesh and TiledNavMesh.
+	const areaJump pathfind3d.NavArea = 7
+	tm.AddOffMeshLink(pathfind3d.NavOffMeshLink{
+		Start:  math3d.Vec3{X: 5, Y: 4, Z: 5},
+		End:    math3d.Vec3{X: 5, Y: 0, Z: 5},
+		Radius: 1,
+		Area:   areaJump,
+		Flags:  uint32(pathfind3d.NavFlagJump),
+	})
+	upperRefNow, ok := tm.FindPolygon(math3d.Vec3{X: 5, Y: 4, Z: 5})
+	if !ok {
+		t.Fatalf("FindPolygon(upper) failed")
+	}
+	foundOff := false
+	for _, lnk := range tm.AppendLinks(nil, upperRefNow) {
+		if lnk.OffMesh {
+			foundOff = true
+			if lnk.Area != areaJump || lnk.FilterFlags != pathfind3d.NavFlagJump {
+				t.Fatalf("tiled off-mesh meta = (area=%v, flags=%v), want (%v, %v)", lnk.Area, lnk.FilterFlags, areaJump, pathfind3d.NavFlagJump)
+			}
+		}
+	}
+	if !foundOff {
+		t.Fatalf("expected off-mesh link in AppendLinks")
+	}
+
+	nm := pathfind3d.BuildNavMesh([][]math3d.Vec3{
+		{{X: 0, Y: 0, Z: 0}, {X: 10, Y: 0, Z: 0}, {X: 10, Y: 0, Z: 10}, {X: 0, Y: 0, Z: 10}},
+		{{X: 0, Y: 4, Z: 0}, {X: 10, Y: 4, Z: 0}, {X: 10, Y: 4, Z: 10}, {X: 0, Y: 4, Z: 10}},
+	}, -1)
+	nm.AddOffMeshLink(pathfind3d.NavOffMeshLink{
+		Start:  math3d.Vec3{X: 5, Y: 4, Z: 5},
+		End:    math3d.Vec3{X: 5, Y: 0, Z: 5},
+		Radius: 1,
+		Area:   areaJump,
+		Flags:  uint32(pathfind3d.NavFlagJump),
+	})
+	if _, _, ok := nm.OffMeshLinkMeta(pathfind3d.NavLink{}); ok {
+		t.Fatalf("non-offmesh link should return ok=false")
+	}
+	foundStaticOff := false
+	for _, lnk := range nm.Polys[1].Links {
+		if lnk.OffMesh {
+			foundStaticOff = true
+			area, flags, ok := nm.OffMeshLinkMeta(lnk)
+			if !ok || area != areaJump || flags != pathfind3d.NavFlagJump {
+				t.Fatalf("static OffMeshLinkMeta = (%v, %v, %v), want (%v, %v, true)", area, flags, ok, areaJump, pathfind3d.NavFlagJump)
+			}
+		}
+	}
+	if !foundStaticOff {
+		t.Fatalf("expected off-mesh link on static NavMesh")
+	}
 }

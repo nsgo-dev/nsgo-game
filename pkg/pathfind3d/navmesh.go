@@ -738,6 +738,16 @@ func (nm *NavMesh) offMeshMeta(link NavLink) (radius float32, area NavArea, filt
 	return 0, NavAreaDefault, offMeshFilterFlags(link.Flags), nil
 }
 
+// OffMeshLinkMeta returns the area and NavFilter flags configured for an off-mesh NavLink on nm.
+// It returns (NavAreaDefault, 0, false) if nm is nil or link is not an off-mesh link.
+func (nm *NavMesh) OffMeshLinkMeta(link NavLink) (area NavArea, filterFlags NavFlags, ok bool) {
+	if nm == nil || !link.OffMesh {
+		return NavAreaDefault, 0, false
+	}
+	_, area, filterFlags, _ = nm.offMeshMeta(link)
+	return area, filterFlags, true
+}
+
 // OffMeshLinks returns a copy of all off-mesh links registered on nm in insertion order.
 func (nm *NavMesh) OffMeshLinks() []NavOffMeshLink {
 	if nm == nil || nm.offMeshCount == 0 {

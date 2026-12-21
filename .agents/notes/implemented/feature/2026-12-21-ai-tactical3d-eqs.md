@@ -18,7 +18,7 @@ Introduce experimental subpackage `pkg/ai/tactical3d` (alongside `cover3d`, `per
 
 ### 1. Additive read-only `TiledNavMesh` inspection (`pkg/pathfind3d/tiled_navmesh.go`)
 
-Add `TiledNavLink`, `AppendTileCoords`, `TilePolygonRefs`, `AppendTilePolygonRefs`, `PolygonCenter`, `PolygonNormal`, `PolygonBounds`, `PolygonHeightAt`, `PolygonContainsXZ`, and `AppendLinks` on `*pathfind3d.TiledNavMesh`. `NavPolyRef` requires the private per-tile salt to validate against stale tiles, so exposing `TilePolygonRefs` / `AppendTilePolygonRefs` and `AppendLinks` lets external packages enumerate polygons and build portal graphs deterministically with zero allocations while keeping all existing `pathfind3d` signatures untouched.
+Add `TiledNavLink` (including off-mesh `Area` and `FilterFlags`), `AppendTileCoords`, `TilePolygonRefs`, `AppendTilePolygonRefs`, `PolygonCenter`, `PolygonNormal`, `PolygonBounds`, `PolygonHeightAt`, `PolygonContainsXZ`, and `AppendLinks` on `*pathfind3d.TiledNavMesh`, plus `NavMesh.OffMeshLinkMeta` on `*pathfind3d.NavMesh`. `NavPolyRef` requires the private per-tile salt to validate against stale tiles, and off-mesh links store their `NavFilter` flags separately from `NavLinkOffMesh` (whose bit coincides with `NavFlagWalk`), so exposing these read-only accessors lets external packages enumerate polygons and filter portal/off-mesh graphs deterministically with zero allocations while keeping all existing `pathfind3d` signatures untouched.
 
 ### 2. Full-3D EQS pipeline and time-sliced budgeting (`pkg/ai/tactical3d/query.go`, `cover.go`)
 
@@ -59,7 +59,7 @@ Rejected because `pkg/ai` is Stable while `pkg/math3d` and `pkg/pathfind3d` are 
 ## Consequences
 
 - **Benefits**: 3D games gain Unreal EQS-style multi-floor tactical queries with full 3D LOS, elevation, dot-product, and 3D `NavMesh`/`TiledNavMesh` path-cost scoring under single-step or multi-frame `ai.QueryBudget`, plus multi-floor `NavInfluenceMap` propagation that isolates stacked floors and tracks dynamic tile revisions. Hot paths across `Query`, `PointReservations`, and `NavInfluenceMap` run at `0 allocs/op` after warm-up.
-- **Costs**: `NavInfluenceMap` resolution matches navmesh polygon granularity (one scalar value per polygon rather than sub-polygon samples), so very large single-polygon halls need polygon subdivision if finer gradients are desired. `TiledNavMesh` gains nine additive read-only inspection methods and `TiledNavLink`.
+- **Costs**: `NavInfluenceMap` resolution matches navmesh polygon granularity (one scalar value per polygon rather than sub-polygon samples), so very large single-polygon halls need polygon subdivision if finer gradients are desired. `TiledNavMesh` gains nine additive read-only inspection methods plus `TiledNavLink`, and `NavMesh` gains `OffMeshLinkMeta`.
 
 ## Verification
 

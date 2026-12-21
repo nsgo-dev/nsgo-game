@@ -672,11 +672,11 @@ func TestZeroAllocHotPaths(t *testing.T) {
 		t.Fatalf("NavInfluenceMap hot path allocs/op = %v, want 0", allocsInf)
 	}
 
-	// Static NavMesh EQS query zero-alloc check.
+	// Static NavMesh EQS query zero-alloc check (including spaced NavMesh3DGenerator).
 	res := tactical3d.NewPointReservations(ai.ReservationConfig{MinSeparation: 1.0, DefaultTimeout: 2 * time.Second})
 	budget := ai.NewQueryBudget(32, 32)
 	qStatic := tactical3d.NewQuery(
-		[]tactical3d.Generator{&tactical3d.NavMesh3DGenerator{NavMesh: mesh}},
+		[]tactical3d.Generator{&tactical3d.NavMesh3DGenerator{NavMesh: mesh, Spacing: 4}},
 		&tactical3d.DistanceTest{Weight: 1.0, Invert: true},
 		&tactical3d.ElevationTest{Weight: 1.0},
 		&tactical3d.InfluenceTest{Map: imap, Weight: 1.0, Invert: true},
@@ -814,5 +814,263 @@ func TestAllTestsModesAndEdgeCases(t *testing.T) {
 	nan := float32(math.NaN())
 	if nilRes.IsReservedByOther(1, 0, math3d.Vec3{X: nan}) {
 		t.Fatalf("nil IsReservedByOther should be false")
+	}
+}
+
+type staticCandGen struct {
+	cands []tactical3d.Candidate
+}
+
+func (g staticCandGen) Generate(_ tactical3d.Context, dst []tactical3d.Candidate) []tactical3d.Candidate {
+	return append(dst, g.cands...)
+}
+
+func TestRegressionReviewFixes(t *testing.T) {
+	// 1. Zero-value Candidate.PolyIndex (0) and cross-mesh Candidate in InfluenceTest.
+	meshA := buildTwoStoryNavMesh(false)
+	meshB := buildTwoStoryNavMesh(false)
+	mapA := tactical3d.NewNavInfluenceMap(meshA)
+	// Poly 0 is Floor 0 west (2.5,0,5); Poly 2 is Floor 1 west (2.5,4,5).
+	mapA.SetPolygonValue(0, 100)
+	mapA.SetPolygonValue(2, 1)
+
+	// Custom generator emits zero-value Candidates (PolyIndex == 0!) sitting on Floor 1 (poly 2) and Floor 0 (poly 0).
+	qZero := tactical3d.NewQuery(
+		[]tactical3d.Generator{staticCandGen{cands: []tactical3d.Candidate{
+			{Pos: math3d.Vec3{X: 2.5, Y: 0, Z: 5}}, // zero PolyIndex=0, truly on poly 0 (val 100)
+			{Pos: math3d.Vec3{X: 2.5, Y: 4, Z: 5}}, // zero PolyIndex=0, truly on poly 2 (val 1)
+		}}},
+		&tactical3d.InfluenceTest{Map: mapA, Weight: 1.0, Invert: true},
+	)
+	bestZero, ok := qZero.Best(tactical3d.Context{})
+	if !ok || bestZero.Pos.Y != 4 {
+		t.Fatalf("zero-value Candidate.PolyIndex mis-indexed poly 0: best=%+v ok=%v, want Y=4", bestZero, ok)
+	}
+
+	// Cross-mesh Candidate: generated from meshB (different polygon ordering), evaluated on mapA.
+	meshRev := pathfind3d.BuildNavMesh([][]math3d.Vec3{
+		{{X: 0, Y: 4, Z: 0}, {X: 5, Y: 4, Z: 0}, {X: 5, Y: 4, Z: 10}, {X: 0, Y: 4, Z: 10}}, // poly 0 in meshRev is Y=4!
+		{{X: 0, Y: 0, Z: 0}, {X: 5, Y: 0, Z: 0}, {X: 5, Y: 0, Z: 10}, {X: 0, Y: 0, Z: 10}}, // poly 1 in meshRev is Y=0!
+	}, -1)
+	_ = meshB
+	qCross := tactical3d.NewQuery(
+		[]tactical3d.Generator{&tactical3d.NavMesh3DGenerator{NavMesh: meshRev}},
+		&tactical3d.InfluenceTest{Map: mapA, Weight: 1.0, Invert: true},
+	)
+	bestCross, ok := qCross.Best(tactical3d.Context{})
+	if !ok || bestCross.Pos.Y != 4 {
+		t.Fatalf("cross-mesh Candidate mis-indexed mapA: best=%+v ok=%v, want Y=4", bestCross, ok)
+	}
+
+	// 2. Off-mesh link NavFilter bug: walk-only filter must NOT traverse jump-only or excluded-area off-mesh links.
+	const areaJump pathfind3d.NavArea = 5
+	walkOnly := pathfind3d.NavFilter{
+		IncludeFlags: pathfind3d.NavFlagWalk,
+		ExcludeFlags: pathfind3d.NavFlagDisabled,
+	}
+	allowJump := pathfind3d.NavFilter{
+		IncludeFlags: pathfind3d.NavFlagWalk | pathfind3d.NavFlagJump,
+		ExcludeFlags: pathfind3d.NavFlagDisabled,
+	}
+	excludeJumpArea := pathfind3d.NavFilter{
+		IncludeFlags:  pathfind3d.NavFlagAll,
+		ExcludeFlags:  pathfind3d.NavFlagDisabled,
+		ExcludedAreas: map[pathfind3d.NavArea]bool{areaJump: true},
+	}
+
+	for _, tiledMode := range []bool{false, true} {
+		var om *tactical3d.NavInfluenceMap
+		link := pathfind3d.NavOffMeshLink{
+			Start:         math3d.Vec3{X: 7.5, Y: 4, Z: 5},
+			End:           math3d.Vec3{X: 7.5, Y: 0, Z: 5},
+			Radius:        1.0,
+			Bidirectional: false,
+			Area:          areaJump,
+			Flags:         uint32(pathfind3d.NavFlagJump),
+			Cost:          2.0,
+		}
+		if tiledMode {
+			tm := buildTwoStoryTiledNavMesh(false)
+			tm.AddOffMeshLink(link)
+			om = tactical3d.NewTiledNavInfluenceMap(tm)
+		} else {
+			nm := buildTwoStoryNavMesh(false)
+			nm.AddOffMeshLink(link)
+			om = tactical3d.NewNavInfluenceMap(nm)
+		}
+
+		// Stamp + Spread under walkOnly must NOT cross jump-only off-mesh link!
+		om.AddSource(tactical3d.InfluenceSource{
+			Pos:            math3d.Vec3{X: 7.5, Y: 4, Z: 5},
+			Strength:       50,
+			Radius:         10,
+			Filter:         walkOnly,
+			IncludeOffMesh: true,
+		})
+		om.Update()
+		if v, _ := om.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); v != 0 {
+			t.Fatalf("tiled=%v walkOnly stamp crossed jump-only off-mesh link: got %v, want 0", tiledMode, v)
+		}
+		om.Spread(tactical3d.SpreadOptions{Decay: 0.1, Iterations: 2, Filter: walkOnly, IncludeOffMesh: true})
+		if v, _ := om.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); v != 0 {
+			t.Fatalf("tiled=%v walkOnly spread crossed jump-only off-mesh link: got %v, want 0", tiledMode, v)
+		}
+		// Excluded area must also block off-mesh traversal even when flags match!
+		om.Spread(tactical3d.SpreadOptions{Decay: 0.1, Iterations: 2, Filter: excludeJumpArea, IncludeOffMesh: true})
+		if v, _ := om.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); v != 0 {
+			t.Fatalf("tiled=%v excluded-area spread crossed off-mesh link: got %v, want 0", tiledMode, v)
+		}
+		// Reachable query under walkOnly must stay on Y=4!
+		lowWalk, ok := om.LowestInRadius(math3d.Vec3{X: 7.5, Y: 4, Z: 5}, 20, tactical3d.InfluenceQuery{
+			Filter:         walkOnly,
+			Reachable:      true,
+			IncludeOffMesh: true,
+		})
+		if !ok || lowWalk.Pos.Y < 3 {
+			t.Fatalf("tiled=%v walkOnly LowestInRadius jumped off-mesh to %+v", tiledMode, lowWalk)
+		}
+		// With allowJump, Spread DOES cross the jump link!
+		om.Spread(tactical3d.SpreadOptions{Decay: 0.1, Iterations: 2, Filter: allowJump, IncludeOffMesh: true})
+		if v, _ := om.Sample(math3d.Vec3{X: 7.5, Y: 0, Z: 5}); v <= 0 {
+			t.Fatalf("tiled=%v allowJump spread should cross jump link, got %v", tiledMode, v)
+		}
+	}
+
+	// 3. Cross-mesh NavPolyRef collision in NavInfluenceMap.valueForNode (Combine / Add).
+	tm1 := pathfind3d.NewTiledNavMesh(pathfind3d.TiledNavMeshConfig{TileSize: 10, MaxSlopeRad: -1})
+	tm1.BakeTile(world3d.ChunkCoord{X: 0, Z: 0}, []pathfind3d.NavPolygonInput{
+		{Vertices: []math3d.Vec3{{X: 0, Y: 0, Z: 0}, {X: 10, Y: 0, Z: 0}, {X: 10, Y: 0, Z: 10}, {X: 0, Y: 0, Z: 10}}},
+	})
+	tm2 := pathfind3d.NewTiledNavMesh(pathfind3d.TiledNavMeshConfig{TileSize: 10, MaxSlopeRad: -1})
+	// Same Tile(0,0), Poly:0, Salt:1, but at Y=4 instead of Y=0!
+	tm2.BakeTile(world3d.ChunkCoord{X: 0, Z: 0}, []pathfind3d.NavPolygonInput{
+		{Vertices: []math3d.Vec3{{X: 0, Y: 4, Z: 0}, {X: 10, Y: 4, Z: 0}, {X: 10, Y: 4, Z: 10}, {X: 0, Y: 4, Z: 10}}},
+	})
+	im1 := tactical3d.NewTiledNavInfluenceMap(tm1)
+	im2 := tactical3d.NewTiledNavInfluenceMap(tm2)
+	im1.Fill(10)
+	im2.Fill(99)
+	im1.Add(im1, im2)
+	// Because tm2 has NO polygon at Y=0, cross-mesh Add must sample 0 (not collide on PolyRef (0,0,0,salt=1) and add 99!).
+	if got := im1.PolygonValue(0); got != 10 {
+		t.Fatalf("cross-mesh NavPolyRef collision in Add: got %v, want 10", got)
+	}
+
+	// 4. Non-finite (NaN / Inf) center guard across all 4 generators.
+	nanVec := math3d.Vec3{X: float32(math.NaN()), Y: 0, Z: 0}
+	infVec := math3d.Vec3{X: float32(math.Inf(1)), Y: 0, Z: 0}
+	for _, badCenter := range []math3d.Vec3{nanVec, infVec} {
+		badCtx := tactical3d.Context{QuerierPos: badCenter, TargetPos: badCenter}
+		if got := (&tactical3d.CoverPointGenerator{
+			Points:    []tactical3d.CoverPoint{{ID: 1, Pos: math3d.Vec3{X: 1, Y: 0, Z: 1}}},
+			MaxRadius: 5,
+		}).Generate(badCtx, nil); len(got) != 0 {
+			t.Fatalf("CoverPointGenerator accepted non-finite center %v: got %d", badCenter, len(got))
+		}
+		if got := (&tactical3d.RingGenerator{OuterRadius: 3, PointsPerRing: 4}).Generate(badCtx, nil); len(got) != 0 {
+			t.Fatalf("RingGenerator accepted non-finite center %v: got %d", badCenter, len(got))
+		}
+		if got := (&tactical3d.GridGenerator{HalfExtentX: 2, HalfExtentZ: 2, Spacing: 1}).Generate(badCtx, nil); len(got) != 0 {
+			t.Fatalf("GridGenerator accepted non-finite center %v: got %d", badCenter, len(got))
+		}
+		if got := (&tactical3d.NavMesh3DGenerator{NavMesh: meshA, MaxRadius: 5, Spacing: 2}).Generate(badCtx, nil); len(got) != 0 {
+			t.Fatalf("NavMesh3DGenerator accepted non-finite center %v: got %d", badCenter, len(got))
+		}
+	}
+
+	// 5. Stale InfluenceSourceID after ClearSources + AddSource must not alias.
+	staleID := mapA.AddSource(tactical3d.InfluenceSource{Pos: math3d.Vec3{X: 2.5, Y: 0, Z: 5}, Strength: 10})
+	mapA.ClearSources()
+	freshID := mapA.AddSource(tactical3d.InfluenceSource{Pos: math3d.Vec3{X: 7.5, Y: 0, Z: 5}, Strength: 20})
+	if staleID == freshID {
+		t.Fatalf("ClearSources reissued identical InfluenceSourceID %v", freshID)
+	}
+	if _, ok := mapA.Source(staleID); ok {
+		t.Fatalf("staleID matched newly added source after ClearSources")
+	}
+	if mapA.MoveSource(staleID, math3d.Vec3{}) || mapA.RemoveSource(staleID) {
+		t.Fatalf("staleID mutated newly added source after ClearSources")
+	}
+	if mapA.SourceCount() != 1 {
+		t.Fatalf("SourceCount = %d, want 1", mapA.SourceCount())
+	}
+
+	// 6. Clamp with NaN bounds must be a safe no-op.
+	mapA.Fill(5)
+	mapA.Clamp(float32(math.NaN()), 10)
+	mapA.Clamp(0, float32(math.NaN()))
+	if mapA.PolygonValue(0) != 5 {
+		t.Fatalf("Clamp with NaN altered value to %v, want 5", mapA.PolygonValue(0))
+	}
+
+	// 7. TiledNavMesh RemoveTile, RebuildTile, and AddObstacle (carve & mark) resync on NavInfluenceMap.
+	tmDyn := buildTwoStoryTiledNavMesh(true)
+	dynMap := tactical3d.NewTiledNavInfluenceMap(tmDyn)
+	dynMap.AddSource(tactical3d.InfluenceSource{Pos: math3d.Vec3{X: 7.5, Y: 0, Z: 5}, Strength: 50})
+	dynMap.Update()
+	dynMap.Spread(tactical3d.SpreadOptions{Decay: 0.05, Iterations: 2})
+	if v, ok := dynMap.Sample(math3d.Vec3{X: 13, Y: 1, Z: 2}); !ok || v <= 0 {
+		t.Fatalf("ramp tile should have influence before RemoveTile, got (%v, %v)", v, ok)
+	}
+	// RemoveTile (1,0) drops ramp polygons cleanly.
+	tmDyn.RemoveTile(world3d.ChunkCoord{X: 1, Z: 0})
+	if _, ok := dynMap.Sample(math3d.Vec3{X: 13, Y: 1, Z: 2}); ok {
+		t.Fatalf("removed tile should no longer sample")
+	}
+	// AddObstacle (carve) splits/carves floor 0 and triggers revision resync.
+	obsID, ok := tmDyn.AddObstacle(pathfind3d.NavBoxObstacle(
+		math3d.Vec3{X: 4, Y: -1, Z: 0},
+		math3d.Vec3{X: 6, Y: 1, Z: 10},
+	))
+	if !ok {
+		t.Fatalf("AddObstacle failed")
+	}
+	dynMap.Update()
+	dynMap.Spread(tactical3d.SpreadOptions{Decay: 0.05, Iterations: 4})
+	// Floor 0 west (2.5,0,5) is now carved off from Floor 0 east (7.5,0,5) -> 0 threat!
+	if v, ok := dynMap.Sample(math3d.Vec3{X: 2.5, Y: 0, Z: 5}); !ok || v != 0 {
+		t.Fatalf("carved wall should block spread to west half: got (%v, %v), want (0, true)", v, ok)
+	}
+	// Remove obstacle + RebuildTile restores connectivity.
+	tmDyn.RemoveObstacle(obsID)
+	tmDyn.RebuildTile(world3d.ChunkCoord{X: 0, Z: 0})
+	dynMap.Update()
+	dynMap.Spread(tactical3d.SpreadOptions{Decay: 0.05, Iterations: 2})
+	if v, ok := dynMap.Sample(math3d.Vec3{X: 2.5, Y: 0, Z: 5}); !ok || v <= 0 {
+		t.Fatalf("after obstacle removal + RebuildTile, west half should receive threat: got (%v, %v)", v, ok)
+	}
+
+	// 8. NaN/Inf/zero/negative weights and deterministic tie-breaking in Query.
+	qWeights := tactical3d.NewQuery(
+		[]tactical3d.Generator{staticCandGen{cands: []tactical3d.Candidate{
+			{Pos: math3d.Vec3{X: 2, Y: 0, Z: 0}, CoverID: 5},
+			{Pos: math3d.Vec3{X: 1, Y: 0, Z: 0}, CoverID: 2},
+			{Pos: math3d.Vec3{X: 0, Y: 0, Z: 0}, CoverID: 5},
+		}}},
+		&tactical3d.DistanceTest{Weight: math.NaN()},
+		&tactical3d.DistanceTest{Weight: math.Inf(1)},
+		&tactical3d.DistanceTest{Weight: 0},
+		&tactical3d.DistanceTest{Weight: -1.0, Purpose: ai.TestScoreOnly},
+	)
+	resW := qWeights.Run(tactical3d.Context{QuerierPos: math3d.Vec3{X: 0, Y: 0, Z: 0}})
+	if len(resW) != 3 {
+		t.Fatalf("expected 3 candidates, got %d", len(resW))
+	}
+	// With Weight: -1.0 and dists [0, 1, 2], normalized [0, 0.5, 1] => scores [0, -0.5, -1.0],
+	// so X=0 (score 0) wins, then X=1 (-0.5), then X=2 (-1.0), and no NaN scores.
+	if resW[0].Pos.X != 0 || resW[1].Pos.X != 1 || resW[2].Pos.X != 2 || math.IsNaN(resW[0].Score) {
+		t.Fatalf("unexpected negative/NaN/Inf weight ordering: %+v", resW)
+	}
+	// Exact tie-breaking: equal scores break by CoverID, then Pos.Y, Pos.Z, Pos.X.
+	qTie := tactical3d.NewQuery(
+		[]tactical3d.Generator{staticCandGen{cands: []tactical3d.Candidate{
+			{Pos: math3d.Vec3{X: 5, Y: 2, Z: 0}, CoverID: 3},
+			{Pos: math3d.Vec3{X: 1, Y: 0, Z: 0}, CoverID: 3},
+			{Pos: math3d.Vec3{X: 9, Y: 9, Z: 9}, CoverID: 1},
+		}}},
+	)
+	ties := qTie.Run(tactical3d.Context{})
+	if ties[0].CoverID != 1 || ties[1].Pos.Y != 0 || ties[2].Pos.Y != 2 {
+		t.Fatalf("tie-breaking order wrong: %+v", ties)
 	}
 }
