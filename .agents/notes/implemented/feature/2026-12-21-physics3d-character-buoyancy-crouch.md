@@ -19,12 +19,14 @@ This builds directly on [moving-platform carry](2026-11-25-physics3d-character-m
 
 - `CharacterController.CanResize(world, radius, height)` syncs dynamic broadphase entries and tests a candidate capsule at `Pos` oriented along `effectiveUp()` via a shared `deepestOverlapCapsuleIgnoring` broadphase helper. Non-positive, non-finite, or float32-overflowing dimensions (`2*radius` or capsule endpoints) return `false`; penetrations up to `resizeClearanceEps` (`1e-3`) are tolerated so floor resting contact does not falsely block standing up.
 - `CharacterController.TryResize(world, radius, height)` clamps `height >= 2*radius` and updates `Radius` and `Height` only when `CanResize` succeeds.
+- `Move` rejects only a non-finite `Height`; a finite `Height` below `2*Radius`, including the zero value of a controller literal, is clamped by `capsuleAt`, so such a controller still moves as a sphere as it did before #4476.
 
 ### Mass-aware wall pushing and dynamic floor weight (`pkg/physics3d/character.go`)
 
 - `CharacterController` adds `Mass` (default `0`, also from `NewCharacterController`, so every mass-driven effect is opt-in; `<= 0` disables buoyancy acceleration, dynamic floor load, and `MaxPushForce`-only wall pushing while legacy `PushForce > 0` still acts as a kinematic pusher) and `MaxPushForce`. Effective horizontal push force is `min(PushForce, MaxPushForce)` when both are positive, `MaxPushForce` when `Mass > 0`, `PushForce` when only `PushForce > 0`, and disabled when both are `<= 0` (preserving existing zero-push blocking).
 - Each wall contact against a dynamic body records the world contact `point`. At the end of `Move`, `applyWallPushes` computes the closing speed `relSpeed = (charVel - pointVel(b, r)) · pushDir`, the effective inverse mass at the contact point `K = b.InvMass + pushDir · ((I_world^-1 (r × pushDir)) × r) + charInvMass`, caps `J = min(relSpeed / K, maxForce * dt)`, and applies `b.ApplyImpulseAtPoint(pushDir * J, point)` so off-center/top pushes tip crates realistically without launching light bodies past walking speed.
 - `applyGroundWeight` applies coupled downward normal load onto a dynamic `GroundBody` at the foot contact point using contact-point effective inverse mass `kBody + charInvMass` and the relative downward velocity `relDownVel = prevDownVel + downMag*dt - curDownVel` against the body's previous post-weight contact-point velocity, capping `J = min(Mass * downMag * dt, relDownVel / (kBody + charInvMass))`. This gives zero extra impulse on free-falling unsupported boxes, bounded coupled `I + m*r²` angular acceleration on light seesaws, and exact Archimedes equilibrium on buoyant rafts of any mass.
+- The awake-body impulse adds velocity directly instead of calling `ApplyImpulseAtPoint`, whose `Wake` resets the sleep timer, so a body resting under a standing character falls asleep like any resting stack. `weightBody`, `weightPoint`, and `weightLoad` record the last applied load; while that body sleeps and the contact point stays within `weightPointSlack` (`0.01`) and the load within `weightLoadSlack` (`1%`), the load is skipped, and any larger change, a new `GroundBody`, or landing again wakes it through `ApplyImpulseAtPoint`.
 
 ### Character fluid buoyancy and swimming state (`pkg/physics3d/area.go`, `pkg/physics3d/character.go`)
 
@@ -50,7 +52,7 @@ Passive weight on a seesaw or floating raft is a consequence of character mass (
 
 ### Defaulting `Mass` to `70` kg in `NewCharacterController`
 
-The first version of #4476 did this so buoyancy and floor weight worked out of the box. Review after merge found that the default capsule (radius `0.3`, height `1.8`, about `0.452` m³) then has an implied density near `155` kg/m³, so it floats like a cork in any `FluidDensity` area: in `0.6` m of water it never touches the floor and stays ungrounded. A kinematic capsule is a gameplay proxy rather than a body-shaped volume, so no single default mass gives believable wading, and characters had no buoyancy before #4476. `Mass` therefore defaults to `0`, restoring the pre-#4476 behavior, and games opt in by setting `Mass` (with a capsule or `FluidDensity` tuned for the buoyancy they want). `TestCharacterControllerFluidBuoyancyAndSwimmingState/DefaultCharacterStandsOnFloorInShallowFluid` pins the default.
+The first version of #4476 did this so buoyancy and floor weight worked out of the box. Review after merge found that the default capsule (radius `0.3`, height `1.8`, about `0.452` m³) then has an implied density near `155` kg/m³, so it floats like a cork in any `FluidDensity` area: in `0.6` m of water it never touches the floor and stays ungrounded. A kinematic capsule is a gameplay proxy rather than a body-shaped volume, so no single default mass gives believable wading, and characters had no buoyancy before #4476. `Mass` therefore defaults to `0`, restoring the pre-#4476 behavior, and games opt in by setting `Mass` (with a capsule or `FluidDensity` tuned for the buoyancy they want). `TestCharacterControllerFluidBuoyancyAndSwimmingState/DefaultCharacterStandsOnFloorInShallowFluid` pins the default and floats a `Mass = 70` capsule in the same water, so it fails if the gate stops working.
 
 ### Keeping `MoveResult` comparable by storing `SlideCollisions` only on `CharacterController`
 
@@ -58,7 +60,7 @@ Exposing `SlideCollisions()` as a method on `CharacterController` instead of a s
 
 ### Reusing `CharacterController.Move` scratch slice directly in `MoveResult.SlideCollisions`
 
-Returning a view into an internal buffer would save one small slice allocation when contacts occur, but callers commonly append `MoveResult` values across ticks (for replays, determinism checks, and debugging), which would silently corrupt prior results. Cloning only when `len(slideCols) > 0` keeps free-fall ticks at zero allocations while making every returned `MoveResult` value-safe.
+Returning a view into an internal buffer would save one small slice allocation when contacts occur, but callers commonly append `MoveResult` values across ticks (for replays, determinism checks, and debugging), which would silently corrupt prior results. Cloning only when `len(slideCols) > 0` keeps free-fall ticks at zero allocations while making every returned `MoveResult` value-safe. A grounded `Move` allocates anyway in its sweep and overlap candidate lists, so a shared buffer would not make it allocation-free.
 
 ## Consequences
 

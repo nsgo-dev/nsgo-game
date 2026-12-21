@@ -20,6 +20,9 @@ const (
 	crushOpposingDot       = -0.5
 	maxDepenIters          = 8
 	maxKinematicSubSteps   = 64
+	// A sleeping GroundBody is woken again only when the contact point moves farther than weightPointSlack or the load changes by more than weightLoadSlack of itself.
+	weightPointSlack = 0.01
+	weightLoadSlack  = 0.01
 )
 
 // PlatformOnLeave controls how a CharacterController inherits the moving
@@ -169,6 +172,11 @@ type CharacterController struct {
 	hasGroundPointVel  bool
 	airCarryVel        Vec3
 	kinematicPoses     map[int]kinematicPose
+
+	// weightBody, weightPoint, and weightLoad record the ground weight last loaded onto a dynamic GroundBody, so a body that fell asleep under an unchanged load stays asleep.
+	weightBody  *Body
+	weightPoint Vec3
+	weightLoad  float32
 }
 
 type kinematicPose struct {
@@ -421,7 +429,8 @@ type MoveResult struct {
 // UpDirection sets velocity along UpDirection directly (such as for a jump) and
 // zero lets effective gravity and buoyancy govern motion along UpDirection.
 func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration) MoveResult {
-	if world == nil || dt <= 0 || !isFinite32(c.Radius) || c.Radius <= 0 || !isFinite32(c.Height) || c.Height <= 0 || !isFiniteVec3(c.Pos) {
+	// A finite Height below 2*Radius (including 0) is clamped by capsuleAt, so only a non-finite Height is rejected.
+	if world == nil || dt <= 0 || !isFinite32(c.Radius) || c.Radius <= 0 || !isFinite32(c.Height) || !isFiniteVec3(c.Pos) {
 		return MoveResult{
 			Pos:               c.Pos,
 			Grounded:          c.Grounded,
@@ -461,6 +470,7 @@ func (c *CharacterController) Move(world *World, wishMove Vec3, dt time.Duration
 		c.hasGroundPose = false
 		c.hasGroundPointVel = false
 		c.lastGroundPointVel = Vec3{}
+		c.weightBody = nil
 		c.kinematicPoses = nil
 	}
 
@@ -997,6 +1007,7 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 	if !c.Grounded || b == nil || b.Static || b.Kinematic || !isFinite32(b.InvMass) || b.InvMass <= 0 || b.IsTrigger {
 		c.hasGroundPointVel = false
 		c.lastGroundPointVel = Vec3{}
+		c.weightBody = nil
 		return
 	}
 	pt := c.Pos
@@ -1008,14 +1019,26 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 	if m <= 0 || !isFiniteVec3(c.GroundNormal) || c.GroundNormal.LenSq() <= 1e-12 {
 		c.lastGroundPointVel = pointVel(b, r)
 		c.hasGroundPointVel = true
+		c.weightBody = nil
 		return
 	}
 	downMag := -netAccel.Dot(c.GroundNormal)
 	if !isFinite32(downMag) || downMag <= 0 {
 		c.lastGroundPointVel = pointVel(b, r)
 		c.hasGroundPointVel = true
+		c.weightBody = nil
 		return
 	}
+	load := float32(m * downMag)
+	if b.Sleeping && c.weightBody == b && pt.Sub(c.weightPoint).LenSq() <= weightPointSlack*weightPointSlack && abs32(load-c.weightLoad) <= weightLoadSlack*c.weightLoad {
+		// The body fell asleep already carrying this load; loading it again would wake it on every Move.
+		c.lastGroundPointVel = pointVel(b, r)
+		c.hasGroundPointVel = true
+		return
+	}
+	c.weightBody = b
+	c.weightPoint = pt
+	c.weightLoad = load
 	downDir := c.GroundNormal.Neg()
 	curDownVel := pointVel(b, r).Dot(downDir)
 	prevDownVel := float32(0)
@@ -1040,7 +1063,13 @@ func (c *CharacterController) applyGroundWeight(netAccel, groundPoint Vec3, hasG
 			if isFinite32(j) && j > 0 {
 				impulse := downDir.Scale(j)
 				if isFiniteVec3(impulse) {
-					b.ApplyImpulseAtPoint(impulse, pt)
+					if b.Sleeping {
+						b.ApplyImpulseAtPoint(impulse, pt)
+					} else {
+						// A sustained load is not a disturbance: ApplyImpulseAtPoint would reset the sleep timer and keep the body awake under a standing character forever.
+						b.Vel = b.Vel.Add(impulse.Scale(b.InvMass))
+						b.applyAngularImpulseWorld(r.Cross(impulse))
+					}
 				}
 			}
 		}
