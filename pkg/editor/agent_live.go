@@ -366,6 +366,7 @@ func (e *Editor) revertLiveAgentTurn() error {
 	turn.inKeepOrRevert = true
 	e.stopAgentPulseLoop()
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelShapeDrag2D()
 	e.CancelInspectorScrub()
 	e.cancelActive3DInteractions()
@@ -446,6 +447,7 @@ func (e *Editor) BeginAgentStep(objectIDs []string, activity string) {
 			e.CancelDrag2D()
 		}
 	}
+	e.CancelGuideDrag2D()
 	if e.shapeDrag.active && set[e.shapeDrag.handle.ObjectID] {
 		e.CancelShapeDrag2D()
 	}

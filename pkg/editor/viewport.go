@@ -1244,15 +1244,17 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 		if g.hasTouchCam {
 			sx, sy := float32(g.touchCamPos.X), float32(g.touchCamPos.Y)
 			cx, cy := sx+float32(ev.Translation.X), sy+float32(ev.Translation.Y)
-			if ed.RoomCreateMode() && ed.BeginRoomDrag(sx, sy) {
-				g.panRoomDrag = true
-				ed.UpdateRoomDrag(cx, cy)
-				return
-			}
-			if ed.SelectedRoomID() != "" && ed.BeginRoomDrag(sx, sy) {
-				g.panRoomDrag = true
-				ed.UpdateRoomDrag(cx, cy)
-				return
+			if !ed.pointInRulerChrome2D(sx, sy) {
+				if ed.RoomCreateMode() && ed.BeginRoomDrag(sx, sy) {
+					g.panRoomDrag = true
+					ed.UpdateRoomDrag(cx, cy)
+					return
+				}
+				if ed.SelectedRoomID() != "" && ed.BeginRoomDrag(sx, sy) {
+					g.panRoomDrag = true
+					ed.UpdateRoomDrag(cx, cy)
+					return
+				}
 			}
 		}
 		// The pan begins once the pointer passes the platform's slop, so the drag starts where it went down: its position less how far it has come.
@@ -1262,6 +1264,15 @@ func (g *viewportGestures) pan(ed *Editor, ev core.PanEvent, spaceHeld, shiftHel
 				g.panGuideDrag = true
 				x, y := at()
 				ed.withSnapInvert(invert(), func() { ed.UpdateGuideDrag2D(x, y) })
+				return
+			}
+		}
+		if ed.pointInRulerChrome2D(downX, downY) {
+			return
+		}
+		if g.hasTouchCam {
+			sx, sy := float32(g.touchCamPos.X), float32(g.touchCamPos.Y)
+			if ed.pointInRulerChrome2D(sx, sy) {
 				return
 			}
 		}
@@ -1641,7 +1652,7 @@ func ViewportView(cx *core.Scope, ed *Editor, rev *core.Signal[uint64]) core.Nod
 		return ed.HitTest(x, y)
 	}
 	openViewportContextMenu := func(x, y float32) bool {
-		if ed.contextMenuBlocked() || ed.PickingConnectionTarget() || !isFiniteCoord(x, y) {
+		if ed.contextMenuBlocked() || ed.PickingConnectionTarget() || !isFiniteCoord(x, y) || ed.pointInRulerChrome2D(x, y) {
 			return false
 		}
 		hit := hitViewportObject(x, y)

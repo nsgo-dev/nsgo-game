@@ -285,6 +285,7 @@ func (e *Editor) BeginConnectionPick(onPick func(targetID string)) {
 		return
 	}
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelShapeDrag2D()
 	e.CancelPluginDrag2D()
 	e.CancelComponentGizmoDrag3D()

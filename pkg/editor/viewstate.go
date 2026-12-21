@@ -136,6 +136,12 @@ func parseViewState(data []byte) (*viewState, error) {
 			}
 		}
 		if sc.Guides2D != nil {
+			if len(sc.Guides2D.Horizontal) > MaxGuidesPerAxis2D {
+				return nil, loaderr.Locate(loaderr.Errorf(sPath+".guides2D.horizontal", fmt.Sprintf("keep at most %d horizontal guides per scene", MaxGuidesPerAxis2D), "editor: view state: scenes[%d].guides2D.horizontal has %d guides (max %d)", i, len(sc.Guides2D.Horizontal), MaxGuidesPerAxis2D), "", data, "")
+			}
+			if len(sc.Guides2D.Vertical) > MaxGuidesPerAxis2D {
+				return nil, loaderr.Locate(loaderr.Errorf(sPath+".guides2D.vertical", fmt.Sprintf("keep at most %d vertical guides per scene", MaxGuidesPerAxis2D), "editor: view state: scenes[%d].guides2D.vertical has %d guides (max %d)", i, len(sc.Guides2D.Vertical), MaxGuidesPerAxis2D), "", data, "")
+			}
 			for gi, gy := range sc.Guides2D.Horizontal {
 				if !isFiniteFloat32(gy) {
 					return nil, loaderr.Locate(loaderr.Errorf(fmt.Sprintf("%s.guides2D.horizontal[%d]", sPath, gi), "replace NaN or Inf guide coordinates with finite numbers", "editor: view state: scenes[%d].guides2D.horizontal[%d] holds a value that is not finite", i, gi), "", data, "")
@@ -353,7 +359,9 @@ func (e *Editor) restoreViewState() {
 				}
 			}
 			if sc.Guides2D != nil {
-				e.guides2D = sc.Guides2D.clone()
+				if c := sc.Guides2D.canonical(); c != nil {
+					e.guides2D = *c
+				}
 			}
 			return
 		}

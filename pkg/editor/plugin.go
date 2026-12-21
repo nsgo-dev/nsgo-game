@@ -1279,6 +1279,7 @@ func (e *Editor) SetPluginTool(plugin, id string) error {
 		return nil
 	}
 	e.CancelDrag2D()
+	e.CancelGuideDrag2D()
 	e.CancelShapeDrag2D()
 	e.CancelPluginDrag2D()
 	e.ClearPluginHover2D()

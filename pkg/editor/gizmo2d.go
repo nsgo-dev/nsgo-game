@@ -575,7 +575,11 @@ func (e *Editor) BeginDrag2D(x, y float32) GizmoHandle2D {
 		return e.beginLightingDrag2D(h, idx, x, y)
 	}
 	anchorID := ""
-	if h == Handle2DNone {
+	if h == Handle2DBody {
+		if hit := e.HitTest(x, y); hit != "" && e.IsSelected(hit) {
+			anchorID = hit
+		}
+	} else if h == Handle2DNone {
 		hit := e.HitTest(x, y)
 		if hit == "" {
 			return Handle2DNone
@@ -691,12 +695,8 @@ func (e *Editor) beginMultiDrag2D(h GizmoHandle2D, ids []string, anchorID string
 		return Handle2DNone
 	}
 	targets := make([]drag2DTarget, 0, len(ids))
+	targetLayers := make([]string, 0, len(ids))
 	scene := e.ActiveScene()
-	var anchorLayer string
-	var anchorSpace sceneformat.Space
-	var anchorPX, anchorPY float32 = 1, 1
-	var combinedBounds rect2D
-	hasBounds := false
 	for _, id := range ids {
 		obj, li, _ := e.FindObject(id)
 		if obj == nil || e.viewportFrozen(id) {
@@ -715,23 +715,6 @@ func (e *Editor) beginMultiDrag2D(h GizmoHandle2D, ids []string, anchorID string
 		if toParent.a*toParent.d-toParent.b*toParent.c < 0 {
 			detSign = -1.0
 		}
-		if anchorLayer == "" || id == anchorID || id == e.SelectedID {
-			anchorLayer = lname
-			anchorSpace = space
-			anchorPX, anchorPY = px, py
-		}
-		if scene != nil {
-			if bo := scene.Object(id); bo != nil {
-				if b, ok := objectLayerBounds2D(bo); ok {
-					if !hasBounds {
-						combinedBounds = b
-						hasBounds = true
-					} else {
-						combinedBounds = combinedBounds.union(b)
-					}
-				}
-			}
-		}
 		targets = append(targets, drag2DTarget{
 			id:            id,
 			space:         space,
@@ -742,12 +725,48 @@ func (e *Editor) beginMultiDrag2D(h GizmoHandle2D, ids []string, anchorID string
 			startLayerPos: math2d.Vec2{X: float32(lx), Y: float32(ly)},
 			detSign:       detSign,
 		})
+		targetLayers = append(targetLayers, lname)
 	}
 	if len(targets) == 0 {
 		return Handle2DNone
 	}
-	if anchorID == "" {
-		anchorID = e.SelectedID
+	anchorTargetID := anchorID
+	if anchorTargetID == "" {
+		anchorTargetID = e.SelectedID
+	}
+	anchorIdx := 0
+	for i, t := range targets {
+		if t.id == anchorTargetID {
+			anchorIdx = i
+			break
+		}
+	}
+	anchor := targets[anchorIdx]
+	anchorID = anchor.id
+	anchorLayer := targetLayers[anchorIdx]
+	anchorSpace := anchor.space
+	anchorPX, anchorPY := anchor.parallaxX, anchor.parallaxY
+
+	// Union bounds only across targets sharing the anchor's coordinate space and parallax
+	// so Screen-space and World-space (or mismatched parallax) coordinates are never mixed raw.
+	var combinedBounds rect2D
+	hasBounds := false
+	if scene != nil {
+		for _, t := range targets {
+			if t.space != anchorSpace || t.parallaxX != anchorPX || t.parallaxY != anchorPY {
+				continue
+			}
+			if bo := scene.Object(t.id); bo != nil {
+				if b, ok := objectLayerBounds2D(bo); ok {
+					if !hasBounds {
+						combinedBounds = b
+						hasBounds = true
+					} else {
+						combinedBounds = combinedBounds.union(b)
+					}
+				}
+			}
+		}
 	}
 	st := drag2DState{
 		handle:         h,
@@ -801,6 +820,7 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 	}
 	st := &e.drag2D
 	e.clearSmartSnapLines2D()
+	var pendingSnapLines []SnapGuideLine2D
 	obj, _ := e.FindResolvedObject(st.objectID)
 	if obj == nil || e.playing {
 		e.drag2D = drag2DState{}
@@ -824,7 +844,7 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 			cand := st.startBounds.translate(lx1-lx0, ly1-ly0)
 			sdx, sdy, sxHit, syHit, lines := e.computeSmartAndGuideSnapMove2D(cand, st.layerName, st.space, st.parallaxX, st.parallaxY, []string{st.objectID}, true, true)
 			if sxHit || syHit {
-				e.smartSnapLines = lines
+				pendingSnapLines = lines
 				snappedSmartX, snappedSmartY = sxHit, syHit
 				smartLX, smartLY = lx1+sdx, ly1+sdy
 			}
@@ -858,7 +878,7 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 				cand := st.startBounds.translate(lx1-lx0, ly1-ly0)
 				sdx, _, sxHit, _, lines := e.computeSmartAndGuideSnapMove2D(cand, st.layerName, st.space, st.parallaxX, st.parallaxY, []string{st.objectID}, true, false)
 				if sxHit {
-					e.smartSnapLines = lines
+					pendingSnapLines = lines
 					nx, _ := st.toParent.apply(lx1+sdx, ly1)
 					next.X = float32(nx)
 					next.Y = s.Y
@@ -884,7 +904,7 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 				cand := st.startBounds.translate(lx1-lx0, ly1-ly0)
 				_, sdy, _, syHit, lines := e.computeSmartAndGuideSnapMove2D(cand, st.layerName, st.space, st.parallaxX, st.parallaxY, []string{st.objectID}, false, true)
 				if syHit {
-					e.smartSnapLines = lines
+					pendingSnapLines = lines
 					_, ny := st.toParent.apply(lx1, ly1+sdy)
 					next.X = s.X
 					next.Y = float32(ny)
@@ -943,67 +963,159 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 				if !okB {
 					spanBounds = st.startBounds
 				}
-				allowX, allowY := h.scalesAxes()
-				sdx, sdy, sxHit, syHit, lines := e.computeSmartAndGuideSnapEdge2D(
-					edgeX, edgeY, spanBounds, st.layerName, st.space, st.parallaxX, st.parallaxY,
-					[]string{st.objectID}, allowX, allowY,
-				)
-				if sxHit || syHit {
-					e.smartSnapLines = lines
-					axisAligned := math.Abs(candWorld.b) < 1e-6 && math.Abs(candWorld.c) < 1e-6
-					if axisAligned {
+				localAllowX, localAllowY := h.scalesAxes()
+
+				// Partial derivatives of the dragged handle's layer-space position wrt (sx, sy):
+				// edge(sx, sy) = origin + sx*(ax, ay) + sy*(bx, by).
+				uX := st.parentChain.a*cos + st.parentChain.c*sin
+				uY := st.parentChain.b*cos + st.parentChain.d*sin
+				vX := -st.parentChain.a*sin + st.parentChain.c*cos
+				vY := -st.parentChain.b*sin + st.parentChain.d*cos
+				ax, ay := uX*float64(hlx), uY*float64(hlx)
+				bx, by := vX*float64(hly), vY*float64(hly)
+
+				twoDOF := localAllowX && localAllowY && !keepAspect
+				var worldAllowX, worldAllowY bool
+				var dirX, dirY float64
+				const axisRatioMin = 0.25
+				if twoDOF {
+					det := ax*by - ay*bx
+					if math.Abs(det) > 1e-9 {
+						worldAllowX = true
+						worldAllowY = true
+					}
+				} else {
+					if keepAspect {
+						dirX = edgeX - candWorld.tx
+						dirY = edgeY - candWorld.ty
+					} else if localAllowX {
+						dirX, dirY = ax, ay
+					} else if localAllowY {
+						dirX, dirY = bx, by
+					}
+					dirLen := math.Hypot(dirX, dirY)
+					if dirLen > 1e-6 {
+						worldAllowX = math.Abs(dirX) >= axisRatioMin*dirLen
+						worldAllowY = math.Abs(dirY) >= axisRatioMin*dirLen
+					}
+				}
+
+				if worldAllowX || worldAllowY {
+					sdx, sdy, sxHit, syHit, lines := e.computeSmartAndGuideSnapEdge2D(
+						edgeX, edgeY, spanBounds, st.layerName, st.space, st.parallaxX, st.parallaxY,
+						[]string{st.objectID}, worldAllowX, worldAllowY,
+					)
+					if sxHit || syHit {
 						adjSX, adjSY := sxVal, syVal
-						relX := edgeX - candWorld.tx
-						relY := edgeY - candWorld.ty
-						mulX, mulY := 1.0, 1.0
-						if sxHit && math.Abs(relX) > 1e-6 {
-							mulX = (relX + sdx) / relX
-						}
-						if syHit && math.Abs(relY) > 1e-6 {
-							mulY = (relY + sdy) / relY
-						}
-						if keepAspect {
-							chosen := mulX
-							if syHit && (!sxHit || math.Abs(sdy) < math.Abs(sdx)) {
-								chosen = mulY
+						solved := false
+						if twoDOF {
+							det := ax*by - ay*bx
+							if math.Abs(det) > 1e-9 {
+								var tdx, tdy float64
+								if sxHit {
+									tdx = sdx
+								}
+								if syHit {
+									tdy = sdy
+								}
+								dsx := (by*tdx - bx*tdy) / det
+								dsy := (-ay*tdx + ax*tdy) / det
+								adjSX = sxVal + dsx
+								adjSY = syVal + dsy
+								if snapScale != nil {
+									if math.Abs(ay) < 1e-6 && math.Abs(bx) < 1e-6 {
+										if !sxHit {
+											adjSX = snapScale(sxVal)
+										}
+										if !syHit {
+											adjSY = snapScale(syVal)
+										}
+									} else if math.Abs(ax) < 1e-6 && math.Abs(by) < 1e-6 {
+										if !syHit {
+											adjSX = snapScale(sxVal)
+										}
+										if !sxHit {
+											adjSY = snapScale(syVal)
+										}
+									}
+								}
+								solved = true
 							}
-							adjSX *= chosen
-							adjSY *= chosen
 						} else {
-							if sxHit {
-								adjSX *= mulX
-							} else if snapScale != nil && allowX {
-								adjSX = snapScale(adjSX)
+							var paramDelta float64
+							hasX := sxHit && math.Abs(dirX) > 1e-6
+							hasY := syHit && math.Abs(dirY) > 1e-6
+							if hasX && hasY {
+								tx := sdx / dirX
+								ty := sdy / dirY
+								if math.Abs(tx) <= math.Abs(ty) {
+									paramDelta = tx
+								} else {
+									paramDelta = ty
+								}
+								solved = true
+							} else if hasX {
+								paramDelta = sdx / dirX
+								solved = true
+							} else if hasY {
+								paramDelta = sdy / dirY
+								solved = true
 							}
-							if syHit {
-								adjSY *= mulY
-							} else if snapScale != nil && allowY {
-								adjSY = snapScale(adjSY)
+							if solved {
+								if keepAspect {
+									k := 1 + paramDelta
+									adjSX = sxVal * k
+									adjSY = syVal * k
+								} else if localAllowX {
+									adjSX = sxVal + paramDelta
+								} else if localAllowY {
+									adjSY = syVal + paramDelta
+								}
 							}
 						}
-						toPtr := func(base *float32, val float64, moved bool) (*float32, bool) {
-							if !moved {
-								return cloneFloat32Ptr(base), true
+						if solved {
+							toPtr := func(base *float32, val float64, moved bool) (*float32, bool) {
+								if !moved {
+									return cloneFloat32Ptr(base), true
+								}
+								v := float32(val)
+								if !isFiniteFloat32(v) || math.Abs(float64(v)) < minScale2D {
+									return nil, false
+								}
+								if base == nil && v == 1 {
+									return nil, true
+								}
+								return &v, true
 							}
-							v := float32(val)
-							if !isFiniteFloat32(v) || math.Abs(float64(v)) < minScale2D {
-								return nil, false
+							sxPtr, okX := toPtr(s.ScaleX, adjSX, localAllowX || keepAspect)
+							syPtr, okY := toPtr(s.ScaleY, adjSY, localAllowY || keepAspect)
+							if okX && okY {
+								finalSX, finalSY := float64(1), float64(1)
+								if sxPtr != nil {
+									finalSX = float64(*sxPtr)
+								}
+								if syPtr != nil {
+									finalSY = float64(*syPtr)
+								}
+								finalLocal := aff2{a: cos * finalSX, b: sin * finalSX, c: -sin * finalSY, d: cos * finalSY, tx: float64(s.X), ty: float64(s.Y)}
+								finalWorld := st.parentChain.mul(finalLocal)
+								finalEdgeX, finalEdgeY := finalWorld.apply(float64(hlx), float64(hly))
+								matched := lines[:0]
+								const verifyEps = 1e-2
+								for _, ln := range lines {
+									if ln.Axis == GuideVertical && math.Abs(finalEdgeX-float64(ln.Coord)) <= verifyEps {
+										matched = append(matched, ln)
+									} else if ln.Axis == GuideHorizontal && math.Abs(finalEdgeY-float64(ln.Coord)) <= verifyEps {
+										matched = append(matched, ln)
+									}
+								}
+								if len(matched) > 0 {
+									sx, sy, ok = sxPtr, syPtr, true
+									usedSmartScale = true
+									pendingSnapLines = matched
+								}
 							}
-							if base == nil && v == 1 {
-								return nil, true
-							}
-							return &v, true
 						}
-						sxPtr, okX := toPtr(s.ScaleX, adjSX, allowX || keepAspect)
-						syPtr, okY := toPtr(s.ScaleY, adjSY, allowY || keepAspect)
-						if okX && okY {
-							sx, sy, ok = sxPtr, syPtr, true
-							usedSmartScale = true
-						}
-					} else {
-						pxUse, pyUse := st.toParent.apply(float64(lx)+sdx, float64(ly)+sdy)
-						sx, sy, ok = scaleFromDragWithSnap(h, s, st.grab, pxUse, pyUse, keepAspect, nil)
-						usedSmartScale = true
 					}
 				}
 			}
@@ -1026,8 +1138,10 @@ func (e *Editor) UpdateDrag2D(x, y float32, keepAspect bool) {
 		}
 	}
 	if !isFiniteFloat32(next.X) || !isFiniteFloat32(next.Y) || !isFiniteFloat32(next.Rotation) {
+		e.clearSmartSnapLines2D()
 		return
 	}
+	e.smartSnapLines = pendingSnapLines
 	if st.overrideInfo.Origin != ObjectLocal {
 		nextOv := cloneResolvedObjectOverride(st.overrideOld)
 		switch h := st.handle; {
@@ -1069,6 +1183,7 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 		return
 	}
 	st := &e.drag2D
+	var pendingSnapLines []SnapGuideLine2D
 	nexts := make([]transform2D, len(st.targets))
 	objs := make([]*sceneformat.ObjectDoc, len(st.targets))
 	excludeIDs := make([]string, len(st.targets))
@@ -1117,7 +1232,7 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 			cand := st.startBounds.translate(rawLDX, rawLDY)
 			sdx, sdy, sxHit, syHit, lines := e.computeSmartAndGuideSnapMove2D(cand, st.layerName, st.space, st.parallaxX, st.parallaxY, excludeIDs, allowX, allowY)
 			if sxHit || syHit {
-				e.smartSnapLines = lines
+				pendingSnapLines = lines
 				snappedSmartX, snappedSmartY = sxHit, syHit
 				smartLDX, smartLDY = rawLDX+sdx, rawLDY+sdy
 			}
@@ -1265,17 +1380,18 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 				minY: min(ply+(st.startBounds.minY-ply)*fy, ply+(st.startBounds.maxY-ply)*fy),
 				maxY: max(ply+(st.startBounds.minY-ply)*fy, ply+(st.startBounds.maxY-ply)*fy),
 			}
+			allowSnapX := scaleX && math.Abs(edgeBaseX) > 1e-6
+			allowSnapY := scaleY && math.Abs(edgeBaseY) > 1e-6
 			sdx, sdy, sxHit, syHit, lines := e.computeSmartAndGuideSnapEdge2D(
 				edgeX, edgeY, span, st.layerName, st.space, st.parallaxX, st.parallaxY,
-				excludeIDs, scaleX, scaleY,
+				excludeIDs, allowSnapX, allowSnapY,
 			)
 			if sxHit || syHit {
-				e.smartSnapLines = lines
-				if sxHit && math.Abs(edgeBaseX) > 1e-6 {
+				if sxHit {
 					fx = (edgeBaseX*fx + sdx) / edgeBaseX
 					snappedSmartX = true
 				}
-				if syHit && math.Abs(edgeBaseY) > 1e-6 {
+				if syHit {
 					fy = (edgeBaseY*fy + sdy) / edgeBaseY
 					snappedSmartY = true
 				}
@@ -1286,6 +1402,16 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 					} else if snappedSmartY {
 						fx = fy
 						snappedSmartX = true
+					}
+				}
+				finalEdgeX := plx + edgeBaseX*fx
+				finalEdgeY := ply + edgeBaseY*fy
+				const verifyEps = 1e-2
+				for _, ln := range lines {
+					if ln.Axis == GuideVertical && math.Abs(finalEdgeX-float64(ln.Coord)) <= verifyEps {
+						pendingSnapLines = append(pendingSnapLines, ln)
+					} else if ln.Axis == GuideHorizontal && math.Abs(finalEdgeY-float64(ln.Coord)) <= verifyEps {
+						pendingSnapLines = append(pendingSnapLines, ln)
 					}
 				}
 			}
@@ -1304,6 +1430,7 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 		}
 		if math.IsNaN(fx) || math.IsInf(fx, 0) || math.IsNaN(fy) || math.IsInf(fy, 0) ||
 			(fx != 1 && math.Abs(fx) < minScale2D) || (fy != 1 && math.Abs(fy) < minScale2D) {
+			e.clearSmartSnapLines2D()
 			e.Status = "Scale refused: the scale would be zero"
 			e.notify()
 			return
@@ -1334,12 +1461,14 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 			sxPtr, okX := scaledPtr(t.start.ScaleX, fx)
 			syPtr, okY := scaledPtr(t.start.ScaleY, fy)
 			if !okX || !okY {
+				e.clearSmartSnapLines2D()
 				e.Status = "Scale refused: the scale would be zero"
 				e.notify()
 				return
 			}
 			nexts[i].ScaleX, nexts[i].ScaleY = sxPtr, syPtr
 			if err := e.checkTransformEdit(t.id, func(o *sceneformat.ObjectDoc) { o.ScaleX, o.ScaleY = sxPtr, syPtr }); err != nil {
+				e.clearSmartSnapLines2D()
 				e.Status = "Scale refused: " + err.Error()
 				e.notify()
 				return
@@ -1348,9 +1477,11 @@ func (e *Editor) updateMultiDrag2D(x, y float32, keepAspect bool) {
 	}
 	for i := range nexts {
 		if !isFiniteFloat32(nexts[i].X) || !isFiniteFloat32(nexts[i].Y) || !isFiniteFloat32(nexts[i].Rotation) {
+			e.clearSmartSnapLines2D()
 			return
 		}
 	}
+	e.smartSnapLines = pendingSnapLines
 	for i, obj := range objs {
 		applyTransform2D(obj, nexts[i])
 	}

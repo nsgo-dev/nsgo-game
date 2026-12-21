@@ -1089,3 +1089,526 @@ func TestRulersGuidesAlignCommandsMenusAndPopover(t *testing.T) {
 		t.Fatalf("snap popover checkboxes did not toggle ShowRulers=%v SmartSnap=%v", ed.ShowRulers, ed.SmartSnap)
 	}
 }
+
+// --- 5. Adversarial Regression Tests ---
+
+func TestRulers2DCornerDragAndContextMenuBlocked(t *testing.T) {
+	ed := newTestEditor(t)
+	ed.SetShowRulers(true)
+	app := mountEditor(t, ed)
+
+	// Position hero directly behind the [0..20, 0..20] ruler corner square AND top ruler strip.
+	cw, ch := ed.CanvasSize()
+	// Canvas point (8, 8) maps to world (v.X + (8 - cw/2), v.Y + (8 - ch/2)) at zoom=1.
+	// Place hero at world (40, 40) and pan View2D so world (40, 40) lands at canvas (8, 8).
+	ed.SetView2D(editor.View2D{X: 40 + (cw/2 - 8), Y: 40 + (ch/2 - 8), Zoom: 1})
+	hx, hy := ed.WorldToCanvas(40, 40)
+	if !near(hx, 8, 0.5) || !near(hy, 8, 0.5) {
+		t.Fatalf("setup hero canvas = (%v, %v), want (8, 8)", hx, hy)
+	}
+	ed.ClearSelection()
+
+	// Drag starting inside the [0..20, 0..20] corner square must NOT drag hero, start marquee, or create a guide.
+	app.DragAt("id:editor-viewport", pt(8, 8), pt(120, 120))
+	hero, _, _ := ed.FindObject("hero")
+	if !near(hero.X, 40, 1e-3) || !near(hero.Y, 40, 1e-3) {
+		t.Fatalf("dragging from ruler corner moved hero to (%v, %v), want (40, 40)", hero.X, hero.Y)
+	}
+	if ed.SelectionCount() != 0 {
+		t.Fatalf("dragging from ruler corner leaked into marquee/selection: %v", ed.SelectedIDs())
+	}
+	if g := ed.Guides2D(); len(g.Horizontal) != 0 || len(g.Vertical) != 0 {
+		t.Fatalf("dragging from ruler corner created guides: %+v", g)
+	}
+
+	// Move hero behind the top ruler strip at canvas (100, 8) and verify Control-click & right-click context menu are blocked.
+	ed.SetView2D(editor.View2D{X: 40 + (cw/2 - 100), Y: 40 + (ch/2 - 8), Zoom: 1})
+	app.KeyDown("ctrl")
+	app.MouseDownAt("id:editor-viewport-frame", pt(100, 8), core.MouseButtonLeft)
+	app.MouseUpAt("id:editor-viewport-frame", pt(100, 8), core.MouseButtonLeft)
+	app.KeyUp("ctrl")
+	app.Settle()
+	if ed.ObjectContextMenuOpen() {
+		t.Fatal("Control-click on top ruler strip opened context menu for object behind ruler")
+	}
+	app.MouseDownAt("id:editor-viewport-frame", pt(100, 8), core.MouseButtonRight)
+	app.MouseUpAt("id:editor-viewport-frame", pt(100, 8), core.MouseButtonRight)
+	app.RightClick("id:editor-viewport-frame")
+	if ed.ObjectContextMenuOpen() {
+		t.Fatal("Right-click on top ruler strip opened context menu for object behind ruler")
+	}
+
+	// HandleCanvasSecondaryPress off any guide returns false and leaves guides intact.
+	ed.AddGuide2D(editor.GuideHorizontal, 200)
+	if ed.HandleCanvasSecondaryPress(200, 200) {
+		t.Fatal("HandleCanvasSecondaryPress far from guide returned true")
+	}
+	if got := ed.Guides2D().Horizontal; len(got) != 1 || got[0] != 200 {
+		t.Fatalf("off-guide secondary press altered guides: %v", got)
+	}
+}
+
+func TestAlignAndDistribute2DRejectedInViewMode3D(t *testing.T) {
+	ed := newTestEditor(t)
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{ID: "b", X: 80, Y: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{ID: "c", X: 140, Y: 100}); err != nil {
+		t.Fatal(err)
+	}
+	ed.SelectObjects([]string{"hero", "b", "c"})
+	ed.History.Clear()
+	ed.SetViewMode(editor.ViewMode3D)
+	before := saveYAML(t, ed)
+
+	if err := ed.AlignObjects2D(editor.AlignLeft); err == nil {
+		t.Fatal("AlignObjects2D succeeded in ViewMode3D, want error")
+	}
+	if err := ed.DistributeObjects2D(editor.DistributeHorizontal); err == nil {
+		t.Fatal("DistributeObjects2D succeeded in ViewMode3D, want error")
+	}
+	if ed.History.Len() != 0 {
+		t.Fatalf("3D-rejected align/distribute pushed %d history steps, want 0", ed.History.Len())
+	}
+	if !bytes.Equal(saveYAML(t, ed), before) {
+		t.Fatal("3D-rejected align/distribute mutated scene YAML")
+	}
+}
+
+func TestAlignAndDistribute2DChildUnderTransformedParentAndLayerFilters(t *testing.T) {
+	ed := newTestEditor(t)
+	// Parent with rotation (90°), negative X scale (-2), and non-uniform Y scale (3).
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "xformParent", X: 100, Y: 100,
+		Rotation: float32(math.Pi / 2),
+		ScaleX:   sceneformat.Float32(-2),
+		ScaleY:   sceneformat.Float32(3),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "nestedChild", X: 0, Y: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.ReparentObject("nestedChild", "xformParent", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.MoveObject("nestedChild", 10, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "farPeer", X: 220, Y: 60,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Object on locked layer "floor" must be skipped.
+	if _, err := ed.PlaceObject("floor", sceneformat.ObjectDoc{
+		ID: "lockedLayerObj", X: 300, Y: 50,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetLayerLocked("floor", true); err != nil {
+		t.Fatal(err)
+	}
+	// Hidden layer with an object must also be skipped.
+	if err := ed.AddLayer("hiddenLayer", sceneformat.SpaceWorld); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.PlaceObject("hiddenLayer", sceneformat.ObjectDoc{
+		ID: "hiddenLayerObj", X: 350, Y: 50,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ed.SetLayerVisible("hiddenLayer", false); err != nil {
+		t.Fatal(err)
+	}
+	ed.History.Clear()
+
+	// Select nestedChild itself (NOT xformParent!) plus hero, farPeer, and the locked/hidden layer objects.
+	ed.SelectObjects([]string{"hero", "nestedChild", "farPeer", "lockedLayerObj", "hiddenLayerObj"})
+	if err := ed.AlignObjects2D(editor.AlignLeft); err != nil {
+		t.Fatalf("AlignObjects2D: %v", err)
+	}
+	hMinX, _, _, _ := objectWorldBounds2D(t, ed, "hero")
+	cMinX, _, _, _ := objectWorldBounds2D(t, ed, "nestedChild")
+	fMinX, _, _, _ := objectWorldBounds2D(t, ed, "farPeer")
+	if !near(float32(hMinX), float32(cMinX), 1e-2) || !near(float32(hMinX), float32(fMinX), 1e-2) {
+		t.Fatalf("aligned minX mismatch: hero=%v nestedChild=%v farPeer=%v", hMinX, cMinX, fMinX)
+	}
+	if lo, _, _ := ed.FindObject("lockedLayerObj"); lo.X != 300 {
+		t.Fatalf("lockedLayerObj moved to X=%v, want 300", lo.X)
+	}
+	if ho, _, _ := ed.FindObject("hiddenLayerObj"); ho.X != 350 {
+		t.Fatalf("hiddenLayerObj moved to X=%v, want 350", ho.X)
+	}
+
+	// Undo, then distribute horizontally across hero, nestedChild, farPeer.
+	ed.Undo()
+	if err := ed.DistributeObjects2D(editor.DistributeHorizontal); err != nil {
+		t.Fatalf("DistributeObjects2D: %v", err)
+	}
+	hMinX, _, hMaxX, _ := objectWorldBounds2D(t, ed, "hero")
+	cMinX, _, cMaxX, _ := objectWorldBounds2D(t, ed, "nestedChild")
+	fMinX, _, fMaxX, _ := objectWorldBounds2D(t, ed, "farPeer")
+	_ = hMinX
+	_ = fMaxX
+	gap1 := cMinX - hMaxX
+	gap2 := fMinX - cMaxX
+	if !near(float32(gap1), float32(gap2), 1e-1) {
+		t.Fatalf("distributed gaps unequal with transformed child: gap1=%v gap2=%v (hero=[%v,%v] child=[%v,%v] far=[%v,%v])",
+			gap1, gap2, hMinX, hMaxX, cMinX, cMaxX, fMinX, fMaxX)
+	}
+	if lo, _, _ := ed.FindObject("lockedLayerObj"); lo.X != 300 {
+		t.Fatalf("lockedLayerObj moved during distribute to X=%v, want 300", lo.X)
+	}
+	if ho, _, _ := ed.FindObject("hiddenLayerObj"); ho.X != 350 {
+		t.Fatalf("hiddenLayerObj moved during distribute to X=%v, want 350", ho.X)
+	}
+}
+
+func TestScaleDrag2DSmartSnapRotatedNegativeKeepAspectAndRefused(t *testing.T) {
+	// 1. 90-degree rotated object: dragging Handle2DScaleE moves along world Y, so it snaps to horizontal guide
+	//    and NEVER emits a bogus vertical snap line on stationary X.
+	t.Run("rotated-90-scaleE", func(t *testing.T) {
+		ed := newTestEditor(t)
+		if err := ed.MoveObject("hero", 100, 100); err != nil {
+			t.Fatal(err)
+		}
+		if err := ed.RotateObject("hero", float32(math.Pi/2)); err != nil {
+			t.Fatal(err)
+		}
+		// At 90°, local +X maps to world +Y, so ScaleE handle starts at world (100, 108).
+		ed.AddGuide2D(editor.GuideVertical, 100)
+		ed.AddGuide2D(editor.GuideHorizontal, 140)
+		ed.SelectObject("hero")
+		ed.SetView2D(editor.View2D{X: 100, Y: 120, Zoom: 4})
+		ed.SetCanvasSize(640, 360)
+
+		ex, ey := ed.WorldToCanvas(100, 108)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
+			t.Fatalf("BeginDrag2D(90deg ScaleE) = %v, want Scale E", h)
+		}
+		tx, ty := ed.WorldToCanvas(100, 139.2)
+		ed.UpdateDrag2D(tx, ty, false)
+		lines := ed.ActiveSnapLines2D()
+		if len(lines) != 1 || lines[0].Axis != editor.GuideHorizontal || !near(lines[0].Coord, 140, 1e-2) {
+			t.Fatalf("90deg ScaleE ActiveSnapLines2D = %+v, want single GuideHorizontal@140", lines)
+		}
+		ed.EndDrag2D()
+		_, _, _, maxY := objectWorldBounds2D(t, ed, "hero")
+		if !near(float32(maxY), 140, 1e-2) {
+			t.Fatalf("90deg ScaleE snapped maxY = %v, want 140", maxY)
+		}
+	})
+
+	// 2. 45-degree rotated object: dragging Handle2DScaleE snaps the dragged handle's exact world X onto a vertical guide.
+	t.Run("rotated-45-scaleE", func(t *testing.T) {
+		ed := newTestEditor(t)
+		if err := ed.MoveObject("hero", 100, 100); err != nil {
+			t.Fatal(err)
+		}
+		if err := ed.RotateObject("hero", float32(math.Pi/4)); err != nil {
+			t.Fatal(err)
+		}
+		// At 45°, local (8, 0) maps to world (100 + 8*cos45, 100 + 8*sin45) ≈ (105.657, 105.657).
+		ed.AddGuide2D(editor.GuideVertical, 120)
+		ed.SelectObject("hero")
+		ed.SetView2D(editor.View2D{X: 110, Y: 110, Zoom: 4})
+		ed.SetCanvasSize(640, 360)
+
+		c45 := float32(8 * math.Cos(math.Pi/4))
+		ex, ey := ed.WorldToCanvas(100+c45, 100+c45)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
+			t.Fatalf("BeginDrag2D(45deg ScaleE) = %v, want Scale E", h)
+		}
+		tx, ty := ed.WorldToCanvas(119.3, 119.3)
+		ed.UpdateDrag2D(tx, ty, false)
+		lines := ed.ActiveSnapLines2D()
+		if len(lines) != 1 || lines[0].Axis != editor.GuideVertical || !near(lines[0].Coord, 120, 1e-2) {
+			t.Fatalf("45deg ScaleE ActiveSnapLines2D = %+v, want single GuideVertical@120", lines)
+		}
+		ed.EndDrag2D()
+		// Verify handle point (local +8, 0) landed exactly at world X = 120.
+		bo := ed.ActiveScene().Object("hero")
+		gotEdgeX := float64(bo.World.A)*8 + float64(bo.World.Tx)
+		if !near(float32(gotEdgeX), 120, 1e-2) {
+			t.Fatalf("45deg ScaleE actual handle world X = %v, want 120", gotEdgeX)
+		}
+	})
+
+	// 3. Negative scale (ScaleX = -1): dragging Handle2DScaleE snaps cleanly to a vertical guide.
+	t.Run("negative-scaleX", func(t *testing.T) {
+		ed := newTestEditor(t)
+		if err := ed.MoveObject("hero", 100, 100); err != nil {
+			t.Fatal(err)
+		}
+		if err := ed.ScaleObject("hero", -1, 1); err != nil {
+			t.Fatal(err)
+		}
+		// With ScaleX = -1, local +8 is at world X = 92.
+		ed.AddGuide2D(editor.GuideVertical, 70)
+		ed.SelectObject("hero")
+		ed.SetView2D(editor.View2D{X: 85, Y: 100, Zoom: 4})
+		ed.SetCanvasSize(640, 360)
+
+		ex, ey := ed.WorldToCanvas(92, 100)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
+			t.Fatalf("BeginDrag2D(neg ScaleE) = %v, want Scale E", h)
+		}
+		tx, ty := ed.WorldToCanvas(70.7, 100)
+		ed.UpdateDrag2D(tx, ty, false)
+		ed.EndDrag2D()
+		minX, _, _, _ := objectWorldBounds2D(t, ed, "hero")
+		if !near(float32(minX), 70, 1e-2) {
+			t.Fatalf("negative-scale ScaleE snapped minX = %v, want 70", minX)
+		}
+	})
+
+	// 4. keepAspect == true on corner handle: when both X and Y guides are within tolerance,
+	//    only the applied axis snap line is retained (discarded axis line is filtered out).
+	t.Run("keepAspect-filters-discarded-line", func(t *testing.T) {
+		ed := newTestEditor(t)
+		if err := ed.MoveObject("hero", 100, 100); err != nil {
+			t.Fatal(err)
+		}
+		// SE corner starts at (108, 108). Dragging uniformly to (120, 120):
+		// Put vertical guide at 120.2 (0.2 away -> winner) and horizontal guide at 121.1 (1.1 away -> within 1.5 tol, but discarded!).
+		ed.AddGuide2D(editor.GuideVertical, 120.2)
+		ed.AddGuide2D(editor.GuideHorizontal, 121.1)
+		ed.SelectObject("hero")
+		ed.SetView2D(editor.View2D{X: 110, Y: 110, Zoom: 4})
+		ed.SetCanvasSize(640, 360)
+
+		ex, ey := ed.WorldToCanvas(108, 108)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleSE {
+			t.Fatalf("BeginDrag2D(ScaleSE) = %v, want Scale SE", h)
+		}
+		tx, ty := ed.WorldToCanvas(120, 120)
+		ed.UpdateDrag2D(tx, ty, true)
+		lines := ed.ActiveSnapLines2D()
+		if len(lines) != 1 || lines[0].Axis != editor.GuideVertical || !near(lines[0].Coord, 120.2, 1e-2) {
+			t.Fatalf("keepAspect ActiveSnapLines2D = %+v, want only applied GuideVertical@120.2", lines)
+		}
+		ed.EndDrag2D()
+		_, _, maxX, maxY := objectWorldBounds2D(t, ed, "hero")
+		if !near(float32(maxX), 120.2, 1e-2) || !near(float32(maxY), 120.2, 1e-2) {
+			t.Fatalf("keepAspect bounds max = (%v, %v), want (120.2, 120.2)", maxX, maxY)
+		}
+	})
+
+	// 4b. Multi-object keepAspect == true on corner handle also retains only the applied axis snap line.
+	t.Run("keepAspect-multi-filters-discarded-line", func(t *testing.T) {
+		ed := newTestEditor(t)
+		if err := ed.MoveObject("hero", 90, 90); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+			ID: "mate", X: 110, Y: 110, OriginX: 8, OriginY: 8,
+			Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Combined outline [82, 118] x [82, 118], pivot (100, 100), SE corner (118, 118).
+		// Dragging uniformly toward (136, 136): vertical guide 136.2 wins, horizontal guide 137.1 is discarded.
+		ed.AddGuide2D(editor.GuideVertical, 136.2)
+		ed.AddGuide2D(editor.GuideHorizontal, 137.1)
+		ed.SelectObjects([]string{"hero", "mate"})
+		ed.SetView2D(editor.View2D{X: 110, Y: 110, Zoom: 4})
+		ed.SetCanvasSize(640, 360)
+
+		ex, ey := ed.WorldToCanvas(118, 118)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleSE {
+			t.Fatalf("BeginDrag2D(multi ScaleSE) = %v, want Scale SE", h)
+		}
+		tx, ty := ed.WorldToCanvas(136, 136)
+		ed.UpdateDrag2D(tx, ty, true)
+		lines := ed.ActiveSnapLines2D()
+		if len(lines) != 1 || lines[0].Axis != editor.GuideVertical || !near(lines[0].Coord, 136.2, 1e-2) {
+			t.Fatalf("multi keepAspect ActiveSnapLines2D = %+v, want only applied GuideVertical@136.2", lines)
+		}
+		ed.EndDrag2D()
+	})
+
+	// 5. Refused scale (shear on rotated child sprite OR zero scale) clears ActiveSnapLines2D in both single and multi drag.
+	t.Run("refused-scale-clears-snap-lines", func(t *testing.T) {
+		ed := newTestEditor(t)
+		if err := ed.MoveObject("hero", 100, 100); err != nil {
+			t.Fatal(err)
+		}
+		// Give hero a 45°-rotated sprite child so non-uniform scaling of hero is refused by checkTransformEdit (shear).
+		if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+			ID: "rotSpriteChild", X: 0, Y: 0, Rotation: float32(math.Pi / 4),
+			OriginX: 8, OriginY: 8,
+			Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ed.ReparentObject("rotSpriteChild", "hero", 0); err != nil {
+			t.Fatal(err)
+		}
+		ed.AddGuide2D(editor.GuideVertical, 120)
+		ed.SelectObject("hero")
+		ed.SetView2D(editor.View2D{X: 110, Y: 100, Zoom: 4})
+		ed.SetCanvasSize(640, 360)
+
+		ex, ey := ed.WorldToCanvas(108, 100)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
+			t.Fatalf("BeginDrag2D(ScaleE) = %v, want Scale E", h)
+		}
+		tx, ty := ed.WorldToCanvas(119.5, 100)
+		ed.UpdateDrag2D(tx, ty, false)
+		if got := ed.ActiveSnapLines2D(); len(got) != 0 {
+			t.Fatalf("refused single scale leaked ActiveSnapLines2D: %+v", got)
+		}
+		ed.CancelDrag2D()
+
+		// Multi-object scale refusal also clears ActiveSnapLines2D.
+		if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+			ID: "mate", X: 130, Y: 100, OriginX: 8, OriginY: 8,
+			Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ed.AddGuide2D(editor.GuideVertical, 160)
+		ed.SelectObjects([]string{"hero", "mate"})
+		// Combined outline X in [92, 138], Y in [92, 108]. ScaleE handle is at (138, 100).
+		ex, ey = ed.WorldToCanvas(138, 100)
+		if h := ed.BeginDrag2D(ex, ey); h != editor.Handle2DScaleE {
+			t.Fatalf("BeginDrag2D(multi ScaleE) = %v, want Scale E", h)
+		}
+		tx, ty = ed.WorldToCanvas(159.5, 100)
+		ed.UpdateDrag2D(tx, ty, false)
+		if got := ed.ActiveSnapLines2D(); len(got) != 0 {
+			t.Fatalf("refused multi scale leaked ActiveSnapLines2D: %+v", got)
+		}
+		ed.CancelDrag2D()
+	})
+}
+
+func TestMultiDrag2DAnchorMismatchAndCrossSpaceBounds(t *testing.T) {
+	ed := newTestEditor(t)
+	// Add a SpaceScreen layer with a HUD object at screen (20, 20).
+	if err := ed.AddLayer("hud", sceneformat.SpaceScreen); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ed.PlaceObject("hud", sceneformat.ObjectDoc{
+		ID: "hudObj", X: 20, Y: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Sibling on "actors" (SpaceWorld) at (120, 40) -> left edge 112.
+	if _, err := ed.PlaceObject("actors", sceneformat.ObjectDoc{
+		ID: "worldRef", X: 120, Y: 40, OriginX: 8, OriginY: 8,
+		Sprite: &sceneformat.SpriteRef{Atlas: "actors", Frame: "hero"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ed.SetSmartSnap(true)
+	ed.SetView2D(editor.View2D{X: 80, Y: 40, Zoom: 2})
+	ed.SetCanvasSize(640, 360)
+
+	// Select hero and hudObj with SelectedID == "hudObj" (SpaceScreen), then drag by clicking directly on hero (SpaceWorld).
+	// anchorID = "hero" != SelectedID ("hudObj").
+	ed.SelectObjects([]string{"hero", "hudObj"})
+	if ed.SelectedID != "hudObj" {
+		// Ensure SelectedID is hudObj (last in SelectObjects or ToggleSelectObject).
+		ed.SelectObject("hero")
+		ed.ToggleSelectObject("hudObj")
+	}
+	if ed.SelectedID != "hudObj" {
+		t.Fatalf("setup SelectedID = %q, want hudObj", ed.SelectedID)
+	}
+
+	// Click directly on hero at world (40, 40) -> sets anchorID="hero" (SpaceWorld, layer "actors").
+	hx, hy := ed.WorldToCanvas(40, 40)
+	if h := ed.BeginDrag2D(hx, hy); h != editor.Handle2DBody {
+		t.Fatalf("BeginDrag2D on hero body = %v, want Body", h)
+	}
+	// Drag hero so its right edge (hero.X + 8) approaches worldRef's left edge (112) => target hero.X = 104.
+	tx, ty := ed.WorldToCanvas(103, 40)
+	ed.UpdateDrag2D(tx, ty, false)
+	lines := ed.ActiveSnapLines2D()
+	if len(lines) == 0 || lines[0].TargetID != "worldRef" {
+		t.Fatalf("expected smart snap against worldRef on anchor layer, got %+v", lines)
+	}
+	ed.EndDrag2D()
+	hero, _, _ := ed.FindObject("hero")
+	if !near(hero.X, 104, 1e-2) {
+		t.Fatalf("hero.X after cross-space multi-drag snap = %v, want 104", hero.X)
+	}
+}
+
+func TestGuides2DMultiTabPersistenceDeduplicationAndCap(t *testing.T) {
+	ed, dir := openTestProject(t)
+	mainPath := ed.ScenePath
+	sceneYAML := saveYAML(t, ed)
+	secondPath := filepath.Join(dir, "scenes", "second.yaml")
+	if err := os.WriteFile(secondPath, sceneYAML, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Deduplication in AddGuide2D & SetGuide2D.
+	i0 := ed.AddGuide2D(editor.GuideHorizontal, 50)
+	iDup := ed.AddGuide2D(editor.GuideHorizontal, 50)
+	if i0 != 0 || iDup != 0 || len(ed.Guides2D().Horizontal) != 1 {
+		t.Fatalf("AddGuide2D duplicate: i0=%d iDup=%d guides=%v", i0, iDup, ed.Guides2D().Horizontal)
+	}
+	i1 := ed.AddGuide2D(editor.GuideHorizontal, 100)
+	if i1 != 1 {
+		t.Fatalf("second distinct guide idx = %d, want 1", i1)
+	}
+	// Moving guide 1 onto guide 0 coalesces them without leaving duplicates.
+	if !ed.SetGuide2D(editor.GuideHorizontal, 1, 50) {
+		t.Fatal("SetGuide2D coalescing returned false")
+	}
+	if got := ed.Guides2D().Horizontal; len(got) != 1 || got[0] != 50 {
+		t.Fatalf("guides after coalescing SetGuide2D = %v, want [50]", got)
+	}
+	ed.AddGuide2D(editor.GuideVertical, 75)
+
+	// Open second tab and add distinct guides there.
+	if err := ed.OpenFile(secondPath); err != nil {
+		t.Fatal(err)
+	}
+	ed.AddGuide2D(editor.GuideHorizontal, 240)
+	ed.AddGuide2D(editor.GuideVertical, 320)
+	if err := ed.SaveViewState(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload in a fresh Editor and verify both scenes retained their own distinct guides.
+	fresh, err := editor.New(nil, testResolver())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fresh.WaitForProblems)
+	if err := fresh.OpenProject(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.OpenScene(mainPath); err != nil {
+		t.Fatal(err)
+	}
+	gMain := fresh.Guides2D()
+	if len(gMain.Horizontal) != 1 || gMain.Horizontal[0] != 50 || len(gMain.Vertical) != 1 || gMain.Vertical[0] != 75 {
+		t.Fatalf("reloaded main guides = %+v, want H=[50] V=[75]", gMain)
+	}
+	if err := fresh.OpenScene("scenes/second.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	gSec := fresh.Guides2D()
+	if len(gSec.Horizontal) != 1 || gSec.Horizontal[0] != 240 || len(gSec.Vertical) != 1 || gSec.Vertical[0] != 320 {
+		t.Fatalf("reloaded second guides = %+v, want H=[240] V=[320]", gSec)
+	}
+
+	// Enforce MaxGuidesPerAxis2D cap in AddGuide2D.
+	fresh.ClearGuides2D()
+	for i := range editor.MaxGuidesPerAxis2D {
+		if idx := fresh.AddGuide2D(editor.GuideHorizontal, float32(i)); idx != i {
+			t.Fatalf("AddGuide2D(%d) = %d, want %d", i, idx, i)
+		}
+	}
+	if idx := fresh.AddGuide2D(editor.GuideHorizontal, float32(editor.MaxGuidesPerAxis2D+10)); idx != -1 {
+		t.Fatalf("AddGuide2D beyond MaxGuidesPerAxis2D = %d, want -1", idx)
+	}
+}
