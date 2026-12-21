@@ -140,12 +140,13 @@
       "type": "object",
       "properties": {
         "preset": {
-          "description": "Preset selects how the camera is constructed: custom (default), turntable, or minimap (orthographic top-down).",
+          "description": "Preset selects how the camera is constructed: custom (default), turntable, minimap (orthographic top-down), or scene (the scene file's active camera; orbit fields and interaction do not move it).",
           "type": "string",
           "enum": [
             "custom",
             "turntable",
-            "minimap"
+            "minimap",
+            "scene"
           ]
         },
         "target": {
@@ -160,7 +161,7 @@
           }
         },
         "distance": {
-          "description": "Distance is the initial distance from Target in perspective modes (or altitude above Target in minimap mode).",
+          "description": "Distance is the initial distance from Target in perspective modes (or altitude above Target in minimap mode, max(20, orthoHeight) when omitted).",
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "exclusiveMinimum": 0,

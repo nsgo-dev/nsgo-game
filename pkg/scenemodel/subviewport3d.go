@@ -53,7 +53,7 @@ type SubViewport3DOptions struct {
 	HDR bool
 	// Antialiasing optionally overrides Built.Environment.Antialiasing on the software ImageRenderer.
 	Antialiasing *render3d.AAMode
-	// CameraID optionally selects a named camera inside Built when SubViewport3DRenderConfig.Camera is nil.
+	// CameraID optionally selects a named camera inside Built when SubViewport3DRenderConfig.Camera is nil, which a SubViewport3D with Preset SubViewport3DPresetScene (screen camera.preset: scene) requests; empty uses the scene's active camera.
 	CameraID string
 	// Label optionally labels GPU resources created for hardware sub-viewport rendering.
 	Label string

@@ -16,11 +16,11 @@ import (
 // ScreenCamera3DDoc configures the initial 3D camera, turntable/orbit, or orthographic top-down minimap
 // preset on a viewport3d node in a *.screen.yaml document.
 type ScreenCamera3DDoc struct {
-	// Preset selects how the camera is constructed: custom (default), turntable, or minimap (orthographic top-down).
-	Preset string `yaml:"preset,omitempty" schema:"enum=custom|turntable|minimap"`
+	// Preset selects how the camera is constructed: custom (default), turntable, minimap (orthographic top-down), or scene (the scene file's active camera; orbit fields and interaction do not move it).
+	Preset string `yaml:"preset,omitempty" schema:"enum=custom|turntable|minimap|scene"`
 	// Target is the 3D world point [x, y, z] the camera looks at or orbits around.
 	Target *[3]float32 `yaml:"target,omitempty" schema:"minItems=3,maxItems=3"`
-	// Distance is the initial distance from Target in perspective modes (or altitude above Target in minimap mode).
+	// Distance is the initial distance from Target in perspective modes (or altitude above Target in minimap mode, max(20, orthoHeight) when omitted).
 	Distance float32 `yaml:"distance,omitempty" schema:"exclusiveMinimum=0"`
 	// MinDistance is the closest zoom distance allowed in perspective modes.
 	MinDistance float32 `yaml:"minDistance,omitempty" schema:"exclusiveMinimum=0"`
@@ -48,7 +48,7 @@ func validateScreenCamera3D(nodeID string, c *ScreenCamera3DDoc, fieldPath func(
 	}
 	if c.Preset != "" {
 		if _, ok := ParseSubViewport3DCameraPreset(c.Preset); !ok {
-			return loaderr.Errorf(fieldPath("camera", "preset"), "use one of custom, turntable, or minimap", "gameui: node %q camera has unknown preset %q", nodeID, c.Preset)
+			return loaderr.Errorf(fieldPath("camera", "preset"), "use one of custom, turntable, minimap, or scene", "gameui: node %q camera has unknown preset %q", nodeID, c.Preset)
 		}
 	}
 	if c.Target != nil {
@@ -236,6 +236,9 @@ func buildSubViewport3DNode(n ScreenNodeDoc, width float32, bgColor core.Color, 
 		}
 		if n.Camera.Far > 0 {
 			vp.Orbit.Far = n.Camera.Far
+		}
+		if vp.Preset == SubViewport3DPresetMinimap && n.Camera.Distance <= 0 {
+			vp.Orbit.Distance = minimapAltitude(vp.Orbit.effectiveOrthoHeight())
 		}
 		vp.Orbit.AutoRotateSpeed = n.Camera.AutoRotateSpeed
 	}
