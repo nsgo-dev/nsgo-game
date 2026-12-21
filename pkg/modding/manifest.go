@@ -15,6 +15,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/semver"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modsurface"
 	"github.com/nsgo-dev/nsgo-tsx/pkg/nsgopkg"
 	"go.yaml.in/yaml/v3"
 )
@@ -255,27 +256,7 @@ const (
 // ValidHostCapability reports whether name is a valid host capability name:
 // two or more dot-separated lower camel case ASCII segments (such as "inventory.read" or "editor.contextAction").
 func ValidHostCapability(name string) bool {
-	if len(name) == 0 || len(name) > 128 || !strings.Contains(name, ".") {
-		return false
-	}
-	for seg := range strings.SplitSeq(name, ".") {
-		if len(seg) == 0 {
-			return false
-		}
-		if seg[0] < 'a' || seg[0] > 'z' {
-			return false
-		}
-		for i := 1; i < len(seg); i++ {
-			c := seg[i]
-			isLower := c >= 'a' && c <= 'z'
-			isUpper := c >= 'A' && c <= 'Z'
-			isDigit := c >= '0' && c <= '9'
-			if !isLower && !isUpper && !isDigit {
-				return false
-			}
-		}
-	}
-	return true
+	return modsurface.ValidHostCapability(name)
 }
 
 // Target names the host a mod runs in: the running game or the editor. It is a version 2 manifest's target field.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/entities"
 	"github.com/nsgo-dev/nsgo-game/pkg/gameplugin"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding"
 	"github.com/nsgo-dev/nsgo-game/pkg/sceneformat"
 )
 
@@ -83,4 +84,51 @@ func ExampleInstall() {
 	// plugin: controls
 	// components: [health]
 	// ran: [controls.poll health.regen]
+}
+
+func ExampleInstall_modding() {
+	inventoryPlugin := gameplugin.Plugin{
+		Name: "inventory",
+		API:  gameplugin.APIVersion,
+		ModCapabilities: []modding.HostCapability{
+			{Name: "inventory.read", Doc: "Read player inventory counts."},
+		},
+		ModModules: []modding.ModModule{{
+			Name:       "example/inventory",
+			Capability: "inventory.read",
+			Funcs: map[string]any{
+				"countItem": func(item string) int { return len(item) },
+			},
+		}},
+		ModEvents: []modding.EventSpec{{
+			Name: "inventory.changed",
+			Payload: []modding.FieldSpec{
+				{Name: "item", Type: "string"},
+				{Name: "count", Type: "number"},
+			},
+		}},
+		ModPrefabs: []modding.PrefabSpec{{Name: "loot_chest"}},
+		ModState:   []modding.StateKeySpec{{Key: "inventory.gold", Type: "number", Writable: true}},
+	}
+
+	surface := modding.DefaultSurface("Example RPG", "0.1.0")
+	host := &gameplugin.Host{ModSurface: &surface}
+	if err := gameplugin.Install(host, inventoryPlugin); err != nil {
+		panic(err)
+	}
+	if err := surface.Validate(); err != nil {
+		panic(err)
+	}
+
+	fmt.Println("capabilities:", len(surface.HostCapabilities))
+	fmt.Println("modules:", surface.HostModules[0].Name)
+	fmt.Println("events:", surface.Events[0].Name)
+	fmt.Println("prefabs:", surface.Prefabs[0].Name)
+	fmt.Println("state:", surface.State[0].Key)
+	// Output:
+	// capabilities: 1
+	// modules: example/inventory
+	// events: inventory.changed
+	// prefabs: loot_chest
+	// state: inventory.gold
 }

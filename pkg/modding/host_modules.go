@@ -11,37 +11,17 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modsurface"
 	"github.com/nsgo-dev/nsgo-tsx/pkg/tsx"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
 // HostCapability defines a host-owned capability that mods can request in mod.yaml
 // and that gates host-registered TSX modules or individual host module functions.
-type HostCapability struct {
-	// Name is the canonical capability name in "<namespace>.<name>" form,
-	// using dot-separated lower camel case segments (such as "inventory.read").
-	Name string `yaml:"name" json:"name" schema:"required,minLength=1"`
-	// Doc describes what the capability permits, for display in player permission prompts.
-	Doc string `yaml:"doc,omitempty" json:"doc,omitempty"`
-}
+type HostCapability = modsurface.HostCapability
 
 // ModModule defines a host-registered TSX module importable by mods that hold its capability.
-type ModModule struct {
-	// Name is the JS/TS import specifier, such as "mygame/inventory".
-	// It must not be "game" or use NSGo's reserved "nsgo" prefix.
-	Name string
-	// Funcs maps exported JS function names to Go functions, as [tsx.RegisterFunctions] takes them.
-	// Functions receive the calling mod's *core.Scope as their first parameter (or after context.Context for async functions) and can look up the calling mod with [Caller].
-	Funcs map[string]any
-	// Capability is the declared host capability required to import this module, such as "inventory.read".
-	// Either Capability or Capabilities must be set.
-	Capability string
-	// Capabilities is an optional list of declared host capabilities for modules whose exports span multiple permissions.
-	// When set (with Capability empty), a mod may import the module when it holds at least one listed capability, and individual functions enforce their specific permission via [ModAPI.RequireHost].
-	Capabilities []string
-	// Doc optionally describes this module for generated TypeScript declarations and host UIs.
-	Doc string
-}
+type ModModule = modsurface.ModModule
 
 var (
 	contextType = reflect.TypeFor[context.Context]()
@@ -185,29 +165,7 @@ func buildHostTrampoline(modName, fnName string, trampType reflect.Type, scopeId
 }
 
 func validateModuleName(name string) error {
-	if name == "" || strings.TrimSpace(name) != name {
-		return fmt.Errorf("modding: invalid host module name %q", name)
-	}
-	if name == GameModule {
-		return fmt.Errorf("modding: host module name %q collides with built-in %q module", name, GameModule)
-	}
-	if name == "nsgo" || strings.HasPrefix(name, "nsgo/") || strings.HasPrefix(name, "nsgo:") {
-		return fmt.Errorf("modding: host module name %q uses reserved nsgo prefix", name)
-	}
-	if strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") {
-		return fmt.Errorf("modding: invalid host module name %q", name)
-	}
-	for _, r := range name {
-		if r <= 0x20 || r == 0x7f {
-			return fmt.Errorf("modding: invalid host module name %q", name)
-		}
-	}
-	for seg := range strings.SplitSeq(name, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return fmt.Errorf("modding: invalid host module name %q", name)
-		}
-	}
-	return nil
+	return modsurface.ValidateModuleName(name)
 }
 
 func bindHostModuleFuncs(mod ModModule) (*boundHostModule, error) {

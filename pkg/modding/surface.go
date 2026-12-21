@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/internal/semver"
 	"github.com/nsgo-dev/nsgo-game/pkg/loaderr"
+	"github.com/nsgo-dev/nsgo-game/pkg/modding/modsurface"
 	"github.com/nsgo-dev/nsgo/core"
 	"go.yaml.in/yaml/v3"
 )
@@ -88,35 +90,16 @@ type Surface struct {
 }
 
 // EventSpec describes one named event exposed by the host game.
-type EventSpec struct {
-	Name    string      `yaml:"name" json:"name" schema:"required,minLength=1"`
-	Doc     string      `yaml:"doc,omitempty" json:"doc,omitempty"`
-	Payload []FieldSpec `yaml:"payload,omitempty" json:"payload,omitempty"`
-}
+type EventSpec = modsurface.EventSpec
 
 // FieldSpec describes one typed field on an event payload or prefab props object.
-type FieldSpec struct {
-	Name     string `yaml:"name" json:"name" schema:"required,minLength=1"`
-	Type     string `yaml:"type" json:"type" schema:"required,minLength=1"`
-	Optional bool   `yaml:"optional,omitempty" json:"optional,omitempty"`
-	Doc      string `yaml:"doc,omitempty" json:"doc,omitempty"`
-}
+type FieldSpec = modsurface.FieldSpec
 
 // PrefabSpec describes one entity prefab spawnable via game.spawn.
-type PrefabSpec struct {
-	Name  string      `yaml:"name" json:"name" schema:"required,minLength=1"`
-	Doc   string      `yaml:"doc,omitempty" json:"doc,omitempty"`
-	Props []FieldSpec `yaml:"props,omitempty" json:"props,omitempty"`
-}
+type PrefabSpec = modsurface.PrefabSpec
 
 // StateKeySpec describes one key exposed through game.getState and optionally game.setState.
-type StateKeySpec struct {
-	Key      string `yaml:"key" json:"key" schema:"required,minLength=1"`
-	Type     string `yaml:"type" json:"type" schema:"required,minLength=1"`
-	Writable bool   `yaml:"writable,omitempty" json:"writable,omitempty"`
-	Default  any    `yaml:"default,omitempty" json:"default,omitempty"`
-	Doc      string `yaml:"doc,omitempty" json:"doc,omitempty"`
-}
+type StateKeySpec = modsurface.StateKeySpec
 
 // SoundSpec describes one sound asset playable via game.playSound.
 type SoundSpec struct {
@@ -218,6 +201,131 @@ func (s Surface) AllowedCapabilities() Capability {
 		return CapAll
 	}
 	return s.Capabilities
+}
+
+// ModSurfaceNames returns the capability, module, event, prefab, and state key identifiers
+// currently declared on s (including both HostModules and declarative Modules).
+func (s *Surface) ModSurfaceNames() modsurface.Names {
+	if s == nil {
+		return modsurface.Names{}
+	}
+	var out modsurface.Names
+	if len(s.HostCapabilities) > 0 {
+		out.HostCapabilities = make([]string, len(s.HostCapabilities))
+		for i, hc := range s.HostCapabilities {
+			out.HostCapabilities[i] = hc.Name
+		}
+	}
+	if len(s.HostModules) > 0 || len(s.Modules) > 0 {
+		seen := make(map[string]struct{}, len(s.HostModules)+len(s.Modules))
+		out.Modules = make([]string, 0, len(s.HostModules)+len(s.Modules))
+		for _, hm := range s.HostModules {
+			if _, ok := seen[hm.Name]; !ok {
+				seen[hm.Name] = struct{}{}
+				out.Modules = append(out.Modules, hm.Name)
+			}
+		}
+		for _, m := range s.Modules {
+			if _, ok := seen[m.Name]; !ok {
+				seen[m.Name] = struct{}{}
+				out.Modules = append(out.Modules, m.Name)
+			}
+		}
+	}
+	if len(s.Events) > 0 {
+		out.Events = make([]string, len(s.Events))
+		for i, ev := range s.Events {
+			out.Events[i] = ev.Name
+		}
+	}
+	if len(s.Prefabs) > 0 {
+		out.Prefabs = make([]string, len(s.Prefabs))
+		for i, pf := range s.Prefabs {
+			out.Prefabs[i] = pf.Name
+		}
+	}
+	if len(s.State) > 0 {
+		out.State = make([]string, len(s.State))
+		for i, st := range s.State {
+			out.State[i] = st.Key
+		}
+	}
+	return out
+}
+
+// StageModContributions validates merging c into a copy of s via [Surface.Validate] without
+// mutating s, and returns a commit function that applies the validated entries onto s in
+// deterministic order.
+func (s *Surface) StageModContributions(c modsurface.Contributions) (func(), error) {
+	if s == nil {
+		return nil, fmt.Errorf("%w: nil surface", ErrInvalidSurface)
+	}
+	if c.Empty() {
+		return func() {}, nil
+	}
+	if len(c.HostModules) > 0 && len(s.Modules) > 0 {
+		existingSpecs := make(map[string]struct{}, len(s.Modules))
+		for _, m := range s.Modules {
+			existingSpecs[m.Name] = struct{}{}
+		}
+		for _, hm := range c.HostModules {
+			if _, dup := existingSpecs[hm.Name]; dup {
+				return nil, fmt.Errorf("%w: duplicate module %q", ErrInvalidSurface, hm.Name)
+			}
+		}
+	}
+
+	staged := *s
+	if len(c.HostCapabilities) > 0 {
+		staged.HostCapabilities = append(slices.Clone(s.HostCapabilities), c.HostCapabilities...)
+	}
+	if len(c.HostModules) > 0 {
+		mods := slices.Clone(s.HostModules)
+		for _, m := range c.HostModules {
+			cp := m
+			cp.Funcs = maps.Clone(m.Funcs)
+			cp.Capabilities = slices.Clone(m.Capabilities)
+			mods = append(mods, cp)
+		}
+		staged.HostModules = mods
+	}
+	if len(c.Events) > 0 {
+		evs := slices.Clone(s.Events)
+		for _, ev := range c.Events {
+			cp := ev
+			cp.Payload = slices.Clone(ev.Payload)
+			evs = append(evs, cp)
+		}
+		staged.Events = evs
+	}
+	if len(c.Prefabs) > 0 {
+		pfs := slices.Clone(s.Prefabs)
+		for _, pf := range c.Prefabs {
+			cp := pf
+			cp.Props = slices.Clone(pf.Props)
+			pfs = append(pfs, cp)
+		}
+		staged.Prefabs = pfs
+	}
+	if len(c.State) > 0 {
+		staged.State = append(slices.Clone(s.State), c.State...)
+	}
+
+	valCopy := staged
+	if strings.TrimSpace(valCopy.Game) == "" {
+		valCopy.Game = "host"
+	}
+	if err := valCopy.Validate(); err != nil {
+		return nil, err
+	}
+
+	return func() {
+		s.HostCapabilities = staged.HostCapabilities
+		s.HostModules = staged.HostModules
+		s.Events = staged.Events
+		s.Prefabs = staged.Prefabs
+		s.State = staged.State
+	}, nil
 }
 
 // HandleSDKEnv checks [EnvModSDKOut] (`NSGO_MOD_SDK_OUT`). When non-empty, it

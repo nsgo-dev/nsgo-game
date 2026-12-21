@@ -4,7 +4,7 @@
 //
 // Because iOS and web targets link all native code at compile time, Go plugins are ordinary Go packages wired into a game project via go.mod. A plugin's runtime package exposes a constructor returning a [Plugin] value (conventionally func Plugin() gameplugin.Plugin), and the game installs every active plugin onto a [Host] with [Install].
 //
-// [Install] validates every plugin's [Plugin.API] against [APIVersion], refuses duplicate plugin names, and verifies that every contributed component, system, pixel effect, data table row type, and console command name is free before registering anything. Contributions are applied in deterministic order: plugins in argument order, slice contributions in declaration order, and map contributions in sorted key order.
+// [Install] validates every plugin's [Plugin.API] against [APIVersion], refuses duplicate plugin names, and verifies that every contributed component, system, pixel effect, data table row type, console command, resource kind, bus effect, and modding capability, module, event, prefab, or state key name is free before registering anything. Contributions are applied in deterministic order: plugins in argument order, slice contributions in declaration order, and map contributions in sorted key order.
 //
 // [Host.Scheduler] receives four standard stage anchor pairs ([StageInput], [StageUpdate], [StagePhysics], [StageLate]) added once per scheduler so third-party systems can attach to a stage without knowing the game's own system names. [Host.OnWorld] applies every installed plugin's [Plugin.Codecs] callback to each [entities.World] the game creates.
 //
