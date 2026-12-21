@@ -2229,7 +2229,7 @@ layers:
         components:
           joint3d: { version: 1, bodyA: a, bodyB: b, axisY: 1 }
 `
-	build := func(t *testing.T, joint map[string]any) error {
+	build := func(t *testing.T, joint map[string]any) (*sceneformat.PhysicsScene, error) {
 		t.Helper()
 		doc, err := sceneformat.ParseWith([]byte(scene), sceneformat.ParseOptions{
 			File:       "scenes/default_joint.scene.yaml",
@@ -2249,7 +2249,7 @@ layers:
 		if err == nil && ps.Joints3D["j"] == nil {
 			t.Fatalf("BuildPhysics built no joint for j")
 		}
-		return err
+		return ps, err
 	}
 
 	// Every kind added from the editor: all fields at their defaults, plus what the user must set for the kind.
@@ -2267,15 +2267,33 @@ layers:
 			case "pulley":
 				joint["pulleyAnchorA"] = [3]float64{0, 4, 0}
 				joint["pulleyAnchorB"] = [3]float64{2, 4, 0}
-				joint["anchorB"] = [3]float64{2, 0, 0}
 			case "path":
 				joint["pathPoints"] = [][3]float64{{2, 0, 0}, {2, 0, 3}}
 			}
-			if err := build(t, joint); err != nil {
+			ps, err := build(t, joint)
+			if err != nil {
 				t.Fatalf("BuildPhysics: %v", err)
+			}
+			if kind == "pulley" {
+				// The default anchorB [0, 0, 0] hangs rope B from bodyB's origin, as an omitted anchorB does, not from this object's origin.
+				got := ps.Joints3D["j"].(*physics3d.PulleyJoint)
+				assertVec3Near(t, "LocalAnchorB", got.LocalAnchorB, physics3d.Vec3{}, 1e-5)
+				if want := 4 + got.Ratio*4; math.Abs(float64(got.MaxLength-want)) > 1e-4 {
+					t.Fatalf("MaxLength = %v, want initial weighted length %v", got.MaxLength, want)
+				}
 			}
 		})
 	}
+
+	// A non-zero anchorB still attaches rope B at that point in this object's local space.
+	t.Run("pulley explicit anchorB", func(t *testing.T) {
+		ps, err := build(t, map[string]any{"version": 1, "kind": "pulley", "bodyA": "a", "bodyB": "b", "pulleyAnchorA": [3]float64{0, 4, 0}, "pulleyAnchorB": [3]float64{2, 4, 0}, "anchorB": [3]float64{2, 1, 0}})
+		if err != nil {
+			t.Fatalf("BuildPhysics: %v", err)
+		}
+		got := ps.Joints3D["j"].(*physics3d.PulleyJoint)
+		assertVec3Near(t, "LocalAnchorB", got.LocalAnchorB, physics3d.Vec3{Y: 1}, 1e-5)
+	})
 
 	// Fields that predate the new kinds are still ignored on kinds that do not read them.
 	for name, extra := range map[string]map[string]any{
@@ -2288,7 +2306,7 @@ layers:
 			for k, v := range extra {
 				joint[k] = v
 			}
-			if err := build(t, joint); err != nil {
+			if _, err := build(t, joint); err != nil {
 				t.Fatalf("BuildPhysics: %v", err)
 			}
 		})

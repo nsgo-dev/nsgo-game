@@ -1521,7 +1521,7 @@
           "minimum": 0
         },
         "anchorB": {
-          "description": "Optional attachment anchor [x, y, z] on bodyB in this object's local space for a pulley joint.",
+          "description": "Optional attachment anchor [x, y, z] on bodyB in this object's local space for a pulley joint (zero or omitted attaches at bodyB's origin).",
           "type": "array",
           "default": [
             0,
