@@ -104,6 +104,9 @@ func Joint3DComponent() ComponentType {
 			{Name: "driveStiffness", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Position/orientation drive spring stiffness (>= 0)."},
 			{Name: "driveDamping", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.5, Doc: "Position/orientation drive damping coefficient (>= 0)."},
 			{Name: "driveMax", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 1.0, Doc: "Maximum drive torque (hinge or swingTwist, N*m) or force (slider or path, N); 0 means unlimited."},
+			{Name: "planeX", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local swing plane axis X component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted."},
+			{Name: "planeY", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local swing plane axis Y component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted."},
+			{Name: "planeZ", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Local swing plane axis Z component (swingTwist), the axis swingMin1/swingMax1 limit rotation around; orthogonalised against the twist axis, derived from it when planeX/Y/Z are omitted."},
 			{Name: "swingMin1", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Lower swing limit around PlaneAxisA in radians (swingTwist)."},
 			{Name: "swingMax1", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Upper swing limit around PlaneAxisA in radians (swingTwist)."},
 			{Name: "swingMin2", Kind: FieldFloat, Default: 0.0, Step: 0.1, Doc: "Lower swing limit around TwistAxisA x PlaneAxisA in radians (swingTwist)."},
@@ -653,6 +656,25 @@ func resolveJoint3DComponent(objID string, raw any) (resolved map[string]any, ra
 	}
 
 	kind := resolved["kind"].(string)
+	if hasPlaneAxis(rawMap) {
+		if kind != "swingTwist" {
+			return nil, nil, "", "", &ComponentError{
+				Object:    objID,
+				Component: Joint3DComponentName,
+				Field:     "planeX",
+				Msg:       fmt.Sprintf("planeX/planeY/planeZ apply only to swingTwist joints, not %q (a sixDof frame follows the joint object's rotation)", kind),
+			}
+		}
+		if _, ok := swingPlaneAxis(resolved, hasAxis); !ok {
+			return nil, nil, "", "", &ComponentError{
+				Object:    objID,
+				Component: Joint3DComponentName,
+				Field:     "planeX",
+				Msg:       "plane axis must have non-zero length and must not be parallel to the twist axis",
+			}
+		}
+	}
+
 	if kind == "ball" && resolved["limits"].(bool) && maxV < 0 {
 		return nil, nil, "", "", &ComponentError{
 			Object:    objID,
@@ -786,6 +808,35 @@ func isJoint3DFieldDefault(v, def any) bool {
 		return len(pts) == 0
 	}
 	return v == def
+}
+
+// minSwingPlaneSin is the smallest sine of the angle between an authored swingTwist plane axis and its twist axis; anything closer to parallel leaves too little perpendicular component to orient the swing limits reliably in float32.
+const minSwingPlaneSin = 1e-3
+
+func hasPlaneAxis(rawMap map[string]any) bool {
+	return hasKey(rawMap, "planeX") || hasKey(rawMap, "planeY") || hasKey(rawMap, "planeZ")
+}
+
+// swingPlaneAxis returns the authored planeX/Y/Z orthogonalised against the twist axis (axisX/Y/Z, or +Y when hasAxis is false) and normalised, both in the joint object's local space. It reports false when the plane axis is zero or parallel to the twist axis.
+func swingPlaneAxis(resolved map[string]any, hasAxis bool) (physics3d.Vec3, bool) {
+	tx, ty, tz := 0.0, 1.0, 0.0
+	if hasAxis {
+		tx, ty, tz = resolved["axisX"].(float64), resolved["axisY"].(float64), resolved["axisZ"].(float64)
+		invLen := 1 / math.Sqrt(tx*tx+ty*ty+tz*tz)
+		tx, ty, tz = tx*invLen, ty*invLen, tz*invLen
+	}
+	px, py, pz := resolved["planeX"].(float64), resolved["planeY"].(float64), resolved["planeZ"].(float64)
+	pLen := math.Sqrt(px*px + py*py + pz*pz)
+	if pLen <= 1e-6 {
+		return physics3d.Vec3{}, false
+	}
+	d := px*tx + py*ty + pz*tz
+	px, py, pz = px-d*tx, py-d*ty, pz-d*tz
+	perpLen := math.Sqrt(px*px + py*py + pz*pz)
+	if perpLen <= minSwingPlaneSin*pLen {
+		return physics3d.Vec3{}, false
+	}
+	return physics3d.Vec3{X: float32(px / perpLen), Y: float32(py / perpLen), Z: float32(pz / perpLen)}, true
 }
 
 func (ps *PhysicsScene) buildJoint3D(bo *BuiltObject, world3D math3d.Transform) (physics3d.Joint3D, string, string, error) {
@@ -995,7 +1046,24 @@ func buildJoint3DFromBodies(bodies map[string]*physics3d.Body, o *ObjectDoc, wor
 
 	case "swingTwist":
 		axA, _ := resolveLocalAxes(physics3d.Vec3{Y: 1})
-		j := physics3d.NewSwingTwistJoint(bodyA, bodyB, localAnchorA, localAnchorB, axA)
+		var j *physics3d.SwingTwistJoint
+		if hasPlaneAxis(rawMap) {
+			// resolveJoint3DComponent has already rejected a zero or twist-parallel plane axis.
+			planeLocal, _ := swingPlaneAxis(resolved, hasAxis)
+			planeA := rotA.Conjugate().RotateVec(jointRot.RotateVec(planeLocal)).Norm()
+			j = &physics3d.SwingTwistJoint{
+				BodyA:        bodyA,
+				BodyB:        bodyB,
+				LocalAnchorA: localAnchorA,
+				LocalAnchorB: localAnchorB,
+				TwistAxisA:   axA,
+				PlaneAxisA:   planeA,
+			}
+			// TwistAngle aligns TwistAxisB and PlaneAxisB to the bodies' current poses, as NewSwingTwistJoint does, so the joint starts at zero swing and twist.
+			_ = j.TwistAngle()
+		} else {
+			j = physics3d.NewSwingTwistJoint(bodyA, bodyB, localAnchorA, localAnchorB, axA)
+		}
 		j.SwingMin1 = float32(resolved["swingMin1"].(float64))
 		j.SwingMax1 = float32(resolved["swingMax1"].(float64))
 		j.SwingMin2 = float32(resolved["swingMin2"].(float64))
