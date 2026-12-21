@@ -1025,6 +1025,58 @@ gizmo.DrawGizmo(d, cam.ViewProj(), viewportBounds, objPos, gizmoScale, render3d.
 
 Debug lines and gizmos clip at the near plane of a `[0, 1]` depth projection, which `math3d.Perspective` and `math3d.Ortho` produce. For an OpenGL-style `[-1, 1]` projection set `DebugDraw.DepthNO` and `Gizmo.DepthNO`, or call `ProjectSegmentNO`, so the near half of its depth range is not hidden. Each planar translate handle is drawn as the square that `PickAxis` tests. `DrawGizmo` allocates nothing; to read the segments yourself without allocating, reuse a slice with `gizmo.AppendSegments(buf[:0], objPos, gizmoScale, mode)`.
 
+### 3D inspection helpers, GPU depth-tested debug lines, infinite grid, and `ViewHelper`
+
+`DebugDraw` includes zero-steady-state-allocation inspection primitives that ignore degenerate or non-finite inputs cleanly:
+
+- **Geometry**: `Arrow(origin, dir, length, headLength, headRadius, color)`, `OBB(center, halfExtents, rotation, color)`, `Plane(origin, normal, size, color)`, `PolarGrid(center, radius, radials, circles, color)`.
+- **Lights, probes, and cameras**: `DirectionalLight`, `SpotLight` (inner/outer cones and range rings), `PointLight`, `RectAreaLight` (rectangle frame and emission normal arrow), `ReflectionProbe` (capture origin marker and parallax AABB), and `CameraFrustum` (near-plane emphasis and camera-up triangle for both forward-Z and reversed-Z projections, alongside `Frustum`).
+- **Rigs and meshes**: `Skeleton(worldJointMatrices, parents, color)` / `SkeletonFrom(src, color)` (tapered bone octahedra and joint ticks), `VertexNormals(mesh, worldMat, length, color)` (inverse-transpose normal matrix for non-uniform scale), and `VertexTangents(mesh, worldMat, length, color)`.
+
+To render `DebugDraw` lines directly inside a `gpu.RenderPass` with scene depth testing, use `DebugLineRenderer`:
+
+```go
+dbgGPU, err := render3d.NewDebugLineRenderer(cx, dev, camBuf.Layout(), render3d.DebugLineRendererOptions{
+	ColorFormat: dev.SurfaceFormat(),
+	DepthFormat: gpu.FormatDepth24Plus,
+	DepthMode:   render3d.DebugDepthXRay, // occluded segments dimmed to XRayAlpha (default 0.28)
+	ReversedZ:   cam.Projection.ReversedZ,
+})
+// Per frame inside the 3D render pass:
+_ = dbgGPU.Upload(&dbg)
+_ = dbgGPU.Draw(pass, camBuf.BindGroup())
+```
+
+`DebugDepthTest` occludes hidden segments against the scene depth buffer, `DebugDepthXRay` draws visible segments at full brightness and occluded segments at `XRayAlpha`, and `DebugDepthAlways` disables depth occlusion. Pipelines are cached per `(ColorFormat, DepthFormat, SampleCount, ReversedZ, DepthMode)` combination and released by `Close()`.
+
+`InfiniteGrid` renders an analytical `fwidth` anti-aliased infinite XZ ground plane inside a `gpu.RenderPass` with major/minor subdivisions, highlighted X/Z axes, smooth horizon distance and grazing-angle fade, and exact clip-space depth testing for forward-Z and reversed-Z depth buffers:
+
+```go
+grid, err := render3d.NewInfiniteGrid(cx, dev, camBuf.Layout(), render3d.InfiniteGridOptions{
+	MinorStep:   1,
+	MajorEvery:  10,
+	FadeStart:   25,
+	FadeEnd:     100,
+	ReversedZ:   cam.Projection.ReversedZ,
+	ColorFormat: dev.SurfaceFormat(),
+	DepthFormat: gpu.FormatDepth24Plus,
+})
+grid.Draw(pass, camBuf.BindGroup())
+```
+
+`ViewHelper` draws an interactive corner orientation triad (`+X/-X/+Y/-Y/+Z/-Z`) into `*core.Drawing` sorted back-to-front by view depth, hit-tests pointer positions front-to-back, and snaps or slerps a camera smoothly to any cardinal orientation (`TargetRotation`, `TargetForwardUp`, `StartSnap`, `Update`):
+
+```go
+vh := render3d.NewViewHelper(render3d.ViewHelperConfig{Size: 96, Margin: 12, Corner: render3d.ViewHelperTopRight})
+vh.Draw(d, cam.Rot, viewportBounds)
+if axis := vh.HitTest(pointerX, pointerY); axis != render3d.ViewAxisNone {
+	vh.StartSnap(cam.Rot, axis, 0.25)
+}
+if rot, active := vh.Update(dt); active {
+	cam.Rot = rot
+}
+```
+
 ## Billboards and ribbon trails
 
 A `Billboard` is a quad that turns toward the camera, and a `Trail` is a ribbon through a moving object's recent positions that twists about its centerline to face the viewer. Both take a `CameraBasis`, the camera's position and unit axes, built from matrices or filled from a `scene3d.Camera`:

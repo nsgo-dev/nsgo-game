@@ -30,9 +30,14 @@
 //
 // # Developer Tools (#286–#289)
 //
-//   - Debug drawing & performance (#286): [DebugDraw] records 3D wireframe
-//     primitives (lines, AABBs, spheres, rays, axes, grids, frustums) and
-//     projects them with near-plane clipping into [*core.Drawing];
+//   - Debug drawing & performance (#286, #4298): [DebugDraw] records 3D wireframe
+//     primitives (lines, AABBs, OBBs, arrows, planes, spheres, rays, axes, grids,
+//     polar grids, light/probe/camera frustum helpers, skeletons, vertex normals,
+//     and vertex tangents) and projects them with near-plane clipping into
+//     [*core.Drawing]; [DebugLineRenderer] draws them depth-tested (occluded,
+//     dimmed X-ray, or always-on-top) on the GPU; [InfiniteGrid] renders an
+//     analytical anti-aliased fading XZ grid; [ViewHelper] renders an interactive
+//     corner orientation triad with pointer hit-testing and camera snap slerp;
 //     [FrameProfiler] tracks rolling frame-time and draw-call metrics.
 //   - Gizmos & wireframes (#287): [Gizmo] generates 3D translate/rotate/scale
 //     handles, performs ray-based axis picking, computes constrained drag
