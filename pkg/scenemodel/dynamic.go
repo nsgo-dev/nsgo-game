@@ -109,6 +109,9 @@ type materialResKey struct {
 	features materialFeatureKey
 	// lobeMaps are the keys of the sheen, subsurface and thickness textures Renderer samples (lobeTextures).
 	lobeMaps [lobeTexCount]textureResKey
+	// clearcoatMaps and clearcoatNormalScale keep materials differing only in clearcoat textures or coat normal scale apart.
+	clearcoatMaps        [clearcoatTexCount]textureResKey
+	clearcoatNormalScale uint32
 }
 
 type textureResKey struct {
@@ -193,6 +196,16 @@ func makeMaterialResKey(b *Built, mk materialKey, localID uint32, mat *Material)
 			k.lobeMaps[i] = makeTextureResKey(t, false)
 		}
 	}
+	for i, t := range clearcoatMapTextures(mat) {
+		if t != nil {
+			k.clearcoatMaps[i] = makeTextureResKey(t, false)
+		}
+	}
+	if mat.Clearcoat > 0 && mat.ClearcoatNormalTexture != nil {
+		if scale := effectiveNormalScale(mat.ClearcoatNormalScale); scale != 0 {
+			k.clearcoatNormalScale = math.Float32bits(scale)
+		}
+	}
 	return k
 }
 
@@ -265,11 +278,15 @@ type sharedMaterial struct {
 	featureGroup       *gpu.BindGroup
 	featureNormalGroup *gpu.BindGroup
 	// lobeMaps is the sheen, subsurface and thickness map array of a material drawn with the lobe-mapped feature pipelines, nil otherwise; featureGroup and featureNormalGroup then bind it.
-	lobeMaps     *lobeMapArray
-	outlineBuf   *gpu.Buffer
-	outlineGroup *gpu.BindGroup
-	tex          *sharedTexture // nil when using r.white
-	sampler      *sharedSampler // nil when using r.defaultSampler
+	lobeMaps *lobeMapArray
+	// clearcoatMaps is the linear clearcoat factor/roughness/normal map array of a material drawn with the clearcoat-mapped lit pipelines, nil otherwise; clearcoatGroup and clearcoatNormalGroup bind it.
+	clearcoatMaps        *clearcoatMapArray
+	clearcoatGroup       *gpu.BindGroup
+	clearcoatNormalGroup *gpu.BindGroup
+	outlineBuf           *gpu.Buffer
+	outlineGroup         *gpu.BindGroup
+	tex                  *sharedTexture // nil when using r.white
+	sampler              *sharedSampler // nil when using r.defaultSampler
 	// maps are the metallic-roughness, occlusion and emissive textures and samplers, each nil when using r.white and r.defaultSampler.
 	maps         [materialMapCount]sharedMaterialMap
 	roughSrc     *Texture // source MetallicRoughnessTexture or RoughnessTexture, uploaded lazily when SSR runs
@@ -1698,6 +1715,23 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 			r.failMaterial(sm, bindErr)
 			continue
 		}
+		if bindErr = r.bindMaterialClearcoat(sm); bindErr != nil {
+			_ = bg.Close()
+			if sm.normal != nil && sm.normal.group != nil {
+				_ = sm.normal.group.Close()
+				sm.normal.group = nil
+			}
+			if sm.featureGroup != nil {
+				_ = sm.featureGroup.Close()
+				sm.featureGroup = nil
+			}
+			if sm.featureNormalGroup != nil {
+				_ = sm.featureNormalGroup.Close()
+				sm.featureNormalGroup = nil
+			}
+			r.failMaterial(sm, bindErr)
+			continue
+		}
 		var outlineBG *gpu.BindGroup
 		if sm.outlineBuf != nil {
 			outlineBG, bindErr = r.createOutlineMaterialGroup(sm)
@@ -1714,6 +1748,14 @@ func (r *Renderer) onTextureUploaded(st *sharedTexture, gt *render3d.GPUTexture,
 				if sm.featureNormalGroup != nil {
 					_ = sm.featureNormalGroup.Close()
 					sm.featureNormalGroup = nil
+				}
+				if sm.clearcoatGroup != nil {
+					_ = sm.clearcoatGroup.Close()
+					sm.clearcoatGroup = nil
+				}
+				if sm.clearcoatNormalGroup != nil {
+					_ = sm.clearcoatNormalGroup.Close()
+					sm.clearcoatNormalGroup = nil
 				}
 				r.failMaterial(sm, bindErr)
 				continue
@@ -1979,6 +2021,23 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 
+	if drawsClearcoatMaps(mat) {
+		if sm.clearcoatMaps, err = r.createClearcoatMaps(obj, mat); err != nil {
+			if sm.featureBuf != nil {
+				_ = sm.featureBuf.Close()
+				sm.featureBuf = nil
+			}
+			if sm.outlineBuf != nil {
+				_ = sm.outlineBuf.Close()
+				sm.outlineBuf = nil
+			}
+			r.releaseNormalMap(sm.normal)
+			sm.normal = nil
+			r.releaseMaterialTextures(sm)
+			return 0, false, err
+		}
+	}
+
 	slot = r.allocMatSlot()
 	sm.slot = slot
 	sm.roughSrc = roughSrc
@@ -2013,6 +2072,11 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 			_ = bg.Close()
 		}
 	}
+	if err == nil {
+		if err = r.bindMaterialClearcoat(sm); err != nil {
+			_ = bg.Close()
+		}
+	}
 	var outlineBG *gpu.BindGroup
 	if err == nil && sm.outlineBuf != nil {
 		if outlineBG, err = r.createOutlineMaterialGroup(sm); err != nil {
@@ -2020,6 +2084,14 @@ func (r *Renderer) acquireMaterial(obj string, key materialResKey, mat *Material
 		}
 	}
 	if err != nil {
+		if sm.clearcoatGroup != nil {
+			_ = sm.clearcoatGroup.Close()
+			sm.clearcoatGroup = nil
+		}
+		if sm.clearcoatNormalGroup != nil {
+			_ = sm.clearcoatNormalGroup.Close()
+			sm.clearcoatNormalGroup = nil
+		}
 		if sm.featureGroup != nil {
 			_ = sm.featureGroup.Close()
 			sm.featureGroup = nil
@@ -2137,6 +2209,7 @@ func (r *Renderer) releaseMaterialTextures(sm *sharedMaterial) {
 	r.releaseMaterialMap(&sm.trans)
 	r.releaseMaterialMap(&sm.outlineMap)
 	r.releaseLobeMaps(sm)
+	r.releaseClearcoatMaps(sm)
 }
 
 // releaseMaterialMap releases mm's texture and sampler.
@@ -2388,6 +2461,14 @@ func (r *Renderer) releaseMaterial(slot uint32) {
 	if sm.featureNormalGroup != nil {
 		_ = sm.featureNormalGroup.Close()
 		sm.featureNormalGroup = nil
+	}
+	if sm.clearcoatGroup != nil {
+		_ = sm.clearcoatGroup.Close()
+		sm.clearcoatGroup = nil
+	}
+	if sm.clearcoatNormalGroup != nil {
+		_ = sm.clearcoatNormalGroup.Close()
+		sm.clearcoatNormalGroup = nil
 	}
 	if sm.featureBuf != nil {
 		_ = sm.featureBuf.Close()

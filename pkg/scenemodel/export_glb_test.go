@@ -718,9 +718,19 @@ layers:
 		t.Fatalf("FullMaps sampler wrap = (%d, %d), want ClampToEdge", samp.WrapS, samp.WrapT)
 	}
 
-	// Material 1: KtxOnly — base color texture not embedded (KTX2 skipped).
-	if loaded.Materials[1].BaseColorTexture != nil {
-		t.Fatal("KtxOnly unexpectedly exported a baseColorTexture")
+	// Material 1: KtxOnly — base color texture embedded via KHR_texture_basisu.
+	if loaded.Materials[1].BaseColorTexture == nil {
+		t.Fatal("KtxOnly missing exported KHR_texture_basisu baseColorTexture")
+	}
+	ktxTex := loaded.Textures[loaded.Materials[1].BaseColorTexture.TextureIndex]
+	if ktxTex.Source != -1 || ktxTex.BasisSource < 0 {
+		t.Fatalf("KtxOnly texture = %+v, want Source=-1 and BasisSource>=0", ktxTex)
+	}
+	if gotKTX, err := loaded.ImageKTX2(ktxTex.BasisSource); err != nil || !bytes.Equal(gotKTX, ktxBytes) {
+		t.Fatalf("KtxOnly ImageKTX2 err=%v len=%d, want %d bytes matching source", err, len(gotKTX), len(ktxBytes))
+	}
+	if !slices.Contains(loaded.ExtensionsUsed, "KHR_texture_basisu") || !slices.Contains(loaded.ExtensionsRequired, "KHR_texture_basisu") {
+		t.Fatalf("extensionsUsed=%v extensionsRequired=%v, want KHR_texture_basisu in both", loaded.ExtensionsUsed, loaded.ExtensionsRequired)
 	}
 
 	// Material 3: mask_tri — AlphaMask with alphaCutoff 0.35, plus TANGENT and COLOR_0 on its mesh.
@@ -742,7 +752,6 @@ layers:
 		skippedKinds[s.Kind]++
 	}
 	for _, wantKind := range []string{
-		"ktx2_texture",
 		"shader_material",
 		"camera",
 		"light",
@@ -752,6 +761,7 @@ layers:
 		}
 	}
 	for _, unexpectedKind := range []string{
+		"ktx2_texture",
 		"normal_texture",
 		"metallic_roughness_texture",
 		"occlusion_texture",
@@ -1215,9 +1225,9 @@ layers:
 	if len(loaded.Materials) != 4 {
 		t.Fatalf("materials = %d, want 4", len(loaded.Materials))
 	}
-	// Images: albedo, orm (shared for MR+occ), normal, emissive, split MR, raw_rough composed into MR, occ_only = 7 unique images.
-	if len(loaded.Images) != 7 {
-		t.Fatalf("images = %d, want 7 (ORM shared across MR and occlusion)", len(loaded.Images))
+	// Images: albedo, orm (shared for MR+occ), normal, emissive, split MR, ktx ORM (shared for MR+occ), raw_rough composed into MR, occ_only = 8 unique images.
+	if len(loaded.Images) != 8 {
+		t.Fatalf("images = %d, want 8 (ORM and KTX2 ORM each shared across MR and occlusion)", len(loaded.Images))
 	}
 	if report.Textures != len(loaded.Textures) {
 		t.Fatalf("report.Textures = %d, want %d", report.Textures, len(loaded.Textures))
@@ -1280,10 +1290,20 @@ layers:
 	}
 	checkTexPixel("split_mr", m1.MetallicRoughnessTexture, color.NRGBA{R: 255, G: roughnessColor.R, B: metallicColor.R, A: 255})
 
-	// Verify Material 2 (KtxORM): no exported textures, single deduplicated ktx2_texture skip.
+	// Verify Material 2 (KtxORM): shared KHR_texture_basisu texture across MR and occlusion, no ktx2_texture skip.
 	m2 := loaded.Materials[2]
-	if m2.MetallicRoughnessTexture != nil || m2.OcclusionTexture != nil {
-		t.Fatalf("KtxORM unexpectedly exported textures: %+v", m2)
+	if m2.MetallicRoughnessTexture == nil || m2.OcclusionTexture == nil {
+		t.Fatalf("KtxORM missing exported KHR_texture_basisu textures: %+v", m2)
+	}
+	if m2.MetallicRoughnessTexture.TextureIndex != m2.OcclusionTexture.TextureIndex {
+		t.Fatalf("KtxORM MR tex %d != occlusion tex %d, want shared KHR_texture_basisu texture", m2.MetallicRoughnessTexture.TextureIndex, m2.OcclusionTexture.TextureIndex)
+	}
+	ktxORMTex := loaded.Textures[m2.MetallicRoughnessTexture.TextureIndex]
+	if ktxORMTex.Source != -1 || ktxORMTex.BasisSource < 0 {
+		t.Fatalf("KtxORM texture = %+v, want Source=-1 BasisSource>=0", ktxORMTex)
+	}
+	if gotKTX, err := loaded.ImageKTX2(ktxORMTex.BasisSource); err != nil || !bytes.Equal(gotKTX, ktxORM) {
+		t.Fatalf("KtxORM ImageKTX2 err=%v len=%d, want %d bytes matching source", err, len(gotKTX), len(ktxORM))
 	}
 
 	// Verify Material 3 (custom_occ): OcclusionStrength 0.45 and standalone RoughnessTexture composed into a metallic-roughness map (red channel as roughness in green, metalness left to metallicFactor).
@@ -1297,18 +1317,9 @@ layers:
 	}
 	checkTexPixel("raw_rough_mr", m3.MetallicRoughnessTexture, color.NRGBA{R: 255, G: occOnlyColor.R, B: 255, A: 255})
 
-	// Verify report.Skipped: exactly one ktx2_texture (for shared KTX2 ORM).
-	var ktxSkips int
-	for _, s := range report.Skipped {
-		switch s.Kind {
-		case "ktx2_texture":
-			ktxSkips++
-		default:
-			t.Errorf("unexpected skipped entry: %+v", s)
-		}
-	}
-	if ktxSkips != 1 {
-		t.Fatalf("skipped ktx2 count = %d, want 1 (got %+v)", ktxSkips, report.Skipped)
+	// Verify report.Skipped: empty because KTX2 textures are now embedded via KHR_texture_basisu.
+	if len(report.Skipped) != 0 {
+		t.Fatalf("report.Skipped = %+v, want none", report.Skipped)
 	}
 
 	// Verify glTF 2.0 JSON invariants: image bufferViews omit target, bufferViews are 4-byte aligned.

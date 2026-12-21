@@ -166,6 +166,14 @@ type Material struct {
 	Metallic, Roughness float32
 	// Clearcoat and ClearcoatRoughness are the KHR_materials_clearcoat coating intensity and perceptual roughness, from 0 to 1; zero Clearcoat disables the coat.
 	Clearcoat, ClearcoatRoughness float32
+	// ClearcoatTexture is glTF's clearcoatTexture, a linear image whose red channel multiplies Clearcoat, or nil for none.
+	ClearcoatTexture *Texture
+	// ClearcoatRoughnessTexture is glTF's clearcoatRoughnessTexture, a linear image whose green channel multiplies ClearcoatRoughness, or nil for none.
+	ClearcoatRoughnessTexture *Texture
+	// ClearcoatNormalTexture is glTF's clearcoatNormalTexture, a tangent-space normal map that perturbs only the clearcoat layer, or nil for none.
+	ClearcoatNormalTexture *Texture
+	// ClearcoatNormalScale scales ClearcoatNormalTexture's X and Y, as glTF's clearcoatNormalTexture.scale; it is 0 when ClearcoatNormalTexture is nil.
+	ClearcoatNormalScale float32
 	// Transmission is the optical transmission factor from 0 (opaque) to 1 (fully transmissive), multiplied by TransmissionTexture's red channel when present. Renderer draws it on lit surfaces only; an Unlit surface ignores it.
 	Transmission float32
 	// IOR is the dielectric index of refraction; 0 uses render3d.DefaultMaterialIOR (1.5), as render3d does, which is also what a glTF KHR_materials_ior of 0 draws as.
@@ -216,6 +224,10 @@ type Material struct {
 	NoDepthTest bool
 	// UVTransform scales and offsets the texture coordinates every texture is sampled at (uv * Scale + Offset), as a material file's uv block sets it; Renderer applies it per draw, so parts that share a mesh keep sharing it. The zero value is the identity.
 	UVTransform render3d.UVTransform
+	// UVRotation is an optional counter-clockwise UV rotation in radians written to KHR_texture_transform by ExportGLB; zero means no rotation.
+	UVRotation float32
+	// UVTexCoord is an optional non-negative UV set index written as KHR_texture_transform.texCoord by ExportGLB when non-zero; zero uses TEXCOORD_0.
+	UVTexCoord int
 	// Shader is non-nil when the material comes from a material file with a custom .wgsl or .kage shader; Renderer draws it through render3d.CustomMaterial instead of the built-in PBR pipeline. It is a pointer so Material stays comparable.
 	Shader *CustomShader
 	// Triplanar projects the material's textures along the three object-space axes (YZ, XZ, XY) blended by normal weights instead of reading mesh UVs, using UVTransform as repeats per object-space meter and post-scale offset. Lightmapped parts do not use it.
@@ -2865,10 +2877,6 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				}
 			}
 		}
-		if gm.Clearcoat != nil {
-			m.Clearcoat = gm.Clearcoat.Factor
-			m.ClearcoatRoughness = gm.Clearcoat.RoughnessFactor
-		}
 		lobeTexture := func(ref *gltf.TextureRef, dst **Texture, slot string) error {
 			if ref == nil {
 				return nil
@@ -2878,6 +2886,22 @@ func (g *gltfObject) gltfMaterial(mi int) (Material, uint32, materialKey, error)
 				return fmt.Errorf("material %d (%q) %s: %w", mi, gm.Name, slot, err)
 			}
 			return nil
+		}
+		if gm.Clearcoat != nil {
+			m.Clearcoat = gm.Clearcoat.Factor
+			m.ClearcoatRoughness = gm.Clearcoat.RoughnessFactor
+			if err := lobeTexture(gm.Clearcoat.Texture, &m.ClearcoatTexture, "clearcoat texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if err := lobeTexture(gm.Clearcoat.RoughnessTexture, &m.ClearcoatRoughnessTexture, "clearcoat roughness texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if err := lobeTexture(gm.Clearcoat.NormalTexture, &m.ClearcoatNormalTexture, "clearcoat normal texture"); err != nil {
+				return Material{}, 0, materialKey{}, err
+			}
+			if gm.Clearcoat.NormalTexture != nil {
+				m.ClearcoatNormalScale = gm.Clearcoat.NormalTexture.Scale
+			}
 		}
 		if sh := gm.Sheen; sh != nil {
 			m.Sheen = render3d.SheenFeature{Color: [3]float32{sh.ColorFactor.X, sh.ColorFactor.Y, sh.ColorFactor.Z}, Roughness: sh.RoughnessFactor}

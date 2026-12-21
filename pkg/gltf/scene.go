@@ -9,9 +9,10 @@ import (
 
 // Scene represents a glTF 2.0 scene with its root node indices.
 type Scene struct {
-	Name   string
-	Roots  []int
-	Extras json.RawMessage
+	Name       string
+	Roots      []int
+	Extras     json.RawMessage
+	Extensions map[string]json.RawMessage
 }
 
 // Node represents a node in the glTF 2.0 scene graph.

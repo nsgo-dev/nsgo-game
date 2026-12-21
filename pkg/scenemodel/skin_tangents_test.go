@@ -39,7 +39,7 @@ func normalMappedQuadDoc(t *testing.T, skinned bool, rot math3d.Quat, scale math
 		Buffers:     []gltf.Buffer{{ByteLength: normalPNG.Len(), Data: normalPNG.Bytes()}},
 		BufferViews: []gltf.BufferView{{Buffer: 0, ByteLength: normalPNG.Len()}},
 		Images:      []gltf.Image{{MimeType: "image/png", BufferView: 0}},
-		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1}},
+		Textures:    []gltf.Texture{{Source: 0, Sampler: -1, BasisSource: -1, WebPSource: -1}},
 		Materials: []gltf.Material{{
 			Name:            "Tilted",
 			BaseColorFactor: math3d.Vec4{X: 1, Y: 1, Z: 1, W: 1},

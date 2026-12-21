@@ -112,8 +112,37 @@ layers:
 		t.Errorf("MaterialFromFile clearcoat = (%v, %v), want (0.75, 0.12)", fromFile.Clearcoat, fromFile.ClearcoatRoughness)
 	}
 
-	// 2. Official Khronos TextureTransformMultiTest.gltf with KHR_materials_clearcoat.
-	khronosRoot := filepath.Join("..", "gltf", "testdata", "khronos")
+	// 2. Official Khronos TextureTransformMultiTest.gltf with KHR_materials_clearcoat and its maps.
+	khronosRoot := filepath.Join("..", "gltf", "testdata", "khronos", "TextureTransformMultiTest", "glTF")
+	ttmtGLTF, err := os.ReadFile(filepath.Join(khronosRoot, "TextureTransformMultiTest.gltf"))
+	if err != nil {
+		t.Fatalf("read TextureTransformMultiTest.gltf: %v", err)
+	}
+	ttmtBin, err := os.ReadFile(filepath.Join(khronosRoot, "TextureTransformMultiTest.bin"))
+	if err != nil {
+		t.Fatalf("read TextureTransformMultiTest.bin: %v", err)
+	}
+	stubPNG := func(c color.NRGBA) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+		for y := range 2 {
+			for x := range 2 {
+				img.SetNRGBA(x, y, c)
+			}
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	khronosFS := fstest.MapFS{
+		"TextureTransformMultiTest/glTF/TextureTransformMultiTest.gltf": {Data: ttmtGLTF},
+		"TextureTransformMultiTest/glTF/TextureTransformMultiTest.bin":  {Data: ttmtBin},
+		"TextureTransformMultiTest/glTF/TestMap.png":                    {Data: stubPNG(color.NRGBA{R: 200, G: 100, B: 50, A: 255})},
+		"TextureTransformMultiTest/glTF/TestMap-1.png":                  {Data: stubPNG(color.NRGBA{R: 50, G: 180, B: 50, A: 255})},
+		"TextureTransformMultiTest/glTF/TestMap_Normal.png":             {Data: stubPNG(color.NRGBA{R: 128, G: 128, B: 255, A: 255})},
+		"TextureTransformMultiTest/glTF/TTMT_Labels.png":                {Data: stubPNG(color.NRGBA{R: 255, G: 255, B: 255, A: 255})},
+	}
 	khronosScene := &sceneformat.SceneDoc{
 		Version: sceneformat.CurrentVersion,
 		Layers: []sceneformat.LayerDoc{{
@@ -121,10 +150,11 @@ layers:
 			Objects: []sceneformat.ObjectDoc{
 				{ID: "cc_uv0", Model: "TextureTransformMultiTest/glTF/TextureTransformMultiTest.gltf", ModelNode: "ClearcoatUV0"},
 				{ID: "cc_rough_uv0", Model: "TextureTransformMultiTest/glTF/TextureTransformMultiTest.gltf", ModelNode: "ClearcoatRoughUV0"},
+				{ID: "cc_normal_uv0", Model: "TextureTransformMultiTest/glTF/TextureTransformMultiTest.gltf", ModelNode: "ClearcoatNormalUV0"},
 			},
 		}},
 	}
-	kBuilt, err := scenemodel.Build(khronosScene, scene3d.NewScene().Root(), scenemodel.NewAssets(os.DirFS(khronosRoot)))
+	kBuilt, err := scenemodel.Build(khronosScene, scene3d.NewScene().Root(), scenemodel.NewAssets(khronosFS))
 	if err != nil {
 		t.Fatalf("scenemodel.Build Khronos TextureTransformMultiTest: %v", err)
 	}
@@ -132,11 +162,14 @@ layers:
 	for _, d := range kBuilt.Drawables {
 		kByID[d.Object] = d.Parts[0].Material
 	}
-	if m := kByID["cc_uv0"]; m.Clearcoat != 1 || math.Abs(float64(m.ClearcoatRoughness-0.03)) > 1e-4 {
-		t.Errorf("Khronos ClearcoatUV0 = (Clearcoat=%v, ClearcoatRoughness=%v), want (1, ~0.03)", m.Clearcoat, m.ClearcoatRoughness)
+	if m := kByID["cc_uv0"]; m.Clearcoat != 1 || math.Abs(float64(m.ClearcoatRoughness-0.03)) > 1e-4 || m.ClearcoatTexture == nil {
+		t.Errorf("Khronos ClearcoatUV0 = (Clearcoat=%v, ClearcoatRoughness=%v, ClearcoatTexture=%v), want (1, ~0.03, non-nil)", m.Clearcoat, m.ClearcoatRoughness, m.ClearcoatTexture)
 	}
-	if m := kByID["cc_rough_uv0"]; m.Clearcoat != 1 || m.ClearcoatRoughness != 1 {
-		t.Errorf("Khronos ClearcoatRoughUV0 = (Clearcoat=%v, ClearcoatRoughness=%v), want (1, 1)", m.Clearcoat, m.ClearcoatRoughness)
+	if m := kByID["cc_rough_uv0"]; m.Clearcoat != 1 || m.ClearcoatRoughness != 1 || m.ClearcoatRoughnessTexture == nil {
+		t.Errorf("Khronos ClearcoatRoughUV0 = (Clearcoat=%v, ClearcoatRoughness=%v, ClearcoatRoughnessTexture=%v), want (1, 1, non-nil)", m.Clearcoat, m.ClearcoatRoughness, m.ClearcoatRoughnessTexture)
+	}
+	if m := kByID["cc_normal_uv0"]; m.Clearcoat != 1 || m.ClearcoatNormalTexture == nil || m.ClearcoatNormalScale != 1 {
+		t.Errorf("Khronos ClearcoatNormalUV0 = (Clearcoat=%v, ClearcoatNormalTexture=%v, Scale=%v), want (1, non-nil, 1)", m.Clearcoat, m.ClearcoatNormalTexture, m.ClearcoatNormalScale)
 	}
 
 	// 3. A glTF material without KHR_materials_clearcoat keeps 0 for both fields.
@@ -1115,5 +1148,160 @@ layers:
 	uncoated, coated := render("0"), render("1")
 	if coated <= uncoated+30 {
 		t.Errorf("coated sphere under an area light peaks at luma %.1f, uncoated at %.1f, want the coat to add more than 30", coated, uncoated)
+	}
+}
+
+// TestClearcoatMapsModulateRendering verifies that Renderer samples ClearcoatTexture,
+// ClearcoatRoughnessTexture, and ClearcoatNormalTexture on the software GPU.
+func TestClearcoatMapsModulateRendering(t *testing.T) {
+	const (
+		width  = 96
+		height = 96
+	)
+	const sceneYAML = `version: 4
+name: ClearcoatMaps
+layers:
+  - name: main
+    objects:
+      - id: sun
+        rotX: -0.7
+        rotY: 0.45
+        light:
+          kind: directional
+          intensity: 4
+      - id: cam
+        posZ: 3.2
+        camera:
+          fov: 35
+          current: true
+      - id: ball
+        mesh: sphere
+        material: materials/ball.material.yaml
+`
+	const matYAML = "type: material\nversion: 1\nname: Ball\nbaseColor: '#000000'\nmetallic: 0\nroughness: 1\nclearcoat: 1\nclearcoatRoughness: 0.05\n"
+
+	renderWith := func(configure func(m *scenemodel.Material)) *image.RGBA {
+		t.Helper()
+		doc, err := sceneformat.Parse([]byte(sceneYAML))
+		if err != nil {
+			t.Fatal(err)
+		}
+		scene := scene3d.NewScene()
+		built, err := scenemodel.Build(doc, scene.Root(), scenemodel.NewAssets(fstest.MapFS{
+			"materials/ball.material.yaml": {Data: []byte(matYAML)},
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range built.Drawables {
+			if d.Object == "ball" {
+				for pi := range d.Parts {
+					configure(&d.Parts[pi].Material)
+					if d.Parts[pi].Material.ClearcoatNormalTexture != nil && len(d.Parts[pi].Mesh.Tangents) == 0 {
+						if err := d.Parts[pi].Mesh.GenerateMikkTSpaceTangents(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+		}
+		cam, ok := built.ActiveCamera(float32(width) / float32(height))
+		if !ok || cam == nil {
+			t.Fatal("scene has no active camera")
+		}
+		sr := gpu.NewSoftwareRenderer(width, height, gpu.FormatDepth24Plus)
+		defer sr.Close()
+		dev := sr.Device()
+		r, err := scenemodel.NewRenderer(nil, dev, built, scenemodel.RendererOptions{
+			Label:       "clearcoat-maps",
+			DepthFormat: gpu.FormatDepth24Plus,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = r.Close() }()
+		r.SetViewport(float32(width), float32(height))
+		if _, err := r.PrepareScene(cam); err != nil {
+			t.Fatal(err)
+		}
+		enc := dev.BeginEncoder()
+		pass := enc.BeginRenderPass(gpu.RenderPassDesc{
+			ColorAttachments: []gpu.ColorAttachment{{
+				LoadOp:     gpu.LoadClear,
+				StoreOp:    gpu.StoreStore,
+				ClearColor: core.RGB(0x000000),
+			}},
+			DepthStencil: &gpu.DepthStencilAttachment{
+				DepthLoadOp:  gpu.LoadClear,
+				DepthStoreOp: gpu.StoreDiscard,
+				ClearDepth:   1,
+			},
+		})
+		r.Draw(pass)
+		pass.End()
+		dev.Submit(enc.Finish())
+		sr.WaitIdle()
+		if err := sr.LastError(); err != nil {
+			t.Fatalf("software renderer: %v", err)
+		}
+		out := image.NewRGBA(sr.Image().Bounds())
+		copy(out.Pix, sr.Image().Pix)
+		return out
+	}
+
+	peakAndPos := func(img *image.RGBA) (best float64, bx, by int) {
+		for y := range height {
+			for x := range width {
+				if l := clearcoatLuma(img.RGBAAt(x, y)); l > best {
+					best, bx, by = l, x, y
+				}
+			}
+		}
+		return best, bx, by
+	}
+
+	solidTex := func(name string, c color.NRGBA) *scenemodel.Texture {
+		return &scenemodel.Texture{Name: name, Image: solidNRGBAImage(4, 4, c), Sampler: render3d.SamplerLinearRepeat()}
+	}
+
+	// 1. ClearcoatTexture = 0 suppresses the coat highlight completely.
+	fullCoat := renderWith(func(m *scenemodel.Material) {
+		m.ClearcoatTexture = solidTex("cc_full", color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+	})
+	zeroCoat := renderWith(func(m *scenemodel.Material) {
+		m.ClearcoatTexture = solidTex("cc_zero", color.NRGBA{R: 0, G: 255, B: 255, A: 255})
+	})
+	fullPeak, fullX, fullY := peakAndPos(fullCoat)
+	zeroPeak, _, _ := peakAndPos(zeroCoat)
+	if fullPeak <= zeroPeak+40 {
+		t.Fatalf("ClearcoatTexture peak luma: full=%.1f vs zero=%.1f, want full > zero+40", fullPeak, zeroPeak)
+	}
+
+	// 2. ClearcoatRoughnessTexture green channel modulates roughness (rough coat has lower specular peak than sharp coat).
+	sharpCoat := renderWith(func(m *scenemodel.Material) {
+		m.ClearcoatRoughness = 1
+		m.ClearcoatRoughnessTexture = solidTex("cc_sharp", color.NRGBA{R: 255, G: 12, B: 255, A: 255})
+	})
+	roughCoat := renderWith(func(m *scenemodel.Material) {
+		m.ClearcoatRoughness = 1
+		m.ClearcoatRoughnessTexture = solidTex("cc_rough", color.NRGBA{R: 0, G: 255, B: 0, A: 255})
+	})
+	sharpPeak, _, _ := peakAndPos(sharpCoat)
+	roughPeak, _, _ := peakAndPos(roughCoat)
+	if sharpPeak <= roughPeak+30 {
+		t.Fatalf("ClearcoatRoughnessTexture peak luma: sharp=%.1f vs rough=%.1f, want sharp > rough+30", sharpPeak, roughPeak)
+	}
+
+	// 3. Tilted ClearcoatNormalTexture shifts the coat highlight away from the unperturbed peak.
+	tiltedCoat := renderWith(func(m *scenemodel.Material) {
+		m.ClearcoatNormalTexture = solidTex("cc_tilt", color.NRGBA{R: 245, G: 128, B: 165, A: 255})
+		m.ClearcoatNormalScale = 1
+	})
+	tiltedPeak, tiltX, tiltY := peakAndPos(tiltedCoat)
+	if tiltedPeak < 30 {
+		t.Fatalf("tilted ClearcoatNormalTexture peak luma = %.1f, want visible highlight >= 30", tiltedPeak)
+	}
+	if math.Abs(float64(tiltX-fullX))+math.Abs(float64(tiltY-fullY)) < 3 {
+		t.Fatalf("ClearcoatNormalTexture did not move highlight: tilted=(%d,%d) vs full=(%d,%d)", tiltX, tiltY, fullX, fullY)
 	}
 }

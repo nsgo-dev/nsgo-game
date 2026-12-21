@@ -12,7 +12,7 @@ Status: implemented
 - `validateExportMaterial` refuses a clearcoat or coat roughness outside [0, 1] and an IOR that is neither 0 nor at least 1, which `gltf.Load` would reject on re-import.
 - Every other `Material` setting `Renderer` draws and glTF cannot carry is a row in `droppedMaterialProperties` (`export_glb.go`): a material file key (`shading: toon`, `outline`, `rim`, `backlight`, `anisotropy`, `heightMap`, `uv.triplanar`, `alpha.hash`, `blend`, `cull: front`, `depth.write`, `depth.test`) and a predicate. A material that sets one gets `ExportSkipped{Kind: "material_property", Target: <exported material name>, Detail: <key>}`. A new material property adds a row until the exporter writes it, and a property the exporter learns to write leaves the table.
 - A predicate fires only where `Renderer` would draw the setting: toon only on lit, non-transmissive parts without a custom shader; rim, backlight, anisotropy and parallax also not on toon parts (and parallax not on triplanar ones), as their `Material` field docs say. Custom shader materials stay one `shader_material` entry.
-- `Material` carries no clearcoat textures (`Build` reads only the glTF clearcoat factors), so none are written.
+- Clearcoat textures (`clearcoatTexture`, `clearcoatRoughnessTexture`, `clearcoatNormalTexture`) were later added in [glTF WebP, IOR, BasisU, clearcoat maps, and XMP](2026-12-21-gltf-webp-ior-basisu-xmp.md).
 
 ## Alternatives considered
 
@@ -23,7 +23,7 @@ Status: implemented
 ## Consequences
 
 - **Benefits**: clearcoat and IOR survive `ExportGLB` and `Build` of the result; callers get one `material_property` entry per dropped setting and exported material, so Kiln can drop its own material comparison.
-- **Costs and known limits**: materials whose clearcoat or IOR is out of range, which a material file already refuses, now fail export instead of exporting silently without them. Clearcoat textures from glTF models are still dropped at `Build`, before export sees them.
+- **Costs and known limits**: materials whose clearcoat or IOR is out of range, which a material file already refuses, now fail export instead of exporting silently without them. Clearcoat textures from glTF models are now preserved per [glTF WebP, IOR, BasisU, clearcoat maps, and XMP](2026-12-21-gltf-webp-ior-basisu-xmp.md).
 
 ## Verification
 

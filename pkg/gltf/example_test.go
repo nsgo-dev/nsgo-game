@@ -183,3 +183,50 @@ func ExampleDocument_MaterialForVariant() {
 	// Default
 	// NightMat
 }
+
+// KHR_xmp_json_ld declares JSON-LD metadata packets at the document root and attaches them by index to assets, scenes, nodes, meshes, materials, images, and animations.
+func ExampleDocument_AssetXMP() {
+	raw := `{
+		"asset": {
+			"version": "2.0",
+			"extensions": {"KHR_xmp_json_ld": {"packet": 0}}
+		},
+		"extensionsUsed": ["KHR_xmp_json_ld"],
+		"extensions": {
+			"KHR_xmp_json_ld": {
+				"packets": [{
+					"@context": {"dc": "http://purl.org/dc/elements/1.1/"},
+					"dc:title": {"@value": "Lantern"}
+				}]
+			}
+		}
+	}`
+	doc, err := gltf.Load([]byte(raw), nil)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	pkt, err := doc.AssetXMP()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	title, _ := pkt.String("dc:title")
+	ns, _ := pkt.NamespaceURI("dc")
+	fmt.Println(title)
+	fmt.Println(ns)
+	// Output:
+	// Lantern
+	// http://purl.org/dc/elements/1.1/
+}
+
+// ImageIndex selects KHR_texture_basisu ahead of EXT_texture_webp ahead of the core PNG/JPEG source.
+func ExampleTexture_ImageIndex() {
+	tex := gltf.Texture{Source: 0, WebPSource: 1, BasisSource: -1}
+	fmt.Println(tex.ImageIndex())
+	tex.BasisSource = 2
+	fmt.Println(tex.ImageIndex())
+	// Output:
+	// 1
+	// 2
+}
