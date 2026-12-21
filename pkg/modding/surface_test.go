@@ -334,6 +334,29 @@ func TestSurfaceStageModContributionsAndNames(t *testing.T) {
 		t.Fatalf("Surface mutated after failed staging: %+v", paired.HostModules)
 	}
 
+	// A binding that disagrees with the declared spec it pairs with must fail without mutating the surface, whether staged or set directly.
+	mismatched := map[string]modding.ModModule{
+		"other capability": {Name: "dungeon/inventory", Capability: "inventory.write", Funcs: map[string]any{"countItem": func() int { return 0 }}},
+		"extra capability": {Name: "dungeon/inventory", Capabilities: []string{"inventory.read", "inventory.write"}, Funcs: map[string]any{"countItem": func() int { return 0 }}},
+		"missing export":   {Name: "dungeon/inventory", Capability: "inventory.read", Funcs: map[string]any{"cnt": func() int { return 0 }}},
+	}
+	for name, bad := range mismatched {
+		t.Run(name, func(t *testing.T) {
+			surf := testGameSurface()
+			surf.HostCapabilities = append(surf.HostCapabilities, modding.HostCapability{Name: "inventory.write"})
+			if _, err := surf.StageModContributions(modsurface.Contributions{HostModules: []modding.ModModule{bad}}); !errors.Is(err, modding.ErrInvalidSurface) {
+				t.Fatalf("StageModContributions(%s) = %v, want ErrInvalidSurface", name, err)
+			}
+			if len(surf.HostModules) != 0 {
+				t.Fatalf("Surface mutated after failed staging: %+v", surf.HostModules)
+			}
+			surf.HostModules = []modding.ModModule{bad}
+			if err := surf.Validate(); !errors.Is(err, modding.ErrInvalidSurface) {
+				t.Fatalf("Validate(%s) = %v, want ErrInvalidSurface", name, err)
+			}
+		})
+	}
+
 	// Staging a typed-nil function export must fail without mutating s.
 	var typedNilFn func() int
 	_, err = s.StageModContributions(modsurface.Contributions{

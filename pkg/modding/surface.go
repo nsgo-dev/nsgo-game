@@ -536,6 +536,9 @@ func (s Surface) Validate() error {
 		}); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidSurface, err)
 		}
+		if err := validateModuleBindings(s.Modules, s.HostModules); err != nil {
+			return err
+		}
 	}
 
 	if s.SampleMod != nil {
@@ -700,6 +703,43 @@ func normalizeYAMLValue(v any) any {
 	default:
 		return v
 	}
+}
+
+// validateModuleBindings refuses a HostModules binding that disagrees with the same-named declarative ModuleSpec, because modkit.yaml and the SDK publish the spec while the Manager enforces the binding: both must require the same capabilities, and the binding must register every export the spec lists.
+func validateModuleBindings(specs []ModuleSpec, bindings []ModModule) error {
+	if len(specs) == 0 {
+		return nil
+	}
+	byName := make(map[string]ModModule, len(bindings))
+	for _, hm := range bindings {
+		byName[hm.Name] = hm
+	}
+	for i, m := range specs {
+		hm, ok := byName[m.Name]
+		if !ok {
+			continue
+		}
+		specCaps, bindCaps := moduleCapabilitySet(m.Capability, m.Capabilities), moduleCapabilitySet(hm.Capability, hm.Capabilities)
+		if !slices.Equal(specCaps, bindCaps) {
+			return loaderr.Errorf(fmt.Sprintf("modules[%d].capability", i), "require the same capabilities in the module spec and its HostModules binding", "%w: module %q spec requires capabilities %v but its binding requires %v", ErrInvalidSurface, m.Name, specCaps, bindCaps)
+		}
+		for _, export := range m.Exports {
+			if _, ok := hm.Funcs[export]; !ok {
+				return loaderr.Errorf(fmt.Sprintf("modules[%d].exports", i), "register every spec export in the HostModules binding's Funcs", "%w: module %q spec exports %q but its binding does not register it", ErrInvalidSurface, m.Name, export)
+			}
+		}
+	}
+	return nil
+}
+
+// moduleCapabilitySet returns the sorted capabilities a module requires, whichever of Capability or Capabilities sets them.
+func moduleCapabilitySet(capability string, capabilities []string) []string {
+	if capability != "" {
+		return []string{capability}
+	}
+	out := slices.Clone(capabilities)
+	slices.Sort(out)
+	return out
 }
 
 // normalizedModules merges declarative Modules with metadata derived from HostModules.
