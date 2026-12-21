@@ -1045,6 +1045,58 @@ gizmo.DrawGizmo(d, cam.ViewProj(), viewportBounds, objPos, gizmoScale, render3d.
 
 调试线框和操作柄按 `[0, 1]` 深度投影的近平面裁剪，`math3d.Perspective` 和 `math3d.Ortho` 生成的就是这种投影。使用 OpenGL 风格的 `[-1, 1]` 投影时，设置 `DebugDraw.DepthNO` 和 `Gizmo.DepthNO`，或改用 `ProjectSegmentNO`，避免其深度范围的近半段被隐藏。每个平面平移手柄都绘制成 `PickAxis` 实际测试的那个正方形。`DrawGizmo` 不分配内存；需要自己读取线段且不分配时，用 `gizmo.AppendSegments(buf[:0], objPos, gizmoScale, mode)` 复用切片。
 
+### 3D 检查辅助器、GPU 深度测试调试线、无限渐隐网格与 `ViewHelper`
+
+`DebugDraw` 提供稳态零分配的场景检查图元，对退化或非有限输入安全静默跳过：
+
+- **几何辅助**：`Arrow(origin, dir, length, headLength, headRadius, color)`、`OBB(center, halfExtents, rotation, color)`、`Plane(origin, normal, size, color)`、`PolarGrid(center, radius, radials, circles, color)`。
+- **光源、探针与相机**：`DirectionalLight`、`SpotLight`（内外锥与衰减环）、`PointLight`、`RectAreaLight`（矩形边框与出射法线箭头）、`ReflectionProbe`（采样原点标记与视差 AABB），以及 `CameraFrustum`（同时兼容正向 Z 与反向 Z 的近平面高亮和相机上方指示三角形，保留原有 `Frustum`）。
+- **骨骼与网格**：`Skeleton(worldJointMatrices, parents, color)` / `SkeletonFrom(src, color)`（锥形骨骼八面体与关节十字标记）、`VertexNormals(mesh, worldMat, length, color)`（使用逆转置法线矩阵以在非均匀缩放下保持法线垂直）以及 `VertexTangents(mesh, worldMat, length, color)`。
+
+若要在 `gpu.RenderPass` 中结合场景深度缓冲直接渲染 `DebugDraw` 线段，使用 `DebugLineRenderer`：
+
+```go
+dbgGPU, err := render3d.NewDebugLineRenderer(cx, dev, camBuf.Layout(), render3d.DebugLineRendererOptions{
+	ColorFormat: dev.SurfaceFormat(),
+	DepthFormat: gpu.FormatDepth24Plus,
+	DepthMode:   render3d.DebugDepthXRay, // 被遮挡线段按 XRayAlpha（默认 0.28）变暗显示
+	ReversedZ:   cam.Projection.ReversedZ,
+})
+// 每帧在 3D 渲染通道中：
+_ = dbgGPU.Upload(&dbg)
+_ = dbgGPU.Draw(pass, camBuf.BindGroup())
+```
+
+`DebugDepthTest` 按场景深度遮挡线段，`DebugDepthXRay` 以全亮度绘制可见部分、以 `XRayAlpha` 绘制被遮挡部分，`DebugDepthAlways` 关闭深度遮挡。管线按 `(ColorFormat, DepthFormat, SampleCount, ReversedZ, DepthMode)` 缓存，并在 `Close()` 时统一释放。
+
+`InfiniteGrid` 在 `gpu.RenderPass` 中通过解析式 `fwidth` 抗锯齿绘制无限渐隐 XZ 地面网格，支持主/次刻度、X/Z 轴高亮、地平线距离与掠射角平滑淡出，并在正向 Z 与反向 Z 深度缓冲下保持精确深度相交：
+
+```go
+grid, err := render3d.NewInfiniteGrid(cx, dev, camBuf.Layout(), render3d.InfiniteGridOptions{
+	MinorStep:   1,
+	MajorEvery:  10,
+	FadeStart:   25,
+	FadeEnd:     100,
+	ReversedZ:   cam.Projection.ReversedZ,
+	ColorFormat: dev.SurfaceFormat(),
+	DepthFormat: gpu.FormatDepth24Plus,
+})
+grid.Draw(pass, camBuf.BindGroup())
+```
+
+`ViewHelper` 在视口角落向 `*core.Drawing` 绘制按视空间深度由远及近排序的交互式方向三轴（`+X/-X/+Y/-Y/+Z/-Z`），支持由近及远命中检测与标准六视图平滑球面插值切换（`TargetRotation`、`TargetForwardUp`、`StartSnap`、`Update`）：
+
+```go
+vh := render3d.NewViewHelper(render3d.ViewHelperConfig{Size: 96, Margin: 12, Corner: render3d.ViewHelperTopRight})
+vh.Draw(d, cam.Rot, viewportBounds)
+if axis := vh.HitTest(pointerX, pointerY); axis != render3d.ViewAxisNone {
+	vh.StartSnap(cam.Rot, axis, 0.25)
+}
+if rot, active := vh.Update(dt); active {
+	cam.Rot = rot
+}
+```
+
 ## 公告板与条带拖尾
 
 `Billboard` 是转向相机的四边形，`Trail` 是穿过运动物体最近位置的条带，会绕自身中心线扭转以面向观察者。两者都接收 `CameraBasis`，即相机的位置与单位坐标轴，可由矩阵构建，也可从 `scene3d.Camera` 填入：
