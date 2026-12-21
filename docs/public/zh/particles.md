@@ -110,7 +110,7 @@ sparks.Burst(24) // 立即发射，最多到 MaxParticles 上限
 
 设置 `Overflow`（`overflow: drop|killOldest`）可控制达到 `MaxParticles` 时的溢出策略：`OverflowDrop`（默认）在满员时丢弃新粒子，而 `OverflowKillOldest` 会静默回收最老的存活粒子腾出空间，不触发死亡事件或死亡子发射器。若需在不移动发射器的情况下按需覆盖单次发射参数，可调用 `Emitter.Emit(count, EmitParams{...})`（或 3D 的 `Emitter3D.Emit` / `GPUEmitter3D.Emit` / `SimulatedEmitter3D.Emit` 配合 `EmitParams3D`），按次覆盖位置（`HasPosition`）、速度（`HasVelocity`）、`Color`、`Size` 或 `Lifetime`，同时遵守 `Shape`、`MaxParticles`/`Overflow`、层级预算与 `ReduceFlashes`。
 
-对于频闪式粒子发射器，可将 `assist.ReduceFlashes` 接入 `Emitter.ReduceFlashes`（或 `Emitter3D.ReduceFlashes`）：当其返回 true 时，定时爆发和手动 `Burst` 在任意滚动的一秒模拟时间内最多触发 `MaxReducedBurstsPerSecond`（3）次，粒子透明度限制在 `ReducedFlashAlpha`（0.25）以内，高饱和红色（`R/(R+G+B) >= 0.8`）会去饱和为同等相对亮度的灰色。子发射器未单独设置时会继承父发射器的 `ReduceFlashes`。
+对于频闪式粒子发射器，可将 `assist.ReduceFlashes` 接入 `Emitter.ReduceFlashes`（或 `Emitter3D.ReduceFlashes`）：当其返回 true 时，定时爆发和手动 `Burst` 在任意滚动的一秒模拟时间内最多触发 `MaxReducedBurstsPerSecond`（3）次，粒子与拖尾的透明度限制在 `ReducedFlashAlpha`（0.25）以内，粒子与拖尾中的高饱和红色（`R/(R+G+B) >= 0.8`）会去饱和为同等相对亮度的灰色。子发射器（含多层嵌套）未单独设置时会继承父发射器的 `ReduceFlashes`。
 
 `*Emitter` 的其他方法：
 

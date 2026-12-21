@@ -199,7 +199,7 @@ type Emitter struct {
 	OnParticleEvent func(ParticleEvent)
 	// Stats, when not nil, counts draw submissions for this emitter's particle batch (and any child sub-emitters without their own Stats). Draw adds to it and never resets it. Compiled to nothing under -tags release.
 	Stats *sprite.DrawCounter
-	// ReduceFlashes, when set, is asked during Update and Burst; while it reports true, strobe-like bursts (both scheduled Bursts and manual Burst calls) are rate-limited to at most MaxReducedBurstsPerSecond (3) per simulated second, particle opacity is capped at ReducedFlashAlpha (0.25), and saturated-red particle colors are desaturated. Pass an a11y.Assist's ReduceFlashes.
+	// ReduceFlashes, when set, is asked during Update and Burst; while it reports true, strobe-like bursts (both scheduled Bursts and manual Burst calls) are rate-limited to at most MaxReducedBurstsPerSecond (3) per simulated second, particle and trail opacity is capped at ReducedFlashAlpha (0.25), and saturated-red particle and trail colors are desaturated. Child sub-emitters that set no ReduceFlashes of their own take this one. Pass an a11y.Assist's ReduceFlashes.
 	ReduceFlashes func() bool
 
 	particles  []Particle
@@ -836,6 +836,7 @@ func (e *Emitter) Draw(d *core.Drawing) {
 
 	if len(e.fadingTrails) > 0 || len(e.particleTrails) > 0 {
 		trailStart := len(d.Ops)
+		reduceFlashes := e.ReduceFlashes != nil && e.ReduceFlashes()
 		localTrail := e.Space == SpaceLocal
 		if localTrail && e.hasAnchoredTrails() {
 			drawLocalTrail := func(tr *Trail) {
@@ -851,7 +852,7 @@ func (e *Emitter) Draw(d *core.Drawing) {
 				if e.Rotation != 0 {
 					d.Rotate(e.Rotation)
 				}
-				tr.Draw(d)
+				tr.draw(d, reduceFlashes)
 				d.Restore()
 			}
 			for _, tr := range e.fadingTrails {
@@ -870,12 +871,12 @@ func (e *Emitter) Draw(d *core.Drawing) {
 			}
 			for _, tr := range e.fadingTrails {
 				if tr != nil {
-					tr.Draw(d)
+					tr.draw(d, reduceFlashes)
 				}
 			}
 			for _, tr := range e.particleTrails {
 				if tr != nil {
-					tr.Draw(d)
+					tr.draw(d, reduceFlashes)
 				}
 			}
 			if localTrail {

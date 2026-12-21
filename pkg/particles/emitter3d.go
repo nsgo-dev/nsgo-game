@@ -1303,7 +1303,7 @@ type Emitter3D struct {
 	DrawPasses []DrawPass3D
 	// Seed seeds the emitter's PCG PRNG for deterministic emission and motion.
 	Seed uint64
-	// ReduceFlashes, when set, is asked during Step and Burst; while it reports true, Burst calls are rate-limited to at most MaxReducedBurstsPerSecond (3) per simulated second, particle opacity is capped at ReducedFlashAlpha (0.25), and saturated-red particle colors are desaturated. Pass an a11y.Assist's ReduceFlashes.
+	// ReduceFlashes, when set, is asked during Step and Burst; while it reports true, Burst calls are rate-limited to at most MaxReducedBurstsPerSecond (3) per simulated second, particle and trail opacity is capped at ReducedFlashAlpha (0.25), and saturated-red particle and trail colors are desaturated. Child sub-emitters that set no ReduceFlashes of their own follow it, nested children included. Pass an a11y.Assist's ReduceFlashes.
 	ReduceFlashes func() bool
 
 	// Dense structure-of-arrays particle storage (0..count-1 are live).
@@ -1357,6 +1357,8 @@ type Emitter3D struct {
 	// Managed child sub-emitters and recursion depth.
 	children []*Emitter3D
 	subDepth int
+	// inheritedReduceFlashes is the parent's effective ReduceFlashes, used by a child sub-emitter whose own ReduceFlashes is nil.
+	inheritedReduceFlashes func() bool
 
 	// Deterministic PRNG, simulated time, and continuous emission state.
 	rng     *rand.Rand
@@ -1650,6 +1652,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 	// Advance existing child sub-emitters before triggering new bursts from this step's events.
 	for _, ch := range e.children {
 		if ch != nil {
+			ch.inheritedReduceFlashes = e.reduceFlashesFunc()
 			ch.stepWithBudget(dt, budget, emit)
 		}
 	}
@@ -1780,7 +1783,7 @@ func (e *Emitter3D) stepWithBudget(dt time.Duration, budget *subEmitterBudget, e
 
 	baseColor := e.baseColor()
 	baseColorAlpha := float32(baseColor&0xff) / 255
-	reduceFlashes := e.ReduceFlashes != nil && e.ReduceFlashes()
+	reduceFlashes := e.reducingFlashes()
 	alignVel := e.AlignToVelocity
 	hasAngVel := e.hasAngularVelocity()
 	hasOrientTrack := alignVel || hasAngVel
@@ -2655,7 +2658,7 @@ func (e *Emitter3D) Emit(count int, p EmitParams3D) {
 	if count <= 0 {
 		return
 	}
-	if e.ReduceFlashes != nil && e.ReduceFlashes() && !allowReducedBurst(&e.burstTimes, e.elapsed) {
+	if e.reducingFlashes() && !allowReducedBurst(&e.burstTimes, e.elapsed) {
 		return
 	}
 	count = e.prepareEmitSlots(count, e.constSubStride, budget)
@@ -3328,14 +3331,15 @@ func (e *Emitter3D) AppendTrailVertices(dst []byte, camPos, camRight, camUp math
 		if e.Trail != nil {
 			cfg = *e.Trail
 		}
+		reduceFlashes := e.reducingFlashes()
 		emitTrail := func(tr *particleTrail3D) {
 			if tr == nil || len(tr.points) < 2 {
 				return
 			}
 			if cfg.Mode == Trail3DTube {
-				dst = tr.appendTube(dst, cfg)
+				dst = tr.appendTube(dst, cfg, reduceFlashes)
 			} else {
-				dst = tr.appendRibbon(dst, cfg, camPos, camRight, camUp)
+				dst = tr.appendRibbon(dst, cfg, reduceFlashes, camPos, camRight, camUp)
 			}
 		}
 		for _, tr := range e.fadingTrails {
@@ -3347,6 +3351,7 @@ func (e *Emitter3D) AppendTrailVertices(dst []byte, camPos, camRight, camUp math
 	}
 	for _, ch := range e.children {
 		if ch != nil {
+			ch.inheritedReduceFlashes = e.reduceFlashesFunc()
 			dst = ch.AppendTrailVertices(dst, camPos, camRight, camUp)
 		}
 	}
@@ -3659,7 +3664,22 @@ func (e *Emitter3D) ensureChildEmitter3D(idx int, rule SubEmitterRule3D) *Emitte
 		ch.subDepth = e.subDepth + 1
 		e.children[idx] = ch
 	}
+	ch.inheritedReduceFlashes = e.reduceFlashesFunc()
 	return ch
+}
+
+// reduceFlashesFunc returns e's own ReduceFlashes, or the one a child sub-emitter that sets none inherits from its parent.
+func (e *Emitter3D) reduceFlashesFunc() func() bool {
+	if e.ReduceFlashes != nil {
+		return e.ReduceFlashes
+	}
+	return e.inheritedReduceFlashes
+}
+
+// reducingFlashes reports whether e's effective ReduceFlashes currently reports true.
+func (e *Emitter3D) reducingFlashes() bool {
+	fn := e.reduceFlashesFunc()
+	return fn != nil && fn()
 }
 
 func (e *Emitter3D) triggerSubEmitters3D(mode SubEmitterMode3D, worldPos, worldVel math3d.Vec3, budget *subEmitterBudget) {
@@ -3774,7 +3794,7 @@ func (e *Emitter3D) emitBatchWithParams(n int, inheritWorldVel math3d.Vec3, anch
 	if len(e.ColorCurve) > 0 {
 		baseColAt0 = e.ColorCurve.At(0)
 	}
-	reduceFlashes := e.ReduceFlashes != nil && e.ReduceFlashes()
+	reduceFlashes := e.reducingFlashes()
 
 	hasRotCurve := len(e.RotationCurve) > 0
 	hasRotCurveMax := len(e.RotationCurveMax) > 0
