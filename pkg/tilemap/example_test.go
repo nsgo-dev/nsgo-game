@@ -148,3 +148,50 @@ func ExampleTilemap_AddTilesetDoc() {
 	// true stone
 	// [{0 16} {16 0} {16 16}]
 }
+
+// TileRectChangesSince replays single-cell edits and chunk loads/unloads as tile rectangles, and ForEachCellFlags lists per-cell overrides deterministically.
+func ExampleTilemap_TileRectChangesSince() {
+	m := tilemap.NewInfinite(16, 16)
+	m.Layers = []tilemap.TileLayer{tilemap.NewChunkedTileLayer("world", 16)}
+	rev := m.TileRevision()
+
+	ch := tilemap.NewChunk(tilemap.ChunkCoord{X: -1, Y: 0}, 16)
+	ch.SetTile(0, 0, 1)
+	_ = m.PutChunk(0, ch)
+	m.SetCellFlags(-1, 0, tilemap.TileSolid)
+
+	_, ok := m.TileRectChangesSince(rev, func(col, row, w, h int) {
+		fmt.Printf("rect %d %d %dx%d\n", col, row, w, h)
+	})
+	m.ForEachCellFlags(func(col, row int, flags tilemap.TileFlags) {
+		fmt.Printf("override %d %d %v\n", col, row, flags == tilemap.TileSolid)
+	})
+	fmt.Println("incremental", ok)
+	// Output:
+	// rect -16 0 16x16
+	// rect -1 0 1x1
+	// override -1 0 true
+	// incremental true
+}
+
+// TileCellPhysics and TileCellNavigation apply a TileAlternative's composed flips and shape overrides to physics and navigation definitions.
+func ExampleTilemap_TileCellPhysics() {
+	ts := tilemap.NewGridTileset(1, core.ImageSource{}, 16, 16, 1, 1)
+	ts.PhysicsLayers = []tilemap.TilesetPhysicsLayer{{Name: "world"}}
+	ts.TilePhysics = map[uint32]map[string]tilemap.TilePhysics{
+		0: {"world": {VelocityX: 40}},
+	}
+	ts.NavigationLayers = []tilemap.TilesetNavigationLayer{{Name: "ground"}}
+	ts.TileNavigation = map[uint32]map[string]tilemap.TileNavigation{
+		0: {"ground": {Polygon: []core.Point{{X: 8, Y: 0}, {X: 16, Y: 0}, {X: 16, Y: 16}, {X: 8, Y: 16}}}},
+	}
+	ts.TileAlternatives = map[uint32]map[int]tilemap.TileAlternative{
+		0: {1: {Alt: 1, FlipFlags: tilemap.FlipHorizontal}},
+	}
+	m := tilemap.New(1, 1, 16, 16, ts)
+	tp, _ := m.TileCellPhysics(tilemap.TileCell{GID: 1, Alt: 1}, "world")
+	tn, _ := m.TileCellNavigation(tilemap.TileCell{GID: 1, Alt: 1}, "ground")
+	fmt.Println(tp.VelocityX, tn.Polygon[1])
+	// Output:
+	// -40 {0 0}
+}

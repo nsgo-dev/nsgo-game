@@ -530,7 +530,7 @@ func (m *Tilemap) PutChunk(layerIndex int, chunk *Chunk) error {
 	} else {
 		l.clearAltsInRect(baseCol, baseRow, baseCol+g.size, baseRow+g.size)
 	}
-	m.recordBulkTileEdit()
+	m.recordTileRectEdit(baseCol, baseRow, g.size, g.size)
 	return nil
 }
 
@@ -572,6 +572,6 @@ func (m *Tilemap) RemoveChunk(layerIndex int, coord ChunkCoord) *Chunk {
 	} else {
 		l.clearAltsInRect(baseCol, baseRow, baseCol+l.chunks.size, baseRow+l.chunks.size)
 	}
-	m.recordBulkTileEdit()
+	m.recordTileRectEdit(baseCol, baseRow, l.chunks.size, l.chunks.size)
 	return ch
 }

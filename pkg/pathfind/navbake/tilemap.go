@@ -1,26 +1,179 @@
 package navbake
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo-game/pkg/tilemap"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// FromTilemap returns the source of a tilemap's navigation mesh in world space: the map's area is the outline and every cell whose flags match mask (across all tile layers, as Tilemap.FlagsAt combines them) is an obstacle, such as mask = tilemap.TileSolid.
+// tileRect is a half-open tile-coordinate rectangle [c0, c1) x [r0, r1).
+type tileRect struct {
+	c0, r0, c1, r1 int
+}
+
+func isSparseMap(m *tilemap.Tilemap) bool {
+	if m.Infinite {
+		return true
+	}
+	for i := range m.Layers {
+		if m.Layers[i].IsChunked() {
+			return true
+		}
+	}
+	return false
+}
+
+// sparseActiveRects returns the deduplicated, deterministically sorted tile rectangles covering every loaded
+// chunk, every non-empty dense layer, and (when includeCellFlags is true) any per-cell flag overrides outside them.
+func sparseActiveRects(m *tilemap.Tilemap, includeCellFlags bool) []tileRect {
+	seen := make(map[tileRect]struct{})
+	var rects []tileRect
+	addRect := func(r tileRect) {
+		if r.c0 >= r.c1 || r.r0 >= r.r1 {
+			return
+		}
+		if _, ok := seen[r]; ok {
+			return
+		}
+		seen[r] = struct{}{}
+		rects = append(rects, r)
+	}
+	for i := range m.Layers {
+		l := &m.Layers[i]
+		if l.IsChunked() {
+			sz := l.EffectiveChunkSize()
+			for _, coord := range l.ChunkCoords() {
+				c0, r0 := coord.X*sz, coord.Y*sz
+				addRect(tileRect{c0: c0, r0: r0, c1: c0 + sz, r1: r0 + sz})
+			}
+			continue
+		}
+		if len(l.Data) == 0 {
+			continue
+		}
+		lw, lh := l.Width, l.Height
+		if lw <= 0 {
+			lw = m.Width
+		}
+		if lh <= 0 {
+			lh = m.Height
+		}
+		if lw > 0 && lh > 0 {
+			addRect(tileRect{c0: 0, r0: 0, c1: lw, r1: lh})
+		}
+	}
+	if includeCellFlags {
+		m.ForEachCellFlags(func(col, row int, _ tilemap.TileFlags) {
+			for _, r := range rects {
+				if col >= r.c0 && col < r.c1 && row >= r.r0 && row < r.r1 {
+					return
+				}
+			}
+			addRect(tileRect{c0: col, r0: row, c1: col + 1, r1: row + 1})
+		})
+	}
+	slices.SortFunc(rects, func(a, b tileRect) int {
+		return cmp.Or(
+			cmp.Compare(a.r0, b.r0),
+			cmp.Compare(a.c0, b.c0),
+			cmp.Compare(a.r1, b.r1),
+			cmp.Compare(a.c1, b.c1),
+		)
+	})
+	return rects
+}
+
+// forEachUniqueCell calls fn once for every unique cell covered by rects, in deterministic order.
+func forEachUniqueCell(rects []tileRect, fn func(col, row int)) {
+	if len(rects) == 0 {
+		return
+	}
+	// Fast path: check whether rects are pairwise disjoint so we need no visited set.
+	disjoint := true
+	for i := 0; i < len(rects) && disjoint; i++ {
+		a := rects[i]
+		for j := i + 1; j < len(rects); j++ {
+			b := rects[j]
+			if a.c0 < b.c1 && b.c0 < a.c1 && a.r0 < b.r1 && b.r0 < a.r1 {
+				disjoint = false
+				break
+			}
+		}
+	}
+	if disjoint {
+		for _, rect := range rects {
+			for row := rect.r0; row < rect.r1; row++ {
+				for col := rect.c0; col < rect.c1; col++ {
+					fn(col, row)
+				}
+			}
+		}
+		return
+	}
+	visited := make(map[[2]int]struct{})
+	for _, rect := range rects {
+		for row := rect.r0; row < rect.r1; row++ {
+			for col := rect.c0; col < rect.c1; col++ {
+				k := [2]int{col, row}
+				if _, ok := visited[k]; ok {
+					continue
+				}
+				visited[k] = struct{}{}
+				fn(col, row)
+			}
+		}
+	}
+}
+
+// FromTilemap returns the source of a tilemap's navigation mesh in world space: the map's area (or loaded chunks on sparse/infinite maps, including negative coordinates) is the outline and every cell whose flags match mask (across all tile layers, as Tilemap.FlagsAt combines them) is an obstacle, such as mask = tilemap.TileSolid.
 //
 // Cells are the shapes the map's Orientation gives them: squares on an orthogonal map, diamonds on an isometric or staggered one and hexagons on a hexagonal one, so the mesh lines up with the tiles drawn. Neighbouring solid cells merge into one obstacle when the mesh is baked.
 func FromTilemap(m *tilemap.Tilemap, mask tilemap.TileFlags) (Source, error) {
 	if m == nil {
 		return Source{}, errors.New("navbake: nil tilemap")
 	}
-	if m.Width <= 0 || m.Height <= 0 || !(m.TileWidth > 0) || !(m.TileHeight > 0) {
+	if !(m.TileWidth > 0) || !(m.TileHeight > 0) || math.IsInf(float64(m.TileWidth), 0) || math.IsInf(float64(m.TileHeight), 0) {
 		return Source{}, fmt.Errorf("navbake: tilemap of %dx%d tiles of %vx%v has no area", m.Width, m.Height, m.TileWidth, m.TileHeight)
 	}
 	if mask == 0 {
 		return Source{}, errors.New("navbake: empty tile flag mask")
+	}
+	if isSparseMap(m) {
+		rects := sparseActiveRects(m, true)
+		if len(rects) == 0 {
+			return Source{}, fmt.Errorf("navbake: sparse tilemap of %vx%v tiles has no loaded chunks", m.TileWidth, m.TileHeight)
+		}
+		var src Source
+		switch m.Orientation {
+		case tilemap.OrientationOrthogonal, tilemap.OrientationIsometric:
+			for _, r := range rects {
+				src.Outlines = append(src.Outlines, []core.Point{
+					latticePoint(m, r.c0, r.r0),
+					latticePoint(m, r.c1, r.r0),
+					latticePoint(m, r.c1, r.r1),
+					latticePoint(m, r.c0, r.r1),
+				})
+			}
+		default:
+			forEachUniqueCell(rects, func(col, row int) {
+				src.Outlines = append(src.Outlines, cellPolygon(m, col, row))
+			})
+		}
+		forEachUniqueCell(rects, func(col, row int) {
+			if m.FlagsAt(col, row)&mask != 0 {
+				src.Obstacles = append(src.Obstacles, cellPolygon(m, col, row))
+			}
+		})
+		return src, nil
+	}
+	if m.Width <= 0 || m.Height <= 0 {
+		return Source{}, fmt.Errorf("navbake: tilemap of %dx%d tiles of %vx%v has no area", m.Width, m.Height, m.TileWidth, m.TileHeight)
 	}
 	var src Source
 	switch m.Orientation {
@@ -51,15 +204,21 @@ func FromTilemap(m *tilemap.Tilemap, mask tilemap.TileFlags) (Source, error) {
 // (Tileset.NavigationLayers and Tileset.TileNavigation) for the named navigation layers.
 // When layers is empty, every navigation layer declared on m's tilesets is included in declaration order.
 //
+// Both bounded maps and sparse/infinite chunked maps (including negative coordinates) are supported.
 // For each cell (col, row) and navigation layer, the topmost tile layer placing a tile with a navigation polygon
-// on that layer contributes its polygon (flipped by the tile's flip bits, aligned to Tilemap.TileOrigin for
-// orthogonal, isometric, staggered and hexagonal maps, with oversized tiles bottom-aligned) to Source.Regions
-// with its Area and effective traversal Flags (the tile's Flags if non-zero, otherwise the navigation layer's Flags).
+// on that layer contributes its polygon (flipped by the composed TileAlternative and cell flip bits, aligned to
+// Tilemap.TileOrigin for orthogonal, isometric, staggered and hexagonal maps, with oversized tiles bottom-aligned)
+// to Source.Regions with its Area and effective traversal Flags (the tile's Flags if non-zero, otherwise the
+// navigation layer's Flags).
 func FromTilemapLayers(m *tilemap.Tilemap, layers ...string) (Source, error) {
 	if m == nil {
 		return Source{}, errors.New("navbake: nil tilemap")
 	}
-	if m.Width <= 0 || m.Height <= 0 || !(m.TileWidth > 0) || !(m.TileHeight > 0) {
+	if !(m.TileWidth > 0) || !(m.TileHeight > 0) || math.IsInf(float64(m.TileWidth), 0) || math.IsInf(float64(m.TileHeight), 0) {
+		return Source{}, fmt.Errorf("navbake: tilemap of %dx%d tiles of %vx%v has no area", m.Width, m.Height, m.TileWidth, m.TileHeight)
+	}
+	sparse := isSparseMap(m)
+	if !sparse && (m.Width <= 0 || m.Height <= 0) {
 		return Source{}, fmt.Errorf("navbake: tilemap of %dx%d tiles of %vx%v has no area", m.Width, m.Height, m.TileWidth, m.TileHeight)
 	}
 	var selected []string
@@ -79,38 +238,49 @@ func FromTilemapLayers(m *tilemap.Tilemap, layers ...string) (Source, error) {
 			}
 		}
 	}
+	var rects []tileRect
+	if sparse {
+		rects = sparseActiveRects(m, false)
+	}
 	var src Source
 	for _, layerName := range selected {
 		nl, _ := m.NavigationLayer(layerName)
 		layerFlags := pathfind.NavFlags(nl.Flags)
-		for row := range m.Height {
-			for col := range m.Width {
-				for li := len(m.Layers) - 1; li >= 0; li-- {
-					gid := m.TileAt(li, col, row)
-					if gid&tilemap.TileIDMask == 0 {
-						continue
-					}
-					tn, ok := m.TileNavigation(gid, layerName)
-					if !ok || len(tn.Polygon) < 3 {
-						continue
-					}
-					o := m.TileOrigin(col, row)
-					_, th := m.TileBox(gid)
-					oy := float64(m.TileHeight) - float64(th)
-					worldPoly := make([]core.Point, len(tn.Polygon))
-					for i, p := range tn.Polygon {
-						worldPoly[i] = pt(float64(o.X)+float64(p.X), float64(o.Y)+oy+float64(p.Y))
-					}
-					flags := pathfind.NavFlags(tn.Flags)
-					if flags == 0 {
-						flags = layerFlags
-					}
-					src.Regions = append(src.Regions, AreaPolygon{
-						Polygon: worldPoly,
-						Area:    pathfind.NavArea(tn.Area),
-						Flags:   flags,
-					})
-					break
+		visitCell := func(col, row int) {
+			for li := len(m.Layers) - 1; li >= 0; li-- {
+				cell := m.TileCellAt(li, col, row)
+				if cell.GID&tilemap.TileIDMask == 0 {
+					continue
+				}
+				tn, ok := m.TileCellNavigation(cell, layerName)
+				if !ok || len(tn.Polygon) < 3 {
+					continue
+				}
+				o := m.TileOrigin(col, row)
+				_, th := m.TileBox(cell.GID)
+				oy := float64(m.TileHeight) - float64(th)
+				worldPoly := make([]core.Point, len(tn.Polygon))
+				for i, p := range tn.Polygon {
+					worldPoly[i] = pt(float64(o.X)+float64(p.X), float64(o.Y)+oy+float64(p.Y))
+				}
+				flags := pathfind.NavFlags(tn.Flags)
+				if flags == 0 {
+					flags = layerFlags
+				}
+				src.Regions = append(src.Regions, AreaPolygon{
+					Polygon: worldPoly,
+					Area:    pathfind.NavArea(tn.Area),
+					Flags:   flags,
+				})
+				break
+			}
+		}
+		if sparse {
+			forEachUniqueCell(rects, visitCell)
+		} else {
+			for row := range m.Height {
+				for col := range m.Width {
+					visitCell(col, row)
 				}
 			}
 		}
@@ -121,10 +291,11 @@ func FromTilemapLayers(m *tilemap.Tilemap, layers ...string) (Source, error) {
 // latticePoint returns the world position of grid corner (c, r) of an orthogonal or isometric map, where cell (col, row) spans corners (col, row) to (col+1, row+1).
 func latticePoint(m *tilemap.Tilemap, c, r int) core.Point {
 	tw, th := float64(m.TileWidth), float64(m.TileHeight)
+	ox, oy := float64(m.Origin.X), float64(m.Origin.Y)
 	if m.Orientation == tilemap.OrientationIsometric {
-		return pt(float64(c-r)*tw/2+tw/2, float64(c+r)*th/2)
+		return pt(ox+float64(c-r)*tw/2+tw/2, oy+float64(c+r)*th/2)
 	}
-	return pt(float64(c)*tw, float64(r)*th)
+	return pt(ox+float64(c)*tw, oy+float64(r)*th)
 }
 
 // cellPolygon returns the outline of cell (col, row) in world space.
