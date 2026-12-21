@@ -223,19 +223,39 @@ func remapNodeLODExtension(node map[string]any, oldToNew []int) {
 	}
 	rawIDs, _ := lod["ids"].([]any)
 	var remapped []any
-	for _, v := range rawIDs {
+	var keptIdx []int
+	for k, v := range rawIDs {
 		idx, err := anyInt(v)
 		if err == nil && idx >= 0 && idx < len(oldToNew) && oldToNew[idx] >= 0 {
 			remapped = append(remapped, json.Number(strconv.Itoa(oldToNew[idx])))
+			keptIdx = append(keptIdx, k)
 		}
 	}
 	if len(remapped) > 0 {
 		lod["ids"] = remapped
+		if extras, ok := node["extras"].(map[string]any); ok {
+			if rawCov, ok := extras["MSFT_screencoverage"].([]any); ok && len(rawCov) > 0 {
+				newCov := make([]any, 0, 1+len(keptIdx))
+				newCov = append(newCov, rawCov[0])
+				for _, k := range keptIdx {
+					if k+1 < len(rawCov) {
+						newCov = append(newCov, rawCov[k+1])
+					}
+				}
+				extras["MSFT_screencoverage"] = newCov
+			}
+		}
 		return
 	}
 	delete(exts, gltf.ExtMSFTLOD)
 	if len(exts) == 0 {
 		delete(node, "extensions")
+	}
+	if extras, ok := node["extras"].(map[string]any); ok {
+		delete(extras, "MSFT_screencoverage")
+		if len(extras) == 0 {
+			delete(node, "extras")
+		}
 	}
 }
 
@@ -507,11 +527,15 @@ func processModelAnimations(
 					return nil, fmt.Errorf("clips: slice %q start frame %d (%.3fs) exceeds animation %q duration (%.3fs)", sl.Name, sl.Start, tStart, srcName, parsedAnim.Duration)
 				}
 				nFrames := sl.End - sl.Start + 1
-				srcTimes := make([]float32, nFrames)
-				outTimes := make([]float32, nFrames)
+				srcTimes := make([]float32, 0, nFrames)
+				outTimes := make([]float32, 0, nFrames)
 				for k := range nFrames {
-					srcTimes[k] = float32(float64(sl.Start+k) / float64(fps))
-					outTimes[k] = float32(float64(k) / float64(fps))
+					outT := float32(float64(k) / float64(fps))
+					if len(outTimes) > 0 && outT <= outTimes[len(outTimes)-1] {
+						continue
+					}
+					srcTimes = append(srcTimes, float32(float64(sl.Start+k)/float64(fps)))
+					outTimes = append(outTimes, outT)
 				}
 				animObj := writer.buildSlicedAnimation(parsedAnim, rawAnim, nodeRemap, sl.Name, sl.Loop, srcTimes, outTimes)
 				if animObj != nil {
@@ -841,22 +865,46 @@ func resampleTimeGrid(orig []float32, fps float32) []float32 {
 	if len(orig) == 0 || fps <= 0 {
 		return nil
 	}
-	t0 := float64(orig[0])
-	tLast := float64(orig[len(orig)-1])
-	if tLast <= t0 {
-		return []float32{orig[0]}
+	first := orig[0]
+	last := orig[len(orig)-1]
+	if last <= first {
+		return []float32{first}
 	}
+	t0 := float64(first)
+	tLast := float64(last)
 	step := 1.0 / float64(fps)
-	nEst := int(math.Ceil((tLast-t0)*float64(fps))) + 1
-	times := make([]float32, 0, max(2, nEst))
-	for k := 0; ; k++ {
+	est := math.Ceil((tLast - t0) * float64(fps))
+	capHint := 2
+	if est > 2 && est < 1<<20 {
+		capHint = int(est) + 1
+	}
+	times := make([]float32, 0, capHint)
+	times = append(times, first)
+	for k := 1; ; k++ {
 		t := t0 + float64(k)*step
-		if t >= tLast-1e-6 {
+		if t >= tLast {
 			break
 		}
-		times = append(times, float32(t))
+		t32 := float32(t)
+		if t32 >= last {
+			break
+		}
+		if t32 <= times[len(times)-1] {
+			next := math.Nextafter32(times[len(times)-1], last)
+			if next >= last {
+				break
+			}
+			nextK := int(math.Floor((float64(next) - t0) * float64(fps)))
+			if nextK > k {
+				k = nextK
+			}
+			continue
+		}
+		times = append(times, t32)
 	}
-	times = append(times, orig[len(orig)-1])
+	if times[len(times)-1] < last {
+		times = append(times, last)
+	}
 	return times
 }
 
@@ -910,6 +958,18 @@ func sampleChannelGrid(ch *gltf.AnimationChannel, times []float32) (vals []float
 	}
 }
 
+func isNodeRotationPointer(pointer string) bool {
+	if !strings.HasPrefix(pointer, "/nodes/") {
+		return false
+	}
+	idxStr, prop, ok := strings.Cut(pointer[len("/nodes/"):], "/")
+	if !ok || idxStr == "" || prop != "rotation" {
+		return false
+	}
+	idx, err := strconv.Atoi(idxStr)
+	return err == nil && idx >= 0 && strconv.Itoa(idx) == idxStr
+}
+
 func samplePointerGrid(pch *gltf.PointerChannel, times []float32) (vals []float32, accType string, count int, interp string) {
 	if len(times) == 0 || pch.Stride <= 0 {
 		return nil, "", 0, ""
@@ -918,7 +978,7 @@ func samplePointerGrid(pch *gltf.PointerChannel, times []float32) (vals []float3
 	if pch.Interpolation == gltf.InterpolationStep {
 		interp = "STEP"
 	}
-	isRot := pch.Stride == 4 && strings.HasPrefix(pch.Pointer, "/nodes/") && strings.HasSuffix(pch.Pointer, "/rotation")
+	isRot := pch.Stride == 4 && isNodeRotationPointer(pch.Pointer)
 	vals = make([]float32, 0, len(times)*pch.Stride)
 	var prev math3d.Quat
 	for i, t := range times {

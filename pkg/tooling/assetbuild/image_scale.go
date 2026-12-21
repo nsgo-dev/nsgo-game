@@ -55,8 +55,11 @@ func clampScaleByte(v int) uint8 {
 // downscaleMaxSize downscales img so its longest side is at most maxSize while
 // preserving aspect ratio (with each side at least 1 pixel). When maxSize <= 0
 // or img already fits within maxSize, img is returned unchanged. Downsampling
-// uses an exact area-weighted box filter, filtering RGB in linear light when
-// srgb is true.
+// uses an exact area-weighted box filter: when srgb is true (color textures),
+// RGB channels are alpha-premultiplied in linear light to prevent transparent
+// fringe bleeding; when srgb is false (linear data textures such as normal or
+// ORM maps whose alpha channel may hold independent data), all four channels
+// are averaged independently by geometric area.
 func downscaleMaxSize(img image.Image, maxSize int, srgb bool) image.Image {
 	if maxSize <= 0 || img == nil {
 		return img
@@ -100,7 +103,7 @@ func downsampleAreaBox(src *image.NRGBA, dstW, dstH int, srgb bool) *image.NRGBA
 			ix0 := int(math.Floor(sx0))
 			ix1 := min(srcW-1, int(math.Ceil(sx1))-1)
 
-			var sumR, sumG, sumB, sumA, sumW float64
+			var sumR, sumG, sumB, sumA, sumW, sumWA float64
 			for sy := iy0; sy <= iy1; sy++ {
 				wy := min(float64(sy+1), sy1) - max(float64(sy), sy0)
 				if wy <= 0 {
@@ -120,9 +123,11 @@ func downsampleAreaBox(src *image.NRGBA, dstW, dstH int, srgb bool) *image.NRGBA
 					a := src.Pix[off+3]
 
 					if srgb {
-						sumR += scaleSRGBLUT[r] * w
-						sumG += scaleSRGBLUT[g] * w
-						sumB += scaleSRGBLUT[bl] * w
+						aw := w * (float64(a) / 255.0)
+						sumR += scaleSRGBLUT[r] * aw
+						sumG += scaleSRGBLUT[g] * aw
+						sumB += scaleSRGBLUT[bl] * aw
+						sumWA += aw
 					} else {
 						sumR += float64(r) * w
 						sumG += float64(g) * w
@@ -139,9 +144,12 @@ func downsampleAreaBox(src *image.NRGBA, dstW, dstH int, srgb bool) *image.NRGBA
 			}
 			invW := 1.0 / sumW
 			if srgb {
-				dst.Pix[outOff+0] = scaleLinearToSRGBByte(sumR * invW)
-				dst.Pix[outOff+1] = scaleLinearToSRGBByte(sumG * invW)
-				dst.Pix[outOff+2] = scaleLinearToSRGBByte(sumB * invW)
+				if sumWA > 0 {
+					invWA := 1.0 / sumWA
+					dst.Pix[outOff+0] = scaleLinearToSRGBByte(sumR * invWA)
+					dst.Pix[outOff+1] = scaleLinearToSRGBByte(sumG * invWA)
+					dst.Pix[outOff+2] = scaleLinearToSRGBByte(sumB * invWA)
+				}
 			} else {
 				dst.Pix[outOff+0] = clampScaleByte(int(math.Round(sumR * invW)))
 				dst.Pix[outOff+1] = clampScaleByte(int(math.Round(sumG * invW)))

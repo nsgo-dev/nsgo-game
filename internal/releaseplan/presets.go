@@ -260,7 +260,7 @@ func PreparePresetBuild(dir string, assets *project.Assets, pb PresetBuild) (cle
 
 	if assets != nil && pb.Platform != "" {
 		if platAssets := filterPlatformOverrideAssets(dir, assets); platAssets != nil {
-			restoreAssets, err := buildPlatformOverrideAssets(dir, platAssets, pb)
+			restoreAssets, err := buildPlatformOverrideAssets(dir, assets, platAssets, pb)
 			if err != nil {
 				_ = runCleanups()
 				return nil, err
@@ -452,7 +452,7 @@ func imageSidecarHasTargets(dir, assetRel string) bool {
 	return err == nil && f.Image != nil && len(f.Image.Targets) > 0
 }
 
-func buildPlatformOverrideAssets(dir string, platAssets *project.Assets, pb PresetBuild) (func() error, error) {
+func buildPlatformOverrideAssets(dir string, fullAssets, platAssets *project.Assets, pb PresetBuild) (func() error, error) {
 	type snapshot struct {
 		path    string
 		existed bool
@@ -466,7 +466,6 @@ func buildPlatformOverrideAssets(dir string, platAssets *project.Assets, pb Pres
 	for _, m := range platAssets.Models {
 		tracked = append(tracked, m.Out)
 	}
-	tracked = append(tracked, platAssets.CachePath())
 
 	snaps := make([]snapshot, 0, len(tracked))
 	for _, rel := range tracked {
@@ -510,7 +509,7 @@ func buildPlatformOverrideAssets(dir string, platAssets *project.Assets, pb Pres
 		Include:  pb.Include,
 		Exclude:  pb.Exclude,
 	}
-	if _, err := b.Build(context.Background(), platAssets); err != nil {
+	if _, err := b.BuildPlatformOverrides(context.Background(), fullAssets); err != nil {
 		_ = restore()
 		return nil, fmt.Errorf("build %s platform assets: %w", pb.Platform, err)
 	}

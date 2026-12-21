@@ -247,77 +247,9 @@ func (b *Builder) Build(ctx context.Context, a *project.Assets) (*Report, error)
 		steps = append(steps, buildStep{id: "datatable " + dt.Out, kind: KindDataTable, prepare: func() (prepared, error) { return b.dataTables(dt) }, dataTableOut: dt.Out})
 	}
 
-	var runErr error
 	// written maps each output path claimed in this run to the target that claimed it.
 	written := map[string]string{}
-	if b.Jobs <= 1 || len(steps) <= 1 {
-		for _, s := range steps {
-			if err := ctx.Err(); err != nil {
-				runErr = err
-				break
-			}
-			out := b.runStep(s, prev)
-			if out.err != nil {
-				runErr = out.err
-				break
-			}
-			if err := b.commitStep(s, out, r, next, written); err != nil {
-				runErr = err
-				break
-			}
-		}
-	} else if err := ctx.Err(); err != nil {
-		runErr = err
-	} else {
-		outcomes := make([]stepOutcome, len(steps))
-		jobsCh := make(chan int, len(steps))
-		for i := range steps {
-			jobsCh <- i
-		}
-		close(jobsCh)
-		workers := min(b.Jobs, len(steps))
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for range workers {
-			go func() {
-				defer wg.Done()
-				for i := range jobsCh {
-					if err := ctx.Err(); err != nil {
-						outcomes[i] = stepOutcome{err: err}
-						continue
-					}
-					outcomes[i] = b.runStep(steps[i], prev)
-				}
-			}()
-		}
-		wg.Wait()
-
-		var errs []error
-		allCtxErr := true
-		for i, s := range steps {
-			out := outcomes[i]
-			if out.err != nil {
-				if !errors.Is(out.err, ctx.Err()) || ctx.Err() == nil {
-					allCtxErr = false
-				}
-				errs = append(errs, out.err)
-				continue
-			}
-			if err := b.commitStep(s, out, r, next, written); err != nil {
-				allCtxErr = false
-				errs = append(errs, err)
-			}
-		}
-		if len(errs) > 0 {
-			if allCtxErr && ctx.Err() != nil {
-				runErr = ctx.Err()
-			} else if len(errs) == 1 {
-				runErr = errs[0]
-			} else {
-				runErr = errors.Join(errs...)
-			}
-		}
-	}
+	runErr := b.executeSteps(ctx, steps, prev, r, next, written)
 
 	remoteID := ""
 	if a.Remote != nil {
@@ -520,6 +452,186 @@ func (b *Builder) commitStep(s buildStep, out stepOutcome, r *Report, next *cach
 	}
 	r.Targets = append(r.Targets, t)
 	return dupErr
+}
+
+// BuildPlatformOverrides rebuilds only the texture and model targets of a whose
+// image sidecars declare per-platform image.targets overrides, applying b.Platform.
+// It computes reader ownership from the full a so images shared with an atlas keep
+// their atlas settings allowed and sibling targets' sidecars are never treated as
+// orphans, and it never reads, writes, or prunes unrelated targets in a.Cache.
+func (b *Builder) BuildPlatformOverrides(ctx context.Context, a *project.Assets) (*Report, error) {
+	if b.Force && b.Check {
+		return nil, errors.New("assetbuild: Force and Check cannot both be set")
+	}
+	if b.Jobs < 0 {
+		return nil, fmt.Errorf("assetbuild: Jobs %d must not be negative", b.Jobs)
+	}
+	if b.Platform != "" && !slices.Contains(project.Platforms, b.Platform) {
+		return nil, fmt.Errorf("assetbuild: unknown platform %q (want one of %s)", b.Platform, strings.Join(project.Platforms, ", "))
+	}
+	if a == nil {
+		return &Report{}, nil
+	}
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+	if b.ResourcesDir != "" {
+		rewritten, err := redirectAssets(a, b.ResourcesDir)
+		if err != nil {
+			return nil, err
+		}
+		if err := rewritten.Validate(); err != nil {
+			return nil, err
+		}
+		a = rewritten
+	}
+	if len(b.Include) > 0 || len(b.Exclude) > 0 {
+		for _, pat := range b.Include {
+			if !project.ValidateAssetPattern(pat) {
+				return nil, fmt.Errorf("assetbuild: invalid include pattern %q", pat)
+			}
+		}
+		for _, pat := range b.Exclude {
+			if !project.ValidateAssetPattern(pat) {
+				return nil, fmt.Errorf("assetbuild: invalid exclude pattern %q", pat)
+			}
+		}
+		a = filterAssets(a, b.Include, b.Exclude)
+	}
+	b.tools = &toolMemo{byFormat: map[audioconv.Format]string{}}
+	pluginOwned, pluginList, err := b.scanPluginSources()
+	if err != nil {
+		return nil, err
+	}
+	b.pluginOwned = pluginOwned
+	b.readers = b.inputs(a)
+
+	var steps []buildStep
+	for _, t := range a.Textures {
+		if b.imageSidecarHasTargets(t.In) {
+			steps = append(steps, buildStep{id: "texture " + t.Out, kind: KindTexture, prepare: func() (prepared, error) { return b.texture(t) }})
+		}
+	}
+	for _, m := range a.Models {
+		if b.modelHasImageTargets(m) {
+			steps = append(steps, buildStep{id: "model " + m.Out, kind: KindModel, prepare: func() (prepared, error) { return b.model(m) }})
+		}
+	}
+	r := &Report{PluginSources: pluginList}
+	if len(steps) == 0 {
+		return r, nil
+	}
+
+	prev := &cache{Version: cacheVersion}
+	next := &cache{Version: cacheVersion}
+	written := map[string]string{}
+	runErr := b.executeSteps(ctx, steps, prev, r, next, written)
+	return r, runErr
+}
+
+func (b *Builder) imageSidecarHasTargets(rel string) bool {
+	f, _, err := b.sidecar(rel)
+	return err == nil && f != nil && f.Image != nil && len(f.Image.Targets) > 0
+}
+
+func (b *Builder) modelHasImageTargets(m project.ModelTarget) bool {
+	texFmt := m.TextureFormat
+	if texFmt == "" {
+		if f, _, err := b.sidecar(m.In); err == nil && f != nil && f.Model != nil {
+			texFmt = f.Model.TextureFormat
+		}
+	}
+	if texFmt == "" {
+		return false
+	}
+	data, err := os.ReadFile(b.abs(m.In))
+	if err != nil {
+		return false
+	}
+	doc, _, err := decodeModel(data)
+	if err != nil {
+		return false
+	}
+	for _, uri := range externalImageURIs(doc) {
+		rel, err := resolveModelURI(m.In, uri)
+		if err != nil {
+			continue
+		}
+		if b.imageSidecarHasTargets(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Builder) executeSteps(ctx context.Context, steps []buildStep, prev *cache, r *Report, next *cache, written map[string]string) error {
+	if b.Jobs <= 1 || len(steps) <= 1 {
+		for _, s := range steps {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			out := b.runStep(s, prev)
+			if out.err != nil {
+				return out.err
+			}
+			if err := b.commitStep(s, out, r, next, written); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	outcomes := make([]stepOutcome, len(steps))
+	jobsCh := make(chan int, len(steps))
+	for i := range steps {
+		jobsCh <- i
+	}
+	close(jobsCh)
+	workers := min(b.Jobs, len(steps))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobsCh {
+				if err := ctx.Err(); err != nil {
+					outcomes[i] = stepOutcome{err: err}
+					continue
+				}
+				outcomes[i] = b.runStep(steps[i], prev)
+			}
+		}()
+	}
+	wg.Wait()
+
+	var errs []error
+	allCtxErr := true
+	for i, s := range steps {
+		out := outcomes[i]
+		if out.err != nil {
+			if !errors.Is(out.err, ctx.Err()) || ctx.Err() == nil {
+				allCtxErr = false
+			}
+			errs = append(errs, out.err)
+			continue
+		}
+		if err := b.commitStep(s, out, r, next, written); err != nil {
+			allCtxErr = false
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	if allCtxErr && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return errors.Join(errs...)
 }
 
 // abs returns the filesystem path of rel, a slash-separated path relative to b.Root.
