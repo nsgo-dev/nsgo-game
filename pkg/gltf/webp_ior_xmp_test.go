@@ -203,6 +203,32 @@ func TestTextureWebPPrecedenceAndValidation(t *testing.T) {
 		})
 	}
 
+	// BufferView-backed WebP image decodes cleanly.
+	bvColor := color.NRGBA{R: 33, G: 99, B: 177, A: 255}
+	bvWebP := encodeSolidWebP(bvColor)
+	bvBufURI := "data:application/octet-stream;base64," + base64.StdEncoding.EncodeToString(bvWebP)
+	bvDoc := map[string]any{
+		"asset":              map[string]any{"version": "2.0"},
+		"extensionsUsed":     []string{gltf.ExtTextureWebP},
+		"extensionsRequired": []string{gltf.ExtTextureWebP},
+		"buffers":            []any{map[string]any{"byteLength": len(bvWebP), "uri": bvBufURI}},
+		"bufferViews":        []any{map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": len(bvWebP)}},
+		"images":             []any{map[string]any{"bufferView": 0, "mimeType": "image/webp"}},
+		"textures":           []any{map[string]any{"extensions": map[string]any{gltf.ExtTextureWebP: map[string]any{"source": 0}}}},
+	}
+	bvJSON, _ := json.Marshal(bvDoc)
+	loadedBV, err := gltf.Load(bvJSON, nil)
+	if err != nil {
+		t.Fatalf("Load bufferView WebP: %v", err)
+	}
+	bvImg, err := loadedBV.DecodeImage(loadedBV.Textures[0].ImageIndex())
+	if err != nil {
+		t.Fatalf("DecodeImage(bufferView WebP): %v", err)
+	}
+	if got := color.NRGBAModel.Convert(bvImg.At(0, 0)).(color.NRGBA); got != bvColor {
+		t.Fatalf("bufferView WebP pixel = %+v, want %+v", got, bvColor)
+	}
+
 	// Corrupt WebP image bytes fail cleanly on DecodeImage without panicking.
 	corruptDoc := map[string]any{
 		"asset":              map[string]any{"version": "2.0"},
@@ -242,6 +268,23 @@ func TestMaterialsIORAllowedInExtensionsRequired(t *testing.T) {
 	defIOR, err := doc.Materials[1].IOR()
 	if err != nil || defIOR != 1.5 {
 		t.Fatalf("default_ior IOR = %v (%v), want 1.5", defIOR, err)
+	}
+
+	// Unknown required extensions must still be rejected with *loaderr.Error.
+	unknownReq := `{
+		"asset": {"version": "2.0"},
+		"extensionsUsed": ["EXT_unknown_future_extension"],
+		"extensionsRequired": ["EXT_unknown_future_extension"]
+	}`
+	_, err = gltf.Load([]byte(unknownReq), nil)
+	if err == nil {
+		t.Fatal("Load accepted unknown required extension, want error")
+	}
+	if _, ok := loaderr.As(err); !ok {
+		t.Fatalf("unknown required extension error %T (%v) is not *loaderr.Error", err, err)
+	}
+	if !strings.Contains(err.Error(), "EXT_unknown_future_extension") {
+		t.Fatalf("unknown required extension error %q does not name extension", err.Error())
 	}
 }
 
@@ -373,9 +416,35 @@ func TestXMPJSONLDParsingAndEntityResolution(t *testing.T) {
 	if pkt, err := doc.ImageXMP(1); err != nil || pkt != nil {
 		t.Fatalf("ImageXMP(1) = (%v, %v), want (nil, nil)", pkt, err)
 	}
-	// Out-of-range entity indices return errors.
-	if _, err := doc.NodeXMP(5); err == nil {
-		t.Fatal("NodeXMP(5) succeeded, want out-of-range error")
+	// Out-of-range and negative entity indices return errors on all indexed *XMP accessors.
+	for name, fn := range map[string]func() (*gltf.XMPPacket, error){
+		"SceneXMP(-1)":     func() (*gltf.XMPPacket, error) { return doc.SceneXMP(-1) },
+		"NodeXMP(-1)":      func() (*gltf.XMPPacket, error) { return doc.NodeXMP(-1) },
+		"NodeXMP(5)":       func() (*gltf.XMPPacket, error) { return doc.NodeXMP(5) },
+		"MeshXMP(-1)":      func() (*gltf.XMPPacket, error) { return doc.MeshXMP(-1) },
+		"MaterialXMP(-1)":  func() (*gltf.XMPPacket, error) { return doc.MaterialXMP(-1) },
+		"ImageXMP(-1)":     func() (*gltf.XMPPacket, error) { return doc.ImageXMP(-1) },
+		"AnimationXMP(-1)": func() (*gltf.XMPPacket, error) { return doc.AnimationXMP(-1) },
+	} {
+		if _, err := fn(); err == nil {
+			t.Fatalf("%s succeeded, want out-of-range error", name)
+		}
+	}
+
+	// Nil *Document returns an error on all 7 *XMP accessors.
+	var nilDoc *gltf.Document
+	for name, fn := range map[string]func() (*gltf.XMPPacket, error){
+		"AssetXMP":     func() (*gltf.XMPPacket, error) { return nilDoc.AssetXMP() },
+		"SceneXMP":     func() (*gltf.XMPPacket, error) { return nilDoc.SceneXMP(0) },
+		"NodeXMP":      func() (*gltf.XMPPacket, error) { return nilDoc.NodeXMP(0) },
+		"MeshXMP":      func() (*gltf.XMPPacket, error) { return nilDoc.MeshXMP(0) },
+		"MaterialXMP":  func() (*gltf.XMPPacket, error) { return nilDoc.MaterialXMP(0) },
+		"ImageXMP":     func() (*gltf.XMPPacket, error) { return nilDoc.ImageXMP(0) },
+		"AnimationXMP": func() (*gltf.XMPPacket, error) { return nilDoc.AnimationXMP(0) },
+	} {
+		if _, err := fn(); err == nil {
+			t.Fatalf("nilDoc.%s succeeded, want error", name)
+		}
 	}
 }
 
@@ -489,6 +558,17 @@ func TestXMPJSONLDRejectsMalformedAndOutOfBounds(t *testing.T) {
 				},
 			},
 			wantPath: "images[0].extensions.KHR_xmp_json_ld.packet",
+		},
+		{
+			name: "node_entity_extension_not_object",
+			doc: map[string]any{
+				"asset":      map[string]any{"version": "2.0"},
+				"extensions": validRoot,
+				"nodes": []any{
+					map[string]any{"extensions": map[string]any{gltf.ExtXMPJSONLD: "bad"}},
+				},
+			},
+			wantPath: "nodes[0].extensions.KHR_xmp_json_ld",
 		},
 	}
 	for _, tc := range cases {

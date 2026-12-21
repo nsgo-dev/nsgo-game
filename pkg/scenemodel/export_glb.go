@@ -1993,6 +1993,12 @@ func (e *glbExporter) exportDrawableLevelMesh(d *Drawable, level int) (int, erro
 		if err != nil {
 			return -1, fmt.Errorf("scenemodel: object %q part %d: %w", d.Object, pi, err)
 		}
+		if tc := p.Material.UVTexCoord; tc > 0 {
+			attrName := fmt.Sprintf("TEXCOORD_%d", tc)
+			if _, ok := acc.attrs[attrName]; !ok {
+				return -1, fmt.Errorf("scenemodel: object %q part %d: material %q UVTexCoord = %d requires %s on mesh", d.Object, pi, p.MaterialExportName(), tc, attrName)
+			}
+		}
 
 		if pi > 0 {
 			sig.WriteByte(';')
@@ -3166,8 +3172,8 @@ func validateExportMaterial(m Material, name string) error {
 	if !isFinite(m.UVRotation) {
 		return fmt.Errorf("material %q UVRotation = %v is not finite", name, m.UVRotation)
 	}
-	if m.UVTexCoord < 0 {
-		return fmt.Errorf("material %q UVTexCoord = %d must be non-negative", name, m.UVTexCoord)
+	if m.UVTexCoord < 0 || m.UVTexCoord >= 2 {
+		return fmt.Errorf("material %q UVTexCoord = %d must be 0 or 1", name, m.UVTexCoord)
 	}
 	return nil
 }

@@ -312,8 +312,14 @@ func (r *Renderer) bindMaterialClearcoat(sm *sharedMaterial) error {
 	return nil
 }
 
-const clearcoatMapsWGSL = `struct ClearcoatMapParams {
+const clearcoatMapParamsWGSL = `struct ClearcoatMapParams {
 	params: vec4<f32>, // x=factor/roughness layer+1, y=normal layer+1, z=normal scale, w=unused
+}
+`
+
+const clearcoatMapHelpersWGSL = `struct SceneClearcoatMaps {
+	factor: vec4<f32>,
+	normal: vec4<f32>,
 }
 
 fn sample_cc_layer(layer: f32, uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> vec4<f32> {
@@ -327,27 +333,37 @@ fn sample_cc_layer(layer: f32, uv: vec2<f32>, local_pos: vec3<f32>, local_normal
 	}
 	return select(vec4<f32>(1.0), s, layer > 0.5);
 }
+
+fn sample_cc_maps(uv: vec2<f32>, local_pos: vec3<f32>, local_normal: vec3<f32>) -> SceneClearcoatMaps {
+	return SceneClearcoatMaps(
+		sample_cc_layer(cc_params.params.x, uv, local_pos, local_normal),
+		sample_cc_layer(cc_params.params.y, uv, local_pos, local_normal),
+	);
+}
 `
 
 // clearcoatMappedWGSL turns a lit scene shader into its clearcoat-mapped variant, before applyNormalMapWGSLEdits when normalMapped is true so parallax occlusion shifts clearcoat map UVs as well.
 func clearcoatMappedWGSL(src string, normalMapped bool) (string, error) {
 	const declAnchor = "@group(3) @binding(7) var emissive_samp: sampler;\n"
+	const fragAnchor = "\n@fragment\n"
 	const sampleAnchor = "\tlet emissive_texel = sample_emissive(in.uv, in.local_pos, in.local_normal);\n"
 	const oldShade = `	// The coat is not normal mapped (glTF KHR_materials_clearcoat without clearcoatNormalTexture), so its lobe and Fresnel use the geometric normal geom_n.
 	var lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, pbr_draw.ext_params.x, pbr_draw.ext_params.y, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;
 	if (probe_ibl.params.x > 0.0) {
 		lit = lit + evaluate_probe_ibl_clearcoat(in.world_pos, n, geom_n, view_dir, base.rgb, metallic, roughness, ao, pbr_draw.ext_params.x, pbr_draw.ext_params.y);
 	}`
-	for _, s := range []string{declAnchor, sampleAnchor, oldShade} {
+	for _, s := range []string{declAnchor, fragAnchor, sampleAnchor, oldShade} {
 		if !strings.Contains(src, s) {
 			return "", fmt.Errorf("scenemodel: clearcoat-mapped shader: missing %q", s)
 		}
 	}
 	b := clearcoatMapBinding(normalMapped)
-	decl := fmt.Sprintf("%s%s@group(3) @binding(%d) var cc_maps_tex: texture_2d_array<f32>;\n@group(3) @binding(%d) var cc_maps_samp: sampler;\n@group(3) @binding(%d) var<uniform> cc_params: ClearcoatMapParams;\n", declAnchor, clearcoatMapsWGSL, b, b+1, b+2)
+	decl := fmt.Sprintf("%s%s@group(3) @binding(%d) var cc_maps_tex: texture_2d_array<f32>;\n@group(3) @binding(%d) var cc_maps_samp: sampler;\n@group(3) @binding(%d) var<uniform> cc_params: ClearcoatMapParams;\n", declAnchor, clearcoatMapParamsWGSL, b, b+1, b+2)
 	src = strings.Replace(src, declAnchor, decl, 1)
+	// Emit helper functions after triplanar_sample and resource bindings so MSL compiles without forward declarations.
+	src = strings.Replace(src, fragAnchor, "\n"+clearcoatMapHelpersWGSL+fragAnchor, 1)
 
-	const sampleRepl = sampleAnchor + "\tlet cc_factor_texel = sample_cc_layer(cc_params.params.x, in.uv, in.local_pos, in.local_normal);\n\tlet cc_normal_texel = sample_cc_layer(cc_params.params.y, in.uv, in.local_pos, in.local_normal);\n"
+	const sampleRepl = sampleAnchor + "\tlet cc_maps = sample_cc_maps(in.uv, in.local_pos, in.local_normal);\n"
 	src = strings.Replace(src, sampleAnchor, sampleRepl, 1)
 
 	var coatNormalWGSL string
@@ -367,7 +383,7 @@ func clearcoatMappedWGSL(src string, normalMapped bool) (string, error) {
 				cc_t = -cc_t;
 				cc_b = -cc_b;
 			}
-			let cc_tn = vec3<f32>((cc_normal_texel.xy * 2.0 - 1.0) * cc_params.params.z, cc_normal_texel.z * 2.0 - 1.0);
+			let cc_tn = vec3<f32>((cc_maps.normal.xy * 2.0 - 1.0) * cc_params.params.z, cc_maps.normal.z * 2.0 - 1.0);
 			let cc_perturbed = cc_t * cc_tn.x + cc_b * cc_tn.y + cc_n0 * cc_tn.z;
 			if (dot(cc_perturbed, cc_perturbed) > 1e-12) {
 				coat_n = normalize(cc_perturbed);
@@ -378,8 +394,8 @@ func clearcoatMappedWGSL(src string, normalMapped bool) (string, error) {
 	} else {
 		coatNormalWGSL = "\tlet coat_n = geom_n;\n"
 	}
-	newShade := "\tlet cc_factor = clamp(pbr_draw.ext_params.x * cc_factor_texel.r, 0.0, 1.0);\n" +
-		"\tlet cc_roughness = clamp(pbr_draw.ext_params.y * cc_factor_texel.g, 0.0, 1.0);\n" +
+	newShade := "\tlet cc_factor = clamp(pbr_draw.ext_params.x * cc_maps.factor.r, 0.0, 1.0);\n" +
+		"\tlet cc_roughness = clamp(pbr_draw.ext_params.y * cc_maps.factor.g, 0.0, 1.0);\n" +
 		coatNormalWGSL +
 		"\tvar lit = shade_pbr_clustered_clearcoat_layered_spots(in.world_pos, n, coat_n, view_dir, base.rgb, metallic, roughness, cc_factor, cc_roughness, dir_vis, pt_vis, spot_vis, in.clip, pbr_draw.visibility.x, ao) + emissive;\n" +
 		"\tif (probe_ibl.params.x > 0.0) {\n" +

@@ -654,7 +654,7 @@ func newGPUUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefa
 //
 // opts applies as in [UploadGLTFMaterials]: Label prefixes the debug labels, Mipmaps forces mipmaps, DisableMipmaps turns them off, mipmaps are otherwise generated when the sampler's minFilter is mipmapped or unset, and MaxMipLevels, MaxAnisotropy and Retained carry over. The decoded texture and created sampler are owned by the returned material and closed with it.
 //
-// A baseColorTexture whose image comes from KHR_texture_basisu (KTX2) uploads through [LoadKTX2] in sRGB. A baseColorTexture with no supported image source (for example an unsupported texture extension such as EXT_texture_webp with no core source) returns an error wrapping [ErrInvalidUnlitMaterial] instead of silently drawing white.
+// A baseColorTexture whose image comes from KHR_texture_basisu (KTX2) uploads through [LoadKTX2] in sRGB. A baseColorTexture with no supported image source (for example an unsupported texture extension with no core source) returns an error wrapping [ErrInvalidUnlitMaterial] instead of silently drawing white.
 func UploadGLTFUnlitMaterial(cx *core.Scope, dev *gpu.Device, defaults *MaterialDefaults, doc *gltf.Document, matIndex int, opts GLTFMaterialUpload) (*GPUUnlitMaterial, error) {
 	baseMat, err := UnlitMaterialFromGLTF(doc, matIndex, nil, nil)
 	if err != nil {
