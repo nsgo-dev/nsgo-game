@@ -703,10 +703,17 @@ func bodyIsBroadphaseDynamic(b *Body) bool {
 }
 
 func raycastCompound(ray Ray, children []CompoundChild) (RaycastHit, bool) {
+	return raycastCompoundOpt(ray, children, true, false)
+}
+
+func raycastCompoundOpt(ray Ray, children []CompoundChild, hitFromInside, ignoreTriggers bool) (RaycastHit, bool) {
 	var best RaycastHit
 	found := false
 	for i, c := range children {
-		if h, ok := RaycastShape(ray, c.LocalShape()); ok {
+		if ignoreTriggers && c.Trigger {
+			continue
+		}
+		if h, ok := raycastShapeOpt(ray, c.LocalShape(), hitFromInside, ignoreTriggers); ok {
 			if !found || h.Distance < best.Distance {
 				h.ChildIndex = i
 				best = h

@@ -161,6 +161,19 @@ func (vc *VoxelCollider) detachWorld(w *World) {
 	}
 }
 
+const maxVoxelCoord = 1 << 29
+
+func safeVoxelFloor(v float64) (int, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	f := math.Floor(v)
+	if f < -maxVoxelCoord || f > maxVoxelCoord {
+		return 0, false
+	}
+	return int(f), true
+}
+
 func (vc *VoxelCollider) voxelRange(bounds Box) (x0, y0, z0, x1, y1, z1 int, ok bool) {
 	if !vc.valid() {
 		return 0, 0, 0, 0, 0, 0, false
@@ -174,13 +187,14 @@ func (vc *VoxelCollider) voxelRange(bounds Box) (x0, y0, z0, x1, y1, z1 int, ok 
 	// integer voxel plane (e.g. minY == 1.0) does not scan an extra air/solid
 	// layer needlessly while still catching any positive overlap.
 	const eps = 1e-6
-	x0 = int(math.Floor(float64(float64(bMin.X-vc.Origin.X)*inv) - eps))
-	y0 = int(math.Floor(float64(float64(bMin.Y-vc.Origin.Y)*inv) - eps))
-	z0 = int(math.Floor(float64(float64(bMin.Z-vc.Origin.Z)*inv) - eps))
-	x1 = int(math.Floor(float64(float64(bMax.X-vc.Origin.X)*inv) + eps))
-	y1 = int(math.Floor(float64(float64(bMax.Y-vc.Origin.Y)*inv) + eps))
-	z1 = int(math.Floor(float64(float64(bMax.Z-vc.Origin.Z)*inv) + eps))
-	if x0 > x1 || y0 > y1 || z0 > z1 {
+	var okX0, okY0, okZ0, okX1, okY1, okZ1 bool
+	x0, okX0 = safeVoxelFloor(float64(float64(bMin.X-vc.Origin.X)*inv) - eps)
+	y0, okY0 = safeVoxelFloor(float64(float64(bMin.Y-vc.Origin.Y)*inv) - eps)
+	z0, okZ0 = safeVoxelFloor(float64(float64(bMin.Z-vc.Origin.Z)*inv) - eps)
+	x1, okX1 = safeVoxelFloor(float64(float64(bMax.X-vc.Origin.X)*inv) + eps)
+	y1, okY1 = safeVoxelFloor(float64(float64(bMax.Y-vc.Origin.Y)*inv) + eps)
+	z1, okZ1 = safeVoxelFloor(float64(float64(bMax.Z-vc.Origin.Z)*inv) + eps)
+	if !okX0 || !okY0 || !okZ0 || !okX1 || !okY1 || !okZ1 || x0 > x1 || y0 > y1 || z0 > z1 {
 		return 0, 0, 0, 0, 0, 0, false
 	}
 	return x0, y0, z0, x1, y1, z1, true
@@ -550,6 +564,10 @@ func (vc *VoxelCollider) CollectContacts(s Shape, dst []Contact) []Contact {
 // Raycast intersects ray directly with solid blocks in vc using 3D DDA
 // (Amanatides & Woo) without building a triangle mesh.
 func (vc *VoxelCollider) Raycast(ray Ray) (RaycastHit, bool) {
+	return vc.raycastOpt(ray, true)
+}
+
+func (vc *VoxelCollider) raycastOpt(ray Ray, hitFromInside bool) (RaycastHit, bool) {
 	if !vc.valid() || ray.MaxDist <= 0 {
 		return RaycastHit{}, false
 	}
@@ -596,28 +614,37 @@ func (vc *VoxelCollider) Raycast(ray Ray) (RaycastHit, bool) {
 	oz := (float64(ray.Origin.Z-vc.Origin.Z) + float64(dz*tStart)) * invVS
 	maxLocalT := (tEnd - tStart) * invVS
 
-	vx := int(math.Floor(ox))
-	vy := int(math.Floor(oy))
-	vz := int(math.Floor(oz))
+	vx, okX := safeVoxelFloor(ox)
+	vy, okY := safeVoxelFloor(oy)
+	vz, okZ := safeVoxelFloor(oz)
+	if !okX || !okY || !okZ {
+		return RaycastHit{}, false
+	}
 
 	g := vc.Grid
+	inSolid := false
 	if g.IsSolid(vx, vy, vz) {
-		dist := float32(tStart)
-		return RaycastHit{
-			ChildIndex: -1,
-			Voxel:      vc,
-			T:          clamp32(dist/ray.MaxDist, 0, 1),
-			Distance:   dist,
-			Point:      ray.Origin.Add(unitDir.Scale(dist)),
-			Normal:     unitDir.Neg(),
-		}, true
+		if tStart == 0 && !hitFromInside {
+			inSolid = true
+		} else {
+			dist := float32(tStart)
+			return RaycastHit{
+				ChildIndex: -1,
+				Voxel:      vc,
+				T:          clamp32(dist/ray.MaxDist, 0, 1),
+				Distance:   dist,
+				Point:      ray.Origin.Add(unitDir.Scale(dist)),
+				Normal:     unitDir.Neg(),
+			}, true
+		}
 	}
 
 	stepX, tMaxX, tDeltaX, normX := voxelDDAAxis(ox, dx, vx, Vec3{X: -1}, Vec3{X: 1})
 	stepY, tMaxY, tDeltaY, normY := voxelDDAAxis(oy, dy, vy, Vec3{Y: -1}, Vec3{Y: 1})
 	stepZ, tMaxZ, tDeltaZ, normZ := voxelDDAAxis(oz, dz, vz, Vec3{Z: -1}, Vec3{Z: 1})
 
-	for {
+	const maxDDASteps = 1 << 20
+	for range maxDDASteps {
 		var localT float64
 		var normal Vec3
 		if tMaxX <= tMaxY && tMaxX <= tMaxZ {
@@ -647,6 +674,9 @@ func (vc *VoxelCollider) Raycast(ray Ray) (RaycastHit, bool) {
 		}
 
 		if g.IsSolid(vx, vy, vz) {
+			if inSolid {
+				continue
+			}
 			dist := float32(tStart + float64(localT*vs))
 			if dist > ray.MaxDist {
 				return RaycastHit{}, false
@@ -663,7 +693,9 @@ func (vc *VoxelCollider) Raycast(ray Ray) (RaycastHit, bool) {
 				Normal:     normal,
 			}, true
 		}
+		inSolid = false
 	}
+	return RaycastHit{}, false
 }
 
 func voxelDDAAxis(origin, dir float64, voxel int, negN, posN Vec3) (step int, tMax, tDelta float64, normal Vec3) {

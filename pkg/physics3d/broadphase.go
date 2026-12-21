@@ -30,6 +30,30 @@ const (
 	broadphaseDisplacementMultiplier float32 = 2.0
 )
 
+func boxIsFinite(b Box) bool {
+	return isFiniteVec(b.Center) && isFiniteVec(b.HalfExtents)
+}
+
+func pointAABBDistSq64(p, bMin, bMax dv) float64 {
+	var dx, dy, dz float64
+	if p.x < bMin.x {
+		dx = bMin.x - p.x
+	} else if p.x > bMax.x {
+		dx = p.x - bMax.x
+	}
+	if p.y < bMin.y {
+		dy = bMin.y - p.y
+	} else if p.y > bMax.y {
+		dy = p.y - bMax.y
+	}
+	if p.z < bMin.z {
+		dz = bMin.z - p.z
+	} else if p.z > bMax.z {
+		dz = p.z - bMax.z
+	}
+	return float64(float64(dx*dx)+float64(dy*dy)) + float64(dz*dz)
+}
+
 type aabbBounds struct {
 	min Vec3
 	max Vec3
@@ -742,6 +766,13 @@ func (r *raySlab) test(b aabbBounds, maxDist float32) (float32, bool) {
 	return tMin, tMin <= tMax
 }
 
+func (r *raySlab) testExpanded(b aabbBounds, he Vec3, maxDist float32) (float32, bool) {
+	return r.test(aabbBounds{
+		min: Vec3{X: b.min.X - he.X, Y: b.min.Y - he.Y, Z: b.min.Z - he.Z},
+		max: Vec3{X: b.max.X + he.X, Y: b.max.Y + he.Y, Z: b.max.Z + he.Z},
+	}, maxDist)
+}
+
 type rayStackItem struct {
 	node int32
 	tMin float32
@@ -794,6 +825,109 @@ func (t *aabbTree) raycastOrdered(r *raySlab, maxDist float32, visit func(payloa
 		}
 	}
 	return maxDist
+}
+
+// sweptAABBOrdered traverses the tree front-to-back along r against every node
+// AABB expanded by he, allowing swept-shape queries to cull and prune farther
+// subtrees as earlier hits are found.
+func (t *aabbTree) sweptAABBOrdered(r *raySlab, he Vec3, maxDist float32, visit func(payload int32, curMaxDist float32) (float32, bool)) float32 {
+	if len(t.nodes) == 0 || t.root == aabbNullNode {
+		return maxDist
+	}
+	nodes := t.nodes
+	tRoot, ok := r.testExpanded(nodes[t.root].bounds, he, maxDist)
+	if !ok {
+		return maxDist
+	}
+	var stackBuf [64]rayStackItem
+	stack := append(stackBuf[:0], rayStackItem{node: t.root, tMin: tRoot})
+	for len(stack) > 0 {
+		item := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if item.tMin > maxDist {
+			continue
+		}
+		n := &nodes[item.node]
+		if n.child1 == aabbNullNode {
+			var keep bool
+			maxDist, keep = visit(n.payload, maxDist)
+			if !keep {
+				return maxDist
+			}
+			continue
+		}
+		c1 := n.child1
+		c2 := n.child2
+		t1, hit1 := r.testExpanded(nodes[c1].bounds, he, maxDist)
+		t2, hit2 := r.testExpanded(nodes[c2].bounds, he, maxDist)
+		if hit1 && hit2 {
+			if t1 <= t2 {
+				stack = append(stack, rayStackItem{node: c2, tMin: t2}, rayStackItem{node: c1, tMin: t1})
+			} else {
+				stack = append(stack, rayStackItem{node: c1, tMin: t1}, rayStackItem{node: c2, tMin: t2})
+			}
+		} else if hit1 {
+			stack = append(stack, rayStackItem{node: c1, tMin: t1})
+		} else if hit2 {
+			stack = append(stack, rayStackItem{node: c2, tMin: t2})
+		}
+	}
+	return maxDist
+}
+
+type distStackItem struct {
+	node   int32
+	distSq float64
+}
+
+// closestPointOrdered traverses the tree in nearest-first branch-and-bound
+// order relative to p, pruning subtrees whose AABB squared distance exceeds
+// maxDistSq.
+func (t *aabbTree) closestPointOrdered(p dv, maxDistSq float64, visit func(payload int32, curMaxDistSq float64) (float64, bool)) float64 {
+	if len(t.nodes) == 0 || t.root == aabbNullNode {
+		return maxDistSq
+	}
+	nodes := t.nodes
+	dRoot := pointAABBDistSq64(p, toDV(nodes[t.root].bounds.min), toDV(nodes[t.root].bounds.max))
+	if dRoot > maxDistSq {
+		return maxDistSq
+	}
+	var stackBuf [64]distStackItem
+	stack := append(stackBuf[:0], distStackItem{node: t.root, distSq: dRoot})
+	for len(stack) > 0 {
+		item := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if item.distSq > maxDistSq {
+			continue
+		}
+		n := &nodes[item.node]
+		if n.child1 == aabbNullNode {
+			var keep bool
+			maxDistSq, keep = visit(n.payload, maxDistSq)
+			if !keep {
+				return maxDistSq
+			}
+			continue
+		}
+		c1 := n.child1
+		c2 := n.child2
+		d1 := pointAABBDistSq64(p, toDV(nodes[c1].bounds.min), toDV(nodes[c1].bounds.max))
+		d2 := pointAABBDistSq64(p, toDV(nodes[c2].bounds.min), toDV(nodes[c2].bounds.max))
+		hit1 := d1 <= maxDistSq
+		hit2 := d2 <= maxDistSq
+		if hit1 && hit2 {
+			if d1 <= d2 {
+				stack = append(stack, distStackItem{node: c2, distSq: d2}, distStackItem{node: c1, distSq: d1})
+			} else {
+				stack = append(stack, distStackItem{node: c1, distSq: d1}, distStackItem{node: c2, distSq: d2})
+			}
+		} else if hit1 {
+			stack = append(stack, distStackItem{node: c1, distSq: d1})
+		} else if hit2 {
+			stack = append(stack, distStackItem{node: c2, distSq: d2})
+		}
+	}
+	return maxDistSq
 }
 
 type bpKind uint8
@@ -995,6 +1129,10 @@ func (bp *broadphase3D) ensureStaticTree() {
 		if p.inDynamic {
 			continue
 		}
+		if !boxIsFinite(p.worldBounds) {
+			p.nodeID = aabbNullNode
+			continue
+		}
 		ab := aabbBoundsFromBox(p.worldBounds, 0)
 		items = append(items, topDownLeaf{
 			bounds:   ab,
@@ -1004,7 +1142,7 @@ func (bp *broadphase3D) ensureStaticTree() {
 	}
 	for _, pid := range bp.triMeshProxies {
 		p := &bp.proxies[pid]
-		if p.triMesh == nil || len(p.triMesh.nodes) == 0 {
+		if p.triMesh == nil || len(p.triMesh.nodes) == 0 || !boxIsFinite(p.triMesh.Bounds) {
 			p.nodeID = aabbNullNode
 			continue
 		}
@@ -1017,7 +1155,7 @@ func (bp *broadphase3D) ensureStaticTree() {
 	}
 	for _, pid := range bp.hfProxies {
 		p := &bp.proxies[pid]
-		if p.heightfield == nil || !p.heightfield.valid() {
+		if p.heightfield == nil || !p.heightfield.valid() || !boxIsFinite(p.heightfield.Bounds) {
 			p.nodeID = aabbNullNode
 			continue
 		}
@@ -1042,13 +1180,15 @@ func (bp *broadphase3D) insertBodyEntry(b *Body, order int) {
 	wb := ws.Bounds()
 	isDyn := bodyIsBroadphaseDynamic(b)
 	nodeID := aabbNullNode
-	if isDyn {
-		nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
-	} else if !bp.staticDirty {
-		nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(wb, 0), pid)
-		bp.staticEdits++
-		if bp.staticEdits >= 64 && bp.staticEdits*4 >= len(bp.bodyProxies)+1 {
-			bp.staticDirty = true
+	if boxIsFinite(wb) {
+		if isDyn {
+			nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
+		} else if !bp.staticDirty {
+			nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(wb, 0), pid)
+			bp.staticEdits++
+			if bp.staticEdits >= 64 && bp.staticEdits*4 >= len(bp.bodyProxies)+1 {
+				bp.staticDirty = true
+			}
 		}
 	}
 	bp.proxies[pid] = bpProxy{
@@ -1133,7 +1273,7 @@ func (bp *broadphase3D) removeBody(w *World, idx int) {
 func (bp *broadphase3D) insertTriMeshEntry(tm *TriMeshCollider, order int) {
 	pid := bp.allocProxy()
 	nodeID := aabbNullNode
-	if tm != nil && len(tm.nodes) > 0 && !bp.staticDirty {
+	if tm != nil && len(tm.nodes) > 0 && boxIsFinite(tm.Bounds) && !bp.staticDirty {
 		nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(tm.Bounds, 0), pid)
 		bp.staticEdits++
 	}
@@ -1173,7 +1313,7 @@ func (bp *broadphase3D) removeTriMesh(w *World, idx int) {
 func (bp *broadphase3D) insertHeightfieldEntry(hf *HeightfieldCollider, order int) {
 	pid := bp.allocProxy()
 	nodeID := aabbNullNode
-	if hf != nil && hf.valid() && !bp.staticDirty {
+	if hf != nil && hf.valid() && boxIsFinite(hf.Bounds) && !bp.staticDirty {
 		nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(hf.Bounds, 0), pid)
 		bp.staticEdits++
 	}
@@ -1226,12 +1366,13 @@ func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 	p.worldShape = ws
 	p.worldBounds = wb
 
+	finite := boxIsFinite(wb)
 	if p.inDynamic != wantDyn {
 		if p.inDynamic {
 			bp.dynamicTree.destroyProxy(p.nodeID)
 			bp.removeDynamicList(pid)
 			p.inDynamic = false
-			if bp.staticDirty {
+			if bp.staticDirty || !finite {
 				p.nodeID = aabbNullNode
 			} else {
 				p.nodeID = bp.staticTree.createProxy(aabbBoundsFromBox(wb, 0), pid)
@@ -1241,17 +1382,39 @@ func (bp *broadphase3D) updateBodyProxy(pid int32, disp Vec3) {
 				bp.staticTree.destroyProxy(p.nodeID)
 			}
 			p.inDynamic = true
-			p.nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
+			if finite {
+				p.nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
+			} else {
+				p.nodeID = aabbNullNode
+			}
 			bp.insertDynamicList(pid)
 		}
 		return
 	}
 
+	if !finite {
+		if p.inDynamic {
+			bp.dynamicTree.destroyProxy(p.nodeID)
+		} else if !bp.staticDirty {
+			bp.staticTree.destroyProxy(p.nodeID)
+		}
+		p.nodeID = aabbNullNode
+		return
+	}
+
 	tight := aabbBoundsFromBox(wb, 0)
 	if p.inDynamic {
-		bp.dynamicTree.moveProxy(p.nodeID, tight, broadphaseDynamicMargin, disp)
+		if p.nodeID == aabbNullNode {
+			p.nodeID = bp.dynamicTree.createProxy(aabbBoundsFromBox(wb, broadphaseDynamicMargin), pid)
+		} else {
+			bp.dynamicTree.moveProxy(p.nodeID, tight, broadphaseDynamicMargin, disp)
+		}
 	} else if !bp.staticDirty {
-		bp.staticTree.moveProxy(p.nodeID, tight, 0, Vec3{})
+		if p.nodeID == aabbNullNode {
+			p.nodeID = bp.staticTree.createProxy(tight, pid)
+		} else {
+			bp.staticTree.moveProxy(p.nodeID, tight, 0, Vec3{})
+		}
 	}
 }
 
@@ -1621,6 +1784,98 @@ func (bp *broadphase3D) raycastOrdered(r *raySlab, maxDist float32, visit func(p
 		return maxDist
 	}
 	return bp.dynamicTree.raycastOrdered(r, maxDist, func(pid int32, curMax float32) (float32, bool) {
+		return visit(&bp.proxies[pid], curMax)
+	})
+}
+
+func (bp *broadphase3D) sweptAABBOrdered(r *raySlab, he Vec3, maxDist float32, visit func(p *bpProxy, curMaxDist float32) (float32, bool)) float32 {
+	if bp.bruteForce {
+		for _, pid := range bp.bodyProxies {
+			var keep bool
+			maxDist, keep = visit(&bp.proxies[pid], maxDist)
+			if !keep {
+				return maxDist
+			}
+		}
+		for _, pid := range bp.triMeshProxies {
+			if tm := bp.proxies[pid].triMesh; tm == nil || len(tm.nodes) == 0 {
+				continue
+			}
+			var keep bool
+			maxDist, keep = visit(&bp.proxies[pid], maxDist)
+			if !keep {
+				return maxDist
+			}
+		}
+		for _, pid := range bp.hfProxies {
+			if hf := bp.proxies[pid].heightfield; hf == nil || !hf.valid() {
+				continue
+			}
+			var keep bool
+			maxDist, keep = visit(&bp.proxies[pid], maxDist)
+			if !keep {
+				return maxDist
+			}
+		}
+		return maxDist
+	}
+	bp.ensureStaticTree()
+	keep := true
+	maxDist = bp.staticTree.sweptAABBOrdered(r, he, maxDist, func(pid int32, curMax float32) (float32, bool) {
+		var nextMax float32
+		nextMax, keep = visit(&bp.proxies[pid], curMax)
+		return nextMax, keep
+	})
+	if !keep {
+		return maxDist
+	}
+	return bp.dynamicTree.sweptAABBOrdered(r, he, maxDist, func(pid int32, curMax float32) (float32, bool) {
+		return visit(&bp.proxies[pid], curMax)
+	})
+}
+
+func (bp *broadphase3D) closestPointOrdered(p dv, maxDistSq float64, visit func(p *bpProxy, curMaxDistSq float64) (float64, bool)) float64 {
+	if bp.bruteForce {
+		for _, pid := range bp.bodyProxies {
+			var keep bool
+			maxDistSq, keep = visit(&bp.proxies[pid], maxDistSq)
+			if !keep {
+				return maxDistSq
+			}
+		}
+		for _, pid := range bp.triMeshProxies {
+			if tm := bp.proxies[pid].triMesh; tm == nil || len(tm.nodes) == 0 {
+				continue
+			}
+			var keep bool
+			maxDistSq, keep = visit(&bp.proxies[pid], maxDistSq)
+			if !keep {
+				return maxDistSq
+			}
+		}
+		for _, pid := range bp.hfProxies {
+			if hf := bp.proxies[pid].heightfield; hf == nil || !hf.valid() {
+				continue
+			}
+			var keep bool
+			maxDistSq, keep = visit(&bp.proxies[pid], maxDistSq)
+			if !keep {
+				return maxDistSq
+			}
+		}
+		return maxDistSq
+	}
+	bp.ensureStaticTree()
+	keep := true
+	maxDistSq = bp.staticTree.closestPointOrdered(p, maxDistSq, func(pid int32, curMax float64) (float64, bool) {
+		var nextMax float64
+		nextMax, keep = visit(&bp.proxies[pid], curMax)
+		return nextMax, keep
+	})
+	if !keep {
+		return maxDistSq
+	}
+	return bp.dynamicTree.closestPointOrdered(p, maxDistSq, func(pid int32, curMax float64) (float64, bool) {
 		return visit(&bp.proxies[pid], curMax)
 	})
 }

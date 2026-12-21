@@ -16,8 +16,23 @@ type ShapeCastOptions struct {
 	IgnoreBody *Body
 	// IgnoreBodyID optionally excludes the body with this ID (matching CharacterController.IgnoreBodyID).
 	IgnoreBodyID int
-	// IgnoreTriggers excludes bodies with IsTrigger == true when set.
+	// ExcludeBodies optionally excludes additional bodies from the cast.
+	ExcludeBodies []*Body
+	// IgnoreTriggers excludes bodies with IsTrigger == true and compound children
+	// with Trigger == true when set.
 	IgnoreTriggers bool
+}
+
+func bodyExcluded(b, ignore *Body, ignoreID int, exclude []*Body) bool {
+	if b == nil || b == ignore || (ignoreID != 0 && b.ID == ignoreID) {
+		return true
+	}
+	for _, ex := range exclude {
+		if ex == b {
+			return true
+		}
+	}
+	return false
 }
 
 // ShapeCast sweeps shape placed at (origin, rot) along displacement delta against all bodies,
@@ -43,7 +58,7 @@ func (w *World) ShapeCastLayer(shape Shape, origin Vec3, rot Quat, delta Vec3, m
 	if w == nil || mask == 0 {
 		return RaycastHit{}, false
 	}
-	return w.shapeCastFirst(shape, origin, rot, delta, mask, ignore, 0, false)
+	return w.shapeCastFirst(shape, origin, rot, delta, mask, ignore, 0, nil, false)
 }
 
 // ShapeCastAllLayer sweeps shape placed at (origin, rot) along displacement delta against bodies
@@ -53,7 +68,7 @@ func (w *World) ShapeCastAllLayer(shape Shape, origin Vec3, rot Quat, delta Vec3
 	if w == nil || mask == 0 {
 		return nil
 	}
-	return w.shapeCastAll(shape, origin, rot, delta, mask, ignore, 0, false)
+	return w.shapeCastAll(shape, origin, rot, delta, mask, ignore, 0, nil, false)
 }
 
 // ShapeCastWith sweeps shape placed at (origin, rot) along displacement delta with filtering
@@ -62,7 +77,7 @@ func (w *World) ShapeCastWith(shape Shape, origin Vec3, rot Quat, delta Vec3, op
 	if w == nil {
 		return RaycastHit{}, false
 	}
-	return w.shapeCastFirst(shape, origin, rot, delta, effectiveLayer(opts.LayerMask), opts.IgnoreBody, opts.IgnoreBodyID, opts.IgnoreTriggers)
+	return w.shapeCastFirst(shape, origin, rot, delta, effectiveLayer(opts.LayerMask), opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers)
 }
 
 // ShapeCastAllWith sweeps shape placed at (origin, rot) along displacement delta with filtering
@@ -71,7 +86,7 @@ func (w *World) ShapeCastAllWith(shape Shape, origin Vec3, rot Quat, delta Vec3,
 	if w == nil {
 		return nil
 	}
-	return w.shapeCastAll(shape, origin, rot, delta, effectiveLayer(opts.LayerMask), opts.IgnoreBody, opts.IgnoreBodyID, opts.IgnoreTriggers)
+	return w.shapeCastAll(shape, origin, rot, delta, effectiveLayer(opts.LayerMask), opts.IgnoreBody, opts.IgnoreBodyID, opts.ExcludeBodies, opts.IgnoreTriggers)
 }
 
 // ShapeCastShape sweeps moving along displacement delta against stationary target and returns
@@ -122,8 +137,8 @@ func shapeValid(s Shape) bool {
 	}
 }
 
-func (w *World) shapeCastFirst(shape Shape, origin Vec3, rot Quat, delta Vec3, mask LayerMask, ignore *Body, ignoreID int, ignoreTriggers bool) (RaycastHit, bool) {
-	if !isFiniteVec(origin) || !isFiniteVec(delta) || !isFiniteQuat(rot) {
+func (w *World) shapeCastFirst(shape Shape, origin Vec3, rot Quat, delta Vec3, mask LayerMask, ignore *Body, ignoreID int, exclude []*Body, ignoreTriggers bool) (RaycastHit, bool) {
+	if !isFiniteVec(origin) || !isFiniteVec(delta) || !isFinite32(delta.Len()) || !isFiniteQuat(rot) {
 		return RaycastHit{}, false
 	}
 	ws := shape.Transformed(origin, rot)
@@ -132,6 +147,10 @@ func (w *World) shapeCastFirst(shape Shape, origin Vec3, rot Quat, delta Vec3, m
 	}
 	b0 := ws.Bounds()
 	sweptBounds := unionBounds(b0, b0.Translated(delta))
+	if !boxIsFinite(b0) || !boxIsFinite(sweptBounds) {
+		return RaycastHit{}, false
+	}
+	w.bp.ensureInit(w)
 
 	var best RaycastHit
 	found := false
@@ -142,76 +161,97 @@ func (w *World) shapeCastFirst(shape Shape, origin Vec3, rot Quat, delta Vec3, m
 		}
 	}
 
-	for _, b := range w.bodies {
-		if b == nil || b == ignore || (ignoreID != 0 && b.ID == ignoreID) {
-			continue
-		}
-		if ignoreTriggers && b.IsTrigger {
-			continue
-		}
-		target := b.WorldShape()
-		if b.Shape.Kind == ShapeCompound {
-			if !shapeValid(target) || !aabbOverlap(sweptBounds, target.Bounds()) {
-				continue
+	visitProxy := func(p *bpProxy, curMax float32) (float32, bool) {
+		switch p.kind {
+		case bpKindBody:
+			b := p.body
+			if bodyExcluded(b, ignore, ignoreID, exclude) {
+				return curMax, true
 			}
-			for ci, child := range target.Children {
-				if ignoreTriggers && child.Trigger {
-					continue
+			if ignoreTriggers && b.IsTrigger {
+				return curMax, true
+			}
+			target := p.worldShape
+			if b.Shape.Kind == ShapeCompound {
+				if !shapeValid(target) || !aabbOverlap(sweptBounds, target.Bounds()) {
+					return curMax, true
 				}
-				if (child.EffectiveLayer(b.Layer) & mask) == 0 {
-					continue
+				for ci, child := range target.Children {
+					if ignoreTriggers && child.Trigger {
+						continue
+					}
+					if (child.EffectiveLayer(b.Layer) & mask) == 0 {
+						continue
+					}
+					cs := child.LocalShape()
+					if !shapeValid(cs) || !aabbOverlap(sweptBounds, cs.Bounds()) {
+						continue
+					}
+					if h, ok := sweepShapeVsShapeOpt(ws, delta, cs, ignoreTriggers); ok {
+						h.Body = b
+						h.ChildIndex = ci
+						consider(h)
+					}
 				}
-				cs := child.LocalShape()
-				if !shapeValid(cs) || !aabbOverlap(sweptBounds, cs.Bounds()) {
-					continue
+			} else {
+				if (effectiveLayer(b.Layer) & mask) == 0 {
+					return curMax, true
 				}
-				if h, ok := sweepShapeVsShapeOpt(ws, delta, cs, ignoreTriggers); ok {
+				if !shapeValid(target) || !aabbOverlap(sweptBounds, p.worldBounds) {
+					return curMax, true
+				}
+				if h, ok := sweepShapeVsShapeOpt(ws, delta, target, ignoreTriggers); ok {
 					h.Body = b
-					h.ChildIndex = ci
+					h.ChildIndex = -1
 					consider(h)
 				}
 			}
-			continue
+		case bpKindTriMesh:
+			tm := p.triMesh
+			if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 || !aabbOverlap(sweptBounds, tm.Bounds) {
+				return curMax, true
+			}
+			if h, ok := tm.ShapeCast(ws, delta); ok {
+				h.TriMesh = tm
+				h.ChildIndex = -1
+				consider(h)
+			}
+		case bpKindHeightfield:
+			hf := p.heightfield
+			if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 || !aabbOverlap(sweptBounds, hf.Bounds) {
+				return curMax, true
+			}
+			if h, ok := hf.ShapeCast(ws, delta); ok {
+				h.Heightfield = hf
+				h.ChildIndex = -1
+				consider(h)
+			}
 		}
-		if (effectiveLayer(b.Layer) & mask) == 0 {
-			continue
+		if found {
+			next := best.Distance + max(float32(1e-4), float32(best.Distance*1e-5))
+			if next < curMax {
+				curMax = next
+			}
 		}
-		if !shapeValid(target) || !aabbOverlap(sweptBounds, target.Bounds()) {
-			continue
-		}
-		if h, ok := sweepShapeVsShape3D(ws, delta, target); ok {
-			h.Body = b
-			h.ChildIndex = -1
-			consider(h)
-		}
+		return curMax, true
 	}
 
-	for _, tm := range w.triMeshes {
-		if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 {
-			continue
+	dist := delta.Len()
+	if isFinite32(dist) && dist > 1e-12 {
+		if slab, ok := newRaySlab(b0.Center, delta); ok {
+			limit := dist + max(float32(1e-4), float32(dist*1e-5))
+			w.bp.sweptAABBOrdered(&slab, b0.HalfExtents, limit, visitProxy)
+		} else {
+			w.bp.queryAABB(sweptBounds, func(p *bpProxy) bool {
+				visitProxy(p, dist)
+				return true
+			})
 		}
-		if !aabbOverlap(sweptBounds, tm.Bounds) {
-			continue
-		}
-		if h, ok := tm.ShapeCast(ws, delta); ok {
-			h.TriMesh = tm
-			h.ChildIndex = -1
-			consider(h)
-		}
-	}
-
-	for _, hf := range w.heightfields {
-		if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 {
-			continue
-		}
-		if !aabbOverlap(sweptBounds, hf.Bounds) {
-			continue
-		}
-		if h, ok := hf.ShapeCast(ws, delta); ok {
-			h.Heightfield = hf
-			h.ChildIndex = -1
-			consider(h)
-		}
+	} else {
+		w.bp.queryAABB(b0, func(p *bpProxy) bool {
+			visitProxy(p, 0)
+			return true
+		})
 	}
 
 	for _, vc := range w.voxels {
@@ -227,8 +267,8 @@ func (w *World) shapeCastFirst(shape Shape, origin Vec3, rot Quat, delta Vec3, m
 	return best, found
 }
 
-func (w *World) shapeCastAll(shape Shape, origin Vec3, rot Quat, delta Vec3, mask LayerMask, ignore *Body, ignoreID int, ignoreTriggers bool) []RaycastHit {
-	if !isFiniteVec(origin) || !isFiniteVec(delta) || !isFiniteQuat(rot) {
+func (w *World) shapeCastAll(shape Shape, origin Vec3, rot Quat, delta Vec3, mask LayerMask, ignore *Body, ignoreID int, exclude []*Body, ignoreTriggers bool) []RaycastHit {
+	if !isFiniteVec(origin) || !isFiniteVec(delta) || !isFinite32(delta.Len()) || !isFiniteQuat(rot) {
 		return nil
 	}
 	ws := shape.Transformed(origin, rot)
@@ -237,78 +277,97 @@ func (w *World) shapeCastAll(shape Shape, origin Vec3, rot Quat, delta Vec3, mas
 	}
 	b0 := ws.Bounds()
 	sweptBounds := unionBounds(b0, b0.Translated(delta))
+	if !boxIsFinite(b0) || !boxIsFinite(sweptBounds) {
+		return nil
+	}
+	w.bp.ensureInit(w)
 
 	var hits []RaycastHit
-	for _, b := range w.bodies {
-		if b == nil || b == ignore || (ignoreID != 0 && b.ID == ignoreID) {
-			continue
-		}
-		if ignoreTriggers && b.IsTrigger {
-			continue
-		}
-		target := b.WorldShape()
-		if b.Shape.Kind == ShapeCompound {
-			if !shapeValid(target) || !aabbOverlap(sweptBounds, target.Bounds()) {
-				continue
+	visitProxy := func(p *bpProxy, curMax float32) (float32, bool) {
+		switch p.kind {
+		case bpKindBody:
+			b := p.body
+			if bodyExcluded(b, ignore, ignoreID, exclude) {
+				return curMax, true
 			}
-			for ci, child := range target.Children {
-				if ignoreTriggers && child.Trigger {
-					continue
-				}
-				if (child.EffectiveLayer(b.Layer) & mask) == 0 {
-					continue
-				}
-				cs := child.LocalShape()
-				if !shapeValid(cs) || !aabbOverlap(sweptBounds, cs.Bounds()) {
-					continue
-				}
-				if h, ok := sweepShapeVsShapeOpt(ws, delta, cs, ignoreTriggers); ok {
-					h.Body = b
-					h.ChildIndex = ci
-					hits = append(hits, h)
-				}
+			if ignoreTriggers && b.IsTrigger {
+				return curMax, true
 			}
-			continue
+			target := p.worldShape
+			if b.Shape.Kind == ShapeCompound {
+				if !shapeValid(target) || !aabbOverlap(sweptBounds, target.Bounds()) {
+					return curMax, true
+				}
+				for ci, child := range target.Children {
+					if ignoreTriggers && child.Trigger {
+						continue
+					}
+					if (child.EffectiveLayer(b.Layer) & mask) == 0 {
+						continue
+					}
+					cs := child.LocalShape()
+					if !shapeValid(cs) || !aabbOverlap(sweptBounds, cs.Bounds()) {
+						continue
+					}
+					if h, ok := sweepShapeVsShapeOpt(ws, delta, cs, ignoreTriggers); ok {
+						h.Body = b
+						h.ChildIndex = ci
+						hits = append(hits, h)
+					}
+				}
+				return curMax, true
+			}
+			if (effectiveLayer(b.Layer) & mask) == 0 {
+				return curMax, true
+			}
+			if !shapeValid(target) || !aabbOverlap(sweptBounds, p.worldBounds) {
+				return curMax, true
+			}
+			if h, ok := sweepShapeVsShapeOpt(ws, delta, target, ignoreTriggers); ok {
+				h.Body = b
+				h.ChildIndex = -1
+				hits = append(hits, h)
+			}
+		case bpKindTriMesh:
+			tm := p.triMesh
+			if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 || !aabbOverlap(sweptBounds, tm.Bounds) {
+				return curMax, true
+			}
+			if h, ok := tm.ShapeCast(ws, delta); ok {
+				h.TriMesh = tm
+				h.ChildIndex = -1
+				hits = append(hits, h)
+			}
+		case bpKindHeightfield:
+			hf := p.heightfield
+			if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 || !aabbOverlap(sweptBounds, hf.Bounds) {
+				return curMax, true
+			}
+			if h, ok := hf.ShapeCast(ws, delta); ok {
+				h.Heightfield = hf
+				h.ChildIndex = -1
+				hits = append(hits, h)
+			}
 		}
-		if (effectiveLayer(b.Layer) & mask) == 0 {
-			continue
-		}
-		if !shapeValid(target) || !aabbOverlap(sweptBounds, target.Bounds()) {
-			continue
-		}
-		if h, ok := sweepShapeVsShape3D(ws, delta, target); ok {
-			h.Body = b
-			h.ChildIndex = -1
-			hits = append(hits, h)
-		}
+		return curMax, true
 	}
 
-	for _, tm := range w.triMeshes {
-		if tm == nil || (effectiveLayer(tm.Layer)&mask) == 0 {
-			continue
+	dist := delta.Len()
+	if isFinite32(dist) && dist > 1e-12 {
+		if slab, ok := newRaySlab(b0.Center, delta); ok {
+			limit := dist + max(float32(1e-4), float32(dist*1e-5))
+			w.bp.sweptAABBOrdered(&slab, b0.HalfExtents, limit, visitProxy)
+		} else {
+			w.bp.queryAABB(sweptBounds, func(p *bpProxy) bool {
+				visitProxy(p, dist)
+				return true
+			})
 		}
-		if !aabbOverlap(sweptBounds, tm.Bounds) {
-			continue
-		}
-		if h, ok := tm.ShapeCast(ws, delta); ok {
-			h.TriMesh = tm
-			h.ChildIndex = -1
-			hits = append(hits, h)
-		}
-	}
-
-	for _, hf := range w.heightfields {
-		if hf == nil || (effectiveLayer(hf.Layer)&mask) == 0 {
-			continue
-		}
-		if !aabbOverlap(sweptBounds, hf.Bounds) {
-			continue
-		}
-		if h, ok := hf.ShapeCast(ws, delta); ok {
-			h.Heightfield = hf
-			h.ChildIndex = -1
-			hits = append(hits, h)
-		}
+	} else {
+		w.bp.queryAABB(b0, func(p *bpProxy) bool {
+			visitProxy(p, 0)
+			return true
+		})
 	}
 
 	for _, vc := range w.voxels {
@@ -360,21 +419,98 @@ func (vc *VoxelCollider) shapeCastHit(shape Shape, delta Vec3) (RaycastHit, bool
 			Normal:     c.Normal,
 		}, true
 	}
-	if delta.LenSq() <= 1e-14 {
+	dist := delta.Len()
+	if !isFinite32(dist) || dist <= 1e-7 {
 		return RaycastHit{}, false
 	}
-	sh, ok := vc.Sweep(shape, delta)
-	if !ok {
+
+	b0 := shape.Bounds()
+	if !boxIsFinite(b0) {
 		return RaycastHit{}, false
 	}
-	return RaycastHit{
-		Voxel:      vc,
-		ChildIndex: -1,
-		T:          sh.T,
-		Distance:   sh.Distance,
-		Point:      sh.Point,
-		Normal:     sh.Normal,
-	}, true
+	fStart := float64(0)
+	fEnd := float64(1)
+	if bg, ok := vc.Grid.(VoxelBoundsGrid); ok {
+		bMin, bMax, hasBlocks := bg.VoxelBounds()
+		if !hasBlocks {
+			return RaycastHit{}, false
+		}
+		worldBounds := BoxFromMinMax(bMin.Add(vc.Origin), bMax.Add(vc.Origin))
+		expanded := Box{Center: worldBounds.Center, HalfExtents: worldBounds.HalfExtents.Add(b0.HalfExtents)}
+		dir := delta.Scale(1 / dist)
+		ts, te, hitBox := rayIntersectsBoxDist(b0.Center, dir, dist, expanded)
+		if !hitBox {
+			return RaycastHit{}, false
+		}
+		vs := vc.Grid.VoxelSize()
+		pad := float64(vs) / float64(dist)
+		fStart = max(0.0, float64(ts)/float64(dist)-pad)
+		fEnd = min(1.0, float64(te)/float64(dist)+pad)
+		if fStart > fEnd {
+			return RaycastHit{}, false
+		}
+	}
+
+	vs := vc.Grid.VoxelSize()
+	chunkLen := max(float64(vs)*4.0, 1.0)
+	spanDist := float64(dist) * (fEnd - fStart)
+	chunks := max(1, int(math.Ceil(spanDist/chunkLen)))
+	const maxVoxelSweepChunks = 4096
+	if chunks > maxVoxelSweepChunks {
+		chunks = maxVoxelSweepChunks
+	}
+
+	g := vc.Grid
+	var best RaycastHit
+	found := false
+	bestX, bestY, bestZ := 0, 0, 0
+	for seg := range chunks {
+		t0 := fStart + float64((fEnd-fStart)*(float64(seg)/float64(chunks)))
+		if found && float64(best.T) < t0 {
+			break
+		}
+		t1 := fStart + float64((fEnd-fStart)*(float64(seg+1)/float64(chunks)))
+		segStart := b0.Translated(delta.Scale(float32(t0)))
+		segEnd := b0.Translated(delta.Scale(float32(t1)))
+		x0, y0, z0, x1, y1, z1, ok := vc.voxelRange(unionBounds(segStart, segEnd))
+		if !ok {
+			continue
+		}
+		// Guard against astronomically huge single-chunk voxel spans on unbounded grids.
+		const maxChunkCells = 1 << 16
+		if int64(x1-x0+1)*int64(y1-y0+1)*int64(z1-z0+1) > maxChunkCells {
+			break
+		}
+		for y := y0; y <= y1; y++ {
+			for z := z0; z <= z1; z++ {
+				for x := x0; x <= x1; x++ {
+					if !g.IsSolid(x, y, z) {
+						continue
+					}
+					mask := vc.solidNeighborMask(x, y, z)
+					if mask == voxelFaceAll {
+						continue
+					}
+					vb := vc.voxelBox(x, y, z)
+					h, ok := sweepPrimitiveVsPrimitive3D(shape, delta, BoxShape(vb))
+					if !ok {
+						continue
+					}
+					if clampNormalOccluded(h.Normal, mask).LenSq() <= 1e-10 {
+						continue
+					}
+					if !found || h.T < best.T || (h.T == best.T && (y < bestY || (y == bestY && (z < bestZ || (z == bestZ && x < bestX))))) {
+						best = h
+						best.Voxel = vc
+						best.ChildIndex = -1
+						bestX, bestY, bestZ = x, y, z
+						found = true
+					}
+				}
+			}
+		}
+	}
+	return best, found
 }
 
 // ShapeCast sweeps shape along displacement delta against tm using its BVH and returns
@@ -405,11 +541,14 @@ func (tm *TriMeshCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, bool)
 	}
 	b0 := shape.Bounds()
 	swept := unionBounds(b0, b0.Translated(delta))
-	if !aabbOverlap(swept, tm.nodes[0].bounds) {
+	if !boxIsFinite(b0) || !boxIsFinite(swept) || !aabbOverlap(swept, tm.nodes[0].bounds) {
 		return RaycastHit{}, false
 	}
 
 	dist := delta.Len()
+	if !isFinite32(dist) {
+		return RaycastHit{}, false
+	}
 	dir := Vec3{}
 	if dist > 0 {
 		dir = delta.Scale(1 / dist)
@@ -507,7 +646,10 @@ func (hf *HeightfieldCollider) ShapeCast(shape Shape, delta Vec3) (RaycastHit, b
 	}
 	b0 := shape.Bounds()
 	swept := unionBounds(b0, b0.Translated(delta))
-	if !aabbOverlap(swept, hf.Bounds) {
+	if !boxIsFinite(b0) || !boxIsFinite(swept) || !aabbOverlap(swept, hf.Bounds) {
+		return RaycastHit{}, false
+	}
+	if !isFinite32(delta.Len()) {
 		return RaycastHit{}, false
 	}
 
@@ -606,7 +748,7 @@ func sweepPrimitiveVsPrimitive3D(moving Shape, delta Vec3, target Shape) (Raycas
 		}, true
 	}
 	dist := delta.Len()
-	if dist <= 1e-12 {
+	if !isFinite32(dist) || dist <= 1e-12 {
 		return RaycastHit{}, false
 	}
 
@@ -1301,7 +1443,7 @@ func sweepShapeVsHeightfieldTriangle3D(s Shape, delta Vec3, tri Triangle) (Rayca
 		}, true
 	}
 	dist := delta.Len()
-	if dist <= 1e-12 {
+	if !isFinite32(dist) || dist <= 1e-12 {
 		return RaycastHit{}, false
 	}
 	return sweepShapeVsTriangleDisjoint3D(s, delta, dist, tri)
@@ -1317,7 +1459,7 @@ func sweepShapeVsTriangle3D(s Shape, delta Vec3, tri Triangle) (RaycastHit, bool
 		}, true
 	}
 	dist := delta.Len()
-	if dist <= 1e-12 {
+	if !isFinite32(dist) || dist <= 1e-12 {
 		return RaycastHit{}, false
 	}
 	return sweepShapeVsTriangleDisjoint3D(s, delta, dist, tri)
@@ -1361,14 +1503,14 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 		return RaycastHit{}, false
 	}
 	tol := convexTol(&c0, target)
-	hitTol := max(1e-5*(1+c0.extent()+target.extent()), 1e-6)
+	hitTol := max(float64(1e-5*(1+c0.extent()+target.extent())), 1e-6)
 	t := 0.0
 	tPrev := 0.0
 	var lastN, lastPt dv
 	havePrev := false
 
 	for range 64 {
-		ca := toCvx(moving.Translated(delta.Scale(float32(t))))
+		ca := c0.translated(dVec.scale(t))
 		_, pa, pb, overlap := gjk(&ca, target, tol)
 		var sep float64
 		var n, pt dv
@@ -1387,13 +1529,26 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 		}
 		if !ok {
 			if !havePrev {
+				// Shapes are touching (zero depth, within GJK tolerance) at t == 0:
+				// probe a tiny step along delta to distinguish approaching contact from
+				// separating or tangential grazing motion.
+				eps := min(max(1e-4/max(dLen, 1.0), 1e-6), 0.01)
+				cProbe := c0.translated(dVec.scale(eps))
+				if c := testConvex(cProbe, *target); c.Hit && -dVec.dot(toDV(c.Normal)) > float64(1e-6*dLen) {
+					return RaycastHit{
+						T:        0,
+						Distance: 0,
+						Point:    c.Point,
+						Normal:   c.Normal,
+					}, true
+				}
 				return RaycastHit{}, false
 			}
 			lo, hi := tPrev, t
 			bn, bpt := lastN, lastPt
-			for range 12 {
+			for range 20 {
 				mid := float64((lo + hi) * 0.5)
-				cm := toCvx(moving.Translated(delta.Scale(float32(mid))))
+				cm := c0.translated(dVec.scale(mid))
 				_, mpa, mpb, mov := gjk(&cm, target, tol)
 				if !mov {
 					md := mpa.sub(mpb)
@@ -1417,7 +1572,7 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 		}
 		approach := -dVec.dot(n)
 		if sep <= hitTol {
-			if approach <= 1e-6*dLen {
+			if approach <= float64(1e-6*dLen) {
 				return RaycastHit{}, false
 			}
 			tf := clamp32(float32(t), 0, 1)
@@ -1428,7 +1583,7 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 				Normal:   n.vec3().Norm(),
 			}, true
 		}
-		if approach <= 1e-7*dLen {
+		if approach <= float64(1e-7*dLen) {
 			return RaycastHit{}, false
 		}
 		tPrev = t
@@ -1440,14 +1595,14 @@ func sweepCvxVsCvx3D(moving Shape, delta Vec3, dist float32, target *cvx) (Rayca
 			return RaycastHit{}, false
 		}
 	}
-	ca := toCvx(moving.Translated(delta.Scale(float32(t))))
+	ca := c0.translated(dVec.scale(t))
 	_, pa, pb, overlap := gjk(&ca, target, tol)
 	if !overlap {
 		diff := pa.sub(pb)
 		if coreDist := diff.length(); coreDist > tol {
 			n := diff.scale(1.0 / coreDist)
 			sep := (coreDist - ca.margin) - target.margin
-			if sep <= max(1e-4*(1+c0.extent()+target.extent()), 1e-4) && -dVec.dot(n) > 1e-6*dLen && t <= 1 {
+			if sep <= max(float64(1e-4*(1+c0.extent()+target.extent())), 1e-4) && -dVec.dot(n) > float64(1e-6*dLen) && t <= 1 {
 				tf := clamp32(float32(t), 0, 1)
 				return RaycastHit{
 					T:        tf,

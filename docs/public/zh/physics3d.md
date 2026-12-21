@@ -90,17 +90,19 @@ table := world.AddBody(physics3d.NewDynamicBody(tableShape, physics3d.Vec3{}, 0)
 - 涉及凸包或圆柱体的每一对形状，无论另一方是什么形状，`TestShapes` 都用 GJK 求距离、用 EPA 求穿透深度与法线，以 float64 和固定的迭代顺序计算，相同的形状总是得到相同的接触。`Point` 是接触区域的中心（一个面贴在另一个面上时报告重叠部分的中点，而不是某个角点）。同样的检测也用于 `TriMeshCollider` 和 `HeightfieldCollider` 的每个三角形，以及体素碰撞体。
 - 胶囊的线段穿过盒体时，`TestBoxCapsule` 在盒体各面轴与“边轴叉乘线段方向”中取穿透最浅的轴，因此把盒体沿 `Normal*Depth` 移动即可让整个胶囊分离。两个交叉的胶囊，以及球心落在胶囊轴线上的球，得到垂直于轴线的法线，而不是任意方向。
 - `world.QueryOverlap(shape)` 按确定的插入顺序返回所有重叠的刚体。
-- `ClosestPoints(a, b)` 测量两个形状相距多远：返回 `a` 与 `b` 上彼此最近的两个点及其距离，这是 `TestShapes` 对分离形状不报告的信息。球体、胶囊、盒体（轴对齐或带朝向）、凸包与圆柱体之间的每一对都以 float64 的 GJK 测量，精度约为形状尺寸的 `1e-6`，且结果确定；复合形状逐个子形状测量，取最近的子形状。`TestShapes` 报告 `Hit` 的重叠形状返回 `overlap` 为 true、距离 0，两个点都是接触 `Point`；仅相切的形状返回距离 0、`overlap` 为 false。没有可测几何的形状（空复合形状、退化的圆柱体或凸包）返回 `+Inf`。三角网格与高度场不是 `Shape`，不在此测量。
+- `ClosestPoints(a, b)` 测量两个形状相距多远：返回 `a` 与 `b` 上彼此最近的两个点及其距离，这是 `TestShapes` 对分离形状不报告的信息。球体、胶囊、盒体（轴对齐或带朝向）、凸包、圆柱体、锥形胶囊与锥形圆柱之间的每一对都以 float64 的 GJK 测量，精度约为形状尺寸的 `1e-6`，且结果确定；复合形状逐个子形状测量，取最近的子形状。`TestShapes` 报告 `Hit` 的重叠形状返回 `overlap` 为 true、距离 0，两个点都是接触 `Point`；仅相切的形状返回距离 0、`overlap` 为 false。没有可测几何的形状（空复合形状、退化的圆柱体或凸包）返回 `+Inf`。
+- `world.ClosestPoint(p, maxDist)` 与 `world.ClosestPointWith(p, ClosestPointOptions{...})` 通过宽相距离分支定界遍历查找世界中距离 `p` 最近的表面点（`ClosestPointHit`），覆盖全部刚体（全部 8 种形状）、`TriMeshCollider`、`HeightfieldCollider` 与 `VoxelCollider`（也可直接调用 `TriMeshCollider.ClosestPoint`、`HeightfieldCollider.ClosestPoint` 和 `VoxelCollider.ClosestPoint`）。当 `p` 位于实体形状或实体体素内部时，`Inside` 为 `true`、`Distance` 为 `0`，`Point` 投影至最近的外表面，`Normal` 为向外的单位法线。
 
-射线检测支持对单个形状测试 `Ray{Origin, Dir, MaxDist}`（`RaycastBox`、`RaycastSphere`、`RaycastCapsule`、`RaycastConvexHull`、`RaycastCylinder`、`RaycastShape`），以及对整个世界发射线段（`world.Raycast(from, to)` 和 `world.RaycastFirst(from, to)`），返回按 `[0, 1]` 范围内的 `T` 升序排列的 `RaycastHit`，包含世界坐标命中点 `Point`、距离 `Distance` 和向外单位法线 `Normal`。起点位于任意形状内部的射线在 `T` 为 0 处命中，`Point` 为起点，`Normal` 沿射线反方向（`-Dir`）。
+射线检测支持对单个形状测试 `Ray{Origin, Dir, MaxDist}`（`RaycastBox`、`RaycastSphere`、`RaycastCapsule`、`RaycastConvexHull`、`RaycastCylinder`、`RaycastTaperedCapsule`、`RaycastTaperedCylinder`、`RaycastShape`），以及对整个世界发射线段（`world.Raycast(from, to)`、`world.RaycastFirst(from, to)`、`world.RaycastLayer`、`world.RaycastFirstLayer`、`world.RaycastWith`、`world.RaycastFirstWith`），返回按 `[0, 1]` 范围内的 `T` 升序排列的 `RaycastHit`，包含世界坐标命中点 `Point`、距离 `Distance` 和向外单位法线 `Normal`。旧有 `Raycast` / `RaycastFirst` / `RaycastLayer` 将起点位于形状内部的射线记为 `T == 0` 命中（`Normal = -Dir`）并对网格三角形做双面检测；`RaycastWith` 与 `RaycastFirstWith` 接收 `RaycastOptions`（`LayerMask`、`HitFromInside`、`BackfaceCulling`、`IgnoreTriggers`、`IgnoreBody`、`IgnoreBodyID`、`ExcludeBodies`），默认 `HitFromInside` 为 `false`，使起点在任意形状或实体体素内部的射线穿出而不产生 `T == 0` 自命中，并通过 `BackfaceCulling: true` 开启三角网格与高度场的背面剔除。
 
-### 形状投射（Shape Cast）
+### 形状投射与运动测试
 
-将任意 `Shape`（`Box`、`Sphere`、`Capsule` 或由它们组成的 `ShapeCompound`）以朝向 `rot` 置于 `origin` 并沿位移 `delta` 扫掠，检测与刚体、三角网格（`TriMeshCollider`）、高度场（`HeightfieldCollider`）以及体素碰撞体（`VoxelCollider`）的首次碰撞：
+将任意 `Shape`（`Box`、`Sphere`、`Capsule`、`ConvexHull`、`Cylinder`、`TaperedCapsule`、`TaperedCylinder` 或 `ShapeCompound`）以朝向 `rot` 置于 `origin` 并沿位移 `delta` 扫掠，借助世界宽相树加速检测与刚体、三角网格（`TriMeshCollider`）、高度场（`HeightfieldCollider`）以及体素碰撞体（`VoxelCollider`）的首次碰撞：
 
 - `world.ShapeCast(shape, origin, rot, delta)` 返回最早命中的 `RaycastHit`（包含 `Body`/`TriMesh`/`Heightfield`/`Voxel`、`ChildIndex`、`T`、`Distance`、`Point`、`Normal`）；`world.ShapeCastAll(...)` 按 `T` 升序返回全部命中，采用与 `Raycast` 相同的确定性决胜顺序（`Body` < `TriMesh` < `Heightfield` < `Voxel`，再按 ID 与 `ChildIndex` 升序）。复合刚体按子形状逐一检测，并遵循子形状的 `Layer` 与 `Trigger` 过滤。
-- 使用 `world.ShapeCastLayer(shape, origin, rot, delta, mask, ignore)` 与 `ShapeCastAllLayer` 按 `LayerMask` 过滤并忽略指定 `*Body`，或使用 `ShapeCastWith` / `ShapeCastAllWith`（`ShapeCastOptions`）额外支持 `IgnoreBodyID` 与 `IgnoreTriggers`。
-- 独立辅助函数 `ShapeCastShape(moving, delta, target)`、`TriMeshCollider.ShapeCast(shape, delta)` 与 `HeightfieldCollider.ShapeCast(shape, delta)` 可直接测试单个碰撞体。球体、盒体/OBB 与盒体-三角形对采用精确解析扫掠（闵可夫斯基和与运动 SAT）；胶囊-盒体、胶囊-胶囊与胶囊-三角形对采用精确距离保守推进（误差 `<= 1e-4`）。初始重叠在 `T == 0`、`Distance == 0` 处返回 `TestShapes` 分离法线。
+- 使用 `world.ShapeCastLayer(shape, origin, rot, delta, mask, ignore)` 与 `ShapeCastAllLayer` 按 `LayerMask` 过滤并忽略指定 `*Body`，或使用 `ShapeCastWith` / `ShapeCastAllWith`（`ShapeCastOptions`）额外支持 `IgnoreBodyID`、`ExcludeBodies` 与 `IgnoreTriggers`。
+- 独立辅助函数 `ShapeCastShape(moving, delta, target)`、`TriMeshCollider.ShapeCast(shape, delta)` 与 `HeightfieldCollider.ShapeCast(shape, delta)` 可直接测试单个碰撞体。球体、盒体/OBB 与盒体-三角形对采用精确解析扫掠（闵可夫斯基和与运动 SAT）；胶囊、凸包、圆柱与锥形形状对采用 float64 保守推进（误差 `<= 1e-4`）。初始重叠在 `T == 0`、`Distance == 0` 处返回 `TestShapes` 分离法线。
+- `world.TestMotion(shape, from, rot, delta, TestMotionOptions{...})` 执行不修改世界状态（绝不改变 `World` 或任意 `Body`）的运动扫掠，返回包含 `SafeFraction`（至少按 `Margin` 回退）、`UnsafeFraction`、`Travel`、`Remainder`、可选初始重叠脱嵌（`opts.Recovery` 为 `true` 时报告 `Recovery` / `Recovered`）以及静止接触几何（`Body`/`TriMesh`/`Heightfield`/`Voxel`、`ChildIndex`、`Point`、`Normal`、`Depth`）的 `TestMotionResult`。
 
 ```go
 // 基于 3D 形状投射的第三人称相机弹簧臂，在碰到墙面前拉近相机避免穿墙。
@@ -188,7 +190,7 @@ loop := &gameloop.Loop{
 
 ### 宽相加速
 
-`World` 使用分离的确定性静态与动态 AABB 树来加速刚体配对检测、射线检测（`Raycast`、`RaycastFirst`、`RaycastLayer`、`RaycastFirstLayer`、`RaycastFirstLayerFilter`）、重叠查询（`QueryOverlap`、`OverlapLayer`）、CCD 扫掠、`WakeInBox` 以及 `CharacterController` 查询：
+`World` 使用分离的确定性静态与动态 AABB 树来加速刚体配对检测、射线检测（`Raycast`、`RaycastFirst`、`RaycastLayer`、`RaycastFirstLayer`、`RaycastFirstLayerFilter`、`RaycastWith`、`RaycastFirstWith`）、形状投射（`ShapeCast`、`ShapeCastAll`、`ShapeCastLayer`、`ShapeCastAllLayer`、`ShapeCastWith`、`ShapeCastAllWith`）、运动测试（`TestMotion`）、最近表面查询（`ClosestPoint`、`ClosestPointWith`）、重叠查询（`QueryOverlap`、`OverlapLayer`）、CCD 扫掠、`WakeInBox` 以及 `CharacterController` 查询：
 
 - **静动分离的双树结构**：静态非触发器刚体、`TriMeshCollider` 与 `HeightfieldCollider` 存放在静态树中（每个三角网格和高度场仅占一个宽相条目，内部继续使用自身的 BVH 或网格），通过自顶向下划分构建紧凑的空间结构，使静止关卡几何在没有物体靠近时几乎零开销。动态、运动学与触发器刚体存放在动态树中，采用松弛包围盒（fat AABB）、按位移方向的前瞻扩展以及基于表面积启发式（SAH）的树旋转，使休眠或慢速刚体几乎不触发树更新。未发生变化的休眠刚体会跳过每子步的树查询与窄相检测，并按位一致地沿用已有的实体接触记录。
 - **确定性顺序**：候选碰撞对按刚体插入顺序排序，射线与重叠查询遵循与线性扫描一致的确定性决胜规则，因此模拟轨迹、事件与查询命中结果与暴力遍历按位完全一致。

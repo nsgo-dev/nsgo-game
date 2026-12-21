@@ -56,7 +56,14 @@ func (c Cylinder) bounds() Box {
 
 // RaycastCylinder tests ray against cylinder c, its side and both caps. A ray that starts inside c hits at T 0 with Normal facing back along the ray, as for the other shapes.
 func RaycastCylinder(ray Ray, c Cylinder) (RaycastHit, bool) {
-	if ray.MaxDist <= 0 || c.Radius <= 0 {
+	return raycastCylinderOpt(ray, c, true)
+}
+
+func raycastCylinderOpt(ray Ray, c Cylinder, hitFromInside bool) (RaycastHit, bool) {
+	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
+		return RaycastHit{}, false
+	}
+	if !isFiniteVec(c.A) || !isFiniteVec(c.B) || !isFinite32(c.Radius) || c.Radius <= 0 {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -117,6 +124,9 @@ func RaycastCylinder(ray Ray, c Cylinder) (RaycastHit, bool) {
 		return RaycastHit{}, false
 	}
 	if !entered {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		return RaycastHit{ChildIndex: -1, Point: ray.Origin, Normal: dir.Neg()}, true
 	}
 	return RaycastHit{
@@ -130,7 +140,14 @@ func RaycastCylinder(ray Ray, c Cylinder) (RaycastHit, bool) {
 
 // RaycastConvexHull tests ray against hull h turned by rot about its Center. A ray that starts inside h hits at T 0 with Normal facing back along the ray, as for the other shapes.
 func RaycastConvexHull(ray Ray, h ConvexHull, rot Quat) (RaycastHit, bool) {
-	if ray.MaxDist <= 0 || h.geom == nil {
+	return raycastConvexHullOpt(ray, h, rot, true)
+}
+
+func raycastConvexHullOpt(ray Ray, h ConvexHull, rot Quat, hitFromInside bool) (RaycastHit, bool) {
+	if ray.MaxDist <= 0 || !isFinite32(ray.MaxDist) || !isFiniteVec(ray.Origin) || !isFiniteVec(ray.Dir) {
+		return RaycastHit{}, false
+	}
+	if h.geom == nil || !isFiniteVec(h.Center) || !isFiniteQuat(rot) {
 		return RaycastHit{}, false
 	}
 	dir := ray.Dir.Norm()
@@ -145,6 +162,9 @@ func RaycastConvexHull(ray Ray, h ConvexHull, rot Quat) (RaycastHit, bool) {
 		return RaycastHit{}, false
 	}
 	if !entered {
+		if !hitFromInside {
+			return RaycastHit{}, false
+		}
 		return RaycastHit{ChildIndex: -1, Point: ray.Origin, Normal: dir.Neg()}, true
 	}
 	wn := f.axes[0].scale(n.x).add(f.axes[1].scale(n.y)).add(f.axes[2].scale(n.z))
