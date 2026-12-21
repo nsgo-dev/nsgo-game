@@ -5953,7 +5953,7 @@ JSON 字符串表与 YAML 字符串表使用相同的模板语法（普通与带
 | --- | --- | --- | --- |
 | 模型旁边的 `.bonemap.yaml` 文件 | `type: boneMap`、`version: 1` | `anim3d.DecodeBoneMap`、`anim3d.EncodeBoneMap`、`anim3d.GuessBoneMap`、`anim3d.GuessProfileBoneMap`；`anim3d.Retarget` 与过场动画的 `sourceBoneMap` / `boneMap` 使用它 | [anim3d](anim3d.md) |
 
-`profile` 为 `humanoid`（`anim3d.HumanoidBones`）、`quadruped`（`anim3d.QuadrupedBones`），或一个自定义名称，此时由 `roles` 列出每个角色及其 `parent`，父角色在前；第一个角色承载根运动。`bones` 把角色映射到模型的骨骼名，按角色排序；可选的 `chains` 把链名（`Tail`、`LeftWing`）映射到从根到梢的骨骼，重定向时无论骨骼数量多少都传给同名的链。未知字段、空名称、同一根骨骼在角色与链中出现两次、内置配置名下列出 `roles`、父角色列在子角色之后、自定义配置未列出的已映射角色，以及 `boneMap` 以外的类型或 1 以外的版本都会被拒绝。
+`profile` 为 `humanoid`（`anim3d.HumanoidBones`）、`quadruped`（`anim3d.QuadrupedBones`），或一个自定义名称，此时由 `roles` 列出每个角色及其 `parent`，父角色在前；第一个角色承载根运动。人形配置在躯干与四肢之外的角色（`UpperChest`、肩、脚趾、下颌、眼睛和每根手指的三节骨骼，见 `anim3d.HumanoidOptionalBones`）是可选的，`GuessBoneMap` 会在骨架有这些骨骼时映射它们，没有时也不报告为缺失。`bones` 把角色映射到模型的骨骼名，按角色排序；可选的 `chains` 把链名（`Tail`、`LeftWing`）映射到从根到梢的骨骼，重定向时无论骨骼数量多少都传给同名的链。未知字段、空名称、同一根骨骼在角色与链中出现两次、内置配置名下列出 `roles`、父角色列在子角色之后、自定义配置未列出的已映射角色，以及 `boneMap` 以外的类型或 1 以外的版本都会被拒绝。
 
 ```yaml
 type: boneMap

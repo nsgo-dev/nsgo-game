@@ -52,9 +52,9 @@ type RetargetReport struct {
 
 // Retarget maps src, a clip whose joint indices are srcRig's, onto dstRig through two bone maps of the same profile, srcMap for srcRig's bone names and dstMap for dstRig's, and returns a new clip whose joint indices are dstRig's.
 //
-// src is read as players read a clip: a tracked joint takes its sampled transform, with an identity component for an empty channel (ClipFromGLTF seeds those from the rest pose), and an untracked joint keeps srcRig's rest transform. Rotations transfer in model space relative to each rig's rest pose: a mapped bone turns from its rest orientation by the same model-space rotation as its source bone turns from the source's rest orientation. Before that, each destination bone's rest orientation is turned so it points where the source bone points at rest (a T-pose clip plays as a T-pose on an A-pose rig), using the joint of the next mapped role down its line of first children in profile order; roles without one, such as hands, feet and the head, keep their parent role's correction, and a root role (Hips) keeps its own orientation. When both maps name the profile's first role, its translation moves the destination root from its rest position by the source root's offset from its own, scaled by the ratio of the rigs' rest root heights (model-space Y, so both rigs are taken to stand on Y = 0; 1 when either is not above it). Root height needs only the root bone, unlike leg length, which rigs without feet lack. When either map lacks the root role, no root motion is transferred and the other roles still are.
+// src is read as players read a clip: a tracked joint takes its sampled transform, with an identity component for an empty channel (ClipFromGLTF seeds those from the rest pose), and an untracked joint keeps srcRig's rest transform. Rotations transfer in model space relative to each rig's rest pose: a mapped bone turns from its rest orientation by the same model-space rotation as its source bone turns from the source's rest orientation. Before that, each destination bone's rest orientation is turned so it points where the source bone points at rest (a T-pose clip plays as a T-pose on an A-pose rig), using the joint of the next mapped role down its line of first children in profile order, so a shoulder aims at its upper arm and a foot at its toes. In the humanoid profile the jaw, the eyes and every finger but the middle one branch off that line: the head never aims at them, and a hand aims along its middle finger. Roles without a mapped role down their line, such as the head, toes and fingertips, keep the correction of their nearest mapped ancestor role, and a root role (Hips) keeps its own orientation. When both maps name the profile's first role, its translation moves the destination root from its rest position by the source root's offset from its own, scaled by the ratio of the rigs' rest root heights (model-space Y, so both rigs are taken to stand on Y = 0; 1 when either is not above it). Root height needs only the root bone, unlike leg length, which rigs without feet lack. When either map lacks the root role, no root motion is transferred and the other roles still are.
 //
-// A chain both maps name (a tail, a wing) transfers whatever its two bone counts: each chain is measured along its rest joints and normalised to length 1, each destination bone takes the source chain's model-space rotation at the same share of the length, blended between the source bones around it, and its rest is corrected to point along the source chain there; the tip takes the source tip's rotation. Other translations and every scale keep the destination rest values, and destination bones without a role or chain keep their rest local transforms.
+// A chain both maps name (a tail, a wing) transfers whatever its two bone counts: each chain is measured along its rest joints and normalised to length 1, each destination bone takes the source chain's model-space rotation at the same share of the length, blended between the source bones around it, and its rest is corrected to point along the source chain there; the tip takes the source tip's rotation. A chain of one bone, such as a clavicle or a toe, points along the bone toward its farthest child joint in the rig for that correction, so a one-bone destination chain is turned to point where the source chain's first bone points at rest, and a one-bone source chain sets where every destination bone points; a chain of one bone without a child away from it keeps its rest orientation. Other translations and every scale keep the destination rest values, and destination bones without a role or chain keep their rest local transforms.
 //
 // Only roles and chains both maps name are transferred. A map that fails Validate, whose profile is unknown or differs from the other map's, with a role outside its profile or a bone its rig does not have is an error wrapping ErrRetarget and ErrSourceBoneMap or ErrTargetBoneMap. The result has src's name, duration, loop flag and events, and one track per driven destination joint, keyed at src's keyframe times or at opts.FrameRate.
 func Retarget(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap, opts RetargetOptions) (*Clip, error) {
@@ -103,12 +103,16 @@ func RetargetWithReport(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap,
 		}
 	}
 	profile := dm.profile
+	var branch map[string]bool
+	if profile.Name == ProfileHumanoid {
+		branch = humanoidBranchRoles
+	}
 	var roles []string
 	parentOf := make(map[string]string, len(profile.Roles))
 	firstChild := make(map[string]string, len(profile.Roles))
 	for _, r := range profile.Roles {
 		parentOf[r.Name] = r.Parent
-		if _, ok := firstChild[r.Parent]; r.Parent != "" && !ok {
+		if _, ok := firstChild[r.Parent]; r.Parent != "" && !ok && !branch[r.Name] {
 			firstChild[r.Parent] = r.Name
 		}
 		if _, ok := srcBones[r.Name]; !ok {
@@ -130,8 +134,11 @@ func RetargetWithReport(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap,
 	for _, role := range roles {
 		c := math3d.QuatIdentity()
 		parent := parentOf[role]
-		if pc, ok := correction[parent]; ok {
-			c = pc
+		for p := parent; p != ""; p = parentOf[p] {
+			if pc, ok := correction[p]; ok {
+				c = pc
+				break
+			}
 		}
 		for aim := firstChild[role]; parent != "" && aim != ""; aim = firstChild[aim] {
 			if slices.Contains(roles, aim) {
@@ -167,7 +174,7 @@ func RetargetWithReport(src *Clip, srcRig, dstRig *Rig, srcMap, dstMap *BoneMap,
 			continue
 		}
 		rep.Chains = append(rep.Chains, name)
-		for i, d := range chainDrives(sc, dm.chains[name], srcRestG, dstRestG) {
+		for i, d := range chainDrives(sc, dm.chains[name], srcRig, dstRig, srcRestG, dstRestG) {
 			chains[dm.chains[name][i]] = d
 		}
 	}
@@ -270,24 +277,38 @@ func chainParams(chain []int, g []math3d.Transform) []float32 {
 	return t
 }
 
-// chainDrives matches the destination chain dst to the source chain src by share of rest length. Destination segment i, from joint i to i+1, takes the source rotation at its midpoint, blended between the midpoints of the source segments around it (each turned by its base joint) and held beyond the first and last, and a correction from its rest direction to the source segment's direction there. The tip joint takes the source tip's rotation (the base's for a chain of one joint) and the correction before it.
-func chainDrives(src, dst []int, srcG, dstG []math3d.Transform) []chainDrive {
+// chainDrives matches the destination chain dst to the source chain src by share of rest length. Destination segment i, from joint i to i+1, takes the source rotation at its midpoint, blended between the midpoints of the source segments around it (each turned by its base joint) and held beyond the first and last, and a correction from its rest direction to the source segment's direction there. The tip joint takes the source tip's rotation (the base's for a chain of one joint) and the correction before it. A chain of one joint has no segment, so its direction is the one restAim gives in its rig.
+func chainDrives(src, dst []int, srcRig, dstRig *Rig, srcG, dstG []math3d.Transform) []chainDrive {
 	st, dt := chainParams(src, srcG), chainParams(dst, dstG)
 	n := len(src) - 1 // source segments
 	mid := func(k int) float32 { return (st[k] + st[k+1]) / 2 }
+	// srcFirst is the rest direction of the source's first bone, which drives the destination where the source has no segment or the destination has one bone.
+	srcFirst, srcFirstOK := restAim(srcRig, srcG, src[0])
+	if n > 0 {
+		srcFirst, srcFirstOK = srcG[src[1]].Pos.Sub(srcG[src[0]].Pos), true
+	}
 	out := make([]chainDrive, len(dst))
+	if len(dst) == 1 {
+		corr := math3d.QuatIdentity()
+		if dstDir, ok := restAim(dstRig, dstG, dst[0]); ok && srcFirstOK {
+			corr = quatFromTo(dstDir, srcFirst, math3d.Vec3{})
+		}
+		out[0] = chainDrive{a: src[0], b: src[0], corr: corr}
+		return out
+	}
 	corr := math3d.QuatIdentity()
 	for i := range dst {
 		if i == len(dst)-1 {
-			tip := src[n]
-			if len(dst) == 1 {
-				tip = src[0]
-			}
-			out[i] = chainDrive{a: tip, b: tip, corr: corr}
+			out[i] = chainDrive{a: src[n], b: src[n], corr: corr}
 			break
 		}
 		d := chainDrive{a: src[0], b: src[0]}
-		if n > 0 {
+		dstDir := dstG[dst[i+1]].Pos.Sub(dstG[dst[i]].Pos)
+		if n == 0 {
+			if srcFirstOK {
+				corr = quatFromTo(dstDir, srcFirst, math3d.Vec3{})
+			}
+		} else {
 			u := (dt[i] + dt[i+1]) / 2
 			switch {
 			case u <= mid(0):
@@ -312,13 +333,27 @@ func chainDrives(src, dst []int, srcG, dstG []math3d.Transform) []chainDrive {
 				}
 			}
 			srcDir := srcG[src[seg+1]].Pos.Sub(srcG[src[seg]].Pos)
-			dstDir := dstG[dst[i+1]].Pos.Sub(dstG[dst[i]].Pos)
 			corr = quatFromTo(dstDir, srcDir, math3d.Vec3{})
 		}
 		d.corr = corr
 		out[i] = d
 	}
 	return out
+}
+
+// restAim returns the model-space direction from joint j to its farthest child joint in rig at the rest globals g, the direction of the bone that starts at j, and false when no child lies away from j. Taking the farthest child passes over helper joints close to j, such as twist or corrective bones.
+func restAim(rig *Rig, g []math3d.Transform, j int) (math3d.Vec3, bool) {
+	var dir math3d.Vec3
+	best := float32(1e-12)
+	for c, p := range rig.parents {
+		if p != j {
+			continue
+		}
+		if d := g[c].Pos.Sub(g[j].Pos); d.LenSq() > best {
+			dir, best = d, d.LenSq()
+		}
+	}
+	return dir, best > 1e-12
 }
 
 // retargetBones resolves m's profile, and its roles and chains to joint indices of rig; its errors wrap ErrRetarget and mapErr, the sentinel naming the map, and which names the rig.
