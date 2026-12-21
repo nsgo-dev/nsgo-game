@@ -912,7 +912,7 @@
           "type": "number",
           "minimum": -3.4028234663852886e+38,
           "exclusiveMinimum": 0,
-          "maximum": 3.4028234663852886e+38
+          "maximum": 6.2831855
         },
         "offset": {
           "description": "Offset shifts spawn positions in emitter-local coordinates before emitter rotation and translation.",

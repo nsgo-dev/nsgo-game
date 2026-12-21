@@ -147,12 +147,14 @@ func (d *shape2DPointsData) clone() *shape2DPointsData {
 
 // shape2DImageData is stored behind a pointer on Shape so Shape stays comparable.
 type shape2DImageData struct {
-	path           string
-	alphaThreshold float32
-	outline        bool
-	width, height  int
-	subsampled     bool
-	points         []math2d.Vec2
+	path              string
+	alphaThreshold    float32
+	outline           bool
+	width, height     int
+	subsampled        bool
+	outlineSubsampled bool
+	points            []math2d.Vec2
+	outlinePoints     []math2d.Vec2
 }
 
 func (d *shape2DImageData) clone() *shape2DImageData {
@@ -162,6 +164,9 @@ func (d *shape2DImageData) clone() *shape2DImageData {
 	out := *d
 	if len(d.points) > 0 {
 		out.points = append([]math2d.Vec2(nil), d.points...)
+	}
+	if len(d.outlinePoints) > 0 {
+		out.outlinePoints = append([]math2d.Vec2(nil), d.outlinePoints...)
 	}
 	return &out
 }
@@ -200,7 +205,7 @@ func Ring(radius float32) Shape { return Shape{kind: shapeRing, radius: radius} 
 // Annulus returns a shape that emits particles uniformly by area between innerRadius and outerRadius centered on X, Y.
 // When innerRadius <= 0, it returns Circle(outerRadius).
 func Annulus(innerRadius, outerRadius float32) Shape {
-	if innerRadius <= 0 {
+	if !isPositiveFinite(innerRadius) {
 		return Circle(outerRadius)
 	}
 	return Shape{kind: shapeRing, radius: outerRadius, innerRadius: innerRadius}
@@ -265,8 +270,18 @@ func (s Shape) Outline() Shape {
 		}
 		if !img.outline {
 			img.outline = true
-			if len(img.points) > 0 && !img.subsampled && img.width > 0 && img.height > 0 {
+			switch {
+			case len(img.outlinePoints) > 0:
+				img.points = img.outlinePoints
+				img.outlinePoints = nil
+				img.subsampled = img.outlineSubsampled
+				img.outlineSubsampled = false
+			case len(img.points) > 0 && !img.subsampled && img.width > 0 && img.height > 0:
 				img.points = filterOutlinePoints(img.points, img.width, img.height)
+			case img.path != "":
+				// Clear baked points so ResolveImageMasks re-bakes strictly from outline pixels.
+				img.points = nil
+				img.subsampled = false
 			}
 		}
 		s.image = img
@@ -424,6 +439,10 @@ func (s Shape) sampleAngle(rng *rand.Rand) float64 {
 	return rng.Float64() * 2 * math.Pi
 }
 
+func isPositiveFinite(v float32) bool {
+	return v > 0 && !isBadFloat(v)
+}
+
 func unitVec2(x, y float32) (ux, uy float32, ok bool) {
 	if isBadFloat(x) || isBadFloat(y) {
 		return 0, 0, false
@@ -436,7 +455,33 @@ func unitVec2(x, y float32) (ux, uy float32, ok bool) {
 	return float32(float64(x) * inv), float32(float64(y) * inv), true
 }
 
-func (s Shape) applyTransform(dx, dy, ox, oy float32, hasDir bool) (float32, float32, float32, float32, bool) {
+// transformNormal2D transforms a 2D surface normal (covector) by S^{-T} while handling
+// zero scale components via cofactor limits and preserving outward sign on reflections.
+func transformNormal2D(nx, ny, sx, sy float32) (float32, float32, bool) {
+	if isBadFloat(nx) || isBadFloat(ny) || isBadFloat(sx) || isBadFloat(sy) {
+		return 0, 0, false
+	}
+	var rx, ry float64
+	switch {
+	case sx != 0 && sy != 0:
+		rx = float64(nx) / float64(sx)
+		ry = float64(ny) / float64(sy)
+	case sx == 0 && sy != 0:
+		rx = float64(nx)
+	case sy == 0 && sx != 0:
+		ry = float64(ny)
+	default:
+		return 0, 0, false
+	}
+	lSq := rx*rx + ry*ry
+	if !(lSq > 1e-24) || math.IsInf(lSq, 0) || math.IsNaN(lSq) {
+		return 0, 0, false
+	}
+	inv := 1 / math.Sqrt(lSq)
+	return float32(rx * inv), float32(ry * inv), true
+}
+
+func (s Shape) applyTransform(dx, dy, ox, oy float32, hasDir, dirIsNormal bool) (float32, float32, float32, float32, bool) {
 	if !s.hasTransform() {
 		return dx, dy, ox, oy, hasDir
 	}
@@ -446,7 +491,11 @@ func (s Shape) applyTransform(dx, dy, ox, oy float32, hasDir bool) (float32, flo
 			dx *= sx
 			dy *= sy
 			if hasDir {
-				ox, oy, hasDir = unitVec2(ox*sx, oy*sy)
+				if dirIsNormal {
+					ox, oy, hasDir = transformNormal2D(ox, oy, sx, sy)
+				} else {
+					ox, oy, hasDir = unitVec2(ox*sx, oy*sy)
+				}
 			}
 		}
 	}
@@ -474,44 +523,49 @@ func (s Shape) sample(rng *rand.Rand) (dx, dy float32) {
 func (s Shape) sampleWithDir(rng *rand.Rand) (dx, dy, ox, oy float32, hasDir bool) {
 	switch s.kind {
 	case shapeCircle:
-		if s.radius <= 0 {
-			return s.applyTransform(0, 0, 0, 0, false)
+		if !isPositiveFinite(s.radius) {
+			return s.applyTransform(0, 0, 0, 0, false, false)
 		}
 		angle := s.sampleAngle(rng)
 		rOut := float64(s.radius)
 		var dist float64
-		if s.innerRadius > 0 {
+		if isPositiveFinite(s.innerRadius) {
 			rIn := min(float64(s.innerRadius), rOut)
 			dist = math.Sqrt(rIn*rIn + rng.Float64()*(rOut*rOut-rIn*rIn))
 		} else {
 			dist = rOut * math.Sqrt(rng.Float64())
 		}
 		sin, cos := math.Sincos(angle)
-		return s.applyTransform(float32(cos*dist), float32(sin*dist), float32(cos), float32(sin), true)
+		return s.applyTransform(float32(cos*dist), float32(sin*dist), float32(cos), float32(sin), true, false)
 
 	case shapeRing:
-		if s.radius <= 0 {
-			return s.applyTransform(0, 0, 0, 0, false)
+		if !isPositiveFinite(s.radius) {
+			return s.applyTransform(0, 0, 0, 0, false, false)
 		}
 		angle := s.sampleAngle(rng)
 		sin, cos := math.Sincos(angle)
 		rOut := float64(s.radius)
 		r := rOut
-		if s.innerRadius > 0 {
+		if isPositiveFinite(s.innerRadius) {
 			rIn := min(float64(s.innerRadius), rOut)
 			if rIn < rOut {
 				r = math.Sqrt(rIn*rIn + rng.Float64()*(rOut*rOut-rIn*rIn))
 			}
 		}
-		return s.applyTransform(float32(cos*r), float32(sin*r), float32(cos), float32(sin), true)
+		return s.applyTransform(float32(cos*r), float32(sin*r), float32(cos), float32(sin), true, false)
 
 	case shapeRect:
+		var w, h float32
+		if isPositiveFinite(s.width) {
+			w = s.width
+		}
+		if isPositiveFinite(s.height) {
+			h = s.height
+		}
 		if s.EmitFrom == EmitFromOutline {
-			w := max(float32(0), s.width)
-			h := max(float32(0), s.height)
 			perim := 2 * (float64(w) + float64(h))
 			if !(perim > 0) {
-				return s.applyTransform(0, 0, 0, 0, false)
+				return s.applyTransform(0, 0, 0, 0, false, false)
 			}
 			hw := w * 0.5
 			hh := h * 0.5
@@ -532,48 +586,48 @@ func (s Shape) sampleWithDir(rng *rand.Rand) (dx, dy, ox, oy float32, hasDir boo
 				dx, dy = hw, float32(u-2*w64-h64)-hh
 				ox, oy, hasDir = 1, 0, true
 			}
-			return s.applyTransform(dx, dy, ox, oy, hasDir)
+			return s.applyTransform(dx, dy, ox, oy, hasDir, true)
 		}
-		if s.width > 0 {
-			dx = (rng.Float32() - 0.5) * s.width
+		if w > 0 {
+			dx = (rng.Float32() - 0.5) * w
 		}
-		if s.height > 0 {
-			dy = (rng.Float32() - 0.5) * s.height
+		if h > 0 {
+			dy = (rng.Float32() - 0.5) * h
 		}
 		ox, oy, hasDir = unitVec2(dx, dy)
-		return s.applyTransform(dx, dy, ox, oy, hasDir)
+		return s.applyTransform(dx, dy, ox, oy, hasDir, false)
 
 	case shapeLine:
-		if s.length > 0 {
+		if isPositiveFinite(s.length) {
 			dx = (rng.Float32() - 0.5) * s.length
 		}
 		ox, oy, hasDir = unitVec2(dx, 0)
-		return s.applyTransform(dx, 0, ox, oy, hasDir)
+		return s.applyTransform(dx, 0, ox, oy, hasDir, false)
 
 	case shapePoints:
 		if s.points == nil || len(s.points.points) == 0 {
-			return s.applyTransform(0, 0, 0, 0, false)
+			return s.applyTransform(0, 0, 0, 0, false, false)
 		}
 		idx := rng.IntN(len(s.points.points))
 		pt := s.points.points[idx]
 		if idx < len(s.points.normals) {
 			n := s.points.normals[idx]
 			if nx, ny, ok := unitVec2(n.X, n.Y); ok {
-				return s.applyTransform(pt.X, pt.Y, nx, ny, true)
+				return s.applyTransform(pt.X, pt.Y, nx, ny, true, true)
 			}
 		}
 		ox, oy, hasDir = unitVec2(pt.X, pt.Y)
-		return s.applyTransform(pt.X, pt.Y, ox, oy, hasDir)
+		return s.applyTransform(pt.X, pt.Y, ox, oy, hasDir, false)
 
 	case shapeImage:
 		if s.image == nil || len(s.image.points) == 0 {
-			return s.applyTransform(0, 0, 0, 0, false)
+			return s.applyTransform(0, 0, 0, 0, false, false)
 		}
 		pt := s.image.points[rng.IntN(len(s.image.points))]
 		ox, oy, hasDir = unitVec2(pt.X, pt.Y)
-		return s.applyTransform(pt.X, pt.Y, ox, oy, hasDir)
+		return s.applyTransform(pt.X, pt.Y, ox, oy, hasDir, false)
 
 	default:
-		return s.applyTransform(0, 0, 0, 0, false)
+		return s.applyTransform(0, 0, 0, 0, false, false)
 	}
 }
