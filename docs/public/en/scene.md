@@ -97,24 +97,30 @@ pauseMenu := &scene.Controller{
 }
 
 mgr.Switch(play, scene.Fade(400*time.Millisecond, core.RGB(0x000000)))
-// Later, push an overlay without exiting play:
-mgr.Push(pauseMenu)
-// Pop to resume play:
-mgr.Pop()
+// Push an overlay with or without a transition (keeping play alive underneath):
+mgr.PushWithTransition(pauseMenu, scene.Slide(250*time.Millisecond, scene.DirectionUp))
+// Pop with a transition to exit pauseMenu and resume play on completion:
+mgr.PopWithTransition(scene.Slide(250*time.Millisecond, scene.DirectionDown))
 ```
 
 ### Transitions
 
-Pass a `*Transition` to `mgr.Switch(next, tr)`:
+Pass a `*Transition` to `mgr.Switch(next, tr)`, `mgr.Reload(tr)`, `mgr.PushWithTransition(next, tr)`, or `mgr.PopWithTransition(tr)`:
 
 | Helper | Visual behavior |
 | --- | --- |
 | `Fade(d, color)` | Fades outgoing scene to `color` over the first half, then reveals incoming scene over the second half (crossfades when `color` is transparent/0). |
 | `Crossfade(d)` | Crossfades directly from outgoing to incoming scene over `d`. |
 | `Wipe(d, dir)` | Clips scenes along an edge moving in `DirectionLeft`, `DirectionRight`, `DirectionUp`, or `DirectionDown`. |
+| `Slide(d, dir)` | Slides the incoming scene in along `dir` over a stationary outgoing scene (or slides a `Transparent` overlay out on `PopWithTransition`). |
+| `Push(d, dir)` | Slides both outgoing and incoming scenes simultaneously along `dir` (room-scroll style). |
+| `Iris(d, center, out)` | Circular iris wipe opening outward (`out: true`) or closing inward (`out: false`) around `center` (normalized `[0, 1]` or canvas-space points) reaching the farthest corner. |
+| `ClockWipe(d, startAngle)` | Radial angular sweep across `2π` clockwise from `startAngle` radians. |
+| `Dissolve(d, maskImage, feather)` | Luma/gradient wipe (when `maskImage` is non-nil) or deterministic seeded noise dissolve over offscreen scene captures with soft edge width `feather` in `[0, 1]`; falls back to crossfade under `-tags nsgo_noshader`. |
+| `ShaderTransition(d, program, uniforms)` | Captures outgoing (`image0`) and incoming (`image1`) scenes into reusable offscreen inputs and shades with a custom Kage `*core.ShaderProgram` (auto-populating `Progress` when declared); falls back to crossfade when `program` is nil. |
 | `CustomTransition(d, draw)` | Calls your custom draw function with eased `progress` in `[0, 1]` plus `drawOld` and `drawNew`. |
 
-Set `tr.Curve` to any `core.Curve` easing function. While a transition runs (`mgr.Transitioning()`), the incoming scene enters immediately while the outgoing scene stays alive to render until completion, then exits and disposes its child scope.
+Set `tr.Curve` to any `core.Curve` easing function. While a transition runs (`mgr.Transitioning()`), the incoming scene enters immediately while outgoing scenes stay alive to render until completion, then exit and dispose their child scopes (`PopWithTransition` resumes the underlying scene once the popped overlay finishes exiting; on an empty or single-scene stack `PopWithTransition` is a safe no-op).
 
 Drive the manager from your `gameloop.Loop` and `core.Canvas`:
 
@@ -255,10 +261,10 @@ return mgr.View(scene.HostOptions{
 })
 ```
 
-- **Stable GPU view mounting**: each entered scene receives a unique instance ID rendered via `core.Each`. Mounted 3D `gpu.View` surfaces and GPU pipelines stay alive across transition frames and across `Push`/`Pop` of 2D overlays (transparent or opaque), and unmount cleanly when the scene exits.
+- **Stable GPU view mounting**: each entered scene receives a unique instance ID rendered via `core.Each`. Mounted 3D `gpu.View` surfaces and GPU pipelines stay alive across transition frames and across `Push`/`PushWithTransition`/`Pop`/`PopWithTransition` of 2D overlays (transparent or opaque), and unmount cleanly when the scene exits.
 - **View scope**: the `cx` passed to `Controller.View` is the mounted row's scope, not the scope `Enter` receives. When a scene leaves, `Exit` runs and `Enter`'s scope is disposed first, then the row and everything created under `View`'s `cx` are unmounted in the same `Switch`, `Pop`, or transition step, so no frame or `OnFrame` callback runs in between. Create the state a 3D view reads every frame in `View` or on the Manager's scope.
-- **Transitions across 2D ↔ 3D**: `Fade(d, color)` fades the outgoing 2D or 3D scene to `color` on a top overlay canvas over the first half, reveals the incoming scene at the midpoint (`0.5`), and fades out over the second half; `Crossfade(d)` animates outgoing/incoming wrapper `Opacity`; `Wipe(d, dir)` uses exact path clipping between 2D scenes and smooth crossfade opacity when a `Controller.View` scene is involved; `CustomTransition`, or a built-in transition whose `Draw` you replaced, draws its own frames between 2D scenes and custom overlay effects above the active view otherwise. A `Transition` with a nil `Draw` shows the incoming scene for its whole `Duration`, as `Manager.Draw` does.
-- **Shared input**: `Manager.View` attaches `Manager.Actions` to its persistent stage view when `View` is called, so set `Actions` first. Key events reach the stage only while it holds focus: pass `HostOptions.Ref` and call its `Focus()` once mounted (focus and pointer lock then survive every switch), or call `Actions.WatchKeys` as above. `Switch`, `Push`, and `Pop` call `Actions.Reset()` by default so transient press edges and held keys do not leak into the next scene while all bindings, axes, and pointer lock stay intact (set `Manager.KeepInputOnSwitch = true` to preserve held inputs across transitions).
+- **Transitions across 2D ↔ 3D**: between pure 2D scenes, `Wipe`, `Slide`, `Push`, `Iris`, `ClockWipe`, `Dissolve`, `ShaderTransition`, and `CustomTransition` render through the top overlay canvas for exact pixel parity with `Manager.Draw`. Across a `Controller.View` boundary, `Fade(d, color)` fades through `color` on the overlay canvas; `Crossfade(d)` animates wrapper `Opacity`; `Slide(d, dir)` and `Push(d, dir)` animate wrapper translation transforms without resizing GPU surfaces; `Wipe`, `Iris`, `ClockWipe`, `Dissolve`, and `ShaderTransition` fall back to smooth wrapper `Opacity` crossfade; and `CustomTransition` (or a built-in transition whose `Draw` you replaced) draws overlay effects above the active view. A `Transition` with a nil `Draw` shows the incoming scene for its whole `Duration`, as `Manager.Draw` does.
+- **Shared input**: `Manager.View` attaches `Manager.Actions` to its persistent stage view when `View` is called, so set `Actions` first. Key events reach the stage only while it holds focus: pass `HostOptions.Ref` and call its `Focus()` once mounted (focus and pointer lock then survive every switch), or call `Actions.WatchKeys` as above. `Switch`, `Push`, `PushWithTransition`, `Pop`, and `PopWithTransition` call `Actions.Reset()` by default so transient press edges and held keys do not leak into the next scene while all bindings, axes, and pointer lock stay intact (set `Manager.KeepInputOnSwitch = true` to preserve held inputs across transitions).
 - **Shared sound**: the Manager needs no mixer of its own. A `sound.Mixer` created on the Manager's scope (or an ancestor of it) is not disposed when scenes exit, so background music plays on and SFX groups stay live across every 2D ↔ 3D switch while each scene reaches the mixer through its own closures. A mixer created under a scene's `Enter` scope stops with that scene.
 - **2D overlays & invalidation**: pushing a `Transparent: true` 2D controller over a 3D scene keeps the 3D view visible underneath while pausing its `Update` and setting `PointerEventsNone` on the paused layer. When `HostOptions.Viewport` is set, transparent pushed 2D overlays treat a zero `BarColor` as `core.Transparent` so margins do not obscure the 3D scene. Call `mgr.Invalidate()` to redraw mounted 2D canvases on demand without remounting 3D views.
 

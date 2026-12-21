@@ -97,24 +97,30 @@ pauseMenu := &scene.Controller{
 }
 
 mgr.Switch(play, scene.Fade(400*time.Millisecond, core.RGB(0x000000)))
-// 之后压入暂停界面而不退出主场景：
-mgr.Push(pauseMenu)
-// 弹出并恢复主场景：
-mgr.Pop()
+// 带或不带过渡动画压入叠层（主场景保持存活在下方）：
+mgr.PushWithTransition(pauseMenu, scene.Slide(250*time.Millisecond, scene.DirectionUp))
+// 带过渡动画弹出，结束后退出暂停界面并恢复主场景：
+mgr.PopWithTransition(scene.Slide(250*time.Millisecond, scene.DirectionDown))
 ```
 
 ### 过渡动画
 
-向 `mgr.Switch(next, tr)` 传入 `*Transition`：
+向 `mgr.Switch(next, tr)`、`mgr.Reload(tr)`、`mgr.PushWithTransition(next, tr)` 或 `mgr.PopWithTransition(tr)` 传入 `*Transition`：
 
 | 构造函数 | 视觉效果 |
 | --- | --- |
 | `Fade(d, color)` | 前半段将旧场景淡出到 `color`，后半段从 `color` 淡入新场景（`color` 为透明或 0 时直接交叉淡化）。 |
 | `Crossfade(d)` | 在 `d` 时长内直接从旧场景交叉淡化到新场景。 |
 | `Wipe(d, dir)` | 沿 `DirectionLeft`、`DirectionRight`、`DirectionUp` 或 `DirectionDown` 方向擦除切换。 |
+| `Slide(d, dir)` | 新场景沿 `dir` 滑入覆盖静止的旧场景（对透明叠层执行 `PopWithTransition` 时则沿 `dir` 滑出）。 |
+| `Push(d, dir)` | 旧场景与新场景沿 `dir` 同步平移推入（房间卷屏风格）。 |
+| `Iris(d, center, out)` | 以 `center`（归一化 `[0, 1]` 或画布点坐标）为圆心的圆形虹膜擦除，`out: true` 向外展开、`out: false` 向内收缩，最大半径覆盖最远角点。 |
+| `ClockWipe(d, startAngle)` | 从 `startAngle` 弧度起顺时针旋转 `2π` 的钟面扇形擦除。 |
+| `Dissolve(d, maskImage, feather)` | 基于离屏场景捕获的亮度/渐变遮罩（`maskImage` 非 nil）或确定性噪声溶解，羽化宽度 `feather` 取值 `[0, 1]`；在 `-tags nsgo_noshader` 构建下自动回退为交叉淡化。 |
+| `ShaderTransition(d, program, uniforms)` | 将旧场景（`image0`）与新场景（`image1`）捕获到可复用离屏输入并用自定义 Kage `*core.ShaderProgram` 渲染（声明了 `Progress` 时自动填充）；`program` 为 nil 时回退为交叉淡化。 |
 | `CustomTransition(d, draw)` | 按缓动后的 `progress`（`[0, 1]`）调用自定义绘制函数，并传入 `drawOld` 与 `drawNew`。 |
 
-可将 `tr.Curve` 设为任意 `core.Curve` 缓动曲线。过渡进行期间（`mgr.Transitioning()` 为 `true`），新场景会立即进入，旧场景保留至过渡结束再退出并销毁其子作用域。
+可将 `tr.Curve` 设为任意 `core.Curve` 缓动曲线。过渡进行期间（`mgr.Transitioning()` 为 `true`），新场景会立即进入，旧场景保留至过渡结束再退出并销毁其子作用域（`PopWithTransition` 在弹出叠层退出后再恢复下方场景；空栈或仅剩单个场景时 `PopWithTransition` 安全无操作）。
 
 在 `gameloop.Loop` 和 `core.Canvas` 中驱动管理器：
 
@@ -255,10 +261,10 @@ return mgr.View(scene.HostOptions{
 })
 ```
 
-- **稳定的 GPU 视图挂载**：每个进入的场景都会获得唯一实例 ID 并通过 `core.Each` 渲染。已挂载的 3D `gpu.View` 表面与 GPU 管线在过渡动画帧之间以及压入/弹出 2D 叠加场景（透明或不透明）期间均保持存活不重建，并在场景退出时干净卸载。
+- **稳定的 GPU 视图挂载**：每个进入的场景都会获得唯一实例 ID 并通过 `core.Each` 渲染。已挂载的 3D `gpu.View` 表面与 GPU 管线在过渡动画帧之间以及 `Push`/`PushWithTransition`/`Pop`/`PopWithTransition` 压入/弹出 2D 叠加场景（透明或不透明）期间均保持存活不重建，并在场景退出时干净卸载。
 - **视图作用域**：传给 `Controller.View` 的 `cx` 是挂载行的作用域，而不是 `Enter` 收到的作用域。场景离开时先运行 `Exit` 并销毁 `Enter` 的作用域，随后在同一次 `Switch`、`Pop` 或过渡步骤中卸载该行以及 `View` 的 `cx` 下创建的一切，两者之间不会运行任何帧或 `OnFrame` 回调。3D 视图每帧读取的状态应在 `View` 中或 Manager 的作用域上创建。
-- **跨 2D ↔ 3D 的过渡动画**：`Fade(d, color)` 在前半段通过顶层画布将旧场景淡出到 `color`，在中点（`0.5`）切换显示新场景并在后半段淡入；`Crossfade(d)` 直接动画化旧/新场景包装层的 `Opacity`；`Wipe(d, dir)` 在纯 2D 之间使用精确路径裁剪，涉及 `Controller.View` 场景时回退为平滑交叉淡化；`CustomTransition`（或替换了 `Draw` 的内置过渡）在纯 2D 之间自行绘制每一帧，涉及 `Controller.View` 场景时于中点切换并在顶层绘制自定义过渡特效。`Draw` 为 nil 的 `Transition` 在整个 `Duration` 内直接显示新场景，与 `Manager.Draw` 一致。
-- **共享输入**：`Manager.View` 在被调用时把 `Manager.Actions` 附加到持久舞台视图，因此要先设置 `Actions`。按键事件只在舞台视图持有焦点时送达：传入 `HostOptions.Ref` 并在挂载后调用其 `Focus()`（焦点与指针锁定随后在每次切换中保持），或像上例那样调用 `Actions.WatchKeys`。`Switch`、`Push`、`Pop` 默认调用 `Actions.Reset()` 清理瞬态边沿与按住状态而不丢失绑定、轴和指针锁定（设置 `Manager.KeepInputOnSwitch = true` 可在切换时保留按住状态）。
+- **跨 2D ↔ 3D 的过渡动画**：纯 2D 场景之间，`Wipe`、`Slide`、`Push`、`Iris`、`ClockWipe`、`Dissolve`、`ShaderTransition` 与 `CustomTransition` 均通过顶层过渡画布直接绘制，与 `Manager.Draw` 保持像素级一致。涉及 `Controller.View` 场景时，`Fade(d, color)` 通过顶层画布淡入淡出 `color`；`Crossfade(d)` 动画化包装层 `Opacity`；`Slide(d, dir)` 与 `Push(d, dir)` 动画化包装层平移变换而不改变 GPU 表面尺寸；`Wipe`、`Iris`、`ClockWipe`、`Dissolve` 与 `ShaderTransition` 回退为平滑交叉淡化；`CustomTransition`（或替换了 `Draw` 的内置过渡）于中点切换并在顶层绘制自定义过渡特效。`Draw` 为 nil 的 `Transition` 在整个 `Duration` 内直接显示新场景，与 `Manager.Draw` 一致。
+- **共享输入**：`Manager.View` 在被调用时把 `Manager.Actions` 附加到持久舞台视图，因此要先设置 `Actions`。按键事件只在舞台视图持有焦点时送达：传入 `HostOptions.Ref` 并在挂载后调用其 `Focus()`（焦点与指针锁定随后在每次切换中保持），或像上例那样调用 `Actions.WatchKeys`。`Switch`、`Push`、`PushWithTransition`、`Pop`、`PopWithTransition` 默认调用 `Actions.Reset()` 清理瞬态边沿与按住状态而不丢失绑定、轴和指针锁定（设置 `Manager.KeepInputOnSwitch = true` 可在切换时保留按住状态）。
 - **共享音频**：Manager 不需要自己的混音器。建在 Manager 作用域（或其祖先作用域）上的 `sound.Mixer` 不会随场景退出而销毁，因此背景音乐与音效组在每次 2D ↔ 3D 切换期间持续播放，各场景通过自身闭包访问该混音器。建在场景 `Enter` 作用域下的混音器会随该场景一起停止。
 - **2D 叠加层与按需重绘**：在 3D 场景上 `Push` 一个 `Transparent: true` 的 2D 控制器会保持下方 3D 画面可见，同时暂停其 `Update` 并将被暂停层的指针事件设为 `PointerEventsNone`。配置 `HostOptions.Viewport` 时，透明压入的 2D 叠加层会将零值 `BarColor` 视为 `core.Transparent` 以免黑边遮挡 3D 视图。调用 `mgr.Invalidate()` 可按需重绘已挂载的 2D 画布，而不会重建 3D 视图。
 

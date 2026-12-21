@@ -5,6 +5,10 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
+type screenViewport struct {
+	vp *screen.Viewport
+}
+
 // HostOptions configures the reactive view host returned by Manager.View.
 type HostOptions struct {
 	// Class sets Tailwind CSS classes on the outer host container view.
@@ -35,15 +39,17 @@ type HostOptions struct {
 
 // View returns a reactive NSGo view host that mounts and switches between 2D canvas scenes (Controller.Draw / Controller.Scene) and 3D or native view scenes (Controller.View, such as gpu.View or Overlay3D.View).
 //
-// Each entered scene is keyed by a unique instance ID via core.Each so mounted views (including 3D gpu.View surfaces and GPU pipelines) stay alive across transition frames and across Push/Pop of 2D overlays, and unmount cleanly when the scene exits. The host owns no state of its own: everything it renders lives on the Manager, so it needs no scope beyond the one it is mounted in.
+// Each entered scene is keyed by a unique instance ID via core.Each so mounted views (including 3D gpu.View surfaces and GPU pipelines) stay alive across transition frames and across Push/PushWithTransition/Pop/PopWithTransition of 2D overlays, and unmount cleanly when the scene exits. The host owns no state of its own: everything it renders lives on the Manager, so it needs no scope beyond the one it is mounted in.
 //
 // When Manager.Actions is non-nil at the time View is called, View attaches it to the persistent stage view so touch, mouse, pointer-lock, and focused key input stay wired across 2D <-> 3D scene switches. Key events reach the stage only while it holds focus; focus it through HostOptions.Ref, or call Actions.WatchKeys to read keys regardless of focus.
 //
-// Across a boundary involving a Controller.View scene:
+// Across a transition:
+//   - Pure 2D transitions (Wipe, Slide, Push, Iris, ClockWipe, Dissolve, ShaderTransition, and CustomTransition) render directly through the transition overlay canvas for exact pixel parity with Manager.Draw.
 //   - Fade(d, color) (non-transparent) fades the outgoing scene under a colored overlay canvas over the first half, reveals the incoming scene at the midpoint, and fades the overlay out over the second half.
-//   - Crossfade(d) (or Fade(d, 0)) crossfades the outgoing and incoming scene wrappers' Opacity from 1->0 and 0->1.
-//   - Wipe(d, dir) uses exact path clipping between 2D scenes and falls back to smooth crossfade opacity when a Controller.View scene is involved.
-//   - CustomTransition, or a constructor's Transition whose Draw the caller replaced, runs Transition.Draw directly between 2D scenes, or switches visibility at the midpoint while drawing custom overlay effects on top when a Controller.View scene is involved.
+//   - Crossfade(d) (or Fade(d, 0)) crossfades the outgoing and incoming scene wrappers' Opacity from 1->0 and 0->1 while keeping shared visible base scenes (such as under a Transparent overlay) at full opacity.
+//   - Slide(d, dir) and Push(d, dir) animate scene wrapper translation transforms when a Controller.View scene is involved, keeping underlying Transparent base scenes stationary and avoiding GPU surface resizes.
+//   - Wipe, Iris, ClockWipe, Dissolve, and ShaderTransition fall back to smooth wrapper opacity crossfade when a Controller.View scene is involved so GPU surfaces are never resized mid-transition.
+//   - CustomTransition, or a constructor's Transition whose Draw the caller replaced, switches visibility at the midpoint while drawing custom overlay effects on top when a Controller.View scene is involved.
 //   - A Transition with a nil Draw shows the incoming scene for its whole Duration, as Manager.Draw does.
 func (m *Manager) View(opts HostOptions) core.Node {
 	hostStyle := opts.Style
@@ -121,6 +127,7 @@ func (m *Manager) View(opts HostOptions) core.Node {
 			Left:     core.Pt(0),
 			Right:    core.Pt(0),
 			Bottom:   core.Pt(0),
+			Overflow: core.Hidden,
 		},
 		Children: []core.Node{
 			entriesNode,
@@ -178,6 +185,46 @@ func hiddenFillStyle() core.Style {
 	st.Visibility = core.VisibilityHidden
 	st.PointerEvents = core.PointerEventsNone
 	return st
+}
+
+func hostOverlayDriven(kind transitionKind, hasView bool) bool {
+	if hasView {
+		return false
+	}
+	switch kind {
+	case transitionWipe, transitionSlide, transitionPush, transitionIris, transitionClockWipe, transitionDissolve, transitionShader, transitionCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+func slideInTransform(dir Direction, p float64) core.Transform {
+	rem := float32(100 * (1 - p))
+	switch dir {
+	case DirectionRight:
+		return core.Transform{TranslateXPercent: -rem}
+	case DirectionDown:
+		return core.Transform{TranslateYPercent: -rem}
+	case DirectionUp:
+		return core.Transform{TranslateYPercent: rem}
+	default: // DirectionLeft
+		return core.Transform{TranslateXPercent: rem}
+	}
+}
+
+func slideOutTransform(dir Direction, p float64) core.Transform {
+	pct := float32(100 * p)
+	switch dir {
+	case DirectionRight:
+		return core.Transform{TranslateXPercent: pct}
+	case DirectionDown:
+		return core.Transform{TranslateYPercent: pct}
+	case DirectionUp:
+		return core.Transform{TranslateYPercent: -pct}
+	default: // DirectionLeft
+		return core.Transform{TranslateXPercent: -pct}
+	}
 }
 
 func (m *Manager) liveSceneIDs() []uint64 {
@@ -288,6 +335,15 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		return st
 	}
 
+	tr := m.trans.tr
+	kind := tr.hostKind()
+	hasView := m.transitionHasView()
+	if hostOverlayDriven(kind, hasView) {
+		// Pure 2D transitions driven by transitionOverlay hide all entry wrappers
+		// so the overlay renders the exact composited frame with zero double-drawing.
+		return hiddenFillStyle()
+	}
+
 	inNew, newIdx := false, -1
 	for i, ms := range m.stack {
 		if ms != nil && ms.id == id {
@@ -302,36 +358,27 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 			break
 		}
 	}
-	if !inOld && !inNew {
+	oldVis := inOld && oldIdx >= visibleStackStart(m.trans.old)
+	newVis := inNew && newIdx >= visibleStackStart(m.stack)
+	if !oldVis && !newVis {
 		return hiddenFillStyle()
 	}
-	// A scene shared between old and new stacks (such as an underlying base scene
-	// during Reload on a stacked overlay) stays mounted and visible at full opacity
-	// throughout the transition.
-	if inOld && inNew {
-		if oldIdx < visibleStackStart(m.trans.old) && newIdx < visibleStackStart(m.stack) {
-			return hiddenFillStyle()
-		}
+	// A scene visible in both old and new stacks (such as an underlying base scene
+	// during Transparent PushWithTransition/PopWithTransition or Reload on a stacked
+	// overlay) stays mounted and visible at full opacity and identity transform.
+	if oldVis && newVis {
 		st := fillStyle()
 		st.Visibility = core.VisibilityVisible
 		st.PointerEvents = core.PointerEventsNone
 		return st
 	}
-	if inOld && oldIdx < visibleStackStart(m.trans.old) {
-		return hiddenFillStyle()
-	}
-	if inNew && newIdx < visibleStackStart(m.stack) {
-		return hiddenFillStyle()
-	}
 
-	tr := m.trans.tr
 	p := clamp01(m.trans.progress)
-	hasView := m.transitionHasView()
+	isNew := newVis
 
-	switch tr.hostKind() {
+	switch kind {
 	case transitionNone:
-		// No Draw: show the incoming stack at once, as Manager.Draw draws only the new stack.
-		if inOld {
+		if !isNew {
 			return hiddenFillStyle()
 		}
 		st := fillStyle()
@@ -345,7 +392,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 
 	case transitionFadeColor:
 		if p < 0.5 {
-			if inNew {
+			if isNew {
 				return hiddenFillStyle()
 			}
 			st := fillStyle()
@@ -353,7 +400,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 			st.PointerEvents = core.PointerEventsNone
 			return st
 		}
-		if inOld {
+		if !isNew {
 			return hiddenFillStyle()
 		}
 		st := fillStyle()
@@ -365,8 +412,59 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		}
 		return st
 
-	case transitionCrossfade:
-		if inOld {
+	case transitionSlide:
+		// View-backed Slide: translate the incoming scene in (or the outgoing overlay
+		// out on PopWithTransition) while keeping the other side stationary.
+		if m.trans.isPop {
+			if isNew {
+				st := fillStyle()
+				st.Visibility = core.VisibilityVisible
+				st.PointerEvents = core.PointerEventsNone
+				return st
+			}
+			st := fillStyle()
+			st.Visibility = core.VisibilityVisible
+			st.Transform = slideOutTransform(tr.wipeDir, p)
+			st.PointerEvents = core.PointerEventsNone
+			return st
+		}
+		if !isNew {
+			st := fillStyle()
+			st.Visibility = core.VisibilityVisible
+			st.PointerEvents = core.PointerEventsNone
+			return st
+		}
+		st := fillStyle()
+		st.Visibility = core.VisibilityVisible
+		st.Transform = slideInTransform(tr.wipeDir, p)
+		if newIdx == len(m.stack)-1 {
+			st.PointerEvents = core.PointerEventsAuto
+		} else {
+			st.PointerEvents = core.PointerEventsNone
+		}
+		return st
+
+	case transitionPush:
+		// View-backed Push: translate outgoing out and incoming in simultaneously.
+		if !isNew {
+			st := fillStyle()
+			st.Visibility = core.VisibilityVisible
+			st.Transform = slideOutTransform(tr.wipeDir, p)
+			st.PointerEvents = core.PointerEventsNone
+			return st
+		}
+		st := fillStyle()
+		st.Visibility = core.VisibilityVisible
+		st.Transform = slideInTransform(tr.wipeDir, p)
+		if newIdx == len(m.stack)-1 {
+			st.PointerEvents = core.PointerEventsAuto
+		} else {
+			st.PointerEvents = core.PointerEventsNone
+		}
+		return st
+
+	case transitionCrossfade, transitionWipe, transitionIris, transitionClockWipe, transitionDissolve, transitionShader:
+		if !isNew {
 			a := float32(1 - p)
 			if a <= 0 {
 				return hiddenFillStyle()
@@ -391,44 +489,9 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 		}
 		return st
 
-	case transitionWipe:
-		if !hasView {
-			// Pure 2D wipe is rendered directly by transitionOverlay for exact clip parity.
-			return hiddenFillStyle()
-		}
-		// View-backed wipe crossfades smoothly without resizing the underlying GPU surface.
-		if inOld {
-			a := float32(1 - p)
-			if a <= 0 {
-				return hiddenFillStyle()
-			}
-			st := fillStyle()
-			st.Visibility = core.VisibilityVisible
-			st.Opacity = core.Alpha(a)
-			st.PointerEvents = core.PointerEventsNone
-			return st
-		}
-		a := float32(p)
-		if a <= 0 {
-			return hiddenFillStyle()
-		}
-		st := fillStyle()
-		st.Visibility = core.VisibilityVisible
-		st.Opacity = core.Alpha(a)
-		if newIdx == len(m.stack)-1 {
-			st.PointerEvents = core.PointerEventsAuto
-		} else {
-			st.PointerEvents = core.PointerEventsNone
-		}
-		return st
-
-	default: // transitionCustom
-		if !hasView {
-			// Pure 2D custom transition is rendered directly by transitionOverlay.
-			return hiddenFillStyle()
-		}
+	default: // transitionCustom (with hasView)
 		if p < 0.5 {
-			if inNew {
+			if isNew {
 				return hiddenFillStyle()
 			}
 			st := fillStyle()
@@ -436,7 +499,7 @@ func (m *Manager) entryStyle(id uint64) core.Style {
 			st.PointerEvents = core.PointerEventsNone
 			return st
 		}
-		if inOld {
+		if !isNew {
 			return hiddenFillStyle()
 		}
 		st := fillStyle()
@@ -522,11 +585,15 @@ func drawController2D(ctrl *Controller, d *core.Drawing, size core.Size, alpha f
 func (m *Manager) drawHostTransitionOverlay(d *core.Drawing, size core.Size, alpha float64, vp *screen.Viewport) {
 	tr := m.trans.tr
 	p := clamp01(m.trans.progress)
+	kind := tr.hostKind()
+	hasView := m.transitionHasView()
 
-	switch tr.hostKind() {
-	case transitionNone:
-		// The incoming stack is shown by entryStyle.
+	if hostOverlayDriven(kind, hasView) {
+		m.drawTransitionFrame(d, size, alpha, &screenViewport{vp: vp})
+		return
+	}
 
+	switch kind {
 	case transitionFadeColor:
 		var overlayAlpha float32
 		if p < 0.5 {
@@ -542,24 +609,8 @@ func (m *Manager) drawHostTransitionOverlay(d *core.Drawing, size core.Size, alp
 			d.Restore()
 		}
 
-	case transitionCrossfade:
-		// Handled by wrapper Opacity on outgoing and incoming scenes.
-
-	case transitionWipe:
-		if !m.transitionHasView() && tr.Draw != nil {
-			drawOld := func(dst *core.Drawing) { drawSceneStackWithViewport(m.trans.old, dst, size, alpha, vp) }
-			drawNew := func(dst *core.Drawing) { drawSceneStackWithViewport(m.stack, dst, size, alpha, vp) }
-			tr.Draw(d, size, p, drawOld, drawNew)
-		}
-
-	default: // transitionCustom
+	case transitionCustom:
 		if tr.Draw == nil {
-			return
-		}
-		if !m.transitionHasView() {
-			drawOld := func(dst *core.Drawing) { drawSceneStackWithViewport(m.trans.old, dst, size, alpha, vp) }
-			drawNew := func(dst *core.Drawing) { drawSceneStackWithViewport(m.stack, dst, size, alpha, vp) }
-			tr.Draw(d, size, p, drawOld, drawNew)
 			return
 		}
 		noop := func(*core.Drawing) {}
@@ -567,14 +618,18 @@ func (m *Manager) drawHostTransitionOverlay(d *core.Drawing, size core.Size, alp
 	}
 }
 
+func drawManagedScenesWithViewport(scenes []*managedScene, d *core.Drawing, size core.Size, alpha float64, vp *screen.Viewport) {
+	for _, ms := range scenes {
+		if ms == nil || ms.ctrl == nil {
+			continue
+		}
+		drawController2D(ms.ctrl, d, size, alpha, vp)
+	}
+}
+
 func drawSceneStackWithViewport(stack []*managedScene, d *core.Drawing, size core.Size, alpha float64, vp *screen.Viewport) {
 	if len(stack) == 0 {
 		return
 	}
-	for i := visibleStackStart(stack); i < len(stack); i++ {
-		if stack[i] == nil || stack[i].ctrl == nil {
-			continue
-		}
-		drawController2D(stack[i].ctrl, d, size, alpha, vp)
-	}
+	drawManagedScenesWithViewport(visibleSlice(stack), d, size, alpha, vp)
 }
