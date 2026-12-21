@@ -394,6 +394,15 @@ func (s *Scene) walkLayerEntries(l *Layer, entries []drawEntry, viewP, localP co
 					}
 				}
 			}
+		case entryFilteredBatch:
+			if e.batch != nil && len(e.batch.Sprites) > 0 {
+				sprites := l.sortBatchSprites(make([]*sprite.Sprite, 0, len(e.batch.Sprites)), e.batch)
+				for si := len(sprites) - 1; si >= 0; si-- {
+					if !s.testSpriteHit(l, e.batch, sprites[si], viewP, localP, yield) {
+						return false
+					}
+				}
+			}
 		}
 	}
 	return true

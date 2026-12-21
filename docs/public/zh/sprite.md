@@ -258,7 +258,7 @@ sh.Uniforms["FlashStrength"] = flashNode // 跟随平台帧时钟动画，无需
 
 当 GPU 着色器可用时，`Batch.Draw` 通过 `EffectProgram()` 与 `Drawing.SetShader` 直接在 GPU 上运行 `Sprite.Effect`（`Flash`、`Outline`、`Dissolve`、最多 `MaxShaderPaletteEntries` = 8 项的 `PaletteSwap`，并可与 `ColorMatrix` 组合）——对像素缓冲区、编码 `Data` 以及仅 URI（`core.Src("asset:...")`）图集全部生效，且每帧零 CPU 像素缓冲区上传。
 
-在 `-tags nsgo_noshader`、设置了 `Effect.Custom != nil` 或 `len(PaletteSwap.Entries) > MaxShaderPaletteEntries` 时，`Batch.Draw` 会自动降级到复用的 CPU `effectSlot` 像素缓冲区（只要图集提供 `Pixels` 或 `Data`）。无 GPU 着色器的仅 URI 图集上，完全溶解会跳过绘制，`Flash` 降级为 `DrawTintedImageFrom`，其余阶段按原样绘制。
+在 `-tags nsgo_noshader`、设置了 `Effect.Custom != nil`、`len(PaletteSwap.Entries) > MaxShaderPaletteEntries`，或在可读像素的图集上 `Outline.Thickness > 4`（以对细精灵保持精确欧氏距离描边）时，`Batch.Draw` 会自动降级到复用的 CPU `effectSlot` 像素缓冲区（只要图集提供 `Pixels` 或 `Data`）。无 GPU 着色器的仅 URI 图集上，完全溶解会跳过绘制，`Flash` 降级为 `DrawTintedImageFrom`，其余阶段按原样绘制。
 
 ### 自定义 GPU 着色器与颜色矩阵
 
@@ -272,7 +272,7 @@ hero.Shader = customProg.Paint(core.Uniforms{"Time": clock}, noiseTex)
 
 - **优先级**：`Sprite.Shader` > `Sprite.Effect`（可与 `ColorMatrix` 组合）> `Sprite.ColorMatrix`（先于 `Batch.ColorMatrix` 生效）> `Batch.Shader` > `Batch.ColorMatrix`。
 - **合批与隔离**：相邻且满足 `DrawAtlas` 条件、共享相同有效 `ShaderPaint`（包括 `Batch.Shader` 或相同 `ColorMatrix`）的精灵保持在同一次 `DrawAtlas` 调用中；每次着色均通过 `Save`/`ClearShader`/`Restore` 清理并恢复状态，绝不泄漏到后续精灵或调用方。
-- **预乘透明度与降级**：`ColorMatrix` 先解预乘再执行 4×5 矩阵并重新预乘，保证透明像素保持透明；在 `-tags nsgo_noshader` 下自动降级到 CPU 像素路径。
+- **预乘透明度与降级**：`ColorMatrix` 先解预乘再执行 4×5 矩阵并重新预乘，保证透明像素保持透明，且在 GPU 与 CPU 路径下均在 `Sprite.Tint` 之后生效；在 `-tags nsgo_noshader` 下自动降级到 CPU 像素路径。
 
 ### 可组合 2D 滤镜栈（`FilterStack`）
 
@@ -284,7 +284,7 @@ hero.Shader = customProg.Paint(core.Uniforms{"Time": clock}, noiseTex)
 - **`ColorMatrixFilter`**：4×5 `ColorMatrix` 滤镜（零扩边）。
 - **`ChainFilter`**：通过 `NewChainFilter(chain, uniforms, textures)` 包装任意 `FilterChain`（如 `*postfx.Chain`）或通过 `NewPipelineFilter` 包装多遍 `FilterPipeline`（如 `*postfx.Pipeline`），按 `MaxSampleOffset` 与可选 `ExtraPadding` 自动扩边。
 
-离屏槽位 ID 在跨帧与尺寸变化时原地复用（仅递增 `Version`）；不再使用时调用 `Dispose()` 释放。在 `-tags nsgo_noshader` 下安全降级且不发出着色器指令。
+离屏槽位 ID 在跨帧与尺寸变化时原地复用（仅递增 `Version`）；不同目标通常应各自持有独立的 `FilterStack` / `BlurFilter` 实例（嵌套复用会按深度隔离槽位，避免产生循环 ID）。不再使用时调用 `Dispose()` 释放；已释放的 `FilterPipeline` 会安全跳过，不会静默丢弃绘制内容。在 `-tags nsgo_noshader` 下安全降级且不发出着色器指令。
 
 ## Batch 与 Z 排序
 

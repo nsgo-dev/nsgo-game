@@ -258,7 +258,7 @@ sh.Uniforms["FlashStrength"] = flashNode // animates on the frame clock with no 
 
 When GPU shaders are available, `Batch.Draw` executes `Sprite.Effect` (`Flash`, `Outline`, `Dissolve`, `PaletteSwap` up to `MaxShaderPaletteEntries` = 8 entries, composed with any `ColorMatrix`) directly on the GPU via `EffectProgram()` and `Drawing.SetShader` — working identically on pixel buffers, encoded `Data`, and URI-only (`core.Src("asset:...")`) atlases with zero per-frame CPU pixel buffer uploads.
 
-Under `-tags nsgo_noshader`, when `Effect.Custom != nil`, or when `len(PaletteSwap.Entries) > MaxShaderPaletteEntries`, `Batch.Draw` automatically falls back to its reusable CPU `effectSlot` pixel buffer whenever the atlas exposes pixels (`Pixels` or `Data`). On URI-only atlases without GPU shaders, full dissolve skips drawing, `Flash` falls back to `DrawTintedImageFrom`, and other stages draw unmodified.
+Under `-tags nsgo_noshader`, when `Effect.Custom != nil`, when `len(PaletteSwap.Entries) > MaxShaderPaletteEntries`, or when `Outline.Thickness > 4` on an atlas with readable pixels (so thick outlines on thin sprites keep exact Euclidean distance), `Batch.Draw` automatically falls back to its reusable CPU `effectSlot` pixel buffer whenever the atlas exposes pixels (`Pixels` or `Data`). On URI-only atlases without GPU shaders, full dissolve skips drawing, `Flash` falls back to `DrawTintedImageFrom`, and other stages draw unmodified.
 
 ### Custom GPU shaders and color matrices
 
@@ -272,7 +272,7 @@ hero.Shader = customProg.Paint(core.Uniforms{"Time": clock}, noiseTex)
 
 - **Precedence**: `Sprite.Shader` > `Sprite.Effect` (composed with `ColorMatrix`) > `Sprite.ColorMatrix` (composed before `Batch.ColorMatrix`) > `Batch.Shader` > `Batch.ColorMatrix`.
 - **Batching and isolation**: consecutive `DrawAtlas`-eligible sprites sharing the identical effective `ShaderPaint` (including `Batch.Shader` or identical `ColorMatrix`) remain in one `DrawAtlas` call; shader state is always cleared and restored via `Save`/`ClearShader`/`Restore` so it never leaks to subsequent sprites or callers.
-- **Premultiplied alpha and fallback**: `ColorMatrix` unpremultiplies before applying the 4×5 matrix and re-premultiplies afterward so transparent pixels stay transparent; under `-tags nsgo_noshader`, `ColorMatrix` falls back automatically to the CPU pixel path.
+- **Premultiplied alpha and fallback**: `ColorMatrix` unpremultiplies before applying the 4×5 matrix and re-premultiplies afterward so transparent pixels stay transparent, and applies after `Sprite.Tint` on both GPU and CPU paths; under `-tags nsgo_noshader`, `ColorMatrix` falls back automatically to the CPU pixel path.
 
 ### Composable 2D filters (`FilterStack`)
 
@@ -284,7 +284,7 @@ Attach a `*sprite.FilterStack` (`NewFilterStack(...)`) to `Sprite.Filters`, `Bat
 - **`ColorMatrixFilter`**: 4×5 `ColorMatrix` pass (zero padding).
 - **`ChainFilter`**: wraps any `FilterChain` (such as `*postfx.Chain` via `NewChainFilter(chain, uniforms, textures)`) or multi-pass `FilterPipeline` (such as `*postfx.Pipeline` via `NewPipelineFilter`) with automatic padding from `MaxSampleOffset` plus optional `ExtraPadding`.
 
-Offscreen slot IDs are reused across frames and resizes (bumping `Version` in place); call `Dispose()` when tearing down a stack. Under `-tags nsgo_noshader`, filters degrade gracefully without emitting shader ops.
+Offscreen slot IDs are reused across frames and resizes (bumping `Version` in place); distinct targets should normally own separate `FilterStack` / `BlurFilter` instances (nested reuse isolates per depth to prevent cyclic IDs). Call `Dispose()` when tearing down a stack; disposed `FilterPipeline` instances are skipped safely rather than dropping content. Under `-tags nsgo_noshader`, filters degrade gracefully without emitting shader ops.
 
 ## Batch and Z ordering
 
