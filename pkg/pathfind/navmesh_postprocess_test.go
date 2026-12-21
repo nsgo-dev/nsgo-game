@@ -3,6 +3,7 @@ package pathfind_test
 import (
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/pathfind"
 	"github.com/nsgo-dev/nsgo/core"
@@ -950,4 +951,335 @@ func TestNavMeshPostProcessTJunctionQueueAndAgentDynamic(t *testing.T) {
 		PostProcess: pathfind.NavPathNone,
 		Clearance:   2,
 	}), nil)
+}
+
+func TestNavMeshPostProcessMixedCostStartMudAvoidsSecondMudPit(t *testing.T) {
+	// Corridor starts in Mud pit 1 ([0,0]-[6,20], cost 50), exits onto Road (cost 1),
+	// detours over top Road ([6,20]-[54,40]) around Mud pit 2 ([20,0]-[40,20], cost 50),
+	// and reaches goal on right Road ([40,0]-[54,20]).
+	// Global corridor max area cost is 50 (from starting Mud pit 1), so local max area cost
+	// and weighted traversal cost checks must prevent CornerRadius and SimplifyEpsilon from
+	// cutting into Mud pit 2.
+	inputs := []pathfind.NavPolygonInput{
+		{Vertices: ppRect(0, 0, 6, 20), Area: pathfind.NavAreaMud},    // Mud pit 1 (start)
+		{Vertices: ppRect(6, 0, 20, 20), Area: pathfind.NavAreaRoad},  // Left road
+		{Vertices: ppRect(20, 0, 40, 20), Area: pathfind.NavAreaMud},  // Mud pit 2 (avoided!)
+		{Vertices: ppRect(40, 0, 54, 20), Area: pathfind.NavAreaRoad}, // Right road (goal)
+		{Vertices: ppRect(6, 20, 20, 40), Area: pathfind.NavAreaRoad}, // Top-left road
+		{Vertices: ppRect(20, 20, 40, 40), Area: pathfind.NavAreaRoad},
+		{Vertices: ppRect(40, 20, 54, 40), Area: pathfind.NavAreaRoad},
+	}
+	mesh := pathfind.BuildNavMeshWithAreas(inputs)
+	tm := pathfind.BuildTiledNavMeshWithAreas(inputs, 20)
+
+	filter := pathfind.DefaultNavFilter()
+	filter.SetAreaCost(pathfind.NavAreaRoad, 1.0)
+	filter.SetAreaCost(pathfind.NavAreaMud, 50.0)
+
+	start, goal := ppPt(3, 10), ppPt(50, 10)
+	assertNoMudPit2 := func(t *testing.T, label string, path []core.Point) {
+		t.Helper()
+		if len(path) < 3 {
+			t.Fatalf("%s: expected detour around Mud pit 2, got %v", label, path)
+		}
+		// Sample points along every segment to ensure none enters Mud pit 2 interior (20 < x < 40, 0 <= y < 20).
+		for i := 0; i+1 < len(path); i++ {
+			a, b := path[i], path[i+1]
+			for s := 0; s <= 16; s++ {
+				u := float32(s) / 16.0
+				px := float32(a.X) + (float32(b.X)-float32(a.X))*u
+				py := float32(a.Y) + (float32(b.Y)-float32(a.Y))*u
+				if px > 20.05 && px < 39.95 && py >= 0 && py < 19.95 {
+					t.Fatalf("%s: segment[%d] %v->%v cut into avoided Mud pit 2 at (%.2f, %.2f); full path=%v", label, i, a, b, px, py, path)
+				}
+			}
+		}
+	}
+
+	variants := []struct {
+		name string
+		opts pathfind.PathOptions
+	}{
+		{"funnel_simplify_huge", pathfind.PathOptions{PostProcess: pathfind.NavPathFunnel, SimplifyEpsilon: 1e6}},
+		{"funnel_corner_and_simplify", pathfind.PathOptions{PostProcess: pathfind.NavPathFunnel, CornerRadius: 6, CornerSegments: 4, SimplifyEpsilon: 1e6}},
+		{"edge_centered_corner_and_simplify", pathfind.PathOptions{PostProcess: pathfind.NavPathEdgeCentered, CornerRadius: 6, CornerSegments: 4, SimplifyEpsilon: 1e6}},
+		{"edge_centered_clearance_corner_simplify", pathfind.PathOptions{PostProcess: pathfind.NavPathEdgeCentered, Clearance: 2, CornerRadius: 6, CornerSegments: 4, SimplifyEpsilon: 1e6}},
+	}
+
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			rMesh := mesh.FindPathWithFilterAndOptions(start, goal, filter, tc.opts)
+			if !rMesh.Found {
+				t.Fatalf("NavMesh %s failed", tc.name)
+			}
+			assertNavMeshPathWalkable(t, "NavMesh "+tc.name, mesh, filter, rMesh.Path, rMesh.Links)
+			assertNoMudPit2(t, "NavMesh "+tc.name, rMesh.Path)
+
+			rTiled := tm.FindPathWithFilterAndOptions(start, goal, filter, tc.opts)
+			if !rTiled.Found {
+				t.Fatalf("TiledNavMesh %s failed", tc.name)
+			}
+			assertTiledPathWalkable(t, "TiledNavMesh "+tc.name, tm, filter, rTiled.Path, rTiled.Links)
+			assertNoMudPit2(t, "TiledNavMesh "+tc.name, rTiled.Path)
+		})
+	}
+}
+
+func TestNavMeshPostProcessSub005BoundaryGapAndSliver(t *testing.T) {
+	// 2x2 room around (20, 20) where a tiny 0.01-unit (< 0.05) disallowed hazard sliver sits
+	// along [19.99, 20.0] x [20, 40] right beside vertex (20, 20).
+	// Scale-independent collinear interval coverage must detect (20, 20) as a boundary vertex
+	// and inset the portal x=20, y in [0,20] away from (20, 20) when Clearance > 0.
+	inputs := []pathfind.NavPolygonInput{
+		{Vertices: ppRect(0, 0, 20, 20), Area: pathfind.NavAreaDefault},
+		{Vertices: ppRect(20, 0, 40, 20), Area: pathfind.NavAreaDefault},
+		{Vertices: ppRect(0, 20, 19.99, 40), Area: pathfind.NavAreaDefault},
+		{Vertices: ppRect(19.99, 20, 20, 40), Area: pathfind.NavAreaHazard}, // 0.01-unit disallowed sliver!
+		{Vertices: ppRect(20, 20, 40, 40), Area: pathfind.NavAreaDefault},
+	}
+	mesh := pathfind.BuildNavMeshWithAreas(inputs)
+	tm := pathfind.BuildTiledNavMeshWithAreas(inputs, 20)
+
+	filter := pathfind.DefaultNavFilter()
+	filter.ExcludeArea(pathfind.NavAreaHazard)
+
+	start, goal := ppPt(4, 24), ppPt(36, 24)
+	clrOpts := pathfind.PathOptions{Clearance: 3}
+
+	rMesh := mesh.FindPathWithFilterAndOptions(start, goal, filter, clrOpts)
+	if !rMesh.Found {
+		t.Fatal("NavMesh sub-0.05 sliver search failed")
+	}
+	assertNavMeshPathWalkable(t, "Sub-0.05 sliver NavMesh", mesh, filter, rMesh.Path, rMesh.Links)
+	if len(rMesh.Path) < 3 {
+		t.Fatalf("NavMesh sub-0.05 sliver should detour around sliver corner (20,20), got %v", rMesh.Path)
+	}
+	for i := 1; i < len(rMesh.Path)-1; i++ {
+		if d := ppDist(rMesh.Path[i], ppPt(20, 20)); d < 2.9 {
+			t.Fatalf("NavMesh sub-0.05 sliver waypoint[%d]=%v did not inset from (20,20): dist=%v (path=%v)", i, rMesh.Path[i], d, rMesh.Path)
+		}
+	}
+
+	rTiled := tm.FindPathWithFilterAndOptions(start, goal, filter, clrOpts)
+	if !rTiled.Found {
+		t.Fatal("TiledNavMesh sub-0.05 sliver search failed")
+	}
+	assertTiledPathWalkable(t, "Sub-0.05 sliver TiledNavMesh", tm, filter, rTiled.Path, rTiled.Links)
+	if len(rTiled.Path) < 3 {
+		t.Fatalf("TiledNavMesh sub-0.05 sliver should detour around sliver corner (20,20), got %v", rTiled.Path)
+	}
+	for i := 1; i < len(rTiled.Path)-1; i++ {
+		if d := ppDist(rTiled.Path[i], ppPt(20, 20)); d < 2.9 {
+			t.Fatalf("TiledNavMesh sub-0.05 sliver waypoint[%d]=%v did not inset from (20,20): dist=%v (path=%v)", i, rTiled.Path[i], d, rTiled.Path)
+		}
+	}
+}
+
+func TestNavMeshPostProcessConsecutiveLinksSubNavEpsDistinct(t *testing.T) {
+	// Consecutive off-mesh links near the origin whose End and Start are distinct core.Points
+	// separated by 2e-6 (< navEps = 1e-5). Post-processing must preserve BOTH exact endpoints
+	// without overwriting link 1's End with link 2's Start.
+	polys := [][]core.Point{
+		ppRect(-20, -10, -5, 10),
+		ppRect(-1, -1, 1, 1),
+		ppRect(5, -10, 20, 10),
+	}
+	link1Start, link1End := ppPt(-6, 0), ppPt(0.001, 0.001)
+	link2Start, link2End := ppPt(0.001002, 0.001), ppPt(6, 0)
+	if link1End == link2Start {
+		t.Fatal("test setup error: link1End and link2Start must be distinct float32 points")
+	}
+
+	mesh := pathfind.BuildNavMesh(polys)
+	tm := pathfind.BuildTiledNavMesh(polys, 20)
+	l1 := pathfind.NavOffMeshLink{Start: link1Start, End: link1End, ID: 1}
+	l2 := pathfind.NavOffMeshLink{Start: link2Start, End: link2End, ID: 2}
+	if !mesh.AddOffMeshLink(l1) || !mesh.AddOffMeshLink(l2) {
+		t.Fatal("NavMesh.AddOffMeshLink failed")
+	}
+	if !tm.AddOffMeshLink(l1) || !tm.AddOffMeshLink(l2) {
+		t.Fatal("TiledNavMesh.AddOffMeshLink failed")
+	}
+
+	start, goal := ppPt(-18, 0), ppPt(18, 0)
+	opts := pathfind.PathOptions{PostProcess: pathfind.NavPathEdgeCentered, Clearance: 1, CornerRadius: 2, SimplifyEpsilon: 10}
+	filter := pathfind.DefaultNavFilter()
+
+	rMesh := mesh.FindPathWithOptions(start, goal, opts)
+	if !rMesh.Found || len(rMesh.Links) != 2 {
+		t.Fatalf("NavMesh: found=%v links=%d", rMesh.Found, len(rMesh.Links))
+	}
+	assertNavMeshPathWalkable(t, "SubNavEps NavMesh", mesh, filter, rMesh.Path, rMesh.Links)
+	if rMesh.Path[rMesh.Links[0].EndIndex] != link1End {
+		t.Fatalf("NavMesh overwrote link1.End: got %v, want %v", rMesh.Path[rMesh.Links[0].EndIndex], link1End)
+	}
+	if rMesh.Path[rMesh.Links[1].StartIndex] != link2Start {
+		t.Fatalf("NavMesh altered link2.Start: got %v, want %v", rMesh.Path[rMesh.Links[1].StartIndex], link2Start)
+	}
+	if rMesh.Links[1].StartIndex == rMesh.Links[0].EndIndex {
+		t.Fatalf("distinct <navEps endpoints must not share index: %+v", rMesh.Links)
+	}
+
+	rTiled := tm.FindPathWithOptions(start, goal, opts)
+	if !rTiled.Found || len(rTiled.Links) != 2 {
+		t.Fatalf("TiledNavMesh: found=%v links=%d", rTiled.Found, len(rTiled.Links))
+	}
+	assertTiledPathWalkable(t, "SubNavEps TiledNavMesh", tm, filter, rTiled.Path, rTiled.Links)
+	if rTiled.Path[rTiled.Links[0].EndIndex] != link1End {
+		t.Fatalf("TiledNavMesh overwrote link1.End: got %v, want %v", rTiled.Path[rTiled.Links[0].EndIndex], link1End)
+	}
+	if rTiled.Path[rTiled.Links[1].StartIndex] != link2Start {
+		t.Fatalf("TiledNavMesh altered link2.Start: got %v, want %v", rTiled.Path[rTiled.Links[1].StartIndex], link2Start)
+	}
+
+	agent := pathfind.NewNavAgent(mesh, start, pathfind.NavAgentConfig{PathOptions: opts.NavOptions()})
+	agent.SetTarget(goal)
+	assertPointsIdentical(t, "SubNavEps NavAgent", agent.Path(), rMesh.Path)
+
+	tAgent := pathfind.NewNavAgentTiled(tm, start, pathfind.NavAgentConfig{PathOptions: opts.NavOptions()})
+	tAgent.SetTarget(goal)
+	assertPointsIdentical(t, "SubNavEps TiledNavAgent", tAgent.Path(), rTiled.Path)
+	tAgent.Close()
+}
+
+func TestNavMeshPostProcessLiveAgentReplanAndOffCorridorExtraTiles(t *testing.T) {
+	filter := pathfind.DefaultNavFilter()
+
+	// 1. Live dynamic obstacle replanning on NavAgentTiled: SetTarget -> AddObstacle -> Step -> Path()/PathWithOptions().
+	room := pathfind.BuildTiledNavMesh([][]core.Point{ppRect(0, 0, 60, 40)}, 20)
+	agent := pathfind.NewNavAgentTiled(room, ppPt(6, 20), pathfind.NavAgentConfig{
+		MaxSpeed:       60,
+		MaxRepairDepth: 1,
+		PathOptions: pathfind.NavPathOptions{
+			PostProcess:     pathfind.NavPathFunnel,
+			Clearance:       2.5,
+			CornerRadius:    4,
+			CornerSegments:  4,
+			SimplifyEpsilon: 0.2,
+		},
+	})
+	defer agent.Close()
+	agent.SetTarget(ppPt(54, 20))
+	beforePath := agent.Path()
+	if len(beforePath) != 2 {
+		t.Fatalf("expected straight initial path before obstacle, got %v", beforePath)
+	}
+
+	// Carve a wide wall spanning across the middle tiles so local depth-1 repair cannot bridge it, forcing a full live replan.
+	obsID, ok := room.AddObstacle(pathfind.NavBoxObstacle(ppPt(24, 0), ppPt(36, 30)))
+	if !ok {
+		t.Fatal("AddObstacle failed")
+	}
+	for range 5 {
+		agent.Step(16 * time.Millisecond)
+	}
+	if agent.ReplanCount() < 2 {
+		t.Fatalf("expected live replan after obstacle insertion, ReplanCount=%d LocalRepairCount=%d", agent.ReplanCount(), agent.LocalRepairCount())
+	}
+	afterPath := agent.Path()
+	if len(afterPath) < 3 {
+		t.Fatalf("expected post-processed detour after live replan, got %v", afterPath)
+	}
+	assertTiledPathWalkable(t, "Live replan NavAgent.Path()", room, filter, afterPath, nil)
+	assertTiledPathWalkable(t, "Live replan PathWithOptions(EdgeCentered)", room, filter, agent.PathWithOptions(pathfind.NavPathOptions{
+		PostProcess:  pathfind.NavPathEdgeCentered,
+		CornerRadius: 3,
+	}), nil)
+	room.RemoveObstacle(obsID)
+
+	// 2. TiledNavMesh.IsPathValid invalidation on an off-corridor tile touched via SimplifyEpsilon (extraTiles).
+	// On a 3x2 grid, tiles (1,0) and (2,0) are slightly cheaper Road (0.9) so A* picks corridor
+	// [(0,0), (1,0), (2,0), (2,1)], omitting tile (1,1). With EdgeCentered + SimplifyEpsilon=100,
+	// the direct chord (10,19)->(42,21) crosses x in [26,40], y in [20,20.875] inside off-corridor
+	// tile (1,1) at lower weighted cost (~31.5) than the EdgeCentered detour (~52.2).
+	tileInputs := []pathfind.NavPolygonInput{
+		{Vertices: ppRect(0, 0, 20, 20), Area: pathfind.NavAreaDefault},   // tile (0,0)
+		{Vertices: ppRect(20, 0, 40, 20), Area: pathfind.NavAreaRoad},     // tile (1,0)
+		{Vertices: ppRect(40, 0, 60, 20), Area: pathfind.NavAreaRoad},     // tile (2,0)
+		{Vertices: ppRect(0, 20, 20, 40), Area: pathfind.NavAreaDefault},  // tile (0,1)
+		{Vertices: ppRect(20, 20, 40, 40), Area: pathfind.NavAreaDefault}, // tile (1,1)
+		{Vertices: ppRect(40, 20, 60, 40), Area: pathfind.NavAreaDefault}, // tile (2,1)
+	}
+	tm := pathfind.BuildTiledNavMeshWithAreas(tileInputs, 20)
+	f := pathfind.DefaultNavFilter()
+	f.SetAreaCost(pathfind.NavAreaDefault, 1.0)
+	f.SetAreaCost(pathfind.NavAreaRoad, 0.9)
+
+	res := tm.FindPathWithFilterAndOptions(ppPt(10, 19), ppPt(42, 21), f, pathfind.PathOptions{
+		PostProcess:     pathfind.NavPathEdgeCentered,
+		SimplifyEpsilon: 100,
+	})
+	if !res.Found {
+		t.Fatal("off-corridor extraTiles search failed")
+	}
+	assertTiledPathWalkable(t, "off-corridor extraTiles", tm, f, res.Path, res.Links)
+	offTile := pathfind.NavTileCoord{X: 1, Y: 1}
+	for _, ref := range res.Corridor {
+		if ref.Tile == offTile {
+			t.Fatalf("expected A* corridor to route via (1,0)->(2,0) and omit (1,1), got corridor %v", res.Corridor)
+		}
+	}
+	if !res.CrossesTile(offTile) {
+		t.Fatalf("expected res.Tiles to record off-corridor tile (1,1) touched by SimplifyEpsilon; path=%v tiles=%v", res.Path, res.Tiles)
+	}
+	if !tm.IsPathValid(res) {
+		t.Fatal("IsPathValid should be true before modifying off-corridor tile (1,1)")
+	}
+	if _, ok := tm.AddObstacle(pathfind.NavBoxObstacle(ppPt(24, 24), ppPt(32, 32))); !ok {
+		t.Fatal("AddObstacle in tile (1,1) failed")
+	}
+	if tm.IsPathValid(res) {
+		t.Fatal("IsPathValid should become false after modifying off-corridor tile (1,1) in extraTiles")
+	}
+}
+
+func TestNavMeshQueryFindPathIntoBufferReuseAndDirectNavMeshInto(t *testing.T) {
+	polys := [][]core.Point{
+		ppRect(0, 0, 20, 20),
+		ppRect(20, 0, 40, 20),
+		ppRect(20, 20, 40, 40),
+		ppRect(60, 20, 80, 40),
+	}
+	mesh := pathfind.BuildNavMesh(polys)
+	if !mesh.AddOffMeshLink(pathfind.NavOffMeshLink{Start: ppPt(36, 36), End: ppPt(64, 30), ID: 7}) {
+		t.Fatal("AddOffMeshLink failed")
+	}
+	filter := pathfind.DefaultNavFilter()
+	q := pathfind.NewNavMeshQuery(mesh)
+
+	// Pre-populate caller buffer with sentinel garbage to ensure dst[:0] overwrite is exact.
+	dst := []core.Point{ppPt(999, 999), ppPt(888, 888), ppPt(777, 777), ppPt(666, 666), ppPt(555, 555)}
+
+	optsLink := pathfind.PathOptions{PostProcess: pathfind.NavPathFunnel, Clearance: 3, CornerRadius: 4, SimplifyEpsilon: 0.5}
+	optsNoLink := pathfind.PathOptions{PostProcess: pathfind.NavPathEdgeCentered, CornerRadius: 3}
+
+	wantLink := mesh.FindPathWithFilterAndOptions(ppPt(4, 16), ppPt(76, 36), filter, optsLink)
+	wantNoLink := mesh.FindPathWithFilterAndOptions(ppPt(4, 16), ppPt(24, 36), filter, optsNoLink)
+
+	// Alternate link -> no-link -> link reusing the same NavMeshQuery and dst slice.
+	r1 := q.FindPathWithFilterAndOptionsInto(dst, ppPt(4, 16), ppPt(76, 36), filter, optsLink)
+	assertPointsIdentical(t, "QueryInto call 1 (with link)", r1.Path, wantLink.Path)
+	if len(r1.Links) != 1 || r1.Links[0].LinkID != 7 {
+		t.Fatalf("QueryInto call 1 links = %+v, want 1 link ID 7", r1.Links)
+	}
+
+	r2 := q.FindPathWithFilterAndOptionsInto(r1.Path, ppPt(4, 16), ppPt(24, 36), filter, optsNoLink)
+	assertPointsIdentical(t, "QueryInto call 2 (no link)", r2.Path, wantNoLink.Path)
+	if len(r2.Links) != 0 {
+		t.Fatalf("QueryInto call 2 should have 0 links, got %+v", r2.Links)
+	}
+
+	r3 := q.FindPathWithFilterAndOptionsInto(r2.Path, ppPt(4, 16), ppPt(76, 36), filter, optsLink)
+	assertPointsIdentical(t, "QueryInto call 3 (with link again)", r3.Path, wantLink.Path)
+	if len(r3.Links) != 1 || r3.Links[0].LinkID != 7 {
+		t.Fatalf("QueryInto call 3 links = %+v, want 1 link ID 7", r3.Links)
+	}
+
+	// Also verify direct NavMesh.FindPathWithFilterAndOptionsInto with non-zero post-processing options.
+	directDst := []core.Point{ppPt(123, 456)}
+	rDirect := mesh.FindPathWithFilterAndOptionsInto(directDst, ppPt(4, 16), ppPt(76, 36), filter, optsLink)
+	assertPointsIdentical(t, "NavMesh.FindPathWithFilterAndOptionsInto", rDirect.Path, wantLink.Path)
+	if len(rDirect.Links) != 1 || rDirect.Links[0].LinkID != 7 {
+		t.Fatalf("NavMesh.FindPathWithFilterAndOptionsInto links = %+v, want 1 link ID 7", rDirect.Links)
+	}
 }

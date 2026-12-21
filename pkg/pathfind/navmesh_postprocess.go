@@ -54,7 +54,8 @@ type NavPathOptions struct {
 	// CornerRadius rounds interior turns with raycast-verified quadratic arcs of up to
 	// CornerRadius world units (clamped to 45% of adjacent segment lengths, skipping
 	// collinear points and near-180° hairpins, and shrinking or falling back if any arc
-	// segment would leave allowed walkable polygons). Non-finite or <= 0 disables rounding.
+	// segment would leave allowed walkable polygons or increase weighted traversal cost).
+	// Non-finite or <= 0 disables rounding.
 	CornerRadius float32
 	// CornerSegments sets the number of subdivisions per rounded corner arc
 	// (defaults to 4 when <= 0, clamped to [1, 16]).
@@ -62,7 +63,7 @@ type NavPathOptions struct {
 	// SimplifyEpsilon enables raycast-verified Ramer-Douglas-Peucker simplification after
 	// corridor conversion and corner rounding, dropping redundant interior waypoints only
 	// when perpendicular deviation is within SimplifyEpsilon and the direct segment stays
-	// strictly inside allowed walkable polygons without increasing area cost.
+	// strictly inside allowed walkable polygons without exceeding local area or weighted cost.
 	// Non-finite or <= 0 disables simplification.
 	SimplifyEpsilon float32
 }
@@ -70,6 +71,7 @@ type NavPathOptions struct {
 const (
 	defaultCornerSegments2D = 4
 	maxCornerSegments2D     = 16
+	maxBoundaryFanPolys2D   = 256
 )
 
 // IsZero reports whether o selects the default zero-clearance NavPathFunnel with no
@@ -132,22 +134,31 @@ func filterAllowsPolyMaxCost2D(filter NavFilter, area NavArea, flags NavFlags, m
 	return true
 }
 
-// --- Boundary Vertex Detection for 2D Portal Clearance Inset ---
+// --- Scale-Independent Boundary Vertex Detection for 2D Portal Clearance Inset ---
 
-func (m *NavMesh) edgeCoveredNearVertex2D(poly *navPoly, a, b, anchor vec2, filter NavFilter) bool {
-	edge := b.sub(a)
+// portalCoversEdgeFromAnchor2D reports whether portal [pLeft, pRight] covers the directed edge
+// ray starting at anchor and heading along unit direction dir (with perpendicular unit normal n).
+func portalCoversEdgeFromAnchor2D(anchor, dir, n, pLeft, pRight vec2) bool {
+	const vertEps = portalEps * 2
+	if !pointOnSegment2D(anchor, pLeft, pRight, vertEps) {
+		return false
+	}
+	dL := pLeft.sub(anchor)
+	dR := pRight.sub(anchor)
+	if math.Abs(dL.dot(n)) > vertEps || math.Abs(dR.dot(n)) > vertEps {
+		return false
+	}
+	return max(dL.dot(dir), dR.dot(dir)) > portalEps
+}
+
+func (m *NavMesh) edgeCoveredFromAnchor2D(poly *navPoly, anchor, other vec2, filter NavFilter) bool {
+	edge := other.sub(anchor)
 	edgeLen := edge.len()
 	if edgeLen <= 1e-6 {
 		return true
 	}
-	u := edge.scale(1 / edgeLen)
-	step := min(edgeLen*0.25, 0.05)
-	var testPt vec2
-	if distSq(anchor, a) <= distSq(anchor, b) {
-		testPt = a.add(u.scale(step))
-	} else {
-		testPt = b.sub(u.scale(step))
-	}
+	dir := edge.scale(1 / edgeLen)
+	n := vec2{-dir.y, dir.x}
 	for _, pid := range poly.outPortals {
 		p := m.portals[pid]
 		if p.offMesh {
@@ -157,7 +168,7 @@ func (m *NavMesh) edgeCoveredNearVertex2D(poly *navPoly, a, b, anchor vec2, filt
 		if !filterAllowsPolyWithCost2D(filter, np.area, np.flags) {
 			continue
 		}
-		if pointOnSegment2D(testPt, p.left, p.right, portalEps*2) {
+		if portalCoversEdgeFromAnchor2D(anchor, dir, n, p.left, p.right) {
 			return true
 		}
 	}
@@ -171,37 +182,39 @@ func (m *NavMesh) isBoundaryVertex2D(startPoly int, v vec2, filter NavFilter) bo
 	if m == nil || startPoly < 0 || startPoly >= len(m.polys) {
 		return true
 	}
-	const maxFan = 32
-	var queue [maxFan]int
-	queue[0] = startPoly
-	head, tail := 0, 1
+	var queueArr [32]int
+	queue := append(queueArr[:0], startPoly)
 	const vertEps = portalEps * 2
 	const vertEps2 = vertEps * vertEps
 
-	for head < tail {
+	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
-		head++
 		poly := &m.polys[cur]
 		vs := poly.verts
 		n := len(vs)
 		for i := range n {
 			a := vs[i]
 			b := vs[(i+1)%n]
-			if distSq(a, v) <= vertEps2 || distSq(b, v) <= vertEps2 {
-				if !m.edgeCoveredNearVertex2D(poly, a, b, v, filter) {
-					return true
+			da2 := distSq(a, v)
+			db2 := distSq(b, v)
+			if da2 <= vertEps2 || db2 <= vertEps2 {
+				if da2 <= db2 {
+					if !m.edgeCoveredFromAnchor2D(poly, a, b, filter) {
+						return true
+					}
+				} else {
+					if !m.edgeCoveredFromAnchor2D(poly, b, a, filter) {
+						return true
+					}
 				}
 			} else if pointOnSegment2D(v, a, b, vertEps) {
 				// T-junction midpoint on edge a->b: both directions along a->b must be covered.
-				if !m.edgeCoveredNearVertex2D(poly, v, a, v, filter) || !m.edgeCoveredNearVertex2D(poly, v, b, v, filter) {
+				if !m.edgeCoveredFromAnchor2D(poly, v, a, filter) || !m.edgeCoveredFromAnchor2D(poly, v, b, filter) {
 					return true
 				}
 			}
 		}
 		for _, pid := range poly.outPortals {
-			if tail >= maxFan {
-				break
-			}
 			p := m.portals[pid]
 			if p.offMesh {
 				continue
@@ -214,35 +227,32 @@ func (m *NavMesh) isBoundaryVertex2D(startPoly int, v vec2, filter NavFilter) bo
 				continue
 			}
 			seen := false
-			for k := range tail {
-				if queue[k] == p.toPoly {
+			for _, qid := range queue {
+				if qid == p.toPoly {
 					seen = true
 					break
 				}
 			}
 			if !seen {
-				queue[tail] = p.toPoly
-				tail++
+				if len(queue) >= maxBoundaryFanPolys2D {
+					// Conservatively treat truncated extreme-valence fans as boundary vertices.
+					return true
+				}
+				queue = append(queue, p.toPoly)
 			}
 		}
 	}
 	return false
 }
 
-func (tm *TiledNavMesh) edgeCoveredNearVertex2D(slot *navTileSlot2D, poly *navPoly, a, b, anchor vec2, filter NavFilter) bool {
-	edge := b.sub(a)
+func (tm *TiledNavMesh) edgeCoveredFromAnchor2D(slot *navTileSlot2D, poly *navPoly, anchor, other vec2, filter NavFilter) bool {
+	edge := other.sub(anchor)
 	edgeLen := edge.len()
 	if edgeLen <= 1e-6 {
 		return true
 	}
-	u := edge.scale(1 / edgeLen)
-	step := min(edgeLen*0.25, 0.05)
-	var testPt vec2
-	if distSq(anchor, a) <= distSq(anchor, b) {
-		testPt = a.add(u.scale(step))
-	} else {
-		testPt = b.sub(u.scale(step))
-	}
+	dir := edge.scale(1 / edgeLen)
+	n := vec2{-dir.y, dir.x}
 	for _, pid := range poly.outPortals {
 		tp := slot.portals[pid]
 		if tp.offMesh || tp.toSlot < 0 || int(tp.toSlot) >= len(tm.slots) {
@@ -256,7 +266,7 @@ func (tm *TiledNavMesh) edgeCoveredNearVertex2D(slot *navTileSlot2D, poly *navPo
 		if !filterAllowsPolyWithCost2D(filter, np.area, np.flags) {
 			continue
 		}
-		if pointOnSegment2D(testPt, tp.left, tp.right, portalEps*2) {
+		if portalCoversEdgeFromAnchor2D(anchor, dir, n, tp.left, tp.right) {
 			return true
 		}
 	}
@@ -271,16 +281,13 @@ func (tm *TiledNavMesh) isBoundaryVertex2D(startRef NavPolyRef, v vec2, filter N
 	if startSlot == nil {
 		return true
 	}
-	const maxFan = 32
-	var queue [maxFan]polyLoc2D
-	queue[0] = polyLoc2D{slot: startSlot.slotID, poly: startRef.Poly}
-	head, tail := 0, 1
+	var queueArr [32]polyLoc2D
+	queue := append(queueArr[:0], polyLoc2D{slot: startSlot.slotID, poly: startRef.Poly})
 	const vertEps = portalEps * 2
 	const vertEps2 = vertEps * vertEps
 
-	for head < tail {
+	for head := 0; head < len(queue); head++ {
 		cur := queue[head]
-		head++
 		slot := tm.slots[cur.slot]
 		if slot == nil || cur.poly < 0 || int(cur.poly) >= len(slot.polys) {
 			continue
@@ -291,20 +298,25 @@ func (tm *TiledNavMesh) isBoundaryVertex2D(startRef NavPolyRef, v vec2, filter N
 		for i := range n {
 			a := vs[i]
 			b := vs[(i+1)%n]
-			if distSq(a, v) <= vertEps2 || distSq(b, v) <= vertEps2 {
-				if !tm.edgeCoveredNearVertex2D(slot, poly, a, b, v, filter) {
-					return true
+			da2 := distSq(a, v)
+			db2 := distSq(b, v)
+			if da2 <= vertEps2 || db2 <= vertEps2 {
+				if da2 <= db2 {
+					if !tm.edgeCoveredFromAnchor2D(slot, poly, a, b, filter) {
+						return true
+					}
+				} else {
+					if !tm.edgeCoveredFromAnchor2D(slot, poly, b, a, filter) {
+						return true
+					}
 				}
 			} else if pointOnSegment2D(v, a, b, vertEps) {
-				if !tm.edgeCoveredNearVertex2D(slot, poly, v, a, v, filter) || !tm.edgeCoveredNearVertex2D(slot, poly, v, b, v, filter) {
+				if !tm.edgeCoveredFromAnchor2D(slot, poly, v, a, filter) || !tm.edgeCoveredFromAnchor2D(slot, poly, v, b, filter) {
 					return true
 				}
 			}
 		}
 		for _, pid := range poly.outPortals {
-			if tail >= maxFan {
-				break
-			}
 			tp := slot.portals[pid]
 			if tp.offMesh || tp.toSlot < 0 || int(tp.toSlot) >= len(tm.slots) {
 				continue
@@ -322,26 +334,35 @@ func (tm *TiledNavMesh) isBoundaryVertex2D(startRef NavPolyRef, v vec2, filter N
 			}
 			cand := polyLoc2D{slot: tp.toSlot, poly: tp.toPoly}
 			seen := false
-			for k := range tail {
-				if queue[k] == cand {
+			for _, q := range queue {
+				if q == cand {
 					seen = true
 					break
 				}
 			}
 			if !seen {
-				queue[tail] = cand
-				tail++
+				if len(queue) >= maxBoundaryFanPolys2D {
+					// Conservatively treat truncated extreme-valence fans as boundary vertices.
+					return true
+				}
+				queue = append(queue, cand)
 			}
 		}
 	}
 	return false
 }
 
-// --- Cost-Aware 2D Surface Raycast for NavMesh Post-Processing Verification ---
+// --- Cost-Aware 2D Surface Raycasts for Post-Processing Verification ---
 
-func (m *NavMesh) raycastBlockedMaxCost2D(sVec, tVec vec2, filter NavFilter, maxAreaCost float64) bool {
+type navPostRayResult2D struct {
+	blocked      bool
+	weightedCost float64
+	maxAreaCost  float64
+}
+
+func (m *NavMesh) raycastPost2D(sVec, tVec vec2, filter NavFilter, maxAreaCost float64) navPostRayResult2D {
 	if m == nil || len(m.polys) == 0 || !isFiniteVec2(sVec) || !isFiniteVec2(tVec) {
-		return true
+		return navPostRayResult2D{blocked: true}
 	}
 	allowPoly := func(p *navPoly) bool {
 		return filterAllowsPolyMaxCost2D(filter, p.area, p.flags, maxAreaCost)
@@ -355,20 +376,26 @@ func (m *NavMesh) raycastBlockedMaxCost2D(sVec, tVec vec2, filter NavFilter, max
 		}
 	}
 	if len(starts) == 0 {
-		return true
+		return navPostRayResult2D{blocked: true}
 	}
-	startPoly := m.pickBestRayStartPoly(starts, sVec, tVec)
+	startPoly := m.pickBestPostRayStart2D(starts, sVec, tVec, filter)
+	segLen := dist(sVec, tVec)
 	if vequal(sVec, tVec) || polyContains(&m.polys[startPoly], tVec) {
-		return false
+		c := filter.AreaCost(m.polys[startPoly].area)
+		return navPostRayResult2D{
+			weightedCost: segLen * c,
+			maxAreaCost:  c,
+		}
 	}
 
 	dir := tVec.sub(sVec)
 	curPoly := startPoly
 	curT := 0.0
+	totalCost := 0.0
+	maxCostSeen := 0.0
 
 	var visitedArr [64]int
-	visited := visitedArr[:0]
-	visited = append(visited, curPoly)
+	visited := append(visitedArr[:0], curPoly)
 
 	hasVisited := func(id int) bool {
 		for _, v := range visited {
@@ -382,26 +409,54 @@ func (m *NavMesh) raycastBlockedMaxCost2D(sVec, tVec vec2, filter NavFilter, max
 	maxSteps := len(m.polys) + 2
 	for range maxSteps {
 		poly := &m.polys[curPoly]
+		polyCost := filter.AreaCost(poly.area)
 		if polyContains(poly, tVec) {
-			return false
+			rem := max(1.0-curT, 0.0)
+			if rem > 0 || maxCostSeen == 0 {
+				totalCost += rem * segLen * polyCost
+				if polyCost > maxCostSeen {
+					maxCostSeen = polyCost
+				}
+			}
+			return navPostRayResult2D{
+				weightedCost: totalCost,
+				maxAreaCost:  maxCostSeen,
+			}
 		}
 		tExit, _, ok := polyRayExit2D(poly, sVec, dir)
 		if !ok {
-			return true
+			return navPostRayResult2D{blocked: true}
 		}
 		if tExit < curT {
 			tExit = curT
 		}
 		if tExit >= 1.0-1e-9 {
 			if polyContains(poly, tVec) {
-				return false
+				rem := max(1.0-curT, 0.0)
+				if rem > 0 || maxCostSeen == 0 {
+					totalCost += rem * segLen * polyCost
+					if polyCost > maxCostSeen {
+						maxCostSeen = polyCost
+					}
+				}
+				return navPostRayResult2D{
+					weightedCost: totalCost,
+					maxAreaCost:  maxCostSeen,
+				}
 			}
 			tExit = 1.0
+		}
+		if dt := tExit - curT; dt > 0 {
+			totalCost += dt * segLen * polyCost
+			if polyCost > maxCostSeen {
+				maxCostSeen = polyCost
+			}
 		}
 		exitPt := sVec.add(dir.scale(tExit))
 
 		nextPoly := -1
 		bestNextT := tExit + 1e-9
+		bestNextCost := math.Inf(1)
 		reached := false
 		for _, pid := range poly.outPortals {
 			p := m.portals[pid]
@@ -415,18 +470,38 @@ func (m *NavMesh) raycastBlockedMaxCost2D(sVec, tVec vec2, filter NavFilter, max
 			if !pointOnSegment2D(exitPt, p.left, p.right, portalEps) {
 				continue
 			}
+			npCost := filter.AreaCost(np.area)
 			if polyContains(np, tVec) {
-				reached = true
-				break
+				if !reached || npCost < bestNextCost-1e-12 || (math.Abs(npCost-bestNextCost) <= 1e-12 && p.toPoly < nextPoly) {
+					nextPoly = p.toPoly
+					bestNextCost = npCost
+					reached = true
+				}
+				continue
+			}
+			if reached {
+				continue
 			}
 			nt, _, nok := polyRayExit2D(np, sVec, dir)
-			if nok && (nt > bestNextT || (nextPoly >= 0 && nt == bestNextT && p.toPoly < nextPoly)) {
+			if nok && (nt > bestNextT+1e-9 || (nextPoly >= 0 && math.Abs(nt-bestNextT) <= 1e-9 && (npCost < bestNextCost-1e-12 || (math.Abs(npCost-bestNextCost) <= 1e-12 && p.toPoly < nextPoly)))) {
 				bestNextT = nt
+				bestNextCost = npCost
 				nextPoly = p.toPoly
 			}
 		}
 		if reached {
-			return false
+			npCost := filter.AreaCost(m.polys[nextPoly].area)
+			rem := max(1.0-tExit, 0.0)
+			if rem > 0 || maxCostSeen == 0 {
+				totalCost += rem * segLen * npCost
+				if npCost > maxCostSeen {
+					maxCostSeen = npCost
+				}
+			}
+			return navPostRayResult2D{
+				weightedCost: totalCost,
+				maxAreaCost:  maxCostSeen,
+			}
 		}
 		if nextPoly >= 0 {
 			curPoly = nextPoly
@@ -444,9 +519,52 @@ func (m *NavMesh) raycastBlockedMaxCost2D(sVec, tVec vec2, filter NavFilter, max
 			curT = tExit
 			continue
 		}
-		return true
+		return navPostRayResult2D{blocked: true}
 	}
-	return true
+	return navPostRayResult2D{blocked: true}
+}
+
+func (m *NavMesh) pickBestPostRayStart2D(starts []int, sVec, tVec vec2, filter NavFilter) int {
+	if len(starts) == 1 {
+		return starts[0]
+	}
+	if vequal(sVec, tVec) {
+		bestPoly := starts[0]
+		bestCost := filter.AreaCost(m.polys[bestPoly].area)
+		for _, idx := range starts[1:] {
+			if c := filter.AreaCost(m.polys[idx].area); c < bestCost-1e-12 {
+				bestCost = c
+				bestPoly = idx
+			}
+		}
+		return bestPoly
+	}
+	dir := tVec.sub(sVec)
+	bestPoly := starts[0]
+	bestCost := math.Inf(1)
+	bestT := -1.0
+	foundContains := false
+	for _, idx := range starts {
+		c := filter.AreaCost(m.polys[idx].area)
+		if polyContains(&m.polys[idx], tVec) {
+			if !foundContains || c < bestCost-1e-12 {
+				foundContains = true
+				bestCost = c
+				bestPoly = idx
+			}
+			continue
+		}
+		if foundContains {
+			continue
+		}
+		tExit, _, ok := polyRayExit2D(&m.polys[idx], sVec, dir)
+		if ok && (tExit > bestT+1e-9 || (math.Abs(tExit-bestT) <= 1e-9 && c < bestCost-1e-12)) {
+			bestT = tExit
+			bestCost = c
+			bestPoly = idx
+		}
+	}
+	return bestPoly
 }
 
 func (m *NavMesh) findCornerBridgeMaxCost2D(
@@ -521,17 +639,224 @@ func (m *NavMesh) findCornerBridgeMaxCost2D(
 	return -1, outChain, 0
 }
 
+func (tm *TiledNavMesh) raycastPost2D(sVec, tVec vec2, filter NavFilter, maxAreaCost float64, visitedTiles map[NavTileCoord]bool) navPostRayResult2D {
+	if tm == nil || len(tm.tiles) == 0 || !isFiniteVec2(sVec) || !isFiniteVec2(tVec) {
+		return navPostRayResult2D{blocked: true}
+	}
+	allowPoly := func(p *navPoly) bool {
+		return filterAllowsPolyMaxCost2D(filter, p.area, p.flags, maxAreaCost)
+	}
+	rawStarts := tm.findPolyLocsAt(sVec, filter, true)
+	var starts []polyLoc2D
+	for _, loc := range rawStarts {
+		if allowPoly(&tm.slots[loc.slot].polys[loc.poly]) {
+			starts = append(starts, loc)
+		}
+	}
+	if len(starts) == 0 {
+		return navPostRayResult2D{blocked: true}
+	}
+
+	curLoc := starts[0]
+	if len(starts) > 1 {
+		if vequal(sVec, tVec) {
+			bestCost := filter.AreaCost(tm.slots[curLoc.slot].polys[curLoc.poly].area)
+			for _, loc := range starts[1:] {
+				if c := filter.AreaCost(tm.slots[loc.slot].polys[loc.poly].area); c < bestCost-1e-12 {
+					bestCost = c
+					curLoc = loc
+				}
+			}
+		} else {
+			dir := tVec.sub(sVec)
+			bestT := -1.0
+			bestCost := math.Inf(1)
+			foundContains := false
+			for _, loc := range starts {
+				poly := &tm.slots[loc.slot].polys[loc.poly]
+				c := filter.AreaCost(poly.area)
+				if polyContains(poly, tVec) {
+					if !foundContains || c < bestCost-1e-12 {
+						foundContains = true
+						bestCost = c
+						curLoc = loc
+					}
+					continue
+				}
+				if foundContains {
+					continue
+				}
+				tExit, _, ok := polyRayExit2D(poly, sVec, dir)
+				if ok && (tExit > bestT+1e-9 || (math.Abs(tExit-bestT) <= 1e-9 && c < bestCost-1e-12)) {
+					bestT = tExit
+					bestCost = c
+					curLoc = loc
+				}
+			}
+		}
+	}
+
+	curSlot := tm.slots[curLoc.slot]
+	if visitedTiles != nil {
+		visitedTiles[curSlot.coord] = true
+	}
+	segLen := dist(sVec, tVec)
+	if vequal(sVec, tVec) || polyContains(&curSlot.polys[curLoc.poly], tVec) {
+		c := filter.AreaCost(curSlot.polys[curLoc.poly].area)
+		return navPostRayResult2D{
+			weightedCost: segLen * c,
+			maxAreaCost:  c,
+		}
+	}
+
+	dir := tVec.sub(sVec)
+	curT := 0.0
+	totalCost := 0.0
+	maxCostSeen := 0.0
+	visited := make(map[polyLoc2D]bool, 16)
+	visited[curLoc] = true
+
+	maxSteps := tm.polyCount + 4
+	for range maxSteps {
+		slot := tm.slots[curLoc.slot]
+		if visitedTiles != nil {
+			visitedTiles[slot.coord] = true
+		}
+		poly := &slot.polys[curLoc.poly]
+		polyCost := filter.AreaCost(poly.area)
+		if polyContains(poly, tVec) {
+			rem := max(1.0-curT, 0.0)
+			if rem > 0 || maxCostSeen == 0 {
+				totalCost += rem * segLen * polyCost
+				if polyCost > maxCostSeen {
+					maxCostSeen = polyCost
+				}
+			}
+			return navPostRayResult2D{
+				weightedCost: totalCost,
+				maxAreaCost:  maxCostSeen,
+			}
+		}
+		tExit, _, ok := polyRayExit2D(poly, sVec, dir)
+		if !ok {
+			return navPostRayResult2D{blocked: true}
+		}
+		if tExit < curT {
+			tExit = curT
+		}
+		if tExit >= 1.0-1e-9 {
+			if polyContains(poly, tVec) {
+				rem := max(1.0-curT, 0.0)
+				if rem > 0 || maxCostSeen == 0 {
+					totalCost += rem * segLen * polyCost
+					if polyCost > maxCostSeen {
+						maxCostSeen = polyCost
+					}
+				}
+				return navPostRayResult2D{
+					weightedCost: totalCost,
+					maxAreaCost:  maxCostSeen,
+				}
+			}
+			tExit = 1.0
+		}
+		if dt := tExit - curT; dt > 0 {
+			totalCost += dt * segLen * polyCost
+			if polyCost > maxCostSeen {
+				maxCostSeen = polyCost
+			}
+		}
+		exitPt := sVec.add(dir.scale(tExit))
+
+		nextLoc := polyLoc2D{slot: -1, poly: -1}
+		bestNextT := tExit + 1e-9
+		bestNextCost := math.Inf(1)
+		reached := false
+		for _, pid := range poly.outPortals {
+			tp := slot.portals[pid]
+			if tp.offMesh {
+				continue
+			}
+			cand := polyLoc2D{slot: tp.toSlot, poly: tp.toPoly}
+			if visited[cand] {
+				continue
+			}
+			ns := tm.slots[tp.toSlot]
+			if ns == nil {
+				continue
+			}
+			np := &ns.polys[tp.toPoly]
+			if !allowPoly(np) {
+				continue
+			}
+			if !pointOnSegment2D(exitPt, tp.left, tp.right, portalEps) {
+				continue
+			}
+			npCost := filter.AreaCost(np.area)
+			if polyContains(np, tVec) {
+				if !reached || npCost < bestNextCost-1e-12 {
+					nextLoc = cand
+					bestNextCost = npCost
+					reached = true
+				}
+				continue
+			}
+			if reached {
+				continue
+			}
+			nt, _, nok := polyRayExit2D(np, sVec, dir)
+			if nok && (nt > bestNextT+1e-9 || (nextLoc.slot >= 0 && math.Abs(nt-bestNextT) <= 1e-9 && npCost < bestNextCost-1e-12)) {
+				bestNextT = nt
+				bestNextCost = npCost
+				nextLoc = cand
+			}
+		}
+		if reached || nextLoc.slot >= 0 {
+			curLoc = nextLoc
+			curT = tExit
+			visited[curLoc] = true
+			if visitedTiles != nil {
+				visitedTiles[tm.slots[curLoc.slot].coord] = true
+			}
+			if reached {
+				npCost := filter.AreaCost(tm.slots[curLoc.slot].polys[curLoc.poly].area)
+				rem := max(1.0-tExit, 0.0)
+				if rem > 0 || maxCostSeen == 0 {
+					totalCost += rem * segLen * npCost
+					if npCost > maxCostSeen {
+						maxCostSeen = npCost
+					}
+				}
+				return navPostRayResult2D{
+					weightedCost: totalCost,
+					maxAreaCost:  maxCostSeen,
+				}
+			}
+			continue
+		}
+
+		if bridge, ok := tm.findCornerBridgeTiled2D(curLoc, exitPt, sVec, tVec, dir, tExit, allowPoly, visited); ok {
+			curLoc = bridge
+			curT = tExit
+			visited[curLoc] = true
+			if visitedTiles != nil {
+				visitedTiles[tm.slots[curLoc.slot].coord] = true
+			}
+			continue
+		}
+		return navPostRayResult2D{blocked: true}
+	}
+	return navPostRayResult2D{blocked: true}
+}
+
 // --- Shared 2D Surface-Aware Post-Processing Engine ---
 
 type postProcessSurface2D struct {
-	polyCount      int
-	portalCount    int
-	polyAreaAt     func(i int) NavArea
-	portalAt       func(i int) (left, right vec2)
-	isBoundary     func(polyIdx int, v vec2) bool
-	raycastBlocked func(a, b vec2, maxAreaCost float64) bool
-	filter         NavFilter
-	post           NavPathOptions
+	portalCount  int
+	portalAt     func(i int) (left, right vec2)
+	isBoundary   func(polyIdx int, v vec2) bool
+	raycastTrace func(a, b vec2, maxAreaCost float64) navPostRayResult2D
+	post         NavPathOptions
 }
 
 func insetPortalEndpoints2D(left, right vec2, clearance float32, leftBoundary, rightBoundary bool) (vec2, vec2) {
@@ -573,20 +898,6 @@ func insetPortalEndpoints2D(left, right vec2, clearance float32, leftBoundary, r
 	return newL, newR
 }
 
-func (s *postProcessSurface2D) maxCorridorAreaCost() float64 {
-	maxCost := 0.0
-	for i := range s.polyCount {
-		c := s.filter.AreaCost(s.polyAreaAt(i))
-		if c > maxCost && !math.IsNaN(c) && !math.IsInf(c, 0) {
-			maxCost = c
-		}
-	}
-	if maxCost <= 0 {
-		return 1.0
-	}
-	return maxCost + 1e-9
-}
-
 func (s *postProcessSurface2D) buildSegment(start, goal vec2) []vec2 {
 	var pts []vec2
 	if s.portalCount == 0 {
@@ -614,12 +925,11 @@ func (s *postProcessSurface2D) applyRoundingAndSimplify(pts []vec2) []vec2 {
 	for i := range pts {
 		pts[i] = quantizePoint2D(pts[i])
 	}
-	maxCost := s.maxCorridorAreaCost()
 	if s.post.CornerRadius > 0 && len(pts) >= 3 {
-		pts = s.roundCorners2D(pts, maxCost)
+		pts = s.roundCorners2D(pts)
 	}
 	if s.post.SimplifyEpsilon > 0 && len(pts) >= 3 {
-		pts = s.simplifyRDP2D(pts, maxCost)
+		pts = s.simplifyRDP2D(pts)
 	}
 	return pts
 }
@@ -747,7 +1057,7 @@ func (s *postProcessSurface2D) buildFunnel(start, goal vec2) []vec2 {
 	return simplifyCollinear(path)
 }
 
-func (s *postProcessSurface2D) roundCorners2D(pts []vec2, maxCost float64) []vec2 {
+func (s *postProcessSurface2D) roundCorners2D(pts []vec2) []vec2 {
 	segs := s.post.CornerSegments
 	radius := float64(s.post.CornerRadius)
 	out := make([]vec2, 0, len(pts)+len(pts)*segs)
@@ -779,8 +1089,20 @@ func (s *postProcessSurface2D) roundCorners2D(pts []vec2, maxCost float64) []vec
 			continue
 		}
 
-		maxD := min(radius, 0.45*lenIn, 0.45*lenOut)
 		prevOut := out[len(out)-1]
+		origIn := s.raycastTrace(prevOut, b, 0)
+		origOut := s.raycastTrace(b, c, 0)
+		if origIn.blocked || origOut.blocked {
+			if !vequal(prevOut, b) {
+				out = append(out, b)
+			}
+			continue
+		}
+		localMaxCost := max(origIn.maxAreaCost, origOut.maxAreaCost) + 1e-9
+		origCost := origIn.weightedCost + origOut.weightedCost
+		costLimit := origCost*(1.0+1e-6) + 1e-6
+
+		maxD := min(radius, 0.45*lenIn, 0.45*lenOut)
 		roundedOK := false
 		for attempt := range 5 {
 			d := maxD * math.Pow(0.5, float64(attempt))
@@ -792,7 +1114,16 @@ func (s *postProcessSurface2D) roundCorners2D(pts []vec2, maxCost float64) []vec
 			if vequal(t0, b) || vequal(t1, b) || vequal(t0, t1) {
 				continue
 			}
-			if s.raycastBlocked(prevOut, t0, maxCost) || s.raycastBlocked(t1, c, maxCost) {
+			trIn := s.raycastTrace(prevOut, t0, localMaxCost)
+			if trIn.blocked {
+				continue
+			}
+			trOut := s.raycastTrace(t1, c, localMaxCost)
+			if trOut.blocked {
+				continue
+			}
+			candCost := trIn.weightedCost + trOut.weightedCost
+			if candCost > costLimit {
 				continue
 			}
 
@@ -810,14 +1141,22 @@ func (s *postProcessSurface2D) roundCorners2D(pts []vec2, maxCost float64) []vec
 						x: om*om*t0.x + 2*om*t*b.x + t*t*t1.x,
 						y: om*om*t0.y + 2*om*t*b.y + t*t*t1.y,
 					})
+					// Skip degenerate arc samples before raycasting so every check matches an emitted segment.
+					if vequal(cur, q) || vequal(q, t1) {
+						continue
+					}
 				}
-				if s.raycastBlocked(cur, q, maxCost) {
+				trArc := s.raycastTrace(cur, q, localMaxCost)
+				if trArc.blocked {
 					arcValid = false
 					break
 				}
-				if !vequal(arc[len(arc)-1], q) {
-					arc = append(arc, q)
+				candCost += trArc.weightedCost
+				if candCost > costLimit {
+					arcValid = false
+					break
 				}
+				arc = append(arc, q)
 				cur = q
 			}
 			if !arcValid {
@@ -845,11 +1184,27 @@ func (s *postProcessSurface2D) roundCorners2D(pts []vec2, maxCost float64) []vec
 	return out
 }
 
-func (s *postProcessSurface2D) simplifyRDP2D(pts []vec2, maxCost float64) []vec2 {
+func (s *postProcessSurface2D) simplifyRDP2D(pts []vec2) []vec2 {
 	n := len(pts)
 	if n <= 2 {
 		return pts
 	}
+	// Precompute per-segment local area cost and cumulative weighted cost so shortcuts
+	// are capped by the local sub-path's max area cost and total weighted traversal cost.
+	segOK := make([]bool, n-1)
+	segMaxArea := make([]float64, n-1)
+	prefixCost := make([]float64, n)
+	for i := 0; i < n-1; i++ {
+		tr := s.raycastTrace(pts[i], pts[i+1], 0)
+		if !tr.blocked {
+			segOK[i] = true
+			segMaxArea[i] = tr.maxAreaCost
+			prefixCost[i+1] = prefixCost[i] + tr.weightedCost
+		} else {
+			prefixCost[i+1] = prefixCost[i]
+		}
+	}
+
 	eps := float64(s.post.SimplifyEpsilon)
 	keep := make([]bool, n)
 	keep[0] = true
@@ -870,8 +1225,25 @@ func (s *postProcessSurface2D) simplifyRDP2D(pts []vec2, maxCost float64) []vec2
 				maxIdx = i
 			}
 		}
-		if maxDist <= eps && !s.raycastBlocked(a, b, maxCost) {
-			return
+		if maxDist <= eps {
+			allOK := true
+			localMax := 0.0
+			for i := lo; i < hi; i++ {
+				if !segOK[i] {
+					allOK = false
+					break
+				}
+				if segMaxArea[i] > localMax {
+					localMax = segMaxArea[i]
+				}
+			}
+			if allOK && localMax > 0 {
+				origCost := prefixCost[hi] - prefixCost[lo]
+				tr := s.raycastTrace(a, b, localMax+1e-9)
+				if !tr.blocked && tr.weightedCost <= origCost*(1.0+1e-6)+1e-6 {
+					return
+				}
+			}
 		}
 		split := maxIdx
 		if split <= lo || split >= hi {
@@ -896,6 +1268,46 @@ func (s *postProcessSurface2D) simplifyRDP2D(pts []vec2, maxCost float64) []vec2
 	return out
 }
 
+// appendOffMeshLinkStartVec2 appends or coalesces a link's entry point without ever
+// overwriting a prior link's distinct End waypoint.
+func appendOffMeshLinkStartVec2(pts []vec2, linkStart vec2, lastLinkEndIdx int) ([]vec2, int) {
+	linkStartPt := toPoint(linkStart)
+	if len(pts) == 0 {
+		pts = append(pts, linkStart)
+		return pts, len(pts) - 1
+	}
+	lastIdx := len(pts) - 1
+	if toPoint(pts[lastIdx]) == linkStartPt {
+		return pts, lastIdx
+	}
+	if lastIdx != lastLinkEndIdx && vequal(pts[lastIdx], linkStart) {
+		pts[lastIdx] = linkStart
+		return pts, lastIdx
+	}
+	pts = append(pts, linkStart)
+	return pts, len(pts) - 1
+}
+
+// appendOffMeshLinkStartPoint appends or coalesces a link's entry point without ever
+// overwriting a prior link's distinct End waypoint.
+func appendOffMeshLinkStartPoint(pts []core.Point, linkStart vec2, lastLinkEndIdx int) ([]core.Point, int) {
+	linkStartPt := toPoint(linkStart)
+	if len(pts) == 0 {
+		pts = append(pts, linkStartPt)
+		return pts, len(pts) - 1
+	}
+	lastIdx := len(pts) - 1
+	if pts[lastIdx] == linkStartPt {
+		return pts, lastIdx
+	}
+	if lastIdx != lastLinkEndIdx && vequal(toVec2(pts[lastIdx]), linkStart) {
+		pts[lastIdx] = linkStartPt
+		return pts, lastIdx
+	}
+	pts = append(pts, linkStartPt)
+	return pts, len(pts) - 1
+}
+
 // --- NavMesh Post-Processing Entry Points ---
 
 func (m *NavMesh) postProcessSegment2D(segStart, segGoal vec2, portalIDs []int, filter NavFilter, post NavPathOptions) []vec2 {
@@ -906,14 +1318,7 @@ func (m *NavMesh) postProcessSegment2D(segStart, segGoal vec2, portalIDs []int, 
 		return []vec2{segStart, segGoal}
 	}
 	surf := postProcessSurface2D{
-		polyCount:   len(portalIDs) + 1,
 		portalCount: len(portalIDs),
-		polyAreaAt: func(i int) NavArea {
-			if i == 0 {
-				return m.polys[m.portals[portalIDs[0]].fromPoly].area
-			}
-			return m.polys[m.portals[portalIDs[i-1]].toPoly].area
-		},
 		portalAt: func(i int) (vec2, vec2) {
 			p := m.portals[portalIDs[i]]
 			return p.left, p.right
@@ -921,11 +1326,10 @@ func (m *NavMesh) postProcessSegment2D(segStart, segGoal vec2, portalIDs []int, 
 		isBoundary: func(polyIdx int, v vec2) bool {
 			return m.isBoundaryVertex2D(m.portals[portalIDs[polyIdx]].fromPoly, v, filter)
 		},
-		raycastBlocked: func(a, b vec2, maxCost float64) bool {
-			return m.raycastBlockedMaxCost2D(a, b, filter, maxCost)
+		raycastTrace: func(a, b vec2, maxCost float64) navPostRayResult2D {
+			return m.raycastPost2D(a, b, filter, maxCost)
 		},
-		filter: filter,
-		post:   post,
+		post: post,
 	}
 	return surf.buildSegment(segStart, segGoal)
 }
@@ -959,6 +1363,7 @@ func (m *NavMesh) finalizeCorridorWithOptionsInto(
 	links := linksDst[:0]
 	segStart := start
 	segBegin := 0
+	lastLinkEndIdx := -1
 	for i, pid := range portalIDs {
 		p := m.portals[pid]
 		if !p.offMesh {
@@ -970,14 +1375,11 @@ func (m *NavMesh) finalizeCorridorWithOptionsInto(
 				pts = append(pts, pt)
 			}
 		}
-		if len(pts) == 0 || !vequal(pts[len(pts)-1], p.left) {
-			pts = append(pts, p.left)
-		} else {
-			pts[len(pts)-1] = p.left
-		}
-		startIdx := len(pts) - 1
+		var startIdx int
+		pts, startIdx = appendOffMeshLinkStartVec2(pts, p.left, lastLinkEndIdx)
 		pts = append(pts, p.endPos)
 		endIdx := len(pts) - 1
+		lastLinkEndIdx = endIdx
 		radius, area, _, userData := m.offMeshMeta(p)
 		links = append(links, NavPathLink{
 			StartIndex: startIdx,
@@ -1023,15 +1425,7 @@ func (m *NavMesh) finalizeAgentCorridorWithOptions(start, end vec2, corridor []N
 			return []vec2{segStart, segGoal}
 		}
 		surf := postProcessSurface2D{
-			polyCount:   len(segCorridor),
 			portalCount: len(segPortals),
-			polyAreaAt: func(i int) NavArea {
-				ref := segCorridor[i]
-				if !m.validRef(ref) {
-					return NavAreaDefault
-				}
-				return m.polys[ref.Poly].area
-			},
 			portalAt: func(i int) (vec2, vec2) {
 				return segPortals[i].left, segPortals[i].right
 			},
@@ -1042,11 +1436,10 @@ func (m *NavMesh) finalizeAgentCorridorWithOptions(start, end vec2, corridor []N
 				}
 				return m.isBoundaryVertex2D(int(ref.Poly), v, filter)
 			},
-			raycastBlocked: func(a, b vec2, maxCost float64) bool {
-				return m.raycastBlockedMaxCost2D(a, b, filter, maxCost)
+			raycastTrace: func(a, b vec2, maxCost float64) navPostRayResult2D {
+				return m.raycastPost2D(a, b, filter, maxCost)
 			},
-			filter: filter,
-			post:   post,
+			post: post,
 		}
 		return surf.buildSegment(segStart, segGoal)
 	}
@@ -1070,6 +1463,7 @@ func (m *NavMesh) finalizeAgentCorridorWithOptions(start, end vec2, corridor []N
 	var pts []vec2
 	segStart := start
 	segBegin := 0
+	lastLinkEndIdx := -1
 	for i, p := range portals {
 		if !p.offMesh {
 			continue
@@ -1080,12 +1474,9 @@ func (m *NavMesh) finalizeAgentCorridorWithOptions(start, end vec2, corridor []N
 				pts = append(pts, pt)
 			}
 		}
-		if len(pts) == 0 || !vequal(pts[len(pts)-1], p.left) {
-			pts = append(pts, p.left)
-		} else {
-			pts[len(pts)-1] = p.left
-		}
+		pts, _ = appendOffMeshLinkStartVec2(pts, p.left, lastLinkEndIdx)
 		pts = append(pts, p.endPos)
+		lastLinkEndIdx = len(pts) - 1
 		segStart = p.endPos
 		segBegin = i + 1
 	}
@@ -1127,21 +1518,15 @@ func (tm *TiledNavMesh) postProcessTiledSegment2D(
 	}
 
 	surf := postProcessSurface2D{
-		polyCount:   len(segCorridor),
 		portalCount: portalCount,
-		polyAreaAt: func(i int) NavArea {
-			return tm.PolygonArea(segCorridor[i])
-		},
-		portalAt: portalAt,
+		portalAt:    portalAt,
 		isBoundary: func(polyIdx int, v vec2) bool {
 			return tm.isBoundaryVertex2D(segCorridor[polyIdx], v, filter)
 		},
-		raycastBlocked: func(a, b vec2, maxCost float64) bool {
-			_, blocked := tm.raycastWithFilterInternal(toPoint(a), toPoint(b), filter, maxCost, nil)
-			return blocked
+		raycastTrace: func(a, b vec2, maxCost float64) navPostRayResult2D {
+			return tm.raycastPost2D(a, b, filter, maxCost, nil)
 		},
-		filter: filter,
-		post:   post,
+		post: post,
 	}
 
 	var extraTiles []NavTileCoord
@@ -1164,10 +1549,9 @@ func (tm *TiledNavMesh) postProcessTiledSegment2D(
 		out[i] = toPoint(v)
 	}
 	if trackExtraTiles && len(out) >= 2 && (post.CornerRadius > 0 || post.SimplifyEpsilon > 0) {
-		maxCost := surf.maxCorridorAreaCost()
 		visited := make(map[NavTileCoord]bool, len(segCorridor))
 		for i := 0; i+1 < len(out); i++ {
-			tm.raycastWithFilterInternal(out[i], out[i+1], filter, maxCost, visited)
+			tm.raycastPost2D(toVec2(out[i]), toVec2(out[i+1]), filter, 0, visited)
 		}
 		for c := range visited {
 			extraTiles = append(extraTiles, c)
@@ -1212,6 +1596,7 @@ func (tm *TiledNavMesh) finalizeTiledCorridorWithOptions2D(
 	var extraTiles []NavTileCoord
 	segStart := start
 	segBegin := 0
+	lastLinkEndIdx := -1
 	for i, tp := range chain {
 		if !tp.offMesh {
 			continue
@@ -1223,16 +1608,13 @@ func (tm *TiledNavMesh) finalizeTiledCorridorWithOptions2D(
 				pts = append(pts, pt)
 			}
 		}
+		var startIdx int
+		pts, startIdx = appendOffMeshLinkStartPoint(pts, tp.left, lastLinkEndIdx)
 		linkStartPt := toPoint(tp.left)
-		if len(pts) == 0 || !vequal(toVec2(pts[len(pts)-1]), tp.left) {
-			pts = append(pts, linkStartPt)
-		} else {
-			pts[len(pts)-1] = linkStartPt
-		}
-		startIdx := len(pts) - 1
 		linkEndPt := toPoint(tp.endPos)
 		pts = append(pts, linkEndPt)
 		endIdx := len(pts) - 1
+		lastLinkEndIdx = endIdx
 		radius, area, _, userData := tm.offMeshMeta(tp)
 		links = append(links, TiledNavPathLink{
 			StartIndex: startIdx,
@@ -1299,6 +1681,7 @@ func (tm *TiledNavMesh) finalizeTiledAgentCorridorWithOptions2D(
 	var pts []core.Point
 	segStart := start
 	segBegin := 0
+	lastLinkEndIdx := -1
 	for i, p := range portals {
 		if !p.offMesh {
 			continue
@@ -1309,13 +1692,9 @@ func (tm *TiledNavMesh) finalizeTiledAgentCorridorWithOptions2D(
 				pts = append(pts, pt)
 			}
 		}
-		linkStartPt := toPoint(p.left)
-		if len(pts) == 0 || !vequal(toVec2(pts[len(pts)-1]), p.left) {
-			pts = append(pts, linkStartPt)
-		} else {
-			pts[len(pts)-1] = linkStartPt
-		}
+		pts, _ = appendOffMeshLinkStartPoint(pts, p.left, lastLinkEndIdx)
 		pts = append(pts, toPoint(p.endPos))
+		lastLinkEndIdx = len(pts) - 1
 		segStart = p.endPos
 		segBegin = i + 1
 	}
