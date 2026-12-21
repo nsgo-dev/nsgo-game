@@ -714,6 +714,10 @@ func (s *Effect) playInternalWithOneShot3D(v audio.Voice, dist float32, spatial3
 		// Keep looping 3D voices alive behind fully closed walls/doors so opening a portal makes them audible.
 		admitSpatialGain = spatial3D.baseSpatial.Gain
 	}
+	if spatial2D != nil && v.Loop && spatial2D.baseGain > admitSpatialGain {
+		// Keep looping 2D voices alive behind full occlusion so clearing the obstacle makes them audible.
+		admitSpatialGain = spatial2D.baseGain
+	}
 	if !(baseBusGain*baseVol*admitSpatialGain > 0) {
 		return nil, false
 	}

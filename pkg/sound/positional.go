@@ -79,10 +79,7 @@ func resolvePanningStrength(has bool, val float32) (float64, bool) {
 		}
 		return min(v, 1), true
 	}
-	if v > 0 && !math.IsNaN(v) {
-		if math.IsInf(v, 1) {
-			return 1, true
-		}
+	if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 1) {
 		return min(v, 1), true
 	}
 	return 1, false
@@ -152,7 +149,7 @@ func (l Listener2D) Spatialize(pos math2d.Vec2, opts Spatial2DOptions) Spatial2D
 	}
 
 	var dist float32
-	if !math.IsNaN(d) && !math.IsInf(d, 0) {
+	if !math.IsNaN(d) && !math.IsInf(d, 0) && d <= math.MaxFloat32 {
 		dist = float32(d)
 	}
 
@@ -230,7 +227,7 @@ func sourceConeGain2D(dx, dy float64, opts Spatial2DOptions) float64 {
 		outer = 2 * math.Pi
 	}
 	inner := float64(opts.InnerConeAngle)
-	if !(inner > 0) || math.IsNaN(inner) || math.IsInf(inner, 0) {
+	if !(inner > 0) || math.IsNaN(inner) {
 		inner = 0
 	} else if inner > outer {
 		inner = outer
@@ -409,7 +406,7 @@ func (s *Effect) PlayAtWith(l Listener2D, pos math2d.Vec2, v audio.Voice, opts P
 		return false
 	}
 	d := math.Hypot(float64(pos.X)-float64(l.Position.X), float64(pos.Y)-float64(l.Position.Y))
-	if math.IsNaN(d) || math.IsInf(d, 0) {
+	if math.IsNaN(d) || math.IsInf(d, 0) || d > math.MaxFloat32 {
 		d = 0
 	}
 	_, ok := s.playInternal(v, float32(d), nil, nil, opts)
@@ -469,6 +466,12 @@ type Spatial2DOptions struct {
 	DopplerScale float32
 	// FarCutoffHz is the distance low-pass cutoff frequency in hertz reached at Far; <= 0 disables distance filtering.
 	FarCutoffHz float32
+	// Occlusion is the initial 2D occlusion factor in [0, 1] (0 clear, 1 fully occluded) applied when
+	// starting a Playback2D via Play2DOptions. Live updates can use Playback2D.SetOcclusion or Playback2D.Update.
+	Occlusion float32
+	// OcclusionCutoffHz is the initial 2D occlusion low-pass cutoff frequency in hertz (<= 0 disables
+	// occlusion filtering) applied when starting a Playback2D via Play2DOptions.
+	OcclusionCutoffHz float32
 }
 
 // SetListener2D sets the mixer's active 2D listener and refreshes every live Playback2D started
@@ -543,12 +546,25 @@ type Playback2D struct {
 	pos               math2d.Vec2
 	vel               math2d.Vec2
 	opts              Spatial2DOptions
+	baseGain          float32
 	gain              float32
 	pan               float32
 	dist              float32
 	cutoffHz          float32
 	occlusion         float32
 	occlusionCutoffHz float32
+}
+
+func sanitizeOcclusion2D(factor, cutoffHz float32) (float32, float32) {
+	if !finite32(factor) || factor <= 0 {
+		factor = 0
+	} else if factor > 1 {
+		factor = 1
+	}
+	if !finite32(cutoffHz) || cutoffHz <= 0 {
+		cutoffHz = 0
+	}
+	return factor, cutoffHz
 }
 
 // Play2D starts a live 2D playback of s at pos as l hears it, returning a Playback2D handle whose
@@ -574,15 +590,18 @@ func (s *Effect) Play2DOptions(l Listener2D, pos math2d.Vec2, v audio.Voice, spa
 	if v.Muted {
 		baseVol = 0
 	}
+	occ, occCutoff := sanitizeOcclusion2D(spatial.Occlusion, spatial.OcclusionCutoffHz)
 	pb := &Playback2D{
-		effect:      s,
-		listener:    l,
-		baseVolume:  baseVol,
-		baseRate:    voiceRate(v.Rate),
-		dopplerRate: 1,
-		pos:         pos,
-		vel:         spatial.Velocity,
-		opts:        spatial,
+		effect:            s,
+		listener:          l,
+		baseVolume:        baseVol,
+		baseRate:          voiceRate(v.Rate),
+		dopplerRate:       1,
+		pos:               pos,
+		vel:               spatial.Velocity,
+		opts:              spatial,
+		occlusion:         occ,
+		occlusionCutoffHz: occCutoff,
 	}
 	pb.recompute()
 	_, ok := s.playInternal(v, pb.dist, nil, pb, opts)
@@ -657,6 +676,7 @@ func (p *Playback2D) recompute() {
 	near, far, _, _, attenOn := l.effectiveAttenuation(p.opts)
 
 	sp := l.Spatialize(p.pos, p.opts)
+	p.baseGain = sp.Gain
 	occ := float64(p.occlusion)
 	if math.IsNaN(occ) || occ <= 0 {
 		occ = 0
@@ -821,17 +841,32 @@ func (p *Playback2D) SetOcclusion(factor, cutoffHz float32) {
 	if p == nil {
 		return
 	}
-	if !finite32(factor) || factor <= 0 {
-		factor = 0
-	} else if factor > 1 {
-		factor = 1
-	}
-	if !finite32(cutoffHz) || cutoffHz <= 0 {
-		cutoffHz = 0
-	}
-	p.occlusion = factor
-	p.occlusionCutoffHz = cutoffHz
+	p.occlusion, p.occlusionCutoffHz = sanitizeOcclusion2D(factor, cutoffHz)
 	p.refresh()
+}
+
+// Update updates the playback's listener, position, velocity, spatial options, and 2D occlusion
+// in a single pass and refreshes the underlying audio voice once when any field changed.
+func (p *Playback2D) Update(listener Listener2D, pos, vel math2d.Vec2, opts Spatial2DOptions, occlusion, occlusionCutoffHz float32) {
+	if p == nil {
+		return
+	}
+	occ, occCutoff := sanitizeOcclusion2D(occlusion, occlusionCutoffHz)
+	if p.listener == listener && p.pos == pos && p.vel == vel && p.opts == opts &&
+		p.occlusion == occ && p.occlusionCutoffHz == occCutoff {
+		return
+	}
+	prevDoppler := p.opts.Doppler
+	p.listener = listener
+	p.pos = pos
+	p.vel = vel
+	p.opts = opts
+	p.occlusion = occ
+	p.occlusionCutoffHz = occCutoff
+	p.refresh()
+	if prevDoppler && !opts.Doppler && !p.Ended() {
+		p.playback.SetRate(p.effectiveRate())
+	}
 }
 
 // Occlusion returns the playback's current 2D occlusion factor in [0, 1] (0 clear, 1 fully occluded).

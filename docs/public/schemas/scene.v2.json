@@ -5375,14 +5375,14 @@
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "maximum": 6.283185307179586
+          "maximum": 6.2831855
         },
         "outerConeAngle": {
           "description": "Optional directional outer cone angle in radians in [0, 2*Pi] (0 disables cone).",
           "type": "number",
           "default": 0,
           "minimum": 0,
-          "maximum": 6.283185307179586
+          "maximum": 6.2831855
         },
         "outerGain": {
           "description": "Cone gain multiplier in [0, 1] outside outerConeAngle.",
@@ -5436,13 +5436,13 @@
           "description": "Inner is the full inner cone angle in radians in [0, 2*Pi] within which the emitter plays at full cone gain.",
           "type": "number",
           "minimum": 0,
-          "maximum": 3.4028234663852886e+38
+          "maximum": 6.2831855
         },
         "outer": {
           "description": "Outer is the full outer cone angle in radians in [0, 2*Pi] beyond which the emitter plays at OuterGain; 0 disables the cone.",
           "type": "number",
           "minimum": 0,
-          "maximum": 3.4028234663852886e+38
+          "maximum": 6.2831855
         },
         "outerGain": {
           "description": "OuterGain is the cone gain multiplier in [0, 1] outside Outer.",

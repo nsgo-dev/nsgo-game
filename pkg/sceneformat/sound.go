@@ -3,7 +3,9 @@ package sceneformat
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,8 +49,8 @@ func SoundComponent() ComponentType {
 			{Name: "rolloffFactor", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 0.1, Doc: "Optional rolloff steepness factor override (0 uses listener default)."},
 			{Name: "panWidth", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 10, Doc: "Optional 2D stereo pan width override in world units (0 uses listener default)."},
 			{Name: "panningStrength", Kind: FieldFloat, Default: 1.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Optional 2D stereo panning strength override in [0, 1] (0 plays centered)."},
-			{Name: "innerConeAngle", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(2 * math.Pi), Step: 0.1, Doc: "Optional directional inner cone angle in radians in [0, 2*Pi] (overrides resource cone)."},
-			{Name: "outerConeAngle", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(2 * math.Pi), Step: 0.1, Doc: "Optional directional outer cone angle in radians in [0, 2*Pi] (0 disables cone)."},
+			{Name: "innerConeAngle", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(maxConeAngleRad), Step: 0.1, Doc: "Optional directional inner cone angle in radians in [0, 2*Pi] (overrides resource cone)."},
+			{Name: "outerConeAngle", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(maxConeAngleRad), Step: 0.1, Doc: "Optional directional outer cone angle in radians in [0, 2*Pi] (0 disables cone)."},
 			{Name: "outerGain", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Max: Float64(1), Step: 0.05, Doc: "Cone gain multiplier in [0, 1] outside outerConeAngle."},
 			{Name: "farCutoffHz", Kind: FieldFloat, Default: 0.0, Min: Float64(0), Step: 50, Doc: "Distance low-pass cutoff frequency in hertz reached at far (0 disables distance filtering)."},
 			{Name: "doppler", Kind: FieldBool, Default: false, Doc: "Enables Doppler pitch shifting based on relative velocity to the listener."},
@@ -254,24 +256,55 @@ func ExtractAudioListener2D(o *ObjectDoc) (AudioListener2DSpec, bool, error) {
 	return spec, true, nil
 }
 
-func validateAudioListener2DComponents(doc *SceneDoc) error {
+func validateAudioListener2DMap(objID string, raw any, p []string, where string) error {
+	if _, err := resolveAudioListener2DComponent(objID, raw); err != nil {
+		var ce *ComponentError
+		if errors.As(err, &ce) {
+			if ce.Field != "" {
+				return fieldErr(at(p, ce.Field), "sceneformat: %s %s.%s: %s", where, AudioListener2DComponentName, ce.Field, ce.Msg)
+			}
+			return fieldErr(p, "sceneformat: %s %s: %s", where, AudioListener2DComponentName, ce.Msg)
+		}
+		return fieldErr(p, "sceneformat: %s %s: %v", where, AudioListener2DComponentName, err)
+	}
+	return nil
+}
+
+func validateAudioListener2DComponents(doc *SceneDoc, skipObjectComponents bool) error {
+	if doc == nil {
+		return nil
+	}
+	if len(doc.Overrides) > 0 {
+		for _, id := range slices.Sorted(maps.Keys(doc.Overrides)) {
+			comps := doc.Overrides[id].Components
+			if raw, has := comps[AudioListener2DComponentName]; has {
+				if err := validateAudioListener2DMap(id, raw, []string{"overrides", id, "components", AudioListener2DComponentName}, fmt.Sprintf("override %q", id)); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	var visit func(layerName string, base []string, objs []ObjectDoc) error
 	visit = func(layerName string, base []string, objs []ObjectDoc) error {
 		for i := range objs {
 			o := &objs[i]
 			op := append(base, smallItoa(i))
-			if o.Components != nil {
+			if !skipObjectComponents && o.Components != nil {
 				if raw, has := o.Components[AudioListener2DComponentName]; has {
 					where := fmt.Sprintf("layer %q object %q", layerName, o.ID)
-					if _, err := resolveAudioListener2DComponent(o.ID, raw); err != nil {
-						var ce *ComponentError
-						if errors.As(err, &ce) {
-							if ce.Field != "" {
-								return fieldErr(at(op, "components", AudioListener2DComponentName, ce.Field), "sceneformat: %s %s.%s: %s", where, AudioListener2DComponentName, ce.Field, ce.Msg)
-							}
-							return fieldErr(at(op, "components", AudioListener2DComponentName), "sceneformat: %s %s: %s", where, AudioListener2DComponentName, ce.Msg)
+					if err := validateAudioListener2DMap(o.ID, raw, at(op, "components", AudioListener2DComponentName), where); err != nil {
+						return err
+					}
+				}
+			}
+			if len(o.Overrides) > 0 {
+				for _, id := range slices.Sorted(maps.Keys(o.Overrides)) {
+					comps := o.Overrides[id].Components
+					if raw, has := comps[AudioListener2DComponentName]; has {
+						where := fmt.Sprintf("layer %q object %q override %q", layerName, o.ID, id)
+						if err := validateAudioListener2DMap(o.ID+"/"+id, raw, at(op, "overrides", id, "components", AudioListener2DComponentName), where); err != nil {
+							return err
 						}
-						return fieldErr(at(op, "components", AudioListener2DComponentName), "sceneformat: %s %s: %v", where, AudioListener2DComponentName, err)
 					}
 				}
 			}
@@ -332,6 +365,7 @@ type SoundEmitterSpec struct {
 	HasPanningStrength bool
 	PanningStrength    float32
 	HasCone            bool
+	HasOuterGain       bool
 	InnerConeAngle     float32
 	OuterConeAngle     float32
 	OuterGain          float32
@@ -373,6 +407,40 @@ func (m SoundMap) Sound(path string) (SoundAsset, error) {
 		return SoundAsset{}, fmt.Errorf("sound %q not found", path)
 	}
 	return a, nil
+}
+
+func checkSoundComponentCrossFields(objID string, raw any) error {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	resolved, err := getBuiltinSoundReg().Resolve(SoundComponentName, m)
+	if err != nil {
+		return nil
+	}
+	near := float32(resolved["near"].(float64))
+	far := float32(resolved["far"].(float64))
+	if far > 0 && near > far {
+		return &ComponentError{
+			Object:    objID,
+			Component: SoundComponentName,
+			Field:     "near",
+			Msg:       fmt.Sprintf("near %v must not exceed far %v", near, far),
+		}
+	}
+	innerCone := float32(resolved["innerConeAngle"].(float64))
+	outerCone := float32(resolved["outerConeAngle"].(float64))
+	_, hasInner := m["innerConeAngle"]
+	_, hasOuter := m["outerConeAngle"]
+	if (hasInner || hasOuter) && innerCone > outerCone {
+		return &ComponentError{
+			Object:    objID,
+			Component: SoundComponentName,
+			Field:     "innerConeAngle",
+			Msg:       fmt.Sprintf("innerConeAngle %v must not exceed outerConeAngle %v", innerCone, outerCone),
+		}
+	}
+	return nil
 }
 
 func resolveSoundComponent(objID string, raw any) (SoundEmitterSpec, error) {
@@ -417,7 +485,7 @@ func resolveSoundComponent(objID string, raw any) (SoundEmitterSpec, error) {
 	_, hasInner := m["innerConeAngle"]
 	_, hasOuter := m["outerConeAngle"]
 	_, hasOuterGain := m["outerGain"]
-	hasCone := hasInner || hasOuter || hasOuterGain
+	hasCone := hasInner || hasOuter
 	if hasCone && innerCone > outerCone {
 		return SoundEmitterSpec{}, &ComponentError{
 			Object:    objID,
@@ -443,6 +511,7 @@ func resolveSoundComponent(objID string, raw any) (SoundEmitterSpec, error) {
 		HasPanningStrength: hasPanStrength,
 		PanningStrength:    panStrength,
 		HasCone:            hasCone,
+		HasOuterGain:       hasOuterGain,
 		InnerConeAngle:     innerCone,
 		OuterConeAngle:     outerCone,
 		OuterGain:          outerGain,
@@ -501,6 +570,7 @@ func ExtractSoundEmitter(o *ObjectDoc) (SoundEmitterSpec, bool, error) {
 	}
 	if o.Sound.Cone != nil {
 		spec.HasCone = true
+		spec.HasOuterGain = true
 		spec.InnerConeAngle = o.Sound.Cone.Inner
 		spec.OuterConeAngle = o.Sound.Cone.Outer
 		spec.OuterGain = o.Sound.Cone.OuterGain
@@ -565,7 +635,11 @@ func effectiveEmitterCone(spec SoundEmitterSpec, res *resource.Sound) (inner, ou
 	}
 	if res != nil && res.Spatial != nil && res.Spatial.Cone != nil {
 		c := res.Spatial.Cone
-		return c.Inner, c.Outer, c.OuterGain, c.Outer > 0
+		og := c.OuterGain
+		if spec.HasOuterGain {
+			og = spec.OuterGain
+		}
+		return c.Inner, c.Outer, og, c.Outer > 0
 	}
 	return 0, 0, 0, false
 }
@@ -743,6 +817,15 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 		e.Stop()
 		return
 	}
+	if e.Object != nil && !e.Object.Active() {
+		e.hasPrevPos = false
+		e.vel = math2d.Vec2{}
+		if e.pb != nil {
+			e.pb.Stop()
+			e.pb = nil
+		}
+		return
+	}
 	pos := e.Object.World.TransformPoint(math2d.V2(0, 0))
 	if e.hasPrevPos && dt > 0 {
 		secs := dt.Seconds()
@@ -798,6 +881,10 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 		}
 	}
 
+	if e.occlusionCutoffHz > 0 && (e.cutoffHz <= 0 || e.occlusionCutoffHz < e.cutoffHz) {
+		e.cutoffHz = e.occlusionCutoffHz
+	}
+
 	if !e.active || !e.Asset.Valid() {
 		if e.pb != nil {
 			e.pb.Stop()
@@ -818,6 +905,8 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 		Velocity:           e.vel,
 		Doppler:            doppler,
 		FarCutoffHz:        farCutoffHz,
+		Occlusion:          e.occlusion,
+		OcclusionCutoffHz:  e.occlusionCutoffHz,
 	}
 	if inner, outer, outerGain, hasCone := effectiveEmitterCone(e.Spec, e.Asset.Resource); hasCone {
 		spatial.SourceForward = emitter2DForward(e.Object)
@@ -827,11 +916,7 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 	}
 
 	if e.pb != nil && !e.pb.Ended() {
-		e.pb.SetOptions(spatial)
-		e.pb.SetVelocity(e.vel)
-		e.pb.SetPosition(pos)
-		e.pb.SetListener(listener)
-		e.pb.SetOcclusion(e.occlusion, e.occlusionCutoffHz)
+		e.pb.Update(listener, pos, e.vel, spatial, e.occlusion, e.occlusionCutoffHz)
 		e.cutoffHz = e.pb.CutoffHz()
 		return
 	}
@@ -840,10 +925,6 @@ func (e *SoundEmitter2D) updateWithOcclusion(listener sound.Listener2D, dt time.
 		return
 	}
 	e.start(listener, pos, spatial)
-	if e.pb != nil && !e.pb.Ended() && (e.occlusion > 0 || e.occlusionCutoffHz > 0) {
-		e.pb.SetOcclusion(e.occlusion, e.occlusionCutoffHz)
-		e.cutoffHz = e.pb.CutoffHz()
-	}
 }
 
 func (e *SoundEmitter2D) start(listener sound.Listener2D, pos math2d.Vec2, spatial sound.Spatial2DOptions) {
@@ -1933,22 +2014,26 @@ func (s *BuiltScene) SetCurrentAudioListener2D(objectID string) bool {
 		s.resetListener2DVelocity()
 		return true
 	}
-	found := false
+	var target *AudioListener2D
 	for _, al := range s.AudioListeners2D {
 		if al == nil || al.Object == nil || al.Object.isDead() {
 			continue
 		}
 		if al.ID == objectID {
-			al.Current = true
-			found = true
-		} else {
-			al.Current = false
+			target = al
+			break
 		}
 	}
-	if found {
-		s.resetListener2DVelocity()
+	if target == nil {
+		return false
 	}
-	return found
+	for _, al := range s.AudioListeners2D {
+		if al != nil {
+			al.Current = (al == target)
+		}
+	}
+	s.resetListener2DVelocity()
+	return true
 }
 
 type manualListener2DSource struct{}
@@ -1996,18 +2081,35 @@ func (s *BuiltScene) trackListener2DVelocity(source any, pos math2d.Vec2, dt tim
 
 func (s *BuiltScene) resolveListener2D(dt time.Duration) sound.Listener2D {
 	if s.SoundListener2D != nil {
+		s.listener2DUsingComp = false
 		s.listener2DSource = manualListener2DSource{}
 		s.listener2DHasPrev = false
 		s.listener2DVel = math2d.Vec2{}
 		return *s.SoundListener2D
 	}
 	if al := s.ActiveAudioListener2D(); al != nil {
+		if !s.listener2DUsingComp {
+			if s.SoundMixer != nil {
+				s.listener2DCameraBase = s.SoundMixer.Listener2D()
+			} else {
+				s.listener2DCameraBase = sound.Listener2D{}
+			}
+			s.listener2DUsingComp = true
+		}
 		l := al.Listener2D()
 		l.Velocity = s.trackListener2DVelocity(al, l.Position, dt)
+		s.listener2DLastComp = l
 		return l
 	}
 	var l sound.Listener2D
-	if s.SoundMixer != nil {
+	if s.listener2DUsingComp {
+		if s.SoundMixer != nil && s.SoundMixer.Listener2D() != s.listener2DLastComp {
+			l = s.SoundMixer.Listener2D()
+		} else {
+			l = s.listener2DCameraBase
+		}
+		s.listener2DUsingComp = false
+	} else if s.SoundMixer != nil {
 		l = s.SoundMixer.Listener2D()
 	}
 	if s.Camera != nil {
@@ -2015,6 +2117,7 @@ func (s *BuiltScene) resolveListener2D(dt time.Duration) sound.Listener2D {
 		l.Rotation = s.Camera.Rotation
 		l.Velocity = s.trackListener2DVelocity(s.Camera, l.Position, dt)
 	} else {
+		l.Velocity = math2d.Vec2{}
 		s.resetListener2DVelocity()
 	}
 	return l
@@ -2212,36 +2315,50 @@ func orient2D(ax, ay, bx, by, cx, cy float64) float64 {
 	return (bx-ax)*(cy-ay) - (by-ay)*(cx-ax)
 }
 
-func pointOnSegment2D(px, py, ax, ay, bx, by float64) bool {
-	const eps = 1e-9
+func pointOnSegment2D(px, py, ax, ay, bx, by, eps float64) bool {
 	return px >= min(ax, bx)-eps && px <= max(ax, bx)+eps &&
 		py >= min(ay, by)-eps && py <= max(ay, by)+eps
 }
 
 func segmentsIntersect2D(ax, ay, bx, by, cx, cy, dx, dy float64) bool {
-	const eps = 1e-9
-	if max(ax, bx)+eps < min(cx, dx) || max(cx, dx)+eps < min(ax, bx) ||
-		max(ay, by)+eps < min(cy, dy) || max(cy, dy)+eps < min(ay, by) {
+	const relEps = 1e-9
+	abLen := math.Hypot(bx-ax, by-ay)
+	cdLen := math.Hypot(dx-cx, dy-cy)
+	boxEps := relEps * max(abLen, cdLen)
+	if max(ax, bx)+boxEps < min(cx, dx) || max(cx, dx)+boxEps < min(ax, bx) ||
+		max(ay, by)+boxEps < min(cy, dy) || max(cy, dy)+boxEps < min(ay, by) {
 		return false
+	}
+	if abLen == 0 && cdLen == 0 {
+		return ax == cx && ay == cy
+	}
+	if abLen == 0 {
+		return math.Abs(orient2D(cx, cy, dx, dy, ax, ay)) <= relEps*cdLen*cdLen &&
+			pointOnSegment2D(ax, ay, cx, cy, dx, dy, relEps*cdLen)
+	}
+	if cdLen == 0 {
+		return math.Abs(orient2D(ax, ay, bx, by, cx, cy)) <= relEps*abLen*abLen &&
+			pointOnSegment2D(cx, cy, ax, ay, bx, by, relEps*abLen)
 	}
 	o1 := orient2D(ax, ay, bx, by, cx, cy)
 	o2 := orient2D(ax, ay, bx, by, dx, dy)
 	o3 := orient2D(cx, cy, dx, dy, ax, ay)
 	o4 := orient2D(cx, cy, dx, dy, bx, by)
-	if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
-		((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps)) {
+	if ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) &&
+		((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0)) {
 		return true
 	}
-	if math.Abs(o1) <= eps && pointOnSegment2D(cx, cy, ax, ay, bx, by) {
+	areaEps := relEps * abLen * cdLen
+	if math.Abs(o1) <= areaEps && pointOnSegment2D(cx, cy, ax, ay, bx, by, relEps*abLen) {
 		return true
 	}
-	if math.Abs(o2) <= eps && pointOnSegment2D(dx, dy, ax, ay, bx, by) {
+	if math.Abs(o2) <= areaEps && pointOnSegment2D(dx, dy, ax, ay, bx, by, relEps*abLen) {
 		return true
 	}
-	if math.Abs(o3) <= eps && pointOnSegment2D(ax, ay, cx, cy, dx, dy) {
+	if math.Abs(o3) <= areaEps && pointOnSegment2D(ax, ay, cx, cy, dx, dy, relEps*cdLen) {
 		return true
 	}
-	if math.Abs(o4) <= eps && pointOnSegment2D(bx, by, cx, cy, dx, dy) {
+	if math.Abs(o4) <= areaEps && pointOnSegment2D(bx, by, cx, cy, dx, dy, relEps*cdLen) {
 		return true
 	}
 	return false

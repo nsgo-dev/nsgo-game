@@ -897,12 +897,16 @@ type CSGShellDoc struct {
 	Open []string `yaml:"open,omitempty" schema:"maxItems=2"`
 }
 
+// maxConeAngleRad is the shortest decimal representation of float32(2*math.Pi), so float32(2*math.Pi)
+// round-trips cleanly through YAML, JSON Schema, and float64 component bounds without rejection.
+const maxConeAngleRad = 6.2831855
+
 // SoundConeDoc describes a directional sound emission cone on a scene sound emitter.
 type SoundConeDoc struct {
 	// Inner is the full inner cone angle in radians in [0, 2*Pi] within which the emitter plays at full cone gain.
-	Inner float32 `yaml:"inner,omitempty" schema:"minimum=0"`
+	Inner float32 `yaml:"inner,omitempty" schema:"minimum=0,maximum=6.2831855"`
 	// Outer is the full outer cone angle in radians in [0, 2*Pi] beyond which the emitter plays at OuterGain; 0 disables the cone.
-	Outer float32 `yaml:"outer,omitempty" schema:"minimum=0"`
+	Outer float32 `yaml:"outer,omitempty" schema:"minimum=0,maximum=6.2831855"`
 	// OuterGain is the cone gain multiplier in [0, 1] outside Outer.
 	OuterGain float32 `yaml:"outerGain,omitempty" schema:"minimum=0,maximum=1"`
 }
@@ -2282,10 +2286,8 @@ func validateDoc(doc *SceneDoc, reg *ComponentRegistry) error {
 	if err := validateSmokeDomainRefs(doc, objectIDs); err != nil {
 		return err
 	}
-	if reg == nil {
-		if err := validateAudioListener2DComponents(doc); err != nil {
-			return err
-		}
+	if err := validateAudioListener2DComponents(doc, reg != nil && reg.lookup(AudioListener2DComponentName) != nil); err != nil {
+		return err
 	}
 	if err := validateCameraFocusRefs(doc, objectIDs); err != nil {
 		return err
@@ -2958,7 +2960,7 @@ func validateSound(p []string, where string, o *ObjectDoc) error {
 			}
 		}
 		if c := s.Cone; c != nil {
-			const maxAngle = float32(2 * math.Pi)
+			const maxAngle = float32(maxConeAngleRad)
 			if !isFinite(c.Inner) || c.Inner < 0 || c.Inner > maxAngle {
 				return fieldErr(at(p, "sound", "cone", "inner"), "sceneformat: %s sound cone inner %v must be in [0, 2π]", where, c.Inner)
 			}

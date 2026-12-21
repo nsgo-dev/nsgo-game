@@ -181,12 +181,15 @@ type BuiltScene struct {
 	prevPointerPressed bool
 	losBodyScratch     []*physics.Body
 	// tileSolids caches tileshape views of layers with a BuiltLayer.Map for solid queries.
-	tileSolids        []*tileshape.View
-	tileSolidsReady   bool
-	listener2DSource  any
-	listener2DPrevPos math2d.Vec2
-	listener2DHasPrev bool
-	listener2DVel     math2d.Vec2
+	tileSolids           []*tileshape.View
+	tileSolidsReady      bool
+	listener2DSource     any
+	listener2DPrevPos    math2d.Vec2
+	listener2DHasPrev    bool
+	listener2DVel        math2d.Vec2
+	listener2DUsingComp  bool
+	listener2DCameraBase sound.Listener2D
+	listener2DLastComp   sound.Listener2D
 
 	// Runtime instancing, deferred free, and incremental subsystem ownership state.
 	groups           map[string][]*BuiltObject
