@@ -103,9 +103,7 @@ type dynamicSDFPage struct {
 // multi-page signed-distance-field atlases with kerning, fallback font chains, Arabic presentation-form
 // shaping, and deterministic LRU page eviction.
 //
-// DynamicSDFFont is safe for concurrent use by multiple goroutines. Call SDFFont to pass the font
-// anywhere a *SDFFont is accepted (including RichOptions.SDFFont, LayoutRichSDF, DrawRich, Typewriter,
-// and render3d.GPUSDFTextAtlas).
+// DynamicSDFFont is safe for concurrent use by multiple goroutines. Call SDFFont to pass the font anywhere a *SDFFont is accepted (including RichOptions.SDFFont, LayoutRichSDF, DrawRich, and Typewriter). render3d.GPUSDFTextAtlas uploads one snapshot of a page: warm the text with EnsureString before creating it, and create a new atlas when PageRevision changes or PageCount grows.
 type DynamicSDFFont struct {
 	id       uint64
 	cfg      DynamicSDFConfig
@@ -850,6 +848,50 @@ func (df *DynamicSDFFont) stringReadyRLocked(s string, vertical bool, overrun Ov
 		prev = r
 		hasPrev = true
 	}
+	if mirror {
+		return df.forEachVisualKernPairRLocked(s, dir, func(first, second rune) bool {
+			_, ok := df.kernChecked[KerningPair{First: first, Second: second}]
+			return ok
+		})
+	}
+	return true
+}
+
+// forEachVisualKernPairRLocked calls fn with the adjacent rune pairs layout kerns in visual order when s may be reordered (see mayMirrorBrackets): each paragraph's pairs in the visual order its base direction under dir gives, and each logical pair reversed with paired brackets mirrored, which covers lines wrapped inside a right-to-left run. It stops at the first pair for which fn returns false and reports whether fn accepted every pair.
+func (df *DynamicSDFFont) forEachVisualKernPairRLocked(s string, dir RichDirection, fn func(first, second rune) bool) bool {
+	lf := df.metricsLayoutFontLocked()
+	for _, para := range strings.Split(s, "\n") {
+		para = strings.TrimSuffix(para, "\r")
+		if para == "" {
+			continue
+		}
+		var prev rune
+		hasPrev := false
+		for _, r := range lf.visualLineDir(para, resolveBaseDirection(dir, l10n.TextDirection(para))) {
+			if r == '\t' {
+				hasPrev = false
+				continue
+			}
+			if hasPrev && !fn(prev, r) {
+				return false
+			}
+			prev, hasPrev = r, true
+		}
+		hasPrev = false
+		for _, r := range para {
+			if r == '\t' {
+				hasPrev = false
+				continue
+			}
+			if m, ok := mirrorPairedBracket(r); ok {
+				r = m
+			}
+			if hasPrev && !fn(r, prev) {
+				return false
+			}
+			prev, hasPrev = r, true
+		}
+	}
 	return true
 }
 
@@ -1038,6 +1080,14 @@ func (df *DynamicSDFFont) ensureStringLocked(s string, vertical bool, overrun Ov
 				hp = true
 			}
 		}
+	}
+
+	if mirror {
+		// Layout kerns each line in visual order, so a right-to-left run needs its pairs reversed and its brackets mirrored.
+		df.forEachVisualKernPairRLocked(s, dir, func(first, second rune) bool {
+			df.ensureKernLocked(first, second)
+			return true
+		})
 	}
 
 	return resolved

@@ -335,6 +335,71 @@ layers:
 	}
 }
 
+// TestLabel3DFontSizedToText checks that Build sizes a label3d font's atlas to its text: a short label gets one small page, and a label with hundreds of distinct characters keeps every one of them in its atlas, so laying the text out again neither evicts nor redraws a page.
+func TestLabel3DFontSizedToText(t *testing.T) {
+	const src = `version: 4
+name: Sized
+layers:
+  - name: level
+    objects:
+      - id: short
+        label3d: {text: "Shop"}
+      - id: long
+        label3d: {text: "x"}
+`
+	var long strings.Builder
+	for _, span := range [][2]rune{{0x21, 0x7e}, {0xa1, 0x24f}, {0x391, 0x3c9}, {0x410, 0x44f}} {
+		for r := span[0]; r <= span[1]; r++ {
+			long.WriteRune(r)
+		}
+	}
+	doc := parseBillboardScene(t, src)
+	doc.Layers[0].Objects[1].Label3D.Text = long.String()
+	built, err := scenemodel.Build(doc, scene3d.NewScene().Root(), scenemodel.NewAssets(billboardAssets(t)))
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(built.Labels3D) != 2 {
+		t.Fatalf("built %d labels, want 2", len(built.Labels3D))
+	}
+
+	short := built.Labels3D[0].Font
+	if w, h, ok := short.PageSize(0); short.PageCount() != 1 || !ok || w > 256 || h > 256 {
+		t.Fatalf("short label atlas: %d pages, page 0 %dx%d, want one page of at most 256x256", short.PageCount(), w, h)
+	}
+
+	font := built.Labels3D[1].Font
+	probe, err := text.NewDynamicSDFFont(goregular.TTF, text.DynamicSDFConfig{})
+	if err != nil {
+		t.Fatalf("NewDynamicSDFFont: %v", err)
+	}
+	absent := make(map[rune]bool)
+	for _, r := range probe.MissingRunes(long.String()) {
+		absent[r] = true
+	}
+	for _, r := range long.String() {
+		if _, ok := font.Glyphs[r]; !ok && !absent[r] {
+			t.Fatalf("long label atlas lacks %q after Build", r)
+		}
+	}
+	pages := font.PageCount()
+	revs := make([]uint64, pages)
+	for page := range pages {
+		revs[page] = font.PageRevision(page)
+	}
+	for range 2 {
+		font.Layout(long.String(), 0, 0, text.SDFOptions{})
+	}
+	if font.PageCount() != pages {
+		t.Fatalf("PageCount after layout = %d, want %d", font.PageCount(), pages)
+	}
+	for page := range pages {
+		if rev := font.PageRevision(page); rev != revs[page] {
+			t.Fatalf("page %d revision changed from %d to %d on layout", page, revs[page], rev)
+		}
+	}
+}
+
 // TestLabelSprite3DBillboardModes checks the orientation each record asks for on an object turned a quarter turn about Y: a camera-facing label or an enabled or axial sprite still faces the camera, while a label with billboard off and a fixed sprite keep the object's rotation and are seen edge-on.
 func TestLabelSprite3DBillboardModes(t *testing.T) {
 	const head = `version: 4

@@ -142,7 +142,7 @@ df.Draw(d, "Score: 1200 中文", 24, 24, text.SDFOptions{Size: 28, Color: core.R
 
 - **按需扩展、字距与连写**：`Measure`、`Layout`、`Draw`、`LayoutWorld`、`DrawWorld`、`AppendWorldQuads` 以及富文本布局/绘制会按需光栅化缺失字符，懒查询并缓存 `sfnt.Font.Kern` 字距对；主字体缺少字符时按顺序回退到 `Fallbacks` / `AddFallback`（也可开启 `FallbackNotdef` 使用 `.notdef`），并为共用的阿拉伯文/RTL 塑形器预填充阿拉伯文表现形式与 lam-alef 合字。
 - **有界 LRU 淘汰与页版本号**：字形通过确定性货架打包器排入正方形页面，最多增长至 `MaxPages`；写满后淘汰并重置最近最少使用的页面，递增其 `PageRevision` 与 `PageImageSource` 的 `Version`，被淘汰的字符在下次使用时无缝重新光栅化。
-- **共享 `*SDFFont` 视图与并发安全**：`DynamicSDFFont` 支持多协程并发调用；`df.SDFFont()` 返回由 `df` 驱动的 `*SDFFont`，可直接用于 `RichOptions`、`render3d.GPUSDFTextAtlas` 和 `scenemodel.Label3D`。
+- **共享 `*SDFFont` 视图与并发安全**：`DynamicSDFFont` 支持多协程并发调用；`df.SDFFont()` 返回由 `df` 驱动的 `*SDFFont`，可直接用于 `RichOptions` 和 `scenemodel.Label3D`。`render3d.GPUSDFTextAtlas` 只上传页面的一份快照，因此创建前先用 `EnsureString` 预热文字，并在 `PageRevision` 变化或 `PageCount` 增加时重新创建图集。
 
 ## 3D 世界空间中的文字
 

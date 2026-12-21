@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math3d"
 	"github.com/nsgo-dev/nsgo-game/pkg/render3d"
@@ -27,9 +28,11 @@ const (
 	label3DFontPixels = 64
 	// label3DFontSpread is how far, in atlas pixels, the generated distance field reaches on each side of a glyph's outline: wider than Label3DOutlineWidth at label3DFontPixels, so the outline is never cut short.
 	label3DFontSpread = 8
-	// label3DPageSize is the width and height, in pixels, of each dynamic SDF atlas page built for a label3d.
-	label3DPageSize = 512
-	// label3DMaxPages bounds the dynamic SDF atlas pages created for a label3d.
+	// label3DMinPageSize is the side, in pixels, of the smallest atlas page Build sizes a label3d font to.
+	label3DMinPageSize = 128
+	// label3DCellSize estimates the side, in pixels, of one character's packed cell at label3DFontPixels: the em plus the spread on both sides and the packer's gutter.
+	label3DCellSize = label3DFontPixels + 2*label3DFontSpread + 1
+	// label3DMaxPages bounds the atlas pages a label3d font grows to when its text changes after Build.
 	label3DMaxPages = 8
 )
 
@@ -227,20 +230,14 @@ func (b *builder) loadLabelFont(p, s string) (*text.SDFFont, error) {
 			return nil, fmt.Errorf("font %q: %w", p, err)
 		}
 	}
-	df, err := text.NewDynamicSDFFont(fontData, text.DynamicSDFConfig{
-		Face:      "label3d",
-		GlyphSize: label3DFontPixels,
-		Spread:    label3DFontSpread,
-		PageSize:  label3DPageSize,
-		MaxPages:  label3DMaxPages,
-	})
+	df, resolved, err := newLabelFont(fontData, s)
 	if err != nil {
 		if p == "" {
 			return nil, err
 		}
 		return nil, fmt.Errorf("font %q: %w", p, err)
 	}
-	if df.EnsureString(s) == 0 {
+	if resolved == 0 {
 		err := fmt.Errorf("the font has a glyph for none of the label's characters")
 		if p == "" {
 			return nil, err
@@ -248,6 +245,45 @@ func (b *builder) loadLabelFont(p, s string) (*text.SDFFont, error) {
 		return nil, fmt.Errorf("font %q: %w", p, err)
 	}
 	return df.SDFFont(), nil
+}
+
+// newLabelFont rasterizes s's characters from fontData into a distance-field font whose atlas page is sized to the text, so a short label uploads a small texture and a long one never evicts a glyph its quads still point at. It starts from the smallest power-of-two page whose estimated cells hold s's distinct characters and doubles the page until the characters land on one page without an eviction. At text.MaxDynamicSDFPageSize it spreads them over up to text.MaxDynamicSDFMaxPages pages, and fails if they still do not fit. It also returns how many distinct characters resolved to glyphs.
+func newLabelFont(fontData []byte, s string) (*text.DynamicSDFFont, int, error) {
+	distinct := make(map[rune]struct{})
+	for _, r := range s {
+		if !unicode.IsControl(r) {
+			distinct[r] = struct{}{}
+		}
+	}
+	side := label3DMinPageSize
+	for side < text.MaxDynamicSDFPageSize && (side/label3DCellSize)*(side/label3DCellSize) < len(distinct) {
+		side *= 2
+	}
+	for {
+		last := side >= text.MaxDynamicSDFPageSize
+		maxPages := label3DMaxPages
+		if last {
+			maxPages = text.MaxDynamicSDFMaxPages
+		}
+		df, err := text.NewDynamicSDFFont(fontData, text.DynamicSDFConfig{
+			Face:      "label3d",
+			GlyphSize: label3DFontPixels,
+			Spread:    label3DFontSpread,
+			PageSize:  side,
+			MaxPages:  maxPages,
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		resolved := df.EnsureString(s)
+		if df.EvictionCount() == 0 && (last || df.PageCount() <= 1) {
+			return df, resolved, nil
+		}
+		if last {
+			return nil, 0, fmt.Errorf("the label's %d distinct characters do not fit in the label font atlas", len(distinct))
+		}
+		side *= 2
+	}
 }
 
 // errNoLabelFontResolver is why Build cannot load a label3d font file without a BytesResolver.
