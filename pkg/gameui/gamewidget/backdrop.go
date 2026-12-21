@@ -78,7 +78,7 @@ func (e BackdropEffect) Scaled(factor float32) BackdropEffect {
 	factor = clampf(factor, 0, 1)
 	out.BlurRadius *= factor
 	if out.Saturation > 0 && out.Saturation != 1 {
-		out.Saturation = 1 + (out.Saturation-1)*factor
+		out.Saturation = 1 + float32((out.Saturation-1)*factor)
 	}
 	if factor <= 0 {
 		out.GlassEffect = false
@@ -514,17 +514,17 @@ func identityAff2D() backdropAff2D {
 
 func (m backdropAff2D) mul(n backdropAff2D) backdropAff2D {
 	return backdropAff2D{
-		a:  m.a*n.a + m.c*n.b,
-		b:  m.b*n.a + m.d*n.b,
-		c:  m.a*n.c + m.c*n.d,
-		d:  m.b*n.c + m.d*n.d,
-		tx: m.a*n.tx + m.c*n.ty + m.tx,
-		ty: m.b*n.tx + m.d*n.ty + m.ty,
+		a:  float64(m.a*n.a) + float64(m.c*n.b),
+		b:  float64(m.b*n.a) + float64(m.d*n.b),
+		c:  float64(m.a*n.c) + float64(m.c*n.d),
+		d:  float64(m.b*n.c) + float64(m.d*n.d),
+		tx: float64(m.a*n.tx) + float64(m.c*n.ty) + m.tx,
+		ty: float64(m.b*n.tx) + float64(m.d*n.ty) + m.ty,
 	}
 }
 
 func (m backdropAff2D) point(x, y float64) (float64, float64) {
-	return m.a*x + m.c*y + m.tx, m.b*x + m.d*y + m.ty
+	return float64(m.a*x) + float64(m.c*y) + m.tx, float64(m.b*x) + float64(m.d*y) + m.ty
 }
 
 func (m backdropAff2D) applyWidgetTransform(t *Transform, bounds core.Bounds) backdropAff2D {
@@ -552,8 +552,8 @@ func (m backdropAff2D) applyWidgetTransform(t *Transform, bounds core.Bounds) ba
 		b:  b,
 		c:  c,
 		d:  d,
-		tx: fpx + tx - (a*fpx + c*fpy),
-		ty: fpy + ty - (b*fpx + d*fpy),
+		tx: fpx + tx - (float64(a*fpx) + float64(c*fpy)),
+		ty: fpy + ty - (float64(b*fpx) + float64(d*fpy)),
 	}
 	return m.mul(local)
 }
@@ -574,14 +574,14 @@ func (m backdropAff2D) mapRect(b core.Bounds) (out core.Bounds, rot float32, sca
 	if h > 0 {
 		scaleY = float32(rh / h)
 	}
-	cx, cy := m.point(x+w*0.5, y+h*0.5)
+	cx, cy := m.point(x+float64(w*0.5), y+float64(h*0.5))
 	if math.Abs(m.b) > 1e-6 || math.Abs(m.c) > 1e-6 {
 		rot = float32(math.Atan2(m.b, m.a))
 	}
 	out = core.Bounds{
 		Origin: core.Point{
-			X: core.Points(cx - rw*0.5),
-			Y: core.Points(cy - rh*0.5),
+			X: core.Points(cx - float64(rw*0.5)),
+			Y: core.Points(cy - float64(rh*0.5)),
 		},
 		Size: core.Size{
 			Width:  core.Points(rw),

@@ -905,7 +905,7 @@ func measureTextInputWidget(w textInputWidget, fontOverride core.Font, pad core.
 			prefW = max(prefW, pw+padL+padR)
 		}
 	}
-	prefH := max(lineH*float32(rows)+padT+padB, 34)
+	prefH := max(float32(lineH*float32(rows))+padT+padB, 34)
 	return applySizeConstraints(prefW, prefH, w.spec())
 }
 
@@ -1033,10 +1033,10 @@ func drawTextInputWidget(
 
 	if display == "" {
 		if ph := w.placeholderText(); ph != "" {
-			py := textOriginY + innerH/2
+			py := textOriginY + float32(innerH/2)
 			baseline := core.BaselineMiddle
 			if w.isMultiline() {
-				py = textOriginY + float32(font.Size)*0.65
+				py = textOriginY + float32(float32(font.Size)*0.65)
 			}
 			drawText(d, textDrawer, theme, TextDrawParams{
 				Text:     ph,
@@ -1052,7 +1052,7 @@ func drawTextInputWidget(
 		}
 		if state.Focused && !state.Disabled && !w.isReadonly() {
 			caretH := min(innerH, max(float32(font.Size)*1.2, 12))
-			caretY := textOriginY + (innerH-caretH)/2
+			caretY := textOriginY + float32((innerH-caretH)/2)
 			if w.isMultiline() {
 				caretY = textOriginY
 			}
@@ -1111,9 +1111,9 @@ func drawSingleLineText(
 	}
 
 	textX := innerX - scrollX
-	textY := innerY + innerH/2
+	textY := innerY + float32(innerH/2)
 	caretH := min(innerH, max(float32(font.Size)*1.2, 12))
-	caretY := innerY + (innerH-caretH)/2
+	caretY := innerY + float32((innerH-caretH)/2)
 
 	// Draw selection highlight behind text (when not composing).
 	if focused && compStart < 0 && selLo != selHi {
@@ -1143,7 +1143,7 @@ func drawSingleLineText(
 	if compStart >= 0 && compEnd > compStart && compEnd <= len(runes) {
 		cx0, _ := measureText(string(runes[:compStart]), font, theme)
 		cx1, _ := measureText(string(runes[:compEnd]), font, theme)
-		underlineY := textY + float32(font.Size)*0.55
+		underlineY := textY + float32(float32(font.Size)*0.55)
 		p := new(core.Path)
 		p.MoveTo(textX+cx0, underlineY).LineTo(textX+cx1, underlineY)
 		d.SetStrokeColor(theme.Accent).SetLineWidth(1.5).StrokePath(p)
@@ -1214,13 +1214,13 @@ func drawMultiLineText(
 		}
 	}
 	scrollY := float32(0)
-	caretBottom := float32(caretLine+1) * lineH
+	caretBottom := float32(float32(caretLine+1) * lineH)
 	if caretBottom > innerH {
 		scrollY = caretBottom - innerH
 	}
 
 	for i, ln := range lines {
-		ly := innerY + float32(i)*lineH - scrollY
+		ly := innerY + float32(float32(i)*lineH) - scrollY
 		if ly+lineH < innerY || ly > innerY+innerH {
 			continue
 		}
@@ -1242,7 +1242,7 @@ func drawMultiLineText(
 			drawText(d, textDrawer, theme, TextDrawParams{
 				Text:     ln.text,
 				X:        innerX,
-				Y:        ly + lineH/2,
+				Y:        ly + float32(lineH/2),
 				Font:     font,
 				Color:    textCol,
 				Effects:  effects,
@@ -1258,7 +1258,7 @@ func drawMultiLineText(
 			hi := clampInt(compEnd-ln.startRune, 0, len(lnRunes))
 			cx0, _ := measureText(string(lnRunes[:lo]), font, theme)
 			cx1, _ := measureText(string(lnRunes[:hi]), font, theme)
-			underlineY := ly + lineH/2 + float32(font.Size)*0.55
+			underlineY := ly + float32(lineH/2) + float32(float32(font.Size)*0.55)
 			p := new(core.Path)
 			p.MoveTo(innerX+cx0, underlineY).LineTo(innerX+cx1, underlineY)
 			d.SetStrokeColor(theme.Accent).SetLineWidth(1.5).StrokePath(p)

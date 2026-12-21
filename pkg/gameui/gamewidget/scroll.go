@@ -526,7 +526,7 @@ func (s *Scroll) stepFocus(dx, dy int) bool {
 	if horiz && dx != 0 {
 		maxX := s.MaxScrollX()
 		stepX := min(scrollKeyStep, max(12, float32(s.viewport.Size.Width)*0.5))
-		next := clampf(s.axisX.offset+float32(dx)*stepX, 0, maxX)
+		next := clampf(s.axisX.offset+float32(float32(dx)*stepX), 0, maxX)
 		if next != s.axisX.offset {
 			s.axisX.offset = next
 			s.axisX.velocity = 0
@@ -536,7 +536,7 @@ func (s *Scroll) stepFocus(dx, dy int) bool {
 	if vert && dy != 0 {
 		maxY := s.MaxScrollY()
 		stepY := min(scrollKeyStep, max(12, float32(s.viewport.Size.Height)*0.5))
-		next := clampf(s.axisY.offset+float32(dy)*stepY, 0, maxY)
+		next := clampf(s.axisY.offset+float32(float32(dy)*stepY), 0, maxY)
 		if next != s.axisY.offset {
 			s.axisY.offset = next
 			s.axisY.velocity = 0
@@ -753,8 +753,8 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 		if showV && showH {
 			cornerReserve = scrollbarThickness + scrollbarInset
 		}
-		trackCol := core.RGBA(0xffffff, 0.08)
-		thumbCol := core.RGBA(0xffffff, 0.32)
+		trackCol := rgbaColor(0xffffff, 0.08)
+		thumbCol := rgbaColor(0xffffff, 0.32)
 		if theme != nil && theme.Border != 0 && theme.Border != core.Transparent {
 			thumbCol = theme.Border
 		}
@@ -775,7 +775,7 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 			if maxY > 0 && ch > 0 {
 				thumbH = clampf(trackH*(vh/ch), min(scrollbarMinThumb, trackH), trackH)
 				progress := clampf(s.axisY.offset/maxY, 0, 1)
-				thumbY = trackY + progress*(trackH-thumbH)
+				thumbY = trackY + float32(progress*(trackH-thumbH))
 			}
 			d.SetFillColor(thumbCol).FillPath(rectPath(trackX, thumbY, scrollbarThickness, thumbH, scrollbarThickness/2), core.NonZero)
 		}
@@ -791,7 +791,7 @@ func (s *Scroll) drawOverlay(d *core.Drawing, theme *Theme, state WidgetState) {
 			if maxX > 0 && cw > 0 {
 				thumbW = clampf(trackW*(vw/cw), min(scrollbarMinThumb, trackW), trackW)
 				progress := clampf(s.axisX.offset/maxX, 0, 1)
-				thumbX = trackX + progress*(trackW-thumbW)
+				thumbX = trackX + float32(progress*(trackW-thumbW))
 			}
 			d.SetFillColor(thumbCol).FillPath(rectPath(thumbX, trackY, thumbW, scrollbarThickness, scrollbarThickness/2), core.NonZero)
 		}

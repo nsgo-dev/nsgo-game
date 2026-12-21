@@ -421,7 +421,7 @@ func (t *Tree) contentHeight(rowCount int, theme *Theme) float32 {
 	}
 	rh := t.effectiveRowHeight(theme)
 	sp := nonNegFinite32(t.Spacing)
-	return float32(rowCount)*rh + float32(rowCount-1)*sp
+	return float32(float32(rowCount)*rh) + float32(float32(rowCount-1)*sp)
 }
 
 // MaxScroll returns the maximum vertical scroll offset in virtual points.
@@ -465,7 +465,7 @@ func (t *Tree) ensureRowVisible(index int) {
 	th := t.resolvedTheme()
 	rh := t.effectiveRowHeight(&th)
 	sp := nonNegFinite32(t.Spacing)
-	top := float32(index) * (rh + sp)
+	top := float32(float32(index) * (rh + sp))
 	bot := top + rh
 	vh := float32(t.viewport.Size.Height)
 	if top < t.scrollY {
@@ -501,7 +501,7 @@ func (t *Tree) RowBounds(index int) core.Bounds {
 	th := t.resolvedTheme()
 	rh := t.effectiveRowHeight(&th)
 	sp := nonNegFinite32(t.Spacing)
-	y := float32(t.viewport.Origin.Y) + float32(index)*(rh+sp) - t.scrollY
+	y := float32(t.viewport.Origin.Y) + float32(float32(index)*(rh+sp)) - t.scrollY
 	return core.Bounds{
 		Origin: core.Point{X: t.viewport.Origin.X, Y: core.Points(y)},
 		Size:   core.Size{Width: t.viewport.Size.Width, Height: core.Points(rh)},
@@ -522,9 +522,9 @@ func (t *Tree) DisclosureBounds(index int) core.Bounds {
 		return core.Bounds{}
 	}
 	indent := t.effectiveIndent()
-	dx := float32(rb.Origin.X) + 4 + float32(rows[index].depth)*indent
+	dx := float32(rb.Origin.X) + 4 + float32(float32(rows[index].depth)*indent)
 	size := min(treeDisclosureSize+4, float32(rb.Size.Height))
-	dy := float32(rb.Origin.Y) + (float32(rb.Size.Height)-size)/2
+	dy := float32(rb.Origin.Y) + float32((float32(rb.Size.Height)-size)/2)
 	return core.Bounds{
 		Origin: core.Point{X: core.Points(dx), Y: core.Points(dy)},
 		Size:   core.Size{Width: core.Points(size), Height: core.Points(size)},
@@ -554,7 +554,7 @@ func (t *Tree) rowIndexAt(p core.Point) (idx int, onDisclosure bool) {
 	if i < 0 || i >= len(rows) {
 		return -1, false
 	}
-	if relY-float32(i)*stride > rh {
+	if relY-float32(float32(i)*stride) > rh {
 		return -1, false
 	}
 	if rows[i].hasChildren {
@@ -871,7 +871,7 @@ func (t *Tree) measure(theme *Theme) core.Size {
 	maxW := defaultTreePrefW - padL - padR
 	for _, r := range rows {
 		tw, _ := measureText(r.item.Text, font, &th)
-		rowW := 8 + float32(r.depth)*indent + treeDisclosureSize + 6 + tw
+		rowW := 8 + float32(float32(r.depth)*indent) + treeDisclosureSize + 6 + tw
 		if r.item.HasIcon {
 			rowW += float32(font.Size) + 6
 		}
@@ -980,8 +980,8 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		for ci, title := range t.ColumnTitles {
 			drawText(d, t.TextDrawer, theme, TextDrawParams{
 				Text:     title,
-				X:        hx + float32(ci)*colW + 6,
-				Y:        hy + hdrH/2,
+				X:        hx + float32(float32(ci)*colW) + 6,
+				Y:        hy + float32(hdrH/2),
 				Font:     font,
 				Color:    theme.MutedText,
 				Effects:  resolveTextEffects(t.Effects, theme.TextEffects),
@@ -1015,7 +1015,7 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		firstIdx = max(0, int(math.Floor(float64(t.scrollY/stride))))
 	}
 	for i := firstIdx; i < len(rows); i++ {
-		ry := vpY + float32(i)*stride - t.scrollY
+		ry := vpY + float32(float32(i)*stride) - t.scrollY
 		if ry > vpY+vpH {
 			break
 		}
@@ -1061,8 +1061,8 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			tc = t.TextColor
 		}
 
-		cx := vpX + 4 + float32(row.depth)*indent
-		cy := ry + rh/2
+		cx := vpX + 4 + float32(float32(row.depth)*indent)
+		cy := ry + float32(rh/2)
 
 		if row.hasChildren {
 			triX := cx + treeDisclosureSize/2
@@ -1085,7 +1085,7 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 
 		if it.HasIcon {
 			iconSz := min(float32(font.Size)*1.1, max(10, rh-6))
-			iy := cy - iconSz/2
+			iy := cy - float32(iconSz/2)
 			if it.IconSrc.Size.Width > 0 && it.IconSrc.Size.Height > 0 {
 				d.DrawImageFrom(
 					it.Icon,
@@ -1121,7 +1121,7 @@ func (t *Tree) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				if colText == "" {
 					continue
 				}
-				colX := vpX + float32(ci+1)*colW + 6
+				colX := vpX + float32(float32(ci+1)*colW) + 6
 				drawText(d, t.TextDrawer, theme, TextDrawParams{
 					Text:     colText,
 					X:        colX + float32(rowStyle.offset.X),

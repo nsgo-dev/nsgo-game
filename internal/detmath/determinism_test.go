@@ -139,7 +139,7 @@ var fmaInstruction = regexp.MustCompile(`\sFN?M(ADD|SUB)[DS]\s`)
 var objdumpHeader = regexp.MustCompile(`^TEXT (.+)\(SB\) (.+\.go)$`)
 var objdumpLine = regexp.MustCompile(`^\s+\S+\.go:\d+\s`)
 
-// TestNoFusedMultiplyAddOnArm64 disassembles the gameplay helper packages, the 2D vector math, RTS crowd, fog of war and 3D vehicle packages, and internal/detmath on arm64, where the compiler may contract multiply-add expressions into FMADD/FMSUB instructions, and fails on any contraction in non-test code or in this golden driver. A check's drawOnly files hold drawing code that never feeds simulation state, so they are not checked.
+// TestNoFusedMultiplyAddOnArm64 disassembles the gameplay helper packages, the 2D vector math, RTS crowd, fog of war, 3D vehicle and gameui packages, and internal/detmath on arm64, where the compiler may contract multiply-add expressions into FMADD/FMSUB instructions, and fails on any contraction in non-test code or in this golden driver. A check's drawOnly files hold drawing code that never feeds simulation state, so they are not checked.
 func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 	if runtime.GOARCH != "arm64" {
 		t.Skipf("FMA contraction is checked on arm64, not %s", runtime.GOARCH)
@@ -171,57 +171,61 @@ func TestNoFusedMultiplyAddOnArm64(t *testing.T) {
 		{"pkg/rts", `^github\.com/nsgo-dev/nsgo-game/pkg/rts\.`, "rts.(*Crowd).steer(SB)", []string{"draw.go"}},
 		{"pkg/fog", `^github\.com/nsgo-dev/nsgo-game/pkg/fog\.`, "fog.(*Fog).cellAt(SB)", []string{"draw.go"}},
 		{"pkg/vehicle3d", `^github\.com/nsgo-dev/nsgo-game/pkg/vehicle3d(_test)?\.`, "vehicle3d.(*Vehicle).Step(SB)", nil},
+		{"pkg/gameui", `^github\.com/nsgo-dev/nsgo-game/pkg/gameui\.`, "gameui.GuardQuit(SB)", nil},
+		{"pkg/gameui/gamewidget", `^github\.com/nsgo-dev/nsgo-game/pkg/gameui/gamewidget\.`, "gamewidget.Viewport.Rect(SB)", nil},
 	}
 	for _, check := range checks {
-		pkg := check.pkg
-		exe := filepath.Join(t.TempDir(), strings.ReplaceAll(pkg, "/", "_")+".test")
-		build := exec.Command(goTool, "test", "-c", "-o", exe, "./"+pkg)
-		build.Dir = root
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("go test -c %s: %v\n%s", pkg, err, out)
-		}
-		cmd := exec.Command(goTool, "tool", "objdump", "-s", check.symbols, exe)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("go tool objdump %s: %v\n%s", pkg, err, stderr.String())
-		}
+		t.Run(check.pkg, func(t *testing.T) {
+			pkg := check.pkg
+			exe := filepath.Join(t.TempDir(), strings.ReplaceAll(pkg, "/", "_")+".test")
+			build := exec.Command(goTool, "test", "-c", "-o", exe, "./"+pkg)
+			build.Dir = root
+			if out, err := build.CombinedOutput(); err != nil {
+				t.Fatalf("go test -c %s: %v\n%s", pkg, err, out)
+			}
+			cmd := exec.Command(goTool, "tool", "objdump", "-s", check.symbols, exe)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("go tool objdump %s: %v\n%s", pkg, err, stderr.String())
+			}
 
-		instructions := 0
-		var fn string
-		checked := false
-		var found []string
-		sc := bufio.NewScanner(bytes.NewReader(out))
-		sc.Buffer(make([]byte, 0, 1<<16), 1<<20)
-		for sc.Scan() {
-			line := sc.Text()
-			if m := objdumpHeader.FindStringSubmatch(line); m != nil {
-				fn = m[1]
-				file := filepath.Base(m[2])
-				checked = (!strings.HasSuffix(file, "_test.go") || file == "determinism_test.go") && !slices.Contains(check.drawOnly, file)
-				continue
+			instructions := 0
+			var fn string
+			checked := false
+			var found []string
+			sc := bufio.NewScanner(bytes.NewReader(out))
+			sc.Buffer(make([]byte, 0, 1<<16), 1<<20)
+			for sc.Scan() {
+				line := sc.Text()
+				if m := objdumpHeader.FindStringSubmatch(line); m != nil {
+					fn = m[1]
+					file := filepath.Base(m[2])
+					checked = (!strings.HasSuffix(file, "_test.go") || file == "determinism_test.go") && !slices.Contains(check.drawOnly, file)
+					continue
+				}
+				if !objdumpLine.MatchString(line) {
+					continue
+				}
+				if !checked {
+					continue
+				}
+				instructions++
+				if fmaInstruction.MatchString(line) {
+					found = append(found, fn+": "+strings.Join(strings.Fields(line), " "))
+				}
 			}
-			if !objdumpLine.MatchString(line) {
-				continue
+			if err := sc.Err(); err != nil {
+				t.Fatalf("reading go tool objdump output for %s: %v", pkg, err)
 			}
-			if !checked {
-				continue
+			if instructions == 0 || !bytes.Contains(out, []byte(check.sentinel)) {
+				t.Fatalf("go tool objdump %s listed %d instructions without %s; the symbol filter no longer matches", pkg, instructions, check.sentinel)
 			}
-			instructions++
-			if fmaInstruction.MatchString(line) {
-				found = append(found, fn+": "+strings.Join(strings.Fields(line), " "))
+			if len(found) > 0 {
+				t.Fatalf("fused multiply-add instructions found in %s:\n%s", pkg, strings.Join(found, "\n"))
 			}
-		}
-		if err := sc.Err(); err != nil {
-			t.Fatalf("reading go tool objdump output for %s: %v", pkg, err)
-		}
-		if instructions == 0 || !bytes.Contains(out, []byte(check.sentinel)) {
-			t.Fatalf("go tool objdump %s listed %d instructions without %s; the symbol filter no longer matches", pkg, instructions, check.sentinel)
-		}
-		if len(found) > 0 {
-			t.Fatalf("fused multiply-add instructions found in %s:\n%s", pkg, strings.Join(found, "\n"))
-		}
+		})
 	}
 }
 

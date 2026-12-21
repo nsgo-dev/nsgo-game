@@ -593,7 +593,7 @@ func (s *Slider) setFromX(px float32) bool {
 		return false
 	}
 	t := clampf((px-float32(tr.Origin.X))/float32(tr.Size.Width), 0, 1)
-	return s.SetValue(minV + t*(maxV-minV))
+	return s.SetValue(minV + float32(t*(maxV-minV)))
 }
 
 func (s *Slider) spec() layoutSpec {

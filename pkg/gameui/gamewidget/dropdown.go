@@ -403,7 +403,7 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		padR = float32(dd.Padding.Right)
 	}
 	x += float32(style.offset.X)
-	cy := y + h/2 + float32(style.offset.Y)
+	cy := y + float32(h/2) + float32(style.offset.Y)
 
 	// Downward (or upward when open) chevron on the right.
 	chevX := x + w - padR - 4
@@ -456,7 +456,7 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 			iconSize := min(max(float32(font.Size)*1.1, 16), max(h-8, 12))
 			vw, _ := measureText(valText, font, theme)
 			ix := valRight - vw - 6 - iconSize
-			iy := cy - iconSize/2
+			iy := cy - float32(iconSize/2)
 			drawWidgetIcon(d, selItem.Icon, selItem.IconSrc, ix, iy, iconSize, state.Disabled)
 		}
 		return
@@ -465,7 +465,7 @@ func (dd *Dropdown) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	cx := x + padL
 	if selItem != nil && hasImageSource(selItem.Icon) {
 		iconSize := min(max(float32(font.Size)*1.1, 16), max(h-8, 12))
-		drawWidgetIcon(d, selItem.Icon, selItem.IconSrc, cx, cy-iconSize/2, iconSize, state.Disabled)
+		drawWidgetIcon(d, selItem.Icon, selItem.IconSrc, cx, cy-float32(iconSize/2), iconSize, state.Disabled)
 		cx += iconSize + 8
 	}
 	if valText != "" {
@@ -761,7 +761,7 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 		padR = float32(mb.Padding.Right)
 	}
 	x += float32(style.offset.X)
-	cy := y + h/2 + float32(style.offset.Y)
+	cy := y + float32(h/2) + float32(style.offset.Y)
 
 	chevX := x + w - padR - 4
 	chevColor := theme.MutedText
@@ -775,7 +775,7 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	cx := x + padL
 	if hasImageSource(mb.Icon) {
 		iconSize := min(max(float32(font.Size)*1.1, 16), max(h-8, 12))
-		drawWidgetIcon(d, mb.Icon, mb.IconSrc, cx, cy-iconSize/2, iconSize, state.Disabled)
+		drawWidgetIcon(d, mb.Icon, mb.IconSrc, cx, cy-float32(iconSize/2), iconSize, state.Disabled)
 		cx += iconSize + 8
 	}
 	if mb.Text != "" {
@@ -796,13 +796,13 @@ func (mb *MenuButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 func drawDropdownChevron(d *core.Drawing, cx, cy, half float32, pointUp bool, col core.Color) {
 	p := new(core.Path)
 	if pointUp {
-		p.MoveTo(cx-half, cy+half*0.4).
-			LineTo(cx, cy-half*0.5).
-			LineTo(cx+half, cy+half*0.4)
+		p.MoveTo(cx-half, cy+float32(half*0.4)).
+			LineTo(cx, cy-float32(half*0.5)).
+			LineTo(cx+half, cy+float32(half*0.4))
 	} else {
-		p.MoveTo(cx-half, cy-half*0.4).
-			LineTo(cx, cy+half*0.5).
-			LineTo(cx+half, cy-half*0.4)
+		p.MoveTo(cx-half, cy-float32(half*0.4)).
+			LineTo(cx, cy+float32(half*0.5)).
+			LineTo(cx+half, cy-float32(half*0.4))
 	}
 	d.SetStrokeColor(col).
 		SetLineWidth(1.8).

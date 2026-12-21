@@ -106,7 +106,7 @@ func NewCanvasQuitConfirmation(opts CanvasQuitConfirmationOptions) *CanvasQuitCo
 		Child: content,
 	}
 	backdrop := &Panel{
-		Background:   core.RGBA(0x0b1220, 0.72),
+		Background:   rgbaColor(0x0b1220, 0.72),
 		Border:       core.Transparent,
 		CornerRadius: -1,
 		Padding:      core.All(16),

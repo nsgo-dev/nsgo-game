@@ -96,7 +96,7 @@ func (v Viewport) expandLayout() (scale, outW, outH float32, ok bool) {
 	}
 	sx := winW / virW
 	sy := winH / virH
-	cross := winW*virH - winH*virW
+	cross := float64(winW*virH) - float64(winH*virW)
 	var s, w, h float64
 	if cross > 0 {
 		s = sy
@@ -189,8 +189,8 @@ func (v Viewport) Rect() core.Bounds {
 	if sx <= 0 || sy <= 0 {
 		return core.Bounds{}
 	}
-	rw := vw * sx
-	rh := vh * sy
+	rw := float32(vw * sx)
+	rh := float32(vh * sy)
 	ox := (v.WindowWidth - rw) / 2
 	oy := (v.WindowHeight - rh) / 2
 	if v.ScaleMode == ScaleInteger {
@@ -309,8 +309,8 @@ func (v Viewport) VirtualToWindow(p core.Point) core.Point {
 	}
 	r := v.Rect()
 	return core.Point{
-		X: core.Points(float32(r.Origin.X) + float32(p.X)*sx),
-		Y: core.Points(float32(r.Origin.Y) + float32(p.Y)*sy),
+		X: core.Points(float32(r.Origin.X) + float32(float32(p.X)*sx)),
+		Y: core.Points(float32(r.Origin.Y) + float32(float32(p.Y)*sy)),
 	}
 }
 

@@ -218,9 +218,9 @@ func MeasureScreenText(text string, fontSize float32) (width, height float32) {
 		case isWideScreenRune(r):
 			w += fontSize
 		case r == ' ':
-			w += fontSize * 0.25
+			w += float32(fontSize * 0.25)
 		default:
-			w += fontSize * 0.5
+			w += float32(fontSize * 0.5)
 		}
 	}
 	return w, fontSize * 1.25

@@ -154,7 +154,7 @@ func (a *AspectBox) measure(theme *Theme) core.Size {
 		prefH = innerW/ratio + padY
 	case isPositiveFinite32(a.Height) && !isPositiveFinite32(a.Width):
 		innerH := max(0, a.Height-padY)
-		prefW = innerH*ratio + padX
+		prefW = float32(innerH*ratio) + padX
 		prefH = a.Height
 	default:
 		switch a.Stretch {
@@ -162,12 +162,12 @@ func (a *AspectBox) measure(theme *Theme) core.Size {
 			prefW = cw + padX
 			prefH = cw/ratio + padY
 		case AspectHeightControlsWidth:
-			prefW = ch*ratio + padX
+			prefW = float32(ch*ratio) + padX
 			prefH = ch + padY
 		default:
 			if cw > 0 && ch > 0 {
 				if cw/ch < ratio {
-					prefW = ch*ratio + padX
+					prefW = float32(ch*ratio) + padX
 					prefH = ch + padY
 				} else {
 					prefW = cw + padX
@@ -177,7 +177,7 @@ func (a *AspectBox) measure(theme *Theme) core.Size {
 				prefW = cw + padX
 				prefH = cw/ratio + padY
 			} else if ch > 0 {
-				prefW = ch*ratio + padX
+				prefW = float32(ch*ratio) + padX
 				prefH = ch + padY
 			} else {
 				prefW = padX
@@ -213,7 +213,7 @@ func (a *AspectBox) widthForHeight(height float32, theme *Theme) float32 {
 	padX := nonNegFinite32(float32(a.Padding.Left)) + nonNegFinite32(float32(a.Padding.Right))
 	padY := nonNegFinite32(float32(a.Padding.Top)) + nonNegFinite32(float32(a.Padding.Bottom))
 	innerH := max(0, height-padY)
-	return float32(applySizeConstraints(innerH*a.effectiveRatio()+padX, height, a.spec()).Width)
+	return float32(applySizeConstraints(float32(innerH*a.effectiveRatio())+padX, height, a.spec()).Width)
 }
 
 func (a *AspectBox) layout(bounds core.Bounds, theme *Theme) {
@@ -294,8 +294,8 @@ func (a *AspectBox) layout(bounds core.Bounds, theme *Theme) {
 		cx = innerX + innerW - cw
 		cy = innerY + innerH - ch
 	default: // AlignDefault, AlignCenter, AlignStretch: center inside AspectBox while preserving Ratio
-		cx = innerX + (innerW-cw)/2
-		cy = innerY + (innerH-ch)/2
+		cx = innerX + float32((innerW-cw)/2)
+		cy = innerY + float32((innerH-ch)/2)
 	}
 
 	a.Child.layout(core.Bounds{

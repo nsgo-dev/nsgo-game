@@ -76,7 +76,7 @@ func controllerReconnectView(cfg ControllerReconnectConfig, id string) core.Node
 		PointerEvents: core.PointerEventsBoxOnly,
 		Style: core.Style{
 			Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-			Background: core.RGBA(0x0b1220, 0.72), Padding: core.All(16),
+			Background: rgbaColor(0x0b1220, 0.72), Padding: core.All(16),
 			JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
 		},
 		Children: []core.Node{core.View{

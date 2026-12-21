@@ -199,7 +199,7 @@ func (b *VBox) measureForWidth(maxW float32, theme *Theme) core.Size {
 		visible++
 	}
 	if visible > 1 && b.Spacing > 0 {
-		sumH += b.Spacing * float32(visible-1)
+		sumH += float32(b.Spacing * float32(visible-1))
 	}
 	return applySizeConstraints(maxChildW+padX, sumH+padY, b.spec())
 }
@@ -228,7 +228,7 @@ func (b *VBox) heightForWidth(width float32, theme *Theme) float32 {
 		visible++
 	}
 	if visible > 1 && b.Spacing > 0 {
-		sumH += b.Spacing * float32(visible-1)
+		sumH += float32(b.Spacing * float32(visible-1))
 	}
 	return float32(applySizeConstraints(width, sumH+padY, b.spec()).Height)
 }
@@ -262,7 +262,7 @@ func (b *HBox) measure(theme *Theme) core.Size {
 		visible++
 	}
 	if visible > 1 && b.Spacing > 0 {
-		sumW += b.Spacing * float32(visible-1)
+		sumW += float32(b.Spacing * float32(visible-1))
 	}
 	return applySizeConstraints(sumW+padX, maxH+padY, b.spec())
 }
@@ -291,7 +291,7 @@ func (b *HBox) widthForHeight(height float32, theme *Theme) float32 {
 		visible++
 	}
 	if visible > 1 && b.Spacing > 0 {
-		sumW += b.Spacing * float32(visible-1)
+		sumW += float32(b.Spacing * float32(visible-1))
 	}
 	return float32(applySizeConstraints(sumW+padX, height, b.spec()).Width)
 }
@@ -435,7 +435,7 @@ func (l *List) measure(theme *Theme) core.Size {
 	}
 	prefH := itemH + 2*pad
 	if len(l.Items) > 0 {
-		prefH = float32(len(l.Items))*itemH + float32(len(l.Items)-1)*spacing + 2*pad
+		prefH = float32(float32(len(l.Items))*itemH) + float32(float32(len(l.Items)-1)*spacing) + float32(2*pad)
 	}
 	return applySizeConstraints(maxW, prefH, l.spec())
 }
@@ -487,8 +487,8 @@ func (p *Panel) layout(bounds core.Bounds, theme *Theme) {
 		}
 		switch align {
 		case AlignCenter:
-			cx = innerX + (innerW-cw)/2
-			cy = innerY + (innerH-ch)/2
+			cx = innerX + float32((innerW-cw)/2)
+			cy = innerY + float32((innerH-ch)/2)
 		case AlignEnd:
 			cx = innerX + innerW - cw
 			cy = innerY + innerH - ch
@@ -538,7 +538,7 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 	if spacing < 0 {
 		spacing = 0
 	}
-	totalSpacing := spacing * float32(len(visible)-1)
+	totalSpacing := float32(spacing * float32(len(visible)-1))
 
 	var innerMain, innerCross, mainStart, crossStart float32
 	if vertical {
@@ -670,14 +670,14 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 	if leftover > 0 {
 		switch justify {
 		case JustifyCenter:
-			cursor += leftover / 2
+			cursor += float32(leftover / 2)
 		case JustifyEnd:
 			cursor += leftover
 		case JustifySpaceBetween:
 			if len(visible) > 1 {
 				gap = spacing + leftover/float32(len(visible)-1)
 			} else {
-				cursor += leftover / 2
+				cursor += float32(leftover / 2)
 			}
 		}
 	}
@@ -706,7 +706,7 @@ func layoutLinear(vertical bool, bounds core.Bounds, padding core.Edges, spacing
 			crossSize = min(prefCross, innerCross)
 			switch a {
 			case AlignCenter:
-				crossPos = crossStart + (innerCross-crossSize)/2
+				crossPos = crossStart + float32((innerCross-crossSize)/2)
 			case AlignEnd:
 				crossPos = crossStart + innerCross - crossSize
 			default: // AlignStart
@@ -804,7 +804,7 @@ func (s *Slider) layout(bounds core.Bounds, theme *Theme) {
 		lw, _ := measureText(s.Label, font, theme)
 		gap := max(theme.Padding*0.75, 8)
 		labelReserve := min(lw+gap, w*0.45)
-		tx = x + labelReserve + pad*0.5
+		tx = x + labelReserve + float32(pad*0.5)
 		end = x + w - knobR - borderPad
 		if s.ValueText != nil {
 			minV, maxV := s.boundsRange()
@@ -844,7 +844,7 @@ func (l *List) layout(bounds core.Bounds, theme *Theme) {
 	innerW := max(0, float32(bounds.Size.Width)-2*pad)
 	innerH := max(0, float32(bounds.Size.Height)-2*pad)
 	spacing := max(0, l.Spacing)
-	totalSpacing := spacing * float32(len(l.Items)-1)
+	totalSpacing := float32(spacing * float32(len(l.Items)-1))
 	itemH := l.effectiveItemHeight(theme)
 	if avail := max(0, innerH-totalSpacing); float32(len(l.Items))*itemH > avail && len(l.Items) > 0 {
 		itemH = avail / float32(len(l.Items))

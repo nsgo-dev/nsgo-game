@@ -165,8 +165,8 @@ func (t *Transform) IsIdentity() bool {
 // PivotPoint returns the pivot's coordinates in parent space for a widget laid out into bounds.
 func (t *Transform) PivotPoint(bounds core.Bounds) (px, py float32) {
 	piv := t.EffectivePivot()
-	return float32(bounds.Origin.X) + piv.X*float32(bounds.Size.Width),
-		float32(bounds.Origin.Y) + piv.Y*float32(bounds.Size.Height)
+	return float32(bounds.Origin.X) + float32(piv.X*float32(bounds.Size.Width)),
+		float32(bounds.Origin.Y) + float32(piv.Y*float32(bounds.Size.Height))
 }
 
 // ApplyPoint transforms local (in the widget's untransformed layout space) into parent space.
@@ -182,8 +182,8 @@ func (t *Transform) ApplyPoint(bounds core.Bounds, local core.Point) core.Point 
 	var rx, ry float64
 	if rot != 0 {
 		sin, cos := math.Sincos(float64(rot))
-		rx = lx*cos - ly*sin
-		ry = lx*sin + ly*cos
+		rx = float64(lx*cos) - float64(ly*sin)
+		ry = float64(lx*sin) + float64(ly*cos)
 	} else {
 		rx, ry = lx, ly
 	}
@@ -210,8 +210,8 @@ func (t *Transform) InvertPoint(bounds core.Bounds, parent core.Point) (core.Poi
 	var rx, ry float64
 	if rot != 0 {
 		sin, cos := math.Sincos(float64(rot))
-		rx = dx*cos + dy*sin
-		ry = -dx*sin + dy*cos
+		rx = float64(dx*cos) + float64(dy*sin)
+		ry = float64(-dx*sin) + float64(dy*cos)
 	} else {
 		rx, ry = dx, dy
 	}

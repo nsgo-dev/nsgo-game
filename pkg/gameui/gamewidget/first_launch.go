@@ -192,7 +192,7 @@ func (f *FirstLaunchSettings) overlay() core.Node {
 		TestID: "first-launch-accessibility",
 		Style: core.Style{
 			Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-			Background: core.RGBA(0x0f172a, 0.98), Padding: core.All(24), Gap: 14,
+			Background: rgbaColor(0x0f172a, 0.98), Padding: core.All(24), Gap: 14,
 			JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
 		},
 		Children: children,

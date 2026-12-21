@@ -134,7 +134,7 @@ func (t Theme) WithReload(revision func() uint64, reload func() (Theme, bool)) T
 func DefaultTheme() Theme {
 	return Theme{
 		TextScale:       1,
-		PanelBackground: core.RGBA(0x161b26, 0.92),
+		PanelBackground: rgbaColor(0x161b26, 0.92),
 		PanelBorder:     core.RGB(0x334155),
 		Background:      core.RGB(0x243044),
 		Hover:           core.RGB(0x334563),
@@ -312,4 +312,11 @@ func resolveTextEffects(override, base text.TextEffects) text.TextEffects {
 		out.Strike = true
 	}
 	return out
+}
+
+// rgbaColor builds an RGBA color like core.RGBA without arm64 FMA contraction
+// (nsgo@v0.7.0 internal/driver/geometry.go contracts alpha*255+0.5 into FMADDS).
+func rgbaColor(hex uint32, alpha float32) core.Color {
+	a := uint32(float32(min(max(alpha, 0), 1)*255) + 0.5)
+	return core.Color(hex<<8 | a)
 }

@@ -409,7 +409,7 @@ func (s *ConsentScreen) overlay() core.Node {
 			TestID: "consent-screen-gpc",
 			Style: core.Style{
 				Width: core.Pct(100), Padding: core.Symmetric(8, 12),
-				Background: core.RGBA(0x38bdf8, 0.14), BorderWidth: core.Points(1), BorderColor: theme.Accent,
+				Background: rgbaColor(0x38bdf8, 0.14), BorderWidth: core.Points(1), BorderColor: theme.Accent,
 				CornerRadius: core.Points(theme.CornerRadius),
 			},
 			Children: []core.Node{
@@ -560,7 +560,7 @@ func (s *ConsentScreen) overlay() core.Node {
 		TestID: "consent-screen",
 		Style: core.Style{
 			Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-			Background: core.RGBA(0x0b1220, 0.92), Padding: core.All(24),
+			Background: rgbaColor(0x0b1220, 0.92), Padding: core.All(24),
 			JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
 		},
 		Children: []core.Node{

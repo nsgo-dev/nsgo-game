@@ -18,10 +18,10 @@ func expandedHitBounds(visual core.Bounds, hitSize float32) core.Bounds {
 	}
 	hw := max(w, hitSize)
 	hh := max(h, hitSize)
-	cx := float32(visual.Origin.X) + w/2
-	cy := float32(visual.Origin.Y) + h/2
+	cx := float32(visual.Origin.X) + float32(w/2)
+	cy := float32(visual.Origin.Y) + float32(h/2)
 	return core.Bounds{
-		Origin: core.Point{X: core.Points(cx - hw/2), Y: core.Points(cy - hh/2)},
+		Origin: core.Point{X: core.Points(cx - float32(hw/2)), Y: core.Points(cy - float32(hh/2))},
 		Size:   core.Size{Width: core.Points(hw), Height: core.Points(hh)},
 	}
 }
@@ -34,11 +34,11 @@ func pointInCircleBounds(visual core.Bounds, hitSize float32, p core.Point) bool
 	}
 	diam := max(max(w, h), hitSize)
 	r := diam / 2
-	cx := float32(visual.Origin.X) + w/2
-	cy := float32(visual.Origin.Y) + h/2
+	cx := float32(visual.Origin.X) + float32(w/2)
+	cy := float32(visual.Origin.Y) + float32(h/2)
 	dx := float32(p.X) - cx
 	dy := float32(p.Y) - cy
-	return dx*dx+dy*dy <= r*r
+	return float32(dx*dx)+float32(dy*dy) <= r*r
 }
 
 // ColorRect draws a solid or translucent filled rectangle (such as a modal backdrop or HUD plate).
@@ -180,7 +180,7 @@ func (s *SpriteRow) measure(_ *Theme) core.Size {
 		iconW = float32(s.Src.Size.Width)
 	}
 	spacing := max(0, s.Spacing)
-	prefW := float32(count)*iconW + float32(max(0, count-1))*spacing
+	prefW := float32(float32(count)*iconW) + float32(float32(max(0, count-1))*spacing)
 	return applySizeConstraints(prefW, iconH, s.spec())
 }
 
@@ -197,20 +197,20 @@ func (s *SpriteRow) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 	}
 	count := s.effectiveCount()
 	spacing := max(0, s.Spacing)
-	availW := max(0, w-spacing*float32(max(0, count-1)))
+	availW := max(0, w-float32(spacing*float32(max(0, count-1))))
 	iconW := min(h, availW/float32(count))
 	iconH := min(h, iconW)
 	if iconW <= 0 || iconH <= 0 {
 		return
 	}
 	x := float32(b.Origin.X)
-	y := float32(b.Origin.Y) + (h-iconH)/2
+	y := float32(b.Origin.Y) + float32((h-iconH)/2)
 	col := s.Color
 	if col == 0 {
 		col = theme.Accent
 	}
 	for i := range count {
-		ix := x + float32(i)*(iconW+spacing)
+		ix := x + float32(float32(i)*(iconW+spacing))
 		if s.HasImage {
 			if s.Src.Size.Width > 0 && s.Src.Size.Height > 0 {
 				d.DrawImageFrom(
@@ -373,12 +373,12 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				if !isPositiveFinite32(scale) {
 					return
 				}
-				dw := sw * scale
-				dh := sh * scale
+				dw := float32(sw * scale)
+				dh := float32(sh * scale)
 				dx, dy := x, y
 				if im.Scale == ImageScaleKeepAspectCentered {
-					dx = x + (w-dw)/2
-					dy = y + (h-dh)/2
+					dx = x + float32((w-dw)/2)
+					dy = y + float32((h-dh)/2)
 				}
 				drawSubRect(dx, dy, dw, dh)
 			} else {
@@ -390,10 +390,10 @@ func (im *Image) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 				if !isPositiveFinite32(scale) {
 					return
 				}
-				dw := sw * scale
-				dh := sh * scale
-				dx := x + (w-dw)/2
-				dy := y + (h-dh)/2
+				dw := float32(sw * scale)
+				dh := float32(sh * scale)
+				dx := x + float32((w-dw)/2)
+				dy := y + float32((h-dh)/2)
 				d.Save()
 				d.ClipPath(rectPath(x, y, w, h, 0), core.NonZero)
 				drawSubRect(dx, dy, dw, dh)
@@ -476,16 +476,16 @@ func (t *TouchStick) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	cx := float32(b.Origin.X) + w/2
-	cy := float32(b.Origin.Y) + h/2
-	r := min(w, h) / 2
+	cx := float32(b.Origin.X) + float32(w/2)
+	cy := float32(b.Origin.Y) + float32(h/2)
+	r := float32(min(w, h) / 2)
 	baseCol := t.BaseColor
 	if baseCol == 0 {
-		baseCol = core.RGBA(0xffffff, 0.08)
+		baseCol = rgbaColor(0xffffff, 0.08)
 	}
 	knobCol := t.KnobColor
 	if knobCol == 0 {
-		knobCol = core.RGBA(0xffffff, 0.28)
+		knobCol = rgbaColor(0xffffff, 0.28)
 	}
 	ring := new(core.Path).Arc(cx, cy, r, 0, 2*math.Pi, false)
 	d.SetFillColor(baseCol).FillPath(ring, core.NonZero)
@@ -493,9 +493,9 @@ func (t *TouchStick) draw(d *core.Drawing, theme *Theme, _ WidgetState) {
 	if borderCol != 0 && borderCol != core.Transparent {
 		d.SetStrokeColor(borderCol).SetLineWidth(max(1, theme.BorderWidth)).StrokePath(ring)
 	}
-	knobR := r * 0.35
-	kx := cx + clampf(t.ValueX, -1, 1)*(r-knobR)
-	ky := cy + clampf(t.ValueY, -1, 1)*(r-knobR)
+	knobR := float32(r * 0.35)
+	kx := cx + float32(clampf(t.ValueX, -1, 1)*(r-knobR))
+	ky := cy + float32(clampf(t.ValueY, -1, 1)*(r-knobR))
 	knob := new(core.Path).Arc(kx, ky, knobR, 0, 2*math.Pi, false)
 	d.SetFillColor(knobCol).FillPath(knob, core.NonZero)
 }
@@ -570,13 +570,13 @@ func (b *TouchButton) draw(d *core.Drawing, theme *Theme, state WidgetState) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	cx := float32(rect.Origin.X) + w/2
-	cy := float32(rect.Origin.Y) + h/2
+	cx := float32(rect.Origin.X) + float32(w/2)
+	cy := float32(rect.Origin.Y) + float32(h/2)
 	r := min(w, h) / 2
 
 	fill := b.Background
 	if fill == 0 {
-		fill = core.RGBA(0xffffff, 0.14)
+		fill = rgbaColor(0xffffff, 0.14)
 	}
 	border := theme.Border
 	textColor := b.TextColor
@@ -852,7 +852,7 @@ func anchorRect(bounds, safeBounds core.Bounds, useSafe bool, anchor ScreenAncho
 	case AnchorTopLeft, AnchorCenterLeft, AnchorBottomLeft:
 		x = rx + offset.X
 	case AnchorTopCenter, AnchorCenter, AnchorBottomCenter:
-		x = rx + (rw-w)/2 + offset.X
+		x = rx + float32((rw-w)/2) + offset.X
 	case AnchorTopRight, AnchorCenterRight, AnchorBottomRight:
 		x = rx + rw - offset.X - w
 	}
@@ -861,7 +861,7 @@ func anchorRect(bounds, safeBounds core.Bounds, useSafe bool, anchor ScreenAncho
 	case AnchorTopLeft, AnchorTopCenter, AnchorTopRight:
 		y = ry + offset.Y
 	case AnchorCenterLeft, AnchorCenter, AnchorCenterRight:
-		y = ry + (rh-h)/2 + offset.Y
+		y = ry + float32((rh-h)/2) + offset.Y
 	case AnchorBottomLeft, AnchorBottomCenter, AnchorBottomRight:
 		y = ry + rh - offset.Y - h
 	}

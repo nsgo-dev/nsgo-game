@@ -282,7 +282,7 @@ func aboutOverlayView(cx *core.Scope, cfg CreditsOverlayConfig, copied *core.Sig
 		},
 		Style: core.Style{
 			Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-			Background: core.RGBA(0x0b1220, 0.78), Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea),
+			Background: rgbaColor(0x0b1220, 0.78), Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea),
 			JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
 		},
 		Children: []core.Node{core.View{
@@ -431,7 +431,7 @@ func creditsOverlayView(cx *core.Scope, cfg CreditsOverlayConfig, page *core.Sig
 		},
 		Style: core.Style{
 			Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0), Bottom: core.Pt(0), Left: core.Pt(0),
-			Background: core.RGBA(0x0b1220, 0.82), Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea),
+			Background: rgbaColor(0x0b1220, 0.82), Padding: core.All(16), PaddingEnv: core.EnvAll(core.EnvSafeArea),
 			JustifyContent: core.JustifyCenter, AlignItems: core.AlignCenter,
 		},
 		Children: []core.Node{core.View{

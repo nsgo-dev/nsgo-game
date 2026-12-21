@@ -421,7 +421,7 @@ func PlaceTooltip(size core.Size, anchor core.Bounds, pointer core.Point, placem
 	} else {
 		ax, ay, aw, ah := sanitizeBounds(anchor)
 		gap := DefaultTooltipGap
-		x = ax + (aw-w)/2 + offX
+		x = ax + float32((aw-w)/2) + offX
 		y = ay + ah + gap + offY
 		if sh > 0 && y+h > maxY {
 			alt := ay - gap - h - offY
