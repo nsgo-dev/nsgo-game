@@ -196,19 +196,27 @@ func Fragment(dst vec4, pos vec2) vec4 {
 			thresh = 1.0 / 255.0
 		}
 		hit := false
+		// Sample concentric rings at ~1px intervals up to 8 rings so even thin
+		// sprites with thick outlines stay solid on URI-only atlases; pixel-backed
+		// atlases with OutlineThickness > 4 fall back to exact CPU EDT in Batch.Draw.
+		rings := min(int(ceil(r)), 8)
+		if rings < 1 {
+			rings = 1
+		}
 		for i := 0; i < 16; i++ {
 			ang := float(i) * 0.39269908169872414
 			dir := vec2(cos(ang), sin(ang))
-			if evalSprite(p+dir*r, fr).a >= thresh {
-				hit = true
-				break
+			for ring := 1; ring <= 8; ring++ {
+				if ring > rings {
+					break
+				}
+				dist := r * float(ring) / float(rings)
+				if evalSprite(p+dir*dist, fr).a >= thresh {
+					hit = true
+					break
+				}
 			}
-			if r > 1.5 && evalSprite(p+dir*(r*0.5), fr).a >= thresh {
-				hit = true
-				break
-			}
-			if r > 2.5 && (evalSprite(p+dir*(r*0.25), fr).a >= thresh || evalSprite(p+dir*(r*0.75), fr).a >= thresh) {
-				hit = true
+			if hit {
 				break
 			}
 		}
@@ -347,11 +355,21 @@ func (e Effect) uniformsWithOptions(frame Frame, atlasPixelScale float32, tint c
 	return u
 }
 
+// maxGPUOutlineThickness is the maximum Outline.Thickness rendered on the GPU
+// when CPU atlas pixels are readable. Thicker outlines fall back to exact CPU
+// Euclidean distance transform so thin sprites never develop hollow gaps; URI-only
+// atlases without readable pixels continue to execute on the GPU.
+const maxGPUOutlineThickness = 4.0
+
 // canRunEffectOnGPU reports whether fx can execute via EffectProgram on the GPU
 // inside Batch.Draw (no CPU Custom hook, palette entries within shader limit,
-// and shader compiler available).
-func canRunEffectOnGPU(fx *Effect) (*core.ShaderProgram, bool) {
+// outline within GPU accuracy threshold when CPU pixels are available, and
+// shader compiler available).
+func canRunEffectOnGPU(fx *Effect, atlas *Atlas) (*core.ShaderProgram, bool) {
 	if fx == nil || fx.Custom != nil || len(fx.PaletteSwap.Entries) > MaxShaderPaletteEntries {
+		return nil, false
+	}
+	if fx.Outline.active() && fx.Outline.thickness() > maxGPUOutlineThickness && atlasHasReadablePixels(atlas) {
 		return nil, false
 	}
 	prog, err := EffectProgram()
@@ -359,6 +377,13 @@ func canRunEffectOnGPU(fx *Effect) (*core.ShaderProgram, bool) {
 		return nil, false
 	}
 	return prog, true
+}
+
+func atlasHasReadablePixels(atlas *Atlas) bool {
+	if atlas == nil {
+		return false
+	}
+	return atlas.Image.Pixels != nil || len(atlas.Image.Data) > 0
 }
 
 // atlasPixelScaleForDraw estimates pixels per point for atlas without requiring

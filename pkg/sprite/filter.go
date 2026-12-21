@@ -18,11 +18,12 @@ const (
 	// sceneformat ((1<<62)|(1<<61)), and scene.Transition ((1<<62)|(1<<61)|(1<<60)).
 	spriteFilterOffscreenIDBase uint64 = 1 << 60
 
-	maxFilterRadius  = 64.0
-	maxFilterOffset  = 256.0
-	maxFilterPadding = 256.0
-	maxFilterPasses  = 8
-	maxFilterDim     = 8192
+	maxFilterRadius    = 64.0
+	maxFilterOffset    = 256.0
+	maxFilterPadding   = 256.0
+	maxFilterPasses    = 8
+	maxFilterDim       = 8192
+	maxFilterNestDepth = 8
 )
 
 var (
@@ -128,22 +129,32 @@ type filterDisposer interface {
 	Dispose()
 }
 
+type filterStackSlot struct {
+	captureID uint64
+	passIDs   []uint64
+	lastW     int
+	lastH     int
+}
+
 // FilterStack executes an ordered list of 2D Filters over a reusable padded
 // core.OffscreenCanvas capture of a Sprite, Batch, or scene.Layer.
 //
 // Overflow padding is automatically summed across all active filters so drop
 // shadows, outer glows, and blurs never clip at sprite or layer edges.
 // Offscreen canvas IDs are reused across frames and across resizes (bumping
-// Version in place) so platform offscreen caches never leak bitmaps. Call
-// Dispose when the stack is no longer needed.
+// Version in place) so platform offscreen caches never leak bitmaps. Distinct
+// filtered targets should normally own separate FilterStack instances; if the
+// same FilterStack is accidentally reused across nested targets (such as both
+// a parent Layer/Batch and a child Sprite), each nesting depth uses a distinct
+// offscreen slot so platform cycle detection never drops the inner draw (falling
+// back to unfiltered pass-through beyond max nesting depth). Call Dispose when
+// the stack is no longer needed.
 type FilterStack struct {
 	// Filters are applied in slice order. Nil or inactive filters are skipped.
 	Filters []Filter
 
-	captureID   uint64
-	passIDs     []uint64
-	lastW       int
-	lastH       int
+	slots       []filterStackSlot
+	depth       int
 	resizeCount int
 	disposed    bool
 }
@@ -203,10 +214,7 @@ func (fs *FilterStack) Dispose() {
 		return
 	}
 	fs.disposed = true
-	fs.captureID = 0
-	fs.passIDs = nil
-	fs.lastW = 0
-	fs.lastH = 0
+	fs.slots = nil
 	for _, f := range fs.Filters {
 		if d, ok := f.(filterDisposer); ok {
 			d.Dispose()
@@ -214,21 +222,25 @@ func (fs *FilterStack) Dispose() {
 	}
 }
 
-func (fs *FilterStack) ensureSlots(w, h, passCount int) {
-	resized := fs.lastW != 0 && fs.lastH != 0 && (fs.lastW != w || fs.lastH != h)
-	if resized {
+func (fs *FilterStack) ensureSlots(depth, w, h, passCount int) {
+	for len(fs.slots) <= depth {
+		fs.slots = append(fs.slots, filterStackSlot{})
+	}
+	slot := &fs.slots[depth]
+	resized := slot.lastW != 0 && slot.lastH != 0 && (slot.lastW != w || slot.lastH != h)
+	if resized && depth == 0 {
 		fs.resizeCount++
 	}
-	fs.lastW, fs.lastH = w, h
+	slot.lastW, slot.lastH = w, h
 
 	// Keep captureID and existing passIDs across resizes: bumping Version updates
 	// the platform offscreen bitmap in place without leaking orphaned IDs.
-	if fs.captureID == 0 {
-		fs.captureID = spriteFilterOffscreenIDBase | nextSpriteFilterOffscreenID.Add(1)
+	if slot.captureID == 0 {
+		slot.captureID = spriteFilterOffscreenIDBase | nextSpriteFilterOffscreenID.Add(1)
 	}
 	need := max(0, passCount-1)
-	for len(fs.passIDs) < need {
-		fs.passIDs = append(fs.passIDs, spriteFilterOffscreenIDBase|nextSpriteFilterOffscreenID.Add(1))
+	for len(slot.passIDs) < need {
+		slot.passIDs = append(slot.passIDs, spriteFilterOffscreenIDBase|nextSpriteFilterOffscreenID.Add(1))
 	}
 }
 
@@ -239,7 +251,10 @@ func (fs *FilterStack) ensureSlots(w, h, passCount int) {
 // Guards: nil d, nil drawContent, non-positive or non-finite bounds are safe
 // no-ops. If fs is nil or has no active filters, drawContent runs directly into
 // d without offscreen allocation. If fs has been disposed, Draw is a safe no-op
-// that allocates no offscreen canvases.
+// that allocates no offscreen canvases. If fs is re-entered while already
+// capturing an outer target, each nesting level uses its own offscreen slots
+// (falling back to unfiltered pass-through beyond max nesting depth) so cyclic
+// offscreen IDs are never emitted.
 func (fs *FilterStack) Draw(d *core.Drawing, bounds math2d.Rect, drawContent func(d *core.Drawing)) {
 	if d == nil || drawContent == nil {
 		return
@@ -266,6 +281,14 @@ func (fs *FilterStack) Draw(d *core.Drawing, bounds math2d.Rect, drawContent fun
 		return
 	}
 
+	depth := fs.depth
+	if depth >= maxFilterNestDepth {
+		drawContent(d)
+		return
+	}
+	fs.depth = depth + 1
+	defer func() { fs.depth = depth }()
+
 	pad := fs.Padding()
 	x0 := float32(math.Floor(float64(bounds.X) - float64(pad.Left)))
 	y0 := float32(math.Floor(float64(bounds.Y) - float64(pad.Top)))
@@ -276,21 +299,26 @@ func (fs *FilterStack) Draw(d *core.Drawing, bounds math2d.Rect, drawContent fun
 	if !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
 		return
 	}
-	iw := int(math.Ceil(float64(w)))
-	ih := int(math.Ceil(float64(h)))
-	if iw <= 0 || ih <= 0 {
+	fw := math.Ceil(float64(w))
+	fh := math.Ceil(float64(h))
+	if !(fw > 0) || !(fh > 0) || math.IsInf(fw, 0) || math.IsInf(fh, 0) {
 		return
 	}
-	if iw > maxFilterDim {
-		iw = maxFilterDim
-		w = float32(iw)
+	if fw > maxFilterDim {
+		fw = maxFilterDim
+		w = maxFilterDim
 	}
-	if ih > maxFilterDim {
-		ih = maxFilterDim
-		h = float32(ih)
+	if fh > maxFilterDim {
+		fh = maxFilterDim
+		h = maxFilterDim
 	}
+	iw := int(fw)
+	ih := int(fh)
 
-	fs.ensureSlots(iw, ih, len(active))
+	fs.ensureSlots(depth, iw, ih, len(active))
+	// Allocate ver before drawContent so any nested FilterStack or shared
+	// BlurFilter executed inside drawContent receives a strictly higher version,
+	// allowing shared filters to detect and avoid cyclic offscreen ID reuse.
 	ver := nextSpriteFilterOffscreenVer.Add(1)
 	capSize := core.Size{Width: core.Points(w), Height: core.Points(h)}
 
@@ -301,7 +329,7 @@ func (fs *FilterStack) Draw(d *core.Drawing, bounds math2d.Rect, drawContent fun
 	drawContent(capDraw)
 
 	capOff := &core.OffscreenCanvas{
-		ID:      fs.captureID,
+		ID:      fs.slots[depth].captureID,
 		Version: ver,
 		Size:    capSize,
 		Scale:   1,
@@ -326,7 +354,7 @@ func (fs *FilterStack) Draw(d *core.Drawing, bounds math2d.Rect, drawContent fun
 			continue
 		}
 		passOff := &core.OffscreenCanvas{
-			ID:      fs.passIDs[i],
+			ID:      fs.slots[depth].passIDs[i],
 			Version: ver,
 			Size:    capSize,
 			Scale:   1,
@@ -647,14 +675,25 @@ func glowProgram() (*core.ShaderProgram, error) {
 
 // BlurFilter runs a separable multi-pass 1D horizontal + vertical Gaussian blur
 // over its input using reusable offscreen canvases. Automatic overflow padding
-// expands bounds so blurred edges never clip.
+type blurFilterSlot struct {
+	ids     []uint64
+	lastVer uint64
+}
+
+// BlurFilter runs a separable two-pass Gaussian blur (horizontal then vertical,
+// repeated Passes times) over its input. Automatic overflow padding expands
+// bounds so blurred edges never clip. Distinct filtered targets should normally
+// own separate BlurFilter instances; if the same BlurFilter is shared across
+// nested targets or repeated in one FilterStack, each conflicting pass uses a
+// distinct offscreen slot to avoid cyclic offscreen IDs.
 type BlurFilter struct {
 	// Radius is the blur reach in points, clamped to [0, 64]. Values <= 0 or NaN disable the blur.
 	Radius float32
 	// Passes is the number of horizontal+vertical blur iterations (<= 0 defaults to 1, capped at 8).
 	Passes int
 
-	slotIDs []uint64
+	slots []blurFilterSlot
+	depth int
 }
 
 // Active reports whether f blurs its input.
@@ -677,13 +716,19 @@ func (f *BlurFilter) Dispose() {
 	if f == nil {
 		return
 	}
-	f.slotIDs = nil
+	f.slots = nil
 }
 
-func (f *BlurFilter) ensureSlots(n int) {
-	for len(f.slotIDs) < n {
-		f.slotIDs = append(f.slotIDs, spriteFilterOffscreenIDBase|nextSpriteFilterOffscreenID.Add(1))
+func (f *BlurFilter) ensureSlots(slotIdx, n int, ver uint64) []uint64 {
+	for len(f.slots) <= slotIdx {
+		f.slots = append(f.slots, blurFilterSlot{})
 	}
+	slot := &f.slots[slotIdx]
+	for len(slot.ids) < n {
+		slot.ids = append(slot.ids, spriteFilterOffscreenIDBase|nextSpriteFilterOffscreenID.Add(1))
+	}
+	slot.lastVer = ver
+	return slot.ids
 }
 
 // Apply runs the separable Gaussian blur passes over src into d at (x, y, w, h).
@@ -695,11 +740,33 @@ func (f *BlurFilter) Apply(d *core.Drawing, src core.ImageSource, x, y, w, h flo
 	if err != nil || prog == nil {
 		return false
 	}
+	depth := f.depth
+	if depth >= maxFilterNestDepth {
+		return false
+	}
+	f.depth = depth + 1
+	defer func() { f.depth = depth }()
+
+	var srcVer uint64
+	if src.Offscreen != nil {
+		srcVer = src.Offscreen.Version
+	}
+	slotIdx := depth
+	for slotIdx < maxFilterNestDepth {
+		if slotIdx >= len(f.slots) || srcVer == 0 || f.slots[slotIdx].lastVer <= srcVer {
+			break
+		}
+		slotIdx++
+	}
+	if slotIdx >= maxFilterNestDepth {
+		return false
+	}
+
 	r := float64(sanitizeFilterRadius(f.Radius))
 	passes := sanitizeFilterPasses(f.Passes)
 	totalSteps := passes * 2
-	f.ensureSlots(totalSteps - 1)
 	ver := nextSpriteFilterOffscreenVer.Add(1)
+	slotIDs := f.ensureSlots(slotIdx, totalSteps-1, ver)
 	sz := core.Size{Width: core.Points(w), Height: core.Points(h)}
 
 	cur := src
@@ -720,7 +787,7 @@ func (f *BlurFilter) Apply(d *core.Drawing, src core.ImageSource, x, y, w, h flo
 		sub := core.NewDrawing(nil)
 		sub.DrawShader(paint, 0, 0, w, h)
 		off := &core.OffscreenCanvas{
-			ID:      f.slotIDs[step],
+			ID:      slotIDs[step],
 			Version: ver,
 			Size:    sz,
 			Scale:   1,
@@ -896,6 +963,7 @@ type FilterChain interface {
 // executing multi-pass postfx chains inside ChainFilter.
 type FilterPipeline interface {
 	Len() int
+	Disposed() bool
 	Draw(d *core.Drawing, src core.ImageSource, bounds core.Bounds, perEffect []core.Uniforms, textures []core.ImageSource)
 	Dispose()
 }
@@ -956,15 +1024,23 @@ func NewPipelineFilter(pipeline FilterPipeline, padding FilterPadding, uniforms 
 	}
 }
 
-// Active reports whether f has a non-empty Chain or Pipeline.
+func (f *ChainFilter) activePipeline() FilterPipeline {
+	if f == nil || isNilInterface(f.Pipeline) || f.Pipeline.Disposed() || f.Pipeline.Len() <= 0 {
+		return nil
+	}
+	return f.Pipeline
+}
+
+func (f *ChainFilter) activeChain() FilterChain {
+	if f == nil || isNilInterface(f.Chain) || f.Chain.Len() <= 0 {
+		return nil
+	}
+	return f.Chain
+}
+
+// Active reports whether f has an active, non-disposed Pipeline or a non-empty Chain.
 func (f *ChainFilter) Active() bool {
-	if f == nil {
-		return false
-	}
-	if !isNilInterface(f.Pipeline) && f.Pipeline.Len() > 0 {
-		return true
-	}
-	return !isNilInterface(f.Chain) && f.Chain.Len() > 0
+	return f.activePipeline() != nil || f.activeChain() != nil
 }
 
 // Padding returns Chain.MaxSampleOffset(Uniforms) plus ExtraPadding.
@@ -973,8 +1049,8 @@ func (f *ChainFilter) Padding() FilterPadding {
 		return FilterPadding{}
 	}
 	var base FilterPadding
-	if !isNilInterface(f.Chain) {
-		reach := float32(math.Ceil(f.Chain.MaxSampleOffset(f.Uniforms)))
+	if ch := f.activeChain(); ch != nil {
+		reach := float32(math.Ceil(ch.MaxSampleOffset(f.Uniforms)))
 		base = UniformFilterPadding(reach)
 	}
 	return base.Add(sanitizeFilterPadding(f.ExtraPadding))
@@ -990,26 +1066,28 @@ func (f *ChainFilter) Dispose() {
 	}
 }
 
-// Apply runs f.Pipeline (when set) or f.Chain.Program() over src into d at (x, y, w, h).
-// On builds without shader compilation (-tags nsgo_noshader), Chain.Program() is nil
-// and Apply degrades gracefully by returning false (pass-through).
+// Apply runs f.Pipeline (when set, non-disposed, and non-empty) or
+// f.Chain.Program() over src into d at (x, y, w, h). On builds without shader
+// compilation (-tags nsgo_noshader), Chain.Program() is nil and Apply degrades
+// gracefully by returning false (pass-through).
 func (f *ChainFilter) Apply(d *core.Drawing, src core.ImageSource, x, y, w, h float32) bool {
-	if !f.Active() {
-		return false
-	}
-	if !isNilInterface(f.Pipeline) {
-		f.Pipeline.Draw(d, src, core.Bounds{
+	if p := f.activePipeline(); p != nil {
+		p.Draw(d, src, core.Bounds{
 			Origin: core.Point{X: core.Points(x), Y: core.Points(y)},
 			Size:   core.Size{Width: core.Points(w), Height: core.Points(h)},
 		}, f.Uniforms, f.Textures)
 		return true
 	}
-	prog := f.Chain.Program()
+	ch := f.activeChain()
+	if ch == nil {
+		return false
+	}
+	prog := ch.Program()
 	if prog == nil {
 		return false
 	}
-	u := f.Chain.Uniforms(f.Uniforms)
-	imgs := f.Chain.Images(src, f.Textures)
+	u := ch.Uniforms(f.Uniforms)
+	imgs := ch.Images(src, f.Textures)
 	end := len(imgs)
 	for end > 1 && isZeroImageSource(imgs[end-1]) {
 		end--

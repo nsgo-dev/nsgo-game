@@ -685,13 +685,6 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		batch := &sprite.Batch{Atlas: atlas, Filters: fs, Sprites: []*sprite.Sprite{&s1, &s2}}
 
 		extractCaptureID := func(d *core.Drawing) (uint64, uint64) {
-			for _, op := range d.Ops {
-				if op.Kind == core.DrawShader {
-					// DrawShader reads the capture OffscreenCanvas as image0.
-					// Inspect via image list or OffscreenCanvas in op.
-					_ = op
-				}
-			}
 			// In nsgo_noshader DrawImageIn stores Offscreen in d.Images.
 			for _, img := range d.Images {
 				if img.Offscreen != nil {
@@ -724,14 +717,15 @@ func TestFilterStackOverflowPaddingBuiltinsDisposeAndResizeReuse(t *testing.T) {
 		if !hasShaderCompiler {
 			id1, v1 := extractCaptureID(&d1)
 			id2, v2 := extractCaptureID(&d2)
-			if id1 == 0 || id1 != id2 {
-				t.Fatalf("offscreen capture ID changed on resize: %#x -> %#x", id1, id2)
+			id3, v3 := extractCaptureID(&d3)
+			if id1 == 0 || id1 != id2 || id2 != id3 {
+				t.Fatalf("offscreen capture ID changed across frames: %#x -> %#x -> %#x", id1, id2, id3)
 			}
 			if id1&(1<<60) == 0 || id1&(1<<61) != 0 || id1&(1<<62) != 0 {
 				t.Fatalf("capture ID %#x outside disjoint spriteFilterOffscreenIDBase (1<<60)", id1)
 			}
-			if v2 <= v1 {
-				t.Fatalf("capture Version did not advance across frames: %d -> %d", v1, v2)
+			if v2 <= v1 || v3 <= v2 {
+				t.Fatalf("capture Version did not advance across frames: %d -> %d -> %d", v1, v2, v3)
 			}
 		}
 
@@ -793,4 +787,279 @@ func absDiff(a, b uint8) int {
 		return int(a - b)
 	}
 	return int(b - a)
+}
+
+// --- 5. Adversarial review regression tests ---
+
+type emptyPipelineStub struct {
+	disposed bool
+	draws    int
+}
+
+func (p *emptyPipelineStub) Len() int       { return 0 }
+func (p *emptyPipelineStub) Disposed() bool { return p.disposed }
+func (p *emptyPipelineStub) Draw(_ *core.Drawing, _ core.ImageSource, _ core.Bounds, _ []core.Uniforms, _ []core.ImageSource) {
+	p.draws++
+}
+func (p *emptyPipelineStub) Dispose() { p.disposed = true }
+
+func TestSpriteTintPlusColorMatrixGPUCPUParity(t *testing.T) {
+	// Non-commutative combination: Tint (0.5, 0, 0, 1) followed by Brightness(+0.25).
+	// Tint-before-ColorMatrix on white (255,255,255) yields ~(191, 64, 64, 255).
+	// Tint-after-ColorMatrix would wrongly yield ~(128, 0, 0, 255).
+	atlas, _ := makeSolidAtlas(10, 10, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	f := atlas.Frames["box"]
+
+	bright := sprite.Brightness(0.25)
+	s := sprite.NewSprite(f)
+	s.X, s.Y = 2, 2
+	s.Tint = core.RGB(0x800000)
+	s.ColorMatrix = &bright
+
+	batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&s}}
+	var d core.Drawing
+	batch.Draw(&d)
+
+	out := renderDrawing(t, 16, 16, &d)
+	p := out.RGBAAt(6, 6)
+	if absDiff(p.R, 191) > 4 || absDiff(p.G, 64) > 4 || absDiff(p.B, 64) > 4 || p.A != 255 {
+		t.Fatalf("Sprite.Tint + Sprite.ColorMatrix pixel = %v, want ~(191,64,64,255) (Tint before ColorMatrix)", p)
+	}
+
+	// Same check when ColorMatrix comes from Batch.ColorMatrix.
+	s2 := sprite.NewSprite(f)
+	s2.X, s2.Y = 2, 2
+	s2.Tint = core.RGB(0x800000)
+	b2 := &sprite.Batch{Atlas: atlas, ColorMatrix: &bright, Sprites: []*sprite.Sprite{&s2}}
+	d.Reset()
+	b2.Draw(&d)
+	out2 := renderDrawing(t, 16, 16, &d)
+	p2 := out2.RGBAAt(6, 6)
+	if absDiff(p2.R, 191) > 4 || absDiff(p2.G, 64) > 4 || absDiff(p2.B, 64) > 4 || p2.A != 255 {
+		t.Fatalf("Sprite.Tint + Batch.ColorMatrix pixel = %v, want ~(191,64,64,255)", p2)
+	}
+}
+
+func TestSpriteShaderWithFiltersAndBatchShaderWithSpriteColorMatrixPrecedence(t *testing.T) {
+	if !hasShaderCompiler {
+		t.Skip("custom GPU shaders require shader compiler")
+	}
+	blueProg, err := core.CompileShader(`package main
+func Fragment(dst vec4, pos vec2) vec4 {
+	c := image0At(dst.xy)
+	return vec4(0.0, 0.0, c.a, c.a)
+}
+`)
+	if err != nil {
+		t.Fatalf("CompileShader: %v", err)
+	}
+	bluePaint := blueProg.Paint(nil)
+
+	atlas, _ := makeSolidAtlas(10, 10, color.RGBA{R: 240, G: 40, B: 20, A: 255})
+	f := atlas.Frames["box"]
+
+	t.Run("sprite_shader_plus_sprite_filters", func(t *testing.T) {
+		fs := sprite.NewFilterStack(&sprite.DropShadowFilter{OffsetX: 4, OffsetY: 4, Blur: 1, Alpha: 0.9})
+		defer fs.Dispose()
+		sp := sprite.NewSprite(f)
+		sp.X, sp.Y = 6, 6
+		sp.Shader = bluePaint
+		sp.Filters = fs
+
+		batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&sp}}
+		var d core.Drawing
+		batch.Draw(&d)
+		if !d.Shaded() {
+			t.Fatal("Sprite.Shader + Sprite.Filters did not mark drawing shaded")
+		}
+		if canRenderCanvasShaders(t) {
+			plainSp := sp
+			plainSp.Filters = nil
+			plainBatch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&plainSp}}
+			out := renderFilteredSpriteGPU(t, 28, 28, fs, sp.Bounds(), plainBatch.Draw)
+			// Sprite core must be blue from Sprite.Shader, and drop shadow must appear at (18, 18).
+			if pCore := out.RGBAAt(10, 10); pCore.R > 5 || pCore.G > 5 || pCore.B < 245 || pCore.A != 255 {
+				t.Fatalf("Sprite.Shader + Filters core pixel = %v, want pure blue", pCore)
+			}
+			if pShadow := out.RGBAAt(18, 18); pShadow.A < 100 || pShadow.B > 25 {
+				t.Fatalf("Sprite.Shader + Filters shadow pixel = %v, want visible dark shadow", pShadow)
+			}
+		}
+	})
+
+	t.Run("batch_shader_vs_sprite_colormatrix_precedence", func(t *testing.T) {
+		inv := sprite.Invert()
+		sBatchShaded := sprite.NewSprite(f)
+		sBatchShaded.X, sBatchShaded.Y = 2, 2
+		sCMOverride := sprite.NewSprite(f)
+		sCMOverride.X, sCMOverride.Y = 16, 2
+		sCMOverride.ColorMatrix = &inv
+
+		batch := &sprite.Batch{
+			Atlas:   atlas,
+			Shader:  bluePaint,
+			Sprites: []*sprite.Sprite{&sBatchShaded, &sCMOverride},
+		}
+		var d core.Drawing
+		batch.Draw(&d)
+		if canRenderCanvasShaders(t) {
+			out := renderDrawing(t, 32, 16, &d)
+			// First sprite uses Batch.Shader -> pure blue (0, 0, 255).
+			if p1 := out.RGBAAt(6, 6); p1.R > 5 || p1.G > 5 || p1.B < 245 {
+				t.Fatalf("Batch.Shader sprite pixel = %v, want pure blue", p1)
+			}
+			// Second sprite overrides Batch.Shader with Sprite.ColorMatrix (Invert of 240,40,20 -> 15,215,235).
+			if p2 := out.RGBAAt(20, 6); absDiff(p2.R, 15) > 4 || absDiff(p2.G, 215) > 4 || absDiff(p2.B, 235) > 4 {
+				t.Fatalf("Sprite.ColorMatrix override pixel = %v, want ~(15,215,235)", p2)
+			}
+		}
+	})
+}
+
+func TestRotatedFlippedGPUEffectAndThickOutlineFallback(t *testing.T) {
+	t.Run("rotated_and_mirrored_gpu_effect", func(t *testing.T) {
+		atlas, _ := makeSolidAtlas(10, 10, color.RGBA{R: 220, G: 40, B: 40, A: 255})
+		f := atlas.Frames["box"]
+
+		s := sprite.NewSprite(f)
+		s.X, s.Y = 24, 24
+		s.OriginX, s.OriginY = 5, 5
+		s.ScaleX = -1
+		s.Rotation = float32(math.Pi / 4)
+		s.Effect = &sprite.Effect{
+			Flash:   sprite.Silhouette(core.RGB(0x00ff00)),
+			Outline: sprite.Outline{Color: core.RGB(0xffffff), Thickness: 2},
+		}
+
+		batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&s}}
+		var d core.Drawing
+		batch.Draw(&d)
+
+		out := renderDrawing(t, 48, 48, &d)
+		// Center of sprite at (24, 24) must be green silhouette.
+		if p := out.RGBAAt(24, 24); p.R > 10 || p.G < 240 || p.B > 10 || p.A != 255 {
+			t.Fatalf("rotated/mirrored Effect center pixel = %v, want green silhouette", p)
+		}
+		// Along rotated diamond tip ~8px away from center (24, 24-8) = (24, 16) must show white outline.
+		foundOutline := false
+		for dy := 6; dy <= 10; dy++ {
+			if p := out.RGBAAt(24, 24-dy); p.R > 220 && p.G > 220 && p.B > 220 && p.A > 200 {
+				foundOutline = true
+				break
+			}
+		}
+		if !foundOutline {
+			t.Fatal("rotated/mirrored GPU Effect missing white outline near rotated corner")
+		}
+	})
+
+	t.Run("thick_outline_on_thin_sprite_has_no_hollow_ring", func(t *testing.T) {
+		// 1px-wide vertical bar inside a 20x20 transparent frame.
+		img := image.NewRGBA(image.Rect(0, 0, 20, 20))
+		for y := 6; y < 14; y++ {
+			img.SetRGBA(10, y, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+		}
+		atlas := &sprite.Atlas{
+			Image: core.ImageSource{Pixels: img, Version: 1},
+			Frames: map[string]sprite.Frame{
+				"bar": {Name: "bar", X: 0, Y: 0, W: 20, H: 20, Width: 20, Height: 20},
+			},
+		}
+		s := sprite.NewSprite(atlas.Frames["bar"])
+		s.X, s.Y = 8, 8
+		s.Effect = &sprite.Effect{
+			Outline: sprite.Outline{Color: core.RGB(0x00ffff), Thickness: 6},
+		}
+
+		batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&s}}
+		var d core.Drawing
+		batch.Draw(&d)
+		// Pixel-backed atlas with Thickness > 4 falls back to exact CPU EDT (not shaded).
+		if d.Shaded() {
+			t.Fatal("expected pixel-backed atlas with Outline.Thickness > 4 to fall back to exact CPU EDT")
+		}
+		out := renderDrawing(t, 40, 40, &d)
+		// Bar is at x=18, y=14..21. Every distance 1..6 horizontally to the right (x=19..24, y=18) MUST be solid cyan!
+		for dx := 1; dx <= 6; dx++ {
+			p := out.RGBAAt(18+dx, 18)
+			if p.R > 5 || p.G < 245 || p.B < 245 || p.A != 255 {
+				t.Fatalf("thick outline hollow gap at dx=%d: got %v, want solid cyan", dx, p)
+			}
+		}
+
+		// URI-only atlas with Thickness > 4 still runs on GPU shader when available (no CPU pixels).
+		if hasShaderCompiler {
+			uriAtlas := &sprite.Atlas{
+				Image: core.ImageSource{URI: "https://example.com/bar.png", Size: core.Size{Width: 20, Height: 20}},
+				Frames: map[string]sprite.Frame{
+					"bar": {Name: "bar", X: 0, Y: 0, W: 20, H: 20, Width: 20, Height: 20},
+				},
+			}
+			uriBatch := &sprite.Batch{Atlas: uriAtlas, Sprites: []*sprite.Sprite{&s}}
+			d.Reset()
+			uriBatch.Draw(&d)
+			if !d.Shaded() {
+				t.Fatal("expected URI-only atlas with Outline.Thickness > 4 to stay on GPU shader path")
+			}
+		}
+	})
+}
+
+func TestChainFilterDisposedAndEmptyPipelineFallback(t *testing.T) {
+	atlas, _ := makeSolidAtlas(10, 10, color.RGBA{R: 200, G: 60, B: 40, A: 255})
+	f := atlas.Frames["box"]
+
+	blurPipe, blurU, err := postfx.NewBlurPipeline(postfx.BlurConfig{Radius: 2, Passes: 1})
+	if err != nil {
+		t.Fatalf("postfx.NewBlurPipeline: %v", err)
+	}
+	blurPipe.Dispose()
+
+	// 1. Disposed Pipeline alone MUST be inactive so FilterStack draws pass-through instead of dropping content!
+	cfDisposed := sprite.NewPipelineFilter(blurPipe, sprite.UniformFilterPadding(2), blurU, nil)
+	if cfDisposed.Active() {
+		t.Fatal("ChainFilter with disposed Pipeline reported Active()=true, want false")
+	}
+	var d core.Drawing
+	if cfDisposed.Apply(&d, atlas.Image, 0, 0, 10, 10) {
+		t.Fatal("ChainFilter.Apply with disposed Pipeline returned true, want false")
+	}
+
+	fs := sprite.NewFilterStack(cfDisposed)
+	sp := sprite.NewSprite(f)
+	sp.X, sp.Y = 2, 2
+	sp.Filters = fs
+	batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&sp}}
+	d.Reset()
+	batch.Draw(&d)
+	if len(d.Ops) == 0 {
+		t.Fatal("sprite with disposed ChainFilter pipeline was silently dropped")
+	}
+	out := renderDrawing(t, 16, 16, &d)
+	if p := out.RGBAAt(6, 6); p.R < 190 || p.A != 255 {
+		t.Fatalf("sprite with disposed ChainFilter pipeline pixel = %v, want unfiltered pass-through red", p)
+	}
+
+	// 2. Empty (or disposed) Pipeline alongside valid Chain MUST fall through to Chain!
+	chain, err := postfx.Compile(postfx.ColorMatrixEffect())
+	if err != nil {
+		t.Fatalf("postfx.Compile: %v", err)
+	}
+	emptyPipe := &emptyPipelineStub{}
+	cfBoth := &sprite.ChainFilter{
+		Pipeline: emptyPipe,
+		Chain:    chain,
+		Uniforms: []core.Uniforms{postfx.InvertColorMatrix().Uniforms()},
+	}
+	if !cfBoth.Active() {
+		t.Fatal("ChainFilter with empty Pipeline + valid Chain reported Active()=false")
+	}
+	d.Reset()
+	applied := cfBoth.Apply(&d, atlas.Image, 0, 0, 10, 10)
+	if emptyPipe.draws != 0 {
+		t.Fatalf("empty Pipeline.Draw called %d times, want 0", emptyPipe.draws)
+	}
+	if hasShaderCompiler && !applied {
+		t.Fatal("ChainFilter with empty Pipeline + valid Chain did not fall through to Chain")
+	}
 }

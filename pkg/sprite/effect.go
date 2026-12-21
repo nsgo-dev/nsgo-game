@@ -577,7 +577,7 @@ func (s *Sprite) drawEffect(d *core.Drawing, atlas *Atlas, img core.ImageSource,
 	if s.hidden() {
 		return
 	}
-	if prog, ok := canRunEffectOnGPU(s.Effect); ok {
+	if prog, ok := canRunEffectOnGPU(s.Effect, atlas); ok {
 		s.drawEffectGPU(d, atlas, img, prog, batchReduceFlashes, cm, noiseSlot)
 		return
 	}

@@ -103,6 +103,19 @@ func isIdentityColorMatrix(m ColorMatrix) bool {
 	return m == IdentityColorMatrix()
 }
 
+// tintColorMatrix builds the straight-alpha diagonal ColorMatrix equivalent to
+// multiplying by Sprite.Tint, allowing Tint to compose before ColorMatrix on
+// the GPU ColorMatrix path (matching CPU and Sprite.Effect ordering).
+func tintColorMatrix(c core.Color) ColorMatrix {
+	r, g, b, a := c.Components()
+	var m ColorMatrix
+	m[0] = float32(r)
+	m[6] = float32(g)
+	m[12] = float32(b)
+	m[18] = float32(a)
+	return m
+}
+
 func colorMatrixUniforms(m ColorMatrix) core.Uniforms {
 	s := sanitizeColorMatrix(m)
 	return core.Uniforms{

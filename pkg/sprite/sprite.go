@@ -186,26 +186,27 @@ func (s Sprite) Bounds() math2d.Rect {
 	return s.Transform().TransformRect(math2d.Rect{W: w, H: h})
 }
 
-// paddedBounds returns Bounds expanded by any active Outline padding (scaled by
-// the sprite's scale magnitude) and optionally by s.Filters padding.
+// paddedBounds returns Bounds expanded by any active Outline padding in local
+// sprite space (so rotated outlines never clip at corners) and optionally by
+// s.Filters padding in target coordinates.
 func (s *Sprite) paddedBounds(includeFilters bool) math2d.Rect {
-	b := s.Bounds()
-	if b.Empty() {
-		return b
+	if s == nil || s.hidden() {
+		return math2d.Rect{}
 	}
+	w, h := s.Frame.Width, s.Frame.Height
+	if w == 0 && h == 0 {
+		w, h = s.Frame.W, s.Frame.H
+	}
+	local := math2d.Rect{W: w, H: h}
 	if s.Effect != nil {
 		if pad := s.Effect.OutlinePadding(); pad > 0 {
-			sx := float32(math.Abs(float64(s.ScaleX)))
-			sy := float32(math.Abs(float64(s.ScaleY)))
-			sc := max(sx, sy)
-			if finite(sc) && sc > 0 {
-				p := float32(pad) * sc
-				b.X -= p
-				b.Y -= p
-				b.W += 2 * p
-				b.H += 2 * p
-			}
+			p := float32(pad)
+			local = math2d.Rect{X: -p, Y: -p, W: w + 2*p, H: h + 2*p}
 		}
+	}
+	b := s.Transform().TransformRect(local)
+	if b.Empty() {
+		return math2d.Rect{}
 	}
 	if includeFilters && s.Filters != nil && s.Filters.Active() {
 		fp := s.Filters.Padding()
@@ -289,33 +290,49 @@ func (b *Batch) effectiveColorMatrix(s *Sprite) *ColorMatrix {
 // deterministic precedence:
 //  1. Sprite.Shader (custom per-sprite GPU shader)
 //  2. Sprite.Effect (GPU EffectProgram when eligible, CPU fallback otherwise; composes with ColorMatrix)
-//  3. Sprite.ColorMatrix (composed with Batch.ColorMatrix)
+//  3. Sprite.ColorMatrix (composed with Batch.ColorMatrix; Sprite.Tint composes before ColorMatrix)
 //  4. Batch.Shader (custom per-batch GPU shader)
-//  5. Batch.ColorMatrix
-func (b *Batch) resolveSpriteShading(s *Sprite) (paint core.ShaderPaint, effCM *ColorMatrix, useEffect bool, cpuCM bool) {
+//  5. Batch.ColorMatrix (Sprite.Tint composes before ColorMatrix)
+//
+// tintBaked is true when s.Tint was folded into the returned ColorMatrix
+// ShaderPaint so the caller draws with DrawImageFrom rather than applying Tint
+// a second time after the shader.
+func (b *Batch) resolveSpriteShading(s *Sprite) (paint core.ShaderPaint, effCM *ColorMatrix, useEffect bool, cpuCM bool, tintBaked bool) {
 	if s.Shader != (core.ShaderPaint{}) {
-		return s.Shader, nil, false, false
+		return s.Shader, nil, false, false, false
 	}
 	effCM = b.effectiveColorMatrix(s)
 	if s.effectActive() {
-		return core.ShaderPaint{}, effCM, true, false
+		return core.ShaderPaint{}, effCM, true, false, false
 	}
 	if s.ColorMatrix != nil && effCM != nil {
-		if cmPaint, ok := b.colorMatrixPaint(*effCM); ok {
-			return cmPaint, nil, false, false
+		m := *effCM
+		baked := false
+		if s.tinted() {
+			m = m.Mul(tintColorMatrix(s.Tint))
+			baked = true
 		}
-		return core.ShaderPaint{}, effCM, false, true
+		if cmPaint, ok := b.colorMatrixPaint(m); ok {
+			return cmPaint, nil, false, false, baked
+		}
+		return core.ShaderPaint{}, effCM, false, true, false
 	}
 	if b.Shader != (core.ShaderPaint{}) {
-		return b.Shader, nil, false, false
+		return b.Shader, nil, false, false, false
 	}
 	if effCM != nil {
-		if cmPaint, ok := b.colorMatrixPaint(*effCM); ok {
-			return cmPaint, nil, false, false
+		m := *effCM
+		baked := false
+		if s.tinted() {
+			m = m.Mul(tintColorMatrix(s.Tint))
+			baked = true
 		}
-		return core.ShaderPaint{}, effCM, false, true
+		if cmPaint, ok := b.colorMatrixPaint(m); ok {
+			return cmPaint, nil, false, false, baked
+		}
+		return core.ShaderPaint{}, effCM, false, true, false
 	}
-	return core.ShaderPaint{}, nil, false, false
+	return core.ShaderPaint{}, nil, false, false, false
 }
 
 // ContentBounds returns the union bounding rectangle of all visible sprites in
@@ -332,7 +349,7 @@ func (b *Batch) ContentBounds() math2d.Rect {
 			continue
 		}
 		r := s.paddedBounds(true)
-		if r.Empty() {
+		if r.Empty() || !finite(r.X) || !finite(r.Y) || !finite(r.W) || !finite(r.H) {
 			continue
 		}
 		if !has {
@@ -395,7 +412,7 @@ func (b *Batch) Draw(d *core.Drawing) {
 				b.drawFilteredSprite(d, img, s, &fxIdx, batchReduceFlashes)
 				continue
 			}
-			paint, effCM, useEffect, cpuCM := b.resolveSpriteShading(s)
+			paint, effCM, useEffect, cpuCM, tintBaked := b.resolveSpriteShading(s)
 			if useEffect {
 				b.flush(d, img)
 				b.recordSingleBreak(s)
@@ -412,7 +429,7 @@ func (b *Batch) Draw(d *core.Drawing) {
 			if !ok {
 				b.flush(d, img)
 				b.recordSingleBreak(s)
-				s.drawVisibleShaded(d, img, paint)
+				s.drawVisibleShaded(d, img, paint, tintBaked)
 				continue
 			}
 			faded := s.Alpha < 1
@@ -494,14 +511,14 @@ func (b *Batch) drawFilteredSprite(d *core.Drawing, img core.ImageSource, s *Spr
 		d.SetAlpha(s.Alpha)
 	}
 	s.Filters.Draw(d, bounds, func(off *core.Drawing) {
-		paint, effCM, useEffect, cpuCM := b.resolveSpriteShading(&inner)
+		paint, effCM, useEffect, cpuCM, tintBaked := b.resolveSpriteShading(&inner)
 		switch {
 		case useEffect:
 			inner.drawEffect(off, b.Atlas, img, b.nextEffectSlot(fxIdx), &b.noiseCache, batchReduceFlashes, effCM)
 		case cpuCM:
 			inner.drawEffectCPU(off, b.Atlas, b.nextEffectSlot(fxIdx), batchReduceFlashes, effCM)
 		default:
-			inner.drawVisibleShaded(off, img, paint)
+			inner.drawVisibleShaded(off, img, paint, tintBaked)
 		}
 	})
 	if saved {
@@ -518,7 +535,7 @@ func (b *Batch) flush(d *core.Drawing, img core.ImageSource) {
 	switch {
 	case len(b.sprites) == 1:
 		b.recordLone()
-		b.lone.drawVisibleShaded(d, img, b.runShader)
+		b.lone.drawVisibleShaded(d, img, b.runShader, false)
 	case len(b.sprites) > 1 && shaded:
 		b.recordAtlas(len(b.sprites))
 		d.Save()
@@ -612,12 +629,12 @@ func (s *Sprite) draw(d *core.Drawing, img core.ImageSource) {
 }
 
 func (s *Sprite) drawVisible(d *core.Drawing, img core.ImageSource) {
-	s.drawVisibleShaded(d, img, core.ShaderPaint{})
+	s.drawVisibleShaded(d, img, core.ShaderPaint{}, false)
 }
 
-func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint core.ShaderPaint) {
+func (s *Sprite) drawVisibleShaded(d *core.Drawing, img core.ImageSource, paint core.ShaderPaint, tintBaked bool) {
 	f := &s.Frame
-	tinted := s.tinted()
+	tinted := !tintBaked && s.tinted()
 	masked := s.Mask != nil && s.Mask.state() == maskActive
 	m := s.transform()
 

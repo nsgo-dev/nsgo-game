@@ -325,3 +325,288 @@ func TestYSortLayerPreservesBatchShaderAndColorMatrix(t *testing.T) {
 		}
 	}
 }
+
+func TestSpaceWorldUnsizedCameraLayerFilters(t *testing.T) {
+	atlas := makeLayerTestAtlas()
+
+	// Unsized camera (Width=0, Height=0) panned to (100, 50) at Zoom=2.
+	// Sprite at world (104, 54) of size 16x16 maps to view (8..40, 8..40).
+	cam := &tilemap.Camera{X: 100, Y: 50, Zoom: 2}
+	sRed := sprite.NewSprite(atlas.Frames["red"])
+	sRed.X, sRed.Y = 104, 54
+
+	batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&sRed}}
+	fs := sprite.NewFilterStack(&sprite.ColorMatrixFilter{Matrix: sprite.Invert()})
+	defer fs.Dispose()
+
+	layer := scene.NewLayer("world", scene.SpaceWorld, 0)
+	layer.Filters = fs
+	layer.AddBatch(batch)
+
+	sc := scene.NewScene(cam)
+	sc.AddLayer(layer)
+
+	d := core.NewDrawing(nil)
+	sc.Draw(d)
+	if len(d.Ops) == 0 {
+		t.Fatal("SpaceWorld filtered layer with unsized camera drew 0 ops")
+	}
+
+	// Verify the emitted draw op is positioned in view space around (8, 8) of size (32, 32),
+	// NOT world space (104, 54)!
+	found := false
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawShader || op.Kind == core.DrawImage {
+			if math.Abs(float64(op.X-8)) > 1 || math.Abs(float64(op.Y-8)) > 1 || math.Abs(float64(op.W-32)) > 1 || math.Abs(float64(op.H-32)) > 1 {
+				t.Fatalf("unsized camera filter rect = (%.1f,%.1f,%.1f,%.1f), want ~(8,8,32,32)", op.X, op.Y, op.W, op.H)
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("unsized camera filtered layer emitted neither DrawShader nor DrawImage")
+	}
+
+	if supportsWindowlessCanvasShaders(t) {
+		plainLayer := scene.NewLayer("world", scene.SpaceWorld, 0)
+		plainLayer.AddBatch(batch)
+		plainSc := scene.NewScene(cam)
+		plainSc.AddLayer(plainLayer)
+		out := renderFilterStackOnGPU(t, 48, 48, fs, math2d.Rect{X: 8, Y: 8, W: 32, H: 32}, plainSc.Draw)
+		if p := out.RGBAAt(24, 24); p.R > 5 || p.G < 205 || p.B < 205 || p.A != 255 {
+			t.Fatalf("SpaceWorld unsized camera filtered pixel = %v, want inverted cyan ~(0,215,215,255)", p)
+		}
+	}
+}
+
+func TestYSortAndSortCustomPreserveBatchFiltersAndSeparateReduceFlashes(t *testing.T) {
+	atlas := makeLayerTestAtlas()
+
+	t.Run("sort_y_preserves_batch_filters_and_y_order", func(t *testing.T) {
+		fs := sprite.NewFilterStack(&sprite.DropShadowFilter{OffsetX: 3, OffsetY: 3, Blur: 1, Alpha: 0.8})
+		defer fs.Dispose()
+
+		// Green is lower Y (drawn first/behind) and Red is higher Y (drawn second/in front),
+		// inserted out of Y order to verify internal Y sorting inside the filtered batch.
+		sRed := sprite.NewSprite(atlas.Frames["red"])
+		sRed.X, sRed.Y = 8, 12
+		sGreen := sprite.NewSprite(atlas.Frames["green"])
+		sGreen.X, sGreen.Y = 8, 4
+
+		batch := &sprite.Batch{
+			Atlas:   atlas,
+			Filters: fs,
+			Sprites: []*sprite.Sprite{&sRed, &sGreen},
+		}
+
+		layer := scene.NewLayer("ysort-filtered", scene.SpaceScreen, 0)
+		layer.DepthSort = scene.SortY
+		layer.AddBatch(batch)
+
+		sc := scene.NewScene(nil)
+		sc.AddLayer(layer)
+
+		d := core.NewDrawing(nil)
+		sc.Draw(d)
+		if len(d.Ops) == 0 {
+			t.Fatal("SortY filtered batch recorded 0 ops")
+		}
+		// Batch.Filters must wrap the batch (DrawShader on GPU, Offscreen DrawImage on noshader).
+		hasFilterOp := false
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawShader {
+				hasFilterOp = true
+				break
+			}
+			if op.Kind == core.DrawImage {
+				if img := d.Image(&op); img != nil && img.Offscreen != nil {
+					hasFilterOp = true
+					break
+				}
+			}
+		}
+		if !hasFilterOp {
+			t.Fatal("SortY dropped Batch.Filters (no filter shader or offscreen op emitted)")
+		}
+		// HitTest at overlapping point (12, 16) must hit frontmost sRed (higher Y=12) before sGreen (Y=4).
+		hits := sc.HitTestAll(core.Point{X: 12, Y: 16})
+		if len(hits) != 2 || hits[0].Sprite != &sRed || hits[1].Sprite != &sGreen {
+			t.Fatalf("HitTest order on SortY filtered batch = %v, want [sRed, sGreen]", hits)
+		}
+	})
+
+	t.Run("sort_custom_with_sprite_sort_key_preserves_batch_filters", func(t *testing.T) {
+		fs := sprite.NewFilterStack(&sprite.ColorMatrixFilter{Matrix: sprite.Invert()})
+		defer fs.Dispose()
+
+		s1 := sprite.NewSprite(atlas.Frames["red"])
+		s1.X, s1.Y = 4, 4
+		s2 := sprite.NewSprite(atlas.Frames["green"])
+		s2.X, s2.Y = 8, 4
+		batch := &sprite.Batch{Atlas: atlas, Filters: fs, Sprites: []*sprite.Sprite{&s1, &s2}}
+
+		layer := scene.NewLayer("custom-filtered", scene.SpaceScreen, 0)
+		layer.DepthSort = scene.SortCustom
+		layer.SpriteSortKey = func(sp *sprite.Sprite) float32 { return -sp.X }
+		layer.AddBatch(batch)
+
+		sc := scene.NewScene(nil)
+		sc.AddLayer(layer)
+
+		d := core.NewDrawing(nil)
+		sc.Draw(d)
+		hasFilterOp := false
+		for _, op := range d.Ops {
+			if op.Kind == core.DrawShader {
+				hasFilterOp = true
+				break
+			}
+			if op.Kind == core.DrawImage {
+				if img := d.Image(&op); img != nil && img.Offscreen != nil {
+					hasFilterOp = true
+					break
+				}
+			}
+		}
+		if !hasFilterOp {
+			t.Fatal("SortCustom + SpriteSortKey dropped Batch.Filters")
+		}
+	})
+
+	t.Run("sort_y_does_not_merge_mismatched_reduce_flashes", func(t *testing.T) {
+		// Two batches sharing the same Atlas, one with ReduceFlashes=true and one with ReduceFlashes=false.
+		// Both contain a red sprite with full white Flash(Strength=1.0).
+		sReduced := sprite.NewSprite(atlas.Frames["red"])
+		sReduced.X, sReduced.Y = 2, 2
+		sReduced.Effect = &sprite.Effect{Flash: sprite.Flash{Color: core.RGB(0xffffff), Strength: 1.0}}
+
+		sFull := sprite.NewSprite(atlas.Frames["red"])
+		sFull.X, sFull.Y = 24, 4
+		sFull.Effect = &sprite.Effect{Flash: sprite.Flash{Color: core.RGB(0xffffff), Strength: 1.0}}
+
+		bReduced := &sprite.Batch{
+			Atlas:         atlas,
+			ReduceFlashes: func() bool { return true },
+			Sprites:       []*sprite.Sprite{&sReduced},
+		}
+		bFull := &sprite.Batch{
+			Atlas:         atlas,
+			ReduceFlashes: func() bool { return false },
+			Sprites:       []*sprite.Sprite{&sFull},
+		}
+
+		layer := scene.NewLayer("ysort-flashes", scene.SpaceScreen, 0)
+		layer.DepthSort = scene.SortY
+		layer.AddBatch(bReduced)
+		layer.AddBatch(bFull)
+
+		sc := scene.NewScene(nil)
+		sc.AddLayer(layer)
+
+		d := core.NewDrawing(nil)
+		sc.Draw(d)
+		if supportsWindowlessCanvasShaders(t) {
+			out := renderTransitionDrawing(t, d, 48, 24)
+			// sReduced is capped at ReducedFlashStrength (0.2) -> G stays well below 150.
+			pRed := out.RGBAAt(10, 10)
+			// sFull keeps Strength 1.0 -> pure white (255, 255, 255).
+			pFull := out.RGBAAt(32, 12)
+			if pRed.G > 140 {
+				t.Fatalf("reduced-flash sprite got %v, want capped flash (G <= 140)", pRed)
+			}
+			if pFull.R < 245 || pFull.G < 245 || pFull.B < 245 {
+				t.Fatalf("full-flash sprite got %v, want white ~(255,255,255) (ReduceFlashes leaked from prior batch)", pFull)
+			}
+		}
+	})
+}
+
+func TestSpaceScreenDrawableBoundsAndSingleInvocation(t *testing.T) {
+	atlas := makeLayerTestAtlas()
+
+	drawCalls := 0
+	dr := scene.NewDrawable(func(d *core.Drawing) {
+		drawCalls++
+		// 1. RoundRect
+		d.SetFillColor(core.RGB(0xff0000)).BeginPath().RoundRect(10, 10, 16, 12, 3).Fill()
+		// 2. Natural-size DrawImage (W=0, H=0)
+		d.DrawImage(atlas.Image, 40, 10)
+		// 3. DrawVertices
+		d.DrawVertices(atlas.Image, []core.CanvasVertex{
+			{Position: core.Point{X: 10, Y: 40}, TexCoord: core.Point{X: 0, Y: 0}},
+			{Position: core.Point{X: 30, Y: 40}, TexCoord: core.Point{X: 16, Y: 0}},
+			{Position: core.Point{X: 20, Y: 60}, TexCoord: core.Point{X: 8, Y: 16}},
+		})
+		// 4. Stroked path (MoveTo + LineTo + QuadTo + CubicTo)
+		d.SetStrokeColor(core.RGB(0x00ff00)).SetLineWidth(2)
+		d.BeginPath().MoveTo(80, 10).LineTo(100, 10).QuadTo(105, 20, 100, 30).CubicTo(95, 40, 85, 40, 80, 30).Stroke()
+	})
+
+	fs := sprite.NewFilterStack(&sprite.DropShadowFilter{OffsetX: 2, OffsetY: 2, Blur: 1, Alpha: 0.7})
+	defer fs.Dispose()
+
+	layer := scene.NewLayer("hud-shapes", scene.SpaceScreen, 0)
+	layer.Filters = fs
+	layer.AddDrawable(dr)
+
+	sc := scene.NewScene(nil)
+	sc.AddLayer(layer)
+
+	d := core.NewDrawing(nil)
+	sc.Draw(d)
+
+	if drawCalls != 1 {
+		t.Fatalf("Drawable.Draw invoked %d times, want 1 (replayed without double-invocation)", drawCalls)
+	}
+	if len(d.Ops) == 0 {
+		t.Fatal("filtered Drawable layer recorded 0 ops")
+	}
+
+	// Verify emitted foreground filter rect covers RoundRect (x=10), natural DrawImage (x=40..72),
+	// DrawVertices (y=40..60), and stroked path (x=80..105), plus shadow padding.
+	// Take the last DrawShader/DrawImage op because nsgo_noshader DropShadowFilter draws
+	// the offset shadow image first and the foreground image second at (x0, y0, w, h).
+	var got core.DrawOp
+	found := false
+	for _, op := range d.Ops {
+		if op.Kind == core.DrawShader || op.Kind == core.DrawImage {
+			got = op
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("filtered Drawable layer emitted no DrawShader/DrawImage op")
+	}
+	if got.X > 10 || got.Y > 10 || got.X+got.W < 105 || got.Y+got.H < 60 {
+		t.Fatalf("filtered Drawable capture rect = (%.1f,%.1f,%.1f,%.1f), failed to enclose [10..105] x [10..60]",
+			got.X, got.Y, got.W, got.H)
+	}
+}
+
+func TestSharedFilterStackAcrossLayerAndSpriteNoCycle(t *testing.T) {
+	atlas := makeLayerTestAtlas()
+	shared := sprite.NewFilterStack(
+		&sprite.BlurFilter{Radius: 2, Passes: 1},
+		&sprite.DropShadowFilter{OffsetX: 2, OffsetY: 2, Alpha: 0.6},
+	)
+	defer shared.Dispose()
+
+	sp := sprite.NewSprite(atlas.Frames["red"])
+	sp.X, sp.Y = 8, 8
+	sp.Filters = shared
+
+	batch := &sprite.Batch{Atlas: atlas, Sprites: []*sprite.Sprite{&sp}}
+	layer := scene.NewLayer("nested", scene.SpaceScreen, 0)
+	layer.Filters = shared
+	layer.AddBatch(batch)
+
+	sc := scene.NewScene(nil)
+	sc.AddLayer(layer)
+
+	d := core.NewDrawing(nil)
+	sc.Draw(d)
+	if len(d.Ops) == 0 {
+		t.Fatal("nested shared FilterStack across Layer and Sprite drew 0 ops")
+	}
+}

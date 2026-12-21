@@ -150,6 +150,7 @@ type Layer struct {
 	savedTileLayers   []savedTileLayerTint
 	savedImageLayers  []savedImageLayerTint
 	savedObjectLayers []savedObjectLayerTint
+	probedDrawables   []probedDrawable
 }
 
 // NewLayer returns a visible Layer with the given name, coordinate space, and draw order.
@@ -242,7 +243,14 @@ func (l *Layer) drawWithStatsAndTint(d *core.Drawing, cam *tilemap.Camera, stats
 		if _, _, _, hidden := combineTintOpacity(sceneTint, l.Tint, l.EffectiveOpacity()); hidden {
 			return
 		}
-		if bounds, ok := l.filterCaptureBounds(cam); ok {
+		if bounds, probed, ok := l.filterCaptureBoundsWithProbe(cam); ok {
+			if len(probed) > 0 {
+				l.probedDrawables = probed
+				defer func() {
+					clear(l.probedDrawables)
+					l.probedDrawables = l.probedDrawables[:0]
+				}()
+			}
 			l.Filters.Draw(d, bounds, func(off *core.Drawing) {
 				l.drawWithParallax(off, cam, stats, sceneTint)
 			})
