@@ -1,0 +1,35 @@
+# Agent Note: Skeletal 2D IK solvers, bone constraints, and spring secondary motion
+
+Status: implemented
+
+## Problem
+
+`pkg/skeletal` previously evaluated pure forward kinematics down `SkeletonData.boneOrder` with no post-animation modifier pass and no declarative constraint schema in `.skel.yaml`. Foot planting on terrain, weapon/head aiming, multi-segment chains, spline-driven tails, and secondary hair/cape motion all had to be pre-baked into keyframes, whereas 3D `pkg/anim3d` already provides a post-animation `ModifierStack` with IK, look-at, and spring bones.
+
+## Decision
+
+The version-1 `.skel.yaml` schema stays at version `1` and adds an optional `constraints` sequence (`SkeletonData.Constraints []ConstraintData`), evaluated after animation sampling and before skin matrix computation through a deterministic, zero-allocation `ModifierStack`.
+
+- **Working pose isolation**: `Skeleton` keeps `localBones` as the pre-constraint base pose (bind pose, animation-sampled pose, or `SetLocalBone` overrides) and copies `localBones` into a pre-allocated `posedBones` scratch buffer before evaluating modifiers. Repeated `UpdateWorldTransforms()` or `Draw()` calls, or lowering `Mix` back to `0` without an active animation, therefore never compound constraint deltas or corrupt `localBones`.
+- **Two-pass FK and skinning**: When no modifiers are active, `UpdateWorldTransforms` keeps its existing single-pass FK + skinning fast path. When modifiers are active, initial FK runs on `posedBones`, each modifier updates `posedBones` and marks the `ModifierContext` dirty so downstream modifiers read fresh world transforms, and `skinMatrices` are computed once after the final modifier finishes. Every constraint automatically deforms weighted `MeshAttachment`s, `Bounds()`, and `HitTest()`.
+- **Exact reflection handling (`FlipX` / `FlipY`)**: Because `pkg/skeletal` uses non-shearing scale inheritance (`wAff = Translate * Rotate(wrot) * Scale(wsx, wsy)` with `wrot = parent.Rotation ± local.Rotation` by parent scale handedness), adding `parentHandedness * deltaWorld` to a bone's local rotation rigidly rotates its entire descendant subtree by `deltaWorld` in world space. `TwoBoneIK` additionally flips its effective bend sign when `root`'s world scale has negative handedness so mirrored characters preserve anatomical hinge bends.
+- **Built-in modifiers**:
+  - `TwoBoneIK`: analytic law-of-cosines solver (`Clockwise` / `CounterClockwise`), exponential C1 `Softness` before full extension, uniform chain-offset `Stretch` with optional `MaxStretch`, virtual-tip fallback when `Tip == ""` and `Mid.Length > 0`, and graceful clamping on unreachable or coincident targets.
+  - `ChainIK`: 2D `FABRIK` (projecting per-bone angle limits directly inside the forward pass so downstream joints compensate for clamped ancestors) and `CCD`, with collinearity breaking and shortest-arc clamping relative to bind pose (`clampRelativeAngle`).
+  - `AimConstraint`, `TransformConstraint`, and `PathConstraint`: local-axis look-at with bind-relative angle clamps, per-channel world transform blending (`TranslateMix`, `RotateMix`, `ScaleMix`) with offsets, and bone-chain placement/orientation along any `tween.Curve` (or YAML-authored polyline/Catmull-Rom `points` in skeleton local space or `worldSpace`).
+  - `SpringBone`: fixed-step (1/60s, capped at 8 substeps) unconditionally stable implicit Euler angular spring reacting to parent linear acceleration, parent angular lag, and world gravity, with angle clamps. Physics advances only in `Skeleton.Update(dt)` (including when no animation is playing); `UpdateWorldTransforms()` applies the current displacement at `dt = 0`, and `ResetToBindPose()` clears all spring state.
+- **Typed wire schema and immutable `SkeletonData`**: Each `.skel.yaml` constraint carries `name`, `kind`, optional `mix` (default `1`), and a typed payload block (`twoBoneIK`, `chainIK`, `aim`, `transform`, `path`, `spring`) so `KnownFields(true)` and `skeletal.v1.json` reject cross-kind fields automatically. `NewSkeleton` clones each `ConstraintData` into its own `ModifierStack` so multiple live skeletons share one immutable `*SkeletonData` without state leakage or data races.
+- **Runtime API**: `Skeleton` exposes `Modifiers()`, `SetModifiers()`, `SetConstraintTarget(name, x, y)`, `ClearConstraintTarget(name)`, `SetConstraintMix(name, weight)`, `SetConstraintCurve(name, curve)`, `LocalBone(name)`, and `SetLocalBone(name, tr)` with strict validation of names, finiteness, and `[0, 1]` mix bounds.
+
+## Alternatives considered
+
+- **Flat union struct for `rawConstraint`**: Putting all 6 constraint kinds' fields directly on one flat YAML struct would make `jsonschema` accept unrelated fields (such as `gravityY` on `two_bone_ik`) and require manual cross-field rejection in Go. A `kind` discriminator paired with a typed sub-block gives strict schema validation and per-kind `additionalProperties: false` for free.
+- **Mutating `s.localBones` in place during constraint evaluation**: Avoiding the `posedBones` copy would save one small slice copy, but without an active animation calling `Draw()` or `SetConstraintMix(name, 0)` would either compound partial blends or fail to restore the pre-constraint pose.
+- **Semi-implicit Euler for `SpringBone`**: Simpler by one division, but diverges when authors pass high `Stiffness` or `Damping` values. Implicit Euler (`denom = 1 + h*c + h*h*k >= 1`) is unconditionally A-stable for all non-negative parameters while keeping the same fixed-step cost.
+- **Duplicating `Name`, `Kind`, and `Mix` on `ConstraintData` and on each modifier struct**: Keeping `Name` and `Mix` only on the concrete modifier structs (with `ConstraintData.Name()` / `Kind()` / `Mix()` reading the single non-nil payload) eliminates drift between wrapper and payload while keeping `.skel.yaml` wire syntax explicit.
+
+## Consequences
+
+- **Benefits**: 2D skeletal rigs gain declarative and programmatic `TwoBoneIK`, `ChainIK` (`FABRIK`/`CCD`), `AimConstraint`, `TransformConstraint`, `PathConstraint` (`tween.Curve`), and `SpringBone` secondary motion that compose deterministically, deform weighted meshes accurately, round-trip canonically in `.skel.yaml` v1 without breaking existing rigs, and allocate `0 allocs/run` per `Skeleton.Update` step.
+- **Costs**: `pkg/skeletal` now imports `pkg/tween` for `tween.Curve` (no import cycle; `pkg/tween` is already imported by `pkg/camera`, `pkg/animclip`, and `pkg/sceneformat`), and `PathConstraint` values with runtime-only `Curve` instances cannot be serialized by `Encode` (callers must serialize `Points` instead).
+- **Verification**: Covered by `pkg/skeletal/constraints_test.go` (bend directions, `FlipX`/`FlipY`, stretch/softness/clamping, `FABRIK`/`CCD` limits and determinism, `Aim`/`Transform`/`Path`/`SpringBone` mesh deformation, fixed-step stability and `ResetToBindPose()`, shared-data isolation, zero-allocation step test, and strict YAML validation), `pkg/skeletal/testdata/constrained.skel.yaml` under `TestFormatConformance`, `gameschema -check`, `staticcheck`, `changelog check`, `internal/repocheck`, and `verify-notes`.

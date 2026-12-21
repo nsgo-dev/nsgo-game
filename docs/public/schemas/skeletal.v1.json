@@ -44,6 +44,13 @@
       "additionalProperties": {
         "$ref": "#/definitions/rawAnimation"
       }
+    },
+    "constraints": {
+      "description": "Constraints are optional post-animation IK, aim, transform, path and spring constraints evaluated in declaration order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/rawConstraint"
+      }
     }
   },
   "required": [
@@ -51,6 +58,48 @@
   ],
   "additionalProperties": false,
   "definitions": {
+    "rawAimConstraint": {
+      "description": "rawAimConstraint rotates one bone so its local aim axis points toward a target.",
+      "type": "object",
+      "properties": {
+        "bone": {
+          "description": "Bone names the bone to aim.",
+          "type": "string"
+        },
+        "targetBone": {
+          "description": "TargetBone is an optional bone whose world position the bone aims toward.",
+          "type": "string"
+        },
+        "axisX": {
+          "description": "AxisX is the first component of the bone's local aim axis; (0, 0) defaults to (1, 0).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "axisY": {
+          "description": "AxisY is the second component of the bone's local aim axis; AxisX is the first.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minAngle": {
+          "description": "MinAngle is the minimum local rotation offset in radians relative to bind pose; both 0 means unconstrained.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxAngle": {
+          "description": "MaxAngle is the maximum local rotation offset in radians relative to bind pose; both 0 means unconstrained.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "bone"
+      ],
+      "additionalProperties": false
+    },
     "rawAlphaKeyframe": {
       "description": "rawAlphaKeyframe is a slot opacity keyframe.",
       "type": "object",
@@ -255,6 +304,32 @@
       ],
       "additionalProperties": false
     },
+    "rawBoneAngleLimit": {
+      "description": "rawBoneAngleLimit restricts one bone's local rotation relative to its bind pose to [minAngle, maxAngle] radians.",
+      "type": "object",
+      "properties": {
+        "bone": {
+          "description": "Bone names the constrained bone in the chain.",
+          "type": "string"
+        },
+        "minAngle": {
+          "description": "MinAngle is the minimum local rotation offset in radians relative to bind pose.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxAngle": {
+          "description": "MaxAngle is the maximum local rotation offset in radians relative to bind pose.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "bone"
+      ],
+      "additionalProperties": false
+    },
     "rawBoneTimeline": {
       "description": "rawBoneTimeline holds the optional transform tracks for one bone, applied relative to its bind pose: translate and rotate add; scale multiplies.",
       "type": "object",
@@ -281,6 +356,125 @@
           }
         }
       },
+      "additionalProperties": false
+    },
+    "rawChainIK": {
+      "description": "rawChainIK configures an iterative multi-bone IK chain (root .. tip).",
+      "type": "object",
+      "properties": {
+        "root": {
+          "description": "Root is the fixed ancestor bone at the base of the chain.",
+          "type": "string"
+        },
+        "tip": {
+          "description": "Tip is the descendant end-effector bone pulled toward the target.",
+          "type": "string"
+        },
+        "targetBone": {
+          "description": "TargetBone is an optional bone whose world position drives the IK target.",
+          "type": "string"
+        },
+        "solver": {
+          "description": "Solver selects fabrik (default) or ccd.",
+          "type": "string"
+        },
+        "iterations": {
+          "description": "Iterations is the maximum number of solver sweeps per step (0 defaults to 10).",
+          "type": "integer",
+          "minimum": -9223372036854776000,
+          "maximum": 9223372036854776000
+        },
+        "tolerance": {
+          "description": "Tolerance stops early once the tip is within this world distance of the target (0 defaults to 0.0001).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "limits": {
+          "description": "Limits restricts local rotation relative to bind pose on individual chain bones.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/rawBoneAngleLimit"
+          }
+        }
+      },
+      "required": [
+        "root",
+        "tip"
+      ],
+      "additionalProperties": false
+    },
+    "rawConstraint": {
+      "description": "rawConstraint defines one post-animation constraint entry; exactly one payload matching Kind must be set.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name uniquely identifies the constraint in the rig for runtime target and mix control.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Kind selects the constraint type: two_bone_ik, chain_ik, aim, transform, path or spring.",
+          "type": "string"
+        },
+        "mix": {
+          "description": "Mix blends the constraint's effect from 0 (off) to 1 (full); nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "twoBoneIK": {
+          "description": "TwoBoneIK configures an analytic two-bone IK solver when kind is two_bone_ik.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawTwoBoneIK"
+            }
+          ]
+        },
+        "chainIK": {
+          "description": "ChainIK configures a FABRIK or CCD multi-bone IK solver when kind is chain_ik.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawChainIK"
+            }
+          ]
+        },
+        "aim": {
+          "description": "Aim configures a LookAt aim constraint when kind is aim.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawAimConstraint"
+            }
+          ]
+        },
+        "transform": {
+          "description": "Transform configures a world-space transform blend constraint when kind is transform.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawTransformConstraint"
+            }
+          ]
+        },
+        "path": {
+          "description": "Path configures a bone-chain path constraint when kind is path.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawPathConstraint"
+            }
+          ]
+        },
+        "spring": {
+          "description": "Spring configures a damped 2D angular spring secondary-motion bone when kind is spring.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/rawSpringBone"
+            }
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
       "additionalProperties": false
     },
     "rawDeformKeyframe": {
@@ -404,6 +598,74 @@
       "required": [
         "bone",
         "w"
+      ],
+      "additionalProperties": false
+    },
+    "rawPathConstraint": {
+      "description": "rawPathConstraint places and orients an ordered list of bones along a path curve.",
+      "type": "object",
+      "properties": {
+        "bones": {
+          "description": "Bones lists the bones to place along the path in order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "points": {
+          "description": "Points holds flat x/y coordinates [x0, y0, x1, y1, ...] defining the path; omit when supplying a runtime tween.Curve.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": -3.4028234663852886e+38,
+            "maximum": 3.4028234663852886e+38
+          }
+        },
+        "closed": {
+          "description": "Closed closes the path into a loop.",
+          "type": "boolean"
+        },
+        "smooth": {
+          "description": "Smooth interpolates Points with a Catmull-Rom spline instead of straight polyline segments.",
+          "type": "boolean"
+        },
+        "worldSpace": {
+          "description": "WorldSpace interprets path points in drawing world coordinates instead of skeleton local space.",
+          "type": "boolean"
+        },
+        "position": {
+          "description": "Position is the starting arc-length offset along the path in points.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "spacing": {
+          "description": "Spacing is a fixed arc-length distance between consecutive bones (0 uses natural bone lengths).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offsetRotation": {
+          "description": "OffsetRotation adds a rotation offset in radians to the curve direction.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "translateMix": {
+          "description": "TranslateMix blends position onto the path from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rotateMix": {
+          "description": "RotateMix blends orientation along the path from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "bones"
       ],
       "additionalProperties": false
     },
@@ -532,6 +794,193 @@
           }
         }
       },
+      "additionalProperties": false
+    },
+    "rawSpringBone": {
+      "description": "rawSpringBone simulates a fixed-step damped 2D angular spring on one bone.",
+      "type": "object",
+      "properties": {
+        "bone": {
+          "description": "Bone names the bone driven by the angular spring.",
+          "type": "string"
+        },
+        "axisX": {
+          "description": "AxisX is the first component of the bone's local tip direction; (0, 0) defaults to (1, 0).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "axisY": {
+          "description": "AxisY is the second component of the bone's local tip direction; AxisX is the first.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "length": {
+          "description": "Length is the effective lever arm in points; 0 falls back to the bone's length or child distance.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "stiffness": {
+          "description": "Stiffness is the angular restoring stiffness in 1/s^2 (>= 0); nil is 120.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "damping": {
+          "description": "Damping is the angular velocity damping in 1/s (>= 0); nil is 10.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "gravityX": {
+          "description": "GravityX is the world-space gravity acceleration on the first axis in pts/s^2.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "gravityY": {
+          "description": "GravityY is the world-space gravity acceleration on the second axis in pts/s^2.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "inertia": {
+          "description": "Inertia scales how strongly parent linear acceleration drives the spring (>= 0); nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "minAngle": {
+          "description": "MinAngle is the minimum angular displacement in radians; both 0 means unconstrained.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "maxAngle": {
+          "description": "MaxAngle is the maximum angular displacement in radians; both 0 means unconstrained.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "bone"
+      ],
+      "additionalProperties": false
+    },
+    "rawTransformConstraint": {
+      "description": "rawTransformConstraint blends a bone's world translation, rotation and scale toward a target.",
+      "type": "object",
+      "properties": {
+        "bone": {
+          "description": "Bone names the constrained bone.",
+          "type": "string"
+        },
+        "targetBone": {
+          "description": "TargetBone is an optional bone whose world transform drives the constraint.",
+          "type": "string"
+        },
+        "offsetX": {
+          "description": "OffsetX adds a translation offset on the first axis in target space.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offsetY": {
+          "description": "OffsetY adds a translation offset on the second axis in target space.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offsetRotation": {
+          "description": "OffsetRotation adds a rotation offset in radians.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offsetScaleX": {
+          "description": "OffsetScaleX adds a scale offset on the first axis.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "offsetScaleY": {
+          "description": "OffsetScaleY adds a scale offset on the second axis.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "translateMix": {
+          "description": "TranslateMix blends translation from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "rotateMix": {
+          "description": "RotateMix blends rotation from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "scaleMix": {
+          "description": "ScaleMix blends scale from 0 to 1; nil is 1.",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "bone"
+      ],
+      "additionalProperties": false
+    },
+    "rawTwoBoneIK": {
+      "description": "rawTwoBoneIK configures an analytic two-bone inverse kinematics chain (root -> mid -> tip).",
+      "type": "object",
+      "properties": {
+        "root": {
+          "description": "Root is the upper bone of the two-bone chain.",
+          "type": "string"
+        },
+        "mid": {
+          "description": "Mid is the hinge bone, a descendant of Root.",
+          "type": "string"
+        },
+        "tip": {
+          "description": "Tip is the optional end-effector bone, a descendant of Mid; may be omitted when Mid has positive length.",
+          "type": "string"
+        },
+        "targetBone": {
+          "description": "TargetBone is an optional bone whose world position drives the IK target.",
+          "type": "string"
+        },
+        "bend": {
+          "description": "Bend chooses the hinge bend direction: clockwise (default) or counterclockwise.",
+          "type": "string"
+        },
+        "stretch": {
+          "description": "Stretch elongates the chain toward targets farther than the sum of bone lengths.",
+          "type": "boolean"
+        },
+        "maxStretch": {
+          "description": "MaxStretch caps the stretch multiplier when Stretch is true (>= 1, or 0 for uncapped).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        },
+        "softness": {
+          "description": "Softness eases extension smoothly over this distance before reaching full length (>= 0).",
+          "type": "number",
+          "minimum": -3.4028234663852886e+38,
+          "maximum": 3.4028234663852886e+38
+        }
+      },
+      "required": [
+        "root",
+        "mid"
+      ],
       "additionalProperties": false
     },
     "rawVec2Keyframe": {

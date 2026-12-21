@@ -8,6 +8,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/math2d"
 	"github.com/nsgo-dev/nsgo-game/pkg/sprite"
+	"github.com/nsgo-dev/nsgo-game/pkg/tween"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -60,11 +61,13 @@ type Skeleton struct {
 	activeSkinCompiled []compiledSlotAttach
 
 	localBones       []BoneTransform
+	posedBones       []BoneTransform
 	worldBones       []BoneTransform
 	worldAffines     []affine2D
 	worldSin         []float32
 	worldCos         []float32
 	skinMatrices     []affine2D
+	modifiers        *ModifierStack
 	lastRoot         BoneTransform
 	worldValid       bool
 	slotAlpha        []float32
@@ -130,6 +133,7 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	nb := len(data.Bones)
 	ns := len(data.Slots)
 	s.localBones = make([]BoneTransform, nb)
+	s.posedBones = make([]BoneTransform, nb)
 	s.worldBones = make([]BoneTransform, nb)
 	s.worldAffines = make([]affine2D, nb)
 	s.worldSin = make([]float32, nb)
@@ -183,6 +187,15 @@ func NewSkeleton(data *SkeletonData, atlas *sprite.Atlas) *Skeleton {
 	s.defSkinCompiled = data.compiledSkins["default"]
 	if _, ok := data.Skins["default"]; ok {
 		s.skin = "default"
+	}
+	if len(data.Constraints) > 0 {
+		ms := NewModifierStack(data)
+		for _, c := range data.Constraints {
+			if m := c.cloneModifier(); m != nil {
+				ms.Add(m)
+			}
+		}
+		s.modifiers = ms
 	}
 	s.ResetToBindPose()
 	return s
@@ -241,7 +254,8 @@ func (s *Skeleton) ClearAttachment(slot string) {
 }
 
 // ResetToBindPose restores every bone and slot to its bind pose, clears any
-// active animation or crossfade, and updates world transforms.
+// active animation or crossfade, resets temporal modifier state (such as
+// SpringBone velocity), and updates world transforms.
 func (s *Skeleton) ResetToBindPose() {
 	if s.data == nil {
 		return
@@ -253,7 +267,115 @@ func (s *Skeleton) ResetToBindPose() {
 	s.blendElapsed = 0
 	s.blendDuration = 0
 	s.resetPoseToBind(s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform)
+	if s.modifiers != nil {
+		s.modifiers.Reset()
+	}
 	s.UpdateWorldTransforms()
+}
+
+// Modifiers returns the skeleton's post-animation ModifierStack, creating an
+// empty stack bound to its SkeletonData if none exists yet.
+func (s *Skeleton) Modifiers() *ModifierStack {
+	if s == nil {
+		return nil
+	}
+	if s.modifiers == nil {
+		s.modifiers = NewModifierStack(s.data)
+	}
+	return s.modifiers
+}
+
+// SetModifiers replaces the skeleton's post-animation ModifierStack with stack
+// (or nil to disable modifiers), binding stack to the skeleton's data.
+func (s *Skeleton) SetModifiers(stack *ModifierStack) {
+	if s == nil {
+		return
+	}
+	if stack != nil && s.data != nil {
+		stack.bind(s.data)
+	}
+	s.modifiers = stack
+	s.worldValid = false
+}
+
+// SetConstraintTarget sets a runtime world-space target (x, y) for the named
+// constraint, overriding any TargetBone configured on it. Returns an error if
+// name is unknown or (x, y) is non-finite.
+func (s *Skeleton) SetConstraintTarget(name string, x, y float32) error {
+	if s == nil || s.modifiers == nil {
+		return fmt.Errorf("skeletal: unknown constraint %q", name)
+	}
+	if err := s.modifiers.SetTarget(name, x, y); err != nil {
+		return err
+	}
+	s.worldValid = false
+	return nil
+}
+
+// ClearConstraintTarget removes any runtime target override set for the named constraint.
+func (s *Skeleton) ClearConstraintTarget(name string) {
+	if s == nil || s.modifiers == nil {
+		return
+	}
+	s.modifiers.ClearTarget(name)
+	s.worldValid = false
+}
+
+// SetConstraintMix sets the runtime blend weight in [0, 1] for the named
+// constraint. Returns an error if name is unknown or weight is outside [0, 1].
+func (s *Skeleton) SetConstraintMix(name string, weight float32) error {
+	if s == nil || s.modifiers == nil {
+		return fmt.Errorf("skeletal: unknown constraint %q", name)
+	}
+	if err := s.modifiers.SetMix(name, weight); err != nil {
+		return err
+	}
+	s.worldValid = false
+	return nil
+}
+
+// SetConstraintCurve sets a runtime tween.Curve override for the named
+// PathConstraint, or clears the override when curve is nil.
+func (s *Skeleton) SetConstraintCurve(name string, curve tween.Curve) error {
+	if s == nil || s.modifiers == nil {
+		return fmt.Errorf("skeletal: unknown constraint %q", name)
+	}
+	if err := s.modifiers.SetCurve(name, curve); err != nil {
+		return err
+	}
+	s.worldValid = false
+	return nil
+}
+
+// LocalBone returns the current pre-constraint local transform of the named bone.
+func (s *Skeleton) LocalBone(name string) (BoneTransform, bool) {
+	if s == nil || s.data == nil {
+		return BoneTransform{}, false
+	}
+	idx, ok := s.data.boneIndex[name]
+	if !ok {
+		return BoneTransform{}, false
+	}
+	return s.localBones[idx], true
+}
+
+// SetLocalBone sets the named bone's pre-constraint local transform and marks
+// world transforms dirty. Returns an error if name is unknown or tr contains
+// non-finite numbers.
+func (s *Skeleton) SetLocalBone(name string, tr BoneTransform) error {
+	if s == nil || s.data == nil {
+		return fmt.Errorf("skeletal: unknown bone %q", name)
+	}
+	idx, ok := s.data.boneIndex[name]
+	if !ok {
+		return fmt.Errorf("skeletal: unknown bone %q", name)
+	}
+	if !finiteTransform(tr) {
+		return fmt.Errorf("skeletal: bone %q transform has non-finite value", name)
+	}
+	s.localBones[idx] = tr
+	s.worldValid = false
+	return nil
 }
 
 func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frames []string, hasFrame []bool, deform [][]float32, hasDeform []bool) {
@@ -278,8 +400,14 @@ func (s *Skeleton) resetPoseToBind(bones []BoneTransform, alpha []float32, frame
 }
 
 // UpdateWorldTransforms computes every bone's world transform down the
-// parent-child tree from the skeleton's root transform and current local pose.
+// parent-child tree from the skeleton's root transform and current local pose,
+// evaluates any active ModifierStack without advancing time-dependent physics,
+// and refreshes skinning matrices.
 func (s *Skeleton) UpdateWorldTransforms() {
+	s.updateWorldTransforms(0)
+}
+
+func (s *Skeleton) updateWorldTransforms(dt time.Duration) {
 	if s.data == nil {
 		return
 	}
@@ -299,9 +427,15 @@ func (s *Skeleton) UpdateWorldTransforms() {
 		tx: root.X,
 		ty: root.Y,
 	}
+	hasModifiers := s.modifiers != nil && len(s.modifiers.modifiers) > 0
 	hasSkin := len(s.skinMatrices) > 0
+	srcBones := s.localBones
+	if hasModifiers {
+		copy(s.posedBones, s.localBones)
+		srcBones = s.posedBones
+	}
 	for _, bi := range s.data.boneOrder {
-		lb := s.localBones[bi]
+		lb := srcBones[bi]
 		var parent BoneTransform
 		var pAff affine2D
 		var pSin, pCos float32
@@ -351,8 +485,16 @@ func (s *Skeleton) UpdateWorldTransforms() {
 			ty: wy,
 		}
 		s.worldAffines[bi] = wAff
-		if hasSkin {
+		if hasSkin && !hasModifiers {
 			s.skinMatrices[bi] = mulAffine(wAff, s.data.bindBoneInv[bi])
+		}
+	}
+	if hasModifiers {
+		s.modifiers.apply(s, root, rootAff, rootSin, rootCos, dt)
+		if hasSkin {
+			for _, bi := range s.data.boneOrder {
+				s.skinMatrices[bi] = mulAffine(s.worldAffines[bi], s.data.bindBoneInv[bi])
+			}
 		}
 	}
 	s.lastRoot = root

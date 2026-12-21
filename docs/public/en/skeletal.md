@@ -40,6 +40,7 @@ import "github.com/nsgo-dev/nsgo-game/pkg/skeletal"
 | `slots` | `[]Slot` | Draw-ordered slots, back to front. Each binds to a bone. |
 | `skins` | `map[string]map[string]Attachment` | Maps skin name (default `"default"`) to a map of slot name to attachment. |
 | `animations` | `map[string]Animation` | Maps animation name to its bone and slot timelines. |
+| `constraints` | `[]Constraint` | Optional post-animation IK, aim, transform, path and spring constraints evaluated in declaration order. |
 
 ### Bone
 
@@ -95,6 +96,19 @@ Every continuous keyframe accepts an optional easing curve applied to the segmen
 - `"linear"` (default): constant speed to the next keyframe.
 - `"stepped"`: holds the keyframe's value until the next keyframe's time.
 - `"bezier"`: cubic Bezier easing with `bezier: [cx1, cy1, cx2, cy2]`, where `cx1` and `cx2` lie in `[0, 1]` (`cy1` and `cy2` may overshoot). Control points on any other curve are rejected.
+
+### Constraints (optional `constraints` list)
+
+Post-animation constraints run in declaration order after animation sampling and before skin matrix computation, so weighted meshes deform with the constrained pose. Each entry carries `name` (unique), `kind`, optional `mix` in `[0, 1]` (default `1`), and the matching configuration block:
+
+| `kind` | Block | Key fields |
+| --- | --- | --- |
+| `"two_bone_ik"` | `twoBoneIK` | `root`, `mid`, optional `tip` (or `mid.length > 0`), optional `targetBone`, `bend` (`"clockwise"` / `"counterclockwise"`), `stretch`, `maxStretch`, `softness`. |
+| `"chain_ik"` | `chainIK` | `root`, `tip`, optional `targetBone`, `solver` (`"fabrik"` / `"ccd"`), `iterations` (default `10`), `tolerance` (default `0.0001`), optional `limits: [{bone, minAngle, maxAngle}]`. |
+| `"aim"` | `aim` | `bone`, optional `targetBone`, local `axisX`/`axisY` (default `(1, 0)`), optional `minAngle`/`maxAngle` relative to bind pose. |
+| `"transform"` | `transform` | `bone`, optional `targetBone`, `offsetX`/`offsetY`/`offsetRotation`/`offsetScaleX`/`offsetScaleY`, `translateMix`/`rotateMix`/`scaleMix` (default `1`). |
+| `"path"` | `path` | `bones`, optional `points` (flat x/y pairs), `closed`, `smooth` (Catmull-Rom vs polyline), `worldSpace`, `position`, `spacing`, `offsetRotation`, `translateMix`/`rotateMix` (default `1`). |
+| `"spring"` | `spring` | `bone`, `axisX`/`axisY`, `length`, `stiffness` (default `120`), `damping` (default `10`), `gravityX`/`gravityY`, `inertia` (default `1`), optional `minAngle`/`maxAngle`. |
 
 ### Sample rig
 
@@ -166,6 +180,13 @@ Loading a file already in this form and encoding it gives the same bytes back, a
 - `Crossfade(anim string, duration time.Duration, loop bool) error` blends smoothly from the outgoing animation pose into `anim` over `duration` using shortest-angle rotation blending and linear translation, scale, alpha and mesh deform blending. Interrupting an in-progress crossfade snapshots the current blended pose so transitions never pop.
 - `Update(dt time.Duration)` advances active playback and crossfades deterministically and refreshes world transforms.
 - `Animation() string`, `Done() bool` and `Blending() bool` report playback state.
+
+### Post-animation IK, constraints and spring motion
+
+- `Modifiers() *ModifierStack` and `SetModifiers(stack *ModifierStack)` inspect or replace the post-animation modifier stack (`NewSkeleton` populates it automatically from `SkeletonData.Constraints`). Built-in modifiers are `*TwoBoneIK`, `*ChainIK` (`FABRIK` / `CCD`), `*AimConstraint`, `*TransformConstraint`, `*PathConstraint` (accepting any `tween.Curve` or YAML points), `*SpringBone`, and custom `ModifierFunc`.
+- `SetConstraintTarget(name string, x, y float32) error`, `ClearConstraintTarget(name string)`, `SetConstraintMix(name string, weight float32) error`, and `SetConstraintCurve(name string, curve tween.Curve) error` drive named constraints at runtime and validate names and finite/range bounds.
+- `LocalBone(name string) (BoneTransform, bool)` and `SetLocalBone(name string, tr BoneTransform) error` read or override a bone's pre-constraint local transform.
+- `SpringBone` advances with deterministic fixed-step implicit Euler substeps during `Update(dt)`, stays invariant across repeated `UpdateWorldTransforms()` / `Draw()` calls, and resets cleanly on `ResetToBindPose()`.
 
 ```go
 data, err := skeletal.Load(runnerYAML) // the bytes of runner.skel.yaml

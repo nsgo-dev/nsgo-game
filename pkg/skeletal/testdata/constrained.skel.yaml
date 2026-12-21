@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://nsgo.games/schemas/skeletal.v1.json
+version: 1
+name: constrained_rig
+bones:
+  - {name: root}
+  - {name: upper, parent: root, length: 30}
+  - {name: lower, parent: upper, x: 30, length: 20}
+  - {name: hand, parent: lower, x: 20}
+  - {name: head, parent: root, y: -20, length: 12}
+  - {name: target, parent: root, x: 35, y: 10}
+  - {name: tail0, parent: root, length: 15}
+  - {name: tail1, parent: tail0, x: 15, length: 15}
+  - {name: tail2, parent: tail1, x: 15, length: 15}
+constraints:
+  - name: arm_ik
+    kind: two_bone_ik
+    mix: 0.9
+    twoBoneIK: {root: upper, mid: lower, tip: hand, targetBone: target, bend: counterclockwise, stretch: true, maxStretch: 1.5, softness: 4}
+  - name: tail_ccd
+    kind: chain_ik
+    chainIK:
+      root: tail0
+      tip: tail2
+      targetBone: target
+      solver: ccd
+      iterations: 20
+      tolerance: 0.001
+      limits:
+        - {bone: tail0, minAngle: -0.5, maxAngle: 0.5}
+        - {bone: tail1, minAngle: -0.7, maxAngle: 0.7}
+  - name: head_aim
+    kind: aim
+    aim: {bone: head, targetBone: target, axisY: -1, minAngle: -0.6, maxAngle: 0.6}
+  - name: follow_target
+    kind: transform
+    transform: {bone: hand, targetBone: target, offsetX: 2, offsetY: -3, offsetRotation: 0.1, rotateMix: 0.5, scaleMix: 0}
+  - name: tail_path
+    kind: path
+    path:
+      bones: [tail0, tail1, tail2]
+      points: [0, 0, 20, 10, 40, 0]
+      smooth: true
+      position: 2
+      spacing: 12
+      offsetRotation: 0.2
+      rotateMix: 0.8
+  - name: tail_spring
+    kind: spring
+    spring: {bone: tail2, axisX: 1, length: 15, stiffness: 150, damping: 12, gravityY: 400, inertia: 0.8, minAngle: -0.9, maxAngle: 0.9}

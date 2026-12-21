@@ -111,7 +111,7 @@ func (s *Skeleton) Update(dt time.Duration) {
 		return
 	}
 	if s.current.anim == nil {
-		s.UpdateWorldTransforms()
+		s.updateWorldTransforms(dt)
 		return
 	}
 	if dt > 0 {
@@ -141,7 +141,7 @@ func (s *Skeleton) Update(dt time.Duration) {
 	} else {
 		s.sampleTrack(s.current, s.localBones, s.slotAlpha, s.slotAnimFrame, s.slotAnimHasFrame, s.slotDeform, s.slotHasDeform)
 	}
-	s.UpdateWorldTransforms()
+	s.updateWorldTransforms(dt)
 }
 
 // Animation returns the name of the active (or incoming) animation, or empty
