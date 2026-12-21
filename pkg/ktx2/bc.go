@@ -437,11 +437,16 @@ func bc3AlphaPalette(a0, a1 uint8) (pal [8]uint8) {
 }
 
 func encodeBC3AlphaBlock(dst []byte, pix *[16][4]uint8) {
+	encodeBC4Block(dst, pix, 3)
+}
+
+// encodeBC4Block compresses channel ch (0 red .. 3 alpha) of a 4x4 block into one 8-byte BC4 block, the layout BC3's alpha half, BC4 and each half of BC5 share.
+func encodeBC4Block(dst []byte, pix *[16][4]uint8, ch int) {
 	minAll, maxAll := uint8(255), uint8(0)
 	minMid, maxMid := uint8(255), uint8(0)
 	hasMid := false
 	for i := range 16 {
-		a := pix[i][3]
+		a := pix[i][ch]
 		if a < minAll {
 			minAll = a
 		}
@@ -464,7 +469,7 @@ func encodeBC3AlphaBlock(dst []byte, pix *[16][4]uint8) {
 		var bits uint64
 		totalErr := 0
 		for i := range 16 {
-			a := int(pix[i][3])
+			a := int(pix[i][ch])
 			bestK := uint64(0)
 			bestD := math.MaxInt
 			for k := range 8 {
@@ -594,6 +599,11 @@ func decodeBC1Block(src []byte, dst *image.NRGBA, x0, y0, w, h int, forceOpaque 
 }
 
 func decodeBC3AlphaBlock(src []byte, dst *image.NRGBA, x0, y0, w, h int) {
+	decodeBC4Block(src, dst, x0, y0, w, h, 3)
+}
+
+// decodeBC4Block decodes one 8-byte BC4 block into channel ch (0 red .. 3 alpha) of dst.
+func decodeBC4Block(src []byte, dst *image.NRGBA, x0, y0, w, h, ch int) {
 	pal := bc3AlphaPalette(src[0], src[1])
 	var bits uint64
 	for i := range 6 {
@@ -611,7 +621,7 @@ func decodeBC3AlphaBlock(src []byte, dst *image.NRGBA, x0, y0, w, h int) {
 				continue
 			}
 			i := dy*4 + dx
-			dst.Pix[rowOff+px*4+3] = pal[(bits>>(3*i))&7]
+			dst.Pix[rowOff+px*4+ch] = pal[(bits>>(3*i))&7]
 		}
 	}
 }
