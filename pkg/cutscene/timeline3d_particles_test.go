@@ -623,6 +623,49 @@ func TestControlParticles3DDeterminismAndCPUSimulation(t *testing.T) {
 	}
 }
 
+// TestControlParticles3DRunsGPUDefinitionAtFallbackCap checks that a particles3d clip, which always simulates on the CPU, runs a simulation: gpu definition with fallbackMaxParticles in place of maxParticles, and keeps maxParticles when the definition sets no fallback.
+func TestControlParticles3DRunsGPUDefinitionAtFallbackCap(t *testing.T) {
+	c, err := cutscene.Parse([]byte(reproStrikeCutsceneYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		def  string
+		want int
+	}{
+		{"fallback", strings.Replace(reproSparks3DYAML, "maxParticles: 512", "simulation: gpu\nmaxParticles: 512\nfallbackMaxParticles: 24", 1), 24},
+		{"no-fallback", strings.Replace(reproSparks3DYAML, "maxParticles: 512", "simulation: gpu\nmaxParticles: 40", 1), 40},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc3D, err := sceneformat.Parse([]byte(reproSparkSceneYAML))
+			if err != nil {
+				t.Fatal(err)
+			}
+			built, err := scenemodel.Build(doc3D, scene3d.NewNode("root"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tl, err := cutscene.NewTimelinePlayer(c, cutscene.TimelineTarget{
+				Scene3D: &cutscene.Scene3DTarget{Built: built, Doc: doc3D},
+				FS:      fstest.MapFS{"fx/sparks.particles3d.yaml": {Data: []byte(tc.def)}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// At 400 particles a second, the 0.2 s the clip has run emits 80, more than either cap, and lifetimes of at least 0.4 s keep them all alive.
+			tl.Seek(700 * time.Millisecond)
+			ems := tl.ActiveParticleEmitters3D()
+			if len(ems) != 1 {
+				t.Fatalf("active 3D emitters = %d, want 1", len(ems))
+			}
+			if ems[0].MaxParticles != tc.want || ems[0].TotalCount() != tc.want {
+				t.Fatalf("MaxParticles = %d, live particles = %d; want %d", ems[0].MaxParticles, ems[0].TotalCount(), tc.want)
+			}
+		})
+	}
+}
+
 func TestControlParticles3DPlacementLifecycleAndNested(t *testing.T) {
 	// Parented node with rotated parent + local offset.
 	root := scene3d.NewNode("root")

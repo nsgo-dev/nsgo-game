@@ -158,3 +158,38 @@ func TestParticleStatsCountsBothSimulators(t *testing.T) {
 		t.Fatalf("Summary() without particles = %q, want no particle field", s)
 	}
 }
+
+// TestParticleStatsCountsSubEmitterChildren checks that a CPU-simulated emitter's sub-emitter particles, which it draws, count in Particles too, so the stats agree with the instances drawn while only children are alive.
+func TestParticleStatsCountsSubEmitterChildren(t *testing.T) {
+	cfg := particles.Emitter3DConfig{
+		MaxParticles: 10,
+		LifetimeMin:  100 * time.Millisecond,
+		LifetimeMax:  100 * time.Millisecond,
+		Seed:         4563,
+		SubEmitters: []particles.SubEmitterRule3D{{
+			Mode:   particles.SubEmitterAtEnd,
+			Amount: 2,
+			Config: particles.Emitter3DConfig{MaxParticles: 64, LifetimeMin: time.Second, LifetimeMax: time.Second},
+		}},
+	}
+	dev := gpu.NewSoftwareRendererWithFeatures(16, 16, gpu.FormatUndefined, gpu.Features{}).Device()
+	em, err := particles.NewSimulatedEmitter3D(nil, dev, cfg, particles.SimulatedEmitter3DOptions{})
+	if err != nil {
+		t.Fatalf("NewSimulatedEmitter3D: %v", err)
+	}
+	defer em.Close()
+	em.Burst(10)
+	for range 10 {
+		em.Step(20 * time.Millisecond)
+	}
+	if err := em.Prepare(nil, math3d.Vec3{Z: 5}, math3d.Vec3Forward(), math3d.Vec3Right(), math3d.Vec3Up()); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if em.CPU().Count() != 0 || em.DrawnInstances() == 0 {
+		t.Fatalf("parents = %d, drawn = %d; want only children alive", em.CPU().Count(), em.DrawnInstances())
+	}
+	got := render3d.ParticleStats(em)
+	if got.Particles != em.DrawnInstances() || got.Triangles != 2*uint64(em.DrawnInstances()) {
+		t.Fatalf("ParticleStats = %+v, want %d particles and their %d triangles", got, em.DrawnInstances(), 2*em.DrawnInstances())
+	}
+}

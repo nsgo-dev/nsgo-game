@@ -334,9 +334,7 @@ type Config3DOptions struct {
 	ResolveMeshSurface func(path string) (*MeshSurface3D, error)
 }
 
-// UnmarshalConfig3DYAML decodes a versioned YAML 3D emitter definition into an [Emitter3DConfig].
-// It refuses unknown fields, keys with no value, trailing YAML documents, unsupported versions, fractions in integer fields, shape fields that do not apply to the shape kind, excessive sub-emitter depth, and non-finite numbers.
-// It also refuses a "mesh" shape, whose surface only a resolver can load; use [UnmarshalConfig3DYAMLWith] for those.
+// UnmarshalConfig3DYAML decodes a versioned YAML 3D emitter definition into an [Emitter3DConfig]. It refuses unknown fields, keys with no value, trailing YAML documents, unsupported versions, fractions in integer fields, shape fields that do not apply to the shape kind, excessive sub-emitter depth, non-finite numbers, and, in a simulation: gpu definition, the fields only the CPU simulator runs (see [ValidateGPUConfig3D]). // It also refuses a "mesh" shape, whose surface only a resolver can load; use [UnmarshalConfig3DYAMLWith] for those.
 func UnmarshalConfig3DYAML(data []byte) (Emitter3DConfig, error) {
 	return UnmarshalConfig3DYAMLWith(data, Config3DOptions{})
 }
@@ -742,6 +740,11 @@ func config3DToDoc(cfg Emitter3DConfig, depth int, at string) (*config3DDoc, err
 	intensityCurveDoc, err := floatCurveToDoc(cfg.IntensityCurve, loaderr.Join(at, "intensityCurve"))
 	if err != nil {
 		return nil, err
+	}
+	if depth == 0 && cfg.Simulation == SimulationGPU {
+		if err := refuseCPUOnlyFields3D(cfg); err != nil {
+			return nil, err
+		}
 	}
 	doc := &config3DDoc{
 		Simulation:           cfg.Simulation,
@@ -1357,6 +1360,12 @@ func config3DFromDoc(doc *config3DDoc, depth int, at string) (Emitter3DConfig, e
 	}
 	if err := validateConfig3DFloats(cfg); err != nil {
 		return Emitter3DConfig{}, loaderr.Errorf(at, "use finite numbers throughout the 3D emitter definition", "%w", err)
+	}
+	// Refused at load rather than when a device without compute falls back to the CPU, so whether a file loads never depends on the device.
+	if depth == 0 && cfg.Simulation == SimulationGPU {
+		if err := refuseCPUOnlyFields3D(cfg); err != nil {
+			return Emitter3DConfig{}, err
+		}
 	}
 	return cfg, nil
 }
