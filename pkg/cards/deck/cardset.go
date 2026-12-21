@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"path"
 	"slices"
 
 	"github.com/nsgo-dev/nsgo-game/internal/yamlzero"
@@ -49,6 +51,14 @@ type Definition struct {
 	Upgrade string `yaml:"upgrade,omitempty"`
 	// Effects are the operations playing the card performs, in order.
 	Effects []Effect `yaml:"effects,omitempty"`
+	// Art is the card's image: a slash-separated path relative to the card set's directory, such as art/strike.png, which LoadCardSetFS checks exists. Deck's rules ignore it.
+	Art string `yaml:"art,omitempty"`
+	// Text is the card's rules text or the localization key of it, such as "Deal {amount} damage." or card.strike.text. Its {name} placeholders name the card's effect arguments as TextArgs lists them, so an upgrade that changes an amount keeps its text in step. Deck's rules ignore it.
+	Text string `yaml:"text,omitempty"`
+	// Flavor is the card's flavour text or the localization key of it. Deck's rules ignore it.
+	Flavor string `yaml:"flavor,omitempty"`
+	// Attrs are game-defined attributes, such as faction, set or artist, for the game and its tools to read. Deck's rules ignore them.
+	Attrs map[string]string `yaml:"attrs,omitempty"`
 }
 
 // Effect is a registered card operation and its named arguments.
@@ -70,11 +80,30 @@ func Targets() []string { return slices.Clone(targets) }
 // Operations returns the effect operations a card set may name.
 func Operations() []string { return slices.Clone(operations) }
 
-// ParseCardSet decodes and validates one card-set YAML document. Unknown fields, operations, versions and trailing documents are refused.
+// ParseCardSet decodes and validates one card-set YAML document. Unknown fields, operations, versions and trailing documents are refused. It does not look for art files, having no file system to find them in; LoadCardSetFS does.
 func ParseCardSet(data []byte) (*CardSet, error) {
 	set, err := parseCardSet(data)
 	if err != nil {
 		return nil, loaderr.Locate(err, "", data, fixCardSetDoc)
+	}
+	return set, nil
+}
+
+// LoadCardSetFS reads the card set at name from fsys, parses it with ParseCardSet and checks that the art of every card is a file in fsys, resolving it against the directory of name. Its errors are *loaderr.Error values that name the file and, for a problem in it, the line.
+func LoadCardSetFS(fsys fs.FS, name string) (*CardSet, error) {
+	if fsys == nil {
+		return nil, errors.New("cards/deck: nil fs.FS")
+	}
+	data, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return nil, loaderr.Locate(err, name, nil, "check that the card set exists at this path")
+	}
+	set, err := parseCardSet(data)
+	if err == nil {
+		err = set.checkArt(fsys, path.Dir(name))
+	}
+	if err != nil {
+		return nil, loaderr.Locate(err, name, data, fixCardSetDoc)
 	}
 	return set, nil
 }
@@ -129,7 +158,7 @@ func EncodeCardSet(set *CardSet) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Validate checks schema values, registered operations and that every upgrade names a card in the set.
+// Validate checks schema values, registered operations, that every upgrade names a card in the set, that every art path is relative and clean, that every placeholder of a text names an effect argument, and that no attribute name is empty. It does not look for the art files; LoadCardSetFS does.
 func (set *CardSet) Validate() error {
 	if set.Version != CardSetFormatVersion {
 		return loaderr.Errorf("version", fmt.Sprintf("set version to %d", CardSetFormatVersion), "cards/deck: unsupported card-set version %d", set.Version)
@@ -152,6 +181,9 @@ func (set *CardSet) Validate() error {
 			if !slices.Contains(operations, effect.Op) {
 				return loaderr.Errorf(fmt.Sprintf("%s.effects[%d].op", path, ei), "use damage, block, draw or apply", "cards/deck: card %q uses unknown operation %q", card.ID, effect.Op)
 			}
+		}
+		if err := card.validatePresentation(path); err != nil {
+			return err
 		}
 	}
 	for i := range set.Cards {

@@ -1796,6 +1796,9 @@ func TestCardSetSchemaShapeAndValidation(t *testing.T) {
 		"version: 1\ncards:\n  - id: strike\n    cost: -1\n",
 		"version: 1\ncards:\n  - id: strike\n    target: everyone\n",
 		"version: 1\ncards:\n  - id: strike\n    effects: [{op: vanish}]\n",
+		"version: 1\ncards:\n  - id: strike\n    flavour: Hits hard.\n",
+		"version: 1\ncards:\n  - id: strike\n    attrs: {set: [core]}\n",
+		"version: 1\ncards:\n  - id: strike\n    art: [art/strike.png]\n",
 	} {
 		if err := s.ValidateYAML([]byte(bad)); err == nil {
 			t.Fatalf("card-set schema accepted invalid YAML:\n%s", bad)

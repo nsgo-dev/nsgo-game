@@ -2448,6 +2448,12 @@ cards:
       - op: damage
         args:
           amount: 6
+    art: art/strike.png
+    text: Deal {amount} damage.
+    flavor: card.strike.flavor
+    attrs:
+      artist: Ada
+      faction: ironclad
   - id: strike_plus
     name: card.strike_plus
     cost: 1
@@ -2458,6 +2464,8 @@ cards:
       - op: damage
         args:
           amount: 9
+    art: art/strike.png
+    text: Deal {amount} damage.
 ```
 
 ## Game data

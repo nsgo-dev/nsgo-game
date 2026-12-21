@@ -44,6 +44,37 @@ func TestParseCardSetLoadErrors(t *testing.T) {
 		loaderrtest.ExpectField(t, err, "", data, "cards[0].effects[1].op")
 	})
 
+	t.Run("misspelled presentation field", func(t *testing.T) {
+		data := []byte("version: 1\ncards:\n  - id: strike\n    text: Deal 6 damage.\n    flavour: Hits hard.\n")
+		_, err := deck.ParseCardSet(data)
+		loaderrtest.Expect(t, err, "", 5)
+	})
+
+	for name, art := range map[string]string{
+		"absolute art":  "/art/strike.png",
+		"unclean art":   "art/../strike.png",
+		"backslash art": `art\strike.png`,
+		"parent art":    "..",
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := []byte("version: 1\ncards:\n  - id: strike\n    art: '" + art + "'\n")
+			_, err := deck.ParseCardSet(data)
+			loaderrtest.ExpectField(t, err, "", data, "cards[0].art")
+		})
+	}
+
+	t.Run("text placeholder without argument", func(t *testing.T) {
+		data := []byte("version: 1\ncards:\n  - id: strike\n    effects:\n      - op: damage\n        args:\n          amount: 6\n    text: Deal {damage} damage.\n")
+		_, err := deck.ParseCardSet(data)
+		loaderrtest.ExpectField(t, err, "", data, "cards[0].text")
+	})
+
+	t.Run("unnamed attribute", func(t *testing.T) {
+		data := []byte("version: 1\ncards:\n  - id: strike\n    attrs:\n      '': ironclad\n")
+		_, err := deck.ParseCardSet(data)
+		loaderrtest.ExpectField(t, err, "", data, "cards[0].attrs")
+	})
+
 	t.Run("unknown upgrade", func(t *testing.T) {
 		data := []byte("version: 1\ncards:\n  - id: strike\n    upgrade: strike_plsu\n  - id: strike_plus\n")
 		_, err := deck.ParseCardSet(data)

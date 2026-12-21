@@ -3,6 +3,7 @@ package deck_test
 import (
 	"fmt"
 	"slices"
+	"testing/fstest"
 
 	"github.com/nsgo-dev/nsgo-game/pkg/cards/deck"
 )
@@ -53,4 +54,47 @@ func Example() {
 	// draw: 0 discard: [defend strike] exhaust: [bash ghost]
 	// redrawn: [defend strike]
 	// hand size: 3
+}
+
+func ExampleLoadCardSetFS() {
+	fsys := fstest.MapFS{
+		"cards/starter.yaml": {Data: []byte(`version: 1
+cards:
+  - id: strike
+    name: Strike
+    effects:
+      - op: damage
+        args:
+          amount: 6
+    art: art/strike.png
+    text: Deal {amount} damage.
+    attrs:
+      faction: ironclad
+`)},
+		"cards/art/strike.png": {Data: []byte("png")},
+	}
+	set, err := deck.LoadCardSetFS(fsys, "cards/starter.yaml")
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	strike := set.Cards[0]
+	text, err := strike.FormatText(strike.Text)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(strike.ArtPath("cards/starter.yaml"))
+	fmt.Println(text)
+	fmt.Println(strike.Attrs["faction"])
+
+	// Art that is not in the file system fails at its line.
+	delete(fsys, "cards/art/strike.png")
+	_, err = deck.LoadCardSetFS(fsys, "cards/starter.yaml")
+	fmt.Println(err != nil)
+	// Output:
+	// cards/art/strike.png
+	// Deal 6 damage.
+	// ironclad
+	// true
 }
