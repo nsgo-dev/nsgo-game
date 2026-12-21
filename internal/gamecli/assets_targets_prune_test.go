@@ -249,3 +249,36 @@ func TestReleasePruneUnusedExcludesDeadResourcesAndHonorsKeep(t *testing.T) {
 		t.Fatalf("resources/dead.png was not restored after release cleanup: %v", err)
 	}
 }
+
+func TestAssetsDataTablesRefusesPlatformAndPreset(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "data/items.yaml"), []byte("version: 1\nrows: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gameYAML := filepath.Join(root, "game.yaml")
+	cfg := assetsProjectHead + `export:
+  presets:
+    - platform: ios
+assets:
+  dataTables:
+    - in: data
+      out: build/client/data
+      side: client
+`
+	if err := os.WriteFile(gameYAML, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"assets", "-in", gameYAML, "-platform", "ios"},
+		{"assets", "-in", gameYAML, "-preset", "ios"},
+	} {
+		a, _, stderr := newTestApp(t)
+		if code := run(args, a); code != 1 || !strings.Contains(stderr.String(), "-preset and -platform cannot be combined with dataTables") {
+			t.Fatalf("%v exit %d stderr=%q, want error refusing dataTables combination", args, code, stderr)
+		}
+	}
+}

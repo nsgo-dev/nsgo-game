@@ -711,3 +711,386 @@ func TestParallelBuildCanceledContext(t *testing.T) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 }
+
+func TestModelFPSLongDurationAndHighFPSNoTimestampCollision(t *testing.T) {
+	root := t.TempDir()
+	var bin bytes.Buffer
+	for _, f := range []float32{0, 0, 0, 1, 0, 0, 0, 1, 0} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	// Long duration >= 20s where float32 ULP exceeds 1e-6.
+	for _, f := range []float32{0, 25} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	for _, f := range []float32{0, 0, 0, 25, 0, 0} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	raw := map[string]any{
+		"asset":  map[string]any{"version": "2.0"},
+		"scene":  0,
+		"scenes": []any{map[string]any{"nodes": []int{0}}},
+		"nodes":  []any{map[string]any{"name": "Long", "mesh": 0}},
+		"meshes": []any{map[string]any{
+			"primitives": []any{map[string]any{"attributes": map[string]any{"POSITION": 0}}},
+		}},
+		"animations": []any{map[string]any{
+			"name":     "LongWalk",
+			"channels": []any{map[string]any{"sampler": 0, "target": map[string]any{"node": 0, "path": "translation"}}},
+			"samplers": []any{map[string]any{"input": 1, "output": 2, "interpolation": "LINEAR"}},
+		}},
+		"accessors": []any{
+			map[string]any{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": []float32{0, 0, 0}, "max": []float32{1, 1, 0}},
+			map[string]any{"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": []float32{0}, "max": []float32{25}},
+			map[string]any{"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"},
+		},
+		"bufferViews": []any{
+			map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+			map[string]any{"buffer": 0, "byteOffset": 36, "byteLength": 8},
+			map[string]any{"buffer": 0, "byteOffset": 44, "byteLength": 24},
+		},
+		"buffers": []any{map[string]any{"uri": "long.bin", "byteLength": bin.Len()}},
+	}
+	js, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "models/long.gltf"), js)
+	writeFile(t, filepath.Join(root, "models/long.bin"), bin.Bytes())
+	writeFile(t, filepath.Join(root, "game.yaml"), []byte(`version: 2
+name: LongAnim
+id: dev.example.longanim
+appVersion: '1'
+window: {width: 320, height: 240}
+assets:
+  models:
+    - in: models/long.gltf
+      out: assets/long.glb
+`))
+
+	for _, fps := range []string{"240", "1000"} {
+		writeFile(t, filepath.Join(root, "models/long.gltf.import.yaml"), []byte("version: 1\nmodel:\n  fps: "+fps+"\n"))
+		build(t, root, assetbuild.Builder{})
+		doc := loadGLB(t, root, "assets/long.glb")
+		times := doc.Animations[0].Channels[0].Times
+		if len(times) < 100 || times[0] != 0 || times[len(times)-1] != 25 {
+			t.Fatalf("fps=%s times range = [%v..%v] (len=%d)", fps, times[0], times[len(times)-1], len(times))
+		}
+		for i := 1; i < len(times); i++ {
+			if times[i] <= times[i-1] {
+				t.Fatalf("fps=%s non-increasing timestamps at %d: %v <= %v", fps, i, times[i], times[i-1])
+			}
+		}
+	}
+}
+
+func TestModelClipsCubicSplineStepAndQuaternionContinuity(t *testing.T) {
+	root := t.TempDir()
+	var bin bytes.Buffer
+	// Positions: 3 * vec3 = 36 bytes
+	for _, f := range []float32{0, 0, 0, 1, 0, 0, 0, 1, 0} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	// Times: 0.0, 2.0 (8 bytes)
+	for _, f := range []float32{0, 2} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	// CUBICSPLINE translation (2 keys * 3 vec3 [inTangent, value, outTangent] = 18 floats = 72 bytes).
+	// v0=(0,0,0), outTangent=(0,0,0), inTangent=(0,0,0), v1=(2,0,0) -> smooth S-curve: at t=1.0 -> X=1.0, at t=0.5 -> X=0.3125.
+	for _, f := range []float32{
+		0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 2, 0, 0, 0, 0, 0,
+	} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	// STEP scale: (1,1,1) -> (3,3,3) (24 bytes)
+	for _, f := range []float32{1, 1, 1, 3, 3, 3} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	// Rotation with antipodal sign flip (dot < 0): (0,0,0,1) -> -(0, sin(15°), 0, cos(15°)) (32 bytes)
+	s15 := float32(math.Sin(15 * math.Pi / 180))
+	c15 := float32(math.Cos(15 * math.Pi / 180))
+	for _, f := range []float32{0, 0, 0, 1, 0, -s15, 0, -c15} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+	// Pointer VEC4 (non-rotation nested path): (1,2,3,4) -> (5,6,7,8) (32 bytes)
+	for _, f := range []float32{1, 2, 3, 4, 5, 6, 7, 8} {
+		_ = binary.Write(&bin, binary.LittleEndian, f)
+	}
+
+	raw := map[string]any{
+		"asset":          map[string]any{"version": "2.0"},
+		"extensionsUsed": []string{gltf.ExtAnimationPointer},
+		"scene":          0,
+		"scenes":         []any{map[string]any{"nodes": []int{0}}},
+		"nodes":          []any{map[string]any{"name": "Rig", "mesh": 0}},
+		"meshes":         []any{map[string]any{"primitives": []any{map[string]any{"attributes": map[string]any{"POSITION": 0}}}}},
+		"animations": []any{map[string]any{
+			"name": "Curves",
+			"channels": []any{
+				map[string]any{"sampler": 0, "target": map[string]any{"node": 0, "path": "translation"}},
+				map[string]any{"sampler": 1, "target": map[string]any{"node": 0, "path": "scale"}},
+				map[string]any{"sampler": 2, "target": map[string]any{"node": 0, "path": "rotation"}},
+				map[string]any{"sampler": 3, "target": map[string]any{
+					"path": "pointer",
+					"extensions": map[string]any{
+						gltf.ExtAnimationPointer: map[string]any{"pointer": "/nodes/0/extensions/custom/rotation"},
+					},
+				}},
+			},
+			"samplers": []any{
+				map[string]any{"input": 1, "output": 2, "interpolation": "CUBICSPLINE"},
+				map[string]any{"input": 1, "output": 3, "interpolation": "STEP"},
+				map[string]any{"input": 1, "output": 4, "interpolation": "LINEAR"},
+				map[string]any{"input": 1, "output": 5, "interpolation": "LINEAR"},
+			},
+		}},
+		"accessors": []any{
+			map[string]any{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": []float32{0, 0, 0}, "max": []float32{1, 1, 0}},
+			map[string]any{"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": []float32{0}, "max": []float32{2}},
+			map[string]any{"bufferView": 2, "componentType": 5126, "count": 6, "type": "VEC3"},
+			map[string]any{"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"},
+			map[string]any{"bufferView": 4, "componentType": 5126, "count": 2, "type": "VEC4"},
+			map[string]any{"bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC4"},
+		},
+		"bufferViews": []any{
+			map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": 36},
+			map[string]any{"buffer": 0, "byteOffset": 36, "byteLength": 8},
+			map[string]any{"buffer": 0, "byteOffset": 44, "byteLength": 72},
+			map[string]any{"buffer": 0, "byteOffset": 116, "byteLength": 24},
+			map[string]any{"buffer": 0, "byteOffset": 140, "byteLength": 32},
+			map[string]any{"buffer": 0, "byteOffset": 172, "byteLength": 32},
+		},
+		"buffers": []any{map[string]any{"uri": "curves.bin", "byteLength": bin.Len()}},
+	}
+	js, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "models/curves.gltf"), js)
+	writeFile(t, filepath.Join(root, "models/curves.bin"), bin.Bytes())
+	writeFile(t, filepath.Join(root, "game.yaml"), []byte(`version: 2
+name: CurvesTest
+id: dev.example.curvestest
+appVersion: '1'
+window: {width: 320, height: 240}
+assets:
+  models:
+    - in: models/curves.gltf
+      out: assets/curves.glb
+`))
+
+	// Slice frames 0..4 at fps 4 (0.0..1.0s) and verify CUBICSPLINE evaluation, STEP preservation, quaternion continuity, and non-rotation pointer.
+	writeFile(t, filepath.Join(root, "models/curves.gltf.import.yaml"), []byte(`version: 1
+model:
+  fps: 4
+  clips:
+    - from: Curves
+      slices:
+        - name: first_half
+          start: 0
+          end: 4
+`))
+	build(t, root, assetbuild.Builder{})
+	doc := loadGLB(t, root, "assets/curves.glb")
+	anim := doc.Animations[0]
+	if anim.Name != "first_half" || len(anim.Channels) != 3 || len(anim.Pointers) != 1 {
+		t.Fatalf("sliced anim = %q (%d channels, %d pointers)", anim.Name, len(anim.Channels), len(anim.Pointers))
+	}
+	// CUBICSPLINE baked to LINEAR with Hermite value at t=0.5s: s=0.25, h01=3*s^2-2*s^3=0.15625, v1=2 -> 0.3125.
+	transCh := anim.Channels[0]
+	if transCh.Interpolation != gltf.InterpolationLinear {
+		t.Fatalf("translation interp = %s, want LINEAR", transCh.Interpolation)
+	}
+	if got := transCh.Sample(0.5).Translation.X; math.Abs(float64(got-0.3125)) > 1e-4 {
+		t.Fatalf("cubic spline X at 0.5s = %v, want 0.3125", got)
+	}
+	// STEP preserved.
+	if anim.Channels[1].Interpolation != gltf.InterpolationStep {
+		t.Fatalf("scale interp = %s, want STEP", anim.Channels[1].Interpolation)
+	}
+	// Quaternion hemisphere continuity across consecutive keyframes (all dot products >= 0).
+	rotVals := anim.Channels[2].Values
+	for k := 1; k < len(anim.Channels[2].Times); k++ {
+		p, c := (k-1)*4, k*4
+		dot := rotVals[p]*rotVals[c] + rotVals[p+1]*rotVals[c+1] + rotVals[p+2]*rotVals[c+2] + rotVals[p+3]*rotVals[c+3]
+		if dot < 0 {
+			t.Fatalf("quaternion flipped hemisphere between key %d and %d (dot=%v)", k-1, k, dot)
+		}
+	}
+	// Non-rotation nested pointer /nodes/0/extensions/custom/rotation was NOT normalized as a unit quaternion.
+	ptrVals := anim.Pointers[0].Values
+	if math.Abs(float64(ptrVals[0]-1)) > 1e-4 || math.Abs(float64(ptrVals[3]-4)) > 1e-4 {
+		t.Fatalf("nested custom/rotation pointer was altered: got %v, want [1 2 3 4 ...]", ptrVals[:4])
+	}
+}
+
+func TestModelSkipNodesLODSpringBoneSkeletonDuplicatesAndMissing(t *testing.T) {
+	t.Run("msft_lod_and_screencoverage_lockstep", func(t *testing.T) {
+		root := t.TempDir()
+		var bin bytes.Buffer
+		for _, f := range []float32{0, 0, 0, 1, 0, 0, 0, 1, 0} {
+			_ = binary.Write(&bin, binary.LittleEndian, f)
+		}
+		raw := map[string]any{
+			"asset":          map[string]any{"version": "2.0"},
+			"extensionsUsed": []string{gltf.ExtMSFTLOD},
+			"scene":          0,
+			"scenes":         []any{map[string]any{"nodes": []int{0}}},
+			"nodes": []any{
+				map[string]any{
+					"name": "Tree_LOD0",
+					"mesh": 0,
+					"extensions": map[string]any{
+						gltf.ExtMSFTLOD: map[string]any{"ids": []int{1, 2}},
+					},
+					"extras": map[string]any{
+						"MSFT_screencoverage": []float64{0.8, 0.4, 0.1},
+					},
+				},
+				map[string]any{"name": "Tree_LOD1", "mesh": 0},
+				map[string]any{"name": "Tree_LOD2", "mesh": 0},
+			},
+			"meshes":      []any{map[string]any{"primitives": []any{map[string]any{"attributes": map[string]any{"POSITION": 0}}}}},
+			"accessors":   []any{map[string]any{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": []float32{0, 0, 0}, "max": []float32{1, 1, 0}}},
+			"bufferViews": []any{map[string]any{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+			"buffers":     []any{map[string]any{"uri": "lod.bin", "byteLength": bin.Len()}},
+		}
+		js, _ := json.Marshal(raw)
+		writeFile(t, filepath.Join(root, "models/lod.gltf"), js)
+		writeFile(t, filepath.Join(root, "models/lod.bin"), bin.Bytes())
+		writeFile(t, filepath.Join(root, "game.yaml"), []byte("version: 2\nname: LOD\nid: dev.example.lod\nappVersion: '1'\nwindow: {width: 320, height: 240}\nassets:\n  models:\n    - in: models/lod.gltf\n      out: assets/lod.glb\n"))
+
+		// Skip middle LOD1 -> ids remapped to [1] (Tree_LOD2) and coverage becomes [0.8, 0.1].
+		writeFile(t, filepath.Join(root, "models/lod.gltf.import.yaml"), []byte("version: 1\nmodel:\n  skipNodes: [Tree_LOD1]\n"))
+		build(t, root, assetbuild.Builder{})
+		doc := loadGLB(t, root, "assets/lod.glb")
+		if !slices.Equal(doc.Nodes[0].LODs, []int{1}) {
+			t.Fatalf("LODs = %v, want [1]", doc.Nodes[0].LODs)
+		}
+		if len(doc.Nodes[0].LODScreenCoverage) != 2 || math.Abs(float64(doc.Nodes[0].LODScreenCoverage[0]-0.8)) > 1e-4 || math.Abs(float64(doc.Nodes[0].LODScreenCoverage[1]-0.1)) > 1e-4 {
+			t.Fatalf("LODScreenCoverage = %v, want [0.8 0.1]", doc.Nodes[0].LODScreenCoverage)
+		}
+
+		// Skip both LOD1 and LOD2 -> MSFT_lod and MSFT_screencoverage are both stripped cleanly.
+		writeFile(t, filepath.Join(root, "models/lod.gltf.import.yaml"), []byte("version: 1\nmodel:\n  skipNodes: [Tree_LOD1, Tree_LOD2]\n"))
+		build(t, root, assetbuild.Builder{})
+		doc = loadGLB(t, root, "assets/lod.glb")
+		if len(doc.Nodes[0].LODs) != 0 || len(doc.Nodes[0].LODScreenCoverage) != 0 {
+			t.Fatalf("expected LODs and coverage stripped, got LODs=%v cov=%v", doc.Nodes[0].LODs, doc.Nodes[0].LODScreenCoverage)
+		}
+	})
+
+	t.Run("vrmc_springbone_remaps_and_drops_skipped_collider", func(t *testing.T) {
+		root := t.TempDir()
+		raw := map[string]any{
+			"asset":          map[string]any{"version": "2.0"},
+			"extensionsUsed": []string{gltf.ExtVRMCSpringBone},
+			"scene":          0,
+			"scenes":         []any{map[string]any{"nodes": []int{0, 1, 2}}},
+			"nodes": []any{
+				map[string]any{"name": "SkipMe"},
+				map[string]any{"name": "Head", "children": []int{3}},
+				map[string]any{"name": "SkipCollider"},
+				map[string]any{"name": "HairTip"},
+			},
+			"extensions": map[string]any{
+				gltf.ExtVRMCSpringBone: map[string]any{
+					"specVersion": "1.0",
+					"colliders": []any{
+						map[string]any{"node": 2, "shape": map[string]any{"sphere": map[string]any{"radius": 0.1}}},
+						map[string]any{"node": 1, "shape": map[string]any{"sphere": map[string]any{"radius": 0.2}}},
+					},
+					"colliderGroups": []any{
+						map[string]any{"name": "g0", "colliders": []int{0}},
+						map[string]any{"name": "g1", "colliders": []int{1}},
+					},
+					"springs": []any{
+						map[string]any{
+							"name":           "hair",
+							"center":         1,
+							"colliderGroups": []int{0, 1},
+							"joints": []any{
+								map[string]any{"node": 1},
+								map[string]any{"node": 3},
+							},
+						},
+					},
+				},
+			},
+		}
+		js, _ := json.Marshal(raw)
+		writeFile(t, filepath.Join(root, "models/sb.gltf"), js)
+		writeFile(t, filepath.Join(root, "models/sb.gltf.import.yaml"), []byte("version: 1\nmodel:\n  skipNodes: [SkipMe, SkipCollider]\n"))
+		writeFile(t, filepath.Join(root, "game.yaml"), []byte("version: 2\nname: SB\nid: dev.example.sb\nappVersion: '1'\nwindow: {width: 320, height: 240}\nassets:\n  models:\n    - in: models/sb.gltf\n      out: assets/sb.glb\n"))
+
+		build(t, root, assetbuild.Builder{})
+		doc := loadGLB(t, root, "assets/sb.glb")
+		sb, err := doc.SpringBone()
+		if err != nil {
+			t.Fatalf("SpringBone(): %v", err)
+		}
+		// Remaining nodes: [0: Head, 1: HairTip]. Collider 0 dropped; collider 1 remapped to node 0.
+		if len(sb.Colliders) != 1 || sb.Colliders[0].Node != 0 {
+			t.Fatalf("colliders = %+v, want 1 collider on node 0", sb.Colliders)
+		}
+		if len(sb.Springs) != 1 || sb.Springs[0].Center != 0 || sb.Springs[0].Joints[0].Node != 0 || sb.Springs[0].Joints[1].Node != 1 {
+			t.Fatalf("springs = %+v, want center=0 joints=[0,1]", sb.Springs)
+		}
+	})
+
+	t.Run("skin_skeleton_non_ancestor_and_duplicates_and_missing", func(t *testing.T) {
+		root := t.TempDir()
+		js, bin := makeSkinnedRigGLTF(t)
+		// Parse and tweak: add a non-ancestor SkeletonHelper node (index 5) set as skin.skeleton,
+		// and two nodes both named "DupHelper" (indices 6, 7).
+		var raw map[string]any
+		if err := json.Unmarshal(js, &raw); err != nil {
+			t.Fatal(err)
+		}
+		nodes := raw["nodes"].([]any)
+		nodes = append(nodes,
+			map[string]any{"name": "SkeletonHelper"},
+			map[string]any{"name": "DupHelper"},
+			map[string]any{"name": "DupHelper"},
+		)
+		raw["nodes"] = nodes
+		raw["scenes"].([]any)[0].(map[string]any)["nodes"] = []int{0, 5, 6, 7}
+		raw["skins"].([]any)[0].(map[string]any)["skeleton"] = 5
+		modJS, _ := json.Marshal(raw)
+		writeFile(t, filepath.Join(root, "models/rig.gltf"), modJS)
+		writeFile(t, filepath.Join(root, "models/rig.bin"), bin)
+		writeFile(t, filepath.Join(root, "game.yaml"), []byte("version: 2\nname: SkelTest\nid: dev.example.skeltest\nappVersion: '1'\nwindow: {width: 320, height: 240}\nassets:\n  models:\n    - in: models/rig.gltf\n      out: assets/rig.glb\n"))
+
+		// Non-existent node name is a clean no-op.
+		writeFile(t, filepath.Join(root, "models/rig.gltf.import.yaml"), []byte("version: 1\nmodel:\n  skipNodes: [DoesNotExist]\n"))
+		build(t, root, assetbuild.Builder{})
+		doc := loadGLB(t, root, "assets/rig.glb")
+		if len(doc.Nodes) != 8 {
+			t.Fatalf("missing skipNodes altered node count: got %d, want 8", len(doc.Nodes))
+		}
+
+		// Skipping non-ancestor SkeletonHelper deletes skin.skeleton cleanly, and skipping DupHelper removes BOTH duplicates.
+		writeFile(t, filepath.Join(root, "models/rig.gltf.import.yaml"), []byte("version: 1\nmodel:\n  skipNodes: [SkeletonHelper, DupHelper]\n"))
+		build(t, root, assetbuild.Builder{})
+		doc = loadGLB(t, root, "assets/rig.glb")
+		if len(doc.Nodes) != 5 {
+			t.Fatalf("nodes after skipping SkeletonHelper + both DupHelper = %d, want 5", len(doc.Nodes))
+		}
+		if doc.Skins[0].Skeleton != -1 {
+			t.Fatalf("skin.Skeleton = %d, want -1 (deleted)", doc.Skins[0].Skeleton)
+		}
+
+		// Skipping Rig (which contains both Body and Joint0) drops the whole rig; instead test
+		// skipping an ancestor of Joint0 (Armature, set as skin.skeleton) while Body survives.
+		nodes[0].(map[string]any)["children"] = []int{1, 2, 8}
+		nodes = append(nodes, map[string]any{"name": "Armature", "children": []int{3}})
+		raw["nodes"] = nodes
+		raw["skins"].([]any)[0].(map[string]any)["skeleton"] = 8
+		modJS2, _ := json.Marshal(raw)
+		writeFile(t, filepath.Join(root, "models/rig.gltf"), modJS2)
+		writeFile(t, filepath.Join(root, "models/rig.gltf.import.yaml"), []byte("version: 1\nmodel:\n  skipNodes: [Armature]\n"))
+		if _, err := tryBuild(root, assetbuild.Builder{}); err == nil || !strings.Contains(err.Error(), "referenced as a joint by skin") {
+			t.Fatalf("skipping skin.skeleton ancestor of active joint err = %v, want skin joint error", err)
+		}
+	})
+}

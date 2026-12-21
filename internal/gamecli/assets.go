@@ -68,6 +68,12 @@ func defineAssets(a *app, fs *flag.FlagSet) func() error {
 			return fmt.Errorf("%s has no assets section", *inPath)
 		}
 		if len(f.Assets.DataTables) > 0 {
+			if *presetName != "" || *platform != "" {
+				return errors.New("assets: -preset and -platform cannot be combined with dataTables targets (delegated to the project editor)")
+			}
+			if *jobs > 0 {
+				fmt.Fprintln(a.stderr, "assets: note: -jobs is ignored when delegating dataTables targets to the project editor")
+			}
 			root := filepath.Dir(*inPath)
 			run, ok, err := projectEditor(root)
 			if err != nil {

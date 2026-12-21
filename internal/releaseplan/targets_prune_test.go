@@ -2,6 +2,7 @@ package releaseplan
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo-game/pkg/ktx2"
 	"github.com/nsgo-dev/nsgo-game/pkg/project"
+	"github.com/nsgo-dev/nsgo-game/pkg/tooling/assetbuild"
 )
 
 func writePlatformTestPNG(t *testing.T, path string, w, h int, c color.NRGBA) {
@@ -231,5 +233,240 @@ export:
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "resources/dead.png")); err != nil || string(data) != "png-dead" {
 		t.Fatalf("resources/dead.png after cleanup = (%q, %v), want (png-dead, nil)", data, err)
+	}
+}
+
+func TestPreparePresetBuildPlatformOverridesPreservesOtherTargetsAndSiblingSidecars(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, project.NSGoFileName), []byte("name: MultiApp\nid: dev.nsgo.multiapp\nversion: 1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Atlas image + dual atlas/texture image (holding both slice and targets.ios)
+	writePlatformTestPNG(t, filepath.Join(dir, "art/ui/btn.png"), 16, 16, color.NRGBA{R: 100, G: 100, B: 200, A: 255})
+	writePlatformTestPNG(t, filepath.Join(dir, "art/ui/shared.png"), 32, 16, color.NRGBA{R: 200, G: 50, B: 50, A: 255})
+	if err := os.WriteFile(filepath.Join(dir, "art/ui/shared.png.import.yaml"), []byte(`version: 1
+image:
+  slice: {width: 16, height: 16}
+  format: bc7
+  maxSize: 16
+  targets:
+    ios:
+      format: astc4x4
+      maxSize: 8
+credit: {author: Test, license: CC0-1.0}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Two textures in the same folder: plain.png (non-overridden with its own sidecar) and albedo.png (overridden).
+	writePlatformTestPNG(t, filepath.Join(dir, "art/tex/plain.png"), 16, 16, color.NRGBA{R: 10, G: 200, B: 10, A: 255})
+	if err := os.WriteFile(filepath.Join(dir, "art/tex/plain.png.import.yaml"), []byte("version: 1\nimage:\n  format: rgba8\n  mipmaps: false\ncredit: {author: Test, license: CC0-1.0}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePlatformTestPNG(t, filepath.Join(dir, "art/tex/albedo.png"), 32, 16, color.NRGBA{R: 220, G: 120, B: 40, A: 255})
+	if err := os.WriteFile(filepath.Join(dir, "art/tex/albedo.png.import.yaml"), []byte(`version: 1
+image:
+  format: bc7
+  maxSize: 16
+  targets:
+    ios:
+      format: astc4x4
+      maxSize: 8
+credit: {author: Test, license: CC0-1.0}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f := project.MustParse([]byte(`version: 2
+name: MultiApp
+id: dev.nsgo.multiapp
+appVersion: 1.0.0
+window: {width: 640, height: 360}
+export:
+  presets:
+    - platform: ios
+    - platform: windows
+assets:
+  atlases:
+    - name: ui
+      in: art/ui
+      out: resources/atlases
+  textures:
+    - in: art/tex/plain.png
+      out: resources/plain.ktx2
+    - in: art/tex/albedo.png
+      out: resources/albedo.ktx2
+    - in: art/ui/shared.png
+      out: resources/shared.ktx2
+`))
+
+	// Pre-build the full project to populate .game/assets-cache.yaml and every output.
+	b := &assetbuild.Builder{Root: dir}
+	if _, err := b.Build(context.Background(), f.Assets); err != nil {
+		t.Fatalf("initial full Build: %v", err)
+	}
+	origCache, err := os.ReadFile(filepath.Join(dir, project.DefaultAssetsCache))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origAlbedo, err := os.ReadFile(filepath.Join(dir, "resources/albedo.ktx2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPlain, err := os.ReadFile(filepath.Join(dir, "resources/plain.ktx2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origAtlasPNG, err := os.ReadFile(filepath.Join(dir, "resources/atlases/ui.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pb := PresetBuild{Platform: "ios", Targets: []string{"ios"}}
+	cleanup, err := PreparePresetBuild(dir, f.Assets, pb)
+	if err != nil {
+		t.Fatalf("PreparePresetBuild(ios): %v", err)
+	}
+
+	// Overridden textures (albedo and dual atlas+texture shared) were rebuilt for iOS (astc4x4, 8x4).
+	for _, rel := range []string{"resources/albedo.ktx2", "resources/shared.ktx2"} {
+		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s during ios prepare: %v", rel, err)
+		}
+		hdr, _, err := ktx2.DecodeHeader(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotFmt, _, _ := ktx2.FormatFromVk(hdr.VkFormat)
+		if gotFmt != ktx2.FormatASTC4x4 || hdr.PixelWidth != 8 || hdr.PixelHeight != 4 {
+			t.Fatalf("%s during ios = (%s, %dx%d), want (astc4x4, 8x4)", rel, gotFmt, hdr.PixelWidth, hdr.PixelHeight)
+		}
+	}
+	// Non-overridden atlas, sibling texture, and shared build cache must remain completely intact!
+	if got, err := os.ReadFile(filepath.Join(dir, "resources/atlases/ui.png")); err != nil || !bytes.Equal(got, origAtlasPNG) {
+		t.Fatalf("atlas ui.png was damaged or deleted during PreparePresetBuild: err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "resources/plain.ktx2")); err != nil || !bytes.Equal(got, origPlain) {
+		t.Fatalf("plain.ktx2 was damaged or deleted during PreparePresetBuild: err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, project.DefaultAssetsCache)); err != nil || !bytes.Equal(got, origCache) {
+		t.Fatalf("assets-cache.yaml was modified during PreparePresetBuild: err=%v", err)
+	}
+
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "resources/albedo.ktx2")); err != nil || !bytes.Equal(got, origAlbedo) {
+		t.Fatalf("albedo.ktx2 was not restored after cleanup: err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "resources/atlases/ui.png")); err != nil || !bytes.Equal(got, origAtlasPNG) {
+		t.Fatalf("atlas ui.png missing after cleanup: err=%v", err)
+	}
+}
+
+func TestPreparePresetBuildCleanupRestoresOnFailureAndRemovesNewOutputs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, project.NSGoFileName), []byte("name: FailApp\nid: dev.nsgo.failapp\nversion: 1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePlatformTestPNG(t, filepath.Join(dir, "art/albedo.png"), 32, 16, color.NRGBA{R: 200, G: 80, B: 40, A: 255})
+	if err := os.WriteFile(filepath.Join(dir, "art/albedo.png.import.yaml"), []byte("version: 1\nimage:\n  format: bc7\n  targets:\n    ios:\n      format: astc4x4\n      maxSize: 8\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "assets/keep.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origManifest := []byte("// original manifest\n")
+	if err := os.MkdirAll(filepath.Join(dir, "gen"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gen/manifest.go"), origManifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	assets := &project.Assets{
+		Textures: []project.TextureTarget{{In: "art/albedo.png", Out: "resources/albedo.ktx2"}},
+		Manifest: &project.ManifestTarget{In: "assets", Out: "gen/manifest.go", Package: "gen"},
+	}
+
+	// Case 1: Output file did NOT exist beforehand -> created during prepare, removed on cleanup.
+	cleanup, err := PreparePresetBuild(dir, assets, PresetBuild{Platform: "ios"})
+	if err != nil {
+		t.Fatalf("PreparePresetBuild(new output): %v", err)
+	}
+	outAbs := filepath.Join(dir, "resources/albedo.ktx2")
+	if _, err := os.Stat(outAbs); err != nil {
+		t.Fatalf("expected %s to exist during prepare: %v", outAbs, err)
+	}
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if _, err := os.Stat(outAbs); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created %s to be removed on cleanup, stat err = %v", outAbs, err)
+	}
+
+	// Case 2: Midway failure during resource staging must roll back earlier platform outputs and manifest writes.
+	_, err = PreparePresetBuild(dir, assets, PresetBuild{
+		Platform:       "ios",
+		ExcludedAssets: []string{"resources/does-not-exist.png"},
+	})
+	if err == nil {
+		t.Fatal("expected midway staging error for missing excluded resource")
+	}
+	if _, statErr := os.Stat(outAbs); !os.IsNotExist(statErr) {
+		t.Fatalf("midway failure left behind %s (stat err = %v)", outAbs, statErr)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(dir, "gen/manifest.go")); readErr != nil || !bytes.Equal(got, origManifest) {
+		t.Fatalf("midway failure did not restore manifest: got %q (%v)", got, readErr)
+	}
+}
+
+func TestReleasePlanPruneUnusedExcludesFromDeliveryCapsAndLayout(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string, body []byte) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(project.NSGoFileName, []byte("name: CapApp\nid: dev.nsgo.capapp\nversion: 1.0.0\n"))
+	write("scenes/main.scene.yaml", []byte("version: 2\nlayers:\n  - name: world\n    objects:\n      - id: hero\n        material: materials/hero.material.yaml\n"))
+	write("materials/hero.material.yaml", []byte("type: material\nversion: 1\nname: Hero\ntexture: resources/used.png\n"))
+	write("resources/used.png", bytes.Repeat([]byte("a"), 100))
+	write("resources/unused_big.png", bytes.Repeat([]byte("b"), 4096))
+
+	f := project.MustParse([]byte(`version: 2
+name: CapApp
+id: dev.nsgo.capapp
+appVersion: 1.0.0
+window: {width: 640, height: 360}
+export:
+  presets:
+    - platform: web
+      delivery:
+        caps:
+          main: 1024
+          total: 1024
+`))
+	settings := SettingsFromProject(f)
+
+	// Without pruning, unused_big.png (4096 B) blows the 1024 B main cap.
+	if _, err := Build(dir, Options{Host: AllTargetsHost()}, settings); err == nil {
+		t.Fatal("expected delivery cap failure without PruneUnused")
+	}
+
+	// With PruneUnused, unused_big.png is excluded from delivery measurement and the plan fits under cap.
+	plan, err := Build(dir, Options{PruneUnused: true, Host: AllTargetsHost()}, settings)
+	if err != nil {
+		t.Fatalf("Build with PruneUnused failed: %v", err)
+	}
+	if len(plan.Deliveries) != 1 || plan.Deliveries[0].Report.Main.Bytes != 100 || plan.Deliveries[0].Report.TotalBytes != 100 {
+		t.Fatalf("delivery report = %+v, want Main.Bytes=100 TotalBytes=100", plan.Deliveries)
 	}
 }
